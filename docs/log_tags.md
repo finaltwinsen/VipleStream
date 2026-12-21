@@ -4599,3 +4599,21 @@ logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現�
 
 - `pacer thread(s) did not stop ...`: 解碼執行緒逾時被放生後，`FFmpegVideoDecoder::reset()` 改呼叫限時停止（500 ms）取代會永久死鎖在 D3D11 `m_ContextLock` 上的 `delete m_Pacer`。逾時時將仍卡住的執行緒 detach 並保留 `Pacer` 物件不釋放，讓串流視窗可以關閉並回到主畫面或結束行程。
 - `exiting with an abandoned decoder thread ...`: 本次行程至少有一次放生過卡在硬體解碼器的執行緒。印出此行之前已完成 `LogDrop::markCleanExit()`；之後完成 log flush 與單一實例 mutex 釋放，Windows 以 `TerminateProcess`（跳過 `atexit(SDL_Quit)`、靜態解構與驅動 `DllMain`）、其他平台以 `std::_Exit` 結束，避免行程離開時撞上殘留執行緒而卡死或被誤判為異常結束。
+
+### Windows 自我更新 `vr\` 檔案佔用處理（host `self_update.cpp` 內嵌腳本 `config\self_update.log`，§4.10／T45，2026-12-22 起）
+
+`self_update.log` 與失敗時的 `config\self_update.result`：
+
+```
+vr files not in use - replaced normally
+vr files held by the Steam client - replaced in place (<N> moved aside)
+vr files held by unknown process (no SteamVR running) - replaced in place (<N> moved aside)
+vr cleanup: removed <N> leftover *.old-* file(s), <M> still in use
+ERROR: VR update aborted: vr files in use by <佔用者>
+```
+
+- `vr files not in use - replaced normally`: `vr\` 下沒有檔案被鎖住，照舊整目錄改名 `.old` 後放入新版。
+- `vr files held by the Steam client - replaced in place (<N> moved aside)`: 只有 `steam.exe`／`steamwebhelper.exe` 載入著 `vr\` 下的模組，改為逐檔替換；被鎖的舊檔改名為 `<檔名>.old-<時間戳>` 留在原資料夾，`<N>` 為改名時處於鎖定狀態的檔案數。
+- `vr files held by unknown process (no SteamVR running) - replaced in place (<N> moved aside)`: 讀不到任何行程模組清單、或清單裡未找到佔用者，且沒有 `vrserver`／`vrcompositor`／`vrmonitor` 在跑，保守改採逐檔就地替換。
+- `vr cleanup: removed <N> leftover *.old-* file(s), <M> still in use`: 每次更新開頭清理先前留下的 `*.old-*` 備份檔；刪不掉代表仍被載入，保留至下次再清。
+- `ERROR: VR update aborted: vr files in use by <佔用者>`: 偵測到 SteamVR 核心行程（`vrserver`／`vrcompositor`／`vrmonitor`）或非 Steam 用戶端行程載入了 VR runtime 模組，不動任何檔案並中止；對應寫入 `self_update.result` 的內容為 `FAILED vr files in use by <佔用者>`。

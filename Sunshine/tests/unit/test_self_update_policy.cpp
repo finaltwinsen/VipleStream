@@ -70,3 +70,135 @@ TEST(SelfUpdatePolicyTimeout, OnlyStartingMayBeTerminated) {
   EXPECT_TRUE(p::timeout_left_running("replacing"));
   EXPECT_TRUE(p::timeout_left_running(""));
 }
+
+TEST(SelfUpdatePolicyVrBackupName, MatchesOldTimestampPatternOnly) {
+  EXPECT_TRUE(p::is_vr_old_backup_name("viple_openxr.dll.old-20261222023000"));
+  EXPECT_TRUE(p::is_vr_old_backup_name("VkLayer_viple_dualgpu.dll.old-20261222023000-1"));
+  EXPECT_TRUE(p::is_vr_old_backup_name("viple_openxr.dll.OLD-123"));
+  EXPECT_TRUE(p::is_vr_old_backup_name("C:\\Program Files\\VipleStream-Server\\vr\\viple_openxr.dll.old-1"));
+  EXPECT_TRUE(p::is_vr_old_backup_name("vr/dxvk/d3d11.dll.old-123-rb"));
+
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll"));
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old"));
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old-"));
+  EXPECT_FALSE(p::is_vr_old_backup_name(".old-123"));
+  EXPECT_FALSE(p::is_vr_old_backup_name("vr/.old-123"));
+  EXPECT_FALSE(p::is_vr_old_backup_name(""));
+}
+
+TEST(SelfUpdatePolicyVrLockHelpers, NormalizesProcessAndModuleNames) {
+  EXPECT_EQ(p::normalize_process_stem("C:\\Program Files (x86)\\Steam\\Steam.EXE"), "steam");
+  EXPECT_EQ(p::normalize_process_stem("  steamwebhelper.exe\r\n"), "steamwebhelper");
+  EXPECT_EQ(p::normalize_process_stem("vrserver"), "vrserver");
+  EXPECT_EQ(p::normalize_process_stem("/usr/bin/vrmonitor"), "vrmonitor");
+
+  EXPECT_TRUE(p::is_steam_client_process("steam.exe"));
+  EXPECT_TRUE(p::is_steam_client_process("STEAM.EXE"));
+  EXPECT_TRUE(p::is_steam_client_process("steam"));
+  EXPECT_TRUE(p::is_steam_client_process("C:\\Program Files (x86)\\Steam\\steamwebhelper.exe"));
+  EXPECT_FALSE(p::is_steam_client_process("steamservice.exe"));
+  EXPECT_FALSE(p::is_steam_client_process("vrserver.exe"));
+  EXPECT_FALSE(p::is_steam_client_process("steam_game.exe"));
+
+  EXPECT_TRUE(p::is_steamvr_process("vrserver.exe"));
+  EXPECT_TRUE(p::is_steamvr_process("VRCompositor.EXE"));
+  EXPECT_TRUE(p::is_steamvr_process("vrmonitor"));
+  EXPECT_FALSE(p::is_steamvr_process("steam.exe"));
+  EXPECT_FALSE(p::is_steamvr_process("vrclient.exe"));
+
+  EXPECT_TRUE(p::is_vr_runtime_module_name("viple_openxr.dll"));
+  EXPECT_TRUE(p::is_vr_runtime_module_name("C:\\Program Files\\VipleStream-Server\\vr\\VkLayer_viple_dualgpu.dll"));
+  EXPECT_TRUE(p::is_vr_runtime_module_name("viple_openxr.dll.old-20261222"));
+  EXPECT_TRUE(p::is_vr_runtime_module_name("C:/vr/VkLayer_viple_dualgpu.dll.OLD-20261222-1"));
+  EXPECT_FALSE(p::is_vr_runtime_module_name("d3d11.dll"));
+  EXPECT_FALSE(p::is_vr_runtime_module_name("other_openxr.dll"));
+}
+
+TEST(SelfUpdatePolicyVrLockDecision, DecidesReplaceOrAbort) {
+  // 未被鎖：正常整目錄替換
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = false;
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::replace_normal);
+    EXPECT_FALSE(d.held_by_steam_only);
+  }
+
+  // 被鎖、只有 steam.exe（或 steam.exe + steamwebhelper.exe）：就地替換
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.module_list_available = true;
+    in.module_holders = {{"steam.exe", 1234}, {"steamwebhelper.exe", 2345}};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::replace_in_place);
+    EXPECT_TRUE(d.held_by_steam_only);
+  }
+
+  // 被鎖、SteamVR 在跑（即使同時有 steam.exe）：中止
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.module_list_available = true;
+    in.running_steamvr = {"vrserver.exe", "vrcompositor.exe", "vrmonitor.exe"};
+    in.module_holders = {{"steam.exe", 1234}};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_FALSE(d.held_by_steam_only);
+    EXPECT_NE(d.reason.find("vr files in use"), std::string::npos);
+    EXPECT_NE(d.reason.find("vrserver"), std::string::npos);
+  }
+
+  // 被鎖、有 VR 遊戲或不明行程載入（單獨或與 steam.exe 並存）：中止
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.module_list_available = true;
+    in.module_holders = {{"steam.exe", 1234}, {"pong_waves_vr.exe", 5678}};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_FALSE(d.held_by_steam_only);
+    EXPECT_NE(d.reason.find("pong_waves_vr.exe"), std::string::npos);
+    EXPECT_NE(d.reason.find("5678"), std::string::npos);
+  }
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.module_list_available = true;
+    in.module_holders = {{"", 999}};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_NE(d.reason.find("unknown"), std::string::npos);
+  }
+
+  // 被鎖、拿不到模組清單且無 SteamVR：保守放行就地替換
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.module_list_available = false;
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::replace_in_place);
+    EXPECT_FALSE(d.held_by_steam_only);
+  }
+
+  // 被鎖、拿不到模組清單但有 vrserver／vrcompositor：中止
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.module_list_available = false;
+    in.running_steamvr = {"vrcompositor"};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_NE(d.reason.find("vrcompositor"), std::string::npos);
+  }
+
+  // 被鎖、模組清單讀得到但沒找到佔用者且無 SteamVR：保守放行就地替換
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.module_list_available = true;
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::replace_in_place);
+    EXPECT_FALSE(d.held_by_steam_only);
+  }
+}

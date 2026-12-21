@@ -1,6 +1,6 @@
 // §INPUT-RESEND-HELD：InputHeld.h 純邏輯單元測試。
 // 涵蓋：按下／放開／重複按（更新 modifiers）、修飾鍵排在一般鍵前面且各自保持順序、
-// 滿 64 個不覆寫舊項目、滑鼠鍵與邊界、手把回到原位／移除不再補送、清空。
+// 補送時依仍按著的修飾鍵重算 modifiers、滿 64 個不覆寫舊項目、滑鼠鍵與邊界、手把回到原位／移除不再補送、清空。
 // 建置：見 build.sh
 #include "InputHeld.h"
 
@@ -35,9 +35,10 @@ int main()
     CHECK(st.keyCount == 3);
     int n = inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS);
     CHECK(n == 3);
-    CHECK(items[0].kind == INPUT_HELD_KEY && (items[0].u.key.keyCode & 0x7FFF) == 0x41 && items[0].u.key.flags == 0x01 && items[0].u.key.modifiers == 0x03);
+    CHECK(items[0].kind == INPUT_HELD_KEY && (items[0].u.key.keyCode & 0x7FFF) == 0x41 && items[0].u.key.flags == 0x01 && items[0].u.key.modifiers == 0x00);
     CHECK(items[1].kind == INPUT_HELD_KEY && items[1].u.key.keyCode == 0x57 && items[1].u.key.flags == 0x00);
-    CHECK(items[2].kind == INPUT_HELD_KEY && items[2].u.key.keyCode == 0x41 && items[2].u.key.flags == 0x00 && items[2].u.key.modifiers == 0x04);
+    CHECK(items[2].kind == INPUT_HELD_KEY && items[2].u.key.keyCode == 0x41 && items[2].u.key.flags == 0x00 && items[2].u.key.modifiers == 0x00);
+    CHECK(st.keys[0].modifiers == 0x03 && st.keys[2].modifiers == 0x04);
 
     // 放開中間的 W，順序不亂
     inputHeldKeyUp(&st, 0x57, 0x00);
@@ -139,6 +140,88 @@ int main()
     // 7. 清空
     inputHeldReset(&st);
     CHECK(inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS) == 0);
+
+    // 8. 補送時依此刻仍按著的修飾鍵重算 modifiers
+    // 8a. 先按 Shift → 按 W → 放開 Shift → 重連：W 不可再帶 Shift
+    inputHeldReset(&st);
+    inputHeldKeyDown(&st, 0xA0, 0x01, 0x00);
+    inputHeldKeyDown(&st, 0x57, 0x01, 0x00);
+    inputHeldKeyUp(&st, 0xA0, 0x00);
+    n = inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS);
+    CHECK(n == 1);
+    CHECK(items[0].kind == INPUT_HELD_KEY && items[0].u.key.keyCode == 0x57 && items[0].u.key.modifiers == 0x00);
+
+    // 8b. 先按 W → 按 Shift → 重連：LSHIFT 與 W 都要帶 Shift
+    inputHeldReset(&st);
+    inputHeldKeyDown(&st, 0x57, 0x00, 0x00);
+    inputHeldKeyDown(&st, 0xA0, 0x01, 0x00);
+    n = inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS);
+    CHECK(n == 2);
+    CHECK(items[0].u.key.keyCode == 0xA0 && items[0].u.key.modifiers == 0x01);
+    CHECK(items[1].u.key.keyCode == 0x57 && items[1].u.key.modifiers == 0x01);
+
+    // 8c. 左右同類修飾鍵並存：放開 LSHIFT 後仍有 RSHIFT，兩邊都放開才歸零
+    inputHeldReset(&st);
+    inputHeldKeyDown(&st, 0xA0, 0x01, 0x00);
+    inputHeldKeyDown(&st, 0xA1, 0x01, 0x00);
+    inputHeldKeyDown(&st, 0x57, 0x01, 0x00);
+    inputHeldKeyUp(&st, 0xA0, 0x00);
+    n = inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS);
+    CHECK(n == 2);
+    CHECK(items[0].u.key.keyCode == 0xA1 && items[0].u.key.modifiers == 0x01);
+    CHECK(items[1].u.key.keyCode == 0x57 && items[1].u.key.modifiers == 0x01);
+    inputHeldKeyUp(&st, 0xA1, 0x00);
+    n = inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS);
+    CHECK(n == 1);
+    CHECK(items[0].u.key.keyCode == 0x57 && items[0].u.key.modifiers == 0x00);
+
+    // 8d. 修飾鍵本身過期的 modifiers 也清除：Shift → Ctrl → W → 放開 Shift → 只剩 Ctrl
+    inputHeldReset(&st);
+    inputHeldKeyDown(&st, 0xA0, 0x01, 0x00);
+    inputHeldKeyDown(&st, 0xA2, 0x03, 0x00);
+    inputHeldKeyDown(&st, 0x57, 0x03, 0x00);
+    inputHeldKeyUp(&st, 0xA0, 0x00);
+    n = inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS);
+    CHECK(n == 2);
+    CHECK(items[0].u.key.keyCode == 0xA2 && items[0].u.key.modifiers == 0x02);
+    CHECK(items[1].u.key.keyCode == 0x57 && items[1].u.key.modifiers == 0x02);
+
+    // 8e. 多修飾鍵累進與 0x8000 遮罩：LWIN → LSHIFT → LMENU → W
+    inputHeldReset(&st);
+    inputHeldKeyDown(&st, static_cast<short>(0x805B), 0x00, 0x00);
+    inputHeldKeyDown(&st, static_cast<short>(0x80A0), 0x00, 0x00);
+    inputHeldKeyDown(&st, 0xA4, 0x00, 0x00);
+    inputHeldKeyDown(&st, 0x57, 0x00, 0x00);
+    n = inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS);
+    CHECK(n == 4);
+    CHECK(items[0].u.key.keyCode == static_cast<short>(0x805B) && items[0].u.key.modifiers == 0x08);
+    CHECK(items[1].u.key.keyCode == static_cast<short>(0x80A0) && items[1].u.key.modifiers == 0x09);
+    CHECK(items[2].u.key.keyCode == 0xA4 && items[2].u.key.modifiers == 0x0D);
+    CHECK(items[3].u.key.keyCode == 0x57 && items[3].u.key.modifiers == 0x0D);
+    inputHeldKeyUp(&st, 0x5B, 0x00);
+    n = inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS);
+    CHECK(n == 3);
+    CHECK(items[0].u.key.keyCode == static_cast<short>(0x80A0) && items[0].u.key.modifiers == 0x01);
+    CHECK(items[1].u.key.keyCode == 0xA4 && items[1].u.key.modifiers == 0x05);
+    CHECK(items[2].u.key.keyCode == 0x57 && items[2].u.key.modifiers == 0x05);
+
+    // 8f. 通用 VK 修飾鍵（0x10、0x11、0x12、0x5C）涵蓋
+    inputHeldReset(&st);
+    inputHeldKeyDown(&st, 0x10, 0x00, 0x00);
+    inputHeldKeyDown(&st, 0x11, 0x00, 0x00);
+    inputHeldKeyDown(&st, 0x12, 0x00, 0x00);
+    inputHeldKeyDown(&st, 0x5C, 0x00, 0x00);
+    inputHeldKeyDown(&st, 0x57, 0x00, 0x00);
+    n = inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS);
+    CHECK(n == 5);
+    CHECK(items[4].u.key.keyCode == 0x57 && items[4].u.key.modifiers == 0x0F);
+    inputHeldKeyUp(&st, 0x10, 0x00);
+    inputHeldKeyUp(&st, 0x11, 0x00);
+    inputHeldKeyUp(&st, 0x12, 0x00);
+    inputHeldKeyUp(&st, 0x5C, 0x00);
+    n = inputHeldList(&st, items, INPUT_HELD_MAX_ITEMS);
+    CHECK(n == 1);
+    CHECK(items[0].u.key.keyCode == 0x57 && items[0].u.key.modifiers == 0x00);
 
     std::printf("%s: %d checks, %d failed\n", g_Fail == 0 ? "PASS" : "FAIL", g_Checks, g_Fail);
     return g_Fail == 0 ? 0 : 1;

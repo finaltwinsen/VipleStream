@@ -67,10 +67,31 @@ static inline void inputHeldReset(PINPUT_HELD_STATE state) {
     memset(state, 0, sizeof(*state));
 }
 
-static inline bool inputHeldIsModifierKey(short keyCode) {
+static inline unsigned char inputHeldModifierBit(short keyCode) {
     uint16_t vk = (uint16_t)keyCode & 0x7FFFu;
-    return (vk >= 0x10u && vk <= 0x12u) || vk == 0x5Bu || vk == 0x5Cu ||
-           (vk >= 0xA0u && vk <= 0xA5u);
+    switch (vk) {
+        case 0x10u:  // VK_SHIFT
+        case 0xA0u:  // VK_LSHIFT
+        case 0xA1u:  // VK_RSHIFT
+            return 0x01u;  // MODIFIER_SHIFT
+        case 0x11u:  // VK_CONTROL
+        case 0xA2u:  // VK_LCONTROL
+        case 0xA3u:  // VK_RCONTROL
+            return 0x02u;  // MODIFIER_CTRL
+        case 0x12u:  // VK_MENU
+        case 0xA4u:  // VK_LMENU
+        case 0xA5u:  // VK_RMENU
+            return 0x04u;  // MODIFIER_ALT
+        case 0x5Bu:  // VK_LWIN
+        case 0x5Cu:  // VK_RWIN
+            return 0x08u;  // MODIFIER_META
+        default:
+            return 0u;
+    }
+}
+
+static inline bool inputHeldIsModifierKey(short keyCode) {
+    return inputHeldModifierBit(keyCode) != 0u;
 }
 
 static inline void inputHeldKeyDown(PINPUT_HELD_STATE state, short keyCode, char modifiers, char flags) {
@@ -139,17 +160,22 @@ static inline void inputHeldGamepad(PINPUT_HELD_STATE state, short controllerNum
                              rightStickX != 0 || rightStickY != 0);
 }
 
-// 依補送順序列出項目：修飾鍵 → 一般鍵（各自維持按下先後）→ 滑鼠鍵 → 不在原位的手把
+// 依補送順序列出項目：修飾鍵 → 一般鍵（各自維持按下先後）→ 滑鼠鍵 → 不在原位的手把。
+// 補送時依此刻仍按著的修飾鍵重算 modifiers（修飾鍵依序累進，避免提前帶入尚未補送的位元），以免殘留按下當時已放開的修飾鍵。
 static inline int inputHeldList(const INPUT_HELD_STATE* state, INPUT_HELD_ITEM* out, int maxOut) {
     int n = 0;
+    unsigned char activeMods = 0u;
     if (maxOut <= 0) {
         return 0;
     }
 
     for (int i = 0; i < state->keyCount && n < maxOut; i++) {
-        if (inputHeldIsModifierKey(state->keys[i].keyCode)) {
+        unsigned char bit = inputHeldModifierBit(state->keys[i].keyCode);
+        if (bit != 0u) {
+            activeMods |= bit;
             out[n].kind = INPUT_HELD_KEY;
             out[n].u.key = state->keys[i];
+            out[n].u.key.modifiers = (char)activeMods;
             n++;
         }
     }
@@ -158,6 +184,7 @@ static inline int inputHeldList(const INPUT_HELD_STATE* state, INPUT_HELD_ITEM* 
         if (!inputHeldIsModifierKey(state->keys[i].keyCode)) {
             out[n].kind = INPUT_HELD_KEY;
             out[n].u.key = state->keys[i];
+            out[n].u.key.modifiers = (char)activeMods;
             n++;
         }
     }

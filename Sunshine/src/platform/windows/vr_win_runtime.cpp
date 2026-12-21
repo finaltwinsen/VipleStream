@@ -30,6 +30,7 @@
 #include "src/platform/windows/vr_win_runtime.h"
 #include "src/platform/windows/vr_win_user.h"
 #include "src/self_update.h"  // sha256_file
+#include "src/self_update_policy.h"  // is_vr_old_backup_name
 #include "src/vr/steam_appinfo.h"
 #include "src/vr/vr_orchestrator.h"
 #include "src/vr/vr_platform.h"
@@ -115,6 +116,10 @@ namespace platf::win_vr {
           continue;
         }
         if (!it->is_regular_file(ec)) {
+          continue;
+        }
+        // 忽略自我更新就地替換 vr\ 時留下的 *.old-* 備份檔，避免殘留或清除時無謂觸發快取重驗
+        if (self_update_policy::is_vr_old_backup_name(path_u8(it->path().filename()))) {
           continue;
         }
         std::error_code ec_rel, ec_sz, ec_tm;

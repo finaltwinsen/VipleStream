@@ -65,7 +65,7 @@
 - **Linux 主機協力補幀的後續** — Windows 的 HLSL 可以套用 Linux 那套加速寫法；`pick_device` 只挑第一張獨顯（後來改成每場重新選卡，要確認是否已涵蓋）。〔L329, L443〕
 - **要求的解析度套不上主機顯示器（LD-012，實作在開發分支，審查要修三處，下一版）** — 指定裝置已啟用且列得出模式時會先對齊到模式表。沒指定裝置、裝置還沒啟用、模式表是空的、模式在表裡仍被拒，
   這四種仍會原樣送出或失敗；失敗時看 `[VIPLE-RES] dd mode apply failed …`。〔L249-251〕
-- **FFmpeg 升到修掉三個弱點的版本（Windows client 與 Linux 主機）** — 每週弱點掃描 12-21 列出 FFmpeg 的 ASF 解多工器、HLS 封裝器、D3D12VA 解 AV1 三個弱點。前兩個沒有編進任何一件產品；D3D12VA 那段在 Windows client 的 n8.1 裡，只因為不選它當解碼路徑才碰不到。Windows client 升到 8.1.4 以上、Linux 主機（固定在 n8.1.2）同樣升一版，重建預編譯檔後要驗三種編碼的解碼。四筆已先登記在基準檔。
+- **FFmpeg 升到修掉三個弱點的版本（Windows client 與 Linux 主機）** — 每週弱點掃描 12-21 列出 FFmpeg 的 ASF 解多工器、HLS 封裝器、D3D12VA 解 AV1 三個弱點。前兩個沒有編進任何一件產品；D3D12VA 那段在 Windows client 的 n8.1 裡，只因為不選它當解碼路徑才碰不到。Windows client 升到 8.1.4 以上、Linux 主機（固定在 n8.1.2）同樣升一版，重建預編譯檔後要驗三種編碼的解碼。四筆已先登記在基準檔。 12-22 盤點：Windows client 的三個 DLL（avcodec-62／avutil-60／swscale-9）要在 MSYS2 用 n8.1.4 重建並更新標頭；Linux 主機要換 build-deps 的預編譯包（上游新包已是 n9，需處理 NVENC 13.1 與 API 變動）或自己建 8.1.4；頭盔改 flatpak 清單的 commit。三邊都要逐一驗 H.264／HEVC／AV1 解碼與編碼，並更新 `docs/third_party/inventory.json`。
 - **檔案上傳的收尾（§XFER-CHUNK，規格已寫好）** — 服務正常結束時沒有主動收掉進行中的上傳，只靠 24 小時後補清；client 網路整個斷掉時，舊連線佔住約 300 秒，而 client 約 31 秒就放棄。〔L453〕
 - **外部 Linux 主機一直判定主機供幀不足（SERVER_LIMITED）** — 推測是事件驅動擷取不補重複幀。交付／實取張數的統計已經有了（`[VIPLE-PORTAL-CAP]`，2.1.14 起），等那台主機更新到含它的版本後看匿名 log。〔L781-782〕
 - **資料夾跨磁碟區移動、來源第一個檔就被鎖住時留下兩份（§MEDIA-XVOL）** — 兩份都完整、不會掉資料；刪除計數分不出空檔與空資料夾，所以目前刻意沒改。〔L883〕
@@ -75,7 +75,7 @@
 - **picoquic fork 分開計數純 ACK 逾時** — 現在由 client 在 prepare 前後數待確認清單（`QuicAckOnlyWatch.h`）。下次要動 fork 並重建 Android 程式庫時，改由 picoquic 直接提供；
   server 端 §Q-STICKY-ESCAPE 用同一組含純 ACK 的計數，屆時一起改。
 - **MP-QUIC 場次證明的兩個缺口（SV-R020）** — 同一個 NAT 後的兩台裝置都通過驗證時，仍以 IP 區分而互相覆蓋；主機沒給憑證指紋時，證明沒有綁定 TLS。〔L284〕
-- **控制連線與傳輸的已知缺口（規格已寫好）** — 重連後要補送目前還按著的鍵（主機現在會放開一次）；relay 的 UDP 隧道送出沒有期限；主機送檔給 client 時以服務身分讀檔；加密控制訊息解密失敗一則就收掉整場。〔L565〕
+- **控制連線與傳輸的已知缺口（規格已寫好）** — relay 的 UDP 隧道送出沒有期限；主機送檔給 client 時以服務身分讀檔；加密控制訊息解密失敗一則就收掉整場。〔L565〕
 - **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — M17 在 `stream.cpp` 的真正回滾；每個 peer 的憑證 challenge 與 UDP side token（要改協定）；代理 /cancel 5 秒逾時回 500；
   經中繼啟動時不讀憑證指紋（§QUIC-PIN）；檔案分享的同磁碟 rename、計數、resolve、讀檔與 mkdir 仍用路徑操作。〔L748, L755-761〕
 - **`/launch` 立刻回 UnknownNetworkError（LD-020 的另一種模式）** — 原因未定，錯誤行已加 `[VIPLE-HTTP] httpStatus／encrypted／detail`；等 log 帶回這些欄位後才能修。〔L233〕
@@ -115,9 +115,10 @@
 ### 頭盔＋Windows 主機
 - **Steam 卡在沒人回應的對話框之後自己恢復（§VR-HOLD-STALE，2.1.81）** — 主機的 Steam 帳號被別台機器佔用時，Steam 跳「要不要結束另一台的遊戲」，server 停下來回報（不代按）。
 - ~~**雙顯卡場次中途畫面停住退回單顯卡（§EYE-STATE-OWNER，2.1.102）**~~ — 12-22 驗過：頭盔連 host 桌球 10 分鐘全程雙顯卡（142.9 fps、沒有 `frames_stalled`、沒有降半速）；另一場在進行中用另一個行程對 runtime 建立再銷毀 instance 兩次，runtime 兩次印 `eye_state is in use by pid=`，場次維持雙顯卡、結果 ok。剩配戴確認。
-- **重啟遊戲的空檔不再觸發半速（§VR-RATE-AUTO，2.1.102）** — 同一次回報：退回單顯卡重啟的空檔被頭盔當成主機跟不上而降成半速，之後兩分鐘沒升回。主機在等待畫面、擷取中斷、相容性重啟期間不接受自動降速（`ignored auto-down: <原因>`），重啟完成後自動回全速（`reset to full rate after relaunch`）。只有單元測試；差實機：故意讓雙顯卡退回一次，看兩行 log 與重啟後維持 144。
+- ~~**Steam 載入著 VR runtime 檔時自我更新會中止（2.1.107）**~~ — VR 場次之後 steam.exe 會把 `vr\viple_openxr.dll` 載入到 Steam 結束為止，自我更新開頭的佔用檢查就中止。改成佔用者只有 Steam 用戶端時逐檔處理（被佔用的檔改名成 `.old-<時間>` 留在原地、放入新檔），VR 遊戲或 SteamVR 在跑時仍中止。12-22 在測試主機實測：Steam 佔用下更新成功（`vr files held by the Steam client - replaced in place (1 moved aside)`），之後雙顯卡場次正常。沒驗：回滾路徑、NSIS 安裝程式遇到同樣情況。
+- **重啟遊戲的空檔不再觸發半速（§VR-RATE-AUTO，2.1.102）** — 同一次回報：退回單顯卡重啟的空檔被頭盔當成主機跟不上而降成半速，之後兩分鐘沒升回。主機在等待畫面、擷取中斷、相容性重啟期間不接受自動降速（`ignored auto-down: <原因>`），重啟完成後自動回全速（`reset to full rate after relaunch`）。12-22 部分驗到：對局中把遊戲暫停 14 秒，頭盔印 `host is not producing frames … rate stays at div=1`，恢復後維持 144（主機沒有判定退回，所以主機端 `ignored auto-down`／`reset to full rate after relaunch` 兩行還沒走到）。
 - **頭盔效能資訊常駐、固定在視野中下方（§VR-HUD，2.1.102）** — 設定開著就一直顯示（資料舊了保留最後一筆並標示、系統提示短暫出現不消失、貼圖上傳失敗會持續重試），位置改成頭部鎖定、水平正中、往下約 13.5 度、距離 1.8 m。差配戴確認：位置與字的大小是否合適、是否擋到球桌。
-- **自動喚醒在主機清單沒有送喚醒封包（§AUTO-WAKE，2.1.102）** — 原本只在開關由關切到開時送一次。改成每輪輪詢第一次確認離線就送一次。差：host 睡著時打開頭盔的主機清單，不用點就醒，log 有 `[VIPLE-AUTO-WAKE]`。
+- **自動喚醒在主機清單沒有送喚醒封包（§AUTO-WAKE，2.1.102）** — 原本只在開關由關切到開時送一次。改成每輪輪詢第一次確認離線就送一次。12-22：頭盔 log 看到離線主機第一輪輪詢就送出喚醒封包（`host offline on first poll - wake packet sent`）。差：host 真的睡著時打開頭盔的主機清單，不用點就醒（開發機 client 只在視窗有焦點時輪詢，無人測不到）。
   對話框留著的話，對方結束之後 Steam 仍然不處理新的啟動（2026-12-21 實際遇到，要重開 Steam 才恢復）。現在會記住「上一次是這樣放棄的」與當時的 Steam 行程；
   下一次啟動送出 20 秒內 Steam 完全沒反應、Steam 還是同一個行程、主機上沒有別的遊戲在跑，就把 Steam 用戶端重開一次再送啟動。只做 Windows。
   已驗（2.1.81）：正常啟動不受影響（桌球半速／全速、ACC）。還沒驗：真的卡住時的恢復（要另一台用同一個帳號開著遊戲）；重開途中從頭盔取消。
