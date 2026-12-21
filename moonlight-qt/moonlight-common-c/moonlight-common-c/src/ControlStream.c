@@ -4851,6 +4851,85 @@ static void requestIdrFrameFunc(void* context) {
     }
 }
 
+#ifdef VIPLE_MPQUIC
+// §CTRL-BYE：不碰 ENet、不重試、不等回應，直接將小型控制訊息以既有 V2/AES-GCM 格式送往 QUIC_FLOW_INPUT。
+static bool sendEncryptedControlViaQuic(uint16_t ptype, const void* payload, uint16_t paylen) {
+    unsigned char encBuf[sizeof(NVCTL_ENCRYPTED_PACKET_HEADER) + AES_GCM_TAG_LENGTH + sizeof(NVCTL_ENET_PACKET_HEADER_V2) + 16];
+    unsigned char plainBuf[sizeof(NVCTL_ENET_PACKET_HEADER_V2) + 16];
+    PNVCTL_ENCRYPTED_PACKET_HEADER encPacket = (PNVCTL_ENCRYPTED_PACKET_HEADER)encBuf;
+    PNVCTL_ENET_PACKET_HEADER_V2 packet = (PNVCTL_ENET_PACKET_HEADER_V2)plainBuf;
+    int totalLen;
+    bool ok;
+
+    if (!encryptedControlStream || paylen > 16) {
+        return false;
+    }
+
+    totalLen = (int)(sizeof(*encPacket) + AES_GCM_TAG_LENGTH + sizeof(*packet) + paylen);
+
+    PltLockMutex(&enetMutex);
+    encPacket->encryptedHeaderType = 0x0001;
+    encPacket->length = (unsigned short)(sizeof(encPacket->seq) + AES_GCM_TAG_LENGTH + sizeof(*packet) + paylen);
+    encPacket->seq = currentEnetSequenceNumber++;
+    packet->type = ptype;
+    packet->payloadLength = paylen;
+    memcpy(&packet[1], payload, paylen);
+    ok = encryptControlMessage(encPacket, packet);
+    PltUnlockMutex(&enetMutex);
+
+    if (!ok) {
+        return false;
+    }
+    return quicSendDatagram(QUIC_FLOW_INPUT, encBuf, totalLen) == 0;
+}
+
+void sendControlByeFallback(enet_uint32 disconnectData) {
+    const bool userStop = (disconnectData == VIPLE_ENET_BYE_USER);
+    bool started;
+    bool encrypted;
+    bool enetConnected;
+    bool quicFallback;
+    bool quicBypassEnet;
+    bool multilinkAlive;
+    int route;
+
+    if (!userStop) {
+        return;
+    }
+
+    PltLockMutex(&enetMutex);
+    started = (controlStreamStarted != 0);
+    encrypted = encryptedControlStream && (encryptionCtx != NULL);
+    enetConnected = !enetReconnectPending && !enetReconnecting &&
+                    client != NULL && peer != NULL &&
+                    peer->state == ENET_PEER_STATE_CONNECTED;
+    PltUnlockMutex(&enetMutex);
+
+    quicFallback = quicControlFallbackAvailable();
+    quicBypassEnet = quicIsFailoverActive() && quicIsPrimaryPathUnhealthy();
+    multilinkAlive = (vrmlAnyAlive() != 0);
+
+    route = sgCtrlByeFallback(userStop, started, encrypted, enetConnected,
+                              quicFallback, quicBypassEnet, multilinkAlive);
+    if (route == SG_CTRL_BYE_QUIC) {
+        uint32_t leReason = LE32(disconnectData);
+        if (sendEncryptedControlViaQuic(VIPLE_CTRL_BYE_PTYPE, &leReason, (uint16_t)sizeof(leReason))) {
+            Limelog("[VIPLE-CTRL-BYE] sent session-end notice via QUIC (enet down/bypassed)\n");
+        }
+    }
+    else if (route == SG_CTRL_BYE_MLINK) {
+        int sent = vrmlSendBye(disconnectData);
+        if (sent > 0) {
+            Limelog("[VIPLE-CTRL-BYE] sent session-end notice via multi-link (%d link(s), enet down)\n", sent);
+        }
+    }
+}
+#else
+void sendControlByeFallback(enet_uint32 disconnectData) {
+    (void)disconnectData;
+}
+#endif
+
 // Stops the control stream
 int stopControlStream(enet_uint32 disconnectData) {
 #ifdef VIPLE_MPQUIC

@@ -3429,6 +3429,11 @@ int vrmlSendCtrl(const unsigned char* tlv, int length) {
     return sendC2S(VIPLE_VR_PTYPE_C2S, tlv, length, false);
 }
 
+int vrmlSendBye(uint32_t reason) {
+    uint32_t leReason = LE32(reason);
+    return sendC2S(VIPLE_CTRL_BYE_PTYPE, &leReason, (int)sizeof(leReason), false);
+}
+
 int vrmlCtrlRttMs(void) {
     return vrmlCtrlRttMsAt(0);
 }
@@ -3537,6 +3542,7 @@ uint32_t vrmlVideoLinkLagUs(int linkIdx) { (void)linkIdx; return 0; }
 int vrmlRecvAudio(SOCKET legacy, char* buffer, int size) { (void)legacy; (void)buffer; (void)size; return -1; }
 int vrmlSendTracking(const void* sample, int length) { (void)sample; (void)length; return 0; }
 int vrmlSendCtrl(const unsigned char* tlv, int length) { (void)tlv; (void)length; return 0; }
+int vrmlSendBye(uint32_t reason) { (void)reason; return 0; }
 int vrmlCtrlRttMs(void) { return -1; }
 int vrmlCtrlRttMsAt(uint64_t nowMs) { (void)nowMs; return -1; }
 int vrmlFeatures(void) { return 0; }

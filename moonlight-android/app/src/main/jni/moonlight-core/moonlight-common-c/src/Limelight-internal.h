@@ -149,6 +149,10 @@ extern uint32_t EncryptionFeaturesEnabled;
 // 須與 Sunshine/src/bcast_guard.h 的 k_enet_bye_user 一致。舊主機會忽略。
 #define VIPLE_ENET_BYE_USER 0x56504C51u
 
+// §CTRL-BYE：ENet 控制連線不可用時，改走 QUIC 控制備援或 VR／平面多連線送出的正常離開訊息型別；
+// payload 為 little-endian 的 uint32_t VIPLE_ENET_BYE_USER。須與 Sunshine/src/bcast_guard.h 一致。
+#define VIPLE_CTRL_BYE_PTYPE 0x5513
+
 int serviceEnetHost(ENetHost* client, ENetEvent* event, enet_uint32 timeoutMs);
 int gracefullyDisconnectEnetPeer(ENetHost* host, ENetPeer* peer, enet_uint32 lingerTimeoutMs, enet_uint32 disconnectData);
 int extractVersionQuadFromString(const char* string, int* quad);
@@ -166,6 +170,7 @@ int initializeControlStream(void);
 void vrApiSetReady(bool ready);  // §VR-API-GATE
 int startControlStream(void);
 int stopControlStream(enet_uint32 disconnectData);
+void sendControlByeFallback(enet_uint32 disconnectData);
 void destroyControlStream(void);
 void connectionDetectedFrameLoss(uint32_t startFrame, uint32_t endFrame);
 void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR);

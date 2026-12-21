@@ -18,6 +18,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 
 namespace bcast_guard {
@@ -57,6 +58,9 @@ namespace bcast_guard {
   /// §CTRL-BYE：client 主動結束串流時隨 ENet disconnect 帶來的識別值（"VPLQ"）；
   /// 須與 moonlight-common-c Limelight-internal.h 的 VIPLE_ENET_BYE_USER 一致
   constexpr uint32_t k_enet_bye_user = 0x56504C51u;
+  /// §CTRL-BYE：ENet 控制連線不可用時，client 改走 QUIC 控制備援或多連線送出的正常離開訊息型別；
+  /// payload 為 little-endian 的 uint32_t k_enet_bye_user。須與 moonlight-common-c Limelight-internal.h 的 VIPLE_CTRL_BYE_PTYPE 一致
+  constexpr uint16_t VIPLE_CTRL_BYE_PTYPE = 0x5513u;
 
   enum class route_e {
     links,  ///< 走多連線
@@ -270,6 +274,21 @@ namespace bcast_guard {
   /// §CTRL-BYE：ENet disconnect 事件的 data 是否為 client 主動結束串流
   inline bool is_client_bye(uint32_t data) {
     return data == k_enet_bye_user;
+  }
+
+  /// §CTRL-BYE：從替代控制通道（QUIC 控制備援或多連線）收到的 VIPLE_CTRL_BYE_PTYPE 是否有效。
+  /// 僅接受已通過加密與認證的場次／通道，且 payload 前 4 位元組（little-endian）須為 k_enet_bye_user。
+  inline bool is_client_bye_msg(bool encrypted_and_auth, const void *payload, std::size_t len) {
+    if (!encrypted_and_auth || payload == nullptr || len < sizeof(uint32_t)) {
+      return false;
+    }
+    const auto *b = static_cast<const uint8_t *>(payload);
+    const uint32_t reason =
+      static_cast<uint32_t>(b[0]) |
+      (static_cast<uint32_t>(b[1]) << 8) |
+      (static_cast<uint32_t>(b[2]) << 16) |
+      (static_cast<uint32_t>(b[3]) << 24);
+    return is_client_bye(reason);
   }
 
   /// 這一幀在 stale 視窗內、而且年齡超過上限 → 丟。stale_until 是「最近一次卡住結束 + k_stale_window」；沒有卡過就傳預設值

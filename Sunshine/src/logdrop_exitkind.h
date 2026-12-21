@@ -198,6 +198,103 @@ namespace logdrop_exitkind {
     return how_has(how, "sigint") || how_has(how, "sigterm") || how_has(how, "endsession") || how_has(how, "console-close");
   }
 
+  /// 驗證行首為 `[YYYY-MM-DD HH:MM:SS.mmm]` 且緊接指定等級前綴（如 `: Info: `），回傳後段訊息
+  inline std::string_view log_line_message(std::string_view line, std::string_view level_sep) {
+    if (!line.empty() && line.back() == '\r') {
+      line.remove_suffix(1);
+    }
+    if (line.size() < 25 + level_sep.size() || line[0] != '[' || line[24] != ']') {
+      return {};
+    }
+    const auto s = line.substr(1, 23);
+    for (std::size_t i = 0; i < s.size(); ++i) {
+      const char c = s[i];
+      if (i == 4 || i == 7) {
+        if (c != '-') {
+          return {};
+        }
+      } else if (i == 10) {
+        if (c != ' ') {
+          return {};
+        }
+      } else if (i == 13 || i == 16) {
+        if (c != ':') {
+          return {};
+        }
+      } else if (i == 19) {
+        if (c != '.') {
+          return {};
+        }
+      } else if (c < '0' || c > '9') {
+        return {};
+      }
+    }
+    if (line.substr(25, level_sep.size()) != level_sep) {
+      return {};
+    }
+    return line.substr(25 + level_sep.size());
+  }
+
+  /// 上一輪 log 是否已有「收到停止要求」的 Info 行（標記來不及改成 stopping 時的旁證）
+  inline bool log_has_stop_request(std::string_view run) {
+    std::size_t pos = 0;
+    while (pos < run.size()) {
+      const auto nl = run.find('\n', pos);
+      const auto line = run.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+      const auto msg = log_line_message(line, ": Info: ");
+      if (!msg.empty()) {
+        if (msg.starts_with("[VIPLE-STARTUP-STOP] stop requested during ") ||
+            msg.starts_with("[VIPLE-LOGDROP] stop requested during startup (signal ") ||
+            msg == "Terminate handler called" ||
+            msg == "Interrupt handler called" ||
+            msg == "Console closed handler called") {
+          return true;
+        }
+      }
+      if (nl == std::string_view::npos) {
+        break;
+      }
+      pos = nl + 1;
+    }
+    return false;
+  }
+
+  /// 上一輪 log 是否出現 10 秒強制結束的 Fatal 行
+  inline bool log_has_forced_shutdown(std::string_view run) {
+    std::size_t pos = 0;
+    while (pos < run.size()) {
+      const auto nl = run.find('\n', pos);
+      const auto line = run.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+      const auto msg = log_line_message(line, ": Fatal: ");
+      if (!msg.empty() && (msg.starts_with("[VIPLE-SHUTDOWN] forced:") || msg.starts_with("10 seconds passed, yet"))) {
+        return true;
+      }
+      if (nl == std::string_view::npos) {
+        break;
+      }
+      pos = nl + 1;
+    }
+    return false;
+  }
+
+  /// 上一輪 log 是否出現 HTTP 介面初始化失敗的 Fatal 行
+  inline bool log_has_http_init_failed(std::string_view run) {
+    std::size_t pos = 0;
+    while (pos < run.size()) {
+      const auto nl = run.find('\n', pos);
+      const auto line = run.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+      const auto msg = log_line_message(line, ": Fatal: ");
+      if (msg == "HTTP interface failed to initialize") {
+        return true;
+      }
+      if (nl == std::string_view::npos) {
+        break;
+      }
+      pos = nl + 1;
+    }
+    return false;
+  }
+
   enum class kind_e {
     crash,  ///< 照舊：trigger=crash、`# exit: unclean-exit`
     stop_requested,  ///< 啟動途中被要求停止，不是當機：不上傳，只記 log
@@ -226,6 +323,9 @@ namespace logdrop_exitkind {
     std::int64_t marker_pid = 0;
     const svc_record_t *svc = nullptr;  ///< 包裝程式的記錄（沒有就 nullptr）
     std::int64_t ran_s = -1;  ///< 上一輪從啟動到最後一行 log 經過幾秒；算不出來給 -1
+    bool stop_in_log = false;  ///< 上一輪 log 是否已有停止要求的 Info 行（Linux／主控台旁證）
+    bool forced_in_log = false;  ///< 上一輪 log 是否出現 10 秒強制結束的 Fatal 行
+    bool http_init_failed_in_log = false;  ///< 上一輪 log 是否出現 HTTP 介面初始化失敗的 Fatal 行
   };
 
   /// 包裝程式的記錄是不是在講留下標記的那個行程
@@ -242,11 +342,11 @@ namespace logdrop_exitkind {
     const svc_record_t *svc = svc_matches(in) ? in.svc : nullptr;
 
     if (in.phase == "stopping") {
-      if (!how_has(in.how, kHowInStartup) || how_has(in.how, "http-init-failed") || !how_requested(in.how)) {
+      if (in.http_init_failed_in_log || !how_has(in.how, kHowInStartup) || how_has(in.how, "http-init-failed") || !how_requested(in.how)) {
         return {kind_e::crash, "phase-stopping"};
       }
       // 處理常式跑過了＝確定有人要求停止。10 秒強制結束（forced）也出現，代表初始化卡著出不來：留著上傳，另外標示。
-      if (how_has(in.how, "forced")) {
+      if (how_has(in.how, "forced") || in.forced_in_log) {
         return {kind_e::startup_interrupted, "stop-forced"};
       }
       if (slow) {
@@ -263,15 +363,41 @@ namespace logdrop_exitkind {
       return {kind_e::crash, in.phase.empty() ? "phase-unknown" : "phase-running"};
     }
 
+    if (in.http_init_failed_in_log) {
+      // 真的初始化失敗不被停止訊號蓋掉
+      return {kind_e::crash, "http-init-failed"};
+    }
+
     if (svc == nullptr) {
-      // Linux、主控台模式、舊的包裝程式、包裝程式與 server 一起被砍：沒有旁證
+      // Linux、主控台模式、舊的包裝程式、包裝程式與 server 一起被砍：
+      // 若 log 已留下停止要求行（例如標記檔沒來得及改成 stopping），則視為正常被要求停止；
+      // 否則（當掉、SIGKILL、斷電）維持 startup-interrupted。
+      if (in.stop_in_log) {
+        if (in.forced_in_log) {
+          return {kind_e::startup_interrupted, "stop-forced"};
+        }
+        if (slow) {
+          return {kind_e::startup_interrupted, "slow-startup"};
+        }
+        return {kind_e::stop_requested, "stop-in-log"};
+      }
       return {kind_e::startup_interrupted, "no-record"};
     }
     if (svc->reason == "self-exit") {
       // 沒人要它停、它自己結束。結束碼是 NTSTATUS 錯誤（0xC…，例如存取違規）＝真當機，照舊。
       // STATUS_CONTROL_C_EXIT 是預設的 Ctrl-C 處理（別的途徑送來的 Ctrl-C），其餘結束碼多半是被別的程式終止。
       if (svc->has_code && svc->code >= 0xC0000000u && svc->code != kCtrlCExit) {
-        return {kind_e::crash, "self-exit-fault"};
+        return in.stop_in_log ? verdict_t {kind_e::startup_interrupted, "stop-fault"} :
+                                verdict_t {kind_e::crash, "self-exit-fault"};
+      }
+      if (in.stop_in_log) {
+        if (in.forced_in_log) {
+          return {kind_e::startup_interrupted, "stop-forced"};
+        }
+        if (slow) {
+          return {kind_e::startup_interrupted, "slow-startup"};
+        }
+        return {kind_e::stop_requested, "stop-in-log"};
       }
       return {kind_e::startup_interrupted, svc->has_code && svc->code == kCtrlCExit ? "ctrl-c-exit" : "self-exit"};
     }
@@ -283,6 +409,9 @@ namespace logdrop_exitkind {
     if (svc->how == "timeout") {
       // Ctrl-C 送出去了，20 秒沒結束、標記也沒變成 stopping：啟動階段卡住沒反應
       return {kind_e::startup_interrupted, "stop-timeout"};
+    }
+    if (in.forced_in_log) {
+      return {kind_e::startup_interrupted, "stop-forced"};
     }
     if (slow) {
       return {kind_e::startup_interrupted, "slow-startup"};

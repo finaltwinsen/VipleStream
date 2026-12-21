@@ -81,6 +81,9 @@ int vrmlSendTracking(const void* sample, int length);
 // 回傳送出的份數；0＝沒協商這個功能或沒有可用連線，呼叫端改走 ENet。只給時間敏感、掉了也無妨的訊息（LOSS、LATCH、NACK）：
 // session 位址那條鏈路變弱時，這些訊息走 ENet 會掉或晚到。非阻塞，不碰 enetMutex，任何執行緒都可以呼叫。
 int vrmlSendCtrl(const unsigned char* tlv, int length);
+// §CTRL-BYE：ENet 控制連線不可用時，把正常離開訊息（VIPLE_CTRL_BYE_PTYPE）加密後在每條已確認的連線各送一份。
+// 不依賴 VIPLE_VR_LINK_F_CTRL，VR 與平面多連線皆可用。回傳送出的份數；非阻塞，盡力而為。
+int vrmlSendBye(uint32_t reason);
 // 已確認連線裡最小的往返時間（ms，無條件進位）；沒協商 §VR-LINK-CTRL 或沒有已確認的連線時回 -1
 int vrmlCtrlRttMs(void);
 // §PERF-1113：同上，但用呼叫端已經讀過的時刻（PltGetMillis 的值；0＝自己讀）

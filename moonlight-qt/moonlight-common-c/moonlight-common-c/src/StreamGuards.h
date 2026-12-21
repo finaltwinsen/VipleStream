@@ -12,6 +12,7 @@
 //   §MOUSE-ABS-EDGE       LiSendMouseMoveAsMousePositionEvent 的存入與還原用同一個寬
 //   §FEC-STATUS-FAST      外地的 VR 場次：收不齊的幀，FEC 狀態不等 100 ms 的批次、馬上送（有限速）
 //   §FLAT-SPEC-LOSS       2D 多連線場次沒有東西可等時，恢復「提早判定這一幀救不回」
+//   §CTRL-BYE             結束串流時 ENet 不可用：決定要不要從 QUIC 或多連線送出正常離開訊息
 #pragma once
 
 #include <stdbool.h>
@@ -403,4 +404,30 @@ static inline void sgFecFastSpent(SG_FECFAST* s, uint32_t sent) {
 // 判錯一次也停用）照舊。VR 場次不變。
 static inline bool sgFlatSpecLoss(bool multiLink, bool vrSession, bool repairOn, bool holdDual) {
     return multiLink && !vrSession && !repairOn && !holdDual;
+}
+
+// ── §CTRL-BYE ──
+// 使用者主動停止串流時，ENet 控制連線若非連線中（或已由 QUIC failover 繞過），
+// 決定要不要改走替代控制通道送出正常離開訊息（VIPLE_CTRL_BYE_PTYPE）。
+#define SG_CTRL_BYE_NONE  0  // 不走替代通道（非主動停止、尚未開流、ENet 正常連線中、或沒有可用替代通道）
+#define SG_CTRL_BYE_QUIC  1  // 走 QUIC 控制備援（QUIC_FLOW_INPUT 加密控制訊息）
+#define SG_CTRL_BYE_MLINK 2  // 走多連線（VR／平面多連線的 VIPLE_VR_LINK_T_DATA）
+
+static inline int sgCtrlByeFallback(bool userStop, bool controlStarted, bool encryptedControl,
+                                    bool enetConnected, bool quicFallback, bool quicBypassEnet,
+                                    bool multilinkAlive) {
+    if (!userStop || !controlStarted) {
+        return SG_CTRL_BYE_NONE;
+    }
+    // ENet 正常連線中且沒被 QUIC failover 繞過時，由既有的 ENet disconnect data 告知主機
+    if (enetConnected && !quicBypassEnet) {
+        return SG_CTRL_BYE_NONE;
+    }
+    if (quicFallback && encryptedControl) {
+        return SG_CTRL_BYE_QUIC;
+    }
+    if (multilinkAlive) {
+        return SG_CTRL_BYE_MLINK;
+    }
+    return SG_CTRL_BYE_NONE;
 }

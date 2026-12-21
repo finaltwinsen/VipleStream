@@ -526,15 +526,10 @@ int main(int argc, char *argv[]) {
     return fn->second(argv[0], config::sunshine.cmd.argc, config::sunshine.cmd.argv);
   }
 
-  // §LOGDROP：CLI 在上面就返回。寫了標記的話，一次查詢會被看成服務沒正常結束。
-  logdrop::mark_process_start();
-
   // §LOGFIX-1215 LD-005：正式的 SIGINT／SIGTERM 處理常式要到下面初始化完才註冊（它要用 task_pool、顯示器狀態）。
-  // 標記寫下去之後到那裡為止，被要求停止（服務停止、更新、Ctrl-C）會走系統預設動作直接結束，標記還停在
-  // phase=startup，下次啟動就被當成當機上傳（匿名 log：一份 852 位元組、0 個錯誤的「當機」報告）。
-  // 這段期間先掛暫時的處理常式：只把標記改成 stopping，然後照預設動作結束（一樣不做收尾）。
-  // 結束碼跟以前不同：Windows 的 raise(SIGINT) 在 SIG_DFL 下是 _exit(3)，不是系統 Ctrl-C 處理的 0xC000013A；
-  // 判定看的是標記（stopping＋in-startup），不靠結束碼。
+  // 先掛暫時的處理常式再寫啟動標記，消除「標記已寫入但尚未掛上處理常式」的微小視窗：收到停止要求時只把標記
+  // 改成 stopping（若已寫入），再照預設動作結束。結束碼跟以前不同（Windows 的 raise(SIGINT) 在 SIG_DFL 下是
+  // _exit(3)，不是 0xC000013A）；判定看的是標記與 log，不靠結束碼。
   for (const int early_sig : {SIGINT, SIGTERM}) {
     on_signal(early_sig, [early_sig]() {
       BOOST_LOG(info) << "[VIPLE-LOGDROP] stop requested during startup (signal " << early_sig << ")"sv;
@@ -544,6 +539,9 @@ int main(int argc, char *argv[]) {
       std::raise(early_sig);
     });
   }
+
+  // §LOGDROP：CLI 在上面就返回。寫了標記的話，一次查詢會被看成服務沒正常結束。
+  logdrop::mark_process_start();
 
 #ifdef _WIN32
   // VipleStream [VIPLE-SEC]：server 模式、以 SYSTEM 執行時，把 config 目錄內的機密檔案（sunshine.conf、
@@ -593,6 +591,15 @@ int main(int argc, char *argv[]) {
     // Unload dynamic library to survive driver re-installation
     nvprefs_instance.unload();
   }
+
+  // §STARTUP-STOP（LD-005）：啟動途中提早返回也要還原 nvprefs 並刪 undo 檔，不拖到靜態解構
+  auto nvprefs_restore_guard = util::fail_guard([]() {
+    platf::streaming_start_tasks_wait();
+    if (nvprefs_instance.owning_undo_file() && nvprefs_instance.load()) {
+      nvprefs_instance.restore_global_profile();
+      nvprefs_instance.unload();
+    }
+  });
 
   // Wait as long as possible to terminate VipleStream-Server.exe during logoff/shutdown
   SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);
@@ -672,6 +679,12 @@ int main(int argc, char *argv[]) {
 #endif
 
   task_pool.start(1);
+
+  // §STARTUP-STOP（LD-005）：提早返回路徑在 signal_stop_guard 之後、logging 結束前停掉 task_pool
+  auto task_pool_stop_guard = util::fail_guard([]() {
+    task_pool.stop();
+    task_pool.join();
+  });
 
   // Create signal handler after logging has been initialized
   auto shutdown_event = mail::man->event<bool>(mail::shutdown);
@@ -761,11 +774,22 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(warning) << "No gamepad input is available"sv;
   }
 
-  const int probe_rc = video::probe_encoders();
-  if (shutdown_event->peek()) {
-    // LD-005：啟動途中已被要求停止，不要再做後面的雙卡探測、HTTP 與網路背景啟動
-    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] stop requested during startup, leaving before probe_dual_gpu"sv;
+  auto bail_if_stopping = [&](std::string_view step) -> bool {
+    if (!shutdown_event->peek()) {
+      return false;
+    }
+    // §STARTUP-STOP（LD-005）：啟動途中已要求停止，跳過後續步驟並走正常收尾
+    BOOST_LOG(info) << "[VIPLE-STARTUP-STOP] stop requested during "sv << step << " - skipping the rest of startup"sv;
     logdrop::mark_clean_exit();
+    return true;
+  };
+
+  if (bail_if_stopping("encoder-probe"sv)) {
+    return lifetime::desired_exit_code;
+  }
+
+  const int probe_rc = video::probe_encoders();
+  if (bail_if_stopping("encoder-probe"sv)) {
     return lifetime::desired_exit_code;
   }
   if (probe_rc) {
@@ -776,6 +800,10 @@ int main(int argc, char *argv[]) {
   // §VR-PCIE-LINK：server 啟動時先探測一次雙卡與每張卡的 PCIe 鏈路（印出 [VIPLE-PCIE] 與 [VIPLE-VR-DUAL]）
   platf::linux_vr::probe_dual_gpu();
 #endif
+
+  if (bail_if_stopping("encoder-probe"sv)) {
+    return lifetime::desired_exit_code;
+  }
 
   if (http::init()) {
     BOOST_LOG(fatal) << "HTTP interface failed to initialize"sv;
@@ -790,39 +818,50 @@ int main(int argc, char *argv[]) {
     return -1;
   }
 
-  if (shutdown_event->peek()) {
-    // LD-005：啟動途中已被要求停止，避免啟動 mDNS／UPnP／STUN／relay 四個非同步工作（離開時要等它們全部做完）
-    BOOST_LOG(info) << "[VIPLE-SHUTDOWN] stop requested during startup, leaving before network-services"sv;
-    logdrop::mark_clean_exit();
+  if (bail_if_stopping("mdns"sv)) {
     return lifetime::desired_exit_code;
   }
 
   std::unique_ptr<platf::deinit_t> mDNS;
-  auto sync_mDNS = std::async(std::launch::async, [&mDNS]() {
+  auto sync_mDNS = std::async(std::launch::async, [&mDNS, shutdown_event]() {
+    if (shutdown_event->peek()) {
+      return;
+    }
     mDNS = platf::publish::start();
   });
 
+  if (bail_if_stopping("upnp"sv)) {
+    return lifetime::desired_exit_code;
+  }
+
   std::unique_ptr<platf::deinit_t> upnp_unmap;
-  auto sync_upnp = std::async(std::launch::async, [&upnp_unmap]() {
+  auto sync_upnp = std::async(std::launch::async, [&upnp_unmap, shutdown_event]() {
+    if (shutdown_event->peek()) {
+      return;
+    }
     upnp_unmap = upnp::start();
   });
 
   // VipleStream: STUN NAT traversal prober
   std::unique_ptr<platf::deinit_t> stun_prober;
-  auto sync_stun = std::async(std::launch::async, [&stun_prober]() {
+  auto sync_stun = std::async(std::launch::async, [&stun_prober, shutdown_event]() {
+    if (shutdown_event->peek()) {
+      return;
+    }
     stun_prober = stun::start();
   });
 
   // VipleStream: Relay signaling client (optional, depends on config)
   std::unique_ptr<platf::deinit_t> relay_client;
-  auto sync_relay = std::async(std::launch::async, [&relay_client]() {
+  auto sync_relay = std::async(std::launch::async, [&relay_client, shutdown_event]() {
+    if (shutdown_event->peek()) {
+      return;
+    }
     relay_client = relay::start();
   });
 
   // FIXME: Temporary workaround: Simple-Web_server needs to be updated or replaced
-  if (shutdown_event->peek()) {
-    // §LOGDROP：啟動途中就被要求停，算正常結束，下次不要當成當機。
-    logdrop::mark_clean_exit();
+  if (bail_if_stopping("servers"sv)) {
     return lifetime::desired_exit_code;
   }
 
@@ -839,37 +878,42 @@ int main(int argc, char *argv[]) {
   std::thread configThread {confighttp::start};
   std::thread rtspThread {rtsp_stream::start};
 
+  if (shutdown_event->peek()) {
+    // §STARTUP-STOP（LD-005）：已起的三條執行緒交由下方既有收尾 join，跳過托盤與 startup_complete()
+    BOOST_LOG(info) << "[VIPLE-STARTUP-STOP] stop requested during servers - skipping the rest of startup"sv;
+  } else {
 #ifdef _WIN32
-  // If we're using the default port and GameStream is enabled, warn the user
-  if (config::sunshine.port == 47989 && is_gamestream_enabled()) {
-    BOOST_LOG(fatal) << "GameStream is still enabled in GeForce Experience! This *will* cause streaming problems with VipleStream-Server!"sv;
-    BOOST_LOG(fatal) << "Disable GameStream on the SHIELD tab in GeForce Experience or change the Port setting on the Advanced tab in the VipleStream-Server Web UI."sv;
-  }
+    // If we're using the default port and GameStream is enabled, warn the user
+    if (config::sunshine.port == 47989 && is_gamestream_enabled()) {
+      BOOST_LOG(fatal) << "GameStream is still enabled in GeForce Experience! This *will* cause streaming problems with VipleStream-Server!"sv;
+      BOOST_LOG(fatal) << "Disable GameStream on the SHIELD tab in GeForce Experience or change the Port setting on the Advanced tab in the VipleStream-Server Web UI."sv;
+    }
 #endif
 
-  if (tray_is_enabled && config::sunshine.system_tray) {
-    BOOST_LOG(info) << "Starting system tray"sv;
+    if (tray_is_enabled && config::sunshine.system_tray) {
+      BOOST_LOG(info) << "Starting system tray"sv;
 #ifdef _WIN32
-    // TODO: Windows has a weird bug where when running as a service and on the first Windows boot,
-    // the tray icon would not appear even though VipleStream-Server is running correctly otherwise.
-    // Restarting the service would allow the icon to appear normally.
-    // For now we will keep the Windows tray icon on a separate thread.
-    // Ideally, we would run the system tray on the main thread for all platforms.
-    system_tray::init_tray_threaded();
+      // TODO: Windows has a weird bug where when running as a service and on the first Windows boot,
+      // the tray icon would not appear even though VipleStream-Server is running correctly otherwise.
+      // Restarting the service would allow the icon to appear normally.
+      // For now we will keep the Windows tray icon on a separate thread.
+      // Ideally, we would run the system tray on the main thread for all platforms.
+      system_tray::init_tray_threaded();
 #elif defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
-    portable_tray_ready = system_tray::init_tray() == 0;
+      portable_tray_ready = system_tray::init_tray() == 0;
 #else
-    system_tray::init_tray();
+      system_tray::init_tray();
 #endif
+    }
+
+    // §AUTO-UPDATE：update_mode（off／notify／install）的自動檢查；有常駐圖示時由它登記通知出口
+    self_update::start_auto(config::sunshine.update_mode);
+
+    // §LOGDROP：到這裡才算啟動完成。上次的標記還在，才會等 log 寫完再送上一輪。
+    logdrop::startup_complete();
+
+    mainThreadLoop(shutdown_event);
   }
-
-  // §AUTO-UPDATE：update_mode（off／notify／install）的自動檢查；有常駐圖示時由它登記通知出口
-  self_update::start_auto(config::sunshine.update_mode);
-
-  // §LOGDROP：到這裡才算啟動完成。上次的標記還在，才會等 log 寫完再送上一輪。
-  logdrop::startup_complete();
-
-  mainThreadLoop(shutdown_event);
 
   // LD-018：以下每一步之前記一行；卡住時 10 秒強制結束會印出最後一步
   shutdown_step("main-loop-returned");
@@ -898,6 +942,7 @@ int main(int argc, char *argv[]) {
   shutdown_step("signal-dispatch");
   stop_signal_dispatch();
   // task_pool 停掉之後 10 秒強制結束就不會再觸發；之後的步驟只剩 log 可看
+  task_pool_stop_guard.disable();
   shutdown_step("task-pool");
   task_pool.stop();
   task_pool.join();
@@ -906,6 +951,7 @@ int main(int argc, char *argv[]) {
   // Restore global NVIDIA control panel settings
   // §PERF-1113-R2（A4）：開場重套設定檔的工作改在背景做。還原之前先等它做完，再看 owning_undo_file——
   // 那個狀態是它寫的，而且 nvprefs_instance 不可以兩條執行緒同時用。
+  nvprefs_restore_guard.disable();
   shutdown_step("nvprefs");
   platf::streaming_start_tasks_wait();
   if (nvprefs_instance.owning_undo_file() && nvprefs_instance.load()) {

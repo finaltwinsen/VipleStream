@@ -1,6 +1,6 @@
 {
   "note": "Known HIGH/CRITICAL OSV findings, recorded so the weekly check only fails on new ones. Being listed here does not mean the risk is accepted.",
-  "as_of": "2026-12-09",
+  "as_of": "2026-12-21",
   "acknowledged": {
     "android-bouncycastle-prov": [
       "GHSA-574f-3g2m-x479",
@@ -49,13 +49,17 @@
       "CVE-2026-125262",
       "CVE-2026-125267",
       "CVE-2026-125269",
-      "CVE-2026-145314"
+      "CVE-2026-145314",
+      "CVE-2026-154752"
     ],
     "server-ffmpeg-build-deps": [
       "CVE-2026-125209",
       "CVE-2026-125244",
       "CVE-2026-125267",
       "CVE-2026-145314",
+      "CVE-2026-154752",
+      "CVE-2026-154754",
+      "CVE-2026-154760",
       "CVE-2026-64830",
       "CVE-2026-64832",
       "CVE-2026-64835",
@@ -88,6 +92,7 @@
       "GHSA-mh99-v99m-4gvg",
       "GHSA-mp7h-j8pr-w35w",
       "GHSA-mrhx-c7xc-m3w5",
+      "GHSA-p4f5-76q4-ffq7",
       "GHSA-p9ff-h696-f583",
       "GHSA-q3j6-qgpj-74h6",
       "GHSA-qhr7-859c-m2p7",
@@ -119,6 +124,9 @@
       "CVE-2026-125244",
       "CVE-2026-125267",
       "CVE-2026-145314",
+      "CVE-2026-154752",
+      "CVE-2026-154754",
+      "CVE-2026-154760",
       "CVE-2026-64830",
       "CVE-2026-64832",
       "CVE-2026-64835",

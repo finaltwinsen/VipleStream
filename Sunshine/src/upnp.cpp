@@ -239,8 +239,15 @@ namespace upnp {
      * @return `true` if the pinholes were opened successfully.
      */
     bool create_ipv6_pinholes() {
+      auto shutdown_event = mail::man->event<bool>(mail::shutdown);
+      if (shutdown_event->peek()) {
+        return false;
+      }
       int err;
       device_t device {upnpDiscover(2000, nullptr, nullptr, 0, IPv6, 2, &err)};
+      if (shutdown_event->peek()) {
+        return false;
+      }
       if (!device || err) {
         BOOST_LOG(debug) << "Couldn't discover any IPv6 UPNP devices"sv;
         return false;
@@ -250,6 +257,9 @@ namespace upnp {
       urls_t urls;
       std::array<char, INET6_ADDRESS_STRLEN> lan_addr;
       auto status = upnp::UPNP_GetValidIGDStatus(device, &urls, &data, lan_addr);
+      if (shutdown_event->peek()) {
+        return false;
+      }
       if (!igd_status_is_usable(status)) {
         BOOST_LOG(debug) << "[VIPLE-UPNP] UPNP_GetValidIGD(IPv6) status "sv << status << ": "sv << status_string(status);
         return false;
@@ -270,7 +280,6 @@ namespace upnp {
           if (pinholeAllowed) {
             // Create pinholes for each port
             auto mapping_period = std::to_string(PORT_MAPPING_LIFETIME.count());
-            auto shutdown_event = mail::man->event<bool>(mail::shutdown);
 
             for (auto it = std::begin(mappings); it != std::end(mappings) && !shutdown_event->peek(); ++it) {
               const auto &mapping = *it;
@@ -459,6 +468,9 @@ namespace upnp {
       // Refresh UPnP rules every few minutes. They can be lost if the router reboots,
       // WAN IP address changes, or various other conditions.
       do {
+        if (shutdown_event->peek()) {
+          break;
+        }
         // §PERF-1113：退避中的輪次不探測（continue 會走到底下的 view(REFRESH_INTERVAL)，等待與關機反應不變）
         if (skip_cycles > 0) {
           --skip_cycles;
@@ -467,6 +479,9 @@ namespace upnp {
 
         int err = 0;
         device_t device {upnpDiscover(2000, nullptr, nullptr, 0, IPv4, 2, &err)};
+        if (shutdown_event->peek()) {
+          break;
+        }
         if (!device || err) {
           // VipleStream §UPNP-DIAG: 上游這裡是 warning 且不印碼；err == 0 代表 2000 ms 內沒有任何 SSDP 回應
           // §PERF-1113：只有「沒有回應」可以退避；discover 自己出錯（socket 之類）多半是暫時的，照原節奏
@@ -496,6 +511,9 @@ namespace upnp {
         urls_t urls;
         IGDdatas data {};
         auto status = upnp::UPNP_GetValidIGDStatus(device, &urls, &data, lan_addr);
+        if (shutdown_event->peek()) {
+          break;
+        }
         if (!igd_status_is_usable(status)) {
           // VipleStream §UPNP-DIAG: 印出操作、數值碼、文字與回應者；重複失敗由 report_cycle_failure() 去重／降級
           // §PERF-1113：回應者都不是 IGD 才退避；「IGD 未連線」（WAN 斷線）可能很快恢復，照原節奏
@@ -536,6 +554,16 @@ namespace upnp {
           } else {
             ++mapped_ports;
           }
+        }
+
+        if (shutdown_event->peek()) {
+          // §STARTUP-STOP（LD-005）：停止時跳過後續彙總與 IPv6 探索，但保留已建立的映射以便離開時 unmap
+          if (mapped_ports > 0) {
+            have_mappings = true;
+            mapped_data = data;
+            mapped_urls = std::move(urls);
+          }
+          break;
         }
 
         if (failed_ports) {
@@ -594,6 +622,9 @@ namespace upnp {
 
   std::unique_ptr<platf::deinit_t> start() {
     if (!config::sunshine.flags[config::flag::UPNP]) {
+      return nullptr;
+    }
+    if (mail::man && mail::man->event<bool>(mail::shutdown)->peek()) {
       return nullptr;
     }
 

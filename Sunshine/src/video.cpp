@@ -5343,6 +5343,10 @@ namespace video {
     auto fg = util::fail_guard([&]() {
       BOOST_LOG(info) << "Encoder ["sv << encoder.name << "] failed"sv;
     });
+    const auto shutdown_event = mail::man ? mail::man->event<bool>(mail::shutdown) : nullptr;
+    auto shutdown_requested = [&]() {
+      return shutdown_event && shutdown_event->peek();
+    };
 
     auto test_hevc = active_hevc_mode >= 2 || (active_hevc_mode == 0 && !(encoder.flags & H264_ONLY));
     auto test_av1 = active_av1_mode >= 2 || (active_av1_mode == 0 && !(encoder.flags & H264_ONLY));
@@ -5357,6 +5361,11 @@ namespace video {
     // M1b S1-09：aggregate 初始化之後才設來源（captureSource 在 config_t 尾端，不動上面兩行）
     config_max_ref_frames.captureSource = capture_source;
     config_autoselect.captureSource = capture_source;
+
+    if (shutdown_requested()) {
+      fg.disable();
+      return false;
+    }
 
     // If the encoder isn't supported at all (not even H.264), bail early
     reset_display(disp, encoder.platform_formats->dev_type, output_name, config_autoselect);
@@ -5375,13 +5384,29 @@ namespace video {
       return false;
     }
 
+    if (shutdown_requested()) {
+      fg.disable();
+      return false;
+    }
+
     // If we're expecting failure, use the autoselect ref config first since that will always succeed
     // if the encoder is available.
     auto max_ref_frames_h264 = expect_failure ? -1 : validate_config(disp, encoder, config_max_ref_frames);
-    auto autoselect_h264 = max_ref_frames_h264 >= 0 ? max_ref_frames_h264 : validate_config(disp, encoder, config_autoselect);
+    auto autoselect_h264 = max_ref_frames_h264;
+    if (max_ref_frames_h264 < 0) {
+      if (shutdown_requested()) {
+        fg.disable();
+        return false;
+      }
+      autoselect_h264 = validate_config(disp, encoder, config_autoselect);
+    }
     if (autoselect_h264 < 0) {
       return false;
     } else if (expect_failure) {
+      if (shutdown_requested()) {
+        fg.disable();
+        return false;
+      }
       // We expected failure, but actually succeeded. Do the max_ref_frames probe we skipped.
       max_ref_frames_h264 = validate_config(disp, encoder, config_max_ref_frames);
     }
@@ -5397,6 +5422,11 @@ namespace video {
     encoder.h264[encoder_t::REF_FRAMES_RESTRICT] = max_ref_frames_h264 >= 0;
     encoder.h264[encoder_t::PASSED] = true;
 
+    if (shutdown_requested()) {
+      fg.disable();
+      return false;
+    }
+
     if (test_hevc) {
       config_max_ref_frames.videoFormat = 1;
       config_autoselect.videoFormat = 1;
@@ -5406,9 +5436,14 @@ namespace video {
 
         // If H.264 succeeded with max ref frames specified, assume that we can count on
         // HEVC to also succeed with max ref frames specified if HEVC is supported.
-        auto autoselect_hevc = (max_ref_frames_hevc >= 0 || max_ref_frames_h264 >= 0) ?
-                                 max_ref_frames_hevc :
-                                 validate_config(disp, encoder, config_autoselect);
+        auto autoselect_hevc = max_ref_frames_hevc;
+        if (max_ref_frames_hevc < 0 && max_ref_frames_h264 < 0) {
+          if (shutdown_requested()) {
+            fg.disable();
+            return false;
+          }
+          autoselect_hevc = validate_config(disp, encoder, config_autoselect);
+        }
 
         for (auto [validate_flag, encoder_flag] : packet_deficiencies) {
           encoder.hevc[encoder_flag] = (max_ref_frames_hevc & validate_flag && autoselect_hevc & validate_flag);
@@ -5425,6 +5460,11 @@ namespace video {
       encoder.hevc.capabilities.reset();
     }
 
+    if (shutdown_requested()) {
+      fg.disable();
+      return false;
+    }
+
     if (test_av1) {
       config_max_ref_frames.videoFormat = 2;
       config_autoselect.videoFormat = 2;
@@ -5434,9 +5474,14 @@ namespace video {
 
         // If H.264 succeeded with max ref frames specified, assume that we can count on
         // AV1 to also succeed with max ref frames specified if AV1 is supported.
-        auto autoselect_av1 = (max_ref_frames_av1 >= 0 || max_ref_frames_h264 >= 0) ?
-                                max_ref_frames_av1 :
-                                validate_config(disp, encoder, config_autoselect);
+        auto autoselect_av1 = max_ref_frames_av1;
+        if (max_ref_frames_av1 < 0 && max_ref_frames_h264 < 0) {
+          if (shutdown_requested()) {
+            fg.disable();
+            return false;
+          }
+          autoselect_av1 = validate_config(disp, encoder, config_autoselect);
+        }
 
         for (auto [validate_flag, encoder_flag] : packet_deficiencies) {
           encoder.av1[encoder_flag] = (max_ref_frames_av1 & validate_flag && autoselect_av1 & validate_flag);
@@ -5453,6 +5498,11 @@ namespace video {
       encoder.av1.capabilities.reset();
     }
 
+    if (shutdown_requested()) {
+      fg.disable();
+      return false;
+    }
+
     // Test HDR and YUV444 support
     // M1b S1-09（§C.6 第 3 點）：VR 一律 8-bit SDR 4:2:0，不測 HDR／YUV444，旗標明確清掉
     // （上面的 capabilities.set() 會讓沒測的旗標殘留 true）。
@@ -5463,6 +5513,10 @@ namespace video {
       }
       // §VR-10BIT（2026-10-08）：VR 來源不是 HDR，但可以用 10-bit 編碼（HEVC Main10、SDR）。只測 HEVC 4:2:0。
       if (encoder.hevc[encoder_t::PASSED]) {
+        if (shutdown_requested()) {
+          fg.disable();
+          return false;
+        }
         auto config_vr_10bit = config_autoselect;
         config_vr_10bit.videoFormat = 1;
         config_vr_10bit.dynamicRange = 1;
@@ -5471,6 +5525,10 @@ namespace video {
         BOOST_LOG(info) << "[VIPLE-VR-ENC] probe: HEVC 10-bit "sv << (encoder.hevc[encoder_t::DYNAMIC_RANGE] ? "supported"sv : "not supported"sv);
       }
     } else {
+      if (shutdown_requested()) {
+        fg.disable();
+        return false;
+      }
       // H.264 is special because encoders may support YUV 4:4:4 without supporting 10-bit color depth
       if (encoder.flags & YUV444_SUPPORT) {
         config_t config_h264_yuv444 {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 1};
@@ -5478,6 +5536,11 @@ namespace video {
                                           validate_config(disp, encoder, config_h264_yuv444) >= 0;
       } else {
         encoder.h264[encoder_t::YUV444] = false;
+      }
+
+      if (shutdown_requested()) {
+        fg.disable();
+        return false;
       }
 
       const config_t generic_hdr_config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, 1, 1, 0};
@@ -5498,6 +5561,9 @@ namespace video {
 
         auto encoder_codec_name = encoder.codec_from_config(config).name;
 
+        if (shutdown_requested()) {
+          return;
+        }
         // Test 4:4:4 HDR first. If 4:4:4 is supported, 4:2:0 should also be supported.
         config.chromaSamplingType = 1;
         if ((encoder.flags & YUV444_SUPPORT) && disp->is_codec_supported(encoder_codec_name, config) && validate_config(disp, encoder, config) >= 0) {
@@ -5508,6 +5574,9 @@ namespace video {
           flag_map[encoder_t::YUV444] = false;
         }
 
+        if (shutdown_requested()) {
+          return;
+        }
         // Test 4:2:0 HDR
         config.chromaSamplingType = 0;
         if (disp->is_codec_supported(encoder_codec_name, config) && validate_config(disp, encoder, config) >= 0) {
@@ -5521,7 +5590,20 @@ namespace video {
       encoder.h264[encoder_t::DYNAMIC_RANGE] = false;
 
       test_hdr_and_yuv444(encoder.hevc, 1);
+      if (shutdown_requested()) {
+        fg.disable();
+        return false;
+      }
       test_hdr_and_yuv444(encoder.av1, 2);
+      if (shutdown_requested()) {
+        fg.disable();
+        return false;
+      }
+    }
+
+    if (shutdown_requested()) {
+      fg.disable();
+      return false;
     }
 
     // M1b S1-09（§C.6 第 4 點）：VR 形狀驗證。上面的可用性測試用 1920×1080 建 display；沿用它會測到
@@ -5739,8 +5821,12 @@ namespace video {
       if (!rg::interrupted(slept_ms, wake_ms)) {
         return false;
       }
+      const auto shutdown_event = mail::man ? mail::man->event<bool>(mail::shutdown) : nullptr;
       const auto t0 = platf::sleep_clock::awake_ms();
       while (true) {
+        if (shutdown_event && shutdown_event->peek()) {
+          return false;
+        }
         // 網路喚醒的機器螢幕不一定會自己亮：和 display_base_t::init() 一樣請系統開螢幕，只列舉的話可能等不到
         SetThreadExecutionState(ES_DISPLAY_REQUIRED);
         // 和探測同一套條件：DXGI 列得到、附在桌面上、真的能擷取；指定了顯示器就要是那一台
@@ -5753,7 +5839,13 @@ namespace video {
         const auto waited = platf::sleep_clock::awake_ms() - t0;
         const auto next = rg::next(ready, waited, budget_ms);
         if (next == rg::wait_e::again) {
-          std::this_thread::sleep_for(std::chrono::milliseconds(rg::k_poll_ms));
+          if (shutdown_event) {
+            if (shutdown_event->view(std::chrono::milliseconds(rg::k_poll_ms))) {
+              return false;
+            }
+          } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(rg::k_poll_ms));
+          }
           continue;
         }
         budget_ms = std::max<int64_t>(0, budget_ms - waited);
@@ -5982,6 +6074,9 @@ namespace video {
     }
 
     const int rc = probe_encoders_locked(capture_source, shape, vr_cache, full_slept_base, wait_budget_ms, false);
+    if (mail::man && mail::man->event<bool>(mail::shutdown)->peek()) {
+      return rc;
+    }
     const auto slept_ms = full_slept_base ? slept_total_ms() - *full_slept_base : 0;
     if (!rg::redo_full(full_slept_base.has_value(), slept_ms, false)) {
       return rc;
@@ -5989,6 +6084,9 @@ namespace video {
     // 完整探測跑到一半系統睡著：醒來時顯示器還沒回來，前面的編碼器可能已經被誤判成不能用。整個重來一次
     BOOST_LOG(warning) << "[VIPLE-PROBE-SLEEP] the system slept for "sv << slept_ms << " ms during the encoder probe (rc="sv << rc << "); probing again"sv;
     wait_for_display_after_wake(*full_slept_base, wait_budget_ms);
+    if (mail::man && mail::man->event<bool>(mail::shutdown)->peek()) {
+      return rc;
+    }
     return probe_encoders_locked(capture_source, shape, vr_cache, full_slept_base, wait_budget_ms, true);
   }
 
@@ -5996,6 +6094,14 @@ namespace video {
     const bool vr_probe = capture_source == 1;
     const auto probe_t0 = std::chrono::steady_clock::now();  // §LAUNCH-FAST：完整探測花多久（存進快取，命中時估算省了多少）
     g_probe_failure.store(probe_failure_e::none, std::memory_order_relaxed);
+    const auto shutdown_event = mail::man ? mail::man->event<bool>(mail::shutdown) : nullptr;
+    auto shutdown_requested = [&]() {
+      return shutdown_event && shutdown_event->peek();
+    };
+    if (shutdown_requested()) {
+      full_slept_base.reset();
+      return -1;
+    }
     // M1b S1-09（§C.6 第 2 點）：VR 探測不碰 output（只在 adapter 上建 device），不受「沒有 active
     // 顯示器時探測會弄壞 DXGI」的閘門限制。UNVERIFIED：headless 且完全沒有 active 顯示器時
     // D3D11CreateDevice＋NVENC 是否安全（host 有 HDMI 誘騙器，無法自然重現）。
@@ -6060,10 +6166,10 @@ namespace video {
 
     // Restart encoder selection
     full_slept_base = slept_total_ms();  // §PROBE-SLEEP：前面複驗時睡掉的不算，只看完整探測這一段
-    const auto shutdown_event = mail::man ? mail::man->event<bool>(mail::shutdown) : nullptr;
-    auto shutdown_requested = [&]() {
-      return shutdown_event && shutdown_event->peek();
-    };
+    if (shutdown_requested()) {
+      full_slept_base.reset();
+      return -1;
+    }
     bool stopped = false;
     auto previous_encoder = chosen_encoder;
     chosen_encoder = nullptr;
@@ -6199,11 +6305,14 @@ namespace video {
       });
     }
 
+    if (stopped || shutdown_requested()) {
+      // §STARTUP-STOP（LD-005）：探測途中已要求停止，不報致命錯誤也不寫快取，下次啟動重新探測
+      chosen_encoder = nullptr;
+      full_slept_base.reset();
+      return -1;
+    }
+
     if (chosen_encoder == nullptr) {
-      if (stopped || shutdown_requested()) {
-        full_slept_base.reset();
-        return -1;
-      }
       BOOST_LOG(fatal) << "Unable to find display or encoder during startup."sv;
       g_probe_failure.store(probe_failure_e::encoder, std::memory_order_relaxed);
       // VipleStream §K.dd.select: 判斷「使用者有沒有手動指定顯示器」要看 raw config，

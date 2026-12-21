@@ -447,3 +447,36 @@ TEST(CtrlBye, RejectsSwappedAndNearValues) {
   EXPECT_FALSE(bg::is_client_bye(bg::k_enet_bye_user ^ 1u));
   EXPECT_FALSE(bg::is_client_bye(bg::k_enet_bye_user + 1u));
 }
+
+// ── §CTRL-BYE（第二條路）：VIPLE_CTRL_BYE_PTYPE 訊息驗證 ────────────────────
+
+TEST(CtrlByeMsg, AcceptsEncryptedValidPayload) {
+  EXPECT_EQ(bg::VIPLE_CTRL_BYE_PTYPE, 0x5513u);
+  const uint8_t le_bye[4] = {0x51u, 0x4Cu, 0x50u, 0x56u};
+  EXPECT_TRUE(bg::is_client_bye_msg(true, le_bye, sizeof(le_bye)));
+  const uint8_t le_bye_extra[6] = {0x51u, 0x4Cu, 0x50u, 0x56u, 0x00u, 0x00u};
+  EXPECT_TRUE(bg::is_client_bye_msg(true, le_bye_extra, sizeof(le_bye_extra)));
+}
+
+TEST(CtrlByeMsg, RejectsUnauthenticated) {
+  const uint8_t le_bye[4] = {0x51u, 0x4Cu, 0x50u, 0x56u};
+  EXPECT_FALSE(bg::is_client_bye_msg(false, le_bye, sizeof(le_bye)));
+}
+
+TEST(CtrlByeMsg, RejectsNullOrShortPayload) {
+  const uint8_t le_bye[4] = {0x51u, 0x4Cu, 0x50u, 0x56u};
+  EXPECT_FALSE(bg::is_client_bye_msg(true, nullptr, 4u));
+  EXPECT_FALSE(bg::is_client_bye_msg(true, le_bye, 0u));
+  EXPECT_FALSE(bg::is_client_bye_msg(true, le_bye, 1u));
+  EXPECT_FALSE(bg::is_client_bye_msg(true, le_bye, 2u));
+  EXPECT_FALSE(bg::is_client_bye_msg(true, le_bye, 3u));
+}
+
+TEST(CtrlByeMsg, RejectsWrongMagicOrEndian) {
+  const uint8_t zero[4] = {0x00u, 0x00u, 0x00u, 0x00u};
+  const uint8_t be_bye[4] = {0x56u, 0x50u, 0x4Cu, 0x51u};  // big-endian
+  const uint8_t near_bye[4] = {0x50u, 0x4Cu, 0x50u, 0x56u};  // XOR 1
+  EXPECT_FALSE(bg::is_client_bye_msg(true, zero, sizeof(zero)));
+  EXPECT_FALSE(bg::is_client_bye_msg(true, be_bye, sizeof(be_bye)));
+  EXPECT_FALSE(bg::is_client_bye_msg(true, near_bye, sizeof(near_bye)));
+}

@@ -218,3 +218,98 @@ TEST(LogdropExitKind, StartupStage) {
   EXPECT_EQ(startup_stage(c + "[t]: Info: Trying encoder [nvenc]\n[t]: Info: Found H.264 encoder: h264_nvenc [nvenc]\n"), "encoders-done");
   EXPECT_EQ(startup_stage(c + "[t]: Info: Trying encoder [<Weird>]\n"), "encoder-unknown");
 }
+
+TEST(LogdropExitKind, LogEvidenceHelpers) {
+  EXPECT_TRUE(log_has_stop_request("[2026-12-21 10:00:00.123]: Info: [VIPLE-STARTUP-STOP] stop requested during encoder-probe - skipping the rest of startup\n"));
+  EXPECT_TRUE(log_has_stop_request("[2026-12-21 10:00:00.123]: Info: [VIPLE-LOGDROP] stop requested during startup (signal 15)\r\n"));
+  EXPECT_TRUE(log_has_stop_request("[2026-12-21 10:00:00.123]: Info: Terminate handler called\n"));
+  EXPECT_TRUE(log_has_stop_request("[2026-12-21 10:00:00.123]: Info: Interrupt handler called\n"));
+  EXPECT_TRUE(log_has_stop_request("[2026-12-21 10:00:00.123]: Info: Console closed handler called\n"));
+
+  // 非時間戳、等級不符、設定值子字串或前後多餘字元都不採信
+  EXPECT_FALSE(log_has_stop_request(""));
+  EXPECT_FALSE(log_has_stop_request("[VIPLE-STARTUP-STOP] stop requested during encoder-probe - skipping the rest of startup\n"));
+  EXPECT_FALSE(log_has_stop_request("[2026-12-21 10:00:00.123]: Debug: Terminate handler called\n"));
+  EXPECT_FALSE(log_has_stop_request("[2026-12-21 10:00:00.123]: Info: config: 'note' = Terminate handler called\n"));
+  EXPECT_FALSE(log_has_stop_request("[2026-12-21 10:00:00.123]: Info: Terminate handler called extra\n"));
+
+  EXPECT_TRUE(log_has_forced_shutdown("[2026-12-21 10:00:10.000]: Fatal: [VIPLE-SHUTDOWN] forced: main thread stuck at step=locals-teardown\n"));
+  EXPECT_TRUE(log_has_forced_shutdown("[2026-12-21 10:00:10.000]: Fatal: 10 seconds passed, yet VipleStream-Server's still running: Forcing shutdown\r\n"));
+  EXPECT_FALSE(log_has_forced_shutdown("[2026-12-21 10:00:10.000]: Info: [VIPLE-SHUTDOWN] forced: fake\n"));
+
+  EXPECT_TRUE(log_has_http_init_failed("[2026-12-21 10:00:02.000]: Fatal: HTTP interface failed to initialize\n"));
+  EXPECT_FALSE(log_has_http_init_failed("[2026-12-21 10:00:02.000]: Error: HTTP interface failed to initialize\n"));
+  EXPECT_FALSE(log_has_http_init_failed("[2026-12-21 10:00:02.000]: Fatal: HTTP interface failed to initialize extra\n"));
+}
+
+TEST(LogdropExitKind, StartupStopInLogLinuxAndWindows) {
+  auto run_ex = [](std::string_view phase, std::string_view how, const svc_record_t *rec, std::int64_t ran_s, bool stop_in_log, bool forced_in_log = false, bool http_fail_in_log = false) {
+    input_t in;
+    in.phase = phase;
+    in.how = how;
+    in.marker_pid = 4242;
+    in.svc = rec;
+    in.ran_s = ran_s;
+    in.stop_in_log = stop_in_log;
+    in.forced_in_log = forced_in_log;
+    in.http_init_failed_in_log = http_fail_in_log;
+    return classify(in);
+  };
+
+  // Linux（無 svc 記錄）啟動途中收到 SIGTERM／SIGINT 且 log 有停止要求行 → 不上傳
+  auto v = run_ex("startup", "", nullptr, 1, true);
+  EXPECT_EQ(v.kind, kind_e::stop_requested);
+  EXPECT_EQ(v.cause, "stop-in-log");
+  EXPECT_TRUE(trigger_of(v.kind).empty());
+
+  // Linux 收到停止要求後 10 秒卡住強制結束 → 留著上傳（startup-interrupted）
+  v = run_ex("startup", "", nullptr, 12, true, true);
+  EXPECT_EQ(v.kind, kind_e::startup_interrupted);
+  EXPECT_EQ(v.cause, "stop-forced");
+
+  // Linux 啟動拖太久才被停 → 留著上傳
+  v = run_ex("startup", "", nullptr, kSlowStartupSec, true);
+  EXPECT_EQ(v.kind, kind_e::startup_interrupted);
+  EXPECT_EQ(v.cause, "slow-startup");
+
+  // Linux 真當機／SIGKILL／斷電（沒有停止要求行）→ 照舊 startup-interrupted
+  v = run_ex("startup", "", nullptr, 1, false);
+  EXPECT_EQ(v.kind, kind_e::startup_interrupted);
+  EXPECT_EQ(v.cause, "no-record");
+
+  // stopping 階段搭配 log 內的強制結束行 → startup-interrupted
+  v = run_ex("stopping", "in-startup,sigterm", nullptr, 12, true, true);
+  EXPECT_EQ(v.kind, kind_e::startup_interrupted);
+  EXPECT_EQ(v.cause, "stop-forced");
+
+  // Windows self-exit：非錯誤碼且 log 有停止要求行 → stop-requested
+  const auto normal_self = svc(4242, "self-exit", "", true, 0);
+  v = run_ex("startup", "", &normal_self, 1, true);
+  EXPECT_EQ(v.kind, kind_e::stop_requested);
+  EXPECT_EQ(v.cause, "stop-in-log");
+
+  // Windows self-exit：存取違規 + 有停止要求行 → 收尾出錯（startup-interrupted）
+  const auto av = svc(4242, "self-exit", "", true, 0xC0000005u);
+  v = run_ex("startup", "", &av, 1, true);
+  EXPECT_EQ(v.kind, kind_e::startup_interrupted);
+  EXPECT_EQ(v.cause, "stop-fault");
+
+  // Windows self-exit：存取違規 + 無停止要求行 → 照舊當機
+  v = run_ex("startup", "", &av, 1, false);
+  EXPECT_EQ(v.kind, kind_e::crash);
+  EXPECT_EQ(v.cause, "self-exit-fault");
+
+  // 包裝程式停止但 log 記到 10 秒強制結束 → 留著上傳
+  const auto stop_ok = svc(4242, "stop", "ctrl-c", true, 0);
+  v = run_ex("startup", "", &stop_ok, 12, true, true);
+  EXPECT_EQ(v.kind, kind_e::startup_interrupted);
+  EXPECT_EQ(v.cause, "stop-forced");
+
+  // 真的 HTTP 初始化失敗不被停止訊號蓋掉 → 照舊當機
+  v = run_ex("startup", "", nullptr, 2, true, false, true);
+  EXPECT_EQ(v.kind, kind_e::crash);
+  EXPECT_EQ(v.cause, "http-init-failed");
+  v = run_ex("stopping", "in-startup,sigterm", nullptr, 2, true, false, true);
+  EXPECT_EQ(v.kind, kind_e::crash);
+  EXPECT_EQ(v.cause, "phase-stopping");
+}

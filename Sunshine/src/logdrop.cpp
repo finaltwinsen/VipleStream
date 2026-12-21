@@ -1387,6 +1387,9 @@ namespace logdrop {
       in.marker_pid = f.marker.pid;
       in.svc = &svc;
       in.ran_s = f.ran_s;
+      in.stop_in_log = logdrop_exitkind::log_has_stop_request(sel.choice.run);
+      in.forced_in_log = logdrop_exitkind::log_has_forced_shutdown(sel.choice.run);
+      in.http_init_failed_in_log = logdrop_exitkind::log_has_http_init_failed(sel.choice.run);
       f.verdict = logdrop_exitkind::classify(in);
       f.startup_like = f.marker.phase == "startup" ||
                        (f.marker.phase == "stopping" && logdrop_exitkind::how_has(f.marker.how, logdrop_exitkind::kHowInStartup));

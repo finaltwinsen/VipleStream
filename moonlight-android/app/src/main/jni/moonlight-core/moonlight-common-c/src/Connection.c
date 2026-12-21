@@ -152,6 +152,8 @@ static void stopConnectionInternal(enet_uint32 disconnectData) {
         Limelog("done\n");
     }
     if (stage == STAGE_CONTROL_STREAM_START) {
+        // §CTRL-BYE：若 ENet 已斷（或已繞道 QUIC），趁多連線與控制加密狀態尚未拆除先從替代通道告知主機
+        sendControlByeFallback(disconnectData);
         // §VR-MULTILINK：影像與音訊的接收執行緒到這裡都已經停了
         vrmlStop();
         Limelog("Stopping control stream...");

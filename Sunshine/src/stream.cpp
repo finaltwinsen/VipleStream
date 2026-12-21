@@ -6492,6 +6492,19 @@ namespace stream {
     g_graceful_notify_req.store(true, std::memory_order_release);
   }
 
+  /// §CTRL-BYE：處理從替代控制通道（QUIC 控制備援或 VR／平面多連線）收到的正常離開訊息（0x5513）。
+  /// 呼叫端須傳入這條訊息是否已通過加密／認證；通過檢查且場次仍在 RUNNING 時立即收場。
+  static void handle_client_bye_message(session_t *session, const std::string_view &payload, bool encrypted_and_auth, const char *via) {
+    if (!::bcast_guard::is_client_bye_msg(encrypted_and_auth, payload.data(), payload.size())) {
+      return;
+    }
+    if (session->state.load(std::memory_order_acquire) != session::state_e::RUNNING) {
+      return;
+    }
+    BOOST_LOG(info) << "[VIPLE-CTRL-BYE] client ended the session - closing now (via "sv << via << ')';
+    session::stop(*session);
+  }
+
   void controlBroadcastThread(control_server_t *server) {
     server->map(packetTypes[IDX_PERIODIC_PING], [](session_t *session, const std::string_view &payload) {
       BOOST_LOG(verbose) << "type [IDX_PERIODIC_PING]"sv;
@@ -6538,6 +6551,13 @@ namespace stream {
 
     server->map(packetTypes[IDX_START_B], [&](session_t *session, const std::string_view &payload) {
       BOOST_LOG(debug) << "type [IDX_START_B]"sv;
+    });
+
+    // §CTRL-BYE：ENet 控制連線不可用時，client 改走 QUIC 控制備援（flow 0x04）送來的正常離開訊息。
+    // 僅接受加密控制串流（controlProtocolType == 13 時 control_server_t::call 必先經 IDX_ENCRYPTED 解密驗證與防重放）。
+    server->map(::bcast_guard::VIPLE_CTRL_BYE_PTYPE, [](session_t *session, const std::string_view &payload) {
+      const bool encrypted_and_auth = (session->config.controlProtocolType == 13);
+      handle_client_bye_message(session, payload, encrypted_and_auth, t_ctrl_via_quic ? "quic" : "enet");
     });
 
     server->map(packetTypes[IDX_LOSS_STATS], [&](session_t *session, const std::string_view &payload) {
@@ -10749,6 +10769,10 @@ namespace stream {
             // session 的裸指標：hub 的執行緒在 session::join 裡（hub->stop()）就結束，早於 session 釋放；
             // 沒經過 join 的話，vrLinks 是 session_t 最後一個成員、第一個解構，同樣先停執行緒
             [s = session.get(), vr_state = session->vr](uint8_t, uint16_t ptype, std::string_view payload) {
+              if (ptype == ::bcast_guard::VIPLE_CTRL_BYE_PTYPE) {
+                handle_client_bye_message(s, payload, true, "multilink");  // hub 已做 AES-GCM 解密與防重放
+                return false;
+              }
               if (ptype == VIPLE_VR_PTYPE_TRACKING) {
                 // 到達時間在這條執行緒取（和 control handler 一樣是「一進來就取」）
                 return vr_handle_tracking(*vr_state, payload, false, platf::vr_clock_ticks());
@@ -10797,6 +10821,10 @@ namespace stream {
           // session 的裸指標：和 VR 那個 hub 同樣的生命週期保證（hub 的執行緒在 session::join 的 hub->stop() 就結束；
           // 沒經過 join 時 vrLinks 是 session_t 最後一個成員、第一個解構）
           [s = session.get()](uint8_t, uint16_t ptype, std::string_view payload) {
+            if (ptype == ::bcast_guard::VIPLE_CTRL_BYE_PTYPE) {
+              handle_client_bye_message(s, payload, true, "multilink");  // hub 已做 AES-GCM 解密與防重放
+              return false;
+            }
             if (ptype == VIPLE_VR_PTYPE_C2S) {
               flat_handle_c2s_from_link(s, payload);  // §FLAT-REPAIR：hub 只在協商了連線上的控制訊息時才交過來
             }

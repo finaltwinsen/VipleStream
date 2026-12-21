@@ -65,7 +65,7 @@
 - **Linux 主機協力補幀的後續** — Windows 的 HLSL 可以套用 Linux 那套加速寫法；`pick_device` 只挑第一張獨顯（後來改成每場重新選卡，要確認是否已涵蓋）。〔L329, L443〕
 - **要求的解析度套不上主機顯示器（LD-012，實作在開發分支，審查要修三處，下一版）** — 指定裝置已啟用且列得出模式時會先對齊到模式表。沒指定裝置、裝置還沒啟用、模式表是空的、模式在表裡仍被拒，
   這四種仍會原樣送出或失敗；失敗時看 `[VIPLE-RES] dd mode apply failed …`。〔L249-251〕
-- **探測編碼器途中停服務要 5.6 秒才結束（LD-005，規格已寫好）** — 探測跑完還會註冊 mDNS、跑 UPnP，可以縮短；Linux 分不出停止原因時仍會以 `startup-interrupted` 上傳。〔L641〕
+- **FFmpeg 升到修掉三個弱點的版本（Windows client 與 Linux 主機）** — 每週弱點掃描 12-21 列出 FFmpeg 的 ASF 解多工器、HLS 封裝器、D3D12VA 解 AV1 三個弱點。前兩個沒有編進任何一件產品；D3D12VA 那段在 Windows client 的 n8.1 裡，只因為不選它當解碼路徑才碰不到。Windows client 升到 8.1.4 以上、Linux 主機（固定在 n8.1.2）同樣升一版，重建預編譯檔後要驗三種編碼的解碼。四筆已先登記在基準檔。
 - **檔案上傳的收尾（§XFER-CHUNK，規格已寫好）** — 服務正常結束時沒有主動收掉進行中的上傳，只靠 24 小時後補清；client 網路整個斷掉時，舊連線佔住約 300 秒，而 client 約 31 秒就放棄。〔L453〕
 - **外部 Linux 主機一直判定主機供幀不足（SERVER_LIMITED）** — 推測是事件驅動擷取不補重複幀。交付／實取張數的統計已經有了（`[VIPLE-PORTAL-CAP]`，2.1.14 起），等那台主機更新到含它的版本後看匿名 log。〔L781-782〕
 - **資料夾跨磁碟區移動、來源第一個檔就被鎖住時留下兩份（§MEDIA-XVOL）** — 兩份都完整、不會掉資料；刪除計數分不出空檔與空資料夾，所以目前刻意沒改。〔L883〕
@@ -145,7 +145,7 @@
 - **頭盔 log 上傳** — 驗：指向本機的假收件端上傳一次，測完關回去。〔L849〕
 - **頭盔安裝程式只動自己建的 Steam 捷徑（§SHORTCUT-OWN）** — 驗：頭盔上另放一個指向同一啟動器的捷徑，更新一次，那個捷徑不可改變。〔L830-831〕
 - **雙顯卡的其他幾項** — §VR-DUAL-MV：主機向量與頭盔自己估的畫質比對（含分塊、左右眼交界），和 `vr_fruc_srv = disabled` 同場對照編碼時間；§VR-RT-PACE：GRIP 在 host 重驗過（2.1.90，43 fps、`consist=ok`）：遊戲每 23.0 ms 交一張（3.3 個週期，CPU 的上限，第二張卡只要 4.9 ms），88% 的張數不在格線上，節奏本身穩定（p95 25 ms）。要不要把跟不上的遊戲壓到整數分頻（48 或 36 fps）讓每張都落在格線上，是取捨（少幾張換延遲固定），沒做、也還沒有配戴比較；§VR-RSCALE-TIGHT 的單顯卡 Linux 場次已驗（CachyOS，算圖佔週期 65%，沒有誤降）；§DUAL-QUAD：一款 Vulkan 遊戲。看 `[VIPLE-XR-QUAD]` 的 `other layers` 統計，再決定要不要畫圓柱／天空盒這幾種平面層。
-- **client 正常結束時告訴主機（§CTRL-BYE，2.1.91）** — client 主動停止串流時 ENet 斷線帶一個識別值，主機看到就立刻收場，不再走保留場次的幾條路。頭盔與 Linux client 連 Windows 與 Linux 主機都驗過（12-21，結束的同一毫秒主機印出 `[VIPLE-CTRL-BYE] client ended the session`）。還沒驗：舊 client 連新主機、新 client 連舊主機照舊；QUIC 控制通道那條路這一版沒做。
+- **client 正常結束時告訴主機（§CTRL-BYE，2.1.91）** — client 主動停止串流時 ENet 斷線帶一個識別值，主機看到就立刻收場，不再走保留場次的幾條路。頭盔與 Linux client 連 Windows 與 Linux 主機都驗過（12-21，結束的同一毫秒主機印出 `[VIPLE-CTRL-BYE] client ended the session`）。還沒驗：舊 client 連新主機、新 client 連舊主機照舊；QUIC 控制通道那條路這一版沒做。 2.1.98 加第二條路：ENet 已斷或被 QUIC 繞過時，改從 QUIC 控制備援或多連線送同一個通知（主機 log 結尾 `(via quic|multilink)`）；只有單元測試，實機要在 ENet 斷掉的瞬間結束才走得到，還沒觸發過。
 - **擷取影像開場先建好（§DUAL-RING-EARLY）與留給驅動層的顯示記憶體（§DUAL-VRAM-RESERVE）** — 2.1.74：server 把每眼尺寸附在驅動層設定，驅動層在兩張卡還空著時把擷取影像先建好，
   第一幀直接拿來用；換尺寸時新的建成才放舊的。已驗（頭盔＋host）：桌球、Tiny Flock（同一個行程多個裝置，沒用到的會放掉）、Assetto Corsa Competizione（以前開場約 30 秒改回一張卡，現在整場兩張卡）、
   Dance Dash（135.1 fps）、Sword Trip（129.2 fps）、Toy Trains（132.8 fps）
@@ -245,7 +245,7 @@
 - **主機端修正（R022／R086／SV-R078）** — 一般場次沒有誤報，但修正的三條路都還沒實際走到：控制訊息被重放時要擋下（要注入重放，看 `[VIPLE-CTRL-REPLAY]`）；VR 單一路徑送出卡住會有期限（`[VIPLE-BCAST-STALL] … vr … frame(s) cut`）；按著鍵時斷線再重連，主機要放開那個鍵（`[VIPLE-INPUT] control reconnect: released`）。〔L561-563〕
 - **第二意見審查的修正（§REVIEW-1215 SV）** — 還沒驗：Linux 實機的 KMS／portal 擷取與 EGL 設定檢查；媒體庫刪除／搬移遇到 Windows junction 時不會把目標內容刪掉（沒實際操作過）；絕對座標滑鼠快速連點左鍵後右鍵長按仍有效；檔案上傳收尾寫入失敗要回報錯誤。〔L602-607〕
 - **伺服器審查修正：其他** — 還沒驗：只走 QUIC 的場次控制串流合併；檔案傳輸雙向與超過 30 秒才收完的上傳；PrintScreen 鍵；熱點同名設定檔對不上時沿用；nvprefs 的 0 byte／解析失敗改名 `.bad`，以及未提權執行後再以服務執行；雙卡 layer 的 route A／B 與 `vkGetFenceStatus` 鎖；頭盔場次的 HOLD 重連與定位呼叫的時間基準。〔L630〕
-- **啟動途中被停掉不算當機（LD-005）** — 停服務已驗，差換主控台工作階段與自我更新這兩種情況，下一輪應判 `kind=stop-requested … upload=no`。〔L641〕
+- **啟動途中被要求停止要快點結束（LD-005，§STARTUP-STOP，2.1.98）** — 啟動每個耗時步驟前後檢查停止要求，探測編碼器途中也會提早跳出、不寫快取。Windows 主機實測探測途中停服務約 1 秒結束（原本 5.6 秒），下次啟動沒有當成異常。差：Linux 主機的 systemd stop、換主控台工作階段與自我更新這兩種情況（應判 `kind=stop-requested … upload=no`）、UPnP 探索進行中才被要求停止（最多再等 2 秒）。
 - **停播之後主機要能恢復睡眠（§MEDIA-AWAKE）** — 播放中不睡已驗（Windows 主機）。差：停播 10 分鐘後防睡要求有放掉。〔L578〕
 - **中繼伺服器識別碼競態修正（U092#4）** — 還沒在設了 `relay_url` 的主機上看過。驗：部署後看主機 log 的 `[RELAY] Server UUID`。〔L729〕
 - **主機自我更新的提權強化** — 驗：`update_e2e.sh pre` 通過；單獨執行時不按 UAC 會在換檔前取消；服務裝在含空白的路徑，更新後仍是 Running。〔L827-829〕

@@ -881,6 +881,33 @@ static void testFlatSpecLoss(void) {
     }
 }
 
+// ── §CTRL-BYE（第二條路）──
+static void testCtrlByeFallback(void) {
+    // 非主動停止（連線途中失敗清理）：任何狀態都不送替代通道
+    CHECK(sgCtrlByeFallback(false, true, true, false, true, false, true) == SG_CTRL_BYE_NONE);
+    CHECK(sgCtrlByeFallback(false, true, true, false, false, false, true) == SG_CTRL_BYE_NONE);
+    // 尚未開流：不送替代通道
+    CHECK(sgCtrlByeFallback(true, false, true, false, true, false, true) == SG_CTRL_BYE_NONE);
+    CHECK(sgCtrlByeFallback(true, false, true, false, false, false, true) == SG_CTRL_BYE_NONE);
+    // ENet 正常連線中且沒被 QUIC bypass：交給既有的 ENet disconnect data
+    CHECK(sgCtrlByeFallback(true, true, true, true, true, false, true) == SG_CTRL_BYE_NONE);
+    CHECK(sgCtrlByeFallback(true, true, true, true, false, false, true) == SG_CTRL_BYE_NONE);
+    // ENet 斷線＋QUIC 可用＋加密控制串流：走 QUIC（即使多連線也活著，優先 QUIC）
+    CHECK(sgCtrlByeFallback(true, true, true, false, true, false, false) == SG_CTRL_BYE_QUIC);
+    CHECK(sgCtrlByeFallback(true, true, true, false, true, false, true) == SG_CTRL_BYE_QUIC);
+    // ENet 看起來連著但 QUIC failover 已繞過 ENet：走 QUIC
+    CHECK(sgCtrlByeFallback(true, true, true, true, true, true, false) == SG_CTRL_BYE_QUIC);
+    // ENet 斷線＋QUIC 可用但未加密控制串流：不可走 QUIC（沒多連線就放棄，有多連線就改走多連線）
+    CHECK(sgCtrlByeFallback(true, true, false, false, true, false, false) == SG_CTRL_BYE_NONE);
+    CHECK(sgCtrlByeFallback(true, true, false, false, true, false, true) == SG_CTRL_BYE_MLINK);
+    // ENet 斷線＋沒有 QUIC＋多連線活著：走多連線
+    CHECK(sgCtrlByeFallback(true, true, true, false, false, false, true) == SG_CTRL_BYE_MLINK);
+    CHECK(sgCtrlByeFallback(true, true, false, false, false, false, true) == SG_CTRL_BYE_MLINK);
+    // ENet 斷線＋沒有 QUIC＋沒有多連線（平面單連線或全斷）：送不到
+    CHECK(sgCtrlByeFallback(true, true, true, false, false, false, false) == SG_CTRL_BYE_NONE);
+    CHECK(sgCtrlByeFallback(true, true, true, true, false, true, false) == SG_CTRL_BYE_NONE);
+}
+
 int main(void) {
     testVideoRecent();
     testLinksAlive();
@@ -895,6 +922,7 @@ int main(void) {
     testFecFast();
     testFecFastTimeline();
     testFlatSpecLoss();
+    testCtrlByeFallback();
     printf("timeline model:\n");
     testTimeline();
     testCtrlHostGoneTimeline();
