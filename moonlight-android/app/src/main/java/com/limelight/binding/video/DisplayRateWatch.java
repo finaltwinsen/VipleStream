@@ -21,7 +21,7 @@ public final class DisplayRateWatch {
     /** 一場最多調幾次，避免系統反覆切換更新率時來回改主機幀率。 */
     static final int MAX_CHANGES = 6;
 
-    private final boolean interpolating;
+    private final int ratio;
     private final int originalHostFps;
     private int hostFps;
     private int slowCount;
@@ -33,16 +33,26 @@ public final class DisplayRateWatch {
      * @param interpolating 補幀開著時輸出是主機幀率的兩倍。
      */
     public DisplayRateWatch(int hostFps, boolean interpolating) {
-        this.interpolating = interpolating;
+        this(hostFps, interpolating ? 2 : 1);
+    }
+
+    /**
+     * §FRUC-SRV-3X：補幀輸出是主機幀率的 ratio 倍（兩倍 2、主機協力三倍 3；沒補幀 1）。
+     *
+     * @param hostFps 開場向主機要的幀率。
+     * @param ratio   輸出倍率（>= 1）。
+     */
+    public DisplayRateWatch(int hostFps, int ratio) {
+        this.ratio = ratio >= 1 ? ratio : 1;
         this.originalHostFps = Math.max(0, hostFps);
         this.hostFps = this.originalHostFps;
     }
 
     public int hostFps() { return hostFps; }
 
-    public int outputFps() { return interpolating ? 2 * hostFps : hostFps; }
+    public int outputFps() { return ratio * hostFps; }
 
-    private int originalOutputFps() { return interpolating ? 2 * originalHostFps : originalHostFps; }
+    private int originalOutputFps() { return ratio * originalHostFps; }
 
     /**
      * @param displayHz 這次讀到的螢幕更新率（Display.getRefreshRate()）。
@@ -60,7 +70,7 @@ public final class DisplayRateWatch {
             }
             slowCount = 0;
             final int displayFps = Math.round(displayHz);
-            final int target = interpolating ? displayFps / 2 : displayFps;
+            final int target = displayFps / ratio;
             if (target < MIN_HOST_FPS || target >= hostFps) {
                 return 0;
             }

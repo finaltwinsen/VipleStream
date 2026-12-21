@@ -6,6 +6,8 @@ import android.opengl.*;
 import android.util.Log;
 import android.view.Surface;
 
+import com.limelight.nvstream.jni.MoonBridge;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -65,6 +67,8 @@ public class FrucRenderer implements IFrucBackend {
     // bilinear MV sampling.
     private int filteredMotionFieldTex;
     private int interpFrameTex;
+    // §FRUC-SRV-3X：三倍時第二張補幀輸出（t=2/3）；與 interpFrameTex 成對建立／釋放。
+    private int interpFrameTex2;
 
     // Shaders
     private int oesToRgbaProgram;
@@ -107,6 +111,26 @@ public class FrucRenderer implements IFrucBackend {
     // 畫面貼圖相對 server 擷取座標是否上下顛倒。預設 false；實機若看到垂直方向反了改成 true
     // （上傳向量時把 y 反向、列順序反轉）。詳見 fruc_srv_warp.comp 檔頭。
     private static final boolean SRV_FIELD_FLIP_Y = false;
+
+    // §FRUC-SRV-3X：主機協力三倍狀態（規則在 FrucSrvTriple，跟桌面版 frucsrvtriple.h 一致）。
+    // srvTripleSession：這一場 /launch 原本就向主機要 1/3 幀率（Game 用 activeRatioForUiFps 決定）。
+    // srvOutputFps：畫面目標輸出幀率（退回一般補幀時請主機改送它的 1/2）。
+    private boolean srvTripleSession = false;
+    private int srvOutputFps = 0;
+    private boolean srvTripleDowngraded = false;   // 動態降級成兩倍；主機仍送 1/3
+    private boolean srvGenericFallback = false;    // 已退回一般補幀，主機改要 1/2
+    private int srvRequestedHostFps = 0;           // 上次請主機改送的幀率（避免重複送 requestFpsChange）
+    private int presentRatio = 2;                  // 目前呈現的實際倍率（2 或 3）
+    private static final int SRV_WARP_RING = 60;
+    private final double[] srvWarpMsRing = new double[SRV_WARP_RING];
+    private int srvWarpMsRingIdx = 0;
+    private int srvWarpMsRingFilled = 0;
+    private final FrucSrvTriple.DowngradeState srvDowngradeState = new FrucSrvTriple.DowngradeState();
+    private long srvLastDowngradeMs = 0;
+    private int srvFramesBelowIdle = 0;
+    private static final int SRV_UPGRADE_FRAMES = 300;
+    private static final long SRV_COOLDOWN_MS = 30000L;
+    private static final int SRV_IDLE_FRAMES = 600;
 
     // Cached uniform / attribute locations.
     // glGetUniformLocation does a string→int hash on every call; with the
@@ -198,16 +222,42 @@ public class FrucRenderer implements IFrucBackend {
     /** §FRUC-RATE：主機的出幀率，要在 initialize() 之前設。 */
     public void setSourceFrameRate(int fps) { this.sourceFps = Math.max(0, fps); }
 
-    /** §DISP-RATE-WATCH：串流中主機幀率改了，補幀輸出的節拍跟著改（輸出＝主機幀率×2）。 */
+    /**
+     * §FRUC-SRV-3X：Game 決定這一場向主機要的倍率後，在 initialize() 之前設定。
+     * tripleSession＝這一場原本以三倍起算（主機送 1/3 幀率）；outputFps＝畫面目標輸出幀率。
+     */
+    public void configureSrvTriple(boolean tripleSession, int outputFps) {
+        this.srvTripleSession = tripleSession;
+        this.srvOutputFps = Math.max(0, outputFps);
+        this.presentRatio = tripleSession ? 3 : 2;
+        if (tripleSession) {
+            Log.i(TAG, "[VIPLE-FRUC-SRV] triple session configured (ratio=3x, output "
+                    + this.srvOutputFps + " fps)");
+        }
+    }
+
+    /** 依實際倍率更新輸出每幀間隔（eglPresentationTimeANDROID 用）。 */
+    private void updateVsyncPeriodForRatio(int ratio) {
+        presentRatio = ratio >= 1 ? ratio : 2;
+        if (sourceFps > 0) {
+            this.vsyncPeriodNs = 1_000_000_000L / ((long) presentRatio * sourceFps);
+        }
+    }
+
+    /** §DISP-RATE-WATCH：串流中主機幀率改了，補幀輸出的節拍跟著改（輸出＝主機幀率×實際倍率）。 */
     @Override
     public void onSourceFrameRateChanged(int fps) {
         if (fps <= 0) {
             return;
         }
         this.sourceFps = fps;
-        this.vsyncPeriodNs = 1_000_000_000L / (2L * fps);
+        if (srvTripleSession) {
+            // 三倍場次主機仍送 1/3（動態降級時也一樣）；退回一般補幀後主機改送 1/2。
+            srvOutputFps = srvGenericFallback ? fps * 2 : fps * 3;
+        }
+        updateVsyncPeriodForRatio(presentRatio);
         this.slowDisplayLogged = false;
-        Log.i(TAG, "[VIPLE-REFRESH] interpolation output now " + (2 * fps) + " fps (host " + fps
+        Log.i(TAG, "[VIPLE-REFRESH] interpolation output now " + (presentRatio * fps) + " fps (host " + fps
                 + "): present period " + vsyncPeriodNs + "ns");
     }
 
@@ -258,8 +308,10 @@ public class FrucRenderer implements IFrucBackend {
                         // 交易套用），兩張落在同一個 vsync 時，先到的補幀影像會被真影像取代。舊算法在主機 30 fps、
                         // 面板 60 Hz（Pixel 5 設 60）時用 90 Hz 的 11.1 ms，約三分之一的相位整段丟掉補幀影像；
                         // 120 Hz 面板則是補幀影像只停 8.3 ms、真影像停 25 ms。主機 45 fps 配 90 Hz 時兩種算法相同。
-                        this.vsyncPeriodNs = 1_000_000_000L / (2L * sourceFps);
-                        Log.i(TAG, "[VIPLE-REFRESH] interpolation output " + (2 * sourceFps) + " fps (host " + sourceFps
+                        // §FRUC-SRV-3X：輸出間隔＝主機幀間隔 ÷ 實際倍率（兩倍 1/2、三倍 1/3）。
+                        updateVsyncPeriodForRatio(presentRatio);
+                        Log.i(TAG, "[VIPLE-REFRESH] interpolation output " + (presentRatio * sourceFps)
+                                + " fps (host " + sourceFps
                                 + "): present period " + vsyncPeriodNs + "ns; display now " + d.getRefreshRate()
                                 + " Hz, panel max " + hz + " Hz");
                         return;
@@ -422,6 +474,8 @@ public class FrucRenderer implements IFrucBackend {
 
         // Interpolated output
         interpFrameTex = createRgbaTexture(width, height);
+        // §FRUC-SRV-3X：三倍第二張補幀輸出（t=2/3），跟第一張一起建立。
+        interpFrameTex2 = createRgbaTexture(width, height);
 
         // §FLAT-FRUC-SRV：向量貼圖（RG32F）。先配 1×1 的零向量，實際尺寸由每幀上傳時決定。
         ensureSrvFieldTexture(1, 1);
@@ -654,8 +708,8 @@ public class FrucRenderer implements IFrucBackend {
         // VipleStream v17: Frame gap detection
         long now = android.os.SystemClock.elapsedRealtime();
         long gap = now - lastRenderTimeMs;
-        // Expected interval in ms (30fps=33ms, 60fps=16ms)
-        long expectedMs = 33; // Conservative default for 30fps FRUC input
+        // §FRUC-SRV-3X：預期間隔由實際主機幀率推（原本寫死 33 只適合 30fps 輸入；三倍主機可能只送 30～80fps）。
+        long expectedMs = sourceFps > 0 ? Math.max(1L, Math.round(1000.0 / sourceFps)) : 33L;
         boolean frameLate = (renderFrameCount > 10) && (gap > expectedMs * 2);
         lastRenderTimeMs = now;
         renderFrameCount++;
@@ -677,6 +731,17 @@ public class FrucRenderer implements IFrucBackend {
             return false;
         }
 
+        // §FRUC-SRV-3X：主機協力退回一般補幀／恢復時，用既有的 requestFpsChange 請主機改幀率
+        // （退回要 1/2、恢復要 1/3；只有原本以三倍起算的場次才動作）。動態降級不在此列，主機仍送 1/3。
+        updateSrvHostFps(srvMode);
+        if (srvMode) {
+            // 先收上一幀 warp 的計時並判斷升降級，這一幀的派送計畫才不會用舊狀態。
+            pollSrvTimer();
+        }
+        final boolean srvTripleThisFrame = srvMode && srvTripleSession && !srvTripleDowngraded;
+        // §FRUC-SRV-3X：呈現節拍跟著實際倍率（三倍 1/3、兩倍或降級後 1/2）。
+        updateVsyncPeriodForRatio(srvTripleThisFrame ? 3 : 2);
+
         // §PERF-1113：glGetError 的結果只在開頭幾幀才印，之後不再每幀呼叫四次
         // （多執行緒 GL 驅動上每次都要跟驅動執行緒同步）。
         // 複核（11-13）：傾印那一幀也要查——FrucDumpWriter 之後用 glGetError 判斷讀回有沒有成功，旗標要先清乾淨
@@ -692,7 +757,8 @@ public class FrucRenderer implements IFrucBackend {
 
         if (srvMode) {
             // §FLAT-FRUC-SRV：不跑 ME/median，只照 server 向量位移＋混合（向量已在 srvPrepare 上傳好）
-            runSrvWarp();
+            // §FRUC-SRV-3X：三倍時依 WarpPlan 跑兩次 warp（t=1/3、2/3），降級成兩倍跑一次（t=1/2）。
+            runSrvWarp(srvTripleThisFrame);
 
             if (checkGlErrors) {
                 int glErr = GLES31.glGetError();
@@ -751,26 +817,41 @@ public class FrucRenderer implements IFrucBackend {
         // compositor can stage both swaps and only block when actually needed.
         long presentBaseNs = System.nanoTime();
 
-        // Present interpolated frame at "now"
-        blitToScreen(interpFrameTex);
-        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentBaseNs);
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface);
-
-        // Present real frame one vsync later
-        blitToScreen(currFrameTex);
-        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentBaseNs + vsyncPeriodNs);
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+        // §FRUC-SRV-3X：呈現順序由 FrucSrvTriple.buildPresentOrder 決定（Android 只有內插模式：
+        // 2x = Interp1 → Real；3x = Interp1 → Interp2 → Real）。每張間隔 vsyncPeriodNs（主機幀間隔 ÷ 倍率）。
+        final FrucSrvTriple.PresentOrder presentOrder =
+                FrucSrvTriple.buildPresentOrder(true, srvTripleThisFrame, false);
+        for (int i = 0; i < presentOrder.count; i++) {
+            final int tex;
+            switch (presentOrder.order[i]) {
+                case Interp1:
+                    tex = interpFrameTex;
+                    break;
+                case Interp2:
+                    tex = interpFrameTex2;
+                    break;
+                case Real:
+                default:
+                    tex = currFrameTex;
+                    break;
+            }
+            blitToScreen(tex);
+            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface,
+                    presentBaseNs + i * vsyncPeriodNs);
+            EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+        }
 
         // Save current as previous (frame + MV field)
         // §PERF-1113：交換貼圖 id，不搬像素。warp 讀的是 filteredMotionFieldTex，不受 MV 場交換影響。
         swapFrameTextures();
         swapMotionFieldTextures();
 
-        interpolatedCount++;
+        // 三倍每張真實畫面補兩張；兩倍補一張（overlay 的補幀比例也跟著變 200%）。
+        interpolatedCount += presentOrder.count - 1;
 
-        // Track output FPS (2 presents per input frame)
+        // Track output FPS (2 or 3 presents per input frame)
         long fpsNow = System.nanoTime();
-        fpsWindowPresents += 2;
+        fpsWindowPresents += presentOrder.count;
         if (fpsWindowStart == 0) {
             fpsWindowStart = fpsNow;
         } else {
@@ -792,9 +873,9 @@ public class FrucRenderer implements IFrucBackend {
         // §B-DUMP-ANDROID: cycle complete — fence + drain ready slots.
         if (shouldDump) frucDump.commitCycleAndDrainReady();
 
-        // §FLAT-FRUC-SRV：每 10 秒一行統計。預算用這一台螢幕的一幀時間（輸出節拍）。
+        // §FLAT-FRUC-SRV：每 10 秒一行統計。預算用實際倍率下的輸出每幀時間（三倍 1/3、兩倍/降級 1/2）。
         if (FlatMvStore.negotiated) {
-            FlatMvStore.maybeLog(vsyncPeriodNs / 1_000_000.0);
+            FlatMvStore.maybeLog(vsyncPeriodNs / 1_000_000.0, srvTripleThisFrame ? 3 : 2);
         }
 
         return true;
@@ -809,7 +890,7 @@ public class FrucRenderer implements IFrucBackend {
             return;
         }
         final float displayHz = display.getRefreshRate();
-        final int outputFps = 2 * sourceFps;
+        final int outputFps = presentRatio * sourceFps;
         Log.i(TAG, "[VIPLE-REFRESH] streaming: display " + displayHz + " Hz, interpolation output " + outputFps
                 + " fps, measured " + currentOutputFps + " fps");
         if (!slowDisplayLogged && displayHz > 1f && displayHz < outputFps * 0.9f) {
@@ -1074,7 +1155,7 @@ public class FrucRenderer implements IFrucBackend {
         return true;
     }
 
-    private void runSrvWarp() {
+    private void runSrvWarp(boolean effectiveTriple) {
         GLES31.glUseProgram(srvWarpProgram);
 
         GLES31.glActiveTexture(GLES31.GL_TEXTURE0);
@@ -1084,20 +1165,26 @@ public class FrucRenderer implements IFrucBackend {
         GLES31.glActiveTexture(GLES31.GL_TEXTURE2);
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srvFieldTex);
 
-        GLES31.glBindImageTexture(0, interpFrameTex, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA8);
+        // §FRUC-SRV-3X：2x 一張（t=0.5）、3x 兩張（t=1/3、2/3）；信心不足時兩張都套同一個 repeat mode。
+        // Android 目前是內插模式（extrapolate=false、首幀在 frameCount<=1 已直接顯示）。
+        final int repeatMode = srvLowConf ? FrucSrvTriple.MODE_REPEAT_PREVIOUS : 0;
+        final FrucSrvTriple.WarpPlan plan = FrucSrvTriple.buildWarpPlan(
+                effectiveTriple, false, false, repeatMode);
+        srvWarpMode = plan.pass[0].mode;
 
         GLES31.glUniform1ui(srvU_FrameW, width);
         GLES31.glUniform1ui(srvU_FrameH, height);
         GLES31.glUniform1ui(srvU_GridW, srvFieldW);
         GLES31.glUniform1ui(srvU_GridH, srvFieldH);
         GLES31.glUniform2f(srvU_GridCell, srvGridCell, srvGridCellY);
-        GLES31.glUniform1f(srvU_T, 0.5f);
         GLES31.glUniform1f(srvU_Sigma, 0.05f);
-        GLES31.glUniform1ui(srvU_Mode, srvWarpMode);
 
-        pollSrvTimer();
-        final boolean timeThis = srvTimerSupported && srvTimerQuery != 0 && !srvTimerPending && srvWarpMode == 0;
-        final boolean finishSample = !timeThis && srvWarpMode == 0 && (frameCount % 300 == 0);
+        final boolean normalMode = plan.pass[0].mode == FrucSrvTriple.MODE_INTERP;
+        final boolean timeThis = srvTimerSupported && srvTimerQuery != 0 && !srvTimerPending && normalMode;
+        // 沒有 timer query 的三倍場次每幀用 glFinish 取樣（量 CPU 端看到的 warp 時間），才湊得到連續 30 幀的降級判斷；
+        // 兩倍維持原本每 300 幀一次的取樣，不改時序。
+        final boolean finishSample = !timeThis && normalMode
+                && (frameCount % 300 == 0 || (srvTripleSession && !srvTimerSupported));
         long finishT0 = 0;
         if (finishSample) {
             GLES31.glFinish();
@@ -1116,8 +1203,16 @@ public class FrucRenderer implements IFrucBackend {
             }
         }
 
-        GLES31.glDispatchCompute((width + 7) / 8, (height + 7) / 8, 1);
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GLES31.GL_TEXTURE_FETCH_BARRIER_BIT);
+        // 兩次 warp 包在同一個 timer query 裡（量的是合計時間）；輸出分別寫 interpFrameTex / interpFrameTex2。
+        for (int p = 0; p < plan.count; p++) {
+            final int outTex = (p == 0) ? interpFrameTex : interpFrameTex2;
+            GLES31.glBindImageTexture(0, outTex, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA8);
+            GLES31.glUniform1f(srvU_T, plan.pass[p].t);
+            GLES31.glUniform1ui(srvU_Mode, plan.pass[p].mode);
+
+            GLES31.glDispatchCompute((width + 7) / 8, (height + 7) / 8, 1);
+            GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GLES31.GL_TEXTURE_FETCH_BARRIER_BIT);
+        }
 
         if (timeThis && srvTimerSupported) {
             GLES30.glEndQuery(GL_TIME_ELAPSED_EXT);
@@ -1127,6 +1222,128 @@ public class FrucRenderer implements IFrucBackend {
             GLES31.glFinish();
             final double ms = (System.nanoTime() - finishT0) / 1_000_000.0;
             FlatMvStore.noteGpuMs(ms, true);
+            recordSrvWarpTimeSample(ms);
+        }
+    }
+
+    /**
+     * §FRUC-SRV-3X：主機協力退回一般補幀／恢復時請主機改幀率。
+     * 只有原本以三倍起算的場次才動作：退回一般補幀要 1/2，恢復主機協力改回 1/3。
+     */
+    private void updateSrvHostFps(boolean srvMode) {
+        if (!srvTripleSession || srvOutputFps <= 0 || sourceFps <= 0) {
+            return;
+        }
+        if (srvMode) {
+            if (srvGenericFallback) {
+                srvGenericFallback = false;
+                srvTripleDowngraded = false;
+                resetSrvTripleState();
+                srvLastDowngradeMs = 0;
+                requestHostFps(3, "server-assisted restored");
+            }
+            return;
+        }
+        final boolean serverExpected = FlatMvStore.negotiated && srvAvailable && !srvFieldBroken
+                && !FlatMvStore.hostAutoOff && !FlatMvStore.clientAutoOff && !FlatMvStore.fallbackToGeneric;
+        if (serverExpected && !FlatMvStore.sawVectors) {
+            // 還在等第一張向量，先維持 /launch 的 1/3，不要馬上來回改幀率。
+            return;
+        }
+        if (!srvGenericFallback) {
+            srvGenericFallback = true;
+            srvTripleDowngraded = false;
+            resetSrvTripleState();
+            srvLastDowngradeMs = 0;
+            requestHostFps(2, "Generic fallback needs one interp per frame");
+        }
+    }
+
+    private void requestHostFps(int ratio, String why) {
+        final int target = FrucSrvTriple.serverFpsForRatio(srvOutputFps, ratio);
+        if (target <= 0 || target == srvRequestedHostFps) {
+            return;
+        }
+        if (target < FrucStartupPolicy.MIN_FPS_CHANGE || target > FrucStartupPolicy.MAX_FPS_CHANGE) {
+            return;
+        }
+        try {
+            MoonBridge.requestFpsChange(target);
+        } catch (Throwable t) {
+            Log.w(TAG, "[VIPLE-FRUC-SRV] request host fps " + target + " failed: " + t);
+            return;
+        }
+        srvRequestedHostFps = target;
+        sourceFps = target;
+        Log.i(TAG, "[VIPLE-FRUC-SRV] request host fps " + target + " (ratio=" + ratio + "x, " + why + ")");
+    }
+
+    private void resetSrvWarpRing() {
+        srvWarpMsRingIdx = 0;
+        srvWarpMsRingFilled = 0;
+    }
+
+    private void resetSrvTripleState() {
+        resetSrvWarpRing();
+        srvDowngradeState.aboveCount = 0;
+        srvDowngradeState.belowCount = 0;
+        srvFramesBelowIdle = 0;
+    }
+
+    /**
+     * §FRUC-SRV-3X：一筆 srv_warp 時間（三倍時是兩次 dispatch 合計）進來，更新 60 幀 ring，
+     * 滿了之後用 FrucSrvTriple.evaluateDowngrade 判斷要不要 TRIPLE ↔ DUAL。
+     * 門檻與遲滯跟桌面版 frucsrvtriple.h／vkfruc.cpp 相同：30 幀降級、300 幀升回、30 秒或 600 幀 idle 冷卻。
+     */
+    private void recordSrvWarpTimeSample(double ms) {
+        if (!srvTripleSession || !(ms > 0.0) || ms >= 1000.0) {
+            return;
+        }
+        srvWarpMsRing[srvWarpMsRingIdx] = ms;
+        srvWarpMsRingIdx = (srvWarpMsRingIdx + 1) % SRV_WARP_RING;
+        if (srvWarpMsRingFilled < SRV_WARP_RING) {
+            srvWarpMsRingFilled++;
+        }
+        if (srvWarpMsRingFilled < SRV_WARP_RING) {
+            return;
+        }
+        double sum = 0.0;
+        for (int i = 0; i < SRV_WARP_RING; i++) {
+            sum += srvWarpMsRing[i];
+        }
+        final double meanWarpMs = sum / SRV_WARP_RING;
+        final boolean currentlyDowngraded = srvTripleDowngraded;
+        final long now = android.os.SystemClock.uptimeMillis();
+        final long sinceDowngradeMs = (srvLastDowngradeMs > 0 && now >= srvLastDowngradeMs)
+                ? now - srvLastDowngradeMs : Long.MAX_VALUE;
+        if (meanWarpMs < 1.0) {
+            if (srvFramesBelowIdle < SRV_IDLE_FRAMES) {
+                srvFramesBelowIdle++;
+            }
+        } else {
+            srvFramesBelowIdle = 0;
+        }
+        final boolean inCooldown = sinceDowngradeMs < SRV_COOLDOWN_MS
+                && srvFramesBelowIdle < SRV_IDLE_FRAMES;
+        final int streamFps = sourceFps > 0 ? sourceFps : 60;
+        final FrucSrvTriple.DowngradeAction act = FrucSrvTriple.evaluateDowngrade(
+                meanWarpMs, streamFps, currentlyDowngraded, inCooldown,
+                SRV_UPGRADE_FRAMES, srvDowngradeState);
+        if (act == FrucSrvTriple.DowngradeAction.DowngradeToDual) {
+            srvTripleDowngraded = true;
+            resetSrvTripleState();
+            srvLastDowngradeMs = now;
+            Log.i(TAG, "[VIPLE-FRUC-SRV] TRIPLE -> DUAL (ratio=2x, srv_warp mean="
+                    + String.format(java.util.Locale.US, "%.2f", meanWarpMs) + "ms > "
+                    + String.format(java.util.Locale.US, "%.2f", FrucSrvTriple.downgradeThresholdMs(streamFps))
+                    + "ms threshold, " + FrucSrvTriple.kSrvDowngradeFrames + " frames)");
+        } else if (act == FrucSrvTriple.DowngradeAction.UpgradeToTriple) {
+            srvTripleDowngraded = false;
+            resetSrvTripleState();
+            Log.i(TAG, "[VIPLE-FRUC-SRV] DUAL -> TRIPLE (ratio=3x, srv_warp mean="
+                    + String.format(java.util.Locale.US, "%.2f", meanWarpMs) + "ms < "
+                    + String.format(java.util.Locale.US, "%.2f", FrucSrvTriple.upgradeThresholdMs(streamFps))
+                    + "ms threshold, " + SRV_UPGRADE_FRAMES + " frames)");
         }
     }
 
@@ -1166,6 +1383,7 @@ public class FrucRenderer implements IFrucBackend {
         }
         srvTimerZeros = 0;
         FlatMvStore.noteGpuMs(ms, false);
+        recordSrvWarpTimeSample(ms);
     }
 
     private void blitToScreen(int texId) {
@@ -1230,7 +1448,7 @@ public class FrucRenderer implements IFrucBackend {
         motionFieldTex = t;
     }
 
-    // §REVIEW-1215 R037：不修——destroy() 重複呼叫不是 idempotent、也不刪 GL 物件；改銷毀順序要在實機各驅動上驗。
+    // §REVIEW-1215 R037：不修——destroy() 重複呼叫不是 idempotent；既有 GL 物件照舊不刪（§FRUC-SRV-3X 新增的第二張貼圖自行成對釋放）。
     @Override
     public void destroy() {
         logToFile("destroy: frames=" + frameCount + " interpolated=" + interpolatedCount);
@@ -1246,6 +1464,11 @@ public class FrucRenderer implements IFrucBackend {
                 Log.w(TAG, "frucDump.shutdown failed: " + t);
             }
             frucDump = null;
+        }
+        // §FRUC-SRV-3X：第二張補幀貼圖與 initTextures 的建立成對釋放（仍在同一個 EGL context 內）。
+        if (interpFrameTex2 != 0) {
+            GLES31.glDeleteTextures(1, new int[] { interpFrameTex2 }, 0);
+            interpFrameTex2 = 0;
         }
         if (logWriter != null) { logWriter.close(); logWriter = null; }
         if (inputSurface != null) { inputSurface.release(); inputSurface = null; }

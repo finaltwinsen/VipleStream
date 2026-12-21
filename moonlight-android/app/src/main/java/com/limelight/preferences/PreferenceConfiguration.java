@@ -84,6 +84,9 @@ public class PreferenceConfiguration {
     // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀——主機算動態向量、隨影像送來，這台只做位移＋混合。
     private static final String FRUC_SERVER_ASSIST_PREF_STRING = "checkbox_fruc_server_assist";
     private static final boolean DEFAULT_FRUC_SERVER_ASSIST = false;
+    // §FRUC-SRV-3X（2026-12-22）：主機協力三倍補幀（主機只送 1/3 幀率、每張補兩張）；預設兩倍。
+    private static final String FRUC_SERVER_TRIPLE_PREF_STRING = "checkbox_fruc_server_triple";
+    private static final boolean DEFAULT_FRUC_SERVER_TRIPLE = false;
     // VipleStream editorial design variant toggle. false = Safe (quieter
     // editorial grid, smaller masthead), true = Bold (magazine-cover
     // energy, oversized display type). Mirrors the Qt-side
@@ -223,6 +226,7 @@ public class PreferenceConfiguration {
     public int frucQuality;  // 0=Quality, 1=Balanced, 2=Performance
     public boolean frucBackendVulkan;
     public boolean frucServerAssist;  // §FLAT-FRUC-SRV：server 協力補幀（只有補幀開著時才有意義）
+    public boolean frucServerTriple;  // §FRUC-SRV-3X：主機協力三倍（只有 enableFruc && frucServerAssist 時才有意義）
     public boolean enableMpQuic;
     public int mpQuicScheduler;  // 0=Auto, 1=MinRTT, 2=Aggregate, 3=Redundant, 4=ECF  // §I.C.7 — false = GLES (default), true = Vulkan (experimental)
     public boolean designBold; // false = Safe, true = Bold editorial
@@ -768,6 +772,7 @@ public class PreferenceConfiguration {
         }
         config.frucBackendVulkan = prefs.getBoolean(FRUC_BACKEND_VULKAN_PREF_STRING, DEFAULT_FRUC_BACKEND_VULKAN);
         config.frucServerAssist = prefs.getBoolean(FRUC_SERVER_ASSIST_PREF_STRING, DEFAULT_FRUC_SERVER_ASSIST);
+        config.frucServerTriple = prefs.getBoolean(FRUC_SERVER_TRIPLE_PREF_STRING, DEFAULT_FRUC_SERVER_TRIPLE);
         config.enableMpQuic = prefs.getBoolean(ENABLE_MPQUIC_PREF_STRING, DEFAULT_ENABLE_MPQUIC);
         try {
             config.mpQuicScheduler = Integer.parseInt(prefs.getString(MPQUIC_SCHEDULER_PREF_STRING, DEFAULT_MPQUIC_SCHEDULER));

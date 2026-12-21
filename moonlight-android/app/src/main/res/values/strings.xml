@@ -141,6 +141,8 @@
     <string name="summary_fruc_backend_vulkan">Off (default): use OpenGL ES — well-tested across devices. On: use Vulkan compute pipeline — experimental, may thermal-throttle on some devices.</string>
     <string name="title_fruc_server_assist">Server-assisted interpolation</string>
     <string name="summary_fruc_server_assist">The host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends. Needs a VipleStream host that supports it; otherwise the built-in interpolation is used.</string>
+    <string name="title_fruc_server_triple">Triple frame interpolation</string>
+    <string name="summary_fruc_server_triple">The host sends one third of the frame rate and two frames are generated per real frame. Automatically uses double below 90 FPS.</string>
 
     <!-- AppList activity -->
     <string name="applist_connect_msg">Connecting to PC…</string>

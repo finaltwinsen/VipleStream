@@ -449,6 +449,8 @@
     <string name="summary_fruc_backend_vulkan">關閉（預設）：使用 OpenGL ES，已在各種裝置上廣泛驗證。開啟：改用 Vulkan compute pipeline — 實驗性，部分裝置可能因過熱而降頻。</string>
     <string name="title_fruc_server_assist">主機協力補幀</string>
     <string name="summary_fruc_server_assist">主機在編碼前用原始畫面算出動態向量，隨影像一起送來（約 1-5 Mbps）；這台裝置只做位移與混合。需要支援此功能的 VipleStream 主機，否則改用內建補幀。</string>
+    <string name="title_fruc_server_triple">三倍補幀</string>
+    <string name="summary_fruc_server_triple">主機只送三分之一的幀率，每張畫面補兩張。設定幀率低於 90 時自動用兩倍。</string>
     <string-array name="fruc_quality_names">
         <item>高品質 — 最大 motion 搜尋範圍，需要強力 GPU</item>
         <item>標準 — 建議</item>

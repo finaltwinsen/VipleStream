@@ -1,0 +1,209 @@
+package com.limelight.binding.video;
+
+/**
+ * §FRUC-SRV-3X：主機協力補幀三倍的純邏輯（Android 端）。
+ *
+ * 規則刻意跟桌面版 moonlight-qt/app/streaming/frucsrvtriple.h 一致：
+ * 倍率決定、主機幀率、warp 時間位置、呈現順序、降級門檻與遲滯。
+ * 這一類不碰 Android API，單元測試見 FrucSrvTripleTest。
+ */
+public final class FrucSrvTriple {
+    /** 主機最少要送的幀率（低於此值不用三倍）。 */
+    public static final int kMinServerFps = 30;
+
+    /** srv_warp shader 的 mode 值（跟 fruc_srv_warp.comp、桌面版 SrvWarp 相同）。 */
+    public static final int MODE_INTERP = 0;           // 內插：上一張與這一張之間
+    public static final int MODE_EXTRAP = 1;           // 外推：這一張往未來推
+    public static final int MODE_REPEAT_PREVIOUS = 2;  // 信心不足（內插）：重複上一張
+    public static final int MODE_REPEAT_CURRENT = 3;   // 信心不足（外推）：重複這一張
+
+    /** 3x 主機協力動態降級門檻（與桌面版 frucsrvtriple.h 相同）。 */
+    public static final double kSrvDowngradeBudgetFrac = 0.50;
+    public static final double kSrvUpgradeBudgetFrac = 0.18;
+    public static final int kSrvDowngradeFrames = 30;
+
+    private FrucSrvTriple() {
+    }
+
+    /**
+     * 依畫面目標幀率決定主動倍率：要求三倍但 uiFps / 3 &lt; 30（即低於 90 fps）時退回兩倍。
+     * uiFps &lt;= 0（未知或測試）時尊重 tripleWanted 回 3。
+     */
+    public static int activeRatioForUiFps(int uiFps, boolean tripleWanted) {
+        if (!tripleWanted) {
+            return 2;
+        }
+        if (uiFps > 0 && uiFps / 3 < kMinServerFps) {
+            return 2;
+        }
+        return 3;
+    }
+
+    /** 主機協力退回一般補幀／恢復時，要求主機改送的幀率（畫面目標 fps ÷ ratio）。 */
+    public static int serverFpsForRatio(int uiFps, int ratio) {
+        if (uiFps <= 0) {
+            return 0;
+        }
+        return ratio >= 3 ? uiFps / 3 : uiFps / 2;
+    }
+
+    /** 信心不足時要重複哪一張：內插重複上一張，外推重複這一張。 */
+    public static int repeatMode(boolean extrapolate) {
+        return extrapolate ? MODE_REPEAT_CURRENT : MODE_REPEAT_PREVIOUS;
+    }
+
+    public static final class WarpPass {
+        public float t = 0.5f;
+        public int mode = MODE_INTERP;
+    }
+
+    public static final class WarpPlan {
+        public int count = 1;
+        public final WarpPass[] pass = { new WarpPass(), new WarpPass() };
+    }
+
+    /**
+     * 主機協力 srv_warp 每一張真實畫面的派送計畫：
+     *   - 內插：3x 取 t=1/3、2/3；2x 或降級成 2x 取 t=1/2。
+     *   - 外推：3x 取 +1/3、+2/3；2x 取 +1/2。
+     *   - 信心不足（repeatMode != 0）：兩張補幀都套用同一個 repeatMode。
+     *   - 首幀內插（firstFrame && !extrapolate）：沒有前一張可內插，維持直接拷貝（t=0、mode=Extrap）。
+     */
+    public static WarpPlan buildWarpPlan(boolean effectiveTriple, boolean extrapolate,
+                                         boolean firstFrame, int repeatMode) {
+        WarpPlan plan = new WarpPlan();
+        final boolean firstInterpDirect = firstFrame && !extrapolate;
+        final int mode = (repeatMode != 0)
+                ? repeatMode
+                : ((extrapolate || firstInterpDirect) ? MODE_EXTRAP : MODE_INTERP);
+
+        if (effectiveTriple) {
+            plan.count = 2;
+            plan.pass[0].t = firstInterpDirect ? 0.0f : (1.0f / 3.0f);
+            plan.pass[0].mode = mode;
+            plan.pass[1].t = firstInterpDirect ? 0.0f : (2.0f / 3.0f);
+            plan.pass[1].mode = mode;
+        } else {
+            plan.count = 1;
+            plan.pass[0].t = firstInterpDirect ? 0.0f : 0.5f;
+            plan.pass[0].mode = mode;
+        }
+        return plan;
+    }
+
+    public enum PresentSlot {
+        Real,
+        Interp1,
+        Interp2,
+    }
+
+    public static final class PresentOrder {
+        public int count = 1;
+        public final PresentSlot[] order = {
+                PresentSlot.Real, PresentSlot.Real, PresentSlot.Real
+        };
+    }
+
+    /**
+     * 呈現順序：
+     *   - 內插：補幀在真幀之前（2x: Interp1 → Real；3x: Interp1 → Interp2 → Real）
+     *   - 外推：真幀先出再接往未來外推的補幀（2x: Real → Interp1；3x: Real → Interp1 → Interp2）
+     */
+    public static PresentOrder buildPresentOrder(boolean dualPresent, boolean triplePresent,
+                                                 boolean extrapolate) {
+        PresentOrder ord = new PresentOrder();
+        if (!dualPresent) {
+            ord.count = 1;
+            ord.order[0] = PresentSlot.Real;
+            return ord;
+        }
+        if (triplePresent) {
+            ord.count = 3;
+            if (extrapolate) {
+                ord.order[0] = PresentSlot.Real;
+                ord.order[1] = PresentSlot.Interp1;
+                ord.order[2] = PresentSlot.Interp2;
+            } else {
+                ord.order[0] = PresentSlot.Interp1;
+                ord.order[1] = PresentSlot.Interp2;
+                ord.order[2] = PresentSlot.Real;
+            }
+            return ord;
+        }
+        ord.count = 2;
+        if (extrapolate) {
+            ord.order[0] = PresentSlot.Real;
+            ord.order[1] = PresentSlot.Interp1;
+        } else {
+            ord.order[0] = PresentSlot.Interp1;
+            ord.order[1] = PresentSlot.Real;
+        }
+        return ord;
+    }
+
+    /** 輸出每幀預算（毫秒）。streamFps 是主機（真實畫面）幀率。 */
+    public static double outputFrameBudgetMs(int streamFps, int ratio) {
+        final int fps = streamFps > 0 ? streamFps : 60;
+        final int r = ratio >= 1 ? ratio : 2;
+        return 1000.0 / (double) (fps * r);
+    }
+
+    public static double downgradeThresholdMs(int streamFps) {
+        return outputFrameBudgetMs(streamFps, 3) * kSrvDowngradeBudgetFrac;
+    }
+
+    public static double upgradeThresholdMs(int streamFps) {
+        return outputFrameBudgetMs(streamFps, 3) * kSrvUpgradeBudgetFrac;
+    }
+
+    public enum DowngradeAction {
+        Keep,
+        DowngradeToDual,
+        UpgradeToTriple,
+    }
+
+    /** evaluateDowngrade 的計數狀態（對應桌面版傳參考的 aboveCount／belowCount）。 */
+    public static final class DowngradeState {
+        public int aboveCount;
+        public int belowCount;
+    }
+
+    /**
+     * 3x 主機協力動態降級判斷：
+     *   - 未降級且平均值連續超過 downgradeThresholdMs，滿 kSrvDowngradeFrames 次降成兩倍。
+     *   - 已降級、不在冷卻且平均值連續低於 upgradeThresholdMs，滿 upgradeFramesNeeded 次升回三倍。
+     */
+    public static DowngradeAction evaluateDowngrade(double meanWarpMs, int streamFps,
+                                                    boolean currentlyDowngraded, boolean inCooldown,
+                                                    int upgradeFramesNeeded, DowngradeState state) {
+        final double downThresh = downgradeThresholdMs(streamFps);
+        final double upThresh = upgradeThresholdMs(streamFps);
+
+        if (!currentlyDowngraded && meanWarpMs > downThresh) {
+            state.belowCount = 0;
+            if (++state.aboveCount >= kSrvDowngradeFrames) {
+                state.aboveCount = 0;
+                return DowngradeAction.DowngradeToDual;
+            }
+            return DowngradeAction.Keep;
+        }
+
+        if (currentlyDowngraded && !inCooldown && meanWarpMs < upThresh) {
+            state.aboveCount = 0;
+            final int need = upgradeFramesNeeded > 0 ? upgradeFramesNeeded : 1;
+            if (++state.belowCount >= need) {
+                state.belowCount = 0;
+                return DowngradeAction.UpgradeToTriple;
+            }
+            return DowngradeAction.Keep;
+        }
+
+        if (meanWarpMs <= downThresh) {
+            state.aboveCount = 0;
+        }
+        if (meanWarpMs >= upThresh) {
+            state.belowCount = 0;
+        }
+        return DowngradeAction.Keep;
+    }
+}

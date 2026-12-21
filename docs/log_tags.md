@@ -3249,13 +3249,15 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 [VIPLE-REFRESH] interpolation output now <fps> fps (host <fps>): present period <ns>ns                  ← 補幀節拍跟著改
 [VIPLE-REFRESH] an earlier stream saw this display held at <Hz> Hz (panel <Hz> Hz): using <Hz> Hz instead of <Hz>   ← 開場套用上次記下的上限
 ```
-§DISP-RATE-WATCH（2.1.29 起）：每 10 秒讀一次螢幕實際更新率，連續兩次低於輸出 90% 就請主機改成螢幕跟得上的幀率（補幀時是一半），
+§DISP-RATE-WATCH（2.1.29 起）：每 10 秒讀一次螢幕實際更新率，連續兩次低於輸出 90% 就請主機改成螢幕跟得上的幀率（補幀時是 1/實際倍率：兩倍 1/2、主機協力三倍 1/3），
 並記在本機（依面板實體更新率分開），下一場開場就照這個值算；之後看到回升（≥ 原輸出 95%、連續兩次）就恢復並清掉。一場最多改 6 次。
 外接螢幕、VR 模擬、刻意選了比螢幕快的幀率（不補幀）不套。
 - 起因：Android 15 起系統對遊戲類 app 預設限 60 fps，串流畫面出現之前 `Display.getRefreshRate()` 在 90 Hz 面板讀到 45
   （120 Hz 讀到 60）。舊版拿這個值當上限，開補幀再砍半，只向主機要 22 fps；不開補幀時這個值也會送給主機當擷取節拍。
 - `game-default`＝讀值只是遊戲預設，串流畫面投票後會回到挑的模式；`locked`＝比遊戲預設還低，真的被系統鎖住；
   `battery-saver`／`user-peak`＝省電模式或使用者關掉高更新率，而且面板現在確實沒有跑得更快。
+- §FRUC-SRV-3X（Android，2026-12-22）：上面各行的 `interpolation output`／`output` 改印實際倍率算出的幀率（主機協力三倍時是主機 fps × 3），`present period` 是主機幀間隔 ÷ 實際倍率；兩倍時數字與以前相同。
+  另外 Game 啟動行 `[FRUC] Display=<Hz>Hz, target=<fps>FPS, requesting <主機 fps>FPS from server (FRUC 2x|3x)` 與 `[FRUC] bitrate strategy (a): … (<2x|3x> vanilla …)` 的倍率照實際選擇印。
 
 ### 2.0.423 新增（§REVIEW-1204）
 - `[VIPLE-HTTP] (config UI) request handler threw: …`（host，Error）：沒配對、沒登入的請求讓處理常式丟出例外。**記下來就沒事，伺服器繼續服務**（以前整個行程結束）。
@@ -4064,8 +4066,10 @@ client：
 | `[VIPLE-VKFRUC-NVOF] timeline semaphore host functions missing - NVOF disabled` | client `vkfruc.cpp` | §NVOF-TIMELINE：驅動沒有 `vkWaitSemaphores`／`vkSignalSemaphore`，光流失敗時補不了 signal，所以不啟用光流 |
 | `[VIPLE-FRUC-SRV] low-confidence vectors: repeating the current\|previous frame (Vulkan\|D3D11, extrapolate\|interpolate)` | client `vkfruc.cpp`、`d3d11va.cpp` | 主機協力補幀第一次遇到信心不足的向量（快速轉視角、轉場），這一張改成重複真幀；每次執行只寫一次。低延遲模式（extrapolate）要是 `current`，內插要是 `previous` |
 | `[VIPLE-FRUC-SRV] using server-assisted interpolation (interpolate\|extrapolate, no added latency, ratio=2x\|3x) WxH on Vulkan device '...' (vendor 0x....)` | client `vkfruc.cpp` | §FRUC-SRV-3X：Vulkan 主機協力啟動時的模式與倍率（`ratio=2x` 或 `3x`；畫面目標低於 90 fps 時退回 `2x`） |
-| `[VIPLE-FRUC-SRV] client 10s: vectors=… kbps=… interp_used=… interp_lowconf=… interp_blend_fallback=… ratio=2x\|3x interp_per_frame=… gpu_ms=… gap_p95=… expected_ms=… decode_err=… static=…` | client `flatmvstore.cpp` | §FRUC-SRV-3X：每 10 秒一行統計。`ratio` 是目前有效倍率，`interp_per_frame` 是該 10 秒內平均每張真實畫面補了幾張（2x 約 `1.00`、3x 約 `2.00`） |
-| `[VIPLE-FRUC-SRV] TRIPLE -> DUAL (ratio=2x, srv_warp mean=…ms > …ms threshold, 30 frames)`／`DUAL -> TRIPLE (ratio=3x, srv_warp mean=…ms < …ms threshold, N frames)` | client `vkfruc.cpp` | §FRUC-SRV-3X：Vulkan 主機協力三倍下兩次 `srv_warp` 的 GPU 時間連續 30 幀超過預算（3x 輸出幀間隔的 50%）時降成兩倍（主機仍送 1/3 幀率，改補一張於 t=1/2）；負載回落並過冷卻時間後升回三倍 |
+| `[VIPLE-FRUC-SRV] client 10s: vectors=… kbps=… interp_used=… interp_lowconf=… interp_blend_fallback=… ratio=2x\|3x interp_per_frame=… gpu_ms=… gap_p95=… expected_ms=… decode_err=… static=…` | client `flatmvstore.cpp`、Android `FlatMvStore.java` | §FRUC-SRV-3X：每 10 秒一行統計。`ratio` 是目前有效倍率，`interp_per_frame` 是該 10 秒內平均每張真實畫面補了幾張（2x 約 `1.00`、3x 約 `2.00`）。Android 這行沒有 `interp_per_frame`／`gap_p95`／`expected_ms`，但有 `ratio=2x\|3x`（實際呈現倍率）；每輸出幀預算跟著倍率走（三倍 1/3、兩倍或降級後 1/2） |
+| `[VIPLE-FRUC-SRV] TRIPLE -> DUAL (ratio=2x, srv_warp mean=…ms > …ms threshold, 30 frames)`／`DUAL -> TRIPLE (ratio=3x, srv_warp mean=…ms < …ms threshold, N frames)` | client `vkfruc.cpp`、Android `FrucRenderer.java` | §FRUC-SRV-3X：主機協力三倍下兩次 `srv_warp` 的時間連續 30 幀超過預算（3x 輸出幀間隔的 50%）時降成兩倍（主機仍送 1/3 幀率，改補一張於 t=1/2）；負載回落並過冷卻時間後升回三倍。Android 用同一個 `[VIPLE-FRUC-SRV]` 前綴（logcat tag `FRUC`），量測是 60 幀 ring 的 timer query（沒有 timer query 時三倍每幀用 glFinish CPU 取樣），升回要 300 幀且不在 30 秒冷卻內 |
+| `[VIPLE-FRUC-SRV] triple session configured (ratio=3x, output N fps)` | Android `FrucRenderer.java` | §FRUC-SRV-3X：Android 這一場以三倍起算（主機送 1/3 幀率、畫面目標輸出 N fps）；只會在勾了三倍且設定幀率 ≥ 90 的場次出現一次 |
+| `[VIPLE-FRUC-SRV] request host fps N (ratio=2x\|3x, Generic fallback needs one interp per frame\|server-assisted restored)` | Android `FrucRenderer.java` | §FRUC-SRV-3X：Android 主機協力被自動停用／逾時退回一般補幀時，用 `MoonBridge.requestFpsChange` 請主機改送畫面目標的 1/2（`ratio=2x`）；主機恢復時改回 1/3（`ratio=3x`, `server-assisted restored`）。只有原本以三倍起算的場次才會印；動態降級 TRIPLE→DUAL 不會改主機幀率 |
 | `[VIPLE-FRUC-SRV] video area in the WxH interpolation texture: x,y - x,y (window WxH, stream WxH)` | client `d3d11va.cpp` | §FRUC-VIDEO-RECT：影片在補幀貼圖上的範圍（視窗比例跟串流不同時四周是黑邊），向量以這個範圍換算；範圍改變時才寫 |
 | `[VIPLE-VKFRUC] <位置>: vkAcquireNextImageKHR failed (N) (#M)` | client `vkfruc.cpp` | 拿不到 swapchain image，而且不是 swapchain 失效（例如裝置遺失）。前 3 次與之後每 600 次寫一行；取代原本各路徑的 `acquire interp imgA failed`、`K.3 AcquireNextImage(A) failed` |
 

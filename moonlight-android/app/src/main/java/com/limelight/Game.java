@@ -17,6 +17,7 @@ import com.limelight.binding.input.virtual_controller.VirtualController;
 import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.DisplayRateMemo;
 import com.limelight.binding.video.FrucFailureMemo;
+import com.limelight.binding.video.FrucSrvTriple;
 import com.limelight.binding.video.FrucStartupPolicy;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
@@ -958,15 +959,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         int chosenFrameRate = prefConfig.fps;
 
-        // VipleStream: FRUC auto-adapt FPS to display refresh rate, then halve for server.
+        // VipleStream: FRUC auto-adapt FPS to display refresh rate, then divide for server.
         // Bitrate strategy (a): total stream bitrate stays at the user-configured value
         // (prefConfig.bitrate), passed unmodified to setBitrate() below. Because the server
-        // is asked for half the FPS, this implicitly doubles the per-frame bitrate budget,
-        // which is exactly what FRUC wants — better source frame quality means better
-        // motion vectors and warps. Do NOT scale prefConfig.bitrate here without re-deriving
-        // strategy (a/b/c) from docs/TODO.md §F? — see logged effective per-frame bitrate.
+        // is asked for 1/2 (or 1/3 with §FRUC-SRV-3X) of the FPS, this implicitly raises the
+        // per-frame bitrate budget, which is exactly what FRUC wants — better source frame
+        // quality means better motion vectors and warps. Do NOT scale prefConfig.bitrate here
+        // without re-deriving strategy (a/b/c) from docs/TODO.md §F? — see logged effective
+        // per-frame bitrate.
         // §FRUC-RATE：螢幕把目標壓到 50 以下時改成不補幀。/launch 的幀率要跟著實際要的幀率（見 setLaunchRefreshRate）。
         boolean frucDirectFallback = false;
+        int frucRatio = 2;
         // §FRUC-FULLFPS-ANDROID（2026-12-14）：補幀確定起不來（GLES 不到 3.1、又不會先試 Vulkan）就不砍半。
         // 補幀是在 /launch 之後設定解碼器時才建立，原本失敗時主機已經只送一半（12-13 模擬器實測 90 Hz 只剩 45 fps）。
         // 這裡當成這一場沒開補幀（prefConfig 是這個 Activity 的副本，不寫回設定）；/launch 之後才失敗的由解碼器補救。
@@ -993,18 +996,24 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         + chosenFrameRate + " FPS directly");
             }
             else {
-                // Server gets half — FRUC doubles it back
-                chosenFrameRate = frucTargetFps / 2;
+                // §FRUC-SRV-3X：只有主機協力＋勾了三倍＋目標幀率 / 3 >= 30 時才要主機送 1/3，否則照舊 1/2。
+                // 倍率決定抽在 FrucSrvTriple，跟桌面版 frucsrvtriple.h 同一套規則。
+                final boolean srvTripleWanted = prefConfig.frucServerAssist && prefConfig.frucServerTriple;
+                frucRatio = FrucSrvTriple.activeRatioForUiFps(frucTargetFps, srvTripleWanted);
+                chosenFrameRate = frucTargetFps / frucRatio;
                 frucOutputFps = frucTargetFps;
                 // §FRUC-FULLFPS-ANDROID：補幀在 /launch 之後才失敗時，解碼器用這個值請主機改送全幀
                 decoderRenderer.setFrucFullFps(frucTargetFps);
+                decoderRenderer.setFrucActiveRatio(frucRatio);
                 int perFrameKbits = chosenFrameRate > 0 ? prefConfig.bitrate / chosenFrameRate : 0;
                 int vanillaPerFrameKbits = frucTargetFps > 0 ? prefConfig.bitrate / frucTargetFps : 0;
                 LimeLog.info("[FRUC] Display=" + roundedRefreshRate + "Hz, target=" + frucTargetFps
-                             + "FPS, requesting " + chosenFrameRate + "FPS from server (FRUC 2x)");
+                             + "FPS, requesting " + chosenFrameRate + "FPS from server (FRUC "
+                             + frucRatio + "x)");
                 LimeLog.info("[FRUC] bitrate strategy (a): total=" + prefConfig.bitrate + "kbps unchanged, "
                              + "effective per-frame=" + perFrameKbits + "kbits "
-                             + "(2x vanilla " + vanillaPerFrameKbits + "kbits @ " + frucTargetFps + "FPS)");
+                             + "(" + frucRatio + "x vanilla " + vanillaPerFrameKbits + "kbits @ "
+                             + frucTargetFps + "FPS)");
             }
         }
         if (prefConfig.framePacing == PreferenceConfiguration.FRAME_PACING_CAP_FPS) {
@@ -1061,8 +1070,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (!vrEmulate && !externalDisplayActive) {
             int plannedOutput = prefConfig.enableFruc ? frucOutputFps : chosenFrameRate;
             if (plannedOutput > 0 && plannedOutput <= roundedRefreshRate + 3) {
+                // §FRUC-SRV-3X：倍率一起交給 DisplayRateWatch，三倍時輸出是主機幀率 × 3。
                 decoderRenderer.setDisplayRateWatch(getWindowManager().getDefaultDisplay(), chosenFrameRate,
-                        prefConfig.enableFruc);
+                        prefConfig.enableFruc ? frucRatio : 1);
             }
         }
 
@@ -1082,7 +1092,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setSupportedVideoFormats(supportedVideoFormats)
                 .setAttachedGamepadMask(gamepadMask)
                 // 主機向量預算用 clientRefreshRateX100（見 Sunshine video.cpp flat_mv_fps），不是整數 fps。
-                // 補幀把主機出幀砍半。若這裡仍送面板更新率，預算是面板的一幀、實際間隔約兩倍，
+                // 補幀把主機出幀砍成 1/2（主機協力三倍時 1/3）。若這裡仍送面板更新率，預算是面板的一幀、實際間隔更長，
                 // 主機會在約 18 秒後以 host_fps 停用協力補幀。開補幀時改送實際要求的出幀率。
                 // §FRUC-RATE：主機也拿這個值當精確的擷取節拍。不補幀時跟要求的幀率對不上（例如 60 fps 配 45），
                 // 主機只擷取 45 張、其餘補重複畫面，所以只有差不到 0.3%（59.94 配 60）才送螢幕更新率。
@@ -7638,6 +7648,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (intent.hasExtra("cli_enableFrucServerAssist")) {
             pref.frucServerAssist = intent.getBooleanExtra("cli_enableFrucServerAssist", false);
             LimeLog.info("[VIPLE-CLI] enableFrucServerAssist=" + pref.frucServerAssist);
+        }
+        if (intent.hasExtra("cli_frucServerTriple")) {
+            pref.frucServerTriple = intent.getBooleanExtra("cli_frucServerTriple", false);
+            LimeLog.info("[VIPLE-CLI] frucServerTriple=" + pref.frucServerTriple);
         }
         if (intent.hasExtra("cli_perfOverlay")) {
             pref.enablePerfOverlay = intent.getBooleanExtra("cli_perfOverlay", false);

@@ -78,4 +78,16 @@ public class DisplayRateWatchTest {
         Assert.assertEquals(0, w.onSample(0f));
         Assert.assertEquals(0, w.onSample(Float.NaN));
     }
+
+    @Test
+    public void tripleRatioUsesThreeTimesHostFps() {
+        // §FRUC-SRV-3X：主機送 1/3（40 fps）→ 輸出 120 fps；螢幕被壓在 90 Hz 時主機改要 90/3=30。
+        DisplayRateWatch w = new DisplayRateWatch(40, 3);
+        Assert.assertEquals(120, w.outputFps());
+        Assert.assertEquals(0, w.onSample(90f));
+        Assert.assertEquals(30, w.onSample(90f));
+        Assert.assertEquals(90, w.outputFps());
+        Assert.assertEquals(0, w.onSample(120f));
+        Assert.assertEquals(40, w.onSample(120f));
+    }
 }

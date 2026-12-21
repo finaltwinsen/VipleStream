@@ -66,6 +66,12 @@
             android:summary="@string/summary_fruc_server_assist"
             android:defaultValue="false"
             android:dependency="checkbox_enable_fruc" />
+        <CheckBoxPreference
+            android:key="checkbox_fruc_server_triple"
+            android:title="@string/title_fruc_server_triple"
+            android:summary="@string/summary_fruc_server_triple"
+            android:defaultValue="false"
+            android:dependency="checkbox_fruc_server_assist" />
         <ListPreference
             android:key="video_format"
             android:title="@string/title_video_format"

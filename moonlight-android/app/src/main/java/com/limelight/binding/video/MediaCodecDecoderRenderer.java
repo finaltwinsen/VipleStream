@@ -110,6 +110,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int frucPendingFullFps;
     // 這一場補幀曾經建立成功過（之後解碼器重設才失敗的不記到 FrucFailureMemo）
     private boolean frucEverStarted;
+    // §FRUC-SRV-3X：這一場補幀向主機要的倍率（2＝1/2、3＝主機協力三倍 1/3）；Game 在 /launch 前設定。
+    private volatile int frucActiveRatio = 2;
     // §FRUC-PACE：這一場是不是由 Choreographer 回呼送出影像。start() 設定，之後兩條執行緒只讀。
     private volatile boolean choreographerPacing;
     private boolean pyroWaveActive = false;
@@ -1324,6 +1326,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     gles.setQualityLevel(prefs.frucQuality);
                     // §FRUC-RATE：refreshRate 是向主機要的幀率（setup 先設好才會走到這裡），輸出是它的兩倍
                     gles.setSourceFrameRate(refreshRate);
+                    // §FRUC-SRV-3X：主機協力三倍時輸出是主機幀率的 3 倍；畫面目標幀率就是 frucFullFps
+                    int outputFps;
+                    synchronized (frucFallbackLock) {
+                        outputFps = frucFullFps;
+                    }
+                    if (outputFps <= 0) {
+                        outputFps = refreshRate * frucActiveRatio;
+                    }
+                    gles.configureSrvTriple(frucActiveRatio == 3, outputFps);
                     Surface frucInput = gles.initialize(renderTarget.getSurface(), w, h);
                     if (frucInput != null) {
                         frucRenderer = gles;
@@ -1572,15 +1583,20 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private volatile android.view.Display watchedDisplay;
 
     public void setDisplayRateWatch(android.view.Display display, int hostFps, boolean interpolating) {
+        setDisplayRateWatch(display, hostFps, interpolating ? 2 : 1);
+    }
+
+    /** §FRUC-SRV-3X：ratio＝輸出是主機幀率的幾倍（2 或主機協力三倍 3；沒補幀 1）。 */
+    public void setDisplayRateWatch(android.view.Display display, int hostFps, int ratio) {
         if (display == null || hostFps <= 0) {
             displayRateWatch = null;
             watchedDisplay = null;
             return;
         }
         watchedDisplay = display;
-        displayRateWatch = new DisplayRateWatch(hostFps, interpolating);
+        displayRateWatch = new DisplayRateWatch(hostFps, ratio);
         LimeLog.info("[VIPLE-REFRESH] watching display rate: host " + hostFps + " fps, output "
-                + (interpolating ? 2 * hostFps : hostFps) + " fps");
+                + displayRateWatch.outputFps() + " fps");
     }
 
     // 每 10 秒（跟 [VIPLE-2D-PERF] 同一個時間點）在收包執行緒呼叫一次。
@@ -1628,6 +1644,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         synchronized (frucFallbackLock) {
             frucFullFps = fullFps;
         }
+    }
+
+    /** §FRUC-SRV-3X：Game 依 FrucSrvTriple.activeRatioForUiFps 決定這一場向主機要的倍率（2 或 3）。 */
+    public void setFrucActiveRatio(int ratio) {
+        this.frucActiveRatio = ratio == 3 ? 3 : 2;
     }
 
     // §FRUC-FULLFPS-ANDROID：串流起來（connectionStarted）時呼叫。補幀在那之前已經失敗的話現在才送全幀要求：

@@ -348,8 +348,12 @@ public final class FlatMvStore {
         }
     }
 
-    /** 繪製執行緒：每 10 秒印一行統計。outputBudgetMs 是螢幕一幀的時間，warp 的 p95 超過它的 60% 連續兩窗就停用。 */
-    public static void maybeLog(double outputBudgetMs) {
+    /**
+     * 繪製執行緒：每 10 秒印一行統計。outputBudgetMs 是實際倍率下的輸出每幀時間
+     * （主機幀間隔 ÷ 實際倍率；三倍 1/3、兩倍 1/2、三倍動態降級後的兩倍 1/2），
+     * warp 的 p95 超過它的 60% 連續兩窗就停用。effectiveRatio 是目前實際呈現倍率（2 或 3）。
+     */
+    public static void maybeLog(double outputBudgetMs, int effectiveRatio) {
         final long now = android.os.SystemClock.uptimeMillis();
         synchronized (LOCK) {
             if (logStartMs == 0) {
@@ -364,11 +368,13 @@ public final class FlatMvStore {
             final int dWithout = stWithout - logWithout;
             final double kbps = secs > 0 ? (stBytes - logBytes) * 8.0 / 1000.0 / secs : 0;
             final double gpuP95 = gpuPercentile(0.95);
+            final int ratio = Math.max(2, effectiveRatio);
             LimeLog.info("[VIPLE-FRUC-SRV] client 10s: vectors=" + dWith + "/" + (dWith + dWithout)
                     + " kbps=" + Math.round(kbps)
                     + " interp_used=" + (stUsed - logUsed)
                     + " interp_lowconf=" + (stLowConf - logLowConf)
                     + " interp_blend_fallback=" + (stBlend - logBlend)
+                    + " ratio=" + ratio + "x"
                     + " gpu_ms=" + (lastGpuMs < 0 ? "-1" : String.format(java.util.Locale.US, "%.2f", lastGpuMs))
                     + " gpu_sample=" + (lastGpuMs < 0 ? "none" : (lastGpuStalled ? "stall" : "timer"))
                     + " gpu_p95=" + (gpuRingN == 0 ? "-1" : String.format(java.util.Locale.US, "%.2f", gpuP95))
