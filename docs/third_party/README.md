@@ -55,10 +55,10 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
    之後 223 個 commit（tier 0，每個產品都有）。OSV 對這兩個 repo 幾乎沒有資料，所以「查無弱點」沒有參考價值。
 5. **qmdnsengine 的內容停在 2020-09**（`qt-qmdnsengine`，tier 0，解析區網上任何人都能送的 mDNS）。上游 2025-09 修了 use-after-free
    （`0bbe56e`），2026-12 已回移；另外本地加上解析器的位移與名稱長度界限（上游沒有）。上游 moonlight-qt 已經更新到 `920c097`，其餘 commit 沒有同步。
-6. **FFmpeg 有三個來源，都落後或沒有來源紀錄**：Windows client 的 n8.1 DLL 不在上游 prebuilts、repo 沒有建置紀錄；server 從
-   LizardByte build-deps 下載、沒有 hash 驗證，Linux 寫死的 tag 對到 n8.1.2，Windows 則是下載當時的 latest、tag 不明；頭盔是 cgutman fork
-   （n9.0＋24 commit）。OSV：n8.1／n8.1.2 有 13 個 HIGH（8.1.3 修正），n9.0 有 34 個 HIGH（9.0.2 以後修正），其中包括 NVDEC double-free、
-   MPEG-1/2 與 VVC 解碼器越界寫入。
+6. **FFmpeg 有三個來源**（2026-12-22 整理過，當初盤點時都落後或沒有來源紀錄）：Windows client 是自己從上游 n8.1.4 建的 DLL
+   （`moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh`）；頭盔是官方 n9.0.3 加上 cgutman fork 的補丁；server 用 LizardByte build-deps 的預建包，
+   兩個平台固定同一個 tag（n8.1.2）並核對 SHA256。server 那份只編進編碼器、AMF 解碼器與 bitstream filter，n8.1.3 以後修的
+   demuxer、muxer 與解碼器弱點不在裡面；上游沒有 n8.1.4 的預建包，下一版是 FFmpeg 9＋NVENC 13.1，要等 NVENC 程式碼一起升。
 7. **頭盔的影片模式直接處理網際網路內容**：QtWebEngine 關掉了 sandbox（manifest 設 `QTWEBENGINE_DISABLE_SANDBOX=1`）又會載入任意網站；
    yt-dlp 解析任意網站，「更新」按鈕會下載最新版、不驗 hash；解出的網址交給 FFmpeg 的 libavformat 開啟（`mediapipeline.cpp`），
    所以頭盔的 FFmpeg、dav1d、libplacebo 都列 tier 0，FFmpeg 的 demuxer 與網路協定 CVE（HLS、TLS 等）在這裡是相關的。
@@ -86,7 +86,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 
 | 元件 | 檔案 | 已知資訊 |
 |---|---|---|
-| `win-client-ffmpeg` | `avcodec-62.dll`、`avutil-60.dll`、`swscale-9.dll` | 版本資源 n8.1；不在上游 moonlight-qt-prebuilts 任何版本；看起來是 MSYS2 ucrt64 自建 |
+| `win-client-ffmpeg` | `avcodec-62.dll`、`avutil-60.dll`、`swscale-9.dll` | n8.1.4；自己從上游原始碼建置（`moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh`） |
 | `win-client-dav1d` | `libdav1d-7.dll`（出貨的那個） | 1.5.3；同上。另一個 `dav1d.dll`（1.5.1）來自上游 prebuilts 但沒有出貨 |
 | `win-client-msys2-runtime` | `libva.dll`、`libva_win32.dll`、`libiconv-2.dll`、`zlib1.dll`、`libwinpthread-1.dll` | 從 MSYS2 複製 |
 | `win-client-onnxruntime` | `onnxruntime.dll` 等 | **2026-12-14 已移除**（隨 DirectML 補幀一起拿掉，inventory.json 已刪這一筆）。原為 1.24.4，看起來來自 NuGet，沒有記錄 |
@@ -94,7 +94,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 | `win-client-nvofa` | `NvOFFRUC.dll`、`cudart64_110.dll` | Optical Flow SDK 5.0、CUDA 11.8.89；NVIDIA 專有 |
 | `win-client-aftermath` | `GFSDK_Aftermath_Lib.x64.dll` | 2.26；目錄被 gitignore，建置機上有才會打包（2.0.520 的 client zip 裡有），release 不可重現 |
 | `win-client-msvc-runtime` | `msvcp140*.dll`、`vcruntime140*.dll`、`vcomp140.dll` | 14.44.35211.0，Microsoft 簽章；repo 沒有記錄來源 |
-| `server-ffmpeg-build-deps` | server 靜態連結的 FFmpeg | 有上游 release，但沒有 hash；Linux 由 tag 查得 n8.1.2，Windows 連 tag 都不知道 |
+| `server-ffmpeg-build-deps` | server 靜態連結的 FFmpeg | 上游 release 固定 tag 並核對 SHA256；兩個平台都是 n8.1.2 |
 | `win-server-*` | MSYS2 靜態庫 | 有版本（2026-12-09 在開發機觀察），沒有每個 release 的紀錄 |
 
 有來源紀錄的預建檔：`libplacebo-360.dll`、`SDL2.dll`（sdl2-compat 2.32.62）、`SDL3.dll`、`SDL2_ttf.dll`、OpenSSL 3.6.1 DLL、`opus.dll`、
@@ -224,7 +224,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `boost` | system | Windows：MSYS2 1.90.0-3 | S-W S-L | MSYS2／Ubuntu 套件 | Boost.Asio 承載 Simple-Web-Server 與 RTSP 的網路 I/O，… |
 | 0 | `enet` | vendored | Sunshine：c7353c0 @78cc9b4 | S-W S-L C-W C-L And HS | blob-match | 控制連線的 ENet 協定解析，收未驗證的 UDP 封包 |
 | 0 | `headset-dav1d` | fetch | 1.5.4 @54706fc | HS | Flatpak manifest 以完整 comm… | 解碼 server 影像；影片模式也解碼網際網路上任意來源的 AV1 |
-| 0 | `headset-ffmpeg` | fetch | n9.0＋24 個 fork commit @d32b387 | HS | Flatpak manifest 以完整 comm… | 影片模式（§VR-PLAYER）用 libavformat 直接開 yt-dlp 解出的網際網… |
+| 0 | `headset-ffmpeg` | fetch | n9.0.3＋fork 補丁 @76c070a | HS | Flatpak manifest 以完整 comm… | 影片模式（§VR-PLAYER）用 libavformat 直接開 yt-dlp 解出的網際網… |
 | 0 | `headset-kde-runtime` | system | runtime-version 6.11 | HS | Flathub runtime | QtWebEngine（Chromium）載入任意網站，且 manifest 設了 QTWEB… |
 | 0 | `headset-libplacebo` | fetch | v7.360.1＋libplacebo-no-map-imported-dmabuf-… | HS | Flatpak manifest 以完整 comm… | 處理解碼後的影像，影片模式的來源是網際網路上的任意影片 |
 | 0 | `nlohmann-json` | fetch | v3.11.3 @9cca280 | S-W S-L | URL＋MD5 | self_update.cpp 以 SYSTEM 解析 GitHub API 的回應；也解析 … |
@@ -271,7 +271,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 1 | `ubuntu-libva` | system | 2.23.0-1ubuntu1 | C-L S-L | Ubuntu 26.04 官方套件 | VA-API 解碼／編碼路徑 |
 | 1 | `ubuntu-opus` | system | 1.6.1-1 | C-L S-L | Ubuntu 26.04 官方套件 | client 解碼 server 音訊（server 只編碼） |
 | 1 | `win-client-dav1d` | prebuilt | 出貨的 libdav1d-7.dll＝1.5.3；未出貨的 dav1d.dll＝1.5… | C-W | libdav1d-7.dll：none | 解碼 server 送來的 AV1 影像 |
-| 1 | `win-client-ffmpeg` | prebuilt | n8.1（DLL 版本資源） @9047fa1 | C-W | none | 解碼 server 送來的影像（含 Vulkan hwaccel） |
+| 1 | `win-client-ffmpeg` | prebuilt | n8.1.4（DLL 版本資源） @b591b1f | C-W | 自建腳本 | 解碼 server 送來的影像（含 Vulkan hwaccel） |
 | 1 | `win-client-libplacebo` | prebuilt | v7.360.0 @b2ea27d | C-W | blob-match 上游 prebuilts | 處理解碼後的 server 影像（渲染、色彩、shader） |
 | 1 | `win-client-msys2-runtime` | prebuilt | libva 2.23.0；libiconv 1.19；zlib 1.3.2；winpt… | C-W | none | FFmpeg 解碼路徑的相依（libva），zlib 解壓資料 |
 | 1 | `win-client-opus` | prebuilt | 不明（DLL 內版本字串是「libopus unknown」） | C-W | blob-match 上游 prebuilts | 解碼 server 送來的音訊 |
@@ -292,7 +292,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 2 | `qt-build-exes` | tool | jom 1.1.4.0；vswhere 3.1.7 | build | blob-match 上游 moonlight-qt | Windows 建置工具 |
 | 2 | `qt-libs-vulkan-headers` | vendored | 約 v1.4.321 @4fcc684 | build | blob-match | 只是標頭（Windows client 編譯用） |
 | 2 | `qt-sdl-gamecontrollerdb` | vendored | 16ac3e5（2025-12-11） | C-W C-L HS | blob-match | 手把對應資料檔，本機讀取 |
-| 2 | `server-ffmpeg-build-deps` | prebuilt | Linux：n8.1.2 @38b8833 | S-W S-L | GitHub release 下載，沒有 hash… | 只做編碼，輸入是本機擷取的畫面；但靜態連結進 SYSTEM 程序 |
+| 2 | `server-ffmpeg-build-deps` | prebuilt | n8.1.2 @38b8833 | S-W S-L | GitHub release＋SHA256 | 只做編碼，輸入是本機擷取的畫面；但靜態連結進 SYSTEM 程序 |
 | 2 | `simde` | vendored | v0.8.4-rc1-85-g595b743 | C-W C-L And HS | blob-match | 只有 SIMD intrinsics 的可攜包裝，不解析輸入 |
 | 2 | `steamlink-prebuilts` | prebuilt | 上游 prebuilts aba5ddf | build | blob-match 上游 prebuilts | Steam Link 版，我們不出 |
 | 2 | `sunshine-build-deps` | vendored | v2026.221.143859 @91ac60f | build | blob-match | 只有 CMake 腳本；Linux 建置取其中的 Vulkan-Headers。FFmpeg … |

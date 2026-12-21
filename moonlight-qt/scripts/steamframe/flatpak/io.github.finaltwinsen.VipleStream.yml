@@ -159,7 +159,7 @@ modules:
         # tag: release-1.1.63（annotated tag 97dcbd94 → commit f2448a87）
         commit: 'f2448a8797c85814aa892efc1ab8707900fbcc78'
 
-  # cgutman 的 FFmpeg fork：n9.0 加上 V4L2 Request API（stateless）與 v4l2m2m DRM_PRIME 補丁。
+  # FFmpeg n9.0.3 加上 cgutman fork 的 V4L2 Request API（stateless）與 v4l2m2m DRM_PRIME 補丁。
   # 旗標＝Flathub 清單去掉 --enable-lto，再加三個 parser（理由見檔頭）。
   # v4l2m2m 不必寫 --enable-v4l2-m2m：它在 autodetect 清單內，明寫的 *_v4l2m2m decoder
   # 依賴不滿足時會觸發 --fatal-warnings 讓 configure 直接失敗，所以建得出來就代表有編進去。
@@ -214,9 +214,12 @@ modules:
       - --enable-hwaccel=av1_v4l2request
     sources:
       - type: git
-        url: https://github.com/cgutman/FFmpeg.git
-        # branch: moonlight_9.0_r1（cgutman 會 rebase，分支 head 會變；只信 commit）
-        commit: 'd17de7e33f1332cc2fb3f5afab9ed4f29699c5a0'
+        url: https://github.com/FFmpeg/FFmpeg.git
+        # tag: n9.0.3（annotated tag a700dd0f → commit 76c070aa）。2026-12-22 以前直接用 cgutman fork 的 commit；
+        # fork 最新只到 9.0.2，9.0.3 又修了一批解碼器與網路的弱點，所以改成官方版本＋fork 的 24 個 commit 當補丁。
+        commit: '76c070aa057b590b75343e848f8b98b03c496572'
+      - type: patch
+        path: ffmpeg-moonlight-fork.patch
       # §DEC-STUCK-RESET（2026-11-11）：v4l2m2m 在「不是收尾」時拿到標記 LAST 的 capture 緩衝區，要在那裡送
       # V4L2_DEC_CMD_START 才接得上（來源變更事件當下送的那一次可能太早、被驅動丟掉），空的緩衝區還給驅動不當影格。
       # 頭盔 iris 偶發整場沒畫面時的現象（開場多一張 pts=0 的空影格、之後驅動不再吃輸入）對得上這個順序問題。
@@ -226,10 +229,7 @@ modules:
       # 0.5.11 起）是 stateful AV1，這個 patch 只加格式對應與 decoder 註冊，不改封包流程。
       - type: patch
         path: ffmpeg-v4l2m2m-av1.patch
-      # §MEDIA-CHUNK-EOF（2026-12-20）：chunked 傳輸（沒有 Content-Length，filesize 是 UINT64_MAX）收到結尾段後，
-      # http_read_stream 下一次讀會把關掉的連線誤判成 EIO；使用者貼的網址是 chunked 時，片尾會變成「連線中斷」並重試 60 秒。
-      - type: patch
-        path: ffmpeg-http-chunked-eof.patch
+      # §MEDIA-CHUNK-EOF：chunked 傳輸片尾誤判成 EIO 的補丁 n9.0.3 起不需要，上游 http_read_stream 已用同樣的判斷修掉。
 
   # libplacebo 選 B（v7.360.1）。若和 FFmpeg 9 的 libav helper 編不過，退回 A：
   # Flathub 的 4d82c689 加 libplacebo-disable-internally-synchronized-queues.patch

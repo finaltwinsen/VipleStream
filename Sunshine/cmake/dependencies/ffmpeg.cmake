@@ -26,11 +26,17 @@ if(NOT DEFINED FFMPEG_PREPARED_BINARIES)
 
     # VipleStream：third-party/build-deps 是直接 vendor 的檔案（不是 git submodule），下面的 tag 查詢一定落空、
     # 退回「latest」release；latest 會隨上游換版（2026-07-24 起 nv-codec-headers 升到 13.1，nvenc_base.cpp 的
-    # 版本檢查只收 12.0／13.0，且 13.1 會抬高 NVIDIA 驅動下限）。Linux 固定在最後一版 13.0 的 release，
+    # 版本檢查只收 12.0／13.0，且 13.1 會抬高 NVIDIA 驅動下限）。固定在最後一版 13.0 的 release（FFmpeg n8.1.2），
     # 建置才可重現（2026-11-03 CachyOS 容器乾淨建置時踩到；linux-builder 是靠舊的快取）。
-    # 換版時先確認 ffnvcodec/nvEncodeAPI.h 的版本並同步 nvenc_base.cpp 的檢查。
-    if(UNIX AND NOT APPLE AND NOT DEFINED VIPLE_FFMPEG_BUILD_DEPS_TAG)
+    # Windows 以前沒有固定，乾淨建置會抓到當下的 latest（已是 FFmpeg 9）；2026-12-22 起兩個平台用同一版。
+    # 換版時先確認 ffnvcodec/nvEncodeAPI.h 的版本並同步 nvenc_base.cpp 的檢查，下面的 SHA256 也要一起換。
+    if(NOT APPLE AND NOT DEFINED VIPLE_FFMPEG_BUILD_DEPS_TAG)
         set(VIPLE_FFMPEG_BUILD_DEPS_TAG "v2026.713.132551")
+        # GitHub release 的 asset digest；靜態連結進 server，下載後一定要核對。
+        set(VIPLE_FFMPEG_SHA256_Linux-x86_64 "66512409857d7c11c18875193c098a5131baec060169c8f8e6397387e7a1af7d")
+        set(VIPLE_FFMPEG_SHA256_Linux-aarch64 "2bdcfa663bb7a1b241a47665c94aa288ef2ec40c6a212cc0a8ec63904b886c6d")
+        set(VIPLE_FFMPEG_SHA256_Windows-AMD64 "6bf702af027d849f326823b9cfe058ddc3eff05d5e424624552bcb71c2415c68")
+        set(VIPLE_FFMPEG_SHA256_Windows-ARM64 "8cc219946f6bf45512612785e518814c22d0e73c8fa1235d7e84a795056c76c1")
     endif()
 
     # Fetch tags for the build-deps submodule so tag lookups work in CI shallow clones
@@ -115,6 +121,18 @@ if(NOT DEFINED FFMPEG_PREPARED_BINARIES)
             endif()
         else()
             message(STATUS "Using cached FFmpeg archive at ${FFMPEG_ARCHIVE_PATH}")
+        endif()
+
+        # 固定版本才有登記雜湊；快取的檔也一併核對，不符就刪掉停下來，不拿來連結。
+        set(VIPLE_FFMPEG_EXPECTED_SHA256 "${VIPLE_FFMPEG_SHA256_${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}}")
+        if(VIPLE_FFMPEG_EXPECTED_SHA256)
+            file(SHA256 "${FFMPEG_ARCHIVE_PATH}" VIPLE_FFMPEG_ACTUAL_SHA256)
+            if(NOT VIPLE_FFMPEG_ACTUAL_SHA256 STREQUAL VIPLE_FFMPEG_EXPECTED_SHA256)
+                file(REMOVE "${FFMPEG_ARCHIVE_PATH}")
+                message(FATAL_ERROR "FFmpeg archive sha256 mismatch: ${VIPLE_FFMPEG_ACTUAL_SHA256}")
+            endif()
+        else()
+            message(WARNING "No sha256 registered for ${FFMPEG_ARCHIVE_NAME}; the archive was not verified")
         endif()
 
         # Extract the archive

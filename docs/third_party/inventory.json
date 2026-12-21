@@ -372,7 +372,7 @@
     },
     {
       "id": "headset-ffmpeg",
-      "name": "FFmpeg（cgutman fork，＋三個本地 patch）",
+      "name": "FFmpeg（官方 n9.0.3，＋cgutman fork 補丁與兩個本地 patch）",
       "kind": "fetchcontent",
       "paths": [
         "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
@@ -380,13 +380,13 @@
       "upstream": {
         "url": "https://github.com/FFmpeg/FFmpeg",
         "fork": "https://github.com/cgutman/FFmpeg",
-        "fork_branch": "moonlight_9.0_r1"
+        "fork_branch": "moonlight_9.0.2_r1"
       },
-      "version": "n9.0＋24 個 fork commit（d17de7e）＋ffmpeg-v4l2m2m-last-buffer.patch、ffmpeg-v4l2m2m-av1.patch、ffmpeg-http-chunked-eof.patch",
-      "base_commit": "d32b387f2b0a484599d4587d651891f0c63c4238",
-      "fork_commit": "d17de7e33f1332cc2fb3f5afab9ed4f29699c5a0",
+      "version": "n9.0.3＋ffmpeg-moonlight-fork.patch（cgutman moonlight_9.0.2_r1 的 24 個 commit）、ffmpeg-v4l2m2m-last-buffer.patch、ffmpeg-v4l2m2m-av1.patch",
+      "base_commit": "76c070aa057b590b75343e848f8b98b03c496572",
+      "fork_commit": "00899bea7fbfd93bca9eea399dcb9c7f2b78f938",
       "match": {
-        "status": "fork：上游 n9.0 之後 24 個 commit，沒有落後 n9.0"
+        "status": "上游 n9.0.3 原始碼加三個補丁"
       },
       "provenance": "Flatpak manifest 以完整 commit 鎖定",
       "license": "LGPL-2.1-or-later",
@@ -395,16 +395,16 @@
       ],
       "tier": 0,
       "tier_reason": "影片模式（§VR-PLAYER）用 libavformat 直接開 yt-dlp 解出的網際網路網址，demuxer 與解碼器處理未驗證的外部內容；平常也解碼 server 影像",
-      "notes": "上游已有 n9.0.3，fork 基於 n9.0。本地 patch 放在 moonlight-qt/scripts/steamframe/flatpak/。",
+      "notes": "2026-12-22 由 cgutman fork 的 n9.0 改成官方 n9.0.3＋fork 補丁。補丁放在 moonlight-qt/scripts/steamframe/flatpak/。",
       "osv": {
         "queries": [
           {
-            "commit": "d32b387f2b0a484599d4587d651891f0c63c4238"
+            "commit": "76c070aa057b590b75343e848f8b98b03c496572"
           },
           {
             "git": {
               "repo": "https://github.com/FFmpeg/FFmpeg",
-              "tag": "n9.0"
+              "tag": "n9.0.3"
             }
           }
         ]
@@ -2052,13 +2052,13 @@
       "upstream": {
         "url": "https://github.com/FFmpeg/FFmpeg"
       },
-      "version": "n8.1（DLL 版本資源）",
-      "base_commit": "9047fa1b084f76b1b4d065af2d743df1b40dfb56",
+      "version": "n8.1.4（DLL 版本資源）",
+      "base_commit": "b591b1fc0f69af869a2462963b96ef8aeeb456b6",
       "match": {
-        "status": "不在上游 moonlight-qt-prebuilts 任何版本中"
+        "status": "自己從上游 n8.1.4 原始碼建置，沒有修改原始碼"
       },
-      "provenance": "none（看起來是 MSYS2 ucrt64 環境自建，repo 沒有建置紀錄）",
-      "license": "LGPL-2.1-or-later 或 GPL（建置選項不明）",
+      "provenance": "2026-12-22 在 MSYS2 ucrt64（GCC 15.2.0、dav1d 1.5.3）自建；configure 參數見 moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh",
+      "license": "LGPL-2.1-or-later（沒有 --enable-gpl／--enable-nonfree）",
       "runs_on": [
         "client-win"
       ],
@@ -2068,12 +2068,12 @@
       "osv": {
         "queries": [
           {
-            "commit": "9047fa1b084f76b1b4d065af2d743df1b40dfb56"
+            "commit": "b591b1fc0f69af869a2462963b96ef8aeeb456b6"
           },
           {
             "git": {
               "repo": "https://github.com/FFmpeg/FFmpeg",
-              "tag": "n8.1"
+              "tag": "n8.1.4"
             }
           }
         ]
@@ -2725,12 +2725,12 @@
         "url": "https://github.com/LizardByte/build-deps",
         "source": "https://github.com/FFmpeg/FFmpeg"
       },
-      "version": "Linux：n8.1.2（build-deps v2026.713.132551 的 FFmpeg gitlink 38b8833）；Windows：下載當時的 latest（本機快取 libavcodec 62.28.100，n8.1.x，tag 不明）",
+      "version": "Linux 與 Windows 都是 n8.1.2（build-deps v2026.713.132551 的 FFmpeg gitlink 38b8833）",
       "base_commit": "38b88335f99e76ed89ff3c93f877fdefce736c13",
       "match": {
-        "status": "prebuilt，沒有雜湊"
+        "status": "prebuilt；2026-12-22 起兩個平台固定同一個 tag，並核對 release asset 的 SHA256"
       },
-      "provenance": "GitHub release 下載，沒有 hash 驗證；Windows 版連 tag 都沒有記錄",
+      "provenance": "GitHub release 下載，SHA256 寫在 Sunshine/cmake/dependencies/ffmpeg.cmake",
       "license": "GPL-2.0-or-later（含 x264／x265）",
       "runs_on": [
         "server-win",
@@ -2738,7 +2738,7 @@
       ],
       "tier": 2,
       "tier_reason": "只做編碼，輸入是本機擷取的畫面；但靜態連結進 SYSTEM 程序",
-      "notes": "v2026.713.132551 的巢狀 submodule：x264 b35605a、x265 1d117be、SVT-AV1 c04f951、AMF eadd008、nv-codec-headers e844e5b、Vulkan-Loader 9fd87c3。GPL 對應原始碼要指到確切的 build-deps tag，Windows 版目前指不出來。OSV 查的是 Linux 那份（n8.1.2）。",
+      "notes": "v2026.713.132551 的巢狀 submodule：x264 b35605a、x265 1d117be、SVT-AV1 c04f951、AMF eadd008、nv-codec-headers e844e5b、Vulkan-Loader 9fd87c3。GPL 對應原始碼就是這個 tag。只編進編碼器、AMF 解碼器與 bitstream filter（--disable-all），n8.1.3 以後修的 demuxer、muxer 與其他解碼器弱點不在裡面；上游沒有 n8.1.4 的預建包，下一版是 FFmpeg 9＋NVENC 13.1。",
       "osv": {
         "queries": [
           {

@@ -551,10 +551,14 @@ illegal instruction），`.deb` 的 Depends 也必須是 Ubuntu 的套件名。�
 - **不要裝 `libffmpeg-nvenc-dev`**：server 會抓到系統的 NVENC 標頭而不是預編 FFmpeg 內附的那份，版本檢查會失敗。
 - 產物的 glibc 需求應為 2.43（Ubuntu 26.04），可用 `objdump -T` 核對。
 
-**FFmpeg 預編譯包版本**：`Sunshine/cmake/dependencies/ffmpeg.cmake` 在 Linux 固定使用 LizardByte/build-deps
+**FFmpeg 預編譯包版本**：`Sunshine/cmake/dependencies/ffmpeg.cmake` 在 Linux 與 Windows 都固定使用 LizardByte/build-deps
 的 `v2026.713.132551`（最後一版 NVENC 13.0；之後的 release 是 13.1，`nvenc_base.cpp` 的版本檢查會擋，也會抬高
 NVIDIA 驅動下限）。cmake 看到 `Sunshine/build/_deps/ffmpeg` 已解壓就不會重抓，換版或第一次用釘選版時先清
-`Sunshine/build`。可用 `-DVIPLE_FFMPEG_BUILD_DEPS_TAG=<tag>` 覆寫。
+`Sunshine/build`。Windows 的快取在 `Sunshine/build_mingw/_deps/ffmpeg`。
+下載檔會核對寫在 `ffmpeg.cmake` 的 SHA256。可用 `-DVIPLE_FFMPEG_BUILD_DEPS_TAG=<tag>` 覆寫。
+
+**Windows client 的 FFmpeg DLL**（`moonlight-qt/libs/windows/lib/x64/` 的 avcodec-62、avutil-60、swscale-9）是自己從上游原始碼建的，
+換版用 `moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh`（MSYS2 UCRT64）。
 
 **版號**：兩支腳本讀的是已經 propagate 進 repo 的版號檔（`moonlight-qt/app/version.txt`、
 `Sunshine/CMakeLists.txt`），**不要在 Linux 機上 bump**。版號由 Windows 開發機的
