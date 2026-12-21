@@ -417,6 +417,38 @@ void testOneStallWhilePendingDoesNotDemote()
 }
 
 // 等樣本的時間上限：60 fps 是 2 秒，20 fps 是 90 幀＝4.5 秒；restart 之後重新起算
+// §RIFE-TIER-EDGE：卡在門檻上的卡（GTX 1660 Ti、推論 256、40 fps 兩倍實測）：一個視窗 22.8 ms、重量的那個 20.1 ms，
+// 門檻 22.5 ms。「連續兩個」湊不齊，但超標的視窗每 3 秒一次，累計 4 次要定案
+void testEdgeCardReachesVerdict()
+{
+    Sim s;
+    s.fps = 40.0;
+    bool slowWindow = true;
+    int remeasures = 0;
+    for (int f = 0; f < 40 * 60 && s.demotedAt < 0; ++f) {
+        const Action a = s.run(slowWindow ? 22.8 : 20.1);
+        if (a == Action::Remeasure) {
+            remeasures++;
+            slowWindow = false;       // 重量的那個視窗放得下
+        } else if (!slowWindow && s.filled >= Sim::kRing) {
+            slowWindow = true;        // 收滿、判過放得下，下一個視窗又超標
+        }
+    }
+    CHECK(s.demotedAt > 0);
+    CHECK(remeasures == kRifeEdgeStrikes - 1);
+    CHECK(s.demotedAt < 40 * 20);     // 20 秒內
+}
+
+// 相隔 18 秒的長停頓各算一次，中間隔超過 kRifeEdgeForgetMs 就不累計
+void testSpacedStallsAreNotStrikes()
+{
+    Sim s;
+    for (int f = 0; f < 60 * 120; ++f) {
+        s.run(f > 300 && f % 1080 == 0 ? 400.0 : 10.7);
+    }
+    CHECK(s.demotedAt < 0);
+}
+
 void testVerdictWaitBound()
 {
     CHECK(Judge::verdictWaitMs(kBudget60) == 2000);
@@ -467,6 +499,8 @@ int main()
     testFewFramesAreNotEvidence();
     testOneStallWhilePendingDoesNotDemote();
     testVerdictWaitBound();
+    testEdgeCardReachesVerdict();
+    testSpacedStallsAreNotStrikes();
     std::printf("rife_tier: %d checks, %d failures - %s\n",
                 g_checks, g_failures, g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;

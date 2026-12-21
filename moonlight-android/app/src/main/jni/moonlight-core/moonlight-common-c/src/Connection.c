@@ -117,7 +117,7 @@ void LiAddQuicAltPeer(const char* ipv4) {
 #endif
 }
 
-void LiStopConnection(void) {
+static void stopConnectionInternal(enet_uint32 disconnectData) {
     // §VR-API-GATE：先關 VR 公開 API，再拆控制串流
     vrApiSetReady(false);
 
@@ -155,7 +155,7 @@ void LiStopConnection(void) {
         // §VR-MULTILINK：影像與音訊的接收執行緒到這裡都已經停了
         vrmlStop();
         Limelog("Stopping control stream...");
-        stopControlStream();
+        stopControlStream(disconnectData);
         stage--;
         Limelog("done\n");
     }
@@ -222,6 +222,11 @@ void LiStopConnection(void) {
     OverrideVideoPort = 0;
     OverrideAudioPort = 0;
     OverrideControlPort = 0;
+}
+
+void LiStopConnection(void) {
+    // §CTRL-BYE：呼叫端主動停止串流時告知主機立即結束場次，跳過保留等待
+    stopConnectionInternal(VIPLE_ENET_BYE_USER);
 }
 
 static void terminationCallbackThreadFunc(void* context)
@@ -1030,7 +1035,8 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
 Cleanup:
     if (err != 0) {
         // Undo any work we've done here before failing
-        LiStopConnection();
+        // §CTRL-BYE：連線途中失敗的清理不帶主動離開標記，維持 0
+        stopConnectionInternal(0);
     }
     return err;
 }

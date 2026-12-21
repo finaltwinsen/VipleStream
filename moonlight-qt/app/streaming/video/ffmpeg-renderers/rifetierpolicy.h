@@ -21,6 +21,12 @@
 //   - 等樣本只等有限的時間（kRifeVerdictWait*）。等過頭還收不滿，但已經收到的每一張都超過門檻（一張就比一幀久，
 //     樣本當然收得慢），這本身就是一個超標的視窗；
 //   - 收不滿又沒有這種證據（不寫樣本的路徑、主機沒送幾張影像）才照舊走一般規則。
+//
+// §RIFE-TIER-EDGE（2.1.91）：剛好卡在門檻上的卡不可以整場判不出來。
+//   GTX 1660 Ti、推論 256、40 fps 三倍退成兩倍之後，chain 在 20.1 與 22.8 ms 之間來回（門檻 22.5 ms）：一個視窗超標、
+//   重量的那個視窗又放得下，「連續兩個」永遠湊不齊，「RIFE looks slow」每 3 秒印一次、80 秒印了 24 次。
+//   這種卡有一半的時間超標（加上後段的 render pass 已經超過一幀），留著 RIFE 沒有好處。所以另外記「超標的視窗」次數：
+//   10 秒內沒有再超標才歸零，累計到 kRifeEdgeStrikes 次就定案。一次長停頓只算一次，不會誤判。
 #pragma once
 
 #include <cstdint>
@@ -35,6 +41,8 @@ inline constexpr std::int64_t kRifeWarmupMs         = 3000;
 // §RIFE-TIER-FLAP：等 chain 樣本收滿的時間上限＝max(2 秒, 90 幀)。樣本環是 60 筆，補幀實際跑的速度掉到串流的 2/3 也收得滿
 inline constexpr std::int64_t kRifeVerdictWaitMinMs  = 2000;
 inline constexpr int          kRifeVerdictWaitFrames = 90;
+inline constexpr int          kRifeEdgeStrikes       = 4;      // §RIFE-TIER-EDGE：超標的視窗累計幾次就定案
+inline constexpr std::int64_t kRifeEdgeForgetMs      = 10000;  // 這麼久沒有再超標，之前的次數不算
 inline constexpr int          kRifeStarvedMinSamples = 4;   // 等過頭時至少要有這麼多筆才拿來當證據
 
 enum class Action {
@@ -64,6 +72,7 @@ public:
             m_RifeOn = false;
             m_SlowFrames = 0;
             m_SlowWindows = 0;
+            m_EdgeStrikes = 0;
             return Action::UseDefault;
         }
         if (in.frameBudgetMs <= 0.0) {
@@ -90,10 +99,11 @@ public:
             if (in.chainSamples >= kRifeStarvedMinSamples && in.chainPartialMs > slowMs) {
                 // 等過頭還收不滿，而且收到的每一張平均就超過門檻：當成一個超標的視窗（同樣要連續兩個才定案）
                 m_PendingSinceMs = in.nowMs;
-                if (++m_SlowWindows < kRifeSlowWindows) {
+                if (++m_SlowWindows < kRifeSlowWindows && !edgeStrike(in.nowMs)) {
                     return Action::Remeasure;
                 }
                 m_SlowWindows = 0;
+                m_EdgeStrikes = 0;
                 return Action::DemoteToT2;
             }
             return decodeHigh ? Action::UseDefault : Action::Hold;
@@ -115,10 +125,11 @@ public:
             return Action::Hold;
         }
         m_SlowFrames = 0;
-        if (++m_SlowWindows < kRifeSlowWindows) {
+        if (++m_SlowWindows < kRifeSlowWindows && !edgeStrike(in.nowMs)) {
             return Action::Remeasure;
         }
         m_SlowWindows = 0;
+        m_EdgeStrikes = 0;
         return Action::DemoteToT2;
     }
 
@@ -128,6 +139,7 @@ public:
     {
         m_SlowFrames = 0;
         m_SlowWindows = 0;
+        m_EdgeStrikes = 0;
         if (m_RifeOn && nowMs > m_PendingSinceMs) {
             m_PendingSinceMs = nowMs;  // 樣本剛丟掉，等樣本的時間從現在起算（還在暖機就維持「暖機結束起算」）
         }
@@ -140,11 +152,23 @@ public:
     }
 
 private:
+    // §RIFE-TIER-EDGE：記一次超標的視窗；回 true＝累計夠了，直接定案
+    bool edgeStrike(std::int64_t nowMs)
+    {
+        if (m_EdgeStrikes > 0 && nowMs - m_LastEdgeStrikeMs > kRifeEdgeForgetMs) {
+            m_EdgeStrikes = 0;
+        }
+        m_LastEdgeStrikeMs = nowMs;
+        return ++m_EdgeStrikes >= kRifeEdgeStrikes;
+    }
+
     bool         m_RifeOn        = false;
     std::int64_t m_RifeOnSinceMs = 0;
     std::int64_t m_PendingSinceMs = 0;  // 從什麼時候開始等 chain 樣本（暖機結束，或上一次樣本還是滿的時候）
     int          m_SlowFrames    = 0;  // 連續幾幀的平均超標
     int          m_SlowWindows   = 0;  // 連續幾個乾淨視窗都超標
+    int          m_EdgeStrikes   = 0;  // §RIFE-TIER-EDGE：超標的視窗累計次數（不要求連續）
+    std::int64_t m_LastEdgeStrikeMs = 0;
 };
 
 } // namespace RifeTierPolicy

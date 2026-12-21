@@ -428,3 +428,22 @@ TEST(BcastGuardVrCut, ClockRewind) {
   EXPECT_FALSE(c.on_frame_sent(false, {}, t0 + 50s));
   EXPECT_TRUE(c.on_frame_sent(false, {}, t0 + 50s + bg::k_vr_recovery_wait));
 }
+
+// ── §CTRL-BYE：client 主動結束串流的 ENet disconnect data 判斷 ─────────────
+
+TEST(CtrlBye, MatchesMagic) {
+  EXPECT_TRUE(bg::is_client_bye(bg::k_enet_bye_user));
+  EXPECT_TRUE(bg::is_client_bye(0x56504C51u));
+}
+
+TEST(CtrlBye, RejectsZeroAndUnrelatedValues) {
+  EXPECT_FALSE(bg::is_client_bye(0u));
+  EXPECT_FALSE(bg::is_client_bye(1u));
+  EXPECT_FALSE(bg::is_client_bye(0xFFFFFFFFu));
+}
+
+TEST(CtrlBye, RejectsSwappedAndNearValues) {
+  EXPECT_FALSE(bg::is_client_bye(0x514C5056u));  // 位元組序顛倒
+  EXPECT_FALSE(bg::is_client_bye(bg::k_enet_bye_user ^ 1u));
+  EXPECT_FALSE(bg::is_client_bye(bg::k_enet_bye_user + 1u));
+}

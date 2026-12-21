@@ -145,8 +145,12 @@ extern uint32_t EncryptionFeaturesEnabled;
 // Internal macro for checking the magic byte of the audio configuration value
 #define MAGIC_BYTE_FROM_AUDIO_CONFIG(x) ((x) & 0xFF)
 
+// §CTRL-BYE：client 主動結束串流時隨 ENet disconnect 帶給主機的識別值（"VPLQ"）；
+// 須與 Sunshine/src/bcast_guard.h 的 k_enet_bye_user 一致。舊主機會忽略。
+#define VIPLE_ENET_BYE_USER 0x56504C51u
+
 int serviceEnetHost(ENetHost* client, ENetEvent* event, enet_uint32 timeoutMs);
-int gracefullyDisconnectEnetPeer(ENetHost* host, ENetPeer* peer, enet_uint32 lingerTimeoutMs);
+int gracefullyDisconnectEnetPeer(ENetHost* host, ENetPeer* peer, enet_uint32 lingerTimeoutMs, enet_uint32 disconnectData);
 int extractVersionQuadFromString(const char* string, int* quad);
 bool isReferenceFrameInvalidationSupportedByDecoder(void);
 bool isReferenceFrameInvalidationEnabled(void);
@@ -161,7 +165,7 @@ char* getSdpPayloadForStreamConfig(int rtspClientVersion, int* length);
 int initializeControlStream(void);
 void vrApiSetReady(bool ready);  // §VR-API-GATE
 int startControlStream(void);
-int stopControlStream(void);
+int stopControlStream(enet_uint32 disconnectData);
 void destroyControlStream(void);
 void connectionDetectedFrameLoss(uint32_t startFrame, uint32_t endFrame);
 void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR);

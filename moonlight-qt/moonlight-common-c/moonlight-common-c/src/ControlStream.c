@@ -4852,7 +4852,7 @@ static void requestIdrFrameFunc(void* context) {
 }
 
 // Stops the control stream
-int stopControlStream(void) {
+int stopControlStream(enet_uint32 disconnectData) {
 #ifdef VIPLE_MPQUIC
     enetRttValid = 0; // §M01-C：peer 即將斷線／銷毀，RTT 快照作廢
     enetAckQuietSnap = -1;
@@ -4925,7 +4925,7 @@ int stopControlStream(void) {
         if (peerToDrop != NULL) {
             // Gracefully disconnect to ensure the remote host receives all of our final
             // outbound traffic, including any key up events that might be sent.
-            gracefullyDisconnectEnetPeer(hostToDestroy, peerToDrop, CONTROL_STREAM_LINGER_TIMEOUT_SEC * 1000);
+            gracefullyDisconnectEnetPeer(hostToDestroy, peerToDrop, CONTROL_STREAM_LINGER_TIMEOUT_SEC * 1000, disconnectData);
         }
         if (hostToDestroy != NULL) {
             enet_host_destroy(hostToDestroy);

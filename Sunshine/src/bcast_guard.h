@@ -54,6 +54,9 @@ namespace bcast_guard {
   /// §VR-SEND-DEADLINE：截斷之後第一張送得出去的幀起，等 client 自己要求恢復等這麼久，等不到主機才要一張 IDR。
   /// client 要等那一張幀到了才看得出前面少了東西，而它前面還排著送出緩衝裡最多 1 MB 的舊資料（10 Mbps 時約 0.8 秒）
   constexpr std::chrono::milliseconds k_vr_recovery_wait {1000};
+  /// §CTRL-BYE：client 主動結束串流時隨 ENet disconnect 帶來的識別值（"VPLQ"）；
+  /// 須與 moonlight-common-c Limelight-internal.h 的 VIPLE_ENET_BYE_USER 一致
+  constexpr uint32_t k_enet_bye_user = 0x56504C51u;
 
   enum class route_e {
     links,  ///< 走多連線
@@ -262,6 +265,11 @@ namespace bcast_guard {
   /// 一次送出算不算卡住
   inline bool is_stall(steady::duration took) {
     return took >= k_stall;
+  }
+
+  /// §CTRL-BYE：ENet disconnect 事件的 data 是否為 client 主動結束串流
+  inline bool is_client_bye(uint32_t data) {
+    return data == k_enet_bye_user;
   }
 
   /// 這一幀在 stale 視窗內、而且年齡超過上限 → 丟。stale_until 是「最近一次卡住結束 + k_stale_window」；沒有卡過就傳預設值

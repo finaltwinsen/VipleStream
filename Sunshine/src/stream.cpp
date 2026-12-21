@@ -1645,6 +1645,14 @@ namespace stream {
           break;
         case ENET_EVENT_TYPE_DISCONNECT:
           BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
+          // §CTRL-BYE：client 主動結束串流時跳過所有保留場次的分支，直接落入收尾
+          if (::bcast_guard::is_client_bye(event.data)) {
+            BOOST_LOG(info) << "[VIPLE-CTRL-BYE] client ended the session - closing now"sv;
+            if (session->state == session::state_e::RUNNING) {
+              session::stop(*session);
+            }
+            break;
+          }
           // §VR-LINK-GRACE（2026-10-08）：ENet 斷了但 VR 多連線還有連線活著 → 不結束 session。影像、音訊、追蹤與
           // 時間敏感的控制訊息都在連線上送；清掉舊 peer 等 client 的 ENet 重連（同 §Q-ENET-RECONNECT）。
           // client 真的不見了的話連線 2 s 內也會全部失效，ping timeout 照常收尾。

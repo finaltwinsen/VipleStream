@@ -42,7 +42,7 @@ int serviceEnetHost(ENetHost* client, ENetEvent* event, enet_uint32 timeoutMs) {
 
 // This function performs a graceful disconnect, including lingering until outbound
 // traffic is acked (up until the linger timeout elapses).
-int gracefullyDisconnectEnetPeer(ENetHost* host, ENetPeer* peer, enet_uint32 lingerTimeoutMs) {
+int gracefullyDisconnectEnetPeer(ENetHost* host, ENetPeer* peer, enet_uint32 lingerTimeoutMs, enet_uint32 disconnectData) {
     // Check if this peer is currently alive. We won't get another ENET_EVENT_TYPE_DISCONNECT
     // event from ENet if the peer is dead. In that case, we'll do an abortive disconnect.
     if (peer->state == ENET_PEER_STATE_CONNECTED) {
@@ -51,7 +51,7 @@ int gracefullyDisconnectEnetPeer(ENetHost* host, ENetPeer* peer, enet_uint32 lin
 
         // Begin the disconnection process. We'll get ENET_EVENT_TYPE_DISCONNECT once
         // the peer acks all outstanding reliable sends.
-        enet_peer_disconnect_later(peer, 0);
+        enet_peer_disconnect_later(peer, disconnectData);
 
         // §REVIEW-1215 R079：不修——linger 維持每個事件重新計時。改成整體期限的話，host 還在持續送控制訊息的場次
         // （VR、外地連線）斷線確認可能來不及在期限內排到，host 會變成等 ping 逾時才知道 client 走了；沒有實測過。

@@ -145,7 +145,8 @@
 - **頭盔桌面串流與影片模式** — 驗：桌面串流「自動」解析度；用主機名稱連線時會用 VPN 位址；影片模式播主機分享的檔，指到別台主機時不送憑證。〔L848〕
 - **頭盔 log 上傳** — 驗：指向本機的假收件端上傳一次，測完關回去。〔L849〕
 - **頭盔安裝程式只動自己建的 Steam 捷徑（§SHORTCUT-OWN）** — 驗：頭盔上另放一個指向同一啟動器的捷徑，更新一次，那個捷徑不可改變。〔L830-831〕
-- **雙顯卡的其他幾項** — §VR-DUAL-MV：主機向量與頭盔自己估的畫質比對（含分塊、左右眼交界），和 `vr_fruc_srv = disabled` 同場對照編碼時間；§VR-RSCALE-RT：顯示卡真的撐不住的設定連跑三場，看 `down` 之後停住不來回；§VR-RT-PACE：GRIP（約 40 fps）重驗，遊戲跟不上時要維持格線；§DUAL-QUAD：一款 Vulkan 遊戲。看 `[VIPLE-XR-QUAD]` 的 `other layers` 統計，再決定要不要畫圓柱／天空盒這幾種平面層。
+- **雙顯卡的其他幾項** — §VR-DUAL-MV：主機向量與頭盔自己估的畫質比對（含分塊、左右眼交界），和 `vr_fruc_srv = disabled` 同場對照編碼時間；§VR-RT-PACE：GRIP 在 host 重驗過（2.1.90，43 fps、`consist=ok`）：遊戲每 23.0 ms 交一張（3.3 個週期，CPU 的上限，第二張卡只要 4.9 ms），88% 的張數不在格線上，節奏本身穩定（p95 25 ms）。要不要把跟不上的遊戲壓到整數分頻（48 或 36 fps）讓每張都落在格線上，是取捨（少幾張換延遲固定），沒做、也還沒有配戴比較；§VR-RSCALE-TIGHT 的單顯卡 Linux 場次已驗（CachyOS，算圖佔週期 65%，沒有誤降）；§DUAL-QUAD：一款 Vulkan 遊戲。看 `[VIPLE-XR-QUAD]` 的 `other layers` 統計，再決定要不要畫圓柱／天空盒這幾種平面層。
+- **client 正常結束時告訴主機（§CTRL-BYE，2.1.91）** — client 主動停止串流時 ENet 斷線帶一個識別值，主機看到就立刻收場，不再走保留場次的幾條路。驗：頭盔與 Linux client 各結束一場，主機 log 有 `[VIPLE-CTRL-BYE]`，緊接著再開一場不必多等；舊 client 連新主機、新 client 連舊主機照舊；QUIC 控制通道那條路這一版沒做。
 - **擷取影像開場先建好（§DUAL-RING-EARLY）與留給驅動層的顯示記憶體（§DUAL-VRAM-RESERVE）** — 2.1.74：server 把每眼尺寸附在驅動層設定，驅動層在兩張卡還空著時把擷取影像先建好，
   第一幀直接拿來用；換尺寸時新的建成才放舊的。已驗（頭盔＋host）：桌球、Tiny Flock（同一個行程多個裝置，沒用到的會放掉）、Assetto Corsa Competizione（以前開場約 30 秒改回一張卡，現在整場兩張卡）、
   Dance Dash（135.1 fps）、Sword Trip（129.2 fps）、Toy Trains（132.8 fps）
@@ -217,11 +218,11 @@
 - **Linux 其他** — 驗：主機被別台佔用時桌面模式的接管對話框；client 與主機 log 上傳各一份；2D 補包協商。〔L908〕
 - **Linux 擷取連續匯入失敗時自己重建（§CAP-HEAL）** — 單元測試與正常場次都沒問題，真的失敗還沒遇過。驗：內顯接螢幕＋NVENC 的主機，8-bit 場次在 `step=cpu-copy` 之後有畫面，10-bit 場次重建 2 次後停止。
 - **平面向量選卡提示跟著場次走（§FLAT-MV-HINT-SESSION）** — 同一場中途有別的 client `/launch`，再改幀率或碼率，不出現 `Vulkan compute device moves to`。
-- **RIFE 補幀太慢時自動改用一般補幀（§RIFE-TIER-BLIND／§RIFE-TIER-FLAP）** — CachyOS 用 GTX 1660 Ti 當 client 已驗：兩倍補幀不強制時推論尺寸夾在 128、80 秒沒有慢的訊息；
-  強制 256（`VIPLE_VKFRUC_RIFE_INFER_DIM=256`）9 秒定案、`RIFE OFF` 之後不再打開。三倍補幀強制 256 那場沒有定案：RIFE 一慢解碼延遲就超過兩幀，暖機還沒過就被一般的延遲規則打到最低檔，
-  10 秒後又打開，每 11 秒開關一次。2.1.73 改成暖機與收樣本期間不套一般規則、樣本收不滿本身算超標。
-  驗：同一場（`--fps 120 --vk-triple`、強制 256）依序 `RIFE looks slow` → `too slow at 3x - dropping to 2x` → `RIFE is too slow on this GPU` → `RIFE OFF`，之後不再打開、一般補幀回到三倍；
-  兩倍補幀的兩場重跑不退步。撐得住的卡（RTX 級、推論 256）30 秒以上不出現 `RIFE looks slow`，`[VIPLE-VKFRUC-PHASE2B-PROF]` 的 preCmd＋cmpCmd 低於 15 ms。
+- **RIFE 補幀太慢時自動改用一般補幀（§RIFE-TIER-BLIND／§RIFE-TIER-FLAP／§RIFE-TIER-EDGE）** — CachyOS 用 GTX 1660 Ti 當 client 重跑三場（12-21）：兩倍補幀不強制時推論尺寸夾在 128、沒有慢的訊息；
+  兩倍強制 256 約 9 秒定案改用一般補幀；三倍強制 256 先退成兩倍（`too slow at 3x - dropping to 2x`，2.1.73 的修正有效），但退成兩倍後耗時在 20.1 與 22.8 ms 之間來回（門檻 22.5 ms），
+  「連續兩個視窗超標」湊不齊，80 秒印了 24 次 `RIFE looks slow` 沒有定案。2.1.91 加：超標的視窗 10 秒內累計 4 次就定案（單元測試已過）。
+  驗：同一場（`--fps 120 --vk-triple`、強制 256）要在約 20 秒內走到 `RIFE is too slow on this GPU`，之後不再打開、一般補幀回到三倍；兩倍的兩場不退步。
+  撐得住的卡（RTX 級、推論 256）30 秒以上不出現 `RIFE looks slow`，`[VIPLE-VKFRUC-PHASE2B-PROF]` 的 preCmd＋cmpCmd 低於 15 ms（手上沒有這種 client）。
 - **軟體編碼 HEVC／AV1 的主機改碼率（§ABR-REBUILD）** — 手邊沒有 AMD 主機（見 E 節），可先用軟體編碼驗同一條路：CachyOS 主機設 `encoder = software`、HEVC，串流中讓碼率上下調，
   log 要有 `needs an encoder rebuild`、`rebuilding the encoder at …`，畫面不變黑；設了 `max_bitrate` 時重建的碼率不超過上限、目標高過上限時不重建。驗完把主機設定改回來。
 
@@ -396,7 +397,6 @@
   待驗：連開 10 場都沒有 `setup gave up`。
 - **觀察：雙顯卡場次掉到半速的時間點不在注入的斷線窗內（12-19 真頭盔，只有一場）** — 原因沒查；再看到同樣情況才追。
 - **觀察：CachyOS 在 2.0.562 出現過一次 Xid 31** — 之後沒再出現，原因沒查。
-- **client 主動離開時主機分不出來** — 正常結束時 client 送的斷線跟「逾時斷線」長得一樣，主機會當成出口塞住、多保留場次 1～2 秒（平面與 VR 都是）。讓 client 斷線時帶一個值就能立刻收場，
   結束後馬上再開會快一點；舊 client 照舊。
 - **觀察：host 的虛擬螢幕沒有 1280x720 模式** — 手機要 1280x720 時主機改設 1366x768，桌面等於被非等比縮放（差很小）。可評估在模式表加 1280x720。
 - **觀察：Android 補幀在 Adreno 上 timer query 不可用** — GPU 成本只有 glFinish 取樣、沒有 p95，判讀補幀成本時要知道。
