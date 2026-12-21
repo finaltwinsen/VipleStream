@@ -1868,6 +1868,7 @@ namespace config {
     double_f(vars, "vr_dual_consist_min_corr", vr.dual_consist_min_corr);
     vr_opt::int_strict_f(vars, "vr_dual_consist_warn_after", vr.dual_consist_warn_after, 1, 60, false);
     vr_opt::bool_strict_f(vars, "vr_dual_consist_log_samples", vr.dual_consist_log_samples);
+    vr_opt::bool_strict_f(vars, "vr_dual_thermal_log", vr.dual_thermal_log);  // §VR-THERMAL-POLL：預設關
     vr_opt::bool_strict_f(vars, "vr_multilink_ctrl", vr.multilink_ctrl);
     vr_opt::bool_strict_f(vars, "vr_multilink_repair", vr.multilink_repair);
     // §VR-REPAIR-RTT：要 vr_multilink_repair（與 vr_multilink_ctrl）也開；只設這一個時在多連線的 VR session 建立時警告、

@@ -4154,6 +4154,32 @@ not matter). Any other value is reported in the log as an invalid value and the 
     </tr>
 </table>
 
+### vr_dual_thermal_log
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Troubleshooting only: during a dual-GPU VR session, read the second graphics card's temperature and
+            throttling state every 10 seconds and log when it stays hot. The result is only logged and never changes
+            how the session runs. Each read can delay the frame that card is drawing by about 10 ms, so leave it off
+            unless you are checking for overheating.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_dual_thermal_log = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### vr_dual_eye
 
 <table>

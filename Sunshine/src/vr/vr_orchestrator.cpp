@@ -2929,6 +2929,8 @@ namespace vr::orchestrator {
       const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
       lvr::xid_watch_t xid_watch;
       lvr::temp_watch_t temp_watch;
+      steady::time_point thermal_read_at {};  // §VR-THERMAL-POLL：上一次讀第二張卡溫度的時間
+      bool thermal_log_on = false;            // §VR-THERMAL-POLL：這一場有沒有在讀（設定打開而且 NVML 可用）
       uint64_t degraded_seen = 0;
       std::string gpu_failure;
       // §DUAL-BFAIL：第二張卡的 Xid 不馬上收場。layer 發現第二張卡壞了會當場改由第一張卡畫兩眼（畫面不斷），收到它的 DualDegraded
@@ -2943,8 +2945,10 @@ namespace vr::orchestrator {
         const bool watching = xid_watch.start(2, &why);
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] Xid watch " << (watching ? "on: " : "off: ") << why
                         << (watching ? "" : " - relying on the capture stall check only");
-        const bool temp_on = temp_watch.start();
-        BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPU temperature watch " << (temp_on ? "on" : "off (NVML unavailable)");
+        // §VR-THERMAL-POLL：預設不讀（讀取本身會讓第二張卡卡頓，結果又只拿來寫 log）
+        thermal_log_on = config::vr.dual_thermal_log && temp_watch.start();
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPU temperature watch "
+                        << (thermal_log_on ? "on (every 10 s)" : (config::vr.dual_thermal_log ? "off (NVML unavailable)" : "off (vr_dual_thermal_log is disabled)"));
         if (fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu) {
           BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development fault injection: simulated Xid on the second GPU after " << fault.after_s << " s";
         }
@@ -3013,7 +3017,12 @@ namespace vr::orchestrator {
           break;
         }
         std::optional<lvr::gpu_thermal_reading_t> eye1_thermal;
-        if (compat.running_dual_layer()) {
+        // §VR-THERMAL-POLL（2026-12-21）：預設不讀（vr_dual_thermal_log）；打開時每 10 秒讀一次，不要每一輪（約 1 秒）都讀。
+        // Windows 主機實測：NVML 讀第二張卡的溫度與降頻旗標會讓那張卡正在畫的那一張多花約 10 ms（14～17 ms，平常 4～5 ms），
+        // 間隔剛好是這個迴圈的週期（1.03 秒），第一張卡沒被問所以沒有；每秒讀時 100 秒有 18 張，10 秒讀一次剩 1 張。
+        // 過熱的判定看的是「連續 10 秒」，10 秒讀一次照樣判得出來，只是晚一點
+        if (thermal_log_on && compat.running_dual_layer() && (thermal_read_at.time_since_epoch().count() == 0 || steady::now() - thermal_read_at >= std::chrono::seconds(10))) {
+          thermal_read_at = steady::now();
           uint8_t uuid[16] {};
           const bool have_uuid = lvr::capture_second_gpu_uuid(uuid);
           eye1_thermal = temp_watch.read_second_gpu(have_uuid ? uuid : nullptr);
@@ -3717,6 +3726,8 @@ namespace vr::orchestrator {
       const ::vr::dualgpu::dev_fault_t fault = ::vr::dualgpu::parse_dev_fault(config::vr.dual_gpu_dev_fault);
       lvr::xid_watch_t xid_watch;
       lvr::temp_watch_t temp_watch;
+      steady::time_point thermal_read_at {};  // §VR-THERMAL-POLL：上一次讀第二張卡溫度的時間
+      bool thermal_log_on = false;            // §VR-THERMAL-POLL：這一場有沒有在讀（設定打開而且 NVML 可用）
       uint64_t degraded_seen = 0;
       std::string gpu_failure;
       // §DUAL-BFAIL：第二張卡的 Xid 不馬上收場。layer 發現第二張卡壞了會當場改由第一張卡畫兩眼（畫面不斷），收到它的 DualDegraded
@@ -3731,8 +3742,10 @@ namespace vr::orchestrator {
         const bool watching = xid_watch.start(2, &why);
         BOOST_LOG(info) << "[VIPLE-VR-DUAL] Xid watch " << (watching ? "on: " : "off: ") << why
                         << (watching ? "" : " - relying on the capture stall check only");
-        const bool temp_on = temp_watch.start();
-        BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPU temperature watch " << (temp_on ? "on" : "off (NVML unavailable)");
+        // §VR-THERMAL-POLL：預設不讀（讀取本身會讓第二張卡卡頓，結果又只拿來寫 log）
+        thermal_log_on = config::vr.dual_thermal_log && temp_watch.start();
+        BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPU temperature watch "
+                        << (thermal_log_on ? "on (every 10 s)" : (config::vr.dual_thermal_log ? "off (NVML unavailable)" : "off (vr_dual_thermal_log is disabled)"));
         if (fault.kind == ::vr::dualgpu::dev_fault_t::kind_e::gpu) {
           BOOST_LOG(warning) << "[VIPLE-VR-DUAL] development fault injection: simulated Xid on the second GPU after " << fault.after_s << " s";
         }
@@ -3797,7 +3810,12 @@ namespace vr::orchestrator {
           break;
         }
         std::optional<lvr::gpu_thermal_reading_t> eye1_thermal;
-        if (compat.running_dual_layer()) {
+        // §VR-THERMAL-POLL（2026-12-21）：預設不讀（vr_dual_thermal_log）；打開時每 10 秒讀一次，不要每一輪（約 1 秒）都讀。
+        // Windows 主機實測：NVML 讀第二張卡的溫度與降頻旗標會讓那張卡正在畫的那一張多花約 10 ms（14～17 ms，平常 4～5 ms），
+        // 間隔剛好是這個迴圈的週期（1.03 秒），第一張卡沒被問所以沒有；每秒讀時 100 秒有 18 張，10 秒讀一次剩 1 張。
+        // 過熱的判定看的是「連續 10 秒」，10 秒讀一次照樣判得出來，只是晚一點
+        if (thermal_log_on && compat.running_dual_layer() && (thermal_read_at.time_since_epoch().count() == 0 || steady::now() - thermal_read_at >= std::chrono::seconds(10))) {
+          thermal_read_at = steady::now();
           uint8_t uuid[16] {};
           const bool have_uuid = lvr::capture_second_gpu_uuid(uuid);
           eye1_thermal = temp_watch.read_second_gpu(have_uuid ? uuid : nullptr);

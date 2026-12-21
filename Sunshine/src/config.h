@@ -517,6 +517,10 @@ namespace config {
     int dual_consist_warn_after = 5;
     /// 開發用：每個樣本都印一行（調門檻時開，預設關；正式只印每 10 秒摘要與警告）
     bool dual_consist_log_samples = false;
+    /// §VR-THERMAL-POLL（2026-12-21）：雙顯卡場次中讀第二張卡的溫度與降頻旗標（NVML），過熱時在 log 記一行。預設關：
+    /// 結果只拿來寫 log、不改任何行為，而每讀一次都會讓那張卡正在畫的那一張多花約 10 ms（Windows 主機實測，每秒讀時
+    /// 100 秒有 18 張到 14～17 ms，不讀就沒有）。排查過熱時才打開，打開後每 10 秒讀一次
+    bool dual_thermal_log = false;
 
     /// §VR-FENCE-LATE（2026-10-09）：vr_capture_late（2.0.30 起 enabled 預設）。enabled＝擷取端等 driver 的 fence 逾時後不丟這一張，
     /// 繼續等到它到值或超過等待預算（晚到照收）；拆線改由「完成值 3 s 不動」「5 s 沒有一張複製成功」判定並有退避，

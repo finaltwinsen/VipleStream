@@ -1068,6 +1068,7 @@ namespace {
     viple_dual_timing::Accumulator timing;
     uint64_t timing_win_ns = 0;
     bool timing_path_logged = false;
+    int timing_slow_logged = 0;  // 這個視窗已經印了幾行「第二張卡單張特別久」
     const char *timing_cap_path = "unknown";
     const char *timing_b_hook = "none";
     const char *timing_b_wait = "none";
@@ -7170,10 +7171,21 @@ namespace {
     s.t_seen_b = 0;  // 驅動層分不開 GPU fence 真正完成時刻與 CPU 看到完成的時刻
     g.timing.push(s);
 
+    // 第二張卡單張超過 10 ms（平常 4～5 ms）：每個視窗最多記 8 行，附牆上時鐘（UTC 毫秒），拿去和主機 log 對時間。
+    // 2026-12-21 實機每 10 秒有 1～4 張要 14～17 ms，第一張卡沒有，要找是誰週期性地佔住第二張卡
+    if (s.t_sub_b && s.t_done_b > s.t_sub_b && s.t_done_b - s.t_sub_b >= 10000000ull && g.timing_slow_logged < 8) {
+      ++g.timing_slow_logged;
+      const long long wall_ms = (long long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+      const double a_ms = (s.t_sub_a && s.t_done_a > s.t_sub_a) ? (double) (s.t_done_a - s.t_sub_a) / 1e6 : -1.0;
+      logfmt("[VIPLE-DUAL-TIMING] slow B submit->done=%.1f ms (A %.1f ms) wall_ms=%lld age_ms=%.1f",
+        (double) (s.t_done_b - s.t_sub_b) / 1e6, a_ms, wall_ms, (double) (now_ns() - s.t_done_b) / 1e6);
+    }
+
     const uint64_t now = now_ns();
     if (!g.timing_win_ns) g.timing_win_ns = now;
     if (now < g.timing_win_ns || now - g.timing_win_ns < 10000000000ull) return;
     g.timing_win_ns = now;
+    g.timing_slow_logged = 0;
     const viple_dual_timing::Summary sum = g.timing.take_summary();
     if (sum.n == 0) return;
 
