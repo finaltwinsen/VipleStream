@@ -11,8 +11,7 @@
 #include "vkfruc.h"
 #include "vkfruc-aftermath.h"
 #include "srvwarp_layout.h"  // §FLAT-FRUC-SRV — warp shader 的 mode 與信心不足時重複哪一張
-#include "path.h"  // §J.3.e.X Path β — Path::getDataFilePath / getCacheFileInfo for RIFE model + pipeline cache
-#include "modelfetcher.h"  // §SLIM 2026-05-23 — ensureRifeModelDir shared with NCNN backend (lazy flownet.bin fetch)
+#include "vkfruc_shaders_spv.h"  // §NO-RIFE（2026-12-21）：預編 SPIR-V compute shaders
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"  // v1.4.168 §R2-η-2 — StreamUtils::getDisplayRefreshRate
 #include "../flatmvstore.h"         // §FLAT-FRUC-SRV — server 協力補幀向量 store
@@ -58,13 +57,11 @@ std::atomic<double> g_VkFrucChainMs{0.0};
 // nvofapi64.dll at runtime via LoadLibrary; no static link required.
 #include "nvOpticalFlowVulkan.h"
 
-// §B-DUMP 2026-05-07 — stb_image_write for PNG output (diagnostic frame
-// dump path). ncnn ships v1.15 in ncnn/build/native/include/.
+// §B-DUMP 2026-05-07 — stb_image_write (v1.15, public domain) for BMP
+// diagnostic frame dump output.
 // IMPLEMENTATION defined here to inline the impl into vkfruc.cpp's TU.
-// ncnn.dll may also include the header internally but its symbols are
-// not exported, so no duplicate-symbol collision.
 #define STB_IMAGE_WRITE_IMPLEMENTATION
-#include "ncnn/stb_image_write.h"
+#include "stb_image_write.h"
 
 // §B-DUMP — mkdir for dump directory tree.  Windows uses _mkdir from
 // <direct.h>; POSIX uses mkdir from <sys/stat.h>.
@@ -175,55 +172,7 @@ static bool vkfrucWantPassiveMode()
     auto* prefs = StreamingPreferences::get();
     return prefs && prefs->vkfrucPassiveMode;
 }
-// §J.3.e.X Path β — env var > auto-tier (if enabled) > manual prefs > default false.
-//
-// §J.3.e.2.i.11 (v1.4.69) — auto-tier 啟用後 (default true)，根據
-// vkfrucDetectedTier 自動決定 RIFE on/off：
-//   ENTRY        → RIFE OFF (no FRUC, native present)
-//   PERFORMANCE  → RIFE OFF (block-match path only, chain ~4ms)
-//   BALANCED     → RIFE ON  (β.5.1 path, inferDim=128, chain ~10ms)
-//   QUALITY      → RIFE ON  (β.5.1 path, inferDim=256, chain ~14ms)
-// VIPLE_VKFRUC_NATIVE_RIFE=1 env 仍當 escape hatch 強制開啟 (覆寫 auto-tier).
-static bool vkfrucWantNativeRifeFromUserOrEnv()
-{
-    if (qEnvironmentVariableIntValue("VIPLE_VKFRUC_NATIVE_RIFE") != 0) return true;
-    auto* prefs = StreamingPreferences::get();
-    if (!prefs) return false;
-    if (prefs->vkfrucRifeAutoTier) {
-        // Auto-tier 主控：BALANCED / QUALITY → RIFE ON；其他 → OFF
-        return prefs->vkfrucDetectedTier == StreamingPreferences::VGT_BALANCED
-            || prefs->vkfrucDetectedTier == StreamingPreferences::VGT_QUALITY;
-    }
-    return prefs->vkfrucEnableNativeRife;
-}
-static int vkfrucNativeRifeInferDimFromUserOrEnv()
-{
-    int env = qEnvironmentVariableIntValue("VIPLE_VKFRUC_RIFE_INFER_DIM");
-    if (env > 0) return env;
-    auto* prefs = StreamingPreferences::get();
-    if (!prefs) return 128;
-    if (prefs->vkfrucRifeAutoTier) {
-        // Auto-tier 主控：BALANCED=128 (chain ~10ms fit slot), QUALITY=256
-        // (chain ~14ms 略邊緣). ENTRY/PERFORMANCE 仍給 128 即便 RIFE OFF
-        // (僅在 m_RifeNativeMode=true 時才會被讀).
-        switch (prefs->vkfrucDetectedTier) {
-            case StreamingPreferences::VGT_QUALITY: return 256;
-            case StreamingPreferences::VGT_BALANCED: return 128;
-            default:                                 return 128;
-        }
-    }
-    if (prefs->vkfrucNativeRifeInferDim > 0) return prefs->vkfrucNativeRifeInferDim;
-    return 256;  // legacy default for manual mode
-}
-
-// §J.3.e.2.i.6 — process-wide ref count for ncnn::create_gpu_instance.
-// Multiple VkFrucRenderer instances (test probes + real) each call create
-// in createFrucComputeResources; we must call destroy ONLY when the last
-// instance tears down — otherwise teardown order vs ncnn's static dtors
-// causes SIGSEGV on process exit (observed in v1.3.151 dual-present test).
-// PlVkRenderer pattern (plvk.cpp:158): ncnn::destroy_gpu_instance() must
-// run BEFORE the renderer's VkDevice is destroyed.
-static std::atomic<int> s_NcnnRefCount(0);
+// §NO-RIFE（2026-12-21）：已移除 RIFE／NCNN 相關設定查詢與 ncnn ref count。
 
 VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpload)
     : IFFmpegRenderer(RendererType::Vulkan)
@@ -273,7 +222,8 @@ VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpl
 #if !defined(Q_OS_WIN32)
     const bool srvAssistRoute = prefsWantSrvAssist;
 #else
-    const bool srvAssistRoute = false;
+    // §FRUC-SRV-VK-WIN（2.1.95）：Windows 渲染器選 Vulkan 時也在這裡做主機協力；選自動或 D3D11 的仍由 D3D11 那條路做
+    const bool srvAssistRoute = prefsWantSrvAssist && prefsWantVulkan;
 #endif
     // §B-DUMP — VIPLE_VKFRUC_DUMP_DIR implicitly enables FRUC + DUAL so the
     // dump path actually has interp frames to capture.  Without this, dump
@@ -338,10 +288,7 @@ VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpl
                                std::memory_order_release);
     }
 
-    // §J.3.e.X Path β — native RIFE Vulkan integration.  Reads env var
-    // OR prefs (env wins).  Default OFF (opt-in beta — known 30-60s
-    // device-lost crash on RTX 3060 + NV 596.144 driver, root cause needs
-    // Nsight Graphics analysis).
+    // §FLAT-FRUC-SRV（2026-12-01）：Linux 端主機協力補幀。
     if (m_FrucMode && srvAssistRoute) {
         if (FlatMv::expected()) {
             m_SrvAssistRequested = true;
@@ -353,30 +300,10 @@ VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpl
             m_SrvWantFallbackLog = true;
         }
     }
-    m_RifeNativeMode = m_SrvAssistRequested ? false : vkfrucWantNativeRifeFromUserOrEnv();
-    // §J.3.e.X Path β.5 — flow-extraction + native-res warp.  Always ON.
-    m_Beta5Enabled = true;
-    if (m_RifeNativeMode && !m_FrucMode) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β] VIPLE_VKFRUC_NATIVE_RIFE=1 requires FRUC; ignoring");
-        m_RifeNativeMode = false;
-    }
-    // §J.3.e.2.i.10c (2026-05-09) Phase β.9 — TRIPLE + Native RIFE 互斥鎖
-    // 解除.  原 β.1/β.2 限制是因為當時 chain 14ms × 2 = 28ms > 60fps slot
-    // 16.7ms 不 fit；β.5.2 + 4Y.7 + bicubic 後 chain @ 128 dim ≈ 10ms × 2 =
-    // 20ms 仍超 16.7ms 但接近，搭 user UI fps=120 (server 60) + small dim
-    // 可勉強進 budget.  使用者承擔效能風險，不再 force off.
-    if (m_RifeNativeMode && m_TripleMode) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β9] TRIPLE + Native RIFE coexisting — chain "
-            "runs RIFE inference twice per server frame (t=1/3 + t=2/3).  "
-            "Recommended: inferDim=128 + UI fps=120 (server 60).");
-    }
-
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC] §J.3.e.2.i.2 ctor (pass=%d, swMode=%d, frucMode=%d, dualMode=%d, tripleMode=%d, rifeNative=%d, passive=%d, effRatio=%d, prefs=%s)",
+                "[VIPLE-VKFRUC] §J.3.e.2.i.2 ctor (pass=%d, swMode=%d, frucMode=%d, dualMode=%d, tripleMode=%d, passive=%d, effRatio=%d, prefs=%s)",
                 pass, m_SwMode ? 1 : 0, m_FrucMode ? 1 : 0, m_DualMode ? 1 : 0,
-                m_TripleMode ? 1 : 0, m_RifeNativeMode ? 1 : 0,
+                m_TripleMode ? 1 : 0,
                 m_PassiveMode ? 1 : 0,
                 m_EffectiveRatio.load(std::memory_order_relaxed),
                 prefsWantVulkan ? "RS_VULKAN" : "n/a");
@@ -734,14 +661,9 @@ const char* VkFrucRenderer::getFRUCBackendName() const
         return m_SrvExtrap ? "Server-assisted (extrapolate)" : "Server-assisted (interpolate)";
     }
     // §FRUC-XPLAT 2026-06-17 — report the ACTUAL interpolation method, not the
-    // generic renderer name. The old "Vulkan compute" string hid whether NVOF /
-    // RIFE / block-match was live, which made every diagnosis ambiguous. Derive
-    // from the current tier (T3+ = RIFE, T2 = NVOF, T1/T0 = block-match) + the
-    // runtime ready flags.
+    // generic renderer name. Derive from the current tier (T2 = NVOF, T1/T0 = block-match)
+    // + the runtime ready flags.
     const auto cfg = tierConfig((VkFrucTier)m_CurrentTier.load(std::memory_order_relaxed));
-    if (cfg.useRife && m_RifeNativeReady) {
-        return (m_RifeNativeInferW >= 256) ? "VkFruc-RIFE@256" : "VkFruc-RIFE@128";
-    }
     if (cfg.useNvOf && m_NvOfReady.load(std::memory_order_relaxed)) {
         return "VkFruc-NVOF(HW flow)";
     }
@@ -1319,9 +1241,7 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
         heuristicTier == StreamingPreferences::VGT_QUALITY     ? "QUALITY"     : "UNKNOWN";
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC-TIER] §J.3.e.2.i.11 v1.4.66 heuristic: %s "
-                "(deviceName='%s' deviceType=%d) — not yet wired to RIFE on/off "
-                "or inferDim selection (v1.4.68 接通); v1.4.67 will refine via "
-                "Conv2D micro-benchmark",
+                "(deviceName='%s' deviceType=%d)",
                 tierName, chosen.deviceName, (int)chosen.deviceType);
 
     // §J.3.e.2.i.11 (v1.4.66) — 寫回 StreamingPreferences cache，下次啟動可
@@ -2439,22 +2359,17 @@ void VkFrucRenderer::nvOfWorkerStop()
 }
 
 // §J.3.e.2.i.60 (v1.4.127) — unified Vulkan FRUC autotier.
-// Tier 決定 4 個 feature axis (NVOF/chainLv/ASYNC/RIFE). Pure lookup, no side effect.
+// §NO-RIFE（2026-12-21）：移除 RIFE 檔位（T3..T5），只保留 DISABLED..T2。
+// Tier 決定 3 個 feature axis (NVOF/ASYNC/chainLv). Pure lookup, no side effect.
 // TRIPLE/DUAL 是 orthogonal axis 不在這裡決定 (chain_mean trigger, 既有邏輯).
 VkFrucRenderer::VkFrucTierConfig VkFrucRenderer::tierConfig(VkFrucTier t)
 {
-    // §J.3.e.2.i.60 (v1.4.132) — redesigned. T2 改成 NVOF+chain_lv 1 (lightest
-    // NVOF tier). T1 改成 no-NVOF+chain_lv 2 (for non-NVOF BALANCED).
-    // NVOF GPU 降階路徑: T5→T4→T3→T2→T0→T-1 (skip T1, 不走 block-match).
     switch (t) {
-        case VkFrucTier::T5:       return {true,  true,  3, true,  256};
-        case VkFrucTier::T4:       return {true,  true,  3, true,  128};
-        case VkFrucTier::T3:       return {true,  true,  2, true,  128};
-        case VkFrucTier::T2:       return {true,  true,  1, false, 0};    // NEW: NVOF + chain_lv 1
-        case VkFrucTier::T1:       return {false, true,  2, false, 0};    // NEW: no NVOF + chain_lv 2
-        case VkFrucTier::T0:       return {false, false, 1, false, 0};
+        case VkFrucTier::T2:       return {true,  true,  1};    // NVOF + chain_lv 1 (no-NVOF GPUs use block-match)
+        case VkFrucTier::T1:       return {false, true,  2};    // no NVOF + chain_lv 2
+        case VkFrucTier::T0:       return {false, false, 1};
         case VkFrucTier::DISABLED:
-        default:                   return {false, false, 0, false, 0};
+        default:                   return {false, false, 0};
     }
 }
 
@@ -2505,11 +2420,11 @@ int VkFrucRenderer::detectInitialTierCap()
     if (s_EnvCapOverride != -2) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
             "[VIPLE-VKFRUC-TIER] §J.3.e.2.i.60 cap override via "
-            "VIPLE_VKFRUC_TIER_CAP=%d (range -1..5)", s_EnvCapOverride);
+            "VIPLE_VKFRUC_TIER_CAP=%d (range -1..2)", s_EnvCapOverride);
         // Clamp 範圍以免亂值
         int v = s_EnvCapOverride;
         if (v < -1) v = -1;
-        if (v >  5) v =  5;
+        if (v >  2) v =  2;
         return v;
     }
 
@@ -2523,19 +2438,10 @@ int VkFrucRenderer::detectInitialTierCap()
         return (int)VkFrucTier::T0;
     }
 
-    // v1.4.154 §R2-δ-1: 拿掉 GPU heuristic tier mapping (硬體分類太粗),
-    // 改成永遠從 T5 起跑, 讓 runtime autotier 依實測 chain_mean / chainBusy
-    // / NVOF fails 動態降階. T2 → T1 → T0 → DISABLED 全部 latency-driven.
-    // NVOF QF probe 仍是硬性 capability (沒 OF QF 就不能 NVOF), 不歸 tier 管.
+    // §NO-RIFE（2026-12-21）：最高非 RIFE 檔位為 T2（無 NVOF 時自動走 block-match），
+    // runtime autotier 依實測 latency / NVOF fails 在 T-1..T2 之間動態升降。
     const bool hasOF = (m_OpticalFlowQueueFamily != UINT32_MAX);
-    // §FRUC-XPLAT 2026-06-17 — non-NVOF (AMD/Intel, or NVOF env-disabled): RIFE is
-    // the only felt path (no NVOF fast-path to prefer). Proven via NVOF-disabled
-    // stream test that RIFE@128 stays engaged + healthy (30fps, no drops, decode
-    // ~0.3ms), but RIFE@256 (T5, ~18ms TRIPLE) is too heavy → cap at T4 (RIFE@128)
-    // so the autotier never promotes into the unshippable 256 path. (NVIDIA keeps
-    // T5: NVOF dominates there anyway and RIFE is only a brief promote.)
-    const bool noNvof = noOpticalFlow();
-    const int cap = noNvof ? (int)VkFrucTier::T4 : (int)VkFrucTier::T5;
+    const int cap = (int)VkFrucTier::T2;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
         "[VIPLE-VKFRUC-TIER] §J.3.e.2.i.60 initial cap=T%d (latency-driven autotier, "
         "no hardware heuristic; hasOF=%d frucChainAsyncAvailable=%d)",
@@ -2579,7 +2485,7 @@ void VkFrucRenderer::runAutotierTransition()
     if (s_EnvTierForce != -2) {
         int v = s_EnvTierForce;
         if (v < -1) v = -1;
-        if (v >  5) v =  5;
+        if (v >  2) v =  2;
         const int cur = m_CurrentTier.load();
         if (cur != v) {
             m_CurrentTier.store(v);
@@ -2648,8 +2554,8 @@ void VkFrucRenderer::runAutotierTransition()
     //   m_FramesAboveThreshold: latency > demote thresh
     //   m_FramesBelowThreshold: latency < promote thresh
     bool downgraded = false;
-    // NVOF SDK fail 路徑 (T2/T3 需要 NVOF, fail 30 連 → T0)
-    if ((cur == 2 || cur == 3) && nvOfFails >= 30) {
+    // NVOF SDK fail 路徑 (T2 需要 NVOF, fail 30 連 → T0)
+    if (cur == 2 && nvOfFails >= 30) {
         target = 0;
         downgraded = true;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -2671,108 +2577,8 @@ void VkFrucRenderer::runAutotierTransition()
                 "[VIPLE-VKFRUC-TIER] T0 → T-1 (env-opt-in; 進 T0 三次/60s)");
         }
     }
-    // §RIFE-TIER-BLIND：目前檔位開著 RIFE 時，chain 放不進一幀（rifetierpolicy.h：暖機之後連續兩個視窗都超標）
-    // 才直接降到 T2，並把這場上限壓在 T2 不再升回。解碼延遲超標照舊走原本規則，不標記 RIFE 太慢。
-    const bool rifeActive = (cur > 0)
-        && tierConfig((VkFrucTier)cur).useRife
-        && m_RifeNativeReady;
-    // 三倍補幀一幀推論兩次，兩倍只推論一次（有非同步運算佇列時）：倍數一變，之前的樣本與數到的視窗都不能沿用。
-    // 例：既有的動態降階（chain > 5 ms 連 30 幀就三倍退兩倍）剛生效時，樣本環裡還是三倍的耗時
-    const bool rifeTripleNow = m_TripleMode && !m_DynamicDualDowngrade.load()
-        && m_EffectiveRatio.load(std::memory_order_acquire) >= 3;
-    if (rifeActive && rifeTripleNow != m_RifeJudgedTriple) {
-        m_RifeJudge.restart(nowMs);
-        m_ChainMeanMsRingFilled = 0;
-        m_ChainMeanMsRingIdx = 0;
-    }
-    m_RifeJudgedTriple = rifeTripleNow;
-    const bool chainSamplesReady = (m_ChainMeanMsRingFilled >= kChainRingSize);
-    // §RIFE-TIER-FLAP：樣本還沒收滿時，把已收到的那幾筆的平均也交給判定（樣本環清掉後從第 0 格寫起，前 Filled 格就是新的）。
-    // 一張就比一幀久的卡樣本收得慢，等到收滿之前解碼延遲早就把檔位打下去了
-    double chainPartialMs = 0.0;
-    if (!chainSamplesReady && m_ChainMeanMsRingFilled > 0) {
-        double sum = 0.0;
-        for (int i = 0; i < m_ChainMeanMsRingFilled; ++i) sum += m_ChainMeanMsRing[i];
-        chainPartialMs = sum / m_ChainMeanMsRingFilled;
-    }
-    using RifeAction = RifeTierPolicy::Action;
-    RifeAction rifeAction = m_RifeJudge.step({
-        rifeActive,
-        decodeMsForTier,
-        chainMean,
-        chainSamplesReady,
-        m_ChainMeanMsRingFilled,
-        chainPartialMs,
-        frameBudgetMs,
-        nowMs,
-    });
-    const double rifeSlowThreshMs = frameBudgetMs * RifeTierPolicy::kRifeChainDemoteRatio;
-    // log 印判定實際看的數字：樣本收滿是 60 筆平均，等過頭還收不滿時是已收到那幾筆的平均
-    const double rifeEvidenceMs = chainSamplesReady ? chainMean : chainPartialMs;
-    if (rifeAction == RifeAction::DemoteToT2 && !downgraded && !m_RifeTripleFallbackTried && rifeTripleNow) {
-        // 三倍補幀一幀推論兩次：先退回兩倍（有非同步運算佇列的卡就只推論一次）再重量，放得下就不必整場關掉 RIFE。
-        // 只試一次：VIPLE_VKFRUC_DYNAMIC_TIER=0 會把兩倍又改回三倍，那種情況下一輪照常關掉
-        m_RifeTripleFallbackTried = true;
-        m_DynamicDualDowngrade.store(true);
-        m_RifeJudgedTriple = false;  // 這次的重量由下面的 Remeasure 做，下一幀不必再重來一次
-        m_LastDowngradeTime = now;
-        m_FramesAboveThreshold = 0;
-        m_FramesBelowThreshold = 0;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TIER] RIFE is too slow at 3x (chain %.2f ms > %.2f ms, frame budget %.2f ms) "
-            "- dropping to 2x and measuring again",
-            rifeEvidenceMs, rifeSlowThreshMs, frameBudgetMs);
-        rifeAction = RifeAction::Remeasure;
-    } else if (rifeAction == RifeAction::Remeasure) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TIER] RIFE looks slow (chain %.2f ms > %.2f ms, frame budget %.2f ms) "
-            "- measuring again before deciding",
-            rifeEvidenceMs, rifeSlowThreshMs, frameBudgetMs);
-    }
-    if (rifeAction == RifeAction::WarmingUp || rifeAction == RifeAction::Remeasure) {
-        // 這段樣本不算（RIFE 剛打開時脈還沒升上來；或 60 筆平均可能只是被一次長停頓拉高）：丟掉重量。
-        // 之後照 Hold 處理
-        m_ChainMeanMsRingFilled = 0;
-        m_ChainMeanMsRingIdx = 0;
-        rifeAction = RifeAction::Hold;
-    }
-
-    if (!downgraded && rifeAction == RifeAction::DemoteToT2) {
-        target = (int)VkFrucTier::T2;
-        downgraded = true;
-        if (m_TierCap > (int)VkFrucTier::T2) {
-            m_TierCap = (int)VkFrucTier::T2;
-        }
-        // 清空舊 RIFE 樣本，避免降到 T2 後被誤判再降到 T0
-        m_ChainMeanMsRingFilled = 0;
-        m_ChainMeanMsRingIdx = 0;
-        m_TierLatencyHighFrames = 0;
-        m_TierLatencyLowFrames = 0;
-        if (!m_RifeTooSlow) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-TIER] RIFE is too slow on this GPU "
-                "(chain %.2f ms > %.2f ms, frame budget %.2f ms) "
-                "- using block matching for the rest of this session",
-                rifeEvidenceMs, rifeSlowThreshMs, frameBudgetMs);
-            m_RifeTooSlow = true;
-            // 三倍退成兩倍是為了讓 RIFE 放得下（上面那一次，或既有的「chain > 5 ms 連 30 幀」）。RIFE 這一場不再用了：
-            // 放開，讓一般補幀從三倍重新評估——它一張只要 1～2 ms；太重時既有的規則會再退。不放開的話，檔位上限已經
-            // 壓在 T2，升回三倍的條件（chain level 回到起始值）永遠不成立，選三倍的人整場只剩兩倍
-            m_DynamicDualDowngrade.store(false);
-            m_FramesAboveThreshold = 0;
-            m_FramesBelowThreshold = 0;
-        }
-    } else if (rifeAction == RifeAction::Hold) {
-        // RIFE 放得進一幀或樣本尚未收滿，跳過 0.40 降級與 §R2-ζ-3 extreme floor；
-        // promote 低延遲計數仍照常累積——但樣本還沒收滿時 chainMean 是 0，不能拿來數（暖機與重量期間樣本環是空的）。
-        // RIFE 開著時 T3～T5 的成本相同（chain level 只影響一般補幀那條路、推論尺寸在建立時就固定），升不升檔不影響耗時
-        m_TierLatencyHighFrames = 0;
-        if (chainSamplesReady && latencyMs < promoteThreshMs) {
-            if (m_TierLatencyLowFrames < 1000) m_TierLatencyLowFrames++;
-        } else {
-            m_TierLatencyLowFrames = 0;
-        }
-    } else {
+    // §NO-RIFE（2026-12-21）：已移除 RIFE 過慢退 T2／三倍退兩倍的整段判定。
+    {
         // 維護 latency-driven counters (per-call increment, 每 frame call 一次).
         if (latencyMs > demoteThreshMs) {
             if (m_TierLatencyHighFrames < 1000) m_TierLatencyHighFrames++;
@@ -2876,10 +2682,6 @@ void VkFrucRenderer::runAutotierTransition()
     // 確保 render path 讀到的 chain_level + TempDisabled 跟 tier 結果一致.
     // T_DISABLED 不 sync (FRUC off, render 走 fallback).
     //
-    // v1.4.154 §R2-δ-2: tier 同步同時 toggle m_RifeNativeReady.
-    //   T3+ + RIFE pipeline 載入過 (m_RifeNative != nullptr) → ready=true.
-    //   T2 以下 → ready=false (跳過 RIFE dispatch, 救 weak GPU 像 780M).
-    //   Tier 升回 T3+ 時自動恢復 (pipeline 仍駐留, 不需要 re-init).
     const int finalTier = m_CurrentTier.load(std::memory_order_relaxed);
     if (finalTier != (int)VkFrucTier::DISABLED) {
         const auto cfgSync = tierConfig((VkFrucTier)finalTier);
@@ -2890,22 +2692,6 @@ void VkFrucRenderer::runAutotierTransition()
         // useAsync=true (T1+) → TempDisabled=false (走 ASYNC 3-cmd chain).
         // 取代舊 chainBusy > 12ms 30 frame trigger; tier 控制更精準.
         m_FrucChainAsyncTempDisabled.store(!cfgSync.useAsync, std::memory_order_relaxed);
-        // RIFE auto-toggle: tier 想要 RIFE + pipeline 已載入過 → ready.
-        if (m_RifeNative != nullptr) {
-            // §REVIEW-1104：RIFE 這場失敗過就不再打開（原本 tier 每格又設回 true，每格重試一次失敗的 RIFE）
-            // §RIFE-TIER-BLIND：RIFE 太慢降回 T2 後這場也不再打開
-            const bool newRifeReady = cfgSync.useRife && !m_RifeNativeFailed && !m_RifeTooSlow;
-            if (m_RifeNativeReady != newRifeReady) {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-TIER] tier=T%d → RIFE %s (auto by tier)",
-                    finalTier, newRifeReady ? "ON" : "OFF");
-                m_RifeNativeReady = newRifeReady;
-                // §RIFE-TIER-BLIND：換了補幀方法，前一種方法的耗時樣本不能拿來判斷新的
-                // （RIFE 約 10 ms 的樣本會讓剛降到 T2 的一般補幀被誤判再降到 T0）
-                m_ChainMeanMsRingFilled = 0;
-                m_ChainMeanMsRingIdx = 0;
-            }
-        }
     }
 }
 
@@ -4232,12 +4018,6 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
 {
     m_Window = params->window;
 
-    // §STARTUP-PERF（2026-12-19）：只拿來解測試幀的實例不會補幀，不必載入 RIFE 模型與它的記憶體
-    m_TestFrameOnly = params->testFrameOnly;
-    if (m_TestFrameOnly) {
-        m_RifeNativeMode = false;
-    }
-
     if (!createInstanceAndSurface(m_Window)) {
         m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
         teardown();
@@ -4509,24 +4289,9 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
         m_CurrentTier.store((int)VkFrucTier::T1);
     } else if (m_FrucMode) {
         m_TierCap = detectInitialTierCap();
-        // v1.4.155 §R2-ε-1: 起始 tier = min(cap, T2). 從中段 T2 起跑, 讓
-        // latency-driven autotier 動態升降. T2 = NVOF + chain_lv 1 (no RIFE),
-        // 對 weak GPU 是安全起點; 強 GPU 會自動升 T3/T4/T5.
-        // §FRUC-XPLAT 2026-06-17 — non-NVOF (AMD/Intel, or NVOF env-disabled): start
-        // DIRECTLY at T3 (RIFE@128) instead of T2+slow-ramp. On non-NVOF, T2 = block-
-        // match (NVOF can't engage) and the ~19s promote ramp delays felt RIFE; we
-        // proved RIFE@128 stays engaged + healthy there, so engage it immediately.
-        // The autotier still demotes T3→T2 (→block-match) if RIFE@128 is too slow on
-        // a weak GPU — graceful degradation preserved.
-        const bool noNvof = noOpticalFlow();
-        int initialTier;
-        if (noNvof) {
-            initialTier = (int)VkFrucTier::T3;   // RIFE@128 immediately
-        } else {
-            initialTier = m_TierCap;
-            if (initialTier > (int)VkFrucTier::T2) initialTier = (int)VkFrucTier::T2;
-        }
-        if (initialTier > m_TierCap) initialTier = m_TierCap;  // never exceed cap
+        // §NO-RIFE（2026-12-21）：起始 tier = min(cap, T2)（無 NVOF 時走 block-match）。
+        int initialTier = m_TierCap;
+        if (initialTier > (int)VkFrucTier::T2) initialTier = (int)VkFrucTier::T2;
         m_CurrentTier.store(initialTier);
         using Clock = std::chrono::steady_clock;
         m_TierEnteredMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -4554,7 +4319,7 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
 // glslc (Android NDK / Vulkan SDK) into .spv + .spv.h.
 //
 // Pattern matches moonlight-android (.spv.h files are checked-in so end
-// users do NOT need to run build_shaders.cmd).  ncnn::compile_spirv_module
+// users do NOT need to run build_shaders.cmd).  precompiled SPIR-V (vkfruc_shaders_spv.h)
 // can't be reused here — it's hardcoded to compute stage; pre-compile
 // avoids vendoring glslang into the renderer.
 #include "vkfruc-shaders/vkfruc.vert.spv.h"
@@ -6562,30 +6327,6 @@ bool VkFrucRenderer::createInFlightRing()
                     (void*)m_ComputeCmdPool, (void*)m_ComputeTimelineSem,
                     (unsigned)kFrucFramesInFlight);
 
-        // §J.3.e.2.i.10 Phase 2B (v1.4.54 env stub; v1.4.55-57 wiring;
-        // v1.4.58 default flip).  Branching at the phase2BActive gate in
-        // renderFrame checks (m_AsyncComputeRequested && m_AsyncComputeAvailable).
-        //
-        // v1.4.58 — default ON.  VIPLE_RIFE_VK_ASYNC_COMPUTE=0 is now the
-        // explicit opt-out (bisect aid / driver-issue fallback); unset or
-        // any non-"0" value enables the async-compute path.  Path will
-        // still fall back to v1.4.55 single-cmd-buf flow whenever
-        // m_AsyncComputeAvailable demotes to false (single-QF GPU, alloc
-        // failure, etc.), so this flip can't cause a hard crash on
-        // unsupported devices.
-        m_AsyncComputeAvailable = full;
-        const char* asyncEnv = std::getenv("VIPLE_RIFE_VK_ASYNC_COMPUTE");
-        m_AsyncComputeRequested = (asyncEnv == nullptr
-                                   || asyncEnv[0] == '\0'
-                                   || asyncEnv[0] != '0');
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] Phase 2B async-compute gate: requested=%d "
-                    "available=%d → would-be-active=%d (env "
-                    "VIPLE_RIFE_VK_ASYNC_COMPUTE=%s, default ON v1.4.58)",
-                    (int)m_AsyncComputeRequested, (int)m_AsyncComputeAvailable,
-                    (int)(m_AsyncComputeRequested && m_AsyncComputeAvailable),
-                    asyncEnv ? asyncEnv : "(unset, default ON)");
-
         // §J.3.e.2.i.25 (v1.4.87) — FRUC chain async compute gate.
         // 跟 RIFE path 共用底層 m_ComputeQueue + m_ComputeCmdBuf + m_ComputeTimelineSem,
         // 但獨立的 enable flag.
@@ -6599,14 +6340,14 @@ bool VkFrucRenderer::createInFlightRing()
         //   v1.4.91: renderFrame 接路徑 (HW path) — 同 partA / cmpCmd / partC
         //            pattern, 但 NV12 source 是 vkf->img[0] (DPB image), partA
         //            submit 額外 signal vkf->sem[0]@V+1 給 ffmpeg pool 重用.
-        //            互斥 phase2BActive / pathDActive / triplePresent / m_NvOfReady.
+        //            互斥 pathDActive / triplePresent / m_NvOfReady.
         m_FrucChainAsyncAvailable = full;
         // §J.3.e.2.i.39 (v1.4.101) — default ON, set =0 to opt out.  Mirror
         // RIFE Phase 2B (VIPLE_RIFE_VK_ASYNC_COMPUTE) v1.4.58 default-ON
         // pattern.  ME+MC quality 驗測通過 (v1.4.99-100, diff <5% within
         // noise), GPU perf win ~500us/f confirmed.  Sync (single-cmd) path
         // 仍保留為 fallback (沒 dedicated compute QF / record fail demote /
-        // phase2BActive 互斥 條件下走 single-cmd).
+        // 等條件下走 single-cmd).
         const char* frucAsyncEnv = std::getenv("VIPLE_VKFRUC_FRUC_ASYNC");
         m_FrucChainAsyncRequested = (frucAsyncEnv == nullptr
                                      || frucAsyncEnv[0] == '\0'
@@ -6616,7 +6357,7 @@ bool VkFrucRenderer::createInFlightRing()
                     "→ would-be-active=%d (env VIPLE_VKFRUC_FRUC_ASYNC=%s, "
                     "v1.4.101 default ON — set =0 to opt out; partA/cmpCmd/partC "
                     "three-submit chain on m_ComputeTimelineSem; sync single-cmd "
-                    "fallback when 沒 dedicated compute QF / demote / phase2BActive)",
+                    "fallback when 沒 dedicated compute QF / demote)",
                     (int)m_FrucChainAsyncRequested, (int)m_FrucChainAsyncAvailable,
                     (int)(m_FrucChainAsyncRequested && m_FrucChainAsyncAvailable),
                     frucAsyncEnv ? frucAsyncEnv : "(unset, default ON v1.4.101)");
@@ -6671,9 +6412,9 @@ bool VkFrucRenderer::createInFlightRing()
     // graphics-queue cmd buffers from m_CmdPool.  These carry the
     // bilinear-DOWN (pre) and warp/UP/render-passes/present (post) halves
     // of the 3-submit chain landed in v1.4.56+.  Allocation is gated on
-    // m_AsyncComputeAvailable so single-QF GPUs / Phase 2A failure don't
+    // m_FrucChainAsyncAvailable so single-QF GPUs / Phase 2A failure don't
     // burn 2 × N cmd buffers worth of GPU memory for an inactive path.
-    if (m_AsyncComputeAvailable) {
+    if (m_FrucChainAsyncAvailable) {
         VkCommandBufferAllocateInfo preCbai = {};
         preCbai.sType              = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
         preCbai.commandPool        = m_CmdPool;
@@ -6684,7 +6425,7 @@ bool VkFrucRenderer::createInFlightRing()
                         "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B pre-cmd alloc "
                         "failed — async-compute path will fall back to single-submit");
             for (uint32_t i = 0; i < kFrucFramesInFlight; i++) m_SlotPreCmdBuf[i] = VK_NULL_HANDLE;
-            m_AsyncComputeAvailable = false;  // demote: pre/post mandatory for async path
+            m_FrucChainAsyncAvailable = false;  // demote: pre/post mandatory for async path
         } else {
             VkCommandBufferAllocateInfo postCbai = preCbai;
             if (pfnAllocCmdBufs(m_Device, &postCbai, m_SlotPostCmdBuf) != VK_SUCCESS) {
@@ -6692,7 +6433,7 @@ bool VkFrucRenderer::createInFlightRing()
                             "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B post-cmd alloc "
                             "failed — async-compute path will fall back to single-submit");
                 for (uint32_t i = 0; i < kFrucFramesInFlight; i++) m_SlotPostCmdBuf[i] = VK_NULL_HANDLE;
-                m_AsyncComputeAvailable = false;
+                m_FrucChainAsyncAvailable = false;
             } else {
                 m_AsyncComputeNext.store(1);
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -9582,623 +9323,7 @@ void VkFrucRenderer::destroySwUploadResources()
 // extern-declared here so we can compile them without copy/paste.
 // =====================================================================
 
-// Forward declarations — defined in plvk.cpp (external linkage; not
-// `static`).  Use C++ linkage to match the definitions there.
-extern const char* kFrucMotionEstShaderGlsl;
-extern const char* kFrucMotionEstBackwardShaderGlsl;     // §J.3.e.2.i.17 v1.4.82
-extern const char* kFrucMvUncertaintyFlagShaderGlsl;     // §J.3.e.2.i.19 v1.4.83
-extern const char* kFrucMotionEstFine4x4ShaderGlsl;      // §J.3.e.2.i.19 v1.4.83
-extern const char* kFrucRgbDownscaleHalfShaderGlsl;      // §J.3.e.2.i.23 v1.4.85
-extern const char* kFrucMotionEstHalfResShaderGlsl;      // §J.3.e.2.i.23 v1.4.85
-extern const char* kFrucMvMedianShaderGlsl;
-extern const char* kFrucWarpShaderGlsl;
-
-// §J.3.e.2.i.4.1 — NV12 → planar fp32 RGB compute shader.  Reuses the
-// algorithm from PlVkRenderer's §J.3.e.2.c kNv12RgbShaderGlsl (BT.709
-// limited-range YCbCr → linear sRGB), but with a SINGLE input storage
-// buffer (m_SwStagingBuffer): binding 0 reads the whole staging buffer
-// as uint array; we compute Y plane offsets directly (offset 0..W*H) and
-// UV plane offsets (W*H..W*H*3/2).
-//
-// PlVkRenderer keeps that shader `static` — can't extern.  Inline copy
-// here, simplified to single-buffer.
-static const char* kVkFrucNv12RgbShaderGlsl = R"GLSL(
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-// Single buffer holding NV12: Y plane (W*H bytes) + UV plane (W*H/2 bytes,
-// interleaved at half-resolution).  Read as uint32 array (4 bytes/elem).
-layout(binding = 0) readonly  buffer NV12_in { uint  data[]; } nv12;
-layout(binding = 1) writeonly buffer RGB_out { float data[]; } rgbOut;
-layout(push_constant) uniform Params { int w; int h; int uvByteOffset; int _pad; } p;
-
-void main() {
-    int x = int(gl_GlobalInvocationID.x);
-    int y = int(gl_GlobalInvocationID.y);
-    if (x >= p.w || y >= p.h) return;
-
-    // Y at byte offset (y * w + x), within [0, w*h)
-    int yByteIdx = y * p.w + x;
-    uint yWord   = nv12.data[yByteIdx >> 2];
-    uint yByte   = (yWord >> ((yByteIdx & 3) * 8)) & 0xFFu;
-    float Y_raw  = float(yByte) * (1.0 / 255.0);
-
-    // UV plane starts at byte offset uvByteOffset (= w*h)
-    int chromaX = x >> 1;
-    int chromaY = y >> 1;
-    int uvByteI = p.uvByteOffset + (chromaY * (p.w >> 1) + chromaX) * 2;
-    uint uvWord0 = nv12.data[uvByteI >> 2];
-    uint uvWord1 = nv12.data[(uvByteI + 1) >> 2];
-    uint cbByte  = (uvWord0 >> ((uvByteI       & 3) * 8)) & 0xFFu;
-    uint crByte  = (uvWord1 >> (((uvByteI + 1) & 3) * 8)) & 0xFFu;
-    float Cb_raw = float(cbByte) * (1.0 / 255.0);
-    float Cr_raw = float(crByte) * (1.0 / 255.0);
-
-    // BT.709 limited-range YCbCr → linear sRGB
-    float Y_n  = (Y_raw  - 16.0  / 255.0) * (255.0 / 219.0);
-    float Cb_n = (Cb_raw - 128.0 / 255.0) * (255.0 / 224.0);
-    float Cr_n = (Cr_raw - 128.0 / 255.0) * (255.0 / 224.0);
-    float r = clamp(Y_n + 1.5748 * Cr_n,                       0.0, 1.0);
-    float g = clamp(Y_n - 0.1873 * Cb_n - 0.4681 * Cr_n,       0.0, 1.0);
-    float b = clamp(Y_n + 1.8556 * Cb_n,                       0.0, 1.0);
-
-    int outIdx    = y * p.w + x;
-    int planeSize = p.w * p.h;
-    rgbOut.data[outIdx + 0 * planeSize] = r;
-    rgbOut.data[outIdx + 1 * planeSize] = g;
-    rgbOut.data[outIdx + 2 * planeSize] = b;
-}
-)GLSL";
-
-// §B-NVOF Phase 5 2026-05-06 — SFIXED5 (Q10.5 fixed-point) → Q1 (×2 of integer
-// pixel) format converter.  Reads m_NvOfFlowStaging (storage buffer copy of
-// m_NvOfFlowImage VK_FORMAT_R16G16_S10_5_NV), 4 bytes/cell = packed int16
-// pair (low=x, high=y) in S10.5 fixed point.  SFIXED5 V represents pixel
-// V/32; Q1 = round(pixel * 2) = round(V/16).  Output written to existing
-// m_FrucMvFilteredBuf so downstream warp shader consumes unchanged.
-//
-// §B-NVOF Phase 7D 2026-05-06 — dynamic scale (flowW/mvW × flowH/mvH).
-// grid=4 → 2x2 average (4 reads); grid=2 → 4x4 (16 reads); grid=1 → 8x8
-// (64 reads). Loop runs at variable bounds determined by push constants.
-// §REVIEW-1215 R067：不修——這支 shader 的 `v.x * v.x + v.y * v.y` 與 `4 * mag2s[i]` 用 int 計算，S10.5 的分量接近 ±32768
-// 時會溢位（單一分量要超過約 1000 像素的位移才會到）。只影響極端位移時的向量篩選，屬於補幀品質；改型別會改變
-// 向量共識的結果，要有畫面比對才驗得了。
-static const char* kVkFrucNvOfConvertShaderGlsl = R"GLSL(
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-// flowIn.data[idx] = packed int16x2 (low 16 bit = x, high 16 bit = y), each
-// component is signed Q10.5 fixed-point flow vector.
-layout(binding = 0, std430) readonly buffer FlowIn {
-    int data[];
-} flowIn;
-
-// mvOut.data is pairs of int (Q1 x, Q1 y), matches m_FrucMvFilteredBuf.
-layout(binding = 1, std430) writeonly buffer MvOut {
-    int data[];
-} mvOut;
-
-layout(push_constant) uniform PC {
-    uint flowW;
-    uint flowH;
-    uint mvW;
-    uint mvH;
-} p;
-
-ivec2 readFlow(uint x, uint y) {
-    if (x >= p.flowW || y >= p.flowH) return ivec2(0);
-    int packed = flowIn.data[y * p.flowW + x];
-    int rawX = (packed << 16) >> 16;
-    int rawY = packed >> 16;
-    return ivec2(rawX, rawY);
-}
-
-void main() {
-    uint mvX = gl_GlobalInvocationID.x;
-    uint mvY = gl_GlobalInvocationID.y;
-    if (mvX >= p.mvW || mvY >= p.mvH) return;
-
-    // §B-NVOF A'.2 2026-05-07 — consensus-max instead of plain average.
-    //
-    // Why: testufo + most game content has small fast-moving subjects (UFO,
-    // mouse cursor, particle, projectile) on mostly-static background.  An
-    // 8-px MV cell covers up to 64 source pixels = 16 NVOF flow cells (at
-    // grid=2).  When the subject occupies only 1-3 of those 16 cells, plain
-    // averaging dilutes its motion by 5-15× toward 0:
-    //
-    //   1 cell  with flow = 60 SFIXED5  (real UFO motion ~ 30 pixels)
-    //   15 cells with flow = 0          (static stars)
-    //   →  average = 60/16 = 3.75       (rounds to Q1=0 → cross-fade)
-    //
-    // The §B-DUMP-MV log on testufo confirmed this: 85% MV=0 + max only 5
-    // LSB Q1 across full 240×135 grid even though UFO moves 30+ px/frame.
-    //
-    // Fix:
-    //   1. Find max-magnitude flow cell (the strongest signal in the block)
-    //   2. Apply noise floor: ignore if max² < 16 (= < 0.125 px).  NVOF gives
-    //      random spikes of 4-8 LSB in low-contrast / repetitive textures
-    //      (star fields, gradient skies); these are noise, not real motion.
-    //   3. Consensus: count cells with mag² >= 0.25 * maxMag² (within half
-    //      magnitude of max).  ≥2 in agreement = real motion → average them
-    //      (smooths sub-pixel jitter); <2 = lone spike → use max as-is but
-    //      we already passed noise floor so likely UFO partially in cell.
-    //
-    // Trade-off vs plain max: consensus check rejects isolated noise spikes
-    // (lone cell with random 4-8 LSB on static background) but preserves
-    // genuine motion (multiple cells in similar direction on subject).
-
-    uint scaleX = p.flowW / p.mvW;
-    uint scaleY = p.flowH / p.mvH;
-    uint count  = scaleX * scaleY;
-    uint fxBase = mvX * scaleX;
-    uint fyBase = mvY * scaleY;
-
-    // Read all flow cells + compute magnitudes.
-    // Buffer with worst-case grid=1 (64 cells) static array bounded.
-    const uint MAX_CELLS = 64u;
-    ivec2 cells[MAX_CELLS];
-    int   mag2s[MAX_CELLS];
-    uint  n = 0u;
-    int   maxMag2 = 0;
-    ivec2 maxFlow = ivec2(0);
-    for (uint dy = 0u; dy < scaleY; dy++) {
-        for (uint dx = 0u; dx < scaleX; dx++) {
-            ivec2 v = readFlow(fxBase + dx, fyBase + dy);
-            int m2 = v.x * v.x + v.y * v.y;
-            if (n < MAX_CELLS) {
-                cells[n] = v;
-                mag2s[n] = m2;
-                n++;
-            }
-            if (m2 > maxMag2) {
-                maxMag2 = m2;
-                maxFlow = v;
-            }
-        }
-    }
-
-    // Noise floor: SFIXED5 has 1/32 px resolution. mag² < 16 = magnitude < 4
-    // SFIXED5 = < 0.125 px.  Below this, treat as static (noise).
-    const int NOISE_FLOOR_MAG2 = 16;
-    if (maxMag2 < NOISE_FLOOR_MAG2) {
-        uint idx0 = (mvY * p.mvW + mvX) * 2u;
-        mvOut.data[idx0]      = 0;
-        mvOut.data[idx0 + 1u] = 0;
-        return;
-    }
-
-    // Consensus: gather cells with mag² >= maxMag² / 4 (within ±50% magnitude).
-    // Multiply threshold instead of float division for integer safety.
-    int threshScaled = maxMag2;  // compare 4 * mag² >= maxMag²
-    ivec2 consensusSum = ivec2(0);
-    int   consensusN   = 0;
-    for (uint i = 0u; i < n; i++) {
-        if (4 * mag2s[i] >= threshScaled) {
-            consensusSum += cells[i];
-            consensusN++;
-        }
-    }
-
-    // ≥2 cells in consensus = real subject motion (average them for sub-pixel
-    // smoothness).  Lone cell above noise floor = use max as-is (likely a
-    // UFO/cursor partially overlapping a single MV cell — better to keep the
-    // motion than zero it).
-    ivec2 chosen = (consensusN >= 2)
-                 ? (consensusSum / consensusN)
-                 : maxFlow;
-
-    // SFIXED5 (1/32 px) → Q1 (1/2 px).  Divide by 16, signed round-toward-0.
-    // §B-NVOF Phase 7A reverted Q5 attempt: per-cell Q5 was noisier than Q1
-    // averaging-then-quantising.  Now with consensus-max upstream, Q1 still
-    // adequate (warp threshold = 1 px = 2 LSB Q1).  Q5 sample-direct path
-    // remains a candidate if A'.2 still has dilution issues.
-    ivec2 q1 = chosen / 16;
-
-    uint outIdx = (mvY * p.mvW + mvX) * 2u;
-    mvOut.data[outIdx]      = q1.x;
-    mvOut.data[outIdx + 1u] = q1.y;
-}
-)GLSL";
-
-// §J.3.e.X Path β.5 — bilinear up shader for flow tensors with magnitude
-// scaling.  RIFE-v4-lite emits flow values in pixels at the model's spatial
-// dim (e.g. 256×128); to use them at source dim (e.g. 1920×1080) the values
-// themselves must be scaled by srcW/inferW (x channels) or srcH/inferH (y).
-// Channel layout: ch 0 = flow_prev.x, ch 1 = flow_prev.y, ch 2 = flow_curr.x,
-// ch 3 = flow_curr.y.  Even channels (0/2) get magScaleW; odd (1/3) magScaleH.
-// Mask (1ch) doesn't use this shader; it uses the regular bilinear pipeline
-// which has scale = 1.0 effectively.
-static const char* kRifeFlowBilinearShaderGlsl = R"GLSL(
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-layout(set=0, binding=0) readonly  buffer InBuf  { float in_buf[];  };
-layout(set=0, binding=1) writeonly buffer OutBuf { float out_buf[]; };
-layout(push_constant) uniform PC {
-    int   inH;
-    int   inW;
-    int   outH;
-    int   outW;
-    int   channels;
-    float scaleH;     // input H / output H (bilinear sample positioning)
-    float scaleW;     // input W / output W
-    float magScaleX;  // = output W / input W (flow x magnitude scaling)
-    float magScaleY;  // = output H / input H (flow y magnitude scaling)
-} pc;
-void main() {
-    int ow = int(gl_GlobalInvocationID.x);
-    int oh = int(gl_GlobalInvocationID.y);
-    int c  = int(gl_GlobalInvocationID.z);
-    if (ow >= pc.outW || oh >= pc.outH || c >= pc.channels) return;
-
-    float inh_f = (float(oh) + 0.5) * pc.scaleH - 0.5;
-    float inw_f = (float(ow) + 0.5) * pc.scaleW - 0.5;
-    int ih0 = int(floor(inh_f)); int iw0 = int(floor(inw_f));
-    float fh = inh_f - float(ih0); float fw = inw_f - float(iw0);
-    int ih1 = ih0 + 1; int iw1 = iw0 + 1;
-    ih0 = clamp(ih0, 0, pc.inH - 1);
-    ih1 = clamp(ih1, 0, pc.inH - 1);
-    iw0 = clamp(iw0, 0, pc.inW - 1);
-    iw1 = clamp(iw1, 0, pc.inW - 1);
-
-    int planeBase = c * pc.inH * pc.inW;
-    float v00 = in_buf[planeBase + ih0 * pc.inW + iw0];
-    float v01 = in_buf[planeBase + ih0 * pc.inW + iw1];
-    float v10 = in_buf[planeBase + ih1 * pc.inW + iw0];
-    float v11 = in_buf[planeBase + ih1 * pc.inW + iw1];
-    float v0  = v00 * (1.0 - fw) + v01 * fw;
-    float v1  = v10 * (1.0 - fw) + v11 * fw;
-    float v   = v0  * (1.0 - fh) + v1  * fh;
-
-    // Magnitude scale: even ch = x flow → magScaleX, odd ch = y flow → magScaleY.
-    if ((c & 1) == 0) v *= pc.magScaleX;
-    else              v *= pc.magScaleY;
-
-    out_buf[(c * pc.outH + oh) * pc.outW + ow] = v;
-}
-)GLSL";
-
-// §J.3.e.X Path β.5.1 — native-res warp+blend shader, samples flow + mask
-// at INFER DIM (no bilinear UP needed).  Saves 41 MB/frame allocation +
-// write bandwidth + 2 dispatches vs β.5.0.
-//
-// Reads:
-//   prev_1080p    (CHW fp32, 3 channels, source dim)
-//   curr_1080p    (CHW fp32, 3 channels, source dim)
-//   flow_inferDim (4 channels = prev_x, prev_y, curr_x, curr_y at infer dim)
-//   mask_inferDim (1 channel at infer dim)
-// Writes:
-//   interp_out (CHW fp32, 3 channels, source dim)
-//
-// Per output pixel (x, y) at source dim:
-//   1. Compute infer-dim coordinates (xi, yi) = (x * inferW/srcW, y * inferH/srcH)
-//   2. Bilinear-sample flow at (xi, yi) → (dxP, dyP, dxC, dyC) at infer-dim units
-//   3. Scale flow by magScale = srcDim/inferDim → motion vectors at source-dim
-//   4. Bilinear-sample mask at (xi, yi) → m
-//   5. prev_warped = sample prev at (x + dxP * magScale, y + dyP * magScale)
-//   6. curr_warped = sample curr at (x + dxC * magScale, y + dyC * magScale)
-//   7. out = prev_warped * m + curr_warped * (1 - m)
-static const char* kRifeNativeWarpShaderGlsl = R"GLSL(
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-layout(set=0, binding=0) readonly  buffer PrevBuf { float prev_buf[]; };
-layout(set=0, binding=1) readonly  buffer CurrBuf { float curr_buf[]; };
-layout(set=0, binding=2) readonly  buffer FlowBuf { float flow_buf[]; };  // 4ch CHW @ infer dim
-layout(set=0, binding=3) readonly  buffer MaskBuf { float mask_buf[]; };  // 1ch HW @ infer dim
-layout(set=0, binding=4) writeonly buffer OutBuf  { float out_buf[];  };
-layout(push_constant) uniform PC {
-    int   W;       // source width
-    int   H;       // source height
-    int   inferW;  // flow + mask width (infer dim)
-    int   inferH;  // flow + mask height
-    float magScaleX;  // = float(W) / float(inferW)  — flow magnitude scaling
-    float magScaleY;  // = float(H) / float(inferH)
-    int   _pad0;
-    int   _pad1;
-} pc;
-
-// Bilinear sample helper for source-dim buffers (used by prev/curr)
-float sampleSrcPrev(int channelBase, float x, float y) {
-    int x0 = int(floor(x)); int y0 = int(floor(y));
-    int x1 = x0 + 1; int y1 = y0 + 1;
-    float fx = x - float(x0); float fy = y - float(y0);
-    x0 = clamp(x0, 0, pc.W - 1); x1 = clamp(x1, 0, pc.W - 1);
-    y0 = clamp(y0, 0, pc.H - 1); y1 = clamp(y1, 0, pc.H - 1);
-    float v00 = prev_buf[channelBase + y0 * pc.W + x0];
-    float v01 = prev_buf[channelBase + y0 * pc.W + x1];
-    float v10 = prev_buf[channelBase + y1 * pc.W + x0];
-    float v11 = prev_buf[channelBase + y1 * pc.W + x1];
-    float v0 = v00 * (1.0 - fx) + v01 * fx;
-    float v1 = v10 * (1.0 - fx) + v11 * fx;
-    return v0 * (1.0 - fy) + v1 * fy;
-}
-float sampleSrcCurr(int channelBase, float x, float y) {
-    int x0 = int(floor(x)); int y0 = int(floor(y));
-    int x1 = x0 + 1; int y1 = y0 + 1;
-    float fx = x - float(x0); float fy = y - float(y0);
-    x0 = clamp(x0, 0, pc.W - 1); x1 = clamp(x1, 0, pc.W - 1);
-    y0 = clamp(y0, 0, pc.H - 1); y1 = clamp(y1, 0, pc.H - 1);
-    float v00 = curr_buf[channelBase + y0 * pc.W + x0];
-    float v01 = curr_buf[channelBase + y0 * pc.W + x1];
-    float v10 = curr_buf[channelBase + y1 * pc.W + x0];
-    float v11 = curr_buf[channelBase + y1 * pc.W + x1];
-    float v0 = v00 * (1.0 - fx) + v01 * fx;
-    float v1 = v10 * (1.0 - fx) + v11 * fx;
-    return v0 * (1.0 - fy) + v1 * fy;
-}
-// §J.3.e.X Path β.5.2 — Catmull-Rom bicubic upsampling for infer-dim
-// flow + mask (256x128 -> 1080p, 7.5x ratio).  Bilinear was visibly
-// blurring high-frequency content vs sharp real frame; bicubic 4x4
-// kernel preserves edges much better.  ~16 buffer reads + 20 ALU ops
-// per sample (vs bilinear 4 reads + 3 lerps), warp shader cost goes
-// from ~0.4ms to ~0.8ms on RTX 3060 — still well within 60fps DUAL
-// 16.7ms budget.  Catmull-Rom alpha=-0.5 (standard).
-//
-// sampleSrcPrev / sampleSrcCurr stay bilinear because those are source-
-// dim sub-pixel samples (not upsampling), where bilinear's smoothness
-// is correct (warp displacement isn't an edge-preserving operation).
-//
-// Mask is sigmoid output [0,1].  Catmull-Rom can overshoot at sharp
-// transitions; clamp to [0,1] at end of sampleMask.
-
-// Catmull-Rom weights for fractional offset fx in [0, 1).  Returns
-// weights for samples at integer offsets {-1, 0, +1, +2} relative to
-// floor(x).  alpha=-0.5 form:
-//   d in [0,1]: 1.5*d^3 - 2.5*d^2 + 1
-//   d in [1,2]: -0.5*d^3 + 2.5*d^2 - 4*d + 2
-vec4 catmullRomWeights(float fx) {
-    float d0 = 1.0 + fx;       // |sample(-1) - x| in [1, 2]
-    float d1 = fx;             // |sample( 0) - x| in [0, 1]
-    float d2 = 1.0 - fx;       // |sample(+1) - x| in [0, 1]
-    float d3 = 2.0 - fx;       // |sample(+2) - x| in [1, 2]
-    float w0 = -0.5 * d0*d0*d0 + 2.5 * d0*d0 - 4.0 * d0 + 2.0;
-    float w1 =  1.5 * d1*d1*d1 - 2.5 * d1*d1 + 1.0;
-    float w2 =  1.5 * d2*d2*d2 - 2.5 * d2*d2 + 1.0;
-    float w3 = -0.5 * d3*d3*d3 + 2.5 * d3*d3 - 4.0 * d3 + 2.0;
-    return vec4(w0, w1, w2, w3);
-}
-
-// Bicubic sample helper for infer-dim flow buffer (4 channels packed CHW)
-float sampleFlowChan(int chanIdx, float x, float y) {
-    int xi = int(floor(x));
-    int yi = int(floor(y));
-    float fx = x - float(xi);
-    float fy = y - float(yi);
-    vec4 wx = catmullRomWeights(fx);
-    vec4 wy = catmullRomWeights(fy);
-    int base = chanIdx * pc.inferH * pc.inferW;
-    int cx0 = clamp(xi - 1, 0, pc.inferW - 1);
-    int cx1 = clamp(xi    , 0, pc.inferW - 1);
-    int cx2 = clamp(xi + 1, 0, pc.inferW - 1);
-    int cx3 = clamp(xi + 2, 0, pc.inferW - 1);
-    float row[4];
-    for (int dy = 0; dy < 4; ++dy) {
-        int yc = clamp(yi - 1 + dy, 0, pc.inferH - 1);
-        int rowBase = base + yc * pc.inferW;
-        float v0 = flow_buf[rowBase + cx0];
-        float v1 = flow_buf[rowBase + cx1];
-        float v2 = flow_buf[rowBase + cx2];
-        float v3 = flow_buf[rowBase + cx3];
-        row[dy] = v0 * wx.x + v1 * wx.y + v2 * wx.z + v3 * wx.w;
-    }
-    return row[0] * wy.x + row[1] * wy.y + row[2] * wy.z + row[3] * wy.w;
-}
-// Bicubic sample for infer-dim mask (1 channel HW); clamps to [0,1]
-// because Catmull-Rom can overshoot at sigmoid sharp transitions.
-float sampleMask(float x, float y) {
-    int xi = int(floor(x));
-    int yi = int(floor(y));
-    float fx = x - float(xi);
-    float fy = y - float(yi);
-    vec4 wx = catmullRomWeights(fx);
-    vec4 wy = catmullRomWeights(fy);
-    int cx0 = clamp(xi - 1, 0, pc.inferW - 1);
-    int cx1 = clamp(xi    , 0, pc.inferW - 1);
-    int cx2 = clamp(xi + 1, 0, pc.inferW - 1);
-    int cx3 = clamp(xi + 2, 0, pc.inferW - 1);
-    float row[4];
-    for (int dy = 0; dy < 4; ++dy) {
-        int yc = clamp(yi - 1 + dy, 0, pc.inferH - 1);
-        int rowBase = yc * pc.inferW;
-        float v0 = mask_buf[rowBase + cx0];
-        float v1 = mask_buf[rowBase + cx1];
-        float v2 = mask_buf[rowBase + cx2];
-        float v3 = mask_buf[rowBase + cx3];
-        row[dy] = v0 * wx.x + v1 * wx.y + v2 * wx.z + v3 * wx.w;
-    }
-    float r = row[0] * wy.x + row[1] * wy.y + row[2] * wy.z + row[3] * wy.w;
-    return clamp(r, 0.0, 1.0);
-}
-
-void main() {
-    int x = int(gl_GlobalInvocationID.x);
-    int y = int(gl_GlobalInvocationID.y);
-    int c = int(gl_GlobalInvocationID.z);
-    if (x >= pc.W || y >= pc.H || c >= 3) return;
-
-    // Map source pixel → infer-dim sample position (centered).
-    // Use center-aligned convention: out pixel (x, y) center at (x+0.5, y+0.5)
-    // in source domain, that maps to infer-dim center at scale ratio.
-    float xi = (float(x) + 0.5) * float(pc.inferW) / float(pc.W) - 0.5;
-    float yi = (float(y) + 0.5) * float(pc.inferH) / float(pc.H) - 0.5;
-
-    // Sample flow + mask at infer dim, scale flow magnitude to source-dim units.
-    float dxP = sampleFlowChan(0, xi, yi) * pc.magScaleX;
-    float dyP = sampleFlowChan(1, xi, yi) * pc.magScaleY;
-    float dxC = sampleFlowChan(2, xi, yi) * pc.magScaleX;
-    float dyC = sampleFlowChan(3, xi, yi) * pc.magScaleY;
-    float m   = sampleMask(xi, yi);
-
-    int channelBase = c * pc.H * pc.W;
-    float pSamp = sampleSrcPrev(channelBase, float(x) + dxP, float(y) + dyP);
-    float cSamp = sampleSrcCurr(channelBase, float(x) + dxC, float(y) + dyC);
-
-    out_buf[channelBase + y * pc.W + x] = pSamp * m + cSamp * (1.0 - m);
-}
-)GLSL";
-
-// §FLAT-FRUC-SRV（2026-12-01）：Linux/Vulkan server 協力補幀 compute shader
-// 1:1 移植自 shaders/d3d11_srvfruc_warp.hlsl（純 Vulkan 1.1 GLSL 450，無 NVIDIA 依賴）。
-//   mode == 0（內插，t=0.5）：6 候選（vb, v00, v10, v01, v11, 0）依亮度差 exp(-err/sigma) 加權，
-//     含靜止快路徑與一致運動合併快路徑。
-//   mode == 1（外推，k=t）：out(p) = curr(p + t * vb)。
-static const char* kVkFrucSrvWarpShaderGlsl = R"GLSL(
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-
-layout(binding = 0, std430) readonly  buffer PrevRGB   { float data[]; } prevFrame;
-layout(binding = 1, std430) readonly  buffer CurrRGB   { float data[]; } currFrame;
-layout(binding = 2, std430) readonly  buffer SrvField  { float data[]; } srvField;
-layout(binding = 3, std430) writeonly buffer InterpRGB { float data[]; } interpFrame;
-
-layout(push_constant) uniform Params {
-    uint  width;
-    uint  height;
-    uint  gridW;
-    uint  gridH;
-    float t;
-    float sigma;
-    vec2  gridCell;   // §REVIEW-1203 #4：每格在 FRUC 緩衝上的像素數，x、y 分開（offset 24，8 位元組對齊）
-    uint  mode;
-} pc;
-
-float lum(vec3 c) {
-    return dot(c, vec3(0.2126, 0.7152, 0.0722));
-}
-
-vec2 cellVec(ivec2 c) {
-    ivec2 cc = clamp(c, ivec2(0), ivec2(int(pc.gridW) - 1, int(pc.gridH) - 1));
-    int idx = (cc.y * int(pc.gridW) + cc.x) * 2;
-    return vec2(srvField.data[idx], srvField.data[idx + 1]);
-}
-
-vec3 fetchPrev(int x, int y) {
-    int xx = clamp(x, 0, int(pc.width) - 1);
-    int yy = clamp(y, 0, int(pc.height) - 1);
-    int planeSize = int(pc.width) * int(pc.height);
-    int idx = yy * int(pc.width) + xx;
-    return vec3(prevFrame.data[idx],
-                prevFrame.data[idx + planeSize],
-                prevFrame.data[idx + 2 * planeSize]);
-}
-
-vec3 fetchCurr(int x, int y) {
-    int xx = clamp(x, 0, int(pc.width) - 1);
-    int yy = clamp(y, 0, int(pc.height) - 1);
-    int planeSize = int(pc.width) * int(pc.height);
-    int idx = yy * int(pc.width) + xx;
-    return vec3(currFrame.data[idx],
-                currFrame.data[idx + planeSize],
-                currFrame.data[idx + 2 * planeSize]);
-}
-
-vec3 samplePrev(vec2 pos) {
-    vec2 sp = pos - 0.5;
-    int x0 = int(floor(sp.x));
-    int y0 = int(floor(sp.y));
-    vec2 f = sp - vec2(float(x0), float(y0));
-    vec3 c00 = fetchPrev(x0,     y0);
-    vec3 c10 = fetchPrev(x0 + 1, y0);
-    vec3 c01 = fetchPrev(x0,     y0 + 1);
-    vec3 c11 = fetchPrev(x0 + 1, y0 + 1);
-    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
-}
-
-vec3 sampleCurr(vec2 pos) {
-    vec2 sp = pos - 0.5;
-    int x0 = int(floor(sp.x));
-    int y0 = int(floor(sp.y));
-    vec2 f = sp - vec2(float(x0), float(y0));
-    vec3 c00 = fetchCurr(x0,     y0);
-    vec3 c10 = fetchCurr(x0 + 1, y0);
-    vec3 c01 = fetchCurr(x0,     y0 + 1);
-    vec3 c11 = fetchCurr(x0 + 1, y0 + 1);
-    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
-}
-
-void writeOut(uint x, uint y, vec3 col) {
-    int planeSize = int(pc.width) * int(pc.height);
-    int idx = int(y) * int(pc.width) + int(x);
-    interpFrame.data[idx]                 = col.r;
-    interpFrame.data[idx + planeSize]     = col.g;
-    interpFrame.data[idx + 2 * planeSize] = col.b;
-}
-
-void evalCand(vec2 p, vec2 m, inout vec3 acc, inout float wsum) {
-    vec3 a = samplePrev(p + pc.t * m);
-    vec3 b = sampleCurr(p - (1.0 - pc.t) * m);
-    float w = exp(-abs(lum(a) - lum(b)) / pc.sigma);
-    acc += w * mix(a, b, pc.t);
-    wsum += w;
-}
-
-void main() {
-    uint x = gl_GlobalInvocationID.x;
-    uint y = gl_GlobalInvocationID.y;
-    if (x >= pc.width || y >= pc.height) return;
-
-    vec2 p = vec2(float(x), float(y)) + 0.5;
-    vec2 g = p / pc.gridCell - 0.5;
-    ivec2 g0 = ivec2(floor(g));
-    vec2 f = g - vec2(g0);
-
-    vec2 v00 = cellVec(g0);
-    vec2 v10 = cellVec(g0 + ivec2(1, 0));
-    vec2 v01 = cellVec(g0 + ivec2(0, 1));
-    vec2 v11 = cellVec(g0 + ivec2(1, 1));
-    vec2 vb = mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
-
-    // §FLAT-FRUC-SRV-AUTO：信心不足時重複（2＝重複上一張、3＝重複這一張），不做位移。
-    if (pc.mode == 2u) {
-        writeOut(x, y, fetchPrev(int(x), int(y)));
-        return;
-    }
-    if (pc.mode == 3u) {
-        writeOut(x, y, fetchCurr(int(x), int(y)));
-        return;
-    }
-    if (pc.mode == 1u) {
-        writeOut(x, y, sampleCurr(p + pc.t * vb));
-        return;
-    }
-
-    vec2 d01 = v00 - v10;
-    vec2 d02 = v00 - v01;
-    vec2 d03 = v00 - v11;
-    float maxDiffSq = max(max(dot(d01, d01), dot(d02, d02)), dot(d03, d03));
-
-    if (maxDiffSq == 0.0 && dot(v00, v00) == 0.0) {
-        vec3 a = fetchPrev(int(x), int(y));
-        vec3 b = fetchCurr(int(x), int(y));
-        writeOut(x, y, mix(a, b, pc.t));
-        return;
-    }
-
-    if (maxDiffSq < 0.25) {
-        vec3 a1 = samplePrev(p + pc.t * vb);
-        vec3 b1 = sampleCurr(p - (1.0 - pc.t) * vb);
-        float w1 = 5.0 * exp(-abs(lum(a1) - lum(b1)) / pc.sigma);
-
-        vec3 a0 = fetchPrev(int(x), int(y));
-        vec3 b0 = fetchCurr(int(x), int(y));
-        float w0 = exp(-abs(lum(a0) - lum(b0)) / pc.sigma);
-
-        writeOut(x, y, (w1 * mix(a1, b1, pc.t) + w0 * mix(a0, b0, pc.t)) / max(w1 + w0, 1e-6));
-        return;
-    }
-
-    vec3 acc = vec3(0.0);
-    float wsum = 0.0;
-    evalCand(p, vb,        acc, wsum);
-    evalCand(p, v00,       acc, wsum);
-    evalCand(p, v10,       acc, wsum);
-    evalCand(p, v01,       acc, wsum);
-    evalCand(p, v11,       acc, wsum);
-    evalCand(p, vec2(0.0), acc, wsum);
-    writeOut(x, y, acc / max(wsum, 1e-6));
-}
-)GLSL";
-
-#include <ncnn/gpu.h>  // for ncnn::compile_spirv_module + ncnn::Option
+// §NO-RIFE（2026-12-21）：compute shaders 已預編進 vkfruc_shaders_spv.h，不再於執行期用 ncnn 編譯 GLSL。
 
 bool VkFrucRenderer::createFrucComputeResources(int width, int height)
 {
@@ -10240,39 +9365,20 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         return false;
     }
 
-    // §J.3.e.2.i.4 — ncnn::compile_spirv_module needs ncnn's Vulkan context
-    // initialised.  PlVkRenderer does this via create_gpu_instance_external
-    // (sharing libplacebo's VkDevice).  We don't have libplacebo here; use
-    // the plain create_gpu_instance() which creates ncnn's own context.
-    // Idempotent: returns 0 if already initialised.
-    int ncnnInit = ncnn::create_gpu_instance();
-    if (ncnnInit == 0) {
-        // Successfully created or already created (idempotent).  Track
-        // refcount so destroyFrucComputeResources knows to call destroy
-        // when the last renderer instance tears down.
-        m_NcnnInited = true;
-        s_NcnnRefCount.fetch_add(1, std::memory_order_relaxed);
-    } else {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.4 ncnn::create_gpu_instance failed rc=%d "
-                    "(may already be claimed; compile may still work)", ncnnInit);
-    }
-
-    auto buildPipeline = [&](const char* tag, const char* glsl, int numBindings,
+    // §NO-RIFE（2026-12-21）：改用預編 SPIR-V（vkfruc_shaders_spv.h），不依賴 ncnn。
+    auto buildPipeline = [&](const char* tag, const uint32_t* spvCode, size_t spvBytes, int numBindings,
                               uint32_t pcSize,
                               VkShaderModule& outMod, VkDescriptorSetLayout& outDsl,
                               VkPipelineLayout& outPL, VkPipeline& outPipe) -> bool {
-        std::vector<uint32_t> spirv;
-        ncnn::Option opt;
-        if (ncnn::compile_spirv_module(glsl, opt, spirv) != 0 || spirv.empty()) {
+        if (!spvCode || spvBytes == 0 || (spvBytes % 4) != 0) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC] §J.3.e.2.i.4 %s: compile_spirv_module failed", tag);
+                        "[VIPLE-VKFRUC] §J.3.e.2.i.4 %s: invalid precompiled SPIR-V", tag);
             return false;
         }
         VkShaderModuleCreateInfo smCi = {};
         smCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        smCi.codeSize = spirv.size() * sizeof(uint32_t);
-        smCi.pCode = spirv.data();
+        smCi.codeSize = spvBytes;
+        smCi.pCode = spvCode;
         if (pfnCreateShaderModule(m_Device, &smCi, nullptr, &outMod) != VK_SUCCESS) return false;
         std::vector<VkDescriptorSetLayoutBinding> dslB(numBindings);
         for (int i = 0; i < numBindings; i++) {
@@ -10306,13 +9412,13 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         if (pfnCreateComputePipes(m_Device, VK_NULL_HANDLE, 1, &cpCi, nullptr, &outPipe) != VK_SUCCESS) return false;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC] §J.3.e.2.i.4 %s: pipeline built (spv=%zu B, %d bind, pc=%u B)",
-                    tag, spirv.size() * sizeof(uint32_t), numBindings, pcSize);
+                    tag, spvBytes, numBindings, pcSize);
         return true;
     };
 
     // §J.3.e.2.i.4.1 — NV12 → RGB compute pipeline (2 bindings, 16-byte
     // push const = w/h/uvByteOffset/_pad).
-    if (!buildPipeline("NV12->RGB", kVkFrucNv12RgbShaderGlsl, 2, 16,
+    if (!buildPipeline("NV12->RGB", kVkFrucNv12RgbSpv, sizeof(kVkFrucNv12RgbSpv), 2, 16,
                         m_FrucNv12RgbShaderMod, m_FrucNv12RgbDsl,
                         m_FrucNv12RgbPipeLay, m_FrucNv12RgbPipeline)) {
         m_FrucDisabled = true; return false;
@@ -10320,43 +9426,43 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
 
     // §J.3.e.2.i.23 (v1.4.85) Pyramid — ME bumped 4→5 bindings (binding 4 =
     // half-res MV), push const 24→28 byte (added uint hasHalfMvPredictor).
-    if (!buildPipeline("ME", kFrucMotionEstShaderGlsl, 5, 28,
+    if (!buildPipeline("ME", kVkFrucMotionEstSpv, sizeof(kVkFrucMotionEstSpv), 5, 28,
                         m_FrucMeShaderMod, m_FrucMeDsl, m_FrucMePipeLay, m_FrucMePipeline)) {
         m_FrucDisabled = true; return false;
     }
-    if (!buildPipeline("Median", kFrucMvMedianShaderGlsl, 2, 16,
+    if (!buildPipeline("Median", kVkFrucMvMedianSpv, sizeof(kVkFrucMvMedianSpv), 2, 16,
                         m_FrucMedianShaderMod, m_FrucMedianDsl, m_FrucMedianPipeLay, m_FrucMedianPipeline)) {
         m_FrucDisabled = true; return false;
     }
     // §J.3.e.2.i.17 (v1.4.82) — Backward ME pipeline (bidirectional Phase A).
     // 4 bindings: prevRGB, currRGB, fwdMV (predictor), outBwdMV. Push const
     // 24 byte (same struct as forward ME).
-    if (!buildPipeline("MEBackward", kFrucMotionEstBackwardShaderGlsl, 4, 24,
+    if (!buildPipeline("MEBackward", kVkFrucMotionEstBackwardSpv, sizeof(kVkFrucMotionEstBackwardSpv), 4, 24,
                         m_FrucMeBackwardShaderMod, m_FrucMeBackwardDsl,
                         m_FrucMeBackwardPipeLay, m_FrucMeBackwardPipeline)) {
         m_FrucDisabled = true; return false;
     }
     // §J.3.e.2.i.23 (v1.4.85) Pyramid — RGB ½ downscale (2 bind, 16 byte pc).
-    if (!buildPipeline("DownscaleHalf", kFrucRgbDownscaleHalfShaderGlsl, 2, 16,
+    if (!buildPipeline("DownscaleHalf", kVkFrucRgbDownscaleHalfSpv, sizeof(kVkFrucRgbDownscaleHalfSpv), 2, 16,
                         m_FrucDownscaleHalfShaderMod, m_FrucDownscaleHalfDsl,
                         m_FrucDownscaleHalfPipeLay, m_FrucDownscaleHalfPipeline)) {
         m_FrucDisabled = true; return false;
     }
     // §J.3.e.2.i.24 (v1.4.86) 3-stage Pyramid — ½/¼ ME 共用同 pipeline
     // (4 bind: prevRGB, currRGB, coarserMV, outMV; 28 byte pc with hasCoarserMvPredictor).
-    if (!buildPipeline("MEHalf", kFrucMotionEstHalfResShaderGlsl, 4, 28,
+    if (!buildPipeline("MEHalf", kVkFrucMotionEstHalfResSpv, sizeof(kVkFrucMotionEstHalfResSpv), 4, 28,
                         m_FrucMeHalfShaderMod, m_FrucMeHalfDsl,
                         m_FrucMeHalfPipeLay, m_FrucMeHalfPipeline)) {
         m_FrucDisabled = true; return false;
     }
     // §J.3.e.2.i.19 (v1.4.83) Phase B — Uncertainty flag pre-pass (3 bind, 16 byte pc).
-    if (!buildPipeline("Flag", kFrucMvUncertaintyFlagShaderGlsl, 3, 16,
+    if (!buildPipeline("Flag", kVkFrucMvUncertaintyFlagSpv, sizeof(kVkFrucMvUncertaintyFlagSpv), 3, 16,
                         m_FrucFlagShaderMod, m_FrucFlagDsl,
                         m_FrucFlagPipeLay, m_FrucFlagPipeline)) {
         m_FrucDisabled = true; return false;
     }
     // §J.3.e.2.i.19 (v1.4.83) Phase B — 4×4 fine ME (5 bind, 24 byte pc).
-    if (!buildPipeline("Fine4x4", kFrucMotionEstFine4x4ShaderGlsl, 5, 24,
+    if (!buildPipeline("Fine4x4", kVkFrucMotionEstFine4x4Spv, sizeof(kVkFrucMotionEstFine4x4Spv), 5, 24,
                         m_FrucFine4x4ShaderMod, m_FrucFine4x4Dsl,
                         m_FrucFine4x4PipeLay, m_FrucFine4x4Pipeline)) {
         m_FrucDisabled = true; return false;
@@ -10364,7 +9470,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
     // §J.3.e.2.i.19 (v1.4.83) Phase B — Warp bumped 6→8 bindings (binding 6 =
     // fineMV, binding 7 = flag buf). Push const 36→40 byte (added uint hasFineMv).
     // §β.11.b — Push const 40→44 byte (added float edgeMvThreshold).
-    if (!buildPipeline("Warp", kFrucWarpShaderGlsl, 8, 44,
+    if (!buildPipeline("Warp", kVkFrucWarpSpv, sizeof(kVkFrucWarpSpv), 8, 44,
                         m_FrucWarpShaderMod, m_FrucWarpDsl, m_FrucWarpPipeLay, m_FrucWarpPipeline)) {
         m_FrucDisabled = true; return false;
     }
@@ -10373,7 +9479,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
     // later).  4 push consts (uint flowW/H + uint mvW/H = 16 B), 2 storage
     // buffer bindings (flow staging input + mv filtered output).
     if (vkfrucWantNvOfFromUserOrEnv() && !m_SrvAssistRequested) {
-        if (!buildPipeline("NvOFConvert", kVkFrucNvOfConvertShaderGlsl, 2, 16,
+        if (!buildPipeline("NvOFConvert", kVkFrucNvOfConvertSpv, sizeof(kVkFrucNvOfConvertSpv), 2, 16,
                            m_FrucNvOfConvertShaderMod, m_FrucNvOfConvertDsl,
                            m_FrucNvOfConvertPipeLay, m_FrucNvOfConvertPipeline)) {
             // Non-fatal: just disable OF chain consumption.  Caller falls back
@@ -10381,91 +9487,6 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC-NVOF] NvOFConvert pipeline build failed — "
                         "OF will still execute but result not consumed");
-        }
-    }
-
-    // §FRUC-XPLAT 2026-06-19 — auto-enable native RIFE on non-NVIDIA GPUs.
-    // ★ MUST run BEFORE the m_RifeNativeMode-gated bilinear/warp pipeline
-    // builds below.  此偵測原本放在 createFrucComputeResources 的「尾端」
-    // （bilinear build 之後），導致非-NVIDIA 且沒下 VIPLE_VKFRUC_NATIVE_RIFE
-    // 時，bilinear pipeline 在此處被 skip（m_RifeNativeMode 當下仍=0）→
-    // 之後 createRifeNativeResources 因「bilinear pipeline missing」失敗 →
-    // 默默退回 block-match（AMD RADV offline9 2026-06-18 實證 auto-enable
-    // 完全跑不到 RIFE）。把 vendor 偵測提前到這裡，下面的 gate 才看得到正確值。
-    // 背景：native RIFE 預設關，只因 NVIDIA 特定 device-lost crash (RTX 3060 +
-    // NV 596.144)。AMD/Intel 上 (a) 無 NVOF → RIFE 是唯一有感路徑，(b) 那個
-    // NVIDIA crash 不適用，(c) 早期 RADV coopmat crash 已由 §β.12.fix 修掉
-    // (tiled fallback)。必須 gate 在硬體 vendor，不能 gate 在 noNvof：NVIDIA +
-    // VIPLE_VKFRUC_NV_OF=0 也會 noNvof=true，但在 NVIDIA 開 native RIFE 會撞
-    // device-lost crash。
-    if (!m_TestFrameOnly && !m_SrvAssistRequested && !m_RifeNativeMode && m_FrucMode
-            && m_pfnGetInstanceProcAddr && m_PhysicalDevice != VK_NULL_HANDLE) {
-        auto pfnGetProps = (PFN_vkGetPhysicalDeviceProperties)
-            m_pfnGetInstanceProcAddr(m_Instance, "vkGetPhysicalDeviceProperties");
-        if (pfnGetProps) {
-            VkPhysicalDeviceProperties props{};
-            pfnGetProps(m_PhysicalDevice, &props);
-            const bool isNvidia = (props.vendorID == 0x10DE);
-            if (!isNvidia) {
-                m_RifeNativeMode = true;
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-RIFE-β] §FRUC-XPLAT non-NVIDIA GPU "
-                    "(vendorID=0x%04x '%s') → auto-enabling native RIFE (no NVOF here; "
-                    "NVIDIA device-lost crash N/A; coopmat crash fixed via §β.12.fix "
-                    "tiled fallback)", props.vendorID, props.deviceName);
-            }
-        }
-    }
-
-    // §J.3.e.X Path β.4 — bilinear scale pipeline (down: source RGB →
-    // RIFE infer dim, up: RIFE output → m_FrucInterpRgbBuf).  Push consts
-    // = 28 bytes (5 ints + 2 floats) rounded to 32 for alignment, 2
-    // storage buffer bindings (in / out).  Shader text comes from
-    // rife_native_vk.cpp's getInterpBilinearShaderGlsl().
-    // §J.3.e.Y 5Y v1.4.63 — shader carries BLOB_T/R/W markers since
-    // v1.4.60; must wrap through applyBlobMacros before glslang.  Caller
-    // side (vkfruc) buffers are always fp32 (m_RifeDownPrev/Curr/Interp,
-    // m_FrucInterpRgbBuf) so pass useFp16Blob=false unconditionally; the
-    // fp32↔fp16 conversion lives inside the RIFE module's
-    // runInferenceGpuFlow boundary, not here.
-    if (m_RifeNativeMode) {
-        const std::string bilinearSrc = viple::rife_native_vk::applyBlobMacros(
-            viple::rife_native_vk::getInterpBilinearShaderGlsl(),
-            /*useFp16Blob*/ false);
-        if (!buildPipeline("RifeBilinear",
-                           bilinearSrc.c_str(),
-                           2, 32,
-                           m_RifeBilinearShaderMod, m_RifeBilinearDsl,
-                           m_RifeBilinearPipeLay, m_RifeBilinearPipeline)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-RIFE-β] bilinear pipeline build failed — "
-                "RIFE init will fall back");
-            // Don't disable FRUC overall.  m_RifeNativeMode will be
-            // cleared in createRifeNativeResources when this pipeline
-            // isn't ready.
-        }
-
-        // β.5: extra pipelines for flow extraction path.
-        // Flow bilinear up shader: 2 bindings, push const = 36 bytes (5 int + 4 float)
-        if (!buildPipeline("RifeFlowBilinear",
-                           kRifeFlowBilinearShaderGlsl,
-                           2, 36,
-                           m_RifeFlowBilinearShaderMod, m_RifeFlowBilinearDsl,
-                           m_RifeFlowBilinearPipeLay, m_RifeFlowBilinearPipeline)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-RIFE-β5] flow bilinear pipeline build failed — "
-                "β.5 flow path will fall back to β.4 bilinear-up RGB");
-        }
-        // Native warp shader: 5 bindings, push const = 32 bytes
-        // (W, H, inferW, inferH ints + magScaleX, magScaleY floats + 2 pad ints).
-        if (!buildPipeline("RifeNativeWarp",
-                           kRifeNativeWarpShaderGlsl,
-                           5, 32,
-                           m_RifeNativeWarpShaderMod, m_RifeNativeWarpDsl,
-                           m_RifeNativeWarpPipeLay, m_RifeNativeWarpPipeline)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-RIFE-β5] native warp pipeline build failed — "
-                "β.5 will fall back to β.4");
         }
     }
 
@@ -10491,7 +9512,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
     // so they need CONCURRENT just like the RIFE down/flow/mask
     // buffers.  m_FrucPrevRgbBuf / m_FrucCurrRgbBuf / m_FrucMvBuf* stay
     // single-queue (graphics-only nv12rgb + ME + median chain).
-    const bool sharingAcrossQfs2 = m_AsyncComputeAvailable
+    const bool sharingAcrossQfs2 = m_FrucChainAsyncAvailable
                                 && m_QueueFamily != UINT32_MAX
                                 && m_ComputeQueueFamily != UINT32_MAX
                                 && m_QueueFamily != m_ComputeQueueFamily;
@@ -10804,21 +9825,6 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
                             "(period=%.2f ns/tick, %u queries)",
                             m_FrucTimerNsPerTick, qpCi.queryCount);
             }
-            // §J.3.e.2.i.10 Phase 2B (v1.4.59) — second pool just for the
-            // 3-cmd-buf split path: 6 timestamps × kFrucFramesInFlight slots
-            // (preCmd start/end, cmpCmd start/end, postCmd start/end).
-            // Non-fatal — failure here just disables phase 2B profiling.
-            VkQueryPoolCreateInfo qpCi2B = qpCi;
-            qpCi2B.queryCount = 6 * kFrucFramesInFlight;
-            if (pfnCreateQueryPool(m_Device, &qpCi2B, nullptr, &m_Phase2BTimerPool) != VK_SUCCESS) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B timestamp pool create failed (non-fatal)");
-                m_Phase2BTimerPool = VK_NULL_HANDLE;
-            } else {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B timestamp pool "
-                            "ready (%u queries)", qpCi2B.queryCount);
-            }
             // §J.3.e.2.i.33 (v1.4.95) — third pool for HW path frucChainAsyncActiveHw
             // GPU benchmark: 6 timestamps × kFrucFramesInFlight slots.
             // §J.3.e.2.i.34 (v1.4.96) — 4 → 6 加 cmpCmd internal start/end
@@ -10862,7 +9868,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
     // §FLAT-FRUC-SRV（2026-12-01）：建立 server 協力補幀的 Vulkan compute 管線與向量緩衝。
     // 失敗時保持 m_SrvAssistActive=false，自動退回上面已建好的 Generic block-match 管線。
     if (m_SrvAssistRequested) {
-        bool srvOk = buildPipeline("SrvAssistWarp", kVkFrucSrvWarpShaderGlsl, 4, 36,
+        bool srvOk = buildPipeline("SrvAssistWarp", kVkFrucSrvWarpSpv, sizeof(kVkFrucSrvWarpSpv), 4, 36,
                                    m_SrvWarpShaderMod, m_SrvWarpDsl,
                                    m_SrvWarpPipeLay, m_SrvWarpPipeline);
         auto pfnMapMemory = (PFN_vkMapMemory)getDevPa(m_Device, "vkMapMemory");
@@ -10943,186 +9949,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
     // (so dump staging size matches actual buffer size).
     initFrameDump();
 
-    // §J.3.e.2.i.11 (v1.4.67) — cross-hardware FRUC auto-tier benchmark.
-    // 在 createRifeNativeResources 之前跑一次 InterpBilinear dispatch 量
-    // GPU wall-clock，根據結果分級 tier 並更新 QSettings.  Skip 條件：
-    //   1. 已 cache 過該 GPU 的 benchmark (prefs->vkfrucBenchmarkNs > 0
-    //      且 prefs->vkfrucDetectedGpuName 跟當前 GPU name 一致)
-    //   2. 缺 m_GraphicsQueue / m_Instance / m_PhysicalDevice / m_Device
-    // 失敗 (bench=0) fallback v1.4.66 heuristic tier 不覆寫.
-    //
-    // Threshold (wall-clock InterpBilinear 256→512×16ch on 3060L ≈ 1.5ms):
-    //   < 1.0 ms → QUALITY
-    //   1.0-2.5 ms → BALANCED
-    //   2.5-6.0 ms → PERFORMANCE
-    //   > 6.0 ms → ENTRY
-    // Wall-clock 包含 CPU enqueue + ncnn glslang compile + GPU dispatch +
-    // fence wait. 因為 warmup pass 已先吃掉 glslang compile cost，measure
-    // 主要是 GPU dispatch + CPU sync (~0.5ms 固定)。
-    if (!m_SrvAssistRequested) {
-    if (auto* prefs = StreamingPreferences::get()) {
-        VkPhysicalDeviceProperties pdpBench = {};
-        auto pfnGetInstPa = (PFN_vkGetInstanceProcAddr)m_pfnGetInstanceProcAddr;
-        auto pfnGetPDPropsBench = (PFN_vkGetPhysicalDeviceProperties)pfnGetInstPa(
-            m_Instance, "vkGetPhysicalDeviceProperties");
-        if (pfnGetPDPropsBench) pfnGetPDPropsBench(m_PhysicalDevice, &pdpBench);
-        const QString currentGpuName = QString::fromUtf8(pdpBench.deviceName);
-        // §J.3.e.2.i.11 (v1.4.73) — invalidate stale v1.4.68-72 cache where
-        // benchmark wrongly measured CPU compile time (~490ms on any HW).
-        // Real GPU dispatch is <50ms even on weak iGPU; treat anything
-        // larger as the broken v1.4.68 measurement and force rerun with
-        // the new outSubmitWaitNs-based accurate measurement.
-        constexpr qint64 kSaneMaxNs = 50LL * 1000LL * 1000LL;  // 50 ms
-        // §J.3.e.2.i.60 (v1.4.130) — invalidate v1.4.67-129 cache where threshold
-        // bucket 比 v1.4.130 嚴 (ENTRY <2.5ms vs <6ms). 舊 cache 的 7.27ms RTX 3060
-        // Laptop 被誤判 ENTRY, 在 unified autotier 下 cap=T1 砍 NVOF/TRIPLE 太兇.
-        // 重跑 benchmark 用新 threshold 修正 (cold-start 雖仍 ~7ms 但會被分到
-        // PERFORMANCE 而非 ENTRY, 對應 cap=T2 而非 T1).
-        // Invalidation strategy: 若 detectedTier == ENTRY but heuristic 認為更高
-        // (BALANCED/QUALITY) → 強制 re-benchmark. 避免擦掉真正 ENTRY GPU 的 cache.
-        bool forceRerunForThresholdChange = false;
-        // 注意: 此處 heuristicTier 在更前面的 v1.4.66 area 已設好 prefs;
-        // 若 prefs->vkfrucDetectedTier 被 v1.4.67-129 benchmark 覆寫成 ENTRY,
-        // 但 prefs 本身沒記 heuristicTier. 折衷: 若 cached benchmark > 5ms 且
-        // tier == ENTRY 且 GPU name 含 "RTX"/"GTX"/"Radeon"/"Arc"  (discrete GPU
-        // 字串), 推測是舊 threshold 誤判, 強制重量.
-        if (prefs->vkfrucBenchmarkNs > 5'000'000LL
-            && prefs->vkfrucDetectedTier == StreamingPreferences::VGT_ENTRY) {
-            const QString gpu = prefs->vkfrucDetectedGpuName;
-            if (gpu.contains("RTX", Qt::CaseInsensitive)
-                || gpu.contains("GTX", Qt::CaseInsensitive)
-                || gpu.contains("Radeon", Qt::CaseInsensitive)
-                || gpu.contains("Arc", Qt::CaseInsensitive)
-                || gpu.contains("GeForce", Qt::CaseInsensitive)) {
-                forceRerunForThresholdChange = true;
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-BENCH] §J.3.e.2.i.60 v1.4.130 invalidating "
-                    "cache (was %lldns=ENTRY, GPU='%s' looks like discrete; "
-                    "舊 threshold <6ms 太嚴, 新 <10ms 重量)",
-                    (long long)prefs->vkfrucBenchmarkNs, qPrintable(gpu));
-            }
-        }
-        const bool cacheValid = (prefs->vkfrucBenchmarkNs > 0)
-                             && (prefs->vkfrucBenchmarkNs < kSaneMaxNs)
-                             && (prefs->vkfrucDetectedGpuName == currentGpuName)
-                             && !forceRerunForThresholdChange;
-        if (cacheValid) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-BENCH] §J.3.e.2.i.11 v1.4.67 cache hit: "
-                "gpu='%s' benchmark=%.3fms tier=%d (cached, skipping rerun)",
-                currentGpuName.toUtf8().constData(),
-                (double)prefs->vkfrucBenchmarkNs / 1.0e6,
-                (int)prefs->vkfrucDetectedTier);
-        } else if (m_GraphicsQueue && m_PhysicalDevice && m_Device && m_Instance) {
-            viple::rife_native_vk::VulkanCtx benchCtx = {};
-            benchCtx.instance            = m_Instance;
-            benchCtx.physicalDevice      = m_PhysicalDevice;
-            benchCtx.device              = m_Device;
-            benchCtx.computeQueue        = m_GraphicsQueue;  // graphics QF supports compute
-            benchCtx.computeQueueFamily  = m_QueueFamily;
-            benchCtx.getInstanceProcAddr = (void*)m_pfnGetInstanceProcAddr;
-            const uint64_t benchNs = viple::rife_native_vk::benchmarkInterpBilinearOnce(benchCtx);
-            if (benchNs > 0) {
-                // §J.3.e.2.i.60 (v1.4.130) — relaxed thresholds. 觀察 v1.4.129
-                // RTX 3060 Laptop benchmark cold-start 量到 7.27ms (>6ms 舊 cutoff)
-                // 被誤判 ENTRY, 但實際 chain idle 0.74ms 應為 BALANCED-QUALITY.
-                // benchmark 對 GPU clock state / 首發 shader compilation 敏感,
-                // 用較寬鬆 threshold 容忍 cold-start. 真實過載仍由 runtime
-                // autotier (chain_mean 30 連幀 > 8ms 降階) 動態抓.
-                StreamingPreferences::VkfrucGpuTier benchTier;
-                if      (benchNs <  2'000'000ULL)       benchTier = StreamingPreferences::VGT_QUALITY;     // < 2ms
-                else if (benchNs <  5'000'000ULL)       benchTier = StreamingPreferences::VGT_BALANCED;    // 2-5ms
-                else if (benchNs < 10'000'000ULL)       benchTier = StreamingPreferences::VGT_PERFORMANCE; // 5-10ms
-                else                                    benchTier = StreamingPreferences::VGT_ENTRY;       // >= 10ms
-                const char* benchTierName =
-                    benchTier == StreamingPreferences::VGT_QUALITY     ? "QUALITY"     :
-                    benchTier == StreamingPreferences::VGT_BALANCED    ? "BALANCED"    :
-                    benchTier == StreamingPreferences::VGT_PERFORMANCE ? "PERFORMANCE" :
-                    benchTier == StreamingPreferences::VGT_ENTRY       ? "ENTRY"       : "UNKNOWN";
-                const char* heurTierName =
-                    prefs->vkfrucDetectedTier == StreamingPreferences::VGT_QUALITY     ? "QUALITY"     :
-                    prefs->vkfrucDetectedTier == StreamingPreferences::VGT_BALANCED    ? "BALANCED"    :
-                    prefs->vkfrucDetectedTier == StreamingPreferences::VGT_PERFORMANCE ? "PERFORMANCE" :
-                    prefs->vkfrucDetectedTier == StreamingPreferences::VGT_ENTRY       ? "ENTRY"       : "UNKNOWN";
-                const bool match = (benchTier == prefs->vkfrucDetectedTier);
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-BENCH] §J.3.e.2.i.11 v1.4.67 measured: "
-                    "%.3fms → tier=%s (heuristic=%s, match=%d)",
-                    (double)benchNs / 1.0e6, benchTierName, heurTierName, match);
-                prefs->vkfrucBenchmarkNs   = (qint64)benchNs;
-                prefs->vkfrucDetectedTier  = benchTier;  // 以 benchmark 為主
-                prefs->vkfrucDetectedGpuName = currentGpuName;
-                prefs->save();
-                m_DetectedGpuTier = (int)benchTier;
-            } else {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-BENCH] §J.3.e.2.i.11 v1.4.67 dispatch failed; "
-                    "falling back to v1.4.66 heuristic tier=%d", (int)prefs->vkfrucDetectedTier);
-            }
-        } else {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-BENCH] §J.3.e.2.i.11 v1.4.67 skipped: "
-                "VulkanCtx incomplete (no graphics queue / device)");
-        }
-    }
-
-    // §J.3.e.X Path β — eager init of native RIFE executor (β.1 = init-only
-    // proof of life on this VkDevice; β.2 will wire it into runFrucComputeChain).
-    // Failure non-fatal: m_RifeNativeReady stays false, block-match remains active.
-    //
-    // v1.4.145 §J.3.e.X Path β.12 — coopmat extension gate（已整合 §β.12.fix）。
-    //
-    // 根本原因確認（v1.4.191 Vega 10 實機 crash）：
-    //   buildExecState → buildPipelineCache 在 RADV RAVEN/GFX9 上能成功建立
-    //   含 WMMA opcode 的 VkPipeline（SPIR-V 合法），但 GPU 執行到
-    //   v_wmma_f32_16x16x16_f16 時 ACO crash（SIGABRT）。
-    //
-    // §β.12.fix（v1.4.192 实现）：
-    //   buildPipelineCache 在 physicalDevice 無 VK_KHR/NV_cooperative_matrix
-    //   時直接 skip Conv2D_CoopMat pipeline 建立（留 null）。
-    //   → dispatchConvolution 正確 fallback 到 tiled 路徑，無執行時 crash。
-    //
-    // 此處 gate 保留用來 log，但不再 hard-block（實際防護在 rife_native_vk.cpp）。
-
-    // §FRUC-XPLAT 2026-06-19 — 非-NVIDIA native-RIFE 自動啟用偵測已「上移」到
-    // bilinear/warp pipeline build 之前（搜尋 "auto-enable native RIFE on
-    // non-NVIDIA GPUs"）。它必須在那些 build 之前跑；原本放在這裡（build 之後）
-    // 會讓 bilinear pipeline 沒被建 → createRifeNativeResources 因
-    // "bilinear pipeline missing" 失敗 → 默默退回 block-match。到這裡
-    // m_RifeNativeMode 已是正確值，直接進 createRifeNativeResources。
-    if (m_RifeNativeMode) {
-        bool hasCoopmat = false;
-        if (m_pfnGetInstanceProcAddr && m_PhysicalDevice != VK_NULL_HANDLE) {
-            auto pfnEnumDevExts = (PFN_vkEnumerateDeviceExtensionProperties)
-                m_pfnGetInstanceProcAddr(m_Instance, "vkEnumerateDeviceExtensionProperties");
-            if (pfnEnumDevExts) {
-                uint32_t extCount = 0;
-                pfnEnumDevExts(m_PhysicalDevice, nullptr, &extCount, nullptr);
-                std::vector<VkExtensionProperties> exts(extCount);
-                pfnEnumDevExts(m_PhysicalDevice, nullptr, &extCount, exts.data());
-                for (const auto& e : exts) {
-                    if (std::strcmp(e.extensionName, "VK_KHR_cooperative_matrix") == 0 ||
-                        std::strcmp(e.extensionName, "VK_NV_cooperative_matrix") == 0) {
-                        hasCoopmat = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if (!hasCoopmat) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-RIFE-β] §β.12 no cooperative_matrix ext — "
-                "RIFE init will use tiled Conv fallback (§β.12.fix in rife_native_vk.cpp "
-                "skips CoopMat pipeline; fp32 path safe on non-coopmat devices).");
-        }
-        if (!createRifeNativeResources(width, height)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-RIFE-β] init failed — block-match path remains active");
-            m_RifeNativeMode  = false;
-            m_RifeNativeReady = false;
-        }
-    }
-    } // end if (!m_SrvAssistRequested)
+    // §NO-RIFE（2026-12-21）：已移除 RIFE micro-benchmark 與 native RIFE 初始化。
 
     return true;
 }
@@ -11132,14 +9959,9 @@ void VkFrucRenderer::destroyFrucComputeResources()
     // §REVIEW-1215 R067：createFrucComputeResources 在 NV12->RGB 或 ME pipeline 建到一半失敗時，m_FrucMePipeline 還是空的，
     // 原本的條件會直接 return，漏掉 ncnn 的 refcount（最後一個沒還就不會 destroy_gpu_instance）與已建好的 shader module／layout。
     // 完全沒嘗試建補幀（下面四個也都是空的）時照舊提前 return。
-    if (!m_FrucReady && !m_FrucMePipeline && !m_NcnnInited
+    if (!m_FrucReady && !m_FrucMePipeline
         && !m_FrucNv12RgbShaderMod && !m_FrucMeShaderMod) return;
     if (m_Device == VK_NULL_HANDLE) return;
-
-    // §J.3.e.X Path β — tear down native RIFE first.  Holds VkPipelines /
-    // VkBuffers tied to m_Device so it must release before the device-level
-    // teardown below.
-    destroyRifeNativeResources();
 
     // §B-DUMP — tear down dump first (joins writer thread, frees staging).
     teardownFrameDump();
@@ -11181,14 +10003,6 @@ void VkFrucRenderer::destroyFrucComputeResources()
                  m_FrucDownscaleHalfDsl,      m_FrucDownscaleHalfShaderMod)
     DESTROY_PIPE(m_FrucMeHalfPipeline,        m_FrucMeHalfPipeLay,
                  m_FrucMeHalfDsl,             m_FrucMeHalfShaderMod)
-    // §J.3.e.X Path β.4
-    DESTROY_PIPE(m_RifeBilinearPipeline, m_RifeBilinearPipeLay,
-                 m_RifeBilinearDsl,      m_RifeBilinearShaderMod)
-    // §J.3.e.X Path β.5
-    DESTROY_PIPE(m_RifeFlowBilinearPipeline, m_RifeFlowBilinearPipeLay,
-                 m_RifeFlowBilinearDsl,      m_RifeFlowBilinearShaderMod)
-    DESTROY_PIPE(m_RifeNativeWarpPipeline,   m_RifeNativeWarpPipeLay,
-                 m_RifeNativeWarpDsl,        m_RifeNativeWarpShaderMod)
     DESTROY_PIPE(m_SrvWarpPipeline,          m_SrvWarpPipeLay,
                  m_SrvWarpDsl,               m_SrvWarpShaderMod)
     // §REVIEW-1215 R067：NVOF converter 的 pipeline 在 createFrucComputeResources 建，原本沒有任何地方銷毀
@@ -11257,12 +10071,6 @@ void VkFrucRenderer::destroyFrucComputeResources()
         pfnDestroyQueryPool(m_Device, m_FrucTimerPool, nullptr);
         m_FrucTimerPool = VK_NULL_HANDLE;
     }
-    // §J.3.e.2.i.10 Phase 2B (v1.4.59) — phase2B-only timestamp pool
-    if (m_Phase2BTimerPool && pfnDestroyQueryPool) {
-        pfnDestroyQueryPool(m_Device, m_Phase2BTimerPool, nullptr);
-        m_Phase2BTimerPool = VK_NULL_HANDLE;
-    }
-    for (uint32_t i = 0; i < kFrucFramesInFlight; ++i) m_Phase2BTimerArmed[i] = false;
     // §J.3.e.2.i.33 (v1.4.95) — frucChainAsyncActiveHw timestamp pool
     if (m_FrucChainAsyncTimerPool && pfnDestroyQueryPool) {
         pfnDestroyQueryPool(m_Device, m_FrucChainAsyncTimerPool, nullptr);
@@ -11275,21 +10083,6 @@ void VkFrucRenderer::destroyFrucComputeResources()
         m_FrucChainSyncTimerPool = VK_NULL_HANDLE;
     }
     for (uint32_t i = 0; i < kFrucFramesInFlight; ++i) m_FrucChainSyncTimerArmed[i] = false;
-
-    // §J.3.e.2.i.6 teardown crash fix — when the last ref drops, call
-    // ncnn::destroy_gpu_instance() so ncnn's internal Vulkan resources
-    // are released BEFORE process exit (their static dtors otherwise hit
-    // stale state that we already destroyed → SIGSEGV).  Use fetch_sub:
-    // returns OLD value, so old==1 means we're the last one releasing.
-    if (m_NcnnInited) {
-        if (s_NcnnRefCount.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC] §J.3.e.2.i.6 last ref — calling "
-                        "ncnn::destroy_gpu_instance()");
-            ncnn::destroy_gpu_instance();
-        }
-        m_NcnnInited = false;
-    }
 
     m_FrucReady = false;
 }
@@ -11457,1007 +10250,6 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
         FlatMv::noteFrucGpuMs(m_SrvLastWarpMs);
     }
     FlatMv::maybeLog();
-}
-
-// =================================================================
-// §J.3.e.X Path β — native RIFE Vulkan integration
-// =================================================================
-//
-// β.1 (this scaffold): init-only proof of life.  Constructs a
-// RifeNativeExecutor on VkFrucRenderer 既有的 m_Instance / m_Device /
-// m_GraphicsQueue 並 call initialize().  Verifies that the Path β
-// premise holds —— ncnnfruc Final.3b 在 NV driver 596.144 撞到的
-// dual-VkDevice INITIALIZATION_FAILED 不再發生（因為 Path β
-// 完全跳過 ncnn::create_gpu_instance() 的 dedicated VkDevice）.
-//
-// 不換 chain；ME→median→warp 路徑保留．成功只會在 log 印一行
-// `[VIPLE-VKFRUC-RIFE-β] init OK ...`，跟著啟動 stream 後接 β.2.
-//
-// β.2 (next phase): adds runInferenceGpu(cmd, in0, in1, t, out)
-// public API on RifeNativeExecutor + Site 4 chain branch in
-// runFrucComputeChain.
-
-bool VkFrucRenderer::createRifeNativeResources(int width, int height)
-{
-    if (m_RifeNativeReady) return true;
-    if (m_Device == VK_NULL_HANDLE
-        || m_PhysicalDevice == VK_NULL_HANDLE
-        || m_Instance == VK_NULL_HANDLE
-        || m_GraphicsQueue == VK_NULL_HANDLE
-        || !m_pfnGetInstanceProcAddr) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β] handles not ready — abort init");
-        return false;
-    }
-
-    // β.4 — pick infer dim small enough that all RIFE blobs fit BAR AND
-    // matches the model's hardcoded /128 alignment requirement.
-    //
-    // RIFE-v4.25-lite root cause (確認 2026-05-08 via trace_rife_shapes.py):
-    //   Layer Resize_47 has hardcoded scale = 1/32 (param 1=2=3.125e-2),
-    //   followed by Conv_48 + Conv_50 each stride=2.  So the deepest
-    //   encoder feature is at input/128 spatial dim, then the decoder
-    //   upsamples by Resize_87 with hardcoded scale ×32 + ConvTranspose
-    //   stride 2 + PixelShuffle r=2 (= ×128 total).
-    //
-    //   Path A (encoder skip): input/128 × 128 = inputH if inputH /128 整除,
-    //   else integer-div rounds up giving H = ceil(input/128) × 128.
-    //   Path B (decoder direct): input/4 × 4 = input always.
-    //   For Add_503 to match, both must equal inputH → require inputH
-    //   to be /128 exactly.  Empirical fail matrix at 1080p source:
-    //     256×128: PASS (128 = 1×128)
-    //     384×192: FAIL (192 = 1.5×128 → 256 vs 192 mismatch)
-    //     448×224: FAIL (224 = 1.75×128 → 256 vs 224 mismatch)
-    //     512×288: FAIL (288 = 2.25×128 → 384 vs 288 mismatch)
-    //
-    // 修法：inferW/H 都 round 到 /128 multiple (NOT /32 as before).
-    // Override via VIPLE_VKFRUC_RIFE_INFER_DIM=N (width; height auto by aspect).
-    // Default 256 → 256×128 for 1080p source.  Latency table on
-    // RTX 3060 Laptop (measured 2026-05-08 via [VIPLE-VKFRUC-GPU-PROF]):
-    //   256×128 = ~12ms total chain  ✓ fits 60fps DUAL budget (16.7ms)
-    //   512×256 = ~30ms total chain  ✗ over budget (drops fps)
-    //   768×384 / 1024×512 = even slower, unusable for live
-    // Quality scales the other direction (256 has heavy bilinear-up blur).
-    // Faster GPUs (RTX 4070+) likely fit 512×256 or higher; user opts in
-    // via UI (Settings → Video → Vulkan FRUC → Native RIFE infer dim) or
-    // VIPLE_VKFRUC_RIFE_INFER_DIM=512 / 768 / 1024 env var (must be /128).
-    //
-    // §J.3.e.X β.5.3 (D-lite, 2026-05-08) — round UP instead of DOWN.
-    // Previously a user passing e.g. VIPLE_VKFRUC_RIFE_INFER_DIM=192
-    // (between 128 and 256) got snapped DOWN to 128 — the opposite of
-    // what they wanted (more quality than 128).  Round UP so 192 → 256
-    // (slight latency hit, more quality) better matches user intent.
-    // Full D (true 192 / 320 / 448 support via asymmetric Add center-
-    // crop in inferShapes + dispatchBinaryOp) deferred — the RIFE-v4-
-    // lite Add_503 mismatch needs careful per-layer center-crop logic
-    // that's a larger undertaking; backlog item, see TODO.md §J.3.e.X.
-    int inferW = vkfrucNativeRifeInferDimFromUserOrEnv();
-    // §RIFE-TIER-BLIND：用與 detectInitialTierCap() 相同的無光流條件夾到 128，
-    // 避免沒光流硬體的 NVIDIA 卡（GTX 16／10 系列）在 T4 上限下仍開 256。
-    if (qEnvironmentVariableIntValue("VIPLE_VKFRUC_RIFE_INFER_DIM") <= 0
-            && inferW > 128
-            && noOpticalFlow()) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β] §RIFE-TIER-BLIND no optical flow queue → capping "
-            "inferDim %d → 128 (match autotier T4 cap)",
-            inferW);
-        inferW = 128;
-    }
-    inferW = ((inferW + 127) / 128) * 128;
-    if (inferW < 128) inferW = 128;
-    int inferH = (int)((double)inferW * (double)height / (double)width + 0.5);
-    inferH = ((inferH + 127) / 128) * 128;
-    if (inferH < 128) inferH = 128;
-    m_RifeNativeInferW = inferW;
-    m_RifeNativeInferH = inferH;
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-RIFE-β] β.4 infer dim chosen: %dx%d (source %dx%d, "
-        "down ratio %.2fx)",
-        inferW, inferH, width, height, (double)width / (double)inferW);
-
-    // β.4 prerequisite: bilinear pipeline must have built earlier in
-    // createFrucComputeResources.  Without it we can't down/upscale.
-    if (m_RifeBilinearPipeline == VK_NULL_HANDLE) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β] init failed: bilinear pipeline missing — "
-            "createFrucComputeResources didn't build it (m_RifeNativeMode "
-            "may have been false at that point)");
-        return false;
-    }
-
-    viple::rife_native_vk::VulkanCtx ctx;
-    ctx.instance            = m_Instance;
-    ctx.physicalDevice      = m_PhysicalDevice;
-    ctx.device              = m_Device;
-    // §J.3.e.2.i.10 Phase 2B step 4 (v1.4.55) — when async-compute is
-    // wired (env=1 + dedicated compute QF + Phase 2A infra READY), route
-    // RIFE inference recording onto the compute queue/family so caller
-    // can later submit the cmpCmd buffer to m_ComputeQueue.  Without
-    // this hand-off, runInferenceGpu records onto whatever cmd buffer
-    // the caller provides; with this hand-off, RifeNativeExecutor's
-    // internal cmd pool (used by standalone smoke tests) also binds to
-    // the compute QF.  Falls back to graphics QF when async path is
-    // not requested or unavailable — bit-identical to v1.4.54.
-    const bool asyncCtxActive = m_AsyncComputeRequested
-                             && m_AsyncComputeAvailable
-                             && m_ComputeQueue != VK_NULL_HANDLE
-                             && m_ComputeQueueFamily != UINT32_MAX
-                             && m_QueueFamily != m_ComputeQueueFamily;
-    if (asyncCtxActive) {
-        ctx.computeQueueFamily = m_ComputeQueueFamily;
-        ctx.computeQueue       = m_ComputeQueue;
-        ctx.concurrentSharingQfs[0]  = m_QueueFamily;
-        ctx.concurrentSharingQfs[1]  = m_ComputeQueueFamily;
-        ctx.concurrentSharingQfCount = 2;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β] §J.3.e.2.i.10 Phase 2B ctx wired to "
-            "dedicated compute QF=%u queue=%p (graphics QF=%u); "
-            "CONCURRENT sharing across both for hand-off buffers",
-            m_ComputeQueueFamily, (void*)m_ComputeQueue, m_QueueFamily);
-    } else {
-        ctx.computeQueueFamily = m_QueueFamily;
-        ctx.computeQueue       = m_GraphicsQueue;
-    }
-    ctx.getInstanceProcAddr = (void*)m_pfnGetInstanceProcAddr;
-
-    // §SLIM 2026-05-23 — was: Path::getDataFilePath("rife-v4.25-lite")
-    // which only finds the bundle when the deploy dir ships flownet.bin.
-    // Slim releases (§SLIM Phase 3, commit 4456df5) drop flownet.bin from
-    // the zip and rely on ModelFetcher's lazy fetch — so we now share the
-    // same ensureRifeModelDir() resolver as NCNN backend (modelfetcher.h):
-    //   1. deploy dir has both .param + .bin → use it directly
-    //   2. deploy has .param only → fetch .bin into %LOCALAPPDATA% cache +
-    //      copy .param next to it, return cache dir
-    //   3. neither found / no network → empty; fallback block-match path.
-    QString modelDir = ensureRifeModelDir("rife-v4.25-lite");
-    if (modelDir.isEmpty()) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β] init failed: ensureRifeModelDir returned empty "
-            "(flownet.param missing OR flownet.bin lazy fetch failed; see "
-            "[VIPLE-FRUC-MODEL] / [VIPLE-MODELFETCH] log lines for cause)");
-        return false;
-    }
-
-    viple::rife_native_vk::RifeNativeExecutor::InitOptions opts;
-    opts.ctx = ctx;
-    opts.modelDir = modelDir;
-    opts.in0Shape.c = 3;
-    opts.in0Shape.h = m_RifeNativeInferH;
-    opts.in0Shape.w = m_RifeNativeInferW;
-    opts.in1Shape.c = 3;
-    opts.in1Shape.h = m_RifeNativeInferH;
-    opts.in1Shape.w = m_RifeNativeInferW;
-    opts.in2Shape.c = 1;
-    opts.in2Shape.h = 1;
-    opts.in2Shape.w = 1;
-    // Cross-launch pipeline cache — saves ~50-300ms on cold start once
-    // populated.  Distinct file from ncnnfruc Final.3b 的 cache so Path β
-    // 跟 NCNN swap 各自累積（GPU+driver 版本相依，不能跨用）.
-    opts.pipelineCachePath = Path::getCacheFileInfo(
-        QString::fromLatin1("rife_vkfruc_path_b_pipe.cache"))
-        .absoluteFilePath();
-    // β.2 — VkFrucRenderer 用 kFrucFramesInFlight (=2) 個 cmd buf ring.
-    // 對齊 RifeNativeExecutor 的 per-slot descPool 數量，這樣 beginFrame
-    // 拿到 slotIdx 就能 reset 對應的 pool（前一個 cmd 已經 retire 過 fence wait）.
-    opts.numFrameSlots = (int)kFrucFramesInFlight;
-
-    m_RifeNative = new viple::rife_native_vk::RifeNativeExecutor();
-    if (!m_RifeNative->initialize(opts)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β] init failed: RifeNativeExecutor.initialize() "
-            "returned false (modelDir=%s, infer=%dx%d) — block-match path "
-            "remains active",
-            qUtf8Printable(modelDir),
-            m_RifeNativeInferW, m_RifeNativeInferH);
-        delete m_RifeNative;
-        m_RifeNative = nullptr;
-        return false;
-    }
-
-    auto outShape = m_RifeNative->outputShape();
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-RIFE-β] init OK inferDim=%dx%d outShape=%dx%dx%d "
-        "modelDir=%s cache=%s",
-        m_RifeNativeInferW, m_RifeNativeInferH,
-        outShape.c, outShape.h, outShape.w,
-        qUtf8Printable(modelDir),
-        qUtf8Printable(opts.pipelineCachePath));
-
-    // β.4 — alloc 3 down/up intermediate buffers (DEVICE_LOCAL, planar
-    // fp32 CHW) at infer dim.
-    //   m_RifeDownPrev:   target of bilinear downscale of m_FrucPrevRgbBuf
-    //   m_RifeDownCurr:   target of bilinear downscale of m_FrucCurrRgbBuf
-    //   m_RifeDownInterp: target of RIFE inference (becomes source of
-    //                     bilinear upscale to m_FrucInterpRgbBuf).
-    auto getDevPa = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
-        m_Instance, "vkGetDeviceProcAddr");
-    auto pfnCreateBuffer    = (PFN_vkCreateBuffer)getDevPa(m_Device, "vkCreateBuffer");
-    auto pfnGetBufMemReq    = (PFN_vkGetBufferMemoryRequirements)getDevPa(m_Device, "vkGetBufferMemoryRequirements");
-    auto pfnAllocMem        = (PFN_vkAllocateMemory)getDevPa(m_Device, "vkAllocateMemory");
-    auto pfnBindBufMem      = (PFN_vkBindBufferMemory)getDevPa(m_Device, "vkBindBufferMemory");
-    auto pfnAllocDescSets   = (PFN_vkAllocateDescriptorSets)getDevPa(m_Device, "vkAllocateDescriptorSets");
-    auto pfnUpdateDescSets  = (PFN_vkUpdateDescriptorSets)getDevPa(m_Device, "vkUpdateDescriptorSets");
-    auto pfnGetPdMemProps   = (PFN_vkGetPhysicalDeviceMemoryProperties)
-        m_pfnGetInstanceProcAddr(m_Instance, "vkGetPhysicalDeviceMemoryProperties");
-    if (!pfnCreateBuffer || !pfnGetBufMemReq || !pfnAllocMem || !pfnBindBufMem
-        || !pfnAllocDescSets || !pfnUpdateDescSets || !pfnGetPdMemProps) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β] β.4 PFN load failed");
-        m_RifeNative->shutdown();
-        delete m_RifeNative;
-        m_RifeNative = nullptr;
-        return false;
-    }
-
-    VkPhysicalDeviceMemoryProperties memProps = {};
-    pfnGetPdMemProps(m_PhysicalDevice, &memProps);
-    auto pickMemType = [&](uint32_t typeBits, VkMemoryPropertyFlags want) -> int {
-        for (uint32_t i = 0; i < memProps.memoryTypeCount; i++) {
-            if ((typeBits & (1u << i))
-                && (memProps.memoryTypes[i].propertyFlags & want) == want) return (int)i;
-        }
-        return -1;
-    };
-    // §J.3.e.2.i.10 Phase 2B step 4 (v1.4.55) — when async-compute is
-    // available, the down/flow/mask/interp buffers below are written by
-    // graphics-queue dispatches and read by compute-queue (or vice
-    // versa).  Skip explicit queue-family ownership transfer (QFOT)
-    // barrier paired-pair complexity by promoting these specific buffers
-    // to VK_SHARING_MODE_CONCURRENT spanning {graphics QF, compute QF}.
-    // Buffer is short-lived fp32 planar (256 KiB – 1.5 MiB), so the
-    // potential tile-layout perf cost on NV is negligible vs the
-    // silent-corruption risk of a wrong release/acquire pair.  Caller
-    // still needs access-mask + pipeline-stage barriers; CONCURRENT
-    // only waives the QF-ownership clause of VK_*_BARRIER structs.
-    const bool sharingAcrossQfs = m_AsyncComputeAvailable
-                               && m_QueueFamily != UINT32_MAX
-                               && m_ComputeQueueFamily != UINT32_MAX
-                               && m_QueueFamily != m_ComputeQueueFamily;
-    const uint32_t crossQfs[2] = { m_QueueFamily, m_ComputeQueueFamily };
-    auto allocBuf = [&](VkDeviceSize size, VkBufferUsageFlags usage,
-                        VkBuffer& outBuf, VkDeviceMemory& outMem) -> bool {
-        VkBufferCreateInfo bci = {};
-        bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bci.size  = size;
-        bci.usage = usage;
-        if (sharingAcrossQfs) {
-            bci.sharingMode           = VK_SHARING_MODE_CONCURRENT;
-            bci.queueFamilyIndexCount = 2;
-            bci.pQueueFamilyIndices   = crossQfs;
-        } else {
-            bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        }
-        if (pfnCreateBuffer(m_Device, &bci, nullptr, &outBuf) != VK_SUCCESS) return false;
-        VkMemoryRequirements memReq = {};
-        pfnGetBufMemReq(m_Device, outBuf, &memReq);
-        int mti = pickMemType(memReq.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (mti < 0) return false;
-        VkMemoryAllocateInfo mai = {};
-        mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        mai.allocationSize  = memReq.size;
-        mai.memoryTypeIndex = (uint32_t)mti;
-        if (pfnAllocMem(m_Device, &mai, nullptr, &outMem) != VK_SUCCESS) return false;
-        return pfnBindBufMem(m_Device, outBuf, outMem, 0) == VK_SUCCESS;
-    };
-    const VkDeviceSize sizeDown =
-        (VkDeviceSize)inferW * inferH * 3 * sizeof(float);
-    const VkBufferUsageFlags downUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-                                       | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
-                                       | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    if (!allocBuf(sizeDown, downUsage, m_RifeDownPrev,   m_RifeDownPrevMem)
-        || !allocBuf(sizeDown, downUsage, m_RifeDownCurr,   m_RifeDownCurrMem)
-        || !allocBuf(sizeDown, downUsage, m_RifeDownInterp, m_RifeDownInterpMem)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β] β.4 down-buffer alloc failed (size=%llu B each)",
-            (unsigned long long)sizeDown);
-        // Don't goto-cleanup — destroyRifeNativeResources picks up partial state.
-        m_RifeNative->shutdown();
-        delete m_RifeNative;
-        m_RifeNative = nullptr;
-        return false;
-    }
-
-    // Allocate 3 desc sets from m_FrucDescPool (already bumped to maxSets=10).
-    // Bindings: 0 = in, 1 = out (both STORAGE_BUFFER, read-only on 0, write on 1).
-    auto allocBilinearDs = [&](VkBuffer inBuf, VkBuffer outBuf,
-                                VkDescriptorSet& outDs) -> bool {
-        VkDescriptorSetAllocateInfo asi = {};
-        asi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        asi.descriptorPool = m_FrucDescPool;
-        asi.descriptorSetCount = 1;
-        asi.pSetLayouts = &m_RifeBilinearDsl;
-        if (pfnAllocDescSets(m_Device, &asi, &outDs) != VK_SUCCESS) return false;
-        VkDescriptorBufferInfo dbi[2] = {};
-        dbi[0].buffer = inBuf;  dbi[0].range = VK_WHOLE_SIZE;
-        dbi[1].buffer = outBuf; dbi[1].range = VK_WHOLE_SIZE;
-        VkWriteDescriptorSet wds[2] = {};
-        for (int i = 0; i < 2; ++i) {
-            wds[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            wds[i].dstSet = outDs;
-            wds[i].dstBinding = (uint32_t)i;
-            wds[i].descriptorCount = 1;
-            wds[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            wds[i].pBufferInfo = &dbi[i];
-        }
-        pfnUpdateDescSets(m_Device, 2, wds, 0, nullptr);
-        return true;
-    };
-    if (!allocBilinearDs(m_FrucPrevRgbBuf,  m_RifeDownPrev,    m_RifeBilinearDownPrevDs)
-        || !allocBilinearDs(m_FrucCurrRgbBuf,  m_RifeDownCurr,    m_RifeBilinearDownCurrDs)
-        || !allocBilinearDs(m_RifeDownInterp,  m_FrucInterpRgbBuf, m_RifeBilinearUpInterpDs)) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-RIFE-β] β.4 bilinear desc set alloc failed");
-        m_RifeNative->shutdown();
-        delete m_RifeNative;
-        m_RifeNative = nullptr;
-        return false;
-    }
-
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-RIFE-β] β.4 down/up resources ready: 3 buffers @ %llu B each, "
-        "3 bilinear desc sets bound",
-        (unsigned long long)sizeDown);
-
-    // §J.3.e.X Path β.5 — alloc flow + mask buffers + 3 desc sets if β.5 active
-    // and pipelines built.  Failure → log + fall back to β.4 (m_Beta5Enabled = false).
-    bool beta5OK = false;
-    if (m_Beta5Enabled
-        && m_RifeFlowBilinearPipeline != VK_NULL_HANDLE
-        && m_RifeNativeWarpPipeline   != VK_NULL_HANDLE) {
-
-        // β.5.1: sample flow + mask at infer dim directly in warp shader.
-        // Drops m_RifeFlow1080Buf (33 MB) + m_RifeMask1080Buf (8 MB) and
-        // 2 bilinear UP dispatches per frame.  Saves ~1ms chain time.
-        const VkDeviceSize sizeFlowSmall  = (VkDeviceSize)inferW * inferH * 4 * sizeof(float);
-        const VkDeviceSize sizeMaskSmall  = (VkDeviceSize)inferW * inferH * 1 * sizeof(float);
-        const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-                                       | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
-                                       | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-
-        if (allocBuf(sizeFlowSmall,  usage, m_RifeFlowOutBuf,  m_RifeFlowOutMem)
-         && allocBuf(sizeMaskSmall,  usage, m_RifeMaskOutBuf,  m_RifeMaskOutMem)) {
-
-            // Helper to allocate descSet from m_FrucDescPool with arbitrary
-            // binding count (= bufs.size()).  Bindings are STORAGE_BUFFER.
-            auto allocDsAnyN = [&](VkDescriptorSetLayout dsl,
-                                    std::vector<VkBuffer> bufs,
-                                    VkDescriptorSet& outDs) -> bool {
-                VkDescriptorSetAllocateInfo asi = {};
-                asi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-                asi.descriptorPool = m_FrucDescPool;
-                asi.descriptorSetCount = 1;
-                asi.pSetLayouts = &dsl;
-                if (pfnAllocDescSets(m_Device, &asi, &outDs) != VK_SUCCESS) return false;
-                std::vector<VkDescriptorBufferInfo> bi(bufs.size());
-                std::vector<VkWriteDescriptorSet> wr(bufs.size());
-                for (size_t i = 0; i < bufs.size(); ++i) {
-                    bi[i].buffer = bufs[i];
-                    bi[i].offset = 0;
-                    bi[i].range  = VK_WHOLE_SIZE;
-                    wr[i] = {};
-                    wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                    wr[i].dstSet = outDs;
-                    wr[i].dstBinding = (uint32_t)i;
-                    wr[i].descriptorCount = 1;
-                    wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-                    wr[i].pBufferInfo = &bi[i];
-                }
-                pfnUpdateDescSets(m_Device, (uint32_t)wr.size(), wr.data(), 0, nullptr);
-                return true;
-            };
-
-            // β.5.1: only NativeWarp DS — sample flow + mask at infer dim
-            // directly in shader, no bilinear UPs needed.  binding 2 = flow
-            // at infer dim, binding 3 = mask at infer dim.
-            if (allocDsAnyN(m_RifeNativeWarpDsl,
-                            { m_FrucPrevRgbBuf, m_FrucCurrRgbBuf,
-                              m_RifeFlowOutBuf, m_RifeMaskOutBuf,
-                              m_FrucInterpRgbBuf },
-                            m_RifeNativeWarpDs)) {
-                beta5OK = true;
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-RIFE-β5] β.5.1 ready: flow %llu B + mask %llu B at "
-                    "infer dim only (sampled in warp shader, no 1080p flow alloc)",
-                    (unsigned long long)sizeFlowSmall,
-                    (unsigned long long)sizeMaskSmall);
-            } else {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-RIFE-β5] desc set alloc failed — falling back to β.4");
-            }
-            // §J.3.e.2.i.10c Phase β.9 — TRIPLE 第二個 warp desc set.
-            // 唯一跟 m_RifeNativeWarpDs 不同：output binding (idx 4) 換成
-            // m_FrucInterpRgbBuf2 (TRIPLE 用的第二份 interp output).  alloc 失
-            // 敗 → m_RifeNativeWarpDs2 留 NULL_HANDLE，runRifeNativeStage 偵
-            // 測到會 fallback 不跑 t=2/3 inference (TRIPLE 退化成 DUAL output).
-            if (m_TripleMode && beta5OK
-                && m_FrucInterpRgbBuf2 != VK_NULL_HANDLE) {
-                if (allocDsAnyN(m_RifeNativeWarpDsl,
-                                { m_FrucPrevRgbBuf, m_FrucCurrRgbBuf,
-                                  m_RifeFlowOutBuf, m_RifeMaskOutBuf,
-                                  m_FrucInterpRgbBuf2 },
-                                m_RifeNativeWarpDs2)) {
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-RIFE-β9] TRIPLE second warp DS ready (writes interp2)");
-                } else {
-                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-RIFE-β9] TRIPLE second warp DS alloc failed — "
-                        "RIFE will only run @ t=1/3, second present (t=2/3) reuses interp1");
-                }
-            }
-        } else {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-RIFE-β5] flow/mask buffer alloc failed — falling back to β.4");
-        }
-    }
-    if (!beta5OK) {
-        m_Beta5Enabled = false;  // disable β.5 path; runRifeNativeStage will use β.4 bilinear-up-RGB
-    }
-
-    m_RifeNativeReady = true;
-    return true;
-}
-
-void VkFrucRenderer::destroyRifeNativeResources()
-{
-    // β.4 down/up buffers — free first (m_FrucDescPool is freed later
-    // by destroyFrucComputeResources, which auto-frees the desc sets).
-    if (m_Device != VK_NULL_HANDLE && m_pfnGetInstanceProcAddr) {
-        auto getDevPa = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
-            m_Instance, "vkGetDeviceProcAddr");
-        auto pfnDestroyBuf = (PFN_vkDestroyBuffer)getDevPa(m_Device, "vkDestroyBuffer");
-        auto pfnFreeMem    = (PFN_vkFreeMemory)getDevPa(m_Device, "vkFreeMemory");
-        if (pfnDestroyBuf && pfnFreeMem) {
-#define DESTROY_BUF(b, m)                                          \
-            if (b) { pfnDestroyBuf(m_Device, b, nullptr); b = VK_NULL_HANDLE; } \
-            if (m) { pfnFreeMem(m_Device,    m, nullptr); m = VK_NULL_HANDLE; }
-            DESTROY_BUF(m_RifeDownPrev,   m_RifeDownPrevMem)
-            DESTROY_BUF(m_RifeDownCurr,   m_RifeDownCurrMem)
-            DESTROY_BUF(m_RifeDownInterp, m_RifeDownInterpMem)
-            // §J.3.e.X Path β.5 — flow + mask buffers
-            DESTROY_BUF(m_RifeFlowOutBuf,  m_RifeFlowOutMem)
-            DESTROY_BUF(m_RifeMaskOutBuf,  m_RifeMaskOutMem)
-            DESTROY_BUF(m_RifeFlow1080Buf, m_RifeFlow1080Mem)
-            DESTROY_BUF(m_RifeMask1080Buf, m_RifeMask1080Mem)
-#undef DESTROY_BUF
-        }
-    }
-    m_RifeBilinearDownPrevDs = VK_NULL_HANDLE;
-    m_RifeBilinearDownCurrDs = VK_NULL_HANDLE;
-    m_RifeBilinearUpInterpDs = VK_NULL_HANDLE;
-    m_RifeBilinearUpFlowDs   = VK_NULL_HANDLE;
-    m_RifeBilinearUpMaskDs   = VK_NULL_HANDLE;
-    m_RifeNativeWarpDs       = VK_NULL_HANDLE;
-
-    if (!m_RifeNative) return;
-
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-RIFE-β] tearing down native RIFE executor");
-
-    m_RifeNative->shutdown();
-    delete m_RifeNative;
-    m_RifeNative      = nullptr;
-    m_RifeNativeReady = false;
-    m_RifeNativeInferW = 0;
-    m_RifeNativeInferH = 0;
-}
-
-bool VkFrucRenderer::runRifeNativeStage(VkCommandBuffer cmd,
-                                         uint32_t width, uint32_t height,
-                                         uint32_t slotIdx)
-{
-    if (!m_RifeNativeReady || !m_RifeNative) return false;
-    if (m_RifeBilinearPipeline == VK_NULL_HANDLE) return false;
-    if (m_RifeDownPrev == VK_NULL_HANDLE
-        || m_RifeDownCurr == VK_NULL_HANDLE
-        || m_RifeDownInterp == VK_NULL_HANDLE) return false;
-
-    // §RIFE-FRAME（§REVIEW-1215 R064）：這個 slot 的 descriptor pool 每幀在這裡重設一次（slot 的 fence 已等過）。
-    // 3 倍與被動模式下面會在同一個 cmd 推論兩次，推論函式自己重設的話第一次綁的 set 會失效。
-    if (!m_RifeNative->beginFrame(slotIdx)) return false;
-
-    // §PERF-R3（2026-11-26）：每幀呼叫，改用 createLogicalDevice 查好的指標
-    auto pfnCmdPipelineBarrier = m_FrameFns.CmdPipelineBarrier;
-    auto pfnCmdBindPipeline    = m_FrameFns.CmdBindPipeline;
-    auto pfnCmdBindDescSets    = m_FrameFns.CmdBindDescriptorSets;
-    auto pfnCmdPushConst       = m_FrameFns.CmdPushConstants;
-    auto pfnCmdDispatch        = m_FrameFns.CmdDispatch;
-    auto pfnCmdWriteTimestamp  = m_FrameFns.CmdWriteTimestamp;
-    if (!pfnCmdPipelineBarrier || !pfnCmdBindPipeline || !pfnCmdBindDescSets
-        || !pfnCmdPushConst || !pfnCmdDispatch) return false;
-
-    // β.4 timing — write into the existing m_FrucTimerPool's slot range
-    // [timerBase + 2, timerBase + 4] so the existing
-    // [VIPLE-VKFRUC-GPU-PROF] me=…us median=…us warp=…us log gets repurposed:
-    //   "me"     = bilinear DOWN time (ts[1] → ts[2])
-    //   "median" = RIFE inference time (ts[2] → ts[3])
-    //   "warp"   = bilinear UP time (ts[3] → ts[4])
-    // Caller (Site 4) computes timerBase from m_FrucTimerSlot but has
-    // already advanced the slot for next use.  We need the same base —
-    // recompute: the slot just used = (m_FrucTimerSlot + N - 1) % N.
-    const uint32_t writeTimerSlot = (m_FrucTimerSlot + kFrucFramesInFlight - 1)
-                                    % kFrucFramesInFlight;
-    const uint32_t timerBase = writeTimerSlot * 6;
-    auto writeTs = [&](uint32_t off) {
-        if (m_FrucTimerPool && pfnCmdWriteTimestamp) {
-            pfnCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                                 m_FrucTimerPool, timerBase + off);
-        }
-    };
-
-    auto bufBarrier = [&](VkBuffer b,
-                          VkPipelineStageFlags srcStage,
-                          VkPipelineStageFlags dstStage,
-                          VkAccessFlags srcAcc, VkAccessFlags dstAcc) {
-        VkBufferMemoryBarrier bmb = {};
-        bmb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        bmb.srcAccessMask = srcAcc;
-        bmb.dstAccessMask = dstAcc;
-        bmb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bmb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bmb.buffer = b;
-        bmb.size = VK_WHOLE_SIZE;
-        pfnCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 1, &bmb, 0, nullptr);
-    };
-    auto computeBufBarrier = [&](VkBuffer b) {
-        bufBarrier(b,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-    };
-
-    // Push-constant struct must match getInterpBilinearShaderGlsl exactly
-    // (rife_native_vk.cpp:822-830): 5 ints + 2 floats = 28 bytes.
-    struct BilinearPC {
-        int32_t inH;
-        int32_t inW;
-        int32_t outH;
-        int32_t outW;
-        int32_t channels;
-        float   scaleH;
-        float   scaleW;
-    };
-    auto dispatchBilinear = [&](VkDescriptorSet ds,
-                                int inW, int inH, int outW, int outH) {
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_RifeBilinearPipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_RifeBilinearPipeLay,
-                           0, 1, &ds, 0, nullptr);
-        BilinearPC pc;
-        pc.inH = inH;  pc.inW = inW;  pc.outH = outH;  pc.outW = outW;
-        pc.channels = 3;
-        pc.scaleH = (float)inH / (float)outH;
-        pc.scaleW = (float)inW / (float)outW;
-        pfnCmdPushConst(cmd, m_RifeBilinearPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                        0, sizeof(pc), &pc);
-        // 8x8 workgroup; z = channels=3.
-        pfnCmdDispatch(cmd, ((uint32_t)outW + 7) / 8, ((uint32_t)outH + 7) / 8, 3);
-    };
-
-    // ---- Down step ----
-    // Stage 0 left m_FrucCurrRgbBuf in COMPUTE_SHADER_BIT/SHADER_READ access
-    // (computeBufBarrier inside runFrucComputeChain).  Bilinear shader reads
-    // it as STORAGE_BUFFER → SHADER_READ.  Pipeline stage transition COMPUTE
-    // → COMPUTE is implicit (already at the right stage).  No explicit
-    // barrier needed for the read side.  Likewise m_FrucPrevRgbBuf is in
-    // COMPUTE_SHADER_BIT/SHADER_READ from the previous frame's stage-4
-    // barrier.
-
-    // Bilinear writes m_RifeDown{Prev,Curr} as STORAGE_BUFFER (write-only).
-    // No barrier needed before — these buffers are private and not yet
-    // touched this frame.  Caller's slot fence wait guarantees previous
-    // frame's GPU work on these buffers retired.
-    dispatchBilinear(m_RifeBilinearDownPrevDs,
-                     (int)width, (int)height,
-                     m_RifeNativeInferW, m_RifeNativeInferH);
-    dispatchBilinear(m_RifeBilinearDownCurrDs,
-                     (int)width, (int)height,
-                     m_RifeNativeInferW, m_RifeNativeInferH);
-
-    // Down outputs need to be visible to the RIFE inference's vkCmdCopyBuffer
-    // (TRANSFER_READ).  COMPUTE_SHADER_WRITE → TRANSFER_READ.
-    bufBarrier(m_RifeDownPrev,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    bufBarrier(m_RifeDownCurr,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    writeTs(2);  // β.4 timing: after bilinear DOWN ("me" slot in GPU-PROF)
-
-    // m_RifeDownInterp: previous-frame state is either COMPUTE_SHADER_READ
-    // (from previous bilinear up read) or unwritten (first frame).  Will be
-    // overwritten by RIFE's vkCmdCopyBuffer (TRANSFER_WRITE) so we just need
-    // any prior reads to complete.
-    bufBarrier(m_RifeDownInterp,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT);
-
-    // ---- RIFE inference ----
-    // β.5.1 DUAL: 1× inference @ t=0.5 → 1 interp output (m_FrucInterpRgbBuf)
-    // β.9   TRIPLE: 2× inference @ t=1/3 + t=2/3 → 2 interp outputs
-    //               (m_FrucInterpRgbBuf + m_FrucInterpRgbBuf2)
-    // §J.3.e.X Path β.5 — flow extraction + native-res warp path (default).
-    if (m_Beta5Enabled
-        && m_RifeNativeWarpPipeline   != VK_NULL_HANDLE
-        && m_RifeFlowOutBuf  != VK_NULL_HANDLE
-        && m_RifeMaskOutBuf  != VK_NULL_HANDLE
-        && m_RifeNativeWarpDs     != VK_NULL_HANDLE) {
-
-        // Source RGB buffers stay readable across both warp passes.  Promote
-        // once here.
-        bufBarrier(m_FrucCurrRgbBuf,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT);
-        bufBarrier(m_FrucPrevRgbBuf,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT);
-
-        struct WarpPC {
-            int32_t W, H, inferW, inferH;
-            float   magScaleX, magScaleY;
-            int32_t _pad0, _pad1;
-        };
-        WarpPC pcW;
-        pcW.W = (int32_t)width;  pcW.H = (int32_t)height;
-        pcW.inferW = m_RifeNativeInferW;  pcW.inferH = m_RifeNativeInferH;
-        pcW.magScaleX = (float)width  / (float)pcW.inferW;
-        pcW.magScaleY = (float)height / (float)pcW.inferH;
-        pcW._pad0 = 0; pcW._pad1 = 0;
-
-        // Helper: run RIFE inference @ timestep t, then native warp →
-        // outBuf via the matching desc set.  Inserts the read-after-write
-        // barriers needed for flow/mask sharing across multiple timesteps.
-        // `firstPass` controls whether we also clear the prior content of
-        // outBuf (TRANSFER_WRITE / SHADER_READ → SHADER_WRITE).
-        auto runOneInferAndWarp = [&](float t,
-                                       VkBuffer outBuf,
-                                       VkDescriptorSet warpDs) -> bool {
-            // Inference fills flow/mask via vkCmdCopyBuffer (TRANSFER_WRITE).
-            // Caller has already arranged m_RifeDownPrev/Curr in TRANSFER_READ.
-            if (!m_RifeNative->runInferenceGpuFlow(cmd, slotIdx,
-                    m_RifeDownPrev, m_RifeDownCurr, t,
-                    m_RifeFlowOutBuf, m_RifeMaskOutBuf)) {
-                return false;
-            }
-            // Promote flow/mask: TRANSFER_WRITE → SHADER_READ for warp shader.
-            bufBarrier(m_RifeFlowOutBuf,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-            bufBarrier(m_RifeMaskOutBuf,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-            // Promote outBuf to writable.  Allowed prior states: previous-frame
-            // SHADER_READ from compositor / TRANSFER_WRITE from race window.
-            bufBarrier(outBuf,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                    | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_ACCESS_SHADER_WRITE_BIT);
-
-            pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                               m_RifeNativeWarpPipeline);
-            pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
-                               m_RifeNativeWarpPipeLay, 0, 1,
-                               &warpDs, 0, nullptr);
-            pfnCmdPushConst(cmd, m_RifeNativeWarpPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                            0, sizeof(pcW), &pcW);
-            pfnCmdDispatch(cmd, ((uint32_t)width + 7) / 8, ((uint32_t)height + 7) / 8, 3);
-            // Promote outBuf to SHADER_READ for downstream display use.
-            computeBufBarrier(outBuf);
-            return true;
-        };
-
-        // §J.3.e.2.i.10c Phase β.9 — TRIPLE: 2× inference @ t=1/3 + t=2/3.
-        // Between the two inferences, flow/mask must transition from
-        // SHADER_READ (warp1 finished consuming) back to TRANSFER_WRITE
-        // (inference 2's vkCmdCopyBuffer overwrites them).
-        // §REVIEW-1215 R067：不修——這裡看的是 m_TripleMode，顯示端看的是 m_TripleMode && !m_DynamicDualDowngrade；
-        // 動態降成 DUAL 時仍推論兩次，而且 DUAL 顯示的是 t=1/3 那一張。改這個條件會改變降級後的推論次數與顯示的時間點
-        // （補幀節拍），要在會觸發動態降級的顯卡上看畫面才能驗；dump 路徑用 m_TripleMode 判斷 triple 也是同一件事。
-        const bool tripleAndDual = m_TripleMode
-                                && m_RifeNativeWarpDs2 != VK_NULL_HANDLE
-                                && m_FrucInterpRgbBuf2 != VK_NULL_HANDLE;
-        if (tripleAndDual) {
-            // Pass 1: t = 1/3 → m_FrucInterpRgbBuf
-            if (!runOneInferAndWarp(1.0f / 3.0f,
-                                    m_FrucInterpRgbBuf,
-                                    m_RifeNativeWarpDs)) {
-                return false;
-            }
-            // Recycle flow/mask buffers for pass 2: SHADER_READ → TRANSFER_WRITE.
-            bufBarrier(m_RifeFlowOutBuf,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-            bufBarrier(m_RifeMaskOutBuf,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-            // Pass 2: t = 2/3 → m_FrucInterpRgbBuf2
-            if (!runOneInferAndWarp(2.0f / 3.0f,
-                                    m_FrucInterpRgbBuf2,
-                                    m_RifeNativeWarpDs2)) {
-                return false;
-            }
-            writeTs(3);  // approx — single GPU-PROF slot covers both inferences
-            writeTs(4);
-        } else {
-            // DUAL midpoint (or TRIPLE-but-DS2-alloc-failed fallback).
-            if (!runOneInferAndWarp(0.5f, m_FrucInterpRgbBuf, m_RifeNativeWarpDs)) {
-                return false;
-            }
-            writeTs(3);  // β.5 timing: RIFE inference complete
-            writeTs(4);  // β.5 timing: after native warp
-        }
-
-        static std::atomic<bool> s_b5LogOnce{false};
-        bool exp = false;
-        if (s_b5LogOnce.compare_exchange_strong(exp, true)) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-RIFE-β5] β.5.1 chain active: RIFE flow+mask at "
-                "%dx%d (infer dim) → native warp samples bilinear in shader → "
-                "%ux%u interp out (%s; no 1080p flow buffers, no separate UP dispatch)",
-                m_RifeNativeInferW, m_RifeNativeInferH, width, height,
-                tripleAndDual ? "TRIPLE 2× inference" : "DUAL 1× inference");
-        }
-        return true;
-    }
-
-    // β.4 fallback path — single inference @ midpoint, output to interp1.
-    // (TRIPLE only supported on β.5.1 path above; β.4 fallback stays DUAL.)
-    if (!m_RifeNative->runInferenceGpu(cmd, slotIdx,
-            m_RifeDownPrev, m_RifeDownCurr, 0.5f, m_RifeDownInterp)) {
-        // Restore source buffers (down inputs untouched, no barrier needed).
-        // Caller falls back to ME/median/warp.
-        return false;
-    }
-
-    writeTs(3);  // β.4 timing: after RIFE inference ("median" slot in GPU-PROF)
-
-    // ---- Up step ----
-    // RIFE left m_RifeDownInterp in TRANSFER_WRITE.  Bilinear up reads it as
-    // SHADER_READ.  Promote.
-    bufBarrier(m_RifeDownInterp,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-
-    // m_FrucInterpRgbBuf: previous state may be COMPUTE_SHADER_READ from the
-    // last interp display, or TRANSFER_WRITE/SHADER_READ from previous β
-    // path.  Bilinear up writes to it; we need any prior reads done.
-    bufBarrier(m_FrucInterpRgbBuf,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-            | VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT);
-
-    dispatchBilinear(m_RifeBilinearUpInterpDs,
-                     m_RifeNativeInferW, m_RifeNativeInferH,
-                     (int)width, (int)height);
-
-    // Promote m_FrucInterpRgbBuf to COMPUTE_SHADER_READ to match the state
-    // the warp shader leaves it in (post-stage-3 barrier in the legacy chain).
-    // Existing renderFrame / renderFrameSw expects this state when binding
-    // it as a fragment shader input later.
-    computeBufBarrier(m_FrucInterpRgbBuf);
-    writeTs(4);  // β.4 timing: after bilinear UP ("warp" slot in GPU-PROF)
-
-    return true;
-}
-
-// §J.3.e.2.i.10 Phase 2B step 5-6 (v1.4.56) — DUAL-only β.5.1 split helpers.
-//
-// These mirror runRifeNativeStage's β.5.1 DUAL path (single inference @
-// t=0.5) sliced across 3 cmd buffers.  The renderFrame phase2BActive path
-// records each helper into preCmd / cmpCmd / postCmd respectively and
-// submits them as a chain (4 submits per frame counting the Path D copy
-// submit), connected via m_ComputeTimelineSem.
-//
-// v1.4.56 ships ALL three submits on the graphics queue (no cross-queue
-// hand-off yet) so this is purely a cmd-buf split validation step:
-// equivalent to the legacy single-cmd-buf path with extra cmd-buf
-// boundaries, expected bit-identical behaviour modulo NV driver cache
-// flush noise.  v1.4.57 will retarget the cmpCmd submit to m_ComputeQueue
-// — that's the step that actually parallelises with graphics work.
-
-bool VkFrucRenderer::recordRifeDown(VkCommandBuffer cmd, uint32_t width, uint32_t height,
-                                    uint32_t /*slotIdx*/)
-{
-    if (!m_RifeNativeReady || !m_RifeNative) return false;
-    if (m_RifeBilinearPipeline == VK_NULL_HANDLE) return false;
-    if (m_RifeDownPrev == VK_NULL_HANDLE
-        || m_RifeDownCurr == VK_NULL_HANDLE) return false;
-
-    // §PERF-R3（2026-11-26）：每幀呼叫，改用 createLogicalDevice 查好的指標
-    auto pfnCmdPipelineBarrier = m_FrameFns.CmdPipelineBarrier;
-    auto pfnCmdBindPipeline    = m_FrameFns.CmdBindPipeline;
-    auto pfnCmdBindDescSets    = m_FrameFns.CmdBindDescriptorSets;
-    auto pfnCmdPushConst       = m_FrameFns.CmdPushConstants;
-    auto pfnCmdDispatch        = m_FrameFns.CmdDispatch;
-    if (!pfnCmdPipelineBarrier || !pfnCmdBindPipeline || !pfnCmdBindDescSets
-        || !pfnCmdPushConst || !pfnCmdDispatch) return false;
-
-    auto bufBarrier = [&](VkBuffer b,
-                          VkPipelineStageFlags srcStage,
-                          VkPipelineStageFlags dstStage,
-                          VkAccessFlags srcAcc, VkAccessFlags dstAcc) {
-        VkBufferMemoryBarrier bmb = {};
-        bmb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        bmb.srcAccessMask = srcAcc;
-        bmb.dstAccessMask = dstAcc;
-        bmb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bmb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bmb.buffer = b;
-        bmb.size = VK_WHOLE_SIZE;
-        pfnCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 1, &bmb, 0, nullptr);
-    };
-
-    struct BilinearPC {
-        int32_t inH, inW, outH, outW, channels;
-        float   scaleH, scaleW;
-    };
-    auto dispatchBilinear = [&](VkDescriptorSet ds,
-                                int inW, int inH, int outW, int outH) {
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_RifeBilinearPipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_RifeBilinearPipeLay,
-                           0, 1, &ds, 0, nullptr);
-        BilinearPC pc;
-        pc.inH = inH;  pc.inW = inW;  pc.outH = outH;  pc.outW = outW;
-        pc.channels = 3;
-        pc.scaleH = (float)inH / (float)outH;
-        pc.scaleW = (float)inW / (float)outW;
-        pfnCmdPushConst(cmd, m_RifeBilinearPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                        0, sizeof(pc), &pc);
-        pfnCmdDispatch(cmd, ((uint32_t)outW + 7) / 8, ((uint32_t)outH + 7) / 8, 3);
-    };
-
-    // m_FrucPrevRgbBuf / m_FrucCurrRgbBuf are in COMPUTE_SHADER_READ from
-    // the Stage 0 (nv12rgb) computeBufBarrier emitted earlier in preCmd
-    // (caller records nv12rgb just before calling us).  No additional
-    // barrier needed before the bilinear DOWN reads them as SHADER_READ.
-    dispatchBilinear(m_RifeBilinearDownPrevDs,
-                     (int)width, (int)height,
-                     m_RifeNativeInferW, m_RifeNativeInferH);
-    dispatchBilinear(m_RifeBilinearDownCurrDs,
-                     (int)width, (int)height,
-                     m_RifeNativeInferW, m_RifeNativeInferH);
-
-    // Promote DOWN outputs to TRANSFER_READ for runInferenceGpuFlow's
-    // vkCmdCopyBuffer (in cmpCmd).  Cross-cmd-buf execution dependency is
-    // provided by the timeline-sem chain on the submit boundary; this
-    // barrier handles the cache flush + access-mask transition.
-    bufBarrier(m_RifeDownPrev,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    bufBarrier(m_RifeDownCurr,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    return true;
-}
-
-bool VkFrucRenderer::recordRifeInferOnCompute(VkCommandBuffer cmd,
-                                               uint32_t /*width*/, uint32_t /*height*/,
-                                               uint32_t slotIdx)
-{
-    if (!m_RifeNativeReady || !m_RifeNative) return false;
-    if (m_RifeFlowOutBuf == VK_NULL_HANDLE
-        || m_RifeMaskOutBuf == VK_NULL_HANDLE) return false;
-
-    // §PERF-R3（2026-11-26）：每幀呼叫，改用 createLogicalDevice 查好的指標
-    auto pfnCmdPipelineBarrier = m_FrameFns.CmdPipelineBarrier;
-    if (!pfnCmdPipelineBarrier) return false;
-
-    auto bufBarrier = [&](VkBuffer b,
-                          VkPipelineStageFlags srcStage,
-                          VkPipelineStageFlags dstStage,
-                          VkAccessFlags srcAcc, VkAccessFlags dstAcc) {
-        VkBufferMemoryBarrier bmb = {};
-        bmb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        bmb.srcAccessMask = srcAcc;
-        bmb.dstAccessMask = dstAcc;
-        bmb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bmb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bmb.buffer = b;
-        bmb.size = VK_WHOLE_SIZE;
-        pfnCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 1, &bmb, 0, nullptr);
-    };
-
-    // DUAL midpoint only — TRIPLE gated out of phase2BActive in v1.4.56.
-    // §RIFE-FRAME：這條路徑每幀只推論這一次，一樣由呼叫端重設 descriptor pool
-    if (!m_RifeNative->beginFrame(slotIdx)) return false;
-    if (!m_RifeNative->runInferenceGpuFlow(cmd, slotIdx,
-            m_RifeDownPrev, m_RifeDownCurr, 0.5f,
-            m_RifeFlowOutBuf, m_RifeMaskOutBuf)) {
-        return false;
-    }
-    // Inference left flow/mask in TRANSFER_WRITE (vkCmdCopyBuffer into them).
-    // Promote to SHADER_READ for the warp shader (in postCmd).  Cross-cmd-buf
-    // execution dep is the timeline sem chain; access-mask flush is here.
-    bufBarrier(m_RifeFlowOutBuf,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-    bufBarrier(m_RifeMaskOutBuf,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-    return true;
-}
-
-bool VkFrucRenderer::recordRifeWarp(VkCommandBuffer cmd, uint32_t width, uint32_t height,
-                                    uint32_t /*slotIdx*/)
-{
-    if (!m_RifeNativeReady) return false;
-    if (m_RifeNativeWarpPipeline == VK_NULL_HANDLE
-        || m_RifeNativeWarpDs    == VK_NULL_HANDLE) return false;
-    if (m_FrucInterpRgbBuf == VK_NULL_HANDLE) return false;
-
-    // §PERF-R3（2026-11-26）：每幀呼叫，改用 createLogicalDevice 查好的指標
-    auto pfnCmdPipelineBarrier = m_FrameFns.CmdPipelineBarrier;
-    auto pfnCmdBindPipeline    = m_FrameFns.CmdBindPipeline;
-    auto pfnCmdBindDescSets    = m_FrameFns.CmdBindDescriptorSets;
-    auto pfnCmdPushConst       = m_FrameFns.CmdPushConstants;
-    auto pfnCmdDispatch        = m_FrameFns.CmdDispatch;
-    if (!pfnCmdPipelineBarrier || !pfnCmdBindPipeline || !pfnCmdBindDescSets
-        || !pfnCmdPushConst || !pfnCmdDispatch) return false;
-
-    auto bufBarrier = [&](VkBuffer b,
-                          VkPipelineStageFlags srcStage,
-                          VkPipelineStageFlags dstStage,
-                          VkAccessFlags srcAcc, VkAccessFlags dstAcc) {
-        VkBufferMemoryBarrier bmb = {};
-        bmb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        bmb.srcAccessMask = srcAcc;
-        bmb.dstAccessMask = dstAcc;
-        bmb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bmb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        bmb.buffer = b;
-        bmb.size = VK_WHOLE_SIZE;
-        pfnCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 1, &bmb, 0, nullptr);
-    };
-
-    // m_FrucPrev/CurrRgbBuf left in COMPUTE_SHADER_READ by Stage 0 chain
-    // (TRANSFER_READ promotion happens later in Stage 4 curr→prev copy).
-    // Warp shader reads them as SHADER_READ — no transition needed, but we
-    // still emit a memory barrier on m_FrucCurrRgbBuf to drain any stale
-    // COMPUTE writes from cross-cmd-buf boundary.  m_FrucPrevRgbBuf is in
-    // SHADER_READ from the previous frame's Stage 4 barrier (transfer
-    // write → shader read) so it's already cache-coherent for this read.
-    bufBarrier(m_FrucCurrRgbBuf,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-
-    // Promote m_FrucInterpRgbBuf to SHADER_WRITE.  Prior state can be
-    // COMPUTE_SHADER_READ from compositor / TRANSFER_WRITE from prior
-    // race / SHADER_READ — cover all with broad src masks.
-    bufBarrier(m_FrucInterpRgbBuf,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-            | VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT);
-
-    struct WarpPC {
-        int32_t W, H, inferW, inferH;
-        float   magScaleX, magScaleY;
-        int32_t _pad0, _pad1;
-    };
-    WarpPC pcW;
-    pcW.W = (int32_t)width;  pcW.H = (int32_t)height;
-    pcW.inferW = m_RifeNativeInferW;  pcW.inferH = m_RifeNativeInferH;
-    pcW.magScaleX = (float)width  / (float)pcW.inferW;
-    pcW.magScaleY = (float)height / (float)pcW.inferH;
-    pcW._pad0 = 0; pcW._pad1 = 0;
-
-    pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_RifeNativeWarpPipeline);
-    pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_RifeNativeWarpPipeLay,
-                       0, 1, &m_RifeNativeWarpDs, 0, nullptr);
-    pfnCmdPushConst(cmd, m_RifeNativeWarpPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                    0, sizeof(pcW), &pcW);
-    pfnCmdDispatch(cmd, ((uint32_t)width + 7) / 8, ((uint32_t)height + 7) / 8, 3);
-
-    // Promote interp output to SHADER_READ for downstream fragment-shader
-    // sample (interp render pass below in postCmd).
-    bufBarrier(m_FrucInterpRgbBuf,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
-    return true;
 }
 
 // §J.3.e.2.i.26 (v1.4.88) — Cross-queue-family ownership transfer helpers.
@@ -12991,8 +10783,9 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                             meanMs);
                     }
                 } else if (meanMs < 3.0 && currentlyDowngraded
-                           && currentChainLevel >= m_InitialChainLevel
                            && !inCooldown) {
+                    // §NO-RIFE（2.1.95）：原本還要求 chain level 回到上限（3），但 chain level 現在每幀由檔位決定
+                    // （T2＝1、T1＝2），那個條件永遠不成立，降成兩倍後整場升不回三倍
                     // 升回 TRIPLE 條件: chain level 已經回到 env-var 上限 (代表
                     // chain compute 不是負擔), mean < 3ms 連 s_UpgradeFrames
                     // 幀 (v1.4.106: 300 ≈ 5s), 且 cool-down 已過.
@@ -13010,48 +10803,8 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                     if (meanMs >= 3.0) m_FramesBelowThreshold = 0;
                 }
 
-                // §J.3.e.2.i.41 (v1.4.105) — chain_level autotier 二次降階.
-                // 已經 DUAL 還是 chain compute 過重 (mean > 8ms 連 30 幀) →
-                // 把 effective chain_level 從 3→2→1, 卸 Phase B 4×4 ME /
-                // bidirectional ME 等重活. 反向: mean < 2.5ms 連 s_UpgradeFrames
-                // 幀升回. 只在 DUAL 期間 active (避免 TRIPLE 期間 chain level
-                // 降跟 TRIPLE→DUAL 同時觸發, 抖動太快).
-                // v1.4.106: skip-level — level 3 + mean > 10ms 直接 3→1
-                // 跳過 level 2 (level 2 only 省 20-30%, 寧可一次到位).
-                // v1.4.106: upgrade 加 cool-down guard + 300 frame window.
-                if (currentlyDowngraded) {
-                    if (meanMs > 8.0 && currentChainLevel > 1) {
-                        if (++m_FramesAboveChainLevelThresh >= 30) {
-                            const bool skipLevel =
-                                (currentChainLevel == 3 && meanMs > 10.0);
-                            int newLevel = skipLevel ? 1 : (currentChainLevel - 1);
-                            m_EffectiveChainLevel.store(newLevel, std::memory_order_relaxed);
-                            m_LastDowngradeTime = now;   // shared cool-down stamp
-                            m_FramesAboveChainLevelThresh = 0;
-                            m_FramesBelowChainLevelThresh = 0;
-                            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-VKFRUC-AUTOTIER] chain_level %d → %d "
-                                "(chain mean=%.2fms > 8ms 連續 30 幀, in DUAL%s)",
-                                currentChainLevel, newLevel, meanMs,
-                                skipLevel ? ", skip-to-1" : "");
-                        }
-                    } else if (meanMs < 2.5 && currentChainLevel < m_InitialChainLevel
-                               && !inCooldown) {
-                        if (++m_FramesBelowChainLevelThresh >= s_UpgradeFrames) {
-                            int newLevel = currentChainLevel + 1;
-                            m_EffectiveChainLevel.store(newLevel, std::memory_order_relaxed);
-                            m_FramesAboveChainLevelThresh = 0;
-                            m_FramesBelowChainLevelThresh = 0;
-                            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-VKFRUC-AUTOTIER] chain_level %d → %d "
-                                "(chain mean=%.2fms < 2.5ms 連續 %d 幀)",
-                                currentChainLevel, newLevel, meanMs, s_UpgradeFrames);
-                        }
-                    } else {
-                        if (meanMs <= 8.0) m_FramesAboveChainLevelThresh = 0;
-                        if (meanMs >= 2.5) m_FramesBelowChainLevelThresh = 0;
-                    }
-                }
+                // §NO-RIFE（2.1.95）：原本這裡在兩倍期間另外升降 chain level；chain level 現在每幀由檔位決定
+                // （runAutotierTransition），這段的結果下一幀就被蓋掉、只會每幾秒印一行 log，已移除。
             } else if (s_DynamicTierMode == 0) {
                 m_DynamicDualDowngrade.store(false);
             }
@@ -13271,46 +11024,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
     }
 
     if (!srvHandled) {
-    // §J.3.e.X Path β.2 — RIFE inference replaces ME→median→warp.  Runs in
-    // place of stages 1+2+3 when m_RifeNativeReady; failure falls through
-    // to the existing block-match path (so RIFE init issues never crater
-    // the chain).  Stage 4 (curr→prev copy) still runs at the bottom of
-    // this function.
-    bool rifeHandled = false;
-    if (m_RifeNativeReady) {
-        if (runRifeNativeStage(cmd, width, height, slotIdx)) {
-            rifeHandled = true;
-            // β.4 timing — runRifeNativeStage writes ts[2..4] internally
-            // at meaningful points (down / RIFE / up).  [VIPLE-VKFRUC-GPU-PROF]
-            // labels are nv12rgb / me / median / warp / copy: when β path
-            // is active interpret as nv12rgb / DOWN / RIFE / UP / copy.
-            static std::atomic<bool> s_rifeChainLogged{false};
-            bool exp = false;
-            if (s_rifeChainLogged.compare_exchange_strong(exp, true)) {
-                auto lt = m_RifeNative->lastTiming();
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-RIFE-β] chain swap active — RIFE replaces "
-                    "ME/median/warp (last: seed=%.1fms record=%.1fms gpuWait=%.1fms "
-                    "readback=%.1fms; β.2 GPU-resident path = no readback)",
-                    lt.seedMs, lt.recordMs, lt.gpuWaitMs, lt.readbackMs);
-            }
-        } else {
-            // First-frame failure (e.g. model shape mismatch at this dim)
-            // → permanently disable RIFE for this session to stop log spam
-            // and avoid wasted dispatch attempts.  Block-match takes over
-            // for subsequent frames.
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-RIFE-β] runRifeNativeStage failed at frame#%llu "
-                "— DISABLING Path β for this session, ME/median/warp takes "
-                "over (likely model shape mismatch; try smaller "
-                "VIPLE_VKFRUC_RIFE_INFER_DIM)",
-                (unsigned long long)m_FrucFrameCount);
-            m_RifeNativeReady = false;
-            m_RifeNativeFailed = true;  // §REVIEW-1104：讓 tier 同步不要再打開
-        }
-    }
-
-    if (!rifeHandled) {
     // §B-NVOF Phase 4d 2026-05-06 — when NV optical flow chain is ready and
     // we have at least 1 prior OF execute (m_NvOfTimeline.everHandedOff()), replace
     // block-matching Stage 1+2 with HW OF result consumption:
@@ -13745,7 +11458,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
         pfnCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                              m_FrucTimerPool, timerBase + 4);
     }
-    }  // end if (!rifeHandled) — Path β.2 chain branch
     }  // end if (!srvHandled) — §FLAT-FRUC-SRV branch
 
     // ---- Stage 4 (i.4.1): currRGB → prevRGB for next frame's ME ----
@@ -14205,34 +11917,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                           && m_FrucMode && frame && frame->width > 0 && frame->height > 0
                           && m_SlotCopyCmdBuf[slot] != VK_NULL_HANDLE
                           && m_CopyDoneSem != VK_NULL_HANDLE;
-    // §J.3.e.2.i.10 Phase 2B step 5-6 (v1.4.56) — opt-in 3-cmd-buf split
-    // path.  Conditions (ALL must hold; any false → fallback to v1.4.55
-    // single-cmd path bit-identical):
-    //   • VIPLE_RIFE_VK_ASYNC_COMPUTE=1 (m_AsyncComputeRequested)
-    //   • Phase 2A async-compute infra fully READY (m_AsyncComputeAvailable)
-    //   • Path D copy submit active (pathDActive — needed because preCmd
-    //     skips image→buffer copy, copy submit owns it)
-    //   • DUAL present mode WITHOUT triple (TRIPLE adds a 2nd inference at
-    //     t=2/3 the cmpCmd split currently doesn't record; gate-excluded
-    //     in v1.4.56, may relax in v1.4.57+)
-    //   • RIFE native β.5.1 path is the inference engine (m_Beta5Enabled
-    //     + m_RifeNativeReady + warp pipeline/descset ready) — β.4
-    //     bilinear-up fallback isn't split in this version
-    //   • Per-slot pre/post + ComputeCmdBuf + timeline sem all allocated
-    const bool phase2BActive = !m_SrvAssistActive
-                             && m_AsyncComputeRequested
-                             && m_AsyncComputeAvailable
-                             && pathDActive
-                             && dualPresentThisFrame
-                             && !triplePresentThisFrame
-                             && m_Beta5Enabled
-                             && m_RifeNativeReady
-                             && m_RifeNativeWarpPipeline != VK_NULL_HANDLE
-                             && m_RifeNativeWarpDs       != VK_NULL_HANDLE
-                             && m_SlotPreCmdBuf[slot]    != VK_NULL_HANDLE
-                             && m_SlotPostCmdBuf[slot]   != VK_NULL_HANDLE
-                             && m_ComputeCmdBuf[slot]    != VK_NULL_HANDLE
-                             && m_ComputeTimelineSem     != VK_NULL_HANDLE;
     uint64_t pathDCopyDoneVal = 0;
 
     // §J.3.e.2.i.29 (v1.4.91) — FRUC chain async compute gate (HW path).
@@ -14247,7 +11931,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     //                            copy vkf->img[0] → m_NvOfInputCurr + init
     //                            barrier; partC submit 之後 fire NvOf marker
     //                            submit + nvOFExecuteVk + swap handles (mirror
-    //                            phase2BActive line 10007-10068).
+    //                            single-cmd path).
     //
     // Mirror v1.4.90 SW path frucChainAsyncActive but for HW path (renderFrame).
     // 走 partA (graphics) → cmpCmd (compute, recordFrucChainOnCompute) → partC
@@ -14273,8 +11957,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     //                             real (imgIdx).
     //
     // 互斥 (尚未 relax):
-    //   * !phase2BActive: phase2B 已用 cmpCmd 跑 RIFE inference, 衝突.
-    //   * vkf 可用 + m_FrucMode + m_FrucReady + 非 paused.
+        //   * vkf 可用 + m_FrucMode + m_FrucReady + 非 paused.
     // §J.3.e.2.i.60 (v1.4.127) — frucChainAsyncActiveHw 加 tier-aware ASYNC gate.
     // tierConfig(currentTier).useAsync=false (T0 / DISABLED) 強制 fall back 到
     // single-cmd path; useAsync=true 才走 3-cmd chain. 跟既有 TempDisabled 同
@@ -14285,7 +11968,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                                      && m_FrucChainAsyncAvailable
                                      && !m_FrucChainAsyncTempDisabled.load(std::memory_order_relaxed)  // v1.4.109
                                      && _tierCfgHw.useAsync                                            // v1.4.127
-                                     && !phase2BActive
                                      && m_FrucMode && m_FrucReady && !isFrucEffectivelyDisabled()     // v1.4.127
                                      && vkf != nullptr
                                      && (frame ? (frame->width > 0 && frame->height > 0) : false)
@@ -14305,13 +11987,13 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         if (s_frucChainAsyncHwBreakdownLogged.compare_exchange_strong(expFCB, true)) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC-FRUC-ASYNC] HW gate breakdown (first frame): "
-                "requested=%d available=%d phase2BActive=%d pathDActive=%d "
+                "requested=%d available=%d pathDActive=%d "
                 "triplePresent=%d nvOfReady=%d frucMode=%d frucReady=%d "
                 "paused=%d vkf=%d frame=%d computeTimeline=%d computeQueue=%d "
                 "computeQF=%u qf=%u preCmdBuf=%d postCmdBuf=%d computeCmdBuf=%d "
                 "→ frucChainAsyncActiveHw=%d",
                 (int)m_FrucChainAsyncRequested, (int)m_FrucChainAsyncAvailable,
-                (int)phase2BActive, (int)pathDActive,
+                (int)pathDActive,
                 (int)triplePresentThisFrame, (int)m_NvOfReady.load(),
                 (int)m_FrucMode, (int)m_FrucReady,
                 (int)m_FRUCPaused.load(),
@@ -14677,612 +12359,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     }
 
     // ===========================================================
-    // §J.3.e.2.i.10 Phase 2B step 5-6 (v1.4.56) — 3-cmd-buf split path
-    // ===========================================================
-    //
-    // phase2BActive gate (computed above) guarantees:
-    //   • DUAL present + Path D copy submit just ran (vkf released)
-    //   • RIFE β.5.1 path (1× inference @ t=0.5)
-    //   • pre/cmp/post cmd buffers + m_ComputeTimelineSem alloc'd
-    //
-    // Submit chain (v1.4.56 — ALL submits on graphics queue;
-    //               v1.4.57 will retarget cmpCmd to m_ComputeQueue):
-    //   1. (already submitted) Path D copy → vkf sem + m_CopyDoneSem@N
-    //   2. preCmd  : wait copy + acquire[A,B],   signal compute@V_pre
-    //   3. cmpCmd  : wait compute@V_pre,         signal compute@V_post
-    //   4. postCmd : wait compute@V_post,        signal renderDone[A,B] + fence
-    //
-    // Single-cmd path (env=0 / phase2BActive=false) untouched below.
-    if (phase2BActive) {
-        const uint64_t computeV_pre  = m_AsyncComputeNext.fetch_add(2, std::memory_order_acq_rel);
-        const uint64_t computeV_post = computeV_pre + 1;
-
-        VkCommandBuffer preCmd  = m_SlotPreCmdBuf[slot];
-        VkCommandBuffer cmpCmd  = m_ComputeCmdBuf[slot];
-        VkCommandBuffer postCmd = m_SlotPostCmdBuf[slot];
-
-        m_RtPfn.ResetCommandBuffer(preCmd, 0);
-        m_RtPfn.ResetCommandBuffer(cmpCmd, 0);
-        m_RtPfn.ResetCommandBuffer(postCmd, 0);
-
-        VkCommandBufferBeginInfo cbbi2B = {};
-        cbbi2B.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        cbbi2B.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        m_RtPfn.BeginCommandBuffer(preCmd,  &cbbi2B);
-        m_RtPfn.BeginCommandBuffer(cmpCmd,  &cbbi2B);
-        m_RtPfn.BeginCommandBuffer(postCmd, &cbbi2B);
-
-        auto getDevPaP2B = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
-            m_Instance, "vkGetDeviceProcAddr");
-        auto pfnCmdBindPipeline_p2b    = (PFN_vkCmdBindPipeline)getDevPaP2B(m_Device, "vkCmdBindPipeline");
-        auto pfnCmdBindDescSets_p2b    = (PFN_vkCmdBindDescriptorSets)getDevPaP2B(m_Device, "vkCmdBindDescriptorSets");
-        auto pfnCmdPushConst_p2b       = (PFN_vkCmdPushConstants)getDevPaP2B(m_Device, "vkCmdPushConstants");
-        auto pfnCmdDispatch_p2b        = (PFN_vkCmdDispatch)getDevPaP2B(m_Device, "vkCmdDispatch");
-        auto pfnCmdPipelineBarrier_p2b = (PFN_vkCmdPipelineBarrier)getDevPaP2B(m_Device, "vkCmdPipelineBarrier");
-        auto pfnCmdCopyBuffer_p2b      = (PFN_vkCmdCopyBuffer)getDevPaP2B(m_Device, "vkCmdCopyBuffer");
-        auto pfnCmdResetQueryPool_p2b  = (PFN_vkCmdResetQueryPool)getDevPaP2B(m_Device, "vkCmdResetQueryPool");
-        auto pfnCmdWriteTimestamp_p2b  = (PFN_vkCmdWriteTimestamp)getDevPaP2B(m_Device, "vkCmdWriteTimestamp");
-        auto pfnGetQueryPoolResults_p2b = (PFN_vkGetQueryPoolResults)getDevPaP2B(m_Device, "vkGetQueryPoolResults");
-
-        // §J.3.e.2.i.10 Phase 2B (v1.4.59) GPU profiling — read previous
-        // pass's 6 timestamps for THIS p2b timer slot (slot fence already
-        // wait above guarantees the GPU finished the prior phase2BActive
-        // chain that wrote them).  Then accumulate + log every 60 samples.
-        const uint32_t p2bTimerSlot = m_Phase2BTimerSlot;
-        const uint32_t p2bTimerBase = p2bTimerSlot * 6;
-        if (m_Phase2BTimerPool && pfnGetQueryPoolResults_p2b
-            && m_Phase2BTimerArmed[p2bTimerSlot]) {
-            uint64_t ts[6] = {};
-            VkResult qrP2B = pfnGetQueryPoolResults_p2b(m_Device, m_Phase2BTimerPool,
-                p2bTimerBase, 6, sizeof(ts), ts, sizeof(uint64_t),
-                VK_QUERY_RESULT_64_BIT);
-            if (qrP2B == VK_SUCCESS && ts[5] >= ts[0]) {
-                const double ns2us = m_FrucTimerNsPerTick / 1000.0;
-                const double thisFrameChainUs = (double)(ts[5] - ts[0]) * ns2us;
-                m_Phase2BGpuPreUsAccum   += (double)(ts[1] - ts[0]) * ns2us;
-                m_Phase2BGpuCmpUsAccum   += (double)(ts[3] - ts[2]) * ns2us;
-                m_Phase2BGpuPostUsAccum  += (double)(ts[5] - ts[4]) * ns2us;
-                m_Phase2BGpuTotalUsAccum += thisFrameChainUs;
-                m_Phase2BGpuCount++;
-                // §RIFE-TIER-BLIND：把非同步運算的耗時餵給自動檔位與效能資訊；
-                // 不在這裡呼叫 runAutotierTransition()（renderFrame 開頭每幀已叫過一次）。
-                // 只算補幀本身用掉的 GPU 時間（preCmd＋cmpCmd）：ts[5]-ts[0] 會把 postCmd 等 swapchain（垂直同步）與
-                // 跨佇列交接的等待也算進去，快的卡也會被判成太慢。postCmd 也不算：它除了 warp 與 curr→prev 複製（約 0.6 ms），
-                // 還有 overlay、兩個 render pass 與放大，那些不是 RIFE 的成本；「太慢」的門檻（RifeTierPolicy 的 0.90）
-                // 是照另一條路徑不含 render pass 的五段時間訂的，把它們算進來會讓剛好放得下的卡被關掉 RIFE。
-                // 跨佇列的時間戳可能倒退，夾成 0。推論那一段量出來是 0（運算佇列的時間戳無效）時量不到推論本身，
-                // 退回整段時間（寧可高估）
-                const auto p2bDur = [](uint64_t a, uint64_t b) -> uint64_t { return (b >= a) ? (b - a) : 0; };
-                const uint64_t p2bCmpTicks = p2bDur(ts[2], ts[3]);
-                const double p2bBusyMs = (p2bCmpTicks > 0)
-                    ? (double)(p2bDur(ts[0], ts[1]) + p2bCmpTicks) * ns2us / 1000.0
-                    : thisFrameChainUs / 1000.0;
-                recordChainSampleMs(p2bBusyMs, true);
-                if (m_Phase2BGpuCount >= 60) {
-                    const double n = (double)m_Phase2BGpuCount;
-                    const double avgPre   = m_Phase2BGpuPreUsAccum   / n;
-                    const double avgCmp   = m_Phase2BGpuCmpUsAccum   / n;
-                    const double avgPost  = m_Phase2BGpuPostUsAccum  / n;
-                    const double avgTot   = m_Phase2BGpuTotalUsAccum / n;
-                    const double serial   = avgPre + avgCmp + avgPost;
-                    const double saving   = serial - avgTot;
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-PHASE2B-PROF] preCmd=%.0fus cmpCmd=%.0fus "
-                        "postCmd=%.0fus chain=%.0fus serial_sum=%.0fus "
-                        "parallel_saving=%.0fus (n=%d, mean over last 60 frames)",
-                        avgPre, avgCmp, avgPost, avgTot, serial, saving,
-                        m_Phase2BGpuCount);
-                    m_Phase2BGpuPreUsAccum   = 0.0;
-                    m_Phase2BGpuCmpUsAccum   = 0.0;
-                    m_Phase2BGpuPostUsAccum  = 0.0;
-                    m_Phase2BGpuTotalUsAccum = 0.0;
-                    m_Phase2BGpuCount        = 0;
-                }
-            }
-        }
-        m_Phase2BTimerSlot = (m_Phase2BTimerSlot + 1) % kFrucFramesInFlight;
-
-        // §J.3.e.2.i.10 Phase 2B (v1.4.59) GPU profiling — reset 6 query
-        // slots in preCmd; each cmd buf writes its start timestamp at
-        // TOP_OF_PIPE.  Cross-queue write ordering is guaranteed by the
-        // timeline-sem chain (preCmd reset/write → cmpCmd wait+write →
-        // postCmd wait+write); per spec, reset+write must observe in-cmd
-        // execution order but may live in different queues.
-        if (m_Phase2BTimerPool && pfnCmdResetQueryPool_p2b && pfnCmdWriteTimestamp_p2b) {
-            pfnCmdResetQueryPool_p2b(preCmd, m_Phase2BTimerPool, p2bTimerBase, 6);
-            pfnCmdWriteTimestamp_p2b(preCmd,  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                      m_Phase2BTimerPool, p2bTimerBase + 0);
-            pfnCmdWriteTimestamp_p2b(cmpCmd,  VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                      m_Phase2BTimerPool, p2bTimerBase + 2);
-            pfnCmdWriteTimestamp_p2b(postCmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                      m_Phase2BTimerPool, p2bTimerBase + 4);
-        }
-
-        const uint32_t hwW = (uint32_t)frame->width;
-        const uint32_t hwH = (uint32_t)frame->height;
-
-        // ---- preCmd: Stage 0 (nv12rgb compute) + RIFE bilinear DOWN ----
-        // (image→buffer copy already done in Path D copy submit; preCmd
-        // skips image-related barriers.  m_SwFrucNv12Buf left in
-        // SHADER_READ by Path D postCopyBarC.)
-        pfnCmdBindPipeline_p2b(preCmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucNv12RgbPipeline);
-        pfnCmdBindDescSets_p2b(preCmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucNv12RgbPipeLay,
-                               0, 1, &m_FrucNv12RgbDescSetNative, 0, nullptr);
-        struct { int w, h, uvByteOffset, _pad; } pcN_p2b = {
-            (int)hwW, (int)hwH, (int)(hwW * hwH), 0
-        };
-        pfnCmdPushConst_p2b(preCmd, m_FrucNv12RgbPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                            0, sizeof(pcN_p2b), &pcN_p2b);
-        pfnCmdDispatch_p2b(preCmd, (hwW + 7) / 8, (hwH + 7) / 8, 1);
-        {
-            VkBufferMemoryBarrier b = {};
-            b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-            b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.buffer = m_FrucCurrRgbBuf;
-            b.size = VK_WHOLE_SIZE;
-            pfnCmdPipelineBarrier_p2b(preCmd,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                0, 0, nullptr, 1, &b, 0, nullptr);
-        }
-        if (!recordRifeDown(preCmd, hwW, hwH, slot)) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B recordRifeDown FAILED — "
-                "permanently falling back to single-cmd path");
-            m_RtPfn.EndCommandBuffer(preCmd);
-            m_RtPfn.EndCommandBuffer(cmpCmd);
-            m_RtPfn.EndCommandBuffer(postCmd);
-            // Demote the gate for this session so we don't keep half-recording.
-            m_AsyncComputeAvailable = false;
-            // Fall through to single-cmd path below by re-acquiring frame
-            // state — but we've already done the path D copy submit which
-            // unlocked vkf, so it's safer to just bail this frame.
-            return;
-        }
-        if (m_Phase2BTimerPool && pfnCmdWriteTimestamp_p2b) {
-            pfnCmdWriteTimestamp_p2b(preCmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                                      m_Phase2BTimerPool, p2bTimerBase + 1);
-        }
-        m_RtPfn.EndCommandBuffer(preCmd);
-
-        // ---- cmpCmd: RIFE inference (graphics queue in v1.4.56) ----
-        if (!recordRifeInferOnCompute(cmpCmd, hwW, hwH, slot)) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B recordRifeInferOnCompute "
-                "FAILED — disabling Phase 2B for this session");
-            m_RtPfn.EndCommandBuffer(cmpCmd);
-            m_RtPfn.EndCommandBuffer(postCmd);
-            m_AsyncComputeAvailable = false;
-            return;
-        }
-        if (m_Phase2BTimerPool && pfnCmdWriteTimestamp_p2b) {
-            pfnCmdWriteTimestamp_p2b(cmpCmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                                      m_Phase2BTimerPool, p2bTimerBase + 3);
-        }
-        m_RtPfn.EndCommandBuffer(cmpCmd);
-
-        // ---- postCmd: warp + Stage 4 + render passes ----
-        if (!recordRifeWarp(postCmd, hwW, hwH, slot)) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B recordRifeWarp FAILED");
-            m_RtPfn.EndCommandBuffer(postCmd);
-            m_AsyncComputeAvailable = false;
-            return;
-        }
-
-        // Stage 4: curr→prev copy (mirror runFrucComputeChain end-block).
-        {
-            VkBufferMemoryBarrier b1 = {};
-            b1.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-            b1.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            b1.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            b1.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b1.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b1.buffer = m_FrucCurrRgbBuf;
-            b1.size = VK_WHOLE_SIZE;
-            pfnCmdPipelineBarrier_p2b(postCmd,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, 0, nullptr, 1, &b1, 0, nullptr);
-            VkBufferMemoryBarrier b2 = b1;
-            b2.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            b2.buffer = m_FrucPrevRgbBuf;
-            pfnCmdPipelineBarrier_p2b(postCmd,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                0, 0, nullptr, 1, &b2, 0, nullptr);
-        }
-        {
-            VkBufferCopy cpy = {};
-            cpy.size = (VkDeviceSize)hwW * hwH * 3 * sizeof(float);
-            pfnCmdCopyBuffer_p2b(postCmd, m_FrucCurrRgbBuf, m_FrucPrevRgbBuf, 1, &cpy);
-        }
-        {
-            // m_FrucPrevRgbBuf TRANSFER_WRITE → SHADER_READ for next frame's
-            // RIFE DOWN read.
-            VkBufferMemoryBarrier b = {};
-            b.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-            b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-            b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            b.buffer = m_FrucPrevRgbBuf;
-            b.size = VK_WHOLE_SIZE;
-            pfnCmdPipelineBarrier_p2b(postCmd,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                0, 0, nullptr, 1, &b, 0, nullptr);
-        }
-
-        // Overlay drain + upload (cmdCopyBufferToImage must be outside render pass).
-        drainOverlayStash();
-        uploadPendingOverlay(postCmd);
-
-        // SHADER_WRITE → FRAGMENT_SHADER_READ for interp/curr (real path uses
-        // m_FrucCurrRgbBuf via m_RealCurrRgbDescSet — useCrgbForReal=true
-        // is guaranteed by phase2BActive gate).
-        {
-            VkBufferMemoryBarrier rgbBars[2] = {};
-            rgbBars[0].sType         = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-            rgbBars[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            rgbBars[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            rgbBars[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            rgbBars[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            rgbBars[0].buffer = m_FrucInterpRgbBuf;
-            rgbBars[0].size   = VK_WHOLE_SIZE;
-            rgbBars[1] = rgbBars[0];
-            // m_FrucCurrRgbBuf already in TRANSFER_READ from Stage 4 barrier
-            // above; the fragment shader needs SHADER_READ.  Use a separate
-            // transition for it.
-            rgbBars[1].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-            rgbBars[1].buffer = m_FrucCurrRgbBuf;
-            pfnCmdPipelineBarrier_p2b(postCmd,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                0, 0, nullptr, 2, rgbBars, 0, nullptr);
-        }
-
-        VkClearValue clearVal_p2b = {};
-        clearVal_p2b.color.float32[3] = 1.0f;
-        // §VKFIX：Path D 兩張都讀 RGB buffer，同一個週期共用一個放大決定。
-        const bool fastCycleD = fastUpscaleUsable((int)hwW, (int)hwH);
-        bool pathInterpFastD = false;
-
-        // Interp render pass on imgIdxA (DUAL midpoint).
-        {
-            VkRenderPassBeginInfo rpbiA = {};
-            rpbiA.sType                = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-            rpbiA.renderPass           = m_RenderPass;
-            rpbiA.framebuffer          = m_Framebuffers[imgIdxA];
-            rpbiA.renderArea.extent    = m_SwapchainExtent;
-            rpbiA.clearValueCount      = 1;
-            rpbiA.pClearValues         = &clearVal_p2b;
-            // §REVIEW-1203 #40：Path D（phase2B）之前完全沒寫放大 timestamp，選檔器量不到成本、
-            // 永遠停在試探的第一檔。補幀幀＋真實幀都量，加總和其他路徑同一個定義。
-            writeUpscaleTimestamp(postCmd, true);
-            const bool fastInterp = fastCycleD && dispatchFastUpscale(postCmd, 0, (int)hwW, (int)hwH);
-            pathInterpFastD = fastInterp;
-            m_RtPfn.CmdBeginRenderPass(postCmd, &rpbiA, VK_SUBPASS_CONTENTS_INLINE);
-            if (fastInterp) {
-                drawFastUpscaleBlit(postCmd);
-            } else {
-                m_RtPfn.CmdBindPipeline(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
-                m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                              m_InterpPipelineLayout, 0,
-                                              1, &m_InterpDescSet, 0, nullptr);
-                struct { int srcW, srcH, upscaleMode, _pad; } pcInterp = {
-                    (int)hwW, (int)hwH, m_UpscaleMode, 0
-                };
-                pfnCmdPushConst_p2b(postCmd, m_InterpPipelineLayout,
-                                    VK_SHADER_STAGE_FRAGMENT_BIT,
-                                    0, sizeof(pcInterp), &pcInterp);
-                m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
-            }
-            writeUpscaleTimestamp(postCmd, false);  // 只量放大，不含 overlay
-            drawOverlayInRenderPass(postCmd);
-            m_RtPfn.CmdEndRenderPass(postCmd);
-        }
-
-        // Real-frame render pass on imgIdxB — useCrgbForReal route (m_InterpPipeline
-        // + m_RealCurrRgbDescSet reads m_FrucCurrRgbBuf).
-        {
-            VkRenderPassBeginInfo rpbiB = {};
-            rpbiB.sType                = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-            rpbiB.renderPass           = m_RenderPass;
-            rpbiB.framebuffer          = m_Framebuffers[imgIdxB];
-            rpbiB.renderArea.extent    = m_SwapchainExtent;
-            rpbiB.clearValueCount      = 1;
-            rpbiB.pClearValues         = &clearVal_p2b;
-            writeUpscaleTimestamp(postCmd, true);
-            const bool fastReal = fastCycleD && dispatchFastUpscale(postCmd, 2, (int)hwW, (int)hwH);
-            noteUpscalePaths(pathInterpFastD ? 1 : 0, pathInterpFastD ? 0 : 1, fastReal);
-            m_RtPfn.CmdBeginRenderPass(postCmd, &rpbiB, VK_SUBPASS_CONTENTS_INLINE);
-            if (fastReal) {
-                drawFastUpscaleBlit(postCmd);
-            } else {
-                m_RtPfn.CmdBindPipeline(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_InterpPipeline);
-                m_RtPfn.CmdBindDescriptorSets(postCmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                              m_InterpPipelineLayout, 0,
-                                              1, &m_RealCurrRgbDescSet, 0, nullptr);
-                struct { int srcW, srcH, upscaleMode, _pad; } pcReal = {
-                    (int)hwW, (int)hwH, m_UpscaleMode, 0
-                };
-                pfnCmdPushConst_p2b(postCmd, m_InterpPipelineLayout,
-                                    VK_SHADER_STAGE_FRAGMENT_BIT,
-                                    0, sizeof(pcReal), &pcReal);
-                m_RtPfn.CmdDraw(postCmd, 3, 1, 0, 0);
-            }
-            writeUpscaleTimestamp(postCmd, false);  // 只量放大，不含 overlay
-            drawOverlayInRenderPass(postCmd);
-            m_RtPfn.CmdEndRenderPass(postCmd);
-        }
-
-        // releaseBar on vkf->img[0] already done in Path D copy submit; skip.
-        if (m_Phase2BTimerPool && pfnCmdWriteTimestamp_p2b) {
-            pfnCmdWriteTimestamp_p2b(postCmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                                      m_Phase2BTimerPool, p2bTimerBase + 5);
-        }
-        m_RtPfn.EndCommandBuffer(postCmd);
-
-        // ---- Submit 4-chain (path D copy submit already done above) ----
-        // §J.3.e.2.i.10 Phase 2B step 5-6 — v1.4.56 routes ALL three submits
-        // through m_GraphicsQueue (s_VkFrucQueueLock).  v1.4.57 will switch
-        // the cmpCmd submit to m_ComputeQueue (s_VkFrucComputeLock).
-        //
-        // preCmd submit: wait CopyDoneSem@N, signal compute@V_pre.
-        //                acquireSems wait moved to postCmd (only the render
-        //                pass cares about swapchain image availability).
-        {
-            VkSemaphore     waitS[1] = { m_CopyDoneSem };
-            VkPipelineStageFlags waitM[1] = { VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT };
-            uint64_t        waitV[1] = { pathDCopyDoneVal };
-            VkSemaphore     sigS[1]  = { m_ComputeTimelineSem };
-            uint64_t        sigV[1]  = { computeV_pre };
-            VkTimelineSemaphoreSubmitInfo tssi = {};
-            tssi.sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-            tssi.waitSemaphoreValueCount   = 1;
-            tssi.pWaitSemaphoreValues      = waitV;
-            tssi.signalSemaphoreValueCount = 1;
-            tssi.pSignalSemaphoreValues    = sigV;
-            VkSubmitInfo si = {};
-            si.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            si.pNext                = &tssi;
-            si.waitSemaphoreCount   = 1;
-            si.pWaitSemaphores      = waitS;
-            si.pWaitDstStageMask    = waitM;
-            si.commandBufferCount   = 1;
-            si.pCommandBuffers      = &preCmd;
-            si.signalSemaphoreCount = 1;
-            si.pSignalSemaphores    = sigS;
-            VkResult vrPre;
-            {
-                std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-                vrPre = m_RtPfn.QueueSubmit(m_GraphicsQueue, 1, &si, VK_NULL_HANDLE);
-            }
-            if (vrPre != VK_SUCCESS) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B preCmd submit failed (%d)", (int)vrPre);
-                if (vrPre == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);  // §REVIEW-1215 R067：補記 device lost
-                return;
-            }
-        }
-        // cmpCmd submit: wait compute@V_pre, signal compute@V_post.
-        //   runInferenceGpuFlow's first op is vkCmdCopyBuffer (TRANSFER) so
-        //   the wait stage mask is TRANSFER.  v1.4.57: now routed to
-        //   m_ComputeQueue under s_VkFrucComputeLock — async compute path
-        //   actually parallelises with graphics submits.  Cross-queue sync
-        //   relies on:
-        //     • m_ComputeTimelineSem (timeline binary across QFs, Phase 2A)
-        //     • CONCURRENT sharing on cross-queue buffers (Phase 2B v1.4.55):
-        //       m_RifeDownPrev/Curr/Interp, m_RifeFlow/MaskOutBuf
-        //     • VulkanCtx::computeQueue/Family set to m_Compute* when
-        //       asyncCtxActive (Phase 2B v1.4.55)
-        {
-            VkPipelineStageFlags waitM[1] = { VK_PIPELINE_STAGE_TRANSFER_BIT };
-            VkSemaphore     waitS[1] = { m_ComputeTimelineSem };
-            uint64_t        waitV[1] = { computeV_pre };
-            VkSemaphore     sigS[1]  = { m_ComputeTimelineSem };
-            uint64_t        sigV[1]  = { computeV_post };
-            VkTimelineSemaphoreSubmitInfo tssi = {};
-            tssi.sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-            tssi.waitSemaphoreValueCount   = 1;
-            tssi.pWaitSemaphoreValues      = waitV;
-            tssi.signalSemaphoreValueCount = 1;
-            tssi.pSignalSemaphoreValues    = sigV;
-            VkSubmitInfo si = {};
-            si.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            si.pNext                = &tssi;
-            si.waitSemaphoreCount   = 1;
-            si.pWaitSemaphores      = waitS;
-            si.pWaitDstStageMask    = waitM;
-            si.commandBufferCount   = 1;
-            si.pCommandBuffers      = &cmpCmd;
-            si.signalSemaphoreCount = 1;
-            si.pSignalSemaphores    = sigS;
-            VkResult vrCmp;
-            {
-                // §J.3.e.2.i.10 Phase 2B step 5-6 (v1.4.57) — independent
-                // lock from s_VkFrucQueueLock so the compute QF submit
-                // doesn't serialise behind concurrent ffmpeg / graphics
-                // submits — that would defeat the parallelism we want.
-                std::lock_guard<std::mutex> lk(s_VkFrucComputeLock);
-                vrCmp = m_RtPfn.QueueSubmit(m_ComputeQueue, 1, &si, VK_NULL_HANDLE);
-            }
-            if (vrCmp != VK_SUCCESS) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B cmpCmd submit failed (%d)", (int)vrCmp);
-                if (vrCmp == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);  // §REVIEW-1215 R067：補記 device lost
-                return;
-            }
-        }
-        // postCmd submit: wait compute@V_post + acquireSem[A,B], signal
-        //                  renderDone[A,B] + fence.
-        //   recordRifeWarp's first op is COMPUTE_SHADER (warp dispatch); the
-        //   downstream render pass is FRAGMENT_SHADER; Stage 4 + curr→prev
-        //   copy is TRANSFER; cover all three in the compute@V_post wait mask.
-        //   acquireSems block only the COLOR_ATTACHMENT_OUTPUT stage (render
-        //   pass writes), per swapchain image semantics.
-        {
-            VkPipelineStageFlags waitM[3] = {
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                    | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                    | VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
-            };
-            VkSemaphore     waitS[3] = { m_ComputeTimelineSem,
-                                          m_SlotAcquireSem[slot][0],
-                                          m_SlotAcquireSem[slot][1] };
-            uint64_t        waitV[3] = { computeV_post, 0, 0 };
-            VkSemaphore     sigS[2]  = { m_SwapchainRenderDoneSem[imgIdxA],
-                                          m_SwapchainRenderDoneSem[imgIdxB] };
-            uint64_t        sigV[2]  = { 0, 0 };
-            VkTimelineSemaphoreSubmitInfo tssi = {};
-            tssi.sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-            tssi.waitSemaphoreValueCount   = 3;
-            tssi.pWaitSemaphoreValues      = waitV;
-            tssi.signalSemaphoreValueCount = 2;
-            tssi.pSignalSemaphoreValues    = sigV;
-            VkSubmitInfo si = {};
-            si.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            si.pNext                = &tssi;
-            si.waitSemaphoreCount   = 3;
-            si.pWaitSemaphores      = waitS;
-            si.pWaitDstStageMask    = waitM;
-            si.commandBufferCount   = 1;
-            si.pCommandBuffers      = &postCmd;
-            si.signalSemaphoreCount = 2;
-            si.pSignalSemaphores    = sigS;
-            VkResult vrPost;
-            {
-                std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-                m_RtPfn.ResetFences(m_Device, 1, &m_SlotInFlightFence[slot]);  // §REVIEW-1104：見函式開頭的說明
-                vrPost = m_RtPfn.QueueSubmit(m_GraphicsQueue, 1, &si, m_SlotInFlightFence[slot]);
-            }
-            if (vrPost != VK_SUCCESS) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B postCmd submit failed (%d)", (int)vrPost);
-                if (vrPost == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);  // §REVIEW-1215 R067：補記 device lost
-                return;
-            }
-        }
-
-        static std::atomic<bool> s_phase2BLogged{false};
-        bool expP2B = false;
-        if (s_phase2BLogged.compare_exchange_strong(expP2B, true)) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B wiring active: 3-cmd-buf "
-                "chain (gfx-pre → CMP(QF=%u) → gfx-post), timeline V_pre=%llu "
-                "V_post=%llu — async-compute parallel with graphics (v1.4.57)",
-                (unsigned)m_ComputeQueueFamily,
-                (unsigned long long)computeV_pre,
-                (unsigned long long)computeV_post);
-        }
-
-        // ---- NV-OF marker + execute (mirror of single-cmd path at ~8865) ----
-        // Path D copy submit already populated m_NvOfInputCurr; here we
-        // fire the OF queue execute and swap input handles, identical to
-        // single-cmd path so NV-OF state stays in sync across env toggles.
-        // §J.3.e.2.i.54 (v1.4.119) — m_NvOfActiveThisFrame 在 path D copy 處設定.
-        // 若 worker 還在跑上一筆 → path D 已 skip NvOf copy → 這邊 marker+push
-        // 也要 skip (不然 worker 拿 stale data). Frame-0 swap 不受影響 (in-flight
-        // 此時=0). Frame N 內 m_NvOfActiveThisFrame 同 path D copy 一致.
-        if (m_NvOfActiveThisFrame && m_NvOfFuncList) {
-            static thread_local uint32_t s_NvOfFrameCountP2B = 0;
-            const uint32_t frameNumP2B = s_NvOfFrameCountP2B++;
-            if (frameNumP2B == 0) {
-                std::swap(m_NvOfInputCurr,    m_NvOfInputPrev);
-                std::swap(m_NvOfInputCurrMem, m_NvOfInputPrevMem);
-                std::swap(m_NvOfHandleCurr,   m_NvOfHandlePrev);
-            }
-            if (frameNumP2B > 0) {
-                const NvOfTimeline::Ticket ticket = m_NvOfTimeline.next();
-                VkTimelineSemaphoreSubmitInfo tsMark = {};
-                tsMark.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-                tsMark.signalSemaphoreValueCount = 1;
-                tsMark.pSignalSemaphoreValues    = &ticket.in;
-                VkSubmitInfo siMark = {};
-                siMark.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-                siMark.pNext                = &tsMark;
-                siMark.commandBufferCount   = 0;
-                siMark.signalSemaphoreCount = 1;
-                siMark.pSignalSemaphores    = &m_NvOfTimelineSem;
-                VkResult vrMark;
-                {
-                    std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-                    vrMark = m_RtPfn.QueueSubmit(m_GraphicsQueue, 1, &siMark, VK_NULL_HANDLE);
-                }
-                if (vrMark == VK_SUCCESS) {
-                    m_NvOfTimeline.markerSubmitted(ticket);
-                    // §J.3.e.2.i.53 (v1.4.118) — Phase 2B path: dispatch to worker
-                    // thread (off render thread to消 1-15ms SDK CPU latency).
-                    if (nvOfWorkerSubmit(ticket,
-                                         m_NvOfHandleCurr, m_NvOfHandlePrev, m_NvOfHandleFlow)) {
-                        m_NvOfTimeline.handedOff(ticket);
-                        std::swap(m_NvOfInputCurr,    m_NvOfInputPrev);
-                        std::swap(m_NvOfInputCurrMem, m_NvOfInputPrevMem);
-                        std::swap(m_NvOfHandleCurr,   m_NvOfHandlePrev);
-                        // §J.3.e.2.i.48 (v1.4.112) — flow ping-pong swap
-                        std::swap(m_NvOfFlowImage,    m_NvOfFlowImagePrev);
-                        std::swap(m_NvOfFlowImageMem, m_NvOfFlowImagePrevMem);
-                        std::swap(m_NvOfHandleFlow,   m_NvOfHandleFlowPrev);
-                    }
-                } else {
-                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-VKFRUC-NVOF] §J.3.e.2.i.10 Phase 2B marker "
-                                "QueueSubmit failed vr=%d", (int)vrMark);
-                }
-            }
-        }
-
-        // ---- Present (DUAL only — TRIPLE excluded by gate) ----
-        {
-            VkPresentInfoKHR piA = {};
-            piA.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-            piA.waitSemaphoreCount = 1;
-            piA.pWaitSemaphores    = &m_SwapchainRenderDoneSem[imgIdxA];
-            piA.swapchainCount     = 1;
-            piA.pSwapchains        = &m_Swapchain;
-            piA.pImageIndices      = &imgIdxA;
-            VkResult vrPA;
-            {
-                std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-                vrPA = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, &piA);
-            }
-            if (vrPA != VK_SUCCESS && vrPA != VK_SUBOPTIMAL_KHR) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B present(interp) returned %d", (int)vrPA);
-            }
-            VkPresentInfoKHR piB = {};
-            piB.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-            piB.waitSemaphoreCount = 1;
-            piB.pWaitSemaphores    = &m_SwapchainRenderDoneSem[imgIdxB];
-            piB.swapchainCount     = 1;
-            piB.pSwapchains        = &m_Swapchain;
-            piB.pImageIndices      = &imgIdxB;
-            VkResult vrPB;
-            {
-                std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-                vrPB = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, &piB);
-            }
-            if (vrPB != VK_SUCCESS && vrPB != VK_SUBOPTIMAL_KHR) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2B present(real) returned %d", (int)vrPB);
-            }
-            notePresentResult("HW phase2B present", vrPB);
-        }
-
-        // AVFrame state already updated + unlocked in Path D copy submit
-        // (mandatory pathDActive prereq).  Nothing else to do.
-
-        // §J.3.e.2.i.10 Phase 2B (v1.4.59) — mark this p2b timer slot armed
-        // so next time the same slot rotates around we read its 6 timestamps.
-        // Submit succeeded → GPU will write them.
-        if (m_Phase2BTimerPool) {
-            m_Phase2BTimerArmed[p2bTimerSlot] = true;
-        }
-        return;
-    }
-
     // §J.3.e.2.i.29 (v1.4.91) — FRUC chain async compute wiring (HW path).
     //
     // Mirror v1.4.90 SW path (renderFrameSw §J.3.e.2.i.28) into renderFrame

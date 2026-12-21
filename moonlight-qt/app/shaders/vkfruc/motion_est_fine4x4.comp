@@ -1,0 +1,198 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#define SAMPLE_COUNT     3
+#define SAMPLE_STRIDE    2   // 4×4 block: tighter sample stride than 8×8
+
+layout(binding = 0) readonly  buffer PrevRGB    { float data[]; } prevFrame;
+layout(binding = 1) readonly  buffer CurrRGB    { float data[]; } currFrame;
+layout(binding = 2) readonly  buffer FwdMV      { int   data[]; } fwdMV;
+layout(binding = 3) readonly  buffer FlagBuf    { uint  data[]; } flagBuf;
+layout(binding = 4) writeonly buffer FineMV     { int   data[]; } outFineMV;
+
+layout(push_constant) uniform Params {
+    uint frameWidth;
+    uint frameHeight;
+    uint coarseBlockSize;  // 8
+    uint coarseMvWidth;
+    uint coarseMvHeight;
+    uint _pad0;
+} p;
+
+float loadPrevY(int x, int y) {
+    int xx = clamp(x, 0, int(p.frameWidth) - 1);
+    int yy = clamp(y, 0, int(p.frameHeight) - 1);
+    int idx = yy * int(p.frameWidth) + xx;
+    int planeSize = int(p.frameWidth) * int(p.frameHeight);
+    float r = prevFrame.data[idx];
+    float g = prevFrame.data[idx + planeSize];
+    float b = prevFrame.data[idx + 2 * planeSize];
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+float loadCurrY(int x, int y) {
+    int xx = clamp(x, 0, int(p.frameWidth) - 1);
+    int yy = clamp(y, 0, int(p.frameHeight) - 1);
+    int idx = yy * int(p.frameWidth) + xx;
+    int planeSize = int(p.frameWidth) * int(p.frameHeight);
+    float r = currFrame.data[idx];
+    float g = currFrame.data[idx + planeSize];
+    float b = currFrame.data[idx + 2 * planeSize];
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+uint censusDescriptor3x3(float center, int x, int y, bool fromCurr) {
+    uint bits = 0u; int bit = 0;
+    for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+            if (dx == 0 && dy == 0) continue;
+            float nb = fromCurr ? loadCurrY(x + dx, y + dy) : loadPrevY(x + dx, y + dy);
+            bits |= ((nb < center) ? 1u : 0u) << bit;
+            bit++;
+        }
+    }
+    return bits;
+}
+
+uint hammingDist(uint a, uint b) { return bitCount(a ^ b); }
+
+ivec2 loadFwdMV(int bx, int by) {
+    bx = clamp(bx, 0, int(p.coarseMvWidth)  - 1);
+    by = clamp(by, 0, int(p.coarseMvHeight) - 1);
+    int idx = (by * int(p.coarseMvWidth) + bx) * 2;
+    return ivec2(fwdMV.data[idx], fwdMV.data[idx + 1]);
+}
+
+uint loadFlag(int bx, int by) {
+    bx = clamp(bx, 0, int(p.coarseMvWidth)  - 1);
+    by = clamp(by, 0, int(p.coarseMvHeight) - 1);
+    return flagBuf.data[by * int(p.coarseMvWidth) + bx];
+}
+
+void storeFineMV(int fbx, int fby, ivec2 v) {
+    uint fineW = p.coarseMvWidth * 2u;
+    int idx = (fby * int(fineW) + fbx) * 2;
+    outFineMV.data[idx]     = v.x;
+    outFineMV.data[idx + 1] = v.y;
+}
+
+void main() {
+    uint fineBx = gl_GlobalInvocationID.x;
+    uint fineBy = gl_GlobalInvocationID.y;
+    uint fineW = p.coarseMvWidth  * 2u;
+    uint fineH = p.coarseMvHeight * 2u;
+    if (fineBx >= fineW || fineBy >= fineH) return;
+
+    // Parent 8×8 block.
+    int parentBx = int(fineBx) / 2;
+    int parentBy = int(fineBy) / 2;
+    ivec2 parentMV_Q1 = loadFwdMV(parentBx, parentBy);
+
+    // Early-out: if parent not flagged, just copy parent MV.
+    uint needRefine = loadFlag(parentBx, parentBy);
+    if (needRefine == 0u) {
+        storeFineMV(int(fineBx), int(fineBy), parentMV_Q1);
+        return;
+    }
+
+    // 4×4 block center: half of coarse blockSize (= 4) shift inside parent.
+    int fineBlockSize = int(p.coarseBlockSize) / 2;  // 4
+    ivec2 fineCenter = ivec2(int(fineBx) * fineBlockSize + fineBlockSize / 2,
+                             int(fineBy) * fineBlockSize + fineBlockSize / 2);
+    int halfSample = (SAMPLE_COUNT * SAMPLE_STRIDE) / 2;  // 3
+    fineCenter = clamp(fineCenter,
+                       ivec2(halfSample + 4, halfSample + 4),
+                       ivec2(int(p.frameWidth) - halfSample - 5,
+                             int(p.frameHeight) - halfSample - 5));
+
+    // Build curr census cache.
+    uint currCensusCache[SAMPLE_COUNT * SAMPLE_COUNT];
+    for (int y = 0; y < SAMPLE_COUNT; y++) {
+        for (int x = 0; x < SAMPLE_COUNT; x++) {
+            int sx = fineCenter.x + (x * SAMPLE_STRIDE - halfSample);
+            int sy = fineCenter.y + (y * SAMPLE_STRIDE - halfSample);
+            sx = clamp(sx, 0, int(p.frameWidth)  - 1);
+            sy = clamp(sy, 0, int(p.frameHeight) - 1);
+            float c = loadCurrY(sx, sy);
+            currCensusCache[y * SAMPLE_COUNT + x] = censusDescriptor3x3(c, sx, sy, true);
+        }
+    }
+
+    // Initial guess = parent integer MV.
+    ivec2 fwdMV_int = ivec2(
+        (parentMV_Q1.x >= 0 ? parentMV_Q1.x + 1 : parentMV_Q1.x - 1) / 2,
+        (parentMV_Q1.y >= 0 ? parentMV_Q1.y + 1 : parentMV_Q1.y - 1) / 2
+    );
+    ivec2 bestMV = fwdMV_int;
+    float bestCost = 1e9;
+
+    // Cost helper at given mv offset (in prev frame, refCenter = fineCenter + mv).
+    // (NB: forward ME convention — search in prev for curr.)
+    const ivec2 searchPattern[8] = ivec2[8](
+        ivec2(0,-1), ivec2(0,1), ivec2(-1,0), ivec2(1,0),
+        ivec2(-1,-1), ivec2(1,-1), ivec2(-1,1), ivec2(1,1)
+    );
+
+    // Initial cost at parent's guess.
+    {
+        ivec2 refCenter = fineCenter + bestMV;
+        if (all(greaterThanEqual(refCenter, ivec2(halfSample, halfSample))) &&
+            all(lessThan(refCenter,
+                         ivec2(int(p.frameWidth)  - halfSample,
+                               int(p.frameHeight) - halfSample)))) {
+            float cost = 0.0;
+            for (int y = 0; y < SAMPLE_COUNT; y++) {
+                for (int x = 0; x < SAMPLE_COUNT; x++) {
+                    int sx = refCenter.x + (x * SAMPLE_STRIDE - halfSample);
+                    int sy = refCenter.y + (y * SAMPLE_STRIDE - halfSample);
+                    sx = clamp(sx, 0, int(p.frameWidth)  - 1);
+                    sy = clamp(sy, 0, int(p.frameHeight) - 1);
+                    float c = loadPrevY(sx, sy);
+                    uint d = censusDescriptor3x3(c, sx, sy, false);
+                    cost += float(hammingDist(d, currCensusCache[y * SAMPLE_COUNT + x]));
+                }
+            }
+            bestCost = cost;
+        }
+    }
+
+    // ±2 px diamond [2,1] = 16 candidates max.
+    const int LOCAL_STEPS[2] = int[2](2, 1);
+    float prevStepBest = bestCost;
+    for (int si = 0; si < 2; si++) {
+        int step = LOCAL_STEPS[si];
+        ivec2 prevBestMV = bestMV;
+        for (int i = 0; i < 8; i++) {
+            ivec2 candidate = prevBestMV + searchPattern[i] * step;
+            ivec2 refCenter = fineCenter + candidate;
+            if (any(lessThan(refCenter, ivec2(halfSample, halfSample))) ||
+                any(greaterThanEqual(refCenter,
+                                      ivec2(int(p.frameWidth)  - halfSample,
+                                            int(p.frameHeight) - halfSample))))
+                continue;
+            float cost = 0.0;
+            bool aborted = false;
+            for (int y = 0; y < SAMPLE_COUNT && !aborted; y++) {
+                for (int x = 0; x < SAMPLE_COUNT; x++) {
+                    int sx = refCenter.x + (x * SAMPLE_STRIDE - halfSample);
+                    int sy = refCenter.y + (y * SAMPLE_STRIDE - halfSample);
+                    sx = clamp(sx, 0, int(p.frameWidth)  - 1);
+                    sy = clamp(sy, 0, int(p.frameHeight) - 1);
+                    float c = loadPrevY(sx, sy);
+                    uint d = censusDescriptor3x3(c, sx, sy, false);
+                    cost += float(hammingDist(d, currCensusCache[y * SAMPLE_COUNT + x]));
+                }
+                if (cost >= bestCost) { aborted = true; break; }
+            }
+            if (!aborted && cost < bestCost) {
+                bestCost = cost;
+                bestMV = candidate;
+            }
+        }
+        if (bestCost >= prevStepBest) break;
+        prevStepBest = bestCost;
+    }
+
+    // Store Q1 (×2 integer).
+    ivec2 bestMV_Q1 = clamp(bestMV * 2, ivec2(-96, -96), ivec2(96, 96));
+    storeFineMV(int(fineBx), int(fineBy), bestMV_Q1);
+}

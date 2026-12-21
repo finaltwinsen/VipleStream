@@ -6,8 +6,8 @@
 // Vulkan 給 VkFrucRenderer 做 FRUC.  H.264 / AV1 仍走原本的 Vulkan-native
 // hwaccel path.
 //
-// 前作：v1.3.41-47 §I.F / §J.1 已在 ncnnfruc.cpp 做過一輪相同機制（NCNN
-// model output 走 D3D11→Vulkan）但在 NVIDIA 596.84 driver 上完整 device-
+// 前作：v1.3.41-47 §I.F / §J.1 曾做過一輪 D3D11→Vulkan 共享紋理機制，
+// 但在 NVIDIA 596.84 driver 上完整 device-
 // lost.  memory project_phase_b_dead_end.md 結論「換 GPU 理論上路 1+
 // 應該能 work」.  AMD 780M 是新驗證機會.
 
@@ -116,7 +116,7 @@ public:
                         ImportedImage* out);
 
     // §B B4 — D3D11 ID3D11Fence ↔ Vulkan timeline VkSemaphore bridge.
-    // Per-frame sync pattern (see §J.1 in ncnnfruc.cpp 1714-1739):
+    // Per-frame sync pattern (legacy §J.1 fence handshake):
     //   ctx4->Signal(fence, N)       — D3D11 side "I'm done with N"
     //   vkQueueSubmit waits sem=N    — Vulkan waits for D3D11
     //   ... Vulkan ops on imported VkImage ...

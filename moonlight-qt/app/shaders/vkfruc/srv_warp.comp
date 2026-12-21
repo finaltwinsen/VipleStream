@@ -1,0 +1,154 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0, std430) readonly  buffer PrevRGB   { float data[]; } prevFrame;
+layout(binding = 1, std430) readonly  buffer CurrRGB   { float data[]; } currFrame;
+layout(binding = 2, std430) readonly  buffer SrvField  { float data[]; } srvField;
+layout(binding = 3, std430) writeonly buffer InterpRGB { float data[]; } interpFrame;
+
+layout(push_constant) uniform Params {
+    uint  width;
+    uint  height;
+    uint  gridW;
+    uint  gridH;
+    float t;
+    float sigma;
+    vec2  gridCell;   // §REVIEW-1203 #4：每格在 FRUC 緩衝上的像素數，x、y 分開（offset 24，8 位元組對齊）
+    uint  mode;
+} pc;
+
+float lum(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec2 cellVec(ivec2 c) {
+    ivec2 cc = clamp(c, ivec2(0), ivec2(int(pc.gridW) - 1, int(pc.gridH) - 1));
+    int idx = (cc.y * int(pc.gridW) + cc.x) * 2;
+    return vec2(srvField.data[idx], srvField.data[idx + 1]);
+}
+
+vec3 fetchPrev(int x, int y) {
+    int xx = clamp(x, 0, int(pc.width) - 1);
+    int yy = clamp(y, 0, int(pc.height) - 1);
+    int planeSize = int(pc.width) * int(pc.height);
+    int idx = yy * int(pc.width) + xx;
+    return vec3(prevFrame.data[idx],
+                prevFrame.data[idx + planeSize],
+                prevFrame.data[idx + 2 * planeSize]);
+}
+
+vec3 fetchCurr(int x, int y) {
+    int xx = clamp(x, 0, int(pc.width) - 1);
+    int yy = clamp(y, 0, int(pc.height) - 1);
+    int planeSize = int(pc.width) * int(pc.height);
+    int idx = yy * int(pc.width) + xx;
+    return vec3(currFrame.data[idx],
+                currFrame.data[idx + planeSize],
+                currFrame.data[idx + 2 * planeSize]);
+}
+
+vec3 samplePrev(vec2 pos) {
+    vec2 sp = pos - 0.5;
+    int x0 = int(floor(sp.x));
+    int y0 = int(floor(sp.y));
+    vec2 f = sp - vec2(float(x0), float(y0));
+    vec3 c00 = fetchPrev(x0,     y0);
+    vec3 c10 = fetchPrev(x0 + 1, y0);
+    vec3 c01 = fetchPrev(x0,     y0 + 1);
+    vec3 c11 = fetchPrev(x0 + 1, y0 + 1);
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+vec3 sampleCurr(vec2 pos) {
+    vec2 sp = pos - 0.5;
+    int x0 = int(floor(sp.x));
+    int y0 = int(floor(sp.y));
+    vec2 f = sp - vec2(float(x0), float(y0));
+    vec3 c00 = fetchCurr(x0,     y0);
+    vec3 c10 = fetchCurr(x0 + 1, y0);
+    vec3 c01 = fetchCurr(x0,     y0 + 1);
+    vec3 c11 = fetchCurr(x0 + 1, y0 + 1);
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+void writeOut(uint x, uint y, vec3 col) {
+    int planeSize = int(pc.width) * int(pc.height);
+    int idx = int(y) * int(pc.width) + int(x);
+    interpFrame.data[idx]                 = col.r;
+    interpFrame.data[idx + planeSize]     = col.g;
+    interpFrame.data[idx + 2 * planeSize] = col.b;
+}
+
+void evalCand(vec2 p, vec2 m, inout vec3 acc, inout float wsum) {
+    vec3 a = samplePrev(p + pc.t * m);
+    vec3 b = sampleCurr(p - (1.0 - pc.t) * m);
+    float w = exp(-abs(lum(a) - lum(b)) / pc.sigma);
+    acc += w * mix(a, b, pc.t);
+    wsum += w;
+}
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height) return;
+
+    vec2 p = vec2(float(x), float(y)) + 0.5;
+    vec2 g = p / pc.gridCell - 0.5;
+    ivec2 g0 = ivec2(floor(g));
+    vec2 f = g - vec2(g0);
+
+    vec2 v00 = cellVec(g0);
+    vec2 v10 = cellVec(g0 + ivec2(1, 0));
+    vec2 v01 = cellVec(g0 + ivec2(0, 1));
+    vec2 v11 = cellVec(g0 + ivec2(1, 1));
+    vec2 vb = mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+
+    // §FLAT-FRUC-SRV-AUTO：信心不足時重複（2＝重複上一張、3＝重複這一張），不做位移。
+    if (pc.mode == 2u) {
+        writeOut(x, y, fetchPrev(int(x), int(y)));
+        return;
+    }
+    if (pc.mode == 3u) {
+        writeOut(x, y, fetchCurr(int(x), int(y)));
+        return;
+    }
+    if (pc.mode == 1u) {
+        writeOut(x, y, sampleCurr(p + pc.t * vb));
+        return;
+    }
+
+    vec2 d01 = v00 - v10;
+    vec2 d02 = v00 - v01;
+    vec2 d03 = v00 - v11;
+    float maxDiffSq = max(max(dot(d01, d01), dot(d02, d02)), dot(d03, d03));
+
+    if (maxDiffSq == 0.0 && dot(v00, v00) == 0.0) {
+        vec3 a = fetchPrev(int(x), int(y));
+        vec3 b = fetchCurr(int(x), int(y));
+        writeOut(x, y, mix(a, b, pc.t));
+        return;
+    }
+
+    if (maxDiffSq < 0.25) {
+        vec3 a1 = samplePrev(p + pc.t * vb);
+        vec3 b1 = sampleCurr(p - (1.0 - pc.t) * vb);
+        float w1 = 5.0 * exp(-abs(lum(a1) - lum(b1)) / pc.sigma);
+
+        vec3 a0 = fetchPrev(int(x), int(y));
+        vec3 b0 = fetchCurr(int(x), int(y));
+        float w0 = exp(-abs(lum(a0) - lum(b0)) / pc.sigma);
+
+        writeOut(x, y, (w1 * mix(a1, b1, pc.t) + w0 * mix(a0, b0, pc.t)) / max(w1 + w0, 1e-6));
+        return;
+    }
+
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    evalCand(p, vb,        acc, wsum);
+    evalCand(p, v00,       acc, wsum);
+    evalCand(p, v10,       acc, wsum);
+    evalCand(p, v01,       acc, wsum);
+    evalCand(p, v11,       acc, wsum);
+    evalCand(p, vec2(0.0), acc, wsum);
+    writeOut(x, y, acc / max(wsum, 1e-6));
+}

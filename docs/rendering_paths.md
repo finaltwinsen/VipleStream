@@ -34,7 +34,7 @@
 | `SdlRenderer` | ✓ fallback | ✓ fallback | — | ✓ | fallback | 軟體 SDL2 blit |
 | `D3D11VARenderer` | ✓ **default**（RS_AUTO cascade 首選；選 RS_D3D11 時強制）| — | — | — | — | DXVA2/D3D11VA HW decode + present |
 | `DXVA2Renderer` | ✓ legacy | — | — | — | — | Vista/Win7 fallback |
-| `PlVkRenderer` | ✓（RS_VULKAN ❶）| ✓（RIFE/Generic-override 全 disable）| — | ✓ | **α 平面 frontend**（`pl_map_avframe_ex` 吃 DRM_PRIME）；F6 的 `linuxVideoFrontend=auto` 在 aarch64 選它 | libplacebo Vulkan video render |
+| `PlVkRenderer` | ✓（RS_VULKAN ❶）| ✓ | — | ✓ | **α 平面 frontend**（`pl_map_avframe_ex` 吃 DRM_PRIME）；F6 的 `linuxVideoFrontend=auto` 在 aarch64 選它 | libplacebo Vulkan video render |
 | `VkFrucRenderer` | ✓（RS_VULKAN auto-FRUC）| ✓ **FRUC primary**（RS_VULKAN 時）| — | — | —（Frame 上 FRUC 預設關閉，XR 模式不做 FRUC） | Vulkan native FRUC（ME / median / warp 內建 shader）|
 | `MmalRenderer` | — | RPi 32-bit only | — | — | — | Broadcom MMAL legacy（Pi 3/4）|
 | `DrmRenderer` | — | ✓ headless KMS（出貨的 x64 AppImage 沒有，見 ❷） | — | — | **backend**（v4l2m2m 的 DRM_PRIME 幀），不當 frontend | DRM/KMS direct（無 X11 / Wayland）|
@@ -43,7 +43,7 @@
 | `EGLRenderer` | — | ✓ EGL display | — | — | 可選（`linuxVideoFrontend=egl`） | GLES 經 EGL，PlVkRenderer fallback |
 | `CUDARenderer` | — | (disabled，§J.3.e issue #1314) | — | — | — | ffnvcodec interop（已被 VDPAU/Vulkan 取代）|
 | `GenericHwAccelRenderer` | — | ✓ 通用 ffmpeg hwaccel | — | — | — | 通用 hwaccel passthrough |
-| `VulkanVideoRenderer` | 只編譯，未接進 renderer cascade（僅 `ncnnfruc.cpp` 的 §J.3.b probe 會建立）| —（`app.pro` 只在 `win32:!winrt` 區塊編譯）| — | — | — | §J.3.b 純 vkCmdDecodeVideoKHR skeleton；實際的 Vulkan Video 解碼走 FFmpeg `*_vulkan` hwaccel（§J.3.f） |
+| `VulkanVideoRenderer` | 只編譯，未接進 renderer cascade | —（`app.pro` 只在 `win32:!winrt` 區塊編譯）| — | — | — | §J.3.b 純 vkCmdDecodeVideoKHR skeleton；實際的 Vulkan Video 解碼走 FFmpeg `*_vulkan` hwaccel（§J.3.f） |
 | `XrRenderer`（2.0 新增） | 規劃：S2 開發模擬（`build_moonlight.cmd --openxr`） | 規劃：x86_64 dev 版對 Monado（S1） | — | — | **β／PCVR frontend**（OpenXR quad／projection） | 依賴 `streaming/xr/` 的 XrContext（該目錄只在 `CONFIG+=openxr` 時編譯） |
 | `VTBaseRenderer` (vt_avsamplelayer / vt_metal) | — | — | — | ✓ | — | macOS VideoToolbox |
 | Android Vulkan (`VkBackend.java` + `vk_backend.c`) | — | — | ✓ §I.D opt-in | — | — | `debug.viplestream.vkprobe=1` 啟用 |
@@ -71,21 +71,13 @@ DRM／KMS 路徑與上述 Wayland 專屬路徑，只適用於從原始碼或 dis
 | `FB_GENERIC` | ✓ **default**（`streamingpreferences.cpp` 的 `SER_FRUCBACKEND` 預設值）`genericfruc.cpp` D3D11 compute（ME → median → warp） | — | ✓ `FrucRenderer.java` GLES 等價 |
 | `FB_NVIDIA_OF` | ✓ `nvofruc.cpp` NVOFA 硬體光流（Pascal+） | — | — |
 | （2＝已移除的 `FB_DIRECTML`） | 2026-12-14 拿掉；舊設定讀到 2 轉成主機協力（Vulkan 渲染器轉 Generic），log `[VIPLE-FRUC-MIGRATE]` | — | — |
-| `FB_NCNN` | ✓ `ncnnfruc.cpp` NCNN-Vulkan RIFE custom layer | — | — |
+| （3＝已移除的 `FB_NCNN`） | 2026-12-21 拿掉（§NO-RIFE）；舊設定讀到 3 轉成主機協力（Vulkan 渲染器轉 Generic），log `[VIPLE-FRUC-MIGRATE]`；`--fruc-backend ncnn/rife` 印警告改用 Generic | — | — |
 
-ModelFetcher 現在只下載 RIFE 4.25-lite 的 `flownet.bin`（NCNN 與 Vulkan Native-RIFE 共用；來源是 repo 的 raw 網址、驗 sha256），
-放在 `%LOCALAPPDATA%\VipleStream\fruc_models\`。DirectML 用的三個 ONNX model（`assets-onnx-v*` tag）隨 DirectML 後端在 2026-12-14 移除。
+ModelFetcher 與 `ncnn` 已於 2026-12-21 移除（§NO-RIFE）；DirectML 用的三個 ONNX model 已於 2026-12-14 移除。`moonlight-qt/app/rife_models/rife-v4.25-lite/flownet.{bin,param}` 僅留給舊版 client 從 repo 下載。
 
-### 3.b PlVkRenderer 內建 FRUC override（不走 `IFrucBackend`）
+### 3.b PlVkRenderer（已移除實驗性 RIFE override）
 
-PlVkRenderer 自己有一條 §J.3.e.2.e1b override path，跑 NV12 → RGB → VkImage
-compute pipeline + 可選 RIFE Phase B（§J.3.e.2.e2）注入 ncnn::Net forward：
-
-- **Windows：** 完整可用，`libs/windows/ncnn/` prebuilt
-- **Linux：** ncnn 經 `wsl_build_moonlight.sh` source build 進 `/usr/local/`
-  （+9 MB AppImage，`NCNN_SIMPLEVK=OFF` 避免跟系統 vulkan SDK 撞 type）；技術上
-  RIFE Phase B 可跑，但 stream pipeline 預設仍走 VkFrucRenderer
-- **Android：** N/A（Android 走獨立的 `vk_backend.c` stack）
+§J.3.e.2 的實驗性 override / RIFE Phase B 已於 2026-12-21（§NO-RIFE）移除；`PlVkRenderer` 現在僅做 libplacebo Vulkan 渲染與空間放大，不依賴 ncnn。
 
 ### 3.c VkFrucRenderer 內建 FRUC（**cross-platform，Linux 主力**）
 
@@ -93,8 +85,7 @@ compute pipeline + 可選 RIFE Phase B（§J.3.e.2.e2）注入 ncnn::Net forward
 **不依賴 ncnn / DirectML / D3D11**：
 
 - **ME**：4 個 `NextStartCode{C, SSSE3, AVX2, AVX512}` CPU detect-dispatch（runtime CPUID）
-- **補幀 compute**：純 Vulkan SPIR-V shader，glslang at build-time 預編成
-  `vkfruc_*.spv.h` header（`include` 進 vkfruc.cpp）
+- **補幀 compute**：預編 Vulkan SPIR-V shader（`app/shaders/vkfruc/*.comp` 經 `compile.sh` 編進 `vkfruc_shaders_spv.h`）
 - **DUAL present**：FIFO + dual swapchain image
 - **Windows：** 整合進 RS_VULKAN（v1.3.336 b2b7afd 起 auto-trigger）
 - **Linux：** 單獨可選 renderer，§J.3.f 同款 FFmpeg 8.1 vulkan hwaccel +
@@ -173,7 +164,7 @@ compute pipeline + 可選 RIFE Phase B（§J.3.e.2.e2）注入 ncnn::Net forward
 | libplacebo | `libplacebo-360.dll` | `libplacebo.so.360`（haasn/libplacebo v7.360.0 source build） |
 | dav1d | `libdav1d-7.dll` | `libdav1d.so.7` |
 | SDL | `SDL2.dll` + `SDL3.dll`（`build_moonlight_package.cmd` 的 `[pkg 1/5]` 清單） | `libSDL2-2.0.so.0`：x64 AppImage 連結真正的 SDL2（不是 sdl2-compat），見 `build-appimage-native.sh` 檔頭 |
-| ncnn (Vulkan EP) | `ncnn.dll`（libs/windows/ncnn prebuilt） | `libncnn.so.1` source build with `NCNN_SIMPLEVK=OFF`（+9 MB） |
+| ncnn (Vulkan EP) | （2026-12-21 已移除，§NO-RIFE） | （2026-12-21 已移除，§NO-RIFE） |
 | Aftermath SDK | `GFSDK_Aftermath_Lib.x64.dll` | — Windows-only |
 | nvvideoparser | （static linked，MSVC `/arch:AVX2`）| （static linked，gcc `-mavx2 -mfma -mavx512*`） |
 | Sunshine NVENC | `viplestream-server.exe` 內 | `libnvidia-encode.so`（system runtime） |
@@ -185,8 +176,8 @@ compute pipeline + 可選 RIFE Phase B（§J.3.e.2.e2）注入 ncnn::Net forward
 
 | 卡點 | 路徑 / 類別 | 解法（最小改動）|
 |---|---|---|
-| `plvk.h #include <ncnn/mat.h>` not found | PlVkRenderer 整段 RIFE / Override 編譯依賴 | 裝 ncnn from source 進 `/usr/local`（+9 MB），源碼一行不動。`scripts/wsl_build_moonlight.sh` 自動處理 |
-| ncnn `vulkan_header_fix.h` 跟 system Vulkan SDK 撞 type | `NCNN_SIMPLEVK=ON` 預設讓 ncnn 用自己的 vulkan stub | 改用 `-DNCNN_SIMPLEVK=OFF`，ncnn 直接 include 系統 `<vulkan/vulkan.h>`，走 modern `VK_HEADER_VERSION=313` 路徑 |
+| `plvk.h #include <ncnn/mat.h>` not found | （2026-12-21 已移除，§NO-RIFE） | 不再需要 ncnn |
+| ncnn `vulkan_header_fix.h` 跟 system Vulkan SDK 撞 type | （2026-12-21 已移除，§NO-RIFE） | 不再需要 ncnn |
 | Sunshine `vaMapBuffer2 undefined` | FetchContent FFmpeg `libavutil.a` 用 libva 2.21+ symbol，noble 系統 libva 2.20 沒 | `linux_build.sh --skip-libva` 同時 trigger `-DSUNSHINE_ENABLE_VAAPI=OFF`；server 走 NVENC，VAAPI 取消 |
 | `nv-codec-headers v13` field renames (4 處) | `Sunshine/src/nvenc/nvenc_base.cpp` | ✓ 已 patch v12/v13 dual via `#if NVENCAPI_MAJOR_VERSION >= 13` |
 | `closesocket close` macro 撞 class member | `relay.cpp` / `stun.cpp` | ✓ 已改 `(::close(fd))` |

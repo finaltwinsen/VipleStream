@@ -27,8 +27,8 @@ VulkanVideoRenderer::~VulkanVideoRenderer()
 
 bool VulkanVideoRenderer::isFeasibleOnThisSystem()
 {
-    // §J.3.b.1: capability check is currently delegated to NcnnFRUC's
-    // probe (see ncnnfruc.cpp §J.3.a / §J.3.b.0 blocks).  When this
+    // §J.3.b.1: capability check skeleton (previously delegated to a removed
+    // backend probe).  When this
     // class becomes the cascade entry point in §J.3.c, we'll move the
     // probe here as a static one-shot evaluator with a cached result.
     //
@@ -55,7 +55,7 @@ bool VulkanVideoRenderer::initialize(PDECODER_PARAMETERS params)
     // 8.x's hwcontext_vulkan handles VkInstance + VkDevice creation +
     // requires Vulkan 1.3 + auto-enables video extensions when available.
     //
-    // Future §J.3.c will pass an existing VkDevice (shared with ncnn)
+    // Future §J.3.c will pass an existing VkDevice
     // via AVVulkanDeviceContext fields, but for the skeleton we let
     // ffmpeg manage everything.
     AVBufferRef* hwDeviceCtx = nullptr;
@@ -67,7 +67,7 @@ bool VulkanVideoRenderer::initialize(PDECODER_PARAMETERS params)
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VK-VIDEO] §J.3.b.1 av_hwdevice_ctx_create(VULKAN) failed: %d (%s)",
                     rc, errBuf);
-        // §REVIEW-1215 R068：不修——這個類別還沒接進 renderer 的挑選流程（只有 ncnnfruc 的探測建一個臨時實例），
+        // §REVIEW-1215 R068：不修——這個類別還沒接進 renderer 的挑選流程，
         // 失敗原因目前沒有人讀；接進去時要改成不會讓整個 Vulkan 類別被跳過的原因，現在改等於先動退回行為。
         m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
         return false;
@@ -181,7 +181,7 @@ bool VulkanVideoRenderer::prepareDecoderContextInGetFormat(AVCodecContext* conte
 void VulkanVideoRenderer::renderFrame(AVFrame* /*frame*/)
 {
     // §J.3.b.3 will receive AVFrame { data[0] = AVVkFrame } and either
-    // (a) forward the VkImage to NCNN-Vulkan FRUC,
+    // (a) forward the VkImage to Vulkan compute FRUC,
     // (b) blit to a Vulkan swapchain via VK_KHR_swapchain, or
     // (c) readback to CPU + present via legacy SDL path (debug only).
     //

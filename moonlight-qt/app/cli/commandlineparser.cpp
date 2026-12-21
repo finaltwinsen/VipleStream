@@ -699,7 +699,7 @@ StreamCommandLineParser::StreamCommandLineParser()
         {"generic",  StreamingPreferences::FB_GENERIC},
         {"nvidia",   StreamingPreferences::FB_NVIDIA_OF},
         // §NO-DML（2026-12-14）：directml 已移除（下載點不存在、使用者 12-12 決定拿掉）
-        {"ncnn",     StreamingPreferences::FB_NCNN},
+        // §NO-RIFE（2026-12-21）：ncnn／rife 已移除；下方解析相容舊捷徑（印說明並改用一般補幀）
         {"server",   StreamingPreferences::FB_SERVER_ASSIST},     // §FLAT-FRUC-SRV
         {"server-ll", StreamingPreferences::FB_SERVER_ASSIST_LL}, // §FLAT-FRUC-SRV：外推、不多加延遲
     };
@@ -1195,7 +1195,18 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
 
     // Resolve --fruc-backend option
     if (parser.isSet("fruc-backend")) {
-        preferences->frucBackend = mapValue(m_FrucBackendMap, parser.getChoiceOptionValue("fruc-backend"));
+        const QString rawBackend = parser.value("fruc-backend");
+        // §NO-RIFE（2026-12-21）：舊捷徑可能仍帶 ncnn／rife；印說明並改用一般補幀，不報錯結束
+        if (QString::compare(rawBackend, "ncnn", Qt::CaseInsensitive) == 0 ||
+            QString::compare(rawBackend, "rife", Qt::CaseInsensitive) == 0) {
+            parser.showMessage(
+                QString("Warning: --fruc-backend %1 was removed; using generic frame interpolation instead.").arg(rawBackend),
+                CommandLineParser::Error);
+            preferences->frucBackend = StreamingPreferences::FB_GENERIC;
+        }
+        else {
+            preferences->frucBackend = mapValue(m_FrucBackendMap, parser.getChoiceOptionValue("fruc-backend"));
+        }
     }
 
     // Resolve --fruc-quality option

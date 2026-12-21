@@ -51,6 +51,8 @@ int gracefullyDisconnectEnetPeer(ENetHost* host, ENetPeer* peer, enet_uint32 lin
 
         // Begin the disconnection process. We'll get ENET_EVENT_TYPE_DISCONNECT once
         // the peer acks all outstanding reliable sends.
+        // §CTRL-BYE：記下帶出去的值，對照主機的 `[VIPLE-CTRL-BYE]`
+        Limelog("[VIPLE-CTRL-BYE] disconnecting control peer (data=0x%08x)\n", (unsigned int)disconnectData);
         enet_peer_disconnect_later(peer, disconnectData);
 
         // §REVIEW-1215 R079：不修——linger 維持每個事件重新計時。改成整體期限的話，host 還在持續送控制訊息的場次

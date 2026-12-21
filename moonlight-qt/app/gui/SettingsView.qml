@@ -1695,8 +1695,8 @@ Flickable {
                     }
                     Component.onCompleted: {
                         rendererSelectionModel.append({text: qsTr("Auto (recommended) — let the system pick the most stable hardware decoding path"), val: 2})
-                        rendererSelectionModel.append({text: qsTr("Direct3D 11 — always use D3D11VA; works with the NV-OF / NCNN interpolation engines"), val: 1})
-                        rendererSelectionModel.append({text: qsTr("Vulkan [experimental] — built-in frame interpolation; compatibility issues on some systems (AMD APU / older NVIDIA drivers)"), val: 0})
+                        rendererSelectionModel.append({text: qsTr("Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine"), val: 1})
+                        rendererSelectionModel.append({text: qsTr("Vulkan — Vulkan decoding and rendering with built-in frame interpolation"), val: 0})
                         // Lookup currentIndex by val (enum value) — model
                         // order is no longer 1:1 with enum integer.
                         for (var i = 0; i < rendererSelectionModel.count; i++) {
@@ -1723,7 +1723,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Auto (recommended): same as upstream Moonlight's hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.\n\nDirect3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF / NCNN. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.\n\nVulkan [experimental]: forces the Vulkan-first cascade + native Vulkan rendering pipeline + dual-present, with the built-in interpolation engine (same as Generic). Known issues: native vkCmdDecodeVideoKHR in ONLY mode causes an NVDEC device-lost on NVIDIA driver 596.36; the driver crashes during the 226 MB video session memory bind on AMD APUs; the PARALLEL+SW upload path is slow (80+ ms/frame). It will return to the recommended options once it is stable.")
+                    ToolTip.text: qsTr("Auto (recommended): same as upstream Moonlight's hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.\n\nDirect3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.") + "\n\n" + qsTr("Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.")
                 }
 
                 // §F6 — Linux 視訊 frontend（畫面呈現端）。只在 Linux 顯示。
@@ -1917,11 +1917,11 @@ Flickable {
                         // the default & all-rounder. NvOF is good for
                         // up to ~120 fps on consumer NVIDIA cards (slower
                         // on workstation Ampere).
-                        // §NO-DML（2026-12-14）：DirectML（val 2）已移除，val 保留空號；清單順序不再等於 val，
-                        // 一律用 val 找 index（跟 rendererSelectionCombo 一樣）。
+                        // §NO-DML（2026-12-14）：DirectML（val 2）已移除，val 保留空號；
+                        // §NO-RIFE（2026-12-21）：NCNN-Vulkan RIFE（val 3）已移除，val 保留空號；
+                        // 清單順序不再等於 val，一律用 val 找 index（跟 rendererSelectionCombo 一樣）。
                         frucBackendModel.append({text: qsTr("Generic Compute (fallback — used automatically when the host is too slow)"), val: 0})
                         frucBackendModel.append({text: qsTr("NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)"), val: 1})
-                        frucBackendModel.append({text: qsTr("NCNN-Vulkan RIFE (experimental; cross-vendor: NV/AMD/Intel)"), val: 3})
                         // §FLAT-FRUC-SRV（2026-12-01）：向量由主機在編碼前算好、隨影像送來；這台只做位移＋混合（任何 GPU）。
                         // §FLAT-FRUC-SRV-AUTO（2026-12-02）：新安裝的預設；主機不支援或量到自己太慢時自動退回 Generic。
                         frucBackendModel.append({text: qsTr("Server-assisted (recommended — host computes motion; light on any GPU)"), val: 4})
@@ -1951,8 +1951,8 @@ Flickable {
                     width: parent.width
                     // Quality preset only applies to D3D11 + Generic
                     // Compute backend (shader-based). NVIDIA Optical
-                    // Flow and NCNN both run their own internal
-                    // pipelines that don't take a quality hint.
+                    // Flow runs its own internal pipeline that doesn't
+                    // take a quality hint.
                     // Vulkan renderer 走自己內建 compute，不吃 quality hint.
                     // RS_AUTO 跟 RS_D3D11 一樣會吃 Generic backend，顯示 quality.
                     visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
@@ -1981,15 +1981,10 @@ Flickable {
                 }
 
                 // §J.3.e.2.i.60 (v1.4.127) — Vulkan FRUC 子選項統一收進 autotier.
-                // 舊 5 個 CheckBox / ComboBox (NV-OF / TRIPLE / Auto-tier / Manual
-                // RIFE / inferDim) 全部移除. 啟用 FRUC = 直接走 unified autotier:
-                // GPU 偵測 + benchmark 決定 cap tier, runtime chain_mean / chainBusy /
-                // NVOF fails 沿 7 階梯 (T-1..T5) 動態升降. 各 GPU 在能力內最高品質.
-                // Env vars 保留作 dev override (VIPLE_VKFRUC_TIER_CAP / TIER / NV_OF /
-                // TRIPLE / NATIVE_RIFE / RIFE_INFER_DIM) — UI 不暴露.
+                // §NO-RIFE（2026-12-21）：移除 RIFE 推論後只剩 T-1..T2 四個檔位，
+                // 依 runtime latency / NVOF fails 動態升降.
                 //
-                // 顯示 read-only 偵測結果 + 當前 tier (autotier 自動更新 detectedTier
-                // 給 UI 看; m_CurrentTier 是 runtime, 跑時才有意義).
+                // 顯示 read-only 偵測結果.
                 Label {
                     width: parent.width
                     visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
@@ -2006,24 +2001,16 @@ Flickable {
                         var gpu = StreamingPreferences.vkfrucDetectedGpuName === ""
                                   ? qsTr("(not detected yet)")
                                   : StreamingPreferences.vkfrucDetectedGpuName
-                        var benchMs = StreamingPreferences.vkfrucBenchmarkNs > 0
-                                      ? (StreamingPreferences.vkfrucBenchmarkNs / 1e6).toFixed(2) + " ms"
-                                      : qsTr("(not measured)")
-                        return qsTr("FRUC auto tiering (Vulkan unified autotier v1.4.127):") + "\n"
+                        return qsTr("FRUC auto tiering (Vulkan):") + "\n"
                              + qsTr("   GPU: ")       + gpu      + "\n"
-                             + qsTr("   Detected tier: ") + tierName + "\n"
-                             + qsTr("   Benchmark: ") + benchMs  + "\n\n"
-                             + qsTr("At runtime it moves up and down 7 tiers (T-1..T5):") + "\n"
-                             + qsTr("  T5 = NVOF + TRIPLE + chain_lv3 + RIFE 256 (QUALITY GPU)") + "\n"
-                             + qsTr("  T4 = NVOF + chain_lv3 + RIFE 128 (BALANCED GPU)") + "\n"
-                             + qsTr("  T3 = NVOF + chain_lv2 (NVOF GPU, chain-heavy)") + "\n"
-                             + qsTr("  T2 = chain_lv2 (AMD/Intel, no NVOF)") + "\n"
-                             + qsTr("  T1 = chain_lv1 (PERFORMANCE GPU)") + "\n"
+                             + qsTr("   Detected tier: ") + tierName + "\n\n"
+                             + qsTr("At runtime it moves up and down 4 tiers (T-1..T2):") + "\n"
+                             + "  T2 = NVOF / block-match + ASYNC" + "\n"
+                             + "  T1 = chain_lv2 (no NVOF)" + "\n"
                              + qsTr("  T0 = SYNC chain (minimum FRUC)") + "\n"
                              + qsTr("  T-1 = FRUC paused (GPU too slow; retry after 5 min)")
                     }
                 }
-                // (NV-OF / TRIPLE / Auto-tier / Manual RIFE / inferDim) 舊選項移除.
 
                 // §β.11.b — edge-aware MV 閾值 slider（Vulkan 補幀 warp shader 參數）。
                 Row {

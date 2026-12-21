@@ -1,0 +1,486 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#define QUALITY_LEVEL 1
+#define ENABLE_ADAPTIVE_BLEND 0
+#define ENABLE_CHEAP_ADAPTIVE 1
+// §β.11 (2026-05-10) — TRIPLE+ME 動態邊緣馬賽克 hypothesis fix.
+// 閾值含義（L2 squared diff 單位）：
+//   太低 (< 4, = <2px L2)：幾乎所有邊緣 block 觸發 pick → 方塊馬賽克
+//   基準 8.0 (= 2.83px L2)：過濾 noise，大邊界仍 pick 保 edge 銳利度
+//   太高 (> 16, = >4px L2)：pick 幾乎不觸發 → 邊緣 bilinear 糊
+// §β.11.b (v1.4.193) — 改為 push constant runtime tunable：從 C++ 傳入
+// p.edgeMvThreshold，預設 8.0f；日後 UI slider 直接改，不須重新編譯。
+// 同一個閾值同步套用到 sampleMV pick 切換 + warp crossfade smoothstep。
+
+layout(binding = 0) readonly  buffer PrevRGB { float data[]; } prevFrame;
+layout(binding = 1) readonly  buffer CurrRGB { float data[]; } currFrame;
+layout(binding = 2) readonly  buffer MV      { int   data[]; } motionField;
+layout(binding = 3) writeonly buffer InterpRGB { float data[]; } interpFrame;
+// §J.3.e.2.i.15 (v1.4.80) — Temporal MV field (前一幀的 forward MV).
+// 在 hasTemporalMv=1 時用作 occlusion proxy (motion 對時間 gradient).
+// hasTemporalMv=0 時 binding 4 仍須綁定 (descriptor consistency) 但
+// shader 不讀 — 通常綁同一個 prevMV buffer 當 stub.
+layout(binding = 4) readonly  buffer PrevMV  { int   data[]; } prevMotionField;
+// §J.3.e.2.i.17 (v1.4.82) — Current-frame Backward MV (curr→prev direction,
+// stored = +motion). 用於真 bidirectional consistency check (occlusion mask).
+// hasBackwardMv=1 啟用; hasBackwardMv=0 stub-綁同 PrevMV buffer.
+layout(binding = 5) readonly  buffer BwdMV   { int   data[]; } backwardMotionField;
+// §J.3.e.2.i.19 (v1.4.83) Phase B — 4×4 fine MV (mvW*2 × mvH*2). 只在
+// flagged block 有 refined MV;其餘 block fine buf 含 parent 8×8 MV (從 fine
+// shader 直接 copy).  hasFineMv=1 啟用; =0 stub-綁同 fwdMV (binding 2).
+layout(binding = 6) readonly  buffer FineMV     { int  data[]; } fineMotionField;
+// §J.3.e.2.i.19 (v1.4.83) Phase B — needRefine flag (1 uint per 8×8 block).
+layout(binding = 7) readonly  buffer FlagBuf    { uint data[]; } refineFlagBuf;
+
+layout(push_constant) uniform Params {
+    uint  frameWidth;
+    uint  frameHeight;
+    uint  mvBlockSize;
+    uint  mvWidth;
+    uint  mvHeight;
+    float blendFactor;
+    // §B2 2026-05-06 — TRIPLE 60→180 sample-offset 控制.
+    // tFraction in [0,1] = interp 在 prev↔curr 時間軸上的位置.
+    //   DUAL midpoint:   tFraction = 0.5
+    //   TRIPLE 1/3 點:   tFraction = 0.3333...
+    //   TRIPLE 2/3 點:   tFraction = 0.6666...
+    // 用法：prevPos = pp - mv*tFraction, currPos = pp + mv*(1-tFraction).
+    // blend default weight = tFraction （越接近 curr 給 curr 越多權重）.
+    float tFraction;
+    // §J.3.e.2.i.15 (v1.4.80) — 1 = prev-frame MV buffer (binding 4) 真實有效,
+    // 啟用 temporal-coherence fade.
+    uint  hasTemporalMv;
+    // §J.3.e.2.i.17 (v1.4.82) — 1 = backward MV buffer (binding 5) 真實有效,
+    // 啟用 occlusion-mask fade.
+    uint  hasBackwardMv;
+    // §J.3.e.2.i.19 (v1.4.83) Phase B — 1 = fine MV + flag buffer 真實有效,
+    // sampleMV 在 flagged block 走 4×4 fine 路徑.
+    uint  hasFineMv;
+    // §β.11.b — edge-aware MV 閾值（L2 squared diff 單位）。
+    // 預設 8.0（= 2.83px L2）；套用至 sampleMV pick 切換 + warp crossfade。
+    // push const 44 byte total（前版 40 byte）。
+    float edgeMvThreshold;
+} p;
+
+vec3 fetchPrevRGB(int x, int y) {
+    int xx = clamp(x, 0, int(p.frameWidth)  - 1);
+    int yy = clamp(y, 0, int(p.frameHeight) - 1);
+    int idx = yy * int(p.frameWidth) + xx;
+    int planeSize = int(p.frameWidth) * int(p.frameHeight);
+    return vec3(prevFrame.data[idx],
+                prevFrame.data[idx + planeSize],
+                prevFrame.data[idx + 2 * planeSize]);
+}
+vec3 fetchCurrRGB(int x, int y) {
+    int xx = clamp(x, 0, int(p.frameWidth)  - 1);
+    int yy = clamp(y, 0, int(p.frameHeight) - 1);
+    int idx = yy * int(p.frameWidth) + xx;
+    int planeSize = int(p.frameWidth) * int(p.frameHeight);
+    return vec3(currFrame.data[idx],
+                currFrame.data[idx + planeSize],
+                currFrame.data[idx + 2 * planeSize]);
+}
+
+// Bilinear sample of the planar fp32 RGB buffer at sub-pixel UV
+// coordinates (0..1).  CLAMP edge handling.
+vec3 sampleBilinearPrev(vec2 uv) {
+    vec2 fp = uv * vec2(p.frameWidth, p.frameHeight) - 0.5;
+    int x0 = int(floor(fp.x));
+    int y0 = int(floor(fp.y));
+    vec2 f = fp - vec2(x0, y0);
+    vec3 c00 = fetchPrevRGB(x0,     y0);
+    vec3 c10 = fetchPrevRGB(x0 + 1, y0);
+    vec3 c01 = fetchPrevRGB(x0,     y0 + 1);
+    vec3 c11 = fetchPrevRGB(x0 + 1, y0 + 1);
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+vec3 sampleBilinearCurr(vec2 uv) {
+    vec2 fp = uv * vec2(p.frameWidth, p.frameHeight) - 0.5;
+    int x0 = int(floor(fp.x));
+    int y0 = int(floor(fp.y));
+    vec2 f = fp - vec2(x0, y0);
+    vec3 c00 = fetchCurrRGB(x0,     y0);
+    vec3 c10 = fetchCurrRGB(x0 + 1, y0);
+    vec3 c01 = fetchCurrRGB(x0,     y0 + 1);
+    vec3 c11 = fetchCurrRGB(x0 + 1, y0 + 1);
+    return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+
+ivec2 loadMVRaw(int bx, int by) {
+    bx = clamp(bx, 0, int(p.mvWidth)  - 1);
+    by = clamp(by, 0, int(p.mvHeight) - 1);
+    int idx = (by * int(p.mvWidth) + bx) * 2;
+    return ivec2(motionField.data[idx], motionField.data[idx + 1]);
+}
+// §J.3.e.2.i.15 (v1.4.80) — Prev-frame MV raw load.
+// Same layout as loadMVRaw, reads from binding 4 (prevMotionField).
+ivec2 loadPrevMVRaw(int bx, int by) {
+    bx = clamp(bx, 0, int(p.mvWidth)  - 1);
+    by = clamp(by, 0, int(p.mvHeight) - 1);
+    int idx = (by * int(p.mvWidth) + bx) * 2;
+    return ivec2(prevMotionField.data[idx], prevMotionField.data[idx + 1]);
+}
+// Block-level sample of prev-frame MV (no bilinear — temporal coherence is
+// block-level coarse).  Stored convention is the same as forward MV
+// (Q1, -motion_direction).  Returned in pixel units (Q1→float / 2).
+// Caller compares with current-frame mv AFTER its `mv = -mv;` flip — so caller
+// should also flip this with `-` to match +motion_direction convention.
+vec2 samplePrevMV(vec2 pixelPos) {
+    float bs = float(p.mvBlockSize);
+    ivec2 bp = ivec2(floor(pixelPos / bs));
+    return vec2(loadPrevMVRaw(bp.x, bp.y)) * 0.5;
+}
+// §J.3.e.2.i.17 (v1.4.82) — Current-frame Backward MV raw load.
+// stored = +motion_direction (對比 forward 的 -motion_direction).
+ivec2 loadBwdMVRaw(int bx, int by) {
+    bx = clamp(bx, 0, int(p.mvWidth)  - 1);
+    by = clamp(by, 0, int(p.mvHeight) - 1);
+    int idx = (by * int(p.mvWidth) + bx) * 2;
+    return ivec2(backwardMotionField.data[idx], backwardMotionField.data[idx + 1]);
+}
+// Block-level sample of backward MV. Returns +motion_direction in pixel units.
+// Caller compares with `mv` (already flipped to +motion_direction in main).
+vec2 sampleBwdMV(vec2 pixelPos) {
+    float bs = float(p.mvBlockSize);
+    ivec2 bp = ivec2(floor(pixelPos / bs));
+    return vec2(loadBwdMVRaw(bp.x, bp.y)) * 0.5;
+}
+
+// §J.3.e.2.i.19 (v1.4.83) Phase B — Fine 4×4 MV sample (nearest, no bilinear
+// since fine block 已是 4×4 already half coarse).  Caller checks needRefine
+// flag at parent 8×8 first.  Returned in pixel units (Q1→float / 2).
+vec2 sampleFineMV(vec2 pixelPos) {
+    float fineBs = float(p.mvBlockSize) * 0.5;  // 4
+    ivec2 fineIdx = ivec2(floor(pixelPos / fineBs));
+    int fineW = int(p.mvWidth)  * 2;
+    int fineH = int(p.mvHeight) * 2;
+    fineIdx = clamp(fineIdx, ivec2(0, 0), ivec2(fineW - 1, fineH - 1));
+    int idx = (fineIdx.y * fineW + fineIdx.x) * 2;
+    return vec2(fineMotionField.data[idx], fineMotionField.data[idx + 1]) * 0.5;
+}
+uint loadRefineFlag(int bx, int by) {
+    bx = clamp(bx, 0, int(p.mvWidth)  - 1);
+    by = clamp(by, 0, int(p.mvHeight) - 1);
+    return refineFlagBuf.data[by * int(p.mvWidth) + bx];
+}
+
+vec2 sampleMV(vec2 pixelPos) {
+    // §J.3.e.2.i.19 (v1.4.83) Phase B — fine path on flagged blocks.
+    // Trade-off: nearest-neighbor fine sample loses bilinear smoothness, but
+    // 4-pixel granularity reduces edge mosaic substantially in flagged regions.
+    if (p.hasFineMv != 0u) {
+        float bs = float(p.mvBlockSize);
+        ivec2 parentIdx = ivec2(floor(pixelPos / bs));
+        parentIdx = clamp(parentIdx, ivec2(0, 0),
+                          ivec2(int(p.mvWidth) - 1, int(p.mvHeight) - 1));
+        if (loadRefineFlag(parentIdx.x, parentIdx.y) != 0u) {
+            return sampleFineMV(pixelPos);
+        }
+    }
+    // Coarse 8×8 bilinear path (existing v1.4.74 logic).
+    float bs = float(p.mvBlockSize);
+    vec2 mvPos = pixelPos / bs - 0.5;
+    ivec2 mv00 = ivec2(floor(mvPos));
+    ivec2 mv10 = mv00 + ivec2(1, 0);
+    ivec2 mv01 = mv00 + ivec2(0, 1);
+    ivec2 mv11 = mv00 + ivec2(1, 1);
+
+    vec2 frac_v = mvPos - floor(mvPos);
+
+    vec2 v00 = vec2(loadMVRaw(mv00.x, mv00.y)) * 0.5;
+    vec2 v10 = vec2(loadMVRaw(mv10.x, mv10.y)) * 0.5;
+    vec2 v01 = vec2(loadMVRaw(mv01.x, mv01.y)) * 0.5;
+    vec2 v11 = vec2(loadMVRaw(mv11.x, mv11.y)) * 0.5;
+
+    vec2 d01 = v00 - v10; vec2 d02 = v00 - v01;
+    vec2 d13 = v10 - v11; vec2 d23 = v01 - v11;
+    float maxDiffSq = max(max(dot(d01, d01), dot(d02, d02)),
+                          max(dot(d13, d13), dot(d23, d23)));
+
+    vec2 avgMv = 0.25 * (v00 + v10 + v01 + v11);
+    float avgMagSq = dot(avgMv, avgMv);
+
+    vec2 top = mix(v00, v10, frac_v.x);
+    vec2 bot = mix(v01, v11, frac_v.x);
+    vec2 bilinear = mix(top, bot, frac_v.y);
+
+    vec2 pick = (frac_v.x < 0.5)
+        ? ((frac_v.y < 0.5) ? v00 : v01)
+        : ((frac_v.y < 0.5) ? v10 : v11);
+    float threshSq = p.edgeMvThreshold * p.edgeMvThreshold;
+    float isBoundary = step(threshSq, maxDiffSq)
+                     * step(avgMagSq * 0.25, maxDiffSq);
+    float t = isBoundary * smoothstep(threshSq, threshSq * 2.0, maxDiffSq);
+    return mix(bilinear, pick, t);
+}
+
+
+void storeInterp(int x, int y, vec3 c) {
+    int idx = y * int(p.frameWidth) + x;
+    int planeSize = int(p.frameWidth) * int(p.frameHeight);
+    interpFrame.data[idx]                 = c.r;
+    interpFrame.data[idx + planeSize]     = c.g;
+    interpFrame.data[idx + 2 * planeSize] = c.b;
+}
+
+// §B-quality (c1) 2026-05-06 — port of d3d11_warp_compute.hlsl Quality
+// `computeAdaptiveWeight`.  Forward/backward MV consistency + big-motion
+// 0.5 bias.  Vulkan port had only cheap-adaptive (Balanced) which lets
+// spurious vy=1 noise propagate to interp frame Y position → 30Hz Y jitter
+// on pure horizontal motion (testufo).  Quality fixes by giving 0 weight
+// to the side that fails self-consistency check.
+float computeAdaptiveWeight(vec2 pixelPos, vec2 mv) {
+    vec2 prevPos = pixelPos - mv * 0.5;
+    // §REVIEW-1104：main 已把 backward MV 取成 forward，這裡仍拿未取負的 sampleMV，一致性檢查會反號
+    vec2 mvAtPrev = -sampleMV(prevPos);
+    vec2 backFromPrev = prevPos + mvAtPrev * 0.5;
+    float fwdError = length(backFromPrev - pixelPos);
+
+    vec2 currPos = pixelPos + mv * 0.5;
+    vec2 mvAtCurr = -sampleMV(currPos);
+    vec2 backFromCurr = currPos - mvAtCurr * 0.5;
+    float bwdError = length(backFromCurr - pixelPos);
+
+    float prevConf = 1.0 - smoothstep(1.0, 10.0, fwdError);
+    float currConf = 1.0 - smoothstep(1.0, 10.0, bwdError);
+
+    float totalConf = prevConf + currConf;
+    float w = (totalConf < 0.001) ? 0.5 : (currConf / totalConf);
+
+    // Big-motion bias toward 0.5 — large MVs are more likely wrong (occlusion
+    // / disocclusion).  Symmetric ghost > confident wrong-side pick.
+    float mvMag2 = dot(mv, mv);
+    float bigMotionBias = smoothstep(100.0, 400.0, mvMag2);
+    return mix(w, 0.5, bigMotionBias);
+}
+
+void main() {
+    uint px = gl_GlobalInvocationID.x;
+    uint py = gl_GlobalInvocationID.y;
+    if (px >= p.frameWidth || py >= p.frameHeight) return;
+
+    vec2 pp   = vec2(float(px), float(py));
+    vec2 dims = vec2(float(p.frameWidth), float(p.frameHeight));
+    vec3 sameCurr = fetchCurrRGB(int(px), int(py));
+
+    // §B-quality (c2) 2026-05-06 — blendFactor > 1.5 → bypass ME entirely.
+    // 用來定位「上下抖動」是不是 ME 的 vy noise 引起的：直接 cross-fade
+    // 同 pixel 位置的 prev / curr，不取任何 MV warp.  UFO 會 ghost 但不會
+    // Y 軸 jitter（如果還抖代表問題不在 ME，而在 prev/curr buffer 或
+    // dual-present timing）.
+    if (p.blendFactor > 1.5) {
+        // §B-quality (c2) 2026-05-06 — no-MV cross-fade diagnostic mode:
+        // same pixel position mix(prev, curr, 0.5).  保留當 debug 工具，因
+        // 為仍可用來辨別「motion-related artifact」（c2 應只有 ghost 沒 jitter）
+        // 跟「pipeline-asymmetry artifact」（c2 也抖代表 RGB conversion 路徑
+        // 不一致）。本次抖動真兇定位完後，real path 改走 m_FrucCurrRgbBuf
+        // (§B-quality (d) in vkfruc.cpp) 已修好，c2 不再需要藍方塊 marker.
+        vec3 prevAtPP = fetchPrevRGB(int(px), int(py));
+        vec3 currAtPP = fetchCurrRGB(int(px), int(py));
+        storeInterp(int(px), int(py), mix(prevAtPP, currAtPP, 0.5));
+        return;
+    }
+
+    vec2 mv = sampleMV(pp);
+    mv = clamp(mv, vec2(-48.0, -48.0), vec2(48.0, 48.0));
+
+    // §B-DUMP-MV-SIGN 2026-05-07 — ME shader (line ~1353) produces
+    // BACKWARD MV: candidate is offset s.t. prev[blockCenter+candidate]
+    // matches curr[blockCenter], so stored mv = prevPos - currPos =
+    // -(motion direction).  Warp's convention `prevPos = pp - mv*tF`
+    // assumes FORWARD MV.  Without negation, sparkle at output position
+    // pp samples prev/curr at OPPOSITE positions → interp shows reverse-
+    // direction motion (sparkle trail goes backward).  Negate here so
+    // downstream sample math gets forward MV.
+    mv = -mv;
+
+    // §B-DUMP-FALLBACK 2026-05-07 — when MV magnitude < 1 pixel, skip
+    // warp but still produce a visible midpoint blend.  Original code
+    // returned sameCurr which made interp pixel-identical to real_N
+    // for low-MV regions (= most of frame in typical content) → user
+    // perceived "FRUC isn't doing anything".  Now: mix(prev, curr, 0.5)
+    // at same pp.  For truly static pixels (prev == curr) blend = same;
+    // for sub-pixel motion blend produces subtle visible ghost.  No MV
+    // used → no reverse-direction artifact possible.
+    if (dot(mv, mv) < 1.0) {
+        vec3 prevAtPP = fetchPrevRGB(int(px), int(py));
+        storeInterp(int(px), int(py), mix(prevAtPP, sameCurr, 0.5));
+        return;
+    }
+
+    // §B2 2026-05-06 — sample offset 由 tFraction 決定：
+    //   DUAL  (tFraction=0.5):  prevPos = pp - mv*0.5,  currPos = pp + mv*0.5
+    //   TRIPLE 1/3 (tFraction=0.333): prevPos = pp - mv*0.333, currPos = pp + mv*0.667
+    //   TRIPLE 2/3 (tFraction=0.667): prevPos = pp - mv*0.667, currPos = pp + mv*0.333
+    float tF = clamp(p.tFraction, 0.0, 1.0);
+    vec2 prevOff = mv * tF;
+    vec2 currOff = mv * (1.0 - tF);
+    vec2 prevUV = (pp - prevOff + 0.5) / dims;
+    vec2 currUV = (pp + currOff + 0.5) / dims;
+    vec3 prevSample = sampleBilinearPrev(prevUV);
+    vec3 currSample = sampleBilinearCurr(currUV);
+
+    vec2 prevPos = pp - prevOff;
+    vec2 currPos = pp + currOff;
+    vec2 lo = vec2(0.5, 0.5);
+    vec2 hi = vec2(float(p.frameWidth) - 0.5, float(p.frameHeight) - 0.5);
+    bool prevValid = all(greaterThanEqual(prevPos, lo)) && all(lessThan(prevPos, hi));
+    bool currValid = all(greaterThanEqual(currPos, lo)) && all(lessThan(currPos, hi));
+
+    vec3 result;
+    if (prevValid && currValid) {
+        if (p.blendFactor < -1.5) {
+            // §B-quality (c1) 2026-05-06 — Quality adaptive blend (port of
+            // d3d11 Generic FRUC Quality preset).  Forward/backward MV
+            // self-consistency → confidence-weighted blend → bigMotion bias
+            // → luma-gap catastrophic backstop.  Skip the 2 extra sampleMV
+            // calls when |mv| < 2 px (weight ≈ 0.5 anyway, both warps land
+            // near-identical).
+            float weight = (dot(mv, mv) < 4.0) ? 0.5
+                                                : computeAdaptiveWeight(pp, mv);
+            result = mix(prevSample, currSample, weight);
+            // luma-gap catastrophic backstop (same as Balanced+Quality on d3d11)
+            // §B-DUMP-LUMA 2026-05-07 — was b1 (full bias to curr at 25%+
+            // luma gap), which collapsed all bright sparkle / high-contrast
+            // edges back to currSample → user sees "interp = real_N" for
+            // exactly the visually-interesting pixels.  Cap at 0.5 so worst
+            // case keeps half-strength midpoint blend, restoring visible FRUC.
+            const vec3 YC1 = vec3(0.299, 0.587, 0.114);
+            float lg1 = abs(dot(prevSample, YC1) - dot(currSample, YC1));
+            float b1 = smoothstep(0.05, 0.25, lg1) * 0.5;
+            result = mix(result, currSample, b1);
+        } else if (p.blendFactor >= 0.0) {
+            // §B-quality (c0) 2026-05-06 — fixed blend, no luma-gap bias.
+            // Cheap-adaptive 對 testufo 純水平 motion 視覺上會「上下抖動」：
+            // luma-gap 大的邊緣 pixel 直接 = currSample，序列變
+            // [F0, F1≈I0, F1, F2≈I1, F2, ...] → real frame stutter.
+            // 純 mix(prev, curr, 0.5) 在邊緣會 ghost 但不抖。
+            result = mix(prevSample, currSample, p.blendFactor);
+        } else {
+            // Balanced "cheap adaptive": tFraction base weight + luma-gap bias toward currSample.
+            // §B-DUMP-LUMA 2026-05-07 — same fix as Quality path: cap luma
+            // bias at 0.5 so high-contrast moving pixels still get half-
+            // strength midpoint blend rather than collapsing to currSample.
+            float w = tF;
+            const vec3 YC = vec3(0.299, 0.587, 0.114);
+            float lg = abs(dot(prevSample, YC) - dot(currSample, YC));
+            float b = smoothstep(0.05, 0.25, lg) * 0.5;
+            vec3 blended = mix(prevSample, currSample, w);
+            result = mix(blended, currSample, b);
+        }
+    } else {
+        result = prevValid ? prevSample
+               : (currValid ? currSample : sameCurr);
+    }
+
+    // §J.3.e.2.i.13 (v1.4.74) — Edge-fade triggered by MV **gradient**, not magnitude.
+    //
+    // 為什麼之前 v1.4.72 magnitude-based 完全沒效：mosaic 不是出在「高速 MV
+    // 區域」，而是出在 MV 不連續區域 (foreground/background boundary, occlusion).
+    // 物體在畫面中均速大幅度移動 (|MV| 大但連續) 完全沒有 mosaic — warp 把
+    // 整個物體一致位移就好。mosaic 出現在 8×8 block-match 取樣對應到的物體
+    // 邊緣：邊緣這側 block 取了物體 MV、那側 block 取了背景 MV，sampleMV
+    // 用 edge-aware pick 後仍會在 8-pixel 步階上看到 step-function texture
+    // misalignment → 視覺上就是方塊狀 mosaic.
+    //
+    // 正確判據：4-neighbor MV **gradient** (max squared diff to 4 cardinal
+    // neighbors).  高 gradient ⟺ 跨越 motion boundary ⟺ warp 出 mosaic 的
+    // 危險區域。在這些區域 fade 朝 **no-MV crossfade** = mix(prev[pp], curr[pp], tF)
+    // — 同位置 prev/curr 時間插值，有 soft ghost 但絕無方塊。Tradeoff 是
+    // motion boundary 處看起來會「糊一圈」而非「整齊但抖動的方塊」，視覺
+    // 上後者刺眼很多。
+    //
+    // smoothstep(8, 64, mvGradSqMax) ramp:
+    //   max neighbor diff² < 8   (|Δmv| < 2.83 px)  → α=0    (warp 全強)
+    //   max neighbor diff² > 64  (|Δmv| > 8 px)     → α=0.85 (近全 crossfade)
+    //   in between                                 → smooth
+    // 0.85 max 是 aggressive tuning：要完全切到 1.0 會在乾淨 ME 邊緣失去
+    // FRUC 動作平滑感，留 15% warp 維持一些連續性。閾值 8 (= 2.83 px L2)
+    // 跟 sampleMV 的 EDGE_AWARE_MV_THRESHOLD=8.0 對齊：sampleMV pick 切換
+    // 跟 warp crossfade 切換同步發生。
+    float bs = float(p.mvBlockSize);
+    int blockX = int(float(px) / bs);
+    int blockY = int(float(py) / bs);
+    vec2 mvC4 = vec2(loadMVRaw(blockX,     blockY    )) * 0.5;
+    vec2 mvL4 = vec2(loadMVRaw(blockX - 1, blockY    )) * 0.5;
+    vec2 mvR4 = vec2(loadMVRaw(blockX + 1, blockY    )) * 0.5;
+    vec2 mvU4 = vec2(loadMVRaw(blockX,     blockY - 1)) * 0.5;
+    vec2 mvD4 = vec2(loadMVRaw(blockX,     blockY + 1)) * 0.5;
+    vec2 dL4 = mvC4 - mvL4;
+    vec2 dR4 = mvC4 - mvR4;
+    vec2 dU4 = mvC4 - mvU4;
+    vec2 dD4 = mvC4 - mvD4;
+    float mvGradSqMax = max(max(dot(dL4, dL4), dot(dR4, dR4)),
+                            max(dot(dU4, dU4), dot(dD4, dD4)));
+
+    vec3 prevAtPP    = fetchPrevRGB(int(px), int(py));
+    vec3 crossfadeNoMv = mix(prevAtPP, sameCurr, tF);
+    float edgeFade   = 0.85 * smoothstep(p.edgeMvThreshold,
+                                         p.edgeMvThreshold * p.edgeMvThreshold,
+                                         mvGradSqMax);
+    result = mix(result, crossfadeNoMv, edgeFade);
+
+    // §J.3.e.2.i.15 (v1.4.80) — Temporal coherence fade.
+    //
+    // 觀察：v1.4.74 spatial gradient-fade (above) 只看「同一幀內 4-neighbor MV
+    // 突變」當 occlusion proxy.  使用者目測「mosaic 大幅減少但仍殘留」— 仍
+    // 殘留是因為某些 block 在 spatial 上同 neighbor 一致 (MV gradient 低)
+    // 但實際是 disocclusion / 新出現物體 boundary，spatial 抓不到.
+    //
+    // v1.4.80 加 temporal trigger：比較 same block 在當前幀 vs 上一幀的
+    // forward MV.  正常移動 motion 連續變化幅度小 (|Δmv_t| < 1px / frame);
+    // 物體剛進畫面 / motion 突變 / occlusion 等 boundary 區，|Δmv_t| 變
+    // 大 (> 2px). 在這些 block 加額外 fade 朝 crossfadeNoMv (= 同 spatial
+    // fade 的 fade target,「no-MV 時間插值」soft ghost 無 mosaic).
+    //
+    // 兩個 fade 互補 (spatial + temporal)，max 都不到 1.0 所以乾淨 block
+    // 仍保留大部分 warp 結果. 因為都 fade 到同一 crossfadeNoMv target，
+    // 視覺上不會「閃」(target 一致, 只是 alpha 不同).
+    //
+    // smoothstep(2, 8, tempDistSq) ramp:
+    //   |Δmv_t|² < 2  (|Δmv| < 1.4 px / frame)   → α=0   (no fade)
+    //   |Δmv_t|² > 8  (|Δmv| > 2.83 px / frame)  → α=0.7 (70% crossfade)
+    //   between                                   → smooth
+    // 0.7 max < 0.85 (spatial)，因為 temporal 是「proxy of a proxy」，較
+    // 寬鬆避免靜止物體 stutter 觸發 fade.
+    //
+    // 0 dispatch / 0 new buffer (m_FrucPrevMvBuf 已配置且 ME shader 已用
+    // 它當 temporal predictor; warp 只多 1 個 binding 指向同 buffer).
+    // hasTemporalMv=0 時 (e.g. 第一幀 prev MV 還沒 populate) 跳過此 fade.
+    if (p.hasTemporalMv != 0u) {
+        // mv 此時是 +motion_direction (line ~1845 `mv = -mv;` 已 flip).
+        // samplePrevMV 回傳 stored convention (= -motion_direction), 要再
+        // flip 才能跟 mv 比.
+        vec2 mvPrevFrame = -samplePrevMV(pp);  // → +motion_direction
+        vec2 tempDiff    = mv - mvPrevFrame;
+        float tempDistSq = dot(tempDiff, tempDiff);
+        float tempFade   = 0.7 * smoothstep(2.0, 8.0, tempDistSq);
+        result = mix(result, crossfadeNoMv, tempFade);
+    }
+
+    // §J.3.e.2.i.17 (v1.4.82) — True bidirectional occlusion-mask fade.
+    //
+    // 對比 v1.4.80 temporal (跨幀 MV 變化) — 此處比較 SAME-FRAME forward 跟
+    // backward MV，直接抓 occlusion / disocclusion.  Forward (stored: -motion)
+    // 跟 backward (stored: +motion) 一致時相加 ≈ 0; 不一致表示 ME 對該 block
+    // 失敗 (typical at scene-edge / new-object reveal).
+    //
+    // `mv` 已是 +motion_direction (line ~1845 flip). sampleBwdMV 回傳 stored
+    // = +motion_direction (no extra flip needed). Consistent: mv ≈ bwd.
+    //
+    // smoothstep(2, 12, occlusionDistSq) ramp:
+    //   |fwd_flipped - bwd|² < 2  (≈1.4 px error)   → α=0   (full warp)
+    //   |fwd_flipped - bwd|² > 12 (≈3.5 px error)   → α=0.85 (近全 crossfade)
+    // 0.85 max ≥ spatial 0.85 + temporal 0.7 — occlusion 是最精確 detector,
+    // 觸發時 fade 該 dominant.
+    if (p.hasBackwardMv != 0u) {
+        vec2 bwdMV = sampleBwdMV(pp);
+        vec2 occlDiff = mv - bwdMV;
+        float occlDistSq = dot(occlDiff, occlDiff);
+        float occlFade = 0.85 * smoothstep(2.0, 12.0, occlDistSq);
+        result = mix(result, crossfadeNoMv, occlFade);
+    }
+
+    storeInterp(int(px), int(py), result);
+}

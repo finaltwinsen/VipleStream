@@ -515,7 +515,7 @@ exe 旁邊的執行元件優先於 System32 的。包內的第三方 DLL 若是�
 |---|---|
 | 新的 `.fxc` shader | `build-tools\build_moonlight_package.cmd`：`[pkg 2/5]` 區段的 `for %%F in (d3d11_vertex.fxc …)`。`.hlsl` → `.fxc` 由同一段呼叫的 `compile_d3d11_shaders.ps1` 自動重編 |
 | 新的 DLL（放在 `moonlight-qt\libs\windows\lib\x64\`） | 同檔 `[pkg 1/5]` 區段的 `for %%F in (SDL2.dll …)` |
-| 新的 DLL（其他來源，例如 NvOFFRUC、ncnn、Aftermath） | 同檔 windeployqt（`[pkg 3/5]`）之後，比照既有的 `set "XXX_DLL=…"` 加一個獨立區塊 |
+| 新的 DLL（其他來源，例如 NvOFFRUC、Aftermath） | 同檔 windeployqt（`[pkg 3/5]`）之後，比照既有的 `set "XXX_DLL=…"` 加一個獨立區塊 |
 | 新的 Sunshine 輸出檔 | `build_sunshine.cmd` 的 `[3/4]` 收集區段：`tools\` 下的 exe 加進 `for %%F in (viplestream-svc.exe …)`；主目錄的 exe 比照 `viple-splash.exe` 加 `if exist` 區塊；SC-HID driver 檔在 `for %%F in (VipleSCHid_Driver.dll …)` |
 | VC 執行元件（`vcruntime140*.dll`、`msvcp140*.dll`、`vcomp140.dll` 等） | **不用手動加**。同檔 `[pkg 4c/5]` 的 `stage_vc_runtime.ps1` 依匯入表自動複製（§4 情境 F）。新增 DLL 的區塊要放在 `[pkg 4c/5]` **之前**，它才掃得到 |
 | 新的、我們自己產出、要進 Windows 發行包的 exe／dll | 打包清單加完之後，把**檔名**加進 `build-tools\sign_artifacts.cmd` 的白名單。第三方（含 DXVK `d3d11.dll`／`dxgi.dll`、OpenComposite `vrclient_x64.dll`）、`vigembus_installer.exe`、`VipleSCHid_Driver.dll` 不要加。見 §10 |
@@ -564,14 +564,7 @@ arm64 Flatpak 的 release 一定要，見 §8）。建完核對產物版號和 `
 
 **Client（`build-appimage-native.sh`）前置**：
 - `qmake6`、`linuxdeploy`（含 Qt plugin）要在 `PATH` 上。
-- ncnn 的安裝位置由 qmake 變數 **`NCNN_PREFIX`** 決定（M2a 的 F8 起 `app.pro` 真的讀它；沒傳時預設 `/usr/local`，
-  和舊行為相同）。腳本傳 `NCNN_PREFIX`（預設 `~/.local/ncnn`），`app.pro` 用它設 `-I<prefix>/include` 與
-  `-L<prefix>/lib -lncnn`；腳本同時用它設 `LD_LIBRARY_PATH`，讓 linuxdeploy 找到並打包 `libncnn.so`。qmake 印出
-  `NCNN found at <prefix>` 就是找到了。有開 libplacebo 卻找不到 `<prefix>/include/ncnn/mat.h` 時，qmake 直接以
-  `error()` 停下並指向 `NCNN_PREFIX`（`plvk.cpp`、`vkfruc.cpp`、`rife_native_vk.cpp` 無條件引用 ncnn），不會再噴一長串
-  include 錯誤。M2a 以前 `app.pro` 只看 `/usr/local`，是靠 builder 上 `/usr/local` 的 symlink 才建得起來。
-- `vkfruc.cpp` 還會 include `<ncnn/stb_image_write.h>`，但原始碼建的 ncnn 不會安裝這個標頭；要另外裝
-  `libstb-dev`，做法見 `app.pro` 裡 §K.X 那段註解。
+- `ncnn` 已於 2026-12-21 移除（§NO-RIFE）：不再需要 `NCNN_PREFIX`、`libncnn.so` 或 `libstb-dev`（`stb_image_write.h` 已內建於 `ffmpeg-renderers/`，`VkFrucRenderer` 的 compute shader 已預編進 `vkfruc_shaders_spv.h`）。
 - 連結的是真正的 SDL2（不是 sdl2-compat），腳本會把它打包進 AppImage。
 - 以 `DEFINES+=VIPLE_MPQUIC` 建置，所以 `Sunshine/third-party/picoquic`（submodule）要先初始化，
   而且 `Sunshine/third-party/picoquic/build/` 裡要有 picoquic／picotls 靜態庫（`app.pro` 的 `PICOQUIC_BUILD`，
@@ -607,7 +600,7 @@ arm64 Flatpak 的 release 一定要，見 §8）。建完核對產物版號和 `
 
 | 變數 | 預設 | 用途／誰會傳 |
 |---|---|---|
-| `NCNN_PREFIX` | `/usr/local` | ncnn 安裝前綴，`-I`、`-L` 都指到它。AppImage 腳本傳 `~/.local/ncnn`，Flatpak 傳 `/app` |
+| `NCNN_PREFIX` | （已移除） | §NO-RIFE（2026-12-21）起不再使用 |
 | `PICOQUIC_BUILD` | `Sunshine/third-party/picoquic/build` | `libpicoquic-core` 所在的 picoquic build 目錄（`DEFINES+=VIPLE_MPQUIC` 時才用）。Flatpak 傳沙箱內自建的目錄 |
 | `PICOTLS_LIBDIR` | `$$PICOQUIC_BUILD/_deps/picotls-build` | picotls 靜態庫目錄。`picotls-fusion` 只在這裡有 `libpicotls-fusion.a` 或 `picotls-fusion.lib` 時才連（aarch64 沒有），連結順序維持 openssl → core → fusion → minicrypto |
 | `PICOQUIC_DIR` | `Sunshine/third-party/picoquic/picoquic` | picoquic 原始碼目錄，`moonlight-common-c.pro` 讀（include 路徑與 Windows 的 `wintimeofday.c`） |

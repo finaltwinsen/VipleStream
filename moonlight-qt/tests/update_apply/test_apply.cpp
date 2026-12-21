@@ -474,7 +474,7 @@ void testEntryNames()
     CHECK(sanitizeEntryName("qml/QtQuick/Controls/qmldir", &rel, &isDir) && rel == L"qml\\QtQuick\\Controls\\qmldir");
     CHECK(sanitizeEntryName("platforms/", &rel, &isDir) && rel == L"platforms" && isDir);
     CHECK(sanitizeEntryName("a\\b.dll", &rel, &isDir) && rel == L"a\\b.dll");
-    CHECK(sanitizeEntryName("rife-v4.25-lite/flownet.param", &rel, &isDir));
+    CHECK(sanitizeEntryName("subdir-v1.0/sample.param", &rel, &isDir));
     CHECK(sanitizeEntryName("\xE6\x96\xB0.txt", &rel, &isDir) && rel == L"\x65B0.txt");
     const char* bad[] = {
         "", "/", "../evil.dll", "a/../../evil.dll", "..\\evil.dll", "a/..", "./a", "a//b",

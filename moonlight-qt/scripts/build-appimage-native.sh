@@ -15,15 +15,7 @@ set -u
 # Patch 1: run bundled-tool AppImages without FUSE.
 export APPIMAGE_EXTRACT_AND_RUN=1
 
-# Patch 3: ncnn (Vulkan EP) is mandatory for the Linux libplacebo render path
-# (plvk.cpp/vkfruc.cpp include ncnn unconditionally). /usr/local is not writable
-# without sudo, so ncnn is installed to a user prefix and passed via NCNN_PREFIX
-# (app.pro honors it). LD_LIBRARY_PATH lets linuxdeploy's ldd find+bundle libncnn.so.
-# M2a 以前 app.pro 其實沒讀 NCNN_PREFIX，是靠 builder 上 /usr/local 的 symlink 才建得起來；
-# 現在 app.pro 真的用它（-I/-L 指到這個 prefix）。
-NCNN_PREFIX="${NCNN_PREFIX:-$HOME/.local/ncnn}"
-# no trailing ":" when LD_LIBRARY_PATH is unset (an empty element means the current directory)
-export LD_LIBRARY_PATH="$NCNN_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+# Patch 3: §NO-RIFE（2026-12-21）— RIFE／ncnn 已移除，不再需要 NCNN_PREFIX 與 libncnn.so。
 
 BUILD_CONFIG="release"
 
@@ -100,7 +92,7 @@ mkdir -p $INSTALLER_FOLDER
 
 echo Configuring the project
 pushd $BUILD_FOLDER
-qmake6 $SOURCE_ROOT/moonlight-qt.pro CONFIG+=disable-wayland CONFIG+=disable-libdrm PREFIX=$DEPLOY_FOLDER/usr NCNN_PREFIX=$NCNN_PREFIX DEFINES+=APP_IMAGE DEFINES+=VIPLE_MPQUIC || fail "Qmake failed!"
+qmake6 $SOURCE_ROOT/moonlight-qt.pro CONFIG+=disable-wayland CONFIG+=disable-libdrm PREFIX=$DEPLOY_FOLDER/usr DEFINES+=APP_IMAGE DEFINES+=VIPLE_MPQUIC || fail "Qmake failed!"
 popd
 
 echo Compiling Moonlight in $BUILD_CONFIG configuration
@@ -135,16 +127,7 @@ strip --strip-debug "$APP_BIN" || fail "strip --strip-debug failed!"
 echo "  $APP_BIN: $((BIN_SIZE_BEFORE / 1048576)) MiB -> $(( $(stat -c %s "$APP_BIN") / 1048576 )) MiB; unstripped copy in $DEBUG_FILE"
 ls -1t "$DEBUG_DIR"/*.unstripped 2>/dev/null | tail -n +6 | xargs -r rm -f
 
-# §SLIM-2 L2：flownet.bin 不內附（app.pro 只安裝 flownet.param，執行期由 ModelFetcher 下載並驗 sha256）。
-# 這裡只是防呆：app.pro 改回去或別的步驟又帶進來時，不要默默多 10 MB。
-RIFE_DIR="$DEPLOY_FOLDER/usr/share/VipleStream/rife-v4.25-lite"
-[ -f "$RIFE_DIR/flownet.param" ] || fail "flownet.param missing in $RIFE_DIR - RIFE FRUC would be disabled"
-# 審查 11-21：-e 在符號連結壞掉（目標不存在）時為假，會漏刪；-L 補上這種連結。刪不掉要中止，不能把 flownet.bin 留進包裝。
-p="$RIFE_DIR/flownet.bin"
-if [ -e "$p" ] || [ -L "$p" ]; then
-    echo "[WARN] flownet.bin was installed into the AppDir - removing (it is lazy-fetched at runtime)"
-    rm -f "$p" || fail "failed to remove $p"
-fi
+# §NO-RIFE（2026-12-21）：已移除 RIFE 模型安裝與 flownet.param／flownet.bin 檢查。
 
 # Patch 4: metainfo 檔名與 <id> 已對齊（viplestream.appdata.xml / <id>viplestream</id>，
 # §K.4-DESKTOP-ID），但 <id> 非 reverse-DNS 仍會被 appstreamcli validate 警告，

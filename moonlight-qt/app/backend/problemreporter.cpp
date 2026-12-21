@@ -339,7 +339,6 @@ QString frucSummary(const StreamingPreferences* prefs)
     switch (prefs->frucBackend) {
     case StreamingPreferences::FB_GENERIC: return QStringLiteral("On (Generic)");
     case StreamingPreferences::FB_NVIDIA_OF: return QStringLiteral("On (NVOF)");
-    case StreamingPreferences::FB_NCNN: return QStringLiteral("On (NCNN)");
     case StreamingPreferences::FB_SERVER_ASSIST: return QStringLiteral("On (Server-Assist)");
     case StreamingPreferences::FB_SERVER_ASSIST_LL: return QStringLiteral("On (Server-Assist-LL)");
     }

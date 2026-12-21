@@ -47,15 +47,11 @@
 #define SER_VKFRUCNVOF  "vkfrucEnableNvOf"   // §B-NVOF UI 整合
 #define SER_VKFRUCTRIPLE "vkfrucEnableTriple" // §B2 UI 整合
 #define SER_VKFRUCPASSIVE "vkfrucPassiveMode" // §R2-γ 主動/被動補幀切換
-#define SER_VKFRUCRIFEB  "vkfrucEnableNativeRife"   // §J.3.e.X Path β UI 整合
-#define SER_VKFRUCRIFEDIM "vkfrucNativeRifeInferDim" // β infer dim (/128 aligned)
 // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測結果 cache。process 啟動時 vkfruc.cpp
-// 透過 StreamingPreferences::get() 寫入這三個 field 並 save()，下一次啟動
-// 讀 cache 跳過 benchmark（GPU name 沒變的話）。
+// 透過 StreamingPreferences::get() 寫入這三個 field 並 save()。
 #define SER_VKFRUC_DETECTED_TIER     "vkfrucDetectedTier"
 #define SER_VKFRUC_DETECTED_GPU_NAME "vkfrucDetectedGpuName"
 #define SER_VKFRUC_BENCHMARK_NS      "vkfrucBenchmarkNs"
-#define SER_VKFRUC_RIFE_AUTO_TIER    "vkfrucRifeAutoTier"
 #define SER_VKFRUC_EDGE_MV_THRESHOLD "vkfrucEdgeMvThreshold"  // §β.11.b
 #define SER_DESIGNVARIANT "designVariant"
 #define SER_APPSORTMODE "appSortMode"
@@ -119,7 +115,7 @@
 
 // §FLAT-FRUC-SRV-AUTO（2026-12-02）：3＝補幀方式預設改「主機協力（內插）」。
 // 舊版（<3）的 0 是當時的預設 Generic，無法區分「沒設過」與「手動選 Generic」，
-// 因此只把值仍是舊預設 0 的設定遷移；手動選過 NVOF／NCNN／server 等其他方式的一律保留（DirectML 已移除，見 migrateFrucBackend）。
+// 因此只把值仍是舊預設 0 的設定遷移；手動選過 NVOF／server 等其他方式的一律保留（DirectML 與 NCNN/RIFE 已移除，見 migrateFrucBackend）。
 #define CURRENT_DEFAULT_VER 3
 
 static StreamingPreferences* s_GlobalPrefs;
@@ -289,35 +285,12 @@ void StreamingPreferences::reload()
     vkfrucEnableNvOf   = settings.value(SER_VKFRUCNVOF, true).toBool();
     vkfrucEnableTriple = settings.value(SER_VKFRUCTRIPLE, false).toBool();
     vkfrucPassiveMode  = settings.value(SER_VKFRUCPASSIVE, false).toBool();
-    // §J.3.e.X Path β — opt-in default-OFF.  Beta feature.  Original
-    // 30-60s VK_ERROR_DEVICE_LOST was overlay-resize use-after-free in
-    // drainOverlayStash; fixed 2026-05-08 (β.6 vkDeviceWaitIdle before
-    // destroying old VkImage on dim change).  Quality dramatically better
-    // than block-match (5/5 score 0.95 ≈ perfect midpoint vs 0%).
-    vkfrucEnableNativeRife    = settings.value(SER_VKFRUCRIFEB, false).toBool();
-    // §J.3.e.X Path β H.3 (2026-05-10) — default lowered 256 → 128.  Empirical
-    // measurement on RTX 3060 Laptop (representative mid-range mobile GPU):
-    //   inferDim=256 → compute_gpu_total = 19.8ms > 16.7ms slot → fps drops
-    //                  to 45 (target 120) + p99 28ms judder.  Net體感比關
-    //                  RIFE 還差.
-    //   inferDim=128 → chain ~10ms fits budget, fps 76 (still under target
-    //                  but stable), quality 接近 ME (down ratio 15× too aggressive).
-    // 256 仍可由 RTX 4070+ 使用者手動 opt-in.  Higher dims listed in
-    // SettingsView.qml ComboBox.  See plan §J for full diagnosis chain.
-    vkfrucNativeRifeInferDim  = settings.value(SER_VKFRUCRIFEDIM, 128).toInt();
-    if (vkfrucNativeRifeInferDim < 128 || vkfrucNativeRifeInferDim > 1024 || (vkfrucNativeRifeInferDim % 128) != 0) {
-        vkfrucNativeRifeInferDim = 128;  // §REVIEW-1111（第二輪）：只接受 128 的倍數
-    }
     // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測結果 cache 讀回。default
-    // VGT_UNKNOWN 表示「尚未偵測」，vkfruc.cpp 啟動時若見此值就跑一次
-    // heuristic + benchmark 再寫回 QSettings (via save())。
+    // VGT_UNKNOWN 表示「尚未偵測」。
     vkfrucDetectedTier     = static_cast<VkfrucGpuTier>(
         settings.value(SER_VKFRUC_DETECTED_TIER, static_cast<int>(VGT_UNKNOWN)).toInt());
     vkfrucDetectedGpuName  = settings.value(SER_VKFRUC_DETECTED_GPU_NAME, QString()).toString();
     vkfrucBenchmarkNs      = settings.value(SER_VKFRUC_BENCHMARK_NS, qint64(0)).toLongLong();
-    // §J.3.e.2.i.11 (v1.4.69) — auto-tier 啟用開關 default true.  新使用者
-    // 跟升級者 default 都走 auto-tier；要手動 override 用 UI (v1.4.70) 關.
-    vkfrucRifeAutoTier     = settings.value(SER_VKFRUC_RIFE_AUTO_TIER, true).toBool();
     vkfrucEdgeMvThreshold  = settings.value(SER_VKFRUC_EDGE_MV_THRESHOLD, 8.0f).toFloat();
     designVariant = static_cast<DesignVariant>(settings.value(SER_DESIGNVARIANT, static_cast<int>(DV_SAFE)).toInt());
     // VipleStream H Phase 2.2: default to ASM_RECENT so users see their
@@ -475,8 +448,8 @@ void StreamingPreferences::reload()
         }
     }
 
-    // §NO-DML（2026-12-14）：DirectML 補幀已移除。不掛在 defaultVer 底下、每次都檢查：舊版降級再升級、
-    // 或手動改設定檔都可能再寫回 2。轉換後的值在下次 save() 寫回設定。
+    // §NO-DML（2026-12-14）、§NO-RIFE（2026-12-21）：DirectML 與 NCNN/RIFE 補幀已移除。不掛在 defaultVer 底下、每次都檢查：
+    // 舊版降級再升級、或手動改設定檔都可能再寫回 2 或 3。轉換後的值在下次 save() 寫回設定。
     frucBackend = migrateFrucBackend(static_cast<int>(frucBackend), rendererSelection, true);
 
     // Fixup VCC value to the new settings format with codec and HDR separate
@@ -486,10 +459,9 @@ void StreamingPreferences::reload()
     }
 }
 
-// §NO-DML：轉換規則在 frucbackendmigrate.h（純邏輯、有單元測試）；這裡確認常數跟 enum 對得上。
+// §NO-DML／§NO-RIFE：轉換規則在 frucbackendmigrate.h（純邏輯、有單元測試）；這裡確認常數跟 enum 對得上。
 static_assert(FrucBackendMigrate::kGeneric == StreamingPreferences::FB_GENERIC, "frucBackend 0");
 static_assert(FrucBackendMigrate::kNvidiaOf == StreamingPreferences::FB_NVIDIA_OF, "frucBackend 1");
-static_assert(FrucBackendMigrate::kNcnn == StreamingPreferences::FB_NCNN, "frucBackend 3");
 static_assert(FrucBackendMigrate::kServerAssist == StreamingPreferences::FB_SERVER_ASSIST, "frucBackend 4");
 static_assert(FrucBackendMigrate::kServerAssistLl == StreamingPreferences::FB_SERVER_ASSIST_LL, "frucBackend 5");
 
@@ -497,8 +469,11 @@ StreamingPreferences::FrucBackend StreamingPreferences::migrateFrucBackend(int s
 {
     const int migrated = FrucBackendMigrate::migrate(stored, renderer == RS_VULKAN);
     if (logChange && migrated != stored) {
+        const char* reason = (stored == FrucBackendMigrate::kRemovedDirectMl) ? " (DirectML, removed)" :
+                             (stored == FrucBackendMigrate::kRemovedNcnn)     ? " (NCNN, removed)" :
+                                                                                " (unknown)";
         qInfo().nospace() << "[VIPLE-FRUC-MIGRATE] frucBackend=" << stored
-                          << (stored == FrucBackendMigrate::kRemovedDirectMl ? " (DirectML, removed)" : " (unknown)")
+                          << reason
                           << " -> " << migrated
                           << (migrated == FB_GENERIC ? " (Generic; Vulkan renderer)" : " (server-assisted)");
     }
@@ -707,13 +682,10 @@ QVariantMap StreamingPreferences::settingsMap() const
     kv.insert(SER_VKFRUCNVOF, vkfrucEnableNvOf);
     kv.insert(SER_VKFRUCTRIPLE, vkfrucEnableTriple);
     kv.insert(SER_VKFRUCPASSIVE, vkfrucPassiveMode);
-    kv.insert(SER_VKFRUCRIFEB, vkfrucEnableNativeRife);
-    kv.insert(SER_VKFRUCRIFEDIM, vkfrucNativeRifeInferDim);
     // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測結果 cache 寫入。
     kv.insert(SER_VKFRUC_DETECTED_TIER, static_cast<int>(vkfrucDetectedTier));
     kv.insert(SER_VKFRUC_DETECTED_GPU_NAME, vkfrucDetectedGpuName);
     kv.insert(SER_VKFRUC_BENCHMARK_NS, vkfrucBenchmarkNs);
-    kv.insert(SER_VKFRUC_RIFE_AUTO_TIER, vkfrucRifeAutoTier);
     kv.insert(SER_VKFRUC_EDGE_MV_THRESHOLD, vkfrucEdgeMvThreshold);
     kv.insert(SER_DESIGNVARIANT, static_cast<int>(designVariant));
     kv.insert(SER_APPSORTMODE, static_cast<int>(appSortMode));

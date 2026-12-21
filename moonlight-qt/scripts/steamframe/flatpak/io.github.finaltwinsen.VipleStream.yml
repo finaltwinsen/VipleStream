@@ -8,7 +8,7 @@
 #   bash moonlight-qt/scripts/build-steamframe.sh --arch aarch64 --flavor dev
 #
 # 範本是 Flathub 的 com.moonlight_stream.Moonlight（master 234fb653）。和範本的差異：
-#   - 多 ncnn、openxr-loader、picoquic＋picotls（viplestream 模組內建）；
+#   - 多 openxr-loader、picoquic＋picotls（viplestream 模組內建）；
 #   - 不建 libdecor（freedesktop 25.08 runtime 已內建）；
 #   - libplacebo 用 v7.360.1（API 360，和 Windows prebuilt、builder 系統版相同；沒有
 #     VK_KHR_internally_synchronized_queues，所以不需要 Flathub 的 gamescope 補丁）；
@@ -21,7 +21,7 @@
 # 規則：
 #   - 每個 git 來源都 pin commit；tag／分支只寫在註解（commit 才是事實）。
 #   - 模組順序：最常改動的放後面。flatpak-builder 的快取是逐模組串接的，前面任何一個
-#     模組變動，後面全部重建（qemu 下 ncnn 一次就是好幾個小時）。
+#     模組變動，後面全部重建（qemu 下 FFmpeg 一次就是很久）。
 #   - 各依賴模組的授權檔由 flatpak-builder 自動裝到 /app/share/licenses/<app-id>/<module>/；
 #     viplestream 模組另外手動補 moonlight-qt、picoquic、picotls 的授權（build-viplestream.sh）。
 
@@ -89,35 +89,7 @@ cleanup:
   - '*.la'
 
 modules:
-  # ncnn：RIFE／FRUC 的 Vulkan 推論。runtime 沒有；app 的 libplacebo 路徑（plvk、vkfruc、
-  # rife_native_vk）無條件引用 ncnn。版本與 builder 現用的 ~/.local/ncnn 相同（20250503）。
-  # full-source zip 沒有頂層目錄，預設的 strip-components: 1 會讓 src/、glslang/ 的
-  # CMakeLists.txt 和頂層撞名而失敗，所以必須是 0。NCNN_VERSION 明寫，否則 ncnn 用建置
-  # 當天日期當版號（libncnn.so.1.0.<日期>，不可重現）。
-  - name: ncnn
-    buildsystem: cmake-ninja
-    builddir: true
-    config-opts:
-      - -DCMAKE_BUILD_TYPE=Release
-      - -DNCNN_VERSION=20250503
-      - -DNCNN_VULKAN=ON
-      - -DNCNN_SIMPLEVK=OFF
-      - -DNCNN_SYSTEM_GLSLANG=OFF
-      - -DNCNN_SHARED_LIB=ON
-      - -DNCNN_BUILD_TOOLS=OFF
-      - -DNCNN_BUILD_EXAMPLES=OFF
-      - -DNCNN_BUILD_BENCHMARK=OFF
-      - -DNCNN_BUILD_TESTS=OFF
-      - -DNCNN_PYTHON=OFF
-    # vkfruc.cpp 需要 ncnn/stb_image_write.h，但 ncnn 的安裝清單沒有它。post-install 的
-    # 工作目錄是 _flatpak_build，一律用 FLATPAK_BUILDER_BUILDDIR（模組根目錄）的絕對路徑。
-    post-install:
-      - 'install -Dm644 "$FLATPAK_BUILDER_BUILDDIR/src/stb_image_write.h" /app/include/ncnn/stb_image_write.h'
-    sources:
-      - type: archive
-        url: https://github.com/Tencent/ncnn/releases/download/20250503/ncnn-20250503-full-source.zip
-        sha256: 'b3190d1b6beae3aac30fa99f4d3fd89a2b47a010b888d2d2389189784743a690'
-        strip-components: 0
+  # §NO-RIFE（2026-12-21）：ncnn 模組已隨 RIFE／NCNN 補幀移除。
 
   # SDL3＋sdl2-compat：app 只用 SDL2 API；和 Windows（sdl2-compat over SDL3）同一套行為。
   # runtime 內建的 SDL3 3.2.30 太舊（Flathub 維護者 #69：Moonlight 常需要最新 SDL 修 bug）。

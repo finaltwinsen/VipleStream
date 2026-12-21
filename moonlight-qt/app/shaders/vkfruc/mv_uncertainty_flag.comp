@@ -1,0 +1,62 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 0) readonly  buffer FwdMV     { int data[];  } fwdMV;
+layout(binding = 1) readonly  buffer BwdMV     { int data[];  } bwdMV;
+layout(binding = 2) writeonly buffer FlagBuf   { uint data[]; } flagBuf;
+
+layout(push_constant) uniform Params {
+    uint mvWidth;
+    uint mvHeight;
+    uint _pad0;
+    uint _pad1;
+} p;
+
+ivec2 loadFwdMV(int bx, int by) {
+    bx = clamp(bx, 0, int(p.mvWidth)  - 1);
+    by = clamp(by, 0, int(p.mvHeight) - 1);
+    int idx = (by * int(p.mvWidth) + bx) * 2;
+    return ivec2(fwdMV.data[idx], fwdMV.data[idx + 1]);
+}
+ivec2 loadBwdMV(int bx, int by) {
+    bx = clamp(bx, 0, int(p.mvWidth)  - 1);
+    by = clamp(by, 0, int(p.mvHeight) - 1);
+    int idx = (by * int(p.mvWidth) + bx) * 2;
+    return ivec2(bwdMV.data[idx], bwdMV.data[idx + 1]);
+}
+
+void main() {
+    uint bx = gl_GlobalInvocationID.x;
+    uint by = gl_GlobalInvocationID.y;
+    if (bx >= p.mvWidth || by >= p.mvHeight) return;
+
+    // (1) fwd + bwd consistency.  Stored convention: fwd = -motion, bwd = +motion,
+    // consistent: fwd + bwd ≈ 0.  Larger = ME failed (occlusion).
+    vec2 fwd = vec2(loadFwdMV(int(bx), int(by))) * 0.5;
+    vec2 bwdv = vec2(loadBwdMV(int(bx), int(by))) * 0.5;
+    vec2 consistDiff = fwd + bwdv;
+    float consistSq = dot(consistDiff, consistDiff);
+
+    // (2) 4-neighbor MV gradient max (forward only).
+    vec2 mvL = vec2(loadFwdMV(int(bx) - 1, int(by)    )) * 0.5;
+    vec2 mvR = vec2(loadFwdMV(int(bx) + 1, int(by)    )) * 0.5;
+    vec2 mvU = vec2(loadFwdMV(int(bx),     int(by) - 1)) * 0.5;
+    vec2 mvD = vec2(loadFwdMV(int(bx),     int(by) + 1)) * 0.5;
+    vec2 dL = fwd - mvL;
+    vec2 dR = fwd - mvR;
+    vec2 dU = fwd - mvU;
+    vec2 dD = fwd - mvD;
+    float gradSqMax = max(max(dot(dL, dL), dot(dR, dR)),
+                          max(dot(dU, dU), dot(dD, dD)));
+
+    // §J.3.e.2.i.21 (v1.4.83) — Threshold tuning bumped (8→32 / 16→64).
+    // 之前 5-15% refine ratio 造成 4×4 fine dispatch +500us 計算鏈時間, 觸發
+    // decode latency 連鎖反應 (graphics queue 跟 FFmpeg 共用 + s_VkFrucQueueLock).
+    // 提高到 consist_sq > 32 (≈5.7 px err) OR grad_sq > 64 (≈8 px MV jump) ⟶
+    // refine ratio 預期 1-5%, 省 ~150us, 同時保留真正嚴重 occlusion / boundary
+    // 區塊的 4×4 refinement.
+    uint needRefine = (consistSq > 32.0 || gradSqMax > 64.0) ? 1u : 0u;
+
+    uint idx = by * p.mvWidth + bx;
+    flagBuf.data[idx] = needRefine;
+}

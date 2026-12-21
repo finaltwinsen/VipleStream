@@ -171,7 +171,6 @@ QMAKE_ARGS=(
 	"$ROOT/moonlight-qt/moonlight-qt.pro"
 	"PREFIX=/app"
 	"QMAKE_RPATHDIR=/app/lib"
-	"NCNN_PREFIX=/app"
 	"PICOQUIC_BUILD=$PQ_BUILD"
 	"PICOTLS_LIBDIR=$PTLS_LIBDIR"
 	"PICOQUIC_DIR=$PQ_SRC/picoquic"
@@ -279,14 +278,7 @@ chmod 644 "$INFO_OUT"
 [ -x /app/bin/viplestream ] || die "/app/bin/viplestream 不存在或不可執行（make install 的 PREFIX 不對？）"
 [ -f /app/share/applications/viplestream.desktop ] || die "找不到 viplestream.desktop（rename-desktop-file 會失敗）"
 [ -f /app/share/metainfo/viplestream.appdata.xml ] || die "找不到 viplestream.appdata.xml（rename-appdata-file 會失敗）"
-# §SLIM-2 F1：RIFE 只內附 flownet.param；flownet.bin 執行期由 ModelFetcher 下載（app.pro 的 rife_models）
-[ -f /app/share/VipleStream/rife-v4.25-lite/flownet.param ] || die "找不到 flownet.param（app.pro 的 rife_models 安裝規則改了？RIFE 補幀會停用）"
-# 審查 11-21：-e 在符號連結壞掉（目標不存在）時為假，會漏刪；-L 補上這種連結。刪不掉要中止，不能把 flownet.bin 留在 /app。
-p="/app/share/VipleStream/rife-v4.25-lite/flownet.bin"
-if [ -e "$p" ] || [ -L "$p" ]; then
-	log "WARN: flownet.bin 被裝進 /app 了（應該執行期下載），刪掉"
-	rm -f "$p" || die "刪不掉 $p"
-fi
+# §NO-RIFE（2026-12-21）：已移除 RIFE 模型（flownet.param／flownet.bin）與 libncnn 檢查。
 
 if command -v ldd >/dev/null 2>&1; then
 	LDD_OUT=$(ldd /app/bin/viplestream 2>&1)
@@ -297,9 +289,6 @@ if command -v ldd >/dev/null 2>&1; then
 	fi
 	if ! grep -q 'libopenxr_loader' <<< "$LDD_OUT"; then
 		log "WARN: viplestream 沒有連到 libopenxr_loader（CONFIG+=openxr 沒生效？xr-probe 會回 10）"
-	fi
-	if ! grep -q 'libncnn' <<< "$LDD_OUT"; then
-		log "WARN: viplestream 沒有連到 libncnn（NCNN_PREFIX=/app 沒生效？）"
 	fi
 fi
 

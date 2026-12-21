@@ -111,14 +111,12 @@ GPU. Notable picks:
 VipleStream ships built-in frame interpolation. The default on Windows and
 Linux is "Server-assisted" (the host computes motion before encoding);
 the client can also run its own engines (generic compute, NVIDIA Optical
-Flow, NCNN / Vulkan RIFE). Android uses ME/warp on the GPU. Enable in
-client Settings → "Frame interpolation". (The DirectML / ONNX engine was
+Flow). Android uses ME/warp on the GPU. Enable in client Settings →
+"Frame interpolation". (The DirectML / ONNX and RIFE / NCNN engines were
 removed in December 2026.)
 
 - **Windows desktop client**: server-assisted and generic compute run on
-  any D3D11 GPU, including integrated ones. The ML engines (NCNN / Vulkan
-  RIFE) need a stronger GPU; if one cannot fit the frame budget the client
-  falls back to generic compute.
+  any D3D11 GPU, including integrated ones.
 - **Android client**: works on Pixel 5 / Adreno 620 and equivalent
   Vulkan-capable devices. Best with 90Hz+ panels (60 fps source on 90Hz
   panel produces visible smoothness gain). On 60Hz panels the dual-mode

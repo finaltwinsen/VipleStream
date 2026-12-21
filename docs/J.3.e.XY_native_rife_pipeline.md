@@ -1,3 +1,5 @@
+> **2026-12-21 已移除（§NO-RIFE）**：RIFE／NCNN 補幀與相關程式碼已從 client 完整移除，本文件僅供歷史紀錄。
+
 # §J.3.e.X / §J.3.e.Y — 手刻 RIFE Vulkan inference pipeline
 
 `moonlight-qt/app/streaming/video/ffmpeg-renderers/rife_native_vk.{h,cpp}`

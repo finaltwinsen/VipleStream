@@ -21,7 +21,7 @@
 
 #include <cstdio>
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
 #include "streaming/video/decoder.h"                       // PDECODER_PARAMETERS + VIDEO_FORMAT_*
 #include "settings/streamingpreferences.h"                 // VideoDecoderSelection
 #include "streaming/video/ffmpeg-renderers/vkfruc.h"       // VkFrucRenderer
@@ -36,9 +36,9 @@ extern "C" {
 
 int runFrucOffline(const FrucOfflineCommandLineParser& args)
 {
-#if !defined(HAVE_LIBPLACEBO_VULKAN) || !defined(VIPLESTREAM_HAVE_NCNN)
+#if !defined(HAVE_LIBPLACEBO_VULKAN) || defined(Q_OS_ANDROID)
     (void)args;
-    fprintf(stderr, "[fruc-offline] built without HAVE_LIBPLACEBO_VULKAN + VIPLESTREAM_HAVE_NCNN — "
+    fprintf(stderr, "[fruc-offline] built without HAVE_LIBPLACEBO_VULKAN — "
                     "VkFrucRenderer unavailable on this build\n");
     return 10;
 #else

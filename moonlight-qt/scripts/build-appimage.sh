@@ -154,35 +154,18 @@ if [ -f $DEPLOY_FOLDER/usr/share/applications/viplestream.desktop ]; then
     DESKTOP_STASH=$(mktemp)
     mv $DEPLOY_FOLDER/usr/share/applications/viplestream.desktop "$DESKTOP_STASH"
 fi
-# VipleStream §K.1.fix (2026-06-20): libncnn.so.1 is built from source into a
-# non-standard prefix (~/.local/ncnn/lib, or /usr/local/lib that only ships the
-# unversioned libncnn.so without the libncnn.so.1 soname symlink), so it is NOT
-# on ldconfig's default search path.  linuxdeploy's ldd-based dependency scan
-# then aborts the whole AppImage build with
-#   "Could not find dependency: libncnn.so.1".
-# Locate libncnn.so.1 and expose its dir on LD_LIBRARY_PATH for the linuxdeploy
-# invocation ONLY (scoped, so the later appimagetool/strip steps are unaffected).
-NCNN_LIB_DIR=""
-for d in "$HOME/.local/ncnn/lib" /usr/local/lib /usr/lib /usr/lib/x86_64-linux-gnu; do
-    if [ -e "$d/libncnn.so.1" ]; then NCNN_LIB_DIR="$d"; break; fi
-done
-if [ -z "$NCNN_LIB_DIR" ]; then
-    # §REVIEW-1215 SV-R084：find 沒結果時 dirname "" 會輸出「.」，改成有找到才取目錄（找不到就維持空字串，
-    # 照舊交給 linuxdeploy 從系統路徑找）；下面的 LD_LIBRARY_PATH 也不再留空元素（空元素＝目前目錄）。
-    NCNN_LIB_FOUND=$(find "$HOME/.local" -name 'libncnn.so.1' 2>/dev/null | head -1)
-    [ -n "$NCNN_LIB_FOUND" ] && NCNN_LIB_DIR=$(dirname "$NCNN_LIB_FOUND")
-fi
+# VipleStream §NO-RIFE（2026-12-21）: ncnn has been removed; no libncnn.so.1 lookup needed.
 
 # VipleStream 2.0 §M2a（R2）：經 SSH 執行（沒有 Wayland／X11）時，--help／--version 由
 # main.cpp 早期掃描改用 offscreen QPA（不再落到 EGLFS）。linuxdeploy-plugin-qt 預設只部署
 # libqxcb.so，要明確多帶 offscreen 平台外掛，否則 AppImage 找不到它而 abort。
 # 與 build-appimage-native.sh 同一條。
 EXTRA_PLATFORM_PLUGINS=libqoffscreen.so \
-LD_LIBRARY_PATH="${NCNN_LIB_DIR:+$NCNN_LIB_DIR:}/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+LD_LIBRARY_PATH="/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
 linuxdeploy --appdir $DEPLOY_FOLDER \
     --executable $DEPLOY_FOLDER/usr/lib/libSDL3.so.0 \
     --plugin qt \
-    || fail "linuxdeploy Qt bundling failed! (libncnn.so.1 findable? NCNN_LIB_DIR='$NCNN_LIB_DIR')"
+    || fail "linuxdeploy Qt bundling failed!"
 # Restore desktop file
 if [ -n "$DESKTOP_STASH" ] && [ -f "$DESKTOP_STASH" ]; then
     mv "$DESKTOP_STASH" $DEPLOY_FOLDER/usr/share/applications/viplestream.desktop
@@ -246,8 +229,7 @@ if [ -d "$DEPLOY_FOLDER/usr/translations" ]; then
         ! -name '*_zh_TW.qm' ! -name '*_en.qm' -delete
 fi
 
-# 2.5d: Drop flownet.bin (ModelFetcher lazy-downloads on first use)
-rm -f "$DEPLOY_FOLDER/usr/share/VipleStream/rife-v4.25-lite/flownet.bin"
+# 2.5d: §NO-RIFE（2026-12-21）：RIFE 模型已不再安裝，略過 flownet.bin 清理。
 
 # 2.5e: Drop bundled NotoSansCJK (44 MB — falls back to system font)
 rm -f "$DEPLOY_FOLDER/usr/share/fonts/opentype/NotoSansCJK-Regular.ttc" \

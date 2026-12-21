@@ -33,7 +33,7 @@
 
 #include "nvof_timeline.h"    // §NVOF-TIMELINE：光流 timeline 值在兩條執行緒之間的交接
 #include "swapchain_watch.h"  // §SWAPCHAIN-WATCH：swapchain 失效時何時請 session 重建
-#include "rifetierpolicy.h"   // §RIFE-TIER-BLIND：RIFE 過慢時的自動檔位降級規則
+// §NO-RIFE（2026-12-21）：已移除 rifetierpolicy.h 與 rife_native_vk.h。
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 
 // §B Phase B 重啟 — composite D3D11VA-decode + Vulkan-render bridge.
@@ -51,12 +51,7 @@ struct ID3D11DeviceContext4;
 struct IDXGIAdapter1;
 #endif
 
-// §J.3.e.X Path β — native RIFE Vulkan executor (re-uses VkFrucRenderer's
-// VkInstance / VkDevice / universal queue, avoiding the dual-VkDevice
-// VK_ERROR_INITIALIZATION_FAILED that NV driver 596.144 hits when ncnn
-// already holds one device).  Forward-declared via the existing header
-// (cheap include — uses Qt strings + STL only).
-#include "rife_native_vk.h"
+// §NO-RIFE（2026-12-21）：native RIFE Vulkan executor 已移除。
 
 // §J.3.e.2.i.8 Phase 1.1d — forward decl from nvvideoparser; full def lives in
 // 3rdparty/nvvideoparser/include/vkvideo_parser/StdVideoPictureParametersSet.h
@@ -248,7 +243,7 @@ private:
     // RTX 3060 / Ampere-class NV GPUs expose a dedicated COMPUTE_BIT-only
     // queue family (typically QF=2) that can run compute work in parallel
     // with the universal graphics queue's render+present work.  Migrating
-    // FRUC compute (nv12rgb / ME / median / RIFE / warp) onto this queue
+    // FRUC compute (nv12rgb / ME / median / warp) onto this queue
     // lets the graphics queue dedicate itself to the final interp draw +
     // 2× present so the two GPU lanes overlap.
     //
@@ -270,8 +265,7 @@ private:
     VkQueue    m_ComputeQueue       = VK_NULL_HANDLE;
     // §J.3.e.2.i.11 (v1.4.66) — cross-hardware FRUC auto-tier 偵測結果。
     // 在 pickPhysicalDeviceAndQueue 之後由 deviceName + limits heuristic 寫入；
-    // v1.4.67 加 Conv2D micro-benchmark 後再修正；v1.4.68 開始實際 wire 到
-    // m_RifeNativeMode + inferDim 自動套用。0 = unknown (尚未偵測).
+    // 0 = unknown (尚未偵測).
     int        m_DetectedGpuTier    = 0;  // matches StreamingPreferences::VkfrucGpuTier
     // §B2 follow-up 2026-05-06 — VK_QUEUE_OPTICAL_FLOW_BIT_NV (NV Ampere+).
     // UINT32_MAX 表示沒啟用 / 不支援；handle = VK_NULL_HANDLE 在 OF 路徑
@@ -864,9 +858,6 @@ private:
     // mean > 5ms/< 3ms 判斷, 跟 tier 升降階是 orthogonal).
     int                m_TierLatencyHighFrames  = 0;
     int                m_TierLatencyLowFrames   = 0;
-    RifeTierPolicy::Judge m_RifeJudge;                // §RIFE-TIER-BLIND：RIFE 太慢的整場判定（暖機、連續兩個視窗）
-    bool               m_RifeTripleFallbackTried = false;  // §RIFE-TIER-BLIND：三倍補幀太慢時已經先退過一次兩倍
-    bool               m_RifeJudgedTriple       = false;  // §RIFE-TIER-BLIND：上一幀判定時是不是三倍補幀（變了就重量）
 
     // §J.3.e.2.i.41 (v1.4.105) — chain_level autotier 二次降階.
     // 純 TRIPLE→DUAL (v1.4.84) 在 1080p60 高動 game content 下不夠救;
@@ -961,29 +952,19 @@ private:
     bool computeLatencyThrottleDrop();  // 在 renderFrame top 叫. true=skip chain.
 
     // §J.3.e.2.i.60 (v1.4.127) — unified Vulkan FRUC autotier.
-    // 7 tiers (DISABLED..T5). 取代 v1.4.121 之前 4 條獨立 autotier 分支
-    // (DUAL↔TRIPLE, chain_lv 1-3, ASYNC↔SYNC, NVOF demote) — 改成單一 ladder.
-    // Tier 決定 4 個 feature axis: NVOF on/off, chain_lv 1-3, ASYNC/SYNC,
-    // RIFE on/off+dim. TRIPLE/DUAL 仍是 orthogonal axis (chain_mean 觸發).
-    // §J.3.e.2.i.60 (v1.4.132) — redesigned tier hierarchy to avoid death spiral.
-    // v1.4.131 had T3→T2 dropping NVOF on chainBusy>14ms, but removing NVOF makes
-    // chain HEAVIER (falls back to GPU compute block-match ME, 80ms+ cmpDur).
-    // New T2: NVOF + chain_lv 1 (lightest NVOF tier). NVOF stays unless SDK fails.
+    // §NO-RIFE（2026-12-21）：移除 RIFE 檔位（T3..T5）後只剩 DISABLED..T2 四階。
+    // Tier 決定 3 個 feature axis: NVOF on/off, chain_lv 1-2, ASYNC/SYNC.
+    // TRIPLE/DUAL 仍是 orthogonal axis (chain_mean 觸發).
     enum class VkFrucTier : int {
         DISABLED = -1,  // FRUC off, pass-through decode+present (no chain, no FRUC)
-        T0       =  0,  // last-resort: SYNC chain, chain_lv 1, no NVOF, no RIFE
-        T1       =  1,  // ASYNC, chain_lv 2, no NVOF, no RIFE (for non-NVOF BALANCED)
-        T2       =  2,  // ASYNC, chain_lv 1, NVOF, no RIFE (lightest NVOF tier)
-        T3       =  3,  // ASYNC, chain_lv 2, NVOF, RIFE dim=128
-        T4       =  4,  // ASYNC, chain_lv 3, NVOF, RIFE dim=128
-        T5       =  5,  // ASYNC, chain_lv 3, NVOF, RIFE dim=256
+        T0       =  0,  // last-resort: SYNC chain, chain_lv 1, no NVOF
+        T1       =  1,  // ASYNC, chain_lv 2, no NVOF (for non-NVOF / server-assist fallback)
+        T2       =  2,  // ASYNC, chain_lv 1, NVOF when available (otherwise block-match)
     };
     struct VkFrucTierConfig {
         bool useNvOf;
         bool useAsync;
-        int  chainLevel;   // 1, 2, or 3; 0 for DISABLED
-        bool useRife;
-        int  rifeInferDim; // 128 or 256; 0 if useRife=false
+        int  chainLevel;   // 1 or 2; 0 for DISABLED
     };
     static VkFrucTierConfig tierConfig(VkFrucTier t);  // pure lookup, no side effect
 
@@ -1003,9 +984,9 @@ private:
     // Decide initial tier cap from GPU caps + detected tier + queue family.
     // Called once at session init, sets m_TierCap. Runtime autotier 從 cap 開始.
     int  detectInitialTierCap();
-    // §RIFE-TIER-BLIND：無光流佇列或環境變數關掉光流，給 tier cap 與 RIFE 推論尺寸共用
+    // 無光流佇列或環境變數關掉光流
     bool noOpticalFlow() const;
-    // §RIFE-TIER-BLIND：單一 cmd 與 phase2BActive 非同步路徑共用，寫入 chain ring 與效能資訊
+    // 寫入 chain ring 與效能資訊
     void recordChainSampleMs(double chainMs, bool reportToOverlay);
     // Autotier transition decision: 每 frame 末叫 (在 chain measurement block).
     // 讀 chain_mean / chainBusy / NVOF fails, 比對 thresholds + hysteresis,
@@ -1142,37 +1123,13 @@ private:
     VkSemaphore     m_ComputeTimelineSem                          = VK_NULL_HANDLE;
     uint64_t        m_ComputeTimelineValue                        = 0;
 
-    // §J.3.e.2.i.10 Phase 2B (v1.4.54) — opt-in env var gate.
-    // VIPLE_RIFE_VK_ASYNC_COMPUTE=1 enables the Phase 2B compute-queue
-    // submit path.  Default 0 keeps the single-queue (graphics-only) path
-    // unchanged, matching v1.4.53 behaviour.  Phase 2B wiring across
-    // multiple commits (v1.4.55+) will gate its runtime branching on
-    //   (m_AsyncComputeRequested && m_AsyncComputeAvailable)
-    // where m_AsyncComputeAvailable = Phase 2A infra fully READY
-    // (m_ComputeQueue != NULL && m_ComputeCmdPool != NULL &&
-    // m_ComputeTimelineSem != NULL).
-    bool            m_AsyncComputeRequested                       = false;
-    bool            m_AsyncComputeAvailable                       = false;
-
-    // §J.3.e.2.i.25 (v1.4.87) — FRUC chain async compute gate.
-    // 跟 RIFE 路徑的 m_AsyncCompute* 分開: RIFE 是 inference 在 compute queue,
-    // FRUC chain 是 ME/median/warp 在 compute queue.  兩 path 互斥
-    // (m_RifeNativeReady=true 走 RIFE, false 走 FRUC), 所以兩 gate 可共用
-    // 底層 m_ComputeQueue + m_ComputeCmdBuf 但用獨立 enable flag.
-    // VIPLE_VKFRUC_FRUC_ASYNC=1 啟用; 預設 0 (v1.4.86 行為).
+    // §J.3.e.2.i.25 (v1.4.87) — FRUC chain async compute gate (ME/median/warp on compute queue).
+    // VIPLE_VKFRUC_FRUC_ASYNC=1 啟用 (v1.4.101 起預設 ON); =0 退回 single-cmd.
     bool            m_FrucChainAsyncRequested                     = false;
     bool            m_FrucChainAsyncAvailable                     = false;
 
-    // §J.3.e.2.i.10 Phase 2B step 2-4 (v1.4.55) — per-slot pre/post
-    // graphics cmd buffers + timeline-sem counter.  Used by the 3-submit
-    // chain wiring landed in v1.4.56+:
-    //   m_SlotPreCmdBuf : graphics cmd recording nv12rgb + bilinear-DOWN,
-    //                     last submit before compute hands off to RIFE.
-    //                     Signals m_ComputeTimelineSem @ V.
-    //   m_SlotPostCmdBuf: graphics cmd recording bilinear-UP + native warp
-    //                     + render-pass + present.  Waits compute @ V+1.
-    //   m_ComputeCmdBuf  (Phase 2A) carries RIFE inference dispatches in
-    //                     between, waits V and signals V+1.
+    // per-slot pre/post graphics cmd buffers + timeline-sem counter for the
+    // 3-submit async FRUC compute chain.
     // Allocated from m_CmdPool (graphics QF) so they share lifecycle with
     // m_SlotCmdBuf.  VK_NULL_HANDLE when async-compute infra unavailable
     // (single-QF GPUs, alloc failure, etc.) — async path falls back to
@@ -1180,10 +1137,8 @@ private:
     VkCommandBuffer m_SlotPreCmdBuf[kFrucFramesInFlight]          = {};
     VkCommandBuffer m_SlotPostCmdBuf[kFrucFramesInFlight]         = {};
 
-    // §J.3.e.2.i.10 Phase 2B (v1.4.55) — monotonic counter for the
-    // m_ComputeTimelineSem chain.  Each DUAL frame consumes 2 values
-    // (V → V+1); TRIPLE still 2 (both inferences share one cmpCmd, one
-    // signal value at the end).  atomic so kFrucFramesInFlight=2 slots
+    // monotonic counter for the m_ComputeTimelineSem chain.  Each DUAL frame
+    // consumes 2 values (V → V+1).  atomic so kFrucFramesInFlight=2 slots
     // don't race incrementing under back-to-back renderFrame calls.
     std::atomic<uint64_t> m_AsyncComputeNext                      {1};
 
@@ -1483,7 +1438,6 @@ private:
     bool     m_FrucMode      = false;
     bool     m_FrucReady     = false;
     bool     m_FrucDisabled  = false;
-    bool     m_NcnnInited    = false;  // §J.3.e.2.i.6: tracks ncnn::create_gpu_instance call
     uint32_t m_FrucMvWidth   = 0;   // ceil(W / 8)
     uint32_t m_FrucMvHeight  = 0;
     uint32_t m_FrucSrcWidth  = 0;   // raw source W (1920 etc.) — used for dump sizing
@@ -1621,128 +1575,6 @@ private:
     // 其餘 binding 跟 m_FrucWarpDescSet 共用 (prev/curr/mv_filtered).
     VkDescriptorSet m_FrucWarpDescSet2 = VK_NULL_HANDLE;
 
-    // === §J.3.e.X Path β — native RIFE Vulkan integration ===
-    // 共用 VkFrucRenderer 的 m_Instance / m_PhysicalDevice / m_Device /
-    // m_GraphicsQueue 給 RifeNativeExecutor 用，規避 ncnnfruc Final.3b
-    // 在 NV driver 596.144 撞到的 dual-VkDevice INITIALIZATION_FAILED.
-    //
-    // β.1 (this scaffold): init-only proof-of-life — verifies
-    //   RifeNativeExecutor.initialize() works on VkFrucRenderer 的 VkDevice.
-    //   不換 chain；ME→median→warp 路徑保留.
-    // β.2 (next):           runInferenceGpu(cmd, in0Buf, in1Buf, t, outBuf)
-    //   接到 chain 上替換 ME/median/warp.
-    // Gated by VIPLE_VKFRUC_NATIVE_RIFE=1.
-    viple::rife_native_vk::RifeNativeExecutor* m_RifeNative = nullptr;
-    bool m_RifeNativeMode  = false;   // env var read at ctor
-    bool m_TestFrameOnly   = false;   // initialize() 的 params->testFrameOnly：這個實例不會拿來播放
-    bool m_RifeNativeReady = false;   // initialize() returned true
-    bool m_RifeNativeFailed = false;  // §REVIEW-1104：runRifeNativeStage 失敗過，這場不再由 tier 打開 RIFE
-    bool m_RifeTooSlow = false;       // §RIFE-TIER-BLIND：RIFE 放不進一幀（rifetierpolicy.h 判定），這場不再升回 RIFE（與 m_RifeNativeFailed 同為成員，不跨 renderer 重建保留）
-    int  m_RifeNativeInferW = 0;      // β.1 = src W, β.4 = 384
-    int  m_RifeNativeInferH = 0;
-    bool createRifeNativeResources(int width, int height);
-    void destroyRifeNativeResources();
-    // β.2 chain replacement: records vkCmdCopyBuffer (curr/prev → in0/in1)
-    // + RIFE inference dispatches + vkCmdCopyBuffer (out0 → m_FrucInterpRgbBuf)
-    // into `cmd`.  Caller (runFrucComputeChain) owns the cmd buffer; this
-    // does not submit.  Returns false if executor not ready or any layer
-    // dispatch fails — caller should fall back to ME/median/warp.
-    bool runRifeNativeStage(VkCommandBuffer cmd, uint32_t width, uint32_t height,
-                            uint32_t slotIdx);
-
-    // §J.3.e.2.i.10 Phase 2B step 5-6 (v1.4.56) — DUAL-only β.5.1 split of
-    // runRifeNativeStage into 3 record helpers, one per cmd buffer in the
-    // pre/compute/post chain.  Caller (renderFrame phase2BActive path)
-    // BeginCommandBuffer's each cmd separately and feeds the matching helper:
-    //   recordRifeDown            → preCmd  (graphics QF): bilinear DOWN x2
-    //                                + RifeDownPrev/Curr → TRANSFER_READ barrier
-    //   recordRifeInferOnCompute  → cmpCmd  (graphics in v1.4.56, compute in
-    //                                v1.4.57+): runInferenceGpuFlow at t=0.5
-    //                                + flow/mask TRANSFER_WRITE → SHADER_READ
-    //   recordRifeWarp            → postCmd (graphics QF): m_FrucPrev/CurrRgbBuf
-    //                                TRANSFER_READ → SHADER_READ + interp prior
-    //                                → SHADER_WRITE + native warp dispatch
-    //                                + interp SHADER_WRITE → SHADER_READ
-    // TRIPLE (m_TripleMode) is unsupported in this split for v1.4.56 — the
-    // gate refuses phase2BActive when triplePresentThisFrame.  v1.4.57 may
-    // add it once the cross-queue submit lands.
-    bool recordRifeDown(VkCommandBuffer cmd, uint32_t width, uint32_t height,
-                        uint32_t slotIdx);
-    bool recordRifeInferOnCompute(VkCommandBuffer cmd, uint32_t width, uint32_t height,
-                                   uint32_t slotIdx);
-    bool recordRifeWarp(VkCommandBuffer cmd, uint32_t width, uint32_t height,
-                        uint32_t slotIdx);
-
-    // β.4 — downscale wrapper.  Full-res (1920×1080) RIFE blobs exhaust
-    // BAR-resident host-visible memory (blob '394' alloc 17.7MB fail).
-    // Downscale source pair via bilinear → infer at small dim → upscale
-    // result back to m_FrucInterpRgbBuf.  Default infer dim = 512×288
-    // (16:9 /32-aligned, ~14× smaller per area than 1080p so all RIFE
-    // blobs fit BAR).  Override via env var VIPLE_VKFRUC_RIFE_INFER_DIM
-    // (width only; height auto-derived to match source aspect, /32 round).
-    VkBuffer       m_RifeDownPrev    = VK_NULL_HANDLE;
-    VkDeviceMemory m_RifeDownPrevMem = VK_NULL_HANDLE;
-    VkBuffer       m_RifeDownCurr    = VK_NULL_HANDLE;
-    VkDeviceMemory m_RifeDownCurrMem = VK_NULL_HANDLE;
-    VkBuffer       m_RifeDownInterp  = VK_NULL_HANDLE;
-    VkDeviceMemory m_RifeDownInterpMem = VK_NULL_HANDLE;
-    // Bilinear up/downscale pipeline — dimensions selected via push constants
-    // each dispatch.  Built once in createFrucComputeResources.  Three desc
-    // sets bind {DownPrev←PrevRgbBuf}, {DownCurr←CurrRgbBuf} (downscale dest
-    // bindings 1) and {InterpRgbBuf←DownInterp} (upscale).
-    VkShaderModule        m_RifeBilinearShaderMod = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_RifeBilinearDsl       = VK_NULL_HANDLE;
-    VkPipelineLayout      m_RifeBilinearPipeLay   = VK_NULL_HANDLE;
-    VkPipeline            m_RifeBilinearPipeline  = VK_NULL_HANDLE;
-    VkDescriptorSet       m_RifeBilinearDownPrevDs = VK_NULL_HANDLE;
-    VkDescriptorSet       m_RifeBilinearDownCurrDs = VK_NULL_HANDLE;
-    VkDescriptorSet       m_RifeBilinearUpInterpDs = VK_NULL_HANDLE;
-
-    // === §J.3.e.X Path β.5 — RIFE flow extraction + native-res warp ===
-    // Replaces β.4's bilinear-up-RGB approach with: extract RIFE flow + mask
-    // tensors (small, smooth) → bilinear up to source res → custom warp+blend
-    // at native res preserves real frame sharpness.
-    bool m_Beta5Enabled = true;  // VIPLE_VKFRUC_RIFE_BETA5=0 → fallback to β.4
-
-    // Intermediate: RIFE outputs at infer dim
-    VkBuffer       m_RifeFlowOutBuf  = VK_NULL_HANDLE;  // 4ch fp32 = tensor 714
-    VkDeviceMemory m_RifeFlowOutMem  = VK_NULL_HANDLE;
-    VkBuffer       m_RifeMaskOutBuf  = VK_NULL_HANDLE;  // 1ch fp32 = tensor 727
-    VkDeviceMemory m_RifeMaskOutMem  = VK_NULL_HANDLE;
-    // Upscaled to source dim
-    VkBuffer       m_RifeFlow1080Buf = VK_NULL_HANDLE;  // 4ch fp32 @ src dim
-    VkDeviceMemory m_RifeFlow1080Mem = VK_NULL_HANDLE;
-    VkBuffer       m_RifeMask1080Buf = VK_NULL_HANDLE;  // 1ch fp32 @ src dim
-    VkDeviceMemory m_RifeMask1080Mem = VK_NULL_HANDLE;
-
-    // β.5 shader: bilinear up with flow magnitude scaling (channels 0/2 ×
-    // scaleX, channels 1/3 × scaleY).  Separate from m_RifeBilinearPipeline
-    // to keep that one's push-const struct small.
-    VkShaderModule        m_RifeFlowBilinearShaderMod = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_RifeFlowBilinearDsl       = VK_NULL_HANDLE;
-    VkPipelineLayout      m_RifeFlowBilinearPipeLay   = VK_NULL_HANDLE;
-    VkPipeline            m_RifeFlowBilinearPipeline  = VK_NULL_HANDLE;
-    // β.5 native-res warp+blend shader (= RIFE's internal Mul_517 + Sub_519
-    // + Mul_520 + Add_521 done at source res with bilinear-up'd flow/mask).
-    // 6 bindings: prev_1080p / curr_1080p / flow_prev_1080p / flow_curr_1080p
-    // / mask_1080p / interp_out_1080p (= m_FrucInterpRgbBuf).
-    VkShaderModule        m_RifeNativeWarpShaderMod = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_RifeNativeWarpDsl       = VK_NULL_HANDLE;
-    VkPipelineLayout      m_RifeNativeWarpPipeLay   = VK_NULL_HANDLE;
-    VkPipeline            m_RifeNativeWarpPipeline  = VK_NULL_HANDLE;
-
-    // β.5 desc sets
-    VkDescriptorSet       m_RifeBilinearUpFlowDs = VK_NULL_HANDLE;  // (flowOut → flow1080) via flow shader
-    VkDescriptorSet       m_RifeBilinearUpMaskDs = VK_NULL_HANDLE;  // (maskOut → mask1080) via base bilinear shader
-    VkDescriptorSet       m_RifeNativeWarpDs     = VK_NULL_HANDLE;  // 6-binding warp DS (DUAL: writes interp; TRIPLE: writes interp1 @ t=1/3)
-    // §J.3.e.2.i.10c (2026-05-09) Phase β.9 — TRIPLE 60→180 + Native RIFE.
-    // 第二個 warp desc set，跟 m_RifeNativeWarpDs 唯一差別 = output binding
-    // (idx 4) 從 m_FrucInterpRgbBuf 換成 m_FrucInterpRgbBuf2.  RIFE inference
-    // 跑 2 次 (t=1/3 → flow/mask, warp1 → interp1; t=2/3 → flow/mask, warp2
-    // → interp2).  flow/mask buf 在兩次 inference 間被 overwrite，warp1
-    // 必須在 inference 2 開始前完成 (read-after-write 障礙).
-    VkDescriptorSet       m_RifeNativeWarpDs2    = VK_NULL_HANDLE;  // TRIPLE only: writes interp2 @ t=2/3
-
     VkDescriptorPool m_FrucDescPool = VK_NULL_HANDLE;
 
     // §J.3.e.2.i — overlay rendering (Ctrl+Alt+Shift+S 效能資訊).
@@ -1830,25 +1662,6 @@ private:
     double      m_FrucGpuUsAccum                    = 0.0;       // chain total
     double      m_FrucGpuStageUsAccum[kFrucStageCount] = {};     // per-stage
     int         m_FrucGpuUsCount  = 0;
-
-    // §J.3.e.2.i.10 Phase 2B step 5-6 (v1.4.59) — independent GPU timer
-    // pool for the phase2BActive split path.  6 timestamps × kFrucFramesInFlight
-    // slots, written in order: preCmd start/end, cmpCmd start/end, postCmd
-    // start/end.  Reset is emitted once in preCmd; the timeline-sem chain
-    // (preCmd signal V_pre → cmpCmd wait V_pre + signal V_post → postCmd
-    // wait V_post) gives the execution dep that lets later cmd buffers
-    // write into the same pool slots reset by preCmd, even across QFs.
-    // Read at start of next frame for SAME slot (slot fence guarantees
-    // GPU is done).  Reports preCmd/cmpCmd/postCmd GPU time + cross-queue
-    // handoff gaps + parallel savings every 60 frames.
-    VkQueryPool m_Phase2BTimerPool        = VK_NULL_HANDLE;
-    uint32_t    m_Phase2BTimerSlot        = 0;
-    bool        m_Phase2BTimerArmed[kFrucFramesInFlight] = {};
-    double      m_Phase2BGpuPreUsAccum    = 0.0;
-    double      m_Phase2BGpuCmpUsAccum    = 0.0;
-    double      m_Phase2BGpuPostUsAccum   = 0.0;
-    double      m_Phase2BGpuTotalUsAccum  = 0.0;
-    int         m_Phase2BGpuCount         = 0;
 
     // §J.3.e.2.i.33 (v1.4.95) — HW path frucChainAsyncActiveHw GPU
     // timestamp benchmark.

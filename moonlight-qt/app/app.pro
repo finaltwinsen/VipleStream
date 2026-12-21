@@ -81,36 +81,9 @@ win32 {
     # 兩者都是 Windows SDK 內建 import lib，runtime 的 hid.dll / cfgmgr32.dll 是系統元件，打包清單不用動。
     LIBS += ws2_32.lib winmm.lib dxva2.lib ole32.lib gdi32.lib user32.lib d3d9.lib dwmapi.lib dbghelp.lib hid.lib cfgmgr32.lib shell32.lib
     # §NO-DML（2026-12-14）：DirectML 補幀與 ONNX Runtime 已移除（d3d12.lib、directml.lib、onnxruntime.lib 一起拿掉）。
+    # §NO-RIFE（2026-12-21）：RIFE／NCNN 補幀已移除（libs/windows/ncnn、VIPLESTREAM_HAVE_NCNN 一起拿掉）。
     # dxgi.lib 給 CreateDXGIFactory*、d3dcompiler.lib 給 fruc-offline 的 D3DCompileFromFile。
     LIBS += dxgi.lib d3dcompiler.lib
-
-    # VipleStream v1.3.x — NCNN with Vulkan EP for FRUC backend C
-    # (cross-vendor RIFE that doesn't depend on ORT's DML EP heuristics).
-    # Headers + import lib committed under libs/windows/ncnn (Tencent
-    # ncnn-windows-vs2022-shared release, Vulkan-enabled). Runtime
-    # ncnn.dll is copied into release by build_moonlight_package.cmd.
-    # Loaded lazily on first use so systems without Vulkan loader
-    # still launch (FRUC cascade falls through to Generic).
-    contains(QT_ARCH, x86_64) {
-        INCLUDEPATH += $$PWD/../libs/windows/ncnn/build/native/include
-        LIBS        += -L$$PWD/../libs/windows/ncnn/runtimes/win-x64/native
-        LIBS        += ncnn.lib
-        DEFINES     += VIPLESTREAM_HAVE_NCNN
-        # Windows ncnn DLL is custom-patched with create_gpu_instance_external()
-        # for §J.3.e.1.d external VkDevice handoff to libplacebo.  Linux stock
-        # ncnn doesn't have this — falls back to plain create_gpu_instance().
-        DEFINES     += VIPLE_NCNN_HAS_EXTERNAL_HANDOFF
-        # NCNN handles Vulkan dispatch entirely inside ncnn.dll; no
-        # need to link vulkan-1.lib at this layer. We may need it
-        # later for shared-texture path (D3D12↔Vulkan handle import).
-        #
-        # NCNN's mat.h gates on POSIX-style preprocessor macros
-        # (__SSE2__, __AVX__) that MSVC doesn't define by default.
-        # x86_64 always has SSE2; AVX is opt-in via /arch:AVX.  Define
-        # __SSE2__ unconditionally and expose AVX iff /arch:AVX was
-        # set so the right intrinsic headers get included.
-        DEFINES += __SSE2__=1
-    }
 
     # §J.3.e.2.i.8 Phase 1.6 — NVIDIA Nsight Aftermath SDK (GPU crash dump
     # collection on device-lost / TDR).  Used to diagnose ONLY mode 24-78s
@@ -201,29 +174,7 @@ unix:if(!macx|disable-prebuilts):!android {
                 }
             }
 
-            # VipleStream §K.1 — ncnn (Vulkan EP) for PlVkRenderer's RIFE Phase B
-            # + Generic FRUC override.  Linux 補幀主力是 VkFrucRenderer (vkfruc.cpp，
-            # 無 ncnn 依賴)，但 plvk.cpp 有 149 處 ncnn 引用編譯依賴.  最小改動路：
-            # 裝 ncnn from source 進 /usr/local (見 scripts/wsl_build_moonlight.sh)，
-            # source 完全不動.  AppImage 多 ~9 MB；RIFE Phase B 在 Linux 上技術上
-            # 可用，但 stream pipeline 預設仍走 VkFrucRenderer.
-            #
-            # §M2a（F8）：安裝位置改由 NCNN_PREFIX 指定（預設 /usr/local，與舊行為相同）。
-            # build-appimage-native.sh 傳 $HOME/.local/ncnn、Flatpak 傳 /app；以前腳本有傳
-            # 但這裡根本沒讀，是靠 builder 上 /usr/local 的 symlink 才建得起來。
-            isEmpty(NCNN_PREFIX): NCNN_PREFIX = /usr/local
-            !disable-ncnn:exists($$NCNN_PREFIX/include/ncnn/mat.h) {
-                message(NCNN found at $$NCNN_PREFIX — RIFE Phase B available)
-                DEFINES     += VIPLESTREAM_HAVE_NCNN
-                INCLUDEPATH += $$NCNN_PREFIX/include
-                LIBS        += -L$$NCNN_PREFIX/lib -lncnn
-            }
-
-            # plvk.cpp／vkfruc.cpp／rife_native_vk.cpp 無條件 include 並呼叫 ncnn：有
-            # libplacebo 而沒有 ncnn 時，與其讓編譯噴一長串 include 錯誤，不如在 qmake 階段講清楚。
-            !android:libplacebo:!contains(DEFINES, VIPLESTREAM_HAVE_NCNN) {
-                error("libplacebo was found but ncnn was not: $$NCNN_PREFIX/include/ncnn/mat.h is missing or CONFIG+=disable-ncnn is set. The Vulkan renderers plvk/vkfruc/rife_native_vk require ncnn - install it and pass NCNN_PREFIX=<install prefix> to qmake, or build with CONFIG+=disable-libplacebo.")
-            }
+            # §NO-RIFE（2026-12-21）：已移除 ncnn 偵測與 libplacebo 必須搭 ncnn 的檢查。
         }
 
         !disable-wayland {
@@ -669,23 +620,19 @@ libplacebo {
     HEADERS += \
         streaming/video/ffmpeg-renderers/plvk_common.h
 
-    contains(DEFINES, VIPLESTREAM_HAVE_NCNN) {
+    !android {
         SOURCES += \
             streaming/video/ffmpeg-renderers/plvk.cpp \
             streaming/video/ffmpeg-renderers/vkfruc.cpp \
             streaming/video/ffmpeg-renderers/vkfruc-decode.cpp \
-            streaming/video/ffmpeg-renderers/vkfruc-aftermath.cpp \
-            streaming/video/ffmpeg-renderers/ncnn_rife_warp.cpp \
-            streaming/video/ffmpeg-renderers/rife_native_vk.cpp \
-            streaming/video/ffmpeg-renderers/modelfetcher.cpp
+            streaming/video/ffmpeg-renderers/vkfruc-aftermath.cpp
         HEADERS += \
             streaming/video/ffmpeg-renderers/plvk.h \
             streaming/video/ffmpeg-renderers/vkfruc.h \
             streaming/video/ffmpeg-renderers/vkfruc-decode.h \
             streaming/video/ffmpeg-renderers/vkfruc-aftermath.h \
-            streaming/video/ffmpeg-renderers/ncnn_rife_warp.h \
-            streaming/video/ffmpeg-renderers/rife_native_vk.h \
-            streaming/video/ffmpeg-renderers/modelfetcher.h
+            streaming/video/ffmpeg-renderers/vkfruc_shaders_spv.h \
+            streaming/video/ffmpeg-renderers/stb_image_write.h
     }
 
     # VipleStream §K.X — vkfruc.cpp #include "nvOpticalFlowVulkan.h" needs
@@ -699,25 +646,6 @@ libplacebo {
     # path returns false with "not yet wired" warning, env var defaults
     # off so users won't notice.  See memory `reference_linux_build_pipeline.md`.
     unix:!macx:!android: INCLUDEPATH += $$PWD/../libs/windows/nvofa/include
-
-    # VipleStream §K.X — vkfruc.cpp #include "ncnn/stb_image_write.h" for the
-    # §B-DUMP diagnostic frame writer.  Windows ships this via the ncnn
-    # NuGet/prebuilt under libs/windows/ncnn/build/native/include/ncnn/
-    # (already on INCLUDEPATH via the win32 generic libs/windows/include).
-    # On Linux the apt/source-built ncnn does NOT install stb_image_write.h
-    # to /usr/local/include/ncnn/ (it's a build-dir internal header).  Mirror
-    # the Windows-shipped copy onto unix INCLUDEPATH; wsl_sync_to_ext4.sh
-    # rsyncs the headers across.  stb_image_write is a single-header library,
-    # zero portability concern.
-    # On Linux do NOT add libs/windows/ncnn to INCLUDEPATH: the Windows-shipped
-    # headers use __declspec(dllimport) (broken under gcc). Use the system
-    # libstb-dev + system ncnn instead. Build prereq for vkfruc §B-DUMP's
-    # <ncnn/stb_image_write.h> on Linux:
-    #   sudo apt-get install libstb-dev
-    #   sudo ln -s /usr/include/stb /usr/include/ncnn   # safe — system ncnn
-    #                                                     lives in /usr/local
-    # On Windows the libs/windows/include path (already added higher up) gives
-    # vkfruc the bundled <ncnn/stb_image_write.h> via the ncnn nuget.
 }
 config_EGL {
     message(EGL renderer selected)
@@ -767,7 +695,6 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/nvofruc.cpp \
         streaming/video/ffmpeg-renderers/genericfruc.cpp \
         streaming/video/ffmpeg-renderers/srvfruc.cpp \
-        streaming/video/ffmpeg-renderers/ncnnfruc.cpp \
         streaming/video/ffmpeg-renderers/vulkanvideo.cpp \
         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.cpp
 
@@ -778,7 +705,6 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/nvofruc.h \
         streaming/video/ffmpeg-renderers/genericfruc.h \
         streaming/video/ffmpeg-renderers/srvfruc.h \
-        streaming/video/ffmpeg-renderers/ncnnfruc.h \
         streaming/video/ffmpeg-renderers/vulkanvideo.h \
         streaming/video/ffmpeg-renderers/ifrucbackend.h \
         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.h
@@ -1069,21 +995,8 @@ unix:!macx:!android: {
     appstream.files = deploy/linux/viplestream.appdata.xml
     appstream.path = $$PREFIX/$$DATADIR/metainfo/
 
-    # VipleStream v1.4.143 — Linux AppImage 必須裝 rife model 才能跑 RIFE-β
-    # 補幀 path. 之前漏掉, runtime Path::getDataFilePath("rife-v4.25-lite/
-    # flownet.param") 全部 fallback miss 落到 ":/data/" QRC 路徑, 但 model
-    # 也沒進 resources.qrc 所以 parseParam 失敗 → 整個 RIFE-β 不可用 →
-    # 退到 block-match path (低一檔的補幀品質).  裝到 /usr/share/VipleStream/
-    # 這個位置, 因為 QCoreApplication::setApplicationName("VipleStream") 後
-    # QStandardPaths::AppDataLocation 會找這條路徑; AppImage mount 後路徑
-    # 對應 $APPDIR/usr/share/VipleStream/rife-v4.25-lite/.
-    # §SLIM-2 L2／F1（2026-11-20）：只裝 flownet.param（36 KB）。flownet.bin（11 MB）
-    # 和 Windows 一樣由 ensureRifeModelDir()（modelfetcher.cpp）第一次用到時下載、
-    # 驗 sha256，放在 AppLocalDataLocation/fruc_models/。AppImage 與 Flatpak 各少約 10 MB。
-    rife_models.files = rife_models/rife-v4.25-lite/flownet.param
-    rife_models.path = $$PREFIX/$$DATADIR/VipleStream/rife-v4.25-lite/
-
-    INSTALLS += target desktop icons appstream rife_models
+    # §NO-RIFE（2026-12-21）：RIFE 模型不再隨新版安裝（repo 內的 flownet.* 留給舊版下載）。
+    INSTALLS += target desktop icons appstream
 }
 win32 {
     RC_ICONS = moonlight.ico

@@ -127,7 +127,7 @@ QString Path::getDataFilePath(QString fileName)
     // 但 AppRun 沒 export XDG_DATA_DIRS, 所以 AppDataLocation 不會 hit
     // $APPDIR/usr/share/<AppName>.  這條 candidate 補, 之後 installed deb 也
     // 走 /usr/bin/../share/<AppName>/ = /usr/share/<AppName>/ 同條 path.
-    // 主要 use case: 補幀 RIFE-β 的 rife-v4.25-lite/flownet.{param,bin} model 檔.
+    // 供 AppImage／deb 查詢隨附的資料檔。
     candidatePath = QDir(QCoreApplication::applicationDirPath()
                          + "/../share/"
                          + QCoreApplication::applicationName())

@@ -5,7 +5,7 @@ gdigrab 在 fullscreen exclusive / DWM 雙端 sync 的問題。用來：
 
 1. **逐 frame 視覺確認 FRUC 補幀是否真的有產生不同於 real frame 的內容**
 2. **跨 backend 比對不同 FRUC 引擎的 interp 品質**（VkFruc / D3D11 Generic
-   / NVIDIA OF / DirectML / NCNN）
+   / NVIDIA OF；DirectML 與 NCNN/RIFE 已於 2026-12 移除）
 3. **debug 渲染管線的格式 / sync issue**
 
 ## 兩條 dump path
@@ -50,11 +50,7 @@ python scripts\benchmark\verify_dump_interp.py D:\temp\fruc_compare\01_vkfruc_bm
 
 | Env | 預設 | 作用 |
 |---|---|---|
-| `VIPLE_FRUC_BYPASS_BUDGET` | 0 | NCNN（DirectML 已於 2026-12-14 移除）即使 inference 超過 frame budget 仍 force-enable（dump 比對用，會掉 frame）|
-| `VIPLE_FRUC_NCNN_FORCE` | 0 | 即使 NCNN probe 偵測到 RIFE 輸出全 0，仍強制使用 NCNN backend（會看到黑色 interp） |
-| `VIPLE_FRUC_NCNN_FP16` | 0 | NCNN 啟用 fp16 packed/storage/arithmetic（預設 fp32，因為 fp16 有 driver-level 全 0 issue） |
-| `VIPLE_FRUC_NCNN_SHARED` | 0 | NCNN Phase B.4 D3D11↔Vulkan shared texture path（experimental，Memory `project_phase_b_dead_end.md` 有提）|
-| `VIPLE_FRUC_NCNN_DIAG` | 0 | NCNN 把 RIFE 輸出強制覆寫為 magenta 測試 pattern，用來確認 matToStaging→CopyResource→OutputSRV→blit pipeline |
+| `VIPLE_FRUC_BYPASS_BUDGET` | 0 | （已移除：DirectML 2026-12-14、NCNN 2026-12-21 已移除，此環境變數目前無作用）|
 | `VIPLE_VKFRUC_WARP_NO_MV` | 0 | warp shader 強制 50/50 cross-fade，不用 MV — 無方向但可見的 ghost effect |
 | `VIPLE_VKFRUC_WARP_PURE50` | 0 | warp shader 用 PURE50 fixed-blend（無 luma-bias） |
 | `VIPLE_VKFRUC_WARP_QUALITY` | 0 | VkFruc 強制 c1 Quality adaptive blend |
@@ -107,14 +103,7 @@ asymmetry。
 
 ## Known issues
 
-### NCNN-Vulkan RIFE 輸出全 0（deferred，已寫 todo.md）
-
-RTX 3060 Laptop + NV 596.144 driver + ncnn 20220729 + RIFE-v4.25-lite forward
-pass 回傳全 0 mat。`probeInferenceCost()` 的新版會偵測到並 reject 這個
-backend，cascade 會 fallback 到 Generic compute。Override 用
-`VIPLE_FRUC_NCNN_FORCE=1`。
-
-詳細在 `docs/todo.md` §B-DUMP NCNN-Vulkan RIFE 輸出全 0 章節。
+### NCNN-Vulkan RIFE 輸出全 0（2026-12-21 已隨 §NO-RIFE 移除）
 
 ### Block-matching ME 對快速 motion 的設計極限
 
@@ -164,8 +153,6 @@ D3D11 d3d11_warp_compute.hlsl）。3 個 quality variant 重編。
 ### 「全黑 BMP」
 
 1. D3D11 path：通常是 swapchain format 跟 staging texture mismatch（修法：用 `m_SwapChain->GetDesc1()` 動態查 format）；10-bit HDR swapchain 不支援
-2. NCNN path：先看 log 有無「RIFE output is all-zero」warning（已修，cascade 會自動 fallback）
-3. 強制 verify pipeline：`VIPLE_FRUC_NCNN_DIAG=1` 寫 magenta，BMP 該變紫紅
 
 ---
 

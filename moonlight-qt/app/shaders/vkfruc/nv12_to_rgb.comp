@@ -1,0 +1,45 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Single buffer holding NV12: Y plane (W*H bytes) + UV plane (W*H/2 bytes,
+// interleaved at half-resolution).  Read as uint32 array (4 bytes/elem).
+layout(binding = 0) readonly  buffer NV12_in { uint  data[]; } nv12;
+layout(binding = 1) writeonly buffer RGB_out { float data[]; } rgbOut;
+layout(push_constant) uniform Params { int w; int h; int uvByteOffset; int _pad; } p;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    if (x >= p.w || y >= p.h) return;
+
+    // Y at byte offset (y * w + x), within [0, w*h)
+    int yByteIdx = y * p.w + x;
+    uint yWord   = nv12.data[yByteIdx >> 2];
+    uint yByte   = (yWord >> ((yByteIdx & 3) * 8)) & 0xFFu;
+    float Y_raw  = float(yByte) * (1.0 / 255.0);
+
+    // UV plane starts at byte offset uvByteOffset (= w*h)
+    int chromaX = x >> 1;
+    int chromaY = y >> 1;
+    int uvByteI = p.uvByteOffset + (chromaY * (p.w >> 1) + chromaX) * 2;
+    uint uvWord0 = nv12.data[uvByteI >> 2];
+    uint uvWord1 = nv12.data[(uvByteI + 1) >> 2];
+    uint cbByte  = (uvWord0 >> ((uvByteI       & 3) * 8)) & 0xFFu;
+    uint crByte  = (uvWord1 >> (((uvByteI + 1) & 3) * 8)) & 0xFFu;
+    float Cb_raw = float(cbByte) * (1.0 / 255.0);
+    float Cr_raw = float(crByte) * (1.0 / 255.0);
+
+    // BT.709 limited-range YCbCr → linear sRGB
+    float Y_n  = (Y_raw  - 16.0  / 255.0) * (255.0 / 219.0);
+    float Cb_n = (Cb_raw - 128.0 / 255.0) * (255.0 / 224.0);
+    float Cr_n = (Cr_raw - 128.0 / 255.0) * (255.0 / 224.0);
+    float r = clamp(Y_n + 1.5748 * Cr_n,                       0.0, 1.0);
+    float g = clamp(Y_n - 0.1873 * Cb_n - 0.4681 * Cr_n,       0.0, 1.0);
+    float b = clamp(Y_n + 1.8556 * Cb_n,                       0.0, 1.0);
+
+    int outIdx    = y * p.w + x;
+    int planeSize = p.w * p.h;
+    rgbOut.data[outIdx + 0 * planeSize] = r;
+    rgbOut.data[outIdx + 1 * planeSize] = g;
+    rgbOut.data[outIdx + 2 * planeSize] = b;
+}

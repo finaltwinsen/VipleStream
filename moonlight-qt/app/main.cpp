@@ -58,8 +58,6 @@
 #include <shellapi.h>   // CommandLineToArgvW（檔尾 WinMain）
 #include "backend/updateapply_win.h"   // §UPDATE-SELF：--apply-update（檔尾 WinMain）
 #include <dxgi1_6.h>
-// §J.3.e.1.c — early probe entry point lives in NcnnFRUC's TU.
-#include "streaming/video/ffmpeg-renderers/ncnnfruc.h"
 #elif defined(Q_OS_LINUX)
 #include <openssl/ssl.h>
 #endif
@@ -99,9 +97,6 @@ extern "C" {
 #include <libavcodec/jni.h>
 #endif
 }
-#endif
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
-#include "streaming/video/ffmpeg-renderers/rife_native_vk.h"
 #endif
 #include "utils.h"
 #include "gui/computermodel.h"
@@ -1579,40 +1574,6 @@ int main(int argc, char *argv[])
         qputenv("QML_DISK_CACHE_PATH", Path::getQmlCacheDir().toUtf8());
     }
 
-    // VipleStream §J.3.e.X scaffold smoke — when VIPLE_RIFE_NATIVE_VK_DUMP=1
-    // is set, parse rife-v4.25-lite/flownet.param at startup and log layer
-    // count + op distribution + head/tail layers.  No GPU work yet; future
-    // sub-phases (weight loader → first Conv2D → full graph → drop ncnn)
-    // build on this.  Does not require streaming, so easy to verify.
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
-    if (qEnvironmentVariableIntValue("VIPLE_RIFE_NATIVE_VK_DUMP") != 0) {
-        QString anchor = Path::getDataFilePath("rife-v4.25-lite/flownet.param");
-        QFileInfo fi(anchor);
-        viple::rife_native_vk::dumpModelSmoke(fi.absolutePath());
-    }
-#endif
-
-    // VipleStream §J.3.e.X Phase 3b.2 standalone — when VIPLE_RIFE_NATIVE_VK_TEST=1
-    // is set, build a minimal VkInstance/Device, hand them to ncnn, run
-    // Conv_16 on the GPU, compare against the CPU reference (Phase 3a),
-    // log PASS/FAIL with max-abs-error, then exit.  Does not require
-    // streaming or VkFrucRenderer — fast iteration target for the
-    // hand-rolled RIFE inference pipeline.  Side-effect-heavy (claims
-    // ncnn singleton then destroys), so meant as a one-shot dev tool;
-    // we exit immediately after the test to keep the process clean.
-    //
-    // §K.X — Windows-only because impl needs ncnn::create_gpu_instance_external
-    // which only the VipleStream-fork ncnn (Windows build) exports.  See
-    // rife_native_vk.h declaration / memory reference_linux_build_pipeline.md.
-#if defined(_WIN32)
-    if (qEnvironmentVariableIntValue("VIPLE_RIFE_NATIVE_VK_TEST") != 0) {
-        QString anchor = Path::getDataFilePath("rife-v4.25-lite/flownet.param");
-        QFileInfo fi(anchor);
-        bool ok = viple::rife_native_vk::runConv2DGpuTestStandalone(fi.absolutePath());
-        return ok ? 0 : 1;
-    }
-#endif
-
 #ifdef Q_OS_WIN32
     // Grab the original std handles before we potentially redirect them later
     HANDLE oldConOut = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -1739,24 +1700,6 @@ int main(int argc, char *argv[])
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--viple-test-crash") == 0 || strcmp(argv[i], "--viple-test-crash=thread") == 0) {
             vipleTestCrash(strcmp(argv[i], "--viple-test-crash=thread") == 0);
-        }
-    }
-#endif
-
-    // §J.3.e.1.c — opt-in early probe of ncnn::create_gpu_instance_external.
-    // Fires before any video cascade so its outcome doesn't depend on which
-    // renderer gets selected.  Side-effect: claims+releases the ncnn singleton
-    // (destroy/recreate cycle that v1.3.44 explicitly avoids), so a streaming
-    // session started after the probe may not have a working NCNN backend —
-    // env var is dev-only.
-#ifdef Q_OS_WIN32
-    // §REVIEW-1104：qgetenv 的暫存 QByteArray 在 if 條件結束就解構，constData() 會懸空
-    {
-        QByteArray probeEnvBytes = qgetenv("VIPLE_NCNN_EXTERNAL_PROBE");
-        if (const char* probeEnv = probeEnvBytes.constData()) {
-            if (probeEnv[0] && probeEnv[0] != '0') {
-                (void)ncnnfruc::runExternalApiProbe();
-            }
         }
     }
 #endif

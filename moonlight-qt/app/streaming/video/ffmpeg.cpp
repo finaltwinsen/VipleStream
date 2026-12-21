@@ -100,7 +100,7 @@ extern "C" {
 #include "ffmpeg-renderers/cuda.h"
 #endif
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
 #include "ffmpeg-renderers/plvk.h"
 #include "ffmpeg-renderers/vkfruc.h"
 #ifndef Q_OS_WIN32
@@ -108,7 +108,7 @@ extern "C" {
 #endif
 #else
 // VipleStream: when the libplacebo/vkfruc renderer isn't compiled in
-// (e.g. Linux/Android build without ncnn deps), the decoder
+// (e.g. Android build), the decoder
 // adaptive-throttle path below still writes to / reads from these
 // atomics. Provide local storage so the values are inert (always 0)
 // but the symbols resolve at link time.
@@ -285,7 +285,7 @@ static constexpr int64_t kMaxPacketBufferBytes = 64ll * 1024 * 1024;
 // shader 編譯 + teardown）。4 次失敗 × ~2.5s = ~10s 啟動黑屏才回退
 // 到 VAAPI。此探測只跑一次 (~3ms)，快取結果後讓所有 Vulkan hwaccel
 // 嘗試在無 decode queue 時直接跳過，VAAPI 立即命中。
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
 static bool hasVulkanVideoDecodeQueue()
 {
     static std::atomic<int> s_cached{-1};
@@ -370,7 +370,7 @@ static inline bool hasVulkanVideoDecodeQueue() { return false; }
 // GTX 1660 Ti 這類卡上那一輪要把每種 renderer 建起來又拆掉二十幾次，每次按下開始都卡 11～13.5 秒。
 // 目前只做 Linux（實測到問題的平台）；Windows 的 Vulkan 優先路徑會不會同樣慢還沒量過。結果整個行程只查一次。
 // 判斷規則（證據不完整一律當成「不確定」、照舊實測）在 av1hwgate.h。
-#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID) && defined(HAVE_LIBPLACEBO_VULKAN)
 static bool probeProvesNoAv1Hardware()
 {
     // render node 的 vendor：有內顯但沒裝它的 Vulkan 驅動時，Vulkan 看不到、VAAPI 卻可能解得了 AV1
@@ -460,12 +460,14 @@ static inline bool provesNoAv1Hardware() { return false; }
 #endif
 
 // §FLAT-FRUC-SRV（2026-12-01）：使用者選了「server 協力」補幀而且 server 接受了：
-// Windows 走 D3D11 渲染路徑（SrvAssistFRUC）；Linux 走 Vulkan 渲染路徑（VkFrucRenderer）。
+// Windows 預設走 D3D11 渲染路徑（SrvAssistFRUC），渲染器選 Vulkan 時走 VkFrucRenderer；Linux 一律走 VkFrucRenderer。
 static inline bool srvAssistWantsD3D11()
 {
 #ifdef Q_OS_WIN32
     auto* prefs = StreamingPreferences::get(nullptr);
+    // §FRUC-SRV-VK-WIN（2.1.95）：使用者選了 Vulkan 渲染器時留在 Vulkan，由 VkFrucRenderer 做主機協力（與 Linux 同一條路）
     return FlatMv::expected() && prefs && prefs->enableFrameInterpolation &&
+           prefs->rendererSelection != StreamingPreferences::RS_VULKAN &&
            (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
             prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
 #else
@@ -475,7 +477,7 @@ static inline bool srvAssistWantsD3D11()
 
 static inline bool srvAssistWantsVkFruc()
 {
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN) && !defined(Q_OS_WIN32)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID) && !defined(Q_OS_WIN32)
     auto* prefs = StreamingPreferences::get(nullptr);
     return prefs && prefs->enableFrameInterpolation &&
            !(LiGetVrFlags() & VIPLE_VR_SF_ENABLED) &&
@@ -1400,7 +1402,7 @@ bool FFmpegVideoDecoder::createFrontendRenderer(PDECODER_PARAMETERS params, bool
     // 的 AUTO 也是 false，所以下面所有以它為條件的分支在這些平台上都不會
     // 走到，順序與 1.5.276 以前完全相同。
     bool preferPlVkFrontend = false;
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
     if (useAlternateFrontend && m_BackendRenderer->getRendererType() != IFFmpegRenderer::RendererType::Vulkan) {
         auto* lvfPrefs = StreamingPreferences::get(nullptr);
         preferPlVkFrontend = lvfPrefs && lvfPrefs->shouldPreferVulkanVideoFrontend();
@@ -1413,7 +1415,7 @@ bool FFmpegVideoDecoder::createFrontendRenderer(PDECODER_PARAMETERS params, bool
     // may provide additional performance or HDR capabilities. Neither of these are true for Vulkan.
     if (useAlternateFrontend && m_BackendRenderer->getRendererType() != IFFmpegRenderer::RendererType::Vulkan) {
         if (params->videoFormat & VIDEO_FORMAT_MASK_10BIT) {
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
             // §F6 — 決策為 PlVk 時，即使 GPU 被判定為慢也先試 PlVk（不先試 DRM）
             if (!vulkanIsSlow || preferPlVkFrontend) {
                 // The Vulkan renderer can also handle HDR with a supported compositor. We prefer
@@ -1442,7 +1444,7 @@ bool FFmpegVideoDecoder::createFrontendRenderer(PDECODER_PARAMETERS params, bool
             }
 #endif
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
             // §F6 — preferPlVkFrontend 時上面已經試過同一個 PlVk，不重試
             if (vulkanIsSlow && !preferPlVkFrontend) {
                 // Try Vulkan even if it's slow because we have no other renderer
@@ -1458,7 +1460,7 @@ bool FFmpegVideoDecoder::createFrontendRenderer(PDECODER_PARAMETERS params, bool
         }
         else
         {
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
             // PREFER_VULKAN=1 保留為 dev-only 覆寫（§F6）；正式設定改走
             // linuxVideoFrontend（preferPlVkFrontend）
             Utils::logDevEnvOverride("PREFER_VULKAN");
@@ -1473,7 +1475,7 @@ bool FFmpegVideoDecoder::createFrontendRenderer(PDECODER_PARAMETERS params, bool
 #endif
         }
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         // §F6 — 10-bit 時上面只接受「可 HDR」的 PlVk / DRM。決策為 PlVk 時，
         // 在退回 EGL 之前再試一次不要求 HDR 的 PlVk（兩者都是 SDR 顯示，
         // 但 PlVk 才是 Frame 要走的 frontend）。
@@ -1707,7 +1709,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
     // decodeMeanMs ≈ 100 ms regardless of FRUC chain time (chain 5 ms
     // at 128 dim or 19 ms at 256x256 — same 100 ms).  That rules out
     // GPU compute oversubscription, queue contention, slot count, and
-    // RIFE chain.  The pattern (depth-bound latency independent of
+    // FRUC chain.  The pattern (depth-bound latency independent of
     // chain) matches exactly what AV1 hit in round 1 — meaning HEVC is
     // ALSO running in dedicated_dpb mode on this driver/FFmpeg combo,
     // contradicting the round 1 assumption.
@@ -2076,7 +2078,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
                     m_FrontendRenderer->getRendererName(), m_BackendRenderer->getRendererName());
 #endif
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         // §FRUC-444-NOTICE（2026-11-04）：開了補幀但串流是 4:4:4 時，D3D11VA 解不了（NVIDIA 回 Operation not permitted），
         // 會改由 Vulkan 解碼＋libplacebo 顯示，而這條路沒有補幀——原本默默不作用。通知 session 顯示提示
         {
@@ -2099,7 +2101,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
         // （fullscreenFlag 與 matchVideo 由 session.cpp 的 [VIPLE-LNXFE] 記錄）
         {
             const char* frontendName = m_FrontendRenderer->getRendererName();
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
             if (dynamic_cast<PlVkRenderer*>(m_FrontendRenderer) != nullptr) {
                 frontendName = "PlVk";
             }
@@ -2723,7 +2725,7 @@ IFFmpegRenderer* FFmpegVideoDecoder::createHwAccelRenderer(const AVCodecHWConfig
         // DXVA2 appears in the hwaccel list before D3D11VA, so we only check for D3D11VA
         // on the first pass to ensure we prefer D3D11VA over DXVA2.
         case AV_HWDEVICE_TYPE_D3D11VA:
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
             // §B Phase B 重啟 — auto-detect composite path for HEVC。
             // RS_VULKAN + HEVC 走到這裡 = Vulkan HEVC decode 失敗（cascade
             // 已先試過 Vulkan 但沒過），改走 VkFrucRenderer(D3D11_HEVC)：
@@ -2752,7 +2754,7 @@ IFFmpegRenderer* FFmpegVideoDecoder::createHwAccelRenderer(const AVCodecHWConfig
 #endif
 #ifdef HAVE_LIBVA
         case AV_HWDEVICE_TYPE_VAAPI:
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN) && !defined(Q_OS_WIN32)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID) && !defined(Q_OS_WIN32)
             // §K.linux — VAAPI→Vulkan DMA-BUF bridge（僅在 FRUC 啟用時）：
             // RADV/Vega 10 沒 VK_KHR_video_decode_*，但 VAAPI HW decode 正常。
             // VkFrucRenderer VAAPI_VK composite mode 讓 VAAPI decode output
@@ -2818,7 +2820,7 @@ IFFmpegRenderer* FFmpegVideoDecoder::createHwAccelRenderer(const AVCodecHWConfig
         case AV_HWDEVICE_TYPE_MEDIACODEC:
             return new XrAhbBackend();
 #endif
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         case AV_HWDEVICE_TYPE_VULKAN:
             // §K.4: GPU 無 Vulkan video decode queue 時跳過（避免昂貴
             // 的 VkFrucRenderer + FFmpeg VkDevice 初始化失敗循環）
@@ -3114,7 +3116,7 @@ bool FFmpegVideoDecoder::tryInitializeRenderer(const AVCodec* decoder,
                         "[VIPLE-DIAG] tryInitializeRenderer: initializeRendererInternal FAILED for %s (pass i=%d)",
                         decoder->name, i);
             backendInitFailure = true;
-#if defined(HAVE_LIBVA) && defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN) && !defined(Q_OS_WIN32)
+#if defined(HAVE_LIBVA) && defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID) && !defined(Q_OS_WIN32)
             // §REVIEW-1203 #41：VAAPI hwaccel 只會建 VkFrucRenderer(VAAPI_VK)（Vulkan 型別）或
             // VAAPIRenderer。前者初始化失敗時記住，下一個 decoder pass 改建純 VAAPIRenderer。
             if (hwConfig != nullptr && hwConfig->device_type == AV_HWDEVICE_TYPE_VAAPI &&
@@ -3217,7 +3219,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
     // 不支援，仍由 DrmRenderer 當 backend，frontend 在 createFrontendRenderer()
     // 依同一個決策選 PlVk。
     bool preferPlVkFrontend = false;
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
     {
         auto* lvfPrefs = StreamingPreferences::get(nullptr);
         preferPlVkFrontend = lvfPrefs && lvfPrefs->shouldPreferVulkanVideoFrontend();
@@ -3247,7 +3249,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
     // 當 VkFruc 路徑被觸發，會繞過所有 HW hwaccel options 直接試 VkFruc + NV12
     // software decode.  這是因為 FFmpeg-Vulkan hwcontext HW path 還會 crash
     // （docs/J.3.e.2.i_*.md known-broken）.
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
     auto* vkPrefs = StreamingPreferences::get(nullptr);
     bool prefsForceD3D11 = (vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_D3D11) || srvAssistWantsD3D11();
     bool prefsWantVulkan = (vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_VULKAN) || srvAssistWantsVkFruc();
@@ -3393,7 +3395,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
         }
 #endif
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         // §J.3.e.2.i — RS_D3D11 設定下要跳過所有 Vulkan renderer，落到
         // SDL D3D11/OpenGL renderer.  否則 SW decode + libplacebo Vulkan
         // renderer 會被選到（PlVkRenderer 沒接 FRUC），效能 overlay 顯示
@@ -3415,7 +3417,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
         }
 #endif
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         // §F6 — preferPlVkFrontend 時上面已試過，不重試
         if (!prefsForceD3D11ForVk && !vulkanIsSlow && !preferPlVkFrontend && tryInitializeRenderer(decoder, AV_PIX_FMT_NONE, params, nullptr, nullptr,
                                   []() -> IFFmpegRenderer* { return new PlVkRenderer(); })) {
@@ -3457,7 +3459,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
 
     // Check if any of our decoders prefer any of the pixel formats first
     for (int i = 0; decoder_pix_fmts[i] != AV_PIX_FMT_NONE; i++) {
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         // §F6 — PlVk frontend 優先：排在 DrmRenderer 之前
         if (preferPlVkFrontend) {
             TRY_PREFERRED_PIXEL_FORMAT(PlVkRenderer);
@@ -3466,7 +3468,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
 #ifdef HAVE_DRM
         TRY_PREFERRED_PIXEL_FORMAT(DrmRenderer);
 #endif
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         if (!vulkanIsSlow && !preferPlVkFrontend) {
             TRY_PREFERRED_PIXEL_FORMAT(PlVkRenderer);
         }
@@ -3478,7 +3480,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
 
     // Nothing prefers any of them. Let's see if anyone will tolerate one.
     for (int i = 0; decoder_pix_fmts[i] != AV_PIX_FMT_NONE; i++) {
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         // §F6 — PlVk frontend 優先：排在 DrmRenderer 之前
         if (preferPlVkFrontend) {
             TRY_SUPPORTED_NON_PREFERRED_PIXEL_FORMAT(PlVkRenderer);
@@ -3487,7 +3489,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
 #ifdef HAVE_DRM
         TRY_SUPPORTED_NON_PREFERRED_PIXEL_FORMAT(DrmRenderer);
 #endif
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         if (!vulkanIsSlow && !preferPlVkFrontend) {
             TRY_SUPPORTED_NON_PREFERRED_PIXEL_FORMAT(PlVkRenderer);
         }
@@ -3497,7 +3499,7 @@ bool FFmpegVideoDecoder::tryInitializeRendererForUnknownDecoder(const AVCodec* d
         }
     }
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
     // §F6 — preferPlVkFrontend 時兩個迴圈都已試過 PlVk，不再重試
     if (vulkanIsSlow && !preferPlVkFrontend) {
         // If we got here with VULKAN_IS_SLOW, DrmRenderer didn't work,
@@ -3864,7 +3866,7 @@ bool FFmpegVideoDecoder::initializePyroWave(PDECODER_PARAMETERS params)
 
         // §PYROWAVE-ZC：libplacebo renderer 要在 initialize 之前就知道，建 device 時才會開
         // PyroWave 需要的 Vulkan 功能
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         // 開發／A/B 量測專用：VIPLE_PYROWAVE_FORCE_COPY=1 強制走拷貝版（同 VIPLE_VK_FRUC_PROBE 一類，非使用者設定）
         static const bool s_PwForceCopy = qEnvironmentVariableIntValue("VIPLE_PYROWAVE_FORCE_COPY") != 0;
         auto* pwPlVk = s_PwForceCopy ? nullptr : dynamic_cast<PlVkRenderer*>(m_BackendRenderer);
@@ -3880,7 +3882,7 @@ bool FFmpegVideoDecoder::initializePyroWave(PDECODER_PARAMETERS params)
 
         // 先試零複製（共用 renderer 的 VkDevice、直接解碼進 AVVkFrame），不行就退回拷貝版
         bool pwZeroCopy = false;
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
         PyroWaveVkInterop pwInterop;
         if (pwPlVk && pwPlVk->getPyroWaveInterop(&pwInterop)) {
             pwZeroCopy = m_PyroWaveBridge->initializeZeroCopy(pwInterop, initParams.videoFormat,
@@ -4005,7 +4007,7 @@ bool FFmpegVideoDecoder::initializePyroWave(PDECODER_PARAMETERS params)
     }
 #endif
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
     auto* vkPrefs = StreamingPreferences::get(nullptr);
     bool prefsForceD3D11 = (vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_D3D11) || srvAssistWantsD3D11();
     bool prefsWantVulkan = (vkPrefs && vkPrefs->rendererSelection == StreamingPreferences::RS_VULKAN) || srvAssistWantsVkFruc();
@@ -4032,7 +4034,7 @@ bool FFmpegVideoDecoder::initializePyroWave(PDECODER_PARAMETERS params)
         return true;
     }
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && defined(VIPLESTREAM_HAVE_NCNN)
+#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
     if (prefsForceD3D11 && (params->videoFormat & VIDEO_FORMAT_MASK_10BIT)) {
         if (tryInitBackend([]() -> IFFmpegRenderer* { return new PlVkRenderer(); })) {
             return true;

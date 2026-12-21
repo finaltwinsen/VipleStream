@@ -2,7 +2,7 @@
 // VK_KHR_video_decode_av1 / _h265 / _h264 + ffmpeg 8.x AV_HWDEVICE_TYPE_VULKAN.
 //
 // Goal: eliminate the D3D11→Vulkan bridge that §J.1 hit dead-end on.
-// Decoder produces VkImage directly (NV12 / P010 multi-plane); NCNN-Vulkan
+// Decoder produces VkImage directly (NV12 / P010 multi-plane); Vulkan
 // FRUC consumes the VkImage with no copy.
 //
 // Architecture (§J.3.b.1 skeleton, will grow phase-by-phase):

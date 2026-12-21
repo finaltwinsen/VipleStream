@@ -282,7 +282,7 @@ manifest：`moonlight-qt/scripts/steamframe/flatpak/io.github.finaltwinsen.Viple
 
 | 順序 | 模組 | pin | 備註 |
 |---|---|---|---|
-| 1 | ncnn | `ncnn-20250503-full-source.zip`（sha256 pin） | `strip-components: 0`、`NCNN_VERSION=20250503`；補裝 `ncnn/stb_image_write.h` |
+| 1 | （已移除） | §NO-RIFE（2026-12-21）：ncnn 模組已移除 |
 | 2 | SDL3 | `release-3.4.14`（`147a8ee3`） | 不開 IPO（qemu 省時） |
 | 3 | sdl2-compat | `release-2.32.70`（`a53b6ad9`） | app 只用 SDL2 API，和 Windows 同一套 |
 | 4 | SDL2_ttf | SDL2 分支（`a883e490`） | runtime 只有 sdl3-ttf |
@@ -301,10 +301,10 @@ manifest：`moonlight-qt/scripts/steamframe/flatpak/io.github.finaltwinsen.Viple
   會和 picoquic `CMakeLists.txt` 非 AEGIS 分支的預設 tag 比對，不一致就失敗（`FETCHCONTENT_SOURCE_DIR` 會忽略
   `GIT_TAG`，不比對會靜默漂移）。
 - **`build-viplestream.sh`**（沙箱內）：離線建 picoquic＋picotls 靜態庫（picotls-fusion 只在 x86_64 有）→ qmake shadow build
-  （`PREFIX=/app NCNN_PREFIX=/app PICOQUIC_BUILD=… PICOQUIC_DIR=… VIPLE_DESKTOP_ID=$FLATPAK_ID CONFIG+=openxr
+  （`PREFIX=/app PICOQUIC_BUILD=… PICOQUIC_DIR=… VIPLE_DESKTOP_ID=$FLATPAK_ID CONFIG+=openxr
   DEFINES+=VIPLE_MPQUIC`，dev 另帶 `CONFIG+=disable-lto`；明確傳入 SDK 的 `CFLAGS`／`CXXFLAGS`／`LDFLAGS`）→
   `make release` → `make install` → 補 moonlight-qt／picoquic／picotls 授權、寫 `SOURCE_INFO` → 自檢（`ldd`
-  有沒有 `not found`、有沒有連到 `libopenxr_loader` 與 `libncnn`，只警告，最終以 smoke test 為準）。
+  有沒有 `not found`、有沒有連到 `libopenxr_loader`，只警告，最終以 smoke test 為準）。
   qmake 變數見 [`building.md`](building.md) §7。
 - 依賴模組的授權由 flatpak-builder 自動收到 `/app/share/licenses/<app-id>/<module>/`。
 

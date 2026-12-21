@@ -51,9 +51,6 @@
       "CVE-2026-125269",
       "CVE-2026-145314"
     ],
-    "ncnn-source": [
-      "CVE-2026-50144"
-    ],
     "server-ffmpeg-build-deps": [
       "CVE-2026-125209",
       "CVE-2026-125244",

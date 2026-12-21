@@ -4060,9 +4060,6 @@ client：
 | `[VIPLE-FRUC-SRV] low-confidence vectors: repeating the current\|previous frame (Vulkan\|D3D11, extrapolate\|interpolate)` | client `vkfruc.cpp`、`d3d11va.cpp` | 主機協力補幀第一次遇到信心不足的向量（快速轉視角、轉場），這一張改成重複真幀；每次執行只寫一次。低延遲模式（extrapolate）要是 `current`，內插要是 `previous` |
 | `[VIPLE-FRUC-SRV] video area in the WxH interpolation texture: x,y - x,y (window WxH, stream WxH)` | client `d3d11va.cpp` | §FRUC-VIDEO-RECT：影片在補幀貼圖上的範圍（視窗比例跟串流不同時四周是黑邊），向量以這個範圍換算；範圍改變時才寫 |
 | `[VIPLE-VKFRUC] <位置>: vkAcquireNextImageKHR failed (N) (#M)` | client `vkfruc.cpp` | 拿不到 swapchain image，而且不是 swapchain 失效（例如裝置遺失）。前 3 次與之後每 600 次寫一行；取代原本各路徑的 `acquire interp imgA failed`、`K.3 AcquireNextImage(A) failed` |
-| `[VIPLE-VKFRUC-TIER] RIFE is too slow on this GPU (chain <n> ms > <n> ms, frame budget <n> ms) - using block matching for the rest of this session` | client `vkfruc.cpp`、`rifetierpolicy.h` | §RIFE-TIER-BLIND：目前檔位開著 RIFE 且解碼未超標，但補幀的 GPU 時間放不進一幀：60 筆平均超過幀預算的 90%（60 fps＝15 ms）連續 20 幀，而且丟掉樣本重量之後下一個視窗仍然超標。RIFE 剛打開的 3 秒不算（時脈還沒升上來）。直接降到 T2（改用一般補幀），這場上限鎖在 T2、不再打開 RIFE；為了讓 RIFE 放得下才退成兩倍的補幀倍數同時放開，一般補幀從三倍重新評估。一場最多一次。`chain` 在非同步運算的路徑是 `preCmd`＋`cmpCmd` 的 GPU 時間（不含 `postCmd` 的 render pass 與放大，也不含等垂直同步與跨佇列交接）；運算佇列量不到時間戳時改用整段時間。§RIFE-TIER-FLAP（2.1.73）：RIFE 打開後，暖機的 3 秒與收樣本的期間（最多再等 max(2 秒, 90 幀)）都先不套一般的延遲規則——三倍補幀這類把補幀算在解碼那條執行緒上的路徑，RIFE 一慢解碼延遲就跟著升高，2.1.72 會在暖機還沒過就被「延遲超過兩幀」打到 T0、10 秒後再打開，每 11 秒開關一次、永遠判不出來。等過頭樣本還收不滿、而已收到的幾筆（至少 4 筆）平均就超過門檻時，這本身算一個超標的視窗，`chain` 印的是那幾筆的平均。 |
-| `[VIPLE-VKFRUC-TIER] RIFE looks slow (chain <n> ms > <n> ms, frame budget <n> ms) - measuring again before deciding` | client `vkfruc.cpp` | §RIFE-TIER-BLIND：第一個視窗超標。60 筆平均會被一次長停頓（切換視窗、別的程式搶 GPU）拉高，所以先丟掉樣本重量；下一個視窗正常就沒事，仍然超標才印上一行。偶爾出現一行是正常的。 |
-| `[VIPLE-VKFRUC-TIER] RIFE is too slow at 3x (chain <n> ms > <n> ms, frame budget <n> ms) - dropping to 2x and measuring again` | client `vkfruc.cpp` | §RIFE-TIER-BLIND：三倍補幀一幀推論兩次而放不進一幀時，先退回兩倍再重量（一場只試一次）；兩倍仍然放不下才整場改用一般補幀。 |
 
 ### 主機端（重放保護、重連放開按鍵、送出期限、收檔身分）
 
@@ -4265,13 +4262,6 @@ client：
 [VIPLE-AV1-GATE] gpus=<n> renderNodes=<n> -> no AV1 hardware decoder on this machine, skipping the hardware attempts|AV1 hardware decoding possible or unknown, probing normally
 ```
 效果看 `[VIPLE-STARTUP-SUM]` 的 `init=`。
-
-### 2026-12-19：§RIFE-SMALLBAR（Vulkan RIFE 的緩衝配置）
-
-每次載入 RIFE 印一次。沒有 ReBAR（CPU 可寫的顯示記憶體小於 1 GB）時中間緩衝改放一般顯示記憶體。
-```
-[VIPLE-RIFE-VK] BufferPool: blobs gpuOnly=<n> MB hostVisible=<n> MB (small BAR: intermediates in device-local memory|large BAR)
-```
 
 ### 2026-12-19～20：Linux 主機的探測快取、匯入診斷、每場重判運算裝置，與 `[VIPLE-CODEC]`（2.1.47）
 

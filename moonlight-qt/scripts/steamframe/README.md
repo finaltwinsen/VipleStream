@@ -52,7 +52,7 @@ tail -n 50 ~/steamframe-build.log
 ## 已知風險（細節見 `flatpak/finish-args.md` §4）
 
 1. **Qt 6.11 是新變數**（Windows 與 builder 都在 6.10.x）。退路：manifest 的 `runtime-version` 與腳本的 `KDE_BRANCH` 一起改成 `6.10`（同為 freedesktop 25.08 基底、仍在維護）。
-2. **qemu 建置時間（G-BUILD）**：aarch64 在 x86_64 builder 上靠 qemu-user，乾淨建置可能要好幾個小時（ncnn 的 glslang、FFmpeg）。dev flavor 關掉 app 的 LTO；G-BUILD 以 release 設定判定，增量 > 45 分鐘交使用者做 U7 決策（原生 arm64 builder）。
+2. **qemu 建置時間（G-BUILD）**：aarch64 在 x86_64 builder 上靠 qemu-user，乾淨建置可能要好幾個小時（FFmpeg）。dev flavor 關掉 app 的 LTO；G-BUILD 以 release 設定判定，增量 > 45 分鐘交使用者做 U7 決策（原生 arm64 builder）。
 3. **libplacebo 選 B（v7.360.1）** 能否配 FFmpeg 9.0 編過 UNVERIFIED；不行就退回 A（Flathub 的 commit＋gamescope 補丁）。
 4. **沙箱內載入 SteamVR 的 OpenXR runtime** UNVERIFIED（R2）：先做 `s3/` 的 PoC-F-pre。
 5. **`~/.steam:ro` 會暴露 `registry.vdf`**：PoC-F 後收窄。

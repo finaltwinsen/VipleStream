@@ -2530,45 +2530,6 @@
       }
     },
     {
-      "id": "ncnn-source",
-      "name": "ncnn（Linux AppImage 與頭盔自行建置）",
-      "kind": "fetchcontent",
-      "paths": [
-        "Linux release 容器建置腳本（本機，不在 repo）",
-        "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
-      ],
-      "upstream": {
-        "url": "https://github.com/Tencent/ncnn"
-      },
-      "version": "20250503",
-      "base_commit": "305837fd4a722ebc47c5d72e72d8ec9ae970e932",
-      "match": {
-        "status": "source zip"
-      },
-      "provenance": "release 原始碼 zip＋SHA256",
-      "license": "BSD-3-Clause",
-      "runs_on": [
-        "client-linux",
-        "headset"
-      ],
-      "tier": 2,
-      "tier_reason": "在解碼後的畫面上跑補幀模型；模型檔有 SHA256 鎖定",
-      "osv": {
-        "queries": [
-          {
-            "git": {
-              "repo": "https://github.com/Tencent/ncnn",
-              "tag": "20250503"
-            }
-          },
-          {
-            "commit": "305837fd4a722ebc47c5d72e72d8ec9ae970e932"
-          }
-        ]
-      },
-      "purl": "pkg:github/Tencent/ncnn@20250503"
-    },
-    {
       "id": "nsis",
       "name": "NSIS（Windows 安裝程式）",
       "kind": "build-tool",
@@ -3981,31 +3942,6 @@
       ],
       "tier": 2,
       "tier_reason": "C／C++ 執行期函式庫",
-      "osv": {
-        "queries": []
-      }
-    },
-    {
-      "id": "win-client-ncnn",
-      "name": "ncnn（Windows DLL）",
-      "kind": "prebuilt-binary",
-      "paths": [
-        "moonlight-qt/libs/windows/ncnn"
-      ],
-      "upstream": {
-        "url": "https://github.com/Tencent/ncnn"
-      },
-      "version": "1.0.20260428（NCNN_VERSION_STRING；上游沒有這個 tag）",
-      "match": {
-        "status": "不在上游 prebuilts"
-      },
-      "provenance": "none（版本號對不到任何 release tag）",
-      "license": "BSD-3-Clause",
-      "runs_on": [
-        "client-win"
-      ],
-      "tier": 2,
-      "tier_reason": "對解碼後畫面跑補幀模型；模型檔有 SHA256 鎖定",
       "osv": {
         "queries": []
       }

@@ -1,0 +1,208 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+#define SAMPLE_COUNT     3
+#define SAMPLE_STRIDE    4
+#define CENSUS_RADIUS    1
+
+layout(binding = 0) readonly  buffer PrevRGB { float data[]; } prevFrame;
+layout(binding = 1) readonly  buffer CurrRGB { float data[]; } currFrame;
+layout(binding = 2) readonly  buffer FwdMV   { int   data[]; } fwdMV;
+layout(binding = 3) writeonly buffer OutMV   { int   data[]; } outMV;
+
+layout(push_constant) uniform Params {
+    uint frameWidth;
+    uint frameHeight;
+    uint blockSize;
+    uint mvWidth;
+    uint mvHeight;
+    uint _pad0;
+} p;
+
+float loadPrevY(int x, int y) {
+    int xx = clamp(x, 0, int(p.frameWidth) - 1);
+    int yy = clamp(y, 0, int(p.frameHeight) - 1);
+    int idx = yy * int(p.frameWidth) + xx;
+    int planeSize = int(p.frameWidth) * int(p.frameHeight);
+    float r = prevFrame.data[idx];
+    float g = prevFrame.data[idx + planeSize];
+    float b = prevFrame.data[idx + 2 * planeSize];
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+float loadCurrY(int x, int y) {
+    int xx = clamp(x, 0, int(p.frameWidth) - 1);
+    int yy = clamp(y, 0, int(p.frameHeight) - 1);
+    int idx = yy * int(p.frameWidth) + xx;
+    int planeSize = int(p.frameWidth) * int(p.frameHeight);
+    float r = currFrame.data[idx];
+    float g = currFrame.data[idx + planeSize];
+    float b = currFrame.data[idx + 2 * planeSize];
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+uint censusDescriptorPrev(ivec2 pos) {
+    float center = loadPrevY(pos.x, pos.y);
+    uint bits = 0u; int bit = 0;
+    for (int dy = -CENSUS_RADIUS; dy <= CENSUS_RADIUS; dy++) {
+        for (int dx = -CENSUS_RADIUS; dx <= CENSUS_RADIUS; dx++) {
+            if (dx == 0 && dy == 0) continue;
+            float nb = loadPrevY(pos.x + dx, pos.y + dy);
+            bits |= ((nb < center) ? 1u : 0u) << bit;
+            bit++;
+        }
+    }
+    return bits;
+}
+uint censusDescriptorCurr(ivec2 pos) {
+    float center = loadCurrY(pos.x, pos.y);
+    uint bits = 0u; int bit = 0;
+    for (int dy = -CENSUS_RADIUS; dy <= CENSUS_RADIUS; dy++) {
+        for (int dx = -CENSUS_RADIUS; dx <= CENSUS_RADIUS; dx++) {
+            if (dx == 0 && dy == 0) continue;
+            float nb = loadCurrY(pos.x + dx, pos.y + dy);
+            bits |= ((nb < center) ? 1u : 0u) << bit;
+            bit++;
+        }
+    }
+    return bits;
+}
+
+uint hammingDist(uint a, uint b) { return bitCount(a ^ b); }
+
+uint prevCensusCache[SAMPLE_COUNT * SAMPLE_COUNT];
+
+void buildPrevCensusCache(ivec2 blockCenter) {
+    int half_s = (SAMPLE_COUNT * SAMPLE_STRIDE) / 2;
+    for (int y = 0; y < SAMPLE_COUNT; y++) {
+        for (int x = 0; x < SAMPLE_COUNT; x++) {
+            ivec2 offset = ivec2(x * SAMPLE_STRIDE - half_s, y * SAMPLE_STRIDE - half_s);
+            ivec2 cp = clamp(blockCenter + offset,
+                             ivec2(0, 0),
+                             ivec2(int(p.frameWidth) - 1, int(p.frameHeight) - 1));
+            prevCensusCache[y * SAMPLE_COUNT + x] = censusDescriptorPrev(cp);
+        }
+    }
+}
+
+float computeCensusCost(ivec2 refCenterCurr, ivec2 blockCenterPrev, float abortAbove) {
+    float cost = 0.0;
+    int half_s = (SAMPLE_COUNT * SAMPLE_STRIDE) / 2;
+    for (int y = 0; y < SAMPLE_COUNT; y++) {
+        for (int x = 0; x < SAMPLE_COUNT; x++) {
+            ivec2 offset = ivec2(x * SAMPLE_STRIDE - half_s, y * SAMPLE_STRIDE - half_s);
+            ivec2 rp = clamp(refCenterCurr + offset,
+                             ivec2(0, 0),
+                             ivec2(int(p.frameWidth) - 1, int(p.frameHeight) - 1));
+            cost += float(hammingDist(censusDescriptorCurr(rp),
+                                      prevCensusCache[y * SAMPLE_COUNT + x]));
+        }
+        if (cost >= abortAbove) return cost;
+    }
+    return cost;
+}
+
+const ivec2 searchPattern[8] = ivec2[8](
+    ivec2(0,-1), ivec2(0,1), ivec2(-1,0), ivec2(1,0),
+    ivec2(-1,-1), ivec2(1,-1), ivec2(-1,1), ivec2(1,1)
+);
+
+ivec2 loadFwdMV(int bx, int by) {
+    int idx = (by * int(p.mvWidth) + bx) * 2;
+    return ivec2(fwdMV.data[idx], fwdMV.data[idx + 1]);
+}
+void storeOutMV(int bx, int by, ivec2 v) {
+    int idx = (by * int(p.mvWidth) + bx) * 2;
+    outMV.data[idx]     = v.x;
+    outMV.data[idx + 1] = v.y;
+}
+
+void main() {
+    uint blockX = gl_GlobalInvocationID.x;
+    uint blockY = gl_GlobalInvocationID.y;
+    if (blockX >= p.mvWidth || blockY >= p.mvHeight) return;
+
+    int halfSample = (SAMPLE_COUNT * SAMPLE_STRIDE) / 2;
+    ivec2 blockCenter = ivec2(int(blockX * p.blockSize + p.blockSize / 2u),
+                              int(blockY * p.blockSize + p.blockSize / 2u));
+    blockCenter = clamp(blockCenter,
+                        ivec2(halfSample, halfSample),
+                        ivec2(int(p.frameWidth) - halfSample - 1,
+                              int(p.frameHeight) - halfSample - 1));
+
+    buildPrevCensusCache(blockCenter);
+
+    // Initial guess = mirror of forward MV at same block index.
+    ivec2 fwdMV_Q1 = loadFwdMV(int(blockX), int(blockY));
+    fwdMV_Q1 = clamp(fwdMV_Q1, ivec2(-96, -96), ivec2(96, 96));
+    ivec2 fwdMV_int = ivec2(
+        (fwdMV_Q1.x >= 0 ? fwdMV_Q1.x + 1 : fwdMV_Q1.x - 1) / 2,
+        (fwdMV_Q1.y >= 0 ? fwdMV_Q1.y + 1 : fwdMV_Q1.y - 1) / 2
+    );
+    ivec2 bestMV = -fwdMV_int;
+
+    // Cost at mirror guess + zero — pick the smaller.
+    float bestCost = 1e9;
+    {
+        ivec2 refCenterCurr = blockCenter + bestMV;
+        if (all(greaterThanEqual(refCenterCurr, ivec2(halfSample, halfSample))) &&
+            all(lessThan(refCenterCurr,
+                         ivec2(int(p.frameWidth) - halfSample,
+                               int(p.frameHeight) - halfSample)))) {
+            bestCost = computeCensusCost(refCenterCurr, blockCenter, bestCost);
+        }
+    }
+    {
+        float zeroCost = computeCensusCost(blockCenter, blockCenter, bestCost);
+        if (zeroCost < bestCost) { bestCost = zeroCost; bestMV = ivec2(0, 0); }
+    }
+
+    // §J.3.e.2.i.17 (v1.4.82) FIX 1: forward-matching fast-exit at 4.5.
+    // 對應 forward ME line 1433-1436 的早退；低紋理 / 靜止 block 一個 cost
+    // eval 就完事，省整個 diamond search.
+    if (bestCost < float(SAMPLE_COUNT * SAMPLE_COUNT) * 0.5) {
+        // Mirror guess 或 zero cost 已經夠低 ⟶ 直接用，跳所有 diamond.
+        ivec2 finalMV_Q1 = bestMV * 2;
+        finalMV_Q1 = clamp(finalMV_Q1, ivec2(-96, -96), ivec2(96, 96));
+        storeOutMV(int(blockX), int(blockY), finalMV_Q1);
+        return;
+    }
+
+    // §J.3.e.2.i.17 (v1.4.82) FIX 2: single tight diamond [8,4,2,1] = 32 cand.
+    // 取代原本 [4,2,1] local + [16,8,4] wide 雙階 fallback (24 + 24 = 48 worst
+    // case, 但 SIMD divergence stall 嚴重).  Tight loop 跨 4 個 step size 一條
+    // path，所有 thread 走相同分支，divergence 最小化.
+    const int LOCAL_STEPS[4] = int[4](8, 4, 2, 1);
+    const int STEP_COUNT = 4;
+    float prevStepBestCost = bestCost;
+    for (int si = 0; si < STEP_COUNT; si++) {
+        int step = LOCAL_STEPS[si];
+        ivec2 prevBestMV = bestMV;
+        for (int i = 0; i < 8; i++) {
+            ivec2 candidate = prevBestMV + searchPattern[i] * step;
+            ivec2 refCenterCurr = blockCenter + candidate;
+            if (any(lessThan(refCenterCurr, ivec2(halfSample, halfSample))) ||
+                any(greaterThanEqual(refCenterCurr,
+                                      ivec2(int(p.frameWidth) - halfSample,
+                                            int(p.frameHeight) - halfSample))))
+                continue;
+            float cost = computeCensusCost(refCenterCurr, blockCenter, bestCost);
+            if (cost < bestCost) { bestCost = cost; bestMV = candidate; }
+        }
+        if (bestCost >= prevStepBestCost) break;
+        prevStepBestCost = bestCost;
+    }
+
+    // §J.3.e.2.i.17 (v1.4.82) FIX 3: high-cost rejection 9 → 100.
+    // 原本 cost > 9 就拒絕回傳 MV=0 太嚴格 — 紋理豐富區 hamming 即使對齊也
+    // 可能是 20-50 (census 9-bit × 9 samples).  100 = ~一半比特錯算 reasonable
+    // upper bound, 真的 garbage MV 才會踩過.
+    // §J.3.e.2.i.21 (v1.4.83) — Phase C 半像素精修撤回（同 forward ME）.
+    ivec2 bestMV_Q1;
+    if (bestCost > 100.0) {
+        bestMV_Q1 = ivec2(0, 0);
+    } else {
+        bestMV_Q1 = bestMV * 2;
+        bestMV_Q1 = clamp(bestMV_Q1, ivec2(-96, -96), ivec2(96, 96));
+    }
+    storeOutMV(int(blockX), int(blockY), bestMV_Q1);
+}

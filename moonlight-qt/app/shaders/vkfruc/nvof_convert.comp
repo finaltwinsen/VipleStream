@@ -1,0 +1,134 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// flowIn.data[idx] = packed int16x2 (low 16 bit = x, high 16 bit = y), each
+// component is signed Q10.5 fixed-point flow vector.
+layout(binding = 0, std430) readonly buffer FlowIn {
+    int data[];
+} flowIn;
+
+// mvOut.data is pairs of int (Q1 x, Q1 y), matches m_FrucMvFilteredBuf.
+layout(binding = 1, std430) writeonly buffer MvOut {
+    int data[];
+} mvOut;
+
+layout(push_constant) uniform PC {
+    uint flowW;
+    uint flowH;
+    uint mvW;
+    uint mvH;
+} p;
+
+ivec2 readFlow(uint x, uint y) {
+    if (x >= p.flowW || y >= p.flowH) return ivec2(0);
+    int packed = flowIn.data[y * p.flowW + x];
+    int rawX = (packed << 16) >> 16;
+    int rawY = packed >> 16;
+    return ivec2(rawX, rawY);
+}
+
+void main() {
+    uint mvX = gl_GlobalInvocationID.x;
+    uint mvY = gl_GlobalInvocationID.y;
+    if (mvX >= p.mvW || mvY >= p.mvH) return;
+
+    // §B-NVOF A'.2 2026-05-07 — consensus-max instead of plain average.
+    //
+    // Why: testufo + most game content has small fast-moving subjects (UFO,
+    // mouse cursor, particle, projectile) on mostly-static background.  An
+    // 8-px MV cell covers up to 64 source pixels = 16 NVOF flow cells (at
+    // grid=2).  When the subject occupies only 1-3 of those 16 cells, plain
+    // averaging dilutes its motion by 5-15× toward 0:
+    //
+    //   1 cell  with flow = 60 SFIXED5  (real UFO motion ~ 30 pixels)
+    //   15 cells with flow = 0          (static stars)
+    //   →  average = 60/16 = 3.75       (rounds to Q1=0 → cross-fade)
+    //
+    // The §B-DUMP-MV log on testufo confirmed this: 85% MV=0 + max only 5
+    // LSB Q1 across full 240×135 grid even though UFO moves 30+ px/frame.
+    //
+    // Fix:
+    //   1. Find max-magnitude flow cell (the strongest signal in the block)
+    //   2. Apply noise floor: ignore if max² < 16 (= < 0.125 px).  NVOF gives
+    //      random spikes of 4-8 LSB in low-contrast / repetitive textures
+    //      (star fields, gradient skies); these are noise, not real motion.
+    //   3. Consensus: count cells with mag² >= 0.25 * maxMag² (within half
+    //      magnitude of max).  ≥2 in agreement = real motion → average them
+    //      (smooths sub-pixel jitter); <2 = lone spike → use max as-is but
+    //      we already passed noise floor so likely UFO partially in cell.
+    //
+    // Trade-off vs plain max: consensus check rejects isolated noise spikes
+    // (lone cell with random 4-8 LSB on static background) but preserves
+    // genuine motion (multiple cells in similar direction on subject).
+
+    uint scaleX = p.flowW / p.mvW;
+    uint scaleY = p.flowH / p.mvH;
+    uint count  = scaleX * scaleY;
+    uint fxBase = mvX * scaleX;
+    uint fyBase = mvY * scaleY;
+
+    // Read all flow cells + compute magnitudes.
+    // Buffer with worst-case grid=1 (64 cells) static array bounded.
+    const uint MAX_CELLS = 64u;
+    ivec2 cells[MAX_CELLS];
+    int   mag2s[MAX_CELLS];
+    uint  n = 0u;
+    int   maxMag2 = 0;
+    ivec2 maxFlow = ivec2(0);
+    for (uint dy = 0u; dy < scaleY; dy++) {
+        for (uint dx = 0u; dx < scaleX; dx++) {
+            ivec2 v = readFlow(fxBase + dx, fyBase + dy);
+            int m2 = v.x * v.x + v.y * v.y;
+            if (n < MAX_CELLS) {
+                cells[n] = v;
+                mag2s[n] = m2;
+                n++;
+            }
+            if (m2 > maxMag2) {
+                maxMag2 = m2;
+                maxFlow = v;
+            }
+        }
+    }
+
+    // Noise floor: SFIXED5 has 1/32 px resolution. mag² < 16 = magnitude < 4
+    // SFIXED5 = < 0.125 px.  Below this, treat as static (noise).
+    const int NOISE_FLOOR_MAG2 = 16;
+    if (maxMag2 < NOISE_FLOOR_MAG2) {
+        uint idx0 = (mvY * p.mvW + mvX) * 2u;
+        mvOut.data[idx0]      = 0;
+        mvOut.data[idx0 + 1u] = 0;
+        return;
+    }
+
+    // Consensus: gather cells with mag² >= maxMag² / 4 (within ±50% magnitude).
+    // Multiply threshold instead of float division for integer safety.
+    int threshScaled = maxMag2;  // compare 4 * mag² >= maxMag²
+    ivec2 consensusSum = ivec2(0);
+    int   consensusN   = 0;
+    for (uint i = 0u; i < n; i++) {
+        if (4 * mag2s[i] >= threshScaled) {
+            consensusSum += cells[i];
+            consensusN++;
+        }
+    }
+
+    // ≥2 cells in consensus = real subject motion (average them for sub-pixel
+    // smoothness).  Lone cell above noise floor = use max as-is (likely a
+    // UFO/cursor partially overlapping a single MV cell — better to keep the
+    // motion than zero it).
+    ivec2 chosen = (consensusN >= 2)
+                 ? (consensusSum / consensusN)
+                 : maxFlow;
+
+    // SFIXED5 (1/32 px) → Q1 (1/2 px).  Divide by 16, signed round-toward-0.
+    // §B-NVOF Phase 7A reverted Q5 attempt: per-cell Q5 was noisier than Q1
+    // averaging-then-quantising.  Now with consensus-max upstream, Q1 still
+    // adequate (warp threshold = 1 px = 2 LSB Q1).  Q5 sample-direct path
+    // remains a candidate if A'.2 still has dilution issues.
+    ivec2 q1 = chosen / 16;
+
+    uint outIdx = (mvY * p.mvW + mvX) * 2u;
+    mvOut.data[outIdx]      = q1.x;
+    mvOut.data[outIdx + 1u] = q1.y;
+}

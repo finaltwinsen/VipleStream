@@ -4,10 +4,6 @@
 **/.vs/
 .vscode/
 build/
-# Third-party SDK layouts under libs/ keep their upstream "build/"
-# folder for native headers — not a build output, track them.
-!libs/windows/ncnn/build/
-!libs/windows/ncnn/build/**
 config.tests/*/.qmake.stash
 config.tests/*/Makefile
 

@@ -76,8 +76,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 - **web UI 的 npm**：vue-i18n 11.3.0 有 3 個 XSS 與 1 個 prototype pollution 的 HIGH，`@vue/server-renderer` 有 1 個 XSS；nanoid、postcss、
   source-map-js 的 HIGH 掛在 vue 的編譯器相依下（lockfile 不標 dev，但多半不會進打包結果）。開發相依另有 1 個 CRITICAL、25 個 HIGH。
 - **h264bitstream** 上游 2018 年後實質無人維護，我們修了三處越界寫入（§REVIEW-1119），沒有回饋上游。
-- **discord-rpc** 上游已封存。**ncnn 20250503**（Linux、頭盔）有 1 個 HIGH（`ParamDict::load_param` 越界寫入）；模型檔有 SHA256 鎖定，
-  實際暴露有限。
+- **discord-rpc** 上游已封存。**ncnn 20250503**（Linux、頭盔）有 1 個 HIGH（`ParamDict::load_param` 越界寫入）；2026-12-21 已隨 RIFE／NCNN 補幀移除（§NO-RIFE）。
 - 本地修過的上游 bug（沒有回饋上游）：tray 的 use-after-free、Simple-Web-Server handler 例外讓 server 結束、libdisplaydevice 還原時卡死、
   PyroWave 解碼器遇到 0 長度封包不前進、NvVideoParser 的 AV1 狀態錯誤。
 
@@ -91,7 +90,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 | `win-client-dav1d` | `libdav1d-7.dll`（出貨的那個） | 1.5.3；同上。另一個 `dav1d.dll`（1.5.1）來自上游 prebuilts 但沒有出貨 |
 | `win-client-msys2-runtime` | `libva.dll`、`libva_win32.dll`、`libiconv-2.dll`、`zlib1.dll`、`libwinpthread-1.dll` | 從 MSYS2 複製 |
 | `win-client-onnxruntime` | `onnxruntime.dll` 等 | **2026-12-14 已移除**（隨 DirectML 補幀一起拿掉，inventory.json 已刪這一筆）。原為 1.24.4，看起來來自 NuGet，沒有記錄 |
-| `win-client-ncnn` | `ncnn.dll` | `1.0.20260428`，對不到任何上游 release tag |
+| `win-client-ncnn` | `ncnn.dll` | **2026-12-21 已移除**（隨 RIFE／NCNN 補幀一起拿掉，inventory.json 已刪這一筆）。原為 `1.0.20260428`，對不到任何上游 release tag |
 | `win-client-nvofa` | `NvOFFRUC.dll`、`cudart64_110.dll` | Optical Flow SDK 5.0、CUDA 11.8.89；NVIDIA 專有 |
 | `win-client-aftermath` | `GFSDK_Aftermath_Lib.x64.dll` | 2.26；目錄被 gitignore，建置機上有才會打包（2.0.520 的 client zip 裡有），release 不可重現 |
 | `win-client-msvc-runtime` | `msvcp140*.dll`、`vcruntime140*.dll`、`vcomp140.dll` | 14.44.35211.0，Microsoft 簽章；repo 沒有記錄來源 |
@@ -147,7 +146,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | `headset-ffmpeg`（n9.0 fork） | 0 | 0 | 34 | 9.0.2 以後修正；fork 的 24 個 commit 是否已含修正沒有逐一核對 |
 | `win-client-ffmpeg`（n8.1）、`server-ffmpeg-build-deps`（Linux n8.1.2） | 1／2 | 0 | 13 | 8.1.3 修正；Windows server 的版本不明 |
 | `sunshine-web-ui-npm` | 1 | 1 | 36 | 其中 1 個 CRITICAL、25 個 HIGH 只在開發相依 |
-| `ncnn-source`（20250503） | 2 | 0 | 1 | |
+| `ncnn-source`（20250503） | 2 | 0 | 1 | **2026-12-21 已移除**（§NO-RIFE） |
 | `ubuntu-pipewire`、`ubuntu-qt6-declarative`、`ubuntu-sdl2-ttf` | 2 | 0 | 各 1 | Ubuntu 26.04 目前版本仍受影響的項目 |
 
 - 嚴重度：先用 OSV 記錄的 `database_specific.severity`（GHSA）或 CVSS v3 向量計算；只有 CVSS v4 向量的（FFmpeg、miniupnp、zlib 多半如此）
@@ -287,7 +286,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 2 | `headset-sdl3` | fetch | release-3.4.14 @147a8ee | HS | Flatpak manifest 以完整 comm… | 視窗與本機輸入 |
 | 2 | `linuxdeploy` | tool | continuous（沒有鎖版） | build C-L | 每次從 continuous release 下載… | 建置工具；但它的 AppImage runtime 會包進出貨的 AppImage |
 | 2 | `minhook` | system | 1.3.4 | S-W | MSYS2 套件 | 在 server 程序內掛 hook，不處理外部輸入 |
-| 2 | `ncnn-source` | fetch | 20250503 @305837f | C-L HS | release 原始碼 zip＋SHA256 | 在解碼後的畫面上跑補幀模型；模型檔有 SHA256 鎖定 |
+| 2 | `ncnn-source` | fetch | 20250503 @305837f | C-L HS | release 原始碼 zip＋SHA256 | **2026-12-21 已移除**（§NO-RIFE） |
 | 2 | `nsis` | tool | 建置機 winget 安裝的版本（沒有鎖版） | build C-W S-W | winget | 安裝程式外殼（以管理員權限在使用者機器上執行，但不處理網路輸入） |
 | 2 | `opencomposite` | runtime | cff07db | S-W | 本機從原始碼建置 | 載入到遊戲程序內處理本機 OpenVR 呼叫 |
 | 2 | `qt-build-exes` | tool | jom 1.1.4.0；vswhere 3.1.7 | build | blob-match 上游 moonlight-qt | Windows 建置工具 |
@@ -327,7 +326,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 2 | `win-client-detours` | prebuilt | 4.0.1（detver.h） @e4bfd6b | C-W | blob-match 上游 prebuilts | 靜態連結進 AntiHooking.dll，只攔本程序的 API |
 | 2 | `win-client-discord-rpc` | prebuilt | v3.4.0 @e6390c8 | C-W | blob-match 上游 prebuilts | 與本機 Discord 程式走 named pipe |
 | 2 | `win-client-msvc-runtime` | prebuilt | 14.44.35211.0 | C-W | Microsoft 簽章的再散布 DLL | C／C++ 執行期函式庫 |
-| 2 | `win-client-ncnn` | prebuilt | 1.0.20260428 | C-W | none | 對解碼後畫面跑補幀模型；模型檔有 SHA256 鎖定 |
+| 2 | `win-client-ncnn` | prebuilt | 1.0.20260428 | C-W | none | **2026-12-21 已移除**（§NO-RIFE） |
 | 2 | `win-client-nvofa` | prebuilt | Optical Flow SDK 5.0 | C-W | none | 對解碼後畫面做光流補幀 |
 | 2 | `win-client-onnxruntime` | prebuilt | 1.24.4 @2d92497 | C-W | none | **2026-12-14 已移除**（DirectML 補幀拿掉） |
 | 2 | `win-client-openxr-loader` | system | openxr-loader 1.1.59；jsoncpp 1.9.6 @e5df31d | C-W | vcpkg | 載入本機 OpenXR runtime 與其 JSON 設定 |

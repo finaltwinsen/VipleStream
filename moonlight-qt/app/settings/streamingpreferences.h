@@ -146,8 +146,8 @@ public:
         FB_GENERIC = 0,     // D3D11/GLES compute shader (low latency, default)
         FB_NVIDIA_OF = 1,   // NVIDIA Optical Flow via CUDA (higher quality, higher latency)
         // §NO-DML（2026-12-14）：2 原本是 DirectML（ONNX RIFE），模型下載點不存在、使用者 12-12 決定整個拿掉。
-        // 2 保留空號不再使用；舊設定讀到 2 由 migrateFrucBackend() 轉成其他方式。
-        FB_NCNN = 3,        // NCNN-Vulkan RIFE (cross-vendor: NV/AMD/Intel; v1.3.x)
+        // §NO-RIFE（2026-12-21）：3 原本是 NCNN-Vulkan RIFE，使用者 12-21 決定整個拿掉。
+        // 2、3 皆保留空號不再使用；舊設定讀到 2 或 3 由 migrateFrucBackend() 轉成其他方式。
         FB_SERVER_ASSIST = 4,     // §FLAT-FRUC-SRV：server 算向量、client 只做位移＋混合（內插，多半格延遲）
         FB_SERVER_ASSIST_LL = 5,  // §FLAT-FRUC-SRV：同上但外推（不多加延遲，遮蔽邊緣較差）
     };
@@ -209,15 +209,8 @@ public:
     Q_ENUM(UpscalingMode);
 
     // §J.3.e.2.i.11 (v1.4.66) — cross-hardware FRUC auto-tier 分級。
-    // VkFrucRenderer 啟動時根據 GPU 強度自動選 path + inferDim，避免
-    // 使用者手動 tune 不同 HW 的 setting。Tier 由兩階段偵測決定：
-    //   1. v1.4.66: deviceName + limits heuristic (粗判)
-    //   2. v1.4.67: 1-shot Conv2D micro-benchmark (細修)
-    // 各 tier 自動套用的 path:
-    //   ENTRY        — 內顯 / 老卡 / Vulkan 1.1: 補幀全關
-    //   PERFORMANCE  — GTX 10xx / RX 5xx: block-match only (~4ms chain)
-    //   BALANCED     — RTX 30xx / RX 6700+: RIFE β.5.1 inferDim=128 (~10ms)
-    //   QUALITY      — RTX 40xx / RX 7800+: RIFE β.5.1 inferDim=256 (~14ms)
+    // VkFrucRenderer 啟動時保留的 GPU 分級欄位（§NO-RIFE 2026-12-21 移除 RIFE 推論後，
+    // 執行期統一在 T-1..T2 之間依延遲自動升降）。
     enum VkfrucGpuTier
     {
         VGT_UNKNOWN     = 0,
@@ -318,31 +311,13 @@ public:
     //                    (recv ≥ 70% → 1x pass-through, 40-70% → 2x dual,
     //                    < 40% → 3x triple). 適合 server 端不一定能滿推時.
     Q_PROPERTY(bool vkfrucPassiveMode MEMBER vkfrucPassiveMode NOTIFY vkfrucPassiveModeChanged)
-    // §J.3.e.X Path β — native RIFE Vulkan flow extraction + native-res warp.
-    // Beta feature; opt-in default-OFF.  Quality much higher than block-match
-    // (5/5 score 0.95 ≈ perfect midpoint vs block-match 0% effective).
-    // 2026-05-08 β.6 stability fix: VK_ERROR_DEVICE_LOST after 30-60s was
-    // overlay-resize use-after-free in drainOverlayStash; fixed with
-    // vkDeviceWaitIdle before destroying old VkImage on resize.  Beta tag
-    // retained pending multi-GPU / multi-driver validation.
-    // RS_D3D11 path 完全 ignore (UI 也只在 RS_VULKAN 時顯示).
-    Q_PROPERTY(bool vkfrucEnableNativeRife MEMBER vkfrucEnableNativeRife NOTIFY vkfrucEnableNativeRifeChanged)
-    Q_PROPERTY(int  vkfrucNativeRifeInferDim MEMBER vkfrucNativeRifeInferDim NOTIFY vkfrucNativeRifeInferDimChanged)
     // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測欄位。vkfrucDetectedTier 是
-    // process 啟動時被 vkfruc.cpp 寫入的偵測結果（heuristic + benchmark），
+    // process 啟動時被 vkfruc.cpp 寫入的偵測結果（heuristic），
     // 之後存進 QSettings 讓下一次啟動讀 cache。vkfrucDetectedGpuName 用來
-    // 判斷 GPU 是否變更（變了就重跑 benchmark）。vkfrucBenchmarkNs 是
-    // v1.4.67 micro-benchmark Conv2D dispatch 的實測 GPU time (ns)，給
-    // log + diagnostic 顯示用。三個都 read-only from QML side。
+    // 判斷 GPU 是否變更。vkfrucBenchmarkNs 保留舊設定欄位。三個都 read-only from QML side。
     Q_PROPERTY(VkfrucGpuTier vkfrucDetectedTier MEMBER vkfrucDetectedTier NOTIFY vkfrucDetectedTierChanged)
     Q_PROPERTY(QString vkfrucDetectedGpuName MEMBER vkfrucDetectedGpuName NOTIFY vkfrucDetectedGpuNameChanged)
     Q_PROPERTY(qint64 vkfrucBenchmarkNs MEMBER vkfrucBenchmarkNs NOTIFY vkfrucBenchmarkNsChanged)
-    // §J.3.e.2.i.11 (v1.4.69) — auto-tier 啟用開關。default=true：
-    // 新使用者 / 升級者啟動 client 後 RIFE on/off + inferDim 都改由
-    // vkfrucDetectedTier 自動決定，跳過 vkfrucEnableNativeRife /
-    // vkfrucNativeRifeInferDim manual setting.  使用者可在 UI (v1.4.70)
-    // 關掉 auto-tier 回 manual 控制.
-    Q_PROPERTY(bool  vkfrucRifeAutoTier MEMBER vkfrucRifeAutoTier NOTIFY vkfrucRifeAutoTierChanged)
     // §β.11.b (v1.4.194) — warp shader edge-aware MV 閾值（L2² diff 單位）。
     // 預設 8.0（= 2.83px L2）。太低留馬賽克 / 太高失邊緣銳利度。UI slider 2-20。
     Q_PROPERTY(float vkfrucEdgeMvThreshold MEMBER vkfrucEdgeMvThreshold NOTIFY vkfrucEdgeMvThresholdChanged)
@@ -440,14 +415,10 @@ public:
     bool vkfrucEnableNvOf;     // §B-NVOF — VK_NV_optical_flow 取代 software block-match ME
     bool vkfrucEnableTriple;   // §B2 — TRIPLE 60→180 (兩 interp / server frame)
     bool vkfrucPassiveMode;    // §R2-γ — false=主動補幀, true=被動補幀 (依 recv% 動態 ratio)
-    bool vkfrucEnableNativeRife; // §J.3.e.X Path β — native RIFE flow + native warp (beta)
-    int  vkfrucNativeRifeInferDim; // 128/256/384/512 — must be /128 aligned for RIFE-v4.25-lite
     // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測結果 cache 欄位。
     VkfrucGpuTier vkfrucDetectedTier;
     QString       vkfrucDetectedGpuName;
     qint64        vkfrucBenchmarkNs;
-    // §J.3.e.2.i.11 (v1.4.69) — auto-tier 啟用開關 (default true)
-    bool          vkfrucRifeAutoTier;
     float         vkfrucEdgeMvThreshold;  // §β.11.b — warp edge-aware MV 閾值，預設 8.0
     DesignVariant designVariant;
     AppSortMode appSortMode;
@@ -674,13 +645,10 @@ signals:
     void vkfrucEnableNvOfChanged();
     void vkfrucEnableTripleChanged();
     void vkfrucPassiveModeChanged();
-    void vkfrucEnableNativeRifeChanged();
-    void vkfrucNativeRifeInferDimChanged();
     // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測欄位 NOTIFY signals。
     void vkfrucDetectedTierChanged();
     void vkfrucDetectedGpuNameChanged();
     void vkfrucBenchmarkNsChanged();
-    void vkfrucRifeAutoTierChanged();
     void vkfrucEdgeMvThresholdChanged();
     void designVariantChanged();
     void appSortModeChanged();
@@ -721,9 +689,10 @@ signals:
 private:
     explicit StreamingPreferences(QQmlEngine *qmlEngine);
 
-    // §NO-DML（2026-12-14）：設定檔裡的補幀方式整數 → 目前有效的值。2（已移除的 DirectML）與超出範圍的值
-    // 轉成其他方式：Vulkan 渲染器原本就不吃這個設定（走內建補幀，等同 Generic），轉 Generic 保持原行為；
-    // 其餘轉成預設的主機協力（主機不支援時自動退回 Generic）。logChange＝有轉換時寫一行 [VIPLE-FRUC-MIGRATE]。
+    // §NO-DML（2026-12-14）、§NO-RIFE（2026-12-21）：設定檔裡的補幀方式整數 → 目前有效的值。
+    // 2（已移除的 DirectML）、3（已移除的 NCNN/RIFE）與超出範圍的值轉成其他方式：Vulkan 渲染器
+    // 原本就不吃這個設定（走內建補幀，等同 Generic），轉 Generic 保持原行為；其餘轉成預設的主機協力
+    // （主機不支援時自動退回 Generic）。logChange＝有轉換時寫一行 [VIPLE-FRUC-MIGRATE]。
     static FrucBackend migrateFrucBackend(int stored, RendererSelection renderer, bool logChange);
 
     QString getSuffixFromLanguage(Language lang);

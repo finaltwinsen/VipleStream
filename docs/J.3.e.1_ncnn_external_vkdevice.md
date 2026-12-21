@@ -1,3 +1,5 @@
+> **2026-12-21 已移除（§NO-RIFE）**：RIFE／NCNN 補幀與相關程式碼已從 client 完整移除，本文件僅供歷史紀錄。
+
 # §J.3.e.1 — ncnn fork patch：support external VkInstance/VkDevice
 
 **Workstream:** §J 桌面 Vulkan-native client → §J.3.e NCNN-Vulkan 整合進 PlVkRenderer

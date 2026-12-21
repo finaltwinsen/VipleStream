@@ -20,13 +20,12 @@
 // §B-DUMP-D3D11: stb_image_write for BMP output (matching VkFruc §B-DUMP).
 // IMPLEMENTATION already defined by vkfruc.cpp's TU; here we just use the
 // declarations.  Link path satisfied at app scope.
-#include "ncnn/stb_image_write.h"
+#include "stb_image_write.h"
 #include "nvofruc.h"
 #include "genericfruc.h"
 #include "srvfruc.h"
 #include "../flatmvstore.h"
 #include "../flatmvwire.h"
-#include "ncnnfruc.h"
 #include "settings/streamingpreferences.h"
 #include "dxdecoderprofiles.h"  // §DEC-HEVC-GATE
 #include "dxgiadaptermatch.h"   // §DXGI-ADAPTER-FALLBACK
@@ -1486,7 +1485,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         // 過去把 streamW>=1920 && streamH>=1080 當成「FRUC 至少 1080p」
         // 的 minimum intent gate，但實務上：
         //   - 720p 串流 + 90 fps 也想要 client-side interp
-        //   - NCNN/Generic 兩個 backend 都不依賴 1080p（compute shader
+        //   - Generic 後端不依賴 1080p（compute shader
         //     dispatch 維度跟 stream resolution 一致，dispatch 比 1080p
         //     小只會更快）
         //   - 真正會擋的是 GPU watchdog（4K iGPU TDR 已在 initFRUC 內部
@@ -3176,7 +3175,6 @@ bool D3D11VARenderer::initFRUC()
     const bool preferSrv = (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
                             prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
     bool preferNvidia   = (prefs->frucBackend == StreamingPreferences::FB_NVIDIA_OF);
-    bool preferNcnn     = (prefs->frucBackend == StreamingPreferences::FB_NCNN);
 
     // VipleStream: Cap FRUC texture resolution to the video stream resolution,
     // not the display window. This avoids GPU TDR watchdog timeouts on
@@ -3289,96 +3287,8 @@ bool D3D11VARenderer::initFRUC()
     }
 
     // §NO-DML（2026-12-14）：DirectML（ONNX RIFE）後端已移除：模型下載點不存在、使用者 12-12 決定整個拿掉。
-    // 舊設定的 DirectML 由 StreamingPreferences::migrateFrucBackend() 轉成其他方式。
-
-    // VipleStream §I.F (v1.3.x) — NCNN-Vulkan RIFE backend.
-    //
-    // Cross-vendor (NV/AMD/Intel) ML interpolation via Tencent ncnn's
-    // Vulkan compute path.  Skips ORT entirely so the partitioner
-    // heuristics that send Cast/Gather/Sub/Div ops to CPU EP (the
-    // 84-node split that dominates DML EP runtime on Tensor-Core
-    // GPUs) don't apply — ncnn dispatches every op straight onto the
-    // Vulkan compute queue.  Phase 1 is probe-only (submitFrame is a
-    // no-op until D3D11↔Vulkan shared-texture lands); we still run
-    // the cascade so the probe number lands in the log for tuning.
-    if (preferNcnn) {
-        const int   serverFpsN     = (m_DecoderParams.frameRate > 0)
-                                     ? m_DecoderParams.frameRate
-                                     : ((prefs->fps > 0) ? prefs->fps / 2 : 30);
-        const double halfRateMsN   = 1000.0 / serverFpsN;
-        // v1.3.x — Phase A.5 CPU staging ships interp frames but the
-        // ~30 ms per-frame staging overhead pushes the total above
-        // budget for the 30 fps source path on mobile dGPUs (e.g.
-        // RTX 3060 Laptop measures 37 ms probe = ~36 ms inference +
-        // staging).  Letting it ship anyway caused user-visible
-        // flicker because real-frame arrival gets delayed past the
-        // next vsync.  v1.3.23 keeps the strict 0.95× margin so the
-        // cascade falls through to Generic on borderline GPUs and
-        // only ships NCNN when the GPU genuinely fits the budget.
-        // Phase B shared-texture bridge (eliminates staging cost)
-        // is the proper fix on mid-tier GPUs.
-        const double kBudgetMarginN = 0.95;
-        const double budgetThrMsN   = halfRateMsN * kBudgetMarginN;
-
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] NCNN cascade @ %ux%u: target %d fps → "
-                    "half-rate budget %.1fms (×%.2f safety = %.1fms threshold)",
-                    fruW, fruH, serverFpsN, halfRateMsN, kBudgetMarginN, budgetThrMsN);
-
-        auto* ncnn = new NcnnFRUC();
-        ncnn->setQualityLevel(static_cast<int>(prefs->frucQuality));
-        ncnn->setModelDir("rife-v4.25-lite");
-        if (ncnn->initialize(m_RenderDevice.Get(), fruW, fruH)) {
-            const double ms = ncnn->probeInferenceCost(/*warmup=*/2, /*iterations=*/5);
-            // §B-DUMP-NCNN-CORRECTNESS — probe returns -2.0 sentinel when
-            // RIFE Vulkan forward outputs all-zero (broken on this driver).
-            // Reject hard regardless of bypass-budget; user has to set
-            // VIPLE_FRUC_NCNN_FORCE=1 to opt into broken backend.
-            if (ms == -2.0) {
-                delete ncnn;
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] NCNN auto-rejected (RIFE produces all-zero "
-                    "output) — falling back to Generic compute");
-                // skip the rest of the NCNN block, fall through to Generic
-                goto ncnn_cascade_done;
-            }
-            // §B-DUMP-BYPASS: env override accepts NCNN regardless of probe time.
-            const bool bypassBudgetN =
-                qEnvironmentVariableIntValue("VIPLE_FRUC_BYPASS_BUDGET") != 0;
-            if (ms > 0.0 && (ms <= budgetThrMsN || bypassBudgetN)) {
-                // §REVIEW-1119：同上，頂點緩衝失敗時不要先發布再 delete。
-                if (!createBlitVB()) {
-                    delete ncnn;
-                    return false;
-                }
-                m_GenericFRUC = ncnn;   // IFRUCBackend slot
-                m_GenericFRUCPub.store(ncnn);
-                boostLatency();
-                m_FrucTextureWidth  = (int)fruW;
-                m_FrucTextureHeight = (int)fruH;
-                if (bypassBudgetN && ms > budgetThrMsN) {
-                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] NCNN probe %.2fms EXCEEDS budget %.1fms but "
-                        "VIPLE_FRUC_BYPASS_BUDGET=1 — accepting anyway (expect frame drops)",
-                        ms, budgetThrMsN);
-                }
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC] NCNN backend ready: rife-v4.25-lite @ %ux%u, "
-                            "probed %.2fms (budget %.1fms; display %dx%d)",
-                            fruW, fruH, ms, budgetThrMsN, m_DisplayWidth, m_DisplayHeight);
-                return true;
-            }
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] NCNN probe %.2fms exceeds %.1fms budget — falling back to Generic",
-                        ms, budgetThrMsN);
-            delete ncnn;
-        } else {
-            delete ncnn;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] NCNN init failed (Vulkan loader missing or model not bundled) — falling back to Generic");
-        }
-    }
-ncnn_cascade_done:;
+    // §NO-RIFE（2026-12-21）：NCNN-Vulkan RIFE 後端已移除：使用者 12-21 決定退場。
+    // 舊設定的 DirectML（2）與 NCNN（3）由 StreamingPreferences::migrateFrucBackend() 轉成其他方式。
 
     // Default: GenericFRUC (D3D11 compute shader — low latency, cross-platform)
     auto* gen = new GenericFRUC();

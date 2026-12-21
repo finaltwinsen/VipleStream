@@ -1,7 +1,7 @@
 # VipleStream Moonlight — FRUC backend 備註
 
 FRUC = Frame Rate Up-Conversion，client 端對收到的 decoded 畫面做補幀，
-視覺 fps 是 server 實際輸出的 2 倍。這裡記 D3D11 上 client 自己算的兩個路徑（另有主機協力、NCNN RIFE、Vulkan 內建補幀，見 `rendering_paths.md`）：
+視覺 fps 是 server 實際輸出的 2 倍。這裡記 D3D11 上 client 自己算的兩個路徑（另有主機協力、Vulkan 內建補幀，見 `rendering_paths.md`）：
 
 | Backend | 實作 | 補幀品質 | 效能成本 |
 |---|---|---|---|
@@ -46,7 +46,13 @@ FRUC = Frame Rate Up-Conversion，client 端對收到的 decoded 畫面做補幀
   模型下載點 `assets-onnx-v2` 在 GitHub 不存在（404），使用者 12-12 決定不補傳、整個移除。
 - 設定裡舊的 DirectML（`frucBackend=2`）在讀設定時轉成主機協力（Vulkan 渲染器轉 Generic），log 是 `[VIPLE-FRUC-MIGRATE]`；
   2 保留空號不再使用。命令列 `--fruc-backend directml` 也拿掉了。
-- 想要 ML 補幀的話用 NCNN RIFE（D3D11）或 Vulkan 渲染器的 RIFE；兩者共用 `flownet.bin`（ModelFetcher 從 repo 下載並驗 sha256）。
+
+### RIFE／NCNN（2026-12-21 已移除，§NO-RIFE）
+- NCNN-Vulkan RIFE 後端（`ncnnfruc`、`rife_native_vk`、`ncnn_rife_warp`、`rifetierpolicy.h`、`modelfetcher`）、`ncnn.dll`／`libncnn.so` 與 `rife_models` 安裝規則都拿掉了；
+  `VkFrucRenderer` 的 compute shader 改為預編 SPIR-V（`vkfruc_shaders_spv.h`），`stb_image_write.h` 內建於 `ffmpeg-renderers/`。
+- `moonlight-qt/app/rife_models/rife-v4.25-lite/flownet.{bin,param}` 仍留在 repo 原位，專供已發佈的舊版 client 下載並驗 sha256，新版不再安裝或下載。
+- 設定裡舊的 NCNN（`frucBackend=3`）在讀設定時比照 2 轉成主機協力（Vulkan 渲染器轉 Generic），log 是 `[VIPLE-FRUC-MIGRATE]`；3 保留空號不再使用。
+- 命令列 `--fruc-backend ncnn`／`rife` 會印警告並改用一般補幀，不會報錯結束（相容舊捷徑）。
 
 - `SetMaximumFrameLatency(3)` 搭配 two-Present per real frame，vsync
   pacing；移掉了 interp → real Present 之間的 `WaitForSingleObjectEx`
