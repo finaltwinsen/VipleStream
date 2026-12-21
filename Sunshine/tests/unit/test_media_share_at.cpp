@@ -8,6 +8,7 @@
  */
 #include "../tests_common.h"
 
+#include <src/media_move_policy.h>
 #include <src/media_share_at.h>
 
 #include <chrono>
@@ -542,3 +543,106 @@ TEST_F(MediaShareAt, EraseStatsReportsFirstFailureAndPartialDelete) {
   EXPECT_NE(stats.first_error_code, 0u);
   EXPECT_FALSE(stats.first_failed_rel.empty());
 }
+
+TEST_F(MediaShareAt, EraseStatsMissingDuringDeleteCountsUncertainAndKeepsCopy) {
+  // T50a 情境：資料夾 {a} 複製完後，別的程式刪掉 a，刪來源時 a 在列舉後消失（probe 回 missing），
+  // 接著根目錄刪不掉（多了別的項目）。刪除數全 0，但有「不確定」就不能當來源原封不動而刪掉目的複本。
+  fs::create_directories(share / "src");
+  put(share / "src" / "a.txt", "A");
+  bool triggered = false;
+  auto e = env();
+  e.stage = [&](const char *st, const fs::path &rel) {
+    if (std::string(st) == "erase:listed" && rel.empty()) {
+      std::error_code ec;
+      fs::remove(share / "src" / "a.txt", ec);
+      ASSERT_FALSE(ec) << ec.message();
+      put(share / "src" / "new.txt", "NEW");
+      triggered = true;
+    }
+  };
+  at::erase_stats_t stats;
+  const auto err = at::erase_tree(share, share / "src", false, e, &stats);
+  EXPECT_TRUE(triggered);
+  EXPECT_NE(err, "");
+  EXPECT_TRUE(present(share / "src"));
+  EXPECT_EQ(stats.files_removed, 0u);
+  EXPECT_EQ(stats.dirs_removed, 0u);
+  EXPECT_EQ(stats.other_removed, 0u);
+  EXPECT_EQ(stats.uncertain, 1u);
+  EXPECT_NE(stats.first_error_code, 0u);
+
+  media_move_policy::delete_progress_t progress;
+  progress.src_is_dir = true;
+  progress.src_still_there = present(share / "src");
+  progress.files_removed = stats.files_removed;
+  progress.dirs_removed = stats.dirs_removed;
+  progress.other_removed = stats.other_removed;
+  progress.uncertain = stats.uncertain;
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(progress), media_move_policy::failed_delete_action_e::keep_copy);
+}
+
+TEST_F(MediaShareAt, CopyTreeMoveRejectsExistingLink) {
+  fs::create_directories(share / "src" / "x");
+  put(share / "src" / "x" / "in.txt", "IN");
+  ASSERT_TRUE(make_link(share / "src" / "link", outside));
+  bool created = false;
+  EXPECT_EQ(at::copy_tree(share, share / "src", share, share / "dst", &created, env(), true), "failed: cannot move a link across volumes");
+  EXPECT_TRUE(created);  // 呼叫端要清掉已建立的目的
+  EXPECT_EQ(at::erase_tree(share, share / "dst", false, env()), "");
+  EXPECT_FALSE(present(share / "dst"));
+  EXPECT_EQ(get(share / "src" / "x" / "in.txt"), "IN");
+  EXPECT_TRUE(present(share / "src" / "link"));
+  outside_intact();
+}
+
+TEST_F(MediaShareAt, CopyTreeMoveRejectsLinkAppearingDuringCopy) {
+  // 複製前的檢查與複製不是原子的：列舉完來源後才出現的連結也要讓整個移動失敗，目的清掉、來源不動。
+  fs::create_directories(share / "src" / "x");
+  put(share / "src" / "x" / "in.txt", "IN");
+  bool injected = false;
+  auto e = env();
+  e.stage = [&](const char *st, const fs::path &rel) {
+    if (std::string(st) == "copy:listed" && rel.empty()) {
+      std::error_code ec;
+      fs::rename(share / "src" / "x", share / "xmoved", ec);
+      ASSERT_FALSE(ec) << ec.message();
+      ASSERT_TRUE(make_link(share / "src" / "x", outside));
+      injected = true;
+    }
+  };
+  bool created = false;
+  EXPECT_EQ(at::copy_tree(share, share / "src", share, share / "dst", &created, e, true), "failed: cannot move a link across volumes");
+  EXPECT_TRUE(injected);
+  EXPECT_TRUE(created);
+  EXPECT_EQ(at::erase_tree(share, share / "dst", false, env()), "");
+  EXPECT_FALSE(present(share / "dst"));
+  EXPECT_EQ(get(share / "xmoved" / "in.txt"), "IN");
+  EXPECT_TRUE(present(share / "src" / "x"));  // 來源的連結沒有被動
+  outside_intact();
+}
+
+#ifdef _WIN32
+TEST_F(MediaShareAt, RestoreReadonlyAttributeOnFailedLegacyDelete) {
+  // T50a：舊式 disposition fallback 清掉唯讀屬性後刪不掉時要還原；這裡直接驗還原用的 handle 路徑。
+  put(share / "ro.txt", "ro");
+  const fs::path p = share / "ro.txt";
+  ASSERT_TRUE(SetFileAttributesW(p.c_str(), GetFileAttributesW(p.c_str()) | FILE_ATTRIBUTE_READONLY) != 0);
+  auto e = env();
+  at::handle_t parent;
+  ASSERT_EQ(at::open_base(share, &parent, e), "");
+  at::item_t item;
+  ASSERT_EQ(at::probe(parent, L"ro.txt", at::mode_e::erase, &item, "changed", e), "");
+  // 模擬 fallback 清掉唯讀屬性
+  FILE_BASIC_INFO bi {};
+  ASSERT_TRUE(GetFileInformationByHandleEx(item.h.h, FileBasicInfo, &bi, sizeof(bi)));
+  bi.FileAttributes &= ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY);
+  if (bi.FileAttributes == 0) {
+    bi.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+  }
+  ASSERT_TRUE(SetFileInformationByHandle(item.h.h, FileBasicInfo, &bi, sizeof(bi)));
+  EXPECT_EQ(GetFileAttributesW(p.c_str()) & FILE_ATTRIBUTE_READONLY, 0u);
+  at::restore_readonly_handle(item.h.h);
+  item.h.reset();
+  EXPECT_NE(GetFileAttributesW(p.c_str()) & FILE_ATTRIBUTE_READONLY, 0u);
+}
+#endif

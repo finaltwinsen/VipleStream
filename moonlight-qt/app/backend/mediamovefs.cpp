@@ -226,6 +226,10 @@ bool removeTreeImpl(const QString& path, const QString& rel, std::atomic<bool>* 
     // §REVIEW-1215 SV-R047：isSymLink() 換成 isLinkLikeEntry()，junction 才真的只移掉連結
     const bool link = isLinkLikeEntry(fi);
     if (!fi.exists() && !link) {
+        // 列舉之後才消失：來源被別人動過，不是我們刪掉的，也不能當成沒發生（T50a）
+        if (stats != nullptr) {
+            stats->uncertain++;
+        }
         return true;
     }
     const bool shortcut = link && isPlainShortcutEntry(fi);

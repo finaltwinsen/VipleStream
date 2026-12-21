@@ -29,6 +29,7 @@ struct RemoveStats {
     std::uint64_t filesRemoved = 0;   // 實際刪掉的一般檔數（含 0 位元組檔與 .lnk 捷徑）
     std::uint64_t dirsRemoved = 0;    // 實際刪掉的目錄數（含空目錄）
     std::uint64_t otherRemoved = 0;   // 實際刪掉的連結或其他非目錄項目數
+    std::uint64_t uncertain = 0;      // 來源有變動或不確定（項目消失、changed、被略過）
     unsigned long firstErrorCode = 0; // 第一個系統錯誤碼（Win32 或 errno；非系統錯誤為 0）
     QString firstFailedRel;           // 相對於起點的路徑（起點本身為空；不可印進 log）
 };

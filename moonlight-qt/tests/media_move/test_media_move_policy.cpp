@@ -90,6 +90,14 @@ static void testDropCopy()
     CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, false, 0, 0, 0}) == FailedDeleteAction::KeepCopy);
     CHECK(!mediamove::dropCopyAfterFailedDelete(DeleteProgress{true, false, 0, 0, 0}));
     CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, false, 2, 1, 0}) == FailedDeleteAction::KeepCopy);
+
+    // T50a：刪除數全 0 但途中有項目消失／changed／被略過（uncertain > 0）：來源不再算原封不動，必須保留目的複本
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, true, 0, 0, 0, 1}) == FailedDeleteAction::KeepCopy);
+    CHECK(!mediamove::dropCopyAfterFailedDelete(DeleteProgress{true, true, 0, 0, 0, 1}));
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{false, true, 0, 0, 0, 1}) == FailedDeleteAction::KeepCopy);
+    CHECK(!mediamove::dropCopyAfterFailedDelete(DeleteProgress{false, true, 0, 0, 0, 1}));
+    // 完全沒動到的對照仍可刪目的複本
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, true, 0, 0, 0, 0}) == FailedDeleteAction::DropCopy);
 }
 
 static void testFailedDeleteMessage()

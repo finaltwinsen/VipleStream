@@ -154,12 +154,75 @@ namespace self_update_policy {
     }
   }  // namespace detail
 
-  /// 是否為自我更新就地替換 vr\ 時留下的備份檔名（`<檔名>.old-<時間戳>`）
+  /// 是否為自我更新就地替換 vr\ 時留下的備份檔名。
+  /// 實際格式為 `<檔名>.old-<時間戳>`，後面可有 `-<n>`、`-rb`（回滾讓開的新檔）或 `-rb-<n>`。
   inline bool is_vr_old_backup_name(std::string_view filename) {
     const std::string base = detail::ascii_lower(detail::leaf_name(filename));
     constexpr std::string_view kMarker = ".old-";
     const std::size_t pos = base.rfind(kMarker);
-    return pos != std::string_view::npos && pos > 0 && pos + kMarker.size() < base.size();
+    if (pos == std::string_view::npos || pos == 0) {
+      return false;
+    }
+    auto all_digits = [](std::string_view s) {
+      if (s.empty()) {
+        return false;
+      }
+      for (char c : s) {
+        if (c < '0' || c > '9') {
+          return false;
+        }
+      }
+      return true;
+    };
+    std::string_view rest(base);
+    rest.remove_prefix(pos + kMarker.size());
+    if (rest.empty()) {
+      return false;
+    }
+    const std::size_t first_dash = rest.find('-');
+    const std::string_view timestamp = first_dash == std::string_view::npos ? rest : rest.substr(0, first_dash);
+    if (!all_digits(timestamp)) {
+      return false;
+    }
+    if (first_dash == std::string_view::npos) {
+      return true;
+    }
+    rest.remove_prefix(first_dash + 1);
+    if (rest.empty()) {
+      return false;
+    }
+    bool seen_n = false;
+    bool seen_rb = false;
+    while (!rest.empty()) {
+      const std::size_t dash = rest.find('-');
+      const std::string_view token = dash == std::string_view::npos ? rest : rest.substr(0, dash);
+      if (token.empty()) {
+        return false;
+      }
+      if (token == "rb") {
+        if (seen_rb) {
+          return false;
+        }
+        seen_rb = true;
+      }
+      else if (all_digits(token)) {
+        if (seen_n) {
+          return false;
+        }
+        seen_n = true;
+      }
+      else {
+        return false;
+      }
+      if (dash == std::string_view::npos) {
+        break;
+      }
+      rest.remove_prefix(dash + 1);
+      if (rest.empty()) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// 將行程名稱或完整路徑正規化為小寫主檔名（去掉路徑與 .exe）
@@ -171,10 +234,111 @@ namespace self_update_policy {
     return stem;
   }
 
-  /// Steam 用戶端本身（允許在佔用 VR runtime 時就地改名替換）
-  inline bool is_steam_client_process(std::string_view process_name) {
+  /// 正規化 Windows 路徑：去空白與外層引號、斜線轉反斜線、處理 . 與 ..、去尾端分隔線。
+  inline std::string normalize_windows_path(std::string_view raw) {
+    std::string s(detail::trim_ascii_ws(raw));
+    if (s.size() >= 2 && s.front() == '"' && s.back() == '"') {
+      s = s.substr(1, s.size() - 2);
+    }
+    if (s.empty()) {
+      return {};
+    }
+    for (char &c : s) {
+      if (c == '/') {
+        c = '\\';
+      }
+    }
+    const bool unc = s.size() >= 2 && s[0] == '\\' && s[1] == '\\';
+    std::string prefix;
+    std::size_t i = 0;
+    if (unc) {
+      prefix = "\\\\";
+      i = 2;
+    }
+    else if (s.size() >= 2 && s[1] == ':' &&
+             ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'))) {
+      prefix = s.substr(0, 2);
+      i = 2;
+    }
+    else if (!s.empty() && s[0] == '\\') {
+      prefix = "\\";
+      i = 1;
+    }
+    std::vector<std::string> parts;
+    while (i < s.size()) {
+      while (i < s.size() && s[i] == '\\') {
+        ++i;
+      }
+      if (i >= s.size()) {
+        break;
+      }
+      std::size_t j = i;
+      while (j < s.size() && s[j] != '\\') {
+        ++j;
+      }
+      std::string part = s.substr(i, j - i);
+      if (part == ".") {
+        // 略過
+      }
+      else if (part == "..") {
+        if (!parts.empty()) {
+          parts.pop_back();
+        }
+      }
+      else if (!part.empty()) {
+        parts.push_back(std::move(part));
+      }
+      i = j;
+    }
+    std::string out = prefix;
+    if (!prefix.empty() && prefix != "\\" && prefix != "\\\\") {
+      for (const auto &part : parts) {
+        out.push_back('\\');
+        out += part;
+      }
+      if (parts.empty()) {
+        out.push_back('\\');
+      }
+      return out;
+    }
+    for (std::size_t k = 0; k < parts.size(); ++k) {
+      if (k > 0) {
+        out.push_back('\\');
+      }
+      out += parts[k];
+    }
+    return out;
+  }
+
+  /// path 是否在 directory 底下：兩邊先正規化、不分大小寫、且必須比到目錄邊界（Steam2 不算 Steam）。
+  inline bool is_path_under_directory(std::string_view path, std::string_view directory) {
+    const std::string p = detail::ascii_lower(normalize_windows_path(path));
+    const std::string d = detail::ascii_lower(normalize_windows_path(directory));
+    if (p.empty() || d.empty() || p.size() <= d.size()) {
+      return false;
+    }
+    if (p.compare(0, d.size(), d) != 0) {
+      return false;
+    }
+    if (d.back() == '\\') {
+      return true;
+    }
+    return p[d.size()] == '\\';
+  }
+
+  /// 行程名稱本身是否為 Steam 用戶端（還要用路徑確認，見 is_steam_client_process）
+  inline bool is_steam_client_process_name(std::string_view process_name) {
     const std::string stem = normalize_process_stem(process_name);
     return stem == "steam" || stem == "steamwebhelper";
+  }
+
+  /// Steam 用戶端本身（允許在佔用 VR runtime 時就地改名替換）。
+  /// 只有名稱是 steam／steamwebhelper，而且行程 Path 在登錄的 Steam 安裝目錄底下才算；
+  /// 讀不到 Path 或沒有 Steam 安裝目錄都算未知，不算 Steam 用戶端。
+  inline bool is_steam_client_process(std::string_view process_name, std::string_view process_path,
+                                      std::string_view steam_install_dir) {
+    return is_steam_client_process_name(process_name) &&
+           is_path_under_directory(process_path, steam_install_dir);
   }
 
   /// SteamVR 核心行程（只要在跑就不可替換 VR runtime）
@@ -194,20 +358,21 @@ namespace self_update_policy {
 
   enum class vr_lock_action_e {
     replace_normal,    ///< vr\ 沒有檔案被鎖：照舊整目錄改名替換
-    replace_in_place,  ///< 只有 Steam 用戶端佔用，或拿不到模組清單且無 SteamVR：逐檔就地替換
-    abort,             ///< SteamVR 或 VR 遊戲／其他行程正在使用：中止更新
+    replace_in_place,  ///< 正面確認所有佔用者都是 Steam 用戶端：逐檔就地替換
+    abort,             ///< SteamVR、VR 遊戲／其他行程、或任何未知佔用者：中止更新
   };
 
   struct vr_holder_t {
     std::string process_name;
     std::uint32_t pid = 0;
+    std::string process_path;  ///< 行程 Path；空字串＝讀不到（未知）
   };
 
   struct vr_lock_inputs_t {
     bool vr_files_locked = false;
-    bool module_list_available = true;
-    std::vector<std::string> running_steamvr;
-    std::vector<vr_holder_t> module_holders;
+    bool holder_list_available = true;  ///< Restart Manager 佔用者清單查得到；false＝查不到（未知）
+    std::vector<vr_holder_t> holders;
+    std::string steam_install_dir;  ///< 登錄讀到的 Steam 安裝目錄；空字串＝讀不到
   };
 
   struct vr_lock_decision_t {
@@ -221,21 +386,55 @@ namespace self_update_policy {
    *
    * 對應 self_update.cpp 內嵌 Windows 更新腳本的 Get-VrLockDecision：
    * - 未被鎖 → replace_normal
-   * - 有 SteamVR 核心行程（vrserver／vrcompositor／vrmonitor）在跑 → abort
-   * - 有非 Steam 用戶端的行程載入 VR runtime 模組 → abort
-   * - 拿不到模組清單且無 SteamVR → replace_in_place（保守放行）
-   * - 僅 Steam 用戶端佔用 → replace_in_place（held_by_steam_only=true）
-   * - 拿得到模組清單但未找到佔用者且無 SteamVR → replace_in_place（held_by_steam_only=false）
+   * - 有鎖檔但 Restart Manager 佔用者清單查不到或回空清單 → abort
+   * - 佔用者有 SteamVR 核心行程（vrserver／vrcompositor／vrmonitor）→ abort
+   * - 有非 Steam 用戶端佔用，或 Steam 名稱行程的 Path 不在 Steam 安裝目錄 → abort
+   * - 佔用者名稱或 Path 讀不到（行程已消失、Steam 安裝目錄讀不到）→ abort（未知）
+   * - 正面確認全部佔用者都是 Steam 用戶端 → replace_in_place
    */
   inline vr_lock_decision_t decide_vr_lock(const vr_lock_inputs_t &in) {
     if (!in.vr_files_locked) {
       return {vr_lock_action_e::replace_normal, false, "vr files not in use"};
     }
+    if (!in.holder_list_available) {
+      return {
+        vr_lock_action_e::abort,
+        false,
+        "vr files in use (holder list unavailable, Restart Manager query failed)"
+      };
+    }
+    if (in.holders.empty()) {
+      return {
+        vr_lock_action_e::abort,
+        false,
+        "vr files in use (Restart Manager reported no holding process)"
+      };
+    }
 
     std::vector<std::string> steamvr;
-    for (const std::string &name : in.running_steamvr) {
-      if (is_steamvr_process(name)) {
-        detail::append_unique(steamvr, normalize_process_stem(name));
+    std::vector<std::string> non_steam;
+    std::vector<std::string> steam;
+    std::vector<std::string> unknown;
+    for (const vr_holder_t &h : in.holders) {
+      const std::string stem = normalize_process_stem(h.process_name);
+      std::string label = stem.empty() ? std::string("unknown") : (stem + ".exe");
+      if (h.pid != 0) {
+        label += " (pid " + std::to_string(h.pid) + ")";
+      }
+      if (stem.empty()) {
+        detail::append_unique(unknown, std::move(label));
+      } else if (is_steamvr_process(stem)) {
+        detail::append_unique(steamvr, std::move(label));
+      } else if (is_steam_client_process_name(stem)) {
+        if (h.process_path.empty() || in.steam_install_dir.empty()) {
+          detail::append_unique(unknown, std::move(label));
+        } else if (is_steam_client_process(stem, h.process_path, in.steam_install_dir)) {
+          detail::append_unique(steam, std::move(label));
+        } else {
+          detail::append_unique(non_steam, std::move(label));
+        }
+      } else {
+        detail::append_unique(non_steam, std::move(label));
       }
     }
     if (!steamvr.empty()) {
@@ -245,21 +444,6 @@ namespace self_update_policy {
         "vr files in use by SteamVR (" + detail::join_comma(steamvr) + ")"
       };
     }
-
-    std::vector<std::string> non_steam;
-    std::vector<std::string> steam;
-    for (const vr_holder_t &h : in.module_holders) {
-      const std::string stem = normalize_process_stem(h.process_name);
-      std::string label = stem.empty() ? std::string("unknown") : (stem + ".exe");
-      if (h.pid != 0) {
-        label += " (pid " + std::to_string(h.pid) + ")";
-      }
-      if (!stem.empty() && is_steam_client_process(stem)) {
-        detail::append_unique(steam, std::move(label));
-      } else {
-        detail::append_unique(non_steam, std::move(label));
-      }
-    }
     if (!non_steam.empty()) {
       return {
         vr_lock_action_e::abort,
@@ -267,12 +451,11 @@ namespace self_update_policy {
         "vr files in use by " + detail::join_comma(non_steam)
       };
     }
-
-    if (!in.module_list_available) {
+    if (!unknown.empty()) {
       return {
-        vr_lock_action_e::replace_in_place,
+        vr_lock_action_e::abort,
         false,
-        "vr files in use (module list unavailable, no SteamVR running)"
+        "vr files in use by unknown process(es): " + detail::join_comma(unknown)
       };
     }
     if (!steam.empty()) {
@@ -283,9 +466,9 @@ namespace self_update_policy {
       };
     }
     return {
-      vr_lock_action_e::replace_in_place,
+      vr_lock_action_e::abort,
       false,
-      "vr files in use (holder not in module list, no SteamVR running)"
+      "vr files in use (holder not identified by Restart Manager)"
     };
   }
 

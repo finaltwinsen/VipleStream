@@ -1966,7 +1966,7 @@ do_uninstall() {
   return 0
 }
 
-# 擁有者判斷與 chown 抽成小函式，讓非 root 單元測試以 source 覆寫，不走環境變數以免 sudo -E 注入。
+# 擁有者判斷、實際路徑與 chown 抽成小函式，讓非 root 單元測試以 source 覆寫，不走環境變數以免 sudo -E 注入。
 repair_path_uid() {
   stat -c '%u' -- "$1" 2>/dev/null || true
 }
@@ -1983,10 +1983,137 @@ repair_realpath() {
   readlink -f -- "$1" 2>/dev/null || true
 }
 
+# 目錄必須是 root 擁有，而且 group 與 other 都不能寫：一般使用者改不了裡面的項目名稱，
+# 所以可以在 cd 進去並用 pwd -P 核對後，用相對名稱 chown。
+repair_root_dir_safe() {
+  rds_path=$1
+  if [ "$(repair_path_uid "$rds_path")" != 0 ]; then
+    return 1
+  fi
+  rds_perms=$(stat -c '%A' -- "$rds_path" 2>/dev/null || true)
+  [ -n "$rds_perms" ] || return 1
+  case "$rds_perms" in
+    ????w?????|????????w?) return 1 ;;
+  esac
+  return 0
+}
+
+# 唯讀檢查目錄底下（不跟符號連結）是否有 root 擁有的項目。
+# 0＝有、1＝沒有、2＝無法檢查。
+repair_tree_has_root_item() {
+  rth_path=$1
+  rth_list=$(mktemp 2>/dev/null || true)
+  if [ -z "$rth_list" ]; then
+    return 2
+  fi
+  if ! find "$rth_path" -mindepth 1 -print > "$rth_list" 2>/dev/null; then
+    rm -f -- "$rth_list" || true
+    return 2
+  fi
+  rth_found=1
+  while IFS= read -r rth_entry || [ -n "$rth_entry" ]; do
+    [ -n "$rth_entry" ] || continue
+    if [ -L "$rth_entry" ]; then
+      continue
+    fi
+    if [ "$(repair_path_uid "$rth_entry")" = 0 ]; then
+      rth_found=0
+      break
+    fi
+  done < "$rth_list"
+  rm -f -- "$rth_list" || true
+  return "$rth_found"
+}
+
+# 必須在子 shell 裡呼叫：用相對名稱 cd 進目標，確認實際路徑與擁有者，才在裡面做事。
+repair_enter_relative() {
+  rer_rel=$1
+  rer_expected=$2
+  if ! CDPATH= cd -P -- "$rer_rel" 2>/dev/null; then
+    warn "could not enter $rer_expected; skipping ownership repair."
+    return 1
+  fi
+  rer_actual=$(pwd -P 2>/dev/null || true)
+  if [ "$rer_actual" != "$rer_expected" ]; then
+    warn "refusing ownership repair in $rer_expected: it resolved to ${rer_actual:-an unknown path}."
+    return 1
+  fi
+  if ! repair_root_dir_safe .; then
+    warn "refusing ownership repair in $rer_expected: it is not a root-owned directory closed to other users."
+    return 1
+  fi
+  return 0
+}
+
+# 在已經 cd 進去並驗證過的 root 目錄裡，由下而上修。目錄本身由呼叫端在離開後最後 chown。
+# 只用相對名稱（./name），不把完整路徑交給 chown。
+repair_tree_contents() {
+  rtc_expected=$1
+  set -- ./* ./.[!.]* ./..?*
+
+  # 先處理子目錄（遞迴到最深處），再處理這一層的一般檔；目錄本身由呼叫端最後才 chown。
+  for rtc_entry in "$@"; do
+    if [ ! -e "$rtc_entry" ] && [ ! -L "$rtc_entry" ]; then
+      continue
+    fi
+    if [ -L "$rtc_entry" ] || [ ! -d "$rtc_entry" ]; then
+      continue
+    fi
+    rtc_name=${rtc_entry#./}
+    rtc_full=$rtc_expected/$rtc_name
+    if [ "$(repair_path_uid "$rtc_entry")" != 0 ]; then
+      rtc_mixed=0
+      repair_tree_has_root_item "$rtc_full" || rtc_mixed=$?
+      if [ "$rtc_mixed" = 0 ]; then
+        warn "not repairing mixed ownership under $rtc_full ($rtc_name is not owned by root but contains root-owned items). Fix it manually with: sudo find '$rtc_full' ! -type l -user root -exec chown -h $RT_OWNER_HINT -- {} +"
+      elif [ "$rtc_mixed" = 2 ]; then
+        warn "could not inspect $rtc_full. Fix it manually with: sudo find '$rtc_full' ! -type l -user root -exec chown -h $RT_OWNER_HINT -- {} +"
+      fi
+      continue
+    fi
+    if ! repair_root_dir_safe "$rtc_entry"; then
+      warn "not entering $rtc_full: it is owned by root but writable by other users. Fix it manually with: sudo find '$rtc_full' ! -type l -user root -exec chown -h $RT_OWNER_HINT -- {} +"
+      continue
+    fi
+    if ( repair_enter_relative "$rtc_entry" "$rtc_full" && repair_tree_contents "$rtc_full" ); then
+      if repair_chown_path "$RT_OWNER" "$rtc_entry"; then
+        printf 'x\n' >> "$RT_FIXED_FILE" || true
+      else
+        printf 'x\n' >> "$RT_FAILED_FILE" || true
+        warn "could not give $rtc_full back to $TARGET_USER"
+      fi
+    fi
+  done
+
+  for rtc_entry in "$@"; do
+    if [ ! -e "$rtc_entry" ] && [ ! -L "$rtc_entry" ]; then
+      continue
+    fi
+    if [ -d "$rtc_entry" ] && [ ! -L "$rtc_entry" ]; then
+      continue
+    fi
+    rtc_name=${rtc_entry#./}
+    rtc_full=$rtc_expected/$rtc_name
+    if [ -L "$rtc_entry" ]; then
+      warn "skipping symlink inside $rtc_expected: $rtc_full"
+      continue
+    fi
+    if [ -f "$rtc_entry" ] && [ "$(repair_path_uid "$rtc_entry")" = 0 ]; then
+      if repair_chown_path "$RT_OWNER" "$rtc_entry"; then
+        printf 'x\n' >> "$RT_FIXED_FILE" || true
+      else
+        printf 'x\n' >> "$RT_FAILED_FILE" || true
+        warn "could not give $rtc_full back to $TARGET_USER"
+      fi
+    fi
+  done
+  return 0
+}
+
 # 舊版以 sudo 執行時，~/.config 與 ~/.config/sunshine 也可能留成 root 擁有，
 # 導致 server 以使用者身分啟動後寫不進設定與配對資料。
-# .config 本身只修目錄，絕不遞迴（裡面有其他程式的資料）；
-# .config/sunshine 只修目錄本身與底下擁有者是 root 的一般檔與目錄，跳過符號連結。
+# .config 本身與 .local 一樣只修目錄本身；.config/sunshine 由下而上修，只進入 root 擁有且其他人不可寫的目錄。
+# 使用者擁有的目錄裡有 root 擁有的項目（混合狀態）不修，印出手動指令。
 repair_config_dirs() {
   rc_real_home=$1
   rc_can_repair=$2
@@ -1995,113 +2122,220 @@ repair_config_dirs() {
   if [ -n "$rc_group" ]; then
     rc_owner_hint=$TARGET_USER:$rc_group
   fi
+  rc_display_cfg=$TARGET_HOME/.config
+  rc_display_sun=$TARGET_HOME/.config/sunshine
+  rc_real_cfg=$rc_real_home/.config
+  rc_real_sun=$rc_real_home/.config/sunshine
 
-  rc_cfg=$TARGET_HOME/.config
-  if [ -L "$rc_cfg" ]; then
-    warn "skipping ownership repair for $rc_cfg: it is a symlink."
-    return 0
-  fi
-  if [ ! -e "$rc_cfg" ]; then
-    return 0
-  fi
-  if [ ! -d "$rc_cfg" ]; then
-    warn "skipping ownership repair for $rc_cfg: not a directory."
-    return 0
-  fi
-  rc_real_cfg=$(repair_realpath "$rc_cfg")
-  if [ "$rc_real_cfg" != "$rc_real_home/.config" ]; then
-    warn "skipping ownership repair for $rc_cfg: resolves outside $rc_real_home."
-    return 0
-  fi
-  if [ "$(repair_path_uid "$rc_cfg")" = 0 ]; then
-    if [ "$rc_can_repair" = 1 ]; then
-      if repair_chown_path "$TARGET_USER:$rc_group" "$rc_cfg"; then
-        info "$rc_cfg was owned by root (left by an earlier install run with sudo); gave it back to $TARGET_USER."
-      else
-        warn "could not give $rc_cfg back to $TARGET_USER. Fix it manually with: sudo chown -h $rc_owner_hint '$rc_cfg'"
-      fi
-    else
-      warn "$rc_cfg is owned by root (left by an earlier install run with sudo). Run 'sudo ./install.sh' once from $TARGET_USER, or fix it manually with: sudo chown -h $rc_owner_hint '$rc_cfg'"
-    fi
-  fi
-
-  rc_sun=$TARGET_HOME/.config/sunshine
-  if [ -L "$rc_sun" ]; then
-    warn "skipping ownership repair for $rc_sun: it is a symlink."
-    return 0
-  fi
-  if [ ! -e "$rc_sun" ]; then
-    return 0
-  fi
-  if [ ! -d "$rc_sun" ]; then
-    warn "skipping ownership repair for $rc_sun: not a directory."
-    return 0
-  fi
-  rc_real_sun=$(repair_realpath "$rc_sun")
-  if [ "$rc_real_sun" != "$rc_real_home/.config/sunshine" ]; then
-    warn "skipping ownership repair for $rc_sun: resolves outside $rc_real_home."
-    return 0
-  fi
   if [ "$rc_can_repair" != 1 ]; then
-    if [ "$(repair_path_uid "$rc_sun")" = 0 ]; then
-      warn "$rc_sun is owned by root (left by an earlier install run with sudo). Run 'sudo ./install.sh' once from $TARGET_USER, or fix it manually with: sudo find '$rc_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
+    if [ -L "$rc_display_cfg" ]; then
+      warn "skipping ownership repair for $rc_display_cfg: it is a symlink."
+      return 0
+    fi
+    if [ ! -e "$rc_display_cfg" ]; then
+      return 0
+    fi
+    if [ ! -d "$rc_display_cfg" ]; then
+      warn "skipping ownership repair for $rc_display_cfg: not a directory."
+      return 0
+    fi
+    rc_real_cfg_check=$(repair_realpath "$rc_display_cfg")
+    if [ "$rc_real_cfg_check" != "$rc_real_cfg" ]; then
+      warn "skipping ownership repair for $rc_display_cfg: resolves outside $rc_real_home."
+      return 0
+    fi
+    if [ "$(repair_path_uid "$rc_display_cfg")" = 0 ]; then
+      warn "$rc_display_cfg is owned by root (left by an earlier install run with sudo). Run 'sudo ./install.sh' once from $TARGET_USER, or fix it manually with: sudo chown -h $rc_owner_hint '$rc_display_cfg'"
+    fi
+    if [ -L "$rc_display_sun" ]; then
+      warn "skipping ownership repair for $rc_display_sun: it is a symlink."
+      return 0
+    fi
+    if [ ! -e "$rc_display_sun" ]; then
+      return 0
+    fi
+    if [ ! -d "$rc_display_sun" ]; then
+      warn "skipping ownership repair for $rc_display_sun: not a directory."
+      return 0
+    fi
+    rc_real_sun_check=$(repair_realpath "$rc_display_sun")
+    if [ "$rc_real_sun_check" != "$rc_real_sun" ]; then
+      warn "skipping ownership repair for $rc_display_sun: resolves outside $rc_real_home."
+      return 0
+    fi
+    rc_has_root=0
+    repair_tree_has_root_item "$rc_real_sun" || rc_has_root=$?
+    if [ "$(repair_path_uid "$rc_display_sun")" = 0 ] || [ "$rc_has_root" = 0 ]; then
+      warn "$rc_display_sun is owned by root (left by an earlier install run with sudo). Run 'sudo ./install.sh' once from $TARGET_USER, or fix it manually with: sudo find '$rc_display_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
     fi
     return 0
   fi
 
-  # 用暫存檔而不是 find | while，避免子 shell 遺失修復計數或被 set -e 中斷。
-  rc_list=$(mktemp 2>/dev/null || true)
-  if [ -z "$rc_list" ]; then
-    warn "could not inspect $rc_sun (mktemp failed). Fix ownership manually with: sudo find '$rc_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
+  if [ -n "$rc_group" ]; then
+    RT_OWNER=$TARGET_USER:$rc_group
+  else
+    RT_OWNER=$TARGET_USER
+  fi
+  RT_OWNER_HINT=$rc_owner_hint
+  RT_FIXED_FILE=$(mktemp 2>/dev/null || true)
+  RT_FAILED_FILE=$(mktemp 2>/dev/null || true)
+  if [ -z "$RT_FIXED_FILE" ] || [ -z "$RT_FAILED_FILE" ]; then
+    rm -f -- "${RT_FIXED_FILE:-}" "${RT_FAILED_FILE:-}" 2>/dev/null || true
+    RT_FIXED_FILE=
+    RT_FAILED_FILE=
+    warn "could not inspect $rc_display_sun (mktemp failed). Fix ownership manually with: sudo find '$rc_display_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
     return 0
   fi
-  if ! find "$rc_sun" -print > "$rc_list" 2>/dev/null; then
-    rm -f -- "$rc_list" || true
-    warn "could not scan $rc_sun. Fix ownership manually with: sudo find '$rc_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
-    return 0
-  fi
-  rc_fixed=0
-  rc_failed=0
-  while IFS= read -r rc_entry || [ -n "$rc_entry" ]; do
-    [ -n "$rc_entry" ] || continue
-    if [ -L "$rc_entry" ]; then
-      warn "skipping symlink inside $rc_sun: $rc_entry"
-      continue
+
+  (
+    if ! CDPATH= cd -P -- "$rc_real_home" 2>/dev/null; then
+      warn "cannot enter $rc_real_home; skipping ownership repair for $rc_display_cfg."
+      exit 0
     fi
-    if [ ! -f "$rc_entry" ] && [ ! -d "$rc_entry" ]; then
-      continue
+    if [ "$(pwd -P 2>/dev/null || true)" != "$rc_real_home" ]; then
+      warn "skipping ownership repair for $rc_display_cfg: cannot verify $rc_real_home."
+      exit 0
     fi
-    rc_real_entry=$(repair_realpath "$rc_entry")
-    case "$rc_real_entry" in
-      "$rc_real_sun"|"$rc_real_sun"/*) ;;
-      *)
-        warn "skipping ownership repair for $rc_entry: resolves outside $rc_real_sun."
-        continue
-        ;;
-    esac
-    if [ "$(repair_path_uid "$rc_entry")" != 0 ]; then
-      continue
+
+    rc_cfg_path=./.config
+    if [ -L "$rc_cfg_path" ]; then
+      warn "skipping ownership repair for $rc_display_cfg: it is a symlink."
+      exit 0
     fi
-    if repair_chown_path "$TARGET_USER:$rc_group" "$rc_entry"; then
-      rc_fixed=$((rc_fixed + 1))
+    if [ ! -e "$rc_cfg_path" ]; then
+      exit 0
+    fi
+    if [ ! -d "$rc_cfg_path" ]; then
+      warn "skipping ownership repair for $rc_display_cfg: not a directory."
+      exit 0
+    fi
+    rc_cfg_real=$(repair_realpath "$rc_cfg_path")
+    if [ "$rc_cfg_real" != "$rc_real_cfg" ]; then
+      warn "skipping ownership repair for $rc_display_cfg: resolves outside $rc_real_home."
+      exit 0
+    fi
+    rc_cfg_uid=$(repair_path_uid "$rc_cfg_path")
+    rc_cfg_safe=0
+    if [ "$rc_cfg_uid" = 0 ] && repair_root_dir_safe "$rc_cfg_path"; then
+      rc_cfg_safe=1
+    fi
+    rc_sun_path=$rc_cfg_path/sunshine
+
+    if [ "$rc_cfg_safe" = 1 ]; then
+      (
+        if ! repair_enter_relative "$rc_cfg_path" "$rc_real_cfg"; then
+          exit 0
+        fi
+        rc_sun_rel=./sunshine
+        if [ -L "$rc_sun_rel" ]; then
+          warn "skipping ownership repair for $rc_display_sun: it is a symlink."
+          exit 0
+        fi
+        if [ ! -e "$rc_sun_rel" ]; then
+          exit 0
+        fi
+        if [ ! -d "$rc_sun_rel" ]; then
+          warn "skipping ownership repair for $rc_display_sun: not a directory."
+          exit 0
+        fi
+        rc_sun_real=$(repair_realpath "$rc_sun_rel")
+        if [ "$rc_sun_real" != "$rc_real_sun" ]; then
+          warn "skipping ownership repair for $rc_display_sun: resolves outside $rc_real_home."
+          exit 0
+        fi
+        if [ "$(repair_path_uid "$rc_sun_rel")" != 0 ]; then
+          rc_sun_mixed=0
+          repair_tree_has_root_item "$rc_real_sun" || rc_sun_mixed=$?
+          if [ "$rc_sun_mixed" = 0 ]; then
+            warn "not repairing mixed ownership under $rc_display_sun: it is not owned by root but contains root-owned items. Fix it manually with: sudo find '$rc_display_sun' ! -type l -user root -exec chown -h $RT_OWNER_HINT -- {} +"
+          elif [ "$rc_sun_mixed" = 2 ]; then
+            warn "could not inspect $rc_display_sun. Fix it manually with: sudo find '$rc_display_sun' ! -type l -user root -exec chown -h $RT_OWNER_HINT -- {} +"
+          fi
+          exit 0
+        fi
+        if ! repair_root_dir_safe "$rc_sun_rel"; then
+          warn "not entering $rc_display_sun: it is owned by root but writable by other users. Fix it manually with: sudo find '$rc_display_sun' ! -type l -user root -exec chown -h $RT_OWNER_HINT -- {} +"
+          exit 0
+        fi
+        if ( repair_enter_relative "$rc_sun_rel" "$rc_real_sun" && repair_tree_contents "$rc_real_sun" ); then
+          if repair_chown_path "$RT_OWNER" "$rc_sun_rel"; then
+            printf 'x\n' >> "$RT_FIXED_FILE" || true
+          else
+            printf 'x\n' >> "$RT_FAILED_FILE" || true
+            warn "could not give $rc_display_sun back to $TARGET_USER"
+          fi
+        fi
+        exit 0
+      )
     else
-      rc_failed=$((rc_failed + 1))
-      warn "could not give $rc_entry back to $TARGET_USER"
+      if [ "$rc_cfg_uid" = 0 ]; then
+        warn "not entering $rc_display_cfg: it is owned by root but writable by other users. Fix its contents manually with: sudo find '$rc_display_sun' ! -type l -user root -exec chown -h $RT_OWNER_HINT -- {} +"
+      fi
+      if [ -L "$rc_sun_path" ]; then
+        warn "skipping ownership repair for $rc_display_sun: it is a symlink."
+      elif [ ! -e "$rc_sun_path" ]; then
+        :
+      elif [ ! -d "$rc_sun_path" ]; then
+        warn "skipping ownership repair for $rc_display_sun: not a directory."
+      else
+        rc_sun_real=$(repair_realpath "$rc_sun_path")
+        if [ "$rc_sun_real" != "$rc_real_sun" ]; then
+          warn "skipping ownership repair for $rc_display_sun: resolves outside $rc_real_home."
+        else
+          rc_sun_mixed=0
+          if [ "$(repair_path_uid "$rc_sun_path")" = 0 ]; then
+            rc_sun_mixed=1
+          fi
+          rc_sun_has_root=0
+          repair_tree_has_root_item "$rc_real_sun" || rc_sun_has_root=$?
+          if [ "$rc_sun_has_root" = 0 ]; then
+            rc_sun_mixed=1
+          fi
+          if [ "$rc_sun_mixed" = 1 ]; then
+            if [ "$rc_cfg_uid" = 0 ]; then
+              warn "not repairing $rc_display_sun under $rc_display_cfg because $rc_display_cfg is writable by other users. Fix it manually with: sudo find '$rc_display_sun' ! -type l -user root -exec chown -h $RT_OWNER_HINT -- {} +"
+            else
+              warn "not repairing mixed ownership under $rc_display_sun: $rc_display_cfg is not owned by root but contains root-owned items. Fix it manually with: sudo find '$rc_display_sun' ! -type l -user root -exec chown -h $RT_OWNER_HINT -- {} +"
+            fi
+          elif [ "$rc_sun_has_root" = 2 ]; then
+            warn "could not inspect $rc_display_sun. Fix it manually with: sudo find '$rc_display_sun' ! -type l -user root -exec chown -h $RT_OWNER_HINT -- {} +"
+          fi
+        fi
+      fi
     fi
-  done < "$rc_list"
-  rm -f -- "$rc_list" || true
+
+    # .config 本身最後才還給使用者；從家目錄用相對名稱，-h 不跟符號連結。
+    if [ "$rc_cfg_uid" = 0 ]; then
+      if [ -L "$rc_cfg_path" ] || [ ! -d "$rc_cfg_path" ]; then
+        warn "not giving $rc_display_cfg back to $TARGET_USER: it changed during repair."
+      elif [ "$(repair_realpath "$rc_cfg_path")" != "$rc_real_cfg" ]; then
+        warn "skipping ownership repair for $rc_display_cfg: resolves outside $rc_real_home."
+      elif repair_chown_path "$RT_OWNER" "$rc_cfg_path"; then
+        info "$rc_display_cfg was owned by root (left by an earlier install run with sudo); gave it back to $TARGET_USER."
+      else
+        warn "could not give $rc_display_cfg back to $TARGET_USER. Fix it manually with: sudo chown -h $rc_owner_hint '$rc_display_cfg'"
+      fi
+    fi
+    exit 0
+  )
+
+  rc_fixed=$(wc -l < "$RT_FIXED_FILE" | tr -d ' ')
+  rc_failed=$(wc -l < "$RT_FAILED_FILE" | tr -d ' ')
+  rm -f -- "$RT_FIXED_FILE" "$RT_FAILED_FILE" || true
+  RT_FIXED_FILE=
+  RT_FAILED_FILE=
   if [ "$rc_fixed" -gt 0 ]; then
-    info "Repaired root-owned configuration under $rc_sun ($rc_fixed item(s) given back to $TARGET_USER)."
+    info "Repaired root-owned configuration under $rc_display_sun ($rc_fixed item(s) given back to $TARGET_USER)."
   fi
   if [ "$rc_failed" -gt 0 ]; then
-    warn "could not repair $rc_failed root-owned item(s) under $rc_sun. Fix ownership manually with: sudo find '$rc_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
+    warn "could not repair $rc_failed root-owned item(s) under $rc_display_sun. Fix ownership manually with: sudo find '$rc_display_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
   fi
   return 0
 }
 
 # 舊版以 sudo 做使用者模式安裝時，全新的家目錄裡 ~/.local 與 ~/.local/opt 也會被建成 root 擁有
 # （mkdir -p 由 root 執行）。現在目錄改由使用者自己建，這兩層不修就永遠建不出安裝根，移除再裝也一樣。
-# 只在他自己 sudo 替自己裝時修（沒有跨過權限邊界）；不遞迴、不跟符號連結。
+# 只在他自己 sudo 替自己裝時修（沒有跨過權限邊界）；只修這兩個目錄本身，由下而上，用父目錄裡的相對名稱 chown -h。
 repair_home_parents() {
   if [ -z "$TARGET_HOME" ] || [ -z "$TARGET_USER" ]; then
     return 0
@@ -2122,34 +2356,88 @@ repair_home_parents() {
   fi
   if [ "$rp_can_repair" = 1 ] && [ "$PREFIX_NEEDS_ROOT" != 1 ] \
     && [ "$PREFIX" = "$TARGET_HOME/.local/opt/viplestream-server" ]; then
-    rp_owner_hint=$TARGET_USER:$rp_group
-    for rp_sub in .local .local/opt; do
-      rp_dir=$TARGET_HOME/$rp_sub
-      if [ -L "$rp_dir" ]; then
-        warn "skipping ownership repair for $rp_dir: it is a symlink."
-        break
+    rp_owner=$TARGET_USER:$rp_group
+    (
+      if ! CDPATH= cd -P -- "$rp_real_home" 2>/dev/null; then
+        warn "cannot enter $rp_real_home; skipping ownership repair for $TARGET_HOME/.local."
+        exit 0
       fi
-      if [ ! -e "$rp_dir" ]; then
-        break
+      if [ "$(pwd -P 2>/dev/null || true)" != "$rp_real_home" ]; then
+        warn "skipping ownership repair for $TARGET_HOME/.local: cannot verify $rp_real_home."
+        exit 0
       fi
-      if [ ! -d "$rp_dir" ]; then
-        warn "skipping ownership repair for $rp_dir: not a directory."
-        break
+      rp_local_display=$TARGET_HOME/.local
+      rp_opt_display=$TARGET_HOME/.local/opt
+      rp_local_path=./.local
+      if [ -L "$rp_local_path" ]; then
+        warn "skipping ownership repair for $rp_local_display: it is a symlink."
+        exit 0
       fi
-      rp_real_dir=$(repair_realpath "$rp_dir")
-      if [ "$rp_real_dir" != "$rp_real_home/$rp_sub" ]; then
-        warn "skipping ownership repair for $rp_dir: resolves outside $rp_real_home."
-        break
+      if [ ! -e "$rp_local_path" ]; then
+        exit 0
       fi
-      if [ "$(repair_path_uid "$rp_dir")" != 0 ]; then
-        continue
+      if [ ! -d "$rp_local_path" ]; then
+        warn "skipping ownership repair for $rp_local_display: not a directory."
+        exit 0
       fi
-      if repair_chown_path "$rp_owner_hint" "$rp_dir"; then
-        info "$rp_dir was owned by root (left by an earlier install run with sudo); gave it back to $TARGET_USER."
-      else
-        warn "could not give $rp_dir back to $TARGET_USER. Fix it manually with: sudo chown -h $rp_owner_hint '$rp_dir'"
+      rp_local_real=$(repair_realpath "$rp_local_path")
+      if [ "$rp_local_real" != "$rp_real_home/.local" ]; then
+        warn "skipping ownership repair for $rp_local_display: resolves outside $rp_real_home."
+        exit 0
       fi
-    done
+
+      # 由下而上：先修 .local/opt（在 .local 裡用相對名稱）。
+      (
+        if ! CDPATH= cd -P -- ./.local 2>/dev/null; then
+          warn "could not enter $rp_local_display; skipping ownership repair for $rp_opt_display."
+          exit 0
+        fi
+        if [ "$(pwd -P 2>/dev/null || true)" != "$rp_real_home/.local" ]; then
+          warn "skipping ownership repair for $rp_opt_display: cannot verify $rp_real_home/.local."
+          exit 0
+        fi
+        rp_opt_path=./opt
+        if [ -L "$rp_opt_path" ]; then
+          warn "skipping ownership repair for $rp_opt_display: it is a symlink."
+          exit 0
+        fi
+        if [ ! -e "$rp_opt_path" ]; then
+          exit 0
+        fi
+        if [ ! -d "$rp_opt_path" ]; then
+          warn "skipping ownership repair for $rp_opt_display: not a directory."
+          exit 0
+        fi
+        rp_opt_real=$(repair_realpath "$rp_opt_path")
+        if [ "$rp_opt_real" != "$rp_real_home/.local/opt" ]; then
+          warn "skipping ownership repair for $rp_opt_display: resolves outside $rp_real_home."
+          exit 0
+        fi
+        if [ "$(repair_path_uid "$rp_opt_path")" != 0 ]; then
+          exit 0
+        fi
+        if repair_chown_path "$rp_owner" "$rp_opt_path"; then
+          info "$rp_opt_display was owned by root (left by an earlier install run with sudo); gave it back to $TARGET_USER."
+        else
+          warn "could not give $rp_opt_display back to $TARGET_USER. Fix it manually with: sudo chown -h $rp_owner '$rp_opt_display'"
+        fi
+        exit 0
+      ) || true
+
+      # .local 本身最後才還給使用者。
+      if [ -L "$rp_local_path" ] || [ ! -d "$rp_local_path" ]; then
+        warn "not giving $rp_local_display back to $TARGET_USER: it changed during repair."
+      elif [ "$(repair_realpath "$rp_local_path")" != "$rp_real_home/.local" ]; then
+        warn "skipping ownership repair for $rp_local_display: resolves outside $rp_real_home."
+      elif [ "$(repair_path_uid "$rp_local_path")" = 0 ]; then
+        if repair_chown_path "$rp_owner" "$rp_local_path"; then
+          info "$rp_local_display was owned by root (left by an earlier install run with sudo); gave it back to $TARGET_USER."
+        else
+          warn "could not give $rp_local_display back to $TARGET_USER. Fix it manually with: sudo chown -h $rp_owner '$rp_local_display'"
+        fi
+      fi
+      exit 0
+    )
   fi
   repair_config_dirs "$rp_real_home" "$rp_can_repair" "$rp_group"
   return 0

@@ -4606,14 +4606,19 @@ logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現�
 
 ```
 vr files not in use - replaced normally
+vr files held by the Steam client (<佔用者>) - will replace vr\ in place
 vr files held by the Steam client - replaced in place (<N> moved aside)
 vr files held by unknown process (no SteamVR running) - replaced in place (<N> moved aside)
 vr cleanup: removed <N> leftover *.old-* file(s), <M> still in use
 ERROR: VR update aborted: vr files in use by <佔用者>
+ERROR: VR update aborted: vr files in use (holder list unavailable, Restart Manager query failed)
+ERROR: VR update aborted: vr files in use (Restart Manager reported no holding process)
 ```
 
 - `vr files not in use - replaced normally`: `vr\` 下沒有檔案被鎖住，照舊整目錄改名 `.old` 後放入新版。
-- `vr files held by the Steam client - replaced in place (<N> moved aside)`: 只有 `steam.exe`／`steamwebhelper.exe` 載入著 `vr\` 下的模組，改為逐檔替換；被鎖的舊檔改名為 `<檔名>.old-<時間戳>` 留在原資料夾，`<N>` 為改名時處於鎖定狀態的檔案數。
-- `vr files held by unknown process (no SteamVR running) - replaced in place (<N> moved aside)`: 讀不到任何行程模組清單、或清單裡未找到佔用者，且沒有 `vrserver`／`vrcompositor`／`vrmonitor` 在跑，保守改採逐檔就地替換。
+- `vr files held by the Steam client (<佔用者>) - will replace vr\ in place`／`vr files held by the Steam client - replaced in place (<N> moved aside)`: 用 Windows Restart Manager（`rstrtmgr.dll`）查被鎖檔案的佔用者，全部都是 Steam 用戶端（行程名稱是 `steam.exe`／`steamwebhelper.exe`，而且 `Path` 在登錄讀到的 Steam 安裝目錄底下）時改為逐檔替換；被鎖的舊檔改名為 `<檔名>.old-<時間戳>` 留在原資料夾，`<N>` 為改名時處於鎖定狀態的檔案數。`<佔用者>` 只列行程名稱與 pid，不記路徑。
+- `vr files held by unknown process (no SteamVR running) - replaced in place (<N> moved aside)`: 後備路徑，保留給更新開頭清理 `*.old-*` 備份檔時發現刪不掉（仍被佔用）而改走就地替換的情況；正常佔用判定已不再因「行程模組清單讀不到」放行。
 - `vr cleanup: removed <N> leftover *.old-* file(s), <M> still in use`: 每次更新開頭清理先前留下的 `*.old-*` 備份檔；刪不掉代表仍被載入，保留至下次再清。
-- `ERROR: VR update aborted: vr files in use by <佔用者>`: 偵測到 SteamVR 核心行程（`vrserver`／`vrcompositor`／`vrmonitor`）或非 Steam 用戶端行程載入了 VR runtime 模組，不動任何檔案並中止；對應寫入 `self_update.result` 的內容為 `FAILED vr files in use by <佔用者>`。
+- `ERROR: VR update aborted: vr files in use by <佔用者>`: Restart Manager 找到的佔用者是 SteamVR 核心行程（`vrserver`／`vrcompositor`／`vrmonitor`）、非 Steam 用戶端的其他行程、名稱是 Steam 但路徑不在 Steam 安裝目錄，或是行程已消失／讀不到名稱；`<佔用者>` 是行程名稱與 pid（不含路徑）。不動任何檔案並中止；對應寫入 `self_update.result` 的內容為 `FAILED vr files in use by <佔用者>`。
+- `ERROR: VR update aborted: vr files in use (holder list unavailable, Restart Manager query failed)`：`Add-Type`／Restart Manager API 失敗，查不到佔用者（`Get-FileLockHolders` 回 `$null`），中止。
+- `ERROR: VR update aborted: vr files in use (Restart Manager reported no holding process)`：有檔案被鎖住，但 Restart Manager 回報空清單（不確定），中止。另外 Steam 名稱行程的 `Path` 讀不到、或登錄讀不到 Steam 安裝目錄時記為 `vr files in use by unknown process(es): <佔用者> (Steam install path unavailable)`；以上 `self_update.result` 都是 `FAILED <同一段原因>`。

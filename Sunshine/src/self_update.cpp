@@ -848,8 +848,12 @@ function Test-FileLocked([string]$path) {
 }
 function Test-IsVrOldBackupName([string]$name) {
     if (-not $name) { return $false }
-    $idx = $name.LastIndexOf('.old-', [StringComparison]::OrdinalIgnoreCase)
-    return ($idx -gt 0 -and ($idx + 5) -lt $name.Length)
+    $leaf = [IO.Path]::GetFileName($name)
+    if (-not $leaf) { return $false }
+    $idx = $leaf.LastIndexOf('.old-', [StringComparison]::OrdinalIgnoreCase)
+    if ($idx -le 0) { return $false }
+    $tail = $leaf.Substring($idx)
+    return ($tail -match '(?i)^\.old-[0-9]+(?:-rb(?:-[0-9]+)?|-[0-9]+(?:-rb)?)?$')
 }
 function New-OldBackupPath([string]$path, [string]$suffix) {
     $candidate = $path + '.old-' + $suffix
@@ -865,11 +869,178 @@ function Add-UniqueItem($list, [string]$value) {
         [void]$list.Add($value)
     }
 }
+function Get-SteamInstallPath {
+    foreach ($key in @('HKLM:\SOFTWARE\WOW6432Node\Valve\Steam', 'HKLM:\SOFTWARE\Valve\Steam')) {
+        try {
+            $value = (Get-ItemProperty -LiteralPath $key -ErrorAction Stop).InstallPath
+            if ($value) {
+                $s = ([string]$value).Trim()
+                if ($s.Length -ge 2 -and $s.StartsWith('"') -and $s.EndsWith('"')) {
+                    $s = $s.Substring(1, $s.Length - 2)
+                }
+                if ($s) {
+                    try { return [IO.Path]::GetFullPath($s) } catch { return $s }
+                }
+            }
+        }
+        catch {}
+    }
+    return ''
+}
+function Test-IsPathUnderDirectory([string]$path, [string]$directory) {
+    if (-not $path -or -not $directory) { return $false }
+    try {
+        $p = [IO.Path]::GetFullPath($path).TrimEnd([char]92)
+        $d = [IO.Path]::GetFullPath($directory).TrimEnd([char]92)
+    }
+    catch { return $false }
+    if (-not $p -or -not $d) { return $false }
+    if ($p.Equals($d, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    return $p.StartsWith($d + [string][char]92, [StringComparison]::OrdinalIgnoreCase)
+}
+function Assert-NoTypeConflict([string]$srcPath, [string]$dstPath) {
+    if (-not (Test-Path -LiteralPath $dstPath)) { return }
+    $srcIsDir = Test-Path -LiteralPath $srcPath -PathType Container
+    $dstIsDir = Test-Path -LiteralPath $dstPath -PathType Container
+    if ($srcIsDir -ne $dstIsDir) {
+        $srcKind = 'file'
+        $dstKind = 'file'
+        if ($srcIsDir) { $srcKind = 'directory' }
+        if ($dstIsDir) { $dstKind = 'directory' }
+        throw ('type conflict at ' + $dstPath + ': existing is ' + $dstKind + ', package is ' + $srcKind)
+    }
+}
+function Get-FileLockHolders([string[]]$Paths) {
+    if (-not $Paths -or $Paths.Count -eq 0) { return ,@() }
+    try {
+        if (-not ('VipleSelfUpdate.RestartManager' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace VipleSelfUpdate {
+    public static class RestartManager {
+        [StructLayout(LayoutKind.Sequential)]
+        public struct FILETIME {
+            public uint dwLowDateTime;
+            public uint dwHighDateTime;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RM_UNIQUE_PROCESS {
+            public int dwProcessId;
+            public FILETIME ProcessStartTime;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct RM_PROCESS_INFO {
+            public RM_UNIQUE_PROCESS Process;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)]
+            public string strAppName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+            public string strServiceShortName;
+            public int ApplicationType;
+            public uint AppStatus;
+            public uint TSSessionId;
+            [MarshalAs(UnmanagedType.Bool)]
+            public bool bRestartable;
+        }
+
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        private static extern int RmStartSession(out uint pSessionHandle, int dwSessionFlags, StringBuilder strSessionKey);
+
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        private static extern int RmRegisterResources(uint pSessionHandle, uint nFiles, string[] rgsFilenames, uint nApplications, RM_UNIQUE_PROCESS[] rgApplications, uint nServices, string[] rgsServiceNames);
+
+        [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+        private static extern int RmGetList(uint pSessionHandle, out uint pnProcInfoNeeded, ref uint pnProcInfo, [In, Out] RM_PROCESS_INFO[] rgAffectedApps, ref uint lpdwRebootReasons);
+
+        [DllImport("rstrtmgr.dll")]
+        private static extern int RmEndSession(uint pSessionHandle);
+
+        public static int[] GetFileLockHolders(string[] paths) {
+            if (paths == null || paths.Length == 0) {
+                return new int[0];
+            }
+            uint session = 0;
+            bool started = false;
+            try {
+                StringBuilder key = new StringBuilder(33);
+                int rc = RmStartSession(out session, 0, key);
+                if (rc != 0) {
+                    return null;
+                }
+                started = true;
+                rc = RmRegisterResources(session, (uint)paths.Length, paths, 0, null, 0, null);
+                if (rc != 0) {
+                    return null;
+                }
+                uint needed = 0;
+                uint count = 0;
+                uint reasons = 0;
+                RM_PROCESS_INFO[] infos = null;
+                for (int attempt = 0; attempt < 8; ++attempt) {
+                    rc = RmGetList(session, out needed, ref count, infos, ref reasons);
+                    if (rc == 0) {
+                        if (count == 0 || infos == null) {
+                            return new int[0];
+                        }
+                        List<int> pids = new List<int>();
+                        HashSet<int> seen = new HashSet<int>();
+                        int n = (int)Math.Min(count, (uint)infos.Length);
+                        for (int i = 0; i < n; ++i) {
+                            int pid = infos[i].Process.dwProcessId;
+                            if (pid > 0 && seen.Add(pid)) {
+                                pids.Add(pid);
+                            }
+                        }
+                        return pids.ToArray();
+                    }
+                    if (rc != 234 || needed == 0) {
+                        return null;
+                    }
+                    int alloc = (int)needed;
+                    if (alloc < 1) {
+                        alloc = 1;
+                    }
+                    infos = new RM_PROCESS_INFO[alloc];
+                    count = (uint)alloc;
+                }
+                return null;
+            }
+            catch {
+                return null;
+            }
+            finally {
+                if (started) {
+                    try { RmEndSession(session); } catch {}
+                }
+            }
+        }
+    }
+}
+'@ -Language CSharp -ErrorAction Stop
+        }
+    }
+    catch {
+        return $null
+    }
+    try {
+        $pids = [VipleSelfUpdate.RestartManager]::GetFileLockHolders([string[]]$Paths)
+        if ($null -eq $pids) { return $null }
+        return ,$pids
+    }
+    catch {
+        return $null
+    }
+}
 function Get-VrLockDecision([string]$vrDir) {
     $lockedFiles = New-Object System.Collections.ArrayList
     $lockedOldFiles = New-Object System.Collections.ArrayList
     if (Test-Path -LiteralPath $vrDir -PathType Container) {
-        foreach ($vf in @(Get-ChildItem -LiteralPath $vrDir -Recurse -File -ErrorAction SilentlyContinue)) {
+        foreach ($vf in @(Get-ChildItem -LiteralPath $vrDir -Recurse -File -Force -ErrorAction SilentlyContinue)) {
             if (Test-FileLocked $vf.FullName) {
                 if (Test-IsVrOldBackupName $vf.Name) {
                     [void]$lockedOldFiles.Add($vf.FullName)
@@ -889,67 +1060,66 @@ function Get-VrLockDecision([string]$vrDir) {
             LockedOldFiles = @()
         }
     }
-    $vrPrefix = [IO.Path]::GetFullPath($vrDir).TrimEnd([char]92) + [string][char]92
+    $lockedPaths = [string[]](@($lockedFiles) + @($lockedOldFiles))
+    $holders = Get-FileLockHolders $lockedPaths
+    if ($null -eq $holders) {
+        return @{
+            Action = 'abort'
+            HeldBy = 'unknown'
+            Reason = 'vr files in use (holder list unavailable, Restart Manager query failed)'
+            LockedFiles = @($lockedFiles)
+            LockedOldFiles = @($lockedOldFiles)
+        }
+    }
+    $holderPids = @($holders)
+    if ($holderPids.Count -eq 0) {
+        return @{
+            Action = 'abort'
+            HeldBy = 'unknown'
+            Reason = 'vr files in use (Restart Manager reported no holding process)'
+            LockedFiles = @($lockedFiles)
+            LockedOldFiles = @($lockedOldFiles)
+        }
+    }
+    $steamRoot = Get-SteamInstallPath
     $steamVrProcs = New-Object System.Collections.ArrayList
     $steamHolders = New-Object System.Collections.ArrayList
     $nonSteamHolders = New-Object System.Collections.ArrayList
-    $modulesInspected = 0
-    $debugEntered = $false
-    try {
-        try {
-            [System.Diagnostics.Process]::EnterDebugMode()
-            $debugEntered = $true
+    $unknownHolders = New-Object System.Collections.ArrayList
+    foreach ($holderPid in $holderPids) {
+        $proc = $null
+        try { $proc = Get-Process -Id ([int]$holderPid) -ErrorAction Stop } catch {}
+        $pname = ''
+        if ($proc) {
+            try { $pname = [string]$proc.ProcessName } catch {}
         }
-        catch {}
-        foreach ($p in @(Get-Process -ErrorAction SilentlyContinue)) {
-            $pname = ''
-            try { $pname = [string]$p.ProcessName } catch {}
-            $pLower = $pname.ToLowerInvariant()
-            # 在存取 Modules 前先檢查 SteamVR 核心行程（即使拿不到模組清單也能保守擋下）
-            if ($pLower -in @('vrserver', 'vrcompositor', 'vrmonitor')) {
-                Add-UniqueItem $steamVrProcs $pLower
+        $pLower = $pname.ToLowerInvariant()
+        if ($pLower.EndsWith('.exe')) { $pLower = $pLower.Substring(0, $pLower.Length - 4) }
+        if (-not $pLower) {
+            Add-UniqueItem $unknownHolders ("unknown (pid $holderPid)")
+            continue
+        }
+        $procLabel = "$pLower.exe (pid $holderPid)"
+        if ($pLower -in @('vrserver', 'vrcompositor', 'vrmonitor')) {
+            Add-UniqueItem $steamVrProcs $procLabel
+        }
+        elseif ($pLower -in @('steam', 'steamwebhelper')) {
+            $procPath = ''
+            if ($proc) {
+                try { $procPath = [string]$proc.Path } catch {}
             }
-            $mods = $null
-            try {
-                $mods = $p.Modules
-                $modulesInspected++
+            if (-not $procPath -or -not $steamRoot) {
+                Add-UniqueItem $unknownHolders $procLabel
             }
-            catch {
-                continue
+            elseif (Test-IsPathUnderDirectory $procPath $steamRoot) {
+                Add-UniqueItem $steamHolders $procLabel
             }
-            if (-not $mods) { continue }
-            $hit = $false
-            foreach ($m in $mods) {
-                $mf = ''
-                try { $mf = [string]$m.FileName } catch { continue }
-                if (-not $mf) { continue }
-                if ($mf.StartsWith($vrPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-                    $hit = $true
-                    break
-                }
-                $leaf = [IO.Path]::GetFileName($mf).ToLowerInvariant()
-                if ($leaf -eq 'viple_openxr.dll' -or
-                    $leaf -eq 'vklayer_viple_dualgpu.dll' -or
-                    $leaf.StartsWith('viple_openxr.dll.old-') -or
-                    $leaf.StartsWith('vklayer_viple_dualgpu.dll.old-')) {
-                    $hit = $true
-                    break
-                }
-            }
-            if ($hit) {
-                $label = if ($pLower) { "$pLower.exe (pid $($p.Id))" } else { "unknown (pid $($p.Id))" }
-                if ($pLower -in @('steam', 'steamwebhelper')) {
-                    Add-UniqueItem $steamHolders $label
-                }
-                else {
-                    Add-UniqueItem $nonSteamHolders $label
-                }
+            else {
+                Add-UniqueItem $nonSteamHolders $procLabel
             }
         }
-    }
-    finally {
-        if ($debugEntered) {
-            try { [System.Diagnostics.Process]::LeaveDebugMode() } catch {}
+        else {
+            Add-UniqueItem $nonSteamHolders $procLabel
         }
     }
     if ($steamVrProcs.Count -gt 0) {
@@ -970,11 +1140,13 @@ function Get-VrLockDecision([string]$vrDir) {
             LockedOldFiles = @($lockedOldFiles)
         }
     }
-    if ($modulesInspected -eq 0) {
+    if ($unknownHolders.Count -gt 0) {
+        $reason = 'vr files in use by unknown process(es): ' + ($unknownHolders -join ', ')
+        if (-not $steamRoot) { $reason += ' (Steam install path unavailable)' }
         return @{
-            Action = 'in_place'
+            Action = 'abort'
             HeldBy = 'unknown'
-            Reason = 'vr files in use (module list unavailable, no SteamVR running)'
+            Reason = $reason
             LockedFiles = @($lockedFiles)
             LockedOldFiles = @($lockedOldFiles)
         }
@@ -989,9 +1161,9 @@ function Get-VrLockDecision([string]$vrDir) {
         }
     }
     return @{
-        Action = 'in_place'
+        Action = 'abort'
         HeldBy = 'unknown'
-        Reason = 'vr files in use (holder not in module list, no SteamVR running)'
+        Reason = 'vr files in use (holder not identified by Restart Manager)'
         LockedFiles = @($lockedFiles)
         LockedOldFiles = @($lockedOldFiles)
     }
@@ -1001,7 +1173,25 @@ function Replace-VrDirInPlace([string]$srcVr, [string]$dstVr, [string]$ts) {
     $movedAside = 0
     $srcRelSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 
-    $srcDirs = @(Get-ChildItem -LiteralPath $srcVr -Recurse -Directory -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length })
+    $srcDirs = @(Get-ChildItem -LiteralPath $srcVr -Recurse -Directory -Force -ErrorAction SilentlyContinue | Sort-Object { $_.FullName.Length })
+    $srcFiles = @(Get-ChildItem -LiteralPath $srcVr -Recurse -File -Force -ErrorAction SilentlyContinue)
+
+    # 型別衝突直接中止（在動任何檔案之前先驗完）：舊的是檔案、新的是目錄，或反過來
+    foreach ($sd in $srcDirs) {
+        $rel = $sd.FullName.Substring($srcPrefix.Length)
+        $dd = Join-Path $dstVr $rel
+        if (Test-Path -LiteralPath $dd -PathType Leaf) {
+            throw ('type conflict at ' + $dd + ': existing is file, package is directory')
+        }
+    }
+    foreach ($sf in $srcFiles) {
+        $rel = $sf.FullName.Substring($srcPrefix.Length)
+        $df = Join-Path $dstVr $rel
+        if (Test-Path -LiteralPath $df -PathType Container) {
+            throw ('type conflict at ' + $df + ': existing is directory, package is file')
+        }
+    }
+
     foreach ($sd in $srcDirs) {
         $rel = $sd.FullName.Substring($srcPrefix.Length)
         $dd = Join-Path $dstVr $rel
@@ -1011,7 +1201,6 @@ function Replace-VrDirInPlace([string]$srcVr, [string]$dstVr, [string]$ts) {
         }
     }
 
-    $srcFiles = @(Get-ChildItem -LiteralPath $srcVr -Recurse -File -ErrorAction SilentlyContinue)
     foreach ($sf in $srcFiles) {
         $rel = $sf.FullName.Substring($srcPrefix.Length)
         [void]$srcRelSet.Add($rel)
@@ -1036,7 +1225,7 @@ function Replace-VrDirInPlace([string]$srcVr, [string]$dstVr, [string]$ts) {
     }
 
     $dstPrefix = [IO.Path]::GetFullPath($dstVr).TrimEnd([char]92) + [string][char]92
-    foreach ($df in @(Get-ChildItem -LiteralPath $dstVr -Recurse -File -ErrorAction SilentlyContinue)) {
+    foreach ($df in @(Get-ChildItem -LiteralPath $dstVr -Recurse -File -Force -ErrorAction SilentlyContinue)) {
         if (Test-IsVrOldBackupName $df.Name) { continue }
         $rel = $df.FullName.Substring($dstPrefix.Length)
         if (-not $srcRelSet.Contains($rel)) {
@@ -1190,7 +1379,7 @@ try {
     $zipType = [Type]::GetType('System.IO.Compression.ZipFile, System.IO.Compression.FileSystem, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089')
     if ($zipType) { $zipType::ExtractToDirectory($ZipPath, $stage) }
     else { Expand-Archive -Path $ZipPath -DestinationPath $stage -Force }
-    $exe = Get-ChildItem -Path $stage -Recurse -Filter 'viplestream-server.exe' | Select-Object -First 1
+    $exe = Get-ChildItem -Path $stage -Recurse -File -Force -Filter 'viplestream-server.exe' | Select-Object -First 1
     if (-not $exe) { Log 'ERROR: viplestream-server.exe not found in package'; Write-Result 'FAILED package has no server exe'; exit 2 }
     $root = $exe.DirectoryName
     if (-not $serviceMode -and $ProceedMarker) {
@@ -1223,8 +1412,8 @@ try {
     # 收掉 InstallPath 下其他 server 行程；發起更新的 CLI 行程（CallerPid）除外——它在等我們回報
     Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ($InstallPath + '*') -and $_.Id -ne $CallerPid } | Stop-Process -Force -ErrorAction SilentlyContinue
     Start-Sleep -Milliseconds 500
-    # §4.10：檢查 vr\ 是否被佔用。SteamVR 或 VR 遊戲／其他行程佔用時中止；
-    # 只有 Steam 用戶端佔用（或拿不到模組清單且無 SteamVR 在跑）時改為逐檔就地替換。
+    # §4.10：檢查 vr\ 是否被佔用。用 Restart Manager 查佔用者；SteamVR、VR 遊戲／其他行程、
+    # 查不到或無法辨識的佔用者一律中止；正面確認只有 Steam 用戶端佔用時改為逐檔就地替換。
     $vrDir = Join-Path $InstallPath 'vr'
     $vrInPlace = $false
     $vrHeldBy = ''
@@ -1243,11 +1432,18 @@ try {
             $vrHeldBy = $vrDecision.HeldBy
         }
     }
-    Get-ChildItem -Path $InstallPath -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*.old' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    # 頂層殘留（舊版 *.old 與回滾／就地替換留下的 *.old-<時間戳>[-rb...]）下次更新開頭一併清掉
+    $topLeftovers = @(Get-ChildItem -LiteralPath $InstallPath -Force -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -like '*.old' -or (Test-IsVrOldBackupName $_.Name)
+        })
+    foreach ($lf in $topLeftovers) {
+        try { Remove-Item -LiteralPath $lf.FullName -Recurse -Force -ErrorAction Stop }
+        catch { Log ('WARN: could not remove top-level leftover ' + $lf.FullName + ': ' + $_.Exception.Message) }
+    }
     if (Test-Path -LiteralPath $vrDir -PathType Container) {
         $oldRemoved = 0
         $oldKept = 0
-        foreach ($of in @(Get-ChildItem -LiteralPath $vrDir -Recurse -File -ErrorAction SilentlyContinue | Where-Object { Test-IsVrOldBackupName $_.Name })) {
+        foreach ($of in @(Get-ChildItem -LiteralPath $vrDir -Recurse -File -Force -ErrorAction SilentlyContinue | Where-Object { Test-IsVrOldBackupName $_.Name })) {
             try {
                 Remove-Item -LiteralPath $of.FullName -Force -ErrorAction Stop
                 $oldRemoved++
@@ -1264,14 +1460,19 @@ try {
             $vrHeldBy = 'unknown'
         }
     }
+    # 頂層項目的型別衝突先驗完再動任何檔案：舊的是目錄、新的是檔案（或反過來）直接中止
+    $topEntries = @(Get-ChildItem -Path $root -Force | Where-Object { $_.Name -notin @('config','credentials') })
+    foreach ($entry in $topEntries) {
+        $dstCheck = Join-Path $InstallPath $entry.Name
+        Assert-NoTypeConflict $entry.FullName $dstCheck
+    }
     $copied = 0
-    Get-ChildItem -Path $root -Force | ForEach-Object {
-        if ($_.Name -in @('config','credentials')) { return }
-        $dst = Join-Path $InstallPath $_.Name
+    foreach ($entry in $topEntries) {
+        $dst = Join-Path $InstallPath $entry.Name
         $old = $dst + '.old'
-        if ($_.Name -ieq 'vr' -and (Test-Path -LiteralPath $dst -PathType Container)) {
+        if ($entry.Name -ieq 'vr' -and (Test-Path -LiteralPath $dst -PathType Container)) {
             if ($vrInPlace) {
-                $movedAside = Replace-VrDirInPlace $_.FullName $dst $ts
+                $movedAside = Replace-VrDirInPlace $entry.FullName $dst $ts
                 if ($vrHeldBy -eq 'steam') {
                     Log ("vr files held by the Steam client - replaced in place ($movedAside moved aside)")
                 }
@@ -1279,15 +1480,15 @@ try {
                     Log ("vr files held by unknown process (no SteamVR running) - replaced in place ($movedAside moved aside)")
                 }
                 $copied++
-                return
+                continue
             }
             try {
                 Move-Item -LiteralPath $dst -Destination $old -Force
                 $script:renamed += ,@($dst, $old)
-                Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force
+                Copy-Item -LiteralPath $entry.FullName -Destination $dst -Recurse -Force
                 Log 'vr files not in use - replaced normally'
                 $copied++
-                return
+                continue
             }
             catch {
                 if ((Test-Path -LiteralPath $dst -PathType Container) -and -not (Test-Path -LiteralPath $old)) {
@@ -1296,7 +1497,7 @@ try {
                         Log ('ERROR: VR update aborted: ' + $retry.Reason)
                         throw $retry.Reason
                     }
-                    $movedAside = Replace-VrDirInPlace $_.FullName $dst $ts
+                    $movedAside = Replace-VrDirInPlace $entry.FullName $dst $ts
                     if ($retry.HeldBy -eq 'steam') {
                         Log ("vr files held by the Steam client - replaced in place ($movedAside moved aside)")
                     }
@@ -1304,7 +1505,7 @@ try {
                         Log ("vr files held by unknown process (no SteamVR running) - replaced in place ($movedAside moved aside)")
                     }
                     $copied++
-                    return
+                    continue
                 }
                 throw
             }
@@ -1317,7 +1518,7 @@ try {
             # §REVIEW-1215 R021：本次新建的頂層項目也記下來，回滾時才不會留在安裝目錄
             $script:created += $dst
         }
-        Copy-Item -LiteralPath $_.FullName -Destination $dst -Recurse -Force
+        Copy-Item -LiteralPath $entry.FullName -Destination $dst -Recurse -Force
         $copied++
     }
     Log "copied $copied top-level entries"
@@ -1469,7 +1670,14 @@ try {
             Log ('WARN: DisplayVersion not updated: ' + $_.Exception.Message)
         }
     }
-    foreach ($pair in $renamed) { Remove-Item -LiteralPath $pair[1] -Recurse -Force -ErrorAction SilentlyContinue }
+    $leftoverBackups = 0
+    foreach ($pair in $renamed) {
+        try { Remove-Item -LiteralPath $pair[1] -Recurse -Force -ErrorAction Stop }
+        catch { $leftoverBackups++ }
+    }
+    if ($leftoverBackups -gt 0) {
+        Log ("cleanup: $leftoverBackups leftover backup(s) could not be removed; will retry on next update")
+    }
     Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
     # 只刪自己下載到工作目錄的套件；使用者以 CLI 指定的路徑（例如 release 下的 zip）不能動
     if ($ZipPath.StartsWith($WorkDir.TrimEnd([char]92) + [string][char]92, [StringComparison]::OrdinalIgnoreCase)) {
@@ -1481,29 +1689,73 @@ try {
     exit 0
 }
 catch {
+    $updateError = $_.Exception.Message
     Set-Phase 'failed'
-    Log ('ERROR: ' + $_.Exception.Message)
+    Log ('ERROR: ' + $updateError)
     Log ('rolling back ' + $renamed.Count + ' entries')
+    $rollbackFailures = 0
     for ($i = $renamed.Count - 1; $i -ge 0; $i--) {
         $dst = $renamed[$i][0]; $old = $renamed[$i][1]
+        $rb = $null
         try {
             if (Test-Path -LiteralPath $dst) {
-                Remove-Item -LiteralPath $dst -Recurse -Force -ErrorAction SilentlyContinue
-                if (Test-Path -LiteralPath $dst) {
-                    # 新檔剛放入就被載入而刪不掉時，先改名挪開才能把原本的 .old-* 還原
-                    $rb = New-OldBackupPath $dst ($ts + '-rb')
-                    Move-Item -LiteralPath $dst -Destination $rb -Force
+                # 先把新檔改名讓開（被載入的檔案不能直接刪），舊檔移回成功後才刪讓開的檔
+                $rb = New-OldBackupPath $dst ($ts + '-rb')
+                try {
+                    Move-Item -LiteralPath $dst -Destination $rb -Force -ErrorAction Stop
+                }
+                catch {
+                    $rollbackFailures++
+                    Log ('ERROR: rollback could not move aside ' + $dst + ' -> ' + $rb + ': ' + $_.Exception.Message)
+                    continue
                 }
             }
-            Move-Item -LiteralPath $old -Destination $dst -Force
-        } catch { Log ('rollback failed for ' + $dst + ': ' + $_.Exception.Message) }
+            if (-not (Test-Path -LiteralPath $old)) {
+                $rollbackFailures++
+                Log ('ERROR: rollback backup missing: ' + $old + ' (target ' + $dst + ')')
+                if ($rb) { Log ('ERROR: rollback left new entry at ' + $rb) }
+                continue
+            }
+            try {
+                Move-Item -LiteralPath $old -Destination $dst -Force -ErrorAction Stop
+            }
+            catch {
+                $rollbackFailures++
+                Log ('ERROR: rollback could not restore ' + $old + ' -> ' + $dst + ': ' + $_.Exception.Message)
+                if ($rb) { Log ('ERROR: rollback left new entry at ' + $rb) }
+                continue
+            }
+            if ($rb) {
+                try { Remove-Item -LiteralPath $rb -Recurse -Force -ErrorAction Stop }
+                catch {
+                    Log ('WARN: rollback restored ' + $dst + ' but could not delete ' + $rb + ': ' + $_.Exception.Message)
+                }
+            }
+        }
+        catch {
+            $rollbackFailures++
+            Log ('ERROR: rollback failed for ' + $dst + ': ' + $_.Exception.Message)
+            if ($rb) { Log ('ERROR: rollback left new entry at ' + $rb) }
+        }
     }
     # §REVIEW-1215 R021：移除本次新建、原本不存在的頂層項目
     for ($i = $created.Count - 1; $i -ge 0; $i--) {
-        try { Remove-Item -LiteralPath $created[$i] -Recurse -Force -ErrorAction SilentlyContinue }
-        catch { Log ('rollback cleanup failed for ' + $created[$i] + ': ' + $_.Exception.Message) }
+        if (-not (Test-Path -LiteralPath $created[$i])) { continue }
+        try { Remove-Item -LiteralPath $created[$i] -Recurse -Force -ErrorAction Stop }
+        catch { Log ('ERROR: rollback cleanup failed for ' + $created[$i] + ': ' + $_.Exception.Message) }
+        if (Test-Path -LiteralPath $created[$i]) {
+            $rollbackFailures++
+            Log ('ERROR: rollback leftover could not be removed: ' + $created[$i])
+        }
     }
-    Write-Result ('FAILED ' + $_.Exception.Message)
+    if ($rollbackFailures -gt 0) {
+        Log ('ERROR: rollback incomplete (' + $rollbackFailures + ' step(s) failed); vr\ may be incomplete')
+        Write-Result ('FAILED ' + $updateError + '; rollback incomplete (' + $rollbackFailures + ' step(s) failed); vr\ may be incomplete')
+    }
+    else {
+        Log 'rollback complete'
+        Write-Result ('FAILED ' + $updateError)
+    }
     try {
         if ($serviceMode) { Start-Service -Name $ServiceName -ErrorAction SilentlyContinue }
         elseif (-not (Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ($InstallPath + '*') })) {

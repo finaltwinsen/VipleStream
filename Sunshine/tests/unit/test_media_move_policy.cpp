@@ -54,6 +54,14 @@ TEST(MediaMovePolicy, DecideAfterFailedDeleteBoundaries) {
   EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, false, 0, 0, 0}), failed_delete_action_e::keep_copy);
   EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(delete_progress_t {true, false, 0, 0, 0}));
   EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, false, 2, 1, 0}), failed_delete_action_e::keep_copy);
+
+  // T50a：刪除數全 0 但途中有項目消失／changed／被略過（uncertain > 0）：來源不再算原封不動，必須保留目的複本
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, true, 0, 0, 0, 1}), failed_delete_action_e::keep_copy);
+  EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(delete_progress_t {true, true, 0, 0, 0, 1}));
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {false, true, 0, 0, 0, 1}), failed_delete_action_e::keep_copy);
+  EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(delete_progress_t {false, true, 0, 0, 0, 1}));
+  // 完全沒動到的對照仍可刪目的複本
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, true, 0, 0, 0, 0}), failed_delete_action_e::drop_copy);
 }
 
 TEST(MediaMovePolicy, FailedDeleteMessageFormatting) {

@@ -298,6 +298,20 @@ namespace media_share::at {
     return true;
   }
 
+  // §REVIEW T50a：舊式 disposition fallback 清掉唯讀屬性後刪不掉時，透過同一個 handle 把唯讀屬性加回去
+  // （與 client mediamovefs.cpp 的 restoreReadOnly 一致；不跟隨連結，由呼叫端確保 handle 不是連結）。
+  inline void restore_readonly_handle(HANDLE h) {
+    FILE_BASIC_INFO cur {};
+    if (!GetFileInformationByHandleEx(h, FileBasicInfo, &cur, sizeof(cur))) {
+      return;
+    }
+    if (cur.FileAttributes & FILE_ATTRIBUTE_READONLY) {
+      return;
+    }
+    cur.FileAttributes |= FILE_ATTRIBUTE_READONLY;
+    SetFileInformationByHandle(h, FileBasicInfo, &cur, sizeof(cur));
+  }
+
   constexpr ULONG k_share_all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
   constexpr ACCESS_MASK k_dir_access = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES;
 #else
@@ -688,6 +702,7 @@ namespace media_share::at {
       return sys_err(env, e);
     }
     // FAT／exFAT、舊版 Windows 不支援 Ex：自己清唯讀再用舊的 disposition（刪除在關閉 handle 時生效）
+    bool cleared_readonly = false;
     if (item.attrs & FILE_ATTRIBUTE_READONLY) {
       FILE_BASIC_INFO bi {};
       if (GetFileInformationByHandleEx(item.h.h, FileBasicInfo, &bi, sizeof(bi))) {
@@ -698,14 +713,20 @@ namespace media_share::at {
         if (!SetFileInformationByHandle(item.h.h, FileBasicInfo, &bi, sizeof(bi))) {
           return sys_err(env, GetLastError());
         }
+        cleared_readonly = true;
       }
     }
+    // §REVIEW T50a：舊式 fallback 清掉唯讀屬性後仍刪不掉時要還原，不能讓使用者的來源檔默默少了唯讀屬性
+    // （與 client mediamovefs.cpp 的 restoreReadOnly 一致）。錯誤碼先留存，還原失敗不蓋掉原本的原因。
     FILE_DISPOSITION_INFO di {};
     di.DeleteFile = TRUE;
     if (!SetFileInformationByHandle(item.h.h, FileDispositionInfo, &di, sizeof(di))) {
       e = GetLastError();
       if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) {
         return {};
+      }
+      if (cleared_readonly) {
+        restore_readonly_handle(item.h.h);
       }
       return sys_err(env, e);
     }
@@ -857,10 +878,12 @@ namespace media_share::at {
   }
 
   /// §MEDIA-XVOL（T47）：erase_tree 的刪除統計與第一個失敗項目，讓呼叫端分得清「一個項目都沒刪」與「刪到一半（含 0 位元組檔、空目錄）」。
+  /// §REVIEW T50a：uncertain＝來源有變動或不確定（項目消失、changed、被略過）；即使其他刪除數都是 0，也不能把來源當成原封不動。
   struct erase_stats_t {
     std::uint64_t files_removed = 0;  // 實際刪掉的一般檔數（含 0 位元組檔）
     std::uint64_t dirs_removed = 0;  // 實際刪掉的目錄數（含空目錄）
     std::uint64_t other_removed = 0;  // 實際刪掉的連結或其他非目錄項目數
+    std::uint64_t uncertain = 0;  // 來源有變動或不確定（項目消失、changed、被略過）
     unsigned long first_error_code = 0;  // 第一個系統錯誤碼（Win32 或 errno；非系統錯誤為 0）
     kind_e first_failed_kind = kind_e::missing;
     fs::path first_failed_rel;  // 相對於操作起點的路徑（起點本身為空；不可印進 log）
@@ -903,15 +926,24 @@ namespace media_share::at {
         stats->other_removed++;
       }
     };
+    auto record_uncertain = [stats]() {
+      if (stats != nullptr) {
+        stats->uncertain++;
+      }
+    };
     std::vector<name_t> parts;
     if (!split_under(base, target, &parts) || parts.empty()) {
       return "failed: bad path";
     }
     dir_ptr top_parent;
     if (auto err = open_chain(base, parts, parts.size() - 1, &top_parent, changed, local_env); !err.empty()) {
-      // 上層已經不在＝要刪的東西也不在了
+      // 上層已經不在＝要刪的東西也不在了；這是執行中被別人動過，不能算來源原封不動
       if (err == "not found") {
+        record_uncertain();
         return {};
+      }
+      if (err == changed) {
+        record_uncertain();
       }
       record_fail(fs::path {}, kind_e::missing);
       return err;
@@ -950,11 +982,16 @@ namespace media_share::at {
       if (!stack[idx].expanded) {
         stack[idx].expanded = true;
         if (auto err = probe(*stack[idx].parent, stack[idx].name, mode_e::erase, &stack[idx].item, changed, local_env); !err.empty()) {
+          if (err == changed) {
+            record_uncertain();
+          }
           record_fail(stack[idx].rel, stack[idx].item.kind);
           return err;
         }
         auto &item = stack[idx].item;
         if (item.kind == kind_e::missing) {
+          // 列舉之後才消失：來源被別人動過，不是我們刪掉的，也不能當成沒發生
+          record_uncertain();
           add_done(local_env, 1);
           stack.pop_back();
           continue;
@@ -972,6 +1009,9 @@ namespace media_share::at {
           }
           std::vector<name_t> kids;
           if (auto err = list(item.h, &kids, local_env); !err.empty()) {
+            if (err.find("path changed") != std::string::npos) {
+              record_uncertain();
+            }
             record_fail(stack[idx].rel, item.kind);
             return err;
           }
@@ -1002,6 +1042,9 @@ namespace media_share::at {
         }
         const kind_e removed_kind = item.kind;
         if (auto err = remove_item(*stack[idx].parent, stack[idx].name, item, changed, local_env); !err.empty()) {
+          if (err == changed) {
+            record_uncertain();
+          }
           record_fail(stack[idx].rel, removed_kind);
           return err;
         }
@@ -1014,6 +1057,9 @@ namespace media_share::at {
       stack[idx].self.reset();
       const kind_e removed_kind = stack[idx].item.kind;
       if (auto err = remove_item(*stack[idx].parent, stack[idx].name, stack[idx].item, changed, local_env); !err.empty()) {
+        if (err == changed) {
+          record_uncertain();
+        }
         record_fail(stack[idx].rel, removed_kind);
         return err;
       }
@@ -1027,8 +1073,10 @@ namespace media_share::at {
   /**
    * 把 src 複製成 dst（dst 不可已存在）。src 可以是 sbase 本身；dst 必須在 dbase 底下、不是 dbase 本身。
    * 連結略過（不建目的）；POSIX 的掛載點略過。*created＝目的的頂層已經建出來（失敗時呼叫端要清掉）。
+   * reject_skipped＝移動模式（複製再刪）：複製途中遇到任何被略過的項目就讓整個複製失敗，不可以接著刪來源
+   * （複製前檢查與複製不是原子的，中途才出現的連結不能讓它被複製略過、卻被刪來源刪掉）。
    */
-  inline std::string copy_tree(const fs::path &sbase, const fs::path &src, const fs::path &dbase, const fs::path &dst, bool *created, const env_t &env) {
+  inline std::string copy_tree(const fs::path &sbase, const fs::path &src, const fs::path &dbase, const fs::path &dst, bool *created, const env_t &env, bool reject_skipped = false) {
     const char *const changed = "failed: path changed during copy";
     *created = false;
     std::vector<name_t> sparts;
@@ -1126,6 +1174,9 @@ namespace media_share::at {
       auto &s = *stack[idx].src;
       if (s.kind == kind_e::link) {
         stack.pop_back();  // 複製略過連結本身
+        if (reject_skipped) {
+          return "failed: cannot move a link across volumes";
+        }
         continue;
       }
       if (s.kind == kind_e::other) {
@@ -1135,6 +1186,9 @@ namespace media_share::at {
 #ifndef _WIN32
         if (s.dev != walk_dev) {
           stack.pop_back();  // 掛載點略過：不建立目的、也不複製裡面
+          if (reject_skipped) {
+            return "failed: cannot move across volumes: skipped mount point";
+          }
           continue;
         }
 #endif

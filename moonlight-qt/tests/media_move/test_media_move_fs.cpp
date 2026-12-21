@@ -194,6 +194,19 @@ static void testRemoveTreeStatsAndRollback(const QString& a)
         CHECK(stats.filesRemoved == 2 && stats.dirsRemoved == 3 && stats.otherRemoved == 0 && stats.firstErrorCode == 0);
         CHECK(!QFileInfo::exists(nested));
     }
+    // T50a：項目在列舉後消失（這裡直接對已不存在的路徑呼叫）：不算刪除，但要記進「不確定」，
+    // 政策才不會在刪除數全 0 時把它當成來源原封不動而刪掉目的複本。
+    {
+        const QString gone = root + "/disappeared";
+        mediamove::RemoveStats stats;
+        QString err;
+        CHECK(mediamove::removeTree(gone, nullptr, nullptr, 0, mediamove::RemoveProgressFn(), &err, &stats));
+        CHECK(stats.filesRemoved == 0 && stats.dirsRemoved == 0 && stats.otherRemoved == 0);
+        CHECK(stats.uncertain == 1);
+        CHECK(mediamove::decideAfterFailedDelete(
+                  mediamove::DeleteProgress{true, true, stats.filesRemoved, stats.dirsRemoved, stats.otherRemoved, stats.uncertain})
+              == mediamove::FailedDeleteAction::KeepCopy);
+    }
 
 #ifndef Q_OS_WIN
     if (::geteuid() == 0) {

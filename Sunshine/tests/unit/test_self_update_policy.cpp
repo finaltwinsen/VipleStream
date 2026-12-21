@@ -77,6 +77,8 @@ TEST(SelfUpdatePolicyVrBackupName, MatchesOldTimestampPatternOnly) {
   EXPECT_TRUE(p::is_vr_old_backup_name("viple_openxr.dll.OLD-123"));
   EXPECT_TRUE(p::is_vr_old_backup_name("C:\\Program Files\\VipleStream-Server\\vr\\viple_openxr.dll.old-1"));
   EXPECT_TRUE(p::is_vr_old_backup_name("vr/dxvk/d3d11.dll.old-123-rb"));
+  EXPECT_TRUE(p::is_vr_old_backup_name("vr/dxvk/d3d11.dll.old-20261222023000-rb-1"));
+  EXPECT_TRUE(p::is_vr_old_backup_name("viple_openxr.dll.old-20261222023000-1-rb"));
 
   EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll"));
   EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old"));
@@ -84,6 +86,14 @@ TEST(SelfUpdatePolicyVrBackupName, MatchesOldTimestampPatternOnly) {
   EXPECT_FALSE(p::is_vr_old_backup_name(".old-123"));
   EXPECT_FALSE(p::is_vr_old_backup_name("vr/.old-123"));
   EXPECT_FALSE(p::is_vr_old_backup_name(""));
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old-abc"));
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old-123-"));
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old-123--rb"));
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old-123-1-2"));
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old-123-rb-x"));
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old-123-rb-rb"));
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old-123-abc"));
+  EXPECT_FALSE(p::is_vr_old_backup_name("viple_openxr.dll.old123"));
 }
 
 TEST(SelfUpdatePolicyVrLockHelpers, NormalizesProcessAndModuleNames) {
@@ -92,13 +102,31 @@ TEST(SelfUpdatePolicyVrLockHelpers, NormalizesProcessAndModuleNames) {
   EXPECT_EQ(p::normalize_process_stem("vrserver"), "vrserver");
   EXPECT_EQ(p::normalize_process_stem("/usr/bin/vrmonitor"), "vrmonitor");
 
-  EXPECT_TRUE(p::is_steam_client_process("steam.exe"));
-  EXPECT_TRUE(p::is_steam_client_process("STEAM.EXE"));
-  EXPECT_TRUE(p::is_steam_client_process("steam"));
-  EXPECT_TRUE(p::is_steam_client_process("C:\\Program Files (x86)\\Steam\\steamwebhelper.exe"));
-  EXPECT_FALSE(p::is_steam_client_process("steamservice.exe"));
-  EXPECT_FALSE(p::is_steam_client_process("vrserver.exe"));
-  EXPECT_FALSE(p::is_steam_client_process("steam_game.exe"));
+  EXPECT_TRUE(p::is_steam_client_process("steam.exe", "C:\\Program Files (x86)\\Steam\\steam.exe",
+                                         "C:\\Program Files (x86)\\Steam"));
+  EXPECT_TRUE(p::is_steam_client_process("STEAM.EXE", "c:/program files (x86)/steam/steam.exe",
+                                         "C:\\Program Files (x86)\\Steam\\"));
+  EXPECT_TRUE(p::is_steam_client_process("steam", "C:\\Steam\\bin\\..\\steam.exe", "C:\\Steam"));
+  EXPECT_TRUE(p::is_steam_client_process("C:\\Program Files (x86)\\Steam\\steamwebhelper.exe",
+                                         "C:\\Program Files (x86)\\Steam\\bin\\cef\\steamwebhelper.exe",
+                                         "C:\\Program Files (x86)\\Steam"));
+  // 只有名稱對不夠：路徑要在 Steam 安裝目錄底下（且比到目錄邊界）
+  EXPECT_FALSE(p::is_steam_client_process("steam.exe", "", "C:\\Steam"));
+  EXPECT_FALSE(p::is_steam_client_process("steam.exe", "C:\\Elsewhere\\steam.exe", "C:\\Steam"));
+  EXPECT_FALSE(p::is_steam_client_process("steam.exe", "C:\\Steam2\\steam.exe", "C:\\Steam"));
+  EXPECT_FALSE(p::is_steam_client_process("steam.exe", "C:\\Steam\\steam.exe", ""));
+  EXPECT_FALSE(p::is_steam_client_process("steam.exe", "C:\\Steam", "C:\\Steam"));
+  EXPECT_TRUE(p::is_steam_client_process("steam.exe", "C:\\Steam\\steam.exe", "C:\\Steam\\"));
+  EXPECT_FALSE(p::is_steam_client_process("steamservice.exe", "C:\\Steam\\steamservice.exe", "C:\\Steam"));
+  EXPECT_FALSE(p::is_steam_client_process("vrserver.exe", "C:\\Steam\\vrserver.exe", "C:\\Steam"));
+  EXPECT_FALSE(p::is_steam_client_process("steam_game.exe", "C:\\Steam\\steam_game.exe", "C:\\Steam"));
+
+  EXPECT_TRUE(p::is_path_under_directory("C:\\Steam\\sub\\file.dll", "C:\\Steam\\"));
+  EXPECT_TRUE(p::is_path_under_directory("c:/STEAM/sub/file.dll", "C:\\Steam"));
+  EXPECT_FALSE(p::is_path_under_directory("C:\\Steam", "C:\\Steam"));
+  EXPECT_FALSE(p::is_path_under_directory("C:\\Steam2\\file.dll", "C:\\Steam"));
+  EXPECT_FALSE(p::is_path_under_directory("", "C:\\Steam"));
+  EXPECT_FALSE(p::is_path_under_directory("C:\\Steam\\file.dll", ""));
 
   EXPECT_TRUE(p::is_steamvr_process("vrserver.exe"));
   EXPECT_TRUE(p::is_steamvr_process("VRCompositor.EXE"));
@@ -115,6 +143,8 @@ TEST(SelfUpdatePolicyVrLockHelpers, NormalizesProcessAndModuleNames) {
 }
 
 TEST(SelfUpdatePolicyVrLockDecision, DecidesReplaceOrAbort) {
+  const std::string steam_dir = "C:\\Program Files (x86)\\Steam";
+
   // 未被鎖：正常整目錄替換
   {
     p::vr_lock_inputs_t in;
@@ -124,81 +154,150 @@ TEST(SelfUpdatePolicyVrLockDecision, DecidesReplaceOrAbort) {
     EXPECT_FALSE(d.held_by_steam_only);
   }
 
-  // 被鎖、只有 steam.exe（或 steam.exe + steamwebhelper.exe）：就地替換
+  // 被鎖、只有 Steam 用戶端（名稱與路徑都在 Steam 安裝目錄）：就地替換
   {
     p::vr_lock_inputs_t in;
     in.vr_files_locked = true;
-    in.module_list_available = true;
-    in.module_holders = {{"steam.exe", 1234}, {"steamwebhelper.exe", 2345}};
+    in.holder_list_available = true;
+    in.steam_install_dir = steam_dir;
+    in.holders = {
+      {"steam.exe", 1234, "C:\\Program Files (x86)\\Steam\\steam.exe"},
+      {"steamwebhelper.exe", 2345, "C:\\Program Files (x86)\\Steam\\bin\\cef\\steamwebhelper.exe"},
+    };
     const auto d = p::decide_vr_lock(in);
     EXPECT_EQ(d.action, p::vr_lock_action_e::replace_in_place);
     EXPECT_TRUE(d.held_by_steam_only);
+    EXPECT_NE(d.reason.find("Steam client"), std::string::npos);
   }
 
-  // 被鎖、SteamVR 在跑（即使同時有 steam.exe）：中止
+  // 被鎖、佔用者清單查不到（含已有 Steam 佔用者）：未知，中止
   {
     p::vr_lock_inputs_t in;
     in.vr_files_locked = true;
-    in.module_list_available = true;
-    in.running_steamvr = {"vrserver.exe", "vrcompositor.exe", "vrmonitor.exe"};
-    in.module_holders = {{"steam.exe", 1234}};
+    in.holder_list_available = false;
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_FALSE(d.held_by_steam_only);
+    EXPECT_NE(d.reason.find("holder list unavailable"), std::string::npos);
+  }
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.holder_list_available = false;
+    in.steam_install_dir = steam_dir;
+    in.holders = {{"steam.exe", 1234, "C:\\Program Files (x86)\\Steam\\steam.exe"}};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_FALSE(d.held_by_steam_only);
+    EXPECT_NE(d.reason.find("holder list unavailable"), std::string::npos);
+  }
+
+  // 被鎖、佔用者清單查得到但是空的（有鎖檔卻沒有人承認）：不確定，中止
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.holder_list_available = true;
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_FALSE(d.held_by_steam_only);
+    EXPECT_NE(d.reason.find("no holding process"), std::string::npos);
+  }
+
+  // 被鎖、佔用者有 SteamVR 核心行程（即使同時有 steam.exe）：中止
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.holder_list_available = true;
+    in.steam_install_dir = steam_dir;
+    in.holders = {
+      {"steam.exe", 1234, "C:\\Program Files (x86)\\Steam\\steam.exe"},
+      {"vrserver.exe", 4321, "C:\\Program Files (x86)\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrserver.exe"},
+    };
     const auto d = p::decide_vr_lock(in);
     EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
     EXPECT_FALSE(d.held_by_steam_only);
     EXPECT_NE(d.reason.find("vr files in use"), std::string::npos);
+    EXPECT_NE(d.reason.find("SteamVR"), std::string::npos);
     EXPECT_NE(d.reason.find("vrserver"), std::string::npos);
   }
-
-  // 被鎖、有 VR 遊戲或不明行程載入（單獨或與 steam.exe 並存）：中止
   {
     p::vr_lock_inputs_t in;
     in.vr_files_locked = true;
-    in.module_list_available = true;
-    in.module_holders = {{"steam.exe", 1234}, {"pong_waves_vr.exe", 5678}};
+    in.holder_list_available = true;
+    in.holders = {{"vrcompositor.exe", 4444, ""}};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_NE(d.reason.find("vrcompositor"), std::string::npos);
+  }
+
+  // 被鎖、有 VR 遊戲或其他行程佔用（單獨或與 steam.exe 並存）：中止
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.holder_list_available = true;
+    in.steam_install_dir = steam_dir;
+    in.holders = {
+      {"steam.exe", 1234, "C:\\Program Files (x86)\\Steam\\steam.exe"},
+      {"pong_waves_vr.exe", 5678, "C:\\Games\\Pong\\pong_waves_vr.exe"},
+    };
     const auto d = p::decide_vr_lock(in);
     EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
     EXPECT_FALSE(d.held_by_steam_only);
     EXPECT_NE(d.reason.find("pong_waves_vr.exe"), std::string::npos);
     EXPECT_NE(d.reason.find("5678"), std::string::npos);
   }
+
+  // 被鎖、行程名稱是 steam，但 Path 讀不到／不在 Steam 安裝目錄（含目錄邊界）：中止，不可當成 Steam
   {
     p::vr_lock_inputs_t in;
     in.vr_files_locked = true;
-    in.module_list_available = true;
-    in.module_holders = {{"", 999}};
+    in.holder_list_available = true;
+    in.steam_install_dir = steam_dir;
+    in.holders = {{"steam.exe", 1234, ""}};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_FALSE(d.held_by_steam_only);
+    EXPECT_NE(d.reason.find("unknown"), std::string::npos);
+  }
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.holder_list_available = true;
+    in.steam_install_dir = steam_dir;
+    in.holders = {{"steam.exe", 1234, "C:\\Steam\\steam.exe"}};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_FALSE(d.held_by_steam_only);
+    EXPECT_NE(d.reason.find("steam.exe"), std::string::npos);
+  }
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.holder_list_available = true;
+    in.steam_install_dir = steam_dir;
+    in.holders = {{"steam.exe", 1234, "C:\\Program Files (x86)\\Steam2\\steam.exe"}};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_FALSE(d.held_by_steam_only);
+  }
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.holder_list_available = true;
+    in.holders = {{"steam.exe", 1234, "C:\\Program Files (x86)\\Steam\\steam.exe"}};
+    const auto d = p::decide_vr_lock(in);
+    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
+    EXPECT_FALSE(d.held_by_steam_only);
+  }
+
+  // 被鎖、行程已消失／名稱讀不到：實務上 PowerShell 會送空名稱，一律當未知中止
+  {
+    p::vr_lock_inputs_t in;
+    in.vr_files_locked = true;
+    in.holder_list_available = true;
+    in.holders = {{"", 999, ""}};
     const auto d = p::decide_vr_lock(in);
     EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
     EXPECT_NE(d.reason.find("unknown"), std::string::npos);
-  }
-
-  // 被鎖、拿不到模組清單且無 SteamVR：保守放行就地替換
-  {
-    p::vr_lock_inputs_t in;
-    in.vr_files_locked = true;
-    in.module_list_available = false;
-    const auto d = p::decide_vr_lock(in);
-    EXPECT_EQ(d.action, p::vr_lock_action_e::replace_in_place);
-    EXPECT_FALSE(d.held_by_steam_only);
-  }
-
-  // 被鎖、拿不到模組清單但有 vrserver／vrcompositor：中止
-  {
-    p::vr_lock_inputs_t in;
-    in.vr_files_locked = true;
-    in.module_list_available = false;
-    in.running_steamvr = {"vrcompositor"};
-    const auto d = p::decide_vr_lock(in);
-    EXPECT_EQ(d.action, p::vr_lock_action_e::abort);
-    EXPECT_NE(d.reason.find("vrcompositor"), std::string::npos);
-  }
-
-  // 被鎖、模組清單讀得到但沒找到佔用者且無 SteamVR：保守放行就地替換
-  {
-    p::vr_lock_inputs_t in;
-    in.vr_files_locked = true;
-    in.module_list_available = true;
-    const auto d = p::decide_vr_lock(in);
-    EXPECT_EQ(d.action, p::vr_lock_action_e::replace_in_place);
-    EXPECT_FALSE(d.held_by_steam_only);
   }
 }

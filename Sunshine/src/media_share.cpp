@@ -1034,8 +1034,9 @@ namespace media_share {
   }
 
   // 複製一律可取消、進度算位元組。*created＝目的的頂層已經建出來（失敗時呼叫端要清掉）。
-  std::string copy_tree(const fs::path &src_base, const fs::path &src_root, const fs::path &dst_base, const fs::path &dst_root, std::uint64_t id, bool *created) {
-    return at::copy_tree(src_base, src_root, dst_base, dst_root, created, job_env(id, true, true));
+  // reject_skipped＝移動模式：複製途中遇到被略過的項目就讓整個複製失敗（呼叫端清掉目的、來源不動）。
+  std::string copy_tree(const fs::path &src_base, const fs::path &src_root, const fs::path &dst_base, const fs::path &dst_root, std::uint64_t id, bool *created, bool reject_skipped = false) {
+    return at::copy_tree(src_base, src_root, dst_base, dst_root, created, job_env(id, true, true), reject_skipped);
   }
 
   bool cross_device(const std::error_code &ec) {
@@ -1250,7 +1251,7 @@ namespace media_share {
     const bool src_is_dir = classify(src).type == kind_e::dir;
     bool created = false;
     try {
-      err = copy_tree(src_base, src, dst_base, dst, id, &created);
+      err = copy_tree(src_base, src, dst_base, dst, id, &created, op == "move");
     } catch (...) {
       // 例外發生時目的資料夾可能已經建出來；旗標寫進呼叫端，外層才清得掉
       if (created) {
@@ -1286,17 +1287,18 @@ namespace media_share {
       progress.files_removed = stats.files_removed;
       progress.dirs_removed = stats.dirs_removed;
       progress.other_removed = stats.other_removed;
+      progress.uncertain = stats.uncertain;
       const auto action = media_move_policy::decide_after_failed_delete(progress);
       if (action == media_move_policy::failed_delete_action_e::drop_copy && created) {
         BOOST_LOG(info) << "[VIPLE-MEDIA] op=move source delete failed (intact, removing copy): files_removed="sv
                         << stats.files_removed << " dirs_removed="sv << stats.dirs_removed << " other_removed="sv
-                        << stats.other_removed << " err="sv << stats.first_error_code;
+                        << stats.other_removed << " uncertain="sv << stats.uncertain << " err="sv << stats.first_error_code;
         *need_cleanup = true;
         *cleanup = dst;
       } else {
         BOOST_LOG(warning) << "[VIPLE-MEDIA] op=move source delete failed (partial, keeping copy): files_removed="sv
                            << stats.files_removed << " dirs_removed="sv << stats.dirs_removed << " other_removed="sv
-                           << stats.other_removed << " err="sv << stats.first_error_code;
+                           << stats.other_removed << " uncertain="sv << stats.uncertain << " err="sv << stats.first_error_code;
       }
       return media_move_policy::failed_delete_message(action, erased);
     }

@@ -11,6 +11,8 @@
 // 3. 複製完成後刪來源失敗（T47 擴充）：依實際刪除明細判斷——來源仍在且一個一般檔、目錄、其他項目都還沒刪掉，
 //    代表來源原封不動，把剛複製的目的整棵刪掉並回報「來源未變」；只要已刪掉任何項目（含 0 位元組檔、空目錄、連結）
 //    或來源已不在，就保留目的複本並回報「部分完成，來源還剩東西」。
+//    T50a：刪除途中項目消失（missing）、changed 或有任何略過，都算來源有變動／不確定；
+//    即使刪除數全 0 也不能當成原封不動而刪掉目的複本（那可能是消失項目的唯一一份）。
 //    host 端用同一套規則，內容必須保持一致：Sunshine/src/media_move_policy.h
 //    （decide_after_failed_delete / drop_copy_after_failed_delete / failed_delete_message）。
 // 4. Windows 的唯讀檔、唯讀資料夾刪不掉（QFile::remove、rmdir 都失敗），跨磁碟區移動資料夾時來源刪到一半就停。
@@ -82,6 +84,7 @@ struct DeleteProgress {
     std::uint64_t filesRemoved = 0;  // 實際刪掉的一般檔數（含 0 位元組檔）
     std::uint64_t dirsRemoved = 0;   // 實際刪掉的目錄數（含空目錄）
     std::uint64_t otherRemoved = 0;  // 實際刪掉的連結或其他非目錄項目數
+    std::uint64_t uncertain = 0;     // 來源有變動或不確定（項目消失、changed、被略過）
 };
 
 enum class FailedDeleteAction {
@@ -93,7 +96,7 @@ enum class FailedDeleteAction {
 // 整棵只有空目錄的邊界：還沒刪掉任何空目錄時（dirsRemoved == 0）→ DropCopy；一旦刪掉任一空目錄 → KeepCopy。
 inline FailedDeleteAction decideAfterFailedDelete(const DeleteProgress& p)
 {
-    if (p.srcStillThere && p.filesRemoved == 0 && p.dirsRemoved == 0 && p.otherRemoved == 0) {
+    if (p.srcStillThere && p.filesRemoved == 0 && p.dirsRemoved == 0 && p.otherRemoved == 0 && p.uncertain == 0) {
         return FailedDeleteAction::DropCopy;
     }
     return FailedDeleteAction::KeepCopy;

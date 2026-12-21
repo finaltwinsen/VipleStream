@@ -1050,7 +1050,7 @@ QString ensureSpace(const QString& destDir, qint64 need)
 }
 
 QString copyTree(const QString& src, const QString& dst, const QList<RootRef>& roots, std::atomic<bool>* cancel, qint64* done, qint64 total,
-                 const ProgressFn& progress, bool* createdTop, int depth)
+                 const ProgressFn& progress, bool* createdTop, bool rejectSkipped, int depth)
 {
     if (cancel->load(std::memory_order_relaxed)) {
         return QStringLiteral("cancelled");
@@ -1064,6 +1064,11 @@ QString copyTree(const QString& src, const QString& dst, const QList<RootRef>& r
     // 複製時略過不會弄丟來源，跨磁碟區的移動在呼叫端先用 firstRealLink 擋下來。
     const bool shortcut = isPlainShortcut(fi);
     if (isLinkLike(fi) && !shortcut) {
+        // §REVIEW T50a：移動模式（複製再刪）下，複製途中才出現的連結不能只略過——接著刪來源會把連結刪掉。
+        // 任何被略過的項目都讓整個移動失敗（呼叫端清掉已建立的目的、來源不動）；單純複製照舊略過。
+        if (rejectSkipped) {
+            return QStringLiteral("failed: cannot move a link across volumes");
+        }
         return QString();
     }
     if (!shortcut && !fi.exists()) {
@@ -1094,7 +1099,7 @@ QString copyTree(const QString& src, const QString& dst, const QList<RootRef>& r
         const QFileInfoList kids = childEntries(src);
         for (const QFileInfo& kid : kids) {
             const QString sub = QDir(dstClean).filePath(kid.fileName());
-            const QString err = copyTree(kid.absoluteFilePath(), sub, roots, cancel, done, total, progress, nullptr, depth + 1);
+            const QString err = copyTree(kid.absoluteFilePath(), sub, roots, cancel, done, total, progress, nullptr, rejectSkipped, depth + 1);
             if (!err.isEmpty()) {
                 return err;
             }
@@ -1344,7 +1349,7 @@ QString runLocal(MediaLibrary* lib, std::atomic<bool>* cancel, const QString& op
     progress(0, total, true);
     qint64 done = 0;
     bool created = false;
-    const QString copyErr = copyTree(src.path, dst, roots, cancel, &done, total, progress, &created, 0);
+    const QString copyErr = copyTree(src.path, dst, roots, cancel, &done, total, progress, &created, op == QLatin1String("move"), 0);
     if (!copyErr.isEmpty()) {
         if (created) {
             const QString cleaned = cleanupCreated(dst, roots);
@@ -1370,22 +1375,25 @@ QString runLocal(MediaLibrary* lib, std::atomic<bool>* cancel, const QString& op
             delProgress.filesRemoved = stats.filesRemoved;
             delProgress.dirsRemoved = stats.dirsRemoved;
             delProgress.otherRemoved = stats.otherRemoved;
+            delProgress.uncertain = stats.uncertain;
             const mediamove::FailedDeleteAction action = mediamove::decideAfterFailedDelete(delProgress);
             if (action == mediamove::FailedDeleteAction::DropCopy && created) {
-                qInfo("[VIPLE-MEDIA] op=move source delete failed (intact, removing copy): files_removed=%llu dirs_removed=%llu other_removed=%llu err=%lu",
+                qInfo("[VIPLE-MEDIA] op=move source delete failed (intact, removing copy): files_removed=%llu dirs_removed=%llu other_removed=%llu uncertain=%llu err=%lu",
                       static_cast<unsigned long long>(stats.filesRemoved),
                       static_cast<unsigned long long>(stats.dirsRemoved),
                       static_cast<unsigned long long>(stats.otherRemoved),
+                      static_cast<unsigned long long>(stats.uncertain),
                       stats.firstErrorCode);
                 const QString cleaned = cleanupCreated(dst, roots);
                 if (!cleaned.isEmpty()) {
                     return cleaned;
                 }
             } else {
-                qWarning("[VIPLE-MEDIA] op=move source delete failed (partial, keeping copy): files_removed=%llu dirs_removed=%llu other_removed=%llu err=%lu",
+                qWarning("[VIPLE-MEDIA] op=move source delete failed (partial, keeping copy): files_removed=%llu dirs_removed=%llu other_removed=%llu uncertain=%llu err=%lu",
                          static_cast<unsigned long long>(stats.filesRemoved),
                          static_cast<unsigned long long>(stats.dirsRemoved),
                          static_cast<unsigned long long>(stats.otherRemoved),
+                         static_cast<unsigned long long>(stats.uncertain),
                          stats.firstErrorCode);
             }
             const std::string detail = (removeErr.isEmpty() ? QStringLiteral("failed: remove error") : removeErr).toStdString();

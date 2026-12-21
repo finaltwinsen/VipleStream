@@ -7,6 +7,8 @@
  * §MEDIA-XVOL 擴充（T47）：依實際刪除明細判斷——來源仍在且一個一般檔、目錄、其他項目都還沒刪掉，代表來源原封不動，
  * 把剛複製的目的整棵刪掉並回報「來源未變」；只要已經刪掉任何項目（含 0 位元組檔、空目錄、連結）或來源已不在，
  * 就保留目的複本並回報「部分完成，來源還剩東西」。
+ * §REVIEW T50a：刪除途中項目消失（missing）、中途被換掉（changed）或有任何略過，都算「來源有變動／不確定」，
+ * 即使刪除數全 0 也不能當成原封不動而刪掉目的複本（那可能是消失項目的唯一一份）。
  *
  * 整棵只有空目錄的邊界：還沒刪掉任何空目錄時（dirs_removed == 0）來源仍完整 → drop_copy；
  * 一旦已刪掉任一空目錄（dirs_removed > 0）→ keep_copy，避免把目的端也清掉而遺失空目錄結構。
@@ -28,6 +30,7 @@ namespace media_move_policy {
     std::uint64_t files_removed = 0;  // 實際刪掉的一般檔數（含 0 位元組檔）
     std::uint64_t dirs_removed = 0;  // 實際刪掉的目錄數（含空目錄）
     std::uint64_t other_removed = 0;  // 實際刪掉的連結或其他非目錄項目數
+    std::uint64_t uncertain = 0;      // 來源有變動或不確定（項目消失、changed、被略過）
   };
 
   enum class failed_delete_action_e {
@@ -42,8 +45,9 @@ namespace media_move_policy {
 
   /// 複製完成、刪來源失敗後，依實際刪除明細決定目的複本去留（與 client mediamovepolicy.h 一致）。
   inline failed_delete_action_e decide_after_failed_delete(const delete_progress_t &p) {
-    // 只有來源仍在、而且沒有刪掉任何一般檔、目錄（含空目錄）或其他項目時，才能確定來源完全未變。
-    if (p.src_still_there && p.files_removed == 0 && p.dirs_removed == 0 && p.other_removed == 0) {
+    // 只有來源仍在、沒有刪掉任何一般檔、目錄（含空目錄）或其他項目，而且途中沒有任何變動／不確定時，
+    // 才能確定來源完全未變。
+    if (p.src_still_there && p.files_removed == 0 && p.dirs_removed == 0 && p.other_removed == 0 && p.uncertain == 0) {
       return failed_delete_action_e::drop_copy;
     }
     return failed_delete_action_e::keep_copy;
