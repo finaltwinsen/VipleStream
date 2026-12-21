@@ -4152,7 +4152,7 @@ client：
 
 ### §DUAL-VERIFY（執行中核對）
 
-- | `[VIPLE-DUAL-VERIFY]` | 雙卡 layer（viple_layer_verify.inc；server 收到結果也用這個標籤） | 執行中核對第二張卡畫的右眼。每次核對一行：`#<第幾次> why=start／scene／periodic／server／retry（有 server 要求時帶 seq=）: <結論>`。結論：`same`、`converged`（第一張卡追上後相同）、`second GPU wrong`（第二張卡畫錯）、`first GPU stale`（第一張卡缺內容，不是分眼的錯）、`unsure`、`not possible`。`at`＝從第幾個擷取幀開始，`frames`＝打開幾幀，`compared`＝比了幾幀，`worst`＝最差一塊的平均差（0～255），`bad`＝不同的塊數／256，`luma`＝兩張卡的平均亮度，`like-left A=／B=`＝裁判認為哪張卡比較像左眼的次數，`extra`＝多花的毫秒，`ratio`＝核對期間的平均幀間隔 ÷ 平常，`next`＝下一步 |
+- | `[VIPLE-DUAL-VERIFY]` | 雙卡 layer（viple_layer_verify.inc；server 收到結果也用這個標籤） | 執行中核對第二張卡畫的右眼。每次核對一行：`#<第幾次> why=start／scene／periodic／server／retry（有 server 要求時帶 seq=）: <結論>`。結論：`same`、`converged`（第一張卡追上後相同）、`second GPU wrong`（第二張卡畫錯）、`first GPU stale`（第一張卡缺內容，不是分眼的錯）、`unsure`、`not possible`。`at`＝從第幾個擷取幀開始，`frames`＝打開幾幀，`compared`＝比了幾幀，`worst`＝最差一塊的平均差（0～255），`bad`＝不同的塊數／256，`luma`＝兩張卡的平均亮度，`like-left A=／B=／gain=`＝裁判認為哪張卡比較像左眼的次數，以及被判為僅整體亮度差的次數（後面括號的 `votes` 是兩邊票數、`clean` 是勝方不受右側孤兒或反對票遮蔽的乾淨票數總和、`orphans` 是落在勝方投票右側遮擋範圍內的孤兒票數總和），`extra`＝多花的毫秒，`ratio`＝核對期間的平均幀間隔 ÷ 平常，`next`＝下一步（含複核續排的 `retry in Ns`） |
 - | `[VIPLE-DUAL-VERIFY] second-GPU check on／off` | 雙卡 layer | 這一場會不會核對；off 後面是原因（native Vulkan engine、reduced shading density on the second GPU、this picture format cannot be scaled、no memory…、VIPLE_MIRROR_VERIFY_SCHED 關掉）；on 的行尾寫什麼情況會停分眼（§AUTO-ALL 起：`stops splitting only for a blank or frozen right eye, other differences are logged`） |
 - | `[VIPLE-DUAL-VERIFY] session summary` | 雙卡 layer | 關裝置時印各結論的次數與總共多花的毫秒。遊戲被直接結束時不會有這一行，要看逐次的行 |
 - | `[VIPLE-VR-DUAL] 開發用故障注入：badeye／stale 開始` | 雙卡 layer | `vr_dual_gpu_dev_fault = badeye:<秒>`（第二張卡的右眼每 3 筆 draw 少 1 筆）或 `stale:<秒>`（核對時第一張卡的右眼每 3 筆少 1 筆）生效。之後的核對行尾帶 `fault injected` |

@@ -502,6 +502,7 @@ void pv_finish(PvDev &p, uint64_t now) {
   if (act) snprintf(next, sizeof next, "stop splitting%s%s", hard ? ": " : "", hard ? hard : "");
   else if (confirmed) snprintf(next, sizeof next, "confirmed (log only), halted");
   else if (o == vfy::Outcome::SecondWrong) snprintf(next, sizeof next, "second round in %.0fs", p.sched.t.retry / 1e9);
+  else if (p.sched.retrying()) snprintf(next, sizeof next, "retry in %.0fs", p.sched.t.retry / 1e9);
   else if (p.sched.halted()) snprintf(next, sizeof next, "halted");
   else if (p.probe.interrupted()) snprintf(next, sizeof next, "again once capture is back");
   else if (p.sched.periodic_off()) snprintf(next, sizeof next, "periodic off (stutter)");
@@ -513,10 +514,10 @@ void pv_finish(PvDev &p, uint64_t now) {
   }
   if (p.seq) snprintf(from, sizeof from, "%s seq=%u", vfy::why_name(p.why), p.seq);
   else snprintf(from, sizeof from, "%s", vfy::why_name(p.why));
-  logfmt("[VIPLE-DUAL-VERIFY] #%llu why=%s: %s | at=%llu frames=%d compared=%d worst=%.1f bad=%d/%d luma=%.1f/%.1f gain=%.2f | like-left A=%d B=%d of %d (votes %d:%d) | "
+  logfmt("[VIPLE-DUAL-VERIFY] #%llu why=%s: %s | at=%llu frames=%d compared=%d worst=%.1f bad=%d/%d luma=%.1f/%.1f gain=%.2f | like-left A=%d B=%d gain=%d of %d (votes %d:%d clean=%d orphans=%d) | "
          "hard empty=%d moved=%d frozen=%d | extra=%.1fms ratio=%.2f base=%.1fms max=%.1fms | next: %s%s",
     (unsigned long long) p.id, from, viple_vr_ipc::verify_outcome_name((uint32_t) o), (unsigned long long) p.at, p.probe.frames(), p.probe.compared(), d.worst, d.bad, vfy::kBlocks, d.mean_a, d.mean_b, p.probe.gain(), p.probe.ref_a(),
-    p.probe.ref_b(), p.probe.ref_n(), p.probe.votes_a(), p.probe.votes_b(), p.probe.b_empty(), p.probe.a_moved(), p.probe.b_frozen(), p.pace.extra_ms(), p.pace.ratio(), p.pace.base_ms(), p.pace.worst_ms(), next, inj ? " | fault injected" : "");
+    p.probe.ref_b(), p.probe.ref_gain(), p.probe.ref_n(), p.probe.votes_a(), p.probe.votes_b(), p.probe.clean(), p.probe.orphans(), p.probe.b_empty(), p.probe.a_moved(), p.probe.b_frozen(), p.pace.extra_ms(), p.pace.ratio(), p.pace.base_ms(), p.pace.worst_ms(), next, inj ? " | fault injected" : "");
   char det[96];
   snprintf(det, sizeof det, "%s worst=%.0f bad=%d/%d like-left A=%d B=%d extra=%.0fms%s", from, d.worst, d.bad, vfy::kBlocks, p.probe.ref_a(), p.probe.ref_b(), p.pace.extra_ms(), inj ? " injected" : "");
   report_verify(o, (uint32_t) (d.worst + 0.5f), (uint32_t) d.permille(), (uint32_t) p.probe.frames(), det);

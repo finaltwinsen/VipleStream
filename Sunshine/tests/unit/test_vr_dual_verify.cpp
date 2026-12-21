@@ -898,3 +898,287 @@ TEST(VrDualVerifyHard, SecondRoundWaitsForMotionBeforeCallingItSame) {
   EXPECT_EQ(healthy.hard_fault(), nullptr);
   EXPECT_NE(healthy.outcome(), Outcome::SecondWrong);
 }
+
+TEST(VrDualVerifyReferee, ExposureGap110WithLargeMissingDraws) {
+  // 兩張卡亮度本來就差約 1.1 倍（線性或過色調曲線），又少畫大面積物件（含偏暗與棋盤格、涵蓋左緣至右側約 90 塊）
+  auto make_objs = [](bool a_lacks) {
+    return std::vector<Obj> {
+      {0, 16, 80, 112, 0, Checker, {true, !a_lacks, a_lacks}},
+      {96, 48, 80, 80, 0, Text, {true, !a_lacks, a_lacks}},
+      {64, 144, 112, 80, 0, Checker, {true, !a_lacks, a_lacks}},
+    };
+  };
+  auto spec_view = [](int who, Wall k, const std::vector<Obj> &objs, const std::function<float(float)> &tone, float scale, float spec_delta) {
+    std::vector<uint8_t> px((size_t) kThumb * kThumb * 4, 255);
+    for (int y = 0; y < kThumb; y++)
+      for (int x = 0; x < kThumb; x++) {
+        Rgb c = wall_of(k, (float) x + (who ? kDisp : 0.f), (float) y);
+        c.r *= 1.3f, c.g *= 1.3f, c.b *= 1.3f;
+        for (auto &o : objs) {
+          const float u = (float) x + (who ? kDisp + o.extra : 0.f);
+          if (o.in[who] && inside(u, (float) y, o.x, o.y, o.x + o.w, o.y + o.h)) {
+            c = tex_of(o.tex, u, (float) y);
+            if (who == 0 && spec_delta != 0.f && ((x / 16 + y / 16) % 3 == 0)) c.r += spec_delta, c.g += spec_delta, c.b += spec_delta;
+          }
+        }
+        const float ch[3] = {c.b * scale, c.g * scale, c.r * scale};
+        for (int i = 0; i < 3; i++) {
+          const float q = tone ? tone(ch[i]) : ch[i];
+          px[((size_t) y * kThumb + x) * 4 + i] = (uint8_t) std::clamp((int) std::lround(q), 0, 255);
+        }
+      }
+    return planes(px);
+  };
+
+  for (float g : {0.91f, 1.10f}) {
+    for (bool a_lacks : {false, true}) {
+      const auto objs = make_objs(a_lacks);
+      const FrameResult f = frame(spec_view(0, Random, objs, {}, 1.f, 0.f), spec_view(1, Random, objs, {}, 1.f, 0.f), spec_view(2, Random, objs, {}, g, 0.f));
+      EXPECT_FALSE(f.v.gain_only) << "gain " << g << " a_lacks " << a_lacks;
+      EXPECT_EQ(f.v.side, a_lacks ? -1 : 1) << "gain " << g << " a_lacks " << a_lacks << " votes " << f.v.votes_a << ":" << f.v.votes_b << " orphans " << f.v.orphans;
+    }
+  }
+  for (bool a_lacks : {false, true}) {
+    const auto objs = make_objs(a_lacks);
+    const FrameResult f = frame(spec_view(0, Random, objs, film(1.f), 1.f, 0.f), spec_view(1, Random, objs, film(1.f), 1.f, 0.f), spec_view(2, Random, objs, film(1.15f), 1.f, 0.f));
+    EXPECT_FALSE(f.v.gain_only) << "film a_lacks " << a_lacks;
+    EXPECT_EQ(f.v.side, a_lacks ? -1 : 1) << "film a_lacks " << a_lacks;
+  }
+
+  // 小塊缺漏＋1.10 倍亮度差：第一張卡少畫不可被未對齊亮度翻轉成 +1 或 0
+  for (Wall k : {Random, Smooth}) {
+    const Obj o {90, 80, 64, 64, 0, Checker, {true, false, true}};
+    const FrameResult f = frame(view(0, k, {o}), view(1, k, {o}), view(2, k, {o}, {}, 1.10f));
+    EXPECT_FALSE(f.v.gain_only) << "wall " << k;
+    EXPECT_EQ(f.v.side, -1) << "wall " << k << " votes " << f.v.votes_a << ":" << f.v.votes_b;
+  }
+
+  // 無整體曝光差、僅第二張卡少畫偏暗大塊物件讓平均亮度偏到約 1.15 倍：tone_curve 不可把缺塊抹平
+  auto dark_obj_view = [](int who, bool b_lacks) {
+    std::vector<uint8_t> px((size_t) kThumb * kThumb * 4, 255);
+    for (int y = 0; y < kThumb; y++)
+      for (int x = 0; x < kThumb; x++) {
+        const float u = (float) x + (who ? kDisp : 0.f);
+        const float q = std::sin(u * 0.04f) * 3.f + std::cos((float) y * 0.05f) * 3.f;
+        Rgb c {142.f + q, 140.f + q, 136.f + q};
+        const bool show = !(who == 2 && b_lacks);
+        if (show && inside(u, (float) y, 24, 96, 200, 192)) c = {72, 75, 78};
+        else if (show && inside(u, (float) y, 96, 56, 144, 88)) c = ((int) (u / 8) + (int) (y / 8)) & 1 ? Rgb {220, 40, 40} : Rgb {30, 60, 220};
+        const float ch[3] = {c.b, c.g, c.r};
+        for (int i = 0; i < 3; i++) px[((size_t) y * kThumb + x) * 4 + i] = (uint8_t) std::clamp((int) std::lround(ch[i]), 0, 255);
+      }
+    return planes(px);
+  };
+  {
+    const FrameResult f = frame(dark_obj_view(0, true), dark_obj_view(1, true), dark_obj_view(2, true));
+    EXPECT_FALSE(f.v.gain_only);
+    EXPECT_EQ(f.v.side, 1) << "votes " << f.v.votes_a << ":" << f.v.votes_b << " looked " << f.v.looked;
+  }
+
+  // 左緣缺塊＋輕微視角高光差異：不可被左緣非重疊區假孤兒否決
+  for (bool a_lacks : {false, true}) {
+    const auto objs = make_objs(a_lacks);
+    const FrameResult f = frame(spec_view(0, Random, objs, {}, 1.f, 18.f), spec_view(1, Random, objs, {}, 1.f, 18.f), spec_view(2, Random, objs, {}, 1.10f, 18.f));
+    EXPECT_FALSE(f.v.gain_only) << "spec a_lacks " << a_lacks;
+    EXPECT_EQ(f.v.side, a_lacks ? -1 : 1) << "spec a_lacks " << a_lacks << " votes " << f.v.votes_a << ":" << f.v.votes_b << " orphans " << f.v.orphans;
+  }
+}
+
+TEST(VrDualVerifyProbe, ExposureGap110ScenariosAndBaselines) {
+  auto every = [](const FrameResult &f) {
+    return [&f](int i) {
+      FrameResult x = f;
+      x.refereed = f.refereed && i % kRefereeEvery == 0;
+      return x;
+    };
+  };
+  // 亮度差 1.10 倍＋第二張卡少畫／第一張卡少畫
+  const std::vector<Obj> b_lacks = {
+    {0, 16, 80, 112, 0, Checker, {true, true, false}},
+    {96, 48, 80, 80, 0, Text, {true, true, false}},
+    {64, 144, 112, 80, 0, Checker, {true, true, false}},
+  };
+  const std::vector<Obj> a_lacks = {
+    {0, 16, 80, 112, 0, Checker, {true, false, true}},
+    {96, 48, 80, 80, 0, Text, {true, false, true}},
+    {64, 144, 112, 80, 0, Checker, {true, false, true}},
+  };
+  {
+    const FrameResult f = frame(view(0, Random, b_lacks), view(1, Random, b_lacks), view(2, Random, b_lacks, {}, 1.10f));
+    const Probe p = run_probe(every(f));
+    EXPECT_EQ(p.outcome(), Outcome::SecondWrong);
+    EXPECT_GT(p.ref_n(), 0);
+    EXPECT_GE(p.ref_a() * 4, p.ref_n() * 3);
+  }
+  {
+    const FrameResult f = frame(view(0, Random, a_lacks), view(1, Random, a_lacks), view(2, Random, a_lacks, {}, 1.10f));
+    const Probe p = run_probe(every(f));
+    EXPECT_EQ(p.outcome(), Outcome::FirstStale);
+    EXPECT_GT(p.ref_n(), 0);
+    EXPECT_GE(p.ref_b() * 4, p.ref_n() * 3);
+  }
+  // 只有亮度差（線性 1.10、0.91 與色調曲線 film(1.15)，內容相同）：一律判 Unsure 且全數 gain_only
+  for (float g : {1.10f, 0.91f}) {
+    const FrameResult f = frame(view(0, Random, {}), view(1, Random, {}), view(2, Random, {}, {}, g));
+    const Probe p = run_probe(every(f));
+    EXPECT_EQ(p.outcome(), Outcome::Unsure) << "gain " << g;
+    EXPECT_GT(p.ref_n(), 0);
+    EXPECT_EQ(p.ref_gain(), p.ref_n()) << "gain " << g;
+  }
+  // 過了 ACES 色調曲線的輕微亮度差（film 1.15，無物件）低於 diff 門檻：直接判 Same
+  {
+    const FrameResult f = frame(view(0, Random, {}, film(1.f)), view(1, Random, {}, film(1.f)), view(2, Random, {}, film(1.15f)));
+    const Probe p = run_probe(every(f));
+    EXPECT_EQ(p.outcome(), Outcome::Same);
+  }
+  // 過了色調曲線且超過 diff 門檻（film 1.25＋亮色物件，內容相同）：一律判 Unsure 且全數 gain_only
+  {
+    const Obj o {60, 40, 90, 60, 2, Flat};
+    const FrameResult f = frame(view(0, Random, {o}, film(1.f)), view(1, Random, {o}, film(1.f)), view(2, Random, {o}, film(1.25f)));
+    EXPECT_TRUE(f.d.different);
+    const Probe p = run_probe(every(f));
+    EXPECT_EQ(p.outcome(), Outcome::Unsure);
+    EXPECT_GT(p.ref_n(), 0);
+    EXPECT_EQ(p.ref_gain(), p.ref_n());
+  }
+  // ACC 那種 0.54 倍：仍判 SecondWrong
+  {
+    const FrameResult f = frame(view(0, Random, {}), view(1, Random, {}), view(2, Random, {}, {}, 0.54f));
+    const Probe p = run_probe(every(f));
+    EXPECT_EQ(p.outcome(), Outcome::SecondWrong);
+  }
+  // 完全相同：仍判 Same
+  {
+    const FrameResult f = frame(view(0, Random, {}), view(1, Random, {}), view(2, Random, {}));
+    const Probe p = run_probe(every(f));
+    EXPECT_EQ(p.outcome(), Outcome::Same);
+  }
+}
+
+namespace {
+  // 合成桌球桌場景：遠景牆／地板／計分板＋大面積近處斜坡球桌（白邊、中線、視角高光）＋球網＋左右眼外觀不同的近處球拍
+  Planes table_tennis_view(int who, int drop_a, int drop_b, float gain_b = 1.f) {
+    const int drop = who == 1 ? drop_a : (who == 2 ? drop_b : 0);
+    std::vector<uint8_t> px((size_t) kThumb * kThumb * 4, 255);
+    for (int y = 0; y < kThumb; y++)
+      for (int x = 0; x < kThumb; x++) {
+        Rgb c {40.f, 45.f, 55.f};
+        const float u_bg = (float) x + (who ? 20.f : 0.f);
+        if (y < 120 && !(drop & 1)) c = wall_of(Random, u_bg, (float) y);
+        if (y >= 120 && !(drop & 2)) c = wall_of(Smooth, u_bg, (float) y);
+        const float u_sc = (float) x + (who ? 22.f : 0.f);
+        if (!(drop & 32) && inside(u_sc, (float) y, 80, 20, 176, 72)) c = ((int) (u_sc / 6) + (int) (y / 6)) & 1 ? Rgb {220, 210, 180} : Rgb {40, 55, 80};
+        if (!(drop & 4) && y >= 120 && y < 240) {
+          const float t = (float) (y - 120) / 120.f;
+          const float disp = 28.f + 28.f * t, halfw = 60.f + 45.f * t;
+          const float u = (float) x + (who ? disp : 0.f), cx = 138.f;
+          if (u >= cx - halfw && u < cx + halfw) {
+            const bool border = u < cx - halfw + 4.f || u >= cx + halfw - 4.f || y < 124 || y >= 236 || std::fabs(u - cx) < 2.f;
+            const float glare = (who == 0 ? 18.f : 0.f) * std::exp(-((u - 130.f) * (u - 130.f) + ((float) y - 175.f) * ((float) y - 175.f)) / 600.f);
+            c = border ? Rgb {235, 235, 235} : Rgb {28.f + glare, 88.f + glare, 152.f + glare};
+          }
+        }
+        const float u_net = (float) x + (who ? 42.f : 0.f);
+        if (!(drop & 8) && inside(u_net, (float) y, 55, 154, 220, 168)) c = ((int) u_net + y) % 4 == 0 ? Rgb {230, 230, 230} : Rgb {30, 30, 35};
+        const float u_pad = (float) x + (who ? 54.f : 0.f);
+        if (!(drop & 16) && inside(u_pad, (float) y, 160, 136, 204, 212)) {
+          c = who == 0 ? ((((int) (u_pad / 4) + (int) (y / 4)) & 1) ? Rgb {210, 40, 40} : Rgb {150, 25, 25}) : Rgb {130, 35, 35};
+        }
+        const float g = who == 2 ? gain_b : 1.f;
+        const float ch[3] = {c.b * g, c.g * g, c.r * g};
+        for (int i = 0; i < 3; i++) px[((size_t) y * kThumb + x) * 4 + i] = (uint8_t) std::clamp((int) std::lround(ch[i]), 0, 255);
+      }
+    return planes(px);
+  }
+}  // namespace
+
+TEST(VrDualVerifyReferee, NearTableAndFarSceneMissingDraws) {
+  auto eval = [](int drop_a, int drop_b, float gain_b = 1.f) {
+    return frame(table_tennis_view(0, drop_a, drop_b, gain_b), table_tennis_view(1, drop_a, drop_b, gain_b), table_tennis_view(2, drop_a, drop_b, gain_b));
+  };
+  // 兩張卡都畫了球桌與球拍，但第二張卡缺遠景牆與計分板
+  {
+    const FrameResult f = eval(0, 1 | 32);
+    EXPECT_EQ(f.v.side, 1) << "votes " << f.v.votes_a << ":" << f.v.votes_b << " clean " << f.v.clean << " orphans " << f.v.orphans;
+    EXPECT_GT(f.v.clean, 0);
+  }
+  // 缺遠景＋近處斜坡球桌（雙向，含 1.07 倍輕微亮度差）
+  for (float g : {1.f, 1.07f}) {
+    const FrameResult b = eval(0, 1 | 4, g);
+    EXPECT_EQ(b.v.side, 1) << "gain " << g << " votes " << b.v.votes_a << ":" << b.v.votes_b << " clean " << b.v.clean << " orphans " << b.v.orphans;
+    const FrameResult a = eval(1 | 4, 0, g);
+    EXPECT_EQ(a.v.side, -1) << "gain " << g << " votes " << a.v.votes_a << ":" << a.v.votes_b << " clean " << a.v.clean << " orphans " << a.v.orphans;
+  }
+  // 只缺近處斜坡球桌（孤兒多，仍可由右側無遮蔽的乾淨票判出缺漏側）
+  {
+    const FrameResult b = eval(0, 4);
+    EXPECT_EQ(b.v.side, 1) << "votes " << b.v.votes_a << ":" << b.v.votes_b << " clean " << b.v.clean << " orphans " << b.v.orphans;
+    const FrameResult a = eval(4, 0);
+    EXPECT_EQ(a.v.side, -1) << "votes " << a.v.votes_a << ":" << a.v.votes_b << " clean " << a.v.clean << " orphans " << a.v.orphans;
+  }
+  // 只缺左右眼外觀不同的近處球拍：A 缺不可翻成判 B 錯
+  {
+    const FrameResult f = eval(16, 0);
+    EXPECT_LE(f.v.side, 0) << "votes " << f.v.votes_a << ":" << f.v.votes_b << " clean " << f.v.clean << " orphans " << f.v.orphans;
+  }
+  // 只有 1.10 倍曝光差、沒有缺件：維持 gain_only
+  {
+    const FrameResult f = eval(0, 0, 1.10f);
+    EXPECT_TRUE(f.v.gain_only);
+    EXPECT_EQ(f.v.side, 0);
+  }
+}
+
+TEST(VrDualVerifyReferee, NearObjectOcclusionTrapsStaySafeWithNoiseAndVerticalOffset) {
+  for (Wall k : {Random, Smooth, Tiles})
+    for (float w : {16.f, 24.f, 32.f, 48.f, 80.f})
+      for (float e : {8.f, 12.f, 20.f, 28.f, 36.f, 40.f})
+        for (int dy : {0, 3, 6})
+          for (int noise : {0, 3}) {
+            const Obj left {100, 96.f + (float) dy, w * 1.2f, 64.f - (float) dy, e, Text, {true, false, false}};
+            const Obj right {100, 96.f, w, 64.f, e, Flat, {false, false, true}};
+            const FrameResult f = frame(view(0, k, {left, right}, {}, 1.f, noise, 1), view(1, k, {left, right}, {}, 1.f, noise, 2),
+                                        view(2, k, {left, right}, {}, 1.f, noise, 3));
+            EXPECT_LE(f.v.side, 0) << "wall " << k << " w " << w << " extra " << e << " dy " << dy << " noise " << noise;
+            EXPECT_EQ(f.v.clean, 0) << "wall " << k << " w " << w << " extra " << e << " dy " << dy << " noise " << noise;
+          }
+}
+
+TEST(VrDualVerifyProbe, NearTableMissingDrawsAndRetrySchedule) {
+  auto every = [](const FrameResult &f) {
+    return [&f](int i) {
+      FrameResult x = f;
+      x.refereed = f.refereed && i % kRefereeEvery == 0;
+      return x;
+    };
+  };
+  {
+    const FrameResult f = frame(table_tennis_view(0, 0, 1 | 4), table_tennis_view(1, 0, 1 | 4), table_tennis_view(2, 0, 1 | 4));
+    const Probe p = run_probe(every(f));
+    EXPECT_EQ(p.outcome(), Outcome::SecondWrong);
+    EXPECT_GT(p.clean(), 0);
+  }
+  {
+    const FrameResult f = frame(table_tennis_view(0, 1 | 4, 0), table_tennis_view(1, 1 | 4, 0), table_tennis_view(2, 1 | 4, 0));
+    const Probe p = run_probe(every(f));
+    EXPECT_EQ(p.outcome(), Outcome::FirstStale);
+    EXPECT_GT(p.clean(), 0);
+  }
+  // 複核分不出來而續排時，retrying() 應為 true（給 log 正確印 retry in Ns）；超過上限停止後應為 false
+  uint64_t t = 0;
+  Sched s = started(t, Outcome::SecondWrong, 90);
+  EXPECT_TRUE(s.retrying());
+  for (int i = 0; i < kUnsureRetries; i++) {
+    t += kRetryNs;
+    s.begun(Why::Retry);
+    EXPECT_FALSE(s.retrying());
+    EXPECT_FALSE(s.ended(t, Outcome::Unsure, 90, 1.0));
+    EXPECT_TRUE(s.retrying());
+    EXPECT_FALSE(s.halted());
+  }
+  t += kRetryNs;
+  s.begun(Why::Retry);
+  EXPECT_FALSE(s.ended(t, Outcome::Unsure, 90, 1.0));
+  EXPECT_FALSE(s.retrying());
+  EXPECT_TRUE(s.halted());
+}

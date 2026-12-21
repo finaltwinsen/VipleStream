@@ -64,6 +64,7 @@ namespace viple_dual_verify {
   inline constexpr int kVoteRatio = 3;  ///< 勝方至少是敗方的幾倍
   inline constexpr int kVotePermille = 100;  ///< 勝方的票換算成面積，至少佔不一樣的塊這個千分比
   inline constexpr int kOrphanPercent = 200;  ///< 勝方的票至少是「左眼有、兩張卡的右眼都沒有」的這個百分比
+  inline constexpr int kCleanPermille = 50;  ///< 右側沒有孤兒或反對票遮蔽的乾淨票換算面積，至少佔不一樣的塊這個千分比即可獨立成立
   inline constexpr float kGainLo = 0.80f, kGainHi = 1.25f;  ///< 整體亮度倍率在這個範圍內、差異用一條亮度曲線就對得起來：當成曝光還沒對齊，不判
   inline constexpr float kTouched = 2.0f;  ///< 亮度差到這裡的塊算「有動到」；曝光差一點是整張都動到，缺一塊東西只動到那一塊
   inline constexpr int kTouchedPermille = 250;  ///< 有動到的塊至少佔這個千分比才考慮是曝光
@@ -217,7 +218,8 @@ namespace viple_dual_verify {
     int side = 0;  ///< +1＝A 的右眼明顯比較像左眼（B 畫錯）、-1＝B 的比較像（A 缺東西）、0＝分不出來
     int votes_a = 0, votes_b = 0;  ///< 左眼的小塊只在 A／只在 B 的右眼找得到（16 票＝一塊的面積）
     int back_a = 0, back_b = 0;  ///< 不一樣的塊只有 A／只有 B 那份在左眼找得到
-    int orphans = 0;  ///< 左眼有、兩張卡的右眼都沒有（在勝方的票附近的才算）
+    int orphans = 0;  ///< 左眼有、兩張卡的右眼都沒有（落在勝方投票右側遮擋範圍內的才算）
+    int clean = 0;  ///< 勝方投票中右側 kNearMax 內沒有孤兒或反對票的乾淨票數
     int looked = 0;  ///< 不一樣的塊數（對齊亮度之後）
     float gain = 1.f;  ///< RB 相對 RA 的整體亮度倍率
     bool gain_only = false;  ///< 差異只是整體亮度（曝光沒對齊）：一律分不出來
@@ -289,15 +291,41 @@ namespace viple_dual_verify {
       return {r, std::clamp((256 * y - 54 * r - 19 * b) / 183, 0, 255), b};
     }
 
+    /// 兩張卡各塊的平均亮度倍率中位數：局部缺塊不會像整張平均那樣把整體曝光差拉偏或偽裝成曝光差
+    inline float median_gain(const Planes &ra, const Planes &rb) {
+      std::array<float, kBlocks> gs {};
+      int n = 0;
+      for (int by = 0; by < kGrid; by++)
+        for (int bx = 0; bx < kGrid; bx++) {
+          const float ma = block_mean(ra.y, bx, by), mb = block_mean(rb.y, bx, by);
+          if (ma >= 8.f && mb >= 1.f) gs[(size_t) n++] = mb / ma;
+        }
+      if (n * 1000 < kTouchedPermille * kBlocks) return 1.f;
+      std::nth_element(gs.begin(), gs.begin() + (long) (n / 2), gs.begin() + (long) n);
+      return gs[(size_t) (n / 2)];
+    }
+
     /// RA → RB 的亮度曲線（三個顏色共用、只會往上走）。曝光的倍率乘在色調曲線與 sRGB 之前，亮部與暗部的倍率不同，
-    /// 單一個倍率對不齊；一條單調的曲線可以
-    inline std::array<uint8_t, 256> tone_curve(const Planes &ra, const Planes &rb) {
+    /// 單一個倍率對不齊；一條單調的曲線可以。gain 為塊中位數倍率，用來排除缺塊造成的大幅離群像素
+    inline std::array<uint8_t, 256> tone_curve(const Planes &ra, const Planes &rb, float gain) {
       struct Knot {
         double x = 0, y = 0, n = 0;
       };
+      // 容許線性倍率與色調曲線造成的亮暗差異，但排除與整體曝光方向相反或跳太大的缺塊像素
+      const double lo_mul = gain < 1.f ? std::min(0.75, std::max(0.50, 1.0 - 1.8 * (1.0 - (double) gain))) : 1.0;
+      const double hi_mul = gain > 1.f ? std::max(1.25, 1.0 + 1.8 * ((double) gain - 1.0)) : 1.0;
       std::array<Knot, 32> bin {};
       for (size_t i = 0; i < ra.y.size(); i += 2) {
         const auto a = rgb(ra, i), b = rgb(rb, i);
+        bool keep = true;
+        for (int c = 0; c < 3; c++) {
+          const double av = (double) a[(size_t) c], bv = (double) b[(size_t) c];
+          if (bv < av * lo_mul - 8.0 || bv > av * hi_mul + 8.0) {
+            keep = false;
+            break;
+          }
+        }
+        if (!keep) continue;
         for (int c = 0; c < 3; c++) {
           Knot &k = bin[(size_t) a[(size_t) c] / 8];
           k.x += a[(size_t) c], k.y += b[(size_t) c], k.n++;
@@ -310,6 +338,10 @@ namespace viple_dual_verify {
         up.push_back(k);
       }
       std::array<uint8_t, 256> t {};
+      if (up.empty()) {  // 沒有可用樣本時回傳恆等曲線，避免把整張壓黑
+        for (int v = 0; v < 256; v++) t[(size_t) v] = (uint8_t) v;
+        return t;
+      }
       size_t at = 0;
       for (int v = 0; v < 256; v++) {
         while (at < up.size() && up[at].x / up[at].n < v) at++;
@@ -344,17 +376,31 @@ namespace viple_dual_verify {
     v.looked = d0.bad;
     if (d0.mean_a > 1.f && d0.mean_b > 1.f) v.gain = d0.mean_b / d0.mean_a;
     // 整張亮度差一點：兩張卡的自動曝光還沒走到同一點，或曝光只看得到自己那一半。左眼和 A 同一個曝光，照比一定是 A 贏，
-    // 所以差得不多時不判；另外真的有東西不一樣的，先把左眼與 A 對齊到 B 的亮度再比。差很多（ACC 那種 0.54 倍）照一般的比法
-    if (v.gain != 1.f && v.gain >= kGainLo && v.gain <= kGainHi) {
+    // 所以差得不多時不判；另外真的有東西不一樣的，先把左眼與 A 對齊到 B 的亮度再比。差很多（ACC 那種 0.54 倍）照一般的比法。
+    // 用各塊倍率的中位數決定要不要對齊，避免大面積缺塊把整張平均拉偏
+    const float med_gain = detail::median_gain(ra0, rb);
+    if (std::fabs(med_gain - 1.f) >= 0.015f && med_gain >= kGainLo && med_gain <= kGainHi) {
       int touched = 0;
       for (int by = 0; by < kGrid; by++)
         for (int bx = 0; bx < kGrid; bx++) touched += block_absdiff(ra0.y, rb.y, bx, by) >= kTouched;
       if (touched * 1000 >= kTouchedPermille * kBlocks) {
-        const auto t = detail::tone_curve(ra0, rb);
+        const auto t = detail::tone_curve(ra0, rb, med_gain);
         rt = detail::toned(ra0, t);
         dt = diff(rt, rb);
         if (dt.bad * 1000 < kBadPermille * kBlocks) return v.gain_only = true, v.looked = dt.bad, v;
-        if (dt.bad * 2 <= d0.bad) lt = detail::toned(l0, t), l = &lt, ra = &rt, d = &dt, v.looked = dt.bad;
+        int kept = 0;
+        float before = 0.f, after = 0.f;
+        for (int by = 0; by < kGrid; by++)
+          for (int bx = 0; bx < kGrid; bx++) {
+            if (dt.mask[(size_t) by * kGrid + bx]) continue;
+            kept++;
+            before += block_absdiff(ra0.y, rb.y, bx, by);
+            after += block_absdiff(rt.y, rb.y, bx, by);
+          }
+        // 小幅度曝光差（約 1.1 倍）常讓相同塊落在 kBlockDiff 以下，dt.bad 未必減半；只要沒變差且相同區域的亮度差減半就採用曲線
+        const bool aligned = dt.bad <= d0.bad + 4 && kept * 1000 >= kTouchedPermille * kBlocks &&
+                             before >= kTouched * (float) kept && after * 2.f <= before;
+        if (dt.bad * 2 <= d0.bad || aligned) lt = detail::toned(l0, t), l = &lt, ra = &rt, d = &dt, v.looked = dt.bad;
       }
     }
     auto bad_at = [&](int x0, int x1, int y0, int y1) {  // 這個範圍（縮圖像素，含頭不含尾）碰不碰得到不一樣的塊
@@ -380,7 +426,7 @@ namespace viple_dual_verify {
       if ((int) ps.size() <= kPatchMax) break;
     }
     const int weight = (step / kPatchStep) * (step / kPatchStep);
-    std::vector<int> shift[2];  // 不在右緣的票：左眼比右眼往右多少
+    std::vector<Patch> votes[2], all_votes[2];  // votes＝不在右緣的票；all_votes＝含右緣的全部票（拿來判遮擋與反對）
     int all[2] {}, back_all[2] {};
     detail::Spot hint[2], at;
     for (const Patch &p : ps) {
@@ -388,10 +434,11 @@ namespace viple_dual_verify {
       if (w == 2) orphan.push_back(p);
       else if (w) {
         all[w < 0] += weight;
-        if (p.x <= edge) shift[w < 0].push_back(-at.dx);
+        all_votes[w < 0].push_back(p);
+        if (p.x <= edge) votes[w < 0].push_back(p);
       }
     }
-    v.votes_a = (int) shift[0].size() * weight, v.votes_b = (int) shift[1].size() * weight;
+    v.votes_a = (int) votes[0].size() * weight, v.votes_b = (int) votes[1].size() * weight;
 
     // 右眼不一樣的塊 → 左眼
     detail::Spot back[2];
@@ -409,14 +456,42 @@ namespace viple_dual_verify {
       const int mine = w ? v.votes_b : v.votes_a, theirs = all[!w], back = w ? v.back_b : v.back_a, against = back_all[!w];
       if (mine < kVoteMin || mine < kVoteRatio * theirs || mine * 1000 < kVotePermille * 16 * v.looked) continue;
       if (back < kVoteRatio * against && mine < kVoteRatio * against * 16) continue;  // 反過來看的結論相反：要壓得過它
-      // 可能被當成證據的遮擋：只有比這些票更近（位移更大）的孤兒才可能是那個擋住背景的東西
-      auto &s = shift[w];
-      std::nth_element(s.begin(), s.begin() + (long) (s.size() / 10), s.end());
-      const int lo = s[s.size() / 10] - 4;
+      // 只有落在勝方投票右側 kNearMax 內的孤兒或反對票才可能在右眼遮擋該背景；沒有這類遮蔽的乾淨票不可能是遮擋假象
+      constexpr int kOccX = kNearMax + kBlock / 2;
+      constexpr int kOccY = kBlock / 2;
+      auto shadows = [](const Patch &q, const Patch &o) {
+        return std::abs(o.y - q.y) <= kOccY && o.x > q.x && o.x <= q.x + kOccX;
+      };
+      int clean = 0, clean_theirs = 0;
+      for (const Patch &q : votes[w]) {
+        bool hit = false;
+        for (const Patch &o : orphan)
+          if (shadows(q, o)) { hit = true; break; }
+        if (!hit)
+          for (const Patch &o : all_votes[!w])
+            if (shadows(q, o)) { hit = true; break; }
+        if (!hit) clean += weight;
+      }
+      for (const Patch &q : all_votes[!w]) {
+        bool hit = false;
+        for (const Patch &o : orphan)
+          if (shadows(q, o)) { hit = true; break; }
+        if (!hit)
+          for (const Patch &o : all_votes[w])
+            if (shadows(q, o)) { hit = true; break; }
+        if (!hit) clean_theirs += weight;
+      }
+      v.clean = clean;
       v.orphans = 0;
-      for (const Patch &p : orphan)
-        if (bad_at(p.x - kShiftMax, p.x - lo + kBlock, p.y - 3, p.y + kBlock + 3)) v.orphans += weight;
-      if (mine * 100 >= kOrphanPercent * v.orphans) v.side = w ? -1 : 1;
+      for (const Patch &o : orphan)
+        for (const Patch &q : votes[w])
+          if (shadows(q, o)) {
+            v.orphans += weight;
+            break;
+          }
+      const bool clean_ok = clean >= kVoteMin && clean >= kVoteRatio * clean_theirs &&
+                            clean * 1000 >= kCleanPermille * 16 * v.looked;
+      if (clean_ok || mine * 100 >= kOrphanPercent * v.orphans) v.side = w ? -1 : 1;
       return v;
     }
     return v;
@@ -514,6 +589,8 @@ namespace viple_dual_verify {
         ref_n_++;
         gain_ = r.v.gain;
         votes_a_ += r.v.votes_a, votes_b_ += r.v.votes_b;
+        clean_ += r.v.clean;
+        orphans_ += r.v.orphans;
         if (r.v.gain_only) ref_gain_++;
         else if (r.v.side > 0) ref_a_++;
         else if (r.v.side < 0) ref_b_++;
@@ -523,7 +600,7 @@ namespace viple_dual_verify {
         const bool shrinking = prev_ < 0 || m < prev_ * kShrink;
         if (shrinking) {
           flat_ = 0;
-          ref_n_ = ref_a_ = ref_b_ = ref_gain_ = votes_a_ = votes_b_ = 0;  // 還在追：這一段的裁判不算數，只看停在高檔之後的
+          ref_n_ = ref_a_ = ref_b_ = ref_gain_ = votes_a_ = votes_b_ = clean_ = orphans_ = 0;  // 還在追：這一段的裁判不算數，只看停在高檔之後的
         } else flat_++;
         prev_ = m;
         win_sum_ = 0, win_n_ = 0;
@@ -544,9 +621,12 @@ namespace viple_dual_verify {
     const Diff &shown() const { return ever_diff_ ? worst_ : last_; }
     int ref_a() const { return ref_a_; }
     int ref_b() const { return ref_b_; }
+    int ref_gain() const { return ref_gain_; }
     int ref_n() const { return ref_n_; }
     int votes_a() const { return votes_a_; }
     int votes_b() const { return votes_b_; }
+    int clean() const { return clean_; }
+    int orphans() const { return orphans_; }
     float gain() const { return gain_; }
     int b_empty() const { return b_empty_; }
     int a_moved() const { return a_moved_; }
@@ -579,7 +659,7 @@ namespace viple_dual_verify {
     int frames_ = 0, compared_ = 0, gap_ = 0, lost_ = 0, same_ = 0, ever_diff_ = 0;
     float win_sum_ = 0, prev_ = -1;
     int win_n_ = 0, flat_ = 0;
-    int ref_n_ = 0, ref_a_ = 0, ref_b_ = 0, ref_gain_ = 0, votes_a_ = 0, votes_b_ = 0;
+    int ref_n_ = 0, ref_a_ = 0, ref_b_ = 0, ref_gain_ = 0, votes_a_ = 0, votes_b_ = 0, clean_ = 0, orphans_ = 0;
     float gain_ = 1.f;
     Diff last_, worst_;
     int b_empty_ = 0, a_moved_ = 0, b_frozen_ = 0;
@@ -725,6 +805,7 @@ namespace viple_dual_verify {
       const uint64_t g = t.scene_gap * (uint64_t) scene_gap_mul_;
       return slow_converge_ || periodic_off_ ? std::max(g, t.period) : g;
     }
+    bool retrying() const { return retry_at_ != 0; }
     bool halted() const { return halted_; }
     bool periodic_off() const { return periodic_off_; }
     int count() const { return n_; }
