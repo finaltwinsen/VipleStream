@@ -17,12 +17,51 @@ TEST(MediaMovePolicy, OnlyCrossVolumeFallsBackToCopy) {
   EXPECT_FALSE(media_move_policy::copy_after_rename(""));
 }
 
-TEST(MediaMovePolicy, DropCopyOnlyWhenSingleFileSourceIsIntact) {
-  // 12-19 實測：複製途中來源被鎖，刪不掉來源，目的原本會多一份完整複本
-  EXPECT_TRUE(media_move_policy::drop_copy_after_failed_delete(false, true));
+TEST(MediaMovePolicy, DecideAfterFailedDeleteBoundaries) {
+  using media_move_policy::delete_progress_t;
+  using media_move_policy::failed_delete_action_e;
+
+  // 單一檔案還在且未刪掉任何項目：刪掉目的複本
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {false, true, 0, 0, 0}), failed_delete_action_e::drop_copy);
+  EXPECT_TRUE(media_move_policy::drop_copy_after_failed_delete(delete_progress_t {false, true, 0, 0, 0}));
+
   // 檔案已經不在了：目的是唯一一份，不可刪
-  EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(false, false));
-  // 資料夾可能刪掉了一部分：目的是唯一完整的一份，留著
-  EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(true, true));
-  EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(true, false));
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {false, false, 0, 0, 0}), failed_delete_action_e::keep_copy);
+  EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(delete_progress_t {false, false, 0, 0, 0}));
+
+  // 資料夾第一個檔就失敗（0 個檔、0 個目錄、0 個其他項目被刪）：來源仍完整，刪掉目的複本
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, true, 0, 0, 0}), failed_delete_action_e::drop_copy);
+  EXPECT_TRUE(media_move_policy::drop_copy_after_failed_delete(delete_progress_t {true, true, 0, 0, 0}));
+
+  // 資料夾已刪掉 1 個一般檔（含 0 位元組檔）：保留目的複本
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, true, 1, 0, 0}), failed_delete_action_e::keep_copy);
+  EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(delete_progress_t {true, true, 1, 0, 0}));
+
+  // 整棵只有空目錄的邊界：一個空目錄都還沒刪 → drop_copy
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, true, 0, 0, 0}), failed_delete_action_e::drop_copy);
+  // 整棵只有空目錄的邊界：已刪掉 1 個空子目錄 → keep_copy
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, true, 0, 1, 0}), failed_delete_action_e::keep_copy);
+  EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(delete_progress_t {true, true, 0, 1, 0}));
+
+  // 已刪掉空子目錄後遇到鎖住的一般檔：保留目的複本
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, true, 0, 1, 0}), failed_delete_action_e::keep_copy);
+
+  // 已刪掉連結或其他項目：保留目的複本
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, true, 0, 0, 1}), failed_delete_action_e::keep_copy);
+  EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(delete_progress_t {true, true, 0, 0, 1}));
+
+  // 資料夾已不在：保留目的複本
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, false, 0, 0, 0}), failed_delete_action_e::keep_copy);
+  EXPECT_FALSE(media_move_policy::drop_copy_after_failed_delete(delete_progress_t {true, false, 0, 0, 0}));
+  EXPECT_EQ(media_move_policy::decide_after_failed_delete(delete_progress_t {true, false, 2, 1, 0}), failed_delete_action_e::keep_copy);
+}
+
+TEST(MediaMovePolicy, FailedDeleteMessageFormatting) {
+  using media_move_policy::failed_delete_action_e;
+
+  EXPECT_EQ(media_move_policy::failed_delete_message(failed_delete_action_e::drop_copy, "failed: remove error"), "failed: move failed, source unchanged (remove error)");
+  EXPECT_EQ(media_move_policy::failed_delete_message(failed_delete_action_e::keep_copy, "failed: remove error"), "failed: move partially completed, items remain at source (remove error)");
+  EXPECT_EQ(media_move_policy::failed_delete_message(failed_delete_action_e::drop_copy, "access denied"), "failed: move failed, source unchanged (access denied)");
+  EXPECT_EQ(media_move_policy::failed_delete_message(failed_delete_action_e::keep_copy, ""), "failed: move partially completed, items remain at source");
+  EXPECT_EQ(media_move_policy::failed_delete_message(failed_delete_action_e::drop_copy, "failed:  \t "), "failed: move failed, source unchanged");
 }

@@ -15,6 +15,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 static int g_failures = 0;
@@ -137,6 +140,225 @@ static void testCrossVolume(const QString& a, const QString& b)
     CHECK(!QFile::exists(big) && QFile::exists(b + "/big.bin"));
 }
 
+static bool copyTreeSimple(const QString& src, const QString& dst)
+{
+    const QFileInfo fi(src);
+    if (fi.isDir()) {
+        if (!QDir().mkpath(dst)) {
+            return false;
+        }
+        const QFileInfoList kids = QDir(src).entryInfoList(QDir::Dirs | QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        for (const QFileInfo& kid : kids) {
+            if (!copyTreeSimple(kid.absoluteFilePath(), dst + "/" + kid.fileName())) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return QFile::copy(src, dst);
+}
+
+static void testRemoveTreeStatsAndRollback(const QString& a)
+{
+    const QString root = a + "/rt_stats";
+    QDir().mkpath(root);
+
+    // 1. 區分 0 位元組一般檔與空目錄
+    {
+        const QString zeroFile = root + "/zero.bin";
+        writeFile(zeroFile, 0);
+        mediamove::RemoveStats stats;
+        QString err;
+        CHECK(mediamove::removeTree(zeroFile, nullptr, nullptr, 0, mediamove::RemoveProgressFn(), &err, &stats));
+        CHECK(stats.filesRemoved == 1 && stats.dirsRemoved == 0 && stats.otherRemoved == 0 && stats.firstErrorCode == 0);
+        CHECK(!QFileInfo::exists(zeroFile));
+    }
+    {
+        const QString emptyDir = root + "/empty_dir";
+        QDir().mkpath(emptyDir);
+        mediamove::RemoveStats stats;
+        QString err;
+        CHECK(mediamove::removeTree(emptyDir, nullptr, nullptr, 0, mediamove::RemoveProgressFn(), &err, &stats));
+        CHECK(stats.filesRemoved == 0 && stats.dirsRemoved == 1 && stats.otherRemoved == 0 && stats.firstErrorCode == 0);
+        CHECK(!QFileInfo::exists(emptyDir));
+    }
+    {
+        const QString nested = root + "/nested";
+        QDir().mkpath(nested + "/empty");
+        QDir().mkpath(nested + "/sub");
+        writeFile(nested + "/a.bin", 16);
+        writeFile(nested + "/sub/zero.bin", 0);
+        mediamove::RemoveStats stats;
+        QString err;
+        CHECK(mediamove::removeTree(nested, nullptr, nullptr, 0, mediamove::RemoveProgressFn(), &err, &stats));
+        CHECK(stats.filesRemoved == 2 && stats.dirsRemoved == 3 && stats.otherRemoved == 0 && stats.firstErrorCode == 0);
+        CHECK(!QFileInfo::exists(nested));
+    }
+
+#ifndef Q_OS_WIN
+    if (::geteuid() == 0) {
+        printf("  (running as root: POSIX permission-based rollback checks skipped)\n");
+        return;
+    }
+#endif
+
+    // 2. 模擬資料夾跨磁碟區移動：複製後第一個檔被鎖住 → files=0, dirs=0 → DropCopy，刪目的、留來源
+    {
+        const QString src = root + "/locked_first_src";
+        const QString dst = root + "/locked_first_dst";
+        QDir().mkpath(src);
+        writeFile(src + "/a.bin", 32);
+        CHECK(copyTreeSimple(src, dst));
+
+#ifdef Q_OS_WIN
+        const QString lockedNative = QDir::toNativeSeparators(src + "/a.bin");
+        HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(lockedNative.utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+#else
+        const QByteArray srcNative = QFile::encodeName(src);
+        CHECK(::chmod(srcNative.constData(), 0555) == 0);
+#endif
+        mediamove::RemoveStats stats;
+        QString err;
+        const bool ok = mediamove::removeTree(src, nullptr, nullptr, 0, mediamove::RemoveProgressFn(), &err, &stats);
+        CHECK(!ok);
+        CHECK(stats.filesRemoved == 0 && stats.dirsRemoved == 0 && stats.otherRemoved == 0);
+        CHECK(stats.firstErrorCode != 0);
+        const auto action = mediamove::decideAfterFailedDelete(
+            mediamove::DeleteProgress{true, QFileInfo::exists(src), stats.filesRemoved, stats.dirsRemoved, stats.otherRemoved});
+        CHECK(action == mediamove::FailedDeleteAction::DropCopy);
+        if (action == mediamove::FailedDeleteAction::DropCopy) {
+            QString cleanErr;
+            CHECK(mediamove::removeTree(dst, nullptr, nullptr, 0, mediamove::RemoveProgressFn(), &cleanErr, nullptr));
+        }
+        CHECK(!QFileInfo::exists(dst));
+        CHECK(QFileInfo::exists(src + "/a.bin"));
+#ifdef Q_OS_WIN
+        CloseHandle(h);
+#else
+        ::chmod(srcNative.constData(), 0755);
+#endif
+    }
+
+    // 3. 模擬資料夾刪掉 1 個 0 位元組檔後失敗 → files=1 → KeepCopy，保留目的
+    {
+        const QString src = root + "/partial_file_src";
+        const QString dst = root + "/partial_file_dst";
+#ifdef Q_OS_WIN
+        QDir().mkpath(src);
+        writeFile(src + "/a_locked.bin", 32);
+        writeFile(src + "/z_zero.bin", 0);
+        CHECK(copyTreeSimple(src, dst));
+        const QString lockedNative = QDir::toNativeSeparators(src + "/a_locked.bin");
+        HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(lockedNative.utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+#else
+        QDir().mkpath(src + "/sub");
+        writeFile(src + "/sub/zero.bin", 0);
+        CHECK(copyTreeSimple(src, dst));
+        const QByteArray srcNative = QFile::encodeName(src);
+        CHECK(::chmod(srcNative.constData(), 0555) == 0);
+#endif
+        mediamove::RemoveStats stats;
+        QString err;
+        const bool ok = mediamove::removeTree(src, nullptr, nullptr, 0, mediamove::RemoveProgressFn(), &err, &stats);
+        CHECK(!ok);
+        CHECK(stats.firstErrorCode != 0);
+#ifdef Q_OS_WIN
+        const bool partialRemoved = !QFileInfo::exists(src + "/z_zero.bin");
+        if (partialRemoved) {
+            CHECK(stats.filesRemoved == 1);
+            CHECK(mediamove::decideAfterFailedDelete(
+                      mediamove::DeleteProgress{true, QFileInfo::exists(src), stats.filesRemoved, stats.dirsRemoved, stats.otherRemoved})
+                  == mediamove::FailedDeleteAction::KeepCopy);
+        } else {
+            // 若 NTFS 列舉先碰到鎖住的檔案，結果必須安全落回 DropCopy
+            CHECK(stats.filesRemoved == 0 && stats.dirsRemoved == 0);
+            CHECK(mediamove::decideAfterFailedDelete(
+                      mediamove::DeleteProgress{true, QFileInfo::exists(src), stats.filesRemoved, stats.dirsRemoved, stats.otherRemoved})
+                  == mediamove::FailedDeleteAction::DropCopy);
+        }
+        CloseHandle(h);
+#else
+        CHECK(stats.filesRemoved == 1);
+        CHECK(mediamove::decideAfterFailedDelete(
+                  mediamove::DeleteProgress{true, QFileInfo::exists(src), stats.filesRemoved, stats.dirsRemoved, stats.otherRemoved})
+              == mediamove::FailedDeleteAction::KeepCopy);
+        ::chmod(srcNative.constData(), 0755);
+#endif
+        CHECK(QFileInfo::exists(dst));
+    }
+
+    // 4. 整棵只有空目錄：第一個失敗 → DropCopy；已刪 1 個空子目錄後失敗 → KeepCopy
+    {
+        const QString src = root + "/empty_first_src";
+        const QString dst = root + "/empty_first_dst";
+        QDir().mkpath(src + "/only_empty");
+        CHECK(copyTreeSimple(src, dst));
+#ifdef Q_OS_WIN
+        const QString lockedDir = QDir::toNativeSeparators(src + "/only_empty");
+        HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(lockedDir.utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+#else
+        const QByteArray srcNative = QFile::encodeName(src);
+        CHECK(::chmod(srcNative.constData(), 0555) == 0);
+#endif
+        mediamove::RemoveStats stats;
+        QString err;
+        CHECK(!mediamove::removeTree(src, nullptr, nullptr, 0, mediamove::RemoveProgressFn(), &err, &stats));
+        CHECK(stats.filesRemoved == 0 && stats.dirsRemoved == 0 && stats.otherRemoved == 0 && stats.firstErrorCode != 0);
+        CHECK(mediamove::decideAfterFailedDelete(
+                  mediamove::DeleteProgress{true, QFileInfo::exists(src), stats.filesRemoved, stats.dirsRemoved, stats.otherRemoved})
+              == mediamove::FailedDeleteAction::DropCopy);
+#ifdef Q_OS_WIN
+        CloseHandle(h);
+#else
+        ::chmod(srcNative.constData(), 0755);
+#endif
+    }
+    {
+        const QString src = root + "/empty_partial_src";
+        const QString dst = root + "/empty_partial_dst";
+#ifdef Q_OS_WIN
+        QDir().mkpath(src + "/a_locked");
+        QDir().mkpath(src + "/z_free");
+        CHECK(copyTreeSimple(src, dst));
+        const QString lockedDir = QDir::toNativeSeparators(src + "/a_locked");
+        HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(lockedDir.utf16()), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        CHECK(h != INVALID_HANDLE_VALUE);
+#else
+        QDir().mkpath(src + "/sub/leaf");
+        CHECK(copyTreeSimple(src, dst));
+        const QByteArray srcNative = QFile::encodeName(src);
+        CHECK(::chmod(srcNative.constData(), 0555) == 0);
+#endif
+        mediamove::RemoveStats stats;
+        QString err;
+        CHECK(!mediamove::removeTree(src, nullptr, nullptr, 0, mediamove::RemoveProgressFn(), &err, &stats));
+        CHECK(stats.firstErrorCode != 0);
+#ifdef Q_OS_WIN
+        if (!QFileInfo::exists(src + "/z_free")) {
+            CHECK(stats.dirsRemoved == 1 && stats.filesRemoved == 0);
+            CHECK(mediamove::decideAfterFailedDelete(
+                      mediamove::DeleteProgress{true, QFileInfo::exists(src), stats.filesRemoved, stats.dirsRemoved, stats.otherRemoved})
+                  == mediamove::FailedDeleteAction::KeepCopy);
+        } else {
+            CHECK(stats.dirsRemoved == 0 && stats.filesRemoved == 0);
+            CHECK(mediamove::decideAfterFailedDelete(
+                      mediamove::DeleteProgress{true, QFileInfo::exists(src), stats.filesRemoved, stats.dirsRemoved, stats.otherRemoved})
+                  == mediamove::FailedDeleteAction::DropCopy);
+        }
+        CloseHandle(h);
+#else
+        CHECK(stats.dirsRemoved == 1 && stats.filesRemoved == 0);
+        CHECK(mediamove::decideAfterFailedDelete(
+                  mediamove::DeleteProgress{true, QFileInfo::exists(src), stats.filesRemoved, stats.dirsRemoved, stats.otherRemoved})
+              == mediamove::FailedDeleteAction::KeepCopy);
+        ::chmod(srcNative.constData(), 0755);
+#endif
+    }
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -149,6 +371,7 @@ int main(int argc, char** argv)
     const QString b = argc > 2 ? QDir::fromNativeSeparators(QString::fromLocal8Bit(argv[2])) + "/viple_media_move_" + stamp : QString();
     QDir().mkpath(a);
     testSameVolume(a);
+    testRemoveTreeStatsAndRollback(a);
     if (!b.isEmpty()) {
         QDir().mkpath(b);
         testCrossVolume(a, b);

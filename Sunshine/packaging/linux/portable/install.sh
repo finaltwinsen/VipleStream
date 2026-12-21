@@ -33,19 +33,22 @@
 # 預期的安裝根底下，而且安裝根解析後必須以 viplestream-server 結尾。
 # --purge 刪的 ~/.config/sunshine 不在安裝根裡，走另一個只接受該精確路徑的函式。
 
-set -eu
-umask 022
-export LC_ALL=C
+# 供單元測試 source 函式用；正常執行時維持原本的嚴格模式與 layout helper 檢查。
+if [ "${VIPLE_INSTALL_LIB_ONLY:-0}" != 1 ]; then
+  set -eu
+  umask 022
+  export LC_ALL=C
 
-# 清單核對與可攜版換版跟 self-update helper 共用。缺檔或是符號連結就拒絕。
-_viple_layout_base=$(dirname -- "$0")
-_viple_layout_sh=$_viple_layout_base/layout-common.sh
-if [ -L "$_viple_layout_sh" ] || [ ! -f "$_viple_layout_sh" ]; then
-  printf 'refusing to load layout helper: %s\n' "$_viple_layout_sh" >&2
-  exit 1
+  # 清單核對與可攜版換版跟 self-update helper 共用。缺檔或是符號連結就拒絕。
+  _viple_layout_base=$(dirname -- "$0")
+  _viple_layout_sh=$_viple_layout_base/layout-common.sh
+  if [ -L "$_viple_layout_sh" ] || [ ! -f "$_viple_layout_sh" ]; then
+    printf 'refusing to load layout helper: %s\n' "$_viple_layout_sh" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC1090
+  . "$_viple_layout_sh"
 fi
-# shellcheck disable=SC1090
-. "$_viple_layout_sh"
 
 
 UNIT_NAME=app-app.viplestream.server.service
@@ -168,9 +171,11 @@ cleanup() {
   exit "$rc"
 }
 
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+if [ "${VIPLE_INSTALL_LIB_ONLY:-0}" != 1 ]; then
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+fi
 
 is_root() {
   [ "$(id -u)" -eq 0 ]
@@ -1961,33 +1966,192 @@ do_uninstall() {
   return 0
 }
 
+# 擁有者判斷與 chown 抽成小函式，讓非 root 單元測試以 source 覆寫，不走環境變數以免 sudo -E 注入。
+repair_path_uid() {
+  stat -c '%u' -- "$1" 2>/dev/null || true
+}
+
+repair_user_group() {
+  id -gn "$1" 2>/dev/null || true
+}
+
+repair_chown_path() {
+  chown -h -- "$1" "$2"
+}
+
+repair_realpath() {
+  readlink -f -- "$1" 2>/dev/null || true
+}
+
+# 舊版以 sudo 執行時，~/.config 與 ~/.config/sunshine 也可能留成 root 擁有，
+# 導致 server 以使用者身分啟動後寫不進設定與配對資料。
+# .config 本身只修目錄，絕不遞迴（裡面有其他程式的資料）；
+# .config/sunshine 只修目錄本身與底下擁有者是 root 的一般檔與目錄，跳過符號連結。
+repair_config_dirs() {
+  rc_real_home=$1
+  rc_can_repair=$2
+  rc_group=$3
+  rc_owner_hint=$TARGET_USER
+  if [ -n "$rc_group" ]; then
+    rc_owner_hint=$TARGET_USER:$rc_group
+  fi
+
+  rc_cfg=$TARGET_HOME/.config
+  if [ -L "$rc_cfg" ]; then
+    warn "skipping ownership repair for $rc_cfg: it is a symlink."
+    return 0
+  fi
+  if [ ! -e "$rc_cfg" ]; then
+    return 0
+  fi
+  if [ ! -d "$rc_cfg" ]; then
+    warn "skipping ownership repair for $rc_cfg: not a directory."
+    return 0
+  fi
+  rc_real_cfg=$(repair_realpath "$rc_cfg")
+  if [ "$rc_real_cfg" != "$rc_real_home/.config" ]; then
+    warn "skipping ownership repair for $rc_cfg: resolves outside $rc_real_home."
+    return 0
+  fi
+  if [ "$(repair_path_uid "$rc_cfg")" = 0 ]; then
+    if [ "$rc_can_repair" = 1 ]; then
+      if repair_chown_path "$TARGET_USER:$rc_group" "$rc_cfg"; then
+        info "$rc_cfg was owned by root (left by an earlier install run with sudo); gave it back to $TARGET_USER."
+      else
+        warn "could not give $rc_cfg back to $TARGET_USER. Fix it manually with: sudo chown -h $rc_owner_hint '$rc_cfg'"
+      fi
+    else
+      warn "$rc_cfg is owned by root (left by an earlier install run with sudo). Run 'sudo ./install.sh' once from $TARGET_USER, or fix it manually with: sudo chown -h $rc_owner_hint '$rc_cfg'"
+    fi
+  fi
+
+  rc_sun=$TARGET_HOME/.config/sunshine
+  if [ -L "$rc_sun" ]; then
+    warn "skipping ownership repair for $rc_sun: it is a symlink."
+    return 0
+  fi
+  if [ ! -e "$rc_sun" ]; then
+    return 0
+  fi
+  if [ ! -d "$rc_sun" ]; then
+    warn "skipping ownership repair for $rc_sun: not a directory."
+    return 0
+  fi
+  rc_real_sun=$(repair_realpath "$rc_sun")
+  if [ "$rc_real_sun" != "$rc_real_home/.config/sunshine" ]; then
+    warn "skipping ownership repair for $rc_sun: resolves outside $rc_real_home."
+    return 0
+  fi
+  if [ "$rc_can_repair" != 1 ]; then
+    if [ "$(repair_path_uid "$rc_sun")" = 0 ]; then
+      warn "$rc_sun is owned by root (left by an earlier install run with sudo). Run 'sudo ./install.sh' once from $TARGET_USER, or fix it manually with: sudo find '$rc_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
+    fi
+    return 0
+  fi
+
+  # 用暫存檔而不是 find | while，避免子 shell 遺失修復計數或被 set -e 中斷。
+  rc_list=$(mktemp 2>/dev/null || true)
+  if [ -z "$rc_list" ]; then
+    warn "could not inspect $rc_sun (mktemp failed). Fix ownership manually with: sudo find '$rc_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
+    return 0
+  fi
+  if ! find "$rc_sun" -print > "$rc_list" 2>/dev/null; then
+    rm -f -- "$rc_list" || true
+    warn "could not scan $rc_sun. Fix ownership manually with: sudo find '$rc_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
+    return 0
+  fi
+  rc_fixed=0
+  rc_failed=0
+  while IFS= read -r rc_entry || [ -n "$rc_entry" ]; do
+    [ -n "$rc_entry" ] || continue
+    if [ -L "$rc_entry" ]; then
+      warn "skipping symlink inside $rc_sun: $rc_entry"
+      continue
+    fi
+    if [ ! -f "$rc_entry" ] && [ ! -d "$rc_entry" ]; then
+      continue
+    fi
+    rc_real_entry=$(repair_realpath "$rc_entry")
+    case "$rc_real_entry" in
+      "$rc_real_sun"|"$rc_real_sun"/*) ;;
+      *)
+        warn "skipping ownership repair for $rc_entry: resolves outside $rc_real_sun."
+        continue
+        ;;
+    esac
+    if [ "$(repair_path_uid "$rc_entry")" != 0 ]; then
+      continue
+    fi
+    if repair_chown_path "$TARGET_USER:$rc_group" "$rc_entry"; then
+      rc_fixed=$((rc_fixed + 1))
+    else
+      rc_failed=$((rc_failed + 1))
+      warn "could not give $rc_entry back to $TARGET_USER"
+    fi
+  done < "$rc_list"
+  rm -f -- "$rc_list" || true
+  if [ "$rc_fixed" -gt 0 ]; then
+    info "Repaired root-owned configuration under $rc_sun ($rc_fixed item(s) given back to $TARGET_USER)."
+  fi
+  if [ "$rc_failed" -gt 0 ]; then
+    warn "could not repair $rc_failed root-owned item(s) under $rc_sun. Fix ownership manually with: sudo find '$rc_sun' ! -type l -user root -exec chown -h $rc_owner_hint -- {} +"
+  fi
+  return 0
+}
+
 # 舊版以 sudo 做使用者模式安裝時，全新的家目錄裡 ~/.local 與 ~/.local/opt 也會被建成 root 擁有
 # （mkdir -p 由 root 執行）。現在目錄改由使用者自己建，這兩層不修就永遠建不出安裝根，移除再裝也一樣。
-# 只在他自己 sudo 替自己裝時修（沒有跨過權限邊界）；只改這兩個目錄本身、不遞迴、不跟符號連結。
+# 只在他自己 sudo 替自己裝時修（沒有跨過權限邊界）；不遞迴、不跟符號連結。
 repair_home_parents() {
-  if [ "$HOME_AS_USER" != 1 ] || [ "$CROSS_USER" = 1 ] || [ "$PREFIX_NEEDS_ROOT" = 1 ]; then
+  if [ -z "$TARGET_HOME" ] || [ -z "$TARGET_USER" ]; then
     return 0
   fi
-  if [ "$PREFIX" != "$TARGET_HOME/.local/opt/viplestream-server" ]; then
+  rp_real_home=$(repair_realpath "$TARGET_HOME")
+  if [ -z "$rp_real_home" ] || [ "$rp_real_home" = / ]; then
+    warn "cannot resolve $TARGET_HOME; skipping home directory ownership repair."
     return 0
   fi
-  rp_group=$(id -gn "$TARGET_USER" 2>/dev/null || true)
-  if [ -z "$rp_group" ]; then
+  rp_can_repair=0
+  if [ "$HOME_AS_USER" = 1 ] && [ "$CROSS_USER" != 1 ]; then
+    rp_can_repair=1
+  fi
+  rp_group=$(repair_user_group "$TARGET_USER")
+  if [ "$rp_can_repair" = 1 ] && [ -z "$rp_group" ]; then
+    warn "could not determine primary group for $TARGET_USER; skipping home directory ownership repair."
     return 0
   fi
-  for rp_dir in "$TARGET_HOME/.local" "$TARGET_HOME/.local/opt"; do
-    if [ -L "$rp_dir" ] || [ ! -d "$rp_dir" ]; then
-      continue
-    fi
-    if [ "$(stat -c '%u' -- "$rp_dir" 2>/dev/null || true)" != 0 ]; then
-      continue
-    fi
-    if chown -h -- "$TARGET_USER:$rp_group" "$rp_dir"; then
-      info "$rp_dir was owned by root (left by an earlier install run with sudo); gave it back to $TARGET_USER."
-    else
-      warn "could not give $rp_dir back to $TARGET_USER"
-    fi
-  done
+  if [ "$rp_can_repair" = 1 ] && [ "$PREFIX_NEEDS_ROOT" != 1 ] \
+    && [ "$PREFIX" = "$TARGET_HOME/.local/opt/viplestream-server" ]; then
+    rp_owner_hint=$TARGET_USER:$rp_group
+    for rp_sub in .local .local/opt; do
+      rp_dir=$TARGET_HOME/$rp_sub
+      if [ -L "$rp_dir" ]; then
+        warn "skipping ownership repair for $rp_dir: it is a symlink."
+        break
+      fi
+      if [ ! -e "$rp_dir" ]; then
+        break
+      fi
+      if [ ! -d "$rp_dir" ]; then
+        warn "skipping ownership repair for $rp_dir: not a directory."
+        break
+      fi
+      rp_real_dir=$(repair_realpath "$rp_dir")
+      if [ "$rp_real_dir" != "$rp_real_home/$rp_sub" ]; then
+        warn "skipping ownership repair for $rp_dir: resolves outside $rp_real_home."
+        break
+      fi
+      if [ "$(repair_path_uid "$rp_dir")" != 0 ]; then
+        continue
+      fi
+      if repair_chown_path "$rp_owner_hint" "$rp_dir"; then
+        info "$rp_dir was owned by root (left by an earlier install run with sudo); gave it back to $TARGET_USER."
+      else
+        warn "could not give $rp_dir back to $TARGET_USER. Fix it manually with: sudo chown -h $rp_owner_hint '$rp_dir'"
+      fi
+    done
+  fi
+  repair_config_dirs "$rp_real_home" "$rp_can_repair" "$rp_group"
   return 0
 }
 
@@ -2003,6 +2167,7 @@ do_install() {
     info "Package mode: not copying files."
     verify_manifest "$SCRIPT_DIR" || die "manifest check failed"
     DEST=$SCRIPT_DIR
+    repair_home_parents
   else
     DEST=$PREFIX/$VERSION
     repair_home_parents
@@ -2124,4 +2289,6 @@ main() {
   do_install
 }
 
-main "$@"
+if [ "${VIPLE_INSTALL_LIB_ONLY:-0}" != 1 ]; then
+  main "$@"
+fi

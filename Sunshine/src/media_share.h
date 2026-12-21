@@ -99,8 +99,9 @@ namespace media_share {
   /**
    * @brief 受理 delete、copy 或 move。成功時 status＝200、job 是正整數；工作在另一條執行緒跑完。
    * @param has_dest delete 為 false；copy／move 為 true，並使用 droot、dpath（目的資料夾）
+   * @param force_copy_for_test 僅供單元測試模擬跨磁碟區（強制走複製再刪路徑）；正式路徑一律 false
    */
-  op_result_t start_background(const std::string &op, int root, const std::string &path, int droot, const std::string &dpath, bool has_dest);
+  op_result_t start_background(const std::string &op, int root, const std::string &path, int droot, const std::string &dpath, bool has_dest, bool force_copy_for_test = false);
 
   /// 不認得的 id：status＝404、message 是 "not found"
   op_result_t background_status(std::uint64_t id, job_status_t *out);

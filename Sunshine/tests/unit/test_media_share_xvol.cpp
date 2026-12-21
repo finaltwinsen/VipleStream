@@ -19,7 +19,12 @@
 #include <thread>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef _WIN32
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <windows.h>
+#else
   #include <sys/stat.h>
   #include <unistd.h>
 #endif
@@ -223,4 +228,150 @@ TEST_F(MediaShareXvol, CrossVolumeMoveCancelledMidwayKeepsSource) {
   EXPECT_EQ(st.state, "cancelled");
   EXPECT_FALSE(present(other / "big.bin")) << "取消後目的端留下半個檔案";
   EXPECT_EQ(size_of(a / "big.bin"), 256u << 20) << "取消動到了來源";
+}
+
+namespace {
+#ifdef _WIN32
+  struct win_handle_guard_t {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    ~win_handle_guard_t() {
+      if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+      }
+    }
+  };
+#else
+  struct chmod_guard_t {
+    fs::path p;
+    ~chmod_guard_t() {
+      if (!p.empty()) {
+        ::chmod(p.c_str(), 0755);
+      }
+    }
+  };
+#endif
+}  // namespace
+
+TEST_F(MediaShareXvol, FolderMoveFirstFileLockedDropsCopy) {
+#ifndef _WIN32
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root bypasses directory permission checks";
+  }
+#endif
+  fs::create_directories(a / "mv_first");
+  fill(a / "mv_first" / "a.bin", 4096, 'a');
+#ifdef _WIN32
+  win_handle_guard_t guard {CreateFileW((a / "mv_first" / "a.bin").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)};
+  ASSERT_NE(guard.h, INVALID_HANDLE_VALUE);
+#else
+  ASSERT_EQ(::chmod((a / "mv_first").c_str(), 0555), 0);
+  chmod_guard_t guard {a / "mv_first"};
+#endif
+  const auto r = media_share::start_background("move", 0, "mv_first", 1, "", true, true);
+  ASSERT_EQ(r.status, 200);
+  const auto st = wait_job(r.job);
+  EXPECT_EQ(st.state, "failed");
+  EXPECT_NE(st.error.find("source unchanged"), std::string::npos) << st.error;
+  EXPECT_FALSE(present(a2 / "mv_first")) << "來源未動時不該留下目的複本";
+  EXPECT_EQ(size_of(a / "mv_first" / "a.bin"), 4096u);
+}
+
+TEST_F(MediaShareXvol, FolderMovePartialDeleteKeepsCopy) {
+#ifndef _WIN32
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root bypasses directory permission checks";
+  }
+#endif
+#ifdef _WIN32
+  fs::create_directories(a / "mv_partial");
+  fill(a / "mv_partial" / "a_locked.bin", 2048, 'l');
+  fill(a / "mv_partial" / "z_zero.bin", 0, 'z');
+  win_handle_guard_t guard {CreateFileW((a / "mv_partial" / "a_locked.bin").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr)};
+  ASSERT_NE(guard.h, INVALID_HANDLE_VALUE);
+#else
+  fs::create_directories(a / "mv_partial" / "sub");
+  fill(a / "mv_partial" / "sub" / "zero.bin", 0, 'z');
+  ASSERT_EQ(::chmod((a / "mv_partial").c_str(), 0555), 0);
+  chmod_guard_t guard {a / "mv_partial"};
+#endif
+  const auto r = media_share::start_background("move", 0, "mv_partial", 1, "", true, true);
+  ASSERT_EQ(r.status, 200);
+  const auto st = wait_job(r.job);
+  EXPECT_EQ(st.state, "failed");
+#ifdef _WIN32
+  if (!present(a / "mv_partial" / "z_zero.bin")) {
+    EXPECT_NE(st.error.find("partially completed"), std::string::npos) << st.error;
+    EXPECT_NE(st.error.find("items remain at source"), std::string::npos) << st.error;
+    EXPECT_TRUE(present(a2 / "mv_partial" / "z_zero.bin"));
+    EXPECT_EQ(size_of(a2 / "mv_partial" / "a_locked.bin"), 2048u);
+  } else {
+    // 若 NTFS 列舉順序先碰到鎖住的檔案，必須回報來源未變並清掉目的複本
+    EXPECT_NE(st.error.find("source unchanged"), std::string::npos) << st.error;
+    EXPECT_FALSE(present(a2 / "mv_partial"));
+  }
+#else
+  EXPECT_NE(st.error.find("partially completed"), std::string::npos) << st.error;
+  EXPECT_NE(st.error.find("items remain at source"), std::string::npos) << st.error;
+  EXPECT_TRUE(present(a2 / "mv_partial" / "sub" / "zero.bin"));
+#endif
+}
+
+TEST_F(MediaShareXvol, EmptyDirOnlyFolderMoveFirstFailDropsCopy) {
+#ifndef _WIN32
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root bypasses directory permission checks";
+  }
+#endif
+  fs::create_directories(a / "mv_empty_first" / "only_empty");
+#ifdef _WIN32
+  win_handle_guard_t guard {CreateFileW((a / "mv_empty_first" / "only_empty").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
+  ASSERT_NE(guard.h, INVALID_HANDLE_VALUE);
+#else
+  ASSERT_EQ(::chmod((a / "mv_empty_first").c_str(), 0555), 0);
+  chmod_guard_t guard {a / "mv_empty_first"};
+#endif
+  const auto r = media_share::start_background("move", 0, "mv_empty_first", 1, "", true, true);
+  ASSERT_EQ(r.status, 200);
+  const auto st = wait_job(r.job);
+  EXPECT_EQ(st.state, "failed");
+  EXPECT_NE(st.error.find("source unchanged"), std::string::npos) << st.error;
+  EXPECT_FALSE(present(a2 / "mv_empty_first"));
+  EXPECT_TRUE(fs::is_directory(a / "mv_empty_first" / "only_empty"));
+}
+
+TEST_F(MediaShareXvol, EmptyDirOnlyFolderMovePartialDeleteKeepsCopy) {
+#ifndef _WIN32
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root bypasses directory permission checks";
+  }
+#endif
+#ifdef _WIN32
+  fs::create_directories(a / "mv_empty_partial" / "a_locked");
+  fs::create_directories(a / "mv_empty_partial" / "z_free");
+  win_handle_guard_t guard {CreateFileW((a / "mv_empty_partial" / "a_locked").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
+  ASSERT_NE(guard.h, INVALID_HANDLE_VALUE);
+#else
+  fs::create_directories(a / "mv_empty_partial" / "sub" / "leaf");
+  ASSERT_EQ(::chmod((a / "mv_empty_partial").c_str(), 0555), 0);
+  chmod_guard_t guard {a / "mv_empty_partial"};
+#endif
+  const auto r = media_share::start_background("move", 0, "mv_empty_partial", 1, "", true, true);
+  ASSERT_EQ(r.status, 200);
+  const auto st = wait_job(r.job);
+  EXPECT_EQ(st.state, "failed");
+#ifdef _WIN32
+  if (!present(a / "mv_empty_partial" / "z_free")) {
+    EXPECT_NE(st.error.find("partially completed"), std::string::npos) << st.error;
+    EXPECT_NE(st.error.find("items remain at source"), std::string::npos) << st.error;
+    EXPECT_TRUE(fs::is_directory(a2 / "mv_empty_partial" / "a_locked"));
+    EXPECT_TRUE(fs::is_directory(a2 / "mv_empty_partial" / "z_free"));
+  } else {
+    EXPECT_NE(st.error.find("source unchanged"), std::string::npos) << st.error;
+    EXPECT_FALSE(present(a2 / "mv_empty_partial"));
+  }
+#else
+  EXPECT_NE(st.error.find("partially completed"), std::string::npos) << st.error;
+  EXPECT_NE(st.error.find("items remain at source"), std::string::npos) << st.error;
+  EXPECT_TRUE(fs::is_directory(a2 / "mv_empty_partial" / "sub" / "leaf"));
+#endif
 }

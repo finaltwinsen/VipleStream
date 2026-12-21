@@ -11,6 +11,7 @@
 
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -23,7 +24,6 @@
 
 #ifdef Q_OS_ANDROID
 #include <QCoreApplication>
-#include <QDebug>
 #include <QJniObject>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -941,75 +941,6 @@ QString resolveDir(const QString& userPath, const QList<RootRef>& roots, QString
     return QDir::cleanPath(canon);
 }
 
-bool removeTree(const QString& path, std::atomic<bool>* cancel, qint64* done, qint64 total, const ProgressFn& progress, QString* error,
-                int depth)
-{
-    if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) {
-        *error = QStringLiteral("cancelled");
-        return false;
-    }
-    if (depth > kMaxDepth) {
-        *error = QStringLiteral("failed: folder is too deep");
-        return false;
-    }
-    const QFileInfo fi(path);
-    // §REVIEW-1215 SV-R047：isSymLink() 換成 isLinkLike()，junction 才真的只移掉連結（QFile::remove 對目錄失敗後走 rmdir）
-    const bool link = isLinkLike(fi);
-    if (!fi.exists() && !link) {
-        return true;
-    }
-    // 連結（含 Windows junction）只移掉連結，不能 rmdir 進目標。
-    if (link || !fi.isDir()) {
-        bool ok = QFile::remove(path);
-        if (!ok && link) {
-            ok = QDir(fi.absolutePath()).rmdir(fi.fileName());
-        }
-        // §MEDIA-XVOL：Windows 的唯讀檔刪不掉，清掉唯讀屬性再刪一次（.lnk 捷徑也算；真正的連結 clearReadOnly 自己會略過）
-        if (!ok && mediamove::clearReadOnly(path)) {
-            ok = QFile::remove(path);
-            if (!ok) {
-                mediamove::restoreReadOnly(path);  // 還是刪不掉：來源保持原狀
-            }
-        }
-        if (!ok) {
-            *error = QStringLiteral("failed: remove error");
-            return false;
-        }
-        if (done != nullptr) {
-            *done += 1;
-            if (progress) {
-                progress(*done, total, false);
-            }
-        }
-        return true;
-    }
-    const QFileInfoList kids = childEntries(path);
-    for (const QFileInfo& kid : kids) {
-        if (!removeTree(kid.absoluteFilePath(), cancel, done, total, progress, error, depth + 1)) {
-            return false;
-        }
-    }
-    bool dirGone = QDir(fi.absolutePath()).rmdir(fi.fileName());
-    // §MEDIA-XVOL：Windows 的唯讀資料夾也一樣
-    if (!dirGone && mediamove::clearReadOnly(path)) {
-        dirGone = QDir(fi.absolutePath()).rmdir(fi.fileName());
-        if (!dirGone) {
-            mediamove::restoreReadOnly(path);
-        }
-    }
-    if (!dirGone) {
-        *error = QStringLiteral("failed: remove error");
-        return false;
-    }
-    if (done != nullptr) {
-        *done += 1;
-        if (progress) {
-            progress(*done, total, false);
-        }
-    }
-    return true;
-}
-
 qint64 countTree(const QString& path, std::atomic<bool>* cancel, QString* error, int depth)
 {
     if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) {
@@ -1239,7 +1170,7 @@ QString cleanupCreated(const QString& created, const QList<RootRef>& roots)
         return QStringLiteral("failed: cleanup failed");
     }
     QString ignore;
-    if (!removeTree(created, nullptr, nullptr, 0, ProgressFn(), &ignore, 0)) {
+    if (!mediamove::removeTree(created, nullptr, nullptr, 0, ProgressFn(), &ignore, nullptr)) {
         return QStringLiteral("failed: cleanup failed");
     }
     return QString();
@@ -1312,7 +1243,7 @@ QString runLocal(MediaLibrary* lib, std::atomic<bool>* cancel, const QString& op
         progress(0, total, true);
         qint64 done = 0;
         QString removeErr;
-        if (!removeTree(src.path, cancel, &done, total, progress, &removeErr, 0)) {
+        if (!mediamove::removeTree(src.path, cancel, &done, total, progress, &removeErr, nullptr)) {
             return removeErr;
         }
         progress(total, total, true);
@@ -1430,18 +1361,35 @@ QString runLocal(MediaLibrary* lib, std::atomic<bool>* cancel, const QString& op
     if (op == QLatin1String("move")) {
         // 複製已經成功才刪來源。刪到一半不能反悔，所以這段不再看取消旗標。
         QString removeErr;
-        if (!removeTree(src.path, nullptr, nullptr, 0, ProgressFn(), &removeErr, 0)) {
-            // §MEDIA-XVOL：單一檔案刪不掉（例如被別的程式開著）＝來源原封不動，把剛複製的目的刪掉，不留兩份；
-            // 資料夾可能已刪掉一部分，目的那一份是唯一完整的，留著
-            // §REVIEW-1219（不改）：資料夾在第一個檔就刪不掉時來源其實沒被動到，目的仍留一份（兩份都完整，不會掉資料）。
-            // 刪除計數分不出 0 位元組檔與空資料夾，誤判成「沒動到」就會刪掉唯一完整的一份，所以不做
-            if (mediamove::dropCopyAfterFailedDelete(src.isDir, entryExists(src.path)) && created) {
+        mediamove::RemoveStats stats;
+        if (!mediamove::removeTree(src.path, nullptr, nullptr, 0, ProgressFn(), &removeErr, &stats)) {
+            // §MEDIA-XVOL（T47）：依實際刪除明細判斷目的複本去留；log 只印數量與錯誤碼，不含使用者檔名或路徑
+            mediamove::DeleteProgress delProgress;
+            delProgress.srcIsDir = src.isDir;
+            delProgress.srcStillThere = entryExists(src.path);
+            delProgress.filesRemoved = stats.filesRemoved;
+            delProgress.dirsRemoved = stats.dirsRemoved;
+            delProgress.otherRemoved = stats.otherRemoved;
+            const mediamove::FailedDeleteAction action = mediamove::decideAfterFailedDelete(delProgress);
+            if (action == mediamove::FailedDeleteAction::DropCopy && created) {
+                qInfo("[VIPLE-MEDIA] op=move source delete failed (intact, removing copy): files_removed=%llu dirs_removed=%llu other_removed=%llu err=%lu",
+                      static_cast<unsigned long long>(stats.filesRemoved),
+                      static_cast<unsigned long long>(stats.dirsRemoved),
+                      static_cast<unsigned long long>(stats.otherRemoved),
+                      stats.firstErrorCode);
                 const QString cleaned = cleanupCreated(dst, roots);
                 if (!cleaned.isEmpty()) {
                     return cleaned;
                 }
+            } else {
+                qWarning("[VIPLE-MEDIA] op=move source delete failed (partial, keeping copy): files_removed=%llu dirs_removed=%llu other_removed=%llu err=%lu",
+                         static_cast<unsigned long long>(stats.filesRemoved),
+                         static_cast<unsigned long long>(stats.dirsRemoved),
+                         static_cast<unsigned long long>(stats.otherRemoved),
+                         stats.firstErrorCode);
             }
-            return removeErr.isEmpty() ? QStringLiteral("failed: remove error") : removeErr;
+            const std::string detail = (removeErr.isEmpty() ? QStringLiteral("failed: remove error") : removeErr).toStdString();
+            return QString::fromStdString(mediamove::failedDeleteMessage(action, detail));
         }
     }
     progress(total > 0 ? total : 1, total > 0 ? total : 1, true);

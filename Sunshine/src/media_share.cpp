@@ -1029,8 +1029,8 @@ namespace media_share {
   }
 
   // honor_cancel＝false 用在收尾：取消之後還是要把已經建立的目的項目刪乾淨。
-  std::string erase_tree(const fs::path &base, const fs::path &root, std::uint64_t id, bool honor_cancel, bool count_progress) {
-    return at::erase_tree(base, root, honor_cancel, job_env(id, honor_cancel, count_progress));
+  std::string erase_tree(const fs::path &base, const fs::path &root, std::uint64_t id, bool honor_cancel, bool count_progress, at::erase_stats_t *stats = nullptr) {
+    return at::erase_tree(base, root, honor_cancel, job_env(id, honor_cancel, count_progress), stats);
   }
 
   // 複製一律可取消、進度算位元組。*created＝目的的頂層已經建出來（失敗時呼叫端要清掉）。
@@ -1194,7 +1194,7 @@ namespace media_share {
     return {};
   }
 
-  std::string run_op(std::uint64_t id, const std::string &op, const fs::path &src_base, const fs::path &src, const fs::path &dst_base, const fs::path &dst, bool src_is_link, bool *need_cleanup, fs::path *cleanup) {
+  std::string run_op(std::uint64_t id, const std::string &op, const fs::path &src_base, const fs::path &src, const fs::path &dst_base, const fs::path &dst, bool src_is_link, bool force_copy_for_test, bool *need_cleanup, fs::path *cleanup) {
     *need_cleanup = false;
     if (op == "delete") {
       std::uint64_t n = 0;
@@ -1221,7 +1221,8 @@ namespace media_share {
       return "cancelled";
     }
     if (op == "move") {
-      const auto renamed = rename_in_place(src_base, src, dst_base, dst);
+      // force_copy_for_test 僅供單元測試在同一磁碟區模擬跨磁碟區（強制走複製再刪）
+      const auto renamed = force_copy_for_test ? std::string("cross") : rename_in_place(src_base, src, dst_base, dst);
       if (renamed.empty()) {
         job_set_done(id, n);
         return {};
@@ -1271,16 +1272,33 @@ namespace media_share {
     }
     if (op == "move") {
       // 複製已經完成，這裡不再看取消：停在半路會同時留下目的與刪到一半的來源
-      const auto erased = erase_tree(src_base, src, id, false, false);
-      // §MEDIA-XVOL：單一檔案刪不掉（例如複製途中被別的程式開著）＝來源原封不動，交給外層把目的的複本刪掉，不留兩份
+      at::erase_stats_t stats;
+      const auto erased = erase_tree(src_base, src, id, false, false, &stats);
+      if (erased.empty()) {
+        return {};
+      }
+      // §MEDIA-XVOL（T47）：依實際刪除明細判斷目的複本去留；log 只印數量與錯誤碼，不含使用者檔名或路徑
       std::error_code still_ec;
-      const bool src_still_there = !erased.empty() && fs::exists(fs::symlink_status(src, still_ec)) && !still_ec;
-      if (!erased.empty() && created && media_move_policy::drop_copy_after_failed_delete(src_is_dir, src_still_there)) {
-        BOOST_LOG(info) << "[VIPLE-MEDIA] op=move source could not be removed and is intact; removing the copy"sv;
+      const bool src_still_there = fs::exists(fs::symlink_status(src, still_ec)) && !still_ec;
+      media_move_policy::delete_progress_t progress;
+      progress.src_is_dir = src_is_dir;
+      progress.src_still_there = src_still_there;
+      progress.files_removed = stats.files_removed;
+      progress.dirs_removed = stats.dirs_removed;
+      progress.other_removed = stats.other_removed;
+      const auto action = media_move_policy::decide_after_failed_delete(progress);
+      if (action == media_move_policy::failed_delete_action_e::drop_copy && created) {
+        BOOST_LOG(info) << "[VIPLE-MEDIA] op=move source delete failed (intact, removing copy): files_removed="sv
+                        << stats.files_removed << " dirs_removed="sv << stats.dirs_removed << " other_removed="sv
+                        << stats.other_removed << " err="sv << stats.first_error_code;
         *need_cleanup = true;
         *cleanup = dst;
+      } else {
+        BOOST_LOG(warning) << "[VIPLE-MEDIA] op=move source delete failed (partial, keeping copy): files_removed="sv
+                           << stats.files_removed << " dirs_removed="sv << stats.dirs_removed << " other_removed="sv
+                           << stats.other_removed << " err="sv << stats.first_error_code;
       }
-      return erased;
+      return media_move_policy::failed_delete_message(action, erased);
     }
     return {};
   }
@@ -1308,12 +1326,12 @@ namespace media_share {
     log_op(op, root, has_dest, droot, result.empty() ? "ok" : result);
   }
 
-  void perform_job(std::uint64_t id, std::string op, int root_index, int droot, bool has_dest, fs::path src_base, fs::path src, fs::path dst_base, fs::path dst, bool src_is_link) {
+  void perform_job(std::uint64_t id, std::string op, int root_index, int droot, bool has_dest, fs::path src_base, fs::path src, fs::path dst_base, fs::path dst, bool src_is_link, bool force_copy_for_test) {
     bool need_cleanup = false;
     fs::path cleanup;
     std::string result;
     try {
-      result = run_op(id, op, src_base, src, dst_base, dst, src_is_link, &need_cleanup, &cleanup);
+      result = run_op(id, op, src_base, src, dst_base, dst, src_is_link, force_copy_for_test, &need_cleanup, &cleanup);
     } catch (const std::exception &ex) {
       result = failed_text(utf_utils::acp_to_utf8(ex.what()));
     } catch (...) {
@@ -1546,7 +1564,7 @@ op_result_t make_directory(int root, const std::string &parent, const std::strin
   return logged("mkdir", root, false, 0, result_of(200, {}));
 }
 
-op_result_t start_background(const std::string &op, int root, const std::string &path, int droot, const std::string &dpath, bool has_dest) {
+op_result_t start_background(const std::string &op, int root, const std::string &path, int droot, const std::string &dpath, bool has_dest, bool force_copy_for_test) {
   const bool is_delete = op == "delete" && !has_dest;
   const bool is_copy = op == "copy" && has_dest;
   const bool is_move = op == "move" && has_dest;
@@ -1619,8 +1637,8 @@ op_result_t start_background(const std::string &op, int root, const std::string 
     return logged(op, root, has_dest, droot, claim_err);
   }
   try {
-    std::thread th([id, op, root, droot, has_dest, src_base = src_root.path, src = located.node, dst_base = has_dest ? dst_root.path : fs::path {}, dest_final, link = located.is_link]() {
-      perform_job(id, op, root, droot, has_dest, src_base, src, dst_base, dest_final, link);
+    std::thread th([id, op, root, droot, has_dest, src_base = src_root.path, src = located.node, dst_base = has_dest ? dst_root.path : fs::path {}, dest_final, link = located.is_link, force_copy_for_test]() {
+      perform_job(id, op, root, droot, has_dest, src_base, src, dst_base, dest_final, link, force_copy_for_test);
     });
     auto &run = runner();
     std::lock_guard<std::mutex> lk(run.mu);

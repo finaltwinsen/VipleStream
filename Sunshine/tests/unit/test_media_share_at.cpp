@@ -447,3 +447,98 @@ TEST_F(MediaShareAt, DepthLimit) {
   }
   EXPECT_FALSE(present(share / "d"));
 }
+
+TEST_F(MediaShareAt, EraseStatsDistinguishZeroByteFileAndEmptyDir) {
+  auto e = env();
+  // 0 位元組一般檔：算進 files_removed，不是 dirs_removed
+  put(share / "zero.bin", "");
+  at::erase_stats_t stats;
+  EXPECT_EQ(at::erase_tree(share, share / "zero.bin", false, e, &stats), "");
+  EXPECT_EQ(stats.files_removed, 1u);
+  EXPECT_EQ(stats.dirs_removed, 0u);
+  EXPECT_EQ(stats.other_removed, 0u);
+  EXPECT_EQ(stats.first_error_code, 0u);
+
+  // 空目錄：算進 dirs_removed，不是 files_removed
+  fs::create_directories(share / "empty");
+  EXPECT_EQ(at::erase_tree(share, share / "empty", false, e, &stats), "");
+  EXPECT_EQ(stats.files_removed, 0u);
+  EXPECT_EQ(stats.dirs_removed, 1u);
+  EXPECT_EQ(stats.other_removed, 0u);
+  EXPECT_EQ(stats.first_error_code, 0u);
+
+  // 巢狀樹：2 個一般檔（含 0 位元組）＋ 3 個目錄（頂層、sub、empty）
+  fs::create_directories(share / "tree" / "empty");
+  fs::create_directories(share / "tree" / "sub");
+  put(share / "tree" / "a.bin", "data");
+  put(share / "tree" / "sub" / "zero.bin", "");
+  EXPECT_EQ(at::erase_tree(share, share / "tree", false, e, &stats), "");
+  EXPECT_EQ(stats.files_removed, 2u);
+  EXPECT_EQ(stats.dirs_removed, 3u);
+  EXPECT_EQ(stats.other_removed, 0u);
+  EXPECT_EQ(stats.first_error_code, 0u);
+}
+
+TEST_F(MediaShareAt, EraseStatsReportsFirstFailureAndPartialDelete) {
+#ifndef _WIN32
+  if (::geteuid() == 0) {
+    GTEST_SKIP() << "root bypasses directory permission checks";
+  }
+#endif
+  // 第一個檔就失敗：files_removed 與 dirs_removed 皆為 0，記錄錯誤碼與相對路徑
+  fs::create_directories(share / "fail_first");
+  put(share / "fail_first" / "a.txt", "locked");
+  auto e = env();
+  at::erase_stats_t stats;
+#ifdef _WIN32
+  HANDLE h = CreateFileW((share / "fail_first" / "a.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  ASSERT_NE(h, INVALID_HANDLE_VALUE);
+  const auto r1 = at::erase_tree(share, share / "fail_first", false, e, &stats);
+  CloseHandle(h);
+#else
+  ASSERT_EQ(::chmod((share / "fail_first").c_str(), 0555), 0);
+  const auto r1 = at::erase_tree(share, share / "fail_first", false, e, &stats);
+  ::chmod((share / "fail_first").c_str(), 0755);
+#endif
+  EXPECT_NE(r1, "");
+  EXPECT_EQ(stats.files_removed, 0u);
+  EXPECT_EQ(stats.dirs_removed, 0u);
+  EXPECT_EQ(stats.other_removed, 0u);
+  EXPECT_NE(stats.first_error_code, 0u);
+  EXPECT_FALSE(stats.first_failed_rel.empty());
+
+  // 刪掉第一個檔之後讓第二個項目失敗：files_removed == 1 且記錄錯誤碼
+  fs::create_directories(share / "fail_after_one");
+  put(share / "fail_after_one" / "first.txt", "1");
+  put(share / "fail_after_one" / "second.txt", "2");
+  bool triggered = false;
+#ifdef _WIN32
+  HANDLE h2 = INVALID_HANDLE_VALUE;
+  e.add_done = [&](std::uint64_t) {
+    if (!triggered) {
+      triggered = true;
+      const fs::path rem = present(share / "fail_after_one" / "first.txt") ? (share / "fail_after_one" / "first.txt") : (share / "fail_after_one" / "second.txt");
+      h2 = CreateFileW(rem.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    }
+  };
+  const auto r2 = at::erase_tree(share, share / "fail_after_one", false, e, &stats);
+  if (h2 != INVALID_HANDLE_VALUE) {
+    CloseHandle(h2);
+  }
+#else
+  e.add_done = [&](std::uint64_t) {
+    if (!triggered) {
+      triggered = true;
+      ::chmod((share / "fail_after_one").c_str(), 0555);
+    }
+  };
+  const auto r2 = at::erase_tree(share, share / "fail_after_one", false, e, &stats);
+  ::chmod((share / "fail_after_one").c_str(), 0755);
+#endif
+  EXPECT_TRUE(triggered);
+  EXPECT_NE(r2, "");
+  EXPECT_EQ(stats.files_removed, 1u);
+  EXPECT_EQ(stats.dirs_removed, 0u);
+  EXPECT_NE(stats.first_error_code, 0u);
+  EXPECT_FALSE(stats.first_failed_rel.empty());
+}

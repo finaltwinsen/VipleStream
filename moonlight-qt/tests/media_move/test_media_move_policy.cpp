@@ -54,10 +54,58 @@ static void testCopyAfterRename()
 
 static void testDropCopy()
 {
-    CHECK(mediamove::dropCopyAfterFailedDelete(false, true));    // 單一檔案還在：刪掉目的的複本
-    CHECK(!mediamove::dropCopyAfterFailedDelete(false, false));  // 檔案已經不在了：目的是唯一一份
-    CHECK(!mediamove::dropCopyAfterFailedDelete(true, true));    // 資料夾可能刪了一部分：留著目的
-    CHECK(!mediamove::dropCopyAfterFailedDelete(true, false));
+    using mediamove::DeleteProgress;
+    using mediamove::FailedDeleteAction;
+
+    // 單一檔案還在且未刪掉任何項目：刪掉目的複本
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{false, true, 0, 0, 0}) == FailedDeleteAction::DropCopy);
+    CHECK(mediamove::dropCopyAfterFailedDelete(DeleteProgress{false, true, 0, 0, 0}));
+
+    // 檔案已經不在了：目的是唯一一份
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{false, false, 0, 0, 0}) == FailedDeleteAction::KeepCopy);
+    CHECK(!mediamove::dropCopyAfterFailedDelete(DeleteProgress{false, false, 0, 0, 0}));
+
+    // 資料夾第一個檔就失敗（0 個檔、0 個目錄、0 個其他項目被刪）：來源仍完整，刪掉目的複本
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, true, 0, 0, 0}) == FailedDeleteAction::DropCopy);
+    CHECK(mediamove::dropCopyAfterFailedDelete(DeleteProgress{true, true, 0, 0, 0}));
+
+    // 資料夾已刪掉 1 個一般檔（含 0 位元組檔）：保留目的複本
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, true, 1, 0, 0}) == FailedDeleteAction::KeepCopy);
+    CHECK(!mediamove::dropCopyAfterFailedDelete(DeleteProgress{true, true, 1, 0, 0}));
+
+    // 整棵只有空目錄的邊界：一個空目錄都還沒刪 → DropCopy
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, true, 0, 0, 0}) == FailedDeleteAction::DropCopy);
+    // 整棵只有空目錄的邊界：已刪掉 1 個空子目錄 → KeepCopy
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, true, 0, 1, 0}) == FailedDeleteAction::KeepCopy);
+    CHECK(!mediamove::dropCopyAfterFailedDelete(DeleteProgress{true, true, 0, 1, 0}));
+
+    // 已刪掉空子目錄後遇到鎖住的一般檔：同樣不可刪目的複本
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, true, 0, 1, 0}) == FailedDeleteAction::KeepCopy);
+
+    // 已刪掉連結或其他項目：保留目的複本
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, true, 0, 0, 1}) == FailedDeleteAction::KeepCopy);
+    CHECK(!mediamove::dropCopyAfterFailedDelete(DeleteProgress{true, true, 0, 0, 1}));
+
+    // 資料夾已不在：保留目的複本
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, false, 0, 0, 0}) == FailedDeleteAction::KeepCopy);
+    CHECK(!mediamove::dropCopyAfterFailedDelete(DeleteProgress{true, false, 0, 0, 0}));
+    CHECK(mediamove::decideAfterFailedDelete(DeleteProgress{true, false, 2, 1, 0}) == FailedDeleteAction::KeepCopy);
+}
+
+static void testFailedDeleteMessage()
+{
+    using mediamove::FailedDeleteAction;
+
+    CHECK(mediamove::failedDeleteMessage(FailedDeleteAction::DropCopy, "failed: remove error")
+          == "failed: move failed, source unchanged (remove error)");
+    CHECK(mediamove::failedDeleteMessage(FailedDeleteAction::KeepCopy, "failed: remove error")
+          == "failed: move partially completed, items remain at source (remove error)");
+    CHECK(mediamove::failedDeleteMessage(FailedDeleteAction::DropCopy, "access denied")
+          == "failed: move failed, source unchanged (access denied)");
+    CHECK(mediamove::failedDeleteMessage(FailedDeleteAction::KeepCopy, "")
+          == "failed: move partially completed, items remain at source");
+    CHECK(mediamove::failedDeleteMessage(FailedDeleteAction::DropCopy, "failed:  \t ")
+          == "failed: move failed, source unchanged");
 }
 
 static void testReadOnlyRetry()
@@ -74,6 +122,7 @@ int main()
     testErrno();
     testCopyAfterRename();
     testDropCopy();
+    testFailedDeleteMessage();
     testReadOnlyRetry();
     printf("media_move_policy: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

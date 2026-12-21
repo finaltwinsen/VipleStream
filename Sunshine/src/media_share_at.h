@@ -856,21 +856,65 @@ namespace media_share::at {
 #endif
   }
 
+  /// §MEDIA-XVOL（T47）：erase_tree 的刪除統計與第一個失敗項目，讓呼叫端分得清「一個項目都沒刪」與「刪到一半（含 0 位元組檔、空目錄）」。
+  struct erase_stats_t {
+    std::uint64_t files_removed = 0;  // 實際刪掉的一般檔數（含 0 位元組檔）
+    std::uint64_t dirs_removed = 0;  // 實際刪掉的目錄數（含空目錄）
+    std::uint64_t other_removed = 0;  // 實際刪掉的連結或其他非目錄項目數
+    unsigned long first_error_code = 0;  // 第一個系統錯誤碼（Win32 或 errno；非系統錯誤為 0）
+    kind_e first_failed_kind = kind_e::missing;
+    fs::path first_failed_rel;  // 相對於操作起點的路徑（起點本身為空；不可印進 log）
+  };
+
   /**
    * 刪掉 target（檔案、連結或整棵目錄）。target 必須在 base 底下、不是 base 本身。
    * 連結只刪連結本身；POSIX 的掛載點只刪掛載點本身（多半會因為忙碌而失敗），不走進去。
    * honor_cancel＝false 用在收尾：取消之後還是要把已經建立的目的項目刪乾淨。
+   * stats（可省）：回報實際刪掉的檔案／目錄／其他數量與第一個失敗項目。
    */
-  inline std::string erase_tree(const fs::path &base, const fs::path &target, bool honor_cancel, const env_t &env) {
+  inline std::string erase_tree(const fs::path &base, const fs::path &target, bool honor_cancel, const env_t &env, erase_stats_t *stats = nullptr) {
     const char *const changed = "failed: path changed during delete";
+    env_t local_env = env;
+    if (stats != nullptr) {
+      *stats = erase_stats_t {};
+      local_env.sys_error = [&env, stats](unsigned long code) {
+        if (stats->first_error_code == 0 && code != 0) {
+          stats->first_error_code = code;
+        }
+        return sys_err(env, code);
+      };
+    }
+    auto record_fail = [stats](const fs::path &rel, kind_e kind) {
+      if (stats != nullptr && stats->first_failed_rel.empty() && stats->first_failed_kind == kind_e::missing) {
+        stats->first_failed_rel = rel;
+        stats->first_failed_kind = kind;
+      }
+    };
+    auto record_removed = [stats](kind_e kind) {
+      if (stats == nullptr) {
+        return;
+      }
+      if (kind == kind_e::file) {
+        stats->files_removed++;
+      } else if (kind == kind_e::dir) {
+        stats->dirs_removed++;
+      } else {
+        // 種類不明也算一筆：寧可多算（保留目的複本），不可把動過的來源當成原封不動
+        stats->other_removed++;
+      }
+    };
     std::vector<name_t> parts;
     if (!split_under(base, target, &parts) || parts.empty()) {
       return "failed: bad path";
     }
     dir_ptr top_parent;
-    if (auto err = open_chain(base, parts, parts.size() - 1, &top_parent, changed, env); !err.empty()) {
+    if (auto err = open_chain(base, parts, parts.size() - 1, &top_parent, changed, local_env); !err.empty()) {
       // 上層已經不在＝要刪的東西也不在了
-      return err == "not found" ? std::string {} : err;
+      if (err == "not found") {
+        return {};
+      }
+      record_fail(fs::path {}, kind_e::missing);
+      return err;
     }
     struct frame_t {
       dir_ptr parent;
@@ -892,24 +936,26 @@ namespace media_share::at {
       // 分享根底下另一個掛載「裡面」的資料夾是正常的刪除對象，拿分享根比會被誤判成掛載點而刪不掉。
       struct stat st {};
       if (::fstat(top_parent->fd, &st) != 0) {
-        return sys_err(env, static_cast<unsigned long>(errno));
+        record_fail(fs::path {}, kind_e::missing);
+        return sys_err(local_env, static_cast<unsigned long>(errno));
       }
       walk_dev = st.st_dev;
     }
 #endif
     while (!stack.empty()) {
-      if (honor_cancel && is_cancelled(env)) {
+      if (honor_cancel && is_cancelled(local_env)) {
         return "cancelled";
       }
       const std::size_t idx = stack.size() - 1;
       if (!stack[idx].expanded) {
         stack[idx].expanded = true;
-        if (auto err = probe(*stack[idx].parent, stack[idx].name, mode_e::erase, &stack[idx].item, changed, env); !err.empty()) {
+        if (auto err = probe(*stack[idx].parent, stack[idx].name, mode_e::erase, &stack[idx].item, changed, local_env); !err.empty()) {
+          record_fail(stack[idx].rel, stack[idx].item.kind);
           return err;
         }
         auto &item = stack[idx].item;
         if (item.kind == kind_e::missing) {
-          add_done(env, 1);
+          add_done(local_env, 1);
           stack.pop_back();
           continue;
         }
@@ -921,10 +967,12 @@ namespace media_share::at {
 #endif
         if (descend) {
           if (stack[idx].depth >= k_max_depth) {
+            record_fail(stack[idx].rel, item.kind);
             return "failed: folder too deep";
           }
           std::vector<name_t> kids;
-          if (auto err = list(item.h, &kids, env); !err.empty()) {
+          if (auto err = list(item.h, &kids, local_env); !err.empty()) {
+            record_fail(stack[idx].rel, item.kind);
             return err;
           }
 #ifdef _WIN32
@@ -933,16 +981,18 @@ namespace media_share::at {
           unsigned long code = 0;
           const auto r = nt_open(item.h.h, name_t {}, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, k_share_all, nt::k_file_open, nt::k_file_directory_file, 0, self.get(), &code);
           if (r != reason_e::ok) {
-            return r == reason_e::error ? sys_err(env, code) : std::string(changed);
+            record_fail(stack[idx].rel, item.kind);
+            return r == reason_e::error ? sys_err(local_env, code) : std::string(changed);
           }
 #else
           auto self = std::make_shared<handle_t>(::dup(item.h.fd));
           if (!self->valid()) {
-            return sys_err(env, static_cast<unsigned long>(errno));
+            record_fail(stack[idx].rel, item.kind);
+            return sys_err(local_env, static_cast<unsigned long>(errno));
           }
 #endif
           stack[idx].self = self;
-          stage(env, "erase:listed", stack[idx].rel);
+          stage(local_env, "erase:listed", stack[idx].rel);
           const fs::path rel = stack[idx].rel;
           const std::size_t depth = stack[idx].depth + 1;
           for (auto &k : kids) {
@@ -950,19 +1000,25 @@ namespace media_share::at {
           }
           continue;
         }
-        if (auto err = remove_item(*stack[idx].parent, stack[idx].name, item, changed, env); !err.empty()) {
+        const kind_e removed_kind = item.kind;
+        if (auto err = remove_item(*stack[idx].parent, stack[idx].name, item, changed, local_env); !err.empty()) {
+          record_fail(stack[idx].rel, removed_kind);
           return err;
         }
-        add_done(env, 1);
+        record_removed(removed_kind);
+        add_done(local_env, 1);
         stack.pop_back();
         continue;
       }
       // 子項都處理完了：刪這個目錄本身（Windows 用 probe 時拿到的同一個 handle）
       stack[idx].self.reset();
-      if (auto err = remove_item(*stack[idx].parent, stack[idx].name, stack[idx].item, changed, env); !err.empty()) {
+      const kind_e removed_kind = stack[idx].item.kind;
+      if (auto err = remove_item(*stack[idx].parent, stack[idx].name, stack[idx].item, changed, local_env); !err.empty()) {
+        record_fail(stack[idx].rel, removed_kind);
         return err;
       }
-      add_done(env, 1);
+      record_removed(removed_kind);
+      add_done(local_env, 1);
       stack.pop_back();
     }
     return {};

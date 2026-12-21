@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -115,6 +116,208 @@ void restoreReadOnly(const QString& path)
 #else
     Q_UNUSED(path);
 #endif
+}
+
+bool removeFileEntry(const QString& path, unsigned long* errorCode)
+{
+    if (errorCode != nullptr) {
+        *errorCode = 0;
+    }
+#ifdef Q_OS_WIN
+    const std::wstring p = longPath(path);
+    if (DeleteFileW(p.c_str())) {
+        return true;
+    }
+    if (errorCode != nullptr) {
+        *errorCode = GetLastError();
+    }
+    return false;
+#else
+    const QByteArray p = QFile::encodeName(path);
+    if (::unlink(p.constData()) == 0) {
+        return true;
+    }
+    if (errorCode != nullptr) {
+        *errorCode = static_cast<unsigned long>(errno);
+    }
+    return false;
+#endif
+}
+
+bool removeDirEntry(const QString& path, unsigned long* errorCode)
+{
+    if (errorCode != nullptr) {
+        *errorCode = 0;
+    }
+#ifdef Q_OS_WIN
+    const std::wstring p = longPath(path);
+    if (RemoveDirectoryW(p.c_str())) {
+        return true;
+    }
+    if (errorCode != nullptr) {
+        *errorCode = GetLastError();
+    }
+    return false;
+#else
+    const QByteArray p = QFile::encodeName(path);
+    if (::rmdir(p.constData()) == 0) {
+        return true;
+    }
+    if (errorCode != nullptr) {
+        *errorCode = static_cast<unsigned long>(errno);
+    }
+    return false;
+#endif
+}
+
+namespace {
+
+constexpr int kRemoveMaxDepth = 128;
+
+bool isLinkLikeEntry(const QFileInfo& fi)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
+    return fi.isSymLink() || fi.isJunction();
+#else
+    return fi.isSymLink();
+#endif
+}
+
+bool isPlainShortcutEntry(const QFileInfo& fi)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
+    return fi.isShortcut() && !fi.isSymbolicLink() && !fi.isJunction();
+#else
+    Q_UNUSED(fi);
+    return false;
+#endif
+}
+
+void recordFirstFailure(RemoveStats* stats, unsigned long code, const QString& rel)
+{
+    if (stats == nullptr) {
+        return;
+    }
+    if (stats->firstErrorCode == 0 && code != 0) {
+        stats->firstErrorCode = code;
+    }
+    if (stats->firstFailedRel.isEmpty() && !rel.isEmpty()) {
+        stats->firstFailedRel = rel;
+    }
+}
+
+bool removeTreeImpl(const QString& path, const QString& rel, std::atomic<bool>* cancel, qint64* done, qint64 total,
+                    const RemoveProgressFn& progress, QString* error, RemoveStats* stats, int depth)
+{
+    if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("cancelled");
+        }
+        return false;
+    }
+    if (depth > kRemoveMaxDepth) {
+        recordFirstFailure(stats, 0, rel);
+        if (error != nullptr) {
+            *error = QStringLiteral("failed: folder is too deep");
+        }
+        return false;
+    }
+    const QFileInfo fi(path);
+    // §REVIEW-1215 SV-R047：isSymLink() 換成 isLinkLikeEntry()，junction 才真的只移掉連結
+    const bool link = isLinkLikeEntry(fi);
+    if (!fi.exists() && !link) {
+        return true;
+    }
+    const bool shortcut = link && isPlainShortcutEntry(fi);
+    // 連結（含 Windows junction）只移掉連結，不能 rmdir 進目標。
+    if (link || !fi.isDir()) {
+        unsigned long osErr = 0;
+        bool ok = removeFileEntry(path, &osErr);
+        if (!ok && link) {
+            unsigned long dirErr = 0;
+            ok = removeDirEntry(path, &dirErr);
+            if (!ok && dirErr != 0) {
+                osErr = dirErr;
+            }
+        }
+        // §MEDIA-XVOL：Windows 的唯讀檔刪不掉，清掉唯讀屬性再刪一次（.lnk 捷徑也算；真正的連結 clearReadOnly 自己會略過）
+        if (!ok && clearReadOnly(path)) {
+            unsigned long retryErr = 0;
+            ok = removeFileEntry(path, &retryErr);
+            if (!ok) {
+                osErr = retryErr != 0 ? retryErr : osErr;
+                // 先保留失敗那次的錯誤碼，再還原屬性，避免 restoreReadOnly 蓋掉 GetLastError()
+                restoreReadOnly(path);
+            }
+        }
+        if (!ok) {
+            recordFirstFailure(stats, osErr, rel);
+            if (error != nullptr) {
+                *error = QStringLiteral("failed: remove error");
+            }
+            return false;
+        }
+        if (stats != nullptr) {
+            if (!link || shortcut) {
+                stats->filesRemoved++;
+            } else {
+                stats->otherRemoved++;
+            }
+        }
+        if (done != nullptr) {
+            *done += 1;
+            if (progress) {
+                progress(*done, total, false);
+            }
+        }
+        return true;
+    }
+    const QFileInfoList kids = QDir(path).entryInfoList(QDir::Dirs | QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for (const QFileInfo& kid : kids) {
+        const QString childRel = rel.isEmpty() ? kid.fileName() : rel + QLatin1Char('/') + kid.fileName();
+        if (!removeTreeImpl(kid.absoluteFilePath(), childRel, cancel, done, total, progress, error, stats, depth + 1)) {
+            return false;
+        }
+    }
+    unsigned long dirErr = 0;
+    bool dirGone = removeDirEntry(path, &dirErr);
+    // §MEDIA-XVOL：Windows 的唯讀資料夾也一樣
+    if (!dirGone && clearReadOnly(path)) {
+        unsigned long retryErr = 0;
+        dirGone = removeDirEntry(path, &retryErr);
+        if (!dirGone) {
+            dirErr = retryErr != 0 ? retryErr : dirErr;
+            restoreReadOnly(path);
+        }
+    }
+    if (!dirGone) {
+        recordFirstFailure(stats, dirErr, rel);
+        if (error != nullptr) {
+            *error = QStringLiteral("failed: remove error");
+        }
+        return false;
+    }
+    if (stats != nullptr) {
+        stats->dirsRemoved++;
+    }
+    if (done != nullptr) {
+        *done += 1;
+        if (progress) {
+            progress(*done, total, false);
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool removeTree(const QString& path, std::atomic<bool>* cancel, qint64* done, qint64 total,
+                const RemoveProgressFn& progress, QString* error, RemoveStats* stats)
+{
+    if (stats != nullptr) {
+        *stats = RemoveStats{};
+    }
+    return removeTreeImpl(path, QString(), cancel, done, total, progress, error, stats, 0);
 }
 
 }  // namespace mediamove
