@@ -74,6 +74,7 @@ void cs_down(uint3 id : SV_DispatchThreadID) {
 Texture2D<float> curL : register(t0);
 Texture2D<float> prevL : register(t1);
 Texture2D<float2> coarseIn : register(t2);  // cs_refine：上一層的結果（全解析度像素）
+SamplerState clampSamp : register(s0);
 RWTexture2D<float2> vecOut : register(u0);
 RWTexture2D<float> costOut : register(u1);
 
@@ -81,16 +82,140 @@ float lv(Texture2D<float> t, int2 p, int2 m) {
   return t.Load(int3(clamp(p, int2(0, 0), m), 0));
 }
 
+// §FLAT-MV-GATHER（移植自 Linux flat_mv_{final,pack}.comp）：視窗代價改用 GatherRed 一次取 2x2
+// （k＝8 時取樣指令從 128 次降到 32 次）。取樣器為 CLAMP，四個 texel 各自夾在邊上，值與 clamp(p, 0, m) 再 Load 相同；
+// 加總順序維持「先列、再由左到右」，結果逐位元不變。座標取共用角 (p+1)/尺寸，離取錯格還有半個 texel。
+// D3D11 GatherRed 分量順序與 GLSL textureGather 相同：w＝(x0,y0)、z＝(x1,y0)、x＝(x0,y1)、y＝(x1,y1)。
+float4 gather2(Texture2D<float> t, int2 p, float2 dimF) {
+  return t.GatherRed(clampSamp, float2(p + 1) / dimF);
+}
+
 // 視窗 [lo, lo+k)（該層像素）的平均絕對差，候選位移 d（該層整數像素）
 float winCost(int2 lo, int k, int2 d, int2 m) {
-  float s = 0;
-  for (int y = 0; y < k; ++y) {
-    for (int x = 0; x < k; ++x) {
-      int2 p = lo + int2(x, y);
-      s += abs(lv(curL, p, m) - lv(prevL, p + d, m));
+  // 不用陣列、全部攤開（避免被放到 indexable temp）。目前呼叫點皆為 k＝8，迴圈上限用常數 8。
+  float2 dimF = float2(m + 1);
+  float s = 0.0;
+  [unroll] for (int y = 0; y < 8; y += 2) {
+    if (y < k) {
+      int2 p = lo + int2(0, y);
+      float4 c0 = gather2(curL, p, dimF);
+      float4 q0 = gather2(prevL, p + d, dimF);
+      float4 c1 = gather2(curL, p + int2(2, 0), dimF);
+      float4 q1 = gather2(prevL, p + d + int2(2, 0), dimF);
+      float4 c2 = float4(0.0, 0.0, 0.0, 0.0);
+      float4 q2 = float4(0.0, 0.0, 0.0, 0.0);
+      float4 c3 = float4(0.0, 0.0, 0.0, 0.0);
+      float4 q3 = float4(0.0, 0.0, 0.0, 0.0);
+      if (k > 4) {
+        c2 = gather2(curL, p + int2(4, 0), dimF);
+        q2 = gather2(prevL, p + d + int2(4, 0), dimF);
+      }
+      if (k > 6) {
+        c3 = gather2(curL, p + int2(6, 0), dimF);
+        q3 = gather2(prevL, p + d + int2(6, 0), dimF);
+      }
+      // 第 y 列（2x2 的上排：w、z）
+      s += abs(c0.w - q0.w);
+      if (k > 1) s += abs(c0.z - q0.z);
+      if (k > 2) s += abs(c1.w - q1.w);
+      if (k > 3) s += abs(c1.z - q1.z);
+      if (k > 4) s += abs(c2.w - q2.w);
+      if (k > 5) s += abs(c2.z - q2.z);
+      if (k > 6) s += abs(c3.w - q3.w);
+      if (k > 7) s += abs(c3.z - q3.z);
+      // 第 y＋1 列（下排：x、y）
+      if (y + 1 < k) {
+        s += abs(c0.x - q0.x);
+        if (k > 1) s += abs(c0.y - q0.y);
+        if (k > 2) s += abs(c1.x - q1.x);
+        if (k > 3) s += abs(c1.y - q1.y);
+        if (k > 4) s += abs(c2.x - q2.x);
+        if (k > 5) s += abs(c2.y - q2.y);
+        if (k > 6) s += abs(c3.x - q3.x);
+        if (k > 7) s += abs(c3.y - q3.y);
+      }
     }
   }
-  return s / (k * k);
+  return s / (float)(k * k);
+}
+
+// §FLAT-MV-BOX（移植自 Linux flat_mv_refine.comp）：一個中心 c 的 3x3 候選位移一次算完。
+// 九個候選的 prev 視窗是同一塊 (k+2)×(k+2) 錯開一格，改成逐列讀一次、三列輪替。
+// 每個候選的累加順序仍是「先列、再由左到右」，跟原本的 winCost 一樣，結果逐位元相同。
+// FXC 只要局部陣列跨 [loop] 存活就會配成 indexableTemp（x#），因此改用 float4／float3 暫存器。
+void loadPrevRow(int2 p, int k, int2 m, out float4 ra, out float4 rb, out float2 rc) {
+  ra = float4(lv(prevL, p, m), lv(prevL, p + int2(1, 0), m), lv(prevL, p + int2(2, 0), m), lv(prevL, p + int2(3, 0), m));
+  rb = float4(lv(prevL, p + int2(4, 0), m), lv(prevL, p + int2(5, 0), m), lv(prevL, p + int2(6, 0), m), 0.0);
+  rc = float2(0.0, 0.0);
+  if (k > 5) rb.w = lv(prevL, p + int2(7, 0), m);
+  if (k > 6) rc.x = lv(prevL, p + int2(8, 0), m);
+  if (k > 7) rc.y = lv(prevL, p + int2(9, 0), m);
+}
+
+void accRowSad3(inout float3 sb, float4 cra, float4 crb, float4 ra, float4 rb, float2 rc, int k) {
+  sb += abs(cra.x - float3(ra.x, ra.y, ra.z));
+  sb += abs(cra.y - float3(ra.y, ra.z, ra.w));
+  sb += abs(cra.z - float3(ra.z, ra.w, rb.x));
+  sb += abs(cra.w - float3(ra.w, rb.x, rb.y));
+  sb += abs(crb.x - float3(rb.x, rb.y, rb.z));
+  if (k > 5) sb += abs(crb.y - float3(rb.y, rb.z, rb.w));
+  if (k > 6) sb += abs(crb.z - float3(rb.z, rb.w, rc.x));
+  if (k > 7) sb += abs(crb.w - float3(rb.w, rc.x, rc.y));
+}
+
+void boxCost(int2 lo, int k, int2 c, int2 m, out float3 sb0, out float3 sb1, out float3 sb2) {
+  sb0 = float3(0.0, 0.0, 0.0);
+  sb1 = float3(0.0, 0.0, 0.0);
+  sb2 = float3(0.0, 0.0, 0.0);
+  int2 pb = lo + c - 1;
+  float4 r0a, r0b, r1a, r1b;
+  float2 r0c, r1c;
+  loadPrevRow(pb, k, m, r0a, r0b, r0c);
+  loadPrevRow(pb + int2(0, 1), k, m, r1a, r1b, r1c);
+  [loop] for (int y = 0; y < 8; ++y) {
+    if (y >= k) {
+      break;
+    }
+    float4 r2a, r2b;
+    float2 r2c;
+    loadPrevRow(pb + int2(0, y + 2), k, m, r2a, r2b, r2c);
+    int2 cp = lo + int2(0, y);
+    float4 cra = float4(lv(curL, cp, m), lv(curL, cp + int2(1, 0), m), lv(curL, cp + int2(2, 0), m), lv(curL, cp + int2(3, 0), m));
+    float4 crb = float4(lv(curL, cp + int2(4, 0), m), 0.0, 0.0, 0.0);
+    if (k > 5) crb.y = lv(curL, cp + int2(5, 0), m);
+    if (k > 6) crb.z = lv(curL, cp + int2(6, 0), m);
+    if (k > 7) crb.w = lv(curL, cp + int2(7, 0), m);
+    accRowSad3(sb0, cra, crb, r0a, r0b, r0c, k);
+    accRowSad3(sb1, cra, crb, r1a, r1b, r1c, k);
+    accRowSad3(sb2, cra, crb, r2a, r2b, r2c, k);
+    r0a = r1a;
+    r0b = r1b;
+    r0c = r1c;
+    r1a = r2a;
+    r1b = r2b;
+    r1c = r2c;
+  }
+}
+
+void evalRow3(int2 c, int oy, float3 sb, float area, float lamL, inout float best, inout int2 bv) {
+  int2 d0 = c + int2(-1, oy);
+  float s0 = sb.x / area + lamL * (abs(d0.x) + abs(d0.y));
+  if (s0 < best) {
+    best = s0;
+    bv = d0;
+  }
+  int2 d1 = c + int2(0, oy);
+  float s1 = sb.y / area + lamL * (abs(d1.x) + abs(d1.y));
+  if (s1 < best) {
+    best = s1;
+    bv = d1;
+  }
+  int2 d2 = c + int2(1, oy);
+  float s2 = sb.z / area + lamL * (abs(d2.x) + abs(d2.y));
+  if (s2 < best) {
+    best = s2;
+    bv = d2;
+  }
 }
 
 // ---------------------------------------------------------------- cs_search（L3 窮舉；groupshared 磚）
@@ -163,6 +288,12 @@ void cs_refine(uint3 id : SV_DispatchThreadID) {
   int nbCount = (flags & 1u) != 0 ? 9 : 1;
   float best = 1e9;
   int2 bv = int2(0, 0);
+  // §FLAT-MV-DEDUP（移植自 Linux flat_mv_refine.comp）：中心跟前面某個鄰格相同時，九個候選的代價
+  // 與之前完全一樣，比較是嚴格 <，跳過結果逐位元不變。用純量變數取代陣列，避免 FXC 配成 indexableTemp。
+  int2 s0 = int2(0, 0), s1 = int2(0, 0), s2 = int2(0, 0), s3 = int2(0, 0);
+  int2 s4 = int2(0, 0), s5 = int2(0, 0), s6 = int2(0, 0), s7 = int2(0, 0);
+  int nSeen = 0;
+  float area = (float)(k * k);
   // 候選順序跟原型一樣：自己、再 8 個鄰格（dy、dx 由 −1 到 1，跳過 0,0）；原型用 roll（邊界繞回），這裡夾在邊界
   [loop] for (int n = 0; n < nbCount; ++n) {
     int2 nb;
@@ -176,16 +307,31 @@ void cs_refine(uint3 id : SV_DispatchThreadID) {
     // roll(shifts=(dy,dx)) 之後 (i,j) 的值＝原本 (i−dy, j−dx)
     float2 cv = coarseIn.Load(int3(clamp(self - nb, int2(0, 0), cg), 0));
     int2 c = int2(round(cv / scale));
-    for (int oy = -1; oy <= 1; ++oy) {
-      for (int ox = -1; ox <= 1; ++ox) {
-        int2 d = c + int2(ox, oy);
-        float s = winCost(lo, k, d, m) + lamL * (abs(d.x) + abs(d.y));
-        if (s < best) {
-          best = s;
-          bv = d;
-        }
-      }
+    bool sameCenter = (nSeen > 0 && all(s0 == c)) ||
+                      (nSeen > 1 && all(s1 == c)) ||
+                      (nSeen > 2 && all(s2 == c)) ||
+                      (nSeen > 3 && all(s3 == c)) ||
+                      (nSeen > 4 && all(s4 == c)) ||
+                      (nSeen > 5 && all(s5 == c)) ||
+                      (nSeen > 6 && all(s6 == c)) ||
+                      (nSeen > 7 && all(s7 == c));
+    if (sameCenter) {
+      continue;
     }
+    if (nSeen == 0) s0 = c;
+    else if (nSeen == 1) s1 = c;
+    else if (nSeen == 2) s2 = c;
+    else if (nSeen == 3) s3 = c;
+    else if (nSeen == 4) s4 = c;
+    else if (nSeen == 5) s5 = c;
+    else if (nSeen == 6) s6 = c;
+    else if (nSeen == 7) s7 = c;
+    ++nSeen;
+    float3 sb0, sb1, sb2;
+    boxCost(lo, k, c, m, sb0, sb1, sb2);
+    evalRow3(c, -1, sb0, area, lamL, best, bv);
+    evalRow3(c,  0, sb1, area, lamL, best, bv);
+    evalRow3(c,  1, sb2, area, lamL, best, bv);
   }
   vecOut[id.xy] = float2(bv) * scale;
   costOut[id.xy] = best;
@@ -273,7 +419,13 @@ float2 nb1Post(int2 id, int2 gOut, int K, int2 gm, int2 whm) {
   int cell = K * 8;
   int2 center = id * cell + cell / 2;
   int2 lo = center / 2 - 4;
-  float ownC = winCost(lo, 8, int2(round(own / 2.0)), whm);
+  // §FLAT-MV-DEDUP（移植自 Linux flat_mv_pack.comp）：候選換算成整數位移後與自己或較早的鄰格相同時，
+  // 代價必然相同且比較是嚴格 <，跳過結果逐位元不變。用純量變數取代陣列，避免 FXC 配成 indexableTemp。
+  int2 ownD = int2(round(own / 2.0));
+  int2 t0 = ownD, t1 = int2(0, 0), t2 = int2(0, 0), t3 = int2(0, 0);
+  int2 t4 = int2(0, 0), t5 = int2(0, 0), t6 = int2(0, 0), t7 = int2(0, 0);
+  int nTried = 1;
+  float ownC = winCost(lo, 8, ownD, whm);
   float bestC = ownC;
   float2 bestV = own;
   [loop] for (int n = 0; n < 8; ++n) {
@@ -284,7 +436,27 @@ float2 nb1Post(int2 id, int2 gOut, int K, int2 gm, int2 whm) {
       continue;
     }
     float2 candV = nb1Packed(nid, K, gm);
-    float candC = winCost(lo, 8, int2(round(candV / 2.0)), whm);
+    int2 candD = int2(round(candV / 2.0));
+    bool again = all(t0 == candD) ||
+                 (nTried > 1 && all(t1 == candD)) ||
+                 (nTried > 2 && all(t2 == candD)) ||
+                 (nTried > 3 && all(t3 == candD)) ||
+                 (nTried > 4 && all(t4 == candD)) ||
+                 (nTried > 5 && all(t5 == candD)) ||
+                 (nTried > 6 && all(t6 == candD)) ||
+                 (nTried > 7 && all(t7 == candD));
+    if (again) {
+      continue;
+    }
+    if (nTried == 1) t1 = candD;
+    else if (nTried == 2) t2 = candD;
+    else if (nTried == 3) t3 = candD;
+    else if (nTried == 4) t4 = candD;
+    else if (nTried == 5) t5 = candD;
+    else if (nTried == 6) t6 = candD;
+    else if (nTried == 7) t7 = candD;
+    ++nTried;
+    float candC = winCost(lo, 8, candD, whm);
     if (candC < bestC) {
       bestC = candC;
       bestV = candV;

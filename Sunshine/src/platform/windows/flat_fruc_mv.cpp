@@ -78,6 +78,7 @@ namespace platf::dxgi {
     rel(cs_final_);
     rel(cs_pack_);
     rel(cb_);
+    rel(samp_);
     for (int i = 0; i < 3; ++i) {
       rel(ts_disjoint_[i]);
       rel(ts_begin_[i]);
@@ -155,6 +156,19 @@ namespace platf::dxgi {
     bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(dev_->CreateBuffer(&bd, nullptr, &cb_))) {
+      return false;
+    }
+    // §FLAT-MV-GATHER：winCost 的 GatherRed 用點取樣＋CLAMP，邊界行為與 clamp(p, 0, m) 再 Load 一致
+    D3D11_SAMPLER_DESC sd {};
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sd.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.MaxAnisotropy = 1;
+    sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    sd.MinLOD = 0;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    if (FAILED(dev_->CreateSamplerState(&sd, &samp_))) {
       return false;
     }
     D3D11_QUERY_DESC qd {};
@@ -276,14 +290,17 @@ namespace platf::dxgi {
     };
     ID3D11ShaderResourceView *null_srv[3] = {};
     ID3D11UnorderedAccessView *null_uav[2] = {};
+    ID3D11SamplerState *null_samp[1] = {};
     auto dispatch = [&](ID3D11ComputeShader *cs, ID3D11ShaderResourceView *const *srvs, UINT nsrv, ID3D11UnorderedAccessView *const *uavs, UINT nuav, UINT gx, UINT gy) {
       ctx_->CSSetShader(cs, nullptr, 0);
       ctx_->CSSetConstantBuffers(0, 1, &cb_);
+      ctx_->CSSetSamplers(0, 1, &samp_);
       ctx_->CSSetShaderResources(0, nsrv, srvs);
       ctx_->CSSetUnorderedAccessViews(0, nuav, uavs, nullptr);
       ctx_->Dispatch(gx, gy, 1);
       ctx_->CSSetShaderResources(0, 3, null_srv);
       ctx_->CSSetUnorderedAccessViews(0, 2, null_uav, nullptr);
+      ctx_->CSSetSamplers(0, 1, null_samp);
     };
     auto groups = [](int n) {
       return (UINT) ((n + 7) / 8);

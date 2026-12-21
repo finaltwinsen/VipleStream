@@ -94,6 +94,7 @@ namespace platf::dxgi {
     ID3D11ComputeShader *cs_final_ = nullptr;
     ID3D11ComputeShader *cs_pack_ = nullptr;
     ID3D11Buffer *cb_ = nullptr;
+    ID3D11SamplerState *samp_ = nullptr;  // §FLAT-MV-GATHER：GatherRed 用的點取樣＋CLAMP 取樣器
 
     level_t lv_[4];  // L1（1/2）、L2（1/4）、L3（1/8）、L4（1/16）
     // 向量（全解析度像素）：[0]＝L4（1/16 網格）、[1]～[3]＝L3／L2／L1（1/8 網格）、[4]＝次像素

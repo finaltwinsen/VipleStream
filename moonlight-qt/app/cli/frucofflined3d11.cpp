@@ -114,6 +114,7 @@ struct ServerMv {
     ID3D11DeviceContext* ctx = nullptr;
     ComPtr<ID3D11ComputeShader> csLuma, csDown, csSearch, csRefine, csFinal, csPack;
     ComPtr<ID3D11Buffer> cb;
+    ComPtr<ID3D11SamplerState> samp;  // §FLAT-MV-GATHER：GatherRed 用的點取樣＋CLAMP 取樣器
     struct Lv { ComPtr<ID3D11Texture2D> t[2]; ComPtr<ID3D11ShaderResourceView> s[2]; ComPtr<ID3D11UnorderedAccessView> u[2]; int w = 0, h = 0; } lv[4];
     ComPtr<ID3D11Texture2D> vt[5]; ComPtr<ID3D11ShaderResourceView> vs[5]; ComPtr<ID3D11UnorderedAccessView> vu[5];
     ComPtr<ID3D11Texture2D> cost, q, qst, costSt; ComPtr<ID3D11UnorderedAccessView> costU, qU;
@@ -150,6 +151,15 @@ struct ServerMv {
         if (!csLuma || !csDown || !csSearch || !csRefine || !csFinal || !csPack) return false;
         D3D11_BUFFER_DESC bd = {}; bd.ByteWidth = sizeof(CB); bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         if (FAILED(dev->CreateBuffer(&bd, nullptr, &cb))) return false;
+        // §FLAT-MV-GATHER：winCost 的 GatherRed 用點取樣＋CLAMP，邊界行為與 clamp(p, 0, m) 再 Load 一致
+        D3D11_SAMPLER_DESC smp = {};
+        smp.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+        smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        smp.MaxAnisotropy = 1;
+        smp.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        smp.MinLOD = 0;
+        smp.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(dev->CreateSamplerState(&smp, &samp))) return false;
         int lw = w / 2, lh = h / 2;
         for (auto& l : lv) {
             l.w = lw; l.h = lh;
@@ -178,10 +188,11 @@ struct ServerMv {
         if (failed) return;
         std::vector<ID3D11ShaderResourceView*> sv(s); std::vector<ID3D11UnorderedAccessView*> uv(u);
         ctx->CSSetShader(cs, nullptr, 0); ctx->CSSetConstantBuffers(0, 1, cb.GetAddressOf());
+        ctx->CSSetSamplers(0, 1, samp.GetAddressOf());
         ctx->CSSetShaderResources(0, (UINT)sv.size(), sv.data()); ctx->CSSetUnorderedAccessViews(0, (UINT)uv.size(), uv.data(), nullptr);
         ctx->Dispatch((nx + 7) / 8, (ny + 7) / 8, 1);
-        ID3D11ShaderResourceView* ns[3] = {}; ID3D11UnorderedAccessView* nu[2] = {};
-        ctx->CSSetShaderResources(0, 3, ns); ctx->CSSetUnorderedAccessViews(0, 2, nu, nullptr);
+        ID3D11ShaderResourceView* ns[3] = {}; ID3D11UnorderedAccessView* nu[2] = {}; ID3D11SamplerState* nsmp[1] = {};
+        ctx->CSSetShaderResources(0, 3, ns); ctx->CSSetUnorderedAccessViews(0, 2, nu, nullptr); ctx->CSSetSamplers(0, 1, nsmp);
     }
     // 回傳 true＝有向量（有上一張）
     bool run(ID3D11ShaderResourceView* frame) {
