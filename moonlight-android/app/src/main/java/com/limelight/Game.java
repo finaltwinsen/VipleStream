@@ -61,6 +61,7 @@ import com.limelight.utils.StreamRefreshRate;
 import com.limelight.utils.UiHelper;
 import com.limelight.vr.QxrNative;
 import com.limelight.vr.QxrVideoTest;
+import com.limelight.vr.VrNotice;
 import com.limelight.vr.VrStreamDefaults;
 
 import android.annotation.SuppressLint;
@@ -143,7 +144,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class Game extends Activity implements SurfaceHolder.Callback,
         OnGenericMotionListener, OnTouchListener, NvConnectionListener, EvdevListener,
         OnSystemUiVisibilityChangeListener, GameGestures, StreamView.InputCallbacks,
-        PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener {
+        PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener,
+        QxrNative.SessionListener {
     // 記錄目前是否有串流正在進行（供自我更新程式 AppUpdater 檢查）
     private static volatile boolean sIsStreaming = false;
     // 上一場的 onDestroy 常排在新一場的 onCreate 之後（結束後馬上再開），舊的不可以清掉新的狀態。只在主執行緒用
@@ -348,6 +350,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private String vrMotion = "sine";
     private VrLaunchConfig vrLaunch;
     private long vrEmuHandle;
+    // §VR-NOTICE：host 的提示在 message sink 執行緒進來，短時間內同一則只 Toast 一次。
+    private final VrNotice.Deduper vrNoticeDedup = new VrNotice.Deduper();
     // §QXR-VIDEO-TEST：開發用。解碼輸出改進 native 的 AImageReader→Vulkan，驗 Quest 的影像路徑；一般串流永遠是 0。
     private long qxrVideoTestHandle;
     private boolean vrEmuReleased;
@@ -1220,6 +1224,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 else {
                     LimeLog.info("[VIPLE-QXR-EMU] emulation handle=" + vrEmuHandle);
                 }
+            }
+            if (vrEmuHandle != 0) {
+                QxrNative.setListener(vrEmuHandle, this);
             }
         }
 
@@ -6637,6 +6644,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         final long handle = vrEmuHandle;
         vrEmuHandle = 0;
+        if (handle != 0) {
+            QxrNative.setListener(handle, null);
+        }
         Runnable shutdown = new Runnable() {
             @Override
             public void run() {
@@ -7558,10 +7568,50 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         vrEmuReleased = true;
         if (vrEmuHandle != 0 && QxrNative.isAvailable()) {
+            QxrNative.setListener(vrEmuHandle, null);
             QxrNative.nativeEmuStop(vrEmuHandle);
             QxrNative.nativeEmuDestroy(vrEmuHandle);
             vrEmuHandle = 0;
         }
+    }
+
+    // §VR-NOTICE：QxrNative.SessionListener 的回呼執行緒是 native message sink，先回主執行緒再碰 View／Toast。
+    @Override
+    public void onSessionEnded(int reason) {
+        LimeLog.info("[VIPLE-QXR-EMU] onSessionEnded ignored reason=" + reason);
+    }
+
+    @Override
+    public void onVrServerError(int code) {
+        LimeLog.info("[VIPLE-QXR-EMU] onVrServerError ignored code=" + code);
+    }
+
+    // §VR-NOTICE：Game 的 vr_emulate／glasses_vr 是 VR 場次，會收到 host 的 0x0A 提示。
+    // 與 VrStreamActivity 共用 VrNotice 的文字對照；不認得的 code 只記 log，不可當成場次結束。
+    @Override
+    public void onVrNotice(int code, int reason) {
+        final int textRes = VrNotice.textRes(code, reason);
+        if (textRes == 0) {
+            LimeLog.info("[VIPLE-VR-NOTICE] unknown code=" + code + " reason=" + reason);
+            return;
+        }
+        final int reasonRes = VrNotice.reasonRes(code, reason);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                long nowMs = System.nanoTime() / 1000000L;
+                if (!vrNoticeDedup.accept(code, reason, nowMs)) {
+                    return;
+                }
+                String text = reasonRes != 0
+                        ? getString(textRes, getString(reasonRes))
+                        : getString(textRes);
+                Toast.makeText(Game.this, text, Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     // §FRUC-FULLFPS-ANDROID：送 /launch 前判斷補幀確定起不來的原因；可以試時回 null。純判斷在 FrucStartupPolicy。

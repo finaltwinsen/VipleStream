@@ -188,6 +188,18 @@ public class RelayClient {
     public static String httpProxy(String relayUrl, String psk,
                                    String serverUuid, String path, int timeoutMs,
                                    LimelightCryptoProvider crypto) {
+        return httpProxy(relayUrl, psk, serverUuid, path, timeoutMs, crypto, null);
+    }
+
+    /**
+     * §T59：outTlsVerified（選填）在回應成功時寫入這條 relay 連線是不是通過 RelayTls 驗證的 wss。
+     */
+    public static String httpProxy(String relayUrl, String psk,
+                                   String serverUuid, String path, int timeoutMs,
+                                   LimelightCryptoProvider crypto, boolean[] outTlsVerified) {
+        if (outTlsVerified != null) {
+            outTlsVerified[0] = false;
+        }
         if (relayUrl == null || relayUrl.isEmpty() ||
                 serverUuid == null || serverUuid.isEmpty()) {
             return null;
@@ -276,6 +288,9 @@ public class RelayClient {
             String finalPath = path;
             if (nonce == null || nonce.isEmpty()) {
                 if (path.startsWith("/serverinfo")) {
+                    if (outTlsVerified != null) {
+                        outTlsVerified[0] = useTls;
+                    }
                     return info.body;  // 舊版 host：這份就是完整版
                 }
                 Log.w(TAG, "[VIPLE-RELAY-AUTH] host did not offer a relay nonce (older host); sending the request unsigned");
@@ -299,7 +314,13 @@ public class RelayClient {
             if (resp.status == 401) {
                 Log.w(TAG, "[VIPLE-RELAY-AUTH] host rejected the relay request signature");
             }
-            return (resp.status == 200) ? resp.body : null;
+            if (resp.status == 200) {
+                if (outTlsVerified != null) {
+                    outTlsVerified[0] = useTls;
+                }
+                return resp.body;
+            }
+            return null;
 
         } catch (Exception e) {
             Log.w(TAG, "httpProxy failed: " + e.getMessage());

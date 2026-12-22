@@ -113,6 +113,15 @@ public final class QxrNative {
     // §QUEST-VR：native 回呼只帶 handle，沒有 Activity。同一時間只留一筆，用 handle 對上。
     public static void setListener(long handle, SessionListener sessionListener) {
         synchronized (LISTENER_LOCK) {
+            if (sessionListener == null) {
+                // §VR-NOTICE：舊 Activity 的 onDestroy 可能排在新的一場之後；只清自己的 handle，
+                // 不可把新的一場已經登記好的 listener 清掉。
+                if (listenerHandle == handle) {
+                    listenerHandle = 0;
+                    listener = null;
+                }
+                return;
+            }
             listenerHandle = handle;
             listener = sessionListener;
         }

@@ -87,3 +87,28 @@ static inline int quicPinHandshakeAcceptable(QUIC_PIN_STATE state, int verifiedM
 {
     return state == QUIC_PIN_NONE || verifiedMatch != 0;
 }
+
+// §QUIC-PIN（T59）：指紋是從哪條通道拿到的、能不能採信。
+// 直連的 /launch、/resume 走已配對的雙向 TLS，一定可信；經中繼時指紋在 relay 轉回的回應裡，
+// 只有那條通道是驗證過的 wss（RelayTls 的系統信任或釘選）才可信。relay PSK 不算：它只驗證註冊的身分，
+// 明文 ws 上的人照樣能改回應裡的指紋。
+typedef enum {
+    QUIC_PIN_CHANNEL_DIRECT = 0,
+    QUIC_PIN_CHANNEL_RELAY_VERIFIED = 1,
+    QUIC_PIN_CHANNEL_RELAY_UNVERIFIED = 2,
+} QUIC_PIN_CHANNEL;
+
+static inline QUIC_PIN_CHANNEL quicPinChannel(int viaRelay, int relayTlsVerified)
+{
+    if (!viaRelay) {
+        return QUIC_PIN_CHANNEL_DIRECT;
+    }
+    return relayTlsVerified
+               ? QUIC_PIN_CHANNEL_RELAY_VERIFIED
+               : QUIC_PIN_CHANNEL_RELAY_UNVERIFIED;
+}
+
+static inline int quicPinChannelTrusted(QUIC_PIN_CHANNEL channel)
+{
+    return channel != QUIC_PIN_CHANNEL_RELAY_UNVERIFIED;
+}

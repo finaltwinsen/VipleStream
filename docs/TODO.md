@@ -28,7 +28,6 @@
   吃滿顯示卡的遊戲核對期間幀間隔約 1.7 倍（兩次後自動停）。開關是 `kDualVerifyActs`，要連 `test_vr_dualgpu_exclude.cpp` 的 ShippedSwitchStillRecordsOnly 一起改。
 - **兩張卡分工很少的遊戲** — 三類：先畫進中間貼圖、最後才貼到眼睛貼圖的（Premium Bowling、Tilt Brush）；兩眼並排畫在同一張的 Unreal 遊戲（Moss 兩款，第二張卡只分擔右眼擷取與編碼）；
   傳統 render pass 帶 multiview 的原生 Vulkan 遊戲。先量：`dual-test.conf` 的 `layer_extra = VIPLE_MIRROR_MVS=2` 看 `MVS-STAT`。
-- **原生 Android client 沒有「中途改一張卡」的提示（notice 6）** — Quest 版已有顯示；原生 Android 目前仍沒有任何 notice 的顯示管道（狀態碼 23／24／25 已補）。
 
 ### 主機（Sunshine）
 
@@ -42,14 +41,11 @@
 
 - **picoquic fork 分開計數純 ACK 逾時** — 現在由 client 在 prepare 前後數待確認清單（`QuicAckOnlyWatch.h`）。下次要動 fork 並重建 Android 程式庫時，改由 picoquic 直接提供；
   server 端 §Q-STICKY-ESCAPE 用同一組含純 ACK 的計數，屆時一起改。
-- **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — M17 在 `stream.cpp` 的真正回滾；每個 peer 的憑證 challenge 與 UDP side token（要改協定）；代理 /cancel 5 秒逾時回 500；
-  經中繼啟動時不讀憑證指紋（§QUIC-PIN）；檔案分享的同磁碟 rename、計數、resolve、讀檔與 mkdir 仍用路徑操作。
+- **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — M17 在 `stream.cpp` 的真正回滾；每個 peer 的憑證 challenge 與 UDP side token（要改協定）；檔案分享的計數、resolve 與讀檔仍用路徑操作（改名與建資料夾已改）。
 - **`/launch` 立刻回 UnknownNetworkError（LD-020 的另一種模式）** — 原因未定，錯誤行已加 `[VIPLE-HTTP] httpStatus／encrypted／detail`；等 log 帶回這些欄位後才能修。
 
 ### Qt client（Windows／Linux／頭盔）
 
-- **半速補幀時頭盔顯示晶片被調到低時脈** — 頭盔的顯示晶片負載不到九成就降頻，補幀時在 500～903 MHz 之間跳：合成一格的時間同一場從 5 ms 變成 8～9 ms，超過 144 Hz 的一格（6.94 ms），
-  慢的時候只補得到七到九成。影像接收、解碼與主機端都正常。SteamVR 的 OpenXR 不支援效能等級擴充；先評估 SteamOS 的效能等級設定（全機設定，場次結束與當掉都要能還原，flatpak 還要開權限），或把合成工作再減輕。
 - **單顯卡補幀：細線斷續** — 傾印看到球網上緣與桌面中線有斷續。傾印時頭盔不走「直接使用主機向量」的路徑，要先確認正式路徑是否也有。
 - **音訊佇列卡住時自救（LD-038／LD-007）** — 沒做，等新狀態的外部資料。
 - **VR 啟動時間剩下能省的** — 點遊戲到能玩約 10 秒，主要是主機起遊戲 6.4～7 秒（Steam 步驟與遊戲自己載入，改不了）。介面與串流改成同一行程還能省約 1 秒，
@@ -69,13 +65,13 @@
 
 ### 頭盔＋Windows 主機
 - **上一場晚開的遊戲帶起 SteamVR，下一場不再退成單顯卡（2.1.114）** — 開場前先收掉它；使用者自己開的 SteamVR 不動。要 Steam 正在更新遊戲時退出才碰得到，兩次刻意提早結束都沒重現。驗：log 有 `steamvr left over from an earlier launch: stopped` 且維持雙顯卡。
-- **頭盔狀態面板說出不順的原因（§VR-HUD，2.1.117）** — 正常、丟包、主機變慢都在頭盔上判對。差：自動半速開著時同樣三種情況；「頭盔處理不及」沒有實際造成過；配戴時看得懂、不擋視線。
+- **Android 眼鏡 VR 場次顯示主機的提示（2.1.118）** — 只有 `vr_emulate` 與眼鏡場次收得到（平面場次主機不送）。驗：讓主機送一則提示，畫面跳出文字；結束時不當掉。
+- **頭盔狀態面板說出不順的原因（§VR-HUD，2.1.117）** — 正常、丟包、主機變慢都在頭盔上判對。差：「頭盔處理不及」沒有實際造成過；配戴時看得懂、不擋視線。
 - **Steam 卡在沒人回應的對話框之後自己恢復（§VR-HOLD-STALE，2.1.81）** — 帳號被別台機器佔用的對話框留著，Steam 之後就不處理新的啟動；下一次啟動 20 秒沒反應時會把 Steam 重開一次再送（只做 Windows）。
   差：真的卡住時的恢復（要另一台用同一個帳號開著遊戲）；重開途中從頭盔取消。
 - **Steam 載入著 VR runtime 檔時的自我更新（2.1.107／2.1.112）** — 只有 Steam 用戶端佔用時改成就地替換，其他行程佔用就中止並回滾（兩種都在主機上跑過）。差：2.1.112 改用 Restart Manager 查佔用者之後，「真的是 Steam 佔用」還沒遇到；NSIS 安裝程式遇到同樣情況。
 - **重啟遊戲的空檔不再觸發半速（§VR-RATE-AUTO，2.1.102）** — 真頭盔注入重現過：退回單顯卡後維持 144 Hz。差：頭盔真的提出降速時，主機端的兩道保險（`ignored auto-down`、`reset to full rate after relaunch`）；配戴確認。
 - **頭盔效能資訊常駐、固定在視野中下方（§VR-HUD，2.1.102）** — 設定開著就一直顯示（資料舊了保留最後一筆並標示、系統提示短暫出現不消失、貼圖上傳失敗會持續重試），位置改成頭部鎖定、水平正中、往下約 13.5 度、距離 1.8 m。差配戴確認：位置與字的大小是否合適、是否擋到球桌。
-- **自動喚醒在主機清單送喚醒封包（§AUTO-WAKE，2.1.102）** — 頭盔已看到第一輪輪詢就送出。差：host 真的睡著時打開頭盔的主機清單，不用點就醒。
 - **相位鎖定的估相位方法（§VR-LATCH-CENTER，2.1.79）** — 兩台主機、單雙顯卡、全速與半速都量過，晚到大幅減少（雙顯卡全速持平）。差：配戴感受。
 
 - **Windows 雙顯卡時遊戲裡的影片不見（§VR-DXVK-SHARE）** — 自建 DXVK 2.1.69 起隨主機出貨；Pixel Dungeon VR 的影片兩眼都看得到了。差：PowerBeatsVR 進到有影片的畫面；CarX 的影片（要使用者自己開）。
@@ -145,6 +141,7 @@
 - **client 審查修正：QUIC 輸入** — 跑一場用 QUIC 送輸入的場次，主機 `[VIPLE-INPUT-*]` 不可遺失或亂序。
 - **12-14 獨立審查修正（§REVIEW-1214）** — 改幀率時編碼器建不起來要退回上一個幀率、TCP／TLS 半開時中繼不可卡死。差：改幀率退回路徑（FPS-FALLBACK）、非 pcvr 的 VR 場次、relay 執行緒自己卡在 send、TLS 半開，都沒跑過；Linux 建置。
 - **經中繼串流（§RELAY-PLAN）** — 只在開發機的本機迴路驗過。差：對 Windows 主機跑一場；經外網 WebSocket（Cloudflare）加動態畫面、高碼率看丟幀。
+- **經中繼結束遊戲與核對 QUIC 憑證（2.1.118）** — `/launch`、`/resume`、`/cancel` 改在背景等 30 秒；中繼有 TLS 時照樣核對指紋。只有單元測試。驗：經中繼結束一款收很慢的 VR 遊戲不可報失敗，期間另一台查主機狀態要有回應；`wss` 中繼開場 log 有 `using the fingerprint from the relay response`。
 - **2D 游標與鍵盤** — 驗：游標的 I 形、在螢幕邊緣、HDR 下的樣子；頭盔鍵盤中英切換。
 - **介面翻譯補齊** — Android 的日、韓、德設定頁已在實機看過；兩輪稽核的譯文 2.1.72 已併入。差：Qt 其他語系的 VR 卡住提示與 `vr_launch_*` 對話框。
 - **拿掉 DirectML 補幀（§NO-DML）** — 設定頁已看過。差：用選 Vulkan 的舊設定啟動，看 `[VIPLE-FRUC-MIGRATE]` 轉成 Generic；主機協力那場 24 秒因 `client_render_slow` 退回 Generic，要跟舊版對照是否既有。
@@ -340,7 +337,6 @@
 - **可攜目錄做成薄殼 .deb、AppImage 支援舊發行版** — 設計在 `docs/linux_portable_server.md`。
 - **Linux 主機的多連線** — server 端已做（§ML-LINUX）：CachyOS 常駐 server 宣告 2 個位址、單網卡 client 回歸通過。剩：兩條連線的場次（平面與 VR 各一場，`vr_multilink_fault` 斷一條不中斷），
   要有兩張網卡的 client（頭盔，或接上 Wi-Fi 的筆電）；client（Qt、頭盔、Android）的「多連線」開關。注意：同網段的雙網卡 client 兩條都配到 server 的同一個位址，server 的第二張卡不會被用到。
-- **頭盔顯示「主機忙不過來／連線中斷」的原因** — 自動半速遇到主機掉格時目前只是不降，使用者看不出是主機還是線路的問題。
 - **Linux client 的 `-O3 -flto` 從未生效** — qmake 的 `force_debug_info` 讓 release 實際是 `-O2 -g`；改了會動到已出貨 AppImage 的程式碼產生，要先量效益。背景在 `docs/steam_frame_client.md` §4。
 - **VR 介面與桌面串流的鍵盤也能拖動** — 現在跟著螢幕面板擺；要加白條與射線命中，範圍較大。
 - **VR 的 AV1** — 參考幀失效交給 NVENC（不必送關鍵幀的恢復幀）、解碼器長時間沒進展時重建解碼器。

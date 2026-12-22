@@ -35,15 +35,17 @@ public:
      * @param serverUuid  Target server UUID
      * @param path        HTTP path (e.g. "/serverinfo?uniqueid=xxx")
      * @param timeoutMs   Timeout
+     * @param relayTlsVerified 選填：回應成功時寫入這條 relay 連線是不是通過 RelayTls 驗證的 wss
      * @return HTTP response body (empty on failure)
      */
     static QString httpProxy(const QString &relayUrl, const QString &relayPsk,
                              const QString &serverUuid, const QString &path,
-                             int timeoutMs = 8000);
+                             int timeoutMs = 8000, bool *relayTlsVerified = nullptr);
 
     /**
      * §REVIEW-1213 RELAY-QUIT：經 relay 結束 host 上正在跑的 app（/cancel，再查一次 /serverinfo 確認）。
      * 只能經 relay 連到 host 時，NvHTTP::quitApp() 的直連 HTTPS 只會等到逾時。
+     * §T59：relay 代理的 /cancel 可以等 30 秒（主機收遊戲與串流），client 等更久才不會先放棄。
      */
     enum class QuitResult {
         Quit,          // host 回報已經沒有 app 在跑（或 /cancel 成功、確認用的 serverinfo 拿不到）
@@ -51,5 +53,5 @@ public:
         ProxyFailed,   // relay 或 host 沒有回應
     };
     static QuitResult quitApp(const QString &relayUrl, const QString &relayPsk,
-                              const QString &serverUuid, int timeoutMs = 10000);
+                              const QString &serverUuid, int timeoutMs = 35000);
 };

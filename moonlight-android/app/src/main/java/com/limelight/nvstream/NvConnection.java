@@ -763,8 +763,9 @@ public class NvConnection {
         LimeLog.info("[VIPLE-NAT] Direct " + verb + " failed, trying relay proxy...");
 
         String launchPath = buildRelayLaunchPath(verb, appId, ctx);
+        boolean[] relayTlsVerified = {false};
         String launchResp = RelayClient.httpProxy(ctx.relayUrl, ctx.relayPsk,
-                ctx.serverUuid, launchPath, 45000, cryptoProvider);
+                ctx.serverUuid, launchPath, 45000, cryptoProvider, relayTlsVerified);
 
         // VipleStream: /launch response contains <gamesession>, /resume contains
         // <resume>1</resume> — both have <sessionUrl0>. Check that instead of
@@ -773,6 +774,19 @@ public class NvConnection {
             // §REVIEW-1104：記錄 launch/resume 走過 relay，stop() 清掉 relayTunnel 後仍保留此旗標
             usedRelay = true;
             try {
+                // §QUIC-PIN（T59）：經中繼的 /launch、/resume 回應也帶 <VipleStreamQuicCertSha256>（已簽章的配對裝置）。
+                // 只有 relay 通道已驗證（wss 經 RelayTls）才採信；沒有驗證的明文 relay 可被改回應，
+                // 忽略指紋（維持舊主機沒給指紋的行為）。沒有這個元素也不設。
+                ctx.quicCertSha256 = null;
+                String offeredPin = extractXmlTag(launchResp, "VipleStreamQuicCertSha256");
+                String relayPin = QuicPinPolicy.selectPin(offeredPin, true, relayTlsVerified[0]);
+                if (relayPin != null) {
+                    ctx.quicCertSha256 = relayPin;
+                    LimeLog.info("[VIPLE-QUIC-PIN] using the fingerprint from the relay response (verified relay channel)");
+                } else if (offeredPin != null && !offeredPin.trim().isEmpty()) {
+                    LimeLog.warning("[VIPLE-QUIC-PIN] ignoring the fingerprint from an unverified relay response - "
+                            + "the QUIC connection stays unverified");
+                }
                 // Extract RTSP session URL from XML response
                 ctx.rtspSessionUrl = extractXmlTag(launchResp, "sessionUrl0");
 

@@ -345,7 +345,8 @@ static QString relayAuthSuffix(const QString &serverUuid, const QString &nonce, 
 
 QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
                                 const QString &serverUuid, const QString &path,
-                                int timeoutMs) {
+                                int timeoutMs, bool *relayTlsVerified) {
+    if (relayTlsVerified) *relayTlsVerified = false;
     if (relayUrl.isEmpty() || serverUuid.isEmpty()) return QString();
 
     // Reuse the same connection setup as lookup()
@@ -490,6 +491,7 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
         // §REVIEW-1215 R047：已核對新 server（Sunshine nvhttp.cpp）：/applist、/launch、/resume、/cancel 與完整 /serverinfo
         // 都要求已配對簽章，未簽章只回精簡版；剝掉 nonce 無法降級取得權限，只有舊 host 才走這條
         if (path.startsWith("/serverinfo")) {
+            if (relayTlsVerified) *relayTlsVerified = useTls;
             delete sock;
             return info;  // 舊版 server：這份就是完整版
         }
@@ -510,7 +512,11 @@ QString RelayLookup::httpProxy(const QString &relayUrl, const QString &relayPsk,
     if (status == 401) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELAY-AUTH] host rejected the relay request signature");
     }
-    return (status == 200) ? body : QString();
+    if (status == 200) {
+        if (relayTlsVerified) *relayTlsVerified = useTls;  // §T59：wss 走 RelayTls 驗過（系統信任或釘選）
+        return body;
+    }
+    return QString();
 }
 
 // §REVIEW-1213 RELAY-QUIT：只能經 relay 連到 host 時的「結束 app」。命令列 quit 原本走 NvHTTP::quitApp()（直連 HTTPS），

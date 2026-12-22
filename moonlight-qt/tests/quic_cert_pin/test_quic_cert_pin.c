@@ -59,6 +59,14 @@ int main(void)
     CHECK(quicPinHandshakeAcceptable(QUIC_PIN_PARSED, 0) == 0, "pinned but never verified (resumption): reject");
     CHECK(quicPinHandshakeAcceptable(QUIC_PIN_BAD_FORMAT, 0) == 0, "malformed: reject");
 
+    // §QUIC-PIN（T59）：經中繼拿到的指紋，通道有沒有驗證
+    CHECK(quicPinChannel(0, 0) == QUIC_PIN_CHANNEL_DIRECT, "direct is always direct");
+    CHECK(quicPinChannelTrusted(QUIC_PIN_CHANNEL_DIRECT) == 1, "direct channel is trusted");
+    CHECK(quicPinChannel(1, 0) == QUIC_PIN_CHANNEL_RELAY_UNVERIFIED, "plain relay is unverified (a PSK does not change that)");
+    CHECK(quicPinChannelTrusted(QUIC_PIN_CHANNEL_RELAY_UNVERIFIED) == 0, "unverified relay pin is not trusted");
+    CHECK(quicPinChannel(1, 1) == QUIC_PIN_CHANNEL_RELAY_VERIFIED, "wss relay is verified");
+    CHECK(quicPinChannelTrusted(QUIC_PIN_CHANNEL_RELAY_VERIFIED) == 1, "verified relay pin is trusted");
+
     if (g_fail == 0) {
         printf("quic_cert_pin PASS\n");
         return 0;

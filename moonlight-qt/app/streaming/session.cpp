@@ -43,6 +43,9 @@
 #endif
 
 #include <Limelight.h>
+#ifdef VIPLE_MPQUIC
+#include "QuicCertPin.h"  // §QUIC-PIN（T59）：經中繼的指紋可信度
+#endif
 #include "HolePunch.h"  // VipleStream: LocalControlPort global
 #include "SDL_compat.h"
 #include "utils.h"
@@ -4413,7 +4416,7 @@ private:
                     prefs->relayUrl, prefs->relayPsk,
                     computerUuid,
                     QStringLiteral("/cancel?uniqueid=0123456789ABCDEF"),
-                    8000);
+                    35000);  // §T59：主機收遊戲與串流最久 30 秒
                 if (resp.isEmpty()) {
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-NAT] Relay /cancel returned empty response");
@@ -6856,6 +6859,7 @@ bool Session::startConnectionAsync()
         // 12 秒才問一次（computermanager.cpp 的 kRelayProxyIntervalMs），快取比直連更容易過期。host 已經沒有 app 在跑時
         // /resume 回 503「No running app to resume」，下面認到就改送 /launch 一次（重試時快取仍是舊值，用旗標指定動詞）。
         bool relayResumeRetriedAsLaunch = false;
+        bool relayTlsVerified = false;  // §T59：這次 /launch、/resume 的 relay 連線是不是驗證過的 wss
     retryRelayAsLaunch:
         const bool relayResumeSent = relayCurrentGameId != 0 && !relayResumeRetriedAsLaunch;
         QString verb = relayResumeSent ? "resume" : "launch";
@@ -6883,8 +6887,8 @@ bool Session::startConnectionAsync()
         // responds 400 "An app is already running on this host" —
         // which Moonlight surfaces as "Failed to launch via relay
         // proxy". Calling /cancel first is a no-op on a clean host
-        // (200 OK) and a cleanup on a dirty one. Short 5 s timeout:
-        // /cancel only terminates local state, no encoder probe.
+        // (200 OK) and a cleanup on a dirty one.
+        // §T59：主機等遊戲結束可能超過 10 秒（relay 代理端等 30 秒），client 這裡等 35 秒才收得到結果。
         // §REVIEW-1215 H4：接回（resume）時不可先送 /cancel——主機會把正在跑的遊戲關掉，接著 /resume 回 503，
         // 這次連線失敗、沒存檔的進度也沒了。pre-cancel 只是為了 /launch 遇到「已有 app 在跑」。
         // §RESUME-STALE：由 /resume 改送的 /launch 也不送——host 剛回報沒有 app 在跑，這時再 /cancel 只可能關掉
@@ -6892,7 +6896,7 @@ bool Session::startConnectionAsync()
         if (verb == QLatin1String("launch") && !relayResumeRetriedAsLaunch) {
             QString cancelResp = RelayLookup::httpProxy(
                 m_Preferences->relayUrl, m_Preferences->relayPsk,
-                relayUuid, "/cancel", 5000);
+                relayUuid, "/cancel", 35000);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-NAT] Pre-launch /cancel sent (resp_len=%d)",
                         cancelResp.length());
@@ -6902,9 +6906,10 @@ bool Session::startConnectionAsync()
                         relayResumeRetriedAsLaunch ? "host just reported no running app" : "resume");
         }
 
+        relayTlsVerified = false;
         QString launchResp = RelayLookup::httpProxy(
             m_Preferences->relayUrl, m_Preferences->relayPsk,
-            relayUuid, launchPath, 45000); // /launch needs 30s+ (encoder probe)
+            relayUuid, launchPath, 45000, &relayTlsVerified); // /launch needs 30s+ (encoder probe)
 
         // §REVIEW-1215 R057：不修——「gamesession=0 的失敗回應被當成功」未查證；改成嚴格 XML 解析後，已發佈的
         // server 經 relay 的回應沒有實際對過，解析一失敗就會把成功的 launch／resume 判成失敗，維持原本的寬鬆判斷。
@@ -6919,6 +6924,30 @@ bool Session::startConnectionAsync()
                     okResponse ? 1 : 0);
 
         if (okResponse) {
+#ifdef VIPLE_MPQUIC
+            // §QUIC-PIN（T59）：經中繼的 /launch、/resume 回應也有 <VipleStreamQuicCertSha256>（已簽章的配對裝置）。
+            // 直連那條在下面讀；中繼這條只有 relay 通道已驗證（wss 經 RelayTls）才採信，
+            // 沒有驗證的明文 relay 可以被改回應，忽略指紋（維持舊主機沒給指紋的行為）。沒有這個元素也不記。
+            memset(m_StreamConfig.quicPeerCertSha256, 0, sizeof(m_StreamConfig.quicPeerCertSha256));
+            const QByteArray relayPin = NvHTTP::getXmlString(launchResp, "VipleStreamQuicCertSha256").trimmed().toLatin1();
+            if (!relayPin.isEmpty()) {
+                const QUIC_PIN_CHANNEL channel = quicPinChannel(1, relayTlsVerified ? 1 : 0);
+                if (quicPinChannelTrusted(channel)) {
+                    if (relayPin.size() < static_cast<qsizetype>(sizeof(m_StreamConfig.quicPeerCertSha256))) {
+                        memcpy(m_StreamConfig.quicPeerCertSha256, relayPin.constData(), static_cast<size_t>(relayPin.size()));
+                    }
+                    else {
+                        m_StreamConfig.quicPeerCertSha256[0] = '!';
+                    }
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-QUIC-PIN] using the fingerprint from the relay response (verified relay channel)");
+                }
+                else {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-QUIC-PIN] ignoring the fingerprint from an unverified relay response - the QUIC connection stays unverified");
+                }
+            }
+#endif
             rtspSessionUrl = NvHTTP::getXmlString(launchResp, "sessionUrl0");
             useRelayForStream = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,

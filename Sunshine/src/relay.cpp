@@ -17,6 +17,7 @@
 #include "nvhttp.h"
 #include "relay_auth.h"  // §RELAY-AUTH
 #include "relay_pending_flows.h"  // §REVIEW-1214 U092#3／#7
+#include "relay_proxy_policy.h"  // §T59
 #include "relay_tx_queue.h"  // §WS-LOSS-1214
 #include "rtsp.h"
 #include "stun.h"
@@ -116,6 +117,9 @@ namespace relay {
     // hang 偵測（10 秒）短得多；平常持鎖的只是一次送出，2 秒拿不到就是送出端卡住了。
     constexpr auto kSessionSendLockWait = std::chrono::seconds(2);
     Transport *g_current_transport = nullptr;
+    // §T59：背景代理工作執行緒用世代號確認回應要送的是目前這條連線（避免連線重連後指標位址重用）
+    uint64_t g_current_generation = 0;
+    uint64_t g_next_generation = 0;
 
     std::mutex g_state_mtx;
     std::map<std::string, std::function<void(udp_tunnel::Flow)>> g_pending_allocates;
@@ -622,6 +626,219 @@ namespace relay {
     return ws_send(tr, msg);
   }
 
+  // §T59：背景代理工作執行緒送回應。連線已重連或已拆掉就丟掉，不可碰舊的 Transport。
+  static bool relay_send_text_if_current(uint64_t generation, const std::string &msg) {
+    std::unique_lock<std::timed_mutex> l(g_send_mtx, std::defer_lock);
+    if (!l.try_lock_for(kSendLockWait)) {
+      BOOST_LOG(warning) << "[RELAY] relay proxy response not sent: the sender is blocked";
+      return false;
+    }
+    if (!g_current_transport || g_current_generation != generation) {
+      return false;
+    }
+    return ws_send(*g_current_transport, msg);
+  }
+
+  // §T59：/launch、/resume、/cancel 的本機 HTTP 改在背景執行緒做，relay 執行緒才能繼續回應其他 client。
+  namespace {
+    struct proxy_worker_t {
+      std::thread thread;
+      std::shared_ptr<std::atomic<bool>> done;
+    };
+    std::mutex g_proxy_workers_mtx;
+    std::vector<proxy_worker_t> g_proxy_workers;
+    constexpr std::size_t kMaxProxyWorkers = 16;
+    std::atomic<bool> g_proxy_stop {false};
+
+    void reap_finished_proxy_workers_locked() {
+      for (auto it = g_proxy_workers.begin(); it != g_proxy_workers.end();) {
+        if (it->done && it->done->load()) {
+          if (it->thread.joinable()) {
+            it->thread.join();
+          }
+          it = g_proxy_workers.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+
+    void reap_finished_proxy_workers() {
+      std::lock_guard<std::mutex> l(g_proxy_workers_mtx);
+      reap_finished_proxy_workers_locked();
+    }
+
+    bool spawn_proxy_worker(std::function<void()> fn) {
+      std::lock_guard<std::mutex> l(g_proxy_workers_mtx);
+      reap_finished_proxy_workers_locked();
+      if (g_proxy_stop.load() || g_proxy_workers.size() >= kMaxProxyWorkers) {
+        return false;
+      }
+      auto done = std::make_shared<std::atomic<bool>>(false);
+      try {
+        std::thread t([fn = std::move(fn), done]() mutable {
+          try {
+            fn();
+          } catch (...) {
+          }
+          done->store(true);
+        });
+        g_proxy_workers.push_back({std::move(t), done});
+      } catch (...) {
+        return false;
+      }
+      return true;
+    }
+
+    void stop_proxy_workers() {
+      std::vector<proxy_worker_t> workers;
+      {
+        std::lock_guard<std::mutex> l(g_proxy_workers_mtx);
+        workers.swap(g_proxy_workers);
+      }
+      for (auto &w : workers) {
+        if (w.thread.joinable()) {
+          w.thread.join();
+        }
+      }
+    }
+  }  // namespace
+
+  struct local_http_result_t {
+    int status = 500;
+    std::string body;
+  };
+
+  // 本機 nvhttp 的 HTTP GET。用短間隔的 recv 逾時輪詢停止旗標，服務關閉時最多 200 ms 就回來。
+  static local_http_result_t local_http_get(const std::string &path, const std::string &relayClientUuid,
+                                            int timeoutMs, const std::function<bool()> &stopping) {
+    local_http_result_t out;
+    uint16_t localPort = net::map_port(0);
+    SOCKET localSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (localSock == INVALID_SOCKET) {
+      return out;
+    }
+#ifdef _WIN32
+    DWORD tv = 200;
+    setsockopt(localSock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+#else
+    struct timeval tv = {0, 200000};
+    setsockopt(localSock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
+    struct sockaddr_in localAddr = {};
+    localAddr.sin_family = AF_INET;
+    localAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    localAddr.sin_port = htons(localPort);
+    if (::connect(localSock, (struct sockaddr *)&localAddr, sizeof(localAddr)) != 0) {
+      out.status = 502;
+      out.body = "connection to local sunshine failed";
+      closesocket(localSock);
+      return out;
+    }
+
+    // §REVIEW-1127 web_sec #7：帶行程內的隨機 token。nvhttp 的 HTTP 本機端點（/applist、/launch、/resume、/cancel）
+    // 只認這個 token，主機上的網頁（no-cors <img>／fetch 帶不了自訂標頭）與其他程式就打不進來。
+    std::string httpReq = "GET " + path + " HTTP/1.0\r\nHost: localhost\r\nX-Viple-Relay: " + http::local_proxy_token() + "\r\n";
+    if (!relayClientUuid.empty()) {
+      // §RELAY-AUTH：上面驗過簽章的配對裝置（uuid 來自配對清單，不是 client 送來的字串）
+      httpReq += std::string(relay_auth::kClientHeader) + ": " + relayClientUuid + "\r\n";
+    }
+    httpReq += "Connection: close\r\n\r\n";
+    ::send(localSock, httpReq.c_str(), (int)httpReq.size(), kSendNoSigpipe);
+
+    std::string rawResp;
+    char buf[65536];
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+    bool stopped = false;
+    for (;;) {
+      if (stopping()) {
+        stopped = true;
+        break;
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        break;
+      }
+      int n = ::recv(localSock, buf, sizeof(buf) - 1, 0);
+      if (n > 0) {
+        rawResp.append(buf, n);
+        continue;
+      }
+      if (n == 0) {
+        break;
+      }
+      bool retry = false;
+#ifdef _WIN32
+      const int e = WSAGetLastError();
+      retry = (e == WSAETIMEDOUT || e == WSAEWOULDBLOCK || e == WSAEINTR);
+#else
+      retry = (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+#endif
+      if (!retry) {
+        break;
+      }
+    }
+    closesocket(localSock);
+    if (stopped) {
+      out.status = 503;
+      out.body = "server stopping";
+      return out;
+    }
+
+    auto headerEnd = rawResp.find("\r\n\r\n");
+    if (headerEnd != std::string::npos) {
+      auto statusPos = rawResp.find(" ");
+      if (statusPos != std::string::npos)
+        try { out.status = std::stoi(rawResp.substr(statusPos + 1, 3)); } catch (...) { out.status = 500; }
+      out.body = rawResp.substr(headerEnd + 4);
+    }
+    return out;
+  }
+
+  static std::string escape_proxy_id(const std::string &in) {
+    std::string out;
+    for (char c : in) {
+      if (c == '"') out += "\\\"";
+      else if (c == '\\') out += "\\\\";
+      else if (static_cast<unsigned char>(c) < 0x20) out += ' ';
+      else out += c;
+    }
+    return out;
+  }
+
+  static std::string make_proxy_response(const std::string &requestId, const std::string &fromUuid,
+                                         int status, const std::string &body) {
+    std::string escapedBody;
+    for (char c : body) {
+      if (c == '"') escapedBody += "\\\"";
+      else if (c == '\\') escapedBody += "\\\\";
+      else if (c == '\n') escapedBody += "\\n";
+      else if (c == '\r') escapedBody += "\\r";
+      else if (c == '\t') escapedBody += "\\t";
+      else escapedBody += c;
+    }
+    return "{\"type\":\"http_proxy_response\",\"request_id\":\"" + escape_proxy_id(requestId) +
+           "\",\"from_uuid\":\"" + escape_proxy_id(fromUuid) +
+           "\",\"status\":" + std::to_string(status) +
+           ",\"body\":\"" + escapedBody + "\"}";
+  }
+
+  static void mark_signed_launch_ok(std::atomic<int64_t> &lastSignedLaunchOkNs) {
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    lastSignedLaunchOkNs.store(ns, std::memory_order_relaxed);
+  }
+
+  static bool recent_signed_launch_ok(const std::atomic<int64_t> &lastSignedLaunchOkNs,
+                                      std::chrono::steady_clock::duration within) {
+    const auto last = lastSignedLaunchOkNs.load(std::memory_order_relaxed);
+    if (last == 0) {
+      return false;
+    }
+    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return std::chrono::nanoseconds(now - last) < within;
+  }
+
   void close_flow(uint16_t flow_id) {
     std::string msg = "{\"type\":\"udp_tunnel_close\",\"flow_id\":" +
                       std::to_string(flow_id) + "}";
@@ -1019,7 +1236,7 @@ namespace relay {
     std::string psk_hash = compute_psk_hash(relay_psk, server_uuid);
     std::string resume_token;  // §REVIEW-1213 H2：relay 在註冊成功時給的接手憑證（只在這個行程的記憶體裡）
     // §REVIEW-1213 M2：最近一次經 relay、由已配對裝置簽章的 /launch 或 /resume 成功的時間。tcp_tunnel_open 只在這之後短時間內接受
-    std::chrono::steady_clock::time_point lastSignedLaunchOk {};
+    auto lastSignedLaunchOkNs = std::make_shared<std::atomic<int64_t>>(0);  // §T59：背景代理執行緒也會更新
     BOOST_LOG(info) << "[RELAY] Server UUID: " << server_uuid.substr(0, 8) << "..";
 
     // §REVIEW-1214 TX-STATS：上一條連線拆線時的快照與時間（印「兩條連線之間」丟了多少用）
@@ -1178,9 +1395,12 @@ namespace relay {
       // Expose this transport to the public tunnel API. All subsequent
       // sends — from the relay thread and from any caller of
       // allocate_flow / send_tunnel_binary — must hold g_send_mtx.
+      uint64_t linkGeneration = 0;
       {
         std::lock_guard<std::timed_mutex> l(g_send_mtx);
         g_current_transport = transport.get();
+        g_current_generation = ++g_next_generation;  // §T59
+        linkGeneration = g_current_generation;
       }
       {
         std::lock_guard<std::mutex> l(g_abort_mtx);  // §REVIEW-1214 RELAY-HALFOPEN
@@ -1265,23 +1485,17 @@ namespace relay {
           // localhost 檢查 → 只放行 client 經 relay 會用到的端點（Qt／Android 的 relay 路徑只用這幾個）。
           // §REVIEW-1127 server_net #1：host 沒設 relay_psk 時，relay 上任何知道 host UUID 的人都能送 proxy 請求，
           // 而 /launch 的 rikey 由呼叫端提供＝拿到整場串流。沒有 PSK 就不轉發會產生副作用的三個端點。
+          const auto endpointClass = relay_proxy::classify_path(path);
           bool proxyDeniedNoPsk = false;
           {
-            const auto endpoint = path.substr(0, path.find('?'));
-            static const char *const kAllowed[] = {"/serverinfo", "/applist", "/launch", "/resume", "/cancel"};
-            bool allowed = false;
-            for (const char *a : kAllowed) {
-              if (endpoint == a) {
-                allowed = true;
-                break;
-              }
-            }
-            if (!allowed) {
-              BOOST_LOG(warning) << "[RELAY-PROXY] Path not allowed via relay: " << endpoint;
+            if (!relay_proxy::allowed(path)) {
+              BOOST_LOG(warning) << "[RELAY-PROXY] Path not allowed via relay: " << path.substr(0, path.find('?'));
               sendProxyResponse(403, "path not allowed");  // §REVIEW-1215 R020
               return;
             }
-            if (relay_psk.empty() && (endpoint == "/launch" || endpoint == "/resume" || endpoint == "/cancel")) {
+            if (relay_psk.empty() && (endpointClass == relay_proxy::endpoint_e::launch ||
+                                      endpointClass == relay_proxy::endpoint_e::resume ||
+                                      endpointClass == relay_proxy::endpoint_e::cancel)) {
               proxyDeniedNoPsk = true;
             }
           }
@@ -1289,97 +1503,53 @@ namespace relay {
           // §REVIEW-1127 web_sec #7：query string 裡有 rikey，log 只記端點
           BOOST_LOG(info) << "[RELAY-PROXY] Request: " << path.substr(0, path.find('?')) << " (from=" << fromUuid.substr(0, 12) << ")";
 
-          // Make local HTTPS request to Sunshine (localhost)
-          std::string responseBody;
-          int httpStatus = 500;
-
           if (relayAuthDeny) {
-            httpStatus = 401;
-            responseBody = "relay request signature rejected";
-          } else if (proxyDeniedNoPsk) {
+            BOOST_LOG(info) << "[RELAY-PROXY] Response: 401 (" << std::string("relay request signature rejected").size() << " bytes)";
+            sendProxyResponse(401, "relay request signature rejected");
+            return;
+          }
+          if (proxyDeniedNoPsk) {
             BOOST_LOG(warning) << "[RELAY-PROXY] " << path.substr(0, path.find('?'))
                                << " refused: relay_psk is not set on this host (set relay_psk to allow launch/resume/cancel via relay)";
-            httpStatus = 403;
-            responseBody = "relay_psk not configured on host";
-          } else {
-          // All routes go to HTTP (47989) now — /launch and /resume are registered on HTTP with localhost guard
-          uint16_t localPort = net::map_port(0);
-          // /launch needs longer timeout (encoder probe + display config can take 10+ seconds)
-          bool isLaunch = (path.find("/launch") != std::string::npos ||
-                           path.find("/resume") != std::string::npos);
-          {
-            SOCKET localSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            if (localSock != INVALID_SOCKET) {
-              struct sockaddr_in localAddr = {};
-              localAddr.sin_family = AF_INET;
-              localAddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-              localAddr.sin_port = htons(localPort);
+            BOOST_LOG(info) << "[RELAY-PROXY] Response: 403 (" << std::string("relay_psk not configured on host").size() << " bytes)";
+            sendProxyResponse(403, "relay_psk not configured on host");
+            return;
+          }
 
-              int timeoutMs = isLaunch ? 30000 : 5000; // /launch needs 30s (encoder probe)
-#ifdef _WIN32
-              DWORD tv2 = timeoutMs;
-              setsockopt(localSock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv2, sizeof(tv2));
-#else
-              struct timeval tv2 = {timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-              setsockopt(localSock, SOL_SOCKET, SO_RCVTIMEO, &tv2, sizeof(tv2));
-#endif
-
-              if (::connect(localSock, (struct sockaddr *)&localAddr, sizeof(localAddr)) == 0) {
-                // §REVIEW-1127 web_sec #7：帶行程內的隨機 token。nvhttp 的 HTTP 本機端點（/applist、/launch、/resume、/cancel）
-                // 只認這個 token，主機上的網頁（no-cors <img>／fetch 帶不了自訂標頭）與其他程式就打不進來。
-                std::string httpReq = "GET " + path + " HTTP/1.0\r\nHost: localhost\r\nX-Viple-Relay: " + http::local_proxy_token() + "\r\n";
-                if (!relayClientUuid.empty()) {
-                  // §RELAY-AUTH：上面驗過簽章的配對裝置（uuid 來自配對清單，不是 client 送來的字串）
-                  httpReq += std::string(relay_auth::kClientHeader) + ": " + relayClientUuid + "\r\n";
-                }
-                httpReq += "Connection: close\r\n\r\n";
-                ::send(localSock, httpReq.c_str(), (int)httpReq.size(), kSendNoSigpipe);
-                char buf[65536];
-                std::string rawResp;
-                int n;
-                while ((n = ::recv(localSock, buf, sizeof(buf) - 1, 0)) > 0)
-                  rawResp.append(buf, n);
-
-                auto headerEnd = rawResp.find("\r\n\r\n");
-                if (headerEnd != std::string::npos) {
-                  auto statusPos = rawResp.find(" ");
-                  if (statusPos != std::string::npos)
-                    try { httpStatus = std::stoi(rawResp.substr(statusPos + 1, 3)); } catch (...) { httpStatus = 500; }
-                  responseBody = rawResp.substr(headerEnd + 4);
-                }
-              } else {
-                responseBody = "connection to local sunshine failed";
-                httpStatus = 502;
-              }
-              closesocket(localSock);
+          // §T59：慢端點放背景做，relay 執行緒繼續回應其他 client 的 /serverinfo 等請求。
+          const int timeoutMs = relay_proxy::timeout_ms(path);
+          const bool signedLaunchEndpoint = (endpointClass == relay_proxy::endpoint_e::launch ||
+                                             endpointClass == relay_proxy::endpoint_e::resume);
+          if (relay_proxy::needs_background(path)) {
+            if (!spawn_proxy_worker([path, relayClientUuid, requestId, fromUuid, signedLaunchEndpoint, timeoutMs,
+                                     linkGeneration, shutdown_event, lastSignedLaunchOkNs]() {
+                  const auto result = local_http_get(path, relayClientUuid, timeoutMs, [&]() {
+                    return g_proxy_stop.load() || shutdown_event->peek();
+                  });
+                  if (g_proxy_stop.load() || shutdown_event->peek()) {
+                    return;
+                  }
+                  BOOST_LOG(info) << "[RELAY-PROXY] Response: " << result.status << " (" << result.body.size() << " bytes)";
+                  if (result.status == 200 && !relayClientUuid.empty() && signedLaunchEndpoint) {
+                    mark_signed_launch_ok(*lastSignedLaunchOkNs);  // §REVIEW-1213 M2
+                  }
+                  relay_send_text_if_current(linkGeneration, make_proxy_response(requestId, fromUuid, result.status, result.body));
+                })) {
+              BOOST_LOG(warning) << "[RELAY-PROXY] " << path.substr(0, path.find('?')) << " rejected: too many background requests";
+              sendProxyResponse(503, "relay proxy busy");
+              return;
             }
-          }
-          }  // §REVIEW-1127 server_net #1：proxyDeniedNoPsk 的 else
-
-          BOOST_LOG(info) << "[RELAY-PROXY] Response: " << httpStatus << " (" << responseBody.size() << " bytes)";
-          {
-            const auto endpoint = path.substr(0, path.find('?'));
-            if (httpStatus == 200 && !relayClientUuid.empty() && (endpoint == "/launch" || endpoint == "/resume")) {
-              lastSignedLaunchOk = std::chrono::steady_clock::now();  // §REVIEW-1213 M2
-            }
+            return;
           }
 
-          // Escape JSON special chars in response body
-          std::string escapedBody;
-          for (char c : responseBody) {
-            if (c == '"') escapedBody += "\\\"";
-            else if (c == '\\') escapedBody += "\\\\";
-            else if (c == '\n') escapedBody += "\\n";
-            else if (c == '\r') escapedBody += "\\r";
-            else if (c == '\t') escapedBody += "\\t";
-            else escapedBody += c;
+          const auto result = local_http_get(path, relayClientUuid, timeoutMs, [&]() {
+            return g_proxy_stop.load() || shutdown_event->peek();
+          });
+          BOOST_LOG(info) << "[RELAY-PROXY] Response: " << result.status << " (" << result.body.size() << " bytes)";
+          if (result.status == 200 && !relayClientUuid.empty() && signedLaunchEndpoint) {
+            mark_signed_launch_ok(*lastSignedLaunchOkNs);  // §REVIEW-1213 M2
           }
-
-          std::string proxyResp = "{\"type\":\"http_proxy_response\",\"request_id\":\"" + escapeJson(requestId) +
-                                  "\",\"from_uuid\":\"" + escapeJson(fromUuid) +
-                                  "\",\"status\":" + std::to_string(httpStatus) +
-                                  ",\"body\":\"" + escapedBody + "\"}";
-          relay_send_text(*transport, proxyResp);  // §REVIEW-1214 RELAY-HALFOPEN
+          relay_send_text(*transport, make_proxy_response(requestId, fromUuid, result.status, result.body));  // §REVIEW-1214 RELAY-HALFOPEN
       };
 
       // Main loop: publish STUN endpoint + handle incoming proxy requests
@@ -1399,6 +1569,7 @@ namespace relay {
       // actually-closed socket and break the loop.
       while (!shutdown_event->peek()) {
         expire_pending_allocates();  // §REVIEW-1215 R020
+        reap_finished_proxy_workers();  // §T59
         // Publish STUN endpoint periodically
         auto now = std::chrono::steady_clock::now();
         if (rxSeen) {
@@ -1533,8 +1704,7 @@ namespace relay {
           // 所以只在沒設 relay_psk 時拒絕，並要求最近 kTunnelAfterLaunch 內有過簽章通過的 /launch 或 /resume。
           {
             constexpr auto kTunnelAfterLaunch = std::chrono::seconds(60);
-            const auto sinceLaunch = std::chrono::steady_clock::now() - lastSignedLaunchOk;
-            const bool recentLaunch = lastSignedLaunchOk != std::chrono::steady_clock::time_point {} && sinceLaunch < kTunnelAfterLaunch;
+            const bool recentLaunch = recent_signed_launch_ok(*lastSignedLaunchOkNs, kTunnelAfterLaunch);
             if (relay_psk.empty() || !recentLaunch) {
               BOOST_LOG(warning) << "[RELAY-TUNNEL] Rejected tunnel (from=" << fromUuid.substr(0, 12) << "): "
                                  << (relay_psk.empty() ? "relay_psk is not set on this host" : "no signed /launch or /resume via relay in the last 60 s");
@@ -1775,6 +1945,7 @@ namespace relay {
           transport->abort();
         }
         g_current_transport = nullptr;
+        g_current_generation = 0;  // §T59：背景代理回應不會再送到已拆掉的連線
       }
       {
         // §REVIEW-1214 RELAY-HALFOPEN：close() 之前清掉，送出執行緒的看門狗之後不會再碰這個 Transport
@@ -1802,6 +1973,7 @@ namespace relay {
   class deinit_t : public platf::deinit_t {
   public:
     deinit_t() {
+      g_proxy_stop.store(false);
       {
         std::lock_guard<std::mutex> l(g_txq_mtx);
         g_txq_stop = false;
@@ -1810,12 +1982,15 @@ namespace relay {
       _thread = std::thread(relay_thread_proc);
     }
     ~deinit_t() override {
-      if (_thread.joinable()) _thread.join();
+      // §T59：先叫背景代理停止（本機 HTTP 每 200 ms 看一次旗標），再依序收掉 relay 執行緒與代理執行緒
+      g_proxy_stop.store(true);
       {
         std::lock_guard<std::mutex> l(g_txq_mtx);
         g_txq_stop = true;
       }
       g_txq_cv.notify_one();
+      if (_thread.joinable()) _thread.join();
+      stop_proxy_workers();
       if (_tx_thread.joinable()) _tx_thread.join();
     }
   private:

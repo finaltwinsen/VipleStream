@@ -171,13 +171,12 @@ void notifyVrServerError(QxrNativeHandle* handle, int code) {
     }
 }
 
-void notifyVrNotice(QxrNativeHandle* handle, int code, int reason) {
+void notifyVrNoticeToken(JavaVM* vm, jlong token, int code, int reason) {
     // 跟 onSessionEnded 一樣，method id 在 JNI_OnLoad 取好。回呼在 message sink 裡，返回後 bridge 才放讀鎖。
-    if (handle == nullptr || handle->vm == nullptr || g_class == nullptr || g_onVrNotice == nullptr) {
+    if (vm == nullptr || g_class == nullptr || g_onVrNotice == nullptr) {
         QXR_LOGE("JNI", "onVrNotice skipped");
         return;
     }
-    JavaVM* vm = handle->vm;
     JNIEnv* env = nullptr;
     bool attached = false;
     const jint envResult = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
@@ -191,7 +190,7 @@ void notifyVrNotice(QxrNativeHandle* handle, int code, int reason) {
         QXR_LOGE("JNI", "GetEnv failed: %d", static_cast<int>(envResult));
         return;
     }
-    env->CallStaticVoidMethod(g_class, g_onVrNotice, static_cast<jlong>(handle->token),
+    env->CallStaticVoidMethod(g_class, g_onVrNotice, token,
                               static_cast<jint>(code), static_cast<jint>(reason));
     if (env->ExceptionCheck()) {
         QXR_LOGE("JNI", "onVrNotice threw");
@@ -201,6 +200,14 @@ void notifyVrNotice(QxrNativeHandle* handle, int code, int reason) {
     if (attached) {
         vm->DetachCurrentThread();
     }
+}
+
+void notifyVrNotice(QxrNativeHandle* handle, int code, int reason) {
+    if (handle == nullptr) {
+        QXR_LOGE("JNI", "onVrNotice skipped");
+        return;
+    }
+    notifyVrNoticeToken(handle->vm, handle->token, code, reason);
 }
 
 jlong nativeCreate(JNIEnv* env, jclass, jobject activity, jint streamWidth, jint streamHeight, jint preferredHz) {
@@ -878,6 +885,21 @@ void logEmuHaptic(const VIPLE_VR_TLV_HAPTIC& haptic) {
              static_cast<double>(haptic.amplitude), haptic.eventId);
 }
 
+// §VR-NOTICE：模擬／IMU（Game 的 vr_emulate／glasses_vr）也要把 host 的提示送進 Java。
+// 回呼在 message sink 執行緒，只帶 vm 與 handle token（Java 端已用同一個 handle 登記 listener）。
+void attachEmuNoticeCallback(JNIEnv* env, QxrEmuHandle* handle) {
+    JavaVM* vm = nullptr;
+    if (env == nullptr || handle == nullptr || handle->vrMsg == nullptr
+        || env->GetJavaVM(&vm) != JNI_OK || vm == nullptr) {
+        QXR_LOGE("EMU", "vr notice callback unavailable");
+        return;
+    }
+    const jlong token = static_cast<jlong>(reinterpret_cast<uintptr_t>(handle));
+    handle->vrMsg->setNoticeCallback([vm, token](uint8_t code, uint8_t reason) {
+        notifyVrNoticeToken(vm, token, static_cast<int>(code), static_cast<int>(reason));
+    });
+}
+
 jlong nativeEmuCreate(JNIEnv* env, jclass, jint refreshHz, jstring motionText) {
     int hz = static_cast<int>(refreshHz);
     if (hz <= 0) {
@@ -905,6 +927,7 @@ jlong nativeEmuCreate(JNIEnv* env, jclass, jint refreshHz, jstring motionText) {
         handle->frameMeta = std::make_unique<QxrFrameMeta>(handle->history.get());
         handle->vrMsg = std::make_unique<QxrVrMsg>(hz);
         handle->vrMsg->setHapticCallback(logEmuHaptic);
+        attachEmuNoticeCallback(env, handle);
     } catch (const std::exception& ex) {
         setError(ex.what());
         delete handle;
@@ -1027,7 +1050,7 @@ void nativeEmuDestroy(JNIEnv*, jclass, jlong raw) {
     delete handle;
 }
 
-jlong nativeImuCreate(JNIEnv*, jclass, jint refreshHz) {
+jlong nativeImuCreate(JNIEnv* env, jclass, jint refreshHz) {
     int hz = static_cast<int>(refreshHz);
     if (hz <= 0) {
         __android_log_print(ANDROID_LOG_INFO, "VipleViture",
@@ -1047,6 +1070,7 @@ jlong nativeImuCreate(JNIEnv*, jclass, jint refreshHz) {
         handle->frameMeta = std::make_unique<QxrFrameMeta>(handle->history.get());
         handle->vrMsg = std::make_unique<QxrVrMsg>(hz);
         handle->vrMsg->setHapticCallback(logEmuHaptic);
+        attachEmuNoticeCallback(env, handle);
     } catch (const std::exception& ex) {
         setError(ex.what());
         delete handle;
