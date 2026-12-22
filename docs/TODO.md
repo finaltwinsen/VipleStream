@@ -31,8 +31,6 @@
 
 ### 主機（Sunshine）
 
-- **Steam Controller 的震動沒有轉送** — 震動走 output report（0x80～0x89），主機的虛擬裝置沒有宣告這些編號，也沒有往 client 的路徑（讀程式碼得到，要先用實機確認 Steam 的震動測試確實沒感覺）。
-  要改驅動描述符（驅動升版、重簽）、server 轉送、能力位元與 client 寫入。同一次一起做：驅動收到 feature 回應時不比對是不是目前這個請求的，逾時也會把上一個請求的回應交給 Steam。
 - **Linux 平面串流沒有在編碼期間提前取向量** — 走 FFmpeg 編碼，送出與取回之間沒有空檔可以藏；根治是平面串流也改走原生 NVENC。
 - **主機升到 FFmpeg 9** — client 與頭盔已升（2.1.113），主機兩個平台固定 n8.1.2。要連 NVENC 13.1 的結構一起改；主機那份沒有編進有弱點的部分，不急。
 - **外部 Linux 主機一直判定主機供幀不足（SERVER_LIMITED）** — 推測是事件驅動擷取不補重複幀。交付／實取張數的統計已經有了（`[VIPLE-PORTAL-CAP]`，2.1.14 起），等那台主機更新到含它的版本後看匿名 log。
@@ -41,7 +39,7 @@
 
 - **picoquic fork 分開計數純 ACK 逾時** — 現在由 client 在 prepare 前後數待確認清單（`QuicAckOnlyWatch.h`）。下次要動 fork 並重建 Android 程式庫時，改由 picoquic 直接提供；
   server 端 §Q-STICKY-ESCAPE 用同一組含純 ACK 的計數，屆時一起改。
-- **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — M17 在 `stream.cpp` 的真正回滾；每個 peer 的憑證 challenge 與 UDP side token（要改協定）；檔案分享的縮圖與轉檔仍把路徑交給外部程式開檔。
+- **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — 每個 peer 的憑證 challenge 與 UDP side token（要改協定）；檔案分享的縮圖與轉檔仍把路徑交給外部程式開檔。
 - **`/launch` 立刻回 UnknownNetworkError（LD-020 的另一種模式）** — 原因未定，錯誤行已加 `[VIPLE-HTTP] httpStatus／encrypted／detail`；等 log 帶回這些欄位後才能修。
 
 ### Qt client（Windows／Linux／頭盔）
@@ -303,6 +301,8 @@
 
 有那個硬體或環境時才做得了；每條是「硬體 — 要驗什麼」。
 
+- **簽 Steam Controller 驅動 1.0.6（震動轉送）** — 程式寫好、審過、測試通過，但驅動要用系統管理員身分簽章，還沒併進主線（併進去之後主機打包會因驅動過期被擋）。
+  簽好之後：併入、三端建置、實機確認 Steam 的震動測試有感覺，切走視窗／拔線／結束場次時會停；舊 client 收不到新訊息。
 - **能解鎖的 Android 實體手機** — §FRUC-RATE 串流中的實際更新率（`dumpsys display` 的 `renderFrameRate`、補幀的 `present period`）；行動網路接手；「平衡」節拍在真實面板；PyroWave。
   已知的洞：系統自己把上限壓在 60 的面板會被判成 `game-default`。
 - **AMD 顯示卡** — RADV 暫停補幀不黑畫面、硬解加補幀、VAAPI；AMF 編碼器的 level、重建時沿用畫面（§ENC-REBUILD-CARRY）、影片轉檔；平面補幀新 shader 的輸出逐位元不變。 自動碼率改用重建編碼器（§ABR-REBUILD：`needs an encoder rebuild`、`rebuilding the encoder at …`，Linux 的 vaapi 主機同一條路）。

@@ -66,6 +66,7 @@ extern "C" {
 #include "tailscale_path.h"
 #include "tailscale_relay_rate.h"
 #include "relay_tunnel_rate.h"  // §RELAY-WS-RATE
+#include "rollback_guard.h"  // §T61
 #include "thread_safe.h"
 #include "tunnel_session.h"
 #include "udp_tunnel.h"
@@ -1064,6 +1065,9 @@ namespace stream {
     std::atomic<bool> superseded {false};
     // 場次還在 start() 裡就收到結束（/cancel、接管）：session::request_stop 設定，start() 標成 RUNNING 之後補查
     std::atomic<bool> stopRequested {false};
+    // start() 失敗、正在收尾。這段期間 session::state() 對外仍回 STOPPED（還沒啟動）：清理端看到 STOPPING 會去 join，
+    // 跟回滾搶同一條執行緒（重複 join 會讓行程結束）。
+    std::atomic<bool> startRollback {false};
 
     safe::mail_raw_t::event_t<bool> shutdown_event;
     safe::signal_t controlEnd;
@@ -10005,6 +10009,29 @@ namespace stream {
     // 行程就留在高優先權、0.5 ms 計時器、WLAN 低延遲模式，沒有對應的還原。
     std::mutex running_sessions_mtx;
 
+    // §T61：join 與 start() 回滾共用。呼叫者必須確認這一場真的加過 running_sessions（只減一次）。
+    // 減到 0 時的平台回呼與 join 原本那段相同，不可在持 running_sessions_mtx 時另外再做一次。
+    static void end_running_session() {
+      std::lock_guard running_lk {running_sessions_mtx};
+      if (--running_sessions == 0) {
+        bool revert_display_config {config::video.dd.config_revert_on_disconnect};
+        if (proc::proc.running()) {
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+          system_tray::update_tray_pausing(proc::proc.get_last_run_app_name());
+#endif
+        } else {
+          // We have no app running and also no clients anymore.
+          revert_display_config = true;
+        }
+
+        if (revert_display_config) {
+          display_device::revert_configuration();
+        }
+
+        platf::streaming_will_stop();
+      }
+    }
+
     // §REVIEW-1215 R022：全域 relay allocation 通知 handler 只屬於最後安裝它的場次；join 只能清掉自己的，
     // 否則一場結束會把另一場還在用的 handler 清空。owner 以 tunnel_notify_gate 的 shared_ptr 辨識。
     std::mutex relay_notify_owner_mtx;
@@ -10012,7 +10039,8 @@ namespace stream {
 
     state_e state(session_t &session) {
       // 預設順序（seq_cst）：清理端「先標記、再讀狀態」和 start() 的「先標 RUNNING、再讀標記」要互相看得到至少一邊
-      return session.state.load();
+      const auto st = session.state.load();
+      return session.startRollback.load() ? state_e::STOPPED : st;
     }
 
     const std::string &client_cert_uuid(session_t &session) {
@@ -10027,17 +10055,7 @@ namespace stream {
       session.stopRequested.store(true);  // seq_cst，理由見 state()
     }
 
-    void stop(session_t &session) {
-      while_starting_do_nothing(session.state);
-      auto expected = state_e::RUNNING;
-      auto already_stopping = !session.state.compare_exchange_strong(expected, state_e::STOPPING);
-      if (already_stopping) {
-        return;
-      }
-
-      session.shutdown_event->raise(true);
-      tailscale_path::on_session_end(session.tsPathGen);  // §TS-PATH
-
+    static void stop_pending_hotspot(session_t &session) {
       // 審查 11-21／11-22：沒送 CLOSED 就結束時，清掉這一場還沒執行的 hotspot_next。
       // pending_gen 是這一場最後一則 INFO 的世代，arm 之後仍留在 queued_gen（只有 CLOSED 或這裡清成 0）。
       // cancel_pending：還沒 arm 的標過期；已 arm 但從這次 arm 起沒連上過的，停掉重試與看門狗。
@@ -10056,6 +10074,41 @@ namespace stream {
         platf::vr_hotspot_cancel_pending(pending_gen);
       }
 #endif
+    }
+
+    static void stop_session_effects(session_t &session) {
+      session.shutdown_event->raise(true);
+      tailscale_path::on_session_end(session.tsPathGen);  // §TS-PATH
+      stop_pending_hotspot(session);
+    }
+
+    void stop(session_t &session) {
+      while_starting_do_nothing(session.state);
+      auto expected = state_e::RUNNING;
+      auto already_stopping = !session.state.compare_exchange_strong(expected, state_e::STOPPING);
+      if (already_stopping) {
+        return;
+      }
+
+      stop_session_effects(session);
+    }
+
+    // §T61：start() 回滾用。回滾只發生在標成 RUNNING 之前（state 是 STOPPED），stop() 的 CAS 會直接返回，
+    // 這裡直接送出停止訊號：shutdown_event 讓影像／音訊執行緒從 recv_ping 醒來。
+    // 各段單獨吞例外：回滾本身不可再丟例外。
+    static void stop_for_rollback(session_t &session) noexcept {
+      try {
+        session.shutdown_event->raise(true);
+      } catch (...) {
+      }
+      try {
+        tailscale_path::on_session_end(session.tsPathGen);
+      } catch (...) {
+      }
+      try {
+        stop_pending_hotspot(session);
+      } catch (...) {
+      }
     }
 
     void join(session_t &session) {
@@ -10228,24 +10281,7 @@ namespace stream {
       }
 
       // If this is the last session, invoke the platform callbacks
-      std::lock_guard running_lk {running_sessions_mtx};
-      if (--running_sessions == 0) {
-        bool revert_display_config {config::video.dd.config_revert_on_disconnect};
-        if (proc::proc.running()) {
-#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-          system_tray::update_tray_pausing(proc::proc.get_last_run_app_name());
-#endif
-        } else {
-          // We have no app running and also no clients anymore.
-          revert_display_config = true;
-        }
-
-        if (revert_display_config) {
-          display_device::revert_configuration();
-        }
-
-        platf::streaming_will_stop();
-      }
+      end_running_session();
 
       BOOST_LOG(debug) << "Session ended"sv;
       // §STREAM-ID：結束行要在 session-end 上傳讀檔之前寫進 log。只有印過 start 才印。
@@ -10299,7 +10335,9 @@ namespace stream {
       auto gate = std::make_shared<session_t::tunnel_notify_gate_t>();
       session.tunnel_notify_gate = gate;
       // §REVIEW-1215 R022：安裝與 owner 登記同一把鎖序列化，join 才知道目前 slot 是不是自己的。
+      // §T61：先登記 owner 再安裝；安裝途中丟例外時，start() 的回滾才找得到自己這份 handler 可以拆。
       std::lock_guard<std::mutex> owner_lk(relay_notify_owner_mtx);
+      relay_notify_owner = gate;
       relay::set_allocated_notify_handler(
         [sess_ptr, mode, gate](udp_tunnel::Flow flow) {
           // §REVIEW-1103：整段持閘門鎖；session 拆除時會等這裡做完，之後 alive=false 就直接返回
@@ -10324,19 +10362,58 @@ namespace stream {
                           << ", flow_id=" << flow.flow_id
                           << ", peer=" << flow.remote_uuid.substr(0, 16) << ")";
         });
-      relay_notify_owner = gate;
       BOOST_LOG(info) << "[TUNNEL] listening for relay flow notification "
                          "(first unclaimed wins; peer-uuid match is "
                          "unavailable here)";
     }
 
     int start(session_t &session, const std::string &addr_string) {
-      // §REVIEW-1215 R022：已知 start() 中途丟例外時不會回滾已建立的全域狀態與執行緒（relay handler、閘門、running_sessions 等）；
-      // 不修的根因 例外只來自配置失敗／平台回呼，完整回滾要同時改 session 清單、QUIC 閘門、VR 全域與平台回呼，風險高需實機驗證，留待後續以共同 teardown 路徑處理。
-      session.input = input::alloc(session.mail);
+      // §T61：start() 中途丟例外時，把自己建立過的副作用依相反順序收掉（成功時 dismiss）。
+      // 廣播參照與 running_sessions 先登記，讓它們在最後才收，順序跟 join() 一樣：執行緒／閘門／全域狀態都收完才還原平台回呼。
+      rollback_guard::guard_t rollback;
+      bool runningCounted = false;
+      const char *stage = "input";
+
+      rollback.push([&session]() {
+        if (session.vr) {
+          video::restore_desktop_probe_state();  // 跟 join() 一樣；沒有存過快照時不做事
+        }
+        if (!session.broadcast_ref) {
+          return;
+        }
+        try {
+          session.broadcast_ref.release();
+        } catch (...) {
+          // release() 已把計數歸零後解構丟例外時，不可讓解構再減一次
+          session.broadcast_ref.owner = nullptr;
+        }
+      });
+      rollback.push([&runningCounted]() {
+        if (!runningCounted) {
+          return;
+        }
+        runningCounted = false;
+        end_running_session();
+      });
+
+      auto log_rollback = [&stage]() noexcept {
+        try {
+          BOOST_LOG(error) << "[VIPLE-SESSION-START] rolled back after an exception: "sv << stage;
+        } catch (...) {
+        }
+      };
+
+      try {
+        session.input = input::alloc(session.mail);
+        rollback.push([&session]() {
+          if (session.input) {
+            input::reset(session.input);
+          }
+        });
 
 #if VIPLE_VR_BRIDGE_HAS_ABI
       // §VR-PADMODE：PCVR session 依 SteamVR 的場景程式自動切換 Xbox 手把模式
+      stage = "vr padmode";
       if (session.vr && session.vr->negotiated().pcvr && config::vr.padmode) {
         ::vr::padmode::hooks_t h;
         h.scene_pid = [
@@ -10388,9 +10465,15 @@ namespace stream {
           vs->queue_notice(static_cast<uint8_t>(c));
         };
         session.vr->set_padmode(std::make_shared<::vr::padmode::controller_t>(std::move(h)));
+        rollback.push([&session]() {
+          if (session.vr) {
+            session.vr->set_padmode(nullptr);
+          }
+        });
         BOOST_LOG(info) << "[VIPLE-VR-PADMODE] enabled for this PCVR session";
       }
       // §VR-FOCUS：遊戲視窗不在前景時 Unreal 遊戲會靜音（GRIP 實測），有些還會降速
+      stage = "vr focus";
       if (session.vr && session.vr->negotiated().pcvr) {
         // §VR-GAME-NOT-IN-VR：只對走 SteamVR 的場次啟用；palvr direct（captureSource == 2）與我們自己的 OpenXR runtime
         // （vr_own_runtime）不更新 SteamVR scene_pid 且各自已有等不到 runtime 的提示。
@@ -10431,22 +10514,55 @@ namespace stream {
           [launch_id]() {
             return proc::steam_game_closing(launch_id);
           });
+        rollback.push([&session]() {
+          session.vr_focus.reset();
+        });
 #ifdef _WIN32
+        stage = "vr mv bridge";
         ::vr::mv_bridge::start();  // §VR-GAME-MV（M-MV1）：PCVR session 開始時啟動 MV pipe 接受外掛連線
+        rollback.push([]() {
+          ::vr::mv_bridge::stop();
+        });
 #endif
       }
 #endif
 
+      stage = "broadcast ref";
       session.broadcast_ref = broadcast.ref();
       if (!session.broadcast_ref) {
+        rollback.run();
+        log_rollback();
         return -1;
       }
 
       // Attempt to bring up a relay tunnel for this session before the
       // streaming threads start; if it fails we fall through to direct
       // UDP transparently.
+      stage = "relay tunnel handler";
+      rollback.push([&session]() {
+        if (session.tunnel_notify_gate) {
+          {
+            std::lock_guard<std::mutex> gate_lk(session.tunnel_notify_gate->m);
+            session.tunnel_notify_gate->alive = false;
+          }
+          {
+            std::lock_guard<std::mutex> owner_lk(relay_notify_owner_mtx);
+            if (relay_notify_owner.lock() == session.tunnel_notify_gate) {
+              relay::set_allocated_notify_handler({});
+              relay_notify_owner.reset();
+            }
+          }
+        }
+        std::shared_ptr<tunnel_session::TunnelSession> dead;
+        {
+          std::lock_guard<std::mutex> lk(session.tunnel_mtx);
+          dead = std::move(session.tunnel);
+        }
+        dead.reset();
+      });
       maybe_start_tunnel(session);
 
+      stage = "address";
       session.control.expected_peer_address = addr_string;
       BOOST_LOG(debug) << "Expecting incoming session connections from "sv << addr_string;
 
@@ -10466,6 +10582,7 @@ namespace stream {
 
       // §CTRL-FLAT-GRACE（2026-12-13）：登記這一場的影像／音訊 UDP PING 存活時刻。只走上行，host 出口阻塞時照樣進來，
       // 控制連線斷掉時用它分辨「出口被掐住、client 還活著」與「client 真的離開」。舊 client 用來源位址、新 client 用 ping payload。
+      stage = "udp ping registry";
       session.clientUdpPing = std::make_shared<std::atomic<int64_t>>(0);
       if (session.broadcast_ref) {
         if (session.config.mlFeatureFlags & ML_FF_SESSION_ID_V1) {
@@ -10474,24 +10591,45 @@ namespace stream {
         else {
           session.clientUdpPingKey = addr;
         }
+        rollback.push([&session]() {
+          if (session.broadcast_ref && session.clientUdpPingKey) {
+            {
+              std::lock_guard<std::mutex> ping_lk(session.broadcast_ref->udp_ping_mutex);
+              session.broadcast_ref->udp_ping.erase(*session.clientUdpPingKey);
+            }
+            session.clientUdpPingKey.reset();
+            session.clientUdpPing.reset();
+          }
+        });
         std::lock_guard<std::mutex> ping_lk(session.broadcast_ref->udp_ping_mutex);
         session.broadcast_ref->udp_ping[*session.clientUdpPingKey] = session.clientUdpPing;
       }
 
 #ifdef VIPLE_MPQUIC
       // §F3：閘門必須在 video/audio 執行緒啟動前建好（見 quic_f3_prepare_gate）。
+      stage = "quic recv gate";
       quic_f3_prepare_gate(session, addr);
+      rollback.push([&session]() {
+        quic_f3_on_session_end(session);
+      });
 #endif
 
       // VipleStream 2.0 §VR：在 video 執行緒（encode 端靠 vr::active() 取樣本）啟動前發布，
       // 同時清掉 /launch 留下的 VR 預約。
       if (session.vr) {
+        stage = "vr active";
         ::vr::set_active(session.vr);
+        rollback.push([&session]() {
+          if (session.vr) {
+            ::vr::clear_active_if(session.vr.get());
+          }
+        });
         const auto &neg = session.vr->negotiated();
 #if VIPLE_VR_BRIDGE_HAS_ABI
         // M4a R3：driver 推進 IPC 的 SteamVR haptic → 0x5508/01（unsequenced）。bridge 執行緒呼叫，
         // 只排入 active session 的 outbox，由 control 執行緒送出。
         if (neg.pcvr) {
+          stage = "vr haptic sink";
           ::vr::bridge::set_haptic_sink([](const vripc_haptic_evt_t &e) {
             if (auto s = ::vr::active(); s && s->negotiated().pcvr) {
               uint64_t ts_ns = 0;
@@ -10506,8 +10644,12 @@ namespace stream {
               s->queue_haptic((uint8_t) e.device, e.duration_us, e.frequency_hz, e.amplitude, ts_ns);
             }
           });
+          rollback.push([]() {
+            ::vr::bridge::set_haptic_sink(nullptr);
+          });
         }
 #endif
+        stage = "vr session log";
         BOOST_LOG(info) << "[VIPLE-VR-SESSION] stream session start session=" << ::vr::log_guid(neg.guid)
                         << " mode=" << (neg.pcvr ? "pcvr" : "stub") << " codec=" << ::vr::codec_name(neg.codec)
                         << " recovery=" << (neg.recovery_intra ? "intra" : "idr")
@@ -10517,6 +10659,7 @@ namespace stream {
       // VipleStream: store configured bitrate for adaptive bitrate algorithm
       // §REVIEW-1103：原本在 videoThread 的 recv_ping 之後才寫，control 執行緒那時可能已在讀
       // （unique_ptr 從 null 變非 null 的無鎖發布）→ 移到這裡，session 加入清單、執行緒啟動之前。
+      stage = "vr abr";
       session.video.configuredBitrateKbps = session.config.monitor.bitrate;
       session.video.autoAdjustBitrate = session.config.autoAdjustBitrate;
       // §VR-ABR-FAST 2026-10-30：VR 反應式快速降碼率控制器
@@ -10554,6 +10697,7 @@ namespace stream {
 
       // §RELAY-WS-RATE：經 relay 的 WebSocket 就從低碼率起跑（隧道多半在上面的 maybe_start_tunnel 就建好了；晚到的由控制迴圈接手）。
       // 編碼器照起跑值還是照上限建立由 video.cpp 決定（startKbps 的說明）
+      stage = "relay rate";
       if (!session.vr) {
         std::lock_guard<std::mutex> lk(session.video.abrMutex);
         relay_tunnel_rate::legs_t legs;
@@ -10564,27 +10708,60 @@ namespace stream {
       }
 
       // §STREAM-ID：先寫開始時刻，再放進控制迴圈（mutex 發布給控制執行緒）。第一筆 alive 在 60 秒。
+      stage = "stream id timing";
       session.viple_stream_started = std::chrono::steady_clock::now();
       session.viple_stream_next_alive = session.viple_stream_started + std::chrono::seconds(60);
 
       // Insert this session into the session list
+      stage = "session list";
       {
         auto lg = session.broadcast_ref->control_server._sessions.lock();
         session.broadcast_ref->control_server._sessions->push_back(&session);
       }
+      rollback.push([&session]() {
+        // 移出清單、斷開控制連線都由控制執行緒自己做（跟正常結束同一條路）：enet 只有那條執行緒可以碰。
+        session.state.store(state_e::STOPPING);
+        session.controlEnd.view();
+      });
 
       // 外地場次的聲音碼率（audio::remote_bitrate）：只看對方位址，編碼器建立之後整場不變
       session.config.audio.flags[audio::config_t::REMOTE_LINK] = peer_address_is_far(session.control.expected_peer_address);
       // §REVIEW-1213 H9：影像／音訊執行緒（封包來源）建立之前登記廣播閘門
+      stage = "broadcast gate";
       g_bcastGates.open(&session);
+      rollback.push([&session]() {
+        (void) g_bcastGates.close(&session, 3s, session.weak_from_this().lock());
+        if (session.vrLinks) {
+          session.vrLinks->stop();
+        }
+      });
+      stage = "audio thread";
       session.audioThread = std::thread {audioThread, &session};
+      rollback.push([&session]() {
+        stop_for_rollback(session);
+        if (session.audioThread.joinable()) {
+          session.audioThread.join();
+        }
+      });
+      stage = "video thread";
       session.videoThread = std::thread {videoThread, &session};
+      rollback.push([&session]() {
+        stop_for_rollback(session);
+        if (session.videoThread.joinable()) {
+          session.videoThread.join();
+        }
+      });
 
       // §TS-PATH：先記下監看代號，再以 release 標成 RUNNING。
       // stop() 的 CAS 看得到 RUNNING 時，也看得到這個代號（不是 Tailscale 就是 0）。
+      stage = "tailscale path";
       const auto tsRelayEntries = tailscale_path::relay_entry_count();  // §TS-RELAY-RATE：要在開始監看之前讀
       session.tsPathGen = tailscale_path::on_session_start(session.control.expected_peer_address);
+      rollback.push([&session]() {
+        tailscale_path::on_session_end(session.tsPathGen);
+      });
       session.tsPathUpgradesSeen = tailscale_path::direct_upgrade_count();
+      stage = "tailscale relay rate";
       {
         // §TS-RELAY-RATE：開場檢查剛看到這個 client 在中繼上的話，第一幀就從低碼率起步
         std::lock_guard<std::mutex> lk(session.video.abrMutex);
@@ -10598,12 +10775,16 @@ namespace stream {
       // 代價：streaming_will_start（可到幾百毫秒）期間仍是 STOPPED，這段時間的 /cancel、接管只標記，由下面的 superseded／
       // stopRequested 檢查補停；控制執行緒裡看 RUNNING 的地方（接管、每 60 秒的 alive 行）晚一點生效，沒有安全上的影響。
 #ifdef VIPLE_MPQUIC
+      stage = "quic gate registration";
       quic_f3_register_gate(session);
 #endif
+      stage = "running sessions";
       {
         // If this is the first session, invoke the platform callbacks
         std::lock_guard running_lk {running_sessions_mtx};
-        if (++running_sessions == 1) {
+        ++running_sessions;
+        runningCounted = true;
+        if (running_sessions == 1) {
           platf::streaming_will_start();
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
           system_tray::update_tray_playing(proc::proc.get_last_run_app_name());
@@ -10611,9 +10792,15 @@ namespace stream {
         }
       }
 
+      // 標成 RUNNING 之後，別的執行緒（/cancel、接管）隨時可以 stop＋join 這一場，不能再由這裡回滾。
+      // 後面的步驟丟例外時改成要它停下，照正常結束的流程收。
+      rollback.dismiss();
       // seq_cst：和結尾讀 superseded／stopRequested 配成一組（見 state() 的說明）
+      stage = "session state";
       session.state.store(state_e::RUNNING);
+      try {
       // §STREAM-ID：連線已經在跑才印。broadcast_ref 失敗提前返回的場次不會到這裡，也不會印 end。
+      stage = "stream id log";
       {
         const char *stream_id = session.viple_stream_id.empty() ? "-" : session.viple_stream_id.c_str();
         BOOST_LOG(info) << "[VIPLE-STREAM-ID] start id="sv << stream_id << " role=server"sv;
@@ -10623,6 +10810,7 @@ namespace stream {
 #ifdef VIPLE_MPQUIC
       // §F3 註冊點 A：session 已 RUNNING，QUIC 連線若已存在就立刻註冊
       // recv handler；QUIC 之後才連上的由註冊點 B（quic_f3_on_quic_ready）接手。
+      stage = "quic recv handler";
       quic_f3_on_session_start(session);
 #endif
 
@@ -10631,14 +10819,31 @@ namespace stream {
       // 直到 ping 逾時（10 秒）。被取代的就在這裡停掉，交給 RTSP 的例行清理收。
       // 同一段空檔裡的 /cancel、接管也一樣：那時 stop() 沒有作用（狀態還不是 RUNNING）、清理端不能 join，只留下
       // stopRequested。這裡補停，否則這一場會一直跑到 ping 逾時。
+      stage = "superseded check";
       const bool was_superseded = session.superseded.load();
       if (was_superseded || session.stopRequested.load()) {
         BOOST_LOG(info) << "[VIPLE-SESSION-STOP] "sv << (was_superseded ? "superseded"sv : "asked to stop"sv)
                         << " while it was starting; stopping it"sv;
         stop(session);
       }
-
+      } catch (...) {
+        try {
+          BOOST_LOG(error) << "[VIPLE-SESSION-START] stopping the session after an exception: "sv << stage;
+        } catch (...) {
+        }
+        stop(session);
+      }
       return 0;
+      } catch (...) {
+        session.startRollback.store(true);
+        try {
+          session.shutdown_event->raise(true);
+        } catch (...) {
+        }
+        rollback.run();
+        log_rollback();
+        throw;
+      }
     }
 
     std::shared_ptr<session_t> alloc(config_t &config, rtsp_stream::launch_session_t &launch_session) {

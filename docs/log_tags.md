@@ -4644,3 +4644,13 @@ client（Qt 與 Android 的 §QUIC-PIN，2026-12-22）：
 [VIPLE-QUIC-PIN] ignoring the fingerprint from an unverified relay response - the QUIC connection stays unverified   (warning)
 ```
 - §T59：經中繼的 `/launch`、`/resume` 回應也會帶 `<VipleStreamQuicCertSha256>`（主機只給已簽章的配對裝置）。relay 通道有驗證（wss 走 RelayTls 的系統信任或釘選；relay PSK 只驗身分、不算）時，client 照直連的規則讀取並交給 common-c 在 QUIC 握手時比對；通道沒有驗證（明文 ws）時忽略這個指紋，維持舊主機沒給指紋時的不驗證行為。回應沒有這個元素（舊主機）時不印這兩行、維持原本行為。既有欄位與 wire 協定沒有改變。
+
+### §T61：主機開場中途失敗時的收尾（host `Sunshine/src/stream.cpp`，2026-12-22 起）
+
+```
+[VIPLE-SESSION-START] rolled back after an exception: <哪一段>             （Error）
+[VIPLE-SESSION-START] stopping the session after an exception: <哪一段>    （Error）
+```
+- 第一行：場次還沒標成執行中就丟例外（或拿不到廣播參照），已依相反順序收掉建立過的東西，client 收到開場失敗。
+- 第二行：已經標成執行中才丟例外，改照正常結束的流程收。
+- `<哪一段>` 是程式裡的固定代號（例如 `video thread`、`running sessions`），不含位址或名稱。正常開場兩行都不會有。

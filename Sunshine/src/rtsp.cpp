@@ -1772,18 +1772,9 @@ namespace rtsp_stream {
         try {
           start_failed = stream::session::start(*stream_session, peer_addr);
         } catch (const std::exception &e) {
-          // §REVIEW-1213 M17：start() 中途丟例外時，場次可能已經放進控制迴圈的清單、執行緒也可能已經建立，
-          // 狀態卻停在 STARTING（stop() 會一直等它離開 STARTING）。這時從清單 remove 讓 session_t 解構，
-          // 不是 joinable 的 std::thread 直接 terminate，就是控制迴圈拿著懸空指標。回滾要在 stream.cpp 的 start() 裡做
-          // （另一批處理）；這一側先把場次留著不釋放（標記停止、移出清單），寧可洩漏一個場次物件也不要 UAF／terminate。
-          BOOST_LOG(error) << "[VIPLE-RTSP] starting the session threw: "sv << utf_utils::acp_to_utf8(e.what()) << " (session object kept alive)"sv;
-          stream::session::request_stop(*stream_session);
-          static std::mutex quarantine_mtx;
-          static std::vector<std::shared_ptr<stream::session_t>> quarantine;
-          {
-            std::lock_guard lk(quarantine_mtx);
-            quarantine.push_back(stream_session);
-          }
+          // §T61（原 §REVIEW-1213 M17）：start() 已把中途建立的狀態、執行緒與 running_sessions 回滾並重新丟出；
+          // 這裡只記錄，場次照啟動失敗由下面 server->remove 收掉，不需要再隔離物件。
+          BOOST_LOG(error) << "[VIPLE-RTSP] starting the session threw: "sv << utf_utils::acp_to_utf8(e.what());
         }
       }
     }
