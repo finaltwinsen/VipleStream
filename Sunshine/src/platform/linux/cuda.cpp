@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <mutex>
 #include <thread>
+#include <tuple>
 
 // lib includes
 #include <ffnvcodec/dynlink_loader.h>
@@ -559,6 +560,24 @@ namespace cuda {
     int offset_x;
     int offset_y;
   };
+
+  bool is_gl_encode_device(platf::avcodec_encode_device_t *device) {
+    return dynamic_cast<gl_cuda_vram_t *>(device) != nullptr;
+  }
+
+  bool make_gl_encode_device_current(platf::avcodec_encode_device_t *device) {
+    auto *gl_device = dynamic_cast<gl_cuda_vram_t *>(device);
+    if (gl_device == nullptr || !gl_device->display) {
+      return false;
+    }
+    const auto &context_state = gl_device->ctx.el;
+    const auto display = std::get<0>(context_state);
+    const auto ctx = std::get<1>(context_state);
+    if (display == nullptr || ctx == nullptr) {
+      return false;
+    }
+    return eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx) == EGL_TRUE;
+  }
 
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram) {
     if (init()) {

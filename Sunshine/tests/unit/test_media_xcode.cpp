@@ -228,6 +228,27 @@ TEST(MediaXcodeArgs, ProbeCommands) {
   EXPECT_EQ(i.back(), "file:/x/-y.mkv");  // 檔名以 - 開頭也不會被當成選項
 }
 
+TEST(MediaXcodeArgs, OnlyFileProtocolAndNoPlaylistDemuxers) {
+  // 外部轉檔器只能讀這一個檔；協定只開 file，格式不放會再去開別的檔案或網址的播放清單／容器
+  const std::string wl = k_format_whitelist;
+  EXPECT_NE(wl, "");
+  for (const char *banned : {"concat", "hls", "dash", "image2", "m3u8", "rtsp", "http", "https", "tcp", "udp"}) {
+    EXPECT_EQ(wl.find(banned), std::string::npos) << banned;
+  }
+  const auto i = probe_input_args("/proc/self/fd/3");
+  EXPECT_TRUE(has_seq(i, {"-protocol_whitelist", "file"}));
+  EXPECT_TRUE(has_seq(i, {"-format_whitelist", k_format_whitelist}));
+  EXPECT_EQ(i.back(), "file:/proc/self/fd/3");
+
+  transcode_opts_t o;
+  o.path = "/proc/self/fd/3";
+  o.kbps = 3000;
+  o.encoder = {"libsvtav1", "av1", family_e::software};
+  const auto a = build_transcode_args(o, select_streams(probe_t {}));
+  EXPECT_TRUE(has_seq(a, {"-protocol_whitelist", "file", "-format_whitelist", k_format_whitelist, "-i", "file:/proc/self/fd/3"}));
+  EXPECT_FALSE(has(a, "/v/secret name.mp4"));
+}
+
 TEST(MediaXcodeAdmit, OnePerClientAndLimit) {
   EXPECT_EQ(admit({}, "a", 2), admit_e::start);
   EXPECT_EQ(admit({"a"}, "a", 2), admit_e::replace);

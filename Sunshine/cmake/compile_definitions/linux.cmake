@@ -172,6 +172,8 @@ list(APPEND PLATFORM_TARGET_FILES
 if(NOT FREEBSD)
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/nvenc_cuda.cpp"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/nvenc_cuda_flat.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/nvenc_cuda_flat.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_capture.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_ipc.cpp"  # §VR-IPC：abstract 控制 socket＋memfd
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_linux_guard.cpp"  # §VR-GUARD：場次期間切換 OpenXR／OpenVR／layer 設定檔

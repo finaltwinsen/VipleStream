@@ -31,7 +31,7 @@
 
 ### 主機（Sunshine）
 
-- **Linux 平面串流沒有在編碼期間提前取向量** — 走 FFmpeg 編碼，送出與取回之間沒有空檔可以藏；根治是平面串流也改走原生 NVENC。
+- **Linux 平面串流的 HDR 與 4:4:4 還走 FFmpeg（§FLAT-NVENC）** — 8-bit、10-bit SDR 已改用原生 NVENC；HDR 差寫入 metadata，4:4:4 差影像轉換。
 - **主機升到 FFmpeg 9** — client 與頭盔已升（2.1.113），主機兩個平台固定 n8.1.2。要連 NVENC 13.1 的結構一起改；主機那份沒有編進有弱點的部分，不急。
 - **外部 Linux 主機一直判定主機供幀不足（SERVER_LIMITED）** — 推測是事件驅動擷取不補重複幀。交付／實取張數的統計已經有了（`[VIPLE-PORTAL-CAP]`，2.1.14 起），等那台主機更新到含它的版本後看匿名 log。
 
@@ -39,7 +39,7 @@
 
 - **picoquic fork 分開計數純 ACK 逾時** — 現在由 client 在 prepare 前後數待確認清單（`QuicAckOnlyWatch.h`）。下次要動 fork 並重建 Android 程式庫時，改由 picoquic 直接提供；
   server 端 §Q-STICKY-ESCAPE 用同一組含純 ACK 的計數，屆時一起改。
-- **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — 每個 peer 的憑證 challenge 與 UDP side token（要改協定）；檔案分享的縮圖與轉檔仍把路徑交給外部程式開檔。
+- **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — 每個 peer 的憑證 challenge 與 UDP side token（要改協定）。
 - **`/launch` 立刻回 UnknownNetworkError（LD-020 的另一種模式）** — 原因未定，錯誤行已加 `[VIPLE-HTTP] httpStatus／encrypted／detail`；等 log 帶回這些欄位後才能修。
 
 ### Qt client（Windows／Linux／頭盔）
@@ -62,6 +62,8 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 頭盔＋Windows 主機
+- **Linux 平面串流的原生 NVENC（2.1.123）** — H.264、HEVC、10-bit 的畫面都對，向量在編碼期間取好。差：AV1（測試機的卡不支援）；差網路下中途調碼率不送關鍵幀；開不起來時退回 FFmpeg。
+- **縮圖與轉檔只讀驗證過的檔案（2.1.123）** — Windows 主機的縮圖、轉檔、跳轉與換回原檔都正常，指到外面的連結擋下。差：Linux 主機實機；分享資料夾在網路磁碟時的縮圖與轉檔。
 - **上一場晚開的遊戲帶起 SteamVR，下一場不再退成單顯卡（2.1.114）** — 開場前先收掉它；使用者自己開的 SteamVR 不動。要 Steam 正在更新遊戲時退出才碰得到，兩次刻意提早結束都沒重現。驗：log 有 `steamvr left over from an earlier launch: stopped` 且維持雙顯卡。
 - **Android 眼鏡 VR 場次顯示主機的提示（2.1.118）** — 只有 `vr_emulate` 與眼鏡場次收得到（平面場次主機不送）。驗：讓主機送一則提示，畫面跳出文字；結束時不當掉。
 - **頭盔狀態面板說出不順的原因（§VR-HUD，2.1.117）** — 正常、丟包、主機變慢都在頭盔上判對。差：「頭盔處理不及」沒有實際造成過；配戴時看得懂、不擋視線。
@@ -86,7 +88,7 @@
 - **頭盔熱點頻道固定（§VR-HOTSPOT-CH-STABLE-1214）** — 頭盔腳本改寫穩定的熱點頻道；頭盔版本建好後，看熱點頻道在 Windows 與 Linux 主機上的行為。
 - **主機過載時的擷取健康判斷（§VR-RUNTIME-HEALTH）** — Windows 主機的 SteamVR 路徑會記錄擷取過載；一般場次 5 分鐘沒有誤觸。差：真的過載時有沒有觸發。
 - **影片自動調整畫質（§MEDIA-QUALITY／§MEDIA-XCODE）** — 連線不夠快時改播主機轉檔的串流。頭盔接 Windows 與 Linux 主機都實際換過（1080p 與 4K60）：換來源、跳轉、暫停、換回原檔都正常，兩個硬體解碼器能同時開。
-  差：轉檔播到片尾（§MEDIA-CHUNK-EOF，頭盔換成 FFmpeg 9.0.3 之後再驗一次）；暫停很久、緩衝存滿之後 120 秒斷線再由 client 重開。
+  差：暫停很久、緩衝存滿之後 120 秒斷線再由 client 重開。
 - **client 審查修正：頭盔（§REVIEW-1215）** — 正常場次沒有出現 `[VIPLE-XR-WATCHDOG]`（106 場）。差：更新率還原標記讀到一半出錯不誤刪、影片模式換畫質途中結束時的續播位置。
 - **VR 介面看不到時停止重畫（§VR-SHELL-VIS）** — 介面在視野外或系統不要畫持續 1 秒就停，看得到立刻恢復並補最新一張。驗：真頭盔開 VR 介面（PCVR 場次不經過這個介面，模擬也看不到），看 `[VIPLE-SHELL-VIS]`。
 - **VR 虛擬鍵盤的 Caps 與數字頁** — 頭盔上實際按一次。「連線太慢」對話框（取消、變快後自動開始）與只上傳變動的部分都已驗。
@@ -103,7 +105,7 @@
 - **Steam 更新遊戲時繼續等（§VR-STEAM-BUSY）** — 驗：挑一款有待更新的遊戲從頭盔開，超過 180 秒不放棄、頭盔顯示「Steam 正在更新這款遊戲」（上限 20 分鐘）。
 - **場次結束後才開起來的遊戲：Windows（§VR-LAUNCH-LEFTOVER）** — 驗：SteamVR 沒開時開一款要更新或要處理著色器的遊戲，準備途中結束；遊戲起來後被關掉，log 依序有
   `leftover launch: … watching for up to 20 min`、`started after the session ended - stopped it`、`quit the SteamVR it started`；等待期間開新場次時 SteamVR 不被關（`quit-settle … aborted`）。
-- **主機自己加黑邊時協力補幀的向量對不齊（§FLAT-MV-LAYOUT，2.1.77）** — 主機端已補零格並轉正，client 不用改。差：主機螢幕與串流的長寬比不同（或螢幕有旋轉）時，log 有 `vector layout: …`，補幀畫面的上下（或左右）邊緣不會扯開。
+- **主機自己加黑邊時協力補幀的向量對不齊（§FLAT-MV-LAYOUT，2.1.77）** — 主機端已補零格並轉正，client 不用改。長寬比不同時主機算出的補格數正確（Windows，1920x1200 送成 1600x1500）。差：肉眼看補幀畫面的上下（或左右）邊緣不會扯開；螢幕有旋轉的情況。
 
 ### 頭盔＋CachyOS 主機
 
@@ -114,11 +116,7 @@
   ②先關掉 Steam 再從頭盔開（Steam 被這次啟動帶起來）也要登記監看，不可印 `Steam was restarted during the session`；③跳授權的遊戲在主機按接受、頭盔接回、遊戲接上前結束，也要登記；
   ④收場途中另一台裝置開同一款，舊場次印 `the same title was launched again … not watching`，新的遊戲不被關；⑤桌面開著 SteamVR、沒接頭盔時開場，約 3 秒後 `closed it` 並正常開始；
   別的頭盔真的在用（行程名 `vrcompositor.re`）時立刻回報、SteamVR 不被關。
-- **影片模式三項** — ①換成主機轉檔的畫質後播到片尾（§MEDIA-CHUNK-EOF）：先跳到離片尾不到 2 分鐘再換畫質，主機 log `reason=done` 之後頭盔一路播到片尾，沒有 `the transcoded stream … back to the original`；
-  ②離開播放器後主機不會一度顯示離線（輪詢剛恢復時給寬限）；③最後一包損壞的影片照樣判定播完。
-
-### 外網或 VPN
-
+- **離開播放器後主機不會一度顯示離線** — 輪詢剛恢復時給寬限。驗：頭盔看完影片退出，主機清單不可閃一下離線。
 - **外網 VR 碼率爬回來（§VR-ABR-WAN-CLIMB）** — 頭盔經 VPN 跑桌球、雙卡 144 Hz 5 分鐘以上，主機 log 要有 `ramp reason=hitch-try`、`hitch try passed`，碼率回到線路容量附近。
 - **影片播放器緩衝與說明（§VR-PLAYER-BUF）** — 連線比影片慢時存夠再播，音軌缺口補靜音。頭盔經外網播 12 Mbps 以上的片（含 180°／360°），看畫面下緣的說明、跳轉照舊快、音軌有缺口的檔影音一致。
 - **外網走 Tailscale 中繼時自動打洞回直連（§TS-ALWAYS）** — 沒有串流、只開著主機清單或看影片時掉到中繼，看會不會自己回到直連。打不通的線路本來就只能走中繼。

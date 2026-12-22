@@ -22,9 +22,11 @@
  * T60：刪除、複製、改名（rename_in_place）、mkdir、計數（count_items／count_bytes）、列目錄（list）與
  * /viple/media/file 的讀檔都走持有的 handle 相對開檔；resolve() 只留作第一道檢查（會把分享內部的連結正規化到
  * 真正的目的路徑，開檔端再從分享根不跟隨連結逐層開到那個路徑，所以既有的「連結指向分享內可讀、指向分享外不可讀」
- * 不變，檢查之後被換成連結也穿不出去）。仍是路徑式、沒有在這裡處理的：resolve() 本身（只當第一道檢查）、列目錄時
- * 單一連結項目為了維持舊顯示用 fs::status 看目標型別（不讀內容）、檔案操作前的 locate_source／locate_dir／classify
- * 等檢查、以及交給縮圖／轉檔外部行程用路徑開檔的地方（media_thumb／media_xcode）。
+ * 不變，檢查之後被換成連結也穿不出去）。2.1.123 起縮圖／轉檔外部行程也改用已驗證的 handle 供應內容（media_share.h 的
+ * open_external_file／make_external_source）：Linux 繼承獨立 fd 給 /proc/self/fd/3，Windows 在 handle 與上層目錄都不允許
+ * 刪除／改名（share mode 不含 DELETE）期間交出由 handle 查出的真實路徑。仍是路徑式、沒有在這裡處理的：resolve() 本身
+ * （只當第一道檢查）、列目錄時單一連結項目為了維持舊顯示用 fs::status 看目標型別（不讀內容）、檔案操作前的
+ * locate_source／locate_dir／classify 等檢查。
  */
 #pragma once
 
@@ -317,6 +319,8 @@ namespace media_share::at {
   }
 
   constexpr ULONG k_share_all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+  // 要交給外部程式用真實路徑時，自己和上層目錄的 handle 都不允許別人刪除／改名
+  constexpr ULONG k_share_no_delete = FILE_SHARE_READ | FILE_SHARE_WRITE;
   constexpr ACCESS_MASK k_dir_access = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES;
 #else
   using name_t = std::string;
@@ -378,12 +382,13 @@ namespace media_share::at {
   };
 
   // 開分享根。根是設定檔裡的資料夾（已經 canonical），這一層照常跟隨。
-  inline std::string open_base(const fs::path &base, handle_t *out, const env_t &env) {
+  inline std::string open_base(const fs::path &base, handle_t *out, const env_t &env, bool no_delete = false) {
 #ifdef _WIN32
-    HANDLE h = CreateFileW(base.c_str(), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, k_share_all, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    const ULONG share = no_delete ? k_share_no_delete : k_share_all;
+    HANDLE h = CreateFileW(base.c_str(), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, share, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
       // 寫不進去的根（唯讀媒體）仍要能當複製來源
-      h = CreateFileW(base.c_str(), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, k_share_all, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+      h = CreateFileW(base.c_str(), FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE, share, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     }
     if (h == INVALID_HANDLE_VALUE) {
       const DWORD e = GetLastError();
@@ -396,6 +401,7 @@ namespace media_share::at {
     }
     return {};
 #else
+    (void) no_delete;
     const int fd = ::open(base.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) {
       return errno == ENOENT || errno == ENOTDIR ? std::string("not found") : sys_err(env, static_cast<unsigned long>(errno));
@@ -406,13 +412,14 @@ namespace media_share::at {
   }
 
   // 從 dir 往下開一層目錄，不跟隨連結；碰到連結或不是目錄就回 changed。
-  inline std::string open_subdir(const handle_t &dir, const name_t &name, handle_t *out, const char *changed, const env_t &env) {
+  inline std::string open_subdir(const handle_t &dir, const name_t &name, handle_t *out, const char *changed, const env_t &env, bool no_delete = false) {
 #ifdef _WIN32
+    const ULONG share = no_delete ? k_share_no_delete : k_share_all;
     unsigned long code = 0;
-    auto r = nt_open(dir.h, name, k_dir_access, k_share_all, nt::k_file_open, 0, 0, out, &code);
+    auto r = nt_open(dir.h, name, k_dir_access, share, nt::k_file_open, 0, 0, out, &code);
     if (r == reason_e::error && code == ERROR_ACCESS_DENIED) {
       // 唯讀媒體、或 ACL 不給新增權限的目錄：只當來源用時列得出來就夠
-      r = nt_open(dir.h, name, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, k_share_all, nt::k_file_open, 0, 0, out, &code);
+      r = nt_open(dir.h, name, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, share, nt::k_file_open, 0, 0, out, &code);
     }
     if (r == reason_e::error) {
       return sys_err(env, code);
@@ -433,6 +440,7 @@ namespace media_share::at {
     }
     return {};
 #else
+    (void) no_delete;
     const int fd = ::openat(dir.fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
       if (errno == ENOENT) {
@@ -481,33 +489,41 @@ namespace media_share::at {
   }
 
   // 從 base 開到 parts 的前 count 層（每一層都不跟隨連結）。
-  inline std::string open_chain(const fs::path &base, const std::vector<name_t> &parts, std::size_t count, dir_ptr *out, const char *changed, const env_t &env) {
+  // keep（可省）：把沿途所有目錄 handle 也留著（Windows 用來釘住整條路徑，不讓上層資料夾被改名／換掉）。
+  inline std::string open_chain(const fs::path &base, const std::vector<name_t> &parts, std::size_t count, dir_ptr *out, const char *changed, const env_t &env, bool no_delete = false, std::vector<dir_ptr> *keep = nullptr) {
     auto cur = std::make_shared<handle_t>();
-    if (auto err = open_base(base, cur.get(), env); !err.empty()) {
+    if (auto err = open_base(base, cur.get(), env, no_delete); !err.empty()) {
       return err;
+    }
+    if (keep) {
+      keep->push_back(cur);
     }
     for (std::size_t i = 0; i < count; i++) {
       auto next = std::make_shared<handle_t>();
-      if (auto err = open_subdir(*cur, parts[i], next.get(), changed, env); !err.empty()) {
+      if (auto err = open_subdir(*cur, parts[i], next.get(), changed, env, no_delete); !err.empty()) {
         return err;
       }
       cur = std::move(next);
+      if (keep) {
+        keep->push_back(cur);
+      }
     }
     *out = std::move(cur);
     return {};
   }
 
   // 開 dir 裡的 name、判定型別。不跟隨連結。
-  inline std::string probe(const handle_t &dir, const name_t &name, mode_e mode, item_t *out, const char *changed, const env_t &env) {
+  inline std::string probe(const handle_t &dir, const name_t &name, mode_e mode, item_t *out, const char *changed, const env_t &env, bool no_delete = false) {
     *out = item_t {};
 #ifdef _WIN32
+    const ULONG share = no_delete ? k_share_no_delete : k_share_all;
     // 刪除：DELETE＋寫屬性（清唯讀）；讀取：讀內容（目錄＝列子項，同一個權限位元）；stat：只要屬性
     const ACCESS_MASK access = mode == mode_e::erase ? (DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES) : mode == mode_e::read ? (FILE_READ_DATA | FILE_READ_ATTRIBUTES) : FILE_READ_ATTRIBUTES;
     unsigned long code = 0;
-    auto r = nt_open(dir.h, name, access, k_share_all, nt::k_file_open, 0, 0, &out->h, &code);
+    auto r = nt_open(dir.h, name, access, share, nt::k_file_open, 0, 0, &out->h, &code);
     if (r == reason_e::error && mode == mode_e::erase && code == ERROR_ACCESS_DENIED) {
       // 寫屬性被 ACL 擋下時仍可能刪得掉（不是唯讀檔就不需要）
-      r = nt_open(dir.h, name, DELETE | FILE_READ_ATTRIBUTES, k_share_all, nt::k_file_open, 0, 0, &out->h, &code);
+      r = nt_open(dir.h, name, DELETE | FILE_READ_ATTRIBUTES, share, nt::k_file_open, 0, 0, &out->h, &code);
     }
     if (r == reason_e::missing) {
       out->kind = kind_e::missing;
@@ -537,7 +553,7 @@ namespace media_share::at {
         // 計數／列目錄要拿這個 handle 當 parent；stat 開的只有讀屬性權限，用同一個 handle 重開自己（不經過路徑）補上列目錄權限
         handle_t dh;
         unsigned long c = 0;
-        const auto rr = nt_open(out->h.h, name_t {}, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, k_share_all, nt::k_file_open, nt::k_file_directory_file, 0, &dh, &c);
+        const auto rr = nt_open(out->h.h, name_t {}, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, share, nt::k_file_open, nt::k_file_directory_file, 0, &dh, &c);
         if (rr != reason_e::ok) {
           return rr == reason_e::error ? sys_err(env, c ? c : ERROR_GEN_FAILURE) : std::string(changed);
         }
@@ -556,6 +572,7 @@ namespace media_share::at {
     out->size = static_cast<std::uint64_t>(sz.QuadPart);
     return {};
 #else
+    (void) no_delete;
     struct stat st {};
     if (::fstatat(dir.fd, name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
       if (errno == ENOENT) {
@@ -633,7 +650,7 @@ namespace media_share::at {
   // 重複資料刪除等檔案也帶 reparse 屬性，但不是連結（標籤沒有 name surrogate 位元），內容由檔案系統的過濾驅動還原，
   // 要用一般方式開才讀得到。用持有的 handle 重開「自己」（名稱空，不經過路徑），再核對還是同一個檔案。
   // 回傳 true＝已換成可以讀內容的 handle，item 改成一般檔案；真正的連結（symlink、junction）一律不動、回 false。
-  inline bool reopen_data_reparse(item_t *item) {
+  inline bool reopen_data_reparse(item_t *item, bool no_delete = false) {
     if (item->kind != kind_e::link || (item->attrs & FILE_ATTRIBUTE_DIRECTORY)) {
       return false;
     }
@@ -641,7 +658,7 @@ namespace media_share::at {
     if (!GetFileInformationByHandleEx(item->h.h, FileAttributeTagInfo, &tag, sizeof(tag)) || tag.ReparseTag == 0 || IsReparseTagNameSurrogate(tag.ReparseTag)) {
       return false;
     }
-    handle_t h(ReOpenFile(item->h.h, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, k_share_all, 0));
+    handle_t h(ReOpenFile(item->h.h, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, no_delete ? k_share_no_delete : k_share_all, 0));
     BY_HANDLE_FILE_INFORMATION a {}, b {};
     if (!h.valid() || !GetFileInformationByHandle(item->h.h, &a) || !GetFileInformationByHandle(h.h, &b)) {
       return false;

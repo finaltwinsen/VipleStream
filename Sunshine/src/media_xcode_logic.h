@@ -366,7 +366,8 @@ namespace media_xcode::logic {
 
   // ── 命令列 ──
 
-  /// 允許的輸入格式（demuxer 名稱）。不含會再去開別的檔案或網址的 hls、concat、dash、image2 等
+  /// 允許的輸入格式（demuxer 名稱）。不含會再去開別的檔案或網址的 hls、concat、dash、image2 等；
+  /// 張數上限與 mov 的外部參照（enable_drefs 預設關）一起把可讀範圍限在這一個檔。
   constexpr const char *k_format_whitelist = "mov,matroska,avi,mpegts,mpeg,flv,asf,ogg";
   constexpr int k_audio_kbps = 160;
   constexpr int k_gop_frames = 120;

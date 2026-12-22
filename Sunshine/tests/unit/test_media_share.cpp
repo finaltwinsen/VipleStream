@@ -17,6 +17,8 @@
 #include <vector>
 
 #ifdef _WIN32
+  #include <windows.h>
+  // winioctl.h 要在 windows.h 之後
   #include <winioctl.h>
 #else
   #include <sys/stat.h>
@@ -315,4 +317,85 @@ TEST_F(MediaShareReadTest, CountDoesNotFollowLinks) {
   EXPECT_EQ(deleted.done, 5u);
   EXPECT_FALSE(present(share / "trash"));
   EXPECT_TRUE(present(outside / "secret.mp4"));
+}
+
+TEST_F(MediaShareReadTest, ExternalSourceComesFromVerifiedHandle) {
+  // 縮圖／轉檔的輸入由已驗證的 handle 產生，不再把路徑交給外部程式重開。
+  fs::create_directories(share / "dir");
+  put(share / "dir" / "video.mp4", "HELLO-WORLD");
+  media_share::file_t file;
+  std::string err;
+  ASSERT_TRUE(media_share::open_external_file(0, "dir/video.mp4", &file, &err)) << err;
+  EXPECT_TRUE(file.valid());
+  EXPECT_GT(file.mtime, 0);
+
+  media_share::external_source_t src;
+  ASSERT_TRUE(media_share::make_external_source(file, &src, &err)) << err;
+#ifdef _WIN32
+  EXPECT_FALSE(src.input.empty());
+  EXPECT_FALSE(src.native.empty());
+  EXPECT_EQ(src.fd, -1);
+  // 整條路徑都被釘住：檔本身與上層資料夾都不能被改名（share mode 不含 DELETE）
+  std::error_code ec;
+  fs::rename(share / "dir" / "video.mp4", share / "dir" / "renamed.mp4", ec);
+  EXPECT_TRUE(ec) << "file rename should be blocked while external source is open";
+  ec.clear();
+  fs::rename(share / "dir", share / "dir2", ec);
+  EXPECT_TRUE(ec) << "parent rename should be blocked while external source is open";
+  std::string buf(11, '\0');
+  std::size_t got = 0;
+  ASSERT_TRUE(media_share::read_file(file, 0, buf.data(), buf.size(), &got));
+  EXPECT_EQ(buf, "HELLO-WORLD");
+#else
+  EXPECT_EQ(src.input, "/proc/self/fd/3");
+  ASSERT_GE(src.fd, 3);
+  std::size_t got = 0;
+  char tail[6] = {};
+  ASSERT_TRUE(media_share::read_file(file, 5, tail, 6, &got));
+  EXPECT_EQ(std::string(tail, got), "-WORLD");
+  // 新的 fd 是獨立的 open file description，從 0 開始讀，不會跟 file 的位移共用
+  char head[5] = {};
+  EXPECT_EQ(::pread(src.fd, head, 5, 0), 5);
+  EXPECT_EQ(std::string(head, 5), "HELLO");
+  EXPECT_EQ(::read(src.fd, head, 5), 5);
+  EXPECT_EQ(std::string(head, 5), "HELLO");
+#endif
+}
+
+TEST_F(MediaShareReadTest, ExternalSourceNotRedirectedByLinkSwap) {
+  // 開檔之後才把原路徑換成指向分享根外的連結：已驗證的 handle 還是讀到原本那個檔
+  fs::create_directories(share / "dir");
+  put(share / "dir" / "video.mp4", "ORIGINAL");
+  media_share::file_t file;
+  std::string err;
+  ASSERT_TRUE(media_share::open_external_file(0, "dir/video.mp4", &file, &err)) << err;
+  media_share::external_source_t src;
+  ASSERT_TRUE(media_share::make_external_source(file, &src, &err)) << err;
+  std::error_code ec;
+  fs::remove(share / "dir" / "video.mp4", ec);
+#ifdef _WIN32
+  // Windows 上 handle 沒有 FILE_SHARE_DELETE，連刪都刪不掉；內容仍然正確
+  EXPECT_TRUE(ec);
+  std::string buf(8, '\0');
+  std::size_t got = 0;
+  ASSERT_TRUE(media_share::read_file(file, 0, buf.data(), buf.size(), &got));
+  EXPECT_EQ(buf, "ORIGINAL");
+#else
+  ASSERT_FALSE(ec) << ec.message();
+  ASSERT_TRUE(make_link(share / "dir" / "video.mp4", outside / "secret.mp4"));
+  char buf[8] = {};
+  EXPECT_EQ(::pread(src.fd, buf, 8, 0), 8);
+  EXPECT_EQ(std::string(buf, 8), "ORIGINAL");
+#endif
+}
+
+TEST_F(MediaShareReadTest, ExternalOpenStillRefusesEscape) {
+  fs::create_directories(share / "dir");
+  ASSERT_TRUE(make_link(share / "escape", outside));
+  media_share::file_t file;
+  std::string err;
+  EXPECT_FALSE(media_share::open_external_file(0, "escape/secret.mp4", &file, &err));
+  EXPECT_FALSE(file.valid());
+  EXPECT_FALSE(err.empty());
+  EXPECT_FALSE(media_share::open_external_file(0, "../outside/secret.mp4", &file, &err));
 }

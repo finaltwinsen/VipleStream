@@ -26,6 +26,12 @@ namespace cuda {
     std::vector<std::string> display_names();
   }
 
+  /// 讓這個 avcodec 編碼裝置自己的 EGL context 回到目前執行緒（平面退回 FFmpeg 前要恢復）。
+  bool make_gl_encode_device_current(platf::avcodec_encode_device_t *device);
+
+  /// 這個編碼裝置吃的是 dmabuf（GL→CUDA），不是 NVFBC 的 CUDA 陣列或記憶體影像。
+  bool is_gl_encode_device(platf::avcodec_encode_device_t *device);
+
   std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(int width, int height, bool vram);
 
   /**

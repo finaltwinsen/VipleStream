@@ -61,6 +61,7 @@ namespace media_share {
     std::unique_ptr<impl_t> impl;
     std::filesystem::path path;
     std::uint64_t size = 0;
+    std::int64_t mtime = 0;  // 開檔當下的修改時間（epoch 秒）；拿不到為 0
     file_t();
     ~file_t();
     file_t(file_t &&) noexcept;
@@ -74,6 +75,33 @@ namespace media_share {
 
   /// 以分享根開一個目錄 handle 逐層不跟隨連結開到檔案（resolve 的結果只當第一道檢查；讀取都用同一個 handle）
   bool open_file(int root, const std::string &relative, file_t *out, std::string *error);
+
+  /**
+   * @brief 給縮圖／轉檔等外部程式用的開檔。和 open_file 一樣從分享根逐層相對開，另外把整條上層目錄的 handle 留著：
+   * Windows 上每個 handle 的 share mode 都不含 DELETE，所以外部程式讀取期間這個檔與上層資料夾都不能被改名／刪除／換成連結。
+   * 呼叫端要讓回傳的 file_t 活到外部程式結束。
+   */
+  bool open_external_file(int root, const std::string &relative, file_t *out, std::string *error);
+
+  /**
+   * @brief 由已經驗證過的 handle 產生一次性的子行程輸入，不再把原檔路徑交給外部程式重開。
+   * Linux：回傳獨立的 fd（不共用位移、CLOEXEC）與 input＝"/proc/self/fd/3"；subprocess 要把 fd 映到 3 並繼承。
+   * Windows：回傳由 handle 查出的真實路徑（handle 由 file_t 一直開著並擋住改名／刪除）；外部程式結束前不可放掉 file_t。
+   * Linux 的命令列輸入只有 /proc/self/fd/3；Windows 交給外部媒體庫的路徑由 handle 查出，log 內一律換成 <file>。
+   */
+  struct external_source_t {
+    std::string input;  // 給媒體庫的輸入字串（Linux：/proc/self/fd/3；Windows：handle 的真實路徑）
+    std::filesystem::path native;  // Windows：同一個路徑的 native fs::path（Shell 縮圖用）；其他平台空
+    int fd = -1;  // Linux：子行程要繼承的 fd（>=3）；其他平台 -1
+    external_source_t();
+    ~external_source_t();
+    external_source_t(external_source_t &&) noexcept;
+    external_source_t &operator=(external_source_t &&) noexcept;
+    external_source_t(const external_source_t &) = delete;
+    external_source_t &operator=(const external_source_t &) = delete;
+    void close_fd();
+  };
+  bool make_external_source(file_t &file, external_source_t *out, std::string *error);
 
   /// 從 open_file 拿到的 handle 讀取 offset 起的 size 位元組（64 位元位移，支援 >4 GiB）；*got 是實際讀到的位元組數
   bool read_file(file_t &file, std::uint64_t offset, char *data, std::size_t size, std::size_t *got);
@@ -92,10 +120,11 @@ namespace media_share {
 
   /**
    * @brief §VR-PLAYER-THUMB：影片檔的縮圖（寬約 320）。Windows 用 Shell 縮圖、Linux 用 freedesktop 快取或
-   * ffmpegthumbnailer／ffmpeg（media_thumb.cpp）。同時只做一張、最多等約 9 秒。
+   * ffmpegthumbnailer／ffmpeg（media_thumb.cpp）。同時只做一張、最多等約 9 秒。只讀 file 已驗證的 handle，
+   * 不再用路徑重開原檔；file 會被移進工作執行緒，呼叫端傳完就不用再管。
    * @return false＝拿不到（*error 是英文原因）；true 時 *data 是影像、*content_type 是 image/jpeg 或 image/png
    */
-  bool thumbnail(const std::filesystem::path &path, std::string *data, std::string *content_type, std::string *error);
+  bool thumbnail(file_t file, std::string *data, std::string *content_type, std::string *error);
 
   /// §MEDIA-FILEOPS：media_write 開著、而且這個根是資料夾（不是整台 PC 的磁碟機）才是 true
   bool root_writable(const root_t &root);

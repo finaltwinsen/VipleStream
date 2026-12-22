@@ -65,9 +65,11 @@ namespace media_xcode {
 #endif
     }
 
-    /// stderr 的一行摘要：不印路徑（換成 <file>），只留可見字元，最多 300 字。
+    /// stderr 的一行摘要：不印檔名或路徑（換成 <file>），只留可見字元，最多 300 字。
     /// SVT-AV1 不管 -loglevel，一開始一定在 stderr 印一段設定（"Svt[info]: …"），那些不算錯誤訊息，先拿掉
-    std::string summarize(std::string text, const std::string &path) {
+    /// path 是原本的路徑（Windows 的命令列會帶真實路徑），input 是這次真正交給子行程的輸入字串
+    /// （Linux 是 /proc/self/fd/3），兩個都要遮掉，不能從 stderr 漏回 log。
+    std::string summarize(std::string text, const std::string &path, const std::string &input = {}) {
       {
         std::string kept;
         std::istringstream in(text);
@@ -79,11 +81,16 @@ namespace media_xcode {
         }
         text = std::move(kept);
       }
-      if (!path.empty()) {
-        for (std::size_t pos; (pos = text.find(path)) != std::string::npos;) {
-          text.replace(pos, path.size(), "<file>");
+      auto scrub = [&text](const std::string &needle) {
+        if (needle.empty()) {
+          return;
         }
-      }
+        for (std::size_t pos; (pos = text.find(needle)) != std::string::npos;) {
+          text.replace(pos, needle.size(), "<file>");
+        }
+      };
+      scrub(path);
+      scrub(input);
       std::string r;
       for (const char c : text) {
         if (c == '\n' || c == '\r') {
@@ -122,9 +129,10 @@ namespace media_xcode {
       }
 
       /// keep_head：stderr 留開頭（讀檔案資訊）還是結尾（錯誤訊息）
-      bool start(const fs::path &exe, const std::vector<std::string> &args, bool keep_head, std::string *err) {
+      /// inherit_fd（POSIX）：已驗證檔案的獨立 fd，會映到子行程的 3（Windows 沒有這個做法，忽略）
+      bool start(const fs::path &exe, const std::vector<std::string> &args, bool keep_head, std::string *err, int inherit_fd = -1) {
         keep_head_ = keep_head;
-        if (!spawn(exe, args, err)) {
+        if (!spawn(exe, args, err, inherit_fd)) {
           return false;
         }
         err_thread_ = std::thread([this]() {
@@ -218,7 +226,8 @@ namespace media_xcode {
         }
       }
 
-      bool spawn(const fs::path &exe, const std::vector<std::string> &args, std::string *err) {
+      bool spawn(const fs::path &exe, const std::vector<std::string> &args, std::string *err, int inherit_fd) {
+        (void) inherit_fd;
         HANDLE token = nullptr;
         const bool as_user = platf::is_running_as_system();
         if (as_user) {
@@ -412,7 +421,7 @@ namespace media_xcode {
         }
       }
 
-      bool spawn(const fs::path &exe, const std::vector<std::string> &args, std::string *err) {
+      bool spawn(const fs::path &exe, const std::vector<std::string> &args, std::string *err, int inherit_fd) {
         int out[2], er[2];
         if (::pipe2(out, O_CLOEXEC) != 0) {
           *err = std::string("pipe: ") + std::strerror(errno);
@@ -448,11 +457,31 @@ namespace media_xcode {
           const int nul = ::open("/dev/null", O_RDONLY);
           if (nul >= 0) {
             ::dup2(nul, 0);
+            if (nul > 2) {
+              ::close(nul);
+            }
           }
           ::dup2(out[1], 1);
           ::dup2(er[1], 2);
-          // server 的 socket 與其他檔案不留給子行程
-          if (::syscall(SYS_close_range, 3u, ~0u, 0u) != 0) {
+          // 只留 stdin/stdout/stderr 與這次的輸入 fd（映到 3）；server 的 socket 與其他檔案都不留給子行程
+          if (inherit_fd >= 0) {
+            if (inherit_fd != 3) {
+              if (::dup2(inherit_fd, 3) < 0) {
+                ::_exit(127);
+              }
+            } else {
+              // dup2(3, 3) 不會清 FD_CLOEXEC，自己清掉才活得過 exec
+              const int flags = ::fcntl(3, F_GETFD);
+              if (flags < 0 || ::fcntl(3, F_SETFD, flags & ~FD_CLOEXEC) < 0) {
+                ::_exit(127);
+              }
+            }
+            if (::syscall(SYS_close_range, 4u, ~0u, 0u) != 0) {
+              for (int fd = 4; fd < 65536; ++fd) {
+                ::close(fd);
+              }
+            }
+          } else if (::syscall(SYS_close_range, 3u, ~0u, 0u) != 0) {
             for (int fd = 3; fd < 65536; ++fd) {
               ::close(fd);
             }
@@ -494,10 +523,10 @@ namespace media_xcode {
     };
 
     /// 跑到結束（stdout 丟掉），逾時或 server 要停止時結束它
-    run_result_t run_to_end(const fs::path &exe, const std::vector<std::string> &args, std::chrono::milliseconds timeout, bool keep_head) {
+    run_result_t run_to_end(const fs::path &exe, const std::vector<std::string> &args, std::chrono::milliseconds timeout, bool keep_head, int inherit_fd = -1) {
       run_result_t r;
       child_t c;
-      if (!c.start(exe, args, keep_head, &r.err)) {
+      if (!c.start(exe, args, keep_head, &r.err, inherit_fd)) {
         return r;
       }
       r.started = true;
@@ -783,9 +812,9 @@ namespace media_xcode {
       session_t &s_;
     };
 
-    void session_main(std::shared_ptr<session_t> s, std::shared_ptr<session_t> previous, fs::path path, logic::request_t req, std::unique_ptr<writer_t> writer, binary_t bin, logic::caps_t caps) {
+    void session_main(std::shared_ptr<session_t> s, std::shared_ptr<session_t> previous, media_share::file_t file, logic::request_t req, std::unique_ptr<writer_t> writer, binary_t bin, logic::caps_t caps) {
       const auto t0 = clock_t_::now();
-      const auto path_u8 = utf8(path);
+      const auto path_u8 = utf8(file.path);
       const auto tag = logic::path_tag(path_u8);
       std::string reason = "failed";
       std::uint64_t bytes = 0;
@@ -805,10 +834,18 @@ namespace media_xcode {
           reason = s->stop_reason;
           break;
         }
-        // 讀檔案資訊：挑串流、知道片長（起點不超過片尾）
+        // 讀檔案資訊：挑串流、知道片長（起點不超過片尾）。輸入由已驗證的 handle 產生（Linux：/proc/self/fd/3；
+        // Windows：handle 的真實路徑，file 的 handle 與上層目錄都還開著且不允許刪除／改名）。
         logic::probe_t src_info;  // 不能叫 info：會蓋掉 BOOST_LOG(info) 的 logger
         {
-          const auto r = run_to_end(bin.path, logic::probe_input_args(path_u8), k_input_timeout, true);
+          media_share::external_source_t src;
+          std::string src_err;
+          if (!media_share::make_external_source(file, &src, &src_err)) {
+            writer->fail(500, "cannot read file");
+            reason = "cannot prepare input: " + src_err;
+            break;
+          }
+          const auto r = run_to_end(bin.path, logic::probe_input_args(src.input), k_input_timeout, true, src.fd);
           if (!r.started) {
             writer->fail(503, r.err);
             reason = "cannot start transcoder: " + r.err;
@@ -817,7 +854,7 @@ namespace media_xcode {
           src_info = logic::parse_probe(r.err);
           if (src_info.streams.empty()) {
             writer->fail(500, "unreadable file");
-            reason = "unreadable file: " + summarize(r.err, path_u8);
+            reason = "unreadable file: " + summarize(r.err, path_u8, src.input);
             break;
           }
         }
@@ -844,8 +881,14 @@ namespace media_xcode {
               break;
             }
             attempts++;
+            media_share::external_source_t src;
+            std::string src_err;
+            if (!media_share::make_external_source(file, &src, &src_err)) {
+              last_err = src_err;
+              continue;
+            }
             logic::transcode_opts_t o;
-            o.path = path_u8;
+            o.path = src.input;
             o.start = start;
             o.kbps = req.kbps;
             o.height = req.height;
@@ -854,10 +897,11 @@ namespace media_xcode {
             o.vaapi_device = caps.vaapi_device;
             child_t c;
             std::string err;
-            if (!c.start(bin.path, logic::build_transcode_args(o, sel), false, &err)) {
+            if (!c.start(bin.path, logic::build_transcode_args(o, sel), false, &err, src.fd)) {
               last_err = err;
               continue;
             }
+            src.close_fd();  // 子行程已經有自己的 copy；server 這邊不用再留
             child_slot_t slot(*s, &c);
             if (s->stop.load()) {
               c.kill();  // 停止要求在掛上 slot 之前到：自己收
@@ -868,7 +912,7 @@ namespace media_xcode {
               if (!c.wait_exit(5000, &code)) {
                 c.kill();
               }
-              last_err = summarize(c.err_text(), path_u8);
+              last_err = summarize(c.err_text(), path_u8, src.input);
               BOOST_LOG(info) << "[VIPLE-MEDIA-XCODE] attempt failed file="sv << tag << " encoder="sv << enc.name
                               << " hwaccel="sv << (hw ? "auto"sv : "none"sv) << " code="sv << code << ": "sv << last_err;
               continue;
@@ -899,7 +943,7 @@ namespace media_xcode {
                   c.kill();
                   c.wait_exit(5000, &code);
                 }
-                const auto tail = summarize(c.err_text(), path_u8);
+                const auto tail = summarize(c.err_text(), path_u8, src.input);
                 if (code == 0 || (code == k_exit_unknown && tail.empty())) {
                   writer->finish();
                   reason = "done";
@@ -953,8 +997,8 @@ namespace media_xcode {
     return s.list;
   }
 
-  int start_stream(const std::string &client_uuid, const fs::path &path, const logic::request_t &req, std::unique_ptr<writer_t> writer) {
-    if (g_stopping.load()) {
+  int start_stream(const std::string &client_uuid, media_share::file_t file, const logic::request_t &req, std::unique_ptr<writer_t> writer) {
+    if (g_stopping.load() || !file.valid()) {
       return 503;
     }
     binary_t bin;
@@ -998,7 +1042,7 @@ namespace media_xcode {
     auto s = std::make_shared<session_t>();
     s->uuid = client_uuid;
     try {
-      s->thread = std::thread(session_main, s, previous, path, req, std::move(writer), bin, caps);
+      s->thread = std::thread(session_main, s, previous, std::move(file), req, std::move(writer), bin, caps);
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "[VIPLE-MEDIA-XCODE] cannot start session thread: "sv << utf_utils::acp_to_utf8(e.what());
       return 503;

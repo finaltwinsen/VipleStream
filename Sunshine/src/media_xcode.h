@@ -21,6 +21,7 @@
 #include <memory>
 #include <string>
 
+#include "media_share.h"
 #include "media_xcode_logic.h"
 
 namespace media_xcode {
@@ -56,10 +57,11 @@ namespace media_xcode {
   std::string capabilities();
 
   /**
-   * @brief 受理一條轉檔串流。路徑與參數已經由呼叫端檢查過。
+   * @brief 受理一條轉檔串流。file 必須是 media_share::open_external_file 開好、已驗證過的 handle，轉檔期間由這裡持有；
+   * 不再用路徑重開原檔。參數見 media_xcode_logic.h 的 parse_request。
    * @return 0＝已受理（之後由背景執行緒透過 writer 回應）；否則是要直接回的 HTTP 狀態（409 正忙、503 轉檔器不能用）
    */
-  int start_stream(const std::string &client_uuid, const std::filesystem::path &path, const logic::request_t &req, std::unique_ptr<writer_t> writer);
+  int start_stream(const std::string &client_uuid, media_share::file_t file, const logic::request_t &req, std::unique_ptr<writer_t> writer);
 
   /// HTTPS 伺服器停下之後呼叫：結束所有轉檔並等執行緒收尾（writer 持有的回應物件要在伺服器解構前釋放）
   void shutdown();

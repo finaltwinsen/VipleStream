@@ -1067,6 +1067,10 @@ namespace media_share {
 
   struct file_t::impl_t {
     at::handle_t h;
+#ifdef _WIN32
+    // external 開檔時沿路（含分享根）留下的目錄 handle，全部不含 FILE_SHARE_DELETE；file_t 活著期間上層不能改名／刪除
+    std::vector<at::dir_ptr> pinned;
+#endif
   };
 
   file_t::file_t() = default;
@@ -1074,53 +1078,203 @@ namespace media_share {
   file_t::file_t(file_t &&) noexcept = default;
   file_t &file_t::operator=(file_t &&) noexcept = default;
 
-  // §REVIEW-1213 H6/T60：resolve() 只當第一道檢查（會把連結正規化到真正的目的路徑，仍拒絕跑出分享根）；
-  // 真正開檔從分享根逐層不跟隨連結開到那個正規化路徑，檢查之後被換成連結就開不到，讀取也只用這個 handle。
+  external_source_t::external_source_t() = default;
+  external_source_t::~external_source_t() {
+    close_fd();
+  }
+  external_source_t::external_source_t(external_source_t &&o) noexcept:
+      input(std::move(o.input)),
+      native(std::move(o.native)),
+      fd(o.fd) {
+    o.fd = -1;
+  }
+  external_source_t &external_source_t::operator=(external_source_t &&o) noexcept {
+    if (this != &o) {
+      close_fd();
+      input = std::move(o.input);
+      native = std::move(o.native);
+      fd = o.fd;
+      o.fd = -1;
+    }
+    return *this;
+  }
+  void external_source_t::close_fd() {
+#ifndef _WIN32
+    if (fd >= 0) {
+      ::close(fd);
+      fd = -1;
+    }
+#else
+    fd = -1;
+#endif
+  }
+
+  namespace {
+    // §REVIEW-1213 H6/T60：resolve() 只當第一道檢查（會把連結正規化到真正的目的路徑，仍拒絕跑出分享根）；
+    // 真正開檔從分享根逐層不跟隨連結開到那個正規化路徑，檢查之後被換成連結就開不到，讀取也只用這個 handle。
+    // pin_for_external＝true 時 Windows 整條路徑都不允許別人刪除／改名（share mode 不含 DELETE），
+    // 好讓外部程式在我們持有 handle 的期間可以用查出的真實路徑讀同一個檔。
+    bool open_file_impl(int root, const std::string &relative, file_t *out, std::string *error, bool pin_for_external) {
+      *out = file_t {};
+      fs::path resolved;
+      if (!resolve(root, relative, &resolved, error)) {
+        return false;
+      }
+      root_t r;
+      if (!load_root(root, &r)) {
+        *error = "unknown folder";
+        return false;
+      }
+      std::vector<at::name_t> parts;
+      if (!at::split_under(r.path, resolved, &parts) || parts.empty()) {
+        *error = "not a file";
+        return false;
+      }
+      const auto env = job_env(0, false, false);
+      const char *const changed = "failed: path changed";
+      at::dir_ptr parent;
+#ifdef _WIN32
+      std::vector<at::dir_ptr> pinned;
+      const bool pin = pin_for_external;
+      std::vector<at::dir_ptr> *keep = pin ? &pinned : nullptr;
+#else
+      const bool pin = false;
+      std::vector<at::dir_ptr> *keep = nullptr;
+#endif
+      if (auto e = at::open_chain(r.path, parts, parts.size() - 1, &parent, changed, env, pin, keep); !e.empty()) {
+        *error = e;
+        return false;
+      }
+      at::item_t item;
+      if (auto e = at::probe(*parent, parts.back(), at::mode_e::read, &item, changed, env, pin); !e.empty()) {
+        *error = e;
+        return false;
+      }
+      if (item.kind == at::kind_e::missing) {
+        *error = "not found";
+        return false;
+      }
+#ifdef _WIN32
+      at::reopen_data_reparse(&item, pin);  // 重複資料刪除的檔案帶 reparse 屬性但不是連結，照舊可以讀
+#endif
+      if (item.kind != at::kind_e::file) {
+        *error = "not a file";
+        return false;
+      }
+      auto impl = std::make_unique<file_t::impl_t>();
+      impl->h = std::move(item.h);
+#ifdef _WIN32
+      if (pin) {
+        impl->pinned = std::move(pinned);
+      }
+#endif
+      out->impl = std::move(impl);
+      out->path = std::move(resolved);
+      out->size = item.size;
+      out->mtime = item.mtime;
+      return true;
+    }
+  }  // namespace
+
   bool open_file(int root, const std::string &relative, file_t *out, std::string *error) {
-    *out = file_t {};
-    fs::path resolved;
-    if (!resolve(root, relative, &resolved, error)) {
-      return false;
-    }
-    root_t r;
-    if (!load_root(root, &r)) {
-      *error = "unknown folder";
-      return false;
-    }
-    std::vector<at::name_t> parts;
-    if (!at::split_under(r.path, resolved, &parts) || parts.empty()) {
+    return open_file_impl(root, relative, out, error, false);
+  }
+
+  bool open_external_file(int root, const std::string &relative, file_t *out, std::string *error) {
+    return open_file_impl(root, relative, out, error, true);
+  }
+
+  bool make_external_source(file_t &file, external_source_t *out, std::string *error) {
+    *out = external_source_t {};
+    if (!file.impl || !file.impl->h.valid()) {
       *error = "not a file";
-      return false;
-    }
-    const auto env = job_env(0, false, false);
-    const char *const changed = "failed: path changed";
-    at::dir_ptr parent;
-    if (auto e = at::open_chain(r.path, parts, parts.size() - 1, &parent, changed, env); !e.empty()) {
-      *error = e;
-      return false;
-    }
-    at::item_t item;
-    if (auto e = at::probe(*parent, parts.back(), at::mode_e::read, &item, changed, env); !e.empty()) {
-      *error = e;
-      return false;
-    }
-    if (item.kind == at::kind_e::missing) {
-      *error = "not found";
       return false;
     }
 #ifdef _WIN32
-    at::reopen_data_reparse(&item);  // 重複資料刪除的檔案帶 reparse 屬性但不是連結，照舊可以讀
-#endif
-    if (item.kind != at::kind_e::file) {
-      *error = "not a file";
+    // handle 的真實路徑（已正規化、長檔名）；\\?\ 前綴拿掉，讓外部程式照平常的 Win32 路徑開。
+    // open_external_file 已把這個檔和整條上層目錄的 handle 用不含 FILE_SHARE_DELETE 的方式釘住，直到 file_t 釋放。
+    std::wstring wide;
+    bool got = false;
+    const HANDLE h = file.impl->h.h;
+    for (const DWORD flag : {static_cast<DWORD>(FILE_NAME_NORMALIZED), static_cast<DWORD>(FILE_NAME_OPENED)}) {
+      std::wstring buf(1024, L'\0');
+      DWORD n = 0;
+      for (int tries = 0; tries < 4; tries++) {
+        n = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()), VOLUME_NAME_DOS | flag);
+        if (n == 0) {
+          break;
+        }
+        if (n < buf.size()) {
+          buf.resize(n);
+          wide = std::move(buf);
+          got = true;
+          break;
+        }
+        buf.resize(static_cast<std::size_t>(n) + 1);
+      }
+      if (got) {
+        break;
+      }
+    }
+    fs::path native;
+    if (got) {
+      if (wide.size() > 8 && wide.compare(0, 8, L"\\\\?\\UNC\\") == 0) {
+        native = fs::path(L"\\\\" + wide.substr(8));
+      } else if (wide.size() > 4 && wide.compare(0, 4, L"\\\\?\\") == 0) {
+        const auto rest = wide.substr(4);
+        if (rest.size() >= 7 && rest.compare(0, 7, L"Volume{") == 0) {
+          // 像是 \\?\Volume{…}：外部程式不一定開得了，退回原本通過檢查的路徑（同樣被上面的 handle 釘住）
+          native = file.path;
+        } else {
+          native = fs::path(rest);
+        }
+      } else {
+        native = fs::path(wide);
+      }
+    } else {
+      // 少數網路磁碟拿不到正規化路徑：上層都已釘住、檔名也不能改，原本通過檢查的路徑仍指向同一個 handle。
+      native = file.path;
+    }
+    out->native = native;
+    out->input = to_utf8(native);
+    return true;
+#elif defined(__linux__)
+    // 用 /proc/self/fd 開一份新的 open file description：跟原 handle 看同一個 inode（改名、刪除、換連結都還是原本的檔），
+    // 但位移各自獨立，不會因為子行程 seek 改到 server 這一邊的 handle。
+    const std::string proc = "/proc/self/fd/" + std::to_string(file.impl->h.fd);
+    int fd = ::open(proc.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+      *error = "cannot reopen file handle";
       return false;
     }
-    auto impl = std::make_unique<file_t::impl_t>();
-    impl->h = std::move(item.h);
-    out->impl = std::move(impl);
-    out->path = std::move(resolved);
-    out->size = item.size;
+    struct stat a {}, b {};
+    if (::fstat(file.impl->h.fd, &a) != 0 || ::fstat(fd, &b) != 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+      ::close(fd);
+      *error = "file handle changed";
+      return false;
+    }
+    if (fd < 3) {
+      const int moved = ::fcntl(fd, F_DUPFD_CLOEXEC, 3);
+      ::close(fd);
+      fd = moved;
+      if (fd < 0) {
+        *error = "cannot duplicate file handle";
+        return false;
+      }
+    }
+    out->fd = fd;
+    out->input = "/proc/self/fd/3";  // 子行程把 fd 映到 3
     return true;
+#else
+    int fd = ::fcntl(file.impl->h.fd, F_DUPFD_CLOEXEC, 3);
+    if (fd < 0) {
+      *error = "cannot duplicate file handle";
+      return false;
+    }
+    out->fd = fd;
+    out->input = "/dev/fd/3";
+    return true;
+#endif
   }
 
   bool read_file(file_t &file, std::uint64_t offset, char *data, std::size_t size, std::size_t *got) {

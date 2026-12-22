@@ -15,11 +15,14 @@
 #include "media_share.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <future>
 #include <memory>
@@ -28,6 +31,7 @@
 #include <vector>
 
 #include "logging.h"
+#include "media_xcode_logic.h"
 #include "src/utf_utils.h"
 
 #ifdef _WIN32
@@ -39,13 +43,16 @@
   #include <wincodec.h>
 #elif defined(__linux__)
   #include <cstdlib>
+  #include <fcntl.h>
+  #include <signal.h>
+  #include <sys/prctl.h>
+  #include <sys/resource.h>
   #include <sys/stat.h>
+  #include <sys/syscall.h>
+  #include <sys/wait.h>
   #include <unistd.h>
 
   #include <boost/process/v1.hpp>
-  #include <boost/process/v1/args.hpp>
-  #include <boost/process/v1/child.hpp>
-  #include <boost/process/v1/io.hpp>
   #include <boost/process/v1/search_path.hpp>
   #include <openssl/evp.h>
 #endif
@@ -247,18 +254,58 @@ namespace media_share {
       }
       return r;
     }
+
+    // Windows 的 Shell 縮圖 API 只能吃路徑。路徑由已驗證的 handle 查出，呼叫期間 file 的 handle（含整條上層目錄）
+    // 都以不含 FILE_SHARE_DELETE 的方式開著，讓這個檔與上層資料夾不能被改名、刪除或換成連結。
+    thumb_result_t shell_thumbnail_file(file_t &file) {
+      external_source_t src;
+      std::string err;
+      if (!make_external_source(file, &src, &err)) {
+        thumb_result_t r;
+        r.error = err;
+        return r;
+      }
+      return shell_thumbnail(src.native);
+    }
 #elif defined(__linux__)
-    bool read_file(const fs::path &p, std::string *out) {
-      std::ifstream in(p, std::ios::binary);
-      if (!in) {
+    // 只讀一般檔、不跟隨符號連結（O_NOFOLLOW）；快取與縮圖工具輸出都用這個，不在檢查後再拿路徑重開。
+    bool read_regular_nofollow(const fs::path &p, std::string *out) {
+      const int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+      if (fd < 0) {
         return false;
       }
-      out->assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-      return !out->empty();
+      struct stat st {};
+      if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(fd);
+        return false;
+      }
+      std::string data;
+      char buf[65536];
+      for (;;) {
+        const ssize_t n = ::read(fd, buf, sizeof(buf));
+        if (n < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          ::close(fd);
+          return false;
+        }
+        if (n == 0) {
+          break;
+        }
+        data.append(buf, static_cast<std::size_t>(n));
+      }
+      ::close(fd);
+      if (data.empty()) {
+        return false;
+      }
+      *out = std::move(data);
+      return true;
     }
 
     // freedesktop 縮圖規格：~/.cache/thumbnails/<大小>/<md5("file://" + 百分比編碼的絕對路徑)>.png
-    bool freedesktop_thumbnail(const fs::path &path, thumb_result_t *r) {
+    // 影片的時間用開檔時 handle 拿到的 mtime（file.mtime），不再用路徑去 stat 原檔。
+    bool freedesktop_thumbnail(const fs::path &path, std::int64_t mtime, thumb_result_t *r) {
       // 編碼方式同 GLib 的 g_filename_to_uri（縮圖程式用它算 MD5）：unreserved、'/'、子分隔符號與 ':' '@' 不編碼
       std::string uri = "file://";
       static const std::string keep = "-_.~/!$&'()*+,;=:@";
@@ -293,17 +340,22 @@ namespace media_share {
       else {
         return false;
       }
-      std::error_code ec;
-      const auto video_mtime = fs::last_write_time(path, ec);
       for (const char *dir : {"large", "normal", "x-large", "xx-large"}) {
         const fs::path png = base / "thumbnails" / dir / (hex + ".png");
         // 規格要比對 PNG 裡的 Thumb::MTime；這裡用檔案時間近似：影片比縮圖新＝過期，不用
         std::error_code ec2;
         const auto png_mtime = fs::last_write_time(png, ec2);
-        if (ec2 || (!ec && video_mtime > png_mtime)) {
+        if (ec2) {
           continue;
         }
-        if (read_file(png, &r->data)) {
+        if (mtime > 0) {
+          const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(png_mtime);
+          const auto png_sec = std::chrono::duration_cast<std::chrono::seconds>(sys.time_since_epoch()).count();
+          if (mtime > png_sec) {
+            continue;
+          }
+        }
+        if (read_regular_nofollow(png, &r->data)) {
           r->content_type = "image/png";
           r->ok = true;
           return true;
@@ -322,33 +374,149 @@ namespace media_share {
       }
     };
 
+    // ffmpegthumbnailer 沒有協定／格式白名單選項，只能先從 handle 看檔頭：只放行已知的單一檔案容器，
+    // 播放清單（HLS／concat 等）與看不懂的內容一律不給它，交給下面帶白名單的 ffmpeg。
+    bool thumbnailer_input_safe(file_t &file) {
+      std::array<unsigned char, 1024> hdr {};
+      std::size_t got = 0;
+      if (!media_share::read_file(file, 0, reinterpret_cast<char *>(hdr.data()), hdr.size(), &got)) {
+        return false;
+      }
+      auto starts = [&](const void *sig, std::size_t n, std::size_t off) {
+        return off + n <= got && std::memcmp(hdr.data() + off, sig, n) == 0;
+      };
+      static const unsigned char ebml[] = {0x1A, 0x45, 0xDF, 0xA3};
+      static const unsigned char ps[] = {0x00, 0x00, 0x01, 0xBA};
+      static const unsigned char asf[] = {0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C};
+      if (starts(ebml, sizeof(ebml), 0) && got >= 12) {
+        return true;  // Matroska／WebM
+      }
+      if (starts("ftyp", 4, 4) && got >= 12) {
+        return true;  // MP4／MOV（libav 的 mov 外部參照 enable_drefs 預設關閉）
+      }
+      if (starts("RIFF", 4, 0) && starts("AVI ", 4, 8) && got >= 12) {
+        return true;
+      }
+      if (starts("FLV", 3, 0) && got >= 3) {
+        return true;
+      }
+      if (starts(ps, sizeof(ps), 0)) {
+        return true;
+      }
+      if (starts(asf, sizeof(asf), 0)) {
+        return true;
+      }
+      if (starts("OggS", 4, 0)) {
+        return true;
+      }
+      if (got >= 1 && hdr[0] == 0x47) {
+        const bool sync188 = got < 188 || hdr[188] == 0x47;
+        const bool sync376 = got < 376 || hdr[376] == 0x47;
+        if (sync188 && sync376) {
+          return true;  // MPEG-TS
+        }
+      }
+      return false;
+    }
+
+    // 跑縮圖工具：不需要 stdout／stderr（全丟 /dev/null），只留下這次要繼承的輸入 fd（映到 3），其他 fd 全關。
     bool run_tool(const fs::path &tool, const std::vector<std::string> &args, const fs::path &out,
-                  std::chrono::steady_clock::time_point deadline, thumb_result_t *r) {
-      namespace bp = boost::process::v1;
-      const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
-      if (left.count() <= 0) {
+                  std::chrono::steady_clock::time_point deadline, thumb_result_t *r, int inherit_fd) {
+      if (std::chrono::steady_clock::now() >= deadline) {
         r->error = "out of time";
         return false;
       }
       std::error_code ec;
       fs::remove(out, ec);
-      try {
-        bp::child c(tool.string(), bp::args(args), bp::std_out > bp::null, bp::std_err > bp::null, bp::std_in < bp::null);
-        if (!c.wait_for(left)) {
-          c.terminate();
-          r->error = tool.filename().string() + " timed out";
-          return false;
-        }
-      } catch (const std::exception &e) {
-        r->error = e.what();
+      std::vector<std::string> argv_s;
+      argv_s.push_back(tool.string());
+      argv_s.insert(argv_s.end(), args.begin(), args.end());
+      std::vector<char *> argv;
+      argv.reserve(argv_s.size() + 1);
+      for (auto &a : argv_s) {
+        argv.push_back(a.data());
+      }
+      argv.push_back(nullptr);
+      const pid_t pid = ::fork();
+      if (pid < 0) {
+        r->error = "cannot start thumbnail tool";
         return false;
       }
-      // §REVIEW-1215 R004：輸出只信一般檔（lstat 不跟隨連結，S_ISREG 排除符號連結／目錄）
-      struct stat st {};
-      const bool regular = ::lstat(out.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+      if (pid == 0) {
+        // 子行程：fork 之後只用 async-signal-safe 的呼叫
+        ::setpgid(0, 0);
+        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+        const int nul = ::open("/dev/null", O_RDWR);
+        if (nul >= 0) {
+          ::dup2(nul, 0);
+          ::dup2(nul, 1);
+          ::dup2(nul, 2);
+          if (nul > 2) {
+            ::close(nul);
+          }
+        }
+        if (inherit_fd >= 0) {
+          if (inherit_fd != 3) {
+            if (::dup2(inherit_fd, 3) < 0) {
+              ::_exit(127);
+            }
+          } else {
+            const int flags = ::fcntl(3, F_GETFD);
+            if (flags < 0 || ::fcntl(3, F_SETFD, flags & ~FD_CLOEXEC) < 0) {
+              ::_exit(127);
+            }
+          }
+          if (::syscall(SYS_close_range, 4u, ~0u, 0u) != 0) {
+            for (int fd = 4; fd < 65536; ++fd) {
+              ::close(fd);
+            }
+          }
+        } else if (::syscall(SYS_close_range, 3u, ~0u, 0u) != 0) {
+          for (int fd = 3; fd < 65536; ++fd) {
+            ::close(fd);
+          }
+        }
+        ::setpriority(PRIO_PROCESS, 0, 10);
+        struct sigaction dfl {};
+        dfl.sa_handler = SIG_DFL;
+        for (int s : {SIGPIPE, SIGCHLD, SIGINT, SIGTERM, SIGHUP, SIGQUIT}) {
+          ::sigaction(s, &dfl, nullptr);
+        }
+        sigset_t none;
+        ::sigemptyset(&none);
+        ::sigprocmask(SIG_SETMASK, &none, nullptr);
+        ::execv(tool.c_str(), argv.data());
+        ::_exit(127);
+      }
+      bool exited = false;
+      int status = 0;
+      for (;;) {
+        const pid_t w = ::waitpid(pid, &status, WNOHANG);
+        if (w == pid) {
+          exited = true;
+          break;
+        }
+        if (w < 0 && errno != EINTR) {
+          exited = true;  // ECHILD：已經被別的 waitpid 收走，下面照輸出檔判斷
+          break;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+          break;
+        }
+        std::this_thread::sleep_for(20ms);
+      }
+      if (!exited) {
+        ::kill(-pid, SIGKILL);
+        ::kill(pid, SIGKILL);
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+        }
+        r->error = tool.filename().string() + " timed out";
+        return false;
+      }
+      // §REVIEW-1215 R004：輸出只信一般檔（O_NOFOLLOW＋S_ISREG，排除符號連結／目錄）
       bool ok = false;
-      if (regular) {
-        ok = read_file(out, &r->data);
+      if (read_regular_nofollow(out, &r->data)) {
+        ok = true;
       } else if (r->error.empty()) {
         r->error = "thumbnail tool produced no regular file";
       }
@@ -360,10 +528,10 @@ namespace media_share {
       return ok;
     }
 
-    thumb_result_t linux_thumbnail(const fs::path &path) {
+    thumb_result_t linux_thumbnail(file_t &file) {
       namespace bp = boost::process::v1;
       thumb_result_t r;
-      if (freedesktop_thumbnail(path, &r)) {
+      if (freedesktop_thumbnail(file.path, file.mtime, &r)) {
         return r;
       }
       const auto deadline = std::chrono::steady_clock::now() + k_thumb_timeout;
@@ -386,15 +554,33 @@ namespace media_share {
       temp_dir_t tmp_dir {fs::path(made)};
       const fs::path out = tmp_dir.path / "thumb.jpg";
       const std::string w = std::to_string(k_thumb_width);
-      if (const auto t = bp::search_path("ffmpegthumbnailer"); !t.empty()) {
-        if (run_tool(t.string(), {"-i", path.string(), "-o", out.string(), "-c", "jpeg", "-s", w, "-q", "7"}, out, deadline, &r)) {
+      if (const auto t = bp::search_path("ffmpegthumbnailer"); !t.empty() && thumbnailer_input_safe(file)) {
+        external_source_t src;
+        std::string serr;
+        if (!make_external_source(file, &src, &serr)) {
+          r.error = serr;
+          return r;
+        }
+        if (run_tool(t.string(), {"-i", src.input, "-o", out.string(), "-c", "jpeg", "-s", w, "-q", "7"}, out, deadline, &r, src.fd)) {
           return r;
         }
       }
       if (const auto t = bp::search_path("ffmpeg"); !t.empty()) {
         // 先跳到第 15 秒（片頭常是黑畫面），片子太短抓不到再從頭
         for (const char *ss : {"15", "0"}) {
-          if (run_tool(t.string(), {"-v", "error", "-y", "-ss", ss, "-i", path.string(), "-frames:v", "1", "-vf", "scale=" + w + ":-2", "-q:v", "5", out.string()}, out, deadline, &r)) {
+          external_source_t src;
+          std::string serr;
+          if (!make_external_source(file, &src, &serr)) {
+            if (r.error.empty()) {
+              r.error = serr;
+            }
+            break;
+          }
+          // 只允許 file 協定與不引用其他檔的格式；輸入是已驗證的 fd（Linux /proc/self/fd/3），不是原檔路徑
+          const std::vector<std::string> args {"-v", "error", "-y", "-protocol_whitelist", "file", "-format_whitelist",
+              ::media_xcode::logic::k_format_whitelist, "-ss", ss, "-i", src.input, "-frames:v", "1",
+              "-vf", "scale=" + w + ":-2", "-q:v", "5", out.string()};
+          if (run_tool(t.string(), args, out, deadline, &r, src.fd)) {
             return r;
           }
         }
@@ -407,7 +593,7 @@ namespace media_share {
 #endif
   }  // namespace
 
-  bool thumbnail(const fs::path &path, std::string *data, std::string *content_type, std::string *error) {
+  bool thumbnail(file_t file, std::string *data, std::string *content_type, std::string *error) {
 #if defined(_WIN32) || defined(__linux__)
     // 一次只做一張：頭盔一頁可能一口氣要幾十張，不要同時開幾十個解碼。鎖由工作執行緒自己拿，呼叫端逾時離開之後，
     // 那條執行緒還在做的期間下一張照樣排隊（不會疊起好幾個 ffmpeg）；排隊的數量有上限（處理程式卡死時不會一直累積執行緒）
@@ -451,7 +637,7 @@ namespace media_share {
       prom = std::make_shared<std::promise<thumb_result_t>>();
       fut = prom->get_future();
       // 在自己的執行緒做（Windows 要 STA；卡住時這條請求照樣在期限內回應，那條執行緒自己收尾）
-      worker = std::thread([prom, path, gen, now_ms]() {
+      worker = std::thread([prom, file = std::move(file), gen, now_ms]() mutable {
         thumb_result_t r;
         {
           std::lock_guard<std::mutex> lk(gen->serial);
@@ -460,9 +646,9 @@ namespace media_share {
           // （temp_directory_path、Windows 上 path.string() 轉碼、search_path 都會丟）。一張縮圖失敗就只回錯誤。
           try {
   #ifdef _WIN32
-            r = shell_thumbnail(path);
+            r = shell_thumbnail_file(file);
   #else
-            r = linux_thumbnail(path);
+            r = linux_thumbnail(file);
   #endif
           } catch (const std::exception &e) {
             r = thumb_result_t {};
@@ -501,7 +687,7 @@ namespace media_share {
     *content_type = std::move(r.content_type);
     return true;
 #else
-    (void) path;
+    (void) file;
     (void) data;
     (void) content_type;
     *error = "thumbnails are not supported on this platform";

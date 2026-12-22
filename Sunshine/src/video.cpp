@@ -66,6 +66,9 @@ extern "C" {
   #if defined(SUNSHINE_BUILD_VULKAN)
     #include "platform/linux/flat_fruc_mv_vk.h"
   #endif
+  #if !defined(__FreeBSD__)
+    #include "platform/linux/nvenc_cuda_flat.h"
+  #endif
 #endif
 // §VR-WIN-RUNTIME：runtime 擷取＋CUDA NVENC 的 VR display（platform/linux/display_linux_vr.cpp）在哪些平台編進來。
 // Linux 一律有；Windows 只在協商成 runtime 路徑的場次建（rtsp.cpp 的 vrWinRuntime），其他場次這幾個接點都是「不是我們的」直接略過
@@ -1564,6 +1567,8 @@ namespace video {
   bool last_encoder_probe_supported_ref_frames_invalidation = false;
   std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec = {};
   bool last_encoder_probe_supported_vr_intra_refresh = false;
+  // Linux 平面探測真的用原生 CUDA NVENC 驗過且 GPU 支援 RFI 時才宣告 RFI
+  static bool flat_nvenc_probe_rfi = false;
 
   // M1b S1-09（§C.6 第 5 點）：上一次探測的來源（-1 = 還沒探測過）。桌面與 VR 的探測結果不能互相沿用。
   static int last_probe_capture_source = -1;
@@ -2685,6 +2690,9 @@ namespace video {
     if (auto nal = session.flat_mv_take_for(frame_nr)) {
       packet->flat_mv = std::move(nal);
     }
+#if defined(__linux__) && !defined(__FreeBSD__)
+    platf::flat_nvenc::log_native_path(session.get_nvenc_device());
+#endif
     // §VR-MV-AFTER-SEND：先掛 pending 工作，影像送出之後再收尾（影像不等向量）
     std::shared_ptr<vr_game_mv_job_t> vr_mv_job;
     if (vr_meta && packet->vr_meta.valid && (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) == 0 &&
@@ -3203,7 +3211,7 @@ namespace video {
     return session;
   }
 
-  std::unique_ptr<nvenc_encode_session_t> make_nvenc_encode_session(const config_t &client_config, std::unique_ptr<platf::nvenc_encode_device_t> encode_device) {
+  std::unique_ptr<nvenc_encode_session_t> make_nvenc_encode_session(const config_t &client_config, std::unique_ptr<platf::nvenc_encode_device_t> &encode_device) {
     if (!encode_device->init_encoder(client_config, encode_device->colorspace)) {
       return nullptr;
     }
@@ -3228,13 +3236,62 @@ namespace video {
       return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(avcodec_encode_device));
     } else if (dynamic_cast<platf::nvenc_encode_device_t *>(encode_device.get())) {
       auto nvenc_encode_device = boost::dynamic_pointer_cast<platf::nvenc_encode_device_t>(std::move(encode_device));
-      return make_nvenc_encode_session(config, std::move(nvenc_encode_device));
+      auto session = make_nvenc_encode_session(config, nvenc_encode_device);
+      if (!session) {
+#if defined(__linux__) && !defined(__FreeBSD__)
+        // 原生 CUDA 開不起來時，同一場直接退回 FFmpeg（包裝保留原本的編碼裝置）
+        if (platf::flat_nvenc::is_native(nvenc_encode_device.get())) {
+          auto legacy = platf::flat_nvenc::take_fallback(nvenc_encode_device.get());
+          nvenc_encode_device.reset();
+          if (legacy) {
+            return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(legacy));
+          }
+        }
+#endif
+      }
+      return session;
     } else if (config.videoFormat == 3) {
       return pyrowave::make_encode_session(disp, config, width, height, std::move(encode_device));
     }
 
     return nullptr;
   }
+
+#if defined(__linux__) && !defined(__FreeBSD__)
+  /// 原生 CUDA 開場轉換／編碼失敗時，同一場換回原本的 avcodec 裝置（session 會被替換）。
+  bool flat_nvenc_fallback_session(
+    std::unique_ptr<encode_session_t> &session,
+    platf::display_t *disp,
+    const encoder_t &encoder,
+    const config_t &config,
+    platf::img_t *img_to_convert
+  ) {
+    auto *nvenc_session = dynamic_cast<nvenc_encode_session_t *>(session.get());
+    if (!nvenc_session || !platf::flat_nvenc::is_native(nvenc_session->get_nvenc_device())) {
+      return false;
+    }
+    auto legacy = platf::flat_nvenc::take_fallback(nvenc_session->get_nvenc_device());
+    if (!legacy) {
+      return false;
+    }
+    session.reset();
+    auto avcodec_session = make_avcodec_encode_session(disp, encoder, config, disp->width, disp->height, std::move(legacy));
+    if (!avcodec_session) {
+      platf::flat_nvenc::log_ffmpeg_reason("opening-encode-failed", config.streamCapture);
+      return false;
+    }
+    session = std::move(avcodec_session);
+    // FFmpeg 的 *_nvenc 每次改碼率都會強制 IDR；開場時是照原生路徑填的，這裡改回來
+    abr_signals::rate_change_forces_idr.store(true, std::memory_order_relaxed);
+    if (img_to_convert && session->convert(*img_to_convert)) {
+      session.reset();
+      return false;
+    }
+    session->request_idr_frame();
+    platf::flat_nvenc::log_ffmpeg_reason("opening-encode-failed", config.streamCapture);
+    return true;
+  }
+#endif
 
   // ── VipleStream 2.0 §VR：encode 端（docs/vr_architecture.md §3.4）────────────
 
@@ -3603,27 +3660,49 @@ namespace video {
       vr_rate_pub_last_sent_ns.store(0, std::memory_order_relaxed);
     });
 
+    std::shared_ptr<platf::img_t> opening_img;
     {
       // Load a dummy image into the AVFrame to ensure we have something to encode
       // even if we timeout waiting on the first frame. This is a relatively large
       // allocation which can be freed immediately after convert(), so we do this
       // in a separate scope.
       auto dummy_img = disp->alloc_img();
-      if (!dummy_img || disp->dummy_img(dummy_img.get()) || session->convert(*dummy_img)) {
+      if (!dummy_img || disp->dummy_img(dummy_img.get())) {
         return;
       }
+      if (session->convert(*dummy_img) != 0) {
+        bool converted = false;
+#if defined(__linux__) && !defined(__FreeBSD__)
+        if (flat_nvenc_fallback_session(session, disp.get(), encoder, config, dummy_img.get())) {
+          converted = true;
+        }
+#endif
+        if (!converted) {
+          return;
+        }
+      }
+      opening_img = std::move(dummy_img);
     }
+    bool opening_frame = true;
     // §ENC-REBUILD-CARRY（2026-12-16）：同一個顯示器上重建編碼器（QuickSync 改碼率、§FPS-CHANGE 改幀率）時擷取沒有重來，
     // 桌面靜止就不會有新影像，新的編碼器會一直重編上面那張全黑的佔位圖，到畫面有變化才恢復——client 看到的是整個畫面黑掉。
     // 實測：Intel UHD 主機經 VPN 串流，丟包後 ABR 連續調碼率，一分鐘重建 25 次，畫面反覆變黑。
     // 所以把上一個編碼器最後編的那張影像帶過來先放進去；顯示器重新初始化時外層會清掉（舊顯示器的影像不能再用）。
     if (carry_img && *carry_img) {
       if (session->convert(**carry_img)) {
-        BOOST_LOG(warning) << "[VIPLE-ENC-CARRY] could not reuse the last captured image for the rebuilt encoder";
-        carry_img->reset();
-        return;
+#if defined(__linux__) && !defined(__FreeBSD__)
+        if (flat_nvenc_fallback_session(session, disp.get(), encoder, config, carry_img->get())) {
+          BOOST_LOG(info) << "[VIPLE-ENC-CARRY] rebuilt encoder starts from the last captured image on the FFmpeg fallback";
+        } else
+#endif
+        {
+          BOOST_LOG(warning) << "[VIPLE-ENC-CARRY] could not reuse the last captured image for the rebuilt encoder";
+          carry_img->reset();
+          return;
+        }
+      } else {
+        BOOST_LOG(info) << "[VIPLE-ENC-CARRY] rebuilt encoder starts from the last captured image";
       }
-      BOOST_LOG(info) << "[VIPLE-ENC-CARRY] rebuilt encoder starts from the last captured image";
     }
 
     // §FPS-CHANGE（2026-12-14）：桌面串流中途收到 0x5504。原本 framerateX100 > 0（Android 一律送）時只改了 config.framerate 與
@@ -4541,10 +4620,22 @@ namespace video {
       }
 
       const auto encode_t0 = std::chrono::steady_clock::now();
-      if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp, vr_state ? &vr_meta : nullptr)) {
+      bool encoded_ok = encode(frame_nr, *session, packets, channel_data, frame_timestamp, vr_state ? &vr_meta : nullptr) == 0;
+#if defined(__linux__) && !defined(__FreeBSD__)
+      if (!encoded_ok && opening_frame) {
+        auto *retry_img = active_img ? active_img.get() : opening_img.get();
+        if (flat_nvenc_fallback_session(session, disp.get(), encoder, config, retry_img)) {
+          encoded_ok = encode(frame_nr, *session, packets, channel_data, frame_timestamp, vr_state ? &vr_meta : nullptr) == 0;
+        }
+      }
+#endif
+      if (!encoded_ok) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
         return;
       }
+      ++frame_nr;
+      opening_frame = false;
+      opening_img.reset();
       active_img.reset();
       if (cap_track) {
         cap_encode_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - encode_t0).count());
@@ -4817,6 +4908,13 @@ namespace video {
         }
       }
     }
+
+#if defined(__linux__) && !defined(__FreeBSD__)
+    // Linux＋NVIDIA 平面串流在能力齊全時走原生 CUDA NVENC；不符合時 maybe_wrap 原樣交回 FFmpeg 裝置。
+    if (result && encoder.name == "nvenc"sv) {
+      result = platf::flat_nvenc::maybe_wrap(std::move(result), config, disp.width, disp.height, disp.offset_x, disp.offset_y);
+    }
+#endif
 
     return result;
   }
@@ -5230,12 +5328,18 @@ namespace video {
       return -1;
     }
 
-    {
-      // Image buffers are large, so we use a separate scope to free it immediately after convert()
-      auto img = disp->alloc_img();
-      if (!img || disp->dummy_img(img.get()) || session->convert(*img)) {
+    auto img = disp->alloc_img();
+    if (!img || disp->dummy_img(img.get())) {
+      return -1;
+    }
+    if (session->convert(*img) != 0) {
+#if defined(__linux__) && !defined(__FreeBSD__)
+      if (!flat_nvenc_fallback_session(session, disp.get(), encoder, config, img.get())) {
         return -1;
       }
+#else
+      return -1;
+#endif
     }
 
     session->request_idr_frame();
@@ -5246,9 +5350,21 @@ namespace video {
     auto packets = probe_mail->queue<packet_t>(mail::video_packets);
     while (!packets->peek()) {
       if (encode(1, *session, packets, nullptr, {})) {
+#if defined(__linux__) && !defined(__FreeBSD__)
+        if (flat_nvenc_fallback_session(session, disp.get(), encoder, config, img.get())) {
+          continue;
+        }
+#endif
         return -1;
       }
     }
+#if defined(__linux__) && !defined(__FreeBSD__)
+    if (auto *nvenc_session = dynamic_cast<nvenc_encode_session_t *>(session.get());
+        nvenc_session && platf::flat_nvenc::is_native(nvenc_session->get_nvenc_device()) &&
+        platf::flat_nvenc::native_rfi(nvenc_session->get_nvenc_device())) {
+      flat_nvenc_probe_rfi = true;
+    }
+#endif
 
     auto packet = packets->pop();
     if (!packet) {
@@ -5354,6 +5470,9 @@ namespace video {
     encoder.h264.capabilities.set();
     encoder.hevc.capabilities.set();
     encoder.av1.capabilities.set();
+#if defined(__linux__) && !defined(__FreeBSD__)
+    flat_nvenc_probe_rfi = false;
+#endif
 
     // First, test encoder viability
     config_t config_max_ref_frames {1920, 1080, 60, 6000, 1000, 1, 1, 1, 0, 0, 0};
@@ -6333,7 +6452,11 @@ namespace video {
 
     auto &encoder = *chosen_encoder;
 
+#if defined(__linux__) && !defined(__FreeBSD__)
+    last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION) || ((&encoder == &nvenc) && flat_nvenc_probe_rfi);
+#else
     last_encoder_probe_supported_ref_frames_invalidation = (encoder.flags & REF_FRAMES_INVALIDATION);
+#endif
     last_probe_capture_source = capture_source;  // M1b S1-09：這次結果屬於哪個來源
 #ifdef _WIN32
     // VipleStream 2.0 §VR：隨選 intra refresh（forceIntraRefreshWithFrameCnt）只有 Windows 的

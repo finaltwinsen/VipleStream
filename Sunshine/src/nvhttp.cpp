@@ -4067,10 +4067,11 @@ namespace nvhttp {
       root = -1;
     }
     const auto rel = get_arg(args, "path", "");
-    std::filesystem::path p;
+    // 以已驗證的 handle 產生縮圖（Windows 用 handle 查出的真實路徑並讓 handle／上層目錄釘住；Linux 用繼承的 fd），
+    // 不再只是檢查路徑後再交給外部程式重開。
+    media_share::file_t file;
     std::string err;
-    std::error_code ec;
-    if (!media_share::resolve(root, rel, &p, &err) || !std::filesystem::is_regular_file(p, ec)) {
+    if (!media_share::open_external_file(root, rel, &file, &err)) {
       BOOST_LOG(info) << "[VIPLE-MEDIA] thumb denied root="sv << root << " ("sv << (err.empty() ? "not a file"s : err) << ')';
       response->write(SimpleWeb::StatusCode::client_error_not_found);
       return;
@@ -4094,7 +4095,7 @@ namespace nvhttp {
                                       }};
     reap_thumb_workers(false);  // §REVIEW-1215 R005：順手收掉已結束的 worker，避免執行緒控制代碼一直累積
     auto done = std::make_shared<std::atomic<bool>>(false);
-    std::thread worker([response, p, root, slot, done]() mutable {
+    std::thread worker([response, file = std::move(file), root, slot, done]() mutable {
       // §REVIEW-1215 R005：先放掉 response（讓 deleter 在 server 還活著時執行）再標記完成
       const auto mark_done = util::fail_guard([&]() {
         response.reset();
@@ -4102,7 +4103,7 @@ namespace nvhttp {
       });
       std::string data, type, err;
       const auto t0 = std::chrono::steady_clock::now();
-      if (!media_share::thumbnail(p, &data, &type, &err)) {
+      if (!media_share::thumbnail(std::move(file), &data, &type, &err)) {
         BOOST_LOG(info) << "[VIPLE-MEDIA] thumb unavailable root="sv << root << ": "sv << err;
         response->write(SimpleWeb::StatusCode::client_error_not_found);
         return;
@@ -4244,10 +4245,10 @@ namespace nvhttp {
       root = -1;
     }
     const auto rel = get_arg(args, "path", "");
-    std::filesystem::path p;
+    // 先以已驗證的 handle 開檔（Windows：含上層目錄都不允許刪除／改名），再交給轉檔執行緒；不再用路徑重開。
+    media_share::file_t file;
     std::string err;
-    std::error_code ec;
-    if (!media_share::resolve(root, rel, &p, &err) || !std::filesystem::is_regular_file(p, ec)) {
+    if (!media_share::open_external_file(root, rel, &file, &err)) {
       BOOST_LOG(info) << "[VIPLE-MEDIA-XCODE] denied root="sv << root << " ("sv << (err.empty() ? "not a file"s : err) << ')';
       response->write(SimpleWeb::StatusCode::client_error_not_found);
       return;
@@ -4262,7 +4263,7 @@ namespace nvhttp {
     if (uuid.empty()) {
       uuid = "<unknown>";
     }
-    const int status = media_xcode::start_stream(uuid, p, req, std::make_unique<media_stream_writer_t>(response));
+    const int status = media_xcode::start_stream(uuid, std::move(file), req, std::make_unique<media_stream_writer_t>(response));
     if (status == 409) {
       response->write(SimpleWeb::StatusCode::client_error_conflict);
     } else if (status != 0) {
