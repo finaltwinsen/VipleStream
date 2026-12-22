@@ -37,14 +37,12 @@
 
 - **主機升到 FFmpeg 9** — client 與頭盔已升（2.1.113），主機兩個平台固定 n8.1.2。要連 NVENC 13.1 的結構一起改；主機那份沒有編進有弱點的部分，不急。
 - **外部 Linux 主機一直判定主機供幀不足（SERVER_LIMITED）** — 推測是事件驅動擷取不補重複幀。交付／實取張數的統計已經有了（`[VIPLE-PORTAL-CAP]`，2.1.14 起），等那台主機更新到含它的版本後看匿名 log。
-- **VR 麥克風延遲每分鐘多約 2.5 ms** — 頭盔與主機的音訊時脈有微小差異，緩衝只進不收，超過 200 ms 才一次砍回 60 ms（`vr_mic_win.cpp`）。要改成慢慢收斂到目標值；20 分鐘的場次會從 60 ms 長到約 110 ms。Linux 那份也要看。
 
 ### 連線（moonlight-common-c、MP-QUIC、中繼）
 
 - **picoquic fork 分開計數純 ACK 逾時** — 現在由 client 在 prepare 前後數待確認清單（`QuicAckOnlyWatch.h`）。下次要動 fork 並重建 Android 程式庫時，改由 picoquic 直接提供；
   server 端 §Q-STICKY-ESCAPE 用同一組含純 ACK 的計數，屆時一起改。
 - **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — 舊版 client 沒宣告隧道識別碼，仍走寬鬆規則；任一端是舊版時 UDP 隧道仍用兩端共用的 token。等舊版淘汰後再關。
-- **中繼走 WebSocket 時降碼率的 log 印錯數字** — 由「ping 超過 60 ms 沒回來」觸發時，`cut-delay` 印的是上一次的 RTT（變成 `rtt 0+0 ms`）。補印等待中的時間（`relay_tunnel_rate.h`）。
 - **`/launch` 立刻回 UnknownNetworkError（LD-020 的另一種模式）** — 原因未定，錯誤行已加 `[VIPLE-HTTP] httpStatus／encrypted／detail`；等 log 帶回這些欄位後才能修。
 
 ### Qt client（Windows／Linux／頭盔）
@@ -66,6 +64,7 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 頭盔＋Windows 主機
+- **VR 麥克風延遲不再一路變長（§VR-MIC-LEVEL，2.1.140）** — 兩端時脈有差時用 0.3% 的變速把緩衝收回目標；單元測試模擬 20 分鐘維持在 80 ms 內。差：真頭盔講話 20 分鐘，看 `[VIPLE-VR-MIC] Stats` 的 `buffer=` 不再每分鐘多 2.5 ms、聽不出變調。
 - **Linux 平面串流的原生 NVENC（2.1.123）** — H.264、HEVC、10-bit、HDR（BT.2020／PQ）的畫面都對，向量在編碼期間取好。差：AV1（測試機的卡不支援）；差網路下中途調碼率不送關鍵幀；開不起來時退回 FFmpeg。
 - **縮圖與轉檔只讀驗證過的檔案（2.1.123）** — Windows 主機的縮圖、轉檔、跳轉與換回原檔都正常，指到外面的連結擋下。Linux 主機也驗過。差：分享資料夾在網路磁碟時的縮圖與轉檔。
 - **上一場晚開的遊戲帶起 SteamVR，下一場不再退成單顯卡（2.1.114）** — 開場前先收掉它；使用者自己開的 SteamVR 不動。要 Steam 正在更新遊戲時退出才碰得到，兩次刻意提早結束都沒重現。驗：log 有 `steamvr left over from an earlier launch: stopped` 且維持雙顯卡。
@@ -131,7 +130,6 @@
   差：順暢度與邊緣瑕疵用眼睛看；不支援改幀率的舊主機；Android 退回一般補幀、144 Hz 的平板。
 - **三倍場次降成兩倍後，主機的新畫面不夠（§FRUC-3X-HOSTFPS）** — 自動顯示設定開著時，顯示器更新率照開場的主機幀率挑、中途不換：目標 180 降級後要 90，顯示器仍是 60 Hz；目標 90 降級後要 45 也對不齊。120、144 沒有這個問題。KWin 虛擬螢幕在主機幀率 50 以下時已改成建三倍更新率（2.1.139），目標 180 還是一樣。
   修法：三倍場次的顯示器更新率改照畫面目標幀率挑（跟「要你決定」裡中途改幀率不換顯示模式那一項一起看）。
-- **遊戲切換解析度後，主機的向量預算回到開場的幀率（§FRUC-SRV-FPS）** — 編碼與擷取都照新幀率重建，只有這個值沒跟著改（`budget_ms` 顯示 25 而不是 16.7），主機向量太慢時會晚一點才停用。修法：編碼器重建後補呼叫 `set_flat_mv_fps`。
 - **Linux 主機串流中改幀率（§FPS-CHANGE-LINUX，2.1.134）** — 擷取節拍現在會跟著改（KMS、portal、X11、wlroots、NvFBC）。差：虛擬螢幕（KWin）的更新率是開場決定的，改高幀率時夠不夠要實測。
 - **硬體解碼器卡住時乾淨結束（§DEC-ABANDON-EXIT，2.1.106）** — 正常結束回歸過；卡住的情況重現不了。等那台外部電腦更新後看匿名 log：不再有 `previous exit was unclean` 接在 `decoder thread did not stop` 後面。
 - **結束串流後馬上再點同一個 app 會失敗，Qt client 直連（LD-020，§RESUME-STALE）** — 主機回「沒有執行中的 app」時，client 會自動改送一次 `/launch`；這條分支還沒在實機觸發過。驗：開發機 client 從介面（不是命令列）結束串流，3 秒內再點同一個 app，log 應有 `[VIPLE-RESUME] … retrying as /launch` 且正常開場。
@@ -181,8 +179,6 @@
 
 ### Android
 
-- **Android 補幀的提前量被誤推高（§FRUC-ANDROID-PRESENTER，2.1.139）** — 連線差時不補幀、直接顯示的影像一律被算成「趕不上」，約 24 秒把提前量推到上限 8 ms；連線恢復後要一分多鐘才退，這段時間延遲多最多 6 ms。修法：這種影像不要計入 `FrucLeadTuner`。
-- **Android 兩倍升回三倍後延遲短暫偏高（§FRUC-PACE）** — 節拍立刻照 1/3 幀率走，主機還沒真的降下來，每張多超前約 8 ms，累積 25～35 ms，約 5 秒才拉回；一場最多 3 次。修法：等主機的新幀率到了再換節拍。
 - **Android 補幀還沒看的** — 實驗性的 Vulkan 補幀後端，呈現時間有沒有同樣的問題；2.1.27 與現在的總延遲沒有直接比過。
 - **Linux 主機用 AMD／Intel 編碼時，中途調高幀率會超出碼率（§FPS-CHANGE-LINUX，2.1.139）** — VAAPI、Vulkan 編碼器只在開啟時讀幀率，40 改 60 後每張仍照 40 分配，畫面複雜時實際碼率約 1.5 倍；丟包觸發重建後會恢復。NVENC 沒有這個問題。修法：比照 Windows 重建編碼器。
 - **WGC 擷取中途改幀率（§FPS-CHANGE）** — Windows 主機設 `capture = wgc` 時仍走舊路徑，NVENC 與擷取節拍不會跟著改（DDA 與 Linux 都已會改）。

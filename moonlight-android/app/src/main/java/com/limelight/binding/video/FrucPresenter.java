@@ -38,15 +38,17 @@ final class FrucPresenter {
         final int tex;
         final long fence;
         final long presentNs;
+        final boolean scheduled;
 
-        Item(int tex, long fence, long presentNs) {
+        Item(int tex, long fence, long presentNs, boolean scheduled) {
             this.tex = tex;
             this.fence = fence;
             this.presentNs = presentNs;
+            this.scheduled = scheduled;
         }
     }
 
-    private static final Item STOP = new Item(0, 0L, 0L);
+    private static final Item STOP = new Item(0, 0L, 0L, false);
     private static final float[] IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
     private final EGLDisplay display;
@@ -135,15 +137,19 @@ final class FrucPresenter {
         deadlineNs = ns > 0 && ns <= FrucPresentPacer.MAX_DEADLINE_NS ? ns : FrucPresentPacer.DEFAULT_DEADLINE_NS;
     }
 
-    /** 補幀執行緒呼叫：這張已經畫好（指令已送出），排在 presentNs 顯示。 */
-    void submit(int tex, long presentNs) {
+    /**
+     * 補幀執行緒呼叫：這張已經畫好（指令已送出），排在 presentNs 顯示。
+     * scheduled＝false：沒有補幀、收到就直接顯示的（連線差、第一張）。它的時間就是「現在」，本來就不會趕上，
+     * 不可以拿來推高提前量——否則連線恢復之後還會多延遲一分多鐘。
+     */
+    void submit(int tex, long presentNs, boolean scheduled) {
         if (stopping) {
             return;
         }
         pool.retain(tex);
         final long fence = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         GLES30.glFlush();
-        queue.add(new Item(tex, fence, presentNs));
+        queue.add(new Item(tex, fence, presentNs, scheduled));
     }
 
     /** @return false＝執行緒沒有在時限內結束 */
@@ -206,10 +212,12 @@ final class FrucPresenter {
             }
             final long readyNs = System.nanoTime();
             final boolean late = readyNs + deadlineNs > it.presentNs;
-            if (late) {
-                behind++;
+            if (it.scheduled) {
+                if (late) {
+                    behind++;
+                }
+                leadTuner.note(late);
             }
-            leadTuner.note(late);
             draw(it.tex);
             final long done = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
             final long old = pool.setFence(it.tex, done);

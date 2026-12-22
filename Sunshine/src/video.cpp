@@ -3621,6 +3621,10 @@ namespace video {
       }
       return;
     }
+    if (config.flatFrucSrv) {
+      // §FRUC-SRV-FPS：編碼裝置在外層照開場的幀率建；中途改過幀率之後又重建（例如遊戲換解析度）時，向量預算要跟著現在的幀率
+      session->set_flat_mv_fps(fruc_srv_auto::session_fps(config.framerate, config.framerateX100));
+    }
     if (fps_state && desktop_fps_path) {
       // §REVIEW-1214 FPS-FALLBACK：這個幀率建得起來，之後再改失敗就退回它
       fps_state->good_fps = fps_state->fps;

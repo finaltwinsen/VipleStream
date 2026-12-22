@@ -189,6 +189,47 @@ public final class FrucSrvTriple {
         return outputFrameBudgetMs(streamFps, 1) * kSrvUpgradeBudgetFrac;
     }
 
+    /**
+     * §FRUC-PACE：升回三倍時等主機真的把幀率降下來。看到達間隔連兩張都比較接近新的，或等滿一秒就算到了。
+     */
+    public static final class ReturnSettle {
+        static final long TIMEOUT_NS = 1_000_000_000L;
+        private int oldFps;
+        private long midNs;
+        private long untilNs;
+        private long lastNs;
+        private int hits;
+
+        public void begin(int fromFps, int toFps, long nowNs) {
+            if (fromFps <= 0 || toFps <= 0 || toFps >= fromFps) {
+                oldFps = 0;
+                return;
+            }
+            oldFps = fromFps;
+            midNs = (1_000_000_000L / fromFps + 1_000_000_000L / toFps) / 2;
+            untilNs = nowNs + TIMEOUT_NS;
+            lastNs = 0;
+            hits = 0;
+        }
+
+        /** 每張來源畫面呼叫一次。回傳還在用的舊幀率；0＝已經換到新的（或沒有在等）。 */
+        public int onArrival(long nowNs) {
+            if (oldFps == 0) {
+                return 0;
+            }
+            if (lastNs != 0 && nowNs - lastNs > midNs) {
+                hits++;
+            } else {
+                hits = 0;
+            }
+            lastNs = nowNs;
+            if (hits >= 2 || nowNs >= untilNs) {
+                oldFps = 0;
+            }
+            return oldFps;
+        }
+    }
+
     public enum DowngradeAction {
         Keep,
         DowngradeToDual,

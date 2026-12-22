@@ -124,6 +124,8 @@ public class FrucRenderer implements IFrucBackend {
     private boolean srvTripleSession = false;
     private int srvOutputFps = 0;
     private boolean srvTripleDowngraded = false;   // 動態降級成兩倍；主機改送 1/2（§FRUC-3X-HOSTFPS）
+    private final FrucSrvTriple.ReturnSettle srvReturnSettle = new FrucSrvTriple.ReturnSettle();
+    private int paceSourceFps = 0;                // ＞0＝主機還沒換到新幀率，節拍照這個舊幀率走
     private int srvHostRatio = 3;                  // 主機目前送目標幀率的幾分之一（3 或 2）
     private boolean srvGpuLimited = false;         // 因為 GPU 太慢停在兩倍；協力停用再恢復時從兩倍接著跑
     private FrucSrvTriple.WarpPlan srvPlan = new FrucSrvTriple.WarpPlan();
@@ -278,8 +280,9 @@ public class FrucRenderer implements IFrucBackend {
     /** 依實際倍率更新輸出每幀間隔（eglPresentationTimeANDROID 用）。 */
     private void updateVsyncPeriodForRatio(int ratio) {
         final int newRatio = ratio >= 1 ? ratio : 2;
-        final long newPeriodNs = sourceFps > 0
-                ? 1_000_000_000L / ((long) newRatio * sourceFps)
+        final int src = paceSourceFps > 0 ? paceSourceFps : sourceFps;
+        final long newPeriodNs = src > 0
+                ? 1_000_000_000L / ((long) newRatio * src)
                 : vsyncPeriodNs;
         if (newRatio != presentRatio || newPeriodNs != vsyncPeriodNs) {
             // §D3：解析度或幀率／倍率改變時重設節拍。
@@ -296,6 +299,8 @@ public class FrucRenderer implements IFrucBackend {
             return;
         }
         this.sourceFps = fps;
+        srvReturnSettle.begin(0, 0, 0L);
+        paceSourceFps = 0;
         if (srvTripleSession) {
             // 主機送的是 1/3 或 1/2（降級與退回一般補幀後），輸出目標照目前的倍率算
             srvOutputFps = fps * srvHostRatio;
@@ -540,8 +545,13 @@ public class FrucRenderer implements IFrucBackend {
 
     /** 送一張到螢幕，排在 presentNs 顯示。 */
     private void present(int tex, long presentNs) {
+        present(tex, presentNs, true);
+    }
+
+    /** scheduled＝false：這張沒有排時間、收到就顯示（見 FrucPresenter.submit）。 */
+    private void present(int tex, long presentNs, boolean scheduled) {
         if (presenter != null) {
-            presenter.submit(tex, presentNs);
+            presenter.submit(tex, presentNs, scheduled);
             return;
         }
         blitToScreen(tex);
@@ -851,7 +861,7 @@ public class FrucRenderer implements IFrucBackend {
         if (frameCount <= 1) {
             consumePaceReset();
             final long presentNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, true);
-            present(currFrameTex, presentNs);
+            present(currFrameTex, presentNs, false);
             swapFrameTextures();
             lastRenderTimeMs = android.os.SystemClock.elapsedRealtime();
             logToFile("frame=1: first frame stored, no interp");
@@ -876,7 +886,7 @@ public class FrucRenderer implements IFrucBackend {
             consumePaceReset();
             final long presentNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, true);
             // Skip ME/warp, just present real frame immediately and update state
-            present(currFrameTex, presentNs);
+            present(currFrameTex, presentNs, false);
             // §PERF-1113：這條分支原本也只更新「上一張」影像、不動 MV 場，交換版照舊
             swapFrameTextures();
             if (frameLate && frameCount % 100 == 0) {
@@ -896,7 +906,10 @@ public class FrucRenderer implements IFrucBackend {
             // 先收上一幀 warp 的計時並判斷升降級，這一幀的派送計畫才不會用舊狀態。
             pollSrvTimer();
         }
-        final boolean srvTripleThisFrame = srvMode && srvTripleSession && !srvTripleDowngraded;
+        // 升回三倍之後，主機要過一小段時間才真的降到 1/3：還沒降下來之前照兩倍走，不然每張都多排一格、延遲一路加上去
+        final int settlingFps = srvReturnSettle.onArrival(frameArrivalNs);
+        final boolean srvTripleThisFrame = srvMode && srvTripleSession && !srvTripleDowngraded && settlingFps == 0;
+        paceSourceFps = settlingFps;
         // §FRUC-SRV-3X：呈現節拍跟著實際倍率（三倍 1/3、兩倍或降級後 1/2）。
         updateVsyncPeriodForRatio(srvTripleThisFrame ? 3 : 2);
 
@@ -916,7 +929,7 @@ public class FrucRenderer implements IFrucBackend {
         if (presenter != null) {
             interpFrameTex = acquireTexture();
             if (interpFrameTex == 0) {
-                present(currFrameTex, frameArrivalNs);
+                present(currFrameTex, frameArrivalNs, false);
                 swapFrameTextures();
                 return false;
             }
@@ -1619,7 +1632,9 @@ public class FrucRenderer implements IFrucBackend {
                     + String.format(java.util.Locale.US, "%.2f", meanWarpMs) + "ms < "
                     + String.format(java.util.Locale.US, "%.2f", FrucSrvTriple.upgradeThresholdMs(streamFps))
                     + "ms threshold, " + upgradeSamples + " samples)");
+            final int oldFps = sourceFps;
             requestHostFps(3, "GPU fits two interps per frame again");
+            srvReturnSettle.begin(oldFps, sourceFps, System.nanoTime());
         }
     }
 

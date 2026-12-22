@@ -5142,7 +5142,7 @@ namespace stream {
       relay_rate_apply_locked(session);
     }
     BOOST_LOG(info) << "[VIPLE-RELAY-RATE] " << relay_tunnel_rate::event_name(ev) << ' ' << before << " -> " << rc.kbps() << " kbps (rtt "
-                    << rc.rtt_base_ms() << '+' << rc.delay_ms() << " ms" << (lost > 0 ? std::format(", client lost {}", lost) : std::string {})
+                    << rc.rtt_base_ms() << '+' << std::max(rc.delay_ms(), rc.pending_now_ms()) << " ms" << (lost > 0 ? std::format(", client lost {}", lost) : std::string {})
                     << ", congested at " << rc.point_kbps() << ", limit " << rc.ceiling_kbps() << ')';
   }
 

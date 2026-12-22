@@ -45,6 +45,7 @@
 #include "src/utility.h"
 #include "src/vr/vr_mic.h"
 #include "src/vr/vr_mic_decode.h"
+#include "src/vr/vr_mic_level.h"
 #include "utf_utils.h"
 
 namespace vr::mic {
@@ -320,6 +321,7 @@ namespace vr::mic {
     std::deque<float> jitter_buffer_;
     bool playing_{false};           // 緩衝積累達 60 ms 後開始輸出音訊；發生 underrun 則切回等待狀態
     double resample_src_pos_{0.0};  // 48 kHz 線性重取樣來源位置相位
+    level_control_t level_;         // §VR-MIC-LEVEL：兩端時脈有差時用極小的變速把水位收回目標
 
     std::chrono::steady_clock::time_point last_stats_log_{std::chrono::steady_clock::now()};
   };
@@ -564,10 +566,9 @@ namespace vr::mic {
         continue;
       }
 
-      // 計算產生 frames_needed 個裝置訊框所需之 48 kHz 樣本數
-      size_t needed_src_samples = (sample_rate_ == 48000)
-        ? frames_needed
-        : static_cast<size_t>(std::ceil(frames_needed * (48000.0 / static_cast<double>(sample_rate_)))) + 2;
+      // 每個裝置訊框往前走幾個 48 kHz 樣本（取樣率換算 × §VR-MIC-LEVEL 的微幅變速），與這一輪需要的樣本數
+      const double step = 48000.0 / static_cast<double>(sample_rate_) * level_.speed();
+      const size_t needed_src_samples = static_cast<size_t>(std::ceil(frames_needed * step)) + 2;
 
       BYTE *data_ptr = nullptr;
       hr = render_client_->GetBuffer(frames_needed, &data_ptr);
@@ -581,6 +582,7 @@ namespace vr::mic {
       if (!playing_) {
         if (jitter_buffer_.size() >= kPrebufferSamples) {
           playing_ = true;
+          level_.reset();
         } else {
           render_client_->ReleaseBuffer(frames_needed, AUDCLNT_BUFFERFLAGS_SILENT);
           continue;
@@ -597,8 +599,6 @@ namespace vr::mic {
       }
 
       // 線性重取樣並將單聲道 (mono) upmix 至所有聲道
-      const double step = 48000.0 / static_cast<double>(sample_rate_);
-
       if (sample_format_ == sample_format_e::float32) {
         float *out_ptr = reinterpret_cast<float *>(data_ptr);
         for (UINT32 f = 0; f < frames_needed; ++f) {
@@ -639,6 +639,7 @@ namespace vr::mic {
         jitter_buffer_.erase(jitter_buffer_.begin(), jitter_buffer_.begin() + consumed);
         resample_src_pos_ -= static_cast<double>(consumed);
       }
+      level_.on_consumed(jitter_buffer_.size(), consumed);
 
       render_client_->ReleaseBuffer(frames_needed, 0);
     }

@@ -249,6 +249,11 @@ namespace relay_tunnel_rate {
       return delay_[0];
     }
 
+    /// 還沒回來的 ping 比平常多等了多久。由它觸發降碼時還沒有新的往返時間，log 要印這個，不然看到的是 +0 ms
+    int pending_now_ms() const {
+      return pending_ms(prev_);
+    }
+
     int rtt_base_ms() const {
       return std::max(0, base_);
     }

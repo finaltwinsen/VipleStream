@@ -229,4 +229,31 @@ public class FrucSrvTripleTest {
         Assert.assertEquals(0, st.aboveCount);
         Assert.assertEquals(0, st.belowCount);
     }
+
+    /** 升回三倍：主機還在送 60 fps 時照舊節拍，變成 40 fps 之後兩張就換；一直沒變也只等一秒。 */
+    @Test
+    public void returnSettleWaitsForHostRate() {
+        final FrucSrvTriple.ReturnSettle g = new FrucSrvTriple.ReturnSettle();
+        long t = 1_000_000_000L;
+        Assert.assertEquals(0, g.onArrival(t));
+        g.begin(60, 40, t);
+        for (int i = 0; i < 6; i++) {
+            t += 16_666_667L;
+            Assert.assertEquals(60, g.onArrival(t));
+        }
+        t += 25_000_000L;
+        Assert.assertEquals(60, g.onArrival(t));
+        t += 25_000_000L;
+        Assert.assertEquals(0, g.onArrival(t));
+
+        g.begin(60, 40, t);
+        final long end = t + FrucSrvTriple.ReturnSettle.TIMEOUT_NS;
+        while (t + 16_666_667L < end) {
+            t += 16_666_667L;
+            Assert.assertEquals(60, g.onArrival(t));
+        }
+        Assert.assertEquals(0, g.onArrival(end));
+        g.begin(40, 60, t);
+        Assert.assertEquals(0, g.onArrival(t));
+    }
 }
