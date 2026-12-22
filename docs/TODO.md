@@ -31,7 +31,7 @@
 
 ### 主機（Sunshine）
 
-- **Linux 平面串流的 HDR 與 4:4:4 還走 FFmpeg（§FLAT-NVENC）** — 8-bit、10-bit SDR 已改用原生 NVENC；HDR 差寫入 metadata，4:4:4 差影像轉換。
+- **Linux＋NVIDIA 平面串流支援 4:4:4（§FLAT-NVENC-444）** — 現在不宣告、client 只拿得到 4:2:0；原生路徑與 FFmpeg 備援要一起補影像轉換。
 - **主機升到 FFmpeg 9** — client 與頭盔已升（2.1.113），主機兩個平台固定 n8.1.2。要連 NVENC 13.1 的結構一起改；主機那份沒有編進有弱點的部分，不急。
 - **外部 Linux 主機一直判定主機供幀不足（SERVER_LIMITED）** — 推測是事件驅動擷取不補重複幀。交付／實取張數的統計已經有了（`[VIPLE-PORTAL-CAP]`，2.1.14 起），等那台主機更新到含它的版本後看匿名 log。
 
@@ -39,11 +39,12 @@
 
 - **picoquic fork 分開計數純 ACK 逾時** — 現在由 client 在 prepare 前後數待確認清單（`QuicAckOnlyWatch.h`）。下次要動 fork 並重建 Android 程式庫時，改由 picoquic 直接提供；
   server 端 §Q-STICKY-ESCAPE 用同一組含純 ACK 的計數，屆時一起改。
-- **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — 每個 peer 的憑證 challenge 與 UDP side token（要改協定）。
+- **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — UDP side token（要改協定）；舊版 client 沒宣告隧道識別碼，仍走寬鬆規則，等舊版淘汰後再關。
 - **`/launch` 立刻回 UnknownNetworkError（LD-020 的另一種模式）** — 原因未定，錯誤行已加 `[VIPLE-HTTP] httpStatus／encrypted／detail`；等 log 帶回這些欄位後才能修。
 
 ### Qt client（Windows／Linux／頭盔）
 
+- **頭盔 SteamVR 合成器偶爾被看門狗中止** — VipleStream 結束的同時合成器跟著中止、SteamVR 重啟（12-20～12-21 共 7 次，之後沒再出現）。有 log 的那次卡在 `InitCVPOpticalFlow` 6.4 秒，面板一直是 144 Hz，所以不是換更新率造成的，原因未明。再出現時當天拉 `vrcompositor*.txt`（會輪替）與 client log，對出卡住那一刻我們在做什麼。
 - **單顯卡補幀：細線斷續** — 傾印看到球網上緣與桌面中線有斷續。傾印時頭盔不走「直接使用主機向量」的路徑，要先確認正式路徑是否也有。
 - **音訊佇列卡住時自救（LD-038／LD-007）** — 沒做，等新狀態的外部資料。
 - **VR 啟動時間剩下能省的** — 點遊戲到能玩約 10 秒，主要是主機起遊戲 6.4～7 秒（Steam 步驟與遊戲自己載入，改不了）。介面與串流改成同一行程還能省約 1 秒，
@@ -55,14 +56,13 @@
 
 ### 測試工具
 
-- **網路回歸框架的頭盔案例改用主機端注入** — 2D 案例已改（`run_devclient.sh`、`lib/hostblock.sh`）；頭盔案例還是舊流程。Windows 主機做不出「只擋出口」，要撐大 RTT 的案例改用 Linux 主機的 tc。
 
 ## C. 只差驗證（程式已在）
 
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 頭盔＋Windows 主機
-- **Linux 平面串流的原生 NVENC（2.1.123）** — H.264、HEVC、10-bit 的畫面都對，向量在編碼期間取好。差：AV1（測試機的卡不支援）；差網路下中途調碼率不送關鍵幀；開不起來時退回 FFmpeg。
+- **Linux 平面串流的原生 NVENC（2.1.123）** — H.264、HEVC、10-bit、HDR（BT.2020／PQ）的畫面都對，向量在編碼期間取好。差：AV1（測試機的卡不支援）；差網路下中途調碼率不送關鍵幀；開不起來時退回 FFmpeg。
 - **縮圖與轉檔只讀驗證過的檔案（2.1.123）** — Windows 主機的縮圖、轉檔、跳轉與換回原檔都正常，指到外面的連結擋下。差：Linux 主機實機；分享資料夾在網路磁碟時的縮圖與轉檔。
 - **上一場晚開的遊戲帶起 SteamVR，下一場不再退成單顯卡（2.1.114）** — 開場前先收掉它；使用者自己開的 SteamVR 不動。要 Steam 正在更新遊戲時退出才碰得到，兩次刻意提早結束都沒重現。驗：log 有 `steamvr left over from an earlier launch: stopped` 且維持雙顯卡。
 - **Android 眼鏡 VR 場次顯示主機的提示（2.1.118）** — 只有 `vr_emulate` 與眼鏡場次收得到（平面場次主機不送）。驗：讓主機送一則提示，畫面跳出文字；結束時不當掉。
@@ -136,7 +136,7 @@
 - **MP-QUIC 由失敗紀錄重建替代路徑（§Q-RECOVER-DEADIF）** — 同一張網卡往兩個替代位址的路徑輪流斷線時，不應再漏掉其中一條。差：一場讓替代路徑反覆斷線的多網卡場次。
 - **client 審查修正：QUIC 輸入** — 跑一場用 QUIC 送輸入的場次，主機 `[VIPLE-INPUT-*]` 不可遺失或亂序。
 - **12-14 獨立審查修正（§REVIEW-1214）** — 改幀率時編碼器建不起來要退回上一個幀率、TCP／TLS 半開時中繼不可卡死。差：改幀率退回路徑（FPS-FALLBACK）、非 pcvr 的 VR 場次、relay 執行緒自己卡在 send、TLS 半開，都沒跑過；Linux 建置。
-- **經中繼串流（§RELAY-PLAN）** — 只在開發機的本機迴路驗過。差：對 Windows 主機跑一場；經外網 WebSocket（Cloudflare）加動態畫面、高碼率看丟幀。
+- **經中繼串流（§RELAY-PLAN）** — 對 Windows 主機跑過（UDP，零掉幀）。差：經外網 WebSocket（Cloudflare）加動態畫面、高碼率看丟幀。
 - **檔案分享改用持有的代號開檔（2.1.119）** — 頭盔播放、跳轉與擋下指到外面的連結都在主機上驗過。差：帶「重複資料刪除」的磁碟區上的影片照樣能播（手邊沒有這種磁碟）；網路磁碟當分享資料夾時照樣能列、能播。
 - **經中繼結束遊戲與核對 QUIC 憑證（2.1.118）** — `/launch`、`/resume`、`/cancel` 改在背景等 30 秒；中繼有 TLS 時照樣核對指紋。只有單元測試。驗：經中繼結束一款收很慢的 VR 遊戲不可報失敗，期間另一台查主機狀態要有回應；`wss` 中繼開場 log 有 `using the fingerprint from the relay response`。
 - **2D 游標與鍵盤** — 驗：游標的 I 形、在螢幕邊緣、HDR 下的樣子；頭盔鍵盤中英切換。
@@ -197,7 +197,6 @@
 - **伺服器審查修正：其他** — 還沒驗：只走 QUIC 的場次控制串流合併；檔案傳輸雙向與超過 30 秒才收完的上傳；PrintScreen 鍵；熱點同名設定檔對不上時沿用；nvprefs 的 0 byte／解析失敗改名 `.bad`，以及未提權執行後再以服務執行；雙卡 layer 的 route A／B 與 `vkGetFenceStatus` 鎖；頭盔場次的 HOLD 重連與定位呼叫的時間基準。
 - **啟動途中被要求停止要快點結束（LD-005，§STARTUP-STOP，2.1.98）** — 啟動每個耗時步驟前後檢查停止要求，探測編碼器途中也會提早跳出、不寫快取。Windows 主機實測探測途中停服務約 1 秒結束（原本 5.6 秒），下次啟動沒有當成異常。差：Linux 主機的 systemd stop、換主控台工作階段與自我更新這兩種情況（應判 `kind=stop-requested … upload=no`）、UPnP 探索進行中才被要求停止（最多再等 2 秒）。
 - **停播之後主機要能恢復睡眠（§MEDIA-AWAKE）** — 播放中不睡已驗（Windows 主機）。差：停播 10 分鐘後防睡要求有放掉。
-- **中繼伺服器識別碼競態修正（U092#4）** — 還沒在設了 `relay_url` 的主機上看過。驗：部署後看主機 log 的 `[RELAY] Server UUID`。
 - **主機自我更新的提權強化** — 驗：`update_e2e.sh pre` 通過；單獨執行時不按 UAC 會在換檔前取消；服務裝在含空白的路徑，更新後仍是 Running。
 - **主機網頁介面** — 驗：新開關能存、詢問卡、手動上傳連按兩次不卡、疑難排解頁、問題回報的彈出視窗被擋時有提示、常駐圖示的回報選單。
 - **要求的解析度套不上主機顯示器（LD-012）** — 四個缺口都已補上：模式表對齊、失敗後重試、裝置未啟用先開拓撲、改試別的模式最多等 10 秒。差：失敗時看 `[VIPLE-RES] dd mode apply failed …`，不再原樣送出或直接失敗。

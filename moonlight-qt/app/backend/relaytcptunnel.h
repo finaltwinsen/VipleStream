@@ -26,7 +26,8 @@ public:
      * @param targetPort  Server-side TCP port (e.g. 48010 for RTSP)
      */
     RelayTcpTunnel(const QString &relayUrl, const QString &relayPsk,
-                   const QString &serverUuid, uint16_t targetPort);
+                   const QString &serverUuid, uint16_t targetPort,
+                   const QString &tunnelUuid = QString());
     ~RelayTcpTunnel();
 
     /** Start listening. Returns the local port to connect to. */
@@ -55,6 +56,7 @@ private:
     void publishRelaySocket(qintptr fd);  // §REVIEW-1213 M18
 
     QString m_RelayUrl, m_RelayPsk, m_ServerUuid;
+    QString m_TunnelUuid;  ///< /launch、/resume 先宣告好的中繼 peer UUID（整場重用）
     uint16_t m_TargetPort;
     std::atomic<uint16_t> m_LocalPort{0};
     std::atomic<bool> m_Stop{false};

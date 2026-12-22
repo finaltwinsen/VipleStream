@@ -16,9 +16,11 @@
  */
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "platform/common.h"
 #include "relay_tx_queue.h"
@@ -83,9 +85,23 @@ namespace relay {
    * uses this to pick up flows that its connecting client has created so the
    * two sides share a single flow_id/token.
    *
-   * Called on the relay thread. Pass an empty std::function to clear.
-   * Thread-safe.
+   * The callback returns true when a session consumed the notification; false
+   * leaves it buffered for a session that has not started listening yet (the
+   * peer declaration filter still applies). Called on the relay thread.
+   * Pass an empty std::function to clear. Thread-safe.
    */
-  void set_allocated_notify_handler(std::function<void(udp_tunnel::Flow)> cb);
+  void set_allocated_notify_handler(std::function<bool(udp_tunnel::Flow)> cb);
+
+  /** 這個 peer 是不是近期某次開場宣告過的（有主的 flow 不可給沒宣告的舊 client 場次）。Thread-safe。 */
+  bool flow_peer_declared(const std::string &remote_uuid);
+
+  /**
+   * 記下一次成功的 /launch 或 /resume 開場所宣告的中繼隧道 peer 清單。
+   * declared=false＝舊 client 沒宣告（只記 via_relay_signed 的開場供舊規則比對）。
+   * 同一時間保留多筆開場，後來的別台裝置不會蓋掉還在用的清單。Thread-safe。
+   */
+  void note_launch_binding(uint32_t launch_session_id, const std::string &client_uuid,
+                           bool declared, bool valid, const std::vector<std::string> &peers,
+                           bool via_relay_signed);
 
 }  // namespace relay

@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.20)
 # `cmake_path(CONVERT ... TO_NATIVE_PATH_LIST ...)` requires 3.20
 # todo - set this conditionally
 
-project(VipleStream-Server VERSION 2.1.123
+project(VipleStream-Server VERSION 2.1.124
         DESCRIPTION "Self-hosted game stream host for VipleStream"
         HOMEPAGE_URL "https://github.com/finaltwinsen/VipleStream")
 
@@ -22,7 +22,7 @@ or any mobile device.")
 
 include(CheckIPOSupported)
 check_ipo_supported(RESULT result)
-if(result AND NOT MINGW AND NOT VIPLE_NO_LTO)  # VIPLE_NO_LTO?城謘??嗉?啗﹝???壇?????6 ????鼎?
+if(result AND NOT MINGW AND NOT VIPLE_NO_LTO)  # VIPLE_NO_LTO?雓撥??????秋???謅??????荔?????頩?豱??6 ????鞊???
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION TRUE)
     message(STATUS "LTO / IPO (Interprocedural Optimization) enabled for maximum performance")
 else()

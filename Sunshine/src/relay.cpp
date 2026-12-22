@@ -16,6 +16,7 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "relay_auth.h"  // §RELAY-AUTH
+#include "relay_peer_bind.h"
 #include "relay_pending_flows.h"  // §REVIEW-1214 U092#3／#7
 #include "relay_proxy_policy.h"  // §T59
 #include "relay_tx_queue.h"  // §WS-LOSS-1214
@@ -33,6 +34,7 @@
 #include <thread>
 #include <random>
 #include <sstream>
+#include <string_view>
 #include <mutex>
 #include <map>
 #include <optional>
@@ -132,7 +134,9 @@ namespace relay {
     // dispatch（UAF）。改成呼叫期間持共用鎖、換 handler 時持獨占鎖，換完就保證沒有舊的呼叫還在跑。
     // handler 內不可再呼叫 set_tunnel_binary_handler（會死結）；目前的 TunnelSession::dispatch 不會。
     std::shared_mutex g_tunnel_handler_mtx;
-    std::function<void(udp_tunnel::Flow)> g_allocated_notify_handler;
+    std::function<bool(udp_tunnel::Flow)> g_allocated_notify_handler;
+    // 每次換 handler（＝有場次登記）加一，由 g_state_mtx 保護；見 deliver_or_buffer_flow
+    uint64_t g_notify_handler_gen = 0;
 
     // Buffer of role="b" allocated notifications that arrived before a
     // listener had been installed — the relay can forward an "allocated"
@@ -143,7 +147,109 @@ namespace relay {
     // registers we drain this buffer into it.
     // §REVIEW-1214 U092#3／#7：改成有上限、會逾時、relay 關掉 flow 時會刪的暫存（規則見 relay_pending_flows.h）
     relay_pending::pending_flows_t<udp_tunnel::Flow> g_pending_notifications;
+
+    // 近期成功開場（/launch、/resume）的 peer 宣告。保留多筆而不是只記最後一筆：另一台裝置
+    // 後來的開場（例如被拒前的檢查或自己的 session）不能蓋掉另一場還在用的清單。
+    struct launch_binding_t {
+      uint32_t launch_session_id = 0;
+      std::string client_uuid;
+      bool declared = false;
+      bool valid = true;
+      std::vector<std::string> peers;
+      bool via_relay_signed = false;
+      std::chrono::steady_clock::time_point at {};
+    };
+    std::mutex g_launch_bind_mtx;
+    std::vector<launch_binding_t> g_launch_bindings;
+    constexpr auto kLaunchBindingLifetime = std::chrono::seconds(60);
+    constexpr std::size_t kMaxLaunchBindings = 16;
+
+    void prune_launch_bindings_locked(std::chrono::steady_clock::time_point now) {
+      for (auto it = g_launch_bindings.begin(); it != g_launch_bindings.end();) {
+        if (now - it->at > kLaunchBindingLifetime) {
+          it = g_launch_bindings.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      while (g_launch_bindings.size() > kMaxLaunchBindings) {
+        g_launch_bindings.erase(g_launch_bindings.begin());
+      }
+    }
+
+    // 有效的近期開場清單：宣告過的照清單比對；沒宣告的只有經 relay 簽章代理的開場才維持舊規則。
+    std::vector<relay_peer_bind::peer_list_t> recent_opening_lists(std::chrono::steady_clock::time_point now) {
+      std::lock_guard<std::mutex> l(g_launch_bind_mtx);
+      prune_launch_bindings_locked(now);
+      std::vector<relay_peer_bind::peer_list_t> out;
+      out.reserve(g_launch_bindings.size());
+      for (const auto &b : g_launch_bindings) {
+        if (b.declared) {
+          relay_peer_bind::peer_list_t list;
+          list.declared = true;
+          list.valid = b.valid;
+          list.peers = b.peers;
+          out.push_back(std::move(list));
+        } else if (b.via_relay_signed) {
+          relay_peer_bind::peer_list_t list;
+          list.declared = false;
+          list.valid = true;
+          out.push_back(std::move(list));
+        }
+      }
+      return out;
+    }
+
+    std::string log_uuid(std::string_view id) {
+      return id.empty() ? std::string("-") : relay_peer_bind::log_id(id);
+    }
   }  // namespace
+
+  bool flow_peer_declared(const std::string &remote_uuid) {
+    return relay_peer_bind::match_openings(recent_opening_lists(std::chrono::steady_clock::now()), remote_uuid) ==
+           relay_peer_bind::match_e::declared;
+  }
+
+  void note_launch_binding(uint32_t launch_session_id, const std::string &client_uuid,
+                           bool declared, bool valid, const std::vector<std::string> &peers,
+                           bool via_relay_signed) {
+    const auto now = std::chrono::steady_clock::now();
+    {
+      std::lock_guard<std::mutex> l(g_launch_bind_mtx);
+      prune_launch_bindings_locked(now);
+      launch_binding_t b;
+      b.launch_session_id = launch_session_id;
+      b.client_uuid = client_uuid;
+      b.declared = declared;
+      b.valid = valid;
+      b.peers = peers;
+      b.via_relay_signed = via_relay_signed;
+      b.at = now;
+      g_launch_bindings.push_back(std::move(b));
+      while (g_launch_bindings.size() > kMaxLaunchBindings) {
+        g_launch_bindings.erase(g_launch_bindings.begin());
+      }
+    }
+    if (!declared) {
+      BOOST_LOG(info) << "[VIPLE-RELAY-BIND] legacy opening without tunnel peer declaration (client="
+                      << log_uuid(client_uuid) << ", session=" << launch_session_id << ")";
+    } else if (!valid || peers.empty()) {
+      BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] malformed tunnel peer declaration on opening; "
+                            "its tunnel peers will be rejected (client="
+                         << log_uuid(client_uuid) << ", session=" << launch_session_id << ")";
+    } else {
+      std::string listed;
+      for (const auto &p : peers) {
+        if (!listed.empty()) {
+          listed += ',';
+        }
+        listed += relay_peer_bind::log_id(p);
+      }
+      BOOST_LOG(info) << "[VIPLE-RELAY-BIND] opening bound to " << peers.size()
+                      << " tunnel peer(s): " << listed << " (client=" << log_uuid(client_uuid)
+                      << ", session=" << launch_session_id << ")";
+    }
+  }
 
   // §REVIEW-1215 R020：從 pending allocate 取出並在鎖外以失敗 Flow 呼叫 callback（只呼叫一次）
   static void fail_pending_allocate(const std::string &request_id) {
@@ -822,23 +928,6 @@ namespace relay {
            ",\"body\":\"" + escapedBody + "\"}";
   }
 
-  static void mark_signed_launch_ok(std::atomic<int64_t> &lastSignedLaunchOkNs) {
-    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    lastSignedLaunchOkNs.store(ns, std::memory_order_relaxed);
-  }
-
-  static bool recent_signed_launch_ok(const std::atomic<int64_t> &lastSignedLaunchOkNs,
-                                      std::chrono::steady_clock::duration within) {
-    const auto last = lastSignedLaunchOkNs.load(std::memory_order_relaxed);
-    if (last == 0) {
-      return false;
-    }
-    const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    return std::chrono::nanoseconds(now - last) < within;
-  }
-
   void close_flow(uint16_t flow_id) {
     std::string msg = "{\"type\":\"udp_tunnel_close\",\"flow_id\":" +
                       std::to_string(flow_id) + "}";
@@ -1037,20 +1126,83 @@ namespace relay {
     g_tunnel_binary_handler = std::move(cb);
   }
 
-  void set_allocated_notify_handler(std::function<void(udp_tunnel::Flow)> cb) {
+  // flow 通知是不是來自某次開場宣告過的 peer。有開場宣告清單時，沒在清單上的垃圾不可進暫存，
+  // 否則會把真正 client 稍後送到的通知擠出（暫存只有 relay_pending::k_max 筆）。舊 client 沒宣告
+  // 就照舊寬鬆收下並記一行 log。
+  static bool flow_buffer_allowed(const std::string &remote_uuid) {
+    const auto openings = recent_opening_lists(std::chrono::steady_clock::now());
+    if (!relay_peer_bind::allow_buffer(openings, remote_uuid)) {
+      BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] flow notification from undeclared peer dropped (peer="
+                         << log_uuid(remote_uuid) << ")";
+      return false;
+    }
+    if (!openings.empty() &&
+        relay_peer_bind::match_openings(openings, remote_uuid) == relay_peer_bind::match_e::legacy) {
+      BOOST_LOG(info) << "[VIPLE-RELAY-BIND] legacy flow notification without peer declaration accepted (peer="
+                      << log_uuid(remote_uuid) << ")";
+    }
+    return true;
+  }
+
+  // 先問 listener，沒人接就暫存。「讀 handler」與「放進暫存」之間可能剛好有場次登記並領走暫存，
+  // 這時放進去的通知沒有人會再來領，所以世代變了就重問一次。
+  static void deliver_or_buffer_flow(const udp_tunnel::Flow &flow) {
+    if (!flow.valid()) {
+      return;
+    }
+    std::size_t dropped = 0;
+    std::size_t buffered = 0;
+    bool allowed = false;
+    for (;;) {
+      std::function<bool(udp_tunnel::Flow)> handler;
+      uint64_t gen = 0;
+      {
+        std::lock_guard<std::mutex> l(g_state_mtx);
+        handler = g_allocated_notify_handler;
+        gen = g_notify_handler_gen;
+      }
+      if (handler && handler(flow)) {
+        return;
+      }
+      if (!allowed && !flow_buffer_allowed(flow.remote_uuid)) {
+        return;
+      }
+      allowed = true;
+      std::lock_guard<std::mutex> l(g_state_mtx);
+      if (gen != g_notify_handler_gen) {
+        continue;
+      }
+      dropped = g_pending_notifications.push(flow, std::chrono::steady_clock::now());
+      buffered = g_pending_notifications.size();
+      break;
+    }
+    BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << flow.flow_id
+                    << " buffered (peer=" << log_uuid(flow.remote_uuid)
+                    << ", buffered=" << buffered << ")";
+    if (dropped > 0) {
+      BOOST_LOG(warning) << "[RELAY-TUNNEL] pending flow buffer full (" << relay_pending::k_max
+                         << "): dropped " << dropped << " oldest notification(s)";
+    }
+  }
+
+  void set_allocated_notify_handler(std::function<bool(udp_tunnel::Flow)> cb) {
     std::vector<udp_tunnel::Flow> drain;
     {
       std::lock_guard<std::mutex> l(g_state_mtx);
       g_allocated_notify_handler = cb;
+      ++g_notify_handler_gen;
       if (cb) {
         drain = g_pending_notifications.take(std::chrono::steady_clock::now());
       } else {
         g_pending_notifications.clear();
       }
     }
-    // Fire late-arriving notifications now that someone is listening.
+    // 把先前暫存的交給 listener；這個 listener 還接不了的留在暫存等下一場。
     for (auto &flow : drain) {
-      if (cb) cb(flow);
+      if (!cb) {
+        break;
+      }
+      deliver_or_buffer_flow(flow);
     }
   }
 
@@ -1119,28 +1271,12 @@ namespace relay {
     // have fired udp_tunnel_allocate before Sunshine's session::start
     // got far enough to register a handler; without buffering the
     // notification is dropped and the session deadlocks.
-    std::function<void(udp_tunnel::Flow)> notify;
-    {
-      std::lock_guard<std::mutex> l(g_state_mtx);
-      notify = g_allocated_notify_handler;
-      if (!notify && flow.valid()) {
-        const auto dropped = g_pending_notifications.push(flow, std::chrono::steady_clock::now());
-        BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << flow.flow_id
-                        << " buffered — no listener yet (peer="
-                        << flow.remote_uuid.substr(0, 12) << ", buffered="
-                        << g_pending_notifications.size() << ")";
-        if (dropped > 0) {
-          BOOST_LOG(warning) << "[RELAY-TUNNEL] pending flow buffer full (" << relay_pending::k_max
-                             << "): dropped " << dropped << " oldest notification(s)";
-        }
-      }
-    }
-    if (notify && flow.valid()) {
+    if (flow.valid()) {
       BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << flow.flow_id
-                      << " notified (peer=" << flow.remote_uuid.substr(0, 12)
+                      << " notified (peer=" << log_uuid(flow.remote_uuid)
                       << ", udp=" << flow.relay_udp_host << ":" << flow.relay_udp_port
                       << ", role=" << (flow.is_side_a ? "a" : "b") << ")";
-      notify(flow);
+      deliver_or_buffer_flow(flow);
     }
   }
 
@@ -1235,8 +1371,6 @@ namespace relay {
     if (server_uuid.empty()) return;
     std::string psk_hash = compute_psk_hash(relay_psk, server_uuid);
     std::string resume_token;  // §REVIEW-1213 H2：relay 在註冊成功時給的接手憑證（只在這個行程的記憶體裡）
-    // §REVIEW-1213 M2：最近一次經 relay、由已配對裝置簽章的 /launch 或 /resume 成功的時間。tcp_tunnel_open 只在這之後短時間內接受
-    auto lastSignedLaunchOkNs = std::make_shared<std::atomic<int64_t>>(0);  // §T59：背景代理執行緒也會更新
     BOOST_LOG(info) << "[RELAY] Server UUID: " << server_uuid.substr(0, 8) << "..";
 
     // §REVIEW-1214 TX-STATS：上一條連線拆線時的快照與時間（印「兩條連線之間」丟了多少用）
@@ -1518,11 +1652,9 @@ namespace relay {
 
           // §T59：慢端點放背景做，relay 執行緒繼續回應其他 client 的 /serverinfo 等請求。
           const int timeoutMs = relay_proxy::timeout_ms(path);
-          const bool signedLaunchEndpoint = (endpointClass == relay_proxy::endpoint_e::launch ||
-                                             endpointClass == relay_proxy::endpoint_e::resume);
           if (relay_proxy::needs_background(path)) {
-            if (!spawn_proxy_worker([path, relayClientUuid, requestId, fromUuid, signedLaunchEndpoint, timeoutMs,
-                                     linkGeneration, shutdown_event, lastSignedLaunchOkNs]() {
+            if (!spawn_proxy_worker([path, relayClientUuid, requestId, fromUuid, timeoutMs,
+                                     linkGeneration, shutdown_event]() {
                   const auto result = local_http_get(path, relayClientUuid, timeoutMs, [&]() {
                     return g_proxy_stop.load() || shutdown_event->peek();
                   });
@@ -1530,9 +1662,6 @@ namespace relay {
                     return;
                   }
                   BOOST_LOG(info) << "[RELAY-PROXY] Response: " << result.status << " (" << result.body.size() << " bytes)";
-                  if (result.status == 200 && !relayClientUuid.empty() && signedLaunchEndpoint) {
-                    mark_signed_launch_ok(*lastSignedLaunchOkNs);  // §REVIEW-1213 M2
-                  }
                   relay_send_text_if_current(linkGeneration, make_proxy_response(requestId, fromUuid, result.status, result.body));
                 })) {
               BOOST_LOG(warning) << "[RELAY-PROXY] " << path.substr(0, path.find('?')) << " rejected: too many background requests";
@@ -1546,9 +1675,6 @@ namespace relay {
             return g_proxy_stop.load() || shutdown_event->peek();
           });
           BOOST_LOG(info) << "[RELAY-PROXY] Response: " << result.status << " (" << result.body.size() << " bytes)";
-          if (result.status == 200 && !relayClientUuid.empty() && signedLaunchEndpoint) {
-            mark_signed_launch_ok(*lastSignedLaunchOkNs);  // §REVIEW-1213 M2
-          }
           relay_send_text(*transport, make_proxy_response(requestId, fromUuid, result.status, result.body));  // §REVIEW-1214 RELAY-HALFOPEN
       };
 
@@ -1698,24 +1824,35 @@ namespace relay {
             continue;
           }
 
-          // §REVIEW-1213 M2：原本 tcp_tunnel_open 不看任何身分，relay 上任何人都能把 host 的 RTSP 埠接出去，
-          // 而且這個巢狀迴圈會把 relay 執行緒佔住到 30 秒閒置。client 只會在「經 relay 的 /launch 或 /resume 成功」之後
-          // 開隧道（Qt 的 session.cpp、Android 的 NvConnection 都是），那一步要求已配對裝置的簽章與 relay_psk。
-          // 所以只在沒設 relay_psk 時拒絕，並要求最近 kTunnelAfterLaunch 內有過簽章通過的 /launch 或 /resume。
+          // tcp_tunnel_open 的身分綁定：成功開場時 client 宣告了這一場會用的隧道 peer UUID，開隧道
+          // 的 from_uuid 必須在近期某一筆開場的宣告清單內；沒宣告的舊 client 維持原本「近期有簽章的
+          // /launch 或 /resume」規則並記一行 log。清單用多筆開場比對，別台裝置後來的開場不會蓋掉
+          // 目前還在用的那一份。不合就回關閉並留在主迴圈繼續等，不進入隧道佔用 relay 執行緒。
           {
-            constexpr auto kTunnelAfterLaunch = std::chrono::seconds(60);
-            const bool recentLaunch = recent_signed_launch_ok(*lastSignedLaunchOkNs, kTunnelAfterLaunch);
-            if (relay_psk.empty() || !recentLaunch) {
-              BOOST_LOG(warning) << "[RELAY-TUNNEL] Rejected tunnel (from=" << fromUuid.substr(0, 12) << "): "
-                                 << (relay_psk.empty() ? "relay_psk is not set on this host" : "no signed /launch or /resume via relay in the last 60 s");
+            if (relay_psk.empty()) {
+              BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] rejected tcp_tunnel_open (peer="
+                                 << log_uuid(fromUuid) << "): relay_psk is not set on this host";
               relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
                                             "\",\"from_uuid\":\"" + fromUuid + "\"}");
               continue;
             }
+            const auto openings = recent_opening_lists(std::chrono::steady_clock::now());
+            const auto match = relay_peer_bind::match_openings(openings, fromUuid);
+            if (match == relay_peer_bind::match_e::none) {
+              BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] rejected tcp_tunnel_open from undeclared peer "
+                                 << log_uuid(fromUuid) << " (no recent opening declares this peer)";
+              relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
+                                            "\",\"from_uuid\":\"" + fromUuid + "\"}");
+              continue;
+            }
+            if (match == relay_peer_bind::match_e::declared) {
+              BOOST_LOG(info) << "[VIPLE-RELAY-BIND] tcp_tunnel_open accepted for declared peer "
+                              << log_uuid(fromUuid);
+            } else {
+              BOOST_LOG(info) << "[VIPLE-RELAY-BIND] legacy tcp_tunnel_open without peer declaration accepted (peer="
+                              << log_uuid(fromUuid) << ")";
+            }
           }
-          // §REVIEW-1215 R020：已知 tcp_tunnel_open 只檢查最近一次簽章 /launch 的時間、沒有綁定 from_uuid；
-          // 不修的原因是 relay 上 proxy／tunnel 各用不同隨機 uuid 註冊（proxy-xxx／tunnel-xxx），綁 from_uuid 會擋掉
-          // 現行 Qt／Android client，需要先改 relay 與 client 的協定（本輪範圍外）。
 
           // Switch WS transport to short timeout for tunnel polling
           transport->setRecvTimeout(100); // 100ms poll

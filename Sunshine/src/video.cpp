@@ -4912,7 +4912,13 @@ namespace video {
 #if defined(__linux__) && !defined(__FreeBSD__)
     // Linux＋NVIDIA 平面串流在能力齊全時走原生 CUDA NVENC；不符合時 maybe_wrap 原樣交回 FFmpeg 裝置。
     if (result && encoder.name == "nvenc"sv) {
-      result = platf::flat_nvenc::maybe_wrap(std::move(result), config, disp.width, disp.height, disp.offset_x, disp.offset_y);
+      // §FLAT-NVENC：HDR 場次的原生路徑要跟 FFmpeg 路徑一樣把 display 的靜態中繼資料寫進 IDR 的 SEI／OBU。
+      SS_HDR_METADATA hdr_metadata {};
+      const SS_HDR_METADATA *hdr_metadata_ptr = nullptr;
+      if (colorspace_is_hdr(colorspace) && config.videoFormat != 0 && disp.get_hdr_metadata(hdr_metadata)) {
+        hdr_metadata_ptr = &hdr_metadata;
+      }
+      result = platf::flat_nvenc::maybe_wrap(std::move(result), config, disp.width, disp.height, disp.offset_x, disp.offset_y, hdr_metadata_ptr);
     }
 #endif
 

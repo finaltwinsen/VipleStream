@@ -46,6 +46,8 @@ public class ConnectionContext {
     public String serverUuid;
     public String stunAddress;  // STUN public IP from serverinfo
     public int stunPunchPort;   // §REVIEW-1104：STUN 回報的實際控制埠（0＝不知道，退回 HTTP 埠＋10）
+    // 這一場 /launch、/resume 宣告、RelayTcpTunnel 實際用來註冊的中繼 TCP peer UUID（整場沿用）。
+    public String relayTcpPeerUuid;
 
     // §QUEST-VR：這次 /launch 或 /resume 的 <VipleStreamVRSession>。沒要求 VR 時維持 null。
     public VrSessionInfo vrSession;

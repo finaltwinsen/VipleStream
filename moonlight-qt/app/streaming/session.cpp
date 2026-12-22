@@ -18,6 +18,7 @@
 #include "backend/relaytcptunnel.h"
 #include "backend/relayudptunnel.h"
 #include "backend/relaystreamplan.h"
+#include "backend/relaytunnelpeers.h"
 #include "settings/streamingpreferences.h"
 #include "streaming/streamutils.h"
 #include "streaming/transfer/filetransferclient.h"
@@ -6823,6 +6824,16 @@ bool Session::startConnectionAsync()
     QString rtspSessionUrl;
     bool useRelayForStream = false;
     RelayTcpTunnel *rtspTunnel = nullptr;
+    // 這一場成功開場時宣告、之後隧道實際使用的中繼 peer UUID；新的 /launch、/resume 嘗試
+    // （含換路備援與重試）會重新產生並在該次請求重新宣告。
+    RelayTunnelPeers::Ids declaredRelayPeers;
+    auto makeRelayPeerIds = [](const QString &serverUuid) -> RelayTunnelPeers::Ids {
+        auto randomHex = []() -> std::string {
+            const quint64 v = QRandomGenerator::system()->generate64();
+            return QString::number(v, 16).rightJustified(16, QLatin1Char('0')).toStdString();
+        };
+        return RelayTunnelPeers::make(serverUuid.toStdString(), randomHex(), randomHex());
+    };
     // m_UdpTunnel (session member) — survives past startConnectionAsync
     // so the proxy sockets stay up for the whole streaming session.
 
@@ -6906,10 +6917,22 @@ bool Session::startConnectionAsync()
                         relayResumeRetriedAsLaunch ? "host just reported no running app" : "resume");
         }
 
+        // 新的 /launch 或 /resume 嘗試重新產生一組隧道 peer UUID 並在這次簽章開場裡宣告；
+        // 成功後下面建隧道就用這同一組，重連訊息也沿用。
+        const RelayTunnelPeers::Ids relayPeers = makeRelayPeerIds(relayUuid);
+        const QString declaredLaunchPath = QString::fromStdString(
+            RelayTunnelPeers::appendDeclaration(launchPath.toStdString(), relayPeers));
+        if (relayPeers.valid()) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-RELAY-BIND] declaring relay tunnel peers tcp=%s udp=%s for /%s",
+                        RelayTunnelPeers::logId(relayPeers.tcp).c_str(),
+                        RelayTunnelPeers::logId(relayPeers.udp).c_str(),
+                        qPrintable(verb));
+        }
         relayTlsVerified = false;
         QString launchResp = RelayLookup::httpProxy(
             m_Preferences->relayUrl, m_Preferences->relayPsk,
-            relayUuid, launchPath, 45000, &relayTlsVerified); // /launch needs 30s+ (encoder probe)
+            relayUuid, declaredLaunchPath, 45000, &relayTlsVerified); // /launch needs 30s+ (encoder probe)
 
         // §REVIEW-1215 R057：不修——「gamesession=0 的失敗回應被當成功」未查證；改成嚴格 XML 解析後，已發佈的
         // server 經 relay 的回應沒有實際對過，解析一失敗就會把成功的 launch／resume 判成失敗，維持原本的寬鬆判斷。
@@ -6924,6 +6947,7 @@ bool Session::startConnectionAsync()
                     okResponse ? 1 : 0);
 
         if (okResponse) {
+            declaredRelayPeers = relayPeers;
 #ifdef VIPLE_MPQUIC
             // §QUIC-PIN（T59）：經中繼的 /launch、/resume 回應也有 <VipleStreamQuicCertSha256>（已簽章的配對裝置）。
             // 直連那條在下面讀；中繼這條只有 relay 通道已驗證（wss 經 RelayTls）才採信，
@@ -7043,6 +7067,7 @@ bool Session::startConnectionAsync()
             bool launchIsNvidia = false;
             bool launchMpQuic = false;
             QString launchGpuModel;
+            QString launchServerUuid;
             {
                 QReadLocker computerLock(&m_Computer->lock);
                 launchCurrentGameId = m_Computer->currentGameId;
@@ -7050,6 +7075,7 @@ bool Session::startConnectionAsync()
                 launchIsNvidia = m_Computer->isNvidiaServerSoftware;
                 launchMpQuic = m_Computer->isMpQuicCapable;
                 launchGpuModel = m_Computer->gpuModel;
+                launchServerUuid = m_Computer->uuid;
             }
             NvHTTP http(m_Computer);
             QString launchResponse;
@@ -7225,6 +7251,24 @@ bool Session::startConnectionAsync()
             const long long launchT0Ms = startupNowMs();
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-STARTUP] t=%lld %s request", launchT0Ms, launchVerb);
             StartupSummary::current().mark(StartupSummary::LaunchRequest, launchT0Ms);  // §STARTUP-SUM
+            // 直連 HTTPS 的 /launch、/resume 也要宣告同一場會用的隧道 peer UUID；舊 host 會忽略這個未知參數。
+            // 每次新的開場嘗試重新產生；真的成功時才記成這一場隧道要用的那一組。
+            const RelayTunnelPeers::Ids directPeers = makeRelayPeerIds(launchServerUuid);
+            QString directExtraQuery =
+                (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
+                    + (flatFrucSrvAsked ? QStringLiteral("&flatFrucSrv=1&flatFrucSrvCodec=%1").arg(flatFrucCodec) : QString())
+                    + QStringLiteral("&vipleStreamId=") + m_VipleStreamId;  // §STREAM-ID
+            {
+                const std::string declared = RelayTunnelPeers::declarationValue(directPeers);
+                if (!declared.empty()) {
+                    directExtraQuery += QStringLiteral("&viplerelay_tunnels=") + QString::fromStdString(declared);
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-RELAY-BIND] declaring relay tunnel peers tcp=%s udp=%s for direct /%s",
+                                RelayTunnelPeers::logId(directPeers.tcp).c_str(),
+                                RelayTunnelPeers::logId(directPeers.udp).c_str(),
+                                launchVerb);
+                }
+            }
             http.startApp(launchVerb,
                           launchIsNvidia,
                           m_App.id, &m_StreamConfig,
@@ -7234,10 +7278,9 @@ bool Session::startConnectionAsync()
                           !m_Preferences->multiController,
                           rtspSessionUrl,
                           m_Takeover,
-                          (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
-                              + (flatFrucSrvAsked ? QStringLiteral("&flatFrucSrv=1&flatFrucSrvCodec=%1").arg(flatFrucCodec) : QString())
-                              + QStringLiteral("&vipleStreamId=") + m_VipleStreamId,  // §STREAM-ID
+                          directExtraQuery,
                           &launchResponse);
+            declaredRelayPeers = directPeers;
             // §FLAT-FRUC-SRV：送了 flatFrucSrv=1 而且 server 回了 <VipleStreamFlatFrucSrv>1 才等向量
             if (flatFrucSrvAsked) {
                 const bool accepted = NvHTTP::getXmlString(launchResponse, "VipleStreamFlatFrucSrv") == QLatin1String("1");
@@ -7541,7 +7584,8 @@ bool Session::startConnectionAsync()
         m_UdpTunnel = new RelayUdpTunnel(m_Preferences->relayUrl,
                                          m_Preferences->relayPsk,
                                          relayHostUuid,
-                                         tunneledPorts);
+                                         tunneledPorts,
+                                         QString::fromStdString(declaredRelayPeers.udp));
         QVector<QPair<uint16_t, uint16_t>> portMap;
         if (m_UdpTunnel->startAndWaitReady(7000)) {
             portMap = m_UdpTunnel->portMap();
@@ -7602,7 +7646,8 @@ bool Session::startConnectionAsync()
         // port strings substituted to our ephemeral local ones.
         uint16_t rtspPort = relayPorts.rtsp;  // §REVIEW-1213 RELAY-PORTS
         rtspTunnel = new RelayTcpTunnel(m_Preferences->relayUrl, m_Preferences->relayPsk,
-                                         relayHostUuid, rtspPort);
+                                         relayHostUuid, rtspPort,
+                                         QString::fromStdString(declaredRelayPeers.tcp));
         if (!portMap.isEmpty()) {
             auto mapCopy = portMap;
             rtspTunnel->setRelayToLocalRewriter([mapCopy](const QByteArray &in) -> QByteArray {

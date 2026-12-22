@@ -73,6 +73,8 @@
 #include "pyrowave_encode.h"
 #include "quic_cert_pin.h"  // §REVIEW-1213 H4
 #include "relay_auth.h"  // §RELAY-AUTH
+#include "relay.h"
+#include "relay_peer_bind.h"
 #include "vr/vr_av1_policy.h"
 #include "vr/vr_codec_offer.h"  // §VR-DUAL-OFFER
 #include "vr/vr_compat_host.h"  // §VR-COMPAT：相容性階梯（取代 vr_dualgpu_state.h 的失敗紀錄）
@@ -317,6 +319,14 @@ namespace nvhttp {
 
   static bool is_relay_proxy_request(const req_http_t &request);
   static std::string relay_client_uuid(const req_http_t &request);
+  // 這次開場是不是經 relay 簽章代理送進來的（舊 client 的隧道授權規則只認這條路徑）。
+  bool relay_proxy_origin(const req_http_t &request) {
+    return is_relay_proxy_request(request) && !relay_client_uuid(request).empty();
+  }
+  template<class Req>
+  bool relay_proxy_origin(const Req &) {
+    return false;
+  }
 
   std::string caller_uuid_for(const req_http_t &request) {
     // HTTP listener has no client certificate (relay localhost path or pair handshake).
@@ -706,6 +716,17 @@ namespace nvhttp {
       const auto raw = get_arg(args, "vipleStreamId", "");
       if (viple_stream_id_ok(raw)) {
         launch_session->viple_stream_id = raw;
+      }
+    }
+    // 中繼隧道的 peer UUID 宣告：帶了就記在這次開場，之後隧道／flow 只認清單內的 peer；
+    // 參數存在但格式不合格也算「有宣告」，不可退回舊 client 的寬鬆規則。
+    {
+      const auto it = args.find(std::string(relay_peer_bind::kParamName));
+      if (it != std::end(args)) {
+        const auto parsed = relay_peer_bind::parse_value(it->second);
+        launch_session->relay_peer_declared = true;
+        launch_session->relay_peer_valid = parsed.valid;
+        launch_session->relay_peer_uuids = parsed.peers;
       }
     }
     return launch_session;
@@ -3421,6 +3442,9 @@ namespace nvhttp {
     }
 
     rtsp_stream::launch_session_raise(launch_session);
+    relay::note_launch_binding(launch_session->id, caller_uuid, launch_session->relay_peer_declared,
+                               launch_session->relay_peer_valid, launch_session->relay_peer_uuids,
+                               relay_proxy_origin(request));
 
     // §VR-HOST-ACTION：HOLD 中的頭盔去開桌面串流處理主機上的對話框（HOLD 不受影響，這裡只記 log）
     if (!vr_params) {
@@ -3776,6 +3800,9 @@ namespace nvhttp {
     }
 
     rtsp_stream::launch_session_raise(launch_session);
+    relay::note_launch_binding(launch_session->id, caller_uuid, launch_session->relay_peer_declared,
+                               launch_session->relay_peer_valid, launch_session->relay_peer_uuids,
+                               relay_proxy_origin(request));
     // §REVIEW-1215 R005：場次已建立，顯示器設定交給場次結束時還原（同 /launch）
     revert_display_configuration = false;
   }

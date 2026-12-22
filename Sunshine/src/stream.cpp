@@ -58,6 +58,7 @@ extern "C" {
 #include "ctrl_bad_tag.h"
 #include "send_deadline.h"
 #include "relay.h"
+#include "relay_peer_bind.h"
 #include "rtsp.h"
 #include "src/utf_utils.h"
 #include "stream.h"
@@ -1045,6 +1046,10 @@ namespace stream {
     };
     std::shared_ptr<tunnel_notify_gate_t> tunnel_notify_gate;
     std::string remote_uuid;  ///< Peer UUID, used to allocate a tunnel flow.
+    // 這一場宣告會用來開中繼隧道的 peer UUID（TCP／UDP 共用清單）。舊 client 沒宣告時 declared=false。
+    bool relay_peer_declared = false;
+    bool relay_peer_valid = true;
+    std::vector<std::string> relay_peer_uuids;
 
     // §M01-D 2026-09-23：建立這條 session 的 client 身分（TLS 憑證 UUID，
     // 由 launch_session 複製；空 = 未知，例如 relay 的 HTTP 路徑）。alloc
@@ -10032,10 +10037,136 @@ namespace stream {
       }
     }
 
-    // §REVIEW-1215 R022：全域 relay allocation 通知 handler 只屬於最後安裝它的場次；join 只能清掉自己的，
-    // 否則一場結束會把另一場還在用的 handler 清空。owner 以 tunnel_notify_gate 的 shared_ptr 辨識。
+    // 中繼 flow 通知的多場次分派：每場有自己的 gate 與宣告清單，依 flow.remote_uuid 對到正確的
+    // session；有宣告的清單優先，沒宣告的舊場次才走 first-unclaimed。gate 以 shared_ptr 辨識，
+    // 拆除只拿掉自己的那一筆。
+    struct relay_tunnel_listener_t {
+      std::shared_ptr<session_t::tunnel_notify_gate_t> gate;
+      session_t *session = nullptr;
+      udp_tunnel::Mode mode = udp_tunnel::Mode::DIRECT_ONLY;
+      relay_peer_bind::peer_list_t decl;
+    };
     std::mutex relay_notify_owner_mtx;
-    std::weak_ptr<session_t::tunnel_notify_gate_t> relay_notify_owner;
+    std::vector<relay_tunnel_listener_t> relay_tunnel_listeners;
+
+    static bool deliver_relay_flow(const relay_tunnel_listener_t &entry, const udp_tunnel::Flow &flow) {
+      if (!entry.gate || !entry.session) {
+        return false;
+      }
+      // 持 gate 鎖期間 session 不會被解構（拆除端也要先拿這把鎖把 alive 設 false）。
+      std::lock_guard<std::mutex> gate_lk(entry.gate->m);
+      if (!entry.gate->alive) {
+        return false;
+      }
+      session_t *sess_ptr = entry.session;
+      if (sess_ptr->get_tunnel()) {
+        // 宣告過的 peer 重複通知：收下就好。沒宣告的舊場次已有隧道時，這則可能是別場的，留給別人。
+        return entry.decl.declared;
+      }
+      if (!flow.valid()) {
+        return true;
+      }
+      const auto route = relay_peer_bind::route_to_session(entry.decl, flow.remote_uuid);
+      if (route == relay_peer_bind::flow_route_e::reject_invalid) {
+        BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] malformed tunnel peer declaration on session; flow_id="
+                           << flow.flow_id << " peer=" << relay_peer_bind::log_id(flow.remote_uuid) << " rejected";
+        return false;
+      }
+      if (route == relay_peer_bind::flow_route_e::reject_mismatch) {
+        return false;
+      }
+
+      auto ts = std::make_shared<tunnel_session::TunnelSession>();
+      if (!ts->start(flow, entry.mode)) {
+        BOOST_LOG(warning) << "[TUNNEL] TunnelSession start failed (flow_id=" << flow.flow_id
+                           << ", peer=" << relay_peer_bind::log_id(flow.remote_uuid) << ")";
+        return true;  // 收下這則壞通知，免得 relay 一直重送
+      }
+      ts->enable_local_bridge(net::map_port(CONTROL_PORT));
+      const auto carrier = ts->carrier();
+      {
+        std::lock_guard<std::mutex> lk(sess_ptr->tunnel_mtx);
+        sess_ptr->tunnel = std::move(ts);
+      }
+      if (route == relay_peer_bind::flow_route_e::accept_legacy) {
+        BOOST_LOG(info) << "[VIPLE-RELAY-BIND] legacy session accepted flow without peer declaration (flow_id="
+                        << flow.flow_id << ", peer=" << relay_peer_bind::log_id(flow.remote_uuid) << ")";
+      } else {
+        BOOST_LOG(info) << "[VIPLE-RELAY-BIND] flow matched the session's declared peer (flow_id="
+                        << flow.flow_id << ", peer=" << relay_peer_bind::log_id(flow.remote_uuid) << ")";
+      }
+      BOOST_LOG(info) << "[TUNNEL] session tunnel active (carrier=" << udp_tunnel::carrier_name(carrier)
+                      << ", flow_id=" << flow.flow_id << ", peer=" << relay_peer_bind::log_id(flow.remote_uuid) << ")";
+      return true;
+    }
+
+    static bool dispatch_relay_flow(udp_tunnel::Flow flow) {
+      std::vector<relay_tunnel_listener_t> listeners;
+      {
+        std::lock_guard<std::mutex> lk(relay_notify_owner_mtx);
+        listeners = relay_tunnel_listeners;
+      }
+      if (listeners.empty()) {
+        return false;
+      }
+      // 先找宣告清單裡有這個 peer 的場次；不合的清單不可先佔位，也不影響正牌那一條。
+      for (const auto &entry : listeners) {
+        if (!entry.decl.declared) {
+          continue;
+        }
+        const auto route = relay_peer_bind::route_to_session(entry.decl, flow.remote_uuid);
+        if (route != relay_peer_bind::flow_route_e::accept_declared) {
+          if (route == relay_peer_bind::flow_route_e::reject_invalid) {
+            BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] malformed declaration on an active session; flow_id="
+                               << flow.flow_id << " peer=" << relay_peer_bind::log_id(flow.remote_uuid) << " skipped";
+          }
+          continue;
+        }
+        if (deliver_relay_flow(entry, flow)) {
+          return true;
+        }
+      }
+      // 別場宣告過的 peer：那一場還沒登記，留在暫存等它，不可給舊 client 的場次。
+      if (relay::flow_peer_declared(flow.remote_uuid)) {
+        return false;
+      }
+      // 舊 client 的場次最後才接（維持原本沒宣告時的行為）。
+      for (auto it = listeners.rbegin(); it != listeners.rend(); ++it) {
+        if (it->decl.declared) {
+          continue;
+        }
+        if (deliver_relay_flow(*it, flow)) {
+          return true;
+        }
+      }
+      BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] flow_id=" << flow.flow_id
+                         << " peer=" << relay_peer_bind::log_id(flow.remote_uuid)
+                         << " did not match any session declaration; keeping it pending";
+      return false;
+    }
+
+    static void register_relay_listener(session_t &session, udp_tunnel::Mode mode,
+                                        const relay_peer_bind::peer_list_t &decl) {
+      auto gate = std::make_shared<session_t::tunnel_notify_gate_t>();
+      session.tunnel_notify_gate = gate;
+      {
+        std::lock_guard<std::mutex> lk(relay_notify_owner_mtx);
+        relay_tunnel_listeners.push_back({std::move(gate), &session, mode, decl});
+      }
+      // 重送 relay 暫存的 flow；dispatcher 接不了的會留在 relay 的緩衝等下一場。
+      relay::set_allocated_notify_handler(dispatch_relay_flow);
+    }
+
+    static void unregister_relay_listener(const std::shared_ptr<session_t::tunnel_notify_gate_t> &gate) {
+      std::lock_guard<std::mutex> lk(relay_notify_owner_mtx);
+      for (auto it = relay_tunnel_listeners.begin(); it != relay_tunnel_listeners.end();) {
+        if (it->gate == gate) {
+          it = relay_tunnel_listeners.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
 
     state_e state(session_t &session) {
       // 預設順序（seq_cst）：清理端「先標記、再讀狀態」和 start() 的「先標 RUNNING、再讀標記」要互相看得到至少一邊
@@ -10228,23 +10359,14 @@ namespace stream {
       }
 
       // VipleStream: clear our relay-allocation listener before the
-      // session_t goes out of scope. The listener captures a raw
-      // session* that would otherwise dangle — the next session's
-      // client-initiated flow allocation would fire on the stale
-      // handler, "set up" a tunnel on the dead session, and leave the
-      // new session without one.
-      // §REVIEW-1215 R022：只清自己安裝的 handler（別場已經覆蓋掉全域 slot 時不能清成別人的）；
-      // 自己的殘留回呼仍要經閘門等它做完並讓 alive=false，之後才能安全解構 session。
+      // session_t goes out of scope. 每個場次的 gate 與宣告清單各自登記，拆除時只移除自己的那一筆；
+      // 先經 gate 鎖讓正在跑的 callback 做完並標 alive=false，之後才能安全解構 session。
       if (session.tunnel_notify_gate) {
         {
           std::lock_guard<std::mutex> lk(session.tunnel_notify_gate->m);
           session.tunnel_notify_gate->alive = false;
         }
-        std::lock_guard<std::mutex> owner_lk(relay_notify_owner_mtx);
-        if (relay_notify_owner.lock() == session.tunnel_notify_gate) {
-          relay::set_allocated_notify_handler({});
-          relay_notify_owner.reset();
-        }
+        unregister_relay_listener(session.tunnel_notify_gate);
       }
 
 #ifdef VIPLE_MPQUIC
@@ -10323,48 +10445,31 @@ namespace stream {
         return;
       }
 
-      // We can't reliably match the notification's remote_uuid against
-      // `session.remote_uuid`: moonlight-common-c always sends the
-      // placeholder 0123456789ABCDEF in the /launch `uniqueid` query
-      // param, whereas the relay fills remote_uuid with the client's
-      // registered relay peer-uuid (e.g. "udptun-...-abc123"). They
-      // don't match. Sunshine is single-session in practice, so we
-      // accept the first unclaimed notification and attach it to the
-      // session that's currently listening.
-      session_t *sess_ptr = &session;
-      auto gate = std::make_shared<session_t::tunnel_notify_gate_t>();
-      session.tunnel_notify_gate = gate;
-      // §REVIEW-1215 R022：安裝與 owner 登記同一把鎖序列化，join 才知道目前 slot 是不是自己的。
-      // §T61：先登記 owner 再安裝；安裝途中丟例外時，start() 的回滾才找得到自己這份 handler 可以拆。
-      std::lock_guard<std::mutex> owner_lk(relay_notify_owner_mtx);
-      relay_notify_owner = gate;
-      relay::set_allocated_notify_handler(
-        [sess_ptr, mode, gate](udp_tunnel::Flow flow) {
-          // §REVIEW-1103：整段持閘門鎖；session 拆除時會等這裡做完，之後 alive=false 就直接返回
-          std::lock_guard<std::mutex> gate_lk(gate->m);
-          if (!gate->alive) return;
-          if (sess_ptr->get_tunnel()) return;  // already set up
-          if (!flow.valid()) return;
-
-          auto ts = std::make_shared<tunnel_session::TunnelSession>();
-          if (!ts->start(flow, mode)) {
-            BOOST_LOG(warning) << "[TUNNEL] TunnelSession start failed";
-            return;
+      // 通知裡的 remote_uuid 是 client 開中繼隧道時用的隨機 peer UUID（udptun-...），不是
+      // /launch 的 uniqueid 佔位字串，所以靠 client 在開場宣告的 peer 清單對應到這一場；
+      // 沒宣告的舊 client 維持 first-unclaimed。
+      relay_peer_bind::peer_list_t decl;
+      decl.declared = session.relay_peer_declared;
+      decl.valid = session.relay_peer_valid;
+      decl.peers = session.relay_peer_uuids;
+      register_relay_listener(session, mode, decl);
+      if (!decl.declared) {
+        BOOST_LOG(info) << "[VIPLE-RELAY-BIND] session has no tunnel peer declaration (legacy client); "
+                           "flows fall back to first-unclaimed";
+      } else if (!decl.valid || decl.peers.empty()) {
+        BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] session's tunnel peer declaration is malformed; "
+                              "incoming flows will be rejected";
+      } else {
+        std::string peers;
+        for (const auto &p : decl.peers) {
+          if (!peers.empty()) {
+            peers += ',';
           }
-          ts->enable_local_bridge(net::map_port(CONTROL_PORT));
-          const auto carrier = ts->carrier();
-          {
-            std::lock_guard<std::mutex> lk(sess_ptr->tunnel_mtx);
-            sess_ptr->tunnel = std::move(ts);
-          }
-          BOOST_LOG(info) << "[TUNNEL] session tunnel active (carrier="
-                          << udp_tunnel::carrier_name(carrier)
-                          << ", flow_id=" << flow.flow_id
-                          << ", peer=" << flow.remote_uuid.substr(0, 16) << ")";
-        });
-      BOOST_LOG(info) << "[TUNNEL] listening for relay flow notification "
-                         "(first unclaimed wins; peer-uuid match is "
-                         "unavailable here)";
+          peers += relay_peer_bind::log_id(p);
+        }
+        BOOST_LOG(info) << "[VIPLE-RELAY-BIND] session expects " << decl.peers.size()
+                        << " declared tunnel peer(s): " << peers;
+      }
     }
 
     int start(session_t &session, const std::string &addr_string) {
@@ -10545,13 +10650,7 @@ namespace stream {
             std::lock_guard<std::mutex> gate_lk(session.tunnel_notify_gate->m);
             session.tunnel_notify_gate->alive = false;
           }
-          {
-            std::lock_guard<std::mutex> owner_lk(relay_notify_owner_mtx);
-            if (relay_notify_owner.lock() == session.tunnel_notify_gate) {
-              relay::set_allocated_notify_handler({});
-              relay_notify_owner.reset();
-            }
-          }
+          unregister_relay_listener(session.tunnel_notify_gate);
         }
         std::shared_ptr<tunnel_session::TunnelSession> dead;
         {
@@ -10856,6 +10955,9 @@ namespace stream {
       session->remote_uuid = launch_session.unique_id;
       session->client_cert_uuid = launch_session.client_cert_uuid;  // §M01-D
       session->viple_stream_id = launch_session.viple_stream_id;  // §STREAM-ID
+      session->relay_peer_declared = launch_session.relay_peer_declared;
+      session->relay_peer_valid = launch_session.relay_peer_valid;
+      session->relay_peer_uuids = launch_session.relay_peer_uuids;
 
       session->config = config;
 

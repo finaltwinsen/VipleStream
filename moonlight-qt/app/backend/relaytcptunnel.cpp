@@ -21,6 +21,7 @@
 #include "relaytcptunnel.h"
 #include "relaylookup.h"
 #include "relaytls.h"
+#include "relaytunnelpeers.h"
 #include "relaywsio.h"  // §REVIEW-1213 H22
 #include <QMutexLocker>
 
@@ -63,9 +64,11 @@ static bool tunWsHandshakeOk(const QByteArray &resp) {
 // 讀到一半就把已讀的部分丟掉、之後整條隧道錯位（RTSP 交握卡住）；len＝127 也沒檢查短讀
 
 RelayTcpTunnel::RelayTcpTunnel(const QString &relayUrl, const QString &relayPsk,
-                                 const QString &serverUuid, uint16_t targetPort)
+                                 const QString &serverUuid, uint16_t targetPort,
+                                 const QString &tunnelUuid)
     : m_RelayUrl(relayUrl), m_RelayPsk(relayPsk),
-      m_ServerUuid(serverUuid), m_TargetPort(targetPort) {}
+      m_ServerUuid(serverUuid), m_TargetPort(targetPort),
+      m_TunnelUuid(tunnelUuid) {}
 
 RelayTcpTunnel::~RelayTcpTunnel() {
     stop();
@@ -208,9 +211,17 @@ void RelayTcpTunnel::run() {
     RelayWs::FrameDecoder wsDec;
     bool relayClosed = false;
 
-    // Register with relay
-    QString tunnelUuid = "tunnel-" + m_ServerUuid.left(8) + "-" +
-                         QString::number(QRandomGenerator::global()->generate(), 16).left(6);
+    // Register with relay。開場前已宣告的 peer UUID 整場沿用（重連訊息也用同一個）；
+    // 沒給時才退回舊的連線時隨機產生。
+    QString tunnelUuid = m_TunnelUuid;
+    if (tunnelUuid.isEmpty()) {
+        tunnelUuid = "tunnel-" + m_ServerUuid.left(8) + "-" +
+                     QString::number(QRandomGenerator::global()->generate(), 16).left(6);
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-RELAY-BIND] tcp tunnel peer=%s (%s)",
+                qPrintable(QString::fromStdString(RelayTunnelPeers::logId(tunnelUuid.toStdString()))),
+                m_TunnelUuid.isEmpty() ? "not declared" : "declared");
     QString pskHash;
     if (!m_RelayPsk.isEmpty()) {
         QMessageAuthenticationCode mac(QCryptographicHash::Sha256);

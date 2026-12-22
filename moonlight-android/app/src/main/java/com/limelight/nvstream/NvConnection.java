@@ -44,6 +44,7 @@ import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.vr.VrSessionInfo;
 import com.limelight.relay.RelayClient;
+import com.limelight.relay.RelayTunnelPeers;
 import com.limelight.relay.RelaySessionPorts;
 import com.limelight.relay.RelayTcpTunnel;
 
@@ -610,6 +611,7 @@ public class NvConnection {
             try {
                 if (h.getCurrentGame(serverInfo) == app.getAppId()) {
                     try {
+                        prepareRelayTunnelPeer(context, "resume");
                         if (!h.launchApp(context, "resume", app.getAppId(), context.negotiatedHdr)) {
                             context.connListener.displayMessage(appContext.getString(R.string.conn_resume_failed));
                             return false;
@@ -697,6 +699,7 @@ public class NvConnection {
             throws IOException, XmlPullParserException {
         // Launch the app since it's not running
         try {
+            prepareRelayTunnelPeer(context, "launch");
             if (!h.launchApp(context, "launch", context.streamConfig.getApp().getAppId(), context.negotiatedHdr)) {
                 context.connListener.displayMessage(appContext.getString(R.string.conn_launch_failed));
                 return false;
@@ -762,6 +765,8 @@ public class NvConnection {
 
         LimeLog.info("[VIPLE-NAT] Direct " + verb + " failed, trying relay proxy...");
 
+        // 新的 /launch、/resume 嘗試重新宣告一組 TCP 隧道 peer UUID；成功後 RelayTcpTunnel 就用這一個。
+        prepareRelayTunnelPeer(ctx, verb);
         String launchPath = buildRelayLaunchPath(verb, appId, ctx);
         boolean[] relayTlsVerified = {false};
         String launchResp = RelayClient.httpProxy(ctx.relayUrl, ctx.relayPsk,
@@ -802,7 +807,7 @@ public class NvConnection {
 
                 // Start RTSP tunnel
                 relayTunnel = new RelayTcpTunnel(ctx.relayUrl, ctx.relayPsk,
-                        ctx.serverUuid, relayPorts.rtsp);
+                        ctx.serverUuid, relayPorts.rtsp, ctx.relayTcpPeerUuid);
                 int localPort = relayTunnel.startAndGetPort();
                 if (localPort == 0) {
                     // §REVIEW-1103：tunnel 沒起來就別拿 port 0 去連 RTSP
@@ -845,6 +850,15 @@ public class NvConnection {
         }
     }
 
+    // 每次新的 /launch、/resume 嘗試（含換路備援與 stale resume 改 launch）先產生這一個 TCP 隧道
+    // peer UUID；NvHTTP 會把它放進請求的 viplerelay_tunnels 宣告，成功後隧道沿用同一個值。
+    private void prepareRelayTunnelPeer(ConnectionContext ctx, String verb) {
+        ctx.relayTcpPeerUuid = RelayTunnelPeers.makeTcpUuid(
+                ctx.serverUuid, RelayTunnelPeers.randomHex(RelayTunnelPeers.RANDOM_CHARS));
+        LimeLog.info("[VIPLE-RELAY-BIND] declaring relay tunnel peer="
+                + RelayTunnelPeers.logId(ctx.relayTcpPeerUuid) + " for /" + verb);
+    }
+
     private String buildRelayLaunchPath(String verb, int appId, ConnectionContext ctx) {
         // §REVIEW-1104：relay launch 參數組改與 NvHTTP.launchApp 一致（FPS、SOPS、HDR、音訊模式與聲道等）
         int fps = ctx.isNvidiaServerSoftware && ctx.streamConfig.getLaunchRefreshRate() > 60 ?
@@ -875,7 +889,10 @@ public class NvConnection {
                 "&gcpersist=" + (ctx.streamConfig.getPersistGamepadsAfterDisconnect() ? 1 : 0) +
                 MoonBridge.getLaunchUrlQueryParameters() +
                 "&uniqueid=0123456789ABCDEF" +
-                NvHTTP.vipleStreamQuery(ctx);  // §STREAM-ID
+                NvHTTP.vipleStreamQuery(ctx) +  // §STREAM-ID
+                (RelayTunnelPeers.validId(ctx.relayTcpPeerUuid)
+                        ? "&" + RelayTunnelPeers.PARAM_NAME + "=" + ctx.relayTcpPeerUuid
+                        : "");
 
 
 

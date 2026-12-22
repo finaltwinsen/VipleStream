@@ -50,7 +50,8 @@ public:
     RelayUdpTunnel(const QString &relayUrl,
                    const QString &relayPsk,
                    const QString &serverUuid,
-                   const QVector<uint16_t> &serverPorts);
+                   const QVector<uint16_t> &serverPorts,
+                   const QString &peerUuid = QString());
     ~RelayUdpTunnel() override;
 
     /**
@@ -97,6 +98,7 @@ private:
     QString m_RelayPsk;
     QString m_ServerUuid;
     QVector<uint16_t> m_ServerPorts;
+    QString m_PeerUuid;  ///< /launch、/resume 先宣告好的中繼 peer UUID（整場重用）
 
     std::atomic<bool> m_Stop{false};
     std::atomic<bool> m_Ready{false};

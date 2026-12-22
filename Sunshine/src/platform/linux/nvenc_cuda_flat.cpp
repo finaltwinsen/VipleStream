@@ -3,7 +3,8 @@
  * @brief Linux 平面串流的原生 CUDA NVENC。動態載入 libcuda／libnvidia-encode（跟 VR 的 nvenc_cuda 同一套），
  *        影像轉換用 graphics.cpp 的 EGL/GL 路徑再到 CUDA，編碼重用 nvenc_base（與 Windows 平面相同）。
  *
- * 任何一步不符（HDR、4:4:4、開不起來）都交回 video.cpp 的 FFmpeg 路徑；這裡不碰 VR 的 NvencCuda。
+ * 任何一步不符（4:4:4、開不起來）都交回 video.cpp 的 FFmpeg 路徑；HDR 的色彩描述與 IDR 中繼資料
+ * （HEVC SEI 137／144、AV1 metadata OBU）由原生路徑提供。這裡不碰 VR 的 NvencCuda。
  */
 #include "src/platform/linux/nvenc_cuda_flat.h"
 
@@ -14,6 +15,7 @@
 #include "src/nvenc/nvenc_colorspace.h"
 #include "src/nvenc/nvenc_config.h"
 #include "src/nvenc/nvenc_cuda_flat_policy.h"
+#include "src/nvenc/nvenc_hdr_metadata.h"
 #include "src/nvenc/nvenc_utils.h"
 #include "src/platform/linux/capture_import_diag.h"
 #include "src/platform/linux/cuda_device_pick.h"
@@ -192,16 +194,34 @@ namespace platf::flat_nvenc {
       return result;
     }
 
+    /// §FLAT-NVENC：把 SS_HDR_METADATA 換成純資料，數值單位不變（primaries 為 R、G、B 順序）。
+    ::nvenc::hdr_metadata::metadata_t to_hdr_metadata(const SS_HDR_METADATA &src) {
+      ::nvenc::hdr_metadata::metadata_t out;
+      for (int i = 0; i < 3; ++i) {
+        out.display_primaries[i][0] = src.displayPrimaries[i].x;
+        out.display_primaries[i][1] = src.displayPrimaries[i].y;
+      }
+      out.white_point[0] = src.whitePoint.x;
+      out.white_point[1] = src.whitePoint.y;
+      out.max_display_luminance = src.maxDisplayLuminance;
+      out.min_display_luminance = src.minDisplayLuminance;
+      out.max_cll = src.maxContentLightLevel;
+      out.max_fall = src.maxFrameAverageLightLevel;
+      return out;
+    }
+
     /// nvenc_base 的 CUDA 版本：輸入是我們轉好的 NV12／P010 device pointer，所有 NVENC 呼叫都在我們的 context 上。
     class flat_nvenc_base_t: public ::nvenc::nvenc_base {
     public:
-      flat_nvenc_base_t(CudaFunctions *cu, CUcontext ctx, CUdeviceptr input, size_t pitch, NV_ENC_BUFFER_FORMAT format):
+      flat_nvenc_base_t(CudaFunctions *cu, CUcontext ctx, CUdeviceptr input, size_t pitch, NV_ENC_BUFFER_FORMAT format, int video_format, const ::nvenc::hdr_metadata::metadata_t *hdr_metadata):
           nvenc_base(NV_ENC_DEVICE_TYPE_CUDA),
           cu_(cu),
           ctx_(ctx),
           input_(input),
           pitch_(pitch),
-          format_(format) {
+          format_(format),
+          video_format_(video_format),
+          hdr_metadata_(hdr_metadata) {
         device = ctx_;
       }
 
@@ -239,7 +259,15 @@ namespace platf::flat_nvenc {
         if (!scope) {
           return {};
         }
-        return nvenc_base::encode_frame(frame_index, force_idr, force_intra_refresh_frames, on_submitted);
+        auto frame = nvenc_base::encode_frame(frame_index, force_idr, force_intra_refresh_frames, on_submitted);
+        // §FLAT-NVENC：HDR 只在 IDR 寫入靜態中繼資料；SDR 時 hdr_metadata_ 為空，不增加每張的工作。
+        if (hdr_metadata_ != nullptr && frame.idr && !frame.data.empty()) {
+          if (!::nvenc::hdr_metadata::inject_idr_metadata(video_format_, frame.data, *hdr_metadata_) && !hdr_warned_) {
+            hdr_warned_ = true;
+            BOOST_LOG(warning) << "[VIPLE-FLAT-NVENC] HDR metadata not written: could not find the IDR insertion point";
+          }
+        }
+        return frame;
       }
 
       bool reconfigure_bitrate(int bitrate_kbps, int framerate, bool force_idr) override {
@@ -342,6 +370,9 @@ namespace platf::flat_nvenc {
       CUdeviceptr input_ = 0;
       size_t pitch_ = 0;
       NV_ENC_BUFFER_FORMAT format_ = NV_ENC_BUFFER_FORMAT_NV12;
+      int video_format_ = 0;
+      const ::nvenc::hdr_metadata::metadata_t *hdr_metadata_ = nullptr;
+      bool hdr_warned_ = false;
     };
 
     void copy_device_fields(const platf::encode_device_t &from, platf::encode_device_t &to) {
@@ -388,7 +419,7 @@ namespace platf::flat_nvenc {
 
     class flat_nvenc_device_t: public platf::nvenc_encode_device_t {
     public:
-      flat_nvenc_device_t(std::unique_ptr<platf::avcodec_encode_device_t> legacy, const video::config_t &config, int display_width, int display_height, int offset_x, int offset_y, bool log_path_line):
+      flat_nvenc_device_t(std::unique_ptr<platf::avcodec_encode_device_t> legacy, const video::config_t &config, int display_width, int display_height, int offset_x, int offset_y, bool log_path_line, const SS_HDR_METADATA *hdr_metadata):
           legacy_(std::move(legacy)),
           log_enabled_(log_path_line),
           out_w_(config.width > 0 ? config.width : display_width),
@@ -397,6 +428,9 @@ namespace platf::flat_nvenc {
           in_h_(display_height > 0 ? display_height : out_h_),
           offset_x_(offset_x),
           offset_y_(offset_y) {
+        if (hdr_metadata != nullptr) {
+          hdr_display_ = *hdr_metadata;
+        }
         copy_device_fields(*legacy_, *this);
       }
 
@@ -440,7 +474,14 @@ namespace platf::flat_nvenc {
           return fail(reason_.c_str());
         }
 
-        enc_ = std::make_unique<flat_nvenc_base_t>(cu_, ctx_, nv12_, pitch_, buffer_format);
+        if (hdr_display_ && video::colorspace_is_hdr(colorspace) && client_config.videoFormat != 0) {
+          hdr_metadata_ = to_hdr_metadata(*hdr_display_);
+        } else {
+          hdr_metadata_.reset();
+        }
+        enc_ = std::make_unique<flat_nvenc_base_t>(
+          cu_, ctx_, nv12_, pitch_, buffer_format, client_config.videoFormat, hdr_metadata_ ? &*hdr_metadata_ : nullptr
+        );
         video::config_t cfg = client_config;
         if (config::video.max_bitrate > 0) {
           cfg.bitrate = std::min(cfg.bitrate, config::video.max_bitrate);
@@ -734,6 +775,8 @@ namespace platf::flat_nvenc {
       using width_t = size_t;
 
       std::unique_ptr<platf::avcodec_encode_device_t> legacy_;
+      std::optional<SS_HDR_METADATA> hdr_display_;
+      std::optional<::nvenc::hdr_metadata::metadata_t> hdr_metadata_;
       bool log_enabled_ = false;
       bool native_logged_ = false;
       bool logged_ = false;
@@ -778,13 +821,18 @@ namespace platf::flat_nvenc {
     int display_width,
     int display_height,
     int offset_x,
-    int offset_y
+    int offset_y,
+    const SS_HDR_METADATA *hdr_metadata
   ) {
     if (!legacy || config.captureSource != 0 || config.videoFormat < 0 || config.videoFormat > 2) {
       return legacy;
     }
     auto *av = dynamic_cast<platf::avcodec_encode_device_t *>(legacy.get());
     if (av == nullptr) {
+      return legacy;
+    }
+    // §FLAT-NVENC：H.264 沒有 HDR（FFmpeg 路徑的探測也不開 DYNAMIC_RANGE）；照舊交回 FFmpeg 拒絕。
+    if (config.videoFormat == 0 && av->colorspace.colorspace == video::colorspace_e::bt2020) {
       return legacy;
     }
 #if defined(SUNSHINE_BUILD_CUDA)
@@ -818,7 +866,7 @@ namespace platf::flat_nvenc {
     legacy.release();
     std::unique_ptr<platf::avcodec_encode_device_t> owned(av);
     return std::make_unique<flat_nvenc_device_t>(
-      std::move(owned), config, display_width, display_height, offset_x, offset_y, config.streamCapture
+      std::move(owned), config, display_width, display_height, offset_x, offset_y, config.streamCapture, hdr_metadata
     );
   }
 

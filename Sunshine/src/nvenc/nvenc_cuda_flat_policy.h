@@ -17,7 +17,7 @@ namespace nvenc::cuda_flat {
   struct request_t {
     int video_format = 0;  ///< 0＝H.264、1＝HEVC、2＝AV1
     int bit_depth = 8;  ///< 8／10
-    bool hdr = false;  ///< HDR metadata（mastering display／content light）
+    bool hdr = false;  ///< HDR metadata（mastering display／content light）；§FLAT-NVENC 原生在 IDR 寫入 SEI／OBU
     bool yuv444 = false;
     bool slices = true;
     bool vbv = true;
@@ -122,8 +122,8 @@ namespace nvenc::cuda_flat {
     c.codec = {true, true, true};
     c.bit8 = true;
     c.bit10 = true;
-    c.hdr_metadata = false;  // HDR metadata 還沒接，HDR 照舊 FFmpeg
-    c.yuv444 = false;  // 轉換只做兩平面 4:2:0
+    c.hdr_metadata = true;  // §FLAT-NVENC：原生在 IDR 寫入 mastering display／content light SEI 或 AV1 metadata OBU
+    c.yuv444 = false;  // §FLAT-NVENC：轉換只做兩平面 4:2:0；FFmpeg 退回端也不支援 4:4:4，協商前就不能宣告
     c.slices = true;
     c.vbv = true;
     c.force_idr = true;

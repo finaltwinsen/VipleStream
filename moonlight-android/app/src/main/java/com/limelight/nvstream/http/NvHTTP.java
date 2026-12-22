@@ -1238,6 +1238,9 @@ public class NvHTTP {
             MoonBridge.getLaunchUrlQueryParameters() +
             vrQuery +
             vipleStreamQuery(context) +  // §STREAM-ID：字元集不含保留字，不必再編碼
+            (com.limelight.relay.RelayTunnelPeers.validId(context.relayTcpPeerUuid)
+                    ? "&" + com.limelight.relay.RelayTunnelPeers.PARAM_NAME + "=" + context.relayTcpPeerUuid
+                    : "") +
             (flatFrucSrvAsked ? "&flatFrucSrv=1&flatFrucSrvCodec=" + flatFrucCodec : ""));
         // §QUEST-VR：為什麼只在 VR 檢查——Sunshine 的錯誤是 HTTP 200，status_code 寫在 root。
         // 不檢查的話 VRLINK_ACTIVE 只會讓 launchApp 回 false，vrForce 重試不會發生。

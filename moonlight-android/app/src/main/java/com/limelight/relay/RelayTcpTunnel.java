@@ -41,6 +41,7 @@ public class RelayTcpTunnel extends Thread {
     private final String mRelayPsk;
     private final String mServerUuid;
     private final int mTargetPort;
+    private final String mTunnelUuid;
 
     private volatile int mLocalPort = 0;
     private volatile boolean mStop = false;
@@ -51,12 +52,22 @@ public class RelayTcpTunnel extends Thread {
 
     public RelayTcpTunnel(String relayUrl, String relayPsk,
                           String serverUuid, int targetPort) {
+        this(relayUrl, relayPsk, serverUuid, targetPort, null);
+    }
+
+    /**
+     * @param tunnelUuid /launch、/resume 先宣告好的中繼 peer UUID；整場沿用（重連訊息也同一個）。
+     *                   空值時才退回舊的連線時隨機產生。
+     */
+    public RelayTcpTunnel(String relayUrl, String relayPsk,
+                          String serverUuid, int targetPort, String tunnelUuid) {
         super("RelayTcpTunnel");
         setDaemon(true);
         mRelayUrl = relayUrl;
         mRelayPsk = relayPsk;
         mServerUuid = serverUuid;
         mTargetPort = targetPort;
+        mTunnelUuid = tunnelUuid == null ? "" : tunnelUuid;
     }
 
     /**
@@ -155,10 +166,15 @@ public class RelayTcpTunnel extends Thread {
                 return;
             }
 
-            // Register with relay
-            String tunnelUuid = "tunnel-"
-                    + mServerUuid.substring(0, Math.min(8, mServerUuid.length()))
-                    + "-" + randomHex(6);
+            // Register with relay。開場前已宣告的 peer UUID 整場沿用；沒給時才退回舊的隨機產生。
+            String tunnelUuid = mTunnelUuid;
+            if (tunnelUuid.isEmpty()) {
+                tunnelUuid = "tunnel-"
+                        + mServerUuid.substring(0, Math.min(8, mServerUuid.length()))
+                        + "-" + randomHex(6);
+            }
+            Log.i(TAG, "[VIPLE-RELAY-BIND] tcp tunnel peer=" + RelayTunnelPeers.logId(tunnelUuid)
+                    + (mTunnelUuid.isEmpty() ? " (not declared)" : " (declared)"));
 
             String pskHash = computePskHash(mRelayPsk, tunnelUuid);
 

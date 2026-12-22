@@ -4,6 +4,7 @@
  */
 #include "relayudptunnel.h"
 #include "relaytls.h"
+#include "relaytunnelpeers.h"
 #include "relaywsio.h"  // §REVIEW-1213 H22
 
 #include <QCoreApplication>
@@ -59,11 +60,13 @@ static QByteArray wsFrame(const QByteArray &payload) {
 RelayUdpTunnel::RelayUdpTunnel(const QString &relayUrl,
                                const QString &relayPsk,
                                const QString &serverUuid,
-                               const QVector<uint16_t> &serverPorts)
+                               const QVector<uint16_t> &serverPorts,
+                               const QString &peerUuid)
     : m_RelayUrl(relayUrl),
       m_RelayPsk(relayPsk),
       m_ServerUuid(serverUuid),
-      m_ServerPorts(serverPorts) {}
+      m_ServerPorts(serverPorts),
+      m_PeerUuid(peerUuid) {}
 
 RelayUdpTunnel::~RelayUdpTunnel() {
     stop();
@@ -284,9 +287,16 @@ void RelayUdpTunnel::run() {
     // §REVIEW-1213 H22：這條 WS 連線從頭到尾共用一個 decoder（握手只讀到 \r\n\r\n，後面的位元組留在 socket 裡）
     RelayWs::FrameDecoder wsDec;
 
-    // Register as client
-    QString clientUuid = "udptun-" + m_ServerUuid.left(8) + "-" +
-                         QString::number(QRandomGenerator::global()->generate(), 16).left(6);
+    // Register as client。開場前宣告過的 peer UUID 整場沿用；沒給時才退回舊的隨機產生。
+    QString clientUuid = m_PeerUuid;
+    if (clientUuid.isEmpty()) {
+        clientUuid = "udptun-" + m_ServerUuid.left(8) + "-" +
+                     QString::number(QRandomGenerator::global()->generate(), 16).left(6);
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-RELAY-BIND] udp tunnel peer=%s (%s)",
+                qPrintable(QString::fromStdString(RelayTunnelPeers::logId(clientUuid.toStdString()))),
+                m_PeerUuid.isEmpty() ? "not declared" : "declared");
     QString pskHash;
     if (!m_RelayPsk.isEmpty()) {
         QMessageAuthenticationCode mac(QCryptographicHash::Sha256);

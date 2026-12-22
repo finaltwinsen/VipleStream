@@ -14,18 +14,28 @@ TEST(NvencCudaFlatPolicy, DefaultRequestUsesNative) {
   EXPECT_EQ(d.reason, "ok");
 }
 
-TEST(NvencCudaFlatPolicy, FallsBackForHdrAndYuv444) {
+TEST(NvencCudaFlatPolicy, HdrUsesNativeButYuv444FallsBack) {
   auto req = request_t {};
   req.hdr = true;
   auto d = choose(req, implementation_caps());
-  EXPECT_FALSE(d.native);
-  EXPECT_EQ(d.reason, "hdr-metadata");
+  EXPECT_TRUE(d.native);
+  EXPECT_EQ(d.reason, "ok");
 
   req = {};
   req.yuv444 = true;
   d = choose(req, implementation_caps());
   EXPECT_FALSE(d.native);
   EXPECT_EQ(d.reason, "yuv444");
+}
+
+TEST(NvencCudaFlatPolicy, HdrStillFallsBackWhenCapabilityMissing) {
+  auto caps = implementation_caps();
+  caps.hdr_metadata = false;
+  auto req = request_t {};
+  req.hdr = true;
+  const auto d = choose(req, caps);
+  EXPECT_FALSE(d.native);
+  EXPECT_EQ(d.reason, "hdr-metadata");
 }
 
 TEST(NvencCudaFlatPolicy, ChecksCodecAndBitDepthPerItem) {
@@ -59,6 +69,7 @@ TEST(NvencCudaFlatPolicy, EveryBehaviorHasItsOwnReason) {
     const char *reason;
   };
   const case_t cases[] = {
+    {[](request_t &r, caps_t &c) { r.hdr = true; c.hdr_metadata = false; }, "hdr-metadata"},
     {[](request_t &, caps_t &c) { c.conversion = false; }, "conversion"},
     {[](request_t &, caps_t &c) { c.force_idr = false; }, "forced-idr"},
     {[](request_t &, caps_t &c) { c.abr = false; }, "bitrate-reconfigure"},

@@ -20,13 +20,15 @@ namespace platf {
 namespace platf::flat_nvenc {
 
   /// 符合條件時把 avcodec 編碼裝置換成原生 CUDA NVENC 包裝（保留原裝置給失敗時退回 FFmpeg）；不符合回原裝置。
+  /// §FLAT-NVENC：hdr_metadata 是 HDR 場次從 display 取到的靜態中繼資料（沒有時 nullptr），開場時交給原生路徑寫進 IDR。
   std::unique_ptr<platf::encode_device_t> maybe_wrap(
     std::unique_ptr<platf::encode_device_t> legacy,
     const video::config_t &config,
     int display_width,
     int display_height,
     int offset_x,
-    int offset_y
+    int offset_y,
+    const SS_HDR_METADATA *hdr_metadata = nullptr
   );
 
   /// 這個裝置是我們的包裝（不是 FFmpeg 的 avcodec 裝置）。

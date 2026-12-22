@@ -4213,7 +4213,7 @@ client：
 - `[VIPLE-UPDATE] release API failed (HTTP <碼>) … - trying VipleStream-X.Y.Z-SHA256SUMS.txt`／`using VipleStream-X.Y.Z-SHA256SUMS.txt instead of the release API`（桌面 client，§UPDATE-SUMS）；server 是 `[VIPLE-UPDATE] API … (rate limited?) - trying …` 與 `using … instead of the release API`；Android 是 `Release API returned HTTP <碼>; using …`。校驗檔也失敗時各自印一行原因，對話框仍顯示 API 的錯誤。
 - §RELAY-SIGPIPE（server）沒有新的 tag：relay 斷線時原本 Linux 上整個 server 會被 SIGPIPE 結束、log 停在最後一行；現在寫入改成失敗，走既有的 relay TLS 讀寫錯誤那一行與重連。
 - `[VIPLE-MPQUIC] §Q-SESSION-TOKEN:`（server／client，R020；SV-R020 起加 v2 憑證綁定與不再以 IP 當唯一 key）MP-QUIC 場次證明。server：`client negotiated a session proof for its QUIC connection (v1|certificate-bound v2)` / `did not negotiate`（ANNOUNCE）、`session negotiated a QUIC session proof (peer=…[, certificate-bound])`、`waiting for the session proof`、`verified (peer=…[, certificate-bound])`、`verified (… address differs …)`、`unverified`（舊 client 或未協商的位址）、`session proof mismatch` / `no session proof … closing`（關連線，app error 0x5150）、`too many connections waiting`、`removed the proof-bound QUIC connection of the ended session (peer=…)`（場次結束撤掉以場次識別登記的連線）、`legacy QUIC connection address changed - IP lookup key updated (peer=…)`（舊 client 路徑遷移換位址）、`Session stored: proof-bound peer="…" (raw="…")`（Verified 連線以場次識別登記）、`verified connection has no matching session (peer=…)`（驗證過但期望值已消失，不綁場次）。舊 client 同一 IP 有多條候選時（§T55）：`peer=… now has N legacy (unverified) QUIC connections - newest is used unless 2+ unproven sessions share the address`（第二條以上登記時一次）；同一 IP 有兩個以上沒有協商證明的串流場次才不猜、退回 UDP：`peer=… has N legacy (unverified) QUIC connections and M unproven session(s) - not guessing; sessions fall back to UDP`（查詢時每 5 秒最多一次）；只有零或一個未協商證明的場次時選最後登記的連線並移掉較舊候選：`peer=… selected the newest legacy (unverified) QUIC connection and retired M older candidate(s)`。不明的狀況解除（場次結束或連線斷開）後，會對同 IP 剩下的候選再通知一次 stream.cpp 重裝 recv handler（重複通知是 no-op）。client：`host offers QUIC session proof`（v2 加 ` (certificate-bound v2)`）、`will present…`（v2 是 `will present the certificate-bound session proof…`）、`session proof sent on stream #0 (server certificate pinned|not pinned)`（v2 行尾加 ` [certificate-bound]`）、`cannot present the certificate-bound session proof: no server certificate digest after the handshake…`、`host did not offer…`（舊 host）。log 不印證明內容；peer 的 IP 照既有 server log 做法記錄，logdrop 上傳時會遮罩 IP。
-- host `[VIPLE-FLAT-NVENC] path=native|ffmpeg reason=<缺少的項目|ok>`（server，Info）：Linux 平面串流這次用原生 CUDA NVENC 還是 FFmpeg。`path=native reason=ok` 在第一張真的編出來時印一次；退回時 `reason` 是第一個缺的項目（`capture-not-dmabuf`、`hdr-metadata`、`yuv444`、`codec`、`10bit`、`nvenc-open-failed`、`opening-encode-failed` 等），開場轉換／編碼失敗會在退回 FFmpeg 之後再印這一行。VR 路徑不印。
+- host `[VIPLE-FLAT-NVENC] path=native|ffmpeg reason=<缺少的項目|ok>`（server，Info）：Linux 平面串流這次用原生 CUDA NVENC 還是 FFmpeg。`path=native reason=ok` 在第一張真的編出來時印一次；退回時 `reason` 是第一個缺的項目（`capture-not-dmabuf`、`yuv444`、`codec`、`10bit`、`nvenc-open-failed`、`opening-encode-failed` 等），開場轉換／編碼失敗會在退回 FFmpeg 之後再印這一行。HDR（10-bit HEVC／AV1）走原生：螢幕的 mastering display／content light 寫進關鍵幀的 HEVC SEI 137／144 或 AV1 metadata OBU；螢幕沒回報就不寫。找不到插入點時同一場印一次 Warning `[VIPLE-FLAT-NVENC] HDR metadata not written: could not find the IDR insertion point`。4:4:4 退回 FFmpeg。VR 路徑不印。
 - host `[VIPLE-FRUC-SRV-TX] 10s: frames= overlapped= overlap_ms= after_encode= after_encode_ms=`（§FLAT-MV-OVERLAP）：平面向量在 NVENC 硬體編碼期間先取好的張數與平均耗時；after_encode＝仍在編碼完成後才取（AVCodec、或該張對不上）的張數，after_encode_ms＝它們平均加在送出前的時間。Windows 的 `server 10s` 行多 `wait_ms=`，Linux 多 `rb_wait= rb_wait_ms= rb_late=`（§FRUC-SRV-READBACK）；Linux 等不到讀回時印 `GPU vectors not ready within X ms after encode; this frame carries a reset marker (counted as over budget)`。
 - host `[VIPLE-FRUC-SRV] capture source slower than target for N s: …`（§FRUC-SRV-AUTO-SPLIT）：連續兩張新畫面的間隔超過預算 1.25 倍，只記錄、不算進自動停用；`server vector work over budget` 只代表向量成本超過預算 40%。平均成本超過整幀預算（load > 100%）連續 3 秒就停用（§FRUC-SRV-SEVERE，2.1.29 起），其餘超標仍要連續 15 秒。`server auto-disabled: … reason=cost, streak=N); … retry in 60|180|300 s`（§FRUC-SRV-STREAK，舊版是 60／120／240），穩定 60 秒才歸零；Linux VR 是 `[VIPLE-VR-FRUC-SRV] stable for 15 s since the last retry or slow frame; cooldown back to 60 s`。`server frame rate changed A -> B fps: vector budget X -> Y ms, measuring again`（§FRUC-SRV-FPS）。
 - client `[VIPLE-VR-LATCH-HZ] latch delay <ms> ms at <Hz> Hz (setting <ms> ms is the 120 Hz value; was <ms> ms)`（§VR-LATCH-HZ）：顯示更新率穩定或中途換了時各一行；設定值是 120 Hz 時的值，更新率高於 120 Hz 超過 3% 時照週期等比縮短（144 Hz：3.0→2.5 ms），「延後＋等待 ≤ 6 ms」照同一規則換算；120 Hz 以下照原值。
@@ -4655,3 +4655,39 @@ client（Qt 與 Android 的 §QUIC-PIN，2026-12-22）：
 - 第一行：場次還沒標成執行中就丟例外（或拿不到廣播參照），已依相反順序收掉建立過的東西，client 收到開場失敗。
 - 第二行：已經標成執行中才丟例外，改照正常結束的流程收。
 - `<哪一段>` 是程式裡的固定代號（例如 `video thread`、`running sessions`），不含位址或名稱。正常開場兩行都不會有。
+
+### 中繼隧道只收開場宣告過的 peer UUID（host `Sunshine/src/relay.cpp`、`nvhttp.cpp`、`stream.cpp`；client `relaytunnelpeers.h`／`RelayTunnelPeers.java`，2026-12-22 起）
+
+client 在 `/launch`、`/resume`（經中繼簽章的與 HTTPS 直連的）多帶 query 參數 `viplerelay_tunnels=<tcp peer uuid>[,<udp peer uuid>]`，宣告這一場實際會用來開中繼隧道的 peer UUID；Qt 帶 TCP 與 UDP 兩個，Android 只有 TCP 隧道所以只帶 TCP。新的開場嘗試（換路備援、resume 改 launch 重試、下一場）重新產生並在新請求重新宣告；同一場的隧道沿用同一個值，重連訊息也用同一個。
+
+host（`sunshine.log`）：
+```
+[VIPLE-RELAY-BIND] opening bound to <N> tunnel peer(s): <短碼>[,<短碼>...] (client=<短碼>, session=<id>)   (info)
+[VIPLE-RELAY-BIND] legacy opening without tunnel peer declaration (client=<短碼>, session=<id>)   (info)
+[VIPLE-RELAY-BIND] malformed tunnel peer declaration on opening; its tunnel peers will be rejected (client=<短碼>, session=<id>)   (warning)
+[VIPLE-RELAY-BIND] tcp_tunnel_open accepted for declared peer <短碼>   (info)
+[VIPLE-RELAY-BIND] legacy tcp_tunnel_open without peer declaration accepted (peer=<短碼>)   (info)
+[VIPLE-RELAY-BIND] rejected tcp_tunnel_open from undeclared peer <短碼> (no recent opening declares this peer)   (warning)
+[VIPLE-RELAY-BIND] rejected tcp_tunnel_open (peer=<短碼>): relay_psk is not set on this host   (warning)
+[VIPLE-RELAY-BIND] flow matched the session's declared peer (flow_id=<id>, peer=<短碼>)   (info)
+[VIPLE-RELAY-BIND] legacy session accepted flow without peer declaration (flow_id=<id>, peer=<短碼>)   (info)
+[VIPLE-RELAY-BIND] flow_id=<id> peer=<短碼> did not match any session declaration; keeping it pending   (warning)
+[VIPLE-RELAY-BIND] flow notification from undeclared peer dropped (peer=<短碼>)   (warning)
+[VIPLE-RELAY-BIND] legacy flow notification without peer declaration accepted (peer=<短碼>)   (info)
+[VIPLE-RELAY-BIND] session expects <N> declared tunnel peer(s): <短碼>[,...]   (info)
+[VIPLE-RELAY-BIND] session has no tunnel peer declaration (legacy client); flows fall back to first-unclaimed   (info)
+[VIPLE-RELAY-BIND] session's tunnel peer declaration is malformed; incoming flows will be rejected   (warning)
+```
+- 清單最多 4 個項目、每項最長 64 字元、只接受英數與 `._-`、總長最多 256 字元；超過或含其他字元都算「有宣告但不合法」，隧道與 flow 一律拒絕，不退回舊 client 規則。舊 client 沒帶參數時維持原本行為並印 legacy 那一行。
+- `tcp_tunnel_open` 的 `from_uuid`／`udp_tunnel_allocated` 的 `remote_uuid` 必須落在近期（60 秒內）某一次成功開場的宣告清單內；不合的 TCP 開隧道直接回 `tcp_tunnel_closed` 並留在 relay 主迴圈等，不合的 flow 不會建隧道也不佔用名額。每筆開場各自保留，後來的另一台裝置開場不會蓋掉正在用的清單；多場次時依宣告清單把 flow 分派到對應 session。
+- 還沒裝上 listener 前的 `udp_tunnel_allocated` 仍進暫存（最多 8 筆、60 秒過期），但有宣告清單後只收清單內的 flow，清單外的垃圾直接丟棄、不會把正牌擠出暫存。
+
+client（Qt `SDL_Log`／Android logcat）：
+```
+[VIPLE-RELAY-BIND] declaring relay tunnel peers tcp=<短碼> udp=<短碼> for /<launch|resume>
+[VIPLE-RELAY-BIND] declaring relay tunnel peers tcp=<短碼> udp=<短碼> for direct /<launch|resume>
+[VIPLE-RELAY-BIND] tcp tunnel peer=<短碼> (declared|not declared)
+[VIPLE-RELAY-BIND] udp tunnel peer=<短碼> (declared|not declared)
+[VIPLE-RELAY-BIND] declaring relay tunnel peer=<短碼> for /<launch|resume>   (Android，只有 TCP)
+```
+- 所有 `[VIPLE-RELAY-BIND]` 只印短碼（前綴＋最後 4 碼，例如 `tunnel~3fa9`），不印完整 peer UUID、token 或任何密鑰。

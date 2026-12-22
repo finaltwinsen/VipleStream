@@ -7,6 +7,8 @@
 // standard includes
 #include <atomic>
 #include <optional>
+#include <string>
+#include <vector>
 
 // local includes
 #include "crypto.h"
@@ -71,6 +73,12 @@ namespace rtsp_stream {
     // §STREAM-ID：client 在 /launch 或 /resume 帶來的編號。空字串＝沒帶，或格式不合格。
     // 不含身分、不寫進磁碟。server 沒有配對的另一端時不自己產生。
     std::string viple_stream_id;
+
+    // 這一場宣告會用來開中繼隧道的 peer UUID 清單（TCP／UDP 隧道共用）。declared＝query 有
+    // viplerelay_tunnels 參數（即使格式壞掉也算有宣告，隧道一律拒絕）；舊 client 沒帶＝declared false。
+    bool relay_peer_declared = false;
+    bool relay_peer_valid = true;
+    std::vector<std::string> relay_peer_uuids;
 
     // §Q-SESSION-TOKEN（R020）：這次 RTSP DESCRIBE 發給 client 的 nonce（a=x-viple-quic-proof）。沒有＝沒發
     // （MP-QUIC 沒開）。只在 RTSP 執行緒讀寫；ANNOUNCE 用它和 gcm_key（rikey）算這場 QUIC 連線要出示的證明
