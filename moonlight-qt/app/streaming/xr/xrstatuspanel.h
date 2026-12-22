@@ -25,6 +25,8 @@ struct RowText {
 
 // 狀態 → 五列文字（目前的介面語系）
 QVector<RowText> rowTexts(const State& s);
+// §VR-HUD T56：不順原因的說明列；Cause::Normal 時回空的 RowText（不佔位置）
+RowText causeRow(const State& s);
 
 // 顯示卡的原因，toast 與面板共用：toast 是完整的一句、panel 給面板、brief 是面板放不下時的短說法
 struct ReasonText {

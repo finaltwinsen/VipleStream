@@ -5584,6 +5584,51 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <comment>short for: decoder stalls</comment>
         <translation>卡住：%1</translation>
     </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="372"/>
+        <source>Problem</source>
+        <translation>問題</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="376"/>
+        <source>No frames from the host: check the game on the PC</source>
+        <translation>主機沒有送出畫面：看一下主機上的遊戲</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="377"/>
+        <source>No frames from the host</source>
+        <translation>主機沒有送出畫面</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="380"/>
+        <source>Host is busy: lower the game&apos;s graphics quality</source>
+        <translation>主機忙不過來：可降低遊戲畫質</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="381"/>
+        <source>Host busy: lower game quality</source>
+        <translation>主機忙不過來：可降低畫質</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="384"/>
+        <source>Connection is unstable: move closer to the router or use 6 GHz</source>
+        <translation>連線不穩：靠近路由器或換到 6 GHz</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="385"/>
+        <source>Unstable connection: get closer or use 6 GHz</source>
+        <translation>連線不穩：靠近一點或換到 6 GHz</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="388"/>
+        <source>Headset can&apos;t keep up: lower the render resolution or graphics quality</source>
+        <translation>頭盔處理不及：可降低算圖解析度或畫質</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="389"/>
+        <source>Headset can&apos;t keep up: lower quality</source>
+        <translation>頭盔處理不及：可降低畫質</translation>
+    </message>
 </context>
 <context>
     <name>player::PlayerSession</name>

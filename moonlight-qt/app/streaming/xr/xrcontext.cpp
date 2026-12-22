@@ -6638,12 +6638,14 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
         // 2026-10-05：decoder 執行緒記的單幀解碼延遲（DU 進佇列到解出；沒有樣本時 0）
         uint32_t dec50 = 0, dec95 = 0;
         // §VR-XRLOOP：延遲鏈的 dec（這一秒有樣本才記）。一樣不在這一段配置記憶體：預留 16 筆（10 秒最多 11 筆），滿了不記
-        if (VrDecodeTiming::take(&dec50, &dec95) && m_LoopDiag.dec1s.size() < m_LoopDiag.dec1s.capacity()) {
+        const bool haveDec = VrDecodeTiming::take(&dec50, &dec95);
+        if (haveDec && m_LoopDiag.dec1s.size() < m_LoopDiag.dec1s.capacity()) {
             m_LoopDiag.dec1s.push_back(dec50);
         }
+        const uint32_t render50 = pctOf(t.render1s, 0.50);
         ct.decodeP50Us = sat16u(dec50);
         ct.decodeP95Us = sat16u(dec95);
-        ct.renderP50Us = sat16u(pctOf(t.render1s, 0.50));
+        ct.renderP50Us = sat16u(render50);
         ct.renderP95Us = sat16u(pctOf(t.render1s, 0.95));
         ct.slackP50Us = sat16s(pctOf(t.slack1s, 0.50));
         ct.slackP05Us = sat16s(pctOf(t.slack1s, 0.05));
@@ -6701,6 +6703,18 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
             x.synthPaused = xrsynth::pausedByLoad(x.div, x.synth, VrDualEye::active(), m_SynthGuard.off());
 #endif
             x.latencyUs = static_cast<uint32_t>(ct.mtpP50_100us) * 100u;
+            // §VR-HUD T56：判斷不順原因用的訊號
+            x.decodeMs = haveDec ? static_cast<int>((dec50 + 500) / 1000) : -1;
+            x.renderMs = !t.render1s.empty() ? static_cast<int>((render50 + 500) / 1000) : -1;
+            if (m_RateAuto.hostHistoryReady(3)) {
+                x.slotsValid = true;
+                x.hostSlots15s = static_cast<int>(m_RateAuto.recentHostSum(3));
+                x.headsetSlots15s = static_cast<int>(m_RateAuto.recentHeadsetSum(3));
+                const uint32_t allSlots = m_RateAuto.recentSum(3);
+                x.networkSlots15s = static_cast<int>(allSlots > m_RateAuto.recentHeadsetSum(3)
+                                                         ? allSlots - m_RateAuto.recentHeadsetSum(3)
+                                                         : 0u);
+            }
             xrstatus::live().publishXr(x, nowNs / 1000000ull);
         }
         t.slack1s.clear();

@@ -1233,6 +1233,15 @@ void LiVrSetStreamDiv(uint32_t div);
 // §VR-REPAIR-RTT：補包目前照哪一套規則（0＝原本的規則、1＝跟著往返時間走的規則）。只給 log 用。可從任何執行緒呼叫。
 int LiGetVrRepairRules(void);
 
+// §VR-HUD T56：補包累計統計（整場累計，client 以相鄰兩次的差算區間值）。
+// lost＝沒收齊就被跳過的幀、repaired＝補包真的用上的 block、nack＝送出的補包要求。可從任何執行緒呼叫。
+typedef struct _VR_REPAIR_STATS {
+    uint32_t lost;
+    uint32_t repaired;
+    uint32_t nack;
+} VR_REPAIR_STATS, *PVR_REPAIR_STATS;
+bool LiGetVrRepairStats(VR_REPAIR_STATS* stats);
+
 // This function returns any extended feature flags supported by the host.
 #define LI_FF_PEN_TOUCH_EVENTS        0x01 // LiSendTouchEvent()/LiSendPenEvent() supported
 #define LI_FF_CONTROLLER_TOUCH_EVENTS 0x02 // LiSendControllerTouchEvent() supported

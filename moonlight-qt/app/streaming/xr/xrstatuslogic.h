@@ -45,6 +45,9 @@ enum class Gpu : uint8_t { Unknown = 0, One, Two, Stopped };  // Stopped＝這�
 enum class Link : uint8_t { Unknown = 0, Hotspot, Wifi, Wired, TailscaleDirect, TailscaleRelay, Vpn };
 enum class DualMode : uint8_t { Auto = 0, On = 1, Off = 2 };  // 同 StreamingPreferences::vrDualGpuMode
 
+// §VR-HUD T56：串流不順的原因。Normal 也會出現在 log 裡（原因恢復時）；面板正常時不畫這一列
+enum class Cause : uint8_t { Normal = 0, HostNoFrames, HostSlow, LinkBad, HeadsetSlow };
+
 constexpr int kReasonNone = -1;  // 沒有人說過原因（和代碼 0「其他原因」不同）
 
 struct State {
@@ -78,6 +81,8 @@ struct State {
     int dropped10s = 0;      // 最近 10 秒網路掉的幀
     int decoderStalls = 0;   // 這一場解碼器卡住幾次
     bool stale = false;      // 資料暫時沒有更新（保留最後一筆顯示，並以視覺標記提示）
+    // §VR-HUD T56：遲滯之後的目前原因；Normal 時面板不佔位置
+    Cause cause = Cause::Normal;
 };
 
 // ── 主機的 STATS ──
@@ -374,6 +379,153 @@ private:
     int m_PendLinkTicks = 0;
 };
 
+// ── 不順的原因（T56，T57 改為先確認使用者真的感覺得到不順才歸因）──
+// 輸入是最近幾秒的訊號（呼叫端每秒餵一次），不依賴 Qt／OpenXR。分不出來就回 Normal，不猜。
+// 先決條件（沒成立一律 Normal）：頭盔換上的新影像低於目標 93%、三類重複格合計超過顯示更新率 15 秒總格數的 2%、
+// 最近 10 秒掉幀達到門檻，或補幀因負載暫停。成立之後：
+//   - 三類重複格（主機少出／網路／頭盔端）有一類是唯一最大且佔一半以上，就直接用它；
+//   - 分不出多數時才看輔助訊號：掉幀→線路、補幀暫停或解碼／合成超時（超過兩個目標格且至少 20 ms）→頭盔、
+//     主機供幀低於目標 80% 或主機時間超標（同上，至少 20 ms）→主機；兩類輔助訊號互相矛盾就不報；
+//   - 主機真的沒出幀（收到的張數低於目標 5%、主機供幀低於 10%）時歸成 HostNoFrames；載入中／暫停／相容性重啟
+//     （hostSuppressed／hostStatic）期間不報主機的原因。
+// 補包次數與穩定偏高的往返時間在正常場次也很常見，只放進 log，不當證據。
+// 目標 fps 用 streamHz（已經除過分頻）；重複格門檻用 panelHz（顯示更新率）換算——自動分頻的 sum 數的是顯示格，
+// 半速時 streamHz 只剩一半，不能拿它算總格數。不知道的欄位給 -1。
+struct CauseSignals {
+    bool valid = false;          // 這一秒的資料夠不夠判斷（遊戲畫面已出現、資料不是舊的）
+    bool hostSuppressed = false; // 主機提示期間：載入中、暫停、相容性重啟；不報主機沒出幀／跟不上
+    bool hostStatic = false;     // 主機主要送重複幀（暫停或靜態畫面），不是主機跟不上
+    int streamHz = 0;            // 目標串流 fps（除過分頻；0＝不知道）
+    int panelHz = 0;             // 顯示更新率（重複格 15 秒總格數的基準；0＝同 streamHz）
+    int shownFps = -1;           // 頭盔實際換上的新影像 fps（-1＝不知道）
+    int receivedFps = -1;        // 收到的張數 fps（-1＝不知道）
+    int hostSuppliedFps = -1;    // 主機送來的供幀 fps（-1＝不知道）
+    int hostMissedSlots = 0;     // 最近約 15 秒主機沒出的顯示格（HostCadence）
+    int networkSlots = 0;        // 最近約 15 秒網路造成的重複格
+    int headsetSlots = 0;        // 最近約 15 秒頭盔端（收到但趕不上）的重複格
+    int hostMs = -1;             // 主機回報的擷取＋編碼時間（ms；-1＝不知道）
+    int dropped10s = 0;          // 最近 10 秒網路掉的幀
+    int repaired10s = 0;         // 最近 10 秒補包用上的次數
+    int rttMs = -1;              // 往返時間（ms；-1＝不知道）
+    int decodeMs = -1;           // 頭盔解碼 p50（ms；-1＝不知道）
+    int renderMs = -1;           // 頭盔合成／算圖 p50（ms；-1＝不知道）
+    bool synthPaused = false;    // 補幀因頭盔 GPU 負載暫停（§VR-SYNTH-LOADGUARD）
+    bool headsetLate = false;    // 這一秒確定是頭盔端趕不上（收到的影格來不及解出／顯示）
+};
+
+// 沒有任何遲滯的即時判斷（純函式）。CauseTracker 每秒呼叫它一次。
+inline Cause classifyCause(const CauseSignals& s)
+{
+    if (!s.valid || !(s.streamHz > 0)) {
+        return Cause::Normal;
+    }
+    const int hz = s.streamHz;
+    const int panelHz = s.panelHz > 0 ? s.panelHz : hz;
+    const double periodMs = 1000.0 / static_cast<double>(hz);
+
+    // 先確認使用者真的感覺得到不順；門檻以目標 fps（streamHz，已除過分頻）與顯示更新率換算
+    const bool shownLow = s.shownFps >= 0 && s.shownFps * 100 < hz * 93;
+    const int hostSlots = (std::max)(0, s.hostMissedSlots);
+    const int networkSlots = (std::max)(0, s.networkSlots);
+    const int headsetSlots = (std::max)(0, s.headsetSlots);
+    const int dupTotal = hostSlots + networkSlots + headsetSlots;
+    // 15 秒＝最近 3 個 5 秒視窗；每個視窗數的是顯示格，半速時仍然是 panelHz 的格數
+    const bool dupHeavy = dupTotal * 100 > panelHz * 15 * 2;
+    const int dropLimit = (std::max)(3, hz * 10 / 200);
+    const bool dropped = s.dropped10s >= dropLimit;
+    if (!(shownLow || dupHeavy || dropped || s.synthPaused)) {
+        return Cause::Normal;
+    }
+
+    const bool hostSuppressed = s.hostSuppressed || s.hostStatic;
+    // 收到的張數優先；舊 host 沒有解碼統計時退回頭盔換上的新影像
+    const int fps = s.receivedFps >= 0 ? s.receivedFps : (s.hostSuppliedFps >= 0 ? s.hostSuppliedFps : s.shownFps);
+    const int hostFps = s.hostSuppliedFps >= 0 ? s.hostSuppliedFps : fps;
+    const bool hostNoFrames = fps >= 0 && fps * 100 < hz * 5 && hostFps >= 0 && hostFps * 100 < hz * 10;
+    const Cause hostCause = hostNoFrames ? Cause::HostNoFrames : Cause::HostSlow;
+
+    // 重複格有一類是唯一最大且佔一半以上：直接採用，不再看輔助訊號
+    const auto uniqueMajor = [dupTotal](int a, int b, int c) {
+        return a > 0 && a * 2 >= dupTotal && a > b && a > c;
+    };
+    if (uniqueMajor(networkSlots, hostSlots, headsetSlots)) {
+        return Cause::LinkBad;
+    }
+    if (uniqueMajor(headsetSlots, hostSlots, networkSlots)) {
+        return Cause::HeadsetSlow;
+    }
+    if (uniqueMajor(hostSlots, networkSlots, headsetSlots) && !hostSuppressed) {
+        return hostCause;
+    }
+
+    // 分不出多數：輔助訊號分成線路／頭盔／主機三類，只有剛好一類成立才報；互相矛盾就不猜
+    const double timeoutMs = (std::max)(2.0 * periodMs, 20.0);
+    const bool linkAux = dropped;
+    const bool headsetTimeout = (s.decodeMs >= 0 && static_cast<double>(s.decodeMs) > timeoutMs) ||
+                                (s.renderMs >= 0 && static_cast<double>(s.renderMs) > timeoutMs) ||
+                                s.headsetLate;
+    const bool headsetAux = s.synthPaused || headsetTimeout;
+    const bool hostLow = hostFps >= 0 && hostFps * 100 < hz * 80;
+    const bool hostSlowTime = s.hostMs >= 0 && static_cast<double>(s.hostMs) > timeoutMs;
+    const bool hostAux = !hostSuppressed && (hostLow || hostSlowTime);
+    const int kinds = (linkAux ? 1 : 0) + (headsetAux ? 1 : 0) + (hostAux ? 1 : 0);
+    if (kinds != 1) {
+        return Cause::Normal;
+    }
+    if (linkAux) {
+        return Cause::LinkBad;
+    }
+    if (headsetAux) {
+        return Cause::HeadsetSlow;
+    }
+    return hostCause;
+}
+
+// 遲滯：同一個原因要連續成立約 3 秒才顯示；顯示中要恢復（或換成別的原因）也要連續約 5 秒才清掉，
+// 避免短暫波動讓面板閃現。換成另一個原因要連續約 3 秒才切換（舊原因確實消失了才切）。
+class CauseTracker
+{
+public:
+    static constexpr uint64_t kShowMs = 3000;
+    static constexpr uint64_t kClearMs = 5000;
+
+    Cause update(uint64_t nowMs, const CauseSignals& causeSignals)
+    {
+        const Cause candidate = classifyCause(causeSignals);
+        if (candidate == m_Shown) {
+            m_HavePending = false;
+            return m_Shown;
+        }
+        if (!m_HavePending || m_Pending != candidate) {
+            m_Pending = candidate;
+            m_PendingSinceMs = nowMs;
+            m_HavePending = true;
+        }
+        // 從 Normal 出現新原因、或顯示中換成別的原因：連續約 3 秒；恢復成 Normal：連續約 5 秒
+        const uint64_t wait = (m_Shown != Cause::Normal && candidate == Cause::Normal) ? kClearMs : kShowMs;
+        if (nowMs - m_PendingSinceMs >= wait) {
+            m_Shown = candidate;
+            m_HavePending = false;
+        }
+        return m_Shown;
+    }
+
+    Cause shown() const { return m_Shown; }
+    void reset()
+    {
+        m_Shown = Cause::Normal;
+        m_Pending = Cause::Normal;
+        m_PendingSinceMs = 0;
+        m_HavePending = false;
+    }
+
+private:
+    Cause m_Shown = Cause::Normal;
+    Cause m_Pending = Cause::Normal;
+    uint64_t m_PendingSinceMs = 0;
+    bool m_HavePending = false;
+};
+
 // ── 顯示時機 ──
 // 設定檔的鍵（QSettings 根層；SettingsView.qml 用 QtCore Settings 讀寫同一個鍵，做法同 xrhotkeyhelp），值是字串 auto／on／off
 constexpr const char* kPrefKey = "xrstatuspanel";
@@ -456,11 +608,13 @@ class Visibility
 public:
     static constexpr int kIntroMs = 10000;
     static constexpr int kChangeMs = 6000;
+    static constexpr int kAlertMs = 8000;            // 不順的原因剛出現
+    static constexpr int kAlertCooldownMs = 60000;   // 同一段時間內不為原因再彈一次
 
     explicit Visibility(Mode mode = Mode::Auto) : m_Mode(mode) {}
 
-    // dtMs＝距離上一次呼叫；changed＝這一次改變了的列。回傳這一刻要不要顯示
-    bool tick(int dtMs, bool gameShown, bool blocked, uint32_t changed)
+    // dtMs＝距離上一次呼叫；changed＝這一次改變了的列；alert＝目前有不順的原因（剛出現時彈出一次）。回傳這一刻要不要顯示
+    bool tick(int dtMs, bool gameShown, bool blocked, uint32_t changed, bool alert = false)
     {
         if (!blocked && m_GameShown) {
             const int dt = (std::max)(0, dtMs);
@@ -478,6 +632,16 @@ public:
                 m_MarkLeftMs[r] = kChangeMs;
                 m_AutoLeftMs = (std::max)(m_AutoLeftMs, kChangeMs);
             }
+        }
+        // 原因剛出現時彈出一次，之後照平常的時間收起：有些遊戲本來就跑不到更新率，原因會一直成立，不可以整場蓋在畫面上。
+        // 60 秒內不為原因重複彈出（在門檻邊緣反覆出現時不會一直閃）；面板開著時那一列照樣看得到
+        if (!blocked) {
+            m_AlertCooldownMs = (std::max)(0, m_AlertCooldownMs - (std::max)(0, dtMs));
+            if (alert && !m_Alert && m_AlertCooldownMs == 0) {
+                m_AutoLeftMs = (std::max)(m_AutoLeftMs, kAlertMs);
+                m_AlertCooldownMs = kAlertCooldownMs;
+            }
+            m_Alert = alert;
         }
         m_WantVisible = m_Manual >= 0 ? m_Manual == 1
                                         : (m_Mode == Mode::Always || (m_Mode == Mode::Auto && m_GameShown && m_AutoLeftMs > 0));
@@ -535,6 +699,8 @@ private:
     int m_Manual = -1;  // -1＝這一場沒按過、0＝收起來、1＝一直顯示
     bool m_GameShown = false;
     int m_AutoLeftMs = 0;
+    int m_AlertCooldownMs = 0;
+    bool m_Alert = false;
     int m_MarkLeftMs[kRowCount] = {};
     bool m_WantVisible = false;
     bool m_Visible = false;
@@ -586,11 +752,22 @@ public:
         bool synth = false;
         bool synthPaused = false;
         uint32_t latencyUs = 0;  // 動作到顯示的中位數；0＝這一秒沒有樣本
+        // §VR-HUD T56：判斷不順原因用的訊號（-1＝這一秒不知道）
+        int decodeMs = -1;        // 解碼 p50
+        int renderMs = -1;        // 合成／算圖 p50
+        int hostSlots15s = 0;     // 最近 15 秒主機沒出的格（HostCadence）
+        int networkSlots15s = 0;  // 最近 15 秒網路造成的重複格
+        int headsetSlots15s = 0;  // 最近 15 秒頭盔端造成的重複格
+        bool slotsValid = false;  // 上面三個格數有足夠的歷史視窗
     };
     struct Decoder {
         bool valid = false;
         double recvMbps = 0.0;
         uint32_t dropped10s = 0;
+        // §VR-HUD T56
+        double receivedFps = -1.0;     // 收到的張數 fps（-1＝不知道）
+        double hostLatencyMs = -1.0;   // 主機回報的擷取＋編碼時間（-1＝不知道）
+        double hostRepeatRatio = -1.0; // 主機重複幀佔收到的比例（-1＝不知道）
     };
 
     void reset()
@@ -599,6 +776,9 @@ public:
         m_Xr = Xr();
         m_XrMs = 0;
         m_Mbps = 0.0;
+        m_ReceivedFps = -1.0;
+        m_HostLatencyMs = -1.0;
+        m_HostRepeatRatio = -1.0;
         m_DecMs = 0;
         for (Drop& d : m_Drops) {
             d = Drop();
@@ -615,10 +795,14 @@ public:
             m_XrMs = nowMs;
         }
     }
-    void publishDecoder(double recvMbps, uint32_t dropped, uint64_t nowMs)
+    void publishDecoder(double recvMbps, uint32_t dropped, uint64_t nowMs, double hostLatencyMs = -1.0,
+                        double receivedFps = -1.0, double hostRepeatRatio = -1.0)
     {
         std::lock_guard<std::mutex> lk(m_Mutex);
         m_Mbps = recvMbps;
+        m_HostLatencyMs = hostLatencyMs;
+        m_ReceivedFps = receivedFps;
+        m_HostRepeatRatio = hostRepeatRatio;
         m_DecMs = nowMs;
         m_Drops[m_DropAt].ms = nowMs;
         m_Drops[m_DropAt].n = dropped;
@@ -629,6 +813,7 @@ public:
 
     // 超過這麼久沒更新：XR 那份當作不知道；解碼那份代表沒有收到影像，實收就是 0
     static constexpr uint64_t kStaleMs = 3500;
+    static constexpr uint64_t kDecodeFreshMs = 2000;
     void read(uint64_t nowMs, Xr* x, Decoder* d) const
     {
         std::lock_guard<std::mutex> lk(m_Mutex);
@@ -636,8 +821,13 @@ public:
         x->valid = m_Xr.valid && nowMs - m_XrMs <= kStaleMs;
         *d = Decoder();
         if (m_DecMs != 0) {
+            const bool fresh = nowMs - m_DecMs <= kStaleMs;
             d->valid = true;
-            d->recvMbps = nowMs - m_DecMs <= kStaleMs ? m_Mbps : 0.0;
+            d->recvMbps = fresh ? m_Mbps : 0.0;
+            // 主機停止出幀時 submitDecodeUnit 不會再被呼叫，統計也就停在上一秒：超過一段時間沒更新就是 0 張
+            d->receivedFps = m_ReceivedFps >= 0.0 ? (nowMs - m_DecMs <= kDecodeFreshMs ? m_ReceivedFps : 0.0) : -1.0;
+            d->hostLatencyMs = fresh ? m_HostLatencyMs : -1.0;
+            d->hostRepeatRatio = fresh ? m_HostRepeatRatio : -1.0;
             for (const Drop& e : m_Drops) {
                 if (e.ms != 0 && nowMs - e.ms <= 10000) {
                     d->dropped10s += e.n;
@@ -662,6 +852,9 @@ private:
     Xr m_Xr;
     uint64_t m_XrMs = 0;
     double m_Mbps = 0.0;
+    double m_ReceivedFps = -1.0;
+    double m_HostLatencyMs = -1.0;
+    double m_HostRepeatRatio = -1.0;
     uint64_t m_DecMs = 0;
     Drop m_Drops[kDrops];
     size_t m_DropAt = 0;
@@ -688,6 +881,17 @@ inline const char* linkName(Link l)
     case Link::Vpn: return "vpn";
     default: return "?";
     }
+}
+inline const char* causeName(Cause c)
+{
+    switch (c) {
+    case Cause::Normal: return "normal";
+    case Cause::HostNoFrames: return "host-no-frames";
+    case Cause::HostSlow: return "host-slow";
+    case Cause::LinkBad: return "link-bad";
+    case Cause::HeadsetSlow: return "headset-slow";
+    }
+    return "?";
 }
 inline std::string logFields(const State& s)
 {

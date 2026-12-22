@@ -1453,6 +1453,20 @@ struct VrStatusState {
     xrstatus::ChangeTracker changes;
     xrstatus::Visibility vis;
     xrstatus::State cur;
+    // §VR-HUD T56：不順原因的判斷與 log
+    xrstatus::CauseTracker cause;
+    xrstatus::Cause lastLoggedCause = xrstatus::Cause::Normal;
+    bool haveServerState = false;                  // 收過主機的 S2C_STATE
+    uint8_t serverState = 0;                       // 最近一次 STATE.state
+    uint32_t hostHintUntilMs = 0;                  // 主機提示（Steam 忙、雙顯卡重啟等）期間：不報主機沒出幀
+    uint32_t lastRepairTotal = 0;                  // 上一秒的補包累計（LiGetVrRepairStats）
+    bool haveRepairTotal = false;
+    struct RepairSample {
+        uint32_t ms = 0;
+        uint32_t n = 0;
+    };
+    RepairSample repairs[12] = {};
+    size_t repairAt = 0;
     bool haveSample = false;
     bool resample = false;                         // 狀態剛變（收到通知）：不等下一秒
     uint32_t lastTickMs = 0;
@@ -1557,6 +1571,8 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                     // 原因的文字和面板共用（xrstatuspanel.cpp）；重開遊戲的那幾種（0x80 起）句子裡就有說
                     text = tr("Dual-GPU VR acceleration: turned off (%1)").arg(xrstatus::dualStoppedReason(static_cast<int>(reason)).toast);
                     toastMs = reason >= VIPLE_VR_DUAL_NOTICE_RELAUNCH_ONE_GPU ? 5000 : 4000;
+                    // §VR-HUD T56：重啟遊戲的空檔主機不出幀，提示期間不可以報「主機沒有出幀」
+                    s_VrStatus.hostHintUntilMs = SDL_GetTicks() + static_cast<uint32_t>(toastMs) + 500u;
 #ifdef HAVE_OPENXR
                     if (m_XrContext != nullptr) {
                         m_XrContext->dualIntroDegraded();  // §VR-DUAL-INTRO：過場還在播的話右眼闔上、不播同調
@@ -1581,6 +1597,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                     // 提示框只放得下三行，句子要短（譯文會更長）
                     text = tr("This game hasn't entered VR. If it isn't still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.");
                     toastMs = 8000;
+                    s_VrStatus.hostHintUntilMs = SDL_GetTicks() + static_cast<uint32_t>(toastMs) + 500u;
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-FOCUS] host: the game is open but has not entered VR");
                     break;
                 case VIPLE_VR_NOTICE_STEAM_BUSY: {
@@ -1590,6 +1607,7 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                         ? tr("Steam on the host is updating this game. The game starts by itself when the update is done.")
                         : tr("Steam on the host is getting this game ready. The game starts by itself when that is done.");
                     toastMs = 8000;
+                    s_VrStatus.hostHintUntilMs = SDL_GetTicks() + static_cast<uint32_t>(toastMs) + 500u;
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VR-HOLD] host: Steam is busy before it starts the game (kind=%u)",
                                 kind);
@@ -1633,6 +1651,12 @@ void Session::handleVrMessage(const uint8_t* tlv, int length)
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VR-SESSION] server state=%u progress=%u code=%u",
                             st.state, st.progress, st.code);
+                // §VR-HUD T56：編排中（載入）與 IDLE（暫停／結束）不算主機沒出幀
+                s_VrStatus.haveServerState = true;
+                s_VrStatus.serverState = st.state;
+                if (st.state == VIPLE_VR_STATE_HMD_ACTIVE || st.state == VIPLE_VR_STATE_STUB_ECHO) {
+                    s_VrStatus.hostHintUntilMs = 0;
+                }
                 // §VR-HUD：之後換上的新影像才是遊戲畫面（編排期間主機照送黑幀）
                 if ((st.state == VIPLE_VR_STATE_HMD_ACTIVE || st.state == VIPLE_VR_STATE_STUB_ECHO) && !s_VrStatus.hostActive) {
                     s_VrStatus.hostActive = true;
@@ -6265,6 +6289,8 @@ void Session::vrStatusTick()
     if (frames > 0 && v.firstFrameMs == 0) {
         v.firstFrameMs = now != 0 ? now : 1;
     }
+    // 「真正的遊戲畫面」＝主機說遊戲接上了、之後又換上了新影像。很舊的主機不送那則狀態：有影像 60 秒之後就當作是
+    const bool gameShown = v.hostActive ? frames > v.framesAtActive : (v.firstFrameMs != 0 && now - v.firstFrameMs > 60000);
 
     uint32_t changed = 0;
     // 主迴圈沒有事件時約 1 秒醒一次：門檻略小於 1 秒，不會變成兩秒才收一次
@@ -6371,15 +6397,73 @@ void Session::vrStatusTick()
             }
             s.link = v.localLink;
         }
+
+        // §VR-HUD T56：判斷「現在不順是誰的問題」
+        uint32_t repaired10s = 0;
+        {
+            VR_REPAIR_STATS rs = {};
+            if (LiGetVrRepairStats(&rs)) {
+                const uint32_t delta = v.haveRepairTotal && rs.repaired >= v.lastRepairTotal ? rs.repaired - v.lastRepairTotal : 0u;
+                v.lastRepairTotal = rs.repaired;
+                v.haveRepairTotal = true;
+                v.repairs[v.repairAt].ms = now;
+                v.repairs[v.repairAt].n = delta;
+                v.repairAt = (v.repairAt + 1) % (sizeof(v.repairs) / sizeof(v.repairs[0]));
+            }
+            for (const auto& e : v.repairs) {
+                if (e.ms != 0 && now >= e.ms && now - e.ms <= 10000u) {
+                    repaired10s += e.n;
+                }
+            }
+        }
+        xrstatus::CauseSignals cs;
+        const bool haveCauseSignals = x.valid || !m_XrPcvr;
+        cs.valid = gameShown && haveCauseSignals && s.streamHz > 0 && !s.stale;
+        const bool serverLoading =
+            v.haveServerState && v.serverState != VIPLE_VR_STATE_HMD_ACTIVE && v.serverState != VIPLE_VR_STATE_STUB_ECHO;
+        const bool hostHint = v.hostHintUntilMs != 0 && static_cast<int32_t>(now - v.hostHintUntilMs) < 0;
+        cs.hostSuppressed = !gameShown || serverLoading || hostHint;
+        // 主機主要送重複幀（暫停、靜態畫面）：不可以當成主機跟不上
+        cs.hostStatic = d.valid && d.hostRepeatRatio >= 0.5;
+        cs.streamHz = s.streamHz;
+        cs.panelHz = v.rate.panelHz();
+        cs.shownFps = s.shownFps;
+        cs.receivedFps = d.valid && d.receivedFps >= 0.0 ? static_cast<int>(std::lround(d.receivedFps)) : -1;
+        cs.hostSuppliedFps = -1;
+        if (x.valid && x.slotsValid) {
+            cs.hostMissedSlots = x.hostSlots15s;
+            cs.networkSlots = x.networkSlots15s;
+            cs.headsetSlots = x.headsetSlots15s;
+        }
+        cs.hostMs = d.valid && d.hostLatencyMs >= 0.0 ? static_cast<int>(std::lround(d.hostLatencyMs)) : -1;
+        cs.dropped10s = s.dropped10s;
+        cs.repaired10s = static_cast<int>((std::min)(repaired10s, 99999u));
+        {
+            uint32_t rtt = 0, variance = 0;
+            cs.rttMs = LiGetEstimatedRttInfo(&rtt, &variance) && rtt > 0 ? static_cast<int>(rtt) : -1;
+        }
+        cs.decodeMs = x.valid ? x.decodeMs : -1;
+        cs.renderMs = x.valid ? x.renderMs : -1;
+        cs.synthPaused = s.synthPaused;
+        cs.headsetLate = false;
+        const xrstatus::Cause newCause = v.cause.update(now, cs);
+        s.cause = newCause;
+        if (newCause != v.lastLoggedCause) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HUD] cause=%s fps=%d/%d rx=%d host15s=%d net15s=%d headset15s=%d | hostMs=%d "
+                        "dropped10s=%d repaired10s=%d rtt=%d decodeMs=%d renderMs=%d busy=%d static=%d",
+                        xrstatus::causeName(newCause), s.shownFps, s.streamHz, cs.receivedFps, cs.hostMissedSlots, cs.networkSlots,
+                        cs.headsetSlots, cs.hostMs, cs.dropped10s, cs.repaired10s, cs.rttMs, cs.decodeMs, cs.renderMs,
+                        cs.hostSuppressed ? 1 : 0, cs.hostStatic ? 1 : 0);
+            v.lastLoggedCause = newCause;
+        }
         changed = v.changes.update(s);
         v.cur = s;
         v.haveSample = true;
         v.drawn = false;
     }
 
-    // 「真正的遊戲畫面」＝主機說遊戲接上了、之後又換上了新影像。很舊的主機不送那則狀態：有影像 60 秒之後就當作是
-    const bool gameShown = v.hostActive ? frames > v.framesAtActive : (v.firstFrameMs != 0 && now - v.firstFrameMs > 60000);
-    const bool visible = v.vis.tick(dtMs, gameShown, blocked, changed);
+    const bool visible = v.vis.tick(dtMs, gameShown, blocked, changed, v.cur.cause != xrstatus::Cause::Normal);
     const bool wantVisible = v.vis.wantVisible();
 
     // 顯示／隱藏狀態或原因改變時立刻印一行，方便從 log 查「為什麼沒出現」

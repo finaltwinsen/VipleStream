@@ -363,6 +363,38 @@ QVector<RowText> rowTexts(const State& s)
     return rows;
 }
 
+RowText causeRow(const State& s)
+{
+    RowText r;
+    if (s.cause == Cause::Normal) {
+        return r;
+    }
+    r.label = QCoreApplication::translate("XrStatusPanel", "Problem");
+    QString full, brief;
+    switch (s.cause) {
+    case Cause::HostNoFrames:
+        full = QCoreApplication::translate("XrStatusPanel", "No frames from the host: check the game on the PC");
+        brief = QCoreApplication::translate("XrStatusPanel", "No frames from the host");
+        break;
+    case Cause::HostSlow:
+        full = QCoreApplication::translate("XrStatusPanel", "Host is busy: lower the game's graphics quality");
+        brief = QCoreApplication::translate("XrStatusPanel", "Host busy: lower game quality");
+        break;
+    case Cause::LinkBad:
+        full = QCoreApplication::translate("XrStatusPanel", "Connection is unstable: move closer to the router or use 6 GHz");
+        brief = QCoreApplication::translate("XrStatusPanel", "Unstable connection: get closer or use 6 GHz");
+        break;
+    case Cause::HeadsetSlow:
+        full = QCoreApplication::translate("XrStatusPanel", "Headset can't keep up: lower the render resolution or graphics quality");
+        brief = QCoreApplication::translate("XrStatusPanel", "Headset can't keep up: lower quality");
+        break;
+    default:
+        return RowText();
+    }
+    r.segments << seg(full, brief, true);
+    return r;
+}
+
 int Fit::minPx() const
 {
     return *std::min_element(px, px + kRowCount);
@@ -383,10 +415,10 @@ constexpr int kMinPx = 16;  // 再小就改用水平壓縮
 constexpr int kTextFlags = Qt::AlignLeft | Qt::AlignAbsolute | Qt::AlignVCenter | Qt::TextSingleLine;
 
 // 寬度一律用 painter 實際排版的結果量：頭盔上中文、泰文等走備援字型，QFontMetrics 量的比畫出來窄
-int textWidth(QPainter& p, const QFont& f, const QString& t)
+int textWidth(QPainter& p, const QFont& f, const QString& t, int rowH = kRowH)
 {
     p.setFont(f);
-    return p.boundingRect(QRect(0, 0, 8000, kRowH), kTextFlags, t).width() + 1;
+    return p.boundingRect(QRect(0, 0, 8000, rowH), kTextFlags, t).width() + 1;
 }
 
 QFont panelFont(int px, bool bold)
@@ -449,7 +481,11 @@ QImage renderPanel(const State& s, uint32_t marks, Fit* fit)
     img.fill(Qt::transparent);
     Fit out;
 
-    const QVector<RowText> rows = rowTexts(s);
+    QVector<RowText> rows = rowTexts(s);
+    if (s.cause != Cause::Normal) {
+        rows << causeRow(s);
+    }
+    const int rowH = (kImageH - 2 * kPadY) / rows.size();
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
@@ -482,24 +518,24 @@ QImage renderPanel(const State& s, uint32_t marks, Fit* fit)
                 const int dot = dotWidth(f.pixelSize());
                 p.setPen(gray);
                 p.setFont(f);
-                p.drawText(QRect(cx, 0, dot, kRowH), Qt::AlignCenter | Qt::TextSingleLine | Qt::TextDontClip, QString(QChar(0x00B7)));
+                p.drawText(QRect(cx, 0, dot, rowH), Qt::AlignCenter | Qt::TextSingleLine | Qt::TextDontClip, QString(QChar(0x00B7)));
                 cx += dot;
             }
-            const int w = textWidth(p, f, piece.text);
+            const int w = textWidth(p, f, piece.text, rowH);
             p.setPen(piece.warn ? amber : normal);
-            p.drawText(QRect(cx, 0, w + 40, kRowH), kTextFlags | Qt::TextDontClip, piece.text);
+            p.drawText(QRect(cx, 0, w + 40, rowH), kTextFlags | Qt::TextDontClip, piece.text);
             cx += w;
         }
         p.restore();
     };
 
-    // 標題欄：五個標題用同一個字級，照最長的那個縮
+    // 標題欄：所有標題用同一個字級，照最長的那個縮
     int labelPx = kLabelMaxPx;
     int labelW = 0;
     for (;; labelPx--) {
         labelW = 0;
         for (const RowText& r : rows) {
-            labelW = std::max(labelW, textWidth(p, panelFont(labelPx, false), r.label));
+            labelW = std::max(labelW, textWidth(p, panelFont(labelPx, false), r.label, rowH));
         }
         if (labelW <= kLabelMaxW || labelPx <= kLabelMinPx) {
             break;
@@ -509,17 +545,19 @@ QImage renderPanel(const State& s, uint32_t marks, Fit* fit)
     const int valueX = kPadX + labelW + kGap;
     const int valueW = kImageW - kPadRight - valueX;
 
-    for (int r = 0; r < kRowCount; r++) {
-        const int y = kPadY + r * kRowH;
-        if (marks & (1u << r)) {
+    for (int r = 0; r < rows.size(); r++) {
+        const int y = kPadY + r * rowH;
+        if (r < kRowCount && (marks & (1u << r))) {
             QPainterPath bar;
-            bar.addRoundedRect(QRectF(10, y + 7, 7, kRowH - 14), 3.5, 3.5);
+            bar.addRoundedRect(QRectF(10, y + 7, 7, rowH - 14), 3.5, 3.5);
             p.fillPath(bar, amber);
         }
         drawPieces(kPadX, y, labelW, panelFont(labelPx, false), {Piece{rows[r].label, false}}, gray);
 
         if (rows[r].segments.isEmpty()) {
-            out.px[r] = kMaxPx;
+            if (r < kRowCount) {
+                out.px[r] = kMaxPx;
+            }
             drawPieces(valueX, y, valueW, panelFont(kMaxPx, true), {Piece{QStringLiteral("-"), false}}, gray);
             continue;
         }
@@ -533,9 +571,13 @@ QImage renderPanel(const State& s, uint32_t marks, Fit* fit)
                 chosen = pieces(rows[r].segments, Wording::BriefRequired);
                 px = fitPx(p, chosen, valueW, kMaxPx, kMinPx);
             }
-            out.brief[r] = true;
+            if (r < kRowCount) {
+                out.brief[r] = true;
+            }
         }
-        out.px[r] = px;
+        if (r < kRowCount) {
+            out.px[r] = px;
+        }
         drawPieces(valueX, y, valueW, panelFont(px, true), chosen, white);
     }
     p.end();

@@ -6276,9 +6276,22 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             }
         }
 
-        // §VR-HUD：給頭盔「串流狀態」面板的實收碼率與掉幀
+        // §VR-HUD：給頭盔「串流狀態」面板的實收碼率、掉幀，以及 T56 判斷不順原因用的訊號
         if (isVrSession()) {
-            xrstatus::live().publishDecoder(m_BwTracker.GetAverageMbps(), m_ActiveWndVideoStats.networkDroppedFrames, xrstatus::Live::steadyMs());
+            const uint64_t nowStatsUs = LiGetMicroseconds();
+            const double winSec = nowStatsUs > m_ActiveWndVideoStats.measurementStartUs
+                                      ? static_cast<double>(nowStatsUs - m_ActiveWndVideoStats.measurementStartUs) / 1000000.0
+                                      : 1.0;
+            const double receivedFps =
+                winSec > 0.2 ? static_cast<double>(m_ActiveWndVideoStats.receivedFrames) / winSec
+                             : static_cast<double>(m_ActiveWndVideoStats.receivedFrames);
+            // 只有這個 host 報過非 0 延遲（才知道 0 代表重送上一張）才算比例，否則不知道
+            const double repeatRatio =
+                m_HostLatReported && m_ActiveWndVideoStats.receivedFrames > 0
+                    ? static_cast<double>(m_ActiveWndVideoStats.hostRepeatFrames) / static_cast<double>(m_ActiveWndVideoStats.receivedFrames)
+                    : -1.0;
+            xrstatus::live().publishDecoder(m_BwTracker.GetAverageMbps(), m_ActiveWndVideoStats.networkDroppedFrames,
+                                            xrstatus::Live::steadyMs(), sec.hostLatAvgMs, receivedFps, repeatRatio);
         }
 
         // Update overlay stats if it's enabled

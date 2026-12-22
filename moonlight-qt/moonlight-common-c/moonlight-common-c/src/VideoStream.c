@@ -1472,3 +1472,14 @@ void LiVrSetStreamDiv(uint32_t div) {
 int LiGetVrRepairRules(void) {
     return rrRulesNow;
 }
+
+// §VR-HUD T56：補包累計統計（只剩診斷用，三個數字各自讀，不要求同一瞬間一致）
+bool LiGetVrRepairStats(VR_REPAIR_STATS* stats) {
+    if (stats == NULL) {
+        return false;
+    }
+    stats->lost = rtpQueue.mlTot.lost;
+    stats->repaired = rtpQueue.mlTot.repairedUsed;
+    stats->nack = rtpQueue.mlTot.nack;
+    return true;
+}
