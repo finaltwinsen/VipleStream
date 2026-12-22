@@ -44,6 +44,11 @@ public class FrucRenderer implements IFrucBackend {
     private EGLDisplay eglDisplay;
     private EGLContext eglContext;
     private EGLSurface eglSurface;
+    private android.opengl.EGLConfig eglConfig;
+    // §FRUC-ANDROID-PRESENTER：送上螢幕移到另一條執行緒；這條執行緒改用離屏 surface，視窗歸 presenter 用
+    private EGLSurface offscreenSurface;
+    private FrucPresenter presenter;
+    private FrucTexturePool texPool;
     // §ASPECT-1610：blitToScreen 每幀查顯示 Surface 尺寸用（避免每幀配置陣列）；尺寸變了才印一行 log
     private final int[] eglSizeQuery = new int[2];
     private int lastBlitW = -1, lastBlitH = -1;
@@ -124,6 +129,7 @@ public class FrucRenderer implements IFrucBackend {
     private FrucSrvTriple.WarpPlan srvPlan = new FrucSrvTriple.WarpPlan();
     private int srvTimerPasses = 1;                // timer query 那一筆對應的補幀張數
     private static final long GENERIC_READY_NS = 7_000_000L;
+    private int presentStarved = 0;
     private long presentDeadlineNs = 0;            // §FRUC-ANDROID-LEAD：系統要在顯示前多久拿到影像
     private double srvPassMsAvg = 0.0;             // 補一張的平均 GPU 時間（毫秒）
     private int srvTripleReturns = 0;              // 降級後升回三倍的次數（上限 kMaxTripleReturns）
@@ -394,6 +400,7 @@ public class FrucRenderer implements IFrucBackend {
             initShaders();
             initQuad();
             initVsyncPeriod();
+            initPresenter();
 
             initialized = true;
             String msg = "FRUC initialized: " + w + "x" + h + " (GLES 3.1 compute)";
@@ -435,16 +442,23 @@ public class FrucRenderer implements IFrucBackend {
             EGL14.EGL_BLUE_SIZE, 8,
             EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT | EGL14.EGL_PBUFFER_BIT,
             EGL14.EGL_NONE
         };
         EGLConfig[] configs = new EGLConfig[1];
         int[] numConfigs = new int[1];
         EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0);
+        if (numConfigs[0] == 0) {
+            // 沒有同時支援離屏的設定：只求視窗，initPresenter 建不起離屏 surface 就退回單執行緒
+            configAttribs[configAttribs.length - 2] = EGL14.EGL_WINDOW_BIT;
+            EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0);
+        }
 
         int[] contextAttribs = { EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE };
         eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, contextAttribs, 0);
 
         int[] surfaceAttribs = { EGL14.EGL_NONE };
+        eglConfig = configs[0];
         eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], displaySurface, surfaceAttribs, 0);
 
         EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext);
@@ -453,6 +467,86 @@ public class FrucRenderer implements IFrucBackend {
         // Critical for FRUC 2x: without this, both presents queue instantly
         // and the buffer queue discards the interpolated frame.
         EGL14.eglSwapInterval(eglDisplay, 1);
+    }
+
+    /** §FRUC-ANDROID-PRESENTER：任何一步失敗就照舊在同一條執行緒送出。 */
+    private void initPresenter() {
+        final int[] pbufferAttribs = {EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE};
+        offscreenSurface = EGL14.eglCreatePbufferSurface(eglDisplay, eglConfig, pbufferAttribs, 0);
+        if (offscreenSurface == null || offscreenSurface == EGL14.EGL_NO_SURFACE
+                || !EGL14.eglMakeCurrent(eglDisplay, offscreenSurface, offscreenSurface, eglContext)) {
+            Log.w(TAG, "[VIPLE-FRUC-PRESENT] no offscreen surface (0x" + Integer.toHexString(EGL14.eglGetError())
+                    + "): presenting on the interpolation thread");
+            dropOffscreenSurface();
+            return;
+        }
+        // 一組在算（上一張、這一張、補幀），其餘在等著顯示
+        final int extra = (srvTripleSession ? 5 : 3) - ((long) width * height > 2560L * 1600L ? 1 : 0);
+        final int[] ids = new int[4 + extra];
+        ids[0] = prevFrameTex;
+        ids[1] = currFrameTex;
+        ids[2] = interpFrameTex;
+        ids[3] = interpFrameTex2;
+        for (int i = 4; i < ids.length; i++) {
+            ids[i] = createRgbaTexture(width, height);
+        }
+        texPool = new FrucTexturePool(ids);
+        GLES31.glFinish();  // 貼圖與 program 都建好了，另一個 context 才看得到
+        presenter = new FrucPresenter(eglDisplay, eglConfig, eglContext, eglSurface, texPool,
+                blitProgram, blitU_TexMatrix, blitA_Position, blitA_TexCoord, width, height);
+        presenter.setPresentDeadline(presentDeadlineNs);
+        if (!presenter.start()) {
+            Log.w(TAG, "[VIPLE-FRUC-PRESENT] present thread unavailable: presenting on the interpolation thread");
+            presenter.stop();
+            presenter = null;
+            texPool = null;
+            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext);
+            dropOffscreenSurface();
+            return;
+        }
+        prevFrameTex = texPool.acquire(0);
+        currFrameTex = 0;
+        interpFrameTex = 0;
+        interpFrameTex2 = 0;
+        Log.i(TAG, "[VIPLE-FRUC-PRESENT] separate present thread active (" + ids.length + " textures, "
+                + (presenter.isHighPriority() ? "high" : "normal") + " GPU priority)");
+    }
+
+    private void dropOffscreenSurface() {
+        if (offscreenSurface != null && offscreenSurface != EGL14.EGL_NO_SURFACE) {
+            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext);
+            EGL14.eglDestroySurface(eglDisplay, offscreenSurface);
+        }
+        offscreenSurface = null;
+    }
+
+    /** 這條執行緒目前該綁的 surface。 */
+    private EGLSurface drawSurface() {
+        return presenter != null ? offscreenSurface : eglSurface;
+    }
+
+    /** 拿一張可以寫的貼圖；顯示端最後一次讀它的指令還沒做完時，讓 GPU 先等。0＝一直沒有空的。 */
+    private int acquireTexture() {
+        final int tex = texPool.acquire(100);
+        if (tex != 0) {
+            final long fence = texPool.takeFence(tex);
+            if (fence != 0L) {
+                GLES30.glWaitSync(fence, 0, GLES30.GL_TIMEOUT_IGNORED);
+                GLES30.glDeleteSync(fence);
+            }
+        }
+        return tex;
+    }
+
+    /** 送一張到螢幕，排在 presentNs 顯示。 */
+    private void present(int tex, long presentNs) {
+        if (presenter != null) {
+            presenter.submit(tex, presentNs);
+            return;
+        }
+        blitToScreen(tex);
+        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentNs);
+        EGL14.eglSwapBuffers(eglDisplay, eglSurface);
     }
 
     private void initTextures() {
@@ -685,7 +779,7 @@ public class FrucRenderer implements IFrucBackend {
 
         // Ensure our EGL context is current on the calling thread
         if (EGL14.eglGetCurrentContext() != eglContext) {
-            EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext);
+            EGL14.eglMakeCurrent(eglDisplay, drawSurface(), drawSurface(), eglContext);
         }
 
         // Wait for frame from MediaCodec (SurfaceTexture callback)
@@ -712,6 +806,17 @@ public class FrucRenderer implements IFrucBackend {
         frameCount++;
         // §D3：進入補幀流程的時刻，用來量到達間隔與驅動呈現節拍。
         final long frameArrivalNs = System.nanoTime();
+
+        if (presenter != null) {
+            currFrameTex = acquireTexture();
+            if (currFrameTex == 0) {
+                // 顯示端卡住（例如視窗正在收掉）：這一張不處理
+                if (presentStarved++ == 0) {
+                    Log.w(TAG, "[VIPLE-FRUC-PRESENT] no free texture: the screen is not taking frames");
+                }
+                return false;
+            }
+        }
 
         // Convert OES → RGBA into currFrameTex
         convertOesToRgba(currFrameTex);
@@ -746,9 +851,7 @@ public class FrucRenderer implements IFrucBackend {
         if (frameCount <= 1) {
             consumePaceReset();
             final long presentNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, true);
-            blitToScreen(currFrameTex);
-            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentNs);
-            EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+            present(currFrameTex, presentNs);
             swapFrameTextures();
             lastRenderTimeMs = android.os.SystemClock.elapsedRealtime();
             logToFile("frame=1: first frame stored, no interp");
@@ -773,9 +876,7 @@ public class FrucRenderer implements IFrucBackend {
             consumePaceReset();
             final long presentNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, true);
             // Skip ME/warp, just present real frame immediately and update state
-            blitToScreen(currFrameTex);
-            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface, presentNs);
-            EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+            present(currFrameTex, presentNs);
             // §PERF-1113：這條分支原本也只更新「上一張」影像、不動 MV 場，交換版照舊
             swapFrameTextures();
             if (frameLate && frameCount % 100 == 0) {
@@ -812,6 +913,14 @@ public class FrucRenderer implements IFrucBackend {
             }
         }
 
+        if (presenter != null) {
+            interpFrameTex = acquireTexture();
+            if (interpFrameTex == 0) {
+                present(currFrameTex, frameArrivalNs);
+                swapFrameTextures();
+                return false;
+            }
+        }
         if (srvMode) {
             // §FLAT-FRUC-SRV：不跑 ME/median，只照 server 向量位移＋混合（向量已在 srvPrepare 上傳好）
             // §FRUC-SRV-3X：三倍時依 WarpPlan 跑兩次 warp（t=1/3、2/3），降級成兩倍跑一次（t=1/2）。
@@ -875,7 +984,8 @@ public class FrucRenderer implements IFrucBackend {
         // §D3：改用平滑節拍時鐘，不再直接跟著這一張的到達時刻跑。
         final boolean paceReset = consumePaceReset();
         final long presentBaseNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs,
-                srvTripleThisFrame ? 3 : 2, paceReset) + presentLeadNs(srvMode, srvTripleThisFrame ? 2 : 1);
+                srvTripleThisFrame ? 3 : 2, paceReset) + presentLeadNs(srvMode, srvTripleThisFrame ? 2 : 1)
+                + (presenter != null ? presenter.extraLeadNs() : 0L);
         logPaceReport();
 
         // §FRUC-SRV-3X：呈現順序由 FrucSrvTriple.buildPresentOrder 決定（Android 只有內插模式：
@@ -889,6 +999,12 @@ public class FrucRenderer implements IFrucBackend {
                     tex = interpFrameTex;
                     break;
                 case Interp2:
+                    if (presenter != null) {
+                        interpFrameTex2 = acquireTexture();
+                        if (interpFrameTex2 == 0) {
+                            continue;
+                        }
+                    }
                     dispatchSrvPass(1);  // 第一張已經送出去顯示，才算第二張
                     tex = interpFrameTex2;
                     break;
@@ -897,10 +1013,10 @@ public class FrucRenderer implements IFrucBackend {
                     tex = currFrameTex;
                     break;
             }
-            blitToScreen(tex);
-            EGLExt.eglPresentationTimeANDROID(eglDisplay, eglSurface,
-                    presentBaseNs + i * vsyncPeriodNs);
-            EGL14.eglSwapBuffers(eglDisplay, eglSurface);
+            present(tex, presentBaseNs + i * vsyncPeriodNs);
+            if (presenter != null && tex != currFrameTex) {
+                texPool.release(tex);  // 補幀只顯示一次，這邊不再用
+            }
         }
 
         // Save current as previous (frame + MV field)
@@ -1343,6 +1459,9 @@ public class FrucRenderer implements IFrucBackend {
         }
         if (deadline != presentDeadlineNs) {
             presentDeadlineNs = deadline;
+            if (presenter != null) {
+                presenter.setPresentDeadline(deadline);
+            }
             Log.i(TAG, "[VIPLE-REFRESH] compositor needs frames " + deadline / 1_000_000.0 + " ms before display");
         }
     }
@@ -1591,6 +1710,13 @@ public class FrucRenderer implements IFrucBackend {
     // 輸入影像都做一次全解析度 FBO blit（1080p 讀＋寫約 16 MB）。交換後的 currFrameTex 內容是更舊的
     // 一張，下一幀 convertOesToRgba 會整張覆寫；compute 的 sampler／image 綁定本來就每幀重綁。
     private void swapFrameTextures() {
+        if (presenter != null) {
+            // 上一張不再用（可能還在等著顯示，兩邊都放開才會被重寫）；下一張到了再拿新的
+            texPool.release(prevFrameTex);
+            prevFrameTex = currFrameTex;
+            currFrameTex = 0;
+            return;
+        }
         int t = prevFrameTex;
         prevFrameTex = currFrameTex;
         currFrameTex = t;
@@ -1608,6 +1734,12 @@ public class FrucRenderer implements IFrucBackend {
     @Override
     public void destroy() {
         logToFile("destroy: frames=" + frameCount + " interpolated=" + interpolatedCount);
+        if (presenter != null) {
+            // 先停顯示執行緒，視窗 surface 才能由這條執行緒收掉
+            presenter.stop();
+            presenter = null;
+            interpFrameTex2 = 0;  // 屬於貼圖池，隨 context 一起釋放
+        }
         if (eglDisplay != null && eglDisplay != EGL14.EGL_NO_DISPLAY &&
             eglContext != null && eglContext != EGL14.EGL_NO_CONTEXT &&
             eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) {
@@ -1652,6 +1784,10 @@ public class FrucRenderer implements IFrucBackend {
         }
         if (eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) {
             EGL14.eglDestroySurface(eglDisplay, eglSurface);
+        }
+        if (offscreenSurface != null && offscreenSurface != EGL14.EGL_NO_SURFACE) {
+            EGL14.eglDestroySurface(eglDisplay, offscreenSurface);
+            offscreenSurface = null;
         }
         if (eglContext != null && eglContext != EGL14.EGL_NO_CONTEXT) {
             EGL14.eglDestroyContext(eglDisplay, eglContext);

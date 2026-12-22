@@ -470,4 +470,9 @@ namespace kwin_vdisplay::logic {
     return framerate > 0 ? static_cast<double>(framerate) : 60.0;
   }
 
+  double display_hz(int framerate, int framerate_x100, bool server_assisted_fruc) {
+    const double hz = requested_hz(framerate, framerate_x100);
+    return server_assisted_fruc && hz <= 50.0 ? hz * 3.0 : hz;
+  }
+
 }  // namespace kwin_vdisplay::logic

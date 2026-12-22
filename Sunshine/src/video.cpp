@@ -3562,7 +3562,13 @@ namespace video {
     const bool fps_rebuilt = fps_state && fps_state->rebuild;
     // §REVIEW-1214：改幀率的新路徑只給 2D 桌面串流。三處原本各看各的（captureSource、vr_state、is_event_driven），
     // 非 pcvr 的 VR 場次（vrProfile=1、captureSource 0）的 0x5504 早到時會走進桌面路徑；統一用這一個條件。
-    const bool desktop_fps_path = !disp->is_event_driven() && !config.vrProfile && config.captureSource != 1 && config.captureSource != 2;
+    // §FPS-CHANGE-LINUX：Linux 的 portal／KWin 虛擬螢幕也回報事件驅動，但那是桌面串流，擷取節拍一樣要跟著改。
+#if defined(__linux__)
+    constexpr bool event_driven_desktop_ok = true;
+#else
+    constexpr bool event_driven_desktop_ok = false;
+#endif
+    const bool desktop_fps_path = (event_driven_desktop_ok || !disp->is_event_driven()) && !config.vrProfile && config.captureSource != 1 && config.captureSource != 2;
     // §FPS-CHANGE：0x5504 比編碼器早到（Android 補幀起不來、連線一建立就要全速）時，在建立編碼器之前就吃掉，
     // 直接用新幀率建立：不必先建舊幀率、就地改被拒（H.264 釘住的 level 不夠）再重建一次，client 也不會看到參數集換掉。
     // 只限桌面擷取（VR 的 captureSource 1／2 與事件驅動的擷取維持原本的處理）。
@@ -3770,7 +3776,8 @@ namespace video {
       auto commit = [&]() {
         config.framerate = new_fps;
         config.framerateX100 = new_x100;
-        const double min_fps = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : (double) new_fps;
+        const double def_fps = disp->is_event_driven() ? 1.0 : (double) new_fps;  // 事件驅動：沒有新畫面就不重複送（同開場）
+        const double min_fps = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : def_fps;
         max_frametime = std::chrono::duration<double, std::milli> {1000.0 / min_fps};
         if (fps_state) {
           fps_state->fps = new_fps;

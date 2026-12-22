@@ -313,6 +313,13 @@ TEST(KwinVdisplayLogic, RequestedHz) {
   EXPECT_DOUBLE_EQ(requested_hz(0, 0), 60.0);
 }
 
+TEST(KwinVdisplayLogic, DisplayHzLeavesRoomForServerAssistedRateChanges) {
+  EXPECT_DOUBLE_EQ(display_hz(40, 0, true), 120.0);
+  EXPECT_DOUBLE_EQ(display_hz(30, 3000, true), 90.0);
+  EXPECT_DOUBLE_EQ(display_hz(60, 0, true), 60.0);
+  EXPECT_DOUBLE_EQ(display_hz(40, 0, false), 40.0);
+}
+
 TEST(KwinVdisplayLogic, AssumedLayoutForAsyncSetup) {
   // 背景建立好、只剩虛擬螢幕：和假設相同，直接接上
   auto during = parse(k_streaming);

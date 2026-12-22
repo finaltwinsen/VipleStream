@@ -19,16 +19,17 @@ public final class FrucSrvTriple {
 
     /**
      * 3x 主機協力動態降級門檻。分母是主機每張的間隔：那段時間內要補完兩張（三倍）或一張（兩倍），做得完就不該降級。
-     * 降級看兩張合計（90%），升回看補一張（35%，換算兩張 70%），之間留遲滯。
+     * 降級看兩張合計（100%），升回看補一張（45%），之間留遲滯。
      * 比桌面版（frucsrvtriple.h，75%／28%）寬：行動 GPU 忙到八成左右才會升頻，負載輕時同樣的工作量到的時間長五成
-     * （Pixel 5 開場 18 ms、之後 12 ms），門檻訂得低，跑得動的裝置會被判成太慢（小米平板 2.1.134 用 50%，開場 3 秒就降級）。
+     * （Pixel 5 開場 18 ms、之後 12 ms；小米平板 40→120 順暢，但兩張合計在 16.5～22.5 ms 之間飄），
+     * 門檻訂得低，跑得動的裝置會被判成太慢（2.1.134 用 50%，平板開場 3 秒就降級）。
      */
-    public static final double kSrvDowngradeBudgetFrac = 0.90;
-    public static final double kSrvUpgradeBudgetFrac = 0.35;
+    public static final double kSrvDowngradeBudgetFrac = 1.00;
+    public static final double kSrvUpgradeBudgetFrac = 0.45;
     public static final int kSrvDowngradeFrames = 30;
     /** 協力補幀整個停用（退回一般補幀）的門檻，同一個分母。三倍要比降級的寬，太慢時才會先降成兩倍。 */
     public static final double kSrvAutoOffBudgetFrac = 0.60;
-    public static final double kSrvAutoOffBudgetFracTriple = 1.10;
+    public static final double kSrvAutoOffBudgetFracTriple = 1.20;
 
     public static double autoOffBudgetFrac(boolean triple) {
         return triple ? kSrvAutoOffBudgetFracTriple : kSrvAutoOffBudgetFrac;

@@ -137,4 +137,12 @@ namespace kwin_vdisplay::logic {
   /// 要求的更新率（client 的 framerateX100 優先）。
   double requested_hz(int framerate, int framerate_x100);
 
+  /**
+   * @brief §FPS-CHANGE-LINUX：建立虛擬螢幕用的更新率。
+   * 主機協力補幀的場次中途會改幀率（三倍 40 ↔ 兩倍 60），虛擬螢幕的更新率改不了（重建要黑畫面好幾秒），
+   * 擷取就被卡在開場的更新率。幀率低的協力補幀場次一開始就建成三倍，1/3 與 1/2 都整除得到。
+   * 50 fps 以上維持原樣：分不出是兩倍還是三倍，讓遊戲白跑到 180 Hz 不划算。
+   */
+  double display_hz(int framerate, int framerate_x100, bool server_assisted_fruc);
+
 }  // namespace kwin_vdisplay::logic
