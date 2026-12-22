@@ -323,7 +323,7 @@ namespace egl {
 
   class sws_t {
   public:
-    static std::optional<sws_t> make(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex);
+    static std::optional<sws_t> make(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex, bool planar444 = false);
     static std::optional<sws_t> make(int in_width, int in_height, int out_width, int out_height, AVPixelFormat format);
 
     // Convert the loaded image into the first two framebuffers
@@ -347,6 +347,10 @@ namespace egl {
 
     // Y - shader, UV - shader, Cursor - shader
     gl::program_t program[3];
+    // §FLAT-NVENC-444：4:4:4 的 U／V 平面共用一支 shader，用 chroma_plane 切換
+    gl::program_t program_444;
+    GLint loc_444_plane {-1};
+    bool planar444 {false};
     gl::buffer_t color_matrix;
 
     int out_width {0};

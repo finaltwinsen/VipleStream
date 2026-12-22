@@ -14,7 +14,7 @@ TEST(NvencCudaFlatPolicy, DefaultRequestUsesNative) {
   EXPECT_EQ(d.reason, "ok");
 }
 
-TEST(NvencCudaFlatPolicy, HdrUsesNativeButYuv444FallsBack) {
+TEST(NvencCudaFlatPolicy, HdrUsesNativeAndYuv444UsesNativeForH264AndHevc) {
   auto req = request_t {};
   req.hdr = true;
   auto d = choose(req, implementation_caps());
@@ -24,8 +24,20 @@ TEST(NvencCudaFlatPolicy, HdrUsesNativeButYuv444FallsBack) {
   req = {};
   req.yuv444 = true;
   d = choose(req, implementation_caps());
+  EXPECT_TRUE(d.native);
+  EXPECT_EQ(d.reason, "ok");
+
+  req.video_format = 1;
+  EXPECT_TRUE(choose(req, implementation_caps()).native);
+}
+
+TEST(NvencCudaFlatPolicy, Av1Yuv444FallsBack) {
+  auto req = request_t {};
+  req.yuv444 = true;
+  req.video_format = 2;
+  const auto d = choose(req, implementation_caps());
   EXPECT_FALSE(d.native);
-  EXPECT_EQ(d.reason, "yuv444");
+  EXPECT_EQ(d.reason, "yuv444-av1");
 }
 
 TEST(NvencCudaFlatPolicy, HdrStillFallsBackWhenCapabilityMissing) {
@@ -70,6 +82,8 @@ TEST(NvencCudaFlatPolicy, EveryBehaviorHasItsOwnReason) {
   };
   const case_t cases[] = {
     {[](request_t &r, caps_t &c) { r.hdr = true; c.hdr_metadata = false; }, "hdr-metadata"},
+    {[](request_t &r, caps_t &c) { r.yuv444 = true; c.yuv444 = false; }, "yuv444"},
+    {[](request_t &r, caps_t &c) { r.yuv444 = true; r.video_format = 2; c.yuv444_av1 = false; }, "yuv444-av1"},
     {[](request_t &, caps_t &c) { c.conversion = false; }, "conversion"},
     {[](request_t &, caps_t &c) { c.force_idr = false; }, "forced-idr"},
     {[](request_t &, caps_t &c) { c.abr = false; }, "bitrate-reconfigure"},
@@ -113,4 +127,27 @@ TEST(NvencCudaFlatPolicy, OptionalItemsDoNotBlock) {
   caps.slices = caps.vbv = caps.force_idr = caps.abr = caps.fps_change = false;
   caps.user_tune = caps.sei_obu = caps.probe = caps.resolution_change = false;
   EXPECT_TRUE(choose(req, caps).native);
+}
+
+TEST(NvencCudaFlatPolicy, Yuv444DeclarationRequiresNativeCaptureGpuCapAndRealProbe) {
+  yuv444_declaration_t ok {0, true, true, true};
+  EXPECT_TRUE(may_declare_yuv444(ok));
+
+  ok.video_format = 1;
+  EXPECT_TRUE(may_declare_yuv444(ok));
+
+  ok.video_format = 2;
+  EXPECT_FALSE(may_declare_yuv444(ok));  // AV1 不宣告
+
+  auto d = yuv444_declaration_t {0, true, true, true};
+  d.capture_native = false;  // NVFBC、記憶體擷取
+  EXPECT_FALSE(may_declare_yuv444(d));
+
+  d = yuv444_declaration_t {0, true, true, true};
+  d.gpu_yuv444_encode = false;  // NV_ENC_CAPS_SUPPORT_YUV444_ENCODE 不支援
+  EXPECT_FALSE(may_declare_yuv444(d));
+
+  d = yuv444_declaration_t {0, true, true, true};
+  d.native_probe_encoded = false;  // 沒真的編出 4:4:4（舊快取不算）
+  EXPECT_FALSE(may_declare_yuv444(d));
 }

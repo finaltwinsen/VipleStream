@@ -106,6 +106,14 @@ namespace nvenc {
     );
 
     /**
+     * @brief §FLAT-NVENC-444：GPU 是否回報支援 4:4:4 編碼（NV_ENC_CAPS_SUPPORT_YUV444_ENCODE）。
+     *        建立過編碼器後才有值；未建立前是 false。
+     */
+    bool gpu_yuv444_encode_supported() const {
+      return encoder_params.yuv444_encode_supported;
+    }
+
+    /**
      * @brief VipleStream 2.0 §VR：encoder 是否以 VR profile 建立、且 GPU 支援 intra refresh
      *        （可以接受 forceIntraRefreshWithFrameCnt）。
      */
@@ -240,6 +248,7 @@ namespace nvenc {
       NV_ENC_BUFFER_FORMAT buffer_format = NV_ENC_BUFFER_FORMAT_UNDEFINED;
       uint32_t ref_frames_in_dpb = 0;
       bool rfi = false;
+      bool yuv444_encode_supported = false;  // §FLAT-NVENC-444：NV_ENC_CAPS_SUPPORT_YUV444_ENCODE
       int video_format = 0;  // §VR：0 H.264、1 HEVC、2 AV1（選 codecPicParams 的哪一個）
       bool vr_intra_refresh = false;  // §VR：VR profile 下已開 intra refresh
       bool av1_cbr_scaled = false;  // §REVIEW-1203 #45：建立時套用了 §VR-AV1-CBR 縮放（AV1 且 VR 場次）；reconfigure 照用

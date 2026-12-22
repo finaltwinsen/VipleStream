@@ -47,6 +47,14 @@ static void keyFields()
     check(!r.contains(key, Qt::CaseInsensitive) && r.contains(QStringLiteral("?rikey=<redacted>&rikeyid=<redacted>\"")),
           "resume URL: key as the first parameter, upper-case hex", r);
 
+    // 中繼隧道的識別碼是主機認人的依據，跟金鑰一樣不上傳；後面的參數要看得到
+    r = LogRedactor::redact(
+        QStringLiteral("Executing request: \"https://203.0.113.5:47984/launch?appid=1"
+                       "&viplerelay_tunnels=tunnel-12345678-0011223344556677,udptun-12345678-8899aabbccddeeff&corever=1\""), none);
+    check(!r.contains(QStringLiteral("0011223344556677")) && !r.contains(QStringLiteral("8899aabbccddeeff")) &&
+              r.contains(QStringLiteral("viplerelay_tunnels=<redacted>&corever=1")),
+          "launch URL: relay tunnel ids are masked", r);
+
     // Qt 的錯誤字串把整個網址帶在句子中間；使用者會把它貼進問題回報
     r = LogRedactor::redact(
         QStringLiteral("Error transferring https://host.example:47984/launch?appid=1&rikeyid=5&rikey=%1 - server replied: Bad Gateway")

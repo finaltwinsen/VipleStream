@@ -40,11 +40,17 @@ namespace platf::flat_nvenc {
   /// 原生 NVENC 是否真的開了 RFI（探測宣告 capability 用）。
   bool native_rfi(const platf::encode_device_t *device);
 
+  /// §FLAT-NVENC-444：原生編碼器是否真的回報 GPU 支援 4:4:4（NV_ENC_CAPS_SUPPORT_YUV444_ENCODE）。
+  bool gpu_supports_yuv444(const platf::encode_device_t *device);
+
   /// 第一張真的編出來時印開場那行（同一場只印一次）。
   void log_native_path(platf::encode_device_t *device);
 
   /// 退回 FFmpeg 時印 [VIPLE-FLAT-NVENC] path=ffmpeg reason=...
   void log_ffmpeg_reason(const char *reason, bool enabled);
+
+  /// §FLAT-NVENC-444：4:4:4 不走 FFmpeg 時印 [VIPLE-FLAT-NVENC] path=failed reason=...
+  void log_failed_reason(const char *reason, bool enabled);
 
 }  // namespace platf::flat_nvenc
 

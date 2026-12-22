@@ -832,6 +832,14 @@ namespace platf {
    */
   bool needs_encoder_reenumeration();
 
+#if defined(__linux__) && !defined(__FreeBSD__)
+  /**
+   * @brief §FLAT-NVENC-444：真的串流時用的擷取來源，能不能讓原生 NVENC 直接拿到顯示卡上的影像（4:4:4 只有那條路做得到）。
+   *        探測用的來源和串流用的可能不同（KDE 的虛擬螢幕只在串流時才建）。只有確定走不了才回 false。
+   */
+  bool stream_capture_allows_cuda_yuv444();
+#endif
+
   /**
    * @brief §VR-PROBE-CACHE：上次呼叫之後顯示卡／驅動的列舉有沒有變過（VR 編碼器探測的快取要不要作廢）。
    *        自己留一個 DXGI factory：不可以借用 needs_encoder_reenumeration() 的那一個，問過它就會吃掉桌面探測要看的變動訊號。

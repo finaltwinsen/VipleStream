@@ -59,6 +59,14 @@ TEST(ProbeCache2d, AnyEncoderSettingChangeMisses) {
   EXPECT_EQ(pc::check_config(s, n), pc::verdict_e::config_changed);
 }
 
+TEST(ProbeCache2d, OldCapabilityVersionMisses) {
+  auto s = stored_key();
+  s.caps_version = pc::k_current_caps_version - 1;
+  EXPECT_EQ(pc::check_config(s, config_now()), pc::verdict_e::capabilities_version);
+  EXPECT_EQ(pc::verdict_name(pc::verdict_e::capabilities_version), "probe capability version changed");
+  EXPECT_TRUE(pc::miss_drops_cache(pc::verdict_e::capabilities_version, 4));
+}
+
 TEST(ProbeCache2d, StoredWithoutAdapterNeverHits) {
   auto s = stored_key();
   s.adapter.clear();

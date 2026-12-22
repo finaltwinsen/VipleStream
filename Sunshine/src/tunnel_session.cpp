@@ -93,9 +93,9 @@ namespace tunnel_session {
 
     // Always install the WS binary handler; for UDP_RELAY this acts
     // as a backup so the peer can still reach us via WS if its UDP
-    // leg is blocked. Only this TunnelSession is active at a time
-    // per process, so a single global handler is sufficient.
-    relay::set_tunnel_binary_handler(
+    // leg is blocked. Every TunnelSession has its own slot; dispatch()
+    // drops frames that belong to another flow.
+    relay::add_tunnel_binary_handler(this,
       [this](const uint8_t *data, size_t len) {
         dispatch(data, len);
       });
@@ -163,11 +163,9 @@ namespace tunnel_session {
   }
 
   void TunnelSession::stop() {
-    // §REVIEW-1215 R023：先拔掉全域 WS handler（會等 in-flight dispatch 結束），
+    // §REVIEW-1215 R023：先拔掉自己的 WS handler（別條隧道的不動；會等 in-flight dispatch 結束），
     // 確保後面的 socket 關閉／重設不會和仍在執行的 bridge handler send_to() 併發。
-    if (_flow.valid()) {
-      relay::set_tunnel_binary_handler({});
-    }
+    relay::remove_tunnel_binary_handler(this);
     {
       std::lock_guard<std::mutex> l(_handlers_mtx);
       _handlers.clear();

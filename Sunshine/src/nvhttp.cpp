@@ -984,7 +984,7 @@ namespace nvhttp {
     for (auto &[name, val] : request->parse_query_string()) {
       // §REVIEW-1111：串流金鑰與配對用的值不寫進 log，只記長度
       if (name == "rikey" || name == "rikeyid" || name == "salt" || name == "clientcert" || name == "clientpairingsecret" ||
-          name == "clientchallenge" || name == "serverchallengeresp") {
+          name == "clientchallenge" || name == "serverchallengeresp" || name == relay_peer_bind::kParamName) {
         BOOST_LOG(debug) << name << " -- <"sv << val.size() << " chars>"sv;
         continue;
       }
@@ -1740,30 +1740,30 @@ namespace nvhttp {
     }
 
     uint32_t codec_mode_flags = SCM_H264;
-    if (video::last_encoder_probe_supported_yuv444_for_codec[0]) {
+    if (video::yuv444_offered(0)) {
       codec_mode_flags |= SCM_H264_HIGH8_444;
     }
     if (video::active_hevc_mode >= 2) {
       codec_mode_flags |= SCM_HEVC;
-      if (video::last_encoder_probe_supported_yuv444_for_codec[1]) {
+      if (video::yuv444_offered(1)) {
         codec_mode_flags |= SCM_HEVC_REXT8_444;
       }
     }
     if (video::active_hevc_mode >= 3) {
       codec_mode_flags |= SCM_HEVC_MAIN10;
-      if (video::last_encoder_probe_supported_yuv444_for_codec[1]) {
+      if (video::yuv444_offered(1)) {
         codec_mode_flags |= SCM_HEVC_REXT10_444;
       }
     }
     if (video::active_av1_mode >= 2) {
       codec_mode_flags |= SCM_AV1_MAIN8;
-      if (video::last_encoder_probe_supported_yuv444_for_codec[2]) {
+      if (video::yuv444_offered(2)) {
         codec_mode_flags |= SCM_AV1_HIGH8_444;
       }
     }
     if (video::active_av1_mode >= 3) {
       codec_mode_flags |= SCM_AV1_MAIN10;
-      if (video::last_encoder_probe_supported_yuv444_for_codec[2]) {
+      if (video::yuv444_offered(2)) {
         codec_mode_flags |= SCM_AV1_HIGH10_444;
       }
     }

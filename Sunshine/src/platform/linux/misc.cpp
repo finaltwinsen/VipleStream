@@ -17,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <sstream>
 
@@ -1444,6 +1445,7 @@ namespace platf {
 
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
   std::shared_ptr<display_t> kwin_virtual_display(mem_type_e hwdevice_type, const video::config_t &config, bool allow_create);
+  std::optional<bool> pipewire_cuda_dmabuf();
 #endif
 
   std::vector<std::string> display_names(mem_type_e hwdevice_type) {
@@ -1511,6 +1513,18 @@ namespace platf {
     // We don't track GPU state, so we will always reenumerate. Fortunately, it is fast on Linux.
     return true;
   }
+
+#if !defined(__FreeBSD__)
+  bool stream_capture_allows_cuda_yuv444() {
+  #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+    if (kwin_vdisplay::may_use_for_stream()) {
+      // 問不到（Wayland 連不上）時虛擬螢幕也建不起來，串流會退回探測驗過的那個來源
+      return pipewire_cuda_dmabuf().value_or(true);
+    }
+  #endif
+    return true;
+  }
+#endif
 
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
 #if !defined(__FreeBSD__)

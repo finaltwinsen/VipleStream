@@ -49,7 +49,11 @@ namespace video::probe_cache_2d {
   inline constexpr int64_t k_min_uptime_for_startup_seed_s = 300;
 
   /// 快取鍵：完整探測時記下、命中前比對。不含解析度與更新率（探測結果與它們無關）。
+  /// §FLAT-NVENC-444：舊版（沒有 4:4:4 探測）的快取不可被當成支援，能力版本不同就當快取未命中。
+  inline constexpr int k_current_caps_version = 2;
+
   struct key_t {
+    int caps_version = k_current_caps_version;  ///< 探測能力規則版本
     std::string adapter;  ///< 擷取輸出所在的卡（display 給的）。Windows：LUID＋vendor:device:subsys:rev＋UMD 驅動版本；
                           ///< Linux：擷取後端、擷取卡（KMS）＋全部顯示卡的型號與核心驅動版本（platform/linux/probe_identity.h）
     bool hdr = false;  ///< 探測當下那個輸出是不是 HDR
@@ -70,6 +74,7 @@ namespace video::probe_cache_2d {
     adapter_changed,  ///< 這次的輸出在另一張卡，或驅動版本變了
     hdr_changed,  ///< 輸出的 HDR 狀態和探測時不同
     no_match,  ///< 有存過別的擷取來源，但沒有這一種（只有可以留好幾筆時才會出現）
+    capabilities_version,  ///< 快取的能力規則版本舊了（例如未含 4:4:4 探測）
   };
 
   inline std::string_view verdict_name(verdict_e v) {
@@ -88,6 +93,8 @@ namespace video::probe_cache_2d {
         return "output HDR state changed";
       case verdict_e::no_match:
         return "not cached for this capture source";
+      case verdict_e::capabilities_version:
+        return "probe capability version changed";
     }
     return "?";
   }
@@ -103,6 +110,9 @@ namespace video::probe_cache_2d {
     }
     if (stored->adapter.empty()) {
       return verdict_e::adapter_unknown;  // 存的時候就不該存；防呆
+    }
+    if (stored->caps_version != now.caps_version) {
+      return verdict_e::capabilities_version;
     }
     if (stored->encoder != now.encoder || stored->hevc_mode != now.hevc_mode || stored->av1_mode != now.av1_mode ||
         stored->adapter_name != now.adapter_name || stored->output_name != now.output_name) {
@@ -149,6 +159,7 @@ namespace video::probe_cache_2d {
       case verdict_e::no_match:
         return max_entries <= 1;
       case verdict_e::config_changed:
+      case verdict_e::capabilities_version:
         break;
     }
     return true;

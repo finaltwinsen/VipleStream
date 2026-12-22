@@ -202,7 +202,7 @@ public class RelayTcpTunnel extends Thread {
             relayOut.write(wsFrameMasked(tunnelReq.toString().getBytes("UTF-8")));
             relayOut.flush();
 
-            Log.i(TAG, "TCP tunnel registered (uuid=" + tunnelUuid + "), accepting connections");
+            Log.i(TAG, "TCP tunnel registered (uuid=" + RelayTunnelPeers.logId(tunnelUuid) + "), accepting connections");
 
             // ===================================================================
             // Main loop: accept multiple sequential RTSP connections

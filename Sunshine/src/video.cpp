@@ -68,6 +68,8 @@ extern "C" {
   #endif
   #if !defined(__FreeBSD__)
     #include "platform/linux/nvenc_cuda_flat.h"
+    // §FLAT-NVENC-444：Linux 平面串流原生 4:4:4 的宣告規則（純函式）
+    #include "nvenc/nvenc_cuda_flat_policy.h"
   #endif
 #endif
 // §VR-WIN-RUNTIME：runtime 擷取＋CUDA NVENC 的 VR display（platform/linux/display_linux_vr.cpp）在哪些平台編進來。
@@ -890,8 +892,14 @@ namespace video {
   #endif
       AV_PIX_FMT_NV12,
       AV_PIX_FMT_P010,
+  #if defined(__linux__) && !defined(__FreeBSD__)
+      // §FLAT-NVENC-444：Linux 平面串流用原生路徑做 8／10-bit 4:4:4；擷取不支援時探測會失敗，不宣告
+      AV_PIX_FMT_YUV444P,
+      AV_PIX_FMT_YUV444P10,
+  #else
       AV_PIX_FMT_NONE,
       AV_PIX_FMT_NONE,
+  #endif
   #ifdef _WIN32
       dxgi_init_avcodec_hardware_input_buffer
   #else
@@ -970,7 +978,11 @@ namespace video {
       {},  // Fallback options
       "h264_nvenc"s,
     },
+#if defined(__linux__) && !defined(__FreeBSD__)
+    PARALLEL_ENCODING | YUV444_SUPPORT  // §FLAT-NVENC-444：4:4:4 由探測與原生路徑決定
+#else
     PARALLEL_ENCODING
+#endif
   };
 #endif
 
@@ -1569,6 +1581,9 @@ namespace video {
   bool last_encoder_probe_supported_vr_intra_refresh = false;
   // Linux 平面探測真的用原生 CUDA NVENC 驗過且 GPU 支援 RFI 時才宣告 RFI
   static bool flat_nvenc_probe_rfi = false;
+  // §FLAT-NVENC-444：最近一次桌面探測裡，各 codec 的 4:4:4 是否真的走原生、GPU 是否回報支援
+  static std::array<bool, 3> flat_nvenc_probe_yuv444_native = {};
+  static std::array<bool, 3> flat_nvenc_probe_yuv444_gpu = {};
 
   // M1b S1-09（§C.6 第 5 點）：上一次探測的來源（-1 = 還沒探測過）。桌面與 VR 的探測結果不能互相沿用。
   static int last_probe_capture_source = -1;
@@ -1638,6 +1653,20 @@ namespace video {
       }
     }
   }  // namespace
+
+  bool yuv444_offered(std::size_t codec) {
+    if (codec >= last_encoder_probe_supported_yuv444_for_codec.size() || !last_encoder_probe_supported_yuv444_for_codec[codec]) {
+      return false;
+    }
+#if defined(__linux__) && !defined(__FreeBSD__)
+    // §FLAT-NVENC-444：探測用 KMS 擷取實體螢幕，KDE 上真的串流時卻改用 KWin 虛擬螢幕（PipeWire）。合成器跑在內顯時那條
+    // 只給記憶體影像、原生 4:4:4 用不了，照探測結果宣告的話 client 一要就整場開不起來。每次宣告時才問，因為 KWin 可能在探測之後才起來
+    if (chosen_encoder == &nvenc && !platf::stream_capture_allows_cuda_yuv444()) {
+      return false;
+    }
+#endif
+    return true;
+  }
 
   void mark_desktop_probe_handed_off() {
     std::lock_guard lk {desktop_probe_snapshot_mtx};
@@ -3225,6 +3254,13 @@ namespace video {
       return linux_vr_session;
     }
 #endif
+#if defined(__linux__) && !defined(__FreeBSD__)
+    // §FLAT-NVENC-444：4:4:4 絕不可落到 FFmpeg 的 4:2:0 裝置
+    if (config.chromaSamplingType == 1 && encoder.name == "nvenc"sv && !platf::flat_nvenc::is_native(encode_device.get())) {
+      platf::flat_nvenc::log_failed_reason("yuv444-native-required", config.streamCapture);
+      return nullptr;
+    }
+#endif
     // §VR-DUAL-EYE：協商成「一幀兩張影像」時只有原生 NVENC（與上面的 Linux VR 擷取）做得到。其他編碼器會送出一張並排的影像，
     // client 的兩個解碼器都解不了，所以寧可明確失敗
     if (config.vrDualEye && !dynamic_cast<platf::nvenc_encode_device_t *>(encode_device.get())) {
@@ -3236,6 +3272,13 @@ namespace video {
       return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(avcodec_encode_device));
     } else if (dynamic_cast<platf::nvenc_encode_device_t *>(encode_device.get())) {
       auto nvenc_encode_device = boost::dynamic_pointer_cast<platf::nvenc_encode_device_t>(std::move(encode_device));
+#if defined(__linux__) && !defined(__FreeBSD__)
+      // §FLAT-NVENC-444：4:4:4 只走原生，不退回 FFmpeg 的 4:2:0。建不起來交回空值，由 capture_async 既有的重建重試
+      // （連續 30 次快速失敗才結束）處理；下一輪仍然只會是原生 4:4:4
+      if (config.chromaSamplingType == 1 && encoder.name == "nvenc"sv) {
+        return make_nvenc_encode_session(config, nvenc_encode_device);  // 失敗原因由裝置自己印（path=failed）
+      }
+#endif
       auto session = make_nvenc_encode_session(config, nvenc_encode_device);
       if (!session) {
 #if defined(__linux__) && !defined(__FreeBSD__)
@@ -3259,6 +3302,7 @@ namespace video {
 
 #if defined(__linux__) && !defined(__FreeBSD__)
   /// 原生 CUDA 開場轉換／編碼失敗時，同一場換回原本的 avcodec 裝置（session 會被替換）。
+  /// §FLAT-NVENC-444：4:4:4 例外，不退回 FFmpeg，回 false 讓呼叫端重建編碼器再試。
   bool flat_nvenc_fallback_session(
     std::unique_ptr<encode_session_t> &session,
     platf::display_t *disp,
@@ -3268,6 +3312,10 @@ namespace video {
   ) {
     auto *nvenc_session = dynamic_cast<nvenc_encode_session_t *>(session.get());
     if (!nvenc_session || !platf::flat_nvenc::is_native(nvenc_session->get_nvenc_device())) {
+      return false;
+    }
+    // §FLAT-NVENC-444：4:4:4 不退回 FFmpeg（那條只有 4:2:0，client 已照 4:4:4 建解碼器）。回 false 讓 encode_run 返回、重建編碼器再試
+    if (config.chromaSamplingType == 1) {
       return false;
     }
     auto legacy = platf::flat_nvenc::take_fallback(nvenc_session->get_nvenc_device());
@@ -4919,6 +4967,11 @@ namespace video {
         hdr_metadata_ptr = &hdr_metadata;
       }
       result = platf::flat_nvenc::maybe_wrap(std::move(result), config, disp.width, disp.height, disp.offset_x, disp.offset_y, hdr_metadata_ptr);
+      // §FLAT-NVENC-444：4:4:4 一定要是真的原生包裝，絕不把 FFmpeg 裝置帶進場
+      if (result && config.chromaSamplingType == 1 && !platf::flat_nvenc::is_native(result.get())) {
+        platf::flat_nvenc::log_failed_reason("yuv444-native-required", config.streamCapture);
+        result.reset();
+      }
     }
 #endif
 
@@ -5397,6 +5450,18 @@ namespace video {
       }
     }
 
+#if defined(__linux__) && !defined(__FreeBSD__)
+    // §FLAT-NVENC-444：只有真的用原生路徑編出 4:4:4 才算數；GPU 能力另外取自 NVENC
+    if (config.chromaSamplingType == 1 && encoder.name == "nvenc"sv && config.videoFormat >= 0 && config.videoFormat <= 2) {
+      if (auto *nvenc_session = dynamic_cast<nvenc_encode_session_t *>(session.get());
+          nvenc_session && platf::flat_nvenc::is_native(nvenc_session->get_nvenc_device())) {
+        const auto idx = static_cast<std::size_t>(config.videoFormat);
+        flat_nvenc_probe_yuv444_native[idx] = true;
+        flat_nvenc_probe_yuv444_gpu[idx] = platf::flat_nvenc::gpu_supports_yuv444(nvenc_session->get_nvenc_device());
+      }
+    }
+#endif
+
     return flag;
   }
 
@@ -5478,6 +5543,8 @@ namespace video {
     encoder.av1.capabilities.set();
 #if defined(__linux__) && !defined(__FreeBSD__)
     flat_nvenc_probe_rfi = false;
+    flat_nvenc_probe_yuv444_native.fill(false);
+    flat_nvenc_probe_yuv444_gpu.fill(false);
 #endif
 
     // First, test encoder viability
@@ -6046,6 +6113,7 @@ namespace video {
       reset_display(disp, dev_type, output_name, cfg);
       std::string adapter_now;
       bool ok = false;
+      std::string_view reval_fail_reason = "revalidation encode failed";
       if (disp) {
         adapter_now = disp->probe_adapter_identity();
         const bool hdr_now = disp->is_hdr();
@@ -6073,6 +6141,27 @@ namespace video {
         auto &encoder = *chosen_encoder;
         ok = verdict == pc2d::verdict_e::hit && disp->is_codec_supported(encoder.h264.name, cfg_h264) &&
              disp->is_codec_supported(encoder.codec_from_config(cfg).name, cfg) && validate_config(disp, encoder, cfg) >= 0;
+#if defined(__linux__) && !defined(__FreeBSD__)
+        // §FLAT-NVENC-444：快取宣稱 4:4:4 時要真的再編一張 4:4:4；沒做過或失敗的舊快取不算支援
+        // §REVIEW-1222 F444-PROBE：每次複驗多編兩張是刻意的（約 0.1 秒，只在探測時）；只信快取會在換擷取來源後宣告做不到的 4:4:4
+        if (ok && &encoder == &nvenc && (state->yuv444[0] || state->yuv444[1])) {
+          bool ok444 = true;
+          if (state->yuv444[0]) {
+            config_t h264_444 {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 1};
+            h264_444.captureSource = 0;
+            ok444 = disp->is_codec_supported(encoder.h264.name, h264_444) && validate_config(disp, encoder, h264_444) >= 0;
+          }
+          if (ok444 && state->yuv444[1]) {
+            config_t hevc_444 {1920, 1080, 60, 6000, 1000, 1, 0, 3, 1, 1, 1};
+            hevc_444.captureSource = 0;
+            ok444 = disp->is_codec_supported(encoder.hevc.name, hevc_444) && validate_config(disp, encoder, hevc_444) >= 0;
+          }
+          if (!ok444) {
+            ok = false;
+            reval_fail_reason = "revalidation 4:4:4 encode failed";
+          }
+        }
+#endif
       }
       // §REVIEW-1215 R024：disp.reset() 之後 !disp 恆為真，原本會把「顯示器開得起來、adapter 身分回空字串、
       // 複驗編碼失敗」誤報成 could not open the display；在 reset 前保存實際是否開啟成功。
@@ -6086,7 +6175,7 @@ namespace video {
         chosen_encoder = chosen_before;
         const auto why = !disp_opened && adapter_now.empty() && verdict == pc2d::verdict_e::hit ? std::string_view {"could not open the display"} :
                          verdict != pc2d::verdict_e::hit                                      ? pc2d::verdict_name(verdict) :
-                                                                                                std::string_view {"revalidation encode failed"};
+                                                                                                reval_fail_reason;
         const auto slept_ms = slept_total_ms() - slept_base;
         // §PROBE-SLEEP：卡與 HDR 沒有不符，只是開不了顯示器或編不出來，而且系統睡過或剛醒：不是快取過期，留著再驗一次。
         // 沿用前一定會在回來的顯示器上重新比對卡的身分並真的編一張，不會拿過期的結果去開編碼器
@@ -6491,12 +6580,28 @@ namespace video {
       last_encoder_probe_supported_vr_intra_refresh = false;
     }
 #endif
-    last_encoder_probe_supported_yuv444_for_codec[0] = encoder.h264[encoder_t::PASSED] &&
-                                                       encoder.h264[encoder_t::YUV444];
-    last_encoder_probe_supported_yuv444_for_codec[1] = encoder.hevc[encoder_t::PASSED] &&
-                                                       encoder.hevc[encoder_t::YUV444];
-    last_encoder_probe_supported_yuv444_for_codec[2] = encoder.av1[encoder_t::PASSED] &&
-                                                       encoder.av1[encoder_t::YUV444];
+    auto yuv444_supported = [&](int video_format, encoder_t::codec_t &codec_flags) {
+      const bool probed = codec_flags[encoder_t::PASSED] && codec_flags[encoder_t::YUV444];
+#if defined(__linux__) && !defined(__FreeBSD__)
+      // §FLAT-NVENC-444：Linux nvenc 要原生擷取＋GPU 能力＋真的編出 4:4:4；AV1 不宣告
+      if (probed && encoder.name == "nvenc"sv) {
+        const auto idx = static_cast<std::size_t>(video_format);
+        const ::nvenc::cuda_flat::yuv444_declaration_t decl {
+          video_format,
+          flat_nvenc_probe_yuv444_native[idx],
+          flat_nvenc_probe_yuv444_gpu[idx],
+          probed,
+        };
+        return ::nvenc::cuda_flat::may_declare_yuv444(decl);
+      }
+#else
+      (void) video_format;
+#endif
+      return probed;
+    };
+    last_encoder_probe_supported_yuv444_for_codec[0] = yuv444_supported(0, encoder.h264);
+    last_encoder_probe_supported_yuv444_for_codec[1] = yuv444_supported(1, encoder.hevc);
+    last_encoder_probe_supported_yuv444_for_codec[2] = yuv444_supported(2, encoder.av1);
 
     BOOST_LOG(debug) << "------  h264 ------"sv;
     for (int x = 0; x < encoder_t::MAX_FLAGS; ++x) {

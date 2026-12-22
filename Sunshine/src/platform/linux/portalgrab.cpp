@@ -12,6 +12,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string.h>
 #include <string_view>
 #include <thread>
@@ -2080,24 +2081,9 @@ namespace portal {
       }
     }
 
-    int get_dmabuf_modifiers() {
-      clear_dmabuf_modifiers();
-#ifndef SUNSHINE_BUILD_WAYLAND
-      // §REVIEW-1213 PORTAL-NOWL：SUNSHINE_ENABLE_WAYLAND=OFF、PORTAL=ON 的建置沒有 wl::display_t，
-      // 以前這裡直接編不過。沒有 Wayland 連線就問不到 EGL 的 dmabuf 格式／modifier：不列任何 dmabuf 格式，
-      // ensure_stream() 的 use_dmabuf 會是 false，PipeWire 改協商記憶體緩衝（SHM），portal 擷取仍可用，只是多一次複製。
-      BOOST_LOG(info) << "[VIPLE-PORTAL] built without Wayland support: portal capture uses memory buffers (no DMA-BUF)"sv;
-      return 0;
-#else
-      if (wl_display.init() < 0) {
-        return -1;
-      }
-
-      auto egl_display = egl::make_display(wl_display.get());
-      if (!egl_display) {
-        return -1;
-      }
-
+#ifdef SUNSHINE_BUILD_WAYLAND
+    /// 合成器的影像是不是在 NVIDIA 卡上（只有這時 CUDA 才能直接匯入 PipeWire 給的 dmabuf）
+    static bool compositor_is_nvidia(EGLDisplay egl_display) {
       // Detect if this is a pure NVIDIA system (not hybrid Intel+NVIDIA)
       // On hybrid systems, the wayland compositor typically runs on Intel,
       // so DMA-BUFs from portal will come from Intel and cannot be imported into CUDA.
@@ -2118,16 +2104,39 @@ namespace portal {
                              check_intel("/sys/class/drm/card1/device/vendor");
         if (intel_present) {
           BOOST_LOG(info) << "Hybrid GPU system detected (Intel + discrete) - CUDA will use memory buffers"sv;
-          display_is_nvidia = false;
+          return false;
         } else {
           // No Intel GPU found, check if NVIDIA is present
-          const char *vendor = eglQueryString(egl_display.get(), EGL_VENDOR);
+          const char *vendor = eglQueryString(egl_display, EGL_VENDOR);
           if (vendor && std::string_view(vendor).contains("NVIDIA")) {
             BOOST_LOG(info) << "Pure NVIDIA system - DMA-BUF will be enabled for CUDA"sv;
-            display_is_nvidia = true;
+            return true;
           }
         }
       }
+      return false;
+    }
+#endif
+
+    int get_dmabuf_modifiers() {
+      clear_dmabuf_modifiers();
+#ifndef SUNSHINE_BUILD_WAYLAND
+      // §REVIEW-1213 PORTAL-NOWL：SUNSHINE_ENABLE_WAYLAND=OFF、PORTAL=ON 的建置沒有 wl::display_t，
+      // 以前這裡直接編不過。沒有 Wayland 連線就問不到 EGL 的 dmabuf 格式／modifier：不列任何 dmabuf 格式，
+      // ensure_stream() 的 use_dmabuf 會是 false，PipeWire 改協商記憶體緩衝（SHM），portal 擷取仍可用，只是多一次複製。
+      BOOST_LOG(info) << "[VIPLE-PORTAL] built without Wayland support: portal capture uses memory buffers (no DMA-BUF)"sv;
+      return 0;
+#else
+      if (wl_display.init() < 0) {
+        return -1;
+      }
+
+      auto egl_display = egl::make_display(wl_display.get());
+      if (!egl_display) {
+        return -1;
+      }
+
+      display_is_nvidia = compositor_is_nvidia(egl_display.get());
 
       if (eglQueryDmaBufFormatsEXT && eglQueryDmaBufModifiersEXT) {
         query_dmabuf_formats(egl_display.get());
@@ -2138,6 +2147,28 @@ namespace portal {
     }
 
   public:
+    /// §FLAT-NVENC-444：不開擷取，只問合成器的影像能不能直接給 CUDA（和 make_avcodec_encode_device_impl 選編碼裝置的條件相同）。
+    /// 連不上 Wayland 回 nullopt。
+    static std::optional<bool> query_cuda_dmabuf() {
+#ifndef SUNSHINE_BUILD_WAYLAND
+      return false;
+#else
+      wl::display_t wl_display;
+      if (wl_display.init() < 0) {
+        return std::nullopt;
+      }
+      auto egl_display = egl::make_display(wl_display.get());
+      if (!egl_display) {
+        return std::nullopt;
+      }
+      EGLint formats = 0;
+      if (eglQueryDmaBufFormatsEXT && eglQueryDmaBufModifiersEXT) {
+        eglQueryDmaBufFormatsEXT(egl_display.get(), 0, nullptr, &formats);
+      }
+      return formats > 0 && compositor_is_nvidia(egl_display.get());
+#endif
+    }
+
     // §REVIEW-1103：get_dmabuf_modifiers 用 g_memdup2 配置的 modifier 陣列，物件銷毀時要釋放。
     // 解構子必須是 public（display 由 shared_ptr／make_shared 持有）。
     ~portal_t() override {
@@ -2212,6 +2243,21 @@ namespace platf {
   }
 
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+  /// §FLAT-NVENC-444：KWin 虛擬螢幕的影像能不能直接給 CUDA。合成器用哪張卡在它執行期間不會變，問到就記住；問不到不記、下次再問。
+  std::optional<bool> pipewire_cuda_dmabuf() {
+    static std::mutex mtx;
+    static std::optional<bool> cached;
+    std::scoped_lock lk(mtx);
+    if (!cached) {
+      cached = portal::portal_t::query_cuda_dmabuf();
+      if (cached) {
+        BOOST_LOG(info) << "[VIPLE-FLAT-NVENC] virtual display capture for 4:4:4: "sv
+                        << (*cached ? "GPU buffers, can be offered"sv : "memory buffers only (the compositor is not on the NVIDIA GPU), not offered"sv);
+      }
+    }
+    return cached;
+  }
+
   /// §LINUX-VDISP：擷取 KWin 虛擬螢幕。allow_create=false 時只接上已存在的（編碼器探測）。失敗回 nullptr，呼叫端退回原本的擷取。
   std::shared_ptr<display_t> kwin_virtual_display(mem_type_e hwdevice_type, const video::config_t &config, bool allow_create) {
     using enum platf::mem_type_e;

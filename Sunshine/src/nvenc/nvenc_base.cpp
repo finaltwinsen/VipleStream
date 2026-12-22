@@ -456,7 +456,8 @@ namespace nvenc {
     };
 
     auto buffer_is_yuv444 = [&]() {
-      return buffer_format == NV_ENC_BUFFER_FORMAT_AYUV || buffer_format == NV_ENC_BUFFER_FORMAT_YUV444_10BIT;
+      return buffer_format == NV_ENC_BUFFER_FORMAT_AYUV || buffer_format == NV_ENC_BUFFER_FORMAT_YUV444 ||
+             buffer_format == NV_ENC_BUFFER_FORMAT_YUV444_10BIT;
     };
 
     {
@@ -474,9 +475,12 @@ namespace nvenc {
       return false;
     }
 
-    if (buffer_is_yuv444() && !get_encoder_cap(NV_ENC_CAPS_SUPPORT_YUV444_ENCODE)) {
-      BOOST_LOG(info) << "NvEnc: probe: YUV 4:4:4 encode is not supported by this gpu";
-      return false;
+    if (buffer_is_yuv444()) {
+      encoder_params.yuv444_encode_supported = get_encoder_cap(NV_ENC_CAPS_SUPPORT_YUV444_ENCODE) != 0;
+      if (!encoder_params.yuv444_encode_supported) {
+        BOOST_LOG(info) << "NvEnc: probe: YUV 4:4:4 encode is not supported by this gpu";
+        return false;
+      }
     }
 
     if (async_event_handle && !get_encoder_cap(NV_ENC_CAPS_ASYNC_ENCODE_SUPPORT)) {

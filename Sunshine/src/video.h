@@ -466,6 +466,8 @@ namespace video {
   extern int active_av1_mode;
   extern bool last_encoder_probe_supported_ref_frames_invalidation;
   extern std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec;  // 0 - H.264, 1 - HEVC, 2 - AV1
+  /// 這個 codec 的 4:4:4 要不要對 client 宣告：探測通過，而且真的串流時用的擷取來源也走得了（/serverinfo 用這個，不直接看探測結果）
+  bool yuv444_offered(std::size_t codec);
   // VipleStream 2.0 §VR：最近一次探測選到的 encoder 能不能做隨選 intra refresh（目前只有
   // Windows 的原生 NVENC；實際支援度要等 encoder 建立時查 NV_ENC_CAPS_SUPPORT_INTRA_REFRESH，
   // 查不到時 LOSS 會退回 IDR）。決定 /serverinfo 的 RECOVERY_INTRA 與 launch 的 recovery 模式。

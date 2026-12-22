@@ -3,8 +3,9 @@
  * @brief Linux 平面串流的原生 CUDA NVENC。動態載入 libcuda／libnvidia-encode（跟 VR 的 nvenc_cuda 同一套），
  *        影像轉換用 graphics.cpp 的 EGL/GL 路徑再到 CUDA，編碼重用 nvenc_base（與 Windows 平面相同）。
  *
- * 任何一步不符（4:4:4、開不起來）都交回 video.cpp 的 FFmpeg 路徑；HDR 的色彩描述與 IDR 中繼資料
- * （HEVC SEI 137／144、AV1 metadata OBU）由原生路徑提供。這裡不碰 VR 的 NvencCuda。
+ * 4:2:0 的任何一步不符（開不起來）交回 video.cpp 的 FFmpeg 路徑；4:4:4 只走原生、失敗就結束該場
+ * （§FLAT-NVENC-444）。HDR 的色彩描述與 IDR 中繼資料（HEVC SEI 137／144、AV1 metadata OBU）由原生路徑提供。
+ * 這裡不碰 VR 的 NvencCuda。
  */
 #include "src/platform/linux/nvenc_cuda_flat.h"
 
@@ -439,12 +440,22 @@ namespace platf::flat_nvenc {
       }
 
       bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) override {
+        yuv444_ = client_config.chromaSamplingType == 1;
+
         if (out_w_ <= 0 || out_h_ <= 0 || (out_w_ % 2) != 0 || (out_h_ % 2) != 0) {
           return fail("size-unsupported");
         }
         const bool ten_bit = colorspace.bit_depth == 10;
-        sw_format_ = ten_bit ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
-        const NV_ENC_BUFFER_FORMAT buffer_format = ten_bit ? NV_ENC_BUFFER_FORMAT_YUV420_10BIT : NV_ENC_BUFFER_FORMAT_NV12;
+        planar444_ = yuv444_;
+        if (planar444_) {
+          // §FLAT-NVENC-444：三平面 8／10-bit 4:4:4，10-bit 的 10 位元值放 16-bit 容器高位
+          sw_format_ = ten_bit ? AV_PIX_FMT_YUV444P10 : AV_PIX_FMT_YUV444P;
+        } else {
+          sw_format_ = ten_bit ? AV_PIX_FMT_P010 : AV_PIX_FMT_NV12;
+        }
+        const NV_ENC_BUFFER_FORMAT buffer_format = planar444_ ?
+                                                    (ten_bit ? NV_ENC_BUFFER_FORMAT_YUV444_10BIT : NV_ENC_BUFFER_FORMAT_YUV444) :
+                                                    (ten_bit ? NV_ENC_BUFFER_FORMAT_YUV420_10BIT : NV_ENC_BUFFER_FORMAT_NV12);
 
         cu_ = cuda_functions();
         if (cu_ == nullptr) {
@@ -557,6 +568,11 @@ namespace platf::flat_nvenc {
         return rfi_;
       }
 
+      // §FLAT-NVENC-444：探測宣告用，只有建立成功後 nvenc_base 才有值
+      bool gpu_supports_yuv444() const {
+        return enc_ != nullptr && enc_->gpu_yuv444_encode_supported();
+      }
+
       void log_native_once() {
         if (log_enabled_ && !native_logged_ && enc_ != nullptr) {
           native_logged_ = true;
@@ -585,7 +601,8 @@ namespace platf::flat_nvenc {
         error_ = reason_ + (last_detail_.empty() ? std::string {} : ": " + last_detail_);
         if (!logged_) {
           logged_ = true;
-          log_path("ffmpeg", reason_, log_enabled_);
+          // §FLAT-NVENC-444：4:4:4 沒有 FFmpeg 退路，不是 path=ffmpeg
+          log_path(yuv444_ ? "failed" : "ffmpeg", reason_, log_enabled_);
         }
         cleanup();
         return false;
@@ -641,9 +658,9 @@ namespace platf::flat_nvenc {
         }
         target_ = std::move(*target);
 
-        const bool ten_bit = sw_format_ == AV_PIX_FMT_P010;
+        const bool ten_bit = sw_format_ == AV_PIX_FMT_P010 || sw_format_ == AV_PIX_FMT_YUV444P10;
         const width_t width_bytes = static_cast<width_t>(out_w_) * (ten_bit ? 2u : 1u);
-        const auto height_rows = static_cast<width_t>(out_h_) * 3u / 2u;
+        const auto height_rows = planar444_ ? static_cast<width_t>(out_h_) * 3u : static_cast<width_t>(out_h_) * 3u / 2u;
         ctx_scope_t scope {cu_, ctx_};
         if (!scope) {
           last_detail_ = "cuCtxPushCurrent failed";
@@ -662,17 +679,17 @@ namespace platf::flat_nvenc {
           reason_ = "cuda-stream-failed";
           return false;
         }
-        if (cu_->cuGraphicsGLRegisterImage(&y_res_, target_->tex[0], GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY) != CUDA_SUCCESS) {
-          y_res_ = nullptr;
-          last_detail_ = "cuGraphicsGLRegisterImage(Y) failed";
-          reason_ = "cuda-gl-failed";
-          return false;
-        }
-        if (cu_->cuGraphicsGLRegisterImage(&uv_res_, target_->tex[1], GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY) != CUDA_SUCCESS) {
-          uv_res_ = nullptr;
-          last_detail_ = "cuGraphicsGLRegisterImage(UV) failed";
-          reason_ = "cuda-gl-failed";
-          return false;
+        const int planes = planar444_ ? 3 : 2;
+        CUgraphicsResource *plane_resources[3] = {&y_res_, &uv_res_, &v_res_};
+        for (int i = 0; i < planes; ++i) {
+          if (cu_->cuGraphicsGLRegisterImage(plane_resources[i], target_->tex[i], GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY) != CUDA_SUCCESS) {
+            *plane_resources[i] = nullptr;
+            last_detail_ = i == 0 ? "cuGraphicsGLRegisterImage(Y) failed" :
+                            i == 1 ? "cuGraphicsGLRegisterImage(UV) failed" :
+                                     "cuGraphicsGLRegisterImage(V) failed";
+            reason_ = "cuda-gl-failed";
+            return false;
+          }
         }
         return true;
       }
@@ -683,31 +700,37 @@ namespace platf::flat_nvenc {
           set_last_error("cuCtxPushCurrent failed");
           return false;
         }
-        CUgraphicsResource resources[2] = {y_res_, uv_res_};
-        CUresult result = cu_->cuGraphicsMapResources(2, resources, stream_);
+        const int planes = planar444_ ? 3 : 2;
+        CUgraphicsResource resources[3] = {y_res_, uv_res_, v_res_};
+        CUresult result = cu_->cuGraphicsMapResources(planes, resources, stream_);
         if (result != CUDA_SUCCESS) {
           set_last_error("cuGraphicsMapResources failed: " + cuda_error_text(cu_, result));
           return false;
         }
-        CUarray arrays[2] = {nullptr, nullptr};
-        for (int i = 0; i < 2 && result == CUDA_SUCCESS; ++i) {
+        CUarray arrays[3] = {nullptr, nullptr, nullptr};
+        for (int i = 0; i < planes && result == CUDA_SUCCESS; ++i) {
           result = cu_->cuGraphicsSubResourceGetMappedArray(&arrays[i], resources[i], 0, 0);
         }
         const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(sw_format_);
         if (result == CUDA_SUCCESS && desc != nullptr) {
-          for (int i = 0; i < 2 && result == CUDA_SUCCESS; ++i) {
+          for (int i = 0; i < planes && result == CUDA_SUCCESS; ++i) {
             CUDA_MEMCPY2D copy {};
             copy.srcMemoryType = CU_MEMORYTYPE_ARRAY;
             copy.srcArray = arrays[i];
             copy.dstMemoryType = CU_MEMORYTYPE_DEVICE;
-            copy.dstDevice = nv12_ + (i == 1 ? pitch_ * static_cast<size_t>(out_h_) : 0u);
+            copy.dstDevice = nv12_ + pitch_ * static_cast<size_t>(out_h_) * static_cast<size_t>(i);
             copy.dstPitch = pitch_;
-            copy.WidthInBytes = (static_cast<size_t>(out_w_) * desc->comp[i].step) >> (i == 1 ? desc->log2_chroma_w : 0);
-            copy.Height = static_cast<size_t>(out_h_) >> (i == 1 ? desc->log2_chroma_h : 0);
+            if (planar444_) {
+              copy.WidthInBytes = static_cast<size_t>(out_w_) * desc->comp[i].step;
+              copy.Height = static_cast<size_t>(out_h_);
+            } else {
+              copy.WidthInBytes = (static_cast<size_t>(out_w_) * desc->comp[i].step) >> (i == 1 ? desc->log2_chroma_w : 0);
+              copy.Height = static_cast<size_t>(out_h_) >> (i == 1 ? desc->log2_chroma_h : 0);
+            }
             result = cu_->cuMemcpy2DAsync(&copy, stream_);
           }
         }
-        const CUresult unmapped = cu_->cuGraphicsUnmapResources(2, resources, stream_);
+        const CUresult unmapped = cu_->cuGraphicsUnmapResources(planes, resources, stream_);
         if (result == CUDA_SUCCESS) {
           result = unmapped;
         }
@@ -739,6 +762,9 @@ namespace platf::flat_nvenc {
             if (uv_res_ != nullptr && cu_->cuGraphicsUnregisterResource != nullptr) {
               cu_->cuGraphicsUnregisterResource(uv_res_);
             }
+            if (v_res_ != nullptr && cu_->cuGraphicsUnregisterResource != nullptr) {
+              cu_->cuGraphicsUnregisterResource(v_res_);
+            }
             if (nv12_ != 0 && cu_->cuMemFree != nullptr) {
               cu_->cuMemFree(nv12_);
             }
@@ -750,6 +776,7 @@ namespace platf::flat_nvenc {
         }
         y_res_ = nullptr;
         uv_res_ = nullptr;
+        v_res_ = nullptr;
         nv12_ = 0;
         pitch_ = 0;
         stream_ = nullptr;
@@ -789,6 +816,8 @@ namespace platf::flat_nvenc {
       int offset_y_ = 0;
       int chosen_device_ = -1;
       bool rfi_ = false;
+      bool yuv444_ = false;  // §FLAT-NVENC-444：這場要求 4:4:4（沒有 FFmpeg 退路）
+      bool planar444_ = false;  // §FLAT-NVENC-444：實際轉換成三平面
       std::string error_;
       std::string reason_;
       std::string last_detail_;
@@ -801,6 +830,7 @@ namespace platf::flat_nvenc {
       AVPixelFormat sw_format_ = AV_PIX_FMT_NV12;
       CUgraphicsResource y_res_ = nullptr;
       CUgraphicsResource uv_res_ = nullptr;
+      CUgraphicsResource v_res_ = nullptr;
       std::unique_ptr<flat_nvenc_base_t> enc_;
 
       file_t file_;
@@ -824,29 +854,51 @@ namespace platf::flat_nvenc {
     int offset_y,
     const SS_HDR_METADATA *hdr_metadata
   ) {
+    const bool want444 = config.chromaSamplingType == 1;
+    const auto fail_444 = [&](const char *reason) -> std::unique_ptr<platf::encode_device_t> {
+      // §FLAT-NVENC-444：4:4:4 只走原生，不能交回 FFmpeg（client 已照 4:4:4 建解碼器）
+      log_path("failed", reason != nullptr ? reason : "unsupported", config.streamCapture);
+      return nullptr;
+    };
     if (!legacy || config.captureSource != 0 || config.videoFormat < 0 || config.videoFormat > 2) {
+      if (want444) {
+        return fail_444(!legacy ? "no-encode-device" : "capture-source");
+      }
       return legacy;
     }
     auto *av = dynamic_cast<platf::avcodec_encode_device_t *>(legacy.get());
     if (av == nullptr) {
+      if (want444) {
+        return fail_444("capture-not-dmabuf");
+      }
       return legacy;
     }
     // §FLAT-NVENC：H.264 沒有 HDR（FFmpeg 路徑的探測也不開 DYNAMIC_RANGE）；照舊交回 FFmpeg 拒絕。
     if (config.videoFormat == 0 && av->colorspace.colorspace == video::colorspace_e::bt2020) {
+      if (want444) {
+        return fail_444("h264-hdr");
+      }
       return legacy;
     }
 #if defined(SUNSHINE_BUILD_CUDA)
     // NVFBC 給的是 CUDA 陣列、純記憶體擷取走 cuda_ram_t：兩種都不是 dmabuf，這裡讀不到影像，照舊走 FFmpeg
     if (!cuda::is_gl_encode_device(av)) {
+      if (want444) {
+        return fail_444("capture-not-dmabuf");
+      }
       log_path("ffmpeg", "capture-not-dmabuf", config.streamCapture);
       return legacy;
+    }
+#else
+    if (want444) {
+      return fail_444("cuda-unavailable");
     }
 #endif
     ::nvenc::cuda_flat::request_t request;
     request.video_format = config.videoFormat;
     request.bit_depth = static_cast<int>(av->colorspace.bit_depth);
     request.hdr = av->colorspace.colorspace == video::colorspace_e::bt2020;
-    request.yuv444 = config.chromaSamplingType == 1;
+    request.yuv444 = want444;
     request.slices = config.slicesPerFrame > 0;
     request.vbv = true;
     request.force_idr = true;
@@ -860,6 +912,9 @@ namespace platf::flat_nvenc {
 
     const auto decision = ::nvenc::cuda_flat::choose(request, ::nvenc::cuda_flat::implementation_caps());
     if (!decision.native) {
+      if (want444) {
+        return fail_444(decision.reason.c_str());
+      }
       log_path("ffmpeg", decision.reason, config.streamCapture);
       return legacy;
     }
@@ -887,6 +942,12 @@ namespace platf::flat_nvenc {
     return native != nullptr && native->native_rfi();
   }
 
+  // §FLAT-NVENC-444：GPU 能力（NV_ENC_CAPS_SUPPORT_YUV444_ENCODE）給探測宣告用
+  bool gpu_supports_yuv444(const platf::encode_device_t *device) {
+    auto *native = dynamic_cast<const flat_nvenc_device_t *>(device);
+    return native != nullptr && native->gpu_supports_yuv444();
+  }
+
   void log_native_path(platf::encode_device_t *device) {
     if (auto *native = dynamic_cast<flat_nvenc_device_t *>(device)) {
       native->log_native_once();
@@ -895,6 +956,11 @@ namespace platf::flat_nvenc {
 
   void log_ffmpeg_reason(const char *reason, bool enabled) {
     log_path("ffmpeg", reason != nullptr ? reason : "unsupported", enabled);
+  }
+
+  // §FLAT-NVENC-444：4:4:4 不退回 FFmpeg 時的原因
+  void log_failed_reason(const char *reason, bool enabled) {
+    log_path("failed", reason != nullptr ? reason : "unsupported", enabled);
   }
 
 }  // namespace platf::flat_nvenc

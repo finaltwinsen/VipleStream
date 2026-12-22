@@ -19,6 +19,7 @@
 #include "relay_peer_bind.h"
 #include "relay_pending_flows.h"  // §REVIEW-1214 U092#3／#7
 #include "relay_proxy_policy.h"  // §T59
+#include "tunnel_binary_handlers.h"
 #include "relay_tx_queue.h"  // §WS-LOSS-1214
 #include "rtsp.h"
 #include "stun.h"
@@ -38,7 +39,6 @@
 #include <mutex>
 #include <map>
 #include <optional>
-#include <shared_mutex>
 #include <vector>
 
 #ifdef _WIN32
@@ -128,12 +128,8 @@ namespace relay {
     // §REVIEW-1215 R020：allocate_flow 的 callback 承諾逾時也會被呼叫，這裡記下每個 pending 的期限讓主迴圈清掃
     std::map<std::string, std::chrono::steady_clock::time_point> g_pending_allocate_deadlines;
     constexpr auto kAllocateTimeout = std::chrono::seconds(10);
-    std::function<void(const uint8_t *, size_t)> g_tunnel_binary_handler;
-    // §REVIEW-1103：g_tunnel_binary_handler 專用的讀寫鎖。原本在 g_state_mtx 內複製一份、出鎖才呼叫，
-    // TunnelSession 解構時 set_tunnel_binary_handler({}) 不會等正在跑的呼叫 → 對已釋放的 TunnelSession
-    // dispatch（UAF）。改成呼叫期間持共用鎖、換 handler 時持獨占鎖，換完就保證沒有舊的呼叫還在跑。
-    // handler 內不可再呼叫 set_tunnel_binary_handler（會死結）；目前的 TunnelSession::dispatch 不會。
-    std::shared_mutex g_tunnel_handler_mtx;
+    // 每條隧道一格，互不覆蓋（見 tunnel_binary_handlers.h）。移除會等執行中的呼叫結束，TunnelSession 解構後不會再被呼叫。
+    tunnel_binary_handlers_t g_tunnel_binary_handlers;
     std::function<bool(udp_tunnel::Flow)> g_allocated_notify_handler;
     // 每次換 handler（＝有場次登記）加一，由 g_state_mtx 保護；見 deliver_or_buffer_flow
     uint64_t g_notify_handler_gen = 0;
@@ -561,10 +557,9 @@ namespace relay {
   // Binary frames are routed to the tunnel handler here so that binary
   // tunnel data is never dropped even when the relay thread is parked
   // inside a nested loop (e.g. the tcp_tunnel_open handler).
-  // §REVIEW-1103：把 relay 送來的 binary frame 交給目前的 tunnel handler（呼叫期間持共用鎖）
+  // §REVIEW-1103：把 relay 送來的 binary frame 交給每一條登記的隧道
   static void deliver_tunnel_binary(const uint8_t *data, size_t len) {
-    std::shared_lock<std::shared_mutex> l(g_tunnel_handler_mtx);
-    if (g_tunnel_binary_handler) g_tunnel_binary_handler(data, len);
+    g_tunnel_binary_handlers.deliver(data, len);
   }
 
   static std::string ws_recv(Transport &tr) {
@@ -610,7 +605,7 @@ namespace relay {
   // ============================================================
   // Tunnel control plane — public API implementations.
   // The underlying state (g_send_mtx, g_current_transport,
-  // g_state_mtx, g_pending_allocates, g_tunnel_binary_handler)
+  // g_state_mtx, g_pending_allocates, g_tunnel_binary_handlers)
   // is declared at the top of this namespace.
   // ============================================================
 
@@ -1121,9 +1116,12 @@ namespace relay {
     return g_txq.backlog(relay_txq::clock::now());
   }
 
-  void set_tunnel_binary_handler(std::function<void(const uint8_t *, size_t)> cb) {
-    std::unique_lock<std::shared_mutex> l(g_tunnel_handler_mtx);  // §REVIEW-1103：等執行中的呼叫結束
-    g_tunnel_binary_handler = std::move(cb);
+  void add_tunnel_binary_handler(const void *owner, std::function<void(const uint8_t *, size_t)> cb) {
+    g_tunnel_binary_handlers.add(owner, std::move(cb));
+  }
+
+  void remove_tunnel_binary_handler(const void *owner) {
+    g_tunnel_binary_handlers.remove(owner);
   }
 
   // flow 通知是不是來自某次開場宣告過的 peer。有開場宣告清單時，沒在清單上的垃圾不可進暫存，

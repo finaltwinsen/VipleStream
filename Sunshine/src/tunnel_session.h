@@ -143,7 +143,7 @@ namespace tunnel_session {
 
     // UDP-relay carrier state. Only populated when a UDP socket to
     // the relay succeeds; the WS carrier needs no local state beyond
-    // relay::send_tunnel_binary / set_tunnel_binary_handler.
+    // relay::send_tunnel_binary / add_tunnel_binary_handler.
     std::unique_ptr<boost::asio::io_context> _udp_io;
     std::unique_ptr<boost::asio::ip::udp::socket> _udp_sock;
     boost::asio::ip::udp::endpoint _udp_endpoint;

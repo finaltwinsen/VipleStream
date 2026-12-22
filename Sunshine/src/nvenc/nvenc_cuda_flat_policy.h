@@ -3,7 +3,8 @@
  * @brief Linux 平面串流要不要走原生 CUDA NVENC 的純函式選路規則。
  *
  * 逐項比對場次需求與這條路提供的能力，不寫死編碼器或格式名單。回傳第一個缺少的項目當 reason，
- * 呼叫端據此退回 FFmpeg 並印 [VIPLE-FLAT-NVENC]。只依賴標準函式庫（單元測試 test_nvenc_cuda_flat_policy.cpp）。
+ * 呼叫端據此退回 FFmpeg 並印 [VIPLE-FLAT-NVENC]（4:4:4 例外：不退回，由 video.cpp 結束該場）。
+ * 只依賴標準函式庫（單元測試 test_nvenc_cuda_flat_policy.cpp）。
  */
 #pragma once
 
@@ -38,6 +39,7 @@ namespace nvenc::cuda_flat {
     bool bit10 = false;
     bool hdr_metadata = false;
     bool yuv444 = false;
+    bool yuv444_av1 = false;  ///< §FLAT-NVENC-444：AV1 4:4:4（Linux 平面路徑不宣告）
     bool slices = false;
     bool vbv = false;
     bool force_idr = false;
@@ -79,6 +81,9 @@ namespace nvenc::cuda_flat {
     }
     if (req.yuv444 && !caps.yuv444) {
       return fail("yuv444");
+    }
+    if (req.yuv444 && req.video_format == 2 && !caps.yuv444_av1) {
+      return fail("yuv444-av1");
     }
     if (!caps.conversion) {
       return fail("conversion");
@@ -123,7 +128,8 @@ namespace nvenc::cuda_flat {
     c.bit8 = true;
     c.bit10 = true;
     c.hdr_metadata = true;  // §FLAT-NVENC：原生在 IDR 寫入 mastering display／content light SEI 或 AV1 metadata OBU
-    c.yuv444 = false;  // §FLAT-NVENC：轉換只做兩平面 4:2:0；FFmpeg 退回端也不支援 4:4:4，協商前就不能宣告
+    c.yuv444 = true;  // §FLAT-NVENC-444：原生轉換支援三平面 8／10-bit 4:4:4
+    c.yuv444_av1 = false;  // §FLAT-NVENC-444：HEVC 與 H.264 才宣告，AV1 不宣告
     c.slices = true;
     c.vbv = true;
     c.force_idr = true;
@@ -136,6 +142,25 @@ namespace nvenc::cuda_flat {
     c.rfi = true;
     c.conversion = true;
     return c;
+  }
+
+  /// §FLAT-NVENC-444：Linux 平面串流宣告 4:4:4 的條件（純函式，呼叫端另外真的編一張確認）。
+  struct yuv444_declaration_t {
+    int video_format = 0;  ///< 0＝H.264、1＝HEVC、2＝AV1
+    bool capture_native = false;  ///< 擷取方式能走原生（dmabuf → GL／CUDA，不是 NVFBC 或記憶體擷取）
+    bool gpu_yuv444_encode = false;  ///< NV_ENC_CAPS_SUPPORT_YUV444_ENCODE
+    bool native_probe_encoded = false;  ///< 探測真的用原生編碼器編過一張 4:4:4
+  };
+
+  /**
+   * @brief 只有 H.264／HEVC、擷取能走原生、GPU 回報支援、且探測真的編出 4:4:4 才宣告。
+   *        AV1 一律不宣告；舊快取沒有這次的原生 4:4:4 探測也不算支援。
+   */
+  inline bool may_declare_yuv444(const yuv444_declaration_t &in) {
+    if (in.video_format != 0 && in.video_format != 1) {
+      return false;
+    }
+    return in.capture_native && in.gpu_yuv444_encode && in.native_probe_encoded;
   }
 
 }  // namespace nvenc::cuda_flat

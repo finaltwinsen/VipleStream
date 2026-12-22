@@ -659,7 +659,7 @@ QString redactKeyFields(const QString& text)
             // 空白只認同一行的：\s 會越過換行，欄位是空的時候就變成遮掉下一行的時間。
             // 值到下一個 &、引號、空白或角括號為止；已經換過的 <redacted> 以 < 開頭，不會再配到
             QStringLiteral("(?:(?<![A-Za-z0-9_])|(?<=%26)|(?<=%3F))"
-                           "((?:rikeyid|rikey|salt|clientcert|clientchallenge|serverchallengeresp|clientpairingsecret)"
+                           "((?:rikeyid|rikey|salt|clientcert|clientchallenge|serverchallengeresp|clientpairingsecret|viplerelay_tunnels)"
                            "\"?[ \\t]*(?:=|:|%3D)[ \\t]*\"?)"
                            "[^\\s&\"'<>\\\\]+"),
             QRegularExpression::CaseInsensitiveOption);

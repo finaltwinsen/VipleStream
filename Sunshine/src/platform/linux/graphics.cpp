@@ -748,12 +748,15 @@ namespace egl {
    * @return The new RGB texture.
    */
   std::optional<nv12_t> create_target(int width, int height, AVPixelFormat format) {
+    // §FLAT-NVENC-444：4:4:4 是三個全尺寸單通道平面（Y、U、V），4:2:0 維持兩平面
+    const bool planar444 = format == AV_PIX_FMT_YUV444P || format == AV_PIX_FMT_YUV444P10;
+    const std::size_t plane_count = planar444 ? 3 : 2;
     nv12_t nv12 {
       EGL_NO_DISPLAY,
       EGL_NO_IMAGE,
       EGL_NO_IMAGE,
-      gl::tex_t::make(2),
-      gl::frame_buf_t::make(2),
+      gl::tex_t::make(plane_count),
+      gl::frame_buf_t::make(plane_count),
     };
 
     GLint y_format;
@@ -772,22 +775,26 @@ namespace egl {
       return std::nullopt;
     }
 
-    gl::ctx.BindTexture(GL_TEXTURE_2D, nv12->tex[0]);
-    gl::ctx.TexStorage2D(GL_TEXTURE_2D, 1, y_format, width, height);
+    if (planar444) {
+      const GLint chroma_format = fmt_desc->comp[0].depth <= 8 ? GL_R8 : GL_R16;
+      for (std::size_t i = 0; i < plane_count; ++i) {
+        gl::ctx.BindTexture(GL_TEXTURE_2D, nv12->tex[i]);
+        gl::ctx.TexStorage2D(GL_TEXTURE_2D, 1, i == 0 ? y_format : chroma_format, width, height);
+      }
+    } else {
+      gl::ctx.BindTexture(GL_TEXTURE_2D, nv12->tex[0]);
+      gl::ctx.TexStorage2D(GL_TEXTURE_2D, 1, y_format, width, height);
 
-    gl::ctx.BindTexture(GL_TEXTURE_2D, nv12->tex[1]);
-    gl::ctx.TexStorage2D(GL_TEXTURE_2D, 1, uv_format, width >> fmt_desc->log2_chroma_w, height >> fmt_desc->log2_chroma_h);
+      gl::ctx.BindTexture(GL_TEXTURE_2D, nv12->tex[1]);
+      gl::ctx.TexStorage2D(GL_TEXTURE_2D, 1, uv_format, width >> fmt_desc->log2_chroma_w, height >> fmt_desc->log2_chroma_h);
+    }
 
     nv12->buf.bind(std::begin(nv12->tex), std::end(nv12->tex));
 
-    GLenum attachments[] {
-      GL_COLOR_ATTACHMENT0,
-      GL_COLOR_ATTACHMENT1
-    };
-
-    for (int x = 0; x < sizeof(attachments) / sizeof(decltype(attachments[0])); ++x) {
+    for (std::size_t x = 0; x < plane_count; ++x) {
       gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, nv12->buf[x]);
-      gl::ctx.DrawBuffers(1, &attachments[x]);
+      const GLenum attachment = GL_COLOR_ATTACHMENT0 + static_cast<GLenum>(x);
+      gl::ctx.DrawBuffers(1, &attachment);
 
       const float y_black[] = {0.0f, 0.0f, 0.0f, 0.0f};
       const float uv_black[] = {0.5f, 0.5f, 0.5f, 0.5f};
@@ -816,10 +823,14 @@ namespace egl {
 
     program[0].bind(color_matrix);
     program[1].bind(color_matrix);
+    if (planar444) {
+      program_444.bind(color_matrix);
+    }
   }
 
-  std::optional<sws_t> sws_t::make(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex) {
+  std::optional<sws_t> sws_t::make(int in_width, int in_height, int out_width, int out_height, gl::tex_t &&tex, bool planar444) {
     sws_t sws;
+    sws.planar444 = planar444;
 
     sws.serial = std::numeric_limits<std::uint64_t>::max();
 
@@ -922,6 +933,33 @@ namespace egl {
 
       // Y - shader
       sws.program[0] = std::move(program.left());
+
+      if (planar444) {
+#if defined(VIPLE_PORTABLE_ASSETS)
+        const std::string extra_path = portable_asset("/shaders/opengl/Convert444.frag");
+        const char *extra_source = extra_path.c_str();
+#else
+        const char *extra_source = SUNSHINE_SHADERS_DIR "/Convert444.frag";
+#endif
+        const std::string extra_code = file_handler::read_file(extra_source);
+        if (extra_code.empty()) {
+          // 只換了執行檔、沒換 assets 目錄時會走到這裡；空的 shader 編得過，錯誤會變成看不懂的「找不到 uniform」
+          BOOST_LOG(error) << "Shader file missing or empty: "sv << extra_source << " (4:4:4 is not offered)"sv;
+          return std::nullopt;
+        }
+        auto compiled_extra = gl::shader_t::compile(extra_code, GL_FRAGMENT_SHADER);
+        gl_drain_errors;
+        if (compiled_extra.has_right()) {
+          BOOST_LOG(error) << extra_source << ": "sv << compiled_extra.right();
+          return std::nullopt;
+        }
+        auto extra_program = gl::program_t::link(compiled_sources[3].left(), compiled_extra.left());
+        if (extra_program.has_right()) {
+          BOOST_LOG(error) << "GL linker: "sv << extra_program.right();
+          return std::nullopt;
+        }
+        sws.program_444 = std::move(extra_program.left());
+      }
     }
 
     auto loc_width_i = gl::ctx.GetUniformLocation(sws.program[1].handle(), "width_i");
@@ -947,6 +985,15 @@ namespace egl {
       return std::nullopt;
     }
 
+    if (planar444) {
+      auto loc = gl::ctx.GetUniformLocation(sws.program_444.handle(), "chroma_plane");
+      if (loc < 0) {
+        BOOST_LOG(error) << "Couldn't find uniform [chroma_plane]"sv;
+        return std::nullopt;
+      }
+      sws.loc_444_plane = loc;
+    }
+
     sws.color_matrix = std::move(*color_matrix);
 
     sws.tex = std::move(tex);
@@ -956,6 +1003,9 @@ namespace egl {
 
     sws.program[0].bind(sws.color_matrix);
     sws.program[1].bind(sws.color_matrix);
+    if (planar444) {
+      sws.program_444.bind(sws.color_matrix);
+    }
 
     gl::ctx.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
@@ -1005,11 +1055,12 @@ namespace egl {
         return std::nullopt;
     }
 
+    const bool planar444 = format == AV_PIX_FMT_YUV444P || format == AV_PIX_FMT_YUV444P10;
     auto tex = gl::tex_t::make(2);
     gl::ctx.BindTexture(GL_TEXTURE_2D, tex[0]);
     gl::ctx.TexStorage2D(GL_TEXTURE_2D, 1, gl_format, in_width, in_height);
 
-    return make(in_width, in_height, out_width, out_height, std::move(tex));
+    return make(in_width, in_height, out_width, out_height, std::move(tex), planar444);
   }
 
   void sws_t::load_ram(platf::img_t &img) {
@@ -1080,6 +1131,37 @@ namespace egl {
 
   int sws_t::convert(gl::frame_buf_t &fb) {
     gl::ctx.BindTexture(GL_TEXTURE_2D, loaded_texture);
+
+    if (planar444) {
+      // §FLAT-NVENC-444：Y、U、V 三個全尺寸平面各畫一次，矩陣與 range 和 4:2:0 共用
+      gl::ctx.UseProgram(program[0].handle());
+      for (int x = 0; x < 3; ++x) {
+        gl::ctx.BindFramebuffer(GL_FRAMEBUFFER, fb[x]);
+        const GLenum attachment = GL_COLOR_ATTACHMENT0 + static_cast<GLenum>(x);
+        gl::ctx.DrawBuffers(1, &attachment);
+
+#ifndef NDEBUG
+        auto status = gl::ctx.CheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+          BOOST_LOG(error) << "Pass "sv << x << ": CheckFramebufferStatus() --> [0x"sv << util::hex(status).to_string_view() << ']';
+          return -1;
+        }
+#endif
+
+        if (x == 0) {
+          gl::ctx.UseProgram(program[0].handle());
+        } else {
+          gl::ctx.UseProgram(program_444.handle());
+          gl::ctx.Uniform1i(loc_444_plane, x - 1);
+        }
+        gl::ctx.Viewport(offsetX, offsetY, out_width, out_height);
+        gl::ctx.DrawArrays(GL_TRIANGLES, 0, 3);
+      }
+
+      gl::ctx.BindTexture(GL_TEXTURE_2D, 0);
+      gl::ctx.Flush();
+      return 0;
+    }
 
     GLenum attachments[] {
       GL_COLOR_ATTACHMENT0,

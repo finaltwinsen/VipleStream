@@ -71,12 +71,19 @@ namespace relay {
   relay_txq::backlog_t tunnel_backlog();
 
   /**
-   * Register a callback invoked for every inbound WS binary frame.
-   * Runs on the relay thread — the handler must not block.
-   * Pass an empty std::function to clear.
-   * Thread-safe.
+   * Register a callback invoked for every inbound WS binary frame. One slot
+   * per owner: several tunnels can be up at once, and each one filters by its
+   * own flow id and HMAC. Runs on the relay thread — the handler must not
+   * block, and must not add or remove handlers. Thread-safe.
    */
-  void set_tunnel_binary_handler(std::function<void(const uint8_t *, size_t)> cb);
+  void add_tunnel_binary_handler(const void *owner, std::function<void(const uint8_t *, size_t)> cb);
+
+  /**
+   * Drop the owner's callback (other owners keep theirs). Returns only after a
+   * call in progress has finished, so the owner can be destroyed afterwards.
+   * Safe to call twice.
+   */
+  void remove_tunnel_binary_handler(const void *owner);
 
   /**
    * Register a callback invoked when the relay sends a `udp_tunnel_allocated`

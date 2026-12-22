@@ -63,6 +63,9 @@ namespace kwin_vdisplay {
    */
   use_e decide(bool stream_capture, bool no_other_source);
 
+  /// 真的串流時有沒有可能用虛擬螢幕（設定允許而且 KWin 支援）。不看最近有沒有失敗過：那只是暫時的，宣告能力時要用長期成立的條件。
+  bool may_use_for_stream();
+
   /**
    * @brief 取得（必要時建立）虛擬螢幕。
    * @param width,height,hz client 要的模式

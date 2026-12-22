@@ -260,7 +260,7 @@ void RelayTcpTunnel::run() {
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-TUNNEL] TCP tunnel registered (uuid=%s), accepting connections",
-                qPrintable(tunnelUuid));
+                RelayTunnelPeers::logId(tunnelUuid.toStdString()).c_str());
 
     // ===================================================================
     // Main loop: accept multiple sequential RTSP connections

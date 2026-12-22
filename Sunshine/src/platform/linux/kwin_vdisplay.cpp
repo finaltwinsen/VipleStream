@@ -1208,6 +1208,10 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
     return use_e::none;
   }
 
+  bool may_use_for_stream() {
+    return config_allows() && probe_version() != 0;
+  }
+
   std::shared_ptr<lease_t> acquire(int width, int height, double hz, bool allow_create, session_info_t &out_info, const std::function<bool()> &cancelled) {
     if (kscreen_doctor_path().empty()) {
       BOOST_LOG(warning) << "[VIPLE-VDISP] kscreen-doctor not found in PATH; virtual display disabled"sv;
