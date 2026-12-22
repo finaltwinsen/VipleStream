@@ -48,7 +48,7 @@ Devices that cannot install a client can stream in their web browser. This is of
 
 - **Cloudflare Tunnel:** add a hostname to your tunnel with the service `https://<host address>:48019` and turn on **No TLS Verify** (or run cloudflared on the host itself with the service `http://127.0.0.1:48019`). No router port has to be opened.
 - **Reverse proxy or port forwarding:** use your own certificate (*Browser streaming certificate* and *Browser streaming private key* in the web settings).
-- The picture starts over this HTTPS connection and moves to WebRTC (UDP), which has less delay, when the browser can reach the host directly. Forwarding UDP 48019 to the host makes that more likely; it also works without it.
+- The picture starts over this HTTPS connection and moves to WebRTC (UDP), which has less delay, when the browser can reach the host directly. Forwarding UDP 48019 to the host makes that more likely (turning on *UPnP* in the web settings does it for you if your router supports it); it also works without it.
 
 Do not expose port 47990 (the web settings) to the internet; browser streaming does not need it.
 

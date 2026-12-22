@@ -10,6 +10,7 @@
 #include "settings/streamingpreferences.h"
 #include "cli/startstream.h"
 
+#include <QAnimationDriver>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFocusEvent>
@@ -57,7 +58,7 @@ constexpr uint64_t kMinFrameNs = 33000000ull;
 // §VR-SHELL-SMOOTH：捲動期間由 XR 的節拍重畫（smoothTick）；這是節拍沒來時的保險
 constexpr uint64_t kSmoothFallbackNs = 40000000ull;
 constexpr int kSmoothHoldMs = 250;    // 最後一次捲動之後多久才回到一般的重畫間隔
-constexpr int kSmoothFlickMs = 1500;  // 拖動放開之後的滑行
+constexpr int kSmoothFlickMs = 2000;  // 拖動放開之後的滑行（最快 2500 px/s、減速 1500 px/s² ＝約 1.7 秒停）
 constexpr int kMaxPendingTicks = 3;   // GUI 執行緒晚了，最多補畫幾格（同 xrcontext.h 的 kShellQueueMax）
 // §PERF-1113：影片蓋住介面時兩張之間的間隔（見 scheduleRender）
 constexpr uint64_t kCoveredFrameNs = 1000000000ull;
@@ -116,6 +117,12 @@ uint64_t steadyNowNs()
 {
     return static_cast<uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// §VR-SHELL-SMOOTH：自己造的滑鼠事件沒有時間戳，Qt 就算不出拖動的速度，按住拖動清單後放開會當場停住、不滑行
+void stampEvent(QMouseEvent& ev)
+{
+    ev.setTimestamp(steadyNowNs() / 1000000ull);
 }
 
 // 虛擬鍵盤送的是 Win32 VK（xrkeyboard.h）；介面要的是 Qt 的按鍵與文字（US 版面，同鍵盤上印的字）
@@ -261,6 +268,68 @@ private:
     uint64_t m_LastFillNs = 0;
 };
 
+// §VR-SHELL-SMOOTH（2026-12-23）：Qt 內建的動畫計時器約 60 Hz，跟頭盔的顯示格沒有關係。拖動放開後的滑行是動畫，在 144 Hz 上
+// 每 1～3 格才動一次（量到 45% 的顯示格停在同一個位置），看起來一頓一頓。捲動期間改由 smoothTick() 每格推進一次，
+// 時間照顯示時間前進（每格都差一個週期，不受 GUI 執行緒排程的早晚影響）；沒有節拍時照原本的 16 ms。
+class XrShell::ShellAnimationDriver : public QAnimationDriver
+{
+public:
+    ShellAnimationDriver()
+    {
+        m_Timer.setTimerType(Qt::PreciseTimer);
+        m_Timer.setInterval(16);
+        connect(this, &QAnimationDriver::started, &m_Timer, [this]() { m_Timer.start(); });
+        connect(this, &QAnimationDriver::stopped, &m_Timer, [this]() { m_Timer.stop(); });
+        connect(&m_Timer, &QTimer::timeout, this, [this]() {
+            const uint64_t now = steadyNowNs();
+            if (now - m_LastFrameNs > 30000000ull) {
+                m_LastDisplayNs = 0;
+                m_ElapsedNs += now - m_LastWallNs;
+                m_LastWallNs = now;
+                advance();
+            }
+        });
+    }
+
+    void frame(int64_t displayTimeNs)
+    {
+        const uint64_t now = steadyNowNs();
+        m_LastFrameNs = now;
+        if (!isRunning()) {
+            return;
+        }
+        m_ElapsedNs += m_LastDisplayNs != 0
+                           ? static_cast<uint64_t>(std::clamp<int64_t>(displayTimeNs - m_LastDisplayNs, 0, 100000000))
+                           : now - m_LastWallNs;
+        m_LastDisplayNs = displayTimeNs;
+        m_LastWallNs = now;
+        advance();
+    }
+
+    qint64 elapsed() const override
+    {
+        return static_cast<qint64>(m_ElapsedNs / 1000000ull);
+    }
+
+protected:
+    void start() override
+    {
+        if (!isRunning()) {
+            m_ElapsedNs = 0;  // Qt 把這裡的時間當成「從 start() 起算」
+            m_LastWallNs = steadyNowNs();
+            m_LastDisplayNs = 0;
+        }
+        QAnimationDriver::start();
+    }
+
+private:
+    QTimer m_Timer;
+    uint64_t m_ElapsedNs = 0;
+    uint64_t m_LastWallNs = 0;
+    uint64_t m_LastFrameNs = 0;
+    int64_t m_LastDisplayNs = 0;
+};
+
 XrShell::XrShell(QQmlEngine* engine, const Config& config, QObject* parent)
     : QObject(parent),
       m_Engine(engine),
@@ -307,6 +376,11 @@ XrShell::~XrShell()
     prepareExit();
     // §PERF-1113 A31：start() 設的旗標還回去。start() 失敗時 main() 會改載入平面視窗，那裡要用手把導覽
     SdlGamepadKeyNavigation::setSuppressed(false);
+    if (m_AnimDriver != nullptr) {
+        m_AnimDriver->uninstall();  // 還在跑的動畫交還給 Qt 內建的計時器（main() 可能退回平面視窗）
+        delete m_AnimDriver;
+        m_AnimDriver = nullptr;
+    }
     // Qt Quick 的東西要在 GL context 還在的時候拆（render control 要釋放場景圖的 GL 資源）。XR 最後才關（見 shutdownXrForExit）
     if (m_Gl != nullptr && m_Surface != nullptr) {
         m_Gl->makeCurrent(m_Surface);
@@ -421,6 +495,8 @@ bool XrShell::start(QString* error)
     connect(m_Rc, &QQuickRenderControl::sceneChanged, this, [this]() { scheduleRender(true); });
     connect(m_Win, &QQuickWindow::activeFocusItemChanged, this, &XrShell::focusChanged);
 
+    m_AnimDriver = new ShellAnimationDriver();
+    m_AnimDriver->install();
     if (m_Engine->incubationController() == nullptr) {
         m_Incubator = new ShellIncubator();
         m_Engine->setIncubationController(m_Incubator);
@@ -929,6 +1005,9 @@ void XrShell::smoothTick(uint64_t periodNs, int64_t displayTimeNs)
             mouseButton(Qt::LeftButton, false);
         }
     }
+    if (m_AnimDriver != nullptr) {
+        m_AnimDriver->frame(displayTimeNs);
+    }
     if (!m_RenderTimer.isActive() || videoCoversShell()) {
         return;  // 畫面沒有變
     }
@@ -1031,6 +1110,7 @@ void XrShell::pointerMoved(float u, float v)
     }
     m_Pointer = p;
     QMouseEvent ev(QEvent::MouseMove, m_Pointer, m_Pointer, Qt::NoButton, m_Buttons, Qt::NoModifier);
+    stampEvent(ev);
     QCoreApplication::sendEvent(m_Win, &ev);
 }
 
@@ -1058,6 +1138,7 @@ void XrShell::mouseButton(Qt::MouseButton button, bool pressed)
     }
     QMouseEvent ev(pressed ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, m_Pointer, m_Pointer, button, m_Buttons,
                    Qt::NoModifier);
+    stampEvent(ev);
     QCoreApplication::sendEvent(m_Win, &ev);
 #ifdef HAVE_OPENXR
     // 審查 11-21：鍵盤右下的 ✕ 是 XrInput 自己關的，Qt 焦點沒變，focusChanged 看到狀態相同就返回，

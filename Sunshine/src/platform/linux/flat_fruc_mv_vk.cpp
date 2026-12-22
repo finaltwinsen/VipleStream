@@ -728,7 +728,13 @@ namespace platf::flat_mv_vk {
 
       void observe(encode_device_t &dev, img_t &img) {
         frame_missed = false;
-        if (!ok || config::video.flat_fruc_srv_test_suppress || auto_off) {
+        if (!ok || config::video.flat_fruc_srv_test_suppress) {
+          return;
+        }
+        if (auto_off) {
+          // §FRUC-SRV-FPS：停用期間 client 常會改幀率（退回自己補幀時要 40 -> 60），新的預算先記下來，跟 Windows 一樣每張都同步。
+          // 原本要等重新啟用後的下一張才換，停用期間 10 秒行印的是舊預算，重新啟用的第一張也照舊預算算
+          sync_config(dev);
           return;
         }
         const auto t0 = std::chrono::steady_clock::now();

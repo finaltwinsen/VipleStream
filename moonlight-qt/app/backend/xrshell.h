@@ -183,6 +183,8 @@ private:
     } m_TestDrag;
     class ShellIncubator;
     ShellIncubator* m_Incubator = nullptr;
+    class ShellAnimationDriver;
+    ShellAnimationDriver* m_AnimDriver = nullptr;
     // §PERF-1113：沒有 XR session（交給串流）期間有畫面變更被略過；session 回來時要先補畫一張再顯示
     bool m_SkippedWhileHidden = false;
     // §PERF-1113：見 setXrSessionState()；預設 true
