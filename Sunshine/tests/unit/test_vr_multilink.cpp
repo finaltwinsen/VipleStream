@@ -1471,3 +1471,31 @@ TEST(VrMultilinkProbeStrikes, ReplayAponSBlindStartsNoLongerAlwaysSeeZero) {
   EXPECT_EQ(ml::probe_blind_wait_ns(k, true), 32 * s);
   EXPECT_EQ(ml::probe_need_good(k), 8);
 }
+
+// §ML-PHANTOM-LOSS：兩條連線、一條很差時的假缺包（數字取自 2026-12-23 一條丟 80% 的實測）
+TEST(VrMultilinkPhantomLoss, ReorderBetweenLinksIsNotLoss) {
+  const int64_t ms = 1'000'000;
+  ml::phantom_loss_t p;
+  EXPECT_TRUE(p.update(2, 99, 19, 2480, 1000 * ms));
+  EXPECT_TRUE(p.update(2, 97, 43, 1200, 1500 * ms));
+  EXPECT_FALSE(p.update(2, 99, 0, 1200, 1600 * ms)) << "沒有缺包就沒有東西要濾";
+}
+
+TEST(VrMultilinkPhantomLoss, RealLossStillCounts) {
+  const int64_t ms = 1'000'000;
+  ml::phantom_loss_t p;
+  EXPECT_FALSE(p.update(2, 90, 19, 2480, 1000 * ms)) << "兩條都掉";
+  EXPECT_FALSE(p.update(2, -1, 19, 2480, 1100 * ms)) << "送達率不知道";
+  EXPECT_FALSE(p.update(2, 99, 800, 2480, 1200 * ms)) << "缺三成以上：好的那條剛斷，送達率還沒更新";
+  EXPECT_FALSE(p.update(2, 99, 19, 0, 1300 * ms));
+}
+
+TEST(VrMultilinkPhantomLoss, SingleLinkKeepsOldRule) {
+  const int64_t ms = 1'000'000;
+  ml::phantom_loss_t one;
+  EXPECT_FALSE(one.update(1, 99, 19, 2480, 1000 * ms)) << "從來沒有兩條一起送";
+  ml::phantom_loss_t p;
+  EXPECT_TRUE(p.update(2, 99, 19, 2480, 1000 * ms));
+  EXPECT_TRUE(p.update(1, 99, 19, 2480, 2000 * ms)) << "差的那條剛被判沒回應，視窗裡還有它的封包";
+  EXPECT_FALSE(p.update(1, 99, 19, 2480, 2600 * ms)) << "已經只剩一條：缺的就是真的";
+}

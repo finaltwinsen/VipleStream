@@ -306,7 +306,10 @@ namespace quic_server {
       uint32_t winLoss[6] = {};  // 近 6 視窗真實 loss（扣 spurious）
       uint8_t winPos = 0;
       uint64_t availSinceUs = 0;  // §MP-SINGLE-AVAIL 寬限起點
+      uint64_t leftBadUs = 0;  // §Q-SEVERE-ESCAPE：上次因為太糟而離開它的時刻
     };
+    /// §Q-SEVERE-ESCAPE：影像路徑爛掉時的備援（索引；−1＝沒有）。IO 執行緒、持 picoquic 鎖
+    int pickLastResortPath(uint64_t nowUs) const;
     EscSnap _escSnaps[16] {};
     uint64_t _lastEscapeEval = 0;      // 上次評估時刻（500ms 節流）
     int _escapeStreak = 0;             // 連續滿足逃生條件的輪數

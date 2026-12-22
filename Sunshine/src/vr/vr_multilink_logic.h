@@ -298,6 +298,47 @@ namespace vr::multilink {
   };
 
   /**
+   * @brief §ML-PHANTOM-LOSS（2026-12-23）：2D 多連線場次裡，client 回報的「缺包」是不是只是兩條連線的到達順序。
+   *
+   * client 的缺包數＝目前收到的最大序號之前還沒到的封包數，幀一湊齊就把當下的數字送出來。兩條連線送同一份影像、其中一條
+   * 掉得很兇時，那條漏過來的幾個封包會先到，好的那條還在路上的就被算成缺——其實一個都沒掉。實測（一條丟 80%）：好的那條
+   * 10 秒送 13,974 個、收 13,978 個，主機每半秒卻收到 17～25 個缺包，碼率從 44 一路砍到 7.6 Mbps、FEC 升到 50%；
+   * FEC 越高幀越早湊齊，誤算也越多，自己停不下來。
+   *
+   * 判斷：最近有兩條以上在送，而且在送的裡面最好的一條送達率 ≥ k_clean_pct ＝合起來不可能真的缺這麼多，當成沒有丟包。
+   * 送達率約每秒結算一次，好的那條突然斷掉時會慢一秒知道，所以缺到 k_outage_pct 以上的視窗一律當真。
+   * 單一連線、送達率不知道（流量太小）時不介入。呼叫者自己上鎖。
+   */
+  struct phantom_loss_t {
+    static constexpr int k_clean_pct = 97;
+    static constexpr int k_outage_pct = 30;
+    /// 差的那條會在「活著」與「沒回應」之間跳；最近這麼久內有過兩條在送，視窗裡就還有它的封包
+    static constexpr int64_t k_multi_memory_ns = 1'500'000'000;
+
+    /**
+     * @param sending 現在在送影像的連線數
+     * @param best_pct 在送的連線裡最好的送達率（−1＝不知道）
+     * @param lost 這個視窗回報的缺包數
+     * @param sent 同一個視窗送出的封包數（一份，不是各條加總）
+     * @return true＝不是真的丟包
+     */
+    bool update(int sending, int best_pct, int64_t lost, int64_t sent, int64_t now_ns) {
+      if (sending >= 2) {
+        multi_ns_ = now_ns;
+        seen_ = true;
+      }
+      if (lost <= 0 || !seen_ || now_ns - multi_ns_ > k_multi_memory_ns || best_pct < k_clean_pct) {
+        return false;
+      }
+      return sent > 0 && lost * 100 < sent * k_outage_pct;
+    }
+
+  private:
+    int64_t multi_ns_ = 0;
+    bool seen_ = false;
+  };
+
+  /**
    * @brief 一條連線的實際送達率：client 在 PING 回報的累計收到數 ÷ server 的累計送出數，約每秒結算一次。
    *        經路由器的那條連線，host 的網卡永遠送得出去，丟包發生在後面的 Wi-Fi——只有這個數字看得出來。
    *        pct＝-1 表示還不知道（剛建立、剛恢復，或這一秒幾乎沒送）。只在 hub 的接收執行緒呼叫。

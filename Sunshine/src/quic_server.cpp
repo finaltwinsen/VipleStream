@@ -6,6 +6,7 @@
 
 #include "quic_server.h"
 #include "quic_cert_pin.h"  // §REVIEW-1213 H4
+#include "quic_last_resort.h"  // §Q-SEVERE-ESCAPE
 #include "config.h"
 #include "logging.h"
 
@@ -105,6 +106,22 @@ namespace quic_server {
     static constexpr uint8_t kTailscaleUlaPrefix[6] = {0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0};
     const auto *v6 = reinterpret_cast<const struct sockaddr_in6 *>(&addr);
     return std::memcmp(v6->sin6_addr.s6_addr, kTailscaleUlaPrefix, sizeof(kTailscaleUlaPrefix)) == 0;
+  }
+
+  /// §Q-SEVERE-ESCAPE：對端是不是 Tailscale 的位址（IPv4 的 100.64.0.0/10，含 ::ffff: 寫法；或上面的 IPv6 段）
+  static bool isTailscalePeer(const struct sockaddr_storage &addr) {
+    uint32_t v4 = 0;
+    if (addr.ss_family == AF_INET) {
+      v4 = ntohl(reinterpret_cast<const struct sockaddr_in *>(&addr)->sin_addr.s_addr);
+    } else if (addr.ss_family == AF_INET6) {
+      const auto *v6 = reinterpret_cast<const struct sockaddr_in6 *>(&addr);
+      if (!IN6_IS_ADDR_V4MAPPED(&v6->sin6_addr)) {
+        return isTailscaleUlaV6(addr);
+      }
+      std::memcpy(&v4, &v6->sin6_addr.s6_addr[12], sizeof(v4));
+      v4 = ntohl(v4);
+    }
+    return (v4 & 0xFFC00000u) == 0x64400000u;
   }
 
   // ── QuicSession ──────────────────────────────────────────
@@ -478,6 +495,25 @@ namespace quic_server {
                     << " spurious=" << _acctDgSpurious << ")";
     BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-ACCT lost seqs:" << lost;
     BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-ACCT queued-never-acked seqs:" << pending;
+  }
+
+  int QuicSession::pickLastResortPath(uint64_t nowUs) const {
+    quic_last_resort::path_t cand[16];
+    size_t n = 0;
+    for (int i = 0; i < _cnx->nb_paths && n < std::size(cand); i++) {
+      const auto *p = _cnx->path[i];
+      if (p == nullptr || p->first_tuple == nullptr) continue;
+      auto &c = cand[n++];
+      c.index = i;
+      c.current = i == _lastVideoPath;
+      c.usable = (i == 0 || p->first_tuple->challenge_verified) && !p->path_is_demoted && p->nb_retransmit == 0;
+      c.overlay = isTailscalePeer(p->first_tuple->peer_addr);
+      c.rtt_us = p->smoothed_rtt;
+      for (const auto &snap : _escSnaps) {
+        if (snap.used && snap.pathId == p->unique_path_id) c.left_bad_us = snap.leftBadUs;
+      }
+    }
+    return quic_last_resort::pick(std::span<const quic_last_resort::path_t>(cand, n), nowUs);
   }
 
   void QuicSession::drainPendingToQuic() {
@@ -918,6 +954,7 @@ namespace quic_server {
     // override。Fix C（ABR floor-stuck）訊號放寬 streak/冷卻，但不放寬
     // 候選品質與 10s 駐留。
     int escapeCandidate = -1;
+    bool escapeSevere = false;  // §Q-SEVERE-ESCAPE：候選是沒量過的備援，換過去時要一起改兩條的狀態
     if (_cnx->nb_paths > 1) {
       uint64_t nowEsc = picoquic_current_time();
       if (nowEsc - _lastEscapeEval >= 500000) {
@@ -1150,6 +1187,19 @@ namespace quic_server {
                   << "‰ vs " << curLossPm << "‰) streak=" << _escapeStreak
                   << (reeval ? " [abr-distress]" : "");
             }
+          } else if (int resort = -1; quic_last_resort::severe(curLossy, curLossPm) &&
+                                      (_lastPathSwitchTime == 0 || _lastSwitchWasInitial ||
+                                       nowEsc - _lastPathSwitchTime >= 10000000) &&
+                                      (resort = pickLastResortPath(nowEsc)) >= 0) {
+            // §Q-SEVERE-ESCAPE：沒有量得到的好候選，但這條已經爛到不能用——改走備援（規則在 quic_last_resort.h）
+            escapeCandidate = resort;
+            escapeSevere = true;
+            for (int s = 0; s < 16; s++) {
+              if (_escSnaps[s].used && _escSnaps[s].pathId == cur->unique_path_id) _escSnaps[s].leftBadUs = nowEsc;
+            }
+            BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SEVERE-ESCAPE: video path " << _lastVideoPath << " lost " << (curLossPm / 10)
+                               << "% over the last 3 s - moving to standby path " << resort
+                               << " (rtt=" << (_cnx->path[resort]->smoothed_rtt / 1000) << "ms, not measured)";
           } else {
             _escapeStreak = 0;
             _escLastCandidateId = 0;
@@ -1229,6 +1279,13 @@ namespace quic_server {
     // 它、Pass 2 又偏好大 cwin 的當前路徑，sticky 也會把結果黏回去；
     // 唯一出路是評估通過後直接指定。
     if (escapeCandidate >= 0 && escapeCandidate != bestVideoPath) {
+      if (escapeSevere) {
+        // 備援要先設成 available，picoquic 才會從它送；舊的同時設成 backup，否則下一輪選路會把影像帶回去
+        picoquic_set_path_status(_cnx, _cnx->path[escapeCandidate]->unique_path_id, picoquic_path_status_available);
+        if (_lastVideoPath >= 0 && _lastVideoPath < _cnx->nb_paths && _cnx->path[_lastVideoPath]) {
+          picoquic_set_path_status(_cnx, _cnx->path[_lastVideoPath]->unique_path_id, picoquic_path_status_backup);
+        }
+      }
       bestVideoPath = escapeCandidate;
       _lastEscapeSwitch = picoquic_current_time();
       _escapeStreak = 0;

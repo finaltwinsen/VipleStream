@@ -702,6 +702,8 @@ namespace stream {
       std::atomic<int> adaptiveFecPercentage{0};  // 0 = use config default
       std::chrono::steady_clock::time_point lastLossTime;
       int zeroLossStreak{0};
+      ::vr::multilink::phantom_loss_t phantomLoss;  // §ML-PHANTOM-LOSS（abrMutex）
+      std::chrono::steady_clock::time_point phantomLossLog;
       std::chrono::steady_clock::time_point lastFecDecayTime{};  // 2D：上一次回降（握 abrMutex；規則見 desktop_fec.h）
 
       // VipleStream: adaptive bitrate (AIMD) based on client loss reports
@@ -6450,6 +6452,35 @@ namespace stream {
     run_abr_aimd(session, 0, 0, "local-sat");
   }
 
+  /// §ML-PHANTOM-LOSS：2D 多連線場次裡，只是兩條連線到達順序不同造成的「缺包」不算丟包（規則在 vr_multilink_logic.h）。
+  /// 回傳要採用的缺包數。VR 不走這裡：它看的是救不回的幀與比例，差的那條也會被停送。呼叫者持 abrMutex
+  static int without_phantom_loss_locked(session_t *session, int lost, int sent, const char *src) {
+    if (session->vr || !session->vrLinks) {
+      return lost;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const auto q = session->vrLinks->link_quality();
+    int sending = 0;
+    int best = -1;
+    for (int i = 0; i < q.count; ++i) {
+      const auto &l = q.links[(size_t) i];
+      if (l.alive && l.sending) {
+        ++sending;
+        best = std::max(best, l.deliv_pct);
+      }
+    }
+    if (!session->video.phantomLoss.update(sending, best, lost, sent,
+                                           std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count())) {
+      return lost;
+    }
+    if (session->video.phantomLossLog == std::chrono::steady_clock::time_point {} || now - session->video.phantomLossLog >= std::chrono::seconds(10)) {
+      session->video.phantomLossLog = now;
+      BOOST_LOG(info) << "[VIPLE-FEC] ignoring " << lost << " missing packets of " << sent << " (" << src
+                      << "): the links deliver out of step, the best one of " << sending << " delivers " << best << '%';
+    }
+    return 0;
+  }
+
   // §A1-QUIC-TICK-FIX (review batch 2)：零丟包 AIMD tick 共用實作。
   // 原 §ABR-RAMP-TICK v1.5.218 只掛在 ENet 的 IDX_PERIODIC_PING——
   // QUIC-only（ENet 斷線）期間 client 的 periodic ping 改走 QUIC
@@ -6485,6 +6516,7 @@ namespace stream {
       if (residual > 0) {
         int sentWindow = session->video.videoShardsSentAccum.exchange(0);
         if (residual > sentWindow) residual = sentWindow;
+        residual = without_phantom_loss_locked(session, residual, sentWindow, "ping-tick-residual");  // §ML-PHANTOM-LOSS
       } else if (session->video.videoShardsSentAccum.load(std::memory_order_relaxed) > 1000000) {
         session->video.videoShardsSentAccum.exchange(0);
       }
@@ -6538,6 +6570,7 @@ namespace stream {
         }
         count = sentWindow;
       }
+      count = without_phantom_loss_locked(session, count, sentWindow, src);  // §ML-PHANTOM-LOSS
 
       // Feed the same AIMD algorithm as IDX_LOSS_STATS handler
       auto currentFec = session->video.adaptiveFecPercentage.load();
