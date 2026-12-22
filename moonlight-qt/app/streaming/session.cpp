@@ -7725,6 +7725,16 @@ bool Session::startConnectionAsync()
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "Using custom packet size: %d bytes",
                     m_Preferences->packetSize);
+        // §RELAY-UDP-V2：經中繼隧道時，太大的自訂值會讓每一片影像都塞不進隧道封包（理由見 relaystreamplan.h）。
+        // 看 m_UdpTunnel 而不只看 useRelayForStream：隧道建不起來時影像改走直連，不受這個限制。
+        const int relayPacketSize = RelayStreamPlan::tunnelPacketSize(useRelayForStream && m_UdpTunnel != nullptr,
+                                                                      m_StreamConfig.packetSize);
+        if (relayPacketSize != m_StreamConfig.packetSize) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-PKTSIZE] custom video packet size %d is too large for the relay tunnel, using %d",
+                        m_StreamConfig.packetSize, relayPacketSize);
+            m_StreamConfig.packetSize = relayPacketSize;
+        }
     }
     else {
         // Use 1392 byte video packets by default

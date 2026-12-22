@@ -25,6 +25,7 @@
 #include "stun.h"
 #include "thread_scratch.h"
 #include "udp_tunnel.h"
+#include "udp_tunnel_alloc.h"  // §RELAY-UDP-V2
 
 #include <atomic>
 #include <cerrno>
@@ -1204,31 +1205,6 @@ namespace relay {
     }
   }
 
-  // Parse a `udp_tunnel_allocated` JSON message into a Flow. Returns an
-  // invalid Flow (flow_id == 0) if any mandatory field is missing.
-  // Field names follow the relay wire protocol: `relay_udp_host`,
-  // `relay_udp_port`, `role` (not `udp_host`/`udp_port`/`side`).
-  static udp_tunnel::Flow parse_allocated(const std::string &msg) {
-    udp_tunnel::Flow flow;
-    int64_t fid = 0;
-    if (!json_int(msg, "flow_id", fid) || fid <= 0 || fid > 0xFFFF) {
-      return flow;
-    }
-    std::string token_hex = json_str(msg, "token");
-    if (!udp_tunnel::hex_to_token(token_hex, flow.token)) {
-      return flow;
-    }
-    flow.flow_id = static_cast<uint16_t>(fid);
-    flow.relay_udp_host = json_str(msg, "relay_udp_host");
-    int64_t udp_port = 0;
-    if (json_int(msg, "relay_udp_port", udp_port) && udp_port > 0 && udp_port < 65536) {
-      flow.relay_udp_port = static_cast<uint16_t>(udp_port);
-    }
-    flow.remote_uuid = json_str(msg, "remote_uuid");
-    flow.is_side_a = (json_str(msg, "role") == "a");
-    return flow;
-  }
-
   // Dispatch one udp_tunnel_allocated text message received from the relay.
   //
   //  - If `request_id` matches a pending allocate_flow, fire that callback
@@ -1236,9 +1212,14 @@ namespace relay {
   //  - Otherwise, treat it as a role="b" notification and hand it to the
   //    allocated-notify handler. Sunshine uses this to pick up flows
   //    initiated by the connecting Moonlight client so both ends share
-  //    the same flow_id / token.
+  //    the same flow_id (and, for proto 1, the same token).
   static void handle_allocated(const std::string &msg) {
-    udp_tunnel::Flow flow = parse_allocated(msg);
+    // 欄位不合的那一則得到無效的 Flow：等在 request_id 上的呼叫端收到失敗，對方發起的通知則不處理
+    const auto parsed = udp_tunnel::parse_allocated(msg);
+    const udp_tunnel::Flow &flow = parsed.flow;
+    if (parsed.error) {
+      BOOST_LOG(warning) << "[VIPLE-RELAY-UDP2] udp_tunnel_allocated ignored: " << parsed.error;
+    }
 
     std::string request_id = json_str(msg, "request_id");
     if (!request_id.empty()) {
@@ -1253,10 +1234,13 @@ namespace relay {
         g_pending_allocate_deadlines.erase(request_id);  // §REVIEW-1215 R020
       }
       if (cb) {
-        BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << flow.flow_id
-                        << " allocated (peer=" << flow.remote_uuid.substr(0, 12)
-                        << ", udp=" << flow.relay_udp_host << ":" << flow.relay_udp_port
-                        << ", role=" << (flow.is_side_a ? "a" : "b") << ")";
+        if (flow.valid()) {
+          BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << flow.flow_id
+                          << " allocated (peer=" << log_uuid(flow.remote_uuid)
+                          << ", udp=" << loggable_host(flow.relay_udp_host) << ":" << flow.relay_udp_port
+                          << ", role=" << (flow.is_side_a ? "a" : "b")
+                          << ", proto=" << static_cast<int>(flow.proto) << ")";
+        }
         cb(flow);
         return;
       }
@@ -1272,8 +1256,9 @@ namespace relay {
     if (flow.valid()) {
       BOOST_LOG(info) << "[RELAY-TUNNEL] Flow " << flow.flow_id
                       << " notified (peer=" << log_uuid(flow.remote_uuid)
-                      << ", udp=" << flow.relay_udp_host << ":" << flow.relay_udp_port
-                      << ", role=" << (flow.is_side_a ? "a" : "b") << ")";
+                      << ", udp=" << loggable_host(flow.relay_udp_host) << ":" << flow.relay_udp_port
+                      << ", role=" << (flow.is_side_a ? "a" : "b")
+                      << ", proto=" << static_cast<int>(flow.proto) << ")";
       deliver_or_buffer_flow(flow);
     }
   }
@@ -1485,6 +1470,8 @@ namespace relay {
       // 舊版 relay 不認這個欄位，照舊處理。
       std::string regMsg = "{\"type\":\"register\",\"uuid\":\"" + server_uuid +
                            "\",\"role\":\"server\",\"psk_hash\":\"" + psk_hash + "\"";
+      // §RELAY-UDP-V2：宣告看得懂第二版隧道封包；舊的中繼不認這個欄位，照舊配置第一版
+      regMsg += std::string(",\"caps\":[\"") + udp_tunnel::v2::CAP_NAME + "\"]";
       if (!resume_token.empty()) {
         regMsg += ",\"resume_token\":\"" + resume_token + "\"";
       }

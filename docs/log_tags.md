@@ -3112,10 +3112,13 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 [VIPLE-PKTSIZE] video packet size <N> over VPN (<原因>; peer <對端位址>, interface MTU <mtu>)     ← Qt
 [VIPLE-PKTSIZE] video packet size <N> over VPN (<原因>; host <主機位址>, interface MTU <mtu>)     ← Android
 [VIPLE-PKTSIZE] could not check the VPN interface, keeping 1024: <例外訊息>                       ← Android
+[VIPLE-PKTSIZE] custom video packet size <N> is too large for the relay tunnel, using 1392       ← Qt（warning，§RELAY-UDP-V2）
 ```
 
 - 每場串流、路由判定成 VPN 時印一次（Android：目前的網路是 VPN 時）。`N` 是送給 host 之前的影像封包大小（1024 或 1184；開影像加密時
   common-c 會再扣 32）。`interface MTU 0`＝系統沒回報。區網、使用者自訂封包大小時沒有這一行。
+- `too large for the relay tunnel`：使用者自訂的封包大小超過 1392、影像又經中繼的 UDP 隧道時印一次。隧道第二版封包最多 2048 bytes，
+  自訂值超過 2000 時不壓的話 host 會丟掉全部影像（host log 的 `[VIPLE-RELAY-UDP2] ... cannot send`）。直連與隧道建不起來時不壓。
 - 1184 要四個條件都成立：對端是 Tailscale 位址（100.64.0.0/10 或 fd7a:115c:a1e0::/48）、出口介面 MTU ≥ 1280、不走 relay、影像不走 QUIC
   （Android 另外要求封包大小設定 ≥ 1184）。其餘一律 1024，MP-QUIC 場次也是 1024。
 - 原因（Qt）：`VPN with unknown MTU`｜`Tailscale peer, interface MTU unknown`｜`Tailscale peer, interface MTU below 1280`｜
@@ -4696,3 +4699,21 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-RELAY-BIND] declaring relay tunnel peer=<短碼> for /<launch|resume>   (Android，只有 TCP)
 ```
 - 所有 `[VIPLE-RELAY-BIND]` 只印短碼（前綴＋最後 4 碼，例如 `tunnel~3fa9`），不印完整 peer UUID、token 或任何密鑰。
+
+### `[VIPLE-RELAY-UDP2]`：中繼隧道第二版封包（host `Sunshine/src/tunnel_session.cpp`、`relay.cpp`，§RELAY-UDP-V2，2026-12-22 起）
+
+```
+[TUNNEL] flow <id> carrier=UDP_RELAY relay_port=<埠> proto=<1|2>   (info)
+[TUNNEL] flow <id> carrier=WS_RELAY proto=<1|2>   (info)
+[RELAY-TUNNEL] Flow <id> allocated|notified (peer=<短碼>, udp=<host#xxxxxxxx>:<埠>, role=<a|b>, proto=<1|2>)   (info)
+[VIPLE-RELAY-UDP2] udp_tunnel_allocated ignored: <原因>   (warning)
+[VIPLE-RELAY-UDP2] flow <id> dropped <N> replayed or stale and <M> rejected packet(s) from the relay since the last report   (warning)
+[VIPLE-RELAY-UDP2] flow <id> cannot send a <N>-byte payload (limit 2016); dropping such packets   (warning)
+[VIPLE-RELAY-UDP2] flow <id> closed: sent <N>, received <N>, replayed or stale <N>, rejected <N>   (info)
+```
+- `proto=2`：主機、client、中繼三邊都是新版，每個方向各一把金鑰、封包帶序號。有任一邊是舊版就是 `proto=1`，行為與以前相同，也不會有第 5～7 行。
+- `replayed or stale`：HMAC 是對的，但序號收過、或比目前最大序號舊 2048 以上。網路自己偶爾也會複製或大幅延後封包，零星幾個正常；持續增加才要查。
+- `rejected`：寫著這條 flow 的編號，但版本不符、欄位不合法或 HMAC 不符。正常應該是 0。
+- 丟棄那一行第一次馬上印，之後最多每 10 秒一行，數字是上一行之後累積的；整場總數看 `closed` 那一行。`sent` 是用掉的序號數（UDP 與 WebSocket 合計，含送出緩衝滿而丟掉的）。
+- `ignored` 的原因是固定字串：`not a JSON object`｜`bad flow_id`｜`bad token`｜`bad send_token`｜`bad recv_token`｜`send_token equals recv_token`｜`bad role`｜`unsupported proto`，不含收到的內容。
+- `carrier=UDP_RELAY` 原本後面是 `via <中繼位址>:<埠>`，改成只印埠；`[RELAY-TUNNEL] Flow` 的中繼位址改印雜湊（同 `[RELAY] Target`），peer 改印短碼。

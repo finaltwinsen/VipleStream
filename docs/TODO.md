@@ -38,7 +38,7 @@
 
 - **picoquic fork 分開計數純 ACK 逾時** — 現在由 client 在 prepare 前後數待確認清單（`QuicAckOnlyWatch.h`）。下次要動 fork 並重建 Android 程式庫時，改由 picoquic 直接提供；
   server 端 §Q-STICKY-ESCAPE 用同一組含純 ACK 的計數，屆時一起改。
-- **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — UDP side token（要改協定）；舊版 client 沒宣告隧道識別碼，仍走寬鬆規則，等舊版淘汰後再關。
+- **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — 舊版 client 沒宣告隧道識別碼，仍走寬鬆規則；任一端是舊版時 UDP 隧道仍用兩端共用的 token。等舊版淘汰後再關。
 - **`/launch` 立刻回 UnknownNetworkError（LD-020 的另一種模式）** — 原因未定，錯誤行已加 `[VIPLE-HTTP] httpStatus／encrypted／detail`；等 log 帶回這些欄位後才能修。
 
 ### Qt client（Windows／Linux／頭盔）

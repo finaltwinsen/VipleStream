@@ -116,10 +116,23 @@ namespace udp_tunnel {
     return static_cast<uint16_t>((p[0] << 8) | p[1]);
   }
 
+  // Constant-time compare to avoid timing leaks on mismatch.
+  static bool mac_equal(const uint8_t *a, const uint8_t *b) {
+    unsigned diff = 0;
+    for (size_t i = 0; i < HMAC_LEN; ++i) {
+      diff |= static_cast<unsigned>(a[i] ^ b[i]);
+    }
+    return diff == 0;
+  }
+
   void encode_packet(const Flow &flow,
                      uint16_t src_port, uint16_t dst_port,
                      const uint8_t *payload, size_t payload_len,
                      std::vector<uint8_t> &out) {
+    if (flow.proto != 1) {
+      out.clear();
+      return;
+    }
     out.resize(HEADER_LEN + payload_len);
     // magic, flow, src, dst — fill the first 8 bytes.
     out[0] = MAGIC_0;
@@ -144,6 +157,7 @@ namespace udp_tunnel {
                     const uint8_t *data, size_t len,
                     uint16_t &out_src_port, uint16_t &out_dst_port,
                     const uint8_t *&out_payload, size_t &out_payload_len) {
+    if (flow.proto != 1) return false;  // 第二版的 flow 沒有共用 token，不可以拿全 0 的去驗
     if (len < HEADER_LEN) return false;
     if (data[0] != MAGIC_0 || data[1] != MAGIC_1) return false;
 
@@ -158,18 +172,63 @@ namespace udp_tunnel {
     // [VIPLE-PERF] Two-part HMAC avoids per-packet heap allocation.
     uint8_t expected[HMAC_LEN];
     compute_hmac16_2part(flow.token, data, 8, payload, payload_len, expected);
-    // Constant-time compare to avoid timing leaks on mismatch.
-    unsigned diff = 0;
-    for (size_t i = 0; i < HMAC_LEN; ++i) {
-      diff |= static_cast<unsigned>(expected[i] ^ recv_mac[i]);
-    }
-    if (diff != 0) return false;
+    if (!mac_equal(expected, recv_mac)) return false;
 
     out_src_port = src_port;
     out_dst_port = dst_port;
     out_payload = payload;
     out_payload_len = payload_len;
     return true;
+  }
+
+  bool encode_packet_v2(const Flow &flow, uint64_t seq,
+                        uint16_t src_port, uint16_t dst_port,
+                        const uint8_t *payload, size_t payload_len,
+                        std::vector<uint8_t> &out) {
+    if (flow.proto != 2 || seq == 0 || seq > v2::SEQ_MAX ||
+        payload_len > v2::MAX_PAYLOAD_LEN) {
+      out.clear();
+      return false;
+    }
+    out.resize(v2::HEADER_LEN + payload_len);
+    v2::write_header(out.data(), {flow.flow_id, src_port, dst_port, seq});
+    if (payload_len) {
+      std::memcpy(out.data() + v2::HEADER_LEN, payload, payload_len);
+    }
+    compute_hmac16_2part(flow.send_token, out.data(), v2::TAG_OFFSET,
+                         payload, payload_len, out.data() + v2::TAG_OFFSET);
+    return true;
+  }
+
+  parse_e parse_packet_v2(const Flow &flow,
+                          const uint8_t *data, size_t len,
+                          uint64_t &out_seq,
+                          uint16_t &out_src_port, uint16_t &out_dst_port,
+                          const uint8_t *&out_payload, size_t &out_payload_len) {
+    if (flow.proto != 2) return parse_e::not_ours;
+    v2::header_t h;
+    const auto hr = v2::read_header(data, len, h);
+    if (hr == v2::header_result_e::not_v2) {
+      // 第一版格式、但寫著這條 flow 的編號：版本不符要算丟棄；其他的是別條 flow 或雜訊
+      const bool v1_for_us = len >= HEADER_LEN && data[0] == MAGIC_0 && data[1] == MAGIC_1 &&
+                             read_be16(data + 2) == flow.flow_id;
+      return v1_for_us ? parse_e::rejected : parse_e::not_ours;
+    }
+    if (h.flow_id != flow.flow_id) return parse_e::not_ours;
+    if (hr != v2::header_result_e::ok) return parse_e::rejected;
+
+    const uint8_t *payload = data + v2::HEADER_LEN;
+    const size_t payload_len = len - v2::HEADER_LEN;
+    uint8_t expected[HMAC_LEN];
+    compute_hmac16_2part(flow.recv_token, data, v2::TAG_OFFSET, payload, payload_len, expected);
+    if (!mac_equal(expected, data + v2::TAG_OFFSET)) return parse_e::rejected;
+
+    out_seq = h.seq;
+    out_src_port = h.src_port;
+    out_dst_port = h.dst_port;
+    out_payload = payload;
+    out_payload_len = payload_len;
+    return parse_e::ok;
   }
 
   bool hex_to_token(const std::string &hex, std::array<uint8_t, TOKEN_LEN> &out) {

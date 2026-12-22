@@ -11,9 +11,10 @@
  *     etc. hard-wired — can target `127.0.0.1` as its "server address"
  *     and the datagrams land here.
  *   - Outbound datagrams from common-c are encapsulated with the
- *     24-byte VipleStream relay header (magic + flow_id + src/dst
- *     ports + HMAC-SHA256[:16]) and shipped over a single UDP socket
- *     to the relay's tunnel endpoint.
+ *     VipleStream relay header (v1 24 bytes, or §RELAY-UDP-V2 32 bytes
+ *     with per-side keys and a sequence number when both peers and the
+ *     relay support it; see UdpTunnel.h) and shipped over a single UDP
+ *     socket to the relay's tunnel endpoint.
  *   - Inbound tunnel packets are decoded, routed to the proxy socket
  *     that matches their src_port (= server logical port), and sent
  *     back to the originating client ephemeral port on 127.0.0.1.

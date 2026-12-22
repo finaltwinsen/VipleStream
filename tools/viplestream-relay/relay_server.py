@@ -24,6 +24,14 @@ Protocol:
     5. Relay responds with target's last known endpoint (if registered)
     6. Both sides do hole-punching directly (no relay of actual data)
 
+UDP tunnel (streaming data when no direct path works; datagram formats are described above UdpRelayProtocol):
+    - REGISTER may carry "caps": ["udp-side-token-v2"] (§RELAY-UDP-V2). Missing/malformed = legacy peer,
+      unknown strings are ignored.
+    - udp_tunnel_allocate {"target_uuid","request_id"} -> both peers get udp_tunnel_allocated
+      {"flow_id","relay_udp_host","relay_udp_port","role":"a|b","remote_uuid"[,"request_id"]} plus either
+        "token": 32 hex                                     one side is a legacy peer -> v1 'VP' datagrams
+        "proto": 2, "send_token": 32 hex, "recv_token": 32 hex   both sides have the cap -> v2 'VQ' datagrams
+
 Requires: Python 3.7+ (uses asyncio). Optional: websockets (pip install websockets)
 Falls back to built-in asyncio if websockets not available.
 """
@@ -55,15 +63,21 @@ PROXY_PENDING_TTL_S = 120.0       # 沒回應的 http_proxy 記錄保留多久
 SEND_TIMEOUT_S = 5.0              # 轉送給別的 peer 時等它的 TCP 緩衝消化的上限
 MAX_ID_LEN = 128                  # uuid／request_id 等字串欄位的長度上限
 
+# §RELAY-UDP-V2：peer 在 register 宣告的能力。兩端都有才配置 v2 flow（每一側各自的收送金鑰＋序號）
+CAP_UDP_SIDE_TOKEN_V2 = "udp-side-token-v2"
+KNOWN_CAPS = frozenset((CAP_UDP_SIDE_TOKEN_V2,))
+REPLAY_WINDOW = 2048              # 重放視窗大小（序號數）
+DROP_LOG_INTERVAL_S = 30.0        # 同一條 flow 的同一種事件，第一次立刻記，之後最多這麼久記一行
+
 # ============================================================
 # Registry: tracks connected peers and their endpoints
 # ============================================================
 
 class Peer:
     __slots__ = ("uuid", "role", "stun_ip", "stun_port", "nat_type",
-                 "writer", "last_seen", "extra", "udp_flows", "resume_token", "real_ip")
+                 "writer", "last_seen", "extra", "udp_flows", "resume_token", "real_ip", "caps")
 
-    def __init__(self, uuid: str, role: str, writer, real_ip: str = ""):
+    def __init__(self, uuid: str, role: str, writer, real_ip: str = "", caps: frozenset = frozenset()):
         self.uuid = uuid
         self.role = role  # "server" or "client"
         self.stun_ip = ""
@@ -78,6 +92,34 @@ class Peer:
         self.resume_token = os.urandom(16).hex()
         # 對方的真實 IP（在 loopback 反向代理後面時取 CF-Connecting-IP／X-Forwarded-For）。UDP 隧道用來辨認是哪一端。
         self.real_ip = real_ip
+        self.caps = caps  # §RELAY-UDP-V2：KNOWN_CAPS 裡對方有宣告的那些
+
+
+class ReplayWindow:
+    """§RELAY-UDP-V2：滑動視窗擋重放。bitmap 的第 n 個位元＝序號 (highest - n) 收過了。
+
+    只能拿 HMAC 驗過的序號來呼叫，否則偽造的大序號會把視窗推走。"""
+    __slots__ = ("highest", "bitmap")
+    _MASK = (1 << REPLAY_WINDOW) - 1
+
+    def __init__(self):
+        self.highest = 0  # 0＝還沒收過（序號 0 本身不合法）
+        self.bitmap = 0
+
+    def accept(self, seq: int) -> Optional[bool]:
+        """None＝重複或太舊，要丟；True＝比目前最大的還新；False＝晚到但第一次收到。"""
+        ahead = seq - self.highest
+        if ahead > 0:
+            self.bitmap = 1 if ahead >= REPLAY_WINDOW else ((self.bitmap << ahead) | 1) & self._MASK
+            self.highest = seq
+            return True
+        if -ahead >= REPLAY_WINDOW:
+            return None
+        bit = 1 << -ahead
+        if self.bitmap & bit:
+            return None
+        self.bitmap |= bit
+        return False
 
 
 class UdpFlow:
@@ -92,6 +134,9 @@ class UdpFlow:
     pinned endpoint is forwarded to the other side's pinned endpoint (which
     may be a different mode — i.e. UDP↔WS cross-mode routing is supported).
 
+    §RELAY-UDP-V2：proto 2 的 flow 沒有共用 token，每一側各有一把送、一把收的金鑰；哪一側送的由金鑰決定，
+    端點跟著該側最新的有效封包走，不做上面的先到先綁。
+
     Stats track mode combination and byte counters for diagnostic UI.
     """
     __slots__ = ("flow_id", "peer_a_uuid", "peer_b_uuid",
@@ -100,9 +145,11 @@ class UdpFlow:
                  "created_at", "last_active",
                  "bytes_a_to_b", "bytes_b_to_a",
                  "pkts_a_to_b", "pkts_b_to_a",
-                 "rx_a", "rx_b", "fwd_err")
+                 "rx_a", "rx_b", "fwd_err",
+                 "proto", "send_key_a", "recv_key_a", "send_key_b", "recv_key_b",
+                 "window_a", "window_b", "replay_a", "replay_b", "rejected", "_log_at")
 
-    def __init__(self, flow_id: int, peer_a_uuid: str, peer_b_uuid: str, token: bytes):
+    def __init__(self, flow_id: int, peer_a_uuid: str, peer_b_uuid: str, proto: int = 1):
         self.flow_id = flow_id
         self.peer_a_uuid = peer_a_uuid
         self.peer_b_uuid = peer_b_uuid
@@ -112,7 +159,18 @@ class UdpFlow:
         # 之後那一端真的從 UDP 送來、HMAC 正確時可以改綁。
         self.auto_a = False
         self.auto_b = False
-        self.token = token  # 16-byte random, shared by both peers
+        self.proto = proto
+        # v1：16-byte random, shared by both peers
+        self.token = os.urandom(16) if proto == 1 else None
+        # v2：名稱是從 peer 的角度看（send＝它送給 relay、recv＝relay 送給它）
+        keys = [os.urandom(16) if proto == 2 else None for _ in range(4)]
+        self.send_key_a, self.recv_key_a, self.send_key_b, self.recv_key_b = keys
+        self.window_a = ReplayWindow()
+        self.window_b = ReplayWindow()
+        self.replay_a = 0      # v2：從 a 收到、HMAC 正確但重複或太舊而丟掉的
+        self.replay_b = 0
+        self.rejected = 0      # v2：格式、版本或金鑰不對而丟掉的（分不出是哪一側送的）
+        self._log_at: Dict[str, float] = {}
         self.created_at = time.time()
         self.last_active = self.created_at
         self.bytes_a_to_b = 0
@@ -125,6 +183,15 @@ class UdpFlow:
         self.rx_a = 0          # 從 a 收到、HMAC 正確的封包
         self.rx_b = 0
         self.fwd_err = 0       # UDP 轉送丟出例外
+
+    def should_log(self, what: str) -> bool:
+        """同一種事件第一次回 True，之後每 DROP_LOG_INTERVAL_S 秒最多一次。"""
+        now = time.monotonic()
+        last = self._log_at.get(what)
+        if last is not None and now - last < DROP_LOG_INTERVAL_S:
+            return False
+        self._log_at[what] = now
+        return True
 
     @property
     def mode_a(self) -> str:
@@ -141,6 +208,7 @@ class UdpFlow:
     def stats_dict(self) -> dict:
         return {
             "flow_id": self.flow_id,
+            "proto": self.proto,
             "peer_a": self.peer_a_uuid[:8] + "..",
             "peer_b": self.peer_b_uuid[:8] + "..",
             "mode_a": self.mode_a,
@@ -150,6 +218,9 @@ class UdpFlow:
             "bytes_b_to_a": self.bytes_b_to_a,
             "pkts_a_to_b": self.pkts_a_to_b,
             "pkts_b_to_a": self.pkts_b_to_a,
+            "replay_dropped_a": self.replay_a,
+            "replay_dropped_b": self.replay_b,
+            "rejected": self.rejected,
             "age_s": int(time.time() - self.created_at),
             "idle_s": int(time.time() - self.last_active),
         }
@@ -247,14 +318,16 @@ class Registry:
         else:
             raise RuntimeError("No free UDP flow_id (65535 already in use)")
 
-        token = os.urandom(16)
-        flow = UdpFlow(fid, peer_a_uuid, peer_b_uuid, token)
+        # §RELAY-UDP-V2：兩端都宣告才用 v2；有一端是舊版就整條 flow 走 v1，舊端不會收到看不懂的封包
+        peers = (self.peers.get(peer_a_uuid), self.peers.get(peer_b_uuid))
+        proto = 2 if all(p is not None and CAP_UDP_SIDE_TOKEN_V2 in p.caps for p in peers) else 1
+        flow = UdpFlow(fid, peer_a_uuid, peer_b_uuid, proto)
         self.flows[fid] = flow
         for uuid in (peer_a_uuid, peer_b_uuid):
             p = self.peers.get(uuid)
             if p:
                 p.udp_flows.add(fid)
-        logger.info(f"[UDP-TUN] alloc flow={fid} {peer_a_uuid[:8]}..<->{peer_b_uuid[:8]}..")
+        logger.info(f"[UDP-TUN] alloc flow={fid} proto={proto} {peer_a_uuid[:8]}..<->{peer_b_uuid[:8]}..")
         return flow
 
     def _close_flow(self, flow_id: int):
@@ -520,6 +593,13 @@ def _str_field(data: dict, key: str, default: str = "") -> str:
     return v
 
 
+def _parse_caps(value) -> frozenset:
+    """§RELAY-UDP-V2：register 的 caps。不是字串陣列＝當成沒宣告；不認識的字串忽略。"""
+    if not isinstance(value, list) or not all(isinstance(c, str) for c in value):
+        return frozenset()
+    return KNOWN_CAPS.intersection(value)
+
+
 async def _forward(writer, text: str) -> bool:
     """轉送給別的 peer。對方的連線有問題只影響它自己，不能讓送件者這條連線跟著斷。"""
     try:
@@ -580,12 +660,7 @@ async def handle_client(reader, writer, psk: str):
                 if not peer_uuid:
                     # Binary frames before register are rejected.
                     continue
-                flow = _verify_tunnel_packet(payload)
-                if flow is None:
-                    continue
-                _pin_and_forward(flow, payload,
-                                 sender_endpoint=("ws", writer),
-                                 sender_uuid=peer_uuid)
+                _handle_tunnel_packet(payload, ("ws", writer), peer_uuid)
                 continue
             if opcode != 0x1:  # Not Text — unknown/unsupported
                 continue
@@ -656,7 +731,7 @@ async def handle_client(reader, writer, psk: str):
                     logger.warning(f"[AUTH] Failed for {_short(uuid)} from {addr}")
                     break
 
-                peer = Peer(uuid, role, writer, real_ip)
+                peer = Peer(uuid, role, writer, real_ip, _parse_caps(data.get("caps")))
                 if not registry.register(peer, _str_field(data, "resume_token")):
                     # 注意：錯誤訊息不可以含 "registered" 這個子字串——舊版 host（relay.cpp）與 Qt client
                     # （relaylookup.cpp）用子字串判斷註冊成功
@@ -805,7 +880,8 @@ async def handle_client(reader, writer, psk: str):
             elif msg_type == "udp_tunnel_allocate":
                 # Requester asks the relay to mint a UDP tunnel flow between
                 # itself and target_uuid. Both peers receive `udp_tunnel_allocated`
-                # with the same flow_id/token but a "role" marker ("a" or "b").
+                # with the same flow_id but a "role" marker ("a" or "b"), and either the
+                # shared token (v1) or that side's own send/recv token (§RELAY-UDP-V2).
                 target_uuid = _str_field(data, "target_uuid")
                 request_id = _str_field(data, "request_id")
                 if not peer_uuid:
@@ -831,7 +907,6 @@ async def handle_client(reader, writer, psk: str):
                 base = {
                     "type": "udp_tunnel_allocated",
                     "flow_id": flow.flow_id,
-                    "token": flow.token.hex(),
                     "relay_udp_port": UDP_TUNNEL_PORT,
                     "relay_udp_host": UDP_TUNNEL_ADVERTISE_HOST,
                 }
@@ -841,6 +916,13 @@ async def handle_client(reader, writer, psk: str):
                 requester_msg = dict(base, role="a", remote_uuid=target_uuid,
                                      request_id=request_id)
                 target_msg    = dict(base, role="b", remote_uuid=peer_uuid)
+                if flow.proto == 2:
+                    requester_msg.update(proto=2, send_token=flow.send_key_a.hex(),
+                                         recv_token=flow.recv_key_a.hex())
+                    target_msg.update(proto=2, send_token=flow.send_key_b.hex(),
+                                      recv_token=flow.recv_key_b.hex())
+                else:
+                    requester_msg["token"] = target_msg["token"] = flow.token.hex()
                 await ws_send(writer, json.dumps(requester_msg))
                 if not await _forward(target.writer, json.dumps(target_msg)):
                     logger.warning(f"[UDP-TUN] Notify target failed")
@@ -913,7 +995,7 @@ async def handle_client(reader, writer, psk: str):
 # UDP tunnel relay (datagram plane)
 # ============================================================
 #
-# Packet format (network byte order):
+# v1 packet format (network byte order), used when either peer is a legacy build:
 #     [0:2]  magic 'VP' (0x56, 0x50)
 #     [2:4]  flow_id (uint16)
 #     [4:6]  src_port (uint16) — opaque to relay, interpreted by peers
@@ -924,10 +1006,30 @@ async def handle_client(reader, writer, psk: str):
 # Both peers share the same 16-byte token (handed out via WS allocate). The
 # relay verifies HMAC, pins sender address on first-valid-arrival (side a/b),
 # and forwards the packet as-is (token is symmetric → receiver verifies too).
+#
+# v2 packet format (§RELAY-UDP-V2), used when both peers registered "udp-side-token-v2":
+#     [0:2]   magic 'VQ' (0x56, 0x51)
+#     [2]     version = 0x02
+#     [3]     reserved = 0（非 0 就丟）
+#     [4:6]   flow_id (uint16)
+#     [6:8]   src_port (uint16)
+#     [8:10]  dst_port (uint16)
+#     [10:16] seq (uint48) — 每一端每條 flow 一個計數器，從 1 起，UDP 與 WS carrier 共用；0 不合法
+#     [16:32] HMAC-SHA256(key, bytes[0:16] || payload)[:16]
+#     [32:]   payload
+#
+# 每一側各有一把送、一把收的金鑰，彼此不知道對方的：封包屬於哪一側看「哪一把 send key 驗得過」，不看來源位址；
+# 過了重放視窗才轉送，轉送時標頭（含 seq）不變、只用接收側的 recv key 重算 tag。一條 flow 固定一個版本，
+# v2 flow 收到 VP、v1 flow 收到 VQ 都丟（不可降級）。
+#
 # UDP_TUNNEL_PORT / UDP_TUNNEL_ADVERTISE_HOST are set by main() before run.
 
 UDP_TUNNEL_MAGIC = b"VP"
 UDP_TUNNEL_HEADER_LEN = 24  # magic(2) + flow_id(2) + src/dst port(2+2) + hmac(16)
+UDP_TUNNEL_V2_MAGIC = b"VQ"
+UDP_TUNNEL_V2_VERSION = 0x02
+UDP_TUNNEL_V2_HEADER_LEN = 32  # magic(2) + ver(1) + rsv(1) + flow_id(2) + src/dst port(2+2) + seq(6) + hmac(16)
+UDP_TUNNEL_MAX_PACKET = 2048   # 含標頭；兩端的收包緩衝就是這麼大
 UDP_TUNNEL_PORT: int = 9998
 UDP_TUNNEL_ADVERTISE_HOST: str = ""  # what we tell peers to connect to
 
@@ -950,11 +1052,7 @@ class UdpRelayProtocol(asyncio.DatagramProtocol):
         logger.info(f"[UDP-TUN] relay UDP datagram plane listening on {sockname}")
 
     def datagram_received(self, data: bytes, addr):
-        flow = _verify_tunnel_packet(data)
-        if flow is None:
-            return
-        _pin_and_forward(flow, data, sender_endpoint=("udp", addr),
-                         sender_uuid=None)  # identify sender by endpoint match
+        _handle_tunnel_packet(data, ("udp", addr), None)
 
 
 # Shared helpers — used by both UDP plane and WS binary-frame path
@@ -962,13 +1060,104 @@ class UdpRelayProtocol(asyncio.DatagramProtocol):
 UDP_TRANSPORT_REF: Optional[asyncio.DatagramTransport] = None
 
 
+def _handle_tunnel_packet(data: bytes, sender_endpoint: tuple, sender_uuid: Optional[str]):
+    """Entry point for tunnel packets from both carriers.
+
+    sender_endpoint: ("udp", (ip, port)) or ("ws", writer)
+    sender_uuid:     the registered UUID for WS mode; None for UDP
+    """
+    if data[0:2] == UDP_TUNNEL_V2_MAGIC:
+        _handle_v2_packet(data, sender_endpoint, sender_uuid)
+        return
+    flow = _verify_tunnel_packet(data)
+    if flow is not None:
+        _pin_and_forward(flow, data, sender_endpoint=sender_endpoint, sender_uuid=sender_uuid)
+
+
+def _v2_tag(key: bytes, header: bytes, payload: bytes) -> bytes:
+    return hmac.digest(key, header + payload, "sha256")[:16]
+
+
+def _handle_v2_packet(data: bytes, sender_endpoint: tuple, sender_uuid: Optional[str]):
+    """§RELAY-UDP-V2：驗證 → 判斷哪一側 → 重放視窗 → 更新端點 → 換 tag 轉送。"""
+    if len(data) < UDP_TUNNEL_V2_HEADER_LEN:
+        return
+    flow = registry.flows.get(int.from_bytes(data[4:6], "big"))
+    if flow is None:
+        return
+
+    def _reject(why: str):
+        flow.rejected += 1
+        if flow.should_log("reject"):
+            logger.warning(f"[TUN] flow={flow.flow_id} packet rejected ({why}) total={flow.rejected}")
+
+    if flow.proto != 2:
+        return _reject("v2 packet on a v1 flow")
+    seq = int.from_bytes(data[10:16], "big")
+    if data[2] != UDP_TUNNEL_V2_VERSION or data[3] != 0 or seq == 0 or len(data) > UDP_TUNNEL_MAX_PACKET:
+        return _reject("malformed v2 packet")
+
+    header, tag, payload = data[0:16], data[16:32], data[32:]
+    if sender_uuid is not None:
+        # WS：註冊時的 UUID 就是那一側，但一樣要拿得出該側的 send key
+        if sender_uuid == flow.peer_a_uuid:
+            candidates = ("a",)
+        elif sender_uuid == flow.peer_b_uuid:
+            candidates = ("b",)
+        else:
+            return _reject("sender is not a peer of this flow")
+    else:
+        # UDP：由金鑰決定。來源位址只用來猜先試哪一把（少算一次 HMAC），不影響結果
+        candidates = ("b", "a") if flow.endpoint_b == sender_endpoint else ("a", "b")
+    side = None
+    for s in candidates:
+        key = flow.send_key_a if s == "a" else flow.send_key_b
+        if hmac.compare_digest(_v2_tag(key, header, payload), tag):
+            side = s
+            break
+    if side is None:
+        return _reject("bad tag")
+
+    newest = (flow.window_a if side == "a" else flow.window_b).accept(seq)
+    if newest is None:
+        if side == "a":
+            flow.replay_a += 1
+        else:
+            flow.replay_b += 1
+        if flow.should_log("replay " + side):
+            logger.warning(f"[TUN] flow={flow.flow_id} replayed or stale packet dropped from {side} "
+                           f"total={flow.replay_a if side == 'a' else flow.replay_b}")
+        return
+
+    # NAT 換埠、換 carrier 都從這裡跟上。晚到的舊封包照樣轉送，但不能把端點拉回舊位址。
+    cur = flow.endpoint_a if side == "a" else flow.endpoint_b
+    if newest and cur != sender_endpoint:
+        if side == "a":
+            flow.endpoint_a, flow.auto_a = sender_endpoint, False
+        else:
+            flow.endpoint_b, flow.auto_b = sender_endpoint, False
+        # 只記 carrier、不記位址；兩種 carrier 混用時每個封包都可能換，要節流
+        if flow.should_log("endpoint " + side):
+            logger.info(f"[TUN] flow={flow.flow_id} {side} endpoint {cur[0] if cur else '-'} -> "
+                        f"{sender_endpoint[0]} (side key)")
+
+    out_key = flow.recv_key_b if side == "a" else flow.recv_key_a
+    _forward_to_other(flow, side, header + _v2_tag(out_key, header, payload) + payload)
+
+
 def _verify_tunnel_packet(data: bytes) -> Optional["UdpFlow"]:
-    """Parse + HMAC-verify a tunnel packet. Returns the flow or None."""
+    """Parse + HMAC-verify a v1 tunnel packet. Returns the flow or None."""
     if len(data) < UDP_TUNNEL_HEADER_LEN or data[0:2] != UDP_TUNNEL_MAGIC:
         return None
     flow_id = struct.unpack("!H", data[2:4])[0]
     flow = registry.flows.get(flow_id)
     if not flow:
+        return None
+    if flow.proto != 1:
+        # §RELAY-UDP-V2：v2 flow 不收 v1 封包（沒有共用 token，也不可降級）
+        flow.rejected += 1
+        if flow.should_log("reject"):
+            logger.warning(f"[TUN] flow={flow_id} packet rejected (v1 packet on a v2 flow) total={flow.rejected}")
         return None
     recv_hmac = data[8:24]
     payload = data[24:]
@@ -979,9 +1168,18 @@ def _verify_tunnel_packet(data: bytes) -> Optional["UdpFlow"]:
     return flow
 
 
+def _pin(flow: "UdpFlow", which: str, ep: tuple, auto: bool, why: str):
+    if which == "a":
+        flow.endpoint_a, flow.auto_a = ep, auto
+    else:
+        flow.endpoint_b, flow.auto_b = ep, auto
+    label = ep[1] if ep[0] == "udp" else "ws"
+    logger.info(f"[TUN] flow={flow.flow_id} pinned {which}={ep[0]}({label}){' auto' if auto else ''} ({why})")
+
+
 def _pin_and_forward(flow: "UdpFlow", data: bytes,
                      sender_endpoint: tuple, sender_uuid: Optional[str]):
-    """Pin the sender's endpoint to side a/b (if not yet), then forward the
+    """v1 only. Pin the sender's endpoint to side a/b (if not yet), then forward the
     packet to the other side. Supports cross-mode (UDP<->WS) forwarding.
 
     sender_endpoint: ("udp", (ip, port)) or ("ws", writer)
@@ -992,14 +1190,6 @@ def _pin_and_forward(flow: "UdpFlow", data: bytes,
         if ep is None or sender is None:
             return False
         return ep[0] == sender[0] and ep[1] == sender[1]
-
-    def _pin(which: str, ep: tuple, auto: bool, why: str):
-        if which == "a":
-            flow.endpoint_a, flow.auto_a = ep, auto
-        else:
-            flow.endpoint_b, flow.auto_b = ep, auto
-        label = ep[1] if ep[0] == "udp" else "ws"
-        logger.info(f"[TUN] flow={flow.flow_id} pinned {which}={ep[0]}({label}){' auto' if auto else ''} ({why})")
 
     side = None
     if sender_uuid is not None:
@@ -1013,7 +1203,7 @@ def _pin_and_forward(flow: "UdpFlow", data: bytes,
         cur = flow.endpoint_a if side == "a" else flow.endpoint_b
         cur_auto = flow.auto_a if side == "a" else flow.auto_b
         if not _matches(cur, sender_endpoint) or cur_auto:
-            _pin(side, sender_endpoint, False, "ws uuid")
+            _pin(flow, side, sender_endpoint, False, "ws uuid")
     elif flow.endpoint_a is not None and not flow.auto_a and _matches(flow.endpoint_a, sender_endpoint):
         side = "a"
     elif flow.endpoint_b is not None and not flow.auto_b and _matches(flow.endpoint_b, sender_endpoint):
@@ -1033,26 +1223,30 @@ def _pin_and_forward(flow: "UdpFlow", data: bytes,
         ip_b = bool(pb and pb.real_ip and pb.real_ip == src_ip)
         if ip_a != ip_b:
             side = "a" if ip_a else "b"
-            _pin(side, sender_endpoint, False, "source ip")
+            _pin(flow, side, sender_endpoint, False, "source ip")
         elif flow.endpoint_a is None or flow.auto_a and flow.endpoint_b is not None and not flow.auto_b:
             side = "a"
-            _pin(side, sender_endpoint, False, "tofu" if flow.endpoint_a is None else "replaces auto")
+            _pin(flow, side, sender_endpoint, False, "tofu" if flow.endpoint_a is None else "replaces auto")
         elif flow.endpoint_b is None or flow.auto_b:
             side = "b"
-            _pin(side, sender_endpoint, False, "tofu" if flow.endpoint_b is None else "replaces auto")
+            _pin(flow, side, sender_endpoint, False, "tofu" if flow.endpoint_b is None else "replaces auto")
         else:
             # §REVIEW-1215 R085：不修——兩端在同一個公網 IP、其中一端 NAT 換埠時走到這裡，那個方向要等 idle 回收才恢復。
             # 只憑來源 IP 分不出是哪一端；放寬成「拿最新的埠改綁」等於讓任何拿到 token 的人搶走一端，這是 §REVIEW-1213 H23
             # 定下的綁定規則，要改得在線上 relay 用兩台同 NAT 的機器實測。
             return  # both sides pinned by real traffic and sender unknown
 
+    _forward_to_other(flow, side, data)
+
+
+def _forward_to_other(flow: "UdpFlow", side: str, data: bytes):
+    """Forward an accepted packet from `side` to the other side over whatever carrier that side uses."""
     flow.last_active = time.time()
     if side == "a":
         flow.rx_a += 1
     else:
         flow.rx_b += 1
 
-    # 2. Forward to the other side.
     other = flow.endpoint_b if side == "a" else flow.endpoint_a
     if other is None:
         # The other side hasn't sent anything yet, so it's not pinned.
@@ -1066,9 +1260,8 @@ def _pin_and_forward(flow: "UdpFlow", data: bytes,
         other_uuid = flow.peer_b_uuid if side == "a" else flow.peer_a_uuid
         other_peer = registry.lookup(other_uuid) if other_uuid else None
         if other_peer is not None and other_peer.writer is not None:
-            pinned = ("ws", other_peer.writer)
-            _pin("b" if side == "a" else "a", pinned, True, "via registry")
-            other = pinned
+            other = ("ws", other_peer.writer)
+            _pin(flow, "b" if side == "a" else "a", other, True, "via registry")
         else:
             return
     kind, val = other
@@ -1157,7 +1350,8 @@ async def _flow_stats_reporter(interval: float = 10.0):
     while True:
         await asyncio.sleep(interval)
         for fid, f in list(registry.flows.items()):
-            cur = (f.bin_sent, f.bin_dropped, f.rx_a, f.rx_b, f.pkts_a_to_b, f.pkts_b_to_a, f.fwd_err)
+            cur = (f.bin_sent, f.bin_dropped, f.rx_a, f.rx_b, f.pkts_a_to_b, f.pkts_b_to_a, f.fwd_err,
+                   f.replay_a, f.replay_b, f.rejected)
             prev = last.get(fid, (0,) * len(cur))
             last[fid] = cur
             d = [c - p for c, p in zip(cur, prev)]
@@ -1170,7 +1364,8 @@ async def _flow_stats_reporter(interval: float = 10.0):
                 f"[TUN/STATS] flow={fid} {f.mode_label} fwd sent={d_sent} "
                 f"dropped={d_drop} ({pct}%) "
                 f"cum sent={cur[0]} drop={cur[1]} | "
-                f"a->b rx={d[2]} out={d[4]} b->a rx={d[3]} out={d[5]} udp_err={d[6]}"
+                f"a->b rx={d[2]} out={d[4]} b->a rx={d[3]} out={d[5]} udp_err={d[6]} "
+                f"replay a={d[7]} b={d[8]} rejected={d[9]}"
             )
 
 

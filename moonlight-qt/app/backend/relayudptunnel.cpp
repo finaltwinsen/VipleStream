@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QElapsedTimer>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMessageAuthenticationCode>
@@ -310,6 +311,8 @@ void RelayUdpTunnel::run() {
         reg["uuid"] = clientUuid;
         reg["role"] = "client";
         reg["psk_hash"] = pskHash;
+        // §RELAY-UDP-V2：只有配置 UDP flow 的這條連線要宣告；舊 relay 會忽略這個欄位
+        reg["caps"] = QJsonArray{QStringLiteral(VP_UDPTUNNEL_CAP_V2)};
         ws->write(wsFrame(QJsonDocument(reg).toJson(QJsonDocument::Compact)));
         ws->waitForBytesWritten(5000);
         QByteArray registered;
@@ -328,7 +331,8 @@ void RelayUdpTunnel::run() {
         ws->waitForBytesWritten(5000);
     }
 
-    VpTunnelFlow flow = {};
+    VpTunnelEndpoint flow = {};
+    uint16_t flowId = 0;
     QString relayUdpHost;
     uint16_t relayUdpPort = 0;
     {
@@ -347,19 +351,42 @@ void RelayUdpTunnel::run() {
             releaseWs(ws); m_AllocFailed = true; return;
         }
         int fid = o["flow_id"].toInt(0);
-        QByteArray tokenHex = o["token"].toString().toLatin1();
-        if (fid <= 0 || fid > 0xFFFF ||
-            !VpTunnel_hex_to_token(tokenHex.constData(), flow.token)) {
+        // §RELAY-UDP-V2：沒有 proto 欄位＝v1（舊 relay，或 host 沒宣告能力），兩端共用 token；proto 2 是每一側各兩把
+        const int proto = o.contains("proto") ? o["proto"].toInt(0) : 1;
+        auto readToken = [&o](const char *key, uint8_t *out) {
+            const QByteArray hex = o[QLatin1String(key)].toString().toLatin1();
+            return VpTunnel_hex_to_token(hex.constData(), out) != 0;
+        };
+        bool allocOk = fid > 0 && fid <= 0xFFFF;
+        if (allocOk && proto == 2) {
+            uint8_t sendToken[VP_UDPTUNNEL_TOKEN_LEN];
+            uint8_t recvToken[VP_UDPTUNNEL_TOKEN_LEN];
+            allocOk = readToken("send_token", sendToken) && readToken("recv_token", recvToken);
+            if (allocOk) {
+                VpTunnelEndpoint_initV2(&flow, (uint16_t)fid, sendToken, recvToken);
+            }
+        }
+        else if (allocOk && proto == 1) {
+            uint8_t token[VP_UDPTUNNEL_TOKEN_LEN];
+            allocOk = readToken("token", token);
+            if (allocOk) {
+                VpTunnelEndpoint_initV1(&flow, (uint16_t)fid, token);
+            }
+        }
+        else {
+            allocOk = false;
+        }
+        if (!allocOk) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-UDPTUN] malformed allocated payload");
+                        "[VIPLE-UDPTUN] malformed allocated payload (proto=%d)", proto);
             releaseWs(ws); m_AllocFailed = true; return;
         }
-        flow.flow_id = (uint16_t)fid;
+        flowId = (uint16_t)fid;
         relayUdpHost = o["relay_udp_host"].toString();
         relayUdpPort = (uint16_t)o["relay_udp_port"].toInt(0);
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-UDPTUN] flow_id=%u udp=%s:%u",
-                    flow.flow_id, qPrintable(relayUdpHost), relayUdpPort);
+                    "[VIPLE-UDPTUN] flow_id=%u proto=%d udp=%s:%u",
+                    flowId, flow.proto, qPrintable(relayUdpHost), relayUdpPort);
     }
 
     /* ---------- 3. Pick carrier: UDP if the relay has an advertised
@@ -497,8 +524,12 @@ void RelayUdpTunnel::run() {
      * reference because clientPort is learned lazily on the main
      * thread; the mutex `proxy_mtx` guards those reads.
      * -------------------------------------------------------------- */
+    // 隧道封包總長上限 2048（relay 與 host 相同）；標頭 v1 24、v2 32 bytes，所以 payload 上限是 2024／2016，
+    // 影像、音訊、ENet 封包都低於此（使用者自訂的 packetSize 由 session.cpp 用 RelayStreamPlan::tunnelPacketSize 壓過）。
+    // 塞不下的由 encode 回 0 丟掉
     uint8_t rxbuf[2048];
     uint8_t txbuf[2048];
+    quint64 txOversize = 0;
     // §REVIEW-1104：UDP carrier 視訊封包可到 packetSize+40，2048 會截斷；改 64KB，塞不下就丟並只記一次
     uint8_t tunnelRx[65536];
     bool tunnelRxTruncLogged = false;
@@ -515,6 +546,49 @@ void RelayUdpTunnel::run() {
             sendto(ps.fd, (const char *)payload, (int)payloadLen, 0,
                    (sockaddr *)&dst, sizeof(dst));
             return;
+        }
+    };
+
+    // §RELAY-UDP-V2：UDP 與 WS 兩種 carrier 共用的收包處理：依 flow 的版本驗章，v2 再過重放視窗。
+    // 丟棄只在第一次與之後每 500 個記一行。
+    quint64 rxReplayDrops = 0;
+    quint64 rxInvalidDrops = 0;
+    quint64 rxProtoDrops = 0;
+    auto handle_tunnel_packet = [&](const uint8_t *data, size_t len) {
+        uint16_t srcPort = 0, dstPort = 0;
+        const uint8_t *payload = nullptr;
+        size_t payloadLen = 0;
+        quint64 *drops = nullptr;
+        const char *reason = nullptr;
+        switch (VpTunnelEndpoint_parse(&flow, data, len, &srcPort, &dstPort, &payload, &payloadLen)) {
+        case VP_TUNNEL_RX_OK:
+            deliver_to_proxy(srcPort, payload, payloadLen);
+            return;
+        case VP_TUNNEL_RX_NOT_TUNNEL:
+            // Might be a stray text control frame (e.g.
+            // udp_tunnel_closed) — silently ignore.
+            return;
+        case VP_TUNNEL_RX_REPLAY:
+            drops = &rxReplayDrops;
+            reason = "replayed or too old";
+            break;
+        case VP_TUNNEL_RX_WRONG_PROTO:
+            drops = &rxProtoDrops;
+            reason = "wrong packet version";
+            break;
+        case VP_TUNNEL_RX_INVALID:
+            drops = &rxInvalidDrops;
+            reason = "bad header or tag";
+            break;
+        }
+        if (drops == nullptr) {
+            return;
+        }
+        ++*drops;
+        if (*drops == 1 || (*drops % 500) == 0) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-UDPTUN] dropped inbound packet: %s (flow_id=%u proto=%d count=%llu)",
+                        reason, flowId, flow.proto, (unsigned long long)*drops);
         }
     };
 
@@ -629,12 +703,12 @@ void RelayUdpTunnel::run() {
                 // 不處理的話會繼續把封包送往已失效的 flow；收到本 flow 的通知就收尾。
                 const QJsonObject msg = QJsonDocument::fromJson(frame).object();
                 if (msg.value(QStringLiteral("type")).toString() == QLatin1String("udp_tunnel_closed") &&
-                    msg.value(QStringLiteral("flow_id")).toInt(-1) == (int)flow.flow_id) {
+                    msg.value(QStringLiteral("flow_id")).toInt(-1) == (int)flowId) {
                     flowClosed = true;
                     wsKeepaliveLost = true;
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-UDPTUN] relay closed flow_id=%u while streaming over the UDP carrier",
-                                flow.flow_id);
+                                flowId);
                     break;
                 }
             }
@@ -674,9 +748,16 @@ void RelayUdpTunnel::run() {
                                 "[VIPLE-UDPTUN] learned client port %u for server port %u",
                                 clientPort, ps.serverPort);
                 }
-                size_t enc = VpTunnel_encode(&flow, clientPort, ps.serverPort,
-                                             rxbuf, (size_t)n, txbuf, sizeof(txbuf));
-                if (enc > 0) send_carrier(txbuf, enc);
+                size_t enc = VpTunnelEndpoint_encode(&flow, clientPort, ps.serverPort,
+                                                     rxbuf, (size_t)n, txbuf, sizeof(txbuf));
+                if (enc > 0) {
+                    send_carrier(txbuf, enc);
+                }
+                else if (++txOversize == 1 || (txOversize % 500) == 0) {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-UDPTUN] dropped outbound packet: %d bytes does not fit the tunnel packet (count=%llu)",
+                                n, (unsigned long long)txOversize);
+                }
             }
 
             // ----- Inbound (UDP carrier only): tunnel → common-c -----
@@ -707,14 +788,7 @@ void RelayUdpTunnel::run() {
                 if (n > 0 &&
                     from.sin_addr.s_addr == relayAddr.sin_addr.s_addr &&
                     from.sin_port == relayAddr.sin_port) {
-                    uint16_t srcPort = 0, dstPort = 0;
-                    const uint8_t *payload = nullptr;
-                    size_t payloadLen = 0;
-                    if (VpTunnel_parse(&flow, tunnelRx, (size_t)n,
-                                       &srcPort, &dstPort,
-                                       &payload, &payloadLen)) {
-                        deliver_to_proxy(srcPort, payload, payloadLen);
-                    }
+                    handle_tunnel_packet(tunnelRx, (size_t)n);
                 }
             }
         }
@@ -747,19 +821,7 @@ void RelayUdpTunnel::run() {
                 if (frame.isEmpty()) {
                     continue;
                 }
-                uint16_t srcPort = 0, dstPort = 0;
-                const uint8_t *payload = nullptr;
-                size_t payloadLen = 0;
-                if (!VpTunnel_parse(&flow,
-                                    (const uint8_t *)frame.constData(),
-                                    (size_t)frame.size(),
-                                    &srcPort, &dstPort,
-                                    &payload, &payloadLen)) {
-                    // Might be a stray text control frame (e.g.
-                    // udp_tunnel_closed) — silently ignore.
-                    continue;
-                }
-                deliver_to_proxy(srcPort, payload, payloadLen);
+                handle_tunnel_packet((const uint8_t *)frame.constData(), (size_t)frame.size());
             }
             if (wsClosed) {
                 // 對端關了或位元組已經無法對齊：繼續跑只會讓畫面永久凍結。結束這條隧道
@@ -773,15 +835,19 @@ void RelayUdpTunnel::run() {
 
     /* ---------- 6. Teardown ---------- */
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-UDPTUN] closing (flow_id=%u)", flow.flow_id);
+                "[VIPLE-UDPTUN] closing (flow_id=%u proto=%d, inbound drops: replay=%llu invalid=%llu wrong-version=%llu)",
+                flowId, flow.proto, (unsigned long long)rxReplayDrops,
+                (unsigned long long)rxInvalidDrops, (unsigned long long)rxProtoDrops);
 
-    // Best-effort close_flow on the WS (fire and forget)
-    {
+    // Best-effort close_flow on the WS (fire and forget)。stop() 已經把 WS shutdown 時不送：送不出去，而且明文 ws:// 的
+    // waitForBytesWritten 在 shutdown 過的 socket 上會一直空轉、不理逾時，解構時的 wait() 就永遠等不到（relay 看到 WS 斷線自己會關 flow）。
+    // 其他情況也只 flush 不等，免得 stop() 剛好在這時進來。
+    if (!m_Stop.load()) {
         QJsonObject msg;
         msg["type"] = "udp_tunnel_close";
-        msg["flow_id"] = (int)flow.flow_id;
+        msg["flow_id"] = (int)flowId;
         ws->write(wsFrame(QJsonDocument(msg).toJson(QJsonDocument::Compact)));
-        ws->waitForBytesWritten(1000);
+        ws->flush();
     }
 
     for (auto &ps : proxies) {

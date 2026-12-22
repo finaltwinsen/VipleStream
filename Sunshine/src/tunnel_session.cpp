@@ -90,6 +90,15 @@ namespace tunnel_session {
     stop();
     if (!flow.valid()) return false;
     _flow = flow;
+    // §RELAY-UDP-V2：新的 flow 是新的金鑰，序號與視窗從頭開始（要在掛 WS handler 之前，掛上去就可能收到封包）
+    _tx_seq.reset();
+    _tx_oversize_logged.store(false);
+    {
+      std::lock_guard<std::mutex> l(_rx_mtx);
+      _rx_window.reset();
+      _rx_drops = {};
+      _rx_accepted = 0;
+    }
 
     // Always install the WS binary handler; for UDP_RELAY this acts
     // as a backup so the peer can still reach us via WS if its UDP
@@ -128,9 +137,9 @@ namespace tunnel_session {
         _udp_thread = std::thread([this] { udp_recv_loop(); });
         _carrier.store(udp_tunnel::Carrier::UDP_RELAY);
         BOOST_LOG(info) << "[TUNNEL] flow " << _flow.flow_id
-                        << " carrier=UDP_RELAY via "
-                        << _flow.relay_udp_host << ":"
-                        << _flow.relay_udp_port;
+                        << " carrier=UDP_RELAY relay_port="
+                        << _flow.relay_udp_port
+                        << " proto=" << static_cast<int>(_flow.proto);
         return true;
       } catch (const std::exception &e) {
         BOOST_LOG(warning) << "[TUNNEL] UDP carrier failed, falling back "
@@ -158,7 +167,7 @@ namespace tunnel_session {
 
     _carrier.store(udp_tunnel::Carrier::WS_RELAY);
     BOOST_LOG(info) << "[TUNNEL] flow " << _flow.flow_id
-                    << " carrier=WS_RELAY";
+                    << " carrier=WS_RELAY proto=" << static_cast<int>(_flow.proto);
     return true;
   }
 
@@ -204,6 +213,12 @@ namespace tunnel_session {
     _udp_io.reset();
 
     if (_flow.valid()) {
+      if (_flow.proto == 2) {
+        std::lock_guard<std::mutex> l(_rx_mtx);
+        BOOST_LOG(info) << "[VIPLE-RELAY-UDP2] flow " << _flow.flow_id << " closed: sent " << _tx_seq.last()
+                        << ", received " << _rx_accepted << ", replayed or stale " << _rx_drops.replayed_total()
+                        << ", rejected " << _rx_drops.rejected_total();
+      }
       relay::close_flow(_flow.flow_id);
       _flow = {};
     }
@@ -319,8 +334,19 @@ namespace tunnel_session {
     // MinGW 上執行緒結束時 use-after-free，改用 util::thread_scratch（見 src/thread_scratch.h）
     struct tunnel_send_buf_tag;
     auto &buf = util::thread_scratch<std::vector<uint8_t>, tunnel_send_buf_tag>();
-    udp_tunnel::encode_packet(_flow, src_port, dst_port,
-                              payload, len, buf);
+    if (_flow.proto == 2) {
+      // §RELAY-UDP-V2：這一包後面不管走 UDP、等可寫後重送、或改走 WS，都是同一個序號（對方最多收到一次）
+      if (!udp_tunnel::encode_packet_v2(_flow, _tx_seq.next(), src_port, dst_port, payload, len, buf)) {
+        if (!_tx_oversize_logged.exchange(true)) {
+          BOOST_LOG(warning) << "[VIPLE-RELAY-UDP2] flow " << _flow.flow_id << " cannot send a " << len
+                             << "-byte payload (limit " << udp_tunnel::v2::MAX_PAYLOAD_LEN << "); dropping such packets";
+        }
+        return false;
+      }
+    } else {
+      udp_tunnel::encode_packet(_flow, src_port, dst_port,
+                                payload, len, buf);
+    }
     _tx_bytes.fetch_add(buf.size(), std::memory_order_relaxed);  // §RELAY-WS-RATE
 
     if (c == udp_tunnel::Carrier::UDP_RELAY) {
@@ -428,6 +454,20 @@ namespace tunnel_session {
     }
   }
 
+  // §RELAY-UDP-V2：第一次丟馬上印一行，之後最多每 10 秒一行
+  void TunnelSession::note_rx_drop(bool replay) {
+    udp_tunnel::v2::rx_drop_stats_t::report_t report;
+    {
+      std::lock_guard<std::mutex> l(_rx_mtx);
+      report = _rx_drops.note(replay, std::chrono::steady_clock::now());
+    }
+    if (report.should_log) {
+      BOOST_LOG(warning) << "[VIPLE-RELAY-UDP2] flow " << _flow.flow_id << " dropped " << report.replayed
+                         << " replayed or stale and " << report.rejected
+                         << " rejected packet(s) from the relay since the last report";
+    }
+  }
+
   void TunnelSession::dispatch(const uint8_t *data, size_t len) {
     if (!_flow.valid()) return;
 
@@ -435,9 +475,29 @@ namespace tunnel_session {
     uint16_t dst_port = 0;
     const uint8_t *payload = nullptr;
     size_t payload_len = 0;
-    if (!udp_tunnel::parse_packet(_flow, data, len,
-                                  src_port, dst_port,
-                                  payload, payload_len)) {
+    if (_flow.proto == 2) {
+      std::uint64_t seq = 0;
+      const auto r = udp_tunnel::parse_packet_v2(_flow, data, len, seq,
+                                                 src_port, dst_port,
+                                                 payload, payload_len);
+      if (r == udp_tunnel::parse_e::not_ours) return;
+      if (r != udp_tunnel::parse_e::ok) {
+        note_rx_drop(false);
+        return;
+      }
+      bool fresh = false;
+      {
+        std::lock_guard<std::mutex> l(_rx_mtx);
+        fresh = _rx_window.accept(seq);
+        if (fresh) ++_rx_accepted;
+      }
+      if (!fresh) {
+        note_rx_drop(true);
+        return;
+      }
+    } else if (!udp_tunnel::parse_packet(_flow, data, len,
+                                         src_port, dst_port,
+                                         payload, payload_len)) {
       return;  // magic/flow/HMAC mismatch — silent drop
     }
 

@@ -1,6 +1,7 @@
 // §REVIEW-1213 RELAY-PORTS／§RELAY-WS-RATE：backend/relaystreamplan.h 的單元測試（純邏輯，不依賴 Qt／SDL）。
 //   pwsh moonlight-qt\tests\relay_stream_plan\run_tests.ps1
 #include "../../app/backend/relaystreamplan.h"
+#include "../../moonlight-common-c/moonlight-common-c/src/UdpTunnel.h"
 
 #include <cstdio>
 
@@ -76,8 +77,37 @@ static void testTunnelBitrate()
     CHECK(b.sdpKbps == 1500 && b.maxKbps == 1500);
 }
 
+static void testTunnelPacketSize()
+{
+    using namespace RelayStreamPlan;
+    // 沒有經隧道：不動使用者的值
+    CHECK(tunnelPacketSize(false, 2048) == 2048);
+    CHECK(tunnelPacketSize(false, 4096) == 4096);
+    // 經隧道：超過 1392 才壓，比較小的照舊
+    CHECK(tunnelPacketSize(true, 1024) == 1024);
+    CHECK(tunnelPacketSize(true, 1392) == 1392);
+    CHECK(tunnelPacketSize(true, 1393) == 1392);
+    CHECK(tunnelPacketSize(true, 2048) == 1392);
+    CHECK(tunnelPacketSize(true, 4096) == 1392);
+    // common-c 往下取到 16 的倍數，不會再變小
+    static_assert(kMaxTunnelPacketSize % 16 == 0, "must survive the round-down in common-c");
+    // CLI 與 host 收得下的每一個值（1024～4096），影像一片（＋16 RTP）加第二版標頭都放得進 2048，連 IPv4／UDP 標頭不超過 1500
+    const int kTunnelMax = 2048, kRtp = 16, kIpUdp = 28;
+    int tooBig = 0, fragmented = 0;
+    for (int size = 1024; size <= 4096; size++) {
+        const int onWire = tunnelPacketSize(true, size) + kRtp + static_cast<int>(VP_UDPTUNNEL_V2_HEADER_LEN);
+        tooBig += onWire > kTunnelMax;
+        fragmented += onWire + kIpUdp > 1500;
+    }
+    CHECK(tooBig == 0);
+    CHECK(fragmented == 0);
+    // 對照：不壓的話 2048 塞不下（這就是要壓的原因）
+    static_assert(2048 + kRtp + static_cast<int>(VP_UDPTUNNEL_V2_HEADER_LEN) > kTunnelMax, "2048 does not fit unclamped");
+}
+
 int main()
 {
+    testTunnelPacketSize();
     testParse();
     testPorts();
     testTunnelBitrate();

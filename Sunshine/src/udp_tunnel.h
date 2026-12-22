@@ -14,7 +14,11 @@
  *    control WS already works (e.g. through Cloudflare Tunnel) but carries
  *    the TCP head-of-line-blocking cost.
  *
- * Both carriers share the same 24-byte authenticated header:
+ * Both carriers share the same authenticated header. There are two versions; the
+ * relay picks one per flow and they are never mixed on the same flow. Version 2
+ * (magic 'VQ', 32-byte header, one key per direction, sequence number) is
+ * described in udp_tunnel_v2.h. Version 1, still used when the relay or the
+ * other peer is older:
  *
  *     offset 0 : magic 'VP'           (2 bytes)
  *     offset 2 : flow_id              (uint16, big-endian)
@@ -37,6 +41,8 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+
+#include "udp_tunnel_v2.h"
 
 namespace udp_tunnel {
 
@@ -79,12 +85,16 @@ namespace udp_tunnel {
   /**
    * One allocated tunnel flow between this Sunshine server and a specific
    * remote peer (client UUID). Populated when the relay responds to an
-   * `udp_tunnel_allocate` request. The `token` is a shared secret used to
-   * authenticate every tunnel datagram.
+   * `udp_tunnel_allocate` request. In version 1 `token` is a secret shared by
+   * both peers; in version 2 (§RELAY-UDP-V2) this side signs with `send_token`
+   * and verifies with `recv_token`, and `token` stays all-zero.
    */
   struct Flow {
     uint16_t flow_id = 0;                         // relay-assigned, 1..65535
-    std::array<uint8_t, TOKEN_LEN> token{};       // HMAC key
+    uint8_t proto = 1;                            // packet version of this flow: 1 or 2
+    std::array<uint8_t, TOKEN_LEN> token{};       // proto 1: HMAC key
+    std::array<uint8_t, TOKEN_LEN> send_token{};  // proto 2: this side -> relay
+    std::array<uint8_t, TOKEN_LEN> recv_token{};  // proto 2: relay -> this side
     std::string relay_udp_host;                   // resolved by caller
     uint16_t relay_udp_port = 0;
     std::string remote_uuid;                      // peer on the other side
@@ -102,8 +112,8 @@ namespace udp_tunnel {
                       uint8_t out[HMAC_LEN]);
 
   /**
-   * Build one tunnel packet: [header][payload]. `out` is resized to
-   * HEADER_LEN + payload_len bytes.
+   * Build one version 1 tunnel packet: [header][payload]. `out` is resized to
+   * HEADER_LEN + payload_len bytes (left empty if the flow is not version 1).
    */
   void encode_packet(const Flow &flow,
                      uint16_t src_port, uint16_t dst_port,
@@ -122,6 +132,31 @@ namespace udp_tunnel {
                     const uint8_t *data, size_t len,
                     uint16_t &out_src_port, uint16_t &out_dst_port,
                     const uint8_t *&out_payload, size_t &out_payload_len);
+
+  /**
+   * §RELAY-UDP-V2：第二版封包（格式見 udp_tunnel_v2.h），用 flow.send_token 簽。
+   * flow 不是第二版、seq 不合法（0 或超過 48 位元）、或總長超過 v2::MAX_PACKET_LEN 時回 false，out 清空。
+   */
+  bool encode_packet_v2(const Flow &flow, uint64_t seq,
+                        uint16_t src_port, uint16_t dst_port,
+                        const uint8_t *payload, size_t payload_len,
+                        std::vector<uint8_t> &out);
+
+  enum class parse_e {
+    ok,
+    not_ours,  // 別條 flow 的（WebSocket 載體會把每個封包交給每條隧道），不算丟棄
+    rejected,  // 這條 flow 的，但版本不符、欄位不合法或 HMAC 不符
+  };
+
+  /**
+   * §RELAY-UDP-V2：驗第二版封包（flow.recv_token）。只有 ok 時才填 out 參數。
+   * 這裡不看重放：呼叫端拿 out_seq 去過 v2::replay_window_t。out_payload 指向輸入緩衝。
+   */
+  parse_e parse_packet_v2(const Flow &flow,
+                          const uint8_t *data, size_t len,
+                          uint64_t &out_seq,
+                          uint16_t &out_src_port, uint16_t &out_dst_port,
+                          const uint8_t *&out_payload, size_t &out_payload_len);
 
   /**
    * Convenience helpers to convert between the hex token used on the WS

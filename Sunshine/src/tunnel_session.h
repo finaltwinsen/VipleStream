@@ -14,9 +14,10 @@
  * streams. Stream code calls `send(src, dst, payload, len)` to emit a
  * datagram and registers per-logical-port handlers to receive.
  *
- * All tunnel packets use the wire format defined in `udp_tunnel.h`:
- * a 24-byte header (magic + flow_id + src/dst ports + HMAC-SHA256[:16])
- * followed by the opaque payload bytes.
+ * All tunnel packets use the wire format defined in `udp_tunnel.h`
+ * (version 1, 24-byte header) or `udp_tunnel_v2.h` (version 2, 32-byte
+ * header with a sequence number), followed by the opaque payload bytes.
+ * The flow's `proto` fixes the version for the whole session.
  */
 #pragma once
 
@@ -136,10 +137,20 @@ namespace tunnel_session {
     void udp_recv_loop();
     void dispatch(const uint8_t *data, size_t len);
     void bridge_recv_loop();
+    void note_rx_drop(bool replay);
 
     udp_tunnel::Flow _flow;
     std::atomic<udp_tunnel::Carrier> _carrier{udp_tunnel::Carrier::NONE};
     std::atomic<std::uint64_t> _tx_bytes{0};  // §RELAY-WS-RATE
+
+    // §RELAY-UDP-V2：送出序號（兩種載體共用）與接收端的重放視窗。UDP 接收執行緒與 relay 的 WS 執行緒會同時收，
+    // 視窗與丟棄計數由 _rx_mtx 保護（HMAC 在鎖外驗）。
+    udp_tunnel::v2::seq_counter_t _tx_seq;
+    std::mutex _rx_mtx;
+    udp_tunnel::v2::replay_window_t _rx_window;
+    udp_tunnel::v2::rx_drop_stats_t _rx_drops;
+    std::uint64_t _rx_accepted = 0;
+    std::atomic<bool> _tx_oversize_logged{false};
 
     // UDP-relay carrier state. Only populated when a UDP socket to
     // the relay succeeds; the WS carrier needs no local state beyond

@@ -10,6 +10,10 @@
 // 碼率：client 到中繼這一段走 WebSocket（TCP）時，塞車不會掉封包、是整段排隊再整批丟，撐得住多少要看那條線。以前整場固定壓在
 // 1500 kbps；現在那只是起跑值，host 照實測的排隊時間與丟包往上調到使用者要的碼率（Sunshine/src/relay_tunnel_rate.h）。
 // 舊的 host 不認得上限、只看起跑值，整場停在 1500，跟以前一樣。走 UDP 時只送使用者要的碼率，交給一般的自適應碼率。
+//
+// 影像封包大小（§RELAY-UDP-V2）：第二版隧道封包連標頭最多 2048 bytes，影像一片在隧道裡佔 packetSize＋16（RTP 標頭；開影像
+// 加密時 packetSize 先扣 32 再加 32 的前綴，總數相同）。使用者自訂的 packetSize 超過 2000 就塞不下，host 會把每一片影像都丟掉、
+// 只剩聲音。所以經隧道時壓到預設的 1392，加上隧道標頭與 IP／UDP 標頭也還在 1500 以內，不會分片。
 
 #include <cstdint>
 #include <string>
@@ -24,6 +28,14 @@ constexpr int kControlOffset = 10;
 constexpr int kAudioOffset = 11;
 
 constexpr int kWsTunnelStartKbps = 1500;  // 與 host 的 relay_tunnel_rate::k_start_kbps 一致
+
+constexpr int kMaxTunnelPacketSize = 1392;  // 與沒有自訂時的預設值相同；是 16 的倍數（common-c 會往下取整）
+
+// 影像經中繼隧道時實際要用的 packetSize；沒有經隧道就照使用者設定的
+inline int tunnelPacketSize(bool viaTunnel, int wantedPacketSize)
+{
+    return viaTunnel && wantedPacketSize > kMaxTunnelPacketSize ? kMaxTunnelPacketSize : wantedPacketSize;
+}
 
 struct Ports {
     uint16_t rtsp = 0;
