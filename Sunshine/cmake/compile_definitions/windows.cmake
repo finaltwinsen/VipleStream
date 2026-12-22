@@ -165,6 +165,8 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/fs_picker.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/browser_firewall.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/browser_firewall.cpp"
         "${CMAKE_SOURCE_DIR}/src/fs_picker.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/steam_scanner.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/steam_scanner.cpp"

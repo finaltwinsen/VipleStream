@@ -815,6 +815,11 @@ namespace relay {
   static local_http_result_t local_http_get(const std::string &path, const std::string &relayClientUuid,
                                             int timeoutMs, const std::function<bool()> &stopping) {
     local_http_result_t out;
+    if (!http::local_http_listening) {
+      out.status = 502;
+      out.body = "local server is still starting";
+      return out;
+    }
     uint16_t localPort = net::map_port(0);
     SOCKET localSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (localSock == INVALID_SOCKET) {

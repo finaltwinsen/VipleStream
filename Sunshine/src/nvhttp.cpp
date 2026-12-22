@@ -43,8 +43,11 @@
 #endif
 
 // local includes
+#include "browser_policy.h"
+#include "browser_stream.h"
 #include "config.h"
 #include "display_device.h"
+#include "exclusive_listener.h"
 #include "file_handler.h"
 #include "file_transfer.h"
 #include "media_share.h"  // §VR-PLAYER（V3）
@@ -53,6 +56,7 @@
 #include "httpcommon.h"
 #include "logging.h"
 #include "network.h"
+#include "stream.h"  // §BROWSER：set_browser_bitrate
 #include "nvhttp.h"
 #include "platform/common.h"
 #if defined(__linux__)
@@ -214,8 +218,8 @@ namespace nvhttp {
     }
   };
 
-  using https_server_t = SunshineHTTPSServer;
-  using http_server_t = SimpleWeb::Server<SimpleWeb::HTTP>;
+  using https_server_t = net::exclusive_server_t<SunshineHTTPSServer>;
+  using http_server_t = net::exclusive_server_t<SimpleWeb::Server<SimpleWeb::HTTP>>;
 
   struct conf_intern_t {
     std::string servercert;
@@ -328,14 +332,23 @@ namespace nvhttp {
     return false;
   }
 
+  static bool is_browser_gateway_request(const req_http_t &request);
+
   std::string caller_uuid_for(const req_http_t &request) {
     // HTTP listener has no client certificate (relay localhost path or pair handshake).
+    // §BROWSER：瀏覽器閘道的身分固定，不在配對清單裡（所以永遠不是 admin）；owner／takeover 規則與一般裝置相同。
+    if (is_browser_gateway_request(request)) {
+      return std::string {browser_policy::k_client_uuid};
+    }
     // §RELAY-AUTH：relay 代理驗過簽章的請求，身分就是簽章對到的配對裝置（owner／takeover 規則與直連相同）。
     return relay_client_uuid(request);
   }
 
   std::string caller_name_for(const std::string &uuid) {
     if (uuid.empty()) return {};
+    if (uuid == browser_policy::k_client_uuid) {
+      return std::string {browser_policy::k_client_name};  // §BROWSER：不在配對清單裡，名稱固定
+    }
     std::lock_guard<std::recursive_mutex> lg(client_root_mtx);  // §REVIEW-1103
     for (const auto &nc : client_root.named_devices) {
       if (nc.uuid == uuid) return nc.name;
@@ -650,6 +663,7 @@ namespace nvhttp {
     // §FLAT-FRUC-SRV（2026-12-01）：client 要求 server 協力補幀（支援 H.264=0 / HEVC=1 / AV1=2）。舊 client 不會送；VR 場次不理
     const bool flat_fruc_asked = get_arg(args, "flatFrucSrv", "0") == "1";
     const auto flat_fruc_codec = get_arg(args, "flatFrucSrvCodec", "");
+    launch_session->flat_fruc_triple = get_arg(args, "flatFrucSrvRatio", "") == "3";
     if (flat_fruc_asked) {
 #ifdef _WIN32
       if (get_arg(args, "vr", "0") == "1") {
@@ -662,7 +676,6 @@ namespace nvhttp {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "codec";
       } else {
-    launch_session->flat_fruc_triple = get_arg(args, "flatFrucSrvRatio", "") == "3";
         launch_session->flat_fruc_srv = true;
         launch_session->flat_fruc_srv_reason.clear();
       }
@@ -1528,6 +1541,8 @@ namespace nvhttp {
       if (get_arg(args, "vipleactive", "0") == "1") {
         media_share::keep_awake(5);  // §HOST-ASLEEP：有人正在這台主機的選單裡操作，不要在他挑遊戲時睡著
       }
+    } else if (is_browser_gateway_request(request)) {
+      pair_status = 1;  // §BROWSER：瀏覽器在閘道那邊配對過；閘道本身等同已配對的 client
     }
 
     auto local_endpoint = request->local_endpoint();
@@ -1594,6 +1609,13 @@ namespace nvhttp {
     // Displayed in the client's host card so operators can verify which
     // build is running without leaving the UI.
     tree.put("root.VipleStreamVersion", PROJECT_VERSION);
+#if defined(_WIN32)
+    tree.put("root.VipleStreamPlatform", "windows");  // §HOST-PLATFORM：client 記 log 用，不必再從能力去推
+#elif defined(__APPLE__)
+    tree.put("root.VipleStreamPlatform", "macos");
+#else
+    tree.put("root.VipleStreamPlatform", "linux");
+#endif
     tree.put("root.VipleStreamInput", "1");  // §LAT-2D：bit 0＝收累計位移滑鼠（SS_MOUSE_MOVE_REL_CUM_MAGIC）
 
     // VipleStream MP-QUIC capability: advertise if enabled in config.
@@ -1608,13 +1630,6 @@ namespace nvhttp {
     // （Windows 原生 NVENC）時設。vanilla／舊版 client 忽略未知元素，不影響相容性。
     {
       uint32_t vr_caps = VIPLE_VR_SERVER_CAP_PROTO_V1;
-#if defined(_WIN32)
-    tree.put("root.VipleStreamPlatform", "windows");  // §HOST-PLATFORM：client 記 log 用，不必再從能力去推
-#elif defined(__APPLE__)
-    tree.put("root.VipleStreamPlatform", "macos");
-#else
-    tree.put("root.VipleStreamPlatform", "linux");
-#endif
       // M1b V5（S1-11）：stub → 平台支援即設（M1a 行為）；enabled → pcvr_available()（只讀快取）
       const bool pcvr_bit = ::vr::platform_supported() &&
                             (config::vr.pcvr == config::vr_t::pcvr_e::stub || (config::vr.pcvr == config::vr_t::pcvr_e::enabled && ::vr::platform::pcvr_available()));
@@ -3070,7 +3085,39 @@ namespace nvhttp {
 #endif
   }
 
-  template <class T>
+  /**
+   * /launch 與 /resume 一次只做一個：HTTPS（一般用戶端）與 HTTP（中繼、瀏覽器閘道）各有自己的執行緒，兩邊同時接手時，
+   * 後做完的會把先做完的那一場收掉，或兩邊都回成功卻只有一邊連得上。
+   */
+  std::timed_mutex session_change_mutex;
+
+  /// 等不到就回 503。不可以等久：這個埠只有一條執行緒，等的時候 /serverinfo 也停住，用戶端會以為主機離線
+  bool lock_session_change(std::unique_lock<std::timed_mutex> &lock, pt::ptree &tree, const char *result) {
+    lock = std::unique_lock {session_change_mutex, std::defer_lock};
+    if (lock.try_lock_for(3s)) {
+      return true;
+    }
+    BOOST_LOG(warning) << "[VIPLE-MULTI] another /launch or /resume is still being handled - refusing this one"sv;
+    tree.put(result, 0);
+    tree.put("root.<xmlattr>.status_code", 503);
+    tree.put("root.<xmlattr>.status_message", "The host is busy starting another session. Try again in a moment.");
+    return false;
+  }
+
+  /// 主機強制加密、用戶端做不到（和 make_launch_session 的 rtsp_cipher 同一個條件）。要在斷開別人之前判斷
+  template<class T>
+  bool reject_unencrypted(pt::ptree &tree, const args_t &args, const std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> &request, const char *result) {
+    if (util::from_view(get_arg(args, "corever", "0")) >= 1 || net::encryption_mode_for_address(request->remote_endpoint().address()) != config::ENCRYPTION_MODE_MANDATORY) {
+      return false;
+    }
+    BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
+    tree.put(result, 0);
+    tree.put("root.<xmlattr>.status_code", 403);
+    tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
+    return true;
+  }
+
+  template<class T>
   void launch(bool &host_audio,
               std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response,
               std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
@@ -3078,6 +3125,7 @@ namespace nvhttp {
 
     pt::ptree tree;
     bool revert_display_configuration {false};
+    std::unique_lock<std::timed_mutex> change_lk;  // 要在 g 之前宣告：g 還原完顯示器才放開
     auto g = util::fail_guard([&]() {
       std::ostringstream data;
 
@@ -3118,6 +3166,12 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_code", 400);
       tree.put("root.<xmlattr>.status_message", "Missing a required launch parameter");
 
+      return;
+    }
+    if (reject_unencrypted<T>(tree, args, request, "root.gamesession")) {
+      return;
+    }
+    if (!lock_session_change(change_lk, tree, "root.gamesession")) {
       return;
     }
 
@@ -3382,17 +3436,6 @@ namespace nvhttp {
       }
     }
 
-    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
-    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
-      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
-
-      tree.put("root.<xmlattr>.status_code", 403);
-      tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
-      tree.put("root.gamesession", 0);
-
-      return;
-    }
-
     if (appid > 0) {
       // VipleStream §M.1 — record which paired device owns this launch.
       auto owner_name = caller_name_for(caller_uuid);
@@ -3483,6 +3526,7 @@ namespace nvhttp {
 
     pt::ptree tree;
     bool revert_display_configuration {false};
+    std::unique_lock<std::timed_mutex> change_lk;  // 要在 g 之前宣告：g 還原完顯示器才放開
     auto g = util::fail_guard([&]() {
       std::ostringstream data;
 
@@ -3502,6 +3546,10 @@ namespace nvhttp {
 
     // §REVIEW-1213 M13：reclaim_console_session 移到下面的拒絕檢查（沒有 app、VR 忙碌、擁有權、缺參數）之後
 
+    if (!lock_session_change(change_lk, tree, "root.resume")) {
+      return;
+    }
+
     auto current_appid = proc::proc.running();
     if (current_appid == 0) {
       tree.put("root.resume", 0);
@@ -3511,9 +3559,8 @@ namespace nvhttp {
       return;
     }
 
-    // VipleStream §M.1 — only the owner (or an admin) may resume.  Resume is
-    // reconnect-after-drop semantics, NOT takeover, so we never let a stranger
-    // hijack someone else's in-progress session via /resume.
+    // VipleStream §M.1 — only the owner (or an admin) may resume; anyone else has to
+    // confirm the takeover on the client first (§RESUME-TAKEOVER, takeover=1).
     //
     // §M.1.f.4 (2026-05-20) — owner 空 + app_running 是 idle watchdog 釋放
     // 後的孤兒狀態，視為「無主」放行（resume code path 下面在 no_active_sessions
@@ -3531,6 +3578,10 @@ namespace nvhttp {
 
     // §RESUME-CLAIM（app_release_policy.h）：接回的是無主場次 → 回應成功時把呼叫者設成擁有者
     bool resume_orphan = false;
+    bool resume_takeover = false;
+    std::string prior_owner_uuid;
+    std::string prior_owner_name;
+    auto args = request->parse_query_string();
     {
       // §M.1.f.2 idle reconcile — refresh activity if caller is the owner.
       proc::proc.touch_activity(caller_uuid);
@@ -3538,7 +3589,11 @@ namespace nvhttp {
       bool same_caller = !caller_uuid.empty() && caller_uuid == owner_uuid;
       bool no_owner = owner_uuid.empty();
       bool caller_admin = is_admin_device(caller_uuid);
-      if (!no_owner && !same_caller && !caller_admin) {
+      const auto verdict = proc::resume_action(no_owner, same_caller, caller_admin, args.contains("takeover"s) && get_arg(args, "takeover") == "1", !caller_uuid.empty());
+      resume_takeover = verdict == proc::resume_e::take_over;
+      prior_owner_uuid = owner_uuid;
+      prior_owner_name = proc::proc.running_owner_name();
+      if (verdict == proc::resume_e::deny) {
         auto owner_name = proc::proc.running_owner_name();
         BOOST_LOG(info) << "[VIPLE-MULTI] /resume denied — owner="sv << owner_name
                         << " caller_uuid="sv
@@ -3558,7 +3613,6 @@ namespace nvhttp {
       }
     }
 
-    auto args = request->parse_query_string();
     if (
       args.find("rikey"s) == std::end(args) ||
       args.find("rikeyid"s) == std::end(args)
@@ -3567,6 +3621,9 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_code", 400);
       tree.put("root.<xmlattr>.status_message", "Missing a required resume parameter");
 
+      return;
+    }
+    if (reject_unencrypted<T>(tree, args, request, "root.resume")) {
       return;
     }
 
@@ -3683,6 +3740,20 @@ namespace nvhttp {
     // 相同。只收同一張憑證的 session，其他 client 不受影響。
     rtsp_stream::terminate_sessions_for_client(caller_uuid, "/resume");
 
+    // §RESUME-TAKEOVER：放在參數檢查之後，那些被拒的請求不會把別人斷線（要看編碼器探測結果的 VR 協商除外）。擁有權當場換：之後才失敗（編碼器探測不過）時
+    // 由呼叫者的閒置看門狗照平常的規則收
+    if (resume_takeover) {
+      BOOST_LOG(info) << "[VIPLE-MULTI] /resume takeover by uuid="sv << caller_uuid << " prior_owner="sv << prior_owner_name;
+      rtsp_stream::terminate_sessions();
+      if (!proc::proc.take_over_owner(current_appid, prior_owner_uuid, caller_uuid, caller_name_for(caller_uuid))) {
+        BOOST_LOG(info) << "[VIPLE-MULTI] /resume takeover: the running app changed while this request was being handled"sv;
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 503);
+        tree.put("root.<xmlattr>.status_message", "The running app changed. Try again.");
+        return;
+      }
+    }
+
     // VipleStream 2.0 §VR 步驟 4：VR 獨佔——還有其他 session 就不能開 VR
     if (vr_params && rtsp_stream::session_count() != 0) {
       put_vr_error(tree, true, 503, VIPLE_VR_ERR_BUSY, std::format("{} other streaming session(s) are active on this host", rtsp_stream::session_count()));
@@ -3756,17 +3827,6 @@ namespace nvhttp {
       if (!launch_session->vr) {
         return;
       }
-    }
-
-    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
-    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
-      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
-
-      tree.put("root.<xmlattr>.status_code", 403);
-      tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
-      tree.put("root.gamesession", 0);
-
-      return;
     }
 
     // §VR-LAUNCH-LEFTOVER：同一款遊戲有新的 /resume（VR 或平面），取消殘留啟動監看
@@ -4528,8 +4588,9 @@ namespace nvhttp {
     media_xml_reply(response, tree);
   }
 
-  void appasset(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+  template<class T>
+  void appasset(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
+    print_req<T>(request);
 
     auto args = request->parse_query_string();
     // §REVIEW-1215 R005：缺 appid 時 get_arg 會丟例外，SimpleWeb 不寫任何 HTTP 回應；明確回 400
@@ -6397,7 +6458,7 @@ namespace nvhttp {
       pair<SunshineHTTPS>(add_cert, resp, req);
     };
     https_server.resource["^/applist$"]["GET"] = applist<SunshineHTTPS>;
-    https_server.resource["^/appasset$"]["GET"] = appasset;
+    https_server.resource["^/appasset$"]["GET"] = appasset<SunshineHTTPS>;
     // §VR-PLAYER（V3）：沒有設定 media_dirs 時這些端點照樣存在，只是沒有資料夾可看（roots 回空清單、其他回 404）
     // §MEDIA-FILEOPS：op／opstatus／opcancel 跟 list 一樣只掛在 HTTPS（已配對的 client 憑證）
     https_server.resource["^/viple/media/roots$"]["GET"] = media_roots;
@@ -6434,7 +6495,6 @@ namespace nvhttp {
     https_server.resource["^/steamswitch$"]["GET"]         = steamswitch<SunshineHTTPS>;
     https_server.resource["^/steamswitch/status$"]["GET"]  = steamswitch_status<SunshineHTTPS>;
 
-    https_server.config.reuse_address = true;
     https_server.config.address = net::get_bind_address(address_family);
     https_server.config.port = port_https;
     // §HTTP-LIMIT：連線數上限（握手前就檢查）。這個埠只有通過配對憑證驗證的連線才會被讀本體；
@@ -6491,6 +6551,9 @@ namespace nvhttp {
     // 這四個端點唯一合法的呼叫者是同行程的 relay 代理（已用 Grep 確認：tray、VR orchestrator、正式 client 都不走
     // HTTP 的這幾個端點；client 一律 HTTPS＋配對憑證），所以另外要求 relay 帶的行程內 token（X-Viple-Relay）。
     auto http_localhost_only = [](const char *what, auto &resp, auto &req) {
+      if (is_browser_gateway_request(req)) {
+        return true;  // §BROWSER：來源是 loopback、token 正確都在裡面驗過
+      }
       auto remote = net::addr_to_normalized_string(req->remote_endpoint().address());
       // §REVIEW-1215 R005：原本手寫 HTTP/1.0 403 沒設 close_connection_after_response，SimpleWeb 會在同一條連線
       // 繼續讀下一個請求，遵守規格的 client 則因沒有 Content-Length／未關連線而等到逾時。改用 Response::write 並關連線。
@@ -6542,7 +6605,34 @@ namespace nvhttp {
       resume<SimpleWeb::HTTP>(host_audio, resp, req);
     };
 
-    http_server.config.reuse_address = true;
+    // §BROWSER：只給閘道的兩個端點。其他人打過來的回應要和「沒有這個路徑」一樣（功能關閉時的行為完全不變）；
+    // relay 代理也不行，它的 client 走 HTTPS 的 /appasset
+    http_server.resource["^/appasset$"]["GET"] = [](auto resp, auto req) {
+      if (!is_browser_gateway_request(req)) {
+        not_found<SimpleWeb::HTTP>(resp, req);
+        return;
+      }
+      appasset<SimpleWeb::HTTP>(resp, req);
+    };
+    http_server.resource["^/viple/browser/bitrate$"]["GET"] = [](auto resp, auto req) {
+      if (!is_browser_gateway_request(req)) {
+        not_found<SimpleWeb::HTTP>(resp, req);
+        return;
+      }
+      const auto args = req->parse_query_string();
+      const auto kbps = browser_policy::parse_kbps(get_arg(args, "kbps", ""));
+      if (!kbps) {
+        resp->write(SimpleWeb::StatusCode::client_error_bad_request);
+      } else if (const auto r = stream::set_browser_bitrate(*kbps)) {
+        SimpleWeb::CaseInsensitiveMultimap headers;
+        headers.emplace("Content-Type", "application/json");
+        resp->write(SimpleWeb::StatusCode::success_ok, std::format("{{\"kbps\":{},\"max\":{}}}", r->kbps, r->max_kbps), headers);
+      } else {
+        resp->write(SimpleWeb::StatusCode::client_error_not_found);
+      }
+      resp->close_connection_after_response = true;
+    };
+
     // §REVIEW-1111：這個埠不用配對就連得到，處理的全是 GET；請求本體原本沒有上限（先整段讀進記憶體才進 handler）。
     // §HTTP-LIMIT：最長的合法請求是 /pair 帶 hex 的用戶端憑證（約 3 KB），上限改 64 KB；帶本體的請求一律 400
     // （這個埠沒有收本體的端點）；收本體只給 10 秒（handler 之後仍是 timeout_content，配對等 PIN 不受影響）；連線數上限。
@@ -6565,11 +6655,13 @@ namespace nvhttp {
       BOOST_LOG(error) << "[VIPLE-HTTP] request handler threw: "sv << what;
     };
 
-    auto accept_and_run = [&](auto *http_server) {
+    auto accept_and_run = [&](auto *http_server, const std::function<void(unsigned short)> &listening) {
       try {
         std::string name = "nvhttp::" + std::to_string(http_server->config.port);
         platf::set_thread_name(name);
-        http_server->start();
+        http_server->start_exclusive([&]() {
+          return shutdown_event->peek();
+        }, listening);
       } catch (boost::system::system_error &err) {
         // It's possible the exception gets thrown after calling http_server->stop() from a different thread
         if (shutdown_event->peek()) {
@@ -6586,8 +6678,12 @@ namespace nvhttp {
     if (media_share::enabled()) {
       media_xcode::start_probe();
     }
-    std::thread ssl {accept_and_run, &https_server};
-    std::thread tcp {accept_and_run, &http_server};
+    std::thread ssl {accept_and_run, &https_server, nullptr};
+    // HTTP 埠確定是自己的之後，relay 代理與瀏覽器閘道（§BROWSER）才可以把 token 送過來
+    std::thread tcp {accept_and_run, &http_server, [](unsigned short) {
+      http::local_http_listening = true;
+      browser_stream::server_listening();
+    }};
 
     // Wait for any event
     shutdown_event->view();
@@ -6711,6 +6807,28 @@ namespace nvhttp {
     }
     const auto tok = request->header.find("X-Viple-Relay");
     return tok != request->header.end() && http::local_proxy_token_matches(tok->second);
+  }
+
+  /**
+   * §BROWSER：這個 HTTP 請求是不是自己開的瀏覽器閘道送的（docs/specs/browser_streaming.md 第 3 節）。
+   * 和 relay 代理並列的第二種本機身分，token 各用各的：relay 轉的是外面來的請求，兩者的權限不可以互通，
+   * 所以帶了 X-Viple-Relay 的請求一律不算（relay 不會帶 X-Viple-Browser，這裡是防線）。
+   * 閘道沒在跑時沒有有效的 token，永遠是 false。
+   */
+  static bool is_browser_gateway_request(const req_http_t &request) {
+    if (!request) {
+      return false;
+    }
+    static const std::string header {browser_policy::k_token_header};
+    const auto tok = request->header.find(header);
+    if (tok == request->header.end() || request->header.find("X-Viple-Relay") != request->header.end()) {
+      return false;
+    }
+    const auto remote = net::addr_to_normalized_string(request->remote_endpoint().address());
+    if (remote != "127.0.0.1" && remote != "::1") {
+      return false;
+    }
+    return browser_stream::token_matches(tok->second);
   }
 
   /**

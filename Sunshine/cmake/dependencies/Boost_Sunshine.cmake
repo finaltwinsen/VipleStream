@@ -43,8 +43,10 @@ if(NOT Boost_FOUND)
     endif()
 
     # more components required for compiling boost targets
+    # beast：瀏覽器串流的閘道（tools/browser_gateway）用，只有標頭；下載的那一包本來就有，列出來才會有 target 與標頭路徑
     list(APPEND BOOST_COMPONENTS
             asio
+            beast
             crc
             format
             process

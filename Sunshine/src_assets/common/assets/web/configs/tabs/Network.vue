@@ -61,6 +61,31 @@ fetch('./api/net-interfaces')
       <div class="form-text">{{ $t('config.bind_address_desc') }}</div>
     </div>
 
+    <!-- §BROWSER：瀏覽器串流。即時開關、配對碼與裝置清單在 PIN 頁（BrowserStream.vue） -->
+    <Checkbox class="mb-3"
+              id="browser_stream"
+              locale-prefix="config"
+              v-model="config.browser_stream"
+              default="false"
+    ></Checkbox>
+    <template v-if="config.browser_stream === 'enabled'">
+      <div class="mb-3">
+        <label for="browser_cert" class="form-label">{{ $t('config.browser_cert') }}</label>
+        <input type="text" class="form-control" id="browser_cert" v-model="config.browser_cert" />
+        <div class="form-text">{{ $t('config.browser_cert_desc') }}</div>
+      </div>
+      <div class="mb-3">
+        <label for="browser_pkey" class="form-label">{{ $t('config.browser_pkey') }}</label>
+        <input type="text" class="form-control" id="browser_pkey" v-model="config.browser_pkey" />
+        <div class="form-text">{{ $t('config.browser_pkey_desc') }}</div>
+      </div>
+      <div class="mb-3">
+        <label for="browser_public_url" class="form-label">{{ $t('config.browser_public_url') }}</label>
+        <input type="text" class="form-control" id="browser_public_url" placeholder="https://stream.example.com/" v-model="config.browser_public_url" />
+        <div class="form-text">{{ $t('config.browser_public_url_desc') }}</div>
+      </div>
+    </template>
+
     <!-- Port family -->
     <div class="mb-3">
       <label for="port" class="form-label">{{ $t('config.port') }}</label>

@@ -36,6 +36,22 @@ More: [`docs/setup_guide.md`](setup_guide.md) (configuration and troubleshooting
 
 A Windows or Linux host with two NVIDIA cards can render and encode each eye on its own card. On the Steam Frame, choose **Settings → VR Streaming (Steam Frame) → Dual-GPU VR acceleration**: **Automatic** (default) uses two cards when the host's two cards suit each other, **On** always uses two cards with any game and any two NVIDIA cards, **Off** always uses one card. In Automatic and On the host goes back to one card only when it cannot do it or detects a real problem in the session (the second card fails, there is no picture, the right eye is blank or frozen, the game cannot be split), never because of frame rate or card temperature; the headset says why. Failures are remembered: Automatic skips them next time, On tries two cards again at every launch unless the game could not start at all. The VR page of the host's web settings lists these games under **VR game compatibility**, where **Clear** lets a game try again. The rules, the games we tested, what the host needs and measured frame rates are in [`docs/dual_gpu.md`](dual_gpu.md).
 
+## Streaming in a web browser (cars, TVs, someone else's computer)
+
+Devices that cannot install a client can stream in their web browser. This is off by default and has not been tested in a moving car: use it while parked or charging.
+
+1. On the host, open the **PIN** page of the web settings, turn on **Browser streaming** and press **Create pairing code**. On a Linux host without a desktop, `viplestream-server --browser-code` prints a code too.
+2. On a device in the same network, open `https://<host address>:48019/`, enter the code and pick an application. Without your own certificate the browser shows a certificate warning the first time; continue past it. A code works once and expires after 10 minutes; a paired browser does not need it again, and you can remove it on the same page.
+3. Touch, mouse, a physical keyboard and gamepads all work. The toolbar on the picture has a trackpad, a key bar, text input, gamepad, settings and leave. A second paired device, such as a phone, can open `/remote.html` and act as a remote control (trackpad, keyboard, virtual gamepad).
+
+**From outside (always the case in a car):** a car's browser cannot reach the addresses in your home network, so you need an HTTPS address that leads to port 48019 of the host.
+
+- **Cloudflare Tunnel:** add a hostname to your tunnel with the service `https://<host address>:48019` and turn on **No TLS Verify** (or run cloudflared on the host itself with the service `http://127.0.0.1:48019`). No router port has to be opened.
+- **Reverse proxy or port forwarding:** use your own certificate (*Browser streaming certificate* and *Browser streaming private key* in the web settings).
+- The picture starts over this HTTPS connection and moves to WebRTC (UDP), which has less delay, when the browser can reach the host directly. Forwarding UDP 48019 to the host makes that more likely; it also works without it.
+
+Do not expose port 47990 (the web settings) to the internet; browser streaming does not need it.
+
 ## Playing from outside
 
 - **Tailscale (recommended):** install Tailscale on the host and the client. The host advertises its Tailscale address, and clients remember it as a fallback, so the same pairing works at home and away. If the connection falls back to a Tailscale relay (DERP), VipleStream keeps streaming and switches back to a direct path when one becomes available; from 2.1.27 the host also tries this while you look at the host list or watch a video.

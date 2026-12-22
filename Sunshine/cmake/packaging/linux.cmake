@@ -20,6 +20,11 @@ if(VIPLE_VR_PKG_DIR)
     install(DIRECTORY "${VIPLE_VR_PKG_DIR}/" DESTINATION "lib/viplestream/vr" USE_SOURCE_PERMISSIONS OPTIONAL)
 endif()
 
+# §BROWSER：閘道不是給人直接執行的，裝到 lib/viplestream/（server 從 <bin>/../lib/viplestream 找，見 src/browser_stream.cpp）
+if(VIPLE_HAVE_BROWSER_GATEWAY)
+    install(TARGETS viplestream-browser RUNTIME DESTINATION "lib/viplestream")
+endif()
+
 # §MEDIA-XCODE：影片轉檔用的精簡 FFmpeg（LGPL，獨立子行程）裝到 lib/viplestream/media/（server 從
 # <bin>/../lib/viplestream/media 找，見 src/media_xcode.cpp）。由 tools/media_ffmpeg/build_viple_ffmpeg.sh 事先建到
 # VIPLE_MEDIA_FFMPEG_DIR；沒有就不裝，server 改用系統的 /usr/bin/ffmpeg（探測能用才用）。

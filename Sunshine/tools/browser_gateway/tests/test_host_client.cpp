@@ -1,0 +1,125 @@
+// server 回應的解析，以及對一個假 server 真的打 HTTP（127.0.0.1）
+#include "check.h"
+#include "codec_info.h"
+#include "host_client.h"
+#include "log.h"
+
+#include <boost/asio.hpp>
+#include <thread>
+
+using namespace gw;
+using boost::asio::ip::tcp;
+
+namespace {
+  std::string xml(const std::string &attributes, const std::string &body) {
+    return R"(<?xml version="1.0" encoding="utf-8"?><root )" + attributes + ">" + body + "</root>";
+  }
+
+  const std::string ok_status = R"(status_code="200")";
+
+  /// 依序回應；記下收到的要求
+  struct fake_server_t {
+    boost::asio::io_context io;
+    tcp::acceptor acceptor {io, tcp::endpoint {boost::asio::ip::address_v4::loopback(), 0}};
+    std::vector<std::string> replies;
+    std::vector<std::string> requests;
+    std::thread thread;
+
+    explicit fake_server_t(std::vector<std::string> r):
+        replies {std::move(r)} {
+      thread = std::thread {[this] {
+        for (const auto &body : replies) {
+          tcp::socket s {io};
+          acceptor.accept(s);
+          std::string req;
+          boost::system::error_code ec;
+          boost::asio::read_until(s, boost::asio::dynamic_buffer(req), "\r\n\r\n", ec);
+          requests.push_back(req);
+          if (!body.empty()) {
+            boost::asio::write(s, boost::asio::buffer("HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body), ec);
+          }
+        }
+      }};
+    }
+  };
+}  // namespace
+
+int main() {
+  log::set_level(9);
+  const auto info_xml = xml(ok_status, "<hostname>PC</hostname><appversion>7.1.431.-1</appversion><GfeVersion>3.23.0.74</GfeVersion><ServerCodecModeSupport>65793</ServerCodecModeSupport><currentgame>5</currentgame><SessionOwnerUuid>u</SessionOwnerUuid><SessionOwnerName>A &amp; B</SessionOwnerName><SessionOwnedByCaller>0</SessionOwnedByCaller>");
+  const auto info = parse_server_info(info_xml);
+  CHECK(info && info->hostname == "PC" && info->codec_mode_support == 0x10101 && info->current_app == 5 && info->has_owner && !info->owned && info->owner_name == "A & B");
+  CHECK(!parse_server_info(""));
+  CHECK(!parse_server_info("<root"));
+  CHECK(!parse_server_info(xml(R"(status_code="401")", "")));
+  CHECK(!parse_server_info("<html/>"));
+
+  const auto apps = parse_app_list(xml(ok_status, "<App><AppTitle>Desktop</AppTitle><ID>1</ID></App><App><AppTitle></AppTitle><ID>2</ID></App><App><AppTitle>X</AppTitle><ID>bad</ID></App><App><AppTitle>桌面</AppTitle><ID>7</ID></App>"));
+  CHECK(apps && apps->size() == 2 && (*apps)[1].id == 7 && (*apps)[1].title == "桌面");
+
+  auto r = parse_launch({200, xml(ok_status, "<sessionUrl0>rtsp://127.0.0.1:48010</sessionUrl0><gamesession>1</gamesession>")});
+  CHECK(r.ok && !r.busy && r.session_url == "rtsp://127.0.0.1:48010");
+  CHECK(parse_launch({200, xml(ok_status, "<resume>1</resume>")}).ok);
+  r = parse_launch({200, xml(R"(status_code="503" status_message="busy")", "<BusyByDevice>TV</BusyByDevice><OwnerUuid>u</OwnerUuid>")});
+  CHECK(!r.ok && r.busy && r.owner == "TV");
+  r = parse_launch({200, xml(R"(status_code="503" status_message="No running app to resume")", "<resume>0</resume>")});
+  CHECK(!r.ok && !r.busy && r.status == 503);
+  r = parse_launch({0, ""});
+  CHECK(!r.ok && r.status == 0 && !r.message.empty());
+
+  launch_params_t p;
+  p.app = 9;
+  p.width = 1280;
+  p.height = 720;
+  p.fps = 60;
+  p.takeover = true;
+  p.ri_key.fill(0xAB);
+  p.ri_key_id = -5;
+  p.surround_audio_info = 196610;
+  p.extra_query = "&corever=1";
+  const auto target = launch_target("launch", p);
+  CHECK(target.starts_with("/launch?"));
+  for (const char *part : {"&appid=9&", "&mode=1280x720x60&", "&rikey=abababababababababababababababab&", "&rikeyid=-5&", "&surroundAudioInfo=196610&", "&takeover=1", "&corever=1"}) {
+    CHECK(target.find(part) != std::string::npos);
+  }
+
+  {
+    fake_server_t s {{info_xml, "\x89PNG\r\n\x1a\nrest", "<html>not a picture</html>", ""}};
+    const host_client_t c {s.acceptor.local_endpoint().port(), "secret-token"};
+    CHECK(c.server_info().has_value());
+    CHECK(c.app_art(3).has_value());
+    CHECK(!c.app_art(3));  // 不是 PNG 就不轉出去
+    CHECK(!c.app_list());  // 沒回應就關掉
+    s.thread.join();
+    CHECK(s.requests.size() == 4);
+    CHECK(s.requests[0].starts_with("GET /serverinfo?"));
+    CHECK(s.requests[0].find("X-Viple-Browser: secret-token\r\n") != std::string::npos);
+    CHECK(s.requests[1].starts_with("GET /appasset?") && s.requests[1].find("appid=3") != std::string::npos);
+    s.acceptor.close();
+    CHECK(!c.server_info());  // 連不上
+    CHECK(c.set_bitrate(5000).status == 0);
+  }
+
+  auto rate = parse_bitrate({200, R"({"kbps":2400,"max":4500})"});
+  CHECK(rate.status == 200 && rate.kbps == 2400 && rate.max_kbps == 4500);
+  rate = parse_bitrate({200, ""});  // 只回 200 的舊 host
+  CHECK(rate.status == 200 && rate.kbps == 0 && rate.max_kbps == 0);
+  rate = parse_bitrate({200, R"({"kbps":"x","max":-5})"});
+  CHECK(rate.kbps == 0 && rate.max_kbps == 0);
+  CHECK(parse_bitrate({404, R"({"kbps":1,"max":1})"}).max_kbps == 0);
+
+  // codec 字串
+  const std::vector<uint8_t> avc {0, 0, 0, 1, 0x67, 0x64, 0x00, 0x2A, 0xAC, 0, 0, 0, 1, 0x68, 1, 2, 3};
+  CHECK(codec_string(codec_e::h264, avc) == "avc1.64002a");
+  const std::vector<uint8_t> hevc {0, 0, 0, 1, 0x42, 0x01, 0x01, 0x01, 0x60, 0, 0, 3, 0, 0xB0, 0, 0, 3, 0, 0, 3, 0, 0x78, 0xA0, 1, 2, 3};
+  CHECK(codec_string(codec_e::hevc, hevc) == "hev1.1.6.L120.B0");
+  // 暫時分隔 OBU＋sequence header：profile 0、level 8（4.0）、main tier
+  const std::vector<uint8_t> av1 {0x12, 0x00, 0x0A, 0x06, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00};
+  CHECK(codec_string(codec_e::av1, av1) == "av01.0.08M.08");
+  for (const auto c : {codec_e::h264, codec_e::hevc, codec_e::av1}) {
+    CHECK(!codec_string(c, {}).empty());  // 壞資料回預設值，不讀過界
+    CHECK(!codec_string(c, std::vector<uint8_t> {0, 0, 1}).empty());
+    CHECK(!codec_string(c, std::vector<uint8_t>(5000, 0xFF)).empty());
+  }
+  return report("host_client");
+}

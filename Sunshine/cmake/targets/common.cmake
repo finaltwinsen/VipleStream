@@ -181,3 +181,6 @@ if("${BUILD_TYPE}" STREQUAL "XDEBUG")
 else()
     add_definitions(-DNDEBUG)
 endif()
+
+# §BROWSER：瀏覽器串流的閘道程式
+include(${CMAKE_MODULE_PATH}/targets/browser_gateway.cmake)

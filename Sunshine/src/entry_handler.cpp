@@ -9,6 +9,7 @@
 #include <thread>
 
 // local includes
+#include "browser_stream.h"
 #include "config.h"
 #include "confighttp.h"
 #include "entry_handler.h"
@@ -52,11 +53,41 @@ namespace args {
 
   int help(const char *name) {
     logging::print_help(name);
+    std::cout << "    Browser streaming:"sv << std::endl
+              << "        --browser-code        | create a one-time code to pair a web browser with this computer"sv << std::endl
+              << std::endl;
     return 0;
   }
 
   int version() {
     // version was already logged at startup
+    return 0;
+  }
+
+  int browser_code() {
+    std::string reason;
+    const auto code = browser_stream::create_pair_code(reason);
+    if (!code) {
+      BOOST_LOG(error) << "Could not create a pairing code: "sv << reason;
+#ifdef _WIN32
+      BOOST_LOG(error) << "Run this command as administrator"sv;
+#endif
+      return 1;
+    }
+    const auto st = browser_stream::status();
+    // 配對碼只印到主控台。BOOST_LOG 會同時寫進 sunshine-cli.log，那個檔可能被整份附進問題回報
+    std::cout << std::endl
+              << "Browser pairing code: "sv << code->code.substr(0, 4) << ' ' << code->code.substr(4) << std::endl
+              << "Valid for "sv << code->ttl_s / 60 << " minutes, one use."sv << std::endl;
+    if (!st.public_url.empty()) {
+      std::cout << "Open "sv << st.public_url << " in the browser and enter the code."sv << std::endl;
+    } else {
+      std::cout << "Open https://<address of this computer>:"sv << st.port << "/ in the browser and enter the code."sv << std::endl;
+    }
+    if (!st.enabled) {
+      std::cout << "Browser streaming is turned off. Turn it on in the web UI (PIN page), or set browser_stream = enabled and restart the server."sv << std::endl;
+    }
+    std::cout << std::endl;
     return 0;
   }
 

@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <atomic>
 #include <string>
 #include <string_view>
 
@@ -54,6 +55,9 @@ namespace http {
 
   /// 請求帶的 `X-Viple-Relay` 值是否等於 local_proxy_token()（常數時間比較）。
   bool local_proxy_token_matches(std::string_view provided);
+
+  /// nvhttp 的 HTTP 埠已經獨占綁好、開始接受連線。之前不可以把 token 送過去：先占住這個埠的別支程式會收到
+  inline std::atomic<bool> local_http_listening {false};
 
   /**
    * @brief §HTTP-LIMIT：三個 HTTP(S) 伺服器共用的連線上限（Simple-Web-Server 的 max_connections／max_connections_per_address）。

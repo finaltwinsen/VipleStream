@@ -1,0 +1,44 @@
+// 開始前先問瀏覽器哪些格式解得動。
+
+const PROBE = {
+  h264: ['avc1.64002A', 'avc1.4D402A', 'avc1.42E02A'],
+  hevc: ['hev1.1.6.L123.B0', 'hvc1.1.6.L123.B0'],
+  av1: ['av01.0.09M.08'],
+};
+
+async function supported(codec, w, h, fps, accel) {
+  try {
+    const r = await VideoDecoder.isConfigSupported({
+      codec, codedWidth: w, codedHeight: h, framerate: fps, optimizeForLatency: true, hardwareAcceleration: accel,
+    });
+    return !!r.supported;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 傳回照偏好排好的清單；空的代表這個瀏覽器完全不能用。
+ * HEVC／AV1 只有硬體解得動才列：軟體解 1080p60 會吃掉整顆 CPU，畫面反而更卡。
+ */
+export async function pickCodecs({ w, h, fps, saver, exclude = [] }) {
+  if (typeof VideoDecoder === 'undefined') return [];
+  const test = async (name) => {
+    if (exclude.includes(name)) return false;
+    for (const c of PROBE[name]) if (await supported(c, w, h, fps, 'prefer-hardware')) return true;
+    if (name !== 'h264') return false;
+    for (const c of PROBE[name]) if (await supported(c, w, h, fps, 'no-preference')) return true;
+    return false;
+  };
+  const order = saver ? ['av1', 'hevc', 'h264'] : ['h264', 'hevc', 'av1'];
+  const ok = await Promise.all(order.map(test));
+  return order.filter((_, i) => ok[i]);
+}
+
+/** video 訊息裡的編碼字串 → 清單用的名稱 */
+export function codecName(codec) {
+  if (/^avc/.test(codec)) return 'h264';
+  if (/^(hev|hvc)/.test(codec)) return 'hevc';
+  return /^av01/.test(codec) ? 'av1' : codec;
+}
+export const CODEC_LABEL = { h264: 'H.264', hevc: 'HEVC', av1: 'AV1' };

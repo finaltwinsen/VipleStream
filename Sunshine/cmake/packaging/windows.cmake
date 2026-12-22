@@ -1,6 +1,11 @@
 # windows specific packaging
 install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
 
+# §BROWSER：閘道放在 server 旁邊，server 從自己的目錄找它（src/browser_stream.cpp 的 gateway_exe）
+if(VIPLE_HAVE_BROWSER_GATEWAY)
+    install(TARGETS viplestream-browser RUNTIME DESTINATION "." COMPONENT application)
+endif()
+
 # Hardening: include zlib1.dll (loaded via LoadLibrary() in openssl's libcrypto.a)
 install(FILES "${ZLIB}" DESTINATION "." COMPONENT application)
 

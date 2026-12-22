@@ -213,6 +213,12 @@ namespace proc {
     bool claim_orphan_owner(const std::string &owner_uuid, const std::string &owner_name);
 
     /**
+     * §RESUME-TAKEOVER：把正在跑的 app 從 prior_uuid 轉給 owner_uuid，app 不關，閒置看門狗重新計時。
+     * 整段在狀態鎖裡確認「還在跑、是同一個 app、擁有者仍是檢查時那一位」，不符合就不動並回 false。
+     */
+    bool take_over_owner(int app_id, const std::string &prior_uuid, const std::string &owner_uuid, const std::string &owner_name);
+
+    /**
      * §M.1.f.2 idle reconcile (2026-05-14) — refresh activity timestamp
      * for the running owner.  Called from request handlers in nvhttp.cpp
      * / confighttp.cpp; pass the SSL-cert uuid of whoever is making the

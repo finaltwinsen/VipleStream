@@ -1854,6 +1854,112 @@ editing the `conf` file in a text editor. Use the examples as reference.
     </tr>
 </table>
 
+### browser_stream
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Let web browsers on other devices (a car, a TV, a tablet) stream from this computer over WebRTC, without
+            installing an app. The server starts a separate gateway program, `viplestream-browser`, that serves the page
+            on the base port + 30 (48019 by default, TCP and UDP) and connects to the server as a local client.
+            <br>
+            <br>
+            Pair a browser with a one-time code from the PIN page of the web UI, or run
+            `viplestream-server --browser-code`. The switch on the PIN page takes effect immediately; editing the
+            config file or the configuration page needs a restart.
+            @note{It cannot be used while [bind_address](#bind_address) is set, because the gateway reaches the server
+            on 127.0.0.1. On Windows the gateway needs its own firewall rule; the installer and
+            `scripts/add-firewall-rule.bat` add it.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            browser_stream = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### browser_cert
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            PEM certificate (chain) for the browser streaming page. Must be set together with
+            [browser_pkey](#browser_pkey). A relative path starts at the config folder. When empty, a built-in
+            self-signed certificate is used and browsers show a warning the first time.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            browser_cert = /path/to/fullchain.pem
+            @endcode</td>
+    </tr>
+</table>
+
+### browser_pkey
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            PEM private key that matches [browser_cert](#browser_cert). It must not be protected with a password.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            browser_pkey = /path/to/privkey.pem
+            @endcode</td>
+    </tr>
+</table>
+
+### browser_public_url
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Address to show on the PIN page and in the output of `--browser-code`, for example when this computer is
+            reached through your own domain or a reverse proxy. For display only: it does not change how the gateway
+            listens. Must start with `https://` or `http://`.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            (empty)
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            browser_public_url = https://stream.example.com/
+            @endcode</td>
+    </tr>
+</table>
+
 ### port
 
 <table>

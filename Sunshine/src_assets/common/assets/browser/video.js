@@ -1,0 +1,317 @@
+// 影像：解碼與繪圖（在 worker 裡跑）。
+// WSS 走 VideoDecoder、WebRTC 走 MediaStreamTrackProcessor 給的 VideoFrame，最後都進同一個 #show。
+
+import { parseVideo } from './protocol.js';
+
+const MAX_QUEUE = 3;
+// TCP 停一下再一次吐出十幾張是常態，硬體幾十毫秒就消化得完；
+// 只有「一直消不掉」才算積壓，否則每次小停頓都會變成等一張關鍵幀的大停頓。
+const BACKLOG_MS = 150;
+const HARD_QUEUE = 30;
+const KEY_RETRY_MS = 1000;
+const STUCK_MS = 1500;
+const STUCK_CHUNKS = 8;
+const RTC_FRESH_MS = 700;
+
+// 解碼器出錯時依序換：硬體 → 瀏覽器自選 → 軟體
+const ACCEL = ['prefer-hardware', 'no-preference', 'prefer-software'];
+
+export class VideoPipe {
+  /** @param {{requestKey: () => void, onFirst: (via: string) => void, onSize: (w: number, h: number) => void,
+   *           onFatal: (codec: string) => void, onEvent: (e: string) => void}} cb */
+  constructor(cb) {
+    this.cb = cb;
+    this.canvas = null;
+    this.ctx = null;
+    this.latest = null;
+    this.drawPending = false;
+    this.config = null;
+    this.decoder = null;
+    this.accel = 0;
+    this.accelOk = null;
+    this.errors = [];
+    this.needKey = true;
+    this.keyAskedAt = -1e9;
+    this.lastFrameNo = -1;
+    this.source = 'ws';
+    this.lastRtcAt = -1e9;
+    this.sinceOut = 0;
+    this.stuckSince = 0;
+    this.backlogSince = 0;
+    this.warm = false;
+    this.generation = 0;
+    this.first = false;
+    this.reader = null;
+    this.size = 0;
+    this.arrival = new Map();
+    this.ack = null;
+    // 累計值，由 stats() 換成每秒
+    this.count = { drawn: 0, decoded: 0, dropped: 0, received: 0 };
+    this.decodeMs = 0;
+    this.timer = setInterval(() => this.#watch(), 250);
+  }
+
+  attach(canvas) {
+    this.canvas = canvas;
+    // desynchronized 省掉一次合成器排隊；alpha 關掉才能走不透明的快速路徑
+    this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+  }
+
+  /** 新的連線或新的格式：下一張一定要是關鍵幀 */
+  configure(v) {
+    const same = this.config && this.config.codec === v.codec && this.config.w === v.w && this.config.h === v.h;
+    this.config = v;
+    if (v.via === 'rtc') return;
+    if (this.source === 'rtc' && performance.now() - this.lastRtcAt > RTC_FRESH_MS) this.source = 'ws';
+    if (!same) this.accelOk = null;
+    this.#reset();
+  }
+
+  /** WebSocket 重新連上：影像編號會重來 */
+  relink() {
+    this.lastFrameNo = -1;
+    this.ack = null;
+    this.source = 'ws';
+    this.needKey = true;
+    this.first = false; // 要再通知一次「有畫面了」，介面才會收起重新連線的提示
+  }
+
+  dispose() {
+    clearInterval(this.timer);
+    this.generation++;
+    this.reader?.cancel().catch(() => {});
+    this.reader = null;
+    this.#closeDecoder();
+    this.latest?.close();
+    this.latest = null;
+  }
+
+  // ---- WSS ----
+
+  packet(buf) {
+    const p = parseVideo(buf);
+    if (!p || !this.config) return;
+    const now = performance.now();
+    this.ack = { frame: p.frame, at: p.sendMs };
+    this.count.received++;
+
+    // 切換期間兩條路會同時有影像；WebRTC 還在出畫面就以它為準，免得兩邊的畫面交錯跳動
+    if (this.source === 'rtc') {
+      if (now - this.lastRtcAt < RTC_FRESH_MS) return;
+      this.source = 'ws';
+      this.needKey = true;
+      this.cb.onEvent('video-source ws');
+    }
+
+    const gap = this.lastFrameNo >= 0 && p.frame !== ((this.lastFrameNo + 1) >>> 0);
+    this.lastFrameNo = p.frame;
+    if (gap && !p.key) this.needKey = true;
+
+    if (!p.key && this.needKey) {
+      this.count.dropped++;
+      this.#askKey(now);
+      return;
+    }
+
+    const dec = this.#ensureDecoder();
+    if (!dec) return;
+
+    const queued = dec.decodeQueueSize;
+    if (queued <= MAX_QUEUE) this.backlogSince = 0;
+    else if (!this.backlogSince) this.backlogSince = now;
+    // 剛建立的硬體解碼器要一兩百毫秒暖機，這段期間的排隊不算積壓
+    const stuck = this.warm && queued > MAX_QUEUE && now - this.backlogSince > BACKLOG_MS;
+    if ((stuck || queued > HARD_QUEUE) && !p.key) {
+      this.count.dropped++;
+      this.needKey = true;
+      this.backlogSince = 0;
+      this.cb.onEvent('video-backlog');
+      this.#askKey(now);
+      return;
+    }
+
+    if (p.key) this.needKey = false;
+    // 從「累積到這麼多張還沒吐」起算，不看上次輸出的時間：串流停頓後一次補來十幾張時，
+    // 上次輸出必然是很久以前，那樣算會把好好的解碼器當成卡住而重建
+    if (++this.sinceOut === STUCK_CHUNKS) this.stuckSince = now;
+    if (this.arrival.size > 120) this.arrival.clear();
+    this.arrival.set(p.ptsUs, now);
+    try {
+      dec.decode(new EncodedVideoChunk({ type: p.key ? 'key' : 'delta', timestamp: p.ptsUs, data: p.data }));
+    } catch (e) {
+      this.#failed(dec, e);
+    }
+  }
+
+  #ensureDecoder() {
+    if (this.decoder && this.decoder.state === 'configured') return this.decoder;
+    this.#closeDecoder();
+    const d = new VideoDecoder({
+      output: (f) => {
+        if (d !== this.decoder) {
+          f.close();
+          return;
+        }
+        const now = performance.now();
+        const t = this.arrival.get(f.timestamp);
+        if (t !== undefined) {
+          this.arrival.delete(f.timestamp);
+          this.decodeMs += ((now - t) - this.decodeMs) * 0.1;
+        }
+        this.warm = true;
+        this.accelOk = this.accel;
+        this.count.decoded++;
+        this.sinceOut = 0;
+        this.#show(f, 'ws');
+      },
+      error: (e) => this.#failed(d, e),
+    });
+    this.decoder = d;
+    this.warm = false;
+    this.sinceOut = 0;
+    try {
+      d.configure({
+        codec: this.config.codec,
+        codedWidth: this.config.w || undefined,
+        codedHeight: this.config.h || undefined,
+        optimizeForLatency: true,
+        hardwareAcceleration: ACCEL[this.accel],
+      });
+    } catch (e) {
+      this.#failed(d, e);
+      return null;
+    }
+    return d;
+  }
+
+  #failed(d, e) {
+    if (d !== this.decoder) return;
+    const now = performance.now();
+    this.#closeDecoder();
+    this.needKey = true;
+    this.errors = this.errors.filter((t) => now - t < 10000);
+    this.errors.push(now);
+    const unsupported = e && e.name === 'NotSupportedError';
+    this.cb.onEvent(`video-decoder-error ${e && e.name} accel=${this.accel} count=${this.errors.length}`);
+    // 從沒解出過畫面就馬上換下一種；解出過的，多半是資料壞掉，換了也沒用，要連續出錯才換
+    if (unsupported || this.accelOk !== this.accel || this.errors.length >= 4) {
+      this.errors = [];
+      if (this.accel < ACCEL.length - 1) {
+        this.accel++;
+      } else {
+        this.accel = 0;
+        this.accelOk = null;
+        this.cb.onFatal(this.config.codec);
+      }
+    }
+    this.#askKey(now);
+  }
+
+  #closeDecoder() {
+    const d = this.decoder;
+    this.decoder = null;
+    this.arrival.clear();
+    this.backlogSince = 0;
+    if (d && d.state !== 'closed') {
+      try {
+        d.close();
+      } catch {
+        // 出錯的解碼器有可能自己先關掉
+      }
+    }
+  }
+
+  #reset() {
+    this.#closeDecoder();
+    this.needKey = true;
+    this.lastFrameNo = -1;
+    this.sinceOut = 0;
+  }
+
+  #askKey(now) {
+    if (now - this.keyAskedAt < KEY_RETRY_MS) return;
+    this.keyAskedAt = now;
+    this.cb.requestKey();
+  }
+
+  #watch() {
+    if (this.source !== 'ws' || !this.decoder) return;
+    const now = performance.now();
+    // 有些硬體解碼器壞掉時不報錯、只是不再吐畫面
+    if (this.sinceOut >= STUCK_CHUNKS && now - this.stuckSince > STUCK_MS) {
+      this.#failed(this.decoder, { name: 'Stalled' });
+    }
+  }
+
+  // ---- WebRTC ----
+
+  async readable(stream) {
+    const gen = ++this.generation;
+    this.reader?.cancel().catch(() => {});
+    const reader = (this.reader = stream.getReader());
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (gen !== this.generation) {
+          value.close();
+          break;
+        }
+        if (this.source !== 'rtc') {
+          this.source = 'rtc';
+          this.#closeDecoder();
+          this.needKey = true;
+          this.cb.onEvent('video-source rtc');
+        }
+        this.lastRtcAt = performance.now();
+        this.count.decoded++;
+        this.#show(value, 'rtc');
+      }
+    } catch {
+      // 連線關掉時讀取會被拒絕；WSS 那條會接手
+    }
+    if (gen === this.generation) this.lastRtcAt = -1e9;
+  }
+
+  // ---- 繪圖 ----
+
+  #show(frame, via) {
+    if (this.latest) {
+      this.latest.close();
+      this.count.dropped++;
+    }
+    this.latest = frame;
+    if (!this.first) {
+      this.first = true;
+      this.cb.onFirst(via);
+    }
+    if (this.drawPending) return;
+    this.drawPending = true;
+    // 對齊螢幕更新才畫：照到達時間畫會讓間隔在一格與兩格之間跳，看起來就是頓
+    if (self.requestAnimationFrame) self.requestAnimationFrame(() => this.#draw());
+    else this.#draw();
+  }
+
+  #draw() {
+    this.drawPending = false;
+    const f = this.latest;
+    if (!f) return;
+    this.latest = null;
+    if (this.ctx) {
+      const w = f.displayWidth;
+      const h = f.displayHeight;
+      if (this.canvas.width !== w || this.canvas.height !== h) {
+        // 縮放交給 CSS（object-fit），畫布維持影像原尺寸，這裡就不必知道版面
+        this.canvas.width = w;
+        this.canvas.height = h;
+      }
+      if (this.size !== w * 65536 + h) {
+        this.size = w * 65536 + h;
+        this.cb.onSize(w, h);
+      }
+      this.ctx.drawImage(f, 0, 0);
+      this.count.drawn++;
+    }
+    f.close();
+  }
+}

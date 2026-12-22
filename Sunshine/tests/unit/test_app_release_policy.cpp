@@ -77,6 +77,25 @@ TEST(AppReleasePolicy, ResumeOwnedKeepsOwner) {
   EXPECT_FALSE(resume_claims_owner(false, false));
 }
 
+// §RESUME-TAKEOVER：別人的場次，確認接手才放行；沒有配對身分的不行
+TEST(AppReleasePolicy, ResumeTakeover) {
+  EXPECT_EQ(resume_action(false, false, false, false, true), resume_e::deny);
+  EXPECT_EQ(resume_action(false, false, false, true, true), resume_e::take_over);
+  EXPECT_EQ(resume_action(false, false, false, true, false), resume_e::deny);
+  // 管理者不帶 takeover：照舊一起看，不搶；帶了就是接手
+  EXPECT_EQ(resume_action(false, false, true, false, true), resume_e::allow);
+  EXPECT_EQ(resume_action(false, false, true, true, true), resume_e::take_over);
+}
+
+// 自己的、無主的：帶不帶 takeover 都一樣直接接回，不必斷開誰
+TEST(AppReleasePolicy, ResumeOwnOrOrphanIgnoresTakeover) {
+  for (const bool takeover : {false, true}) {
+    EXPECT_EQ(resume_action(false, true, false, takeover, true), resume_e::allow);
+    EXPECT_EQ(resume_action(true, false, false, takeover, true), resume_e::allow);
+    EXPECT_EQ(resume_action(true, false, false, takeover, false), resume_e::allow);
+  }
+}
+
 // 編譯期也算得出來（constexpr）
 static_assert(idle_release_action(true, false, true) == idle_release_e::keep_app);
 static_assert(cancel_action(true, false, true, true) == cancel_e::quit_game);

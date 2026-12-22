@@ -34,6 +34,7 @@
 #endif
 
 // local includes
+#include "browser_stream.h"
 #include "confighttp.h"
 #include "display_device.h"
 #include "entry_handler.h"
@@ -257,6 +258,10 @@ std::map<std::string_view, std::function<int(const char *name, int argc, char **
    }},
   {"self-update"sv, [](const char *name, int argc, char **argv) {
      return self_update::cli_self_update(argc, argv);
+   }},
+  // §BROWSER：產生瀏覽器串流的配對碼
+  {"browser-code"sv, [](const char *name, int argc, char **argv) {
+     return args::browser_code();
    }},
 #ifdef _WIN32
   {"restore-nvprefs-undo"sv, [](const char *name, int argc, char **argv) {
@@ -878,6 +883,12 @@ int main(int argc, char *argv[]) {
   std::thread configThread {confighttp::start};
   std::thread rtspThread {rtsp_stream::start};
 
+  // §BROWSER：瀏覽器閘道是 HTTP／RTSP 的 client，等三個伺服器的執行緒都開了才啟動。沒啟用時什麼都不做
+  std::unique_ptr<platf::deinit_t> browser_gateway;
+  if (!shutdown_event->peek()) {
+    browser_gateway = browser_stream::start();
+  }
+
   if (shutdown_event->peek()) {
     // §STARTUP-STOP（LD-005）：已起的三條執行緒交由下方既有收尾 join，跳過托盤與 startup_complete()
     BOOST_LOG(info) << "[VIPLE-STARTUP-STOP] stop requested during servers - skipping the rest of startup"sv;
@@ -926,6 +937,10 @@ int main(int argc, char *argv[]) {
   shutdown_step("vr-services");
   vr_services.reset();
 #endif
+
+  // §BROWSER：先收閘道，它手上的 HTTP 連線才不會讓下面的 join 多等
+  shutdown_step("browser-gateway");
+  browser_gateway.reset();
 
   // §XFER-STOP：服務正常結束時同步收掉進行中的上傳（仍在寫的由 https_server 解構時的 ~chunk_upload_t 刪）
   shutdown_step("xfer-abort");

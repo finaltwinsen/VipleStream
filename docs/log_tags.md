@@ -3049,6 +3049,8 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - host `RTSP ANNOUNCE rejected: <w>x<h>@<fps> (x100=…) bitrate=… kbps`：§REVIEW-1111（2.0.143），串流參數超出範圍。
 - host `[VIPLE-MULTI] dropped a pending launch that was never picked up (id=…)`：/cancel、搶佔時丟掉還沒被控制通道取走的 launch（2.0.135）。
 - host `[VIPLE-MULTI] idle watchdog: keeping Steam app "<名稱>" (app_id=…, N game process(es) still running) - releasing the owner only`：§IDLE-KEEP-STEAM（2.0.449），client 斷線約 1 分鐘後閒置看門狗遇到還在跑的 Steam 遊戲時只放掉擁有者、保留 app 狀態（serverinfo 仍回 currentgame），之後的 /cancel 走 `/cancel terminate`＋`[VIPLE-STEAM-QUIT]` 關掉遊戲。遊戲已經不在時照舊印 `idle watchdog → terminate()`。
+- host `[VIPLE-MULTI] /resume takeover by uuid=<uuid> prior_owner=<名稱>`：§RESUME-TAKEOVER（2.1.149），使用者在 client 上確認接手、而且要開的正好是同一個程式（client 這時送 /resume）：斷開原本的連線、換擁有者，程式不關。沒確認的照舊印 `/resume denied` 回 403。
+- host `[VIPLE-MULTI] another /launch or /resume is still being handled - refusing this one`：兩個啟動請求同時到（HTTPS 與 HTTP 各有執行緒），後到的等了 3 秒還輪不到，回 503。
 - host `[VIPLE-MULTI] /resume: orphan app_id=<id> now owned by uuid=<uuid> name=<名稱>`：§RESUME-CLAIM（2.0.451），`/resume reclaiming orphan app` 接回無主場次、回應成功時把呼叫者設成擁有者（同 /launch；之後印 `idle watchdog start`），serverinfo 對它回 `SessionOwnedByCaller=1`，其他非管理者裝置的 /resume、/cancel 照常 403。沒有配對身分的呼叫（relay 代打）不設、維持無主。
 - host `[VIPLE-UPDATE] the host came into use during the download; install postponed`（2.1.128 前是 `a stream started during the download`）：下載期間開始有人用、這次不裝。自動安裝把串流、看影片、操作主機選單、背景複製搬移都算使用中；手動安裝只看串流。
 - host `[VIPLE-UPDATE] auto install v<版號> was already tried within 24 h and did not complete; waiting`（2.1.128 起）：上次自動安裝停過服務但沒裝成（紀錄在 config 的 `self_update.tried`），24 小時內不再自動試；從圖示選單仍可安裝。
@@ -3747,9 +3749,12 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 
 **`[VIPLE-SHELL-SCROLL]`（頭盔 client，§VR-SHELL-SMOOTH，2.1.130）**：介面每捲動一段印一行。
 ```
-[VIPLE-SHELL-SCROLL] <秒> s: frames=<n> late=<n> maxGap=<ms> ms, render max <ms> ms, move max <ms> ms, busy ticks=<n>
+[VIPLE-SHELL-SCROLL] <秒> s: frames=<n> late=<n> maxGap=<ms> ms, render max <ms> ms, move max <ms> ms, busy ticks=<n>, redraw every <n> display frame(s)
+[VIPLE-SHELL-SCROLL] display frames=<n> (<週期>) repeat=<%> step mean/sd/jerk <px>, longest hold <ms>, hold 1/2/3/4+ = <n>/<n>/<n>/<n>
 ```
-- 捲動期間照顯示的節拍重畫（144 Hz＝每秒 72 張）。`late`＝跟上一張隔超過 1.5 個節拍；`move max`＝改捲動位置最久一次（露出新的一列要建格子）；`busy ticks`＝上一張還沒畫完、略過的節拍。
+- 捲動期間照顯示的節拍重畫。`late`＝跟上一張隔超過 1.5 個節拍；`move max`＝改捲動位置最久一次（露出新的一列要建格子）；`busy ticks`＝上一張還沒畫完、略過的節拍。
+- 第二行（2.1.142）是每個顯示格實際看到的捲動位置，停下約 0.5 秒後印：`repeat` 是跟上一格停在同一位置的比例，正常接近 0%，50% 代表每兩格才更新一次；
+  `jerk` 是相鄰兩格位移差的均方根，搖桿力道會變時看它比看 `sd` 準。`redraw every 2` 代表這台裝置一格內畫不完、已退回每兩格一張。
 
 **§VR-HOST-ACTION 的三個補充（host）**
 ```
@@ -4765,3 +4770,54 @@ client（Qt `SDL_Log`／Android logcat）：
 - 丟棄那一行第一次馬上印，之後最多每 10 秒一行，數字是上一行之後累積的；整場總數看 `closed` 那一行。`sent` 是用掉的序號數（UDP 與 WebSocket 合計，含送出緩衝滿而丟掉的）。
 - `ignored` 的原因是固定字串：`not a JSON object`｜`bad flow_id`｜`bad token`｜`bad send_token`｜`bad recv_token`｜`send_token equals recv_token`｜`bad role`｜`unsupported proto`，不含收到的內容。
 - `carrier=UDP_RELAY` 原本後面是 `via <中繼位址>:<埠>`，改成只印埠；`[RELAY-TUNNEL] Flow` 的中繼位址改印雜湊（同 `[RELAY] Target`），peer 改印短碼。
+
+### `[VIPLE-BROWSER]`：瀏覽器串流（host `Sunshine/src/browser_stream.cpp`、`stream.cpp`、`confighttp.cpp`，§BROWSER，2026-12-23 起）
+
+協定見 `docs/specs/browser_streaming.md`。`browser_stream = disabled`（預設）時完全沒有這些行。
+
+```
+[VIPLE-BROWSER] gateway started pid=<pid> port=<埠> as=<LocalService|server-account[ landlock=<版本|unavailable>]>   (info)
+[VIPLE-BROWSER] gateway: <訊息>   (等級照閘道給的；它的 fatal 在這裡是 error)
+[VIPLE-BROWSER] gateway stopped code=<結束碼|unknown> after=<秒>s   (info；關掉功能或 server 結束時)
+[VIPLE-BROWSER] gateway did not exit in time; terminating it   (warning)
+[VIPLE-BROWSER] gateway exited code=<結束碼|unknown> after=<秒>s; restarting in <秒> s   (warning)
+[VIPLE-BROWSER] could not start the gateway: <原因>; restarting in <秒> s   (warning)
+[VIPLE-BROWSER] gateway reported a configuration error (see its log lines above); not restarting. …   (error)
+[VIPLE-BROWSER] not started: <bind_address is set, …|viplestream-browser is not installed next to the server>   (error)
+[VIPLE-BROWSER] not started: the <certificate|private key> file could not be read; …   (error；憑證與私鑰由 server 讀好再交給閘道)
+[VIPLE-BROWSER] created a certificate for the browser page   （沒設 browser_cert 時，第一次啟動閘道產生自己的自簽憑證）
+[VIPLE-BROWSER] certificate files changed; handing them to the gateway   （憑證續期；閘道那邊接著印 TLS certificate reloaded）
+[VIPLE-BROWSER] the certificate files changed but <原因>; still using the previous ones   （warning；每次換檔只印一次，之後每分鐘再試）
+[VIPLE-BROWSER] <N> gateway log lines dropped (too many)   (warning)
+[VIPLE-BROWSER] Windows firewall: added inbound rules for the gateway with the same profiles and addresses as the server's own rules (<TCP|UDP|TCP+UDP>, <N> rules)   (info)
+[VIPLE-BROWSER] Windows firewall: no inbound rule of the server could be used for the gateway, so none was added; …   (info)
+[VIPLE-BROWSER] could not <步驟> (0x<HRESULT>); add an inbound rule for viplestream-browser.exe yourself   (info)
+[VIPLE-BROWSER] browser_stream=<enabled|disabled> (changed from the web UI)   (info)
+[VIPLE-BROWSER] new pairing code created, valid for 600 s   (info)
+[VIPLE-BROWSER] revoked a paired browser id=<前 4 碼>...   (info)
+[VIPLE-BROWSER] bitrate <舊> -> <新> kbps (max <上限>)   (debug)
+```
+- `gateway:` 後面是閘道行程自己印的內容（stdout 與 stderr），控制字元換成空白、每行最多 512 位元組；每秒平均超過 20 行（可一次爆量 200 行）的部分丟掉，丟了幾行最多每 10 秒印一次。
+- `as=`：Windows 的服務應該是 `LocalService`（拿掉所有特權；拿不到這個身分時不會改用 SYSTEM 開）；開發機的可攜執行是 `server-account`。Linux 用同一個使用者，`landlock=` 是核心支援的版本，`unavailable` 表示沒有限制檔案存取。
+- 重啟間隔 2、4、8…60 秒；一次跑滿 120 秒之後才結束的，間隔從 2 秒重新算。結束碼 3（憑證或設定有錯）不重啟，要關掉再打開。
+- Linux 上 `code=` 大於 128 是被訊號結束（128＋訊號編號）。`unknown` 是結束碼被別處的 waitpid 先收走。
+- 防火牆那幾行只在 Windows、每次 server 啟動最多一行；閘道已有規則（就算停用或封鎖）時不印也不動。
+- 打開功能卻一直沒有 `gateway started`、也沒有 `not started`：閘道在等 HTTP 埠開始接受連線。Windows 上這個埠被別的程式占住時，server 約 5 秒後印 `Couldn't start http server on ports` 並結束。
+- 配對碼、token、cookie、裝置名稱與網址參數都不會出現在這裡。
+- 閘道自己的訊息（接在 `gateway: ` 後面；查問題時主要看這些）：
+
+```
+[http] listening on port <埠>, version <版本>
+[http] TLS certificate reloaded   /   the new TLS certificate is not usable yet; keeping the old one
+[http] connection limits reached; <N> refused so far
+[pair] new browser paired, id=<前 4 碼>...   /   wrong code   /   too many wrong codes from one address; …
+[session] start <寬>x<高>@<fps> limit=<上限> kbps start=<起始> kbps auto=<bool> transport=<auto|ws|rtc>
+[session] video <h264|hevc|av1> <寬>x<高>@<fps>
+[session] viewer disconnected; keeping the session for 20 s   /   viewer reattached   /   viewer did not come back; stopping
+[session] viewer left, quit_app=<bool>   /   ended, code=<quit|host|busy|error|replaced|revoked>
+[stream] connected   /   stage failed: <階段> (error <碼>)   /   connection failed (<碼>)   /   terminated with error <碼>
+[rtc] connected   →   video now goes over WebRTC   →   closed: <原因>
+[rate] <舊> -> <新> kbps (queue <排隊> ms, loss <千分比> per mille, delivered <送達> kbps)
+```
+- 看車上卡不卡：`[rate]` 往下降而且 `queue` 大＝線路窄；`loss` 大＝線路掉包。只有 `[rtc] closed` 而 `[rate]` 沒動＝UDP 那條斷了，畫面改走 WSS。
+- 閘道那一場的碼率由閘道依瀏覽器的回報決定，所以那一場不會有 `[VIPLE-ABR]` 的升降行；編碼器實際套用的行（`NvEnc`／`AVCodec bitrate updated`）照舊。

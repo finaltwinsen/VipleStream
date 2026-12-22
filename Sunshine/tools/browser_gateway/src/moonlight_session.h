@@ -1,0 +1,69 @@
+/**
+ * @file moonlight_session.h
+ * @brief 用 moonlight-common-c 當本機 server 的 client。這個函式庫是全域狀態，一個行程只能有一場。
+ */
+#pragma once
+
+#include "backend.h"
+#include "host_client.h"
+
+#include <condition_variable>
+#include <mutex>
+#include <optional>
+#include <thread>
+
+namespace gw {
+  class moonlight_session_t final: public stream_backend_t {
+  public:
+    explicit moonlight_session_t(const host_client_t &host);
+    ~moonlight_session_t() override;
+
+    void start(stream_request_t request, stream_events_t events) override;
+    void stop(bool quit_app) override;
+    void request_idr() override;
+    void set_bitrate(int kbps) override;
+
+    void mouse_move(int16_t dx, int16_t dy) override;
+    void mouse_position(uint16_t x, uint16_t y) override;
+    void mouse_button(uint8_t button, bool down) override;
+    void scroll(int16_t dy, int16_t dx) override;
+    void key(uint16_t vk, bool down, uint8_t mods) override;
+    void touch(touch_e ev, uint32_t id, float x, float y, float pressure) override;
+    void pad_arrival(uint8_t slot, uint16_t mask, uint8_t type, bool rumble) override;
+    void pad_state(uint8_t slot, uint16_t mask, const pad_state_t &state) override;
+    void text(std::string_view utf8) override;
+
+  private:
+    struct callbacks_t;  ///< common-c 的 C 回呼
+    friend struct callbacks_t;
+
+    void run();
+    stream_end_t session();
+    std::optional<stream_end_t> launch(struct launch_params_t &params, struct launch_result_t &result, const server_info_t &info);
+    void set_live(bool on);
+    void emulate_touch(touch_e ev, uint32_t id, float x, float y);
+
+    const host_client_t &host;
+    std::thread worker;
+
+    std::mutex control;  ///< 保護下面這一組
+    std::condition_variable wake;
+    bool stop_requested {};
+    bool quit_requested {};
+    bool terminated {};
+    int terminate_code {};
+    int wanted_kbps {};  ///< 0＝沒有要改
+
+    std::mutex input;  ///< LiSend* 與 LiStopConnection 不能同時跑
+    bool live {};
+    bool touch_unsupported {};
+    std::optional<uint32_t> mouse_finger;
+
+    // 只在開始前寫、結束後清
+    stream_request_t request;
+    stream_events_t events;
+    codec_e codec {};
+    uint16_t audio_seq {};
+    uint64_t audio_ms {};
+  };
+}  // namespace gw

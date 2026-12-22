@@ -54,6 +54,12 @@ namespace args {
    */
   int version();
 
+  /**
+   * @brief §BROWSER：產生一組瀏覽器串流的配對碼，印到主控台（不進 log）。
+   * @return 0 成功；1 寫不進設定目錄（Windows 要用系統管理員身分執行）。
+   */
+  int browser_code();
+
 #ifdef _WIN32
   /**
    * @brief Restore global NVIDIA control panel settings.

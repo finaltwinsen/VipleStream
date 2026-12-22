@@ -10,6 +10,12 @@ rem Add the rule
 netsh advfirewall firewall add rule name=%RULE_NAME% dir=in action=allow protocol=tcp program=%PROGRAM_BIN% enable=yes
 netsh advfirewall firewall add rule name=%RULE_NAME% dir=in action=allow protocol=udp program=%PROGRAM_BIN% enable=yes
 
+rem Browser streaming gateway: a separate program that listens on its own port (TCP and UDP),
+rem only while browser streaming is turned on. Same rule name, so delete-firewall-rule.bat removes it too.
+set GATEWAY_BIN="%ROOT_DIR%\viplestream-browser.exe"
+netsh advfirewall firewall add rule name=%RULE_NAME% dir=in action=allow protocol=tcp program=%GATEWAY_BIN% enable=yes
+netsh advfirewall firewall add rule name=%RULE_NAME% dir=in action=allow protocol=udp program=%GATEWAY_BIN% enable=yes
+
 rem Q-DSCP: tag MP-QUIC traffic (UDP source port 48010) as DSCP 40 (CS5), the same
 rem class the UDP video socket gets from qWAVE. Wi-Fi APs map CS5 to the WMM video
 rem queue; untagged QUIC lands in best effort and loses bursts of packets on Wi-Fi.

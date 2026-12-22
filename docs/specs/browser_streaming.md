@@ -1,0 +1,175 @@
+# 瀏覽器串流（§BROWSER）設計
+
+狀態：第一版（2026-12-23）。目標裝置是車機瀏覽器（Tesla，Chromium 155），一般桌面與手機瀏覽器同樣可用。
+
+## 1. 為什麼要另做一套，而不是叫車機裝 client
+
+車機只有瀏覽器，不能裝程式。已知條件（實測＝在車上量過；文獻＝同類專案的說法，沒有自己驗過）：
+
+| 條件 | 來源 | 對設計的影響 |
+|---|---|---|
+| WebRTC、WebCodecs、MediaStreamTrackProcessor、AudioWorklet、OffscreenCanvas、Gamepad 都有 | 實測（API 存在） | 兩種傳輸都做得到 |
+| H.264 1080p60 回報硬體解碼 | 實測（瀏覽器自報，沒有真的解過） | 預設 H.264；HEVC／AV1 由瀏覽器自己確認後才選 |
+| 經 HTTPS 通道的 WebSocket 來回中位數 87 ms、單次下載 4.2 Mbps | 實測（一次） | TCP 那條只當保底，碼率要自動調 |
+| STUN 拿得到 srflx/udp | 實測 | UDP 直連有機會，要試 |
+| 不能連原始 IP 與區網網段，要網域＋有效憑證 | 文獻 | 一定要有「網域 → 主機」的入口 |
+| `<video>` 在行進中會變黑；AudioContext 要點一下才出聲、被系統暫停後要再點 | 文獻 | 畫面一律畫在 canvas；聲音要有「點一下開聲音」的提示 |
+| 約 6 Mbps 以上整個頁面可能卡住 | 文獻 | 預設上限 5 Mbps、720p60 |
+| 螢幕鍵盤蓋在頁面上、不縮小 viewport；實體鍵鼠不一定能用 | 文獻 | 自己做按鍵列；手機可當遙控器 |
+
+行進中能不能開瀏覽器由車輛與當地法規決定，本功能不處理也不繞過；介面會提醒駕駛人不要在行進中操作。
+
+## 2. 架構
+
+```
+瀏覽器 ──HTTPS／WSS──▶（使用者自己的入口：通道、反向代理或埠轉發）──▶ viplestream-browser（閘道，TCP 埠）
+       ◀═══ WebRTC（UDP，ICE 直連；不通就改走 WSS）═══▶ viplestream-browser（同一個埠號的 UDP）
+                                                        │ 迴路：/launch、RTSP、影像／聲音／控制
+                                                        ▼
+                                                  viplestream-server（既有串流流程，不改）
+```
+
+- **閘道是獨立的子行程** `viplestream-browser[.exe]`，由 server 啟動、監看、結束。
+  對外收網路資料的程式碼不放在 server 行程裡：它當掉只影響瀏覽器場次，被攻破也拿不到 server 的權限（`src/browser_sandbox.cpp`）：
+  - Windows：server 是 SYSTEM，閘道用 LocalService、拿掉所有特權、完整性 medium；設定資料夾裡只有 `browser\` 給它讀、`browser\devices\` 給它寫。拿不到這個身分就不啟動，不退回 SYSTEM。server 要列出或撤銷裝置時也改用這個身分去動檔案，閘道把資料夾換成連結也騙不到 SYSTEM。
+  - Linux：與 server 同一個使用者，用 Landlock 限制成只讀系統函式庫與網頁檔、讀寫 `browser/`、不能對沙箱外的行程送訊號；清掉繼承來的能力、設 `no_new_privs`；再用 seccomp 擋掉 UNIX socket（Landlock 不管連線，連得到使用者的 D-Bus 就能請 systemd 在外面執行程式）、`ptrace` 與 `io_uring`。核心沒有 Landlock 時其他幾項照做；有 Landlock 卻建不出規則就不啟動。
+- 閘道對 server 來說就是一個 client（用 moonlight-common-c 走 127.0.0.1），所以選應用程式、解析度、音訊、手把、佔用判斷全部沿用。
+- 沒有額外轉碼：server 編好的位元流原封不動送給瀏覽器。
+
+被否決的做法：在 server 裡直接攔編碼佇列（少約 1～2 ms，但要在場次、佔用、協力補幀等處都加例外，而且把對外的解析程式放進最高權限的行程）；
+另架第三方閘道（要多裝一套、另一個帳密、不認得我們的佔用與接管規則）。
+
+## 3. server 端
+
+設定（sunshine.conf）：`browser_stream`（預設 `disabled`）、`browser_cert`／`browser_pkey`（選填，直接對外時用自己的憑證；空＝用閘道自己的一組自簽憑證，存在 `browser_tls.json`；不用 server 的那一組，因為它同時是配對與 Web UI 的身分，閘道的記憶體外洩時會連累所有配對過的用戶端）、
+`browser_public_url`（選填，只用來顯示）。埠：`net::map_port(30)`（預設 48019，TCP 與 UDP 同號）。
+
+啟動閘道時把設定以一行 JSON 從 stdin 給它（不放命令列，行程列表才看不到 token）：
+
+```json
+{"port":48019,"httpPort":47989,"token":"<行程內隨機值>","stateDir":".../browser","assetsDir":".../browser",
+ "certPem":"...","keyPem":"...","logLevel":2,"version":"X.Y.Z","addressFamily":"ipv4|both"}
+```
+憑證與私鑰給內容不給路徑，只留 PEM 區塊；有密碼的私鑰不收。檔案換新時（每分鐘看一次）再送一行 `{"certPem","keyPem"}`，讀不到就沿用舊的、下次再試。`bindAddress` 選填，只給測試用。stdin 關閉＝server 結束，閘道跟著結束。閘道的 log 寫 stdout，一行一筆 `<level 0-5> <訊息>`，server 收進自己的 log，標籤 `[VIPLE-BROWSER]`。
+閘道異常結束時 server 以 2、4、8…60 秒重啟；設定錯誤（結束碼 3）不重啟；埠被占用等過一陣子可能好的錯用 1，照退避重啟。
+開不起來的情況：設了 `bind_address`（閘道要能從 loopback 找到 server）、憑證或私鑰讀不到。
+
+server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標頭 `X-Viple-Browser: <token>`（常數時間比較）。
+它可以呼叫 `/serverinfo`（完整版）、`/applist`、`/appasset`、`/launch`、`/resume`、`/cancel`，呼叫者 uuid 固定為 `viple-browser-gateway`、名稱「Browser」；
+另外一個端點 `GET /viple/browser/bitrate?kbps=N`：把 uuid 是閘道的那個場次的編碼碼率改成 N（夾在 500～場次上限），回 200 `{"kbps":實際值,"max":上限}`／404。N 是含修復資料與標頭的總量，跟 client 要求的碼率同一種算法；場次上限＝要求的碼率×5/4＋240。
+閘道的場次關掉 server 自己的自動碼率（迴路永遠沒有丟包），由閘道決定。
+
+配對碼與裝置（檔案在 `<config>/browser/`）：
+- `pair.json`：`{"salt":hex,"hash":hex(sha256(salt||code)),"expires":unix秒,"tries":0}`（`tries` 保留不用，猜錯的次數由閘道記在記憶體）。salt 是 16 進位寫成的原始位元組（先解開再接配對碼）。由 server 產生，明碼只顯示一次。
+- `devices/<id>.json`：`{"id":16hex,"name":"...","hash":hex(sha256(token)),"created":秒,"lastSeen":秒}`。閘道在配對成功時建立；刪掉檔案＝撤銷（閘道每 5 秒核對使用中的場次）。
+- 產生配對碼：Web UI「PIN」頁的「瀏覽器串流」卡片，或在主機上執行 `viplestream-server --browser-code`（要能寫設定資料夾）。
+
+## 4. 閘道的 HTTP 介面
+
+同一個 TCP 埠自動分辨 TLS 與明文。明文只接受：來自 loopback，或帶 `X-Forwarded-Proto: https`（通道／反向代理）；其他一律轉址到 https。
+
+| 路徑 | 說明 |
+|---|---|
+| `GET /`、`/app.js`、… | 靜態檔（assetsDir，白名單副檔名，不列目錄） |
+| `POST /api/pair` `{"code":"12345678","name":"..."}` | 成功 → 204＋cookie `__Host-viple=<id>.<token>`（Secure、HttpOnly、SameSite=Strict、一年） |
+| `GET /api/me` | 已登入 → `{"device":{"name"},"host":{"name","version"},"busy":null\|{"owner":"..."}}`；未登入 → 401，不透露任何主機資訊 |
+| `POST /api/logout` | 撤銷自己 |
+| `GET /api/apps` | `[{"id":123,"title":"..."}]` |
+| `GET /api/apps/<id>/art` | 封面（PNG 或 JPEG，依檔頭判斷） |
+| `GET /api/ws` | WebSocket（要 cookie，且 `Origin` 的主機要等於 `Host`） |
+
+配對碼 8 位數、10 分鐘、用過即失效。猜錯依來源計（IPv4 一個位址、IPv6 一個 /64）：同一組碼錯 5 次就不再受理那個來源、每分鐘最多 10 次；全體每分鐘 120 次。
+不是「錯 5 次整組作廢」，否則任何人都能讓使用者配不了對。所有 POST 要 `Origin` 相符。回應帶 CSP、`X-Content-Type-Options`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`。
+錯誤：格式不對 400、配對失敗 403 `{"error":"invalid"}`、限速 429 `{"error":"rate"}`、清單拿不到 502；server 暫時不回應時 `/api/me` 仍回 200，主機名稱可能是空字串。
+`Origin` 也接受等於 `X-Forwarded-Host`（反向代理常改掉 `Host`）；明文帶 `X-Forwarded-Proto: http` 時轉址到 https，因為 cookie 有 Secure。
+HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
+連線：HTTP 48 條、WebSocket 16 條；每個來源最多 16 條、每秒約 5 條新連線，全體每秒 40 條。滿了就請占最多的來源裡閒置的那條離開。沒登入的連線最多留 30 秒或 20 個要求。
+
+## 5. WebSocket 協定
+
+文字框＝JSON 控制訊息；二進位框＝影音與輸入。多位元組欄位一律 little-endian。
+
+### 5.1 控制（JSON，`t` 是種類）
+
+瀏覽器 → 閘道
+- `{"t":"start","app":123,"w":1280,"h":720,"fps":60,"kbps":5000,"auto":true,"codecs":["h264","hevc","av1"],"transport":"auto|ws|rtc","takeover":false,"role":"view"}`
+  `codecs` 照偏好排、只列瀏覽器確認能解的。`auto`＝碼率自動調，`kbps` 是上限。
+- `{"t":"join","role":"remote"}`：當遙控器，只送輸入（場次要已在進行）。
+- `{"t":"stop","quit":false}`：離開；`quit` 為 true 時連應用程式一起結束。
+- `{"t":"answer","sdp":"..."}`、`{"t":"ice","c":"candidate...","mid":"0"}`（offer 由閘道送）
+- `{"t":"idr"}`：解碼壞掉或跳號，要關鍵幀。
+- `{"t":"fb","via":"ws|rtc","frame":N,"at":ms,"dec":n,"drop":n,"q":n,"loss":‰,"rtt":ms,"jb":ms}`：每 250 ms 一次；`via`＝畫面目前來自哪條路，`frame` 是最後收到的影像編號，`at` 是那一幀標頭的 sendMs 原樣送回，
+  `dec`／`drop` 是上次回報之後的張數。走 WebRTC 時沒有我們的標頭，不帶 `frame`／`at`。分頁在背景時帶 `hid:true`，閘道不把解不出畫面當成故障。
+- `{"t":"ping","id":n}` → `{"t":"pong","id":n}`：`id` 可以是負數，原樣送回（前端用負數確認文字已送達，再放行後面的按鍵）。
+- `{"t":"text","s":"..."}`：輸入文字（UTF-8，最多 1000 字元）。
+
+閘道 → 瀏覽器
+- `{"t":"stage","s":"launching|connecting|streaming"}`
+- `{"t":"video","codec":"avc1.64002a","w":..,"h":..,"fps":..,"via":"ws|rtc"}`：開始前與變更時送。
+- `{"t":"offer","sdp":"..."}`、`{"t":"ice",...}`
+- `{"t":"stats","kbps":n,"fps":n,"via":"ws|rtc","rtt":n,"remotes":n}`：每秒。
+- `{"t":"rumble","pad":0,"lo":0-65535,"hi":0-65535}`
+- `{"t":"end","code":"quit|host|busy|error|replaced|revoked","msg":"...","owner":"..."}`；`code` 是 `error` 時 `msg` 是代碼：
+  `bad_request`、`protocol`、`timeout`、`too_many`、`no_session`、`host_unreachable`、`no_common_codec`、`connection_failed`、`connection_lost`、`no_video`、`protected_content`；
+  server 自己的說明文字原樣轉送。
+
+重連與換設定：同一個裝置斷線 20 秒內再送 `start` 就接回同一場，不回 `busy`。換設定時先送 `stop`（`quit:false`）、關連線，再用新參數 `start`。`takeover` 按一次只送一次，自動重連不帶。
+
+### 5.2 二進位：閘道 → 瀏覽器
+
+影像（16 位元組標頭＋Annex-B／OBU 位元流）：`u8 type=1, u8 flags(bit0＝關鍵幀), u16 0, u32 frame, u32 ptsUs, u32 sendMs`
+聲音（8 位元組標頭＋一個 Opus 封包，48 kHz 雙聲道、10 ms）：`u8 type=2, u8 0, u16 seq, u32 ptsMs`
+
+WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不保序），格式同上；輸入走 DataChannel `input`（可靠）與 `move`（不重傳、不保序）。
+滑鼠移動走 `move`，其他輸入走 `input`；點擊前會先在 `input` 送一次絕對位置。控制訊息一律走 WebSocket。
+手把編號由每個連線自己從 0 算起，閘道重新對應，`rumble` 送回原本的連線。
+
+### 5.3 二進位：瀏覽器 → 閘道（輸入）
+
+| type | 內容 |
+|---|---|
+| 0x10 滑鼠相對移動 | `i16 dx, i16 dy` |
+| 0x11 滑鼠絕對位置 | `u16 x, u16 y`（0～65535，相對於畫面內容，不含黑邊） |
+| 0x12 滑鼠鍵 | `u8 button(1左 2中 3右 4X1 5X2), u8 down` |
+| 0x13 滾輪 | `i16 dy, i16 dx`（120＝一格，正＝向上／向右） |
+| 0x14 按鍵 | `u16 vk, u8 down, u8 mods(1 Shift 2 Ctrl 4 Alt 8 Meta)` |
+| 0x15 觸控 | `u8 ev(0 hover 1 down 2 up 3 move 4 cancel 5 cancelAll), u8 id, u16 x, u16 y, u8 pressure` |
+| 0x16 手把 | `u8 pad, u8 mask, u32 buttons, u8 lt, u8 rt, i16 lx, i16 ly, i16 rx, i16 ry`（按鍵位元同 Limelight.h；Y 向上為正） |
+| 0x17 手把接上 | `u8 pad, u8 mask, u8 type(0 未知 1 Xbox 2 PS 3 Nintendo), u8 hasRumble` |
+| 0x18 全部放開 | 無內容（分頁失焦、斷線時） |
+
+閘道記住每個連線按住的鍵與按鈕，連線斷掉時自動放開。長度不對或範圍外的訊息丟掉並計數，超過 100 則就斷線。
+
+## 6. 傳輸與碼率
+
+- `auto`：先用 WSS 出畫面，第一張畫面出來後才做 ICE（瀏覽器第一次建立 WebRTC 連線時會查顯示卡支援的編解碼，那兩三秒解碼器動不了）。
+  WebRTC 接通並送出關鍵幀後兩條同時送，前端回報畫面真的來自 WebRTC 才停掉 WSS 那條。使用者不用選。
+- 退回 WSS：斷線、沒有接收報告，或瀏覽器解不出來。前兩種 15、30、60、120 秒後再試 WebRTC；解不出來的那種這一場不再試。指定 `rtc` 時 10 秒接不通也改走 WSS。
+- ICE：主機候選＋STUN（`stun.cloudflare.com:3478`、`stun.l.google.com:19302`）；UDP 只用一個埠，要做埠轉發的人只需要開一個。沒有 TURN。
+  瀏覽器的區網候選是「亂數.local」：直接連進來時換成它的來源位址，不查名稱（Linux 的閘道不能開 UNIX socket，查不到只會等逾時）。
+- 碼率（閘道 `rate_control.cpp`）：
+  - 排隊延遲＝（現在 − `at`）− 最近 30 秒的最小值；走 WebRTC 時用接收報告的最高序號對回那一幀送出的時間。資料沒有前進的回報不當樣本。
+  - 排隊延遲 >150 ms 持續 400 ms 以上、又不是正在消化，或丟包 >3%（湊滿 200 個封包或 3 秒，且至少掉 5 個）：碼率 ×0.8。
+    延遲 >300 ms 且送到的明顯比送出的少：直接降到送達量的 80%（一次最多降到四成）。
+  - 塞過之後先等 5 秒，之後每 2.5 秒往上調一步（5、8、11、14%），接近上次塞住的碼率時每步 5%。下限 800 kbps。
+  - 換碼率呼叫 `/viple/browser/bitrate`；server 沒有照做時 1 秒後再要求一次。
+  - WSS 的在途資料超過 400 ms：丟掉後面的影像直到下一個關鍵幀，並要求關鍵幀。聲音超過 200 ms 就丟舊的。
+- 影像起始碼率＝上限的 60%。
+
+## 7. 前端
+
+純 HTML＋JS 模組，不經打包，放 `Sunshine/src_assets/common/assets/browser/`。
+
+- 收流、解碼、繪圖在 worker：WSS → `VideoDecoder`（`optimizeForLatency`）→ OffscreenCanvas；WebRTC → `MediaStreamTrackProcessor` 的 readable 轉給 worker → 同一個繪圖函式。
+  永遠只畫最新一張；解碼佇列超過 3 張且 150 ms 內消不掉，就丟到下一個關鍵幀。
+- 聲音：`AudioDecoder` → AudioWorklet 環形緩衝（目標 60 ms、上限 200 ms，用微幅變速調水位）。AudioContext 不是 running 就顯示「點一下開啟聲音」。
+- 觸控模式：直接觸控、觸控板（相對移動、點一下左鍵、兩指右鍵／捲動）。手把、實體鍵鼠、按鍵列（Esc、Tab、Win、Alt+Tab、方向鍵、Enter…）、文字輸入框。
+- 遙控頁 `remote.html`：手機登入同一個網址後當觸控板、鍵盤、手把。
+- 全螢幕；狀態面板（解析度、fps、碼率、來回、走哪一條）。語言：繁體中文、英文。
+
+## 8. 使用者要做的事
+
+1. 主機開啟「瀏覽器串流」，產生配對碼。
+2. 準備一個 HTTPS 網址指到主機的 48019：Cloudflare Tunnel（service 填 `https://<主機>:48019`，開 No TLS Verify；或 `http://`）、反向代理，或埠轉發＋自己的憑證。
+3. 想要更低延遲：把 UDP 48019 轉發到主機（不轉發也會嘗試直連）。
+4. 車上開網址、輸入配對碼，之後不用再輸入。

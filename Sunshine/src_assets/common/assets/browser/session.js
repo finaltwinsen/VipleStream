@@ -1,0 +1,253 @@
+// 一個串流場次：worker、聲音、WebRTC 的接線與狀態。介面在 app.js。
+
+import { AudioOut } from './audio.js';
+import { codecName, pickCodecs } from './codecs.js';
+import { wsUrl } from './link.js';
+import { Rtc, rtcSupported } from './rtc.js';
+import { settings, streamSize } from './settings.js';
+
+/** 文字還沒確認送達時，後面的輸入最多等這麼久；再久就像當掉，寧可接受順序可能顛倒 */
+const FENCE_MS = 1500;
+const RTC_WAIT_MS = 3000;
+
+/** 主機上網址的 token、配對碼、輸入的文字與程式名稱都不可以進 log */
+const log = (s) => console.info('[VIPLE-BROWSER] ' + s);
+
+export class Session {
+  /**
+   * @param {HTMLCanvasElement} canvas
+   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、fatal
+   */
+  constructor(canvas, on) {
+    this.canvas = canvas;
+    this.on = on;
+    this.exclude = [];
+    this.app = 0;
+    this.held = null; // 等文字送達的輸入，見 text()
+    this.fence = 0;
+    this.fenceTimer = 0;
+    this.worker = null;
+    this.rtcReady = settings.transport === 'rtc';
+    this.early = []; // 第一張畫面出來前收到的 offer 與 ice
+    this.earlyTimer = 0;
+    this.info = { video: null, server: {}, local: {}, rtc: null };
+    this.closed = false;
+    this.audio = new AudioOut((running) => {
+      this.worker?.postMessage({ k: 'audioOn', on: running });
+      this.on.audio(running);
+    });
+    this.rtc = new Rtc({
+      send: (m) => this.json(m),
+      onReadable: (stream) => this.worker?.postMessage({ k: 'readable', stream }, [stream]),
+      onAudio: (b) => this.worker?.postMessage({ k: 'audio', b }, [b]),
+      onStats: (s) => {
+        this.info.rtc = s;
+        this.worker?.postMessage({ k: 'rtc', s });
+      },
+      onEvent: log,
+    });
+  }
+
+  async #params(takeover) {
+    const { w, h } = streamSize();
+    const codecs = await pickCodecs({ w, h, fps: settings.fps, saver: settings.saver, exclude: this.exclude });
+    if (!codecs.length) return null;
+    return {
+      t: 'start', app: this.app, w, h, fps: settings.fps, kbps: settings.kbps, auto: settings.auto, codecs,
+      transport: rtcSupported() ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
+    };
+  }
+
+  /** 要在使用者手勢裡呼叫（聲音）。傳回 false＝這個瀏覽器不能解碼 */
+  async start(app, takeover) {
+    this.app = app;
+    const audioPort = this.audio.open(); // 先呼叫再 await，手勢才還有效
+    const start = await this.#params(takeover);
+    if (!start) {
+      this.audio.close();
+      return false;
+    }
+    const port = await audioPort;
+    if (this.closed) return true;
+    if (this.audio.failed) this.on.noAudio();
+    const worker = (this.worker = new Worker(new URL('stream-worker.js', import.meta.url), { type: 'module' }));
+    worker.onmessage = (e) => this.#fromWorker(e.data);
+    worker.onerror = (e) => {
+      log('worker error ' + e.message);
+      this.on.end({ code: 'error', msg: '' });
+    };
+    const canvas = this.canvas.transferControlToOffscreen();
+    worker.postMessage({ k: 'init', url: wsUrl(), start, canvas, audioPort: port }, port ? [canvas, port] : [canvas]);
+    worker.postMessage({ k: 'audioOn', on: this.audio.running });
+    log(`start ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs} transport=${start.transport}`);
+    return true;
+  }
+
+  /** 換設定後重新連線。takeover 只有使用者剛按了「接手」才帶，不沿用上一次的 */
+  async restart(takeover) {
+    const start = await this.#params(takeover);
+    if (!start || this.closed) return;
+    this.rtc.close();
+    this.#release();
+    this.info.video = null;
+    this.worker.postMessage({ k: 'restart', start });
+    log(`restart ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs}`);
+  }
+
+  #fromWorker(d) {
+    if (this.closed) return;
+    switch (d.k) {
+      case 'msg': this.#message(d.m); break;
+      case 'link':
+        // WebSocket 斷了，閘道那邊的 WebRTC 也跟著結束；留著只會讓畫面停在最後一張
+        if (d.state === 'waiting') {
+          this.rtc.close();
+          this.early = [];
+          this.#release();
+        }
+        this.on.link(d.state, d.attempt);
+        break;
+      case 'first':
+        this.#startRtc();
+        this.on.first();
+        break;
+      case 'size':
+        this.info.w = d.w;
+        this.info.h = d.h;
+        this.on.size(d.w, d.h);
+        break;
+      case 'stats':
+        this.info.local = d;
+        this.on.stats(this.info);
+        break;
+      case 'fatal': {
+        const name = codecName(d.codec);
+        log('codec failed ' + name);
+        if (name !== 'h264') {
+          this.exclude.push(name);
+          this.on.fatal(name);
+          this.restart();
+        }
+        break;
+      }
+      case 'event': log(d.e); break;
+    }
+  }
+
+  #message(m) {
+    switch (m.t) {
+      case 'stage': this.on.stage(m.s); break;
+      case 'video':
+        this.info.video = m;
+        this.on.video(m);
+        break;
+      case 'offer':
+      case 'ice':
+        if (this.rtcReady) this.#rtcMessage(m);
+        else {
+          if (m.t === 'offer') this.early = [];
+          this.early.push(m);
+          this.earlyTimer ||= setTimeout(() => this.#startRtc(), RTC_WAIT_MS);
+        }
+        break;
+      case 'stats': this.info.server = m; break;
+      case 'pong':
+        if (m.id === this.fence) this.#release();
+        break;
+      case 'rumble': this.on.rumble(m.pad | 0, m.lo | 0, m.hi | 0); break;
+      case 'end':
+        log('end ' + m.code);
+        this.on.end(m);
+        break;
+    }
+  }
+
+  /**
+   * 瀏覽器第一次建立 WebRTC 連線時會去問顯示卡支援哪些編解碼，這兩三秒解碼器動不了，開場就停在「等待第一個畫面」。
+   * 所以先讓 WebSocket 的第一張畫面出來，再處理閘道送來的 offer；一直沒有畫面時也不無限等。
+   */
+  #startRtc() {
+    clearTimeout(this.earlyTimer);
+    if (this.closed || this.rtcReady) return;
+    this.rtcReady = true;
+    for (const m of this.early.splice(0)) this.#rtcMessage(m);
+  }
+
+  #rtcMessage(m) {
+    if (m.t === 'offer') this.rtc.offer(m.sdp);
+    else this.rtc.ice(m);
+  }
+
+  json(m) {
+    this.worker?.postMessage({ k: 'json', m });
+  }
+
+  /**
+   * 輸入文字。文字走 WebSocket、按鍵走 DataChannel，兩條不保證先後：緊接著按的 Enter 會比文字先到，
+   * 變成送出空白。所以文字後面跟一個 ping，收到 pong（閘道依序處理完）之前先扣住其他可靠的輸入。
+   * 不改成「按鍵也暫時走 WebSocket」，因為換路的那一刻按下與放開可能顛倒，鍵就卡住了。
+   */
+  text(s) {
+    if (this.held) {
+      this.held.push(s);
+      return;
+    }
+    this.json({ t: 'text', s });
+    if (!this.rtc.connected) return; // 都走 WebSocket，順序本來就對
+    this.held = [];
+    this.json({ t: 'ping', id: --this.fence });
+    this.fenceTimer = setTimeout(() => this.#release(), FENCE_MS);
+  }
+
+  #release() {
+    clearTimeout(this.fenceTimer);
+    const q = this.held;
+    this.held = null;
+    while (q?.length) {
+      const x = q.shift();
+      if (typeof x !== 'string') {
+        this.input(x, false);
+        continue;
+      }
+      this.text(x);
+      if (this.held) {
+        this.held = q; // 後面的改等這一段文字
+        return;
+      }
+    }
+  }
+
+  /** 輸入：WebRTC 接通就走 DataChannel，否則走 WebSocket */
+  input(b, move) {
+    if (this.held && !move) {
+      this.held.push(b);
+      return;
+    }
+    if (this.rtc.send(b, move)) return;
+    this.worker?.postMessage({ k: move ? 'move' : 'in', b }, [b]);
+  }
+
+  setHidden(on) {
+    this.worker?.postMessage({ k: 'hidden', on });
+  }
+
+  retryNow() {
+    this.worker?.postMessage({ k: 'retry' });
+  }
+
+  close(quit) {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.earlyTimer);
+    this.rtc.close();
+    this.#release();
+    this.audio.close();
+    const w = this.worker;
+    this.worker = null;
+    if (w) {
+      w.onmessage = null;
+      w.postMessage({ k: 'bye', quit });
+      setTimeout(() => w.terminate(), 1500);
+    }
+  }
+}

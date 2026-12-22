@@ -1,0 +1,580 @@
+// 主頁：配對 → 應用程式清單 → 串流。
+
+import * as api from './api.js';
+import { CODEC_LABEL, codecName } from './codecs.js';
+import { Gamepads } from './gamepad.js';
+import { LANGS, errText, lang, setLang, t } from './i18n.js';
+import { SurfaceInput } from './input.js';
+import { buildKeybar, buildTextbar } from './keybar.js';
+import { Session } from './session.js';
+import { openSettings } from './settings-panel.js';
+import { save, settings } from './settings.js';
+import { alertBox, clearToast, dialog, dialogOpen, h, icon, toast } from './ui.js';
+
+const root = document.getElementById('app');
+const show = (...els) => root.replaceChildren(...els);
+const goRemote = new URLSearchParams(location.search).get('next') === 'remote';
+
+let host = null; // /api/me 的結果
+let view = null; // 目前畫面的重畫函式，換語言時用
+let stream = null;
+
+const brand = () => h('div.brand', null, icon('logo'), h('span', null, 'VipleStream'));
+
+function langSwitch() {
+  const other = LANGS.find((l) => l.id !== lang);
+  return h('button.btn.ghost', {
+    type: 'button', lang: other.id,
+    onclick: () => {
+      setLang(other.id);
+      view();
+    },
+  }, icon('globe'), other.name);
+}
+
+// ---------------------------------------------------------------- 配對
+
+function pairView(message) {
+  view = () => pairView(message);
+  document.title = t('appTitle');
+  let code = '';
+  const slots = Array.from({ length: 8 }, () => h('i'));
+  const err = h('p.error', { role: 'alert' }, message || '');
+  const name = h('input', { type: 'text', maxLength: 40, value: api.guessName(), autocomplete: 'off', id: 'devname' });
+  const go = h('button.btn.primary.big', { type: 'button', disabled: true, onclick: () => submit() }, t('pairGo'));
+  const box = h('div.slots', { role: 'img' }, slots.slice(0, 4), h('span'), slots.slice(4));
+
+  const paint = () => {
+    slots.forEach((s, i) => {
+      s.textContent = code[i] || '';
+      s.classList.toggle('cur', i === code.length);
+    });
+    box.setAttribute('aria-label', `${t('pairSlots')} ${code}`);
+    go.disabled = code.length !== 8;
+  };
+  const put = (d) => {
+    if (code.length >= 8) return;
+    err.textContent = '';
+    code += d;
+    paint();
+  };
+  const back = () => {
+    code = code.slice(0, -1);
+    paint();
+  };
+  const submit = async () => {
+    if (code.length !== 8 || go.classList.contains('busy')) return;
+    go.classList.add('busy');
+    go.textContent = t('pairWorking');
+    try {
+      await api.pair(code, name.value.trim() || api.guessName());
+      document.removeEventListener('keydown', onKey);
+      await boot();
+      return;
+    } catch (e) {
+      err.textContent = t(e.status === 0 || e.status >= 500 ? 'netError' : e.status === 429 ? 'pairLimited' : 'pairBad');
+      if (e.status && e.status < 500 && e.status !== 429) code = '';
+    }
+    go.classList.remove('busy');
+    go.textContent = t('pairGo');
+    paint();
+  };
+  // 有實體鍵盤時也能直接打
+  const onKey = (e) => {
+    if (!box.isConnected) {
+      document.removeEventListener('keydown', onKey);
+      return;
+    }
+    if (e.target === name) return;
+    if (/^\d$/.test(e.key)) put(e.key);
+    else if (e.key === 'Backspace') back();
+    else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) submit();
+  };
+  document.addEventListener('keydown', onKey);
+  document.addEventListener('paste', (e) => {
+    if (!box.isConnected || e.target === name) return;
+    const d = (e.clipboardData?.getData('text') || '').replace(/\D/g, '');
+    if (d.length !== 8) return;
+    code = d;
+    paint();
+  });
+
+  const key = (label, fn, aria) => h('button.num', { type: 'button', 'aria-label': aria, onclick: fn }, label);
+  const pad = h('div.keypad', null,
+    [...'123456789'].map((d) => key(d, () => put(d))),
+    key(t('pairClear'), () => {
+      code = '';
+      paint();
+    }),
+    key('0', () => put('0')),
+    key(icon('backspace'), back, t('pairBack')));
+  pad.children[9].classList.add('small');
+
+  paint();
+  show(h('main.pair', null,
+    h('section.left', null,
+      h('div.top', null, brand(), langSwitch()),
+      h('h1', null, t('pairTitle')),
+      h('p.lead', null, t('pairLead')),
+      h('p.muted', null, t('pairOnce')),
+      h('label.field', { htmlFor: 'devname' }, h('span', null, t('pairName')), name)),
+    h('section.right', null, box, err, pad, go)));
+}
+
+// ---------------------------------------------------------------- 清單
+
+function errorView() {
+  view = errorView;
+  show(h('main.center', null, brand(), h('p.lead', null, t('netError')),
+    h('button.btn.primary.big', { type: 'button', onclick: () => boot() }, t('retry')), langSwitch()));
+}
+
+function loadingView() {
+  show(h('main.center', null, h('div.spinner'), h('p.muted', null, t('loading'))));
+}
+
+function poster(app) {
+  const art = h('div.art', null, icon('gamepad'));
+  const img = h('img', { alt: '', loading: 'lazy', decoding: 'async', draggable: false });
+  img.addEventListener('load', () => art.classList.add('ok'));
+  img.addEventListener('error', () => img.remove());
+  img.src = api.artUrl(app.id);
+  art.prepend(img);
+  return h('button.poster', { type: 'button', onclick: () => launch(app) }, art, h('span.name', null, app.title));
+}
+
+async function appsView() {
+  loadingView();
+  let list;
+  try {
+    [host, list] = await Promise.all([api.me(), api.apps()]);
+  } catch (e) {
+    if (e.status === 401) pairView();
+    else errorView();
+    return;
+  }
+  const paint = () => {
+    view = paint;
+    document.title = `${host.host?.name || ''} · ${t('appTitle')}`;
+    const owner = host.busy?.owner;
+    show(h('main.apps', null,
+      h('header', null,
+        h('div.who', null, icon('logo'), h('div', null, h('h1', null, host.host?.name || t('appTitle')),
+          h('small', null, t('apps')))),
+        h('nav', null,
+          h('a.btn.ghost', { href: 'remote.html' }, icon('remote'), t('remote')),
+          h('button.btn.ghost', { type: 'button', onclick: () => openSettings({ streaming: false, onLang: () => view() }) },
+            icon('settings'), t('settings')),
+          h('button.btn.ghost', { type: 'button', onclick: askLogout }, icon('unlink'), t('logout')))),
+      host.busy ? h('p.banner', null, icon('info'), owner ? t('busyBanner', { owner }) : t('busyBannerAnon')) : null,
+      list.length ? h('div.grid', null, list.map(poster)) : h('p.lead.empty', null, t('noApps'))));
+  };
+  paint();
+}
+
+async function askLogout() {
+  const r = await dialog({
+    title: t('logout'), body: t('logoutAsk'),
+    actions: [{ label: t('cancel'), value: null }, { label: t('logout'), value: true, kind: 'danger' }],
+  });
+  if (!r) return;
+  await api.logout().catch(() => {});
+  pairView();
+}
+
+// ---------------------------------------------------------------- 串流
+
+async function notice() {
+  if (settings.noticeSeen) return true;
+  const box = h('input', { type: 'checkbox', id: 'nomore' });
+  const r = await dialog({
+    title: t('noticeTitle'),
+    body: h('div', null, h('p', null, t('noticeBody')), h('label.check', { htmlFor: 'nomore' }, box, h('i'), t('noticeDont'))),
+    actions: [{ label: t('cancel'), value: null }, { label: t('noticeGo'), value: true, kind: 'primary' }],
+  });
+  if (r && box.checked) save({ noticeSeen: true });
+  return !!r;
+}
+
+async function launch(app) {
+  if (stream || !(await notice())) return;
+  stream = new StreamView(app);
+  await stream.start();
+}
+
+class StreamView {
+  constructor(app) {
+    this.app = app;
+    this.vw = 1280;
+    this.vh = 720;
+    this.live = false;
+    this.hadPicture = false;
+    this.stage = 'stLaunching';
+    this.panel = null; // 'keys' | 'text'
+    this.wake = null;
+    this.ended = false;
+    this.abort = new AbortController();
+    this.canvas = h('canvas', { width: 1280, height: 720 });
+    this.surface = h('div.surface', { tabIndex: -1 }, this.canvas);
+    this.session = new Session(this.canvas, {
+      stage: (s) => this.setStage({ launching: 'stLaunching', connecting: 'stConnecting', streaming: 'stStreaming' }[s]),
+      first: () => this.setLive(true),
+      link: (s, n) => this.onLink(s, n),
+      audio: () => this.paintSound(),
+      noAudio: () => toast(t('noAudio')),
+      size: (w, hh) => {
+        this.vw = w;
+        this.vh = hh;
+      },
+      video: () => this.pads.resync(),
+      stats: (i) => this.paintStats(i),
+      rumble: (p, lo, hi) => this.pads.rumble(p, lo, hi),
+      fatal: (name) => {
+        this.setLive(false);
+        toast(t('codecFail', { codec: CODEC_LABEL[name] || name }));
+      },
+      end: (m) => this.onEnd(m),
+    });
+    this.input = new SurfaceInput(this.surface, {
+      send: (b, mv) => {
+        if (this.live) this.session.input(b, mv);
+      },
+      video: () => ({ w: this.vw, h: this.vh, fill: settings.fill }),
+      mode: () => settings.touch,
+      onActivity: () => {
+        this.session.audio.resume();
+        this.setTools(false);
+        // 正在打字時點畫面，鍵盤才會收起來
+        if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+      },
+      blocked: () => dialogOpen() || document.activeElement instanceof HTMLInputElement,
+    });
+    this.pads = new Gamepads({ send: (b) => this.live && this.session.input(b), swap: () => settings.padSwap });
+    this.input.onReset = () => {
+      this.keybar?.clearSticky();
+      this.pads.invalidate();
+    };
+  }
+
+  async start() {
+    this.build();
+    history.pushState({ stream: true }, '');
+    const s = { signal: this.abort.signal };
+    // 瀏覽器的返回鍵＝離開串流，不是離開網站
+    window.addEventListener('popstate', () => this.leave(false, true), s);
+    document.addEventListener('visibilitychange', () => {
+      this.session.setHidden(document.hidden);
+      if (document.hidden) return;
+      this.lockScreen();
+      this.session.retryNow();
+    }, s);
+    document.addEventListener('fullscreenchange', () => this.paintTools(), s);
+    this.lockScreen();
+    this.pads.start();
+    let ok = false;
+    try {
+      ok = await this.session.start(this.app.id, false);
+    } catch (e) {
+      console.error('[VIPLE-BROWSER] start failed', e && e.name);
+      this.finish(t('endError'));
+      return;
+    }
+    if (!ok) this.finish(t('noDecoder'));
+    this.paintSound();
+  }
+
+  build() {
+    view = () => {
+      this.keybar = null;
+      this.build();
+    };
+    document.title = t('appTitle');
+    document.body.classList.add('streaming');
+    this.canvas.classList.toggle('fill', settings.fill);
+
+    this.cover = h('div.cover', { role: 'status' });
+    this.sound = h('button.sound', { type: 'button', hidden: true, onclick: () => this.session.audio.resume() },
+      icon('volume'), t('tapSound'));
+    this.stats = h('dl.stats', { hidden: !settings.stats });
+    this.tools = h('nav.tools', { 'aria-label': t('tbOpen') });
+    this.handle = h('button.handle', { type: 'button', onclick: () => this.setTools(true) }, icon('menu'));
+    this.handle.setAttribute('aria-label', t('tbOpen'));
+    this.top = h('div.dock.top');
+    this.bottom = h('div.dock.bottom');
+    show(h('main.stream', null, this.surface, this.stats, this.top, this.bottom, this.handle, this.tools, this.sound, this.cover));
+    this.paintTools();
+    this.paintPanel();
+    this.setStage(this.stage);
+    this.cover.hidden = this.live;
+    this.paintSound();
+    this.surface.focus({ preventScroll: true });
+  }
+
+  // ---- 狀態 ----
+
+  setStage(key) {
+    this.stage = key;
+    if (this.live) return;
+    this.cover.hidden = false;
+    // 已經有過畫面就留著最後一張當背景，不要整片變黑
+    this.cover.classList.toggle('over', this.hadPicture);
+    this.cover.replaceChildren(h('div.spinner'), h('h2', null, this.app.title), h('p', null, t(key)),
+      h('button.btn', { type: 'button', onclick: () => this.leave(false) }, t('cancel')));
+  }
+
+  setLive(on) {
+    this.live = on;
+    if (on) {
+      this.hadPicture = true;
+      this.cover.hidden = true;
+      this.pads.resync();
+    } else this.setStage('stConnecting');
+    this.paintSound();
+  }
+
+  onLink(state, attempt) {
+    if (this.ended || state === 'closed') return;
+    if (state === 'open') {
+      // 重新連上到第一個新畫面之間，留著最後一張畫面和提示
+      return;
+    }
+    if (attempt === 0) return;
+    this.live = false;
+    this.cover.hidden = false;
+    this.cover.classList.add('over');
+    this.cover.replaceChildren(h('div.spinner'), h('h2', null, t('reconnecting')), h('p', null, t('reconnectTry', { n: attempt })),
+      h('div.actions', null,
+        h('button.btn', { type: 'button', onclick: () => this.leave(false) }, t('leave')),
+        h('button.btn.primary', { type: 'button', onclick: () => this.session.retryNow() }, t('retryNow'))));
+    // 握手被拒和網路不通在 WebSocket 上看起來一樣，問一次才知道是不是配對被取消了
+    if (attempt >= 2 && state === 'waiting') {
+      api.me().catch((e) => {
+        if (e.status === 401 && !this.ended) this.onEnd({ code: 'revoked' });
+      });
+    }
+  }
+
+  async onEnd(m) {
+    if (this.ended) return;
+    if (m.code === 'busy') {
+      const owner = m.owner;
+      const r = await dialog({
+        title: t('endBusyTitle'), body: owner ? t('endBusy', { owner }) : t('endBusyAnon'),
+        actions: [{ label: t('cancel'), value: null }, { label: t('takeover'), value: true, kind: 'primary' }],
+      });
+      if (this.ended) return;
+      if (r) {
+        this.session.restart(true);
+        this.setLive(false);
+      } else this.finish();
+      return;
+    }
+    if (m.code === 'revoked') {
+      this.teardown(false);
+      pairView(t('endRevoked'));
+      return;
+    }
+    const text = { host: t('endHost'), replaced: t('endReplaced'), error: t('endError') }[m.code];
+    this.finish(text, m.code === 'error' ? errText(m.msg) : '');
+  }
+
+  /** 回到清單；有話要說就跳一個視窗 */
+  async finish(text, detail) {
+    this.teardown(false);
+    appsView();
+    if (text) await alertBox(this.app.title, detail ? h('div', null, h('p', null, text), h('p.muted', null, detail)) : text);
+  }
+
+  async leave(ask, fromHistory) {
+    if (this.ended) return;
+    let quit = false;
+    if (ask) {
+      const r = await dialog({
+        title: t('leaveTitle'), body: t('leaveBody'),
+        actions: [
+          { label: t('cancel'), value: null },
+          { label: t('leaveQuit'), value: 'quit', kind: 'danger' },
+          { label: t('leaveKeep'), value: 'keep', kind: 'primary' },
+        ],
+      });
+      if (!r || this.ended) return;
+      quit = r === 'quit';
+    }
+    this.teardown(quit, fromHistory);
+    appsView();
+  }
+
+  teardown(quit, fromHistory) {
+    if (this.ended) return;
+    this.pads.stop();
+    this.input.dispose();
+    this.ended = true;
+    this.live = false;
+    this.abort.abort();
+    this.session.close(quit);
+    this.wake?.release().catch(() => {});
+    this.wake = null;
+    clearToast();
+    document.body.classList.remove('streaming');
+    document.querySelectorAll('dialog').forEach((d) => d.remove());
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (!fromHistory && history.state?.stream) history.back();
+    stream = null;
+  }
+
+  async lockScreen() {
+    if (!navigator.wakeLock || (this.wake && !this.wake.released)) return;
+    try {
+      const w = await navigator.wakeLock.request('screen');
+      if (this.ended) w.release();
+      else this.wake = w;
+    } catch {
+      // 沒有這個功能或電量太低，不影響串流
+    }
+  }
+
+  paintSound() {
+    if (!this.sound) return;
+    const a = this.session.audio;
+    this.sound.hidden = !this.live || a.running || a.failed;
+  }
+
+  // ---- 工具列 ----
+
+  setTools(open) {
+    if (this.tools.classList.contains('open') === open) return;
+    this.tools.classList.toggle('open', open);
+    this.handle.hidden = open;
+    if (open) this.paintTools();
+  }
+
+  paintTools() {
+    const pad = settings.touch === 'pad';
+    const full = !!document.fullscreenElement;
+    const btn = (ic, label, fn, on) => {
+      const b = h('button', { type: 'button', onclick: fn }, icon(ic), h('span', null, label));
+      if (on !== undefined) b.setAttribute('aria-pressed', String(on));
+      return b;
+    };
+    this.tools.replaceChildren(...[
+      btn('leave', t('tbLeave'), () => this.leave(true)),
+      btn('keyboard', t('tbKeys'), () => this.togglePanel('keys'), this.panel === 'keys'),
+      btn('text', t('tbText'), () => this.togglePanel('text'), this.panel === 'text'),
+      btn(pad ? 'trackpad' : 'touch', pad ? t('tbPad') : t('tbTouch'), () => {
+        this.input.releaseAll();
+        save({ touch: pad ? 'direct' : 'pad' });
+        toast(t(pad ? 'toastTouch' : 'toastPad'), 5000);
+        this.paintTools();
+      }),
+      matchMedia('(any-pointer: fine)').matches && this.surface.requestPointerLock
+        ? btn('mouse', t('tbMouse'), () => {
+          this.setTools(false);
+          Promise.resolve(this.surface.requestPointerLock()).catch(() => {});
+        }) : null,
+      document.fullscreenEnabled
+        ? btn(full ? 'fullexit' : 'full', full ? t('tbFullExit') : t('tbFull'), () => this.toggleFull()) : null,
+      btn('stats', t('tbStats'), () => {
+        save({ stats: !settings.stats });
+        this.stats.hidden = !settings.stats;
+        this.paintTools();
+      }, settings.stats),
+      btn('settings', t('tbSettings'), () => this.openSettings()),
+      btn('close', t('tbClose'), () => this.setTools(false)),
+    ].filter(Boolean));
+  }
+
+  async toggleFull() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        return;
+      }
+      await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+      // 全螢幕時才拿得到 Esc、Alt+Tab 這些鍵
+      await navigator.keyboard?.lock?.();
+    } catch {
+      // 使用者或系統拒絕
+    }
+  }
+
+  async openSettings() {
+    this.setTools(false);
+    this.input.releaseAll();
+    const again = await openSettings({
+      streaming: true,
+      onLive: () => {
+        this.canvas.classList.toggle('fill', settings.fill);
+        this.input.releaseAll();
+      },
+      onLang: () => this.build(),
+    });
+    if (again && !this.ended) {
+      this.setLive(false);
+      this.session.restart();
+    }
+  }
+
+  togglePanel(p) {
+    this.panel = this.panel === p ? null : p;
+    this.setTools(false);
+    this.paintPanel();
+    if (this.panel === 'text') this.textbar.focusInput();
+    else this.surface.focus({ preventScroll: true });
+  }
+
+  paintPanel() {
+    if (this.panel !== 'keys' && this.keybar) {
+      this.input.keys.sticky = 0;
+      this.input.releaseAll();
+      this.keybar = null;
+    }
+    if (this.panel === 'keys' && !this.keybar) this.keybar = buildKeybar(this.input.keys);
+    this.bottom.replaceChildren(...(this.keybar ? [this.keybar] : []));
+    this.textbar = this.panel === 'text' ? buildTextbar({
+      t,
+      onSend: (s) => this.session.text(s),
+      onEnter: () => this.input.keys.combo([0x0d]),
+      onClose: () => this.togglePanel('text'),
+    }) : null;
+    this.top.replaceChildren(...(this.textbar ? [this.textbar] : []));
+  }
+
+  paintStats(i) {
+    if (!settings.stats || this.stats.hidden) return;
+    const s = i.server;
+    const l = i.local;
+    const rtc = l.source === 'rtc';
+    const kbps = rtc && i.rtc ? i.rtc.kbps : l.wsKbps;
+    const rtt = Math.round((rtc && i.rtc?.rtt) || l.rtt || s.rtt || 0);
+    const codec = i.video ? codecName(i.video.codec) : '';
+    const dec = rtc && i.rtc ? i.rtc.decodeMs : l.decodeMs;
+    const row = (k, v) => [h('dt', null, k), h('dd', null, v)];
+    this.stats.replaceChildren(...[
+      row(t('stVideo'), `${i.w || '–'}×${i.h || '–'} · ${Math.round(l.fps)} ${t('perSec')} · ${CODEC_LABEL[codec] || '–'}`),
+      row(t('stRate'), `${(kbps / 1000).toFixed(1)} Mbps`),
+      row(t('stRtt'), `${rtt} ms`),
+      row(t('stPath'), t(rtc ? 'pathRtc' : 'pathWs')),
+      row(t('stDecode'), `${dec.toFixed(1)} ms · ${t('stDrop')} ${l.dropped}`),
+      row(t('stAudio'), this.session.audio.running ? `${Math.round(l.audio.level)} ms` : '–'),
+    ].flat());
+  }
+}
+
+// ---------------------------------------------------------------- 啟動
+
+async function boot() {
+  loadingView();
+  try {
+    host = await api.me();
+  } catch (e) {
+    if (e.status === 401) pairView();
+    else errorView();
+    return;
+  }
+  // 只認這一個固定字串，不接受任意網址
+  if (goRemote) location.replace('remote.html');
+  else await appsView();
+}
+
+view = boot;
+boot();

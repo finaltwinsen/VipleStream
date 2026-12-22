@@ -1,0 +1,657 @@
+/**
+ * @file http_server.cpp
+ */
+#include "http_server.h"
+
+#include "admission.h"
+#include "http_rules.h"
+#include "log.h"
+
+#include <boost/asio.hpp>
+#include <boost/asio/ssl.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/beast/ssl.hpp>
+#include <boost/beast/websocket.hpp>
+#include <map>
+#include <nlohmann/json.hpp>
+#include <unordered_map>
+
+namespace gw {
+  namespace {
+    namespace net = boost::asio;
+    namespace ssl = net::ssl;
+    namespace beast = boost::beast;
+    namespace http = beast::http;
+    using tcp = net::ip::tcp;
+    using json = nlohmann::json;
+
+    constexpr size_t max_header = 16 * 1024;
+    constexpr size_t max_body = 4 * 1024;
+    constexpr size_t max_asset = 8 * 1024 * 1024;
+    constexpr size_t max_art_cache = 64;
+    constexpr auto handshake_timeout = std::chrono::seconds {10};
+    constexpr auto idle_timeout = std::chrono::seconds {15};
+    constexpr auto work_timeout = std::chrono::seconds {30};
+    constexpr const char *cookie_name = "__Host-viple";
+
+    using request_t = http::request<http::string_body>;
+    using response_t = http::response<http::string_body>;
+    using reply_fn_t = std::function<void(response_t)>;
+
+    std::string_view sv(beast::string_view s) {
+      return {s.data(), s.size()};
+    }
+
+    struct asset_t {
+      std::string content;
+      std::string type;
+      std::string tag;
+    };
+  }  // namespace
+
+  struct http_server_t::impl_t: std::enable_shared_from_this<impl_t> {
+    impl_t(net::io_context &context, const config_t &c, auth_t &a, const host_client_t &h, controller_t &s):
+        io {context},
+        config {c},
+        auth {a},
+        host {h},
+        controller {s},
+        acceptor {context},
+        workers {2} {
+    }
+
+    net::io_context &io;
+    const config_t &config;
+    auth_t &auth;
+    const host_client_t &host;
+    controller_t &controller;
+    tcp::acceptor acceptor;
+    net::thread_pool workers;  ///< 對 server 的 HTTP 是同步的，不能卡住主執行緒
+    std::shared_ptr<ssl::context> tls;  ///< 換憑證時整個換掉；已經連著的繼續用舊的
+    admission_t admission;
+    uint64_t refused_at {};
+    bool stopped {};
+    std::string host_name;
+    std::map<int, std::string> art_cache;
+    /// 啟動時就全部讀進來並算好 ETag：不用登入就能要這些檔，每次都讀檔算雜湊的話，灌要求就能拖住影音那條執行緒
+    std::map<std::string, asset_t, std::less<>> assets;
+
+    void load_assets() {
+      std::error_code ec;
+      const auto &root = config.assets_dir;
+      for (std::filesystem::recursive_directory_iterator it {root, ec}, end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().lexically_relative(root).generic_u8string();
+        const std::string relative {name.begin(), name.end()};
+        if (rules::static_path("/" + relative) != relative) {
+          continue;
+        }
+        if (auto content = read_file(it->path(), max_asset)) {
+          auto tag = "\"" + sha256_hex(*content).substr(0, 24) + "\"";
+          assets[relative] = {std::move(*content), std::string {rules::mime_type(relative)}, std::move(tag)};
+        }
+      }
+      if (!assets.contains("index.html")) {
+        throw config_error_t {"assetsDir has no index.html"};
+      }
+    }
+
+    // ── 憑證 ───────────────────────────────────────────────────────────────
+
+    static std::shared_ptr<ssl::context> make_tls(const std::string &cert, const std::string &key) {
+      auto ctx = std::make_shared<ssl::context>(ssl::context::tls_server);
+      ctx->set_options(ssl::context::default_workarounds | ssl::context::no_sslv2 | ssl::context::no_sslv3 | ssl::context::no_tlsv1 | ssl::context::no_tlsv1_1);
+      SSL_CTX_set_min_proto_version(ctx->native_handle(), TLS1_2_VERSION);
+      boost::system::error_code ec;
+      // 有密碼的私鑰要直接失敗：不設的話 OpenSSL 會在主控台或 stdin 問密碼，卡住整個閘道
+      ctx->set_password_callback([](std::size_t, ssl::context::password_purpose) {
+        return std::string {};
+      }, ec);
+      ctx->use_certificate_chain(net::buffer(cert), ec);
+      if (!ec) {
+        ctx->use_private_key(net::buffer(key), ssl::context::pem, ec);
+      }
+      if (ec || SSL_CTX_check_private_key(ctx->native_handle()) != 1) {
+        throw config_error_t {"the TLS certificate and key are not usable"};
+      }
+      return ctx;
+    }
+
+    // ── 接受連線 ───────────────────────────────────────────────────────────
+
+    void listen() {
+      net::ip::address address = config.ipv4_only ? net::ip::address {net::ip::address_v4::any()} : net::ip::address {net::ip::address_v6::any()};
+      if (!config.bind_address.empty()) {
+        boost::system::error_code ec;
+        address = net::ip::make_address(config.bind_address, ec);
+        if (ec) {
+          throw config_error_t {"bindAddress is not an IP address"};
+        }
+      }
+      const auto open = [this](const net::ip::address &a) {
+        const tcp::endpoint ep {a, config.port};
+        acceptor.open(ep.protocol());
+        if (a.is_v6() && a.is_unspecified()) {
+          acceptor.set_option(net::ip::v6_only {false});
+        }
+#ifndef _WIN32
+        // Windows 的同名選項意思不同：會讓別的程式搶走這個埠
+        acceptor.set_option(net::socket_base::reuse_address {true});
+#endif
+        acceptor.bind(ep);
+        acceptor.listen();
+      };
+      try {
+        open(address);
+      } catch (const boost::system::system_error &) {
+        if (!address.is_v6() || !config.bind_address.empty()) {
+          throw;
+        }
+        // 系統關掉 IPv6 時還是要能用
+        boost::system::error_code ignore;
+        acceptor.close(ignore);
+        open(net::ip::address_v4::any());
+      }
+      accept();
+    }
+
+    void accept() {
+      acceptor.async_accept([self = shared_from_this()](boost::system::error_code ec, tcp::socket socket) {
+        if (self->stopped || ec == net::error::operation_aborted) {
+          return;
+        }
+        if (ec) {
+          // 檔案代碼用完之類的：馬上再試會空轉
+          auto pause = std::make_shared<net::steady_timer>(self->io, std::chrono::milliseconds {200});
+          pause->async_wait([self, pause](boost::system::error_code) {
+            self->accept();
+          });
+          return;
+        }
+        self->serve(std::move(socket));
+        self->accept();
+      });
+    }
+
+    /// 被擋下來的只記數量，一分鐘最多一行：這種 log 自己不能變成被灌爆的東西
+    void log_refused() {
+      if (const auto now = now_ms(); refused_at == 0 || now - refused_at >= 60000) {
+        refused_at = now;
+        log::print(log::warning, "[http] connection limits reached; {} refused so far", admission.refused);
+      }
+    }
+
+    void serve(tcp::socket socket);
+
+    // ── 要求 ───────────────────────────────────────────────────────────────
+
+    static response_t make(http::status status, std::string body = {}, std::string_view type = "text/plain; charset=utf-8") {
+      response_t r {status, 11};
+      if (!body.empty()) {
+        r.set(http::field::content_type, beast::string_view {type.data(), type.size()});
+      }
+      r.body() = std::move(body);
+      r.set(http::field::cache_control, "no-store");
+      return r;
+    }
+
+    static response_t make_json(http::status status, const json &j) {
+      return make(status, j.dump(-1, ' ', false, json::error_handler_t::replace), "application/json; charset=utf-8");
+    }
+
+    std::optional<device_t> login(const request_t &req) {
+      const auto value = rules::cookie_value(sv(req[http::field::cookie]), cookie_name);
+      return value ? auth.authenticate(*value, unix_seconds()) : std::nullopt;
+    }
+
+    static bool same_origin(const request_t &req) {
+      return rules::origin_matches(sv(req[http::field::origin]), sv(req[http::field::host]), sv(req["X-Forwarded-Host"]));
+    }
+
+    /// 在工作執行緒跑 work，結果回主執行緒交給 done
+    template<class Work, class Done>
+    void offload(Work work, Done done) {
+      net::post(workers, [self = shared_from_this(), work = std::move(work), done = std::move(done)]() mutable {
+        auto result = std::make_shared<decltype(work())>(work());
+        net::post(self->io, [self, result, done = std::move(done)]() mutable {
+          done(std::move(*result));
+        });
+      });
+    }
+
+    /// peer＝連線的對端；代理加的標頭要不要信由 client_source 決定
+    void handle(const request_t &req, const std::optional<device_t> &device, const net::ip::address &peer, reply_fn_t reply) {
+      const std::string_view target = sv(req.target());
+      const std::string path {target.substr(0, target.find('?'))};
+      const auto method = req.method();
+      const bool read = method == http::verb::get || method == http::verb::head;
+      const auto not_allowed = [&] {
+        reply(make(http::status::method_not_allowed));
+      };
+
+      if (!path.starts_with("/api/")) {
+        return read ? reply(static_file(req, path)) : not_allowed();
+      }
+      if (method == http::verb::post) {
+        if (!same_origin(req)) {
+          return reply(make(http::status::forbidden));
+        }
+        if (path == "/api/pair") {
+          return reply(pair(req, peer));
+        }
+        if (path == "/api/logout") {
+          if (!device) {
+            return reply(make(http::status::unauthorized));
+          }
+          auth.revoke(device->id);
+          controller.drop_device(device->id);
+          log::print(log::info, "[auth] browser {}... logged out", device->id.substr(0, 4));
+          auto r = make(http::status::no_content);
+          r.set(http::field::set_cookie, std::string {cookie_name} + "=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
+          return reply(std::move(r));
+        }
+        return reply(make(http::status::not_found));
+      }
+      if (!read) {
+        return not_allowed();
+      }
+      if (!device) {
+        return reply(make(http::status::unauthorized));
+      }
+      if (path == "/api/me") {
+        return me(*device, std::move(reply));
+      }
+      if (path == "/api/apps") {
+        offload(
+          [this] {
+            return host.app_list();
+          },
+          [reply](std::optional<std::vector<app_t>> apps) {
+            if (!apps) {
+              return reply(make(http::status::bad_gateway));
+            }
+            auto list = json::array();
+            for (const auto &a : *apps) {
+              list.push_back({{"id", a.id}, {"title", a.title}});
+            }
+            reply(make_json(http::status::ok, list));
+          }
+        );
+        return;
+      }
+      if (const auto id = rules::art_id(path)) {
+        return art(*id, std::move(reply));
+      }
+      reply(make(http::status::not_found));
+    }
+
+    static std::string_view last_header(const request_t &req, std::string_view name) {
+      std::string_view value;
+      // 有些代理是另外加一行而不是接在後面：要的是最後一行
+      const auto [first, last] = req.equal_range(beast::string_view {name.data(), name.size()});
+      for (auto it = first; it != last; ++it) {
+        value = sv(it->value());
+      }
+      return value;
+    }
+
+    response_t pair(const request_t &req, const net::ip::address &peer) {
+      const auto body = json::parse(req.body(), nullptr, false);
+      const auto field = [&](const char *name) -> std::string {
+        if (!body.is_object()) {
+          return {};
+        }
+        const auto it = body.find(name);
+        return it != body.end() && it->is_string() ? it->get<std::string>() : std::string {};
+      };
+      const auto r = auth.pair(field("code"), clean_name(field("name"), 64, "Browser"), unix_seconds(), client_source(peer, last_header(req, "X-Forwarded-For"), last_header(req, "CF-Connecting-IP")));
+      switch (r.result) {
+        case auth_t::pair_result_e::ok:
+          {
+            auto res = make(http::status::no_content);
+            res.set(http::field::set_cookie, std::string {cookie_name} + "=" + r.cookie + "; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000");
+            return res;
+          }
+        case auth_t::pair_result_e::bad_request:
+          return make_json(http::status::bad_request, {{"error", "invalid"}});
+        case auth_t::pair_result_e::rate_limited:
+          return make_json(http::status::too_many_requests, {{"error", "rate"}});
+        case auth_t::pair_result_e::invalid:
+          return make_json(http::status::forbidden, {{"error", "invalid"}});
+        default:
+          return make_json(http::status::internal_server_error, {{"error", "storage"}});
+      }
+    }
+
+    void me(const device_t &device, reply_fn_t reply) {
+      offload(
+        [this] {
+          return host.server_info();
+        },
+        [this, device, reply](std::optional<server_info_t> info) {
+          json busy;
+          if (const auto name = controller.viewer_name(device.id)) {
+            busy = {{"owner", *name}};
+          } else if (info && info->current_app != 0 && info->has_owner && !info->owned) {
+            busy = {{"owner", info->owner_name}};
+          }
+          if (info) {
+            host_name = info->hostname;
+          }
+          // server 暫時不回應時照樣回 200：使用者已經登入，叫他重新配對是錯的
+          reply(make_json(http::status::ok, {
+                                              {"device", {{"name", device.name}}},
+                                              {"host", {{"name", host_name}, {"version", config.version}}},
+                                              {"busy", busy},
+                                            }));
+        }
+      );
+    }
+
+    static response_t art_response(const std::string &image) {
+      auto r = make(http::status::ok, image, image_type(image));
+      r.set(http::field::cache_control, "private, max-age=86400");
+      return r;
+    }
+
+    void art(int id, reply_fn_t reply) {
+      if (const auto it = art_cache.find(id); it != art_cache.end()) {
+        return reply(art_response(it->second));
+      }
+      offload(
+        [this, id] {
+          return host.app_art(id);
+        },
+        [this, id, reply](std::optional<std::string> image) {
+          if (!image) {
+            return reply(make(http::status::not_found));
+          }
+          auto r = art_response(*image);
+          if (image->size() <= 1024 * 1024) {
+            if (art_cache.size() >= max_art_cache) {
+              art_cache.erase(art_cache.begin());
+            }
+            art_cache[id] = std::move(*image);
+          }
+          reply(std::move(r));
+        }
+      );
+    }
+
+    response_t static_file(const request_t &req, const std::string &path) {
+      const auto relative = rules::static_path(path);
+      if (!relative) {
+        return make(http::status::not_found);
+      }
+      const auto it = assets.find(*relative);
+      if (it == assets.end()) {
+        return make(http::status::not_found);
+      }
+      const auto &asset = it->second;
+      // 每次都要問有沒有變（no-cache）：升級之後新舊檔混著用，協定會對不上
+      const bool fresh = sv(req[http::field::if_none_match]) == asset.tag;
+      auto r = make(fresh ? http::status::not_modified : http::status::ok, fresh ? std::string {} : asset.content, asset.type);
+      r.set(http::field::etag, asset.tag);
+      r.set(http::field::cache_control, "no-cache");
+      return r;
+    }
+
+    static void decorate(const request_t &req, response_t &r) {
+      std::string csp =
+        "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; manifest-src 'self'; "
+        "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'";
+      // 舊一點的瀏覽器不把 wss 算進 'self'，明寫這個站自己的
+      if (const auto h = sv(req[http::field::host]); rules::valid_host(h)) {
+        csp += " wss://" + std::string {h};
+      }
+      csp += "; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+      r.set("Content-Security-Policy", csp);
+      r.set("X-Content-Type-Options", "nosniff");
+      r.set("Referrer-Policy", "no-referrer");
+      r.set("X-Frame-Options", "DENY");
+      r.set("Cross-Origin-Resource-Policy", "same-origin");
+      r.set("Cross-Origin-Opener-Policy", "same-origin");
+      r.version(req.version());
+      const auto size = r.body().size();
+      if (r.result() != http::status::no_content && r.result() != http::status::not_modified) {
+        r.content_length(size);
+      }
+      if (req.method() == http::verb::head) {
+        r.body().clear();
+      }
+    }
+  };
+
+  /// 一條 HTTP 連線（TLS 或明文）
+  template<class Stream>
+  class http_session_t: public std::enable_shared_from_this<http_session_t<Stream>> {
+  public:
+    http_session_t(std::shared_ptr<http_server_t::impl_t> server, Stream s, beast::flat_buffer already, std::shared_ptr<admission_t::slot_t> connection_slot, net::ip::address remote):
+        srv {std::move(server)},
+        stream {std::move(s)},
+        buffer {std::move(already)},
+        slot {std::move(connection_slot)},
+        peer {std::move(remote)} {
+    }
+
+    void start() {
+      slot->cut = [weak = this->weak_from_this()] {
+        if (const auto self = weak.lock()) {
+          beast::get_lowest_layer(self->stream).close();
+        }
+      };
+      if constexpr (secure) {
+        stream.async_handshake(ssl::stream_base::server, buffer.data(), [self = this->shared_from_this()](beast::error_code ec, size_t used) {
+          if (ec) {
+            log::print(log::debug, "[http] TLS handshake failed");
+            return;
+          }
+          self->buffer.consume(used);
+          self->read(handshake_timeout);
+        });
+      } else {
+        read(handshake_timeout);
+      }
+    }
+
+  private:
+    static constexpr bool secure = !std::is_same_v<Stream, plain_stream_t>;
+
+    /// 逾時是「整個要求收完」的期限，慢慢一個位元組一個位元組送的也會到期
+    void read(std::chrono::seconds limit) {
+      parser.emplace();
+      parser->header_limit(max_header);
+      parser->body_limit(max_body);
+      beast::get_lowest_layer(stream).expires_after(limit);
+      http::async_read(stream, buffer, *parser, [self = this->shared_from_this()](beast::error_code ec, size_t) {
+        self->on_read(ec);
+      });
+    }
+
+    void on_read(beast::error_code ec) {
+      if (ec == http::error::end_of_stream) {
+        return finish();
+      }
+      if (ec == http::error::header_limit || ec == http::error::body_limit) {
+        req = {};
+        const auto status = ec == http::error::body_limit ? http::status::payload_too_large : http::status::request_header_fields_too_large;
+        return write(http_server_t::impl_t::make(status), false);
+      }
+      if (ec) {
+        return;
+      }
+      req = parser->release();
+      device = req.count(http::field::cookie) ? srv->login(req) : std::nullopt;
+      srv->admission.on_request(*slot, device.has_value(), now_ms());
+      beast::get_lowest_layer(stream).expires_after(work_timeout);
+
+      if constexpr (!secure) {
+        const bool get = req.method() == http::verb::get || req.method() == http::verb::head;
+        const auto host = sv(req[http::field::host]);
+        switch (rules::plain_policy(slot->local, sv(req["X-Forwarded-Proto"]), get, host)) {
+          case rules::plain_e::accept:
+            break;
+          case rules::plain_e::redirect:
+            {
+              auto r = http_server_t::impl_t::make(http::status::temporary_redirect);
+              r.set(http::field::location, "https://" + std::string {host} + std::string {sv(req.target())});
+              return write(std::move(r), false);
+            }
+          case rules::plain_e::reject:
+            return write(http_server_t::impl_t::make(http::status::forbidden), false);
+        }
+      }
+
+      if (boost::beast::websocket::is_upgrade(req)) {
+        return upgrade();
+      }
+      srv->handle(req, device, peer, [self = this->shared_from_this()](response_t r) {
+        self->write(std::move(r), self->req.keep_alive());
+      });
+    }
+
+    void upgrade() {
+      const auto target = sv(req.target());
+      if (target.substr(0, target.find('?')) != "/api/ws") {
+        return write(http_server_t::impl_t::make(http::status::not_found), false);
+      }
+      if (!device) {
+        return write(http_server_t::impl_t::make(http::status::unauthorized), false);
+      }
+      // 瀏覽器不會替 WebSocket 擋跨站，cookie 會照帶：一定要自己看 Origin
+      if (!http_server_t::impl_t::same_origin(req)) {
+        return write(http_server_t::impl_t::make(http::status::forbidden), false);
+      }
+      auto lease = srv->admission.admit_websocket();
+      if (!lease) {
+        srv->log_refused();
+        return write(http_server_t::impl_t::make(http::status::service_unavailable), false);
+      }
+      const auto address = direct_address(peer, req.count("X-Forwarded-For") + req.count("CF-Connecting-IP") + req.count("Forwarded") > 0);
+      slot->cut = nullptr;
+      slot.reset();  // 從這裡起不佔 HTTP 的名額
+      accept_websocket(std::move(stream), std::move(req), std::move(lease), [server = srv, device = *device, address](std::shared_ptr<ws_link_t> link) {
+        if (!server->stopped) {
+          server->controller.add_connection(std::move(link), device, address);
+        }
+      });
+    }
+
+    void write(response_t r, bool keep_alive) {
+      // 沒登入的連線不能靠一直送小要求永遠佔著
+      keep_alive = keep_alive && !slot->expired(now_ms());
+      r.keep_alive(keep_alive);
+      http_server_t::impl_t::decorate(req, r);
+      res = std::move(r);
+      beast::get_lowest_layer(stream).expires_after(work_timeout);
+      http::async_write(stream, res, [self = this->shared_from_this(), keep_alive](beast::error_code ec, size_t) {
+        if (ec) {
+          return;
+        }
+        if (!keep_alive || self->srv->stopped) {
+          return self->finish();
+        }
+        self->slot->busy = false;
+        self->read(idle_timeout);
+      });
+    }
+
+    void finish() {
+      if constexpr (secure) {
+        beast::get_lowest_layer(stream).expires_after(std::chrono::seconds {3});
+        stream.async_shutdown([self = this->shared_from_this()](beast::error_code) {});
+      } else {
+        beast::error_code ec;
+        stream.socket().shutdown(tcp::socket::shutdown_send, ec);
+      }
+    }
+
+    std::shared_ptr<http_server_t::impl_t> srv;
+    Stream stream;
+    beast::flat_buffer buffer;
+    std::shared_ptr<admission_t::slot_t> slot;
+    net::ip::address peer;
+    std::optional<device_t> device;
+    std::optional<http::request_parser<http::string_body>> parser;
+    request_t req;
+    response_t res;
+  };
+
+  void http_server_t::impl_t::serve(tcp::socket socket) {
+    boost::system::error_code ec;
+    const auto remote = socket.remote_endpoint(ec);
+    if (ec) {
+      return;
+    }
+    auto slot = admission.admit(remote.address(), now_ms());
+    if (!slot) {
+      log_refused();
+      return;  // socket 解構時就關了
+    }
+    socket.set_option(tcp::no_delay {true}, ec);
+
+    struct probe_t {
+      beast::tcp_stream stream;
+      beast::flat_buffer buffer;
+    };
+
+    auto p = std::make_shared<probe_t>(beast::tcp_stream {std::move(socket)}, beast::flat_buffer {});
+    slot->cut = [weak = std::weak_ptr {p}] {
+      if (const auto probe = weak.lock()) {
+        probe->stream.close();
+      }
+    };
+    p->stream.expires_after(handshake_timeout);
+    beast::async_detect_ssl(p->stream, p->buffer, [self = shared_from_this(), p, slot, peer = remote.address()](beast::error_code err, bool secure) mutable {
+      if (err || self->stopped || !slot->cut) {
+        return;  // cut 是空的＝剛剛被請走，只是這個結果已經排進佇列
+      }
+      if (secure) {
+        // ssl::context 的 SSL_CTX 有自己的參考計數，換憑證後舊連線不受影響
+        std::make_shared<http_session_t<tls_stream_t>>(self, tls_stream_t {std::move(p->stream), *self->tls}, std::move(p->buffer), std::move(slot), peer)->start();
+      } else {
+        std::make_shared<http_session_t<plain_stream_t>>(self, std::move(p->stream), std::move(p->buffer), std::move(slot), peer)->start();
+      }
+    });
+  }
+
+  http_server_t::http_server_t(net::io_context &io, const config_t &config, auth_t &auth, const host_client_t &host, controller_t &controller):
+      impl {std::make_shared<impl_t>(io, config, auth, host, controller)} {
+  }
+
+  http_server_t::~http_server_t() {
+    stop();
+    impl->workers.join();
+  }
+
+  void http_server_t::start() {
+    impl->tls = impl_t::make_tls(impl->config.cert_pem, impl->config.key_pem);
+    std::error_code ec;
+    if (!std::filesystem::is_directory(impl->config.assets_dir, ec)) {
+      throw config_error_t {"assetsDir does not exist"};
+    }
+    impl->load_assets();
+    impl->listen();
+  }
+
+  void http_server_t::set_certificate(const certificate_t &c) {
+    try {
+      impl->tls = impl_t::make_tls(c.cert_pem, c.key_pem);
+      log::print(log::info, "[http] TLS certificate reloaded");
+    } catch (const std::exception &) {
+      // 可能只寫了一半：先用舊的，檔案時間再變時 server 會再送一次
+      log::print(log::warning, "[http] the new TLS certificate is not usable yet; keeping the old one");
+    }
+  }
+
+  void http_server_t::stop() {
+    impl->stopped = true;
+    boost::system::error_code ec;
+    impl->acceptor.close(ec);
+    impl->workers.stop();
+  }
+
+  uint16_t http_server_t::port() const {
+    boost::system::error_code ec;
+    return impl->acceptor.local_endpoint(ec).port();
+  }
+}  // namespace gw

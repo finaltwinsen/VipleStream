@@ -1535,6 +1535,27 @@ namespace proc {
     return true;
   }
 
+  bool proc_t::take_over_owner(int app_id, const std::string &prior_uuid, const std::string &owner_uuid, const std::string &owner_name) {
+    if (owner_uuid.empty()) {
+      return false;
+    }
+    std::lock_guard<std::recursive_mutex> state_lk(_state_mutex);
+    if (running() != app_id) {
+      return false;
+    }
+    {
+      std::lock_guard<std::mutex> lk(_owner_mutex);
+      if (_owner_uuid != prior_uuid) {
+        return false;
+      }
+      _owner_uuid = owner_uuid;
+      _owner_name = owner_name;
+      _last_activity = std::chrono::steady_clock::now();
+    }
+    start_idle_watchdog_();  // 世代加一：舊的看門狗正等著狀態鎖要收掉 app 的話，拿到鎖就會放棄
+    return true;
+  }
+
   std::string proc_t::running_owner_uuid() const {
     std::lock_guard<std::mutex> lk(_owner_mutex);
     return _owner_uuid;

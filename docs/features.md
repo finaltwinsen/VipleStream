@@ -26,6 +26,7 @@ Part of the [VipleStream README](../README.md). What VipleStream adds on top of 
 **Steam & host**
 - Steam library auto-import with playtime and last-played sorting; switch the host's Steam account from the client.
 - Ending an app closes the Steam game gracefully; Steam Controller native HID passthrough; automatic updates on every platform (host, PC, Android, Steam Frame); file transfer during a stream.
+- [Streaming in a web browser](usage.md#streaming-in-a-web-browser-cars-tvs-someone-elses-computer), for devices that cannot install a client (a car's browser, a TV): off by default; pairing with an 8-digit code, touch, keyboard and gamepads, a phone as the remote; video goes over HTTPS and moves to WebRTC when a direct path exists.
 - 30 UI languages, including Traditional Chinese.
 
 ## Architecture

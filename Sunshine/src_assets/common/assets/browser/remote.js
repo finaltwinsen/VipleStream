@@ -1,0 +1,287 @@
+// 遙控頁：手機登入同一個網址後，當車上那個畫面的觸控板、鍵盤、手把。
+
+import * as api from './api.js';
+import { Gamepads, neutral } from './gamepad.js';
+import { errText, t } from './i18n.js';
+import { Trackpad, Keys } from './input.js';
+import { buildKeybar, buildTextbar } from './keybar.js';
+import { Link, wsUrl } from './link.js';
+import { MOUSE, PAD, codeToVk, packReleaseAll } from './protocol.js';
+import { settings } from './settings.js';
+import { h, icon } from './ui.js';
+
+const root = document.getElementById('app');
+
+class Remote {
+  constructor() {
+    this.online = false;
+    this.tab = 'pad';
+    this.wake = null;
+    const send = (b) => {
+      if (this.online) this.link.binary(b);
+    };
+    this.pad = new Trackpad(send);
+    this.pad.scale = 1.6; // 手機比螢幕小很多，同樣的手指距離要走遠一點
+    this.keys = new Keys(send);
+    this.pads = new Gamepads({ send, swap: () => settings.padSwap });
+    this.slot = -1;
+    this.state = neutral();
+    this.link = new Link(wsUrl(), {
+      hello: () => ({ t: 'join', role: 'remote' }),
+      onJson: (m) => this.onJson(m),
+      onBinary: () => {},
+      onState: (s) => {
+        if (s.state === 'open') {
+          this.setOnline(true);
+          this.pads.resync();
+        } else if (s.state === 'waiting') {
+          this.setOnline(false);
+          if (s.attempt >= 2) api.me().catch((e) => e.status === 401 && location.replace('./?next=remote'));
+        }
+      },
+    });
+    this.build();
+    addEventListener('keydown', (e) => this.onKey(e, true));
+    addEventListener('keyup', (e) => this.onKey(e, false));
+    addEventListener('blur', () => this.releaseAll());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.releaseAll();
+      else {
+        this.lockScreen();
+        this.link.retryNow();
+      }
+    });
+    this.link.start();
+    this.pads.start();
+    this.lockScreen();
+  }
+
+  onJson(m) {
+    if (m.t === 'rumble') this.pads.rumble(m.pad | 0, m.lo | 0, m.hi | 0);
+    if (m.t !== 'end') return;
+    this.setOnline(false);
+    if (m.code === 'revoked') {
+      location.replace('./?next=remote');
+      return;
+    }
+    this.body.replaceChildren(h('div.center', null, h('p.lead', null, m.code === 'error' && m.msg !== 'no_session' ? errText(m.msg) || t('endError') : t('rNone')),
+      h('button.btn.primary.big', { type: 'button', onclick: () => {
+        this.showTab(this.tab);
+        this.link.start();
+      } }, t('retry')),
+      h('a.btn.ghost', { href: './' }, t('rBack'))));
+  }
+
+  setOnline(on) {
+    this.online = on;
+    this.dot.textContent = t(on ? 'rOnline' : 'rConnecting');
+    this.dot.classList.toggle('on', on);
+  }
+
+  releaseAll() {
+    this.pad.reset();
+    this.keys.reset();
+    this.keybar?.clearSticky();
+    this.state = neutral();
+    this.pads.invalidate();
+    if (this.online) this.link.binary(packReleaseAll());
+  }
+
+  onKey(e, down) {
+    if (e.target instanceof HTMLInputElement || e.isComposing || e.keyCode === 229) return;
+    const vk = codeToVk(e.code);
+    if (vk && down && !e.repeat) this.keys.press(vk);
+    else if (vk && !down) this.keys.release(vk);
+    if (e.key === 'Tab' || e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
+  }
+
+  async lockScreen() {
+    try {
+      this.wake = await navigator.wakeLock?.request('screen');
+    } catch {
+      // 沒有就算了
+    }
+  }
+
+  build() {
+    document.title = `${t('rTitle')} · ${t('appTitle')}`;
+    this.dot = h('span.dot', { role: 'status' }, t('rConnecting'));
+    const tab = (id, ic, label) => h('button', { type: 'button', role: 'tab', onclick: () => this.showTab(id) }, icon(ic), label);
+    this.tabs = { pad: tab('pad', 'trackpad', t('rPad')), keys: tab('keys', 'keyboard', t('rKeys')), game: tab('game', 'gamepad', t('rGame')) };
+    this.body = h('div.rbody');
+    root.replaceChildren(h('main.rmain', null,
+      h('header', null, h('a.iconbtn', { href: './', 'aria-label': t('rBack') }, icon('back')),
+        h('div.tabs', { role: 'tablist' }, Object.values(this.tabs)), this.dot),
+      this.body));
+    this.showTab(this.tab);
+  }
+
+  showTab(id) {
+    this.releaseAll();
+    this.tab = id;
+    for (const [k, b] of Object.entries(this.tabs)) b.setAttribute('aria-selected', String(k === id));
+    if (id !== 'game' && this.slot >= 0) {
+      this.pads.removeVirtual(this.slot);
+      this.slot = -1;
+    }
+    this.keybar = null;
+    if (id === 'pad') this.body.replaceChildren(...this.padTab());
+    else if (id === 'keys') this.body.replaceChildren(...this.keysTab());
+    else this.body.replaceChildren(this.gameTab());
+  }
+
+  padTab() {
+    const zone = h('div.padzone', null, h('p', null, t('rPadHint')));
+    zone.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      zone.setPointerCapture(e.pointerId);
+      zone.classList.add('used');
+      this.pad.down(e.pointerId, e.clientX, e.clientY, e.timeStamp);
+    });
+    zone.addEventListener('pointermove', (e) => this.pad.move(e.pointerId, e.clientX, e.clientY, e.timeStamp));
+    zone.addEventListener('pointerup', (e) => this.pad.up(e.pointerId, e.clientX, e.clientY, e.timeStamp, false));
+    zone.addEventListener('pointercancel', (e) => this.pad.up(e.pointerId, e.clientX, e.clientY, e.timeStamp, true));
+    zone.addEventListener('contextmenu', (e) => e.preventDefault());
+    const btn = (label, b) => {
+      const el = h('button.mbtn', { type: 'button' }, label);
+      this.hold(el, (d) => this.pad.button(b, d));
+      return el;
+    };
+    return [zone, h('div.mrow', null, btn(t('rLeft'), MOUSE.LEFT), btn(t('rMid'), MOUSE.MIDDLE), btn(t('rRight'), MOUSE.RIGHT))];
+  }
+
+  keysTab() {
+    this.keybar = buildKeybar(this.keys, { letters: true, expanded: innerHeight > 600 });
+    const bar = buildTextbar({
+      t,
+      onSend: (s) => this.link.json({ t: 'text', s }),
+      onEnter: () => this.keys.combo([0x0d]),
+      onClose: () => this.showTab('pad'),
+    });
+    return [bar, this.keybar];
+  }
+
+  /** 按住＝按下、離開＝放開；手指滑出按鈕也算同一次按壓 */
+  hold(el, fn) {
+    const id = new Set();
+    const end = (e) => {
+      if (!id.delete(e.pointerId) || id.size) return;
+      el.classList.remove('down');
+      fn(false);
+    };
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      el.setPointerCapture(e.pointerId);
+      if (id.size === 0) {
+        el.classList.add('down');
+        fn(true);
+        navigator.vibrate?.(8);
+      }
+      id.add(e.pointerId);
+    });
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
+  gameTab() {
+    if (this.slot < 0) this.slot = this.pads.addVirtual();
+    const push = () => this.pads.sendVirtual(this.slot, this.state);
+    const btn = (label, bit, cls) => {
+      const el = h(`button.gbtn${cls ? '.' + cls : ''}`, { type: 'button' }, label);
+      this.hold(el, (d) => {
+        if (d) this.state.buttons |= bit;
+        else this.state.buttons &= ~bit;
+        push();
+      });
+      return el;
+    };
+    const trig = (label, k) => {
+      const el = h('button.gbtn.shoulder', { type: 'button' }, label);
+      this.hold(el, (d) => {
+        this.state[k] = d ? 1 : 0;
+        push();
+      });
+      return el;
+    };
+    return h('div.gpad', null,
+      h('div.gl', null,
+        h('div.gtop', null, trig('LT', 'lt'), btn('LB', PAD.LB, 'shoulder')),
+        this.stick('lx', 'ly', push), this.dpad(push)),
+      h('div.gmid', null, btn('L3', PAD.LS, 'tiny'), btn(icon('back2'), PAD.BACK, 'tiny'), btn(icon('logo'), PAD.GUIDE, 'guide'),
+        btn(icon('menu'), PAD.START, 'tiny'), btn('R3', PAD.RS, 'tiny'), h('small', null, t('rRotate'))),
+      h('div.gr', null,
+        h('div.gtop', null, btn('RB', PAD.RB, 'shoulder'), trig('RT', 'rt')),
+        h('div.abxy', null, btn('Y', PAD.Y, 'y'), btn('X', PAD.X, 'x'), btn('B', PAD.B, 'b'), btn('A', PAD.A, 'a')),
+        this.stick('rx', 'ry', push)));
+  }
+
+  zone(cls, onMove) {
+    const el = h(`div.${cls}`);
+    let id = null;
+    const at = (e) => {
+      const r = el.getBoundingClientRect();
+      return [(e.clientX - r.left - r.width / 2) / (r.width / 2), (e.clientY - r.top - r.height / 2) / (r.height / 2)];
+    };
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (id !== null) return;
+      id = e.pointerId;
+      el.setPointerCapture(id);
+      onMove(...at(e));
+    });
+    el.addEventListener('pointermove', (e) => e.pointerId === id && onMove(...at(e)));
+    const end = (e) => {
+      if (e.pointerId !== id) return;
+      id = null;
+      onMove(0, 0, true);
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    return el;
+  }
+
+  stick(kx, ky, push) {
+    const knob = h('i');
+    const el = this.zone('stick', (x, y) => {
+      // 外圈留一點餘裕，手指不必推到底就有滿格
+      const m = Math.hypot(x, y) / 0.8;
+      const k = m > 1 ? 1 / m / 0.8 : 1 / 0.8;
+      this.state[kx] = x * k;
+      this.state[ky] = -y * k + 0;
+      knob.style.transform = `translate(${x * k * 50}%, ${y * k * 50}%)`;
+      push();
+    });
+    el.append(knob);
+    return el;
+  }
+
+  dpad(push) {
+    const el = this.zone('dpad', (x, y, end) => {
+      let b = 0;
+      if (!end && Math.hypot(x, y) > 0.2) {
+        // 八方向：每個方向各占 135 度，重疊的地方就是斜向
+        const a = Math.atan2(-y, x);
+        if (Math.cos(a) > 0.383) b |= PAD.RIGHT;
+        if (Math.cos(a) < -0.383) b |= PAD.LEFT;
+        if (Math.sin(a) > 0.383) b |= PAD.UP;
+        if (Math.sin(a) < -0.383) b |= PAD.DOWN;
+      }
+      const all = PAD.UP | PAD.DOWN | PAD.LEFT | PAD.RIGHT;
+      if ((this.state.buttons & all) === b) return;
+      this.state.buttons = (this.state.buttons & ~all) | b;
+      for (const [c, bit] of [['u', PAD.UP], ['d', PAD.DOWN], ['l', PAD.LEFT], ['r', PAD.RIGHT]]) el.classList.toggle(c, !!(b & bit));
+      push();
+    });
+    el.append(h('i'), h('i'));
+    return el;
+  }
+}
+
+api.me().then(() => new Remote(), (e) => {
+  if (e.status === 401) location.replace('./?next=remote');
+  else {
+    root.replaceChildren(h('main.center', null, h('p.lead', null, t('netError')),
+      h('button.btn.primary.big', { type: 'button', onclick: () => location.reload() }, t('retry'))));
+  }
+});

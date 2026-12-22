@@ -391,7 +391,8 @@ namespace http {
   bool is_sensitive_header(std::string_view name) {
     // §REVIEW-1127 web_sec #17：HTTP 標頭名稱不分大小寫，原本 confighttp 只比對大小寫完全相同的 "Authorization"。
     // X-Viple-Relay 是 relay 送本機請求時帶的行程內 token（§REVIEW-1127 web_sec #7），也不能進 log。
-    for (const auto s : {"Authorization"sv, "Proxy-Authorization"sv, "Cookie"sv, "Set-Cookie"sv, "X-CSRF-Token"sv, "X-Viple-Relay"sv}) {
+    // X-Viple-Browser 是瀏覽器閘道的（§BROWSER），同樣道理。
+    for (const auto s : {"Authorization"sv, "Proxy-Authorization"sv, "Cookie"sv, "Set-Cookie"sv, "X-CSRF-Token"sv, "X-Viple-Relay"sv, "X-Viple-Browser"sv}) {
       if (boost::iequals(name, s)) {
         return true;
       }

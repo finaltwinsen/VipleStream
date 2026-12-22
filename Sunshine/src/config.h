@@ -717,6 +717,12 @@ namespace config {
     // List of allowed origins for CSRF protection (e.g., "https://example.com,https://app.example.com")
     // Comma-separated list of additional origins. Default includes localhost variants and web UI port.
     std::vector<std::string> csrf_allowed_origins;
+
+    // §BROWSER：瀏覽器串流（browser_stream.h）。預設關閉
+    bool browser_stream = false;
+    std::string browser_cert;  ///< 閘道的 HTTPS 憑證與私鑰（PEM）；空的就用 server 自己的自簽憑證
+    std::string browser_pkey;
+    std::string browser_public_url;  ///< 只拿來顯示（例如反向代理後面的網址）
   };
 
   extern video_t video;

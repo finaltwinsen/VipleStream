@@ -1,0 +1,195 @@
+/**
+ * @file controller.h
+ * @brief 場次的主控：誰在看、誰是遙控器、什麼時候啟動與停止、影音走哪一條、碼率。全部在主執行緒上跑。
+ */
+#pragma once
+
+#include "auth.h"
+#include "backend.h"
+#include "rate_control.h"
+#include "rtc_peer.h"
+#include "ws_transport.h"
+
+#include <boost/asio/io_context.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <deque>
+#include <map>
+#include <memory>
+#include <nlohmann/json_fwd.hpp>
+#include <optional>
+#include <string>
+
+namespace gw {
+  class controller_t {
+  public:
+    static constexpr uint64_t viewer_grace_ms = 20000;  ///< 換基地台、過隧道：這段時間內回來就接著看，不重開遊戲
+    static constexpr uint64_t remote_grace_ms = 10000;  ///< 沒有場次時遙控器先等一下（換設定時場次會短暫消失）
+    static constexpr size_t max_remotes = 4;
+
+    controller_t(boost::asio::io_context &io, stream_backend_t &backend, auth_t &auth, rtc_config_t rtc);
+    ~controller_t();
+
+    /// address＝瀏覽器自己的位址（direct_address），不確定時是空的
+    void add_connection(std::shared_ptr<ws_link_t> link, device_t device, std::string address);
+    /// 正在看的瀏覽器的名稱（別的裝置在看才回傳）
+    std::optional<std::string> viewer_name(std::string_view except_device) const;
+    /// 撤銷：馬上斷掉這個裝置的所有連線
+    void drop_device(std::string_view id);
+
+    void shutdown();
+
+    bool idle() const {
+      return state == state_e::idle;
+    }
+
+  private:
+    enum class state_e {
+      idle,
+      starting,
+      streaming,
+      stopping
+    };
+
+    enum class role_e {
+      none,
+      view,
+      remote
+    };
+
+    struct conn_t {
+      std::shared_ptr<ws_link_t> link;
+      device_t device;
+      std::string address;
+      role_e role {role_e::none};
+      int invalid {};
+      uint64_t since {};
+    };
+
+    enum class transport_e {
+      auto_,
+      ws,
+      rtc
+    };
+
+    struct start_t {
+      stream_request_t req;
+      bool adaptive {true};
+      transport_e transport {transport_e::auto_};
+    };
+
+    enum class rtc_state_e {
+      off,
+      connecting,  ///< 等 ICE／DTLS
+      wait_key,  ///< 通了，等關鍵幀才開始送
+      probing,  ///< 兩條都送，等瀏覽器證明 WebRTC 的畫面真的出來
+      active
+    };
+
+    struct rtc_link_t {
+      rtc_state_e state {rtc_state_e::off};
+      std::unique_ptr<rtc_peer_t> peer;
+      uint64_t generation {};  ///< 舊連線晚到的回呼用這個認出來丟掉
+      uint64_t since {};
+      std::optional<uint64_t> retry_at;
+      int failures {};
+      bool gave_up {};
+      std::optional<uint16_t> key_seq;
+      bool key_received {};
+      rtc_health_t health;
+      loss_meter_t loss;
+      /// 影像走 RTP 時沒有我們的標頭，改用接收報告裡的最高序號對回送出時間，延遲與送達量的算法就和 WebSocket 那條一樣
+      send_clock_t clock;
+      std::deque<std::pair<uint16_t, uint32_t>> frames;  ///< 每一幀最後一個封包的序號與送出時間
+      uint64_t sent_frames {};  ///< 真的交給 WebRTC 的；自己停送的那些不能算成「送了卻沒解出來」
+      int64_t queue {};
+      uint64_t queue_at {};
+    };
+
+    void on_text(int id, std::string_view text);
+    void on_binary(int id, std::span<const uint8_t> data);
+    void on_closed(int id);
+    void invalid(int id);
+
+    void on_start(int id, const nlohmann::json &m);
+    void on_join(int id);
+    void on_stop(int id, bool quit);
+    void on_feedback(const nlohmann::json &m);
+    void on_rtc_report(uint16_t highest_seq, int32_t cumulative_lost);
+    void adjust_rate(const feedback_t &fb);
+
+    void begin_session();
+    void stop_session(bool quit);
+    void attach_viewer();
+    void detach_viewer();
+    void on_stage(const char *stage);
+    void on_format(codec_e codec, int width, int height, int fps);
+    void on_video(video_frame_t frame);
+    void on_audio(shared_bytes_t packet);
+    void on_rumble(uint8_t slot, uint16_t low, uint16_t high);
+    void on_ended(const stream_end_t &end);
+
+    void ask_key(uint64_t now);
+    void send_video_info();
+    void apply_rate();
+    int64_t rtc_backlog(uint64_t now);
+
+    void rtc_reset();
+    void rtc_begin(uint64_t now);
+    void rtc_drop(uint64_t now, const char *reason, bool retry);
+    void rtc_activate(uint64_t now);
+    void rtc_tick(uint64_t now);
+    bool ws_video_wanted() const;
+
+    void tick();
+    void every_second(uint64_t now);
+    void check_revoked();
+    void send(int id, const nlohmann::json &m);
+    void end(int id, std::string_view code, std::string_view message = {}, std::string_view owner = {});
+    conn_t *find(int id);
+    size_t remote_count() const;
+
+    boost::asio::io_context &io;
+    stream_backend_t &backend;
+    auth_t &auth;
+    rtc_config_t rtc_config;
+    boost::asio::steady_timer timer;
+    input_hub_t inputs;
+
+    std::map<int, conn_t> conns;
+    int next_id {1};
+    bool closing {};
+
+    state_e state {state_e::idle};
+    uint64_t idle_since {};
+    uint64_t session {};  ///< 第幾場；晚到的事件用這個丟掉
+    start_t want;  ///< 目前這位觀看者要的
+    start_t running;  ///< 實際在跑的
+    bool restart {};  ///< 停下來之後要照 want 再開
+    int viewer {};  ///< 0＝沒有人在看
+    std::optional<uint64_t> grace_until;
+    std::string viewer_label;
+    std::string viewer_device;  ///< 寬限期間還記得是誰，別的裝置才不會無聲搶走
+
+    codec_e codec {};
+    int width {};
+    int height {};
+    int fps {};
+    std::string codec_text;
+    bool info_sent {};
+    const char *stage {"launching"};
+
+    bool key_wanted {};
+    std::optional<uint64_t> key_asked;
+    rate_controller_t rate;
+    send_clock_t clock;
+    ws_video_gate_t gate;
+    rtc_link_t rtc;
+    bool ws_fallback {};  ///< transport=rtc 但一直接不通：改走 WebSocket
+
+    uint64_t second_at {};
+    uint64_t revoke_at {};
+    uint64_t sent_bytes {};
+    uint32_t sent_frames {};
+    int last_rtt {};
+  };
+}  // namespace gw

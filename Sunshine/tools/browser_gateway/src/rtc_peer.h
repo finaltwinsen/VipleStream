@@ -1,0 +1,56 @@
+/**
+ * @file rtc_peer.h
+ * @brief 一次 WebRTC 連線（libdatachannel）：影像走 RTP、聲音與輸入走 DataChannel（docs/specs/browser_streaming.md §5.2、§6）。
+ */
+#pragma once
+
+#include "codec_info.h"
+#include "util.h"
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace gw {
+  struct rtc_config_t {
+    uint16_t udp_port {};
+    std::string bind_address;  ///< 空＝所有介面
+    std::vector<std::string> stun;  ///< `主機:埠`；空＝只用主機候選
+  };
+
+  /// 都從 libdatachannel 的執行緒呼叫，收的那一方自己轉到主執行緒
+  struct rtc_events_t {
+    std::function<void(std::string sdp)> offer;
+    std::function<void(std::string candidate, std::string mid)> candidate;
+    std::function<void()> connected;
+    std::function<void()> failed;  ///< 斷線或失敗；可能不只一次
+    std::function<void(bytes_t)> input;
+    std::function<void()> key_request;
+    /// 瀏覽器的接收報告：收到的最高 RTP 序號與累計掉了幾個封包（重傳補回來的已扣掉，所以可能變小）
+    std::function<void(uint16_t highest_seq, int32_t cumulative_lost)> report;
+  };
+
+  class rtc_peer_t {
+  public:
+    /// 建立並產生 offer。失敗丟例外。
+    rtc_peer_t(const rtc_config_t &config, codec_e codec, rtc_events_t events);
+    ~rtc_peer_t();
+    rtc_peer_t(const rtc_peer_t &) = delete;
+    rtc_peer_t &operator=(const rtc_peer_t &) = delete;
+
+    /// SDP 不能用、或瀏覽器不收這個編碼時回 false
+    bool answer(const std::string &sdp);
+    void candidate(const std::string &candidate, const std::string &mid);
+
+    bool ready() const;  ///< 影像與聲音的通道都開了
+    /// 回傳這一幀最後一個封包的序號；沒送出去回 nullopt
+    std::optional<uint16_t> send_video(std::span<const uint8_t> bitstream, uint64_t pts_us);
+    void send_audio(std::span<const uint8_t> packet);
+
+  private:
+    struct impl_t;
+    std::unique_ptr<impl_t> impl;
+  };
+}  // namespace gw

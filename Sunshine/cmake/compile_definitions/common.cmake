@@ -204,6 +204,13 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/utf_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/utility.h"
         "${CMAKE_SOURCE_DIR}/src/uuid.h"
+        # §BROWSER：瀏覽器串流的 server 端（閘道本身是另一支程式，見 cmake/targets/browser_gateway.cmake）
+        "${CMAKE_SOURCE_DIR}/src/browser_policy.h"
+        "${CMAKE_SOURCE_DIR}/src/browser_sandbox.h"
+        "${CMAKE_SOURCE_DIR}/src/browser_sandbox.cpp"
+        "${CMAKE_SOURCE_DIR}/src/browser_stream.h"
+        "${CMAKE_SOURCE_DIR}/src/browser_stream.cpp"
+        "${CMAKE_SOURCE_DIR}/src/exclusive_listener.h"
         "${CMAKE_SOURCE_DIR}/src/config.h"
         "${CMAKE_SOURCE_DIR}/src/config.cpp"
         "${CMAKE_SOURCE_DIR}/src/display_device.h"

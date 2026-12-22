@@ -1,0 +1,486 @@
+/**
+ * @file moonlight_session.cpp
+ */
+#include "moonlight_session.h"
+
+#include "log.h"
+#include "rate_control.h"
+
+#include <Limelight.h>
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include <utility>
+
+namespace gw {
+  namespace {
+    constexpr int packet_size = 1392;
+    constexpr int audio_frame_ms = 10;
+
+    std::atomic<moonlight_session_t *> current {nullptr};
+
+    int video_format(codec_e c) {
+      switch (c) {
+        case codec_e::h264:
+          return VIDEO_FORMAT_H264;
+        case codec_e::hevc:
+          return VIDEO_FORMAT_H265;
+        default:
+          return VIDEO_FORMAT_AV1_MAIN8;
+      }
+    }
+
+    bool host_encodes(int support, codec_e c) {
+      switch (c) {
+        case codec_e::h264:
+          return support & SCM_H264;
+        case codec_e::hevc:
+          return support & SCM_HEVC;
+        default:
+          return support & SCM_AV1_MAIN8;
+      }
+    }
+
+    void silent_log(const char *, ...) {
+      // common-c 的訊息量很大，而且含位址；要緊的（階段失敗、結束碼）這裡自己記
+    }
+  }  // namespace
+
+  struct moonlight_session_t::callbacks_t {
+    static void stage_starting(int) {
+      // LiStartConnection 一開始會把中斷旗標清掉，太早送的中斷會被吃掉，所以每個階段再看一次
+      if (auto *s = current.load()) {
+        std::lock_guard lock {s->control};
+        if (s->stop_requested) {
+          LiInterruptConnection();
+        }
+      }
+    }
+
+    static void stage_failed(int stage, int error) {
+      log::print(log::warning, "[stream] stage failed: {} (error {})", LiGetStageName(stage), error);
+    }
+
+    static void terminated(int code) {
+      if (auto *s = current.load()) {
+        // 不可以在這裡呼叫 LiStopConnection（會等自己結束），交給場次執行緒
+        std::lock_guard lock {s->control};
+        s->terminated = true;
+        s->terminate_code = code;
+        s->wake.notify_all();
+      }
+    }
+
+    static void rumble(unsigned short pad, unsigned short low, unsigned short high) {
+      if (auto *s = current.load(); s && pad < 16) {
+        s->events.rumble(static_cast<uint8_t>(pad), low, high);
+      }
+    }
+
+    static int video_setup(int, int width, int height, int fps, void *, int) {
+      if (auto *s = current.load()) {
+        s->events.format(s->codec, width, height, fps);
+      }
+      return 0;
+    }
+
+    static int video_unit(PDECODE_UNIT unit) {
+      auto *s = current.load();
+      if (!s) {
+        return DR_OK;
+      }
+      video_frame_t f;
+      f.packet = std::make_shared<bytes_t>();
+      f.packet->reserve(video_header_size + static_cast<size_t>(unit->fullLength));
+      f.packet->resize(video_header_size);
+      for (const LENTRY *e = unit->bufferList; e; e = e->next) {
+        const auto *p = reinterpret_cast<const uint8_t *>(e->data);
+        f.packet->insert(f.packet->end(), p, p + e->length);
+      }
+      f.number = static_cast<uint32_t>(unit->frameNumber);
+      f.pts_us = unit->presentationTimeUs;
+      f.key = unit->frameType == FRAME_TYPE_IDR;
+      s->events.video(std::move(f));
+      return DR_OK;
+    }
+
+    static int audio_init(int, const POPUS_MULTISTREAM_CONFIGURATION config, void *, int) {
+      // 瀏覽器端固定用 48 kHz 雙聲道 10 ms；談成別的格式代表 server 不相容，早點失敗比播出雜音好
+      if (config->sampleRate != 48000 || config->channelCount != 2 || config->streams != 1) {
+        log::print(log::error, "[stream] unexpected audio format: {} Hz, {} channels", config->sampleRate, config->channelCount);
+        return -1;
+      }
+      log::print(log::debug, "[stream] audio {} samples per packet", config->samplesPerFrame);
+      return 0;
+    }
+
+    static void audio_sample(char *data, int length) {
+      auto *s = current.load();
+      if (!s) {
+        return;
+      }
+      const auto seq = s->audio_seq++;
+      const auto at = static_cast<uint32_t>(s->audio_ms);
+      s->audio_ms += audio_frame_ms;
+      if (!data || length <= 0) {
+        return;  // 掉了一包：序號照樣往前，瀏覽器才知道要補空檔
+      }
+      auto packet = std::make_shared<bytes_t>(audio_header_size + static_cast<size_t>(length));
+      auto &b = *packet;
+      b[0] = 2;
+      b[2] = static_cast<uint8_t>(seq);
+      b[3] = static_cast<uint8_t>(seq >> 8);
+      for (int i = 0; i < 4; ++i) {
+        b[4 + i] = static_cast<uint8_t>(at >> (8 * i));
+      }
+      std::memcpy(b.data() + audio_header_size, data, static_cast<size_t>(length));
+      s->events.audio(std::move(packet));
+    }
+  };
+
+  moonlight_session_t::moonlight_session_t(const host_client_t &client):
+      host {client} {
+  }
+
+  moonlight_session_t::~moonlight_session_t() {
+    stop(false);
+    if (worker.joinable()) {
+      worker.join();
+    }
+  }
+
+  void moonlight_session_t::start(stream_request_t r, stream_events_t e) {
+    if (worker.joinable()) {
+      worker.join();  // 上一場已經送出 ended，這裡只是等執行緒收尾
+    }
+    request = std::move(r);
+    events = std::move(e);
+    stop_requested = quit_requested = terminated = false;
+    terminate_code = 0;
+    wanted_kbps = 0;
+    audio_seq = 0;
+    audio_ms = 0;
+    worker = std::thread {[this] {
+      run();
+    }};
+  }
+
+  void moonlight_session_t::stop(bool quit_app) {
+    std::lock_guard lock {control};
+    stop_requested = true;
+    quit_requested = quit_requested || quit_app;
+    LiInterruptConnection();
+    wake.notify_all();
+  }
+
+  void moonlight_session_t::set_bitrate(int kbps) {
+    std::lock_guard lock {control};
+    wanted_kbps = kbps;
+    wake.notify_all();
+  }
+
+  void moonlight_session_t::run() {
+    auto result = session();
+    bool quit;
+    {
+      std::lock_guard lock {control};
+      quit = quit_requested;
+    }
+    if (quit && !host.cancel()) {
+      log::print(log::warning, "[stream] the host did not close the application");
+    }
+    const auto done = events.ended;
+    done(std::move(result));
+  }
+
+  std::optional<stream_end_t> moonlight_session_t::launch(launch_params_t &p, launch_result_t &r, const server_info_t &info) {
+    const bool others = info.current_app != 0 && info.has_owner && !info.owned;
+    if (others && !request.takeover) {
+      return stream_end_t {"busy", {}, info.owner_name};
+    }
+    // 同一個程式就接著用（別人的也一樣，走到這裡表示使用者確認過要接手）；其他情形走 /launch，由 server 收掉舊的
+    const bool resume = info.current_app == request.app;
+    r = host.launch(resume ? "resume" : "launch", p);
+    if (resume && !r.ok && r.status != 0 && !r.busy) {
+      // 只有「剛好在這中間結束了」才重新啟動。其他失敗（例如編碼器暫時探測不過）改走 /launch 會把正在跑的程式關掉
+      if (const auto now = host.server_info(); now && now->current_app == 0) {
+        r = host.launch("launch", p);
+      }
+    }
+    if (r.ok) {
+      return std::nullopt;
+    }
+    if (r.busy) {
+      return stream_end_t {"busy", {}, r.owner};
+    }
+    log::print(log::warning, "[stream] the host refused to start the application (status {})", r.status);
+    return stream_end_t {"error", r.message, {}};
+  }
+
+  stream_end_t moonlight_session_t::session() {
+    const auto stopped = [this] {
+      std::lock_guard lock {control};
+      return stop_requested;
+    };
+    const auto info = host.server_info();
+    if (!info) {
+      return {"error", "host_unreachable", {}};
+    }
+    const auto chosen = std::find_if(request.codecs.begin(), request.codecs.end(), [&](codec_e c) {
+      return host_encodes(info->codec_mode_support, c);
+    });
+    if (chosen == request.codecs.end()) {
+      return {"error", "no_common_codec", {}};
+    }
+    codec = *chosen;
+
+    STREAM_CONFIGURATION sc;
+    LiInitializeStreamConfiguration(&sc);
+    sc.width = request.width;
+    sc.height = request.height;
+    sc.fps = request.fps;
+    sc.bitrate = stream_kbps_for(request.limit_kbps);
+    sc.packetSize = packet_size;
+    sc.streamingRemotely = STREAM_CFG_LOCAL;
+    sc.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
+    sc.supportedVideoFormats = video_format(codec);
+    sc.colorSpace = COLORSPACE_REC_709;
+    sc.colorRange = COLOR_RANGE_LIMITED;
+    sc.encryptionFlags = ENCFLG_NONE;
+    sc.autoAdjustBitrate = 0;  // loopback 上量不到真正的網路，由閘道自己調
+
+    launch_params_t p;
+    p.app = request.app;
+    p.width = request.width;
+    p.height = request.height;
+    p.fps = request.fps;
+    p.takeover = request.takeover;
+    const auto secret = random_bytes(20);
+    std::copy_n(secret.begin(), 16, p.ri_key.begin());
+    std::memcpy(sc.remoteInputAesKey, p.ri_key.data(), 16);
+    std::memset(sc.remoteInputAesIv, 0, sizeof(sc.remoteInputAesIv));
+    std::memcpy(sc.remoteInputAesIv, secret.data() + 16, 4);
+    p.ri_key_id = static_cast<int32_t>(static_cast<uint32_t>(secret[16]) << 24 | static_cast<uint32_t>(secret[17]) << 16 | static_cast<uint32_t>(secret[18]) << 8 | secret[19]);
+    p.surround_audio_info = SURROUNDAUDIOINFO_FROM_AUDIO_CONFIGURATION(AUDIO_CONFIGURATION_STEREO);
+    p.extra_query = LiGetLaunchUrlQueryParameters();
+
+    if (stopped()) {
+      return {"quit", {}, {}};
+    }
+    launch_result_t launched;
+    if (auto failure = launch(p, launched, *info)) {
+      return *failure;
+    }
+    if (stopped()) {
+      return {"quit", {}, {}};
+    }
+    events.stage("connecting");
+
+    SERVER_INFORMATION si;
+    LiInitializeServerInformation(&si);
+    si.address = "127.0.0.1";
+    si.serverInfoAppVersion = info->app_version.c_str();
+    si.serverInfoGfeVersion = info->gfe_version.c_str();
+    si.rtspSessionUrl = launched.session_url.empty() ? nullptr : launched.session_url.c_str();
+    si.serverCodecModeSupport = info->codec_mode_support;
+
+    CONNECTION_LISTENER_CALLBACKS cl;
+    LiInitializeConnectionCallbacks(&cl);
+    cl.stageStarting = callbacks_t::stage_starting;
+    cl.stageFailed = callbacks_t::stage_failed;
+    cl.connectionTerminated = callbacks_t::terminated;
+    cl.logMessage = silent_log;
+    cl.rumble = callbacks_t::rumble;
+
+    DECODER_RENDERER_CALLBACKS dr;
+    LiInitializeVideoCallbacks(&dr);
+    dr.setup = callbacks_t::video_setup;
+    dr.submitDecodeUnit = callbacks_t::video_unit;
+    // 只是把資料轉出去，不會卡住接收執行緒
+    dr.capabilities = CAPABILITY_DIRECT_SUBMIT;
+
+    AUDIO_RENDERER_CALLBACKS ar;
+    LiInitializeAudioCallbacks(&ar);
+    ar.init = callbacks_t::audio_init;
+    ar.decodeAndPlaySample = callbacks_t::audio_sample;
+    // SLOW_OPUS_DECODER：server 才會用 10 ms 一包（5 ms 的話封包標頭比聲音還大）
+    ar.capabilities = CAPABILITY_DIRECT_SUBMIT | CAPABILITY_SLOW_OPUS_DECODER;
+
+    current = this;
+    const int rc = LiStartConnection(&si, &sc, &cl, &dr, &ar, nullptr, 0, nullptr, 0);
+    if (rc != 0) {
+      current = nullptr;
+      if (stopped()) {
+        return {"quit", {}, {}};
+      }
+      log::print(log::warning, "[stream] connection failed ({})", rc);
+      return {"error", "connection_failed", {}};
+    }
+    set_live(true);
+    events.stage("streaming");
+    log::print(log::info, "[stream] connected");
+
+    stream_end_t end;
+    {
+      std::unique_lock lock {control};
+      bool warned = false;
+      for (;;) {
+        wake.wait(lock, [&] {
+          return stop_requested || terminated || wanted_kbps != 0;
+        });
+        if (stop_requested || terminated) {
+          break;
+        }
+        const int kbps = std::exchange(wanted_kbps, 0);
+        lock.unlock();
+        const auto reply = host.set_bitrate(kbps);
+        if (reply.status == 200) {
+          events.bitrate(reply.kbps, reply.max_kbps);
+        } else if (!warned) {
+          warned = true;
+          log::print(log::warning, "[stream] the host did not accept the bitrate change (HTTP {})", reply.status);
+        }
+        lock.lock();
+      }
+      if (stop_requested) {
+        end = {"quit", {}, {}};
+      } else if (terminate_code == ML_ERROR_GRACEFUL_TERMINATION) {
+        end = {"host", {}, {}};
+      } else {
+        log::print(log::warning, "[stream] terminated with error {}", terminate_code);
+        end = {"error", terminate_code == ML_ERROR_PROTECTED_CONTENT ? "protected_content" : terminate_code == ML_ERROR_NO_VIDEO_TRAFFIC || terminate_code == ML_ERROR_NO_VIDEO_FRAME ? "no_video" : "connection_lost", {}};
+      }
+    }
+    set_live(false);
+    LiStopConnection();
+    current = nullptr;
+    return end;
+  }
+
+  // ── 輸入 ─────────────────────────────────────────────────────────────────
+
+  void moonlight_session_t::set_live(bool on) {
+    std::lock_guard lock {input};
+    live = on;
+    touch_unsupported = false;
+    mouse_finger.reset();
+  }
+
+  void moonlight_session_t::request_idr() {
+    std::lock_guard lock {input};
+    if (live) {
+      LiRequestIdrFrame();
+    }
+  }
+
+  void moonlight_session_t::mouse_move(int16_t dx, int16_t dy) {
+    std::lock_guard lock {input};
+    if (live) {
+      LiSendMouseMoveEvent(dx, dy);
+    }
+  }
+
+  void moonlight_session_t::mouse_position(uint16_t x, uint16_t y) {
+    std::lock_guard lock {input};
+    if (live) {
+      LiSendMousePositionEvent(static_cast<short>(x / 2), static_cast<short>(y / 2), 32767, 32767);
+    }
+  }
+
+  void moonlight_session_t::mouse_button(uint8_t button, bool down) {
+    std::lock_guard lock {input};
+    if (live) {
+      LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, button);
+    }
+  }
+
+  void moonlight_session_t::scroll(int16_t dy, int16_t dx) {
+    std::lock_guard lock {input};
+    if (!live) {
+      return;
+    }
+    if (dy != 0) {
+      LiSendHighResScrollEvent(dy);
+    }
+    if (dx != 0) {
+      LiSendHighResHScrollEvent(dx);
+    }
+  }
+
+  void moonlight_session_t::key(uint16_t vk, bool down, uint8_t mods) {
+    std::lock_guard lock {input};
+    if (live) {
+      LiSendKeyboardEvent2(static_cast<short>(0x8000 | vk), down ? KEY_ACTION_DOWN : KEY_ACTION_UP, static_cast<char>(mods), 0);
+    }
+  }
+
+  void moonlight_session_t::touch(touch_e ev, uint32_t id, float x, float y, float pressure) {
+    std::lock_guard lock {input};
+    if (!live) {
+      return;
+    }
+    if (!touch_unsupported) {
+      static constexpr uint8_t types[] {LI_TOUCH_EVENT_HOVER, LI_TOUCH_EVENT_DOWN, LI_TOUCH_EVENT_UP, LI_TOUCH_EVENT_MOVE, LI_TOUCH_EVENT_CANCEL, LI_TOUCH_EVENT_CANCEL_ALL};
+      if (LiSendTouchEvent(types[static_cast<uint8_t>(ev)], id, x, y, pressure, 0, 0, LI_ROT_UNKNOWN) != LI_ERR_UNSUPPORTED) {
+        return;
+      }
+      touch_unsupported = true;
+      log::print(log::info, "[stream] the host has no touch input; the first finger acts as the mouse");
+    }
+    emulate_touch(ev, id, x, y);
+  }
+
+  void moonlight_session_t::emulate_touch(touch_e ev, uint32_t id, float x, float y) {
+    const auto move = [&] {
+      LiSendMousePositionEvent(static_cast<short>(x * 32767), static_cast<short>(y * 32767), 32767, 32767);
+    };
+    if (ev == touch_e::down && !mouse_finger) {
+      mouse_finger = id;
+      move();
+      LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+    } else if (ev == touch_e::move && mouse_finger == id) {
+      move();
+    } else if (ev == touch_e::cancel_all || ((ev == touch_e::up || ev == touch_e::cancel) && mouse_finger == id)) {
+      if (mouse_finger) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+      }
+      mouse_finger.reset();
+    }
+  }
+
+  void moonlight_session_t::pad_arrival(uint8_t slot, uint16_t mask, uint8_t type, bool rumble) {
+    std::lock_guard lock {input};
+    if (live) {
+      constexpr uint32_t buttons = 0xF7FF;  // 標準手把（含 Guide）；背鍵與觸控板有沒有，網頁不一定知道
+      LiSendControllerArrivalEvent(slot, mask, type, buttons, static_cast<uint16_t>(LI_CCAP_ANALOG_TRIGGERS | (rumble ? LI_CCAP_RUMBLE : 0)));
+    }
+  }
+
+  void moonlight_session_t::pad_state(uint8_t slot, uint16_t mask, const pad_state_t &s) {
+    std::lock_guard lock {input};
+    if (live) {
+      LiSendMultiControllerEvent(slot, static_cast<short>(mask), static_cast<int>(s.buttons), s.lt, s.rt, s.lx, s.ly, s.rx, s.ry);
+    }
+  }
+
+  void moonlight_session_t::text(std::string_view utf8) {
+    std::lock_guard lock {input};
+    if (!live) {
+      return;
+    }
+    // 換行用 Enter 送：以文字送的換行很多程式不當成送出
+    while (!utf8.empty()) {
+      const auto n = utf8.find_first_of("\r\n");
+      const auto line = utf8.substr(0, n);
+      if (!line.empty()) {
+        LiSendUtf8TextEvent(line.data(), static_cast<unsigned int>(line.size()));
+      }
+      if (n == std::string_view::npos) {
+        break;
+      }
+      LiSendKeyboardEvent2(static_cast<short>(0x8000 | 0x0D), KEY_ACTION_DOWN, 0, 0);
+      LiSendKeyboardEvent2(static_cast<short>(0x8000 | 0x0D), KEY_ACTION_UP, 0, 0);
+      utf8.remove_prefix(n + (utf8.substr(n).starts_with("\r\n") ? 2 : 1));
+    }
+  }
+}  // namespace gw

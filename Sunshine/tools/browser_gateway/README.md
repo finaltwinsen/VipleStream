@@ -1,0 +1,79 @@
+# 瀏覽器串流閘道（viplestream-browser）
+
+server 啟動的獨立行程。對外是一個 HTTPS／WSS＋WebRTC 埠，對內是 127.0.0.1 上的一般串流 client。
+協定、檔案格式與分工以 `docs/specs/browser_streaming.md` 為準，這裡只寫這個資料夾自己的事。
+
+## 相依
+
+| 套件 | 來源 | 用途 |
+|---|---|---|
+| Boost（只用標頭）：`asio`、`beast`、`property_tree` | 主專案的 `cmake/dependencies/Boost_Sunshine.cmake` | HTTP、WebSocket、解 server 的 XML |
+| OpenSSL | 系統（MinGW 靜態連結 `.a`） | TLS、雜湊、亂數 |
+| nlohmann_json | 主專案 | 設定與控制訊息 |
+| moonlight-common-c | `moonlight-qt/moonlight-common-c`（client 那份，不編 `VIPLE_MPQUIC`） | 串流 client |
+| enet | 主專案既有的目標 | common-c 的控制通道 |
+| libdatachannel（MPL-2.0）＋libjuice、usrsctp、libsrtp、plog | FetchContent，釘在 `a782fe7d2863baa2c1221801e61476c6c2e4f6cf` | WebRTC |
+
+`Boost_Sunshine.cmake` 走 FetchContent 時（系統的 Boost 版本不合，多半是 Linux），「只下載標頭」那段清單一定要有 `beast`，
+少了它 configure 會直接說明並停下來。
+
+## 建置
+
+正式的：主專案的 `cmake/targets/browser_gateway.cmake` 會 `add_subdirectory` 這裡，跟 server 一起建。
+
+只試編與測試（在 repo 根目錄，MSYS2 ucrt64 或 Linux）：
+
+```bash
+cmake -S Sunshine/tools/browser_gateway -B temp/browser_gateway -G Ninja
+ninja -C temp/browser_gateway viplestream-browser
+```
+
+沒有網路時加 `-DFETCHCONTENT_SOURCE_DIR_LIBDATACHANNEL=<已含子模組的原始碼>`、`-DFETCHCONTENT_SOURCE_DIR_JSON=<…>`。
+
+## 檔案
+
+| 檔案 | 內容 |
+|---|---|
+| `src/main.cpp` | 讀設定、起主執行緒、stdin 關閉就結束 |
+| `src/config.*` | stdin 那行 JSON |
+| `src/http_server.*` | TCP 埠：分辨 TLS／明文、靜態檔、API、WebSocket 交握、換憑證 |
+| `src/http_rules.*` | 靜態檔路徑、Origin、轉址、cookie 的判斷（純函式） |
+| `src/admission.*` | 誰可以連進來：每個來源的連線數與速率、滿了請誰走、代理標頭要不要信（純邏輯） |
+| `src/auth.*` | 配對碼、裝置檔、限次（以來源計） |
+| `src/host_client.*` | 對 server 的 HTTP 與回應解析 |
+| `src/controller.*` | 場次主控：觀看者、遙控器、接管、斷線寬限、WebRTC 切換與退回、碼率 |
+| `src/backend.h` | 串流來源的介面 |
+| `src/moonlight_session.*` | 正式的串流來源（moonlight-common-c） |
+| `src/ws_transport.*` | WebSocket：控制＞聲音＞影像的佇列 |
+| `src/rtc_peer.*` | 一次 WebRTC 連線 |
+| `src/rate_control.*` | 碼率規則、排隊延遲、丟包率、丟幀閘門、WebRTC 斷線判斷（純邏輯） |
+| `src/input.*` | 輸入解析、按住狀態、手把編號 |
+| `src/codec_info.*` | 從關鍵幀讀出 WebCodecs 的 codec 字串 |
+
+執行緒：HTTP、WebSocket、場次邏輯全部在一條主執行緒；對 server 的 HTTP 在兩條工作執行緒；common-c 的啟動與停止在場次自己的執行緒；
+common-c 與 libdatachannel 的回呼一律先轉回主執行緒。
+
+## 碼率怎麼判斷
+
+- WebSocket：看前端 `fb.at`，換算成排隊延遲與送達量。
+- WebRTC：看瀏覽器的 RTCP 接收報告（平常 0.2 秒一份）。最高序號對回那一幀的送出時間，算法和 WebSocket 相同；丟包用累計值，
+  湊滿 200 個封包或 3 秒才算。`fb.rtt`、`fb.loss` 只拿來顯示：前者兩三秒才更新一次，後者一次只有十幾個封包。
+- 塞住要持續 400 毫秒才降，正在消化時不降。`tests/test_rate_sim.cpp` 用線路模型跑正式的規則，改門檻時先看它。
+
+## 沒登入的人能做什麼
+
+- 每個來源（IPv4 一個位址、IPv6 一個 /64）最多 16 條 HTTP 連線、每秒約 5 條新的；全部加起來 48 條、每秒 40 條。滿了請佔最多的那個來源走，
+  不是拒絕新的。登入過的來源不受全體速率限制。WebSocket 另有 16 條。
+- 沒帶有效 cookie 的 keep-alive 最多 30 秒或 20 個要求。
+- 配對碼：每個來源錯 5 次就要等新的，全體每分鐘 120 次。
+
+## 結束碼
+
+`0` 正常；`3` 設定、憑證或 assets 有錯（重啟也不會好）；其他（例如埠被佔用是 `1`）可以重試。
+
+## 測試
+
+- `tests/build.sh`：單元測試（碼率與線路模擬、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析）。只需要編譯器、Boost 標頭、OpenSSL、nlohmann_json。
+- `tests/page_harness.cpp`＋`tests/page_check.mjs`：端到端。harness 用預先編好的 H.264 檔代替主機（每張補到要求的碼率，壓低線路時才量得出反應），其他全是正式的程式；
+  page_check 用 headless Chrome 跑真正的前端，涵蓋配對、清單、WebSocket 與 WebRTC 的畫面、退回、輸入。需要一個會回
+  `/serverinfo`、`/applist`、`/appasset` 的 HTTP 伺服器。設定裡的 `bindAddress` 填 `127.0.0.1` 就只綁迴路，也不會去問 STUN。

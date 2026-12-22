@@ -25,8 +25,10 @@ file(GLOB_RECURSE ALL_ASSETS
         RELATIVE "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/" "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/*")
 list(FILTER ALL_ASSETS EXCLUDE REGEX "^web/.*$")  # Filter out the web directory
 foreach(asset ${ALL_ASSETS})  # Copy assets to build directory, excluding the web directory
+    # 保留子資料夾（browser/）：file(COPY) 只放檔名，不加這段會全部攤平在 assets/ 底下
+    get_filename_component(asset_dir "${asset}" DIRECTORY)
     file(COPY "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/${asset}"
-            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/assets")
+            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/assets/${asset_dir}")
 endforeach()
 
 # install built vite assets

@@ -1,0 +1,288 @@
+// 碼率規則、排隊延遲、WSS 丟幀閘門（docs/specs/browser_streaming.md §6）
+#include "check.h"
+#include "rate_control.h"
+
+#include <algorithm>
+
+using namespace gw;
+
+int main() {
+  {  // 起始 60%；塞住持續 400 毫秒才 ×0.8；一秒內不再降；正在消化時不降
+    rate_controller_t r;
+    r.start(10000, true, 0);
+    CHECK(r.current_kbps() == 6000);
+    CHECK(r.take_update(0) == 6000);
+    CHECK(!r.take_update(0));
+    r.on_feedback({.now = 250, .delay_ms = 20});
+    r.on_feedback({.now = 500, .delay_ms = 200});  // 排隊 180
+    CHECK(r.queue_delay_ms() == 180);
+    r.on_feedback({.now = 750, .delay_ms = 210});
+    CHECK(!r.take_update(750));
+    r.on_feedback({.now = 1000, .delay_ms = 220});
+    CHECK(r.take_update(1000) == 4800);
+    r.on_feedback({.now = 1250, .delay_ms = 300});
+    CHECK(!r.take_update(1250));
+    r.on_feedback({.now = 2000, .delay_ms = 250});  // 變短了
+    CHECK(!r.take_update(2000));
+    r.on_feedback({.now = 2250, .delay_ms = 250});
+    CHECK(r.take_update(2250) == 3840);
+  }
+  {  // TCP 停頓：排隊變長但什麼都沒收到，之後一次補齊。不降
+    rate_controller_t r;
+    r.start(10000, true, 0);
+    r.on_feedback({.now = 250, .delay_ms = 20});
+    for (uint64_t t = 500; t <= 1500; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = static_cast<int64_t>(t - 200), .advanced = false});
+    }
+    CHECK(r.queue_delay_ms() == 1280);  // 丟幀閘門還是要知道
+    r.on_feedback({.now = 1750, .delay_ms = 600});
+    r.on_feedback({.now = 2000, .delay_ms = 20});
+    CHECK(r.current_kbps() == 6000);
+  }
+  {  // 丟包剛好 3% 不降，超過才降；下限 800
+    rate_controller_t r;
+    r.start(2000, true, 0);
+    r.on_feedback({.now = 100, .loss_permille = 30});
+    CHECK(r.current_kbps() == 1200);
+    for (int i = 0; i < 20; ++i) {
+      r.on_feedback({.now = static_cast<uint64_t>(1000 + i * 1000), .loss_permille = 31});
+    }
+    CHECK(r.current_kbps() == 800);
+  }
+  {  // 塞得嚴重：直接降到送得到的量（留兩成），但一次最多砍到四成；輕微的、送達量不可信的照舊 ×0.8
+    const auto fall = [](int64_t delay, std::optional<int> delivered, int offered) {
+      rate_controller_t r;
+      r.start(10000, true, 0);
+      r.on_feedback({.now = 250, .delay_ms = 20});
+      r.on_feedback({.now = 500, .delay_ms = delay, .delivered_kbps = delivered, .offered_kbps = offered});
+      CHECK(r.current_kbps() == 6000);
+      r.on_feedback({.now = 900, .delay_ms = delay, .delivered_kbps = delivered, .offered_kbps = offered});
+      return r.current_kbps();
+    };
+    CHECK(fall(400, 3750, 6000) == 3000);
+    CHECK(fall(900, 100, 6000) == 2400);
+    CHECK(fall(200, 1000, 6000) == 4800);
+    CHECK(fall(900, {}, 0) == 4800);
+    CHECK(fall(900, 1000, 1100) == 4800);  // 畫面靜止，本來就只送這麼多
+  }
+  {  // 頻寬恢復：40 秒內從谷底回到原本的四倍；快到上次塞住的碼率時放慢
+    rate_controller_t r;
+    r.start(5000, true, 0);
+    r.on_feedback({.now = 250, .delay_ms = 20});
+    r.on_feedback({.now = 500, .delay_ms = 900, .delivered_kbps = 1000, .offered_kbps = 3000});
+    r.on_feedback({.now = 1000, .delay_ms = 900, .delivered_kbps = 1000, .offered_kbps = 3000});
+    CHECK(r.current_kbps() == 1200);
+    uint64_t t = 1250;
+    int previous = r.current_kbps();
+    double largest = 0;
+    for (; t < 40000 && r.current_kbps() < 2800; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20});
+      largest = std::max(largest, static_cast<double>(r.current_kbps()) / previous);
+      previous = r.current_kbps();
+    }
+    CHECK(t < 30000);
+    CHECK(largest > 1.13 && largest < 1.15);
+    for (const auto end = t + 10000; t < end; t += 250) {
+      const int before = r.current_kbps();
+      r.on_feedback({.now = t, .delay_ms = 20});
+      CHECK(r.current_kbps() <= before * 1.051);
+    }
+  }
+  {  // host 的上限比較低：跟著收；host 還沒照做時不再往上調，一秒後再要求一次
+    rate_controller_t r;
+    r.start(5000, true, 0);
+    CHECK(r.take_update(0) == 3000);
+    r.on_host_rate(3000, 2000);
+    CHECK(r.current_kbps() == 2000);
+    CHECK(r.take_update(100) == 2000);
+    r.on_host_rate(1000, 2000);
+    CHECK(!r.take_update(500));
+    CHECK(r.take_update(1100) == 2000);
+    r.start(5000, true, 0);
+    r.take_update(0);
+    r.on_host_rate(2000, 5000);
+    for (uint64_t t = 0; t < 30000; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20});
+    }
+    CHECK(r.current_kbps() == 3000);
+    r.on_host_rate(0, 0);  // 舊的 host 什麼都沒說
+    CHECK(r.current_kbps() == 3000);
+  }
+  {  // 換算：照 server 的 video_share() 扣回來，要剛好是使用者要的
+    const auto video_share = [](int64_t kbps) {
+      kbps /= 100.f / 80;
+      kbps -= std::min<int64_t>(192, kbps / 5);
+      kbps -= std::min<int64_t>(500, kbps / 10);
+      return kbps;
+    };
+    for (int v = 500; v <= 50000; v += 7) {
+      const auto got = video_share(stream_kbps_for(v));
+      CHECK(got >= v && got <= v + 5);
+    }
+  }
+  {  // 丟包率：要累積夠多才算
+    loss_meter_t m;
+    CHECK(m.on_report(0, 65500, 0) == 0);
+    CHECK(m.on_report(250, 65516, 1) == 0);  // 16 個掉 1 個
+    CHECK(m.on_report(1000, 160, 10) == 0);  // 196 個，序號繞回
+    CHECK(m.on_report(1250, 164, 10) == 50);  // 200 個掉 10 個
+    CHECK(m.on_report(1500, 170, 14) == 0);
+    CHECK(m.on_report(4250, 194, 14) == 0);  // 三秒只有 30 個、掉 4 個：太少
+    CHECK(m.on_report(7250, 234, 20) == 150);
+    CHECK(m.on_report(8000, 700, 15) == 0);  // 重傳補回來，累計變小
+  }
+  {  // WebRTC 沒畫面：封包沒到是斷線，要重試；封包有到才是解不出來
+    using verdict_e = rtc_health_t::verdict_e;
+    const auto run = [](bool reports, int dec, bool feedback, bool lossy = false) {
+      rtc_health_t h;
+      h.start(10000, 100);
+      uint64_t frames = 100;
+      uint16_t seq = 0;
+      uint64_t t = 10000;
+      for (; t < 20000; t += 250) {
+        const bool broken = t > 12000;
+        frames += 15;
+        if (t % 1000 == 0 && (!broken || reports)) {
+          h.on_report(t, seq += 100, broken && lossy);
+        }
+        if (!broken || feedback) {
+          h.on_feedback(t, broken ? dec : 15, frames);
+        }
+        if (h.check(t) != verdict_e::ok) {
+          break;
+        }
+      }
+      return std::pair {h.check(t), t - 12000};
+    };
+    CHECK(run(false, 0, true).first == verdict_e::lost);  // UDP 斷了，WebSocket 還通
+    CHECK(run(false, 0, true).second <= 3000);
+    CHECK(run(false, 0, false).first == verdict_e::lost);  // 兩條都斷
+    CHECK(run(true, 0, true).first == verdict_e::undecodable);
+    CHECK(run(true, 0, true, true).first == verdict_e::lost);  // 掉三成：解不出來是線路的問題
+    CHECK(run(true, 0, false).first == verdict_e::ok);  // 只是回報送不過來
+    CHECK(run(true, 15, true).first == verdict_e::ok);
+    {  // 分頁在背景時瀏覽器不解，回到前景才重新算
+      rtc_health_t h;
+      h.start(10000, 100);
+      uint64_t frames = 100;
+      uint16_t seq = 0;
+      for (uint64_t t = 10250; t < 22000; t += 250) {
+        h.on_report(t, seq += 25, false);
+        h.on_feedback(t, 0, frames += 15, t < 20000);
+        CHECK(h.check(t) == verdict_e::ok);
+      }
+    }
+    rtc_health_t h;  // 畫面靜止
+    h.start(10000, 100);
+    for (uint64_t t = 10250; t < 20000; t += 250) {
+      h.on_report(t, 5, false);
+      h.on_feedback(t, 0, 101);
+      CHECK(h.check(t) == verdict_e::ok);
+    }
+  }
+  {  // 送達量：用回報的那一幀算，不是用送出去的
+    send_clock_t c;
+    for (uint32_t i = 0; i <= 100; ++i) {
+      c.on_sent(i * 20, i * 20, 5000);  // 2000 kbps
+      if (i == 5) {
+        CHECK(!c.acknowledge(0, 100).delivered_kbps);
+      }
+      if (i == 25) {
+        CHECK(!c.acknowledge(200, 500).delivered_kbps);
+      }
+      if (i == 55) {
+        const auto a = c.acknowledge(600, 1100);
+        CHECK(a.delivered_kbps == 1200 && a.offered_kbps == 2000);  // 一秒內前進 30 幀 × 5000 位元組
+      }
+    }
+    CHECK(!c.acknowledge(77, 1200).known);
+  }
+  {  // 連續 5 秒沒問題 +5%，到上限為止
+    rate_controller_t r;
+    r.start(10000, true, 0);
+    r.take_update(0);
+    uint64_t t = 0;
+    for (; t < 4999; t += 250) {
+      r.on_feedback({t, 20, 0});
+    }
+    CHECK(r.current_kbps() == 6000);
+    r.on_feedback({5000, 20, 0});
+    CHECK(r.current_kbps() == 6300);
+    CHECK(r.take_update(5000) == 6300);
+    for (t = 5250; t < 200000; t += 250) {
+      r.on_feedback({t, 20, 0});
+      r.take_update(t);
+    }
+    CHECK(r.current_kbps() == 10000);
+  }
+  {  // 上限低於下限：不可以超過使用者要的
+    rate_controller_t r;
+    r.start(500, true, 0);
+    CHECK(r.current_kbps() == 500);
+    r.on_feedback({100, {}, 500});
+    CHECK(r.current_kbps() == 500);
+  }
+  {  // 固定碼率
+    rate_controller_t r;
+    r.start(8000, false, 0);
+    CHECK(r.take_update(0) == 8000);
+    r.on_feedback({100, 10, 0});
+    r.on_feedback({2000, 900, 500});
+    CHECK(r.current_kbps() == 8000);
+    CHECK(r.queue_delay_ms() == 890);  // 丟幀閘門還是要知道
+  }
+  {  // 路徑變長之後，30 秒前的最小值要過期
+    rate_controller_t r;
+    r.start(10000, true, 0);
+    r.on_feedback({0, 20, 0});
+    for (uint64_t t = 1000; t <= 40000; t += 1000) {
+      r.on_feedback({t, 220, 0});
+    }
+    CHECK(r.queue_delay_ms() == 0);
+  }
+  {  // 換傳輸方式：基準重來
+    rate_controller_t r;
+    r.start(10000, true, 0);
+    r.on_feedback({0, 20, 0});
+    r.on_transport_change(100);
+    r.on_feedback({200, 400, 0});
+    CHECK(r.queue_delay_ms() == 0);
+  }
+  {  // 送出時刻表
+    send_clock_t c;
+    c.on_sent(1000, 1000);
+    c.on_sent(1016, 1016);
+    c.on_sent(1033, 1033);
+    auto s = c.acknowledge(1016, 1100);
+    CHECK(s.known && !s.drained && s.advanced && s.delay_ms == 84);
+    s = c.acknowledge(1033, 1500);  // 最後一幀收到了：靜止畫面，不是延遲
+    CHECK(s.known && s.drained && !s.delay_ms);
+    CHECK(!c.acknowledge(1033, 1600).advanced);
+    c.on_sent(2000, 2000);
+    s = c.acknowledge(1033, 2050);  // 下一幀隔很久才送：這段時間不算傳輸
+    CHECK(s.known && !s.delay_ms);
+    CHECK(!c.acknowledge(77, 2050).known);
+  }
+  {  // 丟幀閘門
+    ws_video_gate_t g;
+    auto v = g.on_frame(0, false, 0);
+    CHECK(!v.send && v.request_idr);  // 從關鍵幀開始
+    CHECK(!g.on_frame(100, false, 0).request_idr);
+    CHECK(g.on_frame(200, true, 0).send);
+    CHECK(g.on_frame(216, false, 400).send);
+    v = g.on_frame(233, false, 401);
+    CHECK(!v.send && !v.request_idr);  // 還塞著：先不要關鍵幀
+    CHECK(!g.on_frame(250, true, 450).send);
+    CHECK(!g.on_frame(266, false, 300).send);  // 遲滯
+    v = g.on_frame(1300, false, 150);
+    CHECK(!v.send && v.request_idr);
+    CHECK(!g.on_frame(1400, false, 0).request_idr);  // 至少隔 1 秒
+    CHECK(g.on_frame(2300, false, 0).request_idr);
+    CHECK(g.on_frame(2310, true, 0).send);
+    CHECK(g.on_frame(2320, false, 0).send);
+    g.require_key();
+    g.open();  // 換到已經在送的那條路
+    CHECK(g.on_frame(2330, false, 0).send);
+  }
+  return report("rate_control");
+}

@@ -31,6 +31,7 @@ extern "C" {
 }
 
 // local includes
+#include "browser_policy.h"
 #include "config.h"
 #include "desktop_fec.h"
 #include "display_device.h"
@@ -727,6 +728,7 @@ namespace stream {
       // relayVideoBytes 與 relayPicture* 影像執行緒寫、控制執行緒讀；relayFec（fec_e）反過來
       relay_tunnel_rate::controller_t relayRate;
       std::shared_ptr<void> relayRateEvent;  // 持有碼率事件：編碼執行緒訂閱之前，沒人持有的事件會連同值一起消失
+      std::shared_ptr<void> browserRateEvent;  // §BROWSER：同上（set_browser_bitrate）
       std::chrono::steady_clock::time_point relayTickAt {};
       std::chrono::steady_clock::time_point relayLogAt {};
       std::uint64_t relayLogBytes {0};
@@ -5098,6 +5100,72 @@ namespace stream {
     v.relayRateEvent = ev;
     ev->raise(kbps);
     abr_mark_bitrate_event(session, std::chrono::steady_clock::now());
+  }
+
+  // §BROWSER：瀏覽器閘道目前的那一場。start() 登記、join() 一開始撤掉；指標只在持有這把鎖時使用，
+  // 所以拿得到就一定還沒被拆。同一個身分的新場次會取代舊的，撤掉時要比對是不是自己。
+  // 上鎖順序：這把 → video.abrMutex。
+  static std::mutex g_browserSessionMtx;
+  static session_t *g_browserSession = nullptr;
+
+  static bool is_browser_session(const session_t &session) {
+    return !session.vr && session.client_cert_uuid == browser_policy::k_client_uuid;
+  }
+
+  static void browser_session_register(session_t &session) {
+    if (is_browser_session(session)) {
+      std::lock_guard<std::mutex> lg(g_browserSessionMtx);
+      g_browserSession = &session;
+    }
+  }
+
+  static void browser_session_unregister(session_t &session) {
+    std::lock_guard<std::mutex> lg(g_browserSessionMtx);
+    if (g_browserSession == &session) {
+      g_browserSession = nullptr;
+    }
+  }
+
+  std::optional<browser_bitrate_t> set_browser_bitrate(int kbps) {
+    std::lock_guard<std::mutex> lg(g_browserSessionMtx);
+    session_t *session = g_browserSession;
+    if (!session || session->state.load() == session::state_e::STOPPING) {
+      return std::nullopt;
+    }
+    std::lock_guard<std::mutex> lk(session->video.abrMutex);
+    auto &v = session->video;
+    int cap = v.configuredBitrateKbps;
+    if (config::video.max_bitrate > 0) {
+      cap = std::min(cap, config::video.max_bitrate);  // host 自己設的上限；編碼器本來就不會超過它
+    }
+    if (cap <= 0) {
+      return std::nullopt;
+    }
+    browser_bitrate_t out;
+    out.max_kbps = cap;
+    const int adaptive = v.adaptiveBitrateKbps.load();
+    const int applied = adaptive > 0 ? adaptive : cap;
+    const int target = browser_policy::clamp_kbps(kbps, cap);
+    out.kbps = applied;
+    if (!browser_policy::worth_applying(applied, target, cap)) {
+      return out;
+    }
+    // §NVENC-FF-RAMP：改碼率就會強制一張 IDR 的編碼器，回升要合併（跟自動碼率同一套規則）。壓住時不動 applied，
+    // 閘道下一次再要求時重新判斷；調降永遠立刻送
+    const auto now = std::chrono::steady_clock::now();
+    const bool forces_idr = abr_signals::read(abr_running_sessions()).rate_change_forces_idr;
+    if (::nvenc_ff_ramp::hold_ramp(forces_idr, false, applied, target, cap, ::nvenc_ff_ramp::since_ms(v.abrRateEventAt, now))) {
+      return out;
+    }
+    v.targetBitrateKbps.store(target);
+    v.adaptiveBitrateKbps.store(target);
+    auto ev = session->mail->event<int>(mail::bitrate_change);
+    v.browserRateEvent = ev;
+    ev->raise(target);
+    abr_mark_bitrate_event(session, now);
+    out.kbps = target;
+    BOOST_LOG(debug) << "[VIPLE-BROWSER] bitrate " << applied << " -> " << target << " kbps (max " << cap << ')';
+    return out;
   }
 
   /// 開始（或載體中途變了重新開始）。呼叫端持有 video.abrMutex
@@ -10246,6 +10314,7 @@ namespace stream {
     }
 
     void join(session_t &session) {
+      browser_session_unregister(session);  // §BROWSER：之後就拿不到這一場，HTTP 執行緒不會碰到正在拆的物件
       // Current Nvidia drivers have a bug where NVENC can deadlock the encoder thread with hardware-accelerated
       // GPU scheduling enabled. If this happens, we will terminate ourselves and the service can restart.
       // The alternative is that Sunshine can never start another session until it's manually restarted.
@@ -10764,6 +10833,11 @@ namespace stream {
       stage = "vr abr";
       session.video.configuredBitrateKbps = session.config.monitor.bitrate;
       session.video.autoAdjustBitrate = session.config.autoAdjustBitrate;
+      if (is_browser_session(session)) {
+        // §BROWSER：這一場的「client」是同一台機器上的閘道，丟包與延遲都看不到瀏覽器那一段；碼率由閘道決定。
+        // 不論閘道開場時怎麼宣告都關掉，兩邊才不會同時調
+        session.video.autoAdjustBitrate = false;
+      }
       // §VR-ABR-FAST 2026-10-30：VR 反應式快速降碼率控制器
       if (session.vr && config::vr.abr_fast) {
         // §ABR-ADAPT：上限＝邊際效應，不是 client 設定。編碼器用 vr_abr_ceiling_kbps 初始化（level／tier 夠用到這裡），
@@ -10808,6 +10882,12 @@ namespace stream {
         relay_rate_begin_locked(&session, legs, std::chrono::steady_clock::now());
         session.config.monitor.startKbps = session.video.relayRate.active() ? session.video.relayRate.kbps() : 0;
       }
+
+      stage = "browser session";
+      browser_session_register(session);
+      rollback.push([&session]() {
+        browser_session_unregister(session);
+      });
 
       // §STREAM-ID：先寫開始時刻，再放進控制迴圈（mutex 發布給控制執行緒）。第一筆 alive 在 60 秒。
       stage = "stream id timing";

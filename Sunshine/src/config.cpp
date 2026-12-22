@@ -1990,6 +1990,12 @@ namespace config {
     string_restricted_f(vars, "address_family", sunshine.address_family, {"ipv4"sv, "both"sv});
     string_f(vars, "bind_address", sunshine.bind_address);
 
+    // §BROWSER
+    bool_f(vars, "browser_stream", sunshine.browser_stream);
+    string_f(vars, "browser_cert", sunshine.browser_cert);
+    string_f(vars, "browser_pkey", sunshine.browser_pkey);
+    string_f(vars, "browser_public_url", sunshine.browser_public_url);
+
     bool upnp = false;
     bool_f(vars, "upnp"s, upnp);
 

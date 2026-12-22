@@ -1,0 +1,236 @@
+/**
+ * @file rate_control.h
+ * @brief 碼率與丟幀規則（docs/specs/browser_streaming.md §6）。純邏輯：時間由呼叫端給，不碰網路，可單元測試。
+ */
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <optional>
+
+namespace gw {
+  /// 最近 30 秒的最小值。每秒一格，不必存每一筆。
+  class windowed_min_t {
+  public:
+    explicit windowed_min_t(uint64_t window_ms = 30000);
+    void add(uint64_t now, int64_t value);
+    std::optional<int64_t> get(uint64_t now);
+    void reset();
+
+  private:
+    struct bucket_t {
+      uint64_t start;
+      int64_t value;
+    };
+
+    uint64_t window;
+    std::deque<bucket_t> buckets;
+  };
+
+  /**
+   * @brief 送出時刻表：把瀏覽器送回的 `at`（最後收到那一幀的 sendMs）換成排隊延遲。
+   *
+   * 畫面靜止時 server 送得很疏，`現在 − at` 會把「本來就沒有新的一幀」算成延遲。所以只在「at 之後很快就又送了一幀」
+   * 時採樣：那表示下一幀還在路上，差值才是傳輸時間。at 就是最後送出的那一幀＝在途是空的。
+   */
+  class send_clock_t {
+  public:
+    void on_sent(uint32_t send_ms, uint64_t now, size_t bytes = 0);
+
+    struct ack_t {
+      bool known {};  ///< at 對得上最近送過的某一幀
+      bool drained {};  ///< 送出去的都收到了
+      bool advanced {};  ///< 比上次回報多收到了東西；沒有就是線路整個停住（TCP 在等重傳），不是頻寬不夠
+      std::optional<int64_t> delay_ms;  ///< 可以當成傳輸時間的樣本
+      /// 最近約一秒送到的與同一段時間送出的量。資料不夠（剛開始、太久沒回報）時不給。
+      std::optional<int> delivered_kbps;
+      int offered_kbps {};
+    };
+
+    ack_t acknowledge(uint32_t at, uint64_t now);
+    void reset();
+
+  private:
+    struct entry_t {
+      uint32_t send_ms;
+      uint64_t now;
+      uint64_t total;  ///< 到這一幀為止送出的總量
+    };
+
+    struct point_t {
+      uint64_t now;
+      uint64_t received;
+      uint64_t sent;
+    };
+
+    std::deque<entry_t> sent;
+    std::deque<point_t> points;
+    std::optional<uint32_t> last_at;
+    uint64_t total_bytes {};
+  };
+
+  /**
+   * @brief 用 RTCP 接收報告算丟包率。
+   *
+   * 要累積夠多封包才算：畫面靜止時一秒只有幾十個封包，掉一個就超過 3%，直接拿來判斷會把好好的線路一路降到底。
+   * 報告裡的累計值已經扣掉重傳補回來的，補得回來的零星丟包不會算進來。
+   */
+  class loss_meter_t {
+  public:
+    static constexpr int min_packets = 200;
+    static constexpr int min_lost = 5;
+    static constexpr uint64_t max_window_ms = 3000;
+
+    /// 湊滿一段時回千分比（只回一次），還沒湊滿回 0
+    int on_report(uint64_t now, uint16_t highest_seq, int32_t cumulative_lost);
+    void reset();
+
+  private:
+    struct mark_t {
+      uint64_t now;
+      uint16_t seq;
+      int32_t lost;
+    };
+
+    std::optional<mark_t> begin;
+  };
+
+  /**
+   * @brief WebRTC 用著用著沒有畫面時，分辨是線路斷了還是瀏覽器解不出來。
+   *
+   * 兩種情形看起來都是「沒有解出畫面」。差別在封包有沒有到：接收報告還在更新、序號還在前進，才是解碼的問題（重試也沒用）；
+   * 其他一律當成斷線，過一陣子要再試——車子過個隧道就整趟改走 TCP 是最不該發生的。
+   */
+  class rtc_health_t {
+  public:
+    static constexpr uint64_t decode_timeout_ms = 2500;
+    static constexpr uint64_t progress_ms = 2000;  ///< Chrome 平常 0.2 秒一份接收報告，剛開始與流量小時會到 1.5 秒
+    static constexpr uint64_t silence_ms = 4000;
+    static constexpr int min_stalled = 6;
+
+    enum class verdict_e {
+      ok,
+      lost,  ///< 線路斷了
+      undecodable  ///< 封包都有到卻解不出來
+    };
+
+    void start(uint64_t now, uint64_t sent_frames);
+    void on_report(uint64_t now, uint16_t highest_seq, bool heavy_loss);
+    /// decoded＝這次回報期間解出幾張；sent_frames＝這條路送出的總張數
+    /// hidden＝分頁在背景，瀏覽器本來就不解
+    void on_feedback(uint64_t now, int decoded, uint64_t sent_frames, bool hidden = false);
+    verdict_e check(uint64_t now) const;
+
+  private:
+    uint64_t report_at {};
+    uint64_t progress_at {};
+    uint64_t lossy_at {};  ///< 上一次掉很多包的時間；掉包時解不出來是線路的問題
+    uint64_t decoded_at {};
+    uint64_t frames_at_decode {};
+    int stalled {};  ///< 連續幾次回報說沒有解出東西。沒收到回報（WebSocket 自己塞住）不算
+    std::optional<uint16_t> seq;
+  };
+
+  struct feedback_t {
+    uint64_t now {};
+    std::optional<int64_t> delay_ms {};  ///< 單程（含回報）延遲；沒有樣本時不給
+    int loss_permille {};
+    std::optional<int> delivered_kbps {};  ///< 實際送到的量；只有塞得嚴重時才用
+    int offered_kbps {};  ///< 同一段時間送出的量
+    bool advanced {true};  ///< 見 send_clock_t::ack_t
+  };
+
+  /**
+   * @brief 要編碼器剛好出 video_kbps 時，該跟 server 說多少。
+   *
+   * server 從 client 要的碼率依序扣掉 20% 修復資料、聲音（192，最多兩成）、封包標頭（500，最多一成），見它的 rtsp.cpp。
+   * 那些資料只走 loopback，不會上使用者的網路，所以要加回來；不加的話編碼器的上限比這裡以為的低，塞車時的第一次降碼等於沒降。
+   */
+  int stream_kbps_for(int video_kbps);
+
+  class rate_controller_t {
+  public:
+    static constexpr int floor_kbps = 800;
+    static constexpr int64_t queue_limit_ms = 150;
+    static constexpr int64_t severe_queue_ms = 300;  ///< 超過這裡就不再慢慢降，直接降到送得到的量
+    static constexpr int loss_limit_permille = 30;
+    static constexpr uint64_t recover_wait_ms = 5000;  ///< 塞過之後先觀察這麼久才開始往上調
+    static constexpr uint64_t raise_every_ms = 2500;
+    static constexpr uint64_t ceiling_memory_ms = 60000;  ///< 上次塞住的碼率記多久
+    static constexpr uint64_t retry_ms = 1000;  ///< host 沒有照做時多久再要求一次
+    /// 塞住要持續這麼久、至少兩個樣本才降：TCP 掉一個封包、基地台換手都會停個幾百毫秒，那不是頻寬不夠
+    static constexpr uint64_t confirm_ms = 400;
+
+    /// limit_kbps＝使用者要的上限；adaptive 為 false 時固定在上限
+    void start(int limit_kbps, bool adaptive, uint64_t now);
+    void on_feedback(const feedback_t &fb);
+    /// 換了傳輸方式：延遲的基準不同，重新收集
+    void on_transport_change(uint64_t now);
+    /// host 回報實際套用的碼率與它允許的上限
+    void on_host_rate(int applied_kbps, int max_kbps);
+
+    int current_kbps() const {
+      return static_cast<int>(current + 0.5);
+    }
+
+    int64_t queue_delay_ms() const {
+      return queue_delay;
+    }
+
+    /// 和上次套用的差到 5% 以上才回傳新的值，並視為已套用
+    std::optional<int> take_update(uint64_t now);
+
+  private:
+    double limit {5000};
+    double lowest {floor_kbps};
+    double current {3000};
+    double applied {0};
+    bool adaptive {true};
+    double requested {0};
+    uint64_t requested_at {0};
+    int64_t queue_delay {0};
+    std::optional<uint64_t> over_since;  ///< 從什麼時候起每個樣本都是塞住
+    uint64_t trend_at {0};
+    int64_t trend_queue {0};
+    bool shrinking {false};  ///< 正在消化：停頓之後補送、或已經降過碼，再降只會白白變糊
+    uint64_t last_down {0};
+    uint64_t good_since {0};
+    uint64_t raise_wait {recover_wait_ms};
+    int raises {0};  ///< 連續往上調了幾次；越多次步伐越大
+    double ceiling {0};  ///< 上次塞住時的碼率；0＝沒有
+    bool ever_down {false};
+    windowed_min_t base;
+  };
+
+  /**
+   * @brief WSS 的丟幀閘門：在途超過 400 ms 就丟後面的影像，直到下一個關鍵幀。
+   *
+   * TCP 上丟一幀不會省下已經排進去的資料，所以只能從「還沒送的」開始丟；丟過之後的差分幀解不出來，一定要等關鍵幀。
+   */
+  class ws_video_gate_t {
+  public:
+    static constexpr int64_t limit_ms = 400;
+    static constexpr int64_t resume_ms = 200;  ///< 降到這裡才要關鍵幀，不然新的關鍵幀又排在塞住的隊伍後面
+    static constexpr uint64_t idr_interval_ms = 1000;
+
+    struct verdict_t {
+      bool send {};
+      bool request_idr {};
+    };
+
+    /// backlog_ms＝本機佇列裡最舊一筆的年紀與回報算出的排隊延遲取大的那個
+    verdict_t on_frame(uint64_t now, bool key, int64_t backlog_ms);
+    void require_key();
+    /// 換到已經從關鍵幀開始送的那條路：接著送，不用再等一個
+    void open();
+
+    bool dropping() const {
+      return waiting_key;
+    }
+
+  private:
+    bool waiting_key {true};  ///< 一開始就要從關鍵幀起
+    bool congested {false};
+    std::optional<uint64_t> last_idr;
+  };
+}  // namespace gw

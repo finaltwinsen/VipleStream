@@ -39,12 +39,14 @@
 #endif
 
 // local includes
+#include "browser_stream.h"  // §BROWSER
 #include "config.h"
 #include "config_retired.h"  // §CFG-RETIRED：讀寫設定時略過已經拿掉的鍵
 #include "confighttp.h"
 #include "crypto.h"
 #include "csrf_origin.h"  // §REVIEW-1213 H28
 #include "display_device.h"
+#include "exclusive_listener.h"
 #include "file_handler.h"
 #include "globals.h"
 #include "httpcommon.h"
@@ -1887,6 +1889,116 @@ namespace confighttp {
     send_response(response, output_tree);
   }
 
+  // §BROWSER：瀏覽器串流的狀態與已配對的瀏覽器。不含配對碼、token 或它們的雜湊。
+  void getBrowserStream(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    const auto st = browser_stream::status();
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    output_tree["enabled"] = st.enabled;
+    output_tree["state"] = st.state;
+    output_tree["port"] = st.port;
+    output_tree["public_url"] = st.public_url;
+    output_tree["public_url_invalid"] = st.public_url_invalid;
+    output_tree["devices"] = nlohmann::json::array();
+    for (const auto &d : browser_stream::devices()) {
+      output_tree["devices"].push_back({{"id", d.id}, {"name", d.name}, {"created", d.created}, {"last_seen", d.last_seen}});
+    }
+    send_response(response, output_tree);
+  }
+
+  /// 三個 POST 端點共用：檢查內容類型、登入與 CSRF，再把本體解析成 JSON 物件。沒過就已經回應了，回空
+  static std::optional<nlohmann::json> browserStreamPost(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return std::nullopt;
+    }
+    if (!authenticate(response, request)) {
+      return std::nullopt;
+    }
+    const std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return std::nullopt;
+    }
+
+    print_req(request);
+
+    std::stringstream ss;
+    ss << request->content.rdbuf();
+    auto input = nlohmann::json::parse(ss.str(), nullptr, false);
+    if (!input.is_object()) {
+      bad_request(response, request, "Invalid request body");
+      return std::nullopt;
+    }
+    return input;
+  }
+
+  // §BROWSER：開關立刻生效，也寫回 sunshine.conf（只改這一個鍵，理由同 setLogUploadConsent）
+  void setBrowserStreamEnabled(const resp_https_t &response, const req_https_t &request) {
+    const auto input = browserStreamPost(response, request);
+    if (!input) {
+      return;
+    }
+    const auto enabled = input->find("enabled");
+    if (enabled == input->end() || !enabled->is_boolean()) {
+      bad_request(response, request, "enabled must be a boolean");
+      return;
+    }
+    nlohmann::json output_tree;
+    output_tree["status"] = browser_stream::set_enabled(enabled->get<bool>());
+    if (!output_tree["status"].get<bool>()) {
+      output_tree["error"] = "write_failed";
+    }
+    send_response(response, output_tree);
+  }
+
+  // §BROWSER：產生配對碼。明碼只在這個回應裡出現一次，不寫 log
+  void createBrowserPairCode(const resp_https_t &response, const req_https_t &request) {
+    if (!browserStreamPost(response, request)) {
+      return;
+    }
+    nlohmann::json output_tree;
+    if (!browser_stream::status().enabled) {
+      output_tree["status"] = false;
+      output_tree["error"] = "disabled";
+      send_response(response, output_tree);
+      return;
+    }
+    std::string reason;
+    const auto code = browser_stream::create_pair_code(reason);
+    output_tree["status"] = code.has_value();
+    if (code) {
+      output_tree["code"] = code->code;
+      output_tree["ttl"] = code->ttl_s;
+    } else {
+      BOOST_LOG(error) << "[VIPLE-BROWSER] could not create a pairing code: "sv << reason;
+      output_tree["error"] = "write_failed";
+    }
+    send_response(response, output_tree);
+  }
+
+  // §BROWSER：撤銷一個已配對的瀏覽器
+  void revokeBrowserDevice(const resp_https_t &response, const req_https_t &request) {
+    const auto input = browserStreamPost(response, request);
+    if (!input) {
+      return;
+    }
+    const auto id = input->find("id");
+    if (id == input->end() || !id->is_string()) {
+      bad_request(response, request, "Missing device id");
+      return;
+    }
+    const auto result = browser_stream::revoke_device(id->get_ref<const std::string &>());
+    nlohmann::json output_tree;
+    // 已經不在的也算成功：使用者要的結果就是「它不能再連」
+    output_tree["status"] = result != browser_stream::revoke_e::failed;
+    send_response(response, output_tree);
+  }
+
   // §LOGDROP：只改 log_upload。整份覆寫會把使用者同時開著的設定頁改掉的其他鍵清掉。
   void setLogUploadConsent(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -2781,7 +2893,7 @@ namespace confighttp {
     const auto port_https = net::map_port(PORT_HTTPS);
     const auto address_family = net::af_from_enum_string(config::sunshine.address_family);
 
-    https_server_t server {config::nvhttp.cert, config::nvhttp.pkey};
+    net::exclusive_server_t<https_server_t> server {config::nvhttp.cert, config::nvhttp.pkey};
 
     // Helper to create page handler lambdas without repeating the signature
     auto page_handler = [](const char *file, bool require_auth = true, bool redirect_if_username = false) {
@@ -2841,6 +2953,10 @@ namespace confighttp {
     server.resource["^/api/logs/upload-status$"]["GET"] = getLogUploadStatus;
     server.resource["^/api/logs/upload-consent$"]["POST"] = setLogUploadConsent;
     server.resource["^/api/report-info$"]["GET"] = getReportInfo;
+    server.resource["^/api/browser$"]["GET"] = getBrowserStream;  // §BROWSER
+    server.resource["^/api/browser/enable$"]["POST"] = setBrowserStreamEnabled;
+    server.resource["^/api/browser/code$"]["POST"] = createBrowserPairCode;
+    server.resource["^/api/browser/revoke$"]["POST"] = revokeBrowserDevice;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
     server.resource["^/api/restart$"]["POST"] = restart;
     server.resource["^/api/net-interfaces$"]["GET"] = getNetInterfaces;  // §ML-LINUX
@@ -2858,7 +2974,6 @@ namespace confighttp {
     server.resource["^/images/logo-sunshine-45.png$"]["GET"] = getSunshineLogoImage;
     server.resource["^/assets\\/.+$"]["GET"] = getAsset;
 
-    server.config.reuse_address = true;
     // §REVIEW-1204：請求本體在驗登入之前就整段讀進記憶體，原本沒有上限；最大的正常請求是封面上傳（約 14 MB）。
     server.config.max_request_streambuf_size = 32 * 1024 * 1024;
     server.config.address = net::get_bind_address(address_family);
@@ -2890,7 +3005,9 @@ namespace confighttp {
     auto accept_and_run = [&](auto *server) {
       try {
         platf::set_thread_name("confighttp::tcp");
-        server->start([](const unsigned short port) {
+        server->start_exclusive([&]() {
+          return shutdown_event->peek();
+        }, [](const unsigned short port) {
           BOOST_LOG(info) << "Configuration UI available at [https://localhost:"sv << port << "]";
         });
       } catch (boost::system::system_error &err) {

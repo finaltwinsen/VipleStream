@@ -60,6 +60,20 @@ namespace stream {
   /// 外地場次的聲音碼率（audio_remote_rate.h）與 ANNOUNCE 扣聲音頻寬（rtsp.cpp）要用同一個判斷。
   bool peer_address_is_far(const std::string &address);
 
+  struct browser_bitrate_t {
+    int kbps = 0;  ///< 編碼器現在的目標碼率（變動太小或正在合併回升時，會和要求的不同）
+    int max_kbps = 0;  ///< 這一場的上限
+  };
+
+  /**
+   * @brief §BROWSER：改瀏覽器閘道那一場的編碼碼率（夾在 500 與場次上限之間）。
+   *
+   * 閘道那一場走 loopback，server 自己量不到瀏覽器那一段的網路，所以自動碼率關掉，由閘道依 WebRTC 的回報決定。
+   * 其他場次（一般 client、VR）碰不到。可以在任何執行緒呼叫，不會等編碼器。
+   * @return 沒有閘道的場次時是空的
+   */
+  std::optional<browser_bitrate_t> set_browser_bitrate(int kbps);
+
   namespace session {
     enum class state_e : int {
       STOPPED,  ///< The session is stopped

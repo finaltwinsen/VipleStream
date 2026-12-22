@@ -1,0 +1,311 @@
+/**
+ * @file rtc_peer.cpp
+ */
+#include "rtc_peer.h"
+
+#include "log.h"
+
+#include <mutex>
+#include <rtc/rtc.hpp>
+
+namespace gw {
+  namespace {
+    constexpr int playout_delay_id = 5;
+    constexpr const char *playout_delay_uri = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay";
+    constexpr size_t max_input_message = 1024;
+
+    uint32_t random_u32() {
+      const auto b = random_bytes(4);
+      return static_cast<uint32_t>(b[0]) << 24 | static_cast<uint32_t>(b[1]) << 16 | static_cast<uint32_t>(b[2]) << 8 | b[3];
+    }
+
+    /// 從 RTCP 接收報告讀出「瀏覽器實際收到哪裡」：只有這個能證明影像真的到了，光看 ICE 接通不行
+    class report_watcher_t final: public rtc::MediaHandler {
+    public:
+      report_watcher_t(uint32_t our_ssrc, std::function<void(uint16_t, int32_t)> callback):
+          ssrc {our_ssrc},
+          on_report {std::move(callback)} {
+      }
+
+      void incoming(rtc::message_vector &messages, const rtc::message_callback &) override {
+        for (const auto &m : messages) {
+          if (m && m->type == rtc::Message::Control) {
+            parse(reinterpret_cast<const uint8_t *>(m->data()), m->size());
+          }
+        }
+      }
+
+    private:
+      static uint32_t be32(const uint8_t *p) {
+        return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 8 | p[3];
+      }
+
+      void parse(const uint8_t *p, size_t size) {
+        while (size >= 8 && p[0] >> 6 == 2) {
+          const size_t length = (static_cast<size_t>(p[2] << 8 | p[3]) + 1) * 4;
+          if (length > size) {
+            return;
+          }
+          // 201＝RR（報告從第 8 位元組開始），200＝SR（中間多 20 位元組的送方資訊）
+          const size_t first = p[1] == 201 ? 8 : p[1] == 200 ? 28 : length;
+          for (size_t i = 0, at = first; i < (p[0] & 0x1Fu) && at + 24 <= length; ++i, at += 24) {
+            if (be32(p + at) == ssrc) {
+              // 累計掉包是 24 位元有號數
+              const auto lost = static_cast<int32_t>(be32(p + at + 4) << 8) >> 8;
+              on_report(static_cast<uint16_t>(be32(p + at + 8)), lost);
+            }
+          }
+          p += length;
+          size -= length;
+        }
+      }
+
+      uint32_t ssrc;
+      std::function<void(uint16_t, int32_t)> on_report;
+    };
+
+    void init_library() {
+      static std::once_flag once;
+      std::call_once(once, [] {
+        // 函式庫的訊息含對方的位址與整份 SDP，只留警告以上，而且改走自己的 log
+        rtc::InitLogger(rtc::LogLevel::Warning, [](rtc::LogLevel level, const std::string &) {
+          log::write(log::debug, level <= rtc::LogLevel::Error ? "[rtc] library error" : "[rtc] library warning");
+        });
+        rtc::SctpSettings sctp;
+        // 預設的重傳起點是給一般資料用的；按鍵丟了一個封包不能等一秒才補
+        sctp.initialRetransmitTimeout = std::chrono::milliseconds {300};
+        sctp.minRetransmitTimeout = std::chrono::milliseconds {60};
+        sctp.delayedSackTime = std::chrono::milliseconds {10};
+        rtc::SetSctpSettings(sctp);
+        // 每場只有少少幾條連線，不用每個核心開一條執行緒
+        rtc::SetThreadPoolSize(2);
+      });
+    }
+  }  // namespace
+
+  struct rtc_peer_t::impl_t {
+    std::shared_ptr<rtc::PeerConnection> pc;
+    std::shared_ptr<rtc::Track> video;
+    std::shared_ptr<rtc::DataChannel> audio;
+    std::shared_ptr<rtc::DataChannel> input;
+    std::shared_ptr<rtc::DataChannel> move;
+    std::shared_ptr<rtc::RtpPacketizationConfig> rtp;
+    std::vector<rtc::Candidate> pending;  ///< answer 之前就到的候選，先加會丟例外
+    bool answered {};
+    codec_e codec {};
+  };
+
+  rtc_peer_t::rtc_peer_t(const rtc_config_t &config, codec_e codec, rtc_events_t events):
+      impl {std::make_unique<impl_t>()} {
+    init_library();
+    rtc::Configuration rc;
+    // 一個 UDP 埠供所有連線共用：要自己做埠轉發的人只需要開一個
+    rc.enableIceUdpMux = true;
+    rc.portRangeBegin = config.udp_port;
+    rc.portRangeEnd = config.udp_port;
+    if (!config.bind_address.empty()) {
+      rc.bindAddress = config.bind_address;
+    }
+    rc.disableAutoNegotiation = true;  // 全部加完才產生一次 offer
+    rc.maxMessageSize = 16 * 1024;
+    // 行動網路與通道常低於 1500；寧可多幾個封包，也不要靠分段
+    rc.mtu = 1200;
+    if (!config.stun.empty()) {
+      // libjuice 一次只用一個 STUN。隨機挑：其中一家連不上時，下一次重試多半會換到另一家
+      rc.iceServers.emplace_back("stun:" + config.stun[random_u32() % config.stun.size()]);
+    }
+
+    impl->codec = codec;
+    impl->pc = std::make_shared<rtc::PeerConnection>(rc);
+
+    // 這些回呼可能在解構後才輪到：全部只抓自己的一份 events，不抓 this
+    const auto ev = std::make_shared<rtc_events_t>(std::move(events));
+    impl->pc->onLocalDescription([ev](const rtc::Description &d) {
+      ev->offer(std::string {d});
+    });
+    impl->pc->onLocalCandidate([ev](const rtc::Candidate &c) {
+      ev->candidate(c.candidate(), c.mid());
+    });
+    impl->pc->onStateChange([ev](rtc::PeerConnection::State s) {
+      using state_e = rtc::PeerConnection::State;
+      if (s == state_e::Connected) {
+        ev->connected();
+      } else if (s == state_e::Disconnected || s == state_e::Failed || s == state_e::Closed) {
+        ev->failed();
+      }
+    });
+
+    const uint32_t ssrc = random_u32() | 1;
+    rtc::Description::Video media {"video", rtc::Description::Direction::SendOnly};
+    int payload = 96;
+    switch (codec) {
+      case codec_e::h264:
+        // 編碼器出的是 High，但有些瀏覽器只肯在 SDP 裡列 Constrained Baseline，實際上照樣解得了。三種都報，用它收的第一個。
+        for (const char *profile : {"64001f", "42e01f", "4d001f"}) {
+          media.addH264Codec(payload++, "profile-level-id=" + std::string {profile} + ";packetization-mode=1;level-asymmetry-allowed=1");
+        }
+        break;
+      case codec_e::hevc:
+        media.addH265Codec(payload);
+        break;
+      case codec_e::av1:
+        media.addAV1Codec(payload);
+        break;
+    }
+    media.addExtMap(rtc::Description::Entry::ExtMap {playout_delay_id, playout_delay_uri});
+    media.addSSRC(ssrc, "viple", "viple", "video");
+    impl->video = impl->pc->addTrack(media);
+    impl->video->onMessage([](const rtc::binary &) {}, [](const std::string &) {});  // 不取走的話 RTCP 會一直堆在接收佇列
+
+    impl->rtp = std::make_shared<rtc::RtpPacketizationConfig>(ssrc, "viple", 96, rtc::H264RtpPacketizer::ClockRate);
+    // 函式庫的預設（1220）沒算擴充標頭與 SRTP 驗證碼，走 IPv6 時一包約 1304 位元組；VPN 與部分行動網路的 MTU 是 1280，
+    // 大封包全部到不了，補送也一樣，關鍵幀永遠收不齊。照瀏覽器自己的做法，RTP 整包不超過 1200
+    constexpr size_t max_fragment = 1200 - 12 - 8 - 16 - 4;  // RTP 標頭、擴充標頭、驗證碼、分段標頭
+    std::shared_ptr<rtc::RtpPacketizer> packetizer;
+    switch (codec) {
+      case codec_e::h264:
+        packetizer = std::make_shared<rtc::H264RtpPacketizer>(rtc::NalUnit::Separator::StartSequence, impl->rtp, max_fragment);
+        break;
+      case codec_e::hevc:
+        packetizer = std::make_shared<rtc::H265RtpPacketizer>(rtc::NalUnit::Separator::StartSequence, impl->rtp, max_fragment);
+        break;
+      case codec_e::av1:
+        packetizer = std::make_shared<rtc::AV1RtpPacketizer>(rtc::AV1RtpPacketizer::Packetization::TemporalUnit, impl->rtp, max_fragment);
+        break;
+    }
+    packetizer->addToChain(std::make_shared<rtc::RtcpSrReporter>(impl->rtp));
+    packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>(1024));
+    packetizer->addToChain(std::make_shared<rtc::PliHandler>([ev] {
+      ev->key_request();
+    }));
+    packetizer->addToChain(std::make_shared<report_watcher_t>(ssrc, [ev](uint16_t seq, int32_t lost) {
+      ev->report(seq, lost);
+    }));
+    impl->video->setMediaHandler(packetizer);
+
+    rtc::DataChannelInit lossy;
+    lossy.reliability.unordered = true;
+    lossy.reliability.maxRetransmits = 0;
+    impl->audio = impl->pc->createDataChannel("audio", lossy);
+    impl->input = impl->pc->createDataChannel("input");
+    impl->move = impl->pc->createDataChannel("move", lossy);
+    for (const auto &channel : {impl->input, impl->move}) {
+      channel->onMessage(
+        [ev](const rtc::binary &b) {
+          if (b.size() <= max_input_message) {
+            const auto *p = reinterpret_cast<const uint8_t *>(b.data());
+            ev->input({p, p + b.size()});
+          } else {
+            ev->input({});  // 空的一定會被判成無效，照樣計數
+          }
+        },
+        [ev](const std::string &) {
+          ev->input({});
+        }
+      );
+    }
+    impl->audio->onMessage([](const rtc::binary &) {}, [](const std::string &) {});
+    impl->pc->setLocalDescription(rtc::Description::Type::Offer);
+  }
+
+  rtc_peer_t::~rtc_peer_t() {
+    try {
+      impl->pc->resetCallbacks();
+      impl->video->resetCallbacks();
+      impl->audio->resetCallbacks();
+      impl->input->resetCallbacks();
+      impl->move->resetCallbacks();
+      impl->pc->close();
+    } catch (const std::exception &) {
+      // 已經在關了
+    }
+  }
+
+  bool rtc_peer_t::answer(const std::string &sdp) {
+    if (impl->answered) {
+      return true;
+    }
+    try {
+      const rtc::Description remote {sdp, rtc::Description::Type::Answer};
+      bool accepted = false;
+      for (int i = 0; i < remote.mediaCount(); ++i) {
+        const auto entry = remote.media(i);
+        const auto *m = std::get_if<const rtc::Description::Media *>(&entry);
+        if (!m || (*m)->mid() != "video" || (*m)->isRemoved()) {
+          continue;
+        }
+        for (const int pt : (*m)->payloadTypes()) {
+          if (pt >= 96 && pt <= 98 && !accepted) {
+            impl->rtp->payloadType = static_cast<uint8_t>(pt);
+            accepted = true;
+          }
+        }
+        for (const int id : (*m)->extIds()) {
+          if (const auto *ext = (*m)->extMap(id); ext && ext->uri == playout_delay_uri) {
+            impl->rtp->playoutDelayId = static_cast<uint8_t>(id);
+          }
+        }
+      }
+      if (!accepted) {
+        return false;
+      }
+      impl->pc->setRemoteDescription(remote);
+      impl->answered = true;
+      for (auto &c : impl->pending) {
+        impl->pc->addRemoteCandidate(c);
+      }
+      impl->pending.clear();
+      return true;
+    } catch (const std::exception &) {
+      return false;
+    }
+  }
+
+  void rtc_peer_t::candidate(const std::string &candidate, const std::string &mid) {
+    if (candidate.empty() || candidate.size() > 512 || mid.size() > 64) {
+      return;
+    }
+    try {
+      rtc::Candidate c {candidate, mid};
+      if (impl->answered) {
+        impl->pc->addRemoteCandidate(std::move(c));
+      } else if (impl->pending.size() < 64) {
+        impl->pending.push_back(std::move(c));
+      }
+    } catch (const std::exception &) {
+      log::print(log::debug, "[rtc] bad candidate ignored");
+    }
+  }
+
+  bool rtc_peer_t::ready() const {
+    return impl->video->isOpen() && impl->audio->isOpen();
+  }
+
+  std::optional<uint16_t> rtc_peer_t::send_video(std::span<const uint8_t> bitstream, uint64_t pts_us) {
+    if (!impl->video->isOpen()) {
+      return std::nullopt;
+    }
+    try {
+      const auto ts = static_cast<uint32_t>(pts_us * 9 / 100);
+      const auto before = impl->rtp->sequenceNumber;
+      impl->video->sendFrame(reinterpret_cast<const std::byte *>(bitstream.data()), bitstream.size(), rtc::FrameInfo {ts});
+      if (impl->rtp->sequenceNumber == before) {
+        return std::nullopt;
+      }
+      return static_cast<uint16_t>(impl->rtp->sequenceNumber - 1);
+    } catch (const std::exception &) {
+      return std::nullopt;
+    }
+  }
+
+  void rtc_peer_t::send_audio(std::span<const uint8_t> packet) {
+    try {
+      // 塞住時丟新的：舊的已經在 SCTP 裡收不回來，再加只會讓聲音越來越晚
+      if (impl->audio->isOpen() && impl->audio->bufferedAmount() < 4096) {
+        impl->audio->send(reinterpret_cast<const std::byte *>(packet.data()), packet.size());
+      }
+    } catch (const std::exception &) {
+      // 正在關
+    }
+  }
+}  // namespace gw

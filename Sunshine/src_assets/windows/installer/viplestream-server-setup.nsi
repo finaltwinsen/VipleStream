@@ -376,6 +376,9 @@ Section "!$(DESC_CORE)" SecCore
   !insertmacro NETSH 'advfirewall firewall delete rule name="VipleStream Server"'
   !insertmacro NETSH 'advfirewall firewall add rule name="${FW_RULE}" dir=in action=allow protocol=tcp program="$INSTDIR\viplestream-server.exe" enable=yes'
   !insertmacro NETSH 'advfirewall firewall add rule name="${FW_RULE}" dir=in action=allow protocol=udp program="$INSTDIR\viplestream-server.exe" enable=yes'
+  ; §BROWSER：瀏覽器串流的閘道是另一支程式、聽自己的埠（只在功能打開時）。規則同名，解除安裝時一起刪掉
+  !insertmacro NETSH 'advfirewall firewall add rule name="${FW_RULE}" dir=in action=allow protocol=tcp program="$INSTDIR\viplestream-browser.exe" enable=yes'
+  !insertmacro NETSH 'advfirewall firewall add rule name="${FW_RULE}" dir=in action=allow protocol=udp program="$INSTDIR\viplestream-browser.exe" enable=yes'
   ${If} $9 != 0
     DetailPrint "  (firewall rule exit code $9)"
   ${EndIf}

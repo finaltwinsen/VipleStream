@@ -1,0 +1,987 @@
+/**
+ * @file controller.cpp
+ */
+#include "controller.h"
+
+#include "admission.h"
+#include "log.h"
+
+#include <algorithm>
+#include <boost/asio/post.hpp>
+#include <cmath>
+#include <nlohmann/json.hpp>
+
+namespace gw {
+  namespace {
+    using json = nlohmann::json;
+    namespace net = boost::asio;
+
+    constexpr uint64_t tick_ms = 250;
+    constexpr uint64_t role_timeout_ms = 15000;
+    constexpr uint64_t key_interval_ms = 500;
+    constexpr uint64_t rtc_connect_ms = 20000;
+    constexpr uint64_t rtc_only_ms = 10000;  ///< 指定 WebRTC 卻接不通：不能一直黑畫面
+    constexpr uint64_t rtc_probe_ms = 2500;
+    constexpr int max_invalid = 100;
+    constexpr size_t max_text_chars = 1000;
+
+    /// 數字欄位：不是數字、不是有限值、超出範圍都算壞訊息
+    std::optional<int> number(const json &m, const char *name, int low, int high) {
+      const auto it = m.find(name);
+      if (it == m.end() || !it->is_number()) {
+        return std::nullopt;
+      }
+      const double v = it->get<double>();
+      if (!std::isfinite(v) || v < low || v > high) {
+        return std::nullopt;
+      }
+      return static_cast<int>(v);
+    }
+
+    bool flag(const json &m, const char *name, bool fallback = false) {
+      const auto it = m.find(name);
+      return it != m.end() && it->is_boolean() ? it->get<bool>() : fallback;
+    }
+
+    std::string text(const json &m, const char *name) {
+      const auto it = m.find(name);
+      return it != m.end() && it->is_string() ? it->get<std::string>() : std::string {};
+    }
+
+    void put_u32(uint8_t *p, uint32_t v) {
+      for (int i = 0; i < 4; ++i) {
+        p[i] = static_cast<uint8_t>(v >> (8 * i));
+      }
+    }
+  }  // namespace
+
+  controller_t::controller_t(net::io_context &context, stream_backend_t &source, auth_t &devices, rtc_config_t rtc_settings):
+      io {context},
+      backend {source},
+      auth {devices},
+      rtc_config {std::move(rtc_settings)},
+      timer {context},
+      inputs {source},
+      idle_since {now_ms()} {
+    tick();
+  }
+
+  controller_t::~controller_t() = default;
+
+  // ── 連線 ─────────────────────────────────────────────────────────────────
+
+  void controller_t::add_connection(std::shared_ptr<ws_link_t> link, device_t device, std::string address) {
+    if (closing) {
+      return;
+    }
+    const int id = next_id++;
+    conns[id] = {link, std::move(device), std::move(address), role_e::none, 0, now_ms()};
+    ws_events_t ev;
+    ev.text = [this, id](std::string_view m) {
+      on_text(id, m);
+    };
+    ev.binary = [this, id](std::span<const uint8_t> m) {
+      on_binary(id, m);
+    };
+    ev.closed = [this, id] {
+      on_closed(id);
+    };
+    link->start(std::move(ev));
+  }
+
+  controller_t::conn_t *controller_t::find(int id) {
+    const auto it = conns.find(id);
+    return it == conns.end() ? nullptr : &it->second;
+  }
+
+  size_t controller_t::remote_count() const {
+    return static_cast<size_t>(std::count_if(conns.begin(), conns.end(), [](const auto &c) {
+      return c.second.role == role_e::remote;
+    }));
+  }
+
+  std::optional<std::string> controller_t::viewer_name(std::string_view except_device) const {
+    if (state == state_e::idle || viewer_device.empty() || viewer_device == except_device) {
+      return std::nullopt;
+    }
+    return viewer_label;
+  }
+
+  void controller_t::send(int id, const json &m) {
+    if (auto *c = find(id)) {
+      c->link->send_text(m.dump(-1, ' ', false, json::error_handler_t::replace));
+    }
+  }
+
+  void controller_t::end(int id, std::string_view code, std::string_view message, std::string_view owner) {
+    auto *c = find(id);
+    if (!c) {
+      return;
+    }
+    json m {{"t", "end"}, {"code", code}, {"msg", message}};
+    if (!owner.empty()) {
+      m["owner"] = owner;
+    }
+    send(id, m);
+    // 從這裡起就當它不在了：關閉途中送來的東西不再處理
+    const auto link = c->link;
+    inputs.remove(id);
+    if (id == viewer) {
+      detach_viewer();
+    }
+    conns.erase(id);
+    link->close();
+  }
+
+  void controller_t::invalid(int id) {
+    auto *c = find(id);
+    if (c && ++c->invalid > max_invalid) {
+      log::print(log::warning, "[ws] too many invalid messages; closing the connection");
+      end(id, "error", "protocol");
+    }
+  }
+
+  void controller_t::on_closed(int id) {
+    if (!find(id)) {
+      return;
+    }
+    inputs.remove(id);
+    conns.erase(id);
+    if (id == viewer) {
+      detach_viewer();
+      if (state == state_e::starting || state == state_e::streaming) {
+        grace_until = now_ms() + viewer_grace_ms;
+        log::print(log::info, "[session] viewer disconnected; keeping the session for {} s", viewer_grace_ms / 1000);
+      } else {
+        restart = false;
+      }
+    }
+  }
+
+  void controller_t::on_text(int id, std::string_view raw) {
+    if (!find(id)) {
+      return;
+    }
+    const auto m = json::parse(raw, nullptr, false);
+    if (!m.is_object()) {
+      invalid(id);
+      return;
+    }
+    const auto type = text(m, "t");
+    if (type == "ping") {
+      const auto it = m.find("id");
+      if (it == m.end() || !it->is_number()) {
+        invalid(id);
+        return;
+      }
+      send(id, {{"t", "pong"}, {"id", *it}});
+      return;
+    }
+    if (type == "start") {
+      on_start(id, m);
+      return;
+    }
+    if (type == "join") {
+      on_join(id);
+      return;
+    }
+    if (type == "stop") {
+      on_stop(id, flag(m, "quit"));
+      return;
+    }
+    const auto role = find(id)->role;
+    if (type == "text" && role != role_e::none) {
+      const auto s = text(m, "s");
+      if (s.empty() || !valid_utf8(s) || utf8_length(s) > max_text_chars) {
+        invalid(id);
+      } else {
+        inputs.text(s);
+      }
+      return;
+    }
+    if (role == role_e::view && id == viewer) {
+      if (type == "fb") {
+        on_feedback(m);
+        return;
+      }
+      if (type == "idr") {
+        ask_key(now_ms());
+        return;
+      }
+      if (type == "answer") {
+        if (rtc.state == rtc_state_e::connecting && !rtc.peer->answer(text(m, "sdp"))) {
+          rtc.gave_up = true;  // 瀏覽器不收這個編碼：再試一次也一樣
+          rtc_drop(now_ms(), "answer rejected", false);
+        }
+        return;
+      }
+      if (type == "ice") {
+        if (rtc.peer) {
+          rtc.peer->candidate(localize_candidate(text(m, "c"), find(id)->address), text(m, "mid"));
+        }
+        return;
+      }
+    }
+    if (type == "fb" || type == "idr" || type == "answer" || type == "ice" || type == "text") {
+      return;  // 剛被換下來的觀看者還會送幾則，不算錯
+    }
+    invalid(id);
+  }
+
+  void controller_t::on_binary(int id, std::span<const uint8_t> data) {
+    const auto *c = find(id);
+    if (!c) {
+      return;
+    }
+    if (c->role == role_e::none || !inputs.handle(id, data)) {
+      invalid(id);
+    }
+  }
+
+  void controller_t::on_join(int id) {
+    auto *c = find(id);
+    if (c->role != role_e::none) {
+      return;
+    }
+    if (remote_count() >= max_remotes) {
+      end(id, "error", "too_many");
+      return;
+    }
+    if (state == state_e::idle && now_ms() - idle_since > remote_grace_ms) {
+      end(id, "error", "no_session");
+      return;
+    }
+    c->role = role_e::remote;
+    if (state != state_e::idle) {
+      send(id, {{"t", "stage"}, {"s", stage}});
+    }
+    log::print(log::info, "[ws] remote control joined");
+  }
+
+  void controller_t::on_stop(int id, bool quit) {
+    if (id != viewer) {
+      end(id, "quit");  // 遙控器離開不影響正在看的人
+      return;
+    }
+    log::print(log::info, "[session] viewer left, quit_app={}", quit);
+    end(id, "quit");
+    viewer_device.clear();
+    restart = false;
+    if (quit && state == state_e::idle) {
+      return;
+    }
+    stop_session(quit);
+  }
+
+  void controller_t::drop_device(std::string_view device) {
+    std::vector<int> ids;
+    for (const auto &[id, c] : conns) {
+      if (c.device.id == device) {
+        ids.push_back(id);
+      }
+    }
+    for (const int id : ids) {
+      end(id, "revoked");
+    }
+    if (viewer_device == device) {
+      viewer_device.clear();
+      restart = false;
+      stop_session(false);
+    }
+  }
+
+  void controller_t::check_revoked() {
+    std::vector<std::string> gone;
+    for (const auto &[id, c] : conns) {
+      if (!auth.exists(c.device.id)) {
+        gone.push_back(c.device.id);
+      }
+    }
+    if (!viewer_device.empty() && !auth.exists(viewer_device)) {
+      gone.push_back(viewer_device);
+    }
+    for (const auto &id : gone) {
+      log::print(log::info, "[auth] browser {}... is no longer paired; disconnecting", id.substr(0, 4));
+      drop_device(id);
+    }
+  }
+
+  // ── 場次 ─────────────────────────────────────────────────────────────────
+
+  void controller_t::on_start(int id, const json &m) {
+    const auto app = number(m, "app", 1, INT32_MAX);
+    const auto w = number(m, "w", 320, 7680);
+    const auto h = number(m, "h", 180, 4320);
+    const auto rate_fps = number(m, "fps", 10, 120);
+    const auto kbps = number(m, "kbps", 500, 50000);
+    start_t s;
+    if (const auto it = m.find("codecs"); it != m.end() && it->is_array()) {
+      for (const auto &name : *it) {
+        const auto c = name.is_string() ? codec_from_name(name.get<std::string>()) : std::nullopt;
+        if (c && std::find(s.req.codecs.begin(), s.req.codecs.end(), *c) == s.req.codecs.end()) {
+          s.req.codecs.push_back(*c);
+        }
+      }
+    }
+    if (!app || !w || !h || !rate_fps || !kbps || s.req.codecs.empty()) {
+      end(id, "error", "bad_request");
+      return;
+    }
+    s.req.app = *app;
+    s.req.width = *w & ~1;  // 4:2:0 編碼要偶數
+    s.req.height = *h & ~1;
+    s.req.fps = *rate_fps;
+    s.req.limit_kbps = *kbps;
+    s.req.takeover = flag(m, "takeover");
+    s.adaptive = flag(m, "auto", true);
+    const auto transport = text(m, "transport");
+    s.transport = transport == "ws" ? transport_e::ws : transport == "rtc" ? transport_e::rtc : transport_e::auto_;
+
+    auto *c = find(id);
+    const auto device = c->device;
+    if (state != state_e::idle && !viewer_device.empty() && viewer_device != device.id && !s.req.takeover) {
+      end(id, "busy", {}, viewer_label);
+      return;
+    }
+    if (viewer != 0 && viewer != id) {
+      end(viewer, "replaced");
+    } else if (viewer == id) {
+      inputs.release(id);  // 前面按住的可能是從 WebRTC 送來的，那條馬上要關，放開的訊息到不了
+      detach_viewer();
+    }
+    c = find(id);
+    c->role = role_e::view;
+    viewer = id;
+    viewer_device = device.id;
+    viewer_label = device.name;
+    grace_until.reset();
+    want = std::move(s);
+
+    const bool live = state == state_e::starting || state == state_e::streaming;
+    const auto &a = want.req;
+    const auto &b = running.req;
+    const bool same = live && a.app == b.app && a.width == b.width && a.height == b.height && a.fps == b.fps && a.limit_kbps <= b.limit_kbps &&
+                      (state == state_e::streaming ? std::find(a.codecs.begin(), a.codecs.end(), codec) != a.codecs.end() : a.codecs == b.codecs);
+    if (same) {
+      log::print(log::info, "[session] viewer reattached");
+      send(id, {{"t", "stage"}, {"s", stage}});
+      if (state == state_e::streaming) {
+        attach_viewer();
+      }
+      return;
+    }
+    if (state == state_e::idle) {
+      begin_session();
+      return;
+    }
+    restart = true;
+    stage = "launching";
+    send(id, {{"t", "stage"}, {"s", stage}});
+    stop_session(false);
+  }
+
+  void controller_t::begin_session() {
+    restart = false;
+    state = state_e::starting;
+    running = want;
+    const auto now = now_ms();
+    rate.start(running.req.limit_kbps, running.adaptive, now);
+    running.req.start_kbps = rate.take_update(now).value_or(running.req.limit_kbps);
+    stage = "launching";
+    send(viewer, {{"t", "stage"}, {"s", stage}});
+    log::print(
+      log::info, "[session] start {}x{}@{} limit={} kbps start={} kbps auto={} transport={}",
+      running.req.width, running.req.height, running.req.fps, running.req.limit_kbps, running.req.start_kbps, running.adaptive,
+      running.transport == transport_e::ws ? "ws" : running.transport == transport_e::rtc ? "rtc" : "auto"
+    );
+
+    const auto current = ++session;
+    // 事件從別的執行緒來：轉到主執行緒，而且只收這一場的
+    const auto on_main = [this, current](auto handler) {
+      return [this, current, handler](auto... args) {
+        net::post(io, [this, current, handler, ... args = std::move(args)]() mutable {
+          if (session == current) {
+            handler(std::move(args)...);
+          }
+        });
+      };
+    };
+    stream_events_t ev;
+    ev.stage = on_main([this](const char *s) {
+      on_stage(s);
+    });
+    ev.format = on_main([this](codec_e c, int w, int h, int f) {
+      on_format(c, w, h, f);
+    });
+    ev.video = on_main([this](video_frame_t f) {
+      on_video(std::move(f));
+    });
+    ev.audio = on_main([this](shared_bytes_t p) {
+      on_audio(std::move(p));
+    });
+    ev.rumble = on_main([this](uint8_t slot, uint16_t low, uint16_t high) {
+      on_rumble(slot, low, high);
+    });
+    ev.bitrate = on_main([this](int applied, int max) {
+      rate.on_host_rate(applied, max);
+    });
+    ev.ended = on_main([this](const stream_end_t &e) {
+      on_ended(e);
+    });
+    backend.start(running.req, std::move(ev));
+  }
+
+  void controller_t::stop_session(bool quit) {
+    grace_until.reset();
+    if (state == state_e::stopping && quit) {
+      backend.stop(true);  // 正在停（換設定、寬限到期）時又按了「離開並結束」：補上要關掉程式這件事
+      return;
+    }
+    if (state != state_e::starting && state != state_e::streaming) {
+      return;
+    }
+    state = state_e::stopping;
+    inputs.set_active(false);
+    backend.stop(quit);
+  }
+
+  void controller_t::on_stage(const char *s) {
+    if (state == state_e::stopping) {
+      return;
+    }
+    stage = s;
+    send(viewer, {{"t", "stage"}, {"s", stage}});
+    for (const auto &[id, c] : conns) {
+      if (c.role == role_e::remote) {
+        send(id, {{"t", "stage"}, {"s", stage}});
+      }
+    }
+    if (std::string_view {s} != "streaming" || state == state_e::streaming) {
+      return;
+    }
+    state = state_e::streaming;
+    inputs.set_active(true);
+    if (viewer != 0) {
+      attach_viewer();
+    }
+  }
+
+  void controller_t::on_format(codec_e c, int w, int h, int f) {
+    codec = c;
+    width = w;
+    height = h;
+    fps = f;
+    codec_text.clear();
+    log::print(log::info, "[session] video {} {}x{}@{}", codec_name(c), w, h, f);
+  }
+
+  void controller_t::on_ended(const stream_end_t &e) {
+    log::print(log::info, "[session] ended, code={}", e.code);
+    const bool wanted = state == state_e::stopping;
+    state = state_e::idle;
+    idle_since = now_ms();
+    ++session;
+    inputs.set_active(false);
+    grace_until.reset();
+    const auto now = now_ms();
+    if (rtc.state != rtc_state_e::off) {
+      rtc_drop(now, "session ended", false);
+    }
+    if (closing) {
+      return;
+    }
+    if (viewer != 0 && (restart || wanted)) {
+      begin_session();
+      return;
+    }
+    if (viewer != 0) {
+      end(viewer, e.code, e.message, e.owner);
+    }
+    viewer_device.clear();
+    if (!wanted) {
+      // 應用程式結束或主機收掉場次：遙控器沒有東西可控了。自己停的那種可能馬上又要開，交給計時器。
+      std::vector<int> remotes;
+      for (const auto &[id, c] : conns) {
+        if (c.role == role_e::remote) {
+          remotes.push_back(id);
+        }
+      }
+      for (const int id : remotes) {
+        end(id, e.code == "busy" ? "host" : e.code, e.message);
+      }
+    }
+  }
+
+  void controller_t::attach_viewer() {
+    const auto now = now_ms();
+    // 重新連上時網路狀況可能不同，碼率從頭探
+    rate.start(want.req.limit_kbps, want.adaptive, now);
+    apply_rate();
+    running.adaptive = want.adaptive;
+    running.transport = want.transport;
+    clock.reset();
+    gate = {};
+    info_sent = false;
+    ws_fallback = false;
+    last_rtt = 0;
+    sent_bytes = 0;
+    sent_frames = 0;
+    rtc_reset();
+    if (want.transport != transport_e::ws) {
+      rtc_begin(now);
+    }
+    ask_key(now);
+  }
+
+  void controller_t::detach_viewer() {
+    viewer = 0;
+    rtc_reset();
+    info_sent = false;
+    key_wanted = false;
+  }
+
+  // ── 影音 ─────────────────────────────────────────────────────────────────
+
+  void controller_t::ask_key(uint64_t now) {
+    if (state != state_e::streaming) {
+      return;
+    }
+    key_wanted = true;
+    if (key_asked && now - *key_asked < key_interval_ms) {
+      return;  // tick 會補送
+    }
+    key_asked = now;
+    backend.request_idr();
+  }
+
+  void controller_t::send_video_info() {
+    info_sent = true;
+    send(viewer, {{"t", "video"}, {"codec", codec_text}, {"w", width}, {"h", height}, {"fps", fps}, {"via", ws_video_wanted() ? "ws" : "rtc"}});
+  }
+
+  bool controller_t::ws_video_wanted() const {
+    return rtc.state != rtc_state_e::active && (running.transport != transport_e::rtc || ws_fallback);
+  }
+
+  void controller_t::on_video(video_frame_t f) {
+    const std::span<const uint8_t> bits {f.packet->data() + video_header_size, f.packet->size() - video_header_size};
+    if (f.key) {
+      key_wanted = false;
+      const auto text = codec_string(codec, bits);
+      if (text != codec_text) {
+        codec_text = text;
+        info_sent = false;
+      }
+    }
+    if (viewer == 0 || state != state_e::streaming) {
+      return;
+    }
+    auto *c = find(viewer);
+    const auto now = now_ms();
+
+    if (rtc.state == rtc_state_e::wait_key && f.key) {
+      rtc.state = rtc_state_e::probing;
+      rtc.since = now;
+    }
+    bool sent = false;
+    if (ws_video_wanted()) {
+      const auto backlog = std::max(c->link->video_backlog_ms(now), rate.queue_delay_ms());
+      const auto verdict = gate.on_frame(now, f.key, backlog);
+      if (verdict.request_idr) {
+        ask_key(now);
+      }
+      if (verdict.send) {
+        if (!info_sent) {
+          if (codec_text.empty()) {
+            return;  // 還沒看過關鍵幀，不知道怎麼設定解碼器；gate 也不會走到這裡
+          }
+          send_video_info();
+        }
+        auto *p = f.packet->data();
+        const auto stamp = static_cast<uint32_t>(now);
+        p[0] = 1;
+        p[1] = f.key ? 1 : 0;
+        p[2] = p[3] = 0;
+        put_u32(p + 4, f.number);
+        put_u32(p + 8, static_cast<uint32_t>(f.pts_us));
+        put_u32(p + 12, stamp);
+        clock.on_sent(stamp, now, f.packet->size());
+        c->link->send_video(f.packet, f.key);
+        sent = true;
+      }
+    }
+    if (rtc.state == rtc_state_e::probing || rtc.state == rtc_state_e::active) {
+      if (!info_sent) {
+        send_video_info();  // 指定 WebRTC 時前面沒送過；前端收到這個才開始回報
+      }
+      bool pass = true;
+      if (rtc.state == rtc_state_e::active) {
+        const auto verdict = gate.on_frame(now, f.key, rtc_backlog(now));
+        if (verdict.request_idr) {
+          ask_key(now);
+        }
+        pass = verdict.send;
+      }
+      if (const auto seq = pass ? rtc.peer->send_video(bits, f.pts_us) : std::nullopt) {
+        if (f.key && !rtc.key_seq) {
+          rtc.key_seq = seq;
+        }
+        const auto stamp = static_cast<uint32_t>(now);
+        ++rtc.sent_frames;
+        rtc.clock.on_sent(stamp, now, bits.size());
+        rtc.frames.emplace_back(*seq, stamp);
+        if (rtc.frames.size() > 1024) {
+          rtc.frames.pop_front();
+        }
+        sent = true;
+      }
+    }
+    if (sent) {
+      sent_bytes += bits.size();
+      ++sent_frames;
+    }
+  }
+
+  void controller_t::on_audio(shared_bytes_t packet) {
+    auto *c = find(viewer);
+    if (!c || state != state_e::streaming) {
+      return;
+    }
+    sent_bytes += packet->size();
+    // 聲音照序號去重，切換期間兩條都送也不會重複播；只送一條的話切換那一刻會斷一下
+    if (rtc.state == rtc_state_e::active) {
+      rtc.peer->send_audio(*packet);
+    } else {
+      c->link->send_audio(std::move(packet));
+    }
+  }
+
+  void controller_t::on_rumble(uint8_t slot, uint16_t low, uint16_t high) {
+    if (const auto owner = inputs.pad_owner(slot)) {
+      send(owner->conn, {{"t", "rumble"}, {"pad", owner->pad}, {"lo", low}, {"hi", high}});
+    }
+  }
+
+  void controller_t::apply_rate() {
+    if (const auto kbps = rate.take_update(now_ms())) {
+      backend.set_bitrate(*kbps);
+      log::print(log::debug, "[rate] {} kbps", *kbps);
+    }
+  }
+
+  void controller_t::on_feedback(const json &m) {
+    if (state != state_e::streaming) {
+      return;
+    }
+    const auto now = now_ms();
+    last_rtt = number(m, "rtt", 0, 60000).value_or(last_rtt);
+    const int decoded = number(m, "dec", 0, INT32_MAX).value_or(0);
+    const auto source = text(m, "via");
+
+    if (rtc.state == rtc_state_e::probing) {
+      // 前端有講畫面從哪裡來就聽它的；沒講的話退而求其次，看接收報告有沒有收完那張關鍵幀
+      if (source == "rtc" || (source.empty() && rtc.key_received)) {
+        rtc_activate(now);
+      }
+    }
+    if (rtc.state == rtc_state_e::active) {
+      // 碼率跟著接收報告走（on_rtc_report），這裡只看有沒有解出畫面。前端的來回時間兩三秒才更新一次，拿來判斷塞車會慢半拍，
+      // 已經不塞了又會繼續降。
+      rtc.health.on_feedback(now, decoded, rtc.sent_frames, flag(m, "hid"));
+      return;
+    }
+    feedback_t fb;
+    fb.now = now;
+    if (const auto at = m.find("at"); at != m.end() && at->is_number_unsigned() && at->get<uint64_t>() <= UINT32_MAX) {
+      const auto ack = clock.acknowledge(static_cast<uint32_t>(at->get<uint64_t>()), now);
+      fb.delay_ms = ack.delay_ms;
+      fb.delivered_kbps = ack.delivered_kbps;
+      fb.offered_kbps = ack.offered_kbps;
+      fb.advanced = ack.advanced;
+    }
+    adjust_rate(fb);
+  }
+
+  void controller_t::adjust_rate(const feedback_t &fb) {
+    const int before = rate.current_kbps();
+    rate.on_feedback(fb);
+    if (const int after = rate.current_kbps(); after < before) {
+      log::print(log::info, "[rate] {} -> {} kbps (queue {} ms, loss {} per mille, delivered {} kbps)", before, after, rate.queue_delay_ms(), fb.loss_permille, fb.delivered_kbps.value_or(-1));
+    }
+    apply_rate();
+  }
+
+  void controller_t::on_rtc_report(uint16_t highest_seq, int32_t cumulative_lost) {
+    if (rtc.key_seq && static_cast<int16_t>(highest_seq - *rtc.key_seq) >= 0) {
+      rtc.key_received = true;
+    }
+    if (rtc.state != rtc_state_e::active) {
+      return;
+    }
+    const auto now = now_ms();
+    feedback_t fb;
+    fb.now = now;
+    fb.loss_permille = rtc.loss.on_report(now, highest_seq, cumulative_lost);
+    const bool heavy_loss = fb.loss_permille > rate_controller_t::loss_limit_permille;
+    rtc.health.on_report(now, highest_seq, heavy_loss);
+    // 最後一個整張都到了的
+    const auto it = std::find_if(rtc.frames.rbegin(), rtc.frames.rend(), [&](const auto &f) {
+      return static_cast<int16_t>(highest_seq - f.first) >= 0;
+    });
+    if (it == rtc.frames.rend()) {
+      return;
+    }
+    const auto ack = rtc.clock.acknowledge(it->second, now);
+    // 沒有新的封包到：「現在減送出時間」只會一直變大，不代表排隊變長。最後幾個封包被丟掉時它永遠不會前進，
+    // 拿它當排隊延遲的話，停送之後就再也不會恢復。線路真的斷了由 rtc.health 判斷。
+    if (ack.advanced || ack.drained) {
+      fb.delay_ms = ack.delay_ms;
+      fb.delivered_kbps = ack.delivered_kbps;
+      fb.offered_kbps = ack.offered_kbps;
+      fb.advanced = ack.advanced;
+      adjust_rate(fb);
+      rtc.queue = rate.queue_delay_ms();
+      rtc.queue_at = now;
+    } else if (heavy_loss) {
+      adjust_rate(fb);
+    }
+  }
+
+  int64_t controller_t::rtc_backlog(uint64_t now) {
+    // 停送期間塞住的資料會照時間消化掉。不能等接收報告說清空：最後一段被丟掉的話，它不會再前進。
+    if (gate.dropping()) {
+      rtc.queue = std::max<int64_t>(rtc.queue - static_cast<int64_t>(now - rtc.queue_at), 0);
+    }
+    rtc.queue_at = now;
+    return rtc.queue;
+  }
+
+  // ── WebRTC ───────────────────────────────────────────────────────────────
+
+  void controller_t::rtc_reset() {
+    const auto generation = rtc.generation + 1;
+    rtc = {};
+    rtc.generation = generation;
+  }
+
+  void controller_t::rtc_begin(uint64_t now) {
+    const int failures = rtc.failures;
+    rtc_reset();
+    const auto generation = rtc.generation;
+    rtc.failures = failures;
+    rtc.since = now;
+    rtc.state = rtc_state_e::connecting;
+    const auto on_main = [this, generation](auto handler) {
+      return [this, generation, handler](auto... args) {
+        net::post(io, [this, generation, handler, ... args = std::move(args)]() mutable {
+          if (rtc.generation == generation && rtc.peer) {
+            handler(std::move(args)...);
+          }
+        });
+      };
+    };
+    rtc_events_t ev;
+    ev.offer = on_main([this](std::string sdp) {
+      send(viewer, {{"t", "offer"}, {"sdp", sdp}});
+    });
+    ev.candidate = on_main([this](std::string c, std::string mid) {
+      send(viewer, {{"t", "ice"}, {"c", c}, {"mid", mid}});
+    });
+    ev.connected = on_main([this] {
+      if (rtc.state == rtc_state_e::connecting) {
+        rtc.state = rtc_state_e::wait_key;
+        rtc.since = now_ms();
+        log::print(log::info, "[rtc] connected");
+        ask_key(rtc.since);
+      }
+    });
+    ev.failed = on_main([this] {
+      rtc_drop(now_ms(), "disconnected", true);
+    });
+    ev.input = on_main([this](bytes_t b) {
+      on_binary(viewer, b);
+    });
+    ev.key_request = on_main([this] {
+      ask_key(now_ms());
+    });
+    ev.report = on_main([this](uint16_t seq, int32_t lost) {
+      on_rtc_report(seq, lost);
+    });
+    try {
+      rtc.peer = std::make_unique<rtc_peer_t>(rtc_config, codec, std::move(ev));
+    } catch (const std::exception &e) {
+      log::print(log::warning, "[rtc] cannot start: {}", e.what());
+      rtc.gave_up = true;
+      rtc_drop(now, "setup failed", false);
+    }
+  }
+
+  void controller_t::rtc_activate(uint64_t now) {
+    rtc.state = rtc_state_e::active;
+    rtc.since = now;
+    rtc.health.start(now, rtc.sent_frames);
+    rtc.loss.reset();
+    rtc.queue = 0;
+    gate.open();  // WebRTC 這條已經從關鍵幀開始送了
+    rtc.failures = 0;
+    rate.on_transport_change(now);
+    send_video_info();
+    log::print(log::info, "[rtc] video now goes over WebRTC");
+  }
+
+  void controller_t::rtc_drop(uint64_t now, const char *reason, bool retry) {
+    if (rtc.state == rtc_state_e::off) {
+      return;
+    }
+    const bool was_active = rtc.state == rtc_state_e::active;
+    if (rtc.state != rtc_state_e::connecting && viewer != 0) {
+      // 按住的東西可能是從 DataChannel 送來的，放開的訊息還卡在裡面、永遠到不了：不放開的話角色會一直往前走
+      inputs.release(viewer);
+    }
+    log::print(log::info, "[rtc] closed: {}", reason);
+    rtc.peer.reset();
+    ++rtc.generation;
+    rtc.state = rtc_state_e::off;
+    rtc.key_seq.reset();
+    rtc.key_received = false;
+    rtc.clock.reset();
+    rtc.frames.clear();
+    if (retry && !rtc.gave_up && viewer != 0) {
+      // 15、30、60、120 秒：通常不是馬上就會好的原因，一直試只會多做白工
+      rtc.retry_at = now + std::min<uint64_t>(15000ull << std::min(rtc.failures, 3), 120000);
+      ++rtc.failures;
+    }
+    if (viewer == 0 || state != state_e::streaming) {
+      return;
+    }
+    if (was_active || (running.transport == transport_e::rtc && !ws_fallback)) {
+      ws_fallback = true;
+      rate.on_transport_change(now);
+      clock.reset();
+      gate.require_key();
+      info_sent = false;  // 關鍵幀來時再送一次 video（via ws），前端靠它切回去
+      ask_key(now);
+    }
+  }
+
+  void controller_t::rtc_tick(uint64_t now) {
+    switch (rtc.state) {
+      case rtc_state_e::off:
+        if (rtc.retry_at && now >= *rtc.retry_at && state == state_e::streaming) {
+          rtc_begin(now);
+        }
+        break;
+      case rtc_state_e::connecting:
+        if (running.transport == transport_e::rtc && !ws_fallback && now - rtc.since > rtc_only_ms) {
+          ws_fallback = true;
+          gate.require_key();
+          ask_key(now);
+        }
+        if (now - rtc.since > rtc_connect_ms) {
+          rtc_drop(now, "connection timed out", true);
+        }
+        break;
+      case rtc_state_e::wait_key:
+        if (now - rtc.since > rtc_probe_ms) {
+          rtc_drop(now, "no key frame", true);
+        }
+        break;
+      case rtc_state_e::probing:
+        if (now - rtc.since > rtc_probe_ms) {
+          rtc_drop(now, rtc.key_received ? "the browser did not show the video" : "video did not arrive", true);
+        }
+        break;
+      case rtc_state_e::active:
+        switch (rtc.health.check(now)) {
+          case rtc_health_t::verdict_e::ok:
+            break;
+          case rtc_health_t::verdict_e::lost:
+            rtc_drop(now, "video stopped arriving", true);
+            break;
+          case rtc_health_t::verdict_e::undecodable:
+            rtc.gave_up = true;  // 封包都有到卻解不出來：WebSocket 那條的解碼器才是好的
+            rtc_drop(now, "the browser stopped decoding", false);
+            break;
+        }
+        break;
+    }
+  }
+
+  // ── 計時 ─────────────────────────────────────────────────────────────────
+
+  void controller_t::tick() {
+    timer.expires_after(std::chrono::milliseconds {tick_ms});
+    timer.async_wait([this](boost::system::error_code ec) {
+      if (!ec) {
+        tick();
+      }
+    });
+    if (closing) {
+      return;
+    }
+    const auto now = now_ms();
+    if (grace_until && now >= *grace_until) {
+      log::print(log::info, "[session] viewer did not come back; stopping");
+      viewer_device.clear();
+      stop_session(false);
+    }
+    if (viewer != 0 && state == state_e::streaming) {
+      if (key_wanted) {
+        ask_key(now);
+      }
+      rtc_tick(now);
+    }
+    std::vector<int> silent;
+    std::vector<int> orphans;
+    for (const auto &[id, c] : conns) {
+      if (c.role == role_e::none && now - c.since > role_timeout_ms) {
+        silent.push_back(id);
+      } else if (c.role == role_e::remote && state == state_e::idle && now - idle_since > remote_grace_ms) {
+        orphans.push_back(id);
+      }
+    }
+    for (const int id : silent) {
+      end(id, "error", "timeout");
+    }
+    for (const int id : orphans) {
+      end(id, "host", "no_session");
+    }
+    if (now - second_at >= 1000) {
+      every_second(now);
+    }
+    if (now - revoke_at >= 5000) {
+      revoke_at = now;
+      check_revoked();
+    }
+  }
+
+  void controller_t::every_second(uint64_t now) {
+    const auto elapsed = std::max<uint64_t>(now - second_at, 1);
+    second_at = now;
+    if (viewer != 0 && state == state_e::streaming) {
+      send(viewer, {
+                     {"t", "stats"},
+                     {"kbps", sent_bytes * 8 / elapsed},
+                     {"fps", static_cast<int>(std::lround(sent_frames * 1000.0 / static_cast<double>(elapsed)))},
+                     {"via", rtc.state == rtc_state_e::active ? "rtc" : "ws"},
+                     {"rtt", last_rtt},
+                     {"remotes", remote_count()},
+                   });
+    }
+    sent_bytes = 0;
+    sent_frames = 0;
+  }
+
+  void controller_t::shutdown() {
+    if (closing) {
+      return;
+    }
+    closing = true;
+    while (!conns.empty()) {
+      end(conns.begin()->first, "host");
+    }
+    restart = false;
+    stop_session(false);
+    timer.cancel();
+  }
+}  // namespace gw

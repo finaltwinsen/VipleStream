@@ -33,6 +33,7 @@
       </div>
       <div id="status"></div>
     </form>
+    <browser-stream></browser-stream>
   </div>
 </body>
 
@@ -40,6 +41,7 @@
   import { createApp } from 'vue'
   import { initApp } from './init'
   import Navbar from './Navbar.vue'
+  import BrowserStream from './BrowserStream.vue'
   import { apiFetch } from './fetch_utils'
   import {
     Forward,
@@ -50,6 +52,7 @@
   let app = createApp({
     components: {
       Navbar,
+      BrowserStream,
       Forward,
       Hash,
       Monitor,

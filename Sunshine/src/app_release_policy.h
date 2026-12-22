@@ -69,4 +69,26 @@ namespace proc {
   constexpr bool resume_claims_owner(bool no_owner, bool caller_known) {
     return no_owner && caller_known;
   }
+
+  /// /resume 的擁有權檢查結果
+  enum class resume_e {
+    deny,  ///< 別人的場次 → 403
+    allow,  ///< 直接接回，擁有者不變（無主的另由 resume_claims_owner() 決定）
+    take_over,  ///< 使用者在 client 上確認要接手：斷開原本的連線、換擁有者，app 不關
+  };
+
+  /**
+   * §RESUME-TAKEOVER（2026-12-23）：要接手的正好是同一個程式時，client 送的是 /resume 而不是 /launch，takeover=1 一樣會帶。
+   * 原本 /resume 不看它、一律 403，使用者按了「接手」也接不到。
+   * @param caller_known 呼叫者有配對身分。沒有的（relay 代打、只憑共用 PSK）不能接手：換上去的擁有者會是空的
+   */
+  constexpr resume_e resume_action(bool no_owner, bool same_caller, bool caller_admin, bool takeover_requested, bool caller_known) {
+    if (no_owner || same_caller) {
+      return resume_e::allow;
+    }
+    if (takeover_requested && caller_known) {
+      return resume_e::take_over;
+    }
+    return caller_admin ? resume_e::allow : resume_e::deny;
+  }
 }  // namespace proc
