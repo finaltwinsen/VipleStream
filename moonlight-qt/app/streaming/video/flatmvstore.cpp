@@ -624,6 +624,7 @@ void maybeLog()
     if (!g_ClientAutoOff.load() && !g_HostAutoOff.load() && g_Expected.load()) {
         const uint32_t active = dUsed + dBlend;
         const double availability = (dWith + dWithout) ? (double)dWith / (double)(dWith + dWithout) : 1.0;
+        const bool tripleNow = curRatio >= 3;
         const double warpBudgetMs = g_ExpectedGapMs;  // 每收到一張要在這段時間內補完（兩倍補一張、三倍補兩張）
         const char* why = nullptr;
         int whyCode = kClientOffNone;
@@ -637,8 +638,9 @@ void maybeLog()
                 whyCode = kClientOffRenderSlow;
             }
         }
-        else if (active >= 30 && warpP95 > warpBudgetMs * FrucSrvTriple::kSrvAutoOffBudgetFrac) {
-            why = "client warp GPU time over 60% of the host frame interval";
+        else if (active >= 30 && warpP95 > warpBudgetMs * FrucSrvTriple::autoOffBudgetFrac(tripleNow)) {
+            why = tripleNow ? "client warp GPU time over 90% of the host frame interval"
+                            : "client warp GPU time over 60% of the host frame interval";
             whyCode = kClientOffWarpCost;
         }
         else if (dWith + dWithout >= 100 && availability < 0.60) {

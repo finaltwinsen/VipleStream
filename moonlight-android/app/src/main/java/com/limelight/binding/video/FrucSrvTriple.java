@@ -18,15 +18,21 @@ public final class FrucSrvTriple {
     public static final int MODE_REPEAT_CURRENT = 3;   // 信心不足（外推）：重複這一張
 
     /**
-     * 3x 主機協力動態降級門檻（與桌面版 frucsrvtriple.h 相同）。分母是主機每張的間隔：那段時間內要補完兩張（三倍）
-     * 或一張（兩倍）。原本拿兩張合計去比「輸出一張的間隔」的一半，120 輸出時等於每張要在 2 ms 內補完，小米平板補一張
-     * 3～4.6 ms 就被降成兩倍。升回看的是補一張的時間（換算成兩張是 0.36），跟降級的 0.50 之間留遲滯。
+     * 3x 主機協力動態降級門檻。分母是主機每張的間隔：那段時間內要補完兩張（三倍）或一張（兩倍），做得完就不該降級。
+     * 降級看兩張合計（90%），升回看補一張（35%，換算兩張 70%），之間留遲滯。
+     * 比桌面版（frucsrvtriple.h，75%／28%）寬：行動 GPU 忙到八成左右才會升頻，負載輕時同樣的工作量到的時間長五成
+     * （Pixel 5 開場 18 ms、之後 12 ms），門檻訂得低，跑得動的裝置會被判成太慢（小米平板 2.1.134 用 50%，開場 3 秒就降級）。
      */
-    public static final double kSrvDowngradeBudgetFrac = 0.50;
-    public static final double kSrvUpgradeBudgetFrac = 0.18;
+    public static final double kSrvDowngradeBudgetFrac = 0.90;
+    public static final double kSrvUpgradeBudgetFrac = 0.35;
     public static final int kSrvDowngradeFrames = 30;
-    /** 協力補幀整個停用（退回一般補幀）的門檻，同一個分母；比降級的寬，三倍太慢時才會先降成兩倍。 */
+    /** 協力補幀整個停用（退回一般補幀）的門檻，同一個分母。三倍要比降級的寬，太慢時才會先降成兩倍。 */
     public static final double kSrvAutoOffBudgetFrac = 0.60;
+    public static final double kSrvAutoOffBudgetFracTriple = 1.10;
+
+    public static double autoOffBudgetFrac(boolean triple) {
+        return triple ? kSrvAutoOffBudgetFracTriple : kSrvAutoOffBudgetFrac;
+    }
 
     /**
      * 請主機改幀率有兩個來源：補幀倍率改變（繪製執行緒）與螢幕更新率監看（收包執行緒）。「算出新幀率、套用、送出」

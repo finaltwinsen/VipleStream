@@ -202,4 +202,14 @@ public class FrucPresentPacerTest {
         // GPU 時間異常大也有上限
         Assert.assertTrue(FrucPresentPacer.presentLeadNs(500_000_000L, 11_500_000L) <= 30_000_000L);
     }
+
+    @Test
+    public void groupReadyWaitsForTheSlowerSecondPass() {
+        final long p = 8_333_333L;
+        Assert.assertEquals(5_000_000L, FrucPresentPacer.groupReadyNs(5_000_000L, 1, p));
+        // 補一張比一格短：第二張趕得上，不用多等
+        Assert.assertEquals(5_000_000L, FrucPresentPacer.groupReadyNs(5_000_000L, 2, p));
+        // 補一張 11 ms：第二張 22 ms 才好，扣掉晚一格的 8.3 ms，第一張要等 13.7 ms
+        Assert.assertEquals(22_000_000L - p, FrucPresentPacer.groupReadyNs(11_000_000L, 2, p));
+    }
 }

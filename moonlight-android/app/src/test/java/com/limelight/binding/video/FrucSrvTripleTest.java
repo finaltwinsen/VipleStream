@@ -151,13 +151,15 @@ public class FrucSrvTripleTest {
         // 小米平板（2026-12-22）：主機 40、補一張 3～4.6 ms。兩張約 9.2 ms，主機每張間隔 25 ms，不該降級
         final double down = FrucSrvTriple.downgradeThresholdMs(40);
         final double up = FrucSrvTriple.upgradeThresholdMs(40);
-        Assert.assertEquals(12.5, down, 1e-6);
-        Assert.assertEquals(4.5, up, 1e-6);
+        Assert.assertEquals(22.5, down, 1e-6);
+        Assert.assertEquals(8.75, up, 1e-6);
+        Assert.assertTrue(4.7 < up);  // 平板補一張的時間要升得回去
         Assert.assertTrue(2 * 4.6 < down);
         // 升回之後兩張的時間要留在降級門檻之下，否則會來回切
         Assert.assertTrue(2 * up < down);
         // 整個停用的門檻比降級寬
-        Assert.assertTrue(FrucSrvTriple.kSrvAutoOffBudgetFrac > FrucSrvTriple.kSrvDowngradeBudgetFrac);
+        Assert.assertTrue(FrucSrvTriple.autoOffBudgetFrac(true) > FrucSrvTriple.kSrvDowngradeBudgetFrac);
+        Assert.assertTrue(FrucSrvTriple.autoOffBudgetFrac(false) < FrucSrvTriple.autoOffBudgetFrac(true));
     }
 
     @Test

@@ -220,18 +220,20 @@ inline PresentOrder buildPresentOrder(bool dualPresent, bool triplePresent, bool
     return ord;
 }
 
-// 3x 主機協力動態降級門檻：
-//   - 降級：3x 下兩次 srv_warp GPU 時間合計超過 3x 輸出幀間隔的 50%（低於 flatmvstore.cpp 的 60%
-//     client 自動停用門檻，優先降成 2x 而不是整個停掉主機協力）。
-//   - 升回：降成 2x 後只跑 1 次 srv_warp，單次低於 3x 輸出幀間隔的 18% 代表推估兩次約 36% < 50%，
-//     留出明確遲滯防止反覆切換。
-// 分母是主機每張的間隔：那段時間內要補完兩張（三倍）或一張（兩倍）。原本拿兩張合計去比「輸出一張的間隔」的一半，
-// 120 輸出時等於每張要在 2 ms 內補完，小米平板補一張 3～4.6 ms（兩張只佔 25 ms 的四成以下）就被降成兩倍。
-// 升回看的是補一張的時間：0.18 換算成兩張是 0.36，跟降級的 0.50 之間留遲滯。
-constexpr double kSrvDowngradeBudgetFrac = 0.50;
-constexpr double kSrvUpgradeBudgetFrac = 0.18;
-// 協力補幀整個停用（退回一般補幀）的門檻，同一個分母；要比降級的寬，三倍太慢時才會先降成兩倍
+// 3x 主機協力動態降級門檻。分母是主機每張的間隔：那段時間內要補完兩張（三倍）或一張（兩倍），做得完就不該降級。
+//   - 降級：兩張合計超過 75%（剩下的留給解碼後的轉換與貼圖）。
+//   - 升回：降成兩倍後只補一張，單張低於 28%（換算兩張 56%），跟 75% 之間留遲滯。
+// 這是量到的時間，不是 GPU 的極限：負載輕時 GPU 會降頻，同樣的工作量到的時間會變長。門檻訂得低，跑得動的裝置
+// 會因為省電降頻被判成太慢（小米平板 2.1.134 用 50%，開場 3 秒就降級）。
+constexpr double kSrvDowngradeBudgetFrac = 0.75;
+constexpr double kSrvUpgradeBudgetFrac = 0.28;
+// 協力補幀整個停用（退回一般補幀）的門檻，同一個分母。三倍要比降級的寬，太慢時才會先降成兩倍，而不是整個停用
 constexpr double kSrvAutoOffBudgetFrac = 0.60;
+constexpr double kSrvAutoOffBudgetFracTriple = 0.90;
+inline double autoOffBudgetFrac(bool triple)
+{
+    return triple ? kSrvAutoOffBudgetFracTriple : kSrvAutoOffBudgetFrac;
+}
 constexpr int kSrvDowngradeFrames = 30;
 
 inline double outputFrameBudgetMs(int streamFps, int ratio)

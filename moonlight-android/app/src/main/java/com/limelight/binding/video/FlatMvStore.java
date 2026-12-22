@@ -384,13 +384,13 @@ public final class FlatMvStore {
             final int active = (stUsed - logUsed) + (stBlend - logBlend) + (stLowConf - logLowConf);
             if (!clientAutoOff && !hostAutoOff && !fallbackToGeneric && useServerWarp()
                     && gpuRingN >= 8 && hostIntervalMs > 1.0 && active >= 30
-                    && gpuP95 > hostIntervalMs * FrucSrvTriple.kSrvAutoOffBudgetFrac) {
+                    && gpuP95 > hostIntervalMs * FrucSrvTriple.autoOffBudgetFrac(effectiveRatio == 3)) {
                 badGpuWindows++;
                 if (badGpuWindows >= 2) {
                     clientAutoOff = true;
                     fallbackReason = "client_overload";
                     LimeLog.warning("[VIPLE-FRUC-SRV] client warp GPU p95 " + String.format(java.util.Locale.US, "%.2f", gpuP95)
-                            + " ms over 60% of " + String.format(java.util.Locale.US, "%.2f", hostIntervalMs)
+                            + " ms over " + Math.round(FrucSrvTriple.autoOffBudgetFrac(effectiveRatio == 3) * 100.0) + "% of " + String.format(java.util.Locale.US, "%.2f", hostIntervalMs)
                             + " ms host frame interval - switching to Generic interpolation");
                 }
             } else if (!clientAutoOff) {

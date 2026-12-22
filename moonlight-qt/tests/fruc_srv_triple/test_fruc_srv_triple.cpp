@@ -257,11 +257,13 @@ int main()
     // 門檻的分母是主機每張的間隔（40 fps＝25 ms）：小米平板補兩張約 9.2 ms，不該降級
     {
         const double down = downgradeThresholdMs(40), up = upgradeThresholdMs(40);
-        CHECK_NEAR(down, 12.5, 1e-6);
-        CHECK_NEAR(up, 4.5, 1e-6);
+        CHECK_NEAR(down, 18.75, 1e-6);
+        CHECK_NEAR(up, 7.0, 1e-6);
         CHECK(2 * 4.6 < down);
         CHECK(2 * up < down);
-        CHECK(kSrvAutoOffBudgetFrac > kSrvDowngradeBudgetFrac);
+        CHECK(4.7 < up);                  // 平板補一張的時間要升得回去
+        CHECK(autoOffBudgetFrac(true) > kSrvDowngradeBudgetFrac);
+        CHECK(autoOffBudgetFrac(false) < autoOffBudgetFrac(true));
     }
 
     // 7. HostRatioTracker：降成兩倍請主機送 1/2、升回送 1/3，升回有上限

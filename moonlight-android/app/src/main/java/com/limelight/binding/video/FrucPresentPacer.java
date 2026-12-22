@@ -52,6 +52,18 @@ public final class FrucPresentPacer {
         return deadline + ready + READY_SLACK_NS;
     }
 
+    /**
+     * 最晚完成的那一張補幀，換算成第一張要等多久。三倍時第二張在第一張之後才算（完成於 2×passNs），顯示時間晚一格；
+     * 補一張比一格還久時，第二張會趕不上，整組要再往後排。
+     */
+    public static long groupReadyNs(long passNs, int passes, long outputPeriodNs) {
+        long ready = passNs;
+        for (int i = 2; i <= passes; i++) {
+            ready = Math.max(ready, i * passNs - (i - 1) * outputPeriodNs);
+        }
+        return ready;
+    }
+
     /** 每 10 秒產出的統計（同一個物件重複使用，不每幀配置）。 */
     public static final class Report {
         public int src;
