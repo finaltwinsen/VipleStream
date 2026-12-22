@@ -4638,6 +4638,15 @@ client：
 ```
 - Windows 以 LocalSystem 服務執行時，登記 `to_client` 送檔會取得登入使用者權杖並於該身分下檢查存在／大小與開檔；取不到權杖或模擬失敗時不退回服務身分。
 
+### `[VIPLE-FRUC-VKPACE]` —— Android Vulkan 補幀後端的顯示時間（Android `vk_backend.c`，§FRUC-VK-PACE，2.1.154 起）
+
+```
+[VIPLE-FRUC-VKPACE] shown vs asked: avg <ms> ms min <ms> max <ms> over <張數> presents, late <張數>, lead <ms> ms
+```
+
+每 600 張來源一行（tag `VKBE-NAT`）。`shown vs asked`＝系統回報的實際顯示時間減去排定時間，準時時介於 0 與一個更新週期；`late`＝補的那張超過一個更新週期的次數；
+`lead`＝補的那張排在送出之後多久，晚了加 2 ms、準時每張減 0.01 ms，上限 50 ms。一直貼著上限表示 GPU 來不及。
+
 ### `[VIPLE-FRUC-PACE]` —— Android 補幀呈現節拍與到達間隔（Android `FrucRenderer.java`／`FrucPresentPacer.java`，§D3，2026-12-22 起）
 
 logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現：

@@ -364,6 +364,15 @@ typedef struct vk_backend_s {
     // input rate matches display rate. When input < display (e.g. 30
     // in 60Hz, 45 in 90Hz), keep dual present so FRUC actually adds
     // frames. Decision is per-frame; measurement is a 1s sliding window.
+    // §FRUC-VK-PACE：兩張影像要平均排開（見 pace_next）
+    uint64_t             fPaceBaseNs;         // 上一次補的那張排定的時間；0＝還沒開始
+    int64_t              fPaceLeadNs;         // 補的那張要排在送出之後多久（照系統回報有沒有準時調整）
+    uint32_t             fPaceInterpId[32];   // presentID % 32 → 這個 ID 是補的那張
+    uint32_t             fPaceLateCount;      // 補的那張沒準時的次數（統計用）
+    int64_t              fPaceDeltaSumNs;     // 以下四個給每 600 幀的統計
+    int64_t              fPaceDeltaMinNs;
+    int64_t              fPaceDeltaMaxNs;
+    uint32_t             fPaceDeltaCount;
     uint64_t             fInputWindowStartNs;
     int                  fInputWindowFrames;
     float                fInputFpsRecent;     // 0 = not yet measured
@@ -1114,7 +1123,7 @@ static int create_swapchain(vk_backend_t* be)
          prefMailbox ? " [opt-in via debug.viplestream.mailbox]" : "");
     status_log("create_swapchain: %u present modes listed (picked %s)", pmCountSeen, pmName);
 
-    uint32_t imageCount = caps.minImageCount + 1;
+    uint32_t imageCount = caps.minImageCount + 2;  // §FRUC-VK-PACE：影像排在三十幾毫秒後才顯示，少了取影像會一直等
     if (caps.maxImageCount > 0 && imageCount > caps.maxImageCount)
         imageCount = caps.maxImageCount;
 
@@ -3493,6 +3502,68 @@ static int dispatch_fruc(vk_backend_t* be, VkImageView ahbView)
 
 // (status_log and monotonic_ns moved to top of file — see definitions there.)
 
+// ---------- §FRUC-VK-PACE：補幀與原始幀的顯示時間 ----------
+//
+// 原本補的那張排在「現在」、原始那張排在「現在＋半個更新週期」。GPU 要二十幾毫秒後才畫好，兩個時間都已經過了，
+// 系統就讓它們緊接著顯示：Pixel 5 上 22 fps 的來源變成 11 ms／33 ms 交替，等於沒有補幀的效果。
+// 改成：先用系統回報的顯示時間估出要提前多少，補的那張排在提前量之後，原始那張再晚半個來源週期。
+
+#define PACE_LEAD_START_NS  30000000LL
+#define PACE_LEAD_MIN_NS     8000000LL
+#define PACE_LEAD_MAX_NS    50000000LL
+#define PACE_SLACK_NS        2000000LL
+#define PACE_LATE_STEP_NS    2000000LL
+#define PACE_EASE_STEP_NS      10000LL
+
+// 收系統回報的實際顯示時間，更新提前量：晚了就多留一點，準時就慢慢減，停在剛好趕得上的地方。
+// 不能用 earliestPresentTime：它跟著排定的時間走，拿來算提前量會自己把自己推到上限（實測 60 ms）。
+static void pace_collect(vk_backend_t* be)
+{
+    if (!be->fDisplayTimingSupported || !be->vkGetPastPresentationTimingGOOGLE) return;
+    VkPastPresentationTimingGOOGLE past[16];
+    uint32_t n = 16;
+    VkResult r = be->vkGetPastPresentationTimingGOOGLE(be->device, be->swapchain, &n, past);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) return;
+    for (uint32_t i = 0; i < n; i++) {
+        const int64_t off = (int64_t)past[i].actualPresentTime - (int64_t)past[i].desiredPresentTime;
+        if (be->fPaceDeltaCount == 0 || off < be->fPaceDeltaMinNs) be->fPaceDeltaMinNs = off;
+        if (be->fPaceDeltaCount == 0 || off > be->fPaceDeltaMaxNs) be->fPaceDeltaMaxNs = off;
+        be->fPaceDeltaSumNs += off;
+        be->fPaceDeltaCount++;
+
+        // 只看補的那張：原始那張排在它後面，晚了也是被它拖的
+        if (past[i].presentID == 0 || be->fPaceInterpId[past[i].presentID % 32] != past[i].presentID) continue;
+        const int64_t refresh = be->fRefreshDurationNs > 0 ? (int64_t)be->fRefreshDurationNs : 16666667LL;
+        if (off > refresh + PACE_SLACK_NS) {
+            be->fPaceLeadNs += PACE_LATE_STEP_NS;
+            be->fPaceLateCount++;
+        } else {
+            be->fPaceLeadNs -= PACE_EASE_STEP_NS;
+        }
+        if (be->fPaceLeadNs > PACE_LEAD_MAX_NS) be->fPaceLeadNs = PACE_LEAD_MAX_NS;
+        if (be->fPaceLeadNs < PACE_LEAD_MIN_NS) be->fPaceLeadNs = PACE_LEAD_MIN_NS;
+    }
+}
+
+// 這一次補的那張要排在什麼時候；*half 是到原始那張的距離
+static uint64_t pace_next(vk_backend_t* be, uint64_t now, uint64_t* half)
+{
+    if (be->fPaceLeadNs == 0) be->fPaceLeadNs = PACE_LEAD_START_NS;
+    const int64_t period = be->fInputFpsRecent > 1.0f ? (int64_t)(1.0e9f / be->fInputFpsRecent) : 33333333LL;
+    const int64_t target = (int64_t)now + be->fPaceLeadNs + PACE_SLACK_NS;
+    const int64_t next = (int64_t)be->fPaceBaseNs + period;
+    int64_t err = target - next;
+    int64_t base = target;
+    // 來源到達的時間會抖：平常照自己的節拍走、慢慢靠過去；差太多（剛開始、停頓過）才直接重排
+    if (be->fPaceBaseNs != 0 && err < period && err > -period) {
+        base = next + err / 8;
+        if (base < target - PACE_SLACK_NS) base = target - PACE_SLACK_NS;
+    }
+    be->fPaceBaseNs = (uint64_t)base;
+    *half = (uint64_t)(period / 2);
+    return (uint64_t)base;
+}
+
 // ---------- B.2c.3a: per-frame steady-state clear+present ----------
 
 // §REVIEW-1215 R043：不修——vkQueuePresentKHR 失敗（本檔各個 present 呼叫點）維持「印警告、下一幀再試」；
@@ -4371,7 +4442,9 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
     // present; PASS 1 here = the real frame (we mapped imgIdxPass1 to
     // graphics pipeline in render pass 2 above).
     uint64_t now_ns = monotonic_ns();
+    pace_collect(be);
     if (singleMode) {
+        be->fPaceBaseNs = 0;
         // Single present (real frame at imgIdxPass1, signaled by sem[0]).
         VkPresentTimeGOOGLE pt = { ++be->fPresentId, now_ns };
         VkPresentTimesInfoGOOGLE pti = {
@@ -4391,7 +4464,10 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
         if (rp != VK_SUCCESS && rp != VK_SUBOPTIMAL_KHR) LOGW("[VKBE-RING] single present failed: %d", rp);
     } else {
         // Dual present (interp at imgIdxPass1, real at imgIdxPass2).
-        VkPresentTimeGOOGLE pt1 = { ++be->fPresentId, now_ns };
+        uint64_t half_ns = 0;
+        const uint64_t pass1_desired = pace_next(be, now_ns, &half_ns);
+        VkPresentTimeGOOGLE pt1 = { ++be->fPresentId, pass1_desired };
+        be->fPaceInterpId[be->fPresentId % 32] = be->fPresentId;
         VkPresentTimesInfoGOOGLE pti1 = {
             .sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
             .swapchainCount = 1, .pTimes = &pt1,
@@ -4408,10 +4484,7 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
         VkResult rp1 = be->vkQueuePresentKHR(be->graphicsQueue, &pi1);
         if (rp1 != VK_SUCCESS && rp1 != VK_SUBOPTIMAL_KHR) LOGW("[VKBE-RING] PASS 1 present failed: %d", rp1);
 
-        uint64_t pass2_desired = (be->fRefreshDurationNs > 0)
-            ? now_ns + be->fRefreshDurationNs / 2
-            : monotonic_ns();
-        VkPresentTimeGOOGLE pt2 = { ++be->fPresentId, pass2_desired };
+        VkPresentTimeGOOGLE pt2 = { ++be->fPresentId, pass1_desired + half_ns };
         VkPresentTimesInfoGOOGLE pti2 = {
             .sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
             .swapchainCount = 1, .pTimes = &pt2,
@@ -4504,35 +4577,13 @@ static int render_ahb_frame(vk_backend_t* be, AHardwareBuffer* ahb)
         }
     }
 
-    // §I.C.6 / iter 15 — periodic past-timing aggregate (every 600 frames
-    // co-located with [VKBE-PERF-SUMMARY]). Aggregates avg/min/max delta
-    // across up to 16 past presents instead of dumping each one.
-    if (be->fDisplayTimingSupported && be->vkGetPastPresentationTimingGOOGLE &&
-        be->frameCounter > 0 && be->frameCounter % 600 == 0) {
-        uint32_t numPast = 0;
-        be->vkGetPastPresentationTimingGOOGLE(be->device, be->swapchain, &numPast, NULL);
-        if (numPast > 16) numPast = 16;
-        if (numPast > 0) {
-            VkPastPresentationTimingGOOGLE past[16];
-            if (be->vkGetPastPresentationTimingGOOGLE(be->device, be->swapchain,
-                                                       &numPast, past) == VK_SUCCESS) {
-                int64_t sum = 0;
-                int64_t mn  = INT64_MAX;
-                int64_t mx  = INT64_MIN;
-                for (uint32_t i = 0; i < numPast; i++) {
-                    int64_t d = (int64_t)past[i].actualPresentTime
-                              - (int64_t)past[i].desiredPresentTime;
-                    sum += d;
-                    if (d < mn) mn = d;
-                    if (d > mx) mx = d;
-                }
-                int64_t avg = sum / (int64_t)numPast;
-                LOGI("[VK-DISPLAY-TIMING-AGG] past=%u avg=%+lld ns (%.2fms) "
-                     "min=%+lld ns max=%+lld ns",
-                     numPast, (long long)avg, (double)avg / 1.0e6,
-                     (long long)mn, (long long)mx);
-            }
-        }
+    if (be->frameCounter > 0 && be->frameCounter % 600 == 0 && be->fPaceDeltaCount > 0) {
+        LOGI("[VIPLE-FRUC-VKPACE] shown vs asked: avg %+.2f ms min %+.2f max %+.2f over %u presents, late %u, lead %.1f ms",
+             (double)be->fPaceDeltaSumNs / be->fPaceDeltaCount / 1.0e6, (double)be->fPaceDeltaMinNs / 1.0e6,
+             (double)be->fPaceDeltaMaxNs / 1.0e6, be->fPaceDeltaCount, be->fPaceLateCount, (double)be->fPaceLeadNs / 1.0e6);
+        be->fPaceDeltaSumNs = 0;
+        be->fPaceDeltaCount = 0;
+        be->fPaceLateCount = 0;
     }
     return 0;
 
