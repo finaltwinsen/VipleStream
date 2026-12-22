@@ -205,7 +205,7 @@
     <!-- Array strings -->
     <string name="videoformat_hevcalways">Voorkeur voor HEVC</string>
     <!-- FRUC Settings (preferences.xml) -->
-    <string name="title_enable_fruc">Frame-interpolatie (FRUC 2×)</string>
+    <string name="title_enable_fruc">Frame-interpolatie (FRUC)</string>
     <string name="summary_enable_fruc">Verdubbelt de weergegeven framerate door tussen serverframes op het apparaat te interpoleren. Zelfde vloeiendheid met de helft van de bandbreedte. Voegt een beetje vertraging toe.\n\nAanbevolen: stel de host-FPS in op de helft van uw schermverversingsfrequentie (bijv. 45 voor 90 Hz, 60 voor 120 Hz).</string>
     <string name="title_fruc_quality">FRUC-kwaliteitsvoorinstelling</string>
     <string name="summary_fruc_quality">Compromis tussen nauwkeurigheid van bewegingsdetectie en GPU-belasting. Standaard: Gebalanceerd.</string>
@@ -583,4 +583,45 @@
     <string name="vr_openxr_session_failed_detail">Starten van OpenXR-sessie mislukt: %1$s</string>
     <string name="title_checkbox_design_bold">Grote koppen</string>
     <string name="summary_checkbox_design_bold">Gebruikt grotere koppen op het startscherm en grotere nummers op elke tegel. Uit geeft een eenvoudiger uiterlijk. Wordt van kracht zodra een scherm opnieuw wordt geopend.</string>
+    <string name="perf_overlay_fruc_mode_server">Met hosthulp %1$s</string>
+    <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
+    <string name="title_fruc_server_triple">Drievoudige frame-interpolatie</string>
+    <string name="summary_fruc_server_triple">De host verstuurt een derde van de framerate en per echt frame worden twee frames gegenereerd. Onder 90 FPS wordt automatisch dubbele interpolatie gebruikt.</string>
+    <string name="vr_notice_pad_on_auto">Deze game gebruikt geen VR-controllers: overgeschakeld naar Xbox-controllermodus</string>
+    <string name="vr_notice_pad_on_manual">Xbox-controllermodus: aan</string>
+    <string name="vr_notice_pad_off_manual">Xbox-controllermodus: uit (VR-controllers)</string>
+    <string name="vr_notice_pad_unavailable">Xbox-controllermodus niet beschikbaar: installeer ViGEmBus op de host</string>
+    <string name="vr_notice_mic_unavailable">Microfoon niet beschikbaar op de host: Steam-apparaat \"Steam Streaming Microphone\" is niet gevonden</string>
+    <string name="vr_notice_dual_gpu_degraded">Dual-GPU VR-versnelling: uitgeschakeld (%1$s)</string>
+    <string name="vr_notice_dual_gpu_unavailable">Dual-GPU VR-versnelling staat aan, maar deze sessie gebruikt één GPU: %1$s</string>
+    <string name="vr_notice_dual_stopped_used_feature">de game gebruikte een functie die de tweede grafische kaart niet kan spiegelen</string>
+    <string name="vr_notice_dual_stopped_memory_address">de twee grafische kaarten gebruiken verschillende geheugenadressen</string>
+    <string name="vr_notice_dual_stopped_stereo_unknown">de host kon de twee ogen van de game niet onderscheiden</string>
+    <string name="vr_notice_dual_stopped_pictures_differ">de twee grafische kaarten tekenden verschillende beelden</string>
+    <string name="vr_notice_dual_stopped_test_injection">testinjectie</string>
+    <string name="vr_notice_dual_stopped_capture_unreachable">de host kon de beelden van beide grafische kaarten niet ophalen</string>
+    <string name="vr_notice_dual_stopped_second_oom">de tweede grafische kaart had onvoldoende geheugen</string>
+    <string name="vr_notice_dual_stopped_second_error">de tweede grafische kaart meldde een fout</string>
+    <string name="vr_notice_dual_stopped_second_hung">de tweede grafische kaart reageert niet meer</string>
+    <string name="vr_notice_dual_stopped_relaunch_one_gpu">het werkte niet met deze game; de game wordt opnieuw gestart met één grafische kaart</string>
+    <string name="vr_notice_dual_stopped_second_gpu">de tweede grafische kaart kreeg een fout; de game wordt opnieuw gestart met één grafische kaart</string>
+    <string name="vr_notice_dual_stopped_no_picture">er was geen beeld met twee grafische kaarten; de game wordt opnieuw gestart met één grafische kaart</string>
+    <string name="vr_notice_dual_stopped_unknown">de host kreeg een probleem bij het gebruik van beide grafische kaarten</string>
+    <string name="vr_notice_dual_unavail_disabled">het is uitgeschakeld op de host</string>
+    <string name="vr_notice_dual_unavail_no_second_gpu">de host heeft geen tweede bruikbare NVIDIA-GPU</string>
+    <string name="vr_notice_dual_unavail_game_unsupported">deze game wordt niet ondersteund</string>
+    <string name="vr_notice_dual_unavail_failed_before">deze game is eerder mislukt (wissen in het VR-tabblad van de host)</string>
+    <string name="vr_notice_dual_unavail_host_condition">aan de hostvereisten is deze sessie niet voldaan</string>
+    <string name="vr_notice_dual_unavail_close_steamvr">SteamVR is op de host handmatig geopend; sluit het daar en start de game daarna opnieuw</string>
+    <string name="vr_notice_dual_unavail_anticheat">de game gebruikt anti-cheat, dus de benodigde bestanden worden er niet aan toegevoegd</string>
+    <string name="vr_notice_dual_unavail_graphics_api">het werkt niet met de manier waarop deze game zijn graphics tekent (bijvoorbeeld alleen Direct3D 12)</string>
+    <string name="vr_notice_dual_unavail_pair">de twee grafische kaarten passen slecht bij elkaar</string>
+    <string name="vr_notice_dual_unavail_client_decoder">dit apparaat kan geen twee HEVC-streams decoderen, of de videocodec-instelling staat HEVC niet toe</string>
+    <string name="vr_notice_dual_unavail_client_off">het is uitgeschakeld in de instellingen van dit apparaat</string>
+    <string name="vr_notice_dual_unavail_unknown">niet beschikbaar op de host</string>
+    <string name="vr_notice_game_video_blank">Video\'s in deze game kunnen niet worden weergegeven zolang Dual-GPU VR-versnelling op \'Aan\' staat. Zet Dual-GPU VR-versnelling op \'Automatisch\' of \'Uit\' om ze te bekijken.</string>
+    <string name="vr_notice_game_not_in_vr">Deze game is niet in VR gestart. Als hij niet meer laadt, beëindig dan de stream (dat sluit ook de game) en open hem via Desktop om de vraag van de game te beantwoorden of VR in te schakelen.</string>
+    <string name="vr_notice_steam_busy_updating">Steam op de host werkt deze game bij. De game start vanzelf zodra de update klaar is.</string>
+    <string name="vr_notice_steam_busy_ready">Steam op de host maakt deze game klaar. De game start vanzelf zodra dat klaar is.</string>
+    <string name="vr_notice_unknown">De host heeft een melding gestuurd die deze versie van de app niet begrijpt. Werk de app bij om de melding te zien.</string>
 </resources>

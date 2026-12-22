@@ -266,7 +266,7 @@
 \n참고: 이 옵션을 활성화하면 사용 중인 컨트롤러가 호스트에서 PlayStation 컨트롤러로 나타날 수 있습니다.</string>
     <string name="title_checkbox_gamepad_motion_fallback">컨트롤러의 모션 센서 에뮬레이션 지원</string>
     <!-- FRUC Settings (preferences.xml) -->
-    <string name="title_enable_fruc">프레임 보간（FRUC 2×）</string>
+    <string name="title_enable_fruc">프레임 보간（FRUC）</string>
     <string name="summary_enable_fruc">기기에서 서버 프레임 사이를 보간하여 표시 프레임 레이트를 2배로 만듭니다. 같은 부드러움에 절반의 대역폭. 지연 시간이 약간 늘어납니다.\n\n권장：호스트 FPS를 디스플레이 새로 고침 빈도의 절반으로 설정 (예: 90 Hz 화면은 45 FPS, 120 Hz는 60 FPS).</string>
     <string name="title_fruc_quality">FRUC 품질 프리셋</string>
     <string name="summary_fruc_quality">모션 추적 정확도와 GPU 부하 간의 트레이드오프. 기본값: 균형.</string>
@@ -590,4 +590,45 @@
     <string name="vr_openxr_session_failed_detail">OpenXR 세션 시작에 실패했습니다: %1$s</string>
     <string name="title_checkbox_design_bold">큰 제목</string>
     <string name="summary_checkbox_design_bold">홈 화면의 제목과 각 타일의 항목 번호를 크게 표시합니다. 끄면 더 단순한 모양으로 표시됩니다. 다음에 화면을 열 때 적용됩니다.</string>
+    <string name="perf_overlay_fruc_mode_server">서버 지원 %1$s</string>
+    <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
+    <string name="title_fruc_server_triple">3배 프레임 보간</string>
+    <string name="summary_fruc_server_triple">호스트는 프레임 레이트의 3분의 1만 전송하고, 실제 프레임마다 프레임 두 개를 생성합니다. 90 FPS 미만에서는 자동으로 2배를 사용합니다.</string>
+    <string name="vr_notice_pad_on_auto">이 게임은 VR 컨트롤러를 사용하지 않아 Xbox 컨트롤러 모드로 전환했습니다</string>
+    <string name="vr_notice_pad_on_manual">Xbox 컨트롤러 모드: 켜짐</string>
+    <string name="vr_notice_pad_off_manual">Xbox 컨트롤러 모드: 꺼짐(VR 컨트롤러)</string>
+    <string name="vr_notice_pad_unavailable">Xbox 컨트롤러 모드 사용 불가: 호스트에 ViGEmBus를 설치하십시오</string>
+    <string name="vr_notice_mic_unavailable">호스트에서 마이크를 사용할 수 없음: Steam의 \"Steam Streaming Microphone\" 장치를 찾을 수 없습니다</string>
+    <string name="vr_notice_dual_gpu_degraded">듀얼 GPU VR 가속: 꺼짐 (%1$s)</string>
+    <string name="vr_notice_dual_gpu_unavailable">듀얼 GPU VR 가속이 켜져 있지만 이번 세션에서는 단일 GPU를 사용합니다: %1$s</string>
+    <string name="vr_notice_dual_stopped_used_feature">게임이 두 번째 그래픽 카드에서 재현할 수 없는 기능을 사용했습니다</string>
+    <string name="vr_notice_dual_stopped_memory_address">두 그래픽 카드의 메모리 주소가 다릅니다</string>
+    <string name="vr_notice_dual_stopped_stereo_unknown">호스트가 게임의 양쪽 눈을 구분하지 못했습니다</string>
+    <string name="vr_notice_dual_stopped_pictures_differ">두 그래픽 카드가 서로 다른 화면을 그렸습니다</string>
+    <string name="vr_notice_dual_stopped_test_injection">테스트 주입</string>
+    <string name="vr_notice_dual_stopped_capture_unreachable">호스트가 두 그래픽 카드의 화면을 가져오지 못했습니다</string>
+    <string name="vr_notice_dual_stopped_second_oom">두 번째 그래픽 카드의 메모리가 부족합니다</string>
+    <string name="vr_notice_dual_stopped_second_error">두 번째 그래픽 카드에서 오류가 발생했습니다</string>
+    <string name="vr_notice_dual_stopped_second_hung">두 번째 그래픽 카드가 응답하지 않습니다</string>
+    <string name="vr_notice_dual_stopped_relaunch_one_gpu">이 게임에서는 작동하지 않았습니다. 단일 그래픽 카드로 게임을 다시 시작합니다</string>
+    <string name="vr_notice_dual_stopped_second_gpu">두 번째 그래픽 카드에서 오류가 발생했습니다. 그래픽 카드 한 개로 게임을 다시 시작합니다</string>
+    <string name="vr_notice_dual_stopped_no_picture">두 그래픽 카드로는 화면이 나오지 않았습니다. 그래픽 카드 한 개로 게임을 다시 시작합니다</string>
+    <string name="vr_notice_dual_stopped_unknown">호스트가 두 그래픽 카드를 사용하는 중 문제가 발생했습니다</string>
+    <string name="vr_notice_dual_unavail_disabled">호스트에서 사용 안 함으로 설정되어 있습니다</string>
+    <string name="vr_notice_dual_unavail_no_second_gpu">호스트에 사용 가능한 두 번째 NVIDIA GPU가 없습니다</string>
+    <string name="vr_notice_dual_unavail_game_unsupported">이 게임은 지원되지 않습니다</string>
+    <string name="vr_notice_dual_unavail_failed_before">이 게임은 이전에 실패했습니다 (호스트 VR 탭에서 초기화)</string>
+    <string name="vr_notice_dual_unavail_host_condition">이번 세션에서는 호스트 요구 사항이 충족되지 않았습니다</string>
+    <string name="vr_notice_dual_unavail_close_steamvr">호스트에서 SteamVR을 직접 열었습니다. 호스트에서 닫은 뒤 게임을 다시 시작하세요</string>
+    <string name="vr_notice_dual_unavail_anticheat">게임이 안티치트를 사용하므로 필요한 파일을 추가하지 않습니다</string>
+    <string name="vr_notice_dual_unavail_graphics_api">이 게임의 그래픽 렌더링 방식과 호환되지 않습니다(예: Direct3D 12 전용)</string>
+    <string name="vr_notice_dual_unavail_pair">두 그래픽 카드의 조합이 적합하지 않습니다</string>
+    <string name="vr_notice_dual_unavail_client_decoder">이 기기는 HEVC 스트림 두 개를 디코딩할 수 없거나, 비디오 코덱 설정에서 HEVC를 허용하지 않습니다</string>
+    <string name="vr_notice_dual_unavail_client_off">이 기기의 설정에서 꺼져 있습니다</string>
+    <string name="vr_notice_dual_unavail_unknown">호스트에서 사용할 수 없음</string>
+    <string name="vr_notice_game_video_blank">듀얼 GPU VR 가속이 \'사용\'일 때는 이 게임의 동영상을 표시할 수 없습니다. 동영상을 보려면 듀얼 GPU VR 가속을 \'자동\' 또는 \'끄기\'로 설정하세요.</string>
+    <string name="vr_notice_game_not_in_vr">이 게임은 아직 VR에 들어가지 않았습니다. 로딩 중이 아니면 스트림을 종료(게임도 닫힘)한 뒤 Desktop에서 열어 안내에 답하거나 VR을 켜세요.</string>
+    <string name="vr_notice_steam_busy_updating">호스트의 Steam이 이 게임을 업데이트하고 있습니다. 업데이트가 끝나면 게임이 자동으로 시작됩니다.</string>
+    <string name="vr_notice_steam_busy_ready">호스트의 Steam이 이 게임을 준비하고 있습니다. 준비가 끝나면 게임이 자동으로 시작됩니다.</string>
+    <string name="vr_notice_unknown">호스트가 이 버전의 앱에서 인식할 수 없는 알림을 보냈습니다. 내용을 보려면 앱을 업데이트하세요.</string>
 </resources>

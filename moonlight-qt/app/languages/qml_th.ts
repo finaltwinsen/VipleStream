@@ -1402,28 +1402,28 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1577"/>
+        <location filename="../backend/computermanager.cpp" line="1599"/>
         <source>The PIN from the PC didn&apos;t match. Please try again.</source>
         <translation>รหัส PIN ที่ใส่ที่เครื่องปลายทางไม่ตรงกัน ลองใหม่อีกครั้ง</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1591"/>
+        <location filename="../backend/computermanager.cpp" line="1613"/>
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>คุณไม่สามารถจับคู่ในขณะที่เซสชันก่อนหน้ายังทำงานอยู่บนคอมพิวเตอร์ตัวหลัก ออกจากเกมที่กำลังทำงานอยู่หรือรีบูตคอมพิวเตอร์ตัวหลัก จากนั้นลองจับคู่อีกครั้ง</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1566"/>
-        <location filename="../backend/computermanager.cpp" line="1594"/>
+        <location filename="../backend/computermanager.cpp" line="1588"/>
+        <location filename="../backend/computermanager.cpp" line="1616"/>
         <source>Pairing failed. Please try again.</source>
         <translation>จับคู่ล้มเหลว ลองใหม่อีกครั้ง</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1599"/>
+        <location filename="../backend/computermanager.cpp" line="1621"/>
         <source>Another pairing attempt is already in progress.</source>
         <translation>มีการจับคู่อื่นกำลังดำเนินอยู่แล้ว</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1620"/>
+        <location filename="../backend/computermanager.cpp" line="1642"/>
         <source>GeForce Experience returned error: %1</source>
         <translation>GeForce Experience รีเทิร์นค่า: %1</translation>
     </message>
@@ -1431,7 +1431,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1728"/>
+        <location filename="../backend/computermanager.cpp" line="1750"/>
         <source>The running game wasn&apos;t started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>เกมที่ทำงานอยู่ไม่ได้ถูกเปิดโดยคอมพิวเตอร์นี้ คุณต้องออกจากเกมด้วยคอมพิวเตอร์หลักเองหรือใช้อุปกรณ์ที่เปิดเกม</translation>
     </message>
@@ -1481,27 +1481,27 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2288"/>
+        <location filename="../main.cpp" line="2289"/>
         <source>&amp;Yes</source>
         <translation>&amp;ใช่</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2289"/>
+        <location filename="../main.cpp" line="2290"/>
         <source>&amp;No</source>
         <translation>&amp;ไม่</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2290"/>
+        <location filename="../main.cpp" line="2291"/>
         <source>OK</source>
         <translation>โอเค</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2291"/>
+        <location filename="../main.cpp" line="2292"/>
         <source>Help</source>
         <translation>ช่วยเหลือ</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2292"/>
+        <location filename="../main.cpp" line="2293"/>
         <source>Cancel</source>
         <translation>ยกเลิก</translation>
     </message>
@@ -1615,263 +1615,263 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="1118"/>
+        <location filename="../streaming/session.cpp" line="1122"/>
         <source>No video received from host.</source>
         <translation>ไม่ได้รับวิดีโอจากเครื่องหลัก</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1119"/>
+        <location filename="../streaming/session.cpp" line="1123"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>ตรวจสอบ Firewall และ Port forwarding rules สำหรับ port(s): %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1124"/>
+        <location filename="../streaming/session.cpp" line="1128"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>การเชื่อมต่อเครื่อข่ายทำงานได้ไม่ค่อยดี ลด Bitrate ของวิดีโอหรือลองใช้การเชื่อมต่อที่เร็วกว่านี้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1130"/>
+        <location filename="../streaming/session.cpp" line="1134"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>เกิดข้อผิดพลาดบางอย่างบนคอมพิวเตอร์หลักขณะที่กำลังเริ่มสตรีม</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1131"/>
+        <location filename="../streaming/session.cpp" line="1135"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>ทำให้แน่ใจว่าคุณไม่ได้เปิดเนื้อหาที่ถูกป้องกันด้วย DRM บนคอมพิวเตอร์หลัก คุณก็สามารถลองรีสตาร์ทคอมพิวเตอร์หลักได้ด้วย</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1136"/>
+        <location filename="../streaming/session.cpp" line="1140"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>เครื่องปลายทางรายงานว่าการเข้ารหัสวิดีโอล้มเหลว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1137"/>
+        <location filename="../streaming/session.cpp" line="1141"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>ลองปิด HDR หรือเปลี่ยนความคมชัดของสตรีม หรือเปลี่ยนความคมชัดหน้าจอของเครื่องปลายทาง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1144"/>
+        <location filename="../streaming/session.cpp" line="1148"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>การเชื่อมต่อควบคุมกับเซิร์ฟเวอร์ขาดหาย — อาจเป็นเพราะเครือข่ายหลุดชั่วคราวหรือเซิร์ฟเวอร์ออฟไลน์ คุณสามารถลองสตรีมต่อ (resume) ได้ภายหลัง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1153"/>
+        <location filename="../streaming/session.cpp" line="1157"/>
         <source>Connection terminated</source>
         <translation>ยุติการเชื่อมต่อแล้ว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1154"/>
+        <location filename="../streaming/session.cpp" line="1158"/>
         <source>Error code: %1</source>
         <translation>Error code: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1575"/>
+        <location filename="../streaming/session.cpp" line="1602"/>
         <source>This game hasn&apos;t entered VR. If it isn&apos;t still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.</source>
         <translation>เกมนี้ยังไม่เข้าสู่ VR หากไม่ได้กำลังโหลดอยู่ ให้จบสตรีม (เกมจะปิดไปด้วย) แล้วเปิดเกมจาก Desktop เพื่อตอบข้อความแจ้งของเกมหรือเปิด VR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3716"/>
+        <location filename="../streaming/session.cpp" line="3753"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>เวิร์ชั่นของ GeForce Experience บน %1 ไม่รองรับ Moonlight เวิร์ชั่นนี้ คุณต้องอัปเดต Moonlight เพื่อสตรีมจาก %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3722"/>
+        <location filename="../streaming/session.cpp" line="3759"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>การเลือกการตั้งค่าของคุณที่จะเปิดโหมดเมาส์ Remote Desktop อาจจะทำให้เกิดปัญหาในเกม</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3726"/>
+        <location filename="../streaming/session.cpp" line="3763"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>การเลือกการตั้งค่าของคุณเพื่อบังคับให้ถอดรหัสแบบซอฟต์แวร์อาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3873"/>
+        <location filename="../streaming/session.cpp" line="3910"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>คอมของคุณไม่รอบรับการเข้ารหัส HEVC</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3898"/>
+        <location filename="../streaming/session.cpp" line="3935"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>การใช้การถอดรหัสแบบซอฟต์แวร์เนื่องจากการบังคับ HEVC โดยที่การ์จอไม่รองรับ ให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3774"/>
+        <location filename="../streaming/session.cpp" line="3811"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>ซอฟต์แวร์หรือการ์ดจอของเครื่องปลายทางไม่รองรับการเข้ารหัสแบบ AV1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3797"/>
+        <location filename="../streaming/session.cpp" line="3834"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>กำลังถอดรหัสโดยซอฟต์แวร์เนื่องจากคุณบังคับให้ใช้ AV1 โดยที่การ์ดจอของคุณไม่รองรับ ซึ่งอาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3945"/>
+        <location filename="../streaming/session.cpp" line="3982"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>เครื่องปลายทางไม่รองรับ HDR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3937"/>
+        <location filename="../streaming/session.cpp" line="3974"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>ไม่รองรับ HDR กำลังเปลี่ยนไปใช้โคเดค H.264</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3972"/>
+        <location filename="../streaming/session.cpp" line="4009"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>การ์ดจอของคุณไม่รองรับการถอดรหัสแบบ AV1 Main10 สำหรับการสตรีมภาพแบบ HDR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3941"/>
+        <location filename="../streaming/session.cpp" line="3978"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>การ์ดจอของคุณไม่รองรับการถอดรหัสแบบ HEVC 10 bit สำหรับการสตรีมภาพแบบ HDR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4005"/>
+        <location filename="../streaming/session.cpp" line="4042"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>คอมพิวเตอร์ปลายทางและเครื่องนี้ไม่รองรับสิดัโอโคเดคสำหรับ HDR ที่เหมือนกัน</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4113"/>
+        <location filename="../streaming/session.cpp" line="4150"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>ความคมชัดที่เกิน 4K ไม่รองรับในวิดีโอโคเดค H.264</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7348"/>
+        <location filename="../streaming/session.cpp" line="7547"/>
         <source>Host returned error: %1</source>
         <translation>เครื่องปลายทางคินค่า error: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3917"/>
+        <location filename="../streaming/session.cpp" line="3954"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>กำลังถอดรหัสโดยซอฟต์แวร์เนื่องจากคุณบังคับให้ใช้ H.264 โดยที่การ์ดจอของคุณไม่รองรับ ซึ่งอาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1528"/>
+        <location filename="../streaming/session.cpp" line="1553"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>เกมนี้ไม่ใช้คอนโทรลเลอร์ VR สลับเป็นโหมดคอนโทรลเลอร์ Xbox แล้ว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1532"/>
+        <location filename="../streaming/session.cpp" line="1557"/>
         <source>Xbox controller mode: on</source>
         <translation>โหมดคอนโทรลเลอร์ Xbox: เปิด</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1536"/>
+        <location filename="../streaming/session.cpp" line="1561"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>โหมดคอนโทรลเลอร์ Xbox: ปิด (คอนโทรลเลอร์ VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1540"/>
+        <location filename="../streaming/session.cpp" line="1565"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>โหมดคอนโทรลเลอร์ Xbox ใช้ไม่ได้: ติดตั้ง ViGEmBus บนโฮสต์</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1543"/>
+        <location filename="../streaming/session.cpp" line="1568"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>ไมโครโฟนไม่พร้อมใช้งานบนโฮสต์: ไม่พบอุปกรณ์ &quot;Steam Streaming Microphone&quot; ของ Steam</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1566"/>
+        <location filename="../streaming/session.cpp" line="1593"/>
         <source>Videos in this game can&apos;t be shown while Dual-GPU VR acceleration is On. To watch them, set Dual-GPU VR acceleration to Auto or Off.</source>
         <translation>วิดีโอในเกมนี้แสดงไม่ได้ขณะที่การเร่งความเร็ว VR ด้วย GPU คู่เป็น &quot;เปิด&quot; หากต้องการดู ให้ตั้งการเร่งความเร็ว VR ด้วย GPU คู่เป็น &quot;อัตโนมัติ&quot; หรือ &quot;ปิด&quot;</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1583"/>
+        <location filename="../streaming/session.cpp" line="1611"/>
         <source>Steam on the host is updating this game. The game starts by itself when the update is done.</source>
         <translation>Steam บนโฮสต์กำลังอัปเดตเกมนี้ เกมจะเริ่มเองโดยอัตโนมัติเมื่ออัปเดตเสร็จ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1584"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>Steam on the host is getting this game ready. The game starts by itself when that is done.</source>
         <translation>Steam บนโฮสต์กำลังเตรียมความพร้อมให้เกมนี้ เกมจะเริ่มเองโดยอัตโนมัติเมื่อเสร็จเรียบร้อย</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1917"/>
+        <location filename="../streaming/session.cpp" line="1954"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>มีเฮดเซ็ตอื่นกำลังใช้ SteamVR บน %1 (เช่น Steam Link) ตัดการเชื่อมต่อเฮดเซ็ตนั้น แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1919"/>
+        <location filename="../streaming/session.cpp" line="1956"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>มีเกม VR ทำงานอยู่บน %1 โดยไม่ผ่าน VipleStream ออกจากเกมนั้น แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1921"/>
+        <location filename="../streaming/session.cpp" line="1958"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR บน %1 ต้องรีสตาร์ท แต่ยังมีเกม VR ทำงานอยู่ ออกจากเกมก่อน (ออกจากเกม ในรายการแอป) แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1924"/>
+        <location filename="../streaming/session.cpp" line="1961"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR บน %1 เริ่มทำงานในเซฟโหมดและบล็อกไดรเวอร์ของ VipleStream รีสตาร์ท SteamVR บนโฮสต์ แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1926"/>
+        <location filename="../streaming/session.cpp" line="1963"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>ไม่ได้ติดตั้ง SteamVR บน %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1928"/>
+        <location filename="../streaming/session.cpp" line="1965"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>ยังไม่ได้ลงชื่อเข้าใช้ Steam บน %1 ลงชื่อเข้าใช้ Steam บนโฮสต์ (เช่น ในโหมดเดสก์ท็อป) แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1930"/>
+        <location filename="../streaming/session.cpp" line="1967"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>ไม่มีผู้ใช้ลงชื่อเข้าใช้ Windows บน %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1932"/>
+        <location filename="../streaming/session.cpp" line="1969"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 อยู่ที่หน้าจอลงชื่อเข้าใช้หรือหน้าจอล็อกของ Windows ลงชื่อเข้าใช้บนโฮสต์ แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1935"/>
+        <location filename="../streaming/session.cpp" line="1972"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR บน %1 เริ่มทำงานไม่ทันเวลา ลองใหม่อีกครั้ง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1943"/>
+        <location filename="../streaming/session.cpp" line="1980"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended.</source>
         <translation>การเร่งความเร็ว VR ด้วย GPU คู่ล้มเหลวบนการ์ดจอใบที่สองของ %1 เซสชันนี้จึงสิ้นสุดลง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1958"/>
+        <location filename="../streaming/session.cpp" line="1995"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 ไม่สามารถเริ่ม VR ได้ (ข้อผิดพลาด %2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1999"/>
+        <location filename="../streaming/session.cpp" line="2036"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 ไม่รองรับการสตรีม VR ต้องใช้ VipleStream Server 2.0 ขึ้นไปที่เปิดใช้ PCVR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2009"/>
-        <location filename="../streaming/session.cpp" line="6867"/>
+        <location filename="../streaming/session.cpp" line="2046"/>
+        <location filename="../streaming/session.cpp" line="7047"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>เข้าถึง %1 ได้ผ่านรีเลย์เท่านั้น การสตรีม VR ต้องใช้การเชื่อมต่อโดยตรง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2776"/>
+        <location filename="../streaming/session.cpp" line="2813"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>เริ่มต้นระบบย่อยวิดีโอไม่สำเร็จ: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2897"/>
+        <location filename="../streaming/session.cpp" line="2934"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>สร้างหน้าต่างสำหรับทดสอบการถอดรหัสด้วยฮาร์ดแวร์ไม่สำเร็จ: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3086"/>
+        <location filename="../streaming/session.cpp" line="3123"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>อัตราเฟรมของสตรีมไม่ถูกต้อง (%1 FPS)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3665"/>
+        <location filename="../streaming/session.cpp" line="3702"/>
         <source>Failed to initialize video decoder.</source>
         <translation>เริ่มต้นตัวถอดรหัสวิดีโอไม่สำเร็จ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3184"/>
+        <location filename="../streaming/session.cpp" line="3221"/>
         <source>Failed to generate input encryption key.</source>
         <translation>สร้างคีย์เข้ารหัสอินพุตไม่สำเร็จ</translation>
     </message>
@@ -1926,7 +1926,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>เกมใช้ฟีเจอร์ที่การ์ดจอตัวที่สองทำซ้ำไม่ได้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1551"/>
+        <location filename="../streaming/session.cpp" line="1576"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>การเร่งความเร็ว VR ด้วย GPU คู่: ปิดใช้งานอยู่ (%1)</translation>
     </message>
@@ -2006,8 +2006,8 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>โฮสต์พบปัญหาระหว่างใช้การ์ดจอทั้งสองใบ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
-        <location filename="../streaming/session.cpp" line="8955"/>
+        <location filename="../streaming/session.cpp" line="1635"/>
+        <location filename="../streaming/session.cpp" line="9166"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>การเร่งความเร็ว VR ด้วย GPU คู่เปิดอยู่ แต่เซสชันนี้ใช้ GPU เพียงตัวเดียว: %1</translation>
     </message>
@@ -2022,234 +2022,234 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>เกมบน %1 ไม่ได้ปิดอย่างถูกต้อง จึงปิดให้คุณแล้ว และสตรีมสิ้นสุดลง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1741"/>
+        <location filename="../streaming/session.cpp" line="1776"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: คงค่าจากเซสชันก่อนหน้า</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1743"/>
+        <location filename="../streaming/session.cpp" line="1778"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: โฮสต์วัดพบเฟรมที่หลุดหาย</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1745"/>
+        <location filename="../streaming/session.cpp" line="1780"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: โฮสต์มีทรัพยากรเหลือพอแล้ว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1747"/>
+        <location filename="../streaming/session.cpp" line="1782"/>
         <source>auto: already at the minimum</source>
         <translation>auto: อยู่ที่ค่าต่ำสุดแล้ว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1749"/>
+        <location filename="../streaming/session.cpp" line="1784"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: จำกัดด้วยค่าสูงสุดที่ตั้งไว้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1751"/>
+        <location filename="../streaming/session.cpp" line="1786"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: ค่าสเกลที่สูงกว่าไม่สามารถคงไว้ได้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1753"/>
+        <location filename="../streaming/session.cpp" line="1788"/>
         <source>fixed by the host setting</source>
         <translation>กำหนดตายตัวด้วยการตั้งค่าของโฮสต์</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1761"/>
+        <location filename="../streaming/session.cpp" line="1796"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>สเกลการเรนเดอร์: ตอนนี้ %1%, ครั้งถัดไป %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1763"/>
+        <location filename="../streaming/session.cpp" line="1798"/>
         <source>Render scale: %1% (%2)</source>
         <translation>สเกลการเรนเดอร์: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1938"/>
+        <location filename="../streaming/session.cpp" line="1975"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam บน %1 กำลังรอให้คุณตอบกล่องโต้ตอบบนโฮสต์ (เช่น ข้อตกลงสิทธิ์การใช้งาน) โปรดตอบบนโฮสต์ แล้วลองอีกครั้ง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1948"/>
+        <location filename="../streaming/session.cpp" line="1985"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>เกมนี้เริ่มทำงานไม่ถูกต้องเมื่อใช้ VipleStream VR runtime บน %1 โฮสต์จดจำเรื่องนี้ไว้และจะใช้โหมดที่เข้ากันได้มากกว่าในครั้งถัดไป โปรดเริ่มเกมอีกครั้ง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1951"/>
+        <location filename="../streaming/session.cpp" line="1988"/>
         <source>If the game opened on the host but never switched to VR, it may be waiting for input on the host&apos;s desktop (for example a launcher or a menu). Check it in desktop mode, then start the game again.</source>
         <translation>หากเกมเปิดขึ้นบนโฮสต์แต่ไม่เข้าสู่ VR เลย เกมอาจกำลังรอการป้อนข้อมูลบนเดสก์ท็อปของโฮสต์ (เช่น ตัวเปิดเกมหรือเมนู) ให้ตรวจสอบในโหมดเดสก์ท็อป แล้วเริ่มเกมใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1955"/>
+        <location filename="../streaming/session.cpp" line="1992"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>เกมนี้ใช้คุณสมบัติ OpenVR ที่ VipleStream VR runtime บน %1 ยังไม่รองรับ ดูรายละเอียดได้ที่เว็บ UI ของโฮสต์ แท็บ VR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3483"/>
+        <location filename="../streaming/session.cpp" line="3520"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>อุปกรณ์นี้ไม่มีตัวถอดรหัสวิดีโอ 8-bit AV1, HEVC หรือ H.264 สำหรับสตรีม VR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3732"/>
+        <location filename="../streaming/session.cpp" line="3769"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>ซอฟต์แวร์หรือการ์ดจอของเครื่องปลายทางไม่รองรับการเข้ารหัสแบบ PyroWave</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3747"/>
+        <location filename="../streaming/session.cpp" line="3784"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>GPU ของไคลเอนต์ไม่รองรับการถอดรหัส PyroWave ด้วย Vulkan 1.3 จะใช้ HEVC/H.264 แทน</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3764"/>
+        <location filename="../streaming/session.cpp" line="3801"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave ต้องการบิตเรตที่สูงกว่าตัวแปลงสัญญาณอื่น ๆ มาก และมีไว้สำหรับ LAN แบบมีสาย. ที่ %1 Mbps ภาพจะเบลอ: เพิ่มบิตเรตเป็นอย่างน้อย %2 Mbps หรือตั้งตัวแปลงสัญญาณวิดีโอเป็นอัตโนมัติ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3927"/>
+        <location filename="../streaming/session.cpp" line="3964"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>เครื่องปลายทางและเครื่องนี้ไม่รองรับวิดีโดโอโคเดคเดียวกัน ซึ่งอาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3930"/>
+        <location filename="../streaming/session.cpp" line="3967"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>การ์ดจอขอเครื่องนี้ไม่รองรับการถอดรหัวแบบ H.264 ซึ่งกาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3960"/>
+        <location filename="../streaming/session.cpp" line="3997"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>การ์ดจอของคุณไม่รองรับการถอดรหัสแบบ PyroWave Main10 สำหรับการสตรีมภาพแบบ HDR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3978"/>
-        <location filename="../streaming/session.cpp" line="3996"/>
+        <location filename="../streaming/session.cpp" line="4015"/>
+        <location filename="../streaming/session.cpp" line="4033"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>กำลังถอดรหัสโดยซอฟต์แวร์เนื่องจากคุณบังคับให้ใช้ HDR โดยที่การ์ดจอไม่รองรับ ซึ่งอาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3990"/>
+        <location filename="../streaming/session.cpp" line="4027"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>คอมพิวเตอร์นี้ไม่รองรับการถอดรหัส HEVC Main10 สำหรับการสตรีม HDR</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4012"/>
+        <location filename="../streaming/session.cpp" line="4049"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>เครื่องปลายทางไม่รองรับการสตรีมแบบ YUV 4:4:4</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4020"/>
+        <location filename="../streaming/session.cpp" line="4057"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>เครื่องปลายทางไม่รองรับการสตรีมแบบ YUV 4:4:4 สำหรับวิดีโอโคเดคที่เลือก</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4035"/>
+        <location filename="../streaming/session.cpp" line="4072"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>กำลังถอดรหัสโดยซอฟต์แวร์เนื่องจากคุณบังคับให้ใช้ YUV 4:4:4 โดยที่การ์ดจอไม่รองรับ ซึ่งอาจทำให้ประสิทธิภาพการสตรีมไม่ดี</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4041"/>
+        <location filename="../streaming/session.cpp" line="4078"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>การ์ดจอของคุณไม่รองรับการถอดรหัสแบบ YUV 4:4:4 สำหรับวิดีโอโคเดคที่เลือก</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4050"/>
+        <location filename="../streaming/session.cpp" line="4087"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>ต้องใช้ GeForce Experience 3.0 หรือใหม่กว่าสำหรับการสตรีมแบบ 4K</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4068"/>
+        <location filename="../streaming/session.cpp" line="4105"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>อุปกรณ์เสียงปัจจุบัน ไม่รองรับการตั้งค่าเสียงรอบทิศทางที่คุณเลือก</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4074"/>
+        <location filename="../streaming/session.cpp" line="4111"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>ไม่สามารถเปิดอุปกรณ์เสียงได้ จะไม่สามารถใช้งานเสียงได้ในเซสชันนี้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4083"/>
+        <location filename="../streaming/session.cpp" line="4120"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>อุปกรณ์ HID ไม่ตอบสนอง (%1) อินพุตของ Gamepad และการส่งผ่าน Steam Controller ถูกปิดสำหรับเซสชันนี้ ถอดแล้วเสียบอุปกรณ์ใหม่ จากนั้นเริ่มสตรีมอีกครั้ง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4087"/>
+        <location filename="../streaming/session.cpp" line="4124"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Gamepad ที่กำลังต่ออยู่ไม่มีแมปปิ่งจึงไม่สามารถใช้งานได้ ลองเข้าเว็ป Moonlight เพื่อหาวิธีแก้ปัญหานี้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4109"/>
+        <location filename="../streaming/session.cpp" line="4146"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>การ์ดจอของเครื่องปลายทางไม่รองรับการสตรีมความคมชัดเกิน 4K</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4127"/>
+        <location filename="../streaming/session.cpp" line="4164"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>ไม่สามารถบรรลุการบังคับให้ใช้ฮาร์ดแวร์ในการถอดรหัสของคุณ เนื่องจากคอมเครื่องนี้ไม่มีการ์ดจอที่รองรับการถอดรหัสโดยฮาร์ดแวร์</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4130"/>
+        <location filename="../streaming/session.cpp" line="4167"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>โคเดคที่เลือกและการถอดรหัสโดยฮาร์ดแวร์ไม่สามารถเข้ากันได้ การ์ดจอของคอมเครื่องนี้ไม่รองรับการถอดรหัสโคเดคที่คุณเลือก</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5802"/>
+        <location filename="../streaming/session.cpp" line="5839"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>XR runtime %1 หลังจากเซสชัน VR เริ่มขึ้น จึงจบสตรีมแล้ว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5803"/>
+        <location filename="../streaming/session.cpp" line="5840"/>
         <source>exited</source>
         <translation>ปิดตัวลง</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5803"/>
+        <location filename="../streaming/session.cpp" line="5840"/>
         <source>stopped responding or was lost</source>
         <translation>หยุดตอบสนองหรือขาดการเชื่อมต่อ</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6049"/>
+        <location filename="../streaming/session.cpp" line="6086"/>
         <source>Screen size: %1% (largest)</source>
         <translation>ขนาดหน้าจอ: %1% (ใหญ่สุด)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6050"/>
+        <location filename="../streaming/session.cpp" line="6087"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>ขนาดหน้าจอ: %1% (เล็กสุด)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6051"/>
+        <location filename="../streaming/session.cpp" line="6088"/>
         <source>Screen size: %1%</source>
         <translation>ขนาดหน้าจอ: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6507"/>
+        <location filename="../streaming/session.cpp" line="6638"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>ไม่สามารถเริ่ม VR บนเฮดเซ็ตนี้ได้ (%1) ตรวจสอบให้แน่ใจว่า SteamVR กำลังทำงานอยู่ แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6516"/>
+        <location filename="../streaming/session.cpp" line="6647"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>VR runtime ของเฮดเซ็ตไม่ตอบสนองทันเวลา ตรวจสอบให้แน่ใจว่า SteamVR กำลังทำงานอยู่ แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6872"/>
+        <location filename="../streaming/session.cpp" line="7052"/>
         <source>Failed to launch via relay proxy</source>
         <translation>ไม่สามารถเปิดผ่านพร็อกซีรีเลย์ได้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7292"/>
+        <location filename="../streaming/session.cpp" line="7491"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 ไม่ได้เริ่มเซสชัน VR ตรวจสอบให้แน่ใจว่าเปิดใช้ PCVR บนโฮสต์แล้ว แล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7304"/>
-        <location filename="../streaming/session.cpp" line="7311"/>
+        <location filename="../streaming/session.cpp" line="7503"/>
+        <location filename="../streaming/session.cpp" line="7510"/>
         <source>Connection to host failed</source>
         <translation>เชื่อมต่อกับโฮสต์ล้มเหลว</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7341"/>
+        <location filename="../streaming/session.cpp" line="7540"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
@@ -2258,53 +2258,53 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 เริ่มเกมนี้ใน VR จากชุดหูฟัง (Steam Frame หรือ Meta Quest) ด้วย VipleStream หากคุณใช้ชุดหูฟังอยู่แล้ว ให้เปิดรายการแอปของโฮสต์ใหม่อีกครั้ง (รายการอาจไม่เป็นปัจจุบัน) แล้วเลือก &quot;เล่นใน VR&quot;</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8774"/>
+        <location filename="../streaming/session.cpp" line="8985"/>
         <source>Failed to create the streaming window: %1</source>
         <translation>ไม่สามารถสร้างหน้าต่างสตรีม: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9115"/>
+        <location filename="../streaming/session.cpp" line="9326"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>การเร่งความเร็ว VR ด้วย GPU คู่เปิดอยู่ แต่โฮสต์ไม่ได้ระบุเหตุผล (โฮสต์อาจเป็นเวอร์ชันเก่าเกินไป)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9211"/>
+        <location filename="../streaming/session.cpp" line="9422"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>เมื่อคุณตอบกล่องโต้ตอบของ Steam แล้ว จะกลับสู่ VR โดยอัตโนมัติ หากต้องการยกเลิก ให้จบการสตรีมนี้</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9425"/>
+        <location filename="../streaming/session.cpp" line="9636"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>พวงมาลัย: ปิด (อนาล็อกซ้ายใช้เลี้ยว)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9426"/>
+        <location filename="../streaming/session.cpp" line="9637"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>พวงมาลัย: เปิด - หมุนคอนโทรลเลอร์ทั้งสองข้างเหมือนพวงมาลัย</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9427"/>
+        <location filename="../streaming/session.cpp" line="9638"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>พวงมาลัย: เปิด (ทำงานใน โหมดคอนโทรลเลอร์ Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9447"/>
+        <location filename="../streaming/session.cpp" line="9658"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>โหมดคอนโทรลเลอร์ Xbox: เปิด (กดปุ่มเมนูทั้งสองข้างค้างไว้เพื่อสลับกลับ)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9448"/>
+        <location filename="../streaming/session.cpp" line="9659"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>โหมดคอนโทรลเลอร์ Xbox: ปิด (ตัวชี้เลเซอร์)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9714"/>
+        <location filename="../streaming/session.cpp" line="9925"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>ไม่สามารถเริ่มการถอดรหัสวิดีโอ โปรดตรวจสอบการตั้งค่าการสตรีมแล้วลองใหม่</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9611"/>
-        <location filename="../streaming/session.cpp" line="9709"/>
+        <location filename="../streaming/session.cpp" line="9822"/>
+        <location filename="../streaming/session.cpp" line="9920"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>ตัวถอดรหัสวิดีโอแบบฮาร์ดแวร์ไม่สามารถจัดสรรหน่วยความจำได้ โปรดรีสตาร์ทอุปกรณ์นี้แล้วลองอีกครั้ง</translation>
     </message>
@@ -2932,8 +2932,8 @@ Direct3D 11: ล็อกไว้ที่ D3D11VA อย่างชัดเ�
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="602"/>
-        <source>Shows the codec, frame rate, resolution, foveation, graphics cards and connection at the upper left of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.</source>
-        <translation>แสดงโคเดค อัตราเฟรม ความละเอียด foveation การ์ดจอ และการเชื่อมต่อที่มุมซ้ายบนของมุมมองระหว่างใช้ VR โหมดอัตโนมัติจะแสดงสองสามวินาทีเมื่อเกมปรากฏและทุกครั้งที่มีบางอย่างเปลี่ยนเอง ในทุกโหมด กดปุ่มเมนูค้างไว้แล้วกดอนาล็อกบนคอนโทรลเลอร์เดียวกัน 1 วินาทีเพื่อแสดงหรือซ่อน</translation>
+        <source>Shows the codec, frame rate, resolution, foveation, graphics cards and connection just below the middle of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.</source>
+        <translation>แสดงโคเดค อัตราเฟรม ความละเอียด foveation การ์ดจอ และการเชื่อมต่อใต้กึ่งกลางมุมมองเล็กน้อยระหว่างใช้ VR โหมดอัตโนมัติจะแสดงสองสามวินาทีเมื่อเกมปรากฏและทุกครั้งที่มีบางอย่างเปลี่ยนเอง ในทุกโหมด กดปุ่มเมนูค้างไว้แล้วกดอนาล็อกบนคอนโทรลเลอร์เดียวกัน 1 วินาทีเพื่อแสดงหรือซ่อน</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="884"/>
@@ -5584,67 +5584,112 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <comment>short for: decoder stalls</comment>
         <translation>ค้าง: %1</translation>
     </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="372"/>
+        <source>Problem</source>
+        <translation>ปัญหา</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="376"/>
+        <source>No frames from the host: check the game on the PC</source>
+        <translation>ไม่มีภาพจากโฮสต์: ตรวจดูเกมบน PC</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="377"/>
+        <source>No frames from the host</source>
+        <translation>ไม่มีภาพจากโฮสต์</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="380"/>
+        <source>Host is busy: lower the game&apos;s graphics quality</source>
+        <translation>โฮสต์โหลดสูง: ลดคุณภาพกราฟิกของเกม</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="381"/>
+        <source>Host busy: lower game quality</source>
+        <translation>โฮสต์โหลดสูง: ลดคุณภาพเกม</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="384"/>
+        <source>Connection is unstable: move closer to the router or use 6 GHz</source>
+        <translation>การเชื่อมต่อไม่เสถียร: เข้าใกล้เราเตอร์หรือใช้ 6 GHz</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="385"/>
+        <source>Unstable connection: get closer or use 6 GHz</source>
+        <translation>การเชื่อมต่อไม่เสถียร: เข้าใกล้ขึ้นหรือใช้ 6 GHz</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="388"/>
+        <source>Headset can&apos;t keep up: lower the render resolution or graphics quality</source>
+        <translation>เฮดเซ็ตโหลดสูง: ลดความละเอียดเรนเดอร์หรือคุณภาพกราฟิก</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="389"/>
+        <source>Headset can&apos;t keep up: lower quality</source>
+        <translation>เฮดเซ็ตโหลดสูง: ลดคุณภาพ</translation>
+    </message>
 </context>
 <context>
     <name>player::PlayerSession</name>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="776"/>
+        <location filename="../streaming/player/playersession.cpp" line="778"/>
         <source>The connection was lost.</source>
         <translation>การเชื่อมต่อขาดหาย</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1145"/>
+        <location filename="../streaming/player/playersession.cpp" line="1148"/>
         <source>Picture format: %1 (detected)</source>
         <translation>รูปแบบภาพ: %1 (ตรวจพบ)</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1146"/>
+        <location filename="../streaming/player/playersession.cpp" line="1149"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
         <translation>รูปแบบภาพ: %1? ไม่แน่ใจ - ปุ่มรูปแบบจะสลับเป็น %2</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1541"/>
+        <location filename="../streaming/player/playersession.cpp" line="1544"/>
         <source>Connection too slow: this video needs about %1 Mbps, receiving %2 Mbps</source>
         <translation>การเชื่อมต่อช้าเกินไป: วิดีโอนี้ต้องใช้ประมาณ %1 Mbps แต่ได้รับ %2 Mbps</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1562"/>
-        <location filename="../streaming/player/playersession.cpp" line="2157"/>
+        <location filename="../streaming/player/playersession.cpp" line="1565"/>
+        <location filename="../streaming/player/playersession.cpp" line="2163"/>
         <source>Buffering %1%</source>
         <translation>กำลังบัฟเฟอร์ %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2105"/>
+        <location filename="../streaming/player/playersession.cpp" line="2111"/>
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
         <translation>การเชื่อมต่อ (%1 Mbps) ช้ากว่าวิดีโอนี้ (%2 Mbps) หยุดชั่วคราวประมาณ %3 นาที แล้วจะเล่นจนจบโดยไม่สะดุด หรือดูต่อไปก็ได้</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2110"/>
+        <location filename="../streaming/player/playersession.cpp" line="2116"/>
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
         <translation>การเชื่อมต่อ (%1 Mbps) ช้ากว่าวิดีโอนี้ (%2 Mbps) หากหยุดชั่วคราวสักพัก จะเล่นได้ประมาณ %3 นาทีโดยไม่สะดุด</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2139"/>
+        <location filename="../streaming/player/playersession.cpp" line="2145"/>
         <source>Buffered enough to play to the end without stopping.</source>
         <translation>บัฟเฟอร์เพียงพอที่จะเล่นจนจบโดยไม่สะดุดแล้ว</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2142"/>
+        <location filename="../streaming/player/playersession.cpp" line="2148"/>
         <source>Buffering so it plays to the end without stopping: about %1 min left</source>
         <translation>กำลังบัฟเฟอร์เพื่อเล่นจนจบโดยไม่สะดุด: เหลือประมาณ %1 นาที</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2149"/>
+        <location filename="../streaming/player/playersession.cpp" line="2155"/>
         <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
         <translation>กำลังบัฟเฟอร์เท่าที่เก็บได้: จากนั้นจะเล่นได้ประมาณ %1 นาทีโดยไม่สะดุด</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2171"/>
+        <location filename="../streaming/player/playersession.cpp" line="2177"/>
         <source>Lowered to %1 Mbps to suit the connection</source>
         <translation>ลดเหลือ %1 Mbps ให้เหมาะกับการเชื่อมต่อ</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2172"/>
+        <location filename="../streaming/player/playersession.cpp" line="2178"/>
         <source>Back to the original quality</source>
         <translation>กลับเป็นคุณภาพต้นฉบับแล้ว</translation>
     </message>

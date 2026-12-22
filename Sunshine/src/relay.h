@@ -55,7 +55,7 @@ namespace relay {
 
   /**
    * Send the exact bytes as a single WebSocket binary frame (opcode 0x2).
-   * Callers must have already built the 24-byte tunnel header + HMAC via
+   * Callers must have already built the tunnel header + HMAC (v1 or v2) via
    * `udp_tunnel::encode_packet` — this function is transport-only.
    *
    * Returns true if the frame was queued for send. Returns false if the

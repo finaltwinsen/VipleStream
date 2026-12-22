@@ -3885,9 +3885,9 @@ not matter). Any other value is reported in the log as an invalid value and the 
             start at all with this server version. One GPU per eye that fails falls back to one GPU within the same launch,
             while this path falls back to SteamVR at the next launch. A game update tries the best mode again. The records are listed on the VR tab, where they can be cleared. The dual-GPU layer `VkLayer_viple_dualgpu.dll` must then be in
             the same `vr` folder; for the session the server registers it as a Vulkan implicit layer limited to that game
-            and removes it afterwards. Each card encodes its own eye, so these sessions always use HEVC (some cards
-            have no AV1 encoder); a client that picked AV1 offers HEVC as well, and HEVC is chosen when one GPU per
-            eye applies.
+            and removes it afterwards. Each card encodes its own eye. These sessions use AV1 when both cards can
+            encode it and the client can decode two AV1 streams at once (from 2.1.68), and HEVC otherwise; a client that
+            picked AV1 offers HEVC as well.
             For development, `force_gpu_pair = 1` in `config\vr\dual-test.conf` of the server installation treats the
             cards as usable even when they are too different in speed.
             @note{Windows only.}
@@ -3915,7 +3915,7 @@ not matter). Any other value is reported in the log as an invalid value and the 
         <td colspan="2">
             Whether VR sessions on one graphics card may use AV1. AV1 is used when the host runs Windows, the graphics
             card that encodes is an NVIDIA card with an AV1 encoder, and the client decodes AV1 in hardware; otherwise
-            the session uses HEVC or H.264. Sessions that use one GPU per eye always use HEVC, a Linux host never
+            the session uses HEVC or H.264. Sessions that use one GPU per eye use AV1 only when both cards can encode it, a Linux host never
             offers AV1 for VR, and flat streams are not affected, whatever this is set to.
             <br><br>
             You normally do not need this option. To use HEVC for VR, choose HEVC as the video codec in the client, or

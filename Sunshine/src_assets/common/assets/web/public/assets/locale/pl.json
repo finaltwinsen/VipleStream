@@ -468,7 +468,7 @@
     "vr_av1_auto": "Automatycznie (domyślnie)",
     "vr_av1_enabled": "Włączone (także dla starszych klientów)",
     "vr_av1_disabled": "Wyłączone (zawsze HEVC)",
-    "vr_av1_desc": "Sesja VR na jednej karcie graficznej jest przesyłana w AV1, gdy karta NVIDIA potrafi kodować AV1, a klient dekodować go sprzętowo; sesje na dwóch kartach zawsze używają HEVC. „Automatycznie” oferuje AV1 tylko klientom od wersji 2.1.28, „Włączone” także starszym. Aby używać HEVC, wybierz HEVC jako kodek wideo w kliencie albo „Wyłączone” tutaj. „Wsparcie AV1” w „Advanced” również musi zezwalać na AV1.",
+    "vr_av1_desc": "Sesja VR na jednej karcie graficznej jest przesyłana w AV1, gdy karta NVIDIA potrafi kodować AV1, a klient dekodować go sprzętowo; sesje na dwóch kartach używają AV1 tylko wtedy, gdy obie karty potrafią go kodować. „Automatycznie” oferuje AV1 tylko klientom od wersji 2.1.28, „Włączone” także starszym. Aby używać HEVC, wybierz HEVC jako kodek wideo w kliencie albo „Wyłączone” tutaj. „Wsparcie AV1” w „Advanced” również musi zezwalać na AV1.",
     "vr_dual_gpu_failures": "Gry, w których akceleracja VR z dwoma kartami graficznymi nie powiodła się (do wyczyszczenia używają jednej karty):",
     "vr_dual_gpu_failure_detail": "{reason} — ostatnio na serwerze {version}, {time}, liczba wystąpień: {count}",
     "vr_dual_gpu_failure_clear": "Wyczyść",

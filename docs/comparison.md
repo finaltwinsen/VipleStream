@@ -16,12 +16,12 @@ How VipleStream compares with Steam's built-in streaming (Steam Link / Remote Pl
 | **Dual-GPU VR acceleration** | ✓ Windows and Linux hosts with two NVIDIA cards: each eye is rendered and encoded on its own card. "Automatic" uses it when the cards are the same model or close in speed, with [any game that can run on two cards](dual_gpu.md); "On" uses two cards of any speed; both go back to one card only when a real problem is detected. 2.1.1+ | — | — |
 | **Streams any app or the whole desktop** | ✓ | ✓ | ✓ |
 | **Internet play without port forwarding or VPN** | ✓ relay + UDP hole punching; Tailscale-aware | ✓ 2D (Remote Play); VR: home network only (no official internet VR) | Needs port forwarding, UPnP or a VPN |
-| **Several network paths at once** | ✓ 2D: one full copy per link on the local network (automatic; Windows host, PC and Steam Frame clients), otherwise MP-QUIC multi-path when "Enable MP-QUIC multipath transport" is on; VR: one full copy per link | ✓ VR: adapter + Wi-Fi | — |
+| **Several network paths at once** | ✓ 2D: one full copy per link on the local network (automatic; Windows host, PC and Steam Frame clients), otherwise MP-QUIC multi-path when "Enable MP-QUIC multipath transport" is on (Windows host); VR: one full copy per link | ✓ VR: adapter + Wi-Fi | — |
 | **Adaptive bitrate** | ✓ delay trend + loss type | ✓ automatic bitrate selection | — (fixed bitrate) |
-| **Frame interpolation** | ✓ 2D: Windows (D3D11 / Vulkan), Linux (Vulkan), Android<br>✓ VR: half-rate stream with the in-between frames synthesized on the headset | 2D: —<br>VR: not stated for streaming (SteamVR has Motion Smoothing; Valve does not say whether it applies when streaming to the Frame) | — |
+| **Frame interpolation** | ✓ 2D, 2x or 3x: Windows (D3D11 / Vulkan), Linux (Vulkan), Android<br>✓ VR: half-rate stream with the in-between frames synthesized on the headset | 2D: —<br>VR: not stated for streaming (SteamVR has Motion Smoothing; Valve does not say whether it applies when streaming to the Frame) | — |
 | **Steam library auto-import, account switching** | ✓ | (native) | Manual app list |
 | **Frame controllers as a gamepad in VR games that ignore VR controllers** | ✓ virtual Xbox 360 pad, chosen from the game's Steam store category, 2.0.68+ | ✓ generic gamepad, SteamVR 2.18+ (Oct 2026); Valve has not said how games are detected | — |
-| **Video player in the headset (files, PC folders, URLs, YouTube; 2D/3D/180°/360°)** | ✓ | No built-in player documented for the Frame (SteamVR Media Player is a PC feature); third-party apps exist | — |
+| **Video player in the headset (files, PC folders, URLs, YouTube; 2D/3D/180°/360°)** | ✓ PC folders with automatic quality on slow connections | No built-in player documented for the Frame (SteamVR Media Player is a PC feature); third-party apps exist | — |
 | **Low-battery warning in the headset while streaming** | ✓ icon + beep at 15 %, 2.0.70+ | No in-VR warning documented; battery % in the dashboard bar | — |
 | **Steam Controller passthrough (native HID)** | ✓ | ✓ | — |
 | **Works with upstream Moonlight / Sunshine** | ✓ | — | ✓ |

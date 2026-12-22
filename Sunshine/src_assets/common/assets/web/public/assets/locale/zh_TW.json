@@ -466,7 +466,7 @@
     "vr_av1_auto": "自動（預設）",
     "vr_av1_enabled": "啟用（舊版用戶端也用）",
     "vr_av1_disabled": "停用（一律 HEVC）",
-    "vr_av1_desc": "用一張顯示卡的 VR 場次，在 NVIDIA 顯示卡能編 AV1、用戶端能用硬體解 AV1 時用 AV1；用兩張卡的場次一律用 HEVC。「自動」只對 2.1.28 起的用戶端提供 AV1，「啟用」連舊版也提供。要改用 HEVC：在用戶端的影像編碼選 HEVC，或這裡選「停用」。「Advanced」的「AV1 支援」也要允許 AV1。",
+    "vr_av1_desc": "用一張顯示卡的 VR 場次，在 NVIDIA 顯示卡能編 AV1、用戶端能用硬體解 AV1 時用 AV1；用兩張卡的場次要兩張都能編 AV1 才會用 AV1。「自動」只對 2.1.28 起的用戶端提供 AV1，「啟用」連舊版也提供。要改用 HEVC：在用戶端的影像編碼選 HEVC，或這裡選「停用」。「Advanced」的「AV1 支援」也要允許 AV1。",
     "vr_dual_gpu_failures": "雙顯卡 VR 加速出錯過的遊戲（清除之前一律用單卡）：",
     "vr_dual_gpu_failure_detail": "{reason}——最近一次在 server {version}、{time}，共 {count} 次",
     "vr_dual_gpu_failure_clear": "清除",

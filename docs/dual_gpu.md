@@ -29,7 +29,7 @@ On the host, the VR page of the web settings has:
 ## What it needs
 
 - **Two NVIDIA cards, each with an HEVC encoder.** "On" accepts any two such cards. For "Automatic" the two also have to suit each other: each needs at least 4 GB of video memory, the two have to be the same model or close in speed (the slower one at least half as fast, counted as CUDA cores × top clock), and each needs a PCIe link of at least 3.0 GB/s (for example PCIe 3.0 x4). The VR page of the host's web settings shows the link of each card and flags a narrower one as possibly slow. An integrated GPU plus one NVIDIA card does not count. A pairing where the first card has Resizable BAR enabled and the second card does not is also supported. If the second card still fills up, what does not fit goes to system memory: slower, but the session keeps both cards.
-- **A VR game started through Steam.** The host picks the video codec: AV1 when both cards can encode it and the headset can decode two AV1 streams at once (2.1.68+), HEVC otherwise.
+- **A VR game started through Steam.** The host picks the video codec: on Windows, AV1 when both cards can encode it and the headset can decode two AV1 streams at once (2.1.68+); HEVC otherwise, and always on Linux.
 - **The Steam Frame** with the 2.1.1 client or newer.
 - **Linux:** what PC VR from a Linux host needs anyway, an NVIDIA card and a signed-in desktop session (see [Install](install.md)). Games run through Steam, Proton included.
 - **Windows:** the game has to run on VipleStream's runtime. That covers OpenVR games, Direct3D 11 games that use OpenXR directly, and games that draw with Vulkan themselves, such as Little Nightmares VR (from 2.1.28 this includes OpenXR games). Games with anti-cheat, games that only use Direct3D 12, and games that ship their own `d3d11.dll` or `dxgi.dll` always run through SteamVR on one card. So does every session if you started SteamVR yourself before it.
@@ -88,7 +88,7 @@ These results are only for reference: the host does not look at them. With "Auto
 |---|---|---|---|
 | Tilt Brush | 327140 | Same as Windows | The picture is right, but both cards draw almost everything, so two cards hardly help (the work split shown in the headset stays low) |
 | Premium Bowling | 898580 | 87 fps on one card, 67 on two | Tested on one card only |
-| Assetto Corsa Competizione | 805550 | 17 fps on two cards | The right eye loses shadows, and it is slower than one card |
+| Assetto Corsa Competizione | 805550 | 17 fps on two cards | Slower than one card (the missing shadows in the right eye are fixed since 2.1.76) |
 | GRIP: Combat Racing | 396900 | About 48 fps on two cards (short test only) | Runs on two cards, but at 36–48 fps it is slower than one card (70) |
 | Half-Life: Alyx | 546560 | Cannot be split, so it goes back to one card, about 25 fps | Not tested on two cards (earlier versions always ran it through SteamVR on one card) |
 | Rise of the Tomb Raider | 391220 | Not tested | The game closes by itself without SteamVR, so the host runs it through SteamVR on one card |

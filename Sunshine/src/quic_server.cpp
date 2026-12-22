@@ -3227,28 +3227,8 @@ namespace quic_server {
       return nullptr;
     };
 
-    // §Q-SESSION-TOKEN（SV-R020）：路徑遷移會換對端位址，舊 client 的 IP key 要跟著更新；
-    // 已綁證明的場次不靠 IP，key 不變（update_ip 只動舊 client 登記）。
-    auto refreshLegacyAddress = [&](picoquic_cnx_t *c) {
-      if (!c) {
-        return;
-      }
-      std::string ipKey, ipRaw;
-      cnxPeerKey(c, ipKey, ipRaw);
-      if (ipKey.empty()) {
-        return;
-      }
-      bool changed = false;
-      {
-        std::lock_guard<std::mutex> lock(listener->_sessionMutex);
-        changed = listener->_sessions.update_ip(c, ipKey) > 0;
-      }
-      if (changed) {
-        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: legacy QUIC connection address changed - "
-                           "IP lookup key updated (peer=" << ipKey << ")";
-      }
-    };
-
+    // §Q-SESSION-TOKEN（SV-R020）：沒有場次證明的舊 client 一直用握手時的 IP 登記，換路徑也不改。stream.cpp 是用開場時的
+    // UDP 對端位址來查的，那個位址不跟著 QUIC 換路徑；改了 key 就查不到還活著的連線，斷線接續整個失效。
     switch (event) {
     case picoquic_callback_ready: {
       BOOST_LOG(info) << "[VIPLE-MPQUIC] Client connection ready";
@@ -3373,7 +3353,6 @@ namespace quic_server {
           session->_activePaths.push_back(stream_id);
         }
       }
-      refreshLegacyAddress(cnx);
       picoquic_set_path_status(cnx, stream_id, picoquic_path_status_backup);
       BOOST_LOG(info) << "[VIPLE-MPQUIC] Path available: id=" << stream_id
                       << " (set to backup, failover-ready)";
@@ -3403,7 +3382,6 @@ namespace quic_server {
         auto &v = session->_activePaths;
         v.erase(std::remove(v.begin(), v.end(), stream_id), v.end());
       }
-      refreshLegacyAddress(cnx);
       BOOST_LOG(info) << "[VIPLE-MPQUIC] Path "
                       << (event == picoquic_callback_path_deleted ? "deleted" : "suspended")
                       << ": id=" << stream_id;

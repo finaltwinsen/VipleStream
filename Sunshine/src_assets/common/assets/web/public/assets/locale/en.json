@@ -466,7 +466,7 @@
     "vr_av1_auto": "Automatic (default)",
     "vr_av1_enabled": "Enabled (also for older clients)",
     "vr_av1_disabled": "Disabled (always HEVC)",
-    "vr_av1_desc": "A VR session on one graphics card streams AV1 when the NVIDIA card can encode AV1 and the client can decode it in hardware; sessions on two cards always use HEVC. Automatic offers AV1 only to clients from version 2.1.28; Enabled also offers it to older ones. To use HEVC instead, choose HEVC as the video codec in the client, or choose Disabled here. AV1 Support under Advanced must also allow AV1.",
+    "vr_av1_desc": "A VR session on one graphics card streams AV1 when the NVIDIA card can encode AV1 and the client can decode it in hardware; sessions on two cards use AV1 only when both cards can encode it. Automatic offers AV1 only to clients from version 2.1.28; Enabled also offers it to older ones. To use HEVC instead, choose HEVC as the video codec in the client, or choose Disabled here. AV1 Support under Advanced must also allow AV1.",
     "vr_dual_gpu_failures": "Games where dual-GPU VR acceleration failed (they use one GPU until cleared):",
     "vr_dual_gpu_failure_detail": "{reason} — last on server {version}, {time}, {count} time(s)",
     "vr_dual_gpu_failure_clear": "Clear",

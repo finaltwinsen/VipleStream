@@ -1402,28 +1402,28 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1577"/>
+        <location filename="../backend/computermanager.cpp" line="1599"/>
         <source>The PIN from the PC didn&apos;t match. Please try again.</source>
         <translation>PIN nesouhlasí s PINem z počítače. Zkuste to prosím znovu.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1591"/>
+        <location filename="../backend/computermanager.cpp" line="1613"/>
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>Nemůžete spárovat počítač, pokud na něm už běží streamování. Vypněte jakékoliv běžící hry nebo restartujte hostitelský počítač, poté můžete zkusit párování znovu.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1566"/>
-        <location filename="../backend/computermanager.cpp" line="1594"/>
+        <location filename="../backend/computermanager.cpp" line="1588"/>
+        <location filename="../backend/computermanager.cpp" line="1616"/>
         <source>Pairing failed. Please try again.</source>
         <translation>Párování selhalo. Zkuste to prosím znovu.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1599"/>
+        <location filename="../backend/computermanager.cpp" line="1621"/>
         <source>Another pairing attempt is already in progress.</source>
         <translation>Již probíhá pokus o párování.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1620"/>
+        <location filename="../backend/computermanager.cpp" line="1642"/>
         <source>GeForce Experience returned error: %1</source>
         <translation>GeForce Experience vrátilo chybu: %1</translation>
     </message>
@@ -1431,7 +1431,7 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1728"/>
+        <location filename="../backend/computermanager.cpp" line="1750"/>
         <source>The running game wasn&apos;t started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>Současně běžící hra nebyla spuštěna tímto počítačem. Musíte hru vypnout na hostitelském počítači ručně, nebo použijte zařízení, které jste použili pro zapnutí této hry.</translation>
     </message>
@@ -1481,27 +1481,27 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2288"/>
+        <location filename="../main.cpp" line="2289"/>
         <source>&amp;Yes</source>
         <translation>&amp;Ano</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2289"/>
+        <location filename="../main.cpp" line="2290"/>
         <source>&amp;No</source>
         <translation>&amp;Ne</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2290"/>
+        <location filename="../main.cpp" line="2291"/>
         <source>OK</source>
         <translation>OK</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2291"/>
+        <location filename="../main.cpp" line="2292"/>
         <source>Help</source>
         <translation>Nápověda</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2292"/>
+        <location filename="../main.cpp" line="2293"/>
         <source>Cancel</source>
         <translation>Zrušit</translation>
     </message>
@@ -1615,263 +1615,263 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="1118"/>
+        <location filename="../streaming/session.cpp" line="1122"/>
         <source>No video received from host.</source>
         <translation>Od hostitele nebylo přijato žádné video.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1119"/>
+        <location filename="../streaming/session.cpp" line="1123"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Zkontrolujte svůj firewall a přesměrování těchto portů: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1124"/>
+        <location filename="../streaming/session.cpp" line="1128"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Vaše připojení k síti není stabilní. Snižte datový tok videa nebo použijte rychlejší připojeni.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1130"/>
+        <location filename="../streaming/session.cpp" line="1134"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>Na vašem hostitelském počítači se něco pokazilo při spouštění streamu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1131"/>
+        <location filename="../streaming/session.cpp" line="1135"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Ujistěte se, že na vašem hostitelském počítači není otevřený žádný obsah s ochranou DRM. Můžete také zkusit restartovat hostitelský počítač.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1136"/>
+        <location filename="../streaming/session.cpp" line="1140"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Hostitelský počítač hlásí fatální chybu při enkódování videa.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1137"/>
+        <location filename="../streaming/session.cpp" line="1141"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Zkuste vypnout HDR, změňte rozlišení streamu nebo změňte rozlišení displeje hostitelského počítače.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1144"/>
+        <location filename="../streaming/session.cpp" line="1148"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Řídicí spojení se serverem bylo přerušeno — možná krátký výpadek sítě nebo je server offline. Později můžete zkusit ve streamování pokračovat (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1153"/>
+        <location filename="../streaming/session.cpp" line="1157"/>
         <source>Connection terminated</source>
         <translation>Připojení ukončeno</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1154"/>
+        <location filename="../streaming/session.cpp" line="1158"/>
         <source>Error code: %1</source>
         <translation>Chybový kód: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1575"/>
+        <location filename="../streaming/session.cpp" line="1602"/>
         <source>This game hasn&apos;t entered VR. If it isn&apos;t still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.</source>
         <translation>Tato hra nevstoupila do VR. Pokud se už nenačítá, ukončete stream (tím se zavře i hra) a otevřete ji z Desktop, abyste odpověděli na její výzvu nebo zapnuli VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3716"/>
+        <location filename="../streaming/session.cpp" line="3753"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>Verze GeForce Experience na %1 není touto verzí Moonlightu podporována. Abyste mohli streamovat z %1, musíte aktualizovat Moonlight na novější verzi.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3722"/>
+        <location filename="../streaming/session.cpp" line="3759"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Vybrali jste režim myši pro vzdálenou plochu, to může způsobit problémy ve hrách.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3726"/>
+        <location filename="../streaming/session.cpp" line="3763"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Vybrali jste, že chcete vynutit softwarové dekódování, to může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3873"/>
+        <location filename="../streaming/session.cpp" line="3910"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Váš hostitelský počítač nepodporuje enkódování HEVC.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3898"/>
+        <location filename="../streaming/session.cpp" line="3935"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Využívá se softwarové dekódování, protože jste vynutili HEVC bez podpory GPU. To může způsobit špatný výkon při streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3774"/>
+        <location filename="../streaming/session.cpp" line="3811"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Software nebo GPU vašeho hostitele nepodporuje enkódování AV1.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3797"/>
+        <location filename="../streaming/session.cpp" line="3834"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Využívá se softwarové dekódování, protože jste vynutili AV1 bez podpory GPU. To může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3945"/>
+        <location filename="../streaming/session.cpp" line="3982"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Váš hostitelský počítač nepodporuje streamování v režimu HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3937"/>
+        <location filename="../streaming/session.cpp" line="3974"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR není s kodekem H.264 podporováno.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3972"/>
+        <location filename="../streaming/session.cpp" line="4009"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>GPU tohoto počítače nepodporuje dekódování AV1 Main10 pro HDR streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3941"/>
+        <location filename="../streaming/session.cpp" line="3978"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>GPU tohoto počítače nepodporuje 10bitové dekódování HEVC ani AV1 pro HDR streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4005"/>
+        <location filename="../streaming/session.cpp" line="4042"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Váš hostitelský a klientský počítač nepodporují stejné video kodeky pro HDR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4113"/>
+        <location filename="../streaming/session.cpp" line="4150"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>Kodek H.264 nepodporuje rozlišení videa nad 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7348"/>
+        <location filename="../streaming/session.cpp" line="7547"/>
         <source>Host returned error: %1</source>
         <translation>Host vrátil chybu: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3917"/>
+        <location filename="../streaming/session.cpp" line="3954"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Využívá se softwarové dekódování, protože jste zvolili vynucené H.264 bez podpory GPU. To může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1528"/>
+        <location filename="../streaming/session.cpp" line="1553"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Hra nepoužívá ovladače VR – přepnuto na režim ovladače Xbox</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1532"/>
+        <location filename="../streaming/session.cpp" line="1557"/>
         <source>Xbox controller mode: on</source>
         <translation>Režim ovladače Xbox: zapnuto</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1536"/>
+        <location filename="../streaming/session.cpp" line="1561"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Režim ovladače Xbox: vypnuto (ovladače VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1540"/>
+        <location filename="../streaming/session.cpp" line="1565"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Režim ovladače Xbox není dostupný: nainstalujte na hostiteli ViGEmBus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1543"/>
+        <location filename="../streaming/session.cpp" line="1568"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Mikrofon není na hostiteli dostupný: zařízení „Steam Streaming Microphone“ od Steamu nebylo nalezeno</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1566"/>
+        <location filename="../streaming/session.cpp" line="1593"/>
         <source>Videos in this game can&apos;t be shown while Dual-GPU VR acceleration is On. To watch them, set Dual-GPU VR acceleration to Auto or Off.</source>
         <translation>Videa v této hře nelze zobrazit, dokud je zrychlení VR se dvěma GPU nastaveno na Zapnuto. Chcete-li je sledovat, nastavte zrychlení VR se dvěma GPU na Automaticky nebo Vypnuto.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1583"/>
+        <location filename="../streaming/session.cpp" line="1611"/>
         <source>Steam on the host is updating this game. The game starts by itself when the update is done.</source>
         <translation>Steam na hostiteli tuto hru aktualizuje. Po dokončení aktualizace se hra sama spustí.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1584"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>Steam on the host is getting this game ready. The game starts by itself when that is done.</source>
         <translation>Steam na hostiteli tuto hru připravuje. Po dokončení se hra sama spustí.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1917"/>
+        <location filename="../streaming/session.cpp" line="1954"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Na %1 používá SteamVR jiný headset (například Steam Link). Odpojte ho a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1919"/>
+        <location filename="../streaming/session.cpp" line="1956"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Na %1 už běží VR hra mimo VipleStream. Ukončete ji a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1921"/>
+        <location filename="../streaming/session.cpp" line="1958"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR na %1 se musí restartovat, ale stále tam běží VR hra. Nejprve hru ukončete (Ukončit hru v seznamu aplikací) a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1924"/>
+        <location filename="../streaming/session.cpp" line="1961"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR na %1 se spustil v nouzovém režimu a zablokoval ovladač VipleStream. Restartujte SteamVR na hostiteli a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1926"/>
+        <location filename="../streaming/session.cpp" line="1963"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR není na %1 nainstalován.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1928"/>
+        <location filename="../streaming/session.cpp" line="1965"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Steam není na %1 přihlášen. Přihlaste se do Steamu na hostiteli (například v režimu plochy) a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1930"/>
+        <location filename="../streaming/session.cpp" line="1967"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Na %1 není nikdo přihlášen do Windows.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1932"/>
+        <location filename="../streaming/session.cpp" line="1969"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 je na přihlašovací nebo zamykací obrazovce Windows. Přihlaste se na hostiteli a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1935"/>
+        <location filename="../streaming/session.cpp" line="1972"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR na %1 se nespustil včas. Zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1943"/>
+        <location filename="../streaming/session.cpp" line="1980"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended.</source>
         <translation>Zrychlení VR se dvěma GPU selhalo na druhé grafické kartě na %1, proto tato relace skončila.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1958"/>
+        <location filename="../streaming/session.cpp" line="1995"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 nemohl spustit VR (chyba %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1999"/>
+        <location filename="../streaming/session.cpp" line="2036"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 nenabízí streamování VR. Je potřeba VipleStream Server 2.0 nebo novější se zapnutým PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2009"/>
-        <location filename="../streaming/session.cpp" line="6867"/>
+        <location filename="../streaming/session.cpp" line="2046"/>
+        <location filename="../streaming/session.cpp" line="7047"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 je dostupný pouze přes relé. Streamování VR vyžaduje přímé připojení.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2776"/>
+        <location filename="../streaming/session.cpp" line="2813"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Nepodařilo se inicializovat video subsystém: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2897"/>
+        <location filename="../streaming/session.cpp" line="2934"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Nepodařilo se vytvořit okno pro test hardwarového dekódování: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3086"/>
+        <location filename="../streaming/session.cpp" line="3123"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Neplatná snímková frekvence streamu (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3665"/>
+        <location filename="../streaming/session.cpp" line="3702"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Nepodařilo se inicializovat video dekodér.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3184"/>
+        <location filename="../streaming/session.cpp" line="3221"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Nepodařilo se vygenerovat šifrovací klíč pro vstup.</translation>
     </message>
@@ -1926,7 +1926,7 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
         <translation>hra použila funkci, kterou druhá grafická karta nedokáže zrcadlit</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1551"/>
+        <location filename="../streaming/session.cpp" line="1576"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Akcelerace VR se dvěma GPU: vypnuto (%1)</translation>
     </message>
@@ -2006,8 +2006,8 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
         <translation>hostitel narazil na problém při použití obou grafických karet</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
-        <location filename="../streaming/session.cpp" line="8955"/>
+        <location filename="../streaming/session.cpp" line="1635"/>
+        <location filename="../streaming/session.cpp" line="9166"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>Zrychlení VR se dvěma GPU je zapnuté, ale tato relace používá jednu GPU: %1</translation>
     </message>
@@ -2022,234 +2022,234 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
         <translation>Hra na %1 se správně neukončila, proto byla ukončena za vás a stream skončil.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1741"/>
+        <location filename="../streaming/session.cpp" line="1776"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: zachováno z předchozí relace</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1743"/>
+        <location filename="../streaming/session.cpp" line="1778"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: hostitel naměřil ztracené snímky</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1745"/>
+        <location filename="../streaming/session.cpp" line="1780"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: hostitel má zase rezervu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1747"/>
+        <location filename="../streaming/session.cpp" line="1782"/>
         <source>auto: already at the minimum</source>
         <translation>auto: už je na minimu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1749"/>
+        <location filename="../streaming/session.cpp" line="1784"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: omezeno nastavenou maximální hodnotou</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1751"/>
+        <location filename="../streaming/session.cpp" line="1786"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: vyšší měřítko se neudrželo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1753"/>
+        <location filename="../streaming/session.cpp" line="1788"/>
         <source>fixed by the host setting</source>
         <translation>pevně nastaveno nastavením hostitele</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1761"/>
+        <location filename="../streaming/session.cpp" line="1796"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Měřítko vykreslení: %1%, nyní; %2%, příště (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1763"/>
+        <location filename="../streaming/session.cpp" line="1798"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Měřítko vykreslení: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1938"/>
+        <location filename="../streaming/session.cpp" line="1975"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam na %1 čeká, až odpovíte na dialog na hostiteli (například licenční smlouvu). Odpovězte na hostiteli a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1948"/>
+        <location filename="../streaming/session.cpp" line="1985"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>Tato hra se nespustila správně s VR runtime VipleStream na %1. Hostitel si to zapamatoval a příště použije kompatibilnější režim. Spusťte hru znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1951"/>
+        <location filename="../streaming/session.cpp" line="1988"/>
         <source>If the game opened on the host but never switched to VR, it may be waiting for input on the host&apos;s desktop (for example a launcher or a menu). Check it in desktop mode, then start the game again.</source>
         <translation>Pokud se hra na hostiteli otevřela, ale nikdy se nepřepnula do VR, možná čeká na vstup na ploše hostitele (například spouštěč nebo nabídka). Zkontrolujte to v režimu plochy a pak hru spusťte znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1955"/>
+        <location filename="../streaming/session.cpp" line="1992"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>Tato hra používá funkce OpenVR, které VR runtime VipleStream na %1 zatím nepodporuje. Podrobnosti najdete ve webovém uživatelském rozhraní hostitele na kartě VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3483"/>
+        <location filename="../streaming/session.cpp" line="3520"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Toto zařízení nemá 8bitový dekodér videa AV1, HEVC ani H.264 pro VR streaming.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3732"/>
+        <location filename="../streaming/session.cpp" line="3769"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Software nebo GPU vašeho hostitele nepodporuje enkódování PyroWave.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3747"/>
+        <location filename="../streaming/session.cpp" line="3784"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>GPU vašeho klienta nepodporuje dekódování PyroWave přes Vulkan 1.3. Použije se HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3764"/>
+        <location filename="../streaming/session.cpp" line="3801"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave potřebuje mnohem vyšší datový tok než ostatní kodeky a je určen pro kabelovou místní síť. Při %1 Mbps bude obraz rozmazaný: zvyšte datový tok alespoň na %2 Mbps, nebo nastavte videokodek na Automaticky.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3927"/>
+        <location filename="../streaming/session.cpp" line="3964"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Váš hostitelský a klientský počítač nepodporují stejné video kodeky. To může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3930"/>
+        <location filename="../streaming/session.cpp" line="3967"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Vaše GPU na klientovi nepodporuje dekódování H.264. To může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3960"/>
+        <location filename="../streaming/session.cpp" line="3997"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>GPU tohoto počítače nepodporuje dekódování PyroWave Main10 pro HDR streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3978"/>
-        <location filename="../streaming/session.cpp" line="3996"/>
+        <location filename="../streaming/session.cpp" line="4015"/>
+        <location filename="../streaming/session.cpp" line="4033"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Používání softwarového dekódování v důsledku volby používat režim HDR bez podpory grafické karty. Může způsobovat špatnou kvalitu streamu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3990"/>
+        <location filename="../streaming/session.cpp" line="4027"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>GPU tohoto počítače nepodporuje dekódování HEVC Main10 pro HDR streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4012"/>
+        <location filename="../streaming/session.cpp" line="4049"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Váš hostitelský počítač nepodporuje streamování YUV 4:4:4.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4020"/>
+        <location filename="../streaming/session.cpp" line="4057"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Váš hostitelský počítač nepodporuje streamování YUV 4:4:4 pro zvolený kodek videa.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4035"/>
+        <location filename="../streaming/session.cpp" line="4072"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Využívá se softwarové dekódování, protože jste vynutili YUV 4:4:4 bez podpory GPU. To může způsobit špatný výkon streamování.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4041"/>
+        <location filename="../streaming/session.cpp" line="4078"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>GPU tohoto počítače nepodporuje dekódování YUV 4:4:4 pro zvolený kodek videa.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4050"/>
+        <location filename="../streaming/session.cpp" line="4087"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>Pro 4K streamování je vyžadováno GeForce Experience 3.0 nebo novější.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4068"/>
+        <location filename="../streaming/session.cpp" line="4105"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Vámi zvolené nastavení prostorového zvuku není podporováno současným zvukovým zařízením.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4074"/>
+        <location filename="../streaming/session.cpp" line="4111"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Nezdařilo se otevřít zvukové zařízení. Během tohoto připojení nebude k dispozici zvuk.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4083"/>
+        <location filename="../streaming/session.cpp" line="4120"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>Zařízení HID nereaguje (%1). Vstup z gamepadu a předávání Steam Controlleru jsou pro tuto relaci vypnuty. Odpojte a znovu připojte zařízení a poté stream spusťte znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4087"/>
+        <location filename="../streaming/session.cpp" line="4124"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Připojený gamepad nemá žádné mapování a není použitelný. Navštivte nápovědu Moonlightu pro pomoc s řešením.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4109"/>
+        <location filename="../streaming/session.cpp" line="4146"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>GPU vašeho hostitelského počítače nepodporuje stremování v rozlišení větším než 4K.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4127"/>
+        <location filename="../streaming/session.cpp" line="4164"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Zvolili jste vynucené hardwarové dekódování, které ale nelze vynutit, protože na GPU tohoto počítače chybí hardwarova podpora dekódování tohoto kodeku.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4130"/>
+        <location filename="../streaming/session.cpp" line="4167"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Váš výběr kodeku a vynucení hardwarového dekódování nejsou kompatibilní. GPU tohoto počítače nepodporuje dekódování vámi zvoleného kodeku.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5802"/>
+        <location filename="../streaming/session.cpp" line="5839"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Běhové prostředí XR %1 po spuštění relace VR, proto byl stream ukončen.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5803"/>
+        <location filename="../streaming/session.cpp" line="5840"/>
         <source>exited</source>
         <translation>se ukončilo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5803"/>
+        <location filename="../streaming/session.cpp" line="5840"/>
         <source>stopped responding or was lost</source>
         <translation>přestalo reagovat nebo bylo ztraceno</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6049"/>
+        <location filename="../streaming/session.cpp" line="6086"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Velikost obrazovky: %1% (největší)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6050"/>
+        <location filename="../streaming/session.cpp" line="6087"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Velikost obrazovky: %1% (nejmenší)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6051"/>
+        <location filename="../streaming/session.cpp" line="6088"/>
         <source>Screen size: %1%</source>
         <translation>Velikost obrazovky: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6507"/>
+        <location filename="../streaming/session.cpp" line="6638"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Na tomto headsetu nelze spustit VR (%1). Ujistěte se, že běží SteamVR, a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6516"/>
+        <location filename="../streaming/session.cpp" line="6647"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Běhové prostředí VR headsetu neodpovědělo včas. Ujistěte se, že běží SteamVR, a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6872"/>
+        <location filename="../streaming/session.cpp" line="7052"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Spuštění přes proxy relé selhalo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7292"/>
+        <location filename="../streaming/session.cpp" line="7491"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 nespustil relaci VR. Ujistěte se, že je na hostiteli zapnuto PCVR, a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7304"/>
-        <location filename="../streaming/session.cpp" line="7311"/>
+        <location filename="../streaming/session.cpp" line="7503"/>
+        <location filename="../streaming/session.cpp" line="7510"/>
         <source>Connection to host failed</source>
         <translation>Připojení k hostiteli selhalo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7341"/>
+        <location filename="../streaming/session.cpp" line="7540"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
@@ -2258,53 +2258,53 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 Spusťte ji ve VR z headsetu (Steam Frame nebo Meta Quest) pomocí VipleStream. Pokud jste v headsetu, znovu otevřete seznam aplikací hostitele (může být zastaralý) a zvolte „Přehrát ve VR“.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8774"/>
+        <location filename="../streaming/session.cpp" line="8985"/>
         <source>Failed to create the streaming window: %1</source>
         <translation>Nepodařilo se vytvořit okno pro streamování: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9115"/>
+        <location filename="../streaming/session.cpp" line="9326"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>Zrychlení VR se dvěma GPU je zapnuté, ale hostitel neuvedl důvod (hostitel může být příliš starý)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9211"/>
+        <location filename="../streaming/session.cpp" line="9422"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Po odpovědi na dialog Steam se automaticky vrátíte do VR. Pro zrušení ukončete tento stream.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9425"/>
+        <location filename="../streaming/session.cpp" line="9636"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Volant: vypnuto (zatáčí levá páčka)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9426"/>
+        <location filename="../streaming/session.cpp" line="9637"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Volant: zapnuto - otáčejte oběma ovladači jako volantem</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9427"/>
+        <location filename="../streaming/session.cpp" line="9638"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Volant: zapnuto (funguje v: Režim ovladače Xbox)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9447"/>
+        <location filename="../streaming/session.cpp" line="9658"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Režim ovladače Xbox: zapnuto (pro návrat podržte obě tlačítka menu)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9448"/>
+        <location filename="../streaming/session.cpp" line="9659"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Režim ovladače Xbox: vypnuto (laserové ukazovátko)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9714"/>
+        <location filename="../streaming/session.cpp" line="9925"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Nezdařilo se inicializovat dekodér videa. Prosím zkontrolujte nastavení streamování a zkuste to znovu.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9611"/>
-        <location filename="../streaming/session.cpp" line="9709"/>
+        <location filename="../streaming/session.cpp" line="9822"/>
+        <location filename="../streaming/session.cpp" line="9920"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Hardwarový dekodér videa nemohl přidělit paměť. Restartujte toto zařízení a zkuste to znovu.</translation>
     </message>
@@ -2932,8 +2932,8 @@ Direct3D 11: pevně nastaví D3D11VA, modul interpolace snímků lze zvolit Gene
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="602"/>
-        <source>Shows the codec, frame rate, resolution, foveation, graphics cards and connection at the upper left of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.</source>
-        <translation>Během VR zobrazuje vlevo nahoře v zorném poli kodek, snímkovou frekvenci, rozlišení, foveaci, grafické karty a připojení. Automaticky jej zobrazí na několik sekund, když se objeví hra, a vždy, když se něco samo změní. V každém režimu jej zobrazíte nebo skryjete tak, že na stejném ovladači podržíte Menu a na 1 sekundu stisknete páčku.</translation>
+        <source>Shows the codec, frame rate, resolution, foveation, graphics cards and connection just below the middle of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.</source>
+        <translation>Během VR zobrazuje těsně pod středem zorného pole kodek, snímkovou frekvenci, rozlišení, foveaci, grafické karty a připojení. Automaticky jej zobrazí na několik sekund, když se objeví hra, a vždy, když se něco samo změní. V každém režimu jej zobrazíte nebo skryjete tak, že na stejném ovladači podržíte Menu a na 1 sekundu stisknete páčku.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="884"/>
@@ -5584,67 +5584,112 @@ Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</t
         <comment>short for: decoder stalls</comment>
         <translation>zas.: %1</translation>
     </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="372"/>
+        <source>Problem</source>
+        <translation>Problém</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="376"/>
+        <source>No frames from the host: check the game on the PC</source>
+        <translation>Hostitel neposílá snímky: zkontrolujte hru na PC</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="377"/>
+        <source>No frames from the host</source>
+        <translation>Hostitel neposílá snímky</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="380"/>
+        <source>Host is busy: lower the game&apos;s graphics quality</source>
+        <translation>Hostitel je přetížen: snižte kvalitu grafiky hry</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="381"/>
+        <source>Host busy: lower game quality</source>
+        <translation>Hostitel přetížen: snižte grafiku</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="384"/>
+        <source>Connection is unstable: move closer to the router or use 6 GHz</source>
+        <translation>Nestabilní připojení: jděte blíž k routeru nebo použijte 6 GHz</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="385"/>
+        <source>Unstable connection: get closer or use 6 GHz</source>
+        <translation>Nestabilní připojení: jděte blíž nebo 6 GHz</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="388"/>
+        <source>Headset can&apos;t keep up: lower the render resolution or graphics quality</source>
+        <translation>Headset nestíhá: snižte rozlišení vykreslování nebo kvalitu grafiky</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="389"/>
+        <source>Headset can&apos;t keep up: lower quality</source>
+        <translation>Headset nestíhá: snižte kvalitu</translation>
+    </message>
 </context>
 <context>
     <name>player::PlayerSession</name>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="776"/>
+        <location filename="../streaming/player/playersession.cpp" line="778"/>
         <source>The connection was lost.</source>
         <translation>Připojení bylo ztraceno.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1145"/>
+        <location filename="../streaming/player/playersession.cpp" line="1148"/>
         <source>Picture format: %1 (detected)</source>
         <translation>Formát obrazu: %1 (zjištěno)</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1146"/>
+        <location filename="../streaming/player/playersession.cpp" line="1149"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
         <translation>Formát obrazu: %1? Nejisté – tlačítko Formát přepne na %2</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1541"/>
+        <location filename="../streaming/player/playersession.cpp" line="1544"/>
         <source>Connection too slow: this video needs about %1 Mbps, receiving %2 Mbps</source>
         <translation>Připojení je příliš pomalé: toto video potřebuje asi %1 Mbps, přijímá se %2 Mbps</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1562"/>
-        <location filename="../streaming/player/playersession.cpp" line="2157"/>
+        <location filename="../streaming/player/playersession.cpp" line="1565"/>
+        <location filename="../streaming/player/playersession.cpp" line="2163"/>
         <source>Buffering %1%</source>
         <translation>Načítání do vyrovnávací paměti %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2105"/>
+        <location filename="../streaming/player/playersession.cpp" line="2111"/>
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
         <translation>Připojení (%1 Mbps) je pomalejší než toto video (%2 Mbps). Pozastavte ho asi na %3 min a přehraje se až do konce bez zastavení, nebo sledujte dál.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2110"/>
+        <location filename="../streaming/player/playersession.cpp" line="2116"/>
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
         <translation>Připojení (%1 Mbps) je pomalejší než toto video (%2 Mbps). Když ho na chvíli pozastavíte, přehraje se asi %3 min bez zastavení.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2139"/>
+        <location filename="../streaming/player/playersession.cpp" line="2145"/>
         <source>Buffered enough to play to the end without stopping.</source>
         <translation>Načteno dost na přehrání až do konce bez zastavení.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2142"/>
+        <location filename="../streaming/player/playersession.cpp" line="2148"/>
         <source>Buffering so it plays to the end without stopping: about %1 min left</source>
         <translation>Načítání pro přehrání až do konce bez zastavení: zbývá asi %1 min</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2149"/>
+        <location filename="../streaming/player/playersession.cpp" line="2155"/>
         <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
         <translation>Načítání, kolik se vejde: potom se přehraje asi %1 min bez zastavení</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2171"/>
+        <location filename="../streaming/player/playersession.cpp" line="2177"/>
         <source>Lowered to %1 Mbps to suit the connection</source>
         <translation>Sníženo na %1 Mbps podle připojení</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2172"/>
+        <location filename="../streaming/player/playersession.cpp" line="2178"/>
         <source>Back to the original quality</source>
         <translation>Zpět na původní kvalitu</translation>
     </message>

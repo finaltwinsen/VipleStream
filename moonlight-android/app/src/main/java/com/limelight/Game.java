@@ -950,6 +950,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // If the user requested frame pacing using a capped FPS, we will need to change our
         // desired FPS setting here in accordance with the active display refresh rate.
         int roundedRefreshRate = Math.round(displayRefreshRate);
+        float rememberedUncappedHz = 0f;  // 套用了上次記下的上限時，沒套之前的更新率
         // §DISP-RATE-WATCH：之前的場次看過這台螢幕在串流中被系統壓得比開場讀到的低（小米平板 144 Hz 面板實際 120），
         // 照那次的值算；不然補幀輸出比螢幕快，一部分影像被丟而跳格。外接螢幕與 VR 模擬不套。
         if (!vrEmulate && !externalDisplayActive) {
@@ -958,6 +959,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (capHz > 0 && capHz < roundedRefreshRate) {
                 LimeLog.info("[VIPLE-REFRESH] an earlier stream saw this display held at " + capHz + " Hz (panel "
                         + panelHz + " Hz): using " + capHz + " Hz instead of " + roundedRefreshRate);
+                rememberedUncappedHz = roundedRefreshRate;
                 roundedRefreshRate = capHz;
             }
         }
@@ -1072,6 +1074,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // §DISP-RATE-WATCH：串流中螢幕實際更新率比這裡算的輸出低就請主機降幀率。使用者刻意選了比螢幕快的幀率
         // （不補幀、fps 高過螢幕，upstream 用來壓延遲的做法）就不管。
         if (!vrEmulate && !externalDisplayActive) {
+            decoderRenderer.setRememberedCapProbe(getWindowManager().getDefaultDisplay(), rememberedUncappedHz);
             int plannedOutput = prefConfig.enableFruc ? frucOutputFps : chosenFrameRate;
             if (plannedOutput > 0 && plannedOutput <= roundedRefreshRate + 3) {
                 // §FRUC-SRV-3X：倍率一起交給 DisplayRateWatch，三倍時輸出是主機幀率 × 3。

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>    <!-- FRUC Settings (preferences.xml) -->
-    <string name="title_enable_fruc">تێکچنینی فرەیم (FRUC 2×)</string>
+    <string name="title_enable_fruc">تێکچنینی فرەیم (FRUC)</string>
     <string name="summary_enable_fruc">ڕێژەی فرەیمی پیشاندراو دووبەر دەکات بە تێکچوون لە نێوان فرەیمەکانی سێرڤەر لەسەر ئامێرەکە. هەمان نەرمی بە نیوەی پانی باند. کەمێک دواکەوتن زیاد دەکات.\n\nپێشنیار دەکرێت: FPSی هۆست لە نیوەی ڕێژەی نوێکردنەوەی پەردەکەت دابنێ (نموونە 45 بۆ 90 Hz، 60 بۆ 120 Hz).</string>
     <string name="title_fruc_quality">پێش‌ڕێکخستنی کوالێتی FRUC</string>
     <string name="summary_fruc_quality">هاوسەنگی لە نێوان وردی شوێنکەوتنی جوڵە و باری GPU. بنەڕەت: هاوسەنگ.</string>
@@ -570,4 +570,45 @@
     <string name="vr_openxr_session_failed_detail">دەستپێکردنی دانیشتنی OpenXR سەرکەوتوو نەبوو: %1$s</string>
     <string name="title_checkbox_design_bold">سەردێڕی گەورە</string>
     <string name="summary_checkbox_design_bold">سەردێڕی گەورەتر لە پەڕەی سەرەکی و ژمارەی گەورەتر بۆ هەر بڕگەیەک بەکاردەهێنێت. لە کاتی کوژانەوەدا شێوازێکی سادەتر دەبێت. لە کردنەوەی داهاتووی پەڕەکەدا کاریگەر دەبێت.</string>
+    <string name="perf_overlay_fruc_mode_server">بە یارمەتیی هۆست %1$s</string>
+    <string name="perf_overlay_fruc_mode_generic">گشتی %1$s</string>
+    <string name="title_fruc_server_triple">تێکچنینی فرەیمی سێ هێندە</string>
+    <string name="summary_fruc_server_triple">هۆست سێیەکی ڕێژەی فرەیم دەنێرێت و بۆ هەر فرەیمێکی ڕاستەقینە دوو فرەیم دروست دەکرێن. لە خوار 90 FPS خۆکارانە دوو هێندە بەکاردێت.</string>
+    <string name="vr_notice_pad_on_auto">ئەم یارییە کۆنترۆڵەری VR بەکارنایەنێت - گۆڕدرا بۆ دۆخی دەستەی Xbox</string>
+    <string name="vr_notice_pad_on_manual">دۆخی دەستەی Xbox: چالاک</string>
+    <string name="vr_notice_pad_off_manual">دۆخی دەستەی Xbox: ناچالاک (کۆنترۆڵەری VR)</string>
+    <string name="vr_notice_pad_unavailable">دۆخی دەستەی Xbox بەردەست نییە: ViGEmBus لەسەر هۆست دابمەزرێنە</string>
+    <string name="vr_notice_mic_unavailable">مایکرۆفۆن لەسەر هۆست بەردەست نییە: ئامێری \"Steam Streaming Microphone\"ی Steam نەدۆزرایەوە</string>
+    <string name="vr_notice_dual_gpu_degraded">خێراکردنی VR بە دوو GPU: ناچالاک کرا (%1$s)</string>
+    <string name="vr_notice_dual_gpu_unavailable">خێراکردنی VR بە دوو GPU چالاکە، بەڵام ئەم دانیشتنە یەک GPU بەکاردەهێنێت: %1$s</string>
+    <string name="vr_notice_dual_stopped_used_feature">یارییەکە تایبەتمەندییەکی بەکارهێنا کە کارتی گرافیکی دووەم ناتوانێت دووبارەی بکاتەوە</string>
+    <string name="vr_notice_dual_stopped_memory_address">هەردوو کارتی گرافیک ناونیشانی بیرگەی جیاواز بەکاردەهێنن</string>
+    <string name="vr_notice_dual_stopped_stereo_unknown">هۆست نەیتوانی هەردوو چاوی یارییەکە لێک جیا بکاتەوە</string>
+    <string name="vr_notice_dual_stopped_pictures_differ">هەردوو کارتی گرافیک وێنەی جیاوازیان کێشا</string>
+    <string name="vr_notice_dual_stopped_test_injection">تێکردنی تاقیکاری</string>
+    <string name="vr_notice_dual_stopped_capture_unreachable">هۆست نەیتوانی وێنەکان لە هەردوو کارتی گرافیکەکە کۆبکاتەوە</string>
+    <string name="vr_notice_dual_stopped_second_oom">بیرگەی کارتی گرافیکی دووەم تەواو بوو</string>
+    <string name="vr_notice_dual_stopped_second_error">کارتی گرافیکی دووەم هەڵەیەکی ڕاپۆرت کرد</string>
+    <string name="vr_notice_dual_stopped_second_hung">کارتی گرافیکی دووەم وەستا لە وەڵامدانەوە</string>
+    <string name="vr_notice_dual_stopped_relaunch_one_gpu">لەگەڵ ئەم یارییە کار نەکرد؛ یارییەکە بە یەک کارتی گرافیک دووبارە دەستپێدەکرێتەوە</string>
+    <string name="vr_notice_dual_stopped_second_gpu">کارتی گرافیکی دووەم تووشی هەڵە بوو؛ یارییەکە بە یەک کارتی گرافیک دووبارە دەستپێدەکرێتەوە</string>
+    <string name="vr_notice_dual_stopped_no_picture">بە دوو کارتی گرافیک هیچ وێنەیەک نەبوو؛ یارییەکە بە یەک کارتی گرافیک دووبارە دەستپێدەکرێتەوە</string>
+    <string name="vr_notice_dual_stopped_unknown">هۆست لە کاتی بەکارهێنانی هەردوو کارتی گرافیکدا تووشی کێشە بوو</string>
+    <string name="vr_notice_dual_unavail_disabled">لەسەر هۆست ناچالاکە</string>
+    <string name="vr_notice_dual_unavail_no_second_gpu">هۆست کارتێکی گرافیکی دووەمی NVIDIAی نییە کە بەکاربێت</string>
+    <string name="vr_notice_dual_unavail_game_unsupported">ئەم یارییە پشتگیری ناکرێت</string>
+    <string name="vr_notice_dual_unavail_failed_before">ئەم یارییە پێشتر سەرکەوتوو نەبووە (لە تابی VR ی هۆست پاکی بکەرەوە)</string>
+    <string name="vr_notice_dual_unavail_host_condition">لەم دانیشتنەدا مەرجەکانی هۆست جێبەجێ نەکراون</string>
+    <string name="vr_notice_dual_unavail_close_steamvr">SteamVR بە دەستی لەسەر هۆست کرایەوە؛ لەوێ دایبخە، پاشان یارییەکە دووبارە دەستپێبکەرەوە</string>
+    <string name="vr_notice_dual_unavail_anticheat">یارییەکە دژە-فێڵ بەکاردەهێنێت، بۆیە ئەو فایلانەی پێویستن بۆی زیاد ناکرێن</string>
+    <string name="vr_notice_dual_unavail_graphics_api">لەگەڵ ئەو شێوازەی ئەم یارییە گرافیکەکەی پێ دەکێشێت کار ناکات (بۆ نموونە تەنها Direct3D 12)</string>
+    <string name="vr_notice_dual_unavail_pair">هەردوو کارتی گرافیک باش لەگەڵ یەک ناگونجێن</string>
+    <string name="vr_notice_dual_unavail_client_decoder">ئەم ئامێرە ناتوانێت دوو پەخشی HEVC دیکۆد بکات، یان ڕێکخستنی کۆدێکی ڤیدیۆ ڕێگە بە HEVC نادات</string>
+    <string name="vr_notice_dual_unavail_client_off">لە ڕێکخستنەکانی ئەم ئامێرەدا ناچالاک کراوە</string>
+    <string name="vr_notice_dual_unavail_unknown">لەسەر هۆست بەردەست نییە</string>
+    <string name="vr_notice_game_video_blank">ڤیدیۆکانی ئەم یارییە ناتوانرێن پیشان بدرێن تا خێراکردنی VR بە دوو GPU لەسەر «چالاک» بێت. بۆ سەیرکردنیان، خێراکردنی VR بە دوو GPU بگۆڕە بۆ «خۆکار» یان «ناچالاک».</string>
+    <string name="vr_notice_game_not_in_vr">ئەم یارییە هێشتا نەچووەتە VR. ئەگەر لە بارکردندا نییە، کۆتایی بە پەخش بهێنە (یارییەکەش دادەخرێت)، پاشان لە Desktop بیکەرەوە بۆ وەڵامدانەوەی پرسیارەکەی یان چالاککردنی VR.</string>
+    <string name="vr_notice_steam_busy_updating">Steam لەسەر هۆست ئەم یارییە نوێ دەکاتەوە. یارییەکە خۆی دەست پێ دەکات کاتێک نوێکردنەوەکە تەواو دەبێت.</string>
+    <string name="vr_notice_steam_busy_ready">Steam لەسەر هۆست ئەم یارییە ئامادە دەکات. یارییەکە خۆی دەست پێ دەکات کاتێک ئەمە تەواو دەبێت.</string>
+    <string name="vr_notice_unknown">هۆست ئاگادارییەکی ناردووە کە ئەم وەشانەی بەرنامەکە لێی تێناگات. بۆ بینینی، بەرنامەکە نوێ بکەرەوە.</string>
 </resources>

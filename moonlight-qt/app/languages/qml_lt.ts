@@ -1402,28 +1402,28 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1577"/>
+        <location filename="../backend/computermanager.cpp" line="1599"/>
         <source>The PIN from the PC didn&apos;t match. Please try again.</source>
         <translation>PIN kodas iš kompiuterio nesutapo. Bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1591"/>
+        <location filename="../backend/computermanager.cpp" line="1613"/>
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>Negalite susieti, kol praeita sesija vis dar įjungta host kompiuteryje. Išeikite iš visų žaidimų ar paleiskitė kompiuterį iš naujo, po to bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1566"/>
-        <location filename="../backend/computermanager.cpp" line="1594"/>
+        <location filename="../backend/computermanager.cpp" line="1588"/>
+        <location filename="../backend/computermanager.cpp" line="1616"/>
         <source>Pairing failed. Please try again.</source>
         <translation>Susiejimas nepavyko. Prašome pabandyti dar kartą.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1599"/>
+        <location filename="../backend/computermanager.cpp" line="1621"/>
         <source>Another pairing attempt is already in progress.</source>
         <translation>Jau vyksta kitas susiejimas.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1620"/>
+        <location filename="../backend/computermanager.cpp" line="1642"/>
         <source>GeForce Experience returned error: %1</source>
         <translation>GeForce Experience klaida: %1</translation>
     </message>
@@ -1431,7 +1431,7 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1728"/>
+        <location filename="../backend/computermanager.cpp" line="1750"/>
         <source>The running game wasn&apos;t started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>Žaidimas nebuvo paleistas šituo kompiuteriu. Turite išeiti iš žaidimo rankiniu būdų arba naudojant prietaisą, kuris paleido šį žaidimą.</translation>
     </message>
@@ -1481,27 +1481,27 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2288"/>
+        <location filename="../main.cpp" line="2289"/>
         <source>&amp;Yes</source>
         <translation>&amp;Taip</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2289"/>
+        <location filename="../main.cpp" line="2290"/>
         <source>&amp;No</source>
         <translation>&amp;Ne</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2290"/>
+        <location filename="../main.cpp" line="2291"/>
         <source>OK</source>
         <translation>Gerai</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2291"/>
+        <location filename="../main.cpp" line="2292"/>
         <source>Help</source>
         <translation>Pagalba</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2292"/>
+        <location filename="../main.cpp" line="2293"/>
         <source>Cancel</source>
         <translation>Atšaukti</translation>
     </message>
@@ -1615,263 +1615,263 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="1118"/>
+        <location filename="../streaming/session.cpp" line="1122"/>
         <source>No video received from host.</source>
         <translation>Video negautas iš kompiuterio.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1119"/>
+        <location filename="../streaming/session.cpp" line="1123"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>Patikrinkite prievadų persiuntimo taisykles ir Firewall prievadui(ams): %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1124"/>
+        <location filename="../streaming/session.cpp" line="1128"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>Jūsų tinklo ryšys neveikia gerai. Sumažinkite vaizdo kokybę (Bitrate) arba pabandykite greitesnį tinklą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1130"/>
+        <location filename="../streaming/session.cpp" line="1134"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>kažkas nutiko ne taip jūsų host kompiuteryje pradedant transliaciją.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1131"/>
+        <location filename="../streaming/session.cpp" line="1135"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>Įsitikinkite, kad šiuo metu jūsų host kompiuteryje neatidarytas joks DRM apsaugotas tūrinys. Taip pat galite pabandyti paleisti kompiuterį iš naujo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1136"/>
+        <location filename="../streaming/session.cpp" line="1140"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>Host kompiuteris pranešė apie vaizdo kodavimo klaidą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1137"/>
+        <location filename="../streaming/session.cpp" line="1141"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>Pabandykite išjungti HDR režimą, pakeisti transliacijos kokybę arba pagrindinio kompiuterio ekrano skiriamąją gebą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1144"/>
+        <location filename="../streaming/session.cpp" line="1148"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>Nutrūko valdymo ryšys su serveriu — galbūt trumpam dingo tinklas arba serveris neprisijungęs. Vėliau galite bandyti tęsti transliaciją (resume).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1153"/>
+        <location filename="../streaming/session.cpp" line="1157"/>
         <source>Connection terminated</source>
         <translation>Ryšys nutrauktas</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1154"/>
+        <location filename="../streaming/session.cpp" line="1158"/>
         <source>Error code: %1</source>
         <translation>Klaidos kodas: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1575"/>
+        <location filename="../streaming/session.cpp" line="1602"/>
         <source>This game hasn&apos;t entered VR. If it isn&apos;t still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.</source>
         <translation>Šis žaidimas neperėjo į VR. Jei jis nebesikrauna, baikite transliaciją (tai uždarys ir žaidimą), tada atidarykite jį per Desktop, kad atsakytumėte į jo užklausą arba įjungtumėte VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3716"/>
+        <location filename="../streaming/session.cpp" line="3753"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>Jūsų Moonlight nepalaiko %1 GeForce Experience versijos. Norėdami transliuoti iš %1, turite atnaujinti Moonlight.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3722"/>
+        <location filename="../streaming/session.cpp" line="3759"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>Jūsų pasirinkimas įjungti nuotolinio darbastalio pėlę gali sukelti problemų žaidimuose.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3726"/>
+        <location filename="../streaming/session.cpp" line="3763"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>Jūsų pasirinktas priverstinis programinis dekodavimas gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3873"/>
+        <location filename="../streaming/session.cpp" line="3910"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko HEVC kodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3898"/>
+        <location filename="../streaming/session.cpp" line="3935"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį HEVC be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3774"/>
+        <location filename="../streaming/session.cpp" line="3811"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>Pagrindinio kompiuterio programinė įranga arba GPU nepalaiko AV1 kodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3797"/>
+        <location filename="../streaming/session.cpp" line="3834"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį AV1 be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3945"/>
+        <location filename="../streaming/session.cpp" line="3982"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko HDR transliacijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3937"/>
+        <location filename="../streaming/session.cpp" line="3974"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>Naudojant H.264 kodeką HDR nepalaikomas.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3972"/>
+        <location filename="../streaming/session.cpp" line="4009"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko AV1 Main10 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3941"/>
+        <location filename="../streaming/session.cpp" line="3978"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko 10 bitų HEVC ar AV1 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4005"/>
+        <location filename="../streaming/session.cpp" line="4042"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>Jūsų pagrindinis ir kliento kompiuteriai nepalaiko tų pačių HDR vaizdo kodekų.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4113"/>
+        <location filename="../streaming/session.cpp" line="4150"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>H.264 kodekas nepalaiko didesnės nei 4K raiškos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7348"/>
+        <location filename="../streaming/session.cpp" line="7547"/>
         <source>Host returned error: %1</source>
         <translation>Pagrindinis kompiuteris grąžino klaidą: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3917"/>
+        <location filename="../streaming/session.cpp" line="3954"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį H.264 be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1528"/>
+        <location filename="../streaming/session.cpp" line="1553"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>Šis žaidimas nenaudoja VR valdiklių – perjungta į Xbox valdiklio režimą</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1532"/>
+        <location filename="../streaming/session.cpp" line="1557"/>
         <source>Xbox controller mode: on</source>
         <translation>Xbox valdiklio režimas: įjungtas</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1536"/>
+        <location filename="../streaming/session.cpp" line="1561"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>Xbox valdiklio režimas: išjungtas (VR valdikliai)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1540"/>
+        <location filename="../streaming/session.cpp" line="1565"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>Xbox valdiklio režimas nepasiekiamas: įdiekite ViGEmBus pagrindiniame kompiuteryje</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1543"/>
+        <location filename="../streaming/session.cpp" line="1568"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>Mikrofonas nepasiekiamas pagrindiniame kompiuteryje: „Steam“ įrenginys „Steam Streaming Microphone“ nerastas</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1566"/>
+        <location filename="../streaming/session.cpp" line="1593"/>
         <source>Videos in this game can&apos;t be shown while Dual-GPU VR acceleration is On. To watch them, set Dual-GPU VR acceleration to Auto or Off.</source>
         <translation>Šio žaidimo vaizdo įrašų negalima rodyti, kol dviejų GPU VR spartinimas nustatytas į „Įjungta“. Norėdami juos žiūrėti, nustatykite dviejų GPU VR spartinimą į „Automatiškai“ arba „Išjungta“.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1583"/>
+        <location filename="../streaming/session.cpp" line="1611"/>
         <source>Steam on the host is updating this game. The game starts by itself when the update is done.</source>
         <translation>„Steam“ pagrindiniame kompiuteryje atnaujina šį žaidimą. Žaidimas pats pasileis, kai atnaujinimas bus baigtas.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1584"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>Steam on the host is getting this game ready. The game starts by itself when that is done.</source>
         <translation>„Steam“ pagrindiniame kompiuteryje ruošia šį žaidimą. Žaidimas pats pasileis, kai tai bus baigta.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1917"/>
+        <location filename="../streaming/session.cpp" line="1954"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>Kitas šalmas naudoja SteamVR kompiuteryje %1 (pavyzdžiui, Steam Link). Atjunkite jį ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1919"/>
+        <location filename="../streaming/session.cpp" line="1956"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>Kompiuteryje %1 jau veikia VR žaidimas be VipleStream. Išeikite iš jo ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1921"/>
+        <location filename="../streaming/session.cpp" line="1958"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR kompiuteryje %1 turi būti paleistas iš naujo, bet ten vis dar veikia VR žaidimas. Pirmiausia išeikite iš žaidimo (programėlių sąraše „Išeiti Iš Žaidimo“) ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1924"/>
+        <location filename="../streaming/session.cpp" line="1961"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR kompiuteryje %1 paleistas saugiuoju režimu ir užblokavo VipleStream tvarkyklę. Iš naujo paleiskite SteamVR pagrindiniame kompiuteryje ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1926"/>
+        <location filename="../streaming/session.cpp" line="1963"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>Kompiuteryje %1 neįdiegta SteamVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1928"/>
+        <location filename="../streaming/session.cpp" line="1965"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Kompiuteryje %1 neprisijungta prie Steam. Prisijunkite prie Steam pagrindiniame kompiuteryje (pavyzdžiui, darbalaukio režimu) ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1930"/>
+        <location filename="../streaming/session.cpp" line="1967"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>Kompiuteryje %1 niekas neprisijungęs prie Windows.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1932"/>
+        <location filename="../streaming/session.cpp" line="1969"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 rodo Windows prisijungimo arba užrakinimo ekraną. Prisijunkite pagrindiniame kompiuteryje ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1935"/>
+        <location filename="../streaming/session.cpp" line="1972"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR kompiuteryje %1 laiku nepasileido. Bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1943"/>
+        <location filename="../streaming/session.cpp" line="1980"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended.</source>
         <translation>Dviejų GPU VR spartinimas sutriko antrojoje %1 vaizdo plokštėje, todėl šis seansas baigtas.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1958"/>
+        <location filename="../streaming/session.cpp" line="1995"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 nepavyko paleisti VR (klaida %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1999"/>
+        <location filename="../streaming/session.cpp" line="2036"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 nesiūlo VR transliacijos. Reikia VipleStream Server 2.0 ar naujesnės versijos su įjungtu PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2009"/>
-        <location filename="../streaming/session.cpp" line="6867"/>
+        <location filename="../streaming/session.cpp" line="2046"/>
+        <location filename="../streaming/session.cpp" line="7047"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 pasiekiamas tik per relę. VR transliacijai reikia tiesioginio ryšio.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2776"/>
+        <location filename="../streaming/session.cpp" line="2813"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>Nepavyko inicializuoti vaizdo posistemės: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2897"/>
+        <location filename="../streaming/session.cpp" line="2934"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>Nepavyko sukurti lango aparatinio dekodavimo testui: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3086"/>
+        <location filename="../streaming/session.cpp" line="3123"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>Netinkamas transliacijos kadrų dažnis (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3665"/>
+        <location filename="../streaming/session.cpp" line="3702"/>
         <source>Failed to initialize video decoder.</source>
         <translation>Nepavyko inicializuoti vaizdo dekoderio.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3184"/>
+        <location filename="../streaming/session.cpp" line="3221"/>
         <source>Failed to generate input encryption key.</source>
         <translation>Nepavyko sugeneruoti įvesties šifravimo rakto.</translation>
     </message>
@@ -1926,7 +1926,7 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <translation>žaidimas panaudojo funkciją, kurios antroji vaizdo plokštė negali atkartoti</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1551"/>
+        <location filename="../streaming/session.cpp" line="1576"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>Vienas GPU kiekvienai akiai: išjungta (%1)</translation>
     </message>
@@ -2006,8 +2006,8 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <translation>pagrindiniame kompiuteryje kilo problema naudojant abi vaizdo plokštes</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
-        <location filename="../streaming/session.cpp" line="8955"/>
+        <location filename="../streaming/session.cpp" line="1635"/>
+        <location filename="../streaming/session.cpp" line="9166"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>Dviejų GPU VR spartinimas įjungtas, tačiau ši sesija naudoja vieną GPU: %1</translation>
     </message>
@@ -2022,234 +2022,234 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <translation>Žaidimas kompiuteryje %1 tinkamai neužsidarė, todėl jis buvo uždarytas už jus ir transliacija baigta.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1741"/>
+        <location filename="../streaming/session.cpp" line="1776"/>
         <source>auto: kept from the previous session</source>
         <translation>automatiškai: išlaikyta iš ankstesnės sesijos</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1743"/>
+        <location filename="../streaming/session.cpp" line="1778"/>
         <source>auto: the host measured dropped frames</source>
         <translation>automatiškai: kompiuteris išmatavo praleistus kadrus</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1745"/>
+        <location filename="../streaming/session.cpp" line="1780"/>
         <source>auto: the host had headroom again</source>
         <translation>automatiškai: kompiuteris vėl turi rezervo</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1747"/>
+        <location filename="../streaming/session.cpp" line="1782"/>
         <source>auto: already at the minimum</source>
         <translation>automatiškai: jau minimume</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1749"/>
+        <location filename="../streaming/session.cpp" line="1784"/>
         <source>auto: limited by the configured maximum</source>
         <translation>automatiškai: apribota nustatytu maksimumu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1751"/>
+        <location filename="../streaming/session.cpp" line="1786"/>
         <source>auto: the higher scale did not hold</source>
         <translation>automatiškai: aukštesnis mastelis neišsilaikė</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1753"/>
+        <location filename="../streaming/session.cpp" line="1788"/>
         <source>fixed by the host setting</source>
         <translation>nustatyta kompiuterio nustatymu</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1761"/>
+        <location filename="../streaming/session.cpp" line="1796"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>Atvaizdavimo mastelis: dabar %1%, kitą kartą %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1763"/>
+        <location filename="../streaming/session.cpp" line="1798"/>
         <source>Render scale: %1% (%2)</source>
         <translation>Atvaizdavimo mastelis: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1938"/>
+        <location filename="../streaming/session.cpp" line="1975"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam kompiuteryje %1 laukia, kol atsakysite į dialogo langą pagrindiniame kompiuteryje (pavyzdžiui, licencijos sutartį). Atsakykite pagrindiniame kompiuteryje ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1948"/>
+        <location filename="../streaming/session.cpp" line="1985"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>Šis žaidimas tinkamai nepaleistas naudojant VipleStream VR vykdymo aplinką %1. Pagrindinis kompiuteris tai įsiminė ir kitą kartą naudos suderinamesnį režimą. Paleiskite žaidimą dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1951"/>
+        <location filename="../streaming/session.cpp" line="1988"/>
         <source>If the game opened on the host but never switched to VR, it may be waiting for input on the host&apos;s desktop (for example a launcher or a menu). Check it in desktop mode, then start the game again.</source>
         <translation>Jei žaidimas atsidarė pagrindiniame kompiuteryje, bet taip ir neperėjo į VR, jis gali laukti veiksmo pagrindinio kompiuterio darbalaukyje (pavyzdžiui, paleidimo programoje ar meniu). Patikrinkite tai darbalaukio režimu, tada paleiskite žaidimą iš naujo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1955"/>
+        <location filename="../streaming/session.cpp" line="1992"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>Šis žaidimas naudoja OpenVR funkcijas, kurių VipleStream VR vykdymo aplinka %1 dar nepalaiko. Išsami informacija pateikta pagrindinio kompiuterio žiniatinklio sąsajoje, VR skirtuke.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3483"/>
+        <location filename="../streaming/session.cpp" line="3520"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>Šis įrenginys neturi 8 bitų AV1, HEVC ar H.264 vaizdo dekoderio VR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3732"/>
+        <location filename="../streaming/session.cpp" line="3769"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>Pagrindinio kompiuterio programinė įranga arba GPU nepalaiko PyroWave kodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3747"/>
+        <location filename="../streaming/session.cpp" line="3784"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>Jūsų kliento GPU nepalaiko PyroWave dekodavimo per Vulkan 1.3. Naudojamas HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3764"/>
+        <location filename="../streaming/session.cpp" line="3801"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave reikia daug didesnės bitų spartos nei kitiems kodekams ir jis skirtas laidiniam vietiniam tinklui. Esant %1 Mbps, vaizdas bus neryškus: padidinkite bitų spartą bent iki %2 Mbps arba nustatykite vaizdo kodeką į „Automatinis“.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3927"/>
+        <location filename="../streaming/session.cpp" line="3964"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>Jūsų pagrindinis ir kliento kompiuteriai nepalaiko tų pačių vaizdo kodekų. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3930"/>
+        <location filename="../streaming/session.cpp" line="3967"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>Kliento GPU nepalaiko H.264 dekodavimo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3960"/>
+        <location filename="../streaming/session.cpp" line="3997"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko PyroWave Main10 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3978"/>
-        <location filename="../streaming/session.cpp" line="3996"/>
+        <location filename="../streaming/session.cpp" line="4015"/>
+        <location filename="../streaming/session.cpp" line="4033"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį HDR be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3990"/>
+        <location filename="../streaming/session.cpp" line="4027"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>Šio kompiuterio GPU nepalaiko HEVC Main10 dekodavimo HDR transliacijai.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4012"/>
+        <location filename="../streaming/session.cpp" line="4049"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko YUV 4:4:4 transliacijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4020"/>
+        <location filename="../streaming/session.cpp" line="4057"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>Jūsų pagrindinis kompiuteris nepalaiko YUV 4:4:4 transliacijos pasirinktu vaizdo kodeku.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4035"/>
+        <location filename="../streaming/session.cpp" line="4072"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>Naudojamas programinis dekodavimas, nes pasirinkote priverstinį YUV 4:4:4 be GPU palaikymo. Tai gali pabloginti transliacijos našumą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4041"/>
+        <location filename="../streaming/session.cpp" line="4078"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>Šio kompiuterio GPU nepalaiko YUV 4:4:4 dekodavimo pasirinktu vaizdo kodeku.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4050"/>
+        <location filename="../streaming/session.cpp" line="4087"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>4K transliacijai reikia GeForce Experience 3.0 ar naujesnės versijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4068"/>
+        <location filename="../streaming/session.cpp" line="4105"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>Dabartinis garso įrenginys nepalaiko jūsų pasirinkto erdvinio garso nustatymo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4074"/>
+        <location filename="../streaming/session.cpp" line="4111"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>Nepavyko atidaryti garso įrenginio. Šios sesijos metu garso nebus.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4083"/>
+        <location filename="../streaming/session.cpp" line="4120"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>HID įrenginys nereaguoja (%1). Šiai sesijai valdiklio įvestis ir Steam Controller persiuntimas išjungti. Atjunkite ir vėl prijunkite įrenginį, tada vėl pradėkite transliaciją.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4087"/>
+        <location filename="../streaming/session.cpp" line="4124"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>Prijungtas valdiklis neturi konfigūracijos ir negalės būti naudojamas. Sprendimo ieškokite Moonlight pagalboje.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4109"/>
+        <location filename="../streaming/session.cpp" line="4146"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>Pagrindinio kompiuterio GPU nepalaiko didesnės nei 4K raiškos transliacijos.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4127"/>
+        <location filename="../streaming/session.cpp" line="4164"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>Priverstinio aparatinio dekodavimo įvykdyti negalima, nes šio kompiuterio GPU nepalaiko aparatinio dekodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4130"/>
+        <location filename="../streaming/session.cpp" line="4167"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>Jūsų pasirinktas kodekas ir priverstinis aparatinis dekodavimas nesuderinami. Šio kompiuterio GPU nepalaiko pasirinkto kodeko dekodavimo.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5802"/>
+        <location filename="../streaming/session.cpp" line="5839"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>Prasidėjus VR sesijai XR vykdymo aplinka %1, todėl transliacija baigta.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5803"/>
+        <location filename="../streaming/session.cpp" line="5840"/>
         <source>exited</source>
         <translation>baigė darbą</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5803"/>
+        <location filename="../streaming/session.cpp" line="5840"/>
         <source>stopped responding or was lost</source>
         <translation>nustojo reaguoti arba buvo prarasta</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6049"/>
+        <location filename="../streaming/session.cpp" line="6086"/>
         <source>Screen size: %1% (largest)</source>
         <translation>Ekrano dydis: %1% (didžiausias)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6050"/>
+        <location filename="../streaming/session.cpp" line="6087"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>Ekrano dydis: %1% (mažiausias)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6051"/>
+        <location filename="../streaming/session.cpp" line="6088"/>
         <source>Screen size: %1%</source>
         <translation>Ekrano dydis: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6507"/>
+        <location filename="../streaming/session.cpp" line="6638"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>Nepavyko paleisti VR šiame šalme (%1). Įsitikinkite, kad SteamVR veikia, ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6516"/>
+        <location filename="../streaming/session.cpp" line="6647"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>Šalmo VR vykdymo aplinka laiku neatsakė. Įsitikinkite, kad SteamVR veikia, ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6872"/>
+        <location filename="../streaming/session.cpp" line="7052"/>
         <source>Failed to launch via relay proxy</source>
         <translation>Nepavyko paleisti per relės tarpinį serverį</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7292"/>
+        <location filename="../streaming/session.cpp" line="7491"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 nepradėjo VR sesijos. Įsitikinkite, kad pagrindiniame kompiuteryje įjungtas PCVR, ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7304"/>
-        <location filename="../streaming/session.cpp" line="7311"/>
+        <location filename="../streaming/session.cpp" line="7503"/>
+        <location filename="../streaming/session.cpp" line="7510"/>
         <source>Connection to host failed</source>
         <translation>Nepavyko prisijungti prie pagrindinio kompiuterio</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7341"/>
+        <location filename="../streaming/session.cpp" line="7540"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
@@ -2258,53 +2258,53 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 Paleiskite jį VR režimu iš ausinių (Steam Frame arba Meta Quest) su VipleStream. Jei jau esate su ausinėmis, iš naujo atidarykite pagrindinio kompiuterio programėlių sąrašą (jis gali būti pasenęs) ir pasirinkite „Leisti VR“.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8774"/>
+        <location filename="../streaming/session.cpp" line="8985"/>
         <source>Failed to create the streaming window: %1</source>
         <translation>Nepavyko sukurti transliacijos lango: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9115"/>
+        <location filename="../streaming/session.cpp" line="9326"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>Dviejų GPU VR spartinimas įjungtas, tačiau pagrindinis kompiuteris nenurodė priežasties (pagrindinio kompiuterio programinė įranga gali būti per sena)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9211"/>
+        <location filename="../streaming/session.cpp" line="9422"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>Atsakius į Steam dialogo langą, automatiškai grįšite į VR. Norėdami atšaukti, baikite šį srautą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9425"/>
+        <location filename="../streaming/session.cpp" line="9636"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>Vairas: išjungtas (vairuoja kairioji svirtelė)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9426"/>
+        <location filename="../streaming/session.cpp" line="9637"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>Vairas: įjungtas - sukite abu valdiklius kaip vairą</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9427"/>
+        <location filename="../streaming/session.cpp" line="9638"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>Vairas: įjungtas (veikia: Xbox valdiklio režimas)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9447"/>
+        <location filename="../streaming/session.cpp" line="9658"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>Xbox valdiklio režimas: įjungtas (norėdami grįžti, laikykite abu meniu mygtukus)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9448"/>
+        <location filename="../streaming/session.cpp" line="9659"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>Xbox valdiklio režimas: išjungtas (lazerio rodyklė)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9714"/>
+        <location filename="../streaming/session.cpp" line="9925"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>Nepavyko inicijuoti vaizdo dekoderio. Patikrinkite transliacijos nustatymus ir bandykite dar kartą.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9611"/>
-        <location filename="../streaming/session.cpp" line="9709"/>
+        <location filename="../streaming/session.cpp" line="9822"/>
+        <location filename="../streaming/session.cpp" line="9920"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>Aparatinis vaizdo dekoderis negalėjo paskirti atminties. Paleiskite šį įrenginį iš naujo ir bandykite dar kartą.</translation>
     </message>
@@ -2580,8 +2580,8 @@ Paleiskite jį VR režimu iš ausinių (Steam Frame arba Meta Quest) su VipleStr
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="602"/>
-        <source>Shows the codec, frame rate, resolution, foveation, graphics cards and connection at the upper left of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.</source>
-        <translation>VR metu viršutiniame kairiajame regėjimo lauko kampe rodo kodeką, kadrų dažnį, raišką, foveaciją, vaizdo plokštes ir ryšį. Automatiškai jį rodo kelias sekundes, kai pasirodo žaidimas, ir kaskart, kai kas nors pasikeičia savaime. Bet kuriuo režimu laikykite nuspaudę Meniu ir 1 sekundę spauskite to paties valdiklio svirtelę, kad jį parodytumėte arba paslėptumėte.</translation>
+        <source>Shows the codec, frame rate, resolution, foveation, graphics cards and connection just below the middle of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.</source>
+        <translation>VR metu šiek tiek žemiau regėjimo lauko centro rodo kodeką, kadrų dažnį, raišką, foveaciją, vaizdo plokštes ir ryšį. Automatiškai jį rodo kelias sekundes, kai pasirodo žaidimas, ir kaskart, kai kas nors pasikeičia savaime. Bet kuriuo režimu laikykite nuspaudę Meniu ir 1 sekundę spauskite to paties valdiklio svirtelę, kad jį parodytumėte arba paslėptumėte.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="884"/>
@@ -5584,67 +5584,112 @@ Našumas: 4 kaimynų paieška + minimalus apdorojimas (~6 ms iGPU)</translation>
         <comment>short for: decoder stalls</comment>
         <translation>strig.: %1</translation>
     </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="372"/>
+        <source>Problem</source>
+        <translation>Problema</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="376"/>
+        <source>No frames from the host: check the game on the PC</source>
+        <translation>Kompiuteris nesiunčia kadrų: patikrinkite žaidimą jame</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="377"/>
+        <source>No frames from the host</source>
+        <translation>Kompiuteris nesiunčia kadrų</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="380"/>
+        <source>Host is busy: lower the game&apos;s graphics quality</source>
+        <translation>Kompiuteris perkrautas: sumažinkite žaidimo grafikos kokybę</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="381"/>
+        <source>Host busy: lower game quality</source>
+        <translation>Kompiuteris perkrautas: mažinkite kokybę</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="384"/>
+        <source>Connection is unstable: move closer to the router or use 6 GHz</source>
+        <translation>Ryšys nestabilus: eikite arčiau maršrutizatoriaus arba naudokite 6 GHz</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="385"/>
+        <source>Unstable connection: get closer or use 6 GHz</source>
+        <translation>Ryšys nestabilus: eikite arčiau arba naudokite 6 GHz</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="388"/>
+        <source>Headset can&apos;t keep up: lower the render resolution or graphics quality</source>
+        <translation>Šalmas nespėja: sumažinkite atvaizdavimo raišką arba grafikos kokybę</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="389"/>
+        <source>Headset can&apos;t keep up: lower quality</source>
+        <translation>Šalmas nespėja: sumažinkite kokybę</translation>
+    </message>
 </context>
 <context>
     <name>player::PlayerSession</name>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="776"/>
+        <location filename="../streaming/player/playersession.cpp" line="778"/>
         <source>The connection was lost.</source>
         <translation>Ryšys nutrūko.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1145"/>
+        <location filename="../streaming/player/playersession.cpp" line="1148"/>
         <source>Picture format: %1 (detected)</source>
         <translation>Vaizdo formatas: %1 (aptiktas)</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1146"/>
+        <location filename="../streaming/player/playersession.cpp" line="1149"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
         <translation>Vaizdo formatas: %1? Neaišku – mygtukas Formatas perjungia į %2</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1541"/>
+        <location filename="../streaming/player/playersession.cpp" line="1544"/>
         <source>Connection too slow: this video needs about %1 Mbps, receiving %2 Mbps</source>
         <translation>Ryšys per lėtas: šiam vaizdo įrašui reikia apie %1 Mbps, gaunama %2 Mbps</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1562"/>
-        <location filename="../streaming/player/playersession.cpp" line="2157"/>
+        <location filename="../streaming/player/playersession.cpp" line="1565"/>
+        <location filename="../streaming/player/playersession.cpp" line="2163"/>
         <source>Buffering %1%</source>
         <translation>Buferizuojama %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2105"/>
+        <location filename="../streaming/player/playersession.cpp" line="2111"/>
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
         <translation>Ryšys (%1 Mbps) lėtesnis už šį vaizdo įrašą (%2 Mbps). Pristabdykite maždaug %3 min. ir jis bus leidžiamas iki galo be sustojimų, arba žiūrėkite toliau.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2110"/>
+        <location filename="../streaming/player/playersession.cpp" line="2116"/>
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
         <translation>Ryšys (%1 Mbps) lėtesnis už šį vaizdo įrašą (%2 Mbps). Kuriam laikui pristabdžius, jis bus leidžiamas apie %3 min. be sustojimų.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2139"/>
+        <location filename="../streaming/player/playersession.cpp" line="2145"/>
         <source>Buffered enough to play to the end without stopping.</source>
         <translation>Buferyje pakanka duomenų leisti iki galo be sustojimų.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2142"/>
+        <location filename="../streaming/player/playersession.cpp" line="2148"/>
         <source>Buffering so it plays to the end without stopping: about %1 min left</source>
         <translation>Buferizuojama, kad būtų leidžiama iki galo be sustojimų: liko apie %1 min.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2149"/>
+        <location filename="../streaming/player/playersession.cpp" line="2155"/>
         <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
         <translation>Buferizuojama tiek, kiek telpa: po to bus leidžiama apie %1 min. be sustojimų</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2171"/>
+        <location filename="../streaming/player/playersession.cpp" line="2177"/>
         <source>Lowered to %1 Mbps to suit the connection</source>
         <translation>Sumažinta iki %1 Mbps pagal ryšį</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2172"/>
+        <location filename="../streaming/player/playersession.cpp" line="2178"/>
         <source>Back to the original quality</source>
         <translation>Vėl originali kokybė</translation>
     </message>

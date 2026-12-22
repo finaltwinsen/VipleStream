@@ -16,7 +16,7 @@
 | **VipleStream for Steam Frame** | — | Steam Frame（Linux arm64） | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | 個人 Flatpak |
 | **viplestream-relay** | — | 任何系統，Python 3.7 以上 | `tools/viplestream-relay/relay_server.py`（只有原始碼） | 一台常開的機器 |
 
-每一列都是[最新 release](https://github.com/finaltwinsen/VipleStream/releases/latest) 裡的**一個檔案**。release 頁面上另外還有免安裝版與拆開的元件（`.zip`、`.AppImage`、`.flatpak`、Steam Frame 安裝腳本、Windows 驅動程式）：自動更新會用到它們，想手動安裝也可以用，見[手動安裝](#manual-zh)。
+每一列都是[最新 release](https://github.com/finaltwinsen/VipleStream/releases/latest) 裡的**一個檔案**。release 頁面上另外還有免安裝版與拆開的元件（`.zip`、`.AppImage`、`.flatpak`、Steam Frame 安裝腳本、Windows 驅動程式，以及列出校驗碼的 `VipleStream-X.Y.Z-SHA256SUMS.txt`）：自動更新會用到它們，想手動安裝也可以用，見[手動安裝](#manual-zh)。
 
 2.1.1 起，每次發佈只附上表的檔名。還停在 v2.0.338 或更早的已安裝程式只會找舊的短檔名，沒辦法自動更新到這些版本：請手動安裝一次目前的版本蓋過去，之後就能照常自動更新。
 
@@ -38,11 +38,11 @@ Windows 10／11，顯示卡（NVIDIA、AMD 或 Intel）要有硬體影像編碼�
 - *要在 Steam Frame 玩 VR：* 裝好 Steam 與 SteamVR，並保持有 Windows 使用者登入且未鎖定（鎖定畫面或主控台沒有使用者時 VR 會拒絕開始）。VR 串流開始時，server 會自己部署並註冊 SteamVR driver，不必手動安裝。
 - *雙顯卡 VR 加速（2.1.1 起）：* 有兩張 NVIDIA 顯示卡時，VR 場次可以讓每隻眼睛各用一張卡算圖與編碼，Windows 上預設啟用，見[雙顯卡 VR 加速](dual_gpu.zh-TW.md)。不必另外安裝任何東西：server 安裝包在 `vr\` 裡附上需要的元件（VipleStream 的 OpenXR runtime `viple_openxr.dll`、雙顯卡 Vulkan layer `VkLayer_viple_dualgpu.dll`、轉色程式 `vr_bgra_to_nv12.ptx`、OpenComposite 與 DXVK），授權與聲明在 `vr\LICENSE` 與 `vr\THIRD_PARTY_NOTICES.md`。
 
-**更新：** 預設自動更新。server 每天向 GitHub 檢查一次，有新版就在連續 10 分鐘沒有人串流時下載、用 sha256 驗證後安裝。可以在 Web UI 的 General 分頁「**自動更新**」改成關閉、只通知或自動安裝；也可以在系統匣圖示按右鍵 →「**Check for updates...**」手動檢查。
+**更新：** 預設自動更新。server 每天向 GitHub 檢查一次，有新版就在連續 10 分鐘沒有人串流、看影片或操作主機選單時下載、用 sha256 驗證後安裝；裝不上的話隔天才會再自動試。可以在 Web UI 的 General 分頁「**自動更新**」改成關閉、只通知或自動安裝；也可以在系統匣圖示按右鍵 →「**Check for updates...**」手動檢查。VR 遊戲或 SteamVR 執行中時，更新會停下來、不改變任何東西。用兩張卡玩過 VR 之後，從 2.1.27 或更早的版本更新，或使用安裝程式時，也要先結束 Steam：它會一直開著部分 VR 檔案。
 
 ### Linux 主機
 
-Ubuntu 26.04 x64。支援平面串流；2.1.1 起主機有 NVIDIA 顯示卡時，也能把 PC VR 串流到 Steam Frame。有兩張 NVIDIA 顯示卡時，[雙顯卡 VR 加速](dual_gpu.zh-TW.md)可以讓每隻眼睛各用一張卡算圖與編碼。
+Ubuntu 26.04 x64。支援平面串流（有 NVIDIA 顯示卡時也支援 4:4:4）；2.1.1 起主機有 NVIDIA 顯示卡時，也能把 PC VR 串流到 Steam Frame。有兩張 NVIDIA 顯示卡時，[雙顯卡 VR 加速](dual_gpu.zh-TW.md)可以讓每隻眼睛各用一張卡算圖與編碼。
 
 ```bash
 sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb

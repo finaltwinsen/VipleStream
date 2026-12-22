@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>    <!-- FRUC Settings (preferences.xml) -->
-    <string name="title_enable_fruc">درون‌یابی فریم (FRUC 2×)</string>
+    <string name="title_enable_fruc">درون‌یابی فریم (FRUC)</string>
     <string name="summary_enable_fruc">نرخ فریم نمایش داده شده را با درون‌یابی بین فریم‌های سرور در دستگاه دو برابر می‌کند. نرمی یکسان با نصف پهنای باند. کمی تأخیر اضافه می‌کند.\n\nتوصیه شده: FPS هاست را روی نصف نرخ نوسازی صفحه نمایش خود تنظیم کنید (مثلاً 45 برای 90 هرتز، 60 برای 120 هرتز).</string>
     <string name="title_fruc_quality">پیش‌تنظیم کیفیت FRUC</string>
     <string name="summary_fruc_quality">مصالحه بین دقت ردیابی حرکت و بار GPU. پیش‌فرض: متعادل.</string>
@@ -572,4 +572,45 @@
     <string name="vr_openxr_session_failed_detail">شروع نشست OpenXR ناموفق بود: %1$s</string>
     <string name="title_checkbox_design_bold">عنوان‌های بزرگ</string>
     <string name="summary_checkbox_design_bold">از عنوان‌های بزرگ‌تر در صفحه اصلی و شماره‌های بزرگ‌تر روی هر کاشی استفاده می‌کند. در حالت خاموش ظاهر ساده‌تری دارد. هنگام باز شدن بعدی صفحه اعمال می‌شود.</string>
+    <string name="perf_overlay_fruc_mode_server">با کمک میزبان %1$s</string>
+    <string name="perf_overlay_fruc_mode_generic">عمومی %1$s</string>
+    <string name="title_fruc_server_triple">درون‌یابی سه‌برابری فریم</string>
+    <string name="summary_fruc_server_triple">میزبان یک‌سوم نرخ فریم را می‌فرستد و برای هر فریم واقعی دو فریم ساخته می‌شود. زیر 90 FPS به‌طور خودکار از حالت دوبرابری استفاده می‌شود.</string>
+    <string name="vr_notice_pad_on_auto">این بازی از کنترلرهای VR استفاده نمی‌کند - به حالت دسته Xbox تغییر کرد</string>
+    <string name="vr_notice_pad_on_manual">حالت دسته Xbox: روشن</string>
+    <string name="vr_notice_pad_off_manual">حالت دسته Xbox: خاموش (کنترلرهای VR)</string>
+    <string name="vr_notice_pad_unavailable">حالت دسته Xbox در دسترس نیست: ViGEmBus را روی میزبان نصب کنید</string>
+    <string name="vr_notice_mic_unavailable">میکروفون روی میزبان در دسترس نیست: دستگاه «Steam Streaming Microphone» مربوط به Steam پیدا نشد</string>
+    <string name="vr_notice_dual_gpu_degraded">شتاب‌دهی VR با دو GPU: خاموش شد (%1$s)</string>
+    <string name="vr_notice_dual_gpu_unavailable">شتاب‌دهی VR با دو GPU روشن است، اما این جلسه از یک GPU استفاده می‌کند: %1$s</string>
+    <string name="vr_notice_dual_stopped_used_feature">بازی از قابلیتی استفاده کرد که کارت گرافیک دوم نمی‌تواند آن را همگام کند</string>
+    <string name="vr_notice_dual_stopped_memory_address">دو کارت گرافیک از نشانی‌های حافظه متفاوتی استفاده می‌کنند</string>
+    <string name="vr_notice_dual_stopped_stereo_unknown">میزبان نتوانست تصویر دو چشم بازی را از هم تشخیص دهد</string>
+    <string name="vr_notice_dual_stopped_pictures_differ">دو کارت گرافیک تصویرهای متفاوتی کشیدند</string>
+    <string name="vr_notice_dual_stopped_test_injection">تزریق آزمایشی</string>
+    <string name="vr_notice_dual_stopped_capture_unreachable">میزبان نتوانست تصویرها را از هر دو کارت گرافیک جمع‌آوری کند</string>
+    <string name="vr_notice_dual_stopped_second_oom">حافظه کارت گرافیک دوم تمام شد</string>
+    <string name="vr_notice_dual_stopped_second_error">کارت گرافیک دوم خطایی گزارش کرد</string>
+    <string name="vr_notice_dual_stopped_second_hung">کارت گرافیک دوم دیگر پاسخ نداد</string>
+    <string name="vr_notice_dual_stopped_relaunch_one_gpu">با این بازی کار نکرد؛ بازی با یک کارت گرافیک دوباره اجرا می‌شود</string>
+    <string name="vr_notice_dual_stopped_second_gpu">کارت گرافیک دوم با خطا روبه‌رو شد؛ بازی با یک کارت گرافیک دوباره اجرا می‌شود</string>
+    <string name="vr_notice_dual_stopped_no_picture">با دو کارت گرافیک تصویری وجود نداشت؛ بازی با یک کارت گرافیک دوباره اجرا می‌شود</string>
+    <string name="vr_notice_dual_stopped_unknown">میزبان هنگام استفاده از هر دو کارت گرافیک با مشکلی روبه‌رو شد</string>
+    <string name="vr_notice_dual_unavail_disabled">روی میزبان غیرفعال است</string>
+    <string name="vr_notice_dual_unavail_no_second_gpu">میزبان GPU دوم NVIDIA قابل‌استفاده ندارد</string>
+    <string name="vr_notice_dual_unavail_game_unsupported">این بازی پشتیبانی نمی‌شود</string>
+    <string name="vr_notice_dual_unavail_failed_before">این بازی قبلاً ناموفق بوده است (در زبانه VR میزبان پاک کنید)</string>
+    <string name="vr_notice_dual_unavail_host_condition">شرایط لازم میزبان در این جلسه برقرار نیست</string>
+    <string name="vr_notice_dual_unavail_close_steamvr">SteamVR روی میزبان به‌صورت دستی باز شده است؛ آن را همان‌جا ببندید و سپس بازی را دوباره اجرا کنید</string>
+    <string name="vr_notice_dual_unavail_anticheat">بازی از ضدتقلب استفاده می‌کند، بنابراین فایل‌های لازم به آن افزوده نمی‌شوند</string>
+    <string name="vr_notice_dual_unavail_graphics_api">با روش ترسیم گرافیک این بازی کار نمی‌کند (مثلاً فقط Direct3D 12)</string>
+    <string name="vr_notice_dual_unavail_pair">دو کارت گرافیک با هم سازگاری خوبی ندارند</string>
+    <string name="vr_notice_dual_unavail_client_decoder">این دستگاه نمی‌تواند دو جریان HEVC را رمزگشایی کند، یا تنظیم کدک ویدئو اجازه HEVC را نمی‌دهد</string>
+    <string name="vr_notice_dual_unavail_client_off">در تنظیمات این دستگاه خاموش است</string>
+    <string name="vr_notice_dual_unavail_unknown">روی میزبان در دسترس نیست</string>
+    <string name="vr_notice_game_video_blank">تا وقتی شتاب‌دهی VR با دو GPU روی «روشن» باشد، ویدئوهای این بازی نمایش داده نمی‌شوند. برای دیدن آن‌ها، شتاب‌دهی VR با دو GPU را روی «خودکار» یا «خاموش» بگذارید.</string>
+    <string name="vr_notice_game_not_in_vr">این بازی هنوز وارد VR نشده است. اگر دیگر در حال بارگذاری نیست، پخش را پایان دهید (بازی هم بسته می‌شود)، سپس آن را از Desktop باز کنید تا به پیام آن پاسخ دهید یا VR را روشن کنید.</string>
+    <string name="vr_notice_steam_busy_updating">Steam روی میزبان در حال به‌روزرسانی این بازی است. پس از پایان به‌روزرسانی، بازی خودش اجرا می‌شود.</string>
+    <string name="vr_notice_steam_busy_ready">Steam روی میزبان در حال آماده‌سازی این بازی است. پس از پایان کار، بازی خودش اجرا می‌شود.</string>
+    <string name="vr_notice_unknown">میزبان اعلانی فرستاد که این نسخه از برنامه آن را نمی‌شناسد. برای دیدن آن، برنامه را به‌روزرسانی کنید.</string>
 </resources>

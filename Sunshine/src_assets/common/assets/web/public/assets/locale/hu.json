@@ -468,7 +468,7 @@
     "vr_av1_auto": "Automatikus (alapértelmezett)",
     "vr_av1_enabled": "Engedélyezve (régebbi klienseknek is)",
     "vr_av1_disabled": "Letiltva (mindig HEVC)",
-    "vr_av1_desc": "Az egy videokártyán futó VR-munkamenet AV1-ben streamel, ha az NVIDIA kártya tud AV1-et kódolni, a kliens pedig hardveresen dekódolni; a két kártyás munkamenetek mindig HEVC-t használnak. Az „Automatikus” csak a 2.1.28-as és újabb klienseknek kínál AV1-et, az „Engedélyezve” a régebbieknek is. HEVC-hez a kliensben a HEVC videokodeket, vagy itt a „Letiltva” lehetőséget kell választani. A(z) „Advanced” alatti „AV1 támogatás” beállításnak is engedélyeznie kell az AV1-et.",
+    "vr_av1_desc": "Az egy videokártyán futó VR-munkamenet AV1-ben streamel, ha az NVIDIA kártya tud AV1-et kódolni, a kliens pedig hardveresen dekódolni; a két kártyás munkamenetek csak akkor használnak AV1-et, ha mindkét kártya tudja kódolni. Az „Automatikus” csak a 2.1.28-as és újabb klienseknek kínál AV1-et, az „Engedélyezve” a régebbieknek is. HEVC-hez a kliensben a HEVC videokodeket, vagy itt a „Letiltva” lehetőséget kell választani. A(z) „Advanced” alatti „AV1 támogatás” beállításnak is engedélyeznie kell az AV1-et.",
     "vr_dual_gpu_failures": "Játékok, amelyeknél a kettős GPU-s VR-gyorsítás sikertelen volt (a törlésig egy GPU-t használnak):",
     "vr_dual_gpu_failure_detail": "{reason} — legutóbb a(z) {version} kiszolgálón, {time}, összesen {count} alkalommal",
     "vr_dual_gpu_failure_clear": "Törlés",

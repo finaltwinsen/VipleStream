@@ -217,18 +217,6 @@ namespace quic_session_registry {
       return found;
     }
 
-    /// 路徑遷移／換位址：更新舊 client 的 IP key（已綁證明的場次不靠 IP 查，key 不變）
-    std::size_t update_ip(Cnx cnx, const std::string &ip) {
-      std::size_t changed = 0;
-      for (auto &e : entries_) {
-        if (e.cnx == cnx && !e.proof_bound && e.ip != ip) {
-          e.ip = ip;
-          changed++;
-        }
-      }
-      return changed;
-    }
-
     std::vector<entry_t> remove_cnx(Cnx cnx) {
       std::vector<entry_t> removed;
       for (auto it = entries_.begin(); it != entries_.end();) {

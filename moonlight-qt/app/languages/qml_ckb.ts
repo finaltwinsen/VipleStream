@@ -1402,28 +1402,28 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingPairingTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1577"/>
+        <location filename="../backend/computermanager.cpp" line="1599"/>
         <source>The PIN from the PC didn&apos;t match. Please try again.</source>
         <translation>PIN ی کۆمپیوتەرەکە یەکی نەگرتەوە. تکایە دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1591"/>
+        <location filename="../backend/computermanager.cpp" line="1613"/>
         <source>You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again.</source>
         <translation>ناتوانیت جووت بکەیت لە کاتێکدا دانیشتنێکی پێشوو هێشتا لەسەر کۆمپیوتەری هۆست کاردەکات. هەر یارییەکی کاراو دابخە یان کۆمپیوتەری هۆست دووبارە دەستپێبکەرەوە، پاشان دووبارە هەوڵی جووتکردن بدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1566"/>
-        <location filename="../backend/computermanager.cpp" line="1594"/>
+        <location filename="../backend/computermanager.cpp" line="1588"/>
+        <location filename="../backend/computermanager.cpp" line="1616"/>
         <source>Pairing failed. Please try again.</source>
         <translation>جووتکردن سەرکەوتوو نەبوو. تکایە دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1599"/>
+        <location filename="../backend/computermanager.cpp" line="1621"/>
         <source>Another pairing attempt is already in progress.</source>
         <translation>هەوڵێکی تری جووتکردن پێشتر لە ئارادایە.</translation>
     </message>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1620"/>
+        <location filename="../backend/computermanager.cpp" line="1642"/>
         <source>GeForce Experience returned error: %1</source>
         <translation>GeForce Experience ئەم هەڵەیەی گەڕاندەوە: %1</translation>
     </message>
@@ -1431,7 +1431,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>PendingQuitTask</name>
     <message>
-        <location filename="../backend/computermanager.cpp" line="1728"/>
+        <location filename="../backend/computermanager.cpp" line="1750"/>
         <source>The running game wasn&apos;t started by this PC. You must quit the game on the host PC manually or use the device that originally started the game.</source>
         <translation>یارییە کاراوەکە لەلایەن ئەم کۆمپیوتەرەوە دەستپێنەکراوە. دەبێت یارییەکە لەسەر کۆمپیوتەری هۆست بە دەستی دابخەیت یان ئەو ئامێرە بەکاربهێنیت کە لە بنەڕەتدا یارییەکەی دەستپێکرد.</translation>
     </message>
@@ -1481,27 +1481,27 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>QPlatformTheme</name>
     <message>
-        <location filename="../main.cpp" line="2288"/>
+        <location filename="../main.cpp" line="2289"/>
         <source>&amp;Yes</source>
         <translation>&amp;بەڵێ</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2289"/>
+        <location filename="../main.cpp" line="2290"/>
         <source>&amp;No</source>
         <translation>&amp;نەخێر</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2290"/>
+        <location filename="../main.cpp" line="2291"/>
         <source>OK</source>
         <translation>باشە</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2291"/>
+        <location filename="../main.cpp" line="2292"/>
         <source>Help</source>
         <translation>یارمەتی</translation>
     </message>
     <message>
-        <location filename="../main.cpp" line="2292"/>
+        <location filename="../main.cpp" line="2293"/>
         <source>Cancel</source>
         <translation>هەڵوەشاندنەوە</translation>
     </message>
@@ -1615,263 +1615,263 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
 <context>
     <name>Session</name>
     <message>
-        <location filename="../streaming/session.cpp" line="1118"/>
+        <location filename="../streaming/session.cpp" line="1122"/>
         <source>No video received from host.</source>
         <translation>هیچ ڤیدیۆیەک لە هۆستەوە وەرنەگیرا.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1119"/>
+        <location filename="../streaming/session.cpp" line="1123"/>
         <source>Check your firewall and port forwarding rules for port(s): %1</source>
         <translation>فایەروۆڵ و یاساکانی ئاڕاستەکردنی دەروازەکەت بپشکنە بۆ دەروازە(کان)ی: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1124"/>
+        <location filename="../streaming/session.cpp" line="1128"/>
         <source>Your network connection isn&apos;t performing well. Reduce your video bitrate setting or try a faster connection.</source>
         <translation>پەیوەندیی تۆڕەکەت باش کار ناکات. ڕێکخستنی بیت‌ڕەیتی ڤیدیۆ کەم بکەرەوە یان پەیوەندییەکی خێراتر تاقی بکەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1130"/>
+        <location filename="../streaming/session.cpp" line="1134"/>
         <source>Something went wrong on your host PC when starting the stream.</source>
         <translation>لە کاتی دەستپێکردنی پەخشدا شتێک لەسەر کۆمپیوتەری هۆستەکەت هەڵە بوو.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1131"/>
+        <location filename="../streaming/session.cpp" line="1135"/>
         <source>Make sure you don&apos;t have any DRM-protected content open on your host PC. You can also try restarting your host PC.</source>
         <translation>دڵنیابە کە هیچ ناوەڕۆکێکی پارێزراو بە DRM لەسەر کۆمپیوتەری هۆستەکەت کراوە نییە. هەروەها دەتوانیت کۆمپیوتەری هۆستەکەت دووبارە دەستپێبکەیتەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1136"/>
+        <location filename="../streaming/session.cpp" line="1140"/>
         <source>The host PC reported a fatal video encoding error.</source>
         <translation>کۆمپیوتەری هۆست هەڵەیەکی کوشندەی ئینکۆدکردنی ڤیدیۆی ڕاگەیاند.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1137"/>
+        <location filename="../streaming/session.cpp" line="1141"/>
         <source>Try disabling HDR mode, changing the streaming resolution, or changing your host PC&apos;s display resolution.</source>
         <translation>هەوڵبدە دۆخی HDR ناچالاک بکەیت، ڕەزۆلوشنی پەخش بگۆڕیت، یان ڕەزۆلوشنی شاشەی کۆمپیوتەری هۆستەکەت بگۆڕیت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1144"/>
+        <location filename="../streaming/session.cpp" line="1148"/>
         <source>The control connection to the host was lost. The network may have dropped briefly or the host went offline. You can try to resume the stream later.</source>
         <translation>پەیوەندیی کۆنترۆڵ لەگەڵ سێرڤەر پچڕا — لەوانەیە بەهۆی پچڕانێکی کورتی تۆڕ بێت یان سێرڤەر ئۆفلاین بێت. دەتوانیت دواتر هەوڵی درێژەدانی پەخش (resume) بدەیت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1153"/>
+        <location filename="../streaming/session.cpp" line="1157"/>
         <source>Connection terminated</source>
         <translation>پەیوەندی کۆتایی پێهات</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1154"/>
+        <location filename="../streaming/session.cpp" line="1158"/>
         <source>Error code: %1</source>
         <translation>کۆدی هەڵە: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1575"/>
+        <location filename="../streaming/session.cpp" line="1602"/>
         <source>This game hasn&apos;t entered VR. If it isn&apos;t still loading, end the stream (that also closes the game), then open it from Desktop to answer its prompt or turn on VR.</source>
         <translation>ئەم یارییە هێشتا نەچووەتە VR. ئەگەر لە بارکردندا نییە، کۆتایی بە پەخش بهێنە (یارییەکەش دادەخرێت)، پاشان لە Desktop بیکەرەوە بۆ وەڵامدانەوەی پرسیارەکەی یان چالاککردنی VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3716"/>
+        <location filename="../streaming/session.cpp" line="3753"/>
         <source>The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.</source>
         <translation>وەشانی GeForce Experience لەسەر %1 لەلایەن ئەم وەشانەی Moonlight پشتگیری ناکرێت. بۆ پەخشکردن لە %1 دەبێت Moonlight نوێ بکەیتەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3722"/>
+        <location filename="../streaming/session.cpp" line="3759"/>
         <source>Your selection to enable remote desktop mouse mode may cause problems in games.</source>
         <translation>هەڵبژاردنت بۆ چالاککردنی دۆخی ماوسی دێسکتۆپی دوور لەوانەیە لە یارییەکاندا کێشە دروست بکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3726"/>
+        <location filename="../streaming/session.cpp" line="3763"/>
         <source>Your settings selection to force software decoding may cause poor streaming performance.</source>
         <translation>هەڵبژاردنت بۆ ناچارکردنی دیکۆدکردنی نەرمەکاڵا لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3873"/>
+        <location filename="../streaming/session.cpp" line="3910"/>
         <source>Your host PC doesn&apos;t support encoding HEVC.</source>
         <translation>کۆمپیوتەری هۆستەکەت پشتگیری ئینکۆدکردنی HEVC ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3898"/>
+        <location filename="../streaming/session.cpp" line="3935"/>
         <source>Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance.</source>
         <translation>بەهۆی هەڵبژاردنت بۆ ناچارکردنی HEVC بێ پشتگیریی GPU، دیکۆدکردنی نەرمەکاڵا بەکاردێت. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3774"/>
+        <location filename="../streaming/session.cpp" line="3811"/>
         <source>Your host software or GPU doesn&apos;t support encoding AV1.</source>
         <translation>نەرمەکاڵا یان GPU ی هۆستەکەت پشتگیری ئینکۆدکردنی AV1 ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3797"/>
+        <location filename="../streaming/session.cpp" line="3834"/>
         <source>Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance.</source>
         <translation>بەهۆی هەڵبژاردنت بۆ ناچارکردنی AV1 بێ پشتگیریی GPU، دیکۆدکردنی نەرمەکاڵا بەکاردێت. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3945"/>
+        <location filename="../streaming/session.cpp" line="3982"/>
         <source>Your host PC doesn&apos;t support HDR streaming.</source>
         <translation>کۆمپیوتەری هۆستەکەت پشتگیری پەخشی HDR ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3937"/>
+        <location filename="../streaming/session.cpp" line="3974"/>
         <source>HDR is not supported using the H.264 codec.</source>
         <translation>HDR لەگەڵ کۆدێکی H.264 پشتگیری ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3972"/>
+        <location filename="../streaming/session.cpp" line="4009"/>
         <source>This PC&apos;s GPU doesn&apos;t support AV1 Main10 decoding for HDR streaming.</source>
         <translation>GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی AV1 Main10 بۆ پەخشی HDR ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3941"/>
+        <location filename="../streaming/session.cpp" line="3978"/>
         <source>This PC&apos;s GPU doesn&apos;t support 10-bit HEVC or AV1 decoding for HDR streaming.</source>
         <translation>GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی HEVC یان AV1 ی 10-بیت بۆ پەخشی HDR ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4005"/>
+        <location filename="../streaming/session.cpp" line="4042"/>
         <source>Your host PC and client PC don&apos;t support the same HDR video codecs.</source>
         <translation>کۆمپیوتەری هۆست و کۆمپیوتەری کڕیار پشتگیری هەمان کۆدێکەکانی ڤیدیۆی HDR ناکەن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4113"/>
+        <location filename="../streaming/session.cpp" line="4150"/>
         <source>Video resolutions over 4K are not supported by the H.264 codec.</source>
         <translation>ڕەزۆلوشنی ڤیدیۆی سەرووی 4K لەلایەن کۆدێکی H.264 پشتگیری ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7348"/>
+        <location filename="../streaming/session.cpp" line="7547"/>
         <source>Host returned error: %1</source>
         <translation>هۆست ئەم هەڵەیەی گەڕاندەوە: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3917"/>
+        <location filename="../streaming/session.cpp" line="3954"/>
         <source>Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance.</source>
         <translation>بەهۆی هەڵبژاردنت بۆ ناچارکردنی H.264 بێ پشتگیریی GPU، دیکۆدکردنی نەرمەکاڵا بەکاردێت. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1528"/>
+        <location filename="../streaming/session.cpp" line="1553"/>
         <source>This game doesn&apos;t use VR controllers - switched to Xbox controller mode</source>
         <translation>ئەم یارییە کۆنترۆڵەری VR بەکارنایەنێت - گۆڕدرا بۆ دۆخی کۆنترۆڵەری Xbox</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1532"/>
+        <location filename="../streaming/session.cpp" line="1557"/>
         <source>Xbox controller mode: on</source>
         <translation>دۆخی کۆنترۆڵەری Xbox: چالاک</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1536"/>
+        <location filename="../streaming/session.cpp" line="1561"/>
         <source>Xbox controller mode: off (VR controllers)</source>
         <translation>دۆخی کۆنترۆڵەری Xbox: ناچالاک (کۆنترۆڵەری VR)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1540"/>
+        <location filename="../streaming/session.cpp" line="1565"/>
         <source>Xbox controller mode unavailable: install ViGEmBus on the host</source>
         <translation>دۆخی کۆنترۆڵەری Xbox بەردەست نییە: ViGEmBus لەسەر هۆست دابمەزرێنە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1543"/>
+        <location filename="../streaming/session.cpp" line="1568"/>
         <source>Microphone not available on the host: Steam&apos;s &quot;Steam Streaming Microphone&quot; device was not found</source>
         <translation>مایکرۆفۆن لەسەر هۆست بەردەست نییە: ئامێری &quot;Steam Streaming Microphone&quot;ی Steam نەدۆزرایەوە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1566"/>
+        <location filename="../streaming/session.cpp" line="1593"/>
         <source>Videos in this game can&apos;t be shown while Dual-GPU VR acceleration is On. To watch them, set Dual-GPU VR acceleration to Auto or Off.</source>
         <translation>ڤیدیۆکانی ئەم یارییە ناتوانرێن پیشان بدرێن تا خێراکردنی VR بە دوو GPU لەسەر «چالاک» بێت. بۆ سەیرکردنیان، خێراکردنی VR بە دوو GPU بگۆڕە بۆ «خۆکار» یان «ناچالاک».</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1583"/>
+        <location filename="../streaming/session.cpp" line="1611"/>
         <source>Steam on the host is updating this game. The game starts by itself when the update is done.</source>
         <translation>Steam لەسەر هۆست ئەم یارییە نوێ دەکاتەوە. یارییەکە خۆی دەست پێ دەکات کاتێک نوێکردنەوەکە تەواو دەبێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1584"/>
+        <location filename="../streaming/session.cpp" line="1612"/>
         <source>Steam on the host is getting this game ready. The game starts by itself when that is done.</source>
         <translation>Steam لەسەر هۆست ئەم یارییە ئامادە دەکات. یارییەکە خۆی دەست پێ دەکات کاتێک ئەمە تەواو دەبێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1917"/>
+        <location filename="../streaming/session.cpp" line="1954"/>
         <source>Another headset is using SteamVR on %1 (for example Steam Link). Disconnect it, then try again.</source>
         <translation>هێدسێتێکی تر SteamVR لەسەر %1 بەکاردەهێنێت (بۆ نموونە Steam Link). پەیوەندییەکەی بپچڕێنە، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1919"/>
+        <location filename="../streaming/session.cpp" line="1956"/>
         <source>A VR game is already running on %1 without VipleStream. Quit it, then try again.</source>
         <translation>یارییەکی VR پێشتر لەسەر %1 بەبێ VipleStream کاردەکات. دایبخە، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1921"/>
+        <location filename="../streaming/session.cpp" line="1958"/>
         <source>SteamVR on %1 has to restart, but a VR game is still running there. Quit the game first (Quit Game in the app list), then try again.</source>
         <translation>SteamVR لەسەر %1 دەبێت دووبارە دەستپێبکاتەوە، بەڵام یارییەکی VR هێشتا لەوێ کاردەکات. سەرەتا یارییەکە دابخە (داخستنی یاری لە لیستی ئەپەکاندا)، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1924"/>
+        <location filename="../streaming/session.cpp" line="1961"/>
         <source>SteamVR on %1 started in safe mode and blocked the VipleStream driver. Restart SteamVR on the host, then try again.</source>
         <translation>SteamVR لەسەر %1 لە دۆخی سەلامەتدا دەستیپێکرد و درایڤەری VipleStream ی بلۆک کرد. SteamVR لەسەر هۆست دووبارە دەستپێبکەرەوە، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1926"/>
+        <location filename="../streaming/session.cpp" line="1963"/>
         <source>SteamVR is not installed on %1.</source>
         <translation>SteamVR لەسەر %1 دانەمەزراوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1928"/>
+        <location filename="../streaming/session.cpp" line="1965"/>
         <source>Steam is not signed in on %1. Sign in to Steam on the host (for example in desktop mode), then try again.</source>
         <translation>Steam لەسەر %1 نەچووەتە ژوورەوە. لەسەر هۆست بچۆ ژوورەوەی Steam (بۆ نموونە لە دۆخی دێسکتۆپدا)، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1930"/>
+        <location filename="../streaming/session.cpp" line="1967"/>
         <source>Nobody is signed in to Windows on %1.</source>
         <translation>کەس لەسەر %1 نەچووەتە ژوورەوەی Windows.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1932"/>
+        <location filename="../streaming/session.cpp" line="1969"/>
         <source>%1 is on the Windows sign-in or lock screen. Sign in on the host, then try again.</source>
         <translation>%1 لەسەر شاشەی چوونەژوورەوە یان قوفڵی Windows ە. لەسەر هۆست بچۆ ژوورەوە، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1935"/>
+        <location filename="../streaming/session.cpp" line="1972"/>
         <source>SteamVR on %1 did not start in time. Try again.</source>
         <translation>SteamVR لەسەر %1 لە کاتی خۆیدا دەستی پێنەکرد. دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1943"/>
+        <location filename="../streaming/session.cpp" line="1980"/>
         <source>Dual-GPU VR acceleration failed on the second graphics card on %1, so this session ended.</source>
         <translation>خێراکردنی VR بە دوو GPU لەسەر کارتی گرافیکی دووەمی %1 شکستی هێنا، بۆیە ئەم دانیشتنە کۆتایی هات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1958"/>
+        <location filename="../streaming/session.cpp" line="1995"/>
         <source>%1 could not start VR (error %2).</source>
         <translation>%1 نەیتوانی VR دەستپێبکات (هەڵەی %2).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1999"/>
+        <location filename="../streaming/session.cpp" line="2036"/>
         <source>%1 doesn&apos;t offer VR streaming. It needs VipleStream Server 2.0 or later with PCVR enabled.</source>
         <translation>%1 پەخشی VR پێشکەش ناکات. پێویستی بە VipleStream Server 2.0 یان نوێتر هەیە لەگەڵ چالاککردنی PCVR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2009"/>
-        <location filename="../streaming/session.cpp" line="6867"/>
+        <location filename="../streaming/session.cpp" line="2046"/>
+        <location filename="../streaming/session.cpp" line="7047"/>
         <source>%1 is only reachable through the relay. VR streaming needs a direct connection.</source>
         <translation>%1 تەنها لە ڕێی ڕیلییەوە دەگاتێ. پەخشی VR پێویستی بە پەیوەندیی ڕاستەوخۆ هەیە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2776"/>
+        <location filename="../streaming/session.cpp" line="2813"/>
         <source>Failed to initialize video subsystem: %1</source>
         <translation>دەستپێکردنی ژێرسیستەمی ڤیدیۆ سەرکەوتوو نەبوو: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="2897"/>
+        <location filename="../streaming/session.cpp" line="2934"/>
         <source>Failed to create window for hardware decode test: %1</source>
         <translation>دروستکردنی پەنجەرە بۆ تاقیکردنەوەی کۆدکردنەوەی ڤیدیۆی هاردوێر سەرکەوتوو نەبوو: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3086"/>
+        <location filename="../streaming/session.cpp" line="3123"/>
         <source>Invalid stream frame rate (%1 FPS).</source>
         <translation>ڕێژەی فرەیمی پەخش نادروستە (%1 FPS).</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3665"/>
+        <location filename="../streaming/session.cpp" line="3702"/>
         <source>Failed to initialize video decoder.</source>
         <translation>دەستپێکردنی کۆدکەرەوەی ڤیدیۆ سەرکەوتوو نەبوو.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3184"/>
+        <location filename="../streaming/session.cpp" line="3221"/>
         <source>Failed to generate input encryption key.</source>
         <translation>دروستکردنی کلیلی کۆدکردنی تێکردن سەرکەوتوو نەبوو.</translation>
     </message>
@@ -1926,7 +1926,7 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>یارییەکە تایبەتمەندییەکی بەکارهێنا کە کارتی گرافیکی دووەم ناتوانێت دووبارەی بکاتەوە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1551"/>
+        <location filename="../streaming/session.cpp" line="1576"/>
         <source>Dual-GPU VR acceleration: turned off (%1)</source>
         <translation>خێراکردنی VR بە دوو GPU: ناچالاک کرا (%1)</translation>
     </message>
@@ -2006,8 +2006,8 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>هۆست لە کاتی بەکارهێنانی هەردوو کارتی گرافیکدا تووشی کێشە بوو</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1606"/>
-        <location filename="../streaming/session.cpp" line="8955"/>
+        <location filename="../streaming/session.cpp" line="1635"/>
+        <location filename="../streaming/session.cpp" line="9166"/>
         <source>Dual-GPU VR acceleration is on, but this session uses one GPU: %1</source>
         <translation>خێراکردنی VR بە دوو GPU چالاکە، بەڵام ئەم دانیشتنە یەک GPU بەکاردەهێنێت: %1</translation>
     </message>
@@ -2022,234 +2022,234 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>یارییەکە لەسەر %1 بە دروستی دانەخرا، بۆیە بۆت داخرا و پەخشەکە کۆتایی هات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1741"/>
+        <location filename="../streaming/session.cpp" line="1776"/>
         <source>auto: kept from the previous session</source>
         <translation>auto: لە کۆبوونەوەی پێشوو هێڵدرایەوە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1743"/>
+        <location filename="../streaming/session.cpp" line="1778"/>
         <source>auto: the host measured dropped frames</source>
         <translation>auto: هۆست چەند فریمێکی فڕێدراوی پێوا</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1745"/>
+        <location filename="../streaming/session.cpp" line="1780"/>
         <source>auto: the host had headroom again</source>
         <translation>auto: هۆست دیسانەوە بۆشایی هەیە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1747"/>
+        <location filename="../streaming/session.cpp" line="1782"/>
         <source>auto: already at the minimum</source>
         <translation>auto: پێشتر لە کەمترین ئاستدایە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1749"/>
+        <location filename="../streaming/session.cpp" line="1784"/>
         <source>auto: limited by the configured maximum</source>
         <translation>auto: بە زۆرترین ئاستی ڕێکخراو سنووردارە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1751"/>
+        <location filename="../streaming/session.cpp" line="1786"/>
         <source>auto: the higher scale did not hold</source>
         <translation>auto: ئاستی بەرزتر نەگیرا</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1753"/>
+        <location filename="../streaming/session.cpp" line="1788"/>
         <source>fixed by the host setting</source>
         <translation>بە ڕێکخستنی هۆست جێگیرکراوە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1761"/>
+        <location filename="../streaming/session.cpp" line="1796"/>
         <source>Render scale: %1% now, %2% next time (%3)</source>
         <translation>پێوانەی ڕێندەر: ئێستا %1%، دواتر %2% (%3)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1763"/>
+        <location filename="../streaming/session.cpp" line="1798"/>
         <source>Render scale: %1% (%2)</source>
         <translation>پێوانەی ڕێندەر: %1% (%2)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1938"/>
+        <location filename="../streaming/session.cpp" line="1975"/>
         <source>Steam on %1 is waiting for you to respond to a dialog on the host (for example a license agreement). Respond to it on the host, then try again.</source>
         <translation>Steam لە %1 چاوەڕێیە وەڵامی دیالۆگێک لە هۆست بدەیتەوە (بۆ نموونە ڕێککەوتنی مۆڵەت). لە هۆست وەڵامی بدەرەوە، پاشان دووبارە هەوڵ بدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1948"/>
+        <location filename="../streaming/session.cpp" line="1985"/>
         <source>This game did not start correctly with the VipleStream VR runtime on %1. The host remembered this and will use a more compatible mode next time. Start the game again.</source>
         <translation>ئەم یارییە بە دروستی لەگەڵ ڕەنتایمی VR ی VipleStream لەسەر %1 دەستپێنەکرد. هۆست ئەمەی لەبیرخستووە و جارێکی تر دۆخێکی گونجاوتر بەکاردەهێنێت. یارییەکە دووبارە دەستپێبکەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1951"/>
+        <location filename="../streaming/session.cpp" line="1988"/>
         <source>If the game opened on the host but never switched to VR, it may be waiting for input on the host&apos;s desktop (for example a launcher or a menu). Check it in desktop mode, then start the game again.</source>
         <translation>ئەگەر یارییەکە لەسەر هۆست کرایەوە بەڵام هەرگیز نەگۆڕا بۆ VR، لەوانەیە چاوەڕێی کردارێک بێت لەسەر دێسکتۆپی هۆست (بۆ نموونە لانچەرێک یان لیستێک). لە دۆخی دێسکتۆپدا بیپشکنە، پاشان یارییەکە دووبارە دەستپێبکەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="1955"/>
+        <location filename="../streaming/session.cpp" line="1992"/>
         <source>This game uses OpenVR features that the VipleStream VR runtime on %1 does not support yet. Details are on the host&apos;s web UI, VR tab.</source>
         <translation>ئەم یارییە تایبەتمەندییەکانی OpenVR بەکاردەهێنێت کە ڕەنتایمی VR ی VipleStream لەسەر %1 هێشتا پشتگیریان ناکات. وردەکارییەکان لە ڕووکاری وێبی هۆست، تابی VR دا هەیە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3483"/>
+        <location filename="../streaming/session.cpp" line="3520"/>
         <source>This device has no 8-bit AV1, HEVC, or H.264 video decoder for VR streaming.</source>
         <translation>ئەم ئامێرە دیکۆدەرێکی ڤیدیۆی 8-بیتی AV1، HEVC یان H.264 نییە بۆ ستریمی VR.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3732"/>
+        <location filename="../streaming/session.cpp" line="3769"/>
         <source>Your host software or GPU doesn&apos;t support encoding PyroWave.</source>
         <translation>نەرمەکاڵا یان GPU ی هۆستەکەت پشتگیری ئینکۆدکردنی PyroWave ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3747"/>
+        <location filename="../streaming/session.cpp" line="3784"/>
         <source>Your client GPU doesn&apos;t support PyroWave Vulkan 1.3 decoding. Falling back to HEVC/H.264.</source>
         <translation>GPU ی کڕیارەکەت پشتگیری لە کۆدکردنەوەی PyroWave بە Vulkan 1.3 ناکات. دەگەڕێتەوە بۆ HEVC/H.264.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3764"/>
+        <location filename="../streaming/session.cpp" line="3801"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or set the video codec to Automatic.</source>
         <translation>PyroWave پێویستی بە بیتڕەیتێکی زۆر بەرزتر لە کۆدێکەکانی تر هەیە و بۆ تۆڕی ناوخۆیی وایەر دروست کراوە. لە %1 Mbps وێنەکە لێڵ دەبێت: بیتڕەیت بەرز بکەنەوە بۆ لانیکەم %2 Mbps، یان کۆدێکی ڤیدیۆکە لەسەر خۆکار دابنێن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3927"/>
+        <location filename="../streaming/session.cpp" line="3964"/>
         <source>Your host PC and client PC don&apos;t support the same video codecs. This may cause poor streaming performance.</source>
         <translation>کۆمپیوتەری هۆست و کۆمپیوتەری کڕیار پشتگیری هەمان کۆدێکەکانی ڤیدیۆ ناکەن. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3930"/>
+        <location filename="../streaming/session.cpp" line="3967"/>
         <source>Your client GPU doesn&apos;t support H.264 decoding. This may cause poor streaming performance.</source>
         <translation>GPU ی کڕیارەکەت پشتگیری دیکۆدکردنی H.264 ناکات. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3960"/>
+        <location filename="../streaming/session.cpp" line="3997"/>
         <source>This PC&apos;s GPU doesn&apos;t support PyroWave Main10 decoding for HDR streaming.</source>
         <translation>GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی PyroWave Main10 بۆ پەخشی HDR ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3978"/>
-        <location filename="../streaming/session.cpp" line="3996"/>
+        <location filename="../streaming/session.cpp" line="4015"/>
+        <location filename="../streaming/session.cpp" line="4033"/>
         <source>Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance.</source>
         <translation>بەهۆی هەڵبژاردنت بۆ ناچارکردنی HDR بێ پشتگیریی GPU، دیکۆدکردنی نەرمەکاڵا بەکاردێت. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="3990"/>
+        <location filename="../streaming/session.cpp" line="4027"/>
         <source>This PC&apos;s GPU doesn&apos;t support HEVC Main10 decoding for HDR streaming.</source>
         <translation>GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی HEVC Main10 بۆ پەخشی HDR ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4012"/>
+        <location filename="../streaming/session.cpp" line="4049"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming.</source>
         <translation>کۆمپیوتەری هۆستەکەت پشتگیری پەخشی YUV 4:4:4 ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4020"/>
+        <location filename="../streaming/session.cpp" line="4057"/>
         <source>Your host PC doesn&apos;t support YUV 4:4:4 streaming for selected video codec.</source>
         <translation>کۆمپیوتەری هۆستەکەت پشتگیری پەخشی YUV 4:4:4 بۆ کۆدێکی ڤیدیۆی هەڵبژێردراو ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4035"/>
+        <location filename="../streaming/session.cpp" line="4072"/>
         <source>Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance.</source>
         <translation>بەهۆی هەڵبژاردنت بۆ ناچارکردنی YUV 4:4:4 بێ پشتگیریی GPU، دیکۆدکردنی نەرمەکاڵا بەکاردێت. ئەمە لەوانەیە ببێتە هۆی کارایی خراپی پەخشکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4041"/>
+        <location filename="../streaming/session.cpp" line="4078"/>
         <source>This PC&apos;s GPU doesn&apos;t support YUV 4:4:4 decoding for selected video codec.</source>
         <translation>GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی YUV 4:4:4 بۆ کۆدێکی ڤیدیۆی هەڵبژێردراو ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4050"/>
+        <location filename="../streaming/session.cpp" line="4087"/>
         <source>GeForce Experience 3.0 or higher is required for 4K streaming.</source>
         <translation>بۆ پەخشی 4K پێویستت بە GeForce Experience 3.0 یان بەرزتر هەیە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4068"/>
+        <location filename="../streaming/session.cpp" line="4105"/>
         <source>Your selected surround sound setting is not supported by the current audio device.</source>
         <translation>ڕێکخستنی دەنگی دەوروبەری هەڵبژێردراوت لەلایەن ئامێری دەنگی ئێستاوە پشتگیری ناکرێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4074"/>
+        <location filename="../streaming/session.cpp" line="4111"/>
         <source>Failed to open audio device. Audio will be unavailable during this session.</source>
         <translation>کردنەوەی ئامێری دەنگ سەرکەوتوو نەبوو. لەم دانیشتنەدا دەنگ بەردەست نابێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4083"/>
+        <location filename="../streaming/session.cpp" line="4120"/>
         <source>A HID device is not responding (%1). Gamepad input and Steam Controller passthrough are disabled for this session. Unplug and replug the device, then start the stream again.</source>
         <translation>ئامێرێکی HID وەڵام ناداتەوە (%1). تێخستنی دەستەی یاری و گواستنەوەی Steam Controller بۆ ئەم دانیشتنە ناچالاکن. ئامێرەکە دەربهێنە و دووبارە بیبەستەوە، پاشان پەخشەکە دووبارە دەستپێبکەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4087"/>
+        <location filename="../streaming/session.cpp" line="4124"/>
         <source>An attached gamepad has no mapping and won&apos;t be usable. Visit the Moonlight help to resolve this.</source>
         <translation>دەستەیەکی یاریی بەستراو هیچ نەخشەیەکی دوگمەی نییە و بەکارنایەت. بۆ چارەسەرکردنی ئەمە سەردانی یارمەتیی Moonlight بکە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4109"/>
+        <location filename="../streaming/session.cpp" line="4146"/>
         <source>Your host PC&apos;s GPU doesn&apos;t support streaming video resolutions over 4K.</source>
         <translation>GPU ی کۆمپیوتەری هۆستەکەت پشتگیری پەخشی ڕەزۆلوشنی ڤیدیۆی سەرووی 4K ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4127"/>
+        <location filename="../streaming/session.cpp" line="4164"/>
         <source>Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC&apos;s GPU.</source>
         <translation>هەڵبژاردنت بۆ ناچارکردنی دیکۆدکردنی ڕەقەکاڵا جێبەجێ ناکرێت چونکە GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی ڕەقەکاڵای نییە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="4130"/>
+        <location filename="../streaming/session.cpp" line="4167"/>
         <source>Your codec selection and force hardware decoding setting are not compatible. This PC&apos;s GPU lacks support for decoding your chosen codec.</source>
         <translation>کۆدێکی هەڵبژێردراوت و ڕێکخستنی ناچارکردنی دیکۆدکردنی ڕەقەکاڵا لەگەڵ یەک ناگونجێن. GPU ی ئەم کۆمپیوتەرە پشتگیری دیکۆدکردنی کۆدێکی هەڵبژێردراوت ناکات.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5802"/>
+        <location filename="../streaming/session.cpp" line="5839"/>
         <source>The XR runtime %1 after the VR session started, so the stream was ended.</source>
         <translation>ڕەنتایمی XR %1 دوای دەستپێکردنی دانیشتنی VR، بۆیە پەخشەکە کۆتایی پێهێنرا.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5803"/>
+        <location filename="../streaming/session.cpp" line="5840"/>
         <source>exited</source>
         <translation>داخرا</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="5803"/>
+        <location filename="../streaming/session.cpp" line="5840"/>
         <source>stopped responding or was lost</source>
         <translation>وەڵامی نەدایەوە یان ون بوو</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6049"/>
+        <location filename="../streaming/session.cpp" line="6086"/>
         <source>Screen size: %1% (largest)</source>
         <translation>قەبارەی شاشە: %1% (گەورەترین)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6050"/>
+        <location filename="../streaming/session.cpp" line="6087"/>
         <source>Screen size: %1% (smallest)</source>
         <translation>قەبارەی شاشە: %1% (بچووکترین)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6051"/>
+        <location filename="../streaming/session.cpp" line="6088"/>
         <source>Screen size: %1%</source>
         <translation>قەبارەی شاشە: %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6507"/>
+        <location filename="../streaming/session.cpp" line="6638"/>
         <source>Could not start VR on this headset (%1). Make sure SteamVR is running, then try again.</source>
         <translation>نەتوانرا VR لەسەر ئەم هێدسێتە دەستپێبکرێت (%1). دڵنیابە کە SteamVR کاردەکات، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6516"/>
+        <location filename="../streaming/session.cpp" line="6647"/>
         <source>The headset&apos;s VR runtime did not respond in time. Make sure SteamVR is running, then try again.</source>
         <translation>ڕەنتایمی VR ی هێدسێتەکە لە کاتی خۆیدا وەڵامی نەدایەوە. دڵنیابە کە SteamVR کاردەکات، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="6872"/>
+        <location filename="../streaming/session.cpp" line="7052"/>
         <source>Failed to launch via relay proxy</source>
         <translation>دەستپێکردن لە ڕێی پرۆکسیی ڕیلییەوە سەرکەوتوو نەبوو</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7292"/>
+        <location filename="../streaming/session.cpp" line="7491"/>
         <source>%1 did not start a VR session. Make sure PCVR is enabled on the host, then try again.</source>
         <translation>%1 هیچ دانیشتنێکی VR ی دەستپێنەکرد. دڵنیابە کە PCVR لەسەر هۆست چالاکە، پاشان دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7304"/>
-        <location filename="../streaming/session.cpp" line="7311"/>
+        <location filename="../streaming/session.cpp" line="7503"/>
+        <location filename="../streaming/session.cpp" line="7510"/>
         <source>Connection to host failed</source>
         <translation>پەیوەندیکردن بە هۆستەوە سەرکەوتوو نەبوو</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="7341"/>
+        <location filename="../streaming/session.cpp" line="7540"/>
         <source>&quot;%1&quot; is a VR game and can&apos;t be streamed to a flat screen.
 
 Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If you are on a headset, open the host&apos;s app list again (it may be out of date) and choose Play in VR.</source>
@@ -2258,53 +2258,53 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
 لە هێدسێتێکەوە (Steam Frame یان Meta Quest) بە VipleStream لە VR دا دەستی پێبکە. ئەگەر لەسەر هێدسێتیت، لیستی ئەپەکانی هۆست دووبارە بکەرەوە (لەوانەیە کۆن بێت) و «یاریکردن لە VR» هەڵبژێرە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="8774"/>
+        <location filename="../streaming/session.cpp" line="8985"/>
         <source>Failed to create the streaming window: %1</source>
         <translation>دروستکردنی پەنجەرەی پەخش سەرکەوتوو نەبوو: %1</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9115"/>
+        <location filename="../streaming/session.cpp" line="9326"/>
         <source>Dual-GPU VR acceleration is on, but the host did not give a reason (host may be too old)</source>
         <translation>خێراکردنی VR بە دوو GPU چالاکە، بەڵام هۆست هۆکارێکی نەگوتووە (لەوانەیە هۆست زۆر کۆن بێت)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9211"/>
+        <location filename="../streaming/session.cpp" line="9422"/>
         <source>When you have answered Steam&apos;s dialog, VR comes back automatically. To cancel, end this stream.</source>
         <translation>دوای وەڵامدانەوەی دیالۆگی Steam، خۆکارانە دەگەڕێیتەوە بۆ VR. بۆ هەڵوەشاندنەوە، ئەم پەخشە کۆتایی پێبهێنە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9425"/>
+        <location filename="../streaming/session.cpp" line="9636"/>
         <source>Steering wheel: off (left stick steers)</source>
         <translation>سوکان: ناچالاک (ستیکی چەپ ئاڕاستە دەکات)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9426"/>
+        <location filename="../streaming/session.cpp" line="9637"/>
         <source>Steering wheel: on - turn both controllers like a wheel</source>
         <translation>سوکان: چالاک - هەردوو کۆنترۆڵەرەکە وەک سوکان بسوڕێنە</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9427"/>
+        <location filename="../streaming/session.cpp" line="9638"/>
         <source>Steering wheel: on (works in Xbox controller mode)</source>
         <translation>سوکان: چالاک (لە دۆخی کۆنترۆڵەری Xbox کار دەکات)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9447"/>
+        <location filename="../streaming/session.cpp" line="9658"/>
         <source>Xbox controller mode: on (hold both menu buttons to switch back)</source>
         <translation>دۆخی کۆنترۆڵەری Xbox: چالاک (هەردوو دوگمەی لیستە ڕابگرە بۆ گەڕانەوە)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9448"/>
+        <location filename="../streaming/session.cpp" line="9659"/>
         <source>Xbox controller mode: off (laser pointer)</source>
         <translation>دۆخی کۆنترۆڵەری Xbox: ناچالاک (نیشاندەری لەیزەر)</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9714"/>
+        <location filename="../streaming/session.cpp" line="9925"/>
         <source>Unable to initialize video decoder. Please check your streaming settings and try again.</source>
         <translation>دەستپێکردنی دیکۆدەری ڤیدیۆ سەرکەوتوو نەبوو. تکایە ڕێکخستنەکانی پەخش بپشکنە و دووبارە هەوڵبدەرەوە.</translation>
     </message>
     <message>
-        <location filename="../streaming/session.cpp" line="9611"/>
-        <location filename="../streaming/session.cpp" line="9709"/>
+        <location filename="../streaming/session.cpp" line="9822"/>
+        <location filename="../streaming/session.cpp" line="9920"/>
         <source>The hardware video decoder could not allocate memory. Restart this device and try again.</source>
         <translation>دیکۆدەری ڤیدیۆی ڕەقەکاڵە نەیتوانی بیرگە تەرخان بکات. ئەم ئامێرە دووبارە پێبکەرەوە و دووبارە هەوڵبدەرەوە.</translation>
     </message>
@@ -3113,8 +3113,8 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="602"/>
-        <source>Shows the codec, frame rate, resolution, foveation, graphics cards and connection at the upper left of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.</source>
-        <translation>لە کاتی VR دا لە گۆشەی سەرەوەی چەپی دیمەنەکەت کۆدێک، ڕێژەی فرەیم، ڕەزۆلوشن، foveation، کارتە گرافیکەکان و پەیوەندی پیشان دەدات. «خۆکار» بۆ چەند چرکەیەک پیشانی دەدات کاتێک یارییەکە دەردەکەوێت و هەر کاتێک شتێک خۆی بگۆڕێت. لە هەموو دۆخەکاندا، دوگمەی لیستە ڕابگرە و پەنجەستیکی هەمان کۆنترۆڵەر بۆ 1 چرکە دابگرە بۆ پیشاندان یان شاردنەوەی.</translation>
+        <source>Shows the codec, frame rate, resolution, foveation, graphics cards and connection just below the middle of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.</source>
+        <translation>لە کاتی VR دا کەمێک لە خوار ناوەڕاستی دیمەنەکەت کۆدێک، ڕێژەی فرەیم، ڕەزۆلوشن، foveation، کارتە گرافیکەکان و پەیوەندی پیشان دەدات. «خۆکار» بۆ چەند چرکەیەک پیشانی دەدات کاتێک یارییەکە دەردەکەوێت و هەر کاتێک شتێک خۆی بگۆڕێت. لە هەموو دۆخەکاندا، دوگمەی لیستە ڕابگرە و پەنجەستیکی هەمان کۆنترۆڵەر بۆ 1 چرکە دابگرە بۆ پیشاندان یان شاردنەوەی.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1679"/>
@@ -5584,67 +5584,112 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <comment>short for: decoder stalls</comment>
         <translation>وەستان: %1</translation>
     </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="372"/>
+        <source>Problem</source>
+        <translation>کێشە</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="376"/>
+        <source>No frames from the host: check the game on the PC</source>
+        <translation>فرەیم لە هۆستەوە نایەت: یارییەکە لەسەر PC بپشکنە</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="377"/>
+        <source>No frames from the host</source>
+        <translation>فرەیم لە هۆستەوە نایەت</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="380"/>
+        <source>Host is busy: lower the game&apos;s graphics quality</source>
+        <translation>هۆست سەرقاڵە: گرافیکی یارییەکە کەم بکەرەوە</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="381"/>
+        <source>Host busy: lower game quality</source>
+        <translation>هۆست سەرقاڵە: کوالیتی کەم بکەرەوە</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="384"/>
+        <source>Connection is unstable: move closer to the router or use 6 GHz</source>
+        <translation>پەیوەندی ناجێگیرە: لە ڕاوتەر نزیک ببەرەوە یان 6 GHz بەکاربهێنە</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="385"/>
+        <source>Unstable connection: get closer or use 6 GHz</source>
+        <translation>پەیوەندی ناجێگیرە: نزیک ببەرەوە یان 6 GHz</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="388"/>
+        <source>Headset can&apos;t keep up: lower the render resolution or graphics quality</source>
+        <translation>هێدسێت پێڕاناگات: ڕەزۆلوشنی ڕێندەر یان کوالیتیی گرافیک کەم بکەرەوە</translation>
+    </message>
+    <message>
+        <location filename="../streaming/xr/xrstatuspanel.cpp" line="389"/>
+        <source>Headset can&apos;t keep up: lower quality</source>
+        <translation>هێدسێت پێڕاناگات: کوالیتی کەم بکەرەوە</translation>
+    </message>
 </context>
 <context>
     <name>player::PlayerSession</name>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="776"/>
+        <location filename="../streaming/player/playersession.cpp" line="778"/>
         <source>The connection was lost.</source>
         <translation>پەیوەندی پچڕا.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1145"/>
+        <location filename="../streaming/player/playersession.cpp" line="1148"/>
         <source>Picture format: %1 (detected)</source>
         <translation>فۆرماتی وێنە: %1 (دۆزرایەوە)</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1146"/>
+        <location filename="../streaming/player/playersession.cpp" line="1149"/>
         <source>Picture format: %1? Not sure - the Format button switches to %2</source>
         <translation>فۆرماتی وێنە: %1؟ دڵنیا نییە - دوگمەی فۆرمات دەگۆڕێت بۆ %2</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1541"/>
+        <location filename="../streaming/player/playersession.cpp" line="1544"/>
         <source>Connection too slow: this video needs about %1 Mbps, receiving %2 Mbps</source>
         <translation>پەیوەندی زۆر خاوە: ئەم ڤیدیۆیە نزیکەی %1 Mbps پێویستە، %2 Mbps وەردەگیرێت</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="1562"/>
-        <location filename="../streaming/player/playersession.cpp" line="2157"/>
+        <location filename="../streaming/player/playersession.cpp" line="1565"/>
+        <location filename="../streaming/player/playersession.cpp" line="2163"/>
         <source>Buffering %1%</source>
         <translation>بافەرکردن %1%</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2105"/>
+        <location filename="../streaming/player/playersession.cpp" line="2111"/>
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pause for about %3 min and it plays to the end without stopping, or keep watching.</source>
         <translation>پەیوەندی (%1 Mbps) خاوترە لەم ڤیدیۆیە (%2 Mbps). نزیکەی %3 خولەک بیوەستێنە، ئینجا بەبێ وەستان تا کۆتایی لێدەدرێت، یان بەردەوام بە لە سەیرکردن.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2110"/>
+        <location filename="../streaming/player/playersession.cpp" line="2116"/>
         <source>The connection (%1 Mbps) is slower than this video (%2 Mbps). Pausing for a while lets it play about %3 min without stopping.</source>
         <translation>پەیوەندی (%1 Mbps) خاوترە لەم ڤیدیۆیە (%2 Mbps). وەستاندنی بۆ ماوەیەک وا دەکات نزیکەی %3 خولەک بەبێ وەستان لێبدرێت.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2139"/>
+        <location filename="../streaming/player/playersession.cpp" line="2145"/>
         <source>Buffered enough to play to the end without stopping.</source>
         <translation>بە پێی پێویست بافەر کراوە بۆ لێدان تا کۆتایی بەبێ وەستان.</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2142"/>
+        <location filename="../streaming/player/playersession.cpp" line="2148"/>
         <source>Buffering so it plays to the end without stopping: about %1 min left</source>
         <translation>بافەرکردن بۆ لێدان تا کۆتایی بەبێ وەستان: نزیکەی %1 خولەک ماوە</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2149"/>
+        <location filename="../streaming/player/playersession.cpp" line="2155"/>
         <source>Buffering as much as fits: then it plays about %1 min without stopping</source>
         <translation>بافەرکردن بە پێی ئەوەی جێی دەبێتەوە: دواتر نزیکەی %1 خولەک بەبێ وەستان لێدەدرێت</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2171"/>
+        <location filename="../streaming/player/playersession.cpp" line="2177"/>
         <source>Lowered to %1 Mbps to suit the connection</source>
         <translation>بۆ گونجان لەگەڵ پەیوەندی کەمکرایەوە بۆ %1 Mbps</translation>
     </message>
     <message>
-        <location filename="../streaming/player/playersession.cpp" line="2172"/>
+        <location filename="../streaming/player/playersession.cpp" line="2178"/>
         <source>Back to the original quality</source>
         <translation>گەڕایەوە بۆ کوالیتی ڕەسەن</translation>
     </message>

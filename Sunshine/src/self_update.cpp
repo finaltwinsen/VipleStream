@@ -31,6 +31,7 @@
 #include "config.h"
 #include "entry_handler.h"
 #include "logging.h"
+#include "media_share.h"
 #include "src/utf_utils.h"
 #include "platform/common.h"
 #include "rtsp.h"
@@ -150,6 +151,33 @@ namespace self_update {
 
     std::filesystem::path result_path() {
       return platf::appdata() / std::string(kResultFile);
+    }
+
+    /// 上一次自動安裝到「要停服務」那一步的版號與時間（一行：版號 epoch 秒）
+    std::filesystem::path tried_path() {
+      return platf::appdata() / "self_update.tried";
+    }
+
+    std::int64_t epoch_now() {
+      return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    void write_tried(const std::string &version) {
+      std::ofstream out(tried_path(), std::ios::trunc);
+      out << version << ' ' << epoch_now() << '\n';
+    }
+
+    bool auto_install_allowed(const std::string &version) {
+      std::ifstream in(tried_path());
+      std::string tried;
+      std::int64_t at = 0;
+      if (!(in >> tried >> at)) at = 0;
+      return self_update_policy::auto_install_allowed(tried, at, version, epoch_now());
+    }
+
+    /// 有人在串流，或在看影片、操作選單、複製搬移檔案（那些沒有串流場次，停服務一樣會打斷）
+    bool host_in_use() {
+      return rtsp_stream::session_count() > 0 || media_share::client_active();
     }
 
     std::string log_tail(const std::filesystem::path &file, int lines) {
@@ -2613,11 +2641,12 @@ catch {
       }
       // §REVIEW-1111：「串流中不安裝」原本只在開始下載前看一次；下載與驗證期間開始的串流會被停服務打斷。
       // §SELF-UPDATE：套件已核對過就留下。刪掉的話，串流結束後的下一輪會把同一份再抓一次。
-      if (rtsp_stream::session_count() > 0) {
+      // 使用者自己按安裝時只看串流：操作選單後 5 分鐘內都算「使用中」，不可以讓他按不動。
+      if (from_auto ? host_in_use() : rtsp_stream::session_count() > 0) {
         g_deferred_by_stream.store(true);
         set_state(state_e::update_available, on_state);
-        BOOST_LOG(info) << "[VIPLE-UPDATE] a stream started during the download; install postponed";
-        if (notify) notify("Update postponed", "A stream started while downloading. The update will be installed later.");
+        BOOST_LOG(info) << "[VIPLE-UPDATE] the host came into use during the download; install postponed";
+        if (notify) notify("Update postponed", "Someone started using this PC while downloading. The update will be installed later.");
         return;
       }
 #ifndef _WIN32
@@ -2640,6 +2669,7 @@ catch {
 #else
       (void) from_auto;
 #endif
+      if (from_auto) write_tried(target.version);  // 從這裡開始會停服務；失敗後起來的是新行程，要靠檔案才記得
       set_state(state_e::installing, on_state);
       if (notify) notify("Installing update", "Version " + target.version + ". The server will restart shortly.");
       if (!apply_package(dest, target, true, &err)) {
@@ -2761,7 +2791,7 @@ catch {
             g_auto_tried.clear();
             last_stream = steady_clock::now();
           }
-          if (rtsp_stream::session_count() > 0) {
+          if (host_in_use()) {
             last_stream = steady_clock::now();
             continue;
           }
@@ -2771,7 +2801,14 @@ catch {
             std::lock_guard<std::mutex> lg(g_auto_mtx);
             if (g_auto_tried == pend->version) continue;
           }
-          BOOST_LOG(info) << "[VIPLE-UPDATE] auto install v" << pend->version << " (no stream for 10 min)";
+          if (!auto_install_allowed(pend->version)) {
+            BOOST_LOG(info) << "[VIPLE-UPDATE] auto install v" << pend->version
+                            << " was already tried within 24 h and did not complete; waiting (the tray menu can still install it)";
+            std::lock_guard<std::mutex> lg(g_auto_mtx);
+            g_auto_tried = pend->version;
+            continue;
+          }
+          BOOST_LOG(info) << "[VIPLE-UPDATE] auto install v" << pend->version << " (host not in use for 10 min)";
           std::string why;
           if (install_pending_async(ui_notify(), ui_state(), &why, true)) {
             // 開始了就記住：這一版裝失敗不再自動重試（失敗通知已由安裝流程跳出），等下一版或手動

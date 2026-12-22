@@ -52,6 +52,22 @@ namespace self_update_policy {
     return true;
   }
 
+  /// 自動安裝失敗後，同一版至少隔這麼久才再自動試一次
+  constexpr std::int64_t auto_retry_seconds = 24 * 60 * 60;
+
+  /**
+   * @brief 上一次自動安裝的紀錄（版號＋時間）允不允許現在再自動安裝 target。
+   *
+   * 換版要先停服務，失敗後是新的行程起來，只記在記憶體會忘掉，變成每十幾分鐘停一次服務。
+   * 時鐘被調回去（紀錄在未來）當成沒有紀錄，不可以因此永遠不更新。
+   */
+  constexpr bool auto_install_allowed(std::string_view tried_version, std::int64_t tried_at, std::string_view target, std::int64_t now) {
+    if (tried_version.empty() || tried_version != target) {
+      return true;
+    }
+    return tried_at <= 0 || tried_at > now || now - tried_at >= auto_retry_seconds;
+  }
+
   /**
    * @brief 把一個 Windows 命令列參數加上引號（CommandLineToArgvW 的規則）。
    *

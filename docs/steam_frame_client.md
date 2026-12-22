@@ -2226,7 +2226,7 @@ PHY 1.7 Gbps。同樣 200 Mbps、90 Hz、30 s：
 **AV1 硬體解碼（§VR-AV1，2026-12-02）**
 
 > **2.1.28 起一張卡的 VR 預設用 AV1（§VR-AV1-DEFAULT）**：Windows 主機、負責編碼的是有 AV1 編碼器的 NVIDIA 卡、頭盔 client 是
-> 2.1.28 以後。雙顯卡（一卡一眼）、Linux 主機、AMD／Intel 編碼的主機照舊 HEVC。要改回 HEVC：client 的「影像編碼」選 HEVC、
+> 2.1.28 以後。Linux 主機、AMD／Intel 編碼的主機照舊 HEVC；雙顯卡（一卡一眼）2.1.68 起在兩張卡都能編 AV1、頭盔能同時解兩路時用 AV1，否則 HEVC。要改回 HEVC：client 的「影像編碼」選 HEVC、
 > 主機網頁的「AV1 Support」選停用，或設定檔 `vr_av1 = disabled`（條件在 `Sunshine/src/vr/vr_av1_policy.h`）。
 >
 > 2.0.415～2.1.27 的 VR 預設不用 AV1：丟一張救不回來的畫面之後，頭盔的 AV1 解碼器恢復不了，畫面會一直花到場次結束。之後

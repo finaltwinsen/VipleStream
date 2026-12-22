@@ -135,7 +135,7 @@
     <string name="perf_overlay_fruc_effective_fps">Effective output: %1$.1f FPS</string>
 
     <!-- FRUC Settings (preferences.xml) -->
-    <string name="title_enable_fruc">Frame interpolation (FRUC 2×)</string>
+    <string name="title_enable_fruc">Frame interpolation (FRUC)</string>
     <string name="summary_enable_fruc">Doubles displayed frame rate by interpolating between server frames on-device. Same smoothness with half the bandwidth. Adds a little latency.\n\nRecommended: set host FPS to half your display refresh rate (e.g. 45 for a 90 Hz screen, 60 for 120 Hz).</string>
     <string name="title_fruc_quality">FRUC quality preset</string>
     <string name="summary_fruc_quality">Tradeoff between motion-tracking accuracy and GPU load. Default: Balanced. When host-assisted interpolation is enabled, this setting is only used when falling back to generic interpolation.</string>

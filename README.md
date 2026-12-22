@@ -10,7 +10,7 @@ A self-hosted game-streaming stack for Windows, Linux, Android and the **Steam F
 
 - **Steam Frame / VR** — PC VR streaming from Windows and Linux hosts, eye-tracked foveated streaming, dual-GPU VR acceleration (one graphics card per eye), and a full VR interface on the headset with one game list and a video player.
 - **Networking** — internet play without port forwarding or a VPN, several network links at once on the local network, adaptive bitrate.
-- **Image** — frame interpolation for flat streams, HDR on Android, the PyroWave low-latency codec for local networks.
+- **Image** — frame interpolation for flat streams (2x or 3x), HDR, 4:4:4 colour, the PyroWave low-latency codec for local networks.
 - **Steam and host** — automatic Steam library import, automatic updates on every platform, 30 UI languages.
 
 [Full feature list](docs/features.md) · [How it compares with Steam's built-in streaming and with upstream](docs/comparison.md)

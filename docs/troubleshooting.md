@@ -115,16 +115,6 @@ the full diagnosis trail.
   frame number after driver update, file an issue with the
   `%TEMP%\VipleStream-aftermath-*.nv-gpudmp` dump attached.
 
-### Desktop FRUC: `Path C cascade — falling back to no-FRUC`
-
-- **Cause**: the selected ML engine's inference time exceeds the frame
-  budget on this GPU. Common on A1000 / GTX 16-series / Iris Xe (low-end).
-  (The DirectML engine this entry originally described was removed in
-  December 2026; a saved DirectML choice is migrated to server-assisted.)
-- **Fix**: Working as designed — VipleStream falls back to direct render
-  without interpolation. Pick "Server-assisted" or "Generic Compute" in
-  Settings instead.
-
 ### Android FRUC dual mode never engages on 60 fps stream
 
 - **Cause**: The dual-mode entry threshold is `2 × input ≤ display ×

@@ -174,6 +174,9 @@ namespace media_share {
    */
   void keep_awake(int minutes = 10);
 
+  /// 現在有沒有人在用：上面的保留時間還沒到（看影片、操作選單、串流），或背景的複製／搬移還在跑。自動更新用它避開
+  bool client_active();
+
   /// 純邏輯的自測（路徑檢查、Range 解析、名稱與「into itself」）；回傳失敗數
   int self_test();
 

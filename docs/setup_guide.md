@@ -12,11 +12,11 @@ If something doesn't work, see [`troubleshooting.md`](./troubleshooting.md).
 | Side | Hardware / OS | Software |
 |---|---|---|
 | **Streaming host** (the gaming PC) | Windows 11 + NVIDIA GTX 10-series or newer (RTX recommended), AMD RX 5000 or newer, or Intel Arc (NVENC / AMF / QuickSync video encoder must be present) | VipleStream-Server (`viplestream-server.exe`) |
-| **Client** (the device you watch on) | Windows / Linux / macOS desktop, or Android 7.0+ phone / tablet, or LTPO / 90Hz+ panel for FRUC dual-mode | VipleStream Client (Windows: `VipleStream.exe`; Android: VipleStream APK) |
+| **Client** (the device you watch on) | Windows / Linux / macOS desktop, or Android 9+ phone / tablet, or LTPO / 90Hz+ panel for FRUC dual-mode | VipleStream Client (Windows: `VipleStream.exe`; Android: VipleStream APK) |
 | **Network** | Both endpoints reachable to each other on LAN, or via Tailscale / VPN. WAN streaming via `relay_url` is supported but adds 30-60ms latency. | — |
 
-The server side **must** be a Windows machine; macOS/Linux server support
-is not yet shipped (see [`docs/TODO.md`](./TODO.md) §J.4 for status).
+The server runs on Windows, or on Linux x64 (Ubuntu 26.04 package). There is no
+macOS server.
 
 ---
 
@@ -116,7 +116,8 @@ Flow). Android uses ME/warp on the GPU. Enable in client Settings →
 removed in December 2026.)
 
 - **Windows desktop client**: server-assisted and generic compute run on
-  any D3D11 GPU, including integrated ones.
+  any D3D11 GPU, including integrated ones. Server-assisted also works with the
+  Vulkan renderer, and can do 3x at 90 FPS and more.
 - **Android client**: works on Pixel 5 / Adreno 620 and equivalent
   Vulkan-capable devices. Best with 90Hz+ panels (60 fps source on 90Hz
   panel produces visible smoothness gain). On 60Hz panels the dual-mode
@@ -329,7 +330,7 @@ client 本機的 Steam 再試。
   monochrome silhouette when "Themed icons" is enabled in Pixel
   Launcher / system Settings. Default style (off) shows the full-color
   adaptive icon.
-- Minimum supported: Android 7.0 (Nougat). Vulkan FRUC backend requires
+- Minimum supported: Android 9. Vulkan FRUC backend requires
   Android 9+ with Vulkan 1.1 (driver-dependent).
 - `debug.viplestream.vkprobe=1` system property opts into the Vulkan
   FRUC backend (default GLES). Set via `adb shell setprop`.

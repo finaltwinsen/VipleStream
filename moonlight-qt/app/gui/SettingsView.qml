@@ -599,7 +599,7 @@ Flickable {
 
                 Label {
                     width: parent.width
-                    text: qsTr("Shows the codec, frame rate, resolution, foveation, graphics cards and connection at the upper left of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.")
+                    text: qsTr("Shows the codec, frame rate, resolution, foveation, graphics cards and connection just below the middle of your view during VR. Automatic shows it for a few seconds when the game appears and whenever something changes by itself. In every mode, hold Menu and press the stick on the same controller for 1 second to show or hide it.")
                     font.pointSize: 10
                     opacity: 0.75
                     wrapMode: Text.Wrap

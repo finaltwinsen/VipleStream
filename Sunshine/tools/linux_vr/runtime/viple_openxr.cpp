@@ -472,8 +472,11 @@ namespace {
 
   // 這個行程真的要開圖形 session：先前因為別人在用而沒接手的，現在接手。回傳是否剛接手。
   bool eye_claim_deferred() {
-    if (g_eye || !g_eye_map) return false;
+    if (!g_eye_map) return false;
     const uint32_t prev = ((const VipleEyeState *) g_eye_map)->pid;
+    // 建 instance 時接手過，但在登記影像之前又被別的行程（Steam 的探測）拿走：pid 不是自己就要再接手一次，
+    // 否則 layer 整場比對不到擁有者。這時本行程還沒有登記任何 swapchain，重設不會弄丟東西
+    if (g_eye && prev == plat::process_id()) return false;
     eye_claim(g_eye_map);
     logf("[VIPLE-VR-DUAL] eye_state taken over from pid=%u by pid=%u (session created)", prev, g_eye->pid);
     return true;

@@ -29,7 +29,7 @@ Windows 或 Linux 主機有兩張 NVIDIA 顯示卡時，可以讓每隻眼睛各
 ## 需要什麼
 
 - **兩張 NVIDIA 顯示卡，每張都有 HEVC 編碼器。** 「啟用」只要這樣就可以。「自動」還要兩張卡合適：每張至少 4 GB 顯示記憶體，兩張同型號或速度相近（較慢的那張至少有較快那張的一半，以 CUDA 核心數 × 最高時脈計算），每張卡的 PCIe 頻寬有 3.0 GB/s 以上（例如 PCIe 3.0 x4）。主機網頁設定的 VR 頁會列出每張卡的鏈路，較窄的會標「可能偏慢」。內顯加一張 NVIDIA 卡不算。主卡有開 ReBAR、第二張卡沒有也可以用。第二張卡真的滿了，放不下的部分會改放系統記憶體：會變慢，但場次照樣用兩張卡。
-- **經 Steam 啟動的 VR 遊戲。** 影像編碼由主機決定：兩張卡都能編 AV1、頭盔也能同時解兩路時用 AV1（2.1.68 起），其他情況用 HEVC。
+- **經 Steam 啟動的 VR 遊戲。** 影像編碼由主機決定：Windows 主機的兩張卡都能編 AV1、頭盔也能同時解兩路時用 AV1（2.1.68 起）；其他情況與 Linux 主機一律用 HEVC。
 - **Steam Frame**，用戶端 2.1.1 以上。
 - **Linux：** Linux 主機跑 PC VR 本來就要的條件：NVIDIA 顯示卡與已登入的桌面工作階段（見[安裝](install.zh-TW.md)）。遊戲經 Steam 執行，含 Proton。
 - **Windows：** 遊戲要能跑在 VipleStream 的 runtime 上，涵蓋 OpenVR 遊戲、直接用 OpenXR 的 Direct3D 11 遊戲，以及自己用 Vulkan 繪圖的遊戲，例如 Little Nightmares VR（2.1.28 起也包含用 OpenXR 的這類遊戲）。有反作弊的遊戲、只用 Direct3D 12 的遊戲、自帶 `d3d11.dll` 或 `dxgi.dll` 的遊戲，一律經 SteamVR 用一張卡。場次開始前你自己開了 SteamVR 的話，每一場也都經 SteamVR。
@@ -88,7 +88,7 @@ Windows 或 Linux 主機有兩張 NVIDIA 顯示卡時，可以讓每隻眼睛各
 |---|---|---|---|
 | Tilt Brush | 327140 | 同右 | 畫面正確，但兩張卡幾乎全部都畫，用兩張卡幫助很小（頭盔顯示的分工比例很低） |
 | Premium Bowling | 898580 | 單卡 87 fps、雙卡 67 fps | 只測過一張卡 |
-| Assetto Corsa Competizione | 805550 | 雙卡 17 fps | 右眼少了陰影，而且比一張卡慢 |
+| Assetto Corsa Competizione | 805550 | 雙卡 17 fps | 比一張卡慢（右眼少陰影的問題 2.1.76 起已修好） |
 | GRIP: Combat Racing | 396900 | 雙卡約 48 fps（只短暫測過） | 能用雙卡跑，但 36～48 fps 比一張卡（70）慢 |
 | Half-Life: Alyx | 546560 | 分不開，改回一張卡，約 25 fps | 沒有用兩張卡測過（以前的版本一律經 SteamVR 用一張卡） |
 | Rise of the Tomb Raider | 391220 | 未測 | 不經 SteamVR 時遊戲會自己結束，所以主機改經 SteamVR 用一張卡 |

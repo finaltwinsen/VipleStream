@@ -481,7 +481,7 @@
     <string name="summary_checkbox_gamepad_motion_fallback">如果您連線的手把或 Android 版本不支援手把感測器，則改用裝置內建的動態感測器。\n注意：啟用此選項可能會導致您的手把在主機被辨識為 PlayStation 控制器。</string>
     <string name="title_checkbox_gamepad_motion_fallback">模擬手把動態感測器支援</string>
     <!-- FRUC Settings (preferences.xml) -->
-    <string name="title_enable_fruc">補幀（FRUC 2×）</string>
+    <string name="title_enable_fruc">補幀（FRUC）</string>
     <string name="summary_enable_fruc">在裝置端補出中間幀，把顯示幀率翻倍。同樣的順暢度只需一半的網路頻寬。會增加一點延遲。\n\n建議：把主機的 FPS 設為螢幕更新率的一半（例如 90 Hz 螢幕設 45 FPS、120 Hz 螢幕設 60 FPS）。</string>
     <string name="title_fruc_quality">補幀品質</string>
     <string name="summary_fruc_quality">在動態追蹤準確度與 GPU 負擔之間取得平衡。預設：標準。主機協力補幀啟用時，只在退回一般補幀時才用到這個設定。</string>

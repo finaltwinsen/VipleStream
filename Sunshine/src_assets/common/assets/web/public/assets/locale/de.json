@@ -468,7 +468,7 @@
     "vr_av1_auto": "Automatisch (Standard)",
     "vr_av1_enabled": "Aktiviert (auch für ältere Clients)",
     "vr_av1_disabled": "Deaktiviert (immer HEVC)",
-    "vr_av1_desc": "Eine VR-Sitzung auf einer Grafikkarte streamt AV1, wenn die NVIDIA-Karte AV1 kodieren und der Client AV1 per Hardware dekodieren kann; Sitzungen mit zwei Karten verwenden immer HEVC. „Automatisch“ bietet AV1 nur Clients ab Version 2.1.28 an, „Aktiviert“ auch älteren. Für HEVC im Client den Videocodec HEVC wählen oder hier „Deaktiviert“. Zusätzlich muss „AV1 Support“ unter „Advanced“ AV1 erlauben.",
+    "vr_av1_desc": "Eine VR-Sitzung auf einer Grafikkarte streamt AV1, wenn die NVIDIA-Karte AV1 kodieren und der Client AV1 per Hardware dekodieren kann; Sitzungen mit zwei Karten verwenden AV1 nur, wenn beide Karten es kodieren können. „Automatisch“ bietet AV1 nur Clients ab Version 2.1.28 an, „Aktiviert“ auch älteren. Für HEVC im Client den Videocodec HEVC wählen oder hier „Deaktiviert“. Zusätzlich muss „AV1 Support“ unter „Advanced“ AV1 erlauben.",
     "vr_dual_gpu_failures": "Spiele, bei denen die Dual-GPU-VR-Beschleunigung fehlgeschlagen ist (sie verwenden eine GPU, bis sie zurückgesetzt werden):",
     "vr_dual_gpu_failure_detail": "{reason} — zuletzt auf Server {version}, {time}, {count} Mal",
     "vr_dual_gpu_failure_clear": "Zurücksetzen",

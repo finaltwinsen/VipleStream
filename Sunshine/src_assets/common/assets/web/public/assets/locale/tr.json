@@ -468,7 +468,7 @@
     "vr_av1_auto": "Otomatik (varsayılan)",
     "vr_av1_enabled": "Etkin (eski istemciler için de)",
     "vr_av1_disabled": "Devre dışı (her zaman HEVC)",
-    "vr_av1_desc": "Tek ekran kartındaki bir VR oturumu, NVIDIA kartı AV1 kodlayabildiğinde ve istemci AV1'i donanımla çözebildiğinde AV1 ile akış yapar; iki kartlı oturumlar her zaman HEVC kullanır. “Otomatik” AV1'i yalnızca 2.1.28 ve sonraki istemcilere sunar, “Etkin” eski istemcilere de sunar. HEVC kullanmak için istemcide video codec olarak HEVC'yi ya da burada “Devre dışı” seçin. “Advanced” altındaki “AV1 Desteği” de AV1'e izin vermelidir.",
+    "vr_av1_desc": "Tek ekran kartındaki bir VR oturumu, NVIDIA kartı AV1 kodlayabildiğinde ve istemci AV1'i donanımla çözebildiğinde AV1 ile akış yapar; iki kartlı oturumlar AV1'i yalnızca iki kart da kodlayabildiğinde kullanır. “Otomatik” AV1'i yalnızca 2.1.28 ve sonraki istemcilere sunar, “Etkin” eski istemcilere de sunar. HEVC kullanmak için istemcide video codec olarak HEVC'yi ya da burada “Devre dışı” seçin. “Advanced” altındaki “AV1 Desteği” de AV1'e izin vermelidir.",
     "vr_dual_gpu_failures": "Çift GPU VR hızlandırmanın başarısız olduğu oyunlar (temizlenene kadar tek GPU kullanırlar):",
     "vr_dual_gpu_failure_detail": "{reason} — en son sunucu {version} üzerinde, {time}, {count} kez",
     "vr_dual_gpu_failure_clear": "Temizle",

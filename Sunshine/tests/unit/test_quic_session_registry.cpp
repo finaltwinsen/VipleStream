@@ -162,23 +162,6 @@ TEST(QuicSessionRegistry, LateProofMovesLegacyConnectionToSessionKey) {
   EXPECT_EQ(s, 501);
 }
 
-TEST(QuicSessionRegistry, PathMigrationUpdatesLegacyIpKeyOnly) {
-  registry_t r;
-  r.add_legacy(21, kIp, 601);
-  r.bind_proof(11, 101, kIp, 501);
-
-  EXPECT_EQ(r.update_ip(21, kOtherIp), 1u);
-  EXPECT_EQ(r.lookup_legacy(kIp, 1).kind, lookup_e::none);
-  EXPECT_EQ(r.lookup_legacy(kOtherIp, 1).kind, lookup_e::found);
-  EXPECT_EQ(r.lookup_legacy(kOtherIp, 1).session, 601);
-
-  // 已綁證明的連線按場次查，換位址不影響 key
-  EXPECT_EQ(r.update_ip(11, kOtherIp), 0u);
-  int s = 0;
-  EXPECT_TRUE(r.find_bound(101, s));
-  EXPECT_EQ(s, 501);
-}
-
 TEST(QuicSessionRegistry, DropProofOwnerLeavesLegacyCandidatesAlone) {
   registry_t r;
   r.bind_proof(11, 101, kIp, 501);

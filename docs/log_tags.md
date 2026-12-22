@@ -3036,7 +3036,9 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - host `[VIPLE-MULTI] dropped a pending launch that was never picked up (id=…)`：/cancel、搶佔時丟掉還沒被控制通道取走的 launch（2.0.135）。
 - host `[VIPLE-MULTI] idle watchdog: keeping Steam app "<名稱>" (app_id=…, N game process(es) still running) - releasing the owner only`：§IDLE-KEEP-STEAM（2.0.449），client 斷線約 1 分鐘後閒置看門狗遇到還在跑的 Steam 遊戲時只放掉擁有者、保留 app 狀態（serverinfo 仍回 currentgame），之後的 /cancel 走 `/cancel terminate`＋`[VIPLE-STEAM-QUIT]` 關掉遊戲。遊戲已經不在時照舊印 `idle watchdog → terminate()`。
 - host `[VIPLE-MULTI] /resume: orphan app_id=<id> now owned by uuid=<uuid> name=<名稱>`：§RESUME-CLAIM（2.0.451），`/resume reclaiming orphan app` 接回無主場次、回應成功時把呼叫者設成擁有者（同 /launch；之後印 `idle watchdog start`），serverinfo 對它回 `SessionOwnedByCaller=1`，其他非管理者裝置的 /resume、/cancel 照常 403。沒有配對身分的呼叫（relay 代打）不設、維持無主。
-- host `[VIPLE-UPDATE] a stream started during the download; install postponed`：§REVIEW-1111（2.0.148），下載期間開始串流、這次不裝。
+- host `[VIPLE-UPDATE] the host came into use during the download; install postponed`（2.1.128 前是 `a stream started during the download`）：下載期間開始有人用、這次不裝。自動安裝把串流、看影片、操作主機選單、背景複製搬移都算使用中；手動安裝只看串流。
+- host `[VIPLE-UPDATE] auto install v<版號> was already tried within 24 h and did not complete; waiting`（2.1.128 起）：上次自動安裝停過服務但沒裝成（紀錄在 config 的 `self_update.tried`），24 小時內不再自動試；從圖示選單仍可安裝。
+- Android `[VIPLE-REFRESH] the display is back at <Hz> Hz: the next stream uses the full rate again`（2.1.128 起）：螢幕恢復原更新率，清掉上一場記下的上限。
 - host `[VIPLE-VR-LINK] hot-add link <id> socket rebuild timed out (io thread busy); keeping the old sockets`：重綁作廢、沿用舊 socket（2.0.148）；`… refused: not a unicast address`：HELLO 的位址不是單播。
 - host `[VIPLE-VR-ENC] dropping a stale desktop probe snapshot (its VR launch never started a session)`：上一次 VR 啟動沒有建立 session 留下的探測快照（2.0.148）。
 - host `NvEnc: frame <n> not encoded after 100 ms, still waiting`：編碼超過 100 ms、再等最多 2 秒（2.0.148）；接著出現 `encode wait timeout` 才是真的放棄。

@@ -468,7 +468,7 @@
     "vr_av1_auto": "Tự động (mặc định)",
     "vr_av1_enabled": "Bật (cả cho client cũ)",
     "vr_av1_disabled": "Tắt (luôn HEVC)",
-    "vr_av1_desc": "Phiên VR dùng một card đồ họa sẽ truyền AV1 khi card NVIDIA mã hóa được AV1 và client giải mã AV1 bằng phần cứng được; phiên dùng hai card luôn dùng HEVC. “Tự động” chỉ cung cấp AV1 cho client từ phiên bản 2.1.28, “Bật” cung cấp cả cho bản cũ. Để dùng HEVC, chọn HEVC làm codec video trong client hoặc chọn “Tắt” ở đây. “Hỗ trợ AV1” trong “Advanced” cũng phải cho phép AV1.",
+    "vr_av1_desc": "Phiên VR dùng một card đồ họa sẽ truyền AV1 khi card NVIDIA mã hóa được AV1 và client giải mã AV1 bằng phần cứng được; phiên dùng hai card chỉ dùng AV1 khi cả hai card đều mã hóa được. “Tự động” chỉ cung cấp AV1 cho client từ phiên bản 2.1.28, “Bật” cung cấp cả cho bản cũ. Để dùng HEVC, chọn HEVC làm codec video trong client hoặc chọn “Tắt” ở đây. “Hỗ trợ AV1” trong “Advanced” cũng phải cho phép AV1.",
     "vr_dual_gpu_failures": "Các trò chơi mà tăng tốc VR bằng hai GPU gặp lỗi (chúng chỉ dùng một GPU cho đến khi được xóa):",
     "vr_dual_gpu_failure_detail": "{reason} — lần cuối trên máy chủ {version}, {time}, {count} lần",
     "vr_dual_gpu_failure_clear": "Xóa",

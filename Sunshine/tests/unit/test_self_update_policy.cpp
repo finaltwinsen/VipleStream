@@ -301,3 +301,15 @@ TEST(SelfUpdatePolicyVrLockDecision, DecidesReplaceOrAbort) {
     EXPECT_NE(d.reason.find("unknown"), std::string::npos);
   }
 }
+
+TEST(SelfUpdatePolicy, AutoInstallWaitsADayAfterAFailedTry) {
+  namespace p = self_update_policy;
+  constexpr std::int64_t now = 1'800'000'000;
+  EXPECT_TRUE(p::auto_install_allowed("", 0, "2.2.0", now));
+  EXPECT_TRUE(p::auto_install_allowed("2.1.0", now - 60, "2.2.0", now));  // 上次試的是別版
+  EXPECT_FALSE(p::auto_install_allowed("2.2.0", now - 60, "2.2.0", now));
+  EXPECT_FALSE(p::auto_install_allowed("2.2.0", now - p::auto_retry_seconds + 1, "2.2.0", now));
+  EXPECT_TRUE(p::auto_install_allowed("2.2.0", now - p::auto_retry_seconds, "2.2.0", now));
+  EXPECT_TRUE(p::auto_install_allowed("2.2.0", now + 60, "2.2.0", now));  // 時鐘被調回去
+  EXPECT_TRUE(p::auto_install_allowed("2.2.0", 0, "2.2.0", now));  // 檔案壞掉、讀不到時間
+}

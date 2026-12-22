@@ -468,7 +468,7 @@
     "vr_av1_auto": "Automatisk (standard)",
     "vr_av1_enabled": "Aktiverad (även för äldre klienter)",
     "vr_av1_disabled": "Inaktiverad (alltid HEVC)",
-    "vr_av1_desc": "En VR-session på ett grafikkort strömmas i AV1 när NVIDIA-kortet kan koda AV1 och klienten kan avkoda det i hårdvara; sessioner på två kort använder alltid HEVC. ”Automatisk” erbjuder AV1 bara till klienter från version 2.1.28, ”Aktiverad” även till äldre. För HEVC väljer du HEVC som videokodek i klienten eller ”Inaktiverad” här. ”AV1 Support” under ”Advanced” måste också tillåta AV1.",
+    "vr_av1_desc": "En VR-session på ett grafikkort strömmas i AV1 när NVIDIA-kortet kan koda AV1 och klienten kan avkoda det i hårdvara; sessioner på två kort använder AV1 bara när båda korten kan koda det. ”Automatisk” erbjuder AV1 bara till klienter från version 2.1.28, ”Aktiverad” även till äldre. För HEVC väljer du HEVC som videokodek i klienten eller ”Inaktiverad” här. ”AV1 Support” under ”Advanced” måste också tillåta AV1.",
     "vr_dual_gpu_failures": "Spel där VR-acceleration med dubbla GPU:er misslyckades (de använder en GPU tills det rensas):",
     "vr_dual_gpu_failure_detail": "{reason} – senast på server {version}, {time}, {count} gång(er)",
     "vr_dual_gpu_failure_clear": "Rensa",

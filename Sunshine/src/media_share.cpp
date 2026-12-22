@@ -5,6 +5,7 @@
 #include "media_share.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -196,6 +197,18 @@ namespace media_share {
     return !roots().empty();
   }
 
+  namespace {
+    /// keep_awake() 保留到什麼時候（steady_clock 的 tick）。跟平台的電源要求分開記：電源要求失敗不代表沒人在用
+    std::atomic<std::chrono::steady_clock::rep> g_active_until {0};
+
+    void note_active(int minutes) {
+      const auto until = (std::chrono::steady_clock::now() + std::chrono::minutes(minutes)).time_since_epoch().count();
+      auto cur = g_active_until.load();
+      while (cur < until && !g_active_until.compare_exchange_weak(cur, until)) {
+      }
+    }
+  }  // namespace
+
 #ifdef _WIN32
   namespace {
     // §MEDIA-AWAKE：行程活著就一直在，不做清理（收站時行程結束，系統會自動收回電源要求）
@@ -237,6 +250,7 @@ namespace media_share {
   }  // namespace
 
   void keep_awake(int minutes) {
+    note_active(minutes);
     auto &a = awake();
     std::lock_guard lk(a.mu);
     // 只往後延：看影片留的 10 分鐘不可以被選單的 5 分鐘縮短
@@ -270,10 +284,12 @@ namespace media_share {
   }
 #elif defined(__linux__)
   void keep_awake(int minutes) {
+    note_active(minutes);
     platf::linux_keep_awake::keep_awake(minutes);
   }
 #else
-  void keep_awake(int) {
+  void keep_awake(int minutes) {
+    note_active(minutes);
   }
 #endif
 
@@ -1951,6 +1967,10 @@ op_result_t start_background(const std::string &op, int root, const std::string 
     return result_of(500, "failed: unknown error");
   }
   return result_of(200, {}, id);
+}
+
+bool client_active() {
+  return std::chrono::steady_clock::now().time_since_epoch().count() < g_active_until.load() || job_running();
 }
 
 op_result_t background_status(std::uint64_t id, job_status_t *out) {

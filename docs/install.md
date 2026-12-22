@@ -16,7 +16,7 @@ Part of the [VipleStream README](../README.md). Which file goes on which machine
 | **VipleStream for Steam Frame** | — | Steam Frame (Linux arm64) | `VipleStream-SteamFrame-X.Y.Z-linux-arm64.run` | per-user Flatpak |
 | **viplestream-relay** | — | any, Python 3.7+ | `tools/viplestream-relay/relay_server.py` (source only) | an always-on machine |
 
-Each row is **one file** from the [latest release](https://github.com/finaltwinsen/VipleStream/releases/latest). The release page also carries portable builds and separate parts (`.zip`, `.AppImage`, `.flatpak`, the Steam Frame install script, the Windows drivers); self-update uses those, and they are there if you prefer to install by hand — see [Installing by hand](#manual-en).
+Each row is **one file** from the [latest release](https://github.com/finaltwinsen/VipleStream/releases/latest). The release page also carries portable builds and separate parts (`.zip`, `.AppImage`, `.flatpak`, the Steam Frame install script, the Windows drivers, and `VipleStream-X.Y.Z-SHA256SUMS.txt` with the checksums); self-update uses those, and they are there if you prefer to install by hand — see [Installing by hand](#manual-en).
 
 From 2.1.1 on, releases carry only the file names above. An install that is still on v2.0.338 or earlier looks for the older, shorter names and cannot update itself to these releases: install the current release over it once by hand, and automatic updates work again from there.
 
@@ -38,11 +38,11 @@ Optional extras:
 - *VR on the Steam Frame:* install Steam and SteamVR, and keep a Windows user signed in and unlocked (VR refuses to start on the lock screen or when nobody is at the console). The server installs and registers its own SteamVR driver when a VR session starts.
 - *Dual-GPU VR acceleration (2.1.1+):* with two NVIDIA cards, a VR session can render and encode each eye on its own card, and on Windows it is on by default; see [Dual-GPU VR acceleration](dual_gpu.md). There is nothing extra to install: the server package carries what it needs in `vr\` (VipleStream's OpenXR runtime `viple_openxr.dll`, the dual-GPU Vulkan layer `VkLayer_viple_dualgpu.dll`, the colour-conversion kernel `vr_bgra_to_nv12.ptx`, OpenComposite and DXVK), with their licenses and notices in `vr\LICENSE` and `vr\THIRD_PARTY_NOTICES.md`.
 
-**Updating:** automatic by default. The server checks GitHub once a day and installs a new version, verified against its sha256, once nobody has streamed for 10 minutes. Change this under **Automatic updates** in the Web UI (General tab): off, notify only, or install automatically. You can also right-click the tray icon → **Check for updates...**.
+**Updating:** automatic by default. The server checks GitHub once a day and installs a new version, verified against its sha256, once nobody has streamed, watched a video or used the host's menus from a client for 10 minutes. If the installation fails, it tries again a day later. Change this under **Automatic updates** in the Web UI (General tab): off, notify only, or install automatically. You can also right-click the tray icon → **Check for updates...**. An update stops without changing anything while a VR game or SteamVR is running. After a VR session on two cards, also exit Steam before you update from 2.1.27 or earlier, or when you use the installer: Steam keeps some of the VR files open.
 
 ### Host on Linux
 
-Ubuntu 26.04 x64. Flat streaming, and from 2.1.1 PC VR to the Steam Frame when the host has an NVIDIA GPU. With two NVIDIA cards, [Dual-GPU VR acceleration](dual_gpu.md) can render and encode each eye on its own card.
+Ubuntu 26.04 x64. Flat streaming (with an NVIDIA GPU also in 4:4:4 colour), and from 2.1.1 PC VR to the Steam Frame when the host has an NVIDIA GPU. With two NVIDIA cards, [Dual-GPU VR acceleration](dual_gpu.md) can render and encode each eye on its own card.
 
 ```bash
 sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb

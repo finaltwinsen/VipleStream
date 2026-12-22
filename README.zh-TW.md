@@ -10,7 +10,7 @@
 
 - **Steam Frame／VR** — 從 Windows 與 Linux 主機串流 PC VR、眼動注視點串流、雙顯卡 VR 加速（每隻眼睛各用一張顯示卡）；頭盔上有完整的 VR 介面、單一遊戲清單與影片播放。
 - **網路** — 不必設定連接埠轉送或 VPN 的外網連線、區域網路內多條連線同時傳、自適應碼率。
-- **畫面** — 2D 串流的補幀、Android HDR、給區域網路用的 PyroWave 超低延遲編碼。
+- **畫面** — 2D 串流的補幀（兩倍或三倍）、HDR、4:4:4、給區域網路用的 PyroWave 超低延遲編碼。
 - **Steam 與主機** — 自動匯入 Steam 遊戲庫、各平台自動更新、30 種介面語言。
 
 [完整功能清單](docs/features.zh-TW.md) · [跟 Steam 內建串流、原版 Sunshine＋Moonlight 的比較](docs/comparison.zh-TW.md)

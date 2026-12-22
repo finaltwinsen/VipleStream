@@ -477,7 +477,7 @@
     "vr_av1_auto": "自动（默认）",
     "vr_av1_enabled": "启用（旧版客户端也使用）",
     "vr_av1_disabled": "禁用（始终 HEVC）",
-    "vr_av1_desc": "使用一张显卡的 VR 会话，在 NVIDIA 显卡能编码 AV1、客户端能硬件解码 AV1 时使用 AV1；使用两张卡的会话始终使用 HEVC。“自动”只对 2.1.28 及以后的客户端提供 AV1，“启用”对旧版也提供。要改用 HEVC：在客户端的视频编码中选 HEVC，或在这里选“禁用”。“Advanced”中的“AV1 支持”也必须允许 AV1。",
+    "vr_av1_desc": "使用一张显卡的 VR 会话，在 NVIDIA 显卡能编码 AV1、客户端能硬件解码 AV1 时使用 AV1；使用两张卡的会话只有在两张卡都能编码 AV1 时才使用 AV1。“自动”只对 2.1.28 及以后的客户端提供 AV1，“启用”对旧版也提供。要改用 HEVC：在客户端的视频编码中选 HEVC，或在这里选“禁用”。“Advanced”中的“AV1 支持”也必须允许 AV1。",
     "vr_dual_gpu_failures": "双显卡 VR 加速失败过的游戏（在清除之前它们只使用一块显卡）：",
     "vr_dual_gpu_failure_detail": "{reason} —— 最近一次在服务器 {version}，{time}，共 {count} 次",
     "vr_dual_gpu_failure_clear": "清除",

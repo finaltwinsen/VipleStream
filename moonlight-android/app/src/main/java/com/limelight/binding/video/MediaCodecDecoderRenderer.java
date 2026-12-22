@@ -1262,6 +1262,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 vkOptIn = false;
                 LimeLog.info("[VIPLE-FRUC-SRV] server-assisted interpolation negotiated: using the GLES FRUC backend (Vulkan not supported for this)");
             }
+            // 三倍只有 GLES 後端會做；主機沒答應協力時 GLES 也會改要 1/2 幀率。Vulkan 只補成兩倍，整場會少三分之一的幀
+            if (vkOptIn && frucActiveRatio == 3) {
+                vkOptIn = false;
+                LimeLog.info("[VIPLE-FRUC-SRV] 3x interpolation was requested: using the GLES FRUC backend (Vulkan only does 2x)");
+            }
             LimeLog.info("FRUC backend selection: prefs.frucBackendVulkan="
                     + vkSetting + " vkprobe-override=" + vkOverride
                     + " → Vulkan=" + vkOptIn);
@@ -1599,8 +1604,54 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 + displayRateWatch.outputFps() + " fps");
     }
 
+    // 開場套用了 DisplayRateMemo 時，沒套之前的更新率（0＝沒套）。這一場的 DisplayRateWatch 是照壓過的值建的，看不出螢幕已經
+    // 恢復，所以另外看；不補幀、沒有建立 watch 的場次也要看。
+    private volatile float rememberedUncappedHz;
+    private volatile android.view.Display rememberedDisplay;
+    private int rememberedFastCount;
+
+    public void setRememberedCapProbe(android.view.Display display, float uncappedHz) {
+        rememberedDisplay = display;
+        rememberedUncappedHz = display != null ? uncappedHz : 0f;
+    }
+
+    private void checkRememberedCap() {
+        final float uncapped = rememberedUncappedHz;
+        final android.view.Display display = rememberedDisplay;
+        if (!(uncapped > 1f) || display == null) {
+            return;
+        }
+        try {
+            if (display.getRefreshRate() < uncapped * DisplayRateWatch.RECOVER_RATIO) {
+                rememberedFastCount = 0;
+                return;
+            }
+            if (++rememberedFastCount < DisplayRateWatch.CONFIRM_SAMPLES) {
+                return;
+            }
+            android.view.Display.Mode mode = display.getMode();
+            DisplayRateMemo.clear(context, mode != null ? mode.getRefreshRate() : 0f);
+        } catch (RuntimeException e) {
+            return;
+        }
+        rememberedUncappedHz = 0f;
+        LimeLog.info("[VIPLE-REFRESH] the display is back at " + uncapped + " Hz: the next stream uses the full rate again");
+    }
+
+    // 省電模式壓低的更新率是暫時的，不記到下一場
+    private boolean isPowerSaveMode() {
+        try {
+            android.os.PowerManager pm = context == null ? null
+                    : (android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isPowerSaveMode();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
     // 每 10 秒（跟 [VIPLE-2D-PERF] 同一個時間點）在收包執行緒呼叫一次。
     private void checkDisplayRate() {
+        checkRememberedCap();
         final DisplayRateWatch watch = displayRateWatch;
         final android.view.Display display = watchedDisplay;
         if (watch == null || display == null) {
@@ -1628,7 +1679,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         } catch (RuntimeException ignored) {
         }
         if (newFps < oldFps) {
-            DisplayRateMemo.record(context, panelHz, Math.round(displayHz));
+            if (!isPowerSaveMode()) {
+                DisplayRateMemo.record(context, panelHz, Math.round(displayHz));
+            }
         } else {
             DisplayRateMemo.clear(context, panelHz);
         }

@@ -771,14 +771,17 @@ int PlayerSession::run(QString* error)
             rc = m_Xr->isLost() ? 4 : 0;
             break;
         }
-        const std::string fatal = m_Media->fatalError();
+        // 轉檔串流斷掉不在這裡結束：換來源時主機會主動關掉舊的那條，等新的備妥就交接；沒有在換的話下一圈 pumpQuality() 會換回原檔，
+        // 真的開不回來才由 m_QualityFatal 結束
+        const std::string fatal = m_Active.kbps > 0 ? std::string() : m_Media->fatalError();
         if (!fatal.empty()) {
             *error = m_Media->connectionLost() ? tr("The connection was lost.") : QString::fromStdString(fatal);
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] %s", fatal.c_str());
             rc = 3;
             break;
         }
-        if (!m_Ended && m_Media->finished()) {
+        const bool xcodeCut = m_Active.kbps > 0 && (m_Standby != nullptr || (m_DurationSec > 0.0 && m_Media->position() < m_DurationSec - 2.0));
+        if (!m_Ended && !xcodeCut && m_Media->finished()) {  // xcodeCut：主機把轉檔串流關掉，不是播到片尾
             m_Ended = true;
             m_PanelState.ended = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] reached the end (%.1f s)", m_Media->position());
@@ -1877,6 +1880,8 @@ void PlayerSession::finishStandby(bool ok)
     old->close();
     m_Media = m_Standby;
     m_Standby = nullptr;
+    m_Ended = false;
+    m_PanelState.ended = false;
     m_StandbyState.store(0, std::memory_order_release);
     m_Media->setVolume(vol);
     m_Media->setPaused(paused);
@@ -1986,7 +1991,8 @@ bool PlayerSession::pumpQuality()
             const MediaPipeline::QualityInputs sq = m_Standby->qualityInputs();
             const bool ready = m_Standby->firstFrameReady() && (sq.aheadSec >= kStandbyReadySec || sq.queueFull);
             const MediaPipeline::QualityInputs oq = m_Media->qualityInputs();
-            const bool oldAtPoint = m_Media->position() >= m_SwitchAtSec - 0.03 || m_Media->finished() || (oq.aheadSec < 0.1 && oq.queueFull);
+            const bool oldAtPoint = m_Media->position() >= m_SwitchAtSec - 0.03 || m_Media->finished() || !m_Media->fatalError().empty() ||
+                                    (oq.aheadSec < 0.1 && oq.queueFull);
             if (ready && oldAtPoint) {
                 finishStandby(true);
                 return true;

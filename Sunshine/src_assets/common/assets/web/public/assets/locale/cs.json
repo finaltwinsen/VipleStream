@@ -468,7 +468,7 @@
     "vr_av1_auto": "Automaticky (výchozí)",
     "vr_av1_enabled": "Zapnuto (i pro starší klienty)",
     "vr_av1_disabled": "Vypnuto (vždy HEVC)",
-    "vr_av1_desc": "Relace VR na jedné grafické kartě se streamuje v AV1, když karta NVIDIA umí kódovat AV1 a klient ho umí hardwarově dekódovat; relace na dvou kartách vždy používají HEVC. „Automaticky“ nabízí AV1 jen klientům od verze 2.1.28, „Zapnuto“ i starším. Pro HEVC zvolte v klientovi video kodek HEVC, nebo zde „Vypnuto“. Také „AV1 podpora“ v „Advanced“ musí AV1 povolovat.",
+    "vr_av1_desc": "Relace VR na jedné grafické kartě se streamuje v AV1, když karta NVIDIA umí kódovat AV1 a klient ho umí hardwarově dekódovat; relace na dvou kartách používají AV1, jen když ho umí kódovat obě karty. „Automaticky“ nabízí AV1 jen klientům od verze 2.1.28, „Zapnuto“ i starším. Pro HEVC zvolte v klientovi video kodek HEVC, nebo zde „Vypnuto“. Také „AV1 podpora“ v „Advanced“ musí AV1 povolovat.",
     "vr_dual_gpu_failures": "Hry, u kterých VR akcelerace se dvěma GPU selhala (dokud je nevymažete, používají jedno GPU):",
     "vr_dual_gpu_failure_detail": "{reason} — naposledy na serveru {version}, {time}, celkem {count}×",
     "vr_dual_gpu_failure_clear": "Vymazat",
