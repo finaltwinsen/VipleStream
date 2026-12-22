@@ -2437,6 +2437,12 @@ bool XrVideo::ensureSwapchain(XrSession session, int width, int height)
         ci.mipCount = 1;
         XrSwapchain sc = XR_NULL_HANDLE;
         XrResult r = xrCreateSwapchain(session, &ci, &sc);
+        if (r == XR_ERROR_LIMIT_REACHED) {
+            // 不是格式的問題，換格式也一樣；舊的銷毀之後下一張再建
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] video swapchain %dx%d: runtime limit reached (%d retired still alive); retrying with the next frame",
+                        width, height, static_cast<int>(m_Retired.size()));
+            return false;
+        }
         if (XR_FAILED(r)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] video swapchain fmt=%d %s: xrCreateSwapchain=%d; trying next",
                         static_cast<int>(c.sw), modeName(static_cast<int>(c.mode)), static_cast<int>(r));
@@ -3998,7 +4004,18 @@ void XrVideo::renderThreadMain()
         outputSize(packedW, f->height, &outW, &outH);
         // §VR-BUFFER：這一張寫進下一條 swapchain（換進 m_Sw，畫完換回去；見 xrvideo.h 的 m_RingSets）
         // §VR-SYNTH-RING：補幀時也輪流（兩條，見 xrvideo.h 的 kSynthRing）；挑選照舊顯示最新的一張
-        const int slot = ringOn() ? m_RingNext : -1;
+        int slot = ringOn() ? m_RingNext : -1;
+        if (slot >= 0 && m_RingSets[slot].swapchain == XR_NULL_HANDLE) {
+            // 換配置（全速↔補幀）之後舊的那幾條要等新的一張送出才會銷毀，這時再建第二條會撞到 runtime 的數量上限
+            //（頭盔上是 5 條，XR_ERROR_LIMIT_REACHED），連著掉好幾張。舊的還在就先沿用剛建好的那一條，下一張再建。
+            const int prev = (slot + ringSize() - 1) % ringSize();
+            const int wantH = m_Config.synth ? outH * 2 : outH;
+            std::lock_guard<std::mutex> lk(m_SwMutex);
+            if (!m_Retired.empty() && m_RingSets[prev].swapchain != XR_NULL_HANDLE && m_RingSets[prev].width == outW &&
+                m_RingSets[prev].height == wantH) {
+                slot = prev;
+            }
+        }
         if (slot >= 0) {
             std::lock_guard<std::mutex> lk(m_StatsMutex);
             std::swap(m_Sw, m_RingSets[slot]);
