@@ -1575,6 +1575,7 @@ namespace rtsp_stream {
 #endif
     // §FLAT-FRUC-SRV：/launch 協商過 server 協力補幀（只有平面場次會成立，VR 那邊會把它清掉）
     config.monitor.flatFrucSrv = session.flat_fruc_srv ? 1 : 0;
+    config.monitor.flatFrucTriple = session.flat_fruc_srv && session.flat_fruc_triple;
     // §LINUX-VDISP：這份設定是 client 的串流場次（不是編碼器探測），Linux 可為它建虛擬螢幕
     config.monitor.streamCapture = true;
     // VipleStream 2.0 §VR：/launch 協商過 VR 的 session 在這裡套上 VR encode profile。

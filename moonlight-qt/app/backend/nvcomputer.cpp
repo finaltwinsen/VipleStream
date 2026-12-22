@@ -541,6 +541,7 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
 
     // VipleStream server build version
     this->vipleStreamVersion = NvHTTP::getXmlString(serverInfo, "VipleStreamVersion");
+    this->vipleStreamPlatform = NvHTTP::getXmlString(serverInfo, "VipleStreamPlatform");
 
     // VipleStream 2.0 §VR 能力（沒有元素時 toInt() 回 0）
     this->vipleStreamVr = NvHTTP::getXmlString(serverInfo, "VipleStreamVR").toInt();
@@ -1095,6 +1096,7 @@ bool NvComputer::updateUnlocked(const NvComputer& that)
     ASSIGN_IF_CHANGED(isMpQuicCapable);
     ASSIGN_IF_CHANGED(vipleStreamMPQUIC);
     ASSIGN_IF_CHANGED(vipleStreamVersion);
+    ASSIGN_IF_CHANGED(vipleStreamPlatform);
     ASSIGN_IF_CHANGED(vipleStreamVr);       // §VR：漏加會讓 poll 回來的值被丟掉（見上方事故註解）
     ASSIGN_IF_CHANGED(vipleStreamVrProto);
     ASSIGN_IF_CHANGED(vipleStreamInput);  // §LAT-2D

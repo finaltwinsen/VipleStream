@@ -406,6 +406,14 @@ static inline bool sgFlatSpecLoss(bool multiLink, bool vrSession, bool repairOn,
     return multiLink && !vrSession && !repairOn && !holdDual;
 }
 
+// ── §VR-RFI-EARLY ──
+// 恢復點（帶 REFRESH_DONE 的那一幀）與它的通知（REFRESH_START）走不同通道，通知可能比較晚到。記住最近一張
+// 恢復點，通知到時若那一張已經收過，就當場算恢復。呼叫端已確認掉幀都在這一波之前；下界用這一波的最後一幀，
+// 被重啟的舊 wave 的恢復點不會被誤認。
+static inline bool sgVrRefreshAlreadyDone(bool haveDone, uint32_t lastDone, uint32_t waveEnd) {
+    return haveDone && (int32_t)(lastDone - waveEnd) >= 0;
+}
+
 // ── §CTRL-BYE ──
 // 使用者主動停止串流時，ENet 控制連線若非連線中（或已由 QUIC failover 繞過），
 // 決定要不要改走替代控制通道送出正常離開訊息（VIPLE_CTRL_BYE_PTYPE）。

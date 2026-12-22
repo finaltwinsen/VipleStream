@@ -36,6 +36,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <thread>
@@ -121,9 +122,9 @@ public:
         // §VR-SHELL-VIS（2026-12-18）：頭盔 VR 介面（shellWidth > 0）看不看得到、session 在不在前景變了的時候，frame thread
         // 呼叫一次（只推事件，不可阻塞）。visible＝false：runtime 不要我們畫、或面板整個在視野外，持續 1 秒以上（見 xrshellvis.h）
         std::function<void(bool visible, bool focused)> onShellVisibility;
-        // §VR-SHELL-SMOOTH（2026-12-22）：介面在顯示時，frame thread 每 kShellTickHz 左右呼叫一次（144 Hz＝每兩格），排在這一格的
-        // 射線事件之後。介面捲動時照這個節拍重畫，每張剛好差一樣多格（只推事件，不可阻塞）。periodNs＝兩次之間的顯示時間
-        std::function<void(uint64_t periodNs)> onShellTick;
+        // §VR-SHELL-SMOOTH：介面在顯示時，frame thread 每個顯示格呼叫一次，排在這一格的射線事件之後。介面捲動時照這個
+        // 節拍重畫（只推事件，不可阻塞）。displayTimeNs＝這一格的顯示時間；shownScroll＝這一格顯示的圖帶的捲動位置（量測用）
+        std::function<void(uint64_t periodNs, int64_t displayTimeNs, double shownScroll)> onShellTick;
         // X5（dev）失敗注入：testFailBringUp＝bringUp 直接失敗；testFailAfterSec>0＝bring-up 後 N 秒
         // 模擬 testFailKind（kEndedLoss：不經 runtime 直接當 LOSS_PENDING；kEndedExit：
         // xrRequestExitSession 後把 runtime 的正常結束當成 runtime 發起的 EXITING）
@@ -458,7 +459,8 @@ public:
     // 圖換了 frame thread 下一格上傳
     // §PERF-R3（2026-11-26）：bottomUp＝列是由下往上排的（glReadPixels 的原樣）。上傳時本來就逐列抄進 staging，
     // 在那裡倒著抄就好，呼叫端不必先整張翻一次（1280×800 每張省一趟 4 MB 的讀寫）；顯示的像素完全相同
-    void setShellImage(const QImage& img, bool bottomUp = false);
+    // scrollPos／queued（§VR-SHELL-SMOOTH）：捲動中的圖帶著捲動位置排隊，每個顯示格依序用一張；見 m_ShellQueue
+    void setShellImage(const QImage& img, bool bottomUp = false, double scrollPos = 0.0, bool queued = false);
     // 任何執行緒：顯示介面（true）或影像（false，影片模式）
     void setShellActive(bool on) { m_ShellActive.store(on, std::memory_order_release); }
     bool shellActive() const { return m_ShellActive.load(std::memory_order_acquire); }
@@ -704,9 +706,16 @@ private:
     int m_HudUploadRetries = 0;                 // frame thread
     // §VR-SHELL
     std::mutex m_ShellMutex;
-    QImage m_ShellImg;                          // m_ShellMutex
-    bool m_ShellDirty = false;                  // m_ShellMutex
-    bool m_ShellImgBottomUp = false;            // m_ShellMutex；§PERF-R3（2026-11-26）：m_ShellImg 的列由下往上
+    // 還沒上傳的介面圖（m_ShellMutex）。平常只留最新的一張；捲動中（queued）依序排隊、每個顯示格用一張：GUI 執行緒偶爾
+    // 晚一格時，補上來的兩張分給兩格顯示，不會停一格再跳兩步。這一段捲動之後就多那一格的緩衝，停下來就用完
+    struct ShellPic {
+        QImage img;
+        bool bottomUp = false;                  // §PERF-R3（2026-11-26）：列由下往上
+        double scroll = 0.0;
+    };
+    static constexpr size_t kShellQueueMax = 3;
+    std::deque<ShellPic> m_ShellQueue;
+    double m_ShellShownScroll = 0.0;            // frame thread：目前顯示的那張的捲動位置
     std::atomic<bool> m_ShellActive{false};
     std::atomic<float> m_PendingRefreshHz{-1.0f};  // -1＝沒有新要求
     std::atomic<bool> m_Blank{false};
@@ -834,7 +843,6 @@ private:
     float m_EyeCentreLogged[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
     // §VR-SHELL-VIS（frame thread）：介面看不看得到（變了才經 onShellVisibility 通知）
     xrshellvis::Gate m_ShellVis;
-    uint32_t m_ShellTickCount = 0;  // §VR-SHELL-SMOOTH（frame thread）
     void shellVisUpdate(const xrshellvis::Gate::In& vin, int state);
     xrsynth::EventGate m_GuardEv;  // §VR-SYNTH-RING：[VIPLE-VR-GUARD-EV] 每秒最多一筆（XR frame thread）
     // §VR-RATE-HZ（2026-12-05）：自動降頭盔面板的更新率。判斷器（HzLadder）只在 frame thread 用；

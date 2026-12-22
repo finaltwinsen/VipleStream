@@ -1113,6 +1113,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // codec 跟這一場真正會選的編碼走（Android 的自動不會選 AV1，除非使用者強制）。
                 .setFrucServerAssist(prefConfig.enableFruc && prefConfig.frucServerAssist)
                 .setFrucServerAssistCodec(flatFrucServerCodec(prefConfig, supportedVideoFormats))
+                .setFrucServerAssistRatio(frucRatio)
                 .setAutoAdjustBitrate(cliAutoAdjustBitrate != null ? cliAutoAdjustBitrate : true);
         if (vrEmulate) {
             streamConfigBuilder.setVrLaunch(vrLaunch);

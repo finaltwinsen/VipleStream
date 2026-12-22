@@ -668,15 +668,19 @@ XrContext::KbPlaceChange XrContext::takeVrKeyboardPlacement(xrkbplace::Offset* o
     return c;
 }
 
-void XrContext::setShellImage(const QImage& img, bool bottomUp)
+void XrContext::setShellImage(const QImage& img, bool bottomUp, double scrollPos, bool queued)
 {
     if (img.isNull()) {
         return;
     }
     std::lock_guard<std::mutex> lk(m_ShellMutex);
-    m_ShellImg = img;
-    m_ShellImgBottomUp = bottomUp;  // §PERF-R3（2026-11-26）：和圖一起換（同一把鎖）
-    m_ShellDirty = true;
+    if (!queued) {
+        m_ShellQueue.clear();
+    }
+    else if (m_ShellQueue.size() >= kShellQueueMax) {
+        m_ShellQueue.pop_front();
+    }
+    m_ShellQueue.push_back(ShellPic{img, bottomUp, scrollPos});
 }
 
 QImage::Format XrContext::shellImageFormat() const
@@ -4339,27 +4343,28 @@ void XrContext::frameThreadMain()
         }
         if (shellOn && fs.shouldRender) {
             // §VR-SHELL：介面畫面（不透明 quad，位置與寬同影像螢幕；高＝寬÷面板比例）
-            QImage img;
-            bool imgBottomUp = false;  // §PERF-R3（2026-11-26）：見 setShellImage
+            ShellPic pic;
             {
                 std::lock_guard<std::mutex> lk(m_ShellMutex);
-                if (m_ShellDirty) {
-                    img = m_ShellImg;
-                    imgBottomUp = m_ShellImgBottomUp;
-                    m_ShellDirty = false;
+                if (!m_ShellQueue.empty()) {
+                    pic = std::move(m_ShellQueue.front());
+                    m_ShellQueue.pop_front();
                 }
             }
-            if (!img.isNull() && static_cast<uint32_t>(img.width()) == m_Options.shellWidth &&
-                static_cast<uint32_t>(img.height()) == m_Options.shellHeight) {
+            if (!pic.img.isNull() && static_cast<uint32_t>(pic.img.width()) == m_Options.shellWidth &&
+                static_cast<uint32_t>(pic.img.height()) == m_Options.shellHeight) {
                 // §REVIEW-1111（第二輪）：介面的最後一次重畫上傳失敗時，畫面會停在舊的那一張直到下一次重畫；下一格再試
                 // §VRDUAL-5A：依這一張 swapchain image 的快照，只上傳有變的列
-                if (uploadImage(m_ShellSwapchain, m_ShellImages, m_ShellImageCount, img, imgBottomUp, true)) {
+                if (uploadImage(m_ShellSwapchain, m_ShellImages, m_ShellImageCount, pic.img, pic.bottomUp, true)) {
                     m_ShellUploaded = true;
+                    m_ShellShownScroll = pic.scroll;
                     m_ShellUploadRetries = 0;
                 }
                 else if (++m_ShellUploadRetries <= 30) {
                     std::lock_guard<std::mutex> lk(m_ShellMutex);
-                    m_ShellDirty = true;
+                    if (m_ShellQueue.empty()) {
+                        m_ShellQueue.push_back(std::move(pic));  // 已經有更新的就直接用新的
+                    }
                 }
                 else {
                     m_ShellUploadRetries = 0;
@@ -4919,15 +4924,11 @@ void XrContext::frameThreadMain()
             scr.aspect = screenAspect;
             m_Input->update(fs.predictedDisplayTime, m_LocalSpace, m_ViewSpace, scr,
                             m_State.load() == XR_SESSION_STATE_FOCUSED, steadyNowNs());
-            // §VR-SHELL-SMOOTH：約 72 次／秒的重畫節拍（72／90 Hz＝每格、120／144 Hz＝每兩格）。一定要排在 update() 之後：
-            // 介面收到時，這一格的捲動已經套用了
+            // §VR-SHELL-SMOOTH：每個顯示格一次的重畫節拍（只有捲動中介面才會照著畫）。原本限在約 72 次／秒（144 Hz 時每兩格
+            // 一張）：同一張顯示兩格，眼睛跟著內容移動時看到兩個影子，就是「抖」。一定要排在 update() 之後：介面收到時，
+            // 這一格的捲動已經套用了
             if (shellOn && m_Options.onShellTick && fs.predictedDisplayPeriod > 0) {
-                const uint64_t per = static_cast<uint64_t>(fs.predictedDisplayPeriod);
-                const uint32_t every = (std::max)(1u, static_cast<uint32_t>((1000000000ull / 72ull + per / 2ull) / per));
-                if (++m_ShellTickCount >= every) {
-                    m_ShellTickCount = 0;
-                    m_Options.onShellTick(per * every);
-                }
+                m_Options.onShellTick(static_cast<uint64_t>(fs.predictedDisplayPeriod), fs.predictedDisplayTime, m_ShellShownScroll);
             }
             // 鍵盤高亮：射線指著的鍵（按住時換色），貼在鍵盤面前 2 mm
             bool hiPressed = false;

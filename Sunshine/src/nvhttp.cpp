@@ -662,6 +662,7 @@ namespace nvhttp {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "codec";
       } else {
+    launch_session->flat_fruc_triple = get_arg(args, "flatFrucSrvRatio", "") == "3";
         launch_session->flat_fruc_srv = true;
         launch_session->flat_fruc_srv_reason.clear();
       }
@@ -1607,6 +1608,13 @@ namespace nvhttp {
     // （Windows 原生 NVENC）時設。vanilla／舊版 client 忽略未知元素，不影響相容性。
     {
       uint32_t vr_caps = VIPLE_VR_SERVER_CAP_PROTO_V1;
+#if defined(_WIN32)
+    tree.put("root.VipleStreamPlatform", "windows");  // §HOST-PLATFORM：client 記 log 用，不必再從能力去推
+#elif defined(__APPLE__)
+    tree.put("root.VipleStreamPlatform", "macos");
+#else
+    tree.put("root.VipleStreamPlatform", "linux");
+#endif
       // M1b V5（S1-11）：stub → 平台支援即設（M1a 行為）；enabled → pcvr_available()（只讀快取）
       const bool pcvr_bit = ::vr::platform_supported() &&
                             (config::vr.pcvr == config::vr_t::pcvr_e::stub || (config::vr.pcvr == config::vr_t::pcvr_e::enabled && ::vr::platform::pcvr_available()));

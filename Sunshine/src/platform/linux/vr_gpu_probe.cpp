@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <sstream>
 #include <thread>
 
 // platform includes
@@ -410,11 +411,18 @@ namespace platf::linux_vr {
     if (at.time_since_epoch().count() == 0 || now - at > std::chrono::seconds(30)) {
       cached = probe_now();
       at = now;
-      for (const auto &g : cached.gpus) {
-        BOOST_LOG(info) << ::vr::dualgpu::format_pcie_log_line(g);
-      }
-      BOOST_LOG(info) << "[VIPLE-VR-DUAL] GPUs: " << cached.gpus.size() << " NVIDIA, one GPU per eye " << (cached.ok ? "possible" : cached.pair.usable ? "only when the headset chooses On" : "not possible")
+      std::ostringstream line;
+      line << "[VIPLE-VR-DUAL] GPUs: " << cached.gpus.size() << " NVIDIA, one GPU per eye " << (cached.ok ? "possible" : cached.pair.usable ? "only when the headset chooses On" : "not possible")
                       << " (" << cached.why << ")";
+      // 沒有變化就不重印：設定頁與 /serverinfo 每半分鐘就會問一次，重複的內容會洗掉 log 裡別的東西
+      static std::string logged;
+      if (line.str() != logged) {
+        logged = line.str();
+        for (const auto &g : cached.gpus) {
+          BOOST_LOG(info) << ::vr::dualgpu::format_pcie_log_line(g);
+        }
+        BOOST_LOG(info) << logged;
+      }
     }
     return cached;
   }

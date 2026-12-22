@@ -69,6 +69,8 @@ namespace video {
     bool vrWinRuntime = false;
     /// §FLAT-FRUC-SRV（2026-12-01）：client 要求、server 接受了 server 協力補幀（/launch 的 flatFrucSrv=1）
     int flatFrucSrv = 0;
+    /// §FRUC-3X-HOSTFPS：client 開場要三倍（虛擬螢幕的更新率用，見 kwin_vdisplay::logic::display_hz）
+    bool flatFrucTriple = false;
     /// §LINUX-VDISP（2026-12-07）：true＝client 串流場次的擷取（RTSP 建立的設定），false＝編碼器探測。
     /// Linux 的虛擬螢幕只為串流場次建立，探測不建（免得每次 /launch 探測都把實體螢幕關一下）。
     bool streamCapture = false;

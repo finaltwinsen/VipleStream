@@ -157,6 +157,7 @@ public:
 
     // VipleStream server build version (e.g. "1.5.229")
     QString vipleStreamVersion;
+    QString vipleStreamPlatform;  // §HOST-PLATFORM：windows／linux／macos，空＝2.1.140 以前的 server
 
     // VipleStream 2.0 §VR：/serverinfo 的 <VipleStreamVR>（VIPLE_VR_SERVER_CAP_* bitmask）
     // 與 <VipleStreamVRProto>。舊版或 vanilla server 沒有這兩個元素 → 0（只能平面）。

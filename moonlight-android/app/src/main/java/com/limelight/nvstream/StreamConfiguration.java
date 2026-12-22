@@ -38,6 +38,8 @@ public class StreamConfiguration {
     private boolean frucServerAssist;
     // 這一場預期的編碼：0＝H.264、1＝HEVC、2＝AV1。server 只拒絕不在這三個值裡的數字；實際包裝看協商出來的格式。
     private int frucServerAssistCodec;
+    // §FRUC-3X-HOSTFPS：這一場要的補幀倍率（2 或 3）；主機選顯示器更新率時用
+    private int frucServerAssistRatio = 2;
     // §QUEST-VR：null 才是一般 session。非 null 就會把 vr* 接到 /launch，沒有 session 回應就失敗，不降成平面。
     private VrLaunchConfig vrLaunch;
 
@@ -162,6 +164,11 @@ public class StreamConfiguration {
             return this;
         }
 
+        public StreamConfiguration.Builder setFrucServerAssistRatio(int ratio) {
+            config.frucServerAssistRatio = ratio;
+            return this;
+        }
+
         // §QUEST-VR
         public StreamConfiguration.Builder setVrLaunch(VrLaunchConfig vrLaunch) {
             config.vrLaunch = vrLaunch;
@@ -273,6 +280,10 @@ public class StreamConfiguration {
 
     public int getFrucServerAssistCodec() {
         return frucServerAssistCodec;
+    }
+
+    public int getFrucServerAssistRatio() {
+        return frucServerAssistRatio;
     }
 
     public boolean getAutoAdjustBitrate() {

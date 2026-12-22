@@ -69,6 +69,8 @@ namespace rtsp_stream {
     bool flat_fruc_srv = false;
     // 若 client 要求 flatFrucSrv=1 但這場不提供，記下簡短原因給可選欄位 <VipleStreamFlatFrucSrvReason>
     std::string flat_fruc_srv_reason;
+    /// §FRUC-3X-HOSTFPS：client 開場要的是三倍（flatFrucSrvRatio=3，2.1.142 起）；中途可能改要 1/2，選顯示器更新率時要留餘地
+    bool flat_fruc_triple = false;
 
     // §STREAM-ID：client 在 /launch 或 /resume 帶來的編號。空字串＝沒帶，或格式不合格。
     // 不含身分、不寫進磁碟。server 沒有配對的另一端時不自己產生。

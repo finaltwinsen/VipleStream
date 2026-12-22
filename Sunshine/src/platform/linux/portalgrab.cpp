@@ -2270,7 +2270,7 @@ namespace platf {
     if (hwdevice_type != system && hwdevice_type != vaapi && hwdevice_type != cuda && hwdevice_type != vulkan) {
       return nullptr;
     }
-    const double hz = kwin_vdisplay::logic::display_hz(config.framerate, config.framerateX100, config.flatFrucSrv != 0);
+    const double hz = kwin_vdisplay::logic::display_hz(config.framerate, config.framerateX100, config.flatFrucSrv != 0, config.flatFrucTriple);
     // capture = kms 之類的設定下 portal_display_names() 從沒被呼叫過，pw_init 也就沒做；
     // 沒有它 pw_thread_loop_new 回 NULL，pipewire_t 一建構就崩潰（實測 SIGSEGV）
     static std::once_flag pw_once;

@@ -1,10 +1,12 @@
-// VipleStream §VR-LATCH-HZ／§VR-SYNTH-EYE-CENTRE／§VR-SHELL-VIS（2026-12-18）：三組純邏輯的單元測試（不連 Qt、不連 OpenXR）。
+// VipleStream §VR-LATCH-HZ／§VR-SYNTH-EYE-CENTRE／§VR-SHELL-VIS／§VR-SHELL-SMOOTH（2026-12-18）：四組純邏輯的單元測試（不連 Qt、不連 OpenXR）。
 //   streaming/xr/xrdisplayhz.h ：穩定的顯示更新率、延後挑影像照更新率換算（120 Hz 一定原值）
 //   streaming/xr/xreyecentre.h ：每眼投影的正前方在影像裡的位置
 //   streaming/xr/xrshellvis.h  ：頭盔 VR 介面看不看得到（停止／恢復重畫的判斷與遲滯）
+//   streaming/xr/xrshellscroll.h：頭盔 VR 介面捲動平不平順的量測
 // 建置：見 build.sh（g++ -std=c++17 -I../../app display_rules_test.cpp）
 #include "streaming/xr/xrdisplayhz.h"
 #include "streaming/xr/xreyecentre.h"
+#include "streaming/xr/xrshellscroll.h"
 #include "streaming/xr/xrshellvis.h"
 
 #include <cmath>
@@ -302,6 +304,94 @@ void testShellGate()
     }
 }
 
+// ── xrshellscroll.h ──
+
+void testScrollMeter()
+{
+    using xrshellscroll::Meter;
+    constexpr uint64_t kPer = 6944444ull;
+    auto settle = [](Meter& m, double pos) {
+        int reports = 0;
+        for (uint32_t i = 0; i < Meter::kIdleFrames + 5; i++) {
+            reports += m.frame(pos, kPer) ? 1 : 0;
+        }
+        return reports;
+    };
+    {
+        // 每格都前進一樣：重複 0、標準差 0
+        Meter m;
+        double pos = 0;
+        CHECK(settle(m, pos) == 0, "nothing moved yet");
+        for (int i = 0; i < 100; i++) {
+            pos += 13.9;
+            CHECK(!m.frame(pos, kPer), "still moving");
+        }
+        CHECK(settle(m, pos) == 1, "one report per scroll");
+        CHECK(m.frames == 99 && m.repeatPct < 1e-6 && std::fabs(m.meanStep - 13.9) < 1e-6 && m.stdStep < 1e-3 && m.jerkRms < 1e-6,
+              "even: n=%u rep=%f mean=%f sd=%f", m.frames, m.repeatPct, m.meanStep, m.stdStep);
+        CHECK(std::fabs(m.maxHoldMs - 6.944) < 0.01, "hold %f", m.maxHoldMs);
+    }
+    {
+        // 每兩格一張（原本的做法），往上捲：重複一半、標準差等於平均
+        Meter m;
+        double pos = 0;
+        m.frame(pos, kPer);
+        for (int i = 0; i < 200; i++) {
+            pos -= (i % 2) == 0 ? 27.8 : 0.0;
+            m.frame(pos, kPer);
+        }
+        CHECK(settle(m, pos) == 1, "one report");
+        CHECK(std::fabs(m.repeatPct - 50.0) < 1e-6 && std::fabs(m.meanStep - 13.9) < 1e-6 && std::fabs(m.stdStep - 13.9) < 1e-3 &&
+                  std::fabs(m.jerkRms - 27.8) < 1e-3 && std::fabs(m.maxHoldMs - 13.889) < 0.01,
+              "half rate: rep=%f mean=%f sd=%f jerk=%f hold=%f", m.repeatPct, m.meanStep, m.stdStep, m.jerkRms, m.maxHoldMs);
+    }
+    {
+        // 中間停 12 格（約 83 ms）：同一段，算進最長停頓；第二段另外結算，不受第一段影響
+        Meter m;
+        double pos = 0;
+        m.frame(pos, kPer);
+        for (int i = 0; i < 60; i++) {
+            pos += (i >= 30 && i < 42) ? 0.0 : 10.0;
+            m.frame(pos, kPer);
+        }
+        CHECK(settle(m, pos) == 1 && std::fabs(m.maxHoldMs - 13 * 6.944444) < 0.01, "stall hold=%f", m.maxHoldMs);
+        for (int i = 0; i < 30; i++) {
+            pos += 5.0;
+            m.frame(pos, kPer);
+        }
+        CHECK(settle(m, pos) == 1 && m.frames == 29 && m.repeatPct < 1e-6 && std::fabs(m.maxHoldMs - 6.944) < 0.01, "second: n=%u", m.frames);
+    }
+    {
+        // 太短的一段不記
+        Meter m;
+        double pos = 0;
+        m.frame(pos, kPer);
+        for (int i = 0; i < 5; i++) {
+            m.frame(pos += 10.0, kPer);
+        }
+        CHECK(settle(m, pos) == 0, "too short to report");
+    }
+}
+
+void testScrollPace()
+{
+    constexpr uint64_t kPer = 6944444ull;
+    xrshellscroll::Pace p;
+    auto feed = [&](double ms, int n) {
+        for (int i = 0; i < n; i++) {
+            p.update(static_cast<uint64_t>(ms * 1e6), kPer);
+        }
+        return p.every();
+    };
+    CHECK(feed(3.0, 200) == 1, "3 ms fits in one frame");
+    CHECK(feed(12.0, 1) == 1 && feed(3.0, 20) == 1, "one slow frame does not change the pace");
+    CHECK(feed(7.0, 100) == 2, "7 ms does not fit");
+    CHECK(feed(5.0, 200) == 2, "5 ms: stay (hysteresis)");
+    CHECK(feed(3.0, 200) == 1, "back to every frame");
+    xrshellscroll::Pace first;
+    CHECK(first.update(40000000ull, kPer) == 1 && first.update(3000000ull, kPer) == 1, "slow first frame ignored");
+}
+
 }  // namespace
 
 int main()
@@ -311,6 +401,8 @@ int main()
     testEyeCentre();
     testShellGeometry();
     testShellGate();
+    testScrollMeter();
+    testScrollPace();
     std::printf("%s (%d failure%s)\n", g_Fail == 0 ? "PASS" : "FAIL", g_Fail, g_Fail == 1 ? "" : "s");
     return g_Fail == 0 ? 0 : 1;
 }

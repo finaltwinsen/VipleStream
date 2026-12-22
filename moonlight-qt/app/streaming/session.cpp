@@ -2969,22 +2969,24 @@ bool Session::initialize(QQuickWindow* qtWindow)
         // 匿名 log 看不出 server 版本。另印一行：VipleStream 版號（三段，不會被遮）與點換成底線的 GFE 版號。
         //
         // §HOST-PLATFORM（12-12）：音訊整場無聲要先分清 host 是 Windows 還是 Linux（Linux 的擷取／sink 行為不同）。
-        // /serverinfo 沒有作業系統欄位，只能用「只有 Windows 會宣告」的能力推：PCVR 位（VipleVr.h 註明只有 Windows）
-        // 與 DisplayModeSwitchable（顯示器切換只有 Windows 有）。兩個都沒有、但對方是 VipleStream server 時視為 Linux
-        //（VipleStream 只發 Windows 與 Linux）。推不出來就寫 unknown，不猜。整行不含主機名稱、IP、uniqueid。
-        QString vipleVer;
+        // 2.1.141 起 /serverinfo 有 VipleStreamPlatform。更舊的 server 只能用 DisplayModeSwitchable 推（只有 Windows 有）；
+        // 沒有它就分不出來（顯示設定關著的 Windows 也沒有），寫 unknown。整行不含主機名稱、IP、uniqueid。
+        QString vipleVer, platform;
         unsigned vrCaps = 0;
         bool switchable = false;
         bool viplePeer = false;
         {
             QReadLocker computerLock(&m_Computer->lock);
             vipleVer = m_Computer->vipleStreamVersion;
+            platform = m_Computer->vipleStreamPlatform;
             vrCaps = (unsigned) m_Computer->vipleStreamVr;
             switchable = m_Computer->displayModeSwitchable;
             viplePeer = m_Computer->isVipleStreamPeer;
         }
-        const bool windowsCaps = (vrCaps & VIPLE_VR_SERVER_CAP_PCVR) != 0 || switchable;
-        const char *hostPlatform = windowsCaps ? "windows" : (viplePeer ? "linux" : "unknown");
+        const char *hostPlatform = platform == QLatin1String("windows") ? "windows" :
+                                   platform == QLatin1String("linux")   ? "linux" :
+                                   platform == QLatin1String("macos")   ? "macos" :
+                                   switchable                           ? "windows" : "unknown";
         QString gfeSafe = scrubServerLog(hostGfeVersion);
         gfeSafe.replace(QLatin1Char('.'), QLatin1Char('_'));
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -7258,7 +7260,11 @@ bool Session::startConnectionAsync()
             const RelayTunnelPeers::Ids directPeers = makeRelayPeerIds(launchServerUuid);
             QString directExtraQuery =
                 (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
-                    + (flatFrucSrvAsked ? QStringLiteral("&flatFrucSrv=1&flatFrucSrvCodec=%1").arg(flatFrucCodec) : QString())
+                    // §FRUC-3X-HOSTFPS：倍率讓主機挑得出 1/3 與 1/2 都整除的顯示器更新率（舊主機忽略）
+                    + (flatFrucSrvAsked ? QStringLiteral("&flatFrucSrv=1&flatFrucSrvCodec=%1&flatFrucSrvRatio=%2")
+                                              .arg(flatFrucCodec)
+                                              .arg(m_StreamConfig.fps > 0 && m_OriginalFps >= m_StreamConfig.fps * 5 / 2 ? 3 : 2)
+                                        : QString())
                     + QStringLiteral("&vipleStreamId=") + m_VipleStreamId;  // §STREAM-ID
             {
                 const std::string declared = RelayTunnelPeers::declarationValue(directPeers);

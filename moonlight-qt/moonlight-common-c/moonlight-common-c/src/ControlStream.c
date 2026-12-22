@@ -904,6 +904,8 @@ static struct {
     uint32_t lastLost;
     uint32_t waveStart;
     uint32_t waveEnd;
+    bool doneSeen;            // §VR-RFI-EARLY：這次 degraded 期間收過帶 REFRESH_DONE 的幀
+    uint32_t lastDone;        // 最近一張
     uint64_t degradedSinceMs;
     uint64_t pendingSinceMs;  // 目前這個「還沒得到 REFRESH_START」的請求從何時開始
     uint64_t lastLossSendMs;
@@ -1280,6 +1282,7 @@ static void vrRecoveryReportLoss(uint32_t firstLost, uint32_t lastLost, uint8_t 
         vrRec.degraded = true;
         vrRec.refreshSeen = false;
         vrRec.idrRequested = false;
+        vrRec.doneSeen = false;
         vrRec.firstLost = firstLost;
         vrRec.lastLost = lastLost;
         vrRec.degradedSinceMs = now;
@@ -1333,6 +1336,25 @@ static void vrRecoveryReportLoss(uint32_t firstLost, uint32_t lastLost, uint8_t 
     }
 }
 
+// 呼叫端必須持有 vrRecMutex
+static void vrMarkRecoveredLocked(uint64_t now) {
+    uint32_t tookMs = (uint32_t)vrElapsedMs(now, vrRec.degradedSinceMs);
+    vrRec.degraded = false;
+    vrRec.refreshSeen = false;
+    vrRec.idrRequested = false;
+    // §REVIEW-1119：已經恢復。留下的 LOSS 會讓 server 再開一波。
+    vrRec.lossSendPending = false;
+    vrRec.twin[0].pending = false;
+    vrRec.twin[1].pending = false;
+    vrRec.recovered++;
+    vrRec.totalRecovered++;
+    vrRec.recoverSamples++;
+    vrRec.recoverSumMs += tookMs;
+    if (tookMs > vrRec.recoverMaxMs) {
+        vrRec.recoverMaxMs = tookMs;
+    }
+}
+
 static void vrRecoveryOnRefreshStart(uint32_t startFrame, uint8_t frameCnt) {
     uint64_t now = PltGetMillis();
 
@@ -1359,6 +1381,10 @@ static void vrRecoveryOnRefreshStart(uint32_t startFrame, uint8_t frameCnt) {
         vrRec.rttSumMs += waitMs;
         if (waitMs > vrRec.rttMaxMs) {
             vrRec.rttMaxMs = waitMs;
+        }
+        // §VR-RFI-EARLY：恢復點已經先到了，不會再來一張讓 vrRecoveryOnFrame 認
+        if (sgVrRefreshAlreadyDone(vrRec.doneSeen, vrRec.lastDone, vrRec.waveEnd)) {
+            vrMarkRecoveredLocked(now);
         }
     }
     else {
@@ -1393,21 +1419,11 @@ void vrRecoveryOnFrame(uint32_t frameIndex, uint8_t vrFrameFlags, bool isIdr) {
         }
 
         if (recovered) {
-            uint32_t tookMs = (uint32_t)vrElapsedMs(now, vrRec.degradedSinceMs);
-            vrRec.degraded = false;
-            vrRec.refreshSeen = false;
-            vrRec.idrRequested = false;
-            // §REVIEW-1119：已經恢復。留下的 LOSS 會讓 server 再開一波。
-            vrRec.lossSendPending = false;
-            vrRec.twin[0].pending = false;
-            vrRec.twin[1].pending = false;
-            vrRec.recovered++;
-            vrRec.totalRecovered++;
-            vrRec.recoverSamples++;
-            vrRec.recoverSumMs += tookMs;
-            if (tookMs > vrRec.recoverMaxMs) {
-                vrRec.recoverMaxMs = tookMs;
-            }
+            vrMarkRecoveredLocked(now);
+        }
+        else if (vrFrameFlags & VIPLE_VR_FF_REFRESH_DONE) {
+            vrRec.doneSeen = true;
+            vrRec.lastDone = frameIndex;
         }
     }
     vrTakeStatsLocked(now, &stats);

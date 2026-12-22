@@ -3840,6 +3840,10 @@ namespace video {
 #ifdef _WIN32
       return rebuild("encoder cannot change its frame rate in place");
 #else
+      // VAAPI、Vulkan 與軟體編碼器只在開啟時讀幀率：就地改的話每張仍照舊幀率分配位元，40 改 60 後實際碼率約 1.5 倍
+      if (encoder.name == "vaapi"sv || encoder.name == "vulkan"sv || encoder.name == "software"sv) {
+        return rebuild("this encoder only reads its frame rate when it is opened");
+      }
       // AVCodec 改 time_base／VBV；擷取節拍跟著改（§FPS-CHANGE-LINUX；macOS 的擷取沒有覆寫，只改擷取逾時）
       if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get()); avcodec_session && avcodec_session->avcodec_ctx) {
         auto &ctx = avcodec_session->avcodec_ctx;

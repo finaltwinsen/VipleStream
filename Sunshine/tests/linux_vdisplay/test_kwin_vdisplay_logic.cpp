@@ -317,6 +317,8 @@ TEST(KwinVdisplayLogic, DisplayHzLeavesRoomForServerAssistedRateChanges) {
   EXPECT_DOUBLE_EQ(display_hz(40, 0, true), 120.0);
   EXPECT_DOUBLE_EQ(display_hz(30, 3000, true), 90.0);
   EXPECT_DOUBLE_EQ(display_hz(60, 0, true), 60.0);
+  EXPECT_DOUBLE_EQ(display_hz(60, 0, true, true), 180.0);
+  EXPECT_DOUBLE_EQ(display_hz(60, 0, false, true), 60.0);
   EXPECT_DOUBLE_EQ(display_hz(40, 0, false), 40.0);
 }
 
