@@ -16,6 +16,10 @@ public final class QxrNative {
 
         // host 的 STATE ERROR。在 message sink 執行緒呼叫，實作端要自己回主執行緒，不可同步拆 session。
         void onVrServerError(int code);
+
+        // §VR-NOTICE：host 的 0x0A NOTICE（code＝VIPLE_VR_NOTICE_*、reason＝第二個 byte，沒有就 0）。
+        // 在 message sink 執行緒呼叫，實作端要自己回主執行緒；只提示，不可結束串流。
+        void onVrNotice(int code, int reason);
     }
 
     private static final Object LISTENER_LOCK = new Object();
@@ -140,5 +144,19 @@ public final class QxrNative {
             target = listener;
         }
         target.onVrServerError(code);
+    }
+
+    // §VR-NOTICE：native 用這個名字找靜態方法。簽名 (JII)V。改名的話回呼會直接找不到。
+    public static void onVrNotice(long handle, int code, int reason) {
+        SessionListener target;
+        synchronized (LISTENER_LOCK) {
+            if (listener == null || handle != listenerHandle) {
+                LimeLog.info("[VIPLE-QXR-JNI] onVrNotice has no listener handle="
+                        + handle + " code=" + code + " reason=" + reason);
+                return;
+            }
+            target = listener;
+        }
+        target.onVrNotice(code, reason);
     }
 }

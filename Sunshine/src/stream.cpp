@@ -1233,20 +1233,62 @@ namespace stream {
   }
 
 #ifdef VIPLE_MPQUIC
+  // §F3 已 start、尚未 join 的 session 閘門（依 start 先後排列）。宣告提前到 quic_session_for 之前：
+  // 那裡要讀 quic_f3_gates 算同 IP 的場次數（鎖序 quic_f3_mutex → QuicListener::_sessionMutex）。
+  static std::mutex quic_f3_mutex;
+  static std::vector<std::shared_ptr<quic_recv_gate_t>> quic_f3_gates;
+
+  /**
+   * @brief §T55：同一個 IP（正規化後）上還沒協商場次證明的串流場次數。有證明的場次走 getSessionFor，不算。
+   * 呼叫端須持有 quic_f3_mutex；必須在拿 _sessionMutex 之前呼叫（不可在 _sessionMutex 內回頭拿 quic_f3_mutex）。
+   */
+  static std::size_t quic_unproven_sessions_on_ip_locked(const asio::ip::address &addr) {
+    const auto key = net::addr_to_normalized_string(addr);
+    return quic_session_registry::count_unproven_sessions_on_ip(quic_f3_gates, [&](const std::shared_ptr<quic_recv_gate_t> &gate) {
+      const bool on_ip = gate && net::addr_to_normalized_string(gate->addr) == key;
+      const bool requires_proof = gate && gate->session && gate->session->config.quicSessionProof.has_value();
+      return std::pair<bool, bool> {on_ip, requires_proof};
+    });
+  }
+
   /**
    * @brief §Q-SESSION-TOKEN（R020）：場次查自己的 QUIC 連線。協商了場次證明的場次只接受驗證過的連線。
    *
    * listener 的 getSession 只看得到「這個 IP 上有沒有要求證明的場次」；用影像／音訊對端位址查、而那個位址跟 RTSP
    * 位址不同時（例如 RTSP 經 relay 通道）它擋不到同 IP 先連上、沒驗證的連線，要在這裡用場次自己的條件再擋。
    * 拆除時清自己裝的 handler（quic_f3_on_session_end）不經這裡：那時要找到的是自己裝過的那條，不管驗證狀態。
+   * 呼叫端須持有 quic_f3_mutex。
    */
-  static std::shared_ptr<quic_server::QuicSession> quic_session_for(const session_t *session, const asio::ip::address &addr,
-                                                                     quic_server::QuicListener *listener = quic_server::g_listener) {
-    auto qs = listener->getSession(addr);
-    if (qs && !quic_session_proof::lookup_visible(session->config.quicSessionProof.has_value(), false, qs->proofVerified())) {
+  static std::shared_ptr<quic_server::QuicSession> quic_session_for_locked(const session_t *session, const asio::ip::address &addr,
+                                                                          quic_server::QuicListener *listener) {
+    if (!listener) {
+      return nullptr;
+    }
+    // §Q-SESSION-TOKEN（SV-R020）：協商了證明的場次只認「證明綁到自己」的連線（同一 NAT 的兩台不會互蓋）；
+    // 舊 client 沒有證明才照舊用 IP 查（§T55：同 IP 有兩個以上未協商證明的場次才不猜）
+    if (session->config.quicSessionProof) {
+      const auto &gate = session->quicRecvGate;
+      if (!gate) {
+        return nullptr;
+      }
+      auto qs = listener->getSessionFor(gate.get());
+      if (!qs || !qs->proofVerified()) {
+        return nullptr;
+      }
+      return qs;
+    }
+    const std::size_t unproven = quic_unproven_sessions_on_ip_locked(addr);
+    auto qs = listener->getSession(addr, unproven);
+    if (qs && !quic_session_proof::lookup_visible(false, false, qs->proofVerified())) {
       return nullptr;
     }
     return qs;
+  }
+
+  static std::shared_ptr<quic_server::QuicSession> quic_session_for(const session_t *session, const asio::ip::address &addr,
+                                                                     quic_server::QuicListener *listener = quic_server::g_listener) {
+    std::lock_guard<std::mutex> lk(quic_f3_mutex);
+    return quic_session_for_locked(session, addr, listener);
   }
 #endif
 
@@ -7695,11 +7737,8 @@ namespace stream {
   // quic_f3_mutex，handler 本體也從不碰 quic_f3_mutex——不構成循環。
   // ─────────────────────────────────────────────────────────────────
 
-  // 已 start、尚未 join 的 session 閘門（依 start 先後排列）。所有 handler
-  // 的安裝／清除都在 quic_f3_mutex 內進行，join 移出 registry 之後就不可能
-  // 再被裝上。
-  static std::mutex quic_f3_mutex;
-  static std::vector<std::shared_ptr<quic_recv_gate_t>> quic_f3_gates;
+  // 已 start、尚未 join 的 session 閘門（依 start 先後排列，宣告在 quic_session_for 前）。
+  // 所有 handler 的安裝／清除都在 quic_f3_mutex 內進行，join 移出 registry 之後就不可能再被裝上。
 
   /**
    * @brief 建立 QUIC recv handler。
@@ -7889,7 +7928,8 @@ namespace stream {
     // §Q-SESSION-TOKEN（R020）：跟閘門同時登記、同時撤銷（quic_f3_on_session_end）。這裡在 ANNOUNCE 回 200 之前，
     // client 要等 PLAY 之後才開 QUIC，連線到的時候一定看得到。鎖序 quic_f3_mutex → _sessionMutex 與既有一致
     if (session.config.quicSessionProof) {
-      quic_server::g_listener->expectSessionProof(gate.get(), gate->addr, *session.config.quicSessionProof);
+      quic_server::g_listener->expectSessionProof(gate.get(), gate->addr, *session.config.quicSessionProof,
+                                                  session.config.quicSessionProofCertBound);
     }
   }
 
@@ -7905,7 +7945,7 @@ namespace stream {
       return;  // 沒開 mpquic：不登記、不註冊，行為與舊版相同
     }
     std::lock_guard<std::mutex> lk(quic_f3_mutex);
-    auto qs = quic_session_for(&session, gate->addr);  // §Q-SESSION-TOKEN
+    auto qs = quic_session_for_locked(&session, gate->addr, quic_server::g_listener);  // §Q-SESSION-TOKEN
     if (qs && quic_f3_install_locked(gate, qs)) {
       quic_f3_log_registered_locked(*gate, "session-start");
     }
@@ -7927,7 +7967,7 @@ namespace stream {
     for (auto it = quic_f3_gates.rbegin(); it != quic_f3_gates.rend(); ++it) {
       const auto &gate = *it;
       // §Q-SESSION-TOKEN：gate 還在 registry＝gate->session 還有效（拆除先移出 registry 才清 session）
-      if (quic_session_for(gate->session, gate->addr, listener) != qs) {
+      if (quic_session_for_locked(gate->session, gate->addr, listener) != qs) {
         continue;
       }
       if (quic_f3_install_locked(gate, qs)) {
@@ -7992,14 +8032,20 @@ namespace stream {
       // 既有的 quic_f3_mutex → _sessionMutex 一致；呼叫端 rtsp.cpp 持有
       // _session_slots（_session_slots → quic_f3_mutex → _sessionMutex）。
       if (quic_server::g_listener) {
-        quic_server::g_listener->dropSessionProof(gate.get());  // §Q-SESSION-TOKEN：場次結束，證明作廢
         const bool superseded = session.superseded.load(std::memory_order_acquire);
+        // §Q-SESSION-TOKEN（SV-R020）：協商了證明的場次綁在 proofOwner 上，先拆自己裝的 handler／退役，
+        // 再撤銷證明與登記（dropSessionProof 會移除以這個 owner 為 key 的連線）
+        auto bound = quic_server::g_listener->getSessionFor(gate.get());
+        if (bound && bound->clearRecvHandlerIfOwner(gate.get()) && superseded) {
+          quic_server::g_listener->retireSession(bound);
+        }
         for (const auto &a : {gate->addr, peer_snapshot(&session, socket_e::video).address()}) {
-          auto qs = quic_server::g_listener->getSession(a);
+          auto qs = quic_server::g_listener->getSession(a, quic_unproven_sessions_on_ip_locked(a));
           if (qs && qs->clearRecvHandlerIfOwner(gate.get()) && superseded) {
             quic_server::g_listener->retireSession(qs);
           }
         }
+        quic_server::g_listener->dropSessionProof(gate.get());  // §Q-SESSION-TOKEN：場次結束，證明作廢
       }
     }
     // 取得閘門 mtx = 等 IO 執行緒上執行中的 callback 跑完；之後任何殘留

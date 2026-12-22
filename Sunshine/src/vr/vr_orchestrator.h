@@ -16,6 +16,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 // local includes
 #include "vr_host_action.h"
@@ -238,4 +239,17 @@ namespace vr::orchestrator {
   /// new_launch＝這是一次新的啟動（/resume 接回執行中的那一份不是）：還在收場的舊場次之後就不會把 Steam 手上那一次
   /// 登記成殘留。回這款遊戲目前的啟動序號（編排自己送出啟動時記下來用）。
   uint64_t cancel_leftover_launch(const std::string &steam_app_id, bool new_launch = true);
+
+  /// §T53：上一場 leftover launch 監看的現況（/launch 判斷要不要先收掉 SteamVR）。
+  struct leftover_watch_t {
+    bool active = false;  ///< 有殘留啟動正在監看（排隊或處理中）
+    bool steamvr_started_after_watch = false;  ///< SteamVR 啟動時刻晚於進行中的監看開始時刻（只有 Windows 會成立）
+    std::vector<uint32_t> appids;  ///< 正在監看的遊戲（判斷 SteamVR 上跑的是不是它就是留下來的那一款）
+  };
+  leftover_watch_t leftover_watch();
+
+  /// §T53：/launch 要用雙卡／runtime、SteamVR 卻被上一場留下的遊戲帶起來時，先收掉留下來的遊戲與 SteamVR。
+  /// 沿用既有的 terminate_game_processes／settle_steamvr／quit_steamvr 與逾時（只有 Windows 會動手）；
+  /// force＝照 vrForce 流程允許強制結束 SteamVR（沒有 guard 時）。全部結束才回 true。
+  bool stop_leftover_steamvr_before_launch(bool force);
 }  // namespace vr::orchestrator

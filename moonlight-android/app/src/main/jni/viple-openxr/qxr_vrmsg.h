@@ -4,6 +4,7 @@
 // 模擬模式沒有 XR frame latch，不送 LATCH。Qt 的 vrEmulate 也進不了送 LATCH 的那個函式。
 
 #include "qxr_latch.h"
+#include "qxr_vrnotice.h"
 
 #include <Limelight.h>
 
@@ -30,6 +31,11 @@ public:
     // 沒掛回呼時（模擬、IMU）這個 subtype 維持原本的 first-seen log，不結束任何東西。
     using ServerErrorFn = std::function<void(uint16_t code)>;
     void setServerErrorCallback(ServerErrorFn fn);
+
+    // §VR-NOTICE：頭盔短暫提示。回呼在 message sink 裡，不可阻塞，也不能把未知代碼當成場次結束。
+    // 新的一場要重置去重狀態；模擬、IMU 沒掛回呼時仍解析與記 log，只是不顯示。
+    using NoticeFn = std::function<void(uint8_t code, uint8_t reason)>;
+    void setNoticeCallback(NoticeFn fn);
 
     // §QUEST-PCVR：只有投影輸出會掛。沒掛的時候 sendTiming 維持模擬那組 0，不要讓兩條路互相改。
     using TimingFillFn = std::function<bool(QxrClientTimingFill*)>;
@@ -62,12 +68,14 @@ private:
     std::mutex lock;
     HapticFn hapticFn;
     ServerErrorFn serverErrorFn;
+    NoticeFn noticeFn;
     TimingFillFn timingFill;
     bool haveEventId[2] = {};
     uint32_t lastEventId[2] = {};
     uint32_t subtypeCount[256] = {};
     bool subtypeSeen[256] = {};
     bool serverErrorReported = false;
+    qxr_vrnotice::Deduper noticeDedup;
     uint32_t timingSent = 0;
     uint32_t timingFail = 0;
     uint32_t s2cEntries = 0;

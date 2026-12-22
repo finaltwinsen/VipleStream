@@ -84,6 +84,14 @@ void QxrVrMsg::setServerErrorCallback(ServerErrorFn fn)
     serverErrorReported = false;
 }
 
+void QxrVrMsg::setNoticeCallback(NoticeFn fn)
+{
+    std::lock_guard<std::mutex> guard(lock);
+    noticeFn = std::move(fn);
+    // 新的一場要能再提示同一則。
+    noticeDedup.reset();
+}
+
 void QxrVrMsg::setTimingFill(TimingFillFn fn)
 {
     std::lock_guard<std::mutex> guard(lock);
@@ -369,6 +377,11 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
     int pendingCount = 0;
     VIPLE_VR_TLV_RATE_APPLIED ratePending[32];
     int rateCount = 0;
+    // 251 B 內最小一則 NOTICE 是 3 B，最多 83 則，128 一定有餘。
+    qxr_vrnotice::Fields noticePending[128];
+    int noticeCount = 0;
+    bool noticeShort = false;
+    unsigned noticeShortLen = 0;
     struct FirstSeen {
         uint8_t type;
         uint8_t len;
@@ -381,6 +394,7 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
     int truncatedRemaining = 0;
     HapticFn callback;
     ServerErrorFn errorFn;
+    NoticeFn noticeCallback;
     bool reportError = false;
     bool reportEnd = false;  // §VR-GAME-STUCK-NOTIFY：是 IDLE 帶的結束原因，不是啟動失敗
     uint16_t reportCode = 0;
@@ -482,7 +496,21 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
                 }
                 handledRate = true;
             }
-            if (!handledRate && !acceptedHaptic && !handledState && !subtypeSeen[type] &&
+            bool handledNotice = false;
+            if (type == VIPLE_VR_S2C_NOTICE) {
+                qxr_vrnotice::Fields notice{};
+                if (!qxr_vrnotice::parse(payload, len, &notice)) {
+                    noticeShort = true;
+                    noticeShortLen = len;
+                }
+                else if (noticeDedup.accept(notice)) {
+                    if (noticeCount < static_cast<int>(sizeof(noticePending) / sizeof(noticePending[0]))) {
+                        noticePending[noticeCount++] = notice;
+                    }
+                }
+                handledNotice = true;
+            }
+            if (!handledNotice && !handledRate && !acceptedHaptic && !handledState && !subtypeSeen[type] &&
                 firstSeenCount < static_cast<int>(sizeof(firstSeen) / sizeof(firstSeen[0]))) {
                 subtypeSeen[type] = true;
                 firstSeen[firstSeenCount].type = type;
@@ -493,6 +521,21 @@ void QxrVrMsg::onMessage(const uint8_t* tlv, int length)
         }
         callback = hapticFn;
         errorFn = serverErrorFn;
+        noticeCallback = noticeFn;
+    }
+
+    if (noticeShort) {
+        __android_log_print(ANDROID_LOG_WARN, "viple-openxr",
+                            "[VIPLE-VR-NOTICE] ignored: payload too short (len=%u)", noticeShortLen);
+    }
+    for (int i = 0; i < noticeCount; i++) {
+        const qxr_vrnotice::Fields& notice = noticePending[i];
+        __android_log_print(ANDROID_LOG_INFO, "viple-openxr",
+                            "[VIPLE-VR-NOTICE] code=%u reason=%u",
+                            static_cast<unsigned>(notice.code), static_cast<unsigned>(notice.reason));
+        if (noticeCallback) {
+            noticeCallback(notice.code, notice.reason);
+        }
     }
 
     if (reportError) {

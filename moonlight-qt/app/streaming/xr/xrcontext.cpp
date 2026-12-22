@@ -6691,7 +6691,9 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
             // §VR-HUD：把這一秒算好的值發布給狀態面板（主執行緒讀）。用上面那一次算出來的，不可以再呼叫一次
             // VrDecodeTiming::take——它會清空樣本，送給 host 的 CLIENT_TIMING 就少了一秒
             xrstatus::Live::Xr x;
-            x.panelHz = periodNs > 0 ? static_cast<float>(1e9 / static_cast<double>(periodNs)) : 0.0f;
+            // 單格漏幀時 runtime 這一格的 predictedDisplayPeriod 可能是兩倍；用連續 20 格穩定後的更新率，
+            // 真的換面板更新率也只要約 0.14～0.28 秒就反映（最多晚一次每秒取樣）
+            x.panelHz = m_DisplayHz.hz();
             x.div = (std::max)(1, m_PcvrStreamDiv.load(std::memory_order_relaxed));
 #ifdef HAVE_XR_VIDEO
             x.synth = m_Video != nullptr && m_Video->synthOn();

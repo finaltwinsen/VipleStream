@@ -1424,6 +1424,26 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         });
     }
 
+    // §VR-NOTICE：host 的 0x0A 提示（手把模式、麥克風、雙顯卡、Steam 忙碌…）。
+    // 在 VR message sink 執行緒呼叫，先回主執行緒再 Toast；只提示，不結束串流。
+    @Override
+    public void onVrNotice(int code, int reason) {
+        if (boundEpoch != sessionEpoch || !pcvrMode) {
+            LimeLog.info("[VIPLE-QXR-ACT] onVrNotice ignored code=" + code + " reason=" + reason);
+            return;
+        }
+        final String text = hostVrNotice(code, reason);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                Toast.makeText(VrStreamActivity.this, text, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     // §VR-CODE16（2026-11-26）：同一場若 STATE 再送 code 16，第二次直接略過。
     private void showOpenxrRuntimeOtherOnce() {
         final String text = hostVrError(16);
@@ -1478,6 +1498,99 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
                 return getString(R.string.vr_game_stuck_closed);
             default:
                 return getString(R.string.vr_err_unknown, code);
+        }
+    }
+
+    // §VR-NOTICE：編號是 VipleVr.h 的 VIPLE_VR_NOTICE_*，文字對應 Qt session.cpp 的同一組代碼。
+    // 不認得的代碼只顯示通用文字，不可當成場次結束。
+    private String hostVrNotice(int code, int reason) {
+        switch (code) {
+            case 1:
+                return getString(R.string.vr_notice_pad_on_auto);
+            case 2:
+                return getString(R.string.vr_notice_pad_on_manual);
+            case 3:
+                return getString(R.string.vr_notice_pad_off_manual);
+            case 4:
+                return getString(R.string.vr_notice_pad_unavailable);
+            case 5:
+                return getString(R.string.vr_notice_mic_unavailable);
+            case 6:
+                return getString(R.string.vr_notice_dual_gpu_degraded, dualGpuStoppedReason(reason));
+            case 7:
+                return getString(R.string.vr_notice_dual_gpu_unavailable, dualGpuUnavailableReason(reason));
+            case 8:
+                return getString(R.string.vr_notice_game_video_blank);
+            case 9:
+                return getString(R.string.vr_notice_game_not_in_vr);
+            case 10:
+                return getString(reason == 1
+                        ? R.string.vr_notice_steam_busy_updating
+                        : R.string.vr_notice_steam_busy_ready);
+            default:
+                return getString(R.string.vr_notice_unknown);
+        }
+    }
+
+    // NOTICE 6 的 reason：DegradeReason 1～9，以及 host 自己判斷的 0x80 起。
+    private String dualGpuStoppedReason(int reason) {
+        switch (reason) {
+            case 1:
+                return getString(R.string.vr_notice_dual_stopped_used_feature);
+            case 2:
+                return getString(R.string.vr_notice_dual_stopped_memory_address);
+            case 3:
+                return getString(R.string.vr_notice_dual_stopped_stereo_unknown);
+            case 4:
+                return getString(R.string.vr_notice_dual_stopped_pictures_differ);
+            case 5:
+                return getString(R.string.vr_notice_dual_stopped_test_injection);
+            case 6:
+                return getString(R.string.vr_notice_dual_stopped_capture_unreachable);
+            case 7:
+                return getString(R.string.vr_notice_dual_stopped_second_oom);
+            case 8:
+                return getString(R.string.vr_notice_dual_stopped_second_error);
+            case 9:
+                return getString(R.string.vr_notice_dual_stopped_second_hung);
+            case 0x80:
+                return getString(R.string.vr_notice_dual_stopped_relaunch_one_gpu);
+            case 0x81:
+                return getString(R.string.vr_notice_dual_stopped_second_gpu);
+            case 0x82:
+                return getString(R.string.vr_notice_dual_stopped_no_picture);
+            default:
+                return getString(R.string.vr_notice_dual_stopped_unknown);
+        }
+    }
+
+    // NOTICE 7 的 reason：VIPLE_VR_DUAL_UNAVAIL_*（0＝其他）。
+    private String dualGpuUnavailableReason(int reason) {
+        switch (reason) {
+            case 1:
+                return getString(R.string.vr_notice_dual_unavail_disabled);
+            case 2:
+                return getString(R.string.vr_notice_dual_unavail_no_second_gpu);
+            case 3:
+                return getString(R.string.vr_notice_dual_unavail_game_unsupported);
+            case 4:
+                return getString(R.string.vr_notice_dual_unavail_failed_before);
+            case 5:
+                return getString(R.string.vr_notice_dual_unavail_host_condition);
+            case 6:
+                return getString(R.string.vr_notice_dual_unavail_close_steamvr);
+            case 7:
+                return getString(R.string.vr_notice_dual_unavail_anticheat);
+            case 8:
+                return getString(R.string.vr_notice_dual_unavail_graphics_api);
+            case 9:
+                return getString(R.string.vr_notice_dual_unavail_pair);
+            case 10:
+                return getString(R.string.vr_notice_dual_unavail_client_decoder);
+            case 11:
+                return getString(R.string.vr_notice_dual_unavail_client_off);
+            default:
+                return getString(R.string.vr_notice_dual_unavail_unknown);
         }
     }
 

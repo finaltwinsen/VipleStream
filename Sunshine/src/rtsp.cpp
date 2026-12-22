@@ -36,6 +36,7 @@ extern "C" {
 #include "network.h"
 #include "nvenc/nvenc_rfi_range.h"  // §VR-RFI：vr_num_ref_frames（只依賴標準函式庫，各平台都能含入）
 #include "process.h"  // §M.1.f — proc::proc.clear_owner_uuid() on session count drop to 0
+#include "quic_cert_pin.h"  // §Q-SESSION-TOKEN v2：認出自己這條 TLS 連線的 QUIC 憑證
 #include "rtsp.h"
 #include "session_rules.h"
 #include "src/utf_utils.h"
@@ -1071,8 +1072,11 @@ namespace rtsp_stream {
    * @brief §Q-SESSION-TOKEN（R020）：這場 QUIC 連線要出示的證明＝HMAC-SHA256(rikey, 標籤 ‖ nonce)。
    *        client 端（moonlight-common-c QuicSessionProof.h）用同一把 rikey 算同一個值。
    */
-  static std::optional<quic_session_proof::proof_t> compute_quic_session_proof(const crypto::aes_t &rikey, const quic_session_proof::nonce_t &nonce) {
-    const auto msg = quic_session_proof::hmac_input(nonce);
+  static std::optional<quic_session_proof::proof_t> compute_quic_session_proof(const crypto::aes_t &rikey,
+                                                                                const quic_session_proof::nonce_t &nonce,
+                                                                                const quic_session_proof::cert_sha256_t *cert_sha256 = nullptr) {
+    const auto msg = cert_sha256 ? quic_session_proof::hmac_input_v2(nonce, *cert_sha256)
+                                 : quic_session_proof::hmac_input(nonce);
     quic_session_proof::proof_t out {};
     unsigned int len = 0;
     if (HMAC(EVP_sha256(), rikey.data(), (int) rikey.size(), msg.data(), msg.size(), out.data(), &len) == nullptr || len != out.size()) {
@@ -1122,11 +1126,19 @@ namespace rtsp_stream {
     // 舊 client 不認得這一行、照舊；新 client 在 ANNOUNCE 回 x-viple-quic-proof:1 才會被要求證明。
     // 看設定而不是 g_listener：第一個場次的 DESCRIBE 時 broadcast（連同 listener）還沒啟動
     session.quic_proof_nonce.reset();
+    session.quic_proof_cert_sha256.reset();
     if (config::stream.mpquic_enabled) {
       quic_session_proof::nonce_t nonce;
       if (RAND_bytes(nonce.data(), (int) nonce.size()) == 1) {
         session.quic_proof_nonce = nonce;
         ss << "a="sv << quic_session_proof::kSdpAttr << ':' << quic_session_proof::nonce_sdp_value(nonce) << std::endl;
+        // §Q-SESSION-TOKEN v2：宣告可以把這台 server 的 QUIC 葉憑證指紋納入證明（舊 client 只找 kSdpAttr，不會誤認）
+        const auto certHex = quic_server::quic_cert_sha256_hex(config::nvhttp.cert);
+        quic_session_proof::cert_sha256_t cert {};
+        if (quic_session_proof::parse_cert_sha256_hex(certHex, cert)) {
+          session.quic_proof_cert_sha256 = cert;
+          ss << "a="sv << quic_session_proof::kSdpAttrV2 << ":1"sv << std::endl;
+        }
       } else {
         BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: RAND_bytes failed - not offering a session proof"sv;
       }
@@ -1710,15 +1722,26 @@ namespace rtsp_stream {
 
 #ifdef VIPLE_MPQUIC
     {
-      // §Q-SESSION-TOKEN（R020）：client 收到 nonce 並宣告會送證明（a=x-viple-quic-proof:1）才要求；其餘組合照舊
+      // §Q-SESSION-TOKEN（R020）：client 收到 nonce 並宣告會送證明（a=x-viple-quic-proof:1／:2）才要求；其餘組合照舊
       const auto it = args.find(quic_session_proof::kSdpAttr);
-      const bool announced = it != args.end() && quic_session_proof::client_announced(it->second);
+      const auto announcedVersion = it != args.end() ? quic_session_proof::client_announced_version(it->second)
+                                                     : quic_session_proof::proof_version_e::none;
+      const bool announced = announcedVersion != quic_session_proof::proof_version_e::none;
       if (quic_session_proof::session_requires_proof(session.quic_proof_nonce.has_value(), announced, session.gcm_key.size())) {
-        config.quicSessionProof = compute_quic_session_proof(session.gcm_key, *session.quic_proof_nonce);
-        if (config.quicSessionProof) {
-          BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: client negotiated a session proof for its QUIC connection"sv;
+        const bool certBound = announcedVersion == quic_session_proof::proof_version_e::v2;
+        if (certBound && !session.quic_proof_cert_sha256) {
+          BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: client announced a certificate-bound proof but this server "
+                                "has no QUIC certificate fingerprint - this session's QUIC stays unverified"sv;
         } else {
-          BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: computing the session proof failed - this session's QUIC stays unverified"sv;
+          config.quicSessionProof = compute_quic_session_proof(session.gcm_key, *session.quic_proof_nonce,
+                                                               certBound ? &*session.quic_proof_cert_sha256 : nullptr);
+          if (config.quicSessionProof) {
+            config.quicSessionProofCertBound = certBound;
+            BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: client negotiated a session proof for its QUIC connection"
+                            << (certBound ? " (certificate-bound v2)" : " (v1)");
+          } else {
+            BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: computing the session proof failed - this session's QUIC stays unverified"sv;
+          }
         }
       } else if (session.quic_proof_nonce) {
         BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: client did not negotiate a session proof (old client or QUIC off); "

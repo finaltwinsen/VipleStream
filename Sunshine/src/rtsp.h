@@ -75,6 +75,8 @@ namespace rtsp_stream {
     // §Q-SESSION-TOKEN（R020）：這次 RTSP DESCRIBE 發給 client 的 nonce（a=x-viple-quic-proof）。沒有＝沒發
     // （MP-QUIC 沒開）。只在 RTSP 執行緒讀寫；ANNOUNCE 用它和 gcm_key（rikey）算這場 QUIC 連線要出示的證明
     std::optional<quic_session_proof::nonce_t> quic_proof_nonce;
+    // §Q-SESSION-TOKEN v2：DESCRIBE 廣告 v2 能力時記下自己的 QUIC 葉憑證 SHA-256，ANNOUNCE 的 v2 證明要納入
+    std::optional<quic_session_proof::cert_sha256_t> quic_proof_cert_sha256;
   };
 
   void launch_session_raise(std::shared_ptr<launch_session_t> launch_session);

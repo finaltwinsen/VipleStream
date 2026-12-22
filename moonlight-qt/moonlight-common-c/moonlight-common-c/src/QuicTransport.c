@@ -594,6 +594,9 @@ static QUIC_PIN_STATE s_pinState = QUIC_PIN_NONE;
 static unsigned char s_pinExpected[QUIC_PIN_SHA256_LEN];
 static volatile int s_pinVerified = 0;
 static volatile int s_pinRejected = 0;
+// §Q-SESSION-TOKEN v2：這條 TLS 連線收到的 server 葉憑證 SHA-256（沒 pin 時也記，供憑證綁定證明使用）
+static unsigned char s_peerCertSha256[QUIC_SESSION_CERT_SHA256_LEN];
+static volatile int s_peerCertDigestValid = 0;
 
 typedef struct {
     ptls_openssl_verify_certificate_t base;  // 必須在最前面：picoquic 拿到的是 &base.super，釋放時轉回來
@@ -621,11 +624,18 @@ static int quicPinOverrideCb(ptls_openssl_override_verify_certificate_t* self, p
     (void)chain;
     haveDigest = cert != NULL && X509_digest(cert, EVP_sha256(), digest, &digestLen) == 1 &&
                  digestLen == QUIC_PIN_SHA256_LEN;
+    if (haveDigest) {
+        memcpy(s_peerCertSha256, digest, sizeof(s_peerCertSha256));
+        s_peerCertDigestValid = 1;
+    }
     r = quicPinCheck(s_pinState, s_pinExpected, haveDigest ? digest : NULL);
     if (r == QUIC_PIN_MATCH) {
         s_pinVerified = 1;
         Limelog("[VIPLE-QUIC-PIN] verified: the server certificate matches the fingerprint from the host\n");
         return 0;  // picotls 接著用這張憑證的公鑰驗 CertificateVerify 簽章
+    }
+    if (r == QUIC_PIN_ACCEPT_UNVERIFIED) {
+        return 0;  // host 沒給指紋：照舊放行；憑證雜湊已記下給 v2 場次證明用
     }
     s_pinRejected = 1;
     Limelog("[VIPLE-QUIC-PIN] mismatch: the server certificate %s the fingerprint from the host - refusing the QUIC connection\n",
@@ -681,13 +691,20 @@ bool quicPeerCertRejected(void)
 // 送出用的訊息在 quicConnect 算好，由 IO 執行緒在 picoquic_callback_ready 送出（那時已持有 picoquicMutex）。
 static int s_proofOffered = 0;
 static int s_proofAnnounced = 0;
+static int s_proofCertBound = 0;
 static unsigned char s_proofNonce[QUIC_SESSION_NONCE_LEN];
 static int s_proofPending = 0;  // 1＝這條連線 ready 時要送
 static unsigned char s_proofMsg[QUIC_SESSION_PROOF_MSG_LEN];
 
 void quicSessionProofSetNonce(const unsigned char* nonce)
 {
+    quicSessionProofSetOffer(nonce, 0);
+}
+
+void quicSessionProofSetOffer(const unsigned char* nonce, int certBound)
+{
     s_proofAnnounced = 0;
+    s_proofCertBound = 0;
     if (nonce == NULL) {
         s_proofOffered = 0;
         memset(s_proofNonce, 0, sizeof(s_proofNonce));
@@ -695,6 +712,7 @@ void quicSessionProofSetNonce(const unsigned char* nonce)
     }
     memcpy(s_proofNonce, nonce, sizeof(s_proofNonce));
     s_proofOffered = 1;
+    s_proofCertBound = certBound ? 1 : 0;
 }
 
 bool quicSessionProofAnnounce(void)
@@ -706,7 +724,12 @@ bool quicSessionProofAnnounce(void)
     return true;
 }
 
-// quicConnect 呼叫：決定這條連線要不要送證明，要的話先算好訊息（不印證明本身）
+const char* quicSessionProofAnnounceValue(void)
+{
+    return s_proofCertBound ? "2" : "1";
+}
+
+// quicConnect 呼叫：決定這條連線要不要送證明；v1 先算好訊息，v2 等握手拿到這條 TLS 連線的憑證指紋再算
 static void quicSessionProofPrepare(void)
 {
     s_proofPending = 0;
@@ -716,6 +739,11 @@ static void quicSessionProofPrepare(void)
                 s_proofOffered ? "session proof was not announced in RTSP" : "host did not offer a session proof (older host)");
         return;
     }
+    if (s_proofCertBound) {
+        s_proofPending = 1;
+        Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: will present the certificate-bound session proof on stream #0 once the handshake completes\n");
+        return;
+    }
     {
         unsigned char input[QUIC_SESSION_PROOF_INPUT_LEN];
         unsigned char proof[QUIC_SESSION_PROOF_LEN];
@@ -723,6 +751,7 @@ static void quicSessionProofPrepare(void)
         PltHmac256((const unsigned char*)StreamConfig.remoteInputAesKey, QUIC_SESSION_KEY_LEN, input, inputLen, proof);
         quicProofBuildMessage(proof, s_proofMsg);
         memset(proof, 0, sizeof(proof));
+        memset(input, 0, sizeof(input));
     }
     s_proofPending = 1;
     Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: will present the session proof on stream #0 once the handshake completes\n");
@@ -835,6 +864,8 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
     s_pinVerified = 0;
     s_pinRejected = 0;
     s_pinState = QUIC_PIN_NONE;
+    s_peerCertDigestValid = 0;
+    memset(s_peerCertSha256, 0, sizeof(s_peerCertSha256));
 
     if (!g_initialized)
         return -1;
@@ -846,7 +877,8 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
     // §REVIEW-1213 H4：先決定這次要不要比對指紋。有指紋時不用 0-RTT ticket：PSK 續連時 server 不送憑證，
     // 驗證器根本不會被叫到；升級前在 null verifier 下拿到的 ticket（可能是冒充者發的）會直接通過
     s_pinState = quicPinParseHex(params->peerCertSha256Hex, s_pinExpected);
-    ticketFile = (s_pinState == QUIC_PIN_NONE && s_ticketStorePath[0]) ? s_ticketStorePath : NULL;
+    // §Q-SESSION-TOKEN v2：要送憑證綁定證明時也不用 ticket（續連可能不送 server 憑證，拿不到這條連線的指紋）
+    ticketFile = (s_pinState == QUIC_PIN_NONE && !s_proofCertBound && s_ticketStorePath[0]) ? s_ticketStorePath : NULL;
 
     quicSessionProofPrepare();  // §Q-SESSION-TOKEN
 
@@ -892,7 +924,12 @@ int quicConnect(const QUIC_CONNECT_PARAMS* params) {
     //   - host 給了指紋：裝驗證器，葉憑證 SHA-256 要對上，否則握手失敗、整個連線失敗（Connection.c）。
     if (s_pinState == QUIC_PIN_NONE) {
         Limelog("[VIPLE-QUIC-PIN] no fingerprint from host, not verified\n");
-        picoquic_set_null_verifier(g_ctx.quic);
+        // §Q-SESSION-TOKEN v2：即使沒有 pin 也要記下這條 TLS 連線的憑證指紋供場次證明綁定；
+        // 驗證器對 QUIC_PIN_NONE 一律放行（見 quicPinCheck），不改變原本不驗證的行為。
+        if (quicPinInstallVerifier(g_ctx.quic) != 0) {
+            Limelog("[VIPLE-QUIC-PIN] warning: could not install the certificate observer - the QUIC connection stays unverified\n");
+            picoquic_set_null_verifier(g_ctx.quic);
+        }
     } else {
         const char* why = NULL;
         if (s_pinState != QUIC_PIN_PARSED) {
@@ -4647,10 +4684,28 @@ static int quicDgramCallback(picoquic_cnx_t* cnx,
         // 不在握手前預先排入：沒有指紋時可能用 0-RTT，early data 會被重送攻擊
         if (s_proofPending) {
             s_proofPending = 0;
-            if (picoquic_add_to_stream(cnx, 0, s_proofMsg, sizeof(s_proofMsg), 0) == 0) {
-                Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: session proof sent on stream #0 (server certificate %s)\n",
-                        s_pinVerified ? "pinned" : "not pinned");
-            } else {
+            int canSendProof = 1;
+            if (s_proofCertBound) {
+                if (!s_peerCertDigestValid) {
+                    canSendProof = 0;
+                    Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: cannot present the certificate-bound session proof: "
+                            "no server certificate digest after the handshake - the host will close this QUIC connection\n");
+                } else {
+                    unsigned char input[QUIC_SESSION_PROOF_INPUT_V2_LEN];
+                    unsigned char proof[QUIC_SESSION_PROOF_LEN];
+                    int inputLen = quicProofBuildHmacInputV2(s_proofNonce, s_peerCertSha256, input);
+                    PltHmac256((const unsigned char*)StreamConfig.remoteInputAesKey, QUIC_SESSION_KEY_LEN,
+                               input, inputLen, proof);
+                    quicProofBuildMessage(proof, s_proofMsg);
+                    memset(proof, 0, sizeof(proof));
+                    memset(input, 0, sizeof(input));
+                }
+            }
+            if (canSendProof && picoquic_add_to_stream(cnx, 0, s_proofMsg, sizeof(s_proofMsg), 0) == 0) {
+                Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: session proof sent on stream #0 (server certificate %s)%s\n",
+                        s_pinVerified ? "pinned" : "not pinned",
+                        s_proofCertBound ? " [certificate-bound]" : "");
+            } else if (canSendProof) {
                 Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: queuing the session proof failed - the host will close this QUIC connection\n");
             }
             memset(s_proofMsg, 0, sizeof(s_proofMsg));

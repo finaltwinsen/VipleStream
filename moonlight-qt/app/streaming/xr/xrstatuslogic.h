@@ -189,6 +189,56 @@ inline int snapHz(int prevHz, float measuredHz, int launchHz)
     return isNear(launchHz) ? launchHz : static_cast<int>(std::lround(measuredHz));
 }
 
+// §VR-HUD：面板更新率換成串流更新率。換到不同的更新率要連續兩次取樣都看到才採用，單次漏格量成一半，
+// 不可以讓 streamHz 跟著跳、把狀態面板彈出來。第一次取樣與 x.div 改變（真的切半速）立刻生效，不可延遲。
+class StreamRate
+{
+public:
+    int update(float measuredHz, int div, int launchHz)
+    {
+        div = div > 1 ? div : 1;
+        const bool divChanged = m_Div != div;
+        m_Div = div;
+        if (!(measuredHz > 1.0f) || measuredHz > 1000.0f) {
+            m_PendingHz = 0;
+            m_PendingCount = 0;
+            return streamFromPanel();
+        }
+        const int candidate = snapHz(m_PanelHz, measuredHz, launchHz);
+        if (m_PanelHz == 0 || divChanged || candidate == m_PanelHz) {
+            m_PanelHz = candidate;
+            m_PendingHz = 0;
+            m_PendingCount = 0;
+            return streamFromPanel();
+        }
+        m_PendingCount = m_PendingHz == candidate ? m_PendingCount + 1 : 1;
+        m_PendingHz = candidate;
+        if (m_PendingCount >= 2) {
+            m_PanelHz = candidate;
+            m_PendingHz = 0;
+            m_PendingCount = 0;
+        }
+        return streamFromPanel();
+    }
+    int panelHz() const { return m_PanelHz; }
+    int divisor() const { return m_Div; }
+    void reset() { *this = StreamRate(); }
+
+private:
+    int streamFromPanel() const
+    {
+        if (m_PanelHz <= 0) {
+            return 0;
+        }
+        return m_Div > 1 ? (m_PanelHz + m_Div / 2) / m_Div : m_PanelHz;
+    }
+
+    int m_PanelHz = 0;
+    int m_PendingHz = 0;
+    int m_PendingCount = 0;
+    int m_Div = 1;
+};
+
 // 目標碼率比實收高很多才寫出來（「92 / 150 Mbps」）：差不到四分之一是正常的起伏
 inline bool showTarget(int recvMbps, int targetMbps)
 {

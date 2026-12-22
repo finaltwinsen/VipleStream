@@ -683,6 +683,36 @@ namespace vr::win_runtime {
     return in.steamvr_running && (!in.steamvr_started_by_us || in.steamvr_active_session);
   }
 
+  /// §T53：/launch 決定雙卡／runtime 前，SteamVR 正在跑時可不可以由主機收掉。
+  /// 只有不收掉就會用不了我們的 runtime／雙卡（runtime_needed）才收；使用者自己開著 SteamVR 玩別的東西時絕不可以關。
+  struct stop_steamvr_inputs_t {
+    bool steamvr_running = false;
+    bool runtime_needed = false;  ///< 沒有 SteamVR 擋著時這一場會走我們的 runtime／一卡一眼
+    bool force = false;  ///< 這次 /launch 帶 vrForce=1（client 已同意讓主機重啟 SteamVR）
+    bool other_vr_session = false;  ///< 另一個 client 的 VR 場次（或 VipleStream 場次）正在跑
+    bool leftover_watch = false;  ///< 上一場的 leftover watch 還在進行
+    bool steamvr_after_watch = false;  ///< SteamVR 是在 leftover watch 開始之後才啟動的
+    bool physical_headset = false;  ///< 有實體頭盔正在使用 SteamVR
+  };
+
+  struct stop_steamvr_decision_t {
+    bool stop = false;
+    const char *reason = "";  ///< force｜leftover；不收＝空字串
+  };
+
+  inline stop_steamvr_decision_t decide_stop_steamvr(const stop_steamvr_inputs_t &in) {
+    if (!in.steamvr_running || !in.runtime_needed || in.other_vr_session) {
+      return {};
+    }
+    if (in.force) {
+      return {true, "force"};
+    }
+    if (in.leftover_watch && in.steamvr_after_watch && !in.physical_headset) {
+      return {true, "leftover"};
+    }
+    return {};
+  }
+
   struct decision_t {
     bool use = false;
     std::string reason;  ///< 不走時的原因；走的時候是 "ok"

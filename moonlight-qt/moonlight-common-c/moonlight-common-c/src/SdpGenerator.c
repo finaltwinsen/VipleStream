@@ -570,8 +570,9 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
         err |= addAttributeString(&optionHead, "x-viple-mpquic-port", payloadStr);
 
         // §Q-SESSION-TOKEN（R020）：server 在 DESCRIBE 給了 nonce 才宣告；宣告了 server 才會要求這場的 QUIC 出示證明
+        // v2：server 廣告了憑證綁定能力就回 "2"（舊 server 沒廣告走 "1" 不變）
         if (quicSessionProofAnnounce()) {
-            err |= addAttributeString(&optionHead, QUIC_SESSION_PROOF_SDP_ATTR, "1");
+            err |= addAttributeString(&optionHead, QUIC_SESSION_PROOF_SDP_ATTR, quicSessionProofAnnounceValue());
         }
     }
 #endif

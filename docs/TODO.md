@@ -9,11 +9,6 @@
 
 ## A. 進行中
 
-- **2.1.114／2.1.115（建置與上機驗證中）** — 已寫好、還沒全部驗過：
-  - 遊戲更新時退出，Steam 晚一點才開遊戲並帶起 SteamVR，下一場就整場退成單顯卡 → 開場前先收掉它。驗：重現一次，下一場 log 有 `steamvr left over from an earlier launch: stopped` 且維持雙顯卡。
-  - 頭盔漏一格時更新率被量成一半，「自動」模式的狀態面板誤彈出 → 改用穩定值。驗：全速場次面板不再無故彈出。
-  - Quest 的 app 顯示主機送來的 VR 提示。驗：要 Quest 實機。
-  - 同一個 NAT 後的兩台裝置用 MP-QUIC 時互相覆蓋、場次證明沒有綁 TLS 憑證（SV-R020）→ 改以場次證明登記，證明納入憑證指紋。驗：新舊 client 互連、舊 client 重連仍走 QUIC。
 - **雙顯卡全速：第二張卡畫一張的時間接近一格就不穩（§VR-ARRIVAL-JITTER）** — 桌球、144 Hz（一格 6.94 ms）。第二張卡超過 5.0 ms（72%）時頭盔端晚到與重複明顯變多，時間全花在它自己畫圖。
   已做：超過 72% 連續 30 秒就把算圖比例降一階（§VR-RSCALE-TIGHT），量測溫度造成的突波也已拿掉。
   差：單顯卡走自己 runtime 的場次；配戴時 90% 與 100% 看不看得出差別。
@@ -73,6 +68,7 @@
 無人場次就能做；驗完整條刪掉，發現問題改開成 B 的條目。VR 一律用桌球（Eleven Table Tennis），2D 用 REMNANT。
 
 ### 頭盔＋Windows 主機
+- **上一場晚開的遊戲帶起 SteamVR，下一場不再退成單顯卡（2.1.114）** — 開場前先收掉它；使用者自己開的 SteamVR 不動。要 Steam 正在更新遊戲時退出才碰得到，兩次刻意提早結束都沒重現。驗：log 有 `steamvr left over from an earlier launch: stopped` 且維持雙顯卡。
 - **Steam 卡在沒人回應的對話框之後自己恢復（§VR-HOLD-STALE，2.1.81）** — 帳號被別台機器佔用的對話框留著，Steam 之後就不處理新的啟動；下一次啟動 20 秒沒反應時會把 Steam 重開一次再送（只做 Windows）。
   差：真的卡住時的恢復（要另一台用同一個帳號開著遊戲）；重開途中從頭盔取消。
 - **Steam 載入著 VR runtime 檔時的自我更新（2.1.107／2.1.112）** — 只有 Steam 用戶端佔用時改成就地替換，其他行程佔用就中止並回滾（兩種都在主機上跑過）。差：2.1.112 改用 Restart Manager 查佔用者之後，「真的是 Steam 佔用」還沒遇到；NSIS 安裝程式遇到同樣情況。
@@ -189,7 +185,7 @@
 - **頭盔子行程的錯誤訊息** — 頭盔上讓子行程失敗，看錯誤訊息有沒有顯示。
 - **Android 補幀起不來改要全幀（§FRUC-FULLFPS-ANDROID／§FPS-CHANGE）的其餘路徑** — 差：VR 半速、Linux 建置、PyroWave 的補救（眼鏡與 Quest 見 E 節）；Qt 被動補幀改幀率時會重建編碼器，要看 Linux 的 v4l2m2m 換參數集會不會出事。
 - **外接觸控板頁殘留的長寬比（§ASPECT-1610）** — Android client 用過外接觸控板頁後會留下長寬比設定，已改成勾「延展」時清掉，實機沒驗。驗：Android 裝置先開過外接觸控板頁，再勾延展串流，畫面應填滿螢幕，並看 log 的 `[VIPLE-ASPECT]`。
-- **MP-QUIC 場次證明：舊 client 連新主機（§Q-SESSION-TOKEN）** — 主機會驗證 QUIC 連線屬於哪一場串流，新版兩端已驗過；舊 client 應照舊能連，只在 log 標記。差：拿不支援場次證明的舊 client 開 MP-QUIC 連新主機，主機 log 要出現 `unverified`，串流正常。
+- **MP-QUIC 場次改用證明認人（§Q-SESSION-TOKEN，2.1.115）** — 新舊 client 連新主機、證明綁憑證都驗過（Android、Windows）。差：同一個對外 IP 的兩台同時用 MP-QUIC 串流；完全沒有場次證明的舊版（2.1.27）連線並重連，仍要走 QUIC。
 - **Android 檔案傳輸** — 驗：模擬器收送小檔與 200 MB，主機開 debug log，看以前的 SSL 錯誤會不會重現。
 - **Android 有聲音時斷線恢復** — 驗：模擬器連做 10 次，debug 版不可中止。
 - **Android 配對與權限** — 驗：全新裝置 PIN 配對；未配對、一般、管理員三種憑證呼叫 `/steamswitch` 的回應碼。

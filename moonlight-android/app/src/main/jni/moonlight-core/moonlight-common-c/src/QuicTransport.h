@@ -140,9 +140,13 @@ bool quicPeerCertRejected(void);
 // §Q-SESSION-TOKEN（R020）：RTSP DESCRIBE 解析到 server 給的 nonce 時設定（NULL＝這台 server 沒給，舊 server）。
 // performRtspHandshake 開頭先清成 NULL。
 void quicSessionProofSetNonce(const unsigned char* nonce /* QUIC_SESSION_NONCE_LEN bytes 或 NULL */);
+// §Q-SESSION-TOKEN v2：同時設定 server 有沒有廣告 x-viple-quic-proof-v2:1（1＝會把 TLS 憑證指紋納入證明）。
+void quicSessionProofSetOffer(const unsigned char* nonce /* QUIC_SESSION_NONCE_LEN bytes 或 NULL */, int certBound);
 // SdpGenerator 組 ANNOUNCE 時呼叫（只在這場要走 QUIC 時）：server 有給 nonce 就回傳 true 並記下「已宣告」，
-// 呼叫端據此加上 a=x-viple-quic-proof:1；之後 quicConnect 才會在連上時送出證明。
+// 呼叫端據此加上 a=x-viple-quic-proof:<版本>；之後 quicConnect 才會在連上時送出證明。
 bool quicSessionProofAnnounce(void);
+// ANNOUNCE 要填的值："1"＝v1、或看到 server 的 v2 能力時 "2"
+const char* quicSessionProofAnnounceValue(void);
 
 // ── Server listener ──────────────────────────────────────────
 // (Used by Sunshine server — not called from moonlight-common-c

@@ -1216,9 +1216,11 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
         // §Q-SESSION-TOKEN（R020）：server 給了 nonce＝它會驗 MP-QUIC 的場次證明（舊 server 沒有這一行）
         {
             unsigned char proofNonce[QUIC_SESSION_NONCE_LEN];
-            if (quicProofParseSdp(response.payload, proofNonce)) {
-                quicSessionProofSetNonce(proofNonce);
-                Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: host offers QUIC session proof\n");
+            int proofCertBound = 0;
+            if (quicProofParseSdpEx(response.payload, proofNonce, &proofCertBound)) {
+                quicSessionProofSetOffer(proofNonce, proofCertBound);
+                Limelog("[VIPLE-MPQUIC] §Q-SESSION-TOKEN: host offers QUIC session proof%s\n",
+                        proofCertBound ? " (certificate-bound v2)" : "");
             }
         }
 #endif

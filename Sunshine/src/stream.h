@@ -49,6 +49,8 @@ namespace stream {
     // §Q-SESSION-TOKEN（R020）：RTSP 協商了 MP-QUIC 場次證明時的期望值（rtsp.cpp 的 cmd_announce 算好）；
     // 沒有＝舊 client 或 server 沒給 nonce，這場的 QUIC 照舊不驗證
     std::optional<quic_session_proof::proof_t> quicSessionProof;
+    // §Q-SESSION-TOKEN v2：client 宣告 v2＝證明內含 QUIC 憑證指紋（舊 client 走 v1、此值為 false）
+    bool quicSessionProofCertBound = false;
   };
 
   /// §STREAM-MENU：請控制迴圈對所有已連線的 client 送一次「正常結束」通知（不收 session；約一個迴圈週期內送出）。

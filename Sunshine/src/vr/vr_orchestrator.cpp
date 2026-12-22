@@ -652,6 +652,7 @@ namespace vr::orchestrator {
     bool g_leftover_busy_cancelled = false;
     bool g_leftover_busy_stopping = false;
     int64_t g_leftover_busy_started_ms = 0;
+    std::filesystem::path g_leftover_busy_install_dir;
     /// 每款遊戲「新的啟動」的序號（g_leftover_mtx 保護）。同一款每來一次新的啟動（平面或 VR 的 /launch、編排自己送出啟動之前）
     /// 就加一；場次送出啟動時記下當時的號碼，收場要登記殘留監看時號碼變了＝之後又有人開了這一款，那就不是我們該看的。
     /// 用序號不用時間：取消與登記在不同執行緒，先後只差幾毫秒（停止旗標設了就回來，編排執行緒晚一點才收場）
@@ -692,6 +693,7 @@ namespace vr::orchestrator {
                 g_leftover_busy_cancelled = false;
                 g_leftover_busy_stopping = false;
                 g_leftover_busy_started_ms = cur->started_ms;
+                g_leftover_busy_install_dir = cur->install_dir;
                 break;
               }
             }
@@ -788,6 +790,7 @@ namespace vr::orchestrator {
             g_leftover_busy_cancelled = false;
             g_leftover_busy_stopping = false;
             g_leftover_busy_started_ms = 0;
+            g_leftover_busy_install_dir.clear();
             if (!drop) {
               // 取代與上限檢查已在 start_leftover_launch 做過，直接放回佇列
               g_leftover_entries.push_back(std::move(*cur));
@@ -6011,6 +6014,121 @@ namespace vr::orchestrator {
     (void) steam_app_id;
     (void) new_launch;
     return 0;
+#endif
+  }
+
+  leftover_watch_t leftover_watch() {
+    leftover_watch_t out;
+#ifdef _WIN32
+    int64_t earliest_ms = 0;
+    auto note = [&](int64_t started_ms, uint32_t appid) {
+      if (started_ms <= 0) {
+        return;
+      }
+      if (earliest_ms == 0 || started_ms < earliest_ms) {
+        earliest_ms = started_ms;
+      }
+      out.appids.push_back(appid);
+    };
+    {
+      std::lock_guard lk(g_leftover_mtx);
+      for (const auto &e : g_leftover_entries) {
+        note(e.started_ms, e.appid);
+      }
+      if (g_leftover_busy_token != 0 && !g_leftover_busy_cancelled) {
+        note(g_leftover_busy_started_ms, g_leftover_busy_appid);
+      }
+    }
+    if (earliest_ms != 0) {
+      out.active = true;
+      const uint32_t uptime_ms = platform::vrserver_uptime_ms();
+      const int64_t watch_age_ms = now_ms() - earliest_ms;
+      out.steamvr_started_after_watch = uptime_ms != 0 && watch_age_ms > static_cast<int64_t>(uptime_ms);
+    }
+#endif
+    return out;
+  }
+
+  bool stop_leftover_steamvr_before_launch(bool force) {
+#ifdef _WIN32
+    struct entry_t {
+      uint32_t appid = 0;
+      int64_t started_ms = 0;
+      std::filesystem::path install_dir;
+    };
+    std::vector<entry_t> entries;
+    std::vector<std::pair<uint32_t, int64_t>> cancelled_logs;
+    const int64_t t = now_ms();
+    {
+      std::unique_lock lk(g_leftover_mtx);
+      for (const auto &e : g_leftover_entries) {
+        entries.push_back({e.appid, e.started_ms, e.install_dir});
+        cancelled_logs.emplace_back(e.appid, t - e.started_ms);
+      }
+      g_leftover_entries.clear();
+      if (g_leftover_busy_token != 0) {
+        const uint32_t busy_appid = g_leftover_busy_appid;
+        if (!g_leftover_busy_cancelled) {
+          g_leftover_busy_cancelled = true;
+        }
+        entries.push_back({busy_appid, g_leftover_busy_started_ms, g_leftover_busy_install_dir});
+        // 跟 cancel_leftover_launch 同一個上限：等監看執行緒停完手上的遊戲，避免兩邊同時對同一份行程動手
+        g_leftover_cv.wait_for(lk, 12s, [&]() {
+          return g_leftover_busy_token == 0 || g_leftover_busy_appid != busy_appid;
+        });
+      }
+    }
+    g_leftover_cv.notify_all();
+    for (const auto &[appid, ms] : cancelled_logs) {
+      log_leftover_done(appid, "cancelled", ms);
+    }
+    // 把留下來的遊戲停掉（跟 leftover 監看執行緒同一個函式與逾時）
+    for (const auto &e : entries) {
+      if (e.install_dir.empty()) {
+        continue;
+      }
+      const auto procs = platf::win_vr::find_game_processes(e.install_dir);
+      if (procs.empty()) {
+        continue;
+      }
+      const std::string desc = platf::win_vr::describe_procs(procs);
+      std::vector<platf::win_vr::game_proc_t> remaining;
+      (void) platf::win_vr::terminate_game_processes(e.install_dir, &remaining);
+      BOOST_LOG(warning) << "[VIPLE-VR-ORCH] leftover launch: appid=" << e.appid
+                         << " started after the session ended - stopped it (" << desc << ")";
+    }
+    if (!platf::win_vr::steamvr_running()) {
+      return true;
+    }
+    // 等 SteamVR 啟動滿 20 秒才關（§QUIT-SETTLE），再照 leftover／vrForce 的流程請它退出
+    if (!settle_steamvr([]() {
+          return false;
+        })) {
+      return false;
+    }
+    if (!platf::win_vr::steamvr_running()) {
+      return true;
+    }
+    const uint32_t pid = platform::vrserver_pid();
+    g_quitting_vrserver_pid.store(pid, std::memory_order_relaxed);
+    const auto q = platform::quit_steamvr(force && !platform::guard_pending());
+    BOOST_LOG(info) << "[VIPLE-VR-ORCH] leftover launch: quit the SteamVR it started: " << quit_result_name(q);
+    if (platf::win_vr::steamvr_running()) {
+      return false;
+    }
+    if (g_quitting_vrserver_pid.load(std::memory_order_relaxed) == pid) {
+      g_quitting_vrserver_pid.store(0, std::memory_order_relaxed);
+    }
+    if (g_our_vrserver_pid.load(std::memory_order_relaxed) == pid) {
+      g_our_vrserver_pid.store(0, std::memory_order_relaxed);
+    }
+    if (g_standby_vrserver_pid.load(std::memory_order_relaxed) == pid) {
+      g_standby_vrserver_pid.store(0, std::memory_order_relaxed);
+    }
+    return true;
+#else
+    (void) force;
+    return true;
 #endif
   }
 

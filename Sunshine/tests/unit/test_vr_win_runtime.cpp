@@ -333,6 +333,78 @@ TEST(VrWinRuntime, IdleSteamVrStartedByUsDoesNotBlockRuntime) {
   }
 }
 
+TEST(VrWinRuntime, DecideStopSteamvr) {
+  wr::stop_steamvr_inputs_t base;
+  base.steamvr_running = true;
+  base.runtime_needed = true;
+
+  // vrForce=1：沒有其他 VR 場次就可以收掉（不需要 leftover watch）
+  {
+    auto in = base;
+    in.force = true;
+    const auto d = wr::decide_stop_steamvr(in);
+    EXPECT_TRUE(d.stop);
+    EXPECT_STREQ(d.reason, "force");
+    // 有另一個 client 的 VR 場次在跑：不收
+    in.other_vr_session = true;
+    EXPECT_FALSE(wr::decide_stop_steamvr(in).stop);
+  }
+  // 沒帶 vrForce、也沒有 leftover watch：維持現在的行為
+  EXPECT_FALSE(wr::decide_stop_steamvr(base).stop);
+
+  // leftover watch 還在進行、SteamVR 是 watch 開始之後才啟動、沒有實體頭盔在用：可以收掉
+  {
+    auto in = base;
+    in.leftover_watch = true;
+    in.steamvr_after_watch = true;
+    const auto d = wr::decide_stop_steamvr(in);
+    EXPECT_TRUE(d.stop);
+    EXPECT_STREQ(d.reason, "leftover");
+    // 沒有 watch：不收
+    in.leftover_watch = false;
+    EXPECT_FALSE(wr::decide_stop_steamvr(in).stop);
+    // SteamVR 先於 watch 啟動（使用者自己開的）：不收
+    in.leftover_watch = true;
+    in.steamvr_after_watch = false;
+    EXPECT_FALSE(wr::decide_stop_steamvr(in).stop);
+    // 有實體頭盔在用 SteamVR：不收
+    in.steamvr_after_watch = true;
+    in.physical_headset = true;
+    EXPECT_FALSE(wr::decide_stop_steamvr(in).stop);
+    // 有其他場次：不收
+    in.physical_headset = false;
+    in.other_vr_session = true;
+    EXPECT_FALSE(wr::decide_stop_steamvr(in).stop);
+  }
+
+  // 原本就走 SteamVR（沒有 runtime 可用）或 SteamVR 根本沒在跑：不收，即使帶 vrForce 或有 leftover
+  {
+    auto in = base;
+    in.runtime_needed = false;
+    in.force = true;
+    EXPECT_FALSE(wr::decide_stop_steamvr(in).stop);
+    in = base;
+    in.leftover_watch = true;
+    in.steamvr_after_watch = true;
+    in.runtime_needed = false;
+    EXPECT_FALSE(wr::decide_stop_steamvr(in).stop);
+    in = base;
+    in.steamvr_running = false;
+    in.force = true;
+    EXPECT_FALSE(wr::decide_stop_steamvr(in).stop);
+  }
+
+  // vrForce 仍可收掉（帶實體頭盔但沒有其他 VR 場次：規格把實體頭盔條件放在 leftover 分支）
+  {
+    auto in = base;
+    in.force = true;
+    in.physical_headset = true;
+    const auto d = wr::decide_stop_steamvr(in);
+    EXPECT_TRUE(d.stop);
+    EXPECT_STREQ(d.reason, "force");
+  }
+}
+
 TEST(VrWinRuntime, AutoModeOnlyUsesRuntimeForDualGpu) {
   // runtime_step_avail：auto 時不單獨選為第一階；enabled 看 single_rt；disabled 不可用
   const wr::decision_t single_ok {true, "ok"};

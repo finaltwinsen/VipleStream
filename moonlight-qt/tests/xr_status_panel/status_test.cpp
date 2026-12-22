@@ -185,6 +185,52 @@ static State baseState()
     return s;
 }
 
+static void testStreamRate()
+{
+    // 開場第一筆立刻採用
+    StreamRate first;
+    CHECK(first.update(143.2f, 1, 144) == 144);
+    StreamRate firstLow;
+    CHECK(firstLow.update(90.0f, 1, 144) == 90);
+    // 144 中間插一次 72（漏一格量成一半）：維持 144，不觸發影像類的變更
+    {
+        StreamRate r;
+        ChangeTracker t;
+        State s = baseState();
+        s.streamHz = r.update(144.0f, 1, 144);
+        CHECK(s.streamHz == 144 && t.update(s) == 0);
+        s.streamHz = r.update(72.0f, 1, 144);
+        CHECK(s.streamHz == 144 && t.update(s) == 0);
+        s.streamHz = r.update(144.0f, 1, 144);
+        CHECK(s.streamHz == 144 && t.update(s) == 0);
+    }
+    // 連續兩次 90 才換成 90
+    {
+        StreamRate r;
+        ChangeTracker t;
+        State s = baseState();
+        s.streamHz = r.update(144.0f, 1, 144);
+        CHECK(t.update(s) == 0);
+        s.streamHz = r.update(90.0f, 1, 144);
+        CHECK(s.streamHz == 144 && t.update(s) == 0);
+        s.streamHz = r.update(90.0f, 1, 144);
+        CHECK(s.streamHz == 90);
+        CHECK(t.update(s) == (1u << kRowVideo) && t.update(s) == 0);
+    }
+    // x.div 1→2（真的切半速）立刻生效
+    {
+        StreamRate r;
+        ChangeTracker t;
+        State s = baseState();
+        s.streamHz = r.update(144.0f, 1, 144);
+        CHECK(t.update(s) == 0);
+        s.halfRate = true;
+        s.streamHz = r.update(144.0f, 2, 144);
+        CHECK(s.streamHz == 72);
+        CHECK(t.update(s) == (1u << kRowVideo) && t.update(s) == 0);
+    }
+}
+
 static void testChanges()
 {
     ChangeTracker t;
@@ -558,6 +604,7 @@ int main(int argc, char** argv)
     QGuiApplication app(argc, argv);
     testStats();
     testMerge();
+    testStreamRate();
     testChanges();
     testVisibility();
     testCombo();

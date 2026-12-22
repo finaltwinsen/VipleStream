@@ -36,6 +36,7 @@
 #include "audio_heartbeat.h"
 #include "quic_audio_starve.h"
 #include "quic_session_proof.h"
+#include "quic_session_registry.h"
 
 struct _reed_solomon;
 
@@ -532,10 +533,21 @@ namespace quic_server {
 
     /**
      * Get the active session for a given client address, or nullptr.
+     * §T55：unprovenSessionsOnIp 是這個 IP（正規化後）上「沒有協商場次證明」的串流場次數，
+     * 由 stream.cpp 在拿 _sessionMutex 之前算好傳入（鎖序 quic_f3_mutex → _sessionMutex）。
+     * 兩個以上才不猜（回 nullptr）；零或一個時選最後登記的舊 client 連線，較舊的移出登記。
      * Thread-safe.
      */
     std::shared_ptr<QuicSession> getSession(
-        const boost::asio::ip::address &clientAddr);
+        const boost::asio::ip::address &clientAddr,
+        std::size_t unprovenSessionsOnIp);
+
+    /**
+     * §Q-SESSION-TOKEN（SV-R020）：場次用「自己的證明識別（stream.cpp 的閘門指標）」查 QUIC 連線。
+     * 協商了場次證明的場次走這條，不再靠來源 IP；同一 NAT 後面的兩台 client 各自對到自己的場次。
+     * Thread-safe（取 _sessionMutex）。
+     */
+    std::shared_ptr<QuicSession> getSessionFor(const void *proofOwner);
 
     /**
      * §M01-D A2 2026-09-23：把 qs 從 session map 退役（以 value 比對，
@@ -568,7 +580,8 @@ namespace quic_server {
      */
     void expectSessionProof(const void *owner,
                             const boost::asio::ip::address &rtspAddr,
-                            const quic_session_proof::proof_t &proof);
+                            const quic_session_proof::proof_t &proof,
+                            bool cert_bound = false);
     void dropSessionProof(const void *owner);
 
     // Log aggregate stats for all sessions (called periodically)
@@ -589,9 +602,11 @@ namespace quic_server {
         picoquic_call_back_event_t fin_or_event,
         void *callback_ctx, void *stream_ctx);
 
-    // §Q-SESSION-TOKEN：把驗證過（或不需要驗證）的連線登記到 _sessions（呼叫端持有 _sessionMutex；IO 執行緒）
-    void storeSessionLocked(const std::string &key, const std::string &raw,
-                            const std::shared_ptr<QuicSession> &session);
+    // §Q-SESSION-TOKEN：舊 client（沒證明）依 IP 登記；驗證過的依場次識別登記（呼叫端持有 _sessionMutex；IO 執行緒）
+    void storeLegacySessionLocked(const std::string &key, const std::string &raw,
+                                  const std::shared_ptr<QuicSession> &session);
+    void storeProofSessionLocked(const void *owner, const std::string &key, const std::string &raw,
+                                 const std::shared_ptr<QuicSession> &session);
     // §Q-SESSION-TOKEN：stream #0 的資料（先處理開頭的場次證明，其餘交給 feedControlStream；IO 執行緒）
     void onControlStream(picoquic_cnx_t *cnx, const uint8_t *bytes, size_t length);
     // §Q-SESSION-TOKEN：關掉等太久還沒送證明的連線（IO 執行緒）
@@ -605,13 +620,19 @@ namespace quic_server {
     std::atomic<int> _bindState{0};
 
     std::mutex _sessionMutex;
-    std::unordered_map<std::string, std::shared_ptr<QuicSession>> _sessions;
+    // §Q-SESSION-TOKEN（SV-R020）：已驗證的連線以證明的場次識別（owner）為 key；舊 client 才依 IP 查，
+    // 同一 IP 多筆候選不互蓋，查詢時依場次數決定要不要猜。cnx 也對得到（for 回呼）。
+    quic_session_registry::registry_t<std::shared_ptr<QuicSession>, picoquic_cnx_t *, const void *> _sessions;
+    // §T55：getSession() 可能在其他執行緒挑最新候選、把較舊的移出登記；_cnx 只能在 IO 執行緒清，
+    // 被移出的先放這裡，等 IO 迴圈（或 stop join 後）清掉 _cnx（_sessionMutex 保護）
+    std::vector<std::shared_ptr<QuicSession>> _evictedSessions;
 
     // §Q-SESSION-TOKEN（R020）：要求證明的場次（_sessionMutex 保護）
     struct ProofExpect {
       const void *owner;
-      std::string key;  // RTSP 對端 IP（normalizeAddrStr 之後，跟 _sessions 的 key 同格式）
+      std::string key;  // RTSP 對端 IP（normalizeAddrStr 之後，跟舊 client 的 _sessions key 同格式）
       quic_session_proof::proof_t proof;
+      bool cert_bound = false;  // v2：證明綁了 QUIC 憑證指紋，僅供 log／診斷
     };
     std::vector<ProofExpect> _proofExpect;
 

@@ -95,12 +95,79 @@ static void testStaleLog()
     CHECK(logFields(s).find("stale=1") != std::string::npos);
 }
 
+static State videoState(int streamHz, bool halfRate = false)
+{
+    State s;
+    std::snprintf(s.codec, sizeof(s.codec), "HEVC");
+    s.streamHz = streamHz;
+    s.halfRate = halfRate;
+    return s;
+}
+
+static void testStreamRate()
+{
+    // 開場第一筆立刻採用，即使量到的和開場值不同
+    {
+        StreamRate r;
+        CHECK(r.update(143.2f, 1, 144) == 144);
+        StreamRate first;
+        CHECK(first.update(90.0f, 1, 144) == 90);
+    }
+    // 144 中間插一次 72（漏一格量成一半）：維持 144，不觸發影像類的變更
+    {
+        StreamRate r;
+        ChangeTracker t;
+        State s = videoState(r.update(144.0f, 1, 144));
+        CHECK(s.streamHz == 144);
+        CHECK(t.update(s) == 0);
+        s.streamHz = r.update(72.0f, 1, 144);
+        CHECK(s.streamHz == 144);
+        CHECK(t.update(s) == 0);
+        s.streamHz = r.update(144.0f, 1, 144);
+        CHECK(s.streamHz == 144);
+        CHECK(t.update(s) == 0);
+    }
+    // 連續兩次 90 才換成 90；中間跳回 144 就不算連續
+    {
+        StreamRate r;
+        ChangeTracker t;
+        State s = videoState(r.update(144.0f, 1, 144));
+        CHECK(t.update(s) == 0);
+        s.streamHz = r.update(90.0f, 1, 144);
+        CHECK(s.streamHz == 144 && t.update(s) == 0);
+        s.streamHz = r.update(144.0f, 1, 144);
+        CHECK(s.streamHz == 144 && t.update(s) == 0);
+        s.streamHz = r.update(90.0f, 1, 144);
+        CHECK(s.streamHz == 144 && t.update(s) == 0);
+        s.streamHz = r.update(90.0f, 1, 144);
+        CHECK(s.streamHz == 90);
+        CHECK(t.update(s) == (1u << kRowVideo));
+        CHECK(t.update(s) == 0);
+    }
+    // x.div 1→2（真的切半速）立刻生效，不等第二次取樣
+    {
+        StreamRate r;
+        ChangeTracker t;
+        State s = videoState(r.update(144.0f, 1, 144));
+        CHECK(s.streamHz == 144 && t.update(s) == 0);
+        s.halfRate = true;
+        s.streamHz = r.update(144.0f, 2, 144);
+        CHECK(s.streamHz == 72);
+        CHECK(t.update(s) == (1u << kRowVideo));
+        CHECK(t.update(s) == 0);
+        // 之後同一個 72 不會被當成新的更新率再等一次
+        s.streamHz = r.update(144.0f, 2, 144);
+        CHECK(s.streamHz == 72 && t.update(s) == 0);
+    }
+}
+
 int main()
 {
     testPlacement();
     testResolveMode();
     testVisibilityAndReasons();
     testStaleLog();
+    testStreamRate();
     std::printf("%s: %d checks, %d failure(s)\n", g_Fail ? "FAILED" : "PASSED", g_Checks, g_Fail);
     return g_Fail ? 1 : 0;
 }

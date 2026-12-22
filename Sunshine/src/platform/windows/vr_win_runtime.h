@@ -40,7 +40,8 @@ namespace platf::win_vr {
 
   /// 協商用（HTTP 執行緒可呼叫：只看 server 自己的安裝目錄與行程清單，不讀使用者可寫的檔案）。
   /// in 的設定、場次、遊戲那幾項由呼叫端填；隨附檔、PTX、SteamVR 由這裡補。設定鍵關著時什麼都不查
-  ::vr::win_runtime::decision_t runtime_decide(::vr::win_runtime::decision_inputs_t in);
+  /// ignore_steamvr=true：只問「SteamVR 不在跑時這一場會不會走 runtime」，不把目前 SteamVR 狀態寫進輸入（§T53 評估要不要先收掉它）。
+  ::vr::win_runtime::decision_t runtime_decide(::vr::win_runtime::decision_inputs_t in, bool ignore_steamvr = false);
 
   /// 解析遊戲設定檔：先查人工覆寫表 kGames；不在表上且 allow_auto=true 時從 Steam 安裝目錄
   /// 自動探測（install_dir 為空時由 scan_cached 取得；讀 PE 檔經 read_console_user_file 防 reparse point）。

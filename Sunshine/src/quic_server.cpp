@@ -2294,13 +2294,21 @@ namespace quic_server {
       // quicVideoSession 等）不再往 _pendingQueue 入隊。ioThread 已
       // join，此處等效於 IO 執行緒，可安全清 _cnx（picoquic_free 在
       // 後面才執行）。
-      for (auto &[addr, session] : _sessions) {
+      for (const auto &e : _sessions.entries()) {
+        if (e.session) {
+          e.session->_ready.store(false, std::memory_order_release);
+          e.session->_cnx = nullptr;
+        }
+      }
+      _sessions.clear();
+      // §T55：getSession() 移出登記、還沒等到 IO 迴圈清 _cnx 的舊候選（join 後此處等效 IO 執行緒）
+      for (const auto &session : _evictedSessions) {
         if (session) {
           session->_ready.store(false, std::memory_order_release);
           session->_cnx = nullptr;
         }
       }
-      _sessions.clear();
+      _evictedSessions.clear();
       // §Q-SESSION-TOKEN：待驗證的連線同樣不再使用（cnx 隨 picoquic_free 一起釋放）
       for (auto &[cnx, p] : _pendingProof) {
         if (p.session) {
@@ -2358,59 +2366,91 @@ namespace quic_server {
 
   void QuicListener::expectSessionProof(const void *owner,
                                         const boost::asio::ip::address &rtspAddr,
-                                        const quic_session_proof::proof_t &proof) {
+                                        const quic_session_proof::proof_t &proof,
+                                        bool cert_bound) {
     const auto key = normalizeAddrStr(rtspAddr.to_string());
     {
       std::lock_guard<std::mutex> lock(_sessionMutex);
-      _proofExpect.push_back({owner, key, proof});
+      _proofExpect.push_back({owner, key, proof, cert_bound});
     }
     BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: session negotiated a QUIC session proof (peer=" << key
+                    << (cert_bound ? ", certificate-bound" : "")
                     << "); QUIC connections from this address must present it";
   }
 
   void QuicListener::dropSessionProof(const void *owner) {
-    std::lock_guard<std::mutex> lock(_sessionMutex);
-    _proofExpect.erase(std::remove_if(_proofExpect.begin(), _proofExpect.end(),
-                                      [owner](const ProofExpect &e) { return e.owner == owner; }),
-                       _proofExpect.end());
+    std::vector<decltype(_sessions)::entry_t> removed;
+    {
+      std::lock_guard<std::mutex> lock(_sessionMutex);
+      _proofExpect.erase(std::remove_if(_proofExpect.begin(), _proofExpect.end(),
+                                        [owner](const ProofExpect &e) { return e.owner == owner; }),
+                         _proofExpect.end());
+      // §Q-SESSION-TOKEN（SV-R020）：owner 是 stream.cpp 的閘門指標，場次結束後不可留下以它為 key 的登記
+      removed = _sessions.remove_proof_owner(owner);
+      for (const auto &e : removed) {
+        if (e.session) {
+          e.session->_ready.store(false, std::memory_order_release);
+        }
+      }
+    }
+    for (const auto &e : removed) {
+      BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: removed the proof-bound QUIC connection of the ended session (peer="
+                      << e.ip << ")";
+    }
   }
 
-  void QuicListener::storeSessionLocked(const std::string &key, const std::string &raw,
-                                        const std::shared_ptr<QuicSession> &session) {
+  void QuicListener::storeLegacySessionLocked(const std::string &key, const std::string &raw,
+                                              const std::shared_ptr<QuicSession> &session) {
     // §Q-CNX-ATOMIC-FIX (review batch 2)：IO 執行緒標記 ready；sender 執行緒（video/audio/stats）由此判定，不再
     // dereference _cnx。§Q-SESSION-TOKEN：要求證明的連線到驗證通過這一刻才標記（之前沒有人送得出去）
     session->_readySinceUs.store(picoquic_current_time(), std::memory_order_release);
     session->_ready.store(true, std::memory_order_release);
-    if (key.empty()) {
-      return;  // 拿不到對端位址：照舊不登記（getSession 找不到，只有 _sessionCallback 看得到）
-    }
     BOOST_LOG(info) << "[VIPLE-MPQUIC] Session stored: key=\""
                     << key << "\" (raw=\"" << raw << "\")";
-    // §Q-CNX-ATOMIC-FIX (review batch 2)：同 IP 重連會覆蓋 map
-    // entry，被擠出的舊 session 之後在 callback_close 以 _cnx==cnx
-    // 走訪 map 找不到自己（已不在 map）→ _ready 殘留 true、_cnx
-    // 懸空。在覆蓋前明確標記舊 session 不可用（IO 執行緒上安全）。
-    // §Q-SESSION-TOKEN：要求證明的 IP 走到這裡時已經驗證過，沒有證明的連線不會擠掉正在串流的連線。
-    // §REVIEW-1215 SV-R020：不修——key 只有來源 IP，同一個 NAT／CGNAT 後面的兩台 client 同時以 MP-QUIC 串流時，
-    // 後到的連線會蓋掉先到的，兩個場次查到同一條 QuicSession。要改成（IP, port）、connection ID 或 /launch 發的場次
-    // 識別，getSession 與 stream.cpp 的查詢要一起換（跨檔），QUIC 連線配對場次的方式也跟著變；短期的「不覆蓋、退回 UDP」
-    // 會讓同 IP 重連（換網路、client 重啟）拿不到 QUIC。要兩台同一個對外 IP 的 client 同時串流才驗得了。
-    // （§Q-SESSION-TOKEN 之後兩台都通過驗證仍會互蓋；證明已經知道是哪個場次，改 key 時可以直接用）
-    auto oldIt = _sessions.find(key);
-    if (oldIt != _sessions.end() && oldIt->second &&
-        oldIt->second != session) {
-      oldIt->second->_ready.store(false, std::memory_order_release);
-      oldIt->second->_cnx = nullptr;
+    // §Q-SESSION-TOKEN（SV-R020／§T55）：同一 IP 不再互相覆蓋——兩條都留著，查詢時才依場次數決定：
+    // 同一 IP 有兩個以上沒有協商證明的串流場次才不猜（退回 UDP）；零或一個時選最後登記（最新）的這條。
+    // 已驗證的連線走 storeProofSessionLocked，以場次識別當 key。
+    const std::size_t candidates = key.empty() ? 0 : _sessions.count_legacy_ip(key);
+    _sessions.add_legacy(session->_cnx, key, session);
+    if (candidates > 0) {
+      BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: peer=" << key << " now has " << (candidates + 1)
+                      << " legacy (unverified) QUIC connections - newest is used unless 2+ unproven sessions share "
+                         "the address";
     }
-    _sessions[key] = session;
+  }
+
+  void QuicListener::storeProofSessionLocked(const void *owner, const std::string &key, const std::string &raw,
+                                             const std::shared_ptr<QuicSession> &session) {
+    if (!owner) {
+      BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: verified connection has no matching session (peer="
+                         << key << ")";
+      session->_readySinceUs.store(picoquic_current_time(), std::memory_order_release);
+      session->_ready.store(true, std::memory_order_release);
+      return;
+    }
+    session->_readySinceUs.store(picoquic_current_time(), std::memory_order_release);
+    session->_ready.store(true, std::memory_order_release);
+    // §Q-SESSION-TOKEN（SV-R020）：以證明認出的場次當 key。同一場次重連（新 cnx）才取代舊的，
+    // 取代前先標記舊 session 不可用（IO 執行緒上安全），避免 callback_close 找不到它而殘留 ready。
+    auto replaced = _sessions.bind_proof(session->_cnx, owner, key, session);
+    for (auto &old : replaced) {
+      if (old && old != session) {
+        old->_ready.store(false, std::memory_order_release);
+        old->_cnx = nullptr;
+      }
+    }
+    BOOST_LOG(info) << "[VIPLE-MPQUIC] Session stored: proof-bound peer=\""
+                    << key << "\" (raw=\"" << raw << "\")";
   }
 
   void QuicListener::onControlStream(picoquic_cnx_t *cnx, const uint8_t *bytes, size_t length) {
     namespace qsp = quic_session_proof;
     std::shared_ptr<QuicSession> promoted;  // 驗證通過、要通知 stream.cpp 的連線
+    std::shared_ptr<QuicSession> retryNotify;  // §T55：移出舊 client 候選後，提醒同 IP 剩下的候選再試一次
     std::shared_ptr<QuicSession> feedTarget;  // 剩下的位元組交給 feedControlStream
     std::vector<uint8_t> rest;
     bool closeCnx = false;
+    bool certBoundLog = false;
     const char *outcome = nullptr;
     std::string key;
     {
@@ -2422,10 +2462,10 @@ namespace quic_server {
         session = pit->second.session;
         key = pit->second.key;
       } else {
-        for (auto &[k, s] : _sessions) {
-          if (s && s->_cnx == cnx) {
-            session = s;
-            key = k;
+        for (const auto &e : _sessions.entries()) {
+          if (e.session && e.session->_cnx == cnx) {
+            session = e.session;
+            key = e.ip;
             break;
           }
         }
@@ -2460,7 +2500,12 @@ namespace quic_server {
           for (const auto &e : _proofExpect) {
             expected.push_back(e.proof);
           }
-          if (qsp::verify(r.proof, expected) == qsp::verdict_e::verified) {
+          const auto match = qsp::verify_match(r.proof, expected);
+          if (match.verdict == qsp::verdict_e::verified) {
+            // §Q-SESSION-TOKEN（SV-R020）：綁到證明認出的那個場次（owner），不再靠來源 IP
+            const auto &expect = _proofExpect[match.index];
+            const void *owner = expect.owner;
+            certBoundLog = expect.cert_bound;
             outcome = pending ? "verified" : "verified-late";
             session->_proofVerified.store(true, std::memory_order_release);
             feedTarget = session;
@@ -2468,7 +2513,16 @@ namespace quic_server {
             if (pending) {
               const std::string raw = pit->second.raw;
               _pendingProof.erase(pit);
-              storeSessionLocked(key, raw, session);
+              storeProofSessionLocked(owner, key, raw, session);
+            } else {
+              // 已照舊登記的連線補送了相符證明：從 IP 候選改成綁場次
+              auto replaced = _sessions.bind_proof(cnx, owner, key, session);
+              for (auto &old : replaced) {
+                if (old && old != session) {
+                  old->_ready.store(false, std::memory_order_release);
+                  old->_cnx = nullptr;
+                }
+              }
             }
             // 照舊登記過的（verified-late）也再通知一次：要求證明的場次在驗證前查不到它（quic_session_for），
             // 現在才裝得上 recv handler（重複通知是 no-op）
@@ -2480,11 +2534,10 @@ namespace quic_server {
               _pendingProof.erase(pit);
             } else {
               // 已照舊登記的連線（QUIC 來源跟 RTSP 位址不同）送了對不上的證明：撤下來、關掉
-              for (auto it = _sessions.begin(); it != _sessions.end(); ++it) {
-                if (it->second == session) {
-                  _sessions.erase(it);
-                  break;
-                }
+              auto removed = _sessions.remove_session(session);
+              if (!removed.empty() && !removed.front().proof_bound && !removed.front().ip.empty()) {
+                // §T55：少了一條同 IP 候選，提醒剩下最新的候選再查一次（stream.cpp 依場次數決定要不要接）
+                _sessions.latest_legacy(removed.front().ip, retryNotify);
               }
               session->_ready.store(false, std::memory_order_release);
               session->_cnx = nullptr;
@@ -2500,10 +2553,12 @@ namespace quic_server {
     if (outcome != nullptr) {
       if (std::strcmp(outcome, "verified") == 0) {
         BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: verified (peer=" << key
+                        << (certBoundLog ? ", certificate-bound" : "")
                         << "); QUIC connection bound to its RTSP session";
       } else if (std::strcmp(outcome, "verified-late") == 0) {
         BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: verified (peer=" << key
-                        << ", QUIC address differs from the RTSP address; stored by its own address)";
+                        << (certBoundLog ? ", certificate-bound" : "")
+                        << ", QUIC address differs from the RTSP address; bound to its RTSP session)";
       } else if (std::strcmp(outcome, "missing") == 0) {
         BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: no session proof from peer=" << key
                            << " although a session on this address negotiated one - closing the QUIC connection";
@@ -2514,6 +2569,9 @@ namespace quic_server {
     }
     if (closeCnx) {
       picoquic_close(cnx, qsp::kCloseErrorCode);
+      if (retryNotify && _sessionCallback) {
+        _sessionCallback(retryNotify);
+      }
       return;
     }
     // 先讓 stream.cpp 裝好 recv handler，再交出後面的控制訊息
@@ -2547,44 +2605,89 @@ namespace quic_server {
   }
 
   std::shared_ptr<QuicSession> QuicListener::getSession(
-      const boost::asio::ip::address &clientAddr) {
-    std::lock_guard<std::mutex> lock(_sessionMutex);
-    auto key = normalizeAddrStr(clientAddr.to_string());
-    auto it = _sessions.find(key);
-    if (it == _sessions.end())
-      return nullptr;
-    // §Q-SESSION-TOKEN（R020）：這個 IP 上有要求證明的場次時，不交出沒驗證過的連線（例如在場次開始前就從同一個 IP
-    // 連上、照舊登記的那條）。場次自己協商了證明、但用別的位址查的情況由 stream.cpp 的 quic_session_for 再擋一次
-    bool keyHasExpectation = false;
-    for (const auto &e : _proofExpect) {
-      if (e.key == key) {
-        keyHasExpectation = true;
-        break;
+      const boost::asio::ip::address &clientAddr,
+      std::size_t unprovenSessionsOnIp) {
+    const auto key = normalizeAddrStr(clientAddr.to_string());
+    std::shared_ptr<QuicSession> result;
+    std::vector<decltype(_sessions)::entry_t> evicted;
+    {
+      std::lock_guard<std::mutex> lock(_sessionMutex);
+      // §Q-SESSION-TOKEN（SV-R020／§T55）：舊 client 才依 IP 查；同一 IP 有兩個以上「沒有協商證明」的
+      // 串流場次才不猜（記 log、退回 UDP）；零或一個時選最後登記（最新）的那條。
+      const auto lookup = _sessions.lookup_legacy(key, unprovenSessionsOnIp);
+      if (lookup.kind == decltype(_sessions)::legacy_lookup_e::ambiguous) {
+        static std::atomic<uint64_t> lastAmbiguousLogUs {0};
+        const uint64_t nowUs = picoquic_current_time();
+        uint64_t prev = lastAmbiguousLogUs.load(std::memory_order_relaxed);
+        if (prev == 0 || (nowUs >= prev && nowUs - prev >= 5'000'000)) {
+          if (lastAmbiguousLogUs.compare_exchange_strong(prev, nowUs, std::memory_order_relaxed)) {
+            BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: peer=" << key << " has " << lookup.candidates
+                               << " legacy (unverified) QUIC connections and " << unprovenSessionsOnIp
+                               << " unproven session(s) - not guessing; sessions fall back to UDP";
+          }
+        }
+        return nullptr;
+      }
+      if (!lookup.found())
+        return nullptr;
+      // §Q-SESSION-TOKEN（R020）：這個 IP 上有要求證明的場次時，不交出沒驗證過的連線（例如在場次開始前就從同一個 IP
+      // 連上、照舊登記的那條）。場次自己協商了證明、但用別的位址查的情況由 stream.cpp 的 quic_session_for 再擋一次
+      bool keyHasExpectation = false;
+      for (const auto &e : _proofExpect) {
+        if (e.key == key) {
+          keyHasExpectation = true;
+          break;
+        }
+      }
+      if (!quic_session_proof::lookup_visible(false, keyHasExpectation, lookup.session && lookup.session->proofVerified()))
+        return nullptr;
+      result = lookup.session;
+      // §T55：選了最新那條，較舊的候選標成不可用並移出登記（跟 T52 之前覆蓋的做法相同）。
+      // _ready 可以在這裡清；_cnx 只能由 IO 執行緒清，排進 _evictedSessions 等 IO 迴圈處理。
+      evicted = _sessions.evict_older_legacy(key, lookup.id);
+      for (const auto &e : evicted) {
+        if (e.session) {
+          e.session->_ready.store(false, std::memory_order_release);
+          _evictedSessions.push_back(e.session);
+        }
       }
     }
-    if (!quic_session_proof::lookup_visible(false, keyHasExpectation, it->second && it->second->proofVerified()))
+    if (!evicted.empty()) {
+      BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: peer=" << key
+                      << " selected the newest legacy (unverified) QUIC connection and retired " << evicted.size()
+                      << " older candidate(s)";
+      wake();
+    }
+    return result;
+  }
+
+  std::shared_ptr<QuicSession> QuicListener::getSessionFor(const void *proofOwner) {
+    if (!proofOwner) {
       return nullptr;
-    return it->second;
+    }
+    std::lock_guard<std::mutex> lock(_sessionMutex);
+    std::shared_ptr<QuicSession> session;
+    if (!_sessions.find_bound(proofOwner, session) || !session || !session->proofVerified()) {
+      return nullptr;
+    }
+    return session;
   }
 
   bool QuicListener::retireSession(const std::shared_ptr<QuicSession> &qs) {
     if (!qs) {
       return false;
     }
-    bool found = false;
     std::string key;
+    bool found = false;
     {
       std::lock_guard<std::mutex> lock(_sessionMutex);
-      for (auto it = _sessions.begin(); it != _sessions.end(); ++it) {
-        if (it->second == qs) {
-          key = it->first;
-          // 先清 ready：sender 執行緒只讀 _ready，store 之後不再入隊。
-          // _cnx 不動（僅限 IO 執行緒），交給 picoquic idle timeout 回收。
-          qs->_ready.store(false, std::memory_order_release);
-          _sessions.erase(it);
-          found = true;
-          break;
-        }
+      auto removed = _sessions.remove_session(qs);
+      if (!removed.empty()) {
+        key = removed.front().ip;
+        // 先清 ready：sender 執行緒只讀 _ready，store 之後不再入隊。
+        // _cnx 不動（僅限 IO 執行緒），交給 picoquic idle timeout 回收。
+        qs->_ready.store(false, std::memory_order_release);
+        found = true;
       }
     }
     if (!found) {
@@ -2951,9 +3054,16 @@ namespace quic_server {
       // 這確保所有 picoquic API 呼叫都在 IO 執行緒上。
       {
         std::lock_guard<std::mutex> lock(_sessionMutex);
-        for (auto &[addr, session] : _sessions) {
-          if (session && session->isReady()) {
-            session->drainPendingToQuic();
+        // §T55：在 IO 執行緒清掉 getSession() 移出的舊候選的 _cnx（其他執行緒不可碰）
+        for (const auto &session : _evictedSessions) {
+          if (session) {
+            session->_cnx = nullptr;
+          }
+        }
+        _evictedSessions.clear();
+        for (const auto &e : _sessions.entries()) {
+          if (e.session && e.session->isReady()) {
+            e.session->drainPendingToQuic();
           }
         }
       }
@@ -3066,13 +3176,13 @@ namespace quic_server {
     // §K.7 diag: 在 IO loop 結束時印出各 session 的 datagram 統計
     {
       std::lock_guard<std::mutex> lock(_sessionMutex);
-      for (auto &[addr, session] : _sessions) {
-        if (session) {
-          BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.7 session=" << addr
-                          << " dgramPushed=" << session->_dgramPushed.load()
-                          << " dgramQueued=" << session->_dgramQueued.load()
-                          << " pendingPeak=" << session->_dgramPendingPeak.load()
-                          << " ready=" << session->isReady();
+      for (const auto &e : _sessions.entries()) {
+        if (e.session) {
+          BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.7 session=" << e.ip
+                          << " dgramPushed=" << e.session->_dgramPushed.load()
+                          << " dgramQueued=" << e.session->_dgramQueued.load()
+                          << " pendingPeak=" << e.session->_dgramPendingPeak.load()
+                          << " ready=" << e.session->isReady();
         }
       }
     }
@@ -3108,14 +3218,35 @@ namespace quic_server {
     // Helper: look up the session bound to this cnx.
     auto findSession = [&](picoquic_cnx_t *c) -> std::shared_ptr<QuicSession> {
       std::lock_guard<std::mutex> lock(listener->_sessionMutex);
-      for (auto &[key, sess] : listener->_sessions) {
-        if (sess->_cnx == c) return sess;
-      }
+      std::shared_ptr<QuicSession> sess;
+      if (listener->_sessions.find_by_cnx(c, sess)) return sess;
       // §Q-SESSION-TOKEN：等證明的連線也要追蹤路徑事件（驗證前就可能有新路徑通過驗證，漏記 _activePaths 多路徑會壞）；
       // 它還沒有 recv handler，datagram 交給它是 no-op
       auto pit = listener->_pendingProof.find(c);
       if (pit != listener->_pendingProof.end()) return pit->second.session;
       return nullptr;
+    };
+
+    // §Q-SESSION-TOKEN（SV-R020）：路徑遷移會換對端位址，舊 client 的 IP key 要跟著更新；
+    // 已綁證明的場次不靠 IP，key 不變（update_ip 只動舊 client 登記）。
+    auto refreshLegacyAddress = [&](picoquic_cnx_t *c) {
+      if (!c) {
+        return;
+      }
+      std::string ipKey, ipRaw;
+      cnxPeerKey(c, ipKey, ipRaw);
+      if (ipKey.empty()) {
+        return;
+      }
+      bool changed = false;
+      {
+        std::lock_guard<std::mutex> lock(listener->_sessionMutex);
+        changed = listener->_sessions.update_ip(c, ipKey) > 0;
+      }
+      if (changed) {
+        BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SESSION-TOKEN: legacy QUIC connection address changed - "
+                           "IP lookup key updated (peer=" << ipKey << ")";
+      }
     };
 
     switch (event) {
@@ -3202,7 +3333,7 @@ namespace quic_server {
         if (admit == quic_session_proof::admit_e::wait_for_proof) {
           listener->_pendingProof[cnx] = {session, peerKey, peerRaw, picoquic_current_time()};
         } else if (admit == quic_session_proof::admit_e::legacy_unverified) {
-          listener->storeSessionLocked(peerKey, peerRaw, session);
+          listener->storeLegacySessionLocked(peerKey, peerRaw, session);
         }
       }
 
@@ -3242,6 +3373,7 @@ namespace quic_server {
           session->_activePaths.push_back(stream_id);
         }
       }
+      refreshLegacyAddress(cnx);
       picoquic_set_path_status(cnx, stream_id, picoquic_path_status_backup);
       BOOST_LOG(info) << "[VIPLE-MPQUIC] Path available: id=" << stream_id
                       << " (set to backup, failover-ready)";
@@ -3271,6 +3403,7 @@ namespace quic_server {
         auto &v = session->_activePaths;
         v.erase(std::remove(v.begin(), v.end(), stream_id), v.end());
       }
+      refreshLegacyAddress(cnx);
       BOOST_LOG(info) << "[VIPLE-MPQUIC] Path "
                       << (event == picoquic_callback_path_deleted ? "deleted" : "suspended")
                       << ": id=" << stream_id;
@@ -3410,28 +3543,38 @@ namespace quic_server {
                       << " localErr=0x" << std::hex << localErr
                       << " remoteErr=0x" << remoteErr << std::dec;
 
-      std::lock_guard<std::mutex> lock(listener->_sessionMutex);
-      // §Q-SESSION-TOKEN：還在等證明就斷了的連線
+      std::shared_ptr<QuicSession> retryNotify;
       {
-        auto pit = listener->_pendingProof.find(cnx);
-        if (pit != listener->_pendingProof.end()) {
-          if (pit->second.session) {
-            pit->second.session->_cnx = nullptr;
+        std::lock_guard<std::mutex> lock(listener->_sessionMutex);
+        // §Q-SESSION-TOKEN：還在等證明就斷了的連線
+        {
+          auto pit = listener->_pendingProof.find(cnx);
+          if (pit != listener->_pendingProof.end()) {
+            if (pit->second.session) {
+              pit->second.session->_cnx = nullptr;
+            }
+            listener->_pendingProof.erase(pit);
           }
-          listener->_pendingProof.erase(pit);
         }
-      }
-      for (auto it = listener->_sessions.begin();
-           it != listener->_sessions.end(); ++it) {
-        if (it->second->_cnx == cnx) {
-          it->second->acctDump();  // §Q-ACCT
+        auto removed = listener->_sessions.remove_cnx(cnx);
+        for (const auto &e : removed) {
+          if (!e.session) {
+            continue;
+          }
+          e.session->acctDump();  // §Q-ACCT
           // §Q-CNX-ATOMIC-FIX：先清 ready 再清 _cnx——sender 執行緒只讀
           // _ready，store 之後不會再進入任何 send 路徑。
-          it->second->_ready.store(false, std::memory_order_release);
-          it->second->_cnx = nullptr;
-          listener->_sessions.erase(it);
-          break;
+          e.session->_ready.store(false, std::memory_order_release);
+          e.session->_cnx = nullptr;
+          // §T55：舊 client 候選斷線，同 IP 還有候選就補通知一次（stream.cpp 依場次數決定；
+          // 重複通知是 no-op），避免不明確解除後剩下的場次停在 UDP
+          if (!e.proof_bound && !e.ip.empty()) {
+            listener->_sessions.latest_legacy(e.ip, retryNotify);
+          }
         }
+      }
+      if (retryNotify && listener->_sessionCallback) {
+        listener->_sessionCallback(retryNotify);
       }
       break;
     }
@@ -3481,8 +3624,8 @@ namespace quic_server {
       if (_sessions.empty())
         return;
       snapshot.reserve(_sessions.size());
-      for (auto &[addr, session] : _sessions) {
-        snapshot.emplace_back(addr, session);
+      for (const auto &e : _sessions.entries()) {
+        snapshot.emplace_back(e.ip, e.session);
       }
     }
 

@@ -109,6 +109,7 @@
   #include "platform/windows/console_session.h"
   #include "platform/windows/vr_win_runtime.h"  // §VR-WIN-RUNTIME
   #include "platform/linux/display_linux_vr.h"  // §VR-WIN-DUAL：dual-test.conf 的 assume_dual_tiles
+  #include "vr/vr_bridge.h"  // §T53：/launch 判斷 SteamVR 的實體頭盔狀態
   #include "vr/vr_dualgpu_win.h"  // §VR-WIN-DUAL
 #endif
 
@@ -2333,7 +2334,7 @@ namespace nvhttp {
       dual_env.base.host_disabled = "vr_windows_runtime_path is disabled"s;  // Windows 的一卡一眼只在 runtime 路徑上
     }
     // allow_auto＝遊戲表上沒有時讀遊戲資料夾建自動設定檔（resolve_game 自己快取 30 秒）
-    auto eval_win_rt = [&](bool for_dual, ::vr::codec_e codec, bool allow_auto, bool dual_av1 = false) -> ::vr::win_runtime::decision_t {
+    auto eval_win_rt = [&](bool for_dual, ::vr::codec_e codec, bool allow_auto, bool dual_av1 = false, bool ignore_steamvr = false) -> ::vr::win_runtime::decision_t {
       ::vr::win_runtime::resolved_game_t resolved;
       if (win_rt_mode_enabled && neg->pcvr && steam_appid != 0 && !win_direct_shortcut) {
         resolved = platf::win_vr::resolve_game(steam_appid, {}, allow_auto);
@@ -2350,7 +2351,7 @@ namespace nvhttp {
       wi.game = resolved.game();
       wi.game_why = resolved.reject_reason;
       wi.game_code = resolved.reject_code;
-      return platf::win_vr::runtime_decide(wi);
+      return platf::win_vr::runtime_decide(wi, ignore_steamvr);
     };
     dual_env.query_gpus = []() {
       return platf::win_vr::query_gpu_pair();
@@ -2373,6 +2374,77 @@ namespace nvhttp {
       }
     }
     dual_av1_dec = ::vr::dualgpu::decide_dual_av1(dual_av1_in);
+    // §T53：SteamVR 正在跑，但它是上一場 leftover 留下來的遊戲帶起來的（或 client 帶了 vrForce=1），
+    // 而且不收掉就會用不了雙卡／我們的 runtime → 先收掉留下來的遊戲與 SteamVR，等它退出再往下做 codec 與雙卡判斷。
+    // 使用者自己的 SteamVR、有其他 VR 場次、原本就會走 SteamVR 的路徑都不動。
+    if (!is_resume && !running && win_rt_mode_enabled) {
+      const auto svr_now = ::vr::orchestrator::steamvr_status();
+      if (svr_now.pid != 0) {
+        const auto lo = ::vr::orchestrator::leftover_watch();
+        const auto conflicts = ::vr::platform::cached_conflicts();
+        const auto bs = ::vr::bridge::status();
+        bool physical_headset = bs.other_hmd == VRIPC_OTHER_HMD_PRESENT || conflicts.kind == "other-hmd" || conflicts.kind == "vd-streamer";
+        if (conflicts.vr_app_running && conflicts.running_app_id != ::vr::platform::k_steamvr_app_id &&
+            std::find(lo.appids.begin(), lo.appids.end(), conflicts.running_app_id) == lo.appids.end()) {
+          physical_headset = true;  // SteamVR 上有別的 VR 遊戲在跑：可能是使用者自己戴實體頭盔在玩
+        }
+        ::vr::win_runtime::stop_steamvr_inputs_t stop_in;
+        stop_in.steamvr_running = true;
+        stop_in.runtime_needed = true;
+        stop_in.force = params.force;
+        stop_in.other_vr_session = svr_now.active_session || ::vr::busy_for(caller_uuid);
+        stop_in.leftover_watch = lo.active;
+        stop_in.steamvr_after_watch = lo.steamvr_started_after_watch;
+        stop_in.physical_headset = physical_headset;
+        auto stop_dec = ::vr::win_runtime::decide_stop_steamvr(stop_in);
+        if (stop_dec.stop) {
+          // 沒有 SteamVR 擋著時，這一場會不會用我們的 runtime／一卡一眼（跟下面正式判斷同一組條件，只是忽略 SteamVR）
+          ::vr::dualgpu::negotiate_env_t probe_env = dual_env;
+          probe_env.query_runtime = [&](bool hevc) {
+            return eval_win_rt(true, hevc ? ::vr::codec_e::hevc : neg->codec, true, false, true);
+          };
+          probe_env.query_runtime_codec = [&](bool hevc, bool dual_av1) {
+            return eval_win_rt(true, hevc ? ::vr::codec_e::hevc : neg->codec, true, dual_av1, true);
+          };
+          auto dual_uses_runtime = [&](bool hevc, bool dual_av1) {
+            const ::vr::dualgpu::negotiate_result_t pr = ::vr::dualgpu::evaluate(probe_env, hevc, dual_av1);
+            return pr.decision.dual && pr.runtime.use;
+          };
+          bool dual_rt_ok = false;
+          if (neg->codec == ::vr::codec_e::hevc) {
+            dual_rt_ok = dual_uses_runtime(true, false);
+          } else if (neg->codec == ::vr::codec_e::av1) {
+            if (dual_av1_dec.use_av1) {
+              dual_rt_ok = dual_uses_runtime(false, true);
+            }
+            if (!dual_rt_ok && client_dual_hevc && server_hevc) {
+              dual_rt_ok = dual_uses_runtime(true, false);
+            }
+          }
+          const bool single_rt_ok = win_rt_mode == ::vr::win_runtime::mode_e::enabled &&
+                                    eval_win_rt(false, neg->codec, dual_env.base.known_game || client_dual_on, false, true).use;
+          // 相容性階梯：兩條 runtime 步驟都被這款遊戲的先前的失敗紀錄擋下時，這一場原本就會走 SteamVR，不收 SteamVR
+          ::vr::compat::avail_list_t probe_avail;
+          probe_avail[(int) ::vr::compat::step_e::dual] = {dual_rt_ok, ""};
+          const ::vr::win_runtime::decision_t probe_rt_step = ::vr::win_runtime::runtime_step_avail(win_rt_mode, {single_rt_ok, ""});
+          probe_avail[(int) ::vr::compat::step_e::runtime] = {probe_rt_step.use, probe_rt_step.reason};
+          probe_avail[(int) ::vr::compat::step_e::steamvr] = {true, ""};
+          const auto probe_choice = ::vr::compat::choose(probe_avail, compat_l.ctx(client_dual_on));
+          const bool probe_ladder_steamvr = probe_choice.any && probe_choice.step == ::vr::compat::step_e::steamvr;
+          stop_in.runtime_needed = ::vr::win_runtime::should_use_runtime(win_rt_mode, dual_rt_ok, dual_rt_ok, single_rt_ok, config::vr.dual_eye, probe_ladder_steamvr);
+          stop_dec = ::vr::win_runtime::decide_stop_steamvr(stop_in);
+        }
+        if (stop_dec.stop) {
+          BOOST_LOG(info) << "[VIPLE-VR-ORCH] steamvr left over from an earlier launch: stopping it before choosing the runtime (reason="
+                          << stop_dec.reason << ')';
+          const auto stop_t0 = std::chrono::steady_clock::now();
+          const bool stopped = ::vr::orchestrator::stop_leftover_steamvr_before_launch(params.force);
+          const auto stop_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - stop_t0).count();
+          BOOST_LOG(stopped ? info : warning) << "[VIPLE-VR-ORCH] steamvr left over from an earlier launch: "
+                                              << (stopped ? "stopped" : "still running") << " (reason=" << stop_dec.reason << ") ms=" << stop_ms;
+        }
+      }
+    }
     // 一卡一眼兩張卡各開一個 NVENC：若雙卡 AV1 三項條件全成立（decide_dual_av1），維持 AV1 走雙卡；
     // 否則退回既有的 HEVC 協商路徑（不退單卡），並在 log 寫明原因
     std::optional<::vr::dualgpu::decision_t> av1_kept;  ///< 留在 AV1 時，「改成 HEVC 也走不成」的真正原因

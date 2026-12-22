@@ -16,6 +16,8 @@ namespace qsp = quic_session_proof;
 namespace {
   // python: hmac.new(bytes(range(16)), b'VipleStream QUIC session proof v1' + bytes(range(16, 32)), sha256)
   constexpr const char *kKatProofHex = "bff10602efdfe36a408e7d7e1f7ce3d2890f0485de8ef29358a2ddb025bf69ae";
+  // v2：msg = label v2 ‖ nonce(10..1f) ‖ cert sha256(20..3f)
+  constexpr const char *kKatProofV2Hex = "da02566da2e4ee8e17f568b536f99f621d9650dd608b7708185e8a4f486ca1a5";
 
   qsp::nonce_t kat_nonce() {
     qsp::nonce_t n {};
@@ -25,9 +27,18 @@ namespace {
     return n;
   }
 
+  qsp::cert_sha256_t kat_cert() {
+    qsp::cert_sha256_t c {};
+    for (std::size_t i = 0; i < c.size(); i++) {
+      c[i] = static_cast<std::uint8_t>(0x20 + i);
+    }
+    return c;
+  }
+
   // rtsp.cpp 的 compute_quic_session_proof 同樣的算法
-  qsp::proof_t hmac_proof(const std::vector<std::uint8_t> &key, const qsp::nonce_t &nonce) {
-    const auto msg = qsp::hmac_input(nonce);
+  qsp::proof_t hmac_proof(const std::vector<std::uint8_t> &key, const qsp::nonce_t &nonce,
+                          const qsp::cert_sha256_t *cert = nullptr) {
+    const auto msg = cert ? qsp::hmac_input_v2(nonce, *cert) : qsp::hmac_input(nonce);
     qsp::proof_t out {};
     unsigned int len = 0;
     HMAC(EVP_sha256(), key.data(), (int) key.size(), msg.data(), msg.size(), out.data(), &len);
@@ -52,12 +63,46 @@ TEST(QuicSessionProof, KnownAnswerMatchesClient) {
   EXPECT_EQ(qsp::to_hex(p.data(), p.size()), kKatProofHex);
 }
 
+TEST(QuicSessionProof, KnownAnswerV2MatchesClient) {
+  std::vector<std::uint8_t> key(16);
+  for (std::size_t i = 0; i < key.size(); i++) {
+    key[i] = static_cast<std::uint8_t>(i);
+  }
+  const auto cert = kat_cert();
+  const auto p = hmac_proof(key, kat_nonce(), &cert);
+  EXPECT_EQ(qsp::to_hex(p.data(), p.size()), kKatProofV2Hex);
+  // 換一張憑證（另一條 TLS 連線）同一把 rikey／nonce 也算出不同值：原封轉送對不上
+  auto other = kat_cert();
+  other[0] ^= 1;
+  EXPECT_EQ(qsp::verify(p, {hmac_proof(key, kat_nonce(), &other)}), qsp::verdict_e::mismatch);
+}
+
 TEST(QuicSessionProof, HmacInputIsLabelThenNonce) {
   const auto in = qsp::hmac_input(kat_nonce());
   ASSERT_EQ(in.size(), qsp::kLabel.size() + qsp::kNonceLen);
   EXPECT_EQ(std::string(in.begin(), in.begin() + (std::ptrdiff_t) qsp::kLabel.size()), std::string(qsp::kLabel));
   EXPECT_EQ(in[qsp::kLabel.size()], 0x10);
   EXPECT_EQ(in.back(), 0x1f);
+}
+
+TEST(QuicSessionProof, HmacInputV2IsLabelNonceThenCert) {
+  const auto in = qsp::hmac_input_v2(kat_nonce(), kat_cert());
+  ASSERT_EQ(in.size(), qsp::kLabelV2.size() + qsp::kNonceLen + qsp::kCertSha256Len);
+  EXPECT_EQ(std::string(in.begin(), in.begin() + (std::ptrdiff_t) qsp::kLabelV2.size()), std::string(qsp::kLabelV2));
+  EXPECT_EQ(in[qsp::kLabelV2.size()], 0x10);
+  EXPECT_EQ(in[qsp::kLabelV2.size() + qsp::kNonceLen - 1], 0x1f);
+  EXPECT_EQ(in[qsp::kLabelV2.size() + qsp::kNonceLen], 0x20);
+  EXPECT_EQ(in.back(), 0x3f);
+}
+
+TEST(QuicSessionProof, ParseCertSha256Hex) {
+  qsp::cert_sha256_t c {};
+  EXPECT_TRUE(qsp::parse_cert_sha256_hex(qsp::to_hex(kat_cert().data(), kat_cert().size()), c));
+  EXPECT_EQ(c, kat_cert());
+  EXPECT_FALSE(qsp::parse_cert_sha256_hex("", c));
+  EXPECT_FALSE(qsp::parse_cert_sha256_hex("00", c));
+  EXPECT_FALSE(qsp::parse_cert_sha256_hex(std::string(64, 'g'), c));
+  EXPECT_FALSE(qsp::parse_cert_sha256_hex(std::string(63, 'a'), c));
 }
 
 TEST(QuicSessionProof, NonceSdpValueIsLowerHex32) {
@@ -79,9 +124,14 @@ TEST(QuicSessionProof, ConstantTimeEqual) {
 
 TEST(QuicSessionProof, Negotiation) {
   EXPECT_TRUE(qsp::client_announced("1"));
+  EXPECT_TRUE(qsp::client_announced("2"));
   EXPECT_FALSE(qsp::client_announced("0"));
   EXPECT_FALSE(qsp::client_announced(""));
   EXPECT_FALSE(qsp::client_announced("1 "));
+  EXPECT_EQ(qsp::client_announced_version("1"), qsp::proof_version_e::v1);
+  EXPECT_EQ(qsp::client_announced_version("2"), qsp::proof_version_e::v2);
+  EXPECT_EQ(qsp::client_announced_version("3"), qsp::proof_version_e::none);
+  EXPECT_EQ(qsp::client_announced_version(""), qsp::proof_version_e::none);
 
   // 新 server＋新 client
   EXPECT_TRUE(qsp::session_requires_proof(true, true, 16));
@@ -168,6 +218,20 @@ TEST(QuicSessionProof, Verify) {
   EXPECT_EQ(qsp::verify(bad, {pa, pb}), qsp::verdict_e::mismatch);
 }
 
+TEST(QuicSessionProof, VerifyMatchBindsUniqueSession) {
+  std::vector<std::uint8_t> keyA(16, 0x11), keyB(16, 0x22);
+  const auto nonce = kat_nonce();
+  const auto pa = hmac_proof(keyA, nonce);
+  const auto pb = hmac_proof(keyB, nonce);
+
+  auto m = qsp::verify_match(pa, {pb, pa});
+  EXPECT_EQ(m.verdict, qsp::verdict_e::verified);
+  EXPECT_EQ(m.index, 1u);
+  EXPECT_EQ(qsp::verify_match(pa, {}).verdict, qsp::verdict_e::mismatch);
+  // 兩個場次期望值相同時不猜（不能綁到錯的場次）
+  EXPECT_EQ(qsp::verify_match(pa, {pa, pa}).verdict, qsp::verdict_e::mismatch);
+}
+
 TEST(QuicSessionProof, LookupVisible) {
   // 驗證過的連線誰都看得到
   EXPECT_TRUE(qsp::lookup_visible(true, true, true));
@@ -195,4 +259,7 @@ TEST(QuicSessionProof, SdpAttrNameDoesNotCollide) {
   EXPECT_EQ(attr.find("x-viple-mpquic"), std::string::npos);
   EXPECT_EQ(std::string("x-viple-mpquic-port").find(attr), std::string::npos);
   EXPECT_EQ(std::string("x-viple-mpquic").find(attr), std::string::npos);
+  // v2 能力屬性不可被舊 client 的 "x-viple-quic-proof:" 找到
+  const std::string v2(qsp::kSdpAttrV2);
+  EXPECT_EQ(v2.find(std::string(attr) + ":"), std::string::npos);
 }

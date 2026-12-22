@@ -426,7 +426,7 @@ namespace platf::win_vr {
     return out;
   }
 
-  wr::decision_t runtime_decide(wr::decision_inputs_t in) {
+  wr::decision_t runtime_decide(wr::decision_inputs_t in, bool ignore_steamvr) {
     if (in.mode_enabled) {
       if (in.game) {
         // DXVK 照遊戲表；§VR-WIN-DUAL：一卡一眼的場次另外要 layer（編排器 precheck 用同樣的 want_layer 再查一次）
@@ -442,10 +442,12 @@ namespace platf::win_vr {
         }
       }
       in.ptx_ok = !find_vr_ptx().empty();
-      const ::vr::orchestrator::steamvr_status_t svr = ::vr::orchestrator::steamvr_status();
-      in.steamvr_running = svr.pid != 0;
-      in.steamvr_started_by_us = svr.started_by_us;
-      in.steamvr_active_session = svr.active_session;
+      if (!ignore_steamvr) {
+        const ::vr::orchestrator::steamvr_status_t svr = ::vr::orchestrator::steamvr_status();
+        in.steamvr_running = svr.pid != 0;
+        in.steamvr_started_by_us = svr.started_by_us;
+        in.steamvr_active_session = svr.active_session;
+      }
       if (in.av1) {
         // §VR-WIN-AV1：其他條件都成立才查編碼卡（要開一個暫時的 CUDA context＋NVENC session，結果依裝置快取）
         wr::decision_inputs_t assume = in;

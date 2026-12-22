@@ -13,10 +13,13 @@
  *
  * 能力協商（RTSP SDP）：
  *   - server DESCRIBE：`a=x-viple-quic-proof:<32 個十六進位字元的 nonce>`（listener 有在跑才給）
- *   - client ANNOUNCE：`a=x-viple-quic-proof:1`（收到 nonce、且這場要走 QUIC 才回）
+ *     ＋新版再加 `a=x-viple-quic-proof-v2:1`（宣告支援把 QUIC 憑證指紋納入證明；舊 client 會忽略這行）
+ *   - client ANNOUNCE：`a=x-viple-quic-proof:1`（v1）或 `:2`（看到 v2 能力、會綁證明的 client）
  * 兩邊都有才要求證明；其餘組合照舊、不驗證（server log 標明「未驗證」）。
+ * v1 的 HMAC 訊息是 kLabel ‖ nonce；v2 是 kLabelV2 ‖ nonce ‖ QUIC 葉憑證 DER 的 SHA-256（32 bytes），
+ * 讓中間人就算把 v1 證明原封不動轉送，也對不上它那條 TLS 連線的憑證。舊 client／舊 server 走 v1 不變。
  *
- * stream #0 訊息：0x41（'A'）＋32 bytes 證明，固定 33 bytes，必須是這條 stream 的第一則。
+ * stream #0 訊息：0x41（'A'）＋32 bytes 證明，固定 33 bytes，必須是這條 stream 的第一則（v1／v2 相同）。
  */
 #pragma once
 
@@ -34,10 +37,14 @@ namespace quic_session_proof {
   constexpr std::size_t kMsgLen = 1 + kProofLen;
   constexpr std::size_t kNonceLen = 16;
   constexpr std::size_t kKeyLen = 16;  // rikey（AES-128）
+  constexpr std::size_t kCertSha256Len = 32;
   // HMAC 的訊息前綴（ASCII，不含結尾 NUL）
   constexpr std::string_view kLabel = "VipleStream QUIC session proof v1";
+  constexpr std::string_view kLabelV2 = "VipleStream QUIC session proof v2";
   // SDP 屬性名稱：不可是其他屬性的子字串（client 用 strstr 找）
   constexpr std::string_view kSdpAttr = "x-viple-quic-proof";
+  // 新版能力宣告（值必須剛好是 "1"）；和 kSdpAttr 不同行，舊 client 只找 "x-viple-quic-proof:" 不會誤認
+  constexpr std::string_view kSdpAttrV2 = "x-viple-quic-proof-v2";
   // 待驗證的連線最多等多久（握手完成起算）；新 client 握手一完成就送，經 Tailscale 中繼也只差幾百 ms
   constexpr std::uint64_t kPendingTimeoutUs = 10'000'000;
   // 待驗證連線的數量上限：超過就直接關掉新來的，避免沒有證明的連線佔住資源
@@ -47,12 +54,49 @@ namespace quic_session_proof {
 
   using proof_t = std::array<std::uint8_t, kProofLen>;
   using nonce_t = std::array<std::uint8_t, kNonceLen>;
+  using cert_sha256_t = std::array<std::uint8_t, kCertSha256Len>;
 
-  /// HMAC 的訊息：kLabel ‖ nonce
+  /// HMAC 的訊息（v1）：kLabel ‖ nonce
   inline std::vector<std::uint8_t> hmac_input(const nonce_t &nonce) {
     std::vector<std::uint8_t> out(kLabel.begin(), kLabel.end());
     out.insert(out.end(), nonce.begin(), nonce.end());
     return out;
+  }
+
+  /// HMAC 的訊息（v2）：kLabelV2 ‖ nonce ‖ 憑證 SHA-256
+  inline std::vector<std::uint8_t> hmac_input_v2(const nonce_t &nonce, const cert_sha256_t &cert_sha256) {
+    std::vector<std::uint8_t> out(kLabelV2.begin(), kLabelV2.end());
+    out.insert(out.end(), nonce.begin(), nonce.end());
+    out.insert(out.end(), cert_sha256.begin(), cert_sha256.end());
+    return out;
+  }
+
+  /// 64 個十六進位字元轉 32 bytes（大小寫都收）；格式不對回 false
+  inline bool parse_cert_sha256_hex(std::string_view hex, cert_sha256_t &out) {
+    if (hex.size() != kCertSha256Len * 2) {
+      return false;
+    }
+    auto nibble = [](char c) -> int {
+      if (c >= '0' && c <= '9') {
+        return c - '0';
+      }
+      if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+      }
+      if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+      }
+      return -1;
+    };
+    for (std::size_t i = 0; i < kCertSha256Len; i++) {
+      const int hi = nibble(hex[2 * i]);
+      const int lo = nibble(hex[2 * i + 1]);
+      if (hi < 0 || lo < 0) {
+        return false;
+      }
+      out[i] = static_cast<std::uint8_t>((hi << 4) | lo);
+    }
+    return true;
   }
 
   /// 常數時間比對（不因第一個不同的位元組提早結束）
@@ -80,9 +124,26 @@ namespace quic_session_proof {
     return to_hex(nonce.data(), nonce.size());
   }
 
-  /// ANNOUNCE：client 有宣告會送證明嗎（值必須剛好是 "1"）
+  enum class proof_version_e {
+    none,
+    v1,
+    v2,
+  };
+
+  /// ANNOUNCE：client 宣告哪一版證明（"1"＝v1、"2"＝綁憑證的 v2）
+  inline proof_version_e client_announced_version(std::string_view value) {
+    if (value == "1") {
+      return proof_version_e::v1;
+    }
+    if (value == "2") {
+      return proof_version_e::v2;
+    }
+    return proof_version_e::none;
+  }
+
+  /// ANNOUNCE：client 有宣告會送證明嗎（值必須剛好是 "1" 或 "2"）
   inline bool client_announced(std::string_view value) {
-    return value == "1";
+    return client_announced_version(value) != proof_version_e::none;
   }
 
   /// 這個場次要不要求證明：server 有給 nonce、client 宣告會送、rikey 是完整的 16 bytes（被補零的 rikey 不能當祕密）
@@ -157,6 +218,27 @@ namespace quic_session_proof {
       any |= static_cast<std::uint8_t>(ct_equal(got.data(), e.data(), kProofLen) ? 1 : 0);
     }
     return any ? verdict_e::verified : verdict_e::mismatch;
+  }
+
+  struct match_t {
+    verdict_e verdict = verdict_e::mismatch;
+    std::size_t index = 0;  // verdict==verified 時對到第幾個期望值
+  };
+
+  /// 跟 verify 一樣完整比完；只有剛好對上一個場次才算 verified（兩個以上相同的期望值不猜）
+  inline match_t verify_match(const proof_t &got, const std::vector<proof_t> &expected) {
+    std::size_t matches = 0;
+    std::size_t index = 0;
+    for (std::size_t i = 0; i < expected.size(); i++) {
+      if (ct_equal(got.data(), expected[i].data(), kProofLen)) {
+        matches++;
+        index = i;
+      }
+    }
+    if (matches == 1) {
+      return {verdict_e::verified, index};
+    }
+    return {verdict_e::mismatch, 0};
   }
 
   /// 查場次連線時這條連線看不看得到（getSession 與 stream.cpp 的 quic_session_for）。

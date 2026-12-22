@@ -41,6 +41,7 @@ std::string g_lastError;
 jclass g_class = nullptr;
 jmethodID g_onEnded = nullptr;
 jmethodID g_onVrServerError = nullptr;
+jmethodID g_onVrNotice = nullptr;
 
 struct QxrNativeHandle {
     // §REVIEW-1215 R044：Java 拿到的 jlong 是 token，不是位址；登記表以 shared_ptr 保存物件，
@@ -162,6 +163,38 @@ void notifyVrServerError(QxrNativeHandle* handle, int code) {
     env->CallStaticVoidMethod(g_class, g_onVrServerError, static_cast<jlong>(handle->token), code);
     if (env->ExceptionCheck()) {
         QXR_LOGE("JNI", "onVrServerError threw");
+        env->ExceptionDescribe();
+        env->ExceptionClear();
+    }
+    if (attached) {
+        vm->DetachCurrentThread();
+    }
+}
+
+void notifyVrNotice(QxrNativeHandle* handle, int code, int reason) {
+    // 跟 onSessionEnded 一樣，method id 在 JNI_OnLoad 取好。回呼在 message sink 裡，返回後 bridge 才放讀鎖。
+    if (handle == nullptr || handle->vm == nullptr || g_class == nullptr || g_onVrNotice == nullptr) {
+        QXR_LOGE("JNI", "onVrNotice skipped");
+        return;
+    }
+    JavaVM* vm = handle->vm;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    const jint envResult = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+    if (envResult == JNI_EDETACHED) {
+        if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK || env == nullptr) {
+            QXR_LOGE("JNI", "AttachCurrentThread failed");
+            return;
+        }
+        attached = true;
+    } else if (envResult != JNI_OK || env == nullptr) {
+        QXR_LOGE("JNI", "GetEnv failed: %d", static_cast<int>(envResult));
+        return;
+    }
+    env->CallStaticVoidMethod(g_class, g_onVrNotice, static_cast<jlong>(handle->token),
+                              static_cast<jint>(code), static_cast<jint>(reason));
+    if (env->ExceptionCheck()) {
+        QXR_LOGE("JNI", "onVrNotice threw");
         env->ExceptionDescribe();
         env->ExceptionClear();
     }
@@ -550,6 +583,9 @@ jboolean nativePcvrStart(JNIEnv*, jclass, jlong raw, jint refreshHz, jint packed
         // 模擬與 IMU 不掛這個。回呼不可拿 pcvrMu，也不可呼叫 VipleVrBridgeSet*。
         handle->vrMsg->setServerErrorCallback([raw](uint16_t code) {
             notifyVrServerError(raw, static_cast<int>(code));
+        });
+        handle->vrMsg->setNoticeCallback([raw](uint8_t code, uint8_t reason) {
+            notifyVrNotice(raw, static_cast<int>(code), static_cast<int>(reason));
         });
         handle->vrMsg->setTimingFill([raw](QxrClientTimingFill* out) {
             return raw->session.copyPcvrTiming(out);
@@ -1153,6 +1189,14 @@ bool cacheJavaClass(JNIEnv* env) {
     g_onVrServerError = env->GetStaticMethodID(g_class, "onVrServerError", "(JI)V");
     if (g_onVrServerError == nullptr) {
         QXR_LOGE("JNI", "GetStaticMethodID onVrServerError failed");
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+        }
+        return false;
+    }
+    g_onVrNotice = env->GetStaticMethodID(g_class, "onVrNotice", "(JII)V");
+    if (g_onVrNotice == nullptr) {
+        QXR_LOGE("JNI", "GetStaticMethodID onVrNotice failed");
         if (env->ExceptionCheck()) {
             env->ExceptionClear();
         }

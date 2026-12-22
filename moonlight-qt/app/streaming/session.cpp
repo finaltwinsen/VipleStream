@@ -1461,7 +1461,7 @@ struct VrStatusState {
     uint32_t lastLogMs = 0;
     uint32_t lastLinkMs = 0;
     uint64_t lastFrames = 0;
-    int panelHz = 0;
+    xrstatus::StreamRate rate;
     xrstatus::Link localLink = xrstatus::Link::Unknown;
     const void* ctx = nullptr;                     // 面板的貼圖交給了哪一個 XrContext
     bool sentVisible = false;
@@ -6286,8 +6286,7 @@ void Session::vrStatusTick()
         const bool hostStale = v.haveHostStats && (now - v.lastHostStatsMs > 5000);
         if (x.valid) {
             // 更新率會在場次中變（§VR-RATE-HZ 換面板、§VR-RATE-AUTO 半速），看這一刻量到的，不是 /launch 的值
-            v.panelHz = xrstatus::snapHz(v.panelHz, x.panelHz, m_VrLaunch.displayHz > 0 ? m_VrLaunch.displayHz : m_VrLaunch.refreshHz);
-            s.streamHz = x.div > 1 ? (v.panelHz + x.div / 2) / x.div : v.panelHz;
+            s.streamHz = v.rate.update(x.panelHz, x.div, m_VrLaunch.displayHz > 0 ? m_VrLaunch.displayHz : m_VrLaunch.refreshHz);
             s.halfRate = x.div > 1;
             s.synth = x.synth;
             s.synthPaused = x.synthPaused;
