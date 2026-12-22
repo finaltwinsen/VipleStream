@@ -7,6 +7,140 @@
 #include <src/config.h>
 #include <src/media_share.h>
 
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+  #include <winioctl.h>
+#else
+  #include <sys/stat.h>
+  #include <unistd.h>
+#endif
+
+namespace fs = std::filesystem;
+
+namespace {
+
+  std::string u8(const fs::path &p) {
+    const auto s = p.u8string();
+    return std::string(s.begin(), s.end());
+  }
+
+  void put(const fs::path &p, const std::string &text) {
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f.write(text.data(), static_cast<std::streamsize>(text.size()));
+  }
+
+  bool present(const fs::path &p) {
+    std::error_code ec;
+    return fs::exists(fs::symlink_status(p, ec));
+  }
+
+#ifdef _WIN32
+  // 把（空的）目錄 dir 變成指向 target 的 junction（不需要系統管理員或開發人員模式；同 test_media_share_at.cpp）
+  bool make_junction_in_place(const fs::path &dir, const fs::path &target) {
+    HANDLE h = CreateFileW(dir.c_str(), FILE_WRITE_ATTRIBUTES | FILE_WRITE_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+      return false;
+    }
+    const std::wstring sub = L"\\??\\" + fs::absolute(target).wstring();
+    std::vector<unsigned char> buf(8 + 8 + (sub.size() + 2) * sizeof(wchar_t));
+    auto put16 = [&](std::size_t off, std::uint16_t v) {
+      std::memcpy(buf.data() + off, &v, 2);
+    };
+    const std::uint32_t tag = IO_REPARSE_TAG_MOUNT_POINT;
+    std::memcpy(buf.data(), &tag, 4);
+    const auto sb = static_cast<std::uint16_t>(sub.size() * sizeof(wchar_t));
+    put16(4, static_cast<std::uint16_t>(buf.size() - 8));  // ReparseDataLength
+    put16(6, 0);
+    put16(8, 0);  // SubstituteNameOffset
+    put16(10, sb);  // SubstituteNameLength
+    put16(12, static_cast<std::uint16_t>(sb + 2));  // PrintNameOffset
+    put16(14, 0);  // PrintNameLength
+    std::memcpy(buf.data() + 16, sub.c_str(), sb);
+    DWORD ret = 0;
+    const BOOL ok = DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, buf.data(), static_cast<DWORD>(buf.size()), nullptr, 0, &ret, nullptr);
+    CloseHandle(h);
+    return ok != FALSE;
+  }
+
+  bool make_link(const fs::path &link, const fs::path &target) {
+    std::error_code ec;
+    fs::create_directory(link, ec);
+    return !ec && make_junction_in_place(link, target);
+  }
+#else
+  bool make_link(const fs::path &link, const fs::path &target) {
+    return ::symlink(target.c_str(), link.c_str()) == 0;
+  }
+#endif
+
+  media_share::job_status_t wait_job(std::uint64_t id) {
+    media_share::job_status_t st;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(2);
+    while (std::chrono::steady_clock::now() < deadline) {
+      media_share::background_status(id, &st);
+      if (st.state != "running") {
+        return st;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return st;
+  }
+
+  class MediaShareReadTest: public ::testing::Test {
+  protected:
+    fs::path base, share, outside;
+    std::vector<std::string> saved_dirs;
+    bool saved_share = false;
+    bool saved_write = false;
+
+    void SetUp() override {
+      std::error_code ec;
+      base = fs::temp_directory_path(ec) / ("viple_msread_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+      share = base / "share";
+      outside = base / "outside";
+      fs::create_directories(share, ec);
+      fs::create_directories(outside, ec);
+      put(outside / "secret.mp4", "SECRET-OUTSIDE");
+      saved_dirs = config::nvhttp.media_dirs;
+      saved_share = config::nvhttp.media_share;
+      saved_write = config::nvhttp.media_write;
+      config::nvhttp.media_share = true;
+      config::nvhttp.media_write = true;
+      config::nvhttp.media_dirs = {u8(share)};
+    }
+
+    void TearDown() override {
+      config::nvhttp.media_dirs = saved_dirs;
+      config::nvhttp.media_share = saved_share;
+      config::nvhttp.media_write = saved_write;
+      // 先拆連結／junction，remove_all 才不會走進去
+      std::error_code ec;
+      for (auto it = fs::recursive_directory_iterator(base, fs::directory_options::skip_permission_denied, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        std::error_code ec2;
+        if (fs::is_symlink(it->symlink_status(ec2))) {
+          it.disable_recursion_pending();
+        }
+#ifdef _WIN32
+        const DWORD a = GetFileAttributesW(it->path().c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT)) {
+          it.disable_recursion_pending();
+        }
+#endif
+      }
+      fs::remove_all(base, ec);
+    }
+  };
+
+}  // namespace
+
 TEST(MediaShareTest, SelfTest) {
   EXPECT_EQ(media_share::self_test(), 0);
 }
@@ -66,4 +200,119 @@ TEST(MediaShareTest, Disabled) {
   std::string err;
   EXPECT_FALSE(media_share::resolve(0, "", &p, &err));
   config::nvhttp.media_share = saved;
+}
+
+TEST_F(MediaShareReadTest, ReadsFileAndRange) {
+  // §REVIEW-1213 H6/T60：一般讀檔與 HTTP Range 都用開檔時拿到的 handle，不再用路徑重開
+  std::string content;
+  for (int i = 0; i < 200; i++) {
+    content.push_back(static_cast<char>('0' + i % 10));
+  }
+  fs::create_directories(share / "sub");
+  put(share / "sub" / "video.mp4", content);
+  media_share::file_t file;
+  std::string err;
+  ASSERT_TRUE(media_share::open_file(0, "sub/video.mp4", &file, &err)) << err;
+  EXPECT_TRUE(file.valid());
+  EXPECT_EQ(file.size, content.size());
+
+  std::string full(content.size(), '\0');
+  std::size_t got = 0;
+  ASSERT_TRUE(media_share::read_file(file, 0, full.data(), full.size(), &got));
+  EXPECT_EQ(got, full.size());
+  EXPECT_EQ(full, content);
+
+  std::uint64_t b = 0, e = 0;
+  ASSERT_TRUE(media_share::parse_range("bytes=100-", content.size(), 64, &b, &e));
+  EXPECT_EQ(b, 100u);
+  EXPECT_EQ(e, 163u);
+  std::string part(static_cast<std::size_t>(e - b + 1), '\0');
+  ASSERT_TRUE(media_share::read_file(file, b, part.data(), part.size(), &got));
+  EXPECT_EQ(got, part.size());
+  EXPECT_EQ(part, content.substr(static_cast<std::size_t>(b), part.size()));
+
+  ASSERT_TRUE(media_share::parse_range("bytes=-10", content.size(), 0, &b, &e));
+  EXPECT_EQ(b, 190u);
+  EXPECT_EQ(e, 199u);
+  std::string tail(static_cast<std::size_t>(e - b + 1), '\0');
+  ASSERT_TRUE(media_share::read_file(file, b, tail.data(), tail.size(), &got));
+  EXPECT_EQ(tail, content.substr(190));
+
+  // 讀取中檔案被改名：已經開好的 handle 還是讀得到原本的內容
+  std::error_code ec;
+  fs::rename(share / "sub" / "video.mp4", share / "sub" / "moved.mp4", ec);
+  ASSERT_FALSE(ec) << ec.message();
+  std::string after(content.size(), '\0');
+  ASSERT_TRUE(media_share::read_file(file, 0, after.data(), after.size(), &got));
+  EXPECT_EQ(after, content);
+}
+
+TEST_F(MediaShareReadTest, LinkInsideReadableOutsideNot) {
+  // 分享內的連結目前行為：指向分享根內可以讀；指向分享根外不行。改成 handle 相對開檔後要維持不變。
+  fs::create_directories(share / "real");
+  put(share / "real" / "video.mp4", "INSIDE-VIDEO");
+  ASSERT_TRUE(make_link(share / "inlink", share / "real"));
+  media_share::file_t inside;
+  std::string err;
+  ASSERT_TRUE(media_share::open_file(0, "inlink/video.mp4", &inside, &err)) << err;
+  std::string buf(inside.size, '\0');
+  std::size_t got = 0;
+  ASSERT_TRUE(media_share::read_file(inside, 0, buf.data(), buf.size(), &got));
+  EXPECT_EQ(buf, "INSIDE-VIDEO");
+
+  // 子目錄被換成指向分享根外的連結：不可讀到根外
+  ASSERT_TRUE(make_link(share / "outlink", outside));
+  media_share::file_t secret;
+  EXPECT_FALSE(media_share::open_file(0, "outlink/secret.mp4", &secret, &err));
+  EXPECT_FALSE(secret.valid());
+  EXPECT_FALSE(err.empty());
+}
+
+TEST_F(MediaShareReadTest, ListsFolderThroughHandle) {
+  fs::create_directories(share / "sub" / "folder");
+  put(share / "sub" / "b.mp4", "BBBB");
+  put(share / "sub" / "note.txt", "ignored");
+  std::vector<media_share::entry_t> entries;
+  std::string err;
+  ASSERT_TRUE(media_share::list(0, "sub", &entries, &err)) << err;
+  ASSERT_EQ(entries.size(), 2u);
+  EXPECT_EQ(entries[0].name, "folder");
+  EXPECT_TRUE(entries[0].is_dir);
+  EXPECT_EQ(entries[1].name, "b.mp4");
+  EXPECT_FALSE(entries[1].is_dir);
+  EXPECT_EQ(entries[1].size, 4u);
+}
+
+TEST_F(MediaShareReadTest, CountDoesNotFollowLinks) {
+  // 計數（複製的總位元組、刪除的總項目數）從 handle 逐層走，遇到連結只算／略過本身，不跟進根外
+  fs::create_directories(share / "movies" / "sub");
+  fs::create_directories(share / "dest");
+  put(share / "movies" / "a.bin", "AAAAA");        // 5
+  put(share / "movies" / "sub" / "b.bin", "BBB");  // 3
+  ASSERT_TRUE(make_link(share / "movies" / "linked", outside));
+
+  auto r = media_share::start_background("copy", 0, "movies", 0, "dest", true);
+  ASSERT_EQ(r.status, 200) << r.message;
+  ASSERT_NE(r.job, 0u);
+  const auto copied = wait_job(r.job);
+  EXPECT_EQ(copied.state, "done") << copied.error;
+  EXPECT_EQ(copied.total, 8u);
+  EXPECT_EQ(copied.done, 8u);
+  EXPECT_TRUE(present(share / "dest" / "movies" / "a.bin"));
+  EXPECT_FALSE(present(share / "dest" / "movies" / "linked"));
+  EXPECT_TRUE(present(outside / "secret.mp4"));
+
+  fs::create_directories(share / "trash" / "sub");
+  put(share / "trash" / "a.bin", "A");
+  put(share / "trash" / "sub" / "b.bin", "B");
+  ASSERT_TRUE(make_link(share / "trash" / "linked", outside));
+  auto d = media_share::start_background("delete", 0, "trash", 0, "", false);
+  ASSERT_EQ(d.status, 200) << d.message;
+  ASSERT_NE(d.job, 0u);
+  const auto deleted = wait_job(d.job);
+  EXPECT_EQ(deleted.state, "done") << deleted.error;
+  EXPECT_EQ(deleted.total, 5u);  // trash、a.bin、sub、b.bin、linked（不進 linked 裡面）
+  EXPECT_EQ(deleted.done, 5u);
+  EXPECT_FALSE(present(share / "trash"));
+  EXPECT_TRUE(present(outside / "secret.mp4"));
 }

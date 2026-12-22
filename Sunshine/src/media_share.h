@@ -13,8 +13,10 @@
  */
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -46,8 +48,35 @@ namespace media_share {
   /**
    * @brief 把「分享資料夾編號＋相對路徑（UTF-8，用 / 分隔）」換成實際路徑。
    * @return false＝編號不對、路徑跑出分享資料夾、或不存在；*error 是英文原因
+   * @note 只是第一道檢查；真正開檔／列目錄要用下面的 open_file／list，從分享根以持有的 handle 相對開，不再用這個路徑重開。
    */
   bool resolve(int root, const std::string &relative, std::filesystem::path *out, std::string *error);
+
+  /**
+   * @brief §REVIEW-1213 H6/T60：以持有的目錄 handle 相對開好的檔案（只能移動，不可複製）。
+   * size 是開檔當下的檔案大小；path 只用來判斷 Content-Type，不可拿去重開。
+   */
+  struct file_t {
+    struct impl_t;
+    std::unique_ptr<impl_t> impl;
+    std::filesystem::path path;
+    std::uint64_t size = 0;
+    file_t();
+    ~file_t();
+    file_t(file_t &&) noexcept;
+    file_t &operator=(file_t &&) noexcept;
+    file_t(const file_t &) = delete;
+    file_t &operator=(const file_t &) = delete;
+    bool valid() const {
+      return impl != nullptr;
+    }
+  };
+
+  /// 以分享根開一個目錄 handle 逐層不跟隨連結開到檔案（resolve 的結果只當第一道檢查；讀取都用同一個 handle）
+  bool open_file(int root, const std::string &relative, file_t *out, std::string *error);
+
+  /// 從 open_file 拿到的 handle 讀取 offset 起的 size 位元組（64 位元位移，支援 >4 GiB）；*got 是實際讀到的位元組數
+  bool read_file(file_t &file, std::uint64_t offset, char *data, std::size_t size, std::size_t *got);
 
   /// 資料夾內容：子資料夾與影片檔（隱藏檔略過），子資料夾在前，各自照名稱排序
   bool list(int root, const std::string &relative, std::vector<entry_t> *out, std::string *error);

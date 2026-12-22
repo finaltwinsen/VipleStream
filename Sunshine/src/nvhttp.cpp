@@ -3975,31 +3975,30 @@ namespace nvhttp {
       root = -1;
     }
     const auto rel = get_arg(args, "path", "");
-    std::filesystem::path p;
+    // §REVIEW-1213 H6/T60：以持有的目錄 handle 相對開檔一次，之後的 Range 讀取都用同一個 handle，
+    // 不再拿 resolve 的路徑重開（檢查後被換成連結也讀不到分享根以外；改名／刪除也不影響已開的 handle）。
+    media_share::file_t file;
     std::string err;
-    std::error_code ec;
-    if (!media_share::resolve(root, rel, &p, &err) || !std::filesystem::is_regular_file(p, ec)) {
+    if (!media_share::open_file(root, rel, &file, &err)) {
       BOOST_LOG(info) << "[VIPLE-MEDIA] file denied root="sv << root << " ("sv << (err.empty() ? "not a file"s : err) << ')';
       response->write(SimpleWeb::StatusCode::client_error_not_found);
       return;
     }
-    const std::uint64_t size = std::filesystem::file_size(p, ec);
+    const std::uint64_t size = file.size;
     std::string range;
     if (auto it = request->header.find("Range"); it != request->header.end()) {
       range = it->second;
     }
     std::uint64_t b = 0, e = 0;
-    if (ec || !media_share::parse_range(range, size, k_max_chunk, &b, &e)) {
+    if (!media_share::parse_range(range, size, k_max_chunk, &b, &e)) {
       SimpleWeb::CaseInsensitiveMultimap h;
       h.emplace("Content-Range", "bytes */" + std::to_string(size));
       response->write(SimpleWeb::StatusCode::client_error_range_not_satisfiable, h);
       return;
     }
-    std::ifstream in(p, std::ios::binary);
     std::string buf(e - b + 1, '\0');
-    in.seekg((std::streamoff) b);
-    in.read(buf.data(), (std::streamsize) buf.size());
-    if ((std::uint64_t) in.gcount() != buf.size()) {
+    std::size_t got = 0;
+    if (!media_share::read_file(file, b, buf.data(), buf.size(), &got) || got != buf.size()) {
       response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
       return;
     }
@@ -4007,7 +4006,7 @@ namespace nvhttp {
       BOOST_LOG(info) << "[VIPLE-MEDIA] serving root="sv << root << " size="sv << size;
     }
     SimpleWeb::CaseInsensitiveMultimap h;
-    h.emplace("Content-Type", media_share::content_type(p));
+    h.emplace("Content-Type", media_share::content_type(file.path));
     h.emplace("Accept-Ranges", "bytes");
     h.emplace("Content-Range", "bytes " + std::to_string(b) + "-" + std::to_string(e) + "/" + std::to_string(size));
     response->write(SimpleWeb::StatusCode::success_partial_content, buf, h);

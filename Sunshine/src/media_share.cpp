@@ -13,6 +13,7 @@
 #include <cstring>
 #include <chrono>
 #include <exception>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -107,6 +108,10 @@ namespace media_share {
     }
 
   }  // namespace
+
+  // 定義在下面；讓前面同步的列目錄／讀檔也能用同一套錯誤字串與根查詢。
+  at::env_t job_env(std::uint64_t id, bool honor_cancel, bool count_progress);
+  bool load_root(int index, root_t *out);
 
   fs::path default_dir() {
 #ifdef _WIN32
@@ -272,6 +277,59 @@ namespace media_share {
   }
 #endif
 
+#ifdef _WIN32
+  namespace {
+    // MinGW 的 fs::canonical／weakly_canonical 不解析 junction（2026-12-22 實測）：分享資料夾裡指到外面的 junction 會被當成
+    // 還在裡面。改問系統「開到的到底是哪一個」。用裝置路徑（\\Device\\…），沒有磁碟機代號的磁碟區也拿得到。
+    bool final_path(const fs::path &p, DWORD name_flag, std::wstring *out) {
+      const HANDLE h = CreateFileW(p.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        return false;
+      }
+      std::wstring buf(1024, L'\0');
+      DWORD n = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()), VOLUME_NAME_NT | name_flag);
+      if (n >= buf.size()) {
+        buf.resize(n + 1);
+        n = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()), VOLUME_NAME_NT | name_flag);
+      }
+      CloseHandle(h);
+      if (n == 0 || n >= buf.size()) {
+        return false;
+      }
+      buf.resize(n);
+      while (!buf.empty() && buf.back() == L'\\') {
+        buf.pop_back();
+      }
+      *out = std::move(buf);
+      return true;
+    }
+
+    // p 真正的位置在 base 底下：*out＝base 加上解析過連結的相對路徑。不在底下或查不到都回 false（查不到就不給讀）。
+    bool real_path_under(const fs::path &base, const fs::path &p, fs::path *out) {
+      // 有些網路磁碟拿不到正規化名稱，兩邊一起改用開檔時的名稱再試一次
+      for (const DWORD flag : {static_cast<DWORD>(FILE_NAME_NORMALIZED), static_cast<DWORD>(FILE_NAME_OPENED)}) {
+        std::wstring b, t;
+        if (!final_path(base, flag, &b) || !final_path(p, flag, &t)) {
+          continue;
+        }
+        if (t.size() < b.size() || CompareStringOrdinal(t.data(), static_cast<int>(b.size()), b.data(), static_cast<int>(b.size()), TRUE) != CSTR_EQUAL) {
+          return false;
+        }
+        if (t.size() == b.size()) {
+          *out = base;
+          return true;
+        }
+        if (t[b.size()] != L'\\') {
+          return false;
+        }
+        *out = base / fs::path(t.substr(b.size() + 1));
+        return true;
+      }
+      return false;
+    }
+  }  // namespace
+#endif
+
   bool resolve(int root, const std::string &relative, fs::path *out, std::string *error) {
     if (!safe_relative(relative)) {
       *error = "bad path";
@@ -291,59 +349,131 @@ namespace media_share {
         *error = "not found";
         return false;
       }
+#ifdef _WIN32
+      if (!real_path_under(r.path, p, out)) {
+        *error = "path outside the shared folder";
+        return false;
+      }
+#else
       *out = p;
+#endif
       return true;
     }
     *error = "unknown folder";
     return false;
   }
 
+  namespace {
+    // resolved 是 resolve() 正規化過的目標路徑（已在分享根裡）；從 base 逐層不跟隨連結開到那個目錄。
+    bool open_dir_at(const fs::path &base, const fs::path &resolved, at::dir_ptr *out, std::string *error, const at::env_t &env) {
+      const char *const changed = "failed: path changed";
+      std::vector<at::name_t> parts;
+      if (!at::split_under(base, resolved, &parts)) {
+        *error = "path outside the shared folder";
+        return false;
+      }
+      if (parts.empty()) {
+        auto h = std::make_shared<at::handle_t>();
+        if (auto e = at::open_base(base, h.get(), env); !e.empty()) {
+          *error = e;
+          return false;
+        }
+        *out = std::move(h);
+        return true;
+      }
+      at::dir_ptr parent;
+      if (auto e = at::open_chain(base, parts, parts.size() - 1, &parent, changed, env); !e.empty()) {
+        *error = e;
+        return false;
+      }
+      at::item_t item;
+      if (auto e = at::probe(*parent, parts.back(), at::mode_e::stat, &item, changed, env); !e.empty()) {
+        *error = e;
+        return false;
+      }
+      if (item.kind == at::kind_e::missing) {
+        *error = "not found";
+        return false;
+      }
+      if (item.kind != at::kind_e::dir) {
+        *error = "not a folder";
+        return false;
+      }
+      *out = std::make_shared<at::handle_t>(std::move(item.h));
+      return true;
+    }
+  }  // namespace
+
   bool list(int root, const std::string &relative, std::vector<entry_t> *out, std::string *error) {
     fs::path dir;
     if (!resolve(root, relative, &dir, error)) {
       return false;
     }
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec)) {
-      *error = "not a folder";
+    root_t r;
+    if (!load_root(root, &r)) {
+      *error = "unknown folder";
+      return false;
+    }
+    // §REVIEW-1213 H6/T60：列目錄本身用持有的目錄 handle，不再拿 resolve 的路徑重開；目錄在檢查後被換成連結也穿不出去。
+    const auto env = job_env(0, false, false);
+    at::dir_ptr dh;
+    if (!open_dir_at(r.path, dir, &dh, error, env)) {
+      return false;
+    }
+    std::vector<at::name_t> names;
+    if (auto e = at::list(*dh, &names, env); !e.empty()) {
+      *error = e;
       return false;
     }
     std::vector<entry_t> dirs, files;
-    for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-      const auto name = to_utf8(it->path().filename());
+    for (const auto &native_name : names) {
+      const auto name = to_utf8(fs::path(native_name));
       if (name.empty() || name[0] == '.' || name[0] == '$') {
         continue;  // 隱藏檔、Windows 的系統資料夾（$RECYCLE.BIN）
       }
+      at::item_t item;
+      const auto pe = at::probe(*dh, native_name, at::mode_e::stat, &item, "failed: path changed", env);
+      if (!pe.empty() || item.kind == at::kind_e::missing) {
+        continue;  // 剛被刪、權限等：跟舊的 directory_entry 讀取失敗一樣略過這個項目
+      }
 #ifdef _WIN32
       // 隱藏或系統屬性的（System Volume Information、Documents and Settings 這類連結、pagefile 等）不列
-      const DWORD attrs = GetFileAttributesW(it->path().c_str());
-      if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM))) {
+      if (item.attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) {
         continue;
       }
 #endif
-      std::error_code ec2;
-      const auto st = it->status(ec2);
-      if (ec2) {
-        continue;
-      }
-      std::int64_t mtime = 0;
-      const auto ft = it->last_write_time(ec2);
-      if (!ec2) {
-        // file_clock 的起點各平台不同（MSVC 是 1601 年）：換成 system_clock 再取秒數
-        const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(ft);
-        mtime = std::chrono::duration_cast<std::chrono::seconds>(sys.time_since_epoch()).count();
-      }
-      if (fs::is_directory(st)) {
-        dirs.push_back({name, true, 0, mtime});
-      } else if (fs::is_regular_file(st) && is_video(it->path())) {
-        // §REVIEW-1215 R004：file_size 失敗時回傳 uintmax_t(-1)，不能當成大小送給 client；解不出來就跳過（剛被刪、權限等）
-        std::error_code size_ec;
-        const auto size = it->file_size(size_ec);
-        if (size_ec) {
-          BOOST_LOG(debug) << "[VIPLE-MEDIA] list: cannot read size of one entry, skipped"sv;
+      if (item.kind == at::kind_e::dir) {
+        dirs.push_back({name, true, 0, item.mtime});
+      } else if (item.kind == at::kind_e::file) {
+        if (is_video(fs::path(native_name))) {
+          files.push_back({name, false, item.size, item.mtime});
+        }
+      } else if (item.kind == at::kind_e::link) {
+        // 舊行為：列目錄時項目是連結就顯示目標的型別（連結能不能讀由 resolve 決定，不因這裡改變）
+        const fs::path child = dir / fs::path(native_name);
+        std::error_code ec2;
+        const auto st = fs::status(child, ec2);
+        if (ec2) {
           continue;
         }
-        files.push_back({name, false, (std::uint64_t) size, mtime});
+        std::int64_t mtime = 0;
+        const auto ft = fs::last_write_time(child, ec2);
+        if (!ec2) {
+          const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(ft);
+          mtime = std::chrono::duration_cast<std::chrono::seconds>(sys.time_since_epoch()).count();
+        }
+        if (fs::is_directory(st)) {
+          dirs.push_back({name, true, 0, mtime});
+        } else if (fs::is_regular_file(st) && is_video(fs::path(native_name))) {
+          // §REVIEW-1215 R004：file_size 失敗時回傳 uintmax_t(-1)，不能當成大小送給 client；解不出來就跳過（剛被刪、權限等）
+          std::error_code size_ec;
+          const auto size = fs::file_size(child, size_ec);
+          if (size_ec) {
+            BOOST_LOG(debug) << "[VIPLE-MEDIA] list: cannot read size of one entry, skipped"sv;
+            continue;
+          }
+          files.push_back({name, false, (std::uint64_t) size, mtime});
+        }
       }
     }
     auto by_name = [](const entry_t &a, const entry_t &b) {
@@ -518,32 +648,6 @@ namespace media_share {
     return failed_ec(std::error_code(err, std::generic_category()));
   }
 
-  // §MEDIA-FILEOPS：Linux 的 bind mount 不是符號連結，directory_iterator 會走進去，可能離開分享資料夾。
-  // 跟走訪起點不同的 st_dev 就不展開。查不到裝置時當成不安全。
-  enum class mount_e { same, foreign, error };
-
-  std::string capture_device(const fs::path &p, dev_t *out, bool *have) {
-    struct stat st {};
-    if (::lstat(p.c_str(), &st) != 0) {
-      *have = false;
-      if (errno == ENOENT) {
-        return {};
-      }
-      return failed_errno(errno);
-    }
-    *out = st.st_dev;
-    *have = true;
-    return {};
-  }
-
-  mount_e mount_relation(const fs::path &p, dev_t dev, std::string *err) {
-    struct stat st {};
-    if (::lstat(p.c_str(), &st) != 0) {
-      *err = errno == ENOENT ? std::string("not found") : failed_errno(errno);
-      return mount_e::error;
-    }
-    return st.st_dev == dev ? mount_e::same : mount_e::foreign;
-  }
 #endif
 
   // 目的資料夾是來源資料夾自己或它的子資料夾。兩者都要是已經正規化的路徑。
@@ -714,37 +818,6 @@ namespace media_share {
 #endif
   }
 
-  bool path_missing_or_error(const kind_t &k, std::string *err, bool missing_is_error) {
-    if (k.type == kind_e::error) {
-      *err = k.error.empty() ? "failed: unknown error" : k.error;
-      return true;
-    }
-    if (k.type == kind_e::missing && missing_is_error) {
-      *err = "not found";
-      return true;
-    }
-    return false;
-  }
-
-  std::string list_children(const fs::path &dir, std::vector<fs::path> *out) {
-    std::error_code ec;
-    fs::directory_iterator it(dir, ec);
-    if (ec) {
-      return failed_ec(ec);
-    }
-    for (const fs::directory_iterator end; it != end; it.increment(ec)) {
-      if (ec) {
-        return failed_ec(ec);
-      }
-      const auto name = it->path().filename();
-      if (name.empty() || name == "." || name == "..") {
-        return "failed: bad child name";
-      }
-      out->push_back(it->path());
-    }
-    return {};
-  }
-
   struct job_slot_t {
     std::uint64_t id = 0;
     std::string state;
@@ -829,176 +902,140 @@ namespace media_share {
     }
   }
 
-  // 走訪時用自己的堆疊。分享資料夾可能被人刻意做得很深，遞迴會把 server 的堆疊撐爆。
-#ifndef _WIN32
-  struct walk_dev_t {
-    dev_t dev = 0;
-    bool have = false;
-  };
-
-  std::string load_walk_dev(const fs::path &p, walk_dev_t *out) {
-    return capture_device(p, &out->dev, &out->have);
-  }
-
-  // 1＝別的裝置（不要走進去），0＝同一個，-1＝錯誤（*err 已寫好）
-  int mount_kind(const fs::path &p, const walk_dev_t &w, std::string *err) {
-    if (!w.have) {
-      *err = "not found";
-      return -1;
-    }
-    const auto rel = mount_relation(p, w.dev, err);
-    if (rel == mount_e::error) {
-      return -1;
-    }
-    return rel == mount_e::foreign ? 1 : 0;
-  }
-#endif
-
-  // *links（可省）＝樹裡被略過的連結數：複製不會帶著它們，跨磁碟區的移動靠它判斷能不能搬。
-  std::string count_bytes(const fs::path &root, std::uint64_t id, std::uint64_t *total, std::uint64_t *links = nullptr) {
+  // §REVIEW-1213 H6/T60：計數也從分享根以持有的目錄 handle 逐層相對開，不跟隨連結；走訪用自己的堆疊與深度上限，
+  // 避免分享資料夾刻意做深時吃光 handle／fd。POSIX 遇到別的裝置（掛載點）照舊略過子項。
+  std::string count_walk(const fs::path &base, const fs::path &root, std::uint64_t id, bool bytes, std::uint64_t *total, std::uint64_t *links) {
     *total = 0;
     if (links) {
       *links = 0;
     }
-#ifndef _WIN32
-    walk_dev_t walk;
-    if (const auto derr = load_walk_dev(root, &walk); !derr.empty()) {
-      return derr;
+    const char *const changed = bytes ? "failed: path changed during copy" : "failed: path changed during delete";
+    const auto env = job_env(id, true, false);
+    const bool is_base = root.lexically_relative(base) == fs::path(".");
+    std::vector<at::name_t> parts;
+    if (!is_base && (!at::split_under(base, root, &parts) || parts.empty())) {
+      return "failed: bad path";
     }
-#endif
-    std::vector<fs::path> stack;
-    stack.push_back(root);
-    while (!stack.empty()) {
-      if (job_cancelled(id)) {
-        return "cancelled";
+    at::item_t top;
+    if (is_base) {
+      if (auto e = at::open_base(base, &top.h, env); !e.empty()) {
+        return e;
       }
-      const fs::path path = std::move(stack.back());
-      stack.pop_back();
-      const auto k = classify(path);
-      std::string err;
-      if (path_missing_or_error(k, &err, true)) {
-        return err;
-      }
-      if (k.type == kind_e::reparse) {
-        if (links) {
-          ++*links;
-        }
-        continue;  // 複製略過連結，大小也不算進去
-      }
-      if (k.type == kind_e::other) {
-        return "failed: unsupported file type";
-      }
-      if (k.type == kind_e::file) {
-        if (*total > std::uint64_t(-1) - k.size) {
-          return "failed: size overflow";
-        }
-        *total += k.size;
-        continue;
-      }
+      top.kind = at::kind_e::dir;
 #ifndef _WIN32
-      {
-        std::string merr;
-        const int mk = mount_kind(path, walk, &merr);
-        if (mk < 0) {
-          return merr;
-        }
-        if (mk > 0) {
-          continue;  // 掛載點：複製略過，跟連結一樣，不把別的檔案系統算進來
-        }
+      struct stat st {};
+      if (::fstat(top.h.fd, &st) != 0) {
+        return failed_errno(errno);
       }
+      top.dev = st.st_dev;
 #endif
-      if (is_reparse_path(path)) {
-        return "failed: path changed during copy";
+    } else {
+      at::dir_ptr parent;
+      if (auto e = at::open_chain(base, parts, parts.size() - 1, &parent, changed, env); !e.empty()) {
+        return e;
       }
-      std::vector<fs::path> kids;
-      err = list_children(path, &kids);
-      if (!err.empty()) {
-        return err;
+      if (auto e = at::probe(*parent, parts.back(), at::mode_e::stat, &top, changed, env); !e.empty()) {
+        return e;
       }
-      if (is_reparse_path(path)) {
-        return "failed: path changed during copy";
-      }
-#ifndef _WIN32
-      {
-        std::string merr;
-        const int mk = mount_kind(path, walk, &merr);
-        if (mk != 0) {
-          return mk < 0 ? merr : std::string("failed: path changed during copy");
-        }
-      }
-#endif
-      for (auto &c : kids) {
-        stack.push_back(std::move(c));
+      if (top.kind == at::kind_e::missing) {
+        return "not found";
       }
     }
-    return {};
-  }
-
-  std::string count_items(const fs::path &root, std::uint64_t id, std::uint64_t *total) {
-    *total = 0;
-#ifndef _WIN32
-    walk_dev_t walk;
-    if (const auto derr = load_walk_dev(root, &walk); !derr.empty()) {
-      return derr;
-    }
-#endif
-    std::vector<fs::path> stack;
-    stack.push_back(root);
-    while (!stack.empty()) {
-      if (job_cancelled(id)) {
-        return "cancelled";
-      }
-      const fs::path path = std::move(stack.back());
-      stack.pop_back();
-      const auto k = classify(path);
-      std::string err;
-      if (path_missing_or_error(k, &err, true)) {
-        return err;
+    auto count_non_dir = [&](const at::item_t &it) -> std::string {
+      if (bytes) {
+        if (it.kind == at::kind_e::link) {
+          if (links) {
+            ++*links;
+          }
+          return {};  // 複製略過連結，大小也不算進去
+        }
+        if (it.kind == at::kind_e::other) {
+          return "failed: unsupported file type";
+        }
+        if (it.kind == at::kind_e::file) {
+          if (*total > std::uint64_t(-1) - it.size) {
+            return "failed: size overflow";
+          }
+          *total += it.size;
+        }
+        return {};
       }
       if (*total == std::uint64_t(-1)) {
         return "failed: size overflow";
       }
       *total += 1;
-      if (k.type != kind_e::dir) {
-        continue;  // 檔案、連結、其他項目都算 1，不往下走
+      return {};
+    };
+    if (auto e = count_non_dir(top); !e.empty()) {
+      return e;
+    }
+    if (top.kind != at::kind_e::dir) {
+      return {};
+    }
+    std::vector<at::name_t> names;
+    if (auto e = at::list(top.h, &names, env); !e.empty()) {
+      return e;
+    }
+#ifndef _WIN32
+    const dev_t walk_dev = top.dev;
+#endif
+    struct frame_t {
+      at::dir_ptr dir;
+      std::vector<at::name_t> kids;
+      std::size_t next = 0;
+      std::size_t depth = 0;
+    };
+    std::vector<frame_t> stack;
+    stack.push_back({std::make_shared<at::handle_t>(std::move(top.h)), std::move(names), 0, 0});
+    while (!stack.empty()) {
+      if (job_cancelled(id)) {
+        return "cancelled";
+      }
+      auto &f = stack.back();
+      if (f.next >= f.kids.size()) {
+        stack.pop_back();
+        continue;
+      }
+      const at::name_t name = std::move(f.kids[f.next++]);
+      at::item_t it;
+      if (auto e = at::probe(*f.dir, name, at::mode_e::stat, &it, changed, env); !e.empty()) {
+        return e;
+      }
+      if (it.kind == at::kind_e::missing) {
+        return "not found";
+      }
+      if (auto e = count_non_dir(it); !e.empty()) {
+        return e;
+      }
+      if (it.kind != at::kind_e::dir) {
+        continue;
       }
 #ifndef _WIN32
-      {
-        std::string merr;
-        const int mk = mount_kind(path, walk, &merr);
-        if (mk < 0) {
-          return merr;
-        }
-        if (mk > 0) {
-          continue;  // 掛載點只算自己，不把別的檔案系統的項目算進來
-        }
+      if (it.dev != walk_dev) {
+        continue;  // 掛載點：不展開子項（舊行為）
       }
 #endif
-      if (is_reparse_path(path)) {
-        return "failed: path changed during delete";
+      const std::size_t child_depth = f.depth + 1;
+      if (child_depth >= at::k_max_depth) {
+        return "failed: folder too deep";
       }
-      std::vector<fs::path> kids;
-      err = list_children(path, &kids);
-      if (!err.empty()) {
-        return err;
+      std::vector<at::name_t> kids;
+      if (auto e = at::list(it.h, &kids, env); !e.empty()) {
+        return e;
       }
-      if (is_reparse_path(path)) {
-        return "failed: path changed during delete";
-      }
-#ifndef _WIN32
-      {
-        std::string merr;
-        const int mk = mount_kind(path, walk, &merr);
-        if (mk != 0) {
-          return mk < 0 ? merr : std::string("failed: path changed during delete");
-        }
-      }
-#endif
-      for (auto &c : kids) {
-        stack.push_back(std::move(c));
-      }
+      auto d = std::make_shared<at::handle_t>(std::move(it.h));
+      stack.push_back({std::move(d), std::move(kids), 0, child_depth});
     }
     return {};
+  }
+
+  // *links（可省）＝樹裡被略過的連結數：複製不會帶著它們，跨磁碟區的移動靠它判斷能不能搬。
+  std::string count_bytes(const fs::path &base, const fs::path &root, std::uint64_t id, std::uint64_t *total, std::uint64_t *links = nullptr) {
+    return count_walk(base, root, id, true, total, links);
+  }
+
+  std::string count_items(const fs::path &base, const fs::path &root, std::uint64_t id, std::uint64_t *total) {
+    return count_walk(base, root, id, false, total, nullptr);
   }
 
   // §REVIEW-1213 H6：遞迴刪除／複製改成以持有的目錄 handle 相對開檔（實作與理由在 media_share_at.h）。
@@ -1026,6 +1063,112 @@ namespace media_share {
       };
     }
     return env;
+  }
+
+  struct file_t::impl_t {
+    at::handle_t h;
+  };
+
+  file_t::file_t() = default;
+  file_t::~file_t() = default;
+  file_t::file_t(file_t &&) noexcept = default;
+  file_t &file_t::operator=(file_t &&) noexcept = default;
+
+  // §REVIEW-1213 H6/T60：resolve() 只當第一道檢查（會把連結正規化到真正的目的路徑，仍拒絕跑出分享根）；
+  // 真正開檔從分享根逐層不跟隨連結開到那個正規化路徑，檢查之後被換成連結就開不到，讀取也只用這個 handle。
+  bool open_file(int root, const std::string &relative, file_t *out, std::string *error) {
+    *out = file_t {};
+    fs::path resolved;
+    if (!resolve(root, relative, &resolved, error)) {
+      return false;
+    }
+    root_t r;
+    if (!load_root(root, &r)) {
+      *error = "unknown folder";
+      return false;
+    }
+    std::vector<at::name_t> parts;
+    if (!at::split_under(r.path, resolved, &parts) || parts.empty()) {
+      *error = "not a file";
+      return false;
+    }
+    const auto env = job_env(0, false, false);
+    const char *const changed = "failed: path changed";
+    at::dir_ptr parent;
+    if (auto e = at::open_chain(r.path, parts, parts.size() - 1, &parent, changed, env); !e.empty()) {
+      *error = e;
+      return false;
+    }
+    at::item_t item;
+    if (auto e = at::probe(*parent, parts.back(), at::mode_e::read, &item, changed, env); !e.empty()) {
+      *error = e;
+      return false;
+    }
+    if (item.kind == at::kind_e::missing) {
+      *error = "not found";
+      return false;
+    }
+#ifdef _WIN32
+    at::reopen_data_reparse(&item);  // 重複資料刪除的檔案帶 reparse 屬性但不是連結，照舊可以讀
+#endif
+    if (item.kind != at::kind_e::file) {
+      *error = "not a file";
+      return false;
+    }
+    auto impl = std::make_unique<file_t::impl_t>();
+    impl->h = std::move(item.h);
+    out->impl = std::move(impl);
+    out->path = std::move(resolved);
+    out->size = item.size;
+    return true;
+  }
+
+  bool read_file(file_t &file, std::uint64_t offset, char *data, std::size_t size, std::size_t *got) {
+    *got = 0;
+    if (!file.impl || !file.impl->h.valid()) {
+      return false;
+    }
+    std::size_t done = 0;
+#ifdef _WIN32
+    if (offset > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+      return false;
+    }
+    LARGE_INTEGER pos {};
+    pos.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(file.impl->h.h, pos, nullptr, FILE_BEGIN)) {
+      return false;
+    }
+    while (done < size) {
+      const DWORD want = static_cast<DWORD>(std::min<std::size_t>(size - done, 1u << 30));
+      DWORD n = 0;
+      if (!ReadFile(file.impl->h.h, data + done, want, &n, nullptr)) {
+        return false;
+      }
+      if (n == 0) {
+        break;
+      }
+      done += n;
+    }
+#else
+    if (offset > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) {
+      return false;
+    }
+    while (done < size) {
+      const ssize_t n = ::pread(file.impl->h.fd, data + done, size - done, static_cast<off_t>(offset + done));
+      if (n < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        return false;
+      }
+      if (n == 0) {
+        break;
+      }
+      done += static_cast<std::size_t>(n);
+    }
+#endif
+    *got = done;
+    return true;
   }
 
   // honor_cancel＝false 用在收尾：取消之後還是要把已經建立的目的項目刪乾淨。
@@ -1199,7 +1342,7 @@ namespace media_share {
     *need_cleanup = false;
     if (op == "delete") {
       std::uint64_t n = 0;
-      auto err = count_items(src, id, &n);
+      auto err = count_items(src_base, src, id, &n);
       if (!err.empty()) {
         return err;
       }
@@ -1213,7 +1356,7 @@ namespace media_share {
     }
     std::uint64_t n = 0;
     std::uint64_t links = 0;
-    auto err = count_bytes(src, id, &n, &links);
+    auto err = count_bytes(src_base, src, id, &n, &links);
     if (!err.empty()) {
       return err;
     }

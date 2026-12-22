@@ -19,8 +19,12 @@
  * - 每層持有兩個 handle，樹太深會吃光行程的 handle／fd 上限（連 socket 都開不了），所以限制深度。
  *
  * 這個標頭不依賴 config／logging，取消、進度、系統錯誤字串都由呼叫端傳進來，單元測試可以單獨編。
- * 仍是路徑式、沒有在這裡處理的：同磁碟區移動的改名（rename_in_place）、count_items／count_bytes、resolve() 與
- * /viple/media/file 的讀檔、mkdir 端點（見審查報告）。
+ * T60：刪除、複製、改名（rename_in_place）、mkdir、計數（count_items／count_bytes）、列目錄（list）與
+ * /viple/media/file 的讀檔都走持有的 handle 相對開檔；resolve() 只留作第一道檢查（會把分享內部的連結正規化到
+ * 真正的目的路徑，開檔端再從分享根不跟隨連結逐層開到那個路徑，所以既有的「連結指向分享內可讀、指向分享外不可讀」
+ * 不變，檢查之後被換成連結也穿不出去）。仍是路徑式、沒有在這裡處理的：resolve() 本身（只當第一道檢查）、列目錄時
+ * 單一連結項目為了維持舊顯示用 fs::status 看目標型別（不讀內容）、檔案操作前的 locate_source／locate_dir／classify
+ * 等檢查、以及交給縮圖／轉檔外部行程用路徑開檔的地方（media_thumb／media_xcode）。
  */
 #pragma once
 
@@ -358,6 +362,7 @@ namespace media_share::at {
     kind_e kind = kind_e::missing;
     handle_t h;
     std::uint64_t size = 0;
+    std::int64_t mtime = 0;  // epoch 秒；拿到才填
 #ifdef _WIN32
     DWORD attrs = 0;
 #else
@@ -368,7 +373,8 @@ namespace media_share::at {
 
   enum class mode_e {
     erase,  // 要刪：Windows 帶 DELETE
-    read,  // 要複製：檔案要讀內容、目錄要列
+    read,  // 要複製／讀檔：檔案要讀內容、目錄要列
+    stat,  // 只查型別、大小、時間（計數、列目錄）；POSIX 的一般檔不開 fd，Windows 不要求讀內容權限
   };
 
   // 開分享根。根是設定檔裡的資料夾（已經 canonical），這一層照常跟隨。
@@ -495,8 +501,8 @@ namespace media_share::at {
   inline std::string probe(const handle_t &dir, const name_t &name, mode_e mode, item_t *out, const char *changed, const env_t &env) {
     *out = item_t {};
 #ifdef _WIN32
-    // 刪除：DELETE＋寫屬性（清唯讀）；複製：讀內容（目錄＝列子項，同一個權限位元）
-    const ACCESS_MASK access = mode == mode_e::erase ? (DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES) : (FILE_READ_DATA | FILE_READ_ATTRIBUTES);
+    // 刪除：DELETE＋寫屬性（清唯讀）；讀取：讀內容（目錄＝列子項，同一個權限位元）；stat：只要屬性
+    const ACCESS_MASK access = mode == mode_e::erase ? (DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES) : mode == mode_e::read ? (FILE_READ_DATA | FILE_READ_ATTRIBUTES) : FILE_READ_ATTRIBUTES;
     unsigned long code = 0;
     auto r = nt_open(dir.h, name, access, k_share_all, nt::k_file_open, 0, 0, &out->h, &code);
     if (r == reason_e::error && mode == mode_e::erase && code == ERROR_ACCESS_DENIED) {
@@ -516,12 +522,27 @@ namespace media_share::at {
     if (!handle_attrs(out->h.h, &out->attrs)) {
       return sys_err(env, GetLastError());
     }
+    FILE_BASIC_INFO basic {};
+    if (GetFileInformationByHandleEx(out->h.h, FileBasicInfo, &basic, sizeof(basic))) {
+      const long long unix100ns = basic.LastWriteTime.QuadPart - 116444736000000000LL;  // FILETIME 起點是 1601 年
+      out->mtime = unix100ns / 10000000LL;
+    }
     if (out->attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
       out->kind = kind_e::link;
       return {};
     }
     if (out->attrs & FILE_ATTRIBUTE_DIRECTORY) {
       out->kind = kind_e::dir;
+      if (mode == mode_e::stat) {
+        // 計數／列目錄要拿這個 handle 當 parent；stat 開的只有讀屬性權限，用同一個 handle 重開自己（不經過路徑）補上列目錄權限
+        handle_t dh;
+        unsigned long c = 0;
+        const auto rr = nt_open(out->h.h, name_t {}, FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES, k_share_all, nt::k_file_open, nt::k_file_directory_file, 0, &dh, &c);
+        if (rr != reason_e::ok) {
+          return rr == reason_e::error ? sys_err(env, c ? c : ERROR_GEN_FAILURE) : std::string(changed);
+        }
+        out->h = std::move(dh);
+      }
       return {};
     }
     if (GetFileType(out->h.h) != FILE_TYPE_DISK) {
@@ -544,6 +565,11 @@ namespace media_share::at {
       return sys_err(env, static_cast<unsigned long>(errno));
     }
     out->dev = st.st_dev;
+#if defined(__APPLE__)
+    out->mtime = static_cast<std::int64_t>(st.st_mtimespec.tv_sec);
+#else
+    out->mtime = static_cast<std::int64_t>(st.st_mtim.tv_sec);
+#endif
     if (S_ISLNK(st.st_mode)) {
       out->kind = kind_e::link;
       return {};
@@ -602,6 +628,34 @@ namespace media_share::at {
     return {};
 #endif
   }
+
+#ifdef _WIN32
+  // 重複資料刪除等檔案也帶 reparse 屬性，但不是連結（標籤沒有 name surrogate 位元），內容由檔案系統的過濾驅動還原，
+  // 要用一般方式開才讀得到。用持有的 handle 重開「自己」（名稱空，不經過路徑），再核對還是同一個檔案。
+  // 回傳 true＝已換成可以讀內容的 handle，item 改成一般檔案；真正的連結（symlink、junction）一律不動、回 false。
+  inline bool reopen_data_reparse(item_t *item) {
+    if (item->kind != kind_e::link || (item->attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+      return false;
+    }
+    FILE_ATTRIBUTE_TAG_INFO tag {};
+    if (!GetFileInformationByHandleEx(item->h.h, FileAttributeTagInfo, &tag, sizeof(tag)) || tag.ReparseTag == 0 || IsReparseTagNameSurrogate(tag.ReparseTag)) {
+      return false;
+    }
+    handle_t h(ReOpenFile(item->h.h, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, k_share_all, 0));
+    BY_HANDLE_FILE_INFORMATION a {}, b {};
+    if (!h.valid() || !GetFileInformationByHandle(item->h.h, &a) || !GetFileInformationByHandle(h.h, &b)) {
+      return false;
+    }
+    LARGE_INTEGER sz {};
+    if (a.dwVolumeSerialNumber != b.dwVolumeSerialNumber || a.nFileIndexHigh != b.nFileIndexHigh || a.nFileIndexLow != b.nFileIndexLow || !GetFileSizeEx(h.h, &sz)) {
+      return false;
+    }
+    item->h = std::move(h);
+    item->kind = kind_e::file;
+    item->size = static_cast<std::uint64_t>(sz.QuadPart);
+    return true;
+  }
+#endif
 
   // 用持有的目錄 handle 列子項（不含 . 與 ..）。
   inline std::string list(const handle_t &dir, std::vector<name_t> *out, const env_t &env) {
