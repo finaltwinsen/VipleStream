@@ -37,18 +37,22 @@
 
 - **主機升到 FFmpeg 9** — client 與頭盔已升（2.1.113），主機兩個平台固定 n8.1.2。要連 NVENC 13.1 的結構一起改；主機那份沒有編進有弱點的部分，不急。
 - **外部 Linux 主機一直判定主機供幀不足（SERVER_LIMITED）** — 推測是事件驅動擷取不補重複幀。交付／實取張數的統計已經有了（`[VIPLE-PORTAL-CAP]`，2.1.14 起），等那台主機更新到含它的版本後看匿名 log。
+- **VR 麥克風延遲每分鐘多約 2.5 ms** — 頭盔與主機的音訊時脈有微小差異，緩衝只進不收，超過 200 ms 才一次砍回 60 ms（`vr_mic_win.cpp`）。要改成慢慢收斂到目標值；20 分鐘的場次會從 60 ms 長到約 110 ms。Linux 那份也要看。
 
 ### 連線（moonlight-common-c、MP-QUIC、中繼）
 
 - **picoquic fork 分開計數純 ACK 逾時** — 現在由 client 在 prepare 前後數待確認清單（`QuicAckOnlyWatch.h`）。下次要動 fork 並重建 Android 程式庫時，改由 picoquic 直接提供；
   server 端 §Q-STICKY-ESCAPE 用同一組含純 ACK 的計數，屆時一起改。
 - **中繼（relay）剩餘項目（§REVIEW-1213 批次 A）** — 舊版 client 沒宣告隧道識別碼，仍走寬鬆規則；任一端是舊版時 UDP 隧道仍用兩端共用的 token。等舊版淘汰後再關。
+- **中繼走 WebSocket 時降碼率的 log 印錯數字** — 由「ping 超過 60 ms 沒回來」觸發時，`cut-delay` 印的是上一次的 RTT（變成 `rtt 0+0 ms`）。補印等待中的時間（`relay_tunnel_rate.h`）。
 - **`/launch` 立刻回 UnknownNetworkError（LD-020 的另一種模式）** — 原因未定，錯誤行已加 `[VIPLE-HTTP] httpStatus／encrypted／detail`；等 log 帶回這些欄位後才能修。
 
 ### Qt client（Windows／Linux／頭盔）
 
 - **頭盔 SteamVR 合成器偶爾被看門狗中止** — VipleStream 結束的同時合成器跟著中止、SteamVR 重啟（12-20～12-21 共 7 次，之後沒再出現）。有 log 的那次卡在 `InitCVPOpticalFlow` 6.4 秒，面板一直是 144 Hz，所以不是換更新率造成的，原因未明。再出現時當天拉 `vrcompositor*.txt`（會輪替）與 client log，對出卡住那一刻我們在做什麼。
 - **單顯卡補幀：細線斷續** — 傾印看到球網上緣與桌面中線有斷續。傾印時頭盔不走「直接使用主機向量」的路徑，要先確認正式路徑是否也有。
+- **切到半速補幀時第一次建畫面緩衝失敗、漏約 5 張** — `xrCreateSwapchain=-10`，下一張就成功；推測舊的四組還沒銷毀就建新的，撞到數量上限（`xrvideo.cpp` 的 `reapRetired()`）。log 也會誤寫成「沒有可用的格式」。
+- **`[VIPLE-SRV-VER]` 把 Linux 主機寫成 `platform=windows`** — 用「有 PCVR 就是 Windows」推，Linux 主機現在也有 PCVR。只影響看 log（`session.cpp`）。
 - **音訊佇列卡住時自救（LD-038／LD-007）** — 沒做，等新狀態的外部資料。
 - **VR 啟動時間剩下能省的** — 點遊戲到能玩約 10 秒，主要是主機起遊戲 6.4～7 秒（Steam 步驟與遊戲自己載入，改不了）。介面與串流改成同一行程還能省約 1 秒，
   但要拿掉子行程隔離，風險高、排後面；解碼器探測跨場快取要做就只存硬解成功的結果。
@@ -117,7 +121,7 @@
   ④收場途中另一台裝置開同一款，舊場次印 `the same title was launched again … not watching`，新的遊戲不被關；⑤桌面開著 SteamVR、沒接頭盔時開場，約 3 秒後 `closed it` 並正常開始；
   別的頭盔真的在用（行程名 `vrcompositor.re`）時立刻回報、SteamVR 不被關。
 - **離開播放器後主機不會一度顯示離線** — 輪詢剛恢復時給寬限。驗：頭盔看完影片退出，主機清單不可閃一下離線。
-- **外網 VR 碼率爬回來（§VR-ABR-WAN-CLIMB）** — 頭盔經 VPN 跑桌球、雙卡 144 Hz 5 分鐘以上，主機 log 要有 `ramp reason=hitch-try`、`hitch try passed`，碼率回到線路容量附近。
+- **外網 VR 碼率爬回來（§VR-ABR-WAN-CLIMB）** — 持續丟包時會自己往上爬。差：補包次數擋住回升時往上試的那一段，主機 log 要有 `ramp reason=hitch-try`、`hitch try passed`（要丟包少但補包頻繁的線路）。
 - **影片播放器緩衝與說明（§VR-PLAYER-BUF）** — 連線比影片慢時存夠再播，音軌缺口補靜音。頭盔經外網播 12 Mbps 以上的片（含 180°／360°），看畫面下緣的說明、跳轉照舊快、音軌有缺口的檔影音一致。
 - **外網走 Tailscale 中繼時自動打洞回直連（§TS-ALWAYS）** — 沒有串流、只開著主機清單或看影片時掉到中繼，看會不會自己回到直連。打不通的線路本來就只能走中繼。
 
