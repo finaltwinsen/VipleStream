@@ -306,12 +306,21 @@ namespace vr::multilink {
     uint64_t tx0 = 0;
     uint32_t rx0 = 0;
     int64_t t0 = 0;
+    uint32_t c0 = 0;  ///< 上一次結算那個 PING 的 client 時戳（µs，低 32 bit）
     bool init = false;
     int pct = -1;
 
-    void on_ping(uint64_t tx_pkts, uint32_t client_rx_pkts, int64_t now_ns) {
+    /**
+     * @param client_us PING 標頭的 client 時戳（µs）；0＝不知道，不校正
+     *
+     * §VR-UPLINK-DELAY（2026-12-22）：收到數是 client 送出 PING 那一刻的，送出數是 PING 到 host 這一刻的。上行突然慢 250 ms
+     * 時，這一秒的收到數只涵蓋 client 的 0.75 秒，送達率變成 79%，影像其實全到了（回歸案例 V-2 就這樣被砍了三次碼率）。
+     * 所以送出數按「client 經過的時間 ÷ host 經過的時間」縮放，兩邊比同樣長的一段。影像真的沒到時 client 的時間照走，照樣看得出來。
+     */
+    void on_ping(uint64_t tx_pkts, uint32_t client_rx_pkts, int64_t now_ns, uint32_t client_us = 0) {
       if (!init) {
         init = true;
+        c0 = client_us;
         tx0 = tx_pkts;
         rx0 = client_rx_pkts;
         t0 = now_ns;
@@ -320,7 +329,15 @@ namespace vr::multilink {
       if (now_ns - t0 < 1'000'000'000) {
         return;
       }
-      const uint64_t dtx = tx_pkts - tx0;
+      uint64_t dtx = tx_pkts - tx0;
+      if (client_us != 0 && c0 != 0) {
+        const double ratio = (double) (int32_t) (client_us - c0) * 1000.0 / (double) (now_ns - t0);
+        // 差太多＝PING 亂序、client 換了時鐘或睡過：這一次不校正
+        if (ratio >= 0.2 && ratio <= 5.0) {
+          dtx = (uint64_t) ((double) dtx * ratio);
+        }
+      }
+      c0 = client_us;
       // §REVIEW-1215 R027：不修——client 重建影像管線讓 rxPkts 歸零時這一秒會算成 100%；判重置的容許量沒有實測依據，
       // 定太小會把補包多收的封包當成重置（送達率變成不知道），要兩端實測才能動。recover_gate_t 的 drx 同理。
       const uint32_t drx = client_rx_pkts - rx0;  // 32 bit 繞回也正確
@@ -328,6 +345,60 @@ namespace vr::multilink {
       tx0 = tx_pkts;
       rx0 = client_rx_pkts;
       t0 = now_ns;
+    }
+  };
+
+  /**
+   * @brief §VR-UPLINK-DELAY（2026-12-22）：一條連線的上行比平常慢多少，以及往返時間扣掉這一段之後（＝影像方向那一半）是多少。
+   *        PING 帶 client 的單調時戳，(host 收到的時刻 − client 時戳) 比這條連線看過的最低值多出來的就是上行排隊／延遲，不需要對時。
+   *        「上行塞車」不是降影像碼率的理由：往返時間直接拿去判斷會誤砍。只在 hub 的接收執行緒呼叫。
+   */
+  struct uplink_delay_t {
+    /// 最低值每秒往上放這麼多：吸收兩邊時鐘的漂移（100 ppm），又不會在上行持續塞幾分鐘時把它當成平常
+    static constexpr double kFloorLeakMsPerS = 0.1;
+    /// 多出來的量保留這麼久：PING 帶的往返時間是前一個 PONG 量的，上行剛恢復時還會報幾百毫秒的舊值
+    static constexpr int64_t kHoldNs = 1'500'000'000;
+    static constexpr double kResetMs = 5000.0;  ///< 多出這麼多＝client 的時鐘停過（休眠），重新開始
+
+    bool init = false;
+    uint32_t ref = 0;
+    double floor_ms = 0.0;
+    int64_t last_ns = 0;
+    double hold_ms = 0.0;
+    int64_t hold_at_ns = 0;
+    double rtt_floor_ms = -1.0;
+
+    void on_ping(uint32_t client_us, int64_t now_ns) {
+      const uint32_t diff = (uint32_t) (now_ns / 1000) - client_us;
+      const double rel_ms = init ? (double) (int32_t) (diff - ref) / 1000.0 : 0.0;
+      if (!init || rel_ms - floor_ms > kResetMs) {
+        *this = uplink_delay_t {};
+        init = true;
+        ref = diff;
+        last_ns = now_ns;
+        return;
+      }
+      floor_ms = std::min(rel_ms, floor_ms + kFloorLeakMsPerS * (double) std::max<int64_t>(0, now_ns - last_ns) / 1e9);
+      last_ns = now_ns;
+      const double ex = rel_ms - floor_ms;
+      if (ex >= hold_ms || now_ns - hold_at_ns > kHoldNs) {
+        hold_ms = ex;
+        hold_at_ns = now_ns;
+      }
+    }
+
+    double excess_ms() const { return hold_ms; }
+
+    /// 往返時間（0.1 ms；−1＝不知道）扣掉上行多出來的部分，但不低於這條連線看過的最低往返時間——還沒反映上行延遲的舊值不可以扣成 0
+    int down_rtt_ms10(int rtt_ms10) {
+      if (rtt_ms10 < 0) {
+        return -1;
+      }
+      const double rtt = rtt_ms10 / 10.0;
+      if (rtt_floor_ms < 0.0 || rtt < rtt_floor_ms) {
+        rtt_floor_ms = rtt;
+      }
+      return (int) (std::max(rtt_floor_ms, rtt - hold_ms) * 10.0 + 0.5);
     }
   };
 

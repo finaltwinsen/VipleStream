@@ -940,6 +940,76 @@ TEST(VrMultilinkDelivery, ClientCounterWrapAndOvershoot) {
   EXPECT_EQ(d.pct, 100);
 }
 
+// ── §VR-UPLINK-DELAY：上行變慢不可以看成影像沒送到、往返變長 ──────────────
+
+TEST(VrMultilinkDelivery, UplinkDelayIsNotMistakenForLostVideo) {
+  // 每 250 ms 一個 PING、每秒 10000 包全部送達；第 3 秒起上行慢 250 ms，第 6 秒恢復
+  for (const bool stamped : {true, false}) {
+    ml::delivery_t d;
+    int lowest = 100;
+    for (int k = 0; k < 40; ++k) {
+      const int64_t sent_ms = 1000 + k * 250;
+      const int64_t late = sent_ms >= 4000 && sent_ms < 7000 ? 250 : 0;
+      const int64_t at_ms = sent_ms + late;
+      d.on_ping((uint64_t) at_ms * 10, (uint32_t) (sent_ms * 10), at_ms * 1'000'000, stamped ? (uint32_t) (sent_ms * 1000 + 777) : 0);
+      if (d.pct >= 0) {
+        lowest = std::min(lowest, d.pct);
+      }
+    }
+    if (stamped) {
+      EXPECT_GE(lowest, 98);
+    } else {
+      EXPECT_LE(lowest, 82) << "沒有時戳時維持原本的算法";
+    }
+  }
+}
+
+TEST(VrMultilinkDelivery, RealLossIsStillSeenWithTimestamps) {
+  ml::delivery_t d;
+  d.on_ping(0, 0, 1'000'000'000, 5'000'000);
+  d.on_ping(10000, 7000, 2'000'000'000, 6'000'000);
+  EXPECT_EQ(d.pct, 70);
+}
+
+TEST(VrMultilinkUplinkDelay, SplitsTheRoundTrip) {
+  ml::uplink_delay_t u;
+  const uint32_t c0 = 0xFFFFFF00u;  // client 時戳馬上繞回
+  int64_t ms = 0;
+  auto ping = [&](int late_ms, int rtt_ms10) {
+    ms += 250;
+    u.on_ping(c0 + (uint32_t) (ms * 1000), (ms + 90'000 + late_ms) * 1'000'000);
+    return u.down_rtt_ms10(rtt_ms10);
+  };
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_EQ(ping(1, 20), 20);
+  }
+  // 上行慢 250 ms：先到的 PING 還帶著舊的往返時間，不可以扣到低於平常
+  EXPECT_EQ(ping(251, 20), 20);
+  EXPECT_NEAR(u.excess_ms(), 250.0, 1.0);
+  EXPECT_NEAR(ping(251, 2520), 20, 10);
+  // 塞五分鐘也不會被當成平常
+  for (int i = 0; i < 1200; ++i) {
+    ping(251, 2520);
+  }
+  EXPECT_LT(u.down_rtt_ms10(2520), 400);
+  // 恢復：PING 帶的往返時間還是舊的，這一小段照樣扣
+  EXPECT_LT(ping(1, 2520), 400);
+  for (int i = 0; i < 8; ++i) {
+    ping(1, 20);
+  }
+  // 影像方向塞住：往返照樣看得到
+  EXPECT_GT(ping(1, 3000), 2900);
+  EXPECT_EQ(u.down_rtt_ms10(-1), -1);
+}
+
+TEST(VrMultilinkUplinkDelay, ClientSleepStartsOver) {
+  ml::uplink_delay_t u;
+  u.on_ping(1'000'000, 1'000'000'000);
+  u.on_ping(2'000'000, 62'000'000'000);  // client 的時鐘停了一分鐘
+  EXPECT_EQ(u.excess_ms(), 0.0);
+  EXPECT_EQ(u.down_rtt_ms10(300), 300);
+}
+
 // ── §VR-REPAIR-RTT：server 這一端的三條規則 ─────────────────────────
 
 TEST(VrMultilinkRepairRtt, NackFlagsAreParsed) {

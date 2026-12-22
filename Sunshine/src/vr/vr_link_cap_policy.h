@@ -134,7 +134,8 @@ namespace vr::linkcap {
     bool sending = false;  ///< 這一刻有在送影像
     bool dedicated = false;  ///< client 說這條走頭盔轉接器熱點
     int deliv_pct = -1;  ///< 最近約 1 秒的實際送達率（−1＝不知道）
-    int rtt_ms10 = -1;  ///< client 量的往返時間（0.1 ms；−1＝不知道）
+    int rtt_ms10 = -1;  ///< client 量的往返時間，已扣掉上行比平常慢的部分（§VR-UPLINK-DELAY；0.1 ms；−1＝不知道）
+    int up_ms10 = 0;  ///< §VR-UPLINK-DELAY：上行比平常慢多少（0.1 ms），只給 log
     bool held = false;  ///< hub 目前把這條停送中（§VR-LINKCAP-HOLD）
     uint64_t tx_pkts = 0;  ///< server 在這條連線累計送出的影像封包（停送中算探測送達率用）
     uint32_t rx_pkts = 0;  ///< client 在 PING 回報的累計收到數（低 32 bit）

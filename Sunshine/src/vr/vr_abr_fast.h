@@ -1650,6 +1650,8 @@ namespace vr::abr {
         owd_floor_ms_ = std::min(rel_owd_ms, owd_floor_ms_ + k_fast_owd_floor_leak_ms_per_s * dt_s);
       }
       last_owd_time_ = now;
+      owd_peak_ms_ = std::max(owd_peak_ms_, rel_owd_ms - owd_floor_ms_);
+      ++owd_peak_n_;
       owd_recent_[owd_recent_pos_++ % k_fast_owd_recent_n] = rel_owd_ms;
       const auto prev_state = owd_trend_.state();
       owd_trend_.on_rtt(rel_owd_ms, now);
@@ -1691,6 +1693,15 @@ namespace vr::abr {
           }
         }
       }
+    }
+
+    /// §VR-UPLINK-DELAY：上一次呼叫以來，影像方向的單向延遲最多比最低值高出多少（ms；沒有樣本＝−1），frames＝樣本數。取走即歸零
+    double take_owd_peak_excess_ms(int &frames) {
+      const double ms = owd_peak_n_ > 0 ? std::max(0.0, owd_peak_ms_) : -1.0;
+      frames = owd_peak_n_;
+      owd_peak_ms_ = 0.0;
+      owd_peak_n_ = 0;
+      return ms;
     }
 
     /// §ABR-OWD-STALL：延遲趨勢判過載的這一刻，最近幾張的單向延遲已經回到基準＝無線停頓（一段時間收不到、之後一次全到），
@@ -3914,6 +3925,8 @@ namespace vr::abr {
     double owd_offset_ms_ = 0.0;
     steady::time_point last_owd_time_{};
     double owd_recent_[k_fast_owd_recent_n] = {};
+    double owd_peak_ms_ = 0.0;  ///< §VR-UPLINK-DELAY
+    int owd_peak_n_ = 0;
     std::size_t owd_recent_pos_ = 0;
     int owd_stall_skips_ = 0;
     steady::time_point net_switch_until_ {};

@@ -191,6 +191,9 @@ namespace vr::multilink {
     std::atomic<int64_t> small_since_ns {0};  // 探測到期卻只有太小的批次：從什麼時候開始
     delivery_t deliv;  // 只在 io 執行緒存取
     std::atomic<int> deliv_pct {-1};
+    uplink_delay_t updelay;  ///< §VR-UPLINK-DELAY：只在接收執行緒碰
+    std::atomic<int> up_excess_ms10 {0};  ///< 上行比平常慢多少（0.1 ms）
+    std::atomic<int> down_rtt_ms10 {-1};  ///< 往返時間扣掉上行多出來的部分（0.1 ms；−1＝不知道）
     std::unique_ptr<platf::deinit_t> qos_v;
     std::unique_ptr<platf::deinit_t> qos_a;
     std::atomic<int> fast_probes {(int) kProbeFastCount};  // 還剩幾批用較短的間隔送（剛建立、或剛退回探測時重設）
@@ -912,6 +915,9 @@ namespace vr::multilink {
       L.probe_until_ns.store(0, std::memory_order_relaxed);
       L.small_since_ns.store(0, std::memory_order_relaxed);
       L.deliv = {};
+      L.updelay = {};
+      L.up_excess_ms10.store(0, std::memory_order_relaxed);
+      L.down_rtt_ms10.store(-1, std::memory_order_relaxed);
       L.deliv_pct.store(-1, std::memory_order_relaxed);
       L.gate.reset();
       L.sat.restart();  // tx 已停：這不是 tx 執行緒的資料競爭
@@ -1037,7 +1043,10 @@ namespace vr::multilink {
           L.cl_rx_used.store(ping.rxUsed, std::memory_order_relaxed);
           L.cl_rtt_ms10.store(ping.rttMs10, std::memory_order_relaxed);
           L.cl_burst_mbps.store(ping.burstMbps, std::memory_order_relaxed);
-          L.deliv.on_ping(L.tx_pkts.load(std::memory_order_relaxed), ping.rxPkts, now_ns);
+          L.deliv.on_ping(L.tx_pkts.load(std::memory_order_relaxed), ping.rxPkts, now_ns, hdr.arg);
+          L.updelay.on_ping(hdr.arg, now_ns);
+          L.up_excess_ms10.store((int) std::min(L.updelay.excess_ms() * 10.0, 60'000.0), std::memory_order_relaxed);
+          L.down_rtt_ms10.store(L.updelay.down_rtt_ms10(ping.rttMs10 == VIPLE_VR_LINK_RTT_UNKNOWN ? -1 : (int) ping.rttMs10), std::memory_order_relaxed);
           L.deliv_pct.store(L.deliv.pct, std::memory_order_relaxed);
           if (L.probing.load(std::memory_order_relaxed)) {
             const uint32_t tx_now = (uint32_t) L.tx_pkts.load(std::memory_order_relaxed);
@@ -2763,8 +2772,8 @@ namespace vr::multilink {
       q.shared_radio = impl_->in_radio_group(L);  // §VR-ML-ADAPTER-1214
       q.tx_pkts = L.tx_pkts.load(std::memory_order_relaxed);
       q.rx_pkts = L.cl_rx_pkts.load(std::memory_order_relaxed);
-      const uint16_t rtt = L.cl_rtt_ms10.load(std::memory_order_relaxed);
-      q.rtt_ms10 = rtt == VIPLE_VR_LINK_RTT_UNKNOWN ? -1 : (int) rtt;
+      q.rtt_ms10 = L.down_rtt_ms10.load(std::memory_order_relaxed);
+      q.up_ms10 = L.up_excess_ms10.load(std::memory_order_relaxed);
     }
     return out;
   }

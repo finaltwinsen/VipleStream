@@ -42,6 +42,7 @@ namespace {
     std::vector<std::string> log;
     int fec = 20;
     int applied_fixed = 0;  ///< > 0：控制器停在這個碼率（b3 的 17475），送出量 × 1.3
+    double down_ms = -1.0;  ///< §VR-UPLINK-DELAY：影像方向單向延遲的峰值（每拍 72 幀）；−1＝沒有樣本
     int send_fixed = 0;  ///< > 0：一份送出量固定在這個值（§VR-RADIO-BUDGET-SETTLE-1214：abr_d 開場遊戲還沒起來，送出 1.2 Mbps）
 
     /// §VR-RADIO-BUDGET-SETTLE-1214：預設先跑完開場暫態（k_settle 秒、兩條都好），之後的時序跟加入開場暫態之前一樣
@@ -95,6 +96,8 @@ namespace {
         in.uplink_gap_ms = i % 2 == 0 ? gap_ms : -1;
         in.frame_lost = frame_lost;
         in.loss_pct = 0.0f;
+        in.down_delay_ms = down_ms;
+        in.down_frames = down_ms >= 0.0 ? 72 : 0;
         last = p.update(t, in, links);
         for (const auto &e : last.events) {
           log.push_back(e);
@@ -168,6 +171,42 @@ TEST(VrRadioBudget, Replay0834UplinkGapCutsFastAndRepeatsAfterCooldown) {
   EXPECT_EQ(s.p.cuts(), 2);
   EXPECT_TRUE(s.has("verify: cut undone 80000 -> 160000 kbps: bad seconds did not drop with less on air"));
   EXPECT_TRUE(s.has("all cuts paused for 60 s"));
+}
+
+// §VR-UPLINK-DELAY（回歸案例 V-2）：上行突然慢 250 ms 只留下一個空檔，影像都準時 → 不砍
+TEST(VrRadioBudget, UplinkOnlyGapWithVideoOnTimeDoesNotCut) {
+  sim_t s;
+  s.down_ms = 4.0;
+  s.run(10, both_good());
+  s.step(both_good(), 251);
+  s.run(20, both_good());
+  EXPECT_EQ(s.p.cuts(), 0);
+  // 反覆出現（5 秒裡兩次）＝上行一直被搶，照樣砍，但不算強證據
+  s.step(both_good(), 120);
+  s.step(both_good(), 120);
+  s.run(1, both_good());
+  EXPECT_EQ(s.p.cuts(), 1);
+  EXPECT_FALSE(s.has("(strong)"));
+  EXPECT_TRUE(s.has("video on time"));
+}
+
+TEST(VrRadioBudget, GapWithLateVideoIsStillSevere) {
+  // 整顆無線電停住：空檔那一秒或前一秒的影像也晚到
+  for (const bool before : {false, true}) {
+    sim_t s;
+    s.down_ms = 4.0;
+    s.run(10, both_good());
+    s.down_ms = 240.0;
+    if (before) {
+      s.run(1, both_good());
+      s.down_ms = 4.0;
+    }
+    s.step(both_good(), 251);
+    s.down_ms = 4.0;
+    s.run(1, both_good());
+    EXPECT_EQ(s.p.cuts(), 1) << before;
+    EXPECT_TRUE(s.has("(strong)"));
+  }
 }
 
 TEST(VrRadioBudget, SingleMildSecondDoesNotCutButTwoInFiveDo) {
@@ -284,7 +323,7 @@ TEST(VrRadioBudget, TenSecondLineHasBudgetAndReason) {
   sim_t s;
   s.run(5, both_good());
   s.run(1, both_good(), 90);
-  s.run(6, both_good());
+  s.run(10, both_good());
   EXPECT_TRUE(s.has("10s: budget=112000 perCopy=56000"));
   EXPECT_TRUE(s.has("reason=cut (uplink gap 90 ms)"));
 }
@@ -650,7 +689,7 @@ TEST(VrRadioBudgetEvidence, TenSecondLineShowsTheVerifyState) {
   sim_t s;
   s.run(5, both_good());
   s.run(1, both_good(), 90);
-  s.run(6, both_good());
+  s.run(10, both_good());
   EXPECT_TRUE(s.has("verify=checking("));
   EXPECT_TRUE(s.has("notCut(unbound/paused)=0/0"));
 }
@@ -822,6 +861,42 @@ TEST(VrRadioBudgetSettle, RealCongestionIsCutKeptAndRaisedSlowly) {
   EXPECT_EQ(s.p.restores(), 0);
   EXPECT_GE(s.p.kept(), 2) << "升過頭又壅塞：再砍、再保留";
   EXPECT_LE(s.p.budget_kbps(), 141000);
+}
+
+// §VR-RADIO-BUDGET-CLIMB（回歸案例 V-1b）：30 秒的外來干擾跟送出量無關，連砍到下限；干擾停了之後兩分鐘內要回到原本的預算
+TEST(VrRadioBudgetSettle, OutsideInterferenceThatEndsIsClimbedBackQuickly) {
+  sim_t s;
+  const std::vector<rb::link_in_t> both_bad {radio_link(0, 1, 66, 20), radio_link(1, 2, 67, 30, true)};
+  s.run(22, both_good());  // 先升過一次：第一刀是「加了之後很快又壞」
+  const int before = s.p.budget_kbps();
+  ASSERT_GT(before, rb::k_start_kbps);
+  // 第二刀之後不久干擾停掉
+  for (int i = 0; i < 40 && s.p.cuts() < 2; ++i) {
+    s.run(1, both_bad);
+  }
+  ASSERT_EQ(s.p.cuts(), 2);
+  s.run(20, both_good());
+  ASSERT_EQ(s.p.kept(), 1);
+  EXPECT_EQ(s.p.need_s(), 20);
+  s.run(90, both_good());
+  EXPECT_GE(s.p.budget_kbps(), before);
+  EXPECT_TRUE(s.has("taking back one cut"));
+}
+
+// 收回途中又壞（那一級真的撐不住）：砍一刀就停在下面那一級，不再一刀一刀收回
+TEST(VrRadioBudgetSettle, ClimbStopsAtTheLevelThatIsReallyCongested) {
+  sim_t s;
+  const std::vector<rb::link_in_t> both_bad {radio_link(0, 1, 85, 20), radio_link(1, 2, 86, 30, true)};
+  int worst = 0, bad_s = 0;
+  for (int i = 0; i < 300; ++i) {
+    const bool bad = s.p.budget_kbps() > 100000;  // 兩刀才降得到
+    s.run(1, bad ? both_bad : both_good());
+    bad_s += bad ? 1 : 0;
+    worst = i > 60 ? std::max(worst, s.p.budget_kbps()) : 0;
+  }
+  EXPECT_LE(worst, 120000) << "沒有跳回 160000";
+  EXPECT_LE(bad_s, 60);
+  EXPECT_LE(s.p.budget_kbps(), 120000);
 }
 
 TEST(VrRadioBudgetSettle, RealCongestionWithSteadyNoiseIsStillKept) {

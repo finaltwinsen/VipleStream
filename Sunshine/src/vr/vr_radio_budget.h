@@ -106,6 +106,19 @@
  *      強證據的一串保留＝兩條一起變差／長空檔在降下後消失了（真壅塞：兩條同時掉、砍下去就沒了），確定、照 8% 慢慢升。
  *      回去後 k_quick_fail 內又被砍，那一串保留就是確定的（不再快回，避免在真壅塞上來回試）；而且照舊 need 加倍。
  *
+ * §VR-UPLINK-DELAY（2026-12-22 頭盔回歸 V-2）：頭盔往 host 的方向突然慢 250 ms、影像完全沒事，這裡連砍三刀到一半。
+ *   三個訊號都被上行污染：送達率（回報晚到，79%）、往返時間（+252 ms）、上行空檔（251 ms）。前兩個在來源扣掉
+ *   （vr_multilink_logic.h delivery_t、uplink_delay_t），傳進來的就是影像方向的。上行空檔改成對照逐幀的單向延遲：
+ *   空檔前後的影像都準時到（這一秒與上一秒的峰值 < k_down_ok_ms、樣本夠）＝無線電沒塞住，只算輕微（一次不砍；
+ *   5 秒裡兩次照樣成串），也不當「同一顆無線電」的強證據。單向延遲不知道時照舊當嚴重。
+ *   空檔量到之後多等 k_gap_settle 才結算：蓋住空檔那段的單向延遲跟著上行一起晚到。
+ *
+ * §VR-RADIO-BUDGET-CLIMB（2026-12-22 頭盔回歸 V-1b）：30 秒的外來干擾（兩條各隨機丟 1/3）讓預算連砍三刀到下限，干擾停了之後
+ *   第三刀被判成「有幫助」而確定保留；同一串的每一刀又各讓 need 加倍（20 → 160 s），兩份各約 28 Mbps 要停好幾分鐘。改成：
+ *   1. need 加倍只看一串的第一刀（「加了之後很快又壞」講的是那次加速，不是後面的再砍）；
+ *   2. 砍過兩刀以上才好的一串：前面的刀已經證明「少送也一樣壞」，最後變好多半是干擾自己停了。保留後 need 回到起始值，每滿足一次
+ *      升速條件就收回一刀（÷ k_cut_factor），直到這串開始前的預算；途中再被砍就結束，回到慢慢升。一刀就好的（真壅塞）不變。
+ *
  * 參數理由：
  *   - 起始 160000（每份約 80 Mbps 線上量）：07:13 只走一條 75～90 Mbps 乾淨、08:34:10～20 兩條合計約 170 乾淨；
  *     使用者建議合計約 150～180。下限 80000（每份 40）：再低畫質掉得比只走一條多，交給 radio_dual_t 退回只走一條。
@@ -163,6 +176,10 @@ namespace vr::radiobudget {
   constexpr int k_deliv_mild_pct = 90;
   constexpr int k_deliv_severe_pct = 80;
   constexpr double k_rtt_severe_ms = 100.0;
+  // §VR-UPLINK-DELAY（見檔頭說明）
+  constexpr double k_down_ok_ms = 50.0;  ///< 影像方向的單向延遲峰值低於這裡＝沒塞（同 k_fast_rtt_severe_owd_excess_ms）
+  constexpr int k_down_min_frames = 40;  ///< 至少這麼多幀的樣本才算數（半速 45 fps 時一秒也有）
+  constexpr auto k_gap_settle = std::chrono::milliseconds(200);
   constexpr float k_loss_pct = 1.0f;
   constexpr double k_press_ratio = 0.9;
   constexpr double k_loaded_ratio = 0.7;
@@ -217,6 +234,8 @@ namespace vr::radiobudget {
     int fec_pct = 0;  ///< 目前的 FEC 比例（%）
     bool radio_single = false;  ///< hub 在「同一顆無線電只走一條」
     int uplink_gap_ms = -1;  ///< 上一次呼叫以來 hub 量到的最長上行空檔（−1＝這段沒有量測）
+    double down_delay_ms = -1.0;  ///< §VR-UPLINK-DELAY：上一次呼叫以來影像方向單向延遲的峰值（比最低值多出；−1＝沒有樣本）
+    int down_frames = 0;  ///< 上面那個值的樣本數（幀）
     bool frame_lost = false;  ///< 上一次呼叫以來控制器記到救不回的幀
     float loss_pct = -1.0f;  ///< 這個視窗 client 回報的缺包比例（−1＝沒有量測）
   };
@@ -313,6 +332,11 @@ namespace vr::radiobudget {
         // 這一拍的量測併進目前的視窗（hub_pause 也併：只扛一份時的狀況照樣結算，只是不降）
         win_.had_dual = win_.had_dual || dual;
         win_.gap_ms = std::max(win_.gap_ms, in.uplink_gap_ms);
+        if (in.uplink_gap_ms >= k_gap_mild_ms) {
+          gap_at_ = now;
+        }
+        win_.down_ms = std::max(win_.down_ms, in.down_delay_ms);
+        win_.down_n += in.down_frames;
         win_.frame_lost = win_.frame_lost || in.frame_lost;
         win_.loss_pct = std::max(win_.loss_pct, in.loss_pct);
         for (const auto &l : links) {
@@ -361,13 +385,14 @@ namespace vr::radiobudget {
         if (pressing) {
           win_.press_for += dt;
         }
-        if (now - win_start_ >= k_window) {
+        if (now - win_start_ >= k_window && (gap_at_ == steady::time_point {} || now - gap_at_ >= k_gap_settle)) {
           close_window(now, in, out);
         }
       } else {
         // frozen：這段的量測不算（停送／退回只走一條是別的規則的決定），預算與乾淨時間都不動
         win_ = window_t {};
         win_start_ = now;
+        prev_down_ms_ = -1.0;
       }
       if (need_ > k_raise_base && last_cut_ != steady::time_point {} && now - last_cut_ >= k_backoff_reset) {
         need_ = k_raise_base;
@@ -439,6 +464,8 @@ namespace vr::radiobudget {
   private:
     struct window_t {
       int gap_ms = -1;
+      double down_ms = -1.0;  ///< §VR-UPLINK-DELAY
+      int down_n = 0;
       int deliv_min = -1;
       int deliv_id = 0;
       double rtt_excess = 0.0;
@@ -595,7 +622,13 @@ namespace vr::radiobudget {
       const bool dual_win = win_.had_dual;
       const bool dual_proof_win = dual_win && !win_.graced;
       std::vector<std::string> mild, severe;
-      if (win_.gap_ms >= k_gap_severe_ms) {
+      // §VR-UPLINK-DELAY：hub 每秒才交一次空檔，空檔可能落在上一個視窗，所以兩個視窗的峰值都要低
+      const bool down_ok = win_.down_n >= k_down_min_frames && win_.down_ms >= 0.0 && win_.down_ms < k_down_ok_ms && prev_down_ms_ < k_down_ok_ms;
+      prev_down_ms_ = win_.down_ms;
+      const bool gap_radio = win_.gap_ms >= k_gap_severe_ms && !down_ok;  // 空檔指向無線電塞住（不是只有上行慢）
+      if (win_.gap_ms >= k_gap_severe_ms && down_ok) {
+        mild.push_back(std::format("uplink gap {} ms (video on time: +{:.0f} ms at most)", win_.gap_ms, win_.down_ms));
+      } else if (win_.gap_ms >= k_gap_severe_ms) {
         severe.push_back(std::format("uplink gap {} ms", win_.gap_ms));
       } else if (win_.gap_ms >= k_gap_mild_ms) {
         mild.push_back(std::format("uplink gap {} ms", win_.gap_ms));
@@ -653,7 +686,7 @@ namespace vr::radiobudget {
       }
 
       // §VR-RADIO-BUDGET-SETTLE-1214：這一秒有沒有指向同一顆無線電的訊號（不看綁不綁得住：降後上線量本來就變少）
-      const bool radio_sig = dual_win && ((int) win_.bad_ids.size() >= 2 || win_.gap_ms >= k_gap_severe_ms);
+      const bool radio_sig = dual_win && ((int) win_.bad_ids.size() >= 2 || gap_radio);
       // §VR-RADIO-BUDGET-EVIDENCE-1214：降後的秒（過了 k_verify_settle）記進降後統計
       if (trial_ && now - last_cut_ >= k_verify_settle) {
         if (dual_win) {
@@ -676,7 +709,7 @@ namespace vr::radiobudget {
       }
       const bool bound = load_recent >= (int) (budget_ * k_bind_ratio);
       // 強證據：預算綁得住，而且兩條同一秒一起變差、或上行空檔嚴重（12-14 08:34:58 那種）
-      const bool strong = dual_win && bound && ((int) win_.bad_ids.size() >= 2 || win_.gap_ms >= k_gap_severe_ms);
+      const bool strong = dual_win && bound && ((int) win_.bad_ids.size() >= 2 || gap_radio);
       const int nbad_ids = (int) win_.bad_ids.size();
       win_ = window_t {};
       win_start_ = now;
@@ -711,6 +744,7 @@ namespace vr::radiobudget {
           need_before_ = need_;
           last_cut_before_ = last_cut_;
           chain_strong_ = strong;
+          chain_cuts_ = 1;
           // §VR-RADIO-BUDGET-SETTLE-1214：回到降前預算之後很快又被砍＝那次回去失敗，這一串保留就是確定的（不再快回）
           chain_after_restore_ = restored_at_ != steady::time_point {} && now - restored_at_ < k_quick_fail;
           pre_ = tally_t {};
@@ -782,8 +816,17 @@ namespace vr::radiobudget {
         if (budget_ >= ceiling) {
           return;  // 等兩條都送、頂到上限的好秒補滿
         }
-        budget_ = std::min(ceiling, budget_ + std::max(k_raise_min_kbps, (int) (budget_ * k_raise_frac)));
-        why = std::format("at the cap for {} s with {} bad (up to {} allowed){}", need_s(), nb, allow,
+        int next = budget_ + std::max(k_raise_min_kbps, (int) (budget_ * k_raise_frac));
+        // §VR-RADIO-BUDGET-CLIMB：一次收回一刀，直到這串開始前的預算
+        const bool climbing = climb_to_ > budget_;
+        if (climbing) {
+          next = std::max(std::min(climb_to_, (int) (budget_ / k_cut_factor)), std::min(next, climb_to_));
+        }
+        budget_ = std::min(ceiling, next);
+        if (climb_to_ <= budget_) {
+          climb_to_ = 0;
+        }
+        why = std::format("{}at the cap for {} s with {} bad (up to {} allowed){}", climbing ? "taking back one cut (several cuts in a row had not helped): " : "", need_s(), nb, allow,
                           dual_proof ? std::string() : std::format(" (partly with one link carrying - up to the start budget {})", k_start_kbps));
       }
       last_raise_ = now;
@@ -795,10 +838,10 @@ namespace vr::radiobudget {
     }
 
     /// §VR-RADIO-BUDGET-SETTLE-1214：砍一刀（一串的開頭與驗證的「再砍一刀」共用）
-    void cut_now(steady::time_point now) {
+    void cut_now(steady::time_point now, bool deeper = false) {
       post_dual_ = post_single_ = tally_t {};  // 降後從這一刀算
       budget_ = std::max(k_min_kbps, (int) (budget_ * k_cut_factor));
-      const bool quick = last_raise_ != steady::time_point {} && now - last_raise_ < k_quick_fail;
+      const bool quick = !deeper && last_raise_ != steady::time_point {} && now - last_raise_ < k_quick_fail;
       if (quick) {
         need_ = std::min<steady::duration>(need_ * 2, k_raise_max);
       }
@@ -807,6 +850,7 @@ namespace vr::radiobudget {
       ring_.clear();
       raise_win_.clear();
       probation_ = false;
+      climb_to_ = 0;
     }
 
     /// §VR-RADIO-BUDGET-EVIDENCE-1214／§VR-RADIO-BUDGET-SETTLE-1214（d）：這一串的降後統計 t 算不算「有幫助」
@@ -865,8 +909,13 @@ namespace vr::radiobudget {
         keep_from_ = revert_to_;
         keep_pre_ratio_ = pre_.ratio();
         raise_win_.clear();
+        climb_to_ = chain_strong_ && chain_cuts_ >= 2 ? revert_to_ : 0;
+        if (climb_to_ > 0) {
+          need_ = k_raise_base;
+        }
         out.events.push_back(std::format("verify: cut kept at {} kbps (was {} before the cut) - it helped: {}{}", budget_, revert_to_, cmp,
                                          probation_ ? std::format(" - provisional: only one link was degrading, goes back to {} once this budget is as clean as the raise rule asks", revert_to_) :
+                                         climb_to_ > 0 ? std::format(" - {} cuts before it got better, so the cause may just have gone away: taking back one cut per {} clean s", chain_cuts_, need_s()) :
                                                       chain_strong_ ? std::string(" - final (both links degraded together or the uplink stalled), raising slowly") :
                                                                       std::string(" - final (going back right before failed), raising slowly")));
         return;
@@ -876,7 +925,8 @@ namespace vr::radiobudget {
         // 強證據（兩條一起變差、綁得住的長空檔）而且降了還是很差：量還太大，接著再砍一刀（一串裡的每一刀都先驗證過上一刀）
         const int was = budget_;
         const int was_cap = enc_cap(in);
-        cut_now(now);
+        cut_now(now, true);
+        ++chain_cuts_;
         reason_ = "cut deeper (both links still degrading together)";
         out.events.push_back(std::format("verify: cut to {} kbps not enough - {}: {} - both links were degrading together, cutting deeper {} -> {} kbps on air "
                                          "({} -> {} kbps per copy at fec {}%)",
@@ -964,6 +1014,8 @@ namespace vr::radiobudget {
     std::string reason_ = "start";
     std::string inactive_why_ = "not started";
     steady::time_point last_ {}, win_start_ {}, log_at_ {}, last_cut_ {}, last_raise_ {}, last_dual_ {}, pend_since_ {};
+    steady::time_point gap_at_ {};  ///< §VR-UPLINK-DELAY：最近一次量到上行空檔
+    double prev_down_ms_ = -1.0;  ///< §VR-UPLINK-DELAY：上一個視窗影像方向單向延遲的峰值
     window_t win_ {}, sum_ {};
     int sum_bad_ = 0, sum_windows_ = 0;
     int sum_flips_on_ = 0, sum_flips_off_ = 0;
@@ -986,6 +1038,8 @@ namespace vr::radiobudget {
     std::vector<hist_t> hist_;
     bool trial_ = false;  ///< 降了、還在驗證
     bool chain_strong_ = false;  ///< 這一串裡有強證據的那一刀
+    int chain_cuts_ = 0;  ///< §VR-RADIO-BUDGET-CLIMB：這一串砍了幾刀
+    int climb_to_ = 0;  ///< §VR-RADIO-BUDGET-CLIMB：> 0＝正在一刀一刀收回，收到這個預算為止
     bool suppress_all_ = false;
     int revert_to_ = 0;
     int suppress_level_ = 0;

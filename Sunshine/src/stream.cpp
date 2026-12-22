@@ -5442,6 +5442,7 @@ namespace stream {
             d.dedicated = src_q.dedicated;
             d.deliv_pct = src_q.deliv_pct;
             d.rtt_ms10 = src_q.rtt_ms10;
+            d.up_ms10 = src_q.up_ms10;  // §VR-UPLINK-DELAY
             d.held = src_q.held;
             d.tx_pkts = src_q.tx_pkts;
             d.rx_pkts = src_q.rx_pkts;
@@ -5463,6 +5464,7 @@ namespace stream {
           }
           rb.radio_single = lin.radio_single;
           rb.uplink_gap_ms = session->vrLinks->take_radio_uplink_gap_ms();
+          rb.down_delay_ms = f.take_owd_peak_excess_ms(rb.down_frames);  // §VR-UPLINK-DELAY
           rb.frame_lost = lin.frame_lost;
           rb.loss_pct = lin.loss_pct;
           auto rr = session->video.vrRadioBudget.update(abrNow, rb, std::span<const ::vr::linkcap::link_in_t>(lq.data(), nlq));
@@ -5499,9 +5501,10 @@ namespace stream {
           std::string links;
           for (size_t i = 0; i < nlq; ++i) {
             const auto &l = lq[i];
-            links += std::format(" | L{}{}{}{} deliv={} rtt={}", l.id, l.alive ? "" : " dead", l.sending ? "" : " standby", l.held ? " held" : "",
+            links += std::format(" | L{}{}{}{} deliv={} rtt={}{}", l.id, l.alive ? "" : " dead", l.sending ? "" : " standby", l.held ? " held" : "",
                                  l.deliv_pct < 0 ? std::string("-") : std::format("{}%", l.deliv_pct),
-                                 l.rtt_ms10 < 0 ? std::string("?") : std::format("{:.1f}ms", l.rtt_ms10 / 10.0));
+                                 l.rtt_ms10 < 0 ? std::string("?") : std::format("{:.1f}ms", l.rtt_ms10 / 10.0),
+                                 l.up_ms10 >= 100 ? std::format(" up+{:.0f}ms", l.up_ms10 / 10.0) : std::string());
           }
           BOOST_LOG(info) << "[VIPLE-VR-LINKCAP] " << ev << " -> cap " << linkCapKbps << " kbps (level " << session->video.vrLinkCap.level()
                           << ", counted " << session->video.vrLinkCap.counted() << ", applied " << applied << " kbps, send "

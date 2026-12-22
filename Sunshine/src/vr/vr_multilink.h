@@ -235,7 +235,8 @@ namespace vr::multilink {
       bool sending = false;  ///< 定義同 video_tx_link_t::sending
       bool dedicated = false;
       int deliv_pct = -1;  ///< 最近約 1 秒的實際送達率（−1＝不知道）
-      int rtt_ms10 = -1;  ///< client 量的往返時間（0.1 ms；−1＝不知道）
+      int rtt_ms10 = -1;  ///< client 量的往返時間，扣掉上行比平常慢的部分（§VR-UPLINK-DELAY；0.1 ms；−1＝不知道）
+      int up_ms10 = 0;  ///< §VR-UPLINK-DELAY：上行比平常慢多少（0.1 ms），只給 log
       bool held = false;  ///< §VR-LINKCAP-HOLD：政策停送中
       uint64_t tx_pkts = 0;  ///< 累計送出的影像封包（含探測、補包）
       uint32_t rx_pkts = 0;  ///< client 在 PING 回報的累計收到數（低 32 bit）
