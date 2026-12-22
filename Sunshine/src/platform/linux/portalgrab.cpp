@@ -28,6 +28,7 @@
 #include <spa/pod/builder.h>
 
 // local includes
+#include "src/platform/linux/capture_delay.h"
 #include "cuda.h"
 #include "graphics.h"
 #include "misc.h"
@@ -1545,6 +1546,11 @@ namespace portal {
     }
 #endif
 
+    // §FPS-CHANGE-LINUX：編碼執行緒呼叫，擷取下一次排程就照新的間隔
+    void set_client_frame_rate(int fps) override {
+      delay.set_fps(fps);
+    }
+
     int init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
       // calculate frame interval we should capture at
       framerate = config.framerate;
@@ -1785,7 +1791,7 @@ namespace portal {
         // Advance to (or catch up with) next delay interval
         auto now = std::chrono::steady_clock::now();
         while (next_frame < now) {
-          next_frame += delay;
+          next_frame += delay.get();
         }
 
         if (next_frame > now) {
@@ -1908,7 +1914,7 @@ namespace portal {
     /// §LINUX-VDISP-ASYNC：等背景建立的虛擬螢幕；等待期間每個幀間隔推一次「沒有新畫面」，編碼器就照最低幀率重送黑畫面
     platf::capture_e wait_virtual_display(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb) {
       const auto t0 = std::chrono::steady_clock::now();
-      const auto step = std::clamp<std::chrono::milliseconds>(std::chrono::duration_cast<std::chrono::milliseconds>(delay), 5ms, 100ms);
+      const auto step = std::clamp<std::chrono::milliseconds>(std::chrono::duration_cast<std::chrono::milliseconds>(delay.get()), 5ms, 100ms);
       while (true) {
         const auto st = vpending->wait_for(step);
         if (st == kwin_vdisplay::pending_t::state_e::failed) {
@@ -2207,7 +2213,7 @@ namespace portal {
     std::optional<kwin_vdisplay::session_info_t> vinfo;
     std::shared_ptr<kwin_vdisplay::pending_t> vpending;  ///< §LINUX-VDISP-ASYNC：背景建立中（解構時 cancel）
 #endif
-    std::chrono::nanoseconds delay;
+    platf::capture_delay_t delay;
     // §SRV-CAP-PORTAL：擷取執行緒這一側的計數（只有 capture() 的執行緒讀寫）
     std::uint32_t st_captured = 0;
     std::uint32_t st_redundant = 0;

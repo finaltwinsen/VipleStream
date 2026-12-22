@@ -6025,6 +6025,11 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         // VipleStream v1.4.152 §R2-β-2 + v1.4.153 §R2-γ-5: FRUC ratio passive
         // controller（telemetry 行改 §LOGHYG-NET10 的 10 秒彙總，controller
         // 邏輯照舊每秒跑）.
+        // §FRUC-3X-HOSTFPS：三倍場次中途請主機改過幀率時，收到比例要照新的算
+        if (const int tripleFps = FlatMv::tripleHostFps();
+            tripleFps > 0 && !(m_FrontendRenderer && m_FrontendRenderer->isPassiveFrucMode())) {
+            m_StreamFps = tripleFps;
+        }
         if (m_StreamFps > 0) {
             const double recvRatio = (double)m_ActiveWndVideoStats.receivedFrames / (double)m_StreamFps;
             const double recvPct = recvRatio * 100.0;

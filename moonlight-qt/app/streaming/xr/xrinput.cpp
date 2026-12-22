@@ -1272,6 +1272,7 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
             m_FiltU.reset();
             m_FiltV.reset();
             m_LastFilterNs = nowNs;
+            m_LastScrollTime = displayTime;  // 不更新的話離開控制列的第一格會把停在這裡的時間都算進捲動量
             // §REVIEW-1119：命中控制列就離開，不會走到清鍵盤 hover 的地方，高亮停在上一顆鍵。
             m_KbHover = -1;
             m_KbHit = false;
@@ -1347,6 +1348,7 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
         m_FiltU.reset();  // 回到螢幕時直接跳到命中點
         m_FiltV.reset();
         m_LastFilterNs = nowNs;
+        m_LastScrollTime = displayTime;  // 同上（停在鍵盤上的時間）
         return;
     }
 
@@ -1414,9 +1416,20 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
     }
 
     // ── 捲動：搖桿 Y（上推＝往上捲），命中時才送 ──
-    if (hit && std::fabs(stickY) > kStickDeadzone && dt > 0.0f) {
+    // §VR-SHELL-SMOOTH：時間用兩格顯示時間的差（每格固定），不用執行緒醒來的時間（會抖，捲動的每一步就不一樣大）
+    const float scrollDt = m_LastScrollTime == 0 || displayTime <= m_LastScrollTime
+                               ? dt
+                               : (std::min)(static_cast<float>(displayTime - m_LastScrollTime) / 1e9f, 0.1f);
+    m_LastScrollTime = displayTime;
+    if (hit && std::fabs(stickY) > kStickDeadzone && scrollDt > 0.0f) {
         const float mag = (std::fabs(stickY) - kStickDeadzone) / (1.0f - kStickDeadzone);
-        m_ScrollAccum += (stickY > 0 ? 1.0f : -1.0f) * mag * kScrollUnitsPerSec * dt;
+        const float step = (stickY > 0 ? 1.0f : -1.0f) * mag * kScrollUnitsPerSec * scrollDt;
+        if (m_Sink.scrollExact) {
+            m_StatScrolls++;
+            m_Sink.scrollExact(step);
+            return;
+        }
+        m_ScrollAccum += step;
         const int amount = static_cast<int>(m_ScrollAccum);
         if (amount != 0) {
             m_ScrollAccum -= static_cast<float>(amount);

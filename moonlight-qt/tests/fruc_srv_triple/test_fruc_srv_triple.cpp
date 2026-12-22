@@ -254,6 +254,44 @@ int main()
         CHECK(above == 0 && below == 0);
     }
 
+    // 門檻的分母是主機每張的間隔（40 fps＝25 ms）：小米平板補兩張約 9.2 ms，不該降級
+    {
+        const double down = downgradeThresholdMs(40), up = upgradeThresholdMs(40);
+        CHECK_NEAR(down, 12.5, 1e-6);
+        CHECK_NEAR(up, 4.5, 1e-6);
+        CHECK(2 * 4.6 < down);
+        CHECK(2 * up < down);
+        CHECK(kSrvAutoOffBudgetFrac > kSrvDowngradeBudgetFrac);
+    }
+
+    // 7. HostRatioTracker：降成兩倍請主機送 1/2、升回送 1/3，升回有上限
+    {
+        HostRatioTracker t;
+        t.begin(120, 40, true);
+        CHECK(t.triple);
+        CHECK(t.change(3) == 0);          // 開場就是 1/3，不送
+        CHECK(t.change(2) == 60);
+        CHECK(t.change(2) == 0);          // 重複要求不送
+        CHECK(t.mayReturnToTriple());
+        for (int i = 0; i < kMaxTripleReturns; ++i) {
+            CHECK(t.mayReturnToTriple());
+            CHECK(t.change(3) == 40);
+            CHECK(t.change(2) == 60);
+        }
+        CHECK(!t.mayReturnToTriple());    // 用完就留在兩倍（輸出仍是 120）
+        t.gpuLimited = true;
+        t.begin(120, 40, true);           // 新的一場重新起算
+        CHECK(!t.gpuLimited && t.returns == 0 && t.hostFps == 40);
+        t.begin(120, 60, true);           // 兩倍起算的場次不動作
+        CHECK(!t.triple && t.change(3) == 0 && t.change(2) == 0 && t.hostFps == 60);
+        t.begin(120, 40, false);          // 沒開補幀（40 是使用者自己設的幀率）
+        CHECK(!t.triple && t.change(2) == 0);
+        t.begin(60, 20, true);            // 1/3 低於下限，不會是三倍場次
+        CHECK(!t.triple);
+        t.begin(0, 0, true);
+        CHECK(!t.triple && t.change(2) == 0);
+    }
+
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

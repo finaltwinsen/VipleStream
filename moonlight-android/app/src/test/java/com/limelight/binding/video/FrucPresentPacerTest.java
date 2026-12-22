@@ -189,4 +189,17 @@ public class FrucPresentPacerTest {
         Assert.assertEquals(resetNow + 16_000_000L,
                 pacer.onFrame(resetNow + 16_000_000L, period, 2, false));
     }
+
+    @Test
+    public void presentLeadCoversGpuTimeAndCompositorDeadline() {
+        // Pixel 5：補一張 6 ms、系統要提前 11.5 ms
+        Assert.assertEquals(19_000_000L, FrucPresentPacer.presentLeadNs(6_000_000L, 11_500_000L));
+        // 讀不到或不合理的提前量用預設值
+        Assert.assertEquals(FrucPresentPacer.presentLeadNs(0L, FrucPresentPacer.DEFAULT_DEADLINE_NS),
+                FrucPresentPacer.presentLeadNs(-1L, 0L));
+        Assert.assertEquals(FrucPresentPacer.presentLeadNs(0L, FrucPresentPacer.DEFAULT_DEADLINE_NS),
+                FrucPresentPacer.presentLeadNs(0L, 90_000_000L));
+        // GPU 時間異常大也有上限
+        Assert.assertTrue(FrucPresentPacer.presentLeadNs(500_000_000L, 11_500_000L) <= 30_000_000L);
+    }
 }

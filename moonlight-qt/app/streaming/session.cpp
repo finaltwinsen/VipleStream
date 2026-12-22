@@ -7028,6 +7028,8 @@ bool Session::startConnectionAsync()
     }
     const bool wantRelayPath = hostOnlineViaRelay ||
                                m_Preferences->forceRelayStream;
+    // §FRUC-3X-HOSTFPS：記下這一場 /launch 要的幀率，之後三倍降級／升回才知道要不要請主機改
+    FlatMv::beginHostRatio(m_OriginalFps, m_StreamConfig.fps, m_Preferences->enableFrameInterpolation);
     if (wantRelayPath) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-NAT] Taking relay path (onlineViaRelay=%d forceRelayStream=%d)",
@@ -9266,7 +9268,8 @@ void Session::exec()
                         }
                         hotspotHostAddrs.push_back(m_Computer->activeAddress.address().toStdString());
                     }
-                    m_FrameHotspot.tick(hotspotHaveLinks ? LiVrLinkOnDedicated() : -1, hotspotHostAddrs);  // §FRAME-HOTSPOT-AUTO
+                    const int hotspotLink = hotspotHaveLinks ? LiVrLinkOnDedicated() : -1;
+                    m_FrameHotspot.tick(hotspotLink, hotspotHostAddrs);  // §FRAME-HOTSPOT-AUTO
                     // §HOTSPOT-ADAPT 第 3 步：host 的回報（排在 tick 之後：這一輪剛確認的連線優先於 host 的說法）
                     VIPLE_VR_TLV_HOTSPOT_STATUS hsStatus;
                     uint32_t hsSeq = 0;
@@ -9276,6 +9279,8 @@ void Session::exec()
                     }
                     // 第三輪審查 D12：QUERY 的逾時排在這一輪的回報之後判斷（剛到的 READY 優先）
                     m_FrameHotspot.expireQuery();
+                    // §FRAME-HOTSPOT-LAN-IDLE：同樣排在回報之後（剛到的 JOINED 優先於寬限到期的暫停）
+                    m_FrameHotspot.pauseIfIdle(hotspotLink, hotspotHostAddrs);
                     if (m_FrameHotspot.takeReopen()) {
                         // 問過 host、它現在有閒著的無線介面：這時才開熱點（背景）；開好了下一輪才送熱點資訊
                         std::string ssid, key;
@@ -10265,8 +10270,11 @@ bool Session::readVrHotspotCreds(std::string* ssid, std::string* key)
     }
     const QJsonObject obj = QJsonDocument::fromJson(raw).object();
     wipeQByteArray(raw);
-    // 自動開只認 6 GHz 的那一種（指令格式固定是 hbs6）
-    if (!obj.value(QStringLiteral("band")).toString().contains(QStringLiteral("6G"), Qt::CaseInsensitive)) {
+    // 自動開只認 6 GHz 的那一種。§HOTSPOT-5G-FALLBACK：我們自己把熱點開成 5 GHz（scs）之後，這個檔的 band 會停在 5GHz，
+    // SSID 與金鑰沒有變，照樣能用
+    const QString band = obj.value(QStringLiteral("band")).toString();
+    if (!band.contains(QStringLiteral("6G"), Qt::CaseInsensitive) &&
+            !(band.contains(QStringLiteral("5G"), Qt::CaseInsensitive) && FrameHotspot::usedFiveGHz())) {
         return false;
     }
     *ssid = obj.value(QStringLiteral("ssid")).toString().toStdString();
@@ -10371,7 +10379,15 @@ void Session::checkAndSendVrHotspotInfo()
     } else {
         info.band = VIPLE_VR_HOTSPOT_BAND_6GHZ;
     }
-    s_VrStatus.hotspotBand = bandStr.isEmpty() ? 0 : info.band;  // §VR-HUD：沒寫頻段時上面是用猜的，面板不猜
+    // §HOTSPOT-5G-FALLBACK：熱點是這個 client 開的（或剛切成 5 GHz 的）時以它為準（hotspot.json 晚幾秒才更新）；hotspot.json 的 band
+    // 只看 create 的模式，家用 Wi-Fi 在 6 GHz 時熱點其實開在 5 GHz，也在這裡照實際頻率更正
+    int apBand = 0, apAuth = 0;
+    const bool apKnown = m_FrameHotspot.infoOverride(info.band, channel, &apBand, &channel, &apAuth);
+    if (apKnown) {
+        info.band = static_cast<uint8_t>(apBand);
+        info.authType = static_cast<uint8_t>(apAuth);
+    }
+    s_VrStatus.hotspotBand = bandStr.isEmpty() && !apKnown ? 0 : info.band;  // §VR-HUD：沒寫頻段時上面是用猜的，面板不猜
     info.channel = static_cast<uint8_t>(channel);
     info.ssidLen = static_cast<uint8_t>(ssidBytes.b.size());
     info.keyLen = static_cast<uint8_t>(keyBytes.b.size());
@@ -10409,14 +10425,15 @@ void Session::checkAndSendVrHotspotInfo()
     }
 
     // 發送 reliable TLV
+    const int sentBand = info.band;
     if (LiSendVrMessage(tlv, sizeof(tlv), true) == 0) {
         m_LastVrHotspotPayload = payloadDigest;
         // 安全鐵律：log 只能印 SSID 的前 3 個字元＋***、金鑰長度
         QString prefix = ssid.left(3);
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VR-HOTSPOT] sent hotspot info ssid=%s*** keylen=%d band=6GHz",
+                    "[VIPLE-VR-HOTSPOT] sent hotspot info ssid=%s*** keylen=%d band=%dGHz channel=%d",
                     prefix.toUtf8().constData(),
-                    static_cast<int>(keyBytes.b.size()));
+                    static_cast<int>(keyBytes.b.size()), sentBand, channel);
     }
 
     // 抹除記憶體中的機密金鑰

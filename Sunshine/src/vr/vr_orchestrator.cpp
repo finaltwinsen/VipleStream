@@ -1330,7 +1330,7 @@ namespace vr::orchestrator {
                       << " - fixed for this session; a change takes effect the next time the game starts";
       const std::string app_key = !job.app.steam_app_id.empty() ? job.app.steam_app_id : job.app.name;
       ::vr::rscale::begin_runtime_session(app_key, job.neg.dual_eye ? ::vr::rscale::path_e::runtime_two_gpus : ::vr::rscale::path_e::runtime_one_gpu,
-                                          base, pct, p.hz, config::vr.render_scale_auto, !one_gpu_retry);
+                                          base, pct, p.hz, config::vr.render_scale_auto, !one_gpu_retry, job.neg.render_tiles_goal);
       return size;
     }
 

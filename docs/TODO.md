@@ -128,7 +128,13 @@
 ### Windows client（開發機）
 
 - **主機協力補幀三倍（§FRUC-SRV-3X）** — Windows（D3D11、Vulkan）、Linux、Pixel 5（90 Hz）都實跑過，向量每張都用上，退回一般補幀時主機改回 1/2。
-  差：順暢度與邊緣瑕疵用眼睛看；跟不上時降兩倍再升回；不支援改幀率的舊主機；Android 退回一般補幀、120／144 Hz 的平板。
+  差：順暢度與邊緣瑕疵用眼睛看；不支援改幀率的舊主機；Android 退回一般補幀、144 Hz 的平板。
+- **小米平板三倍補幀只有 80 幀（§FRUC-3X-HOSTFPS，2.1.133）** — 目標 120、主機送 40，平板卻降成兩倍，只剩 80。兩個錯都改了（三端）：
+  降級門檻太嚴（拿補兩張的時間去比輸出一張的間隔，現在比主機每張的間隔）；降級時主機沒跟著改送 60。補兩張也改成第一張先顯示、再算第二張。
+  差：平板實測維持三倍、輸出約 120（client log `ratio=3x`、`interpolation output 120`）；降級時有 `request host fps 60`。
+- **三倍場次降成兩倍後，主機的新畫面不夠（§FRUC-3X-HOSTFPS）** — 自動顯示設定開著時，顯示器更新率照開場的主機幀率挑、中途不換：目標 180 降級後要 90，顯示器仍是 60 Hz；目標 90 降級後要 45 也對不齊。120、144 沒有這個問題。
+  修法：三倍場次的顯示器更新率改照畫面目標幀率挑（跟「要你決定」裡中途改幀率不換顯示模式那一項一起看）。
+- **Linux 主機串流中改幀率（§FPS-CHANGE-LINUX，2.1.133）** — 擷取節拍現在會跟著改（KMS、portal、X11、wlroots、NvFBC）。差：虛擬螢幕（KWin）的更新率是開場決定的，改高幀率時夠不夠要實測。
 - **硬體解碼器卡住時乾淨結束（§DEC-ABANDON-EXIT，2.1.106）** — 正常結束回歸過；卡住的情況重現不了。等那台外部電腦更新後看匿名 log：不再有 `previous exit was unclean` 接在 `decoder thread did not stop` 後面。
 - **結束串流後馬上再點同一個 app 會失敗，Qt client 直連（LD-020，§RESUME-STALE）** — 主機回「沒有執行中的 app」時，client 會自動改送一次 `/launch`；這條分支還沒在實機觸發過。驗：開發機 client 從介面（不是命令列）結束串流，3 秒內再點同一個 app，log 應有 `[VIPLE-RESUME] … retrying as /launch` 且正常開場。
 - **主機協力補幀：串流中改幀率（§FRUC-SRV-FPS）** — 主機算動態向量的估計器要跟著新幀率走。驗：平面串流開主機協力補幀、中途改幀率，sunshine.log 要有 `server frame rate changed`。
@@ -177,7 +183,8 @@
 
 ### Android
 
-- **Android 補幀呈現節拍（§FRUC-PACE，2.1.105）** — Pixel 5 正常（`late=0`）。差：使用者的平板（120 Hz）上看 `[VIPLE-FRUC-PACE]` 的 `late`／`margin_ms` 與體感。
+- **Android 補幀呈現節拍（§FRUC-PACE、§FRUC-ANDROID-LEAD，2.1.134）** — 以前排定的顯示時間太早，補出來的影像大半被系統丟掉。Pixel 5 90 Hz 實測：兩倍、三倍、一般補幀送出 90 幀都全部顯示、間隔 11 ms，延遲多約 12 ms。
+  差：使用者的平板（120 Hz）實測與體感；延遲能不能再少一點；實驗性的 Vulkan 補幀後端有沒有同樣問題。
 - **審查修正批次 C 的 Android 部分（§REVIEW-1213）** — Pixel 5 用 MP-QUIC 串流 17 分鐘正常，但整場沒有丟包。差：有丟包、要靠 FEC 補的一場。
 - **頭盔子行程的錯誤訊息** — 頭盔上讓子行程失敗，看錯誤訊息有沒有顯示。
 - **Android 補幀起不來改要全幀（§FRUC-FULLFPS-ANDROID／§FPS-CHANGE）的其餘路徑** — 差：VR 半速、Linux 建置、PyroWave 的補救（眼鏡與 Quest 見 E 節）；Qt 被動補幀改幀率時會重建編碼器，要看 Linux 的 v4l2m2m 換參數集會不會出事。
@@ -273,12 +280,12 @@
 21. **雙顯卡桌球 15 分鐘** — 一次看完：半速補幀的感受（§VR-SYNTH-DUAL）、手把與球拍跟不跟手並試拋球（§DUAL-CTRL-LAG-1214）、開場物件會不會閃（§VR-POSE-FB）、Steam 主畫面上面板的位置與可讀性（§VR-HUD）；
     中途拿下頭盔 20 秒再戴回。遇到卡死看 `[VIPLE-WD]`，兩眼錯位看 `one_eye_jumps` 與 `[VIPLE-DUAL-TAINT]`。
 22. **單顯卡桌球** — AV1 丟包時的定格（`hold end … after N ms` 最長應小於 80 ms）、算圖不大於串流時不做注視點（`foveation off`）、關鍵幀加大後定格有沒有變多；變差就把 VBV 改回 1.5 幀。
-23. **注視點分塊的接縫與跟隨** — 一卡一眼、單顯卡（CachyOS 算圖比例 150）各看一次。
+23. **注視點分塊的接縫與跟隨** — 一卡一眼、單顯卡各看一次。主機算圖比例用預設 100 時，第一次玩約 80 秒量完，**下一次開同一款遊戲**才會啟用（§VR-TILES-LEARN）。
 24. **雙顯卡其他遊戲** — 兩平台白名單各 16 款已跑滿 5 分鐘，多數停在開場或選單；差配戴感受與進到關卡後的幀率。真頭盔每款戴一次。
 25. **第二張卡故障時的提示文字** — NOTICE 6 原因 7～9、「主機改用兩張卡」的協商提示（notice 7）。
 26. **在家裡有轉接器、兩條都送** — 有上行負載時 `[VIPLE-VR-LINK] 10s` 兩條都有流量、cap 高於 75000、沒有頻繁 `shared radio fallback`；看 `[VIPLE-VR-RADIO-BUDGET]` 的 cut／revert／keep 與 `blip tolerated`；
     有線單連線有負載時逐級放寬、很差的 Wi-Fi 會停送、恢復時乾淨（§VR-LINKCAP）。已知：有線加很差的 Wi-Fi 開場會先衝高約 10 秒。
-27. **把頭盔拿到 CachyOS 桌機同一個房間開一場 VR** — 主機要能加入頭盔的 6 GHz 熱點（§VR-HOTSPOT-6G-HIDDEN-1214）；之前一直收不到訊號，最可能是隔牆。
+27. **Linux 主機用 Intel 網卡加入頭盔熱點** — 6 GHz 連不上是法規功率類型（VLP）不合，跟距離、韌體版本無關；目前改成馬上暫停熱點。差：換成核心允許的網卡再試，或先做到「影像只走一條」再重量 5 GHz（`kSwitchToHomeChannel`）。
 28. **在外面玩** — 一次看：補幀的兩條 swapchain（§VR-SYNTH-RING，順便看 `synthGpu` p50 為何升到約 4 ms、半速長場延遲會不會往上爬）；30 分鐘以上看 20 Mbps 以上的出事次數與 QP；
     桌球 20 分鐘看補包、FEC、半速升降有沒有來回震盪；開著熱點直接串流時熱點要暫停、結束要恢復（先確認頭盔不是靠熱點上網）。
 29. **拖一次虛擬鍵盤（§VR-KBD-REMEMBER）** — PCVR 串流中開鍵盤、拖到別處、關掉再開，正常結束場次後再開一場。log 依序有 `placed at the remembered spot`、`keyboard position saved`。
@@ -333,6 +340,7 @@
 
 ## F. 值得做、還沒排
 
+- **網頁設定「算圖比例（%）」的說明對不上新行為（§VR-TILES-LEARN）** — 說明寫「這是上限」，但頭盔要了注視點、顯示卡有餘裕時，自動調整會超過它（最多 150%）。要改英文原文與各語系翻譯；想完全固定的人關掉「自動調整算圖比例」即可。
 - **場次中自動降算圖比例時，注視點曲線跟著變** — 只有 Windows 的 SteamVR 路徑、而且算圖是串流 1～1.25 倍（不分塊）時才用曲線；算圖中途降到跟串流一樣大，中央就沒有多的細節、周邊卻仍變模糊。要多一條通道讓兩端同時換參數，影響小。
 - **可攜目錄做成薄殼 .deb、AppImage 支援舊發行版** — 設計在 `docs/linux_portable_server.md`。
 - **Linux 主機的多連線** — server 端已做（§ML-LINUX）：CachyOS 常駐 server 宣告 2 個位址、單網卡 client 回歸通過。剩：兩條連線的場次（平面與 VR 各一場，`vr_multilink_fault` 斷一條不中斷），

@@ -36,6 +36,7 @@
 // local includes
 #include "capture_heal_policy.h"
 #include "capture_import_diag.h"
+#include "src/platform/linux/capture_delay.h"
 #include "cuda.h"
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
@@ -859,6 +860,11 @@ namespace platf {
           mem_type {mem_type} {
       }
 
+      // §FPS-CHANGE-LINUX：編碼執行緒呼叫，擷取下一次排程就照新的間隔
+      void set_client_frame_rate(int fps) override {
+        delay.set_fps(fps);
+      }
+
       int init(const std::string &display_name, const ::video::config_t &config) {
         delay = std::chrono::nanoseconds {1s} / config.framerate;
 
@@ -1456,7 +1462,7 @@ namespace platf {
 
       mem_type_e mem_type;
 
-      std::chrono::nanoseconds delay;
+      platf::capture_delay_t delay;
 
       int img_width;
       int img_height;
@@ -1552,9 +1558,9 @@ namespace platf {
             sleep_overshoot_logger.second_point_now_and_log();
           }
 
-          next_frame += delay;
+          next_frame += delay.get();
           if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-            next_frame = now + delay;
+            next_frame = now + delay.get();
           }
 
           std::shared_ptr<platf::img_t> img_out;
@@ -1802,9 +1808,9 @@ namespace platf {
             sleep_overshoot_logger.second_point_now_and_log();
           }
 
-          next_frame += delay;
+          next_frame += delay.get();
           if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-            next_frame = now + delay;
+            next_frame = now + delay.get();
           }
 
           if (needs_rebuild()) {

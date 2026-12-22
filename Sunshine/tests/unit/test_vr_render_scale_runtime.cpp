@@ -116,6 +116,102 @@ TEST(VrRenderScaleRuntime, TheTileFloorRaisesOnlyTheBase)
   EXPECT_EQ(base_pct(two, 1440, 72, 180, 2700, true), 180);
 }
 
+TEST(VrRenderScaleRuntime, TilesGoalOnlyWhereTheScaleIsInTheWay)
+{
+  constexpr auto two = path_e::runtime_two_gpus;
+  constexpr auto one = path_e::runtime_one_gpu;
+  const auto on = [](int pct) {
+    return pct >= 125;
+  };
+  const auto g = tiles_goal(two, 1152, 144, 100, 2700, true, on);
+  EXPECT_EQ(g.from, 100);
+  EXPECT_EQ(g.min, 125);
+  EXPECT_EQ(g.goal, 150);
+  EXPECT_EQ(g.eye_w, 1152);
+  EXPECT_EQ(tiles_goal(one, 1440, 72, 100, 2700, true, on).goal, 150);
+  EXPECT_EQ(tiles_goal(two, 2160, 144, 100, 2700, true, on).goal, 125);  // 受算圖上限
+  EXPECT_EQ(tiles_goal(two, 2160, 144, 100, 2160, true, on).goal, 0);  // 上限不夠分塊
+  EXPECT_EQ(tiles_goal(two, 1440, 72, 100, 2700, true, on).goal, 0);  // 這裡直接拉高
+  EXPECT_EQ(tiles_goal(two, 1440, 144, 80, 2700, true, on).goal, 0);  // 使用者要省顯示卡
+  EXPECT_EQ(tiles_goal(two, 1440, 144, 180, 2700, true, on).goal, 0);  // 本來就夠
+  EXPECT_EQ(tiles_goal(two, 1440, 144, 100, 2700, false, on).goal, 0);  // 固定比例
+  EXPECT_EQ(tiles_goal(path_e::steamvr, 1440, 144, 100, 2700, true, on).goal, 0);
+  EXPECT_EQ(tiles_goal(two, 1440, 144, 100, 2700, true, [](int) { return false; }).goal, 0);  // 頭盔沒要注視點
+}
+
+namespace {
+  constexpr tiles_goal_t goal_at(int from, int eye_w, int goal = 150) {
+    return {from, 125, goal, eye_w};
+  }
+
+  /// 舊版寫的一筆：沒有 from 與 eye_w（讀檔時 from 補成 base，這裡用 0 一起驗預設）
+  constexpr saved_t old_record(int pct, int base, int probe_prev = 0, int up_wait_s = 0) {
+    return {pct, base, 0, 0, probe_prev, up_wait_s};
+  }
+}  // namespace
+
+TEST(VrRenderScaleRuntime, OldRecordsKeepWhatWasLearnedBelowTheConfiguredScale)
+{
+  // 144 Hz 吃緊降到 90%、上限 100%。升級後上限變成 150%：保留 90%
+  const auto m = adopt_saved(old_record(90, 100, 80, 120), 150, goal_at(100, 1440));
+  EXPECT_EQ(m, (saved_t {90, 150, 100, 1440, 80, 120}));
+  // 開關注視點、每眼 1440 與 2160（上限 125%）之間切換也保留
+  auto k = adopt_saved(m, 100, {});
+  EXPECT_EQ(k.pct, 90);
+  k = adopt_saved(k, 125, goal_at(100, 2160, 125));
+  EXPECT_EQ(k.pct, 90);
+  EXPECT_EQ(k.up_wait_s, 120);
+  // 同樣的條件再來一次不變（不會每場都重寫檔案）
+  EXPECT_EQ(adopt_saved(k, 125, goal_at(100, 2160, 125)), k);
+}
+
+TEST(VrRenderScaleRuntime, ChangingTheConfiguredScaleStartsOver)
+{
+  // 試升失敗退回 100%（上限 150%、設定 100%）；使用者改設定成 150%：上限一樣，仍要從 150% 重新學
+  const saved_t reverted {100, 150, 100, 1440, 0, 240};
+  EXPECT_EQ(adopt_saved(reverted, 150, {}), (saved_t {150, 150, 150, 0, 0, 0}));
+  // 反過來：設定 150% 記住的，改回 100% 從 100% 開始
+  EXPECT_EQ(adopt_saved({150, 150, 150, 0, 0, 0}, 150, goal_at(100, 1440)).pct, 100);
+  // 120% → 100%
+  EXPECT_EQ(adopt_saved({120, 150, 120, 1440, 0, 0}, 150, goal_at(100, 1440)).pct, 100);
+  // 缺欄位的紀錄當成設定值＝上限
+  EXPECT_EQ(adopt_saved(old_record(100, 150), 150, goal_at(100, 1440)), (saved_t {100, 150, 100, 1440, 0, 0}));
+}
+
+TEST(VrRenderScaleRuntime, ARaisedScaleOnlyCountsForTheSizeItWasMeasuredAt)
+{
+  const saved_t learned {150, 150, 100, 1152, 0, 0};
+  EXPECT_EQ(adopt_saved(learned, 150, goal_at(100, 1152)), learned);
+  // 每眼 1728 的上限也是 150%，但像素多 2.25 倍：從設定值重新量
+  EXPECT_EQ(adopt_saved(learned, 150, goal_at(100, 1728)), (saved_t {100, 150, 100, 1728, 0, 0}));
+  // 還沒確認的試升一起清掉，退避的等待時間留著
+  EXPECT_EQ(adopt_saved({150, 150, 100, 1152, 100, 120}, 150, goal_at(100, 1728)), (saved_t {100, 150, 100, 1728, 0, 120}));
+  // 紀錄沒有尺寸
+  EXPECT_EQ(adopt_saved({150, 150, 100, 0, 0, 0}, 150, goal_at(100, 1152)).pct, 100);
+  // 關掉注視點：上限回到 100%
+  EXPECT_EQ(adopt_saved(learned, 100, {}).pct, 100);
+}
+
+TEST(VrRenderScaleRuntime, WithoutATilesGoalTheRecordFollowsOnlyTheBase)
+{
+  // SteamVR 路徑、固定比例、90 Hz 以下的一卡一眼：和以前一樣，base 相同就原樣沿用、不同就從 base 重新學
+  for (const int base : {100, 125, 150}) {
+    for (const int pct : {50, 90, 100, 125, 150, 200}) {
+      for (const int old_base : {100, 150}) {
+        const auto m = adopt_saved(old_record(pct, old_base, 50, 120), base, {});
+        EXPECT_EQ(m.pct, old_base == base ? pct : base);
+        EXPECT_EQ(m.probe_prev, old_base == base ? 50 : 0);
+        EXPECT_EQ(m.up_wait_s, old_base == base ? 120 : 0);
+        EXPECT_EQ(m.base, base);
+        EXPECT_EQ(m.from, base);
+        EXPECT_EQ(m.eye_w, 0);
+      }
+    }
+  }
+  EXPECT_EQ(fresh_pct(150, {}), 150);
+  EXPECT_EQ(fresh_pct(150, goal_at(100, 1152)), 100);
+}
+
 TEST(VrRenderScaleRuntime, AGameSlightlyTooSlowIsNotMissed)
 {
   // runtime 在遊戲落後時從現在重新起算：每張間隔 1.18 個週期，四捨五入永遠是 1 格

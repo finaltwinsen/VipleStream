@@ -121,6 +121,9 @@ public:
         // §VR-SHELL-VIS（2026-12-18）：頭盔 VR 介面（shellWidth > 0）看不看得到、session 在不在前景變了的時候，frame thread
         // 呼叫一次（只推事件，不可阻塞）。visible＝false：runtime 不要我們畫、或面板整個在視野外，持續 1 秒以上（見 xrshellvis.h）
         std::function<void(bool visible, bool focused)> onShellVisibility;
+        // §VR-SHELL-SMOOTH（2026-12-22）：介面在顯示時，frame thread 每 kShellTickHz 左右呼叫一次（144 Hz＝每兩格），排在這一格的
+        // 射線事件之後。介面捲動時照這個節拍重畫，每張剛好差一樣多格（只推事件，不可阻塞）。periodNs＝兩次之間的顯示時間
+        std::function<void(uint64_t periodNs)> onShellTick;
         // X5（dev）失敗注入：testFailBringUp＝bringUp 直接失敗；testFailAfterSec>0＝bring-up 後 N 秒
         // 模擬 testFailKind（kEndedLoss：不經 runtime 直接當 LOSS_PENDING；kEndedExit：
         // xrRequestExitSession 後把 runtime 的正常結束當成 runtime 發起的 EXITING）
@@ -831,6 +834,7 @@ private:
     float m_EyeCentreLogged[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
     // §VR-SHELL-VIS（frame thread）：介面看不看得到（變了才經 onShellVisibility 通知）
     xrshellvis::Gate m_ShellVis;
+    uint32_t m_ShellTickCount = 0;  // §VR-SHELL-SMOOTH（frame thread）
     void shellVisUpdate(const xrshellvis::Gate::In& vin, int state);
     xrsynth::EventGate m_GuardEv;  // §VR-SYNTH-RING：[VIPLE-VR-GUARD-EV] 每秒最多一筆（XR frame thread）
     // §VR-RATE-HZ（2026-12-05）：自動降頭盔面板的更新率。判斷器（HzLadder）只在 frame thread 用；

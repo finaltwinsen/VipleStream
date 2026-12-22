@@ -1329,7 +1329,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 try {
                     FrucRenderer gles = new FrucRenderer(context);
                     gles.setQualityLevel(prefs.frucQuality);
-                    // §FRUC-RATE：refreshRate 是向主機要的幀率（setup 先設好才會走到這裡），輸出是它的兩倍
+                    // §FRUC-RATE：refreshRate 是主機目前的幀率（setup 先設好才會走到這裡；三倍場次中途可能已改成 1/2）
                     gles.setSourceFrameRate(refreshRate);
                     // §FRUC-SRV-3X：主機協力三倍時輸出是主機幀率的 3 倍；畫面目標幀率就是 frucFullFps
                     int outputFps;
@@ -1340,6 +1340,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         outputFps = refreshRate * frucActiveRatio;
                     }
                     gles.configureSrvTriple(frucActiveRatio == 3, outputFps);
+                    // §FRUC-3X-HOSTFPS：主機幀率改了，「到期才放行」的節拍與螢幕更新率監看要一起換
+                    gles.setHostFpsListener((hostFps, ratio) -> {
+                        refreshRate = hostFps;
+                        final DisplayRateWatch watch = displayRateWatch;
+                        if (watch != null) {
+                            watch.onRatioChanged(ratio, hostFps);
+                        }
+                    });
                     Surface frucInput = gles.initialize(renderTarget.getSurface(), w, h);
                     if (frucInput != null) {
                         frucRenderer = gles;
@@ -1663,10 +1671,21 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         } catch (RuntimeException e) {
             return;
         }
-        final int oldFps = watch.hostFps();
-        final int newFps = watch.onSample(displayHz);
-        if (newFps <= 0 || newFps == oldFps) {
-            return;
+        final int oldFps;
+        final int newFps;
+        // §FRUC-3X-HOSTFPS：取樣到送出整段互斥，補幀倍率同時改變時才不會用舊倍率算出的幀率蓋掉新的
+        synchronized (FrucSrvTriple.HOST_FPS_LOCK) {
+            oldFps = watch.hostFps();
+            newFps = watch.onSample(displayHz);
+            if (newFps <= 0 || newFps == oldFps) {
+                return;
+            }
+            refreshRate = newFps;
+            final IFrucBackend fruc = frucRenderer;
+            if (fruc != null && frucEnabled) {
+                fruc.onSourceFrameRateChanged(newFps);
+            }
+            MoonBridge.requestFpsChange(newFps);
         }
         LimeLog.info("[VIPLE-REFRESH] display runs at " + displayHz + " Hz for "
                 + (DisplayRateWatch.CONFIRM_SAMPLES * PerfWindowStats.DEFAULT_WINDOW_MS / 1000) + " s: host "
@@ -1685,12 +1704,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         } else {
             DisplayRateMemo.clear(context, panelHz);
         }
-        refreshRate = newFps;
-        final IFrucBackend fruc = frucRenderer;
-        if (fruc != null && frucEnabled) {
-            fruc.onSourceFrameRateChanged(newFps);
-        }
-        MoonBridge.requestFpsChange(newFps);
     }
 
     public void setFrucFullFps(int fullFps) {

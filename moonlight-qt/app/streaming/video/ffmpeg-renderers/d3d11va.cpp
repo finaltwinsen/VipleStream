@@ -3328,13 +3328,22 @@ bool D3D11VARenderer::initFRUC()
                     m_SrvInitTimeMs = SDL_GetTicks64();
                     m_SrvGotAnyVector = false;
                     // §FRUC-SRV-3X：倍率與 Vulkan 版一致，用設定＋activeRatioForUiFps 決定 3x／2x
-                    const int srvRatio = srvDesiredRatio();
-                    m_SrvTripleRequested = (srvRatio == 3);
-                    m_SrvTripleDowngraded = false;
+                    const int desiredRatio = srvDesiredRatio();
+                    m_SrvTripleRequested = (desiredRatio == 3);
+                    // 這一場已經因為 GPU 太慢降過級：從兩倍接著跑，之後照原本的條件升回
+                    m_SrvTripleDowngraded = m_SrvTripleRequested && FlatMv::gpuLimited();
+                    const int srvRatio = m_SrvTripleDowngraded ? 2 : desiredRatio;
                     resetSrvTripleState();
+                    if (m_SrvTripleDowngraded) {
+                        m_SrvLastDowngradeMs = SDL_GetTicks64();
+                    }
                     m_EffectiveFrucRatio.store(srvRatio);
                     FlatMv::setEffectiveRatio(srvRatio);
-                    srv->setEffectiveTriple(m_SrvTripleRequested);
+                    srv->setEffectiveTriple(srvRatio == 3);
+                    // 恢復主機協力、或補幀中途重建而主機還停在 1/2 時，改回 1/3（主機已經是 1/3 就不送）
+                    if (m_SrvTripleRequested) {
+                        requestSrvFpsForRatio(srvRatio == 3, "server-assisted active");
+                    }
                     SDL_AtomicLock(&m_FrucPubLock);
                     m_GenericFRUCPub.store(srv);
                     SDL_AtomicUnlock(&m_FrucPubLock);
@@ -3416,7 +3425,7 @@ bool D3D11VARenderer::initFRUC()
         resetSrvTripleState();
         m_EffectiveFrucRatio.store(2);
         FlatMv::setEffectiveRatio(2);
-        requestSrvFpsForRatio(false);
+        requestSrvFpsForRatio(false, "Generic fallback needs one interp per frame");
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC] Generic compute shader ready: %ux%u (display %dx%d)",
                     fruW, fruH, m_DisplayWidth, m_DisplayHeight);
@@ -3458,7 +3467,7 @@ bool D3D11VARenderer::fallbackSrvToGeneric()
     resetSrvTripleState();
     m_EffectiveFrucRatio.store(2);
     FlatMv::setEffectiveRatio(2);
-    requestSrvFpsForRatio(false);
+    requestSrvFpsForRatio(false, "Generic fallback needs one interp per frame");
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-FRUC-SRV] switched to GenericFRUC (%dx%d)",
                 m_FrucTextureWidth, m_FrucTextureHeight);
@@ -3493,13 +3502,9 @@ bool D3D11VARenderer::retrySrvAssist()
     m_SrvFramesSeen = 0;
     m_SrvInitTimeMs = SDL_GetTicks64();
     m_SrvGotAnyVector = false;
-    // §FRUC-SRV-3X：主機協力恢復後若這一場是三倍，請主機改回 1/3 幀率
-    if (m_SrvTripleRequested) {
-        requestSrvFpsForRatio(true);
-    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-FRUC-SRV] re-enabled server-assisted interpolation (%dx%d, ratio=%dx) after auto-disable",
-                m_FrucTextureWidth, m_FrucTextureHeight, m_SrvTripleRequested ? 3 : 2);
+                m_FrucTextureWidth, m_FrucTextureHeight, (m_SrvTripleRequested && !m_SrvTripleDowngraded) ? 3 : 2);
     return true;
 }
 
@@ -3522,28 +3527,18 @@ int D3D11VARenderer::srvDesiredRatio() const
     return FrucSrvTriple::activeRatioForUiFps(uiFps, triplePref);
 }
 
-// §FRUC-SRV-3X：退回一般補幀（tripleActive=false → 1/2 幀率）或恢復主機協力（true → 1/3 幀率）時，
-// 用既有的 LiRequestFpsChange 請主機改幀率；只在這一場原本以三倍起算時動作。
-void D3D11VARenderer::requestSrvFpsForRatio(bool tripleActive)
+// §FRUC-3X-HOSTFPS：倍率換了就請主機改幀率（三倍＝1/3、兩倍＝1/2），輸出才維持在目標幀率。
+// 不是三倍起算的場次、或主機已經是那個幀率時不送。
+void D3D11VARenderer::requestSrvFpsForRatio(bool tripleActive, const char* why)
 {
-    if (srvDesiredRatio() != 3) {
+    const int target = FlatMv::changeHostRatio(tripleActive ? 3 : 2);
+    if (target <= 0) {
         return;
     }
-    Session* sess = Session::get();
-    auto* prefs = StreamingPreferences::get(nullptr);
-    const int uiFps = (sess && sess->getOriginalFps() > 0)
-        ? sess->getOriginalFps()
-        : (prefs ? prefs->fps : 0);
-    const int target = FrucSrvTriple::serverFpsForRatio(uiFps, tripleActive ? 3 : 2);
-    if (target <= 0 || target == m_SrvRequestedFpsTarget) {
-        return;
-    }
-    m_SrvRequestedFpsTarget = target;
     LiRequestFpsChange(target);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-FRUC-SRV] request host fps %d (ratio=%dx, %s)",
-                target, tripleActive ? 3 : 2,
-                tripleActive ? "server-assisted restored" : "Generic fallback needs one interp per frame");
+                target, tripleActive ? 3 : 2, why);
 }
 
 void D3D11VARenderer::resetSrvTripleState()
@@ -3605,8 +3600,10 @@ void D3D11VARenderer::updateSrvTripleDowngrade()
                     "[VIPLE-FRUC-SRV] TRIPLE -> DUAL (ratio=2x, srv_warp mean=%.2fms > %.2fms threshold, %d frames)",
                     meanWarpMs, FrucSrvTriple::downgradeThresholdMs(m_StreamFps),
                     FrucSrvTriple::kSrvDowngradeFrames);
+        FlatMv::setGpuLimited(true);
+        requestSrvFpsForRatio(false, "GPU fits one interp per frame");
     }
-    else if (act == FrucSrvTriple::DowngradeAction::UpgradeToTriple) {
+    else if (act == FrucSrvTriple::DowngradeAction::UpgradeToTriple && FlatMv::mayReturnToTriple()) {
         m_SrvTripleDowngraded = false;
         resetSrvTripleState();
         m_EffectiveFrucRatio.store(3);
@@ -3614,6 +3611,8 @@ void D3D11VARenderer::updateSrvTripleDowngrade()
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC-SRV] DUAL -> TRIPLE (ratio=3x, srv_warp mean=%.2fms < %.2fms threshold, %d frames)",
                     meanWarpMs, FrucSrvTriple::upgradeThresholdMs(m_StreamFps), kUpgradeFrames);
+        FlatMv::setGpuLimited(false);
+        requestSrvFpsForRatio(true, "GPU fits two interps per frame again");
     }
 }
 

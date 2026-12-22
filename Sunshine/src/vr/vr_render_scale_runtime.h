@@ -95,6 +95,76 @@ namespace vr::rscale {
     return clamp_pct(eye_w, pct, render_target_max);
   }
 
+  /// §VR-TILES-LEARN（2026-12-22）：為了注視點分塊，量到有餘裕才拉高的那一段。goal＝0 表示不用
+  struct tiles_goal_t {
+    int from = 0;  ///< 使用者設的比例：沒有紀錄時從這裡開始
+    int min = 0;  ///< 能分塊的最低比例
+    int goal = 0;  ///< 想要的比例；也是這一場自動調整的上限
+    int eye_w = 0;  ///< 這一場的每眼串流寬度：高於 from 的比例只對量過的尺寸有效
+  };
+
+  /**
+   * @brief 這一場要不要學著拉到分塊的門檻。已經直接拉高（tiles_floor_wanted）、設定低於 100（要省顯示卡）、設定本來就夠高、
+   *        使用者關掉自動調整時都不用。SteamVR 路徑沒有顯示卡時間可以推算，也不用。
+   * @param tiles_on 某個比例（%）會不會分塊；呼叫端照協商的條件算（client 懂、檔位沒關、算圖夠大）
+   */
+  template<class F>
+  tiles_goal_t tiles_goal(path_e p, int eye_w, int hz, int configured_pct, int render_target_max, bool auto_mode, F &&tiles_on) {
+    if (!auto_mode || p == path_e::steamvr || configured_pct < 100 || tiles_floor_wanted(p, hz, configured_pct)) {
+      return {};
+    }
+    const int from = clamp_pct(eye_w, configured_pct, render_target_max);
+    if (tiles_on(from)) {
+      return {};
+    }
+    const int goal = clamp_pct(eye_w, std::max(configured_pct, k_tiles_floor_pct), render_target_max);
+    for (const int step : {125, 140, goal}) {
+      if (step > from && step <= goal && tiles_on(step)) {
+        return {from, step, goal, eye_w};
+      }
+    }
+    return {};
+  }
+
+  /// 一款遊戲記住的比例（`vr_render_scale.json` 的一筆裡和起點有關的部分）
+  struct saved_t {
+    int pct = 100;
+    int base = 100;  ///< 記住時的上限
+    int from = 0;  ///< 記住時使用者設的比例（沒有分塊目標時等於 base）；0＝舊紀錄沒有，當成 base
+    int eye_w = 0;  ///< 記住時的每眼串流寬度；0＝沒有分塊目標，或舊紀錄沒有
+    int probe_prev = 0;  ///< §REVIEW-1203 #7：上一場試升前的比例（0＝沒有待確認的試升）；下一場以 pct 開始並負責確認
+    int up_wait_s = 0;  ///< §REVIEW-1203 #7：目前的試升等待時間（秒；0＝預設 60 秒）。試升失敗會加倍，跨場次保留
+
+    bool operator==(const saved_t &) const = default;
+  };
+
+  /// 沒有紀錄時的起點，也就是使用者設的比例
+  inline int fresh_pct(int base, const tiles_goal_t &tiles) {
+    return tiles.goal > 0 ? std::clamp(tiles.from, k_min_pct, std::max(k_min_pct, base)) : base;
+  }
+
+  /**
+   * @brief §VR-TILES-LEARN：照這一場的上限與設定值整理舊紀錄；這一場從回傳的 pct 開始。協商（preview_pct）與開場（begin_locked）
+   *        都用這一個，兩邊的起點一定相同。
+   *  - 使用者改了比例（from 不同）：整筆重新學。沒有分塊目標時 from 就是 base，和以前「base 不同就重新學」一樣。
+   *  - 設定沒變、只有上限或每眼尺寸變了（開關注視點、換解析度）：量到撐不住才降的（不高於 from）照舊沿用；
+   *    高於 from 的是在別的條件下量的，從 from 重新量。
+   */
+  inline saved_t adopt_saved(saved_t m, int base, const tiles_goal_t &tiles) {
+    const int from = fresh_pct(base, tiles);
+    if ((m.from > 0 ? m.from : m.base) != from) {
+      return {from, base, from, tiles.eye_w};
+    }
+    if (m.pct > from && (m.base != base || m.eye_w != tiles.eye_w)) {
+      m.pct = from;
+      m.probe_prev = 0;
+    }
+    m.base = base;
+    m.from = from;
+    m.eye_w = tiles.eye_w;
+    return m;
+  }
+
   struct eye_size_t {
     int w = 0;
     int h = 0;

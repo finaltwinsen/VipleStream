@@ -95,6 +95,47 @@ inline int serverFpsForRatio(int uiFps, int ratio)
     return ratio >= 3 ? uiFps / 3 : uiFps / 2;
 }
 
+// §FRUC-3X-HOSTFPS：三倍場次目前請主機送的幀率。動態降成兩倍時主機要改送 1/2，否則輸出只剩目標的三分之二
+// （小米平板實測：目標 120、主機 40、補成 80）。升回三倍再改回 1/3。主機換幀率要送一次關鍵幀，所以升回有次數上限；
+// 用完就留在兩倍（輸出仍是目標幀率）。只有開場以三倍起算的場次才有動作。
+constexpr int kMaxTripleReturns = 3;
+
+struct HostRatioTracker {
+    int uiFps = 0;
+    int hostFps = 0;
+    int returns = 0;     // 改回 1/3 的次數
+    bool triple = false; // 這一場開場向主機要的是 1/3
+    bool gpuLimited = false; // 目前因為 GPU 太慢停在兩倍；協力停用再恢復、渲染器重建時從兩倍接著跑
+
+    void begin(int ui, int launchFps, bool frucOn)
+    {
+        uiFps = ui;
+        hostFps = launchFps;
+        returns = 0;
+        gpuLimited = false;
+        triple = frucOn && ui > 0 && ui / 3 >= FrucFpsPolicy::kMinServerFps && launchFps == ui / 3;
+    }
+
+    bool mayReturnToTriple() const { return !triple || returns < kMaxTripleReturns; }
+
+    // 回傳要請主機改送的幀率；0＝不用動（不是三倍場次，或主機已經是這個幀率）
+    int change(int ratio)
+    {
+        if (!triple) {
+            return 0;
+        }
+        const int target = serverFpsForRatio(uiFps, ratio);
+        if (target <= 0 || target == hostFps) {
+            return 0;
+        }
+        if (target < hostFps) {
+            ++returns;
+        }
+        hostFps = target;
+        return target;
+    }
+};
+
 struct WarpPass {
     float t = 0.5f;
     uint32_t mode = SrvWarp::kModeInterp;
@@ -184,8 +225,13 @@ inline PresentOrder buildPresentOrder(bool dualPresent, bool triplePresent, bool
 //     client 自動停用門檻，優先降成 2x 而不是整個停掉主機協力）。
 //   - 升回：降成 2x 後只跑 1 次 srv_warp，單次低於 3x 輸出幀間隔的 18% 代表推估兩次約 36% < 50%，
 //     留出明確遲滯防止反覆切換。
+// 分母是主機每張的間隔：那段時間內要補完兩張（三倍）或一張（兩倍）。原本拿兩張合計去比「輸出一張的間隔」的一半，
+// 120 輸出時等於每張要在 2 ms 內補完，小米平板補一張 3～4.6 ms（兩張只佔 25 ms 的四成以下）就被降成兩倍。
+// 升回看的是補一張的時間：0.18 換算成兩張是 0.36，跟降級的 0.50 之間留遲滯。
 constexpr double kSrvDowngradeBudgetFrac = 0.50;
 constexpr double kSrvUpgradeBudgetFrac = 0.18;
+// 協力補幀整個停用（退回一般補幀）的門檻，同一個分母；要比降級的寬，三倍太慢時才會先降成兩倍
+constexpr double kSrvAutoOffBudgetFrac = 0.60;
 constexpr int kSrvDowngradeFrames = 30;
 
 inline double outputFrameBudgetMs(int streamFps, int ratio)
@@ -197,12 +243,12 @@ inline double outputFrameBudgetMs(int streamFps, int ratio)
 
 inline double downgradeThresholdMs(int streamFps)
 {
-    return outputFrameBudgetMs(streamFps, 3) * kSrvDowngradeBudgetFrac;
+    return outputFrameBudgetMs(streamFps, 1) * kSrvDowngradeBudgetFrac;
 }
 
 inline double upgradeThresholdMs(int streamFps)
 {
-    return outputFrameBudgetMs(streamFps, 3) * kSrvUpgradeBudgetFrac;
+    return outputFrameBudgetMs(streamFps, 1) * kSrvUpgradeBudgetFrac;
 }
 
 enum class DowngradeAction {

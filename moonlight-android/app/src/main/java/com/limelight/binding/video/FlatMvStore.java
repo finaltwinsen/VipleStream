@@ -349,11 +349,10 @@ public final class FlatMvStore {
     }
 
     /**
-     * 繪製執行緒：每 10 秒印一行統計。outputBudgetMs 是實際倍率下的輸出每幀時間
-     * （主機幀間隔 ÷ 實際倍率；三倍 1/3、兩倍 1/2、三倍動態降級後的兩倍 1/2），
-     * warp 的 p95 超過它的 60% 連續兩窗就停用。effectiveRatio 是目前實際呈現倍率（2 或 3）。
+     * 繪製執行緒：每 10 秒印一行統計。hostIntervalMs 是主機每張的間隔（那段時間內要補完一張或兩張），
+     * 每張真實畫面的 warp 合計時間 p95 超過它的 60% 連續兩窗就停用。effectiveRatio 是目前實際呈現倍率（2 或 3）。
      */
-    public static void maybeLog(double outputBudgetMs, int effectiveRatio) {
+    public static void maybeLog(double hostIntervalMs, int effectiveRatio) {
         final long now = android.os.SystemClock.uptimeMillis();
         synchronized (LOCK) {
             if (logStartMs == 0) {
@@ -384,15 +383,15 @@ public final class FlatMvStore {
                     + " reason=" + fallbackReason);
             final int active = (stUsed - logUsed) + (stBlend - logBlend) + (stLowConf - logLowConf);
             if (!clientAutoOff && !hostAutoOff && !fallbackToGeneric && useServerWarp()
-                    && gpuRingN >= 8 && outputBudgetMs > 1.0 && active >= 30
-                    && gpuP95 > outputBudgetMs * 0.60) {
+                    && gpuRingN >= 8 && hostIntervalMs > 1.0 && active >= 30
+                    && gpuP95 > hostIntervalMs * FrucSrvTriple.kSrvAutoOffBudgetFrac) {
                 badGpuWindows++;
                 if (badGpuWindows >= 2) {
                     clientAutoOff = true;
                     fallbackReason = "client_overload";
                     LimeLog.warning("[VIPLE-FRUC-SRV] client warp GPU p95 " + String.format(java.util.Locale.US, "%.2f", gpuP95)
-                            + " ms over 60% of " + String.format(java.util.Locale.US, "%.2f", outputBudgetMs)
-                            + " ms output budget - switching to Generic interpolation");
+                            + " ms over 60% of " + String.format(java.util.Locale.US, "%.2f", hostIntervalMs)
+                            + " ms host frame interval - switching to Generic interpolation");
                 }
             } else if (!clientAutoOff) {
                 badGpuWindows = 0;

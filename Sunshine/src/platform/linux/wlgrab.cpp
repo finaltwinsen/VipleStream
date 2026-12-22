@@ -6,6 +6,7 @@
 #include <thread>
 
 // local includes
+#include "src/platform/linux/capture_delay.h"
 #include "cuda.h"
 #include "misc.h"
 #include "probe_identity.h"
@@ -31,6 +32,11 @@ namespace wl {
 
   class wlr_t: public platf::display_t {
   public:
+    // §FPS-CHANGE-LINUX：編碼執行緒呼叫，擷取下一次排程就照新的間隔
+    void set_client_frame_rate(int fps) override {
+      delay.set_fps(fps);
+    }
+
     int init(platf::mem_type_e hwdevice_type, const std::string &display_name, const ::video::config_t &config) {
       // calculate frame interval we should capture at
       if (config.framerateX100 > 0) {
@@ -159,7 +165,7 @@ namespace wl {
 
     platf::mem_type_e mem_type;
 
-    std::chrono::nanoseconds delay;
+    platf::capture_delay_t delay;
 
     wl::display_t display;
     interface_t interface;
@@ -184,9 +190,9 @@ namespace wl {
           sleep_overshoot_logger.second_point_now_and_log();
         }
 
-        next_frame += delay;
+        next_frame += delay.get();
         if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay;
+          next_frame = now + delay.get();
         }
 
         std::shared_ptr<platf::img_t> img_out;
@@ -322,9 +328,9 @@ namespace wl {
           sleep_overshoot_logger.second_point_now_and_log();
         }
 
-        next_frame += delay;
+        next_frame += delay.get();
         if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay;
+          next_frame = now + delay.get();
         }
 
         std::shared_ptr<platf::img_t> img_out;

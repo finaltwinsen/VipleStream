@@ -912,6 +912,9 @@ private:
     // budget calculations. Plain int was UB on dual-core reads, and a torn
     // read of 0 would divide-by-zero in `1000.0 / m_StreamFps`.
     std::atomic<int>   m_StreamFps {60};
+    int                m_TripleBaseFps = 0;   // §FRUC-3X-HOSTFPS：三倍時的主機幀率（畫面目標 ÷ 3），降級門檻的基準
+    void requestHostRatio(int ratio, const char* why);
+    void restartTripleRatio(const char* why);
 
     // §J.3.e.2.i.57 (v1.4.122) — adaptive latency-aware frame drop throttle.
     // 偵測 max(decodeMeanMs, chain_mean) 過某 threshold 時, 每 N 幀主動 skip

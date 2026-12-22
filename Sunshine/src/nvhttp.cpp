@@ -2735,11 +2735,23 @@ namespace nvhttp {
       const bool would_tile = fovea_plan.tiles_allowed && ::vr::rscale::tiles_floor_wanted(path, params.hz, configured) &&
                               vr_tiles_of(neg->params, nullptr, nullptr, nullptr, ::vr::rscale::k_tiles_floor_pct).on;
       neg->render_base_pct = ::vr::rscale::base_pct(path, params.eye_width, params.hz, configured, config::vr.render_target_max, would_tile);
-      neg->render_pct = ::vr::rscale::preview_pct(::vr::rscale::memory_key(app_key, path, params.hz), neg->render_base_pct);
+      // §VR-TILES-LEARN（2026-12-22）：其他場次（90 Hz 以上、單顯卡）預設 100% 永遠分不了塊。不直接拉高（不知道這張卡撐不撐得住），
+      // 把上限放到 150%、從設定值開始：量到放得下，下一次啟動才升上去
+      if (fovea_plan.tiles_allowed) {
+        neg->render_tiles_goal = ::vr::rscale::tiles_goal(path, params.eye_width, params.hz, configured, config::vr.render_target_max, config::vr.render_scale_auto, [&](int pct) {
+          return vr_tiles_of(neg->params, nullptr, nullptr, nullptr, pct).on;
+        });
+        if (neg->render_tiles_goal.goal > 0) {
+          neg->render_base_pct = neg->render_tiles_goal.goal;
+        }
+      }
+      neg->render_pct = ::vr::rscale::preview_pct(::vr::rscale::memory_key(app_key, path, params.hz), neg->render_base_pct, neg->render_tiles_goal);
       render_scale_pct = neg->render_pct;
       BOOST_LOG(info) << "[VIPLE-VR-RSCALE] launch path="sv << ::vr::rscale::path_name(path) << " configured="sv << configured << "% base="sv
                       << neg->render_base_pct << "% use="sv << neg->render_pct << '%'
-                      << (neg->render_base_pct > configured ? " (raised for foveation tiles, one GPU per eye)"sv : ""sv);
+                      << (neg->render_tiles_goal.goal > 0        ? " (foveation needs a larger render; it is raised at the next launch if the GPU has room)"sv :
+                          neg->render_base_pct > configured ? " (raised for foveation tiles, one GPU per eye)"sv :
+                                                              ""sv);
     }
     // §VR-FRUC-SRV：host 開啟 vr_fruc_srv 且 client 要求 vrSrvFruc=1 時成立（PyroWave 以外、有 multilink）。
     // Linux 還要這台機器的 Vulkan compute 真的建得起來，否則不要宣告能力位元。

@@ -17,6 +17,8 @@
  *   - 權限：NetworkManager 的 polkit 動作 network-control 與 settings.modify.own。server 若是 system unit（例如 KMS 擷取用的
  *     viplestream-server-kms.service，User＝桌面使用者），行程不在任何 logind 工作階段裡，polkit 預設要管理員認證 → 拒絕。
  *     這時回 UNSUPPORTED、記一次 log（附需要的 polkit 規則在 docs/linux_hotspot.md），場次照常單路。
+ *   - §HOTSPOT-5G-FALLBACK（2026-12-22）：熱點在 6 GHz 時，連線前先向 nl80211 問網卡能不能用那個頻道（vr_linux_nl80211.h）。
+ *     不能用就馬上回 UNREACHABLE＋NEED_5GHZ，不連、不借；頭盔把熱點換到 5 GHz 之後會再送一次 INFO，照新的頻段連。
  *
  * 安全：SSID 與金鑰不進 log；金鑰在離開熱點時清掉（GLib 內部的 GVariant 副本無法清，見 docs）。
  */
@@ -44,11 +46,13 @@
 #include <cstring>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <linux/netlink.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <pwd.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -69,7 +73,7 @@ namespace platf {
   static_assert(lh::HS_UNSUPPORTED == VIPLE_VR_HS_UNSUPPORTED && lh::HS_NO_ADAPTER == VIPLE_VR_HS_NO_ADAPTER && lh::HS_READY == VIPLE_VR_HS_READY &&
                 lh::HS_TRYING == VIPLE_VR_HS_TRYING && lh::HS_JOINED == VIPLE_VR_HS_JOINED && lh::HS_UNREACHABLE == VIPLE_VR_HS_UNREACHABLE &&
                 lh::HS_FAILED == VIPLE_VR_HS_FAILED && lh::HS_LEFT == VIPLE_VR_HS_LEFT && lh::HS_GAVE_UP == VIPLE_VR_HS_GAVE_UP &&
-                lh::HS_F_SEEN == VIPLE_VR_HS_F_SEEN,
+                lh::HS_F_SEEN == VIPLE_VR_HS_F_SEEN && lh::HS_F_NEED_5GHZ == VIPLE_VR_HS_F_NEED_5GHZ,
                 "hotspot state values must match VipleVr.h");
 
   namespace {
@@ -292,6 +296,69 @@ namespace platf {
         out.push_back(std::move(d));
       }
       return out;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // §HOTSPOT-5G-FALLBACK：網卡能不能用熱點的 6 GHz 頻道（generic netlink，不需要 root）
+    // ---------------------------------------------------------------------------------------------
+
+    /// 送一則 netlink 請求、收到回答完整為止（dump 收到 DONE；單則收到 family id）。失敗或逾時回 false
+    bool nl_roundtrip(int fd, const std::vector<std::uint8_t> &req, std::uint16_t family, std::uint32_t seq, bool dump, lh::nl::reply_t &out) {
+      sockaddr_nl kernel {};
+      kernel.nl_family = AF_NETLINK;
+      if (sendto(fd, req.data(), req.size(), 0, reinterpret_cast<sockaddr *>(&kernel), sizeof(kernel)) != static_cast<ssize_t>(req.size())) {
+        return false;
+      }
+      std::vector<std::uint8_t> buf(64 * 1024);
+      const auto deadline = lh::clock::now() + 2s;
+      while (lh::clock::now() < deadline) {
+        sockaddr_nl from {};
+        socklen_t fl = sizeof(from);
+        const auto n = recvfrom(fd, buf.data(), buf.size(), MSG_TRUNC, reinterpret_cast<sockaddr *>(&from), &fl);
+        if (n < 0) {
+          if (errno == EINTR) {
+            continue;
+          }
+          return false;  // 逾時（SO_RCVTIMEO）或緩衝區滿：不可信
+        }
+        if (from.nl_pid != 0) {
+          continue;  // 不是核心送的
+        }
+        if (static_cast<std::size_t>(n) > buf.size()) {
+          return false;  // 截斷
+        }
+        lh::nl::parse_datagram({buf.data(), static_cast<std::size_t>(n)}, family, seq, out);
+        if (out.failed) {
+          return false;
+        }
+        if (dump ? out.done : out.family_id != 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    /// mhz＝0：不知道頻道，看整個 6 GHz。任何一步失敗都回 unknown（照舊連連看，不誤判）
+    lh::nl::six_ghz_e query_six_ghz(const std::string &iface, std::uint32_t mhz) {
+      const auto ifindex = if_nametoindex(iface.c_str());
+      if (ifindex == 0) {
+        return lh::nl::six_ghz_e::unknown;
+      }
+      const int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
+      if (fd < 0) {
+        return lh::nl::six_ghz_e::unknown;
+      }
+      const timeval tv {1, 0};
+      setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+      auto result = lh::nl::six_ghz_e::unknown;
+      lh::nl::reply_t fam;
+      lh::nl::reply_t wiphy;
+      if (nl_roundtrip(fd, lh::nl::request_family(1), lh::nl::kGenlIdCtrl, 1, false, fam) &&
+          nl_roundtrip(fd, lh::nl::request_wiphy(fam.family_id, 2, ifindex), fam.family_id, 2, true, wiphy)) {
+        result = lh::nl::judge_6ghz(wiphy, mhz);
+      }
+      close(fd);
+      return result;
     }
 
     bool iface_has_ipv4(const std::string &iface) {
@@ -892,7 +959,11 @@ namespace platf {
       /// §HOTSPOT-BORROW：借來的網卡與它原本的連線。跟著「借用」這件事走、不跟著某一次 attempt 或某一輪：
       /// 看門狗重試時那張卡已經是 DISCONNECTED（看起來像原本就閒著），換輪、跨場延續時也不可以丟掉這筆紀錄。
       std::optional<lh::borrow_rec_t> borrow;
+      /// 正在離開上一輪、把借來的網卡接回去的執行緒數。不是 0 時不可以開始新的一輪：接回的收尾（刪標記檔、恢復 autoconnect）會蓋掉
+      /// 新借用的那一份
+      int restoring = 0;
       std::string learned_ssid;  ///< 下面這個 BSSID 是哪一個熱點的（只在記憶體）
+      std::uint8_t learned_band = 0;  ///< §HOTSPOT-5G-FALLBACK：在哪個頻段記下的；換頻段不沿用（鎖錯要等一次連線逾時才會放開）
       std::string learned_bssid;  ///< 上次連上熱點時的 BSSID（6 bytes；不進 log、不寫檔）
       std::thread wd;
       bool wd_running = false;
@@ -922,6 +993,7 @@ namespace platf {
     /// 挑網卡並建立連線。回傳 false 時 state／reason 是失敗結果
     struct attempt_t {
       bool ok = false;
+      std::uint8_t flags = 0;  ///< 失敗時一起回報的 HS_F_*
       bool adopted = false;  ///< 網卡本來就連著熱點
       bool foreign = false;
       std::uint8_t state = 0;
@@ -950,21 +1022,40 @@ namespace platf {
     }
 
     /// existing：已經借著的那張（看門狗重試、跨場延續時）；bssid：要鎖的 BSSID（空＝不鎖）
-    /// channel：client 送的熱點頻道（0＝不知道，不釘頻）
-    attempt_t attempt_join(const std::string &ssid, const std::string &key, std::uint8_t auth, std::uint8_t band, std::uint8_t channel, const std::string &our_uuid,
-                           const std::optional<lh::borrow_rec_t> &existing, const std::string &bssid) {
+    /// channel：client 送的熱點頻道（0＝不知道）；pin_channel：要釘的頻道（0＝不釘）
+    /// fresh：上一輪的連線不可以沿用（換了熱點、頻段或頻道），網卡上還看得到我們的舊連線時直接用新設定蓋過去
+    attempt_t attempt_join(const std::string &ssid, const std::string &key, std::uint8_t auth, std::uint8_t band, std::uint8_t channel, std::uint8_t pin_channel,
+                           const std::string &our_uuid, const std::optional<lh::borrow_rec_t> &existing, const std::string &bssid, bool fresh) {
       attempt_t a;
-      const auto devs = list_devices(ssid, our_uuid);
+      auto devs = list_devices(ssid, our_uuid);
+      if (lh::band_is_6ghz(band)) {
+        for (auto &d : devs) {
+          d.six_ghz = query_six_ghz(d.iface, lh::channel_freq(band, channel));
+        }
+      }
       const auto ctx = borrow_ctx();
       a.client_ifaces = ctx.client_ifaces;
       a.pick = lh::pick_device(devs, band, ctx);
       if (a.pick.index < 0) {
-        a.state = lh::HS_NO_ADAPTER;
+        const auto v = lh::no_pick_verdict(a.pick);
+        a.state = v.state;
+        a.flags = v.flags;
+        a.reason = v.reason;
+        if (v.flags & lh::HS_F_NEED_5GHZ) {
+          const auto mhz = lh::channel_freq(band, channel);
+          BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << a.pick.need_5ghz_iface << " cannot use the 6 GHz headset hotspot ("
+                          << (mhz == 0 ? std::string("channel unknown") : "channel " + std::to_string((int) channel) + ", " + std::to_string(mhz) + " MHz")
+                          << "): " << lh::nl::six_ghz_name(a.pick.six_ghz_block)
+                          << " - not joining; asking the headset to switch its hotspot to 5 GHz (§HOTSPOT-5G-FALLBACK)";
+        }
         return a;
       }
       const auto &d = devs[a.pick.index];
       a.dev_path = d.path;
       a.iface = d.iface;
+      if (a.pick.already && fresh && d.ours) {
+        a.pick.already = false;
+      }
       if (a.pick.already) {
         a.ok = true;
         a.adopted = true;
@@ -1020,7 +1111,7 @@ namespace platf {
         return a;
       }
       a.used_bssid = bssid.size() == 6;
-      const auto pin = lh::plan_pin(band, channel);
+      const auto pin = lh::plan_pin(band, pin_channel);
       a.pinned = pin.nm_band != nullptr;
       auto res = add_and_activate(d.path, build_settings(ssid, key, auth, d.iface, a.uuid, bssid, pin));
       if (!res.ok && !res.permission && a.pinned) {
@@ -1167,9 +1258,10 @@ namespace platf {
       {
         std::lock_guard lk(S().mtx);
         b.swap(S().borrow);
-      }
-      if (!b) {
-        return;
+        if (!b) {
+          return;
+        }
+        ++S().restoring;
       }
       if (!marker_write(marker_of({}, b)) && log) {
         BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] " << b->iface << ": could not update the hotspot marker before restoring it";
@@ -1177,6 +1269,8 @@ namespace platf {
       if (restore_borrow(*b, our_uuid, wait, log)) {
         marker_remove();
       }
+      std::lock_guard lk(S().mtx);
+      --S().restoring;
     }
 
     /// 這一輪失敗或作廢、沒有任何一輪在用借來的網卡時，接回原連線
@@ -1327,6 +1421,7 @@ namespace platf {
           }
           if (st.act == lh::act_e::leave) {
             to_leave.swap(s.cur);
+            ++s.restoring;  // 從這裡算起（finish_borrow 還要一下才會拿走 s.borrow）：這段時間新的 connect 不可以拿它當成還借著
             if (s.book.armed && s.book.armed_gen == snap.gen) {
               s.book.armed = false;
             }
@@ -1342,7 +1437,7 @@ namespace platf {
               s.learned_bssid.clear();  // 鎖了 BSSID 卻斷掉或連不上：下一次不鎖
               s.learned_ssid.clear();
             }
-            if (s.learned_ssid == ssid) {
+            if (s.learned_ssid == ssid && lh::same_band(s.learned_band, band)) {
               bssid = s.learned_bssid;
             }
             borrow = s.borrow;
@@ -1365,6 +1460,7 @@ namespace platf {
             std::lock_guard lk(s.mtx);
             if (s.cur && s.cur->gen == snap.gen && b.size() == 6) {
               s.learned_ssid = s.cur->ssid;
+              s.learned_band = s.cur->band;
               s.learned_bssid = std::move(b);
             }
           }
@@ -1375,6 +1471,10 @@ namespace platf {
           BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << lif << ": stream ended or the headset closed its hotspot - "
                           << (foreign ? "left the connection as it was (not ours)" : "left the hotspot and removed the temporary connection");
           leave_round(*to_leave, restore_mode_e::wait);
+          {
+            std::lock_guard lk(s.mtx);
+            --s.restoring;
+          }
           continue;  // 下一圈看到 cur 空了就收工
         }
         if (st.act == lh::act_e::activate) {
@@ -1382,7 +1482,7 @@ namespace platf {
           if (!snap.foreign) {
             nm_leave(snap.ac_path, {});
           }
-          auto a = attempt_join(ssid, key, auth, band, channel, uuid, borrow, bssid);
+          auto a = attempt_join(ssid, key, auth, band, channel, lh::retry_channel(band, channel), uuid, borrow, bssid, false);
           wipe(key);
           bool stale = false;
           {
@@ -1421,6 +1521,15 @@ namespace platf {
             s.cur->ac_path.clear();
             s.cur->conn_path.clear();
             s.cur->used_bssid = false;
+            if ((a.flags & lh::HS_F_NEED_5GHZ) && !s.tracker.ever_joined()) {
+              // §HOTSPOT-5G-FALLBACK：一開始沒問到、現在問到用不了：再試也連不上。回報之後收掉這一輪（下一圈離開、還回借來的網卡），
+              // armed 一起清掉，keepalive 才不會把它續命。這一輪連上過的不算（法規設定暫時變了），照舊重試
+              s.book.watch_publish(snap.gen, a.state, a.flags, a.reason, s.tracker.attempts(), lh::clock::now());
+              if (s.book.armed && s.book.armed_gen == snap.gen) {
+                s.book.armed = false;
+              }
+              s.tracker.expire();
+            }
           }
         }
       }
@@ -1536,12 +1645,12 @@ namespace platf {
       }
     } kg {key};
 
-    auto finish = [&s, gen](std::uint8_t state, std::uint32_t reason) {
+    auto finish = [&s, gen](std::uint8_t state, std::uint32_t reason, std::uint8_t flags = 0) {
       bool published;
       bool superseded = false;
       {
         std::lock_guard lk(s.mtx);
-        published = s.book.publish(gen, false, state, 0, reason, 0, lh::clock::now());
+        published = s.book.publish(gen, false, state, flags, reason, 0, lh::clock::now());
         if (published && s.cur) {
           // 上一輪還在跑的看門狗一併收掉（下一圈就離開熱點），不讓它蓋掉這個結果
           // §REVIEW-1215 SV-R009：不修——這裡沒清 s.book.armed，看門狗下一圈之前進來的 keepalive 可以把這一輪續命。
@@ -1574,13 +1683,13 @@ namespace platf {
       return;
     }
 
-    // 上一輪：同一個 SSID 而且網卡還連著＝沿用（跨場延續）；其他情況先把上一輪的連線收掉
+    // 上一輪：同一個 SSID、同一個頻段與頻道而且網卡還連著＝沿用（跨場延續）；其他情況先把上一輪的連線收掉
     std::optional<round_t> old;
     std::string prev_uuid;
     {
       std::lock_guard lk(s.mtx);
       if (s.cur) {
-        if (s.cur->ssid == ssid) {
+        if (s.cur->ssid == ssid && lh::can_reuse_round(s.cur->band, s.cur->channel, band, channel)) {
           prev_uuid = s.cur->uuid;
         } else {
           old.swap(s.cur);
@@ -1590,21 +1699,71 @@ namespace platf {
     }
     if (old) {
       leave_round(*old, restore_mode_e::keep);  // 借來的網卡先不還：下面馬上要用它連新的熱點
-      BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] a different hotspot arrived - left the previous one"sv;
-    }
-
-    std::optional<lh::borrow_rec_t> existing;
-    std::string bssid;
-    {
-      std::lock_guard lk(s.mtx);
-      existing = s.borrow;
-      if (s.learned_ssid == ssid) {
-        bssid = s.learned_bssid;
+      if (old->ssid == ssid) {
+        BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] the hotspot moved (band " << (int) old->band << " channel " << (int) old->channel << " -> band " << (int) band
+                        << " channel " << (int) channel << ") - left the previous connection";
+      } else {
+        BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] a different hotspot arrived - left the previous one"sv;
+      }
+      if (!old->foreign && !old->ac_path.empty()) {
+        // 斷開是非同步的：網卡還在 DEACTIVATING 時挑網卡會把它當成忙碌、誤報 NO_ADAPTER。等它放開（最多 3 秒）
+        for (int i = 0; i < 30; ++i) {
+          const auto st = prop_u(old->dev_path, kIfDevice, "State").value_or(0);
+          if (st < lh::kNmDevStatePrepare || st > lh::kNmDevStateDeactivating) {
+            break;
+          }
+          std::this_thread::sleep_for(100ms);
+        }
       }
     }
-    auto a = attempt_join(ssid, key, auth_type, band, channel, prev_uuid, existing, bssid);
+
+    // 上一輪還在把借來的網卡接回去、或唯一能借的網卡正在連：等它連好再挑（最多 20 秒；client 從開熱點起等 45 秒）
+    attempt_t a;
+    bool restoring = false;
+    const auto pick_from = lh::clock::now();
+    for (bool waited = false;; waited = true) {
+      std::optional<lh::borrow_rec_t> existing;
+      std::string bssid;
+      bool stale;
+      {
+        std::lock_guard lk(s.mtx);
+        stale = s.book.stale(gen);
+        restoring = s.restoring > 0;
+        existing = s.borrow;
+        if (s.learned_ssid == ssid && lh::same_band(s.learned_band, band)) {
+          bssid = s.learned_bssid;
+        }
+      }
+      if (stale) {
+        BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] a newer hotspot request arrived before joining - dropped this one"sv;
+        restore_if_unused(false);
+        return;
+      }
+      if (restoring) {
+        a.state = lh::HS_NO_ADAPTER;  // 等到期限都沒接完時的結果
+      } else {
+        a = attempt_join(ssid, key, auth_type, band, channel, channel, prev_uuid, existing, bssid, old.has_value());
+        if (a.ok || !lh::wait_for_pick(a.pick)) {
+          if (waited) {
+            const auto secs = std::chrono::duration_cast<std::chrono::milliseconds>(lh::clock::now() - pick_from).count() / 1000.0;
+            BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] waited " << secs << " s for a wireless interface to settle";
+          }
+          break;
+        }
+      }
+      if (lh::clock::now() - pick_from >= 20s) {
+        break;
+      }
+      if (!waited) {
+        BOOST_LOG(info) << "[VIPLE-VR-HOTSPOT] " << (restoring ? "the previous round is still giving its interface back" : "the only usable wireless interface is still connecting")
+                        << " - waiting up to 20 s before joining";
+      }
+      std::this_thread::sleep_for(500ms);
+    }
     if (!a.ok) {
-      if (a.state == lh::HS_NO_ADAPTER) {
+      if (a.state == lh::HS_NO_ADAPTER && (restoring || lh::wait_for_pick(a.pick))) {
+        BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] no usable wireless interface: it was still connecting after 20 s"sv;
+      } else if (a.state == lh::HS_NO_ADAPTER) {
         BOOST_LOG(warning) << "[VIPLE-VR-HOTSPOT] no usable wireless interface (busy=" << a.pick.busy << " unavailable=" << a.pick.unavailable
                            << " band_mismatch=" << a.pick.band_mismatch << ")"
                            << (a.pick.busy > 0 ? std::string(" - not borrowing a connected one: ") + lh::borrow_name(a.pick.borrow_block) +
@@ -1619,7 +1778,7 @@ namespace platf {
           s.borrow.reset();
         }
       }
-      finish(a.state, a.reason);
+      finish(a.state, a.reason, a.flags);
       restore_if_unused(false);
       return;
     }
@@ -1789,7 +1948,7 @@ namespace platf {
       reason = lh::kReasonPermission;
     } else {
       const auto pick = lh::pick_device(list_devices({}, {}), 0, borrow_ctx());  // §HOTSPOT-BORROW：查詢也照借用規則回答
-      state = pick.index >= 0 ? lh::HS_READY : lh::HS_NO_ADAPTER;
+      state = lh::query_state(pick);
     }
     bool published;
     bool superseded = false;

@@ -8,7 +8,8 @@ Steam Frame 頭盔可以一邊連家用 Wi-Fi、一邊開 6 GHz 熱點。host �
 - **建議：Valve 的專用無線適配器**（Realtek RTL8832CU，USB ID `28DE:2432`）。核心 7.x 的 `rtw89_8852cu` 驅動已經認得這個 ID，
   插上就是一張普通的 Wi-Fi 網卡（可以連 6 GHz）。不必另外裝驅動。
 - 其他無線網卡也可以，條件是：
-  - 支援熱點所在的頻段。頭盔熱點預設是 6 GHz，要 Wi-Fi 6E 以上的網卡（例如 Intel AX200 **沒有** 6 GHz，連不上；AX210 有）；
+  - 支援熱點所在的頻段。頭盔熱點預設是 6 GHz。沒有 6 GHz 的網卡（例如 Intel AX200）、或 6 GHz 不能連這種熱點的網卡
+    （例如 Intel AX210）只能連 5 GHz 的熱點——見第 2 節「用不了 6 GHz 的網卡」；
   - 閒著，或者（2.1.27 起，§HOTSPOT-BORROW）連著別的網路但 client 不走這張卡——見第 2 節「借用」。
 
 ## 2. 什麼時候會做、做了什麼
@@ -29,6 +30,20 @@ Steam Frame 頭盔可以一邊連家用 Wi-Fi、一邊開 6 GHz 熱點。host �
   server 被 kill、當掉時：NetworkManager 因 `bind-activation` 立刻斷開並刪掉暫時連線；借用紀錄（網卡名稱、原連線 UUID、
   原本的 autoconnect，不含 SSID）寫在標記檔，**server 下一次啟動時**（system unit 的 `Restart=` 約 2 秒）照同樣規則接回原連線。
   被 kill 之後又沒有重新啟動的話，只能靠 NetworkManager（這時這張卡的 autoconnect 還是暫停的，要手動 `nmcli device connect` 或重開 server）。
+- **用不了 6 GHz 的網卡（§HOTSPOT-5G-FALLBACK，2026-12-22 起）**：頭盔的 6 GHz 熱點宣告的法規功率類型是 VLP（very low power）。Linux 核心會
+  檢查網卡的頻道旗標：Intel AX210 的 6 GHz 頻道帶 `NO_6GHZ_VLP_CLIENT`，核心收得到熱點的信標、但標成不能用
+  （`use_for=0`、`6GHZ_PWR_MISMATCH`），不列進掃描結果，NetworkManager 永遠看不到。Windows 的驅動不檢查這一項。
+  - 熱點在 6 GHz（或頻段不明）時，挑網卡前先用 generic netlink 向 nl80211 問那個頻道的旗標（`GET_WIPHY`，不需要 root、不連結 libnl；
+    `vr_linux_nl80211.h`）。頻道不存在、被法規關掉、或不可以連 VLP 熱點 → 這張不挑、不借；有別張能用就用別張。
+  - 都不能用時馬上回報 `UNREACHABLE`＋旗標 `NEED_5GHZ`（0x08），不試那 40 秒。頭盔照「連不到」處理，馬上暫停熱點；
+    熱點本來就在 5 GHz（頭盔的家用 Wi-Fi 在 6 GHz 時）則重送正確的頻段，server 照新的頻段重新連。
+    頭盔自動把熱點換到 5 GHz 的程式寫好了但預設關著（原因見 `docs/steam_frame_client.md`）。舊版 client 忽略這個旗標，照一般的「連不到」處理。
+  - 問不到、回答不完整、或核心太舊沒有這個旗標時照舊連連看。熱點實際上不是 VLP 時事先分不出來，也會改走 5 GHz。
+  - 同一個熱點換了頻段或頻道（SSID 不變）時不沿用上一輪的連線。5 GHz 熱點跟著頭盔的家用 Wi-Fi 頻道走：第一次連線釘在頭盔說的頻道，
+    之後重連就不釘，頭盔漫遊換頻道也找得到。頻道不明（0）時不釘。
+  - 頭盔只是查詢（熱點還沒開）時，這種網卡照樣回 `READY`。
+  - 借來的網卡還在連回原本的連線時（重試途中才查到要改 5 GHz、或上一場剛收場），收到新的熱點資訊會等它連好再借，最多 20 秒；
+    這段時間頭盔關掉熱點或場次結束就放棄。不符合借用條件的網卡不等，照樣回 `NO_ADAPTER`。
 - 建一筆**暫時**的連線設定（名稱 `VipleStream-Headset-Hotspot`）：
   - 只在 NetworkManager 的記憶體裡（`persist=volatile`），不寫 `/etc/NetworkManager/system-connections`，斷線就自動刪掉；
   - 綁在 server 的 D-Bus 連線上（`bind-activation=dbus-client`）：server 停止、被 kill、當掉，NetworkManager 都會斷開並刪除；
@@ -50,6 +65,7 @@ Steam Frame 頭盔可以一邊連家用 Wi-Fi、一邊開 6 GHz 熱點。host �
   | `0x4E4D0001` | 系統匯流排上沒有 NetworkManager |
   | `0x4E4D0002` | polkit 不允許（見第 3 節） |
   | `0x4E4D0003` | NetworkManager 拒絕建立連線（log 有原因） |
+  | `0x4E4D0004` | 網卡用不了熱點的 6 GHz 頻道，沒有開始連（和旗標 `NEED_5GHZ` 一起；log 有原因） |
 
 - 和 Windows 不同：**不重啟網卡**（`restarts` 一律 0）；40 秒內沒連上就下判定、之後每 15 秒慢速重試，直到場次結束。
 
@@ -123,4 +139,8 @@ postinst 複製到 `/etc/polkit-1/rules.d/50-viplestream-server-hotspot.rules`�
   - 串流中 `kill -KILL` server：NetworkManager 隨即移除綁在行程上的暫時連線（wlan0 斷線、autoconnect 仍暫停），
     systemd 約 7 秒後重啟 server，開機時讀標記檔接回原本的 Wi-Fi，autoconnect 恢復。
   - 前兩場（被拒）的 client 都在約 13 秒後關掉熱點，串流照常單路；路徑判斷（本機位址與路由出口都是 `eno1`）用同樣的系統呼叫在 CachyOS 上驗過。
+  - （2026-12-22 更正：不是掃不到，是核心收到信標但因功率類型不符不列出來，見下一筆。）
   - AX210 的 6 GHz 頻道在 `iw list` 全標 `no IR`（Intel 由韌體處理被動掃描；ch37 是 PSC 頻道），能不能掃到頭盔的隱藏熱點要等規則生效後再測。
+- 2026-12-22（同一台 AX210）：向 nl80211 要「含不能用的」掃描結果，頭盔熱點的信標每次都在（-52 dBm），但 `use_for=0`、
+  原因是 6 GHz 功率類型不符。頭盔熱點手動改開 5 GHz（ch149、80 MHz，BSSID 不變）後，AX210 用 SAE 馬上連上（-34 dBm），
+  但量不出比家用 Wi-Fi 好：影像只走熱點時兩輪裡一輪乾淨、一輪約 1 秒斷續；影像兩條都送時同頻道互搶、停頓更多。

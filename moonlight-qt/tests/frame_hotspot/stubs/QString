@@ -1,0 +1,7 @@
+// 測試用的替身：framehotspot.h 只用 QString::fromStdString 交給 QLockFile
+#pragma once
+#include <string>
+struct QString {
+    std::string s;
+    static QString fromStdString(const std::string& v) { return {v}; }
+};

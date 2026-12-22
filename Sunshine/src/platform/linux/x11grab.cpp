@@ -19,6 +19,7 @@
 #include <xcb/xfixes.h>
 
 // local includes
+#include "src/platform/linux/capture_delay.h"
 #include "cuda.h"
 #include "graphics.h"
 #include "misc.h"
@@ -365,7 +366,12 @@ namespace platf {
   }
 
   struct x11_attr_t: public display_t {
-    std::chrono::nanoseconds delay;
+    platf::capture_delay_t delay;
+
+    // §FPS-CHANGE-LINUX：編碼執行緒呼叫，擷取下一次排程就照新的間隔
+    void set_client_frame_rate(int fps) override {
+      delay.set_fps(fps);
+    }
 
     x11::xdisplay_t xdisplay;
     Window xwindow;
@@ -498,9 +504,9 @@ namespace platf {
           sleep_overshoot_logger.second_point_now_and_log();
         }
 
-        next_frame += delay;
+        next_frame += delay.get();
         if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay;
+          next_frame = now + delay.get();
         }
 
         std::shared_ptr<platf::img_t> img_out;
@@ -650,9 +656,9 @@ namespace platf {
           sleep_overshoot_logger.second_point_now_and_log();
         }
 
-        next_frame += delay;
+        next_frame += delay.get();
         if (next_frame < now) {  // some major slowdown happened; we couldn't keep up
-          next_frame = now + delay;
+          next_frame = now + delay.get();
         }
 
         std::shared_ptr<platf::img_t> img_out;

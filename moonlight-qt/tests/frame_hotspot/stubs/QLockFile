@@ -1,0 +1,37 @@
+// 測試用的替身：跨行程的檔案鎖（flock）
+#pragma once
+#include "QString"
+#include <chrono>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <thread>
+#include <unistd.h>
+class QLockFile
+{
+public:
+    explicit QLockFile(const QString& p) : m_Path(p.s) {}
+    ~QLockFile() { unlock(); }
+    bool tryLock(int ms)
+    {
+        m_Fd = open(m_Path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        for (int t = 0; m_Fd >= 0 && t <= ms; t += 20) {
+            if (flock(m_Fd, LOCK_EX | LOCK_NB) == 0) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        unlock();
+        return false;
+    }
+    void unlock()
+    {
+        if (m_Fd >= 0) {
+            close(m_Fd);
+            m_Fd = -1;
+        }
+    }
+
+private:
+    std::string m_Path;
+    int m_Fd = -1;
+};

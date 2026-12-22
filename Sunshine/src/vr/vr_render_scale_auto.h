@@ -50,6 +50,17 @@
  *   - 試升避開吃緊：只要有顯示卡時間，每一次試升前都照像素數推算升一階後的時間（gpu_avg × next² / pct²），
  *     達目標週期的 72% 以上就不升（hold-no-room），免得每隔幾場升一次、退一次。
  *
+ * 注視點分塊的門檻（§VR-TILES-LEARN，2026-12-22；只有我們自己的 runtime、頭盔要了注視點、比例還不夠分塊時，set_tiles_goal）：
+ *   - 分塊要遊戲畫得比串流大 1.25 倍以上才有清晰的注視點可裁，預設 100% 永遠做不到。以前只有「一卡一眼＋90 Hz 以下」直接拉到
+ *     150%，144 Hz 與單顯卡的使用者怎麼換解析度都開不了（使用者 12-22：兩張 1660 Ti、每眼 1152、顯示卡每張只用 0.5 ms）。
+ *   - 不一階一階升：110% 多花顯示卡、注視點仍然沒有。推算放得下（同一個 72% 門檻）就直接跳到目標（通常 150%），放不下試最低門檻
+ *     （125%），都放不下就停在使用者設的比例。一樣記住、下一次啟動生效，下一場負責確認，吃緊或掉幀就退回。
+ *   - 推算只看觸發那一刻的視窗，可能是很輕的標題選單。所以升到高於設定值之後，同一場剩下的時間繼續看：照像素數換算成新比例，
+ *     連續 3 個視窗會吃緊、或連續 2 個視窗掉幀且顯示卡不閒，就在生效之前撤回（revert），等待時間加倍。
+ *   - 從高於設定值的比例往下降（掉幀或吃緊）時，直接回到使用者設的比例、等待時間加倍，不停在中間：停在 140% 的話，下一場
+ *     又會在選單裡升回 150%，每一場都用撐不住的比例玩。
+ *   - 高於設定值的比例確認成功時，等待時間不重設（confirm_probe）：開場的選單就足以撐過 40 秒，重設的話上面的加倍永遠累積不起來。
+ *
  * 階梯（百分比是「串流每眼尺寸」的倍率；100＝遊戲算圖和串流一樣大）：
  *   50, 60, 70, 80, 90, 100, 110, 125, 140, 160, 180, 200, 225, 250
  *   100 以下每階 10 點（每眼 1152 時是 115 px）；100 以上越往上越大格，避免高倍率時一次掉太多。
@@ -188,6 +199,7 @@ namespace vr::rscale {
     int64_t probe_ns = 40 * k_ns_per_s;           ///< 試升後的觀察期
     int64_t up_wait_ns = 60 * k_ns_per_s;         ///< 第一次試升前的乾淨時間
     int64_t max_up_wait_ns = 600 * k_ns_per_s;    ///< 失敗退避的上限
+    int64_t max_tiles_wait_ns = 3600 * k_ns_per_s;  ///< §VR-TILES-LEARN：有分塊目標時的上限。單場常超過 10 分鐘，用 600 秒的話撐不住的比例每隔一場就再試一次
     int64_t at_min_log_ns = 120 * k_ns_per_s;     ///< at_min 的重複 log 間隔
     int down_gpu_permille = 500;                  ///< 有顯示卡時間時，每張至少用掉「實際兩張之間」的一半才算是它撐不住
     int up_fit_permille = 1000;                   ///< 試升失敗過之後，推算的每張時間要放得進一個週期
@@ -211,6 +223,8 @@ namespace vr::rscale {
       good_windows_ = 0;
       idle_gpu_windows_ = 0;
       tight_windows_ = 0;
+      tiles_from_ = tiles_min_ = tiles_goal_ = 0;
+      watch_raise_ = false;
       up_wait_ns_ = cfg_.up_wait_ns;
       probe_ = false;
       probe_prev_pct_ = pct_;
@@ -226,7 +240,7 @@ namespace vr::rscale {
     /// probe_prev_pct 升到這一場的起始比例），這一場負責確認；up_wait_ns > 0＝目前的試升等待時間（退避）。
     void carry_over(int probe_prev_pct, int64_t up_wait_ns) {
       if (up_wait_ns > 0) {
-        up_wait_ns_ = std::clamp(up_wait_ns, cfg_.up_wait_ns, cfg_.max_up_wait_ns);
+        up_wait_ns_ = std::clamp(up_wait_ns, cfg_.up_wait_ns, max_wait_ns());
       }
       if (probe_prev_pct > 0) {
         const int prev = std::clamp(normalize_pct(probe_prev_pct), k_min_pct, max_pct_);
@@ -236,6 +250,19 @@ namespace vr::rscale {
           probe_at_ns_ = 0;  // 開場寬限過後的第一個有效視窗才開始計 40 秒
         }
       }
+    }
+
+    /// §VR-TILES-LEARN：reset() 之後呼叫。from＝使用者設的比例、min＝能分塊的最低比例、goal＝想要的比例（不超過 max_pct）。
+    /// 不成立（min <= from、goal < min）就當成沒有目標，行為和以前一樣
+    void set_tiles_goal(int from, int min, int goal) {
+      goal = std::min(goal, max_pct_);
+      if (from <= 0 || min <= from || goal < min) {
+        tiles_from_ = tiles_min_ = tiles_goal_ = 0;
+        return;
+      }
+      tiles_from_ = from;
+      tiles_min_ = min;
+      tiles_goal_ = goal;
     }
 
     /// 還沒確認的試升（呼叫端存起來，下一場 carry_over）；沒有回 0
@@ -383,8 +410,20 @@ namespace vr::rscale {
         good_windows_ = 0;
         return std::nullopt;
       }
+
+      const bool bad = (w.late_permille >= cfg_.down_late_permille && w.missed_permille >= cfg_.down_missed_permille) || w.submit_permille < cfg_.down_submit_permille;
+      const bool good = w.late_permille <= cfg_.up_late_permille && w.missed_permille <= cfg_.up_missed_permille && w.submit_permille >= cfg_.up_submit_permille;
+
+      const int64_t period_ns = k_ns_per_s / target_hz_;
+      // 和實際的幀間隔比，不是和目標週期比：遊戲只有 40 fps（25 ms 一張）而顯示卡每張 5 ms 時，慢的是 CPU，
+      // 但 5 ms 已經超過 144 Hz 的半個週期（2026-12-20 GRIP 實機：因此被降到 90%，幀率沒有變）
+      const int64_t frame_ns = std::max<int64_t>(period_ns, window_ns / std::max<uint32_t>(1u, w.presents));
+
       // §REVIEW-1203 #7：這一場已經決策過，遊戲要下一次啟動才吃到新比例，負載不會變：不再判斷，留給下一場
       if (decided_) {
+        if (watch_raise_) {
+          return check_raise(w, bad, period_ns, frame_ns);  // §VR-TILES-LEARN：升到高於設定值的那一次例外
+        }
         bad_windows_ = 0;
         good_windows_ = 0;
         tight_windows_ = 0;
@@ -395,13 +434,6 @@ namespace vr::rscale {
         probe_at_ns_ = now_ns - window_ns;
       }
 
-      const bool bad = (w.late_permille >= cfg_.down_late_permille && w.missed_permille >= cfg_.down_missed_permille) || w.submit_permille < cfg_.down_submit_permille;
-      const bool good = w.late_permille <= cfg_.up_late_permille && w.missed_permille <= cfg_.up_missed_permille && w.submit_permille >= cfg_.up_submit_permille;
-
-      const int64_t period_ns = k_ns_per_s / target_hz_;
-      // 和實際的幀間隔比，不是和目標週期比：遊戲只有 40 fps（25 ms 一張）而顯示卡每張 5 ms 時，慢的是 CPU，
-      // 但 5 ms 已經超過 144 Hz 的半個週期（2026-12-20 GRIP 實機：因此被降到 90%，幀率沒有變）
-      const int64_t frame_ns = std::max<int64_t>(period_ns, window_ns / std::max<uint32_t>(1u, w.presents));
       if (bad && w.gpu_frames > 0 && w.gpu_avg_ns * 1000 < frame_ns * cfg_.down_gpu_permille) {
         // 顯示卡大半時間閒著：縮小算圖也不會變快（試升中也一樣，這不是升上去造成的）
         bad_windows_ = 0;
@@ -409,13 +441,13 @@ namespace vr::rscale {
         tight_windows_ = 0;
         ++idle_gpu_windows_;
         if (probe_ && now_ns - probe_at_ns_ >= cfg_.probe_ns) {
-          probe_ = false;
-          up_wait_ns_ = cfg_.up_wait_ns;
+          confirm_probe();
         }
         // 比例低於上限、升一階之後顯示卡照樣閒著也放得進目標週期：升回去。CPU 跟不上的遊戲永遠沒有「完全不掉幀」的視窗，
         // 只靠下面的試升會一直卡在降過的比例
         if (pct_ < max_pct_ && (int64_t) idle_gpu_windows_ * cfg_.window_ns >= up_wait_ns_) {
-          const int64_t next = raise_step(pct_, max_pct_);
+          // 上限和下面的檢查用同一個（而且不超過吃緊的門檻），選到的目標才不會接著被擋下、放得下的最低門檻卻沒有試
+          const int64_t next = raise_to(w.gpu_avg_ns, w.gpu_frames, std::min(period_ns * cfg_.down_tight_permille, frame_ns * cfg_.down_gpu_permille));
           const int64_t fit_ns = w.gpu_avg_ns * next * next / ((int64_t) pct_ * pct_);
           if (next > pct_ && fit_ns * 1000 < frame_ns * cfg_.down_gpu_permille && fit_ns * 1000 <= period_ns * cfg_.up_fit_permille) {
             decision_t d;
@@ -429,6 +461,7 @@ namespace vr::rscale {
             probe_at_ns_ = now_ns;
             idle_gpu_windows_ = 0;
             decided_ = true;
+            watch_raise_ = tiles_goal_ != 0 && pct_ > tiles_from_;
             return d;
           }
         }
@@ -456,7 +489,7 @@ namespace vr::rscale {
           // 試升後 40 秒內就撐不住：退回，並把下一次試升的等待加倍
           probe_ = false;
           pct_ = probe_prev_pct_;
-          up_wait_ns_ = std::min(cfg_.max_up_wait_ns, up_wait_ns_ * 2);
+          up_wait_ns_ = std::min(max_wait_ns(), up_wait_ns_ * 2);
           d.action = action_e::revert;
           decided_ = true;
         } else if (pct_ <= k_min_pct) {
@@ -467,7 +500,7 @@ namespace vr::rscale {
             return std::nullopt;
           }
         } else {
-          pct_ = lower_step(pct_);
+          pct_ = lower_to();
           d.action = action_e::lower;
           decided_ = true;
           // 降完之後先維持目前的等待時間（不要在連續下降時把退避縮短）
@@ -494,7 +527,7 @@ namespace vr::rscale {
           d.prev_pct = pct_;
           probe_ = false;
           pct_ = probe_prev_pct_;
-          up_wait_ns_ = std::min(cfg_.max_up_wait_ns, up_wait_ns_ * 2);
+          up_wait_ns_ = std::min(max_wait_ns(), up_wait_ns_ * 2);
           d.action = action_e::revert;
           d.pct = pct_;
           decided_ = true;
@@ -507,7 +540,7 @@ namespace vr::rscale {
         decision_t d;
         d.window = w;
         d.prev_pct = pct_;
-        pct_ = lower_step(pct_);
+        pct_ = lower_to();
         d.action = action_e::tight;
         d.pct = pct_;
         decided_ = true;
@@ -520,12 +553,10 @@ namespace vr::rscale {
         ++good_windows_;
         // §REVIEW-1215 R029：不修——試升只在遇到好視窗時確認；改成觀察期一到就確認，會改變跨到期點的壞視窗是 revert 還是一般降階（調校過的狀態機，沒有實機資料）
         if (probe_ && now_ns - probe_at_ns_ >= cfg_.probe_ns) {
-          // 試升撐過了觀察期：確認成功，下一次試升的等待回到基準
-          probe_ = false;
-          up_wait_ns_ = cfg_.up_wait_ns;
+          confirm_probe();
         }
         if (pct_ < max_pct_ && (int64_t) good_windows_ * cfg_.window_ns >= up_wait_ns_) {
-          const int64_t next = raise_step(pct_, max_pct_);
+          const int64_t next = raise_to(w.gpu_avg_ns, w.gpu_frames, period_ns * cfg_.down_tight_permille);
           // §VR-RSCALE-TIGHT：算圖時間大致跟像素數（比例的平方）成正比；只要有顯示卡時間，每次試升前都避開吃緊
           const int64_t fit_ns = w.gpu_avg_ns * next * next / ((int64_t) pct_ * pct_);
           if (w.gpu_frames > 0 && fit_ns * 1000 >= period_ns * cfg_.down_tight_permille) {
@@ -550,6 +581,7 @@ namespace vr::rscale {
           probe_at_ns_ = now_ns;
           good_windows_ = 0;
           decided_ = true;  // 試升的確認在下一場（以新比例啟動的那一場）
+          watch_raise_ = tiles_goal_ != 0 && pct_ > tiles_from_;
           return d;
         }
         return std::nullopt;
@@ -585,8 +617,76 @@ namespace vr::rscale {
     }
 
   private:
+    int64_t max_wait_ns() const {
+      return tiles_goal_ != 0 ? cfg_.max_tiles_wait_ns : cfg_.max_up_wait_ns;
+    }
+
     void clear_window() {
       win_ = window_t {};
+    }
+
+    /// 試升的下一站（不檢查放不放得下；呼叫端照原本的規則檢查）。§VR-TILES-LEARN：低於分塊門檻時直接跳過去
+    /// @param limit_ns_x1000 呼叫端接受的每張顯示卡時間上限，ns × 1000（奈秒乘千分比，不先除，和呼叫端的檢查同一個值）
+    int raise_to(int64_t gpu_avg_ns, uint32_t gpu_frames, int64_t limit_ns_x1000) const {
+      if (tiles_goal_ == 0 || pct_ >= tiles_min_) {
+        return raise_step(pct_, max_pct_);
+      }
+      if (pct_ < tiles_from_) {
+        return raise_step(pct_, tiles_from_);  // 之前降過：先一階一階回到使用者設的比例
+      }
+      if (gpu_frames == 0) {
+        return pct_;  // 沒有顯示卡時間就無法推算，不猜
+      }
+      const int64_t fit_ns = gpu_avg_ns * tiles_goal_ * tiles_goal_ / ((int64_t) pct_ * pct_);
+      return fit_ns * 1000 < limit_ns_x1000 ? tiles_goal_ : tiles_min_;
+    }
+
+    /// 試升撐過了觀察期：確認成功，下一次試升的等待回到基準。§VR-TILES-LEARN：高於使用者設的比例時等待時間不動——撐過的可能只是
+    /// 很輕的選單，進遊玩才掉幀；這裡重設的話 lower_to 的加倍累積不起來，每隔一場就用撐不住的比例玩一次
+    void confirm_probe() {
+      probe_ = false;
+      if (tiles_goal_ == 0 || pct_ <= tiles_from_) {
+        up_wait_ns_ = cfg_.up_wait_ns;
+      }
+    }
+
+    /// 降一階。§VR-TILES-LEARN：高於使用者設的比例時直接回到那裡，並把下一次試升的等待加倍
+    int lower_to() {
+      if (tiles_goal_ == 0 || pct_ <= tiles_from_) {
+        return lower_step(pct_);
+      }
+      up_wait_ns_ = std::min(max_wait_ns(), up_wait_ns_ * 2);
+      return tiles_from_;
+    }
+
+    /// §VR-TILES-LEARN：這一場升到高於設定值、還沒生效（遊戲仍以 probe_prev_pct_ 在畫）。之後看到真實負載放不下就撤回
+    std::optional<decision_t> check_raise(const window_t &w, bool bad, int64_t period_ns, int64_t frame_ns) {
+      const bool has_gpu = w.gpu_frames > 0;
+      const auto too_slow = [&](int64_t gpu_ns) {
+        return bad && (!has_gpu || gpu_ns * 1000 >= frame_ns * cfg_.down_gpu_permille);
+      };
+      const auto too_tight = [&](int64_t gpu_ns) {
+        return has_gpu && gpu_ns * 1000 >= period_ns * cfg_.down_tight_permille;
+      };
+      const int64_t next_ns = w.gpu_avg_ns * pct_ * pct_ / ((int64_t) probe_prev_pct_ * probe_prev_pct_);
+      bad_windows_ = too_slow(next_ns) ? bad_windows_ + 1 : 0;
+      tight_windows_ = too_tight(next_ns) ? tight_windows_ + 1 : 0;
+      if (bad_windows_ < cfg_.down_windows && tight_windows_ < cfg_.tight_windows) {
+        return std::nullopt;
+      }
+      bad_windows_ = 0;
+      tight_windows_ = 0;
+      watch_raise_ = false;
+      probe_ = false;
+      up_wait_ns_ = std::min(max_wait_ns(), up_wait_ns_ * 2);
+      decision_t d;
+      d.window = w;
+      d.action = action_e::revert;
+      d.prev_pct = pct_;
+      // 連現在的比例都放不下（例：125% 升 150%，遊玩時 125% 就吃緊）：和 lower_to 一樣直接回設定值
+      pct_ = too_slow(w.gpu_avg_ns) || too_tight(w.gpu_avg_ns) ? std::min(probe_prev_pct_, tiles_from_) : probe_prev_pct_;
+      d.pct = pct_;
+      return d;
     }
 
     config_t cfg_ {};
@@ -596,6 +696,10 @@ namespace vr::rscale {
     int start_pct_ = 100;
     int max_pct_ = 250;
     int target_hz_ = 60;
+    int tiles_from_ = 0;  ///< §VR-TILES-LEARN：見 set_tiles_goal；goal＝0 表示沒有
+    int tiles_min_ = 0;
+    int tiles_goal_ = 0;
+    bool watch_raise_ = false;  ///< §VR-TILES-LEARN：這一場升到高於設定值，還在看真實負載放不放得下
     int64_t first_present_ns_ = 0;
     int64_t win_start_ns_ = 0;
     int64_t last_tick_ns_ = 0;

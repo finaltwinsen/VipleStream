@@ -113,7 +113,11 @@ private:
     // 射線事件（GUI 執行緒）
     void pointerMoved(float u, float v);
     void mouseButton(Qt::MouseButton button, bool pressed);
-    void wheel(int amount);
+    void wheel(double amount);
+    // §VR-SHELL-SMOOTH（2026-12-22）：捲動（搖桿、按住拖動與放開後的滑行）期間照 XR frame thread 的節拍重畫，見 .cpp 的 smoothTick()
+    void noteSmooth(int ms);
+    void smoothTick(uint64_t periodNs);
+    void smoothLog();
     void key(int vk, bool down, uint8_t mods);
     void sendKeyPress(int qtKey, const QString& text, Qt::KeyboardModifiers mods, bool down);
     void back();
@@ -145,6 +149,22 @@ private:
     uint64_t m_RenderNs = 0;  // 10 秒視窗：畫＋讀回的時間
     uint64_t m_WinStartNs = 0;
     uint64_t m_LastRenderNs = 0;
+    // §VR-SHELL-SMOOTH：m_SmoothUntilNs＝照節拍重畫到什麼時候（frame thread 讀）；m_TickPosted＝上一個節拍還沒處理（不堆積）
+    std::atomic<uint64_t> m_SmoothUntilNs {0};
+    std::atomic<bool> m_TickPosted {false};
+    std::atomic<uint32_t> m_TickSkipped {0};
+    uint64_t m_SmoothStartNs = 0;   // 這一段開始；0＝沒有在捲
+    uint64_t m_SmoothLastNs = 0;    // 這一段上一張畫完的時間
+    uint32_t m_SmoothFrames = 0;
+    uint32_t m_SmoothLate = 0;      // 跟上一張隔超過 1.5 個節拍
+    uint64_t m_SmoothGapMaxNs = 0;
+    uint64_t m_SmoothRenderMaxNs = 0;
+    uint64_t m_SmoothApplyMaxNs = 0;  // 改捲動位置最久一次（捲出新的一列時要建格子）
+    double m_WheelAccum = 0.0;  // 送給 Qt 的滾輪事件不足 1 的部分
+    double m_TestScrollPerSec = 0.0;  // dev 腳本 scroll
+    uint64_t m_TestScrollUntilNs = 0;
+    class ShellIncubator;
+    ShellIncubator* m_Incubator = nullptr;
     // §PERF-1113：沒有 XR session（交給串流）期間有畫面變更被略過；session 回來時要先補畫一張再顯示
     bool m_SkippedWhileHidden = false;
     // §PERF-1113：見 setXrSessionState()；預設 true

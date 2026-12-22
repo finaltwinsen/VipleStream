@@ -21,8 +21,8 @@ public final class DisplayRateWatch {
     /** 一場最多調幾次，避免系統反覆切換更新率時來回改主機幀率。 */
     static final int MAX_CHANGES = 6;
 
-    private final int ratio;
-    private final int originalHostFps;
+    private int ratio;
+    private int originalHostFps;
     private int hostFps;
     private int slowCount;
     private int recoverCount;
@@ -48,9 +48,24 @@ public final class DisplayRateWatch {
         this.hostFps = this.originalHostFps;
     }
 
-    public int hostFps() { return hostFps; }
+    public synchronized int hostFps() { return hostFps; }
 
-    public int outputFps() { return ratio * hostFps; }
+    public synchronized int outputFps() { return ratio * hostFps; }
+
+    /**
+     * §FRUC-3X-HOSTFPS：補幀倍率中途換了（三倍 ↔ 兩倍），主機幀率已改成 newHostFps。輸出幀率不變，只換基準；
+     * 還原時要回到的主機幀率照新倍率換算。不算一次調整。
+     */
+    public synchronized void onRatioChanged(int newRatio, int newHostFps) {
+        if (newRatio < 1 || newHostFps <= 0) {
+            return;
+        }
+        originalHostFps = Math.max(newHostFps, originalOutputFps() / newRatio);
+        ratio = newRatio;
+        hostFps = newHostFps;
+        slowCount = 0;
+        recoverCount = 0;
+    }
 
     private int originalOutputFps() { return ratio * originalHostFps; }
 
@@ -58,7 +73,7 @@ public final class DisplayRateWatch {
      * @param displayHz 這次讀到的螢幕更新率（Display.getRefreshRate()）。
      * @return 要改成的主機幀率；0＝不用改。
      */
-    public int onSample(float displayHz) {
+    public synchronized int onSample(float displayHz) {
         if (originalHostFps <= 0 || !(displayHz > 1f) || changes >= MAX_CHANGES) {
             return 0;
         }

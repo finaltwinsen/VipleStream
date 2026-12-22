@@ -37,6 +37,16 @@
 // SSID 與金鑰來自 hotspot.json（頭盔上的 update-hotspot.sh 維護），指令格式是 2026-11-14 在頭盔上確認的
 // "create\t<SSID>\t<金鑰>\thbs6\tnoroute\t--hidden"；softapmanager 不接受就什麼都不做。
 //
+// §HOTSPOT-5G-FALLBACK（2026-12-22）：host 的網卡用不了 6 GHz 的熱點（VIPLE_VR_HS_F_NEED_5GHZ；原因見 framehotspotlogic.h）
+// 而家用 Wi-Fi 在 5 GHz 時，把熱點改成 softapmanager 的 scs 模式（和家用 Wi-Fi 同一個頻道），再送一次熱點資訊讓 host 重連。
+// "create\t<SSID>\t<金鑰>\tscs\tnoroute\t--hidden"，要先 teardown，create 之後約 5 秒可用（實測）。每一場最多切一次；
+// 切了還是連不上就照原本的流程收掉（使用者開的→暫停，我們開的→關）。
+//   - 使用者自己開的熱點：切之前照暫停的機制存下原本的 create（hotspot-paused），場次結束或當掉都還原成那一則。
+//     切成 scs 之後 /run/softapmanager.laststate 是 scs 那一則，不可以當成原始狀態存（teardownForSession、recoverStale）。
+//   - 我們開的：App 在的期間留著 scs；換到不需要的 host 時改回 hbs6。需要 5 GHz 的 host 記在 hotspot-need5（不是失敗紀錄），
+//     下一場直接開 scs，不再繞一輪。
+//   - 切換預設關著（framehotspotlogic.h 的 kSwitchToHomeChannel，原因在那裡）：回報要 5 GHz 就照連不到處理。
+//
 // 安全：還原指令含熱點的金鑰。只放在記憶體與那個 0600 的檔案裡，任何 log 都不印它和 status 的回覆。
 // Flatpak 要 --filesystem=/run/softapmanager.socket 與 --filesystem=/run/softapmanager.laststate:ro；沒有就什麼都不做。
 #pragma once
@@ -44,6 +54,8 @@
 #include <SDL_log.h>
 
 #include <Limelight.h>  // VipleVr.h：§HOTSPOT-ADAPT 的 VIPLE_VR_HS_*、VIPLE_VR_HOTSPOT_STATE_*
+
+#include "framehotspotlogic.h"
 
 #include <string>
 #include <vector>
@@ -57,10 +69,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <linux/genetlink.h>
+#include <linux/netlink.h>
+#include <linux/nl80211.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <thread>
 #include <time.h>
@@ -82,12 +98,13 @@ public:
     void openForLan(std::string& ssid, std::string& key, const std::string& hostId)
     {
 #if defined(__linux__) && !defined(__ANDROID__)
-        std::string cmd;
-        const bool fieldsOk = !ssid.empty() && ssid.size() <= 32 && key.size() >= 8 && key.size() <= 64 &&
-                              ssid.find_first_of("\t\r\n") == std::string::npos && key.find_first_of("\t\r\n") == std::string::npos;
-        if (fieldsOk) {
-            cmd = "create\t" + ssid + "\t" + key + "\thbs6\tnoroute\t--hidden";
-        }
+        // §HOTSPOT-5G-FALLBACK：這台 host 說過要 5 GHz、而且家用 Wi-Fi 現在就在 5 GHz：直接開 5 GHz。家用不在 5 GHz 時
+        // 照原本的 6 GHz 走（它會再回報一次連不到，照失敗處理）
+        long long need5At = 0;
+        const int homeMhz = homeFiveGHz(hostId, &need5At);
+        const char* const mode = homeMhz != 0 ? framehotspot::kModeSameChannel : framehotspot::kMode6GHz;
+        std::string cmd = framehotspot::makeCreate(ssid, key, mode);
+        const bool fieldsOk = !cmd.empty();
         scrub(ssid);
         scrub(key);
         if (m_HostId.empty()) {
@@ -121,7 +138,11 @@ public:
         int fails = 0;
         char cls = 'R';
         long recState = 0;
-        long remainS = noJoinRemainingS(hostId, &fails, &cls, &recState);
+        long long failedAt = 0;
+        long remainS = noJoinRemainingS(hostId, &fails, &cls, &recState, &failedAt);
+        if (homeMhz != 0 && cls == 'R' && need5At >= failedAt) {
+            remainS = 0;  // §HOTSPOT-5G-FALLBACK：那次失敗是在 6 GHz 上；改開 5 GHz 還沒失敗過，不套用退避
+        }
         // §HOTSPOT-ADAPT 第 3 步：靜態原因（S 類：host 沒有閒著的無線介面、功能關閉、平台不支援）不用時間退避。
         // server 會回報時：熱點關著就不開、只送一則 QUERY，回 READY 才開（takeReopen）；熱點已經開著就照常送熱點資訊，
         // server 半秒內就有答案。舊 server 沒辦法問，S 類照 R 類的時間退避
@@ -163,28 +184,46 @@ public:
                         "[VIPLE-VR-HOTSPOT] auto: this host could not join the hotspot a short while ago (%d time(s) in a row) - "
                         "not switching it on for this session (it is tried again in about %ld min)%s",
                         fails, (remainS + 59) / 60,
-                        m_Advertise ? "; the hotspot was switched on by the user and is left alone" : "");
+                        m_Advertise ? "; the hotspot was already on" : "");
+            if (m_UserHotspot && m_ServerReports) {
+                // §FRAME-HOTSPOT-LAN-IDLE（2026-12-22）：上一場才確定這台連不到熱點，不必再等它試完一輪（約 52 秒）才暫停。
+                // 等 kUserApRecordGraceS 秒：這段時間內有連線走熱點、或它說連上了就不暫停（host 的 Steam 自己連要 4～14 秒）
+                m_UserApStatic = recState > 0 ? static_cast<int>(recState) : VIPLE_VR_HS_UNREACHABLE;
+                m_UserApStaticAt = std::chrono::steady_clock::now();
+                m_UserApGraceS = kUserApRecordGraceS;
+                m_UserApFromRecord = true;
+            }
             if (ours) {
                 closeOpened("this host could not join the hotspot a short while ago");
             }
             return;
         }
         if (state == "2") {
+            // §HOTSPOT-5G-FALLBACK：我們開的熱點頻段不是這台要的（上一台要 5 GHz、這一台不用，或反過來）：關掉照這台的重開
+            if (needsReband(mode, hostId)) {
+                std::string teardownReply;
+                const bool down = ask("teardown", &teardownReply, 5000) && firstField(teardownReply) == "1";
+                scrub(teardownReply);
+                if (down) {
+                    settleAfterTeardown();
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOTSPOT] auto: the hotspot was on for another band - switching it to %s",
+                                modeText(mode));
+                    createForHost(cmd, mode, homeMhz, owner, hostId);
+                    return;
+                }
+            }
             scrub(cmd);
             adoptRunning(owner, hostId);
+            if (m_UserHotspot && homeMhz != 0) {
+                startScsSwitch(false);  // 使用者自己開的 6 GHz 熱點、這台只能用 5 GHz：不必等它再試一輪
+            }
             return;
         }
         if (state != "0") {
             scrub(cmd);
             return;
         }
-        writeOpenedMarker(owner, hostId);
-        const bool ok = sendCreate(cmd);
-        scrub(cmd);
-        if (!ok) {
-            removeOpenedMarker();
-        }
-        applyCreate(ok);
+        createForHost(cmd, mode, homeMhz, owner, hostId);
 #else
         (void) ssid;
         (void) key;
@@ -198,15 +237,14 @@ public:
     // 用 finishReopen() 取回、在主迴圈上套用。進行中 waitingForHost()＝true（每秒輪詢）、advertiseToHost()＝false
     // （熱點還沒開好不叫 host 來連）。resume()／解構會先等它做完再套用，不會和還原、關熱點同時碰 softapmanager。
     // 回傳 false＝沒有開始（條件不成立：已經開著、已經放棄、暫停中、不是 Frame、正在做）；ssid／key 一律清掉
+    // §HOTSPOT-5G-FALLBACK 的切換（startScsSwitch）用同一條執行緒與同一組旗標
     bool startReopen(std::string& ssid, std::string& key, const std::string& hostId)
     {
 #if defined(__linux__) && !defined(__ANDROID__)
-        std::string cmd;
-        const bool fieldsOk = !ssid.empty() && ssid.size() <= 32 && key.size() >= 8 && key.size() <= 64 &&
-                              ssid.find_first_of("\t\r\n") == std::string::npos && key.find_first_of("\t\r\n") == std::string::npos;
-        if (fieldsOk) {
-            cmd = "create\t" + ssid + "\t" + key + "\thbs6\tnoroute\t--hidden";
-        }
+        const int homeMhz = homeFiveGHz(hostId, nullptr);  // §HOTSPOT-5G-FALLBACK：同 openForLan
+        const char* const mode = homeMhz != 0 ? framehotspot::kModeSameChannel : framehotspot::kMode6GHz;
+        std::string cmd = framehotspot::makeCreate(ssid, key, mode);
+        const bool fieldsOk = !cmd.empty();
         scrub(ssid);
         scrub(key);
         if (m_HostId.empty()) {
@@ -219,6 +257,8 @@ public:
         }
         m_ReopenOwner = appPid();
         m_ReopenHostId = hostId;
+        m_ReopenMode = mode;
+        m_ReopenChannel = framehotspot::channelOfMhz(homeMhz);
         m_ReopenResult.store(kReopenPending, std::memory_order_relaxed);
         std::atomic<int>* out = &m_ReopenResult;
         const long owner = m_ReopenOwner;
@@ -272,7 +312,8 @@ public:
     bool finishReopen()
     {
 #if defined(__linux__) && !defined(__ANDROID__)
-        if (!m_ReopenRunning || m_ReopenResult.load(std::memory_order_acquire) == kReopenPending) {
+        if (!m_ReopenRunning ||
+            (m_Scs ? m_Scs->result : m_ReopenResult).load(std::memory_order_acquire) == kReopenPending) {
             return false;
         }
         joinReopen();
@@ -317,8 +358,7 @@ public:
                                 ownOnUserAp ? "one of this host's own addresses is on" : "this session has a link to the host over");
                 }
             }
-            pauseIdleUserHotspot(hostLinkOnHotspot, hostAddrs);  // §FRAME-HOTSPOT-LAN-IDLE
-            return;
+            return;  // §FRAME-HOTSPOT-LAN-IDLE 的暫停在這一輪讀過 host 的回報之後才判斷（pauseIfIdle）
         }
         touchOpenedMarker();
         const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
@@ -450,6 +490,15 @@ public:
         }
         m_StatusSeq = seq;
         ++m_StatusCount;
+        if (m_ScsSwitched) {
+            // §HOTSPOT-5G-FALLBACK：切換那幾秒送來的「連不到」講的是舊的 6 GHz 熱點。不記下來：同樣的回報之後再來時才算新的
+            const int sinceS = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - m_ScsAt).count());
+            if (!framehotspot::verdictIsCurrent(state, m_ScsProgress, sinceS)) {
+                return;
+            }
+            m_ScsProgress = true;
+        }
         const bool changed = state != m_HostState || flags != m_HostFlags;
         const int prevState = m_HostState;
         m_HostState = state;
@@ -469,8 +518,18 @@ public:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-HOTSPOT] status state=%d flags=0x%x attempts=%d restarts=%d elapsed=%d.%ds reason=0x%x", state, flags,
                     attempts, restarts, elapsedDs / 10, elapsedDs % 10, reason);
-        const bool isStatic = state == VIPLE_VR_HS_UNSUPPORTED || state == VIPLE_VR_HS_DISABLED || state == VIPLE_VR_HS_NO_ADAPTER;
-        const bool isVerdict = state == VIPLE_VR_HS_UNREACHABLE || state == VIPLE_VR_HS_FAILED;
+        const bool isStatic = isStaticState(state);
+        const bool isVerdict = isVerdictState(state);
+        // §HOTSPOT-5G-FALLBACK：要 5 GHz 才連得上：先記住這台，切得了就在背景切，這一則不當成失敗。
+        // 這一場已經試過 5 GHz 的不更新時刻：下一場靠「這個紀錄比失敗紀錄新」判斷 5 GHz 還沒失敗過（openForLan）
+        if (framehotspot::kSwitchToHomeChannel && isVerdict && (flags & VIPLE_VR_HS_F_NEED_5GHZ) != 0 && !m_ScsTried) {
+            rememberNeed5(m_HostId);
+        }
+        if (framehotspot::wantsFiveGHz(state, flags, m_Opened || (m_UserHotspot && !m_UserApDecided && m_RestoreCmd.empty()),
+                                       m_Verified || m_OwnAddrSeen, m_ScsTried) &&
+            startScsSwitch(true)) {
+            return;
+        }
         if (m_QueryPending) {
             // 熱點沒開、只問了一句的那種場次
             if (state == VIPLE_VR_HS_READY) {
@@ -499,14 +558,7 @@ public:
             return;
         }
         if (!m_Opened) {
-            // §FRAME-HOTSPOT-LAN-IDLE：熱點本來就開著、host 說它不會連：記下來，tick() 過了寬限時間、確認這台不在熱點上才暫停
-            if (isStatic && m_UserHotspot && m_UserApStatic == 0 && m_ClosedAtCount < 0) {
-                m_UserApStatic = state;
-                m_UserApStaticAt = std::chrono::steady_clock::now();
-            }
-            else if (!isStatic && !m_UserApDecided) {
-                m_UserApStatic = 0;  // 改口了（例如網卡插上、開始連）：不暫停
-            }
+            noteUserApReport(state, flags);
             // §REVIEW-1120 第三輪 C39：使用者自己開的熱點（我們沒開也沒關過）、這一場沒有多連線可以確認：host 說它連上了就清紀錄
             if (state == VIPLE_VR_HS_JOINED && m_UserHotspot && m_ClosedAtCount < 0 && m_LastLinkRead < 0 && !m_Verified &&
                 !m_HostId.empty()) {
@@ -555,24 +607,7 @@ public:
             closeForStatic(state, waitedS);
             return;
         }
-        m_StaticPending = 0;
-        if (state == VIPLE_VR_HS_REMOTE) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-HOTSPOT] auto: the host reports this session is remote for it (%d s) - no record", waitedS);
-        }
-        else {
-            int fails = 0;
-            const long retryS = recordNoJoin(m_HostId, &fails, 'R', state);
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-HOTSPOT] auto: the host reports it cannot reach the hotspot (state %d: %s, %d s; %d time(s) in a "
-                        "row) - not tried again for this host for %ld min",
-                        state, state == VIPLE_VR_HS_FAILED ? "seen but cannot connect" : "not in range", waitedS, fails, retryS / 60);
-        }
-        closeOpened("the host reports it cannot join the hotspot");
-        m_GaveUp = true;
-        m_Advertise = false;
-        m_StateToSend = VIPLE_VR_HOTSPOT_STATE_CLOSED;
-        m_ClosedAtCount = m_StatusCount;
+        closeForVerdict(state, waitedS);
 #else
         (void) state;
         (void) flags;
@@ -654,7 +689,9 @@ public:
     bool waitingForHost() const
     {
 #if defined(__linux__) && !defined(__ANDROID__)
-        return m_QueryPending || m_ReopenRunning || (m_Opened && !m_Verified && !m_PeerSeen);
+        // 使用者自己開的熱點準備暫停的那段寬限也要每秒看：host 剛連上的那一則不能晚到暫停之後才讀到
+        return m_QueryPending || m_ReopenRunning || (m_Opened && !m_Verified && !m_PeerSeen) ||
+               (m_UserHotspot && m_UserApStatic != 0 && !m_UserApDecided && !m_Verified);
 #else
         return false;
 #endif
@@ -669,7 +706,7 @@ public:
         if (m_ReopenRunning) {
             return false;  // §HOTSPOT-REOPEN-ASYNC：熱點還在背景開，開好了（finishReopen）才送
         }
-        const bool yes = m_Advertise && m_RestoreCmd.empty();
+        const bool yes = m_Advertise && (m_RestoreCmd.empty() || m_UserScs);
         if (!yes && !m_AdvertiseLogged) {
             m_AdvertiseLogged = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -678,6 +715,54 @@ public:
         return yes;
 #else
         return true;
+#endif
+    }
+
+    // §HOTSPOT-5G-FALLBACK：熱點資訊的頻段、頻道、認證方式要不要改用這裡的（true＝要；channel 0＝不知道）。jsonBand／jsonChannel＝
+    // hotspot.json 寫的 VIPLE_VR_HOTSPOT_BAND_* 與頻道。每次送熱點資訊之前呼叫
+    bool infoOverride(int jsonBand, int jsonChannel, int* band, int* channel, int* auth)
+    {
+#if defined(__linux__) && !defined(__ANDROID__)
+        // 頻道跟著家用 Wi-Fi 走。host 連著的時候不更新：內容一變 host 就重來一輪，會把好好的連線斷掉；斷了（LEFT）才更新。
+        // 讀不到（熱點正在重開）就沿用上次的
+        if (m_HostState != VIPLE_VR_HS_JOINED) {
+            const int apMhz = wifiMhz(kApInterface);
+            if (apMhz != 0) {
+                m_ApMhz = apMhz;
+            }
+            m_HomeMhz = m_ApMhz != 0 ? 0 : wifiMhz(kHomeInterface);
+            if (framehotspot::bandOfMhz(apMhz) == VIPLE_VR_HOTSPOT_BAND_5GHZ) {
+                m_ApChannel = framehotspot::channelOfMhz(apMhz);
+            }
+        }
+        framehotspot::Info info;
+        if (!framehotspot::infoOverride(m_ApMode, jsonBand, jsonChannel, m_ApMhz, m_HomeMhz, m_ApChannel, &info)) {
+            return false;
+        }
+        *band = info.band;
+        *channel = info.channel;
+        *auth = info.auth;
+        return true;
+#else
+        (void) jsonBand;
+        (void) jsonChannel;
+        (void) band;
+        (void) channel;
+        (void) auth;
+        return false;
+#endif
+    }
+
+    // §HOTSPOT-5G-FALLBACK：這台頭盔用過 5 GHz 的熱點。update-hotspot.sh 照最後一則 create 寫 hotspot.json，我們開過 scs 之後
+    // 它的頻段會停在 5GHz，直到下一則 hbs6；那一組 SSID 與金鑰仍然是我們能用的（呼叫端：readVrHotspotCreds）
+    static bool usedFiveGHz()
+    {
+#if defined(__linux__) && !defined(__ANDROID__)
+        struct stat st;
+        const std::string path = need5Path();
+        return !path.empty() && stat(path.c_str(), &st) == 0;
+#else
+        return false;
 #endif
     }
 
@@ -700,12 +785,8 @@ public:
     static bool openAtAppStart(std::string& ssid, std::string& key)
     {
 #if defined(__linux__) && !defined(__ANDROID__)
-        std::string cmd;
-        const bool fieldsOk = !ssid.empty() && ssid.size() <= 32 && key.size() >= 8 && key.size() <= 64 &&
-                              ssid.find_first_of("\t\r\n") == std::string::npos && key.find_first_of("\t\r\n") == std::string::npos;
-        if (fieldsOk) {
-            cmd = "create\t" + ssid + "\t" + key + "\thbs6\tnoroute\t--hidden";
-        }
+        std::string cmd = framehotspot::makeCreate(ssid, key, framehotspot::kMode6GHz);
+        const bool fieldsOk = !cmd.empty();
         scrub(ssid);
         scrub(key);
         struct stat st;
@@ -757,9 +838,11 @@ public:
             return false;
         }
         const std::vector<NoJoinEntry> entries = loadNoJoin();
+        const std::vector<framehotspot::Need5Entry> need5 = loadNeed5();
         const long long now = static_cast<long long>(time(nullptr));
         for (const std::string& id : hostIds) {
-            bool held = false;
+            // §HOTSPOT-5G-FALLBACK：只能用 5 GHz 的 host 不會自己連上先開的 6 GHz 熱點，場次開始時直接開 5 GHz
+            bool held = framehotspot::need5At(need5, id, now) != 0;
             for (const NoJoinEntry& e : entries) {
                 if (e.host != id) {
                     continue;
@@ -768,7 +851,7 @@ public:
                 if (ageS < 0 || ageS >= kNoJoinStaleS) {
                     break;  // 同 noJoinRemainingS：時鐘往回跳或紀錄太舊都當作沒有
                 }
-                held = e.cls == 'S' ? e.state != VIPLE_VR_HS_DISABLED : ageS < noJoinBackoffS(e.fails);
+                held = held || (e.cls == 'S' ? e.state != VIPLE_VR_HS_DISABLED : ageS < noJoinBackoffS(e.fails));
                 break;
             }
             if (!held) {
@@ -953,7 +1036,29 @@ public:
     // 呼叫端要持有 HotspotOpLock、確認過熱點在運作。回傳介面停下來花了幾毫秒；-1＝沒有暫停（原因已經印了）
     int teardownForSession()
     {
+        if (m_UserScs) {
+            // §HOTSPOT-5G-FALLBACK：這一場已經切成 5 GHz：還原用的那一則切之前就存好了（m_RestoreCmd 與標記檔），只要關
+            std::string reply;
+            const bool ok = ask("teardown", &reply, 5000) && firstField(reply) == "1";
+            scrub(reply);
+            if (!ok) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOTSPOT] softapmanager did not accept teardown - hotspot left on");
+                return -1;
+            }
+            m_UserScs = false;
+            m_ApMode.clear();
+            return waitInterfaceDown();
+        }
         std::string cmd = readRestoreCommand();
+        if (framehotspot::modeOf(cmd) == framehotspot::kModeSameChannel) {
+            // laststate 是 scs：可能是上一個行程切的、還沒還原。那份標記裡才是原本的指令
+            long pid = 0;
+            std::string saved;
+            if (readMarker(&pid, &saved)) {
+                cmd.swap(saved);
+                scrub(saved);
+            }
+        }
         if (cmd.empty()) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VR-HOTSPOT] the hotspot is running but its create command cannot be read - leaving it on");
@@ -980,12 +1085,33 @@ public:
         scrub(reply);
         m_RestoreCmd.swap(cmd);
         // 介面約 70 ms 後才停：等它，後面擋掃描的那一步才不會把 wlanap 也列進去
+        return waitInterfaceDown();
+    }
+
+    static int waitInterfaceDown()
+    {
         int waitedMs = 0;
         while (waitedMs < 600 && interfaceUp(kApInterface)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(25));
             waitedMs += 25;
         }
         return waitedMs;
+    }
+
+    // teardown 之後馬上要再 create：等 softapmanager 說已經關了（最多 2 秒）
+    static void settleAfterTeardown()
+    {
+        waitInterfaceDown();
+        for (int i = 0; i < 20; ++i) {
+            std::string reply;
+            const bool asked = ask("status", &reply, 1000);
+            const bool off = asked && firstField(reply) == "0";
+            scrub(reply);
+            if (off || !asked) {
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
     }
 
     // §FRAME-HOTSPOT-LAN-IDLE（2026-12-08）：區網場次、熱點本來就開著（Steam 的「啟用串流轉接器」）、這台 host 回報它不會連
@@ -995,15 +1121,17 @@ public:
     // 是同一件事。使用者：「有無線適配器的 server 才會啟用熱點，沒有的應該要主動停熱點」。
     // 不暫停的情況：這台 host 自己的位址在熱點上、或這一場有連線走熱點（host 上別的程式把網卡連上來了，回報只代表
     // server 自己不會去連）。熱點上掛著別台 host 的網卡不算數：它對這一場沒有用，暫停期間斷線、還原後它自己會連回來。
+    // 2026-12-22：host 有無線網卡但連不到（UNREACHABLE／FAILED）也一樣暫停，並記進 hotspot-nojoin；退避期內的下一場不等它再試一輪。
     // 開場等 kLanIdleGraceS 秒才判斷，讓多連線有時間找到走熱點的那一條。
     void pauseIdleUserHotspot(int hostLinkOnHotspot, const std::vector<std::string>& hostAddrs)
     {
-        if (!m_UserHotspot || m_UserApStatic == 0 || m_UserApDecided || m_Opened || m_Verified || !m_RestoreCmd.empty()) {
+        if (!m_UserHotspot || m_UserApStatic == 0 || m_UserApDecided || m_Opened || m_Verified || m_ReopenRunning ||
+            (!m_RestoreCmd.empty() && !m_UserScs)) {
             return;
         }
         const int sinceS = static_cast<int>(
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - m_UserApStaticAt).count());
-        if (sinceS < kLanIdleGraceS) {
+        if (sinceS < m_UserApGraceS) {
             return;
         }
         m_UserApDecided = true;
@@ -1025,6 +1153,7 @@ public:
             return;  // 已經不在運作，或其實是 App 開的（那一種由 App 的生命週期管）
         }
         const bool others = hotspotHasPeer();
+        const bool wasFive = m_ScsSwitched;
         const int waitedMs = teardownForSession();
         if (waitedMs < 0) {
             return;
@@ -1032,13 +1161,33 @@ public:
         m_Advertise = false;
         m_UserHotspot = false;
         m_StateToSend = VIPLE_VR_HOTSPOT_STATE_CLOSED;
+        if (wasFive && m_UserApFromRecord) {
+            int fails = 0;
+            recordNoJoin(m_HostId, &fails);  // 5 GHz 上等到期限都沒有連線、host 也沒有給結論：下一場照退避，不再切一次
+        }
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VR-HOTSPOT] streaming adapter hotspot paused for this session: the host reports it will not join it "
+                    "[VIPLE-VR-HOTSPOT] streaming adapter hotspot paused for this session: the host %s "
                     "(state %d) and it shares the headset's only radio with the Wi-Fi link in use%s; it is switched back on when "
                     "the session ends; interface down after %d ms",
+                    wasFive            ? "did not join it on 5 GHz either" :
+                    m_UserApFromRecord ? "could not join it a short while ago" :
+                    m_UserApStatic == VIPLE_VR_HS_UNREACHABLE || m_UserApStatic == VIPLE_VR_HS_FAILED ? "reports it cannot reach it" :
+                                                                                                       "reports it will not join it",
                     m_UserApStatic, others ? " (another device was connected to it)" : "", waitedMs);
     }
 #endif
+
+    // §FRAME-HOTSPOT-LAN-IDLE：熱點本來就開著、這台 host 不會連：寬限過了就暫停。每輪在 onHostStatus() 之後呼叫，參數和 tick() 同一組
+    // （原本在 tick() 裡、排在讀 host 回報之前：寬限最後幾秒才到的 JOINED 會晚一步，剛連上的熱點被關掉）
+    void pauseIfIdle(int hostLinkOnHotspot = -1, const std::vector<std::string>& hostAddrs = std::vector<std::string>())
+    {
+#if defined(__linux__) && !defined(__ANDROID__)
+        pauseIdleUserHotspot(hostLinkOnHotspot, hostAddrs);
+#else
+        (void) hostLinkOnHotspot;
+        (void) hostAddrs;
+#endif
+    }
 
     // 串流結束時呼叫（解構時也會）。沒有暫停過就什麼都不做
     void resume()
@@ -1047,7 +1196,10 @@ public:
         // §HOTSPOT-REOPEN-ASYNC：背景的「再開一次」還在跑：等它做完、套用結果（開起來了就照下面「這一場開的」處理），
         // 不和下面的 teardown／還原同時碰 softapmanager。這裡是場次結束的清理執行緒或解構，主迴圈已經停了
         if (m_ReopenRunning) {
-            joinReopen();
+            if (m_Scs) {
+                m_Scs->cancel.store(true, std::memory_order_relaxed);  // 不必等 5 GHz 的熱點真的起來
+            }
+            joinReopen(true);
         }
         // 審查 11-21：先等背景再開結束再拿鎖。握著鎖 join 會和那條執行緒互相等。
         const HotspotOpLock hotspotLock;
@@ -1075,6 +1227,15 @@ public:
         }
         if (m_RestoreCmd.empty()) {
             return;
+        }
+        if (m_UserScs) {
+            // §HOTSPOT-5G-FALLBACK：熱點還開在 5 GHz：先關掉才換得回去。關不掉也照送，softapmanager 不接受的話標記留著、之後再補做
+            std::string reply;
+            if (ask("teardown", &reply, 5000) && firstField(reply) == "1") {
+                settleAfterTeardown();
+            }
+            scrub(reply);
+            m_UserScs = false;
         }
         const bool ok = sendCreate(m_RestoreCmd);
         scrub(m_RestoreCmd);
@@ -1115,10 +1276,21 @@ public:
             scrub(cmd);
             return;  // softapmanager 連不上：標記留著，之後再試
         }
-        if (state == "2") {
+        const framehotspot::StaleRestore how = framehotspot::staleRestore(state, runningMode(), framehotspot::modeOf(cmd));
+        if (how == framehotspot::StaleRestore::Discard) {
             removeMarker();  // 已經有人把它開回來了
             scrub(cmd);
             return;
+        }
+        if (how == framehotspot::StaleRestore::SwitchBack) {
+            // §HOTSPOT-5G-FALLBACK：開著的是上一個行程切成的 5 GHz，不是使用者原本的那一個
+            const bool down = ask("teardown", &reply, 5000) && firstField(reply) == "1";
+            scrub(reply);
+            if (!down) {
+                scrub(cmd);
+                return;  // 標記留著，之後再試
+            }
+            settleAfterTeardown();
         }
         const bool ok = sendCreate(cmd);
         scrub(cmd);
@@ -1202,8 +1374,10 @@ private:
     static constexpr const char* kSocket = "/run/softapmanager.socket";
     static constexpr const char* kLastState = "/run/softapmanager.laststate";
     static constexpr const char* kApInterface = "wlanap";
+    static constexpr const char* kHomeInterface = "wlan0";
     static constexpr int kJoinWaitS = 45;    // §FRAME-HOTSPOT-AUTO：自動開了之後等這台 host 多久
     static constexpr int kLanIdleGraceS = 8;   // §FRAME-HOTSPOT-LAN-IDLE：host 回報不會連之後等這麼久才暫停（讓多連線先找走熱點的那一條）
+    static constexpr int kUserApRecordGraceS = 20;  // 同上，但依據是上一場的紀錄：等久一點，讓 host 的 Steam 有機會自己連上
     // §HOTSPOT-ADAPT 2.3（2026-11-20 審查補上）：host 回報還在路上時的期限
     static constexpr int kJoinWaitMaxS = 75;   // 正在連而且有 SEEN／RESTARTED、或已連上還沒確認連線：最多等到這裡
     static constexpr int kJoinConfirmS = 20;   // host 說連上之後給多久確認連線（1 Hz 的 LINK_ADDRS＋PING/PONG）
@@ -1283,6 +1457,8 @@ private:
         m_Opened = true;
         m_OpenedAt = std::chrono::steady_clock::now();
         resetRound();
+        m_ApMode = runningMode();  // §HOTSPOT-5G-FALLBACK：上一場留下來的可能是 5 GHz
+        m_ScsTried = m_ScsTried || m_ApMode == framehotspot::kModeSameChannel;
         if (prevHost.empty()) {
             // §FRAME-HOTSPOT-EARLY：App 啟動時先開的（還沒有對應到哪一台 host）：上面已經有裝置就算這台連上了
             m_PeerSeen = hotspotHasNewPeer(m_Baseline);
@@ -1330,12 +1506,17 @@ private:
     }
 
     // §HOTSPOT-REOPEN-ASYNC：等背景的「再開一次」結束，在呼叫端的執行緒套用（主迴圈的 finishReopen，或 resume）
-    void joinReopen()
+    // closing＝場次結束了（resume）：只套用狀態，不再替這台 host 記失敗或暫停
+    void joinReopen(bool closing = false)
     {
         if (m_ReopenThread.joinable()) {
             m_ReopenThread.join();
         }
         m_ReopenRunning = false;
+        if (m_Scs) {
+            applyScsSwitch(closing);
+            return;
+        }
         const int r = m_ReopenResult.exchange(kReopenPending, std::memory_order_acquire);
         // openForLan 在 status 之後做的那幾件（這一輪的基準）
         m_OwnerIsSelf = m_ReopenOwner == static_cast<long>(getpid());
@@ -1346,6 +1527,7 @@ private:
             adoptRunning(m_ReopenOwner, m_ReopenHostId);
         }
         else if (r == kReopenOpened || r == kReopenFailed) {
+            noteCreated(r == kReopenOpened, m_ReopenMode, m_ReopenChannel);
             applyCreate(r == kReopenOpened);
         }
         else {
@@ -1353,6 +1535,478 @@ private:
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VR-HOTSPOT] auto: softapmanager did not give a usable status - hotspot not switched on");
         }
+    }
+
+    // ── §HOTSPOT-5G-FALLBACK（2026-12-22）──
+
+    static const char* modeText(const char* mode)
+    {
+        return strcmp(mode, framehotspot::kModeSameChannel) == 0 ? "5 GHz (the home Wi-Fi's channel)" : "6 GHz";
+    }
+
+    // softapmanager 正在用哪個模式（laststate 的那一則 create）；讀不到、不是我們會開的那兩種回空字串
+    static std::string runningMode()
+    {
+        std::string cmd = readRestoreCommand();
+        std::string mode = framehotspot::modeOf(cmd);
+        scrub(cmd);
+        if (mode != framehotspot::kMode6GHz && mode != framehotspot::kModeSameChannel) {
+            mode.clear();
+        }
+        return mode;
+    }
+
+    // 這台 host 記著要 5 GHz、而且家用 Wi-Fi 現在在 5 GHz：回家用那條的頻率（熱點會落在同一個頻道）；否則 0
+    static int homeFiveGHz(const std::string& hostId, long long* at)
+    {
+        if (!framehotspot::kSwitchToHomeChannel) {
+            return 0;  // 舊紀錄也不看
+        }
+        const long long recorded = framehotspot::need5At(loadNeed5(), hostId, static_cast<long long>(time(nullptr)));
+        if (at != nullptr) {
+            *at = recorded;
+        }
+        const int mhz = recorded != 0 ? wifiMhz(kHomeInterface) : 0;
+        return framehotspot::bandOfMhz(mhz) == VIPLE_VR_HOTSPOT_BAND_5GHZ ? mhz : 0;
+    }
+
+    // 我們開的熱點現在的模式和這台要的不同，要重開。同一台 host 還連在上面時不動它
+    static bool needsReband(const char* wanted, const std::string& hostId)
+    {
+        long pid = 0;
+        std::string prevHost;
+        if (!readOpenedMarker(&pid, &prevHost)) {
+            return false;  // 使用者自己開的
+        }
+        const std::string running = runningMode();
+        return !running.empty() && running != wanted && !(prevHost == hostId && hotspotHasPeer());
+    }
+
+    // 開熱點（熱點關著時）。cmd 用完清掉
+    void createForHost(std::string& cmd, const char* mode, int homeMhz, long owner, const std::string& hostId)
+    {
+        writeOpenedMarker(owner, hostId);
+        const bool ok = sendCreate(cmd);
+        scrub(cmd);
+        if (!ok) {
+            removeOpenedMarker();
+        }
+        noteCreated(ok, mode, framehotspot::channelOfMhz(homeMhz));
+        applyCreate(ok);
+    }
+
+    void noteCreated(bool ok, const char* mode, int homeChannel)
+    {
+        m_ApMode = ok ? mode : "";
+        m_ApChannel = homeChannel;
+        m_ApMhz = 0;  // 之前讀到的是上一個熱點的
+        if (ok && m_ApMode == framehotspot::kModeSameChannel) {
+            m_ScsTried = true;  // 這一場已經在 5 GHz 上，連不到就照失敗處理
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HOTSPOT] auto: this host's network card can only use the hotspot on 5 GHz (it reported so earlier) - "
+                        "switched on in %s, channel %d",
+                        modeText(mode), homeChannel);
+        }
+    }
+
+    // 背景切換的工作單。result 以外的欄位由背景執行緒寫好之後才公開 result，主迴圈 join 之後才讀
+    struct ScsJob {
+        std::atomic<int> result {kReopenPending};  // kReopenSkipped＝熱點沒有動過；kReopenFailed＝舊的關了、新的沒開起來
+        std::atomic<bool> cancel {false};
+        bool fromReport = false;  // host 這一場回報了才切（否則是照紀錄，host 還沒說話）
+        bool user = false;        // 使用者自己開的熱點
+        int homeMhz = 0;
+        int apMhz = 0;
+        int tookMs = 0;
+        std::string original;     // 切之前的 create（含金鑰）
+    };
+
+    // 把運作中的 6 GHz 熱點改成和家用 Wi-Fi 同頻道。softapmanager 的往返與等熱點起來都在背景（同 startReopen）。
+    // 熱點其實已經在 5 GHz（家用在 6 GHz 時 hbs6 就開在那裡）時不切，只重新等：下一輪會把正確的頻段送給 host。
+    // 回傳 false＝不切（家用 Wi-Fi 不在 5 GHz 之類），呼叫端照原本連不到的流程走
+    bool startScsSwitch(bool fromReport)
+    {
+        if (m_ReopenRunning || m_ScsTried) {
+            return false;
+        }
+        const int homeMhz = wifiMhz(kHomeInterface);
+        const int apMhz = wifiMhz(kApInterface);
+        if (framehotspot::bandOfAp(apMhz, homeMhz) == VIPLE_VR_HOTSPOT_BAND_5GHZ) {
+            if (!fromReport) {
+                return false;  // host 這一場還沒說過話，第一則熱點資訊就會是對的
+            }
+            m_ScsTried = true;
+            restartJoinWait(!m_Opened);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HOTSPOT] the host's network card needs the hotspot on 5 GHz and it already is (channel %d, 0 = unknown) - "
+                        "not switching, waiting for the host to join it there",
+                        framehotspot::channelOfMhz(apMhz));
+            return true;
+        }
+        if (!framehotspot::kSwitchToHomeChannel) {
+            return false;
+        }
+        if (framehotspot::bandOfMhz(homeMhz) != VIPLE_VR_HOTSPOT_BAND_5GHZ) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HOTSPOT] the host's network card needs the hotspot on 5 GHz, but the home Wi-Fi is not on 5 GHz "
+                        "(%d MHz, 0 = unknown) - not switching",
+                        homeMhz);
+            return false;
+        }
+        std::shared_ptr<ScsJob> job;
+        try {
+            job = std::make_shared<ScsJob>();
+            job->fromReport = fromReport;
+            job->user = !m_Opened;
+            job->homeMhz = homeMhz;
+            m_ReopenThread = std::thread([job]() { runScsSwitch(*job); });
+        }
+        catch (...) {
+            return false;
+        }
+        m_ScsTried = true;
+        m_Scs = std::move(job);
+        m_ReopenRunning = true;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-HOTSPOT] the host's network card cannot use the 6 GHz hotspot%s - switching the hotspot to the home Wi-Fi's "
+                    "5 GHz channel %d in the background%s",
+                    fromReport ? "" : " (it reported so earlier)", framehotspot::channelOfMhz(homeMhz),
+                    m_Scs->user ? "; it goes back to 6 GHz when the session ends" : "");
+        return true;
+    }
+
+    // host 說要 5 GHz、熱點也在 5 GHz 了：從現在起重新等這台 host 連上來，舊的結論不算（verdictIsCurrent）
+    void restartJoinWait(bool user)
+    {
+        m_ScsSwitched = true;
+        m_ScsProgress = false;
+        m_ScsAt = std::chrono::steady_clock::now();
+        if (user) {
+            // kJoinWaitS 秒內沒有連上就暫停。和照紀錄暫停的那一種一樣，「正在連」不取消，連上才取消
+            m_UserApStatic = VIPLE_VR_HS_UNREACHABLE;
+            m_UserApStaticAt = m_ScsAt;
+            m_UserApGraceS = kJoinWaitS;
+            m_UserApFromRecord = true;
+        }
+        else {
+            m_OpenedAt = m_ScsAt;
+            m_PeerSeen = false;
+            m_LinkReadValid = false;
+            resetRound();
+        }
+    }
+
+    // 背景執行緒：只碰 job 與靜態函式
+    static void runScsSwitch(ScsJob& job)
+    {
+        const std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
+        int r = kReopenSkipped;
+        {
+            // 鎖只包到 create 被接受為止（等熱點起來不佔著鎖）
+            const HotspotOpLock hotspotLock;
+            r = replaceWithScs(job);
+        }
+        if (r == kReopenOpened) {
+            // create 之後約 5 秒才可用
+            bool up = false;
+            for (int i = 0; i < 48 && !up && !job.cancel.load(std::memory_order_relaxed); ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                std::string reply;
+                up = ask("status", &reply, 1000) && firstField(reply) == "2";
+                scrub(reply);
+            }
+            for (int i = 0; i < 12 && up && job.apMhz == 0 && !job.cancel.load(std::memory_order_relaxed); ++i) {
+                job.apMhz = wifiMhz(kApInterface);
+                if (job.apMhz == 0) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                }
+            }
+            if (!up && !job.cancel.load(std::memory_order_relaxed)) {
+                const HotspotOpLock hotspotLock;
+                std::string reply;
+                ask("teardown", &reply, 5000);
+                scrub(reply);
+                if (!job.user) {
+                    removeOpenedMarker();
+                }
+                r = kReopenFailed;
+            }
+        }
+        job.tookMs = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count());
+        job.result.store(r, std::memory_order_release);
+    }
+
+    // 關掉舊的、送 scs 的 create。呼叫端持有 HotspotOpLock
+    static int replaceWithScs(ScsJob& job)
+    {
+        std::string reply;
+        const bool asked = ask("status", &reply, 2000);
+        const bool running = asked && firstField(reply) == "2";
+        scrub(reply);
+        long pid = 0;
+        std::string host;
+        // 熱點是誰的在這段期間換了人（例如 App 結束時關掉）：不插手
+        if (!running || readOpenedMarker(&pid, &host) == job.user || job.cancel.load(std::memory_order_relaxed)) {
+            return kReopenSkipped;
+        }
+        std::string cmd = readRestoreCommand();
+        std::string scs;
+        if (framehotspot::modeOf(cmd) == framehotspot::kMode6GHz) {
+            scs = framehotspot::withMode(cmd, framehotspot::kModeSameChannel);
+        }
+        // 使用者自己開的：關之前先存下原本的指令，之後不管怎麼結束都還原得回去
+        if (scs.empty() || (job.user && !writeMarker(cmd))) {
+            scrub(cmd);
+            scrub(scs);
+            return kReopenSkipped;
+        }
+        const bool down = ask("teardown", &reply, 5000) && firstField(reply) == "1";
+        scrub(reply);
+        if (!down) {
+            if (job.user) {
+                removeMarker();
+            }
+            scrub(cmd);
+            scrub(scs);
+            return kReopenSkipped;
+        }
+        settleAfterTeardown();
+        const bool ok = sendCreate(scs);
+        scrub(scs);
+        if (job.user) {
+            job.original.swap(cmd);
+        }
+        else if (!ok) {
+            removeOpenedMarker();
+        }
+        scrub(cmd);
+        return ok ? kReopenOpened : kReopenFailed;
+    }
+
+    // 背景切換做完了，在主迴圈（或 resume）套用
+    void applyScsSwitch(bool closing)
+    {
+        const std::shared_ptr<ScsJob> job = std::move(m_Scs);
+        m_Scs.reset();
+        const int r = job->result.load(std::memory_order_acquire);
+        if (r == kReopenOpened) {
+            m_ApMode = framehotspot::kModeSameChannel;
+            m_ApChannel = framehotspot::channelOfMhz(job->apMhz != 0 ? job->apMhz : job->homeMhz);
+            if (job->user) {
+                m_RestoreCmd.swap(job->original);
+                m_UserScs = true;
+            }
+            restartJoinWait(job->user);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HOTSPOT] the hotspot is now on 5 GHz channel %d (%d ms) - telling the host to join it there; it is %s if the "
+                        "host does not join within about %d s",
+                        m_ApChannel, job->tookMs, job->user ? "paused" : "switched off", kJoinWaitS);
+            return;
+        }
+        if (r == kReopenFailed) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HOTSPOT] the hotspot did not come up on 5 GHz (%d ms) - it stays off for this session%s", job->tookMs,
+                        job->user ? " and is restored when the session ends" : "");
+            if (job->user) {
+                m_RestoreCmd.swap(job->original);
+                m_UserHotspot = false;
+            }
+            m_ApMode.clear();
+            m_Opened = false;
+            m_GaveUp = true;
+            m_Advertise = false;
+            m_StateToSend = VIPLE_VR_HOTSPOT_STATE_CLOSED;
+            m_ClosedAtCount = m_StatusCount;
+            return;
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOTSPOT] the hotspot could not be switched to 5 GHz - it was left as it is");
+        if (closing || !job->fromReport) {
+            return;  // 照紀錄切的：host 這一場還沒說過話，照一般的情況等它回報
+        }
+        // host 已經說過連不到：照原本的流程收掉
+        if (m_Opened) {
+            closeForVerdict(VIPLE_VR_HS_UNREACHABLE, static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
+                                                         std::chrono::steady_clock::now() - m_OpenedAt).count()));
+        }
+        else {
+            noteUserApReport(VIPLE_VR_HS_UNREACHABLE, 0);
+        }
+    }
+
+    static std::string need5Path()
+    {
+        const std::string p = markerPath();
+        return p.empty() ? p : p.substr(0, p.size() - strlen("hotspot-paused")) + "hotspot-need5";
+    }
+
+    static std::vector<framehotspot::Need5Entry> loadNeed5()
+    {
+        std::string s;
+        const std::string path = need5Path();
+        return !path.empty() && readSmallFile(path.c_str(), &s) ? framehotspot::parseNeed5(s) : std::vector<framehotspot::Need5Entry>();
+    }
+
+    static void rememberNeed5(const std::string& hostId)
+    {
+        const std::string path = need5Path();
+        if (path.empty() || !validHostId(hostId)) {
+            return;
+        }
+        std::vector<framehotspot::Need5Entry> entries = loadNeed5();
+        framehotspot::addNeed5(entries, hostId, static_cast<long long>(time(nullptr)));
+        writePrivateFile(path, framehotspot::formatNeed5(entries));
+    }
+
+    // 這張無線網卡目前的頻率（MHz）；沒連、熱點沒開、讀不到、或多條鏈路（MLO）都是 0。
+    // 走 nl80211 的 GET_INTERFACE（和 `iw dev <網卡> info` 同一個，不用權限；沙箱擋不到 netlink）。不用 SIOCGIWFREQ：
+    // 新的核心在支援 Wi-Fi 7 的網卡上不再提供 wireless extensions
+    static int wifiMhz(const char* ifName)
+    {
+        char path[96];
+        snprintf(path, sizeof(path), "/sys/class/net/%s/ifindex", ifName);
+        std::string text;
+        if (!readSmallFile(path, &text)) {
+            return 0;
+        }
+        const uint32_t ifIndex = static_cast<uint32_t>(strtoul(text.c_str(), nullptr, 10));
+        const int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
+        if (fd < 0) {
+            return 0;
+        }
+        struct timeval tv;
+        tv.tv_sec = 0;
+        tv.tv_usec = 300000;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        static const char kFamily[] = NL80211_GENL_NAME;
+        const uint32_t family = genlAsk(fd, GENL_ID_CTRL, CTRL_CMD_GETFAMILY, CTRL_ATTR_FAMILY_NAME, kFamily, sizeof(kFamily),
+                                        CTRL_ATTR_FAMILY_ID);
+        const uint32_t mhz = family == 0 ? 0 :
+                                           genlAsk(fd, static_cast<uint16_t>(family), NL80211_CMD_GET_INTERFACE, NL80211_ATTR_IFINDEX,
+                                                   &ifIndex, sizeof(ifIndex), NL80211_ATTR_WIPHY_FREQ);
+        close(fd);
+        return static_cast<int>(mhz);
+    }
+
+    // 一則 generic netlink 請求（帶一個屬性）；從回覆裡取一個 16／32 位元的屬性，沒有就是 0
+    static uint32_t genlAsk(int fd, uint16_t type, uint8_t cmd, uint16_t attr, const void* data, size_t len, uint16_t want)
+    {
+        alignas(NLMSG_ALIGNTO) char req[128] = {};
+        const size_t total = NLMSG_LENGTH(GENL_HDRLEN) + NLA_ALIGN(NLA_HDRLEN + len);
+        if (total > sizeof(req)) {
+            return 0;
+        }
+        struct nlmsghdr* h = reinterpret_cast<struct nlmsghdr*>(req);
+        h->nlmsg_len = static_cast<uint32_t>(total);
+        h->nlmsg_type = type;
+        h->nlmsg_flags = NLM_F_REQUEST;
+        h->nlmsg_seq = cmd;
+        struct genlmsghdr* g = static_cast<struct genlmsghdr*>(NLMSG_DATA(h));
+        g->cmd = cmd;
+        g->version = 1;
+        struct nlattr* a = reinterpret_cast<struct nlattr*>(reinterpret_cast<char*>(g) + GENL_HDRLEN);
+        a->nla_type = attr;
+        a->nla_len = static_cast<uint16_t>(NLA_HDRLEN + len);
+        memcpy(reinterpret_cast<char*>(a) + NLA_HDRLEN, data, len);
+        if (send(fd, req, total, 0) != static_cast<ssize_t>(total)) {
+            return 0;
+        }
+        std::vector<char> buf(16384);
+        const ssize_t n = recv(fd, buf.data(), buf.size(), 0);
+        const struct nlmsghdr* rh = reinterpret_cast<const struct nlmsghdr*>(buf.data());
+        if (n < static_cast<ssize_t>(NLMSG_LENGTH(GENL_HDRLEN)) || rh->nlmsg_len > static_cast<size_t>(n) || rh->nlmsg_type != type ||
+            rh->nlmsg_seq != cmd) {
+            return 0;  // 錯誤回覆（NLMSG_ERROR）或不是這一則的
+        }
+        for (size_t off = NLMSG_LENGTH(GENL_HDRLEN); off + NLA_HDRLEN <= rh->nlmsg_len;) {
+            struct nlattr at;
+            memcpy(&at, buf.data() + off, sizeof(at));
+            if (at.nla_len < NLA_HDRLEN || off + at.nla_len > rh->nlmsg_len) {
+                break;
+            }
+            if ((at.nla_type & NLA_TYPE_MASK) == want) {
+                uint16_t v16 = 0;
+                uint32_t v32 = 0;
+                if (at.nla_len == NLA_HDRLEN + sizeof(v16)) {
+                    memcpy(&v16, buf.data() + off + NLA_HDRLEN, sizeof(v16));
+                    return v16;
+                }
+                if (at.nla_len == NLA_HDRLEN + sizeof(v32)) {
+                    memcpy(&v32, buf.data() + off + NLA_HDRLEN, sizeof(v32));
+                }
+                return v32;
+            }
+            off += NLA_ALIGN(at.nla_len);
+        }
+        return 0;
+    }
+
+    static bool isStaticState(int state)
+    {
+        return state == VIPLE_VR_HS_UNSUPPORTED || state == VIPLE_VR_HS_DISABLED || state == VIPLE_VR_HS_NO_ADAPTER;
+    }
+
+    static bool isVerdictState(int state)
+    {
+        return state == VIPLE_VR_HS_UNREACHABLE || state == VIPLE_VR_HS_FAILED;
+    }
+
+    // §FRAME-HOTSPOT-LAN-IDLE：熱點本來就開著、host 說它不會連：記下來，過了寬限時間、確認這台不在熱點上才暫停（pauseIfIdle）
+    // 2026-12-22：「判定連不上」（不在範圍內／看得到但連不上）一樣算。使用者實測連 Linux 主機：主機有無線網卡、但隔著房間
+    // 收不到熱點，熱點整場空開著，家用 Wi-Fi 那條一再停 50～280 ms，遊戲裡的手與球一頓一頓。原本只處理靜態原因
+    void noteUserApReport(int state, int flags)
+    {
+        const bool isStatic = isStaticState(state);
+        const bool isVerdict = isVerdictState(state);
+        if ((isStatic || isVerdict) && m_UserHotspot && !m_Verified && (m_UserApStatic == 0 || m_UserApFromRecord) && m_ClosedAtCount < 0) {
+            if (isVerdict && !m_HostId.empty()) {
+                int fails = 0;
+                recordNoJoin(m_HostId, &fails, 'R', state);  // 下一場不用再等一輪（openForLan）
+            }
+            if (m_UserApStatic == 0) {
+                m_UserApStaticAt = std::chrono::steady_clock::now();
+                m_UserApGraceS = kLanIdleGraceS;
+            }
+            else {
+                m_UserApGraceS = kUserApRecordGraceS;  // 有結論了：前面為了等它而延長的寬限收回來
+            }
+            m_UserApStatic = state;
+            m_UserApFromRecord = false;
+        }
+        else if (!isStatic && !isVerdict && !m_UserApDecided) {
+            if (!m_UserApFromRecord || state == VIPLE_VR_HS_JOINED) {
+                // 改口了（例如網卡插上、開始連）：不暫停。照紀錄暫停的那一種，「正在連」不算改口，連上才算
+                m_UserApStatic = 0;
+                m_UserApFromRecord = false;
+            }
+            else if (framehotspot::nearlyJoined(state, flags)) {
+                // Windows host 第 12 秒重啟網卡、之後約 6 秒（介面晚回來時更久）才連上，剛好撞上寬限的期限：多等到 joinDeadlineS 的上限
+                m_UserApGraceS = kJoinWaitMaxS;
+            }
+        }
+    }
+
+    // host 判定連不上（或說這一場是遠端）：關掉這一場為它開的熱點
+    void closeForVerdict(int state, int waitedS)
+    {
+        m_StaticPending = 0;
+        if (state == VIPLE_VR_HS_REMOTE) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HOTSPOT] auto: the host reports this session is remote for it (%d s) - no record", waitedS);
+        }
+        else {
+            int fails = 0;
+            const long retryS = recordNoJoin(m_HostId, &fails, 'R', state);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-HOTSPOT] auto: the host reports it cannot reach the hotspot (state %d: %s, %d s; %d time(s) in a "
+                        "row) - not tried again for this host for %ld min",
+                        state, state == VIPLE_VR_HS_FAILED ? "seen but cannot connect" : "not in range", waitedS, fails, retryS / 60);
+        }
+        closeOpened("the host reports it cannot join the hotspot");
+        m_GaveUp = true;
+        m_Advertise = false;
+        m_StateToSend = VIPLE_VR_HOTSPOT_STATE_CLOSED;
+        m_ClosedAtCount = m_StatusCount;
     }
 
     // 靜態回報要不要延後（見 onHostStatus 的說明）。DISABLED＝server 不主動連，host 的 Steam 仍可能自己連上來；
@@ -1667,11 +2321,17 @@ private:
             body += e.host + "\t" + std::string(1, e.cls) + "\t" + std::to_string(e.fails) + "\t" + std::to_string(e.at) + "\t" +
                     std::to_string(e.state) + "\n";
         }
+        writePrivateFile(path, body);  // 寫不進去只是下一場會再等一輪
+    }
+
+    // 0600；先寫暫存檔再 rename
+    static void writePrivateFile(const std::string& path, const std::string& body)
+    {
         const std::string tmp = path + ".tmp";
         unlink(tmp.c_str());
         const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd < 0) {
-            return;  // 寫不進去只是下一場會再等一輪
+            return;
         }
         const bool ok = write(fd, body.data(), body.size()) == static_cast<ssize_t>(body.size());
         close(fd);
@@ -1681,7 +2341,8 @@ private:
     }
 
     // 這台 host 還要等多久才再為它開熱點（秒；0＝沒有紀錄或已經到期）。fails 回傳目前的連續失敗次數
-    static long noJoinRemainingS(const std::string& hostId, int* fails, char* cls = nullptr, long* state = nullptr)
+    static long noJoinRemainingS(const std::string& hostId, int* fails, char* cls = nullptr, long* state = nullptr,
+                                 long long* failedAt = nullptr)
     {
         *fails = 0;
         if (state != nullptr) {
@@ -1705,6 +2366,9 @@ private:
             }
             if (state != nullptr) {
                 *state = e.state;
+            }
+            if (failedAt != nullptr) {
+                *failedAt = e.at;
             }
             const long waitS = noJoinBackoffS(e.fails);
             return ageS < waitS ? static_cast<long>(waitS - ageS) : 0;
@@ -2105,6 +2769,19 @@ private:
     bool m_ReopenRunning = false;
     long m_ReopenOwner = 0;
     std::string m_ReopenHostId;
+    const char* m_ReopenMode = framehotspot::kMode6GHz;
+    int m_ReopenChannel = 0;
+    // §HOTSPOT-5G-FALLBACK
+    std::shared_ptr<ScsJob> m_Scs;   // 正在背景切換（用 m_ReopenThread／m_ReopenRunning）；空＝那條執行緒做的是「再開一次」
+    std::string m_ApMode;            // 熱點現在的模式，只有我們開的／切的才知道；空＝不知道
+    int m_ApMhz = 0;                 // 最近一次讀到的熱點頻率（host 連著時不更新）；0＝還沒讀到
+    int m_HomeMhz = 0;               // 還沒讀到熱點頻率時，家用 Wi-Fi 的頻率
+    int m_ApChannel = 0;             // m_ApMode 是 scs 時的頻道；0＝不知道
+    bool m_UserScs = false;          // 使用者自己開的熱點被我們切成 5 GHz、正開著（原本的指令在 m_RestoreCmd）
+    bool m_ScsTried = false;         // 這一場切過了、或一開始就開在 5 GHz：不再切
+    bool m_ScsSwitched = false;      // 這一場中途切成的，或 host 回報時就已經在 5 GHz（m_ScsAt 有意義）
+    bool m_ScsProgress = false;      // 切換之後收到過這一輪的回報
+    std::chrono::steady_clock::time_point m_ScsAt;
     bool m_OwnAddrSeen = false;      // 沒有多連線的場次：在熱點上看到這台 host 自己的位址了
     bool m_ExtendLogged = false;
     unsigned m_StatusSeq = 0;
@@ -2118,7 +2795,9 @@ private:
     int m_ClosedAtCount = -1;        // 這一場為這台開的熱點被關掉時已經收到幾則回報；-1＝沒有關過
     bool m_LateJoinHandled = false;
     // §FRAME-HOTSPOT-LAN-IDLE
-    int m_UserApStatic = 0;          // 熱點不是我們開的、host 回報靜態原因（VIPLE_VR_HS_*）；0＝沒有
+    int m_UserApStatic = 0;          // 熱點不是我們開的、host 回報靜態原因或判定連不上（VIPLE_VR_HS_*）；0＝沒有
+    int m_UserApGraceS = kLanIdleGraceS;
+    bool m_UserApFromRecord = false; // m_UserApStatic 來自上一場的紀錄，這一場 host 還沒有給結論
     std::chrono::steady_clock::time_point m_UserApStaticAt;
     bool m_UserApDecided = false;    // 這一場已經判斷過要不要暫停
     std::chrono::steady_clock::time_point m_LinkReadSince;  // 連續讀數從什麼時候開始

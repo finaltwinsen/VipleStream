@@ -733,6 +733,13 @@ server 量到遊戲撐不住這一場的目標幀率（落後格數、沒交新�
   - `session …` 多 `path=steamvr|runtime-one-gpu|runtime-two-gpus`；`(not measured: this launch was restarted on one GPU)`＝一卡一眼退成單卡重開，不拿來學。
   - `down`／`down-tight`／`up`／`revert` 的括號多 `slower GPU <a> ms of <b> ms, slower eye L/R <n>/<n>`：較慢那張顯示卡做完一張的平均時間、一個週期多長、哪一眼較慢各幾張。
   - `down-tight`（§VR-RSCALE-TIGHT）：尚未掉幀，但較慢那張顯示卡平均連續 3 個視窗（30 秒）占到目標週期的 72% 以上，降一階；試升中量到則走 `revert`。
+  - §VR-TILES-LEARN（2.1.130）：`launch …` 尾巴是 `(foveation needs a larger render; it is raised at the next launch if the GPU has room)`＝頭盔要了注視點、設定的比例分不了塊：
+    上限放到 150%（受 `vr_render_target_max` 限制）、從設定值開始量；`session …` 多 `tiles_goal=<最低>-<目標>%`。放得下時一次 `up 100% -> 150%`（或 125%），
+    下一次啟動生效；同一場在 `up` 之後量到遊玩的負載放不下（標題選單很輕、進遊戲才重），會再印一行 `revert 150% -> 100% …; next raise waits <秒>s`，
+    還沒生效就撤回。從高於設定值的比例 `down`／`down-tight` 時直接回到設定值，尾巴一樣帶 `next raise waits <秒>s`（加倍）。
+    高於設定值的比例撐過 40 秒的確認時，等待時間不回到 60 秒（撐過的可能只是選單），所以反覆失敗會一路累積到 600 秒。
+    `vr_render_scale.json` 多兩個欄位：`from`（當時使用者設的比例，等於 `base` 時不寫）、`eye_w`（當時的每眼寬度）。設定改了就重新學；
+    設定沒改、只是開關注視點或換每眼尺寸時，不高於設定值的紀錄沿用，高於設定值的從設定值重新量。
   - `hold-not-gpu`：掉幀但顯示卡平均不到半個週期，降算圖沒有用（CPU 或遊戲自己限速），每 120 秒最多一行。
   - `hold-no-room`：照像素數推算再升一階會吃緊（達目標週期的 72% 以上），不再試，每場一行。
   - `paused app=<id> until the session ends: <原因>`：中途兩眼都移到一張顯示卡，之後不量。
@@ -2527,7 +2534,14 @@ Linux host（§HOTSPOT-LINUX，2.0.466，`Sunshine/src/platform/linux/vr_linux_h
 [VIPLE-VR-HOTSPOT] NetworkManager refused the temporary connection on wlanX: <錯誤>
 [VIPLE-VR-HOTSPOT] leftover marker from the previous run: removed the temporary connection | the temporary connection was already gone
 [VIPLE-VR-HOTSPOT] query: state=N[; stopped the previous round]
+[VIPLE-VR-HOTSPOT] wlanX cannot use the 6 GHz headset hotspot (channel N, N MHz): <原因> - not joining; asking the headset to switch its hotspot to 5 GHz (§HOTSPOT-5G-FALLBACK)
+[VIPLE-VR-HOTSPOT] the hotspot moved (band 6 channel N -> band 5 channel N) - left the previous connection
+[VIPLE-VR-HOTSPOT] the previous round is still giving its interface back | the only usable wireless interface is still connecting - waiting up to 20 s before joining
+[VIPLE-VR-HOTSPOT] waited N s for a wireless interface to settle | no usable wireless interface: it was still connecting after 20 s
 ```
+- §HOTSPOT-5G-FALLBACK（2026-12-22）：`cannot use the 6 GHz` 之後應有 `status sent state=8 flags=0x8 … reason=0x4e4d0004`，client 換好熱點後
+  再來一行 `received … band=5GHz` 與 `joining the headset hotspot on wlanX … pinned to channel N`。沒有後面兩行＝client 是舊版或沒有換成功。
+  原因是「VLP 熱點不允許」「頻道被法規關掉」「網卡沒有這個頻道」三種之一。
 - `state` 是 VIPLE_VR_HS_*（7＝JOINED、8＝UNREACHABLE、9＝FAILED、10＝LEFT、11＝GAVE_UP）；`nm_reason` 是 NetworkManager 的裝置狀態原因碼
   （53＝找不到 SSID、7＝金鑰被拒）。不重啟網卡，所以沒有 `watchdog: adapter restart` 那幾行。
 
@@ -3265,6 +3279,7 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
   （120 Hz 讀到 60）。舊版拿這個值當上限，開補幀再砍半，只向主機要 22 fps；不開補幀時這個值也會送給主機當擷取節拍。
 - `game-default`＝讀值只是遊戲預設，串流畫面投票後會回到挑的模式；`locked`＝比遊戲預設還低，真的被系統鎖住；
   `battery-saver`／`user-peak`＝省電模式或使用者關掉高更新率，而且面板現在確實沒有跑得更快。
+- `[VIPLE-REFRESH] compositor needs frames N ms before display`（2.1.134 起，§FRUC-ANDROID-LEAD）：系統要在顯示前多久拿到影像；補幀的顯示時間往後排「這個值＋補一張的時間＋1.5 ms」。`measured N fps` 是送出的張數，不是真的亮出來的；要量後者用 `dumpsys SurfaceFlinger --timestats`（看 `droppedFrames`）。
 - §FRUC-SRV-3X（Android，2026-12-22）：上面各行的 `interpolation output`／`output` 改印實際倍率算出的幀率（主機協力三倍時是主機 fps × 3），`present period` 是主機幀間隔 ÷ 實際倍率；兩倍時數字與以前相同。
   另外 Game 啟動行 `[FRUC] Display=<Hz>Hz, target=<fps>FPS, requesting <主機 fps>FPS from server (FRUC 2x|3x)` 與 `[FRUC] bitrate strategy (a): … (<2x|3x> vanilla …)` 的倍率照實際選擇印。
 
@@ -3697,14 +3712,42 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 - 恢復點那一張照舊印 `[VIPLE-VR-ENC] refresh wave f=<n> cnt=1 reason=loss`。client 的 `[VIPLE-VR-LOSS] 10s … recover avg=` 從等 8 張的波（70～170 ms）降到一兩張（12～25 ms）。
 - 驗法（不靠頭盔）：模擬頭盔帶 `--vr-inject-loss <秒>` 與 `--dump-bitstream`，把被回報丟掉的那一張從傾印拿掉再解一次，恢復點那一張起要和完整串流逐點相同。
 
-**§FRAME-HOTSPOT-LAN-IDLE（頭盔 client）**：區網場次、串流轉接器熱點本來就開著、host 回報它不會連（`status state=1|2|4`）時，這一場暫停熱點，結束還原。
+**§FRAME-HOTSPOT-LAN-IDLE（頭盔 client）**：區網場次、串流轉接器熱點本來就開著、host 回報它不會連（`status state=1|2|4`）或判定連不到（`8` 不在範圍內、`FAILED`；2026-12-22 起）時，這一場暫停熱點，結束還原。
 ```
-[VIPLE-VR-HOTSPOT] streaming adapter hotspot paused for this session: the host reports it will not join it (state <n>) and it shares the headset's only radio with the Wi-Fi link in use[ (another device was connected to it)]; it is switched back on when the session ends; interface down after <ms> ms
+[VIPLE-VR-HOTSPOT] streaming adapter hotspot paused for this session: the host <reports it will not join it|reports it cannot reach it|could not join it a short while ago> (state <n>) and it shares the headset's only radio with the Wi-Fi link in use[ (another device was connected to it)]; it is switched back on when the session ends; interface down after <ms> ms
 [VIPLE-VR-HOTSPOT] the host reports it will not join the hotspot (state <n>) but it is reachable over it - leaving the hotspot on
 ```
-- 第一行在收到靜態回報後約 8 秒出現（等多連線先找走熱點的那一條）；之後 `[VIPLE-WIFI-SCANBLOCK]` 已經列進去的 `wlanap` 不影響。場次結束印既有的還原行。
+- 第一行在收到回報後約 8 秒出現（等多連線先找走熱點的那一條）；判定連不到要等 host 試完一輪，第一次約在開場後 60 秒，之後退避期內的場次在約 20 秒時照紀錄暫停（`could not join it a short while ago`）；之後 `[VIPLE-WIFI-SCANBLOCK]` 已經列進去的 `wlanap` 不影響。場次結束印既有的還原行。
 - 第二行＝這台 host 的位址在熱點上、或這一場有連線走熱點（host 上別的程式把網卡連上來了），不暫停。
-- 沒有這兩行、熱點又整場開著：看 `[VIPLE-VR-HOTSPOT] status state=` 是不是靜態的 1／2／4（5 以上是在連或連上了），以及 server 會不會回報（舊 server 不回報＝照舊不碰）。
+- `the host did not join it on 5 GHz either`＝已經照 §HOTSPOT-5G-FALLBACK 改開 5 GHz、還是沒連上才暫停。
+- 照紀錄暫停的那 20 秒寬限：host 回報正在連、而且重啟過網卡或看得到熱點（`state=6|10` 帶 `flags` 0x1／0x4）時延到 75 秒。
+- 沒有這兩行、熱點又整場開著：看 `[VIPLE-VR-HOTSPOT] status state=` 是不是 1／2／4 或判定連不到（其他是在連或連上了），以及 server 會不會回報（舊 server 不回報＝照舊不碰）。
+
+**§HOTSPOT-5G-FALLBACK（頭盔 client，2026-12-22；自動切換預設關著，見 `kSwitchToHomeChannel`）**：host 回報 `state=8` 且 `flags` 帶 `0x8`（這張網卡用不了 6 GHz 的熱點，例如 Linux 上的 Intel AX210），
+而且頭盔的家用 Wi-Fi 在 5 GHz 時，把熱點換到家用 Wi-Fi 的同一個 5 GHz 頻道，再送一次熱點資訊讓 host 重連。每一場最多一次。
+```
+[VIPLE-VR-HOTSPOT] the host's network card cannot use the 6 GHz hotspot[ (it reported so earlier)] - switching the hotspot to the home Wi-Fi's 5 GHz channel <ch> in the background[; it goes back to 6 GHz when the session ends]
+[VIPLE-VR-HOTSPOT] the hotspot is now on 5 GHz channel <ch> (<ms> ms) - telling the host to join it there; it is <paused|switched off> if the host does not join within about 45 s
+[VIPLE-VR-HOTSPOT] sent hotspot info ssid=abc*** keylen=<n> band=<2|5|6>GHz channel=<ch，0＝不知道>
+[VIPLE-VR-HOTSPOT] the host's network card needs the hotspot on 5 GHz, but the home Wi-Fi is not on 5 GHz (<MHz> MHz, 0 = unknown) - not switching
+[VIPLE-VR-HOTSPOT] the host's network card needs the hotspot on 5 GHz and it already is (channel <ch>, 0 = unknown) - not switching, waiting for the host to join it there
+[VIPLE-VR-HOTSPOT] the hotspot could not be switched to 5 GHz - it was left as it is
+[VIPLE-VR-HOTSPOT] the hotspot did not come up on 5 GHz (<ms> ms) - it stays off for this session[ and is restored when the session ends]
+[VIPLE-VR-HOTSPOT] auto: this host's network card can only use the hotspot on 5 GHz (it reported so earlier) - switched on in 5 GHz (the home Wi-Fi's channel), channel <ch>
+[VIPLE-VR-HOTSPOT] auto: the hotspot was on for another band - switching it to <5 GHz (the home Wi-Fi's channel)|6 GHz>
+```
+- 正常順序：`status state=8 flags=0x8` → `switching the hotspot` → `is now on 5 GHz` → `sent hotspot info … band=5GHz` → `status state=6` → `status state=7`，多連線場次之後有
+  `[VIPLE-VR-LINK] hot-add link <n> created on 'wlanap'`。
+- `; it goes back to 6 GHz when the session ends`＝使用者自己開的熱點，結束印既有的還原行；我們開的留在 5 GHz 給同一台的下一場，換到別台 host 時印 `was on for another band`。
+- `it reported so earlier`＝`hotspot-need5` 有這台的紀錄（14 天沒再回報就重試 6 GHz），不必等 host 再試一輪。它不是失敗紀錄；5 GHz 上也連不到才記進 `hotspot-nojoin`。
+- `it already is`＝家用 Wi-Fi 在 6 GHz，6 GHz 模式的熱點本來就被放在 5 GHz；`sent hotspot info` 的 `band`／`channel` 是熱點的實際頻率，和 `hotspot.json` 的 `band=6GHz` 不同是正常的。
+- 換了之後的 `band=5GHz` 是 client 自己覆寫的；頭盔上 `update-hotspot.sh` 晚幾秒也會把 `hotspot.json` 改成 `band=5GHz`，下一則 6 GHz 的 create 才改回來。
+
+**`[VIPLE-SHELL-SCROLL]`（頭盔 client，§VR-SHELL-SMOOTH，2.1.130）**：介面每捲動一段印一行。
+```
+[VIPLE-SHELL-SCROLL] <秒> s: frames=<n> late=<n> maxGap=<ms> ms, render max <ms> ms, move max <ms> ms, busy ticks=<n>
+```
+- 捲動期間照顯示的節拍重畫（144 Hz＝每秒 72 張）。`late`＝跟上一張隔超過 1.5 個節拍；`move max`＝改捲動位置最久一次（露出新的一列要建格子）；`busy ticks`＝上一張還沒畫完、略過的節拍。
 
 **§VR-HOST-ACTION 的三個補充（host）**
 ```
@@ -4076,9 +4119,10 @@ client：
 | `[VIPLE-FRUC-SRV] low-confidence vectors: repeating the current\|previous frame (Vulkan\|D3D11, extrapolate\|interpolate)` | client `vkfruc.cpp`、`d3d11va.cpp` | 主機協力補幀第一次遇到信心不足的向量（快速轉視角、轉場），這一張改成重複真幀；每次執行只寫一次。低延遲模式（extrapolate）要是 `current`，內插要是 `previous` |
 | `[VIPLE-FRUC-SRV] using server-assisted interpolation (interpolate\|extrapolate, no added latency, ratio=2x\|3x) WxH on Vulkan device '...' (vendor 0x....)` | client `vkfruc.cpp` | §FRUC-SRV-3X：Vulkan 主機協力啟動時的模式與倍率（`ratio=2x` 或 `3x`；畫面目標低於 90 fps 時退回 `2x`） |
 | `[VIPLE-FRUC-SRV] client 10s: vectors=… kbps=… interp_used=… interp_lowconf=… interp_blend_fallback=… ratio=2x\|3x interp_per_frame=… gpu_ms=… gap_p95=… expected_ms=… decode_err=… static=…` | client `flatmvstore.cpp`、Android `FlatMvStore.java` | §FRUC-SRV-3X：每 10 秒一行統計。`ratio` 是目前有效倍率，`interp_per_frame` 是該 10 秒內平均每張真實畫面補了幾張（2x 約 `1.00`、3x 約 `2.00`）。Android 這行沒有 `interp_per_frame`／`gap_p95`／`expected_ms`，但有 `ratio=2x\|3x`（實際呈現倍率）；每輸出幀預算跟著倍率走（三倍 1/3、兩倍或降級後 1/2） |
-| `[VIPLE-FRUC-SRV] TRIPLE -> DUAL (ratio=2x, srv_warp mean=…ms > …ms threshold, 30 frames)`／`DUAL -> TRIPLE (ratio=3x, srv_warp mean=…ms < …ms threshold, N frames)` | client `vkfruc.cpp`、Android `FrucRenderer.java` | §FRUC-SRV-3X：主機協力三倍下兩次 `srv_warp` 的時間連續 30 幀超過預算（3x 輸出幀間隔的 50%）時降成兩倍（主機仍送 1/3 幀率，改補一張於 t=1/2）；負載回落並過冷卻時間後升回三倍。Android 用同一個 `[VIPLE-FRUC-SRV]` 前綴（logcat tag `FRUC`），量測是 60 幀 ring 的 timer query（沒有 timer query 時三倍每幀用 glFinish CPU 取樣），升回要 300 幀且不在 30 秒冷卻內 |
+| `[VIPLE-FRUC-SRV] TRIPLE -> DUAL (ratio=2x, srv_warp mean=…ms > …ms threshold, 30 frames)`／`DUAL -> TRIPLE (ratio=3x, srv_warp mean=…ms < …ms threshold, N frames)` | client `vkfruc.cpp`、Android `FrucRenderer.java` | §FRUC-SRV-3X：主機協力三倍下兩次 `srv_warp` 的時間連續 30 幀超過預算（主機每張間隔的 50%；2.1.133 前是輸出幀間隔的 50%）時降成兩倍（補一張於 t=1/2，主機改送 1/2 幀率；2.1.133 前主機仍送 1/3）；負載回落並過冷卻時間後升回三倍。Android 用同一個 `[VIPLE-FRUC-SRV]` 前綴（logcat tag `FRUC`），量測是 60 幀 ring 的 timer query（沒有 timer query 時用 glFinish 取樣：先每幀、平均視窗滿了之後每 8 幀；只量第一張再乘張數），升回要 300 幀且不在 30 秒冷卻內 |
 | `[VIPLE-FRUC-SRV] triple session configured (ratio=3x, output N fps)` | Android `FrucRenderer.java` | §FRUC-SRV-3X：Android 這一場以三倍起算（主機送 1/3 幀率、畫面目標輸出 N fps）；只會在勾了三倍且設定幀率 ≥ 90 的場次出現一次 |
 | `[VIPLE-FRUC-SRV] request host fps N (ratio=2x\|3x, Generic fallback needs one interp per frame\|server-assisted restored)` | Android `FrucRenderer.java` | §FRUC-SRV-3X：Android 主機協力被自動停用／逾時退回一般補幀時，用 `MoonBridge.requestFpsChange` 請主機改送畫面目標的 1/2（`ratio=2x`）；主機恢復時改回 1/3（`ratio=3x`, `server-assisted restored`）。只有原本以三倍起算的場次才會印；動態降級 TRIPLE→DUAL 不會改主機幀率 |
+| 同一行的其他原因：`GPU fits one interp per frame`、`GPU fits two interps per frame again`、`server-assisted active`、`server-assisted restored`、`renderer starts`、`Generic interpolation takes over`、`forced by VIPLE_VKFRUC_DYNAMIC_TIER=2` | client `d3d11va.cpp`、`vkfruc.cpp`、Android `FrucRenderer.java` | §FRUC-3X-HOSTFPS（2.1.133 起）：三倍場次降成兩倍時請主機改送 1/2、升回時改回 1/3，輸出維持目標幀率。一場最多升回 3 次。沒有這一行的 `TRIPLE -> DUAL` 表示是舊版，輸出只剩三分之二。`TRIPLE -> DUAL` 的門檻 2.1.133 起是主機每張間隔的 50%（40 fps＝12.5 ms），之前是輸出一張間隔的 50% |
 | `[VIPLE-FRUC-SRV] video area in the WxH interpolation texture: x,y - x,y (window WxH, stream WxH)` | client `d3d11va.cpp` | §FRUC-VIDEO-RECT：影片在補幀貼圖上的範圍（視窗比例跟串流不同時四周是黑邊），向量以這個範圍換算；範圍改變時才寫 |
 | `[VIPLE-VKFRUC] <位置>: vkAcquireNextImageKHR failed (N) (#M)` | client `vkfruc.cpp` | 拿不到 swapchain image，而且不是 swapchain 失效（例如裝置遺失）。前 3 次與之後每 600 次寫一行；取代原本各路徑的 `acquire interp imgA failed`、`K.3 AcquireNextImage(A) failed` |
 

@@ -168,8 +168,7 @@ private:
     SrvWarp::Rect m_SrvLoggedRect;  // §FRUC-VIDEO-RECT：上次寫進 log 的影片範圍（變了才寫）
     // §FRUC-SRV-3X：D3D11 主機協力三倍狀態
     bool m_SrvTripleRequested = false;   // 這一場的畫面 fps 與設定原本決定用 3x
-    bool m_SrvTripleDowngraded = false;  // GPU 跟不上時暫時降成 2x（主機仍送 1/3 幀率）
-    int  m_SrvRequestedFpsTarget = 0;    // 上次請主機改送的幀率（避免重複送 LiRequestFpsChange）
+    bool m_SrvTripleDowngraded = false;  // GPU 跟不上時暫時降成 2x（主機改送 1/2 幀率）
     int  m_SrvAboveThreshold = 0;
     int  m_SrvBelowThreshold = 0;
     int  m_SrvFramesBelowIdle = 0;
@@ -214,7 +213,7 @@ private:
     bool retrySrvAssist();
     // §FRUC-SRV-3X：主機協力三倍／退回一般補幀時的主機幀率與動態降級
     int  srvDesiredRatio() const;
-    void requestSrvFpsForRatio(bool tripleActive);
+    void requestSrvFpsForRatio(bool tripleActive, const char* why);
     void resetSrvTripleState();
     void updateSrvTripleDowngrade();
 

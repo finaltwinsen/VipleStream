@@ -95,6 +95,8 @@ struct XrInputSink {
     std::function<void(float u, float v)> pointer;         // 命中點（濾波後），0..1
     std::function<void(int button, bool pressed)> button;  // Limelight BUTTON_LEFT／BUTTON_RIGHT
     std::function<void(int amount)> scroll;                 // 高解析捲動量（120＝一格）
+    // §VR-SHELL-SMOOTH（2026-12-22）：有設就改用這個、不呼叫 scroll。同一個單位，但不取整數（取整數時每一步大小不一，看起來抖）
+    std::function<void(float amount)> scrollExact;
     // 虛擬鍵盤：Win32 VK、Limelight MODIFIER_*、LiSendKeyboardEvent2 的 flags。
     // flags 只有「中/英」帶 VIPLE_KBE_FLAG_IME_TOGGLE，其餘為 0（§KBD-IME-STATE）
     std::function<void(int vk, bool down, uint8_t modifiers, uint8_t flags)> key;
@@ -281,6 +283,7 @@ private:
     float m_SentU = -1.0f, m_SentV = -1.0f;
     XrPosef m_HitPose = {};
     float m_ScrollAccum = 0.0f;
+    XrTime m_LastScrollTime = 0;  // §VR-SHELL-SMOOTH：上一格的顯示時間（捲動量照它算，不照執行緒醒來的時間）
 
     // dev test pointer
     uint64_t m_TestStartNs = 0;

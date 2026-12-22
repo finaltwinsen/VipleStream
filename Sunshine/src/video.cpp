@@ -3829,7 +3829,7 @@ namespace video {
 #ifdef _WIN32
       return rebuild("encoder cannot change its frame rate in place");
 #else
-      // Linux／macOS 的擷取不跟 set_client_frame_rate，維持原本的行為：AVCodec 改 time_base／VBV，其他只改擷取逾時
+      // AVCodec 改 time_base／VBV；擷取節拍跟著改（§FPS-CHANGE-LINUX；macOS 的擷取沒有覆寫，只改擷取逾時）
       if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get()); avcodec_session && avcodec_session->avcodec_ctx) {
         auto &ctx = avcodec_session->avcodec_ctx;
         avcodec_session->param_sets.reset();  // §SF-PARAMSETS-HRD：VUI 的時間欄位會變
@@ -3841,7 +3841,10 @@ namespace video {
       }
       commit();
       mark_good();
-      BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << old_fps << " -> " << new_fps << " fps: encoder timing updated in place";
+      if (new_x100 == 0) {
+        disp->set_client_frame_rate(new_fps);
+      }
+      BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << old_fps << " -> " << new_fps << " fps: encoder timing updated in place, capture pacing follows";
       return true;
 #endif
     };

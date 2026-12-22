@@ -75,7 +75,8 @@ namespace vr::rscale {
   };
 
   /// 讀「這款遊戲記住的比例」（不改狀態、不印 log）。auto 關著或沒有紀錄時回 base_pct（已夾住）
-  int preview_pct(const std::string &app_key, int base_pct);
+  /// tiles.goal > 0＝上限為了注視點拉高了，但要量過才升上去（§VR-TILES-LEARN；起點的規則見 adopt_saved）
+  int preview_pct(const std::string &app_key, int base_pct, const tiles_goal_t &tiles = {});
 
   /// 使用者設定的基準比例（`vr_render_scale_pct` 夾在 50–250，再套 `vr_render_target_max`）；不同入口共用同一套規則
   int base_pct_for(int eye_width);
@@ -93,7 +94,7 @@ namespace vr::rscale {
    * @brief §VR-RSCALE-RT：我們自己的 runtime 的場次開始。比例在協商時就定了（分塊的尺寸已經照它算好），這裡照抄，不再重查。
    * @param judge false＝這一場的負載和記憶的鍵對不上（一卡一眼退成一張顯示卡重開），只回報比例、不量也不改記憶
    */
-  void begin_runtime_session(const std::string &app_key, path_e path, int base_pct, int start_pct, int target_hz, bool auto_mode, bool judge);
+  void begin_runtime_session(const std::string &app_key, path_e path, int base_pct, int start_pct, int target_hz, bool auto_mode, bool judge, const tiles_goal_t &tiles = {});
 
   /// §VR-RSCALE-RT：這一場剩下的時間不再判斷（例：第二張顯示卡停了，兩眼改由一張畫）。記住的值不動
   void pause_runtime_session(const char *why);

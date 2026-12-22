@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <optional>
 #include <src/vr/vr_render_scale_auto.h>
+#include <vector>
 
 using namespace vr::rscale;
 
@@ -329,6 +330,369 @@ TEST(VrRenderScaleAuto, RaiseConfirmedInTheNextSessionResetsTheWait)
   b.start(90, 100);
   b.ctl.carry_over(90, 0);
   EXPECT_EQ(b.ctl.pending_probe_prev_pct(), 0);
+}
+
+// ── §VR-TILES-LEARN：頭盔要注視點、比例還不夠分塊 ──
+TEST(VrRenderScaleAuto, TilesGoalJumpsWhenTheGpuHasRoom)
+{
+  // 2026-12-22 實測：兩張 1660 Ti、每眼 1152、144 Hz，每張 0.5 ms → 直接到 150%
+  sim_t s;
+  s.start(100, 150, 144);
+  s.ctl.set_tiles_goal(100, 125, 150);
+  s.gpu_window(1440, 500'000);
+  s.gpu_window(1440, 500'000);
+  for (int i = 0; i < 5; ++i) {
+    s.gpu_window(1440, 500'000);
+    s.expect_none();
+  }
+  s.gpu_window(1440, 500'000);
+  const auto d = s.expect_action(action_e::raise_);
+  EXPECT_EQ(d.pct, 150);
+  EXPECT_EQ(s.ctl.pending_probe_prev_pct(), 100);
+
+  // 下一場吃緊：退回使用者設的 100%，不停在 140
+  s.start(150, 150, 144);
+  s.now_ns = 0;
+  s.ctl.set_tiles_goal(100, 125, 150);
+  s.ctl.carry_over(100, 0);
+  s.gpu_window(1440, 5'400'000);
+  for (int i = 0; i < 6 && !s.last; ++i) {
+    s.gpu_window(1440, 5'400'000);
+  }
+  EXPECT_EQ(s.expect_action(action_e::revert).pct, 100);
+}
+
+TEST(VrRenderScaleAuto, TilesGoalFallsBackToTheMinimumOrStays)
+{
+  const auto after = [](int64_t gpu_ns) {
+    sim_t s;
+    s.start(100, 150, 144);
+    s.ctl.set_tiles_goal(100, 125, 150);
+    for (int i = 0; i < 9 && !s.last; ++i) {
+      s.gpu_window(1440, gpu_ns);
+    }
+    return s.last;
+  };
+  // 150% 要 2.25 倍：2.5 ms → 5.6 ms 放不下（上限 5.0）；125% 是 3.9 ms，放得下
+  ASSERT_TRUE(after(2'500'000).has_value());
+  EXPECT_EQ(after(2'500'000)->pct, 125);
+  // 3.5 ms → 125% 也要 5.5 ms：不動，只說明一次
+  ASSERT_TRUE(after(3'500'000).has_value());
+  EXPECT_EQ(after(3'500'000)->action, action_e::no_room);
+  EXPECT_EQ(after(3'500'000)->pct, 100);
+  // 沒有顯示卡時間：不猜
+  EXPECT_FALSE(after(0).has_value());
+}
+
+TEST(VrRenderScaleAuto, TilesGoalLowersStraightBackToTheConfiguredScale)
+{
+  sim_t s;
+  s.start(125, 150, 144);
+  s.ctl.set_tiles_goal(100, 125, 150);
+  for (int i = 0; i < 9 && !s.last; ++i) {
+    s.gpu_window(1440, 5'400'000);
+  }
+  EXPECT_EQ(s.expect_action(action_e::tight).pct, 100);  // 110% 分不了塊，不停在那裡
+
+  // 降到設定值以下的，先一階一階回到設定值
+  s.start(80, 150, 144);
+  s.now_ns = 0;
+  s.last.reset();
+  s.ctl.set_tiles_goal(100, 125, 150);
+  for (int i = 0; i < 9 && !s.last; ++i) {
+    s.gpu_window(1440, 500'000);
+  }
+  EXPECT_EQ(s.expect_action(action_e::raise_).pct, 90);
+}
+
+namespace {
+  /// 有分塊目標（設定 100%、最低 125%、目標 150%）的 144 Hz 場次，開場寬限已經用完
+  sim_t tiles_session(int start_pct, int probe_prev = 0, int64_t up_wait_ns = 0) {
+    sim_t s;
+    s.start(start_pct, 150, 144);
+    s.ctl.set_tiles_goal(100, 125, 150);
+    s.ctl.carry_over(probe_prev, up_wait_ns);
+    s.grace(1440);
+    return s;
+  }
+
+  /// 在很輕的選單裡停到試升為止
+  void raise_in_menu(sim_t &s, int64_t menu_ns, int expect_pct) {
+    s.last.reset();
+    for (int i = 0; i < 6 && !s.last; ++i) {
+      s.gpu_window(1440, menu_ns);
+    }
+    EXPECT_EQ(s.expect_action(action_e::raise_).pct, expect_pct);
+  }
+}  // namespace
+
+TEST(VrRenderScaleAuto, TilesRaiseFromALightMenuIsWithdrawnWhenPlayIsTight)
+{
+  auto s = tiles_session(100);
+  raise_in_menu(s, 500'000, 150);
+  // 遊玩 3.5 ms：現在還好（50%），換算成 150% 是 7.9 ms，放不進一個週期。中斷一次就重新數
+  s.gpu_window(1440, 3'500'000);
+  s.gpu_window(1440, 3'500'000);
+  s.gpu_window(1440, 500'000);
+  s.expect_none();
+  EXPECT_EQ(s.ctl.pct(), 150);
+  s.gpu_window(1440, 3'500'000);
+  s.expect_none();
+  s.gpu_window(1440, 3'500'000);
+  s.expect_none();
+  s.gpu_window(1440, 3'500'000);
+  const auto d = s.expect_action(action_e::revert);
+  EXPECT_EQ(d.prev_pct, 150);
+  EXPECT_EQ(d.pct, 100);
+  EXPECT_EQ(s.ctl.pct(), 100);
+  EXPECT_EQ(s.ctl.pending_probe_prev_pct(), 0);
+  EXPECT_EQ(s.ctl.up_wait_ns(), 120 * k_ns_per_s);
+  // 撤回之後凍結到這一場結束
+  for (int i = 0; i < 20; ++i) {
+    s.gpu_window(1440, i < 10 ? 500'000 : 5'400'000);
+    s.expect_none();
+  }
+  EXPECT_EQ(s.ctl.pct(), 100);
+}
+
+TEST(VrRenderScaleAuto, TilesRaiseIsWithdrawnOnLateFramesUnlessTheGpuIsIdle)
+{
+  // 掉幀，150% 換算 4.5 ms：不到吃緊的 5.0 ms，但超過半個週期，升上去會被當成顯示卡撐不住
+  auto s = tiles_session(100);
+  raise_in_menu(s, 500'000, 150);
+  s.gpu_window(1440, 2'000'000, 100);
+  s.expect_none();
+  s.gpu_window(1440, 2'000'000, 100);
+  EXPECT_EQ(s.expect_action(action_e::revert).pct, 100);
+
+  // 掉幀但顯示卡升上去也很閒（處理器跟不上）：不撤回
+  auto c = tiles_session(100);
+  raise_in_menu(c, 500'000, 150);
+  for (int i = 0; i < 10; ++i) {
+    c.gpu_window(1440, 600'000, 100);
+    c.expect_none();
+  }
+  EXPECT_EQ(c.ctl.pct(), 150);
+  EXPECT_EQ(c.ctl.pending_probe_prev_pct(), 100);
+}
+
+TEST(VrRenderScaleAuto, TilesRaiseFromTheMinimumFallsBackAsFarAsNeeded)
+{
+  // 125% 在畫、選單裡升到 140% 或 150%。遊玩時 125% 還可以：回 125%
+  auto a = tiles_session(125);
+  raise_in_menu(a, 500'000, 140);
+  for (int i = 0; i < 3; ++i) {
+    a.gpu_window(1440, 4'500'000);
+  }
+  EXPECT_EQ(a.expect_action(action_e::revert).pct, 125);
+
+  // 連 125% 都吃緊：直接回設定值
+  auto b = tiles_session(125);
+  raise_in_menu(b, 500'000, 140);
+  for (int i = 0; i < 3; ++i) {
+    b.gpu_window(1440, 5'400'000);
+  }
+  EXPECT_EQ(b.expect_action(action_e::revert).pct, 100);
+}
+
+TEST(VrRenderScaleAuto, TilesConfirmedScaleDropsToTheConfiguredScaleAndWaitsLonger)
+{
+  // 150% 在選單裡確認過了，之後才掉幀：回 100%，不停在 140%
+  auto s = tiles_session(150, 100);
+  for (int i = 0; i < 5; ++i) {
+    s.gpu_window(1440, 1'100'000);
+    s.expect_none();
+  }
+  EXPECT_EQ(s.ctl.pending_probe_prev_pct(), 0);
+  s.gpu_window(1270, 7'900'000, 170);
+  s.gpu_window(1270, 7'900'000, 170);
+  EXPECT_EQ(s.expect_action(action_e::lower).pct, 100);
+  EXPECT_EQ(s.ctl.up_wait_ns(), 120 * k_ns_per_s);
+
+  // 只是吃緊也一樣
+  auto t = tiles_session(150);
+  for (int i = 0; i < 3; ++i) {
+    t.gpu_window(1440, 5'400'000);
+  }
+  EXPECT_EQ(t.expect_action(action_e::tight).pct, 100);
+  EXPECT_EQ(t.ctl.up_wait_ns(), 120 * k_ns_per_s);
+
+  // 設定值以下照舊一次一階、等待時間不變
+  auto u = tiles_session(100);
+  for (int i = 0; i < 3; ++i) {
+    u.gpu_window(1440, 5'400'000);
+  }
+  EXPECT_EQ(u.expect_action(action_e::tight).pct, 90);
+  EXPECT_EQ(u.ctl.up_wait_ns(), 60 * k_ns_per_s);
+}
+
+TEST(VrRenderScaleAuto, TilesLightMenuAndHeavyPlayDoNotCycle)
+{
+  // 選單 0.5 ms、遊玩 3.5 ms（100% 時）。每次啟動都先在選單待 menu_windows 個視窗，遊玩 20 個視窗；first_menu_only＝第一場只逛選單
+  const auto run = [](int menu_windows, bool first_menu_only) {
+    int pct = 100, probe_prev = 0, high_sessions = 0;
+    int64_t wait = 0;
+    for (int session = 0; session < 12; ++session) {
+      auto s = tiles_session(pct, probe_prev, wait);
+      high_sessions += pct > 100;
+      const int64_t k = (int64_t) pct * pct;
+      for (int i = 0; i < menu_windows; ++i) {
+        s.gpu_window(1440, 500'000 * k / 10'000);
+      }
+      for (int i = 0; i < (session == 0 && first_menu_only ? 0 : 20); ++i) {
+        const int64_t play = 3'500'000 * k / 10'000;
+        const bool slow = play > k_ns_per_s / 144;
+        s.gpu_window(slow ? (int) (10 * k_ns_per_s / play) : 1440, play, slow ? 170 : 0);
+      }
+      pct = s.ctl.pct();
+      probe_prev = s.ctl.pending_probe_prev_pct();
+      wait = s.ctl.up_wait_ns();
+    }
+    EXPECT_EQ(pct, 100);
+    return high_sessions;
+  };
+  EXPECT_EQ(run(8, false), 0);  // 真實負載在同一場就看到：從來沒有用撐不住的比例玩過
+  EXPECT_EQ(run(70, false), 0);  // 選單待得比最長的退避還久也一樣
+  EXPECT_EQ(run(8, true), 1);  // 第一場沒進遊戲：只有下一場用到 150%，之後不再回去
+}
+
+TEST(VrRenderScaleAuto, TilesUnpredictedOverloadBacksOffAcrossSessions)
+{
+  // 100% 時量到的時間推不出 150% 會撐不住，同一場的 check_raise 看不出來；每場先在選單待 8 個視窗，150% 在那裡就先確認成功。
+  // 等待時間不可因此回到 60 秒，不然每隔一場就用撐不住的比例玩一次
+  const auto run = [](int64_t play_ns) {
+    int pct = 100, probe_prev = 0, high_sessions = 0;
+    int64_t wait = 0;
+    std::vector<int64_t> waits;  // 每次從 150% 退回之後的等待時間（秒）
+    for (int session = 0; session < 14; ++session) {
+      auto s = tiles_session(pct, probe_prev, wait);
+      const bool high = pct > 100;
+      high_sessions += high;
+      for (int i = 0; i < 8; ++i) {
+        s.gpu_window(1440, high ? 1'100'000 : 500'000);
+      }
+      if (high) {
+        EXPECT_EQ(s.ctl.pct(), 150);
+        EXPECT_EQ(s.ctl.pending_probe_prev_pct(), 0);  // 選單裡就確認了
+      }
+      for (int i = 0; i < 20; ++i) {
+        s.gpu_window(high ? 1270 : 1440, high ? 7'900'000 : play_ns, high ? 170 : 0);
+      }
+      pct = s.ctl.pct();
+      probe_prev = s.ctl.pending_probe_prev_pct();
+      wait = s.ctl.up_wait_ns();
+      if (high) {
+        EXPECT_EQ(pct, 100);
+        waits.push_back(wait / k_ns_per_s);
+      }
+    }
+    EXPECT_EQ(waits, (std::vector<int64_t> {120, 240, 480}));
+    EXPECT_EQ(high_sessions, 3);  // 之後要連續順跑 480 秒才會再試
+  };
+  run(500'000);  // 量到的只是排隊的尾巴
+  run(2'200'000);  // 換算成 150% 是 4.95 ms，剛好低於 5.0 ms 的門檻
+}
+
+TEST(VrRenderScaleAuto, TilesLongSessionsStopRetryingAScaleThatFails)
+{
+  // 每場玩 15 分鐘（90 個視窗）：等待上限只有 600 秒的話，每隔一場就會再用一次撐不住的 150%
+  int pct = 100, probe_prev = 0, high_sessions = 0;
+  int64_t wait = 0;
+  for (int session = 0; session < 14; ++session) {
+    auto s = tiles_session(pct, probe_prev, wait);
+    const bool high = pct > 100;
+    high_sessions += high;
+    for (int i = 0; i < 90; ++i) {
+      s.gpu_window(high ? 1270 : 1440, high ? 7'900'000 : 500'000, high ? 170 : 0);
+    }
+    pct = s.ctl.pct();
+    probe_prev = s.ctl.pending_probe_prev_pct();
+    wait = s.ctl.up_wait_ns();
+  }
+  EXPECT_EQ(high_sessions, 4);  // 120、240、480、960 秒之後一場裡等不到
+  EXPECT_EQ(wait, 960 * k_ns_per_s);
+}
+
+TEST(VrRenderScaleAuto, TilesConfirmingAboveTheConfiguredScaleKeepsTheWait)
+{
+  // 掉幀但顯示卡很閒的那條確認也一樣
+  auto idle = tiles_session(150, 100, 240 * k_ns_per_s);
+  for (int i = 0; i < 4; ++i) {
+    idle.gpu_window(1390, 1'000'000, 80);
+  }
+  EXPECT_EQ(idle.ctl.pending_probe_prev_pct(), 0);
+  EXPECT_EQ(idle.ctl.pct(), 150);
+  EXPECT_EQ(idle.ctl.up_wait_ns(), 240 * k_ns_per_s);
+
+  // 回到設定值的試升（90% → 100%）確認成功：照舊重設
+  auto back = tiles_session(100, 90, 240 * k_ns_per_s);
+  for (int i = 0; i < 4; ++i) {
+    back.gpu_window(1440, 3'500'000);
+  }
+  EXPECT_EQ(back.ctl.pending_probe_prev_pct(), 0);
+  EXPECT_EQ(back.ctl.up_wait_ns(), 60 * k_ns_per_s);
+
+  // 沒有分塊目標：兩條確認都照舊重設
+  for (const int late : {0, 80}) {
+    sim_t s;
+    s.start(150, 150, 144);
+    s.ctl.carry_over(140, 240 * k_ns_per_s);
+    s.grace(1440);
+    for (int i = 0; i < 4; ++i) {
+      s.gpu_window(late ? 1390 : 1440, 1'000'000, late);
+    }
+    EXPECT_EQ(s.ctl.pending_probe_prev_pct(), 0);
+    EXPECT_EQ(s.ctl.up_wait_ns(), 60 * k_ns_per_s);
+  }
+}
+
+TEST(VrRenderScaleAuto, TilesIdleGpuWithLateFramesTriesTheMinimum)
+{
+  // 處理器偶爾跟不上（約 139 fps），顯示卡每張 2.0 ms：150% 是 4.5 ms，超過實際間隔的一半；125% 是 3.1 ms，放得下
+  auto s = tiles_session(100);
+  s.last.reset();
+  for (int i = 0; i < 12 && !(s.last && s.last->action == action_e::raise_); ++i) {
+    s.gpu_window(1390, 2'000'000, 80);
+  }
+  EXPECT_EQ(s.expect_action(action_e::raise_).pct, 125);
+  // 同樣的負載繼續下去不撤回
+  for (int i = 0; i < 10; ++i) {
+    s.gpu_window(1390, 2'000'000, 80);
+    s.expect_none();
+  }
+
+  // 更閒的（1.0 ms → 150% 是 2.3 ms）還是直接到目標
+  auto t = tiles_session(100);
+  t.last.reset();
+  for (int i = 0; i < 12 && !(t.last && t.last->action == action_e::raise_); ++i) {
+    t.gpu_window(1390, 1'000'000, 80);
+  }
+  EXPECT_EQ(t.expect_action(action_e::raise_).pct, 150);
+}
+
+TEST(VrRenderScaleAuto, WithoutATilesGoalARaiseIsNotWatched)
+{
+  // 沒有分塊目標：升完就凍結，留給下一場確認（和以前一樣）
+  sim_t s;
+  s.start(125, 150, 144);
+  s.grace(1440);
+  s.last.reset();
+  raise_in_menu(s, 500'000, 140);
+  for (int i = 0; i < 10; ++i) {
+    s.gpu_window(1270, 7'900'000, 170);
+    s.expect_none();
+  }
+  EXPECT_EQ(s.ctl.pct(), 140);
+  EXPECT_EQ(s.ctl.pending_probe_prev_pct(), 125);
+
+  // 降也是一次一階、等待時間不變
+  sim_t d;
+  d.start(150, 150, 144);
+  d.grace(1440);
+  d.gpu_window(1270, 7'900'000, 170);
+  d.gpu_window(1270, 7'900'000, 170);
+  EXPECT_EQ(d.expect_action(action_e::lower).pct, 140);
+  EXPECT_EQ(d.ctl.up_wait_ns(), 60 * k_ns_per_s);
 }
 
 TEST(VrRenderScaleAuto, FixedModeNeverMoves)

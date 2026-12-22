@@ -29,6 +29,29 @@ public final class FrucPresentPacer {
     /** 固定大小的間隔陣列；10 秒內 240 fps 也只有 2400 張。 */
     static final int GAP_CAPACITY = 4096;
 
+    /** 系統說的提前量讀不到或不合理時用的值（Pixel 5 90 Hz 實測 11.5 ms）。 */
+    static final long DEFAULT_DEADLINE_NS = 11_500_000L;
+    static final long MAX_DEADLINE_NS = 25_000_000L;
+    /** 第一張補幀算好到交出去之間，CPU 與最後一次貼圖的餘裕。 */
+    static final long READY_SLACK_NS = 1_500_000L;
+    static final long MAX_READY_NS = 16_000_000L;
+
+    /**
+     * §FRUC-ANDROID-LEAD：第一張補幀要排在「進入流程」之後多久才亮得出來。
+     *
+     * <p>系統合成畫面要在顯示前 deadlineNs 就拿到影像（Display.getPresentationDeadlineNanos）。以前把第一張排在「現在」，
+     * 等它算完、被系統取用時，緊接著的下一張也到期了，系統只留最新的一張：Pixel 5 送出 60 fps，實際只顯示約 32 fps，
+     * 補出來的影像大半沒有亮過。</p>
+     *
+     * @param readyNs    第一張補幀從派送到算完的時間（量不到時給估計值）
+     * @param deadlineNs 系統要求的提前量；0 或不合理時用預設值
+     */
+    public static long presentLeadNs(long readyNs, long deadlineNs) {
+        final long deadline = deadlineNs > 0 && deadlineNs <= MAX_DEADLINE_NS ? deadlineNs : DEFAULT_DEADLINE_NS;
+        final long ready = Math.max(0L, Math.min(MAX_READY_NS, readyNs));
+        return deadline + ready + READY_SLACK_NS;
+    }
+
     /** 每 10 秒產出的統計（同一個物件重複使用，不每幀配置）。 */
     public static final class Report {
         public int src;

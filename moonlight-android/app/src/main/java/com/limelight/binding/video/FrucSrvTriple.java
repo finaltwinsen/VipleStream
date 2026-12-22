@@ -17,10 +17,22 @@ public final class FrucSrvTriple {
     public static final int MODE_REPEAT_PREVIOUS = 2;  // 信心不足（內插）：重複上一張
     public static final int MODE_REPEAT_CURRENT = 3;   // 信心不足（外推）：重複這一張
 
-    /** 3x 主機協力動態降級門檻（與桌面版 frucsrvtriple.h 相同）。 */
+    /**
+     * 3x 主機協力動態降級門檻（與桌面版 frucsrvtriple.h 相同）。分母是主機每張的間隔：那段時間內要補完兩張（三倍）
+     * 或一張（兩倍）。原本拿兩張合計去比「輸出一張的間隔」的一半，120 輸出時等於每張要在 2 ms 內補完，小米平板補一張
+     * 3～4.6 ms 就被降成兩倍。升回看的是補一張的時間（換算成兩張是 0.36），跟降級的 0.50 之間留遲滯。
+     */
     public static final double kSrvDowngradeBudgetFrac = 0.50;
     public static final double kSrvUpgradeBudgetFrac = 0.18;
     public static final int kSrvDowngradeFrames = 30;
+    /** 協力補幀整個停用（退回一般補幀）的門檻，同一個分母；比降級的寬，三倍太慢時才會先降成兩倍。 */
+    public static final double kSrvAutoOffBudgetFrac = 0.60;
+
+    /**
+     * 請主機改幀率有兩個來源：補幀倍率改變（繪製執行緒）與螢幕更新率監看（收包執行緒）。「算出新幀率、套用、送出」
+     * 要整段互斥，否則舊倍率算出的幀率會蓋掉新的，輸出就對不上。
+     */
+    static final Object HOST_FPS_LOCK = new Object();
 
     private FrucSrvTriple() {
     }
@@ -46,6 +58,20 @@ public final class FrucSrvTriple {
         }
         return ratio >= 3 ? uiFps / 3 : uiFps / 2;
     }
+
+    /**
+     * §FRUC-3X-HOSTFPS：補幀後端（重新）建立時，主機目前的幀率對應三倍還是兩倍。
+     * 開場是 1/3；中途降成兩倍後主機送 1/2，這時重建不可以又從三倍起算。
+     */
+    public static int hostRatioFor(int outputFps, int hostFps) {
+        if (outputFps <= 0 || hostFps <= 0) {
+            return 3;
+        }
+        return outputFps * 2 < hostFps * 5 ? 2 : 3;
+    }
+
+    /** 降成兩倍後最多升回三倍幾次（主機換幀率要送一次關鍵幀）；用完就留在兩倍，輸出仍是目標幀率。 */
+    public static final int kMaxTripleReturns = 3;
 
     /** 信心不足時要重複哪一張：內插重複上一張，外推重複這一張。 */
     public static int repeatMode(boolean extrapolate) {
@@ -149,11 +175,11 @@ public final class FrucSrvTriple {
     }
 
     public static double downgradeThresholdMs(int streamFps) {
-        return outputFrameBudgetMs(streamFps, 3) * kSrvDowngradeBudgetFrac;
+        return outputFrameBudgetMs(streamFps, 1) * kSrvDowngradeBudgetFrac;
     }
 
     public static double upgradeThresholdMs(int streamFps) {
-        return outputFrameBudgetMs(streamFps, 3) * kSrvUpgradeBudgetFrac;
+        return outputFrameBudgetMs(streamFps, 1) * kSrvUpgradeBudgetFrac;
     }
 
     public enum DowngradeAction {

@@ -20,6 +20,7 @@
 #include <QOpenGLExtraFunctions>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QQmlIncubationController>
 #include <QQuickGraphicsDevice>
 #include <QQuickItem>
 #include <QQuickRenderControl>
@@ -53,6 +54,10 @@ constexpr int kBlankBeforeExitMs = 600;
 constexpr qreal kClickSlopPx = 40.0;
 // 介面重畫的最小間隔（最多約 30 張／秒）
 constexpr uint64_t kMinFrameNs = 33000000ull;
+// §VR-SHELL-SMOOTH：捲動期間由 XR 的節拍重畫（smoothTick）；這是節拍沒來時的保險
+constexpr uint64_t kSmoothFallbackNs = 40000000ull;
+constexpr int kSmoothHoldMs = 250;    // 最後一次捲動之後多久才回到一般的重畫間隔
+constexpr int kSmoothFlickMs = 1500;  // 拖動放開之後的滑行
 // §PERF-1113：影片蓋住介面時兩張之間的間隔（見 scheduleRender）
 constexpr uint64_t kCoveredFrameNs = 1000000000ull;
 // 介面面板的距離與水平張角（影片模式結束後換回來）
@@ -211,6 +216,36 @@ bool XrShell::parseSpec(const QString& spec, Config* out, QString* error)
     return true;
 }
 
+// §VR-SHELL-SMOOTH（2026-12-22）：平面視窗的 QML 引擎由 ApplicationWindow 裝上 incubation controller，離屏的 QQuickRenderControl
+// 沒有。沒有它時，GridView 預先建的格子與 asynchronous 的 Loader 全部變成當場同步建，捲動每露出一列就停一下。
+// 這裡自己裝一個：有東西要建時，每 8 ms 建最多 3 ms
+class XrShell::ShellIncubator : public QObject, public QQmlIncubationController
+{
+public:
+    ShellIncubator()
+    {
+        m_Timer.setTimerType(Qt::PreciseTimer);
+        m_Timer.setInterval(8);
+        connect(&m_Timer, &QTimer::timeout, this, [this]() { incubateFor(3); });
+    }
+
+protected:
+    void incubatingObjectCountChanged(int count) override
+    {
+        if (count > 0) {
+            if (!m_Timer.isActive()) {
+                m_Timer.start();
+            }
+        }
+        else {
+            m_Timer.stop();
+        }
+    }
+
+private:
+    QTimer m_Timer;
+};
+
 XrShell::XrShell(QQmlEngine* engine, const Config& config, QObject* parent)
     : QObject(parent),
       m_Engine(engine),
@@ -263,6 +298,14 @@ XrShell::~XrShell()
     }
     delete m_Root;
     m_Root = nullptr;
+    if (m_Incubator != nullptr) {
+        // 還沒建完的交還給引擎自己處理；main() 退回平面視窗時由 ApplicationWindow 裝它自己的
+        if (m_Engine != nullptr && m_Engine->incubationController() == m_Incubator) {
+            m_Engine->setIncubationController(nullptr);
+        }
+        delete m_Incubator;
+        m_Incubator = nullptr;
+    }
     delete m_Rc;  // 先於視窗（Qt 文件的順序：render control 釋放場景圖，再刪視窗）
     m_Rc = nullptr;
     delete m_Win;
@@ -363,6 +406,11 @@ bool XrShell::start(QString* error)
     connect(m_Rc, &QQuickRenderControl::sceneChanged, this, [this]() { scheduleRender(true); });
     connect(m_Win, &QQuickWindow::activeFocusItemChanged, this, &XrShell::focusChanged);
 
+    if (m_Engine->incubationController() == nullptr) {
+        m_Incubator = new ShellIncubator();
+        m_Engine->setIncubationController(m_Incubator);
+    }
+
     // ── 介面：先掛上視窗再完成建立（Component.onCompleted 裡開的對話框要找得到視窗的 overlay）──
     QQmlComponent comp(m_Engine, QUrl(QStringLiteral("qrc:/gui/VrShell.qml")));
     if (comp.isError()) {
@@ -452,6 +500,19 @@ bool XrShell::bringUpXr(QString* error)
     };
     xo.inputSink.scroll = [this](int amount) {
         QMetaObject::invokeMethod(this, [this, amount]() { wheel(amount); }, Qt::QueuedConnection);
+    };
+    xo.inputSink.scrollExact = [this](float amount) {
+        QMetaObject::invokeMethod(this, [this, amount]() { wheel(static_cast<double>(amount)); }, Qt::QueuedConnection);
+    };
+    xo.onShellTick = [this](uint64_t periodNs) {
+        if (steadyNowNs() >= m_SmoothUntilNs.load(std::memory_order_relaxed)) {
+            return;  // 沒有在捲：照 scheduleRender 的計時器（每秒最多 30 張）
+        }
+        if (m_TickPosted.exchange(true)) {
+            m_TickSkipped.fetch_add(1, std::memory_order_relaxed);
+            return;  // GUI 執行緒還沒處理上一個
+        }
+        QMetaObject::invokeMethod(this, [this, periodNs]() { smoothTick(periodNs); }, Qt::QueuedConnection);
     };
     // §KBD-IME-STATE：第四個參數是送給 host 的 flags。介面的鍵留在本機 Qt，用不到（0xA0 本來就在 key() 裡丟掉）。
     xo.inputSink.key = [this](int vk, bool down, uint8_t mods, uint8_t) {
@@ -742,8 +803,10 @@ void XrShell::scheduleRender(bool sync)
         // thread 上傳：開發機量到動畫中每秒 72 張）。指標是 XR 自己畫的圖層，不受這個限制
         // §PERF-1113：影片已經蓋住介面（播放中）時放慢到每秒一張。不完全停：播放器把螢幕換回介面到 finished 送到
         // GUI 執行緒之間有一小段，那時顯示的是最後交出去的那張，留著每秒一張讓它最多舊一秒；finished 時再馬上補畫
-        const uint64_t minNs = videoCoversShell() ? kCoveredFrameNs : kMinFrameNs;
+        // §VR-SHELL-SMOOTH：捲動期間由 smoothTick() 照顯示的節拍畫，計時器只是保險
         const uint64_t now = steadyNowNs();
+        const bool smooth = now < m_SmoothUntilNs.load(std::memory_order_relaxed) && m_Xr != nullptr;
+        const uint64_t minNs = videoCoversShell() ? kCoveredFrameNs : smooth ? kSmoothFallbackNs : kMinFrameNs;
         const uint64_t since = now - m_LastRenderNs;
         const uint64_t waitNs = since >= minNs ? 0 : minNs - since;
         m_RenderTimer.start(static_cast<int>(std::max<uint64_t>(waitNs / 1000000ull, 4)));
@@ -758,6 +821,79 @@ void XrShell::renderNow()
         return;
     }
     renderFrame();
+}
+
+// §VR-SHELL-SMOOTH（2026-12-22 使用者：頭盔的遊戲頁面上下捲動會跳格）：原本每張之間用毫秒計時器隔 33 ms，跟頭盔的顯示格
+// 沒有對齊——144 Hz 時同一張有時顯示 5 格、有時 6 格，捲動看起來一頓一頓。捲動期間改由 XR frame thread 每兩格送一個節拍，
+// 這裡收到就畫（這時那兩格的捲動剛套用完），每張剛好差一樣的距離、顯示一樣的格數
+void XrShell::noteSmooth(int ms)
+{
+    const uint64_t now = steadyNowNs();
+    const uint64_t until = now + static_cast<uint64_t>(ms) * 1000000ull;
+    if (until > m_SmoothUntilNs.load(std::memory_order_relaxed)) {
+        m_SmoothUntilNs.store(until, std::memory_order_relaxed);
+    }
+    if (m_SmoothStartNs == 0) {
+        m_SmoothStartNs = now;
+        m_SmoothLastNs = 0;
+        m_SmoothFrames = m_SmoothLate = 0;
+        m_SmoothGapMaxNs = m_SmoothRenderMaxNs = m_SmoothApplyMaxNs = 0;
+        m_TickSkipped.store(0, std::memory_order_relaxed);
+        QTimer::singleShot(ms + 50, this, &XrShell::smoothLog);
+    }
+}
+
+void XrShell::smoothLog()
+{
+    if (m_SmoothStartNs == 0) {
+        return;
+    }
+    const uint64_t now = steadyNowNs();
+    const uint64_t until = m_SmoothUntilNs.load(std::memory_order_relaxed);
+    if (now < until) {
+        QTimer::singleShot(static_cast<int>((until - now) / 1000000ull) + 50, this, &XrShell::smoothLog);
+        return;
+    }
+    if (m_SmoothFrames > 0) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-SHELL-SCROLL] %.1f s: frames=%u late=%u maxGap=%.1f ms, render max %.1f ms, move max %.1f ms, busy ticks=%u",
+                    static_cast<double>(until - m_SmoothStartNs) / 1e9, m_SmoothFrames, m_SmoothLate,
+                    static_cast<double>(m_SmoothGapMaxNs) / 1e6, static_cast<double>(m_SmoothRenderMaxNs) / 1e6,
+                    static_cast<double>(m_SmoothApplyMaxNs) / 1e6, m_TickSkipped.load(std::memory_order_relaxed));
+    }
+    m_SmoothStartNs = 0;
+}
+
+void XrShell::smoothTick(uint64_t periodNs)
+{
+    m_TickPosted.store(false);
+    if (m_TestScrollUntilNs != 0) {  // dev 腳本 scroll：跟搖桿一樣，每個節拍捲一步
+        if (steadyNowNs() < m_TestScrollUntilNs) {
+            wheel(m_TestScrollPerSec * static_cast<double>(periodNs) / 1e9);
+        }
+        else {
+            m_TestScrollUntilNs = 0;
+        }
+    }
+    if (!m_RenderTimer.isActive() || videoCoversShell()) {
+        return;  // 畫面沒有變
+    }
+    m_RenderTimer.stop();
+    const uint64_t t0 = steadyNowNs();
+    renderNow();
+    if (m_SmoothStartNs == 0) {
+        return;
+    }
+    if (m_SmoothLastNs != 0) {
+        const uint64_t gap = t0 - m_SmoothLastNs;
+        m_SmoothGapMaxNs = (std::max)(m_SmoothGapMaxNs, gap);
+        if (gap > periodNs * 3 / 2) {
+            m_SmoothLate++;
+        }
+    }
+    m_SmoothLastNs = t0;
+    m_SmoothFrames++;
+    m_SmoothRenderMaxNs = (std::max)(m_SmoothRenderMaxNs, steadyNowNs() - t0);
 }
 
 bool XrShell::renderFrame()
@@ -824,6 +960,9 @@ void XrShell::pointerMoved(float u, float v)
         }
         m_PressSlopExceeded = true;
     }
+    if (m_Buttons != Qt::NoButton) {
+        noteSmooth(kSmoothHoldMs);  // 按住拖動（捲清單、拉捲軸）
+    }
     m_Pointer = p;
     QMouseEvent ev(QEvent::MouseMove, m_Pointer, m_Pointer, Qt::NoButton, m_Buttons, Qt::NoModifier);
     QCoreApplication::sendEvent(m_Win, &ev);
@@ -842,6 +981,9 @@ void XrShell::mouseButton(Qt::MouseButton button, bool pressed)
         m_PressSlopExceeded = false;
     }
     m_Buttons = pressed ? (m_Buttons | button) : (m_Buttons & ~button);
+    if (!pressed && m_PressSlopExceeded) {
+        noteSmooth(kSmoothFlickMs);
+    }
     QMouseEvent ev(pressed ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, m_Pointer, m_Pointer, button, m_Buttons,
                    Qt::NoModifier);
     QCoreApplication::sendEvent(m_Win, &ev);
@@ -868,7 +1010,7 @@ void XrShell::mouseButton(Qt::MouseButton button, bool pressed)
 #endif
 }
 
-void XrShell::wheel(int amount)
+void XrShell::wheel(double amount)
 {
     if (m_Pointer.x() < 0) {
         return;
@@ -877,7 +1019,10 @@ void XrShell::wheel(int amount)
     // （沒有 pixelDelta、每次只有 1/12 格）幾乎不動——開發機實測 AppView 送 10 格只捲 57 像素。改成找游標底下
     // 可以上下捲的 Flickable（GridView／ListView／ScrollView）直接改 contentY；找不到（內建瀏覽器等）才照舊送滾輪事件
     for (QQuickItem* it = deepestItemAt(m_Win->contentItem(), m_Pointer); it != nullptr; it = it->parentItem()) {
+        const uint64_t t0 = steadyNowNs();
         if (it->inherits("QQuickFlickable") && scrollFlickable(it, -amount * kScrollPxPerNotch / 120.0)) {
+            noteSmooth(kSmoothHoldMs);
+            m_SmoothApplyMaxNs = (std::max)(m_SmoothApplyMaxNs, steadyNowNs() - t0);
             if (it != m_LastScrollTarget) {
                 m_LastScrollTarget = it;
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-SHELL] stick scroll -> %s \"%s\"", it->metaObject()->className(),
@@ -888,7 +1033,14 @@ void XrShell::wheel(int amount)
             return;
         }
     }
-    QWheelEvent ev(m_Pointer, m_Pointer, QPoint(), QPoint(0, amount), m_Buttons, Qt::NoModifier, Qt::NoScrollPhase, false);
+    // 滾輪事件只收整數：不足 1 的先累積
+    m_WheelAccum += amount;
+    const int whole = static_cast<int>(m_WheelAccum);
+    if (whole == 0) {
+        return;
+    }
+    m_WheelAccum -= whole;
+    QWheelEvent ev(m_Pointer, m_Pointer, QPoint(), QPoint(0, whole), m_Buttons, Qt::NoModifier, Qt::NoScrollPhase, false);
     QCoreApplication::sendEvent(m_Win, &ev);
 }
 
@@ -1165,7 +1317,8 @@ static QImage shellDumpImage(const QImage& bottomUp)
 void XrShell::runTest()
 {
     // dev 腳本："秒:指令[:參數…];…"，秒數從 start() 起算，依序執行。指令：
-    //   move:x:y  click:x:y  rclick:x:y（面板像素座標）、wheel:量（120＝一格，正＝往上）、type:文字、key:vk（十六進位）、
+    //   move:x:y  click:x:y  rclick:x:y（面板像素座標）、wheel:量（120＝一格，正＝往上）、scroll:每秒的量:秒數（連續捲動，
+    //   照 XR 的節拍，等同搖桿；noxr 沒有節拍）、type:文字、key:vk（十六進位）、
     //   back、pbutton:n（影片模式的手把按鍵）、dump:png、hostaction:遊戲名稱（§VR-HOST-ACTION 提示面板）、quit
     const double elapsed = static_cast<double>(QDateTime::currentMSecsSinceEpoch() - m_StartMs) / 1000.0;
     if (m_Config.dumpSec > 0 && elapsed >= m_Config.dumpSec) {
@@ -1193,6 +1346,12 @@ void XrShell::runTest()
         }
         else if (cmd == QLatin1String("wheel")) {
             wheel(a.value(2).toInt());
+        }
+        else if (cmd == QLatin1String("scroll")) {
+            const int ms = static_cast<int>(a.value(3).toDouble() * 1000.0);
+            m_TestScrollPerSec = a.value(2).toDouble();
+            m_TestScrollUntilNs = steadyNowNs() + static_cast<uint64_t>((std::max)(ms, 0)) * 1000000ull;
+            noteSmooth(ms + kSmoothHoldMs);
         }
         else if (cmd == QLatin1String("type")) {
             for (const QChar c : a.mid(2).join(QLatin1Char(':'))) {

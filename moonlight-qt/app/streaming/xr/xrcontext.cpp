@@ -4919,6 +4919,16 @@ void XrContext::frameThreadMain()
             scr.aspect = screenAspect;
             m_Input->update(fs.predictedDisplayTime, m_LocalSpace, m_ViewSpace, scr,
                             m_State.load() == XR_SESSION_STATE_FOCUSED, steadyNowNs());
+            // §VR-SHELL-SMOOTH：約 72 次／秒的重畫節拍（72／90 Hz＝每格、120／144 Hz＝每兩格）。一定要排在 update() 之後：
+            // 介面收到時，這一格的捲動已經套用了
+            if (shellOn && m_Options.onShellTick && fs.predictedDisplayPeriod > 0) {
+                const uint64_t per = static_cast<uint64_t>(fs.predictedDisplayPeriod);
+                const uint32_t every = (std::max)(1u, static_cast<uint32_t>((1000000000ull / 72ull + per / 2ull) / per));
+                if (++m_ShellTickCount >= every) {
+                    m_ShellTickCount = 0;
+                    m_Options.onShellTick(per * every);
+                }
+            }
             // 鍵盤高亮：射線指著的鍵（按住時換色），貼在鍵盤面前 2 mm
             bool hiPressed = false;
             const int hover = kbShown ? m_Input->keyboardHover(&hiPressed) : -1;

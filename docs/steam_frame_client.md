@@ -3374,6 +3374,25 @@ SteamVR 的合成器手上有沒有一張「遊戲上一格已經交、還沒送
    當成錯的設定檔而切斷連線，甚至整個停止連熱點。
 2. **不要用關掉 host 的 Steam 設定 `WifiAPEnabled` 當解法**：關掉之後 Steam 反而會切斷我們自己連上的那一條。
 
+**host 的網卡用不了 6 GHz 熱點時（§HOTSPOT-5G-FALLBACK，2026-12-22）。** 頭盔的 6 GHz 熱點宣告的法規功率類型是 VLP；Linux 核心
+不讓某些網卡（Intel AX210：頻道帶 `NO_6GHZ_VLP_CLIENT`）連這種熱點，信標收得到（−52 dBm）但掃描結果看不到。Windows 用 Valve 轉接器時沒有這個限制。
+`softapmanager` 的 `create` 第四欄除了 Steam 平常用的 `hbs6`（熱點自己一個 6 GHz 頻道），還有 `scs`（和家用 Wi-Fi 同一個頻道）；家用在 5 GHz 時
+AX210 用 SAE 馬上連得上（−34 dBm）。
+
+**自動換到 5 GHz 預設關著**（`framehotspotlogic.h` 的 `kSwitchToHomeChannel`）：閒置 UDP 對照（75 Mbps 下行＋576 Hz 上行，每輪 30～45 秒）裡，
+影像兩條都送時同頻道互搶，下行停頓每輪 10 次以上；影像只走熱點那條時兩輪裡一輪乾淨、一輪約 1 秒斷續，沒有比家用 Wi-Fi（每輪 0～2 次）好。
+關著時照連不到處理：馬上暫停／關掉熱點。以下是打開時的行為：
+
+- host 回報「連不到，要 5 GHz」（`VIPLE_VR_HS_F_NEED_5GHZ`）、而且頭盔的家用 Wi-Fi 在 5 GHz → client 在背景 teardown、改用 `scs` 再開（約 5 秒），
+  重送熱點資訊（band 5、實際頻道）。家用在 2.4 GHz、沒連、或讀不到頻率時不換，照原本連不到的流程（使用者開的暫停、我們開的關）。
+- 家用在 6 GHz 時 `hbs6` 的熱點本來就開在 5 GHz（ch36／40，見前面 10-04 的實測），但 `hotspot.json` 的 band 只看 create 的模式、仍寫 6GHz。
+  所以送給 host 的頻段以熱點介面的實際頻率為準（剛開、讀不到時從家用的頻段推）；熱點已經在 5 GHz 時 host 回報要 5 GHz 也不換，只重新等它連上。
+- 使用者自己開的熱點：場次結束（或當掉後的下一次補做）還原成原本那一則 `create`。我們開的：同一台 host 的下一場沿用 5 GHz，換到別台就改回 6 GHz。
+- 每一場最多換一次；換了還是連不上就收掉，並記進 `hotspot-nojoin`（退避）。「這台要 5 GHz」記在 `hotspot-need5`，下一場直接開 5 GHz。
+- 頻率用 nl80211 讀（和 `iw dev wlan0 info` 同一個，沙箱內不用權限）；家用 Wi-Fi 是多鏈路（MLO）時讀不到單一頻率，視為不知道、不換。
+- 程式：`app/streaming/framehotspot.h`（流程）、`framehotspotlogic.h`（判斷）；測試 `moonlight-qt/tests/frame_hotspot/build.sh`
+  （流程測試在 Linux 上對一個假的 softapmanager 跑）。log 見 `docs/log_tags.md` 的 §HOTSPOT-5G-FALLBACK。
+
 家用 Wi-Fi 那條無故斷線時的查法：host 的 Steam 紀錄 `logs/remote_connections.txt`，以及 Windows 事件紀錄
 `Microsoft-Windows-WLAN-AutoConfig/Operational`（約 12 分鐘就會被洗掉，要馬上看）。
 

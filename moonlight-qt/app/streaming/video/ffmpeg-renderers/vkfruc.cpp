@@ -317,6 +317,7 @@ VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpl
             m_SrvWantFallbackLog = true;
         }
     }
+    m_TripleBaseFps = uiFps > 0 ? uiFps / 3 : 0;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC] §J.3.e.2.i.2 ctor (pass=%d, swMode=%d, frucMode=%d, dualMode=%d, tripleMode=%d, passive=%d, effRatio=%d, prefs=%s)",
                 pass, m_SwMode ? 1 : 0, m_FrucMode ? 1 : 0, m_DualMode ? 1 : 0,
@@ -2730,6 +2731,38 @@ void VkFrucRenderer::runAutotierTransition()
 //    Step 5: latency >180ms → N=10 (10.00% drop, 60fps @ 60fps, last-resort)
 // Recovery: 升 step 無 hold (對 latency spike 立刻反應); 降 step 要 5s hold
 // (avoid 在 threshold 邊界抖動).
+// §FRUC-3X-HOSTFPS：倍率換了就請主機改幀率（三倍＝1/3、兩倍＝1/2），輸出才維持在目標幀率。被動模式另有自己的控制，
+// 那種場次與不是三倍起算的場次 changeHostRatio 都回 0。
+void VkFrucRenderer::requestHostRatio(int ratio, const char* why)
+{
+    if (m_PassiveMode) {
+        return;
+    }
+    const int target = FlatMv::changeHostRatio(ratio);
+    if (target <= 0) {
+        return;
+    }
+    LiRequestFpsChange(target);
+    m_StreamFps.store(target, std::memory_order_relaxed);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-FRUC-SRV] request host fps %d (ratio=%dx, %s)", target, ratio, why);
+}
+
+// 三倍場次重新起算（協力停用／恢復、渲染器重建）：這一場已經因為 GPU 太慢降過級就從兩倍接著跑，否則三倍。
+void VkFrucRenderer::restartTripleRatio(const char* why)
+{
+    if (!m_TripleMode || m_PassiveMode) {
+        return;
+    }
+    const bool dual = FlatMv::gpuLimited();
+    m_DynamicDualDowngrade.store(dual);
+    if (dual) {
+        m_LastDowngradeTime = std::chrono::steady_clock::now();
+    }
+    FlatMv::setEffectiveRatio(dual ? 2 : 3);
+    requestHostRatio(dual ? 2 : 3, why);
+}
+
 bool VkFrucRenderer::computeLatencyThrottleDrop()
 {
     using Clock = std::chrono::steady_clock;
@@ -4063,6 +4096,8 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
     if (params->frameRate > 0) {
         m_StreamFps.store(params->frameRate, std::memory_order_relaxed);
     }
+    // §FRUC-3X-HOSTFPS：渲染器中途重建時主機可能還停在 1/2，新的這個從三倍起算，要改回 1/3（已經是 1/3 就不送）
+    restartTripleRatio("renderer starts");
 
     // §J.3.e.2.i.3.e-SW — skip AVHWDeviceContext + AVVulkanDeviceContext
     // setup when in software-upload mode; we don't bridge ffmpeg to our
@@ -10177,6 +10212,7 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
         m_ChainMeanMsRingFilled = 0;
         m_SrvWarpMsRingFilled = 0;
         FlatMv::scheduleRetry(60000);
+        restartTripleRatio("Generic interpolation takes over");
     }
     if (!m_SrvAssistActive && FlatMv::expected() && use && FlatMv::shouldRetryServerAssist()) {
         m_SrvAssistActive = m_SrvWarpPipeline != VK_NULL_HANDLE;
@@ -10193,11 +10229,12 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
             m_SrvWarpMsRingIdx = 0;
             m_SrvWarpMsRingFilled = 0;
             FlatMv::setEffectiveRatio(m_TripleMode ? 3 : 2);
+            restartTripleRatio("server-assisted restored");
             m_SrvExtrap = (StreamingPreferences::get(nullptr) &&
                            StreamingPreferences::get(nullptr)->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-FRUC-SRV] re-enabled server-assisted interpolation (Vulkan, ratio=%dx) after auto-disable",
-                        m_TripleMode ? 3 : 2);
+                        FlatMv::effectiveRatio());
         }
     }
     if (!m_SrvAssistActive || slot >= kFrucFramesInFlight || !m_SrvFieldMapped[slot]) {
@@ -10241,6 +10278,7 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
                 m_SrvWarpMsRingFilled = 0;
                 m_TierCap = (int)VkFrucTier::T1;
                 m_CurrentTier.store((int)VkFrucTier::T1, std::memory_order_relaxed);
+                restartTripleRatio("Generic interpolation takes over");
                 return;
             }
         }
@@ -10845,11 +10883,12 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                     ? qEnvironmentVariableIntValue("VIPLE_VKFRUC_AUTOTIER_UPGRADE_FRAMES") : 300;
             if (m_SrvAssistActive) {
                 // §FRUC-SRV-3X：主機協力三倍下，srv_warp 兩次 GPU 時間超過預算時沿用 m_DynamicDualDowngrade 降成兩倍
-                // （主機仍送 1/3 幀率，補一張在 t=1/2）。
+                // （主機改送 1/2 幀率，補一張在 t=1/2，輸出維持目標幀率）。
                 if (!m_TripleMode || s_DynamicTierMode == 0) {
                     m_DynamicDualDowngrade.store(false);
                 } else if (s_DynamicTierMode == 2) {
                     m_DynamicDualDowngrade.store(true);
+                    requestHostRatio(2, "forced by VIPLE_VKFRUC_DYNAMIC_TIER=2");
                 } else if (s_DynamicTierMode == 1 && m_SrvWarpMsRingFilled >= kChainRingSize) {
                     double sumWarp = 0.0;
                     for (int i = 0; i < kChainRingSize; ++i) sumWarp += m_SrvWarpMsRing[i];
@@ -10865,7 +10904,9 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                     }
                     const bool inCooldown = sinceDowngradeMs < s_CooldownMs
                                             && m_FramesBelowIdleThreshold < 600;
-                    const int streamFps = m_StreamFps.load(std::memory_order_relaxed);
+                    // 門檻一律以三倍時的主機幀率為準：降級後主機改送 1/2，m_StreamFps 會跟著變
+                    const int streamFps = (FlatMv::tripleHostFps() > 0 && m_TripleBaseFps > 0)
+                        ? m_TripleBaseFps : m_StreamFps.load(std::memory_order_relaxed);
                     const FrucSrvTriple::DowngradeAction act = FrucSrvTriple::evaluateDowngrade(
                         meanWarpMs, streamFps, currentlyDowngraded, inCooldown,
                         s_UpgradeFrames, m_FramesAboveThreshold, m_FramesBelowThreshold);
@@ -10879,7 +10920,10 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                             "[VIPLE-FRUC-SRV] TRIPLE -> DUAL (ratio=2x, srv_warp mean=%.2fms > %.2fms threshold, %d frames)",
                             meanWarpMs, FrucSrvTriple::downgradeThresholdMs(streamFps),
                             FrucSrvTriple::kSrvDowngradeFrames);
-                    } else if (act == FrucSrvTriple::DowngradeAction::UpgradeToTriple) {
+                        FlatMv::setGpuLimited(true);
+                        requestHostRatio(2, "GPU fits one interp per frame");
+                    } else if (act == FrucSrvTriple::DowngradeAction::UpgradeToTriple
+                               && FlatMv::mayReturnToTriple()) {
                         m_DynamicDualDowngrade.store(false);
                         m_SrvWarpMsRingIdx = 0;
                         m_SrvWarpMsRingFilled = 0;  // 避免 2x 的舊樣本污染 3x 視窗
@@ -10888,12 +10932,15 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                             "[VIPLE-FRUC-SRV] DUAL -> TRIPLE (ratio=3x, srv_warp mean=%.2fms < %.2fms threshold, %d frames)",
                             meanWarpMs, FrucSrvTriple::upgradeThresholdMs(streamFps),
                             s_UpgradeFrames);
+                        FlatMv::setGpuLimited(false);
+                        requestHostRatio(3, "GPU fits two interps per frame again");
                     }
                 }
             } else if (s_DynamicTierMode == 2) {
                 // 強制 DUAL (debug). 不 stamp m_LastDowngradeTime — 避免
                 // debug 強制污染 cool-down 狀態.
                 m_DynamicDualDowngrade.store(true);
+                requestHostRatio(2, "forced by VIPLE_VKFRUC_DYNAMIC_TIER=2");
             } else if (s_DynamicTierMode == 1 && m_ChainMeanMsRingFilled >= kChainRingSize) {
                 double sum = 0.0;
                 for (int i = 0; i < kChainRingSize; ++i) sum += m_ChainMeanMsRing[i];
@@ -10924,9 +10971,11 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VKFRUC-AUTOTIER] TRIPLE → DUAL (chain mean=%.2fms > 5ms 連續 30 幀)",
                             meanMs);
+                        FlatMv::setGpuLimited(true);
+                        requestHostRatio(2, "GPU fits one interp per frame");
                     }
                 } else if (meanMs < 3.0 && currentlyDowngraded
-                           && !inCooldown) {
+                           && !inCooldown && FlatMv::mayReturnToTriple()) {
                     // §NO-RIFE（2.1.95）：原本還要求 chain level 回到上限（3），但 chain level 現在每幀由檔位決定
                     // （T2＝1、T1＝2），那個條件永遠不成立，降成兩倍後整場升不回三倍
                     // 升回 TRIPLE 條件: chain level 已經回到 env-var 上限 (代表
@@ -10939,6 +10988,8 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VKFRUC-AUTOTIER] DUAL → TRIPLE (chain mean=%.2fms < 3ms 連續 %d 幀)",
                             meanMs, s_UpgradeFrames);
+                        FlatMv::setGpuLimited(false);
+                        requestHostRatio(3, "GPU fits two interps per frame again");
                     }
                 } else {
                     // 反向計數 reset (避免遠端 spike 累積太久觸發誤切)

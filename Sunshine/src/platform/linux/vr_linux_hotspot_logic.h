@@ -23,6 +23,9 @@
 #include <utility>
 #include <vector>
 
+// local includes
+#include "vr_linux_nl80211.h"
+
 namespace platf::linux_hotspot {
   using clock = std::chrono::steady_clock;
 
@@ -59,6 +62,7 @@ namespace platf::linux_hotspot {
   constexpr std::uint32_t kReasonNmUnavailable = 0x4E4D0001;  ///< 系統匯流排上沒有 NetworkManager
   constexpr std::uint32_t kReasonPermission = 0x4E4D0002;  ///< polkit 不允許（server 不在使用者的工作階段裡）
   constexpr std::uint32_t kReasonAddFailed = 0x4E4D0003;  ///< AddAndActivateConnection 回錯誤
+  constexpr std::uint32_t kReasonSixGhz = 0x4E4D0004;  ///< §HOTSPOT-5G-FALLBACK：網卡用不了熱點的 6 GHz 頻道（沒有開始連）
 
   /// 一張 NetworkManager 裝置（只填挑網卡要用的欄位）
   struct nm_device_t {
@@ -71,6 +75,7 @@ namespace platf::linux_hotspot {
     std::uint16_t usb_pid = 0;
     bool ours = false;  ///< 這張網卡目前的連線是我們建的暫時設定
     bool on_target = false;  ///< 這張網卡目前連著（或正在連）頭盔熱點的 SSID（不管是誰建的設定）
+    nl::six_ghz_e six_ghz = nl::six_ghz_e::unknown;  ///< §HOTSPOT-5G-FALLBACK：能不能用熱點的 6 GHz 頻道（熱點不在 6 GHz、或查詢時不填）
   };
 
   /// §HOTSPOT-BORROW（2026-12-13）：借用「連著別的網路」的無線網卡的條件。
@@ -129,14 +134,23 @@ namespace platf::linux_hotspot {
     bool already = false;  ///< 這張已經連著（或正在連）頭盔熱點，不必再加入
     bool borrowed = false;  ///< §HOTSPOT-BORROW：挑到的這張原本連著別的網路（要記下原連線、結束時接回去）
     int busy = 0;  ///< 連著別的網路、而且不借的無線網卡數
+    int settling = 0;  ///< busy 裡面正在連或正在斷、連好就可以借的無線網卡數（見 wait_for_pick）
     int unavailable = 0;  ///< 關著、rfkill、沒受管理的無線網卡數
     int band_mismatch = 0;  ///< 不支援熱點頻段的無線網卡數
+    int need_5ghz = 0;  ///< §HOTSPOT-5G-FALLBACK：其他條件都可以、只是用不了熱點 6 GHz 頻道的無線網卡數
+    std::string need_5ghz_iface;  ///< 其中最後一張（log 用）
+    nl::six_ghz_e six_ghz_block = nl::six_ghz_e::unknown;  ///< 那一張用不了的原因（log 用）
     borrow_e borrow_block = borrow_e::ok;  ///< 最後一張不借的原因（log 用）
   };
 
   /// 熱點頻段要不要 5 GHz 以上的能力。band：VIPLE_VR_HOTSPOT_BAND_*（0＝不知道，照 Windows 當成 6 GHz）
   inline bool band_needs_5ghz(std::uint8_t band) {
     return band == 0 || band == 5 || band == 6;
+  }
+
+  /// §HOTSPOT-5G-FALLBACK：熱點要不要當成 6 GHz（0＝不知道，server 一向當 6 GHz）
+  inline bool band_is_6ghz(std::uint8_t band) {
+    return band == 0 || band == 6;
   }
 
   /**
@@ -148,8 +162,10 @@ namespace platf::linux_hotspot {
    *   4. 熱點在 5／6 GHz 時，NM 回報的能力明確沒有 5 GHz 的不用（NM 沒有 6 GHz 的能力位元，6 GHz 只能實際連連看）。
    *   5. 閒著的（DISCONNECTED／FAILED）優先。
    *   6. §HOTSPOT-BORROW：沒有閒著的時候，已連上別的網路（ACTIVATED）而且 can_borrow 為 ok 的可以借；
-   *      正在連、正在斷（過渡狀態）的一律不動。ctx 預設不允許借用（舊行為）。
+   *      正在連、正在斷（過渡狀態）的一律不動；連好就可以借的另外記在 settling，呼叫端可以等一下再挑。ctx 預設不允許借用（舊行為）。
    *   7. 同一級裡 Valve 適配器優先，其次介面名稱排序（結果固定）。
+   *   8. §HOTSPOT-5G-FALLBACK：熱點在 6 GHz、而核心說這張用不了那個頻道的不挑（所以也不會借），記在 need_5ghz；
+   *      有別張能用就用別張，都沒有時呼叫端回報「改開 5 GHz 就能連」。
    */
   inline pick_t pick_device(const std::vector<nm_device_t> &devs, std::uint8_t band, const borrow_ctx_t &ctx = {}) {
     pick_t out;
@@ -169,11 +185,23 @@ namespace platf::linux_hotspot {
       }
       bool borrow = false;
       if (engaged || d.state == kNmDevStateDeactivating) {
+        const auto b = can_borrow(d.iface, ctx);
         if (d.state != kNmDevStateActivated) {
-          ++out.busy;  // 正在連或正在斷：不搶
+          // 正在連或正在斷：不搶。條件不符的不等（等的途中碰到它短暫斷線，會把使用者正在換網路的網卡當成閒著的拿走）
+          if (b == borrow_e::ok && band_needs_5ghz(band) && (d.caps & kNmWifiCapFreqValid) && !(d.caps & kNmWifiCap5GHz)) {
+            ++out.band_mismatch;
+          } else if (b == borrow_e::ok && band_is_6ghz(band) && nl::six_ghz_blocked(d.six_ghz)) {
+            ++out.need_5ghz;  // 連好了也用不了這個 6 GHz 頻道：現在就可以回報
+            out.need_5ghz_iface = d.iface;
+            out.six_ghz_block = d.six_ghz;
+          } else {
+            ++out.busy;
+            if (b == borrow_e::ok) {
+              ++out.settling;
+            }
+          }
           continue;
         }
-        const auto b = can_borrow(d.iface, ctx);
         if (b != borrow_e::ok) {
           out.borrow_block = b;
           ++out.busy;
@@ -187,6 +215,12 @@ namespace platf::linux_hotspot {
       // DISCONNECTED 或 FAILED（FAILED 很快會回到 DISCONNECTED，可以拿來用），或可以借的 ACTIVATED
       if (band_needs_5ghz(band) && (d.caps & kNmWifiCapFreqValid) && !(d.caps & kNmWifiCap5GHz)) {
         ++out.band_mismatch;
+        continue;
+      }
+      if (band_is_6ghz(band) && nl::six_ghz_blocked(d.six_ghz)) {
+        ++out.need_5ghz;
+        out.need_5ghz_iface = d.iface;
+        out.six_ghz_block = d.six_ghz;
         continue;
       }
       if (best < 0) {
@@ -403,6 +437,37 @@ namespace platf::linux_hotspot {
     HS_GAVE_UP = 11,
   };
   constexpr std::uint8_t HS_F_SEEN = 0x01;
+  constexpr std::uint8_t HS_F_NEED_5GHZ = 0x08;
+
+  /// 一次加入（或查詢）沒有成功時要回報的東西
+  struct verdict_t {
+    std::uint8_t state = 0;
+    std::uint8_t flags = 0;
+    std::uint32_t reason = 0;
+  };
+
+  /// 沒有挑到網卡時怎麼回報。§HOTSPOT-5G-FALLBACK：有網卡、只是用不了這個 6 GHz 頻道 → UNREACHABLE＋NEED_5GHZ（舊 client 只看 state）
+  inline verdict_t no_pick_verdict(const pick_t &p) {
+    if (p.need_5ghz > 0) {
+      return {HS_UNREACHABLE, HS_F_NEED_5GHZ, kReasonSixGhz};
+    }
+    return {HS_NO_ADAPTER, 0, 0};
+  }
+
+  /**
+   * @brief 沒有挑到網卡，但有一張連好就可以借：等一下再挑，不要馬上回 NO_ADAPTER（client 把它當靜態原因，這一場就不再開熱點）。
+   * @details §HOTSPOT-5G-FALLBACK：看門狗查到要改 5 GHz 時會先把借來的網卡還給原本的連線，client 幾秒後送來 5 GHz 的 INFO 時
+   *          那張卡常常還在連。上一場剛收場、下一場馬上開始也一樣。
+   */
+  inline bool wait_for_pick(const pick_t &p) {
+    return p.index < 0 && p.need_5ghz == 0 && p.settling > 0;
+  }
+
+  /// QUERY 的回答。查詢時熱點沒開、頻段還沒定（用不了 6 GHz 的網卡可以改開 5 GHz），所以不查頻道旗標，有網卡就回 READY。
+  /// 正在連回原本連線的那張也算（真的要連時會等它，見 wait_for_pick）
+  inline std::uint8_t query_state(const pick_t &p) {
+    return p.index >= 0 || p.need_5ghz > 0 || wait_for_pick(p) ? HS_READY : HS_NO_ADAPTER;
+  }
 
   struct round_book_t {
     std::uint32_t req_gen = 0;
@@ -743,6 +808,26 @@ namespace platf::linux_hotspot {
     p.channel = channel;
     p.freq = f;
     return p;
+  }
+
+  /// 同一個頻段（0＝不知道，當 6 GHz）
+  inline bool same_band(std::uint8_t a, std::uint8_t b) {
+    return a == b || (band_is_6ghz(a) && band_is_6ghz(b));
+  }
+
+  /**
+   * @brief §HOTSPOT-5G-FALLBACK：同一個 SSID 的新 INFO 能不能沿用上一輪的連線。
+   * @details 頭盔把熱點從 6 GHz 換到 5 GHz 時 SSID、金鑰、BSSID 都一樣，只看 SSID 會沿用釘在舊頻道的設定。頻段或頻道變了就要重新連；
+   *          頻道有一邊是 0（不知道）時不算變。
+   */
+  inline bool can_reuse_round(std::uint8_t old_band, std::uint8_t old_channel, std::uint8_t band, std::uint8_t channel) {
+    return same_band(old_band, band) && (old_channel == 0 || channel == 0 || old_channel == channel);
+  }
+
+  /// 看門狗重連時釘哪個頻道（0＝不釘）。5 GHz 的熱點跟著頭盔的家用 Wi-Fi 走，頭盔漫遊之後頻道就不是 INFO 說的那個，
+  /// 一直釘著舊的會連不回來；5 GHz 可以主動掃描，不釘也找得到。6 GHz 照舊釘（§VR-HOTSPOT-6G-HIDDEN-1214）
+  inline std::uint8_t retry_channel(std::uint8_t band, std::uint8_t channel) {
+    return band == kBand5G ? 0 : channel;
   }
 
   /// NM AccessPoint 的一筆觀察（vr_linux_hotspot.cpp 從 D-Bus 讀；SSID 只拿長度與是否等於熱點，不保留內容）

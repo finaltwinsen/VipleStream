@@ -73,4 +73,12 @@ public interface IFrucBackend {
      * 沒有自己節拍的後端不用處理。
      */
     default void onSourceFrameRateChanged(int fps) {}
+
+    /**
+     * §FRUC-3X-HOSTFPS：補幀後端自己請主機改了幀率（三倍降成兩倍、升回、退回一般補幀）。
+     * 解碼端的出幀節拍與螢幕更新率監看都要跟著改，否則會照舊的幀率丟掉多出來的影像。在繪製執行緒呼叫。
+     */
+    interface HostFpsListener {
+        void onHostFpsRequested(int hostFps, int ratio);
+    }
 }

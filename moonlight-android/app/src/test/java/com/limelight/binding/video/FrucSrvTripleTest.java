@@ -18,6 +18,19 @@ public class FrucSrvTripleTest {
     }
 
     @Test
+    public void hostRatioForRebuiltRenderer() {
+        Assert.assertEquals(3, FrucSrvTriple.hostRatioFor(120, 40));
+        Assert.assertEquals(2, FrucSrvTriple.hostRatioFor(120, 60));
+        Assert.assertEquals(3, FrucSrvTriple.hostRatioFor(144, 48));
+        Assert.assertEquals(2, FrucSrvTriple.hostRatioFor(144, 72));
+        // 螢幕更新率被壓過：144 的目標、主機 40（三倍）或 60（兩倍）
+        Assert.assertEquals(3, FrucSrvTriple.hostRatioFor(144, 40));
+        Assert.assertEquals(2, FrucSrvTriple.hostRatioFor(144, 60));
+        Assert.assertEquals(3, FrucSrvTriple.hostRatioFor(0, 40));
+        Assert.assertEquals(3, FrucSrvTriple.hostRatioFor(120, 0));
+    }
+
+    @Test
     public void serverFpsForRatio() {
         Assert.assertEquals(60, FrucSrvTriple.serverFpsForRatio(120, 2));
         Assert.assertEquals(40, FrucSrvTriple.serverFpsForRatio(120, 3));
@@ -131,6 +144,20 @@ public class FrucSrvTripleTest {
         Assert.assertEquals(FrucSrvTriple.PresentSlot.Real, e3.order[0]);
         Assert.assertEquals(FrucSrvTriple.PresentSlot.Interp1, e3.order[1]);
         Assert.assertEquals(FrucSrvTriple.PresentSlot.Interp2, e3.order[2]);
+    }
+
+    @Test
+    public void thresholdsUseTheHostFrameInterval() {
+        // 小米平板（2026-12-22）：主機 40、補一張 3～4.6 ms。兩張約 9.2 ms，主機每張間隔 25 ms，不該降級
+        final double down = FrucSrvTriple.downgradeThresholdMs(40);
+        final double up = FrucSrvTriple.upgradeThresholdMs(40);
+        Assert.assertEquals(12.5, down, 1e-6);
+        Assert.assertEquals(4.5, up, 1e-6);
+        Assert.assertTrue(2 * 4.6 < down);
+        // 升回之後兩張的時間要留在降級門檻之下，否則會來回切
+        Assert.assertTrue(2 * up < down);
+        // 整個停用的門檻比降級寬
+        Assert.assertTrue(FrucSrvTriple.kSrvAutoOffBudgetFrac > FrucSrvTriple.kSrvDowngradeBudgetFrac);
     }
 
     @Test

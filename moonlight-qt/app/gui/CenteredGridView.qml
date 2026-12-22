@@ -22,4 +22,7 @@ GridView {
     }
 
     boundsBehavior: Flickable.OvershootBounds
+
+    // §VR-SHELL-SMOOTH：上下各先建好約兩列（非同步，分攤到捲動之前），捲到時不用當場建
+    cacheBuffer: Math.max(320, cellHeight * 2)
 }

@@ -168,8 +168,8 @@ void VrLauncher::lanVrHostOnline()
         if (FrameHotspot::allHostsHeldOff(knownHostIds())) {
             if (!s_HeldLogged.exchange(true)) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VR-HOTSPOT] app: every known host could not join the hotspot a short while ago - not switching it "
-                            "on ahead of the first game (a session still decides for its own host)");
+                            "[VIPLE-VR-HOTSPOT] app: every known host could not join the hotspot a short while ago, or can only use it on "
+                            "5 GHz - not switching it on ahead of the first game (a session still decides for its own host)");
             }
             s_RecheckAtMs.store(steadyMs() + kRecheckMs, std::memory_order_release);
             s_Tried.store(false, std::memory_order_release);

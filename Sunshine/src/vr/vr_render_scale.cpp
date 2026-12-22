@@ -35,15 +35,9 @@ namespace pt = boost::property_tree;
 
 namespace vr::rscale {
   namespace {
-    struct entry_t {
-      int pct = 100;
-      int base = 100;
+    struct entry_t: saved_t {
       std::string reason;
       std::string updated;
-      /// §REVIEW-1203 #7：上一場試升前的比例（0＝沒有待確認的試升）；下一場以 pct 開始並負責確認
-      int probe_prev = 0;
-      /// §REVIEW-1203 #7：目前的試升等待時間（秒；0＝預設 60 秒）。試升失敗會加倍，跨場次保留
-      int up_wait_s = 0;
     };
 
     struct state_t {
@@ -54,6 +48,8 @@ namespace vr::rscale {
 
       std::string key;
       int base_pct = 100;
+      int from_pct = 100;  ///< §VR-TILES-LEARN：使用者設的比例（沒有分塊目標時等於 base_pct）
+      int eye_w = 0;  ///< §VR-TILES-LEARN：見 saved_t
       int applied_pct = 100;
       int next_pct = 100;
       bool auto_mode = true;
@@ -125,6 +121,11 @@ namespace vr::rscale {
           entry_t e;
           e.pct = child.get<int>("pct", 100);
           e.base = child.get<int>("base", 100);
+          e.from = child.get<int>("from", e.base);
+          if (e.from < k_min_pct || e.from > e.base) {
+            e.from = e.base;
+          }
+          e.eye_w = std::max(0, child.get<int>("eye_w", 0));
           e.reason = child.get<std::string>("reason", "");
           e.updated = child.get<std::string>("updated", "");
           e.probe_prev = child.get<int>("probe_prev", 0);
@@ -165,6 +166,12 @@ namespace vr::rscale {
         pt::ptree child;
         child.put("pct", e.pct);
         child.put("base", e.base);
+        if (e.from != e.base) {
+          child.put("from", e.from);
+        }
+        if (e.eye_w > 0) {
+          child.put("eye_w", e.eye_w);
+        }
         child.put("reason", e.reason);
         child.put("updated", e.updated);
         if (e.probe_prev > 0) {
@@ -218,7 +225,7 @@ namespace vr::rscale {
         if (probe_prev == 0 && up_wait_s == 0) {
           return;
         }
-        it = g.apps.emplace(g.key, entry_t {g.ctl.pct(), g.base_pct, "", timestamp_text()}).first;
+        it = g.apps.emplace(g.key, entry_t {{g.ctl.pct(), g.base_pct, g.from_pct, g.eye_w}, "", timestamp_text()}).first;
       }
       if (it->second.probe_prev != probe_prev || it->second.up_wait_s != up_wait_s) {
         it->second.probe_prev = probe_prev;
@@ -230,41 +237,48 @@ namespace vr::rscale {
     /**
      * 開一場。forced_start > 0＝這一場的比例已經定了（§VR-RSCALE-RT：協商時照它算好了尺寸），照用；0＝照記憶決定。
      */
-    int begin_locked(const std::string &app_key, path_e path, int base_pct, int forced_start, int target_hz, bool auto_mode, bool judge) {
+    int begin_locked(const std::string &app_key, path_e path, int base_pct, int forced_start, int target_hz, bool auto_mode, bool judge, const tiles_goal_t &tiles = {}) {
       load_locked();
       const int base = normalize_pct(base_pct);
+      const int fresh = fresh_pct(base, tiles);  // §VR-TILES-LEARN：沒有紀錄時的起點
       g.key = app_key.empty() ? std::string {"unknown"} : memory_key(app_key, path, target_hz);
       g.path = path;
       g.paused = !judge;
       g.keep_probe = false;
       g.base_pct = base;
+      g.from_pct = fresh;
+      g.eye_w = tiles.eye_w;
       g.auto_mode = auto_mode;
 
-      int start = base;
+      int start = fresh;
       uint8_t why = auto_mode ? reason_none : reason_fixed;
       int probe_prev = 0;
       int64_t up_wait_ns = 0;
       if (auto_mode) {
         auto it = g.apps.find(g.key);
         if (it != g.apps.end()) {
-          if (it->second.base != base) {
-            // 使用者改了基準（vr_render_scale_pct）：這款遊戲重新學，避免舊的記憶和新上限打架
-            it->second = entry_t {base, base, "", timestamp_text()};
-            g.dirty = true;
-          } else {
-            start = clamp_to_base(it->second.pct, base);
-            if (start != base) {
-              why = start != it->second.pct ? reason_clamped : reason_remembered;
+          // 使用者改了基準（vr_render_scale_pct）就重新學，避免舊的記憶和新上限打架；其他情況見 adopt_saved
+          const saved_t saved = adopt_saved(it->second, base, tiles);
+          if (saved != it->second) {
+            if (saved.from != it->second.from || saved.pct != it->second.pct) {
+              it->second.reason.clear();
+              it->second.updated = timestamp_text();
             }
-            probe_prev = it->second.probe_prev;
-            up_wait_ns = (int64_t) it->second.up_wait_s * k_ns_per_s;
+            static_cast<saved_t &>(it->second) = saved;
+            g.dirty = true;
           }
+          start = clamp_to_base(saved.pct, base);
+          if (start != fresh) {
+            why = start != saved.pct ? reason_clamped : reason_remembered;
+          }
+          probe_prev = saved.probe_prev;
+          up_wait_ns = (int64_t) saved.up_wait_s * k_ns_per_s;
         }
       }
       if (forced_start > 0 && forced_start != start) {
         // 協商之後記憶變了（上一場收尾時才做的決策）：照實際套用的比例，試升的確認留給真的用那個比例的下一場
         start = clamp_to_base(forced_start, base);
-        why = !auto_mode ? reason_fixed : start != base ? reason_remembered : reason_none;
+        why = !auto_mode ? reason_fixed : start != fresh ? reason_remembered : reason_none;
         probe_prev = 0;
         g.keep_probe = auto_mode;
       }
@@ -275,6 +289,7 @@ namespace vr::rscale {
       g.active = true;
       ++g.seq;
       g.ctl.reset(start, base, target_hz, 0);
+      g.ctl.set_tiles_goal(tiles.from, tiles.min, tiles.goal);
       g.ctl.set_auto_enabled(auto_mode && judge);
       // §REVIEW-1203 #7：上一場升了一階的話，這一場（以新比例啟動）負責確認；退避的等待時間也跨場次保留
       g.ctl.carry_over(probe_prev, up_wait_ns);
@@ -282,7 +297,8 @@ namespace vr::rscale {
       BOOST_LOG(info) << "[VIPLE-VR-RSCALE] session app=" << g.key << " base=" << base << "% start=" << start << "% target=" << target_hz
                       << "Hz mode=" << (auto_mode ? "auto" : "fixed") << " reason=" << reason_name(why)
                       << (g.ctl.pending_probe_prev_pct() ? std::string {" probe_from="} + std::to_string(g.ctl.pending_probe_prev_pct()) + "%" : std::string {})
-                      << " path=" << path_name(path) << (judge ? "" : " (not measured: this launch was restarted on one GPU)");
+                      << " path=" << path_name(path)
+                      << (tiles.goal > 0 ? " tiles_goal=" + std::to_string(tiles.min) + "-" + std::to_string(tiles.goal) + "%" : std::string {}) << (judge ? "" : " (not measured: this launch was restarted on one GPU)");
       return start;
     }
 
@@ -334,13 +350,15 @@ namespace vr::rscale {
 
       BOOST_LOG(info) << "[VIPLE-VR-RSCALE] " << tag << " " << d->prev_pct << "% -> " << d->pct << "% (window: late " << pct1(w.late_permille)
                       << "% missed " << pct1(w.missed_permille) << "% submit " << pct1(w.submit_permille) << "%, target " << g.ctl.target_hz()
-                      << "Hz" << gpu_text(w) << ") next launch" << (d->action == action_e::revert ? std::string {"; next raise waits "} + std::to_string(g.ctl.up_wait_ns() / k_ns_per_s) + "s" : std::string {});
+                      << "Hz" << gpu_text(w) << ") next launch" << (d->action == action_e::revert || (d->prev_pct > g.from_pct && d->pct < d->prev_pct) ? std::string {"; next raise waits "} + std::to_string(g.ctl.up_wait_ns() / k_ns_per_s) + "s" : std::string {});
 
       if (d->action != action_e::none) {
         g.keep_probe = false;  // 記憶改成這一場量到的結果，試升狀態跟著它走
         auto &e = g.apps[g.key];
         e.pct = d->pct;
         e.base = g.base_pct;
+        e.from = g.from_pct;
+        e.eye_w = g.eye_w;
         e.reason = tag;
         e.updated = timestamp_text();
         g.dirty = true;
@@ -353,18 +371,19 @@ namespace vr::rscale {
     }
   }  // namespace
 
-  int preview_pct(const std::string &app_key, int base_pct) {
+  int preview_pct(const std::string &app_key, int base_pct, const tiles_goal_t &tiles) {
     std::lock_guard lk(g.mtx);
     load_locked();
     const int base = clamp_to_base(base_pct, base_pct);
+    const int fresh = fresh_pct(base, tiles);
     if (!config::vr.render_scale_auto || app_key.empty()) {
-      return base;
+      return fresh;
     }
     const auto it = g.apps.find(app_key);
-    if (it == g.apps.end() || it->second.base != base) {
-      return base;
+    if (it == g.apps.end()) {
+      return fresh;
     }
-    return clamp_to_base(it->second.pct, base);
+    return clamp_to_base(adopt_saved(it->second, base, tiles).pct, base);
   }
 
   int base_pct_for(int eye_width) {
@@ -382,9 +401,9 @@ namespace vr::rscale {
     return start;
   }
 
-  void begin_runtime_session(const std::string &app_key, path_e path, int base_pct, int start_pct, int target_hz, bool auto_mode, bool judge) {
+  void begin_runtime_session(const std::string &app_key, path_e path, int base_pct, int start_pct, int target_hz, bool auto_mode, bool judge, const tiles_goal_t &tiles) {
     std::lock_guard lk(g.mtx);
-    begin_locked(app_key, path, base_pct, start_pct > 0 ? start_pct : base_pct, target_hz, auto_mode, judge);
+    begin_locked(app_key, path, base_pct, start_pct > 0 ? start_pct : base_pct, target_hz, auto_mode, judge, tiles);
   }
 
   void pause_runtime_session(const char *why) {
@@ -477,6 +496,8 @@ namespace vr::rscale {
     g.active = false;
     g.key.clear();
     g.base_pct = 100;
+    g.from_pct = 100;
+    g.eye_w = 0;
     g.applied_pct = 100;
     g.next_pct = 100;
     g.auto_mode = true;

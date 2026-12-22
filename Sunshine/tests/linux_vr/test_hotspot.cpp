@@ -4,7 +4,10 @@
  */
 #include "src/platform/linux/vr_linux_hotspot_logic.h"
 
+#include <algorithm>
+#include <cstring>
 #include <gtest/gtest.h>
+#include <memory>
 
 using namespace platf::linux_hotspot;
 using namespace std::chrono_literals;
@@ -181,6 +184,66 @@ TEST(HotspotBorrow, TransitionalStatesAndBandAreRespected) {
   EXPECT_EQ(p.index, -1);
   EXPECT_EQ(p.busy, 2);
   EXPECT_EQ(p.band_mismatch, 1);
+}
+
+TEST(HotspotBorrow, WaitsForACardThatIsStillReconnecting) {
+  // 剛還給家用 Wi-Fi、還在連（或正在斷）：不挑，但要等它；查詢照樣說可以
+  for (const auto st : {kNmDevStatePrepare, 70u, 90u, kNmDevStateDeactivating}) {
+    std::vector<nm_device_t> devs {ethernet("eno1"), wifi("wlan0", st)};
+    const auto p = pick_device(devs, 5, wired_client());
+    EXPECT_EQ(p.index, -1);
+    EXPECT_EQ(p.busy, 1);
+    EXPECT_TRUE(wait_for_pick(p)) << st;
+    EXPECT_EQ(query_state(p), HS_READY) << st;
+  }
+  {
+    // 連好了：照既有規則借
+    std::vector<nm_device_t> devs {ethernet("eno1"), wifi("wlan0", kNmDevStateActivated)};
+    const auto p = pick_device(devs, 5, wired_client());
+    EXPECT_EQ(p.index, 1);
+    EXPECT_TRUE(p.borrowed);
+    EXPECT_FALSE(wait_for_pick(p));
+  }
+  {
+    // 有別張閒著的：不必等
+    std::vector<nm_device_t> devs {wifi("wlan0", kNmDevStatePrepare), wifi("wlan1", kNmDevStateDisconnected)};
+    const auto p = pick_device(devs, 5, wired_client());
+    EXPECT_EQ(p.index, 1);
+    EXPECT_FALSE(wait_for_pick(p));
+  }
+}
+
+TEST(HotspotBorrow, DoesNotWaitForACardItMayNotUse) {
+  std::vector<nm_device_t> devs {ethernet("eno1"), wifi("wlan0", kNmDevStatePrepare)};
+  {
+    const auto p = pick_device(devs, 5, wired_client(false));  // 設定關閉
+    EXPECT_FALSE(wait_for_pick(p));
+    EXPECT_EQ(query_state(p), HS_NO_ADAPTER);
+  }
+  {
+    auto c = wired_client();
+    c.client_ifaces.push_back("wlan0");  // client 就走這張
+    EXPECT_FALSE(wait_for_pick(pick_device(devs, 5, c)));
+  }
+  {
+    devs[1].caps = kNmWifiCapFreqValid | 0x200;  // 只有 2.4 GHz
+    const auto p = pick_device(devs, 5, wired_client());
+    EXPECT_FALSE(wait_for_pick(p));
+    EXPECT_EQ(p.band_mismatch, 1);
+  }
+  {
+    std::vector<nm_device_t> idle {wifi("wlan0", kNmDevStateUnavailable), wifi("wlan1", kNmDevStateActivated)};
+    EXPECT_FALSE(wait_for_pick(pick_device(idle, 5)));
+  }
+}
+
+TEST(HotspotBorrow, ReconnectingCardThatCannotUse6GhzIsReportedAtOnce) {
+  std::vector<nm_device_t> devs {ethernet("eno1"), wifi("wlan0", kNmDevStatePrepare)};
+  devs[1].six_ghz = nl::six_ghz_e::vlp_not_allowed;
+  const auto p = pick_device(devs, 6, wired_client());
+  EXPECT_FALSE(wait_for_pick(p));
+  EXPECT_EQ(no_pick_verdict(p).flags, HS_F_NEED_5GHZ);
+  EXPECT_TRUE(wait_for_pick(pick_device(devs, 5, wired_client())));  // 改開 5 GHz 之後：等它連好再借
 }
 
 TEST(HotspotBorrow, OursOnTheBorrowedCardIsReused) {
@@ -528,4 +591,241 @@ TEST(Hotspot6gHidden, ScanSummary) {
   v = summarize_scan({{6135, 70, 14, true}}, kBand6G, 6135);
   EXPECT_EQ(v.match_n, 1);
   EXPECT_EQ(v.target_hidden, 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// §HOTSPOT-5G-FALLBACK：nl80211 的訊息解析、判斷、挑網卡與沿用
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+  using blob = std::vector<std::uint8_t>;
+  constexpr std::uint16_t kFam = 0x1C;
+
+  template<class T>
+  void put(blob &b, T v) {
+    const auto *p = reinterpret_cast<const std::uint8_t *>(&v);
+    b.insert(b.end(), p, p + sizeof(v));
+  }
+
+  blob attr(std::uint16_t type, const blob &v) {
+    blob b;
+    nl::put_attr(b, type, v.data(), v.size());
+    return b;
+  }
+
+  blob u32(std::uint32_t v) {
+    blob b;
+    put(b, v);
+    return b;
+  }
+
+  blob operator+(blob a, const blob &b) {
+    a.insert(a.end(), b.begin(), b.end());
+    return a;
+  }
+
+  /// 核心送的一則訊息；genl＝要不要帶 genlmsghdr
+  blob nlmsg(std::uint16_t type, std::uint32_t seq, const blob &body, bool genl = true, std::uint16_t flags = 2) {
+    blob b;
+    put<std::uint32_t>(b, static_cast<std::uint32_t>(16 + (genl ? 4 : 0) + body.size()));
+    put<std::uint16_t>(b, type);
+    put<std::uint16_t>(b, flags);
+    put<std::uint32_t>(b, seq);
+    put<std::uint32_t>(b, 0);
+    if (genl) {
+      b.insert(b.end(), {3, 1, 0, 0});
+    }
+    return b + body;
+  }
+
+  /// 一個頻道（NO_IR 與 MAX_TX_POWER 是雜訊，要略過）
+  blob chan(std::uint32_t mhz, bool disabled, bool no_vlp) {
+    auto v = attr(1, u32(mhz)) + attr(3, {}) + attr(6, u32(2200));
+    if (disabled) {
+      v = v + attr(2, {});
+    }
+    if (no_vlp) {
+      v = v + attr(30, {});
+    }
+    return v;
+  }
+
+  /// 分段 dump：每則訊息一個頻道，和核心一樣（巢狀屬性帶 NLA_F_NESTED）
+  blob wiphy(std::uint32_t seq, std::uint16_t band_idx, std::uint16_t chan_idx, const blob &c) {
+    const auto freqs = attr(0x8000 | 1, attr(0x8000 | chan_idx, c));
+    return nlmsg(kFam, seq, attr(1, u32(0)) + attr(0x8000 | 22, attr(0x8000 | band_idx, freqs)));
+  }
+
+  nl::reply_t parse(const blob &b, std::uint32_t seq = 2) {
+    nl::reply_t r;
+    nl::parse_datagram({b.data(), b.size()}, kFam, seq, r);
+    return r;
+  }
+
+  const blob kDone = nlmsg(nl::kNlmsgDone, 2, u32(0), false);
+}  // namespace
+
+TEST(Hotspot5gFallback, RequestsMatchTheKernelLayout) {
+  const auto f = nl::request_family(1);
+  ASSERT_EQ(f.size(), 16u + 4u + 12u);
+  EXPECT_EQ(nl::rd<std::uint32_t>(f.data()), f.size());
+  EXPECT_EQ(nl::rd<std::uint16_t>(f.data() + 4), 16);
+  EXPECT_EQ(f[16], 3);  // CTRL_CMD_GETFAMILY
+  EXPECT_EQ(std::string(reinterpret_cast<const char *>(f.data() + 24)), "nl80211");
+
+  const auto w = nl::request_wiphy(kFam, 2, 7);
+  ASSERT_EQ(w.size(), 16u + 4u + 8u + 4u);
+  EXPECT_EQ(nl::rd<std::uint16_t>(w.data() + 6), 0x301);  // REQUEST | DUMP
+  EXPECT_EQ(nl::rd<std::uint32_t>(w.data() + 24), 7u);
+  EXPECT_EQ(nl::rd<std::uint16_t>(w.data() + 30), 174);
+}
+
+TEST(Hotspot5gFallback, ParsesFamilyId) {
+  blob id;
+  put<std::uint16_t>(id, kFam);
+  const auto m = nlmsg(nl::kGenlIdCtrl, 1, attr(2, {'n', 'l', 0}) + attr(1, id));
+  nl::reply_t r;
+  nl::parse_datagram({m.data(), m.size()}, nl::kGenlIdCtrl, 1, r);
+  EXPECT_FALSE(r.failed);
+  EXPECT_EQ(r.family_id, kFam);
+}
+
+TEST(Hotspot5gFallback, JudgesTheHotspotChannel) {
+  // AX210 的樣子：5 GHz 正常、6 GHz 每個頻道都有 NO_6GHZ_VLP_CLIENT
+  auto r = parse(wiphy(2, 1, 0, chan(5745, false, false)) + wiphy(2, 3, 0, chan(5975, false, true)) + wiphy(2, 3, 1, chan(6135, false, true)) + kDone);
+  EXPECT_FALSE(r.failed);
+  EXPECT_TRUE(r.done);
+  ASSERT_EQ(r.chans.size(), 3u);
+  EXPECT_EQ(nl::judge_6ghz(r, 6135), nl::six_ghz_e::vlp_not_allowed);
+  EXPECT_EQ(nl::judge_6ghz(r, 0), nl::six_ghz_e::vlp_not_allowed);
+  EXPECT_EQ(nl::judge_6ghz(r, 6215), nl::six_ghz_e::no_channel);
+
+  // 能用（舊核心沒有 VLP 屬性時也是這個樣子：照舊連）
+  r = parse(wiphy(2, 3, 0, chan(5975, true, false)) + wiphy(2, 3, 1, chan(6135, false, false)) + kDone);
+  EXPECT_EQ(nl::judge_6ghz(r, 6135), nl::six_ghz_e::ok);
+  EXPECT_EQ(nl::judge_6ghz(r, 5975), nl::six_ghz_e::disabled);
+  EXPECT_EQ(nl::judge_6ghz(r, 0), nl::six_ghz_e::ok);  // 不知道頻道：有一個能用就照舊連
+
+  // 沒有 6 GHz 的網卡
+  r = parse(wiphy(2, 1, 0, chan(5745, false, false)) + kDone);
+  EXPECT_EQ(nl::judge_6ghz(r, 6135), nl::six_ghz_e::no_channel);
+  EXPECT_EQ(nl::judge_6ghz(r, 0), nl::six_ghz_e::no_channel);
+}
+
+TEST(Hotspot5gFallback, IncompleteAnswersAreUnknown) {
+  const auto c = wiphy(2, 3, 0, chan(6135, false, true));
+  EXPECT_EQ(nl::judge_6ghz(nl::reply_t {}, 6135), nl::six_ghz_e::unknown);
+  EXPECT_EQ(nl::judge_6ghz(parse(c), 6135), nl::six_ghz_e::unknown);  // 還沒 DONE
+  EXPECT_EQ(nl::judge_6ghz(parse(kDone), 6135), nl::six_ghz_e::unknown);  // 沒有任何頻道（介面不是無線）
+  EXPECT_TRUE(parse(nlmsg(nl::kNlmsgError, 2, u32(static_cast<std::uint32_t>(-95)), false)).failed);
+  EXPECT_EQ(nl::judge_6ghz(parse(c + nlmsg(nl::kNlmsgDone, 2, u32(static_cast<std::uint32_t>(-19)), false)), 6135), nl::six_ghz_e::unknown);
+  // dump 途中設定變了
+  EXPECT_TRUE(parse(nlmsg(kFam, 2, attr(1, u32(0)), true, 2 | nl::kNlmFDumpIntr)).failed);
+  // 別的序號（上一次查詢的殘留）與別的類型：略過
+  const auto r = parse(wiphy(9, 3, 0, chan(6135, false, true)) + nlmsg(0x33, 2, {1, 2, 3, 4}) + wiphy(2, 3, 0, chan(6135, false, false)) + kDone);
+  EXPECT_FALSE(r.failed);
+  ASSERT_EQ(r.chans.size(), 1u);
+  EXPECT_EQ(nl::judge_6ghz(r, 6135), nl::six_ghz_e::ok);
+}
+
+TEST(Hotspot5gFallback, TruncatedOrCorruptMessagesStayInBounds) {
+  const auto full = wiphy(2, 3, 0, chan(6135, false, true)) + wiphy(2, 3, 1, chan(6215, false, false)) + kDone;
+  // 每一種截斷長度：複製到剛好大小的 heap 區塊（位址檢查工具抓得到越界），結果不可以是完整的回答
+  for (std::size_t n = 0; n < full.size(); ++n) {
+    const std::unique_ptr<std::uint8_t[]> p(new std::uint8_t[n]);
+    std::copy_n(full.begin(), n, p.get());
+    nl::reply_t r;
+    nl::parse_datagram({p.get(), n}, kFam, 2, r);
+    EXPECT_FALSE(r.done && !r.failed) << n;
+    EXPECT_EQ(nl::judge_6ghz(r, 6135), nl::six_ghz_e::unknown) << n;
+  }
+  // 每個 16 位元欄位換成極端值：只要不越界、不卡住
+  for (std::size_t i = 0; i + 2 <= full.size(); i += 2) {
+    for (const std::uint16_t v : {0x0000, 0x0001, 0x0003, 0x0005, 0x7FFF, 0xFFFF}) {
+      const std::unique_ptr<std::uint8_t[]> p(new std::uint8_t[full.size()]);
+      std::copy(full.begin(), full.end(), p.get());
+      std::memcpy(p.get() + i, &v, 2);
+      nl::reply_t r;
+      nl::parse_datagram({p.get(), full.size()}, kFam, 2, r);
+      EXPECT_LE(r.chans.size(), full.size() / 4);
+    }
+  }
+}
+
+TEST(Hotspot5gFallback, BlockedCardIsNotJoinedNorBorrowed) {
+  borrow_ctx_t ctx;
+  ctx.allowed = true;
+  ctx.client_ifaces = {"eno1"};
+  ctx.client_path_alive = true;
+  for (const auto state : {kNmDevStateDisconnected, kNmDevStateActivated}) {
+    std::vector<nm_device_t> devs {ethernet("eno1"), wifi("wlan0", state)};
+    devs[1].six_ghz = nl::six_ghz_e::vlp_not_allowed;
+    const auto p = pick_device(devs, 6, ctx);
+    EXPECT_EQ(p.index, -1);
+    EXPECT_FALSE(p.borrowed);
+    EXPECT_EQ(p.need_5ghz, 1);
+    EXPECT_EQ(p.need_5ghz_iface, "wlan0");
+    const auto v = no_pick_verdict(p);
+    EXPECT_EQ(v.state, HS_UNREACHABLE);
+    EXPECT_EQ(v.flags, HS_F_NEED_5GHZ);
+    EXPECT_EQ(v.reason, kReasonSixGhz);
+    EXPECT_EQ(query_state(p), HS_READY);  // 查詢：可以改開 5 GHz，不是沒有網卡
+    EXPECT_EQ(pick_device(devs, 0, ctx).need_5ghz, 1);  // 頻段不知道＝當 6 GHz
+    // 頭盔改開 5 GHz 之後同一張就能用
+    EXPECT_EQ(pick_device(devs, 5, ctx).index, 1);
+  }
+  // client 就走這張卡：改 5 GHz 也不會借，不可以叫頭盔換頻段
+  std::vector<nm_device_t> devs {wifi("wlan0", kNmDevStateActivated)};
+  devs[0].six_ghz = nl::six_ghz_e::vlp_not_allowed;
+  ctx.client_ifaces = {"wlan0"};
+  const auto p = pick_device(devs, 6, ctx);
+  EXPECT_EQ(p.need_5ghz, 0);
+  EXPECT_EQ(no_pick_verdict(p).state, HS_NO_ADAPTER);
+  EXPECT_EQ(no_pick_verdict(p).flags, 0);
+  EXPECT_EQ(query_state(p), HS_NO_ADAPTER);
+}
+
+TEST(Hotspot5gFallback, AnotherUsableCardWins) {
+  std::vector<nm_device_t> devs {wifi("wlan0", kNmDevStateDisconnected), wifi("wlan1", kNmDevStateDisconnected), wifi("wlan2", kNmDevStateDisconnected)};
+  devs[0].six_ghz = nl::six_ghz_e::no_channel;
+  devs[1].six_ghz = nl::six_ghz_e::ok;
+  EXPECT_EQ(pick_device(devs, 6).index, 1);
+  devs[1].six_ghz = nl::six_ghz_e::disabled;
+  EXPECT_EQ(pick_device(devs, 6).index, 2);  // 問不到的照舊連
+}
+
+TEST(Hotspot5gFallback, ReuseOnlyOnTheSameBandAndChannel) {
+  EXPECT_TRUE(can_reuse_round(6, 37, 6, 37));
+  EXPECT_TRUE(can_reuse_round(0, 37, 6, 37));  // 0＝當 6 GHz
+  EXPECT_TRUE(can_reuse_round(5, 0, 5, 149));  // 之後才知道頻道：不算變
+  EXPECT_TRUE(can_reuse_round(5, 149, 5, 0));
+  EXPECT_FALSE(can_reuse_round(6, 37, 5, 149));
+  EXPECT_FALSE(can_reuse_round(6, 37, 5, 0));
+  EXPECT_FALSE(can_reuse_round(0, 0, 5, 0));
+  EXPECT_FALSE(can_reuse_round(5, 149, 5, 36));
+}
+
+TEST(Hotspot5gFallback, FiveGhzPin) {
+  const auto p = plan_pin(5, 149);
+  ASSERT_NE(p.nm_band, nullptr);
+  EXPECT_STREQ(p.nm_band, "a");
+  EXPECT_EQ(p.freq, 5745u);
+  EXPECT_EQ(plan_pin(5, 0).nm_band, nullptr);
+  EXPECT_EQ(retry_channel(5, 149), 0);
+  EXPECT_EQ(retry_channel(6, 37), 37);
+  EXPECT_EQ(retry_channel(0, 37), 37);
+}
+
+TEST(Hotspot5gFallback, FlagsReachTheSnapshot) {
+  round_book_t b;
+  const auto g = b.expect().gen;
+  ASSERT_TRUE(b.publish(g, false, HS_UNREACHABLE, HS_F_NEED_5GHZ, kReasonSixGhz, 0, clock::now()));
+  EXPECT_EQ(b.pub_state, HS_UNREACHABLE);
+  EXPECT_EQ(b.pub_flags, HS_F_NEED_5GHZ);
+  EXPECT_FALSE(b.armed);
+  // 頭盔換到 5 GHz 之後的新一輪：旗標不殘留
+  const auto g2 = b.expect().gen;
+  ASSERT_TRUE(b.arm(g2));
+  ASSERT_TRUE(b.watch_publish(g2, HS_TRYING, 0, 0, 1, clock::now()));
+  EXPECT_EQ(b.pub_flags, 0);
 }

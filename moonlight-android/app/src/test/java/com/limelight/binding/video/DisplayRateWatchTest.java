@@ -80,6 +80,24 @@ public class DisplayRateWatchTest {
     }
 
     @Test
+    public void ratioChangeKeepsOutputAndRecoverTarget() {
+        // §FRUC-3X-HOSTFPS：40x3 降成 60x2，輸出仍是 120，不會被當成螢幕跟不上
+        DisplayRateWatch w = new DisplayRateWatch(40, 3);
+        w.onRatioChanged(2, 60);
+        Assert.assertEquals(120, w.outputFps());
+        for (int i = 0; i < 5; i++) {
+            Assert.assertEquals(0, w.onSample(120f));
+        }
+        Assert.assertEquals(0, w.onSample(90f));
+        Assert.assertEquals(45, w.onSample(90f));
+        // 壓低期間升回三倍：30x3＝90，螢幕恢復後回到 40
+        w.onRatioChanged(3, 30);
+        Assert.assertEquals(90, w.outputFps());
+        Assert.assertEquals(0, w.onSample(120f));
+        Assert.assertEquals(40, w.onSample(120f));
+    }
+
+    @Test
     public void tripleRatioUsesThreeTimesHostFps() {
         // §FRUC-SRV-3X：主機送 1/3（40 fps）→ 輸出 120 fps；螢幕被壓在 90 Hz 時主機改要 90/3=30。
         DisplayRateWatch w = new DisplayRateWatch(40, 3);

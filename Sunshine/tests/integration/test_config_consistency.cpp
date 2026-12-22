@@ -477,6 +477,7 @@ protected:
     "vr_dual_consist_min_corr",
     "vr_dual_consist_warn_after",
     "vr_dual_consist_log_samples",
+    "vr_dual_thermal_log",  // 量測用：每隔幾秒把第二張卡的溫度寫進 log，預設關
     // linux_virtual_display：Linux 虛擬螢幕，實驗功能，說明在 docs/linux_virtual_display.md
     "linux_virtual_display",
     // sc_hid_auto_install：Steam Controller 轉發驅動自動安裝，安裝程式有勾選項，設定頁不重複

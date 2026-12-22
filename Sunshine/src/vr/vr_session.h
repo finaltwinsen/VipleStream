@@ -44,6 +44,7 @@
 #include "vr_latch_coherence.h"
 #include "vr_mv_half.h"  // §VR-MV-HALF
 #include "vr_refresh.h"  // §VR-RATE-HZ
+#include "vr_render_scale_runtime.h"  // §VR-TILES-LEARN
 
 namespace vr {
 
@@ -218,6 +219,7 @@ namespace vr {
     /// 內部用，不上線）。分塊的尺寸照它算、編排器照它下發遊戲的建議尺寸。0＝不適用（SteamVR 路徑、/resume）
     int render_pct = 0;
     int render_base_pct = 0;
+    ::vr::rscale::tiles_goal_t render_tiles_goal {};  ///< §VR-TILES-LEARN：上限為了注視點放到多高（goal＝0 表示沒有）
     /// §VR-DUALGPU（2026-12-10）：client 帶 vrDualGpu=on 且也提了兩路解碼，但這一場沒走成一卡一眼時的原因代碼
     /// （VIPLE_VR_DUAL_UNAVAIL_*）；nullopt＝不送 NOTICE 7（client 不是 on、已走成一卡一眼、或 client 沒提兩路解碼）
     std::optional<uint8_t> dual_gpu_unavailable_reason;

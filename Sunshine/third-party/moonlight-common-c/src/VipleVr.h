@@ -782,6 +782,10 @@ typedef struct _VIPLE_VR_TLV_HOTSPOT_INFO {
 #define VIPLE_VR_HS_F_SEEN        0x01  // 有證據看得到熱點（連線走到關聯階段之後才失敗）
 #define VIPLE_VR_HS_F_RIVAL       0x02  // 別的程式在連，我們退讓中
 #define VIPLE_VR_HS_F_RESTARTED   0x04  // 這一輪重啟過網卡
+// §HOTSPOT-5G-FALLBACK（2026-12-22）：這張網卡用不了這個 6 GHz 熱點（法規功率類型不允許，或網卡沒有 6 GHz），熱點改開 5 GHz 就能連。
+// 和 state＝VIPLE_VR_HS_UNREACHABLE 一起送（舊 client 忽略這個旗標、行為不變）。client 收到後把熱點換成 5 GHz，再送一次 HOTSPOT_INFO
+// （band＝VIPLE_VR_HOTSPOT_BAND_5GHZ、channel＝實際頻道，不知道就 0），server 照新的頻段重新連。
+#define VIPLE_VR_HS_F_NEED_5GHZ   0x08
 
 typedef struct _VIPLE_VR_TLV_HOTSPOT_STATUS {
     uint8_t  version;      // 1

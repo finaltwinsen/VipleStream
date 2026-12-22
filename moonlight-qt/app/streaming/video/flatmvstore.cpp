@@ -1,6 +1,7 @@
 // VipleStream §FLAT-FRUC-SRV：見 flatmvstore.h
 #include "flatmvstore.h"
 #include "flatmvwire.h"
+#include "../frucsrvtriple.h"  // §FRUC-3X-HOSTFPS
 
 #include <SDL.h>
 
@@ -214,6 +215,42 @@ void setEffectiveRatio(int ratio)
     g_EffectiveRatio.store(ratio >= 3 ? 3 : 2, std::memory_order_relaxed);
 }
 int effectiveRatio() { return g_EffectiveRatio.load(std::memory_order_relaxed); }
+
+namespace {
+std::mutex g_HostRatioLock;
+FrucSrvTriple::HostRatioTracker g_HostRatio;
+}
+
+void beginHostRatio(int uiFps, int launchFps, bool frucOn)
+{
+    std::lock_guard<std::mutex> lk(g_HostRatioLock);
+    g_HostRatio.begin(uiFps, launchFps, frucOn);
+}
+int changeHostRatio(int ratio)
+{
+    std::lock_guard<std::mutex> lk(g_HostRatioLock);
+    return g_HostRatio.change(ratio);
+}
+bool mayReturnToTriple()
+{
+    std::lock_guard<std::mutex> lk(g_HostRatioLock);
+    return g_HostRatio.mayReturnToTriple();
+}
+void setGpuLimited(bool limited)
+{
+    std::lock_guard<std::mutex> lk(g_HostRatioLock);
+    g_HostRatio.gpuLimited = limited && g_HostRatio.triple;
+}
+bool gpuLimited()
+{
+    std::lock_guard<std::mutex> lk(g_HostRatioLock);
+    return g_HostRatio.gpuLimited;
+}
+int tripleHostFps()
+{
+    std::lock_guard<std::mutex> lk(g_HostRatioLock);
+    return g_HostRatio.triple ? g_HostRatio.hostFps : 0;
+}
 void setCodec(int codec)
 {
     if (g_Expected.load() && g_Codec.exchange(codec) != codec) {
@@ -587,7 +624,7 @@ void maybeLog()
     if (!g_ClientAutoOff.load() && !g_HostAutoOff.load() && g_Expected.load()) {
         const uint32_t active = dUsed + dBlend;
         const double availability = (dWith + dWithout) ? (double)dWith / (double)(dWith + dWithout) : 1.0;
-        const double outBudgetMs = g_ExpectedGapMs / (double)curRatio;  // 依目前 2x/3x 倍率算輸出每幀預算
+        const double warpBudgetMs = g_ExpectedGapMs;  // 每收到一張要在這段時間內補完（兩倍補一張、三倍補兩張）
         const char* why = nullptr;
         int whyCode = kClientOffNone;
         if (active >= 30 && gapP95 > g_ExpectedGapMs * 1.5) {
@@ -600,8 +637,8 @@ void maybeLog()
                 whyCode = kClientOffRenderSlow;
             }
         }
-        else if (active >= 30 && warpP95 > outBudgetMs * 0.60) {
-            why = "client warp GPU time over 60% of output frame budget";
+        else if (active >= 30 && warpP95 > warpBudgetMs * FrucSrvTriple::kSrvAutoOffBudgetFrac) {
+            why = "client warp GPU time over 60% of the host frame interval";
             whyCode = kClientOffWarpCost;
         }
         else if (dWith + dWithout >= 100 && availability < 0.60) {
@@ -620,7 +657,7 @@ void maybeLog()
                 char detail[256];
                 snprintf(detail, sizeof(detail),
                          u8"出幀間隔 p95 %.1f ms／目標 %.1f ms、收幀間隔 p95 %.1f ms（%.1f fps）、補幀 GPU p95 %.2f ms／預算 %.2f ms、向量可用 %.0f%%、用向量 %u／退回 %u",
-                         gapP95, g_ExpectedGapMs, arrP95, rxFps, warpP95, outBudgetMs, availability * 100.0, dUsed, dBlend);
+                         gapP95, g_ExpectedGapMs, arrP95, rxFps, warpP95, warpBudgetMs, availability * 100.0, dUsed, dBlend);
                 {
                     std::lock_guard<std::mutex> lk(g_AutoLock);
                     snprintf(g_AutoDetail, sizeof(g_AutoDetail), "%s", detail);

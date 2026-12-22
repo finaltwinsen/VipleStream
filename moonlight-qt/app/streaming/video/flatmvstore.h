@@ -67,6 +67,17 @@ double frucGpuMs();
 // §FRUC-SRV-3X：目前有效補幀倍率（2 或 3，供 client 10s 統計與 warp GPU 預算使用）
 void setEffectiveRatio(int ratio);
 int effectiveRatio();
+// §FRUC-3X-HOSTFPS：三倍場次請主機送的幀率（規則見 frucsrvtriple.h 的 HostRatioTracker）。放在這裡是因為解碼器與渲染器
+// 中途可能重建，新的那個要接著用主機目前的幀率。
+void beginHostRatio(int uiFps, int launchFps, bool frucOn);
+// 回傳要用 LiRequestFpsChange 送出的幀率；0＝不用送
+int changeHostRatio(int ratio);
+bool mayReturnToTriple();
+// 因為 GPU 太慢而停在兩倍（降級時設、升回時清）；補幀重新起算時看它決定從三倍或兩倍開始
+void setGpuLimited(bool limited);
+bool gpuLimited();
+// 三倍場次目前請主機送的幀率；不是三倍場次回 0
+int tripleHostFps();
 int codec();
 // 解碼器初始化時（知道 codec 之後）設定：0＝H.264、1＝HEVC、2＝AV1、-1＝其他（如 PyroWave）
 void setCodec(int codec);
