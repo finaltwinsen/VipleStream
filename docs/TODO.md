@@ -13,6 +13,8 @@
   已做：超過 72% 連續 30 秒就把算圖比例降一階（§VR-RSCALE-TIGHT），量測溫度造成的突波也已拿掉。
   差：單顯卡走自己 runtime 的場次；配戴時 90% 與 100% 看不看得出差別。
   原因未查：偶發主機整段停住 40～60 ms（每場 0～2 次）；每 10 秒 11～17 次間隔超過 1.5 個週期。降一階之後如果還看得到，再做 client 把落在合成器忙碌期前緣的影像延後處理。
+- **頭盔的 AV1 解碼器偶爾卡約 205 ms（§VR-AV1）** — 單顯卡預設用 AV1，實測 20 分鐘 4 次（HEVC 0 次）、每次都是同一張固定卡 205 ms、跟網路無關，看起來是解碼韌體逾時後自己恢復。
+  下一步：client 平常留最近幾秒的編碼資料，卡住時存下來；同一段離線重播，會重現就縮小到哪一種畫面結構、改主機的編碼參數避開，不會重現就回報 Valve。
 - **丟張恢復：恢復點比開始通知早到時 client 會卡住（§VR-RFI）** — `ControlStream.c` 要先收到 `REFRESH_START` 才認 `REFRESH_DONE`；順序顛倒時約 1 秒內都算沒恢復，期間再丟一張就把範圍報成上百張，
   主機多送關鍵幀、多降一次碼率。畫面本身不停。只影響 HEVC（單顯卡預設的 AV1 不走這裡），而且兩條連線都大量丟包才碰得到，發佈後再改。
   做法：client 記住最近一張乾淨的恢復點，通知到時若已經收過就當場結束；規則放 `StreamGuards.h`，兩份 common-c 同步。驗：V-1b、V-6 的 `recover` 最大 ≤150 ms、`span` ≤24。
@@ -315,7 +317,7 @@
 - **會塞的線路（外網或 Tailscale 中繼）＋Linux 主機** — 降碼後參數集不變（§SF-PARAMSETS-AVC／HRD）、碼率回升合併成較少次（§NVENC-FF-RAMP）：看 `keeps the session's first parameter sets`、`linux nvenc: ramp held` 與回升期間的 IDR 張數。
 - **一般 VPN 或公網（不是 Tailscale）** — 封包 1024 時送 VR 向量（§MV-PKT-1024；向量封包約 1228 B，看 `[VIPLE-VR-GAMEMV]` 的 rx／hit）；同一條控制連線中途換位址（§ENET-SRC-CHECK，`[VIPLE-CTRL-ADDR]`）；
   非 Tailscale 的私有網段 VPN 不要求多連線。
-- **只能經 relay 連到的主機** — relay 中途斷線主機留著且重連得上（§RELAY-SIGPIPE）、WebSocket 碼率依實測調整（§RELAY-WS-RATE）、三個 client 的握手、遊戲留在主機上時經 relay 接回、結束後馬上再點同一個 app（§RESUME-STALE）、打洞。
+- **只能經 relay 連到的主機** — relay 中途斷線主機留著且重連得上（§RELAY-SIGPIPE）、三個 client 的握手、遊戲留在主機上時經 relay 接回、結束後馬上再點同一個 app（§RESUME-STALE）、打洞。
 - **能撐大控制連線 RTT、或擋住 client 收包的環境** — 單一路徑 2D 的遲到 RTT 防護（§ABR-RTT-GUARD）；QUIC 停住退回 UDP 的反方向（§Q-STALL-FALLBACK）。可用 Linux 主機的 tc netem。
 - **頭盔在家、靠近 host** — 熱點邊界案例（熱點開著但沒有裝置連上、server 自己連上的那條）、第二條連線熱插拔、斷訊後多排的一格會讓掉。熱點設定的注意事項在 `docs/steam_frame_client.md` §14。
 - **有螢幕的 GNOME 桌面** — Linux server 螢幕休眠時先叫醒再擷取（§VIPLE-WAKE）。

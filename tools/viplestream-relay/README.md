@@ -66,7 +66,7 @@ Cloudflare Tunnel does not proxy UDP, so in that deployment the UDP leg is
 typically unreachable. Peers do not probe the UDP leg: when `--udp-advertise-host` is set they
 use it, so only set it when 9998/udp really reaches the relay. When it is empty both peers use the
 WS carrier; video then starts at 1.5 Mbps and follows what the connection can carry (it stays at
-1.5 Mbps if the host or the client is older than X.Y.Z). With UDP there is no fixed cap (§REVIEW-1213).
+1.5 Mbps if the host or the client is older than 2.1.129). With UDP there is no fixed cap (§REVIEW-1213).
 
 ## Protocol
 
