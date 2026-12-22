@@ -1,6 +1,7 @@
 // 設定視窗；清單頁與串流中共用。
 
-import { LANGS, lang, setLang, t } from './i18n.js';
+import { t } from './i18n.js';
+import { languageButton } from './lang-picker.js';
 import { KBPS_MAX, KBPS_MIN, save, settings } from './settings.js';
 import { dialog, h, icon, segmented, toggle } from './ui.js';
 
@@ -63,10 +64,9 @@ export async function openSettings(o) {
       ], settings.touch, live('touch'), t('sTouch'))),
       toggle(t('sFill'), t('sFillHint'), settings.fill, live('fill')),
       toggle(t('sSwap'), null, settings.padSwap, live('padSwap')),
-      row(t('sLang'), segmented(LANGS.map((l) => ({ value: l.id, label: l.name })), lang, (v) => {
-        setLang(v);
+      row(t('sLang'), languageButton(() => {
         relang = true;
-      }, t('sLang')))));
+      }))));
 
   const actions = o.streaming
     ? [{ label: t('close'), value: null }, { label: t('sApply'), value: 'apply', kind: 'primary' }]

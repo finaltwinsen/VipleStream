@@ -3,6 +3,7 @@
  * @brief Definitions for UPnP port mapping.
  */
 // standard includes
+#include <algorithm>
 #include <stddef.h>  // workaround for type_t error in miniupnpc 2.3.3, see https://github.com/miniupnp/miniupnp/commit/e263ab6f56c382e10fed31347ec68095d691a0e8
 
 // lib includes
@@ -11,6 +12,7 @@
 #include <miniupnpc/upnperrors.h>  // VipleStream §UPNP-DIAG: strupnperror()（libminiupnpc 已含，pkg-config 已 -lminiupnpc）
 
 // local includes
+#include "browser_stream.h"
 #include "config.h"
 #include "confighttp.h"
 #include "globals.h"
@@ -130,6 +132,8 @@ namespace upnp {
     return UPNP_GetValidIGD(device.get(), &urls->el, data, lan_addr.data(), (int) lan_addr.size());
 #endif
   }
+
+  static constexpr auto BROWSER_MAPPING = "Sunshine - Browser"sv;
 
   class deinit_t: public platf::deinit_t {
   public:
@@ -428,6 +432,31 @@ namespace upnp {
     }
 
     /**
+     * @brief §BROWSER：瀏覽器串流開著時多開一條 UDP（和網頁同一個埠號），關掉就收回。
+     *
+     * 只開 UDP：WebRTC 直連用得到，對不上進行中連線的封包閘道直接丟掉。TCP 那個網頁不替使用者對外公開。
+     * 網頁上可以隨時開關，所以每一輪都看一次，不是只看啟動時的設定。
+     */
+    void sync_browser_port(const urls_t &urls, const IGDdatas &data) {
+      const auto browser = browser_stream::status();
+      // 設定有問題或少了閘道程式時沒有人在聽，不開
+      const bool wanted = browser.enabled && (browser.state == "running"sv || browser.state == "starting"sv || browser.state == "restarting"sv);
+      const auto it = std::find_if(std::begin(mappings), std::end(mappings), [](const auto &m) {
+        return m.description == BROWSER_MAPPING;
+      });
+      if (wanted && it == std::end(mappings)) {
+        const auto port = std::to_string(browser.port);
+        mappings.emplace_back(mapping_t {{port, port, "UDP"s}, std::string {BROWSER_MAPPING}});
+        BOOST_LOG(info) << "[VIPLE-UPNP] browser streaming is on - also mapping UDP "sv << port;
+      } else if (!wanted && it != std::end(mappings)) {
+        const auto status = UPNP_DeletePortMapping(urls->controlURL, data.first.servicetype, it->port.wan.c_str(), it->port.proto.c_str(), nullptr);
+        BOOST_LOG(info) << "[VIPLE-UPNP] browser streaming is not running - UDP "sv << it->port.wan
+                        << (status == 0 || status == 714 ? " unmapped"s : " could not be unmapped: "s + err_string(status));
+        mappings.erase(it);
+      }
+    }
+
+    /**
      * @brief Unmaps all ports.
      * @param urls urls_t from UPNP_GetValidIGD()
      * @param data IGDdatas from UPNP_GetValidIGD()
@@ -545,6 +574,7 @@ namespace upnp {
         unsigned mapped_ports = 0;
         int first_fail_err = 0;
         std::string first_fail_port;
+        sync_browser_port(urls, data);
         for (auto it = std::begin(mappings); it != std::end(mappings) && !shutdown_event->peek(); ++it) {
           if (!map_upnp_port(data, urls, lan_addr_str, *it)) {
             if (failed_ports++ == 0) {

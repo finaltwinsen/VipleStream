@@ -3,9 +3,10 @@
 import * as api from './api.js';
 import { CODEC_LABEL, codecName } from './codecs.js';
 import { Gamepads } from './gamepad.js';
-import { LANGS, errText, lang, setLang, t } from './i18n.js';
+import { errText, t } from './i18n.js';
 import { SurfaceInput } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
+import { languageButton } from './lang-picker.js';
 import { Session } from './session.js';
 import { openSettings } from './settings-panel.js';
 import { save, settings } from './settings.js';
@@ -21,16 +22,7 @@ let stream = null;
 
 const brand = () => h('div.brand', null, icon('logo'), h('span', null, 'VipleStream'));
 
-function langSwitch() {
-  const other = LANGS.find((l) => l.id !== lang);
-  return h('button.btn.ghost', {
-    type: 'button', lang: other.id,
-    onclick: () => {
-      setLang(other.id);
-      view();
-    },
-  }, icon('globe'), other.name);
-}
+const langSwitch = () => languageButton(() => view());
 
 // ---------------------------------------------------------------- 配對
 

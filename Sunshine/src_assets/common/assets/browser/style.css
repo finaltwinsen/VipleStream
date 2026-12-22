@@ -132,6 +132,9 @@ dialog p + p { margin-top: 10px; }
 .seg { display: flex; background: #0a0b08; border-radius: var(--r); padding: 5px; gap: 5px; }
 .seg button { flex: 1 1 auto; min-height: 58px; padding: 0 12px; border-radius: 10px; font-weight: 600; color: var(--soft); }
 .seg button[aria-checked="true"] { background: var(--accent); color: var(--on-accent); }
+.langs { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.langs button { min-height: 58px; padding: 0 14px; border-radius: 10px; font-weight: 600; background: #0a0b08; color: var(--soft); }
+.langs button[aria-checked="true"] { background: var(--accent); color: var(--on-accent); }
 .slider { display: flex; align-items: center; gap: 14px; }
 .step { width: 60px; height: 60px; border-radius: var(--r); background: var(--raise2); display: grid; place-items: center; flex: none; }
 .step:active { background: var(--line); }
@@ -295,6 +298,7 @@ input[type="range"]::-moz-range-thumb { width: 40px; height: 40px; border-radius
 @media (orientation: portrait) and (max-width: 620px) {
   .gmid small { display: block; }
   .dot { font-size: 0; gap: 0; }
+  .tabs button { flex-direction: column; gap: 2px; font-size: 14px; padding: 4px 2px; }
   .remote .key { font-size: 15px; padding: 0 2px; }
   .remote .key.long { font-size: 12px; }
   .remote .keys { flex-wrap: wrap; }

@@ -1,4 +1,4 @@
-// 介面文字：繁體中文與英文。
+// 介面文字。繁體中文與英文在這裡，其他語言在 lang/；缺的字串用英文補。
 
 const ZH = {
   appTitle: 'VipleStream',
@@ -119,7 +119,6 @@ const ZH = {
   rNone: '目前沒有進行中的串流。先在另一台裝置開始，再回來這裡。',
   rBack: '回到應用程式',
   rRotate: '把手機橫過來，手把會比較好按',
-  langName: '中文',
 };
 
 const EN = {
@@ -241,42 +240,68 @@ const EN = {
   rNone: 'Nothing is streaming right now. Start on the other device, then come back here.',
   rBack: 'Back to apps',
   rRotate: 'Turn the phone sideways for a roomier gamepad',
-  langName: 'English',
 };
 
+// 其他語言一種一個檔（lang/<id>.js），用到才載入；名稱寫在這裡，語言選單才不必全部載一遍。
+const NAMES = {
+  'zh-TW': '繁體中文', 'zh-CN': '简体中文', en: 'English', bg: 'Български', cs: 'Čeština', da: 'Dansk', de: 'Deutsch',
+  es: 'Español', fr: 'Français', hu: 'Magyar', it: 'Italiano', ja: '日本語', ko: '한국어', nb: 'Norsk', nl: 'Nederlands',
+  pl: 'Polski', pt: 'Português', 'pt-BR': 'Português (Brasil)', ru: 'Русский', sv: 'Svenska', tr: 'Türkçe',
+  uk: 'Українська', vi: 'Tiếng Việt',
+};
 const TABLE = { 'zh-TW': ZH, en: EN };
 const KEY = 'viple.lang';
+
+/** 瀏覽器回報的語言 → 我們有的語言；沒有就是 undefined */
+function match(tag) {
+  const l = String(tag).toLowerCase();
+  if (/^zh/.test(l)) return /hans|-(cn|sg)\b/.test(l) ? 'zh-CN' : 'zh-TW';
+  if (/^(no|nn)\b/.test(l)) return 'nb';
+  const ids = Object.keys(NAMES);
+  return ids.find((id) => id.toLowerCase() === l) || ids.find((id) => id === l.split('-')[0]);
+}
 
 function detect() {
   try {
     const v = localStorage.getItem(KEY);
-    if (TABLE[v]) return v;
+    if (NAMES[v]) return v;
   } catch {
     // 讀不到就照瀏覽器語言
   }
   for (const l of navigator.languages || [navigator.language || 'en']) {
-    if (/^zh/i.test(l)) return 'zh-TW';
-    if (/^en/i.test(l)) return 'en';
+    const id = match(l);
+    if (id) return id;
   }
   return 'en';
 }
 
+async function load(id) {
+  try {
+    TABLE[id] ??= (await import(`./lang/${id}.js`)).default;
+    return true;
+  } catch {
+    return false; // 載不到（連線斷了）
+  }
+}
+
 export let lang = detect();
+if (!(await load(lang))) lang = 'en';
 document.documentElement.lang = lang;
 
-export const LANGS = Object.keys(TABLE).map((id) => ({ id, name: TABLE[id].langName }));
+export const LANGS = Object.entries(NAMES).map(([id, name]) => ({ id, name }));
 
 export function t(key, vars) {
-  let s = TABLE[lang][key] ?? key;
+  let s = TABLE[lang][key] ?? EN[key] ?? key;
   if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, () => String(v));
   return s;
 }
 
 /** 閘道的錯誤代碼 → 說明；不認得的原樣傳回 */
-export const errText = (code) => (TABLE[lang]['err_' + code] ? t('err_' + code) : code || '');
+export const errText = (code) => (EN['err_' + code] ? t('err_' + code) : code || '');
 
-export function setLang(id) {
-  if (!TABLE[id]) return;
+/** @returns {Promise<boolean>} 有沒有換成 */
+export async function setLang(id) {
+  if (!NAMES[id] || !(await load(id))) return false;
   lang = id;
   document.documentElement.lang = id;
   try {
@@ -284,4 +309,5 @@ export function setLang(id) {
   } catch {
     // 存不了就只在這次有效
   }
+  return true;
 }
