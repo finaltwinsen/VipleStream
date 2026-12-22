@@ -465,7 +465,7 @@
     "vr_render_scale_auto_disabled": "Fissa",
     "vr_render_scale_auto_desc": "Misura i tempi dei fotogrammi di questo gioco sull'host e riduce la sua scala di rendering quando non riesce a mantenere la frequenza dei fotogrammi dello streaming, poi la aumenta di nuovo quando c'è margine. Cambia solo la risoluzione di rendering del gioco: risoluzione di streaming, bitrate e latenza restano gli stessi. Ogni gioco ricorda il proprio valore e lo usa al successivo avvio. Disattiva questa opzione per usare sempre la percentuale fissa qui sotto.",
     "vr_render_scale_pct": "Scala di rendering (%)",
-    "vr_render_scale_pct_desc": "La dimensione con cui il gioco esegue il rendering per ciascun occhio, come percentuale della dimensione per occhio trasmessa in streaming (50-250). Con la scala automatica attiva, questo è il massimo che può usare. 100 esegue il rendering alla dimensione dello streaming; i valori più bassi sono più morbidi ma più leggeri per la GPU.",
+    "vr_render_scale_pct_desc": "La dimensione con cui il gioco esegue il rendering per ciascun occhio, come percentuale della dimensione per occhio trasmessa in streaming (50-250). Con la scala automatica attiva, questo è normalmente il massimo, ma può salire fino al 150% se il visore usa lo streaming foveato e la GPU ha margine. 100 esegue il rendering alla dimensione dello streaming; i valori più bassi sono più morbidi ma più leggeri per la GPU.",
     "vr_fruc_srv": "Vettori di movimento VR assistiti dal server",
     "vr_fruc_srv_enabled": "Abilitato (consigliato)",
     "vr_fruc_srv_disabled": "Disattivato",

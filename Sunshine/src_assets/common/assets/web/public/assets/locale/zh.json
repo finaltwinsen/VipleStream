@@ -474,7 +474,7 @@
     "vr_render_scale_auto_disabled": "Fixed",
     "vr_render_scale_auto_desc": "Measure this game's frame times on the host and lower its render scale when it cannot hold the stream's frame rate, then raise it again when there is headroom. Only the game's render resolution changes: streaming resolution, bitrate and latency stay the same. Each game remembers its own value and uses it the next time it starts. Turn this off to always use the fixed percentage below.",
     "vr_render_scale_pct": "Render scale (%)",
-    "vr_render_scale_pct_desc": "How large the game renders each eye, as a percentage of the streamed per-eye size (50-250). With automatic scale on, this is the maximum it may use. 100 renders at the streamed size; lower values are softer but cheaper for the GPU.",
+    "vr_render_scale_pct_desc": "游戏为每只眼睛渲染多大的画面，以串流单眼尺寸的百分比表示（50–250）。开启自动调整时，这通常是上限；但头显启用注视点串流且显卡有余量时，最高会升到 150%。100 表示与串流尺寸相同；数值越低画面越柔和，但显卡负担越小。",
     "vr_fruc_srv": "VR 主机协助向量",
     "vr_fruc_srv_enabled": "开启（推荐）",
     "vr_fruc_srv_disabled": "关闭",

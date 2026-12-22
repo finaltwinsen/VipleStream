@@ -465,7 +465,7 @@
     "vr_render_scale_auto_disabled": "Rögzített",
     "vr_render_scale_auto_desc": "Megméri a játék képkockaidejét a gazdagépen, és csökkenti a renderelési méretarányát, ha nem tudja tartani a stream képkockasebességét, majd visszanöveli, ha van tartalék. Csak a játék renderelési felbontása változik: a streamelési felbontás, a bitráta és a késleltetés változatlan marad. Minden játék megjegyzi a saját értékét, és a következő indításnál azt használja. Kapcsolja ki, hogy mindig az alábbi rögzített százalékot használja.",
     "vr_render_scale_pct": "Renderelési méretarány (%)",
-    "vr_render_scale_pct_desc": "Mekkora felbontással renderelje a játék az egyes szemeket, a streamelt szemkénti méret százalékában (50-250). Ha az automatikus méretarány be van kapcsolva, ez a felső határ. A 100 a streamelt mérettel azonos renderelést jelent; az alacsonyabb értékek puhábbak, de a GPU számára kevésbé megterhelők.",
+    "vr_render_scale_pct_desc": "Mekkora felbontással renderelje a játék az egyes szemeket, a streamelt szemkénti méret százalékában (50-250). Ha az automatikus méretarány be van kapcsolva, általában ez a felső határ, de akár 150%-ig is emelkedhet, ha a headset foveált streamelést használ, és a GPU-nak van tartaléka. A 100 a streamelt mérettel azonos renderelést jelent; az alacsonyabb értékek puhábbak, de a GPU számára kevésbé megterhelők.",
     "vr_fruc_srv": "Gazdagép-segített VR mozgásvektorok",
     "vr_fruc_srv_enabled": "Engedélyezve (ajánlott)",
     "vr_fruc_srv_disabled": "Letiltva",

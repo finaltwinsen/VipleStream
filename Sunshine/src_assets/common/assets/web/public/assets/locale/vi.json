@@ -465,7 +465,7 @@
     "vr_render_scale_auto_disabled": "Cố định",
     "vr_render_scale_auto_desc": "Đo thời gian khung hình của trò chơi này trên máy chủ và hạ tỷ lệ render của trò chơi khi nó không thể duy trì tốc độ khung hình của stream, rồi nâng lại khi có dư địa. Chỉ độ phân giải render của trò chơi thay đổi: độ phân giải stream, tốc độ bit và độ trễ vẫn giữ nguyên. Mỗi trò chơi ghi nhớ giá trị riêng của mình và dùng lại trong lần khởi động tiếp theo. Tắt tùy chọn này để luôn dùng tỷ lệ phần trăm cố định bên dưới.",
     "vr_render_scale_pct": "Tỷ lệ render (%)",
-    "vr_render_scale_pct_desc": "Độ lớn mà trò chơi render cho mỗi mắt, tính theo phần trăm so với kích thước mỗi mắt của stream (50-250). Khi bật tỷ lệ tự động, đây là mức tối đa có thể dùng. 100 là render ở kích thước của stream; giá trị thấp hơn sẽ mờ hơn nhưng nhẹ hơn cho GPU.",
+    "vr_render_scale_pct_desc": "Độ lớn mà trò chơi render cho mỗi mắt, tính theo phần trăm so với kích thước mỗi mắt của stream (50-250). Khi bật tỷ lệ tự động, đây thường là mức tối đa, nhưng có thể tăng đến 150% khi kính dùng truyền phát foveated và GPU còn dư sức. 100 là render ở kích thước của stream; giá trị thấp hơn sẽ mờ hơn nhưng nhẹ hơn cho GPU.",
     "vr_fruc_srv": "Vector chuyển động VR có máy chủ hỗ trợ",
     "vr_fruc_srv_enabled": "Bật (Khuyến nghị)",
     "vr_fruc_srv_disabled": "Tắt",

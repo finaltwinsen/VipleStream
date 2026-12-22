@@ -465,7 +465,7 @@
     "vr_render_scale_auto_disabled": "Fest",
     "vr_render_scale_auto_desc": "Misst die Bildzeiten dieses Spiels auf dem Host und senkt seine Render-Skalierung, wenn es die Bildrate des Streams nicht halten kann, und erhöht sie wieder, wenn Spielraum vorhanden ist. Nur die Renderauflösung des Spiels ändert sich: Streaming-Auflösung, Bitrate und Latenz bleiben gleich. Jedes Spiel merkt sich seinen eigenen Wert und verwendet ihn beim nächsten Start. Schalte dies aus, um immer den festen Prozentsatz unten zu verwenden.",
     "vr_render_scale_pct": "Render-Skalierung (%)",
-    "vr_render_scale_pct_desc": "Wie groß das Spiel jedes Auge rendert, als Prozentsatz der gestreamten Größe pro Auge (50-250). Bei aktivierter automatischer Skalierung ist dies der Höchstwert. 100 entspricht der gestreamten Größe; niedrigere Werte sind weicher, aber günstiger für die GPU.",
+    "vr_render_scale_pct_desc": "Wie groß das Spiel jedes Auge rendert, als Prozentsatz der gestreamten Größe pro Auge (50-250). Bei aktivierter automatischer Skalierung ist dies normalerweise der Höchstwert; nutzt das Headset Foveated Streaming und hat die GPU Reserven, sind bis zu 150 % möglich. 100 entspricht der gestreamten Größe; niedrigere Werte sind weicher, aber günstiger für die GPU.",
     "vr_fruc_srv": "Serverunterstützte VR-Bewegungsvektoren",
     "vr_fruc_srv_enabled": "Aktiviert (empfohlen)",
     "vr_fruc_srv_disabled": "Deaktiviert",

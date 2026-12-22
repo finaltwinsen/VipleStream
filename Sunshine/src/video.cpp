@@ -1302,9 +1302,11 @@ namespace video {
       // 'keyint=-1' in the parameters ourselves.
       // aq-mode=1: re-enable Adaptive Quantization (disabled by 'superfast' preset),
       //            improves quality in flat regions (skies, walls) at no latency cost.
+      // frame-threads=1：FFmpeg 把 thread_count（min_threads，預設 2）當成同時編幾張畫面，蓋掉 tune=zerolatency 的 1，
+      //            每張就晚一格才吐出來；封包的幀號也因此對不上，時間戳與補幀向量都不會附上。一張之內仍會多執行緒編（WPP）。
       {
         {"forced-idr"s, 1},
-        {"x265-params"s, "info=0:keyint=-1:aq-mode=1:aq-strength=1.0"s},
+        {"x265-params"s, "info=0:keyint=-1:aq-mode=1:aq-strength=1.0:frame-threads=1"s},
         {"preset"s, &config::video.sw.sw_preset},
         {"tune"s, &config::video.sw.sw_tune},
       },

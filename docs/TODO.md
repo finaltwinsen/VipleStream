@@ -173,13 +173,11 @@
   還沒驗：AMD、Intel 顯示卡的 client（沒有光流，走區塊比對）畫面與移除前相同；這類顯示卡現在固定用最輕的一階運動估計（移除前常態是 RIFE），有機器時比較畫面再決定要不要提高。
 - **Windows 的 Vulkan 渲染器做主機協力補幀（§FRUC-SRV-VK-WIN，2.1.95）** — 原本選 Vulkan＋主機協力時那一場會被改走 D3D11。開發機 RTX 3060 驗過（向量 300/300 都用上、補幀 0.24 ms）。
   還沒驗：AMD、Intel 的 Windows client；主機算不動而退回一般補幀再恢復的那條路在 Windows 的 Vulkan 上沒跑到（Linux 有）。
-- **軟體編碼 HEVC／AV1 的主機改碼率（§ABR-REBUILD）** — 手邊沒有 AMD 主機（見 E 節），可先用軟體編碼驗同一條路：CachyOS 主機設 `encoder = software`、HEVC，串流中讓碼率上下調，
-  log 要有 `needs an encoder rebuild`、`rebuilding the encoder at …`，畫面不變黑；設了 `max_bitrate` 時重建的碼率不超過上限、目標高過上限時不重建。驗完把主機設定改回來。
 
 ### Android
 
 - **Android 補幀還沒看的** — 2.1.27 與現在的總延遲沒有直接比過；Vulkan 補幀後端 2.1.154 起兩張平均排開（Pixel 5 驗過），延遲跟 GLES 比沒量過。
-- **Linux 主機用 AMD／Intel 編碼時，中途改幀率（§FPS-CHANGE-LINUX，2.1.141）** — VAAPI、Vulkan 與軟體編碼器只在開啟時讀幀率，改成重建編碼器（以前每張照舊幀率分配，40 改 60 後碼率約 1.5 倍）。差：在 AMD 的 Linux 主機上中途改一次，看 log 的 `rebuilding the encoder` 與實際碼率。
+- **Linux 主機用 AMD／Intel 編碼時，中途改幀率與碼率（§FPS-CHANGE-LINUX／§ABR-REBUILD）** — 這些編碼器只在開啟時讀幀率或碼率，改成重建編碼器。軟體編碼（同一條路）已在 CachyOS 驗過：升降碼率、上限、40 改 60 都正常。差：在 AMD 的 Linux 主機上各改一次，看 log 的 `rebuilding the encoder` 與實際碼率。
 - **審查修正批次 C 的 Android 部分（§REVIEW-1213）** — Pixel 5 用 MP-QUIC 串流 17 分鐘正常，但整場沒有丟包。差：有丟包、要靠 FEC 補的一場。
 - **頭盔子行程的錯誤訊息** — 頭盔上讓子行程失敗，看錯誤訊息有沒有顯示。
 - **Android 補幀起不來改要全幀（§FRUC-FULLFPS-ANDROID／§FPS-CHANGE）的其餘路徑** — 差：VR 半速、Linux 建置、PyroWave 的補救（眼鏡與 Quest 見 E 節）；Qt 被動補幀改幀率時會重建編碼器，要看 Linux 的 v4l2m2m 換參數集會不會出事。
@@ -337,7 +335,6 @@
 
 ## F. 值得做、還沒排
 
-- **網頁設定「算圖比例（%）」的說明對不上新行為（§VR-TILES-LEARN）** — 說明寫「這是上限」，但頭盔要了注視點、顯示卡有餘裕時，自動調整會超過它（最多 150%）。要改英文原文與各語系翻譯；想完全固定的人關掉「自動調整算圖比例」即可。
 - **場次中自動降算圖比例時，注視點曲線跟著變** — 只有 Windows 的 SteamVR 路徑、而且算圖是串流 1～1.25 倍（不分塊）時才用曲線；算圖中途降到跟串流一樣大，中央就沒有多的細節、周邊卻仍變模糊。要多一條通道讓兩端同時換參數，影響小。
 - **可攜目錄做成薄殼 .deb、AppImage 支援舊發行版** — 設計在 `docs/linux_portable_server.md`。
 - **Linux 主機的多連線** — server 端已做（§ML-LINUX）：CachyOS 常駐 server 宣告 2 個位址、單網卡 client 回歸通過。剩：兩條連線的場次（平面與 VR 各一場，`vr_multilink_fault` 斷一條不中斷），

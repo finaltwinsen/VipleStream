@@ -465,7 +465,7 @@
     "vr_render_scale_auto_disabled": "Stała",
     "vr_render_scale_auto_desc": "Mierzy czasy klatek tej gry na hoście i obniża jej skalę renderowania, gdy nie udaje się utrzymać częstotliwości klatek strumienia, a następnie zwiększa ją ponownie, gdy pojawi się zapas. Zmienia się tylko rozdzielczość renderowania gry: rozdzielczość strumienia, bitrate i latencja pozostają bez zmian. Każda gra zapamiętuje własną wartość i używa jej przy następnym uruchomieniu. Wyłącz tę opcję, aby zawsze używać stałego procentu podanego poniżej.",
     "vr_render_scale_pct": "Skala renderowania (%)",
-    "vr_render_scale_pct_desc": "Jak duży obraz gra renderuje dla każdego oka, jako procent rozmiaru na oko w strumieniu (50–250). Przy włączonej automatycznej skali jest to wartość maksymalna. 100 oznacza renderowanie w rozmiarze strumienia; niższe wartości dają łagodniejszy obraz, ale mniej obciążają GPU.",
+    "vr_render_scale_pct_desc": "Jak duży obraz gra renderuje dla każdego oka, jako procent rozmiaru na oko w strumieniu (50–250). Przy włączonej automatycznej skali jest to zwykle wartość maksymalna, ale może wzrosnąć do 150%, gdy gogle używają strumieniowania foweacyjnego, a GPU ma zapas mocy. 100 oznacza renderowanie w rozmiarze strumienia; niższe wartości dają łagodniejszy obraz, ale mniej obciążają GPU.",
     "vr_fruc_srv": "Wektory ruchu VR wspomagane przez serwer",
     "vr_fruc_srv_enabled": "Włączone (zalecane)",
     "vr_fruc_srv_disabled": "Wyłączone",

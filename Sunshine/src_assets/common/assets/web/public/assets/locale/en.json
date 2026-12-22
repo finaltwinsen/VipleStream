@@ -463,7 +463,7 @@
     "vr_render_scale_auto_disabled": "Fixed",
     "vr_render_scale_auto_desc": "Measure this game's frame times on the host and lower its render scale when it cannot hold the stream's frame rate, then raise it again when there is headroom. Only the game's render resolution changes: streaming resolution, bitrate and latency stay the same. Each game remembers its own value and uses it the next time it starts. Turn this off to always use the fixed percentage below.",
     "vr_render_scale_pct": "Render scale (%)",
-    "vr_render_scale_pct_desc": "How large the game renders each eye, as a percentage of the streamed per-eye size (50-250). With automatic scale on, this is the maximum it may use. 100 renders at the streamed size; lower values are softer but cheaper for the GPU.",
+    "vr_render_scale_pct_desc": "How large the game renders each eye, as a percentage of the streamed per-eye size (50-250). With automatic scale on, this is normally the maximum, but it may go up to 150% when the headset uses foveated streaming and the GPU has headroom. 100 renders at the streamed size; lower values are softer but cheaper for the GPU.",
     "vr_fruc_srv": "Server-assisted VR motion vectors",
     "vr_fruc_srv_enabled": "Enabled (recommended)",
     "vr_fruc_srv_disabled": "Disabled",

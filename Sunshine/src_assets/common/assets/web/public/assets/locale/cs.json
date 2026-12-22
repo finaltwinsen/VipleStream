@@ -465,7 +465,7 @@
     "vr_render_scale_auto_disabled": "Pevné",
     "vr_render_scale_auto_desc": "Měří dobu snímků této hry na hostiteli a snižuje její měřítko vykreslování, když hra nezvládá snímkovou frekvenci streamu, a když je rezerva, zase je zvyšuje. Mění se jen rozlišení vykreslování hry: rozlišení streamu, datový tok ani latence zůstávají stejné. Každá hra si pamatuje vlastní hodnotu a použije ji při dalším spuštění. Vypnutím budete vždy používat pevné procento níže.",
     "vr_render_scale_pct": "Měřítko vykreslování (%)",
-    "vr_render_scale_pct_desc": "Jak velký obraz hra vykreslí pro každé oko, v procentech velikosti streamovaného obrazu pro jedno oko (50-250). Je-li zapnuté automatické měřítko, jde o maximální povolenou hodnotu. 100 znamená stejnou velikost jako stream; nižší hodnoty jsou měkčí, ale pro GPU levnější.",
+    "vr_render_scale_pct_desc": "Jak velký obraz hra vykreslí pro každé oko, v procentech velikosti streamovaného obrazu pro jedno oko (50-250). Je-li zapnuté automatické měřítko, jde obvykle o maximum, ale když headset používá foveated streaming a GPU má rezervu, může vystoupat až na 150 %. 100 znamená stejnou velikost jako stream; nižší hodnoty jsou měkčí, ale pro GPU levnější.",
     "vr_fruc_srv": "Vektory pohybu pro VR s pomocí hostitele",
     "vr_fruc_srv_enabled": "Zapnuto (doporučeno)",
     "vr_fruc_srv_disabled": "Vypnuto",

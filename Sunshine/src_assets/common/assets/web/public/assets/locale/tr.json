@@ -465,7 +465,7 @@
     "vr_render_scale_auto_disabled": "Sabit",
     "vr_render_scale_auto_desc": "Bu oyunun kare sürelerini ana bilgisayarda ölçün ve akışın kare hızını tutturamadığında render ölçeğini düşürün, yeterli pay olduğunda tekrar yükseltin. Yalnızca oyunun render çözünürlüğü değişir: akış çözünürlüğü, bit hızı ve gecikme aynı kalır. Her oyun kendi değerini hatırlar ve bir sonraki başlatılışında kullanır. Aşağıdaki sabit yüzdeyi her zaman kullanmak için bunu kapatın.",
     "vr_render_scale_pct": "Render ölçeği (%)",
-    "vr_render_scale_pct_desc": "Oyunun her gözü ne büyüklükte oluşturduğu; akıştaki göz başına boyutun yüzdesi olarak (50-250). Otomatik ölçek açıkken bu, kullanabileceği üst sınırdır. 100, akış boyutunda oluşturur; daha düşük değerler daha yumuşak ama GPU için daha ucuzdur.",
+    "vr_render_scale_pct_desc": "Oyunun her gözü ne büyüklükte oluşturduğu; akıştaki göz başına boyutun yüzdesi olarak (50-250). Otomatik ölçek açıkken bu normalde üst sınırdır; ancak başlık odaklı (foveated) akış kullanıyorsa ve GPU'da pay varsa %150'ye kadar çıkabilir. 100, akış boyutunda oluşturur; daha düşük değerler daha yumuşak ama GPU için daha ucuzdur.",
     "vr_fruc_srv": "Sunucu destekli VR hareket vektörleri",
     "vr_fruc_srv_enabled": "Etkin (önerilir)",
     "vr_fruc_srv_disabled": "Devre dışı",

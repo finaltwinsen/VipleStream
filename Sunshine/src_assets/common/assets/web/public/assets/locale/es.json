@@ -465,7 +465,7 @@
     "vr_render_scale_auto_disabled": "Fija",
     "vr_render_scale_auto_desc": "Mide los tiempos de fotograma de este juego en el host y reduce su escala de renderizado cuando no puede mantener la frecuencia de fotogramas de la transmisión, y la vuelve a subir cuando hay margen. Solo cambia la resolución de renderizado del juego: la resolución de la transmisión, la tasa de bits y la latencia no cambian. Cada juego recuerda su propio valor y lo usa la próxima vez que se inicia. Desactívalo para usar siempre el porcentaje fijo de abajo.",
     "vr_render_scale_pct": "Escala de renderizado (%)",
-    "vr_render_scale_pct_desc": "Con qué tamaño renderiza el juego cada ojo, como porcentaje del tamaño por ojo transmitido (50-250). Con la escala automática activada, este es el máximo que puede usar. 100 renderiza al tamaño transmitido; los valores más bajos se ven más suaves pero suponen menos carga para la GPU.",
+    "vr_render_scale_pct_desc": "Con qué tamaño renderiza el juego cada ojo, como porcentaje del tamaño por ojo transmitido (50-250). Con la escala automática activada, este suele ser el máximo, pero puede subir hasta el 150 % si el visor usa transmisión foveada y la GPU tiene margen. 100 renderiza al tamaño transmitido; los valores más bajos se ven más suaves pero suponen menos carga para la GPU.",
     "vr_fruc_srv": "Vectores de movimiento de VR asistidos por el servidor",
     "vr_fruc_srv_enabled": "Activado (recomendado)",
     "vr_fruc_srv_disabled": "Desactivado",

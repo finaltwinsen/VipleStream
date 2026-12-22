@@ -465,7 +465,7 @@
     "vr_render_scale_auto_disabled": "Fast",
     "vr_render_scale_auto_desc": "Mät spelets bildrutetider på värden och sänk dess renderingsskala när den inte kan hålla strömningens bildfrekvens, och höj den igen när det finns utrymme. Endast spelets renderingsupplösning ändras: strömningsupplösning, bitrate och latens förblir desamma. Varje spel kommer ihåg sitt eget värde och använder det nästa gång det startas. Stäng av detta för att alltid använda den fasta procentsatsen nedan.",
     "vr_render_scale_pct": "Renderingsskala (%)",
-    "vr_render_scale_pct_desc": "Hur stort spelet renderar varje öga, som en procentsats av den strömmade storleken per öga (50-250). Med automatisk skala på är detta det högsta värde som får användas. 100 renderar i den strömmade storleken; lägre värden är mjukare men billigare för GPU:n.",
+    "vr_render_scale_pct_desc": "Hur stort spelet renderar varje öga, som en procentsats av den strömmade storleken per öga (50-250). Med automatisk skala på är detta normalt det högsta värdet, men det kan gå upp till 150 % när headsetet använder foveated streaming och GPU:n har marginal. 100 renderar i den strömmade storleken; lägre värden är mjukare men billigare för GPU:n.",
     "vr_fruc_srv": "Serverassisterade VR-rörelsevektorer",
     "vr_fruc_srv_enabled": "Aktiverat (rekommenderat)",
     "vr_fruc_srv_disabled": "Inaktiverat",

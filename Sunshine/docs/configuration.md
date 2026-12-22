@@ -3372,8 +3372,9 @@ not matter). Any other value is reported in the log as an invalid value and the 
             down to the streamed size. Values below 100 render smaller than the stream and are scaled up by the
             compositor: softer, but cheaper for the GPU. Example: a client streaming 1152x1152 per eye with
             `188` gets games rendered at about 2160x2160. With `vr_render_scale_auto` enabled this is the
-            maximum the automatic adjustment may use. With one GPU per eye at 90 Hz or less, sessions that can
-            use @ref vr_fovea_tiles "foveation tiles" raise it to 150, unless it is set below 100.
+            maximum the automatic adjustment normally uses. Sessions that can use
+            @ref vr_fovea_tiles "foveation tiles" may go up to 150 once measurements show the GPU has headroom
+            (with one GPU per eye at 90 Hz or less they start there), unless it is set below 100.
             @note{Applies to VR sessions only. Takes effect the next time SteamVR or the game starts.}
         </td>
     </tr>

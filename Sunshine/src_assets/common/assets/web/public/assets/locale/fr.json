@@ -465,7 +465,7 @@
     "vr_render_scale_auto_disabled": "Fixe",
     "vr_render_scale_auto_desc": "Mesure les temps par image de ce jeu sur l'hôte et réduit son échelle de rendu lorsqu'il ne peut pas tenir la fréquence d'images du stream, puis l'augmente à nouveau lorsqu'il y a de la marge. Seule la résolution de rendu du jeu change : la résolution du stream, le bitrate et la latence restent identiques. Chaque jeu mémorise sa propre valeur et l'utilise au prochain démarrage. Désactivez cette option pour toujours utiliser le pourcentage fixe ci-dessous.",
     "vr_render_scale_pct": "Échelle de rendu (%)",
-    "vr_render_scale_pct_desc": "Taille à laquelle le jeu effectue le rendu de chaque œil, en pourcentage de la taille par œil du stream (50-250). Lorsque l'échelle automatique est activée, il s'agit du maximum utilisable. 100 effectue le rendu à la taille du stream ; des valeurs plus basses sont plus floues mais moins coûteuses pour le GPU.",
+    "vr_render_scale_pct_desc": "Taille à laquelle le jeu effectue le rendu de chaque œil, en pourcentage de la taille par œil du stream (50-250). Lorsque l'échelle automatique est activée, il s'agit normalement du maximum, mais elle peut monter jusqu'à 150 % si le casque utilise le streaming fovéal et que le GPU a de la marge. 100 effectue le rendu à la taille du stream ; des valeurs plus basses sont plus floues mais moins coûteuses pour le GPU.",
     "vr_fruc_srv": "Vecteurs de mouvement VR assistés par le serveur",
     "vr_fruc_srv_enabled": "Activé (recommandé)",
     "vr_fruc_srv_disabled": "Désactivé",
