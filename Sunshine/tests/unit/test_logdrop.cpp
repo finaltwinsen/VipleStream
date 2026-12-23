@@ -206,6 +206,72 @@ TEST(LogdropRedact, LongBlankRunAfterName) {
   EXPECT_EQ(redacted(R"(C:\Users\john)" + blanks + "\nnext"), R"(C:\Users\<user>)" + blanks + "\nnext");
 }
 
+// §REVIEW-1224 S4v-2：憑證樣子的欄位。主力是不寫進 log，這是第二道。
+TEST(LogdropRedact, CredentialFields) {
+  const std::pair<const char *, const char *> cases[] = {
+    {R"([curl.exe -H "Authorization: Bearer abcdef0123" http://nas/on])", R"([curl.exe -H "Authorization: <redacted>" http://nas/on])"},
+    {"header Bearer abcdef0123456789 end", "header Bearer <redacted> end"},
+    {"net use X: --password hunter2 done", "net use X: --password <redacted> done"},
+    {R"(run --password "hunter 2" done)", R"(run --password "<redacted>" done)"},
+    {"DB_PASSWORD=hunter2 x=1", "DB_PASSWORD=<redacted> x=1"},
+    {R"({"password": "hunter 2", "n": 1})", R"({"password": "<redacted>", "n": 1})"},
+    {"api_key=k1&mode=2", "api_key=<redacted>&mode=2"},
+    {"token=0123456789abcdef x", "token=<redacted> x"},
+    {"[steam.exe -login someone] running", "[steam.exe -login <redacted> running"},
+    {"SUCCESS ActiveUser=123456 account=some one persona=Some One", "SUCCESS ActiveUser=<redacted> account=<name> persona=<name>"},
+    {" target account=someone (steam_id3=123456), current=0", " target account=<name> current=0"},
+    // 再遮一次結果相同
+    {"password=<redacted> token=<redacted>", "password=<redacted> token=<redacted>"},
+  };
+  for (const auto &[in, expect] : cases) {
+    EXPECT_EQ(redacted(in), expect) << in;
+    EXPECT_EQ(redacted(redacted(in)), expect) << in;
+  }
+}
+
+TEST(LogdropRedact, CredentialLookalikesStay) {
+  // 我們自己的 log：傳輸只印前 8 碼，留著才對得起同一次傳輸；沒有值的不動
+  for (const char *const text : {
+         "[VIPLE-XFER] chunk done token=0a1b2c3d... segs=4 bytes=100",
+         "[VIPLE-MPQUIC] token=ok password= x",
+         "the bearer path, a secret, an authorization failure",
+         "Authorization -- CREDENTIALS REDACTED",
+         "tokens=12345678901234567890",
+       }) {
+    EXPECT_EQ(redacted(text), text);
+  }
+}
+
+TEST(LogdropRedact, UrlCredentialsAndQuery) {
+  const std::pair<const char *, const char *> cases[] = {
+    {"open https://me:hunter2@example.test/a/b?key=abc&x=1 now", "open https://<redacted>@example.test/a/b?<query> now"},
+    {"open 'https://example.test/hook?t=abc'", "open 'https://example.test/hook?<query>'"},
+    {"wss://192.168.1.20:443/x", "wss://192.168.x.x:443/x"},
+    {"https://me:pw@192.168.1.20/x?y=8.8.8.8", "https://<redacted>@192.168.x.x/x?<query>"},
+    {"steam://rungameid/10", "steam://rungameid/10"},
+    {"really? yes: a ? b", "really? yes: a ? b"},
+    {"https://example.test/? next", "https://example.test/? next"},
+    {"https://", "https://"},
+  };
+  for (const auto &[in, expect] : cases) {
+    EXPECT_EQ(redacted(in), expect) << in;
+    EXPECT_EQ(redacted(redacted(in)), expect) << in;
+  }
+}
+
+TEST(LogdropRedact, CredentialScanIsBounded) {
+  std::string slashes;
+  for (int i = 0; i < 60000; ++i) {
+    slashes += "://";
+  }
+  EXPECT_EQ(redacted(slashes), slashes);
+  std::string tokens;
+  for (int i = 0; i < 60000; ++i) {
+    tokens += "token=";
+  }
+  EXPECT_LT(redacted(tokens).size(), tokens.size());
+}
+
 #ifdef SUNSHINE_TESTS
 TEST(LogdropSummary, VrCompatField) {
   const std::string body =

@@ -1184,6 +1184,9 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
   `Couldn't run […]`、`… running with PID <pid>`、`Resolved user-provided command '…' to '…'` 只留程式名稱與其餘長度，例如
   `[curl.exe +84 chars]`；網址只留協定（`[steam://... +20 chars]`），認不出檔名的印 `<command>`。完整指令列與工作目錄在 debug 等級的同名行
   （`… [<完整指令>] in [<目錄>]`、`PID <pid> command [<完整指令>]`）。格式在 `src/loggable_command.h`。
+- 匿名 log 的第二道遮罩（`src/logdrop_credential_mask.h`，§REVIEW-1224，2.1.196 起）：`password=`／`secret=`／`api_key=`、`--password …`、
+  `Authorization:`、`Bearer …`、超過 12 個字元的 `token=`（我們自己印的前 8 碼留著）換成 `<redacted>`；網址的 `使用者:密碼@` 換成
+  `<redacted>@`、`?` 之後換成 `<query>`；`account=`、`persona=` 與 `owner=` 一樣換成 `<name>`。
 - `Saving an application; the list has <n> entries`：網頁介面儲存一個應用程式（原本印整份清單）。
 - `config: … vr_launch_hooks: entry <n> <原因>`：那一項寫錯被略過；只說第幾項，不印內容。
 - `[RELAY] Target: wss://<host#xxxxxxxx>:443`：relay 連線 log 不印 host 原文，改印 SHA-256 前 8 hex。

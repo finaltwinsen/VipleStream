@@ -34,6 +34,7 @@
 #include "config.h"
 #include "crypto.h"
 #include "logdrop.h"
+#include "logdrop_credential_mask.h"
 #include "logdrop_exitkind.h"
 #include "logdrop_policy.h"
 #include "logdrop_prevlog.h"
@@ -499,7 +500,41 @@ namespace logdrop {
     std::string redact_structural(std::string_view text) {
       std::string out;
       out.reserve(text.size());
+      std::size_t query_at = std::string_view::npos;
+      std::size_t query_end = 0;
       for (std::size_t i = 0; i < text.size();) {
+        // §REVIEW-1224 S4v-2：網址的「使用者:密碼@」與「?」之後的部分（主機與路徑照舊往下走其他規則）
+        if (i >= query_at) {
+          if (i < query_end) {
+            out += i == query_at ? "?<query>" : "<query>";
+            i = query_end;
+          }
+          query_at = std::string_view::npos;
+          continue;
+        }
+        if (text[i] == ':' && text.substr(i, 3) == "://") {
+          const auto url = logdrop_mask::scan_url(text, i);
+          out += "://";
+          i += 3;
+          if (url.userinfo_end > i) {
+            out += "<redacted>@";
+            i = url.userinfo_end;
+          }
+          if (url.query != std::string_view::npos && url.query + 1 < url.end) {
+            query_at = url.query;
+            query_end = url.end;
+          }
+          continue;
+        }
+        // §REVIEW-1224 S4v-2：憑證樣子的欄位（password=、Authorization:、--token …）
+        {
+          std::string masked;
+          if (const auto end = logdrop_mask::match_credential(text, i, masked); end > i) {
+            out += masked;
+            i = end;
+            continue;
+          }
+        }
         // §LOGDROP：長度算錯時若停在同一位元組，上傳會轉不完；這時留原字。
         const auto copy_one = [&]() {
           out.push_back(text[i]);
@@ -536,7 +571,8 @@ namespace logdrop {
         // 名稱當祕密字也對不上了）。改成換到行尾，或同一行的下一個「空白＋識別字=」欄位之前。
         {
           bool hit_key = false;
-          for (const std::string_view key : {std::string_view {"prior_owner="}, std::string_view {"owner="}}) {
+          // §REVIEW-1224 S4-3：account=／persona= 是舊版本切換 Steam 帳號時留下的欄位，一樣換掉
+          for (const std::string_view key : {std::string_view {"prior_owner="}, std::string_view {"owner="}, std::string_view {"account="}, std::string_view {"persona="}}) {
             const bool boundary = i == 0 || !(std::isalnum(static_cast<unsigned char>(text[i - 1])) || text[i - 1] == '_');
             if (boundary && text.size() - i > key.size() && text.substr(i, key.size()) == key) {
               std::size_t end = i + key.size();
