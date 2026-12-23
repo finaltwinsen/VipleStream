@@ -20,6 +20,7 @@ const WAKE_KEY_MS = 500;
 const SPARE = 3; // 最多比目標多留幾張；一次補來十幾張時只留最新的
 const CATCH_UP_DRAWS = 20; // 多出來的一直消不掉（約三分之一秒）就丟一張，延遲不可以越積越多
 const WINDOW_DRAWS = 300;
+const SLACK_DRAWS = 10; // 連續這麼多張都多等了一次螢幕更新以上，才提早一格
 const PAUSE_MS = 150; // 畫面沒有時間戳記時：隔這麼久才來的，當作主機這段時間沒有送
 const MANY_EMPTY = 12; // 每 300 張有這麼多張晚到，就多留一張（多一格延遲）
 const CALM_WINDOWS = 6;
@@ -53,6 +54,7 @@ export class VideoPipe {
     this.drewAt = -1e9;
     this.drew = NaN; // 上一張的內容是什麼時候的，見 #time()
     this.due = -1e9; // 上一張「該」在什麼時候上螢幕
+    this.slack = { n: 0, ms: Infinity }; // 最近幾張在這裡最少等了多久
     this.tickAt = 0; // 上一格的時間；0＝中間停過，不能拿來量螢幕
     this.refresh = 1000 / 60; // 螢幕多久更新一次，量出來的
     this.content = { via: '', t: 0, ms: 0 };
@@ -516,7 +518,8 @@ export class VideoPipe {
     const { full, refresh } = this;
     const short = this.blender ? full / 2 : full;
     // §REVIEW-1224 P10 漏掉的 2：螢幕比影像慢，佇列會一直是滿的，等於多等三張。反正畫不完，只留最新的
-    while (refresh > 1.1 * short && this.ready.length > this.depth + 1) this.#skip();
+    const newest = refresh > 1.1 * full ? 1 : 2; // 補幀時一張影像是兩格：慢不到一整張就還補得出來
+    while (refresh > 1.1 * short && this.ready.length > this.depth + newest) this.#skip();
     const next = this.ready[0];
     // 一直落後時照補幀的間隔趕上來
     const whole = next && !next.mid && !this.wasMid && this.behind < CATCH_UP_DRAWS;
@@ -541,8 +544,17 @@ export class VideoPipe {
     if (late) this.count.empty++;
     this.drewAt = at;
     this.drew = next.c;
-    // 在這裡多等的（扣掉故意多留的那一張）每張收回一成，晚到造成的延遲幾張之內就還回去
-    this.due = at - this.due < gap + 0.6 * refresh ? this.due + gap - Math.min(0.1 * gap, Math.max(0, at - next.from - this.depth * full)) : at;
+    // 晚到造成的延遲（扣掉故意多留的那一張）要還回去。看最近幾張裡等最少的那張，而且一次收一格：每張收一點的話，
+    // 螢幕剛好是影像的整數倍時會一直來回跳一格
+    const s = this.slack;
+    s.ms = Math.min(s.ms, at - next.from - this.depth * full);
+    let back = 0;
+    if (++s.n >= SLACK_DRAWS) {
+      back = s.ms > refresh ? refresh : 0;
+      s.n = 0;
+      s.ms = Infinity;
+    }
+    this.due = at - this.due < gap + 0.6 * refresh ? this.due + gap - back : at;
     this.wasMid = next.mid;
     this.#draw();
     this.behind = this.ready.length > this.depth ? this.behind + 1 : 0;

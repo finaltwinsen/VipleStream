@@ -223,6 +223,23 @@ await test('補幀開著、沒有中間那張可以補時，每張一樣長', as
   assert.ok(Math.abs(all.fps - 60) < 0.5 && all.uneven < 0.01 && all.dropped === 0, JSON.stringify(all));
 });
 
+await test('螢幕剛好是影像的整數倍時，每張一樣長；線路有一點抖也是', async () => {
+  for (const hz of [120, 240]) {
+    const r = await pace({ fps: 30, hz, blend: true });
+    assert.ok(r.uneven < 0.01, `blend ${hz}: ${JSON.stringify(r)}`);
+  }
+  for (const [hz, fps, ms] of [[120, 60, 8], [60, 30, 25]]) {
+    const roll = dice();
+    const r = await pace({ fps, hz, late: () => roll() * ms });
+    assert.ok(r.uneven < 0.05, `${fps} on ${hz}: ${JSON.stringify(r)}`);
+  }
+});
+
+await test('螢幕比補幀後的張數慢一點：中間那張照樣補', async () => {
+  const r = await pace({ fps: 30, hz: 50, blend: true });
+  assert.ok(Math.abs(r.fps - 50) < 0.5 && r.wait < 45, JSON.stringify(r));
+});
+
 await test('線路抖過之後，延遲與間隔都會回到原來的樣子', async () => {
   const roll = dice();
   const late = (k, t) => (t < 10000 && roll() < 0.25 ? roll() * 80 : 0);
