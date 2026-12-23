@@ -64,5 +64,9 @@ if grep -q vrLossHold "$OUT/ref/VideoDepacketizer.c"; then
   echo "error: $REF already has §VR-AV1-LOSS; --ref needs a commit from before it" >&2
   exit 2
 fi
+# §REVIEW-1223 U1（上游 moonlight-common-c be43885）：丟掉組到一半的 IDR 時直接等 IDR，是刻意的行為改變。舊的那一份也補上
+# 同一個條件，差分測試才能繼續逐字比其餘的行為。
+sed -i 's/^\( *bool willWaitIdr = (strictIdrFrameWait || !idrFrameProcessed || waitingForIdrFrame\));/\1 || (nalChainHead != NULL \&\& frameType == FRAME_TYPE_IDR \&\& !vrIntraRecovery \&\& !(NegotiatedVideoFormat \& VIDEO_FORMAT_MASK_PYROWAVE)));/' "$OUT/ref/VideoDepacketizer.c"
+grep -q "nalChainHead != NULL && frameType == FRAME_TYPE_IDR && !vrIntraRecovery" "$OUT/ref/VideoDepacketizer.c" || { echo "error: could not patch the old depacketizer" >&2; exit 2; }
 build_one sim_old "$OUT/ref/VideoDepacketizer.c" -DSIM_OLD
 echo "output: $OUT"

@@ -78,6 +78,10 @@ bash build.sh --ref 4028b316 && python golden.py three
 現在的）逐字比。`python golden.py diff <編號>` 印出某一個情境差在哪裡；`python golden.py generate <提交>` 重新產生
 golden（只有情境清單改了才需要）。
 
+2026-12-23（§REVIEW-1223 U1）起有 19 個 `multiblock` 情境和改動前不同：放棄好幾幀時改成回報到最後放棄的那一幀
+（上游 moonlight-common-c d85371c），時間軸只差回報的幀號。golden 的這 19 個雜湊已換成新的；三方比對與
+`golden.py generate` 用的是改動前的佇列，這 19 個會不同是預期的。
+
 golden 是在 Windows（MSYS2 ucrt64 的 gcc）產生的。別的平台若因為 printf 的進位不同而對不上，用上面的三方比對。
 
 ## 新規則的測試
