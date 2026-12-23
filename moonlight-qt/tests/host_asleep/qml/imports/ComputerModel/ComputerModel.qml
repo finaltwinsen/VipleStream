@@ -10,14 +10,14 @@ ListModel {
     function initialize(cm) {
         append({"name": "Host", "uuid": "uuid-1", "online": true, "paired": true, "wakeable": true, "statusUnknown": false,
                 "serverSupported": true, "busy": false, "isVipleStreamPeer": true, "directLaunchDesktop": false, "details": "",
-                "serverVersion": "", "multiLink": false})
+                "serverVersion": "", "multiLink": false, "certMismatch": false})
     }
     function hostState(uuid) {
         if (uuid !== "uuid-1") {
             return {"found": false}
         }
         return {"found": true, "index": 0, "managerIndex": 0, "name": "Host", "online": ComputerManager.online,
-                "statusUnknown": false, "paired": ComputerManager.paired, "wakeable": ComputerManager.wakeable,
+                "statusUnknown": false, "certMismatch": false, "paired": ComputerManager.paired, "wakeable": ComputerManager.wakeable,
                 "serverSupported": true, "directLaunchDesktop": ComputerManager.directLaunchDesktop, "appListCount": 2}
     }
     function managerIndex(i) { return i }
