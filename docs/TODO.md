@@ -121,7 +121,7 @@
 
 - **瀏覽器：行動網路下不跳格、聲音不斷續** — 車機實測：批次到達時 60 fps 只剩 44～45 張。看 `[page] shown=／dropped／depth`、`underruns` 十分鐘內不增加。
 - **瀏覽器：顯示節拍與直連記憶** — 90、120、165 Hz 螢幕與 50 Hz＋補幀的 `shown=`、`hz=`；補幀停在桌面 5 分鐘 `empty<5`；直連重接後幾秒內回到原本的碼率；`key frame … ms after asking` 沒有刻意延後時 <100 ms。
-- **主機比 client 舊的提醒與 Android 版號** — 四種 client 的主機清單有標記、點下去說得清楚怎麼更新；Android 設定頁看得到 client 與主機版本。
+- **主機比 client 舊的提醒與 Android 版號** — 桌面與 Android 驗過。差：頭盔主機清單的標記與說明。
 - **取消配對會結束那台裝置的串流** — 裝置約 1 秒內結束、它開的 Steam 遊戲會關（別人在用的不關）；開場途中停用後，別台馬上能連。
 - **輕微掉包不再大幅降碼、ENet 不再節流** — `Control message took over 10 ms` 變 0、`[VIPLE-INPUT10] over20ms=0`；`[VIPLE-FEC]` 在輕微掉包時停在幾 %（節流關掉後保護比例會升得更高更久，流量約多 16%）。
 - **經中繼開場與馬上再開** — 交握 1 秒內、10 秒後退出再開連得上（wss、ws、舊版 client）。
@@ -134,7 +134,7 @@
 - **補幀與螢幕的節拍** — 179.8、143.9、119.9 Hz 這類螢幕開補幀 5 分鐘：`capture rate hint` 有值、主機實際送 89.89 而不是 90、Pacer 丟張接近 0、延遲不會慢慢變長；
   240 Hz 螢幕補幀與真幀各亮兩格；外推模式暫停再恢復不閃舊畫面；10-bit／HDR 補幀的漸層沒有色階。
 - **搖桿與絕對座標滑鼠不等重送** — 加往返 40 ms、掉包 1%：`[VIPLE-INPUT] axes and pointer:` 的 unreliable 遠大於 edges，按鍵次數不少、停手回中、點擊位置對；控制連線斷 1 秒再恢復狀態接得回來。
-- **開場更快** — 外地連線 `[VIPLE-RTSP] handshake took` 150 ms 以下、`5 request(s)`；經中繼要是 `0 request(s)` 而且開得起來；連 2.1.139 的主機也要開得起來。VR 開麥克風時 `LiStartConnection returned` 到 `exec begin` 小於 30 ms。
+- **開場更快** — 區網驗過（交握 5 ms、`5 request(s)`）。差：外地連線 `[VIPLE-RTSP] handshake took` 150 ms 以下；經中繼要是 `0 request(s)` 而且開得起來；連 2.1.139 的主機也要開得起來。VR 開麥克風時 `LiStartConnection returned` 到 `exec begin` 小於 30 ms。
 - **主機設的最大位元率** — Windows NVIDIA 主機設 20000、client 要 80 Mbps，實收不超過 20 Mbps（以前不生效）。
 - **其他** — `controller = disabled`；`address_family = both` 配 IPv4 的 `bind_address`；主機憑證重建後四種 client 都能「重新配對」；Android 12 以上 PlayStation 手把的燈號。
 
