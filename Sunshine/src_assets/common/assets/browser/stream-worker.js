@@ -3,6 +3,7 @@
 import { Link } from './link.js';
 import { VideoPipe } from './video.js';
 import { AudioPipe } from './audio-pipe.js';
+import { Unread } from './playout.js';
 
 const FB_MS = 250;
 
@@ -16,7 +17,9 @@ let lastDropped = 0;
 let lastDecoded = 0;
 const last = { at: 0, drawn: 0, blended: 0, decoded: 0, dropped: 0, bytes: 0 };
 const REPORT_MS = 30000;
-const past = { at: performance.now(), drawn: 0, dropped: 0, empty: 0, blended: 0, still: 0, unsure: 0, lost: 0, gap: 0 };
+const past = { at: performance.now(), drawn: 0, decoded: 0, dropped: 0, empty: 0, blended: 0, still: 0, unsure: 0, lost: 0, gap: 0 };
+let net = { got: 0, lost: 0, waited: 0, emitted: 0 }; // 這 30 秒 WebRTC 收到與掉的封包、在瀏覽器裡等了多久
+const unread = new Unread();
 
 const post = (m, t) => self.postMessage(m, t || []);
 
@@ -168,11 +171,14 @@ setInterval(() => {
   if (now - past.at >= REPORT_MS) {
     const secs = (now - past.at) / 1000;
     if (link?.open && video.config && !hidden) {
-      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} target=${Math.round(video.play.target)} late=${Math.round(video.play.late)} hz=${Math.round(1000 / video.refresh)} via=${video.source}`
-        + ` rtt=${Math.round((video.source === 'rtc' && rtc?.rtt) || link.rtt)} decode=${(video.source === 'ws' ? video.decodeMs : rtc?.decodeMs || 0).toFixed(1)}`
+      // 閘道只留前 240 個字
+      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps decoded=${((c.decoded - past.decoded + unread.count) / secs).toFixed(1)} missed=${unread.count}${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} target=${Math.round(video.play.target)} late=${Math.round(video.play.late)} hz=${Math.round(1000 / video.refresh)} via=${video.source}`
+        + ` loss=${net.lost > 0 ? Math.round((net.lost * 1000) / (net.got + net.lost)) : 0} jb=${net.emitted ? Math.round(net.waited / net.emitted) : 0} rtt=${Math.round((video.source === 'rtc' && rtc?.rtt) || link.rtt)} decode=${(video.source === 'ws' ? video.decodeMs : rtc?.decodeMs || 0).toFixed(1)} size=${Math.floor(video.size / 65536)}x${video.size % 65536}`
         + ` audio=${Math.round(audio.info.level)} underruns=${audio.info.underruns}`);
     }
-    Object.assign(past, { at: now, drawn: c.drawn, dropped: c.dropped, empty: c.empty, blended: c.blended, still: c.still, unsure: c.unsure, lost: c.lost, gap: c.gap });
+    unread.count = 0;
+    net = { got: 0, lost: 0, waited: 0, emitted: 0 };
+    Object.assign(past, { at: now, drawn: c.drawn, decoded: c.decoded, dropped: c.dropped, empty: c.empty, blended: c.blended, still: c.still, unsure: c.unsure, lost: c.lost, gap: c.gap });
   }
   Object.assign(last, { at: now, drawn: c.drawn, blended: c.blended, decoded: c.decoded, dropped: c.dropped, bytes });
 }, 1000);
@@ -200,9 +206,11 @@ self.onmessage = (ev) => {
       note(d.e);
       break;
     case 'readable':
+      unread.reset();
       video.readable(d.stream);
       break;
     case 'track': {
+      unread.reset();
       const why = video.openTrack(d.track);
       if (why) post({ k: 'trackFail', id: d.id, why });
       break;
@@ -212,6 +220,8 @@ self.onmessage = (ev) => {
       break;
     case 'rtc':
       rtc = d.s;
+      for (const k of Object.keys(net)) net[k] += rtc[k];
+      if (video.source === 'rtc') unread.add(rtc.frames, video.count.read);
       break;
     case 'audio':
       // WebRTC 的這條通道也帶補幀用的向量

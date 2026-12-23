@@ -2,6 +2,33 @@
 // 看每張「到達的時間減掉內容的時間」：最早的當作線路本來的延遲，其他的比它晚多少就是晚到。
 // 只算不動作，何時顯示由 video.js 決定。時間都是毫秒。
 
+/** 影像軌的讀取緩衝。只有 1 張的話，一批同時解出來的來不及讀就被蓋掉，而且不會有人知道 */
+export const TRACK_BUFFER = 4;
+
+/** 影像軌解出來、我們卻沒讀到的張數：瀏覽器丟掉時不會說，只能拿它自己統計的張數來比 */
+export class Unread {
+  constructor() {
+    this.count = 0;
+    this.reset();
+  }
+
+  /** 換了一條軌，兩邊的張數都重新算 */
+  reset() {
+    this.told = 0;
+    this.recent = [];
+  }
+
+  /** 每 250 毫秒一次。差的可能只是還沒輪到讀，連著一秒都差才算 */
+  add(decoded, read) {
+    if (!decoded) return; // 瀏覽器不給這個數字
+    this.recent = [...this.recent.slice(-3), decoded - read];
+    const sure = this.recent.length < 4 ? 0 : Math.min(...this.recent);
+    if (sure <= this.told) return;
+    this.count += sure - this.told;
+    this.told = sure;
+  }
+}
+
 const STEP_MS = 250; // 一小段；每段只看最晚的那一張，因為停一下就是頓一下，跟那一下晚了幾張無關
 const STEPS = 40; // 看最近 10 秒
 const RECENT = 8; // 剛開始變抖時只看最近 2 秒，不必等

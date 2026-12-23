@@ -3,7 +3,7 @@
 
 import { Blender } from './blend.js';
 import { takeMotion } from './motion.js';
-import { Playout } from './playout.js';
+import { Playout, TRACK_BUFFER } from './playout.js';
 import { parseMotion, parseVideo } from './protocol.js';
 import { VectorWatch } from './recovery.js';
 
@@ -92,7 +92,7 @@ export class VideoPipe {
     this.arrival = new Map();
     this.ack = null;
     // 累計值，由 stats() 換成每秒
-    this.count = { drawn: 0, decoded: 0, dropped: 0, received: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
+    this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
     this.decodeMs = 0;
     this.timer = setInterval(() => this.#watch(), 250);
   }
@@ -390,7 +390,7 @@ export class VideoPipe {
     this.endTrack();
     try {
       // 處理器要自己留著，不然被回收之後就不再有畫面
-      this.processor = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 });
+      this.processor = new MediaStreamTrackProcessor({ track, maxBufferSize: TRACK_BUFFER });
       this.rtcTrack = track;
       this.readable(this.processor.readable);
       return null;
@@ -416,6 +416,7 @@ export class VideoPipe {
     this.reader?.cancel().catch(() => {});
     const reader = (this.reader = stream.getReader());
     let untimed = 0;
+    this.count.read = 0; // 跟這一條軌解出來的張數比，就知道有幾張沒讀到
     try {
       for (;;) {
         const { value, done } = await reader.read();
@@ -424,6 +425,7 @@ export class VideoPipe {
           value.close();
           break;
         }
+        this.count.read++;
         // §REVIEW-1223 R4 M5：Chrome 146 以前畫面不帶 RTP 時間，向量全部對不回去。還沒切過來就知道，畫面不會中斷
         if (this.blender && untimed < RTP_TIME_TRIES && this.source !== 'rtc' && value.metadata?.().rtpTimestamp === undefined) {
           value.close();

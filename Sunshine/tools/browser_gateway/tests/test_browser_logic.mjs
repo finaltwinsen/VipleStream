@@ -533,8 +533,24 @@ const { MAX_CHARS, MAX_LINES, splitText } = await load('typing.js');
 const { decodeAdpcm } = await load('adpcm.js');
 const { AudioPipe } = await load('audio-pipe.js');
 const { PAD, packReleaseAll } = await load('protocol.js');
+const { Unread } = await load('playout.js');
 const { allowBlend, blendBlocked, blockBlend, lastRate } = await load('settings.js');
 const RELEASE = kinds([packReleaseAll()])[0];
+
+// ── 影像 ──
+await test('解出來卻沒讀到的張數：晚一點才讀的不算，換一條軌重新算', () => {
+  const u = new Unread();
+  for (let i = 1; i < 20; i++) u.add(i * 15 + (i % 3) * 2, i * 15); // 一批剛解出來，還沒輪到讀
+  assert.equal(u.count, 0);
+  for (let i = 20; i < 40; i++) u.add(i * 15, i * 15 - 7);
+  assert.equal(u.count, 7);
+  u.reset();
+  for (let i = 1; i < 10; i++) u.add(i * 15, i * 15 - 2);
+  assert.equal(u.count, 9);
+  u.reset();
+  for (let i = 1; i < 10; i++) u.add(0, i * 15); // 瀏覽器沒有給
+  assert.equal(u.count, 9);
+});
 
 // ── 記住線路撐得住的碼率（P10-6） ──
 await test('入口與直連的碼率分開記；剛換過去的前半分鐘不算、還不知道的不記', () => {
