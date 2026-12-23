@@ -394,15 +394,20 @@ namespace kwin_vdisplay {
 
     /// server 被 kill／當掉時恢復實體螢幕的子行程。stdin 是 server 握著寫端的管道：
     /// 管道關掉（server 結束或串流結束時主動關）後，標記檔還在、server 也不在了，就照標記恢復。
+    /// server 還在、但標記檔留了 10 秒（恢復失敗）時也再試一次。
+    /// §REVIEW-1223 R6-L1：動手前核對標記檔還是自己那一次的內容（裡面有 pid 與時間），下一次串流寫的標記不算。
     /// systemd 停止服務時整個 cgroup 都會收到 SIGTERM：cat 會被結束，sh 本身攔下 TERM，接著等 server 結束（最多 10 秒）。
     constexpr const char *k_watchdog_script = R"SH(
 M="$1"; P="$2"; K="$3"; shift 3
+C=$(cat "$M" 2>/dev/null)
+mine() { [ -f "$M" ] && [ "$(cat "$M" 2>/dev/null)" = "$C" ]; }
 trap 'T=1' TERM INT HUP
 cat >/dev/null
 i=0
 while [ -f "$M" ] && kill -0 "$P" 2>/dev/null && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
-[ -f "$M" ] || exit 0
+mine || exit 0
 sleep 1.5
+mine || exit 0
 echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: server $P gone, restoring physical outputs: $*"
 "$K" "$@"
 echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
@@ -469,6 +474,7 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
             }
             if (clock_t_::now() >= deadline) {
               BOOST_LOG(warning) << "[VIPLE-VDISP] watchdog pid="sv << pid << " still running"sv;
+              leftover.push_back(pid);
               break;
             }
             std::this_thread::sleep_for(20ms);
@@ -476,6 +482,25 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
           pid = -1;
         }
       }
+
+      /// §REVIEW-1223 R6-L1：之前 stop() 沒等到的看門狗。只在實體螢幕確定已經恢復之後呼叫：結束它們（連同它們跑的指令）並回收。
+      /// 還沒恢復時不可以叫：它們晚一點的那一次重試還有用
+      void finish_leftover() {
+        for (const pid_t p : leftover) {
+          int status = 0;
+          // 回 0＝還是自己的子行程而且還在跑，號碼不會是別人的；其他（已回收、被別處收走）就不送訊號
+          if (waitpid(p, &status, WNOHANG) != 0) {
+            continue;
+          }
+          kill(-p, SIGKILL);  // 看門狗自成一個 session（spawn_common_attrs），行程群組就是它的 pid
+          while (waitpid(p, &status, 0) < 0 && errno == EINTR) {
+          }
+          BOOST_LOG(info) << "[VIPLE-VDISP] watchdog pid="sv << p << " from an earlier session ended"sv;
+        }
+        leftover.clear();
+      }
+
+      std::vector<pid_t> leftover;  ///< stop() 沒等到結束的
     };
 
     // ---------------------------------------------------------------- Wayland
@@ -1247,6 +1272,7 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
             return fail;  // 實體螢幕狀態不明：不再動它，退回原本的擷取
           }
         }
+        watchdog_.finish_leftover();  // 走到這裡＝沒有標記檔、或剛恢復好：上一次的看門狗沒有事要做了
 
         // 2. 記下現在的實體輸出、寫標記、起看門狗。KWin 記得上次「有虛擬螢幕時」的排列，
         //    建出虛擬螢幕的瞬間就可能自己把實體螢幕關掉，所以標記與看門狗一定要在建立之前就位。

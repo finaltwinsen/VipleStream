@@ -1443,10 +1443,15 @@ namespace portal {
     static void on_param_changed(void *user_data, uint32_t id, const struct spa_pod *param) {
       const auto d = static_cast<struct stream_data_t *>(user_data);
 
+      // §REVIEW-1223 R6-L3：只有格式變了，手上的緩衝區才作廢。其他參數（延遲、標籤等）來的時候它還沒還給 PipeWire，
+      // 先清掉指標就再也還不回去，畫面也少一張
+      if (id != SPA_PARAM_Format) {
+        return;
+      }
       d->current_buffer = nullptr;
       d->mem_frame = false;  // §REVIEW-1103
 
-      if (param == nullptr || id != SPA_PARAM_Format) {
+      if (param == nullptr) {
         return;
       }
       if (spa_format_parse(param, &d->format.media_type, &d->format.media_subtype) < 0) {

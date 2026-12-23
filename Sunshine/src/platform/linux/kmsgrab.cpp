@@ -1046,6 +1046,7 @@ namespace platf {
 
         // Look for the cursor plane for this CRTC
         cursor_plane_id = -1;
+        other_cursor_planes.clear();
         // §REVIEW-1215 R007：get_crtc_index_by_id() 失敗會回 -1，1 << crtc_index 是負位移 UB；跳過游標平面搜尋。
         if (crtc_index >= 0) {
           auto end = std::end(card);
@@ -1057,8 +1058,9 @@ namespace platf {
             // NB: We do not skip unused planes here because cursor planes
             // will look unused if the cursor is currently hidden.
 
-            if (!(plane->possible_crtcs & (1 << crtc_index))) {
-              // Skip cursor planes for other CRTCs
+            if (cursor_plane_id >= 0 || !(plane->possible_crtcs & (1 << crtc_index))) {
+              // Cursor planes for other CRTCs: only checked for contents (cursor_on_other_crtc)
+              other_cursor_planes.push_back(plane->plane_id);
               continue;
             } else if (plane->possible_crtcs != (1 << crtc_index)) {
               // We assume a 1:1 mapping between cursor planes and CRTCs, which seems to
@@ -1076,7 +1078,6 @@ namespace platf {
                 cursor_prop_ids.emplace(prop->name, prop->prop_id);
               }
             }
-            break;
           }
         } else {
           BOOST_LOG(warning) << "Couldn't determine CRTC index; skipping cursor plane search"sv;
@@ -1376,7 +1377,7 @@ namespace platf {
        * @brief §BROWSER-CURSOR：游標平面沒有內容＝compositor 沒在畫游標。
        * compositor 用軟體畫游標時這個平面永遠是空的，那不是藏起來：在同一個平面上看過游標才算數。
        */
-      void publish_cursor() const {
+      void publish_cursor() {
         static std::atomic<int> seen_plane {-1};
         if (cursor_plane_id < 0) {
           return;
@@ -1385,8 +1386,28 @@ namespace platf {
           seen_plane.store(cursor_plane_id, std::memory_order_relaxed);
           cursor_visibility::g_captured.store(true, cursor_visibility::clock_ms());
         } else if (seen_plane.load(std::memory_order_relaxed) == cursor_plane_id) {
-          cursor_visibility::g_captured.store(false, cursor_visibility::clock_ms());
+          // §REVIEW-1223 R6-L2：游標移到別的螢幕時，這個平面一樣是空的；那不是藏起來
+          cursor_visibility::g_captured.store(!captured_cursor.visible && cursor_on_other_crtc(), cursor_visibility::clock_ms());
         }
+      }
+
+      /// 同一張卡上別的 CRTC 的游標平面有沒有內容。只在自己的平面是空的時候問，每 100 ms 最多一次
+      /// （cursor_visibility 要連續 300 ms 才算藏起來，來得及）
+      bool cursor_on_other_crtc() {
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next_other_cursor_check) {
+          return other_crtc_cursor;
+        }
+        next_other_cursor_check = now + 100ms;
+        other_crtc_cursor = false;
+        for (const auto id : other_cursor_planes) {
+          plane_t plane = drmModeGetPlane(card.fd.el, id);
+          if (plane && plane->fb_id && plane->crtc_id && plane->crtc_id != static_cast<std::uint32_t>(crtc_id)) {
+            other_crtc_cursor = true;
+            break;
+          }
+        }
+        return other_crtc_cursor;
       }
 
       inline capture_e refresh(file_t *file, egl::surface_descriptor_t *sd, std::optional<std::chrono::steady_clock::time_point> &frame_timestamp) {
@@ -1502,6 +1523,9 @@ namespace platf {
 
       int cursor_plane_id;
       std::unordered_map<std::string, std::uint32_t> cursor_prop_ids;
+      std::vector<std::uint32_t> other_cursor_planes;  ///< 同一張卡上其他的游標平面
+      std::chrono::steady_clock::time_point next_other_cursor_check {};
+      bool other_crtc_cursor = false;
       std::chrono::steady_clock::time_point next_hdr_check {};
       cursor_t captured_cursor {};
 
