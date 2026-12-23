@@ -877,6 +877,8 @@ namespace confighttp {
     headers.emplace("Content-Type", mimeType->second);
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+    // §REVIEW-1224 P12-11：不加快取標頭、不壓縮——Chromium 系的瀏覽器不把憑證有錯的網站寫進快取，這裡多半是自簽憑證，
+    // 加了對大多數人沒有效果；壓縮每頁只少約 0.6 MB（20 Mbps 的外網約 0.24 秒、區網沒感覺），不值得多一個建置步驟。
     std::ifstream in(filePath.string(), std::ios::binary);
     response->write(SimpleWeb::StatusCode::success_ok, in, headers);
   }

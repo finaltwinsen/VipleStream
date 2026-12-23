@@ -469,6 +469,8 @@ namespace media_share {
         continue;  // 隱藏檔、Windows 的系統資料夾（$RECYCLE.BIN）
       }
       at::item_t item;
+      // §REVIEW-1224 P12-9：不改用列目錄帶回來的大小與時間——正在寫入的檔，目錄項還是舊值（剛開始錄影或下載的會顯示 0 位元組），
+      // 影片檔本來就要逐一開；只省掉不是影片的檔，200 項也只差幾毫秒。
       const auto pe = at::probe(*dh, native_name, at::mode_e::stat, &item, "failed: path changed", env);
       if (!pe.empty() || item.kind == at::kind_e::missing) {
         continue;  // 剛被刪、權限等：跟舊的 directory_entry 讀取失敗一樣略過這個項目
