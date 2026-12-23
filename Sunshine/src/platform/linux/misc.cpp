@@ -9,6 +9,7 @@
 #endif
 
 // standard includes
+#include <atomic>
 #include <algorithm>
 #include <bitset>
 #include <cstring>
@@ -641,6 +642,41 @@ namespace platf {
     }
   }
 
+  namespace {
+    /**
+     * @brief 直接設這條執行緒的 nice 值。
+     *
+     * 用 setcap 裝起來的主機（KMS 擷取）有 CAP_SYS_NICE，但只在 permitted：要先拉成 effective，核心才看得到，設完放掉。
+     * RTKit 在這種裝法上不可用——系統服務不在使用者的登入工作階段裡，polkit 不給。
+     * @return 0＝設好了，否則是 errno。
+     */
+    int set_thread_nice(int nice) {
+      if (setpriority(PRIO_PROCESS, 0, nice) == 0) {
+        return 0;
+      }
+      int err = errno;
+#ifdef __linux__
+      const cap_t caps = cap_get_proc();
+      if (!caps) {
+        return err;
+      }
+      const cap_value_t cap = CAP_SYS_NICE;
+      cap_flag_value_t permitted = CAP_CLEAR;
+      cap_flag_value_t effective = CAP_CLEAR;
+      if (cap_get_flag(caps, cap, CAP_PERMITTED, &permitted) == 0 && permitted == CAP_SET &&
+          cap_get_flag(caps, cap, CAP_EFFECTIVE, &effective) == 0 && effective == CAP_CLEAR &&
+          cap_set_flag(caps, CAP_EFFECTIVE, 1, &cap, CAP_SET) == 0 && cap_set_proc(caps) == 0) {
+        err = setpriority(PRIO_PROCESS, 0, nice) == 0 ? 0 : errno;
+        if (cap_set_flag(caps, CAP_EFFECTIVE, 1, &cap, CAP_CLEAR) != 0 || cap_set_proc(caps) != 0) {
+          BOOST_LOG(warning) << "[VIPLE-CAP] CAP_SYS_NICE stayed effective after setting the thread priority"sv;
+        }
+      }
+      cap_free(caps);
+#endif
+      return err;
+    }
+  }  // namespace
+
   void adjust_thread_priority(thread_priority_e priority) {
 #if defined(__FreeBSD__)
     pid_t tid = syscall(SYS_thr_self);
@@ -667,6 +703,12 @@ namespace platf {
       default:
         BOOST_LOG(debug) << "Unknown thread priority: "sv << std::to_underlying(priority);
         return;
+    }
+
+    const int direct = set_thread_nice(linux_nice);
+    if (direct == 0) {
+      BOOST_LOG(debug) << "setpriority success for nice "sv << linux_nice;
+      return;
     }
 
     g_autoptr(GError) err = nullptr;
@@ -698,11 +740,11 @@ namespace platf {
     }
 
     if (!success) {
-      // This will run on FreeBSD OR Linux if RTKit failed/was missing
-      if (setpriority(PRIO_PROCESS, 0, linux_nice) == -1) {
-        BOOST_LOG(warning) << "setpriority failed for nice "sv << linux_nice << ": "sv << strerror(errno);
-      } else {
-        BOOST_LOG(debug) << "setpriority success for nice "sv << linux_nice;
+      // 每條重要執行緒每一場都會走到這裡，同一個原因印一次就好
+      static std::atomic_flag warned = ATOMIC_FLAG_INIT;
+      if (!warned.test_and_set()) {
+        BOOST_LOG(warning) << "setpriority failed for nice "sv << linux_nice << ": "sv << strerror(direct)
+                           << " (no CAP_SYS_NICE and RTKit refused; logged once)"sv;
       }
     }
   }
