@@ -4051,7 +4051,7 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
   `左眼專用的影像`＝同上，而且那張只屬於左眼（輸出如果也只給左眼用其實無害，確定後可以放寬）；
   `兩眼分在兩張卡上`＝並排的眼睛 RT、同尺寸的深度或眼睛陣列，每張卡只有自己那一眼是對的。
 
-**§EYE-INTER（一卡一眼的 layer：先畫進中間貼圖的遊戲往回推眼別；layer.log，2.1.187 起，預設關）**
+**§EYE-INTER（一卡一眼的 layer：先畫進中間貼圖的遊戲往回推眼別；layer.log，2.1.187 起；2.1.196 起預設開）**
 ```
 [VIPLE-DUAL-INTER] intermediate textures by eye: split|probe only|split, first draws that cover everything cut the old content (VIPLE_MIRROR_INTER)
 [VIPLE-DUAL-INTER] split|probe|stopped: passes/frame=<f> left=<f> right=<f> draws=<f> | known=<n> left=<n> right=<n> both=<n> unread=<n> learning=<n> bad=<n> | both because eyes=<n> desktop=<n> compute=<n> cpu=<n> opaque=<n> unknown=<n> storage=<n> many=<n> | kept-from-other-eye=<f>/frame wrong=<n>
@@ -4068,7 +4068,7 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
 [VIPLE-DUAL-INTER] stopped: <原因>; every pass is drawn on both GPUs from now on
 [VIPLE-DUAL-INTER] not used: this device does not record in execution order
 ```
-- 開法：`dual-test.conf` 寫 `layer_extra = VIPLE_MIRROR_INTER=probe`（只統計、不改變畫法）、`=1`（真的分）或 `=2`（2.1.194 起：分，再加上「第一筆蓋滿整張就不算用到舊內容」）。沒開就沒有這些行。
+- 預設就是 `2`（分，再加上「第一筆蓋滿整張就不算用到舊內容」）。要對照時在 `dual-test.conf` 寫 `layer_extra = VIPLE_MIRROR_INTER=0`（關，沒有這些行）、`=probe`（只統計、不改變畫法）或 `=1`（只用證明得出來的）。
 - 第二行每 5 秒一次，跟著 `MP-STAT`。第一段是每幀平均：看到幾個繪圖層與複製（passes）、其中幾個只給左眼（left）／右眼（right）、
   這些層共幾筆 draw（probe 時是「開了會省的」）。第二段是目前學到的：`both`＝兩眼都要、`unread`＝沒看到誰讀它（照畫兩張）、
   `learning`＝30 幀內才看到新的讀者（2.1.194 前是「出現滿 30 次」，每隔幾秒才出現一次的層永遠停在這裡）、`bad`＝猜錯過，永遠兩張都畫。
@@ -5144,6 +5144,7 @@ client（Qt `SDL_Log`／Android logcat）：
 ```
 - 看車上卡不卡：`[rate]` 往下降而且 `queue` 大＝線路窄；`loss` 大＝線路掉包。只有 `[rtc] closed` 而 `[rate]` 沒動＝UDP 那條斷了，畫面改走 WSS。
 - `key frame <ms> ms after asking`：從開始等關鍵幀到收到。正常是幾十毫秒（換碼率、開場會久一點）；畫面不動時接近 200 或 1000 就是主機等到下一張重複幀才處理。
+  主機距上一張關鍵幀不到 250 ms、或 10 秒內已經送過 3 張（間隔 1.5 秒）時會刻意延後，`sunshine.log` 同一時間有 `[VIPLE-QLOG] IDR-DEFER` 的那幾次不算。
 - 游標狀態一直是 `unknown`：Linux 用 KWin、portal 或 wlroots 擷取（看不出來），或 Windows 主機沒接滑鼠、開機後還沒出現過游標。完全沒有 `cursor` 行＝server 比 2.1.188 舊。
 - 閘道那一場的碼率由閘道依瀏覽器的回報決定，所以那一場不會有 `[VIPLE-ABR]` 的升降行；編碼器實際套用的行（`NvEnc`／`AVCodec bitrate updated`）照舊。
 

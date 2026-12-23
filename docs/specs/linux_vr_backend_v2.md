@@ -800,14 +800,14 @@ memfd 封印與跨行程同一塊記憶體、abstract 擷取、擷取轉接、ru
 
 | 類 | 例子 | 現況 | 畫錯的風險 | 決定 |
 |---|---|---|---|---|
-| (a) 先畫進中間貼圖、最後才貼到眼睛貼圖 | Premium Bowling（每幀約 200 筆 draw，只有 4 筆分得出眼別）、Tilt Brush（182 筆裡 2 筆） | 幾乎沒有分工 | 中：貼圖重用、跨幀讀取。可以逐次核對 | **已實作，旗標後面**（§EYE-INTER） |
+| (a) 先畫進中間貼圖、最後才貼到眼睛貼圖 | Premium Bowling（每幀約 200 筆 draw，只有 4 筆分得出眼別）、Tilt Brush（182 筆裡 2 筆） | 幾乎沒有分工 | 中：貼圖重用、跨幀讀取。可以逐次核對 | **已實作，2.1.196 起預設開**（§EYE-INTER） |
 | (b) 兩眼並排畫同一張的 Unreal | Moss（分眼 95%）、Moss II（71%） | **已分**：§SBS-ISR 用 scissor 各夾一半、§SBS-CS-SPLIT 分後處理 compute | 低 | 剩頂點沒省，設計如下 |
 | (c) 傳統 render pass 帶 multiview 的原生 Vulkan | 還沒遇到實際的遊戲 | 只觸發擷取，不分眼 | 高：要替應用程式另外建 render pass 與 pipeline | 設計如下，先等有遊戲可測 |
 
 **(a) §EYE-INTER**：程式在 `viple_layer_inter.h`（純邏輯）與 `viple_layer_inter.inc`，說明在 layer 的 `README.md`。
 
 - 從「知道眼別的那一步」往回推，學滿 30 幀才分；同時逐張影像記「現在的內容在哪張卡是對的」，任何一眼讀到不對的內容當場抓到。
-- 驗法：`layer_extra = VIPLE_MIRROR_INTER=probe` 只看統計；再改成 `1`（沒清就接著畫的遊戲用 `2`），看 `[VIPLE-DUAL-INTER]` 的 `wrong` 是不是 0、`MP-STAT` 的
+- 驗法：`layer_extra = VIPLE_MIRROR_INTER=probe` 只看統計、`=0` 是對照組；預設（`2`）看 `[VIPLE-DUAL-INTER]` 的 `wrong` 是不是 0、`MP-STAT` 的
   `both` 降多少、`[VIPLE-DUAL-VERIFY]` 的核對結果。
 - 分不到時看 `both because`。鏈上有 compute（自動曝光、部分環境光遮蔽）時整條會退回兩張都畫；常見的話下一步是把 dispatch 也當成節點
   （輸出＝storage image，要攔 `vkCmdDispatch*`，寫到 buffer 的照舊當成兩張都要）。
@@ -838,7 +838,7 @@ memfd 封印與跨行程同一塊記憶體、abstract 擷取、擷取轉接、ru
 「會寫、兩眼都要」（統計上的 `storage=`），現在找 SPIR-V 裡實際的寫入指令；上一支 pipeline 留下來、這一支沒宣告的 descriptor set 不再算讀者。
 真的會寫 UAV 的層不能歸到單眼：buffer 的內容沒有逐個追蹤「哪張卡是對的」。
 
-**量測式切斷（2.1.194 已實作，`VIPLE_MIRROR_INTER=2`，預設關；`=1` 維持只用證明得出來的）**
+**量測式切斷（2.1.194 已實作，`VIPLE_MIRROR_INTER=2`，2.1.196 起是預設；`=1` 維持只用證明得出來的）**
 
 這款遊戲的頂點在 vertex buffer、矩陣在常數裡，看 SPIR-V、viewport、scissor 都證明不了蓋不蓋得滿（實測 14 張後處理貼圖的第一筆都是 6 個頂點）。
 所以改成「先當成蓋滿，**每一次**都在畫它的那張卡量，送出那一對之前全部核對」——不是抽樣，沒有抽樣之間的空窗。純邏輯在 `viple_layer_inter_cut.h`。
@@ -855,6 +855,8 @@ memfd 封印與跨行程同一塊記憶體、abstract 擷取、擷取轉接、ru
   結果拿不到（送出失敗、第二張卡停掉、連續 8 對等不到）整場不切。
 - 隔超過兩幀才重畫的內容不切：補救的那兩幀重畫不到它，另一張卡會一直留著舊的。
 - 實測（2.1.195，兩張相同的卡，保齡球 3 分鐘）：每幀 216 個 draw 從全部兩張都畫變成左 106、右 94、兩張 16；切斷 30 萬次全部核對通過，核對右眼內容一致。
+- 其餘 18 款遊戲各跑一場（標題或大廳畫面，約一分鐘）：沒有猜錯，右眼核對一致。量測式切斷只有桌球用到：開場時 1920x1080 的旁觀視窗有一層沒蓋滿，那一對沒送、
+  那一層之後不再切。兩眼並排同一張的（Moss II、The Forest、GRIP、Assetto Corsa Competizione）照設計自己停用這一項。遊玩中的畫面還沒有逐款看過。
 - 剩下的風險：
   - 3 個頂點＝一個三角形，同一個樣本最多算一次，相等就是證明。4 或 6 個頂點是兩個三角形，理論上可能「重疊的剛好等於漏掉的」；那種網格在單卡上也會每幀露出
     前一眼的畫面，不會是正常的滿版四邊形。

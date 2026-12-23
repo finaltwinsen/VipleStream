@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// §EYE-INTER（VIPLE_MIRROR_INTER，預設關）：先畫進中間貼圖、最後才貼到眼睛貼圖的遊戲，從最後那一步往回推每一層是哪一眼的。
+// §EYE-INTER（VIPLE_MIRROR_INTER，2.1.196 起預設開）：先畫進中間貼圖、最後才貼到眼睛貼圖的遊戲，從最後那一步往回推每一層是哪一眼的。
 // 判斷與核對的邏輯在 viple_layer_inter.h（單元測試 tests/unit/test_vr_dual_inter.cpp）；這裡只把 Vulkan 的呼叫翻成它的節點與讀寫。
 //
 // VIPLE_MIRROR_INTER：沒設或 0＝關、probe＝照樣學與統計但不分、1＝分（只用證明得出來的）、
@@ -53,11 +53,11 @@ struct EiCov {
 EiCov g_eic;
 EiCut g_eiq;
 
-// 讀 VIPLE_MIRROR_INTER（只讀一次）。建 shader 與 pipeline 時就要知道，那時還沒有任何一幀
+// 讀 VIPLE_MIRROR_INTER（只讀一次）：不設＝`2`（分眼＋量測式切斷，2.1.196 起的預設），`0` 關。建 shader 與 pipeline 時就要知道，那時還沒有任何一幀
 int ei_cfg() {
   static const int v = [] {
     const char *e = vcfg("VIPLE_MIRROR_INTER");
-    return !e || !e[0] || e[0] == '0' ? 0 : e[0] == 'p' ? 1 : e[0] == '2' ? 3 : 2;
+    return !e || !e[0] || e[0] == '2' ? 3 : e[0] == '0' ? 0 : e[0] == 'p' ? 1 : 2;
   }();
   return v;
 }
