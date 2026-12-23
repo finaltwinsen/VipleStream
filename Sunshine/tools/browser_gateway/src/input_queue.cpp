@@ -49,6 +49,7 @@ namespace gw {
     // 長的內容分成幾段送來時，一組換行可能剛好被切開：不可以變成兩次 Enter
     if (split_return == conn && utf8.starts_with('\n')) {
       utf8.remove_prefix(1);
+      split_return.reset();
     }
     if (utf8.empty()) {
       return true;

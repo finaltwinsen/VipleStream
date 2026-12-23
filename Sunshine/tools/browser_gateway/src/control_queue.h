@@ -37,6 +37,7 @@ namespace gw {
       items.push_back({std::move(message), latest});
     }
 
+    /// 不是空的才可以呼叫
     std::string pop() {
       auto message = std::move(items.front().message);
       items.pop_front();

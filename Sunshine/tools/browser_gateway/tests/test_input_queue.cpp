@@ -131,6 +131,14 @@ int main() {
     CHECK(r.take() == want);
     CHECK(r.host.most < 10);
   }
+  {  // 換行切在兩則之間只算一次；再來一個換行就是另一次
+    rig_t r;
+    for (const char *part : {"a\r", "\n", "\n", "b\r", "\nc"}) {
+      r.q.text(1, part, r.now);
+    }
+    r.run(1000);
+    CHECK(r.take() == "a[d+][d-][d+][d-]b[d+][d-]c");
+  }
   {  // 文字還在送的時候：滑鼠與手把不等它；之前按著的鍵馬上放得開；之後按的鍵排在後面，順序不變
     rig_t r;
     r.key(0x57, true);
