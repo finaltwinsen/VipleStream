@@ -135,6 +135,26 @@ void D3D11VARenderer::recordPresent(PresentBucket& b,
     b.lastPresent = callEnd;
 }
 
+// §REVIEW-1224 P6-1：已經送出、還沒亮的張數；-1＝不知道（量到的成本 0.001 ms）。
+// 視窗被蓋住、最小化、剛建立或剛換尺寸時 DXGI 不更新統計，拿舊的值會以為佇列很長，所以太久沒更新就不採用。
+int D3D11VARenderer::queuedPresents()
+{
+    DXGI_FRAME_STATISTICS stats = {};
+    UINT last = 0;
+    if (!m_SwapChain || m_PresentQpcFreq.QuadPart == 0 ||
+            FAILED(m_SwapChain->GetFrameStatistics(&stats)) ||
+            FAILED(m_SwapChain->GetLastPresentCount(&last)) ||
+            stats.PresentCount == 0 || stats.SyncQPCTime.QuadPart == 0) {
+        return -1;
+    }
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if (now.QuadPart - stats.SyncQPCTime.QuadPart > m_PresentQpcFreq.QuadPart / 5) {
+        return -1;
+    }
+    return static_cast<int>(last - stats.PresentCount);
+}
+
 // §B-DUMP-D3D11 2026-05-07 — in-renderer dump of swapchain backbuffer.
 // Triggered by VIPLE_RENDERER_DUMP_DIR env var.  Writes BMP captured
 // from the EXACT pixels that go to the screen (post-FRUC composite,
@@ -1737,6 +1757,8 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         setViewport(m_FrucTextureWidth, m_FrucTextureHeight);
         renderVideo(frame);
 
+        m_FrucQueueGuard.clearWindow();  // §REVIEW-1224 P6-1：這張只送一張、不等更新，不能拿來看平常值
+
         // Skip ME/warp, just update prev frame
         srvFeed(false);  // §FLAT-FRUC-SRV：記下幀號（連續性）
         m_GenericFRUC->skipFrame(m_RenderDeviceContext.Get());
@@ -1846,6 +1868,13 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     }
     // VipleStream FRUC path (Tier 1: GenericFRUC — compute shader, cross-platform)
     else if (m_GenericFRUC && m_GenericFRUC->isInitialized() && !m_FRUCPaused) {
+        // §REVIEW-1224 P6-1：網路停一下之後、或主機送得比螢幕快一點點時，送出佇列會墊高而且自己退不回來，之後每一張
+        // 都多等好幾格更新。墊高時這一張少送一張補幀（三倍時少第一張），畫面晚出的時間就少一格。
+        const int queued = queuedPresents();
+        m_FrucQueueFrames++;
+        if (queued >= 0) m_FrucQueueKnown++;
+        const bool wantFewer = m_FrucQueueGuard.observe(queued, static_cast<double>(SDL_GetTicks64()));
+
         // Render video into GenericFRUC's render texture (same pattern as NvOFFRUC)
         ID3D11RenderTargetView* gfrucRTV = m_GenericFRUC->getRenderRTV();
         m_RenderDeviceContext->OMSetRenderTargets(1, &gfrucRTV, nullptr);
@@ -1894,6 +1923,8 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         bool hasInterp = m_GenericFRUC->submitFrame(m_RenderDeviceContext.Get(), frameTimestampMs);
         // §FRUC-SRV-3X：三倍這一幀實際補兩張（Interp1、Interp2）
         const bool srvTripleFrame = m_SrvFruc && hasInterp && m_SrvFruc->lastInterpCount() >= 2;
+        const bool oneFewer = wantFewer && hasInterp;  // 補幀照算（狀態要連續），只是不送出
+        if (oneFewer) m_FrucFewerTotal++;
         m_FrucSubmitCount++;
         // §FLAT-FRUC-SRV：每幀補幀 GPU 時間給浮層（所有後端同一行，方便跟 server 協力比較）
         FlatMv::noteFrucGpuMs(m_GenericFRUC->getLastMeTimeMs() + m_GenericFRUC->getLastMedianTimeMs() +
@@ -1962,6 +1993,9 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 if (slot == FrucSrvTriple::PresentSlot::Real && srvExtrapOrder) {
                     continue;  // 上面已經先送出
                 }
+                if (slot == FrucSrvTriple::PresentSlot::Interp1 && oneFewer) {
+                    continue;
+                }
                 ID3D11ShaderResourceView* srv = nullptr;
                 const char* dumpLabel = "interp";
                 const char* slotName = "interp";
@@ -2024,7 +2058,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                                                     1000000 / freq.QuadPart);
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-FRUC-Pace] triple presents=%d total=%lluus",
-                            pOrd.count, (unsigned long long)totalUs);
+                            pOrd.count - (oneFewer ? 1 : 0), (unsigned long long)totalUs);
             }
         }
         else {
@@ -2032,7 +2066,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         // 外推模式若真幀 Present 失敗就不會跑到補幀區塊，避免診斷 log 讀未初始化值。
         LARGE_INTEGER interpBlit0 = {}, interpBlit1 = {}, interpPres1 = {};
         bool interpTimed = false;
-        if (hasInterp && !srvExtrapOrder) {
+        if (hasInterp && !srvExtrapOrder && !oneFewer) {
             m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
             setViewport(m_DisplayWidth, m_DisplayHeight);
             QueryPerformanceCounter(&interpBlit0);
@@ -2072,7 +2106,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             presentReal(m_GenericFRUC->getLastRenderSRV());
         }
         // §FLAT-FRUC-SRV：外推模式——真幀之後才顯示外推的那張
-        if (hasInterp && srvExtrapOrder) {
+        if (hasInterp && srvExtrapOrder && !oneFewer) {
             m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
             setViewport(m_DisplayWidth, m_DisplayHeight);
             QueryPerformanceCounter(&interpBlit0);
@@ -2207,6 +2241,14 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             if (logCumul) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-PRESENT-Stats] cumul real=%u interp=%u",
                         m_PresentRealTotal, m_PresentInterpTotal);
+            // §REVIEW-1224 P6-1：跟累計數一起印（第一次、之後每 60 秒）
+            if (logCumul && m_FrucQueueFrames > 0) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC-QUEUE] skipped interp=%u, queued min=%d threshold=%d, stats known %u/%u frames",
+                            m_FrucFewerTotal, m_FrucQueueGuard.lastMin(), m_FrucQueueGuard.threshold(),
+                            m_FrucQueueKnown, m_FrucQueueFrames);
+                m_FrucQueueFrames = m_FrucQueueKnown = 0;
+            }
         }
         else if (logCumul) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -2931,6 +2973,7 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
             m_OverlayVertexBuffers[i] = std::move(newVertexBuffer);
         }
         SDL_AtomicUnlock(&m_OverlayLock);
+        m_FrucQueueGuard.reset();  // §REVIEW-1224 P6-1：視窗與全螢幕的平常值不同，重新學
 
         unlockContext(this); SDL_UnlockMutex(m_RenderLock);
 

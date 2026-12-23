@@ -53,6 +53,9 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
   值對不上預設時另印 `[VIPLE-RES] bitrate: autoAdjustBitrate is on but the stored N kbps is not the default of the saved mode … keeping it as a user setting`。
   相關檔案：`moonlight-qt/app/streaming/session.cpp`（`decideBitrateFollowsDefault`、`refreshSessionBitrate`）、`app/settings/streamingpreferences.cpp`、
   `app/cli/commandlineparser.cpp`、`app/gui/SettingsView.qml`。PCVR 用自己的碼率、不重算。
+- `[VIPLE-FRUC] display X Hz, N presents per host frame -> capture rate hint R fps`（2.1.196 起，client，平面補幀開場一行）：
+  螢幕實際更新率（小數）與請主機照著送的幀率（協定的 `clientRefreshRateX100`，在要求的幀率 1% 以內主機才採用）。`0.00 fps (not needed)`＝螢幕
+  跟得上整數幀率、不用送；`0.00 fps (exact refresh rate unknown)`＝查不到（Linux 走 XWayland 時從顯示卡目前輸出的模式找，兩台螢幕分不出來就當不知道）。
 - `[VIPLE-RES] auto fps (XR desktop): runtime X Hz, host max N Hz -> stream WxH@N (was M)` —— XR 桌面自動
   更新率在 XrContext bring-up 後（/launch 之前）換成 runtime 實際顯示更新率。
 - server 端：`[VIPLE-RES] /serverinfo advertising switchable max of \\.\DISPLAYn: WxH @ NHz (K modes[, cached])`
@@ -237,6 +240,10 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 
 `cumul` 第一次印、之後每 60 秒一次（§LOGHYG-PRESENT-CUMUL，2.1.187 起；之前每 5 秒）。同一版起 D3D11 的 `[VIPLE-FRUC-Stats]` 開場
 一分鐘每 5 秒、之後沒有新的 skip 就 30 秒一行（§LOGHYG-FRUC-STATS）；單幀快照 `[VIPLE-FRUC-Pace]` 是第 120 幀與每 1800 幀。
+
+`[VIPLE-FRUC-QUEUE] skipped interp=N, queued min=M threshold=T, stats known K/F frames`（2.1.196 起，只有 D3D11、有補幀的場次；和 `cumul` 一起印）：
+送出佇列墊高時少送補幀的累計張數、最近 30 張來源畫面裡「已送出、還沒亮」的最小值、現在的門檻，以及交換鏈統計可用的比例。正常：`N` 每分鐘不到 10；
+`queued min` 視窗外 0～1、視窗模式 2。`threshold=3`＝學到平常值就是 2（桌面合成），`4`＝等於停用。`known` 一直是 0＝拿不到統計（視窗被蓋住、虛擬螢幕），這條規則不動作。
 
 | 欄位 | 意義 |
 |---|---|

@@ -20,6 +20,7 @@ extern "C" {
 #include <wrl/wrappers/corewrappers.h>
 
 #include "srvwarp_layout.h"  // §FRUC-VIDEO-RECT：影片在補幀貼圖上的範圍
+#include "../../frucpresentpace.h"  // §REVIEW-1224 P6-1／P6-2：補幀的送出節拍
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 
 class D3D11VARenderer : public IFFmpegRenderer
@@ -248,6 +249,13 @@ private:
     void recordPresent(PresentBucket& b,
                        LARGE_INTEGER callBegin,
                        LARGE_INTEGER callEnd);
+
+    // §REVIEW-1224 P6-1：送出佇列墊高時少送一張補幀（規則在 frucpresentpace.h）。都只在 m_RenderLock 裡用
+    FrucPresentPace::QueueGuard m_FrucQueueGuard;
+    uint32_t m_FrucQueueFrames = 0;   // 這一段 log 期間問了幾次
+    uint32_t m_FrucQueueKnown = 0;    // 其中交換鏈統計可用的次數
+    uint32_t m_FrucFewerTotal = 0;    // 整場少送的補幀張數
+    int queuedPresents();
 
     SDL_SpinLock m_OverlayLock;
     std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, Overlay::OverlayMax> m_OverlayVertexBuffers;

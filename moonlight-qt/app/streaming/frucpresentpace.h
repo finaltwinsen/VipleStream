@@ -1,5 +1,6 @@
 // VipleStream §REVIEW-1224 P6-1／P6-2：平面串流補幀的送出節拍（純邏輯）。
 // 不依賴 Qt／SDL／D3D，單元測試在 moonlight-qt/tests/fruc_present_pace（含送出佇列的模擬）。
+// (std::min)／(std::max) 的括號是為了避開 windows.h 的巨集。
 #pragma once
 
 #include <algorithm>
@@ -40,11 +41,11 @@ inline int holdRefreshes(double displayHz, double hostFps, int presents, int cap
     }
     const double perFrame = displayHz / hostFps;
     int k = static_cast<int>(std::ceil(perFrame / presents - 0.5));
-    k = std::min(k, std::min(cap, 4));  // DXGI 的 SyncInterval 最大 4
+    k = (std::min)(k, (std::min)(cap, 4));  // DXGI 的 SyncInterval 最大 4
     while (k > 1 && k * (presents - 1) + 1 > perFrame - 0.5) {
         --k;
     }
-    return std::max(k, 1);
+    return (std::max)(k, 1);
 }
 
 // P6-1：送出佇列墊高時少送一張補幀，讓它退回來。
@@ -85,7 +86,7 @@ public:
             clearWindow();
             return false;
         }
-        m_Min = std::min(m_Min, pending);
+        m_Min = (std::min)(m_Min, pending);
         if (++m_Count < kWindow) {
             return false;
         }
@@ -164,7 +165,7 @@ inline double pickScanoutHz(const ScanoutMode* modes, int count, int nominalHz, 
             if (found > 0.0 && std::fabs(modes[i].hz - found) > 0.005) {
                 unique = false;
             }
-            found = std::max(found, modes[i].hz);
+            found = (std::max)(found, modes[i].hz);
         }
         if (found > 0.0 && unique) {
             return found;
