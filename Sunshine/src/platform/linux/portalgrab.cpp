@@ -34,6 +34,7 @@
 // local includes
 #include "src/platform/linux/capture_delay.h"
 #include "src/platform/linux/compositor_gpu.h"
+#include "src/platform/linux/portal_buffer.h"
 #include "src/platform/linux/portal_pace.h"
 #include "cuda.h"
 #include "drm_broker.h"
@@ -248,11 +249,13 @@ namespace portal {
     struct pw_stream *stream;
     struct spa_hook stream_listener;
     struct spa_video_info format;
-    struct pw_buffer *current_buffer;
+    struct pw_buffer *current_buffer = nullptr;
     uint64_t drm_format;
     std::shared_ptr<shared_state_t> shared;
     std::mutex frame_mutex;
     std::condition_variable frame_cv;
+    std::uint32_t pool_buffers = 0;  ///< 這條串流現在有幾個緩衝（add_buffer／remove_buffer 數的，只有 PipeWire 執行緒碰）
+    bool mem_path_logged = false;  ///< 這次協商之後，記憶體緩衝走哪一種已經寫進 log（同上，只有 PipeWire 執行緒碰）
     size_t local_stride = 0;
     bool frame_ready = false;
     std::chrono::steady_clock::time_point arrived_at {};  ///< §PORTAL-PACE：手上這張畫面到達的時刻（frame_mutex）
@@ -264,8 +267,10 @@ namespace portal {
     std::vector<uint8_t> *front_buffer;
     // Points to the buffer currently being written by on_process
     std::vector<uint8_t> *back_buffer;
-    // §REVIEW-1103：MemPtr 幀在 on_process 複製完就還給 PipeWire，fill_img 不可再讀那個 spa_buffer
-    // （chunk／metadata 可能已被下一幀覆寫）；需要的欄位先存在這裡，current_buffer 只給 DMA-BUF 用。
+    // 記憶體緩衝有兩種走法（portal_buffer.h 的 may_hold）：緩衝夠多時跟 DMA-BUF 一樣留在 current_buffer，下一張到了才還，
+    // fill_img 直接從它複製（整張只複製一次）；太少時走下面這組，mem_frame 是 true。
+    // §REVIEW-1103：這一組在 on_process 複製完就還給 PipeWire，fill_img 不可再讀那個 spa_buffer
+    // （chunk／metadata 可能已被下一幀覆寫），需要的欄位先存在這裡。
     bool mem_frame = false;
     size_t mem_size = 0;
     std::optional<uint64_t> mem_seq;
@@ -1132,6 +1137,7 @@ namespace portal {
       } else if (!stream_data.stream) {
         struct pw_properties *props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Screen", nullptr);
 
+        stream_data.pool_buffers = 0;
         stream_data.stream = pw_stream_new(core, "Sunshine Video Capture", props);
         pw_stream_add_listener(stream_data.stream, &stream_data.stream_listener, &stream_events, &stream_data);
 
@@ -1275,6 +1281,8 @@ namespace portal {
         return;
       }
 
+      // DMA-BUF，或留在手上的記憶體緩衝：下一張到之前是我們的，合成器不會寫它；PipeWire 要收回時 on_remove_buffer 會先清掉指標，
+      // 而那個回呼跟這裡都拿著 loop 的鎖，所以複製到一半時對映不會消失
       struct spa_buffer *buf = stream_data.current_buffer->buffer;
       if (buf->datas[0].chunk->size != 0) {
         auto *img_descriptor = static_cast<egl::img_descriptor_t *>(img);
@@ -1286,29 +1294,12 @@ namespace portal {
           // §REVIEW-1203 F1：DMA-BUF 只在 VAAPI／Vulkan／可匯入的 CUDA 時協商，這些編碼端都直接用 fd，不讀 data。
           // 原本 MAP_BUFFERS 對到可讀位址時每一幀都整張複製（從 GPU 映射記憶體讀，很慢）；改成只有平面協力補幀
           // 匯入失敗、要過 CPU 像素（want_cpu_pixels）時才複製。複製要從 chunk->offset 開始。
-          img_descriptor->cpu_pixels = false;
-          const auto &d0 = buf->datas[0];
-          const size_t off = d0.chunk->offset;
-          const size_t n = d0.chunk->size;
-          if (img_descriptor->want_cpu_pixels && d0.data != nullptr && n > 0 && off <= d0.maxsize && n <= d0.maxsize - off) {
-            auto &storage = img_storage[img];
-            if (storage.size() < n) {
-              storage.resize(n);
-            }
-            std::memcpy(storage.data(), static_cast<const uint8_t *>(d0.data) + off, n);
-            img->data = storage.data();
-            img_descriptor->cpu_pixels = true;
-            if (d0.chunk->stride > 0) {
-              img->row_pitch = d0.chunk->stride;
-            }
-          }
+          img_descriptor->cpu_pixels = img_descriptor->want_cpu_pixels && copy_pixels(img, buf->datas[0]);
           if (stream_data.format.info.raw.size.width > 0 && stream_data.format.info.raw.size.height > 0) {
             img->width = stream_data.format.info.raw.size.width;
             img->height = stream_data.format.info.raw.size.height;
           }
-        } else {
-          img->data = stream_data.front_buffer->data();
-          img->row_pitch = stream_data.local_stride;
+        } else if (copy_pixels(img, buf->datas[0])) {
           if (stream_data.format.info.raw.size.width > 0 && stream_data.format.info.raw.size.height > 0) {
             img->width = stream_data.format.info.raw.size.width;
             img->height = stream_data.format.info.raw.size.height;
@@ -1320,6 +1311,28 @@ namespace portal {
     }
 
   private:
+    /// 把一個緩衝的像素整張複製到這張 img 自己的記憶體，data 與 row_pitch 指過去。讀不到（沒有對映、位置超出對映）回 false。
+    /// 呼叫端拿著 loop 與 frame_mutex 兩把鎖
+    bool copy_pixels(platf::img_t *img, const struct spa_data &d) {
+      if (d.data == nullptr) {
+        return false;
+      }
+      const auto range = portal_buffer::readable(d.chunk->offset, d.chunk->size, d.maxsize);
+      if (range.size == 0) {
+        return false;
+      }
+      auto &storage = img_storage[img];
+      if (storage.size() < range.size) {
+        storage.resize(range.size);
+      }
+      std::memcpy(storage.data(), static_cast<const uint8_t *>(d.data) + range.offset, range.size);
+      img->data = storage.data();
+      if (d.chunk->stride > 0) {
+        img->row_pitch = d.chunk->stride;
+      }
+      return true;
+    }
+
     struct pw_thread_loop *loop;
     struct pw_context *context = nullptr;  // §REVIEW-1103：原本未初始化，連線失敗時 core 是垃圾值而不是 NULL
     struct pw_core *core = nullptr;
@@ -1444,8 +1457,14 @@ namespace portal {
         return;
       }
 
-      // 2. Fast Path: DMA-BUF
-      if (b->buffer->datas[0].type == SPA_DATA_DmaBuf) {
+      if (b->buffer->datas[0].type != SPA_DATA_DmaBuf && !d->mem_path_logged) {
+        d->mem_path_logged = true;
+        BOOST_LOG(info) << "[VIPLE-PORTAL] system memory capture with "sv << d->pool_buffers << " buffers: "sv
+                        << (portal_buffer::may_hold(d->pool_buffers) ? "each picture is copied once"sv : "too few to keep one, each picture is copied on arrival and again when taken"sv);
+      }
+
+      // 2. Fast Path: DMA-BUF，以及緩衝夠多時的記憶體緩衝——都不複製，留著這個 pw_buffer 到下一張到達才還
+      if (b->buffer->datas[0].type == SPA_DATA_DmaBuf || (b->buffer->datas[0].data != nullptr && portal_buffer::may_hold(d->pool_buffers))) {
         std::scoped_lock lock(d->frame_mutex);
         if (d->current_buffer) {
           pw_stream_queue_buffer(d->stream, d->current_buffer);
@@ -1459,15 +1478,17 @@ namespace portal {
         d->arrivals.note(arrived);
         d->frame_ready = true;
       }
-      // 3. Optimized Path: Software/MemPtr
+      // 3. 記憶體緩衝，但合成器只給了兩個：留著一個不還，它常常沒有緩衝可以畫，所以先複製出來、立刻還
       else if (b->buffer->datas[0].data != nullptr) {
-        size_t size = b->buffer->datas[0].chunk->size;
+        const auto &d0 = b->buffer->datas[0];
+        const auto range = portal_buffer::readable(d0.chunk->offset, d0.chunk->size, d0.maxsize);
+        const size_t size = range.size;
 
         // Perform the copy to the BACK buffer while NOT holding the lock
         if (d->back_buffer->size() < size) {
           d->back_buffer->resize(size);
         }
-        std::memcpy(d->back_buffer->data(), b->buffer->datas[0].data, size);
+        std::memcpy(d->back_buffer->data(), static_cast<const uint8_t *>(d0.data) + range.offset, size);
 
         {
           // Lock only for the pointer swap and state update
@@ -1482,6 +1503,9 @@ namespace portal {
           d->arrivals.note(arrived);
           d->frame_ready = true;
           // §REVIEW-1103：這個 buffer 下面就還給 PipeWire 了，不可再留指標；需要的欄位先存起來
+          if (d->current_buffer) {
+            pw_stream_queue_buffer(d->stream, d->current_buffer);  // 之前緩衝還夠多時留著的那張
+          }
           d->current_buffer = nullptr;
           d->mem_frame = true;
           d->mem_size = size;
@@ -1508,6 +1532,8 @@ namespace portal {
 
         // Release the PW buffer immediately after copy
         pw_stream_queue_buffer(d->stream, b);
+      } else {
+        pw_stream_queue_buffer(d->stream, b);  // 沒有對映、讀不到：還回去，不然合成器的緩衝會越來越少
       }
 
       d->frame_cv.notify_one();
@@ -1515,16 +1541,23 @@ namespace portal {
 
     /**
      * §REVIEW-1224 P2-5：PipeWire 收回一個緩衝（重新協商、換一組緩衝、關閉串流），返回之後它的 pw_buffer 與對映就不在了，
-     * 不一定伴隨格式改變。手上那張（current_buffer）就是它的時候要放掉，也不可再還回去。
-     * 其他地方不握著 PipeWire 的對映：DMA-BUF 的 fd 是複製出來的，記憶體緩衝在 on_process 就複製完並還掉。
+     * 不一定伴隨格式改變。手上那張（current_buffer，DMA-BUF 或記憶體緩衝）就是它的時候要放掉，也不可再還回去。
+     * 其他地方不握著 PipeWire 的對映：DMA-BUF 的 fd 是複製出來的，記憶體緩衝的像素交出去之前已經複製到 img 自己的記憶體。
      */
     static void on_remove_buffer(void *user_data, struct pw_buffer *buffer) {
       const auto d = static_cast<struct stream_data_t *>(user_data);
+      if (d->pool_buffers > 0) {
+        --d->pool_buffers;
+      }
       std::scoped_lock lock(d->frame_mutex);
       if (d->current_buffer == buffer) {
         d->current_buffer = nullptr;
         d->frame_ready = false;
       }
+    }
+
+    static void on_add_buffer(void *user_data, [[maybe_unused]] struct pw_buffer *buffer) {
+      ++static_cast<struct stream_data_t *>(user_data)->pool_buffers;
     }
 
     static void on_param_changed(void *user_data, uint32_t id, const struct spa_pod *param) {
@@ -1537,6 +1570,7 @@ namespace portal {
       }
       d->current_buffer = nullptr;
       d->mem_frame = false;  // §REVIEW-1103
+      d->mem_path_logged = false;
 
       if (param == nullptr) {
         return;
@@ -1616,6 +1650,7 @@ namespace portal {
       .version = PW_VERSION_STREAM_EVENTS,
       .state_changed = on_stream_state_changed,
       .param_changed = on_param_changed,
+      .add_buffer = on_add_buffer,
       .remove_buffer = on_remove_buffer,
       .process = on_process,
     };
