@@ -4678,7 +4678,7 @@ host：
 [VIPLE-VR-DUAL] AV1 dual-GPU overrides recovery policy wave -> idr_hold (both eyes recover on IDR together)
 [VIPLE-VR-DUAL] decision dual appid=<id> code=0 reason=<…> codec=<av1|hevc> av1=<on|off (<reason>)>
 [VIPLE-VR-DUAL] eye <0|1> encoder ready device=<n> codec=<av1|hevc> <W>x<H> …
-[VIPLE-VR-DUAL] AV1 dual encoder open failed on second GPU (device <n>); recorded in dual-AV1 failure list for next launch, trying both eyes on the first GPU   (warning)
+[VIPLE-VR-DUAL] AV1 dual encoder open failed on second GPU (device <n>, failure <k>/3); <dual-GPU sessions use HEVC for 10 minutes, then AV1 is tried again|dual-GPU AV1 stays off until the server restarts>. Trying both eyes on the first GPU   (warning)
 [VIPLE-VR-DUAL] capture conn=<n> is on CUDA device <d> whose NVENC has no AV1, but this session negotiated dual AV1; marked dual-AV1 failure and not importing[ (switching to single GPU)]   (error)
 ```
 client：
@@ -4690,7 +4690,7 @@ client：
 [VIPLE-VR-LOSS] decoder stall (eye <L|R>): no output for <ms> ms (threshold <ms> ms) until frame <n>, <k> frames queued behind it — <reporting LOSS|LOSS already reported>, dropping them and waiting for a keyframe (#<count>)   (warning)
 ```
 - `av1=1/1` 才會走雙卡 AV1；`0` 表示該卡不支援、`−1` 表示查不到（例如 CUDA/NVENC 載入失敗或找不到第二張卡），都會退回 HEVC 雙卡；`/serverinfo` 查不到（`−1`）時不快取、下次再查。
-- 開啟第二張卡 AV1 編碼器失敗或擷取環落在無 AV1 的第二張卡時，只寫入獨立的雙卡 AV1 失敗紀錄（不影響單卡 `av1_support()` 快取），這一場照 HEVC 既有流程退回第一張卡或單卡重開，避免整場沒畫面或右眼停空。
+- 開啟第二張卡 AV1 編碼器失敗或擷取環落在無 AV1 的第二張卡時，只寫入獨立的雙卡 AV1 失敗紀錄（不影響單卡 `av1_support()` 快取），這一場照 HEVC 既有流程退回第一張卡或單卡重開，避免整場沒畫面或右眼停空。開不起來的隔 10 分鐘之後那一場再試，連續 3 次都不行才停用到 server 重啟（開成功一次就從頭算）；查到沒有 AV1 的卡直接停用。
 - client 只在主機宣告 `VIPLE_VR_SERVER_CAP_DUAL_AV1`（`0x8000`）、雙顯卡未關閉且非強制軟體解碼時才開兩個 AV1 硬體解碼器探測；否則直接略過並印 `skipped` 行。
 
 ### §VR-LAUNCH-LEFTOVER／§VR-GUARD-IDLE-STEAMVR（2026-12-20）

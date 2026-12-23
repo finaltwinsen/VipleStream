@@ -181,6 +181,48 @@ TEST(VrDualAv1, DualAv1FailureRecordDoesNotAffectSingleGpuAv1) {
   EXPECT_FALSE(failures.any_failed(0, 1));
 }
 
+// §REVIEW-1223 R5-4：開不起來隔一段時間再試，連續幾次都不行才停用；沒有 AV1 的卡不再試
+TEST(VrDualAv1, OpenFailureIsRetriedAfterACooldown) {
+  using log_t = dg::dual_av1_failure_log_t;
+  log_t log;
+  const auto t0 = log_t::clock::time_point {} + std::chrono::hours(1);
+  auto v = log.mark_failed(1, t0);
+  EXPECT_EQ(v.failures, 1);
+  EXPECT_FALSE(v.disabled);
+  EXPECT_TRUE(log.any_failed(0, 1, t0 + log_t::k_cooldown - std::chrono::seconds(1)));
+  EXPECT_FALSE(log.any_failed(0, 1, t0 + log_t::k_cooldown));
+
+  // 冷卻中又失敗（同一場重建編碼器）算同一次
+  EXPECT_EQ(log.mark_failed(1, t0 + std::chrono::seconds(5)).failures, 1);
+
+  // 冷卻後連續失敗到上限：停用
+  EXPECT_EQ(log.mark_failed(1, t0 + log_t::k_cooldown).failures, 2);
+  v = log.mark_failed(1, t0 + 2 * log_t::k_cooldown);
+  EXPECT_EQ(v.failures, log_t::k_max_failures);
+  EXPECT_TRUE(v.disabled);
+  EXPECT_TRUE(log.has_failed(1, t0 + std::chrono::hours(48)));
+}
+
+TEST(VrDualAv1, SuccessResetsTheFailureCount) {
+  using log_t = dg::dual_av1_failure_log_t;
+  log_t log;
+  const auto t0 = log_t::clock::time_point {} + std::chrono::hours(1);
+  log.mark_failed(1, t0);
+  log.mark_failed(1, t0 + log_t::k_cooldown);
+  log.mark_ok(1);
+  EXPECT_FALSE(log.has_failed(1, t0 + log_t::k_cooldown));
+  EXPECT_EQ(log.mark_failed(1, t0 + 2 * log_t::k_cooldown).failures, 1);
+}
+
+TEST(VrDualAv1, UnsupportedGpuStaysOff) {
+  using log_t = dg::dual_av1_failure_log_t;
+  log_t log;
+  log.mark_unsupported(1);
+  log.mark_ok(1);
+  EXPECT_TRUE(log.has_failed(1, log_t::clock::now() + std::chrono::hours(48)));
+  EXPECT_FALSE(log.has_failed(0));
+}
+
 TEST(VrDualAv1, DecisionMatrixEveryMissingConditionFallsBack) {
   const auto ok = dg::decide_dual_av1(all_ok());
   EXPECT_TRUE(ok.use_av1);

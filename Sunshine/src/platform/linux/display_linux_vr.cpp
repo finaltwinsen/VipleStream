@@ -2604,6 +2604,11 @@ namespace platf::linux_vr {
             if (failures > 0) {
               BOOST_LOG(info) << "[VIPLE-VR-DUAL] two encoders ready after " << (failures + 1) << " attempts";
             }
+            if (av1_) {
+              for (const auto &eye : device->eye) {
+                ::vr::dualgpu::dual_av1_failures().mark_ok(eye.device_index);  // §REVIEW-1223 R5-4：連續失敗的次數從頭算
+              }
+            }
             return device;
           }
           failures++;
@@ -2617,9 +2622,14 @@ namespace platf::linux_vr {
             if (av1_ && failed_eye == 1 && failed_device >= 0) {
               // §VR-DUAL-AV1：第二張卡的 AV1 編碼器開不起來，記在獨立的雙卡失敗紀錄（不動單卡 av1_support 快取），
               // 讓下次啟動退回 HEVC 雙卡；這一場照 HEVC 既有流程改兩眼都在第一張卡，不讓整場沒畫面
-              ::vr::dualgpu::dual_av1_failures().mark_failed(failed_device);
-              BOOST_LOG(warning) << "[VIPLE-VR-DUAL] AV1 dual encoder open failed on second GPU (device " << failed_device
-                                 << "); recorded in dual-AV1 failure list for next launch, trying both eyes on the first GPU";
+              // §REVIEW-1223 R5-4：不是整次執行都停用，冷卻之後的下一場再試（dual_av1_failure_log_t）
+              using av1_log_t = ::vr::dualgpu::dual_av1_failure_log_t;
+              const auto verdict = ::vr::dualgpu::dual_av1_failures().mark_failed(failed_device);
+              BOOST_LOG(warning) << "[VIPLE-VR-DUAL] AV1 dual encoder open failed on second GPU (device " << failed_device << ", failure "
+                                 << verdict.failures << '/' << av1_log_t::k_max_failures << "); "
+                                 << (verdict.disabled ? std::string("dual-GPU AV1 stays off until the server restarts") :
+                                                        "dual-GPU sessions use HEVC for " + std::to_string(av1_log_t::k_cooldown.count()) + " minutes, then AV1 is tried again")
+                                 << ". Trying both eyes on the first GPU";
             }
             BOOST_LOG(error) << "[VIPLE-VR-DUAL] could not open the two encoders after " << failures << " attempts; trying both on the first GPU";
             device = open_dual_device_once(config, true);
@@ -3290,7 +3300,7 @@ namespace platf::linux_vr {
                 std::string av1_why;
                 if (NvencCuda::av1_support(c.cuda_device, &av1_why) == 0) {
                   close_fds(event.fds);
-                  ::vr::dualgpu::dual_av1_failures().mark_failed(c.cuda_device);
+                  ::vr::dualgpu::dual_av1_failures().mark_unsupported(c.cuda_device);
                   const bool is_right = role_of(ring) == ConnRole::Right;
                   if (is_right) {
                     // §VR-DUAL-AV1：猜錯第二張卡時不可讓右眼一直空著；通知編排器改用第一張卡單卡重開

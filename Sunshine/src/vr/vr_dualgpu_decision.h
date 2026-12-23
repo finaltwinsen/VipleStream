@@ -18,10 +18,11 @@
 #pragma once
 
 // standard includes
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <mutex>
-#include <set>
 #include <string>
 #include <utility>
 
@@ -316,27 +317,60 @@ namespace vr::dualgpu {
   }
 
   /// §VR-DUAL-AV1：雙顯卡 AV1 開啟失敗的獨立紀錄（絕不寫進 NvencCuda::av1_support 快取，避免單卡 AV1 被暫時占用拖累到 server 重啟）。
+  /// §REVIEW-1223 R5-4：開不起來多半是暫時的（編碼 session 用完、顯示記憶體不足），所以隔 k_cooldown 之後的下一場再試；
+  /// 連續 k_max_failures 次都不行才停用到 server 重啟。查到那張卡沒有 AV1 是固定的事實，直接停用。開成功一次就從頭算。
   class dual_av1_failure_log_t {
   public:
-    void mark_failed(int cuda_device) {
+    using clock = std::chrono::steady_clock;
+    static constexpr std::chrono::minutes k_cooldown {10};
+    static constexpr int k_max_failures = 3;
+
+    struct verdict_t {
+      int failures = 0;  ///< 連續第幾次
+      bool disabled = false;  ///< 這次 server 執行期間不再試
+    };
+
+    /// 開不起來。冷卻中又失敗（同一場重建編碼器）算同一次
+    verdict_t mark_failed(int cuda_device, clock::time_point now = clock::now()) {
+      if (cuda_device < 0) {
+        return {};
+      }
+      std::lock_guard lock(mu_);
+      auto &e = failed_[cuda_device];
+      if (e.failures == 0 || now >= e.retry_at) {
+        ++e.failures;
+        e.retry_at = now + k_cooldown;
+      }
+      e.disabled = e.disabled || e.failures >= k_max_failures;
+      return {e.failures, e.disabled};
+    }
+
+    /// 那張卡沒有 AV1 編碼器：不再試
+    void mark_unsupported(int cuda_device) {
       if (cuda_device < 0) {
         return;
       }
       std::lock_guard lock(mu_);
-      failed_.insert(cuda_device);
+      failed_[cuda_device].disabled = true;
     }
 
-    bool has_failed(int cuda_device) const {
-      if (cuda_device < 0) {
-        return false;
+    /// 雙顯卡 AV1 在這張卡上開成功
+    void mark_ok(int cuda_device) {
+      std::lock_guard lock(mu_);
+      if (const auto it = failed_.find(cuda_device); it != failed_.end() && !it->second.disabled) {
+        failed_.erase(it);
       }
-      std::lock_guard lock(mu_);
-      return failed_.count(cuda_device) != 0;
     }
 
-    bool any_failed(int dev0, int dev1) const {
+    /// 現在不該試：停用了，或還在冷卻
+    bool has_failed(int cuda_device, clock::time_point now = clock::now()) const {
       std::lock_guard lock(mu_);
-      return (dev0 >= 0 && failed_.count(dev0) != 0) || (dev1 >= 0 && failed_.count(dev1) != 0);
+      return blocked_locked(cuda_device, now);
+    }
+
+    bool any_failed(int dev0, int dev1, clock::time_point now = clock::now()) const {
+      std::lock_guard lock(mu_);
+      return blocked_locked(dev0, now) || blocked_locked(dev1, now);
     }
 
     void clear() {
@@ -345,8 +379,19 @@ namespace vr::dualgpu {
     }
 
   private:
+    struct entry_t {
+      int failures = 0;
+      bool disabled = false;
+      clock::time_point retry_at {};
+    };
+
+    bool blocked_locked(int cuda_device, clock::time_point now) const {
+      const auto it = cuda_device < 0 ? failed_.end() : failed_.find(cuda_device);
+      return it != failed_.end() && (it->second.disabled || now < it->second.retry_at);
+    }
+
     mutable std::mutex mu_;
-    std::set<int> failed_;
+    std::map<int, entry_t> failed_;
   };
 
   inline dual_av1_failure_log_t &dual_av1_failures() {
