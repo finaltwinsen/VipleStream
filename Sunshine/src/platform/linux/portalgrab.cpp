@@ -2232,8 +2232,8 @@ namespace portal {
     }
 
 #ifdef SUNSHINE_BUILD_WAYLAND
-    /// 主機有沒有 Intel 顯示卡（編號不一定從 card0 開始）
-    static bool has_intel_gpu() {
+    /// 主機有沒有 NVIDIA 以外的顯示卡（編號不一定從 card0 開始）
+    static bool has_other_gpu() {
       std::error_code ec;
       for (std::filesystem::directory_iterator it {"/sys/class/drm", ec}, end; !ec && it != end; it.increment(ec)) {
         const auto name = it->path().filename().string();
@@ -2241,7 +2241,7 @@ namespace portal {
           continue;  // card0-HDMI-A-1 是輸出，不是卡
         }
         std::string vendor;
-        if (std::ifstream f(it->path() / "device/vendor"); f >> vendor && vendor == "0x8086") {
+        if (std::ifstream f(it->path() / "device/vendor"); f >> vendor && vendor != "0x10de") {
           return true;
         }
       }
@@ -2254,10 +2254,10 @@ namespace portal {
       const char *vendor = eglQueryString(egl_display, EGL_VENDOR);
       const char *env = std::getenv("__NV_PRIME_RENDER_OFFLOAD");
       const std::string_view offload = env ? env : "";
-      const bool intel = has_intel_gpu();
-      const bool direct = compositor_gpu::cuda_can_import(vendor ? vendor : "", offload, intel);
+      const bool other = has_other_gpu();
+      const bool direct = compositor_gpu::cuda_can_import(vendor ? vendor : "", offload, other);
       if (log) {
-        BOOST_LOG(info) << "[VIPLE-PORTAL] compositor EGL vendor ["sv << (vendor ? vendor : "unknown") << "], Intel GPU "sv << (intel ? "present"sv : "not present"sv)
+        BOOST_LOG(info) << "[VIPLE-PORTAL] compositor EGL vendor ["sv << (vendor ? vendor : "unknown") << "], non-NVIDIA GPU "sv << (other ? "present"sv : "not present"sv)
                         << (offload == "1" ? ", PRIME render offload forced"sv : ""sv) << ": CUDA uses "sv << (direct ? "GPU buffers (DMA-BUF)"sv : "memory buffers"sv);
       }
       return direct;

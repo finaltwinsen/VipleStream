@@ -198,7 +198,13 @@ namespace portal_pace {
         // 之後下一次就回到對的位置，內容比螢幕慢時也不會慢慢漂開。
         const auto late = margin(period);
         const double ahead = static_cast<double>((taken_ + plan_.step - late - arrival_).count());
-        const auto cells = std::max<std::int64_t>(1, std::llround(ahead / static_cast<double>(period.count())));
+        auto cells = std::max<std::int64_t>(1, std::llround(ahead / static_cast<double>(period.count())));
+        // 內容鎖在串流幀率時每 n 格才到一張：拿到的畫面若已經等了一格以上，照 n 格走會一直晚下去。連續 4 次就往前挪一格
+        stale_ = cells > plan_.n ? stale_ + 1 : 0;
+        if (stale_ >= 4 && arrival_ + period * (cells - 1) + late >= tat_ - capped(interval)) {
+          --cells;
+          stale_ = 0;
+        }
         slot_ = arrival_ + period * cells + late;
       }
       // 長期上限：平均不快過要求的幀率，最多提早一個串流間隔
@@ -230,6 +236,7 @@ namespace portal_pace {
     }
 
     bool have_ = false;
+    int stale_ = 0;  ///< 連續幾次拿到等了一格以上的畫面
     plan_t plan_;
     nanoseconds interval_ {0};
     clock::time_point slot_ {};

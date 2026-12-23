@@ -220,6 +220,16 @@ TEST(PortalPace, LongTermCapHoldsWhenThePeriodIsWrong) {
   EXPECT_LE(frames, 60 * 60 * 1.0006 + 2);
 }
 
+// 內容鎖在串流幀率（遊戲鎖 30／40／60 fps）：每 n 格才到一張，不可以停在晚一兩格的位置
+TEST(PortalPace, ContentLockedToTheStreamRate) {
+  const scene_t scenes[] {{40, 119.88, 119.88 / 3}, {40, 119.88, 40.0}, {30, 89.807, 30.0}, {30, 89.807, 29.97}, {60, 179.8, 60.0}, {60, 179.8, 59.94}};
+  for (const auto &scene : scenes) {
+    const auto before = run(scene, mode_e::timer);
+    const auto after = run(scene, mode_e::known_hz);
+    EXPECT_LE(after.mean, std::max(before.mean, 1.5)) << scene.fps << " fps, content " << scene.content;
+  }
+}
+
 // 幀率中途改變：n 跟著重算，不停在開場的值
 TEST(PortalPace, RecomputesWhenTheFrameRateChanges) {
   const auto period = from_ms(1000.0 / 119.88);

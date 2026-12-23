@@ -25,7 +25,7 @@ TEST(CompositorGpu, CompositorOnIntegratedGpu) {
   EXPECT_FALSE(cuda_can_import("", "", false));
 }
 
-// 全域開了 PRIME offload：EGL 一律自稱 NVIDIA，有 Intel 內顯時不可信
+// 全域開了 PRIME offload：EGL 一律自稱 NVIDIA，有別家的顯示卡時不可信
 TEST(CompositorGpu, PrimeOffloadHidesTheRealGpu) {
   EXPECT_FALSE(cuda_can_import("NVIDIA", "1", true));
   EXPECT_TRUE(cuda_can_import("NVIDIA", "0", true));
