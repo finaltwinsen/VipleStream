@@ -5212,11 +5212,11 @@ namespace video {
           result->flat_mv_enc_h = config.height;
         }
         // §FLAT-FRUC-SRV-IGPU：內顯單獨跑時 1080p 每張約 4 ms（2.1.109 起），但遊戲把它吃滿時會排隊、也會拖慢遊戲，
-        // 開場直接把格子加粗一級（16→32、32→64 px），先降低負擔；真的還超支由 estimator 再加粗或停用。
-        // 獨顯（或判定不了）走原本的 16／32 px 規則，行為不變。
+        // 所以內顯與大桌面先縮一半再估（§FLAT-MV-HALF），格子用 32 px；真的還超支由 estimator 再加粗或停用。
+        // 其餘走原本的 16／32 px 規則。要不要縮由 estimator 看實際拿到的畫面與顯示卡決定，這裡只先給格子大小。
         const bool igpu = disp.is_integrated_gpu();
         result->flat_mv_gpu_integrated = igpu;
-        result->flat_mv_cell_log2 = flat_fruc_gpu::initial_cell_log2(igpu, config.bitrate);
+        result->flat_mv_cell_log2 = flat_fruc_gpu::initial_cell_log2(flat_fruc_gpu::half_input(igpu, disp.width, disp.height), config.bitrate);
         result->flat_mv_fps = fruc_srv_auto::session_fps(config.framerate, config.framerateX100);
         result->flat_mv_open_fps = config.flatFrucOpenFps;
         // 診斷用（模擬慢主機）：只在 sunshine.conf 明確設定時生效，正式預設 0。

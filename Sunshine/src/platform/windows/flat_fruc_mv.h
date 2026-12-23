@@ -17,6 +17,7 @@
 
 #include <d3d11.h>
 
+#include "src/flat_fruc_gpu_policy.h"
 #include "src/flat_mv_layout.h"
 #include "src/fruc_srv_auto_off.h"
 
@@ -102,8 +103,12 @@ namespace platf::dxgi {
     ID3D11Buffer *cb_ = nullptr;
     ID3D11SamplerState *samp_ = nullptr;  // §FLAT-MV-GATHER：GatherRed 用的點取樣＋CLAMP 取樣器
 
-    level_t lv_[4];  // L1（1/2）、L2（1/4）、L3（1/8）、L4（1/16）
-    // 向量（全解析度像素）：[0]＝L4（1/16 網格）、[1]～[3]＝L3／L2／L1（1/8 網格）、[4]＝次像素
+    level_t lv_[4];  // L1（1/2）、L2（1/4）、L3（1/8）、L4（1/16）；§FLAT-MV-HALF 時都是縮過那張的比例
+    // §FLAT-MV-HALF：縮一半的亮度圖（只有這一張用得到，不留上一張）。沒縮時不建
+    ID3D11Texture2D *half_tex_ = nullptr;
+    ID3D11ShaderResourceView *half_srv_ = nullptr;
+    ID3D11UnorderedAccessView *half_uav_ = nullptr;
+    // 向量（估計器那張圖的像素；half_ 時一格＝原始畫面兩個像素，量化時換回來）：[0]＝L4（1/16 網格）、[1]～[3]＝L3／L2／L1（1/8 網格）、[4]＝次像素
     ID3D11Texture2D *vec_tex_[5] = {};
     ID3D11ShaderResourceView *vec_srv_[5] = {};
     ID3D11UnorderedAccessView *vec_uav_[5] = {};
@@ -127,9 +132,11 @@ namespace platf::dxgi {
     int cell_log2_ = 4;
     // §FLAT-FRUC-SRV-IGPU：內顯時成本超支先加粗格子，最粗（64 px）仍超支才自動停用。
     bool gpu_integrated_ = false;
+    bool half_ = false;  ///< §FLAT-MV-HALF：先縮一半再估（內顯，或畫面比 2560×1440 大）
+    flat_fruc_gpu::est_plan_t est_ {};
     int src_w_ = 0;
     int src_h_ = 0;
-    int g8w_ = 0;  // 1/8 網格
+    int g8w_ = 0;  // 1/8 網格（half_ 時是縮過那張的 1/8）
     int g8h_ = 0;
     int g16w_ = 0;  // 1/16 網格（L4 窮舉）
     int g16h_ = 0;

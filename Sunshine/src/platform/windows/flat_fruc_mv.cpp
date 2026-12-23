@@ -95,6 +95,9 @@ namespace platf::dxgi {
       }
       l.w = l.h = 0;
     }
+    rel(half_uav_);
+    rel(half_srv_);
+    rel(half_tex_);
     for (int i = 0; i < 5; ++i) {
       rel(vec_uav_[i]);
       rel(vec_srv_[i]);
@@ -201,8 +204,16 @@ namespace platf::dxgi {
     if (src_w < 64 || src_h < 64) {
       return false;
     }
-    int w = src_w / 2;
-    int h = src_h / 2;
+    // §FLAT-MV-HALF：各層與網格都從估計器吃的那張算起；輸出格數、標頭與向量單位照原始畫面，不變
+    half_ = flat_fruc_gpu::half_input(gpu_integrated_, src_w, src_h);
+    cell_log2_ = flat_fruc_gpu::cell_for_input(half_, cell_log2_);
+    est_ = flat_fruc_gpu::plan_estimate(half_, src_w, src_h, cell_log2_);
+    if (half_ && !make_tex(dev_, est_.w, est_.h, DXGI_FORMAT_R16_FLOAT, true, true, &half_tex_, &half_srv_, &half_uav_)) {
+      release_sized();
+      return false;
+    }
+    int w = est_.w / 2;
+    int h = est_.h / 2;
     for (auto &l : lv_) {
       l.w = std::max(1, w);
       l.h = std::max(1, h);
@@ -215,13 +226,12 @@ namespace platf::dxgi {
       w = (w + 1) / 2;
       h = (h + 1) / 2;
     }
-    g8w_ = (src_w + 7) / 8;
-    g8h_ = (src_h + 7) / 8;
-    const int cell = 1 << cell_log2_;
-    gw_ = (src_w + cell - 1) / cell;
-    gh_ = (src_h + cell - 1) / cell;
-    g16w_ = (src_w + 15) / 16;
-    g16h_ = (src_h + 15) / 16;
+    g8w_ = est_.g8w;
+    g8h_ = est_.g8h;
+    gw_ = est_.gw;
+    gh_ = est_.gh;
+    g16w_ = est_.g16w;
+    g16h_ = est_.g16h;
     for (int i = 0; i < 5; ++i) {
       if (!make_tex(dev_, i == 0 ? g16w_ : g8w_, i == 0 ? g16h_ : g8h_, DXGI_FORMAT_R32G32_FLOAT, true, true, &vec_tex_[i], &vec_srv_[i], &vec_uav_[i])) {
         release_sized();
@@ -257,7 +267,8 @@ namespace platf::dxgi {
     have_prev_ = 0;
     update_layout();
     BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion field "sv << src_w << 'x' << src_h << " -> grid "sv << gw_ << 'x' << gh_
-                    << " (cell "sv << cell << " px, search 1/8 grid "sv << g8w_ << 'x' << g8h_ << ')';
+                    << " (cell "sv << (1 << cell_log2_) << " px, search 1/8 grid "sv << g8w_ << 'x' << g8h_
+                    << (half_ ? ", from a half-size picture)"sv : ")"sv);
     return true;
   }
 
@@ -285,7 +296,7 @@ namespace platf::dxgi {
       cb.R3 = 8;
       cb.level = level;
       cb.lam = 0.0015f;
-      cb.step = 1.0f;
+      cb.step = est_.step;
       cb.linearIn = linear_in ? 1u : 0u;
       cb.flags = flags;
       std::memcpy(m.pData, &cb, sizeof(cb));
@@ -317,14 +328,22 @@ namespace platf::dxgi {
       ctx_->End(ts_begin_[slot]);
     }
 
-    // 亮度金字塔（這一張）
-    if (!set_cb(lv_[0].w, lv_[0].h, 0, 0, 0)) {
+    // 亮度金字塔（這一張）。cs_luma 本身就把擷取畫面縮一半；half_ 時那張當成估計器的原圖，再縮一次才是 L1
+    const int luma_w = half_ ? est_.w : lv_[0].w;
+    const int luma_h = half_ ? est_.h : lv_[0].h;
+    if (!set_cb(luma_w, luma_h, 0, 0, 0)) {
       return;
     }
     {
       ID3D11ShaderResourceView *s[] = {capture_srv};
+      ID3D11UnorderedAccessView *u[] = {half_ ? half_uav_ : lv_[0].uav[c]};
+      dispatch(cs_luma_, s, 1, u, 1, groups(luma_w), groups(luma_h));
+    }
+    if (half_) {
+      set_cb(lv_[0].w, lv_[0].h, 0, 0, 0);
+      ID3D11ShaderResourceView *s[] = {half_srv_};
       ID3D11UnorderedAccessView *u[] = {lv_[0].uav[c]};
-      dispatch(cs_luma_, s, 1, u, 1, groups(lv_[0].w), groups(lv_[0].h));
+      dispatch(cs_down_, s, 1, u, 1, groups(lv_[0].w), groups(lv_[0].h));
     }
     for (int l = 1; l < 4; ++l) {
       set_cb(lv_[l].w, lv_[l].h, 0, 0, 0);
@@ -368,7 +387,7 @@ namespace platf::dxgi {
         dispatch(cs_final_, s, 3, u, 1, groups(g8w_), groups(g8h_));
       }
       // 中位數＋併格＋鄰格重評分＋量化。t0／t1 是 L1 亮度，重評分要讀。
-      set_cb(g8w_, g8h_, gw_, gh_, 1 << (cell_log2_ - 3));
+      set_cb(g8w_, g8h_, gw_, gh_, est_.pack_k);
       {
         ID3D11ShaderResourceView *s[] = {lv_[0].srv[c], lv_[0].srv[p], vec_srv_[4]};
         ID3D11UnorderedAccessView *u[] = {q_uav_};

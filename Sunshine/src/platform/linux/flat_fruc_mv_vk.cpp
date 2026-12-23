@@ -12,6 +12,7 @@
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "src/config.h"
+#include "src/flat_fruc_gpu_policy.h"
 #include "src/flat_mv_layout.h"
 #include "src/flat_mv_session_policy.h"
 #include "src/flat_mv_wire.h"
@@ -1017,6 +1018,7 @@ namespace platf::flat_mv_vk {
       VkDescriptorSet refine_sets[3] = {};
 
       img_res_t lv[4][2];
+      img_res_t half_luma;  // §FLAT-MV-HALF：縮一半的亮度圖（只有這一張用得到，不留上一張）。沒縮時不建
       img_res_t vec[5];
       img_res_t cost;
       img_res_t quant;
@@ -1042,7 +1044,9 @@ namespace platf::flat_mv_vk {
       int enc_w = 0, enc_h = 0;
       flat_mv_layout::layout_t layout {};
       int src_w = 0, src_h = 0;
-      int g8w = 0, g8h = 0, g16w = 0, g16h = 0, gw = 0, gh = 0;
+      bool half = false;  // §FLAT-MV-HALF：先縮一半再估（內顯，或畫面比 2560×1440 大）
+      flat_fruc_gpu::est_plan_t est {};
+      int g8w = 0, g8h = 0, g16w = 0, g16h = 0, gw = 0, gh = 0;  // half 時 g8／g16 是縮過那張的 1/8、1/16
       int cur = 0;
       int have_prev = 0;
       bool fresh = false;
@@ -1183,6 +1187,7 @@ namespace platf::flat_mv_vk {
             destroy_img(gpu.dev, level[0]);
             destroy_img(gpu.dev, level[1]);
           }
+          destroy_img(gpu.dev, half_luma);
           for (auto &v : vec) destroy_img(gpu.dev, v);
           destroy_img(gpu.dev, cost);
           destroy_img(gpu.dev, quant);
@@ -1641,6 +1646,7 @@ namespace platf::flat_mv_vk {
           destroy_img(gpu.dev, level[0]);
           destroy_img(gpu.dev, level[1]);
         }
+        destroy_img(gpu.dev, half_luma);
         for (auto &v : vec) destroy_img(gpu.dev, v);
         destroy_img(gpu.dev, cost);
         destroy_img(gpu.dev, quant);
@@ -1664,8 +1670,17 @@ namespace platf::flat_mv_vk {
           return false;
         }
         vk_fail_t why;  // §FLAT-MV-SESSION：下面每一個建不起來都記下哪一步、VkResult
-        int lw = want_w / 2;
-        int lh = want_h / 2;
+        // §FLAT-MV-HALF：各層與網格都從估計器吃的那張算起；輸出格數、標頭與向量單位照原始畫面，不變
+        half = flat_fruc_gpu::half_input(gpu.integrated, want_w, want_h);
+        cell_log2 = flat_fruc_gpu::cell_for_input(half, cell_log2);
+        est = flat_fruc_gpu::plan_estimate(half, want_w, want_h, cell_log2);
+        if (half && !make_image(gpu, half_luma, est.w, est.h, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &why)) {
+          note_fail(fail_kind_e::device, "half-image", why.at, why.rc);
+          release_sized();
+          return false;
+        }
+        int lw = est.w / 2;
+        int lh = est.h / 2;
         int level_i = 0;
         for (auto &level : lv) {
           const int ww = std::max(1, lw);
@@ -1683,13 +1698,12 @@ namespace platf::flat_mv_vk {
           lw = (lw + 1) / 2;
           lh = (lh + 1) / 2;
         }
-        g8w = (want_w + 7) / 8;
-        g8h = (want_h + 7) / 8;
-        g16w = (want_w + 15) / 16;
-        g16h = (want_h + 15) / 16;
-        const int cell = 1 << cell_log2;
-        gw = (want_w + cell - 1) / cell;
-        gh = (want_h + cell - 1) / cell;
+        g8w = est.g8w;
+        g8h = est.g8h;
+        g16w = est.g16w;
+        g16h = est.g16h;
+        gw = est.gw;
+        gh = est.gh;
         for (int i = 0; i < 5; ++i) {
           const int vw = i == 0 ? g16w : g8w;
           const int vh = i == 0 ? g16h : g8h;
@@ -1717,7 +1731,8 @@ namespace platf::flat_mv_vk {
         images_undefined = true;
         update_layout();
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server motion field "sv << src_w << 'x' << src_h << " -> grid "sv << gw << 'x' << gh
-                        << " (cell "sv << cell << " px, search 1/16 grid "sv << g16w << 'x' << g16h << ", path="sv << path
+                        << " (cell "sv << (1 << cell_log2) << " px, search 1/16 grid "sv << g16w << 'x' << g16h
+                        << (half ? ", from a half-size picture"sv : ""sv) << ", path="sv << path
                         << ", readback="sv << (q_buf.cached && cost_buf.cached ? "cached"sv : "uncached"sv) << ')';
         return true;
       }
@@ -1753,7 +1768,7 @@ namespace platf::flat_mv_vk {
         pc.r3 = 8;
         pc.level = level;
         pc.lam = 0.0015f;
-        pc.step = 1.f;
+        pc.step = est.step;
         pc.linear_in = static_cast<uint32_t>(linear_in);
         pc.flags = flags;
         pc.origin_x = origin_x;
@@ -1787,6 +1802,9 @@ namespace platf::flat_mv_vk {
           for (auto &level : lv) {
             all.push_back(level[0].image);
             all.push_back(level[1].image);
+          }
+          if (half) {
+            all.push_back(half_luma.image);
           }
           for (auto &v : vec) all.push_back(v.image);
           all.push_back(cost.image);
@@ -1843,13 +1861,23 @@ namespace platf::flat_mv_vk {
           vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, query, 0);
         }
 
-        const int l0w = level_w[0];
-        const int l0h = level_h[0];
+        // luma 本身就把擷取畫面縮一半；half 時那張當成估計器的原圖，再縮一次才是 L1
+        const img_res_t &luma_out = half ? half_luma : lv[0][c];
+        const int luma_w = half ? est.w : level_w[0];
+        const int luma_h = half ? est.h : level_h[0];
         write_desc(luma.set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, cap_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        write_desc(luma.set, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lv[0][c].view, VK_IMAGE_LAYOUT_GENERAL);
-        push(luma, l0w, l0h, 0, 0, 0, 0);
-        bind_dispatch(luma, luma.set, groups_of(l0w), groups_of(l0h));
-        barrier_images({lv[0][c].image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        write_desc(luma.set, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, luma_out.view, VK_IMAGE_LAYOUT_GENERAL);
+        push(luma, luma_w, luma_h, 0, 0, 0, 0);
+        bind_dispatch(luma, luma.set, groups_of(luma_w), groups_of(luma_h));
+        barrier_images({luma_out.image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        if (half) {
+          // down.set 是建管線時附的那一組，其他層用 down_sets
+          write_desc(down.set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, half_luma.view, VK_IMAGE_LAYOUT_GENERAL);
+          write_desc(down.set, 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, lv[0][c].view, VK_IMAGE_LAYOUT_GENERAL);
+          push(down, level_w[0], level_h[0], 0, 0, 0, 0);
+          bind_dispatch(down, down.set, groups_of(level_w[0]), groups_of(level_h[0]));
+          barrier_images({lv[0][c].image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        }
 
         for (int level = 1; level < 4; ++level) {
           const int dw = level_w[level];
@@ -1896,7 +1924,7 @@ namespace platf::flat_mv_vk {
           write_desc(pack.set, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[0][p].view, VK_IMAGE_LAYOUT_GENERAL);
           write_desc(pack.set, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, vec[4].view, VK_IMAGE_LAYOUT_GENERAL);
           write_desc(pack.set, 3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, quant.view, VK_IMAGE_LAYOUT_GENERAL);
-          push(pack, g8w, g8h, gw, gh, 1 << (cell_log2 - 3), 0);
+          push(pack, g8w, g8h, gw, gh, est.pack_k, 0);
           bind_dispatch(pack, pack.set, groups_of(gw), groups_of(gh));
 
           barrier_images({quant.image, cost.image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
