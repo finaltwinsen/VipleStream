@@ -218,12 +218,15 @@ export class Keys {
   }
 }
 
+const MOVE_GAP_MS = 4; // 滑鼠移動最密多久送一則；1000 Hz 的滑鼠也只送這麼多
+
 export class SurfaceInput {
   /**
    * @param {HTMLElement} el 接收觸控與滑鼠的元素
    * @param {{send: (b: ArrayBuffer, move?: boolean) => void, video: () => {w: number, h: number, fill: boolean},
    *          mode: () => string, onActivity?: () => void, blocked: () => boolean, wantLock?: () => string, full?: () => boolean,
-   *          note?: (s: string) => void, onLock?: () => void, shortcut?: (e: KeyboardEvent) => boolean}} o
+   *          note?: (s: string) => void, onLock?: () => void, shortcut?: (e: KeyboardEvent) => boolean, gap?: () => number}} o
+   *          gap：滑鼠移動最密隔幾毫秒送一則，見 #raw()
    *          onLock：鎖住、放開，或使用者用快速鍵換過
    *          wantLock：點畫面時要不要把滑鼠鎖住，見 lockReason()
    */
@@ -236,7 +239,10 @@ export class SurfaceInput {
     this.touches = new Map(); // pointerId → {id, x, y, p}
     this.moved = new Set();
     this.raf = 0;
-    this.mouse = null;
+    this.soon = 0; // 等著送滑鼠移動的計時器
+    this.sentAt = -1e9; // 上一則滑鼠移動
+    this.rawSeen = false; // 這一段移動已經在 pointerrawupdate 處理過
+    this.mouse = null; // {clientX, clientY}
     this.buttons = new Set();
     this.rel = { x: 0, y: 0 };
     this.wheel = { x: 0, y: 0 };
@@ -259,6 +265,7 @@ export class SurfaceInput {
     const on = (t, n, f, opt) => t.addEventListener(n, f, { signal: s, ...opt });
     on(el, 'pointerdown', (e) => this.#down(e));
     on(el, 'pointermove', (e) => this.#move(e));
+    on(el, 'pointerrawupdate', (e) => this.#raw(e)); // 有的瀏覽器沒有，也只在 HTTPS 頁面有
     on(el, 'pointerup', (e) => this.#up(e, false));
     on(el, 'pointercancel', (e) => this.#up(e, true));
     on(el, 'contextmenu', (e) => e.preventDefault());
@@ -368,6 +375,8 @@ export class SurfaceInput {
   }
 
   releaseAll() {
+    clearTimeout(this.soon);
+    this.soon = 0;
     this.touches.clear();
     this.moved.clear();
     this.buttons.clear();
@@ -425,7 +434,8 @@ export class SurfaceInput {
 
   #move(e) {
     if (e.pointerType === 'mouse') {
-      this.follow(e);
+      if (!this.rawSeen) this.follow(e);
+      this.rawSeen = false;
       this.#mouseButtons(e);
       return;
     }
@@ -445,13 +455,30 @@ export class SurfaceInput {
 
   /** 滑鼠移到哪裡。畫面上蓋著的按鈕也會轉過來，游標經過時主機那邊才不會停住 */
   follow(e) {
+    this.#track(e);
+    this.#schedule();
+  }
+
+  #track(e) {
     if (this.locked) {
       this.rel.x += e.movementX;
       this.rel.y += e.movementY;
     } else {
-      this.mouse = this.#norm(e);
+      this.mouse = { clientX: e.clientX, clientY: e.clientY }; // 送的時候才換算，這裡一秒可能來一千次
     }
-    this.#schedule();
+  }
+
+  /**
+   * §REVIEW-1224 P10-3：pointermove 要等到下一次螢幕更新才給（60 Hz 連排隊平均晚 11 ms），這個是滑鼠一動就給。先到先送，之後一小段
+   * 時間內的併成一則。同一段移動之後還會有 pointermove，那時只看按鍵。沒有這個事件、或它沒有帶位移的瀏覽器照舊用 pointermove。
+   */
+  #raw(e) {
+    if (e.pointerType !== 'mouse' || (this.locked && !e.movementX && !e.movementY)) return;
+    this.rawSeen = true;
+    this.#track(e);
+    const wait = this.sentAt + (this.o.gap?.() ?? MOVE_GAP_MS) - performance.now();
+    if (wait <= 0) this.#flush();
+    else this.soon ||= setTimeout(() => this.#flush(), wait);
   }
 
   #up(e, cancelled) {
@@ -477,7 +504,8 @@ export class SurfaceInput {
 
   #flush() {
     cancelAnimationFrame(this.raf);
-    this.raf = 0;
+    clearTimeout(this.soon);
+    this.raf = this.soon = 0;
     // 觸控的移動與放開走同一條保序的通道：晚到的移動會讓主機以為手指又按下去
     for (const t of this.moved) this.send(packTouch(TOUCH.MOVE, t.id, t.x, t.y, t.p));
     this.moved.clear();
@@ -487,8 +515,13 @@ export class SurfaceInput {
       this.rel.x -= dx;
       this.rel.y -= dy;
       this.send(packMoveRel(dx, dy), true);
+      this.sentAt = performance.now();
     }
-    if (this.mouse) this.send(packMoveAbs(this.mouse.x, this.mouse.y), true);
+    if (this.mouse) {
+      const n = this.#norm(this.mouse);
+      this.send(packMoveAbs(n.x, n.y), true);
+      this.sentAt = performance.now();
+    }
     this.mouse = null;
   }
 

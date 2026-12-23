@@ -359,6 +359,7 @@ class StreamView {
       send: (b, mv) => this.gate.send(b, mv),
       video: () => ({ w: this.vw, h: this.vh, fill: settings.fill }),
       mode: () => settings.touch,
+      gap: () => (this.session.rtc.connected ? 4 : 8), // 經過入口時每一則都是一個 TCP 封包，疏一點
       onActivity: () => {
         this.session.audio.resume();
         this.setTools(false);

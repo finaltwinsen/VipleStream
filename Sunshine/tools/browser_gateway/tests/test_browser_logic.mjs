@@ -352,6 +352,90 @@ await test('切到背景與回來都放開；用點擊回到視窗的那一下�
   assert.equal(sent.length, n);
 });
 
+// ── 滑鼠移動（§REVIEW-1224 P10-3） ──
+await test('滑鼠一動就送，之後最密 4 ms 併成一則，位移不多不少', async () => {
+  const { sent, el, gate, input } = surface();
+  gate.set(true);
+  sent.length = 0;
+  const at = [];
+  const send = input.send;
+  input.send = (b, mv) => {
+    at.push(now);
+    send(b, mv);
+  };
+  let frames = 0; // 只有舊的做法才等下一次螢幕更新
+  const old = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => ++frames;
+  document.pointerLockElement = el;
+  const began = now;
+  let x = 0;
+  for (let i = 0; i < 40; i++) { // 1000 Hz 的滑鼠
+    const dx = (i % 5) - 1;
+    x += dx;
+    el.fire('pointerrawupdate', { pointerType: 'mouse', movementX: dx, movementY: 1 });
+    if (i % 16 === 15) el.fire('pointermove', { pointerType: 'mouse', button: -1, buttons: 0, movementX: 16, movementY: 16 }); // 同一段位移，不可以再算一次
+    await pass(1);
+  }
+  await pass(20);
+  const moves = sent.map((b) => new DataView(b));
+  assert.equal(moves.reduce((n, d) => n + d.getInt16(1, true), 0), x);
+  assert.equal(moves.reduce((n, d) => n + d.getInt16(3, true), 0), 40);
+  assert.equal(at[0], began);
+  assert.ok(at.slice(1).every((t, i) => t - at[i] >= 4), at.join());
+  assert.ok(at.length >= 9 && at.length <= 12, String(at.length));
+  assert.equal(frames, 0);
+  // 移動之後馬上點：先送完再送按鍵
+  sent.length = 0;
+  el.fire('pointerrawupdate', { pointerType: 'mouse', movementX: 3, movementY: 0 });
+  el.fire('pointerrawupdate', { pointerType: 'mouse', movementX: 4, movementY: 0 });
+  press(el, 'pointerdown', 1);
+  assert.deepEqual(kinds(sent), [0x10, 0x10, 0x12]);
+  assert.equal(new DataView(sent[1]).getInt16(1, true), 4);
+  // 全部放開之後，還在等的那一段不可以再送
+  await pass(20);
+  el.fire('pointerrawupdate', { pointerType: 'mouse', movementX: 1, movementY: 0 });
+  el.fire('pointerrawupdate', { pointerType: 'mouse', movementX: 1, movementY: 0 });
+  input.releaseAll();
+  sent.length = 0;
+  await pass(20);
+  assert.equal(sent.length, 0);
+  globalThis.requestAnimationFrame = old;
+});
+
+await test('沒有鎖住滑鼠時送最後的位置', async () => {
+  const { sent, el, gate } = surface();
+  gate.set(true);
+  sent.length = 0;
+  el.fire('pointerrawupdate', { pointerType: 'mouse', clientX: 10, clientY: 20 });
+  el.fire('pointerrawupdate', { pointerType: 'mouse', clientX: 30, clientY: 20 });
+  el.fire('pointerrawupdate', { pointerType: 'mouse', clientX: 50, clientY: 20 });
+  el.fire('pointerrawupdate', { pointerType: 'touch', clientX: 90, clientY: 90 });
+  await pass(20);
+  assert.deepEqual(sent.map((b) => new DataView(b).getUint16(1, true)), [0.1, 0.5].map((v) => Math.round(v * 65535)));
+});
+
+await test('瀏覽器沒有 pointerrawupdate，或給的沒有位移：照舊用 pointermove', () => {
+  const { sent, el, gate } = surface();
+  gate.set(true);
+  sent.length = 0;
+  let frame = null;
+  const old = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (f) => ((frame = f), 1);
+  document.pointerLockElement = el;
+  const move = (n, dx) => el.fire(n, { pointerType: 'mouse', button: -1, buttons: 0, movementX: dx, movementY: 0 });
+  for (const raw of [false, true]) {
+    sent.length = 0;
+    for (const dx of [2, 3]) {
+      if (raw) move('pointerrawupdate', 0);
+      move('pointermove', dx);
+    }
+    assert.equal(sent.length, 0); // 等下一次螢幕更新
+    frame();
+    assert.deepEqual(sent.map((b) => new DataView(b).getInt16(1, true)), [5]);
+  }
+  globalThis.requestAnimationFrame = old;
+});
+
 await test('手把：恢復時還按著的不算，放開再按才送，搖桿照送', () => {
   const button = (on) => ({ pressed: on, value: on ? 1 : 0 });
   const pad = { index: 0, id: 'xbox', mapping: 'standard', connected: true, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => button(false)) };
