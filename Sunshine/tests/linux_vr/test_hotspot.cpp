@@ -32,6 +32,17 @@ namespace {
   }
 }  // namespace
 
+// §REVIEW-1224 S4-6：log 不寫連線名稱，原因要留著
+TEST(Hotspot, ErrorTextHidesTheConnectionName) {
+  EXPECT_EQ(mask_connection_name("Connection 'Home' is not available on device wlan0 because device is not available"),
+            "Connection '<connection>' is not available on device wlan0 because device is not available");
+  EXPECT_EQ(mask_connection_name("GDBus.Error:org.x: Connection 'Bob's WiFi' is not available on device wlan0 because y"),
+            "GDBus.Error:org.x: Connection '<connection>' is not available on device wlan0 because y");
+  EXPECT_EQ(mask_connection_name("Connection 'Home"), "Connection '<connection>");
+  EXPECT_EQ(mask_connection_name("Not authorized to control networking."), "Not authorized to control networking.");
+  EXPECT_EQ(mask_connection_name(""), "");
+}
+
 TEST(Hotspot, PickNeverTouchesConnectedInterfaces) {
   // 家用 Wi-Fi 連著、有線連著、沒有別張：不挑（不可以把使用者上網的那張拉去連熱點）
   std::vector<nm_device_t> devs {ethernet("eno1"), wifi("wlan0", kNmDevStateActivated)};

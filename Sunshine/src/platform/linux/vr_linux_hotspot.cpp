@@ -131,7 +131,8 @@ namespace platf {
                               name.find("UnknownConnection") != std::string::npos;
         g_free(remote);
       }
-      out->message = err->message ? err->message : "?";
+      // §REVIEW-1224 S4-6：錯誤文字會帶連線設定的名稱（通常就是 Wi-Fi 名稱），log 不寫
+      out->message = err->message ? lh::mask_connection_name(err->message) : "?";
     }
 
     /// 同步呼叫。params 是浮動參照（呼叫後由 GDBus 接手）。回傳要 g_variant_unref；失敗回 nullptr

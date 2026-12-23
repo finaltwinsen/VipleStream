@@ -33,6 +33,20 @@ namespace platf::linux_hotspot {
   constexpr std::uint16_t kValveVid = 0x28DE;
   constexpr std::uint16_t kValvePid = 0x2432;
 
+  /**
+   * @brief §REVIEW-1224 S4-6：把 NetworkManager 錯誤文字裡的連線名稱換成 `<connection>`，其餘（含「because …」的原因）留著。
+   *
+   * 從第一個單引號換到最後一個單引號：名稱本身可以有單引號。只有一個單引號（被截斷）時換到結尾。
+   */
+  inline std::string mask_connection_name(const std::string &message) {
+    const auto open = message.find('\'');
+    if (open == std::string::npos) {
+      return message;
+    }
+    const auto close = message.rfind('\'');
+    return message.substr(0, open + 1) + "<connection>" + (close > open ? message.substr(close) : std::string {});
+  }
+
   /// 暫時連線設定的名稱（connection.id）。殘留清除只刪這個名稱、而且 UUID 對得上標記檔的那一筆。
   constexpr const char *kConnId = "VipleStream-Headset-Hotspot";
 
