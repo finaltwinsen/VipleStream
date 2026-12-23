@@ -853,6 +853,9 @@ int main(int argc, char *argv[]) {
     return lifetime::desired_exit_code;
   }
 
+  // §REVIEW-1224 P11-10：不修——服務啟動要等這次完整探測做完才開始監聽（Windows 約 1.5 秒以上）。把 2D 的探測結果存檔、啟動時
+  // 先套用再背景複驗可以更快，但在複驗完之前 /serverinfo 回的編碼能力可能是錯的，/launch 也得等它；一次開機只省這一回，
+  // 不值得。P11-1 讓探測少建幾次顯示卡裝置，已經縮短一段。
   const int probe_rc = video::probe_encoders();
   if (bail_if_stopping("encoder-probe"sv)) {
     return lifetime::desired_exit_code;
