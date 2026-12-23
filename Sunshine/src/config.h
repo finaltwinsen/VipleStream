@@ -79,7 +79,7 @@ namespace config {
       std::string preset;  ///< FFmpeg *_nvenc 的 preset 名稱「p1」～「p7」（數字值在 FFmpeg 9 改過，不可用數字）
       int multipass;
       int h264_coder;
-      int aq;
+      std::optional<int> spatial_aq;  ///< FFmpeg *_nvenc 的 spatial-aq；沒有值＝不送這個選項（nvenc/nvenc_ffmpeg_opts.h）
       int vbv_percentage_increase;
     } nv_legacy;
 

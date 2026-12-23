@@ -45,6 +45,7 @@ extern "C" {
 #include "logging.h"
 #include "src/utf_utils.h"
 #include "nvenc/nvenc_base.h"
+#include "nvenc/nvenc_ffmpeg_opts.h"
 #include "platform/common.h"
 #include "probe_resume_gate.h"
 #include "sync.h"
@@ -923,7 +924,7 @@ namespace video {
         {"tune"s, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY},
         {"rc"s, NV_ENC_PARAMS_RC_CBR},
         {"multipass"s, &config::video.nv_legacy.multipass},
-        {"aq"s, &config::video.nv_legacy.aq},
+        {std::string {nvenc::ffmpeg::k_spatial_aq_option}, &config::video.nv_legacy.spatial_aq},
       },
       {},  // SDR-specific options
       {},  // HDR-specific options
@@ -944,7 +945,7 @@ namespace video {
         {"tune"s, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY},
         {"rc"s, NV_ENC_PARAMS_RC_CBR},
         {"multipass"s, &config::video.nv_legacy.multipass},
-        {"aq"s, &config::video.nv_legacy.aq},
+        {std::string {nvenc::ffmpeg::k_spatial_aq_option}, &config::video.nv_legacy.spatial_aq},
       },
       {
         // SDR-specific options
@@ -971,7 +972,7 @@ namespace video {
         {"rc"s, NV_ENC_PARAMS_RC_CBR},
         {"coder"s, &config::video.nv_legacy.h264_coder},
         {"multipass"s, &config::video.nv_legacy.multipass},
-        {"aq"s, &config::video.nv_legacy.aq},
+        {std::string {nvenc::ffmpeg::k_spatial_aq_option}, &config::video.nv_legacy.spatial_aq},
       },
       {
         // SDR-specific options
