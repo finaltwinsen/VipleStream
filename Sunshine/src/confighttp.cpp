@@ -1174,6 +1174,20 @@ namespace confighttp {
   }
 
   /**
+   * @brief 裝置停用或取消配對之後，中斷它正在進行的串流（連同身分不明、可能就是它的場次）；遊戲是它開的、而且沒有
+   * 別人在串流時一併結束。要在改完配對清單之後呼叫：還在開場的場次由 rtsp 啟動前的檢查擋下。
+   * @param uuid 裝置的 uuid。
+   * @param why 寫進 log 的原因。
+   */
+  static void end_client_sessions(const std::string &uuid, const char *why) {
+    rtsp_stream::terminate_sessions_for_client(uuid, why, true);
+
+    if (rtsp_stream::session_count() == 0 && proc::proc.running() > 0 && proc::proc.running_owner_uuid() == uuid) {
+      proc::proc.terminate();
+    }
+  }
+
+  /**
    * @brief Enable or disable a client.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1231,11 +1245,7 @@ namespace confighttp {
       // §REVIEW-1204 U081#1：只在「由啟用變成停用」時、只中斷這一台（加上身分不明、可能就是它的場次）。原本每次都切斷所有人的
       // 串流，還把正在跑或暫停中的遊戲關掉；遊戲是這一台開的才結束。
       if (was_enabled.value_or(false) && !enabled && changed != nvhttp::client_change_e::not_found) {
-        rtsp_stream::terminate_sessions_for_client(uuid, "client disabled", true);
-
-        if (rtsp_stream::session_count() == 0 && proc::proc.running() > 0 && proc::proc.running_owner_uuid() == uuid) {
-          proc::proc.terminate();
-        }
+        end_client_sessions(uuid, "client disabled");
       }
 
       send_response(response, output_tree);
@@ -1331,8 +1341,12 @@ namespace confighttp {
       const auto changed = nvhttp::unpair_client(uuid);
       output_tree["status"] = changed == nvhttp::client_change_e::saved;
 
-      if (changed != nvhttp::client_change_e::not_found && nvhttp::get_all_clients().empty()) {
-        proc::proc.terminate();
+      if (changed != nvhttp::client_change_e::not_found) {
+        // §REVIEW-1224 S2-1：原本只有移除最後一台時才會結束，現在和停用一樣中斷這一台正在進行的串流
+        end_client_sessions(uuid, "client unpaired");
+        if (nvhttp::get_all_clients().empty()) {
+          proc::proc.terminate();
+        }
       }
 
       send_response(response, output_tree);

@@ -3124,6 +3124,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - client `[VIPLE-VR-FOVEA] session VISIBLE: centre quads off`／`session is focused again: centre quads on`：§VR-FOVEA-FOCUS（12-07），系統畫面蓋在上面（session 不是 FOCUSED）時不疊注視點那一塊。走出邊界時 SteamVR 顯示的透視**不會**讓 session 離開 FOCUSED，這一行涵蓋不了透視。
 - client `[VIPLE-VR-FOVEA] head track 1s: x <min>..<max> z <min>..<max> r<=<m> m (STAGE)`：§VR-FOVEA-BOUNDS 診斷，注視點開著時每秒一行，頭在 STAGE 的水平範圍。配戴驗測時對頭盔 `~/.local/share/Steam/logs/vrcompositor.txt` 的透視時刻（`[CTrackedCamera] : Depth mesh block queues connection successfull.` 開始、`disconnected successfully.` 結束；`[ChaperoneBubble] Was outside column but now inside` 是回到範圍內 0.1 m）找 SteamVR 實際的觸發位置。
 - host `RTSP ANNOUNCE rejected: <w>x<h>@<fps> (x100=…) bitrate=… kbps`：§REVIEW-1111（2.0.143），串流參數超出範圍。
+- host `[VIPLE-MULTI] §M01-D superseded <N> stale session(s) of uuid=<uuid> before <client disabled|client unpaired> (active before=<n>)`：在網頁停用或取消配對一台裝置，它正在進行的串流跟著結束；別台不受影響。
 - host `[VIPLE-SESSION-STOP] the device is not paired or is disabled now; not starting its session`：開場途中裝置被停用或取消配對，這一場不啟動。同標籤的 `sessions were terminated while this ANNOUNCE was being handled; not starting it` 是開場途中被 /cancel 或接管。
 - host `[VIPLE-STATE] merged <N> repeated record(s) of already listed devices`：載入配對清單時，同一台裝置的重複紀錄（2.1.192 以前重新配對留下的）合成一筆。狀態檔下次存檔才會改寫，在那之前每次啟動都會印。
 - host `[VIPLE-MULTI] dropped a pending launch that was never picked up (id=…)`：/cancel、搶佔時丟掉還沒被控制通道取走的 launch（2.0.135）。
