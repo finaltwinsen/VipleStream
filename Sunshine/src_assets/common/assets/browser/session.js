@@ -25,6 +25,7 @@ export class Session {
     this.told = 0;
     this.on = on;
     this.exclude = [];
+    this.motion = false; // 現在的畫布是不是給補幀用的
     this.app = 0;
     this.held = null; // 等文字送達的輸入，見 text()
     this.fence = 0;
@@ -103,6 +104,7 @@ export class Session {
       this.on.end({ code: 'error', msg: '' });
     };
     const canvas = this.canvas.transferControlToOffscreen();
+    this.motion = start.motion;
     worker.postMessage({ k: 'init', url: wsUrl(), start, canvas, audioPort: port }, port ? [canvas, port] : [canvas]);
     worker.postMessage({ k: 'audioOn', on: this.audio.running });
     log(`start ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs} transport=${start.transport}`);
@@ -121,7 +123,17 @@ export class Session {
     this.rtc.close();
     this.#release();
     this.info.video = null;
-    this.worker.postMessage({ k: 'restart', start });
+    // 畫布一旦用過 2D 就拿不到 WebGL（反過來也是），交給 worker 之後也收不回來：補幀開或關都要換一張新的。
+    // 解析度變了也要重量一次這張顯示卡趕不趕得上，所以有補幀時每次都換
+    let canvas;
+    if (start.motion || this.motion) {
+      const fresh = this.canvas.cloneNode();
+      this.canvas.replaceWith(fresh);
+      this.canvas = fresh;
+      canvas = fresh.transferControlToOffscreen();
+    }
+    this.motion = start.motion;
+    this.worker.postMessage({ k: 'restart', start, canvas }, canvas ? [canvas] : []);
     log(`restart ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs}`);
   }
 

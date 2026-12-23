@@ -74,7 +74,14 @@ export class VideoPipe {
     this.timer = setInterval(() => this.#watch(), 250);
   }
 
+  /** 換設定重新連線時會再叫一次，畫布是新的 */
   attach(canvas, blend) {
+    this.#drop();
+    this.blender?.dispose();
+    this.blender = this.ctx = this.pushed = null;
+    this.motions.clear();
+    this.trials = [];
+    this.size = 0;
     this.canvas = canvas;
     if (blend) {
       this.blender = Blender.on(canvas);
@@ -110,8 +117,13 @@ export class VideoPipe {
     this.reader?.cancel().catch(() => {});
     this.reader = null;
     this.#closeDecoder();
-    for (const e of this.ready.splice(0)) if (!e.mid) e.f.close();
+    this.#drop();
     this.blender?.dispose();
+  }
+
+  /** 還沒畫的全部不要 */
+  #drop() {
+    for (const e of this.ready.splice(0)) if (!e.mid) e.f.close();
   }
 
   /** WebRTC 時向量走另一條，比畫面早到 */

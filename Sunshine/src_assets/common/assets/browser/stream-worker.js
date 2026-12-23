@@ -203,6 +203,7 @@ self.onmessage = (ev) => {
       // 不然閘道會看到同一個裝置同時有兩個場次。
       const url = link.url;
       link.stop({ t: 'stop', quit: false });
+      if (d.canvas) video.attach(d.canvas, !!d.start.motion);
       start = d.start;
       clearTimeout(restartTimer);
       restartTimer = setTimeout(() => openLink(url), 400);

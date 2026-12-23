@@ -242,9 +242,9 @@ class StreamView {
     this.wake = null;
     this.ended = false;
     this.abort = new AbortController();
-    this.canvas = h('canvas', { width: 1280, height: 720 });
-    this.surface = h('div.surface', { tabIndex: -1 }, this.canvas);
-    this.session = new Session(this.canvas, {
+    const canvas = h('canvas', { width: 1280, height: 720 }); // 重新連線時可能換成新的，要用就拿 session.canvas
+    this.surface = h('div.surface', { tabIndex: -1 }, canvas);
+    this.session = new Session(canvas, {
       stage: (s) => this.setStage({ launching: 'stLaunching', connecting: 'stConnecting', streaming: 'stStreaming' }[s]),
       first: () => this.setLive(true),
       link: (s, n) => this.onLink(s, n),
@@ -319,7 +319,7 @@ class StreamView {
     };
     document.title = t('appTitle');
     document.body.classList.add('streaming');
-    this.canvas.classList.toggle('fill', settings.fill);
+    this.session.canvas.classList.toggle('fill', settings.fill);
 
     this.cover = h('div.cover', { role: 'status' });
     this.sound = h('button.sound', { type: 'button', hidden: true, onclick: () => this.session.audio.resume() },
@@ -578,7 +578,7 @@ class StreamView {
     const again = await openSettings({
       streaming: true,
       onLive: () => {
-        this.canvas.classList.toggle('fill', settings.fill);
+        this.session.canvas.classList.toggle('fill', settings.fill);
         this.input.releaseAll();
       },
       onLang: () => this.build(),
