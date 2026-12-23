@@ -31,6 +31,7 @@
 
 // local includes
 #include "src/platform/linux/capture_delay.h"
+#include "src/platform/linux/portal_pace.h"
 #include "cuda.h"
 #include "graphics.h"
 #include "misc.h"
@@ -251,6 +252,7 @@ namespace portal {
     size_t local_stride = 0;
     bool frame_ready = false;
     std::chrono::steady_clock::time_point arrived_at {};  ///< §PORTAL-PACE：手上這張畫面到達的時刻（frame_mutex）
+    portal_pace::arrivals_t arrivals;  ///< §PORTAL-PACE：每一張到達的時刻，算更新週期（frame_mutex）
     // Two distinct memory pools
     std::vector<uint8_t> buffer_a;
     std::vector<uint8_t> buffer_b;
@@ -1046,6 +1048,18 @@ namespace portal {
       stream_data.frame_ready = ready;
     }
 
+    /// §PORTAL-PACE：重新估合成器的更新週期。hz＝已知的更新率（KWin 虛擬螢幕），不知道給 0
+    void reset_arrivals(double hz) {
+      std::scoped_lock lock(stream_data.frame_mutex);
+      stream_data.arrivals.reset(hz);
+    }
+
+    /// §PORTAL-PACE：合成器的更新週期；0＝不知道或到達時刻不規律
+    std::chrono::nanoseconds refresh_period() {
+      std::scoped_lock lock(stream_data.frame_mutex);
+      return stream_data.arrivals.period();
+    }
+
     /// §SRV-CAP-PORTAL：取走 PipeWire 執行緒的計數並歸零（process, buffers, drained, unconsumed）
     std::array<std::uint32_t, 4> take_pw_stats() {
       return {stream_data.st_process.exchange(0, std::memory_order_relaxed), stream_data.st_buffers.exchange(0, std::memory_order_relaxed), stream_data.st_drained.exchange(0, std::memory_order_relaxed), stream_data.st_unconsumed.exchange(0, std::memory_order_relaxed)};
@@ -1438,6 +1452,7 @@ namespace portal {
           d->st_unconsumed.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL：上一張沒被拿走
         }
         d->arrived_at = arrived;
+        d->arrivals.note(arrived);
         d->frame_ready = true;
       }
       // 3. Optimized Path: Software/MemPtr
@@ -1460,6 +1475,7 @@ namespace portal {
             d->st_unconsumed.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL：上一張沒被拿走
           }
           d->arrived_at = arrived;
+          d->arrivals.note(arrived);
           d->frame_ready = true;
           // §REVIEW-1103：這個 buffer 下面就還給 PipeWire 了，不可再留指標；需要的欄位先存起來
           d->current_buffer = nullptr;
@@ -1816,7 +1832,14 @@ namespace portal {
         }
       }
 #endif
-      auto next_frame = std::chrono::steady_clock::now();
+      double known_hz = 0.0;
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+      if (vinfo) {
+        known_hz = vinfo->hz;
+      }
+#endif
+      pipewire.reset_arrivals(known_hz);
+      pacer.reset(std::chrono::steady_clock::now());
 
       pipewire.ensure_stream(mem_type, width, height, framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia);
       sleep_overshoot_logger.reset();
@@ -1851,12 +1874,10 @@ namespace portal {
           }
         }
 
-        // Advance to (or catch up with) next delay interval
-        auto now = std::chrono::steady_clock::now();
-        while (next_frame < now) {
-          next_frame += delay.get();
-        }
-
+        // §REVIEW-1224 P2-1（§PORTAL-PACE）：對準合成器送畫面的時刻取張；對不上整數倍時照原本的計時器。
+        // delay 與更新週期每次重讀，串流中途改幀率（set_client_frame_rate）或螢幕換更新率都跟得上
+        const auto now = std::chrono::steady_clock::now();
+        const auto next_frame = pacer.next(now, delay.get(), pipewire.refresh_period());
         if (next_frame > now) {
           std::this_thread::sleep_until(next_frame);
           sleep_overshoot_logger.first_point(next_frame);
@@ -1868,11 +1889,13 @@ namespace portal {
         std::shared_ptr<platf::img_t> img_out;
         const auto snap_t0 = std::chrono::steady_clock::now();
         const auto status = snapshot(pull_free_image_cb, img_out, 1000ms, *cursor);
-        st_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - snap_t0).count();
+        const auto snap_t1 = std::chrono::steady_clock::now();
+        st_wait_ms += std::chrono::duration<double, std::milli>(snap_t1 - snap_t0).count();
         if (status == platf::capture_e::ok) {
           ++st_captured;
           if (img_out->frame_timestamp) {
-            st_age_ms.push_back(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - *img_out->frame_timestamp).count());
+            pacer.taken(*img_out->frame_timestamp, snap_t1);
+            st_age_ms.push_back(std::chrono::duration<float, std::milli>(snap_t1 - *img_out->frame_timestamp).count());
           }
         } else if (status == platf::capture_e::timeout) {
           ++st_timeouts;
@@ -2090,7 +2113,7 @@ namespace portal {
     /// §SRV-CAP-PORTAL（2026-12-13）：每 10 秒一行，和 video.cpp 的 [VIPLE-CAP] 對得起來。
     /// pwBuffers 是合成器實際送來的張數；captured 是交給編碼器的新畫面（＝[VIPLE-CAP] 的 copied）。
     /// pwBuffers≈captured 而低於目標＝新畫面就這麼多（內容或合成器的節拍）；pwBuffers 高、captured 低＝擷取端漏接。
-    /// ageMs 是畫面到了之後多久才被拿走（§PORTAL-PACE）。
+    /// ageMs 是畫面到了之後多久才被拿走；align 是目前的取張節拍：幾個更新週期取一張，off＝照計時器（§PORTAL-PACE）。
     void log_portal_stats() {
       const auto now = std::chrono::steady_clock::now();
       const auto win = now - st_at;
@@ -2112,7 +2135,8 @@ namespace portal {
                       << " pwDrained="sv << pw[2] << " pwUnconsumed="sv << pw[3] << " captured="sv << st_captured << " redundant="sv << st_redundant
                       << " timeouts="sv << st_timeouts << " waitMsAvg="sv << std::format("{:.2f}", polls ? st_wait_ms / polls : 0.0)
                       << " pwFps="sv << std::format("{:.1f}", pw[1] / secs) << " capFps="sv << std::format("{:.1f}", st_captured / secs)
-                      << " target="sv << framerate << " ageMs avg/p95="sv << std::format("{:.2f}/{:.2f}", age_avg, age_p95);
+                      << " target="sv << framerate << " ageMs avg/p95="sv << std::format("{:.2f}/{:.2f}", age_avg, age_p95)
+                      << " align="sv << (pacer.aligned_n() > 0 ? std::format("{}x{:.3f}ms", pacer.aligned_n(), std::chrono::duration<double, std::milli>(pacer.aligned_period()).count()) : "off"s);
       st_captured = st_redundant = st_timeouts = 0;
       st_wait_ms = 0;
       st_age_ms.clear();
@@ -2335,6 +2359,7 @@ namespace portal {
     bool vlog_first_frame = false;  ///< 等第一張畫面來印 [VIPLE-KWIN-MODE]
 #endif
     platf::capture_delay_t delay;
+    portal_pace::pacer_t pacer;  ///< §PORTAL-PACE：下一次什麼時候取張（只有 capture() 的執行緒讀寫）
     // §SRV-CAP-PORTAL：擷取執行緒這一側的計數（只有 capture() 的執行緒讀寫）
     std::uint32_t st_captured = 0;
     std::uint32_t st_redundant = 0;
