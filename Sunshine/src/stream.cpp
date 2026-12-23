@@ -53,6 +53,7 @@ extern "C" {
 #include "nvenc_ff_ramp_policy.h"
 #include "audio_heartbeat.h"
 #include "bcast_guard.h"
+#include "ctrl_app_exit.h"
 #include "bcast_session_gate.h"
 #include "cap_verdict.h"
 #include "control_replay_window.h"
@@ -610,6 +611,8 @@ namespace stream {
 
     // All active sessions (including those still waiting for a peer to connect)
     sync_util::sync_t<std::vector<session_t *>> _sessions;
+    // §REVIEW-1223 R5-1：控制迴圈已經離開，不會再服務新的場次。讀寫都要持有 _sessions 的鎖
+    bool _loop_ended = false;
 
     // ENet peer to session mapping for sessions with a peer connected
     sync_util::sync_t<std::map<net::peer_t, session_t *>> _peer_to_session;
@@ -991,6 +994,10 @@ namespace stream {
       std::string expected_peer_address;  // Only used for legacy clients without ML_FF_SESSION_ID_V1
       // §CTRL-FLAT-GRACE：這一場的控制連線曾經連上過（用來區分「開場還沒連上」與「連上後又斷掉」）。只在控制執行緒存取
       bool was_connected {false};
+      // §REVIEW-1223 R5-1：App 結束的處理（ctrl_app_exit.h）。都只在 controlBroadcastThread 上碰
+      std::uint64_t seen_pass {0};  // 最後一次被控制迴圈掃到的輪次
+      bool term_notified {false};  // 已經送過「正常結束」的通知
+      std::chrono::steady_clock::time_point term_notified_at {};
 
       net::peer_t peer;
       std::uint32_t seq;
@@ -1573,6 +1580,7 @@ namespace stream {
       rtsp_stream::launch_session_clear(session_p->launch_session_id);
 
       session_p->control.peer = peer;
+      session_p->control.term_notified = false;  // §REVIEW-1223 R5-1：通知是送給上一條連線的，換了就要再送
       if (session_p->control.was_connected) {
         // §INPUT-RECONNECT-RELEASE（SV-R078）：這一場的控制連線是重連的（斷線後接回，或上面的接手）。斷線期間的「放開」
         // 排在 client 的舊連線裡一起丟掉了，host 上那些鍵會一直按著。新連線的訊息從這裡之後才會進來，順序由輸入佇列保證
@@ -7491,28 +7499,40 @@ namespace stream {
     // termination when we shut down.
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
     auto broadcast_shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
-    // §STREAM-MENU：host 端主動「中斷串流、保留 App」時，先送一次正常結束的通知（和這個函式結尾送的是同一則）。
-    // 不送的話 client 要等自己的逾時（實測約 38 秒）才以「連線已終止」的錯誤結束。只送通知，session 由呼叫端接著收掉。
-    auto notify_graceful_termination_now = [&]() {
+    // 「正常結束」（0x80030023，graceful termination）的通知。App 結束、服務關閉、host 端主動中斷都送這一則，每一場只送一次。
+    // 呼叫端持有 _sessions 的鎖，送完一批再 flush。
+    auto send_termination = [&](session_t *session) {
+      if (!session->control.peer || session->control.term_notified) {
+        return;  // We may not have gotten far enough to have an ENet connection yet
+      }
       control_terminate_t note;
       note.header.type = packetTypes[IDX_TERMINATION];
       note.header.payloadLength = sizeof(note.ec);
       note.ec = util::endian::big<uint32_t>(0x80030023);
       std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(note)) + crypto::cipher::tag_size> note_buf;
+      auto payload = encode_control(session, util::view(note), note_buf);
+      if (server->send(payload, session->control.peer)) {
+        TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
+        BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
+        return;
+      }
+      session->control.term_notified = true;
+      session->control.term_notified_at = std::chrono::steady_clock::now();
+    };
+    // §STREAM-MENU：host 端主動「中斷串流、保留 App」時，先送一次正常結束的通知（和這個函式結尾送的是同一則）。
+    // 不送的話 client 要等自己的逾時（實測約 38 秒）才以「連線已終止」的錯誤結束。只送通知，session 由呼叫端接著收掉。
+    auto notify_graceful_termination_now = [&]() {
       auto lg = server->_sessions.lock();
       for (auto pos = std::begin(*server->_sessions); pos != std::end(*server->_sessions); ++pos) {
-        auto session = *pos;
-        if (session->control.peer) {
-          auto payload = encode_control(session, util::view(note), note_buf);
-          server->send(payload, session->control.peer);
-        }
+        send_termination(*pos);
       }
       server->flush();
     };
 
     std::chrono::steady_clock::time_point last_keep_awake {};
-    while (!shutdown_event->peek() && !broadcast_shutdown_event->peek()) {
-      bool has_session_awaiting_peer = false;
+    std::uint64_t pass = 0;
+    while (!::ctrl_app_exit::leave_loop(shutdown_event->peek(), broadcast_shutdown_event->peek())) {
+      ++pass;
       bool has_running_session = false;
       if (g_graceful_notify_req.exchange(false, std::memory_order_acq_rel)) {
         notify_graceful_termination_now();
@@ -7620,6 +7640,14 @@ namespace stream {
           }
 
           if (session->state.load(std::memory_order_acquire) == session::state_e::STOPPING) {
+            // §REVIEW-1223 R5-1：剛送出「正常結束」的通知就拆連線的話，那一包掉了不會重送。等對方確認，最多 k_notice_linger
+            if (auto *ctl_peer = session->control.peer;
+                ctl_peer && ::ctrl_app_exit::hold_disconnect(session->control.term_notified, ctl_peer->state == ENET_PEER_STATE_CONNECTED, ctl_peer->reliableDataInTransit != 0, now - session->control.term_notified_at)) {
+              loop_timeout = std::min(loop_timeout, std::chrono::milliseconds {10});  // 收到確認不算事件，要自己回來看
+              ++pos;
+              continue;
+            }
+
             pos = server->_sessions->erase(pos);
 
             if (session->control.peer) {
@@ -7639,11 +7667,9 @@ namespace stream {
             has_running_session = true;
           }
 
-          // Remember if we have a session that's waiting for a peer to connect to the
-          // control stream. This ensures the clients are properly notified even when
-          // the app terminates before they finish connecting.
+          session->control.seen_pass = pass;  // §REVIEW-1223 R5-1
+
           if (!session->control.peer) {
-            has_session_awaiting_peer = true;
             session->control.cursor_sent.reset();  // §BROWSER-CURSOR：重新連上後從頭告訴一次
             // §VR-STATE-RESEND (ultrareview #5 of #7)：peer 斷開：重連後即使 ENet 重用同一個
             // peer 指標，也要重送 STATE。以前寫在下面 peer 非空的分支裡，永遠執行不到。
@@ -7762,10 +7788,32 @@ namespace stream {
         last_keep_awake = body_t0;
       }
 
-      // Don't break until any pending sessions either expire or connect
-      if (proc::proc.running() == 0 && !has_session_awaiting_peer) {
-        BOOST_LOG(info) << "Process terminated"sv;
-        break;
+      // §REVIEW-1223 R5-1：App 結束時停掉現有的場次，迴圈留著（ctrl_app_exit.h）。原本在這裡離開迴圈：控制執行緒比場次
+      // 早開，App 若在場次放進清單之前就結束，那一場之後沒有人服務，收尾時等不到 controlEnd。
+      // 控制連線還沒連上的場次先等它連上或逾時，client 才收得到通知。停止之後由上面的 STOPPING 分支移出清單、斷開連線。
+      if (proc::proc.running() == 0) {
+        auto lg = server->_sessions.lock();
+        bool notified_any = false;
+        for (auto pos = std::begin(*server->_sessions); pos != std::end(*server->_sessions); ++pos) {
+          auto session = *pos;
+          const auto act = ::ctrl_app_exit::step(false, session->control.seen_pass, pass, session->control.peer != nullptr, session->control.term_notified);
+          if (act == ::ctrl_app_exit::action_e::keep) {
+            continue;
+          }
+          if (act == ::ctrl_app_exit::action_e::notify_and_stop) {
+            if (!notified_any) {
+              BOOST_LOG(info) << "Process terminated"sv;
+              notified_any = true;
+            }
+            send_termination(session);
+          }
+          // 還在 start() 裡的場次 stop() 沒有作用：留下要求，它標成 RUNNING 之後自己停（同 rtsp 的 clear()）
+          session::request_stop(*session);
+          session::stop(*session);
+        }
+        if (notified_any) {
+          server->flush();
+        }
       }
 
       note_max(g_ctrl_body_max_us, us_since(body_t0));
@@ -7776,34 +7824,16 @@ namespace stream {
     }
 
     // Let all remaining connections know the server is shutting down
-    // reason: graceful termination
-    std::uint32_t reason = 0x80030023;
-
-    control_terminate_t plaintext;
-    plaintext.header.type = packetTypes[IDX_TERMINATION];
-    plaintext.header.payloadLength = sizeof(plaintext.ec);
-    plaintext.ec = util::endian::big<uint32_t>(reason);
-
-    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
-      encrypted_payload;
-
     auto lg = server->_sessions.lock();
     for (auto pos = std::begin(*server->_sessions); pos != std::end(*server->_sessions); ++pos) {
       auto session = *pos;
 
-      // We may not have gotten far enough to have an ENet connection yet
-      if (session->control.peer) {
-        auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
-
-        if (server->send(payload, session->control.peer)) {
-          TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
-          BOOST_LOG(warning) << "Couldn't send termination code to ["sv << addr << ':' << port << ']';
-        }
-      }
+      send_termination(session);
 
       session->shutdown_event->raise(true);
       session->controlEnd.raise(true);
     }
+    server->_loop_ended = true;  // §REVIEW-1223 R5-1：之後的場次在 start() 就回絕，不會放進沒有人看的清單
 
     server->flush();
   }
@@ -11037,6 +11067,10 @@ namespace stream {
       stage = "session list";
       {
         auto lg = session.broadcast_ref->control_server._sessions.lock();
+        if (session.broadcast_ref->control_server._loop_ended) {
+          // §REVIEW-1223 R5-1：服務正在關閉，控制迴圈已經離開。放進去的話收尾會等不到 controlEnd
+          throw std::runtime_error("the control loop has ended");
+        }
         session.broadcast_ref->control_server._sessions->push_back(&session);
       }
       rollback.push([&session]() {

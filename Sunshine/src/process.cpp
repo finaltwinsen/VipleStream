@@ -653,10 +653,9 @@ namespace proc {
       //
       // Instead, just call proc.terminate(). That makes proc.running()
       // return 0; the controlBroadcast loop notices on its next ~150 ms
-      // iteration, exits its main loop, and runs the dedicated
-      // termination-broadcast block (stream.cpp around line 1306) which
-      // does send the 0x80030023 packet to every still-connected session.
-      // Sessions then unwind cleanly — no error dialog on the client.
+      // iteration, sends the 0x80030023 packet to every connected session
+      // and then stops it (ctrl_app_exit.h). Sessions then unwind cleanly —
+      // no error dialog on the client.
       // §REVIEW-1111：帶著自己的世代，拿到狀態鎖之後再確認一次。execute() 整段持有這把鎖（先 terminate 舊的、跑 prep
       // 指令、啟動新的，可以好幾秒）；原本這條執行緒堵在鎖上，等新的一場啟動完才 terminate()，把新的一場拆掉，
       // 還把新場剛套用的顯示設定還原。世代變了＝已經有新的啟動接手，什麼都不做。
@@ -948,6 +947,9 @@ namespace proc {
 #endif
 
     fg.disable();
+    // §REVIEW-1223 R5-1：啟動成功就更新 running() 拿不到鎖時用的值。留著啟動前的 0，控制迴圈剛好碰上別的執行緒在查時，
+    // 會把跟著這個 App 來的場次當成「App 已結束」停掉
+    _running_cache.store(_app_id);
 
     return 0;
   }
