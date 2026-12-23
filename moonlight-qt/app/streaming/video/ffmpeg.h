@@ -181,7 +181,7 @@ private:
 
     static int decoderThreadProcThunk(void* context);
 
-    // §SF-FREEZE：凍結診斷 watchdog（非 Windows）。解碼執行緒可能卡在 FFmpeg 裡出不來，
+    // §SF-FREEZE：凍結診斷 watchdog（Windows 只記錄、不重建）。解碼執行緒可能卡在 FFmpeg 裡出不來，
     // 所以另開一條執行緒定時檢查「多久沒出幀」並印出解碼／render 兩端的相位。
     static int freezeWatchdogThunk(void* context);
     void freezeWatchdogProc();

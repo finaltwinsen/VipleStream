@@ -133,7 +133,11 @@ extern "C" {
 //   2. 每張解出的幀掛一個參照計數標記（串在 opaque_ref 上，libplacebo 的 clone、renderer
 //      扣著的都算），統計目前還活著的解碼幀；
 //   3. watchdog 執行緒：超過 1.5 s 沒出幀就印兩端相位與活幀數，平常每 10 s 印活幀數峰值。
-// 全部只在非 Windows 編入；純診斷，不改變解碼或渲染行為。
+// 純診斷，不改變解碼或渲染行為。
+// §FREEZE-WIN（LD-006）：Windows 也開 1 與 3，但只記錄：不掛標記（liveFrames 印 -1）、不重建解碼器、不印 beat。
+// 匿名 log 有外部使用者（AMD 內顯、D3D11VA、AV1 4K）兩次在開場約 1.4 秒定格，結束時才發現解碼執行緒停不下來，
+// 而 Windows 沒有這個看門狗，看不出是卡在送封包、等輸出、交給 Pacer 還是繪製端。Windows 不自動重建，是因為卡住的
+// renderer 會留著同一個視窗的 swapchain，新的可能建不起來，會從定格變成整場中斷；沒有在實機確認過就不自動做。
 namespace {
 enum DecoderPhase : int {
     DP_IDLE = 0,
@@ -210,12 +214,14 @@ std::atomic<bool> s_InjectStuckDone {false};
 
 inline void setDecPhase(int phase)
 {
-#ifndef Q_OS_WIN32
     s_DecPhase.store(phase, std::memory_order_relaxed);
     s_DecPhaseSinceUs.store(LiGetMicroseconds(), std::memory_order_relaxed);
-#else
-    (void)phase;
-#endif
+}
+
+// 相位開始到現在幾毫秒（另一條執行緒剛好在更新時不會繞成天文數字）
+inline unsigned long long phaseAgeMs(uint64_t nowUs, uint64_t sinceUs)
+{
+    return sinceUs != 0 && nowUs > sinceUs ? (unsigned long long)((nowUs - sinceUs) / 1000) : 0ull;
 }
 
 const char* decPhaseName(int phase)
@@ -1165,9 +1171,17 @@ bool FFmpegVideoDecoder::reset()
         }
         else {
             abandoned = true;
+            const uint64_t stuckNowUs = LiGetMicroseconds();
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-DEC] decoder thread did not stop within %d ms (stuck in the hardware decoder) - leaving it and "
-                        "its decoder objects behind (frames in=%d out=%d)", joinLimitMs, m_FramesIn, m_FramesOut);
+                        "its decoder objects behind (frames in=%d out=%d dec=%s %llu ms render=%s %llu ms renderQueue=%d lastOut=%llu ms ago)",
+                        joinLimitMs, m_FramesIn, m_FramesOut,
+                        decPhaseName(s_DecPhase.load(std::memory_order_relaxed)),
+                        phaseAgeMs(stuckNowUs, s_DecPhaseSinceUs.load(std::memory_order_relaxed)),
+                        FreezeDiag::renderPhaseName(FreezeDiag::renderPhase()),
+                        phaseAgeMs(stuckNowUs, FreezeDiag::renderPhaseSinceUs()),
+                        FreezeDiag::renderQueueDepth(),
+                        phaseAgeMs(stuckNowUs, s_LastFrameOutUs.load(std::memory_order_relaxed)));
             // §DEC-ABANDON：那條執行緒之後醒來就原地停住，不會再碰這個物件；之後的執行緒用新的旗標
             // §REVIEW-1119：立起旗標之後，等它確定在 FFmpeg 裡（inBlocking）或已經停住（parked）才往下釋放。
             // 它若正在跑我們的程式（例如剛從 FFmpeg 回來、正要送幀給 Pacer），幾毫秒內就會走到下一個檢查點。
@@ -2075,7 +2089,6 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
             return false;
         }
 
-#ifndef Q_OS_WIN32
         // 上一個 decoder 實例的最後出幀時間與相位不能拿來判定這一個凍結
         s_LastFrameOutUs.store(0, std::memory_order_relaxed);
         setDecPhase(DP_IDLE);
@@ -2083,7 +2096,6 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
         if (m_FreezeWatchdogWake != nullptr) {
             m_FreezeWatchdogThread = SDL_CreateThread(FFmpegVideoDecoder::freezeWatchdogThunk, "FreezeWD", (void*)this);
         }
-#endif
 
         if (m_FrontendRenderer->getRendererType() != m_BackendRenderer->getRendererType()) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -4462,13 +4474,15 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
 {
     const uint64_t kFreezeUs = 1500000;
     const uint64_t kRepeatUs = 5000000;
-    const uint64_t kBeatUs = 10000000;
     uint64_t lastReportUs = 0;
-    uint64_t lastBeatUs = LiGetMicroseconds();
     uint64_t frozenSinceUs = 0;
+#ifndef Q_OS_WIN32
+    const uint64_t kBeatUs = 10000000;
+    uint64_t lastBeatUs = LiGetMicroseconds();
     const uint64_t kStuckResetUs = 1500000;  // §DEC-STUCK-RESET
     const int kMaxStuckResets = 4;
     bool stuckResetAsked = false;  // 這個解碼器實例只要求重建一次（重建後是新的實例、新的看門狗）
+#endif
 
     while (!SDL_AtomicGet(&m_FreezeWatchdogQuit)) {
         SDL_SemWaitTimeout(m_FreezeWatchdogWake, 250);
@@ -4477,8 +4491,13 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
         }
         const uint64_t now = LiGetMicroseconds();
         const uint64_t lastOut = s_LastFrameOutUs.load(std::memory_order_relaxed);
+#ifndef Q_OS_WIN32
         const int live = s_LiveDecodedFrames.load(std::memory_order_relaxed);
+#else
+        const int live = -1;  // §FREEZE-WIN：Windows 不掛標記
+#endif
 
+#ifndef Q_OS_WIN32
         // §DEC-STUCK-RESET（2026-11-11）：解碼執行緒卡在「送封包」超過 1.5 秒就重建解碼器。
         // 頭盔的硬體解碼器（v4l2m2m／iris）偶爾在開場第二個封包卡住：FFmpeg 送完輸入後對驅動做不限時的 poll，驅動
         // 一直不回應，整場沒有畫面（11-09、11-11 各遇到一次；看門狗每 5 秒報一次「no first frame yet」但沒有動作）。
@@ -4517,6 +4536,7 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
                 }
             }
         }
+#endif
 
         // 這個實例還沒出過任何一幀：只看相位——卡在送封包／收幀超過門檻也要報
         // （例如重建後的 decoder 在第一張 IDR 就卡住）
@@ -4536,8 +4556,14 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
             }
         }
         else if (now > lastOut && now - lastOut >= kFreezeUs) {
-            if (frozenSinceUs == 0 || now - lastReportUs >= kRepeatUs) {
-                const int dp = s_DecPhase.load(std::memory_order_relaxed);
+            const int dp = s_DecPhase.load(std::memory_order_relaxed);
+#ifdef Q_OS_WIN32
+            // 只是主機沒有送新的畫面（別家主機在靜止畫面時會這樣）：30 秒重印一次就夠
+            const uint64_t repeatUs = dp == DP_WAIT_INPUT ? 6 * kRepeatUs : kRepeatUs;
+#else
+            const uint64_t repeatUs = kRepeatUs;
+#endif
+            if (frozenSinceUs == 0 || now - lastReportUs >= repeatUs) {
                 const int rp = FreezeDiag::renderPhase();
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-FREEZE] no decoded frame for %llu ms: dec=%s %llu ms in=%d out=%d "
@@ -4562,6 +4588,7 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
             frozenSinceUs = 0;
         }
 
+#ifndef Q_OS_WIN32
         if (now - lastBeatUs >= kBeatUs) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-FREEZE] beat liveFrames=%d max=%d in=%d out=%d",
@@ -4569,6 +4596,7 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
                         m_FramesIn, m_FramesOut);
             lastBeatUs = now;
         }
+#endif
     }
 }
 
@@ -5156,9 +5184,9 @@ void FFmpegVideoDecoder::decoderThreadProc()
 
                     m_ActiveWndVideoStats.decodedFrames++;
 
+                    s_LastFrameOutUs.store(LiGetMicroseconds(), std::memory_order_relaxed);
 #ifndef Q_OS_WIN32
                     tagLiveDecodedFrame(frame);
-                    s_LastFrameOutUs.store(LiGetMicroseconds(), std::memory_order_relaxed);
                     s_StuckResets.store(0, std::memory_order_relaxed);  // §DEC-STUCK-RESET：有解出東西就不算連續卡住
 #endif
 

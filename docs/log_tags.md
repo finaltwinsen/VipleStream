@@ -272,7 +272,7 @@ reset 本身的 bug：reset 把 RTP 序號基準清成 0，序號 ≥ 32768 的�
 第一行是正常的 reset 後恢復；第二、三行出現代表序號仍在大幅跳動，要對照 host 的 failover
 與 QUIC path 事件看。修正後若仍連續 fire 且有流量、又沒有 re-anchored 行，才代表根因不在佇列。
 
-### `[VIPLE-FREEZE]` —— 解碼／render 凍結診斷（僅非 Windows，§SF-FREEZE，2026-09-28 起）
+### `[VIPLE-FREEZE]` —— 解碼／render 凍結診斷（§SF-FREEZE，2026-09-28 起；Windows 自 2.1.186 起，只記錄）
 `ffmpeg.cpp`（watchdog 執行緒 `FreezeWD`）＋`pacer.cpp`（render 相位）
 
 ```
@@ -293,6 +293,9 @@ FFmpeg: [hevc_v4l2m2m …] capture buffer N outside draining: last=1 bytesused=0
 - `liveFrames`：目前還活著的解碼幀（標記串在 `opaque_ref` 上，libplacebo 的 clone、renderer 扣著的都算）。**判讀**：凍結時
   `liveFrames` 接近 v4l2m2m capture buffer 總數（10）＝ app 扣住或漏掉 buffer；很低（1～2）而 `dec=submitPacket`／`receiveFrame`
   長時間不動 ＝ 硬體解碼器自己停了（Steam Frame 2026-09-28 的參數集改變事故就是這個樣子，見 `steam_frame_client.md` §7.5）。
+- **Windows（§FREEZE-WIN）只印「no decoded frame／no first frame yet／recovered」**：不自動重建解碼器、不印 `beat`，`liveFrames` 固定 -1；
+  `dec=waitInput`（主機沒送新畫面）時 30 秒才重印一次。`dec=receiveFrame`／`submitPacket` 久留＝卡在顯示卡的解碼驅動，
+  `dec=toPacer`＋`render=renderFrame` 久留＝卡在繪製（Present／鎖）。
 - 純診斷：不改變解碼或渲染行為。
 
 ### 非 tag 的 FEC 證據行
@@ -4690,10 +4693,12 @@ logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現�
 
 - `pacer thread(s) did not stop ...`: 解碼執行緒逾時被放生後，`FFmpegVideoDecoder::reset()` 改呼叫限時停止（500 ms）取代會永久死鎖在 D3D11 `m_ContextLock` 上的 `delete m_Pacer`。逾時時將仍卡住的執行緒 detach 並保留 `Pacer` 物件不釋放，讓串流視窗可以關閉並回到主畫面或結束行程。
 - `exiting with an abandoned decoder thread ...`: 本次行程至少有一次放生過卡在硬體解碼器的執行緒。印出此行之前已完成 `LogDrop::markCleanExit()`；之後完成 log flush 與單一實例 mutex 釋放，Windows 以 `TerminateProcess`（跳過 `atexit(SDL_Quit)`、靜態解構與驅動 `DllMain`）、其他平台以 `std::_Exit` 結束，避免行程離開時撞上殘留執行緒而卡死或被誤判為異常結束。
+[VIPLE-DEC] decoder thread did not stop within <ms> ms (stuck in the hardware decoder) - leaving it and its decoder objects behind (frames in=<n> out=<n> dec=<相位> <ms> ms render=<相位> <ms> ms renderQueue=<n> lastOut=<ms> ms ago)   (warning)
 
 ### Windows 自我更新 `vr\` 檔案佔用處理（host `self_update.cpp` 內嵌腳本 `config\self_update.log`，§4.10／T45，2026-12-22 起）
 
 `self_update.log` 與失敗時的 `config\self_update.result`：
+- `decoder thread did not stop ...`：括號裡的相位與時間 2.1.186 起才有（各平台），說明它卡在哪一步、卡了多久；相位的意思同 `[VIPLE-FREEZE]`。`lastOut=0` 表示沒有解出過畫面。
 
 ```
 vr files not in use - replaced normally
