@@ -127,14 +127,27 @@ export function parseMotion(buf) {
   return { frame: v.getUint32(4, true), rtp: v.getUint32(8, true), data: new Uint8Array(buf, MOTION_HEADER) };
 }
 
+/** old＝同一個封包裡帶著的前幾包（只有走 RTP 時），由舊到新；ago＝比這一包早幾毫秒從主機出來 */
 export function parseAudio(buf) {
   if (buf.byteLength <= AUDIO_HEADER) return null;
   const v = new DataView(buf);
+  const flags = v.getUint8(1);
+  const count = flags >> 4;
+  let at = AUDIO_HEADER + count * 4;
+  if (at >= buf.byteLength) return null;
+  const old = [];
+  for (let i = 0; i < count; i++) {
+    const size = v.getUint16(AUDIO_HEADER + i * 4, true);
+    if (at + size >= buf.byteLength) return null;
+    old.unshift({ back: v.getUint8(AUDIO_HEADER + i * 4 + 2), ago: v.getUint8(AUDIO_HEADER + i * 4 + 3), data: new Uint8Array(buf, at, size) });
+    at += size;
+  }
   return {
     type: v.getUint8(0), // 2＝Opus，4＝ADPCM
     seq: v.getUint16(2, true),
-    ptsMs: v.getUint32(4, true),
-    data: new Uint8Array(buf, AUDIO_HEADER),
+    clock: flags & 1 ? v.getUint32(4, true) : undefined, // 主機送出它的時間；舊的閘道沒有
+    old,
+    data: new Uint8Array(buf, at),
   };
 }
 

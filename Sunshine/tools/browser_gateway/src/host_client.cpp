@@ -209,12 +209,17 @@ namespace gw {
       };
       r.kbps = field("kbps");
       r.max_kbps = field("max");
+      r.fps = field("fps");
     }
     return r;
   }
 
-  bitrate_reply_t host_client_t::set_bitrate(int kbps) const {
-    return parse_bitrate(get(std::format("/viple/browser/bitrate?kbps={}", kbps), 3000, 65536));
+  bitrate_reply_t host_client_t::set_bitrate(int kbps, int fps) const {
+    auto target = std::format("/viple/browser/bitrate?kbps={}", kbps);
+    if (fps > 0) {
+      target += std::format("&fps={}", fps);
+    }
+    return parse_bitrate(get(target, 3000, 65536));
   }
 
   bool parse_otp(const http_reply_t &reply) {

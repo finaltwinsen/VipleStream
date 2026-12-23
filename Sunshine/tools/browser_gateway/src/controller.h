@@ -101,8 +101,15 @@ namespace gw {
       uint64_t generation {};  ///< 舊連線晚到的回呼用這個認出來丟掉
       uint64_t since {};
       std::optional<uint64_t> retry_at;
-      int failures {};
+      rtc_retry_t retry;
       bool gave_up {};
+      std::optional<uint64_t> answered_at;  ///< 瀏覽器回了 answer，打洞從這時候開始
+      bool path {};  ///< 找到通的路了
+      std::map<std::string, int> own_kinds;  ///< 兩邊各有哪幾種候選（candidate_kind），接不通時寫進 log
+      std::map<std::string, int> their_kinds;
+      report_summary_t summary;  ///< 每 30 秒一行的統計
+      rtc_counts_t counted;
+      uint64_t summary_at {};
       std::optional<uint16_t> key_seq;
       bool key_received {};
       rtc_health_t health;
@@ -127,7 +134,7 @@ namespace gw {
     void on_note(conn_t &c, std::string_view note);
     void heard_from(int id, conn_t &c);
     void leave_direct(uint64_t now);
-    void on_rtc_report(uint16_t highest_seq, int32_t cumulative_lost);
+    void on_rtc_report(const rtc_report_t &r);
     void adjust_rate(const feedback_t &fb);
 
     void begin_session();
@@ -146,12 +153,15 @@ namespace gw {
     void ask_key(uint64_t now);
     void send_video_info();
     void apply_rate();
+    void on_host_rate(int applied_kbps, int max_kbps, int host_fps);
+    void adjust_frames(uint64_t now);
     int64_t rtc_backlog(uint64_t now);
 
     void rtc_reset();
     void rtc_begin(uint64_t now);
     void rtc_drop(uint64_t now, const char *reason, bool retry);
     void rtc_activate(uint64_t now);
+    void rtc_summary(uint64_t now);
     void rtc_tick(uint64_t now);
     bool ws_video_wanted() const;
 
@@ -189,6 +199,9 @@ namespace gw {
     int width {};
     int height {};
     int fps {};
+    int host_fps {};  ///< 主機現在真的每秒送幾張：碼率撐不起時會減半
+    int wanted_fps {};
+    int wanted_kbps {};
     std::string codec_text;
     bool info_sent {};
     const char *stage {"launching"};
@@ -199,6 +212,7 @@ namespace gw {
     std::optional<uint64_t> key_since;  ///< 從什麼時候起在等關鍵幀
     uint64_t key_logged {};
     rate_controller_t rate;
+    frame_rule_t frames;
     direct_memory_t direct_memory;
     int direct_kbps {};  ///< 走直連時的碼率上限；經過入口時用 running.entry_kbps
     std::unique_ptr<audio_convert_t> converter;  ///< 有人要才建

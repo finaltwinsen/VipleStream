@@ -56,6 +56,8 @@
 - **封面掃描的界線檢查認不出目錄連結** — MinGW 的 `weakly_canonical` 不解開這種連結；改用開檔後取得的路徑比對，並查其他同樣寫法的地方。
 - **CUDA 編碼等待時忙等（VR）** — 改成讓出 CPU 每次多約 0.07 ms；要頭盔場次比過再決定。
 - **瀏覽器閘道送封包更順** — 短等待 1500 → 700 微秒、第二份向量等有掉包才算、計時器只在場次中要求。都要實機在來回 5 ms 內、沒有掉包時量過才放寬。
+- **瀏覽器：補幀向量走直連的資料通道會排隊** — 跟聲音以前的問題一樣：那種通道掉一批封包後送得很慢，向量排到幾百毫秒後就用不上。比照聲音改走 RTP，或跟著影像一起送。先看車上開補幀時 `[page]` 的 `gap` 比例。
+- **瀏覽器：Windows 主機沒走直連時聲音排在影像後面** — 同一條 TCP，系統的送出緩衝先裝滿影像，聲音要等它送完。先量 `atarget=` 與 `alost=`，再決定限制送出緩衝或聲音另開一條連線。
 - **小清理** — `safe::queue_t` 的 reject 規則已經沒有程式在用；`nvhttp.cpp` 的 `vr_fruc_mv_vk.h` 空檔與舊註解；`linux.cmake` 的 PTX 指令補上版本（clang 22 會編不過）；`TaskPool` 沒有輸入時少醒來（0.53% → 0.13% 單核心）。
 
 ### 連線（moonlight-common-c、MP-QUIC、中繼）
@@ -124,9 +126,11 @@
 
 ### 2.1.196 這一批（第二輪全程式審查的修正）
 
-- **瀏覽器：行動網路下不跳格、聲音不斷續** — 車機實測：批次到達時 60 fps 只剩 44～45 張。看 `[page] shown=／dropped／depth`、`underruns` 十分鐘內不增加。
+- **瀏覽器：行動網路下不跳格、聲音不斷續** — 真的 Chrome 模擬批次到達驗過（100 ms 一批 40 → 58 張）、聲音在模擬線路上每分鐘斷 324 → 18 次。差車機實車（Chromium 155 沒測過）：
+  `[rtc] sound goes over RTP`、`[page] shown=` 57 以上、`missed=` 接近 0、`alost=` 與 `underruns=` 不一直增加；卡過一下之後 `target=` 要跟著 `late=` 降回來；停車、訊號好時操作延遲不可以比以前長；連續 10 分鐘解碼不停住。
+- **瀏覽器：線路太窄時張數減半、直連自動重試** — 弱訊號時 `[rate] 60 -> 30 fps` 且主機 `reconfigured in place`，恢復後升回來；線路好的 90／120 張不可以出現減半。換基地台後約 1 秒重試直連。
 - **瀏覽器：顯示節拍與直連記憶** — 90、120、165 Hz 螢幕與 50 Hz＋補幀的 `shown=`、`hz=`；補幀停在桌面 5 分鐘 `empty<5`；直連重接後幾秒內回到原本的碼率；`key frame … ms after asking` 沒有刻意延後時 <100 ms。
-- **主機比 client 舊的提醒與 Android 版號** — 四種 client 的主機清單有標記、點下去說得清楚怎麼更新；Android 設定頁看得到 client 與主機版本。
+- **主機比 client 舊的提醒與 Android 版號** — 桌面與 Android 驗過。差：頭盔主機清單的標記與說明。
 - **取消配對會結束那台裝置的串流** — 裝置約 1 秒內結束、它開的 Steam 遊戲會關（別人在用的不關）；開場途中停用後，別台馬上能連。
 - **輕微掉包不再大幅降碼、ENet 不再節流** — `Control message took over 10 ms` 變 0、`[VIPLE-INPUT10] over20ms=0`；`[VIPLE-FEC]` 在輕微掉包時停在幾 %（節流關掉後保護比例會升得更高更久，流量約多 16%）。
 - **經中繼開場與馬上再開** — 交握 1 秒內、10 秒後退出再開連得上（wss、ws、舊版 client）。
@@ -139,7 +143,7 @@
 - **補幀與螢幕的節拍** — 179.8、143.9、119.9 Hz 這類螢幕開補幀 5 分鐘：`capture rate hint` 有值、主機實際送 89.89 而不是 90、Pacer 丟張接近 0、延遲不會慢慢變長；
   240 Hz 螢幕補幀與真幀各亮兩格；外推模式暫停再恢復不閃舊畫面；10-bit／HDR 補幀的漸層沒有色階。
 - **搖桿與絕對座標滑鼠不等重送** — 加往返 40 ms、掉包 1%：`[VIPLE-INPUT] axes and pointer:` 的 unreliable 遠大於 edges，按鍵次數不少、停手回中、點擊位置對；控制連線斷 1 秒再恢復狀態接得回來。
-- **開場更快** — 外地連線 `[VIPLE-RTSP] handshake took` 150 ms 以下、`5 request(s)`；經中繼要是 `0 request(s)` 而且開得起來；連 2.1.139 的主機也要開得起來。VR 開麥克風時 `LiStartConnection returned` 到 `exec begin` 小於 30 ms。
+- **開場更快** — 區網驗過（交握 5 ms、`5 request(s)`）。差：外地連線 `[VIPLE-RTSP] handshake took` 150 ms 以下；經中繼要是 `0 request(s)` 而且開得起來；連 2.1.139 的主機也要開得起來。VR 開麥克風時 `LiStartConnection returned` 到 `exec begin` 小於 30 ms。
 - **主機設的最大位元率** — Windows NVIDIA 主機設 20000、client 要 80 Mbps，實收不超過 20 Mbps（以前不生效）。
 - **其他** — `controller = disabled`；`address_family = both` 配 IPv4 的 `bind_address`；主機憑證重建後四種 client 都能「重新配對」；Android 12 以上 PlayStation 手把的燈號。
 

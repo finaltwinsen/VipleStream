@@ -1,5 +1,7 @@
 // WebRTC 那條路。offer 由閘道送來，這裡只負責回應；接不通不算錯誤，畫面本來就先走 WSS。
 
+import { TRACK_BUFFER } from './playout.js';
+
 const ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
 
 /**
@@ -38,12 +40,19 @@ export function statsDelta(p, s, rtt) {
     jb: emitted > 0 ? Math.round((d('jitterBufferDelay') * 1000) / emitted) : 0,
     kbps: secs > 0 ? (d('bytesReceived') * 8) / 1000 / secs : 0,
     decodeMs: decoded > 0 ? (d('totalDecodeTime') * 1000) / decoded : 0,
+    // 給每 30 秒的那行紀錄：上面的是這 250 毫秒的，只看最後一次會碰巧漏掉
+    frames: s.framesDecoded || 0, // 這條連線總共解出幾張
+    got,
+    lost,
+    waited: d('jitterBufferDelay') * 1000,
+    emitted,
   };
 }
 
 export class Rtc {
   /** @param {{send: (m: object) => void, onReadable: (s: ReadableStream) => void,
    *           onTrack: (t: MediaStreamTrack, id: number) => void, onTrackEnd: () => void, onInput: () => void, onAudio: (b: ArrayBuffer) => void,
+   *           onSound: (r: RTCRtpReceiver) => void,
    *           onStats: (s: object) => void, onEvent: (e: string) => void, onStep: (s: string) => void}} cb */
   constructor(cb) {
     this.cb = cb;
@@ -89,7 +98,9 @@ export class Rtc {
       }
     };
     pc.ontrack = (e) => {
-      if (pc !== this.pc || e.track.kind !== 'video') return;
+      if (pc !== this.pc) return;
+      if (e.track.kind === 'audio') this.cb.onSound?.(e.receiver);
+      if (e.track.kind !== 'video') return;
       lowLatency(e.receiver);
       this.cb.onStep('rtc-track');
       if (this.mode === 'worker') {
@@ -101,7 +112,7 @@ export class Rtc {
           return;
         }
       } else {
-        const { readable } = new MediaStreamTrackProcessor({ track: e.track, maxBufferSize: 1 });
+        const { readable } = new MediaStreamTrackProcessor({ track: e.track, maxBufferSize: TRACK_BUFFER });
         this.cb.onReadable(readable);
       }
       this.#watch(pc, e.receiver);

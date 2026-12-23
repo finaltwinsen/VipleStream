@@ -46,6 +46,11 @@ namespace gw {
   std::string localize_candidate(const std::string &candidate, const std::string &address);
 
   /**
+   * @brief ICE 候選是哪一種，給 log 用：`host4`、`srflx6`、`hostname`（mDNS）…。不含位址；看不懂的與 TCP 的回空字串。
+   */
+  std::string candidate_kind(std::string_view candidate);
+
+  /**
    * @brief 這個要求真正的來源（配對限次用）。認不出來回空字串。
    *
    * 只有從本機或內網來的連線（通道程式、反向代理）才看代理加的標頭，直接從公網連進來的人自己寫的不算。

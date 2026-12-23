@@ -77,6 +77,11 @@ int main() {
     CHECK(localize_candidate(name, "192.0.2.7") == "candidate:1 1 udp 2113937151 192.0.2.7 54321 typ host generation 0");
     CHECK(localize_candidate(plain, "192.0.2.7") == plain && localize_candidate(plain, "") == plain);
     CHECK(localize_candidate("candidate:1 1", "192.0.2.7") == "candidate:1 1" && localize_candidate("", "x") == "");
+    // 給 log 用的種類：不含位址，看不懂的不照抄
+    CHECK(candidate_kind(name) == "hostname" && candidate_kind(plain) == "srflx4");
+    CHECK(candidate_kind("candidate:3 1 UDP 2122317823 2001:db8::9 40000 typ host") == "host6");
+    CHECK(candidate_kind("candidate:3 1 tcp 1518280447 192.0.2.9 9 typ host tcptype active") == "");
+    CHECK(candidate_kind("candidate:3 1 udp 1 192.0.2.9 9 typ evil") == "" && candidate_kind("") == "" && candidate_kind("candidate:1 1 udp") == "");
 #ifdef _WIN32
     CHECK(localize_candidate(name, "") == name);
 #else

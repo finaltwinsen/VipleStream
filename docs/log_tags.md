@@ -3415,7 +3415,7 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - `game-default`＝讀值只是遊戲預設，串流畫面投票後會回到挑的模式；`locked`＝比遊戲預設還低，真的被系統鎖住；
   `battery-saver`／`user-peak`＝省電模式或使用者關掉高更新率，而且面板現在確實沒有跑得更快。
 - `[VIPLE-REFRESH] compositor needs frames N ms before display`（2.1.134 起，§FRUC-ANDROID-LEAD）：系統要在顯示前多久拿到影像；補幀的顯示時間往後排「這個值＋補一張的時間＋1.5 ms」。`measured N fps` 是送出的張數，不是真的亮出來的；要量後者用 `dumpsys SurfaceFlinger --timestats`（看 `droppedFrames`）。
-- `[VIPLE-FPS-CHANGE] 40 -> 60 fps …: NVENC reconfigured in place, capture pacing follows`（server）：串流中途改幀率。2.1.139 起 Linux 的 portal／KWin 虛擬螢幕也走這裡（以前只印 `[VIPLE-FPS] Non-avcodec encoder …`，擷取停在開場的幀率）；協力補幀且主機幀率 50 以下時，虛擬螢幕建成三倍更新率（`want 1920x1080@120`）。 無人驗「新幀率建不起來就退回」：host 設 `dev_fps_change_fail = <幀率>`（dev，預設 0＝關），改到那個幀率時假裝編碼器建不起來，應印 `could not create the encoder at N fps …; falling back to M fps`，串流不中斷。
+- `[VIPLE-FPS-CHANGE] 40 -> 60 fps …: NVENC reconfigured in place, capture pacing follows`（server）：串流中途改幀率。2.1.139 起 Linux 的 portal／KWin 虛擬螢幕也走這裡（以前只印 `[VIPLE-FPS] Non-avcodec encoder …`，擷取停在開場的幀率）；2.1.196 起 Linux 走 FFmpeg 的 `*_nvenc` 改成 `rebuilding the encoder`（它只在開啟時讀幀率）；協力補幀且主機幀率 50 以下時，虛擬螢幕建成三倍更新率（`want 1920x1080@120`）。 無人驗「新幀率建不起來就退回」：host 設 `dev_fps_change_fail = <幀率>`（dev，預設 0＝關），改到那個幀率時假裝編碼器建不起來，應印 `could not create the encoder at N fps …; falling back to M fps`，串流不中斷。
 - `[VIPLE-FRUC-PRESENT] separate present thread active (N textures, high|normal GPU priority)`、`[VIPLE-FRUC-PRESENT] 10s: presented=… behind=… swap_ms avg=… max=… queued=… extra_lead_ms=…`（2.1.139 起，§FRUC-ANDROID-PRESENTER，Android `FrucPresenter.java`）：補幀畫面由另一條執行緒送上螢幕。`behind` 是畫好時已趕不上排定時間的張數，超過 2% 就把提前量加 1 ms（`extra_lead_ms`，最多 8）；`swap_ms` 是等 eglSwapBuffers 的時間。建不起來時印 `presenting on the interpolation thread`，照舊同一條執行緒送。
 - §FRUC-SRV-3X（Android，2026-12-22）：上面各行的 `interpolation output`／`output` 改印實際倍率算出的幀率（主機協力三倍時是主機 fps × 3），`present period` 是主機幀間隔 ÷ 實際倍率；兩倍時數字與以前相同。
   另外 Game 啟動行 `[FRUC] Display=<Hz>Hz, target=<fps>FPS, requesting <主機 fps>FPS from server (FRUC 2x|3x)` 與 `[FRUC] bitrate strategy (a): … (<2x|3x> vanilla …)` 的倍率照實際選擇印。
@@ -5142,7 +5142,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] gateway: [page] earlier <秒> s ago: <那一行>   （2.1.189 起：上次斷線後沒連回來就關掉頁面，當時沒送出的紀錄）
 [VIPLE-BROWSER] gateway: [page] link lost <silent|connect-timeout|closed-<代碼>|refused> attempt=<N>   （頁面還活著、是連線斷掉；silent＝送出 ping 後 8 秒沒收到東西）
 [VIPLE-BROWSER] gateway: [page] <page|worker> stalled <N> ms   （頁面主執行緒／串流 worker 卡住）
-[VIPLE-BROWSER] gateway: [page] shown=<N>fps [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> depth=<0|1> hz=<N> via=<ws|rtc> rtt=<ms> decode=<ms> audio=<ms> underruns=<累計>   （每 30 秒；empty＝下一張晚到的次數（2.1.196 起看畫面自己的時間，主機畫面不動、本來就隔很久才送的不算），blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，depth＝為了抖動多留的張數，hz＝量到的螢幕更新率，2.1.196 起；underruns＝聲音斷掉的累計，2.1.196 起主機沒出聲的不算）
+[VIPLE-BROWSER] gateway: [page] shown=<N>fps decoded=<N> missed=<N> [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> target=<ms> late=<ms> hz=<N> via=<ws|rtc> loss=<‰> jb=<ms> rtt=<ms> decode=<ms> size=<寬>x<高> audio=<ms> atarget=<ms> underruns=<累計> alost=<累計>   （每 30 秒，最長 400 字元；decoded＝每秒解出幾張、missed＝WebRTC 解出來但頁面沒讀到的張數（正常是 0）、target＝為了抖動每張多等多久（0～100，平穩的線路 10 以內）、late＝最近 10 秒 95% 的畫面晚到不超過多少、loss＝這 30 秒 WebRTC 掉的封包千分比、jb＝瀏覽器自己的緩衝、size＝畫面大小，以上 2.1.196 起，取代 depth（多留的張數）；shown 比 decoded 少很多時看 late：超過 100 是線路停得比緩衝久，不到 100 就是緩衝沒起作用；empty＝下一張晚到的次數（2.1.196 起看畫面自己的時間，主機畫面不動、本來就隔很久才送的不算），blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，hz＝量到的螢幕更新率，2.1.196 起；audio＝還有多少聲音沒放、atarget＝照線路晚到的程度聲音該多等多少（55～200，2.1.196 起），underruns＝聲音放完了下一包還沒到的累計，2.1.196 起主機沒出聲的不算，alost＝沒有真的聲音可放、用前面的聲音延續的包數（一包 10 ms），2.1.196 起）
 [VIPLE-BROWSER] gateway: [page] blend on | blend off no-webgl2 | blend ok <ms> upload <ms> <寬>x<高> | blend off too-slow <ms> upload <ms> <寬>x<高>   （補幀：每張在這台裝置上要多久，upload＝其中把畫面交給顯示卡的時間）
 [VIPLE-BROWSER] gateway: [page] no data for <N> ms   （線路停住，恢復後才印）
 [VIPLE-BROWSER] gateway: [page] rtc not connected mine=<種類:數量,…> host=<種類:數量,…>   （WebRTC 接不通時兩邊的候選；兩邊都有 srflx 還接不通＝NAT 擋住）
@@ -5199,9 +5199,20 @@ client（Qt `SDL_Log`／Android logcat）：
 [stream] connected   /   stage failed: <階段> (error <碼>)   /   connection failed (<碼>)   /   terminated with error <碼>
 [session] key frame <ms> ms after asking   （2.1.196 起；最多 10 秒一行）
 [rtc] connected   →   video now goes over WebRTC (<目前> kbps, limit <上限>, remembered <直連上次撐得住的碼率，0＝不知道>)   →   closed: <原因>
+[rtc] last <秒> s: sent=<影像封包> loss=<千分比> nack=<次數> resent=<補送的封包> rtt=<ms> jitter=<ms> rate=<目前碼率 kbps> path=<主機的候選種類>><瀏覽器的>   （2.1.196 起；直連時每 30 秒一行，離開直連時補印最後一段；rtt、jitter 是平均；loss、rtt、jitter 是 -1＝這段時間沒有收到報告）
+[rtc] candidates: host <種類:數量,…>, browser <種類:數量,…>   （沒打通時才有，接在 closed: no way through to the browser 後面；不含位址。種類＝host／srflx 加上 4 或 6，hostname＝瀏覽器藏起來的區網位址）
+[rtc] sound goes over RTP   （2.1.196 起；接上直連後很快就該出現。沒有＝頁面是舊的，或瀏覽器拿不到 RTP 封包，聲音走 DataChannel，掉封包時會越排越晚）
 [rate] <舊> -> <新> kbps (queue <排隊> ms, loss <千分比> per mille, delivered <送達> kbps)
+[rate] <舊> -> <新> fps (<目前> kbps)   （2.1.196 起；碼率撐不起張數，主機改成每兩張送一張，或頻寬回來了恢復）
 ```
 - 看車上卡不卡：`[rate]` 往下降而且 `queue` 大＝線路窄；`loss` 大＝線路掉包。只有 `[rtc] closed` 而 `[rate]` 沒動＝UDP 那條斷了，畫面改走 WSS。
+- `[rate] 60 -> 30 fps`：server 應該同時有 `[VIPLE-FPS-CHANGE] 60 -> 30 fps …: NVENC reconfigured in place`（其他編碼器是 `rebuilding the encoder`）。之後 `[page] shown=` 是 30 左右才對。
+  server 沒有那一行＝那一場沒有照做；一分鐘來回換好幾次＝線路剛好在門檻附近。
+- `[rtc] last … s`：`resent`÷`sent`＝線路真正的掉包率；`loss` 是補送之後還缺的，瀏覽器要跳過或等關鍵幀的是這些。`resent` 多而 `loss` 是 0＝掉了都補得回來，代價是多等一個 `rtt`。
+  `jitter` 是封包間隔跳動的平均，分批到的行動網路會大；`path` 的種類同 `candidates`，prflx＝打洞時才發現的位址，跟 srflx 一樣是經過 NAT 的直連。
+- `[rtc] closed: no way through to the browser`：5 秒打不通，1 秒後再試，連兩次不行才等 15 秒起。看下一行兩邊的候選：瀏覽器有兩個 `srflx`＝它那邊的 NAT 對不同的
+  目的地用不同的對外埠，打洞要碰運氣；主機沒有 `srflx`＝那一家 STUN 連不上（下一次會換一家）；兩邊都有 `srflx6` 還不通＝防火牆擋住。
+- 聲音斷斷續續看 `[page]` 那行：`alost` 一直加＝線路掉的補不回來；`alost` 不加、`underruns` 一直加＝晚到得比 `atarget` 還久；`atarget` 到 200 就是上限了。
 - `key frame <ms> ms after asking`：從開始等關鍵幀到收到。正常是幾十毫秒（換碼率、開場會久一點）；畫面不動時接近 200 或 1000 就是主機等到下一張重複幀才處理。
   主機距上一張關鍵幀不到 250 ms、或 10 秒內已經送過 3 張（間隔 1.5 秒）時會刻意延後，`sunshine.log` 同一時間有 `[VIPLE-QLOG] IDR-DEFER` 的那幾次不算。
 - 游標狀態一直是 `unknown`：Linux 用 KWin、portal 或 wlroots 擷取（看不出來），或 Windows 主機沒接滑鼠、開機後還沒出現過游標。完全沒有 `cursor` 行＝server 比 2.1.188 舊。

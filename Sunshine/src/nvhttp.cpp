@@ -6684,10 +6684,10 @@ namespace nvhttp {
       const auto kbps = browser_policy::parse_kbps(get_arg(args, "kbps", ""));
       if (!kbps) {
         resp->write(SimpleWeb::StatusCode::client_error_bad_request);
-      } else if (const auto r = stream::set_browser_bitrate(*kbps)) {
+      } else if (const auto r = stream::set_browser_bitrate(*kbps, browser_policy::parse_kbps(get_arg(args, "fps", "")).value_or(0))) {
         SimpleWeb::CaseInsensitiveMultimap headers;
         headers.emplace("Content-Type", "application/json");
-        resp->write(SimpleWeb::StatusCode::success_ok, std::format("{{\"kbps\":{},\"max\":{}}}", r->kbps, r->max_kbps), headers);
+        resp->write(SimpleWeb::StatusCode::success_ok, std::format("{{\"kbps\":{},\"max\":{},\"fps\":{}}}", r->kbps, r->max_kbps, r->fps), headers);
       } else {
         resp->write(SimpleWeb::StatusCode::client_error_not_found);
       }

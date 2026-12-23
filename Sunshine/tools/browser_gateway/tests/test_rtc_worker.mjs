@@ -81,7 +81,9 @@ await test('statistics with every field, and with fields missing', () => {
   assert.equal(s.jb, 20);
   assert.equal(s.kbps, 1000);
   assert.ok(Math.abs(s.decodeMs - 5) < 1e-6);
-  assert.deepEqual(statsDelta({ timestamp: 1000 }, { timestamp: 2000 }, undefined), { loss: 0, rtt: 0, jb: 0, kbps: 0, decodeMs: 0 });
+  assert.deepEqual([s.frames, s.got, s.lost, Math.round(s.waited), s.emitted], [20, 90, 10, 200, 10]);
+  assert.deepEqual(statsDelta({ timestamp: 1000 }, { timestamp: 2000 }, undefined), 
+    { loss: 0, rtt: 0, jb: 0, kbps: 0, decodeMs: 0, frames: 0, got: 0, lost: 0, waited: 0, emitted: 0 });
   // 只缺一個欄位也不可以變成 NaN
   for (const k of Object.keys(a)) {
     const { [k]: _, ...less } = b;
@@ -139,12 +141,17 @@ await test('the track goes to the worker and is ended with the connection', asyn
 });
 
 await test('Chrome keeps reading on the page', async () => {
+  let buffer = 0;
   globalThis.MediaStreamTrackProcessor = class {
+    constructor(o) {
+      buffer = o.maxBufferSize;
+    }
     readable = {};
   };
   const { rtc, got } = rtcWith('1');
   await rtc.offer('v=0');
   assert.equal(got.readable, 1);
+  assert.ok(buffer > 1, 'a batch decoded at once is not overwritten');
   assert.deepEqual(got.tracks, []);
   rtc.close();
   assert.equal(got.ends, 0);

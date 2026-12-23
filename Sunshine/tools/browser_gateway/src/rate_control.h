@@ -173,6 +173,101 @@ namespace gw {
     std::optional<uint16_t> seq;
   };
 
+  /**
+   * @brief WebRTC 沒接上或斷掉之後，隔多久再試。
+   *
+   * 兩端都在 NAT 後面時打洞時中時不中：實車 8 次成功 3 次，成功的都不到 1 秒，前一次失敗、下一次就通。所以沒接上的前兩次馬上
+   * 重來；還是不行的話多半不是馬上會好的原因，照 15、30、60、120 秒…最長 10 分鐘，一直試只會多做白工，瀏覽器每次都要佔用解碼的時間。
+   */
+  class rtc_retry_t {
+  public:
+    static constexpr int quick_tries = 2;
+    static constexpr uint64_t quick_ms = 1000;
+    static constexpr uint64_t first_ms = 15000;
+    static constexpr uint64_t longest_ms = 600000;
+    /// 直連撐過這麼久，才又有馬上重來的額度。接上又斷的線路不可以每次都馬上重來：每切換一次都要一張關鍵幀
+    static constexpr uint64_t settled_ms = 60000;
+
+    void on_active(uint64_t now);
+    /// 收掉的那一刻呼叫，回傳再等多久。never_connected＝還沒有接通，畫面一直是另一條路在送，再試不影響它
+    uint64_t on_dropped(uint64_t now, bool never_connected);
+
+  private:
+    std::optional<uint64_t> active_at;
+    int quick {};
+    int failures {};
+  };
+
+  /**
+   * @brief 碼率長時間撐不起選的張數時每兩張送一張，頻寬回來再恢復。
+   *
+   * 看每個像素分到幾個位元。同樣的碼率，張數減半後每一張的份量是兩倍：三款遊戲的錄影用 NVENC HEVC 編成 1080p 3 Mbps，
+   * 單張的 VMAF 60 張時是 78、80、58，30 張時是 87、86、71；6 Mbps 時 60 張就有 88、89、75。
+   * 兩個門檻差一截，又要維持一陣子才換：來回換比哪一邊都難看。
+   */
+  class frame_rule_t {
+  public:
+    static constexpr int min_fps = 30;
+    static constexpr double lower_bits = 0.027;  ///< 1080p60 約 3.4 Mbps
+    static constexpr double raise_bits = 0.045;  ///< 恢復之後每個像素還有這麼多才恢復：1080p60 約 5.6 Mbps
+    static constexpr uint64_t lower_after_ms = 5000;  ///< 換基地台那種幾秒就過去的不算
+    static constexpr uint64_t raise_after_ms = 10000;
+    static constexpr uint64_t dwell_ms = 20000;  ///< 換過之後至少維持這麼久
+    static constexpr uint64_t settle_ms = 10000;  ///< 碼率剛從比較低的地方起跑：還沒走到線路撐得住的地方，不算
+
+    /// scale＝這種編碼要的位元是 HEVC 的幾倍
+    void start(uint64_t now, int width, int height, int fps, double scale);
+    /// 碼率重新起跑（重新連上）
+    void settle(uint64_t now);
+    /// 主機不能中途改：之後 update() 一直回傳開場的張數
+    void disable();
+    /// 碼率不是自動的時候用：回到開場的張數，之後重新判斷
+    int reset();
+    /// 固定一段時間叫一次，回傳現在該送幾張。limit_kbps＝碼率最高能到多少：到頂了還不夠恢復的門檻時，頂就是門檻。
+    /// climbing＝碼率還在往上走（rate_controller_t::climbing）：高更新率時要走半分鐘，線路很好也會先低於門檻，不算撐不起
+    int update(uint64_t now, int kbps, int limit_kbps, bool climbing = false);
+
+  private:
+    double pixels {};
+    int full {};
+    int current {};
+    bool enabled {};
+    uint64_t settled_at {};
+    std::optional<uint64_t> changed_at;
+    std::optional<uint64_t> low_since;
+    std::optional<uint64_t> high_since;
+  };
+
+  /// 一段時間內的接收報告（給 log 用）：掉包、來回時間、抖動
+  class report_summary_t {
+  public:
+    /// cumulative_lost 已經扣掉補回來的；jitter 的單位是 RTP 時鐘（90 kHz）
+    void on_report(uint16_t highest_seq, int32_t cumulative_lost, uint32_t jitter, std::optional<int> rtt_ms);
+
+    struct summary_t {
+      int loss_permille {};
+      int rtt_ms {-1};  ///< 平均；-1＝沒有
+      int jitter_ms {-1};
+    };
+
+    /// 上次叫它之後的這一段
+    summary_t take();
+
+  private:
+    struct mark_t {
+      uint16_t seq;
+      int32_t lost;
+    };
+
+    std::optional<mark_t> begin;
+    mark_t last {};
+    uint32_t packets {};  ///< 這一段走過多少序號
+    int64_t jitter_sum {};
+    int reports {};
+    int64_t rtt_sum {};
+    int rtts {};
+  };
+
   struct feedback_t {
     uint64_t now {};
     std::optional<int64_t> delay_ms {};  ///< 單程（含回報）延遲；沒有樣本時不給
@@ -202,6 +297,16 @@ namespace gw {
     static constexpr uint64_t raise_every_ms = 2500;
     static constexpr uint64_t ceiling_memory_ms = 60000;  ///< 上次塞住的碼率記多久
     static constexpr uint64_t ceiling_memory_max_ms = 480000;
+    static constexpr uint64_t ceiling_hold_min_ms = 15000;  ///< 塞住之後最少停在那底下這麼久
+    static constexpr uint64_t proven_ms = 600000;  ///< 這條路順順送過的碼率記多久
+    static constexpr double ceiling_passed = 1.1;  ///< 比上次塞住的地方高出這麼多還順，那個紀錄就過期了
+    /**
+     * 只掉封包、沒有排隊，而且一下子就過去：換基地台，跟送多少無關。照降（那時本來就送不到），但不再掉之後看著排隊
+     * 每秒一步走回原本的碼率。走回去之後馬上又掉，就是真的跟碼率有關，不再這樣做
+     */
+    static constexpr uint64_t loss_burst_ms = 5000;  ///< 掉了比這更久的不算
+    static constexpr uint64_t loss_gap_ms = 3000;  ///< 隔這麼久沒有掉，下一次就是另一陣
+    static constexpr uint64_t loss_blame_ms = 5000;
     static constexpr uint64_t raise_blame_ms = 20000;  ///< 往上調之後過了這麼久才掉封包：不是調太高造成的
     static constexpr uint64_t retry_ms = 1000;  ///< host 沒有照做時多久再要求一次
     static constexpr uint64_t retry_max_ms = 30000;  ///< §REVIEW-1223 R2 L2：連續失敗時每次加倍，最長這麼久
@@ -251,6 +356,15 @@ namespace gw {
     int worth_keeping() const;
     /// host 回報實際套用的碼率與它允許的上限；applied_kbps 是負數＝這次的要求沒有成功
     void on_host_rate(int applied_kbps, int max_kbps);
+
+    int limit_kbps() const {
+      return limit;
+    }
+
+    /// 從起點往上走，還沒塞過也還沒到頂：現在的碼率是走到哪裡，不是線路撐得住多少
+    bool climbing() const {
+      return adaptive && !ever_down && current < limit * 0.95;
+    }
 
     int current_kbps() const {
       return static_cast<int>(current + 0.5);
@@ -304,6 +418,19 @@ namespace gw {
     std::deque<level_t> levels;
     double wobble {0};  ///< 延遲平常跳動的幅度（約等於標準差），跟長期的變化無關
     uint64_t lossy_at {0};  ///< 上一次掉很多包
+
+    /// 這一陣掉包
+    struct burst_t {
+      uint64_t at;
+      double from;  ///< 開始掉的時候是多少
+      bool innocent;  ///< 到目前為止只有掉封包，看不出跟碼率有關
+    };
+
+    double proven {0};  ///< 這條路順順送過的最高碼率（或上次記得的）；比它低很多的地方塞住＝暫時訊號差，不是線路就這麼寬
+    uint64_t proven_at {0};
+
+    burst_t burst {};
+    uint64_t probed_at {0};  ///< 上一次大步走回去
     /// 這一波降碼之前的樣子：最後發現只是路徑變長時還原回去
     struct before_t {
       double current;

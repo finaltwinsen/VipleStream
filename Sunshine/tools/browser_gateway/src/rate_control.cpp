@@ -222,12 +222,16 @@ namespace gw {
     levels.clear();
     wobble = 0;
     lossy_at = 0;
+    burst = {};
+    probed_at = 0;
+    proven_at = now;
     before.reset();
     moved_at.reset();
   }
 
   void rate_controller_t::recall(int from_kbps) {
     remembered = std::max(from_kbps, 0);
+    proven = remembered;
     learned = false;
     const double known = std::min(from_kbps * 0.85, limit);
     probe_to = adaptive && known > current ? known : 0;
@@ -243,6 +247,8 @@ namespace gw {
     recent.clear();
     levels.clear();
     wobble = 0;
+    lossy_at = 0;
+    burst = {};
     before.reset();
     moved_at.reset();
     // §REVIEW-1223 R2 M4：上次塞住的位置是另一條路的寬度，跟著帶過來的話，在新的路上會白白停在那裡好幾分鐘
@@ -250,6 +256,8 @@ namespace gw {
     ceiling_ms = ceiling_memory_ms;
     ever_down = false;
     remembered = 0;
+    proven = 0;
+    proven_at = now;
     learned = false;
     raise_wait = recover_wait_ms;
     queue_delay = 0;
@@ -394,7 +402,11 @@ namespace gw {
   }
 
   void rate_controller_t::on_feedback(const feedback_t &fb) {
-    if (fb.loss_permille > loss_limit_permille) {
+    const bool lossy = fb.loss_permille > loss_limit_permille;
+    if (lossy) {
+      if (!lossy_at || fb.now - lossy_at > loss_gap_ms) {
+        burst = {fb.now, current, fb.now - probed_at >= loss_blame_ms};
+      }
       lossy_at = fb.now;
     }
     if (fb.delay_ms) {
@@ -445,7 +457,7 @@ namespace gw {
       return;
     }
     const auto lasting = standing(fb.now) - slack();
-    if (congested || fb.loss_permille > loss_limit_permille) {
+    if (congested || lossy) {
       good_since = fb.now;
       if (!ever_down || fb.now - last_down >= 1000) {
         double factor = 0.8;
@@ -454,11 +466,16 @@ namespace gw {
           // 頻寬一下子掉很多：一次 ×0.8 要好幾秒才追得上，這段時間畫面都是卡的。留兩成讓排隊的資料消化掉。
           factor = std::clamp(*fb.delivered_kbps * 0.8 / current, 0.4, 0.8);
         }
+        const bool only_loss = lossy && !congested && lasting <= standing_limit_ms && burst.innocent;
         back_off(fb.now, factor);
-        if (fb.loss_permille > loss_limit_permille) {
+        if (lossy) {
           before.reset();  // 掉封包是真的，這一步不能當成誤會還原
-          if (lasting <= standing_limit_ms && fb.now - last_raise >= raise_blame_ms) {
+          if (lasting <= standing_limit_ms && fb.now - last_raise >= raise_blame_ms && fb.now - probed_at >= loss_blame_ms) {
             ceiling = 0;  // 沒有排隊、最近也沒有往上調：換基地台掉了一批，不是線路只有這麼寬
+          }
+          if (only_loss && fb.now - burst.at <= loss_burst_ms) {
+            burst.innocent = true;
+            probe_to = std::min(burst.from, limit);  // 掉完就看著排隊走回去，不必從谷底慢慢爬
           }
         }
       }
@@ -486,7 +503,7 @@ namespace gw {
       if (fb.now - good_since >= probe_every_ms) {
         current = std::min(current * probe_step, probe_to);
         learned = true;
-        good_since = fb.now;
+        good_since = probed_at = fb.now;
         raise_wait = current >= probe_to ? recover_wait_ms : raise_wait;
       }
       return;
@@ -494,10 +511,20 @@ namespace gw {
     if (fb.now - good_since >= raise_wait) {
       // 一直很順就越調越快（5、8、11、14%），不然從谷底爬回來要好幾分鐘；快到上次塞住的地方時改成小步試探
       double step = std::min(0.05 + 0.03 * raises, 0.14);
+      if (current >= proven || fb.now - proven_at > proven_ms) {
+        proven = current;
+        proven_at = fb.now;
+      }
+      if (current > ceiling * ceiling_passed) {
+        ceiling = 0;  // 已經比上次塞住的地方高一截還是沒有排隊：線路變寬了
+      }
       if (ceiling > 0 && fb.now - last_down < ceiling_ms && current * (1 + step) > ceiling * 0.92) {
         step = 0.05;
-        // 上次就是在這裡塞住的：停久一點再試，不要每十秒塞一次
-        if (current * (1 + step) > ceiling * 0.98 && fb.now - last_down < ceiling_ms / 2) {
+        // 上次就是在這裡塞住的：停久一點再試，不要每十秒塞一次。比這條路順順送過的一半還低時是暫時訊號差，越低越早再試。
+        // 不可以拿上限比：直連的上限常是線路的好幾倍，那樣穩定的線路會每十幾秒試一次、每次都多排隊
+        const double part = std::min(2 * ceiling / std::max(proven, 1.0), 1.0);
+        const double hold = std::max(static_cast<double>(ceiling_ms) / 2 * part * part, static_cast<double>(ceiling_hold_min_ms));
+        if (current * (1 + step) > ceiling * 0.98 && static_cast<double>(fb.now - last_down) < hold) {
           return;
         }
       } else {
@@ -531,6 +558,7 @@ namespace gw {
       worst_delay = levels.empty() ? 0 : levels.back().delay;
     }
     probe_to = 0;
+    burst.innocent = false;
     remembered = 0;
     learned = true;
     // 又在差不多的地方塞住：線路就是這麼寬，記久一點。抖動大時不算：可能只是看錯，記久了會越記越低
@@ -612,6 +640,119 @@ namespace gw {
     value = 0;
     own = true;
     unsettled_at = now;
+  }
+
+  void rtc_retry_t::on_active(uint64_t now) {
+    active_at = now;
+    failures = 0;
+  }
+
+  uint64_t rtc_retry_t::on_dropped(uint64_t now, bool never_connected) {
+    const bool settled = active_at && now - *active_at >= settled_ms;
+    active_at.reset();
+    if (settled) {
+      quick = 0;
+    }
+    if ((never_connected || settled) && quick < quick_tries) {
+      ++quick;
+      return quick_ms;
+    }
+    const auto wait = std::min(first_ms << std::min(failures, 6), longest_ms);
+    ++failures;
+    return wait;
+  }
+
+  void frame_rule_t::start(uint64_t now, int width, int height, int fps, double scale) {
+    *this = {};
+    settle(now);
+    pixels = static_cast<double>(width) * height * scale;
+    full = current = fps;
+    enabled = pixels > 0 && fps > 0;
+  }
+
+  void frame_rule_t::settle(uint64_t now) {
+    settled_at = now + settle_ms;
+  }
+
+  void frame_rule_t::disable() {
+    reset();
+    enabled = false;
+  }
+
+  int frame_rule_t::reset() {
+    changed_at.reset();
+    low_since.reset();
+    high_since.reset();
+    return current = full;
+  }
+
+  int frame_rule_t::update(uint64_t now, int kbps, int limit_kbps, bool climbing) {
+    if (!enabled) {
+      return current;
+    }
+    const auto bits = [this](double rate, int fps) {
+      return rate * 1000 / (pixels * fps);
+    };
+    const auto lasting = [now](std::optional<uint64_t> &since, bool is, uint64_t ms) {
+      if (!is) {
+        since.reset();
+        return false;
+      }
+      since = since.value_or(now);
+      return now - *since >= ms;
+    };
+    // 上限本來就低的（高更新率時自動的上限不跟著張數加）：離上限不遠就是線路撐得起，不可以整場只剩一半
+    const auto scarce = [&](int fps) {
+      return std::min(lower_bits, bits(limit_kbps * 0.8, fps));
+    };
+    const double enough = std::max(std::min(raise_bits, bits(limit_kbps * 0.95, current * 2)), scarce(current * 2) * 1.1);
+    const bool lower = lasting(low_since, !climbing && now >= settled_at && current % 2 == 0 && current / 2 >= min_fps && bits(kbps, current) < scarce(current), lower_after_ms);
+    const bool raise = lasting(high_since, current < full && bits(kbps, current * 2) > enough, raise_after_ms);
+    if ((!lower && !raise) || (changed_at && now - *changed_at < dwell_ms)) {
+      return current;
+    }
+    current = lower ? current / 2 : current * 2;
+    changed_at = now;
+    low_since.reset();
+    high_since.reset();
+    return current;
+  }
+
+  void report_summary_t::on_report(uint16_t highest_seq, int32_t cumulative_lost, uint32_t jitter, std::optional<int> rtt_ms) {
+    if (!begin) {
+      begin = last = {highest_seq, cumulative_lost};
+    }
+    if (const auto step = static_cast<int16_t>(highest_seq - last.seq); step > 0) {
+      packets += static_cast<uint32_t>(step);
+      last.seq = highest_seq;
+    }
+    last.lost = cumulative_lost;
+    jitter_sum += jitter;
+    ++reports;
+    if (rtt_ms) {
+      rtt_sum += *rtt_ms;
+      ++rtts;
+    }
+  }
+
+  report_summary_t::summary_t report_summary_t::take() {
+    summary_t s;
+    if (packets > 0) {
+      s.loss_permille = static_cast<int>(std::max<int64_t>(static_cast<int64_t>(last.lost) - begin->lost, 0) * 1000 / packets);
+    }
+    if (reports > 0) {
+      s.jitter_ms = static_cast<int>(jitter_sum / reports / 90);
+    }
+    if (rtts > 0) {
+      s.rtt_ms = static_cast<int>(rtt_sum / rtts);
+    }
+    if (begin) {
+      begin = last;
+    }
+    packets = 0;
+    jitter_sum = rtt_sum = 0;
+    reports = rtts = 0;
+    return s;
   }
 
   void ws_video_gate_t::require_key() {

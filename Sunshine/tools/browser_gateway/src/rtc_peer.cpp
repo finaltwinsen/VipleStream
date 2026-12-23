@@ -3,15 +3,21 @@
  */
 #include "rtc_peer.h"
 
+#include "admission.h"
+#include "audio_pack.h"
 #include "log.h"
 #include "rate_control.h"
 
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <rtc/rtc.hpp>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
   #include <windows.h>
@@ -22,6 +28,8 @@ namespace gw {
     constexpr int playout_delay_id = 5;
     constexpr const char *playout_delay_uri = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay";
     constexpr size_t max_input_message = 1024;
+    constexpr int sound_payload = 111;
+    constexpr uint64_t sound_trial_ms = 5000;  ///< 這麼久都沒說 RTP 的聲音收得到：舊的頁面，或瀏覽器拿不到原始封包
 
     uint32_t random_u32() {
       const auto b = random_bytes(4);
@@ -31,7 +39,7 @@ namespace gw {
     /// 從 RTCP 接收報告讀出「瀏覽器實際收到哪裡」：只有這個能證明影像真的到了，光看 ICE 接通不行
     class report_watcher_t final: public rtc::MediaHandler {
     public:
-      report_watcher_t(uint32_t our_ssrc, std::function<void(uint16_t, int32_t)> callback):
+      report_watcher_t(uint32_t our_ssrc, std::function<void(rtc_report_t)> callback):
           ssrc {our_ssrc},
           on_report {std::move(callback)} {
       }
@@ -45,6 +53,13 @@ namespace gw {
       }
 
     private:
+      /// 現在的 NTP 時間的中間 32 位元，跟函式庫送方報告裡的同一個時鐘
+      static uint32_t ntp_middle() {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto seconds = static_cast<uint64_t>(us / 1000000) + 2208988800ull;
+        return static_cast<uint32_t>(seconds << 16 | static_cast<uint64_t>(us % 1000000) * 65536 / 1000000);
+      }
+
       static uint32_t be32(const uint8_t *p) {
         return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 8 | p[3];
       }
@@ -59,9 +74,19 @@ namespace gw {
           const size_t first = p[1] == 201 ? 8 : p[1] == 200 ? 28 : length;
           for (size_t i = 0, at = first; i < (p[0] & 0x1Fu) && at + 24 <= length; ++i, at += 24) {
             if (be32(p + at) == ssrc) {
+              rtc_report_t r;
+              r.highest_seq = static_cast<uint16_t>(be32(p + at + 8));
               // 累計掉包是 24 位元有號數
-              const auto lost = static_cast<int32_t>(be32(p + at + 4) << 8) >> 8;
-              on_report(static_cast<uint16_t>(be32(p + at + 8)), lost);
+              r.cumulative_lost = static_cast<int32_t>(be32(p + at + 4) << 8) >> 8;
+              r.jitter = be32(p + at + 12);
+              // 對方把最近收到的那份送方報告的時間與「收到之後過了多久」帶回來，單位都是 1/65536 秒
+              if (const auto echoed = be32(p + at + 16); echoed != 0) {
+                const auto rtt = static_cast<int32_t>(ntp_middle() - echoed - be32(p + at + 20));
+                if (rtt >= 0 && rtt < 60 * 65536) {
+                  r.rtt_ms = static_cast<int>(static_cast<int64_t>(rtt) * 1000 / 65536);
+                }
+              }
+              on_report(r);
             }
           }
           p += length;
@@ -70,7 +95,58 @@ namespace gw {
       }
 
       uint32_t ssrc;
-      std::function<void(uint16_t, int32_t)> on_report;
+      std::function<void(rtc_report_t)> on_report;
+    };
+
+    struct counters_t {
+      std::atomic<uint64_t> sent {};
+      std::atomic<uint64_t> nacks {};
+      std::atomic<uint64_t> resent {};
+    };
+
+    /// 函式庫的補送，外面包一層數它收到與送出幾個
+    class nack_counter_t final: public rtc::MediaHandler {
+    public:
+      nack_counter_t(size_t packets, std::shared_ptr<counters_t> c):
+          responder {packets},
+          counters {std::move(c)} {
+      }
+
+      void media(const rtc::Description::Media &desc) override {
+        responder.media(desc);
+      }
+
+      void incoming(rtc::message_vector &messages, const rtc::message_callback &send) override {
+        for (const auto &m : messages) {
+          if (m && m->type == rtc::Message::Control) {
+            count(reinterpret_cast<const uint8_t *>(m->data()), m->size());
+          }
+        }
+        responder.incoming(messages, [&](rtc::message_ptr m) {
+          ++counters->resent;
+          send(std::move(m));
+        });
+      }
+
+      void outgoing(rtc::message_vector &messages, const rtc::message_callback &send) override {
+        responder.outgoing(messages, send);
+      }
+
+    private:
+      void count(const uint8_t *p, size_t size) {
+        while (size >= 4) {
+          const size_t length = (static_cast<size_t>(p[2] << 8 | p[3]) + 1) * 4;
+          if (length > size) {
+            return;
+          }
+          counters->nacks += p[1] == 205 && (p[0] & 0x1F) == 1;
+          p += length;
+          size -= length;
+        }
+      }
+
+      rtc::RtcpNackResponder responder;
+      std::shared_ptr<counters_t> counters;
     };
 
     /// 等約 1.5 毫秒。Windows 一般的等待一次至少 15.6 毫秒，那樣一次又會送出一大批
@@ -113,7 +189,8 @@ namespace gw {
     /// 影像封包的最後一站：一次太多時分散送出（規則見 burst_limit_t）。補送的封包不經過這裡，立刻送。
     class pacer_t final: public rtc::MediaHandler {
     public:
-      pacer_t():
+      explicit pacer_t(std::shared_ptr<counters_t> c):
+          counters {std::move(c)},
           worker {[this] {
             run();
           }} {
@@ -150,6 +227,7 @@ namespace gw {
         const auto now = now_us();
         rtc::message_vector pass;
         for (auto &m : messages) {
+          counters->sent += m->type != rtc::Message::Control;
           if (queue.empty() && !sending && limit.take(now, m->size())) {
             pass.push_back(std::move(m));
           } else {
@@ -211,6 +289,7 @@ namespace gw {
         }
       }
 
+      std::shared_ptr<counters_t> counters;
       std::mutex mutex;
       std::condition_variable wake;
       burst_limit_t limit;
@@ -230,7 +309,8 @@ namespace gw {
           log::write(log::debug, level <= rtc::LogLevel::Error ? "[rtc] library error" : "[rtc] library warning");
         });
         rtc::SctpSettings sctp;
-        // 預設的重傳起點是給一般資料用的；按鍵丟了一個封包不能等一秒才補
+        // 只管閘道送出去的（向量、走這裡的聲音）；按鍵是瀏覽器送的，管不到。60 與 300 毫秒在車上那種線路量不出差別，
+        // 壅塞控制的種類與封包壽命也是：掉一批之後視窗縮到一兩個封包，聲音就排到幾秒後，所以聲音改走 RTP
         sctp.initialRetransmitTimeout = std::chrono::milliseconds {300};
         sctp.minRetransmitTimeout = std::chrono::milliseconds {60};
         sctp.delayedSackTime = std::chrono::milliseconds {10};
@@ -248,14 +328,26 @@ namespace gw {
   struct rtc_peer_t::impl_t {
     std::shared_ptr<rtc::PeerConnection> pc;
     std::shared_ptr<rtc::Track> video;
+    std::shared_ptr<rtc::Track> sound;
     std::shared_ptr<rtc::DataChannel> audio;
     std::shared_ptr<rtc::DataChannel> input;
     std::shared_ptr<rtc::DataChannel> move;
     std::shared_ptr<rtc::RtpPacketizationConfig> rtp;
     std::shared_ptr<pacer_t> pacer;
+    std::shared_ptr<counters_t> counters {std::make_shared<counters_t>()};
     std::vector<rtc::Candidate> pending;  ///< answer 之前就到的候選，先加會丟例外
     bool answered {};
     codec_e codec {};
+
+    uint32_t sound_ssrc {};
+    uint32_t sound_time {};
+    uint16_t sound_seq {};
+    std::optional<uint64_t> sound_since;
+    bool sound_proven {};
+    int stream_kbps {};
+    audio_pack_t pack;
+    std::shared_ptr<std::atomic<int>> sound_loss {std::make_shared<std::atomic<int>>()};  ///< 上次接收報告的千分比；取走就歸零
+    audio_spare_t spare;
   };
 
   rtc_peer_t::rtc_peer_t(const rtc_config_t &config, codec_e codec, rtc_events_t events):
@@ -274,8 +366,8 @@ namespace gw {
     // 行動網路與通道常低於 1500；寧可多幾個封包，也不要靠分段
     rc.mtu = 1200;
     if (!config.stun.empty()) {
-      // libjuice 一次只用一個 STUN。隨機挑：其中一家連不上時，下一次重試多半會換到另一家
-      rc.iceServers.emplace_back("stun:" + config.stun[random_u32() % config.stun.size()]);
+      // libjuice 一次只用一個 STUN。呼叫端每次重試把清單輪一格：其中一家連不上時，下一次一定是另一家
+      rc.iceServers.emplace_back("stun:" + config.stun.front());
     }
 
     impl->codec = codec;
@@ -295,6 +387,13 @@ namespace gw {
         ev->connected();
       } else if (s == state_e::Disconnected || s == state_e::Failed || s == state_e::Closed) {
         ev->failed();
+      }
+    });
+
+    impl->pc->onIceStateChange([ev](rtc::PeerConnection::IceState s) {
+      using state_e = rtc::PeerConnection::IceState;
+      if (s == state_e::Connected || s == state_e::Completed) {
+        ev->path();
       }
     });
 
@@ -337,16 +436,32 @@ namespace gw {
         break;
     }
     packetizer->addToChain(std::make_shared<rtc::RtcpSrReporter>(impl->rtp));
-    packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>(1024));
+    packetizer->addToChain(std::make_shared<nack_counter_t>(1024, impl->counters));
     packetizer->addToChain(std::make_shared<rtc::PliHandler>([ev] {
       ev->key_request();
     }));
-    packetizer->addToChain(std::make_shared<report_watcher_t>(ssrc, [ev](uint16_t seq, int32_t lost) {
-      ev->report(seq, lost);
+    packetizer->addToChain(std::make_shared<report_watcher_t>(ssrc, [ev](rtc_report_t r) {
+      ev->report(r);
     }));
-    impl->pacer = std::make_shared<pacer_t>();
+    impl->pacer = std::make_shared<pacer_t>(impl->counters);
     packetizer->addToChain(impl->pacer);
     impl->video->setMediaHandler(packetizer);
+
+    // §AUDIO-RTP 聲音也走 RTP：DataChannel（SCTP）掉封包或停一下就把視窗縮到幾個封包，10 ms 一包的聲音會越排越晚。實測
+    // 掉 12%、一批 80 ms 時晚到 0.5 秒，掉 20% 時晚 5 秒。瀏覽器不播這條軌，頁面在解碼前把封包拿走，跟 WebSocket 來的一起放
+    rtc::Description::Audio sound {"audio", rtc::Description::Direction::SendOnly};
+    sound.addOpusCodec(sound_payload);
+    impl->sound_ssrc = random_u32() | 1;
+    // 名稱跟影像不一樣：同一個 stream 的聲音與影像，瀏覽器會為了對嘴讓影像等聲音
+    sound.addSSRC(impl->sound_ssrc, "viple-sound", "viple-sound", "sound");
+    impl->sound = impl->pc->addTrack(sound);
+    impl->sound->onMessage([](const rtc::binary &) {}, [](const std::string &) {});
+    const auto meter = std::make_shared<loss_meter_t>();
+    impl->sound->setMediaHandler(std::make_shared<report_watcher_t>(impl->sound_ssrc, [meter, loss = impl->sound_loss](rtc_report_t r) {
+      if (const int permille = meter->on_report(now_ms(), r.highest_seq, r.cumulative_lost)) {
+        *loss = permille;
+      }
+    }));
 
     rtc::DataChannelInit lossy;
     lossy.reliability.unordered = true;
@@ -378,6 +493,7 @@ namespace gw {
     try {
       impl->pc->resetCallbacks();
       impl->video->resetCallbacks();
+      impl->sound->resetCallbacks();
       impl->audio->resetCallbacks();
       impl->input->resetCallbacks();
       impl->move->resetCallbacks();
@@ -447,6 +563,27 @@ namespace gw {
     return impl->video->isOpen() && impl->audio->isOpen();
   }
 
+  rtc_counts_t rtc_peer_t::counts() const {
+    return {impl->counters->sent, impl->counters->nacks, impl->counters->resent};
+  }
+
+  std::string rtc_peer_t::path() const {
+    const auto kind = [](const rtc::Candidate &c) {
+      const auto k = candidate_kind(c.candidate());
+      return k.empty() ? std::string {"unknown"} : k;
+    };
+    try {
+      rtc::Candidate local;
+      rtc::Candidate remote;
+      if (impl->pc->getSelectedCandidatePair(&local, &remote)) {
+        return kind(local) + ">" + kind(remote);
+      }
+    } catch (const std::exception &) {
+      // 正在關
+    }
+    return "none";
+  }
+
   std::optional<uint16_t> rtc_peer_t::send_video(std::span<const uint8_t> bitstream, uint64_t pts_us) {
     if (!impl->video->isOpen()) {
       return std::nullopt;
@@ -465,11 +602,58 @@ namespace gw {
   }
 
   void rtc_peer_t::set_rate(int stream_kbps) {
+    impl->stream_kbps = stream_kbps;
     impl->pacer->set_rate(stream_kbps);
   }
 
   void rtc_peer_t::send_audio(std::span<const uint8_t> packet) {
-    send_data(packet, 16 * 1024);  // 可以排在一整份向量後面，不能因為它剛好在等就丟掉
+    const auto now = now_ms();
+    if (!impl->sound_since) {
+      impl->sound_since = now;
+    }
+    // 先兩條都送，頁面照序號去重；它說 RTP 的收到了就停掉 DataChannel 的，一直沒說就停掉 RTP 的
+    if (impl->sound_proven || now - *impl->sound_since < sound_trial_ms) {
+      send_sound(packet, now);
+    }
+    if (!impl->sound_proven) {
+      send_data(packet, 16 * 1024);  // 可以排在一整份向量後面，不能因為它剛好在等就丟掉
+    }
+  }
+
+  void rtc_peer_t::audio_arrived() {
+    if (!std::exchange(impl->sound_proven, true)) {
+      log::print(log::info, "[rtc] sound goes over RTP");
+    }
+  }
+
+  void rtc_peer_t::send_sound(std::span<const uint8_t> packet, uint64_t now) {
+    if (const int permille = impl->sound_loss->exchange(0)) {
+      impl->spare.on_loss(now, permille);
+    }
+    const auto body = impl->pack.pack(packet, impl->spare.count(now, impl->stream_kbps), now);
+    std::array<uint8_t, 12> header {0x80, sound_payload};
+    const auto put = [&](size_t at, size_t bytes, uint32_t v) {
+      for (size_t i = 0; i < bytes; ++i) {
+        header[at + i] = static_cast<uint8_t>(v >> (8 * (bytes - 1 - i)));
+      }
+    };
+    put(2, 2, impl->sound_seq++);
+    put(4, 4, impl->sound_time);
+    put(8, 4, impl->sound_ssrc);
+    impl->sound_time += 480;
+    try {
+      if (impl->sound->isOpen()) {
+        rtc::binary rtp;
+        rtp.reserve(header.size() + body.size());
+        for (const auto &part : {std::span<const uint8_t> {header}, std::span<const uint8_t> {body}}) {
+          const auto *p = reinterpret_cast<const std::byte *>(part.data());
+          rtp.insert(rtp.end(), p, p + part.size());
+        }
+        impl->sound->send(std::move(rtp));
+      }
+    } catch (const std::exception &) {
+      // 正在關
+    }
   }
 
   void rtc_peer_t::send_motion(std::span<const uint8_t> packet) {

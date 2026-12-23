@@ -17,6 +17,7 @@ namespace gw {
   constexpr size_t video_header_size = 16;
   constexpr size_t motion_header_size = 12;  ///< WebRTC 時另外送的動態向量，見規格 §5.2
   constexpr size_t audio_header_size = 8;
+  constexpr uint8_t audio_clock_flag = 1;  ///< 標頭第 1 個位元組：後面 4 個位元組是這一包從主機到這裡的時間（毫秒）
 
   struct video_frame_t {
     /// 前 video_header_size 個位元組留給 §5.2 的標頭，後面是位元流：WebSocket 可以整塊送，不必再複製一次
@@ -59,7 +60,7 @@ namespace gw {
     std::function<void(shared_bytes_t)> audio;  ///< 已含 §5.2 的聲音標頭
     std::function<void(uint8_t slot, uint16_t low, uint16_t high)> rumble;
     std::function<void(cursor_e)> cursor;  ///< 改變時才有；舊的主機一直沒有
-    std::function<void(int applied_kbps, int max_kbps)> bitrate;  ///< set_bitrate 之後 host 實際怎麼做；0＝沒說，applied 是負數＝這次沒有成功
+    std::function<void(int applied_kbps, int max_kbps, int fps)> bitrate;  ///< set_bitrate 之後 host 實際怎麼做；0＝沒說，applied 是負數＝這次沒有成功
     std::function<void(stream_end_t)> ended;  ///< 一場剛好一次，而且一定是最後一個；之後才可以再 start
   };
 
@@ -69,6 +70,7 @@ namespace gw {
     /// 不等待；結束後會有 ended。quit_app 為 true 時連應用程式一起關
     virtual void stop(bool quit_app) = 0;
     virtual void request_idr() = 0;
-    virtual void set_bitrate(int kbps) = 0;
+    /// fps＝每秒送幾張（開場的張數，或它的一半、四分之一），舊的主機不認得、照舊
+    virtual void set_bitrate(int kbps, int fps) = 0;
   };
 }  // namespace gw

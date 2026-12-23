@@ -103,13 +103,22 @@ int main() {
     CHECK(s.requests[1].starts_with("GET /appasset?") && s.requests[1].find("appid=3") != std::string::npos);
     s.acceptor.close();
     CHECK(!c.server_info());  // 連不上
-    CHECK(c.set_bitrate(5000).status == 0);
+    CHECK(c.set_bitrate(5000, 0).status == 0);
   }
 
   // 驗證器：只有明確的可以才算，碼放標頭不放網址
   CHECK(parse_otp({200, R"({"ok":true})"}));
   for (const char *body : {R"({"ok":false})", R"({"ok":"true"})", R"({"ok":1})", "{}", "[true]", "true", ""}) {
     CHECK(!parse_otp({200, body}));
+  }
+  {
+    fake_server_t s {{R"({"kbps":3000,"max":9000,"fps":30})", R"({"kbps":3000,"max":9000})"}};
+    const host_client_t c {s.acceptor.local_endpoint().port(), "secret-token"};
+    CHECK(c.set_bitrate(3000, 30).fps == 30);
+    CHECK(c.set_bitrate(3000, 0).fps == 0);
+    s.thread.join();
+    CHECK(s.requests[0].starts_with("GET /viple/browser/bitrate?kbps=3000&fps=30 HTTP/1.1\r\n"));
+    CHECK(s.requests[1].starts_with("GET /viple/browser/bitrate?kbps=3000 HTTP/1.1\r\n"));
   }
   CHECK(!parse_otp({404, R"({"ok":true})"}));
   CHECK(!parse_otp({0, ""}));
@@ -130,7 +139,9 @@ int main() {
   auto rate = parse_bitrate({200, R"({"kbps":2400,"max":4500})"});
   CHECK(rate.status == 200 && rate.kbps == 2400 && rate.max_kbps == 4500);
   rate = parse_bitrate({200, ""});  // 只回 200 的舊 host
-  CHECK(rate.status == 200 && rate.kbps == 0 && rate.max_kbps == 0);
+  CHECK(rate.status == 200 && rate.kbps == 0 && rate.max_kbps == 0 && rate.fps == 0);
+  rate = parse_bitrate({200, R"({"kbps":2400,"max":4500,"fps":30})"});
+  CHECK(rate.kbps == 2400 && rate.max_kbps == 4500 && rate.fps == 30);
   rate = parse_bitrate({200, R"({"kbps":"x","max":-5})"});
   CHECK(rate.kbps == 0 && rate.max_kbps == 0);
   CHECK(parse_bitrate({404, R"({"kbps":1,"max":1})"}).max_kbps == 0);

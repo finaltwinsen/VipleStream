@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# §BROWSER 閘道的單元測試：碼率（含線路模擬）、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析、WebSocket 的佇列與收尾、配對與收要求的 HTTP 介面、聲音轉換（要 libopus，server 本來就用）。
+# §BROWSER 閘道的單元測試：碼率（含線路模擬）、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析、WebSocket 的佇列與收尾、配對與收要求的 HTTP 介面、聲音轉換（要 libopus，server 本來就用）、聲音封包的夾帶。
 # 不需要 libdatachannel，也不連主機；網路只用 127.0.0.1。開發機 msys2 ucrt64 或 Linux 的 g++。執行檔放 repo 的 temp（不入 git）。
 # nlohmann_json 的標頭：系統有裝就用系統的，否則用 JSON_INCLUDE，或 Sunshine 建置目錄裡已抓下來的那份。
 set -euo pipefail
@@ -54,6 +54,7 @@ add test_rate_control rate_control
 add test_input input
 add test_input_queue input_queue
 add test_control_queue
+add test_audio_pack
 add test_http_rules http_rules config util
 add test_auth auth admission util log
 add test_admission admission
@@ -98,10 +99,11 @@ failed=0
 for t in "${TESTS[@]}"; do
   "$OUTDIR/$t" "$OUTDIR" || failed=1
 done
-# 前端的規則（鎖住滑鼠、WebRTC 的畫面交給 worker、從背景回來、輸入的開關、解碼失敗、補幀停用、文字分段、聲音格式）。有 node 才跑
+# 前端的規則（鎖住滑鼠、WebRTC 的畫面交給 worker、從背景回來、輸入的開關、解碼失敗、補幀停用、文字分段、聲音格式與緩衝）。有 node 才跑
 if command -v node > /dev/null; then
   node "$HERE/test_pointer_policy.mjs" || failed=1
   node "$HERE/test_rtc_worker.mjs" || failed=1
   node "$HERE/test_browser_logic.mjs" "$OUTDIR" || failed=1
+  node "$HERE/test_audio_playout.mjs" || failed=1
 fi
 exit $failed

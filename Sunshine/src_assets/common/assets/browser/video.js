@@ -3,6 +3,7 @@
 
 import { Blender } from './blend.js';
 import { takeMotion } from './motion.js';
+import { Playout, TRACK_BUFFER } from './playout.js';
 import { parseMotion, parseVideo } from './protocol.js';
 import { VectorWatch } from './recovery.js';
 
@@ -17,13 +18,17 @@ const STUCK_CHUNKS = 8;
 const RTC_FRESH_MS = 700;
 const WAKE_KEY_MS = 500;
 // 等著上螢幕的畫面。網路與解碼的抖動會讓兩張擠在同一格、下一格沒有：分兩格顯示就順了，不必丟掉一張。
-const SPARE = 3; // 最多比目標多留幾張；一次補來十幾張時只留最新的
+// 平常要多等多久看這條線路最近晚到多少（playout.js）。上限 100 毫秒：行動網路常見的停頓（50～80 毫秒）都補得起來，
+// 再長的話操作會明顯跟不上手，那種停頓寧可讓它頓一下。
+const LIMIT_MS = 100;
+const SPARE = 3; // 線路平穩時最多留幾張；一次補來十幾張時只留最新的
 const CATCH_UP_DRAWS = 20; // 多出來的一直消不掉（約三分之一秒）就丟一張，延遲不可以越積越多
-const WINDOW_DRAWS = 300;
-const SLACK_DRAWS = 10; // 連續這麼多張都多等了一次螢幕更新以上，才提早一格
-const PAUSE_MS = 150; // 畫面沒有時間戳記時：隔這麼久才來的，當作主機這段時間沒有送
-const MANY_EMPTY = 12; // 每 300 張有這麼多張晚到，就多留一張（多一格延遲）
-const CALM_WINDOWS = 6;
+const SLACK_DRAWS = 10; // 連續這麼多張都比該顯示的時間晚了一次螢幕更新以上，才提早一格
+const PAUSE_MS = 150; // 隔這麼久才來的，當作主機這段時間沒有送
+// 硬體解碼器的畫面是固定幾張輪流用，被拿著不還就會整個停住（實測 H.264 拿 10 張、HEVC 拿 12 張就停，
+// WebRTC 也一樣）。每個平台不一樣，所以只留 4 張，再多的先複製一份、馬上還回去。
+const RAW = 4;
+const COPY_BYTES = 64 << 20; // 複製出來的最多佔這麼多記憶體：1080p 是 7 張
 // 補幀：前幾張先量這張顯示卡要多久，太慢就不補。兩張影像之間有 33 ms，做一次；量的時候每一步都等它畫完，比平常慢
 const TRIALS = 15;
 const RTP_TIME_TRIES = 3; // 連續幾張 WebRTC 的畫面沒有 RTP 時間才算這個瀏覽器不給
@@ -39,7 +44,7 @@ export class VideoPipe {
     this.cb = cb;
     this.canvas = null;
     this.ctx = null;
-    this.ready = []; // {f, m, mid, c, from}：mid＝補出來的中間那張，排在同一張 f 的前面；c＝內容的時間；from＝什麼時候起可以畫
+    this.ready = []; // {f, m, key, mid, c, from, p}：mid＝補出來的中間那張，排在同一張 f 的前面；c＝內容的時間；from＝什麼時候起可以畫；p 見 #entries()
     this.blender = null;
     this.vectors = new VectorWatch();
     this.motions = new Map(); // 時間戳記 → 向量
@@ -47,19 +52,20 @@ export class VideoPipe {
     this.pushed = null; // 顯示卡裡最新的那一張
     this.trials = [];
     this.drawPending = false;
-    this.depth = 0; // 平常先留幾張再顯示：0 或 1，看這條線路抖不抖
-    this.filling = false;
+    this.play = new Playout(); // 平常要多等多久
+    this.spare = []; // 複製用的畫布，輪流用
+    this.fps = 60; // 主機現在送的張數，中途會變
     this.behind = 0;
     this.shownAt = -1e9;
     this.drewAt = -1e9;
     this.drew = NaN; // 上一張的內容是什麼時候的，見 #time()
     this.due = -1e9; // 上一張「該」在什麼時候上螢幕
-    this.slack = { n: 0, ms: Infinity }; // 最近幾張在這裡最少等了多久
+    this.lag = 0; // 下一張預計在內容的時間之後多久上螢幕
+    this.slack = { n: 0, ms: Infinity }; // 最近幾張最少晚了多久
     this.tickAt = 0; // 上一格的時間；0＝中間停過，不能拿來量螢幕
     this.refresh = 1000 / 60; // 螢幕多久更新一次，量出來的
     this.content = { via: '', t: 0, ms: 0 };
     this.wasMid = false;
-    this.window = { draws: 0, empty: 0, calm: 0 };
     this.config = null;
     this.decoder = null;
     this.accel = 0;
@@ -86,7 +92,7 @@ export class VideoPipe {
     this.arrival = new Map();
     this.ack = null;
     // 累計值，由 stats() 換成每秒
-    this.count = { drawn: 0, decoded: 0, dropped: 0, received: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
+    this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
     this.decodeMs = 0;
     this.timer = setInterval(() => this.#watch(), 250);
   }
@@ -119,14 +125,21 @@ export class VideoPipe {
   configure(v) {
     const same = this.config && this.config.codec === v.codec && this.config.w === v.w && this.config.h === v.h;
     this.config = v;
+    this.setFps(v.fps);
     if (v.via === 'rtc') return;
     if (this.source === 'rtc' && performance.now() - this.lastRtcAt > RTC_FRESH_MS) this.source = 'ws';
     if (!same) this.accelOk = null;
     this.#reset();
   }
 
+  /** 主機中途改了張數 */
+  setFps(fps) {
+    this.fps = fps > 0 ? fps : 60;
+  }
+
   /** WebSocket 重新連上：影像編號會重來 */
   relink() {
+    this.play.reset();
     this.lastFrameNo = -1;
     this.ack = null;
     this.source = 'ws';
@@ -152,6 +165,7 @@ export class VideoPipe {
   setHidden(on) {
     if (on === this.hidden) return;
     this.hidden = on;
+    this.play.reset();
     if (on) return;
     this.asleep = false;
     if (this.source === 'ws') {
@@ -173,6 +187,8 @@ export class VideoPipe {
   /** 還沒畫的全部不要 */
   #drop() {
     for (const e of this.ready.splice(0)) if (!e.mid) e.f.close();
+    this.#free();
+    this.play.reset();
   }
 
   /** WebRTC 時向量走另一條，比畫面早到 */
@@ -180,7 +196,15 @@ export class VideoPipe {
     const p = this.blender && parseMotion(buf);
     if (!p || !this.config) return;
     const m = takeMotion(p.data, this.config.codec);
-    if (m && (this.used === null || ((p.rtp - this.used) | 0) > 0)) this.#keep(p.rtp, m, p.frame);
+    if (!m) return;
+    // 線路一抖向量就可能比畫面晚到，那一張還在等著顯示的話照樣補得出來
+    const i = this.ready.findIndex((e) => !e.mid && !e.m && e.key === p.rtp);
+    if (i >= 0) {
+      const e = this.ready[i];
+      m.n = p.frame;
+      this.vectors.feed(m);
+      this.ready.splice(i, 1, ...this.#entries(e.f, m, e.key, e.c, e.from, e.p !== undefined));
+    } else if (this.used === null || ((p.rtp - this.used) | 0) > 0) this.#keep(p.rtp, m, p.frame);
   }
 
   #keep(key, m, n) {
@@ -374,7 +398,7 @@ export class VideoPipe {
     this.endTrack();
     try {
       // 處理器要自己留著，不然被回收之後就不再有畫面
-      this.processor = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 });
+      this.processor = new MediaStreamTrackProcessor({ track, maxBufferSize: TRACK_BUFFER });
       this.rtcTrack = track;
       this.readable(this.processor.readable);
       return null;
@@ -400,6 +424,7 @@ export class VideoPipe {
     this.reader?.cancel().catch(() => {});
     const reader = (this.reader = stream.getReader());
     let untimed = 0;
+    this.count.read = 0; // 跟這一條軌解出來的張數比，就知道有幾張沒讀到
     try {
       for (;;) {
         const { value, done } = await reader.read();
@@ -408,6 +433,7 @@ export class VideoPipe {
           value.close();
           break;
         }
+        this.count.read++;
         // §REVIEW-1223 R4 M5：Chrome 146 以前畫面不帶 RTP 時間，向量全部對不回去。還沒切過來就知道，畫面不會中斷
         if (this.blender && untimed < RTP_TIME_TRIES && this.source !== 'rtc' && value.metadata?.().rtpTimestamp === undefined) {
           value.close();
@@ -442,45 +468,95 @@ export class VideoPipe {
    */
   #time(via, t, waited) {
     const p = this.content;
-    let d = 0;
-    if (t === undefined) d = waited > PAUSE_MS ? waited : 0;
-    else if (via === p.via) d = ((t - p.t) | 0) / (via === 'rtc' ? 90 : 1000);
-    this.content = { via, t, ms: p.ms + (d > 0 ? d : this.full) };
+    let d = this.full;
+    if (t === undefined) d = waited > PAUSE_MS ? waited : d;
+    else if (via === p.via) {
+      const by = ((t - p.t) | 0) / (via === 'rtc' ? 90 : 1000);
+      // 時間重新開始，或斷過一陣子：之前量的對不上了
+      if (Math.abs(by - waited) < 1000) d = by;
+      else this.play.reset();
+    }
+    if (via !== p.via) this.play.reset();
+    this.content = { via, t, ms: p.ms + d };
     return this.content.ms;
+  }
+
+  /** 每張佔的記憶體不可以沒有上限，所以大的畫面能留的張數比較少 */
+  #room(frame) {
+    return RAW + Math.floor(COPY_BYTES / (frame.displayWidth * frame.displayHeight * 4));
   }
 
   #show(frame, via) {
     const now = performance.now();
     const key = via === 'rtc' ? frame.metadata?.().rtpTimestamp : frame.timestamp;
     const c = this.#time(via, key, now - this.shownAt);
+    const { full } = this;
     this.shownAt = now;
-    let from = now;
+    const timed = key !== undefined;
+    const room = this.#room(frame);
+    if (timed) this.play.arrive(now - c, now, Math.min(LIMIT_MS, (room - 1) * full));
+    if (this.play.target < (RAW - 2) * full) this.#free(); // 線路變好，用不到了
+    // 沒有時間可看的（Safari 的 WebRTC）量不出晚到多少，只能照張數
+    // 補幀時一張真的畫面會因為中間那張有沒有補，早或晚半張
+    const keep = 1 + Math.max((SPARE - 1) * full, timed ? this.play.target + this.refresh + (this.blender ? full / 2 : 0) : LIMIT_MS);
+    const real = () => this.ready.filter((e) => !e.mid);
+    while (this.ready.length && ((timed ? c - this.ready[0].p : real().length * full) > keep || real().length >= room)) this.#skip();
+    if (real().filter((e) => !e.f.copy).length >= RAW) frame = this.#copy(frame);
     let m = null;
     if (this.blender) {
       m = this.motions.get(key) || null;
       this.motions.delete(key);
       if (via === 'rtc') this.used = key;
       frame.tick = via === 'rtc' ? key / 90000 : key / 1e6;
-      // 沒補的原因分開記：向量沒到、主機沒把握、畫面沒動
-      if (!m) this.count.lost++;
-      else if (m.reset || m.unsure || m.off) this.count.unsure++;
-      else if (!m.field) this.count.still++;
-      else {
-        this.ready.push({ f: frame, m, mid: true, c: c - this.full / 2, from });
-        from += this.full / 2;
-      }
       if (this.vectors.feed(m)) {
         this.cb.onEvent('blend off no-vectors');
         this.cb.onBlendOff('data');
       }
     }
-    this.ready.push({ f: frame, m, mid: false, c, from });
-    while (this.ready.length > this.depth + (this.blender ? SPARE * 2 : SPARE)) this.#skip();
+    this.ready.push(...this.#entries(frame, m, key, c, now, timed));
     if (!this.first) {
       this.first = true;
       this.cb.onFirst(via);
     }
     this.#schedule();
+  }
+
+  /** 這一張要排進去的：能補的話前面多一張中間的。p＝照內容該在什麼時候顯示，真的那張排在中間那張後面半張 */
+  #entries(f, m, key, c, from, timed) {
+    const half = this.full / 2;
+    const at = (d) => (timed ? c + d : undefined);
+    // 沒補的原因分開記：主機沒把握、畫面沒動；向量沒到的畫的時候才知道
+    if (m && (m.reset || m.unsure || m.off)) this.count.unsure++;
+    else if (m && !m.field) this.count.still++;
+    else if (m) {
+      return [
+        { f, m, key, mid: true, c: c - half, from, p: at(0) },
+        { f, m, key, mid: false, c, from: from + half, p: at(half) },
+      ];
+    }
+    return [{ f, m, key, mid: false, c, from, p: at(0) }];
+  }
+
+  /** 複製到自己的畫布，原本的馬上還給解碼器。做不到就照舊拿著 */
+  #copy(frame) {
+    const w = frame.displayWidth;
+    const h = frame.displayHeight;
+    const c = this.spare.pop() || {};
+    c.canvas ||= new OffscreenCanvas(w, h);
+    c.ctx ||= c.canvas.getContext('2d', { alpha: false });
+    if (!c.ctx) return frame;
+    if (c.canvas.width !== w || c.canvas.height !== h) {
+      c.canvas.width = w;
+      c.canvas.height = h;
+    }
+    c.ctx.drawImage(frame, 0, 0);
+    frame.close();
+    return { copy: c.canvas, displayWidth: w, displayHeight: h, close: () => this.spare.push(c) };
+  }
+
+  /** 複製用的畫布不留著：把大小設成 0 記憶體才會馬上還，不必等回收 */
+  #free() {
+    for (const c of this.spare.splice(0)) c.canvas.width = 0;
   }
 
   #skip() {
@@ -500,7 +576,12 @@ export class VideoPipe {
 
   /** 影像每張隔多久 */
   get full() {
-    return 1000 / (this.config?.fps || 60);
+    return 1000 / this.fps;
+  }
+
+  /** 比該顯示的時間晚了多久；還沒到是負的 */
+  #over(e, at) {
+    return at - (e.p === undefined ? e.from : e.p + this.play.play);
   }
 
   /**
@@ -517,9 +598,14 @@ export class VideoPipe {
     this.tickAt = at;
     const { full, refresh } = this;
     const short = this.blender ? full / 2 : full;
-    // §REVIEW-1224 P10 漏掉的 2：螢幕比影像慢，佇列會一直是滿的，等於多等三張。反正畫不完，只留最新的
+    // §REVIEW-1224 P10 漏掉的 2：螢幕比影像慢，佇列會一直是滿的，等於多等三張。反正畫不完，下一張也該顯示了就跳過這一張
     const newest = refresh > 1.1 * full ? 1 : 2; // 補幀時一張影像是兩格：慢不到一整張就還補得出來
-    while (refresh > 1.1 * short && this.ready.length > this.depth + newest) this.#skip();
+    // 在多等的時候挑離該顯示的時間最近的那一張，不是最新的。以上一張晚多少為準，才不會在兩張之間來回跳
+    const calm = !(this.play.target > 0.5 * refresh);
+    const kept = this.lag - this.play.play;
+    const aim = Math.min(Math.max(kept, -0.5 * refresh), 0.5 * refresh);
+    const nearer = () => this.#over(this.ready[0], at) + this.#over(this.ready[1], at) > 2 * aim;
+    while (refresh > 1.1 * short && (calm ? this.ready.length > newest : this.ready.length > 1 && nearer())) this.#skip();
     const next = this.ready[0];
     // 一直落後時照補幀的間隔趕上來
     const whole = next && !next.mid && !this.wasMid && this.behind < CATCH_UP_DRAWS;
@@ -529,59 +615,48 @@ export class VideoPipe {
       this.#schedule();
       return;
     }
-    // 要多留一張時，等到有下一張，或等滿一張的時間：主機畫面不動時下一張可能很久以後才來
-    if (this.filling && next && (this.ready.length > this.depth || at - next.from >= full - 0.5 * refresh)) this.filling = false;
-    if (this.filling || !next) {
-      this.filling = this.depth > 0;
+    if (!next) {
       this.behind = 0;
       // §REVIEW-1224 P10-2：過了該來的時間還沒有下一張，就停下來等 #show 叫醒，畫面不動時不必每格都跑
-      if (next || at - this.drewAt < 1.5 * full) this.#schedule();
+      if (at - this.drewAt < 1.5 * full) this.#schedule();
       else this.tickAt = 0;
       return;
     }
-    // 上一次螢幕更新時就該有、卻還沒到，才是晚到。主機本來就隔比較久才有這一張的不算，多留一張也沒有用
+    // 還沒到該顯示的時間：主機少畫了幾張時，不可以把留著應付晚到的時間用掉。停了一陣子才動的第一張不等，操作才會馬上看到
+    const over = this.#over(next, at);
+    if (!calm && next.c - this.drew < PAUSE_MS && over < Math.min(kept, refresh) - 0.5 * refresh) {
+      this.#schedule();
+      return;
+    }
+    // 上一次螢幕更新時就該有、卻還沒到，才是晚到。主機本來就隔比較久才有這一張的不算，多等也沒有用
     const late = Math.min(at - refresh, next.from) - this.drewAt > Math.max(gap, next.c - this.drew) + 0.5 * gap;
     if (late) this.count.empty++;
     this.drewAt = at;
     this.drew = next.c;
-    // 晚到造成的延遲（扣掉故意多留的那一張）要還回去。看最近幾張裡等最少的那張，而且一次收一格：每張收一點的話，
+    // 晚到造成的延遲（扣掉故意多等的）要還回去。看最近幾張裡最不晚的那張，而且一次收一格：每張收一點的話，
     // 螢幕剛好是影像的整數倍時會一直來回跳一格
     const s = this.slack;
-    s.ms = Math.min(s.ms, at - next.from - this.depth * full);
+    s.ms = Math.min(s.ms, over);
     let back = 0;
     if (++s.n >= SLACK_DRAWS) {
       back = s.ms > refresh ? refresh : 0;
       s.n = 0;
       s.ms = Infinity;
     }
+    this.lag = at - next.p - back;
     this.due = at - this.due < gap + 0.6 * refresh ? this.due + gap - back : at;
     this.wasMid = next.mid;
     this.#draw();
-    this.behind = this.ready.length > this.depth ? this.behind + 1 : 0;
+    // 不可以再加餘裕：剛好晚一格多一點的會一直留著那一格
+    this.behind = over > Math.max(refresh, short) ? this.behind + 1 : 0;
     // 補幀時丟補出來的那張就好：丟真的那張，下一張也會補不出來
-    if (this.behind >= CATCH_UP_DRAWS && (!this.blender || this.ready[0]?.mid)) {
+    if (this.behind >= CATCH_UP_DRAWS && this.ready.length && (!this.blender || this.ready[0].mid)) {
       this.behind = 0;
       if (this.blender) this.wasMid = true; // 丟掉的那張已經佔掉中間那一格
+      this.lag -= short;
       this.#skip();
     }
-    this.#adapt(late);
     this.#schedule();
-  }
-
-  #adapt(empty) {
-    const w = this.window;
-    if (empty) w.empty++;
-    if (++w.draws < WINDOW_DRAWS) return;
-    // 來源本身就比較慢時（影片 24 張），多留一張也沒有用
-    const many = w.empty >= MANY_EMPTY && w.empty < WINDOW_DRAWS / 4;
-    if (many) {
-      this.depth = 1;
-      w.calm = 0;
-    } else if (this.depth && ++w.calm >= CALM_WINDOWS) {
-      this.depth = 0;
-      w.calm = 0;
-    }
-    w.draws = w.empty = 0;
   }
 
   #draw() {
@@ -604,7 +679,7 @@ export class VideoPipe {
         this.size = w * 65536 + h;
         this.cb.onSize(w, h);
       }
-      this.ctx.drawImage(f, 0, 0);
+      this.ctx.drawImage(f.copy || f, 0, 0);
       this.count.drawn++;
     }
     f.close();
@@ -633,7 +708,7 @@ export class VideoPipe {
       // 上一張的向量沒收到就不知道它的編號，改看時間差是不是只隔一張
       const p = this.pushed;
       const gap = p ? f.tick - p.tick : 0;
-      const near = gap > 0 && gap * this.config.fps < 1.5;
+      const near = gap > 0 && gap * this.fps < 1.5;
       this.pushed = { f, n: m?.n, tick: f.tick, next: !!p && !!m && (p.n === undefined ? near : p.n + 1 === m.n) };
       if (this.size !== b.w * 65536 + b.h) {
         this.size = b.w * 65536 + b.h;
@@ -650,6 +725,7 @@ export class VideoPipe {
       if (this.trials) this.#judge(b, began, took);
       return;
     }
+    if (!m) this.count.lost++;
     b.current();
     this.count.drawn++;
     f.close();
@@ -662,7 +738,7 @@ export class VideoPipe {
     if (this.trials.length < TRIALS) return;
     const [ms, up] = this.trials.sort((x, y) => x[0] - y[0])[TRIALS >> 1];
     this.trials = null;
-    const slow = ms > Math.min(BLEND_MAX_MS, 600 / this.config.fps);
+    const slow = ms > Math.min(BLEND_MAX_MS, 600 / this.fps);
     if (slow) b.between = () => false;
     this.cb.onEvent(`blend ${slow ? 'off too-slow' : 'ok'} ${ms.toFixed(1)} ms upload ${up.toFixed(1)} ms ${b.w}x${b.h}`);
     if (slow) this.cb.onBlendOff('slow'); // §REVIEW-1223 R4 M5：不說的話整場停在一半的張數

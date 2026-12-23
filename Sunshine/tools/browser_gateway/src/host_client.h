@@ -59,6 +59,7 @@ namespace gw {
     int status {};  ///< HTTP 狀態碼；0＝連不上
     int kbps {};  ///< 實際套用的；host 會合併太密的調升，不一定等於要求的。0＝沒說
     int max_kbps {};  ///< host 允許的上限；0＝沒說
+    int fps {};  ///< host 現在每秒送幾張；0＝沒說（舊的主機不能中途改）
   };
 
   // 解析（測試直接用）
@@ -83,7 +84,7 @@ namespace gw {
     /// verb＝launch 或 resume
     launch_result_t launch(std::string_view verb, const launch_params_t &p) const;
     bool cancel() const;
-    bitrate_reply_t set_bitrate(int kbps) const;
+    bitrate_reply_t set_bitrate(int kbps, int fps) const;  ///< fps 是 0 就不提
     /// 驗證器的 6 位數可不可以配對。密鑰只有 server 有；可以的話這一組就用掉了，不能再問第二次
     bool verify_otp(const std::string &code) const;
 

@@ -24,8 +24,12 @@ namespace gw {
     constexpr uint64_t input_silence_ms = 5000;
     constexpr uint64_t key_interval_ms = 500;
     constexpr uint64_t rtc_connect_ms = 20000;
+    /// 打洞成功都在一秒內（實車 0.25～0.7 秒）。這麼久還沒有通，多等也不會通，換一組新的連線才有機會；瀏覽器自己要 15 秒才放棄
+    constexpr uint64_t rtc_path_ms = 5000;
     constexpr uint64_t rtc_only_ms = 10000;  ///< 指定 WebRTC 卻接不通：不能一直黑畫面
     constexpr uint64_t rtc_probe_ms = 2500;
+    constexpr uint64_t rtc_summary_ms = 30000;
+    constexpr uint64_t rtc_summary_min_ms = 5000;  ///< 收掉時還沒滿 30 秒的那一段，太短就不印
     constexpr int max_invalid = 100;
     constexpr size_t max_text_chars = 1000;
 
@@ -56,6 +60,20 @@ namespace gw {
       for (int i = 0; i < 4; ++i) {
         p[i] = static_cast<uint8_t>(v >> (8 * i));
       }
+    }
+
+    void count_kind(std::map<std::string, int> &kinds, std::string_view candidate) {
+      if (const auto kind = candidate_kind(candidate); !kind.empty()) {
+        ++kinds[kind];
+      }
+    }
+
+    std::string kinds_text(const std::map<std::string, int> &kinds) {
+      std::string s;
+      for (const auto &[kind, n] : kinds) {
+        s += (s.empty() ? "" : ",") + kind + ":" + std::to_string(n);
+      }
+      return s.empty() ? "none" : s;
     }
   }  // namespace
 
@@ -240,6 +258,12 @@ namespace gw {
       }
       if (type == "audio") {
         auto &c = *find(id);
+        if (text(m, "f") == "rtp") {
+          if (rtc.peer) {
+            rtc.peer->audio_arrived();
+          }
+          return;
+        }
         if (text(m, "f") == "adpcm" && !std::exchange(c.plain_audio, true)) {
           converter = std::make_unique<audio_convert_t>();  // 重新連上時中間隔了一段，解碼器的狀態不可以接著用
           log::print(log::info, "[session] the browser has no Opus decoder; audio is decoded here{}", *converter ? "" : " (failed to start)");
@@ -247,14 +271,19 @@ namespace gw {
         return;
       }
       if (type == "answer") {
-        if (rtc.state == rtc_state_e::connecting && !rtc.peer->answer(text(m, "sdp"))) {
-          rtc.gave_up = true;  // 瀏覽器不收這個編碼：再試一次也一樣
-          rtc_drop(now_ms(), "answer rejected", false);
+        if (rtc.state == rtc_state_e::connecting) {
+          if (rtc.peer->answer(text(m, "sdp"))) {
+            rtc.answered_at = rtc.answered_at.value_or(now_ms());
+          } else {
+            rtc.gave_up = true;  // 瀏覽器不收這個編碼：再試一次也一樣
+            rtc_drop(now_ms(), "answer rejected", false);
+          }
         }
         return;
       }
       if (type == "ice") {
         if (rtc.peer) {
+          count_kind(rtc.their_kinds, text(m, "c"));
           rtc.peer->candidate(localize_candidate(text(m, "c"), find(id)->address), text(m, "mid"));
         }
         return;
@@ -469,8 +498,8 @@ namespace gw {
     ev.cursor = on_main([this](cursor_e now) {
       on_cursor(now);
     });
-    ev.bitrate = on_main([this](int applied, int max) {
-      rate.on_host_rate(applied, max);
+    ev.bitrate = on_main([this](int applied, int max, int f) {
+      on_host_rate(applied, max, f);
     });
     ev.ended = on_main([this](const stream_end_t &e) {
       on_ended(e);
@@ -517,7 +546,9 @@ namespace gw {
     codec = c;
     width = w;
     height = h;
-    fps = f;
+    fps = host_fps = wanted_fps = f;
+    // H.264 同樣的畫質要的位元約是 HEVC 的 1.5 倍（實測 1.4～1.6）；AV1 比 HEVC 省一點，照 HEVC 算
+    frames.start(now_ms(), w, h, f, c == codec_e::h264 ? 1.5 : 1.0);
     codec_text.clear();
     log::print(log::info, "[session] video {} {}x{}@{}", codec_name(c), w, h, f);
   }
@@ -564,6 +595,7 @@ namespace gw {
     // 碼率從頭探。§REVIEW-1223 R2 M3：要帶上次的線路能力，begin_session() 算好的那個在這裡會被蓋掉；
     // 網路換過也不要緊，比平常的起點高的部分是確認沒有排隊才走過去
     rate.start(want.entry_kbps, want.adaptive, now, want.from_kbps);
+    frames.settle(now);
     direct_memory.attach(now, viewer_device, find(viewer)->network, want.from_direct_kbps);
     running.entry_kbps = want.entry_kbps;
     direct_kbps = want.req.limit_kbps;
@@ -598,6 +630,9 @@ namespace gw {
 
   void controller_t::leave_direct(uint64_t now) {
     direct_memory.on_leave(now, rate.worth_keeping());
+    if (now - rtc.summary_at >= rtc_summary_min_ms) {
+      rtc_summary(now);
+    }
   }
 
   // ── 影音 ─────────────────────────────────────────────────────────────────
@@ -619,7 +654,7 @@ namespace gw {
 
   void controller_t::send_video_info() {
     info_sent = true;
-    send(viewer, {{"t", "video"}, {"codec", codec_text}, {"w", width}, {"h", height}, {"fps", fps}, {"via", ws_video_wanted() ? "ws" : "rtc"}}, control_e::must);
+    send(viewer, {{"t", "video"}, {"codec", codec_text}, {"w", width}, {"h", height}, {"fps", host_fps}, {"via", ws_video_wanted() ? "ws" : "rtc"}}, control_e::must);
   }
 
   bool controller_t::ws_video_wanted() const {
@@ -767,9 +802,36 @@ namespace gw {
     send(viewer, {{"t", "cursor"}, {"s", cursor == cursor_e::hidden ? "hidden" : cursor == cursor_e::shown ? "shown" : "unknown"}});
   }
 
+  void controller_t::on_host_rate(int applied_kbps, int max_kbps, int f) {
+    rate.on_host_rate(applied_kbps, max_kbps);
+    if (applied_kbps < 0) {
+      return;  // 沒有成功：碼率那邊會再要求一次，張數跟著一起送
+    }
+    if (f <= 0) {
+      frames.disable();  // 舊的主機：不能中途改
+      wanted_fps = fps;
+    } else if (f != host_fps) {
+      log::print(log::info, "[rate] {} -> {} fps ({} kbps)", host_fps, f, rate.current_kbps());
+      host_fps = f;
+      if (viewer != 0) {
+        send(viewer, {{"t", "fps"}, {"v", host_fps}}, control_e::must);
+      }
+    }
+  }
+
+  void controller_t::adjust_frames(uint64_t now) {
+    // 碼率固定的話，碼率與張數都是使用者自己選的。補幀的場次主機本來就只送一半，再少就補不好
+    const int want = running.adaptive && !running.req.motion ? frames.update(now, rate.current_kbps(), rate.limit_kbps(), rate.climbing()) : frames.reset();
+    if (want != wanted_fps && want > 0 && wanted_kbps > 0) {
+      wanted_fps = want;
+      backend.set_bitrate(wanted_kbps, wanted_fps);
+    }
+  }
+
   void controller_t::apply_rate() {
     if (const auto kbps = rate.take_update(now_ms())) {
-      backend.set_bitrate(*kbps);
+      wanted_kbps = *kbps;
+      backend.set_bitrate(*kbps, wanted_fps);
       if (rtc.peer) {
         rtc.peer->set_rate(*kbps);
       }
@@ -822,7 +884,8 @@ namespace gw {
     apply_rate();
   }
 
-  void controller_t::on_rtc_report(uint16_t highest_seq, int32_t cumulative_lost) {
+  void controller_t::on_rtc_report(const rtc_report_t &r) {
+    const auto highest_seq = r.highest_seq;
     if (rtc.key_seq && static_cast<int16_t>(highest_seq - *rtc.key_seq) >= 0) {
       rtc.key_received = true;
     }
@@ -832,7 +895,8 @@ namespace gw {
     const auto now = now_ms();
     feedback_t fb;
     fb.now = now;
-    fb.loss_permille = rtc.loss.on_report(now, highest_seq, cumulative_lost);
+    rtc.summary.on_report(highest_seq, r.cumulative_lost, r.jitter, r.rtt_ms);
+    fb.loss_permille = rtc.loss.on_report(now, highest_seq, r.cumulative_lost);
     const bool heavy_loss = fb.loss_permille > rate_controller_t::loss_limit_permille;
     rtc.health.on_report(now, highest_seq, heavy_loss);
     // 最後一個整張都到了的
@@ -878,11 +942,11 @@ namespace gw {
   }
 
   void controller_t::rtc_begin(uint64_t now) {
-    const int failures = rtc.failures;
+    const auto retry = rtc.retry;
     rtc_reset();
     inputs.channel_reset(viewer);
     const auto generation = rtc.generation;
-    rtc.failures = failures;
+    rtc.retry = retry;
     rtc.since = now;
     rtc.state = rtc_state_e::connecting;
     const auto on_main = [this, generation](auto handler) {
@@ -899,7 +963,11 @@ namespace gw {
       send(viewer, {{"t", "offer"}, {"sdp", sdp}});
     });
     ev.candidate = on_main([this](std::string c, std::string mid) {
+      count_kind(rtc.own_kinds, c);
       send(viewer, {{"t", "ice"}, {"c", c}, {"mid", mid}});
+    });
+    ev.path = on_main([this] {
+      rtc.path = true;
     });
     ev.connected = on_main([this] {
       if (rtc.state == rtc_state_e::connecting) {
@@ -918,9 +986,12 @@ namespace gw {
     ev.key_request = on_main([this] {
       ask_key(now_ms());
     });
-    ev.report = on_main([this](uint16_t seq, int32_t lost) {
-      on_rtc_report(seq, lost);
+    ev.report = on_main([this](rtc_report_t r) {
+      on_rtc_report(r);
     });
+    if (!rtc_config.stun.empty()) {
+      std::rotate(rtc_config.stun.begin(), rtc_config.stun.begin() + 1, rtc_config.stun.end());
+    }
     try {
       rtc.peer = std::make_unique<rtc_peer_t>(rtc_config, codec, std::move(ev));
       rtc.peer->set_rate(rate.current_kbps());
@@ -938,7 +1009,9 @@ namespace gw {
     rtc.loss.reset();
     rtc.queue = 0;
     gate.open();  // WebRTC 這條已經從關鍵幀開始送了
-    rtc.failures = 0;
+    rtc.retry.on_active(now);
+    rtc.counted = rtc.peer->counts();
+    rtc.summary_at = now;
     rate.on_transport_change(now);
     rate.set_limit(direct_kbps);
     direct_memory.on_enter(now);
@@ -950,6 +1023,14 @@ namespace gw {
     log::print(log::info, "[rtc] video now goes over WebRTC ({} kbps, limit {}, remembered {})", rate.current_kbps(), direct_kbps, direct_memory.kbps());
   }
 
+  void controller_t::rtc_summary(uint64_t now) {
+    const auto c = rtc.peer->counts();
+    const auto s = rtc.summary.take();
+    log::print(log::info, "[rtc] last {} s: sent={} loss={} nack={} resent={} rtt={} jitter={} rate={} path={}", (now - rtc.summary_at + 500) / 1000, c.sent - rtc.counted.sent, s.rtt_ms < 0 ? -1 : static_cast<int>(s.loss_permille), c.nacks - rtc.counted.nacks, c.resent - rtc.counted.resent, s.rtt_ms, s.jitter_ms, rate.current_kbps(), rtc.peer->path());
+    rtc.counted = c;
+    rtc.summary_at = now;
+  }
+
   void controller_t::rtc_drop(uint64_t now, const char *reason, bool retry) {
     if (rtc.state == rtc_state_e::off) {
       return;
@@ -958,12 +1039,17 @@ namespace gw {
     if (was_active) {
       leave_direct(now);
     }
+    const bool never_connected = rtc.state == rtc_state_e::connecting;
     if (rtc.state != rtc_state_e::connecting && viewer != 0) {
       // 按住的東西可能是從 DataChannel 送來的，放開的訊息還卡在裡面、永遠到不了：不放開的話角色會一直往前走
       inputs.release(viewer);
     }
     inputs.channel_reset(viewer);
     log::print(log::info, "[rtc] closed: {}", reason);
+    if (never_connected && rtc.answered_at && !rtc.path) {
+      // 不含位址。瀏覽器有兩個 srflx＝它那邊的 NAT 對不同的目的地用不同的對外埠，打洞本來就不一定會中
+      log::print(log::info, "[rtc] candidates: host {}, browser {}", kinds_text(rtc.own_kinds), kinds_text(rtc.their_kinds));
+    }
     if (viewer != 0) {
       send(viewer, {{"t", "rtcoff"}}, control_e::must);
     }
@@ -975,9 +1061,7 @@ namespace gw {
     rtc.clock.reset();
     rtc.frames.clear();
     if (retry && !rtc.gave_up && viewer != 0) {
-      // 15、30、60、120 秒…最長 10 分鐘：通常不是馬上就會好的原因，一直試只會多做白工，瀏覽器每次都要佔用解碼的時間
-      rtc.retry_at = now + std::min<uint64_t>(15000ull << std::min(rtc.failures, 6), 600000);
-      ++rtc.failures;
+      rtc.retry_at = now + rtc.retry.on_dropped(now, never_connected);
     }
     if (viewer == 0 || state != state_e::streaming) {
       return;
@@ -1009,7 +1093,9 @@ namespace gw {
           gate.require_key();
           ask_key(now);
         }
-        if (now - rtc.since > rtc_connect_ms) {
+        if (rtc.answered_at && !rtc.path && now - *rtc.answered_at > rtc_path_ms) {
+          rtc_drop(now, "no way through to the browser", true);
+        } else if (now - rtc.since > rtc_connect_ms) {
           rtc_drop(now, "connection timed out", true);
         }
         break;
@@ -1026,6 +1112,9 @@ namespace gw {
       case rtc_state_e::active:
         switch (rtc.health.check(now)) {
           case rtc_health_t::verdict_e::ok:
+            if (now - rtc.summary_at >= rtc_summary_ms) {
+              rtc_summary(now);
+            }
             break;
           case rtc_health_t::verdict_e::lost:
             rtc_drop(now, "video stopped arriving", true);
@@ -1062,6 +1151,7 @@ namespace gw {
         ask_key(now);
       }
       rtc_tick(now);
+      adjust_frames(now);
     }
     std::vector<int> silent;
     std::vector<int> orphans;

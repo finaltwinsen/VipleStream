@@ -1,4 +1,4 @@
-// 前端不靠畫面就能測的規則：畫面的節拍、聲音的緩衝、輸入的開關、手把、解碼失敗怎麼退、補幀停用、文字分段、換路時的順序、ADPCM。瀏覽器的東西全部用假的：
+// 前端不靠畫面就能測的規則：畫面的節拍、輸入的開關、手把、解碼失敗怎麼退、補幀停用、文字分段、換路時的順序、ADPCM。瀏覽器的東西全部用假的：
 //   node test_browser_logic.mjs [test_audio_convert 產生檔案的資料夾]
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -124,13 +124,28 @@ await test('輸入改走直連時，要等前面走 WebSocket 的都處理完', 
 // ── 畫面的節拍（§REVIEW-1224 P10-1、P10-2、P10-5） ──
 const { VideoPipe } = await load('video.js');
 
+/** WebRTC 時另外送來的向量，只有一格、沒有位移（AV1 的格式最短） */
+function vectorPacket(n, rtp) {
+  const b = new Uint8Array(12 + 2 + 33);
+  const d = new DataView(b.buffer);
+  d.setUint8(0, 3);
+  d.setUint32(4, n, true);
+  d.setUint32(8, rtp, true);
+  b.set([0x7a, 33, 0x7a, 0x1c, 0x56, 0x69, 0x70, 0x6c, 0x65, 0x46, 0x4d, 0x56, 0x9e, 0x31, 0x42, 0xd8, 0x0b, 0x6e, 1, 0, 5, 8], 12);
+  [1, 1, 1920, 1080, 2].forEach((x, i) => d.setUint16(34 + i * 2, x, true));
+  b[46] = 0xc0;
+  return b.buffer;
+}
+
 /**
  * 正式的 VideoPipe＋假的螢幕與假的時鐘：照 times（主機畫這張的時間，毫秒）送畫面進去，記下每次螢幕更新畫了哪一張。
  * @param {{fps: number, hz?: number, times?: number[], secs?: number, blend?: boolean, field?: (k: number) => boolean,
- *          depth?: number, late?: (k: number, t: number) => number, rtp?: boolean}} o
- *          field：這張有沒有向量（可以補）；late：這張晚到多久；rtp：畫面帶不帶 RTP 時間（Safari 不帶）
+ *          late?: (k: number, t: number) => number, line?: (t: number) => number, rtp?: boolean, via?: 'rtc' | 'ws',
+ *          vectorLate?: (k: number) => number, w?: number, h?: number, at?: (v: VideoPipe, t: number) => void}} o
+ *          field：這張有沒有向量（可以補）；late：這張晚到多久；line：t 時到這裡的封包什麼時候放行（一批一批到的線路）；
+ *          rtp：畫面帶不帶 RTP 時間（Safari 不帶）；vectorLate：WebRTC 的向量比畫面晚到多久；at：每次螢幕更新之前叫一次
  */
-async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () => true, depth = 0, late = () => 0, rtp = true }) {
+async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () => true, late = () => 0, line = (t) => t, rtp = true, via = 'rtc', vectorLate = null, w = 1920, h = 1080, at = () => {} }) {
   times ??= Array.from({ length: secs * fps }, (_, i) => (i * 1000) / fps);
   const start = now;
   let calls = [];
@@ -140,59 +155,102 @@ async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () 
   const old = globalThis.requestAnimationFrame;
   globalThis.requestAnimationFrame = (f) => calls.push(f);
   const v = new VideoPipe(new Proxy({}, { get: () => () => {} }));
-  v.attach({ addEventListener() {}, getContext: () => ({ drawImage: (f) => (hit = { k: f.k, mid: false }) }) }, false);
+  v.attach({ addEventListener() {}, getContext: () => ({ drawImage: (f) => (hit = { k: (f.copy || f).k, mid: false }) }) }, false);
   if (blend) {
     let cur = null;
     v.trials = null; // 不量顯示卡的速度
-    v.blender = { w: 1, h: 1, push: (f) => (cur = f), between: () => (hit = { k: cur.k, mid: true }), current: () => (hit = { k: cur.k, mid: false }), dispose() {} };
+    v.blender = { w: 1, h: 1, push: (f) => (cur = f.copy || f), between: () => (hit = { k: cur.k, mid: true }), current: () => (hit = { k: cur.k, mid: false }), dispose() {} };
   }
-  v.configure({ via: 'rtc', fps, codec: 'avc1', w: 1920, h: 1080 });
-  v.depth = depth;
-  v.readable({ getReader: () => ({ read: () => (queue.length ? Promise.resolve({ value: queue.shift() }) : new Promise((r) => (give = r))), cancel: async () => {} }) });
+  let out = 0; // 解碼器還沒收回去的畫面
+  let most = 0;
+  const picture = (k, more) => {
+    let open = true;
+    most = Math.max(most, ++out);
+    return { k, displayWidth: w, displayHeight: h, close: () => void (open && out--, (open = false)), ...more };
+  };
+  globalThis.OffscreenCanvas = class {
+    constructor(w, h) { Object.assign(this, { width: w, height: h }); }
+    getContext() { return { drawImage: (f) => (this.k = f.k) }; }
+  };
+  globalThis.EncodedVideoChunk = class { constructor(o) { Object.assign(this, o); } };
+  globalThis.VideoDecoder = class {
+    constructor(cb) { this.cb = cb; this.state = 'configured'; this.decodeQueueSize = 0; }
+    configure() {}
+    decode(c) { this.cb.output(picture(c.data[0] + c.data[1] * 256, { timestamp: c.timestamp })); }
+    close() { this.state = 'closed'; }
+  };
+  v.configure({ via, fps, codec: vectorLate ? 'av01' : 'avc1', w, h });
+  if (via === 'rtc') v.readable({ getReader: () => ({ read: () => (queue.length ? Promise.resolve({ value: queue.shift() }) : new Promise((r) => (give = r))), cancel: async () => {} }) });
   const settled = async () => {
     for (let i = 0; i < 6; i++) await null;
   };
   await settled();
   let before = 0;
-  const arrive = times.map((t, k) => (before = Math.max(before, t + 5 + late(k, t))));
+  const arrive = times.map((t, k) => (before = Math.max(before + (line(t + 5) > t + 5 ? 1.2 : 0), line(t + 5) + late(k, t)))); // 一批同時到的，解碼也要一張一張來
   const shown = [];
   let ticks = 0;
   let deep = 0;
+  let queued = 0;
+  const vectors = [];
   let next = 3.1;
   for (let k = 0; k < times.length || next < times.at(-1) + 600; ) {
+    while (vectors.length && vectors[0][0] <= Math.min(next, arrive[k] ?? Infinity)) {
+      const [t, ...x] = vectors.shift();
+      now = start + t;
+      v.motion(vectorPacket(...x));
+    }
     if (k < times.length && arrive[k] <= next) {
       now = start + arrive[k];
       const rtpTimestamp = (4294000000 + Math.round(times[k] * 90)) % 2 ** 32; // 十秒左右會繞回 0
-      if (blend) v.motions.set(rtpTimestamp, { n: k, w: 1, h: 1, cell: 32, sw: 1920, sh: 1080, field: field(k) ? [] : null });
-      const value = { k, displayWidth: 1920, displayHeight: 1080, metadata: () => (rtp ? { rtpTimestamp } : {}), close() {} };
-      if (give) give({ value });
-      else queue.push(value);
-      give = null;
-      await settled();
+      const micros = Math.round(4290000000 + times[k] * 1000) % 2 ** 32;
+      if (vectorLate) vectors.push([Math.max(vectors.at(-1)?.[0] ?? 0, arrive[k] + vectorLate(k)), k, rtpTimestamp]);
+      else if (blend) v.motions.set(via === 'rtc' ? rtpTimestamp : micros, { n: k, w: 1, h: 1, cell: 32, sw: 1920, sh: 1080, field: field(k) ? [] : null });
+      if (via === 'rtc') {
+        const value = picture(k, { metadata: () => (rtp ? { rtpTimestamp } : {}) });
+        if (give) give({ value });
+        else queue.push(value);
+        give = null;
+        await settled();
+      } else {
+        const b = new DataView(new ArrayBuffer(18));
+        [1, k ? 0 : 1].forEach((x, i) => b.setUint8(i, x));
+        b.setUint32(4, k, true);
+        b.setUint32(8, micros, true);
+        b.setUint16(16, k, true);
+        v.packet(b.buffer);
+      }
+      queued = Math.max(queued, v.ready.length);
       k++;
     } else {
       now = start + next;
       const due = calls;
       calls = [];
       hit = null;
+      at(v, next);
       if (due.length) ticks++;
       for (const f of due) f(now);
-      if (hit) shown.push({ at: next, of: times[hit.k] - (hit.mid ? 500 / fps : 0) });
-      if (v.depth) deep++;
+      if (hit) shown.push({ at: next, mid: hit.mid, of: times[hit.k] - (hit.mid ? 500 / fps : 0) });
+      if (v.play?.target > 8) deep++;
       next += 1000 / hz;
     }
   }
   v.dispose();
   globalThis.requestAnimationFrame = old;
   const waits = shown.map((s) => s.at - s.of).sort((a, b) => a - b);
+  const tail = shown.filter((s) => s.of > times.at(-1) - 5000);
   const steps = shown.slice(1).map((s, i) => s.at - shown[i].at - (s.of - shown[i].of));
-  return {
+  const r = {
     fps: (shown.length - 1) / ((shown.at(-1).at - shown[0].at) / 1000),
+    fpsAt: (from, to) => shown.filter((s) => s.at >= from && s.at < to).length / ((to - from) / 1000),
+    endWait: tail.reduce((a, s) => a + s.at - s.of, 0) / tail.length, // 最後 5 秒的
+    most, queued,
     wait: waits.reduce((a, b) => a + b, 0) / waits.length, // 主機畫好到上螢幕
     longest: waits.at(-1),
     uneven: steps.filter((d) => Math.abs(d) > 6).length / steps.length, // 上螢幕的間隔跟內容的間隔差多少
     dropped: v.count.dropped, empty: v.count.empty, ticks: ticks / (times.at(-1) / 1000), deep: deep / (next / (1000 / hz)), hz: 1000 / v.refresh,
   };
+  Object.defineProperty(r, 'shown', { value: shown }); // 不印出來
+  return r;
 }
 /** 每次都一樣的亂數，0～1 */
 const dice = () => {
@@ -214,11 +272,8 @@ await test('螢幕不是影像的整數倍也不少畫、不丟張', async () =>
 });
 
 await test('補幀開著、沒有中間那張可以補時，每張一樣長', async () => {
-  for (const depth of [0, 1]) {
-    const r = await pace({ fps: 30, blend: true, field: () => false, depth });
-    assert.ok(r.uneven < 0.01, `depth ${depth}: ${JSON.stringify(r)}`);
-    assert.ok(r.wait < 40, `depth ${depth}: ${JSON.stringify(r)}`);
-  }
+  const r = await pace({ fps: 30, blend: true, field: () => false });
+  assert.ok(r.uneven < 0.01 && r.wait < 40, JSON.stringify(r));
   const all = await pace({ fps: 30, blend: true });
   assert.ok(Math.abs(all.fps - 60) < 0.5 && all.uneven < 0.01 && all.dropped === 0, JSON.stringify(all));
 });
@@ -246,8 +301,8 @@ await test('線路抖過之後，延遲與間隔都會回到原來的樣子', as
   const clean = await pace({ fps: 30, blend: true, field: () => false });
   const times = Array.from({ length: 30 * 90 }, (_, i) => (i * 1000) / 30);
   const r = await pace({ fps: 30, blend: true, field: () => false, times, late });
-  assert.ok(r.uneven < 0.06, JSON.stringify(r)); // 抖的那 10 秒佔九分之一
-  assert.ok(r.wait < clean.wait + 8, `${JSON.stringify(r)} / ${JSON.stringify(clean)}`);
+  assert.ok(r.uneven < 0.02, JSON.stringify(r));
+  assert.ok(r.endWait < clean.wait + 2 && r.wait < clean.wait + 20, `${JSON.stringify(r)} / ${JSON.stringify(clean)}`);
 });
 
 await test('螢幕比影像慢：只留最新的，不多等', async () => {
@@ -288,75 +343,177 @@ await test('主機畫面不動、隔很久才送一張：不當作晚到，不�
   assert.ok(desktop.wait < 21, JSON.stringify(desktop));
 });
 
-await test('多留一張時，後面沒有下一張的那一張也不會等到下一張才畫', async () => {
-  const r = await pace({ fps: 60, depth: 1, times: Array.from({ length: 30 }, (_, i) => i * 1000) });
-  assert.ok(r.longest < 40, JSON.stringify(r));
+/** 封包每 ms 毫秒放行一批 */
+const batches = (ms) => (t) => Math.ceil(t / ms) * ms;
+/** 每隔 gap 毫秒停 len 毫秒，停的時候到的都等停完才放行 */
+const stalls = (gap, len) => {
+  const roll = dice();
+  const list = [];
+  for (let t = 0; t < 200000; t = list.at(-1)[1]) list.push([(t += gap[0] + roll() * (gap[1] - gap[0])), t + len[0] + roll() * (len[1] - len[0])]);
+  return (t) => list.find((x) => x[1] > t && x[0] <= t)?.[1] ?? t;
+};
+
+// ── 封包一批一批到（行動網路） ──
+await test('一批一批到、不規則的停頓：60 張顯示 57 張以上、間隔平均，開頭幾秒就要做到', async () => {
+  for (const via of ['rtc', 'ws']) {
+    for (const [name, line] of [['50', batches(50)], ['70', batches(70)], ['100', batches(100)], ['stalls', stalls([150, 250], [50, 80])]]) {
+      for (const o of [{ fps: 60 }, { fps: 60, hz: 144 }, { fps: 30, blend: true }]) {
+        const r = await pace({ ...o, via, line });
+        const what = `${via} ${name} ${JSON.stringify(o)}: ${JSON.stringify(r)} first ${r.fpsAt(1000, 4000)}`;
+        assert.ok(r.fps > 59 && r.fpsAt(1000, 4000) > 57.5, what);
+        assert.ok(r.uneven < 0.02, what);
+        assert.ok(r.wait < 125, what);
+        assert.ok(r.most <= 5, what); // 手上的 4 張加正在處理的
+      }
+    }
+  }
 });
 
-await test('真的一直晚到時，照樣算得出來、多留一張', async () => {
+await test('線路平穩時不多等；零星停一下的也不必每一張都多等', async () => {
+  const smooth = await pace({ fps: 60 });
+  assert.ok(smooth.wait < 21 && smooth.deep === 0 && smooth.dropped === 0, JSON.stringify(smooth));
+  for (const len of [80, 300]) {
+    const r = await pace({ fps: 60, secs: 40, line: stalls([5000, 5000], [len, len]) });
+    assert.ok(r.deep < 0.1 && r.wait < 26, `${len}: ${JSON.stringify(r)}`);
+  }
+});
+
+await test('變抖一秒內就多等，變好過一陣子收回來', async () => {
+  const worse = await pace({ fps: 60, secs: 20, line: (t) => (t < 10000 ? t : batches(70)(t)) });
+  assert.ok(worse.fpsAt(11000, 14000) > 58.5, JSON.stringify([worse, worse.fpsAt(11000, 14000)]));
+  const better = await pace({ fps: 60, secs: 40, line: (t) => (t < 10000 ? batches(70)(t) : t) });
+  assert.ok(better.endWait < 22 && better.dropped < 20, JSON.stringify(better));
+  const high = await pace({ fps: 60, secs: 40, line: (t) => t + (t < 15000 ? 0 : 60) }); // 換基地台：整條變長，不是抖
+  assert.ok(high.endWait < 82 && high.dropped < 5, JSON.stringify(high));
+});
+
+await test('線路整個變慢一陣子再恢復：那不是抖，延遲馬上回來', async () => {
+  const clean = await pace({ fps: 60, secs: 30 });
+  for (const [len, more] of [[3000, 200], [3000, 60], [1500, 150]]) {
+    const r = await pace({ fps: 60, secs: 30, line: (t) => t + (t > 10000 && t < 10000 + len ? more : 0) });
+    const after = r.shown.filter((x) => x.at > 11000 + len && x.at < 20000).map((x) => x.at - x.of);
+    const wait = after.reduce((q, x) => q + x, 0) / after.length;
+    assert.ok(wait < clean.wait + 5, `${len} ms +${more}: ${wait} / ${clean.wait}`);
+  }
+  // 整條變長之後還是一批一批到：不可以有好幾秒一直丟
+  const longer = await pace({ fps: 60, secs: 30, line: (t) => batches(50)(t) + (t < 10000 ? 0 : 150) });
+  assert.ok(longer.fpsAt(13000, 20000) > 59, JSON.stringify([longer, longer.fpsAt(13000, 20000)]));
+});
+
+await test('剛接上時解碼器還在暖機的那幾張不算', async () => {
+  const clean = await pace({ fps: 60, secs: 8 });
+  const r = await pace({ fps: 60, secs: 8, line: (t) => t + (t < 400 ? 90 : 0) });
+  const early = r.shown.filter((x) => x.at > 1500 && x.at < 5000).map((x) => x.at - x.of);
+  const wait = early.reduce((q, x) => q + x, 0) / early.length;
+  assert.ok(wait < clean.wait + 5, `${wait} / ${clean.wait}`);
+});
+
+await test('換一條影像軌，讀到的張數重新算', async () => {
+  const v = new VideoPipe(new Proxy({}, { get: () => () => {} }));
+  v.configure({ via: 'rtc', fps: 60, codec: 'avc1', w: 1280, h: 720 });
+  const track = (n) => ({ getReader: () => ({ read: async () => (n-- > 0 ? { value: { displayWidth: 1280, displayHeight: 720, metadata: () => ({ rtpTimestamp: n * 1500 }), close() {} } } : { done: true }), cancel: async () => {} }) });
+  await v.readable(track(5));
+  assert.equal(v.count.read, 5);
+  await v.readable(track(2));
+  assert.equal(v.count.read, 2);
+  v.dispose();
+});
+
+await test('停頓比上限還長：延遲有上限', async () => {
+  const r = await pace({ fps: 60, line: batches(300) });
+  assert.ok(r.wait < 210 && r.longest < 330, JSON.stringify(r)); // 一批裡最早的那一張，到的時候就已經晚了 300 毫秒
+});
+
+await test('遊戲少畫幾張時，不把留著的時間用掉', async () => {
+  const roll = dice();
+  const times = [];
+  for (let t = 0; t < 30000; t += (1000 / 60) * (roll() < 0.2 ? 2 : 1)) times.push(t);
+  const r = await pace({ fps: 60, times, line: batches(70) });
+  assert.ok(r.shown.length > times.length * 0.98 && r.uneven < 0.05, `${JSON.stringify(r)} ${r.shown.length}/${times.length}`);
+});
+
+await test('線路會抖時，畫面停了一陣子才動的那一張還是馬上顯示', async () => {
+  const times = [...Array.from({ length: 600 }, (_, i) => (i * 1000) / 60), ...Array.from({ length: 30 }, (_, i) => 11000 + i * 700)];
+  const r = await pace({ fps: 60, times, line: (t) => (t < 10100 ? batches(70)(t) : t) });
+  const still = r.shown.filter((s) => s.of > 10900);
+  assert.ok(still.length === 30 && still.every((s) => s.at - s.of < 25), JSON.stringify(still));
+});
+
+await test('手上的畫面有上限：解碼器的不超過 5 張，大的畫面少留一點，照樣不會卡住', async () => {
+  for (const [w, h, fps, line, least] of [[3840, 2160, 60, batches(50), 58], [2560, 1440, 60, batches(100), 57], [1920, 1080, 120, batches(50), 116], [1280, 720, 60, batches(100), 57]]) {
+    const r = await pace({ fps, hz: Math.max(60, fps), w, h, line });
+    const what = `${w}x${h} ${fps}: ${JSON.stringify(r)}`;
+    assert.ok(r.most <= 5, what);
+    assert.ok((r.queued * w * h * 4) / 2 ** 20 < 64 + 4 * ((w * h * 4) / 2 ** 20), what);
+    assert.ok(r.fps > least, what);
+  }
+  const big = await pace({ fps: 120, hz: 120, w: 3840, h: 2160, line: batches(100) }); // 記憶體不夠等那麼久：少畫幾張，不可以越留越多
+  assert.ok(big.queued <= 6 && big.fps > 70, JSON.stringify(big));
+});
+
+await test('時間偶爾倒退一點、中間斷過幾秒，都不會誤判成抖', async () => {
+  const times = Array.from({ length: 1800 }, (_, i) => (i * 1000) / 60 + (i > 900 ? 4000 : 0) - (i % 60 === 30 ? 17 : 0));
+  const r = await pace({ fps: 60, times, line: (t) => t });
+  assert.ok(r.deep < 0.02 && r.endWait < 22, JSON.stringify(r));
+  const jumpy = await pace({ fps: 60, times: times.slice(0, 900), line: batches(70) }); // 已經量到的不可以因此忘掉
+  assert.ok(jumpy.fps > 57.5, JSON.stringify(jumpy));
+  const cut = await pace({ fps: 60, secs: 30, line: (t) => (t > 10000 && t < 13000 ? 13000 : t) }); // WebSocket 停了三秒再全部補來
+  assert.ok(cut.fpsAt(14000, 29000) > 59 && cut.endWait < 22, JSON.stringify([cut, cut.fpsAt(14000, 29000)]));
+});
+
+await test('平穩的線路偶爾頓一下，不會讓之後每一張都多等一格', async () => {
+  // 每一種到達時間與螢幕更新的先後都要對，所以掃過一整格
+  for (const every of [0, 2500]) {
+    const roll = dice();
+    let extra = 0;
+    for (let phase = 0; phase < 16.6; phase += 2.1) {
+      const small = Array.from({ length: 1900 }, () => roll() * 3);
+      const line = (hit) => (t) => t + phase + small[Math.round(t * 0.06)] + (hit(t) ? 30 : 0);
+      const hit = every ? (t) => t % every > every - 17 : (t) => t > 8000 && t < 8017;
+      const clean = await pace({ fps: 60, secs: 30, line: line(() => false) });
+      const r = await pace({ fps: 60, secs: 30, line: line(hit) });
+      assert.ok(r.endWait < clean.endWait + 8, `${every} ${phase} ${JSON.stringify([clean.endWait, r])}`);
+      extra += (r.endWait - clean.endWait) / 8;
+    }
+    assert.ok(extra < 7, `${every} ${extra}`); // 每次頓完要三分之一秒才追得回來，平均起來約 5 毫秒
+  }
+  // 剛好在螢幕更新之前到：只多一點點也要收回來
+  const edge = (ms) => pace({ fps: 60, secs: 30, line: (t) => t + 14.7 + (t > 8000 && t < 8017 ? ms : 0) });
+  const none = await edge(0);
+  const once = await edge(40);
+  assert.ok(once.endWait < none.endWait + 1, JSON.stringify([none.endWait, once]));
+});
+
+await test('主機中途改張數、切到背景、換一條路之後都照樣平均', async () => {
+  const half = Array.from({ length: 900 }, (_, i) => (i < 600 ? (i * 1000) / 60 : 10000 + ((i - 600) * 1000) / 30));
+  let told = false;
+  const r = await pace({ fps: 60, times: half, line: batches(70), at: (v, t) => {
+    if (!told && t > 10000) told = !v.setFps?.(30);
+  } });
+  assert.ok(r.fpsAt(11000, 19000) > 29.5 && r.uneven < 0.03, JSON.stringify([r, r.fpsAt(11000, 19000)]));
+  let away = false;
+  const h = await pace({ fps: 60, line: batches(70), at: (v, t) => {
+    if (away !== (t > 10000 && t < 11000)) v.setHidden((away = !away));
+  } });
+  assert.ok(h.fpsAt(12000, 19000) > 58, JSON.stringify([h, h.fpsAt(12000, 19000)]));
+});
+
+await test('螢幕比影像慢，線路又會抖：螢幕畫得滿，也不多等', async () => {
+  const r = await pace({ fps: 60, hz: 30, line: batches(70) });
+  assert.ok(r.fps > 29.5 && r.uneven < 0.1 && r.wait < 110, JSON.stringify(r));
+});
+
+await test('畫面沒有時間可看（Safari）：一批一批到也顯示得完', async () => {
+  for (const ms of [50, 70]) {
+    const r = await pace({ fps: 60, rtp: false, line: batches(ms) });
+    assert.ok(r.fps > 57 && r.wait < 110, `${ms}: ${JSON.stringify(r)}`);
+  }
+});
+
+await test('真的一直晚到時，照樣算得出來、多等一點', async () => {
   const roll = dice();
   const r = await pace({ fps: 60, hz: 144, secs: 40, late: () => (roll() < 0.25 ? roll() * 50 : 0) });
-  assert.ok(r.empty > 40 && r.deep > 0.5, JSON.stringify(r));
-});
-
-// ── 聲音的緩衝（§REVIEW-1224 P10 漏掉的 1） ──
-let Ring = null;
-globalThis.AudioWorkletProcessor = class { port = {}; };
-globalThis.registerProcessor = (_, c) => (Ring = c);
-await load('audio-worklet.js');
-
-/** 正式的緩衝，每包 10 ms。sound(t)：主機這時候有沒有聲音（沒有就不送）；late(t)：這包晚到幾毫秒 */
-function listen(secs, sound, late = () => 0) {
-  const r = new Ring();
-  let info = null;
-  r.port.onmessage({ data: { port: { postMessage: (m) => (info = m) } } });
-  const packets = [];
-  let before = 0;
-  for (let t = 0; t < secs * 1000; t += 10) if (sound(t)) packets.push((before = Math.max(before, t + late(t))));
-  const heard = []; // 每 1 ms 有沒有聲音
-  let most = 0;
-  let level = 0;
-  let playing = 0;
-  for (let n = 0; n < secs * 48000; n += 128) {
-    while (packets.length && packets[0] <= n / 48) {
-      packets.shift();
-      r.push({ l: new Float32Array(480).fill(0.5), r: new Float32Array(480).fill(0.5) });
-    }
-    const out = [new Float32Array(128), new Float32Array(128)];
-    r.process([], [out]);
-    for (let i = 0; i < 128; i++) if (out[0][i] > 0.25) heard[Math.floor((n + i) / 48)] = true;
-    most = Math.max(most, info?.target ?? 0);
-    if (r.playing) {
-      playing++;
-      level += (r.write - r.read) / 48;
-    }
-  }
-  return { underruns: r.underruns, most, level: level / playing, heard };
-}
-
-await test('主機沒出聲不算斷線，緩衝不變大', () => {
-  for (const [on, every] of [[1000, 5000], [30000, 60000]]) {
-    const r = listen(180, (t) => t % every < on);
-    assert.deepEqual([r.underruns, r.most], [0, 60], `${on}/${every}: ${r.level}`);
-    assert.ok(r.level < 65, String(r.level));
-  }
-});
-
-await test('比緩衝還短的提示音也馬上放完', () => {
-  for (const ms of [20, 50, 100]) {
-    const { heard } = listen(31, (t) => t % 3000 < ms);
-    for (let at = 0; at < 30000; at += 3000) {
-      const n = heard.slice(at, at + 250).filter(Boolean).length;
-      assert.ok(n > ms - 5 && n < ms + 5, `${ms} ms at ${at}: ${n}`);
-    }
-    assert.ok(heard.filter(Boolean).length < (ms + 5) * 11, String(heard.filter(Boolean).length));
-  }
-});
-
-await test('線路真的斷斷續續時照樣加大緩衝', () => {
-  const r = listen(60, () => true, (t) => (t % 2000 < 150 ? 150 - (t % 2000) : 0));
-  assert.ok(r.underruns >= 2 && r.most >= 100, JSON.stringify([r.underruns, r.most]));
-  assert.ok(r.heard.slice(30000).filter(Boolean).length > 29500, String(r.heard.slice(30000).filter(Boolean).length));
+  assert.ok(r.deep > 0.9 && r.fps > 59.5 && r.uneven < 0.05, JSON.stringify(r));
 });
 
 // 以下都是這次加的模組，舊版沒有
@@ -368,8 +525,31 @@ const { MAX_CHARS, MAX_LINES, splitText } = await load('typing.js');
 const { decodeAdpcm } = await load('adpcm.js');
 const { AudioPipe } = await load('audio-pipe.js');
 const { PAD, packReleaseAll } = await load('protocol.js');
+const { Unread } = await load('playout.js');
 const { allowBlend, blendBlocked, blockBlend, lastRate } = await load('settings.js');
 const RELEASE = kinds([packReleaseAll()])[0];
+
+// ── 影像 ──
+await test('解出來卻沒讀到的張數：晚一點才讀的不算，換一條軌重新算', () => {
+  const u = new Unread();
+  for (let i = 1; i < 20; i++) u.add(i * 15 + (i % 3) * 2, i * 15); // 一批剛解出來，還沒輪到讀
+  assert.equal(u.count, 0);
+  for (let i = 20; i < 40; i++) u.add(i * 15, i * 15 - 7);
+  assert.equal(u.count, 7);
+  u.reset();
+  for (let i = 1; i < 10; i++) u.add(i * 15, i * 15 - 2);
+  assert.equal(u.count, 9);
+  u.reset();
+  for (let i = 1; i < 10; i++) u.add(0, i * 15); // 瀏覽器沒有給
+  assert.equal(u.count, 9);
+});
+
+await test('向量比畫面晚到，但那一張還沒顯示：照樣補', async () => {
+  const roll = dice();
+  const r = await pace({ fps: 30, blend: true, line: batches(70), vectorLate: () => (roll() < 0.15 ? 25 : -1) });
+  const mids = r.shown.filter((s) => s.mid).length / 600;
+  assert.ok(mids > 0.9 && r.fps > 57 && r.dropped < 3, `${mids} ${JSON.stringify(r)}`);
+});
 
 // ── 記住線路撐得住的碼率（P10-6） ──
 await test('入口與直連的碼率分開記；剛換過去的前半分鐘不算、還不知道的不記', () => {
@@ -744,8 +924,8 @@ await test('長文字分段連續送，按鍵排在最後，還沒送的斷線�
   assert.equal(sent.filter((x) => /^x/.test(x[1])).length, 0);
 });
 
-// ── 聲音（M2） ──
-await test('沒有 AudioDecoder：要求換格式，收到的能直接放，掉包補空檔', async () => {
+// ── 聲音（M2；緩衝與掉包在 test_audio_playout.mjs） ──
+await test('沒有 AudioDecoder：要求換格式，收到的能直接放', async () => {
   let asked = 0;
   let silent = 0;
   const out = [];
@@ -763,9 +943,9 @@ await test('沒有 AudioDecoder：要求換格式，收到的能直接放，掉�
   };
   p.packet(packet(4, 1, 488));
   p.packet(packet(4, 3, 488));
-  p.packet(packet(4, 2, 488)); // 晚到的不要
-  assert.deepEqual(out.map((m) => m.gap ?? m.l.length), [480, 480, 480]);
-  assert.equal(p.lost, 1);
+  p.packet(packet(4, 2, 488));
+  assert.deepEqual(out.map((m) => m.l.length), [480, 480, 480]);
+  assert.deepEqual(out.map((m) => m.n - out[0].n), [0, 1, 2]);
   for (let i = 0; i < 1200; i++) p.packet(packet(2, i, 50));
   assert.equal(silent, 1); // 閘道不會轉：只說一次
   // 有 AudioDecoder 但不收 Opus
