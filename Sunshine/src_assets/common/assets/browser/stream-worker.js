@@ -107,6 +107,25 @@ function openLink(url) {
   link.start();
 }
 
+// WebRTC 的聲音走 RTP 時，封包從這裡進來。讀走就好，不寫回去：不需要瀏覽器自己解碼與播放
+self.onrtctransform = async (e) => {
+  const reader = e.transformer.readable.getReader();
+  let told = false;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      if (!told) {
+        told = true;
+        link?.json({ t: 'audio', f: 'rtp' }); // 收得到：閘道可以停掉 DataChannel 那一份了
+      }
+      audio.packet(value.data, true);
+    }
+  } catch {
+    // 連線關掉了
+  }
+};
+
 let ticked = performance.now();
 let wasHidden = false;
 setInterval(() => {

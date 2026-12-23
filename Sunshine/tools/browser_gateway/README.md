@@ -84,7 +84,7 @@ ninja -C temp/browser_gateway viplestream-browser
 ## 測試
 
 - `tests/build.sh`：單元測試（碼率與線路模擬、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析、
-  WebSocket 的佇列與收尾、配對與收要求的 HTTP 介面、聲音轉換）。只需要編譯器、Boost 標頭、OpenSSL、nlohmann_json、libopus。
+  WebSocket 的佇列與收尾、配對與收要求的 HTTP 介面、聲音轉換、聲音封包的夾帶）。只需要編譯器、Boost 標頭、OpenSSL、nlohmann_json、libopus。
 - `tests/test_pointer_policy.mjs`：前端鎖住與放開滑鼠的規則，用假的瀏覽器跑正式的 `input.js`。`node test_pointer_policy.mjs`，`build.sh` 有 node 時也會跑。
 - `tests/test_rtc_worker.mjs`：WebRTC 的影像軌交給 worker（Safari）、交不過去時留在 WebSocket、手機切到背景再回來。用假的瀏覽器跑正式的
   `rtc.js`、`video.js`、`link.js`，跑法同上。

@@ -52,6 +52,7 @@ export function statsDelta(p, s, rtt) {
 export class Rtc {
   /** @param {{send: (m: object) => void, onReadable: (s: ReadableStream) => void,
    *           onTrack: (t: MediaStreamTrack, id: number) => void, onTrackEnd: () => void, onInput: () => void, onAudio: (b: ArrayBuffer) => void,
+   *           onSound: (r: RTCRtpReceiver) => void,
    *           onStats: (s: object) => void, onEvent: (e: string) => void, onStep: (s: string) => void}} cb */
   constructor(cb) {
     this.cb = cb;
@@ -97,7 +98,9 @@ export class Rtc {
       }
     };
     pc.ontrack = (e) => {
-      if (pc !== this.pc || e.track.kind !== 'video') return;
+      if (pc !== this.pc) return;
+      if (e.track.kind === 'audio') this.cb.onSound?.(e.receiver);
+      if (e.track.kind !== 'video') return;
       lowLatency(e.receiver);
       this.cb.onStep('rtc-track');
       if (this.mode === 'worker') {

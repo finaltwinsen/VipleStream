@@ -4,16 +4,20 @@
 #include "rtc_peer.h"
 
 #include "admission.h"
+#include "audio_pack.h"
 #include "log.h"
 #include "rate_control.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <optional>
 #include <rtc/rtc.hpp>
 #include <thread>
+#include <utility>
 
 #ifdef _WIN32
   #include <windows.h>
@@ -24,6 +28,8 @@ namespace gw {
     constexpr int playout_delay_id = 5;
     constexpr const char *playout_delay_uri = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay";
     constexpr size_t max_input_message = 1024;
+    constexpr int sound_payload = 111;
+    constexpr uint64_t sound_trial_ms = 5000;  ///< 這麼久都沒說 RTP 的聲音收得到：舊的頁面，或瀏覽器拿不到原始封包
 
     uint32_t random_u32() {
       const auto b = random_bytes(4);
@@ -303,7 +309,8 @@ namespace gw {
           log::write(log::debug, level <= rtc::LogLevel::Error ? "[rtc] library error" : "[rtc] library warning");
         });
         rtc::SctpSettings sctp;
-        // 預設的重傳起點是給一般資料用的；按鍵丟了一個封包不能等一秒才補
+        // 只管閘道送出去的（向量、走這裡的聲音）；按鍵是瀏覽器送的，管不到。60 與 300 毫秒在車上那種線路量不出差別，
+        // 壅塞控制的種類與封包壽命也是：掉一批之後視窗縮到一兩個封包，聲音就排到幾秒後，所以聲音改走 RTP
         sctp.initialRetransmitTimeout = std::chrono::milliseconds {300};
         sctp.minRetransmitTimeout = std::chrono::milliseconds {60};
         sctp.delayedSackTime = std::chrono::milliseconds {10};
@@ -321,6 +328,7 @@ namespace gw {
   struct rtc_peer_t::impl_t {
     std::shared_ptr<rtc::PeerConnection> pc;
     std::shared_ptr<rtc::Track> video;
+    std::shared_ptr<rtc::Track> sound;
     std::shared_ptr<rtc::DataChannel> audio;
     std::shared_ptr<rtc::DataChannel> input;
     std::shared_ptr<rtc::DataChannel> move;
@@ -330,6 +338,16 @@ namespace gw {
     std::vector<rtc::Candidate> pending;  ///< answer 之前就到的候選，先加會丟例外
     bool answered {};
     codec_e codec {};
+
+    uint32_t sound_ssrc {};
+    uint32_t sound_time {};
+    uint16_t sound_seq {};
+    std::optional<uint64_t> sound_since;
+    bool sound_proven {};
+    int stream_kbps {};
+    audio_pack_t pack;
+    std::shared_ptr<std::atomic<int>> sound_loss {std::make_shared<std::atomic<int>>()};  ///< 上次接收報告的千分比；取走就歸零
+    audio_spare_t spare;
   };
 
   rtc_peer_t::rtc_peer_t(const rtc_config_t &config, codec_e codec, rtc_events_t events):
@@ -429,6 +447,22 @@ namespace gw {
     packetizer->addToChain(impl->pacer);
     impl->video->setMediaHandler(packetizer);
 
+    // §AUDIO-RTP 聲音也走 RTP：DataChannel（SCTP）掉封包或停一下就把視窗縮到幾個封包，10 ms 一包的聲音會越排越晚。實測
+    // 掉 12%、一批 80 ms 時晚到 0.5 秒，掉 20% 時晚 5 秒。瀏覽器不播這條軌，頁面在解碼前把封包拿走，跟 WebSocket 來的一起放
+    rtc::Description::Audio sound {"audio", rtc::Description::Direction::SendOnly};
+    sound.addOpusCodec(sound_payload);
+    impl->sound_ssrc = random_u32() | 1;
+    // 名稱跟影像不一樣：同一個 stream 的聲音與影像，瀏覽器會為了對嘴讓影像等聲音
+    sound.addSSRC(impl->sound_ssrc, "viple-sound", "viple-sound", "sound");
+    impl->sound = impl->pc->addTrack(sound);
+    impl->sound->onMessage([](const rtc::binary &) {}, [](const std::string &) {});
+    const auto meter = std::make_shared<loss_meter_t>();
+    impl->sound->setMediaHandler(std::make_shared<report_watcher_t>(impl->sound_ssrc, [meter, loss = impl->sound_loss](uint16_t seq, int32_t lost) {
+      if (const int permille = meter->on_report(now_ms(), seq, lost)) {
+        *loss = permille;
+      }
+    }));
+
     rtc::DataChannelInit lossy;
     lossy.reliability.unordered = true;
     lossy.reliability.maxRetransmits = 0;
@@ -459,6 +493,7 @@ namespace gw {
     try {
       impl->pc->resetCallbacks();
       impl->video->resetCallbacks();
+      impl->sound->resetCallbacks();
       impl->audio->resetCallbacks();
       impl->input->resetCallbacks();
       impl->move->resetCallbacks();
@@ -567,11 +602,58 @@ namespace gw {
   }
 
   void rtc_peer_t::set_rate(int stream_kbps) {
+    impl->stream_kbps = stream_kbps;
     impl->pacer->set_rate(stream_kbps);
   }
 
   void rtc_peer_t::send_audio(std::span<const uint8_t> packet) {
-    send_data(packet, 16 * 1024);  // 可以排在一整份向量後面，不能因為它剛好在等就丟掉
+    const auto now = now_ms();
+    if (!impl->sound_since) {
+      impl->sound_since = now;
+    }
+    // 先兩條都送，頁面照序號去重；它說 RTP 的收到了就停掉 DataChannel 的，一直沒說就停掉 RTP 的
+    if (impl->sound_proven || now - *impl->sound_since < sound_trial_ms) {
+      send_sound(packet, now);
+    }
+    if (!impl->sound_proven) {
+      send_data(packet, 16 * 1024);  // 可以排在一整份向量後面，不能因為它剛好在等就丟掉
+    }
+  }
+
+  void rtc_peer_t::audio_arrived() {
+    if (!std::exchange(impl->sound_proven, true)) {
+      log::print(log::info, "[rtc] sound goes over RTP");
+    }
+  }
+
+  void rtc_peer_t::send_sound(std::span<const uint8_t> packet, uint64_t now) {
+    if (const int permille = impl->sound_loss->exchange(0)) {
+      impl->spare.on_loss(now, permille);
+    }
+    const auto body = impl->pack.pack(packet, impl->spare.count(now, impl->stream_kbps), now);
+    std::array<uint8_t, 12> header {0x80, sound_payload};
+    const auto put = [&](size_t at, size_t bytes, uint32_t v) {
+      for (size_t i = 0; i < bytes; ++i) {
+        header[at + i] = static_cast<uint8_t>(v >> (8 * (bytes - 1 - i)));
+      }
+    };
+    put(2, 2, impl->sound_seq++);
+    put(4, 4, impl->sound_time);
+    put(8, 4, impl->sound_ssrc);
+    impl->sound_time += 480;
+    try {
+      if (impl->sound->isOpen()) {
+        rtc::binary rtp;
+        rtp.reserve(header.size() + body.size());
+        for (const auto &part : {std::span<const uint8_t> {header}, std::span<const uint8_t> {body}}) {
+          const auto *p = reinterpret_cast<const std::byte *>(part.data());
+          rtp.insert(rtp.end(), p, p + part.size());
+        }
+        impl->sound->send(std::move(rtp));
+      }
+    } catch (const std::exception &) {
+      // 正在關
+    }
   }
 
   void rtc_peer_t::send_motion(std::span<const uint8_t> packet) {

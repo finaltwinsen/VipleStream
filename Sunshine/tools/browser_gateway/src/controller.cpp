@@ -258,6 +258,12 @@ namespace gw {
       }
       if (type == "audio") {
         auto &c = *find(id);
+        if (text(m, "f") == "rtp") {
+          if (rtc.peer) {
+            rtc.peer->audio_arrived();
+          }
+          return;
+        }
         if (text(m, "f") == "adpcm" && !std::exchange(c.plain_audio, true)) {
           converter = std::make_unique<audio_convert_t>();  // 重新連上時中間隔了一段，解碼器的狀態不可以接著用
           log::print(log::info, "[session] the browser has no Opus decoder; audio is decoded here{}", *converter ? "" : " (failed to start)");

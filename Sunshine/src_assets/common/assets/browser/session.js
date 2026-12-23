@@ -85,6 +85,7 @@ export class Session {
       onTrackEnd: () => this.worker?.postMessage({ k: 'trackEnd' }),
       onInput: () => this.#direct(),
       onAudio: (b) => this.worker?.postMessage({ k: 'audio', b }, [b]),
+      onSound: (receiver) => this.#sound(receiver),
       onStats: (s) => {
         this.info.rtc = s;
         this.worker?.postMessage({ k: 'rtc', s });
@@ -95,6 +96,19 @@ export class Session {
         this.#note(e);
       },
     });
+  }
+
+  /**
+   * §AUDIO-RTP 聲音的 RTP 封包在瀏覽器解碼之前就交給 worker，跟 WebSocket 來的一起放；瀏覽器自己那條聲音軌不播。
+   * 沒有這個功能的瀏覽器不必說：閘道沒聽到 worker 說收到了，就繼續用 DataChannel
+   */
+  #sound(receiver) {
+    if (typeof RTCRtpScriptTransform === 'undefined' || !this.worker) return;
+    try {
+      receiver.transform = new RTCRtpScriptTransform(this.worker, { k: 'sound' });
+    } catch (e) {
+      this.#note('sound transform failed ' + (e && e.name));
+    }
   }
 
   /** 也寫進主機的 log。只送固定的字與數字，錯誤訊息、網址、名稱都不送 */

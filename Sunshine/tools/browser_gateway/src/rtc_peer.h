@@ -1,6 +1,6 @@
 /**
  * @file rtc_peer.h
- * @brief 一次 WebRTC 連線（libdatachannel）：影像走 RTP、聲音與輸入走 DataChannel（docs/specs/browser_streaming.md §5.2、§6）。
+ * @brief 一次 WebRTC 連線（libdatachannel）：影像與聲音走 RTP、輸入走 DataChannel（docs/specs/browser_streaming.md §5.2、§6）。
  */
 #pragma once
 
@@ -69,10 +69,12 @@ namespace gw {
 
     std::optional<uint16_t> send_video(std::span<const uint8_t> bitstream, uint64_t pts_us);
     void send_audio(std::span<const uint8_t> packet);
-    void send_motion(std::span<const uint8_t> packet);  ///< 動態向量，跟聲音同一條通道；有東西在等就不送
+    void audio_arrived();  ///< 瀏覽器說 RTP 的聲音收得到：DataChannel 那一份不用再送
+    void send_motion(std::span<const uint8_t> packet);  ///< 動態向量，走 DataChannel；有東西在等就不送
     void set_rate(int stream_kbps);  ///< 影像現在的碼率；關鍵幀照它的幾倍分散送出
 
   private:
+    void send_sound(std::span<const uint8_t> packet, uint64_t now);
     void send_data(std::span<const uint8_t> packet, size_t limit);
 
     struct impl_t;
