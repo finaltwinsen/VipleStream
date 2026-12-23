@@ -41,6 +41,7 @@ namespace gw {
     constexpr auto handshake_timeout = std::chrono::seconds {10};
     constexpr auto idle_timeout = std::chrono::seconds {15};
     constexpr auto work_timeout = std::chrono::seconds {30};
+    constexpr auto revoke_retry = std::chrono::seconds {5};
     /// 6 位數配對失敗一律滿這麼久才回：server 有沒有啟用驗證器，花的時間不一樣（要算、要寫檔），不能讓人從快慢看出來
     constexpr auto otp_refusal_time = std::chrono::milliseconds {500};
     constexpr const char *cookie_name = "__Host-viple";
@@ -68,6 +69,7 @@ namespace gw {
         host {h},
         controller {s},
         acceptor {context},
+        revoke_timer {context},
         workers {2} {
     }
 
@@ -77,6 +79,7 @@ namespace gw {
     const host_client_t &host;
     controller_t &controller;
     tcp::acceptor acceptor;
+    net::steady_timer revoke_timer;
     net::thread_pool workers;  ///< 對 server 的 HTTP 是同步的，不能卡住主執行緒
     std::shared_ptr<ssl::context> tls;  ///< 換憑證時整個換掉；已經連著的繼續用舊的
     admission_t admission;
@@ -219,6 +222,16 @@ namespace gw {
       return rules::origin_matches(sv(req[http::field::origin]), sv(req[http::field::host]), sv(req["X-Forwarded-Host"]), local);
     }
 
+    /// 登出時檔案刪不掉的：隔一陣子再刪，免得閘道重啟之後又認得它
+    void retry_revoked() {
+      revoke_timer.expires_after(revoke_retry);
+      revoke_timer.async_wait([self = shared_from_this()](boost::system::error_code ec) {
+        if (!ec && !self->stopped && !self->auth.retry_revoked()) {
+          self->retry_revoked();
+        }
+      });
+    }
+
     /// 在工作執行緒跑 work，結果回主執行緒交給 done
     template<class Work, class Done>
     void offload(Work work, Done done) {
@@ -254,10 +267,16 @@ namespace gw {
           if (!device) {
             return reply(make(http::status::unauthorized));
           }
-          auth.revoke(device->id);
+          const bool removed = auth.revoke(device->id);
           controller.drop_device(device->id);
-          log::print(log::info, "[auth] browser {}... logged out", device->id.substr(0, 4));
-          auto r = make(http::status::no_content);
+          if (removed) {
+            log::print(log::info, "[auth] browser {}... logged out", device->id.substr(0, 4));
+          } else {
+            log::print(log::warning, "[auth] browser {}... logged out, but its file cannot be deleted yet; retrying", device->id.substr(0, 4));
+            retry_revoked();
+          }
+          // 刪不掉也清 cookie：它已經不能用了，留著只會讓頁面一直以為還登入著
+          auto r = removed ? make(http::status::no_content) : make_json(http::status::internal_server_error, {{"error", "storage"}});
           r.set(http::field::set_cookie, std::string {cookie_name} + "=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
           return reply(std::move(r));
         }
@@ -434,6 +453,10 @@ namespace gw {
       return r;
     }
 
+    static std::string_view public_host(const request_t &req) {
+      return rules::public_host(sv(req[http::field::host]), sv(req["X-Forwarded-Host"]));
+    }
+
     static void decorate(const request_t &req, response_t &r) {
       std::string csp =
         "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; manifest-src 'self'; "
@@ -453,10 +476,6 @@ namespace gw {
       const auto size = r.body().size();
       if (r.result() != http::status::no_content && r.result() != http::status::not_modified) {
         r.content_length(size);
-    static std::string_view public_host(const request_t &req) {
-      return rules::public_host(sv(req[http::field::host]), sv(req["X-Forwarded-Host"]));
-    }
-
       }
       if (req.method() == http::verb::head) {
         r.body().clear();
@@ -474,6 +493,7 @@ namespace gw {
         buffer {std::move(already)},
         slot {std::move(connection_slot)},
         peer {std::move(remote)} {
+      buffer.max_size(max_buffered);
     }
 
     void start() {
@@ -497,7 +517,6 @@ namespace gw {
     }
 
   private:
-      buffer.max_size(max_buffered);
     static constexpr bool secure = !std::is_same_v<Stream, plain_stream_t>;
 
     /// 逾時是「整個要求收完」的期限，慢慢一個位元組一個位元組送的也會到期
@@ -505,6 +524,7 @@ namespace gw {
       parser.emplace();
       parser->header_limit(max_header);
       parser->body_limit(max_body);
+      received = 0;
       beast::get_lowest_layer(stream).expires_after(limit);
       read_more();
     }
@@ -540,7 +560,6 @@ namespace gw {
       srv->admission.on_request(*slot, device.has_value(), now_ms());
       beast::get_lowest_layer(stream).expires_after(work_timeout);
 
-      received = 0;
       if constexpr (!secure) {
         const bool get = req.method() == http::verb::get || req.method() == http::verb::head;
         // §REVIEW-1223 R1-L4：代理改掉 Host 時，轉址要用瀏覽器看到的那個，不是內部位址
@@ -630,6 +649,7 @@ namespace gw {
     net::ip::address peer;
     std::optional<device_t> device;
     std::optional<http::request_parser<http::string_body>> parser;
+    size_t received {};  ///< 這個要求到目前為止解析掉的位元組
     request_t req;
     response_t res;
   };
@@ -654,7 +674,6 @@ namespace gw {
 
     auto p = std::make_shared<probe_t>(beast::tcp_stream {std::move(socket)}, beast::flat_buffer {max_probe});
     slot->cut = [weak = std::weak_ptr {p}] {
-    size_t received {};  ///< 這個要求到目前為止解析掉的位元組
       if (const auto probe = weak.lock()) {
         probe->stream.close();
       }
@@ -706,6 +725,7 @@ namespace gw {
     impl->stopped = true;
     boost::system::error_code ec;
     impl->acceptor.close(ec);
+    impl->revoke_timer.cancel();
     impl->workers.stop();
   }
 

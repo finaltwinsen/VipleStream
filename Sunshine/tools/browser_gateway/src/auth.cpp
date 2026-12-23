@@ -212,6 +212,9 @@ namespace gw {
     if (id.find_first_not_of("0123456789abcdef") != std::string_view::npos || token.find_first_not_of("0123456789abcdef") != std::string_view::npos) {
       return std::nullopt;
     }
+    if (revoked.contains(id)) {
+      return std::nullopt;
+    }
     const auto path = device_path(id);
     const auto text = read_file(path, max_file);
     auto j = text ? json::parse(*text, nullptr, false) : json {};
@@ -237,13 +240,30 @@ namespace gw {
 
   bool auth_t::exists(std::string_view id) const {
     std::error_code ec;
-    return is_hex(id, 16) && std::filesystem::is_regular_file(device_path(id), ec);
+    return is_hex(id, 16) && !revoked.contains(id) && std::filesystem::is_regular_file(device_path(id), ec);
   }
 
-  void auth_t::revoke(std::string_view id) {
-    if (is_hex(id, 16)) {
+  // §REVIEW-1223 R1-L5：防毒或列裝置的程式正開著檔案時會刪不掉。先記住再刪，結果照實回報
+  bool auth_t::revoke(std::string_view id) {
+    if (!is_hex(id, 16)) {
+      return true;
+    }
+    std::error_code ec;
+    std::filesystem::remove(device_path(id), ec);
+    if (ec) {
+      revoked.emplace(id);
+      return false;
+    }
+    revoked.erase(std::string {id});
+    return true;
+  }
+
+  bool auth_t::retry_revoked() {
+    std::erase_if(revoked, [this](const std::string &id) {
       std::error_code ec;
       std::filesystem::remove(device_path(id), ec);
-    }
+      return !ec;
+    });
+    return revoked.empty();
   }
 }  // namespace gw

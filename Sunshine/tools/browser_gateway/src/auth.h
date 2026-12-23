@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -74,7 +75,15 @@ namespace gw {
     /// cookie 的值（`<id>.<token>`）對得上才回傳裝置
     std::optional<device_t> authenticate(std::string_view cookie, int64_t now);
     bool exists(std::string_view id) const;
-    void revoke(std::string_view id);
+
+    /**
+     * @brief 撤銷。false＝檔案這次刪不掉（別的程式正開著），之後要呼叫 retry_revoked。
+     *
+     * 不管刪不刪得掉，這次執行期間那個 cookie 從現在起就不能用（authenticate 與 exists 都不認）。
+     */
+    bool revoke(std::string_view id);
+    /// 再刪一次還沒刪掉的。true＝都刪掉了
+    bool retry_revoked();
 
   private:
     std::filesystem::path device_path(std::string_view id) const;
@@ -93,6 +102,7 @@ namespace gw {
     std::filesystem::path dir;
     std::map<std::string, source_t> sources;
     std::map<std::string, std::deque<int64_t>> ranges;
+    std::set<std::string, std::less<>> revoked;  ///< 撤銷了但檔案還在的
     std::deque<int64_t> attempts;
     std::deque<int64_t> otp_attempts;
   };

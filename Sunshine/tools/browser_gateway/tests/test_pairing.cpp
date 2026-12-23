@@ -15,6 +15,10 @@
 #include <openssl/x509.h>
 #include <thread>
 
+#ifndef _WIN32
+  #include <unistd.h>
+#endif
+
 namespace gw {
   // 配對用不到場次主控：空的就好，不必連結 WebRTC
   controller_t::controller_t(boost::asio::io_context &c, stream_backend_t &b, auth_t &a, rtc_config_t r):
@@ -310,6 +314,41 @@ int main(int, char **argv) {
   CHECK(moved.starts_with("HTTP/1.1 307") && moved.find("Location: https://a.example/\r\n") != std::string::npos && moved.find("192.0.2.7") == std::string::npos);
   moved = get("Host: a.example\r\nX-Forwarded-Proto: http\r\n");
   CHECK(moved.starts_with("HTTP/1.1 307") && moved.find("Location: https://a.example/\r\n") != std::string::npos);
+
+  // 登出：檔案刪不掉要回失敗，而且同一個 cookie 馬上不能用
+  const auto logout = [&](const std::string &cookie) {
+    return raw(port, false, "POST /api/logout HTTP/1.1\r\nConnection: close\r\nHost: a.example\r\nOrigin: https://a.example\r\nContent-Length: 0\r\nCookie: __Host-viple=" + cookie + "\r\n\r\n").reply;
+  };
+  const auto first = auth.add_device("First", unix_seconds()).cookie;
+  CHECK(logout(first).starts_with("HTTP/1.1 204") && logout(first).starts_with("HTTP/1.1 401"));
+  const auto second = auth.add_device("Second", unix_seconds()).cookie;
+  const auto file = dir / "state" / "devices" / (second.substr(0, 16) + ".json");
+#ifdef _WIN32
+  std::ifstream holding {file};  // 開著又沒給刪除權，跟防毒掃描時一樣
+  const bool stuck = true;
+  const auto release = [&] {
+    holding.close();
+  };
+#else
+  const bool stuck = geteuid() != 0;  // root 不受資料夾權限限制，測不出來
+  fs::permissions(file.parent_path(), fs::perms::owner_read | fs::perms::owner_exec);
+  const auto release = [&] {
+    fs::permissions(file.parent_path(), fs::perms::owner_all);
+  };
+#endif
+  if (stuck) {
+    const auto failed = logout(second);
+    CHECK(failed.starts_with("HTTP/1.1 500") && failed.find("Max-Age=0") != std::string::npos);
+    CHECK(fs::exists(file));
+    CHECK(logout(second).starts_with("HTTP/1.1 401"));
+  }
+  release();
+  if (stuck) {
+    for (int i = 0; i < 70 && fs::exists(file); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds {100});
+    }
+    CHECK(!fs::exists(file));  // 之後自己補刪
+  }
 
   asio::post(io, [&] {
     server.stop();

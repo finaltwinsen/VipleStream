@@ -195,6 +195,21 @@ int main(int, char **argv) {
   const auto by_otp = a.add_device("Phone", 6300);
   CHECK(by_otp.result == result_e::ok && a.authenticate(by_otp.cookie, 6301)->name == "Phone");
 
+  // 撤銷。檔案刪不掉（這裡用不是空的資料夾裝成那樣）要說失敗，而且那個 cookie 馬上不能用，之後刪得掉就補刪
+  const auto stuck = dir / "devices" / (by_otp.cookie.substr(0, 16) + ".json");
+  const auto saved = read_file(stuck, 4096).value();
+  fs::remove(stuck);
+  fs::create_directories(stuck / "x");
+  CHECK(!a.revoke(by_otp.cookie.substr(0, 16)));
+  CHECK(!a.retry_revoked());
+  fs::remove_all(stuck);
+  write(stuck, saved);
+  CHECK(!a.authenticate(by_otp.cookie, 6302) && !a.exists(by_otp.cookie.substr(0, 16)));
+  CHECK(a.retry_revoked() && !fs::exists(stuck));
+  const auto gone = a.add_device("Tablet", 6303);
+  CHECK(a.revoke(gone.cookie.substr(0, 16)) && !a.authenticate(gone.cookie, 6304));
+  CHECK(a.revoke(gone.cookie.substr(0, 16)) && a.revoke("../pair"));  // 已經不在了也算成功
+
   // 壞掉的檔案
   write(dir / "pair.json", "{");
   CHECK(a.pair("55556666", "x", 3300).result == result_e::invalid);
