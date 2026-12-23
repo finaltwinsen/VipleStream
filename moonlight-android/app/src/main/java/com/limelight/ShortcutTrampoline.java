@@ -287,7 +287,9 @@ public class ShortcutTrampoline extends Activity {
                                             // Computer offline - display an error dialog
                                             Dialog.displayDialog(ShortcutTrampoline.this,
                                                     getResources().getString(R.string.conn_error_title),
-                                                    getResources().getString(R.string.error_pc_offline),
+                                                    details.certMismatch ?
+                                                            getResources().getString(R.string.pc_identity_changed, details.name) :
+                                                            getResources().getString(R.string.error_pc_offline),
                                                     true);
                                         } else if (details.pairState != PairingManager.PairState.PAIRED) {
                                             // Computer not paired - display an error dialog

@@ -106,6 +106,10 @@ public class ComputerManagerService extends Service {
     private final java.util.Set<String> certMismatchLogged =
             java.util.Collections.synchronizedSet(new HashSet<String>());
 
+    // §REVIEW-1223 U1：這一輪輪詢有位址用別的憑證回應（uuid）。各位址的輪詢執行緒寫、runPoll 讀
+    private final java.util.Set<String> certMismatchSeen =
+            java.util.Collections.synchronizedSet(new HashSet<String>());
+
     // Returns true if the details object was modified
     private boolean runPoll(ComputerDetails details, boolean newPc, int offlineCount) throws InterruptedException {
         if (!getLocalDatabaseReference()) {
@@ -119,9 +123,13 @@ public class ComputerManagerService extends Service {
 
             // Poll the machine
             try {
+                if (details.uuid != null) {
+                    certMismatchSeen.remove(details.uuid);
+                }
                 if (pollComputer(details)) {
                     // §VR-LAUNCH：直連成功就不算 relay-only。
                     details.onlineViaRelay = false;
+                    details.certMismatch = false;
                 }
                 else {
                     if (!newPc && offlineCount < pollTriesBeforeOffline) {
@@ -207,6 +215,10 @@ public class ComputerManagerService extends Service {
                             }
                         }
                     }
+
+                    // §REVIEW-1223 U1：憑證不符時照樣當成離線，但要讓介面說得出原因，不然主機重裝後使用者只看到「離線」
+                    details.certMismatch = details.state == ComputerDetails.State.OFFLINE &&
+                            details.uuid != null && certMismatchSeen.contains(details.uuid);
                 }
             } finally {
                 activePolls.decrementAndGet();
@@ -799,9 +811,12 @@ public class ComputerManagerService extends Service {
 
             return newDetails;
         } catch (HostHttpResponseException e) {
-            if (NvHTTP.isCertMismatch(e) && details.uuid != null && certMismatchLogged.add(details.uuid)) {
-                LimeLog.warning("[VIPLE-HTTP] host answered with a different certificate than the paired one - " +
-                        "treated as unreachable (if the host was reinstalled, remove it and pair again)");
+            if (NvHTTP.isCertMismatch(e) && details.uuid != null) {
+                certMismatchSeen.add(details.uuid);
+                if (certMismatchLogged.add(details.uuid)) {
+                    LimeLog.warning("[VIPLE-HTTP] host answered with a different certificate than the paired one - " +
+                            "treated as unreachable (if the host was reinstalled, remove it and pair again)");
+                }
             }
             return null;
         } catch (XmlPullParserException e) {

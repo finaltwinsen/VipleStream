@@ -1298,6 +1298,11 @@ Se si blocca più a lungo, controlla l&apos;host: Steam Guard potrebbe richieder
         <translation>Riattivazione di %1...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 ha risposto con un&apos;identità diversa da quella con cui è stato accoppiato. Se lo hai reinstallato, eliminalo qui, aggiungilo di nuovo ed esegui l&apos;accoppiamento. In caso contrario, un altro PC potrebbe usare il suo indirizzo.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 è offline. Potrebbe essere andato in sospensione.</translation>

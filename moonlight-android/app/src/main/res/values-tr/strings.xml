@@ -633,4 +633,5 @@
     <string name="stream_tip_glasses_recenter">Görüntüyü tekrar önünüze getirmek için telefonda “%1$s” düğmesine dokunun</string>
     <string name="stream_tip_glasses_trigger">Telefondaki “%1$s” düğmesi VR kumandasının tetiğidir</string>
     <string name="stream_tip_quest_dashboard">Bilgisayarda SteamVR panosunu açmak için sol kumandadaki menü düğmesini ve tetiği bir saniye basılı tutun</string>
+    <string name="pc_identity_changed">%1$s, eşleştirildiğinden farklı bir kimlikle yanıt verdi. Yeniden kurduysanız buradan silin, tekrar ekleyin ve eşleştirin. Aksi halde adresini başka bir bilgisayar kullanıyor olabilir.</string>
 </resources>

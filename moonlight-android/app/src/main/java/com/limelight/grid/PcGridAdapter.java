@@ -92,7 +92,13 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
             txtView.setAlpha(0.4f);
         }
 
-        if (obj.shownState == ComputerDetails.State.OFFLINE) {
+        // §REVIEW-1223 U1：連得上但身分和配對時不同，用「未配對」的鎖頭，不畫成離線（點下去有說明）
+        if (obj.shownState == ComputerDetails.State.OFFLINE && obj.shownCertMismatch) {
+            overlayView.setImageResource(R.drawable.ic_lock);
+            overlayView.setAlpha(1.0f);
+            overlayView.setVisibility(View.VISIBLE);
+        }
+        else if (obj.shownState == ComputerDetails.State.OFFLINE) {
             overlayView.setImageResource(R.drawable.ic_pc_offline);
             overlayView.setAlpha(0.4f);
             overlayView.setVisibility(View.VISIBLE);

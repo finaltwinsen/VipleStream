@@ -1298,6 +1298,11 @@ Nếu lâu hơn, hãy kiểm tra máy chủ — có thể Steam Guard 2FA đang 
         <translation>Đang đánh thức %1...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 phản hồi với danh tính khác với lúc ghép đôi. Nếu bạn đã cài đặt lại máy, hãy xoá máy ở đây, thêm lại rồi ghép đôi. Nếu không, có thể một PC khác đang dùng địa chỉ của máy.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 đang ngoại tuyến. Có thể máy đã chuyển sang chế độ ngủ.</translation>

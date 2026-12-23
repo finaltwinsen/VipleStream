@@ -1298,6 +1298,11 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
         <translation>Probouzí se %1...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 odpověděl s jinou identitou než při párování. Pokud jste ho přeinstalovali, odstraňte ho zde, znovu ho přidejte a spárujte. Jinak může jeho adresu používat jiný počítač.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 je offline. Možná přešel do režimu spánku.</translation>

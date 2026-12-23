@@ -28,7 +28,9 @@ class ComputerModel : public QAbstractListModel
         // VIPLE_VR_SERVER_CAP_MULTILINK，server 的 vr_multilink 沒關才會帶）。PcView 在主機卡片上多一個「多連線」標籤
         MultiLinkRole,
         // §REVIEW-1104：提供主機 UUID role，讓刪除與重新命名對話框確認時能依 UUID 重找列號
-        UuidRole
+        UuidRole,
+        // §REVIEW-1223 U1：連不上的原因是憑證和配對時的不同（NvComputer::certMismatch）
+        CertMismatchRole
     };
 
 public:

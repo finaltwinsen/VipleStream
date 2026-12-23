@@ -210,6 +210,7 @@ private:
             // §REVIEW-1119：憑證不符和伺服器真的回 401 共用狀態碼。不符代表這個位址不是釘選的那台，
             // 不能降級、也不能把 activeAddress 鎖在這裡，否則冷啟動會停在攻擊者的位址、不再試後面的位址。
             if (NvHTTP::isCertMismatch(e)) {
+                m_CertMismatchThisRound = true;
                 if (!m_CertMismatchLogged) {
                     m_CertMismatchLogged = true;  // 每 3 秒輪詢一次，只記第一次
                     qWarning() << "[VIPLE-HTTP]" << hostName << "answered with a different certificate than the paired one -"
@@ -370,6 +371,7 @@ private:
                 pollState = m_Computer->state;
             }
             bool wasOnline = pollState == NvComputer::CS_ONLINE;
+            m_CertMismatchThisRound = false;
             online = tryLanPreferred(&nam, stateChanged);
             for (int i = 0; i < (wasOnline ? TRIES_BEFORE_OFFLINING : 1) && !online; i++) {
                 for (auto& address : m_Computer->uniqueAddresses()) {
@@ -658,6 +660,13 @@ private:
                     m_Computer->onlineViaRelay = relayOnly;
                     stateChanged = true;
                 }
+
+                // §REVIEW-1223 U1：憑證不符時照樣當成離線，但要讓介面說得出原因，不然主機重裝後使用者只看到「離線」
+                const bool certMismatch = !online && m_CertMismatchThisRound;
+                if (!graceKeptOnline && m_Computer->certMismatch != certMismatch) {
+                    m_Computer->certMismatch = certMismatch;
+                    stateChanged = true;
+                }
             }
             if (graceKeptOnline) {
                 qInfo().noquote() << QStringLiteral("[VIPLE-POLL] %1 did not answer right after polling resumed (%2/%3) - keeping it online for now")
@@ -794,6 +803,7 @@ private:
     std::atomic<bool> m_AppListRefresh {false};
     std::atomic<bool> m_ResumeGraceCancelled {false};
     bool m_CertMismatchLogged = false;   // 憑證和釘選的不同只記一次（只在輪詢執行緒存取）
+    bool m_CertMismatchThisRound = false;  // 這一輪有位址用別的憑證回應（只在輪詢執行緒存取）
     bool m_UserActiveSent = false;       // §HOST-ASLEEP：上一次輪詢有沒有帶 vipleactive=1（只給 log；只在輪詢執行緒存取）
     qint64 m_LanProbeAtMs = 0;           // §LAN-PREF：上次探區網位址的時間（只在輪詢執行緒存取）
     // §REVIEW-1127 qt_ui #4：relay lookup 的快取與 relay-only 時 /serverinfo proxy 的間隔（只在輪詢執行緒存取）

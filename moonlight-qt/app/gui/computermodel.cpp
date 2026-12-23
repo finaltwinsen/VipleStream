@@ -137,6 +137,8 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
     // §REVIEW-1104：回傳主機 UUID 供 QML 對話框記錄目標主機
     case UuidRole:
         return computer->uuid;
+    case CertMismatchRole:
+        return computer->certMismatch;
     case DetailsRole: {
         QString state, pairState;
 
@@ -249,6 +251,7 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
     names[MultiLinkRole] = "multiLink";  // §UI-MULTILINK-BADGE
     // §REVIEW-1104：註冊 uuid role 名稱供 PcView.qml 讀取 model.uuid
     names[UuidRole] = "uuid";
+    names[CertMismatchRole] = "certMismatch";
 
     return names;
 }
@@ -622,6 +625,7 @@ QVariantMap ComputerModel::hostState(QString uuid) const
     m[QStringLiteral("statusUnknown")] = computer->state == NvComputer::CS_UNKNOWN;
     m[QStringLiteral("paired")] = computer->pairState == NvComputer::PS_PAIRED;
     m[QStringLiteral("wakeable")] = !computer->macAddress.isEmpty();
+    m[QStringLiteral("certMismatch")] = computer->certMismatch;
     m[QStringLiteral("serverSupported")] = computer->isSupportedServerVersion;
     m[QStringLiteral("directLaunchDesktop")] = computer->directLaunchDesktop;
     m[QStringLiteral("appListCount")] = computer->appList.count();

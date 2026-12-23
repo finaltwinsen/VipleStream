@@ -1298,6 +1298,11 @@ Als het langer blijft hangen, controleer dan de host — mogelijk vraagt Steam G
         <translation>%1 wordt gewekt...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 antwoordde met een andere identiteit dan bij het koppelen. Als je de pc opnieuw hebt geïnstalleerd, verwijder hem dan hier, voeg hem opnieuw toe en koppel opnieuw. Anders gebruikt mogelijk een andere pc dit adres.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 is offline. Mogelijk staat deze in de slaapstand.</translation>

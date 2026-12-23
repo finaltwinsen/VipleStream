@@ -1298,6 +1298,11 @@ Daha uzun sürerse ana bilgisayarı kontrol edin — Steam Guard 2FA onay istiyo
         <translation>%1 uyandırılıyor...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1, eşleştirildiğinden farklı bir kimlikle yanıt verdi. Yeniden kurduysanız buradan silin, tekrar ekleyin ve eşleştirin. Aksi halde adresini başka bir bilgisayar kullanıyor olabilir.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 çevrimdışı. Uyku moduna geçmiş olabilir.</translation>

@@ -644,4 +644,5 @@
     <string name="stream_tip_glasses_recenter">Tik op “%1$s” op de telefoon om het beeld weer voor u te halen</string>
     <string name="stream_tip_glasses_trigger">De knop “%1$s” op de telefoon is de trigger van de VR-controller</string>
     <string name="stream_tip_quest_dashboard">Houd de menuknop en de trigger op de linkercontroller één seconde ingedrukt om het SteamVR-dashboard op de pc te openen</string>
+    <string name="pc_identity_changed">%1$s antwoordde met een andere identiteit dan bij het koppelen. Als je de pc opnieuw hebt geïnstalleerd, verwijder hem dan hier, voeg hem opnieuw toe en koppel opnieuw. Anders gebruikt mogelijk een andere pc dit adres.</string>
 </resources>

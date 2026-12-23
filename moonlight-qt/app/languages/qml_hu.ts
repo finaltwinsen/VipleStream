@@ -1298,6 +1298,11 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
         <translation>%1 ébresztése...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>A(z) %1 a párosításkoritól eltérő azonosítóval válaszolt. Ha újratelepítette, törölje itt, adja hozzá újra, és párosítsa. Ellenkező esetben lehet, hogy egy másik PC használja a címét.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>A(z) %1 offline. Lehet, hogy alvó állapotba került.</translation>

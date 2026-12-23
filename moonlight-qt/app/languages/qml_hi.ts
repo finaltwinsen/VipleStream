@@ -1298,6 +1298,11 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>%1 जगाया जा रहा है...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 ने पेयरिंग के समय से अलग पहचान के साथ जवाब दिया। अगर आपने इसे फिर से इंस्टॉल किया है, तो इसे यहाँ हटाएँ, दोबारा जोड़ें और पेयर करें। अन्यथा हो सकता है कि कोई दूसरा पीसी इसका पता इस्तेमाल कर रहा हो।</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 ऑफ़लाइन है। हो सकता है कि यह स्लीप मोड में चला गया हो।</translation>

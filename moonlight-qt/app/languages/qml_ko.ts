@@ -1298,6 +1298,11 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>%1 깨우는 중...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1이(가) 페어링할 때와 다른 ID로 응답했습니다. PC를 다시 설치했다면 여기에서 삭제한 뒤 다시 추가하고 페어링하세요. 그렇지 않다면 다른 PC가 이 주소를 사용하고 있을 수 있습니다.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1이(가) 오프라인입니다. 절전 모드로 전환되었을 수 있습니다.</translation>

@@ -94,6 +94,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     private boolean serviceBound;
     private BroadcastReceiver glassesUsbWatcher;
     private AlertDialog logDropConsentDialog;
+    private AlertDialog certMismatchDialog;
     private boolean logDropConsentScheduled;
     private int logDropConsentWaits;
     private final Handler logDropHandler = new Handler(Looper.getMainLooper());
@@ -514,6 +515,10 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         super.onStop();
 
         Dialog.closeDialogs();
+        if (certMismatchDialog != null) {
+            certMismatchDialog.dismiss();
+            certMismatchDialog = null;
+        }
         // 關閉更新相關對話方塊，避免視窗洩漏
         AppUpdater.onActivityStop(this);
     }
@@ -889,16 +894,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                     LimeLog.info("Ignoring delete PC request from monkey");
                     return true;
                 }
-                UiHelper.displayDeletePcConfirmationDialog(this, computer.details, new Runnable() {
-                    @Override
-                    public void run() {
-                        if (managerBinder == null) {
-                            Toast.makeText(PcView.this, getResources().getString(R.string.error_manager_not_running), Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        removeComputer(computer.details);
-                    }
-                }, null);
+                confirmDeleteComputer(computer.details);
                 return true;
 
             case FULL_APP_LIST_ID:
@@ -983,6 +979,46 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         }
     }
     
+    private void confirmDeleteComputer(final ComputerDetails details) {
+        UiHelper.displayDeletePcConfirmationDialog(this, details, new Runnable() {
+            @Override
+            public void run() {
+                if (managerBinder == null) {
+                    Toast.makeText(PcView.this, getResources().getString(R.string.error_manager_not_running), Toast.LENGTH_LONG).show();
+                    return;
+                }
+                removeComputer(details);
+            }
+        }, null);
+    }
+
+    // §REVIEW-1223 U1：這個位址上的主機身分和配對時不同（重裝過，或位址被別台拿走），光等不會好。
+    // 說明原因，讓使用者選刪除（重新加入、配對）或喚醒（原本那台只是在睡覺、位址被別台用了）。
+    private void showCertMismatchDialog(final ComputerDetails details) {
+        if (certMismatchDialog != null && certMismatchDialog.isShowing()) {
+            return;
+        }
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(details.name)
+                .setMessage(getResources().getString(R.string.pc_identity_changed, details.name))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.pcview_menu_delete_pc, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        confirmDeleteComputer(details);
+                    }
+                });
+        if (details.macAddress != null) {
+            builder.setNeutralButton(R.string.pcview_menu_send_wol, new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface d, int which) {
+                    doWakeOnLan(details);
+                }
+            });
+        }
+        certMismatchDialog = builder.show();
+    }
+
     private void updateComputer(ComputerDetails details) {
         ComputerObject existingEntry = null;
 
@@ -1033,7 +1069,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             public void onItemClick(AdapterView<?> arg0, View arg1, int pos,
                                     long id) {
                 ComputerObject computer = (ComputerObject) pcGridAdapter.getItem(pos);
-                if (computer.details.state == ComputerDetails.State.UNKNOWN ||
+                if (computer.details.state == ComputerDetails.State.OFFLINE && computer.details.certMismatch) {
+                    showCertMismatchDialog(computer.details);
+                } else if (computer.details.state == ComputerDetails.State.UNKNOWN ||
                     computer.details.state == ComputerDetails.State.OFFLINE) {
                     // Open the context menu if a PC is offline or refreshing
                     openContextMenu(arg1);
@@ -1159,6 +1197,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         public PairState shownPairState;
         public String shownName;
         public boolean shownViplePeer;
+        public boolean shownCertMismatch;
 
         public ComputerObject(ComputerDetails details) {
             if (details == null) {
@@ -1174,15 +1213,17 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             PairState pairState = details.pairState;
             String name = details.name;
             boolean viplePeer = details.isVipleStreamPeer;
+            boolean certMismatch = details.certMismatch;
 
             boolean changed = state != shownState || pairState != shownPairState ||
-                    viplePeer != shownViplePeer ||
+                    viplePeer != shownViplePeer || certMismatch != shownCertMismatch ||
                     (name == null ? shownName != null : !name.equals(shownName));
 
             shownState = state;
             shownPairState = pairState;
             shownName = name;
             shownViplePeer = viplePeer;
+            shownCertMismatch = certMismatch;
             return changed;
         }
 

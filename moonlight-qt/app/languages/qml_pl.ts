@@ -1298,6 +1298,11 @@ Jeśli trwa to dłużej, sprawdź hosta — może pojawić się monit Steam Guar
         <translation>Wybudzanie %1...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 odpowiada z inną tożsamością niż podczas parowania. Jeśli zainstalowano go ponownie, usuń go tutaj, dodaj jeszcze raz i sparuj. W przeciwnym razie jego adresu może używać inny komputer.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 jest offline. Być może przeszedł w stan uśpienia.</translation>

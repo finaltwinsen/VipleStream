@@ -169,10 +169,12 @@ CenteredGridView {
         if (!st.found) {
             return
         }
-        console.warn("[VIPLE-UI-HOST] host went offline host=" + st.name + " on=" + why + " wakeable=" + st.wakeable)
+        console.warn("[VIPLE-UI-HOST] host went offline host=" + st.name + " on=" + why + " wakeable=" + st.wakeable +
+                     " certMismatch=" + st.certMismatch)
         hostOfflineDialog.uuid = uuid
         hostOfflineDialog.hostName = st.name
         hostOfflineDialog.wakeable = st.wakeable
+        hostOfflineDialog.certMismatch = st.certMismatch
         hostOfflineDialog.returnToApps = returnToApps
         hostOfflineDialog.open()
     }
@@ -199,6 +201,12 @@ CenteredGridView {
         }
         console.warn("[VIPLE-UI-HOST] activate host=" + st.name + " via=" + via + " online=" + st.online +
                      " unknown=" + st.statusUnknown + " paired=" + st.paired + " desktopMode=" + st.directLaunchDesktop)
+
+        if (!st.online && st.certMismatch) {
+            // §REVIEW-1223 U1：這個位址上的主機身分和配對時不同（重裝過，或位址被別台拿走），光等不會好。說明原因，讓使用者選刪除或喚醒
+            showHostOffline(uuid, null, "host-list")
+            return
+        }
 
         if (st.statusUnknown || !st.online) {
             // §UI-MENU-1201：原本離線（含剛啟動、狀態還沒問到的「未知」）時左鍵會直接打開右鍵選單——
@@ -568,8 +576,8 @@ CenteredGridView {
                     id: pcStatusDot
                     width: 8; height: 8; radius: 1
                     visible: !model.statusUnknown
-                    color: !model.online          ? "#8B8E7E"     // mute / offline
-                          : !model.paired          ? "#FF5A4E"     // danger / unpaired
+                    color: !model.online && !model.certMismatch ? "#8B8E7E"     // mute / offline
+                          : !model.online || !model.paired ? "#FF5A4E"     // danger / unpaired（含身分和配對時不同）
                                                    : "#D4FF3A"     // lime / ready
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -577,14 +585,15 @@ CenteredGridView {
                 Text {
                     id: pcStatusLabel
                     visible: !model.statusUnknown
-                    text: !model.online  ? qsTr("OFFLINE")
-                        : !model.paired   ? qsTr("UNPAIRED")
+                    // §REVIEW-1223 U1：身分和配對時不同就是要重新配對，不顯示成「離線」（點下去有說明）
+                    text: !model.online && !model.certMismatch ? qsTr("OFFLINE")
+                        : !model.online || !model.paired ? qsTr("UNPAIRED")
                                           : qsTr("READY")
                     font.family: "IBM Plex Mono"
                     font.pointSize: 9
                     font.letterSpacing: 1.4
-                    color: !model.online  ? "#8B8E7E"
-                         : !model.paired   ? "#FF5A4E"
+                    color: !model.online && !model.certMismatch ? "#8B8E7E"
+                         : !model.online || !model.paired ? "#FF5A4E"
                                            : "#D4FF3A"
                     anchors.verticalCenter: parent.verticalCenter
                 }
@@ -694,7 +703,7 @@ CenteredGridView {
                 id: stateIcon
                 anchors.centerIn: parent
                 visible: !model.statusUnknown && (!model.online || !model.paired)
-                source: !model.online ? "qrc:/res/warning_FILL1_wght300_GRAD200_opsz24.svg" : "qrc:/res/baseline-lock-24px.svg"
+                source: !model.online && !model.certMismatch ? "qrc:/res/warning_FILL1_wght300_GRAD200_opsz24.svg" : "qrc:/res/baseline-lock-24px.svg"
                 sourceSize {
                     width: !model.online ? 60 : 56
                     height: !model.online ? 60 : 56
@@ -973,7 +982,10 @@ CenteredGridView {
         readonly property int unknownTimeoutMs: 15000
         readonly property int wakeTimeoutMs: 120000
 
-        function startWait(hostUuid, st, backToApps) {
+        property bool mismatchShown: false   // §REVIEW-1223 U1：使用者已經看過「身分不同」的說明、自己選了喚醒
+
+        function startWait(hostUuid, st, backToApps, afterMismatchNotice) {
+            mismatchShown = afterMismatchNotice === true
             uuid = hostUuid
             returnToApps = backToApps || null
             hostName = st.name
@@ -1049,6 +1061,16 @@ CenteredGridView {
             }
             // 離線
             if (!woke) {
+                if (st.certMismatch && !mismatchShown) {
+                    // §REVIEW-1223 U1：點的時候狀態還沒問到，現在知道是身分不同
+                    var mismatchId = uuid
+                    var mismatchApps = returnToApps
+                    cancelWait("cert-mismatch")
+                    Qt.callLater(function() {
+                        pcGrid.showHostOffline(mismatchId, mismatchApps, "after-wait")
+                    })
+                    return
+                }
                 if (st.wakeable) {
                     woke = true
                     console.warn("[VIPLE-UI-HOST] waking host=" + st.name)
@@ -1094,8 +1116,24 @@ CenteredGridView {
         property string uuid: ""
         property string hostName: ""
         property bool wakeable: false
+        property bool certMismatch: false   // §REVIEW-1223 U1：連不上的原因是身分和配對時不同，多一顆「刪除」
         property var returnToApps: null
         property bool chosen: false
+
+        function removeHost() {
+            if (chosen) {
+                return
+            }
+            chosen = true
+            var id = uuid
+            var name = hostName
+            close()
+            Qt.callLater(function() {
+                deletePcDialog.pcUuid = id
+                deletePcDialog.pcName = name
+                deletePcDialog.open()
+            })
+        }
 
         function wake() {
             // Return 與 Button 的預設啟動可能各送一次 clicked，只收第一次
@@ -1110,14 +1148,15 @@ CenteredGridView {
                 var st = computerModel.hostState(id)
                 if (st.found) {
                     // 這段時間主機已經自己上線的話，startWait 會馬上繼續、不送喚醒封包
-                    hostWaitDialog.startWait(id, st, apps)
+                    hostWaitDialog.startWait(id, st, apps, certMismatch)
                 }
             })
         }
 
         onOpened: {
             chosen = false
-            var button = wakeable ? offlineWakeButton : offlineCloseButton
+            // 身分不同時焦點放「關閉」：刪除不當預設值
+            var button = wakeable && !certMismatch ? offlineWakeButton : offlineCloseButton
             // 上次關閉時就有焦點的話，forceActiveFocus() 不會重畫焦點框。先放掉再給
             button.focus = false
             button.forceActiveFocus(Qt.TabFocus)
@@ -1130,9 +1169,27 @@ CenteredGridView {
                 Layout.maximumWidth: 480
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText   // 主機名稱來自網路
-                text: hostOfflineDialog.wakeable
+                text: hostOfflineDialog.certMismatch
+                      ? qsTr("%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.").arg(hostOfflineDialog.hostName)
+                      : hostOfflineDialog.wakeable
                       ? qsTr("%1 is offline. It may have gone to sleep.").arg(hostOfflineDialog.hostName)
                       : qsTr("%1 is offline. Make sure it is turned on and connected to the network.").arg(hostOfflineDialog.hostName)
+            }
+
+            // KeyNavigation 會跳過看不見的按鈕，三顆照順序串起來就好
+            Button {
+                id: offlineDeleteButton
+                Layout.fillWidth: true
+                Layout.maximumWidth: 480
+                Layout.minimumWidth: 320
+                visible: hostOfflineDialog.certMismatch
+                focusPolicy: Qt.TabFocus
+                text: qsTr("Delete PC")
+                KeyNavigation.down: offlineWakeButton
+                KeyNavigation.right: offlineWakeButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
+                onClicked: hostOfflineDialog.removeHost()
             }
 
             Button {
@@ -1143,6 +1200,8 @@ CenteredGridView {
                 visible: hostOfflineDialog.wakeable
                 focusPolicy: Qt.TabFocus
                 text: qsTr("Wake PC")
+                KeyNavigation.up: offlineDeleteButton
+                KeyNavigation.left: offlineDeleteButton
                 KeyNavigation.down: offlineCloseButton
                 KeyNavigation.right: offlineCloseButton
                 Keys.onReturnPressed: clicked()
@@ -1156,7 +1215,7 @@ CenteredGridView {
                 Layout.maximumWidth: 480
                 Layout.minimumWidth: 320
                 focusPolicy: Qt.TabFocus
-                flat: hostOfflineDialog.wakeable
+                flat: hostOfflineDialog.wakeable || hostOfflineDialog.certMismatch
                 text: qsTr("Close")
                 KeyNavigation.up: offlineWakeButton
                 KeyNavigation.left: offlineWakeButton

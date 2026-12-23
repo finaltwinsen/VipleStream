@@ -633,4 +633,5 @@
     <string name="stream_tip_glasses_recenter">Koppints a telefonon erre: „%1$s”, hogy a kép újra eléd kerüljön</string>
     <string name="stream_tip_glasses_trigger">A telefonon a(z) „%1$s” gomb a VR-kontroller ravasza</string>
     <string name="stream_tip_quest_dashboard">Tartsd nyomva egy másodpercig a menügombot és a ravaszt a bal kontrolleren a SteamVR irányítópult megnyitásához a számítógépen</string>
+    <string name="pc_identity_changed">A(z) %1$s a párosításkoritól eltérő azonosítóval válaszolt. Ha újratelepítette, törölje itt, adja hozzá újra, és párosítsa. Ellenkező esetben lehet, hogy egy másik PC használja a címét.</string>
 </resources>

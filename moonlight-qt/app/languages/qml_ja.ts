@@ -1298,6 +1298,11 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>%1 を起動しています...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 は、ペアリングしたときとは異なる ID で応答しました。このコンピュータを再インストールした場合は、ここで削除してから追加し直し、もう一度ペアリングしてください。そうでない場合は、別の PC がこのアドレスを使用している可能性があります。</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 はオフラインです。スリープ状態になった可能性があります。</translation>

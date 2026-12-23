@@ -1298,6 +1298,11 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
         <translation>%1 äratamine...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 vastas teise identiteediga kui sidumisel. Kui paigaldasid selle uuesti, kustuta see siin, lisa uuesti ja seo. Muul juhul võib selle aadressi kasutada mõni teine arvuti.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 on võrgust väljas. See võis minna unerežiimi.</translation>

@@ -10,6 +10,8 @@ Part of the [VipleStream README](../README.md). Pairing, streaming, the Steam Fr
 2. The client shows a 4-digit PIN. On the host's Web UI (`https://<host>:47990`) open **PIN** and enter it.
 3. The host appears with its apps; installed Steam games are listed automatically. Each device pairs once.
 
+If you reinstall the host, its identity changes and the paired devices no longer trust it: the host shows as unpaired (a lock icon) and selecting it explains why. Delete the host on the device, add it again and pair.
+
 ## Stream
 
 Pick the host, then an app (**Desktop** streams the whole screen). If the host has gone to sleep, the desktop and Steam Frame clients say so and offer **Wake PC** (2.1.27+; Wake-on-LAN has to be enabled on the host). With **Auto Wake-on-LAN: ON** in the host's menu, opening the host list wakes it by itself. Resolution, frame rate, bitrate, codec and frame interpolation are in **Settings**; the defaults are a good start. 3x interpolation and 4:4:4 colour are among the options behind **Show advanced and experimental options**.

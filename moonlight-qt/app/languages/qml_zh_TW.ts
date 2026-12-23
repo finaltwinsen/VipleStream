@@ -1288,6 +1288,11 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>正在喚醒 %1...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 的身分和當初配對時不同。如果你重裝過這台電腦，請在這裡刪除它，再重新加入並配對；否則可能是別台電腦正在使用它的位址。</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 目前離線，可能已進入睡眠。</translation>

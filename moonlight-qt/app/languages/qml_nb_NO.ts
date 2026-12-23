@@ -1298,6 +1298,11 @@ Hvis det tar lenger tid, sjekk verten — Steam Guard 2FA kan be om bekreftelse.
         <translation>Vekker %1...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 svarte med en annen identitet enn ved paringen. Hvis du har installert den på nytt, sletter du den her, legger den til igjen og parer på nytt. Ellers kan en annen PC bruke adressen.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 er frakoblet. Den kan ha gått i hvilemodus.</translation>

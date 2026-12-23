@@ -1298,6 +1298,11 @@ Si tarda más, revise el host: puede que Steam Guard esté pidiendo la verificac
         <translation>Activando %1...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 respondió con una identidad distinta de la que emparejaste. Si lo has reinstalado, elimínalo aquí, vuelve a añadirlo y empareja de nuevo. Si no, puede que otro PC esté usando su dirección.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 está desconectado. Es posible que haya entrado en suspensión.</translation>

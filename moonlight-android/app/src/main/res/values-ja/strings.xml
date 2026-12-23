@@ -643,4 +643,5 @@
     <string name="stream_tip_glasses_recenter">スマートフォンの「%1$s」をタップすると、視点を正面に戻します</string>
     <string name="stream_tip_glasses_trigger">スマートフォンの「%1$s」ボタンは VR コントローラーのトリガーです</string>
     <string name="stream_tip_quest_dashboard">左コントローラーのメニューボタンとトリガーを1秒間長押しすると、PC の SteamVR ダッシュボードを開きます</string>
+    <string name="pc_identity_changed">%1$s は、ペアリングしたときとは異なる ID で応答しました。このコンピュータを再インストールした場合は、ここで削除してから追加し直し、もう一度ペアリングしてください。そうでない場合は、別の PC がこのアドレスを使用している可能性があります。</string>
 </resources>

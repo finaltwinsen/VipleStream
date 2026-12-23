@@ -119,6 +119,8 @@ public:
     QString gpuModel;
     bool isSupportedServerVersion;
     bool onlineViaRelay = false;  // VipleStream: true when current reachability is only via relay HTTP proxy
+    // §REVIEW-1223 U1：這一輪連不上，而且有位址用別的憑證回應（主機重裝過，或位址被別台電腦拿走）。只給介面說明原因用
+    bool certMismatch = false;
 
     // Persisted traits
     NvAddress localAddress;

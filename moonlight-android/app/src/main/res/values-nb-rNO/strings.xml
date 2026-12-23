@@ -632,4 +632,5 @@
     <string name="stream_tip_glasses_recenter">Trykk «%1$s» på telefonen for å hente visningen tilbake foran deg</string>
     <string name="stream_tip_glasses_trigger">Knappen «%1$s» på telefonen er avtrekkeren på VR-kontrolleren</string>
     <string name="stream_tip_quest_dashboard">Hold menyknappen og avtrekkeren på venstre kontroller inne i ett sekund for å åpne SteamVR-dashbordet på PC-en</string>
+    <string name="pc_identity_changed">%1$s svarte med en annen identitet enn ved paringen. Hvis du har installert den på nytt, sletter du den her, legger den til igjen og parer på nytt. Ellers kan en annen PC bruke adressen.</string>
 </resources>

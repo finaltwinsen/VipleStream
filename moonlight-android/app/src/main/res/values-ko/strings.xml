@@ -651,4 +651,5 @@
     <string name="stream_tip_glasses_recenter">휴대전화에서 “%1$s”을(를) 탭하면 시점이 다시 정면으로 돌아옵니다</string>
     <string name="stream_tip_glasses_trigger">휴대전화의 “%1$s” 버튼은 VR 컨트롤러의 트리거입니다</string>
     <string name="stream_tip_quest_dashboard">왼쪽 컨트롤러의 메뉴 버튼과 트리거를 1초간 누르고 있으면 PC에서 SteamVR 대시보드가 열립니다</string>
+    <string name="pc_identity_changed">%1$s이(가) 페어링할 때와 다른 ID로 응답했습니다. PC를 다시 설치했다면 여기에서 삭제한 뒤 다시 추가하고 페어링하세요. 그렇지 않다면 다른 PC가 이 주소를 사용하고 있을 수 있습니다.</string>
 </resources>

@@ -1298,6 +1298,11 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>מעיר את %1...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 השיב בזהות שונה מזו שאיתה בוצע הצימוד. אם התקנת אותו מחדש, מחק אותו כאן, הוסף אותו שוב ובצע צימוד. אחרת, ייתכן שמחשב אחר משתמש בכתובת שלו.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 לא מקוון. ייתכן שהוא עבר למצב שינה.</translation>

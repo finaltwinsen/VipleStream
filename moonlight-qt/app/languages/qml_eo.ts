@@ -1298,6 +1298,11 @@ Se ĝi haltas pli longe, kontrolu la gastiganton — eble Steam Guard petas dufa
         <translation>Vekante %1...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 respondis kun alia identeco ol dum la parigo. Se vi reinstalis ĝin, forigu ĝin ĉi tie, aldonu ĝin denove kaj parigu. Alie eble alia komputilo uzas ĝian adreson.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 estas malreta. Eble ĝi ekdormis.</translation>

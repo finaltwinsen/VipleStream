@@ -635,4 +635,5 @@
     <string name="stream_tip_glasses_recenter">Klepnutím na „%1$s“ v telefonu vrátíte obraz před sebe</string>
     <string name="stream_tip_glasses_trigger">Tlačítko „%1$s“ v telefonu je spoušť ovladače VR</string>
     <string name="stream_tip_quest_dashboard">Podržením tlačítka menu a spouště na levém ovladači po jednu sekundu otevřete řídicí panel SteamVR v počítači</string>
+    <string name="pc_identity_changed">%1$s odpověděl s jinou identitou než při párování. Pokud jste ho přeinstalovali, odstraňte ho zde, znovu ho přidejte a spárujte. Jinak může jeho adresu používat jiný počítač.</string>
 </resources>

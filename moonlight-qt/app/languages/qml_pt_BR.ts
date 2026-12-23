@@ -1298,6 +1298,11 @@ Se demorar mais, verifique o host — o Steam Guard (2FA) pode estar pedindo con
         <translation>Ativando %1...</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="1173"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
+        <translation>%1 respondeu com uma identidade diferente da que foi pareada. Se você o reinstalou, exclua-o aqui, adicione-o novamente e faça o pareamento. Caso contrário, outro PC pode estar usando o endereço dele.</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 está offline. Ele pode ter entrado em suspensão.</translation>

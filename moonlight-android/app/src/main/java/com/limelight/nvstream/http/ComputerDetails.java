@@ -131,6 +131,9 @@ public class ComputerDetails {
     // VR 串流需要直連，決策用它擋下「只能經 relay」的主機。
     public boolean onlineViaRelay;
 
+    // §REVIEW-1223 U1：連不上（OFFLINE），而且有位址用別的憑證回應（主機重裝過，或位址被別台電腦拿走）。只給介面說明原因用、不存檔
+    public boolean certMismatch;
+
     // 這一份是明文 HTTP 的 /serverinfo 解出來的，沒有驗證過身分。只給剛拿到結果的那一段程式判斷用，update() 不抄
     public boolean unverified;
 
@@ -157,6 +160,7 @@ public class ComputerDetails {
         out.state = State.ONLINE;
         out.pairState = PairingManager.PairState.NOT_PAIRED;
         out.onlineViaRelay = false;
+        out.certMismatch = false;
         out.runningGameId = answer.runningGameId;  // 配對畫面用它提示「遊戲執行中不能配對」
         if (out.httpsPort == 0) {
             out.httpsPort = answer.httpsPort;
@@ -243,6 +247,7 @@ public class ComputerDetails {
         this.vipleStreamVr = details.vipleStreamVr;
         this.vipleStreamVrProto = details.vipleStreamVrProto;
         this.onlineViaRelay = details.onlineViaRelay;
+        this.certMismatch = details.certMismatch;
         if (details.supportedDisplayModes != null && !details.supportedDisplayModes.isEmpty()) {
             this.supportedDisplayModes = details.supportedDisplayModes;
         }
