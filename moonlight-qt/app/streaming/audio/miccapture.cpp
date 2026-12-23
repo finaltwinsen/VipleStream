@@ -48,26 +48,14 @@ public:
     }
 
     ~MicCaptureImpl() override {
-        // 先停止音訊錄製設備並關閉，確保音訊 callback 不會再被觸發
-        if (m_audioDevice != 0) {
-            SDL_PauseAudioDevice(m_audioDevice, 1);
-            SDL_CloseAudioDevice(m_audioDevice);
-            m_audioDevice = 0;
+        // 通知錄音執行緒退出，等它把裝置與編碼器收乾淨（正在開裝置的話會等到開完）
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_stop.store(true, std::memory_order_release);
         }
-
-        // 通知編碼執行緒退出
-        m_stop.store(true, std::memory_order_release);
         m_cv.notify_all();
-
-        // 等待編碼執行緒結束
         if (m_encoderThread.joinable()) {
             m_encoderThread.join();
-        }
-
-        // 依需求規定：在關閉 SDL 設備與停止執行緒後，再銷毀 Opus 編碼器
-        if (m_encoder != nullptr) {
-            opus_encoder_destroy(m_encoder);
-            m_encoder = nullptr;
         }
 
         // init() 加的音訊子系統參照計數要還回去（播放端另外有自己的參照）
@@ -77,7 +65,7 @@ public:
     }
 
     bool init() {
-        // 初始化 SDL 音訊子系統（若已初始化過則增加參照計數）
+        // 初始化 SDL 音訊子系統（若已初始化過則增加參照計數）。留在呼叫端的執行緒：SDL2 的參照計數沒有鎖
         if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-VR-MIC] SDL_InitSubSystem(SDL_INIT_AUDIO) failed: %s",
@@ -85,6 +73,47 @@ public:
             return false;
         }
         m_sdlAudioInit = true;
+
+        // §REVIEW-1224 P5-5：開錄音裝置實測要 160～190 ms，開場時解碼器與第一張畫面都排在它後面。改到錄音執行緒上開，
+        // 裝置從開到關都只有那條執行緒碰
+        m_encoderThread = std::thread(&MicCaptureImpl::captureThreadMain, this);
+        return true;
+    }
+
+    void setMuted(bool muted) override {
+        m_muted.store(muted, std::memory_order_relaxed);
+    }
+
+    uint32_t packetsSent() const override {
+        return m_packetsSent.load(std::memory_order_relaxed);
+    }
+
+    uint32_t overruns() const override {
+        return m_overruns.load(std::memory_order_relaxed);
+    }
+
+private:
+    void captureThreadMain() {
+        if (openDevice() && !m_stop.load(std::memory_order_acquire)) {
+            m_lastStatsTime = std::chrono::steady_clock::now();
+            SDL_PauseAudioDevice(m_audioDevice, 0);
+            encoderThreadLoop();
+        }
+
+        // 先關裝置（會等 callback 結束），再銷毀編碼器
+        if (m_audioDevice != 0) {
+            SDL_PauseAudioDevice(m_audioDevice, 1);
+            SDL_CloseAudioDevice(m_audioDevice);
+            m_audioDevice = 0;
+        }
+        if (m_encoder != nullptr) {
+            opus_encoder_destroy(m_encoder);
+            m_encoder = nullptr;
+        }
+    }
+
+    bool openDevice() {
+        const auto openBegin = std::chrono::steady_clock::now();
 
         // 設定期望的錄音格式：48 kHz、單聲道、AUDIO_S16SYS、samples 480
         SDL_AudioSpec want, have;
@@ -107,8 +136,11 @@ public:
 
         // 單次記錄實際取得的設備格式資訊
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VR-MIC] Opened capture device %u: obtained freq=%d, channels=%d, format=0x%x, samples=%u (SDL converting to 48000 Hz, 1 ch, S16SYS)",
-                    m_audioDevice, have.freq, have.channels, have.format, have.samples);
+                    "[VIPLE-VR-MIC] Opened capture device %u in %d ms: obtained freq=%d, channels=%d, format=0x%x, samples=%u (SDL converting to 48000 Hz, 1 ch, S16SYS)",
+                    m_audioDevice,
+                    static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::steady_clock::now() - openBegin).count()),
+                    have.freq, have.channels, have.format, have.samples);
 
         // 建立 Opus 編碼器：48000 Hz, 1 channel, OPUS_APPLICATION_VOIP
         int opusErr = OPUS_OK;
@@ -127,29 +159,9 @@ public:
         opus_encoder_ctl(m_encoder, OPUS_SET_COMPLEXITY(5));
         opus_encoder_ctl(m_encoder, OPUS_SET_DTX(0));
 
-        // 啟動編碼執行緒
-        m_lastStatsTime = std::chrono::steady_clock::now();
-        m_encoderThread = std::thread(&MicCaptureImpl::encoderThreadLoop, this);
-
-        // 啟動 SDL 音訊錄製設備
-        SDL_PauseAudioDevice(m_audioDevice, 0);
-
         return true;
     }
 
-    void setMuted(bool muted) override {
-        m_muted.store(muted, std::memory_order_relaxed);
-    }
-
-    uint32_t packetsSent() const override {
-        return m_packetsSent.load(std::memory_order_relaxed);
-    }
-
-    uint32_t overruns() const override {
-        return m_overruns.load(std::memory_order_relaxed);
-    }
-
-private:
     static void SDLCALL audioCaptureCallback(void* userdata, Uint8* stream, int len) {
         auto* self = static_cast<MicCaptureImpl*>(userdata);
         if (self != nullptr) {
@@ -285,7 +297,7 @@ private:
 
     SendFn m_send;
     bool m_sdlAudioInit = false;
-    SDL_AudioDeviceID m_audioDevice;
+    SDL_AudioDeviceID m_audioDevice;  // 這兩個只有錄音執行緒碰
     OpusEncoder* m_encoder;
 
     // 環狀緩衝區與執行緒同步保護
