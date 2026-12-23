@@ -143,7 +143,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 [VIPLE-RATIO] PASSIVE switch %dx → %dx (recv_of_display=..., below40s=.., below70s=.., above95s=.., display_Hz=.., ...)
 ```
 
-`RATIO10` 在模式、倍率或主機幀率改變時印，沒變每 60 秒一次（§LOGHYG-RATIO10，2.1.186 起；之前每 10 秒）；每 10 秒的
+`RATIO10` 在模式、倍率或主機幀率改變時印，沒變每 60 秒一次（§LOGHYG-RATIO10，2.1.187 起；之前每 10 秒）；每 10 秒的
 `recvPct` 看同一時刻的 `NET10`，是同一個數。
 
 ⚠ `[VIPLE-RATIO] PASSIVE switch` 的格式字串寫 `above95s`，實際印的是
@@ -219,7 +219,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 [VIPLE-PRESENT-Stats] cumul real=%u [interp=%u]
 ```
 
-`cumul` 第一次印、之後每 60 秒一次（§LOGHYG-PRESENT-CUMUL，2.1.186 起；之前每 5 秒）。同一版起 D3D11 的 `[VIPLE-FRUC-Stats]` 開場
+`cumul` 第一次印、之後每 60 秒一次（§LOGHYG-PRESENT-CUMUL，2.1.187 起；之前每 5 秒）。同一版起 D3D11 的 `[VIPLE-FRUC-Stats]` 開場
 一分鐘每 5 秒、之後沒有新的 skip 就 30 秒一行（§LOGHYG-FRUC-STATS）；單幀快照 `[VIPLE-FRUC-Pace]` 是第 120 幀與每 1800 幀。
 
 | 欄位 | 意義 |
@@ -278,7 +278,7 @@ reset 本身的 bug：reset 把 RTP 序號基準清成 0，序號 ≥ 32768 的�
 第一行是正常的 reset 後恢復；第二、三行出現代表序號仍在大幅跳動，要對照 host 的 failover
 與 QUIC path 事件看。修正後若仍連續 fire 且有流量、又沒有 re-anchored 行，才代表根因不在佇列。
 
-### `[VIPLE-FREEZE]` —— 解碼／render 凍結診斷（§SF-FREEZE，2026-09-28 起；Windows 自 2.1.186 起，只記錄）
+### `[VIPLE-FREEZE]` —— 解碼／render 凍結診斷（§SF-FREEZE，2026-09-28 起；Windows 自 2.1.187 起，只記錄）
 `ffmpeg.cpp`（watchdog 執行緒 `FreezeWD`）＋`pacer.cpp`（render 相位）
 
 ```
@@ -514,8 +514,8 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | （無專屬 log）§Q-MTU-PIN | **host** `quic_server.cpp`＋picoquic fork `loss_recovery.c`、`picoquic_internal.h` | boost 到 1500 的路徑設 `viple_mtu_pinned`，picoquic 因遺失（多為 PTO／RACK 誤判）重置 MTU 時跳過；§K.9 takeover／PAROLE 判定黑洞時解除，§K.9-TS6（2026-11-13）的 Tailscale IPv6 路徑一開始就不設。以前 MTU 被打回 1232 到下次 drain 重新 boost 之間，佇列開頭 >1232B 的影像資料報會在 `picoquic_format_first_datagram_frame`（§K.11）被無聲刪除。觀察點：`§Q-ACCT queued-never-acked` 應只剩在途的 1～2 個；成段缺號就是 regression |
 | （無專屬 log）§DG-FAIR | picoquic fork `sender.c`、`viple_dg_sched.h`、`picoquic_internal.h`（host 與 Qt client 共用同一份原始碼） | 2026-12-06：準備封包時，路徑專屬佇列（§5d，多路徑時的影像）和連線層佇列（音訊、控制 datagram）**兩個都有東西就輪流送**，先選的那個放不下這個封包就試另一個。以前路徑專屬佇列嚴格優先：影像路徑受 cwnd／pacing 限制時 §Q-STALE 讓那個佇列一直維持在門檻深度、永遠不空，音訊整場送不出去（client 音訊計數停住、影像照跑；§AUD-Q-TRIM 只是一直淘汰舊音訊）。路徑專屬佇列是空的時候（單一路徑、client 端）行為和以前完全相同。觀察點：多路徑丟包期間 client `§K.10 RECV … AUDIO` 每 5 秒的增量不該掉到 0；host 不該出現 `[VIPLE-AUDIO-QSTARVE]` |
 | `[VIPLE-AUDIO-QSTARVE] no audio datagram left the QUIC queue for N ms: queued=… trimmed=… inQueue=… nbPaths=… videoPath=… videoPathQueue=… failoverCnxQ=…` | **host** `quic_server.cpp`（判斷在 `quic_audio_starve.h`） | 2026-12-06 防線：音訊一直進連線層佇列（5 秒內 ≥ 50 個），卻 5 秒沒有任何一個離開佇列（＝入隊−§AUD-Q-TRIM 淘汰−佇列增量為 0）。持續時每 30 秒再印一次；恢復時印一次 `audio datagrams leaving the queue again after N ms`。每秒最多走訪一次連線層佇列。`trimmed≈queued` 且 `videoPathQueue` 很深＝排程又把連線層佇列餓死了（§DG-FAIR 失效）；`nbPaths=1` 時＝整條連線都送不動（影像也一樣卡）。**正常場次一筆都不該有** |
-| `[VIPLE-AUDIO-HB] class=silent\|ok\|send-drop\|host-queue-starve\|lost\|capture-dead\|none` | client `QuicTransport.c`／`ControlStream.c`（Qt 與 Android 兩份） | §LOGFIX-1215 LD-038／LD-007（2.1.14）：host 每 2 秒用控制訊息 0x5512 送音訊狀態（擷取狀態、擷取迴圈多久沒轉、已編碼／交給 QUIC／被拒收／丟棄／離開佇列的累計數），client 跟自己收到的音訊封包數比對後分類。只在分類改變時與每 60 秒印一次。`silent`＝主機沒有聲音（Windows 主機沒有程式播放時本來就不送音訊）、`none`＝舊 host 沒有心跳。分類是 `silent` 時 `[VIPLE-AUDIO-RX]` 不再警告。舊 client 收到 0x5512 直接略過。§AUDIO-HB-UDP（2.1.186 起）：音訊走 UDP（`flags` 沒有 QUIC 位元）時 `clientRecv` 改用接收執行緒讀到的封包數、也會判 `lost`；以前 UDP 時一律印 `n/a`、判不出來 |
-| `Received first audio packet after N ms`／`Initial audio resync period: N milliseconds` | common-c `AudioStream.c`（Qt 與 Android 兩份） | N 2.1.186 起是真正等了多久（以前走 QUIC 時固定 0）。§AUDIO-FIRST-KEEP：主機安靜 2 秒以上才來的第一個聲音不再丟開頭 500 ms，這時第二行是 `0 milliseconds` |
+| `[VIPLE-AUDIO-HB] class=silent\|ok\|send-drop\|host-queue-starve\|lost\|capture-dead\|none` | client `QuicTransport.c`／`ControlStream.c`（Qt 與 Android 兩份） | §LOGFIX-1215 LD-038／LD-007（2.1.14）：host 每 2 秒用控制訊息 0x5512 送音訊狀態（擷取狀態、擷取迴圈多久沒轉、已編碼／交給 QUIC／被拒收／丟棄／離開佇列的累計數），client 跟自己收到的音訊封包數比對後分類。只在分類改變時與每 60 秒印一次。`silent`＝主機沒有聲音（Windows 主機沒有程式播放時本來就不送音訊）、`none`＝舊 host 沒有心跳。分類是 `silent` 時 `[VIPLE-AUDIO-RX]` 不再警告。舊 client 收到 0x5512 直接略過。§AUDIO-HB-UDP（2.1.187 起）：音訊走 UDP（`flags` 沒有 QUIC 位元）時 `clientRecv` 改用接收執行緒讀到的封包數、也會判 `lost`；以前 UDP 時一律印 `n/a`、判不出來 |
+| `Received first audio packet after N ms`／`Initial audio resync period: N milliseconds` | common-c `AudioStream.c`（Qt 與 Android 兩份） | N 2.1.187 起是真正等了多久（以前走 QUIC 時固定 0）。§AUDIO-FIRST-KEEP：主機安靜 2 秒以上才來的第一個聲音不再丟開頭 500 ms，這時第二行是 `0 milliseconds` |
 | `[VIPLE-AUDIO-TX] dropped …` | **host** `stream.cpp` | §LOGFIX-1215：音訊封包在送出端被丟掉（查不到 QUIC 連線、位址未知等）時記錄，10 秒限頻。以前這幾處不留 log |
 | `[VIPLE-AUD-MON] capture error …` | **host** `audio.cpp` | §LOGFIX-1215 LD-007：音訊擷取迴圈遇到錯誤改成 1／2／5／10 秒退避後重建（以前直接結束、整場沒聲音也不通知）；連續第 3 次失敗起送 0x5510 stalled 給 client |
 | `[VIPLE-AUD-MON] reconnected to the audio service`／`the audio service is not reachable`／`the sound device is not back yet, trying again` | **host** `platform/linux/audio.cpp` | §AUDIO-RECONNECT：Linux 的音訊服務（PipeWire／PulseAudio）重啟後控制連線已斷，重連、重建虛擬喇叭並切回這一場用的那個；連不上就等下一次重試（以前同一條死連線一直用，整場沒聲音、結束時預設喇叭也還原不了）。主機同時播放時，原本的裝置還沒回來就先等、不綁到虛擬喇叭 |
@@ -3054,7 +3054,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - host `[VIPLE-VR-ABR-FAST] cut reason=quality-trim …`／`ramp reason=quality-restore`：§VR-ABR-TRIM-PROP，品質過剩時的調降幅度隨 QP 離門檻的距離加大（5%～25%）；QP 回到飽和門檻以上時幾步內補回調降前的碼率。
 - host `RTSP ANNOUNCE rejected: packetSize=… minRequiredFecPackets=… audio packetDuration=…`：§REVIEW-1111 參數超出範圍，回 400。
 - client `[VIPLE-PACER10] n=<張> pace p05/p50/p95=… ms rend p05/p50/p95=… ms | at vsync: empty=<次> one=<次> more=<次> late=<次> | display=<Hz> stream=<fps>`：節拍器把「佇列」拆成等垂直同步交接（pace）與交接後等繪製（rend）；at vsync＝每次垂直同步時 pacing 佇列的張數分布（more＝多排了一格以上），late＝垂直同步到了才來的張數。
-- client `[VIPLE-PACER-SEQ] drops=<這一秒 Pacer 丟的張數> <逐幀 pace，0.1 ms 為單位，最後 240 張>`：診斷用（§LAT-2D 3a 查完後移除）。§LOGHYG-PACER-SEQ（2.1.186 起）：只在那 10 秒有幀等超過一個來源幀間隔、或正好有丟幀時才印；沒印＝每一張都準時交出去。
+- client `[VIPLE-PACER-SEQ] drops=<這一秒 Pacer 丟的張數> <逐幀 pace，0.1 ms 為單位，最後 240 張>`：診斷用（§LAT-2D 3a 查完後移除）。§LOGHYG-PACER-SEQ（2.1.187 起）：只在那 10 秒有幀等超過一個來源幀間隔、或正好有丟幀時才印；沒印＝每一張都準時交出去。
 - client `[VIPLE-DEC] an abandoned decoder thread came back from the hardware decoder - parking it for good`：§DEC-ABANDON，被放生的解碼執行緒從硬體解碼器醒來，原地停住不再碰已釋放的物件。
 - client `[VIPLE-VR-FOVEA] layers: mode <0|1|2> (…)`：§VR-FOVEA-REPROJ（2026-11-15，`streaming/xr/xrdevknobs.h`）。有注視點 quad 時 projection 層的做法，
   每場一行（dev 的 `--vr-fovea-layers cycle` 每 20 秒換一次時各一行）：0＝projection 用算圖當時的眼睛位置（原本）；1＝改用顯示時的
@@ -4335,9 +4335,9 @@ client：
 - Android `[VIPLE-AUTO-RECONNECT] connection lost (error N) after N s; waiting for the host`、`host is back, resuming after N ms`、`giving up after N ms (host: UNREACHABLE|OTHER)`（§AUTO-RECONNECT，2.1.172；`Game.java`、`AutoReconnect.java`）：網路斷滿 10 秒場次結束後，串流過 30 秒以上的一般場次會等主機重新連得到（上限 30 秒），同一個 app 還在跑就自動接回；`OTHER`＝主機連得到但 app 已經不在。外接螢幕、眼鏡、VR、子母畫面不走這條。桌面 client 2.1.176 起有後兩行（前面是 `Connection terminated: N`；`session.cpp`、`sessionreconnector.cpp`，規則在 `autoreconnect.h`），另有 `cancelled after N ms`＝等待時按返回；VR 場次、頭盔的串流子行程、只能經中繼連到的主機不走這條。頭盔的平面串流 2.1.177 起也走：子行程在 stderr 印 `VIPLE-NET-LOST <appId> <埠> <位址>`，VR 介面記 `[VIPLE-VR-LAUNCHER] child: the stream ended because the network was lost`、`launching=1 (network lost - waiting for the host)`，接著同樣是 `host is back`／`giving up`，再重開子行程。
 - Android `[VIPLE-RELEASE-GATE] …`（§RELEASE-GATE，2026-12-20；`NvConnection.java`、`SessionReleaseGate.java`）：同一個行程裡，上一場對同一台主機的 `/cancel` 送完才開始新場次（連線執行緒在等，畫面是「連線中」對話框）。`waited N ms for the previous session's /cancel`＝等過、正常放行；`did not finish within N ms - starting anyway`（Warning）＝等滿 30 秒放行，還沒送出的那次 `/cancel` 作廢，之後會印 `not sending the previous session's /cancel: a newer session has already started`（Warning）；`left after waiting N ms …; not starting`＝開始之前使用者離開（還沒等就離開時 N 是 0）。沒有東西要等時不印。app 清單在自己剛結束的那一場還沒收完時點 app 會直接開始（不跳選單），`[VIPLE-APPTAP] item click …` 印 `action=start (our last session is still ending)`。
 - Qt client `[VIPLE-RELEASE-GATE] waiting for the previous session to finish cleaning up …`、`waited N ms for the previous session`（§RELEASE-GATE，2026-12-20；`session.cpp` 的 `Session::start()`）：上一場的清理（含送 `/cancel`）還沒做完就開新場次。順序本來就由 semaphore 保證，這次只是不再卡住主執行緒；沒等就不印。`left before the stream started; not starting`＝開始之前（含等的途中）使用者離開串流頁，這一場不開。
-- client `… request failed with error: <QNetworkReply 列舉> [VIPLE-HTTP] httpStatus: N encrypted: true|false detail: <Qt 說明>`（§HTTP-ERRSTR，LD-020，2.1.35 起）：HTTP 請求失敗行補上狀態碼與是否已建立加密連線；`detail` 只有本來就會印網址的請求（/launch、/resume 等）才有。2.1.186 起在 `encrypted:` 後面加 `tlsUp: true|false`（這次的 TLS 交握真的完成過；`encrypted` 只反映網址是不是 https）與 `ms: N`（送出到失敗的時間）。
-- client `[VIPLE-HTTP] "launch"|"resume" failed before the connection was up (error N after N ms) - retry N of 2 in N ms`（§LAUNCH-CONNECT-RETRY，LD-020，2.1.186 起；`nvhttp.cpp`、`launchconnectretry.h`）：TLS 交握完成之前、3 秒內就失敗的 `/launch`、`/resume` 自動再送，最多兩次（隔 400、1200 毫秒）。請求還沒送出去，不會重複開 app；交握完成後才失敗的不重送。都失敗才走 relay 或顯示錯誤。
-- Android 報告的 logcat（§LOGHYG-ANDROID-STATS，2.1.186 起；`LogDrop.java`）：小米系統每 5 秒一行的 `MediaCodec … [video-debug-dec] state N Stats …`，沒有丟幀也有輸出時每分鐘只留一行；`Drop` 不是 0、`Render:0` 或 `DQout:0` 的全部保留。
+- client `… request failed with error: <QNetworkReply 列舉> [VIPLE-HTTP] httpStatus: N encrypted: true|false detail: <Qt 說明>`（§HTTP-ERRSTR，LD-020，2.1.35 起）：HTTP 請求失敗行補上狀態碼與是否已建立加密連線；`detail` 只有本來就會印網址的請求（/launch、/resume 等）才有。2.1.187 起在 `encrypted:` 後面加 `tlsUp: true|false`（這次的 TLS 交握真的完成過；`encrypted` 只反映網址是不是 https）與 `ms: N`（送出到失敗的時間）。
+- client `[VIPLE-HTTP] "launch"|"resume" failed before the connection was up (error N after N ms) - retry N of 2 in N ms`（§LAUNCH-CONNECT-RETRY，LD-020，2.1.187 起；`nvhttp.cpp`、`launchconnectretry.h`）：TLS 交握完成之前、3 秒內就失敗的 `/launch`、`/resume` 自動再送，最多兩次（隔 400、1200 毫秒）。請求還沒送出去，不會重複開 app；交握完成後才失敗的不重送。都失敗才走 relay 或顯示錯誤。
+- Android 報告的 logcat（§LOGHYG-ANDROID-STATS，2.1.187 起；`LogDrop.java`）：小米系統每 5 秒一行的 `MediaCodec … [video-debug-dec] state N Stats …`，沒有丟幀也有輸出時每分鐘只留一行；`Drop` 不是 0、`Render:0` 或 `DQout:0` 的全部保留。
 - Android `[VIPLE-OVERLAY] modifier resync: dropping stale modifierFlags=0x… (key=… down=… meta=0x…)`、`metaState lacks the modifier being pressed …`（§MOD-RESYNC，2.1.35 起）：自己記的修飾鍵狀態與系統回報的不一致（放開事件被系統攔走）時清掉殘留；裝置回報的 metaState 不可信時停用這個校正。
 - host `[VIPLE-ABR] linux: IDR f=N keeps the session's first parameter sets (K NAL differed only in HRD bitrate)`（§SF-PARAMSETS-HRD，2.1.34 起）：Linux 的 FFmpeg `*_nvenc` 改碼率後，IDR 的 VPS／SPS 只差 HRD 的碼率與緩衝大小，送出前換回場次第一份，讓 client 看到的參數集整場相同。每次改碼率後的第一張 IDR 印一次；profile／tier／level 變了就不換也不印。
 - host `[VIPLE-VR-FRUC-SRV] dual-GPU session: server-assisted vectors on (each GPU estimates its own eye)｜off (…原因)`（§VR-DUAL-MV）：雙顯卡場次協商時印一次；client 沒宣告 `vrCaps 0x400`、沒有多連線、不是 CUDA 那條路時是 off。
@@ -4698,7 +4698,7 @@ logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現�
 [VIPLE-DEC] exiting with an abandoned decoder thread - skipping decoder teardown (count=<n>)   (warning)
 ```
 
-- `decoder thread did not stop ...`：括號裡的相位與時間 2.1.186 起才有（各平台），說明它卡在哪一步、卡了多久；相位的意思同 `[VIPLE-FREEZE]`。`lastOut=0` 表示沒有解出過畫面。
+- `decoder thread did not stop ...`：括號裡的相位與時間 2.1.187 起才有（各平台），說明它卡在哪一步、卡了多久；相位的意思同 `[VIPLE-FREEZE]`。`lastOut=0` 表示沒有解出過畫面。
 - `pacer thread(s) did not stop ...`: 解碼執行緒逾時被放生後，`FFmpegVideoDecoder::reset()` 改呼叫限時停止（500 ms）取代會永久死鎖在 D3D11 `m_ContextLock` 上的 `delete m_Pacer`。逾時時將仍卡住的執行緒 detach 並保留 `Pacer` 物件不釋放，讓串流視窗可以關閉並回到主畫面或結束行程。
 - `exiting with an abandoned decoder thread ...`: 本次行程至少有一次放生過卡在硬體解碼器的執行緒。印出此行之前已完成 `LogDrop::markCleanExit()`；之後完成 log flush 與單一實例 mutex 釋放，Windows 以 `TerminateProcess`（跳過 `atexit(SDL_Quit)`、靜態解構與驅動 `DllMain`）、其他平台以 `std::_Exit` 結束，避免行程離開時撞上殘留執行緒而卡死或被誤判為異常結束。
 
