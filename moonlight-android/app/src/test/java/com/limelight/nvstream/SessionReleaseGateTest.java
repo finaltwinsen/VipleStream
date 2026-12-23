@@ -142,12 +142,81 @@ public class SessionReleaseGateTest {
     @Test
     public void theEndedSessionIsForgottenAfterAWhile() throws Exception {
         // 之後主機再回報同一個 app 在跑，就是別台裝置開的
-        SessionReleaseGate shortGate = new SessionReleaseGate(100);
+        SessionReleaseGate shortGate = new SessionReleaseGate(100, 60000, 0);
         SessionReleaseGate.Ticket t = shortGate.open("a", 7);
         t.markReleased();
         t.close();
         Thread.sleep(200);
         assertFalse(shortGate.isEnding("a", 7));
+    }
+
+    @Test
+    public void aRelayCancelIsWaitedForLonger() throws Exception {
+        SessionReleaseGate relayGate = new SessionReleaseGate(100, 100, 60000);
+        final SessionReleaseGate.Ticket t = relayGate.open("a", 7);
+        t.markViaRelay();
+        Thread cancel = new Thread(() -> {
+            try {
+                Thread.sleep(300);
+            } catch (InterruptedException ignored) {
+            }
+            // 比一般上限久，但還沒有新場次：照常送得出去
+            assertTrue(t.beginSend());
+            t.close();
+        });
+        cancel.start();
+        assertEquals(SessionReleaseGate.Outcome.RELEASED, relayGate.await("a", 50, () -> false));
+        cancel.join();
+    }
+
+    @Test
+    public void theRelayIsNoticedWhileWaiting() throws Exception {
+        // 連線執行緒還在開場時不知道會走中繼，等的途中才標上
+        SessionReleaseGate relayGate = new SessionReleaseGate(100, 100, 60000);
+        final SessionReleaseGate.Ticket t = relayGate.open("a", 7);
+        Thread cancel = new Thread(() -> {
+            try {
+                Thread.sleep(100);
+                t.markViaRelay();
+                Thread.sleep(600);
+            } catch (InterruptedException ignored) {
+            }
+            t.close();
+        });
+        cancel.start();
+        assertEquals(SessionReleaseGate.Outcome.RELEASED, relayGate.await("a", 400, () -> false));
+        cancel.join();
+    }
+
+    @Test
+    public void aRelayCancelIsVoidedInTheEndToo() throws Exception {
+        SessionReleaseGate relayGate = new SessionReleaseGate(100, 100, 100);
+        SessionReleaseGate.Ticket t = relayGate.open("a", 7);
+        t.markViaRelay();
+        long start = System.nanoTime();
+        assertEquals(SessionReleaseGate.Outcome.TIMED_OUT, relayGate.await("a", 50, () -> false));
+        assertTrue((System.nanoTime() - start) / 1000000L >= 149);
+        assertFalse(t.beginSend());
+    }
+
+    @Test
+    public void anotherHostsRelayCancelDoesNotExtendTheWait() throws Exception {
+        SessionReleaseGate relayGate = new SessionReleaseGate(100, 100, 60000);
+        relayGate.open("b", 7).markViaRelay();
+        relayGate.open("a", 7);
+        assertEquals(SessionReleaseGate.Outcome.TIMED_OUT, relayGate.await("a", 50, () -> false));
+    }
+
+    @Test
+    public void theEndedSessionIsRememberedLongerViaRelay() throws Exception {
+        // 只能走中繼的主機，狀態隔比較久才問一次
+        SessionReleaseGate relayGate = new SessionReleaseGate(100, 60000, 0);
+        SessionReleaseGate.Ticket t = relayGate.open("a", 7);
+        t.markViaRelay();
+        t.markReleased();
+        t.close();
+        Thread.sleep(200);
+        assertTrue(relayGate.isEnding("a", 7));
     }
 
     @Test

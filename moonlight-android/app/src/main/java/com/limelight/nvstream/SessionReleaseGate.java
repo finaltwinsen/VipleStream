@@ -24,8 +24,17 @@ public final class SessionReleaseGate {
     /** 新場次最多等多久。桌面 client 的 /cancel 逾時也是 30 秒。主機連不上時 /cancel 5 秒就會失敗，不會等滿。 */
     public static final long MAX_WAIT_MS = 30000;
 
+    /**
+     * 上一場的 /cancel 經中繼送時，另外多等這麼久。主機收遊戲可以到 30 秒，外加連上中繼與結束後再問一次狀態；
+     * 先放行的話，主機還在處理的那次 /cancel 會關到新場次。連不上中繼時約 10 秒就會失敗，不會等滿。
+     */
+    static final long RELAY_EXTRA_WAIT_MS = 15000;
+
     /** /cancel 成功之後，多久以內主機狀態的快取可能還沒更新。輪詢間隔約 1.5～3 秒，留一次逾時的餘裕。 */
     static final long STALE_RUNNING_MS = 5000;
+
+    /** 同上，只能走中繼的主機：狀態 12 秒才問一次（RelayPollState.PROXY_INTERVAL_MS），加上輪詢與轉送的時間。 */
+    static final long RELAY_STALE_RUNNING_MS = 17000;
 
     // 放棄等待（使用者離開）沒有人會來叫醒，所以分段等、每段回頭看一次
     private static final long WAIT_SLICE_MS = 100;
@@ -48,10 +57,18 @@ public final class SessionReleaseGate {
         private final Object host;
         private final int appId;
         private boolean superseded;
+        private boolean viaRelay;
 
         private Ticket(Object host, int appId) {
             this.host = host;
             this.appId = appId;
+        }
+
+        /** 這次 /cancel 經中繼送：比直連久，等的人多給 RELAY_EXTRA_WAIT_MS。開始送之前呼叫。 */
+        public void markViaRelay() {
+            synchronized (pending) {
+                viaRelay = true;
+            }
         }
 
         /** 主機確認 app 已經結束。失敗時不要呼叫：app 可能真的還在跑，清單要照舊開選單。 */
@@ -63,10 +80,11 @@ public final class SessionReleaseGate {
                 endedHost = host;
                 endedAppId = appId;
                 endedAtNs = System.nanoTime();
+                endedStaleMs = viaRelay ? relayStaleRunningMs : staleRunningMs;
             }
         }
 
-        /** 送 /cancel 之前問一次。回 false＝新場次已經等不及先開始了，不可以再送。 */
+        /** 真的要送出 /cancel 的那一刻問一次。回 false＝新場次已經等不及先開始了，不可以再送。 */
         public boolean beginSend() {
             synchronized (pending) {
                 return !superseded;
@@ -88,14 +106,18 @@ public final class SessionReleaseGate {
     }
 
     private final long staleRunningMs;
+    private final long relayStaleRunningMs;
+    private final long relayExtraWaitMs;
 
     public SessionReleaseGate() {
-        this(STALE_RUNNING_MS);
+        this(STALE_RUNNING_MS, RELAY_STALE_RUNNING_MS, RELAY_EXTRA_WAIT_MS);
     }
 
-    // 測試用：不必真的等 5 秒
-    SessionReleaseGate(long staleRunningMs) {
+    // 測試用：不必真的等那麼久
+    SessionReleaseGate(long staleRunningMs, long relayStaleRunningMs, long relayExtraWaitMs) {
         this.staleRunningMs = staleRunningMs;
+        this.relayStaleRunningMs = relayStaleRunningMs;
+        this.relayExtraWaitMs = relayExtraWaitMs;
     }
 
     private final List<Ticket> pending = new ArrayList<>();
@@ -103,6 +125,7 @@ public final class SessionReleaseGate {
     private Object endedHost;
     private int endedAppId;
     private long endedAtNs;
+    private long endedStaleMs;
 
     /**
      * @param host  主機識別；null（不知道是哪一台）的票不會讓任何人等。
@@ -131,11 +154,11 @@ public final class SessionReleaseGate {
                 }
             }
             return host != null && host.equals(endedHost) && endedAppId == runningAppId
-                    && System.nanoTime() - endedAtNs < staleRunningMs * 1000000L;
+                    && System.nanoTime() - endedAtNs < endedStaleMs * 1000000L;
         }
     }
 
-    /** 不可以在主執行緒呼叫。 */
+    /** 不可以在主執行緒呼叫。要等的有一個經中繼送時，上限是 maxWaitMs 加 RELAY_EXTRA_WAIT_MS。 */
     public Outcome await(Object host, long maxWaitMs, BooleanSupplier aborted) throws InterruptedException {
         final long deadline = System.nanoTime() + maxWaitMs * 1000000L;
         boolean waited = false;
@@ -144,7 +167,9 @@ public final class SessionReleaseGate {
                 if (aborted.getAsBoolean()) {
                     return Outcome.ABORTED;
                 }
-                long leftMs = (deadline - System.nanoTime() + 999999L) / 1000000L;
+                // 等的途中才知道要經中繼送的也算，所以每一輪都重算
+                long leftMs = (deadline - System.nanoTime() + 999999L) / 1000000L
+                        + (hasPendingViaRelay(host) ? relayExtraWaitMs : 0);
                 if (leftMs <= 0) {
                     for (Ticket t : pending) {
                         if (matches(t, host)) {
@@ -172,6 +197,15 @@ public final class SessionReleaseGate {
     private boolean hasPending(Object host) {
         for (Ticket t : pending) {
             if (matches(t, host)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasPendingViaRelay(Object host) {
+        for (Ticket t : pending) {
+            if (matches(t, host) && t.viaRelay) {
                 return true;
             }
         }
