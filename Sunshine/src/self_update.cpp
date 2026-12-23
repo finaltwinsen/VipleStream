@@ -28,6 +28,7 @@
 // local includes
 #include "self_update.h"
 #include "self_update_policy.h"
+#include "self_update_swap_win.h"
 #include "config.h"
 #include "entry_handler.h"
 #include "logging.h"
@@ -3654,6 +3655,9 @@ finally {
     std::string g_auto_mode;
     std::string g_auto_announced;  ///< 已經跳過「有新版」通知的版號（每版只跳一次）
     std::string g_auto_tried;  ///< 已經自動安裝過的版號（失敗不重試）
+#ifdef _WIN32
+    std::thread g_swap_watch;  ///< §REVIEW-1224 M1#6：只有啟動時換檔記錄還在才開
+#endif
     std::mutex g_ui_mtx;
     notify_fn g_ui_notify;
     state_fn g_ui_state;
@@ -3717,6 +3721,27 @@ finally {
       std::unique_lock<std::mutex> lk(g_auto_mtx);
       return g_auto_cv.wait_for(lk, ms, [] { return g_auto_stop; });
     }
+
+#ifdef _WIN32
+    /// §REVIEW-1224 M1#6：確認新版的更新腳本中途被結束（例如使用者登出）時，換檔記錄會留著，之後某次開機就換回舊版。
+    /// 這個行程活滿 5 分鐘就算確認過了（腳本自己最多等 3 分鐘左右）。腳本、還原或安裝程式還在用就 5 分鐘後再看。
+    void swap_watch() {
+      while (!auto_wait(std::chrono::minutes(5))) {
+        switch (self_update_swap::retire(install_dir() / "config", current_version())) {
+          case self_update_swap::result_e::busy:
+            continue;
+          case self_update_swap::result_e::retired:
+            BOOST_LOG(info) << "[VIPLE-UPDATE] nobody finished checking this version, but it has been running for a while; keeping it";
+            return;
+          case self_update_swap::result_e::failed:
+            BOOST_LOG(warning) << "[VIPLE-UPDATE] cannot close the record of the last update; the previous version may come back after a restart";
+            return;
+          default:
+            return;
+        }
+      }
+    }
+#endif
 
     void auto_loop() {
       using namespace std::chrono;
@@ -3784,6 +3809,19 @@ finally {
   }
 
   void start_auto(const std::string &mode) {
+#ifdef _WIN32
+    // 跟 update_mode 無關：手動更新也會留下記錄。平常沒有這個檔，不開執行緒
+    if (std::error_code ec; std::filesystem::exists(install_dir() / "config" / "self_update.swap", ec)) {
+      std::lock_guard<std::mutex> lg(g_auto_mtx);
+      if (!g_auto_closed && !g_swap_watch.joinable()) {
+        try {
+          g_swap_watch = std::thread(swap_watch);
+        } catch (const std::exception &e) {
+          BOOST_LOG(warning) << "[VIPLE-UPDATE] cannot start the update record thread: " << utf_utils::acp_to_utf8(e.what());
+        }
+      }
+    }
+#endif
     if (mode == "off") {
       BOOST_LOG(info) << "[VIPLE-UPDATE] automatic update checks are off (update_mode=off)";
       return;
@@ -3806,6 +3844,9 @@ finally {
       g_auto_closed = true;
     }
     g_auto_cv.notify_all();
+#ifdef _WIN32
+    if (g_swap_watch.joinable()) g_swap_watch.join();  // 它不會自己要求關機，不必像 g_auto 那樣防自己 join 自己
+#endif
     if (g_auto.joinable()) {
       if (g_auto.get_id() == std::this_thread::get_id()) {
         g_auto.detach();

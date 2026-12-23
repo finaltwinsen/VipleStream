@@ -84,6 +84,30 @@ namespace self_update_policy {
     return keep == std::string_view::npos || text.find("\nU\t", keep) != std::string_view::npos;
   }
 
+  /**
+   * @brief 換檔記錄還要還原，但正在跑的（版號 running）就是記錄裡那個新版：可以補上「不必還原」了。
+   *
+   * §REVIEW-1224 M1#6：T <版號> <新版自己報的版號>＝檔案全部放好、開始啟動新版。沒有這一行（換到一半就中斷）、
+   * 之後決定要換回去（U）、或正在跑的是別的版本，都不可以補：那份記錄還有用。
+   */
+  constexpr bool swap_record_confirmed_by(std::string_view text, std::string_view running) {
+    if (running.empty() || !swap_record_needs_restore(text)) {
+      return false;
+    }
+    const auto started = text.rfind("\nT\t");
+    if (started == std::string_view::npos || text.find("\nU\t", started) != std::string_view::npos) {
+      return false;
+    }
+    std::string_view line = text.substr(started + 3);
+    const auto eol = line.find('\n');
+    if (eol == std::string_view::npos) {
+      return false;  // 寫到一半
+    }
+    line = line.substr(0, eol);
+    const auto tab = line.find('\t');
+    return tab != std::string_view::npos && line.substr(tab + 1) == running;
+  }
+
   /// 這一版是不是「在這台起不來、已經換回舊版」的那一版
   constexpr bool is_bad_version(std::string_view bad_version, std::string_view target) {
     return !bad_version.empty() && bad_version == target;

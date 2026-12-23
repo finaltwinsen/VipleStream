@@ -4935,7 +4935,7 @@ Windows is shutting down; not marking version <版號> as bad
 
 - 更新成功＝新版真的在服務：動檔案前先試跑一次新版（開不起來就以結束碼 10 結束、不動檔案）；重啟後要從本機 `/serverinfo` 讀到新版號而且同一個行程穩定 10 秒，期限 90 秒（行程一直活著就延長到 180 秒）。沒達到就換回舊版、寫 `self_update.result`（`FAILED version …`）與 `self_update.bad`（版號＋時間）。`servedBefore=False`＝更新前舊版就讀不到，這時只要求行程活得穩。`stableBefore=False`＝更新前連一個活滿 60 秒的 server 都沒有（例如埠被別的程式占用）：新版起不來時照樣換回舊版，但不寫 `self_update.bad`。新版的服務啟動不了，也照同樣的條件寫。
 - 新版啟動之後、還沒確認就中斷（斷電、當機、重開機），開機還原後把版號記在 `self_update.interrupted`；同一版第二次才寫 `self_update.bad`。之後有任何一版確認成功，兩個檔都刪掉。
-- `self_update.swap` 是換檔記錄，確認新版在服務才刪；開機時服務看到還在的記錄會先還原再開 server（確認期間或換回途中斷電也算）。手動解壓縮蓋上新版之後要把它刪掉。`self_update.lock`＝正在更新，第二個更新以結束碼 9 結束、不動任何東西；server 的安裝與解除安裝程式也先看它，有人拿著就請使用者稍後再試（靜默模式直接以 2 結束，安裝紀錄有 `An automatic update is still in progress`）。舊的安裝程式與手動解壓縮不看這個鎖：確認期間 `viplestream-server.exe` 被換過，就不換回舊版、也不寫結果檔。phase 多一個 `verifying`。
+- `self_update.swap` 是換檔記錄，確認新版在服務才刪；開機時服務看到還在的記錄會先還原再開 server（確認期間或換回途中斷電也算）。手動解壓縮蓋上新版之後要把它刪掉。更新腳本在確認途中被結束（例如使用者登出）時它會留著：server 啟動滿 5 分鐘後看一次，記錄裡啟動的就是正在跑的這一版、而且沒有人拿著 `self_update.lock`，就補上「不必還原」再刪掉；有人拿著就 5 分鐘後再看。`self_update.lock`＝正在更新，第二個更新以結束碼 9 結束、不動任何東西；server 的安裝與解除安裝程式也先看它，有人拿著就請使用者稍後再試（靜默模式直接以 2 結束，安裝紀錄有 `An automatic update is still in progress`）。舊的安裝程式與手動解壓縮不看這個鎖：確認期間 `viplestream-server.exe` 被換過，就不換回舊版、也不寫結果檔。phase 多一個 `verifying`。
 - 往前換檔時，要搬走的檔案或資料夾裡有檔案被別的程式開著，會每 0.5 秒再試，最多 15 秒（`vr\` 是 5 秒，之後改成逐檔就地替換）。一直沒放開就換回舊版，`self_update.result` 是 `FAILED cannot move <名稱> aside; a file in it may be in use`，系統給的原因在 log 的前一行。結果檔是 UTF-8、不帶 BOM。
 - `viple_files.txt`（安裝目錄，server 與 client 都有）：安裝程式與自動更新放過的檔案，解除安裝只刪清單上的。
 
@@ -4946,6 +4946,9 @@ host `[VIPLE-UPDATE]`（`sunshine.log`）：
 [VIPLE-UPDATE] v<版號> did not start on this PC before; it will not be installed automatically
 [VIPLE-UPDATE] installing needs administrator rights; package kept, waiting for tray Install update
 [VIPLE-UPDATE] removed an older downloaded package <檔名>
+[VIPLE-UPDATE] nobody finished checking this version, but it has been running for a while; keeping it   （Windows）
+[VIPLE-UPDATE] cannot close the record of the last update; the previous version may come back after a restart
+[VIPLE-UPDATE] cannot start the update record thread: <原因>
 [VIPLE-UPDATE] supervised portable update rc=<N>            （Linux 可攜版、使用者模式：更新腳本跑在 server 的單元外）
 [VIPLE-UPDATE] cannot start a systemd scope; updating without it
 [VIPLE-UPDATE] the update script restarts the server and checks the new version

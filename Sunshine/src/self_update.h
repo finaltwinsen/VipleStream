@@ -28,11 +28,13 @@
  *   §REVIEW-1223 R9-M1：成功的定義是「新版真的在服務」。動檔案前先試跑新版的 --version；重啟後要從本機
  *   /serverinfo 讀到新版號、而且同一個 server 行程穩定 10 秒（期限 90 秒，行程一直活著就延長到 180 秒）。
  *   做不到就停服務、換回舊檔、重啟舊版，把版號寫進 self_update.bad，自動更新不再裝同一版。確認之前不刪備份。
+ *   新版的服務啟動不了也算。啟動之後才中斷（斷電、當機、重開機）的，同一版第二次才寫 self_update.bad（第一次記在 self_update.interrupted）。
  *   更新前舊版就讀不到 /serverinfo（埠被占、設定有問題）時，只要求新行程活得穩；舊版連活都活不穩時
  *   照樣換回舊版，但不寫 self_update.bad。
  *   換檔每一步先寫 self_update.swap，確認新版在服務才刪：在那之前斷電，服務（viplestream-svc）或下一次更新先照它還原。
+ *   腳本在確認途中被結束（例如登出）時，新版自己活滿 5 分鐘後把記錄結掉（self_update_swap_win.h）。
  *   換回舊檔時遇到檔案被占用會再試（約 60 秒；server 仍沒在服務就停下來再試三次）。
- *   整段握著 self_update.lock，第二個更新不動任何東西就結束。
+ *   整段握著 self_update.lock，第二個更新不動任何東西就結束；安裝與解除安裝程式也先看它。
  *   確認之後，解除安裝機碼在且版號非空才寫 DisplayVersion，
  *   避免「新增或移除程式」停在安裝當下的版號，也避免把空白寫進去。
  *   Linux：腳本與 .deb 放 <config>/update（0700、驗 owner）；先 `sudo -n true` 探測，

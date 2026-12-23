@@ -384,4 +384,28 @@ TEST(SelfUpdatePolicy, SwapRecordNeedsRestore) {
   EXPECT_FALSE(p::swap_record_needs_restore(begin + "S\t\t\n"));
   EXPECT_TRUE(p::swap_record_needs_restore(begin + "S\t\t\n\nU\t\t\n"));
   EXPECT_TRUE(p::swap_record_needs_restore(begin + "\nU\t\t\n\nG\tC:\\a\\x.exe\t1|2\n"));
+  // 啟動新版的那一行不影響要不要還原
+  EXPECT_TRUE(p::swap_record_needs_restore(begin + "T\t2.1.200\t2.1.200\n"));
+  EXPECT_FALSE(p::swap_record_needs_restore(begin + "T\t2.1.200\t2.1.200\nS\t\t\n"));
+}
+
+TEST(SelfUpdatePolicy, SwapRecordConfirmedOnlyByTheVersionItStarted) {
+  const std::string begin = "V1\t20261223\t\nF\tC:\\a\\T\t1|2\nR\tC:\\a\\T\tC:\\a\\T.old\n";
+  const std::string started = begin + "T\t2.1.200\t2.1.200\n";
+  EXPECT_TRUE(p::swap_record_confirmed_by(started, "2.1.200"));
+  EXPECT_FALSE(p::swap_record_confirmed_by(started, "2.1.20"));
+  EXPECT_FALSE(p::swap_record_confirmed_by(started, "2.1.199"));  // 還在跑舊版
+  EXPECT_FALSE(p::swap_record_confirmed_by(started, ""));
+  // 看的是新版自己報的版號，不是檔名上的
+  EXPECT_TRUE(p::swap_record_confirmed_by(begin + "T\t\t2.1.200\n", "2.1.200"));
+  EXPECT_FALSE(p::swap_record_confirmed_by(begin + "T\t2.1.200\t\n", "2.1.200"));
+  // 檔案換到一半就中斷：新舊混雜，記錄還要用來還原
+  EXPECT_FALSE(p::swap_record_confirmed_by(begin, "2.1.200"));
+  EXPECT_FALSE(p::swap_record_confirmed_by(begin + "T\t2.1.200\t2.1.200", "2.1.200"));
+  // 決定要換回去、還沒做完
+  EXPECT_FALSE(p::swap_record_confirmed_by(started + "\nU\t\t\n", "2.1.200"));
+  EXPECT_FALSE(p::swap_record_confirmed_by(started + "\nU\t\t\n\nG\tC:\\a\\x.exe\t1|2\n", "2.1.200"));
+  // 已經結掉了、沒有記錄
+  EXPECT_FALSE(p::swap_record_confirmed_by(started + "S\t\t\n", "2.1.200"));
+  EXPECT_FALSE(p::swap_record_confirmed_by("", "2.1.200"));
 }
