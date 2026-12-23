@@ -5539,9 +5539,8 @@ void Session::cancelFileTransfer()
 
 void Session::toggleFRUC()
 {
-    // v1.4.151 §R2-α-1: 純切 renderer FRUC pause flag, 不再動 server fps.
-    // R1 加的 LiRequestFpsChange runtime toggle 移除 — 切 server fps 會 re-init
-    // NVENC, 卡 50ms+ 黑屏不划算. 純 client-side pause/resume interp 即可.
+    // 這裡只切渲染器的旗標；暫停時請主機改送完整幀率、恢復時改回來，由下一張畫面的 FlatMv::evaluateFrame() 決定
+    // （§FRUC-SESSION）。這一場已經確定不能補的，切了也不會動。
     if (m_VideoDecoder) {
         auto* ffmpegDecoder = dynamic_cast<FFmpegVideoDecoder*>(m_VideoDecoder);
         if (ffmpegDecoder) {
@@ -10055,7 +10054,12 @@ void Session::exec()
                 // 解耦後：節拍照 vblank 發幀（順），Present 仍走 tearing
                 // 立即模式（不多等一次交換），兩邊的好處都拿到。
                 bool enableFramePacing = m_Preferences->framePacing;
-                if (displayHz + 5 < m_StreamConfig.fps) {
+                // §FRUC-SESSION：補幀停下來之後主機送的不再是開場談的幀率。中途重建時照目前的建，
+                // 節拍、統計與補幀的間隔才不會用錯。VR 的幀率由另一套決定，不看這個
+                const int hostFps = (LiGetVrFlags() & VIPLE_VR_SF_ENABLED) ? 0 : FlatMv::hostFps();
+                const int streamFps = hostFps > 0 ? hostFps : m_StreamConfig.fps;
+                const int videoFps = hostFps > 0 ? hostFps : m_ActiveVideoFrameRate;
+                if (displayHz + 5 < streamFps) {
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "Disabling V-sync because refresh rate limit exceeded");
                     enableVsync = false;
@@ -10072,14 +10076,14 @@ void Session::exec()
                             "[VIPLE-PACE] pref=%d vsync=%d displayHz=%d streamFps=%d -> %s",
                             m_Preferences->framePacing ? 1 : 0,
                             enableVsync ? 1 : 0,
-                            displayHz, m_StreamConfig.fps,
+                            displayHz, streamFps,
                             enableFramePacing ? "ENABLED" : "disabled");
 
                 // Choose a new decoder (hopefully the same one, but possibly
                 // not if a GPU was removed or something).
                 if (!chooseDecoder(m_Preferences->videoDecoderSelection,
                                    m_Window, m_ActiveVideoFormat, m_ActiveVideoWidth,
-                                   m_ActiveVideoHeight, m_ActiveVideoFrameRate,
+                                   m_ActiveVideoHeight, videoFps,
                                    enableVsync,
                                    enableFramePacing,
                                    false,
