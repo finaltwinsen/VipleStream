@@ -340,6 +340,7 @@ if [ ! -e /usr/bin/systemctl ] && [ ! -e /run/systemd/system ]; then
 case "$*" in
   *--user*) exit 1 ;;
   *is-active*) exit 0 ;;
+  *show*) echo "MainPID=1" ;;
   *restart*) exit 1 ;;
 esac
 exit 0
@@ -348,12 +349,13 @@ EOF
   make_pkg "$WORK/pkg105" 1.0.5 0
   make_archive "$WORK/pkg105" "$WORK/a105.tar.zst"
   sh "$HELPER" --portable "$WORK/a105.tar.zst" "$ARCHIVE_SHA" "$SYSROOT" 0 > "$OUT" 2>&1
-  expect_rc "service restart failure is reported as install failed" 2 $?
+  # 假的 systemctl 沒有真的服務：更新前的舊版看起來一直活不穩，新版起不來不能怪它（6），換回去的結果要一樣
+  expect_rc "restart failure with an unstable old version is reported as such" 6 $?
   check "current is rolled back to 1.0.2" sh -c "[ \"\$(readlink $SYSROOT/current)\" = 1.0.2 ]"
   check "the new tree is moved to 1.0.5.failed" sh -c "[ ! -e $SYSROOT/1.0.5 ] && [ -d $SYSROOT/1.0.5.failed ]"
   sh "$HELPER" --portable "$WORK/a105.tar.zst" "$ARCHIVE_SHA" "$SYSROOT" 0 > "$OUT" 2>&1
-  expect_rc "second attempt runs again, not 'already exists'" 2 $?
-  sh "$HELPER" --portable "$WORK/a102.tar.zst" "$good_sha" "$SYSROOT" 1 > "$OUT" 2>&1
+  expect_rc "second attempt runs again, not 'already exists'" 6 $?
+  vw_min_age_s=0 sh "$HELPER" --portable "$WORK/a102.tar.zst" "$good_sha" "$SYSROOT" 1 > "$OUT" 2>&1
   expect_rc "reinstall with a failing restart" 2 $?
   check "previous 1.0.2 is back in place with no backup left" sh -c "$SYSROOT/1.0.2/bin/viplestream-server --version >/dev/null && [ -z \"\$(find $SYSROOT -maxdepth 1 -name '.*' ! -name . -print)\" ]"
   rm -f /usr/bin/systemctl

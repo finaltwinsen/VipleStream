@@ -72,6 +72,7 @@ namespace fs_picker {
     try {
       child_proc = bp::child(zenity.string(),
                              bp::args(args),
+                             bp::std_in < bp::null,  // limit_handles 會連沒有重新導向的 fd 0 一起關掉
                              bp::std_out > out_stream,
                              bp::std_err > bp::null,
                              // §REVIEW-1223 R9-L5：不把 server 的監聽 socket 留給對話框與它帶起的常駐子行程

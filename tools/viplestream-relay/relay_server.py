@@ -675,6 +675,14 @@ async def _forward(writer, text: str) -> bool:
         return False
 
 
+def _abort_quietly(transport):
+    """call_later 用：對方已經收完、連線自己關好之後再 abort 會丟例外（只是 log 雜訊，資料都送到了）。"""
+    try:
+        transport.abort()
+    except Exception:
+        pass
+
+
 def _close_now(writer):
     """立刻關掉連線。只呼叫 close() 的話，要等送出緩衝送完、TLS 還要等對方回應才會真的關。"""
     try:
@@ -1089,7 +1097,7 @@ async def handle_client(reader, writer, psk: str):
             # 給最後的訊息一點時間送出去
             try:
                 writer.close()
-                asyncio.get_running_loop().call_later(SEND_TIMEOUT_S, writer.transport.abort)
+                asyncio.get_running_loop().call_later(SEND_TIMEOUT_S, _abort_quietly, writer.transport)
             except Exception:
                 pass
         else:
@@ -1539,7 +1547,8 @@ def resolve_psk(psk: str, psk_file: str, allow_open: bool, env) -> str:
     if psk:
         return psk
     if psk_file:
-        with open(psk_file, encoding="utf-8") as f:
+        # utf-8-sig：記事本與 PowerShell 5.1 存的檔開頭有 BOM，留著的話每個人都認證失敗、又看不出原因
+        with open(psk_file, encoding="utf-8-sig") as f:
             value = f.read().strip()
         if not value:
             raise ValueError("the PSK file is empty")

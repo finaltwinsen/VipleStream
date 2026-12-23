@@ -196,6 +196,10 @@ def test_psk_sources():
         path = os.path.join(d, "psk")
         with open(path, "w", encoding="utf-8") as f:
             f.write("from-file\n")
+        bom = os.path.join(d, "bom")
+        with open(bom, "w", encoding="utf-8-sig") as f:
+            f.write("from-file\n")
+        check(rs.resolve_psk("", bom, False, {}) == "from-file", "a byte order mark is not part of the key")
         empty = os.path.join(d, "empty")
         open(empty, "w").close()
         env = {"RELAY_PSK": "from-env"}

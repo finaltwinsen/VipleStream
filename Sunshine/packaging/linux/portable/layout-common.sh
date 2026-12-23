@@ -770,7 +770,7 @@ viple_maybe_restart() {
   fi
   # 更新前舊版本來就活不穩（例如埠被別的程式占用，一直被重開）時，新版起不來不能怪新版：照樣換回去，但不記成壞的
   vh_stable=1
-  if [ "$vh_need" = 0 ] && [ "$(viple_pid_age "$(viple_main_pid)")" -lt 60 ]; then
+  if [ "$vh_need" = 0 ] && [ "$(viple_pid_age "$(viple_main_pid)")" -lt "${vw_min_age_s:-60}" ]; then
     vh_stable=0
   fi
   vp_restarted=1
