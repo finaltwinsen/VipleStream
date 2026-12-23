@@ -187,15 +187,15 @@ namespace config {
     /// 預設 disabled＝比照 VR 平滑降碼：限速 15 Mbps A/B 裡平滑降碼不比 IDR 差，解除後恢復更乾淨（解碼 p95 18～70 → 約 1 ms），
     /// 塞車當下再送一張大 IDR 只會更塞。enabled＝舊行為
     bool abr_cut_idr = false;
-    /// §FLAT-FRUC-SRV（2026-12-01）：flat_fruc_srv。平面串流 server 協力補幀——client 要求時（設定頁的補幀方式選
-    /// 「server 協力」）在編碼前用原始畫面算動態向量、隨影像送出。預設開；只在 client 要求的場次才會做事。
+    /// §FLAT-FRUC-SRV（2026-12-01）：flat_fruc_srv。平面串流的補幀——client 開了補幀並要求時，在編碼前
+    /// 用原始畫面算動態向量、隨影像送出。預設開；只在 client 要求的場次才會做事。
     bool flat_fruc_srv = true;
     /// §FLAT-FRUC-SRV-AUTO（2026-12-02，診斷用）：故意在每幀向量計算後加延遲，模擬慢主機，驗證「自動停用／再試」。
     /// delay_secs = 0 表示整場都加延遲；> 0 表示只在前 N 秒加，之後恢復正常（同一場可看到停用後再試成功）。
     /// 正式使用保持 0（關閉）。
     int flat_fruc_srv_test_delay_ms = 0;
     int flat_fruc_srv_test_delay_secs = 0;
-    /// §FLAT-FRUC-SRV Linux 診斷：協商成功但不送向量，用來驗證 client 超過 2 秒沒向量會退回。Windows 的估計器不讀這個值。
+    /// §FLAT-FRUC-SRV Linux 診斷：協商成功但不送向量，用來驗證 client 超過 2 秒沒向量會停補、改收完整幀率。Windows 的估計器不讀這個值。
     bool flat_fruc_srv_test_suppress = false;
     /// （dev）dev_fps_change_fail（0 預設＝關）：串流中途改成這個幀率時假裝編碼器建不起來，驗 §REVIEW-1214 FPS-FALLBACK 的退回
     int dev_fps_change_fail = 0;

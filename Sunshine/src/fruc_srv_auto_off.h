@@ -90,7 +90,8 @@ namespace fruc_srv_auto {
   /**
    * §FRUC-SRV-FULL-RATE（2026-12-23）：client 停補時請主機改送完整幀率（0x5504），之後它不讀向量；繼續算只是跟遊戲搶顯示卡。
    * 開場幀率的 1.75 倍以上＝已經是全幀：1/2 改全幀是 2 倍、1/3 改全幀是 3 倍，三倍降成兩倍（1/3 改 1/2）只有 1.5 倍，那時還在補。
-   * open_fps ≤ 0＝不知道開場幀率，一律照算。
+   * open_fps ≤ 0＝不知道開場幀率，一律照算。client 因為螢幕降頻而調低過幀率（60 → 45，停補後要 90）、或開場就是全幀的場次，
+   * 分不出有沒有停補，照算（跟以前一樣，只是多花一點顯示卡時間）。
    */
   constexpr bool full_rate_suspend(int open_fps, int fps) noexcept {
     return open_fps > 0 && fps * 4 >= open_fps * 7;

@@ -835,7 +835,7 @@ namespace platf::flat_mv_vk {
           std::this_thread::sleep_for(std::chrono::milliseconds(test_delay_ms));
         }
 
-        // 這一張算不出向量（dmabuf 匯入失敗）就不要送「靜止」。連續這樣 client 才會在 2 秒後退回。
+        // 這一張算不出向量（dmabuf 匯入失敗）就不要送「靜止」。連續 2 秒這樣，client 才會停補、改收完整幀率。
         if (frame_missed && !fresh) {
           frame_missed = false;
           return false;
@@ -1388,7 +1388,7 @@ namespace platf::flat_mv_vk {
                 logged_fail = true;
                 BOOST_LOG(warning) << "[VIPLE-FRUC-SRV] dmabuf import failed; this frame has no CPU pixels (cursor is a separate plane). fourcc=0x"sv
                                    << std::hex << desc->sd.fourcc << " modifier=0x"sv << desc->sd.modifier << std::dec
-                                   << ". Tiled scanout without a linear fallback sends no vectors; the client falls back after 2 s."sv;
+                                   << ". Tiled scanout without a linear fallback sends no vectors; the client switches to the full frame rate after 2 s."sv;
               }
               note_no_source("dmabuf-not-imported-and-no-cpu-pixels");
               return false;

@@ -57,6 +57,7 @@ TEST(FrucSrvAutoOff, FullRateSuspendsOnlyWhenClientStoppedFilling) {
   // 三倍降成兩倍、沒變、或又降低：還在補
   EXPECT_FALSE(full_rate_suspend(40, 60));
   EXPECT_FALSE(full_rate_suspend(80, 120));
+  EXPECT_FALSE(full_rate_suspend(60, 90));  // 螢幕降到 90 Hz 之後停補：分不出來，照算
   EXPECT_FALSE(full_rate_suspend(60, 60));
   EXPECT_FALSE(full_rate_suspend(60, 40));
   // 不知道開場幀率：照算
