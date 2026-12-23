@@ -1758,6 +1758,31 @@ editing the `conf` file in a text editor. Use the examples as reference.
 
 ## Network
 
+### dev_fps_change_fail
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Development only: when a client changes the frame rate to this value during a session, the host acts as
+            if the encoder could not be created, so that the way back to the previous frame rate can be checked.
+            `0` turns it off; the range is 0 to 1000.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            dev_fps_change_fail = 60
+            @endcode</td>
+    </tr>
+</table>
+
 ### upnp
 
 <table>
@@ -3521,6 +3546,31 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>disabled</td>
         <td>Do not accept game motion vectors.</td>
+    </tr>
+</table>
+
+### vr_dev_haptic_every_ms
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Development only: send a short vibration to the headset every this many milliseconds, alternating between the
+            hands, so that the delivery path can be checked in a session nobody plays. `0` turns it off; otherwise the
+            range is 20 to 60000.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            0
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_dev_haptic_every_ms = 2000
+            @endcode</td>
     </tr>
 </table>
 
