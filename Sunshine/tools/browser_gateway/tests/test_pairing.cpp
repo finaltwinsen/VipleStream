@@ -1,10 +1,12 @@
-// POST /api/pair 走哪一條路：6 位數問 server、8 位數自己比。正式的 http_server 加一個假的主機，只用 127.0.0.1
+// POST /api/pair 走哪一條路：6 位數問 server、8 位數自己比。另外測收要求的上限、轉址、快取與登出。
+// 正式的 http_server 加一個假的主機，只用 127.0.0.1
 #include "check.h"
 #include "http_server.h"
 #include "log.h"
 
 #include <atomic>
 #include <boost/asio.hpp>
+#include <boost/asio/ssl.hpp>
 #include <boost/beast/http.hpp>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -144,6 +146,40 @@ namespace {
     return {static_cast<int>(r.result_int()), r.body(), std::string {r[http::field::set_cookie]}, static_cast<int>(ms)};
   }
 
+  struct raw_t {
+    std::string reply;  ///< 斷線前收到的全部內容
+    int ms {};  ///< 從開始送到被斷線
+  };
+
+  /// 原樣送出一段一段的位元組，讀到對方關線為止。對方中途關線時就不再送
+  template<class Stream>
+  raw_t exchange(Stream &s, const std::string &head, const std::string &chunk, int repeat) {
+    const auto begin = std::chrono::steady_clock::now();
+    boost::system::error_code ec;
+    asio::write(s, asio::buffer(head), ec);
+    for (int i = 0; i < repeat && !ec; ++i) {
+      asio::write(s, asio::buffer(chunk), ec);
+    }
+    raw_t r;
+    ec = {};
+    asio::read(s, asio::dynamic_buffer(r.reply), ec);
+    r.ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count());
+    return r;
+  }
+
+  raw_t raw(uint16_t port, bool secure, const std::string &head, const std::string &chunk = {}, int repeat = 0) {
+    asio::io_context io;
+    tcp::socket s {io};
+    s.connect({asio::ip::address_v4::loopback(), port});
+    if (!secure) {
+      return exchange(s, head, chunk, repeat);
+    }
+    asio::ssl::context tls {asio::ssl::context::tls_client};
+    asio::ssl::stream<tcp::socket> t {std::move(s), tls};
+    t.handshake(asio::ssl::stream_base::client);
+    return exchange(t, head, chunk, repeat);
+  }
+
   struct no_backend_t: stream_backend_t {
     // clang-format off
     void start(stream_request_t, stream_events_t) override {}
@@ -230,6 +266,33 @@ int main(int, char **argv) {
     limited += post_pair(port, "012345").status == 429 ? 1 : 0;
   }
   CHECK(limited == 4 && upstream.asked == 8);  // 前面已經用掉 6 次（4 次 6 位、2 次 8 位）
+
+  // ── 收要求的上限：超過就馬上斷，不等 10 秒的期限；正常大小不受影響 ──
+  const auto host_name = "localhost:" + std::to_string(port);
+  const auto post = [&](const std::string &more) {
+    return "POST /api/pair HTTP/1.1\r\nHost: " + host_name + "\r\nOrigin: https://" + host_name + "\r\nConnection: close\r\n" + more;
+  };
+  const std::string body = R"({"code":"1","name":"Car"})";  // 格式不對（400），不扣次數
+  for (const bool secure : {false, true}) {
+    const auto chunked = post("X-Forwarded-Proto: https\r\nTransfer-Encoding: chunked\r\n\r\n");
+    // 緩衝的上限
+    auto x = raw(port, secure, chunked + "1;", std::string(1024, 'a'), 128);
+    CHECK(x.ms < 5000 && !x.reply.starts_with("HTTP/1.1 2"));
+    // 整個要求的上限
+    x = raw(port, secure, chunked, "1;" + std::string(8000, 'a') + "\r\nx\r\n", 64);
+    CHECK(x.ms < 5000 && !x.reply.starts_with("HTTP/1.1 400"));
+    // 正常的分塊（帶一點擴充欄位、分好幾塊、有尾端欄位）
+    std::string chunks;
+    for (const char c : body) {
+      chunks += std::string {"1;a=b\r\n"} + c + "\r\n";
+    }
+    CHECK(raw(port, secure, chunked + chunks + "0\r\nX-T: 1\r\n\r\n").reply.starts_with("HTTP/1.1 400"));
+    // 標頭太大、本體太大照樣有回應
+    CHECK(raw(port, secure, post("X-Forwarded-Proto: https\r\nX-Big: " + std::string(17 * 1024, 'a') + "\r\n\r\n")).reply.starts_with("HTTP/1.1 431"));
+    CHECK(raw(port, secure, post("X-Forwarded-Proto: https\r\nContent-Length: 5000\r\n\r\n")).reply.starts_with("HTTP/1.1 413"));
+    // 接近上限的正常要求
+    CHECK(raw(port, secure, post("X-Forwarded-Proto: https\r\nCookie: " + std::string(15 * 1024, 'a') + "\r\nContent-Length: 4096\r\n\r\n") + body + std::string(4096 - body.size(), ' ')).reply.starts_with("HTTP/1.1 400"));
+  }
 
   asio::post(io, [&] {
     server.stop();

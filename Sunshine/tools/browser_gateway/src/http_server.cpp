@@ -27,6 +27,15 @@ namespace gw {
 
     constexpr size_t max_header = 16 * 1024;
     constexpr size_t max_body = 4 * 1024;
+    /**
+     * §REVIEW-1223 R1-H1：讀取緩衝加上上限，一個要求從頭到尾收的位元組（含分塊傳輸的框架）也加上上限。
+     *
+     * 緩衝要比 max_header 大，標頭太大時才回得出 431。總量：HTTP 48 條 ×（這 24 KB＋解析後的 20 KB＋TLS 約 40 KB）約 4 MB，
+     * WebSocket 16 條 × 260 KB 也是約 4 MB。
+     */
+    constexpr size_t max_buffered = max_header + max_body + 4 * 1024;
+    constexpr size_t max_request = 64 * 1024;
+    constexpr size_t max_probe = 4 * 1024;  ///< 分辨 TLS 與明文只要前幾個位元組
     constexpr size_t max_asset = 8 * 1024 * 1024;
     constexpr size_t max_art_cache = 64;
     constexpr auto handshake_timeout = std::chrono::seconds {10};
@@ -484,6 +493,7 @@ namespace gw {
     }
 
   private:
+      buffer.max_size(max_buffered);
     static constexpr bool secure = !std::is_same_v<Stream, plain_stream_t>;
 
     /// 逾時是「整個要求收完」的期限，慢慢一個位元組一個位元組送的也會到期
@@ -492,7 +502,19 @@ namespace gw {
       parser->header_limit(max_header);
       parser->body_limit(max_body);
       beast::get_lowest_layer(stream).expires_after(limit);
-      http::async_read(stream, buffer, *parser, [self = this->shared_from_this()](beast::error_code ec, size_t) {
+      read_more();
+    }
+
+    /// 一次解析一段（標頭、一個分塊…），才數得到總共收了多少。期限在 read 設定，不會因為多讀幾次而延長
+    void read_more() {
+      http::async_read_some(stream, buffer, *parser, [self = this->shared_from_this()](beast::error_code ec, size_t used) {
+        self->received += used;
+        if (!ec && !self->parser->is_done()) {
+          if (self->received <= max_request) {
+            return self->read_more();
+          }
+          ec = http::error::body_limit;
+        }
         self->on_read(ec);
       });
     }
@@ -514,6 +536,7 @@ namespace gw {
       srv->admission.on_request(*slot, device.has_value(), now_ms());
       beast::get_lowest_layer(stream).expires_after(work_timeout);
 
+      received = 0;
       if constexpr (!secure) {
         const bool get = req.method() == http::verb::get || req.method() == http::verb::head;
         const auto host = sv(req[http::field::host]);
@@ -624,8 +647,9 @@ namespace gw {
       beast::flat_buffer buffer;
     };
 
-    auto p = std::make_shared<probe_t>(beast::tcp_stream {std::move(socket)}, beast::flat_buffer {});
+    auto p = std::make_shared<probe_t>(beast::tcp_stream {std::move(socket)}, beast::flat_buffer {max_probe});
     slot->cut = [weak = std::weak_ptr {p}] {
+    size_t received {};  ///< 這個要求到目前為止解析掉的位元組
       if (const auto probe = weak.lock()) {
         probe->stream.close();
       }
