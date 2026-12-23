@@ -5,7 +5,7 @@ import QtQuick.Window 2.2
 import SdlGamepadKeyNavigation 1.0
 import Session 1.0
 import SystemProperties 1.0
-import VrLauncher 1.0   // §VR-EXIT-COMBO 的提示用；漏了會在 onLoaded 丟例外，session 根本不會開始
+import VrLauncher 1.0   // §TIPS：頭盔上列頭盔的操作；漏了會在 onLoaded 丟例外，session 根本不會開始
 
 Item {
     id: streamSegue
@@ -84,6 +84,14 @@ Item {
         window.visible = false
     }
 
+    // §TIPS（2026-11-12）：每次轉場隨機挑一條操作說明。清單與挑選規則在 streaming/transitiontips.h，和頭盔裡的畫面共用。
+    // 要在手把導覽開著時呼叫（getConnectedGamepads）
+    function showTip()
+    {
+        hintText.text = SystemProperties.transitionTip(VrLauncher.available, SdlGamepadKeyNavigation.getConnectedGamepads() > 0)
+        hintText.visible = true
+    }
+
     function displayLaunchError(text)
     {
         // Display the error dialog after Session::exec() returns
@@ -135,6 +143,7 @@ Item {
             stageSpinner.visible = true
             stageLabel.visible = true
             SdlGamepadKeyNavigation.enable()   // 等待時可以用手把的 B 離開
+            showTip()   // §TIPS：連上那一刻收起來了，等主機的這段再挑一條
             window.visible = true
             window.raise()
             window.requestActivate()
@@ -293,35 +302,7 @@ Item {
             // in the hintText control itself to synchronize
             // with Session.exec() which requires no concurrent
             // gamepad usage.
-            // §TIPS（2026-11-12）：原本只有「怎麼結束串流」一句。改成每次轉場從一份清單隨機挑一條，
-            // 清單依這台裝置有什麼（頭盔控制器／手把／鍵盤）組出來；結束串流那一條出現的機會加倍。
-            var quitTip = qsTr("Press %1 to disconnect your session").arg(SdlGamepadKeyNavigation.getConnectedGamepads() > 0 ?
-                                                  qsTr("Start+Select+L1+R1") : qsTr("Ctrl+Alt+Shift+Q"))
-            var tips = [quitTip, quitTip]
-            if (VrLauncher.available) {
-                // §VR-EXIT-COMBO：頭盔上（XR 桌面與 VR 串流）用 VR 控制器結束
-                tips = [qsTr("VR controller: hold A+X+trigger+grip to end the stream"),
-                        qsTr("VR controller: hold A+X+trigger+grip to end the stream"),
-                        qsTr("Flat-screen stream: press the left menu button to open or close the virtual keyboard"),
-                        qsTr("Flat-screen stream: hold the left menu button to bring the screen back in front of you"),
-                        qsTr("Flat-screen stream: trigger = left click, grip = right click, thumbstick up/down = scroll"),
-                        qsTr("VR stream: hold menu+trigger for one second to open the SteamVR dashboard on the PC"),
-                        qsTr("VR stream: hold menu+grip on one hand for one second to open or close the virtual keyboard"),
-                        qsTr("Hold both menu buttons for 2 seconds to switch Xbox controller mode (flat-screen and VR streams)"),
-                        qsTr("Hold both thumbsticks down for 1.5 seconds to switch steering wheel mode (in Xbox controller mode)"),
-                        qsTr("VR stream: games without VR controller support get an Xbox controller automatically")]
-            }
-            else {
-                tips.push(qsTr("Press %1 to show or hide the performance overlay").arg(qsTr("Ctrl+Alt+Shift+S")))
-                tips.push(qsTr("Press %1 to switch between windowed and full-screen").arg(qsTr("Ctrl+Alt+Shift+X")))
-                tips.push(qsTr("Press %1 to release or capture the mouse and keyboard").arg(qsTr("Ctrl+Alt+Shift+Z")))
-                tips.push(qsTr("Press %1 to switch the mouse between game mode and remote desktop mode").arg(qsTr("Ctrl+Alt+Shift+M")))
-                tips.push(qsTr("Press %1 to type the clipboard text on the host").arg(qsTr("Ctrl+Alt+Shift+V")))
-                if (SdlGamepadKeyNavigation.getConnectedGamepads() > 0) {
-                    tips.push(qsTr("Gamepad: hold Start to use the gamepad as a mouse"))
-                }
-            }
-            hintText.text = qsTr("Tip:") + " " + tips[Math.floor(Math.random() * tips.length)]
+            showTip()
 
             // Stop GUI gamepad usage now
             SdlGamepadKeyNavigation.disable()
@@ -404,7 +385,11 @@ Item {
         id: hintText
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 50
-        anchors.horizontalCenter: parent.horizontalCenter
+        // 給寬度才會換行：小視窗、長的譯文原本會超出視窗兩邊
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 40
+        anchors.rightMargin: 40
         font.pointSize: 18
         verticalAlignment: Text.AlignVCenter
         horizontalAlignment: Text.AlignHCenter

@@ -9,6 +9,7 @@
 #include "vrchildend.h"
 #include "vrpreflightcheck.h"
 #include "streaming/sessionreconnector.h"  // §AUTO-RECONNECT
+#include "streaming/transitiontips.h"      // §TIPS
 
 #include <QCoreApplication>
 #include <QPointer>
@@ -338,6 +339,7 @@ void VrLauncher::hostActionOpenDesktop()
                            m_LastVrAddress, desktopApp};
     m_ChildIsPlayer = false;
     m_ChildIsDesktop = true;
+    pickLaunchTip(false);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HOLD] launching the host desktop so the user can answer Steam");
     if (!startChild(args, QStringLiteral("desktop stream (host action)"))) {
         flow->desktopFailed();
@@ -374,6 +376,17 @@ void VrLauncher::compatRetryRelaunch(const QString& appName)
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-COMPAT-RETRY] could not start the VR stream again");
         emit finished(-1, tr(vrchildend::sourceText(vrchildend::Kind::VrStream, vrchildend::End::StartFailed)));
     }
+}
+
+QString VrLauncher::launchTip() const
+{
+    return transitiontips::text(transitiontips::g_Handoff.load(std::memory_order_relaxed));
+}
+
+void VrLauncher::pickLaunchTip(bool vr)
+{
+    transitiontips::g_Handoff.store(
+        transitiontips::pickRandom(vr ? transitiontips::kVr : transitiontips::kFlat, transitiontips::kNoPad), std::memory_order_relaxed);
 }
 
 void VrLauncher::setLaunching(bool on, const QString& app, const char* why)
@@ -561,6 +574,7 @@ bool VrLauncher::launchDesktop(const QString& hostAddress, const QString& appNam
     args << QStringLiteral("--xr-handback") << QStringLiteral("--") << hostAddress << appName;
     m_ChildIsPlayer = false;
     m_ChildIsDesktop = true;
+    pickLaunchTip(false);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] launching desktop stream (XR screen): app=\"%s\"%s",
                 qPrintable(logSafe(appName)), takeover ? " (takeover)" : "");
     if (!startChild(args, QStringLiteral("desktop stream"))) {
@@ -581,6 +595,7 @@ void VrLauncher::beginReconnect(const autoreconnect::ChildTarget& target, const 
     }
     m_Reconnecting = true;
     m_ReconnectError = error;
+    pickLaunchTip(false);
     setLaunching(true, m_LastDesktopApp, "network lost - waiting for the host");
     m_Reconnector->begin(NvAddress(QString::fromStdString(target.address), target.httpPort), target.appId);
 }
@@ -746,6 +761,7 @@ bool VrLauncher::launch(const QString& hostAddress, const QString& probeHost, in
     m_LastVrTarget = VrHostHold::target();
     // 夠快或量不到時 proceed() 幾乎立刻發出（沒有可以量的目標時就在這個呼叫裡），接著 preflightPassed() 開子行程。
     // 先設 launching：begin() 可能在這個呼叫裡就開了子行程，之後的取消／丟棄會把它清掉
+    pickLaunchTip(true);
     setLaunching(true, appName, "VR stream requested");
     if (!m_Preflight->begin(probeHost, probePort)) {
         setLaunching(false, QString(), "preflight not started");
@@ -851,6 +867,7 @@ bool VrLauncher::launchNetBenchStep(const QString& hostAddress, int eye, int sec
     args << QStringLiteral("--") << hostAddress << NetBench::appName();
     m_ChildIsPlayer = false;
     m_ChildIsDesktop = false;
+    pickLaunchTip(true);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] launching network test step: eye=%s secs=%d host=%s",
                 qPrintable(eyeArg), seconds, qPrintable(hostAddress));
     if (!startChild(args, QStringLiteral("network test"))) {
@@ -1015,6 +1032,11 @@ bool VrLauncher::startChild(const QStringList& args, const QString& what)
         }
     }
 #endif
+    // §TIPS：子行程接手頭盔之後繼續顯示遮罩上的那一條
+    env.remove(QString::fromLatin1(transitiontips::kHandoffEnv));
+    if (const int tip = transitiontips::g_Handoff.load(std::memory_order_relaxed); tip >= 0) {
+        env.insert(QString::fromLatin1(transitiontips::kHandoffEnv), QString::number(tip));
+    }
     m_Proc->setProcessEnvironment(env);
 
     m_StderrPartial.clear();

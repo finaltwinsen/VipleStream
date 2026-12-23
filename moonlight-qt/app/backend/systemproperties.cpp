@@ -13,6 +13,7 @@
 
 #include "streaming/session.h"
 #include "streaming/streamutils.h"
+#include "streaming/transitiontips.h"
 
 #ifdef Q_OS_WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -416,4 +417,17 @@ void SystemProperties::refreshDisplays()
     }
 
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
+
+QString SystemProperties::transitionTip(bool headset, bool gamepad) const
+{
+    unsigned have = gamepad ? transitiontips::kPad : transitiontips::kNoPad;
+    if (StreamingPreferences::get()->gamepadMouse) {
+        have |= transitiontips::kPadMouse;
+    }
+    if (QGuiApplication::platformName() != QLatin1String("eglfs")) {
+        have |= transitiontips::kWindowed;
+    }
+    const unsigned places = headset ? (transitiontips::kFlat | transitiontips::kVr) : transitiontips::kDesktop;
+    return transitiontips::text(transitiontips::pickRandom(places, have));
 }

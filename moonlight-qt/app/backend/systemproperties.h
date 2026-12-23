@@ -58,6 +58,9 @@ public:
     Q_INVOKABLE void waitForAsyncLoad();
     Q_INVOKABLE void refreshDisplays();
 
+    // §TIPS：轉場頁隨機挑一條操作說明（清單在 streaming/transitiontips.h）。headset＝這是頭盔上的轉場頁
+    Q_INVOKABLE QString transitionTip(bool headset, bool gamepad) const;
+
 signals:
     void unmappedGamepadsChanged();
     void hasHardwareAccelerationChanged();

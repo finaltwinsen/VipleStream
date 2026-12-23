@@ -105,6 +105,10 @@ int main(int argc, char** argv)
     };
     for (int lang = 0; lang < 2; lang++) {
         info.chinese = lang == 0;
+        // §TIPS：等待時右下角的操作說明（譯文長的那一種）
+        info.tip = info.chinese ? QString::fromUtf8("提示： VR 串流：同一手按住選單鍵並按下搖桿 1 秒，顯示或隱藏串流狀態面板")
+                                : QStringLiteral("Tip: VR stream: hold menu and press the thumbstick on one hand for one second to show or hide the "
+                                                 "stream status panel");
         QVector<QImage> imgs;
         for (const Shot& s : shots) {
             XrIntro::Timeline tl;

@@ -41,6 +41,7 @@ struct Info {
     int eyeHeight = 0;
     int hz = 0;
     bool chinese = false; // 介面語系是中文：詠唱用中文、底下小字英文；否則只有英文
+    QString tip;          // §TIPS：等待時右下角的一條操作說明（已翻譯；空的就不顯示）
 };
 
 // 時間軸：t＝開始後幾秒；activeAt＝遊戲接上（host 進 ACTIVE）是第幾秒，< 0＝還沒；degradedAt＝退成單卡是第幾秒，< 0＝沒有
@@ -475,6 +476,21 @@ inline QImage render(const Info& info, const Timeline& tl, QImage::Format fmt = 
             p.drawText(QPointF(56, y), (now ? QStringLiteral("> ") : QStringLiteral("  ")) + en + dots);
         }
         row++;
+    }
+    // §TIPS：操作說明放在右下（左下是詠唱），開眼時淡出。長的譯文縮小字級，最小 16
+    const double tipA = textA * ease((t - 0.3) / 0.4) * (sinceFin >= 0.0 ? 1.0 - ease(sinceFin / 0.4) : 1.0);
+    if (!info.tip.isEmpty() && tipA > 0.01) {
+        const QRectF box(kWidth * 0.53, y0 - 24.0, kWidth * 0.47 - 56.0, kHeight - 40.0 - (y0 - 24.0));
+        const int flags = Qt::AlignRight | Qt::AlignBottom | Qt::TextWordWrap;
+        for (int px = 24; px >= 16; px -= 2) {
+            setFont(px, false);
+            const QRectF need = p.boundingRect(box, flags, info.tip);
+            if (px == 16 || (need.height() <= box.height() && need.width() <= box.width())) {
+                break;
+            }
+        }
+        p.setPen(withAlpha(QColor(200, 208, 228), tipA));
+        p.drawText(box, flags, info.tip);
     }
     p.end();
     return img;

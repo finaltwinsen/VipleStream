@@ -3650,103 +3650,102 @@ Prestanda: 4-granne-sökning + minimal bearbetning (~6 ms på iGPU)</translation
         <translation>Den här datorns internetanslutning blockerar VipleStream. Strömning via internet kanske inte fungerar medan du är ansluten till det här nätverket.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216"/>
-        <location filename="../gui/StreamSegue.qml" line="217"/>
+        <location filename="../streaming/transitiontips.h" line="75"/>
         <source>VR controller: hold A+X+trigger+grip to end the stream</source>
         <translation>VR-handkontroll: håll in A+X+avtryckare+grepp för att avsluta strömningen</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="218"/>
+        <location filename="../streaming/transitiontips.h" line="82"/>
         <source>Flat-screen stream: press the left menu button to open or close the virtual keyboard</source>
         <translation>Strömning till skärm: tryck på vänster menyknapp för att öppna eller stänga det virtuella tangentbordet</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="219"/>
+        <location filename="../streaming/transitiontips.h" line="84"/>
         <source>Flat-screen stream: hold the left menu button to bring the screen back in front of you</source>
         <translation>Strömning till skärm: håll in vänster menyknapp för att ta tillbaka skärmen framför dig</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="220"/>
+        <location filename="../streaming/transitiontips.h" line="86"/>
         <source>Flat-screen stream: trigger = left click, grip = right click, thumbstick up/down = scroll</source>
         <translation>Strömning till skärm: avtryckare = vänsterklick, grepp = högerklick, styrspak upp/ned = rulla</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="221"/>
+        <location filename="../streaming/transitiontips.h" line="93"/>
         <source>VR stream: hold menu+trigger for one second to open the SteamVR dashboard on the PC</source>
         <translation>VR-strömning: håll in meny+avtryckare i en sekund för att öppna SteamVR-instrumentpanelen på datorn</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="222"/>
+        <location filename="../streaming/transitiontips.h" line="95"/>
         <source>VR stream: hold menu+grip on one hand for one second to open or close the virtual keyboard</source>
         <translation>VR-strömning: håll in meny+grepp på en hand i en sekund för att öppna eller stänga det virtuella tangentbordet</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="223"/>
+        <location filename="../streaming/transitiontips.h" line="77"/>
         <source>Hold both menu buttons for 2 seconds to switch Xbox controller mode (flat-screen and VR streams)</source>
         <translation>Håll in båda menyknapparna i 2 sekunder för att växla Xbox-handkontrollläge (strömning till skärm och VR-strömning)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="224"/>
+        <location filename="../streaming/transitiontips.h" line="79"/>
         <source>Hold both thumbsticks down for 1.5 seconds to switch steering wheel mode (in Xbox controller mode)</source>
         <translation>Håll in båda styrspakarna i 1,5 sekunder för att växla rattläge (i Xbox-handkontrollläge)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="225"/>
+        <location filename="../streaming/transitiontips.h" line="100"/>
         <source>VR stream: games without VR controller support get an Xbox controller automatically</source>
         <translation>VR-strömning: spel utan stöd för VR-handkontroller får automatiskt en Xbox-handkontroll</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="55"/>
         <source>Press %1 to show or hide the performance overlay</source>
         <translation>Tryck på %1 för att visa eller dölja prestandaöverlägget</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="56"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="57"/>
         <source>Press %1 to switch between windowed and full-screen</source>
         <translation>Tryck på %1 för att växla mellan fönsterläge och helskärm</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="58"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="59"/>
         <source>Press %1 to release or capture the mouse and keyboard</source>
         <translation>Tryck på %1 för att släppa eller fånga musen och tangentbordet</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="60"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="61"/>
         <source>Press %1 to switch the mouse between game mode and remote desktop mode</source>
         <translation>Tryck på %1 för att växla musen mellan spelläge och fjärrskrivbordsläge</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="62"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="65"/>
         <source>Press %1 to type the clipboard text on the host</source>
         <translation>Tryck på %1 för att skriva urklippstexten på värden</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="66"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="234"/>
+        <location filename="../streaming/transitiontips.h" line="71"/>
         <source>Gamepad: hold Start to use the gamepad as a mouse</source>
         <translation>Spelkontroll: håll in Start för att använda spelkontrollen som mus</translation>
     </message>
@@ -3756,24 +3755,69 @@ Prestanda: 4-granne-sökning + minimal bearbetning (~6 ms på iGPU)</translation
         <translation>Det gick inte att starta strömmen.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="237"/>
+        <location filename="../streaming/transitiontips.h" line="191"/>
         <source>Tip:</source>
         <translation>Tips:</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="211"/>
+        <location filename="../streaming/transitiontips.h" line="49"/>
         <source>Press %1 to disconnect your session</source>
         <translation>Tryck på %1 för att avbryta sessionen</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="52"/>
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="50"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="53"/>
+        <source>Press %1 to end the stream and close VipleStream</source>
+        <translation>Tryck på %1 för att avsluta strömningen och stänga VipleStream</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="63"/>
+        <source>Press %1 to show or hide the local mouse cursor</source>
+        <translation>Tryck på %1 för att visa eller dölja den lokala muspekaren</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="67"/>
+        <source>Press %1 to minimize the stream window</source>
+        <translation>Tryck på %1 för att minimera strömningsfönstret</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="88"/>
+        <source>Flat-screen stream: hold a menu button and push the thumbstick up or down to change the screen size</source>
+        <translation>Strömning till skärm: håll in en menyknapp och för styrspaken uppåt eller nedåt för att ändra skärmstorleken</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="90"/>
+        <source>Flat-screen stream: hold a menu button and press the thumbstick to show or hide the shortcut list</source>
+        <translation>Strömning till skärm: håll in en menyknapp och tryck på styrspaken för att visa eller dölja listan med kortkommandon</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="97"/>
+        <source>VR stream: hold menu and press the thumbstick on one hand for one second to show or hide the stream status panel</source>
+        <translation>VR-strömning: håll in meny och styrspaken på en hand i en sekund för att visa eller dölja strömningens statuspanel</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="64"/>
+        <source>Ctrl+Alt+Shift+C</source>
+        <translation>Ctrl+Alt+Shift+C</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="68"/>
+        <source>Ctrl+Alt+Shift+D</source>
+        <translation>Ctrl+Alt+Shift+D</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="54"/>
+        <source>Ctrl+Alt+Shift+E</source>
+        <translation>Ctrl+Alt+Shift+E</translation>
     </message>
 </context>
 <context>

@@ -46,6 +46,7 @@ class VrLauncher : public QObject
     Q_PROPERTY(QString launchingApp READ launchingApp NOTIFY launchingChanged)
     // §VR-COMPAT-RETRY：這一次「啟動中」是主機回代碼 26 之後自動重開的（遮罩改說「改用較相容的方式重新開啟」）
     Q_PROPERTY(bool launchingRetry READ launchingRetry NOTIFY launchingChanged)
+    Q_PROPERTY(QString launchTip READ launchTip NOTIFY launchingChanged)   // §TIPS：這次啟動隨機挑到的操作說明
     // §AUTO-RECONNECT：桌面串流因為網路斷掉而結束，正在等主機回來（遮罩換句子、給「取消」）
     Q_PROPERTY(bool launchingReconnect READ launchingReconnect NOTIFY launchingChanged)
     // §VR-PLAYER：這個建置有影片模式，而且在 Frame 上（available）
@@ -96,6 +97,7 @@ public:
     bool launching() const { return m_Launching; }
     QString launchingApp() const { return m_LaunchingApp; }
     bool launchingRetry() const { return m_Launching && m_CompatRetrying; }
+    QString launchTip() const;
     bool launchingReconnect() const { return m_Launching && m_Reconnecting; }
     // §VR-SHELL：一般啟動時預設開頭盔 VR 介面（Frame 上、VR 沒有被 PID 沙盒停用）。main() 在建立 QML engine 之前呼叫
     static bool vrShellByDefault();
@@ -261,6 +263,8 @@ private:
     void inProcessPlayerEnded(int exitCode, const QString& error);
     // §VR-SHELL-LAUNCHING：why 只給 log
     void setLaunching(bool on, const QString& app, const char* why);
+    // §TIPS：替接下來這一場挑一條操作說明（在 setLaunching(true) 與 startChild 之前）。vr＝VR 串流，否則是 2D 串流
+    void pickLaunchTip(bool vr);
 
     bool m_VrMode = false;
     QProcess* m_Proc = nullptr;

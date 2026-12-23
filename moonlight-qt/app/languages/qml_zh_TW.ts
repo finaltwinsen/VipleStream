@@ -3650,103 +3650,102 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>這台電腦的網際網路連線正在封鎖 VipleStream。連上這個網路時，透過網際網路串流可能無法使用。</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216"/>
-        <location filename="../gui/StreamSegue.qml" line="217"/>
+        <location filename="../streaming/transitiontips.h" line="75"/>
         <source>VR controller: hold A+X+trigger+grip to end the stream</source>
         <translation>VR 控制器：按住 A+X+扳機+握把可結束串流</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="218"/>
+        <location filename="../streaming/transitiontips.h" line="82"/>
         <source>Flat-screen stream: press the left menu button to open or close the virtual keyboard</source>
         <translation>2D 串流：按左手選單鍵開啟或關閉虛擬鍵盤</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="219"/>
+        <location filename="../streaming/transitiontips.h" line="84"/>
         <source>Flat-screen stream: hold the left menu button to bring the screen back in front of you</source>
         <translation>2D 串流：按住左手選單鍵可把螢幕重新擺到正前方</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="220"/>
+        <location filename="../streaming/transitiontips.h" line="86"/>
         <source>Flat-screen stream: trigger = left click, grip = right click, thumbstick up/down = scroll</source>
         <translation>2D 串流：扳機＝左鍵、握把＝右鍵、搖桿上下＝捲動</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="221"/>
+        <location filename="../streaming/transitiontips.h" line="93"/>
         <source>VR stream: hold menu+trigger for one second to open the SteamVR dashboard on the PC</source>
         <translation>VR 串流：同一手的選單鍵＋扳機按住 1 秒，開啟電腦上的 SteamVR 主控台</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="222"/>
+        <location filename="../streaming/transitiontips.h" line="95"/>
         <source>VR stream: hold menu+grip on one hand for one second to open or close the virtual keyboard</source>
         <translation>VR 串流：同一手的選單鍵＋握把按住 1 秒，開啟或關閉虛擬鍵盤</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="223"/>
+        <location filename="../streaming/transitiontips.h" line="77"/>
         <source>Hold both menu buttons for 2 seconds to switch Xbox controller mode (flat-screen and VR streams)</source>
         <translation>兩支選單鍵同時按住 2 秒可切換 Xbox 手把模式（2D 與 VR 串流都適用）</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="224"/>
+        <location filename="../streaming/transitiontips.h" line="79"/>
         <source>Hold both thumbsticks down for 1.5 seconds to switch steering wheel mode (in Xbox controller mode)</source>
         <translation>兩支搖桿同時按下 1.5 秒可切換方向盤模式（在 Xbox 手把模式下有作用）</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="225"/>
+        <location filename="../streaming/transitiontips.h" line="100"/>
         <source>VR stream: games without VR controller support get an Xbox controller automatically</source>
         <translation>VR 串流：不支援 VR 控制器的遊戲會自動改用 Xbox 手把</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="55"/>
         <source>Press %1 to show or hide the performance overlay</source>
         <translation>按下 %1 可顯示或隱藏效能資訊</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="56"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="57"/>
         <source>Press %1 to switch between windowed and full-screen</source>
         <translation>按下 %1 可切換視窗與全螢幕</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="58"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="59"/>
         <source>Press %1 to release or capture the mouse and keyboard</source>
         <translation>按下 %1 可釋放或擷取滑鼠與鍵盤</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="60"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="61"/>
         <source>Press %1 to switch the mouse between game mode and remote desktop mode</source>
         <translation>按下 %1 可切換滑鼠的遊戲模式與遠端桌面模式</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="62"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="65"/>
         <source>Press %1 to type the clipboard text on the host</source>
         <translation>按下 %1 可把剪貼簿的文字打到主機上</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="66"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="234"/>
+        <location filename="../streaming/transitiontips.h" line="71"/>
         <source>Gamepad: hold Start to use the gamepad as a mouse</source>
         <translation>手把：長按 Start 可把手把當成滑鼠用</translation>
     </message>
@@ -3756,24 +3755,69 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>無法啟動串流。</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="237"/>
+        <location filename="../streaming/transitiontips.h" line="191"/>
         <source>Tip:</source>
         <translation>提示：</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="211"/>
+        <location filename="../streaming/transitiontips.h" line="49"/>
         <source>Press %1 to disconnect your session</source>
         <translation>按下 %1 以中斷您的工作階段</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="52"/>
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="50"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="53"/>
+        <source>Press %1 to end the stream and close VipleStream</source>
+        <translation>按下 %1 可結束串流並關閉 VipleStream</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="63"/>
+        <source>Press %1 to show or hide the local mouse cursor</source>
+        <translation>按下 %1 可顯示或隱藏本機滑鼠游標</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="67"/>
+        <source>Press %1 to minimize the stream window</source>
+        <translation>按下 %1 可把串流視窗最小化</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="88"/>
+        <source>Flat-screen stream: hold a menu button and push the thumbstick up or down to change the screen size</source>
+        <translation>2D 串流：按住選單鍵並把搖桿往上或往下推，可調整螢幕大小</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="90"/>
+        <source>Flat-screen stream: hold a menu button and press the thumbstick to show or hide the shortcut list</source>
+        <translation>2D 串流：按住選單鍵並按下搖桿，可顯示或隱藏快捷鍵列表</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="97"/>
+        <source>VR stream: hold menu and press the thumbstick on one hand for one second to show or hide the stream status panel</source>
+        <translation>VR 串流：同一手按住選單鍵並按下搖桿 1 秒，可顯示或隱藏串流狀態面板</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="64"/>
+        <source>Ctrl+Alt+Shift+C</source>
+        <translation>Ctrl+Alt+Shift+C</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="68"/>
+        <source>Ctrl+Alt+Shift+D</source>
+        <translation>Ctrl+Alt+Shift+D</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="54"/>
+        <source>Ctrl+Alt+Shift+E</source>
+        <translation>Ctrl+Alt+Shift+E</translation>
     </message>
 </context>
 <context>

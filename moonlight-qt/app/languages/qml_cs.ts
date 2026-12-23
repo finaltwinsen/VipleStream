@@ -3650,103 +3650,102 @@ Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</t
         <translation>Internetové připojení tohoto počítače blokuje VipleStream. Streamování přes internet nemusí v této síti fungovat.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216"/>
-        <location filename="../gui/StreamSegue.qml" line="217"/>
+        <location filename="../streaming/transitiontips.h" line="75"/>
         <source>VR controller: hold A+X+trigger+grip to end the stream</source>
         <translation>Ovladač VR: pro ukončení streamu podržte A+X+spoušť+úchop</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="218"/>
+        <location filename="../streaming/transitiontips.h" line="82"/>
         <source>Flat-screen stream: press the left menu button to open or close the virtual keyboard</source>
         <translation>Stream na plochu: stisknutím levého tlačítka menu otevřete nebo zavřete virtuální klávesnici</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="219"/>
+        <location filename="../streaming/transitiontips.h" line="84"/>
         <source>Flat-screen stream: hold the left menu button to bring the screen back in front of you</source>
         <translation>Stream na plochu: podržením levého tlačítka menu vrátíte obrazovku před sebe</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="220"/>
+        <location filename="../streaming/transitiontips.h" line="86"/>
         <source>Flat-screen stream: trigger = left click, grip = right click, thumbstick up/down = scroll</source>
         <translation>Stream na plochu: spoušť = levé kliknutí, úchop = pravé kliknutí, páčka nahoru/dolů = skrolování</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="221"/>
+        <location filename="../streaming/transitiontips.h" line="93"/>
         <source>VR stream: hold menu+trigger for one second to open the SteamVR dashboard on the PC</source>
         <translation>Stream VR: podržením menu+spoušť po jednu sekundu otevřete panel SteamVR na počítači</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="222"/>
+        <location filename="../streaming/transitiontips.h" line="95"/>
         <source>VR stream: hold menu+grip on one hand for one second to open or close the virtual keyboard</source>
         <translation>Stream VR: podržením menu+úchop na jedné ruce po jednu sekundu otevřete nebo zavřete virtuální klávesnici</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="223"/>
+        <location filename="../streaming/transitiontips.h" line="77"/>
         <source>Hold both menu buttons for 2 seconds to switch Xbox controller mode (flat-screen and VR streams)</source>
         <translation>Podržením obou tlačítek menu po 2 sekundy přepnete režim ovladače Xbox (streamy na plochu i ve VR)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="224"/>
+        <location filename="../streaming/transitiontips.h" line="79"/>
         <source>Hold both thumbsticks down for 1.5 seconds to switch steering wheel mode (in Xbox controller mode)</source>
         <translation>Podržením obou páček stisknutých po 1,5 sekundy přepnete režim volantu (v režimu ovladače Xbox)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="225"/>
+        <location filename="../streaming/transitiontips.h" line="100"/>
         <source>VR stream: games without VR controller support get an Xbox controller automatically</source>
         <translation>Stream VR: hry bez podpory ovladačů VR automaticky dostanou ovladač Xbox</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="55"/>
         <source>Press %1 to show or hide the performance overlay</source>
         <translation>Stisknutím %1 zobrazíte nebo skryjete překryv s výkonem</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="56"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="57"/>
         <source>Press %1 to switch between windowed and full-screen</source>
         <translation>Stisknutím %1 přepnete mezi oknem a celou obrazovkou</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="58"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="59"/>
         <source>Press %1 to release or capture the mouse and keyboard</source>
         <translation>Stisknutím %1 uvolníte nebo zachytíte myš a klávesnici</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="60"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="61"/>
         <source>Press %1 to switch the mouse between game mode and remote desktop mode</source>
         <translation>Stisknutím %1 přepnete myš mezi herním režimem a režimem vzdálené plochy</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="62"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="65"/>
         <source>Press %1 to type the clipboard text on the host</source>
         <translation>Stisknutím %1 napíšete text schránky na hostiteli</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="66"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="234"/>
+        <location filename="../streaming/transitiontips.h" line="71"/>
         <source>Gamepad: hold Start to use the gamepad as a mouse</source>
         <translation>Gamepad: podržením Start použijete gamepad jako myš</translation>
     </message>
@@ -3756,24 +3755,69 @@ Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</t
         <translation>Stream se nepodařilo spustit.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="237"/>
+        <location filename="../streaming/transitiontips.h" line="191"/>
         <source>Tip:</source>
         <translation>Tip:</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="211"/>
+        <location filename="../streaming/transitiontips.h" line="49"/>
         <source>Press %1 to disconnect your session</source>
         <translation>Stiskněte %1 pro ukončení streamování</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="52"/>
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="50"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="53"/>
+        <source>Press %1 to end the stream and close VipleStream</source>
+        <translation>Stisknutím %1 ukončíte stream a zavřete VipleStream</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="63"/>
+        <source>Press %1 to show or hide the local mouse cursor</source>
+        <translation>Stisknutím %1 zobrazíte nebo skryjete místní kurzor myši</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="67"/>
+        <source>Press %1 to minimize the stream window</source>
+        <translation>Stisknutím %1 minimalizujete okno streamu</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="88"/>
+        <source>Flat-screen stream: hold a menu button and push the thumbstick up or down to change the screen size</source>
+        <translation>Stream na plochu: podržte tlačítko menu a páčkou nahoru nebo dolů změňte velikost obrazovky</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="90"/>
+        <source>Flat-screen stream: hold a menu button and press the thumbstick to show or hide the shortcut list</source>
+        <translation>Stream na plochu: podržte tlačítko menu a stisknutím páčky zobrazíte nebo skryjete seznam zkratek</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="97"/>
+        <source>VR stream: hold menu and press the thumbstick on one hand for one second to show or hide the stream status panel</source>
+        <translation>Stream VR: podržením menu a stisknuté páčky na jedné ruce po jednu sekundu zobrazíte nebo skryjete panel stavu streamu</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="64"/>
+        <source>Ctrl+Alt+Shift+C</source>
+        <translation>Ctrl+Alt+Shift+C</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="68"/>
+        <source>Ctrl+Alt+Shift+D</source>
+        <translation>Ctrl+Alt+Shift+D</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="54"/>
+        <source>Ctrl+Alt+Shift+E</source>
+        <translation>Ctrl+Alt+Shift+E</translation>
     </message>
 </context>
 <context>

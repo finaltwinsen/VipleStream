@@ -3650,103 +3650,102 @@ Desempenho: busca por 4 vizinhos + processamento mínimo (~6 ms em iGPU)</transl
         <translation>A ligação à Internet deste PC está a bloquear o VipleStream. A transmissão pela Internet pode não funcionar enquanto estiver ligado a esta rede.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216"/>
-        <location filename="../gui/StreamSegue.qml" line="217"/>
+        <location filename="../streaming/transitiontips.h" line="75"/>
         <source>VR controller: hold A+X+trigger+grip to end the stream</source>
         <translation>Comando VR: mantenha premidos A+X+gatilho+grip para terminar a transmissão</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="218"/>
+        <location filename="../streaming/transitiontips.h" line="82"/>
         <source>Flat-screen stream: press the left menu button to open or close the virtual keyboard</source>
         <translation>Transmissão de ecrã plano: prima o botão de menu esquerdo para abrir ou fechar o teclado virtual</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="219"/>
+        <location filename="../streaming/transitiontips.h" line="84"/>
         <source>Flat-screen stream: hold the left menu button to bring the screen back in front of you</source>
         <translation>Transmissão de ecrã plano: mantenha premido o botão de menu esquerdo para trazer o ecrã de volta para a sua frente</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="220"/>
+        <location filename="../streaming/transitiontips.h" line="86"/>
         <source>Flat-screen stream: trigger = left click, grip = right click, thumbstick up/down = scroll</source>
         <translation>Transmissão de ecrã plano: gatilho = clique esquerdo, grip = clique direito, manípulo para cima/para baixo = deslocar</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="221"/>
+        <location filename="../streaming/transitiontips.h" line="93"/>
         <source>VR stream: hold menu+trigger for one second to open the SteamVR dashboard on the PC</source>
         <translation>Transmissão VR: mantenha premidos menu+gatilho durante um segundo para abrir o painel do SteamVR no PC</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="222"/>
+        <location filename="../streaming/transitiontips.h" line="95"/>
         <source>VR stream: hold menu+grip on one hand for one second to open or close the virtual keyboard</source>
         <translation>Transmissão VR: mantenha premidos menu+grip numa mão durante um segundo para abrir ou fechar o teclado virtual</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="223"/>
+        <location filename="../streaming/transitiontips.h" line="77"/>
         <source>Hold both menu buttons for 2 seconds to switch Xbox controller mode (flat-screen and VR streams)</source>
         <translation>Mantenha premidos ambos os botões de menu durante 2 segundos para alternar o modo de comando Xbox (transmissões de ecrã plano e VR)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="224"/>
+        <location filename="../streaming/transitiontips.h" line="79"/>
         <source>Hold both thumbsticks down for 1.5 seconds to switch steering wheel mode (in Xbox controller mode)</source>
         <translation>Mantenha ambos os manípulos premidos durante 1,5 segundos para alternar o modo de volante (no modo de comando Xbox)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="225"/>
+        <location filename="../streaming/transitiontips.h" line="100"/>
         <source>VR stream: games without VR controller support get an Xbox controller automatically</source>
         <translation>Transmissão VR: os jogos sem suporte para comandos VR recebem automaticamente um comando Xbox</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="55"/>
         <source>Press %1 to show or hide the performance overlay</source>
         <translation>Prima %1 para mostrar ou ocultar a sobreposição de desempenho</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="56"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="57"/>
         <source>Press %1 to switch between windowed and full-screen</source>
         <translation>Prima %1 para alternar entre janela e ecrã inteiro</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="58"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="59"/>
         <source>Press %1 to release or capture the mouse and keyboard</source>
         <translation>Prima %1 para libertar ou capturar o rato e o teclado</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="60"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="61"/>
         <source>Press %1 to switch the mouse between game mode and remote desktop mode</source>
         <translation>Prima %1 para alternar o rato entre o modo de jogo e o modo de ambiente de trabalho remoto</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="62"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="65"/>
         <source>Press %1 to type the clipboard text on the host</source>
         <translation>Prima %1 para escrever o texto da área de transferência no host</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="66"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="234"/>
+        <location filename="../streaming/transitiontips.h" line="71"/>
         <source>Gamepad: hold Start to use the gamepad as a mouse</source>
         <translation>Comando: mantenha Start premido para usar o comando como rato</translation>
     </message>
@@ -3756,24 +3755,69 @@ Desempenho: busca por 4 vizinhos + processamento mínimo (~6 ms em iGPU)</transl
         <translation>Falha ao iniciar a transmissão.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="237"/>
+        <location filename="../streaming/transitiontips.h" line="191"/>
         <source>Tip:</source>
         <translation>Dica:</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="211"/>
+        <location filename="../streaming/transitiontips.h" line="49"/>
         <source>Press %1 to disconnect your session</source>
         <translation>Pressione %1 para des-conectar sua sessão</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="52"/>
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="50"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="53"/>
+        <source>Press %1 to end the stream and close VipleStream</source>
+        <translation>Prima %1 para terminar a transmissão e fechar o VipleStream</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="63"/>
+        <source>Press %1 to show or hide the local mouse cursor</source>
+        <translation>Prima %1 para mostrar ou ocultar o cursor do rato local</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="67"/>
+        <source>Press %1 to minimize the stream window</source>
+        <translation>Prima %1 para minimizar a janela da transmissão</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="88"/>
+        <source>Flat-screen stream: hold a menu button and push the thumbstick up or down to change the screen size</source>
+        <translation>Transmissão de ecrã plano: mantenha premido um botão de menu e empurre o manípulo para cima ou para baixo para alterar o tamanho do ecrã</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="90"/>
+        <source>Flat-screen stream: hold a menu button and press the thumbstick to show or hide the shortcut list</source>
+        <translation>Transmissão de ecrã plano: mantenha premido um botão de menu e prima o manípulo para mostrar ou ocultar a lista de atalhos</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="97"/>
+        <source>VR stream: hold menu and press the thumbstick on one hand for one second to show or hide the stream status panel</source>
+        <translation>Transmissão VR: mantenha premidos menu e o manípulo numa mão durante um segundo para mostrar ou ocultar o painel de estado da transmissão</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="64"/>
+        <source>Ctrl+Alt+Shift+C</source>
+        <translation>Ctrl+Alt+Shift+C</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="68"/>
+        <source>Ctrl+Alt+Shift+D</source>
+        <translation>Ctrl+Alt+Shift+D</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="54"/>
+        <source>Ctrl+Alt+Shift+E</source>
+        <translation>Ctrl+Alt+Shift+E</translation>
     </message>
 </context>
 <context>

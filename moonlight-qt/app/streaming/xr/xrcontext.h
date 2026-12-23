@@ -60,6 +60,7 @@
 #include "xrfoveabounds.h"  // §VR-FOVEA-BOUNDS／FOCUS：注視點 quad 什麼時候不疊（header-only，不依賴 OpenXR）
 #include "xrguard.h"       // §VR-LATCH-FLIGHT：runtime 防護的狀態機（header-only，不依賴 OpenXR）
 #include "xrinput.h"
+#include "streaming/transitiontips.h"  // §TIPS：LoadingGate（載入畫面的提示什麼時候收掉）
 #include "xrintro.h"       // §VR-DUAL-INTRO：一卡一眼的過場畫面（header-only，只用 QImage／QPainter）
 #include "xrkbplace.h"     // §VR-KBD-REMEMBER：VR 串流虛擬鍵盤記住的位置（header-only，不依賴 OpenXR）
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Classifier（header-only，不依賴 OpenXR）
@@ -429,6 +430,12 @@ public:
     static constexpr int kToastW = 1280;
     static constexpr int kToastH = 160;
     void showToast(const QString& text, int durationMs);
+    // §TIPS：頭盔載入畫面上的一條操作說明，和 showToast 同一個位置、同一塊貼圖（短暫提示優先，結束後換回這一條）。
+    // setLoadingTip：bringUp 成功後呼叫一次，串流畫面出來之前一直顯示。2D 串流由 frame thread 自己看第一張影像；
+    // PCVR 在遊戲接上之前主機送的是黑幀，由呼叫端在看得到遊戲時呼叫 endLoadingTip。規則見 transitiontips::LoadingGate。
+    // endLoadingTip 任何執行緒可呼叫、可重複呼叫
+    void setLoadingTip(const QString& text);
+    void endLoadingTip();
 
     // §VR-DUAL-INTRO：一卡一眼場次的過場畫面（xrintro.h）。都是任何執行緒可呼叫；不是 PCVR、面板建不起來、或已經在播就不做事。
     // startDualIntro：協商成一卡一眼之後呼叫一次，面板固定在開始那一刻的正前方約 2.2 m。
@@ -656,6 +663,14 @@ private:
     uint32_t m_ToastImageCount = 0;
     VkImage* m_ToastImages = nullptr;
     bool m_ToastUploaded = false;               // frame thread
+    // §TIPS
+    enum : int { kTipOff = 0, kTipWaiting = 1, kTipContentUp = 2 };
+    std::atomic<int> m_TipState{0};
+    QImage m_TipImg;                            // setLoadingTip 設好才把 m_TipState 改成 kTipWaiting，之後不再改；frame thread 讀
+    QString m_TipText;                          // 同上；startDualIntro 把它畫進過場面板
+    transitiontips::LoadingGate m_TipGate;      // frame thread
+    bool m_ToastTexIsTip = false;               // frame thread：提示的 swapchain 現在放的是這一條（不是 showToast 的圖）
+    int m_TipUploadRetries = 0;                 // frame thread
 
     // §VR-DUAL-INTRO
     void introThreadMain();

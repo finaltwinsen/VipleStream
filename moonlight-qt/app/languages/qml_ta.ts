@@ -3650,103 +3650,102 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>இந்தக் கணினியின் இணைய இணைப்பு VipleStream-ஐத் தடுக்கிறது. இந்த நெட்வொர்க்கில் இணைந்திருக்கும்போது இணையம் வழியான ஸ்ட்ரீமிங் வேலை செய்யாமல் போகலாம்.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216"/>
-        <location filename="../gui/StreamSegue.qml" line="217"/>
+        <location filename="../streaming/transitiontips.h" line="75"/>
         <source>VR controller: hold A+X+trigger+grip to end the stream</source>
         <translation>VR கட்டுப்படுத்தி: ஸ்ட்ரீமை முடிக்க A+X+டிரிகர்+கிரிப் ஆகியவற்றை அழுத்திப் பிடிக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="218"/>
+        <location filename="../streaming/transitiontips.h" line="82"/>
         <source>Flat-screen stream: press the left menu button to open or close the virtual keyboard</source>
         <translation>தட்டைத்திரை ஸ்ட்ரீம்: மெய்நிகர் விசைப்பலகையைத் திறக்க அல்லது மூட இடது மெனு பொத்தானை அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="219"/>
+        <location filename="../streaming/transitiontips.h" line="84"/>
         <source>Flat-screen stream: hold the left menu button to bring the screen back in front of you</source>
         <translation>தட்டைத்திரை ஸ்ட்ரீம்: திரையை மீண்டும் உங்கள் முன்னால் கொண்டு வர இடது மெனு பொத்தானை அழுத்திப் பிடிக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="220"/>
+        <location filename="../streaming/transitiontips.h" line="86"/>
         <source>Flat-screen stream: trigger = left click, grip = right click, thumbstick up/down = scroll</source>
         <translation>தட்டைத்திரை ஸ்ட்ரீம்: டிரிகர் = இடது சொடுக்கு, கிரிப் = வலது சொடுக்கு, தம்ப்ஸ்டிக் மேல்/கீழ் = உருட்டு</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="221"/>
+        <location filename="../streaming/transitiontips.h" line="93"/>
         <source>VR stream: hold menu+trigger for one second to open the SteamVR dashboard on the PC</source>
         <translation>VR ஸ்ட்ரீம்: கணினியில் SteamVR டாஷ்போர்டைத் திறக்க மெனு+டிரிகரை ஒரு விநாடி அழுத்திப் பிடிக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="222"/>
+        <location filename="../streaming/transitiontips.h" line="95"/>
         <source>VR stream: hold menu+grip on one hand for one second to open or close the virtual keyboard</source>
         <translation>VR ஸ்ட்ரீம்: மெய்நிகர் விசைப்பலகையைத் திறக்க அல்லது மூட ஒரே கையில் மெனு+கிரிப்பை ஒரு விநாடி அழுத்திப் பிடிக்கவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="223"/>
+        <location filename="../streaming/transitiontips.h" line="77"/>
         <source>Hold both menu buttons for 2 seconds to switch Xbox controller mode (flat-screen and VR streams)</source>
         <translation>Xbox கட்டுப்படுத்தி பயன்முறையை மாற்ற இரு மெனு பொத்தான்களையும் 2 விநாடிகள் அழுத்திப் பிடிக்கவும் (தட்டைத்திரை மற்றும் VR ஸ்ட்ரீம்கள்)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="224"/>
+        <location filename="../streaming/transitiontips.h" line="79"/>
         <source>Hold both thumbsticks down for 1.5 seconds to switch steering wheel mode (in Xbox controller mode)</source>
         <translation>ஸ்டீயரிங் வீல் பயன்முறையை மாற்ற இரு தம்ப்ஸ்டிக்குகளையும் 1.5 விநாடிகள் அழுத்திப் பிடிக்கவும் (Xbox கட்டுப்படுத்தி பயன்முறையில்)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="225"/>
+        <location filename="../streaming/transitiontips.h" line="100"/>
         <source>VR stream: games without VR controller support get an Xbox controller automatically</source>
         <translation>VR ஸ்ட்ரீம்: VR கட்டுப்படுத்தி ஆதரவு இல்லாத விளையாட்டுகளுக்கு Xbox கட்டுப்படுத்தி தானாக வழங்கப்படும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="55"/>
         <source>Press %1 to show or hide the performance overlay</source>
         <translation>செயல்திறன் மேலடுக்கைக் காட்ட அல்லது மறைக்க %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="56"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="57"/>
         <source>Press %1 to switch between windowed and full-screen</source>
         <translation>சாளரம் மற்றும் முழு திரைக்கு இடையே மாற %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="58"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="59"/>
         <source>Press %1 to release or capture the mouse and keyboard</source>
         <translation>சுட்டி மற்றும் விசைப்பலகையை விடுவிக்க அல்லது கைப்பற்ற %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="60"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="61"/>
         <source>Press %1 to switch the mouse between game mode and remote desktop mode</source>
         <translation>சுட்டியை விளையாட்டு பயன்முறைக்கும் தொலை டெஸ்க்டாப் பயன்முறைக்கும் இடையே மாற்ற %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="62"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="65"/>
         <source>Press %1 to type the clipboard text on the host</source>
         <translation>கிளிப்போர்டு உரையைப் புரவலனில் தட்டச்சு செய்ய %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="66"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="234"/>
+        <location filename="../streaming/transitiontips.h" line="71"/>
         <source>Gamepad: hold Start to use the gamepad as a mouse</source>
         <translation>கேம்பேட்: கேம்பேடைச் சுட்டியாகப் பயன்படுத்த Start-ஐ அழுத்திப் பிடிக்கவும்</translation>
     </message>
@@ -3756,24 +3755,69 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>ஸ்ட்ரீமைத் தொடங்க முடியவில்லை.</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="237"/>
+        <location filename="../streaming/transitiontips.h" line="191"/>
         <source>Tip:</source>
         <translation>உதவிக்குறிப்பு:</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="211"/>
+        <location filename="../streaming/transitiontips.h" line="49"/>
         <source>Press %1 to disconnect your session</source>
         <translation>உங்கள் அமர்வை துண்டிக்க %1 ஐ அழுத்தவும்</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="52"/>
         <source>Start+Select+L1+R1</source>
         <translation>தொடக்க+தேர்ந்தெடுக்கவும்+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="50"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="53"/>
+        <source>Press %1 to end the stream and close VipleStream</source>
+        <translation>ஸ்ட்ரீமை முடித்து VipleStream-ஐ மூட %1 ஐ அழுத்தவும்</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="63"/>
+        <source>Press %1 to show or hide the local mouse cursor</source>
+        <translation>உள்ளக சுட்டி குறிப்பானைக் காட்ட அல்லது மறைக்க %1 ஐ அழுத்தவும்</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="67"/>
+        <source>Press %1 to minimize the stream window</source>
+        <translation>ஸ்ட்ரீம் சாளரத்தைச் சிறிதாக்க %1 ஐ அழுத்தவும்</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="88"/>
+        <source>Flat-screen stream: hold a menu button and push the thumbstick up or down to change the screen size</source>
+        <translation>தட்டைத்திரை ஸ்ட்ரீம்: திரை அளவை மாற்ற மெனு பொத்தானை அழுத்திப் பிடித்து தம்ப்ஸ்டிக்கை மேலே அல்லது கீழே தள்ளவும்</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="90"/>
+        <source>Flat-screen stream: hold a menu button and press the thumbstick to show or hide the shortcut list</source>
+        <translation>தட்டைத்திரை ஸ்ட்ரீம்: குறுக்குவழிப் பட்டியலைக் காட்ட அல்லது மறைக்க மெனு பொத்தானை அழுத்திப் பிடித்து தம்ப்ஸ்டிக்கை அழுத்தவும்</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="97"/>
+        <source>VR stream: hold menu and press the thumbstick on one hand for one second to show or hide the stream status panel</source>
+        <translation>VR ஸ்ட்ரீம்: ஸ்ட்ரீம் நிலைப் பலகத்தைக் காட்ட அல்லது மறைக்க ஒரே கையில் மெனுவையும் தம்ப்ஸ்டிக்கையும் ஒரு விநாடி அழுத்திப் பிடிக்கவும்</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="64"/>
+        <source>Ctrl+Alt+Shift+C</source>
+        <translation>Ctrl+Alt+Shift+C</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="68"/>
+        <source>Ctrl+Alt+Shift+D</source>
+        <translation>Ctrl+Alt+Shift+D</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="54"/>
+        <source>Ctrl+Alt+Shift+E</source>
+        <translation>Ctrl+Alt+Shift+E</translation>
     </message>
 </context>
 <context>

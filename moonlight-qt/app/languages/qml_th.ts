@@ -3650,103 +3650,102 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>การเชื่อมต่ออินเทอร์เน็ตของคอมพิวเตอร์นี้กำลังบล็อก VipleStream การสตรีมผ่านอินเทอร์เน็ตอาจใช้งานไม่ได้ขณะเชื่อมต่อกับเครือข่ายนี้</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="216"/>
-        <location filename="../gui/StreamSegue.qml" line="217"/>
+        <location filename="../streaming/transitiontips.h" line="75"/>
         <source>VR controller: hold A+X+trigger+grip to end the stream</source>
         <translation>คอนโทรลเลอร์ VR: กด A+X+ไกปืน+ปุ่มกริปค้างไว้เพื่อจบสตรีม</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="218"/>
+        <location filename="../streaming/transitiontips.h" line="82"/>
         <source>Flat-screen stream: press the left menu button to open or close the virtual keyboard</source>
         <translation>สตรีมแบบจอแบน: กดปุ่มเมนูซ้ายเพื่อเปิดหรือปิดแป้นพิมพ์เสมือน</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="219"/>
+        <location filename="../streaming/transitiontips.h" line="84"/>
         <source>Flat-screen stream: hold the left menu button to bring the screen back in front of you</source>
         <translation>สตรีมแบบจอแบน: กดปุ่มเมนูซ้ายค้างไว้เพื่อดึงหน้าจอกลับมาตรงหน้าคุณ</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="220"/>
+        <location filename="../streaming/transitiontips.h" line="86"/>
         <source>Flat-screen stream: trigger = left click, grip = right click, thumbstick up/down = scroll</source>
         <translation>สตรีมแบบจอแบน: ไกปืน = คลิกซ้าย, ปุ่มกริป = คลิกขวา, อนาล็อกขึ้น/ลง = เลื่อน</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="221"/>
+        <location filename="../streaming/transitiontips.h" line="93"/>
         <source>VR stream: hold menu+trigger for one second to open the SteamVR dashboard on the PC</source>
         <translation>สตรีม VR: กดเมนู+ไกปืนค้างไว้หนึ่งวินาทีเพื่อเปิดแดชบอร์ด SteamVR บนคอมพิวเตอร์</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="222"/>
+        <location filename="../streaming/transitiontips.h" line="95"/>
         <source>VR stream: hold menu+grip on one hand for one second to open or close the virtual keyboard</source>
         <translation>สตรีม VR: กดเมนู+ปุ่มกริปบนมือข้างเดียวค้างไว้หนึ่งวินาทีเพื่อเปิดหรือปิดแป้นพิมพ์เสมือน</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="223"/>
+        <location filename="../streaming/transitiontips.h" line="77"/>
         <source>Hold both menu buttons for 2 seconds to switch Xbox controller mode (flat-screen and VR streams)</source>
         <translation>กดปุ่มเมนูทั้งสองข้างค้างไว้ 2 วินาทีเพื่อสลับโหมดคอนโทรลเลอร์ Xbox (ทั้งสตรีมแบบจอแบนและสตรีม VR)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="224"/>
+        <location filename="../streaming/transitiontips.h" line="79"/>
         <source>Hold both thumbsticks down for 1.5 seconds to switch steering wheel mode (in Xbox controller mode)</source>
         <translation>กดอนาล็อกทั้งสองข้างลงค้างไว้ 1.5 วินาทีเพื่อสลับโหมดพวงมาลัย (ในโหมดคอนโทรลเลอร์ Xbox)</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="225"/>
+        <location filename="../streaming/transitiontips.h" line="100"/>
         <source>VR stream: games without VR controller support get an Xbox controller automatically</source>
         <translation>สตรีม VR: เกมที่ไม่รองรับคอนโทรลเลอร์ VR จะได้รับคอนโทรลเลอร์ Xbox โดยอัตโนมัติ</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="55"/>
         <source>Press %1 to show or hide the performance overlay</source>
         <translation>กด %1 เพื่อแสดงหรือซ่อนโอเวอร์เลย์ประสิทธิภาพ</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="228"/>
+        <location filename="../streaming/transitiontips.h" line="56"/>
         <source>Ctrl+Alt+Shift+S</source>
         <translation>Ctrl+Alt+Shift+S</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="57"/>
         <source>Press %1 to switch between windowed and full-screen</source>
         <translation>กด %1 เพื่อสลับระหว่างโหมดหน้าต่างและเต็มจอ</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="229"/>
+        <location filename="../streaming/transitiontips.h" line="58"/>
         <source>Ctrl+Alt+Shift+X</source>
         <translation>Ctrl+Alt+Shift+X</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="59"/>
         <source>Press %1 to release or capture the mouse and keyboard</source>
         <translation>กด %1 เพื่อปล่อยหรือดักจับเมาส์และแป้นพิมพ์</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="230"/>
+        <location filename="../streaming/transitiontips.h" line="60"/>
         <source>Ctrl+Alt+Shift+Z</source>
         <translation>Ctrl+Alt+Shift+Z</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="61"/>
         <source>Press %1 to switch the mouse between game mode and remote desktop mode</source>
         <translation>กด %1 เพื่อสลับโหมดเมาส์ระหว่างโหมดเกมและโหมด Remote Desktop</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="231"/>
+        <location filename="../streaming/transitiontips.h" line="62"/>
         <source>Ctrl+Alt+Shift+M</source>
         <translation>Ctrl+Alt+Shift+M</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="65"/>
         <source>Press %1 to type the clipboard text on the host</source>
         <translation>กด %1 เพื่อพิมพ์ข้อความในคลิปบอร์ดลงบนโฮสต์</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="232"/>
+        <location filename="../streaming/transitiontips.h" line="66"/>
         <source>Ctrl+Alt+Shift+V</source>
         <translation>Ctrl+Alt+Shift+V</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="234"/>
+        <location filename="../streaming/transitiontips.h" line="71"/>
         <source>Gamepad: hold Start to use the gamepad as a mouse</source>
         <translation>Gamepad: กด Start ค้างไว้เพื่อใช้ Gamepad เป็นเมาส์</translation>
     </message>
@@ -3756,24 +3755,69 @@ Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
         <translation>เริ่มสตรีมไม่สำเร็จ</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="237"/>
+        <location filename="../streaming/transitiontips.h" line="191"/>
         <source>Tip:</source>
         <translation>เคล็ดลับ:</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="211"/>
+        <location filename="../streaming/transitiontips.h" line="49"/>
         <source>Press %1 to disconnect your session</source>
         <translation>กด %1 เพื่อตัดการเชื่อมต่อเซสชัน</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="52"/>
         <source>Start+Select+L1+R1</source>
         <translation>Start+Select+L1+R1</translation>
     </message>
     <message>
-        <location filename="../gui/StreamSegue.qml" line="212"/>
+        <location filename="../streaming/transitiontips.h" line="50"/>
         <source>Ctrl+Alt+Shift+Q</source>
         <translation>Ctrl+Alt+Shift+Q</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="53"/>
+        <source>Press %1 to end the stream and close VipleStream</source>
+        <translation>กด %1 เพื่อจบสตรีมและปิด VipleStream</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="63"/>
+        <source>Press %1 to show or hide the local mouse cursor</source>
+        <translation>กด %1 เพื่อแสดงหรือซ่อนเคอร์เซอร์เมาส์ของเครื่องนี้</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="67"/>
+        <source>Press %1 to minimize the stream window</source>
+        <translation>กด %1 เพื่อย่อหน้าต่างสตรีม</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="88"/>
+        <source>Flat-screen stream: hold a menu button and push the thumbstick up or down to change the screen size</source>
+        <translation>สตรีมแบบจอแบน: กดปุ่มเมนูค้างไว้แล้วดันอนาล็อกขึ้นหรือลงเพื่อเปลี่ยนขนาดหน้าจอ</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="90"/>
+        <source>Flat-screen stream: hold a menu button and press the thumbstick to show or hide the shortcut list</source>
+        <translation>สตรีมแบบจอแบน: กดปุ่มเมนูค้างไว้แล้วกดอนาล็อกเพื่อแสดงหรือซ่อนรายการปุ่มลัด</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="97"/>
+        <source>VR stream: hold menu and press the thumbstick on one hand for one second to show or hide the stream status panel</source>
+        <translation>สตรีม VR: กดเมนูและอนาล็อกบนมือข้างเดียวค้างไว้หนึ่งวินาทีเพื่อแสดงหรือซ่อนแผงสถานะสตรีม</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="64"/>
+        <source>Ctrl+Alt+Shift+C</source>
+        <translation>Ctrl+Alt+Shift+C</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="68"/>
+        <source>Ctrl+Alt+Shift+D</source>
+        <translation>Ctrl+Alt+Shift+D</translation>
+    </message>
+    <message>
+        <location filename="../streaming/transitiontips.h" line="54"/>
+        <source>Ctrl+Alt+Shift+E</source>
+        <translation>Ctrl+Alt+Shift+E</translation>
     </message>
 </context>
 <context>

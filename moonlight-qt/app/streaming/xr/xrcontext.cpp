@@ -448,6 +448,24 @@ void XrContext::showToast(const QString& text, int durationMs)
     m_ToastUntilMs.store(now + (durationMs > 0 ? durationMs : 3000), std::memory_order_release);
 }
 
+void XrContext::setLoadingTip(const QString& text)
+{
+    // 沒有 QGuiApplication 就不畫（同 showToast）
+    if (text.isEmpty() || m_TipState.load(std::memory_order_acquire) != kTipOff || !m_TipImg.isNull() ||
+        qobject_cast<QGuiApplication*>(QCoreApplication::instance()) == nullptr) {
+        return;
+    }
+    m_TipText = text;
+    m_TipImg = renderToastImage(text, kToastW, kToastH, shellImageFormat());
+    m_TipState.store(kTipWaiting, std::memory_order_release);
+}
+
+void XrContext::endLoadingTip()
+{
+    int expected = kTipWaiting;
+    m_TipState.compare_exchange_strong(expected, kTipContentUp, std::memory_order_acq_rel);
+}
+
 // ── §VR-DUAL-INTRO ──────────────────────────────────────────────────────────────────────────────────────────────
 static int64_t introNowMs()
 {
@@ -469,6 +487,10 @@ void XrContext::startDualIntro(const QString& gpuName, int eyeWidth, int eyeHeig
     m_IntroInfo.eyeHeight = eyeHeight;
     m_IntroInfo.hz = hz;
     m_IntroInfo.chinese = chinese;
+    // §TIPS：過場面板就在提示的位置，這一條改畫在面板裡
+    if (m_TipState.exchange(kTipOff, std::memory_order_acq_rel) != kTipOff) {
+        m_IntroInfo.tip = m_TipText;
+    }
     m_IntroStop.store(false, std::memory_order_release);
     m_IntroStartMs.store(introNowMs(), std::memory_order_release);
     // ACTIVE 與退成單卡的通知可能比這裡早到（接回已經在跑的遊戲）：已經記下的時刻不清掉
@@ -4067,9 +4089,31 @@ void XrContext::frameThreadMain()
             const int64_t until = m_ToastUntilMs.load(std::memory_order_acquire);
             const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                       std::chrono::steady_clock::now().time_since_epoch()).count();
-            if (until != 0 && nowMs < until) {
+            const bool toastOn = until != 0 && nowMs < until;
+            // §TIPS：載入中的操作說明。2D 串流有影像就算載入完成
+            if (haveVideo && !m_Options.pcvr) {
+                endLoadingTip();
+            }
+            const int tipState = m_TipState.load(std::memory_order_acquire);
+            const bool tipOn = tipState != kTipOff && m_TipGate.visible(nowMs, tipState == kTipContentUp);
+            if (tipState != kTipOff && !tipOn) {
+                m_TipState.store(kTipOff, std::memory_order_release);
+            }
+            if (toastOn || tipOn) {
                 QImage img;
-                {
+                if (!toastOn) {
+                    if (!m_ToastTexIsTip && m_TipUploadRetries <= 30) {
+                        if (uploadImage(m_ToastSwapchain, m_ToastImages, m_ToastImageCount, m_TipImg)) {
+                            m_ToastTexIsTip = true;
+                            m_ToastUploaded = true;
+                            m_TipUploadRetries = 0;
+                        }
+                        else {
+                            m_TipUploadRetries++;
+                        }
+                    }
+                }
+                else {
                     std::lock_guard<std::mutex> lk(m_ToastMutex);
                     if (m_ToastDirty) {
                         img = m_ToastImg;
@@ -4080,6 +4124,7 @@ void XrContext::frameThreadMain()
                     // §REVIEW-1111（第二輪）：同低電量圖示——上傳失敗就下一格再試，否則這一則提示不會出現
                     if (uploadImage(m_ToastSwapchain, m_ToastImages, m_ToastImageCount, img)) {
                         m_ToastUploaded = true;
+                        m_ToastTexIsTip = false;
                         m_ToastUploadRetries = 0;
                     }
                     else if (++m_ToastUploadRetries <= 30) {
@@ -4090,7 +4135,10 @@ void XrContext::frameThreadMain()
                         m_ToastUploadRetries = 0;
                     }
                 }
-                if (m_ToastUploaded) {
+                if (m_ToastUploaded && m_ToastTexIsTip == !toastOn) {
+                    if (!toastOn) {
+                        m_TipGate.shown(nowMs);
+                    }
                     const float w = 0.62f;
                     toastLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                     toastLayer.space = m_ViewSpace;
@@ -4102,7 +4150,8 @@ void XrContext::frameThreadMain()
                     toastLayer.pose.orientation.w = 1.0f;
                     toastLayer.pose.position = {0.0f, -0.18f, -1.0f};
                     toastLayer.size = {w, w * static_cast<float>(kToastH) / static_cast<float>(kToastW)};
-                    if (m_Options.pcvr) {
+                    // 沒有影像時後面會放一塊不透明的載入 quad，圖層照順序疊：這時提示也要排到最後，不然整條被蓋住
+                    if (m_Options.pcvr && videoLayer) {
                         layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&toastLayer);
                     }
                     else {
@@ -5045,7 +5094,7 @@ void XrContext::frameThreadMain()
                 layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&pointer);
             }
         }
-        // §XR-HUD-ORDER：不是 PCVR 時，提示與低電量圖示疊在最上面
+        // §XR-HUD-ORDER：不是 PCVR 時，提示與低電量圖示疊在最上面（PCVR 還沒有影像時的提示也是，§TIPS）
         if (toastPending && layerCount < 12) {
             layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&toastLayer);
         }

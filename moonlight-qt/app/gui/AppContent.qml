@@ -830,7 +830,7 @@ Page {
     // §VR-SHELL-LAUNCHING（2026-10-22 使用者：點了遊戲完全看不出有沒有按到，要等幾秒啟動畫面出來才知道）：
     // 頭盔 VR 介面裡一按下串流就蓋住整頁，直到子行程的 XR session 接手頭盔（或失敗、取消）。蓋住期間吃掉點擊與滾輪，
     // 不會重複啟動。往返時間太慢的對話框出現時先讓開（對話框自己會說明）。
-    // §VR-EXIT-COMBO：同時提示怎麼結束串流
+    // §TIPS：同時隨機提示一條操作說明（怎麼結束串流的機會加倍）
     Rectangle {
         id: launchingOverlay
         // 掛在 Page 本身（不是 contentItem）底下：連工具列（返回、設定）一起蓋住
@@ -886,8 +886,17 @@ Page {
                 wrapMode: Text.Wrap
                 font.pointSize: 16
                 color: "#C8CBB8"
-                text: qsTr("The headset switches to the stream when it is ready. This can take a few seconds.") + "\n\n" +
-                      qsTr("Tip:") + " " + qsTr("To end the stream, hold A+X+trigger+grip on the VR controller")
+                text: qsTr("The headset switches to the stream when it is ready. This can take a few seconds.")
+            }
+            Label {
+                // §TIPS：每次啟動隨機一條，清單在 streaming/transitiontips.h；接手的串流行程在頭盔裡顯示同一條，看得完
+                visible: text !== ""
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                font.pointSize: 18
+                color: "#C8CBB8"
+                text: VrLauncher.launchTip
             }
             Button {
                 visible: VrLauncher.launchingReconnect

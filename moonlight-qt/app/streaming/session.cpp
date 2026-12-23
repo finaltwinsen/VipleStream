@@ -1,6 +1,7 @@
 #include "session.h"
 #include "startupsummary.h"
 #include "autoreconnect.h"         // §AUTO-RECONNECT
+#include "transitiontips.h"        // §TIPS
 #include "launcherrorpolicy.h"
 #include "frucfpspolicy.h"
 #include "frucsrvtriple.h"  // §FRUC-SRV-3X
@@ -5875,6 +5876,17 @@ bool Session::createXrContext(bool isRebuild, QString* error)
         m_XrContext = nullptr;
         return false;
     }
+    // §TIPS：從頭盔換成這個行程的畫面到串流出現之前（PCVR 可能要幾十秒），載入畫面上顯示一條操作說明。
+    // VR 介面的遮罩挑好的就用同一條，直接開串流的自己挑
+    if (!isRebuild && !NetBench::config().active()) {
+        const unsigned place = xo.pcvr ? transitiontips::kVr : transitiontips::kFlat;
+        const int handed = transitiontips::handoff();
+        const bool same = transitiontips::usable(handed, place);
+        const int tip = same ? handed : transitiontips::pickRandom(place, transitiontips::kNoPad);
+        m_XrContext->setLoadingTip(transitiontips::text(tip));
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TIP] headset loading screen: tip=%d (%s, %s)", tip, xo.pcvr ? "vr" : "flat",
+                    same ? "same as the VR interface" : "picked here");
+    }
     if (!xo.pcvr) {
         xrHelpStart(isRebuild);  // §XR-HOTKEYS：首次與重建都要（重建後要重新套用大小與說明面板）
     }
@@ -6412,6 +6424,11 @@ void Session::vrStatusTick()
     }
     // 「真正的遊戲畫面」＝主機說遊戲接上了、之後又換上了新影像。很舊的主機不送那則狀態：有影像 60 秒之後就當作是
     const bool gameShown = v.hostActive ? frames > v.framesAtActive : (v.firstFrameMs != 0 && now - v.firstFrameMs > 60000);
+#ifdef HAVE_OPENXR
+    if (gameShown && m_XrContext != nullptr) {
+        m_XrContext->endLoadingTip();  // §TIPS：看得到遊戲了（之前是黑幀）
+    }
+#endif
 
     uint32_t changed = 0;
     // 主迴圈沒有事件時約 1 秒醒一次：門檻略小於 1 秒，不會變成兩秒才收一次

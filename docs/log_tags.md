@@ -4940,3 +4940,12 @@ client（Qt `SDL_Log`／Android logcat）：
 - 看車上卡不卡：`[rate]` 往下降而且 `queue` 大＝線路窄；`loss` 大＝線路掉包。只有 `[rtc] closed` 而 `[rate]` 沒動＝UDP 那條斷了，畫面改走 WSS。
 - 游標狀態一直是 `unknown`：Linux 用 KWin、portal 或 wlroots 擷取（看不出來），或 Windows 主機沒接滑鼠、開機後還沒出現過游標。完全沒有 `cursor` 行＝server 比 2.1.188 舊。
 - 閘道那一場的碼率由閘道依瀏覽器的回報決定，所以那一場不會有 `[VIPLE-ABR]` 的升降行；編碼器實際套用的行（`NvEnc`／`AVCodec bitrate updated`）照舊。
+
+#### 頭盔載入畫面上的操作說明（client，2.1.188 起；§TIPS）
+
+```
+[VIPLE-TIP] headset loading screen: tip=<索引> (<vr|flat>, <same as the VR interface|picked here>)
+```
+- 每場在頭盔上建立 XR 場次時一行（重建與網路測試不印）。索引是 `streaming/transitiontips.h` 的 `kTips` 第幾條（0 起算）。
+- `same as the VR interface`＝和 VR 介面「啟動中」遮罩上的是同一條；從 VR 介面啟動卻是 `picked here`，表示索引沒有帶到串流行程。
+- 雙顯卡的場次有過場動畫時，改畫在過場面板的右下角，不是下方的提示框。

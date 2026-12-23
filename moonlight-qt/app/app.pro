@@ -437,6 +437,7 @@ HEADERS += \
     streaming/input/input.h \
     streaming/session.h \
     streaming/autoreconnect.h \
+    streaming/transitiontips.h \
     streaming/sessionreconnector.h \
     streaming/wifiscanblock.h \
     streaming/framehotspot.h \
