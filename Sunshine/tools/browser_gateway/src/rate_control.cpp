@@ -234,7 +234,8 @@ namespace gw {
   }
 
   int rate_controller_t::worth_keeping() const {
-    return static_cast<int>(std::min(learned ? std::max(current, remembered) : remembered, limit) + 0.5);
+    // 固定碼率沒有學到東西。不用這一場的上限去夾：換成比較低的解析度看一會兒，線路並沒有變差
+    return adaptive ? static_cast<int>((learned ? std::max(current, remembered) : remembered) + 0.5) : 0;
   }
 
   void rate_controller_t::on_transport_change(uint64_t now) {
@@ -593,6 +594,7 @@ namespace gw {
 
   void direct_memory_t::on_leave(uint64_t now, int kbps) {
     seen_at = now;
+    entered = false;  // 之後在入口降的不算：多半是入口自己比較窄
     if (now - unsettled_at < settled_ms) {
       value = 0;
     } else if (kbps > 0) {

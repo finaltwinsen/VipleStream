@@ -540,6 +540,13 @@ int main() {
     r.recall(30000);
     r.on_feedback({100, 10, 0});
     CHECK(r.current_kbps() == 8000);
+    CHECK(r.worth_keeping() == 0);  // 也沒有學到東西
+    r.start(8000, true, 0);  // 上限比記得的低（換了解析度）：記得的不可以被改低
+    r.recall(30000);
+    for (t = 200; t <= 6000; t += 200) {
+      r.on_feedback({t, 10, 0});
+    }
+    CHECK(r.current_kbps() == 8000 && r.worth_keeping() == 30000);
   }
   {  // 直連的記憶
     direct_memory_t m;
@@ -563,8 +570,8 @@ int main() {
     m.on_enter(110000);
     m.on_leave(120000, 15000);
     CHECK(m.kbps() == 15000);
-    m.on_lowered(130000);  // 退回入口之後降的也算：網路變差了
-    CHECK(m.kbps() == 0);
+    m.on_lowered(130000);  // 退回入口之後降的不算：入口自己比較窄
+    CHECK(m.kbps() == 15000);
     m.on_enter(140000);
     m.on_leave(150000, 12000);
     m.attach(151000, "a", "net2", 20000);  // 換了網路

@@ -246,7 +246,7 @@ namespace gw {
     void recall(int from_kbps);
     /**
      * 值得記到下次的碼率；0＝沒有。降過或調升過才算知道這條線路的能力；一直沒有動靜的話維持原本記得的，
-     * 不然整場畫面都不動時，會把起點（記得的 85%）記回去，一場比一場低
+     * 不然整場畫面都不動時，會把起點（記得的 85%）記回去，一場比一場低。固定碼率一律是 0
      */
     int worth_keeping() const;
     /// host 回報實際套用的碼率與它允許的上限；applied_kbps 是負數＝這次的要求沒有成功
@@ -332,8 +332,8 @@ namespace gw {
    * @brief §REVIEW-1224 P10-6：直連撐得住多少，接上直連時從哪裡走回去（交給 rate_controller_t::recall）。
    *
    * 直連在一場裡會斷線再接上好幾次，頁面重新連上時帶來的又是開場那個舊數字。所以頁面記的只在還沒有自己的經驗時用；
-   * 直連降過碼或斷過，就只信實際撐住一陣子的值；換了網路則全部忘掉。改走入口之後才降的也算：兩條共用兩端的網路。直連還沒接上之前
-   * 在入口降的不算：多半是入口自己比較窄，算進來的話，入口窄的人每一場都記不住。
+   * 直連降過碼或斷過，就只信實際撐住一陣子的值；換了網路則全部忘掉。走入口時降的不算（接上之前、斷線退回之後都是）：
+   * 多半是入口自己比較窄，算進來的話，入口窄的人每次斷線都要從頭爬。真的變窄時，接上之後會塞一次就作廢。
    * 回傳 0＝不知道，照一般的步伐慢慢爬。
    */
   class direct_memory_t {
@@ -347,7 +347,7 @@ namespace gw {
     void seen(uint64_t now);
     void on_enter(uint64_t now);  ///< 影像改走直連
     void on_leave(uint64_t now, int kbps);  ///< 離開直連；kbps＝那時的 worth_keeping()
-    void on_lowered(uint64_t now);  ///< 碼率被降了，不管走哪條路
+    void on_lowered(uint64_t now);  ///< 碼率被降了，不管走哪條路；走直連時的才算
 
     int kbps() const {
       return value;
@@ -358,7 +358,7 @@ namespace gw {
     std::string network;
     int value {};
     bool own {};  ///< value 是這段時間自己量到的
-    bool entered {};  ///< 這次接上之後走過直連
+    bool entered {};  ///< 現在走直連
     uint64_t seen_at {};
     uint64_t unsettled_at {};  ///< 最後一次降碼或接上直連
   };

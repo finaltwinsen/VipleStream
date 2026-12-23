@@ -2,7 +2,7 @@
  * @file input_queue.h
  * @brief §REVIEW-1223 R2 M2／L4：主機那邊一時收不下的輸入先排在這裡：文字照它消化的速度慢慢送、放開一定送到，其他輸入不必等文字。
  *
- * moonlight-common-c 的佇列只有 150 筆，滿了就直接丟；文字每一段又要先等 50 毫秒才處理。一次把很多行塞進去的話，後面的字、
+ * moonlight-common-c 的佇列只有 150 筆，滿了就直接丟；2.1.196 以前文字每一段還要先等 50 毫秒才處理。一次把很多行塞進去的話，後面的字、
  * 換行的「放開」、同時按的其他鍵都會不見。只處理順序與時間，不碰 common-c 也不加鎖，單元測試才跑得到。
  */
 #pragma once
@@ -52,7 +52,7 @@ namespace gw {
 
   class input_queue_t {
   public:
-    static constexpr uint64_t text_every_ms = 80;  ///< 比 common-c 處理一段文字的 50 毫秒長，它的佇列才不會越積越多
+    static constexpr uint64_t text_every_ms = 80;  ///< 主機一個字一個字打，一次塞太多段會漏；它的佇列也才不會越積越多
     static constexpr size_t text_bytes_per_ms = 8;  ///< 字是一個一個送的，長的一段再多等一下
     static constexpr uint64_t enter_every_ms = 10;  ///< 空行
     static constexpr size_t max_events = 4096;  ///< 主機很久沒有消化：之後只留放開

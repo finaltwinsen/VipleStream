@@ -146,7 +146,7 @@ export class Session {
     this.told++;
     this.toldDirect = direct ? this.toldDirect + 1 : 0;
     if (!kbps) return;
-    if (this.told >= 30 && this.told % 10 === 0) rememberRate(Math.min(kbps, this.entry)); // 直連的數字不能拿來當經過入口時的起點
+    if (!direct && this.told >= 30 && this.told % 10 === 0) rememberRate(Math.min(kbps, this.entry)); // 直連的數字不寫進入口那一份
     if (this.toldDirect >= 30 && this.toldDirect % 10 === 0) rememberRate(kbps, true);
   }
 

@@ -383,9 +383,9 @@ await test('入口與直連的碼率分開記；剛換過去的前半分鐘不�
   stats(20, { rate: 5000, keep: 5000, via: 'ws' });
   assert.deepEqual([lastRate(), lastRate(true)], [5000, 0]);
   stats(29, { rate: 14000, keep: 14000, via: 'rtc' });
-  assert.deepEqual([lastRate(), lastRate(true)], [6000, 0]);
+  assert.deepEqual([lastRate(), lastRate(true)], [5000, 0]);
   stats(1, { rate: 14000, keep: 14000, via: 'rtc' });
-  assert.deepEqual([lastRate(), lastRate(true)], [6000, 14000]);
+  assert.deepEqual([lastRate(), lastRate(true)], [5000, 14000]);
   stats(20, { rate: 4000, keep: 4000, via: 'ws' });
   assert.deepEqual([lastRate(), lastRate(true)], [4000, 14000]);
   stats(10, { rate: 4500, via: 'ws' }); // 舊的閘道
