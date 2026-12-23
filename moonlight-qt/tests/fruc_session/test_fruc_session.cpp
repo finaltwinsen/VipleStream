@@ -569,6 +569,29 @@ void testResuming()
         const Output o = s.frame();
         CHECK(o.changed && o.interpolate && o.hostRatio == 2 && s.m.state() == State::Running);
     }
+    { // 1/2 → 1/3：主機還在送 1/2 時（間隔是新的 0.67）不開始
+        Sim s(3);
+        resuming(s);
+        s.in.gotVector = true;
+        s.in.realGapMs = 1000.0 / 60.0;
+        s.frames(30);
+        CHECK(s.m.state() == State::Resuming);
+        s.in.realGapMs = 1000.0 / 40.0;
+        s.frames(3);
+        CHECK(s.m.state() == State::Running);
+    }
+    { // 等向量等到停補之後按快速鍵重試：時限從零算起
+        Sim s;
+        s.in.gotVector = false;
+        s.frames(130);
+        CHECK(s.m.state() == State::StoppedFull && s.m.reason() == Reason::NoVectors);
+        s.pause(true);
+        s.frame();
+        s.pause(false);
+        s.frame();
+        s.frames(60);
+        CHECK(s.m.state() == State::Resuming);
+    }
     { // 舊主機改回半幀之前也附向量：間隔還是完整幀率的，不開始
         Sim s;
         resuming(s);

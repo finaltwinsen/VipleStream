@@ -111,7 +111,7 @@ constexpr int64_t kWaitMaxMs = 2500;     //   或滿這麼久（張數很少時�
 constexpr int64_t kMaxStepMs = 500;      // 兩次 step() 之間最多算這麼久
 constexpr int kBadWindows = 2;           // 連續幾個壞窗才停
 constexpr int kResumeFrames = 3;         // 恢復：連續幾張合格才開始補
-constexpr double kResumeGapFrac = 0.6;   // 恢復：間隔至少是新幀率的幾成（2 倍時舊的是 0.5，3 倍是 0.33）
+constexpr double kResumeGapFrac = 0.75;  // 恢復：間隔至少是新幀率的幾成（完整→1/2 時舊的是 0.5，完整→1/3 是 0.33，1/2→1/3 是 0.67）
 
 struct Input {
     int64_t nowMs = 0;
@@ -399,7 +399,8 @@ private:
 // 一個 10 秒窗量到的東西
 struct WindowFacts {
     int shown = 0;            // 畫出來的真實畫面張數
-    int received = 0;         // 收到的張數
+    int received = 0;         // 解碼器取走的張數
+    int arrived = 0;          // 網路端到達的張數。解碼吃不下時會比 received 多：來不及取的還堆在佇列裡
     int withVectors = 0;      // 其中帶向量的
     int interpolated = 0;     // 補過的張數（用向量或退回平均）
     bool sourceSlow = false;  // 收到的本來就慢（內容、主機或網路），不是本機
@@ -410,16 +411,18 @@ struct WindowFacts {
 };
 
 // 這一窗超標的原因；目前狀態用不到的判斷不做。
-// 直接顯示時還要「畫出來的不到收到的九成」才算跟不上：螢幕更新率不是幀率的整數倍時（120 fps 在 144 Hz 上），每幾張就有
-// 一張多等一格，間隔的 p95 是目標的 1.67 倍，但一張都沒有少。補幀中不加這個條件，跟以前一樣。
+// 直接顯示時看「畫出來的不到到達的九成」，不看間隔：螢幕更新率不是幀率的整數倍時（120 fps 在 144 Hz 上），每幾張就有
+// 一張多等一格，間隔的 p95 是目標的 1.67 倍，但一張都沒有少；反過來，解碼吃不下時間隔只長一兩成，佇列卻一直堆。
+// 補幀中看間隔，跟以前一樣。
 inline Reason judgeWindow(State state, const WindowFacts& w)
 {
     const bool direct = state == State::Observing || state == State::StoppedFull;
     if (state != State::Running && !direct) {
         return Reason::NoReason;
     }
-    if (w.shown >= 30 && w.gapP95Ms > w.expectedGapMs * 1.5 && !w.sourceSlow &&
-            (!direct || w.shown * 10 < w.received * 9)) {
+    const int arrived = w.arrived > w.received ? w.arrived : w.received;
+    if (w.shown >= 30 && !w.sourceSlow &&
+            (direct ? w.shown * 10 < arrived * 9 : w.gapP95Ms > w.expectedGapMs * 1.5)) {
         return Reason::RenderSlow;
     }
     if (direct) {

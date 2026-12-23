@@ -5,6 +5,7 @@
 #include <SDL.h>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -64,6 +65,13 @@ struct Stream {
     bool paused = false;
     int playRatio = 0;
     bool resourcesOk = true;
+    double decodeFps = 0;   // 解碼執行緒最多吃得下多少；0＝都來得及。來不及的留在佇列（上限照 common-c 的 240）
+    int burst = 1;          // 幾張一起到
+    int overflows = 0;
+    struct Queued { uint32_t frame; uint64_t arrivedMs; bool vectors, hostOff; double gap; };
+    std::deque<Queued> queue;
+    double nextDecode = 0;
+    uint64_t lastDecodeMs = 0;
     std::vector<int> requests;
     std::vector<Reason> notices;
     FlatMv::FrameDecision last;
@@ -81,6 +89,7 @@ struct Stream {
         FlatMv::FrameFacts facts;
         while (g_FakeMs < end) {
             g_FakeMs++;
+            decode(facts, credit);
             if ((double)g_FakeMs < next) {
                 continue;
             }
@@ -89,10 +98,31 @@ struct Stream {
                 nextFps = 0;
             }
             const double gap = 1000.0 / hostFps;
-            next += gap;
+            next += gap * burst;
             const bool suspended = hostFps * 4 >= openFps * 7;  // 新主機：完整幀率時停算、也不送「已停用」
-            std::vector<uint8_t> au = makeAu(!suspended && !hostOff, !suspended && hostOff);
-            const int len = FlatMv::stripAccessUnit(au.data(), (int)au.size(), frame, frame, g_FakeMs * 1000ull);
+            for (int i = 0; i < burst; i++) {
+                queue.push_back({frame++, g_FakeMs, !suspended && !hostOff, !suspended && hostOff, gap});
+            }
+            if (queue.size() > 240) {
+                queue.clear();
+                overflows++;
+            }
+        }
+    }
+    // 解碼執行緒：取得出來的那幾張
+    void decode(FlatMv::FrameFacts& facts, double& credit)
+    {
+        while (!queue.empty() && (decodeFps <= 0 || (double)g_FakeMs >= nextDecode)) {
+            const Queued q = queue.front();
+            queue.pop_front();
+            double gap = q.gap;
+            if (decodeFps > 0) {
+                nextDecode = std::max(nextDecode, (double)g_FakeMs - 1) + 1000.0 / decodeFps;
+                gap = lastDecodeMs > 0 ? (double)(g_FakeMs - lastDecodeMs) : 0;
+            }
+            lastDecodeMs = g_FakeMs;
+            std::vector<uint8_t> au = makeAu(q.vectors, q.hostOff);
+            const int len = FlatMv::stripAccessUnit(au.data(), (int)au.size(), q.frame, q.frame, q.arrivedMs * 1000ull);
             CHECK(len == (int)sizeof(kSlice));
             credit += shownFrac;
             if (credit >= 1) {
@@ -104,13 +134,12 @@ struct Stream {
                 facts.resourcesOk = resourcesOk;
                 apply(FlatMv::evaluateFrame(facts));
                 FlatMv::Field f;
-                facts.gotVector = FlatMv::take((int64_t)frame, f) &&
+                facts.gotVector = FlatMv::take((int64_t)q.frame, f) &&
                                   !(f.flags & (flat_mv_wire::k_flag_host_off | flat_mv_wire::k_flag_reset));
                 if (last.interpolate) {
                     facts.gotVector ? FlatMv::stats().used++ : FlatMv::stats().fallbackBlend++;
                 }
             }
-            frame++;
         }
     }
     void apply(const FlatMv::FrameDecision& d)
@@ -208,6 +237,33 @@ void testRenderSlow()
         s.run(45);
         CHECK(FlatMv::interpolationState() == State::StoppedHalf && s.requests.size() == 2);
     }
+    for (const double fps : {70.0, 85.0, 95.0}) {
+        // 解碼吃不下完整幀率：收到的變少是本機造成的，不能當成主機送得慢。不退回半幀的話佇列會一直堆、一直清
+        Stream s(120, 60);
+        s.decodeFps = fps;
+        s.run(3);
+        s.hostOff = true;
+        s.run(25);
+        CHECK(FlatMv::interpolationState() == State::StoppedHalf && (s.requests == std::vector<int>{120, 60}));
+        CHECK(countLog("frames arrive slower") == 0);
+        s.overflows = 0;
+        s.run(60);
+        CHECK(s.overflows == 0 && s.queue.size() < 5 && s.requests.size() == 2);
+    }
+    for (const int variant : {0, 1}) {
+        // 解碼跟得上：兩張一起到，或內容本來就只有八成幀率又兩張一起到，都留在完整幀率
+        Stream s(120, 60);
+        s.decodeFps = 1000;
+        s.run(3);
+        s.hostOff = true;
+        s.run(1);
+        s.burst = 2;
+        if (variant == 1) {
+            s.hostFps = 96;
+        }
+        s.run(60);
+        CHECK(FlatMv::interpolationState() == State::StoppedFull && s.requests.size() == 1);
+    }
     { // 停補後 120 fps 在 144 Hz 上：間隔的 p95 超過 1.5 倍，但沒有少畫，不退回半幀
         Stream s(120, 60);
         s.run(1);
@@ -251,6 +307,16 @@ void testTriple()
     s.run(1);
     CHECK((s.requests == std::vector<int>{60, 120, 60}));
     FlatMv::setGpuLimited(false);
+
+    // 三倍降成兩倍：狀態沒變、只換幀率，10 秒窗也要從頭算
+    Stream t(120, 40);
+    t.playRatio = 3;
+    t.run(8);
+    t.playRatio = 2;
+    t.run(9);
+    CHECK(countLog("client 10s:") == 0);
+    t.run(2);
+    CHECK(countLog("client 10s:") == 1);
 }
 
 void testStopAtInit()

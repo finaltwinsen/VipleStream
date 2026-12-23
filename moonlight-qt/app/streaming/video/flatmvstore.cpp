@@ -780,7 +780,7 @@ void maybeLog()
     // 收到的就已經慢：間隔 p95 超過目標 1.5 倍（和出幀判斷同一個門檻）或幀率不到目標 80%
     const bool sourceSlow = (arrN >= 30 && arrP95 > g_ExpectedGapMs * 1.5) ||
                             (targetFps > 0.0 && rxFps < targetFps * 0.80);
-    if (g_Expected.load() && sourceSlow != g_SourceSlowLogged) {
+    if (g_Expected.load() && !g_SessionDriven.load(std::memory_order_relaxed) && sourceSlow != g_SourceSlowLogged) {
         g_SourceSlowLogged = sourceSlow;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     sourceSlow
@@ -791,12 +791,34 @@ void maybeLog()
     if (g_SessionDriven.load(std::memory_order_relaxed)) {
         // §FRUC-SESSION：這裡只判斷這一窗哪裡超標，停不停由狀態機決定（evaluateFrame）
         const FrucSession::State state = interpolationState();
+        // 收到的張數是解碼執行緒取走時才數的，解碼吃不下時會跟著變少，看起來像主機送得慢。用到達的間隔換算真正到達幾張；
+        // 去掉最大的 5%（斷一下、換幀率的那一段），不用中位數（兩張一起到時會錯）
+        double arrSum = 0.0;
+        int arrKept = 0;
+        for (int i = 0; i < arrN; i++) {
+            if (arrRing[i] <= arrP95) {
+                arrSum += arrRing[i];
+                arrKept++;
+            }
+        }
+        const double arrMean = arrKept > 0 ? arrSum / arrKept : 0.0;
+        const bool haveArr = arrN >= 30 && arrMean > 0.0;
+        const bool arrivalSlow = haveArr ? arrP95 > g_ExpectedGapMs * 1.5 || arrMean > g_ExpectedGapMs * 1.25 : sourceSlow;
+        if (arrivalSlow != g_SourceSlowLogged) {
+            g_SourceSlowLogged = arrivalSlow;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC-SRV] frames arrive %s (p95 %.1f ms, mean %.1f ms, target %.1f ms, decoder took %.1f fps, state=%s)",
+                        arrivalSlow ? "slower than the target" : "on time again", arrP95, arrMean, g_ExpectedGapMs, rxFps,
+                        FrucSession::stateCode(state));
+        }
         FrucSession::WindowFacts w;
         w.shown = (int)g_WinShown;
         w.received = (int)(dWith + dWithout);
+        // 窗拖得比 12 秒長＝中間沒有畫面，不能拿間隔去換算
+        w.arrived = haveArr && secs < 12.0 ? std::max(w.received, (int)(secs * 1000.0 / arrMean)) : w.received;
         w.withVectors = (int)dWith;
         w.interpolated = (int)(dUsed + dBlend);
-        w.sourceSlow = sourceSlow;
+        w.sourceSlow = arrivalSlow;
         w.gapP95Ms = gapP95;
         w.expectedGapMs = g_ExpectedGapMs;
         w.warpP95Ms = warpP95;
@@ -806,8 +828,8 @@ void maybeLog()
         g_WinShown = 0;
         if (g_WindowBad != FrucSession::Reason::NoReason) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC-SRV] 10s window over the limit (reason=%s, state=%s): shown=%d/%d gap_p95=%.1f expected_ms=%.1f arrival_p95=%.1f warp_p95=%.2f vectors=%d",
-                        FrucSession::reasonCode(g_WindowBad), FrucSession::stateCode(state), w.shown, w.received,
+                        "[VIPLE-FRUC-SRV] 10s window over the limit (reason=%s, state=%s): shown=%d/%d arrived=%d gap_p95=%.1f expected_ms=%.1f arrival_p95=%.1f warp_p95=%.2f vectors=%d",
+                        FrucSession::reasonCode(g_WindowBad), FrucSession::stateCode(state), w.shown, w.received, w.arrived,
                         gapP95, g_ExpectedGapMs, arrP95, warpP95, w.withVectors);
         }
     }
