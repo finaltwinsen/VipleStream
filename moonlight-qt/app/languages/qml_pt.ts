@@ -1308,6 +1308,36 @@ Se demorar mais, verifique o host — o Steam Guard pode estar a pedir a autenti
         <translation>Emparelhar novamente</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 tem uma versão mais antiga do VipleStream Server (%2). Atualize o anfitrião para usar as novas funcionalidades.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>%1 está a executar uma versão do VipleStream Server mais antiga do que esta aplicação.
+
+Anfitrião: %2
+Esta aplicação: %3
+
+A transmissão continua a funcionar, mas as novas funcionalidades exigem a atualização do anfitrião. No anfitrião, abra o menu do ícone do VipleStream na área de notificação e escolha &quot;Check for updates...&quot;, ou transfira a versão mais recente a partir de %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Atualize o anfitrião para novas funções</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Como atualizar o anfitrião</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 está offline. Pode ter entrado em suspensão.</translation>

@@ -1308,6 +1308,36 @@ Hvis det tar lenger tid, sjekk verten — Steam Guard 2FA kan be om bekreftelse.
         <translation>Par på nytt</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 kjører en eldre versjon av VipleStream Server (%2). Oppdater verten for å bruke nye funksjoner.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>VipleStream Server på %1 er eldre enn denne appen.
+
+Vert: %2
+Denne appen: %3
+
+Strømming fungerer fortsatt, men nye funksjoner krever at verten oppdateres. Åpne menyen til VipleStream-ikonet i systemstatusfeltet på verten og velg «Check for updates...», eller last ned den nyeste versjonen fra %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Oppdater verten for å bruke nye funksjoner</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Slik oppdaterer du verten</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 er frakoblet. Den kan ha gått i hvilemodus.</translation>

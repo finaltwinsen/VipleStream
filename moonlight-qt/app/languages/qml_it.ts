@@ -1308,6 +1308,36 @@ Se si blocca più a lungo, controlla l&apos;host: Steam Guard potrebbe richieder
         <translation>Accoppia di nuovo</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 esegue una versione meno recente di VipleStream Server (%2). Aggiorna l&apos;host per usare le nuove funzioni.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>%1 esegue una versione di VipleStream Server meno recente di questa app.
+
+Host: %2
+Questa app: %3
+
+Lo streaming continua a funzionare, ma per le nuove funzioni è necessario aggiornare l&apos;host. Sull&apos;host, apri il menu dell&apos;icona di VipleStream nell&apos;area di notifica e scegli &quot;Check for updates...&quot;, oppure scarica l&apos;ultima versione da %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Aggiorna l&apos;host per usare le nuove funzioni</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Come aggiornare l&apos;host</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 è offline. Potrebbe essere andato in sospensione.</translation>

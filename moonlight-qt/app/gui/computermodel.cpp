@@ -1,8 +1,10 @@
 #include "computermodel.h"
+#include "backend/hostoutdated.h"
 #include "backend/vrlauncher.h"  // §FRAME-HOTSPOT-EARLY
 
 #include <algorithm>
 
+#include <QCoreApplication>
 #include <QDebug>
 #include <QHash>
 #include <QHostAddress>
@@ -63,6 +65,14 @@ bool ComputerModel::isThisMachine(const NvComputer* computer)
         }
     }
     return false;
+}
+
+// §HOST-OUTDATED：呼叫端要拿著 computer->lock。版號、在線狀態變動時 NvComputer::update() 會回報有變更，
+// 整列跟著 dataChanged，不必另外通知
+static bool isHostOutdated(const NvComputer* computer)
+{
+    return HostOutdated::isOutdated(computer->isVipleStreamPeer, computer->state == NvComputer::CS_ONLINE,
+                                    computer->vipleStreamVersion, QCoreApplication::applicationVersion());
 }
 
 int ComputerModel::managerIndex(int computerIndex) const
@@ -139,6 +149,8 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
         return computer->uuid;
     case CertMismatchRole:
         return computer->certMismatch;
+    case HostOutdatedRole:
+        return isHostOutdated(computer);
     case DetailsRole: {
         QString state, pairState;
 
@@ -252,6 +264,7 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
     // §REVIEW-1104：註冊 uuid role 名稱供 PcView.qml 讀取 model.uuid
     names[UuidRole] = "uuid";
     names[CertMismatchRole] = "certMismatch";
+    names[HostOutdatedRole] = "hostOutdated";
 
     return names;
 }
@@ -569,6 +582,32 @@ void ComputerModel::handleComputerStateChanged(NvComputer* computer)
             emit dataChanged(createIndex(index, 0), createIndex(index, 0));
         }
     }
+
+    logIfOutdated(computer);
+}
+
+void ComputerModel::logIfOutdated(NvComputer* computer)
+{
+    if (!m_Computers.contains(computer)) {  // §UI-HIDE-SELF：被濾掉的（這台電腦自己）不算
+        return;
+    }
+    QString uuid;
+    QString server;
+    {
+        QReadLocker lock(&computer->lock);
+        if (!isHostOutdated(computer)) {
+            return;
+        }
+        uuid = computer->uuid;
+        server = HostOutdated::displayVersion(computer->vipleStreamVersion);
+    }
+    if (m_OutdatedLogged.contains(uuid)) {
+        return;
+    }
+    m_OutdatedLogged.insert(uuid);
+    // log 可能被匿名上傳：不寫主機名稱與位址
+    qInfo().noquote().nospace() << "[VIPLE-HOST-OUTDATED] server=" << server
+                                << " client=" << QCoreApplication::applicationVersion();
 }
 
 void ComputerModel::applyStructuralChange(const QVector<NvComputer*>& newList)
@@ -636,6 +675,8 @@ QVariantMap ComputerModel::hostState(QString uuid) const
     m[QStringLiteral("serverSupported")] = computer->isSupportedServerVersion;
     m[QStringLiteral("directLaunchDesktop")] = computer->directLaunchDesktop;
     m[QStringLiteral("appListCount")] = computer->appList.count();
+    m[QStringLiteral("outdated")] = isHostOutdated(computer);
+    m[QStringLiteral("versionText")] = HostOutdated::displayVersion(computer->vipleStreamVersion);
     return m;
 }
 

@@ -1308,6 +1308,36 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>Σύζευξη ξανά</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>Στο %1 εκτελείται παλαιότερο VipleStream Server (%2). Ενημερώστε τον κεντρικό υπολογιστή για νέες λειτουργίες.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>Το VipleStream Server στο %1 είναι παλαιότερο από αυτήν την εφαρμογή.
+
+Κεντρικός υπολογιστής: %2
+Αυτή η εφαρμογή: %3
+
+Η ροή εξακολουθεί να λειτουργεί, αλλά για τις νέες λειτουργίες πρέπει να ενημερωθεί ο κεντρικός υπολογιστής. Στον κεντρικό υπολογιστή, ανοίξτε το μενού του εικονιδίου VipleStream στην περιοχή ειδοποιήσεων και επιλέξτε «Check for updates...» ή κατεβάστε την τελευταία έκδοση από το %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Ενημέρωση υπολογιστή για νέες λειτουργίες</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Οδηγίες ενημέρωσης</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>Το %1 είναι εκτός σύνδεσης. Ίσως έχει μπει σε αναστολή λειτουργίας.</translation>

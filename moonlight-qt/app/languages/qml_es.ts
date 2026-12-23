@@ -1308,6 +1308,36 @@ Si tarda más, revise el host: puede que Steam Guard esté pidiendo la verificac
         <translation>Emparejar de nuevo</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 ejecuta una versión anterior de VipleStream Server (%2). Para usar las nuevas funciones hay que actualizar el host.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>%1 ejecuta una versión de VipleStream Server más antigua que esta aplicación.
+
+Host: %2
+Esta aplicación: %3
+
+La transmisión sigue funcionando, pero para usar las nuevas funciones hay que actualizar el host. Para ello, basta con abrir en el host el menú del icono de VipleStream en el área de notificación y elegir «Check for updates...», o descargar la última versión desde %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Actualizar el host para nuevas funciones</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Cómo actualizar el host</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 está desconectado. Es posible que haya entrado en suspensión.</translation>

@@ -1308,6 +1308,36 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
         <translation>Seo uuesti</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>Hostis %1 töötab vanem VipleStream Server (%2). Uute funktsioonide kasutamiseks uuendage hosti.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>Hostis %1 töötav VipleStream Server on vanem kui see rakendus.
+
+Host: %2
+See rakendus: %3
+
+Voogesitus töötab endiselt, kuid uute funktsioonide kasutamiseks tuleb host uuendada. Avage hostis teavitusalal oleva VipleStreami ikooni menüü ja valige „Check for updates...“ või laadige uusim versioon alla aadressilt %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Uute funktsioonide jaoks uuendage hosti</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Kuidas hosti uuendada</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 on võrgust väljas. See võis minna unerežiimi.</translation>

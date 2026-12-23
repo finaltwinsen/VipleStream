@@ -1308,6 +1308,36 @@ Se ĝi haltas pli longe, kontrolu la gastiganton — eble Steam Guard petas dufa
         <translation>Parigi denove</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 rulas pli malnovan version de VipleStream Server (%2). Ĝisdatigu la gastiganton por uzi novajn funkciojn.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>VipleStream Server ĉe %1 estas pli malnova ol ĉi tiu programo.
+
+Gastiganto: %2
+Ĉi tiu programo: %3
+
+Fluado plu funkcias, sed novaj funkcioj postulas ĝisdatigon de la gastiganto. Ĉe la gastiganto, malfermu la menuon de la piktogramo de VipleStream en la sciiga areo kaj elektu „Check for updates...“, aŭ elŝutu la plej novan version de %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Ĝisdatigu la gastiganton por novaj funkcioj</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Kiel ĝisdatigi gastiganton</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 estas malreta. Eble ĝi ekdormis.</translation>

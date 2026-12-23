@@ -1308,6 +1308,36 @@ Pokud to trvá déle, zkontrolujte hostitele — může se ptát Steam Guard 2FA
         <translation>Spárovat znovu</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>Na %1 běží starší VipleStream Server (%2). Pro nové funkce aktualizujte hostitele.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>VipleStream Server na %1 je starší než tato aplikace.
+
+Hostitel: %2
+Tato aplikace: %3
+
+Streamování funguje dál, ale nové funkce vyžadují aktualizaci hostitele. Na hostiteli otevřete menu ikony VipleStream v oznamovací oblasti a zvolte „Check for updates...“, nebo stáhněte nejnovější verzi z %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Pro nové funkce aktualizujte hostitele</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Jak aktualizovat hostitele</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 je offline. Možná přešel do režimu spánku.</translation>

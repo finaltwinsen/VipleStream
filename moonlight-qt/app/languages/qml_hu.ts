@@ -1308,6 +1308,36 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
         <translation>Párosítás újra</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>A(z) %1 gépen régebbi VipleStream Server fut (%2). Az új funkciók használatához frissítsd a gazdagépet.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>A(z) %1 gépen futó VipleStream Server régebbi ennél az alkalmazásnál.
+
+Gazdagép: %2
+Ez az alkalmazás: %3
+
+A streamelés továbbra is működik, de az új funkciókhoz frissíteni kell a gazdagépet. A gazdagépen nyisd meg a VipleStream ikon menüjét az értesítési területen, és válaszd a „Check for updates...” lehetőséget, vagy töltsd le a legújabb verziót innen: %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Frissítsd a gazdagépet az új funkciókhoz</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Így frissítsd a gazdagépet</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>A(z) %1 offline. Lehet, hogy alvó állapotba került.</translation>

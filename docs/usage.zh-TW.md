@@ -24,6 +24,13 @@
 
 `Ctrl+Alt+Shift+S` 顯示或隱藏效能資訊（Android 從 2.1.139 起）。
 
+## 主機比 App 舊的時候
+
+2.1.196 起，主機的 VipleStream Server 比這個 App 舊時會有標記：主機卡片上出現「**更新主機以使用新功能**」，版號變成琥珀色。打開這樣的主機時會提醒一次，同一台主機在 App 重新啟動前不再提醒。串流照常能用，只是少了要新版 server 才有的功能。離線的主機、跑 Sunshine 的主機不會標記。
+
+- **更新主機：** 在主機上打開通知區域裡 VipleStream 圖示的選單，選 **Check for updates...**；有新版時這一項會變成 **Install update**，再選一次就會安裝。也可以從 [Releases 頁面](https://github.com/finaltwinsen/VipleStream/releases)下載最新版本。主機預設也會自己更新，除非你關掉了，見[安裝](install.zh-TW.md#windows-主機)。主機選單（右鍵、長按，頭盔是握把）的「**如何更新主機**」會說明同樣的步驟。
+- **看版號：** 主機的版號在它的卡片最下面（Android 在名稱下面）。App 自己的版號在**設定**頁最上面；Android 在主機清單上方的 **VipleStream** 旁邊，設定裡「**軟體更新**」附近也有一列「**App 版本**」。
+
 ## 在 Steam Frame 上
 
 VipleStream 會開在自己的 VR 介面裡（雷射指標：扳機＝點選、握把＝右鍵、B＝返回）。不用先選模式：選好主機後只有一份清單，裡面有它的遊戲、**Desktop**、**SteamVR Home** 和一塊「**影片**」。點哪一個，就決定怎麼開。

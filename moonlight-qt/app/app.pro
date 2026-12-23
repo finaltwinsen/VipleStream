@@ -420,6 +420,7 @@ HEADERS += \
     backend/pointeractivitygate.h \
     backend/pollgrace.h \
     backend/hostwake.h \
+    backend/hostoutdated.h \
     backend/logdrop.h \
     backend/logdrop_policy.h \
     backend/logdrop_exitmark.h \

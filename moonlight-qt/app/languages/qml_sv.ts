@@ -1308,6 +1308,36 @@ Om det står still längre, kontrollera värden — Steam Guard kanske ber om tv
         <translation>Parkoppla igen</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 kör en äldre version av VipleStream Server (%2). Uppdatera värddatorn för att använda nya funktioner.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>VipleStream Server på %1 är äldre än den här appen.
+
+Värddator: %2
+Den här appen: %3
+
+Strömningen fungerar fortfarande, men nya funktioner kräver att värddatorn uppdateras. Öppna menyn för VipleStream-ikonen i meddelandefältet på värddatorn och välj &quot;Check for updates...&quot;, eller ladda ner den senaste versionen från %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Uppdatera värddatorn för nya funktioner</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Så uppdateras värddatorn</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 är offline. Den kan ha gått in i viloläge.</translation>

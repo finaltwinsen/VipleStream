@@ -1329,6 +1329,36 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>دووبارە جووتکردنەوە</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>لەسەر %1 وەشانێکی کۆنتری VipleStream Server (%2) کار دەکات. بۆ بەکارهێنانی تایبەتمەندییە نوێیەکان هۆست نوێ بکەرەوە.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>لەسەر %1 وەشانێکی VipleStream Server کار دەکات کە لەم ئەپە کۆنترە.
+
+هۆست: %2
+ئەم ئەپە: %3
+
+پەخش هێشتا کار دەکات، بەڵام بۆ تایبەتمەندییە نوێیەکان پێویستە هۆستەکە نوێ بکرێتەوە. لەسەر هۆست، لیستەی ئایکۆنی VipleStream لە ناوچەی ئاگادارکردنەوەکان بکەرەوە و «Check for updates...» هەڵبژێرە، یان نوێترین وەشان لە %4 دابگرە.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>بۆ تایبەتمەندییە نوێیەکان هۆست نوێ بکەرەوە</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>چۆنیەتی نوێکردنەوەی هۆست</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 ئۆنلاین نییە. لەوانەیە چووبێتە دۆخی خەوتن.</translation>

@@ -1308,6 +1308,36 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <translation>Susieti iš naujo</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>Kompiuteryje %1 veikia senesnė VipleStream Server versija (%2). Norėdami naudoti naujas funkcijas, atnaujinkite pagrindinį kompiuterį.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>Kompiuteryje %1 veikiantis VipleStream Server yra senesnis nei ši programėlė.
+
+Pagrindinis kompiuteris: %2
+Ši programėlė: %3
+
+Transliacija vis tiek veikia, bet norint naudoti naujas funkcijas reikia atnaujinti pagrindinį kompiuterį. Pagrindiniame kompiuteryje atidarykite VipleStream piktogramos meniu pranešimų srityje ir pasirinkite „Check for updates...“ arba atsisiųskite naujausią versiją iš %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Norėdami naujų funkcijų, atnaujinkite pagrindinį kompiuterį</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Kaip atnaujinti kompiuterį</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 neprisijungęs. Galbūt jis užmigo.</translation>

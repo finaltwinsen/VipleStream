@@ -1308,6 +1308,36 @@ Als het langer blijft hangen, controleer dan de host — mogelijk vraagt Steam G
         <translation>Opnieuw koppelen</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>Op %1 draait een oudere versie van VipleStream Server (%2). Werk de host bij om nieuwe functies te gebruiken.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>VipleStream Server op %1 is ouder dan deze app.
+
+Host: %2
+Deze app: %3
+
+Streamen werkt nog steeds, maar voor nieuwe functies moet de host worden bijgewerkt. Open op de host het menu van het VipleStream-pictogram in het systeemvak en kies &quot;Check for updates...&quot;, of download de nieuwste versie van %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Werk de host bij voor nieuwe functies</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Uitleg: host bijwerken</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 is offline. Mogelijk staat deze in de slaapstand.</translation>

@@ -1308,6 +1308,36 @@ Jeśli trwa to dłużej, sprawdź hosta — może pojawić się monit Steam Guar
         <translation>Sparuj ponownie</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>Na %1 działa starsza wersja VipleStream Server (%2). Zaktualizuj hosta, aby korzystać z nowych funkcji.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>VipleStream Server na %1 jest starszy niż ta aplikacja.
+
+Host: %2
+Ta aplikacja: %3
+
+Strumieniowanie nadal działa, ale nowe funkcje wymagają aktualizacji hosta. Na hoście otwórz menu ikony VipleStream w obszarze powiadomień i wybierz „Check for updates...” albo pobierz najnowszą wersję z %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Zaktualizuj hosta, aby używać nowych funkcji</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Jak zaktualizować hosta</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 jest offline. Być może przeszedł w stan uśpienia.</translation>

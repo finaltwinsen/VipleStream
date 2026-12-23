@@ -1308,6 +1308,36 @@ Nếu lâu hơn, hãy kiểm tra máy chủ — có thể Steam Guard 2FA đang 
         <translation>Ghép đôi lại</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 đang chạy phiên bản VipleStream Server cũ hơn (%2). Hãy cập nhật máy chủ để dùng các tính năng mới.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>%1 đang chạy phiên bản VipleStream Server cũ hơn ứng dụng này.
+
+Máy chủ: %2
+Ứng dụng này: %3
+
+Bạn vẫn có thể stream, nhưng cần cập nhật máy chủ để dùng các tính năng mới. Trên máy chủ, hãy mở menu của biểu tượng VipleStream trong khu vực thông báo và chọn &quot;Check for updates...&quot;, hoặc tải phiên bản mới nhất từ %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Cập nhật máy chủ để dùng tính năng mới</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Cách cập nhật máy chủ</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 đang ngoại tuyến. Có thể máy đã chuyển sang chế độ ngủ.</translation>

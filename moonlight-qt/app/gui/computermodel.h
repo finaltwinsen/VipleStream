@@ -2,6 +2,7 @@
 #include "streaming/session.h"
 
 #include <QAbstractListModel>
+#include <QSet>
 
 class ComputerModel : public QAbstractListModel
 {
@@ -30,7 +31,9 @@ class ComputerModel : public QAbstractListModel
         // §REVIEW-1104：提供主機 UUID role，讓刪除與重新命名對話框確認時能依 UUID 重找列號
         UuidRole,
         // §REVIEW-1223 U1：連不上的原因是憑證和配對時的不同（NvComputer::certMismatch）
-        CertMismatchRole
+        CertMismatchRole,
+        // §HOST-OUTDATED：在線上的 VipleStream 主機比這個 app 舊（規則在 backend/hostoutdated.h）
+        HostOutdatedRole
     };
 
 public:
@@ -82,7 +85,8 @@ public:
     Q_INVOKABLE Session* createSessionForCurrentGame(int computerIndex);
 
     // §UI-DESKTOP-MODE：依 UUID 查這台主機目前的狀態（found／index／managerIndex／name／online／statusUnknown／
-    // paired／wakeable／serverSupported／directLaunchDesktop／appListCount）。找不到時只有 found=false
+    // paired／wakeable／serverSupported／directLaunchDesktop／appListCount／outdated／versionText）。找不到時只有
+    // found=false。versionText 是檢查過格式的主機版號，沒有或看不懂時是 "?"（§HOST-OUTDATED）
     Q_INVOKABLE QVariantMap hostState(QString uuid) const;
 
     // VipleStream: decoration helpers for the §01 Bold "featured host"
@@ -112,7 +116,10 @@ private:
     QVector<NvComputer*> visibleComputers() const;
     // §UI-MENU-1201：清單結構變動時逐列增刪（必要時才 reset）
     void applyStructuralChange(const QVector<NvComputer*>& newList);
+    // §HOST-OUTDATED：主機比這個 app 舊時記一行 log，每台每次執行只記一次
+    void logIfOutdated(NvComputer* computer);
 
+    QSet<QString> m_OutdatedLogged;  // 記過的主機 UUID
     QVector<NvComputer*> m_Computers;
     ComputerManager* m_ComputerManager;
 };

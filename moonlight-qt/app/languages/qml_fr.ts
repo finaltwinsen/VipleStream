@@ -1308,6 +1308,36 @@ Si cela dure plus longtemps, vérifiez l&apos;hôte : Steam Guard demande peut-�
         <translation>Appairer à nouveau</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 exécute une ancienne version de VipleStream Server (%2). Mettez l&apos;hôte à jour pour utiliser les nouvelles fonctionnalités.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>%1 exécute une version de VipleStream Server plus ancienne que cette application.
+
+Hôte : %2
+Cette application : %3
+
+Le streaming fonctionne toujours, mais les nouvelles fonctionnalités nécessitent la mise à jour de l&apos;hôte. Sur l&apos;hôte, ouvrez le menu de l&apos;icône VipleStream dans la zone de notification et choisissez « Check for updates... », ou téléchargez la dernière version depuis %4.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Mettez l&apos;hôte à jour pour avoir les nouveautés</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Guide de mise à jour</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 est hors ligne. Il s&apos;est peut-être mis en veille.</translation>

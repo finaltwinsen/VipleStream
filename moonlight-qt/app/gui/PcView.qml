@@ -135,7 +135,44 @@ CenteredGridView {
         if (toast.contentItem) {
             toast.contentItem.textFormat = Text.PlainText
         }
+        // 太長就換行：提示會吃掉落在它上面的點擊，一行橫過整個視窗會蓋住工具列兩側的按鈕。
+        // x 的預設綁定用的是不換行的寬度，要自己置中
+        if (toast.implicitWidth > 480) {
+            toast.width = 480
+            toast.x = (parentItem.width - toast.width) / 2
+        }
         toast.visible = true
+    }
+
+    // ── §HOST-OUTDATED：主機的 VipleStream Server 比這個 app 舊 ─────────────────────────────
+    // 卡片上的標記與選單項目看 model.hostOutdated；這裡是進入主機時的提示，和選單開的說明
+    property var outdatedReminded: ({})   // 提醒過的主機 UUID：同一次執行、同一台只提醒一次
+
+    // 一次換完全部佔位符：.arg() 逐個換，主機名稱（對方自己報的）裡若有 "%2" 之類的字，後面的值會填錯位置
+    function fillPlaceholders(text, values) {
+        return text.replace(/%([1-9])/g, function(match, n) { return n <= values.length ? values[n - 1] : match })
+    }
+
+    // 換頁之後才呼叫，不會延後進入。掛在 stackView 上：桌面模式的連線畫面很快就會換掉，提示不能跟著它消失
+    function remindIfOutdated(uuid) {
+        var st = computerModel.hostState(uuid)
+        if (!st.found || !st.outdated || !st.paired || outdatedReminded[uuid]) {
+            return
+        }
+        outdatedReminded[uuid] = true
+        showToast(stackView, fillPlaceholders(qsTr("%1 is running an older VipleStream Server (%2). Update the host to use new features."),
+                                              [st.name, st.versionText]))
+    }
+
+    function showOutdatedHelp(uuid) {
+        var st = computerModel.hostState(uuid)
+        if (!st.found || !st.outdated) {
+            return   // 選單開著的時候剛好更新好了
+        }
+        hostOutdatedDialog.text = fillPlaceholders(
+                    qsTr("%1 is running an older VipleStream Server than this app.\n\nHost: %2\nThis app: %3\n\nStreaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose \"Check for updates...\", or download the latest version from %4."),
+                    [st.name, st.versionText, SystemProperties.versionString, "github.com/finaltwinsen/VipleStream/releases"])
+        hostOutdatedDialog.open()
     }
 
     function startDesktopMode(uuid, st, via) {
@@ -227,6 +264,7 @@ CenteredGridView {
             else {
                 pushAppView(st, false)
             }
+            remindIfOutdated(uuid)
         }
         else {
             var pin = computerModel.generatePinString()
@@ -718,6 +756,44 @@ CenteredGridView {
                 // §REVIEW-1215 R051：不修——理由同 searchSpinner（這一格沒有別的指示）
                 running: visible
             }
+
+            // §HOST-OUTDATED：主機比這個 app 舊。蓋在圖示區下緣，卡片高度不變。跟上面的 "V" 一樣是純視覺，
+            // 不掛任何行為（見 v1.2.105 的說明），點擊照舊落在卡片上；說明在右鍵選單的 "How to Update the Host"
+            Rectangle {
+                visible: model.hostOutdated === true
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.margins: 1   // 留住外框
+                height: pcOutdatedText.implicitHeight + 13
+                color: "#0D0F0B"     // ink
+
+                Rectangle {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    height: 1
+                    color: "#FFB347"
+                }
+
+                Text {
+                    id: pcOutdatedText
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    anchors.bottomMargin: 6
+                    text: qsTr("Update the host to use new features")
+                    textFormat: Text.PlainText
+                    font.pointSize: 10
+                    color: "#FFB347"
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
+            }
         }
 
         // Hairline divider
@@ -763,8 +839,9 @@ CenteredGridView {
         // VipleStream server build version（只在 VipleStream-Server 主機顯示）
         Text {
             id: pcServerVersionText
-            visible: model.isVipleStreamPeer && model.serverVersion !== ""
-            text: visible ? ("v" + model.serverVersion) : ""
+            // §HOST-OUTDATED：很舊的 server 不報版號，比這個 app 舊時顯示 "?"
+            visible: model.isVipleStreamPeer && (model.serverVersion !== "" || model.hostOutdated === true)
+            text: !visible ? "" : model.serverVersion !== "" ? ("v" + model.serverVersion) : "?"
             textFormat: Text.PlainText  // §REVIEW-1213 M8：版號是主機（未配對也會顯示）給的字串，AutoText 會當 HTML（<img> 對外載入）
 
             anchors.left: parent.left
@@ -776,7 +853,8 @@ CenteredGridView {
 
             font.family: "IBM Plex Mono"
             font.pointSize: 9
-            color: "#7A8A5A"    // muted olive，呼應 vs 配色
+            color: model.hostOutdated === true ? "#FFB347"
+                                               : "#7A8A5A"    // muted olive，呼應 vs 配色
             horizontalAlignment: Text.AlignLeft
             elide: Text.ElideRight
         }
@@ -805,6 +883,7 @@ CenteredGridView {
                                                                          "showHiddenGames": true,
                                                                          "hostClickMs": Date.now()})
                         stackView.push(appView)
+                        pcGrid.remindIfOutdated(model.uuid)
                     }
                     visible: model.online && model.paired
                 }
@@ -865,6 +944,13 @@ CenteredGridView {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
+                }
+
+                NavigableMenuItem {
+                    // §HOST-OUTDATED
+                    text: qsTr("How to Update the Host")
+                    onTriggered: pcGrid.showOutdatedHelp(model.uuid)
+                    visible: model.hostOutdated === true
                 }
 
                 NavigableMenuItem {
@@ -1482,6 +1568,13 @@ CenteredGridView {
                 }
             }
         }
+    }
+
+    // §HOST-OUTDATED：怎麼更新主機（見 showOutdatedHelp）
+    NavigableMessageDialog {
+        id: hostOutdatedDialog
+        imageSrc: "qrc:/res/baseline-help_outline-24px.svg"
+        standardButtons: Dialog.Ok
     }
 
     NavigableMessageDialog {

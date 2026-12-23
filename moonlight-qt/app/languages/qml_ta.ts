@@ -1308,6 +1308,36 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>மீண்டும் இணை</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1-இல் VipleStream Server-இன் பழைய பதிப்பு (%2) இயங்குகிறது. புதிய அம்சங்களைப் பயன்படுத்த புரவலனைப் புதுப்பிக்கவும்.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>%1-இல் இயங்கும் VipleStream Server இந்தச் செயலியை விடப் பழையது.
+
+புரவலன்: %2
+இந்தச் செயலி: %3
+
+ஸ்ட்ரீமிங் தொடர்ந்து வேலை செய்யும், ஆனால் புதிய அம்சங்களுக்குப் புரவலனைப் புதுப்பிக்க வேண்டும். புரவலனில், அறிவிப்புப் பகுதியில் உள்ள VipleStream ஐகானின் மெனுவைத் திறந்து &quot;Check for updates...&quot; என்பதைத் தேர்வுசெய்யவும், அல்லது %4-இலிருந்து சமீபத்திய பதிப்பைப் பதிவிறக்கவும்.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>புதிய அம்சங்களுக்குப் புரவலனைப் புதுப்பிக்கவும்</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>புதுப்பிக்கும் முறை</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 ஆஃப்லைனில் உள்ளது. அது உறக்க நிலைக்குச் சென்றிருக்கலாம்.</translation>

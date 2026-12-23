@@ -1308,6 +1308,36 @@ Wenn es länger hängt, prüfen Sie den Host — möglicherweise wartet Steam Gu
         <translation>Erneut koppeln</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>Auf %1 läuft ein älterer VipleStream Server (%2). Für neue Funktionen muss der Host aktualisiert werden.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>VipleStream Server auf %1 ist älter als diese App.
+
+Host: %2
+Diese App: %3
+
+Das Streaming funktioniert weiterhin, für neue Funktionen muss der Host jedoch aktualisiert werden. Dazu auf dem Host im Infobereich das Menü des VipleStream-Symbols öffnen und „Check for updates...“ wählen oder die neueste Version von %4 herunterladen.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Host für neue Funktionen aktualisieren</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Anleitung: Host-Update</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 ist offline. Möglicherweise befindet sich der PC im Energiesparmodus.</translation>

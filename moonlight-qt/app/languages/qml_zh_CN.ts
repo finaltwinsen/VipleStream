@@ -1329,6 +1329,36 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>重新配对</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 的 VipleStream Server 版本较旧（%2），更新主机后才能使用新功能。</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>%1 的 VipleStream Server 版本比此应用旧。
+
+主机：%2
+此应用：%3
+
+串流仍可正常使用，但需要更新主机才能使用新功能。请在主机上打开通知区域中 VipleStream 图标的菜单，选择“Check for updates...”，或从 %4 下载最新版本。</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>更新主机以使用新功能</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>如何更新主机</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 当前离线，可能已进入睡眠状态。</translation>

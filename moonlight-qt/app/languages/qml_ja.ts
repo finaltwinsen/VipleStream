@@ -1308,6 +1308,36 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>もう一度ペアリング</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 の VipleStream Server は古いバージョン（%2）です。新機能を使うにはホストを更新してください。</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>%1 で動作している VipleStream Server は、このアプリより古いバージョンです。
+
+ホスト: %2
+このアプリ: %3
+
+ストリーミングは引き続き利用できますが、新機能を使うにはホストの更新が必要です。ホストの通知領域にある VipleStream アイコンのメニューを開いて「Check for updates...」を選択するか、%4 から最新バージョンをダウンロードしてください。</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>新機能を使うにはホストを更新</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>ホストの更新方法</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 はオフラインです。スリープ状態になった可能性があります。</translation>

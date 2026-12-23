@@ -273,6 +273,14 @@ private:
                 m_Computer->activeHttpsPort = learnedHttpsPort;
                 changed = true;
             }
+            // §HOST-OUTDATED：版號只用來顯示，跟著這份更新。主機更新過、又清掉這台的配對時，留著舊版號會一直標成「比 app 舊」
+            if (httpState.vipleStreamVersion.size() <= 32 &&
+                    (m_Computer->isVipleStreamPeer != httpState.isVipleStreamPeer ||
+                     m_Computer->vipleStreamVersion != httpState.vipleStreamVersion)) {
+                m_Computer->isVipleStreamPeer = httpState.isVipleStreamPeer;
+                m_Computer->vipleStreamVersion = httpState.vipleStreamVersion;
+                changed = true;
+            }
             if (m_Computer->state != NvComputer::CS_ONLINE) {
                 m_Computer->state = NvComputer::CS_ONLINE;
                 changed = true;

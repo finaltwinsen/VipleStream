@@ -1308,6 +1308,36 @@ Daha uzun sürerse ana bilgisayarı kontrol edin — Steam Guard 2FA onay istiyo
         <translation>Tekrar Eşleştir</translation>
     </message>
     <message>
+        <location filename="../gui/PcView.qml" line="163"/>
+        <source>%1 is running an older VipleStream Server (%2). Update the host to use new features.</source>
+        <translation>%1 üzerinde daha eski bir VipleStream Server (%2) çalışıyor. Yeni özellikleri kullanmak için ana bilgisayarı güncelleyin.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="173"/>
+        <source>%1 is running an older VipleStream Server than this app.
+
+Host: %2
+This app: %3
+
+Streaming still works, but new features need the host to be updated. On the host, open the menu of the VipleStream icon in the notification area and choose &quot;Check for updates...&quot;, or download the latest version from %4.</source>
+        <translation>%1 üzerindeki VipleStream Server bu uygulamadan daha eski.
+
+Ana bilgisayar: %2
+Bu uygulama: %3
+
+Yayın çalışmaya devam eder, ancak yeni özellikler için ana bilgisayarın güncellenmesi gerekir. Ana bilgisayarda, bildirim alanındaki VipleStream simgesinin menüsünü açıp &quot;Check for updates...&quot; öğesini seçin veya en son sürümü %4 adresinden indirin.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="787"/>
+        <source>Update the host to use new features</source>
+        <translation>Yeni özellikler için ana bilgisayarı güncelleyin</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="951"/>
+        <source>How to Update the Host</source>
+        <translation>Güncelleme Yönergeleri</translation>
+    </message>
+    <message>
         <location filename="../gui/PcView.qml" line="1134"/>
         <source>%1 is offline. It may have gone to sleep.</source>
         <translation>%1 çevrimdışı. Uyku moduna geçmiş olabilir.</translation>
