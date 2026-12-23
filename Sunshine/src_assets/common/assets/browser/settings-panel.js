@@ -2,7 +2,7 @@
 
 import { t } from './i18n.js';
 import { languageButton } from './lang-picker.js';
-import { KBPS_MAX, KBPS_MIN, save, settings } from './settings.js';
+import { KBPS_MAX, KBPS_MIN, fpsChoices, save, settings } from './settings.js';
 import { dialog, h, icon, segmented, toggle } from './ui.js';
 
 const RECONNECT = ['res', 'fps', 'kbps', 'auto', 'saver', 'blend'];
@@ -60,7 +60,7 @@ export async function openSettings(o) {
         { value: '720', label: '720p' }, { value: '900', label: '900p' }, { value: '1080', label: '1080p' },
         { value: 'screen', label: t('sScreen') },
       ], draft.res, set('res'), t('sRes'))),
-      row(t('sFps'), segmented([{ value: 30, label: '30' }, { value: 60, label: '60' }], draft.fps, set('fps'), t('sFps'))),
+      row(t('sFps'), segmented(fpsChoices().map((value) => ({ value, label: String(value) })), draft.fps, set('fps'), t('sFps'))),
       toggle(t('sBlend'), t('sBlendHint'), draft.blend, set('blend')),
       toggle(t('sAuto'), t('sAutoHint'), draft.auto, onAuto),
       rateRow,

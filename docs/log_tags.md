@@ -4805,7 +4805,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] gateway: [page] chrome=<版本> view=<寬>x<高> screen=<寬>x<高> bar=<0|1> cores=… memory=… visits=<N> codecs=… rtc=<0|1>   （每場開始；bar=1＝車機的網址列還在；visits＝這份儲存空間第幾次串流，每次都是 1 表示瀏覽器不替這個視窗留資料）
 [VIPLE-BROWSER] gateway: [page] link lost <silent|connect-timeout|closed-<代碼>|refused> attempt=<N>   （頁面還活著、是連線斷掉；silent＝送出 ping 後 8 秒沒收到東西）
 [VIPLE-BROWSER] gateway: [page] <page|worker> stalled <N> ms   （頁面主執行緒／串流 worker 卡住）
-[VIPLE-BROWSER] gateway: [page] shown=<N>fps [blended=<N>] empty=<N> dropped=<N> depth=<0|1> via=<ws|rtc> rtt=<ms> decode=<ms> audio=<ms> underruns=<累計>   （每 30 秒；empty＝下一張晚到的次數，blended＝補出來的張數，depth＝為了抖動多留的張數）
+[VIPLE-BROWSER] gateway: [page] shown=<N>fps [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> depth=<0|1> via=<ws|rtc> rtt=<ms> decode=<ms> audio=<ms> underruns=<累計>   （每 30 秒；empty＝下一張晚到的次數，blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，depth＝為了抖動多留的張數）
 [VIPLE-BROWSER] gateway: [page] blend on | blend off no-webgl2 | blend ok <ms> upload <ms> <寬>x<高> | blend off too-slow <ms> upload <ms> <寬>x<高>   （補幀：每張在這台裝置上要多久，upload＝其中把畫面交給顯示卡的時間）
 [VIPLE-BROWSER] gateway: [page] no data for <N> ms   （線路停住，恢復後才印）
 [VIPLE-BROWSER] gateway: [page] rtc not connected mine=<種類:數量,…> host=<種類:數量,…>   （WebRTC 接不通時兩邊的候選；兩邊都有 srflx 還接不通＝NAT 擋住）
@@ -4843,7 +4843,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [http] TLS certificate reloaded   /   the new TLS certificate is not usable yet; keeping the old one
 [http] connection limits reached; <N> refused so far
 [pair] new browser paired, id=<前 4 碼>...   /   wrong code   /   too many wrong codes from one address; …
-[session] start <寬>x<高>@<fps> limit=<上限> kbps start=<起始> kbps auto=<bool> transport=<auto|ws|rtc>
+[session] start <寬>x<高>@<fps> limit=<經過入口時的上限> kbps direct=<直連時的上限> kbps start=<起始> kbps auto=<bool> transport=<auto|ws|rtc>
 [session] video <h264|hevc|av1> <寬>x<高>@<fps>
 [session] viewer disconnected; keeping the session for 20 s   /   viewer reattached   /   viewer did not come back; stopping
 [session] viewer left, quit_app=<bool>   /   ended, code=<quit|host|busy|error|replaced|revoked>

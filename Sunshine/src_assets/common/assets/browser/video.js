@@ -23,7 +23,7 @@ const MANY_EMPTY = 12; // 每 300 格有這麼多格沒有新畫面，就多留�
 const CALM_WINDOWS = 6;
 // 補幀：前幾張先量這張顯示卡要多久，太慢就不補。兩張影像之間有 33 ms，做一次；量的時候每一步都等它畫完，比平常慢
 const TRIALS = 15;
-const BLEND_MAX_MS = 15;
+const BLEND_MAX_MS = 15; // 30 張補成 60 時；張數更多時照比例收緊
 
 // 解碼器出錯時依序換：硬體 → 瀏覽器自選 → 軟體
 const ACCEL = ['prefer-hardware', 'no-preference', 'prefer-software'];
@@ -38,6 +38,7 @@ export class VideoPipe {
     this.ready = []; // {f, m, n, mid}：mid＝補出來的中間那張，排在同一張 f 的前面
     this.blender = null;
     this.motions = new Map(); // 時間戳記 → 向量
+    this.used = null; // 最近用掉的那一份；WebRTC 時每份會來兩次
     this.pushed = null; // 顯示卡裡最新的那一張
     this.trials = [];
     this.drawPending = false;
@@ -71,7 +72,7 @@ export class VideoPipe {
     this.arrival = new Map();
     this.ack = null;
     // 累計值，由 stats() 換成每秒
-    this.count = { drawn: 0, decoded: 0, dropped: 0, received: 0, empty: 0, blended: 0 };
+    this.count = { drawn: 0, decoded: 0, dropped: 0, received: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
     this.decodeMs = 0;
     this.timer = setInterval(() => this.#watch(), 250);
   }
@@ -82,6 +83,7 @@ export class VideoPipe {
     this.blender?.dispose();
     this.blender = this.ctx = this.pushed = null;
     this.motions.clear();
+    this.used = null;
     this.trials = [];
     this.size = 0;
     this.canvas = canvas;
@@ -133,7 +135,7 @@ export class VideoPipe {
     const p = this.blender && parseMotion(buf);
     if (!p || !this.config) return;
     const m = takeMotion(p.data, this.config.codec);
-    if (m) this.#keep(p.rtp, m, p.frame);
+    if (m && (this.used === null || ((p.rtp - this.used) | 0) > 0)) this.#keep(p.rtp, m, p.frame);
   }
 
   #keep(key, m, n) {
@@ -345,7 +347,13 @@ export class VideoPipe {
       const key = via === 'rtc' ? frame.metadata?.().rtpTimestamp : frame.timestamp;
       m = this.motions.get(key) || null;
       this.motions.delete(key);
-      if (m && !m.reset && !m.unsure && !m.off && m.field) this.ready.push({ f: frame, m, mid: true });
+      if (via === 'rtc') this.used = key;
+      frame.tick = via === 'rtc' ? key / 90000 : key / 1e6;
+      // 沒補的原因分開記：向量沒到、主機沒把握、畫面沒動
+      if (!m) this.count.lost++;
+      else if (m.reset || m.unsure || m.off) this.count.unsure++;
+      else if (!m.field) this.count.still++;
+      else this.ready.push({ f: frame, m, mid: true });
     }
     this.ready.push({ f: frame, m, mid: false });
     while (this.ready.length > this.depth + (this.blender ? SPARE * 2 : SPARE)) this.#skip();
@@ -410,7 +418,8 @@ export class VideoPipe {
       this.wasMid = mid;
       this.#draw();
       this.behind = this.ready.length > this.depth ? this.behind + 1 : 0;
-      if (this.behind >= CATCH_UP_DRAWS) {
+      // 補幀時丟補出來的那張就好：丟真的那張，下一張也會補不出來
+      if (this.behind >= CATCH_UP_DRAWS && (!this.blender || this.ready[0]?.mid)) {
         this.behind = 0;
         this.#skip();
       }
@@ -472,14 +481,21 @@ export class VideoPipe {
         took = performance.now() - began;
       }
       // 向量說的是「上一張編碼的畫面」：中間掉過一張就對不上
-      this.pushed = { f, n: m?.n, next: this.pushed && m && this.pushed.n + 1 === m.n };
+      // 上一張的向量沒收到就不知道它的編號，改看時間差是不是只隔一張
+      const p = this.pushed;
+      const gap = p ? f.tick - p.tick : 0;
+      const near = gap > 0 && gap * this.config.fps < 1.5;
+      this.pushed = { f, n: m?.n, tick: f.tick, next: !!p && !!m && (p.n === undefined ? near : p.n + 1 === m.n) };
       if (this.size !== b.w * 65536 + b.h) {
         this.size = b.w * 65536 + b.h;
         this.cb.onSize(b.w, b.h);
       }
     }
     if (mid) {
-      if (!this.pushed.next || !b.between(m)) return;
+      if (!this.pushed.next || !b.between(m)) {
+        this.count.gap++;
+        return;
+      }
       this.count.drawn++;
       this.count.blended++;
       if (this.trials) this.#judge(b, began, took);
@@ -497,7 +513,8 @@ export class VideoPipe {
     if (this.trials.length < TRIALS) return;
     const [ms, up] = this.trials.sort((x, y) => x[0] - y[0])[TRIALS >> 1];
     this.trials = null;
-    if (ms > BLEND_MAX_MS) b.between = () => false;
-    this.cb.onEvent(`blend ${ms > BLEND_MAX_MS ? 'off too-slow' : 'ok'} ${ms.toFixed(1)} ms upload ${up.toFixed(1)} ms ${b.w}x${b.h}`);
+    const slow = ms > Math.min(BLEND_MAX_MS, 600 / this.config.fps);
+    if (slow) b.between = () => false;
+    this.cb.onEvent(`blend ${slow ? 'off too-slow' : 'ok'} ${ms.toFixed(1)} ms upload ${up.toFixed(1)} ms ${b.w}x${b.h}`);
   }
 }

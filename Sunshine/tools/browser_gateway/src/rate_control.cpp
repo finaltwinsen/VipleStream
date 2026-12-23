@@ -109,6 +109,29 @@ namespace gw {
     begin.reset();
   }
 
+  void burst_limit_t::set_rate(int stream_kbps) {
+    base = std::clamp(stream_kbps * 4.0, min_kbps, max_kbps);
+    rate = std::max(rate, base);
+  }
+
+  void burst_limit_t::on_queued(size_t waiting) {
+    rate = std::max(base, static_cast<double>(waiting) * 8 / max_wait_ms);
+  }
+
+  bool burst_limit_t::take(uint64_t now_us, size_t bytes) {
+    if (at && now_us > *at) {
+      tokens = std::min(tokens + static_cast<double>(now_us - *at) * rate / 8000, burst);
+    }
+    if (!at || now_us > *at) {
+      at = now_us;
+    }
+    if (tokens <= 0) {
+      return false;
+    }
+    tokens -= static_cast<double>(bytes);  // 可以欠一包，不然比 burst 大的永遠送不出去
+    return true;
+  }
+
   void rtc_health_t::start(uint64_t now, uint64_t sent_frames) {
     report_at = progress_at = decoded_at = now;
     lossy_at = 0;
@@ -158,6 +181,7 @@ namespace gw {
 
   void rate_controller_t::start(int limit_kbps, bool adaptive_rate, uint64_t now, int from_kbps) {
     limit = std::max(limit_kbps, 1);
+    host_limit = 0;
     lowest = std::min<double>(floor_kbps, limit);
     adaptive = adaptive_rate;
     // 這次的線路不一定跟上次一樣，留一點餘地
@@ -192,7 +216,19 @@ namespace gw {
     trend_queue = 0;
   }
 
+  void rate_controller_t::set_limit(int limit_kbps) {
+    limit = std::max(limit_kbps, 1);
+    if (host_limit > 0) {
+      limit = std::min(limit, host_limit);
+    }
+    lowest = std::min<double>(floor_kbps, limit);
+    current = adaptive ? std::clamp(current, lowest, limit) : limit;
+  }
+
   void rate_controller_t::on_host_rate(int applied_kbps, int max_kbps) {
+    if (max_kbps > 0) {
+      host_limit = max_kbps;
+    }
     if (max_kbps > 0 && max_kbps < limit) {
       // host 自己設的上限比使用者選的低。不跟著收的話，塞車時會先花好幾次降碼在編碼器根本沒用到的範圍
       limit = max_kbps;

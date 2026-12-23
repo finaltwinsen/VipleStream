@@ -1,5 +1,11 @@
 // 開始前先問瀏覽器哪些格式解得動。
 
+// 60 張以上要更高的等級
+const FAST = {
+  h264: ['avc1.640034', 'avc1.4D4034', 'avc1.42E034'],
+  hevc: ['hev1.1.6.L156.B0', 'hvc1.1.6.L156.B0'],
+  av1: ['av01.0.13M.08'],
+};
 const PROBE = {
   h264: ['avc1.64002A', 'avc1.4D402A', 'avc1.42E02A'],
   hevc: ['hev1.1.6.L123.B0', 'hvc1.1.6.L123.B0'],
@@ -23,11 +29,12 @@ async function supported(codec, w, h, fps, accel) {
  */
 export async function pickCodecs({ w, h, fps, saver, exclude = [] }) {
   if (typeof VideoDecoder === 'undefined') return [];
+  const probe = fps > 60 ? FAST : PROBE;
   const test = async (name) => {
     if (exclude.includes(name)) return false;
-    for (const c of PROBE[name]) if (await supported(c, w, h, fps, 'prefer-hardware')) return true;
+    for (const c of probe[name]) if (await supported(c, w, h, fps, 'prefer-hardware')) return true;
     if (name !== 'h264') return false;
-    for (const c of PROBE[name]) if (await supported(c, w, h, fps, 'no-preference')) return true;
+    for (const c of probe[name]) if (await supported(c, w, h, fps, 'no-preference')) return true;
     return false;
   };
   const order = saver ? ['av1', 'hevc', 'h264'] : ['h264', 'hevc', 'av1'];

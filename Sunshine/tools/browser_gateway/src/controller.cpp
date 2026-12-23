@@ -361,7 +361,8 @@ namespace gw {
     s.req.width = *w & ~1;  // 4:2:0 編碼要偶數
     s.req.height = *h & ~1;
     s.req.fps = *rate_fps;
-    s.req.limit_kbps = *kbps;
+    s.entry_kbps = *kbps;
+    s.req.limit_kbps = std::max(*kbps, number(m, "direct", 500, 50000).value_or(0));
     s.req.takeover = flag(m, "takeover");
     s.adaptive = flag(m, "auto", true);
     s.from_kbps = number(m, "from", 500, 50000).value_or(0);
@@ -417,13 +418,13 @@ namespace gw {
     state = state_e::starting;
     running = want;
     const auto now = now_ms();
-    rate.start(running.req.limit_kbps, running.adaptive, now, running.from_kbps);
-    running.req.start_kbps = rate.take_update(now).value_or(running.req.limit_kbps);
+    rate.start(running.entry_kbps, running.adaptive, now, running.from_kbps);
+    running.req.start_kbps = rate.take_update(now).value_or(running.entry_kbps);
     stage = "launching";
     send(viewer, {{"t", "stage"}, {"s", stage}});
     log::print(
-      log::info, "[session] start {}x{}@{}{} limit={} kbps start={} kbps auto={} transport={}",
-      running.req.width, running.req.height, running.req.fps, running.req.motion ? " motion" : "", running.req.limit_kbps, running.req.start_kbps, running.adaptive,
+      log::info, "[session] start {}x{}@{}{} limit={} kbps direct={} kbps start={} kbps auto={} transport={}",
+      running.req.width, running.req.height, running.req.fps, running.req.motion ? " motion" : "", running.entry_kbps, running.req.limit_kbps, running.req.start_kbps, running.adaptive,
       running.transport == transport_e::ws ? "ws" : running.transport == transport_e::rtc ? "rtc" : "auto"
     );
 
@@ -547,7 +548,9 @@ namespace gw {
   void controller_t::attach_viewer() {
     const auto now = now_ms();
     // 重新連上時網路狀況可能不同，碼率從頭探
-    rate.start(want.req.limit_kbps, want.adaptive, now);
+    rate.start(want.entry_kbps, want.adaptive, now);
+    running.entry_kbps = want.entry_kbps;
+    direct_kbps = want.req.limit_kbps;
     apply_rate();
     running.adaptive = want.adaptive;
     running.transport = want.transport;
@@ -656,8 +659,9 @@ namespace gw {
       }
       // 瀏覽器只給解好的畫面，附在位元流裡的向量它看不到：拆下來另外送，用 RTP 時間對回那一張
       const auto tail = running.req.motion ? motion_offset(codec, bits) : bits.size();
+      bytes_t m;
       if (pass && tail < bits.size()) {
-        bytes_t m(motion_header_size);
+        m.resize(motion_header_size);
         m[0] = 3;
         put_u32(m.data() + 4, f.number);
         put_u32(m.data() + 8, rtc_peer_t::rtp_time(f.pts_us));
@@ -665,6 +669,10 @@ namespace gw {
         rtc.peer->send_audio(m);
       }
       if (const auto seq = pass ? rtc.peer->send_video(bits.first(tail), f.pts_us) : std::nullopt) {
+        if (!m.empty()) {
+          // 這條通道不重送，掉了那一張就補不出來。多送一份，隔著影像送，連續掉幾個封包時才不會兩份一起掉
+          rtc.peer->send_audio(m);
+        }
         if (f.key && !rtc.key_seq) {
           rtc.key_seq = seq;
         }
@@ -707,6 +715,9 @@ namespace gw {
   void controller_t::apply_rate() {
     if (const auto kbps = rate.take_update(now_ms())) {
       backend.set_bitrate(*kbps);
+      if (rtc.peer) {
+        rtc.peer->set_rate(*kbps);
+      }
       log::print(log::debug, "[rate] {} kbps", *kbps);
     }
   }
@@ -851,6 +862,7 @@ namespace gw {
     });
     try {
       rtc.peer = std::make_unique<rtc_peer_t>(rtc_config, codec, std::move(ev));
+      rtc.peer->set_rate(rate.current_kbps());
     } catch (const std::exception &e) {
       log::print(log::warning, "[rtc] cannot start: {}", e.what());
       rtc.gave_up = true;
@@ -867,6 +879,7 @@ namespace gw {
     gate.open();  // WebRTC 這條已經從關鍵幀開始送了
     rtc.failures = 0;
     rate.on_transport_change(now);
+    rate.set_limit(direct_kbps);
     send_video_info();
     log::print(log::info, "[rtc] video now goes over WebRTC");
   }
@@ -902,6 +915,7 @@ namespace gw {
     if (was_active || (running.transport == transport_e::rtc && !ws_fallback)) {
       ws_fallback = true;
       rate.on_transport_change(now);
+      rate.set_limit(running.entry_kbps);
       clock.reset();
       gate.require_key();
       info_sent = false;  // 關鍵幀來時再送一次 video（via ws），前端靠它切回去

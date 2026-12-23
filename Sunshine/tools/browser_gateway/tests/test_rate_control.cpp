@@ -259,6 +259,57 @@ int main() {
     r.on_feedback({200, 400, 0});
     CHECK(r.queue_delay_ms() == 0);
   }
+  {  // 改走直連：上限放寬但不跳上去；切回入口馬上收回來；主機自己的上限一直有效
+    rate_controller_t r;
+    r.start(6000, true, 0, 7000);
+    const int before = r.current_kbps();
+    r.set_limit(30000);
+    CHECK(r.current_kbps() == before);
+    r.on_feedback({0, 10, 0});
+    for (uint64_t t = 100; t <= 60000; t += 100) {
+      r.on_feedback({t, 10, 0});
+    }
+    CHECK(r.current_kbps() > 6000);
+    r.on_host_rate(r.current_kbps(), 20000);
+    r.set_limit(30000);
+    CHECK(r.current_kbps() <= 20000);
+    r.set_limit(6000);
+    CHECK(r.current_kbps() <= 6000);
+    r.start(8000, false, 0);
+    r.set_limit(12000);
+    CHECK(r.current_kbps() == 12000);  // 固定碼率：直接照新的上限
+  }
+  {  // 分散送出：平常的畫面立刻送完；關鍵幀不會一次整批，也不會拖太久
+    burst_limit_t b;
+    b.set_rate(6000);
+    size_t sent = 0;
+    while (sent < 25000 && b.take(1000, 1200)) {
+      sent += 1200;
+    }
+    CHECK(sent >= 25000);
+    for (const int kbps : {6000, 30000}) {
+      for (const size_t frame : {130000u, 1000000u}) {
+        burst_limit_t k;
+        k.set_rate(kbps);
+        uint64_t now = 5000000;
+        size_t left = frame, first = 0, biggest = 0;
+        k.on_queued(left);
+        for (int step = 0; left > 0 && step < 1000; ++step, now += 1500) {
+          size_t batch = 0;
+          while (left > 0 && k.take(now, 1200)) {
+            left -= std::min<size_t>(left, 1200);
+            batch += 1200;
+          }
+          (step == 0 ? first : biggest) = std::max(step == 0 ? first : biggest, batch);
+        }
+        CHECK(first <= 34000);
+        CHECK(biggest <= 34000);
+        CHECK(now - 5000000 <= 65000);
+      }
+    }
+    b.take(500, 1200);  // 時間倒退不可出錯
+    CHECK(b.take(100000, 1200));
+  }
   {  // 送出時刻表
     send_clock_t c;
     c.on_sent(1000, 1000);

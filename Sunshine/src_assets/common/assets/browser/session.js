@@ -5,7 +5,7 @@ import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
 import { Rtc, rtcSupported } from './rtc.js';
-import { autoLimit, lastRate, rememberRate, settings, streamSize, visits } from './settings.js';
+import { autoLimit, directLimit, lastRate, rememberRate, settings, streamSize, visits } from './settings.js';
 import { Trace } from './trace.js';
 
 /** 文字還沒確認送達時，後面的輸入最多等這麼久；再久就像當掉，寧可接受順序可能顛倒 */
@@ -25,6 +25,7 @@ export class Session {
     this.told = 0;
     this.on = on;
     this.exclude = [];
+    this.entry = 0; // 經過入口時的碼率上限
     this.motion = false; // 現在的畫布是不是給補幀用的
     this.app = 0;
     this.held = null; // 等文字送達的輸入，見 text()
@@ -75,11 +76,11 @@ export class Session {
 
   async #params(takeover) {
     const { w, h } = streamSize();
-    const fps = settings.blend ? 30 : settings.fps;
+    const fps = settings.blend ? Math.max(30, settings.fps / 2) : settings.fps;
     const codecs = await pickCodecs({ w, h, fps, saver: settings.saver, exclude: this.exclude });
     if (!codecs.length) return null;
     return {
-      t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, motion: settings.blend, codecs,
+      t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, motion: settings.blend, codecs,
       transport: rtcSupported() ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
     };
   }
@@ -105,6 +106,7 @@ export class Session {
     };
     const canvas = this.canvas.transferControlToOffscreen();
     this.motion = start.motion;
+    this.entry = start.kbps;
     worker.postMessage({ k: 'init', url: wsUrl(), start, canvas, audioPort: port }, port ? [canvas, port] : [canvas]);
     worker.postMessage({ k: 'audioOn', on: this.audio.running });
     log(`start ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs} transport=${start.transport}`);
@@ -133,6 +135,7 @@ export class Session {
       canvas = fresh.transferControlToOffscreen();
     }
     this.motion = start.motion;
+    this.entry = start.kbps;
     this.worker.postMessage({ k: 'restart', start, canvas }, canvas ? [canvas] : []);
     log(`restart ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs}`);
   }
@@ -207,7 +210,7 @@ export class Session {
       case 'stats':
         this.info.server = m;
         // 剛開始還在摸索，不算這條線路的能力
-        if (settings.auto && m.rate && ++this.told % 10 === 0 && this.told >= 30) rememberRate(m.rate);
+        if (settings.auto && m.rate && ++this.told % 10 === 0 && this.told >= 30) rememberRate(Math.min(m.rate, this.entry)); // 直連的數字不能拿來當經過入口時的起點
         break;
       case 'pong':
         if (m.id === this.fence) this.#release();

@@ -96,6 +96,32 @@ namespace gw {
   };
 
   /**
+   * @brief 決定現在可以送出多少位元組，讓關鍵幀不要一次整批送出。
+   *
+   * 關鍵幀是平常一張的好幾倍。一次送出時，路上任何一個緩衝只有 64 KB 的轉送點都會掉一段；補送要等一個來回，畫面會頓，
+   * 掉的那幾包還會讓碼率規則以為線路塞住。平常的畫面在 `burst` 以內，照舊立刻送完。
+   */
+  class burst_limit_t {
+  public:
+    static constexpr double burst = 32 * 1024;
+    static constexpr double min_kbps = 20000;
+    static constexpr double max_kbps = 200000;
+    static constexpr double max_wait_ms = 60;  ///< 不管多大，最後一個位元組最多晚這麼久
+
+    void set_rate(int stream_kbps);
+    /// 又有多少位元組在排隊（含這次的）：太多時加快，不超過 max_wait_ms
+    void on_queued(size_t waiting);
+    /// 現在可以送嗎；可以時記下用掉的量。`now_us` 要是單調時鐘
+    bool take(uint64_t now_us, size_t bytes);
+
+  private:
+    double base {min_kbps};
+    double rate {min_kbps};
+    double tokens {burst};
+    std::optional<uint64_t> at;
+  };
+
+  /**
    * @brief WebRTC 用著用著沒有畫面時，分辨是線路斷了還是瀏覽器解不出來。
    *
    * 兩種情形看起來都是「沒有解出畫面」。差別在封包有沒有到：接收報告還在更新、序號還在前進，才是解碼的問題（重試也沒用）；
@@ -173,6 +199,8 @@ namespace gw {
     void on_feedback(const feedback_t &fb);
     /// 換了傳輸方式：延遲的基準不同，重新收集
     void on_transport_change(uint64_t now);
+    /// 換了路徑，上限不同：直連撐得住的比經過入口多。只改上限，目前的碼率照規則慢慢爬
+    void set_limit(int limit_kbps);
     /// host 回報實際套用的碼率與它允許的上限
     void on_host_rate(int applied_kbps, int max_kbps);
 
@@ -189,6 +217,7 @@ namespace gw {
 
   private:
     double limit {5000};
+    double host_limit {0};  ///< host 自己設的上限；0＝沒說
     double lowest {floor_kbps};
     double current {3000};
     double applied {0};

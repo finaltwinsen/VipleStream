@@ -52,6 +52,7 @@ namespace gw {
 
     std::optional<uint16_t> send_video(std::span<const uint8_t> bitstream, uint64_t pts_us);
     void send_audio(std::span<const uint8_t> packet);
+    void set_rate(int stream_kbps);  ///< 影像現在的碼率；關鍵幀照它的幾倍分散送出
 
   private:
     struct impl_t;

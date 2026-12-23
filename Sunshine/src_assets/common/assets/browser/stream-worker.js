@@ -15,7 +15,7 @@ let lastDropped = 0;
 let lastDecoded = 0;
 const last = { at: 0, drawn: 0, blended: 0, decoded: 0, dropped: 0, bytes: 0 };
 const REPORT_MS = 30000;
-const past = { at: performance.now(), drawn: 0, dropped: 0, empty: 0, blended: 0 };
+const past = { at: performance.now(), drawn: 0, dropped: 0, empty: 0, blended: 0, still: 0, unsure: 0, lost: 0, gap: 0 };
 
 const post = (m, t) => self.postMessage(m, t || []);
 
@@ -147,11 +147,11 @@ setInterval(() => {
   if (now - past.at >= REPORT_MS) {
     const secs = (now - past.at) / 1000;
     if (link?.open && video.config && !hidden) {
-      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps${video.blender ? ` blended=${c.blended - past.blended}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} depth=${video.depth} via=${video.source}`
+      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} depth=${video.depth} via=${video.source}`
         + ` rtt=${Math.round((video.source === 'rtc' && rtc?.rtt) || link.rtt)} decode=${(video.source === 'ws' ? video.decodeMs : rtc?.decodeMs || 0).toFixed(1)}`
         + ` audio=${Math.round(audio.info.level)} underruns=${audio.info.underruns}`);
     }
-    Object.assign(past, { at: now, drawn: c.drawn, dropped: c.dropped, empty: c.empty, blended: c.blended });
+    Object.assign(past, { at: now, drawn: c.drawn, dropped: c.dropped, empty: c.empty, blended: c.blended, still: c.still, unsure: c.unsure, lost: c.lost, gap: c.gap });
   }
   Object.assign(last, { at: now, drawn: c.drawn, blended: c.blended, decoded: c.decoded, dropped: c.dropped, bytes });
 }, 1000);

@@ -4,9 +4,18 @@
 #include "rtc_peer.h"
 
 #include "log.h"
+#include "rate_control.h"
 
+#include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <rtc/rtc.hpp>
+#include <thread>
+
+#ifdef _WIN32
+  #include <windows.h>
+#endif
 
 namespace gw {
   namespace {
@@ -64,6 +73,155 @@ namespace gw {
       std::function<void(uint16_t, int32_t)> on_report;
     };
 
+    /// 等約 1.5 毫秒。Windows 一般的等待一次至少 15.6 毫秒，那樣一次又會送出一大批
+    class short_wait_t {
+    public:
+      static constexpr int us = 1500;
+#ifdef _WIN32
+      short_wait_t():
+          timer {CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS)} {
+      }
+
+      ~short_wait_t() {
+        if (timer) {
+          CloseHandle(timer);
+        }
+      }
+
+      short_wait_t(const short_wait_t &) = delete;
+      short_wait_t &operator=(const short_wait_t &) = delete;
+
+      void operator()() const {
+        LARGE_INTEGER due;
+        due.QuadPart = -us * 10;
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+          WaitForSingleObject(timer, 100);
+        } else {
+          Sleep(1);
+        }
+      }
+
+    private:
+      HANDLE timer;
+#else
+      void operator()() const {
+        std::this_thread::sleep_for(std::chrono::microseconds {us});
+      }
+#endif
+    };
+
+    /// 影像封包的最後一站：一次太多時分散送出（規則見 burst_limit_t）。補送的封包不經過這裡，立刻送。
+    class pacer_t final: public rtc::MediaHandler {
+    public:
+      pacer_t():
+          worker {[this] {
+            run();
+          }} {
+      }
+
+      ~pacer_t() override {
+        stop();
+      }
+
+      void set_rate(int kbps) {
+        std::lock_guard lock {mutex};
+        limit.set_rate(kbps);
+      }
+
+      /// 之後不再送任何東西。要在軌道關掉之前從外面呼叫，不然執行緒可能握著軌道的最後一份參考
+      void stop() {
+        {
+          std::lock_guard lock {mutex};
+          stopped = true;
+          queue.clear();
+        }
+        wake.notify_all();
+        if (worker.joinable()) {
+          worker.join();
+        }
+      }
+
+      void outgoing(rtc::message_vector &messages, const rtc::message_callback &send) override {
+        std::unique_lock lock {mutex};
+        if (stopped) {
+          messages.clear();
+          return;
+        }
+        const auto now = now_us();
+        rtc::message_vector pass;
+        for (auto &m : messages) {
+          if (queue.empty() && !sending && limit.take(now, m->size())) {
+            pass.push_back(std::move(m));
+          } else {
+            waiting += m->size();
+            queue.push_back(std::move(m));
+          }
+        }
+        messages = std::move(pass);
+        if (queue.empty()) {
+          return;
+        }
+        limit.on_queued(waiting);
+        // 前半段要先送出去，順序才不會亂；送完才讓執行緒接手
+        for (auto &m : messages) {
+          send(m);
+        }
+        messages.clear();
+        output = send;
+        lock.unlock();
+        wake.notify_all();
+      }
+
+    private:
+      static uint64_t now_us() {
+        return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+      }
+
+      void run() {
+        const short_wait_t wait;
+        std::unique_lock lock {mutex};
+        for (;;) {
+          wake.wait(lock, [&] {
+            return stopped || !queue.empty();
+          });
+          if (stopped) {
+            return;
+          }
+          rtc::message_vector batch;
+          const auto now = now_us();
+          while (!queue.empty() && limit.take(now, queue.front()->size())) {
+            waiting -= queue.front()->size();
+            batch.push_back(std::move(queue.front()));
+            queue.pop_front();
+          }
+          const auto send = output;
+          sending = true;
+          lock.unlock();
+          try {
+            for (auto &m : batch) {
+              send(m);
+            }
+          } catch (const std::exception &) {
+            // 正在關
+          }
+          batch.clear();
+          wait();
+          lock.lock();
+          sending = false;
+        }
+      }
+
+      std::mutex mutex;
+      std::condition_variable wake;
+      burst_limit_t limit;
+      std::deque<rtc::message_ptr> queue;
+      size_t waiting {};
+      rtc::message_callback output;
+      bool sending {};
+      bool stopped {};
+      std::thread worker;
+    };
+
     void init_library() {
       static std::once_flag once;
       std::call_once(once, [] {
@@ -90,6 +248,7 @@ namespace gw {
     std::shared_ptr<rtc::DataChannel> input;
     std::shared_ptr<rtc::DataChannel> move;
     std::shared_ptr<rtc::RtpPacketizationConfig> rtp;
+    std::shared_ptr<pacer_t> pacer;
     std::vector<rtc::Candidate> pending;  ///< answer 之前就到的候選，先加會丟例外
     bool answered {};
     codec_e codec {};
@@ -181,6 +340,8 @@ namespace gw {
     packetizer->addToChain(std::make_shared<report_watcher_t>(ssrc, [ev](uint16_t seq, int32_t lost) {
       ev->report(seq, lost);
     }));
+    impl->pacer = std::make_shared<pacer_t>();
+    packetizer->addToChain(impl->pacer);
     impl->video->setMediaHandler(packetizer);
 
     rtc::DataChannelInit lossy;
@@ -209,6 +370,7 @@ namespace gw {
   }
 
   rtc_peer_t::~rtc_peer_t() {
+    impl->pacer->stop();
     try {
       impl->pc->resetCallbacks();
       impl->video->resetCallbacks();
@@ -296,6 +458,10 @@ namespace gw {
     } catch (const std::exception &) {
       return std::nullopt;
     }
+  }
+
+  void rtc_peer_t::set_rate(int stream_kbps) {
+    impl->pacer->set_rate(stream_kbps);
   }
 
   void rtc_peer_t::send_audio(std::span<const uint8_t> packet) {

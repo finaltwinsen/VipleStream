@@ -2,7 +2,7 @@
 
 const KEY = 'viple.settings';
 export const KBPS_MIN = 2000;
-export const KBPS_MAX = 20000;
+export const KBPS_MAX = 50000;
 
 const DEFAULTS = {
   res: '720', // 720 | 900 | 1080 | screen
@@ -32,7 +32,7 @@ function load() {
   const o = { ...DEFAULTS };
   for (const k of Object.keys(DEFAULTS)) if (typeof s[k] === typeof DEFAULTS[k]) o[k] = s[k];
   o.res = oneOf(o.res, ['720', '900', '1080', 'screen'], DEFAULTS.res);
-  o.fps = oneOf(o.fps, [30, 60], DEFAULTS.fps);
+  o.fps = oneOf(o.fps, [30, 60, 90, 120], DEFAULTS.fps);
   o.touch = oneOf(o.touch, ['direct', 'pad'], DEFAULTS.touch);
   o.transport = oneOf(o.transport, ['auto', 'ws', 'rtc'], DEFAULTS.transport);
   o.kbps = Math.min(KBPS_MAX, Math.max(KBPS_MIN, Math.round(o.kbps) || DEFAULTS.kbps));
@@ -55,6 +55,28 @@ const RATE_DAYS = 7;
 
 /** 自動碼率的上限：再高也看不出差別的量，一個像素約 0.1 位元；張數少一半時每張可以多用一點 */
 export const autoLimit = (w, h, fps) => Math.round(Math.max(6000, (w * h * Math.min(60, fps * 1.3) * 0.1) / 1000));
+
+/** 直連時的上限。家裡的網路撐得住，快速轉鏡頭時看得出差別；撐不住時閘道會自己降 */
+export const directLimit = (w, h, fps) => Math.round(Math.min(KBPS_MAX, Math.max(15000, (w * h * Math.max(60, fps) * 0.25) / 1000)));
+
+let hz = 60;
+/** 量這個螢幕每秒更新幾次。背景分頁量不到，就當作 60 */
+export function measureHz() {
+  const at = [];
+  const step = (t) => {
+    at.push(t);
+    if (at.length < 40) {
+      requestAnimationFrame(step);
+      return;
+    }
+    const d = at.slice(1).map((v, i) => v - at[i]).sort((a, b) => a - b);
+    hz = 1000 / Math.max(1, d[d.length >> 1]);
+  };
+  requestAnimationFrame(step);
+}
+
+/** 螢幕顯示得出來的張數才列 */
+export const fpsChoices = () => [30, 60, 90, 120].filter((f) => f <= 60 || f <= hz * 1.04 || f === settings.fps);
 
 /** 上次這條線路撐得住多少，下次從附近開始；太舊的不算 */
 export function lastRate() {

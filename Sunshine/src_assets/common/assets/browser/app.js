@@ -10,8 +10,10 @@ import { buildKeybar, buildTextbar } from './keybar.js';
 import { languageButton } from './lang-picker.js';
 import { Session } from './session.js';
 import { openSettings } from './settings-panel.js';
-import { save, settings } from './settings.js';
+import { measureHz, save, settings } from './settings.js';
 import { alertBox, clearToast, dialog, dialogOpen, h, icon, toast } from './ui.js';
+
+measureHz();
 
 const root = document.getElementById('app');
 const show = (...els) => root.replaceChildren(...els);

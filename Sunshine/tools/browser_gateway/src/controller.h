@@ -78,6 +78,7 @@ namespace gw {
     struct start_t {
       stream_request_t req;
       bool adaptive {true};
+      int entry_kbps {};  ///< 經過入口（WebSocket）時的上限；req.limit_kbps 是直連時的，兩者取大的
       int from_kbps {};  ///< 瀏覽器記得的上次線路能力；0＝不知道
       transport_e transport {transport_e::auto_};
     };
@@ -188,6 +189,7 @@ namespace gw {
     bool key_wanted {};
     std::optional<uint64_t> key_asked;
     rate_controller_t rate;
+    int direct_kbps {};  ///< 走直連時的碼率上限；經過入口時用 running.entry_kbps
     send_clock_t clock;
     ws_video_gate_t gate;
     rtc_link_t rtc;
