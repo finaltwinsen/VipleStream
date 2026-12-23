@@ -358,6 +358,9 @@ namespace config {
     /// （docs/steam_frame_client.md「host 直通時的兩種時序」）。開著時 WELCOME 會帶 dev 旗標（driver 才接受這個節拍模式）。
     int dev_kick_every_s = 0;
     int dev_kick_ms = 20;
+    /// （dev）vr_dev_haptic_every_ms（0 預設＝關，20–60000）：每隔這麼多毫秒送一次短震動給頭盔，左右手輪流。
+    /// 用來在沒有人玩的場次驗震動的傳送路徑，例如控制連線斷掉期間改走影像連線（§VR-CTRL-DOWN-S2C）。
+    int dev_haptic_every_ms = 0;
     /// §PALVR-DIRECT（dev）：vr_dev_palvr_barcode（0＝關）。1–10000＝每這麼多幀印一行條碼統計。
     /// 大於 0 時 server 會把 palvr bridge 留著，沒有頭盔樣本就寫合成姿態，讓探針不必開遊戲。說明在 docs/specs/palvr_direct_submit.md。
     int dev_palvr_barcode = 0;

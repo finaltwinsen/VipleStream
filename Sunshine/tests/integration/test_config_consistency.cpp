@@ -450,6 +450,7 @@ protected:
     "vr_hotspot_restart_max",
 
     // vr_dev_*：開發與驗測用，不給一般使用者
+    "vr_dev_haptic_every_ms",
     "vr_dev_kick_every_s",
     "vr_dev_kick_ms",
     "vr_dev_mvdump",

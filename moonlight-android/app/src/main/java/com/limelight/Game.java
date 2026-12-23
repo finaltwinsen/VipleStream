@@ -23,6 +23,7 @@ import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.binding.video.VkBackend;
+import com.limelight.nvstream.AutoReconnect;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
@@ -4954,58 +4955,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 if (!displayedFailureDialog) {
                     displayedFailureDialog = true;
                     LimeLog.severe("Connection terminated: " + errorCode);
+                    // stopConnection 會把 connected 清掉，要先判斷
+                    final boolean reconnect = shouldAutoReconnect(errorCode);
                     stopConnection(errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION);
+
+                    if (reconnect) {
+                        startAutoReconnect(errorCode, portFlags, portTestResult);
+                        return;
+                    }
 
                     // Display the error dialog if it was an unexpected termination.
                     // Otherwise, just finish the activity immediately.
                     if (errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) {
-                        String message;
-
-                        if (portTestResult != MoonBridge.ML_TEST_RESULT_INCONCLUSIVE && portTestResult != 0) {
-                            // If we got a blocked result, that supersedes any other error message
-                            message = getResources().getString(R.string.nettest_text_blocked);
-                        }
-                        else {
-                            switch (errorCode) {
-                                case MoonBridge.ML_ERROR_NO_VIDEO_TRAFFIC:
-                                    message = getResources().getString(R.string.no_video_received_error);
-                                    break;
-
-                                case MoonBridge.ML_ERROR_NO_VIDEO_FRAME:
-                                    message = getResources().getString(R.string.no_frame_received_error);
-                                    break;
-
-                                case MoonBridge.ML_ERROR_UNEXPECTED_EARLY_TERMINATION:
-                                case MoonBridge.ML_ERROR_PROTECTED_CONTENT:
-                                    message = getResources().getString(R.string.early_termination_error);
-                                    break;
-
-                                case MoonBridge.ML_ERROR_FRAME_CONVERSION:
-                                    message = getResources().getString(R.string.frame_conversion_error);
-                                    break;
-
-                                default:
-                                    String errorCodeString;
-                                    // We'll assume large errors are hex values
-                                    if (Math.abs(errorCode) > 1000) {
-                                        errorCodeString = Integer.toHexString(errorCode);
-                                    }
-                                    else {
-                                        errorCodeString = Integer.toString(errorCode);
-                                    }
-                                    message = getResources().getString(R.string.conn_terminated_msg) + "\n\n" +
-                                            getResources().getString(R.string.error_code_prefix) + " " + errorCodeString;
-                                    break;
-                            }
-                        }
-
-                        if (portFlags != 0) {
-                            message += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
-                                    MoonBridge.stringifyPortFlags(portFlags, "\n");
-                        }
-
-                        Dialog.displayDialog(Game.this, getResources().getString(R.string.conn_terminated_title),
-                                message, true);
+                        showTerminationDialog(errorCode, portFlags, portTestResult);
                     }
                     else {
                         finish();
@@ -5013,6 +4975,131 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
             }
         });
+    }
+
+    private void showTerminationDialog(int errorCode, int portFlags, int portTestResult) {
+        String message;
+
+        if (portTestResult != MoonBridge.ML_TEST_RESULT_INCONCLUSIVE && portTestResult != 0) {
+            // If we got a blocked result, that supersedes any other error message
+            message = getResources().getString(R.string.nettest_text_blocked);
+        }
+        else {
+            switch (errorCode) {
+                case MoonBridge.ML_ERROR_NO_VIDEO_TRAFFIC:
+                    message = getResources().getString(R.string.no_video_received_error);
+                    break;
+
+                case MoonBridge.ML_ERROR_NO_VIDEO_FRAME:
+                    message = getResources().getString(R.string.no_frame_received_error);
+                    break;
+
+                case MoonBridge.ML_ERROR_UNEXPECTED_EARLY_TERMINATION:
+                case MoonBridge.ML_ERROR_PROTECTED_CONTENT:
+                    message = getResources().getString(R.string.early_termination_error);
+                    break;
+
+                case MoonBridge.ML_ERROR_FRAME_CONVERSION:
+                    message = getResources().getString(R.string.frame_conversion_error);
+                    break;
+
+                default:
+                    String errorCodeString;
+                    // We'll assume large errors are hex values
+                    if (Math.abs(errorCode) > 1000) {
+                        errorCodeString = Integer.toHexString(errorCode);
+                    }
+                    else {
+                        errorCodeString = Integer.toString(errorCode);
+                    }
+                    message = getResources().getString(R.string.conn_terminated_msg) + "\n\n" +
+                            getResources().getString(R.string.error_code_prefix) + " " + errorCodeString;
+                    break;
+            }
+        }
+
+        if (portFlags != 0) {
+            message += "\n\n" + getResources().getString(R.string.check_ports_msg) + "\n" +
+                    MoonBridge.stringifyPortFlags(portFlags, "\n");
+        }
+
+        Dialog.displayDialog(Game.this, getResources().getString(R.string.conn_terminated_title),
+                message, true);
+    }
+
+    // §AUTO-RECONNECT：外接螢幕、眼鏡、VR 與子母畫面各有自己的收尾流程，不自動接回
+    private boolean shouldAutoReconnect(int errorCode) {
+        boolean plain = connected && externalPresentation == null && !externalDisplayActive && !externalDisplayAwaiting
+                && !glassesVr && !vrEmulate && qxrVideoTestHandle == 0 && !isInPictureInPictureMode()
+                && !isFinishing() && !isDestroyed()
+                && xferHost != null && xferServerCert != null;
+        return AutoReconnect.shouldTry(errorCode, vipleStreamElapsedSec(), plain);
+    }
+
+    /**
+     * §AUTO-RECONNECT：網路斷太久、場次已經結束。先等主機重新連得到，同一個 app 還在跑就用原本的 intent 重開一場
+     * （NvConnection 會走 /resume）。等不到、app 已經不在，或使用者按返回，就跟以前一樣。
+     */
+    private void startAutoReconnect(final int errorCode, final int portFlags, final int portTestResult) {
+        LimeLog.info("[VIPLE-AUTO-RECONNECT] connection lost (error " + errorCode + ") after " + vipleStreamElapsedSec()
+                + " s; waiting for the host");
+        final SpinnerDialog waiting = SpinnerDialog.displayDialog(this,
+                getResources().getString(R.string.conn_establishing_title),
+                getResources().getString(R.string.conn_establishing_msg), true);
+        final int appId = getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID);
+        final String uniqueId = getIntent().getStringExtra(EXTRA_UNIQUEID);
+        final ComputerDetails.AddressTuple address = new ComputerDetails.AddressTuple(xferHost,
+                getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT));
+        final long startMs = SystemClock.elapsedRealtime();
+
+        new Thread("AutoReconnect") {
+            @Override
+            public void run() {
+                AutoReconnect.Step step = AutoReconnect.Step.WAIT;
+                AutoReconnect.Probe probe = AutoReconnect.Probe.UNREACHABLE;
+                while (step == AutoReconnect.Step.WAIT) {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    long probeStartMs = SystemClock.elapsedRealtime();
+                    probe = probeHostForReconnect(address, uniqueId, appId);
+                    step = AutoReconnect.next(probe, SystemClock.elapsedRealtime() - startMs);
+                    long restMs = AutoReconnect.PROBE_INTERVAL_MS - (SystemClock.elapsedRealtime() - probeStartMs);
+                    if (step == AutoReconnect.Step.WAIT && restMs > 0) {
+                        SystemClock.sleep(restMs);
+                    }
+                }
+                final boolean reconnect = step == AutoReconnect.Step.RECONNECT;
+                LimeLog.info("[VIPLE-AUTO-RECONNECT] " + (reconnect ? "host is back, resuming" : "giving up") + " after "
+                        + (SystemClock.elapsedRealtime() - startMs) + " ms (host: " + probe + ")");
+                runOnUiThread(() -> {
+                    // 等待時按返回或切到別的 app，這個 Activity 已經在收尾
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    waiting.dismiss();
+                    if (!reconnect) {
+                        showTerminationDialog(errorCode, portFlags, portTestResult);
+                        return;
+                    }
+                    // Game 是 singleTask：先標成 finishing，系統才會另建一個（跟登入串流轉正式串流同一個做法）
+                    Intent again = new Intent(getIntent());
+                    finish();
+                    startActivity(again);
+                });
+            }
+        }.start();
+    }
+
+    private AutoReconnect.Probe probeHostForReconnect(ComputerDetails.AddressTuple address, String uniqueId, int appId) {
+        try {
+            NvHTTP http = new NvHTTP(address, xferHttpsPort, uniqueId, xferServerCert,
+                    com.limelight.binding.PlatformBinding.getCryptoProvider(Game.this));
+            return http.getCurrentGame(http.getServerInfo(false)) == appId
+                    ? AutoReconnect.Probe.SAME_APP : AutoReconnect.Probe.OTHER;
+        } catch (Exception e) {
+            return AutoReconnect.Probe.UNREACHABLE;
+        }
     }
 
     @Override

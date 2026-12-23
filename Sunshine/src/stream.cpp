@@ -1183,6 +1183,9 @@ namespace stream {
       uint32_t heldDropped = 0;
       uint32_t downHaptics = 0;
       uint32_t downDropped = 0;
+      // vr_dev_haptic_every_ms（dev）：下一次送測試震動的時刻與輪到哪一手
+      std::chrono::steady_clock::time_point devHapticNext {};
+      bool devHapticRight = false;
       // §LOGDROP-1127：VR-LINK 完整統計每 60 秒一次（其餘 10 秒只印短摘要）
       std::chrono::steady_clock::time_point lastLinkFullLog {};
       // §LOGDROP-1127：POSE-RX／UPLINK／CLK／TIMING 降到 30 秒一次
@@ -3862,6 +3865,35 @@ namespace stream {
         ++ctl.downDropped;
       }
     }
+  }
+
+  /**
+   * @brief 現在這一刻換算成 client 的時鐘（ns），給震動事件判斷過期用；時鐘還沒對上時回 0（client 不判斷過期）。
+   */
+  static uint64_t vr_client_now_ns(::vr::session_state_t &vr_state) {
+    const auto cs = vr_state.clock_stats(false);
+    if (!cs || !cs->ready) {
+      return 0;
+    }
+    const int64_t now_server_ns = ::vr::clk::ticks_to_ns(platf::vr_clock_ticks(), platf::vr_clock_frequency());
+    const int64_t client_now_ns = now_server_ns - cs->offset_ns;
+    return client_now_ns > 0 ? (uint64_t) client_now_ns : 0;
+  }
+
+  /**
+   * @brief vr_dev_haptic_every_ms（dev）：定時排一次短震動，左右手輪流（control 執行緒）。
+   *        控制連線在不在都排：排進同一個 outbox，由平常的送出路徑決定走控制連線還是影像連線。
+   */
+  static void vr_dev_haptic_tick(session_t *session, std::chrono::steady_clock::time_point now) {
+    const int every = config::vr.dev_haptic_every_ms;
+    auto &ctl = session->vrCtrl;
+    if (every <= 0 || now < ctl.devHapticNext) {
+      return;
+    }
+    ctl.devHapticNext = now + std::chrono::milliseconds(every);
+    const uint8_t device = ctl.devHapticRight ? VIPLE_VR_POSE_RIGHT : VIPLE_VR_POSE_LEFT;
+    ctl.devHapticRight = !ctl.devHapticRight;
+    (void) session->vr->queue_haptic(device, 10'000, 0.0f, 0.3f, vr_client_now_ns(*session->vr));
   }
 
   // §REVIEW-1111：§VR-MULTILINK-HOTADD 用的主機 IPv4 位址快照。第一次要的時候起一條背景執行緒每秒更新一次，
@@ -7555,6 +7587,7 @@ namespace stream {
               // 這個呼叫原本只寫在下面「peer 非空」的分支裡，而它自己又要求 peer 是空的——等於永遠不會執行，
               // 斷線期間的震動與可靠訊息（RATE_APPLIED 等）全部堆著，等 ENet 回來才一次倒出。
               if (session->vrLinks && session->vrLinks->any_alive()) {
+                vr_dev_haptic_tick(session, now);
                 vr_drain_s2c_ctrl_down(session);  // §VR-CTRL-DOWN-S2C
               }
             }
@@ -7594,6 +7627,9 @@ namespace stream {
             }
 
             // VipleStream 2.0 §VR：S→C 只能在這條執行緒送（STATE／STATS／REFRESH_START 等）
+            if (session->vr) {
+              vr_dev_haptic_tick(session, now);
+            }
             if (session->vr && session->control.peer) {
               vr_control_tick(session, now);
               vr_hotspot_status_tick(session, now);  // §HOTSPOT-ADAPT
@@ -10838,16 +10874,7 @@ namespace stream {
           stage = "vr haptic sink";
           ::vr::bridge::set_haptic_sink([](const vripc_haptic_evt_t &e) {
             if (auto s = ::vr::active(); s && s->negotiated().pcvr) {
-              uint64_t ts_ns = 0;
-              if (const auto cs = s->clock_stats(false); cs && cs->ready) {
-                const int64_t now_ticks = platf::vr_clock_ticks();
-                const int64_t now_server_ns = ::vr::clk::ticks_to_ns(now_ticks, platf::vr_clock_frequency());
-                const int64_t client_now_ns = now_server_ns - cs->offset_ns;
-                if (client_now_ns > 0) {
-                  ts_ns = (uint64_t) client_now_ns;
-                }
-              }
-              s->queue_haptic((uint8_t) e.device, e.duration_us, e.frequency_hz, e.amplitude, ts_ns);
+              s->queue_haptic((uint8_t) e.device, e.duration_us, e.frequency_hz, e.amplitude, vr_client_now_ns(*s));
             }
           });
           rollback.push([]() {
