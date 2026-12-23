@@ -110,9 +110,9 @@ namespace gw {
     return viewer_label;
   }
 
-  void controller_t::send(int id, const json &m) {
+  void controller_t::send(int id, const json &m, control_e kind, int latest) {
     if (auto *c = find(id)) {
-      c->link->send_text(m.dump(-1, ' ', false, json::error_handler_t::replace));
+      c->link->send_text(m.dump(-1, ' ', false, json::error_handler_t::replace), kind, latest);
     }
   }
 
@@ -125,7 +125,7 @@ namespace gw {
     if (!owner.empty()) {
       m["owner"] = owner;
     }
-    send(id, m);
+    send(id, m, control_e::must);
     // 從這裡起就當它不在了：關閉途中送來的東西不再處理
     const auto link = c->link;
     inputs.remove(id);
@@ -597,7 +597,7 @@ namespace gw {
 
   void controller_t::send_video_info() {
     info_sent = true;
-    send(viewer, {{"t", "video"}, {"codec", codec_text}, {"w", width}, {"h", height}, {"fps", fps}, {"via", ws_video_wanted() ? "ws" : "rtc"}});
+    send(viewer, {{"t", "video"}, {"codec", codec_text}, {"w", width}, {"h", height}, {"fps", fps}, {"via", ws_video_wanted() ? "ws" : "rtc"}}, control_e::must);
   }
 
   bool controller_t::ws_video_wanted() const {
@@ -672,12 +672,12 @@ namespace gw {
         put_u32(m.data() + 4, f.number);
         put_u32(m.data() + 8, rtc_peer_t::rtp_time(f.pts_us));
         m.insert(m.end(), bits.begin() + static_cast<std::ptrdiff_t>(tail), bits.end());
-        rtc.peer->send_audio(m);
+        rtc.peer->send_motion(m);
       }
       if (const auto seq = pass ? rtc.peer->send_video(bits.first(tail), f.pts_us) : std::nullopt) {
         if (!m.empty()) {
           // 這條通道不重送，掉了那一張就補不出來。多送一份，隔著影像送，連續掉幾個封包時才不會兩份一起掉
-          rtc.peer->send_audio(m);
+          rtc.peer->send_motion(m);
         }
         if (f.key && !rtc.key_seq) {
           rtc.key_seq = seq;
@@ -714,7 +714,8 @@ namespace gw {
 
   void controller_t::on_rumble(uint8_t slot, uint16_t low, uint16_t high) {
     if (const auto owner = inputs.pad_owner(slot)) {
-      send(owner->conn, {{"t", "rumble"}, {"pad", owner->pad}, {"lo", low}, {"hi", high}});
+      // §REVIEW-1223 R2 L3：線路停住時只留最新的，舊的強度晚到也沒有用，還會把別的訊息擠掉
+      send(owner->conn, {{"t", "rumble"}, {"pad", owner->pad}, {"lo", low}, {"hi", high}}, control_e::normal, 1 + owner->pad);
     }
   }
 
@@ -914,7 +915,7 @@ namespace gw {
     inputs.channel_reset(viewer);
     log::print(log::info, "[rtc] closed: {}", reason);
     if (viewer != 0) {
-      send(viewer, {{"t", "rtcoff"}});
+      send(viewer, {{"t", "rtcoff"}}, control_e::must);
     }
     rtc.peer.reset();
     ++rtc.generation;

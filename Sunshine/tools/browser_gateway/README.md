@@ -45,6 +45,7 @@ ninja -C temp/browser_gateway viplestream-browser
 | `src/backend.h` | 串流來源的介面 |
 | `src/moonlight_session.*` | 正式的串流來源（moonlight-common-c） |
 | `src/ws_transport.*` | WebSocket：控制＞聲音＞影像的佇列 |
+| `src/control_queue.h` | 還沒送出的控制訊息：上限、同一種只留最新的、哪些不可以丟（純邏輯） |
 | `src/rtc_peer.*` | 一次 WebRTC 連線 |
 | `src/rate_control.*` | 碼率規則、排隊延遲、丟包率、丟幀閘門、WebRTC 斷線判斷（純邏輯） |
 | `src/input.*` | 輸入解析、按住狀態、手把編號、WebRTC 接通前後的順序 |

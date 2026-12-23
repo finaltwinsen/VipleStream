@@ -153,7 +153,7 @@ namespace gw {
     void tick();
     void every_second(uint64_t now);
     void check_revoked();
-    void send(int id, const nlohmann::json &m);
+    void send(int id, const nlohmann::json &m, control_e kind = control_e::normal, int latest = 0);
     void end(int id, std::string_view code, std::string_view message = {}, std::string_view owner = {});
     conn_t *find(int id);
     size_t remote_count() const;

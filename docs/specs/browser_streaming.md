@@ -130,7 +130,8 @@ HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
 - `{"t":"offer","sdp":"..."}`、`{"t":"ice",...}`
 - `{"t":"stats","kbps":n,"rate":n,"fps":n,"via":"ws|rtc","rtt":n,"remotes":n}`：每秒。
 - `{"t":"rtcoff"}`：閘道收掉了 WebRTC 那條，前端跟著關，不要等瀏覽器自己發現（約半分鐘）。
-- `{"t":"rumble","pad":0,"lo":0-65535,"hi":0-65535}`
+- `{"t":"rumble","pad":0,"lo":0-65535,"hi":0-65535}`：線路停住時每支手把只留最新的一則。
+  還沒送出的控制訊息最多 256 則，多的丟掉；`end`、`rtcoff`、`video` 不受這個限制。
 - `{"t":"cursor","s":"hidden|shown|unknown"}`：主機的游標有沒有被程式藏起來（2.1.188 起，只送給觀看者）。開始看、重新連上時送一次，之後狀態改變才送；
   不帶座標，也不說是哪個程式。`unknown`＝主機是舊版，或這種擷取方式看不出來，頁面照沒有這個訊號的規則做。
 - `{"t":"end","code":"quit|host|busy|error|replaced|revoked","msg":"...","owner":"..."}`；`code` 是 `error` 時 `msg` 是代碼：
@@ -143,7 +144,8 @@ HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
 
 影像（16 位元組標頭＋Annex-B／OBU 位元流）：`u8 type=1, u8 flags(bit0＝關鍵幀), u16 0, u32 frame, u32 ptsUs, u32 sendMs`
 動態向量（只有走 WebRTC 且 `motion` 為 true 時；走 WebSocket 時留在位元流尾端）：`u8 type=3, u8 0, u16 0, u32 frame, u32 rtpTime`＋主機附在影像尾端的那一段原樣。
-走 DataChannel `audio`，用 RTP 時間對回畫面（`VideoFrame.metadata().rtpTimestamp`）。
+走 DataChannel `audio`，用 RTP 時間對回畫面（`VideoFrame.metadata().rtpTimestamp`）。不重送，所以送兩份，隔著影像。
+跟聲音同一條通道，聲音優先：通道有東西在等就不送向量，SCTP 的送出緩衝也縮到 32 KB（預設 1 MB，掉封包時聲音會排在好幾秒的向量後面）。
 聲音（8 位元組標頭＋一個 Opus 封包，48 kHz 雙聲道、10 ms）：`u8 type=2, u8 0, u16 seq, u32 ptsMs`
 
 WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不保序），格式同上；輸入走 DataChannel `input`（可靠）與 `move`（不重傳、不保序）。
