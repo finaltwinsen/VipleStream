@@ -179,7 +179,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | OpenVR | v2.15.6 | 子集，上游檔案完全相同 | 只改 `.gitignore`（放行兩個二進位），沒存 patch |
 | PyroWave（三份） | `819ba83`（與 `d7a03df`、`7fe0e26` 只差 CMakeLists.txt，取行數最少的） | 子集，2 檔修改（三份相同） | [patch](patches/pyrowave.patch) |
 | tray | v2026.323.31823 | 1 檔修改 | [patch](patches/sunshine-tray.patch)：use-after-free |
-| qmdnsengine | `b7a5a9f` | 3 檔修改 | [patch](patches/qt-qmdnsengine.patch)：計時器；解析器的位移與名稱長度界限；回移上游 `0bbe56e` |
+| qmdnsengine | `b7a5a9f` | 8 檔修改 | [patch](patches/qt-qmdnsengine.patch)：計時器；解析器的位移與名稱長度界限；快取的過濾與筆數上限、查詢頻率上限；回移上游 `0bbe56e` |
 | h264bitstream | `34f3c58` | 1 檔修改（另 5 檔只差換行） | [patch](patches/qt-h264bitstream.patch)：越界寫入 |
 | NvVideoParser | vk_video_samples `71bcdee` | 目錄重排；23／32 檔相同、7 檔修改 | [patch](patches/qt-nvvideoparser.patch) |
 | picoquic（gitlink） | merge-base `d9c705a` | fork 多 11 個 commit | [patch](patches/picoquic.patch) |

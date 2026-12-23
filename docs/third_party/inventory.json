@@ -689,14 +689,19 @@
       "version": "0.1.0-23-gb7a5a9f（2020-09-04 的內容）",
       "base_commit": "b7a5a9f225d5e14b39f9fd1f905c4f505cf2ee99",
       "match": {
-        "same_files": 74,
-        "modified_files": 3,
+        "same_files": 69,
+        "modified_files": 8,
         "local_only_files": 0,
         "upstream_only_files": 0,
         "content_modified": [
+          "src/include/qmdnsengine/cache.h",
           "src/src/bitmap.cpp",
           "src/src/browser.cpp",
-          "src/src/dns.cpp"
+          "src/src/browser_p.h",
+          "src/src/cache.cpp",
+          "src/src/dns.cpp",
+          "src/src/resolver.cpp",
+          "src/src/resolver_p.h"
         ],
         "eol_only": [],
         "added_locally": [],
@@ -713,7 +718,7 @@
       "tier_reason": "解析區網上任何人都能送的 mDNS 多播封包",
       "delta": {
         "patch": "docs/third_party/patches/qt-qmdnsengine.patch",
-        "summary": "browser.cpp：去抖動計時器 100→500 ms（效能）；dns.cpp：解析器的位移不超過封包長度（不會 16 位元繞回）、每筆紀錄結束在 rdata 起點＋dataLen、名稱 wire 長度上限 255、每個名稱最多 128 個壓縮指標；bitmap.cpp：回移上游 0bbe56e（自我指派）"
+        "summary": "browser.cpp：去抖動計時器 100→500 ms（效能）；dns.cpp：解析器的位移不超過封包長度（不會 16 位元繞回）、每筆紀錄結束在 rdata 起點＋dataLen、名稱 wire 長度上限 255、每個名稱最多 128 個壓縮指標；bitmap.cpp：回移上游 0bbe56e（自我指派）；cache／browser／resolver：只收自己用得到的紀錄、快取最多 256 筆、TTL 上限 75 分鐘、查找不複製、SRV／TXT 查詢每秒有上限（測試在 moonlight-qt/tests/mdns_cache）"
       },
       "notes": "上游之後 59 個 commit，其中 0bbe56e「Fix use after free in assignment operator」（2025-09-05）已回移；上游的 dns.cpp 沒有解析界限的修正。上游 moonlight-qt 已升到 920c097。",
       "osv": {
