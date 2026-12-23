@@ -28,20 +28,13 @@ struct Target {
 };
 
 QMutex s_Mu;
-#ifdef Q_OS_ANDROID
-// 延後至 QGuiApplication 建立後再建構含 QSslCertificate 的全域狀態，避免載入 .so 時過早觸發 TLS backend 初始化
+// 第一次用到才建構（那時 QGuiApplication 已經在）：裡面的 QSslCertificate 一建構就會去找 TLS 後端。做成檔案層級的全域變數
+// 會在 main 之前就找，那時找不到外掛（AppImage 每次啟動都印 No TLS backend is available），也早於 main.cpp 選後端。
 Target& targetState()
 {
     static Target s_Target;
     return s_Target;
 }
-#else
-Target s_Target;
-Target& targetState()
-{
-    return s_Target;
-}
-#endif
 std::atomic<bool> s_Busy{false};
 
 void installPreflightHooks()

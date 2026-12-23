@@ -85,7 +85,6 @@
 - **一卡一眼開擷取失敗時重試** — 重試成功、重試用完放棄都已驗（12-22 真頭盔＋2.1.107 再跑一次重試成功）；畫面尺寸一直變的場次也沒有卡住（最長一幀 14 ms）。差：重試中途收場要能打斷、socket 重試。
 - **runtime 單卡路徑的擷取環重建上限（§VR-XR-RING）** — 驗：開一款動態解析度的 VR 遊戲，log 裡重建次數有上限（前 2 次立即，之後每 10 秒最多一次）、沒有連續黑畫面。
 - **遊戲離開 VR 後卡住的通知（§VR-GAME-STUCK-NOTIFY）** — 主機強制關掉卡住的遊戲時，client 要顯示「遊戲沒有正常關閉，已幫你關掉」。差：Steam Frame 頭盔上實際顯示；桌球從選單正常離開時不可觸發（只驗過強制結束）。
-- **兩條連線同時短暫不通不結束整場（§CTRL-SENDFAIL-GRACE）** — 從主機端丟包碰不到，要讓 client 真的送不出去。驗：頭盔換頻道或熱點搶無線電時，看 client log 的 `transient outage grace`。
 - **控制連線斷掉時震動改走影像連線** — 要真頭盔，或加一個注入震動的開關。
 - **頭盔熱點頻道固定（§VR-HOTSPOT-CH-STABLE-1214）** — 頭盔腳本改寫穩定的熱點頻道；頭盔版本建好後，看熱點頻道在 Windows 與 Linux 主機上的行為。
 - **主機過載時的擷取健康判斷（§VR-RUNTIME-HEALTH）** — Windows 主機的 SteamVR 路徑會記錄擷取過載；一般場次 5 分鐘沒有誤觸。差：真的過載時有沒有觸發。
@@ -146,14 +145,14 @@
 
 ### Linux client 或主機
 
-- **client 審查修正：Linux（§REVIEW-1215）** — Linux 實機跑 `vkfruc.cpp` 渲染器（初始化檢查、overlay 重新配置失敗、submit 失敗補記 device lost）、DRM 直接輸出與 VAAPI。
-- **審查修正批次 E 的 Linux 繪圖路徑（§REVIEW-1213）** — 差：Linux client plvk 場次（看第一幀會不會自鎖）、DRM 直出、VAAPI／軟體解碼時第二張 acquire 失敗要能重建（H20）。另：主機協力補幀的預設碼率沒實機比對數字。
+- **client 審查修正：Linux（§REVIEW-1215）** — `vkfruc.cpp` 在 NVIDIA 上硬解、軟解、主機協力三種都正常（2.1.167）。差：DRM 直接輸出、VAAPI（要 AMD／Intel），overlay 重新配置與 submit 失敗的分支。
+- **審查修正批次 E 的 Linux 繪圖路徑（§REVIEW-1213）** — plvk 場次正常、第一幀沒有自鎖（2.1.168）。差：DRM 直出、VAAPI／軟體解碼時第二張 acquire 失敗要能重建（H20）。另：主機協力補幀的預設碼率沒實機比對數字。
 - **伺服器審查修正：Linux 主機（§REVIEW-1215）** — 還沒驗：portal 擷取缺 `size`、Vulkan 編碼選卡與 descriptor 環、PulseAudio 改 threaded mainloop、托盤選檔、螢幕喚醒逾時。
 - **Web UI 首次設定帳密只收主機本機（H1）** — Windows 已驗，差 Linux：走區網位址應回 403、走 loopback 可設定。
 - **Linux 套件安裝腳本降權（§REVIEW-1213 L-ROOT／L-BUILD）** — 容器內已驗。差：真機上用 sudo／pkexec 走一次主機自我更新、RPM 安裝。
 - **Linux 可攜安裝** — 驗：實機用 sudo 完整安裝一次，舊版留下的 root 擁有的 `~/.config` 要還給使用者（容器裡已驗；.deb 的 postinst 沒有這段）；sudo 安裝後的檔案擁有者、換版失敗後可重試；在指定發行版以外的容器各跑安裝、啟動、移除。
 - **Linux 桌機當 client／主機** — 驗：按住左鍵時斷線、螢幕清單是否空白。
-- **AppImage 與 Linux 畫面** — 驗：隔離的 HOME 裡按一次更新；中文 overlay 不是方框；放大器的 libplacebo 路徑。
+- **AppImage 與 Linux 畫面** — 驗：隔離的 HOME 裡按一次更新。
 - **Linux 其他** — 驗：主機被別台佔用時桌面模式的接管對話框；client 與主機 log 上傳各一份；2D 補包協商。
 - **Linux 擷取連續匯入失敗時自己重建（§CAP-HEAL）** — 單元測試與正常場次都沒問題，真的失敗還沒遇過。驗：內顯接螢幕＋NVENC 的主機，8-bit 場次在 `step=cpu-copy` 之後有畫面，10-bit 場次重建 2 次後停止。
 - **平面向量選卡提示跟著場次走（§FLAT-MV-HINT-SESSION）** — 同一場中途有別的 client `/launch`，再改幀率或碼率，不出現 `Vulkan compute device moves to`。

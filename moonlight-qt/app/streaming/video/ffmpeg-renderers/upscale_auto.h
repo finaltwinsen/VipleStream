@@ -12,6 +12,10 @@
 // 吃掉。120 fps 的幀間隔 8.33 ms → 0.5 ms，60 fps 的 16.67 ms → 1.0 ms，
 // 與任務給的例子一致。
 //
+// 挑檔位用上面的預算；已經合格、正在用的檔位要持續超過幀間隔的 20%（最多 3.5 ms）才降（keepMs）。顯示卡沒什麼事做時
+// 會自己降頻，同一個檔位的耗時變成好幾倍，但空檔其實很多：2026-12-23 在 1660 Ti 上 EWA Lanczos 從 0.18 變 2.9 ms，
+// 用挑選的預算去降就一路退到雙線性，畫面白白變糊。真的忙不過來時耗時會遠超過這個上限，照樣會降。
+//
 // 這份 header 只放共用的選擇邏輯，GPU 量測與 shader/參數套用由各 renderer
 // （plvk.cpp、vkfruc.cpp、d3d11va.cpp）負責。
 
@@ -72,6 +76,8 @@ public:
         m_needsBaseline = needsBaseline;
         m_frameRate = frameRate > 0 ? frameRate : 60;
         m_budgetMs = (1000.0 / (double)m_frameRate) * kBudgetFraction;
+        m_keepMs = (std::max)(m_budgetMs * kOverBudgetFactor,
+                              (std::min)((1000.0 / (double)m_frameRate) * kKeepFraction, kKeepMaxMs));
 
         m_numCands = 0;
         for (int i = 0; i < count && m_numCands < (int)(sizeof(m_cands) / sizeof(m_cands[0])); i++) {
@@ -198,18 +204,21 @@ public:
             addSample(costMs);
             // 明確爆表的檔位（例如內顯跑 EWA Lanczos 會到十幾 ms）不用等滿
             // 10 幀，3 幀就夠判斷，減少試探期間的卡頓。
+            // 降檔之後的試探是在「剛剛那個檔位太慢」的狀況下量的，用同一個上限，不然會一路降到底
+            const double limitMs = m_downProbe ? m_keepMs : m_budgetMs;
             const bool earlyReject = ((int)m_samples.size() >= 3 &&
-                                      median() > m_budgetMs * 4.0 &&
+                                      median() > limitMs * 4.0 &&
                                       m_candIndex < m_numCands - 1);
             if ((int)m_samples.size() >= kProbeSamples || earlyReject) {
                 const double med = median();
-                const bool fits = med <= m_budgetMs;
+                const bool fits = med <= limitMs;
                 const bool last = (m_candIndex >= m_numCands - 1);
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-UPSCALE] auto %s: probe tier=%s cost=%.3fms budget=%.2fms -> %s",
-                            m_tag, tierName(m_selected), med, m_budgetMs,
+                            m_tag, tierName(m_selected), med, limitMs,
                             fits ? "accept" : (last ? "last tier" : "too slow, step down"));
                 if (fits || last) {
+                    m_downProbe = false;
                     m_selected = m_cands[m_candIndex].tier;
                     m_phase = Phase::Steady;
                     m_overBudget = 0;
@@ -258,7 +267,7 @@ public:
             }
         }
         else { // Steady：持續監看，超出預算連續一段時間就往下調。
-            if (costMs > m_budgetMs * kOverBudgetFactor) {
+            if (costMs > m_keepMs) {
                 m_overBudget++;
                 m_underBudget = 0;
             }
@@ -281,7 +290,8 @@ public:
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-UPSCALE] auto %s: sustained over budget (%.3f > %.2fms), "
                             "downshift to %s",
-                            m_tag, costMs, m_budgetMs, tierName(m_cands[m_candIndex].tier));
+                            m_tag, costMs, m_keepMs, tierName(m_cands[m_candIndex].tier));
+                m_downProbe = true;
                 beginProbeCandidate(m_candIndex);
             }
             else if (m_underBudget >= kUnderBudgetFrames &&
@@ -323,7 +333,7 @@ public:
         }
         else {
             std::snprintf(buf, sizeof(buf), "%s (%.2f/%.2f ms)",
-                          tierName(tier), cost, m_budgetMs);
+                          tierName(tier), cost, cost > m_budgetMs ? m_keepMs : m_budgetMs);
         }
         return buf;
     }
@@ -335,6 +345,8 @@ private:
     enum class Phase { Baseline, Probe, Steady };
     static constexpr double kBudgetFraction = 0.06;
     static constexpr double kOverBudgetFactor = 1.15;
+    static constexpr double kKeepFraction = 0.20;
+    static constexpr double kKeepMaxMs = 3.5;
     static constexpr double kUnderBudgetFactor = 0.55;
     static constexpr int kProbeSamples = 10;
     static constexpr int kOverBudgetFrames = 90;
@@ -372,6 +384,7 @@ private:
         // §REVIEW-1215 R065：不修——m_lastUpProbeMs 刻意不歸零。重設後是從最高檔重新量一輪，較高的檔位剛被量過；
         // 歸零會讓「往上試探」在剛量完之後馬上再切一次檔位，改掉調校過的 60 秒試探節拍。
         m_upProbeOnFail = false;
+        m_downProbe = false;
         m_prevIndexBeforeUp = 0;
         m_retestLeft = kRetestsPerRound;
         if (m_needsBaseline) {
@@ -430,7 +443,8 @@ private:
     bool m_measureAvailable = false;
     bool m_needsBaseline = false;
     int m_frameRate = 60;
-    double m_budgetMs = 1.0;
+    double m_budgetMs = 1.0;  // 挑檔位的上限
+    double m_keepMs = 3.3;    // 已經在用的檔位：持續超過這個才降
     bool m_active = true;
 
     Candidate m_cands[TIER_COUNT] = {};
@@ -446,6 +460,7 @@ private:
     int64_t m_lastDownshiftMs = 0;
     int64_t m_lastUpProbeMs = 0;
     bool m_upProbeOnFail = false;
+    bool m_downProbe = false;  // 這一輪試探是因為原本的檔位太慢
     int m_retestLeft = 0;
     int m_prevIndexBeforeUp = 0;
     int m_prevTierBeforeUp = TIER_BILINEAR;

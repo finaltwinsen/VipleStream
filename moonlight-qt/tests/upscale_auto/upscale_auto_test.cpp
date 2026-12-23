@@ -86,6 +86,25 @@ int main()
         }
     }
 
+    // 5) 選好之後顯示卡降頻、耗時變成 2.9 ms（60 fps 的 17%）：留在原本的檔位。
+    {
+        auto idleClock = [](int i, int) { return i < 120 ? 0.18 : 2.9; };
+        int t = run(kPlacebo, 5, 60, 1200, idleClock);
+        CHECK(t == TIER_EWA_LANCZOS_CAS, "idle clock 60 fps: tier=%s", tierName(t));
+    }
+    // 6) 選好之後真的忙不過來（每幀 6 ms）：最高檔要降；下一檔 2 ms 就停在那裡，不會一路降到底。
+    {
+        auto busy = [](int i, int tier) { return i < 120 ? 0.2 : tier == TIER_EWA_LANCZOS_CAS ? 6.0 : 2.0; };
+        int t = run(kPlacebo, 5, 60, 1200, busy);
+        CHECK(t == TIER_SPLINE36_CAS, "busy 60 fps: tier=%s", tierName(t));
+    }
+    // 7) 240 fps：上限跟著幀間隔變小（0.83 ms），2 ms 仍然要降。
+    {
+        auto tight = [](int i, int) { return i < 480 ? 0.1 : 2.0; };
+        int t = run(kPlacebo, 5, 240, 6000, tight);
+        CHECK(t == TIER_BILINEAR, "tight 240 fps: tier=%s", tierName(t));
+    }
+
     if (g_fail) {
         std::printf("upscale_auto_test: %d FAILED\n", g_fail);
         return 1;
