@@ -27,7 +27,7 @@ public final class FrucSrvTriple {
     public static final double kSrvDowngradeBudgetFrac = 1.00;
     public static final double kSrvUpgradeBudgetFrac = 0.45;
     public static final int kSrvDowngradeFrames = 30;
-    /** 協力補幀整個停用（退回一般補幀）的門檻，同一個分母。三倍要比降級的寬，太慢時才會先降成兩倍。 */
+    /** 補幀整個停掉（改收全幀）的門檻，同一個分母。三倍要比降級的寬，太慢時才會先降成兩倍。 */
     public static final double kSrvAutoOffBudgetFrac = 0.60;
     public static final double kSrvAutoOffBudgetFracTriple = 1.20;
 
@@ -58,21 +58,27 @@ public final class FrucSrvTriple {
         return 3;
     }
 
-    /** 主機協力退回一般補幀／恢復時，要求主機改送的幀率（畫面目標 fps ÷ ratio）。 */
+    /** 要求主機改送的幀率（畫面目標 fps ÷ ratio）。ratio 1＝不補幀，收全幀；上限是主機接受的 360。 */
     public static int serverFpsForRatio(int uiFps, int ratio) {
         if (uiFps <= 0) {
             return 0;
+        }
+        if (ratio <= 1) {
+            return Math.min(uiFps, FrucStartupPolicy.MAX_FPS_CHANGE);
         }
         return ratio >= 3 ? uiFps / 3 : uiFps / 2;
     }
 
     /**
-     * §FRUC-3X-HOSTFPS：補幀後端（重新）建立時，主機目前的幀率對應三倍還是兩倍。
-     * 開場是 1/3；中途降成兩倍後主機送 1/2，這時重建不可以又從三倍起算。
+     * §FRUC-3X-HOSTFPS：補幀後端（重新）建立時，主機目前送的是目標幀率的幾分之一。
+     * 開場是 1/3；中途降成兩倍後主機送 1/2，停補後送全幀，這時重建不可以又從三倍起算。
      */
     public static int hostRatioFor(int outputFps, int hostFps) {
         if (outputFps <= 0 || hostFps <= 0) {
             return 3;
+        }
+        if (outputFps * 2 < hostFps * 3) {
+            return 1;
         }
         return outputFps * 2 < hostFps * 5 ? 2 : 3;
     }

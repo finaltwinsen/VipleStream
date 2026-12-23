@@ -26,6 +26,11 @@ public class FrucSrvTripleTest {
         // 螢幕更新率被壓過：144 的目標、主機 40（三倍）或 60（兩倍）
         Assert.assertEquals(3, FrucSrvTriple.hostRatioFor(144, 40));
         Assert.assertEquals(2, FrucSrvTriple.hostRatioFor(144, 60));
+        // 停補之後主機送全幀（螢幕更新率被壓過時是 120）
+        Assert.assertEquals(1, FrucSrvTriple.hostRatioFor(120, 120));
+        Assert.assertEquals(1, FrucSrvTriple.hostRatioFor(144, 120));
+        Assert.assertEquals(1, FrucSrvTriple.hostRatioFor(60, 60));
+        Assert.assertEquals(2, FrucSrvTriple.hostRatioFor(60, 30));
         Assert.assertEquals(3, FrucSrvTriple.hostRatioFor(0, 40));
         Assert.assertEquals(3, FrucSrvTriple.hostRatioFor(120, 0));
     }
@@ -34,6 +39,9 @@ public class FrucSrvTripleTest {
     public void serverFpsForRatio() {
         Assert.assertEquals(60, FrucSrvTriple.serverFpsForRatio(120, 2));
         Assert.assertEquals(40, FrucSrvTriple.serverFpsForRatio(120, 3));
+        Assert.assertEquals(120, FrucSrvTriple.serverFpsForRatio(120, 1));
+        Assert.assertEquals(360, FrucSrvTriple.serverFpsForRatio(480, 1));
+        Assert.assertEquals(0, FrucSrvTriple.serverFpsForRatio(0, 1));
         Assert.assertEquals(0, FrucSrvTriple.serverFpsForRatio(0, 2));
         Assert.assertEquals(0, FrucSrvTriple.serverFpsForRatio(-1, 3));
     }
