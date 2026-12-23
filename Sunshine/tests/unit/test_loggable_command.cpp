@@ -17,6 +17,8 @@ TEST(LoggableCommand, KeepsOnlyTheProgramNameAndLength) {
     {R"(C:\Windows\System32\net use X: \\nas\share secret /user:bob)", "net +35 chars"},
     {"/usr/bin/setsid steam steam://rungameid/10", "setsid +26 chars"},
     {"steam://rungameid/10", "steam://... +20 chars"},
+    {R"(C:\Tool Box\run.bat -x)", "run.bat +2 chars"},
+    {R"(C:\Tool Box\My App.exe -x)", "<command> +25 chars"},
     {"notepad", "notepad"},
     {"  notepad  ", "notepad"},
     {"", "<empty>"},

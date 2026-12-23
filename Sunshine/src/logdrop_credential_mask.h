@@ -119,7 +119,7 @@ namespace logdrop_mask {
       return 0;
     }
 
-    if (first == '-' && starts_with_nocase(text, i, "-login ")) {
+    if (word_start && first == '-' && starts_with_nocase(text, i, "-login ")) {
       const auto at = i + 7;
       const auto end = value_end(text, at, 0);
       if (end > at) {

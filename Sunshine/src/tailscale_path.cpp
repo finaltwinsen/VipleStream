@@ -298,8 +298,7 @@ namespace tailscale_path {
           return to_bp(candidate);
         }
       }
-      // §REVIEW-1224 S4-5：裝在別的位置時看 Tailscale 服務登記的執行檔。不找 PATH——這裡是以服務身分執行，
-      // PATH 裡可能有一般使用者寫得進去的資料夾；服務登記只有系統管理員改得到
+      // §REVIEW-1224 S4-5：裝在別的位置時看 Tailscale 服務登記的執行檔。系統工具一律用完整路徑，跟安裝程式同一個規則
       wchar_t image[1024] = {};
       DWORD bytes = sizeof(image);
       if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tailscale", L"ImagePath", RRF_RT_REG_SZ, nullptr, image, &bytes) == ERROR_SUCCESS) {

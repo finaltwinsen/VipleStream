@@ -220,6 +220,9 @@ TEST(LogdropRedact, CredentialFields) {
     {"[steam.exe -login someone] running", "[steam.exe -login <redacted> running"},
     {"SUCCESS ActiveUser=123456 account=some one persona=Some One", "SUCCESS ActiveUser=<redacted> account=<name> persona=<name>"},
     {" target account=someone (steam_id3=123456), current=0", " target account=<name> current=0"},
+    {"state=logging_in msg=Logging in as someone\xe2\x80\xa6", "state=logging_in msg=Logging in as <name>\xe2\x80\xa6"},
+    {"ActiveUser \xe2\x86\x92 '12345' (target=67890)", "ActiveUser \xe2\x86\x92 '<redacted>' (target=<redacted>)"},
+    {"auto-login failed", "auto-login failed"},
     // 再遮一次結果相同
     {"password=<redacted> token=<redacted>", "password=<redacted> token=<redacted>"},
   };

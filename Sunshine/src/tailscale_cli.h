@@ -22,7 +22,7 @@ namespace tailscale_cli {
   /**
    * @brief 服務的 ImagePath（可以有引號與參數）→ 同一個資料夾的 tailscale.exe；看不懂或不是磁碟機開頭的完整路徑回空字串。
    *
-   * 服務設定只有系統管理員改得到，所以這個資料夾可以相信；檔案在不在由呼叫端檢查。
+   * 檔案在不在由呼叫端檢查。
    */
   inline std::wstring beside_service(std::wstring_view image) {
     while (!image.empty() && (image.front() == L' ' || image.front() == L'\t')) {

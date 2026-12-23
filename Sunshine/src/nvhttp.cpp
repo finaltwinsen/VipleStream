@@ -112,7 +112,6 @@
 #endif
 #if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
   #include "platform/linux/flat_fruc_mv_vk.h"
-  #include "platform/linux/vr_fruc_mv_vk.h"
 #endif
 
 #ifdef _WIN32
@@ -1021,7 +1020,7 @@ namespace nvhttp {
     for (auto &[name, val] : request->parse_query_string()) {
       // §REVIEW-1111：串流金鑰與配對用的值不寫進 log，只記長度
       if (name == "rikey" || name == "rikeyid" || name == "salt" || name == "clientcert" || name == "clientpairingsecret" ||
-          name == "clientchallenge" || name == "serverchallengeresp" || name == relay_peer_bind::kParamName) {
+          name == "clientchallenge" || name == "serverchallengeresp" || name == "account" || name == relay_peer_bind::kParamName) {
         BOOST_LOG(debug) << name << " -- <"sv << val.size() << " chars>"sv;
         continue;
       }
@@ -2816,9 +2815,8 @@ namespace nvhttp {
                                                               ""sv);
     }
     // §VR-FRUC-SRV：host 開啟 vr_fruc_srv 且 client 要求 vrSrvFruc=1 時成立（PyroWave 以外、有 multilink）。
-    // Linux 還要這台機器的 Vulkan compute 真的建得起來，否則不要宣告能力位元。
     // §VR-MV-HALF：client 只帶 vrMvHalf=1（自動半速的場次）也算要向量，條件相同；差別在下面的 mv_half（全速期間不估、不送）
-    // §VR-DUAL-MV（2026-12-20）：一幀兩張影像的場次由兩張卡各估一眼（CUDA），client 要宣告 DUAL_MV；不需要 Vulkan compute
+    // §VR-DUAL-MV（2026-12-20）：一幀兩張影像的場次由兩張卡各估一眼（CUDA），client 要宣告 DUAL_MV
     ::vr::mv_dual::negotiate_in_t mv_in;
     mv_in.wanted = ::vr::mv_half::wants_vectors(params.srv_fruc, params.mv_half);
     mv_in.enabled = config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled;

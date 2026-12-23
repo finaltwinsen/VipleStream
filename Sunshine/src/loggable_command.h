@@ -43,6 +43,14 @@ namespace loggable {
              });
     }
 
+    /// 名稱裡有空白時，要有這些副檔名才當成程式
+    inline bool known_program(std::string_view name) {
+      constexpr std::array<std::string_view, 11> known {".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".lnk", ".url", ".sh", ".py", ".appimage"};
+      return std::any_of(known.begin(), known.end(), [&](std::string_view ext) {
+        return iends_with(name, ext);
+      });
+    }
+
     /// 看起來像檔名才印：整條指令被引號包起來時，「最後一個斜線之後」可能是參數
     inline bool looks_like_file_name(std::string_view name) {
       if (name.empty() || name.size() > k_max_name) {
@@ -55,13 +63,7 @@ namespace loggable {
         }
         blank = blank || c == ' ';
       }
-      if (!blank) {
-        return true;
-      }
-      constexpr std::array<std::string_view, 11> known {".exe", ".bat", ".cmd", ".com", ".ps1", ".vbs", ".lnk", ".url", ".sh", ".py", ".appimage"};
-      return std::any_of(known.begin(), known.end(), [&](std::string_view ext) {
-        return iends_with(name, ext);
-      });
+      return !blank || known_program(name);
     }
 
     /// 「steam://…」；不是網址回空字串
@@ -108,16 +110,21 @@ namespace loggable {
       rest = close == std::string_view::npos ? std::string_view {} : cmd.substr(close + 1);
     } else {
       auto end = static_cast<std::size_t>(std::find_if(cmd.begin(), cmd.end(), detail::is_blank) - cmd.begin());
-      // 沒加引號、路徑裡有空白的寫法（C:\Program Files\…\app.exe -x）：第一個「.exe＋空白或結尾」之前整段是路徑
-      for (std::size_t i = end; end < cmd.size() && i + 4 <= cmd.size() && cmd[i] != '"'; ++i) {
-        if (detail::iends_with(cmd.substr(0, i + 4), ".exe") && (i + 4 == cmd.size() || detail::is_blank(cmd[i + 4]))) {
-          const auto path = cmd.substr(0, i + 4);
-          const auto slash = path.find_last_of("/\\");
-          if (slash != std::string_view::npos && slash > end && path.find(' ', slash) == std::string_view::npos) {
-            end = i + 4;
+      // 沒加引號、路徑裡有空白的寫法（C:\Program Files\…\app.exe -x）：第一個「已知副檔名＋空白或結尾」之前整段是路徑。
+      // 檔名本身也有空白時分不出哪裡是參數，整條都不印（只印第一段會留下資料夾名稱的一截）
+      bool split_folder = false;
+      for (std::size_t i = end; i < cmd.size() && cmd[i] != '"'; ++i) {
+        const auto path = cmd.substr(0, i + 1);
+        if ((i + 1 == cmd.size() || detail::is_blank(cmd[i + 1])) && detail::known_program(path)) {
+          if (const auto slash = path.find_last_of("/\\"); slash != std::string_view::npos && slash > end) {
+            split_folder = path.find(' ', slash) != std::string_view::npos;
+            end = split_folder ? end : i + 1;
           }
           break;
         }
+      }
+      if (split_folder) {
+        return std::string {detail::k_unnamed} + " +" + std::to_string(cmd.size()) + " chars";
       }
       target = cmd.substr(0, end);
       rest = cmd.substr(end);

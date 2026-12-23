@@ -1963,7 +1963,8 @@ namespace proc {
     if (auto full_image_path = app_fs_path_from_utf8(SUNSHINE_ASSETS_DIR) / app_path; std::filesystem::exists(full_image_path)) {
 #endif
       if (!validate_magic(full_image_path)) {
-        BOOST_LOG(warning) << "Invalid " << (is_png ? "PNG" : "JPEG") << " file at path ["sv << app_fs_path_to_utf8(full_image_path) << ']';
+        BOOST_LOG(warning) << "Invalid " << (is_png ? "PNG" : "JPEG") << " app image: "sv << loggable::file(app_fs_path_to_utf8(full_image_path));
+        BOOST_LOG(debug) << "app image path ["sv << app_fs_path_to_utf8(full_image_path) << ']';
         return DEFAULT_APP_IMAGE_PATH;
       }
       return app_fs_path_to_utf8(full_image_path);
@@ -1983,12 +1984,14 @@ namespace proc {
     // check if specified image exists
     if (std::error_code code; !std::filesystem::exists(app_path, code)) {
       // return default box image if image does not exist
-      BOOST_LOG(warning) << "Couldn't find app image at path ["sv << app_image_path << ']';
+      BOOST_LOG(warning) << "Couldn't find app image: "sv << loggable::file(app_image_path);
+      BOOST_LOG(debug) << "app image path ["sv << app_image_path << ']';
       return DEFAULT_APP_IMAGE_PATH;
     }
 
     if (!validate_magic(app_path)) {
-      BOOST_LOG(warning) << "Invalid " << (is_png ? "PNG" : "JPEG") << " file at path ["sv << app_image_path << ']';
+      BOOST_LOG(warning) << "Invalid " << (is_png ? "PNG" : "JPEG") << " app image: "sv << loggable::file(app_image_path);
+      BOOST_LOG(debug) << "app image path ["sv << app_image_path << ']';
       return DEFAULT_APP_IMAGE_PATH;
     }
 

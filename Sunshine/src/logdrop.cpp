@@ -603,6 +603,34 @@ namespace logdrop {
           if (hit_key) {
             continue;
           }
+          // 同一類、沒有「欄位=」寫法的兩行（也是舊版本留下的）
+          constexpr std::string_view k_login = "Logging in as ";
+          constexpr std::string_view k_ellipsis = "\xe2\x80\xa6";
+          if (text[i] == 'L' && text.substr(i, k_login.size()) == k_login) {
+            auto end = std::min(text.find('\n', i), text.size());
+            if (const auto dots = text.find(k_ellipsis, i); dots < end) {
+              end = dots;
+            }
+            out.append(k_login);
+            out += "<name>";
+            i = end;
+            continue;
+          }
+          bool hit_id = false;
+          for (const std::string_view key : {std::string_view {"ActiveUser \xe2\x86\x92 '"}, std::string_view {"(target="}}) {
+            const auto digits = i + key.size();
+            if (text[i] == key[0] && text.substr(i, key.size()) == key && digits < text.size() && std::isdigit(static_cast<unsigned char>(text[digits]))) {
+              out.append(key);
+              out += "<redacted>";
+              for (i = digits; i < text.size() && std::isdigit(static_cast<unsigned char>(text[i])); ++i) {
+              }
+              hit_id = true;
+              break;
+            }
+          }
+          if (hit_id) {
+            continue;
+          }
         }
         // §REVIEW-1127 web_sec #20：路徑裡的使用者名稱（C:\Users\<名稱>\…、/home/<名稱>/…）。服務以 SYSTEM 執行時
         // 祕密字拿不到實際登入的使用者，這類路徑（例如檔案傳輸的 target=）就原樣上傳；這裡不論名稱長短都換成 <user>。

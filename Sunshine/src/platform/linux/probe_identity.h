@@ -1,6 +1,7 @@
 /**
  * @file src/platform/linux/probe_identity.h
  * @brief §PROBE-CACHE-2D（Linux）：2D 編碼器探測快取用的「卡的身分」字串（display_t::probe_adapter_identity()）。
+ * VR 編碼器探測快取（video.cpp 的 vr_probe_cache_key）也用同一份。
  *
  * Windows 的身分取自 DXGI（LUID＋廠商／型號／子系統／修訂版＋UMD 驅動版本）。Linux 沒有對應的單一 API，
  * 2.1.46 以前所有擷取後端都回空字串，快取永遠存不進去，每次 /launch 都完整探測一次。
@@ -29,6 +30,8 @@
  * 管不到的：使用者空間的驅動（Mesa、libnvidia-encode）在 server 執行中被套件更新換掉。快取只在行程內，
  * 命中後一定再用宣稱的最高規格真的編一張（video.cpp 的 desktop_probe_cache_try），編不出來就丟掉重探；
  * 「更新後多了一種 codec」要到 server 重啟才看得到（更新套件後本來就要重啟服務）。
+ * VR 那份會存成檔案（vr/vr_probe_store.h，最多 14 天），重啟 server 也會沿用；靠鍵裡的核心驅動版本、server 版號與設定檔
+ * 時間作廢，命中後一樣用 VR 的形狀真的開一次編碼器。
  *
  * 這個標頭只用標準函式庫、不含平台標頭；sysfs／procfs 的根目錄可以換成假的目錄樹，
  * 單元測試在 tests/unit/test_probe_identity_linux.cpp（Windows 也能跑）。

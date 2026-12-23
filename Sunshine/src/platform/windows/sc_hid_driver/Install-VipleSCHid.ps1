@@ -64,7 +64,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-# §REVIEW-1224 S4-5：這支會由服務與更新程式以高權限執行，系統工具一律用完整路徑，不靠 PATH
+# §REVIEW-1224 S4-5：系統工具一律用完整路徑
 $Pnputil = Join-Path $env:SystemRoot 'System32\pnputil.exe'
 # Cert: provider + Get-AuthenticodeSignature 都在 Microsoft.PowerShell.Security 模組。
 # Windows PowerShell 5.1 若繼承了 PowerShell 7 的 PSModulePath（由 pwsh 型 host worker
