@@ -112,6 +112,7 @@ public class FrucRenderer implements IFrucBackend {
     private boolean srvHaveLast = false;        // 上一張取到的向量序號（連續性判斷）
     private long srvLastSeq = 0;
     private FloatBuffer srvFieldBuf;
+    private float[] srvFieldArr = new float[0];
     // 畫面貼圖相對 server 擷取座標是否上下顛倒。預設 false；實機若看到垂直方向反了改成 true
     // （上傳向量時把 y 反向、列順序反轉）。詳見 fruc_srv_warp.comp 檔頭。
     private static final boolean SRV_FIELD_FLIP_Y = false;
@@ -1283,7 +1284,7 @@ public class FrucRenderer implements IFrucBackend {
         }
         ensureSrvFieldTexture(1, 1);
         ensureSrvFieldBuffer(2);
-        srvFieldBuf.clear();  // 絕對位置寫入前先把 limit 放回 capacity（見 uploadSrvField 的說明）
+        srvFieldBuf.clear();  // 絕對位置寫入對 limit 檢查，先放回 capacity
         srvFieldBuf.put(0, 0f);
         srvFieldBuf.put(1, 0f);
         srvFieldBuf.position(0).limit(2);
@@ -1334,8 +1335,9 @@ public class FrucRenderer implements IFrucBackend {
         }
         ensureSrvFieldTexture(gw, gh);
         ensureSrvFieldBuffer(n * 2);
-        // 絕對位置 put 是對 limit 檢查的；上一次可能把 limit 設成較小的 n*2，網格變大時要先放回 capacity。
-        srvFieldBuf.clear();
+        if (srvFieldArr.length < n * 2) {
+            srvFieldArr = new float[n * 2];
+        }
 
         final float step = f.stepQ3 / 8.0f;
         final float ySign = SRV_FIELD_FLIP_Y ? -1.0f : 1.0f;
@@ -1344,12 +1346,13 @@ public class FrucRenderer implements IFrucBackend {
             final int srcBase = gy * gw;
             final int dstBase = dstRow * gw;
             for (int gx = 0; gx < gw; gx++) {
-                final float vx = f.qx[srcBase + gx] * step * sx;
-                final float vy = f.qy[srcBase + gx] * step * sy * ySign;
-                srvFieldBuf.put((dstBase + gx) * 2, vx);
-                srvFieldBuf.put((dstBase + gx) * 2 + 1, vy);
+                srvFieldArr[(dstBase + gx) * 2] = f.qx[srcBase + gx] * step * sx;
+                srvFieldArr[(dstBase + gx) * 2 + 1] = f.qy[srcBase + gx] * step * sy * ySign;
             }
         }
+        // §REVIEW-1224 P8-3：先算進陣列再一次放進直接緩衝；逐格放每格都要檢查範圍，一萬多次很慢
+        srvFieldBuf.clear();
+        srvFieldBuf.put(srvFieldArr, 0, n * 2);
         srvFieldBuf.position(0).limit(n * 2);
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srvFieldTex);
         GLES31.glTexSubImage2D(GLES31.GL_TEXTURE_2D, 0, 0, 0, gw, gh, GLES31.GL_RG, GLES31.GL_FLOAT, srvFieldBuf);

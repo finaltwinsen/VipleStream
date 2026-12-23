@@ -3307,27 +3307,33 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         numFramesIn++;
 
-        if (decodeUnitLength > nextInputBuffer.limit() - nextInputBuffer.position()) {
-            IllegalArgumentException exception = new IllegalArgumentException(
-                    "Decode unit length "+decodeUnitLength+" too large for input buffer "+nextInputBuffer.limit());
-            if (!reportedCrash) {
-                reportedCrash = true;
-                crashListener.notifyCrash(exception);
+        try {
+            if (decodeUnitLength > nextInputBuffer.limit() - nextInputBuffer.position()) {
+                IllegalArgumentException exception = new IllegalArgumentException(
+                        "Decode unit length "+decodeUnitLength+" too large for input buffer "+nextInputBuffer.limit());
+                if (!reportedCrash) {
+                    reportedCrash = true;
+                    crashListener.notifyCrash(exception);
+                }
+                throw new RendererException(this, exception);
             }
-            throw new RendererException(this, exception);
+
+            // Copy data from our buffer list into the input buffer
+            nextInputBuffer.put(decodeUnitData, 0, decodeUnitLength);
+
+            long submitTimeNs = System.nanoTime();
+            if (!queueNextInputBuffer(timestampUs, codecFlags)) {
+                return MoonBridge.DR_NEED_IDR;
+            }
+
+            onInputBufferQueued(timestampUs, recvTimeNs, submitTimeNs, frameHostProcessingLatency, frameNumber);
+
+            return MoonBridge.DR_OK;
+        } finally {
+            // §REVIEW-1224 P8-3：畫面先交給解碼器，才解剛才剝下來的向量。交不出去的那幾條路也要解掉，
+            // 繪製端才不會等一張永遠不會好的
+            FlatMvStore.decodePending();
         }
-
-        // Copy data from our buffer list into the input buffer
-        nextInputBuffer.put(decodeUnitData, 0, decodeUnitLength);
-
-        long submitTimeNs = System.nanoTime();
-        if (!queueNextInputBuffer(timestampUs, codecFlags)) {
-            return MoonBridge.DR_NEED_IDR;
-        }
-
-        onInputBufferQueued(timestampUs, recvTimeNs, submitTimeNs, frameHostProcessingLatency, frameNumber);
-
-        return MoonBridge.DR_OK;
     }
 
     // §REVIEW-1119：為什麼擋下——負長度或超過共用緩衝區的長度，arraycopy／put 會丟出沒人接的例外。

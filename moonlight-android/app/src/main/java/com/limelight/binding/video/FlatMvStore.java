@@ -6,13 +6,16 @@ import com.limelight.LimeLog;
  * §FLAT-FRUC-SRV：server 協力補幀的向量暫存。
  *
  * 對應 moonlight-qt 的 flatmvstore.cpp：解碼執行緒（MediaCodecDecoderRenderer.submitDecodeUnit）
- * 每張 AU 剝掉尾端的向量（H.264／HEVC 的 SEI，或 AV1 的 OBU_PADDING）、解碼後存進固定 16 格的環狀緩衝
+ * 每張 AU 剝掉尾端的向量（H.264／HEVC 的 SEI，或 AV1 的 OBU_PADDING）、存進固定 16 格的環狀緩衝
  * （key＝送進 MediaCodec 的 presentationTimeUs）；繪製執行緒（FrucRenderer.onFrameAvailable）用這一張的
  * presentationTimeUs 取用。取用時把比它舊的一律丟掉。
  *
  * 為什麼是 16 格：解碼（送幀）執行緒與繪製執行緒是不同執行緒，且兩者之間有解碼延遲；環狀緩衝
  * 讓「向量先到、影像後到」與「影像先到、向量後到」兩種抖動都不會互相踩到。實務上繪製端在
  * onFrameAvailable 內同步取用、上傳到 GL 後就結束，所以同一格要 16 幀之後才會被覆寫，安全。
+ *
+ * §REVIEW-1224 P8-3：剝的時候只讀標頭（旗標當場生效），向量等畫面交給解碼器之後才解（{@link #decodePending}）。
+ * 向量要解零點幾到一兩毫秒，以前這段時間畫面都在等。
  *
  * presentationTimeUs 的對應：解碼端存的 key 是「queueInputBuffer 用的 timestampUs」；繪製端理論上
  * 可用 surfaceTexture.getTimestamp()/1000，但本專案 2D 補幀走的是
@@ -57,6 +60,8 @@ public final class FlatMvStore {
         public short[] qy;
         /** 解得開、而且不是主機的停用通知（靜止與 reset 也算）。 */
         public boolean usable;
+        /** 標頭已讀、向量還沒解完。 */
+        private boolean pending;
 
         public boolean hasField() {
             return qx != null && qy != null && gridW > 0 && gridH > 0;
@@ -71,8 +76,14 @@ public final class FlatMvStore {
     private static int sNext = 0;
     private static long sSeq = 0;
 
-    // 解碼執行緒暫存（只有一條送幀執行緒會呼叫 stripAccessUnit）
+    // 解碼執行緒暫存（只有一條送幀執行緒會呼叫 stripAccessUnit 與 decodePending）
     private static final FlatMvWire.Extract sExtract = new FlatMvWire.Extract();
+    private static int pendingSlot = -1;  // sExtract 裡還沒解的向量屬於哪一格
+
+    /** 影像先到、向量還在解時最多等多久。解碼器至少要好幾毫秒才吐得出畫面，正常不會等到。 */
+    private static final long TAKE_WAIT_NS = 2_000_000L;
+    /** 等不到向量時交給繪製端的替身：原本那一格還會被解碼執行緒寫入。 */
+    private static final Field sNoVectors = new Field();
 
     // 繪製端這一幀的 presentationTimeUs（輸出端在 onFrameAvailable 前設定）
     private static volatile long sPendingPts = PTS_NONE;
@@ -86,6 +97,10 @@ public final class FlatMvStore {
     private static int stUsed;        // 用向量補出來的幀
     private static int stBlend;       // 沒有向量、退回平均的幀
     private static int stLowConf;     // 信心不足、重複上一張
+    private static int stVecWait;     // 影像到了向量還沒解完、等了一下的張數
+    private static int stVecLate;     // 等到逾時、當作沒有向量的張數
+    private static final double[] vecMs = new double[1024];  // 這一窗每張解向量花的時間
+    private static int vecN;
     private static long logStartMs;
     private static long logBytes;
     private static int logWith;
@@ -93,6 +108,8 @@ public final class FlatMvStore {
     private static int logUsed;
     private static int logBlend;
     private static int logLowConf;
+    private static int logVecWait;
+    private static int logVecLate;
 
     /** 至少成功剝到過一張（含 host_off／reset／靜止）。 */
     private static volatile boolean gotAnyExtract;
@@ -157,10 +174,12 @@ public final class FlatMvStore {
             sSeq = 0;
             stWith = stWithout = stDecodeErr = stStatic = 0;
             stBytes = 0;
-            stUsed = stBlend = stLowConf = 0;
+            stUsed = stBlend = stLowConf = stVecWait = stVecLate = 0;
             logStartMs = 0;
             logBytes = 0;
-            logWith = logWithout = logUsed = logBlend = logLowConf = 0;
+            logWith = logWithout = logUsed = logBlend = logLowConf = logVecWait = logVecLate = 0;
+            vecN = 0;
+            pendingSlot = -1;
             gotAnyExtract = false;
             hostOffLogged = false;
             hostOffReason = "none";
@@ -292,7 +311,8 @@ public final class FlatMvStore {
     }
 
     /**
-     * 解碼執行緒：AU 尾端若帶向量 SEI，剝掉、解碼、存起來。
+     * 解碼執行緒：AU 尾端若帶向量 SEI，剝掉、讀標頭、存起來。向量本身由 {@link #decodePending} 解，
+     * 把這張 AU 交給解碼器之後（交不出去也一樣）一定要呼叫它。
      *
      * @param au    整張 AU（送進 MediaCodec 的內容）
      * @param len   AU 長度
@@ -309,6 +329,7 @@ public final class FlatMvStore {
             return len;
         }
 
+        decodePending();  // 正常已經解掉了；sExtract 只有一份，不能蓋掉還沒解的
         FlatMvWire.findAndExtract(au, len, codec, sExtract);
         if (sExtract.cut < 0) {
             noteMissingVector();
@@ -326,11 +347,11 @@ public final class FlatMvStore {
         }
 
         // §REVIEW-1215 R037：不修——環狀格 16 張後回繞時會原地覆寫繪製端可能還拿著的 Field 與陣列；改成每張複製會讓每幀路徑多出配置。
-        // 在環狀格上解碼（解碼本身在鎖外做；環狀格要 16 幀之後才會被覆寫，繪製端早已取用完）
         final int slot = sNext;
         final Field f = sField[slot];
         final FlatMvWire.Decoded d = sDecoded[slot];
-        final boolean ok = FlatMvWire.decode(sExtract.body, sExtract.bodyOff, sExtract.bodyLen, d);
+        final boolean ok = FlatMvWire.decodeHeader(sExtract.body, sExtract.bodyOff, sExtract.bodyLen, d);
+        final boolean vectorsLater = ok && FlatMvWire.hasVectors(d.flags);
 
         final boolean hostOff = ok && (d.flags & FlatMvWire.FLAG_HOST_OFF) != 0;
         synchronized (LOCK) {
@@ -348,8 +369,9 @@ public final class FlatMvStore {
                 f.srcW = d.srcW;
                 f.srcH = d.srcH;
                 f.stepQ3 = d.stepQ3;
-                f.qx = d.qx;
-                f.qy = d.qy;
+                f.qx = null;
+                f.qy = null;
+                f.usable = !hostOff;
                 if (hostOff) {
                     noteHostOffLocked(sExtract.body, sExtract.bodyOff, sExtract.bodyLen);
                 } else {
@@ -360,25 +382,95 @@ public final class FlatMvStore {
                     }
                 }
             } else {
-                // 解碼失敗：當作「沒有可用的上一張」，繪製端會退回平均
-                stDecodeErr++;
-                f.flags = FlatMvWire.FLAG_RESET;
-                f.gridW = 0;
-                f.gridH = 0;
-                f.cell = 16;
-                f.srcW = 0;
-                f.srcH = 0;
-                f.stepQ3 = 0;
-                f.qx = null;
-                f.qy = null;
+                noteUndecodableLocked(f);
             }
-            f.usable = ok && !hostOff;
+            f.pending = vectorsLater;
             f.seq = ++sSeq;
             sKey[slot] = ptsUs;
             sValid[slot] = true;
             sNext = (slot + 1) % RING;
         }
+        if (vectorsLater) {
+            pendingSlot = slot;
+        }
         return cut;
+    }
+
+    /**
+     * 解碼執行緒：解剛才 {@link #stripAccessUnit} 剝下來的向量；沒有就立刻返回。
+     * 解碼本身在鎖外做；環狀格要 16 幀之後才會被覆寫，繪製端早已取用完。
+     */
+    public static void decodePending() {
+        final int slot = pendingSlot;
+        if (slot < 0) {
+            return;
+        }
+        pendingSlot = -1;
+        final long t0 = System.nanoTime();
+        final FlatMvWire.Decoded d = sDecoded[slot];
+        final boolean ok = FlatMvWire.decodeVectors(sExtract.body, sExtract.bodyOff, sExtract.bodyLen, d);
+        final double ms = (System.nanoTime() - t0) / 1_000_000.0;
+        synchronized (LOCK) {
+            final Field f = sField[slot];
+            if (ok) {
+                f.qx = d.qx;
+                f.qy = d.qy;
+            } else {
+                noteUndecodableLocked(f);
+            }
+            f.pending = false;
+            if (vecN < vecMs.length) {
+                vecMs[vecN++] = ms;
+            }
+            LOCK.notifyAll();
+        }
+    }
+
+    /** 解碼失敗：當作「沒有可用的上一張」，繪製端會退回平均。 */
+    private static void noteUndecodableLocked(Field f) {
+        stDecodeErr++;
+        f.flags = FlatMvWire.FLAG_RESET;
+        f.gridW = 0;
+        f.gridH = 0;
+        f.cell = 16;
+        f.srcW = 0;
+        f.srcH = 0;
+        f.stepQ3 = 0;
+        f.qx = null;
+        f.qy = null;
+        f.usable = false;
+    }
+
+    /** 等向量解完；逾時就回傳一份沒有向量的（繪製端會退回平均）。 */
+    private static Field awaitVectorsLocked(Field f) {
+        stVecWait++;
+        final long deadline = System.nanoTime() + TAKE_WAIT_NS;
+        while (f.pending) {
+            final long left = deadline - System.nanoTime();
+            if (left <= 0) {
+                break;
+            }
+            try {
+                LOCK.wait(left / 1_000_000L, (int) (left % 1_000_000L));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (!f.pending) {
+            return f;
+        }
+        stVecLate++;
+        sNoVectors.seq = f.seq;
+        sNoVectors.flags = f.flags;
+        sNoVectors.gridW = f.gridW;
+        sNoVectors.gridH = f.gridH;
+        sNoVectors.cell = f.cell;
+        sNoVectors.srcW = f.srcW;
+        sNoVectors.srcH = f.srcH;
+        sNoVectors.stepQ3 = f.stepQ3;
+        sNoVectors.usable = f.usable;
+        return sNoVectors;
     }
 
     /**
@@ -398,6 +490,9 @@ public final class FlatMvStore {
                     // 比這一張舊：不會再用到
                     sValid[i] = false;
                 }
+            }
+            if (found != null && found.pending) {
+                found = awaitVectorsLocked(found);
             }
         }
         return found;
@@ -458,7 +553,7 @@ public final class FlatMvStore {
         final int dWith = stWith - logWith;
         final int dWithout = stWithout - logWithout;
         final double kbps = secs > 0 ? (stBytes - logBytes) * 8.0 / 1000.0 / secs : 0;
-        final double gpuP95 = gpuPercentile(0.95);
+        final double gpuP95 = percentile(gpuRing, gpuRingN, 0.95);
         final boolean triple = playRatio == 3;
         final FrucSession.State state = machine.state();
         LimeLog.info("[VIPLE-FRUC-SRV] client 10s: vectors=" + dWith + "/" + (dWith + dWithout)
@@ -472,6 +567,10 @@ public final class FlatMvStore {
                 + " gpu_p95=" + (gpuRingN == 0 ? "-1" : String.format(java.util.Locale.US, "%.2f", gpuP95))
                 + " decode_err=" + stDecodeErr
                 + " static=" + stStatic
+                + " vec_ms=" + (vecN == 0 ? "-1" : String.format(java.util.Locale.US, "%.2f/%.2f",
+                        percentile(vecMs, vecN, 0.5), percentile(vecMs, vecN, 0.95)))
+                + " vec_wait=" + (stVecWait - logVecWait)
+                + " vec_late=" + (stVecLate - logVecLate)
                 + " host_off=" + hostAutoOff
                 + " state=" + state.code
                 + " reason=" + machine.reason().code);
@@ -498,6 +597,9 @@ public final class FlatMvStore {
         logUsed = stUsed;
         logBlend = stBlend;
         logLowConf = stLowConf;
+        logVecWait = stVecWait;
+        logVecLate = stVecLate;
+        vecN = 0;
         logBytes = stBytes;
     }
 
@@ -524,12 +626,11 @@ public final class FlatMvStore {
         }
     }
 
-    private static double gpuPercentile(double p) {
-        if (gpuRingN <= 0) {
+    private static double percentile(double[] v, int n, double p) {
+        if (n <= 0) {
             return -1;
         }
-        final double[] copy = new double[gpuRingN];
-        System.arraycopy(gpuRing, 0, copy, 0, gpuRingN);
+        final double[] copy = java.util.Arrays.copyOf(v, n);
         java.util.Arrays.sort(copy);
         int idx = (int) Math.floor(p * (copy.length - 1));
         if (idx < 0) {

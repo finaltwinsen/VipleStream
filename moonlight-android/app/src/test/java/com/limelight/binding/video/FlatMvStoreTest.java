@@ -58,11 +58,94 @@ public class FlatMvStoreTest {
         if (flags >= 0) {
             final byte[] au = au(flags);
             FlatMvStore.stripAccessUnit(au, au.length, HEVC, pts);
+            FlatMvStore.decodePending();
         } else {
             FlatMvStore.stripAccessUnit(new byte[64], 64, HEVC, pts);
         }
         now += 17;
         return FlatMvStore.evaluateFrame(now, FlatMvStore.take(pts), true, playRatio, HOST_60);
+    }
+
+    private static final int GRID_W = 5;
+    private static final int GRID_H = 4;
+
+    /** 帶真正向量的 AU（一格 16 像素、5×4 格）；dropBytes＞0 時截掉位元流尾端，解碼會失敗。 */
+    private static byte[] vectorAu(int dx, int dropBytes) {
+        final short[] qx = new short[GRID_W * GRID_H];
+        final short[] qy = new short[GRID_W * GRID_H];
+        for (int i = 0; i < qx.length; i++) {
+            qx[i] = (short) (dx + i % 3);
+            qy[i] = (short) -i;
+        }
+        byte[] body = FlatMvWireTest.encode(qx, qy, GRID_W, GRID_H);
+        body = java.util.Arrays.copyOf(body, body.length - dropBytes);
+        return FlatMvWireTest.hevcSeiAu(FlatMvWire.UUID, body);
+    }
+
+    private static void assertVectors(int dx, FlatMvStore.Field f) {
+        assertTrue(f.hasField() && f.usable);
+        assertEquals(GRID_W, f.gridW);
+        for (int i = 0; i < GRID_W * GRID_H; i++) {
+            assertEquals(dx + i % 3, f.qx[i]);
+            assertEquals(-i, f.qy[i]);
+        }
+    }
+
+    @Test
+    public void vectorsAreDecodedAfterThePictureIsSubmitted() {
+        FlatMvStore.markNegotiated(true, null);
+        for (int i = 1; i <= 40; i++) {  // 繞環狀緩衝兩圈多
+            final byte[] au = vectorAu(i, 0);
+            assertEquals(0, FlatMvStore.stripAccessUnit(au, au.length, HEVC, i));
+            FlatMvStore.decodePending();
+            final FlatMvStore.Field f = FlatMvStore.take(i);
+            assertVectors(i, f);
+            assertEquals(i, f.seq);
+        }
+    }
+
+    @Test
+    public void aPictureThatArrivesBeforeItsVectorsGetsNone() {
+        FlatMvStore.markNegotiated(true, null);
+        final byte[] au = vectorAu(7, 0);
+        FlatMvStore.stripAccessUnit(au, au.length, HEVC, 1);
+        final FlatMvStore.Field f = FlatMvStore.take(1);  // 等一下就放棄
+        assertNotNull(f);
+        assertFalse(f.hasField());
+        assertTrue("the host did send vectors", f.usable);
+        assertEquals(1, f.seq);
+        assertEquals(0, f.flags);
+        FlatMvStore.decodePending();
+        assertFalse("must not change behind the renderer's back", f.hasField());
+        // 下一張照常
+        final byte[] next = vectorAu(3, 0);
+        FlatMvStore.stripAccessUnit(next, next.length, HEVC, 2);
+        FlatMvStore.decodePending();
+        assertVectors(3, FlatMvStore.take(2));
+    }
+
+    @Test
+    public void pendingVectorsSurviveTheNextAccessUnit() {
+        FlatMvStore.markNegotiated(true, null);
+        final byte[] first = vectorAu(5, 0);
+        final byte[] second = vectorAu(9, 0);
+        FlatMvStore.stripAccessUnit(first, first.length, HEVC, 1);
+        FlatMvStore.stripAccessUnit(second, second.length, HEVC, 2);
+        FlatMvStore.decodePending();
+        assertVectors(5, FlatMvStore.take(1));
+        assertVectors(9, FlatMvStore.take(2));
+    }
+
+    @Test
+    public void brokenVectorsCountAsReset() {
+        FlatMvStore.markNegotiated(true, null);
+        final byte[] au = vectorAu(5, 3);
+        assertEquals(0, FlatMvStore.stripAccessUnit(au, au.length, HEVC, 1));
+        FlatMvStore.decodePending();
+        final FlatMvStore.Field f = FlatMvStore.take(1);
+        assertEquals(FlatMvWire.FLAG_RESET, f.flags);
+        assertFalse(f.usable);
+        assertFalse(f.hasField());
     }
 
     @Test

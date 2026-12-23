@@ -309,6 +309,25 @@ public final class FlatMvWire {
      * 會盡量重用 out 內既有的 qx／qy 陣列（避免每幀配置 gridW*gridH 個 short）。
      */
     public static boolean decode(byte[] data, int off, int len, Decoded out) {
+        if (!decodeHeader(data, off, len, out)) {
+            return false;
+        }
+        if (!hasVectors(out.flags)) {
+            // 沒有位元流：清成 null（繪製端視為沒有可用向量）
+            out.qx = null;
+            out.qy = null;
+            return true;
+        }
+        return decodeVectors(data, off, len, out);
+    }
+
+    /** static／reset 沒有位元流。 */
+    static boolean hasVectors(int flags) {
+        return (flags & (FLAG_STATIC | FLAG_RESET)) == 0;
+    }
+
+    /** 只讀標頭（16 B），不碰 qx／qy。 */
+    static boolean decodeHeader(byte[] data, int off, int len, Decoded out) {
         if (data == null || len < HEADER_SIZE || off < 0 || off + len > data.length) {
             return false;
         }
@@ -322,76 +341,68 @@ public final class FlatMvWire {
         out.srcH = u16(data, off + 10);
         out.payloadBits = u32(data, off + 12);
 
-        if (version != VERSION || out.gridW == 0 || out.gridH == 0
-                || out.gridW > MAX_GRID || out.gridH > MAX_GRID
-                || out.cellLog2 < 2 || out.cellLog2 > 6 || out.stepQ3 == 0) {
-            return false;
-        }
+        return version == VERSION && out.gridW != 0 && out.gridH != 0
+                && out.gridW <= MAX_GRID && out.gridH <= MAX_GRID
+                && out.cellLog2 >= 2 && out.cellLog2 <= 6 && out.stepQ3 != 0;
+    }
 
-        if ((out.flags & (FLAG_STATIC | FLAG_RESET)) != 0) {
-            // 沒有位元流：清成 null（繪製端視為沒有可用向量）
-            out.qx = null;
-            out.qy = null;
-            return true;
-        }
-
+    /**
+     * 解位元流；out 要先由 {@link #decodeHeader} 填好（同一份 data）。
+     *
+     * §REVIEW-1224 P8-3：一次讀好幾個位元組放進 64 位元的暫存、用前導零的個數直接得到碼長，不再一個位元一個位元讀。
+     * 接受與拒絕的條件跟逐位元讀完全相同：值最大 131071，碼長最多 35 位元；碼超出 payloadBits 或資料尾端就失敗。
+     */
+    static boolean decodeVectors(byte[] data, int off, int len, Decoded out) {
         final int w = out.gridW;
         final int h = out.gridH;
         final int count = w * h;
-        // 非 static／reset：盡量重用既有陣列（每格都會被完整覆寫，不會有殘留值）
+        // 盡量重用既有陣列（每格都會被完整覆寫，不會有殘留值）
         if (out.qx == null || out.qx.length < count) {
             out.qx = new short[count];
             out.qy = new short[count];
         }
 
-        final int bOff = off + HEADER_SIZE;
-        final int bLen = len - HEADER_SIZE;
-        final long limit = Math.min(out.payloadBits, (long) bLen * 8L);
-        long pos = 0;
+        int src = off + HEADER_SIZE;
+        final int end = off + len;
+        long left = Math.min(out.payloadBits, (long) (end - src) * 8L);
+        long acc = 0;   // 還沒用掉的位元，靠最高位；後面不足的部分是 0
+        int have = 0;
 
         for (int plane = 0; plane < 2; plane++) {
             final short[] q = plane == 0 ? out.qx : out.qy;
             for (int y = 0; y < h; y++) {
+                final int row = y * w;
+                int a = 0;  // 左
+                int c = 0;  // 左上
                 for (int x = 0; x < w; x++) {
-                    // 0 階 Exp-Golomb：先數前導 0，再讀 len 個位元接在 1 後面
-                    int zeros = 0;
-                    int bit;
-                    while (true) {
-                        if (pos >= limit) {
-                            return false;
-                        }
-                        bit = (data[bOff + (int) (pos >> 3)] >> (7 - (int) (pos & 7))) & 1;
-                        pos++;
-                        if (bit != 0) {
-                            break;
-                        }
-                        if (++zeros > 30) {
-                            return false;
+                    if (have < 35) {
+                        while (have <= 56 && src < end) {
+                            acc |= (data[src++] & 0xFFL) << (56 - have);
+                            have += 8;
                         }
                     }
-                    long v = 1;
-                    for (int i = 0; i < zeros; i++) {
-                        if (pos >= limit) {
-                            return false;
-                        }
-                        bit = (data[bOff + (int) (pos >> 3)] >> (7 - (int) (pos & 7))) & 1;
-                        pos++;
-                        v = (v << 1) | bit;
-                    }
-                    final long z = v - 1;
-                    if (z > 131071L) {
+                    // 0 階 Exp-Golomb：zeros 個 0、一個 1、再 zeros 個位元
+                    final int zeros = Long.numberOfLeadingZeros(acc);
+                    final int bits = 2 * zeros + 1;
+                    if (zeros > 17 || bits > left) {
                         return false;
                     }
-                    final int r = ((z & 1L) != 0) ? (int) ((z + 1) / 2) : -(int) (z / 2);
+                    final int z = (int) (acc >>> (64 - bits)) - 1;
+                    if (z > 131071) {
+                        return false;
+                    }
+                    acc <<= bits;
+                    have -= bits;
+                    left -= bits;
 
-                    final int a = x > 0 ? q[y * w + x - 1] : 0;
-                    final int b = y > 0 ? q[(y - 1) * w + x] : 0;
-                    final int c = (x > 0 && y > 0) ? q[(y - 1) * w + x - 1] : 0;
-                    final int val = r + medPred(a, b, c);
+                    final int b = y > 0 ? q[row - w + x] : 0;
+                    final int val = ((z & 1) != 0 ? (z + 1) >> 1 : -(z >> 1)) + medPred(a, b, c);
                     if (val < -32768 || val > 32767) {
                         return false;
                     }
-                    q[y * w + x] = (short) val;
+                    q[row + x] = (short) val;
+                    a = val;
+                    c = b;
                 }
             }
         }
