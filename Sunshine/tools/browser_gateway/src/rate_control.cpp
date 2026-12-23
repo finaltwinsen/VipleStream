@@ -653,6 +653,43 @@ namespace gw {
     return wait;
   }
 
+  void report_summary_t::on_report(uint16_t highest_seq, int32_t cumulative_lost, uint32_t jitter, std::optional<int> rtt_ms) {
+    if (!begin) {
+      begin = last = {highest_seq, cumulative_lost};
+    }
+    if (const auto step = static_cast<int16_t>(highest_seq - last.seq); step > 0) {
+      packets += static_cast<uint32_t>(step);
+      last.seq = highest_seq;
+    }
+    last.lost = cumulative_lost;
+    jitter_sum += jitter;
+    ++reports;
+    if (rtt_ms) {
+      rtt_sum += *rtt_ms;
+      ++rtts;
+    }
+  }
+
+  report_summary_t::summary_t report_summary_t::take() {
+    summary_t s;
+    if (packets > 0) {
+      s.loss_permille = static_cast<int>(std::max<int64_t>(static_cast<int64_t>(last.lost) - begin->lost, 0) * 1000 / packets);
+    }
+    if (reports > 0) {
+      s.jitter_ms = static_cast<int>(jitter_sum / reports / 90);
+    }
+    if (rtts > 0) {
+      s.rtt_ms = static_cast<int>(rtt_sum / rtts);
+    }
+    if (begin) {
+      begin = last;
+    }
+    packets = 0;
+    jitter_sum = rtt_sum = 0;
+    reports = rtts = 0;
+    return s;
+  }
+
   void ws_video_gate_t::require_key() {
     waiting_key = true;
     last_idr.reset();

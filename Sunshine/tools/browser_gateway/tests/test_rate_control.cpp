@@ -613,6 +613,21 @@ int main() {
     rtc_retry_t r;
     CHECK(r.on_dropped(0, false) == 15000 && r.on_dropped(0, false) == 30000 && r.on_dropped(0, true) == 1000);
   }
+  {  // 30 秒一行的統計
+    report_summary_t s;
+    auto t = s.take();
+    CHECK(t.loss_permille == 0 && t.rtt_ms == -1 && t.jitter_ms == -1);
+    s.on_report(65000, 10, 900, 60);
+    s.on_report(464, 30, 2700, std::nullopt);  // 繞回來：1000 個封包、掉 20 個
+    t = s.take();
+    CHECK(t.loss_permille == 20 && t.rtt_ms == 60 && t.jitter_ms == 20);
+    s.on_report(1464, 25, 900, 80);  // 補回來 5 個
+    t = s.take();
+    CHECK(t.loss_permille == 0 && t.rtt_ms == 80 && t.jitter_ms == 10);
+    s.on_report(1460, 25, 0, 80);  // 亂序的舊報告不算退回去
+    s.on_report(2464, 125, 0, 80);
+    CHECK(s.take().loss_permille == 100);
+  }
   {  // 丟幀閘門
     ws_video_gate_t g;
     auto v = g.on_frame(0, false, 0);

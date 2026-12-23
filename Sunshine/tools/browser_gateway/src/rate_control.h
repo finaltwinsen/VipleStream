@@ -198,6 +198,36 @@ namespace gw {
     int failures {};
   };
 
+  /// 一段時間內的接收報告（給 log 用）：掉包、來回時間、抖動
+  class report_summary_t {
+  public:
+    /// cumulative_lost 已經扣掉補回來的；jitter 的單位是 RTP 時鐘（90 kHz）
+    void on_report(uint16_t highest_seq, int32_t cumulative_lost, uint32_t jitter, std::optional<int> rtt_ms);
+
+    struct summary_t {
+      int loss_permille {};
+      int rtt_ms {-1};  ///< 平均；-1＝沒有
+      int jitter_ms {-1};
+    };
+
+    /// 上次叫它之後的這一段
+    summary_t take();
+
+  private:
+    struct mark_t {
+      uint16_t seq;
+      int32_t lost;
+    };
+
+    std::optional<mark_t> begin;
+    mark_t last {};
+    uint32_t packets {};  ///< 這一段走過多少序號
+    int64_t jitter_sum {};
+    int reports {};
+    int64_t rtt_sum {};
+    int rtts {};
+  };
+
   struct feedback_t {
     uint64_t now {};
     std::optional<int64_t> delay_ms {};  ///< 單程（含回報）延遲；沒有樣本時不給

@@ -3,9 +3,11 @@
  */
 #include "rtc_peer.h"
 
+#include "admission.h"
 #include "log.h"
 #include "rate_control.h"
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -31,7 +33,7 @@ namespace gw {
     /// 從 RTCP 接收報告讀出「瀏覽器實際收到哪裡」：只有這個能證明影像真的到了，光看 ICE 接通不行
     class report_watcher_t final: public rtc::MediaHandler {
     public:
-      report_watcher_t(uint32_t our_ssrc, std::function<void(uint16_t, int32_t)> callback):
+      report_watcher_t(uint32_t our_ssrc, std::function<void(rtc_report_t)> callback):
           ssrc {our_ssrc},
           on_report {std::move(callback)} {
       }
@@ -45,6 +47,13 @@ namespace gw {
       }
 
     private:
+      /// 現在的 NTP 時間的中間 32 位元，跟函式庫送方報告裡的同一個時鐘
+      static uint32_t ntp_middle() {
+        const auto us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto seconds = static_cast<uint64_t>(us / 1000000) + 2208988800ull;
+        return static_cast<uint32_t>(seconds << 16 | static_cast<uint64_t>(us % 1000000) * 65536 / 1000000);
+      }
+
       static uint32_t be32(const uint8_t *p) {
         return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 8 | p[3];
       }
@@ -59,9 +68,19 @@ namespace gw {
           const size_t first = p[1] == 201 ? 8 : p[1] == 200 ? 28 : length;
           for (size_t i = 0, at = first; i < (p[0] & 0x1Fu) && at + 24 <= length; ++i, at += 24) {
             if (be32(p + at) == ssrc) {
+              rtc_report_t r;
+              r.highest_seq = static_cast<uint16_t>(be32(p + at + 8));
               // 累計掉包是 24 位元有號數
-              const auto lost = static_cast<int32_t>(be32(p + at + 4) << 8) >> 8;
-              on_report(static_cast<uint16_t>(be32(p + at + 8)), lost);
+              r.cumulative_lost = static_cast<int32_t>(be32(p + at + 4) << 8) >> 8;
+              r.jitter = be32(p + at + 12);
+              // 對方把最近收到的那份送方報告的時間與「收到之後過了多久」帶回來，單位都是 1/65536 秒
+              if (const auto echoed = be32(p + at + 16); echoed != 0) {
+                const auto rtt = static_cast<int32_t>(ntp_middle() - echoed - be32(p + at + 20));
+                if (rtt >= 0 && rtt < 60 * 65536) {
+                  r.rtt_ms = static_cast<int>(static_cast<int64_t>(rtt) * 1000 / 65536);
+                }
+              }
+              on_report(r);
             }
           }
           p += length;
@@ -70,7 +89,58 @@ namespace gw {
       }
 
       uint32_t ssrc;
-      std::function<void(uint16_t, int32_t)> on_report;
+      std::function<void(rtc_report_t)> on_report;
+    };
+
+    struct counters_t {
+      std::atomic<uint64_t> sent {};
+      std::atomic<uint64_t> nacks {};
+      std::atomic<uint64_t> resent {};
+    };
+
+    /// 函式庫的補送，外面包一層數它收到與送出幾個
+    class nack_counter_t final: public rtc::MediaHandler {
+    public:
+      nack_counter_t(size_t packets, std::shared_ptr<counters_t> c):
+          responder {packets},
+          counters {std::move(c)} {
+      }
+
+      void media(const rtc::Description::Media &desc) override {
+        responder.media(desc);
+      }
+
+      void incoming(rtc::message_vector &messages, const rtc::message_callback &send) override {
+        for (const auto &m : messages) {
+          if (m && m->type == rtc::Message::Control) {
+            count(reinterpret_cast<const uint8_t *>(m->data()), m->size());
+          }
+        }
+        responder.incoming(messages, [&](rtc::message_ptr m) {
+          ++counters->resent;
+          send(std::move(m));
+        });
+      }
+
+      void outgoing(rtc::message_vector &messages, const rtc::message_callback &send) override {
+        responder.outgoing(messages, send);
+      }
+
+    private:
+      void count(const uint8_t *p, size_t size) {
+        while (size >= 4) {
+          const size_t length = (static_cast<size_t>(p[2] << 8 | p[3]) + 1) * 4;
+          if (length > size) {
+            return;
+          }
+          counters->nacks += p[1] == 205 && (p[0] & 0x1F) == 1;
+          p += length;
+          size -= length;
+        }
+      }
+
+      rtc::RtcpNackResponder responder;
+      std::shared_ptr<counters_t> counters;
     };
 
     /// 等約 1.5 毫秒。Windows 一般的等待一次至少 15.6 毫秒，那樣一次又會送出一大批
@@ -113,7 +183,8 @@ namespace gw {
     /// 影像封包的最後一站：一次太多時分散送出（規則見 burst_limit_t）。補送的封包不經過這裡，立刻送。
     class pacer_t final: public rtc::MediaHandler {
     public:
-      pacer_t():
+      explicit pacer_t(std::shared_ptr<counters_t> c):
+          counters {std::move(c)},
           worker {[this] {
             run();
           }} {
@@ -150,6 +221,7 @@ namespace gw {
         const auto now = now_us();
         rtc::message_vector pass;
         for (auto &m : messages) {
+          counters->sent += m->type != rtc::Message::Control;
           if (queue.empty() && !sending && limit.take(now, m->size())) {
             pass.push_back(std::move(m));
           } else {
@@ -211,6 +283,7 @@ namespace gw {
         }
       }
 
+      std::shared_ptr<counters_t> counters;
       std::mutex mutex;
       std::condition_variable wake;
       burst_limit_t limit;
@@ -253,6 +326,7 @@ namespace gw {
     std::shared_ptr<rtc::DataChannel> move;
     std::shared_ptr<rtc::RtpPacketizationConfig> rtp;
     std::shared_ptr<pacer_t> pacer;
+    std::shared_ptr<counters_t> counters {std::make_shared<counters_t>()};
     std::vector<rtc::Candidate> pending;  ///< answer 之前就到的候選，先加會丟例外
     bool answered {};
     codec_e codec {};
@@ -344,14 +418,14 @@ namespace gw {
         break;
     }
     packetizer->addToChain(std::make_shared<rtc::RtcpSrReporter>(impl->rtp));
-    packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>(1024));
+    packetizer->addToChain(std::make_shared<nack_counter_t>(1024, impl->counters));
     packetizer->addToChain(std::make_shared<rtc::PliHandler>([ev] {
       ev->key_request();
     }));
-    packetizer->addToChain(std::make_shared<report_watcher_t>(ssrc, [ev](uint16_t seq, int32_t lost) {
-      ev->report(seq, lost);
+    packetizer->addToChain(std::make_shared<report_watcher_t>(ssrc, [ev](rtc_report_t r) {
+      ev->report(r);
     }));
-    impl->pacer = std::make_shared<pacer_t>();
+    impl->pacer = std::make_shared<pacer_t>(impl->counters);
     packetizer->addToChain(impl->pacer);
     impl->video->setMediaHandler(packetizer);
 
@@ -452,6 +526,27 @@ namespace gw {
 
   bool rtc_peer_t::ready() const {
     return impl->video->isOpen() && impl->audio->isOpen();
+  }
+
+  rtc_counts_t rtc_peer_t::counts() const {
+    return {impl->counters->sent, impl->counters->nacks, impl->counters->resent};
+  }
+
+  std::string rtc_peer_t::path() const {
+    const auto kind = [](const rtc::Candidate &c) {
+      const auto k = candidate_kind(c.candidate());
+      return k.empty() ? std::string {"unknown"} : k;
+    };
+    try {
+      rtc::Candidate local;
+      rtc::Candidate remote;
+      if (impl->pc->getSelectedCandidatePair(&local, &remote)) {
+        return kind(local) + ">" + kind(remote);
+      }
+    } catch (const std::exception &) {
+      // 正在關
+    }
+    return "none";
   }
 
   std::optional<uint16_t> rtc_peer_t::send_video(std::span<const uint8_t> bitstream, uint64_t pts_us) {

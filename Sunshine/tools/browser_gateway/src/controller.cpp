@@ -28,6 +28,8 @@ namespace gw {
     constexpr uint64_t rtc_path_ms = 5000;
     constexpr uint64_t rtc_only_ms = 10000;  ///< 指定 WebRTC 卻接不通：不能一直黑畫面
     constexpr uint64_t rtc_probe_ms = 2500;
+    constexpr uint64_t rtc_summary_ms = 30000;
+    constexpr uint64_t rtc_summary_min_ms = 5000;  ///< 收掉時還沒滿 30 秒的那一段，太短就不印
     constexpr int max_invalid = 100;
     constexpr size_t max_text_chars = 1000;
 
@@ -619,6 +621,9 @@ namespace gw {
 
   void controller_t::leave_direct(uint64_t now) {
     direct_memory.on_leave(now, rate.worth_keeping());
+    if (now - rtc.summary_at >= rtc_summary_min_ms) {
+      rtc_summary(now);
+    }
   }
 
   // ── 影音 ─────────────────────────────────────────────────────────────────
@@ -843,7 +848,8 @@ namespace gw {
     apply_rate();
   }
 
-  void controller_t::on_rtc_report(uint16_t highest_seq, int32_t cumulative_lost) {
+  void controller_t::on_rtc_report(const rtc_report_t &r) {
+    const auto highest_seq = r.highest_seq;
     if (rtc.key_seq && static_cast<int16_t>(highest_seq - *rtc.key_seq) >= 0) {
       rtc.key_received = true;
     }
@@ -853,7 +859,8 @@ namespace gw {
     const auto now = now_ms();
     feedback_t fb;
     fb.now = now;
-    fb.loss_permille = rtc.loss.on_report(now, highest_seq, cumulative_lost);
+    rtc.summary.on_report(highest_seq, r.cumulative_lost, r.jitter, r.rtt_ms);
+    fb.loss_permille = rtc.loss.on_report(now, highest_seq, r.cumulative_lost);
     const bool heavy_loss = fb.loss_permille > rate_controller_t::loss_limit_permille;
     rtc.health.on_report(now, highest_seq, heavy_loss);
     // 最後一個整張都到了的
@@ -943,8 +950,8 @@ namespace gw {
     ev.key_request = on_main([this] {
       ask_key(now_ms());
     });
-    ev.report = on_main([this](uint16_t seq, int32_t lost) {
-      on_rtc_report(seq, lost);
+    ev.report = on_main([this](rtc_report_t r) {
+      on_rtc_report(r);
     });
     if (!rtc_config.stun.empty()) {
       std::rotate(rtc_config.stun.begin(), rtc_config.stun.begin() + 1, rtc_config.stun.end());
@@ -967,6 +974,8 @@ namespace gw {
     rtc.queue = 0;
     gate.open();  // WebRTC 這條已經從關鍵幀開始送了
     rtc.retry.on_active(now);
+    rtc.counted = rtc.peer->counts();
+    rtc.summary_at = now;
     rate.on_transport_change(now);
     rate.set_limit(direct_kbps);
     direct_memory.on_enter(now);
@@ -976,6 +985,14 @@ namespace gw {
     }
     send_video_info();
     log::print(log::info, "[rtc] video now goes over WebRTC ({} kbps, limit {}, remembered {})", rate.current_kbps(), direct_kbps, direct_memory.kbps());
+  }
+
+  void controller_t::rtc_summary(uint64_t now) {
+    const auto c = rtc.peer->counts();
+    const auto s = rtc.summary.take();
+    log::print(log::info, "[rtc] last {} s: sent={} loss={} nack={} resent={} rtt={} jitter={} rate={} path={}", (now - rtc.summary_at + 500) / 1000, c.sent - rtc.counted.sent, s.loss_permille, c.nacks - rtc.counted.nacks, c.resent - rtc.counted.resent, s.rtt_ms, s.jitter_ms, rate.current_kbps(), rtc.peer->path());
+    rtc.counted = c;
+    rtc.summary_at = now;
   }
 
   void controller_t::rtc_drop(uint64_t now, const char *reason, bool retry) {
@@ -1059,6 +1076,9 @@ namespace gw {
       case rtc_state_e::active:
         switch (rtc.health.check(now)) {
           case rtc_health_t::verdict_e::ok:
+            if (now - rtc.summary_at >= rtc_summary_ms) {
+              rtc_summary(now);
+            }
             break;
           case rtc_health_t::verdict_e::lost:
             rtc_drop(now, "video stopped arriving", true);

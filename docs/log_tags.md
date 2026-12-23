@@ -5165,10 +5165,13 @@ client（Qt `SDL_Log`／Android logcat）：
 [stream] connected   /   stage failed: <階段> (error <碼>)   /   connection failed (<碼>)   /   terminated with error <碼>
 [session] key frame <ms> ms after asking   （2.1.196 起；最多 10 秒一行）
 [rtc] connected   →   video now goes over WebRTC (<目前> kbps, limit <上限>, remembered <直連上次撐得住的碼率，0＝不知道>)   →   closed: <原因>
+[rtc] last <秒> s: sent=<影像封包> loss=<千分比> nack=<次數> resent=<補送的封包> rtt=<ms> jitter=<ms> rate=<目前碼率 kbps> path=<主機的候選種類>><瀏覽器的>   （2.1.196 起；直連時每 30 秒一行，離開直連時補印最後一段；rtt、jitter 是平均，-1＝沒有）
 [rtc] candidates: host <種類:數量,…>, browser <種類:數量,…>   （沒打通時才有，接在 closed: no way through to the browser 後面；不含位址。種類＝host／srflx 加上 4 或 6，hostname＝瀏覽器藏起來的區網位址）
 [rate] <舊> -> <新> kbps (queue <排隊> ms, loss <千分比> per mille, delivered <送達> kbps)
 ```
 - 看車上卡不卡：`[rate]` 往下降而且 `queue` 大＝線路窄；`loss` 大＝線路掉包。只有 `[rtc] closed` 而 `[rate]` 沒動＝UDP 那條斷了，畫面改走 WSS。
+- `[rtc] last … s`：`resent`÷`sent`＝線路真正的掉包率；`loss` 是補送之後還缺的，瀏覽器要跳過或等關鍵幀的是這些。`resent` 多而 `loss` 是 0＝掉了都補得回來，代價是多等一個 `rtt`。
+  `jitter` 是封包間隔跳動的平均，分批到的行動網路會大；`path` 的種類同 `candidates`，prflx＝打洞時才發現的位址，跟 srflx 一樣是經過 NAT 的直連。
 - `[rtc] closed: no way through to the browser`：5 秒打不通，1 秒後再試，連兩次不行才等 15 秒起。看下一行兩邊的候選：瀏覽器有兩個 `srflx`＝它那邊的 NAT 對不同的
   目的地用不同的對外埠，打洞要碰運氣；主機沒有 `srflx`＝那一家 STUN 連不上（下一次會換一家）；兩邊都有 `srflx6` 還不通＝防火牆擋住。
 - `key frame <ms> ms after asking`：從開始等關鍵幀到收到。正常是幾十毫秒（換碼率、開場會久一點）；畫面不動時接近 200 或 1000 就是主機等到下一張重複幀才處理。

@@ -20,6 +20,20 @@ namespace gw {
     std::vector<std::string> stun;  ///< `主機:埠`；空＝只用主機候選。只用第一個，見 rtc_peer_t
   };
 
+  struct rtc_report_t {
+    uint16_t highest_seq {};  ///< 收到的最高 RTP 序號
+    int32_t cumulative_lost {};  ///< 累計掉了幾個封包；重傳補回來的已扣掉，所以可能變小
+    uint32_t jitter {};  ///< 單位是 RTP 時鐘（90 kHz）
+    std::optional<int> rtt_ms;
+  };
+
+  /// 開始到現在的累計
+  struct rtc_counts_t {
+    uint64_t sent {};  ///< 影像封包，不含補送的
+    uint64_t nacks {};  ///< 瀏覽器要過幾次補送（一次可能要好幾個）
+    uint64_t resent {};
+  };
+
   /// 都從 libdatachannel 的執行緒呼叫，收的那一方自己轉到主執行緒
   struct rtc_events_t {
     std::function<void(std::string sdp)> offer;
@@ -29,8 +43,8 @@ namespace gw {
     std::function<void()> failed;  ///< 斷線或失敗；可能不只一次
     std::function<void(bytes_t)> input;
     std::function<void()> key_request;
-    /// 瀏覽器的接收報告：收到的最高 RTP 序號與累計掉了幾個封包（重傳補回來的已扣掉，所以可能變小）
-    std::function<void(uint16_t highest_seq, int32_t cumulative_lost)> report;
+    /// 瀏覽器的接收報告
+    std::function<void(rtc_report_t)> report;
   };
 
   class rtc_peer_t {
@@ -46,6 +60,8 @@ namespace gw {
     void candidate(const std::string &candidate, const std::string &mid);
 
     bool ready() const;  ///< 影像與聲音的通道都開了
+    rtc_counts_t counts() const;
+    std::string path() const;  ///< 現在走哪一種候選：`自己的>瀏覽器的`，例如 `host4>srflx4`；不含位址
     /// 回傳這一幀最後一個封包的序號；沒送出去回 nullopt
     static uint32_t rtp_time(uint64_t pts_us) {
       return static_cast<uint32_t>(pts_us * 9 / 100);
