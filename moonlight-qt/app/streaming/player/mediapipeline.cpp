@@ -107,6 +107,7 @@ bool fetchHostText(const MediaOptions& o, const std::string& url, int pin, size_
 {
     AVDictionary* opts = nullptr;
     av_dict_set(&opts, "rw_timeout", "5000000", 0);
+    av_dict_set(&opts, "max_redirects", "0", 0);  // §REVIEW-1224 S3-8：主機的分享端點不用轉址（同 hosthttprules.h）
     av_dict_set(&opts, "cert_file", o.tlsCertFile.c_str(), 0);
     av_dict_set(&opts, "key_file", o.tlsKeyFile.c_str(), 0);
     if (pin >= 0 && static_cast<size_t>(pin) < o.tlsPins.size()) {
@@ -410,6 +411,7 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
             // §MEDIA-CHUNK-EOF：FFmpeg 舊版 http_read_stream 在 chunked 沒有 Content-Length（filesize＝UINT64_MAX）時，
             // 收到結尾段關連線後下一次讀會誤回 EIO；開 multiple_requests 走 chunkend=1，任何版本都回 AVERROR_EOF
             av_dict_set(&opts, "multiple_requests", "1", 0);
+            av_dict_set(&opts, "max_redirects", "0", 0);  // §REVIEW-1224 S3-8
             av_dict_set(&opts, "cert_file", m_Opt.tlsCertFile.c_str(), 0);
             av_dict_set(&opts, "key_file", m_Opt.tlsKeyFile.c_str(), 0);
             if (m_Opt.tlsPins.empty()) {
@@ -431,6 +433,7 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
             av_dict_set(&in.reader->base, "cert_file", m_Opt.tlsCertFile.c_str(), 0);
             av_dict_set(&in.reader->base, "key_file", m_Opt.tlsKeyFile.c_str(), 0);
             av_dict_set(&in.reader->base, "rw_timeout", "15000000", 0);
+            av_dict_set(&in.reader->base, "max_redirects", "0", 0);  // §REVIEW-1224 S3-8
             if (!in.reader->openFirst(m_Opt.tlsPins)) {
                 m_OpenAvError = in.reader->openError;
                 *error = "cannot connect to the PC's shared folder";

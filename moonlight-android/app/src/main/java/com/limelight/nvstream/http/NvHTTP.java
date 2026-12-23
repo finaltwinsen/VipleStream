@@ -180,6 +180,10 @@ public class NvHTTP {
                 .readTimeout(READ_TIMEOUT, TimeUnit.MILLISECONDS)
                 .connectTimeout(LONG_CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS)
                 .proxy(Proxy.NO_PROXY)
+                // §REVIEW-1224 S3-8：主機的端點都不用轉址，3xx 當成錯誤（openHttpConnection 丟 HostHttpResponseException）。
+                // 下面衍生的 client 與 FileTransferClient 借用的那顆都由這顆 newBuilder()，一起生效；桌面是 hosthttprules.h
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .build();
 
         httpClientShortConnectTimeout = httpClientLongConnectTimeout.newBuilder()
@@ -763,7 +767,9 @@ public class NvHTTP {
     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
         HttpUrl completeUrl = getCompleteUrl(baseUrl, path, query);
         Request request = new Request.Builder().url(completeUrl).get().build();
-        Response response = performAndroidTlsHack(client).newCall(request).execute();
+        // §REVIEW-1224 S3-8：client 憑證只給 HTTPS，明文請求用不到就不帶
+        OkHttpClient requestClient = completeUrl.isHttps() ? performAndroidTlsHack(client) : client;
+        Response response = requestClient.newCall(request).execute();
 
         ResponseBody body = response.body();
 

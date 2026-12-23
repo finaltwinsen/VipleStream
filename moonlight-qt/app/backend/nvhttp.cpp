@@ -1,5 +1,6 @@
 #include "nvcomputer.h"
 #include "launchconnectretry.h"
+#include "hosthttprules.h"
 #include "pinnedcert.h"
 #include <Limelight.h>
 
@@ -704,12 +705,15 @@ NvHTTP::openConnection(QUrl baseUrl,
                  ((arguments != nullptr) ? ("&" + arguments) : ""));
 
     QNetworkRequest request(url);
+    HostHttp::applyRules(request);
 
     // Add our client certificate
     // §REVIEW-1223 U1：系統的 CA 要留著（規則見 pinnedcert.h）。配對之後換成 CA 憑證的主機（自己設定憑證的 Sunshine）用主機名稱
     // 連線時由 CA 驗證；其餘的對端都會有 sslErrors，由 handleSslErrors() 比對釘選憑證
-    QSslConfiguration sslConfig = IdentityManager::get()->getSslConfig();
-    request.setSslConfiguration(sslConfig);
+    // §REVIEW-1224 S3-8：只有 HTTPS 用得到，明文請求不帶
+    if (url.scheme() == QLatin1String("https")) {
+        request.setSslConfiguration(IdentityManager::get()->getSslConfig());
+    }
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     // Disable HTTP/2 (GFE 3.22 doesn't like it) and Qt 6 enables it by default
@@ -845,6 +849,16 @@ NvHTTP::openConnection(QUrl baseUrl,
             delete reply;
             throw exception;
         }
+    }
+
+    // §REVIEW-1224 S3-8：3xx 當成錯誤（hosthttprules.h）
+    if (HostHttp::isRedirect(reply)) {
+        if (logLevel >= NvLogLevel::NVLL_ERROR) {
+            qWarning() << "[VIPLE-HTTP]" << command << "unexpected redirect, httpStatus:"
+                       << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        }
+        delete reply;
+        throw QtNetworkReplyException(QNetworkReply::UnknownContentError, "Unexpected redirect");
     }
 
     // §REVIEW-1223 U1：主機用同一把金鑰換了自簽憑證——記下新的，NvComputer 會跟著存檔（上游 moonlight-qt d75f0a6d）

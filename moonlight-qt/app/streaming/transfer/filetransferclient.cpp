@@ -5,6 +5,8 @@
 
 #include "filetransferclient.h"
 
+#include "backend/hosthttprules.h"
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -317,6 +319,7 @@ QUrl FileTransferClient::buildUrl(const QString &path, const QString &query) con
 QNetworkRequest FileTransferClient::buildRequest(const QUrl &url) const
 {
     QNetworkRequest req(url);
+    HostHttp::applyRules(req);  // §REVIEW-1224 S3-8：不跟隨轉址
     req.setSslConfiguration(m_SslConfig);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
@@ -594,6 +597,10 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
         if (!r) return;
         bool ok = (r->error() == QNetworkReply::NoError) && !self->m_DownloadWriteFailed;
         QString errText = self->m_DownloadWriteFailed ? QStringLiteral("write_failed") : r->errorString();
+        if (ok && HostHttp::isRedirect(r)) {
+            ok = false;
+            errText = QStringLiteral("unexpected_redirect");
+        }
         if (self->m_ActiveFile) {
             // flush 剩餘 readyRead 沒被觸發到的尾段
             QByteArray tail = r->readAll();
@@ -729,7 +736,8 @@ void FileTransferClient::startUpload(const QString &token, const QString &upload
         QNetworkReply *r = self->m_ActiveTransferReply.data();
         self->m_ActiveTransferReply.clear();
         if (!r) return;
-        bool ok = (r->error() == QNetworkReply::NoError);
+        const bool redirected = HostHttp::isRedirect(r);
+        bool ok = (r->error() == QNetworkReply::NoError) && !redirected;
         if (self->m_ActiveFile) {
             self->m_ActiveFile->close();
             delete self->m_ActiveFile;
@@ -738,7 +746,8 @@ void FileTransferClient::startUpload(const QString &token, const QString &upload
         if (ok) {
             emit self->statusChanged(tr("Sent: %1").arg(filenameCopy));
         } else {
-            emit self->statusChanged(tr("Send failed: %1 (%2)").arg(filenameCopy, r->errorString()));
+            emit self->statusChanged(tr("Send failed: %1 (%2)").arg(filenameCopy,
+                                         redirected ? QStringLiteral("unexpected_redirect") : r->errorString()));
             // §XFER-PICK：server 根本沒回應（連線失敗）時它不知道結果，回報失敗；有 HTTP 狀態碼的 server 已自己 finalize
             if (r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 0 && !self->m_ActiveToken.isEmpty()) {
                 self->postFailed(self->m_ActiveToken, QStringLiteral("upload_failed"));
