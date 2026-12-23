@@ -7770,6 +7770,9 @@ bool XrVideo::immersiveReady()
     return m_EquiReady >= 0;
 }
 
+// §REVIEW-1224 P7-6：不修——先轉成同尺寸 RGBA 再投影，看起來多一趟，但每張影片幀只做一次（每秒 30～60 次）。
+// 改成投影時直接取樣 YUV 是把成本搬到每一個顯示格（144 次／秒，每眼一次），解碼緩衝也要多留一張，可能反而更慢。
+// 還沒有 180°／360° 影片掉幀的紀錄；真的遇到時先量 5.7K／8K 的 gpu 時間與投影那一趟再決定。
 bool XrVideo::renderEquiFrame(AVFrame* frame, uint64_t t0)
 {
     pl_gpu g = m_Vulkan->gpu;
