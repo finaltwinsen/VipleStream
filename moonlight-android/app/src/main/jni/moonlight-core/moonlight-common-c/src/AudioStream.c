@@ -456,6 +456,7 @@ static void AudioReceiveThreadProc(void* context) {
                     Limelog("[VIPLE-MPQUIC] §Q-MEDIA-UDP-FALLBACK: QUIC transport gone — audio now read from RTP/UDP\n");
                     continue;
                 }
+                // §REVIEW-1224 P5-7：不修——理由在 QuicTransport.c 的 IO 迴圈（MP-QUIC 預設關閉）
                 PltSleepMs(1);
                 continue;
             }

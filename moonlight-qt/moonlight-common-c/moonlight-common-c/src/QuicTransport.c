@@ -4956,6 +4956,9 @@ static void quicIoThreadProc(void* context) {
         fd_set readSet;
         struct timeval tv;
         tv.tv_sec = 0;
+        // §REVIEW-1224 P5-7：不修——這裡與影像、音訊接收執行緒的 1 ms 輪詢平均各多約 1 ms，閒置時每秒醒約 1500 次
+        //（單核不到 1%）。MP-QUIC 在桌面與 Android 都預設關閉，而這個迴圈的節拍同時推動多路徑的探測與復原，改了要整套重驗。
+        // 要預設開啟時再做，先只讓環形緩衝有資料時叫醒接收執行緒，不動這個迴圈。
         tv.tv_usec = 1000; // 1ms poll
         FD_ZERO(&readSet);
 

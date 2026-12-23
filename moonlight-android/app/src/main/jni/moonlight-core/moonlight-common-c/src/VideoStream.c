@@ -556,6 +556,7 @@ static void VideoReceiveThreadProc(void* context) {
                     continue;
                 }
                 // QUIC ring 空時 sleep 1ms，計時器按實際經過時間遞增
+                // §REVIEW-1224 P5-7：不修——理由在 QuicTransport.c 的 IO 迴圈（MP-QUIC 預設關閉）
                 PltSleepMs(1);
             }
         }
