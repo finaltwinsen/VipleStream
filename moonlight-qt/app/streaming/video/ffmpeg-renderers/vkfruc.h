@@ -131,12 +131,8 @@ public:
     // §UPSCALE-2D：效能浮層顯示目前放大方式。
     const char* getUpscalerName() const override;
 
-    // VipleStream: Ctrl+Alt+Shift+F runtime toggle.  D3D11VARenderer 走
-    // 這條 (d3d11va.cpp:2324) 用 m_FRUCPaused atomically gate dual-present.
-    // VkFruc 之前漏 override，使得 Vulkan hwaccel 路徑 (RS_VULKAN，§J.3.f
-    // 之後成預設) 上 hotkey 完全無作用.  Override 把 m_FRUCPaused 翻轉,
-    // renderFrameSw 在每一幀開頭快照值，跳過 dual-acquire + interp pass
-    // + FRUC compute chain，等同單影像直通顯示.
+    // VipleStream: Ctrl+Alt+Shift+F runtime toggle.  只翻轉 m_FRUCPaused，
+    // 下一張真實畫面開頭由 beginRealFrame() 帶進狀態機。
     void toggleFRUC() override;
 
     // v1.4.153 §R2-γ-4 — runtime effective ratio control (passive mode).
@@ -915,8 +911,7 @@ private:
     // read of 0 would divide-by-zero in `1000.0 / m_StreamFps`.
     std::atomic<int>   m_StreamFps {60};
     int                m_TripleBaseFps = 0;   // §FRUC-3X-HOSTFPS：三倍時的主機幀率（畫面目標 ÷ 3），降級門檻的基準
-    void requestHostRatio(int ratio, const char* why);
-    void restartTripleRatio(const char* why);
+    void restoreTripleDowngrade();
 
     // §J.3.e.2.i.57 (v1.4.122) — adaptive latency-aware frame drop throttle.
     // 偵測 max(decodeMeanMs, chain_mean) 過某 threshold 時, 每 N 幀主動 skip
@@ -997,13 +992,16 @@ private:
     // 讀 chain_mean / chainBusy / NVOF fails, 比對 thresholds + hysteresis,
     // update m_CurrentTier. 取代既有 4 條 autotier 分支.
     void runAutotierTransition();
-    // §J.3.e.2.i.60 (v1.4.127) — combined FRUC-disabled gate. true iff
-    // m_FRUCPaused OR current tier == DISABLED. 取代既有 m_FRUCPaused.load()
-    // 散落 check, 集中讓 T-1 跟 user Ctrl+Alt+Shift+F pause 同邏輯走 fallback.
-    bool isFrucEffectivelyDisabled() const {
-        return m_FRUCPaused.load(std::memory_order_relaxed)
-            || m_CurrentTier.load(std::memory_order_relaxed) == (int)VkFrucTier::DISABLED;
-    }
+    // §FRUC-SESSION：這一張不補，直接顯示真實畫面（使用者關掉、補不了改收完整幀率、主機沒答應）。
+    // 要不要補一律看這個，不要讀 m_FRUCPaused；beginRealFrame() 決定，一張之內不變。只給繪製執行緒用。
+    bool passThrough() const { return !m_Interpolate; }
+    void beginRealFrame();
+    bool     m_Interpolate      = false;
+    uint64_t m_LastRealFrameUs  = 0;      // 0＝剛建好，還沒有上一張
+    bool     m_SrvTookField     = false;  // 上一張有沒有走到取向量那一步；下面兩個是那一步的結果
+    bool     m_SrvGotVector     = false;  // 拿到可用的向量（主機停用、重置的不算）
+    bool     m_SrvUsedVectors   = false;  // 照向量補了
+    uint32_t m_SrvLastVectorAus = 0;      // 上一張時解碼執行緒收過的帶向量張數
 
     // PROF accumulator: 60s window tier transition counts.
     std::atomic<uint64_t> m_TierTransitionCount {0};
@@ -1403,8 +1401,8 @@ private:
     void destroyFrucComputeResources();
     // 這一幀呈現排程決定的倍率（1＝三張、0＝兩張、-1＝沒有指定，照降級旗標）；只在同步呼叫前後設
     int m_ChainTripleHint = -1;
-    // §REVIEW-1224 P6-5：外推只看這一張，補幀鏈不把這一張複製成「上一張」；補幀暫停時也沒有人更新它。
-    // 之後第一張要用到上一張的（改回內插、退回一般補幀、暫停後恢復）先用這一張補上，等於那一次重複真幀。
+    // §REVIEW-1224 P6-5：外推只看這一張，補幀鏈不把這一張複製成「上一張」；直接顯示時也沒有人更新它。
+    // 之後第一張要用到上一張的（改回內插、停補後恢復）先用這一張補上，等於那一次重複真幀。
     bool m_FrucPrevStale = false;
     bool runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, uint32_t height,
                              bool useNativeSrc, uint32_t slotIdx = 0);
@@ -1780,9 +1778,6 @@ private:
     float                 m_SrvCurCellPxY      = 16.0f;   // §REVIEW-1203 #4：格寬兩軸分開
     bool                  m_FrucChainRecordingOnCompute = false;  // §REVIEW-1203：runFrucComputeChain 正錄在 compute queue 的 cmpCmd
     bool                  m_SrvCurHadVectors   = false;
-    uint64_t              m_SrvInitTimeMs      = 0;
-    bool                  m_SrvGotAnyVector    = false;
-    int                   m_SrvFramesSeen      = 0;
     double                m_SrvLastWarpMs      = 0.0;
     double                m_SrvLastChainMs     = 0.0;
     // §FRUC-SRV-3X：主機協力 srv_warp GPU 時間 ring，與一般補幀的 m_ChainMeanMsRing 分開

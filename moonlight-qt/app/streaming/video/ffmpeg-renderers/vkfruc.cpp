@@ -244,6 +244,7 @@ VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpl
         FlatMv::setEffectiveRatio(m_TripleMode ? 3 : 2);
     }
     m_TripleBaseFps = uiFps > 0 ? uiFps / 3 : 0;
+    m_FRUCPaused = FlatMv::userPaused();  // 串流中途重建（換螢幕、全螢幕）時，使用者關掉的補幀不可以自己恢復
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC] §J.3.e.2.i.2 ctor (pass=%d, swMode=%d, frucMode=%d, dualMode=%d, tripleMode=%d, extrapolate=%d, planned=%d, negotiated=%d)",
                 pass, m_SwMode ? 1 : 0, m_FrucMode ? 1 : 0, m_DualMode ? 1 : 0,
@@ -550,16 +551,11 @@ PFN_vkVoidFunction VkFrucRenderer::wrappedGetInstanceProcAddr(VkInstance instanc
     return s_RealGetInstanceProcAddr(instance, pName);
 }
 
-// §J.3.e.2.i — FRUC status getters 給 perf overlay (ffmpeg.cpp:1073-1107) 跟
-// Pacer::renderFrame (pacer.cpp:348) 用.  D3D11VARenderer 對應在
-// d3d11va.cpp:2306-2322.  VkFruc 的 FRUC 走 native Vulkan compute (ME→
-// median→warp) + dual-present，所以判斷條件是 m_FrucMode + m_FrucReady +
-// m_DualMode 三者皆 true.  m_FRUCPaused 由 base class 提供 (renderer.h:310)，
-// Ctrl+Alt+Shift+F 切換；renderFrameSw 一開頭快照成 frucPausedThisFrame，
-// 跳過 dual-acquire + interp render pass + FRUC compute chain (5 sites).
+// §J.3.e.2.i — FRUC status getters 給 perf overlay (ffmpeg.cpp) 跟 Pacer::renderFrame 用。
+// 探測與「打算補、主機卻拒絕」的場次也會備好補幀資源，那種場次不算有補幀，所以還要看主機答應了沒有。
 bool VkFrucRenderer::isFRUCActive() const
 {
-    return canInterpolate();
+    return canInterpolate() && FlatMv::expected();
 }
 
 // §FRUC-SESSION：缺一樣就整場只顯示真實畫面，由 session 請主機送完整幀率。m_SrvAssistActive 是向量位移那支 compute
@@ -569,25 +565,50 @@ bool VkFrucRenderer::canInterpolate() const
     return m_FrucMode && m_FrucReady && m_DualMode && m_SrvAssistActive;
 }
 
+// §FRUC-SESSION：每張真實畫面開頭呼叫一次（三條繪製路徑各自的第一件事，排在節流與任何提早離開之前），
+// 把上一張的結果交給狀態機，換回這一張要不要補。這一張之內一律看 m_Interpolate，不要直接讀 m_FRUCPaused：
+// 快速鍵在別的執行緒，中途變了會有一半照補幀、一半照直接顯示（多 acquire 的那張 swapchain image 就沒有人還）。
+void VkFrucRenderer::beginRealFrame()
+{
+    const uint64_t nowUs = LiGetMicroseconds();
+    const uint32_t vectorAus = FlatMv::stats().auWith.load(std::memory_order_relaxed);
+
+    FlatMv::FrameFacts facts;
+    if (m_LastRealFrameUs != 0) {
+        facts.realGapMs = nowUs > m_LastRealFrameUs ? (double)(nowUs - m_LastRealFrameUs) / 1000.0 : 0.0;
+        // 上一張沒走到取向量就離開（視窗看不到、尺寸不符）時，改看解碼執行緒有沒有收到，
+        // 否則一開場就縮小視窗會被當成主機沒送
+        facts.gotVector = m_SrvTookField ? m_SrvGotVector : vectorAus != m_SrvLastVectorAus;
+    }
+    facts.warpMs = m_SrvLastWarpMs;
+    facts.usedVectors = m_SrvUsedVectors;
+    facts.userPaused = m_FRUCPaused.load();
+    facts.resourcesOk = canInterpolate();
+    facts.playRatio = m_TripleMode && !m_DynamicDualDowngrade.load() ? 3 : 2;
+
+    m_LastRealFrameUs = nowUs;
+    m_SrvLastVectorAus = vectorAus;
+    m_SrvTookField = false;
+    m_SrvGotVector = false;
+    m_SrvUsedVectors = false;
+
+    const FlatMv::FrameDecision decision = FlatMv::evaluateFrame(facts);
+    if (decision.requestFps > 0) {
+        m_StreamFps.store(decision.requestFps, std::memory_order_relaxed);
+    }
+    if (Session* session = Session::get()) {
+        session->applyFrucDecision(decision);
+    }
+    m_Interpolate = decision.interpolate;
+}
+
 bool VkFrucRenderer::lastFrameHadFRUCInterp() const
 {
-    // §J.3.e.2.i.60 (v1.4.127) — T-1 (DISABLED tier) 算 FRUC-paused 同效果.
-    // Session / Pacer 看這個決定 effectiveFps; T-1 沒 interp 就照 server fps.
-    //
-    // v1.4.158 §R2-η: 加 m_EffectiveRatio >= 2 check. 被動模式 ratio=1x
-    // (pass-through, 沒 dual/triple present) 不算 interp; ratio=2x/3x 才算.
-    // 主動模式 effRatio 在 ctor 設成 2/3 不變, 行為等同舊邏輯.
-    return canInterpolate()
-        && !m_FRUCPaused.load()
-        && m_CurrentTier.load(std::memory_order_relaxed) != (int)VkFrucTier::DISABLED
-        && m_EffectiveRatio.load(std::memory_order_acquire) >= 2;
+    return m_Interpolate;
 }
 
 // §B2 2026-05-06 — TRIPLE 60→180 推 2 張 interp/server frame，
 // pacer.cpp:349 累加 frucInterpolatedFrames 要 +2 才符合 effectiveFps 計算.
-// v1.4.158 §R2-η: 用 m_EffectiveRatio (runtime) 取代 m_TripleMode (ctor flag).
-// 被動模式 m_TripleMode 強制 true 給 swapchain alloc, 但 ratio 仍可動態變
-// 1/2/3 — count 必須跟 runtime ratio 一致, 不能看 ctor flag.
 int VkFrucRenderer::lastFrameInterpolatedCount() const
 {
     if (!lastFrameHadFRUCInterp()) return 0;
@@ -620,10 +641,8 @@ const char* VkFrucRenderer::getFRUCBackendName() const
     return "VkFruc-block-match";
 }
 
-// VipleStream: Ctrl+Alt+Shift+F hotkey 翻轉 m_FRUCPaused，下一幀
-// renderFrameSw 快照後跳過 dual-present + FRUC compute.  Server FPS 在
-// Session::toggleFRUC (session.cpp:1604) 讀回 m_FRUCPaused 後決定全速還
-// 是減半發送.  D3D11VARenderer 對應 d3d11va.cpp:2324.
+// VipleStream: Ctrl+Alt+Shift+F 只翻轉 m_FRUCPaused；下一張的 beginRealFrame() 會請主機改送完整幀率（恢復時改回
+// 1/2 或 1/3），並改走直接顯示。
 void VkFrucRenderer::toggleFRUC()
 {
     bool paused = !m_FRUCPaused.load();
@@ -2415,8 +2434,8 @@ int VkFrucRenderer::detectInitialTierCap()
 // DISABLED hold: 進入 5 分鐘後重試 cap
 void VkFrucRenderer::runAutotierTransition()
 {
-    if (m_SrvAssistActive) {
-        return;
+    if (m_SrvAssistRequested) {
+        return;  // 檔位是本機運動估計用的
     }
     using Clock = std::chrono::steady_clock;
     const auto now = Clock::now();
@@ -2662,27 +2681,11 @@ void VkFrucRenderer::runAutotierTransition()
 //    Step 5: latency >180ms → N=10 (10.00% drop, 60fps @ 60fps, last-resort)
 // Recovery: 升 step 無 hold (對 latency spike 立刻反應); 降 step 要 5s hold
 // (avoid 在 threshold 邊界抖動).
-// §FRUC-3X-HOSTFPS：倍率換了就請主機改幀率（三倍＝1/3、兩倍＝1/2），輸出才維持在目標幀率。被動模式另有自己的控制，
-// 那種場次與不是三倍起算的場次 changeHostRatio 都回 0。
-void VkFrucRenderer::requestHostRatio(int ratio, const char* why)
+// §FRUC-3X-HOSTFPS：渲染器中途重建時，這一場已經因為 GPU 太慢降過級就從兩倍接著跑，不要再從三倍試一次。
+// 主機的幀率不在這裡改：倍率跟著下一張的 beginRealFrame() 交給狀態機，停補中的場次才不會被拉回 1/3。
+void VkFrucRenderer::restoreTripleDowngrade()
 {
-    if (m_PassiveMode) {
-        return;
-    }
-    const int target = FlatMv::changeHostRatio(ratio);
-    if (target <= 0) {
-        return;
-    }
-    LiRequestFpsChange(target);
-    m_StreamFps.store(target, std::memory_order_relaxed);
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-FRUC-SRV] request host fps %d (ratio=%dx, %s)", target, ratio, why);
-}
-
-// 三倍場次重新起算（協力停用／恢復、渲染器重建）：這一場已經因為 GPU 太慢降過級就從兩倍接著跑，否則三倍。
-void VkFrucRenderer::restartTripleRatio(const char* why)
-{
-    if (!m_TripleMode || m_PassiveMode) {
+    if (!m_TripleMode) {
         return;
     }
     const bool dual = FlatMv::gpuLimited();
@@ -2691,7 +2694,6 @@ void VkFrucRenderer::restartTripleRatio(const char* why)
         m_LastDowngradeTime = std::chrono::steady_clock::now();
     }
     FlatMv::setEffectiveRatio(dual ? 2 : 3);
-    requestHostRatio(dual ? 2 : 3, why);
 }
 
 bool VkFrucRenderer::computeLatencyThrottleDrop()
@@ -4027,8 +4029,13 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
     if (params->frameRate > 0) {
         m_StreamFps.store(params->frameRate, std::memory_order_relaxed);
     }
-    // §FRUC-3X-HOSTFPS：渲染器中途重建時主機可能還停在 1/2，新的這個從三倍起算，要改回 1/3（已經是 1/3 就不送）
-    restartTripleRatio("renderer starts");
+    // §FRUC-SESSION：中途停補或三倍降級時請主機改過幀率，重建的渲染器要照現在的，不是開場的
+    if (m_FrucMode && !params->testFrameOnly) {
+        if (const int hostFps = FlatMv::hostFps(); hostFps > 0) {
+            m_StreamFps.store(hostFps, std::memory_order_relaxed);
+        }
+    }
+    restoreTripleDowngrade();
 
     // §J.3.e.2.i.3.e-SW — skip AVHWDeviceContext + AVVulkanDeviceContext
     // setup when in software-upload mode; we don't bridge ffmpeg to our
@@ -4209,7 +4216,7 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
         if (!createFrucComputeResources(params->width, params->height)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC] §J.3.e.2.i.4 init failed — disabling FRUC for "
-                        "this session (renderer keeps running without compute chain)");
+                        "this session (showing the host's frames directly)");
             // Don't fail init; just disable FRUC for this session.
             m_FrucMode = false;
             m_DualMode = false;
@@ -4257,7 +4264,7 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
     // §J.3.e.2.i.60 — initial tier = cap (always-on dual present 需要 FRUC ready).
     // v1.4.151 §R2-α-3: legacy/new 區分拿掉 — R2 永遠 always-on dual, autotier
     // 永遠從 cap 起跑. T0-floor (R2-α-4) 保證不會 demote 到 T-1.
-    if (m_FrucMode && m_SrvAssistActive) {
+    if (m_FrucMode && m_SrvAssistRequested) {
         m_TierCap = (int)VkFrucTier::T1;
         m_CurrentTier.store((int)VkFrucTier::T1);
     } else if (m_FrucMode) {
@@ -8215,6 +8222,8 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     uint64_t fnum = s_VFrameCount.fetch_add(1, std::memory_order_relaxed);
     const bool log = (fnum < 5) || (fnum % 60 == 0);
 
+    beginRealFrame();
+
     // §K.3 — autotier + latency throttle，mirror renderFrameSw。
     if (m_FrucMode && m_StreamFps.load(std::memory_order_relaxed) > 0) {
         runAutotierTransition();
@@ -8542,11 +8551,9 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         0, 0, nullptr, 1, &bufBar, 0, nullptr);
 
     // d. FRUC compute chain（NV12→RGB → ME → median → warp → RIFE/interp）。
-    const bool frucPausedThisFrame = m_FRUCPaused.load();
     const int  effRatio = m_EffectiveRatio.load(std::memory_order_acquire);
-    const bool frucActive = m_FrucMode && m_FrucReady && !frucPausedThisFrame;
-    const bool dualPresentThisFrame =
-        (effRatio >= 2 && m_DualMode && frucActive && !isFrucEffectivelyDisabled());
+    const bool frucActive = m_FrucMode && m_FrucReady && !passThrough();
+    const bool dualPresentThisFrame = (effRatio >= 2 && m_DualMode && frucActive);
 
     if (m_SrvAssistActive) {
         prepareSrvAssistField(frame, W, H, slot, frucActive);
@@ -8706,7 +8713,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     rpbi.renderArea.extent = m_SwapchainExtent;
     rpbi.clearValueCount   = 1;
     rpbi.pClearValues      = &clearVal;
-    // §REVIEW-1203 #41：補幀暫停（Ctrl+Alt+Shift+F）時 compute chain 不跑，m_FrucCurrRgbBuf
+    // §REVIEW-1203 #41：直接顯示（使用者關掉補幀、補不了改收完整幀率）時 compute chain 不跑，m_FrucCurrRgbBuf
     // 不會更新，以前真實幀整片黑。這時只補做 Stage 0（NV12→RGB，來源同 chain 的 native
     // m_SwFrucNv12Buf），再用同一支 m_InterpPipeline＋m_RealCurrRgbDescSet 畫出來。
     // Stage 0 在放大量測範圍之外（與 SW 路徑一致）。
@@ -8731,7 +8738,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
             bool exp = false;
             if (s_pausedFailLogged.compare_exchange_strong(exp, true)) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VAAPI-VK] paused/unready FRUC: NV12->RGB stage unavailable, real frame not drawn");
+                            "[VIPLE-VAAPI-VK] direct display: NV12->RGB stage unavailable, real frame not drawn");
             }
         }
     }
@@ -9882,7 +9889,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
                 (unsigned long long)sizeRGB, (unsigned long long)sizeMV);
 
     // §FLAT-FRUC-SRV（2026-12-01）：建立 server 協力補幀的 Vulkan compute 管線與向量緩衝。
-    // 失敗時保持 m_SrvAssistActive=false，自動退回上面已建好的 Generic block-match 管線。
+    // 失敗時保持 m_SrvAssistActive=false，canInterpolate() 就是 false，這一場只顯示真實畫面。
     if (m_SrvAssistRequested) {
         bool srvOk = buildPipeline("SrvAssistWarp", kVkFrucSrvWarpSpv, sizeof(kVkFrucSrvWarpSpv), 4, 36,
                                    m_SrvWarpShaderMod, m_SrvWarpDsl,
@@ -9941,9 +9948,6 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         if (srvOk) {
             m_SrvAssistActive = true;
             m_SrvHaveLast = false;
-            m_SrvInitTimeMs = 0;
-            m_SrvGotAnyVector = false;
-            m_SrvFramesSeen = 0;
             m_SrvLastWarpMs = 0.0;
             m_SrvLastChainMs = 0.0;
             m_SrvWarpMsRingIdx = 0;
@@ -9956,7 +9960,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
                         (unsigned)width, (unsigned)height, m_DeviceNameStr.c_str(), (unsigned)m_DeviceVendorId);
         } else {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC-SRV] Vulkan server-assisted backend init failed - falling back to Generic");
+                        "[VIPLE-FRUC-SRV] Vulkan server-assisted backend init failed - showing the host's frames directly");
         }
     }
 
@@ -10113,52 +10117,10 @@ void VkFrucRenderer::destroyFrucComputeResources()
 
 void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width, uint32_t height, uint32_t slot, bool use)
 {
-    // §FLAT-FRUC-SRV-AUTO（2026-12-02）：主機／本機量到體驗指標超標時，這一場先回到 Generic block-match；
-    // 60/180/300 秒後（且向量又開始流動）再試。切換只在繪製執行緒內改旗標，不動串流。
-    if (use && m_SrvAssistActive && FlatMv::autoDisabled()) {
-        char detail[256];
-        FlatMv::formatAutoOffDetail(detail, sizeof(detail));
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC-SRV] auto-disabled (%s): %s - switching to Generic block-match without interrupting the stream",
-                    FlatMv::autoOffReasonCode(), detail[0] ? detail : "measured thresholds exceeded");
-        m_SrvAssistActive = false;
-        m_SrvExtrap = false;
-        m_SrvRepeat = 0;
-        m_SrvHaveLast = false;
-        // §FRUC-SRV-3X：退回一般補幀時保留 m_TripleMode 與 m_EffectiveRatio，並清空降級計數與時間窗
-        m_DynamicDualDowngrade.store(false);
-        m_FramesAboveThreshold = 0;
-        m_FramesBelowThreshold = 0;
-        m_ChainMeanMsRingFilled = 0;
-        m_SrvWarpMsRingFilled = 0;
-        FlatMv::scheduleRetry(60000);
-        restartTripleRatio("Generic interpolation takes over");
-    }
-    if (!m_SrvAssistActive && FlatMv::expected() && use && FlatMv::shouldRetryServerAssist()) {
-        m_SrvAssistActive = m_SrvWarpPipeline != VK_NULL_HANDLE;
-        if (m_SrvAssistActive) {
-            m_SrvHaveLast = false;
-            m_SrvLastFrameNumber = 0;
-            m_SrvInitTimeMs = 0;
-            m_SrvGotAnyVector = false;
-            m_SrvFramesSeen = 0;
-            m_SrvRepeat = 0;
-            m_DynamicDualDowngrade.store(false);
-            m_FramesAboveThreshold = 0;
-            m_FramesBelowThreshold = 0;
-            m_SrvWarpMsRingIdx = 0;
-            m_SrvWarpMsRingFilled = 0;
-            FlatMv::setEffectiveRatio(m_TripleMode ? 3 : 2);
-            restartTripleRatio("server-assisted restored");
-            m_SrvExtrap = (StreamingPreferences::get(nullptr) &&
-                           StreamingPreferences::get(nullptr)->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC-SRV] re-enabled server-assisted interpolation (Vulkan, ratio=%dx) after auto-disable",
-                        FlatMv::effectiveRatio());
-        }
-    }
-    if (!use && m_FRUCPaused.load()) {
-        m_FrucPrevStale = true;  // §REVIEW-1224 P6-5：暫停中的畫面不經過補幀鏈，恢復時「上一張」是暫停前的舊畫面
+    // use＝false：這一張不補（直接顯示、節流丟掉），仍然要取走向量——狀態機靠它判斷主機有沒有在送，
+    // 下一張也才接得上（見下面的 take()）。
+    if (!use && passThrough()) {
+        m_FrucPrevStale = true;  // §REVIEW-1224 P6-5：直接顯示的畫面不經過補幀鏈，恢復時「上一張」是停補前的舊畫面
     }
     if (!m_SrvAssistActive || slot >= kFrucFramesInFlight || !m_SrvFieldMapped[slot]) {
         return;
@@ -10167,48 +10129,8 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
         m_SrvRepeat = 0;  // 預設照向量位移；信心不足的那一張再改成重複
     }
 
-    // §FLAT-FRUC-SRV-AV1（2026-12-01）：協商後若超過 2 秒仍未收到任何向量（例如舊 server 遇到不支援的編碼或未送向量），
-    // 自動切回既有 Generic block-match 並寫原因，避免一直停在零向量混合。
-    if (use && !m_SrvGotAnyVector) {
-        if (m_SrvInitTimeMs == 0) {
-            m_SrvInitTimeMs = SDL_GetTicks64();
-        }
-        m_SrvFramesSeen++;
-        // §REVIEW-1215 R067：不修——這裡用解碼執行緒的累計值 auWith 判斷「收過向量」，不是這條執行緒實際 take() 到的次數；
-        // 向量有到但 PTS 一直對不上時，2 秒逾時不會觸發。改判斷依據會改變主機協力補幀退回 Generic 的時機（狀態轉移），
-        // 要有能重現「有向量但對不上」的主機才驗得了。
-        if (FlatMv::stats().auWith.load(std::memory_order_relaxed) > 0) {
-            m_SrvGotAnyVector = true;
-        } else {
-            const uint64_t elapsedMs = SDL_GetTicks64() - m_SrvInitTimeMs;
-            const bool alreadyUnavailable = FlatMv::unavailableReason() != FlatMv::UnavailableReason::None;
-            if (alreadyUnavailable || (elapsedMs >= 2000 && (m_SrvFramesSeen >= 10 || elapsedMs >= 2500))) {
-                if (!alreadyUnavailable) {
-                    FlatMv::markFallbackToGeneric(FlatMv::UnavailableReason::NoVectorsTimeout);
-                }
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-SRV] no motion vectors received after %llu ms (%d frames, codec=%d, auWithout=%u, reason=%s) - switching to Generic interpolation",
-                            (unsigned long long)elapsedMs, m_SrvFramesSeen, FlatMv::codec(),
-                            FlatMv::stats().auWithout.load(std::memory_order_relaxed),
-                            FlatMv::unavailableReasonCode(FlatMv::unavailableReason()));
-                m_SrvAssistActive = false;
-                m_SrvExtrap = false;
-                m_SrvHaveLast = false;
-                m_DynamicDualDowngrade.store(false);
-                m_FramesAboveThreshold = 0;
-                m_FramesBelowThreshold = 0;
-                m_ChainMeanMsRingFilled = 0;
-                m_SrvWarpMsRingFilled = 0;
-                m_TierCap = (int)VkFrucTier::T1;
-                m_CurrentTier.store((int)VkFrucTier::T1, std::memory_order_relaxed);
-                restartTripleRatio("Generic interpolation takes over");
-                return;
-            }
-        }
-    }
-
     FlatMv::Field f;
-    // §REVIEW-1215 R067：不成立——use == false（補幀暫停、節流丟幀）時仍 take() 是刻意的：呼叫端特地為被丟的幀呼叫這支函式，
+    // §REVIEW-1215 R067：不成立——use == false（直接顯示、節流丟幀）時仍 take() 是刻意的：呼叫端特地為被丟的幀呼叫這支函式，
     // 把那一幀的向量從 ring 取走並推進 m_SrvLastFrameNumber；不取的話下一幀反而會被判成不連續而退回 blend。
     const bool got = frame && frame->pts != AV_NOPTS_VALUE && FlatMv::take(frame->pts, f);
     bool ok = false;
@@ -10285,6 +10207,9 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
     }
 
     m_SrvCurHadVectors = wroteVectors;
+    m_SrvTookField = true;
+    m_SrvGotVector = got && !(f.flags & (flat_mv_wire::k_flag_host_off | flat_mv_wire::k_flag_reset));
+    m_SrvUsedVectors = use && got && ok && !lowConf;
     if (use) {
         auto& st = FlatMv::stats();
         if (ok && got && lowConf) {
@@ -10302,7 +10227,6 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
         FlatMv::setEffectiveRatio(srvEffTriple ? 3 : 2);
         st.interpFrames += srvEffTriple ? 2u : 1u;
     }
-    FlatMv::maybeLog();
 }
 
 // §J.3.e.2.i.26 (v1.4.88) — Cross-queue-family ownership transfer helpers.
@@ -10806,12 +10730,11 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                     ? qEnvironmentVariableIntValue("VIPLE_VKFRUC_AUTOTIER_UPGRADE_FRAMES") : 300;
             if (m_SrvAssistActive) {
                 // §FRUC-SRV-3X：主機協力三倍下，srv_warp 兩次 GPU 時間超過預算時沿用 m_DynamicDualDowngrade 降成兩倍
-                // （主機改送 1/2 幀率，補一張在 t=1/2，輸出維持目標幀率）。
+                // （主機改送 1/2 幀率，補一張在 t=1/2，輸出維持目標幀率）。請主機改幀率由下一張的 beginRealFrame() 送。
                 if (!m_TripleMode || s_DynamicTierMode == 0) {
                     m_DynamicDualDowngrade.store(false);
                 } else if (s_DynamicTierMode == 2) {
                     m_DynamicDualDowngrade.store(true);
-                    requestHostRatio(2, "forced by VIPLE_VKFRUC_DYNAMIC_TIER=2");
                 } else if (s_DynamicTierMode == 1 && m_SrvWarpMsRingFilled >= kChainRingSize) {
                     double sumWarp = 0.0;
                     for (int i = 0; i < kChainRingSize; ++i) sumWarp += m_SrvWarpMsRing[i];
@@ -10844,7 +10767,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                             meanWarpMs, FrucSrvTriple::downgradeThresholdMs(streamFps),
                             FrucSrvTriple::kSrvDowngradeFrames);
                         FlatMv::setGpuLimited(true);
-                        requestHostRatio(2, "GPU fits one interp per frame");
                     } else if (act == FrucSrvTriple::DowngradeAction::UpgradeToTriple
                                && FlatMv::mayReturnToTriple()) {
                         m_DynamicDualDowngrade.store(false);
@@ -10856,14 +10778,12 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                             meanWarpMs, FrucSrvTriple::upgradeThresholdMs(streamFps),
                             s_UpgradeFrames);
                         FlatMv::setGpuLimited(false);
-                        requestHostRatio(3, "GPU fits two interps per frame again");
                     }
                 }
             } else if (s_DynamicTierMode == 2) {
                 // 強制 DUAL (debug). 不 stamp m_LastDowngradeTime — 避免
                 // debug 強制污染 cool-down 狀態.
                 m_DynamicDualDowngrade.store(true);
-                requestHostRatio(2, "forced by VIPLE_VKFRUC_DYNAMIC_TIER=2");
             } else if (s_DynamicTierMode == 1 && m_ChainMeanMsRingFilled >= kChainRingSize) {
                 double sum = 0.0;
                 for (int i = 0; i < kChainRingSize; ++i) sum += m_ChainMeanMsRing[i];
@@ -10895,7 +10815,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                             "[VIPLE-VKFRUC-AUTOTIER] TRIPLE → DUAL (chain mean=%.2fms > 5ms 連續 30 幀)",
                             meanMs);
                         FlatMv::setGpuLimited(true);
-                        requestHostRatio(2, "GPU fits one interp per frame");
                     }
                 } else if (meanMs < 3.0 && currentlyDowngraded
                            && !inCooldown && FlatMv::mayReturnToTriple()) {
@@ -10912,7 +10831,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                             "[VIPLE-VKFRUC-AUTOTIER] DUAL → TRIPLE (chain mean=%.2fms < 3ms 連續 %d 幀)",
                             meanMs, s_UpgradeFrames);
                         FlatMv::setGpuLimited(false);
-                        requestHostRatio(3, "GPU fits two interps per frame again");
                     }
                 } else {
                     // 反向計數 reset (避免遠端 spike 累積太久觸發誤切)
@@ -11814,6 +11732,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         return;
     }
 
+    beginRealFrame();
+
     // §REVIEW-1215 H5：補幀緩衝區是開場依協商尺寸一次配好的（createFrucComputeResources），這條路徑卻直接拿解碼幀的寬高
     // 去複製與跑 compute。主機中途送出較大的畫面時會寫超出緩衝區，所以比配置時大的幀一律不畫（軟體路徑本來就有檢查）。
     if (frame && m_FrucSrcWidth != 0 &&
@@ -12047,18 +11967,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     }
 
     // ---- 3. Acquire next swapchain image(s) ----
-    // 審查 12-21：主機協力的 client 自動停用靠 noteClientFrame 餵資料，原本只有軟體上傳路徑有呼叫，
-    // Windows 的硬體解碼路徑完全沒有，補幀再慢也不會退回。
-    if (FlatMv::expected()) {
-        static uint64_t s_LastSrvFrameHwMs = 0;
-        const uint64_t srvNow = SDL_GetTicks64();
-        const double gapMs = s_LastSrvFrameHwMs ? (double)(srvNow - s_LastSrvFrameHwMs) : 0.0;
-        s_LastSrvFrameHwMs = srvNow;
-        const int streamFps = m_StreamFps.load(std::memory_order_relaxed);
-        FlatMv::noteClientFrame(gapMs, streamFps > 0 ? 1000.0 / (double)streamFps : 16.6667,
-                                m_SrvLastWarpMs, m_SrvAssistActive);
-    }
-
     // §B1b 2026-05-06 — dualPresentThisFrame controls whether we acquire
     // 1 or 2 swapchain images.  Mirrors renderFrameSw line ~5511-5540.
     // §B2 2026-05-06 — triplePresentThisFrame extends to 3 images for
@@ -12066,17 +11974,11 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     //   imgIdxA = interp_1 slot (1/3 點 in TRIPLE, midpoint in DUAL)
     //   imgIdxB = real frame slot (always)
     //   imgIdxC = interp_2 slot (only in TRIPLE, 2/3 點)
-    // §J.3.e.2.i.60 (v1.4.127) — dualPresent 加 tier != DISABLED 條件.
-    // T-1 tier 整個 skip FRUC interp + dual-present, render fallback 走 single-cmd.
-    //
-    // v1.4.151 §R2-α-3: always-on dual present.
-    // v1.4.153 §R2-γ-4: m_EffectiveRatio runtime gate (passive mode 用).
-    //   ACTIVE: m_EffectiveRatio 固定 (ctor 算好), 等同 always-on dual/triple.
-    //   PASSIVE: m_EffectiveRatio 由 ffmpeg.cpp 1s tick 動態 update (1/2/3).
+    // §FRUC-SESSION：passThrough() 時只有一張 real，補幀鏈不跑，畫面直接從解碼影像取樣。
     const int effRatioThisFrame = m_EffectiveRatio.load(std::memory_order_acquire);
     const bool dualPresentThisFrame =
         (effRatioThisFrame >= 2 && m_DualMode && m_FrucMode && m_FrucReady
-         && !isFrucEffectivelyDisabled());
+         && !passThrough());
     const bool triplePresentThisFrame =
         (effRatioThisFrame == 3 && dualPresentThisFrame && m_TripleMode
          && !m_DynamicDualDowngrade.load());
@@ -12149,7 +12051,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                                      && m_FrucChainAsyncAvailable
                                      && !m_FrucChainAsyncTempDisabled.load(std::memory_order_relaxed)  // v1.4.109
                                      && _tierCfgHw.useAsync                                            // v1.4.127
-                                     && m_FrucMode && m_FrucReady && !isFrucEffectivelyDisabled()     // v1.4.127
+                                     && m_FrucMode && m_FrucReady && !passThrough()
                                      && vkf != nullptr
                                      && (frame ? (frame->width > 0 && frame->height > 0) : false)
                                      && m_ComputeTimelineSem != VK_NULL_HANDLE
@@ -12177,7 +12079,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                 (int)pathDActive,
                 (int)triplePresentThisFrame, (int)m_NvOfReady.load(),
                 (int)m_FrucMode, (int)m_FrucReady,
-                (int)m_FRUCPaused.load(),
+                (int)passThrough(),
                 (int)(vkf != nullptr),
                 (int)(frame && frame->width > 0 && frame->height > 0),
                 (int)(m_ComputeTimelineSem != VK_NULL_HANDLE),
@@ -13447,16 +13349,13 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     //      relaxation for storage / general-compatible layouts).
     //
     // No FRUC output presented yet — B1b adds dual-present.
-    if (m_SrvAssistActive && m_FRUCPaused.load()) {
+    if (m_SrvAssistActive && passThrough()) {
         prepareSrvAssistField(frame, 0, 0, slot, false);
     }
-    if (m_FrucMode && m_FrucReady && (!m_SrvAssistActive || !m_FRUCPaused.load()) && frame && frame->width > 0 && frame->height > 0) {
+    if (m_FrucMode && m_FrucReady && !passThrough() && frame && frame->width > 0 && frame->height > 0) {
         const uint32_t hwW = (uint32_t)frame->width;
         const uint32_t hwH = (uint32_t)frame->height;
         if (m_SrvAssistActive) {
-            // §REVIEW-1215 R067：不修——這個單一 cmd 區塊的進入條件在沒有主機協力補幀時不看 m_FRUCPaused，暫停時補幀鏈與 NVOF
-            // 仍每幀執行；m_NvOfActiveThisFrame 也只在區塊內賦值，跳過區塊的那一幀可能沿用上一幀的值。改條件等於改每幀
-            // 是否跑補幀鏈與 NVOF 交換（暫停／恢復時的節拍與 Curr／Prev 的輪替），要實機暫停、恢復補幀看畫面才能驗。
             prepareSrvAssistField(frame, hwW, hwH, slot, true);
         }
 
@@ -14350,6 +14249,8 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         return;
     }
 
+    beginRealFrame();
+
     // v1.4.156 §R2-ζ-1: SW path 也每 frame call autotier (見 renderFrame 同樣處理).
     if (m_FrucMode && m_StreamFps.load(std::memory_order_relaxed) > 0) {
         runAutotierTransition();
@@ -14368,17 +14269,6 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     static std::atomic<uint64_t> s_FrameCountSw{0};
     uint64_t fnum = s_FrameCountSw.fetch_add(1, std::memory_order_relaxed);
     bool firstFrame = (fnum < 3);
-
-    // §FLAT-FRUC-SRV-AUTO：client 端體驗指標（真實出幀間隔、補幀 GPU 成本）交給共用的停用判斷
-    if (FlatMv::expected()) {
-        static uint64_t s_LastSrvFrameMs = 0;
-        const uint64_t srvNow = SDL_GetTicks64();
-        const double gapMs = s_LastSrvFrameMs ? (double)(srvNow - s_LastSrvFrameMs) : 0.0;
-        s_LastSrvFrameMs = srvNow;
-        const int streamFps = m_StreamFps.load(std::memory_order_relaxed);
-        FlatMv::noteClientFrame(gapMs, streamFps > 0 ? 1000.0 / (double)streamFps : 16.6667,
-                                m_SrvLastWarpMs, m_SrvAssistActive);
-    }
 
     // §J.3.e.2.i.6 SW-PROF — per-phase profile timestamps for [VIPLE-VKFRUC-SW-PROF]
     // breakdown logging.  Recorded with steady_clock::now() at each phase boundary
@@ -14400,17 +14290,11 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
                     frame->linesize[0], frame->linesize[1]);
     }
 
-    // VipleStream: Ctrl+Alt+Shift+F runtime hotkey snapshot.  toggleFRUC()
-    // 把 m_FRUCPaused 翻轉後，下一幀進這裡讀到的快照值決定本幀是否走
-    // dual-present / FRUC compute / interp render pass。一律快照同一份
-    // atomic 值避免本幀內 partial state（例如 acquire 走 dual 但 submit
-    // 走 single → 半個 swapchain image 沒 release 卡到下一幀）.
-    const bool frucPausedThisFrame = m_FRUCPaused.load();
     // v1.4.153 §R2-γ-4: m_EffectiveRatio runtime gate (SW path 同 HW).
     const int effRatioThisFrameSw = m_EffectiveRatio.load(std::memory_order_acquire);
     const bool dualPresentThisFrame =
         (effRatioThisFrameSw >= 2 && m_DualMode && m_FrucMode && m_FrucReady
-         && !isFrucEffectivelyDisabled() && !frucPausedThisFrame);
+         && !passThrough());
     const bool triplePresentThisFrame =
         (effRatioThisFrameSw == 3 && dualPresentThisFrame && m_TripleMode
          && !m_DynamicDualDowngrade.load());
@@ -14695,7 +14579,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
                                   && !m_FrucChainAsyncTempDisabled.load(std::memory_order_relaxed)  // v1.4.109
                                   && _tierCfgSw.useAsync                                            // v1.4.127
                                   && useNativeDecodeEarly
-                                  && m_FrucMode && m_FrucReady && !frucPausedThisFrame
+                                  && m_FrucMode && m_FrucReady && !passThrough()
                                   && m_CurrentTier.load(std::memory_order_relaxed) != (int)VkFrucTier::DISABLED
                                   && m_SwImageLayoutInited
                                   && m_ComputeTimelineSem != VK_NULL_HANDLE
@@ -15291,7 +15175,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     //
     // Skip on the very first frame (m_SwImageLayoutInited=false) — there's
     // nothing valid to copy from yet, FRUC just sees stale prevRGB once.
-    if (useNativeDecode && m_FrucMode && m_FrucReady && !frucPausedThisFrame && m_SwImageLayoutInited) {
+    if (useNativeDecode && m_FrucMode && m_FrucReady && !passThrough() && m_SwImageLayoutInited) {
         // §J.3.e.2.i.8 Phase 2.5 v2 (2026-05-05) — pre-copy barrier on
         // m_SwFrucNv12Buf to drain prior frame's compute SHADER_READ before
         // this frame's TRANSFER_WRITE.  Closes the residual cross-frame WAW
@@ -15401,11 +15285,11 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     // verify the chain runs without crash.
     if (m_SrvAssistActive) {
         prepareSrvAssistField(frame, (uint32_t)m_SwImageWidth, (uint32_t)m_SwImageHeight, slot,
-                              m_FrucMode && m_FrucReady && !frucPausedThisFrame);
+                              m_FrucMode && m_FrucReady && !passThrough());
     }
 
     bool frucCurrRgbFresh = false;  // §VKFIX：這個 cmd 有沒有寫好 m_FrucCurrRgbBuf
-    if (m_FrucMode && m_FrucReady && !frucPausedThisFrame) {
+    if (m_FrucMode && m_FrucReady && !passThrough()) {
         // §J.3.e.2.i.8 Phase 2.5 — useNativeDecode gates FRUC's NV12 source.
         m_ChainTripleHint = triplePresentThisFrame ? 1 : 0;
         frucCurrRgbFresh = runFrucComputeChain(cmd, (uint32_t)m_SwImageWidth, (uint32_t)m_SwImageHeight,
@@ -15615,7 +15499,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     // pixels.  Without FRUC, no transfer needs to wait → keep FRAGMENT_SHADER.
     uint64_t timelineWaitValue = useNativeDecode ? m_LastDecodeValue.load(std::memory_order_acquire) : 0;
     const VkPipelineStageFlags timelineWaitStage =
-        (useNativeDecode && m_FrucMode && m_FrucReady && !frucPausedThisFrame)
+        (useNativeDecode && m_FrucMode && m_FrucReady && !passThrough())
             ? VK_PIPELINE_STAGE_TRANSFER_BIT
             : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     VkResult vr;
