@@ -3,6 +3,7 @@ package com.limelight.grid;
 import android.content.Context;
 import android.graphics.BitmapFactory;
 import android.view.View;
+import android.widget.AdapterView;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -116,6 +117,16 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         }
 
         notifyDataSetChanged();
+    }
+
+    // 用 app id 當識別碼：清單更新重排後，格線照識別碼把選取的格子移到同一款遊戲（AdapterView.findSyncPosition）。
+    // 用位置的話，遙控器或手把選好的那一格會變成另一款
+    @Override
+    public long getItemId(int i) {
+        synchronized (dataLock) {
+            return i >= 0 && i < itemList.size() ?
+                    itemList.get(i).app.getAppId() & 0xFFFFFFFFL : AdapterView.INVALID_ROW_ID;
+        }
     }
 
     private static int getLayoutIdForPreferences(PreferenceConfiguration prefs) {

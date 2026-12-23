@@ -2,6 +2,7 @@ package com.limelight.grid;
 
 import android.content.Context;
 import android.view.View;
+import android.widget.AdapterView;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -19,6 +20,15 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
 
     public PcGridAdapter(Context context, PreferenceConfiguration prefs) {
         super(context, getLayoutIdForPreferences(prefs));
+    }
+
+    // 主機照名稱排序，晚一點才找到的主機會插進來；用 uuid 當識別碼，選取的格子才會留在同一台（理由同 AppGridAdapter）
+    @Override
+    public long getItemId(int i) {
+        synchronized (dataLock) {
+            return i >= 0 && i < itemList.size() ?
+                    itemList.get(i).details.uuid.hashCode() & 0xFFFFFFFFL : AdapterView.INVALID_ROW_ID;
+        }
     }
 
     private static int getLayoutIdForPreferences(PreferenceConfiguration prefs) {
