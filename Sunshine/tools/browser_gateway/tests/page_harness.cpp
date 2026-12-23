@@ -159,8 +159,13 @@ namespace {
       }
       auto a = std::make_shared<bytes_t>(1500);
       (*a)[0] = 2;
+      (*a)[1] = audio_clock_flag;
       (*a)[2] = static_cast<uint8_t>(seq);
       (*a)[3] = static_cast<uint8_t>(seq >> 8);
+      const auto at = static_cast<uint32_t>(now_ms());
+      for (int i = 0; i < 4; ++i) {
+        (*a)[4 + i] = static_cast<uint8_t>(at >> (8 * i));
+      }
       a->resize(audio_header_size + std::max(0, opus_encode(opus, pcm.data(), frame, a->data() + audio_header_size, 1400)));
       return a;
     }

@@ -16,7 +16,6 @@
 namespace gw {
   namespace {
     constexpr int packet_size = 1392;
-    constexpr int audio_frame_ms = 10;
 
     std::atomic<moonlight_session_t *> current {nullptr};
 
@@ -132,14 +131,14 @@ namespace gw {
         return;
       }
       const auto seq = s->audio_seq++;
-      const auto at = static_cast<uint32_t>(s->audio_ms);
-      s->audio_ms += audio_frame_ms;
+      const auto at = static_cast<uint32_t>(now_ms());  // 頁面靠它分辨「主機沒有聲音」與「路上晚到」
       if (!data || length <= 0) {
         return;  // 掉了一包：序號照樣往前，瀏覽器才知道要補空檔
       }
       auto packet = std::make_shared<bytes_t>(audio_header_size + static_cast<size_t>(length));
       auto &b = *packet;
       b[0] = 2;
+      b[1] = audio_clock_flag;
       b[2] = static_cast<uint8_t>(seq);
       b[3] = static_cast<uint8_t>(seq >> 8);
       for (int i = 0; i < 4; ++i) {
@@ -174,7 +173,6 @@ namespace gw {
     terminate_code = 0;
     wanted_kbps = wanted_fps = 0;
     audio_seq = 0;
-    audio_ms = 0;
     worker = std::thread {[this] {
       run();
     }};

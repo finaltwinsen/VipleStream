@@ -152,9 +152,10 @@ HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳�
 動態向量（只有走 WebRTC 且 `motion` 為 true 時；走 WebSocket 時留在位元流尾端）：`u8 type=3, u8 0, u16 0, u32 frame, u32 rtpTime`＋主機附在影像尾端的那一段原樣。
 走 DataChannel `audio`，用 RTP 時間對回畫面（`VideoFrame.metadata().rtpTimestamp`）。不重送，所以送兩份，隔著影像。
 跟聲音同一條通道，聲音優先：通道有東西在等就不送向量，SCTP 的送出緩衝也縮到 32 KB（預設 1 MB，掉封包時聲音會排在好幾秒的向量後面）。
-聲音（8 位元組標頭＋一個 Opus 封包，48 kHz 雙聲道、10 ms）：`u8 type=2, u8 0, u16 seq, u32 ptsMs`
-聲音，給沒有 Opus 解碼器的瀏覽器（要過 `audio` 才送）：`u8 type=4, u8 0, u16 seq, u32 ptsMs`＋左、右聲道各 `i16 預測值, u8 步距索引, u8 0`＋每個樣本一個位元組（低 4 位左、高 4 位右，IMA ADPCM）。
-`seq` 與 `ptsMs` 照原來的，所以補空檔、調水位、兩條路切換都一樣。每包自帶狀態，掉了前一包也解得對；10 ms 是 496 位元組、約 0.4 Mbps，一個封包放得下。
+聲音（8 位元組標頭＋一個 Opus 封包，48 kHz 雙聲道、10 ms）：`u8 type=2, u8 flags, u16 seq, u32 timeMs`
+`flags` 的 bit0＝`timeMs` 是這一包從主機送到閘道的時間（2.1.196 起；以前是包數 × 10，頁面不看）。頁面靠它分辨「主機沒有聲音、本來就沒送」與「路上晚到」。
+聲音，給沒有 Opus 解碼器的瀏覽器（要過 `audio` 才送）：`u8 type=4, u8 flags, u16 seq, u32 timeMs`＋左、右聲道各 `i16 預測值, u8 步距索引, u8 0`＋每個樣本一個位元組（低 4 位左、高 4 位右，IMA ADPCM）。
+`seq` 與 `timeMs` 照原來的，所以補空檔、調水位、兩條路切換都一樣。每包自帶狀態，掉了前一包也解得對；10 ms 是 496 位元組、約 0.4 Mbps，一個封包放得下。
 
 WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不保序），格式同上；輸入走 DataChannel `input`（可靠）與 `move`（不重傳、不保序）。
 滑鼠移動走 `move`，其他輸入走 `input`；點擊前會先在 `input` 送一次絕對位置。控制訊息一律走 WebSocket。

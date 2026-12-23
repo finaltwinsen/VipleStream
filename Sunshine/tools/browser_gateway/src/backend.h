@@ -17,6 +17,7 @@ namespace gw {
   constexpr size_t video_header_size = 16;
   constexpr size_t motion_header_size = 12;  ///< WebRTC 時另外送的動態向量，見規格 §5.2
   constexpr size_t audio_header_size = 8;
+  constexpr uint8_t audio_clock_flag = 1;  ///< 標頭第 1 個位元組：後面 4 個位元組是這一包從主機到這裡的時間（毫秒）
 
   struct video_frame_t {
     /// 前 video_header_size 個位元組留給 §5.2 的標頭，後面是位元流：WebSocket 可以整塊送，不必再複製一次

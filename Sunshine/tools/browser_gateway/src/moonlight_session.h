@@ -73,6 +73,5 @@ namespace gw {
     stream_events_t events;
     codec_e codec {};
     uint16_t audio_seq {};
-    uint64_t audio_ms {};
   };
 }  // namespace gw
