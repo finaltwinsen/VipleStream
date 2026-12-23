@@ -126,6 +126,9 @@ export class Trackpad {
   }
 }
 
+const APPLE = /Mac/.test(globalThis.navigator?.userAgent ?? ''); // 含 iPad、iPhone 接實體鍵盤
+const MODIFIERS = new Set([0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0x5b, 0x5c]);
+
 /** 按鍵狀態：實體鍵盤與畫面上的按鍵列共用，放開時才不會互相打架 */
 export class Keys {
   constructor(send) {
@@ -160,6 +163,31 @@ export class Keys {
     setTimeout(() => {
       for (const k of [...vks].reverse()) this.release(k);
     }, 50);
+  }
+
+  /**
+   * 實體鍵盤的事件。macOS 的瀏覽器有兩個例外：按住 Cmd 時其他鍵不會有 keyup，CapsLock 只在打開時有 keydown、關掉時
+   * 有 keyup。照一般做法送，主機上那個鍵會一直按著、連發。
+   */
+  hardware(e, down) {
+    const vk = codeToVk(e.code);
+    if (!vk) return;
+    const meta = vk === 0x5b || vk === 0x5c;
+    if (APPLE && vk === 0x14) {
+      if (!e.repeat) this.combo([vk]);
+      return;
+    }
+    if (APPLE && down && e.metaKey && !meta && !MODIFIERS.has(vk)) {
+      if (!e.repeat) this.combo([vk]);
+      return;
+    }
+    if (!down) {
+      // 按住 Cmd 之前就按著的鍵，中途放開也沒有 keyup
+      if (APPLE && meta) for (const k of [...this.down]) if (!MODIFIERS.has(k)) this.release(k);
+      this.release(vk);
+      return;
+    }
+    if (!e.repeat) this.press(vk); // 主機自己會產生連發
   }
 
   reset() {
@@ -377,14 +405,7 @@ export class SurfaceInput {
     if (down && this.o.blocked()) return;
     // 輸入法組字中的按鍵不是要給主機的
     if (e.isComposing || e.keyCode === 229) return;
-    const vk = codeToVk(e.code);
-    if (!vk) return;
-    if (!down) {
-      this.keys.release(vk);
-      return;
-    }
-    e.preventDefault();
-    // 主機自己會產生連發
-    if (!e.repeat) this.keys.press(vk);
+    if (down && codeToVk(e.code)) e.preventDefault();
+    this.keys.hardware(e, down);
   }
 }

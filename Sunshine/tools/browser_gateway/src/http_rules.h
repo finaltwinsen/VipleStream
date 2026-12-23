@@ -19,8 +19,13 @@ namespace gw::rules {
   /// 副檔名對應的 Content-Type；不在白名單回空字串
   std::string_view mime_type(std::string_view path);
 
-  /// `Origin` 的主機（含埠）是否就是這個站。forwarded_host 是反向代理改掉 Host 時補的 X-Forwarded-Host，可以是空的。
-  bool origin_matches(std::string_view origin, std::string_view host, std::string_view forwarded_host);
+  /**
+   * @brief `Origin` 的主機（含埠）是否就是這個站。
+   * @param forwarded_host 反向代理改掉 Host 時補的 X-Forwarded-Host，可以是空的
+   * @param allow_http 收不收 http:// 的頁面。只有在主機本機開 http://localhost:48019 時才收：公開網址的 http 頁面可能是
+   *                   同網路的中間人寫的，而 Firefox 與 Safari 的 SameSite 不分 http／https，cookie 會照帶。
+   */
+  bool origin_matches(std::string_view origin, std::string_view host, std::string_view forwarded_host, bool allow_http);
 
   enum class plain_e {
     accept,

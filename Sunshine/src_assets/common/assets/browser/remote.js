@@ -6,7 +6,7 @@ import { errText, t } from './i18n.js';
 import { Trackpad, Keys } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
 import { Link, wsUrl } from './link.js';
-import { MOUSE, PAD, codeToVk, packReleaseAll } from './protocol.js';
+import { MOUSE, PAD, packReleaseAll } from './protocol.js';
 import { settings } from './settings.js';
 import { h, icon } from './ui.js';
 
@@ -15,6 +15,7 @@ const root = document.getElementById('app');
 class Remote {
   constructor() {
     this.online = false;
+    this.ended = false;
     this.tab = 'pad';
     this.wake = null;
     const send = (b) => {
@@ -64,11 +65,9 @@ class Remote {
       location.replace('./?next=remote');
       return;
     }
+    this.ended = true;
     this.body.replaceChildren(h('div.center', null, h('p.lead', null, m.code === 'error' && m.msg !== 'no_session' ? errText(m.msg) || t('endError') : t('rNone')),
-      h('button.btn.primary.big', { type: 'button', onclick: () => {
-        this.showTab(this.tab);
-        this.link.start();
-      } }, t('retry')),
+      h('button.btn.primary.big', { type: 'button', onclick: () => this.openTab(this.tab) }, t('retry')),
       h('a.btn.ghost', { href: './' }, t('rBack'))));
   }
 
@@ -89,9 +88,7 @@ class Remote {
 
   onKey(e, down) {
     if (e.target instanceof HTMLInputElement || e.isComposing || e.keyCode === 229) return;
-    const vk = codeToVk(e.code);
-    if (vk && down && !e.repeat) this.keys.press(vk);
-    else if (vk && !down) this.keys.release(vk);
+    this.keys.hardware(e, down);
     if (e.key === 'Tab' || e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
   }
 
@@ -106,7 +103,7 @@ class Remote {
   build() {
     document.title = `${t('rTitle')} · ${t('appTitle')}`;
     this.dot = h('span.dot', { role: 'status' }, t('rConnecting'));
-    const tab = (id, ic, label) => h('button', { type: 'button', role: 'tab', onclick: () => this.showTab(id) }, icon(ic), label);
+    const tab = (id, ic, label) => h('button', { type: 'button', role: 'tab', onclick: () => this.openTab(id) }, icon(ic), label);
     this.tabs = { pad: tab('pad', 'trackpad', t('rPad')), keys: tab('keys', 'keyboard', t('rKeys')), game: tab('game', 'gamepad', t('rGame')) };
     this.body = h('div.rbody');
     root.replaceChildren(h('main.rmain', null,
@@ -114,6 +111,14 @@ class Remote {
         h('div.tabs', { role: 'tablist' }, Object.values(this.tabs)), this.dot),
       this.body));
     this.showTab(this.tab);
+  }
+
+  /** 收到 end 之後連線不會自己重試；換分頁會蓋掉重試按鈕，所以等於按了重試 */
+  openTab(id) {
+    this.showTab(id);
+    if (!this.ended) return;
+    this.ended = false;
+    this.link.start();
   }
 
   showTab(id) {

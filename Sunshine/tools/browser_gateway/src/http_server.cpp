@@ -203,8 +203,9 @@ namespace gw {
       return value ? auth.authenticate(*value, unix_seconds()) : std::nullopt;
     }
 
-    static bool same_origin(const request_t &req) {
-      return rules::origin_matches(sv(req[http::field::origin]), sv(req[http::field::host]), sv(req["X-Forwarded-Host"]));
+    static bool same_origin(const request_t &req, const net::ip::address &peer) {
+      const bool local = is_loopback(peer) && req.count("X-Forwarded-Proto") == 0;
+      return rules::origin_matches(sv(req[http::field::origin]), sv(req[http::field::host]), sv(req["X-Forwarded-Host"]), local);
     }
 
     /// 在工作執行緒跑 work，結果回主執行緒交給 done
@@ -232,7 +233,7 @@ namespace gw {
         return read ? reply(static_file(req, path)) : not_allowed();
       }
       if (method == http::verb::post) {
-        if (!same_origin(req)) {
+        if (!same_origin(req, peer)) {
           return reply(make(http::status::forbidden));
         }
         if (path == "/api/pair") {
@@ -518,7 +519,7 @@ namespace gw {
         return write(http_server_t::impl_t::make(http::status::unauthorized), false);
       }
       // 瀏覽器不會替 WebSocket 擋跨站，cookie 會照帶：一定要自己看 Origin
-      if (!http_server_t::impl_t::same_origin(req)) {
+      if (!http_server_t::impl_t::same_origin(req, peer)) {
         return write(http_server_t::impl_t::make(http::status::forbidden), false);
       }
       auto lease = srv->admission.admit_websocket();

@@ -18,6 +18,9 @@ namespace gw {
 
     constexpr uint64_t tick_ms = 250;
     constexpr uint64_t role_timeout_ms = 15000;
+    /// 頁面每 2 秒一定有 ping。這麼久沒收到＝網路斷了，按住的鍵要先放開（連線逾時要 30 秒，角色會一直往前走）。
+    /// 代價：只是卡住幾秒又恢復時，還按著的鍵要重按一次。
+    constexpr uint64_t input_silence_ms = 5000;
     constexpr uint64_t key_interval_ms = 500;
     constexpr uint64_t rtc_connect_ms = 20000;
     constexpr uint64_t rtc_only_ms = 10000;  ///< 指定 WebRTC 卻接不通：不能一直黑畫面
@@ -75,7 +78,7 @@ namespace gw {
       return;
     }
     const int id = next_id++;
-    conns[id] = {link, std::move(device), std::move(address), role_e::none, 0, now_ms()};
+    conns[id] = {link, std::move(device), std::move(address), role_e::none, 0, now_ms(), now_ms(), false};
     ws_events_t ev;
     ev.text = [this, id](std::string_view m) {
       on_text(id, m);
@@ -159,9 +162,12 @@ namespace gw {
   }
 
   void controller_t::on_text(int id, std::string_view raw) {
-    if (!find(id)) {
+    auto *from = find(id);
+    if (!from) {
       return;
     }
+    from->heard = now_ms();
+    from->muted = false;
     const auto m = json::parse(raw, nullptr, false);
     if (!m.is_object()) {
       invalid(id);
@@ -229,10 +235,12 @@ namespace gw {
   }
 
   void controller_t::on_binary(int id, std::span<const uint8_t> data) {
-    const auto *c = find(id);
+    auto *c = find(id);
     if (!c) {
       return;
     }
+    c->heard = now_ms();
+    c->muted = false;
     if (c->role == role_e::none || !inputs.handle(id, data)) {
       invalid(id);
     }
@@ -933,7 +941,11 @@ namespace gw {
     }
     std::vector<int> silent;
     std::vector<int> orphans;
-    for (const auto &[id, c] : conns) {
+    for (auto &[id, c] : conns) {
+      if (c.role != role_e::none && !c.muted && now - c.heard > input_silence_ms) {
+        c.muted = true;
+        inputs.release(id);
+      }
       if (c.role == role_e::none && now - c.since > role_timeout_ms) {
         silent.push_back(id);
       } else if (c.role == role_e::remote && state == state_e::idle && now - idle_since > remote_grace_ms) {

@@ -63,6 +63,8 @@ namespace gw {
       role_e role {role_e::none};
       int invalid {};
       uint64_t since {};
+      uint64_t heard {};  ///< 上一次收到這條連線的東西（含 ping）
+      bool muted {};  ///< 太久沒聲音，已經替它放開按住的東西
     };
 
     enum class transport_e {

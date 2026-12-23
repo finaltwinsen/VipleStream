@@ -1531,6 +1531,8 @@ public class FrucRenderer implements IFrucBackend {
             }
             srvRequestedHostFps = target;
             srvHostRatio = ratio;
+            // 主機要一小段時間才真的換過去；調低幀率時這段期間仍照舊幀率排，不然每張多超前幾毫秒、延遲累積
+            srvReturnSettle.begin(sourceFps, target, System.nanoTime());
             sourceFps = target;
             final HostFpsListener listener = hostFpsListener;
             if (listener != null) {
@@ -1632,9 +1634,7 @@ public class FrucRenderer implements IFrucBackend {
                     + String.format(java.util.Locale.US, "%.2f", meanWarpMs) + "ms < "
                     + String.format(java.util.Locale.US, "%.2f", FrucSrvTriple.upgradeThresholdMs(streamFps))
                     + "ms threshold, " + upgradeSamples + " samples)");
-            final int oldFps = sourceFps;
             requestHostFps(3, "GPU fits two interps per frame again");
-            srvReturnSettle.begin(oldFps, sourceFps, System.nanoTime());
         }
     }
 

@@ -111,12 +111,12 @@ namespace gw::rules {
     return out;
   }
 
-  bool origin_matches(std::string_view origin, std::string_view host, std::string_view forwarded_host) {
+  bool origin_matches(std::string_view origin, std::string_view host, std::string_view forwarded_host, bool allow_http) {
     std::string_view port;
     if (origin.starts_with("https://")) {
       origin.remove_prefix(8);
       port = ":443";
-    } else if (origin.starts_with("http://")) {
+    } else if (allow_http && origin.starts_with("http://")) {
       origin.remove_prefix(7);
       port = ":80";
     } else {

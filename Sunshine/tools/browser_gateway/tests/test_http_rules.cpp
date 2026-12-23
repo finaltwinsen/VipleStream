@@ -22,19 +22,21 @@ int main() {
   CHECK(!static_path("/" + std::string(300, 'a') + ".js"));
   CHECK(mime_type("x.HTML") == "text/html; charset=utf-8");
 
-  CHECK(origin_matches("https://a.example", "a.example", ""));
-  CHECK(origin_matches("https://A.example:443", "a.example", ""));
-  CHECK(origin_matches("https://a.example:8443", "a.example:8443", ""));
-  CHECK(origin_matches("https://a.example", "127.0.0.1:48019", "a.example"));
-  CHECK(origin_matches("https://a.example", "127.0.0.1:48019", "a.example, proxy"));
-  CHECK(origin_matches("http://localhost:48019", "localhost:48019", ""));
-  CHECK(!origin_matches("https://evil.example", "a.example", ""));
-  CHECK(!origin_matches("https://a.example.evil.example", "a.example", ""));
-  CHECK(!origin_matches("https://a.example:444", "a.example", ""));
-  CHECK(!origin_matches("null", "a.example", ""));
-  CHECK(!origin_matches("", "a.example", ""));
-  CHECK(!origin_matches("", "", ""));
-  CHECK(!origin_matches("https://", "", ""));
+  CHECK(origin_matches("https://a.example", "a.example", "", false));
+  CHECK(origin_matches("https://A.example:443", "a.example", "", false));
+  CHECK(origin_matches("https://a.example:8443", "a.example:8443", "", false));
+  CHECK(origin_matches("https://a.example", "127.0.0.1:48019", "a.example", false));
+  CHECK(origin_matches("https://a.example", "127.0.0.1:48019", "a.example, proxy", false));
+  CHECK(origin_matches("http://localhost:48019", "localhost:48019", "", true));
+  CHECK(!origin_matches("http://a.example", "a.example", "", false));
+  CHECK(!origin_matches("http://a.example:48019", "192.0.2.7:48019", "a.example:48019", false));
+  CHECK(!origin_matches("https://evil.example", "a.example", "", false));
+  CHECK(!origin_matches("https://a.example.evil.example", "a.example", "", false));
+  CHECK(!origin_matches("https://a.example:444", "a.example", "", false));
+  CHECK(!origin_matches("null", "a.example", "", false));
+  CHECK(!origin_matches("", "a.example", "", false));
+  CHECK(!origin_matches("", "", "", false));
+  CHECK(!origin_matches("https://", "", "", false));
 
   CHECK(plain_policy(true, "", true, "localhost") == plain_e::accept);
   CHECK(plain_policy(false, "https", false, "a.example") == plain_e::accept);

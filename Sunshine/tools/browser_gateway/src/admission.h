@@ -113,13 +113,13 @@ namespace gw {
     };
 
     bool make_room(const std::string &source, bool only_source);
-    bool take_rate(const std::string &source, bool local, uint64_t now);
+    bool take_rate(const std::string &source, bool shared, uint64_t now);
 
     std::shared_ptr<book_t> book {std::make_shared<book_t>()};
     // 一次 TLS 交握約占主執行緒 1 毫秒，影音也在那條執行緒上：每個來源一秒 5 次、全部一秒 40 次，最多用掉 4% 左右。
     // 本機的代理是所有人共用的，不能用單一來源的額度算。
     token_bucket_t everyone {80, 40};
-    token_bucket_t proxies {200, 100};
+    token_bucket_t proxies {200, 100};  ///< 內網與本機來的（可能是代理）
     std::map<std::string, token_bucket_t> rates;
     std::map<std::string, uint64_t> known;  ///< 最近登入過的來源：總量用完時仍然放行，被攻擊時自己人還進得來
   };

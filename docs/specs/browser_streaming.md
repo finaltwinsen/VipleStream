@@ -76,14 +76,14 @@ server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標
 | `POST /api/logout` | 撤銷自己 |
 | `GET /api/apps` | `[{"id":123,"title":"..."}]` |
 | `GET /api/apps/<id>/art` | 封面（PNG 或 JPEG，依檔頭判斷） |
-| `GET /api/ws` | WebSocket（要 cookie，且 `Origin` 的主機要等於 `Host`） |
+| `GET /api/ws` | WebSocket（要 cookie，且 `Origin` 要是 https、主機等於 `Host`；http 只在主機本機開 `http://localhost:48019` 時收） |
 
 配對碼 8 位數、10 分鐘、用過即失效。猜錯依來源計（IPv4 一個位址、IPv6 一個 /64）：同一組碼錯 5 次就不再受理那個來源、每分鐘最多 10 次；全體每分鐘 120 次。
 不是「錯 5 次整組作廢」，否則任何人都能讓使用者配不了對。所有 POST 要 `Origin` 相符。回應帶 CSP、`X-Content-Type-Options`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`。
 錯誤：格式不對 400、配對失敗 403 `{"error":"invalid"}`、限速 429 `{"error":"rate"}`、清單拿不到 502；server 暫時不回應時 `/api/me` 仍回 200，主機名稱可能是空字串。
 `Origin` 也接受等於 `X-Forwarded-Host`（反向代理常改掉 `Host`）；明文帶 `X-Forwarded-Proto: http` 時轉址到 https，因為 cookie 有 Secure。
 HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
-連線：HTTP 48 條、WebSocket 16 條；每個來源最多 16 條、每秒約 5 條新連線，全體每秒 40 條。滿了就請占最多的來源裡閒置的那條離開。沒登入的連線最多留 30 秒或 20 個要求。
+連線：HTTP 48 條、WebSocket 16 條；從公網直接連來的每個來源最多 16 條、每秒約 5 條新連線，全體每秒 40 條；內網與本機來的可能是反向代理（後面是很多人），只算總量與每秒 100 條。滿了就請占最多的來源裡閒置的那條離開。沒登入的連線最多留 30 秒或 20 個要求。
 
 ## 5. WebSocket 協定
 
@@ -138,7 +138,7 @@ WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不�
 | 0x17 手把接上 | `u8 pad, u8 mask, u8 type(0 未知 1 Xbox 2 PS 3 Nintendo), u8 hasRumble` |
 | 0x18 全部放開 | 無內容（分頁失焦、斷線時） |
 
-閘道記住每個連線按住的鍵與按鈕，連線斷掉時自動放開。長度不對或範圍外的訊息丟掉並計數，超過 100 則就斷線。
+閘道記住每個連線按住的鍵與按鈕，連線斷掉時自動放開；5 秒沒收到任何東西（頁面每 2 秒有 ping）也先放開，不等 30 秒的連線逾時。長度不對或範圍外的訊息丟掉並計數，超過 100 則就斷線。
 
 ## 6. 傳輸與碼率
 

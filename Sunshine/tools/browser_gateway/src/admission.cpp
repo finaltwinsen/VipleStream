@@ -125,8 +125,8 @@ namespace gw {
     return tokens >= 1;
   }
 
-  bool admission_t::take_rate(const std::string &source, bool local, uint64_t now) {
-    if (local) {
+  bool admission_t::take_rate(const std::string &source, bool shared, uint64_t now) {
+    if (shared) {
       if (!proxies.available(now)) {
         return false;
       }
@@ -195,17 +195,18 @@ namespace gw {
   }
 
   std::shared_ptr<admission_t::slot_t> admission_t::admit(const ip::address &peer, uint64_t now) {
-    const bool local = is_loopback(peer);
+    // 代理背後是很多人，不能把它當成一個來源。代理可能在同一個區網的另一台機器上（路由器、NAS），這時還沒收到要求、
+    // 分不出是代理還是區網裡的瀏覽器，所以內網的對端一律當成代理
+    const bool shared = is_private(peer);
     const auto source = source_key(peer);
-    if (!take_rate(source, local, now)) {
+    if (!take_rate(source, shared, now)) {
       ++refused;
       return nullptr;
     }
-    // 代理背後是很多人，不能把它當成一個來源
     const auto same = std::count_if(book->slots.begin(), book->slots.end(), [&](const auto *s) {
       return s->source == source;
     });
-    if ((!local && static_cast<size_t>(same) >= max_per_source && !make_room(source, true)) || (book->slots.size() >= max_http && !make_room(source, false))) {
+    if ((!shared && static_cast<size_t>(same) >= max_per_source && !make_room(source, true)) || (book->slots.size() >= max_http && !make_room(source, false))) {
       ++refused;
       return nullptr;
     }
@@ -214,7 +215,7 @@ namespace gw {
                                            delete s;
                                          }};
     slot->source = source;
-    slot->local = local;
+    slot->local = is_loopback(peer);
     slot->since = now;
     book->slots.push_back(slot.get());
     return slot;

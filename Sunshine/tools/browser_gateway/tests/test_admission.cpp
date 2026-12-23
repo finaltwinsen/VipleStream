@@ -127,6 +127,15 @@ int main() {
     many[5].slot.reset();
     CHECK(late.open(a, "192.0.2.7", 0));
   }
+  {  // 代理在同一個區網的另一台機器上：跟本機的代理一樣，不套單一來源的條數與速率
+    admission_t a;
+    std::vector<client_t> many(48);
+    for (auto &c : many) {
+      CHECK(c.open(a, "192.168.1.2", 0));
+      CHECK(!c.slot->local);  // 明文仍然只有本機可以用
+      a.on_request(*c.slot, true, 0);
+    }
+  }
   {  // 全體的速率用完：沒見過的擋下，登入過的來源照進
     admission_t a;
     client_t car;
