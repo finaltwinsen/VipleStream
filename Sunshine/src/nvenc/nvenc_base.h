@@ -214,8 +214,10 @@ namespace nvenc {
 
     /**
      * @brief Optional. §NVENC-SPLIT：用目前的 `min_struct_version(NV_ENCODE_API_FUNCTION_LIST_VER, ...)` 重新呼叫
-     *        NvEncodeAPICreateInstance，成功才換掉 `nvenc`。驅動要求函式表的 API 版本和 session 的 apiVersion 一致
-     *        （11/12 的函式表開 13.0 session、或反過來，都回 NV_ENC_ERR_INVALID_VERSION），所以在 13.0 與 11/12 之間切換時要重建。
+     *        NvEncodeAPICreateInstance，成功才換掉 `nvenc`。呼叫端持有 `version_mutex()`（nvenc_open_lock.h），這裡不可以寫 log
+     *        或拿別的鎖。驅動要求函式表的 API 版本和 session 的 apiVersion 一致
+     *        （11/12 的函式表開 13.0 session、或反過來，都回 NV_ENC_ERR_INVALID_VERSION），所以每次開 session 之前都重建一次
+     *        （§REVIEW-1223 R5-2：驅動看的是行程內最後一次宣告的版本，別的編碼器可能宣告過）。
      *        只在沒有 session 存在時呼叫。
      * @return `true` on success; 失敗時保留原本的函式表
      */
@@ -290,8 +292,6 @@ namespace nvenc {
     uint32_t minimum_api_version = 0;
     /// §NVENC-SPLIT：這個 session 以標頭原生版本（13.0）的結構跟驅動溝通。只有 split-frame 開著時為 true。
     bool native_structs = false;
-    /// §NVENC-SPLIT：目前的 `nvenc` 函式表是以 13.0（原生）版本建立的。init_library() 一律建 11/12 版，所以預設 false。
-    bool function_list_native = false;
 
     // VipleStream §ABR: stored for mid-stream NvEncReconfigureEncoder() calls
     NV_ENC_INITIALIZE_PARAMS stored_init_params {};

@@ -17,6 +17,7 @@
 #include "src/nvenc/nvenc_config.h"
 #include "src/nvenc/nvenc_cuda_flat_policy.h"
 #include "src/nvenc/nvenc_hdr_metadata.h"
+#include "src/nvenc/nvenc_open_lock.h"
 #include "src/nvenc/nvenc_utils.h"
 #include "src/platform/linux/capture_import_diag.h"
 #include "src/platform/linux/cuda_device_pick.h"
@@ -25,6 +26,7 @@
 #include "src/platform/linux/graphics.h"
 #include "src/platform/linux/misc.h"
 #include "src/platform/common.h"
+#include "src/retry_load.h"
 #include "src/utility.h"
 #include "src/video.h"
 #include "src/video_colorspace.h"
@@ -64,28 +66,30 @@ namespace fs = std::filesystem;
 namespace platf::flat_nvenc {
   namespace {
 
-    CudaFunctions *cuda_functions() {
-      static std::once_flag once;
-      static CudaFunctions *loaded = nullptr;
-      std::call_once(once, []() {
-        CudaFunctions *raw = nullptr;
-        if (cuda_load_functions(&raw, nullptr) == 0) {
-          loaded = raw;
+    // §REVIEW-1223 R5-3：第一次載入失敗不當成最後結果（retry_load.h）。*_load_functions 失敗時自己釋放、關掉函式庫
+    template<class Functions, int (*Load)(Functions **, void *)>
+    struct library_t {
+      Functions *fn = nullptr;
+      bool ready = false;
+      std::string error;
+
+      bool load() {
+        ready = Load(&fn, nullptr) == 0;
+        if (!ready) {
+          fn = nullptr;
         }
-      });
-      return loaded;
+        return ready;
+      }
+    };
+
+    CudaFunctions *cuda_functions() {
+      static auto *holder = new retry_load::holder_t<library_t<CudaFunctions, cuda_load_functions>>;
+      return holder->get().fn;
     }
 
     NvencFunctions *nvenc_functions() {
-      static std::once_flag once;
-      static NvencFunctions *loaded = nullptr;
-      std::call_once(once, []() {
-        NvencFunctions *raw = nullptr;
-        if (nvenc_load_functions(&raw, nullptr) == 0) {
-          loaded = raw;
-        }
-      });
-      return loaded;
+      static auto *holder = new retry_load::holder_t<library_t<NvencFunctions, nvenc_load_functions>>;
+      return holder->get().fn;
     }
 
     std::string cuda_error_text(CudaFunctions *cu, CUresult result) {
@@ -305,17 +309,8 @@ namespace platf::flat_nvenc {
 
     protected:
       bool init_library() override {
-        NvencFunctions *lib = nvenc_functions();
-        if (lib == nullptr || lib->NvEncodeAPICreateInstance == nullptr) {
-          return false;
-        }
-        auto list = std::make_shared<NV_ENCODE_API_FUNCTION_LIST>();
-        list->version = min_struct_version(NV_ENCODE_API_FUNCTION_LIST_VER, ::nvenc::sdk12_ver::function_list);
-        if (lib->NvEncodeAPICreateInstance(list.get()) != NV_ENC_SUCCESS) {
-          return false;
-        }
-        nvenc = std::move(list);
-        return true;
+        std::lock_guard lock {::nvenc::version_mutex()};  // §REVIEW-1223 R5-2
+        return recreate_function_list();
       }
 
       bool create_and_register_input_buffer() override {

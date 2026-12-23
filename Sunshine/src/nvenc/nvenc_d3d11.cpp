@@ -9,6 +9,7 @@
 
 #ifdef _WIN32
   #include "nvenc_d3d11.h"
+  #include "nvenc_open_lock.h"
 
 namespace nvenc {
 
@@ -47,15 +48,16 @@ namespace nvenc {
   #endif
 
     if ((dll = LoadLibraryEx(dll_name, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))) {
-      if (auto create_instance = (decltype(NvEncodeAPICreateInstance) *) GetProcAddress(dll, "NvEncodeAPICreateInstance")) {
-        auto new_nvenc = std::make_unique<NV_ENCODE_API_FUNCTION_LIST>();
-        new_nvenc->version = min_struct_version(NV_ENCODE_API_FUNCTION_LIST_VER, sdk12_ver::function_list);
-        if (nvenc_failed(create_instance(new_nvenc.get()))) {
-          BOOST_LOG(error) << "NvEnc: NvEncodeAPICreateInstance() failed: " << last_nvenc_error_string;
-        } else {
-          nvenc = std::move(new_nvenc);
+      if (GetProcAddress(dll, "NvEncodeAPICreateInstance")) {
+        bool created;
+        {
+          std::lock_guard lock {version_mutex()};  // §REVIEW-1223 R5-2：建表就是宣告版本，不可以插進別人的「宣告→開」之間
+          created = recreate_function_list();
+        }
+        if (created) {
           return true;
         }
+        BOOST_LOG(error) << "NvEnc: NvEncodeAPICreateInstance() failed: " << last_nvenc_error_string;
       } else {
         BOOST_LOG(error) << "NvEnc: No NvEncodeAPICreateInstance() in " << dll_name;
       }
@@ -90,7 +92,7 @@ namespace nvenc {
     return true;
   }
 
-  // §NVENC-SPLIT：在 13.0 與 11/12 之間切換時由 create_encoder 呼叫（預設路徑不會呼叫）
+  // 開 session 之前由 create_encoder 在 version_mutex() 裡呼叫：不可以在這裡寫 log（原因留在 last_nvenc_error_string）
   bool nvenc_d3d11::recreate_function_list() {
     if (!dll) {
       return false;
@@ -102,7 +104,6 @@ namespace nvenc {
     auto new_nvenc = std::make_unique<NV_ENCODE_API_FUNCTION_LIST>();
     new_nvenc->version = min_struct_version(NV_ENCODE_API_FUNCTION_LIST_VER, sdk12_ver::function_list);
     if (nvenc_failed(create_instance(new_nvenc.get()))) {
-      BOOST_LOG(error) << "NvEnc: NvEncodeAPICreateInstance() failed: " << last_nvenc_error_string;
       return false;
     }
     nvenc = std::move(new_nvenc);

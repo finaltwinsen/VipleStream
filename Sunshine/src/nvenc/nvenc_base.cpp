@@ -17,6 +17,7 @@
 // local includes
 #include "av1_seq_header.h"
 #include "nvenc_inflight_wait.h"
+#include "nvenc_open_lock.h"
 #include "nvenc_vr_vbv.h"  // §VR-AV1-IDR-QUALITY
 #include "src/abr_signals.h"
 #include "src/config.h"
@@ -57,7 +58,7 @@
 //      `{ver, {cfg_ver}}` 會把 CONFIG 版本塞進 reserved（2.0.287 的 INVALID_VERSION）→ 一律用欄位名稱設定。
 //      教訓：版面比對只看位移不夠，任何 `{a, b}` 位置式初始化都要對照新標頭的欄位順序。
 //   8. 函式表（NV_ENCODE_API_FUNCTION_LIST）的 API 版本必須和 session 的 apiVersion 一致，兩個方向混搭都回
-//      INVALID_VERSION → 13.0 與 11/12 之間切換時 recreate_function_list()。
+//      INVALID_VERSION → 每次開 session 前 recreate_function_list()（nvenc_open_lock.h）。
 //   其餘用到的結構（OPEN_ENCODE_SESSION_EX_PARAMS、CAPS_PARAM、PRESET_CONFIG、CONFIG、RC_PARAMS、H264／VUI、
 //   EVENT_PARAMS、CREATE_BITSTREAM_BUFFER、MAP_INPUT_RESOURCE、LOCK_BITSTREAM、SEQUENCE_PARAM_PAYLOAD、REGISTER_RESOURCE、
 //   函式表）大小與用到的欄位位移完全相同；用到的列舉值與 GUID 也相同。
@@ -374,27 +375,6 @@ namespace nvenc {
       split_attempted = true;
     }
 
-    // §NVENC-SPLIT：函式表的 API 版本必須和這個 session 一致（開發機 RTX 3060、驅動 621.01 實測：兩個方向混搭
-    // 都在 NvEncOpenEncodeSessionEx 回 NV_ENC_ERR_INVALID_VERSION）。預設路徑兩者都是 false，不會走進來。
-    if (native_structs != function_list_native) {
-      if (recreate_function_list()) {
-        function_list_native = native_structs;
-      } else if (native_structs) {
-        // 換不成 13.0 的函式表：原本的 11/12 函式表還在，這個 session 照預設路徑建立
-        BOOST_LOG(warning) << "[VIPLE-NVENC-SPLIT] requested=" << split_encode_name(config.split_encode)
-                           << " applied=none api=" << api_version_string(legacy_api_version)
-                           << " codec=" << codec_name(client_config.videoFormat)
-                           << " size=" << client_config.width << 'x' << client_config.height
-                           << " reason=could not create an API 13.0 function list";
-        native_structs = false;
-        minimum_api_version = legacy_api_version;
-        split_attempted = false;
-      } else {
-        BOOST_LOG(error) << "NvEnc: could not recreate the NVENC function list for API " << api_version_string(minimum_api_version);
-        return false;
-      }
-    }
-
     auto fail_guard = util::fail_guard([this] {
       destroy_encoder();
     });
@@ -405,11 +385,40 @@ namespace nvenc {
     encoder_params.rfi = true;
     encoder_params.video_format = client_config.videoFormat;
 
-    NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS session_params = {min_struct_version(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, sdk12_ver::open_encode_session_ex_params)};
-    session_params.device = device;
-    session_params.deviceType = device_type;
-    session_params.apiVersion = minimum_api_version;
-    if (nvenc_failed(nvenc->nvEncOpenEncodeSessionEx(&session_params, &encoder))) {
+    // §NVENC-SPLIT：函式表的 API 版本必須和這個 session 一致（開發機 RTX 3060、驅動 621.01 實測：兩個方向混搭
+    // 都在 NvEncOpenEncodeSessionEx 回 NV_ENC_ERR_INVALID_VERSION）。
+    // §REVIEW-1223 R5-2：驅動看的是行程內最後一次宣告的版本，VR 的編碼器與 AV1 能力查詢會在別的執行緒宣告 13.0。
+    // 所以不沿用先前建好的表：每次都在共用鎖裡重建一次再開（nvenc_open_lock.h）。鎖裡不寫 log，結果出來再印。
+    bool split_refused = false;
+    const auto open_status = declare_and_open(
+      NV_ENC_ERR_INVALID_VERSION,
+      [&] {
+        if (!recreate_function_list() && native_structs) {
+          // 換不成 13.0 的函式表：這個 session 照預設路徑用 11/12 建立
+          split_refused = true;
+          native_structs = false;
+          minimum_api_version = legacy_api_version;
+          split_attempted = false;
+          recreate_function_list();
+        }
+      },
+      [&] {
+        NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS session_params = {min_struct_version(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER, sdk12_ver::open_encode_session_ex_params)};
+        session_params.device = device;
+        session_params.deviceType = device_type;
+        session_params.apiVersion = minimum_api_version;
+        encoder = nullptr;
+        return nvenc->nvEncOpenEncodeSessionEx(&session_params, &encoder);
+      }
+    );
+    if (split_refused) {
+      BOOST_LOG(warning) << "[VIPLE-NVENC-SPLIT] requested=" << split_encode_name(config.split_encode)
+                         << " applied=none api=" << api_version_string(legacy_api_version)
+                         << " codec=" << codec_name(client_config.videoFormat)
+                         << " size=" << client_config.width << 'x' << client_config.height
+                         << " reason=could not create an API 13.0 function list";
+    }
+    if (nvenc_failed(open_status)) {
       BOOST_LOG(error) << "NvEnc: NvEncOpenEncodeSessionEx() failed: " << last_nvenc_error_string;
       return false;
     }

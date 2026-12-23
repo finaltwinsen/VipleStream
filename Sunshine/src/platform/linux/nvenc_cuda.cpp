@@ -2,17 +2,19 @@
  * @file src/platform/linux/nvenc_cuda.cpp
  * @brief dlopen libcuda.so.1 與 libnvidia-encode.so.1，匯入 opaque fd，PTX 轉 NV12，再交 HEVC（Windows runtime 路徑另可 AV1，§VR-WIN-AV1）。
  *
- * 函式庫留在行程裡，不 dlclose。匯入失敗的 fd 由我們 close；匯入成功的 fd 歸 CUDA，不能再 close。
+ * 函式庫載入成功就留在行程裡，不 dlclose。匯入失敗的 fd 由我們 close；匯入成功的 fd 歸 CUDA，不能再 close。
  */
 #include "src/platform/linux/nvenc_cuda.h"
 
 #include "src/nvenc/nvenc_api.h"  // §NVENC-API-PIN：nvEncodeAPI.h，API 版本固定 13.0
 #include "src/nvenc/av1_seq_header.h"  // §VR-WIN-AV1：AV1 level 固定（只依賴標準函式庫）
+#include "src/nvenc/nvenc_open_lock.h"  // §REVIEW-1223 R5-2：宣告版本與開 session 的共用鎖（只依賴標準函式庫）
 #include "src/nvenc/nvenc_cuda_tune.h"  // §VR-CUDA-TUNE：使用者的 NVENC 設定（只依賴標準函式庫）
 #include "src/nvenc/nvenc_periph_qp.h"  // §VR-FOVEA-QP：周邊加粗的 QP 差分圖（跟 nvenc_base 同一份；只依賴標準函式庫）
 #include "src/nvenc/nvenc_vr_vbv.h"  // §VR-AV1-IDR-QUALITY：VR＋AV1 的 VBV 幀數（只依賴標準函式庫，跟 nvenc_base 同一條式子）
 #include "src/nvenc/nvenc_rfi_range.h"  // §VR-RFI：作廢參考的範圍規則（跟 nvenc_base 共用；只依賴標準函式庫）
 #include "src/platform/linux/vr_linux_log.h"
+#include "src/retry_load.h"  // §REVIEW-1223 R5-3（只依賴標準函式庫）
 #include "src/vr/vr_compat_health.h"  // luma_row（只依賴標準函式庫）
 #include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_mv_dual.h"  // §VR-DUAL-MV：eye_grid（只依賴標準函式庫）
@@ -72,6 +74,18 @@ constexpr CUdevice_attribute kCuDeviceAttributeMaxPitch = static_cast<CUdevice_a
 
 namespace platf::linux_vr {
   namespace {
+
+    void close_library(void *&lib) {
+      if (lib == nullptr) {
+        return;
+      }
+#if defined(_WIN32)
+      FreeLibrary(static_cast<HMODULE>(lib));
+#else
+      dlclose(lib);
+#endif
+      lib = nullptr;
+    }
 
     struct CudaApi {
       void *lib = nullptr;
@@ -153,9 +167,14 @@ namespace platf::linux_vr {
 #endif
 
       bool load() {
-        if (ready) {
-          return true;
+        ready = load_library();
+        if (!ready) {
+          close_library(lib);  // §REVIEW-1223 R5-3：之後會用新的物件再試，開了一半的要關掉
         }
+        return ready;
+      }
+
+      bool load_library() {
 #if defined(_WIN32)
         // 只從 System32 載（驅動裝在那裡）：不讓執行檔目錄或目前目錄裡的同名 DLL 被 SYSTEM 的 server 載入
         lib = reinterpret_cast<void *>(LoadLibraryExW(L"nvcuda.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
@@ -202,7 +221,6 @@ namespace platf::linux_vr {
           bind_optional(cuMemcpy2DAsync, "cuMemcpy2DAsync_v2");
           bind_optional(cuDeviceGetAttribute, "cuDeviceGetAttribute");
         }
-        ready = ok;
         return ok;
       }
     };
@@ -214,9 +232,14 @@ namespace platf::linux_vr {
       NV_ENCODE_API_FUNCTION_LIST fn {};
 
       bool load() {
-        if (ready) {
-          return true;
+        ready = load_library();
+        if (!ready) {
+          close_library(lib);
         }
+        return ready;
+      }
+
+      bool load_library() {
 #if defined(_WIN32)
         lib = reinterpret_cast<void *>(LoadLibraryExW(L"nvEncodeAPI64.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
         if (lib == nullptr) {
@@ -244,12 +267,16 @@ namespace platf::linux_vr {
 #endif
         fn = {};
         fn.version = NV_ENCODE_API_FUNCTION_LIST_VER;
-        if (create(&fn) != NV_ENC_SUCCESS || fn.nvEncOpenEncodeSessionEx == nullptr) {
+        NVENCSTATUS created;
+        {
+          std::lock_guard lock {::nvenc::version_mutex()};  // §REVIEW-1223 R5-2：建表就是宣告版本，不可以插進別人的「宣告→開」之間
+          created = create(&fn);
+        }
+        if (created != NV_ENC_SUCCESS || fn.nvEncOpenEncodeSessionEx == nullptr) {
           error = "NvEncodeAPICreateInstance failed";
           return false;
         }
         create_instance = create;
-        ready = true;
         return true;
       }
 
@@ -262,6 +289,7 @@ namespace platf::linux_vr {
       /// 結果寫進暫存表，不動 fn（別的執行緒可能正在用）
       /// §NVENC-REASSERT（2026-12-23）：Linux 的 libnvidia-encode 也一樣。2D 的原生編碼（nvenc_cuda_flat）每次都用 SDK 12 的版本建表，
       /// 所以「VR → 2D → VR」的第二場 VR 一律開不起編碼器，client 看到 503，重啟服務才好
+      /// 呼叫端持有 nvenc::version_mutex()
       void reassert_version() {
         if (create_instance == nullptr) {
           return;
@@ -271,34 +299,31 @@ namespace platf::linux_vr {
         create_instance(&again);
       }
 
-      /// 宣告版本、開 session。宣告與開啟之間剛好有 2D 編碼器建表時會回版本不符，再宣告一次重試
+      /// 宣告版本、開 session。跟 2D 的 nvenc_base 共用一把鎖，兩步之間不會被插進來；鎖管不到的（FFmpeg 的 NVENC）
+      /// 剛好在中間宣告時會回版本不符，再宣告一次重試（§REVIEW-1223 R5-2）
       NVENCSTATUS open_session_ex(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS &session, void **encoder) {
-        NVENCSTATUS status = NV_ENC_ERR_INVALID_VERSION;
-        for (int attempt = 0; attempt < 3 && status == NV_ENC_ERR_INVALID_VERSION; ++attempt) {
-          reassert_version();
-          *encoder = nullptr;
-          status = fn.nvEncOpenEncodeSessionEx(&session, encoder);
-        }
-        return status;
+        return ::nvenc::declare_and_open(
+          NV_ENC_ERR_INVALID_VERSION,
+          [&] {
+            reassert_version();
+          },
+          [&] {
+            *encoder = nullptr;
+            return fn.nvEncOpenEncodeSessionEx(&session, encoder);
+          }
+        );
       }
     };
 
+    // §REVIEW-1223 R5-3：第一次載入失敗不當成最後結果（retry_load.h）。不解構：行程結束時可能還有編碼執行緒在用
     CudaApi &cuda_api() {
-      static CudaApi api;
-      static std::once_flag once;
-      std::call_once(once, [&]() {
-        api.load();
-      });
-      return api;
+      static auto *api = new retry_load::holder_t<CudaApi>;
+      return api->get();
     }
 
     NvencApi &nvenc_api() {
-      static NvencApi api;
-      static std::once_flag once;
-      std::call_once(once, [&]() {
-        api.load();
-      });
-      return api;
+      static auto *api = new retry_load::holder_t<NvencApi>;
+      return api->get();
     }
 
     uint32_t buffer_format_of(PixelInput pixel) {
