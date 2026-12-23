@@ -36,6 +36,7 @@ extern "C" {
 #include "fruc_srv_auto_off.h"  // §FRUC-SRV-FULL-RATE：開場幀率的算法
 #include "globals.h"
 #include "input.h"
+#include "launch_origin.h"
 #include "logging.h"
 #include "network.h"
 #include "nvenc/nvenc_rfi_range.h"  // §VR-RFI：vr_num_ref_frames（只依賴標準函式庫，各平台都能含入）
@@ -564,7 +565,14 @@ namespace rtsp_stream {
       // 所以限定：快取那一筆當初是配給 loopback 連線、這一條也是 loopback、在 ping_timeout 內、最多 kMaxTunnelReuse 次。
       boost::system::error_code addr_ec;
       const auto remote = socket->sock.remote_endpoint(addr_ec);
-      const bool from_loopback = !addr_ec && remote.address().is_loopback();
+      const bool from_loopback = !addr_ec && net::normalize_address(remote.address()).is_loopback();
+
+      // 等待中的場次只給開場的那一端（規則與例外見 launch_origin.h）
+      if (launch_session && !origin_accepted(*launch_session, addr_ec ? asio::ip::address {} : remote.address())) {
+        boost::system::error_code close_ec;
+        socket->sock.close(close_ec);
+        return;
+      }
 
       if (launch_session) {
         // Associate the current RTSP session with this socket and start reading
@@ -608,6 +616,42 @@ namespace rtsp_stream {
         boost::system::error_code ec;
         socket->sock.close(ec);
       }
+    }
+
+    /**
+     * @brief 這一條連線是不是開場的那一端連來的；不是就記一行（同一筆開場只記第一次與之後 10 秒最多一次）。
+     */
+    bool origin_accepted(const launch_session_t &launch_session, const asio::ip::address &remote) {
+      boost::system::error_code parse_ec;
+      const auto endpoint = [](asio::ip::address address) {
+        address = net::normalize_address(address);
+        const bool lan = net::from_address(address.to_string()) != net::WAN;
+        return launch_origin::endpoint_t {std::move(address), lan};
+      };
+      // 解析不了（空字串）就是 0.0.0.0，check() 當成沒記到
+      const auto opener = endpoint(asio::ip::make_address(launch_session.opener_address, parse_ec));
+      const auto peer = endpoint(remote);
+      const auto verdict = launch_origin::check(opener, peer, launch_session.rtsp_cipher.has_value());
+      if (verdict == launch_origin::verdict_e::same || verdict == launch_origin::verdict_e::local) {
+        return true;
+      }
+
+      const auto now = std::chrono::steady_clock::now();
+      if (origin_logged_id != launch_session.id || now - origin_logged_at >= 10s) {
+        origin_logged_id = launch_session.id;
+        origin_logged_at = now;
+        const auto kind = [](const launch_origin::endpoint_t &e) {
+          return std::format("{}/{}", e.address.is_loopback() ? "loopback" : e.lan ? "lan" : "wan", e.address.is_v4() ? "v4" : "v6");
+        };
+        const auto what = std::format("from a different address than the /launch (rule={} launch={} rtsp={} encrypted={})",
+                                      launch_origin::name(verdict), kind(opener), kind(peer), launch_session.rtsp_cipher.has_value());
+        if (launch_origin::accepted(verdict)) {
+          BOOST_LOG(info) << "[VIPLE-RTSP-ORIGIN] accepted a connection "sv << what;
+        } else {
+          BOOST_LOG(warning) << "[VIPLE-RTSP-ORIGIN] refused a connection "sv << what;
+        }
+      }
+      return launch_origin::accepted(verdict);
     }
 
     void map(const std::string_view &type, cmd_func_t cb) {
@@ -766,6 +810,8 @@ namespace rtsp_stream {
     int last_session_reuses = 0;
     std::chrono::steady_clock::time_point refused_log_at {};  // 「No pending session」那一行的限流（只有 RTSP 的 io 執行緒碰）
     std::uint64_t refused_suppressed = 0;
+    std::uint32_t origin_logged_id = 0;  // 「[VIPLE-RTSP-ORIGIN]」那一行的限流（同上，只有 RTSP 的 io 執行緒碰）
+    std::chrono::steady_clock::time_point origin_logged_at {};
 
     // 「全部結束」（terminate_sessions）每次加一。cmd_announce 處理到一半（launch 已被 RTSP 連線取走、場次還沒放進
     // 清單）時 clear(true) 與 drop_pending_launch 都看不到它；cmd_announce 進來時記下這個值，放進清單後再比一次。

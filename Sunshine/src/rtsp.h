@@ -56,6 +56,9 @@ namespace rtsp_stream {
     // stream session 與還沒被消化的 pending launch（見 rtsp.cpp）。
     std::string client_cert_uuid;
 
+    // 發出 /launch 或 /resume 的那一端的位址（正規化過）。空字串＝沒記到。RTSP 連進來時要對得上（launch_origin.h）
+    std::string opener_address;
+
     // VipleStream 2.0 §VR：/launch 或 /resume 帶 vr=1 且協商成功時的結果（nvhttp 建立，
     // 之後唯讀）；nullptr = 一般 session。cmd_announce 據此設 vrProfile，session::alloc
     // 據此建立 vr::session_state_t。

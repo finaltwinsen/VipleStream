@@ -3397,6 +3397,7 @@ namespace nvhttp {
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args);
     launch_session->client_cert_uuid = caller_uuid;  // §M01-D：A1／A3 的身分依據
+    launch_session->opener_address = net::addr_to_normalized_string(request->remote_endpoint().address());
 
     // §PREWARM：這一次 /launch 自己要求的預先探測（0＝沒有）；下面交給 orchestrator::start()，PRECHECK 只認它
     uint64_t vr_prewarm_token = 0;
@@ -3814,6 +3815,7 @@ namespace nvhttp {
     }
     const auto launch_session = make_launch_session(host_audio, args);
     launch_session->client_cert_uuid = caller_uuid;  // §M01-D：A1／A3 的身分依據
+    launch_session->opener_address = net::addr_to_normalized_string(request->remote_endpoint().address());
 
     if (no_active_sessions) {
       if (!vr_params) {

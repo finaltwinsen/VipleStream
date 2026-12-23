@@ -3424,6 +3424,10 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - `[VIPLE-HTTP] (config UI) request handler threw: …`（host，Error）：沒配對、沒登入的請求讓處理常式丟出例外。**記下來就沒事，伺服器繼續服務**（以前整個行程結束）。
   出現時附上那一段 log 就能找到是哪個請求。
 - `[VIPLE-RTSP] request handler threw: …`／`starting the session threw: …`（host，Error）：同上，RTSP 埠；後者代表開場中途斷線，那一場當成啟動失敗。
+- `[VIPLE-RTSP-ORIGIN] accepted|refused a connection from a different address than the /launch (rule=<unknown|keyed|refuse> launch=<loopback|lan|wan>/<v4|v6> rtsp=<同左> encrypted=<true|false>)`（host，2.1.197 起）：
+  等待中的場次收到的 RTSP 連線，來源位址和送 /launch、/resume 的那一端不同時才印（正常場次沒有這一行）；同一筆開場 10 秒最多一行，不印位址本身。
+  `refused`（Warning）＝這條連線關掉，開場的那一端不受影響；`accepted … rule=keyed`（Info）＝同一台換了位址（電信業者的 NAT、IPv4 與 IPv6 各走一種、開場經本機代理、VPN 換成區網、換網卡），RTSP 有加密才接受。
+  從本機進來的（中繼隧道、瀏覽器閘道）一律接受、不印。有人回報「連線失敗」而 log 有 `refused` 時，看兩邊的類別就知道 client 的 /launch 與 RTSP 為什麼走不同的路。
 - `Couldn't accept an incoming RTSP connection, retrying: …`（host，Error）：接受連線失敗（例如檔案描述元用完），500 ms 後重試；已經在串流的場次不受影響。
 - `[VIPLE-ABR] rebuilt encoder continues at N kbps (session start was M)`（host，Info）：編碼器中途重建時沿用最後一次套用的碼率，不跳回場次起始值。
 - `[VIPLE-WEBCFG] apps.json: …`（host）：遊戲清單改成先寫暫存檔再換上（旁邊多一份 `apps.json.bak`）；寫失敗時網頁會回錯誤。
