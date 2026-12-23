@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <QCryptographicHash>
 #include <QRandomGenerator>
+#include <QSet>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -4840,6 +4841,69 @@ void Session::refreshSessionBitrate(const char* why)
                 plan.maxKbps > 0 ? qPrintable(QString(", relay start, limit %1").arg(plan.maxKbps)) : "");
 }
 
+// §FRUC-SESSION：補幀沒有在用時給使用者看的一句話；空字串＝不用講（自己暫停的、頭盔設定頁上本來就看不到補幀）
+static QString interpolationNotice(FrucSession::Reason reason)
+{
+    using FrucSession::Reason;
+    switch (reason) {
+    case Reason::HostUnsupported:
+    case Reason::HostRefused:
+        return Session::tr("This host does not support frame interpolation. Receiving the full frame rate instead.");
+    case Reason::HostTooOld:
+        return Session::tr("This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.");
+    case Reason::Yuv444:
+        return Session::tr("Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.");
+    case Reason::PyroWave:
+        return Session::tr("Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.");
+    case Reason::RendererCannot:
+    case Reason::InitFailed:
+    case Reason::ClientPlatform:
+        return Session::tr("Frame interpolation is not available on this device. Receiving the full frame rate instead.");
+    case Reason::NoVectors:
+    case Reason::VectorsMissing:
+        return Session::tr("The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.");
+    case Reason::HostBusy:
+        return Session::tr("The host is too busy for frame interpolation. Receiving the full frame rate instead.");
+    case Reason::WarpTooSlow:
+    case Reason::RenderSlow:
+        return Session::tr("This device is too slow for frame interpolation. Receiving the full frame rate instead.");
+    case Reason::CannotKeepUp:
+        return Session::tr("This device cannot keep up. Frame interpolation is off for this session.");
+    case Reason::NoReason:
+    case Reason::UserPaused:
+    case Reason::HeadsetDesktop:
+        break;
+    }
+    return QString();
+}
+
+QByteArray Session::takeInterpolationNotice()
+{
+    const auto reason = static_cast<FrucSession::Reason>(
+        m_InterpolationNotice.exchange(static_cast<int>(FrucSession::Reason::NoReason)));
+    const QString text = interpolationNotice(reason);
+    if (text.isEmpty()) {
+        return QByteArray();
+    }
+    // 主機的事每一場都一樣，同一台主機每次啟動只講一次。只在主執行緒用
+    if (reason == FrucSession::Reason::HostUnsupported || reason == FrucSession::Reason::HostTooOld ||
+            reason == FrucSession::Reason::HostRefused) {
+        static QSet<QString> s_ToldHosts;
+        QString uuid;
+        {
+            QReadLocker computerLock(&m_Computer->lock);
+            uuid = m_Computer->uuid;
+        }
+        if (s_ToldHosts.contains(uuid)) {
+            return QByteArray();
+        }
+        s_ToldHosts.insert(uuid);
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC] showing the frame interpolation notice (reason=%s)",
+                FrucSession::reasonCode(reason));
+    return text.toUtf8();
+}
+
 // §FRUC-SESSION：4:4:4、PyroWave、不支援的主機、主機拒絕……補不了的場次一律收完整幀率，不留在半幀又沒有補。
 void Session::dropInterpolation(FrucSession::Reason reason)
 {
@@ -9258,8 +9322,6 @@ void Session::exec()
     // 收掉前比對文字仍是自己寫的那份，避免誤關別人的通知）。
     static const char* k_AudioStalledOverlayMsg =
         "⚠ 主機正在播放聲音，但伺服器擷取不到（已自動重試）";
-    static const char* k_FrucUnavailableOverlayMsg =
-        "⚠ 補幀在 YUV 4:4:4 串流下無法使用（這次改由 Vulkan 解碼顯示）。要補幀請關閉 4:4:4";
     static const char* k_AudioInitFailedOverlayMsg =
         "⚠ 主機的音訊擷取無法啟動，這次串流沒有聲音";
     static const char* k_AudioRecoveredOverlayMsg =
@@ -9270,6 +9332,7 @@ void Session::exec()
     // §TIPS：轉場頁那一條還沒讀完就接通時，在角落再留幾秒。文字要活到收掉為止（共用計時收掉時比對的是這個指標的內容）
     const QByteArray unreadTip = m_XrContext == nullptr ? transitiontips::takeUnreadDesktopTip().toUtf8() : QByteArray();
     bool unreadTipPending = !unreadTip.isEmpty();
+    QByteArray frucNotice;  // §FRUC-SESSION：補幀沒在用的提示。和上面那個一樣要活到浮層收掉
 
     // Hijack this thread to be the SDL main thread. We have to do this
     // because we want to suspend all Qt processing until the stream is over.
@@ -9534,18 +9597,19 @@ void Session::exec()
                 }
             }
         }
-        // §FRUC-444-NOTICE：補幀因 4:4:4 無法使用時提示 10 秒。不受「連線警告」開關影響（這是回應使用者自己開的補幀，
-        // 不是連線狀態）；只避開 mouse emulation 的常駐提示
-        // §REVIEW-1215 R057：先看滑鼠模擬的 gate 再消耗旗標；否則正在用同一個 overlay 時旗標會被吃掉，之後永遠不提示。
-        // §FRUC-SESSION：目前只有 4:4:4 會通知，其他原因的字還沒有，先不顯示
-        if (m_MouseEmulationRefCount == 0 &&
-                m_InterpolationNotice.exchange(static_cast<int>(FrucSession::Reason::NoReason)) ==
-                    static_cast<int>(FrucSession::Reason::Yuv444)) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC] showing 4:4:4 frame interpolation notice");
-            m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, k_FrucUnavailableOverlayMsg);
-            m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
-            audioOverlayMsg = k_FrucUnavailableOverlayMsg;  // 共用計時收掉的邏輯（比對文字才關）
-            audioOverlayHideTime = SDL_GetTicks() + 10000;
+        // §FRUC-SESSION：補幀沒有在用時提示 10 秒。不受「連線警告」開關影響（這是回應使用者自己開的補幀，不是連線狀態）；
+        // 只避開 mouse emulation 的常駐提示。
+        // §REVIEW-1215 R057：先看能不能顯示再取走原因；反過來的話，正在用同一個浮層、或解碼器（浮層由它畫）還沒起來時
+        // 原因會被吃掉，之後永遠不提示
+        if (m_MouseEmulationRefCount == 0 && m_VideoDecoder != nullptr) {
+            const QByteArray notice = takeInterpolationNotice();
+            if (!notice.isEmpty()) {
+                frucNotice = notice;
+                m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, frucNotice.constData());
+                m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
+                audioOverlayMsg = frucNotice.constData();  // 共用計時收掉的邏輯（比對文字才關）
+                audioOverlayHideTime = SDL_GetTicks() + 10000;
+            }
         }
         // §TIPS：等解碼器（浮層由它畫）起來才顯示；別的通知正在用這一格就讓給它
         if (unreadTipPending && m_VideoDecoder != nullptr) {

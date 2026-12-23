@@ -279,6 +279,8 @@ private:
     // 回覆：主機沒回（舊主機）或不是 1 都是拒絕，改收完整幀率（實際幀率在 RTSP 才送，還來得及）
     QString interpolationLaunchQuery() const;
     void applyInterpolationReply(const QString& response);
+    // §FRUC-SESSION：主迴圈取走等著顯示的原因，換成要顯示的字（UTF-8）；沒有或不用講就是空的
+    QByteArray takeInterpolationNotice();
 
     void toggleFullscreen();
     void toggleFRUC();
