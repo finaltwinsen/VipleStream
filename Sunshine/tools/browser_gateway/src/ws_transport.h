@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "control_queue.h"
 #include "util.h"
 
 #include <boost/asio/ip/tcp.hpp>
@@ -34,7 +35,8 @@ namespace gw {
     virtual ~ws_link_t() = default;
     virtual void start(ws_events_t events) = 0;
 
-    void send_text(std::string message);
+    /// latest 不是 0 時，還沒送出的同一種只留最新的
+    void send_text(std::string message, control_e kind = control_e::normal, int latest = 0);
     /// 關鍵幀會把還沒送出去的舊影像清掉：之後的畫面不靠它們，送了只是更慢
     void send_video(shared_bytes_t packet, bool key);
     void send_audio(shared_bytes_t packet);
@@ -59,7 +61,7 @@ namespace gw {
     std::optional<uint64_t> video_in_flight;  ///< 正在寫的那一筆影像是什麼時候排進來的
 
   private:
-    std::deque<item_t> control;
+    control_queue_t control;
     std::deque<item_t> audio;
     std::deque<item_t> video;
   };

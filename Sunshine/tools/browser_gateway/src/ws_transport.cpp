@@ -18,8 +18,6 @@ namespace gw {
     namespace beast = boost::beast;
     namespace websocket = beast::websocket;
 
-    constexpr size_t max_control_items = 256;
-
     template<class Next>
     class link_t final: public ws_link_t, public std::enable_shared_from_this<link_t<Next>> {
     public:
@@ -149,11 +147,11 @@ namespace gw {
     };
   }  // namespace
 
-  void ws_link_t::send_text(std::string message) {
-    if (closing || control.size() >= max_control_items) {
-      return;  // 對方完全不收：影像與聲音自己會停，控制訊息也不能無限堆
+  void ws_link_t::send_text(std::string message, control_e kind, int latest) {
+    if (closing) {
+      return;
     }
-    control.push_back({std::move(message), nullptr, now_ms()});
+    control.push(std::move(message), kind, latest);
     pump();
   }
 
@@ -190,7 +188,7 @@ namespace gw {
       return item;
     };
     if (!control.empty()) {
-      return take(control);
+      return item_t {control.pop(), nullptr, now};
     }
     if (closing) {
       return std::nullopt;
