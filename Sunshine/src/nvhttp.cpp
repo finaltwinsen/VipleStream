@@ -54,6 +54,7 @@
 #include "media_xcode.h"  // §MEDIA-XCODE
 #include "globals.h"
 #include "http_busy.h"  // §SHUTDOWN-BUSY
+#include "http_gate.h"
 #include "httpcommon.h"
 #include "loopback_host.h"
 #include "logging.h"
@@ -4365,6 +4366,7 @@ namespace nvhttp {
   // §MEDIA-XCODE（2026-12-18）：轉檔串流。路徑檢查同 media_file；參數見 media_xcode_logic.h 的 parse_request。
   // 回應是 chunked 的 Matroska（不支援 Range；跳轉就重新要一條，start 帶新的起點），X-Viple-Start 是實際起點秒。
   // 400 參數不對、404 不在分享內、409 別的 client 已經用滿、503 轉檔器不能用（沒有、還在探測、沒有登入的使用者、全部編碼器失敗）。
+  // §REVIEW-1224 S2-2：不修——裝置停用時不另外停掉已經開始的轉檔：那是停用之前就核准的一部影片，播完或跳轉就結束，新的請求會被擋下。
   void media_stream(resp_https_t response, req_https_t request) {
     media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
     auto args = request->parse_query_string();
@@ -6475,6 +6477,12 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_message"s, "The client is not authorized. Certificate verification failed."s);
     };
 
+    // §REVIEW-1224 S2-2：握手時對照過憑證，之後每個請求再照 uuid 確認一次（規則同 relay_client_uuid）。
+    // 不符合就整個請求拒絕，不可以只把身分清空再交給處理常式。瀏覽器閘道、relay 與 localhost 走 HTTP 埠，不經過這裡。
+    const auto still_allowed = [](const req_https_t &req) {
+      return client_allowed(caller_uuid_for(req));
+    };
+
     https_server.default_resource["GET"] = not_found<SunshineHTTPS>;
     https_server.resource["^/serverinfo$"]["GET"] = serverinfo<SunshineHTTPS>;
     https_server.resource["^/pair$"]["GET"] = [&add_cert](auto resp, auto req) {
@@ -6528,7 +6536,13 @@ namespace nvhttp {
       http::log_connection_limit("nvhttp https", address, per_address);
     };
     // §REVIEW-1213 H7：/transfer/blob 的上傳本體邊收邊寫檔（見 blob_upload_prepare），不再整包放進記憶體
-    https_server.body_sink = [](const req_https_t &request) -> std::function<bool(const char *, std::size_t)> {
+    https_server.body_sink = [still_allowed](const req_https_t &request) -> std::function<bool(const char *, std::size_t)> {
+      if (!still_allowed(request)) {
+        // §REVIEW-1224 S2-2：本體在處理常式之前就會收，所以這裡也要查；一個位元組都不收，由下面的 guard_handlers 回 401
+        return [](const char *, std::size_t) {
+          return false;
+        };
+      }
       if (request->path == "/transfer/chunk" && request->method == "POST") {
         // §XFER-CHUNK：分段上傳的一段同樣邊收邊寫，記憶體與段大小無關
         auto st = chunk_upload_prepare(request);
@@ -6716,6 +6730,12 @@ namespace nvhttp {
     if (media_share::enabled()) {
       media_xcode::start_probe();
     }
+    // §REVIEW-1224 S2-2：每個 HTTPS 請求都先確認裝置仍然可以用；不行就回和握手時一樣的 401 並關掉連線，
+    // client 照舊改問 HTTP 的 /serverinfo，顯示成未配對
+    http_gate::guard_handlers(https_server, still_allowed, [denied = https_server.on_verify_failed](resp_https_t resp, req_https_t req) {
+      BOOST_LOG(info) << "[VIPLE-VERIFY] DENY no_longer_allowed uuid="sv << caller_uuid_for(req);
+      denied(std::move(resp), std::move(req));
+    });
     // §SHUTDOWN-BUSY（LD-018）：記住正在處理哪個端點，收尾卡在 join 時才查得出是誰
     http_busy::track_handlers(https_server, busy_slot::nvhttp_https);
     http_busy::track_handlers(http_server, busy_slot::nvhttp_http);
@@ -6796,6 +6816,10 @@ namespace nvhttp {
       }
     }
     return std::nullopt;
+  }
+
+  bool client_allowed(const std::string_view uuid) {
+    return client_enabled(uuid).value_or(false);
   }
 
   std::string relay_signature_uuid(const std::string_view cert_fingerprint, const std::string_view message, const std::string_view signature, const char **reason) {
@@ -6884,8 +6908,7 @@ namespace nvhttp {
     if (it == request->header.end() || it->second.empty()) {
       return {};
     }
-    const auto enabled = client_enabled(it->second);
-    return enabled.value_or(false) ? it->second : std::string {};
+    return client_allowed(it->second) ? it->second : std::string {};
   }
 
   client_change_e set_client_admin(const std::string_view uuid, bool is_admin) {

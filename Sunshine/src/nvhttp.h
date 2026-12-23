@@ -230,6 +230,14 @@ namespace nvhttp {
   std::optional<bool> client_enabled(std::string_view uuid);
 
   /**
+   * @brief §REVIEW-1224 S2-2：這台裝置現在可不可以用：還在配對清單裡，而且沒有停用。
+   *
+   * 直連的 HTTPS 請求、relay 代理的請求、場次啟動前都用這一條規則。瀏覽器閘道的固定身分不在配對清單裡，由呼叫端排除。
+   * @param uuid 裝置的 uuid。
+   */
+  bool client_allowed(std::string_view uuid);
+
+  /**
    * @brief §RELAY-AUTH：用配對清單驗證 relay 代理請求的簽章（說明見 relay_auth.h）。
    * @param cert_fingerprint client 宣告的憑證指紋（DER 的 SHA-256，小寫 hex）。
    * @param message relay_auth::message() 組出的簽章內容。
