@@ -457,8 +457,8 @@ namespace gw {
     impl->sound = impl->pc->addTrack(sound);
     impl->sound->onMessage([](const rtc::binary &) {}, [](const std::string &) {});
     const auto meter = std::make_shared<loss_meter_t>();
-    impl->sound->setMediaHandler(std::make_shared<report_watcher_t>(impl->sound_ssrc, [meter, loss = impl->sound_loss](uint16_t seq, int32_t lost) {
-      if (const int permille = meter->on_report(now_ms(), seq, lost)) {
+    impl->sound->setMediaHandler(std::make_shared<report_watcher_t>(impl->sound_ssrc, [meter, loss = impl->sound_loss](rtc_report_t r) {
+      if (const int permille = meter->on_report(now_ms(), r.highest_seq, r.cumulative_lost)) {
         *loss = permille;
       }
     }));
