@@ -19,6 +19,7 @@
 // 不送滑鼠移動；trigger 按下／放開＝按鍵按下／放開；Shift／Ctrl／Alt／Win 黏滯（按一下保持，下一個一般鍵
 // 放開後自動放開）。開關：控制器（Touch 左 menu、Index 左 thumbstick click、Frame 左 view）、熱鍵
 // Ctrl+Alt+Shift+K、鍵盤上的 ✕。失去 FOCUSED 或關閉鍵盤時放開按住的鍵與修飾鍵。
+// §XR-KBD-DRAG（2026-12-23）：鍵盤下緣外的白條可以拖（幾何與狀態在 xrkbdrag.h）；拖動中不送按鍵、不送滑鼠。
 // 一般模式下不記錄按了哪些鍵（避免 log 變成 keylogger），只記數量；dev --xr-test-keyboard 才逐鍵記錄。
 
 #pragma once
@@ -33,6 +34,7 @@
 #include <functional>
 #include <vector>
 
+#include "xrkbdrag.h"
 #include "xrkeyboard.h"
 #include "xrwheel.h"
 
@@ -211,6 +213,18 @@ public:
     // 貼圖需要重畫（黏滯修飾鍵變了）；取回即清除
     bool takeKeyboardDirty() { const bool d = m_KbDirty; m_KbDirty = false; return d; }
     // 高亮：目前射線指著的鍵（-1＝沒有）與是否按住中
+    // §XR-KBD-DRAG：白條的狀態（0＝平常、1＝射線指著、2＝拖動中）
+    int keyboardBarState() const { return m_KbDrag.active() ? 2 : (m_KbBarHover ? 1 : 0); }
+    // §XR-KBD-DRAG：拖動中這一格鍵盤中心要移到哪（LOCAL 空間）；取回即清除，沒有回 false
+    bool takeKeyboardMove(XrVector3f* center)
+    {
+        if (!m_KbMoveReq) {
+            return false;
+        }
+        m_KbMoveReq = false;
+        *center = m_KbMovePos;
+        return true;
+    }
     int keyboardHover(bool* pressed) const { *pressed = m_KbActiveKey >= 0 && m_KbActiveKey == m_KbHover; return m_KbHover; }
 
 private:
@@ -314,19 +328,27 @@ private:
     bool m_SwallowTriggerRise = false;
     bool m_TrigOnKb = false;       // 這次 trigger 按下發生在鍵盤上：放開前不轉成滑鼠左鍵
     bool m_KbHit = false;
+    // §XR-KBD-DRAG
+    xrkbdrag::Drag m_KbDrag;
+    bool m_KbBarHover = false;
+    bool m_KbMoveReq = false;
+    XrVector3f m_KbMovePos = {};
     uint64_t m_StatKeys = 0;
     // §VR-PLAYER：控制列
     bool m_PanelHit = false;
     bool m_TrigOnPanel = false;    // 這次扳機按下發生在控制列上：放開前不轉成螢幕上的左鍵
 
     // dev --xr-test-keyboard
+    static constexpr int kTestKbDrag = -2;  // §XR-KBD-DRAG："{drag}" 這一步拖白條（往右 15 cm、往上 10 cm）
     struct TestKbStep {
-        int key;
+        int key;  // -1＝空的一步
         bool holdPast = false;  // 這一步按下後不放，一直按到下一步的前半（測「按鍵讓鍵盤消失之後扳機還按著」）
     };
     XrRay::Vec3 m_TestKbLastOrigin = {0, 0, 0};  // 上一次合成射線（鍵盤關掉之後沿用同一條）
     XrRay::Vec3 m_TestKbLastDir = {0, 0, -1};
     bool m_TestKbHaveLast = false;
+    int m_TestKbDragStep = -1;                   // §XR-KBD-DRAG：m_TestKbDragFrom 是哪一步量的
+    XrRay::Vec3 m_TestKbDragFrom = {0, 0, 0};    // 這一步開始時白條的中心
     QString m_TestKbText;
     std::vector<TestKbStep> m_TestKbSteps;
     uint64_t m_TestKbStartNs = 0;

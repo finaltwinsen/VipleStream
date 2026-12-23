@@ -8,6 +8,7 @@
 #include "xrdesktopscreen.h"
 #include "xrphase.h"  // §VR-XRLOOP：相位換算、延遲鏈（header-only）
 #include "xrposeguard.h"  // §REVIEW-1213 H26：頭部姿態有效性（header-only）
+#include "xrkbdrag.h"  // §XR-KBD-DRAG：VR 介面與桌面串流的鍵盤用白條拖動（header-only）
 #include "xrdevknobs.h"  // §VR-FOVEA-REPROJ：圖層的做法（header-only，不依賴 OpenXR）
 #include "xrsynthguard.h"  // §VR-SYNTH-RACE：補幀時送出前又多一次 release 的補救規則（header-only）
 #include <Limelight.h>  // M4a R2：VIPLE_VR_TRACKING（sampleControllers）
@@ -63,6 +64,10 @@
 #endif
 
 namespace {
+
+// §XR-KBD-DRAG：VR 介面與桌面串流的鍵盤被拖到哪（相對螢幕擺放那一刻的頭部）。放在行程層級：介面每次交出再拿回 XR 都重建
+// XrContext，位置要留著；重置視角才清掉。只有 frame thread 碰，而且同一個時間只有一個 XrContext 在跑
+xrkbdrag::Placement s_FlatKbPlace;
 
 const char* const kExtVulkan2 = "XR_KHR_vulkan_enable2";
 const char* const kExtVulkan1 = "XR_KHR_vulkan_enable";
@@ -3636,6 +3641,11 @@ void XrContext::frameThreadMain()
                                 static_cast<double>(loc.pose.position.z), static_cast<double>(qp.position.x),
                                 static_cast<double>(qp.position.y), static_cast<double>(qp.position.z),
                                 m_EnabledExtensions.contains(QLatin1String(kExtCylinder)) ? "cylinder" : "quad");
+                    // §XR-KBD-DRAG：重置視角＝拖過的鍵盤也回到螢幕下方
+                    if (why == XrDesktopScreen::Reason::Recenter && s_FlatKbPlace.moved()) {
+                        s_FlatKbPlace.reset();
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] keyboard back under the screen (recenter)");
+                    }
                 }
                 else if (why == XrDesktopScreen::Reason::Recenter) {
                     m_Screen->requestRecenter();  // head pose 暫時無效：下一幀再試
@@ -4437,9 +4447,11 @@ void XrContext::frameThreadMain()
             }
         }
 
-        // 虛擬鍵盤：影像螢幕下方 6 cm、往使用者拉近 30 cm、後仰 30°（像筆電鍵盤），寬為螢幕 62%
+        // 虛擬鍵盤：影像螢幕下方 6 cm、往使用者拉近 30 cm、後仰 30°（像筆電鍵盤），寬為螢幕 62%。
+        // §XR-KBD-DRAG：用白條拖過就改擺在記住的位置（xrkbdrag.h）
         XrCompositionLayerQuad kbLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
         XrCompositionLayerQuad kbHi = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);
+        XrCompositionLayerQuad kbBarLayer = xrStruct<XrCompositionLayerQuad>(XR_TYPE_COMPOSITION_LAYER_QUAD);  // §XR-KBD-DRAG
         bool kbShown = false;
         XrPosef kbPose = {};
         float kbW = 0.0f, kbH = 0.0f;
@@ -4513,6 +4525,12 @@ void XrContext::frameThreadMain()
                 const XrRay::Vec3 down = XrRay::rotate(qt, {0.0f, -kbH * 0.5f, 0.0f});
                 kbPose.orientation = qt;
                 kbPose.position = {sp.position.x + top.x + down.x, sp.position.y + top.y + down.y, sp.position.z + top.z + down.z};
+                const XrVector3f hp = m_Screen->headPosition();
+                xrkbdrag::Pose placed;
+                if (s_FlatKbPlace.pose({hp.x, hp.y, hp.z}, m_Screen->yawRad(), &placed)) {
+                    kbPose.orientation = {placed.q.x, placed.q.y, placed.q.z, placed.q.w};
+                    kbPose.position = {placed.p.x, placed.p.y, placed.p.z};
+                }
                 kbLayer.layerFlags = 0;
                 kbLayer.space = m_LocalSpace;
                 kbLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
@@ -4924,16 +4942,50 @@ void XrContext::frameThreadMain()
             scr.aspect = screenAspect;
             m_Input->update(fs.predictedDisplayTime, m_LocalSpace, m_ViewSpace, scr,
                             m_State.load() == XR_SESSION_STATE_FOCUSED, steadyNowNs());
+            // §XR-KBD-DRAG：拖動中的新位置。這一格的圖層還是舊的，下一格才畫在新位置（命中也用同一個姿態，兩者一致）
+            XrVector3f kbMoved;
+            if (m_Input->takeKeyboardMove(&kbMoved)) {
+                const XrVector3f hp = m_Screen->headPosition();
+                s_FlatKbPlace.set({hp.x, hp.y, hp.z}, m_Screen->yawRad(), {kbMoved.x, kbMoved.y, kbMoved.z}, m_Screen->distanceM());
+            }
             // §VR-SHELL-SMOOTH：每個顯示格一次的重畫節拍（只有捲動中介面才會照著畫）。原本限在約 72 次／秒（144 Hz 時每兩格
             // 一張）：同一張顯示兩格，眼睛跟著內容移動時看到兩個影子，就是「抖」。一定要排在 update() 之後：介面收到時，
             // 這一格的捲動已經套用了
             if (shellOn && m_Options.onShellTick && fs.predictedDisplayPeriod > 0) {
                 m_Options.onShellTick(static_cast<uint64_t>(fs.predictedDisplayPeriod), fs.predictedDisplayTime, m_ShellShownScroll);
             }
+            // §XR-KBD-DRAG：白條，平常白色、指著或拖動中換成按鍵按下的顏色。白色用指標貼圖（黑白棋盤格）左上角那一格的內側，
+            // 退回純白方塊時同一塊也是白的
+            if (kbShown && m_Input->keyboardOpen() && layerCount < 7) {
+                const int barState = m_Input->keyboardBarState();
+                const bool hiReady = barState != 0 && m_KbPressSwapchain != XR_NULL_HANDLE &&
+                                     ensureSolidQuad(m_KbPressSwapchain, m_KbPressImages, m_KbPressImageCount, &m_KbPressReady,
+                                                     0.10f * 0.55f, 0.45f * 0.55f, 1.0f * 0.55f, 0.55f);
+                if (hiReady || m_PointerReady) {
+                    const xrkbdrag::Bar bar = xrkbdrag::barFor(kbW);
+                    const xrkbdrag::Pose bp = xrkbdrag::barPose({{kbPose.orientation.x, kbPose.orientation.y, kbPose.orientation.z,
+                                                                  kbPose.orientation.w},
+                                                                 {kbPose.position.x, kbPose.position.y, kbPose.position.z}},
+                                                                kbW, kbH);
+                    constexpr int32_t kCell = static_cast<int32_t>(kPointerPx) / 4;
+                    static_assert(kCell >= 4, "the white cell of the pointer texture is too small to crop");
+                    kbBarLayer.layerFlags = hiReady ? XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT : 0;
+                    kbBarLayer.space = m_LocalSpace;
+                    kbBarLayer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                    kbBarLayer.subImage.swapchain = hiReady ? m_KbPressSwapchain : m_PointerSwapchain;
+                    kbBarLayer.subImage.imageRect.offset = hiReady ? XrOffset2Di{0, 0} : XrOffset2Di{1, 1};
+                    kbBarLayer.subImage.imageRect.extent = hiReady ? XrExtent2Di{8, 8} : XrExtent2Di{kCell - 2, kCell - 2};
+                    kbBarLayer.subImage.imageArrayIndex = 0;
+                    kbBarLayer.pose.orientation = kbPose.orientation;
+                    kbBarLayer.pose.position = {bp.p.x, bp.p.y, bp.p.z};
+                    kbBarLayer.size = {barState == 2 ? bar.visW * 1.2f : bar.visW, bar.visH};
+                    layers[layerCount++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&kbBarLayer);
+                }
+            }
             // 鍵盤高亮：射線指著的鍵（按住時換色），貼在鍵盤面前 2 mm
             bool hiPressed = false;
             const int hover = kbShown ? m_Input->keyboardHover(&hiPressed) : -1;
-            if (hover >= 0 && layerCount < 7) {
+            if (hover >= 0 && layerCount < 8) {
                 XrSwapchain hsc = hiPressed ? m_KbPressSwapchain : m_KbHoverSwapchain;
                 const bool ready = hiPressed
                                        ? ensureSolidQuad(m_KbPressSwapchain, m_KbPressImages, m_KbPressImageCount, &m_KbPressReady,
@@ -4979,7 +5031,7 @@ void XrContext::frameThreadMain()
                                     1.0f, 1.0f, 1.0f);
                 }
             }
-            if (m_PointerReady && m_Input->pointerPose(&pp) && layerCount < 8) {
+            if (m_PointerReady && m_Input->pointerPose(&pp) && layerCount < 9) {
                 const float size = screenW * 0.008f;  // 1080p 螢幕上約 16 px
                 pointer.layerFlags = 0;
                 pointer.space = m_LocalSpace;

@@ -57,6 +57,10 @@ XrQuaternionf yawQuat(float yaw)
 XrRay::Vec3 sub(const XrRay::Vec3& a, const XrRay::Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 XrRay::Vec3 add(const XrRay::Vec3& a, const XrRay::Vec3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 XrRay::Vec3 fromXr(const XrVector3f& v) { return {v.x, v.y, v.z}; }
+xrkbdrag::Pose toKbPose(const XrPosef& p)
+{
+    return {{p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w}, {p.position.x, p.position.y, p.position.z}};
+}
 XrRay::Vec3 normalize(const XrRay::Vec3& v)
 {
     const float l = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
@@ -294,6 +298,12 @@ XrInput::XrInput(const XrInputSink& sink, bool testPointer, const QString& testK
             if (capsKey >= 0) {
                 m_TestKbSteps.push_back({capsKey});
             }
+            i += 5;
+            continue;
+        }
+        // §XR-KBD-DRAG："{drag}"＝先把鍵盤拖到別處，之後的鍵打在新的位置（驗命中區有跟著移）
+        if (typed.mid(i, 6) == QLatin1String("{drag}")) {
+            m_TestKbSteps.push_back({kTestKbDrag});
             i += 5;
             continue;
         }
@@ -1104,6 +1114,8 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
         // §REVIEW-1119：這條路不會走到鍵盤求交，高亮不要留在上一顆鍵。
         m_KbHover = -1;
         m_KbHit = false;
+        m_KbBarHover = false;
+        m_KbDrag.cancel();  // §XR-KBD-DRAG：鍵盤不在畫面上了
         // §REVIEW-1104：沒有平面螢幕就返回；影片模式按住的扳機，放開前不要補送成左鍵
         if (playerMode && !m_TestPointer && m_TestKbText.isEmpty()) {
             const bool anyTrig = m_PlayerWas[0][0] || m_PlayerWas[0][1];
@@ -1167,6 +1179,7 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
             releaseAll("dominant hand change");
             // §REVIEW-1119：releaseAll 只放滑鼠鍵。鍵盤上按住的鍵與扳機邊緣不重設的話，host 會一直連發，新手也點不下去。
             kbRelease();
+            m_KbDrag.cancel();  // §XR-KBD-DRAG：拖著的那一手換掉了，鍵盤停在原地
             m_KbTrigPrev = false;
             m_TrigOnKb = false;
             m_TrigOnPanel = false;
@@ -1276,6 +1289,8 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
             // §REVIEW-1119：命中控制列就離開，不會走到清鍵盤 hover 的地方，高亮停在上一顆鍵。
             m_KbHover = -1;
             m_KbHit = false;
+            m_KbBarHover = false;
+            m_KbDrag.cancel();
             return;
         }
     }
@@ -1298,6 +1313,8 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
         // §REVIEW-1119：螢幕不在就離開，同樣不會清鍵盤 hover。
         m_KbHover = -1;
         m_KbHit = false;
+        m_KbBarHover = false;
+        m_KbDrag.cancel();
         sendPlayerTrigger();
         return;
     }
@@ -1305,19 +1322,51 @@ void XrInput::update(XrTime displayTime, XrSpace local, XrSpace view, const Scre
     sendPlayerTrigger();
 
     // ── 虛擬鍵盤（優先於影像螢幕）──
-    bool kbHit = false;
-    if (m_KbOpen && screen.kbValid && haveRay) {
-        float ku = 0.0f, kv = 0.0f, kt = 0.0f;
-        if (XrRay::intersectQuad(screen.kbPose, screen.kbWidthM, screen.kbHeightM, origin, dir, &ku, &kv, &kt)) {
+    bool kbHit = false;  // 指著鍵盤或它下面的白條：不送滑鼠
+    const bool kbShown = m_KbOpen && screen.kbValid;
+    const xrkbdrag::Ray kbRay = {{origin.x, origin.y, origin.z}, {dir.x, dir.y, dir.z}};
+    xrkbdrag::Hit kh;
+    if (kbShown && haveRay) {
+        kh = xrkbdrag::hitTest(toKbPose(screen.kbPose), screen.kbWidthM, screen.kbHeightM, kbRay);
+        if (kh.target != xrkbdrag::Target::None) {
             kbHit = true;
-            m_KbHover = m_Kb.keyAt(ku, kv, XrKeyboard::pageOf(m_KbLocks));
-            const XrRay::Vec3 p = XrRay::quadPoint(screen.kbPose, screen.kbWidthM, screen.kbHeightM, ku, kv);
-            m_HitPose.position = {p.x, p.y, p.z};
+            m_HitPose.position = {kh.point.x, kh.point.y, kh.point.z};
             m_HitPose.orientation = screen.kbPose.orientation;
         }
     }
-    if (!kbHit) {
-        m_KbHover = -1;
+    m_KbHover = kh.target == xrkbdrag::Target::Keys ? m_Kb.keyAt(kh.u, kh.v, XrKeyboard::pageOf(m_KbLocks)) : -1;
+    m_KbBarHover = kh.target == xrkbdrag::Target::Bar && m_KbActiveKey < 0;
+    // §XR-KBD-DRAG：抓著白條時整段提早離開，射線掃過按鍵或畫面都不會變成按鍵或點擊；放開的那一格也算在內。
+    // 新位置由 XrContext 在這一格的 update() 之後取走，下一格的命中就用新的鍵盤姿態算
+    {
+        xrkbplace::Vec3 moved;
+        const xrkbdrag::Drag::Action act = m_KbDrag.step(
+            kbShown, haveRay, kbRay, kh.target,
+            {screen.kbPose.position.x, screen.kbPose.position.y, screen.kbPose.position.z}, leftDesired, m_KbTrigPrev,
+            !playerMode && !m_Pressed[0] && !m_Pressed[1] && m_KbActiveKey < 0, &moved);
+        if (act == xrkbdrag::Drag::Action::Moved) {
+            m_KbMovePos = {moved.x, moved.y, moved.z};
+            m_KbMoveReq = true;
+        }
+        if (act == xrkbdrag::Drag::Action::Ended) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-INPUT] keyboard moved (%s hand), now at (%.2f, %.2f, %.2f)",
+                        m_Dominant ? "right" : "left", static_cast<double>(screen.kbPose.position.x),
+                        static_cast<double>(screen.kbPose.position.y), static_cast<double>(screen.kbPose.position.z));
+        }
+        if (m_KbDrag.active() || act == xrkbdrag::Drag::Action::Ended) {
+            m_TrigOnKb = leftDesired;
+            m_KbTrigPrev = leftDesired;
+            m_KbHover = -1;
+            m_KbHit = false;
+            m_KbBarHover = false;
+            m_Hit = false;
+            m_ScrollAccum = 0.0f;
+            m_FiltU.reset();
+            m_FiltV.reset();
+            m_LastFilterNs = nowNs;
+            m_LastScrollTime = displayTime;
+            return;
+        }
     }
     // §REVIEW-1104：控制列 panelClick 已處理；影片模式的扳機不再當左鍵或鍵盤鍵
     const bool triggerHeld = leftDesired;
@@ -1602,6 +1651,8 @@ void XrInput::releaseKeyboard(const char* why)
         m_KbDirty = true;
     }
     m_KbHover = -1;
+    m_KbBarHover = false;
+    m_KbDrag.cancel();  // §XR-KBD-DRAG：失焦、關鍵盤、切手把模式都停在原地
     m_KbTrigPrev = false;
     // §REVIEW-1111（第二輪）：m_TrigOnKb 不在這裡清。按關閉鍵（或按著鍵時鍵盤被關掉）的那一下扳機還按著，
     // 清掉的話下一格會被當成在螢幕上按左鍵；它在扳機放開時才清（update 裡）。
@@ -1740,6 +1791,30 @@ bool XrInput::syntheticKeyboardRay(XrTime t, XrSpace local, XrSpace view, const 
     const double f = seq / kStep - step;
     const TestKbStep& cur = m_TestKbSteps[static_cast<size_t>(step)];
     const bool heldFromPrev = step > 0 && m_TestKbSteps[static_cast<size_t>(step) - 1].holdPast;
+    if (cur.key == kTestKbDrag && s.kbValid) {
+        // §XR-KBD-DRAG：0～0.3 瞄準白條、0.3 按下、0.35～0.8 移動、0.85 放開。目標點從這一步開始時的白條位置算，
+        // 不跟著鍵盤移（跟著的話目標會一直往前跑）
+        XrSpaceLocation loc = xrStruct<XrSpaceLocation>(XR_TYPE_SPACE_LOCATION);
+        if (XR_FAILED(xrLocateSpace(view, local, t, &loc)) || !(loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) {
+            return false;
+        }
+        if (m_TestKbDragStep != step) {
+            m_TestKbDragStep = step;
+            const xrkbdrag::Pose bar = xrkbdrag::barPose(toKbPose(s.kbPose), s.kbWidthM, s.kbHeightM);
+            m_TestKbDragFrom = {bar.p.x, bar.p.y, bar.p.z};
+        }
+        const float k = std::clamp(static_cast<float>((f - 0.35) / 0.45), 0.0f, 1.0f);
+        const XrRay::Vec3 right = XrRay::rotate(s.kbPose.orientation, {1.0f, 0.0f, 0.0f});
+        const XrRay::Vec3 target = {m_TestKbDragFrom.x + right.x * 0.15f * k, m_TestKbDragFrom.y + 0.10f * k,
+                                    m_TestKbDragFrom.z + right.z * 0.15f * k};
+        *origin = fromXr(loc.pose.position);
+        *dir = normalize(sub(target, *origin));
+        m_TestKbLastOrigin = *origin;
+        m_TestKbLastDir = *dir;
+        m_TestKbHaveLast = true;
+        *trigger = f >= 0.3 && f < 0.85;
+        return true;
+    }
     if (cur.key < 0 || !s.kbValid) {
         // 鍵盤已經不在（上一步點了關閉鍵）：射線留在原地，扳機照上一步的要求多按半步
         if (!m_TestKbHaveLast) {
