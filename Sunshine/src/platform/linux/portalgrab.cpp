@@ -188,10 +188,22 @@ namespace portal {
   }};
 
   struct dbus_response_t {
-    GMainLoop *loop;
-    GVariant *response;
-    GDBusConnection *conn;
-    guint subscription_id;
+    GMainLoop *loop = nullptr;
+    GVariant *response = nullptr;
+    GDBusConnection *conn = nullptr;
+    guint subscription_id = 0;
+    std::string request_path;  // 目前訂閱的 Request 路徑
+
+    dbus_response_t() = default;
+    dbus_response_t(const dbus_response_t &) = delete;
+    dbus_response_t &operator=(const dbus_response_t &) = delete;
+
+    // 還沒開始等就放棄（呼叫失敗）時也要取消訂閱：callback 的 user_data 指向這個物件
+    ~dbus_response_t() {
+      if (subscription_id != 0 && conn != nullptr) {
+        g_dbus_connection_signal_unsubscribe(conn, subscription_id);
+      }
+    }
   };
 
   struct shared_state_t {
@@ -422,11 +434,9 @@ namespace portal {
       GDBusProxy *proxy = use_screencast ? screencast_proxy : remote_desktop_proxy;
       const char *session_type = use_screencast ? "ScreenCast" : "RemoteDesktop";
 
-      dbus_response_t response = {
-        nullptr,
-      };
+      dbus_response_t response;
       g_autofree gchar *request_token = nullptr;
-      create_request_path(conn, nullptr, &request_token);
+      dbus_response_prepare(&response, loop, conn, &request_token);
 
       GVariantBuilder builder;
       g_variant_builder_init(&builder, G_VARIANT_TYPE("(a{sv})"));
@@ -443,9 +453,7 @@ namespace portal {
         return -1;
       }
 
-      const gchar *request_path = nullptr;
-      g_variant_get(reply, "(o)", &request_path);
-      dbus_response_init(&response, loop, conn, request_path);
+      dbus_response_follow_handle(&response, reply);
 
       g_autoptr(GVariant) create_response = dbus_response_wait(&response);
 
@@ -519,11 +527,9 @@ namespace portal {
     }
 
     int select_remote_desktop_devices(GMainLoop *loop, const gchar *session_path) {
-      dbus_response_t response = {
-        nullptr,
-      };
+      dbus_response_t response;
       g_autofree gchar *request_token = nullptr;
-      create_request_path(conn, nullptr, &request_token);
+      dbus_response_prepare(&response, loop, conn, &request_token);
 
       GVariantBuilder builder;
       g_variant_builder_init(&builder, G_VARIANT_TYPE("(oa{sv})"));
@@ -545,9 +551,7 @@ namespace portal {
         return -1;
       }
 
-      const gchar *request_path = nullptr;
-      g_variant_get(reply, "(o)", &request_path);
-      dbus_response_init(&response, loop, conn, request_path);
+      dbus_response_follow_handle(&response, reply);
 
       g_autoptr(GVariant) devices_response = dbus_response_wait(&response);
 
@@ -572,11 +576,9 @@ namespace portal {
     }
 
     int select_screencast_sources(GMainLoop *loop, const gchar *session_path, bool persist) {
-      dbus_response_t response = {
-        nullptr,
-      };
+      dbus_response_t response;
       g_autofree gchar *request_token = nullptr;
-      create_request_path(conn, nullptr, &request_token);
+      dbus_response_prepare(&response, loop, conn, &request_token);
 
       GVariantBuilder builder;
       g_variant_builder_init(&builder, G_VARIANT_TYPE("(oa{sv})"));
@@ -600,9 +602,7 @@ namespace portal {
         return -1;
       }
 
-      const gchar *request_path = nullptr;
-      g_variant_get(reply, "(o)", &request_path);
-      dbus_response_init(&response, loop, conn, request_path);
+      dbus_response_follow_handle(&response, reply);
 
       g_autoptr(GVariant) sources_response = dbus_response_wait(&response);
 
@@ -630,11 +630,9 @@ namespace portal {
       GDBusProxy *proxy = use_screencast ? screencast_proxy : remote_desktop_proxy;
       const char *session_type = use_screencast ? "ScreenCast" : "RemoteDesktop";
 
-      dbus_response_t response = {
-        nullptr,
-      };
+      dbus_response_t response;
       g_autofree gchar *request_token = nullptr;
-      create_request_path(conn, nullptr, &request_token);
+      dbus_response_prepare(&response, loop, conn, &request_token);
 
       GVariantBuilder builder;
       g_variant_builder_init(&builder, G_VARIANT_TYPE("(osa{sv})"));
@@ -651,9 +649,7 @@ namespace portal {
         return -1;
       }
 
-      const gchar *request_path = nullptr;
-      g_variant_get(reply, "(o)", &request_path);
-      dbus_response_init(&response, loop, conn, request_path);
+      dbus_response_follow_handle(&response, reply);
 
       g_autoptr(GVariant) start_response = dbus_response_wait(&response);
 
@@ -806,8 +802,28 @@ namespace portal {
       response->loop = loop;
       response->response = nullptr;
       response->conn = conn;
+      response->request_path = request_path;
       response->subscription_id = g_dbus_connection_signal_subscribe(conn, PORTAL_NAME, REQUEST_IFACE, "Response", request_path, nullptr, G_DBUS_SIGNAL_FLAGS_NONE, on_response_received_cb, response, nullptr);
       // §REVIEW-1215 R008：不修——Response 要等使用者在桌面的授權對話框上按下去，加逾時會在使用者不在時判定失敗、對話框還留在畫面上，下一次又跳一個。
+    }
+
+    // §REVIEW-1223 U1（上游 Sunshine 010f9564）：送出請求之前就先訂閱 Response。portal 可能在回覆呼叫之後不到 1 毫秒就送出
+    // Response，等回覆到了才訂閱會漏掉它，而這裡的等待沒有逾時，就一直等下去。路徑可以由 handle_token 先算出來
+    // （org.freedesktop.portal.Request 的規定）。
+    static void dbus_response_prepare(dbus_response_t *response, GMainLoop *loop, GDBusConnection *conn, gchar **out_token) {
+      g_autofree gchar *request_path = nullptr;
+      create_request_path(conn, &request_path, out_token);
+      dbus_response_init(response, loop, conn, request_path);
+    }
+
+    // portal 回的路徑和先算的不同時（xdg-desktop-portal 0.9 以前不照 handle_token 命名）改訂閱它回的那一個，行為同以前
+    static void dbus_response_follow_handle(dbus_response_t *response, GVariant *reply) {
+      const gchar *request_path = nullptr;
+      g_variant_get(reply, "(&o)", &request_path);
+      if (response->request_path != request_path) {
+        g_dbus_connection_signal_unsubscribe(response->conn, response->subscription_id);
+        dbus_response_init(response, response->loop, response->conn, request_path);
+      }
     }
 
     static GVariant *dbus_response_wait(struct dbus_response_t *response) {
