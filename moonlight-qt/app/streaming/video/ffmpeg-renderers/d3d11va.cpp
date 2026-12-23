@@ -68,7 +68,9 @@ typedef struct _CSC_CONST_BUF
     // §REVIEW-1203 #19：1／解碼貼圖寬高（含對齊 padding），給 YUV420 Catmull-Rom／CAS
     // 當來源 texel 大小；其他 shader 的 cbuffer 沒宣告這一欄，不受影響。
     float lumaTexel[2];
-    float padding2[2];
+
+    // 亮度最後一個有效 texel 的中心。解碼貼圖有對齊 padding 時，線性取樣到畫面最右、最下一排會混到 padding
+    float lumaTexMax[2];
 } CSC_CONST_BUF, *PCSC_CONST_BUF;
 static_assert(sizeof(CSC_CONST_BUF) % 16 == 0, "Constant buffer sizes must be a multiple of 16");
 
@@ -2420,6 +2422,11 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
                                   ((float)(frame->width - 1) / framesContext->width) : 1.0f;
     constBuf.chromaUVMax[1] = frame->height != (int)framesContext->height ?
                                   ((float)(frame->height - 1) / framesContext->height) : 1.0f;
+
+    constBuf.lumaTexMax[0] = frame->width < framesContext->width ?
+                                 ((float)frame->width - 0.5f) / framesContext->width : 1.0f;
+    constBuf.lumaTexMax[1] = frame->height < framesContext->height ?
+                                 ((float)frame->height - 0.5f) / framesContext->height : 1.0f;
 
     constBuf.lumaTexel[0] = framesContext->width > 0 ? 1.0f / (float)framesContext->width : 0.0f;
     constBuf.lumaTexel[1] = framesContext->height > 0 ? 1.0f / (float)framesContext->height : 0.0f;

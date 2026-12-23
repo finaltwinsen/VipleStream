@@ -31,9 +31,10 @@ cbuffer CSC_CONST_BUF : register(b0)
 {
     min16float3x3 cscMatrix;
     min16float3 offsets;
-    min16float2 chromaOffset;
-    min16float2 chromaTexMax;
+    float2 chromaOffset;
+    float2 chromaTexMax;
     float2 lumaTexel;       // 1／亮度貼圖寬高（含對齊 padding）；其他 YUV shader 不讀這一欄
+    float2 lumaTexMax;      // 最後一個有效 texel 的中心：再過去就是 padding
 };
 
 // Catmull-Rom spline weights
@@ -50,7 +51,8 @@ float4 cubicWeights(float t) {
 
 // Bicubic sample: 4 bilinear taps combined with Catmull-Rom weights
 // texelSize = 1.0 / actual_texture_resolution (lumaTexel from the constant buffer)
-float bicubicLuma(Texture2D<min16float> tex, SamplerState samp, float2 uv, float2 texelSize) {
+// texMax：每一個取樣點都要夾住，只夾 uv 的話右邊與下面的鄰點還是會讀到對齊用的 padding
+float bicubicLuma(Texture2D<min16float> tex, SamplerState samp, float2 uv, float2 texelSize, float2 texMax) {
     float2 iTc = uv / texelSize - 0.5;
     float2 f = frac(iTc);
     float2 tc = (floor(iTc) + 0.5) * texelSize;
@@ -63,8 +65,8 @@ float bicubicLuma(Texture2D<min16float> tex, SamplerState samp, float2 uv, float
     float2 f0 = float2(wx.y, wy.y) / max(s0, 0.001);
     float2 f1 = float2(wx.w, wy.w) / max(s1, 0.001);
 
-    float2 t0 = tc + (f0 - 1.0) * texelSize;
-    float2 t1 = tc + (f1 + 1.0) * texelSize;
+    float2 t0 = min(tc + (f0 - 1.0) * texelSize, texMax);
+    float2 t1 = min(tc + (f1 + 1.0) * texelSize, texMax);
 
     return (float)tex.SampleLevel(samp, float2(t0.x, t0.y), 0) * s0.x * s0.y
          + (float)tex.SampleLevel(samp, float2(t1.x, t0.y), 0) * s1.x * s0.y
@@ -72,7 +74,7 @@ float bicubicLuma(Texture2D<min16float> tex, SamplerState samp, float2 uv, float
          + (float)tex.SampleLevel(samp, float2(t1.x, t1.y), 0) * s1.x * s1.y;
 }
 
-float2 bicubicChroma(Texture2D<min16float2> tex, SamplerState samp, float2 uv, float2 texelSize) {
+float2 bicubicChroma(Texture2D<min16float2> tex, SamplerState samp, float2 uv, float2 texelSize, float2 texMax) {
     float2 iTc = uv / texelSize - 0.5;
     float2 f = frac(iTc);
     float2 tc = (floor(iTc) + 0.5) * texelSize;
@@ -85,8 +87,8 @@ float2 bicubicChroma(Texture2D<min16float2> tex, SamplerState samp, float2 uv, f
     float2 f0 = float2(wx.y, wy.y) / max(s0, 0.001);
     float2 f1 = float2(wx.w, wy.w) / max(s1, 0.001);
 
-    float2 t0 = tc + (f0 - 1.0) * texelSize;
-    float2 t1 = tc + (f1 + 1.0) * texelSize;
+    float2 t0 = min(tc + (f0 - 1.0) * texelSize, texMax);
+    float2 t1 = min(tc + (f1 + 1.0) * texelSize, texMax);
 
     return (float2)tex.SampleLevel(samp, float2(t0.x, t0.y), 0) * s0.x * s0.y
          + (float2)tex.SampleLevel(samp, float2(t1.x, t0.y), 0) * s1.x * s0.y
@@ -96,12 +98,12 @@ float2 bicubicChroma(Texture2D<min16float2> tex, SamplerState samp, float2 uv, f
 
 #if ENABLE_CAS
 // 取樣一個完整的 YUV→RGB 顏色（CAS 需要 4 個鄰居）。
-float3 sampleRGB(float2 uv, float2 lumaTexel, float2 chromaTexel)
+float3 sampleRGB(float2 uv, float2 chromaTexel)
 {
-    float y = bicubicLuma(luminancePlane, theSampler, uv, lumaTexel);
+    float y = bicubicLuma(luminancePlane, theSampler, uv, lumaTexel, lumaTexMax);
     float2 c = bicubicChroma(chrominancePlane, theSampler,
-                             min(uv + chromaOffset, chromaTexMax.rg),
-                             chromaTexel);
+                             min(uv + chromaOffset, chromaTexMax),
+                             chromaTexel, chromaTexMax);
     float3 v = float3(y, c) - (float3)offsets;
     return mul(v, (float3x3)cscMatrix);
 }
@@ -113,10 +115,10 @@ min16float4 main(ShaderInput input) : SV_TARGET
     float2 lumaTexelSize = lumaTexel;
     float2 chromaTexelSize = lumaTexelSize * 2.0;
 
-    float lumaY = bicubicLuma(luminancePlane, theSampler, input.tex, lumaTexelSize);
+    float lumaY = bicubicLuma(luminancePlane, theSampler, input.tex, lumaTexelSize, lumaTexMax);
     float2 chromaUV = bicubicChroma(chrominancePlane, theSampler,
-                                     min(input.tex + chromaOffset, chromaTexMax.rg),
-                                     chromaTexelSize);
+                                     min(input.tex + chromaOffset, chromaTexMax),
+                                     chromaTexelSize, chromaTexMax);
 
     min16float3 yuv = min16float3(lumaY, chromaUV);
     yuv -= offsets;
@@ -132,10 +134,10 @@ min16float4 main(ShaderInput input) : SV_TARGET
     float2 uvR = input.tex + float2( mov.x, 0.0);
 
     float3 centerRGB = (float3)yuv;
-    float3 n = sampleRGB(uvN, lumaTexelSize, chromaTexelSize);
-    float3 s = sampleRGB(uvS, lumaTexelSize, chromaTexelSize);
-    float3 l = sampleRGB(uvL, lumaTexelSize, chromaTexelSize);
-    float3 r = sampleRGB(uvR, lumaTexelSize, chromaTexelSize);
+    float3 n = sampleRGB(uvN, chromaTexelSize);
+    float3 s = sampleRGB(uvS, chromaTexelSize);
+    float3 l = sampleRGB(uvL, chromaTexelSize);
+    float3 r = sampleRGB(uvR, chromaTexelSize);
 
     float3 mnCross = min(min(n, s), min(l, r));
     float3 mxCross = max(max(n, s), max(l, r));
