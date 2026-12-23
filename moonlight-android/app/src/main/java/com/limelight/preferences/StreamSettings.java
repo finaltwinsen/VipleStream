@@ -799,9 +799,6 @@ public class StreamSettings extends Activity {
         // 只是不顯示：值照樣存在 SharedPreferences、照樣套用。
         private static final String[] ADVANCED_ONLY_KEYS = {
                 "checkbox_unlock_fps",
-                "list_fruc_quality",
-                "checkbox_fruc_backend_vulkan",
-                "checkbox_fruc_server_assist",
                 "checkbox_fruc_server_triple",
                 "checkbox_full_range",
                 "checkbox_enable_yuv444",

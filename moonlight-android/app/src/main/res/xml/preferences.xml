@@ -46,32 +46,12 @@
             android:title="@string/title_enable_fruc"
             android:summary="@string/summary_enable_fruc"
             android:defaultValue="false" />
-        <ListPreference
-            android:key="list_fruc_quality"
-            android:title="@string/title_fruc_quality"
-            android:summary="@string/summary_fruc_quality"
-            android:entries="@array/fruc_quality_names"
-            android:entryValues="@array/fruc_quality_values"
-            android:defaultValue="1"
-            android:dependency="checkbox_enable_fruc" />
-        <CheckBoxPreference
-            android:key="checkbox_fruc_backend_vulkan"
-            android:title="@string/title_fruc_backend_vulkan"
-            android:summary="@string/summary_fruc_backend_vulkan"
-            android:defaultValue="false"
-            android:dependency="checkbox_enable_fruc" />
-        <CheckBoxPreference
-            android:key="checkbox_fruc_server_assist"
-            android:title="@string/title_fruc_server_assist"
-            android:summary="@string/summary_fruc_server_assist"
-            android:defaultValue="false"
-            android:dependency="checkbox_enable_fruc" />
         <CheckBoxPreference
             android:key="checkbox_fruc_server_triple"
             android:title="@string/title_fruc_server_triple"
             android:summary="@string/summary_fruc_server_triple"
             android:defaultValue="false"
-            android:dependency="checkbox_fruc_server_assist" />
+            android:dependency="checkbox_enable_fruc" />
         <ListPreference
             android:key="video_format"
             android:title="@string/title_video_format"

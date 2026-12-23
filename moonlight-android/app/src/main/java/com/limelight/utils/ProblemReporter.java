@@ -356,9 +356,7 @@ public final class ProblemReporter {
         if (!cfg.enableFruc) {
             frucStr = "Off";
         } else {
-            String quality = cfg.frucQuality == 0 ? "Quality" : (cfg.frucQuality == 2 ? "Performance" : "Balanced");
-            String backend = cfg.frucBackendVulkan ? "Vulkan" : "GLES";
-            frucStr = "On (" + backend + "/" + quality + ")";
+            frucStr = cfg.frucServerTriple ? "On (3x)" : "On";
         }
         String vrStr = (isQuest || cfg.externalDisplay) ? "Yes" : "No";
         String streamSummary = String.format(Locale.US, "%dx%d @ %dfps, %s, %s, FRUC: %s, VR: %s",

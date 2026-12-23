@@ -75,18 +75,15 @@ public class PreferenceConfiguration {
     private static final String ENABLE_HDR_PREF_STRING = "checkbox_enable_hdr";
     private static final String ENABLE_FRUC_PREF_STRING = "checkbox_enable_fruc";
     private static final boolean DEFAULT_ENABLE_FRUC = false;
-    private static final String FRUC_QUALITY_PREF_STRING = "list_fruc_quality";
-    private static final String DEFAULT_FRUC_QUALITY = "1"; // 0=Quality, 1=Balanced, 2=Performance
-    // §I.C.7 — opt-in Vulkan FRUC backend. Default false (GLES) until §I.D
-    // resolves the dual-present + waitIdle thermal/throttle regression.
-    private static final String FRUC_BACKEND_VULKAN_PREF_STRING = "checkbox_fruc_backend_vulkan";
-    private static final boolean DEFAULT_FRUC_BACKEND_VULKAN = false;
-    // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀——主機算動態向量、隨影像送來，這台只做位移＋混合。
-    private static final String FRUC_SERVER_ASSIST_PREF_STRING = "checkbox_fruc_server_assist";
-    private static final boolean DEFAULT_FRUC_SERVER_ASSIST = false;
-    // §FRUC-SRV-3X（2026-12-22）：主機協力三倍補幀（主機只送 1/3 幀率、每張補兩張）；預設兩倍。
+    // §FRUC-SRV-3X（2026-12-22）：三倍補幀（主機只送 1/3 幀率、每張補兩張）；預設兩倍。
     private static final String FRUC_SERVER_TRIPLE_PREF_STRING = "checkbox_fruc_server_triple";
     private static final boolean DEFAULT_FRUC_SERVER_TRIPLE = false;
+    // 補幀設定的版本；2＝只剩「補幀」與「三倍」（一律用主機的向量）。見 migrateFrucPrefs()
+    private static final String FRUC_PREFS_VERSION_PREF_STRING = "fruc_prefs_version";
+    private static final int FRUC_PREFS_VERSION = 2;
+    private static final String LEGACY_FRUC_SERVER_ASSIST_PREF_STRING = "checkbox_fruc_server_assist";
+    private static final String LEGACY_FRUC_QUALITY_PREF_STRING = "list_fruc_quality";
+    private static final String LEGACY_FRUC_BACKEND_VULKAN_PREF_STRING = "checkbox_fruc_backend_vulkan";
     // VipleStream editorial design variant toggle. false = Safe (quieter
     // editorial grid, smaller masthead), true = Bold (magazine-cover
     // energy, oversized display type). Mirrors the Qt-side
@@ -223,10 +220,10 @@ public class PreferenceConfiguration {
     public boolean showGuideButton;
     public boolean enableHdr;
     public boolean enableFruc;
-    public int frucQuality;  // 0=Quality, 1=Balanced, 2=Performance
+    // 這兩項已經沒有設定可以改，固定用預設值；讀它們的補幀後端刪掉時一起刪
+    public int frucQuality = 1;
     public boolean frucBackendVulkan;
-    public boolean frucServerAssist;  // §FLAT-FRUC-SRV：server 協力補幀（只有補幀開著時才有意義）
-    public boolean frucServerTriple;  // §FRUC-SRV-3X：主機協力三倍（只有 enableFruc && frucServerAssist 時才有意義）
+    public boolean frucServerTriple;  // §FRUC-SRV-3X：三倍（只有 enableFruc 時才有意義）
     public boolean enableMpQuic;
     public int mpQuicScheduler;  // 0=Auto, 1=MinRTT, 2=Aggregate, 3=Redundant, 4=ECF  // §I.C.7 — false = GLES (default), true = Vulkan (experimental)
     public boolean designBold; // false = Safe, true = Bold editorial
@@ -580,9 +577,30 @@ public class PreferenceConfiguration {
                 Build.FINGERPRINT.contains("PPR1.180610.011/4079208_2235.1395");
     }
 
+    /**
+     * 補幀只剩主機算向量這一種，「主機協力」「品質」「Vulkan 後端」三個設定拿掉。只搬一次。
+     * 「三倍」以前要先開「主機協力」才有作用：沒開的人就算留著三倍也沒在用，不能升級完突然變成三倍。
+     */
+    static void migrateFrucPrefs(SharedPreferences prefs) {
+        if (prefs.getInt(FRUC_PREFS_VERSION_PREF_STRING, 0) >= FRUC_PREFS_VERSION) {
+            return;
+        }
+        SharedPreferences.Editor edit = prefs.edit();
+        if (!prefs.getBoolean(LEGACY_FRUC_SERVER_ASSIST_PREF_STRING, false)) {
+            edit.putBoolean(FRUC_SERVER_TRIPLE_PREF_STRING, false);
+        }
+        edit.remove(LEGACY_FRUC_SERVER_ASSIST_PREF_STRING)
+                .remove(LEGACY_FRUC_QUALITY_PREF_STRING)
+                .remove(LEGACY_FRUC_BACKEND_VULKAN_PREF_STRING)
+                .putInt(FRUC_PREFS_VERSION_PREF_STRING, FRUC_PREFS_VERSION)
+                .apply();
+    }
+
     public static PreferenceConfiguration readPreferences(Context context) {
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         PreferenceConfiguration config = new PreferenceConfiguration();
+
+        migrateFrucPrefs(prefs);
 
         // Migrate legacy preferences to the new locations
         if (prefs.contains(LEGACY_ENABLE_51_SURROUND_PREF_STRING)) {
@@ -761,17 +779,6 @@ public class PreferenceConfiguration {
         config.showGuideButton = prefs.getBoolean(SHOW_GUIDE_BUTTON_PREF_STRING, SHOW_GUIDE_BUTTON_DEFAULT);
         config.enableHdr = prefs.getBoolean(ENABLE_HDR_PREF_STRING, DEFAULT_ENABLE_HDR) && !isShieldAtvFirmwareWithBrokenHdr();
         config.enableFruc = prefs.getBoolean(ENABLE_FRUC_PREF_STRING, DEFAULT_ENABLE_FRUC);
-        // §REVIEW-1215 R041：偏好值可能是舊版殘留或非數字字串，直接 Integer.parseInt 會讓 readPreferences 崩潰；比照 FPS 防禦並檢查範圍。
-        try {
-            config.frucQuality = Integer.parseInt(prefs.getString(FRUC_QUALITY_PREF_STRING, DEFAULT_FRUC_QUALITY));
-            if (config.frucQuality < 0 || config.frucQuality > 2) {
-                throw new IllegalArgumentException();
-            }
-        } catch (Exception e) {
-            config.frucQuality = Integer.parseInt(DEFAULT_FRUC_QUALITY);
-        }
-        config.frucBackendVulkan = prefs.getBoolean(FRUC_BACKEND_VULKAN_PREF_STRING, DEFAULT_FRUC_BACKEND_VULKAN);
-        config.frucServerAssist = prefs.getBoolean(FRUC_SERVER_ASSIST_PREF_STRING, DEFAULT_FRUC_SERVER_ASSIST);
         config.frucServerTriple = prefs.getBoolean(FRUC_SERVER_TRIPLE_PREF_STRING, DEFAULT_FRUC_SERVER_TRIPLE);
         config.enableMpQuic = prefs.getBoolean(ENABLE_MPQUIC_PREF_STRING, DEFAULT_ENABLE_MPQUIC);
         try {

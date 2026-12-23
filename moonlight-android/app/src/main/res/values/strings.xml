@@ -124,7 +124,7 @@
     <string name="perf_overlay_netdrops">Frames dropped by your network connection: %1$.2f%%</string>
     <string name="perf_overlay_netlatency">Average network latency: %1$d ms (variance: %2$d ms)</string>
     <string name="perf_overlay_dectime">Average decoding time: %1$.2f ms</string>
-    <string name="perf_overlay_fruc_separator">--- Frame Interpolation (FRUC) ---</string>
+    <string name="perf_overlay_fruc_separator">--- Frame Interpolation ---</string>
     <string name="perf_overlay_fruc_active">Status: Active (%1$s)</string>
     <string name="perf_overlay_fruc_mode_server">Host-assisted %1$s</string>
     <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
@@ -145,8 +145,8 @@
     <string name="fruc_notice_cannot_keep_up">This device cannot keep up. Frame interpolation is off for this session.</string>
 
     <!-- FRUC Settings (preferences.xml) -->
-    <string name="title_enable_fruc">Frame interpolation (FRUC)</string>
-    <string name="summary_enable_fruc">Doubles displayed frame rate by interpolating between server frames on-device. Same smoothness with half the bandwidth. Adds a little latency.\n\nRecommended: set host FPS to half your display refresh rate (e.g. 45 for a 90 Hz screen, 60 for 120 Hz).</string>
+    <string name="title_enable_fruc">Frame interpolation</string>
+    <string name="summary_enable_fruc">The host works out the motion and sends it with the video; this device adds frames between the real ones. The host sends half of the frame rate you set, so set FPS to your screen refresh rate (for example 120 on a 120 Hz screen). If the host cannot do this, you receive the full frame rate instead.</string>
     <string name="title_fruc_quality">FRUC quality preset</string>
     <string name="summary_fruc_quality">Tradeoff between motion-tracking accuracy and GPU load. Default: Balanced. When host-assisted interpolation is enabled, this setting is only used when falling back to generic interpolation.</string>
     <string name="title_fruc_backend_vulkan">Use Vulkan FRUC backend (experimental)</string>
@@ -256,7 +256,7 @@
     <string name="title_fps_list">Video frame rate</string>
     <string name="summary_fps_list">Increase for a smoother video stream. Decrease for better performance on lower end devices.</string>
     <string name="title_seekbar_bitrate">Video bitrate</string>
-    <string name="summary_seekbar_bitrate">Total stream bitrate. Increase for better image quality, decrease to improve performance on slower connections. With FRUC 2x enabled, this total stays the same but is spread across half as many frames, so per-frame bitrate effectively doubles.</string>
+    <string name="summary_seekbar_bitrate">Total stream bitrate. Increase for better image quality, decrease to improve performance on slower connections. With frame interpolation enabled, this total stays the same but is spread across half as many frames, so per-frame bitrate effectively doubles.</string>
     <string name="suffix_seekbar_bitrate_mbps">Mbps</string>
     <string name="title_checkbox_stretch_video">Stretch video to full-screen</string>
     <string name="title_checkbox_external_display">Show the stream on an external display</string>

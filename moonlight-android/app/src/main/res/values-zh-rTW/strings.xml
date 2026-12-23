@@ -89,7 +89,7 @@
     <string name="perf_overlay_renderingfps">轉譯影格速率：%1$.2f FPS</string>
     <string name="perf_overlay_netdrops">網路連線丟棄的影格：%1$.2f%%</string>
     <string name="perf_overlay_dectime">平均解碼時間：%1$.2f ms</string>
-    <string name="perf_overlay_fruc_separator">--- 補幀 (FRUC) ---</string>
+    <string name="perf_overlay_fruc_separator">--- 補幀 ---</string>
     <string name="perf_overlay_fruc_active">狀態：已啟用 (%1$s)</string>
     <string name="perf_overlay_fruc_mode_server">主機協力 %1$s</string>
     <string name="perf_overlay_fruc_mode_generic">一般 %1$s</string>
@@ -139,7 +139,7 @@
     <string name="title_fps_list">視訊影格速率</string>
     <string name="summary_fps_list">提高影格速率以取得更順暢的視訊串流，降低可在低效能裝置上取得更好的串流體驗。</string>
     <string name="title_seekbar_bitrate">視訊位元速率</string>
-    <string name="summary_seekbar_bitrate">串流總位元速率。調高可提升圖像品質，調低可在較慢的網路中取得更穩定的串流。啟用 FRUC 2x 後總位元速率不變，但只分給一半的幀數，因此每幀分到的位元速率約為兩倍。</string>
+    <string name="summary_seekbar_bitrate">串流總位元速率。調高可提升圖像品質，調低可在較慢的網路中取得更穩定的串流。啟用補幀後總位元速率不變，但只分給一半的幀數，因此每幀分到的位元速率約為兩倍。</string>
     <string name="title_unlock_fps">解鎖所有可用影格速率</string>
     <string name="summary_unlock_fps">以 90 或 120 FPS 串流可能會降低高效能裝置上的延遲，但在不支援的裝置上可能會造成卡頓或不穩定</string>
     <string name="title_checkbox_stretch_video">將畫面延展至全螢幕</string>
@@ -489,8 +489,8 @@
     <string name="summary_checkbox_gamepad_motion_fallback">如果您連線的手把或 Android 版本不支援手把感測器，則改用裝置內建的動態感測器。\n注意：啟用此選項可能會導致您的手把在主機被辨識為 PlayStation 控制器。</string>
     <string name="title_checkbox_gamepad_motion_fallback">模擬手把動態感測器支援</string>
     <!-- FRUC Settings (preferences.xml) -->
-    <string name="title_enable_fruc">補幀（FRUC）</string>
-    <string name="summary_enable_fruc">在裝置端補出中間幀，把顯示幀率翻倍。同樣的順暢度只需一半的網路頻寬。會增加一點延遲。\n\n建議：把主機的 FPS 設為螢幕更新率的一半（例如 90 Hz 螢幕設 45 FPS、120 Hz 螢幕設 60 FPS）。</string>
+    <string name="title_enable_fruc">補幀</string>
+    <string name="summary_enable_fruc">主機算出動態、隨影像送來，這台裝置在真實畫面之間補上畫面。主機只送設定幀率的一半，所以 FPS 請直接設成螢幕的更新率（例如 120 Hz 的螢幕設 120）。主機做不到時，改收完整的幀率。</string>
     <string name="title_fruc_quality">補幀品質</string>
     <string name="summary_fruc_quality">在動態追蹤準確度與 GPU 負擔之間取得平衡。預設：標準。主機協力補幀啟用時，只在退回一般補幀時才用到這個設定。</string>
     <string name="title_fruc_backend_vulkan">使用 Vulkan 補幀後端（實驗性）</string>
