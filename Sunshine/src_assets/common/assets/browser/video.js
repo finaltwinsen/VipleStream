@@ -196,7 +196,15 @@ export class VideoPipe {
     const p = this.blender && parseMotion(buf);
     if (!p || !this.config) return;
     const m = takeMotion(p.data, this.config.codec);
-    if (m && (this.used === null || ((p.rtp - this.used) | 0) > 0)) this.#keep(p.rtp, m, p.frame);
+    if (!m) return;
+    // 線路一抖向量就可能比畫面晚到，那一張還在等著顯示的話照樣補得出來
+    const i = this.ready.findIndex((e) => !e.mid && !e.m && e.key === p.rtp);
+    if (i >= 0) {
+      const e = this.ready[i];
+      m.n = p.frame;
+      this.vectors.feed(m);
+      this.ready.splice(i, 1, ...this.#entries(e.f, m, e.key, e.c, e.from, e.p !== undefined));
+    } else if (this.used === null || ((p.rtp - this.used) | 0) > 0) this.#keep(p.rtp, m, p.frame);
   }
 
   #keep(key, m, n) {

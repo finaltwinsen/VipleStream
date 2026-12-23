@@ -124,15 +124,28 @@ await test('輸入改走直連時，要等前面走 WebSocket 的都處理完', 
 // ── 畫面的節拍（§REVIEW-1224 P10-1、P10-2、P10-5） ──
 const { VideoPipe } = await load('video.js');
 
+/** WebRTC 時另外送來的向量，只有一格、沒有位移（AV1 的格式最短） */
+function vectorPacket(n, rtp) {
+  const b = new Uint8Array(12 + 2 + 33);
+  const d = new DataView(b.buffer);
+  d.setUint8(0, 3);
+  d.setUint32(4, n, true);
+  d.setUint32(8, rtp, true);
+  b.set([0x7a, 33, 0x7a, 0x1c, 0x56, 0x69, 0x70, 0x6c, 0x65, 0x46, 0x4d, 0x56, 0x9e, 0x31, 0x42, 0xd8, 0x0b, 0x6e, 1, 0, 5, 8], 12);
+  [1, 1, 1920, 1080, 2].forEach((x, i) => d.setUint16(34 + i * 2, x, true));
+  b[46] = 0xc0;
+  return b.buffer;
+}
+
 /**
  * 正式的 VideoPipe＋假的螢幕與假的時鐘：照 times（主機畫這張的時間，毫秒）送畫面進去，記下每次螢幕更新畫了哪一張。
  * @param {{fps: number, hz?: number, times?: number[], secs?: number, blend?: boolean, field?: (k: number) => boolean,
  *          late?: (k: number, t: number) => number, line?: (t: number) => number, rtp?: boolean, via?: 'rtc' | 'ws',
- *          w?: number, h?: number, at?: (v: VideoPipe, t: number) => void}} o
+ *          vectorLate?: (k: number) => number, w?: number, h?: number, at?: (v: VideoPipe, t: number) => void}} o
  *          field：這張有沒有向量（可以補）；late：這張晚到多久；line：t 時到這裡的封包什麼時候放行（一批一批到的線路）；
- *          rtp：畫面帶不帶 RTP 時間（Safari 不帶）；at：每次螢幕更新之前叫一次
+ *          rtp：畫面帶不帶 RTP 時間（Safari 不帶）；vectorLate：WebRTC 的向量比畫面晚到多久；at：每次螢幕更新之前叫一次
  */
-async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () => true, late = () => 0, line = (t) => t, rtp = true, via = 'rtc', w = 1920, h = 1080, at = () => {} }) {
+async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () => true, late = () => 0, line = (t) => t, rtp = true, via = 'rtc', vectorLate = null, w = 1920, h = 1080, at = () => {} }) {
   times ??= Array.from({ length: secs * fps }, (_, i) => (i * 1000) / fps);
   const start = now;
   let calls = [];
@@ -166,7 +179,7 @@ async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () 
     decode(c) { this.cb.output(picture(c.data[0] + c.data[1] * 256, { timestamp: c.timestamp })); }
     close() { this.state = 'closed'; }
   };
-  v.configure({ via, fps, codec: 'avc1', w, h });
+  v.configure({ via, fps, codec: vectorLate ? 'av01' : 'avc1', w, h });
   if (via === 'rtc') v.readable({ getReader: () => ({ read: () => (queue.length ? Promise.resolve({ value: queue.shift() }) : new Promise((r) => (give = r))), cancel: async () => {} }) });
   const settled = async () => {
     for (let i = 0; i < 6; i++) await null;
@@ -178,13 +191,20 @@ async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () 
   let ticks = 0;
   let deep = 0;
   let queued = 0;
+  const vectors = [];
   let next = 3.1;
   for (let k = 0; k < times.length || next < times.at(-1) + 600; ) {
+    while (vectors.length && vectors[0][0] <= Math.min(next, arrive[k] ?? Infinity)) {
+      const [t, ...x] = vectors.shift();
+      now = start + t;
+      v.motion(vectorPacket(...x));
+    }
     if (k < times.length && arrive[k] <= next) {
       now = start + arrive[k];
       const rtpTimestamp = (4294000000 + Math.round(times[k] * 90)) % 2 ** 32; // 十秒左右會繞回 0
       const micros = Math.round(4290000000 + times[k] * 1000) % 2 ** 32;
-      if (blend) v.motions.set(via === 'rtc' ? rtpTimestamp : micros, { n: k, w: 1, h: 1, cell: 32, sw: 1920, sh: 1080, field: field(k) ? [] : null });
+      if (vectorLate) vectors.push([Math.max(vectors.at(-1)?.[0] ?? 0, arrive[k] + vectorLate(k)), k, rtpTimestamp]);
+      else if (blend) v.motions.set(via === 'rtc' ? rtpTimestamp : micros, { n: k, w: 1, h: 1, cell: 32, sw: 1920, sh: 1080, field: field(k) ? [] : null });
       if (via === 'rtc') {
         const value = picture(k, { metadata: () => (rtp ? { rtpTimestamp } : {}) });
         if (give) give({ value });
@@ -550,6 +570,13 @@ await test('解出來卻沒讀到的張數：晚一點才讀的不算，換一�
   u.reset();
   for (let i = 1; i < 10; i++) u.add(0, i * 15); // 瀏覽器沒有給
   assert.equal(u.count, 9);
+});
+
+await test('向量比畫面晚到，但那一張還沒顯示：照樣補', async () => {
+  const roll = dice();
+  const r = await pace({ fps: 30, blend: true, line: batches(70), vectorLate: () => (roll() < 0.15 ? 25 : -1) });
+  const mids = r.shown.filter((s) => s.mid).length / 600;
+  assert.ok(mids > 0.9 && r.fps > 57 && r.dropped < 3, `${mids} ${JSON.stringify(r)}`);
 });
 
 // ── 記住線路撐得住的碼率（P10-6） ──
