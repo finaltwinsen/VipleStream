@@ -267,10 +267,49 @@ public class FrucPresentPacerTest {
         long now = T0;
         pacer.onFrame(now, period, 2, true);
 
-        // 時間不動，節拍每張往前加一個來源間隔；超過兩個來源間隔就是來源比說好的快，回到現在
-        Assert.assertEquals(T0 + source, pacer.onFrame(now, period, 2, false));
-        Assert.assertEquals(T0 + 2 * source, pacer.onFrame(now, period, 2, false));
+        // 時間不動，節拍每張往前加一個來源間隔；連續 8 張都超過兩個來源間隔就是來源比說好的快，回到現在
+        for (int i = 1; i <= 2 + FrucPresentPacer.AHEAD_FRAMES - 1; i++) {
+            Assert.assertEquals(T0 + i * source, pacer.onFrame(now, period, 2, false));
+        }
         Assert.assertEquals(T0, pacer.onFrame(now, period, 2, false));
+    }
+
+    @Test
+    public void framesInBatchesNeverGoBackwards() {
+        // 60 fps 直通，封包每 5 張一批、批內隔 3 ms：後面幾張很早到，但排出去的時刻不可以比前一張早，間隔也要穩
+        final long source = 16_666_666L;
+        FrucPresentPacer pacer = new FrucPresentPacer();
+        pacer.onFrame(T0, source, 1, true);
+        long last = 0;
+        for (int i = 1; i <= 600; i++) {
+            final long now = T0 + (i / 5 * 5) * source + (i % 5) * 3_000_000L;
+            final long present = pacer.onFrame(now, source, 1, false);
+            if (i > 60) {
+                Assert.assertTrue("frame " + i + " step " + (present - last), present - last >= source / 2);
+                Assert.assertTrue("frame " + i + " step " + (present - last), present - last <= source * 3 / 2);
+            }
+            last = present;
+        }
+    }
+
+    @Test
+    public void lostFramesMoveTheCadenceAtOnce() {
+        // 路上少掉一張：這一張照自己的時刻走，不算晚到，也不會先當成偶爾晚到、下一張再晚一格
+        final long period = 8_000_000L;
+        for (int ratio = 1; ratio <= 3; ratio++) {
+            final long source = period * ratio;
+            FrucPresentPacer pacer = new FrucPresentPacer();
+            pacer.onFrame(T0, period, ratio, true);
+            for (int i = 1; i <= 60; i++) {
+                if (i == 40) {
+                    continue;
+                }
+                final long now = T0 + i * source;
+                Assert.assertEquals(now, pacer.onFrame(now, period, ratio, false, i == 41 ? 1 : 0));
+                Assert.assertFalse(pacer.held());
+                Assert.assertEquals(0, pacer.skipSlots());
+            }
+        }
     }
 
     @Test

@@ -3305,7 +3305,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     : (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0 ? 1
                     : (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_AV1) != 0 ? 2 : -1;
             if (srvCodec >= 0) {
-                decodeUnitLength = FlatMvStore.stripAccessUnit(decodeUnitData, decodeUnitLength, srvCodec, timestampUs);
+                decodeUnitLength = FlatMvStore.stripAccessUnit(decodeUnitData, decodeUnitLength, srvCodec, timestampUs,
+                        frameNumber);
             }
         }
 

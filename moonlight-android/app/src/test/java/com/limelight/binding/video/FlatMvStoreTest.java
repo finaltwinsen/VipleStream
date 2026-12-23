@@ -57,10 +57,10 @@ public class FlatMvStoreTest {
         pts++;
         if (flags >= 0) {
             final byte[] au = au(flags);
-            FlatMvStore.stripAccessUnit(au, au.length, HEVC, pts);
+            FlatMvStore.stripAccessUnit(au, au.length, HEVC, pts, pts);
             FlatMvStore.decodePending();
         } else {
-            FlatMvStore.stripAccessUnit(new byte[64], 64, HEVC, pts);
+            FlatMvStore.stripAccessUnit(new byte[64], 64, HEVC, pts, pts);
         }
         now += 17;
         return FlatMvStore.evaluateFrame(now, FlatMvStore.take(pts), true, playRatio, HOST_60);
@@ -96,11 +96,12 @@ public class FlatMvStoreTest {
         FlatMvStore.markNegotiated(true, null);
         for (int i = 1; i <= 40; i++) {  // 繞環狀緩衝兩圈多
             final byte[] au = vectorAu(i, 0);
-            assertEquals(0, FlatMvStore.stripAccessUnit(au, au.length, HEVC, i));
+            final int hostFrame = i <= 20 ? i : i + 3;  // 中間路上少了三張，序號要照主機的跳
+            assertEquals(0, FlatMvStore.stripAccessUnit(au, au.length, HEVC, i, hostFrame));
             FlatMvStore.decodePending();
             final FlatMvStore.Field f = FlatMvStore.take(i);
             assertVectors(i, f);
-            assertEquals(i, f.seq);
+            assertEquals(hostFrame, f.seq);
         }
     }
 
@@ -108,7 +109,7 @@ public class FlatMvStoreTest {
     public void aPictureThatArrivesBeforeItsVectorsGetsNone() {
         FlatMvStore.markNegotiated(true, null);
         final byte[] au = vectorAu(7, 0);
-        FlatMvStore.stripAccessUnit(au, au.length, HEVC, 1);
+        FlatMvStore.stripAccessUnit(au, au.length, HEVC, 1, 1);
         final FlatMvStore.Field f = FlatMvStore.take(1);  // 等一下就放棄
         assertNotNull(f);
         assertFalse(f.hasField());
@@ -119,7 +120,7 @@ public class FlatMvStoreTest {
         assertFalse("must not change behind the renderer's back", f.hasField());
         // 下一張照常
         final byte[] next = vectorAu(3, 0);
-        FlatMvStore.stripAccessUnit(next, next.length, HEVC, 2);
+        FlatMvStore.stripAccessUnit(next, next.length, HEVC, 2, 2);
         FlatMvStore.decodePending();
         assertVectors(3, FlatMvStore.take(2));
     }
@@ -129,8 +130,8 @@ public class FlatMvStoreTest {
         FlatMvStore.markNegotiated(true, null);
         final byte[] first = vectorAu(5, 0);
         final byte[] second = vectorAu(9, 0);
-        FlatMvStore.stripAccessUnit(first, first.length, HEVC, 1);
-        FlatMvStore.stripAccessUnit(second, second.length, HEVC, 2);
+        FlatMvStore.stripAccessUnit(first, first.length, HEVC, 1, 1);
+        FlatMvStore.stripAccessUnit(second, second.length, HEVC, 2, 2);
         FlatMvStore.decodePending();
         assertVectors(5, FlatMvStore.take(1));
         assertVectors(9, FlatMvStore.take(2));
@@ -140,7 +141,7 @@ public class FlatMvStoreTest {
     public void brokenVectorsCountAsReset() {
         FlatMvStore.markNegotiated(true, null);
         final byte[] au = vectorAu(5, 3);
-        assertEquals(0, FlatMvStore.stripAccessUnit(au, au.length, HEVC, 1));
+        assertEquals(0, FlatMvStore.stripAccessUnit(au, au.length, HEVC, 1, 1));
         FlatMvStore.decodePending();
         final FlatMvStore.Field f = FlatMvStore.take(1);
         assertEquals(FlatMvWire.FLAG_RESET, f.flags);
@@ -155,7 +156,7 @@ public class FlatMvStoreTest {
         assertFalse(d.changed);
         assertEquals(1, d.hostRatio);
         final byte[] au = au(FlatMvWire.FLAG_STATIC);
-        assertEquals(au.length, FlatMvStore.stripAccessUnit(au, au.length, HEVC, 99));
+        assertEquals(au.length, FlatMvStore.stripAccessUnit(au, au.length, HEVC, 99, 99));
     }
 
     @Test
@@ -203,7 +204,7 @@ public class FlatMvStoreTest {
         assertTrue(FlatMvStore.isStopped());
         // 從頭就沒有向量：之後連找都不找，AU 原樣交給解碼器
         final byte[] au = au(FlatMvWire.FLAG_STATIC);
-        assertEquals(au.length, FlatMvStore.stripAccessUnit(au, au.length, HEVC, ++pts));
+        assertEquals(au.length, FlatMvStore.stripAccessUnit(au, au.length, HEVC, ++pts, pts));
     }
 
     @Test
@@ -222,7 +223,7 @@ public class FlatMvStoreTest {
         }
         // 主機還在附向量：照樣剝掉，不要送進解碼器
         final byte[] au = au(FlatMvWire.FLAG_STATIC);
-        assertEquals(0, FlatMvStore.stripAccessUnit(au, au.length, HEVC, ++pts));
+        assertEquals(0, FlatMvStore.stripAccessUnit(au, au.length, HEVC, ++pts, pts));
     }
 
     /** 每張補幀花 ms 毫秒跑 seconds 秒；回傳停補時過了幾秒（沒停是 -1）。 */

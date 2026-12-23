@@ -74,7 +74,6 @@ public final class FlatMvStore {
     private static final boolean[] sValid = new boolean[RING];
     private static final long[] sKey = new long[RING];
     private static int sNext = 0;
-    private static long sSeq = 0;
 
     // 解碼執行緒暫存（只有一條送幀執行緒會呼叫 stripAccessUnit 與 decodePending）
     private static final FlatMvWire.Extract sExtract = new FlatMvWire.Extract();
@@ -173,7 +172,6 @@ public final class FlatMvStore {
                 sKey[i] = 0;
             }
             sNext = 0;
-            sSeq = 0;
             stWith = stWithout = stDecodeErr = stStatic = 0;
             stBytes = 0;
             stUsed = stBlend = stLowConf = stStill = stVecWait = stVecLate = 0;
@@ -320,9 +318,10 @@ public final class FlatMvStore {
      * @param len   AU 長度
      * @param codec 0＝H.264、1＝HEVC、2＝AV1
      * @param ptsUs 這一張送進 MediaCodec 的 presentationTimeUs（＝繪製端取用時的 key）
+     * @param frameNumber 主機給的幀號。少掉的畫面要看得出來：向量是對主機的前一張算的，拿來移更早的畫面位移會不對
      * @return 送進 MediaCodec 的長度（剝掉向量之後；沒有向量時原樣回傳 len）
      */
-    public static int stripAccessUnit(byte[] au, int len, int codec, long ptsUs) {
+    public static int stripAccessUnit(byte[] au, int len, int codec, long ptsUs, long frameNumber) {
         if (!negotiated || (stopped && !gotAnyExtract) || au == null || len <= 0) {
             return len;
         }
@@ -387,7 +386,7 @@ public final class FlatMvStore {
                 noteUndecodableLocked(f);
             }
             f.pending = vectorsLater;
-            f.seq = ++sSeq;
+            f.seq = frameNumber;
             sKey[slot] = ptsUs;
             sValid[slot] = true;
             sNext = (slot + 1) % RING;

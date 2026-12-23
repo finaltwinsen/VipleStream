@@ -115,6 +115,8 @@ public class FrucRenderer implements IFrucBackend {
     private boolean srvUseVector = false;       // 這一張有沒有用到 server 向量
     private boolean srvHaveLast = false;        // 上一張取到的向量序號（連續性判斷）
     private long srvLastSeq = 0;
+    private boolean haveFrameSeq = false;       // 上一張畫面的主機幀號；停補時也照記
+    private long lastFrameSeq = 0;
     private FloatBuffer srvFieldBuf;
     private float[] srvFieldArr = new float[0];
     // 畫面貼圖相對 server 擷取座標是否上下顛倒。預設 false；實機若看到垂直方向反了改成 true
@@ -829,6 +831,7 @@ public class FrucRenderer implements IFrucBackend {
             ptsUs = surfaceTexture.getTimestamp() / 1000L;
         }
         final FlatMvStore.Field srvField = FlatMvStore.take(ptsUs);
+        final int lostFrames = noteFrameSeq(srvField);
         // 補不補由狀態機決定，每一張都要問（晚到、連線差的也算），停補時才會準時請主機改送全幀
         boolean interpolate = decideFrame(srvField);
         if (interpolate) {
@@ -836,7 +839,7 @@ public class FrucRenderer implements IFrucBackend {
             interpolate = !srvFieldBroken;
         }
         if (!interpolate) {
-            presentRealOnly(frameArrivalNs);
+            presentRealOnly(frameArrivalNs, lostFrames);
             return false;
         }
 
@@ -873,7 +876,7 @@ public class FrucRenderer implements IFrucBackend {
         if (frameLate || connectionPoor) {
             // §REVIEW-1224 P8-2：這一張收到就顯示，但節拍照走、不重設。停一下之後後面幾張會整批補到，
             // 重設的話，那段時間會變成之後每一張都多等的延遲
-            presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, consumePaceReset());
+            presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, consumePaceReset(), lostFrames);
             // Skip ME/warp, just present real frame immediately and update state
             present(currFrameTex, frameArrivalNs, false);
             // §PERF-1113：這條分支原本也只更新「上一張」影像、不動 MV 場，交換版照舊
@@ -912,7 +915,7 @@ public class FrucRenderer implements IFrucBackend {
 
         // §D3：改用平滑節拍時鐘，不再直接跟著這一張的到達時刻跑。
         final long paceBaseNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs,
-                srvTripleThisFrame ? 3 : 2, consumePaceReset());
+                srvTripleThisFrame ? 3 : 2, consumePaceReset(), lostFrames);
         final boolean paceHeld = presentPacer.held();
         final boolean still = srvStill && !shouldDump && gpuTimeKnown();
         final int firstSlot;
@@ -1050,10 +1053,10 @@ public class FrucRenderer implements IFrucBackend {
      * 不補幀：真實畫面直接顯示。節拍時鐘照走、不每張重設，不然來源的到達抖動會原封不動變成顯示抖動；
      * 主機還沒換到較低的幀率之前照舊幀率走（同升回三倍）。
      */
-    private void presentRealOnly(long arrivalNs) {
+    private void presentRealOnly(long arrivalNs, int lostFrames) {
         paceSourceFps = srvReturnSettle.onArrival(arrivalNs);
         updateVsyncPeriodForRatio(1);
-        final long presentNs = presentPacer.onFrame(arrivalNs, vsyncPeriodNs, 1, consumePaceReset());
+        final long presentNs = presentPacer.onFrame(arrivalNs, vsyncPeriodNs, 1, consumePaceReset(), lostFrames);
         present(currFrameTex, Math.max(arrivalNs, presentNs), false);
         swapFrameTextures();
         logPaceReport();
@@ -1111,7 +1114,10 @@ public class FrucRenderer implements IFrucBackend {
         if (display == null || sourceFps <= 0) {
             return;
         }
-        refreshPresentDeadline();
+        if (!isShowingStill()) {
+            // 提前量跟著目前的更新率變；靜止時系統可能放慢螢幕，那時讀到的值會用到畫面動起來之後
+            refreshPresentDeadline();
+        }
         final float displayHz = display.getRefreshRate();
         final int outputFps = presentRatio * sourceFps;
         Log.i(TAG, "[VIPLE-REFRESH] streaming: display " + displayHz + " Hz, "
@@ -1214,6 +1220,21 @@ public class FrucRenderer implements IFrucBackend {
     }
 
     // ---------------------------------------------------------------- §FLAT-FRUC-SRV
+
+    /**
+     * 記下這一張的主機幀號，回傳前面少掉幾張（路上掉了，或這裡來不及處理）。沒有幀號時當成沒有少。
+     * 每一張都要記，停補時也是：只在補幀時記的話，恢復後的第一張會看起來少了一大段。
+     */
+    private int noteFrameSeq(FlatMvStore.Field f) {
+        if (f == null) {
+            haveFrameSeq = false;
+            return 0;
+        }
+        final long missing = haveFrameSeq ? f.seq - lastFrameSeq - 1 : 0;
+        haveFrameSeq = true;
+        lastFrameSeq = f.seq;
+        return (int) Math.max(0, Math.min(30, missing));
+    }
 
     /**
      * 決定這一張有沒有可用的 server 向量、並把對應的向量貼圖上傳好。

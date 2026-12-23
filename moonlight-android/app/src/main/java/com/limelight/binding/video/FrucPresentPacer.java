@@ -17,7 +17,8 @@ package com.limelight.binding.video;
  *
  * <p>§REVIEW-1224 P8-2：held 是偶爾一張晚到（或停一下之後整批補到）時節拍不動，已經過期的格子不送
  * （{@link #skipSlots()}），真實畫面收到就顯示，下一張回到原來的時刻。slip 之後多等的時間由
- * 最近一段的最小提早量收回：以前每張只收 0.2 ms，一張晚 30 ms 之後，每張都多等，要好幾秒才回得來。</p>
+ * 最近一段的最小提早量收回：以前每張只收 0.2 ms，一張晚 30 ms 之後，每張都多等，要好幾秒才回得來。
+ * 路上真的少掉的張數（主機的幀號跳過去）要一起算進節拍，不然會先被當成偶爾晚到、下一張又晚一格。</p>
  */
 public final class FrucPresentPacer {
     /** 10 秒視窗。 */
@@ -31,6 +32,8 @@ public final class FrucPresentPacer {
     static final long EARLY_PULL_MAX_NS = 1_000_000L;
     /** 前面這麼多張都沒有晚到，才算「偶爾一張」。來源本來就比較慢時每張都晚，要照它的步調走。 */
     static final int ISOLATED_FRAMES = 15;
+    /** 連續這麼多張都太早，才算來源比說好的快。封包成批到時每一批的第一張不會太早，不可以每一批都跳回現在。 */
+    static final int AHEAD_FRAMES = 8;
     /** 單一 10 秒視窗晚到超過這個次數（連續好幾張算一次）就加半格緩衝。 */
     static final int LATE_LIMIT_PER_WINDOW = 3;
     /** 連續這麼多個 10 秒視窗（30 秒）late＝0 就減半格緩衝。 */
@@ -95,6 +98,7 @@ public final class FrucPresentPacer {
     private boolean lastLate;
     private boolean lastHeld;
     private int skipSlots;
+    private int aheadRun;
     private final long[] earlyNs = new long[EARLY_WINDOW_FRAMES];
     private int earlyCount;
     private int earlyIdx;
@@ -126,9 +130,10 @@ public final class FrucPresentPacer {
      * @param outputPeriodNs  目前輸出每張的間隔（FrucRenderer 的 vsyncPeriodNs）
      * @param ratio           實際倍率（2 或 3）
      * @param resetCadence    true＝這一張重設節拍（第一張、解析度／幀率改變）
+     * @param lostFrames      這一張之前少掉幾張（主機的幀號跳過去的張數）
      * @return 這一張的第一個呈現基準（presentBaseNs）；{@link #held()} 時可能比現在早
      */
-    public long onFrame(long nowNs, long outputPeriodNs, int ratio, boolean resetCadence) {
+    public long onFrame(long nowNs, long outputPeriodNs, int ratio, boolean resetCadence, int lostFrames) {
         if (outputPeriodNs <= 0) {
             outputPeriodNs = 1_000_000_000L / 120L;
         }
@@ -166,12 +171,16 @@ public final class FrucPresentPacer {
             resetCadence(nowNs);
             presentBaseNs = nowNs;
         } else {
-            cadenceNs += sourceIntervalNs;
+            final long stepNs = sourceIntervalNs * (1L + Math.max(0, lostFrames));
+            cadenceNs += stepNs;
             final long behindNs = nowNs - (cadenceNs + marginNs);
+            if (behindNs > 0) {
+                aheadRun = 0;
+            }
             if (behindNs > halfSlotNs) {
                 noteLate();
                 // 補到中：上一張也是這樣留下來的，而且這一張來得比來源間隔快（晚的量正在縮小）
-                final boolean catchingUp = lastHeld && gap * 10L < sourceIntervalNs * 9L;
+                final boolean catchingUp = lastHeld && gap * 10L < stepNs * 9L;
                 lastHeld = behindNs > outputPeriodNs && (framesSinceLate >= ISOLATED_FRAMES || catchingUp);
                 framesSinceLate = 0;
                 lastLate = true;
@@ -194,7 +203,8 @@ public final class FrucPresentPacer {
                 clearEarly();
                 presentBaseNs = nowNs;
             } else {
-                if (cadenceNs - nowNs > 2L * sourceIntervalNs) {
+                aheadRun = cadenceNs - nowNs > 2L * sourceIntervalNs ? aheadRun + 1 : 0;
+                if (aheadRun >= AHEAD_FRAMES) {
                     // 來源比說好的快：再照原來的步調排，會一張比一張晚顯示
                     resetCadence(nowNs);
                 } else {
@@ -213,8 +223,8 @@ public final class FrucPresentPacer {
         return presentBaseNs;
     }
 
-    public long onFrame(long nowNs, long outputPeriodNs, int ratio) {
-        return onFrame(nowNs, outputPeriodNs, ratio, false);
+    public long onFrame(long nowNs, long outputPeriodNs, int ratio, boolean resetCadence) {
+        return onFrame(nowNs, outputPeriodNs, ratio, resetCadence, 0);
     }
 
     /** 重設節拍（不影響量測視窗與緩衝）。下一次 onFrame 會從這裡重新加一個來源幀間隔。 */
@@ -223,6 +233,7 @@ public final class FrucPresentPacer {
         hasCadence = true;
         lastLate = false;
         lastHeld = false;
+        aheadRun = 0;
         clearEarly();
     }
 
