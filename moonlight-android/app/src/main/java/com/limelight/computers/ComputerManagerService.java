@@ -73,6 +73,7 @@ public class ComputerManagerService extends Service {
 
     private IdentityManager idManager;
     private final LinkedList<PollingTuple> pollingTuples = new LinkedList<>();
+    private final DiscoveryLimit discoveryLimit = new DiscoveryLimit();  // 持有 pollingTuples 的鎖才能碰
     private ComputerManagerListener listener = null;
     private final AtomicInteger activePolls = new AtomicInteger(0);
     private boolean pollingActive = false;
@@ -680,7 +681,7 @@ public class ComputerManagerService extends Service {
 
                 try {
                     // Kick off a blocking serverinfo poll on this machine
-                    if (!addComputerBlocking(details)) {
+                    if (!addComputerBlocking(details, true) && details.state != ComputerDetails.State.ONLINE) {
                         LimeLog.warning("Auto-discovered PC failed to respond: "+details);
                     }
                 } catch (InterruptedException e) {
@@ -733,23 +734,40 @@ public class ComputerManagerService extends Service {
     }
 
     public boolean addComputerBlocking(ComputerDetails fakeDetails) throws InterruptedException {
+        return addComputerBlocking(fakeDetails, false);
+    }
+
+    // discovered：自動探索到的，不是使用者手動加的
+    private boolean addComputerBlocking(ComputerDetails fakeDetails, boolean discovered) throws InterruptedException {
         // Block while we try to fill the details
 
         // We cannot use runPoll() here because it will attempt to persist the state of the machine
         // in the database, which would be bad because we don't have our pinned cert loaded yet.
         final ComputerDetails.AddressTuple requestedLocal = fakeDetails.localAddress;
         final ComputerDetails.AddressTuple requestedRemote = fakeDetails.remoteAddress;
-        if (pollComputer(fakeDetails)) {
-            // See if we have record of this PC to pull its pinned cert
-            synchronized (pollingTuples) {
-                for (PollingTuple tuple : pollingTuples) {
-                    if (tuple.computer.uuid.equals(fakeDetails.uuid)) {
-                        fakeDetails.serverCert = tuple.computer.serverCert;
-                        break;
-                    }
+        if (!pollComputer(fakeDetails)) {
+            return false;
+        }
+
+        final String uuid = fakeDetails.uuid;
+        // See if we have record of this PC to pull its pinned cert
+        synchronized (pollingTuples) {
+            boolean known = false;
+            for (PollingTuple tuple : pollingTuples) {
+                if (tuple.computer.uuid.equals(uuid)) {
+                    fakeDetails.serverCert = tuple.computer.serverCert;
+                    known = true;
+                    break;
                 }
             }
+            // §REVIEW-1224 S3-4：要在下面寫資料庫之前擋
+            if (discovered && !discoveryLimit.reserve(uuid, known, pollingTuples.size())) {
+                LimeLog.warning("[VIPLE-PCLIST] ignoring a discovered PC: already " + pollingTuples.size() + " in the list");
+                return false;
+            }
+        }
 
+        try {
             if (fakeDetails.serverCert != null) {
                 // §REVIEW-1223 U1：這台已經配對過。上面那次是明文查的，會存檔的欄位先還原成呼叫端給的，只收下面通過釘選憑證的內容
                 fakeDetails.localAddress = requestedLocal;
@@ -770,18 +788,24 @@ public class ComputerManagerService extends Service {
                     l.notifyComputerUpdated(fakeDetails);
                 }
             }
-        }
 
-        // If the machine is reachable, it was successful
-        if (fakeDetails.state == ComputerDetails.State.ONLINE) {
-            LimeLog.info("New PC ("+fakeDetails.name+") is UUID "+fakeDetails.uuid);
+            // If the machine is reachable, it was successful
+            if (fakeDetails.state == ComputerDetails.State.ONLINE) {
+                LimeLog.info("New PC ("+fakeDetails.name+") is UUID "+fakeDetails.uuid);
 
-            // Start a polling thread for this machine
-            addTuple(fakeDetails);
-            return true;
-        }
-        else {
-            return false;
+                // Start a polling thread for this machine
+                addTuple(fakeDetails);
+                return true;
+            }
+            else {
+                return false;
+            }
+        } finally {
+            if (discovered) {
+                synchronized (pollingTuples) {
+                    discoveryLimit.release(uuid);
+                }
+            }
         }
     }
 

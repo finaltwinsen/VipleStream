@@ -4,11 +4,17 @@ import com.limelight.LimeLog;
 
 import java.net.Inet4Address;
 import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 
 public abstract class MdnsDiscoveryAgent {
+    // §REVIEW-1224 S3-4：每一筆都會連過去查一次，而公告是同網段任何裝置都能送的。名稱、位址、連接埠任一不同就是一筆，
+    // 所以留得比主機的上限（64 台，DiscoveryLimit）寬：一台主機有好幾張網卡、換過連接埠都裝得下。
+    static final int MAX_ENTRIES = 256;
+
     protected MdnsDiscoveryListener listener;
 
     protected HashSet<MdnsComputer> computers = new HashSet<>();
@@ -21,7 +27,54 @@ public abstract class MdnsDiscoveryAgent {
 
     public abstract void stopDiscovery();
 
+    /**
+     * §REVIEW-1224 S3-4：公告裡的位址能不能連。本機、未指定、多播、廣播的不連；169.254.169.254 是雲端的中繼資料服務，
+     * 其餘 169.254/16 留給沒有 DHCP 的直連。和桌面版的 isAcceptableMdnsAddress() 同一套規則。
+     */
+    static boolean isAcceptableAddress(InetAddress addr) {
+        if (addr == null || addr.isAnyLocalAddress() || addr.isLoopbackAddress() || addr.isMulticastAddress()) {
+            return false;
+        }
+        byte[] b = addr.getAddress();
+        if (b.length == 16) {
+            for (int i = 0; i < 12; i++) {
+                if (b[i] != (i < 10 ? 0 : (byte) 0xff)) {
+                    return true;  // 真的 IPv6
+                }
+            }
+            b = Arrays.copyOfRange(b, 12, 16);  // ::ffff:a.b.c.d：照裡面的 IPv4 判斷
+        }
+        int v4 = (b[0] & 0xff) << 24 | (b[1] & 0xff) << 16 | (b[2] & 0xff) << 8 | (b[3] & 0xff);
+        return b[0] != 0 && b[0] != 127 && (b[0] & 0xf0) != 0xe0 && v4 != 0xffffffff && v4 != 0xa9fea9fe;
+    }
+
+    private static <T extends InetAddress> T[] acceptable(T[] addrs) {
+        T[] out = Arrays.copyOf(addrs, addrs.length);
+        int n = 0;
+        for (T addr : addrs) {
+            if (isAcceptableAddress(addr)) {
+                out[n++] = addr;
+            }
+        }
+        return Arrays.copyOf(out, n);
+    }
+
+    // 新的一筆才回 true。滿了就不收
+    private boolean addEntry(MdnsComputer computer) {
+        // §REVIEW-1104：add 要在 synchronized 裡防止資料競爭；呼叫端在鎖外通知，避免回呼阻塞 I/O 長時間持鎖
+        synchronized (computers) {
+            if (computers.size() >= MAX_ENTRIES && !computers.contains(computer)) {
+                LimeLog.warning("mDNS: ignoring a new entry, already " + computers.size());
+                return false;
+            }
+            return computers.add(computer);
+        }
+    }
+
     protected void reportNewComputer(String name, int port, Inet4Address[] v4Addrs, Inet6Address[] v6Addrs) {
+        v4Addrs = acceptable(v4Addrs);
+        v6Addrs = acceptable(v6Addrs);
+
         LimeLog.info("mDNS: "+name+" has "+v4Addrs.length+" IPv4 addresses");
         LimeLog.info("mDNS: "+name+" has "+v6Addrs.length+" IPv6 addresses");
 
@@ -32,13 +85,7 @@ public abstract class MdnsDiscoveryAgent {
             {
 
                 MdnsComputer computer = new MdnsComputer(name, v4Addr, v6GlobalAddr, port);
-                boolean added;
-                // §REVIEW-1104：將 notifyComputerAdded 移出 synchronized 區塊，避免回呼阻塞 I/O 長時間持鎖
-                synchronized (computers) {
-                    added = computers.add(computer);
-                }
-
-                if (added) {
+                if (addEntry(computer)) {
                     // This was a new entry
                     listener.notifyComputerAdded(computer);
                 }
@@ -51,12 +98,7 @@ public abstract class MdnsDiscoveryAgent {
 
             if (v6LocalAddr != null || v6GlobalAddr != null) {
                 MdnsComputer computer = new MdnsComputer(name, v6LocalAddr, v6GlobalAddr, port);
-                boolean added;
-                // §REVIEW-1104：IPv6 路徑也須在 synchronized (computers) 內執行 add 防止資料競爭，並在釋放鎖後通知
-                synchronized (computers) {
-                    added = computers.add(computer);
-                }
-                if (added) {
+                if (addEntry(computer)) {
                     // This was a new entry
                     listener.notifyComputerAdded(computer);
                 }
