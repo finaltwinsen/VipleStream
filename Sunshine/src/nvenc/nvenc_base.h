@@ -9,9 +9,9 @@
 #include <cstdint>
 #include <functional>
 #include <vector>
-#include <ffnvcodec/nvEncodeAPI.h>
 
 // local includes
+#include "nvenc_api.h"
 #include "nvenc_colorspace.h"
 #include "nvenc_config.h"
 #include "nvenc_encoded_frame.h"

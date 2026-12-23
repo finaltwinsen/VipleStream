@@ -4,8 +4,8 @@
  */
 #pragma once
 
-// lib includes
-#include <ffnvcodec/nvEncodeAPI.h>
+// local includes
+#include "nvenc_api.h"
 
 namespace nvenc {
 

@@ -35,8 +35,10 @@
 // outputBitDepth (uint32_t→NV_ENC_BIT_DEPTH enum) and inputPixelBitDepthMinus8 →
 // inputBitDepth.  Site-of-use uses #if NVENCAPI_MAJOR_VERSION >= 13.
 //
-// §NVENC-SPLIT（2026-11-26）：repo 內附的 third-party/nv-codec-headers 換成 13.0（Windows 的 FFmpeg 套件不帶
-// ffnvcodec，編的就是這份；實際編譯命令裡 -isystem 的順序是 FFmpeg 套件在前，套件若帶了 ffnvcodec 會用套件的）。
+// §NVENC-API-PIN：13.1 標頭（FFmpeg 9 的套件附的）由 nvenc_api.h 固定成 13.0，到這裡 NVENCAPI_VERSION 仍是 13.0。
+//
+// §NVENC-SPLIT（2026-11-26）：repo 內附的 third-party/nv-codec-headers 換成 13.0（FFmpeg 套件也帶一份 ffnvcodec，
+// 實際編譯命令裡 -isystem 的順序是 FFmpeg 套件在前，所以平常編的是套件那份）。
 // 預設不開 split 時，送給驅動的位元組必須和 12.0 標頭時完全相同，
 // 13.0 與 12.0 版面不同、而本檔有用到的地方（用 offsetof／逐位元探測兩份標頭比對過）：
 //   1. 結構版本號：一律改由 sdk12_ver::* 提供（見 nvenc_base.h）。

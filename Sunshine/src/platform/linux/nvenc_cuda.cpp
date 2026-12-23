@@ -6,6 +6,7 @@
  */
 #include "src/platform/linux/nvenc_cuda.h"
 
+#include "src/nvenc/nvenc_api.h"  // §NVENC-API-PIN：nvEncodeAPI.h，API 版本固定 13.0
 #include "src/nvenc/av1_seq_header.h"  // §VR-WIN-AV1：AV1 level 固定（只依賴標準函式庫）
 #include "src/nvenc/nvenc_cuda_tune.h"  // §VR-CUDA-TUNE：使用者的 NVENC 設定（只依賴標準函式庫）
 #include "src/nvenc/nvenc_periph_qp.h"  // §VR-FOVEA-QP：周邊加粗的 QP 差分圖（跟 nvenc_base 同一份；只依賴標準函式庫）
@@ -37,7 +38,6 @@
   #include <unistd.h>
 #endif
 #include <ffnvcodec/dynlink_cuda.h>
-#include <ffnvcodec/nvEncodeAPI.h>
 
 #ifndef CUDA_ARRAY3D_SURFACE_LDST
   #define CUDA_ARRAY3D_SURFACE_LDST 0x02

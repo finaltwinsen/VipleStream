@@ -48,7 +48,7 @@
 
 #if !defined(__ANDROID__) && !defined(__APPLE__)
   // For NVENC legacy constants
-  #include <ffnvcodec/nvEncodeAPI.h>
+  #include "nvenc/nvenc_api.h"
 #endif
 
 namespace fs = std::filesystem;

@@ -9,10 +9,8 @@
   #include <dxgiformat.h>
 #endif
 
-// lib includes
-#include <ffnvcodec/nvEncodeAPI.h>
-
 // local includes
+#include "nvenc_api.h"
 #include "nvenc_colorspace.h"
 #include "src/platform/common.h"
 #include "src/video_colorspace.h"
