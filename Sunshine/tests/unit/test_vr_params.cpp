@@ -404,6 +404,11 @@ TEST(VrParamsTest, SessionElement) {
   const auto held = vr::format_session_element(neg);
   EXPECT_NE(held.find(";lossHold=1"), std::string::npos);
   EXPECT_EQ(held.rfind(";lossHold=1"), held.size() - std::string(";lossHold=1").size());
+  EXPECT_EQ(held.find("holdRfi"), std::string::npos);
+  // §VR-AV1-RFI：協商成立才多 holdRfi=1，緊接在 lossHold 之後
+  neg.hold_rfi = true;
+  EXPECT_EQ(vr::format_session_element(neg), held + ";holdRfi=1");
+  neg.hold_rfi = false;
   neg.loss_hold = false;
   EXPECT_EQ(vr::format_session_element(neg).find("lossHold"), std::string::npos);
 }
@@ -529,6 +534,51 @@ TEST(VrSessionStateTest, LossWaveWrapAround) {
   // 0xFFFFFFF5 在 0xFFFFFFFE 之前 → 吸收；迴繞後的 3 在 wave 之後 → 重啟
   EXPECT_EQ(st.on_loss(0xFFFFFFF0u, 0xFFFFFFF5u, VIPLE_VR_LOSS_NETWORK), vr::loss_action_e::absorbed);
   EXPECT_EQ(st.on_loss(0xFFFFFFF0u, 3u, VIPLE_VR_LOSS_NETWORK), vr::loss_action_e::new_wave);
+}
+
+// §VR-AV1-RFI：網路丟幀用作廢參考；解碼器自己回報錯誤（DECODE_ERROR）時下一個恢復點一定是 IDR
+TEST(VrSessionStateTest, HoldRfiUsesAnIdrAfterADecodeError) {
+  vr::negotiated_t neg;
+  neg.recovery_intra = true;
+  neg.ir_frames = 8;
+  neg.rfi = true;
+  neg.hold_rfi = true;
+  vr::session_state_t st {neg, nullptr};
+
+  // 網路丟幀：給得出作廢的起點，恢復點 105 涵蓋 100～104
+  EXPECT_EQ(st.on_loss(100, 101, VIPLE_VR_LOSS_NETWORK), vr::loss_action_e::new_wave);
+  auto first = st.take_rfi_first();
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(*first, 100u);
+  st.on_wave_begin(105, 1, VIPLE_VR_REFRESH_LOSS);
+  st.on_wave_end();
+  EXPECT_EQ(st.on_loss(100, 103, VIPLE_VR_LOSS_NETWORK), vr::loss_action_e::absorbed);
+
+  // 同一段範圍，但這次是解碼器出錯：不可以當成已經處理過，也不可以再用作廢參考
+  EXPECT_EQ(st.on_loss(100, 103, VIPLE_VR_LOSS_DECODE_ERROR), vr::loss_action_e::new_wave);
+  EXPECT_FALSE(st.take_rfi_first().has_value());
+  // IDR 還沒出去之前（最小間隔內）又有網路丟幀：仍然要 IDR
+  EXPECT_EQ(st.on_loss(100, 107, VIPLE_VR_LOSS_NETWORK), vr::loss_action_e::absorbed);
+  EXPECT_FALSE(st.take_rfi_first().has_value());
+  st.on_idr_encoded(110);
+  st.on_wave_begin(110, 1, VIPLE_VR_REFRESH_IDR);
+  st.on_wave_end();
+  // IDR 之後恢復正常
+  EXPECT_EQ(st.on_loss(112, 112, VIPLE_VR_LOSS_NETWORK), vr::loss_action_e::new_wave);
+  first = st.take_rfi_first();
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(*first, 112u);
+}
+
+// HEVC 的作廢參考（rfi 成立、hold_rfi 沒有）不受影響：解碼錯誤照舊從那一張作廢
+TEST(VrSessionStateTest, HevcRfiKeepsUsingInvalidationAfterADecodeError) {
+  vr::negotiated_t neg;
+  neg.recovery_intra = true;
+  neg.ir_frames = 8;
+  neg.rfi = true;
+  vr::session_state_t st {neg, nullptr};
+  EXPECT_EQ(st.on_loss(100, 101, VIPLE_VR_LOSS_DECODE_ERROR), vr::loss_action_e::new_wave);
+  EXPECT_TRUE(st.take_rfi_first().has_value());
 }
 
 TEST(VrSessionStateTest, RecoveryIdr) {

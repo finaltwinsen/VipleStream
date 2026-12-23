@@ -877,6 +877,8 @@ server 拒絕時，launch 會以「Host returned error: VR_BUSY: …」之類的
 [VIPLE-VR-LOSS] (final) lossEvents=… recovered=… idrFallbacks=… refreshRx=… tracking sent=… dropped=…
 [VIPLE-VR-LOSS] hold begin f=<幀號>: nothing goes to the decoder until the next IDR     ← §VR-AV1-LOSS：協商回應帶 lossHold=1 的場次丟幀後開始停送
 [VIPLE-VR-LOSS] hold end: IDR f=<幀號> after <n> ms, <n> frames withheld (from f=<幀號>)  ← 等到 IDR，停送結束；ms＝畫面凍結多久
+[VIPLE-VR-LOSS] hold begin f=<幀號>: nothing goes to the decoder until the next IDR or RFI frame   ← §VR-AV1-RFI：協商回應另帶 holdRfi=1 的場次
+[VIPLE-VR-LOSS] hold end: RFI f=<幀號> after <n> ms, <n> frames withheld (from f=<幀號>)  ← §VR-AV1-RFI：由作廢參考之後的第一張結束停送（它只參考丟幀之前那張）；解碼器出過錯之後的那一輪只會是 IDR
 [VIPLE-VR-LOSS] (final) hold events=<n> withheld=<n> maxMs=<n>[ (ended while holding)]  ← 只有 lossHold 的場次才印
 [VIPLE-VR-LOSS] no refresh response — falling back to IDR (lost a..b)
 [VIPLE-VR-LOSS] frame N unrecoverable — reporting LOSS (…)                ← depacketizer（取代 RFI 那一行）
@@ -3475,7 +3477,7 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
   或 `path upgraded (relay -> direct) at N kbps (LAN bitrate rules: nothing to clear)`（區網規則）。
 - host 啟動時 `config: 'vr_abr_experimental' was removed and is ignored; the VR bitrate rules it enabled no longer exist`（Warning）：
   設定檔還留著這個鍵、而且設成開才印一次；設成關或沒有這個鍵都不印，也不會落到「不認得的選項」。
-- `vr_av1_recovery` 的預設值改成 `idr_hold`（值寫錯時也退回它）：`[VIPLE-VR-SESSION] av1 policy=` 在沒有設定這個鍵時印 `idr_hold`。
+- `vr_av1_recovery` 可用的值：`idr_wait`、`idr_feed`、`idr_hold`、`rfi_hold`（§VR-AV1-RFI，2026-12-23）、`wave`。預設值改成 `idr_hold`（值寫錯時也退回它）：`[VIPLE-VR-SESSION] av1 policy=` 在沒有設定這個鍵時印 `idr_hold`。
 
 ### 2026-12-06 補幀兩條 swapchain（§VR-SYNTH-RING，client）
 半速＋補幀時影像改畫進兩條輪流的 swapchain（每張串流影像一條，真的與補出的兩半在同一條；沿用 §VR-BUFFER 的輪流，但不走緩衝的挑選，
@@ -3764,9 +3766,12 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 [VIPLE-VR-RFI] f=<n> [eye <i> ]invalidation failed (<原因>), sending an IDR[ on both eyes]        (warning)
 ```
 - 第一組三行在 `/launch` 協商時印：這一場給 client 的波長是 1（client 的 `[VIPLE-VR-SESSION] negotiated … irFrames=1`、`[VIPLE-VR-LOSSHOLD] on … waveFrames=1`）。
-- Windows SteamVR 路徑（D3D11 NVENC）只在 `vr_pcvr=enabled`（不含 stub 桌面擷取測試）、`recovery_intra`、HEVC、NVENC 且探測支援 RFI 時開啟；AMD／Intel 編碼器與 AV1 照舊。
+- Windows SteamVR 路徑（D3D11 NVENC）只在 `vr_pcvr=enabled`（不含 stub 桌面擷取測試）、`recovery_intra`、HEVC、NVENC 且探測支援 RFI 時開啟；AMD／Intel 編碼器照舊。
+- **AV1（§VR-AV1-RFI，2026-12-23）**：預設仍然送 IDR。host 設定 `vr_av1_recovery = rfi_hold`、而且 client 宣告 `VIPLE_VR_CLIENT_CAP_HOLD_RFI`（0x1000）時，AV1 的停送場次走同一條路，協商回應多 `holdRfi=1`、`irFrames=1`。
+  政策是 `rfi_hold` 的 AV1 場次協商時多印一行 `[VIPLE-VR-RFI] av1 rfi_hold: holdRfi=1 (…)`｜`not used, the client does not announce it or cannot hold frames - IDR recovery`｜`not used, this path or encoder cannot invalidate references - IDR recovery`。
+  client 的解碼器自己回報錯誤（LOSS 的 `reason=DECODE_ERROR`）時不做作廢參考，直接 `idr reason=refresh-fallback`。
 - 參考緩衝：Linux／Windows runtime 路徑固定 7 張；Windows SteamVR 路徑未指定 `numRefFrames` 時，依影像大小在 HEVC level 5.x／6.x 的 DPB 上限減一再夾於 5～7 張（例如 3456×1728、4320×2160、2112×2112 為 7 張，4096×2048 為 5 張），初始化失敗時印 `rejected refs=<n>` 並退回 5 張重試。
-- `encoder refs=<n> rfi=<0|1> (client numRefFrames=<n>)`：VR 場次建好獨立 NVENC 編碼器後印出實際 DPB 參考張數、RFI 支援狀態，以及傳入的 `numRefFrames`（協商啟用 RFI 的場次會在 RTSP 覆寫為 0，由編碼器依畫面大小決定，避免頭盔 SDP 的 `maxNumReferenceFrames=1` 把參考緩衝壓成 1 張）。/launch 的 VR 探測（numRefFrames=0）也會印同一行（HEVC 4320×2160 是 refs=7、AV1 是 refs=8），與場次無關；要看場次實際的張數以 `RTSP ANNOUNCE` 之後那一行為準。括號裡是覆寫後的值，client 原本送的看 `[VIPLE-VR-SESSION] rtsp override field=numRefFrames client=…`。AV1 不用作廢參考，頭盔上印 refs=1 是正常的。
+- `encoder refs=<n> rfi=<0|1> (client numRefFrames=<n>)`：VR 場次建好獨立 NVENC 編碼器後印出實際 DPB 參考張數、RFI 支援狀態，以及傳入的 `numRefFrames`（協商啟用 RFI 的場次會在 RTSP 覆寫為 0，由編碼器依畫面大小決定，避免頭盔 SDP 的 `maxNumReferenceFrames=1` 把參考緩衝壓成 1 張）。/launch 的 VR 探測（numRefFrames=0）也會印同一行（HEVC 4320×2160 是 refs=7、AV1 是 refs=8），與場次無關；要看場次實際的張數以 `RTSP ANNOUNCE` 之後那一行為準。括號裡是覆寫後的值，client 原本送的看 `[VIPLE-VR-SESSION] rtsp override field=numRefFrames client=…`。AV1 預設不用作廢參考，頭盔上印 refs=1 是正常的（`rfi_hold` 協商成立的場次才是 refs=8）。
 - `cannot invalidate from <first>: ...`：獨立 NVENC 編碼器的 `vr_invalidate_from` 前置條件不符時印出當下狀態（`rfi`、`refs`、`last`、`idr`、`inflight`），每個編碼器最多每 10 秒一行。
 - `span`＝從最早丟的那張到目前要編的這張隔幾張。參考緩衝 N 張，`span` ≤ N−1 才作廢得了（7 張時 ≤ 6、5 張時 ≤ 4）；更長（回報晚到、連續丟很多）就退回 IDR，後面會接一行
   `[VIPLE-VR-ENC] idr reason=refresh-fallback … (reference invalidation not possible)`。常態應該大多是 `references invalidated`；`not possible` 佔多數＝丟張回報到得太晚

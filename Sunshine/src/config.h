@@ -499,7 +499,7 @@ namespace config {
     /// enabled 連舊 client 也宣告。要改回 HEVC：client 的「影像編碼」、主機網頁的「AV1 Support」，或這裡寫 disabled。
     /// 條件與宣告的位元在 vr/vr_av1_policy.h。
     ::vr::av1_mode_e av1 = ::vr::av1_mode_default;
-    /// 調校用：vr_av1_recovery = idr_wait｜idr_feed｜idr_hold（預設）｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
+    /// 調校用：vr_av1_recovery = idr_wait｜idr_feed｜idr_hold（預設）｜rfi_hold｜wave，AV1 的 VR 場次丟幀後怎麼恢復（見 vr/vr_av1_policy.h）。
     ::vr::av1_recovery_e av1_recovery = ::vr::av1_recovery_default;
 
     /// §VR-DUAL-EYE（2026-12-05）開發用：vr_dual_eye = disabled（預設）｜enabled。enabled 而且 client 解得了時，左右眼各編一段

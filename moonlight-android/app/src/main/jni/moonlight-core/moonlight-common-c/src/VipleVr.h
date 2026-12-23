@@ -86,6 +86,9 @@ extern "C" {
 // §VR-DUAL-AV1：一卡一眼（dual=1）時也解得開 AV1（兩個 AV1 硬體解碼器實例＋前綴標頭 VIPLE_VR_DUAL_AV1_*）。
 // client 只有在能同時開出兩個 AV1 硬體解碼器時才宣告；沒宣告的舊 client 照舊走 HEVC
 #define VIPLE_VR_CLIENT_CAP_DUAL_AV1        0x800
+// §VR-AV1-RFI（2026-12-23）：lossHold 停送期間也認得「作廢參考之後的第一張 P 幀」（幀標頭 frameType=5）當恢復點。主機看到這一位、
+// 而且這一場丟幀後改用作廢參考（回應帶 holdRfi=1）才會這樣送；沒宣告的 client 只認 IDR，主機照舊送 IDR
+#define VIPLE_VR_CLIENT_CAP_HOLD_RFI        0x1000
 
 // /launch 的 vrCodecs（client 能解的 codec）
 #define VIPLE_VR_CODEC_H264  0x01
@@ -138,9 +141,10 @@ extern "C" {
 #define VIPLE_VR_SF_MULTILINK_SELFTEST 0x08  // dev：同一張網卡再開一條連線，用單一網卡驗複製與去重
 #define VIPLE_VR_SF_REPAIR_RTT      0x10  // §VR-REPAIR-RTT：client 願意用（只在本機用：決定 LINK_HELLO 帶不帶 VIPLE_VR_LINK_F_REPAIR_RTT）
 #define VIPLE_VR_SF_LOSS_HOLD       0x20  // §VR-AV1-LOSS：server 在 <VipleStreamVRSession> 回了 lossHold=1：掉幀照樣送 LOSS，但 IDR 到之前不把幀送進 decoder
+#define VIPLE_VR_SF_HOLD_RFI        0x40  // §VR-AV1-RFI：server 回了 holdRfi=1：停送也可以由 frameType=5 的幀結束（只和 LOSS_HOLD 一起設）
 
 // §VR-DUAL-EYE（一張顯示卡畫一隻眼睛，2026-12-05）：兩張卡各編一隻眼，兩張影像接在同一幀裡送——左眼在前、右眼在後，各是
-// (packedW/2) x packedH、各自獨立的位元流（IDR 與 intra refresh 波一起開始；AV1 雙眼只用 IDR 恢復）。幀號、FEC、丟幀恢復、
+// (packedW/2) x packedH、各自獨立的位元流（IDR 與 intra refresh 波一起開始；AV1 雙眼不用波，兩眼在同一幀以 IDR 或 §VR-AV1-RFI 恢復）。幀號、FEC、丟幀恢復、
 // 0x81 標頭都照一張算。
 //   - HEVC：整幀最後接 VIPLE_VR_DUAL_TRAILER_SIZE 個位元組：8 B 標記＋5 B 左眼那一段的長度（每個位元組 7 bit、
 //     低位在前、最高位固定是 1，所以不會出現 start code）。這個尾巴不屬於任何一段位元流，送進解碼器之前要拿掉。

@@ -89,11 +89,16 @@ namespace vr {
     idr_wait,  ///< 協商成 recovery=idr：client 丟幀後不再把後面的幀送進解碼器，等 IDR
     idr_feed,  ///< 協商成 recovery=intra，但 LOSS 一律送 IDR；client 等 IDR 的期間照常送幀（2.0.417 的行為）
     idr_hold,  ///< 同 idr_feed，另在協商回應加 lossHold=1：懂的 client 照樣回報 LOSS，但 IDR 到之前不把幀送進解碼器
+    /// §VR-AV1-RFI：同 idr_hold，但 client 也認得作廢參考的恢復幀（VIPLE_VR_CLIENT_CAP_HOLD_RFI）時，丟幀後不送 IDR、
+    /// 改讓下一張只參考丟幀之前那張（NVENC reference frame invalidation，跟 HEVC 的 §VR-RFI 同一條路）。做不到就照舊送 IDR
+    rfi_hold,
     wave,  ///< 協商成 recovery=intra，LOSS 用 intra refresh 波（2.0.414 以前的行為；頭盔 AV1 已知會壞，只當對照）
   };
 
   /// 設定鍵沒寫或寫錯時用的值。無人場次 7 次丟幀全部恢復、頭盔解碼器 0 張被吞的是 idr_hold（2026-12-04）；
-  /// idr_feed 在等 IDR 的期間照常送幀，缺參考解出來的壞畫面會留在解碼器裡
+  /// idr_feed 在等 IDR 的期間照常送幀，缺參考解出來的壞畫面會留在解碼器裡。
+  /// rfi_hold 省下那張 IDR（畫質不掉、不受 IDR 最小間隔限制），但頭盔的 AV1 硬體解碼器跳過幾張、直接解作廢參考的 P 幀還沒有
+  /// 實機驗過；解錯的話畫面會一路花、而且沒有錯誤回報。驗過之後把這一行改成 rfi_hold 就是預設
   constexpr av1_recovery_e av1_recovery_default = av1_recovery_e::idr_hold;
 
   constexpr const char *av1_recovery_name(av1_recovery_e policy) {
@@ -104,6 +109,8 @@ namespace vr {
         return "idr_feed";
       case av1_recovery_e::idr_hold:
         return "idr_hold";
+      case av1_recovery_e::rfi_hold:
+        return "rfi_hold";
       case av1_recovery_e::wave:
         return "wave";
     }
@@ -179,6 +186,15 @@ namespace vr {
    * @param recovery_intra 這一場協商出來的恢復方式（recovery_intra_for 的結果）。
    */
   constexpr bool loss_hold_for(bool is_av1, bool recovery_intra, av1_recovery_e av1_policy) {
-    return is_av1 && recovery_intra && av1_policy == av1_recovery_e::idr_hold;
+    return is_av1 && recovery_intra && (av1_policy == av1_recovery_e::idr_hold || av1_policy == av1_recovery_e::rfi_hold);
+  }
+
+  /**
+   * @brief §VR-AV1-RFI：這一場的 AV1 能不能用作廢參考恢復（呼叫端另外看平台與編碼器，條件跟 HEVC 的 §VR-RFI 相同）。
+   * @param loss_hold loss_hold_for() 的結果：client 沒有停送的話，中間缺參考的幀會進解碼器，作廢參考沒有意義。
+   * @param client_hold_rfi client 宣告了 VIPLE_VR_CLIENT_CAP_HOLD_RFI；沒宣告的 client 停送到 IDR 為止，看不懂恢復幀。
+   */
+  constexpr bool hold_rfi_for(bool loss_hold, bool client_hold_rfi, av1_recovery_e av1_policy) {
+    return loss_hold && client_hold_rfi && av1_policy == av1_recovery_e::rfi_hold;
   }
 }  // namespace vr

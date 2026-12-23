@@ -120,7 +120,7 @@ def gen_random(cfg, seed, nframes):
         elif rnd.random() < 0.01:
             t = "I"
         elif rfi_due is not None and n >= rfi_due and n >= drought_until:
-            t = "V" if not is_vr else "R"
+            t = "V" if not is_vr or (vr & 0x40) else "R"  # 0x40：§VR-AV1-RFI（只有 fuzz.py 會帶）
             rfi_due = None
         elif is_vr and n % 30 == 0:
             t = "R"

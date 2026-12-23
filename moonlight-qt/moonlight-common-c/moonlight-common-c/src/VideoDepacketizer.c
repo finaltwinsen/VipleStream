@@ -89,6 +89,13 @@ static uint64_t vrHoldSinceMs;
 static uint32_t vrHoldFirstFrame;   // 這一輪第一張被扣下的幀
 static uint32_t vrHoldWithheld;     // 這一輪扣下幾張
 static uint32_t vrHoldEvents, vrHoldTotalWithheld, vrHoldMaxMs;  // 整場統計（(final) 行）
+// §VR-AV1-RFI：server 回了 holdRfi=1：網路丟幀造成的停送，也可以由「作廢參考之後的第一張」（幀標頭 frameType=5）結束。
+// 它只參考丟幀之前、decoder 確實解過的那張，所以扣下的幀不影響它。
+static bool vrHoldRfi;
+// 這一輪一定要等真的 IDR：decoder 自己回報過錯誤、整批清掉過佇列，或重新來過——它手上的參考不能算數。
+// decoder 那邊的執行緒會設，VideoRecv 執行緒在收齊一張 IDR 時清掉
+static volatile bool vrHoldIdrOnly;
+static bool frameVrResume;          // 目前這一幀就是結束停送的 frameType=5
 static VIPLE_VR_FRAME_META frameVrMeta;  // 目前這一幀（第一個封包解析、reassemble 時帶出）
 
 // §K.10 diag: dropFrameState 呼叫次數（移到頂部避免前向參照）
@@ -343,6 +350,9 @@ void initializeVideoDepacketizer(int pktSize) {
     vrSession = (VrFlags & VIPLE_VR_SF_ENABLED) != 0;
     vrIntraRecovery = vrSession && (VrFlags & VIPLE_VR_SF_RECOVERY_INTRA) != 0;
     vrLossHold = vrIntraRecovery && (VrFlags & VIPLE_VR_SF_LOSS_HOLD) != 0;
+    vrHoldRfi = vrLossHold && (VrFlags & VIPLE_VR_SF_HOLD_RFI) != 0;
+    vrHoldIdrOnly = false;
+    frameVrResume = false;
     vrHoldActive = false;
     vrHoldSinceMs = 0;
     vrHoldFirstFrame = 0;
@@ -361,7 +371,7 @@ void initializeVideoDepacketizer(int pktSize) {
             (int)strictIdrFrameWait,
             isReferenceFrameInvalidationEnabled() ? "enabled" : "disabled",
             vrIntraRecovery ? ", VR recovery=intra" : (vrSession ? ", VR recovery=idr" : ""),
-            vrLossHold ? ", loss hold" : "");
+            vrHoldRfi ? ", loss hold (IDR or RFI)" : (vrLossHold ? ", loss hold" : ""));
 }
 
 // §VR-AV1-LOSS：開始停送（已經在停送就沿用這一輪）。LOSS 由呼叫端回報。
@@ -374,11 +384,12 @@ static void vrLossHoldBegin(uint32_t frameIndex) {
     vrHoldFirstFrame = frameIndex;
     vrHoldWithheld = 0;
     vrHoldEvents++;
-    Limelog("[VIPLE-VR-LOSS] hold begin f=%u: nothing goes to the decoder until the next IDR\n", frameIndex);
+    Limelog("[VIPLE-VR-LOSS] hold begin f=%u: nothing goes to the decoder until the next IDR%s\n", frameIndex,
+            vrHoldRfi ? " or RFI frame" : "");
 }
 
-// §VR-AV1-LOSS：這一幀可以送進 decoder 了（它就是等的那張 IDR）：停送結束
-static void vrLossHoldEnd(uint32_t idrFrame) {
+// §VR-AV1-LOSS：這一幀可以送進 decoder 了（它就是等的那張 IDR，或 §VR-AV1-RFI 作廢參考之後的第一張）：停送結束
+static void vrLossHoldEnd(uint32_t recoveryFrame, const char* kind) {
     uint32_t tookMs;
 
     if (!vrHoldActive) {
@@ -390,14 +401,15 @@ static void vrLossHoldEnd(uint32_t idrFrame) {
     if (tookMs > vrHoldMaxMs) {
         vrHoldMaxMs = tookMs;
     }
-    Limelog("[VIPLE-VR-LOSS] hold end: IDR f=%u after %u ms, %u frames withheld (from f=%u)\n",
-            idrFrame, tookMs, vrHoldWithheld, vrHoldFirstFrame);
+    Limelog("[VIPLE-VR-LOSS] hold end: %s f=%u after %u ms, %u frames withheld (from f=%u)\n",
+            kind, recoveryFrame, tookMs, vrHoldWithheld, vrHoldFirstFrame);
 }
 
 // §VR-AV1-LOSS：decoder 回報錯誤（LiReportVrLoss）時由別的執行緒呼叫。和 requestDecoderRefresh 一樣只設旗標，
 // 由接收執行緒在下一個幀邊界處理（dropFrameState 會進入停送）；LOSS 由呼叫端回報。
 void videoDepacketizerHoldForIdr(void) {
     if (vrLossHold) {
+        vrHoldIdrOnly = true;  // §VR-AV1-RFI：decoder 出過錯，它的參考不能算數，只認 IDR
         dropStatePending = true;
     }
 }
@@ -905,6 +917,7 @@ static void reassembleFrame(int frameNumber, bool frameIsLTR) {
                     Limelog("Video decode unit queue overflow\n");
 
                     // RFI recovery is not supported here
+                    vrHoldIdrOnly = true;  // §VR-AV1-RFI：佇列裡的幀沒進 decoder 就丟了
                     waitingForIdrFrame = true;
 
                     // Clear NAL state for the frame that we failed to enqueue
@@ -944,7 +957,8 @@ static void reassembleFrame(int frameNumber, bool frameIsLTR) {
 
             // §VR：REFRESH_DONE／IDR 結束 degraded，並推進 LOSS 重送逾時
             if (vrSession) {
-                vrRecoveryOnFrame((uint32_t)frameNumber, vrFrameFlags, vrFrameIsIdr);
+                // §VR-AV1-RFI：結束停送的那一張和 IDR 一樣是完整的恢復點，不必等 REFRESH_START
+                vrRecoveryOnFrame((uint32_t)frameNumber, vrFrameFlags, vrFrameIsIdr || frameVrResume);
             }
         }
     }
@@ -1136,6 +1150,8 @@ static bool processAvcHevcRtpPayloadSlow(PBUFFER_DESC currentPos, PLENTRY_INTERN
 // Dumps the decode unit queue and ensures the next frame submitted to the decoder will be
 // an IDR frame
 void requestDecoderRefresh(void) {
+    vrHoldIdrOnly = true;  // §VR-AV1-RFI：decoder 重新來過，作廢參考的 P 幀救不了它
+
     // Wait for the next IDR frame
     waitingForIdrFrame = true;
 
@@ -1310,6 +1326,7 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
         // We're now decoding a frame
         decodingFrame = true;
         frameType = FRAME_TYPE_PFRAME;
+        frameVrResume = false;
         firstPacketReceiveTimeUs = receiveTimeUs;
         currentFrameIsPartial = false;
         memset(&frameVrMeta, 0, sizeof(frameVrMeta));
@@ -1354,6 +1371,13 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
                 // Fall-through
             case 4: // Intra-refresh
             case 5: // P-frame with reference frames invalidated
+                if (vrHoldRfi && vrHoldActive && waitingForIdrFrame && !vrHoldIdrOnly &&
+                        currentPos.data[currentPos.offset + 3] == 5) {
+                    // §VR-AV1-RFI：它參考的是丟幀之前那張（host 從 LOSS 的第一張起全部作廢），停送到此為止
+                    waitingForIdrFrame = false;
+                    waitingForNextSuccessfulFrame = false;
+                    frameVrResume = true;
+                }
                 if (waitingForRefInvalFrame) {
                     Limelog("Next post-invalidation frame is: %d (%s-frame)\n",
                             frameIndex,
@@ -1679,8 +1703,11 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
 
         LC_ASSERT(!waitingForNextSuccessfulFrame);
 
-        // §VR-AV1-LOSS：這一幀不必再等 IDR＝它就是那張 IDR，停送結束（沒有在停送時不做事）
-        vrLossHoldEnd(frameIndex);
+        // §VR-AV1-LOSS：這一幀不必再等 IDR＝它就是那張 IDR（或 §VR-AV1-RFI 的恢復幀），停送結束（沒有在停送時不做事）
+        if (frameType == FRAME_TYPE_IDR) {
+            vrHoldIdrOnly = false;
+        }
+        vrLossHoldEnd(frameIndex, frameVrResume ? "RFI" : "IDR");
 
         // Carry out any pending state drops. We can't just do this
         // arbitrarily in the middle of processing a frame because

@@ -1630,8 +1630,9 @@ namespace platf::linux_vr {
           impl_->tune_key.clear();
           tune_refused = true;
         }
-        // §VR-RFI：要多張參考、而且驅動支援作廢參考才算。§VR-WIN-AV1：AV1 不用（丟幀照協商的政策走 IDR，協商也只給 HEVC 開 RFI）
-        impl_->params.ref_pic_invalidation = impl_->params.codec != VideoCodec::Av1 && impl_->params.max_num_ref_frames > 1u &&
+        // §VR-RFI：要多張參考、而且驅動支援作廢參考才算。§VR-AV1-RFI：AV1 也查同一個能力，
+        // 用不用由協商決定（neg.rfi；vr_av1_recovery = rfi_hold 才開）
+        impl_->params.ref_pic_invalidation = impl_->params.max_num_ref_frames > 1u &&
                                              cap_value(NV_ENC_CAPS_SUPPORT_REF_PIC_INVALIDATION) > 0 && nv.fn.nvEncInvalidateRefFrames != nullptr;
         impl_->rfi_range.reset();
         // §REVIEW-1204 U002#2：cfg／ip 是這一圈的區域變數，reconfigure_bitrate 要用同一份，抄進 Impl

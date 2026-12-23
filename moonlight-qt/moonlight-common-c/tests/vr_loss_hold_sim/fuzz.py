@@ -3,6 +3,8 @@
 # 不變式（第一張 IDR 成功送進解碼器之後）：
 #   I1 送進解碼器的 P 幀一定緊接在上一張送進去的幀之後（幀號連續、上一張解碼器沒回 DR_NEED_IDR），
 #      而且中間沒有 H（videoDepacketizerHoldForIdr）——也就是缺參考的幀一張都不送；第一張送進去的一定是 IDR
+#      帶 0x40（§VR-AV1-RFI）的場次多一種：作廢參考的恢復幀（型 V）可以跳號，因為它只參考停送之前那張；
+#      但解碼器出過錯（H、DR_NEED_IDR）之後，要先等到一張 IDR
 #   I2 每一張沒收齊的幀（整幀沒到、損毀、長度不合理、notifyFrameLost）都落在某一則 LOSS 的範圍裡，
 #      而且在下一張送進解碼器的幀之前就報了
 #   I3 LiRequestIdrFrame 只來自連續丟幀上限或解碼器的 DR_NEED_IDR（一般的丟幀不再要 IDR）
@@ -16,7 +18,7 @@ import sys
 import diff
 from simlib import run
 
-CONFIGS = [(vr, fmt, 0) for vr in (0x23, 0x27, 0x33, 0x3F) for fmt in ("av1", "hevc")]
+CONFIGS = [(vr, fmt, 0) for vr in (0x23, 0x27, 0x33, 0x3F) for fmt in ("av1", "hevc")] + [(0x63, "av1", 0), (0x67, "av1", 0)]
 
 
 def gen(cfg, seed, nframes):
@@ -42,6 +44,8 @@ def gen(cfg, seed, nframes):
 
 def check(script, trace):
     fails = []
+    hold_rfi = (int(script.split("vr=", 1)[1].split()[0], 16) & 0x40) != 0
+    vframes = {int(l.split()[1]) for l in script.splitlines() if l.startswith("f ") and l.split()[2] == "V"}
     # 從腳本算出「沒收齊的幀」
     delivered = set()
     lost = set()
@@ -124,7 +128,7 @@ def check(script, trace):
                 if idr_ok is None:
                     if last_dec is None:
                         fails.append("I1 first DEC is a P frame (%d)" % n)
-                elif last_dec != n - 1 or last_dec_need or h_since_dec:
+                elif (last_dec != n - 1 and not (hold_rfi and n in vframes)) or last_dec_need or h_since_dec:
                     fails.append("I1 DEC %dP without a clean reference (last DEC %s need=%d H=%d) at [%s]" % (
                         n, last_dec, last_dec_need, h_since_dec, cur_ev))
             # I2：在這張之前沒收齊的幀都要已經報過

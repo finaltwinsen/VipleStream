@@ -3370,13 +3370,15 @@ namespace video {
       bool first = false;  // 下一幀是 wave 的第一幀
       uint8_t len = 0;  // wave 長度（REFRESH_START.frameCnt）
       uint8_t reason = 0;  // VIPLE_VR_REFRESH_*
+      bool rfi = false;  // §VR-RFI：這一張靠作廢參考恢復（不是 intra refresh）
 
       // 開始（或重啟）一波：從下一個編碼的幀算起
-      void start(int frames, uint8_t why) {
+      void start(int frames, uint8_t why, bool ref_invalidated = false) {
         remaining = frames;
         first = true;
         len = (uint8_t) frames;
         reason = why;
+        rfi = ref_invalidated;
       }
     };
 
@@ -4369,7 +4371,7 @@ namespace video {
             // 這一幀本來就要送 IDR：IDR 本身就是完整的恢復點，當成長度 1 的 wave
             vr_wave.start(1, VIPLE_VR_REFRESH_IDR);
           } else if (rfi_done) {
-            vr_wave.start(1, VIPLE_VR_REFRESH_LOSS);
+            vr_wave.start(1, VIPLE_VR_REFRESH_LOSS, true);
           } else if (!rfi && !wave_needs_idr && session->request_intra_refresh(frames)) {
             vr_wave.start(frames, VIPLE_VR_REFRESH_LOSS);
           } else {
@@ -4706,6 +4708,7 @@ namespace video {
           vr_meta.wave_done = (vr_wave.remaining == 1);
           vr_meta.wave_len = vr_wave.len;
           vr_meta.wave_reason = vr_wave.reason;
+          vr_meta.ref_invalidated = vr_wave.rfi;
           if (vr_wave.first) {
             vr_state->on_wave_begin((uint32_t) frame_nr, vr_wave.len, vr_wave.reason);
 

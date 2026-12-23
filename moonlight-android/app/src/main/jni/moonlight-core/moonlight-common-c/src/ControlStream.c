@@ -1313,6 +1313,11 @@ static void vrRecoveryReportLoss(uint32_t firstLost, uint32_t lastLost, uint8_t 
         // refreshSeen 仍是 true，新的 REFRESH_START 會被當成過期丟掉，然後空等 VR_WAVE_TIMEOUT_MS。
         send = !vrRec.idrRequested && !vrRec.refreshSeen;
     }
+    // §VR-AV1-RFI：已經因為網路丟幀在等恢復點，decoder 又回報更早的幀有錯。depacketizer 這時只認 IDR（vrHoldIdrOnly），
+    // 要讓 server 也知道（reason=DECODE_ERROR → 改送 IDR），否則它送來的作廢參考幀會被一直扣下，等到逾時才恢復
+    if (!send && reason == VIPLE_VR_LOSS_DECODE_ERROR && (VrFlags & VIPLE_VR_SF_HOLD_RFI) != 0 && !vrRec.idrRequested) {
+        send = true;
+    }
     // 其餘情況：範圍已涵蓋，交給逾時重送
     if (send) {
         vrRec.lastLossSendMs = now;

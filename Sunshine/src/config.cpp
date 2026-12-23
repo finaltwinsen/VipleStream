@@ -313,7 +313,7 @@ namespace config {
       return ::vr::av1_mode_default;
     }
 
-    /// §VR-AV1-LOSS：vr_av1_recovery＝idr_wait｜idr_feed｜idr_hold｜wave（值寫錯警告並用預設的 idr_hold）
+    /// §VR-AV1-LOSS：vr_av1_recovery＝idr_wait｜idr_feed｜idr_hold｜rfi_hold｜wave（值寫錯警告並用預設的 idr_hold）
     ::vr::av1_recovery_e av1_recovery_from_view(const std::string_view value, const std::string_view key) {
       if (value == "idr_wait"sv) {
         return ::vr::av1_recovery_e::idr_wait;
@@ -324,10 +324,13 @@ namespace config {
       if (value == "idr_hold"sv) {
         return ::vr::av1_recovery_e::idr_hold;
       }
+      if (value == "rfi_hold"sv) {
+        return ::vr::av1_recovery_e::rfi_hold;
+      }
       if (value == "wave"sv) {
         return ::vr::av1_recovery_e::wave;
       }
-      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: idr_wait, idr_feed, idr_hold, wave. Falling back to '{}'", key, value, ::vr::av1_recovery_name(::vr::av1_recovery_default)));
+      warn_config(std::format("config: invalid value for '{}': '{}' -- accepted values: idr_wait, idr_feed, idr_hold, rfi_hold, wave. Falling back to '{}'", key, value, ::vr::av1_recovery_name(::vr::av1_recovery_default)));
       return ::vr::av1_recovery_default;
     }
 

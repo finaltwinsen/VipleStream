@@ -152,7 +152,7 @@ namespace platf::linux_vr {
     uint32_t transfer_characteristics = kVuiBt709;
     uint32_t colour_matrix = kVuiBt709;
     // §VR-WIN-AV1：輸出格式。AV1 時上面的 VUI 欄位寫進 sequence header 的色彩描述，single_slice_intra_refresh 一律 false
-    // （AV1 沒有這個欄位），ref_pic_invalidation 一律 false（AV1 丟幀照協商的政策走 IDR，跟 Windows D3D11 的 AV1 一樣）
+    // （AV1 沒有這個欄位）。丟幀後用不用 ref_pic_invalidation 由協商決定（§VR-AV1-RFI，預設仍是 IDR）
     VideoCodec codec = VideoCodec::Hevc;
     // §VR-FOVEA-QP：同 EncoderRequest。open() 之後 periph_qp_delta＝0 代表沒有用差分圖（沒要求，或驅動不收）
     int periph_qp_delta = 0;

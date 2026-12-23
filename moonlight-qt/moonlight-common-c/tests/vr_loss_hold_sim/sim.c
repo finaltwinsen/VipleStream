@@ -16,7 +16,7 @@
 //
 // 指令（從 stdin 讀，空白分隔；# 到行尾是註解）：
 //   init vr=<旗標> fmt=av1|hevc rfi=0|1 [fps=120]   設定 VrFlags（十進位或 0x 十六進位）並呼叫 initializeVideoDepacketizer
-//   f <n> <型> [k]     送第 n 幀，k 個封包（預設 3）。型：I＝IDR、P、R＝intra refresh（VR 標頭帶 REFRESH_DONE）、V＝參考已失效的 P
+//   f <n> <型> [k]     送第 n 幀，k 個封包（預設 3）。型：I＝IDR、P、R＝intra refresh（VR 標頭帶 REFRESH_DONE）、V＝參考已失效的 P（VR 標頭同樣帶 REFRESH_DONE）
 //   c <n> <型> [k]     送第 n 幀但中間少一個封包（k≥3；FEC 沒發現、streamPacketIndex 對不上的那條路）
 //   b <n> <型> [k]     送第 n 幀但最後酬載長度不合理（只對 AV1 有作用）
 //   L <n> <0|1>        notifyFrameLost(n, speculative)
@@ -161,7 +161,7 @@ static void fillFirst(uint8_t* p, char t, uint16_t lastLen) {
         h.frameProcessingLatency = 30;
         h.frameType = (uint8_t) typeByte(t);
         h.lastPayloadLen = lastLen;
-        h.vrFlags = VIPLE_VR_FF_POSE_VALID | (t == 'R' ? VIPLE_VR_FF_REFRESH_DONE : 0);
+        h.vrFlags = VIPLE_VR_FF_POSE_VALID | (t == 'R' || t == 'V' ? VIPLE_VR_FF_REFRESH_DONE : 0);
         h.renderRot[0] = 0;
         memcpy(p, &h, sizeof(h));
     }

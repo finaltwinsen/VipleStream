@@ -32,11 +32,11 @@ MUTANTS = [
      "(!waitingForIdrFrame || vrLossHold)) {",
      "!waitingForIdrFrame) {"),
     ("M6", "IDR 到了不結束停送（不呼叫 vrLossHoldEnd）",
-     "        vrLossHoldEnd(frameIndex);\n",
+     "        vrLossHoldEnd(frameIndex, frameVrResume ? \"RFI\" : \"IDR\");\n",
      "\n"),
     ("M7", "videoDepacketizerHoldForIdr 什麼都不做",
-     "    if (vrLossHold) {\n        dropStatePending = true;\n    }",
-     "    if (vrLossHold) {\n    }"),
+     "        dropStatePending = true;\n    }\n}\n",
+     "    }\n}\n"),
     ("M8", "hold 不要求 recovery=intra",
      "vrLossHold = vrIntraRecovery && (VrFlags & VIPLE_VR_SF_LOSS_HOLD) != 0;",
      "vrLossHold = vrSession && (VrFlags & VIPLE_VR_SF_LOSS_HOLD) != 0;"),
@@ -61,6 +61,24 @@ MUTANTS = [
     ("M15", "（舊行為）notifyFrameLost 的條件改成看 vrIntraRecovery",
      "if (!waitingForIdrFrame || (vrLossHold && idrFrameProcessed)) {",
      "if (!waitingForIdrFrame || (vrIntraRecovery && idrFrameProcessed)) {"),
+    ("M16", "§VR-AV1-RFI：server 沒回 holdRfi=1 也讓型 5 的幀結束停送",
+     "if (vrHoldRfi && vrHoldActive && waitingForIdrFrame && !vrHoldIdrOnly &&",
+     "if (vrHoldActive && waitingForIdrFrame && !vrHoldIdrOnly &&"),
+    ("M17", "§VR-AV1-RFI：解碼器出過錯也接受恢復幀",
+     "if (vrHoldRfi && vrHoldActive && waitingForIdrFrame && !vrHoldIdrOnly &&",
+     "if (vrHoldRfi && vrHoldActive && waitingForIdrFrame &&"),
+    ("M18", "§VR-AV1-RFI：恢復幀不通知控制通道的狀態機",
+     "vrFrameIsIdr || frameVrResume);",
+     "vrFrameIsIdr);"),
+    ("M19", "§VR-AV1-RFI：IDR 之後不解除「只認 IDR」",
+     "            vrHoldIdrOnly = false;\n",
+     "            ;\n"),
+    ("M20", "§VR-AV1-RFI：解碼器重新來過時不要求 IDR",
+     "    vrHoldIdrOnly = true;  // §VR-AV1-RFI：decoder 重新來過",
+     "    // §VR-AV1-RFI：decoder 重新來過"),
+    ("M21", "§VR-AV1-RFI：恢復幀的旗標沿用到下一幀",
+     "        frameType = FRAME_TYPE_PFRAME;\n        frameVrResume = false;\n",
+     "        frameType = FRAME_TYPE_PFRAME;\n"),
 ]
 
 
@@ -75,7 +93,7 @@ def sh(cmd):
 
 def main(argv):
     sel = set(argv)
-    src = open(SRC, encoding="utf-8", newline="").read()
+    src = open(SRC, encoding="utf-8", newline="").read().replace("\r\n", "\n")  # 工作樹是 CRLF，跨行的原字串照 LF 寫
     py = sys.executable
     survived = 0
     for name, desc, old, new in MUTANTS:

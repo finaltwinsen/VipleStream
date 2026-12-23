@@ -490,7 +490,7 @@ namespace vr {
 
   std::string format_session_element(const negotiated_t &neg) {
     return std::format(
-      "proto={};packed={}x{};hz={};codec={};layout=sbs;overscan={};recovery={};irFrames={};transport=rtp;universeId={};session={};mode={}{}{}{}{}{}{}{}{}{}",
+      "proto={};packed={}x{};hz={};codec={};layout=sbs;overscan={};recovery={};irFrames={};transport=rtp;universeId={};session={};mode={}{}{}{}{}{}{}{}{}{}{}",
       VIPLE_VR_PROTO_VERSION,
       neg.packed_width(),
       neg.packed_height(),
@@ -518,6 +518,8 @@ namespace vr {
       neg.srv_fruc ? ";vrSrvFruc=1" : "",
       // §VR-AV1-LOSS：丟幀後停送到 IDR（舊 client 不認得這個 key，照送幀）
       neg.loss_hold ? ";lossHold=1" : "",
+      // §VR-AV1-RFI：停送也可以由作廢參考的恢復幀（frameType=5）結束；只回給宣告 VIPLE_VR_CLIENT_CAP_HOLD_RFI 的 client
+      neg.hold_rfi ? ";holdRfi=1" : "",
       // §VR-DUAL-EYE：一幀兩張影像（只回給帶了 vrDual=1 的 client）
       neg.dual_eye ? ";dual=1" : "",
       // §VR-MV-HALF：向量只在半速時送（只回給帶 vrMvHalf=1、沒帶 vrSrvFruc=1 的 client；前面的 vrSrvFruc=1 這時也在）
@@ -694,7 +696,11 @@ namespace vr {
       if (idr_cover_valid_ && is_before32(last_lost, idr_cover_frame_)) {
         return loss_action_e::absorbed;
       }
-      if (chain_valid_ && is_before32(last_lost, chain_start_) && !is_before32(first_lost, chain_first_)) {
+      // §VR-AV1-RFI：解碼器自己出錯（不是網路丟幀）時，它手上的參考不能算數，client 也只認 IDR：這一次不做作廢參考
+      if (neg_.hold_rfi && reason == VIPLE_VR_LOSS_DECODE_ERROR) {
+        rfi_need_idr_ = true;
+      }
+      if (!rfi_need_idr_ && chain_valid_ && is_before32(last_lost, chain_start_) && !is_before32(first_lost, chain_first_)) {
         return loss_action_e::absorbed;
       }
       // 還沒處理的丟張裡最早的一張：作廢要從它開始。排定中又來一筆更早的也算進去
@@ -751,6 +757,7 @@ namespace vr {
       idr_cover_frame_ = frame;
       chain_valid_ = false;  // IDR 之前的作廢範圍已經被它涵蓋
       rfi_first_valid_ = false;
+      rfi_need_idr_ = false;
       return;
     }
     // 這次的起點落在上一次作廢的範圍裡（或就是上一個恢復點那張又丟了）：可用的參考其實是上一次範圍之前那張，
@@ -769,7 +776,7 @@ namespace vr {
 
   std::optional<uint32_t> session_state_t::take_rfi_first() {
     std::lock_guard lk {wave_mtx_};
-    if (!rfi_first_valid_) {
+    if (!rfi_first_valid_ || rfi_need_idr_) {
       return std::nullopt;
     }
     rfi_first_valid_ = false;

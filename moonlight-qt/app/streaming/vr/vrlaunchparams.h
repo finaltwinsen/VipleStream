@@ -105,6 +105,7 @@ struct VrSessionInfo {
     bool mvHalf = false;      // §VR-MV-HALF：server 回了 vrMvHalf=1（向量只在串流半速的那一段才算、才送）
     bool dualEye = false;     // §VR-DUAL-EYE：server 回了 dual=1（一幀兩張影像，格式見 VipleVr.h）
     bool lossHold = false;    // §VR-AV1-LOSS：server 回了 lossHold=1（掉幀照樣送 LOSS，但 IDR 到之前不把幀送進 decoder）
+    bool holdRfi = false;     // §VR-AV1-RFI：server 回了 holdRfi=1（停送也可以由作廢參考的恢復幀結束）
     int irFrames = 0;
     QString transport;
     QString universeId;

@@ -2690,17 +2690,21 @@ namespace nvhttp {
     // 12-08 配戴連 Linux host（只有家用 Wi-Fi 一條連線，每 10 秒 2～4 張補不回來）：等 8 張的波跑完才恢復顯示，
     // 每次停 65～175 ms，使用者看到「幾秒頓一下」。波本身是有效的（丟一張、波結束後跟完整串流逐點相同），慢在它要 8 張。
     // client 不用改：它拿到的波長是 1（neg->client_ir_frames()）。
+    // §VR-AV1-RFI（2026-12-23）：AV1 的停送場次在 vr_av1_recovery = rfi_hold、client 認得恢復幀時走同一條路
+    const bool av1_hold_rfi = neg->codec == ::vr::codec_e::av1 &&
+                              ::vr::hold_rfi_for(neg->loss_hold, (params.caps & VIPLE_VR_CLIENT_CAP_HOLD_RFI) != 0, neg->av1_recovery);
+    const bool rfi_codec = neg->codec == ::vr::codec_e::hevc || av1_hold_rfi;
 #if defined(__linux__)
-    if (neg->recovery_intra && neg->codec == ::vr::codec_e::hevc && config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture) {
+    if (neg->recovery_intra && rfi_codec && config::vr.pcvr == config::vr_t::pcvr_e::enabled && config::vr.linux_capture) {
       neg->rfi = true;
       BOOST_LOG(info) << "[VIPLE-VR-RFI] loss recovery: reference invalidation (IDR when the lost range is too long), client irFrames=1"sv;
     }
 #elif defined(_WIN32)
     // §VR-WIN-RUNTIME：Windows 走 runtime 路徑的場次用的是同一份 NvencCuda，恢復方式比照 Linux
-    if (neg->win_runtime && neg->recovery_intra && neg->codec == ::vr::codec_e::hevc) {
+    if (neg->win_runtime && neg->recovery_intra && rfi_codec) {
       neg->rfi = true;
       BOOST_LOG(info) << "[VIPLE-VR-RFI] loss recovery (Windows runtime path): reference invalidation (IDR when the lost range is too long), client irFrames=1"sv;
-    } else if (!neg->win_runtime && neg->recovery_intra && neg->codec == ::vr::codec_e::hevc &&
+    } else if (!neg->win_runtime && neg->recovery_intra && rfi_codec &&
                config::vr.pcvr == config::vr_t::pcvr_e::enabled &&
                video::active_encoder_is_nvenc() &&
                video::last_encoder_probe_supported_ref_frames_invalidation) {
@@ -2709,6 +2713,13 @@ namespace nvhttp {
       BOOST_LOG(info) << "[VIPLE-VR-RFI] loss recovery (SteamVR path): reference invalidation (IDR when the lost range is too long), client irFrames=1"sv;
     }
 #endif
+    neg->hold_rfi = neg->rfi && av1_hold_rfi;
+    if (neg->av1_recovery == ::vr::av1_recovery_e::rfi_hold && neg->codec == ::vr::codec_e::av1) {
+      BOOST_LOG(info) << "[VIPLE-VR-RFI] av1 rfi_hold: "sv
+                      << (neg->hold_rfi ? "holdRfi=1 (the client resumes on the frame after the invalidation)"sv :
+                          !av1_hold_rfi ? "not used, the client does not announce it or cannot hold frames - IDR recovery"sv :
+                                          "not used, this path or encoder cannot invalidate references - IDR recovery"sv);
+    }
     // §VR-DUAL-TILES、§VR-SINGLE-TILES：注視點在這個平台、這種場次能做到哪裡（vr/vr_dual_tiles.h）。走我們自己的 runtime 的場次沒有
     // driver 做注視點，由 CUDA 編碼器自己分塊（單卡與一卡一眼都是，HEVC 與 AV1 同一份版面）：Linux 一律是，Windows 是 runtime 路徑。
     // Windows 走 SteamVR 的場次照舊由 driver 做

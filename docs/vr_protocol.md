@@ -436,6 +436,16 @@ stream #0 送一個 `'P'`，靠它的 ACK 讓路徑保持活躍；server 端只�
   client 以「晚於 lastLost 的 IDR」結束 degraded。背景：2026-12-03 配戴時，AV1 的 VR 場次丟一張之後畫面一路花到場次結束，
   之後幾輪 intra refresh 波都洗不掉。不認得這個 key 的 client 照常送幀（等同 `vr_av1_recovery = idr_feed`）。
   log：`[VIPLE-VR-LOSS] hold begin f=…`、`hold end: IDR f=… after … ms, … frames withheld`、`(final) hold events=…`。
+- **§VR-AV1-RFI：`holdRfi=1`（2026-12-23，host 預設不用）**：停送不等 IDR，改由作廢參考（NVENC reference frame invalidation）
+  的那一張結束。條件：host 的 `vr_av1_recovery = rfi_hold`、client 在 `vrCaps` 帶 `0x1000`（`VIPLE_VR_CLIENT_CAP_HOLD_RFI`）、
+  `lossHold` 成立，而且這條路徑的編碼器做得到（條件同 HEVC 的 §VR-RFI）。`<VipleStreamVRSession>` 在 `lossHold=1` 後面多
+  `holdRfi=1`、`irFrames=1`，client 據此設 `VIPLE_VR_SF_HOLD_RFI`（0x40，只在本機用）。丟幀後 host 從 LOSS 的第一張起把編碼過的
+  參考全部作廢，下一張只參考丟幀之前那張，幀標頭 `frameType = 5`、同時帶 `REFRESH_DONE`；client 收到就結束停送與 degraded，
+  不必等 REFRESH_START。這張參考得到的一定是 client 解過的：LOSS 的第一張不會晚於這一輪停送的第一張丟幀（degraded 期間
+  `firstLost` 不變），那張自己丟了的話 host 會把兩段作廢範圍接起來。範圍超過參考緩衝、或作廢失敗就送 IDR，client 兩種都認。
+  **只認 IDR 的情況**：decoder 自己回報錯誤（LOSS 的 `reason=DECODE_ERROR`，host 也直接送 IDR）、decoder 重新來過
+  （`DR_NEED_IDR`）、佇列溢位——decoder 手上的參考不能算數。沒帶 `0x1000` 的 client 拿不到 `holdRfi`，行為同 `idr_hold`。
+  HEVC 的作廢參考恢復幀從這一版起也標 `frameType = 5`（以前標 4；client 對這兩個值的處理相同）。
 
 **幀與 metadata 配對**（`MQ/streaming/vr/vrframemeta.*`）：
 - 設 `m_Pkt->pts = frameNumber`、`pkt_timebase = 1/1000000`。

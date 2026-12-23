@@ -86,7 +86,7 @@ TEST(VrAv1PolicyTest, NeverOfferedWhereTheVrCaptureCannotTakeAv1) {
 }
 
 TEST(VrAv1PolicyTest, HevcAndH264KeepTheirRecoveryWhateverTheAv1Policy) {
-  for (auto policy : {av1_recovery_e::idr_wait, av1_recovery_e::idr_feed, av1_recovery_e::idr_hold, av1_recovery_e::wave}) {
+  for (auto policy : {av1_recovery_e::idr_wait, av1_recovery_e::idr_feed, av1_recovery_e::idr_hold, av1_recovery_e::rfi_hold, av1_recovery_e::wave}) {
     // 兩邊都支援 intra → 用波
     EXPECT_TRUE(vr::recovery_intra_for(false, false, true, true, policy));
     // 任一邊不支援 → IDR
@@ -99,7 +99,7 @@ TEST(VrAv1PolicyTest, HevcAndH264KeepTheirRecoveryWhateverTheAv1Policy) {
 }
 
 TEST(VrAv1PolicyTest, PyroWaveNeverUsesWaves) {
-  for (auto policy : {av1_recovery_e::idr_wait, av1_recovery_e::idr_feed, av1_recovery_e::idr_hold, av1_recovery_e::wave}) {
+  for (auto policy : {av1_recovery_e::idr_wait, av1_recovery_e::idr_feed, av1_recovery_e::idr_hold, av1_recovery_e::rfi_hold, av1_recovery_e::wave}) {
     EXPECT_FALSE(vr::recovery_intra_for(false, true, true, true, policy));
   }
 }
@@ -131,6 +131,22 @@ TEST(VrAv1PolicyTest, IdrHoldKeepsTheLossProtocolAndTellsTheClientToHold) {
   EXPECT_FALSE(vr::loss_hold_for(true, true, av1_recovery_e::idr_feed));
   EXPECT_FALSE(vr::loss_hold_for(true, true, av1_recovery_e::wave));
   EXPECT_FALSE(vr::loss_hold_for(true, false, av1_recovery_e::idr_wait));
+}
+
+// §VR-AV1-RFI：不認得恢復幀的 client 拿到的協商結果要和 idr_hold 完全一樣（丟幀 → IDR）
+TEST(VrAv1PolicyTest, RfiHoldIsIdrHoldUnlessTheClientKnowsTheRecoveryFrame) {
+  EXPECT_TRUE(vr::recovery_intra_for(true, false, true, true, av1_recovery_e::rfi_hold));
+  EXPECT_TRUE(vr::loss_wave_needs_idr(true, av1_recovery_e::rfi_hold));
+  EXPECT_TRUE(vr::loss_hold_for(true, true, av1_recovery_e::rfi_hold));
+  EXPECT_FALSE(vr::hold_rfi_for(true, false, av1_recovery_e::rfi_hold));
+  EXPECT_TRUE(vr::hold_rfi_for(true, true, av1_recovery_e::rfi_hold));
+  // 沒有停送的場次不用：缺參考的幀會進解碼器
+  EXPECT_FALSE(vr::hold_rfi_for(false, true, av1_recovery_e::rfi_hold));
+  // 其他政策（包括預設）就算 client 宣告了也不用
+  for (auto policy : {av1_recovery_e::idr_wait, av1_recovery_e::idr_feed, av1_recovery_e::idr_hold, av1_recovery_e::wave}) {
+    EXPECT_FALSE(vr::hold_rfi_for(true, true, policy));
+  }
+  EXPECT_STREQ(vr::av1_recovery_name(av1_recovery_e::rfi_hold), "rfi_hold");
 }
 
 TEST(VrAv1PolicyTest, WaveIsTheOldBehaviourKeptForComparison) {

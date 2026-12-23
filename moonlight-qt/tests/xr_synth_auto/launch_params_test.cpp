@@ -56,6 +56,12 @@ int main()
         const uint32_t sent = at < 0 ? 0 : q.mid(at + 8).section('&', 0, 0).toUInt(&ok, 16);
         CHECK(ok && (sent & VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX) != 0, "vrCaps in the query carries 0x200");
     }
+    {
+        // §VR-AV1-RFI：預設宣告停送期間認得作廢參考的恢復幀；server 回 holdRfi=1 才啟用
+        VrLaunchConfig c;
+        CHECK(VIPLE_VR_CLIENT_CAP_HOLD_RFI == 0x1000, "HOLD_RFI is 0x1000");
+        CHECK((c.caps & VIPLE_VR_CLIENT_CAP_HOLD_RFI) != 0, "default caps declare HOLD_RFI");
+    }
     const QString head = "proto=1;packed=2880x1440;hz=144;codec=hevc;layout=sbs;overscan=0;recovery=idr;irFrames=0;"
                          "transport=rtp;universeId=1447645260;session=abc;mode=pcvr;multilink=1";
     {
@@ -63,6 +69,12 @@ int main()
         CHECK(oldHost.valid, "old host reply parses");
         CHECK(!oldHost.srvFruc && !oldHost.mvHalf, "old host: no vectors, no half-only");
         CHECK(!oldHost.describe().contains("vrMvHalf"), "describe: nothing extra for an old host");
+    }
+    {
+        const VrSessionInfo rfi = VrSessionInfo::parse(head + ";lossHold=1;holdRfi=1");
+        CHECK(rfi.valid && rfi.lossHold && rfi.holdRfi, "holdRfi=1 parses");
+        CHECK(rfi.describe().contains(" lossHold=1 holdRfi=1"), "describe shows holdRfi");
+        CHECK(!VrSessionInfo::parse(head + ";lossHold=1").holdRfi, "lossHold alone: IDR only");
     }
     {
         const VrSessionInfo every = VrSessionInfo::parse(head + ";vrSrvFruc=1");

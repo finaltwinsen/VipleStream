@@ -178,6 +178,8 @@ namespace vr {
     /// client 不用改：它等的是「帶 REFRESH_DONE、幀號 ≥ 最後丟的那張 + 波長」的那一張。編碼器自己的 intraRefreshCnt
     /// 仍照 ir_frames（週期性安全網那一波的長度）。只有 Linux 的 VR 編碼器做得到，nvhttp 協商時設定。
     bool rfi = false;
+    /// §VR-AV1-RFI：rfi 成立而且是 AV1 的停送場次。<VipleStreamVRSession> 多一個 holdRfi=1，client 停送期間也認作廢參考的恢復幀
+    bool hold_rfi = false;
     /// 告訴 client 的波長（<VipleStreamVRSession> 的 irFrames、REFRESH_START 的 frameCnt）
     int client_ir_frames() const {
       return rfi ? 1 : ir_frames;
@@ -863,6 +865,7 @@ namespace vr {
     // §VR-RFI（都由 wave_mtx_ 保護）
     bool rfi_first_valid_ = false;  ///< 上一個恢復點之後有還沒處理的丟張
     uint32_t rfi_first_ = 0;  ///< 其中最早的幀號
+    bool rfi_need_idr_ = false;  ///< §VR-AV1-RFI：client 的解碼器回報過錯誤，下一個恢復點一定要是 IDR
     bool rfi_taken_valid_ = false;  ///< take_rfi_first() 取走、還沒對應到 on_wave_begin 的那一個
     uint32_t rfi_taken_ = 0;
     bool recovery_valid_ = false;  ///< 有過恢復點（rfi 場次才記）

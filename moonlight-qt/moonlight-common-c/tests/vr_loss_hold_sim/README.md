@@ -32,10 +32,10 @@ bash run_tests.sh --mutate        # 最後再跑變異測試，約多 3～4 分�
 | 指令 | 內容 |
 |---|---|
 | `bash build.sh` | 編 `sim_new`（工作樹的 `VideoDepacketizer.c`）與 `sim_old`（改動前的版本，`git show` 取到 `build/ref/`，標頭用目前的） |
-| `python scen.py [-v] [s2 …]` | 逐項情境（11 組），每組印 PASS／FAIL 與關鍵序列；`-v` 另外印整份軌跡 |
+| `python scen.py [-v] [s2 …]` | 逐項情境（13 組），每組印 PASS／FAIL 與關鍵序列；`-v` 另外印整份軌跡 |
 | `python diff.py` | 舊行為的差分測試：32 種設定 × 17 串事件（544 次），兩份軌跡逐字比 |
 | `python fuzz.py` | hold 場次的亂數不變式（4 種旗標組合 × AV1／HEVC × 3 個種子） |
-| `python mutate.py` | 變異測試（15 個變異） |
+| `python mutate.py` | 變異測試（21 個變異） |
 
 ## 各個檔案
 
@@ -87,6 +87,8 @@ f 8 I
 | s8 | IDR 一直不來：連續丟幀上限的後備 `LiRequestIdrFrame`（第 123、243 張）、場次在停送中結束 |
 | s9 | 連續丟多張、停送中又丟（間隔、通知、損毀、長度不合理）的 LOSS 序列，和沒有 hold 的場次對照 |
 | s10 | HEVC 的 hold 場次（IDR 由 NAL 判斷） |
+| s12 | §VR-AV1-RFI（0x40）：停送由作廢參考的恢復幀（型 V）結束、`vrRecoveryOnFrame` 當成完整的恢復點；沒帶 0x40 時照舊只認 IDR；host 退回 IDR、恢復幀自己丟了或損毀 |
+| s13 | §VR-AV1-RFI：解碼器回報過錯誤（`H`）或回 DR_NEED_IDR 之後，恢復幀不算數、只認 IDR；IDR 之後恢復正常 |
 | s11 | 0x20 沒有 RECOVERY_INTRA 時不啟用；長度不合理那條路；解碼器回 DR_NEED_IDR |
 
 s7、s8、s9 斷言的是**目前觀察到的實際行為**（包括幾個不完美的地方，見下面「已知的行為」）；行為有意改動時要跟著改斷言。
@@ -105,13 +107,13 @@ s7、s8、s9 斷言的是**目前觀察到的實際行為**（包括幾個不完
 
 ## 亂數不變式（fuzz.py）
 
-hold 場次（0x23、0x27、0x33、0x3F × AV1／HEVC）跑同一個產生器，另外隨機插入 `H`。第一張 IDR 成功送進解碼器之後：
+hold 場次（0x23、0x27、0x33、0x3F × AV1／HEVC，另有 0x63、0x67 的 AV1＝§VR-AV1-RFI，恢復幀可以跳號）跑同一個產生器，另外隨機插入 `H`。第一張 IDR 成功送進解碼器之後：
 送進去的 P 幀一定和上一張連續（缺參考的幀一張都不送）、每一張沒收齊的幀都在下一張送進去之前被某一則 LOSS 涵蓋、
 `LiRequestIdrFrame` 只來自連續丟幀上限或 DR_NEED_IDR、hold begin／end 成對且 `(final)` 行的數字對得上、送進去的幀號遞增。
 
 ## 變異測試（mutate.py）
 
-在 `build/mut/<名>/` 的複本上各弄壞一處（M1～M12 是 hold 的邏輯，M13～M15 是會改到沒有 hold 場次的錯法），
+在 `build/mut/<名>/` 的複本上各弄壞一處（M1～M12 是 hold 的邏輯，M13～M15 是會改到沒有 hold 場次的錯法，M16～M21 是 §VR-AV1-RFI），
 再跑 `scen.py`、`fuzz.py`、`diff.py`，每一個都要有至少一項失敗。
 
 ## 已知的行為（斷言照實際寫，不代表一定是對的）

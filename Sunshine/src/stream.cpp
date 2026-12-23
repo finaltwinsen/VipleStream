@@ -8293,6 +8293,7 @@ namespace stream {
     h.frameProcessingLatency = latency;
     // frameType 與 short header 相同的編號：IDR=2、intra refresh 的幀=4、RFI 之後=5、其他=1
     h.frameType = packet.is_idr()                     ? 2 :
+                  meta.ref_invalidated                ? 5 :
                   meta.in_wave                        ? 4 :
                   packet.after_ref_frame_invalidation ? 5 :
                                                         1;
@@ -8347,6 +8348,7 @@ namespace stream {
     h.headerType = VIPLE_VR_FRAME_HEADER_TYPE_GAZE;
     h.frameProcessingLatency = latency;
     h.frameType = packet.is_idr()                     ? 2 :
+                  meta.ref_invalidated                ? 5 :
                   meta.in_wave                        ? 4 :
                   packet.after_ref_frame_invalidation ? 5 :
                                                         1;

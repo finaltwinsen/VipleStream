@@ -55,9 +55,10 @@ namespace video {
     float pos[3] = {};  // HMD 位置（公尺）
     float rot[4] = {0.0f, 0.0f, 0.0f, 1.0f};  // HMD 四元數 x, y, z, w
     uint8_t flags = 0;  // VIPLE_VR_FF_*（REFRESH_DONE 以外；那個由 wave_done 決定）
-    bool in_wave = false;  // 屬於一波 intra refresh（frameType = 4）
+    bool in_wave = false;  // 屬於一波 intra refresh（frameType = 4；ref_invalidated 時是 5）
     bool wave_start = false;  // wave 的第一幀：videoBroadcast 看到就送 REFRESH_START
     bool wave_done = false;  // wave 的最後一幀：vrFlags 加 VIPLE_VR_FF_REFRESH_DONE
+    bool ref_invalidated = false;  // §VR-RFI：這一張是作廢參考之後的第一張（frameType = 5）；編碼器臨時改送 IDR 時以 IDR 為準
     uint8_t wave_len = 0;  // wave 長度（REFRESH_START.frameCnt）
     uint8_t wave_reason = 0;  // VIPLE_VR_REFRESH_*
 

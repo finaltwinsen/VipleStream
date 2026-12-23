@@ -6,11 +6,12 @@
 #   python scen.py --sim X    改用 build/X（變異測試用）
 import sys
 
-from simlib import (ENABLED, HOLD, INTRA, between, count, decs, final_line, frames, hold_begin, hold_end,
-                    logs, losses, run, vrf)
+from simlib import (ENABLED, HOLD, HOLD_RFI, INTRA, between, count, decs, final_line, frames, hold_begin, hold_end,
+                    hold_end_rfi, logs, losses, run, vrf)
 
 VR_HOLD = ENABLED | INTRA | HOLD
 VR_INTRA = ENABLED | INTRA
+VR_RFI = VR_HOLD | HOLD_RFI
 
 SIM = "sim_new"
 RESULTS = []
@@ -273,6 +274,67 @@ def s11(c):
     c.eq("DR_NEED_IDR DEC", decs(t), [(1, "I"), (2, "P"), (5, "I"), (6, "P")])
     c.eq("DR_NEED_IDR LOSS", losses(t), [])
     c.note("DR_NEED_IDR: begin=%s end=%s" % (hold_begin(t), hold_end(t)))
+    return t
+
+
+# ── 12：§VR-AV1-RFI（holdRfi=1）：停送由作廢參考的恢復幀（型 V）結束 ──
+@scenario
+def s12(c):
+    base = [(1, "I"), (2, "P"), (3, "P"), (4, "P"), (5, "P")]
+    t = run(init(VR_RFI) + frames("1I 2-5P 7-9P 10V 11-12P"), SIM)
+    c.ok("init line says IDR or RFI", "loss hold (IDR or RFI)" in logs(t, "init:")[0])
+    c.eq("LOSS", losses(t), [(6, 6)])
+    c.eq("DEC", decs(t), base + [(10, "P"), (11, "P"), (12, "P")])
+    c.eq("hold end by RFI", (hold_end(t), hold_end_rfi(t)), ([], [(10, 3, 7)]))
+    c.eq("IDRREQ", count(t, "IDRREQ"), 0)
+    # 恢復幀對控制通道的狀態機來說和 IDR 一樣是完整的恢復點；前後的 P 不是
+    c.eq("vrRecoveryOnFrame recovery points", [n for n, _, r in vrf(t) if r], [1, 10])
+    c.note("DEC=%s end=%s" % (dec_str(decs(t)), hold_end_rfi(t)))
+    # server 沒回 holdRfi=1：型 5 的幀照舊扣下，只有 IDR 能結束
+    t2 = run(init(VR_HOLD) + frames("1I 2-5P 7-9P 10V 11P 12I 13P"), SIM)
+    c.eq("without 0x40 DEC", decs(t2), base + [(12, "I"), (13, "P")])
+    # 0x40 沒有 LOSS_HOLD：沒有作用（和沒帶的軌跡相同）
+    a = run(init(VR_INTRA | HOLD_RFI) + frames("1I 2-5P 7-9P 10V 11P"), SIM)
+    b = run(init(VR_INTRA) + frames("1I 2-5P 7-9P 10V 11P"), SIM)
+    strip = lambda x: [l for l in x if not l.startswith("EV init")]
+    c.eq("0x40 without LOSS_HOLD is a no-op", strip(a), strip(b))
+    # host 做不到作廢參考、改送 IDR
+    t3 = run(init(VR_RFI) + frames("1I 2-5P 7-9P 10I 11P"), SIM)
+    c.eq("IDR fallback DEC", decs(t3), base + [(10, "I"), (11, "P")])
+    c.eq("IDR fallback end", (hold_end(t3), hold_end_rfi(t3)), ([(10, 3, 7)], []))
+    # 恢復幀自己丟了、或收到一半損毀：再報一次 LOSS，繼續停送到下一張恢復幀
+    t4 = run(init(VR_RFI) + frames("1I 2-5P 7-9P 11P 12V 13P"), SIM)
+    c.eq("lost recovery frame LOSS", losses(t4), [(6, 6), (10, 10)])
+    c.eq("lost recovery frame DEC", decs(t4), base + [(12, "P"), (13, "P")])
+    t5 = run(init(VR_RFI) + frames("1I 2-5P 7-9P") + "c 10 V 3\n" + frames("11P 12V 13P"), SIM)
+    c.eq("corrupt recovery frame DEC", decs(t5), base + [(12, "P"), (13, "P")])
+    c.eq("corrupt recovery frame LOSS covers it", any(a <= 10 <= b for a, b in losses(t5)), True)
+    # 丟的下一張就是恢復幀（往返很短時會發生）：直接送
+    t6 = run(init(VR_RFI) + frames("1I 2P 4V 5P"), SIM)
+    c.eq("next is RFI DEC", decs(t6), [(1, "I"), (2, "P"), (4, "P"), (5, "P")])
+    c.eq("next is RFI end", hold_end_rfi(t6), [(4, 0, 4)])
+    # 第一張 IDR 之前的型 5 不算數
+    t7 = run(init(VR_RFI) + frames("1P 3V 4P 5I 6P"), SIM)
+    c.eq("before the first IDR DEC", decs(t7), [(5, "I"), (6, "P")])
+    return t
+
+
+# ── 13：§VR-AV1-RFI：解碼器自己出過錯或重新來過時，恢復幀不算數，只認 IDR ──
+@scenario
+def s13(c):
+    # LiReportVrLoss（H）：之後的型 5 一律扣下，到 IDR 為止；IDR 之後恢復正常，下一次丟幀又可以用恢復幀
+    t = run(init(VR_RFI) + frames("1I 2P") + "H\n" + frames("3-4P 5V 6P 7I 8P 10P 11V 12P"), SIM)
+    c.eq("H DEC", decs(t), [(1, "I"), (2, "P"), (7, "I"), (8, "P"), (11, "P"), (12, "P")])
+    c.eq("H hold end", (hold_end(t)[0][0], hold_end_rfi(t)[0][0]), (7, 11))
+    # 網路丟幀的停送中，解碼器又回報錯誤
+    t2 = run(init(VR_RFI) + frames("1I 2P 4P") + "H\n" + frames("5V 6P 7I 8P"), SIM)
+    c.eq("H during hold DEC", decs(t2), [(1, "I"), (2, "P"), (7, "I"), (8, "P")])
+    # 解碼器回 DR_NEED_IDR 之後
+    t3 = run(init(VR_RFI) + frames("1I") + "need\n" + frames("2P 3P 5P 6V 7P 8I 9P 11P 12V"), SIM)
+    c.eq("DR_NEED_IDR DEC", decs(t3), [(1, "I"), (2, "P"), (8, "I"), (9, "P"), (12, "P")])
+    # 停送之前的那張（還沒停送時）解碼器要 IDR，接著才丟幀
+    c.eq("DR_NEED_IDR IDRREQ", count(t3, "IDRREQ"), 1)
+    c.note("H DEC=%s need DEC=%s" % (dec_str(decs(t)), dec_str(decs(t3))))
     return t
 
 

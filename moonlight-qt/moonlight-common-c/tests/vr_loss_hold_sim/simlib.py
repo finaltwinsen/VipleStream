@@ -14,6 +14,7 @@ INTRA = 0x02
 MULTILINK = 0x04
 REPAIR_RTT = 0x10
 HOLD = 0x20
+HOLD_RFI = 0x40
 
 
 def exe(name):
@@ -78,6 +79,16 @@ def hold_end(lines):
     r = []
     for l in lines:
         m = re.search(r"hold end: IDR f=(\d+) after \d+ ms, (\d+) frames withheld \(from f=(\d+)\)", l)
+        if m:
+            r.append((int(m.group(1)), int(m.group(2)), int(m.group(3))))
+    return r
+
+
+def hold_end_rfi(lines):
+    """§VR-AV1-RFI：由作廢參考的恢復幀結束的停送 [(幀號, 扣下幾張, 從哪一幀起)]"""
+    r = []
+    for l in lines:
+        m = re.search(r"hold end: RFI f=(\d+) after \d+ ms, (\d+) frames withheld \(from f=(\d+)\)", l)
         if m:
             r.append((int(m.group(1)), int(m.group(2)), int(m.group(3))))
     return r
