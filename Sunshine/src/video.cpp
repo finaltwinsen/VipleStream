@@ -41,6 +41,7 @@ extern "C" {
 #include "globals.h"
 #include "param_set_keep.h"
 #include "session_rules.h"  // §FPS-CHANGE：refresh_x100_after_fps_change
+#include "still_pace.h"
 #include "input.h"
 #include "logging.h"
 #include "src/utf_utils.h"
@@ -4240,6 +4241,7 @@ namespace video {
     // 多補一張（匿名 log：要求 144 實收 188～193、要求 60 實收 63～72）。只管 2D；VR 的逾時是 100 ms，不受影響。
     std::chrono::steady_clock::time_point pop_budget {};
     const bool pop_cap = config.captureSource == 0;
+    const bool pop_desktop = pop_cap && !vr_state;
     uint32_t cap_copied = 0;  // pop 到新影像的次數
     uint32_t cap_dup = 0;  // 逾時重編上一張的次數
     uint32_t cap_pop_timeout = 0;  // pop(max_frametime) 逾時的次數
@@ -4295,6 +4297,7 @@ namespace video {
       }
 
       bool requested_idr_frame = false;
+      bool refs_invalidated = false;  // 這一輪作廢過參考，要有下一張 client 才接得回來
       // §P2：這一輪 host 自己排了一張 IDR、而且已經記進 idr_recent（下面的閘門同一輪又放行時不重複記）
       bool host_idr_noted = false;
       // 審查 11-20：這一輪 RFI 退回的 IDR 發生在壅塞提示存在時——同一輪到的 client 請求由它代替，不另外延後補送
@@ -4310,6 +4313,7 @@ namespace video {
           auto nvenc_rfi = idr_fast ? dynamic_cast<nvenc_encode_session_t *>(session.get()) : nullptr;
           const bool idr_was_pending = nvenc_rfi && nvenc_rfi->idr_pending();
           session->invalidate_ref_frames(frames->first, frames->second);
+          refs_invalidated = true;
           if (nvenc_rfi && !idr_was_pending && nvenc_rfi->idr_pending()) {
             if (!host_idr_noted) {
               idr_note_emit(std::chrono::steady_clock::now());
@@ -4585,13 +4589,16 @@ namespace video {
       bool enc_dup_this = false;  // §ENC-DUP：這一張是等到逾時才重編的（要了 IDR 而不等影像的那種不算）
       std::shared_ptr<platf::img_t> active_img;  // §VR-FRUC-SRV：持有至 encode() 返回，避免並行 MV 讀取期間 capture_texture 歸還被覆寫
 
+      const auto pop_now = std::chrono::steady_clock::now();
+      const auto pop_period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(max_frametime);
+      // §REVIEW-1224 P10-8：重複幀的間隔很長時，作廢參考之後也馬上重編一張；等下一張重複幀的話，client 要多停最多 1 秒
+      const bool resend_now = requested_idr_frame || (refs_invalidated && pop_desktop && still_pace::is_long(pop_period));
+
       // Encode at a minimum FPS to avoid image quality issues with static content
-      if (!requested_idr_frame || images->peek()) {
+      if (!resend_now || images->peek()) {
         // §ENC-PACE：準時的逾時（見 pop_waker_t）；pop(max_frametime) 在 MinGW 一律被拉長到約 16 ms
         // 以「上一次取得影像（新的或逾時）的時刻」為基準排下一個 deadline：從「編完之後」才算會把編碼時間加進週期
         // （實測 144 fps 要求只出 99.6 fps＝6.94＋2.84 ms）。超過一個週期沒回來（編碼更久）就從現在算，不追趕。
-        const auto pop_now = std::chrono::steady_clock::now();
-        const auto pop_period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(max_frametime);
         auto pop_deadline = pop_anchor + pop_period;
         if (pop_cap && pop_budget > pop_deadline) {
           pop_deadline = pop_budget;  // §ENC-PACE-CAP：前面多送過一張，這次的重複幀往後挪
@@ -4602,12 +4609,28 @@ namespace video {
         if (!pop_waker) {
           pop_waker = std::make_unique<pop_waker_t<std::remove_reference_t<decltype(*images)>>>(&*images);
         }
-        // §REVIEW-1127 video #11：影像已經在了就不必 arm（pop_until 立刻返回，arm 只會讓 waker 到時多叫醒一次）。
-        // 只有這個執行緒會 pop，peek 看到的影像不會消失；peek 看到空、之後才到的情況照舊 arm，行為不變。
-        if (!images->peek()) {
-          pop_waker->arm(pop_deadline);
+        // §REVIEW-1224 P10-8：間隔很長時（事件驅動的擷取是 1 秒）分段等，中途有關鍵幀、作廢參考、換碼率、換張數的要求或要結束時
+        // 就回到迴圈開頭先處理；這些要求在開頭都會取走，不會一直繞圈
+        bool interrupted = false;
+        auto img = still_pace::pop(
+          *images,
+          pop_deadline,
+          pop_desktop ? pop_period : std::chrono::steady_clock::duration::zero(),
+          [&](std::chrono::steady_clock::time_point at) {
+            pop_waker->arm(at);
+          },
+          [&]() {
+            const auto now = std::chrono::steady_clock::now();
+            return idr_events->peek() || invalidate_ref_frames_events->peek() || bitrate_events->peek() || fps_events->peek() ||
+                   shutdown_event->peek() || (reinit_event.peek() && frame_nr > 1) ||
+                   (idr_deferred && now >= last_idr_emit + idr_gap(now));
+          },
+          interrupted
+        );
+        if (interrupted) {
+          pop_anchor = pop_deadline - pop_period;  // 處理完接著等原本那個時刻，要求一直來也不會把重複幀往後推
+          continue;
         }
-        auto img = images->pop_until(pop_deadline);
         pop_anchor = img ? std::chrono::steady_clock::now() : pop_deadline;
         if (pop_cap) {
           // 欠的量最多記兩個週期：真畫面比串流幀率還快時不會一路累積，畫面一停重複幀很快就接上
