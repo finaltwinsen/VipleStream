@@ -4297,7 +4297,7 @@ client：
 | `[VIPLE-LOGDROP]`（整場錄製） | Android `LogcatRecorder.java`／`RecorderFiles.java`／`LogcatMerge.java` | `recorder started`：串流畫面開啟、開始把自己的 log 錄進私有檔案（§LOGDROP-REC）。上傳內容裡的 `recorder dropped N bytes …` 表示整場超過約 1.3 MB、中段丟了 N 位元組；`logcat gap: system buffer rotated between the session-start recording and session end` 表示錄製檔與結束當下的 logcat 沒有重疊；`above: recorded by the crashed process` 之上是當掉那個行程錄的內容 |
 | `[VIPLE-BCAST-GATE]` | **host** `stream.cpp` | `a broadcast thread was still sending a packet of this session after 3 s; continuing, the session object is kept until that packet is done`（warning）：收場時廣播執行緒還卡在這一場的送出裡。單一路徑的送出都有期限，正常不會出現；出現時先看隧道（relay）或 log 磁碟有沒有卡住 |
 | `[VIPLE-BCAST-STALL]`（VR） | **host** `stream.cpp` | 新增一行：`vr: the client has not asked for a recovery within 1000 ms after frames were cut; keyframe requested (frame <idx>)`——VR 的幀被截斷、出口恢復 1 秒後 client 還沒要求恢復，主機補要一張 IDR。client 正常回報 LOSS 時不會出現 |
-| `[VIPLE-XFER]`（host 收檔） | **host** `file_transfer.cpp` | `pick_upload bound … as=signed-in user\|self`：用誰的身分寫檔。Windows 服務有人登入時應該是 `signed-in user`。失敗時 `open_for_receive failed: <路徑> as=… err=<Windows 錯誤碼或 errno>\|(could not act as that user)`；`err=5` 是那個使用者沒有寫入權限，`err=80` 是同名檔剛好冒出來。另有 `bind_pick_target: cannot use the Downloads folder …`、`could not delete the partial file …` |
+| `[VIPLE-XFER]`（host 收檔） | **host** `file_transfer.cpp` | `pick_upload bound … as=signed-in user\|self`：用誰的身分寫檔。Windows 服務有人登入時應該是 `signed-in user`。失敗時 `open_for_receive failed (ext=<副檔名> name_len=<n>) as=… err=<Windows 錯誤碼或 errno>\|(could not act as that user)`；`err=5` 是那個使用者沒有寫入權限，`err=80` 是同名檔剛好冒出來。另有 `bind_pick_target: cannot use the Downloads folder …`、`could not delete the partial file …` |
 - 改寫 §BCAST-GUARD 那一節：`blocked` 與 `send unblocked` 兩行 2.1.28 起 VR 也會帶 `; <n> frame(s) cut at the send deadline`；段末「VR 只印這一行，不降、不要關鍵幀」改成「VR 不在主機端降碼；被截斷的幀由 client 回報後恢復，1 秒內沒有回報時主機補要一張 IDR」
 - 改寫 §VIDEO-SEND-DEADLINE 那一節：「VR 不限期（照舊等到送得出去），這一段不出現。」改成「2.1.28 起 VR 的單一路徑也有同樣的期限（原本不限期，出口塞住時會卡住所有場次共用的影像執行緒）。」
 
@@ -4801,12 +4801,14 @@ client：
 #### §XFER-SEND-AS-USER —— 主機送檔改以登入使用者身分檢查與開檔（host）
 `Sunshine/src/file_transfer.cpp`
 ```
-[VIPLE-XFER] queue_send_to_client: cannot inspect <path> as=signed-in user (no signed-in user token|impersonation failed)   (warning)
-[VIPLE-XFER] queue_send_to_client: file_size failed for <path> as=<signed-in user|self>: <err>   (warning)
-[VIPLE-XFER] queued send-to-client token=<prefix>... file=<path> size=<n> as=<signed-in user|self>   (info)
-[VIPLE-XFER] open_for_send failed: <path> as=<signed-in user|self> <err=<n>|(could not act as that user)|(no signed-in user token)>   (warning)
+[VIPLE-XFER] queue_send_to_client: cannot inspect the file (ext=<.ext|other> name_len=<n>) as=signed-in user (no signed-in user token|impersonation failed)   (warning)
+[VIPLE-XFER] queue_send_to_client: file_size failed (ext=<.ext|other> name_len=<n>) as=<signed-in user|self>: <err>   (warning)
+[VIPLE-XFER] queued send-to-client token=<prefix>... ext=<.ext|other> name_len=<n> size=<n> as=<signed-in user|self>   (info)
+[VIPLE-XFER] open_for_send failed (ext=<.ext|other> name_len=<n>) as=<signed-in user|self> <err=<n>|(could not act as that user)|(no signed-in user token)>   (warning)
 ```
 - Windows 以 LocalSystem 服務執行時，登記 `to_client` 送檔會取得登入使用者權杖並於該身分下檢查存在／大小與開檔；取不到權杖或模擬失敗時不退回服務身分。
+- §REVIEW-1224（2.1.196 起）：傳檔的 log（主機收檔與送檔、Android client）info 以上不印檔名與路徑，只有 `ext=`（1～5 個英數字，其他印
+  `other`）與 `name_len=`（UTF-8 位元組數）；完整路徑在主機的 debug 等級（`token=<前 8 碼>... source=|target=<路徑>`）。token 一律只印前 8 碼。
 
 ### `[VIPLE-FRUC-VKPACE]` —— Android Vulkan 補幀後端的顯示時間（Android `vk_backend.c`，§FRUC-VK-PACE，2.1.154 起）
 

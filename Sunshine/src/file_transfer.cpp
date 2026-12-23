@@ -5,6 +5,7 @@
 
 #include "file_transfer.h"
 
+#include "loggable_command.h"
 #include "logging.h"
 #include "src/utf_utils.h"
 #include "utility.h"  // 必須先於 uuid.h — uuid_t::string() 用了 util::hex()
@@ -235,6 +236,11 @@ namespace file_transfer {
 #endif
     }
 
+    /// §REVIEW-1224 S4-4：檔名與路徑是使用者的內容，info 以上只印副檔名與長度；要對照時開 debug（排入與綁定時各印一次完整路徑）
+    std::string log_file(const std::filesystem::path &p) {
+      return loggable::file(p.filename().string());
+    }
+
     /// §XFER-CHUNK：log 只印 token 前 8 碼（token 是 /transfer/* 的存取憑證）
     std::string short_token(const std::string &token) {
       return token.size() <= 8 ? token : token.substr(0, 8) + "...";
@@ -368,15 +374,15 @@ namespace file_transfer {
       }
     });
     if (!acted) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] queue_send_to_client: cannot inspect "
-                         << local_path.string() << " as=signed-in user ("
+      BOOST_LOG(warning) << "[VIPLE-XFER] queue_send_to_client: cannot inspect the file ("
+                         << log_file(local_path) << ") as=signed-in user ("
                          << (owner.token ? "impersonation failed" : "no signed-in user token") << ")";
       return {};
     }
     if (ec || !exists) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] queue_send_to_client: file_size failed for "
-                         << local_path.string()
-                         << " as=" << (owner.signed_in_user ? "signed-in user" : "self")
+      BOOST_LOG(warning) << "[VIPLE-XFER] queue_send_to_client: file_size failed ("
+                         << log_file(local_path)
+                         << ") as=" << (owner.signed_in_user ? "signed-in user" : "self")
                          << ": " << (ec ? utf_utils::errmsg(ec) : std::string("file does not exist"));
       return {};
     }
@@ -413,9 +419,10 @@ namespace file_transfer {
     m_cv.notify_all();
 
     // §REVIEW-1219：token 是傳輸端點的存取憑證，log 只留前 8 碼（log 可能被匿名上傳）
-    BOOST_LOG(info) << "[VIPLE-XFER] queued send-to-client token=" << token.substr(0, 8) << "..."
-                    << " file=" << local_path.string() << " size=" << size
+    BOOST_LOG(info) << "[VIPLE-XFER] queued send-to-client token=" << short_token(token)
+                    << ' ' << log_file(local_path) << " size=" << size
                     << " as=" << (t->owner.signed_in_user ? "signed-in user" : "self");
+    BOOST_LOG(debug) << "[VIPLE-XFER] token=" << short_token(token) << " source=" << local_path.string();
     return token;
   }
 
@@ -496,7 +503,7 @@ namespace file_transfer {
     }
     auto sanitized = sanitize_impl(raw_filename);
     if (sanitized.empty()) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] bind_pick_target: rejected filename '" << raw_filename << "'";
+      BOOST_LOG(warning) << "[VIPLE-XFER] bind_pick_target: rejected filename (" << loggable::file(raw_filename) << ')';
       return pick_bind_result::bad_filename;
     }
     // §XFER-AS-USER（R002）：資料夾是誰的就用誰的身分建立與檢查，之後開檔、刪檔也用同一個
@@ -525,9 +532,10 @@ namespace file_transfer {
     if (out_target != nullptr) {
       *out_target = target;
     }
-    BOOST_LOG(info) << "[VIPLE-XFER] pick_upload bound token=" << token.substr(0, 8) << "... target="
-                    << target.string() << " size=" << size << " as=" << (t.owner.signed_in_user ? "signed-in user" : "self")
+    BOOST_LOG(info) << "[VIPLE-XFER] pick_upload bound token=" << short_token(token) << ' '
+                    << log_file(target) << " size=" << size << " as=" << (t.owner.signed_in_user ? "signed-in user" : "self")
                     << (swept ? " (revived after sweep)" : "");
+    BOOST_LOG(debug) << "[VIPLE-XFER] token=" << short_token(token) << " target=" << target.string();
     return pick_bind_result::ok;
   }
 
@@ -543,7 +551,7 @@ namespace file_transfer {
         // §XFER-CHUNK：分段上傳在兩段之間沒有連線，暫存檔要由這裡刪（有段在寫的話由那一段收尾時刪）
         take_chunk_cleanup_locked(*it->second, "canceled", cleanups);
         release_owner_locked(*it->second);
-        BOOST_LOG(info) << "[VIPLE-XFER] cancel flagged token=" << token;
+        BOOST_LOG(info) << "[VIPLE-XFER] cancel flagged token=" << short_token(token);
       }
       command cmd;
       init_cmd(cmd);
@@ -642,8 +650,8 @@ namespace file_transfer {
 #endif
     });
     if (!acted || !out_stream.is_open()) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] open_for_send failed: " << t->local_path.string()
-                         << " as=" << (owner.signed_in_user ? "signed-in user" : "self")
+      BOOST_LOG(warning) << "[VIPLE-XFER] open_for_send failed (" << log_file(t->local_path)
+                         << ") as=" << (owner.signed_in_user ? "signed-in user" : "self")
                          << (acted ? (" err=" + std::to_string(open_err))
                                    : (owner.token ? std::string(" (could not act as that user)")
                                                   : std::string(" (no signed-in user token)")));
@@ -698,8 +706,8 @@ namespace file_transfer {
       open_err = create_new_file(t->local_path, out_stream);
     });
     if (!acted || !out_stream.is_open()) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] open_for_receive failed: " << t->local_path.string()
-                         << " as=" << (owner.signed_in_user ? "signed-in user" : "self")
+      BOOST_LOG(warning) << "[VIPLE-XFER] open_for_receive failed (" << log_file(t->local_path)
+                         << ") as=" << (owner.signed_in_user ? "signed-in user" : "self")
                          << (acted ? " err=" + std::to_string(open_err) : std::string(" (could not act as that user)"));
       finalize(token, false, "open failed");
       return false;
@@ -724,7 +732,7 @@ namespace file_transfer {
       ec = std::make_error_code(std::errc::permission_denied);
     }
     if (ec) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] could not delete the partial file " << t.local_path.string() << ": " << utf_utils::errmsg(ec);
+      BOOST_LOG(warning) << "[VIPLE-XFER] could not delete the partial file (" << log_file(t.local_path) << "): " << utf_utils::errmsg(ec);
     }
   }
 
@@ -814,7 +822,7 @@ namespace file_transfer {
       }
       release_owner_locked(*t);  // §XFER-AS-USER：m_active 不會清，權杖不可以跟著留到服務結束
     }
-    BOOST_LOG(info) << "[VIPLE-XFER] finalize token=" << token
+    BOOST_LOG(info) << "[VIPLE-XFER] finalize token=" << short_token(token)
                     << " success=" << success
                     << " bytes=" << log_done << "/" << log_total
                     << (log_err.empty() ? "" : (" err=" + log_err));
@@ -848,7 +856,7 @@ namespace file_transfer {
                            : std::chrono::duration_cast<std::chrono::steady_clock::duration>(STALE_PENDING_TIMEOUT);
       if (age <= limit) continue;
       const auto age_s = std::chrono::duration_cast<std::chrono::seconds>(age).count();
-      BOOST_LOG(warning) << "[VIPLE-XFER] sweep_stale token=" << tok
+      BOOST_LOG(warning) << "[VIPLE-XFER] sweep_stale token=" << short_token(tok)
                          << " age=" << age_s << "s pending→failed"
                          << " (client never reached /transfer/blob handler;"
                          << " typical cause: SSL fail / app crash / network drop)";
@@ -868,7 +876,7 @@ namespace file_transfer {
           t->error_msg = reason;
           take_chunk_cleanup_locked(*t, reason, cleanups);  // §XFER-CHUNK
           release_owner_locked(*t);
-          BOOST_LOG(info) << "[VIPLE-XFER] abort_all token=" << tok << " reason=" << reason;
+          BOOST_LOG(info) << "[VIPLE-XFER] abort_all token=" << short_token(tok) << " reason=" << reason;
         } else {
           // §XFER-AS-USER：已經結束的（含 client 一直沒來拉、被標成逾時的送檔）也放掉使用者權杖；m_active 不會清，
           // 不放的話每一筆都把使用者的登入工作階段留到服務結束。逾時當下不放：晚到的 client 還可以開檔
@@ -926,7 +934,7 @@ namespace file_transfer {
       }
       if (ec) {
         BOOST_LOG(warning) << "[VIPLE-XFER] chunk cleanup token=" << short_token(c.token) << " reason=" << c.reason
-                           << " could not delete the temp file " << c.temp_path.string() << ": " << utf_utils::errmsg(ec);
+                           << " could not delete the temp file " << c.temp_path.filename().string() << ": " << utf_utils::errmsg(ec);
       } else {
         BOOST_LOG(info) << "[VIPLE-XFER] chunk cleanup token=" << short_token(c.token) << " reason=" << c.reason
                         << " bytes=" << c.bytes << " temp_removed=" << (removed ? 1 : 0);
@@ -1061,7 +1069,7 @@ namespace file_transfer {
       open_err = create_new_file(temp, *out);
     });
     if (!acted || !out->is_open()) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] chunk start: could not create the temp file " << temp.string()
+      BOOST_LOG(warning) << "[VIPLE-XFER] chunk start: could not create the temp file " << temp.filename().string()
                          << " as=" << (owner.signed_in_user ? "signed-in user" : "self")
                          << (acted ? " err=" + std::to_string(open_err) : std::string(" (could not act as that user)"));
       {
@@ -1357,8 +1365,8 @@ namespace file_transfer {
       }
     }
     if (rc != rename_rc::ok) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] chunk finish could not rename the temp file into " << final_path.string()
-                         << " token=" << short_token(token) << (rc == rename_rc::exists ? " (name kept colliding)" : "");
+      BOOST_LOG(warning) << "[VIPLE-XFER] chunk finish could not rename the temp file to its final name (" << log_file(final_path)
+                         << ") token=" << short_token(token) << (rc == rename_rc::exists ? " (name kept colliding)" : "");
       fail_locked_release("rename_failed");
       r.status = chunk_finish_status::rename_failed;
       return r;
@@ -1396,7 +1404,7 @@ namespace file_transfer {
     finalize(token, true);
     BOOST_LOG(info) << "[VIPLE-XFER] chunk done token=" << short_token(token) << " segs=" << segs << " bytes=" << r.bytes
                     << " secs=" << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() / 1000.0
-                    << " MBps=" << mb_per_s(r.bytes, elapsed) << " target=" << final_path.string();
+                    << " MBps=" << mb_per_s(r.bytes, elapsed) << ' ' << log_file(final_path);
     r.status = chunk_finish_status::ok;
     r.target = final_path;
     return r;

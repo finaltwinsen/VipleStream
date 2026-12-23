@@ -42,6 +42,23 @@ TEST(LoggableCommand, NeverPrintsSomethingThatIsNotAFileName) {
   }
 }
 
+TEST(LoggableFile, KeepsOnlyTheExtensionAndLength) {
+  const std::pair<const char *, const char *> cases[] = {
+    {R"(C:\Users\me\Documents\offer letter.PDF)", "ext=.pdf name_len=16"},
+    {"/home/me/holiday.mp4", "ext=.mp4 name_len=11"},
+    {"archive.tar.gz", "ext=.gz name_len=14"},
+    {"Makefile", "ext=other name_len=8"},
+    {".secret", "ext=other name_len=7"},
+    {"note.confidential", "ext=other name_len=17"},
+    {"trailing.", "ext=other name_len=9"},
+    {"\xe5\xa0\xb1\xe5\x91\x8a.\xe6\xaa\x94", "ext=other name_len=10"},
+    {"", "ext=other name_len=0"},
+  };
+  for (const auto &[in, expect] : cases) {
+    EXPECT_EQ(loggable::file(in), expect) << in;
+  }
+}
+
 TEST(LoggableCommand, ProgramTakesAWholePath) {
   EXPECT_EQ(loggable::program(R"(C:\Program Files\Tool Box\tool.exe)"), "tool.exe");
   EXPECT_EQ(loggable::program("/opt/x/run.sh"), "run.sh");

@@ -23,6 +23,7 @@
  */
 #include "src/fs_picker.h"
 
+#include "src/loggable_command.h"
 #include "src/logging.h"
 
 #include <boost/process/v1.hpp>
@@ -117,7 +118,7 @@ namespace fs_picker {
       return std::nullopt;
     }
 
-    BOOST_LOG(info) << "[VIPLE-XFER] Linux fs_picker: picked '" << path_str << "'";
+    BOOST_LOG(info) << "[VIPLE-XFER] Linux fs_picker: picked a file (" << loggable::file(path_str) << ')';  // §REVIEW-1224 S4-4
     return std::filesystem::path(path_str);
   }
 

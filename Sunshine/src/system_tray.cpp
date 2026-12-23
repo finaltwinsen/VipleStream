@@ -47,6 +47,7 @@
   #include "display_device.h"
   #include "file_transfer.h"
   #include "fs_picker.h"
+  #include "loggable_command.h"
   #include "logging.h"
   #include "src/utf_utils.h"
   #include "platform/common.h"
@@ -126,11 +127,11 @@ namespace system_tray {
     }
     auto token = file_transfer::manager::instance().queue_send_to_client(owner, *chosen);
     if (token.empty()) {
-      BOOST_LOG(warning) << "[VIPLE-XFER] tray Send: queue failed for " << chosen->string();
+      BOOST_LOG(warning) << "[VIPLE-XFER] tray Send: queue failed (" << loggable::file(chosen->filename().string()) << ')';  // §REVIEW-1224 S4-4
       return;
     }
     BOOST_LOG(info) << "[VIPLE-XFER] tray Send: queued token=" << token.substr(0, 8) << "..."  // §REVIEW-1219：只留前 8 碼
-                    << " owner=" << owner << " file=" << chosen->string();
+                    << " owner=" << owner;
   }
 
   void tray_xfer_recv_cb([[maybe_unused]] struct tray_menu *item) {

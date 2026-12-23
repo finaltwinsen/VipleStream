@@ -1,8 +1,8 @@
 /**
  * @file src/loggable_command.h
- * @brief §REVIEW-1224：使用者設定的指令寫進 log 時的樣子——只留程式名稱與其餘長度。
+ * @brief §REVIEW-1224：使用者的指令與檔案寫進 log 時的樣子——指令只留程式名稱與其餘長度，檔案只留副檔名與長度。
  *
- * 指令列、工作目錄與網址參數是使用者的內容，匿名上傳的 log 不可以帶出去。info 以上的等級一律用這裡的結果，
+ * 指令列、工作目錄、網址參數與檔名是使用者的內容，匿名上傳的 log 不可以帶出去。info 以上的等級一律用這裡的結果，
  * 完整內容只在 debug 等級寫。只依賴標準函式庫，單元測試可以單獨編。
  */
 #pragma once
@@ -130,5 +130,27 @@ namespace loggable {
       out += " +" + std::to_string(omitted) + " chars";
     }
     return out;
+  }
+
+  /**
+   * @brief 一個檔名（或整條路徑）寫進 log 的樣子，例如 `ext=.mp4 name_len=12`。
+   *
+   * 副檔名只認 1～5 個英數字；其他（沒有副檔名、點開頭、太長）印 `other`。長度是 UTF-8 位元組數。
+   */
+  inline std::string file(std::string_view path) {
+    if (const auto slash = path.find_last_of("/\\"); slash != std::string_view::npos) {
+      path.remove_prefix(slash + 1);
+    }
+    std::string ext;
+    if (const auto dot = path.rfind('.'); dot != std::string_view::npos && dot > 0) {
+      for (const char c : path.substr(dot + 1)) {
+        ext += detail::lower(c);
+      }
+      const bool ok = !ext.empty() && ext.size() <= 5 && std::all_of(ext.begin(), ext.end(), [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z');
+      });
+      ext = ok ? "." + ext : std::string {};
+    }
+    return "ext=" + (ext.empty() ? std::string {"other"} : ext) + " name_len=" + std::to_string(path.size());
   }
 }  // namespace loggable
