@@ -855,6 +855,8 @@ void LiRequestFpsChange(int newFps) {
         return;
     }
 
+    videoNoteRequestedFps(newFps);  // §RTP-FRAME-JUMP：要在送出之前
+
     uint32_t payload = LE32((uint32_t)newFps);
     if (!sendMessageAndForget(types[IDX_FPS_CHANGE],
                               sizeof(payload),

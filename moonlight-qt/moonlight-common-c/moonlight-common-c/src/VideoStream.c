@@ -334,6 +334,16 @@ static bool receivedFullFrame;
 // the actual realized buffer size from the log instead of guessing.
 #define RTP_RECV_PACKETS_BUFFERED 8192
 
+// §RTP-FRAME-JUMP：這一場要求過的最高幀率。只升不降（降了以後額度只是比較寬）。app 的執行緒寫、接收執行緒讀
+static volatile int videoPeakFps;
+
+// LiRequestFpsChange() 在送出要求之前呼叫，主機才不會比這裡早變快
+void videoNoteRequestedFps(int fps) {
+    if (fps > videoPeakFps) {
+        videoPeakFps = fps;
+    }
+}
+
 // Initialize the video stream
 void initializeVideoStream(void) {
     initializeVideoDepacketizer(StreamConfig.packetSize);
@@ -343,6 +353,7 @@ void initializeVideoStream(void) {
     firstDataTimeMs = 0;
     receivedFullFrame = false;
     videoLastRxMs = 0;  // §CTRL-ALIVE-VIDEO：上一場的時刻不算
+    videoPeakFps = StreamConfig.fps;
     // §VR-REPAIR-RTT：上一場留下來的不算
     rrDelayedAny = 0;
     rrDelayedReleaseMs = 0;
@@ -478,11 +489,26 @@ static void VideoReceiveThreadProc(void* context) {
     bool mlFlatGateFlipping = false;  // 訊號已經站到另一邊，正在計時
     uint64_t mlFlatGateFlipUs = 0;    // 訊號站到另一邊的時刻
     int rxLink = -1;
+#ifndef LC_FUZZING
+    // §REVIEW-1224 S3-2：影像沒有加密時，單一路徑收到的封包先看來源（§RTP-PEER-GATE）與幀號（§RTP-FRAME-JUMP）。
+    // 有加密時解密就驗過了；QUIC 也驗過。多連線的來源在 VrMultiLink.c 比對，幀號不比：一條連線塞住一秒以上再恢復時，
+    // 它的幀號本來就會比另一條超前很多，那時就是要立刻跟上。
+    struct sockaddr_storage rxFrom;
+    SG_PEER_GATE peerGate;
+    SG_FRAME_JUMP jumpGuard;
+    bool checkPeer;
+    bool rxSinglePath;  // 這個封包是從單一路徑的 socket 收來的（不是多連線、不是 QUIC）
+#endif
     // §VR-REPAIR-RTT：每場串流重來
     memset(&rr, 0, sizeof(rr));
     rr.capOverrideMs = StreamConfig.vrRepairHoldMs > 0 ? (uint32_t)StreamConfig.vrRepairHoldMs : 0;
 
     encrypted = !!(EncryptionFeaturesEnabled & SS_ENC_VIDEO);
+#ifndef LC_FUZZING
+    memset(&peerGate, 0, sizeof(peerGate));
+    memset(&jumpGuard, 0, sizeof(jumpGuard));
+    checkPeer = !encrypted && isLanOrLoopbackAddress(&RemoteAddr);
+#endif
     decryptedSize = StreamConfig.packetSize + MAX_RTP_HEADER_SIZE;
     // §VR-MV-TRUNC（2026-12-05）：VR 的動態向量資料報最多 VIPLE_VR_MV_DGRAM_MAX，影像封包較小時（外地連線會縮到 1024）
     // 收進來會被切掉、解不開，接著被當成影像（亂數幀號），整場被 LOSS／IDR 打爛
@@ -541,6 +567,10 @@ static void VideoReceiveThreadProc(void* context) {
         rrNoteDelayedRelease();
 
         encSrc = encryptedBuffer;  // §PERF-1113：預設在 encryptedBuffer；多連線＋加密時 vrmlRecvVideo 會改指到它的暫存
+#ifndef LC_FUZZING
+        rxFrom.ss_family = 0;
+        rxSinglePath = false;
+#endif
 
 #ifdef VIPLE_MPQUIC
         if (useQuicVideo && !quicVideoFellBack) {
@@ -612,10 +642,19 @@ static void VideoReceiveThreadProc(void* context) {
                     // 有封包（或 poll 出錯）：照常往下收，錯誤由 recvUdpSocket 回報
                 }
             }
+#ifndef LC_FUZZING
+            rxSinglePath = true;
+            err = recvUdpSocketFrom(rtpSocket,
+                                    encrypted ? encryptedBuffer : buffer,
+                                    receiveSize,
+                                    useSelect,
+                                    checkPeer ? &rxFrom : NULL);
+#else
             err = recvUdpSocket(rtpSocket,
                                 encrypted ? encryptedBuffer : buffer,
                                 receiveSize,
                                 useSelect);
+#endif
         }
         if (err < 0) {
             Limelog("Video Receive: recvUdpSocket() failed: %d\n", (int)LastSocketError());
@@ -698,6 +737,22 @@ static void VideoReceiveThreadProc(void* context) {
             // Receive timed out; try again
             continue;
         }
+
+#ifndef LC_FUZZING
+        if (rxFrom.ss_family != 0) {
+            if (!isFromOtherHost(&rxFrom, &RemoteAddr)) {
+                sgPeerGateKnown(&peerGate);
+            }
+            else if (!sgPeerGateUnknown(&peerGate, PltGetMicroseconds())) {
+                // 第 1、2、4、8… 個才印
+                if ((peerGate.dropped & (peerGate.dropped - 1)) == 0) {
+                    Limelog("[VIPLE-RTP-GUARD] ignored %u video packet(s) that did not come from the host\n",
+                            (unsigned int)peerGate.dropped);
+                }
+                continue;
+            }
+        }
+#endif
 
         // §REVIEW-1118B：有封包就把停住計時作廢。旗標平常是 false，連續收包不多做事。
         if (noVideoClock) {
@@ -894,6 +949,7 @@ static void VideoReceiveThreadProc(void* context) {
                         RtpvCleanupQueue(&rtpQueue);
                         RtpvInitializeQueue(&rtpQueue);
                         rrOnQueueReset();  // §VR-REPAIR-RTT（量測）：佇列的累計值歸零了
+                        jumpGuard.valid = false;  // §RTP-FRAME-JUMP：和佇列一起重新對齊
                         if (madeProgress) {
                             rtpQueue.currentFrameNumber = savedFrameNumber;
                             consecutiveIneffectiveFires = 0;
@@ -1006,6 +1062,23 @@ static void VideoReceiveThreadProc(void* context) {
         packet->sequenceNumber = BE16(packet->sequenceNumber);
         packet->timestamp = BE32(packet->timestamp);
         packet->ssrc = BE32(packet->ssrc);
+
+#ifndef LC_FUZZING
+        // §RTP-FRAME-JUMP：要在佇列之前擋——佇列的延後（§K.17）也會因為比較新的幀號提早放棄上一幀
+        if (!encrypted && rxSinglePath) {
+            const int nvOffset = (int)sizeof(*packet) + ((packet->header & FLAG_EXTENSION) ? 4 : 0);
+
+            if (err >= nvOffset + (int)sizeof(NV_VIDEO_PACKET) &&
+                    !sgFrameJumpOk(&jumpGuard, LE32(((PNV_VIDEO_PACKET)&buffer[nvOffset])->frameIndex),
+                                   videoPeakFps, pktNowUs)) {
+                if ((jumpGuard.rejected & (jumpGuard.rejected - 1)) == 0) {
+                    Limelog("[VIPLE-RTP-GUARD] ignored %u video packet(s) whose frame number is too far ahead (last good frame=%u)\n",
+                            (unsigned int)jumpGuard.rejected, (unsigned int)jumpGuard.head);
+                }
+                continue;
+            }
+        }
+#endif
 
         rtpQueue.multiLink = mlLinks > 0;
         {

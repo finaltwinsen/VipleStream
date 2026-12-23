@@ -203,8 +203,10 @@ typedef struct _VRML_RXSET {
     int next;
     int sincePoll;
     uint64_t lastTsUs;   // 最近收到的那個封包的核心時戳（us）；0＝這個平台或這個 socket 沒有
-    struct sockaddr_in lastSrc; // §REVIEW-1118：剛剛那一包的來源。只有 PONG 要比對，影像封包不看
+    struct sockaddr_in lastSrc; // §REVIEW-1118：剛剛那一包的來源。PONG 與影音封包（§RTP-PEER-GATE）要比對
     bool lastSrcOk;             // 來源是 IPv4 才算數；拿不到就不擋，避免把真的 PONG 丟掉
+    bool checkMediaSrc;         // §RTP-PEER-GATE：這一組的影音封包要比對來源
+    SG_PEER_GATE gate[VIPLE_VR_LINK_MAX + 1];
     int legacyErr;       // 批次收時原本的 socket 出的錯，留給下一次 recvRxSet 回報（0＝沒有）
 } VRML_RXSET;
 
@@ -1768,6 +1770,8 @@ static void initRxSet(VRML_RXSET* set, SOCKET legacy, bool video) {
     set->socks[0] = legacy;
     set->link[0] = -1;
     set->count = 1;
+    // §RTP-PEER-GATE（§REVIEW-1224 S3-2）：影像有加密時解密就驗過了；聲音就算加密也沒有完整性檢查
+    set->checkMediaSrc = !(video && (EncryptionFeaturesEnabled & SS_ENC_VIDEO)) && isLanOrLoopbackAddress(&RemoteAddr);
     appendRxSet(set, video);
     // 原本的 socket 也改成非阻塞（一次只等一個 socket 的 SO_RCVTIMEO 不適用了）
     setSocketNonBlocking(legacy, true);
@@ -2428,19 +2432,24 @@ static void onLinkS2C(const VIPLE_VR_LINK_HDR* hdr, const char* buffer, int len)
     vrLinkS2C(plain + 2, plainLen - 2);
 }
 
-// §REVIEW-1118：PONG 是明文。來源必須是這條連線已知的 host（重綁中新位址在 pendingServerV，commit 才寫回 serverV）。
-// 不符就丟掉，區網上別人不能把斷掉的連線釘成還活著。拿不到來源時不擋，避免平台差異把真的 PONG 丟掉。不加鎖、不記 log。
-static bool pongFromHost(const VRML_LINK* L) {
+// set 剛收到的那一包是不是這條連線已知的 host 送的（重綁中新位址在 pendingServerV，commit 才寫回 serverV）。
+// L＝NULL 是原本的 socket。拿不到來源時當成是，避免平台差異把真的封包丟掉。不加鎖、不記 log。
+static bool lastFromHost(const VRML_RXSET* set, const VRML_LINK* L) {
     uint32_t src;
 
-    if (!videoSet.lastSrcOk) {
+    if (!set->lastSrcOk) {
         return true;
     }
-    src = videoSet.lastSrc.sin_addr.s_addr;
-    if (src == L->serverV.sin_addr.s_addr) {
+    src = set->lastSrc.sin_addr.s_addr;
+    if (L == NULL) {
+        if (RemoteAddr.ss_family != AF_INET || src == ((const struct sockaddr_in*)&RemoteAddr)->sin_addr.s_addr) {
+            return true;
+        }
+    }
+    else if (src == L->serverV.sin_addr.s_addr) {
         return true;
     }
-    if (L->pending) {
+    else if (L->pending) {
         VRML_ACQUIRE_FENCE();
         if (src == L->pendingServerV.sin_addr.s_addr) {
             return true;
@@ -2458,6 +2467,32 @@ static bool pongFromHost(const VRML_LINK* L) {
                 return true;
             }
         }
+    }
+    return false;
+}
+
+// §REVIEW-1118：PONG 是明文。來源不符就丟掉，區網上別人不能把斷掉的連線釘成還活著。
+static bool pongFromHost(const VRML_LINK* L) {
+    return lastFromHost(&videoSet, L);
+}
+
+// §RTP-PEER-GATE（§REVIEW-1224 S3-2）：set 第 slot 個 socket 剛收到的影音封包要不要。只由擁有這個 set 的執行緒呼叫。
+static bool mediaFromHost(VRML_RXSET* set, int slot) {
+    SG_PEER_GATE* g = &set->gate[slot];
+
+    if (!set->checkMediaSrc) {
+        return true;
+    }
+    if (lastFromHost(set, set->link[slot] < 0 ? NULL : &links[set->link[slot]])) {
+        sgPeerGateKnown(g);
+        return true;
+    }
+    if (sgPeerGateUnknown(g, PltGetMicroseconds())) {
+        return true;
+    }
+    if ((g->dropped & (g->dropped - 1)) == 0) {
+        Limelog("[VIPLE-RTP-GUARD] ignored %u %s packet(s) that did not come from the host (link %d)\n",
+                (unsigned int)g->dropped, set == &videoSet ? "video" : "audio", (int)set->link[slot]);
     }
     return false;
 }
@@ -3041,7 +3076,7 @@ static bool stagedBefore(const VRML_STAGED* a, const VRML_STAGED* b) {
     return false;
 }
 
-// 把剛收進 stageBuf 第 n 格的封包登記進排序表；回傳 false＝是連線控制資料報（已處理，不佔格子）
+// 把剛收進 stageBuf 第 n 格的封包登記進排序表；回傳 false＝是連線控制資料報（已處理），或不是 host 送的，不佔格子
 // §PERF-1113：batchNowUs≠0＝呼叫端替這一批（同一次 recvmmsg 收進來的）讀好的時刻，整批共用，不必每個封包讀一次時鐘；
 // 0＝自己讀（原本的行為）。這個時刻只用在連線的間隔統計、閒置判斷與 200 ms 視窗；到達時刻的量測用的是核心時戳，不受影響。
 static bool stageAccept(int n, int len, int rxSlot, uint64_t batchNowUs) {
@@ -3051,6 +3086,9 @@ static bool stageAccept(int n, int len, int rxSlot, uint64_t batchNowUs) {
     int k;
 
     if (idx < 0) {
+        if (!mediaFromHost(&videoSet, rxSlot)) {
+            return false;
+        }
         legacyRxPkts++;
         stageKey(pkt, len, &e.frame, &e.seq);
         if (linkCount > 0) {
@@ -3075,7 +3113,7 @@ static bool stageAccept(int n, int len, int rxSlot, uint64_t batchNowUs) {
         // 照原本的影像路徑排進暫存。
         // §REVIEW-1215 R082：原註解寫「驗證失敗一律回 false」，和 mvHandle 的實作相反，已改成現況——表頭 4 B 對得上但
         // GCM 驗證失敗的也會被吃掉（§VR-MV-TRUNC，2026-12-05 的決定，理由在 mvHandle 裡）
-        if (mvHandle(L, pkt, len)) {
+        if (mvHandle(L, pkt, len) || !mediaFromHost(&videoSet, rxSlot)) {
             return false;
         }
         stageKey(pkt, len, &e.frame, &e.seq);
@@ -3184,7 +3222,8 @@ int vrmlRecvVideo(SOCKET legacy, char* buffer, int size, int* linkIdx, int timeo
                 }
                 continue;
             }
-            if (err > 0 && videoSet.link[slot] >= 0 && mvHandle(&links[videoSet.link[slot]], buffer, err)) {
+            if (err > 0 && ((videoSet.link[slot] >= 0 && mvHandle(&links[videoSet.link[slot]], buffer, err)) ||
+                            !mediaFromHost(&videoSet, slot))) {
                 err = 0;
                 continue;
             }
@@ -3313,13 +3352,21 @@ void vrmlNoteVideoUsed(int linkIdx) {
 
 int vrmlRecvAudio(SOCKET legacy, char* buffer, int size) {
     int slot = 0;
+    int tries, err;
 
     if (audioSet.count == 0) {
         initRxSet(&audioSet, legacy, false);
     }
     // §VR-MULTILINK-HOTADD：每 100 ms 的 poll 回來就看一次有沒有新連線／要換的 fd
     syncRxSet(&audioSet, false);
-    return recvRxSet(&audioSet, buffer, size, &slot, true);
+    // 不是 host 送的跳過再收；一直都是的話當這一次沒有封包，讓呼叫端看中斷旗標
+    for (tries = 0; tries < 64; tries++) {
+        err = recvRxSet(&audioSet, buffer, size, &slot, true);
+        if (err <= 0 || mediaFromHost(&audioSet, slot)) {
+            return err;
+        }
+    }
+    return 0;
 }
 
 // ── 追蹤 ──────────────────────────────────────────────────────────

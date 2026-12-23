@@ -13,6 +13,8 @@
 //   §FEC-STATUS-FAST      外地的 VR 場次：收不齊的幀，FEC 狀態不等 100 ms 的批次、馬上送（有限速）
 //   §FLAT-SPEC-LOSS       2D 多連線場次沒有東西可等時，恢復「提早判定這一幀救不回」
 //   §CTRL-BYE             結束串流時 ENet 不可用：決定要不要從 QUIC 或多連線送出正常離開訊息
+//   §RTP-PEER-GATE        影音封包的來源不是 host：丟掉（host 自己換位址時最多 1 秒就認回來）
+//   §RTP-FRAME-JUMP       幀號往前跳得比時間還快：不採納
 #pragma once
 
 #include <stdbool.h>
@@ -412,6 +414,107 @@ static inline bool sgFlatSpecLoss(bool multiLink, bool vrSession, bool repairOn,
 // 被重啟的舊 wave 的恢復點不會被誤認。
 static inline bool sgVrRefreshAlreadyDone(bool haveDone, uint32_t lastDone, uint32_t waveEnd) {
     return haveDone && (int32_t)(lastDone - waveEnd) >= 0;
+}
+
+// ── §RTP-PEER-GATE（§REVIEW-1224 S3-2）──
+// 影音的 UDP socket 收得到任何位址送來的封包。已經收過 host 的封包之後，其他位址來的一律丟掉。
+// host 自己也可能換位址（多張網卡、換路由）：host 已知的位址連續 1 秒沒有封包，就認其他位址，直到它又有封包為止。
+// 來源是不是 host 由呼叫端比對；拿不到來源時當成 host。全部設 0 就是初始狀態。每個 socket 各用一份，只由收它的執行緒碰。
+#define SG_PEER_GATE_HOLD_US 1000000u
+
+typedef struct _SG_PEER_GATE {
+    bool fresh;            // 上一個陌生封包之後，又收過 host 的封包
+    uint64_t lastKnownUs;  // host 還有封包的最後時刻（到下一個陌生封包來時才記，平常不必讀時鐘）；0＝還沒收過
+    uint32_t dropped;      // 丟掉幾個（給 log 用）
+} SG_PEER_GATE;
+
+static inline void sgPeerGateKnown(SG_PEER_GATE* g) {
+    g->fresh = true;
+}
+
+// 來源不是 host 的封包：回傳 true＝照收
+static inline bool sgPeerGateUnknown(SG_PEER_GATE* g, uint64_t nowUs) {
+    if (g->fresh) {
+        g->fresh = false;
+        g->lastKnownUs = nowUs;
+    }
+    else if (g->lastKnownUs == 0 || nowUs >= g->lastKnownUs + SG_PEER_GATE_HOLD_US) {
+        return true;
+    }
+    g->dropped++;
+    return false;
+}
+
+// ── §RTP-FRAME-JUMP（§REVIEW-1224 S3-2）──
+// 影像沒有加密時，幀號先過一道合理性檢查再交給佇列。幀號不可能長得比幀率快，所以往前跳要從額度扣：
+//   - 每秒補兩倍幀率，最多存 1 秒的份（至少 64 幀）。每一幀都扣，正常串流用掉補進來的一半。幀率用這一場要求過的
+//     最高值（VideoStream.c 的 videoPeakFps）：補幀場次開場只要一半或三分之一，停補時會中途要求完整幀率。
+//   - 真的斷過（SG_JUMP_QUIET_US 沒有任何說得通的封包）：斷多久就補多久、不封頂，而且之後 2 秒內都不封頂——
+//     恢復時路由器常常先吐出斷線前的幾個舊封包，然後才跳到現在的幀號，跳的時候離上一個封包並不久。
+//   - 還是猜錯的保險：連續 SG_JUMP_CONFIRM_US 只有超過額度的封包、沒有任何接近目前幀號的，就是真的跳了，採納。
+//     畫面還在走的時候，真的封包會一直來，不會成立。
+// 落後的幀號算「說得通」（佇列自己會拒收），也讓額度照常封頂。換場、佇列重設時把 valid 設成 false 重新對齊。
+#define SG_JUMP_MIN_CAP    64u
+#define SG_JUMP_QUIET_US   500000u
+#define SG_JUMP_LOOSE_US   2000000u
+#define SG_JUMP_CONFIRM_US 300000u
+
+typedef struct _SG_FRAME_JUMP {
+    bool valid;
+    uint32_t head;          // 收過最新的幀號
+    uint64_t credit;        // 還能往前跳多少（單位是百萬分之一幀）
+    uint64_t lastUs;        // 上一個說得通的封包
+    uint64_t looseUntilUs;  // 在這之前額度不封頂
+    uint64_t overSinceUs;   // 從什麼時候開始只有超過額度的封包；0＝沒有
+    uint32_t rejected;      // 不採納的封包數（給 log 用；重新對齊不歸零）
+} SG_FRAME_JUMP;
+
+// 回傳 true＝這個幀號可以交給佇列
+static inline bool sgFrameJumpOk(SG_FRAME_JUMP* g, uint32_t frame, int fps, uint64_t nowUs) {
+    const uint32_t rate = fps > 0 ? (uint32_t)fps : 60u;
+    const uint64_t cap = (uint64_t)(rate > SG_JUMP_MIN_CAP ? rate : SG_JUMP_MIN_CAP) * 1000000u;
+    const uint32_t ahead = frame - g->head;
+    // 差超過 2^30 才算落後；再往前的當成往前跳，額度不可能夠
+    const uint64_t cost = ahead >= 0xC0000000u ? 0 : (uint64_t)ahead * 1000000u;
+    uint64_t gap, have;
+
+    if (!g->valid) {
+        g->valid = true;
+        g->head = frame;
+        g->credit = cap;
+        g->lastUs = nowUs;
+        g->looseUntilUs = 0;
+        g->overSinceUs = 0;
+        return true;
+    }
+    gap = nowUs > g->lastUs ? nowUs - g->lastUs : 0;
+    if (gap >= SG_JUMP_QUIET_US && g->credit > cap) {
+        g->credit = cap;  // 上一次斷線補的不累積到這一次
+    }
+    have = g->credit + gap * rate * 2u;
+    if (cost > have) {
+        if (g->overSinceUs == 0) {
+            g->overSinceUs = nowUs;
+        }
+        if (nowUs - g->overSinceUs < SG_JUMP_CONFIRM_US) {
+            g->rejected++;
+            return false;
+        }
+        have = cost + cap;
+    }
+    if (gap >= SG_JUMP_QUIET_US) {
+        g->looseUntilUs = nowUs + SG_JUMP_LOOSE_US;
+    }
+    if (cost != 0) {
+        g->head = frame;
+    }
+    g->credit = have - cost;
+    if (nowUs >= g->looseUntilUs && g->credit > cap) {
+        g->credit = cap;
+    }
+    g->lastUs = nowUs;
+    g->overSinceUs = 0;
+    return true;
 }
 
 // ── §CTRL-BYE ──

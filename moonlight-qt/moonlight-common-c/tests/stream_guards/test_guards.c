@@ -908,6 +908,85 @@ static void testCtrlByeFallback(void) {
     CHECK(sgCtrlByeFallback(true, true, true, true, false, true, false) == SG_CTRL_BYE_NONE);
 }
 
+// ── §RTP-PEER-GATE ──
+static void testPeerGate(void) {
+    SG_PEER_GATE g;
+    uint64_t t = 5000000;
+    int i;
+
+    memset(&g, 0, sizeof(g));
+    CHECK(sgPeerGateUnknown(&g, t));             // 還沒收過 host 的：照收（主機從別張網卡回的也收得到）
+    sgPeerGateKnown(&g);
+    CHECK(!sgPeerGateUnknown(&g, t));            // 收過之後，陌生的丟掉
+    for (i = 0; i < 100; i++) {                  // host 的一直來：陌生的一直丟，多久都一樣
+        t += 100000;
+        sgPeerGateKnown(&g);
+        CHECK(!sgPeerGateUnknown(&g, t));
+        CHECK(!sgPeerGateUnknown(&g, t + 50000));
+    }
+    t += 50000;
+    CHECK(!sgPeerGateUnknown(&g, t + SG_PEER_GATE_HOLD_US - 50001));
+    CHECK(g.dropped == 202);
+    // host 換了位址：從最後一次確認算起滿 1 秒就認新的，不再丟
+    CHECK(sgPeerGateUnknown(&g, t + SG_PEER_GATE_HOLD_US));
+    CHECK(sgPeerGateUnknown(&g, t + SG_PEER_GATE_HOLD_US + 1));
+    CHECK(sgPeerGateUnknown(&g, t + 60000000));
+    // 原本的位址又有封包：重新以它為準
+    sgPeerGateKnown(&g);
+    CHECK(!sgPeerGateUnknown(&g, t + 60000001));
+    CHECK(g.dropped == 203);
+}
+
+// ── §RTP-FRAME-JUMP（接上真佇列的情境在 test_frame_jump.c）──
+static void testFrameJump(void) {
+    SG_FRAME_JUMP g;
+    uint64_t t = 9000000;
+    int i;
+
+    memset(&g, 0, sizeof(g));
+    CHECK(sgFrameJumpOk(&g, 5000, 60, t));       // 第一個：以它為準
+    CHECK(!sgFrameJumpOk(&g, 5065, 60, t));      // 額度 64 幀
+    CHECK(sgFrameJumpOk(&g, 5064, 60, t));
+    CHECK(!sgFrameJumpOk(&g, 5065, 60, t));      // 用完了
+    CHECK(sgFrameJumpOk(&g, 5064, 60, t));       // 同一幀的其他封包不扣
+    CHECK(sgFrameJumpOk(&g, 4000, 60, t));       // 落後的交給佇列決定
+    CHECK(!sgFrameJumpOk(&g, 5064u + 0x80000000u, 60, t));  // 剛好差半圈：不當成落後
+    CHECK(g.rejected == 3);
+    t += 8334;                                   // 每秒補兩倍幀率：60 fps 時 8.3 ms 一幀
+    CHECK(sgFrameJumpOk(&g, 5065, 60, t));
+
+    // 幀號繞回 0
+    g.valid = false;
+    CHECK(sgFrameJumpOk(&g, 0xFFFFFFFEu, 60, t));
+    CHECK(sgFrameJumpOk(&g, 0xFFFFFFFFu, 60, t));
+    CHECK(sgFrameJumpOk(&g, 0, 60, t));
+    CHECK(g.head == 0);
+
+    // 只有超過額度的封包、連續 300 ms 沒有別的：真的跳了
+    CHECK(!sgFrameJumpOk(&g, 9000, 60, t));
+    CHECK(!sgFrameJumpOk(&g, 9001, 60, t + SG_JUMP_CONFIRM_US - 1));
+    CHECK(sgFrameJumpOk(&g, 9002, 60, t + SG_JUMP_CONFIRM_US));
+    CHECK(g.head == 9002);
+    // 中間只要有接近的，就不成立
+    t += 1000000;
+    CHECK(sgFrameJumpOk(&g, 9003, 60, t));
+    g.looseUntilUs = 0;
+    g.credit = 0;
+    for (i = 0; i < 50; i++) {
+        CHECK(!sgFrameJumpOk(&g, 90000, 60, t + 1000));
+        t += 16667;
+        CHECK(sgFrameJumpOk(&g, 9004u + (uint32_t)i, 60, t));
+    }
+    CHECK(g.credit <= 64ull * 1000000u);         // 沒斷過的時候額度封頂
+
+    // 斷線補的額度不會一次一次累積
+    for (i = 0; i < 100; i++) {
+        t += 600000;
+        CHECK(sgFrameJumpOk(&g, 9054u + (uint32_t)i, 60, t));
+    }
+    CHECK(g.credit <= (64ull + 72ull) * 1000000u);
+}
+
 int main(void) {
     testVideoRecent();
     testLinksAlive();
@@ -923,6 +1002,8 @@ int main(void) {
     testFecFastTimeline();
     testFlatSpecLoss();
     testCtrlByeFallback();
+    testPeerGate();
+    testFrameJump();
     printf("timeline model:\n");
     testTimeline();
     testCtrlHostGoneTimeline();

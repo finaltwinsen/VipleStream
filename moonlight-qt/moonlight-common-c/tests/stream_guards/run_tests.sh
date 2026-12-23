@@ -1,5 +1,5 @@
 #!/bin/bash
-# StreamGuards.h、extendBuffer、「只建一次的鎖」、控制連線的節流、2D 多連線提早回報丟幀、文字輸入與音訊補救的離線測試（獨立編譯，不接任何建置腳本）。
+# StreamGuards.h、extendBuffer、「只建一次的鎖」、控制連線的節流、2D 多連線提早回報丟幀、文字輸入、音訊補救與收包檢查的離線測試（獨立編譯，不接任何建置腳本）。
 #
 #   bash run_tests.sh
 #
@@ -76,6 +76,15 @@ gcc $CF -w $INC $NINC -c "$SRC/RtpVideoQueue.c" -o "$OUT/RtpVideoQueue.o"
 gcc $CF $INC $NINC -c "$HERE/test_spec_loss.c" -o "$OUT/test_spec_loss.o"
 g++ "$OUT/test_spec_loss.o" "$OUT/RtpVideoQueue.o" "$OUT/rswrapper.o" $LIBS -o "$OUT/test_spec_loss$EXE"
 "$OUT/test_spec_loss$EXE"
+
+# 真的 RtpVideoQueue.c：幀號跳得比時間快的封包不採納，斷線、掉幀、換場照收（§RTP-FRAME-JUMP）
+gcc $CF $INC $NINC -c "$HERE/test_frame_jump.c" -o "$OUT/test_frame_jump.o"
+g++ "$OUT/test_frame_jump.o" "$OUT/RtpVideoQueue.o" "$OUT/rswrapper.o" $LIBS -o "$OUT/test_frame_jump$EXE"
+"$OUT/test_frame_jump$EXE"
+
+# 真的 PlatformSockets.c：收包時給出來源位址、位址比對（§RTP-PEER-GATE；socket 只綁 127.0.0.1）
+gcc $CF $INC "$HERE/test_peer_addr.c" "$SRC/PlatformSockets.c" $LIBS $PLIBS -o "$OUT/test_peer_addr$EXE"
+"$OUT/test_peer_addr$EXE"
 
 # 真的 RtpAudioQueue.c：湊滿 4 片的當場還原、另一條連線晚到時等多久（§REVIEW-1224 P5-3）
 gcc $CF -w $INC $NINC -c "$SRC/RtpAudioQueue.c" -o "$OUT/RtpAudioQueue.o"

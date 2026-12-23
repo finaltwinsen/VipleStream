@@ -223,6 +223,7 @@ bool idrRequestLastTimeMs(uint32_t* lastMs);
 const char* vipleRecoveryRtt(uint64_t nowMs, uint32_t* rttMs);
 
 void initializeVideoStream(void);
+void videoNoteRequestedFps(int fps);
 void destroyVideoStream(void);
 void notifyKeyFrameReceived(void);
 int startVideoStream(void* rendererContext, int drFlags);

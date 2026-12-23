@@ -186,9 +186,20 @@ bool isSocketReadable(SOCKET s) {
 }
 
 int recvUdpSocket(SOCKET s, char* buffer, int size, bool useSelect) {
+    return recvUdpSocketFrom(s, buffer, size, useSelect, NULL);
+}
+
+// 同 recvUdpSocket，另外給出來源位址。from 可以是 NULL；拿不到來源時 from->ss_family 是 0。
+int recvUdpSocketFrom(SOCKET s, char* buffer, int size, bool useSelect, struct sockaddr_storage* from) {
     int err;
+    SOCKADDR_LEN fromLen;
+
+    if (from != NULL) {
+        from->ss_family = 0;
+    }
 
     do {
+        fromLen = from != NULL ? (SOCKADDR_LEN)sizeof(*from) : 0;
         if (useSelect) {
             struct pollfd pfd;
 
@@ -202,13 +213,13 @@ int recvUdpSocket(SOCKET s, char* buffer, int size, bool useSelect) {
             }
 
             // This won't block since the socket is readable
-            err = (int)recvfrom(s, buffer, size, 0, NULL, NULL);
+            err = (int)recvfrom(s, buffer, size, 0, (struct sockaddr*)from, from != NULL ? &fromLen : NULL);
         }
         else {
             // The caller has already configured a timeout on this
             // socket via SO_RCVTIMEO, so we can avoid a syscall
             // for each packet.
-            err = (int)recvfrom(s, buffer, size, 0, NULL, NULL);
+            err = (int)recvfrom(s, buffer, size, 0, (struct sockaddr*)from, from != NULL ? &fromLen : NULL);
             if (err < 0 &&
                     (LastSocketError() == EWOULDBLOCK ||
                      LastSocketError() == EINTR ||
@@ -838,6 +849,38 @@ bool isPrivateNetworkAddress(struct sockaddr_storage* address) {
 #endif
 
     return false;
+}
+
+// §RTP-PEER-GATE：封包確定不是 host 這個位址送的（只比位址，不比連接埠與介面）。看不出來時回 false。
+bool isFromOtherHost(const struct sockaddr_storage* from, const struct sockaddr_storage* host) {
+    if (from->ss_family != host->ss_family) {
+        return false;
+    }
+    if (from->ss_family == AF_INET) {
+        return memcmp(&((const struct sockaddr_in*)from)->sin_addr, &((const struct sockaddr_in*)host)->sin_addr,
+                      sizeof(struct in_addr)) != 0;
+    }
+#ifdef AF_INET6
+    if (from->ss_family == AF_INET6) {
+        return memcmp(&((const struct sockaddr_in6*)from)->sin6_addr, &((const struct sockaddr_in6*)host)->sin6_addr,
+                      sizeof(struct in6_addr)) != 0;
+    }
+#endif
+    return false;
+}
+
+// §RTP-PEER-GATE：區網位址，或本機（中繼與通道把封包轉到 127.0.0.1）。其他位址中間可能經過會改位址的設備，不比對來源。
+bool isLanOrLoopbackAddress(struct sockaddr_storage* address) {
+    if (address->ss_family == AF_INET &&
+            *(const unsigned char*)&((const struct sockaddr_in*)address)->sin_addr == 127) {
+        return true;
+    }
+#ifdef AF_INET6
+    if (address->ss_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&((const struct sockaddr_in6*)address)->sin6_addr)) {
+        return true;
+    }
+#endif
+    return isPrivateNetworkAddress(address);
 }
 
 bool isNat64SynthesizedAddress(struct sockaddr_storage* address) {

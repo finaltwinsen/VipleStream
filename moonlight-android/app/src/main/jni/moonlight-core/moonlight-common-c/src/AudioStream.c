@@ -5,6 +5,7 @@
 #endif
 
 #include "VrMultiLink.h"
+#include "StreamGuards.h"
 
 static SOCKET rtpSocket = INVALID_SOCKET;
 
@@ -422,7 +423,12 @@ static void AudioReceiveThreadProc(void* context) {
 
     // §VR-MULTILINK：0＝單一路徑，以下行為不變
     const int mlLinks = vrmlLinkCount();
+    // §RTP-PEER-GATE（§REVIEW-1224 S3-2）：聲音就算有加密也沒有完整性檢查，所以都看來源。多連線的在 vrmlRecvAudio 比對
+    const bool checkPeer = isLanOrLoopbackAddress(&RemoteAddr);
+    struct sockaddr_storage rxFrom;
+    SG_PEER_GATE peerGate;
 
+    memset(&peerGate, 0, sizeof(peerGate));
     packet = NULL;
     packetsToDrop = 500 / AudioPacketDuration;
 
@@ -447,6 +453,7 @@ static void AudioReceiveThreadProc(void* context) {
             }
         }
 
+        rxFrom.ss_family = 0;
 #ifdef VIPLE_MPQUIC
         if (useQuicAudio && !quicAudioFellBack) {
             packet->header.size = quicAudioRecv((char*)&packet->data[0], MAX_PACKET_SIZE);
@@ -468,7 +475,8 @@ static void AudioReceiveThreadProc(void* context) {
             packet->header.size = vrmlRecvAudio(rtpSocket, &packet->data[0], MAX_PACKET_SIZE);
         }
         else {
-            packet->header.size = recvUdpSocket(rtpSocket, &packet->data[0], MAX_PACKET_SIZE, useSelect);
+            packet->header.size = recvUdpSocketFrom(rtpSocket, &packet->data[0], MAX_PACKET_SIZE, useSelect,
+                                                    checkPeer ? &rxFrom : NULL);
         }
         if (packet->header.size < 0) {
             Limelog("Audio Receive: recvUdpSocket() failed: %d\n", (int)LastSocketError());
@@ -484,6 +492,19 @@ static void AudioReceiveThreadProc(void* context) {
                 packetsToDrop = 0;
             }
             continue;
+        }
+
+        if (rxFrom.ss_family != 0) {
+            if (!isFromOtherHost(&rxFrom, &RemoteAddr)) {
+                sgPeerGateKnown(&peerGate);
+            }
+            else if (!sgPeerGateUnknown(&peerGate, PltGetMicroseconds())) {
+                if ((peerGate.dropped & (peerGate.dropped - 1)) == 0) {
+                    Limelog("[VIPLE-RTP-GUARD] ignored %u audio packet(s) that did not come from the host\n",
+                            (unsigned int)peerGate.dropped);
+                }
+                continue;
+            }
         }
 
         if (packet->header.size < (int)sizeof(RTP_PACKET)) {

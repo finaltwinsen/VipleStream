@@ -3424,6 +3424,8 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - `[VIPLE-HTTP] (config UI) request handler threw: …`（host，Error）：沒配對、沒登入的請求讓處理常式丟出例外。**記下來就沒事，伺服器繼續服務**（以前整個行程結束）。
   出現時附上那一段 log 就能找到是哪個請求。
 - `[VIPLE-RTSP] request handler threw: …`／`starting the session threw: …`（host，Error）：同上，RTSP 埠；後者代表開場中途斷線，那一場當成啟動失敗。
+- client `[VIPLE-RTP-GUARD] ignored N video|audio packet(s) that did not come from the host[ (link L)]`（Qt 與 Android，2.1.197 起）：影像、聲音的 UDP 埠收到別的位址送來的封包，丟掉。第 1、2、4、8… 個才印，不印位址。只在主機是區網或本機位址、而且收過主機的封包之後才丟；主機自己換位址時，原本的位址安靜滿 1 秒就改收新的（那 1 秒的畫面會停）。
+- client `[VIPLE-RTP-GUARD] ignored N video packet(s) whose frame number is too far ahead (last good frame=F)`（同上）：影像沒有加密、單一路徑時，幀號跳得比時間還快的封包。偶爾一筆是正常的防護；同一場一直增加、而且畫面跟著停，就是誤擋，連續 0.3 秒只有這種封包時會自動採納新的幀號。
 - `[VIPLE-RTSP-ORIGIN] accepted|refused a connection from a different address than the /launch (rule=<unknown|keyed|refuse> launch=<loopback|lan|wan>/<v4|v6> rtsp=<同左> encrypted=<true|false>)`（host，2.1.197 起）：
   等待中的場次收到的 RTSP 連線，來源位址和送 /launch、/resume 的那一端不同時才印（正常場次沒有這一行）；同一筆開場 10 秒最多一行，不印位址本身。
   `refused`（Warning）＝這條連線關掉，開場的那一端不受影響；`accepted … rule=keyed`（Info）＝同一台換了位址（電信業者的 NAT、IPv4 與 IPv6 各走一種、開場經本機代理、VPN 換成區網、換網卡），RTSP 有加密才接受。
