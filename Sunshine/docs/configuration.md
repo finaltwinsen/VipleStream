@@ -1615,9 +1615,12 @@ editing the `conf` file in a text editor. Use the examples as reference.
             when capture delivers no new frame within one frame interval at this rate (static screen, or content running
             below the stream's framerate), the previous frame is encoded and sent again as a duplicate.
             @note{With the default of 0 a regular desktop stream keeps sending frames at close to the full framerate the
-            client requested even when nothing on screen changes. The duplicates are small, but each one is still
-            encoded, sent and decoded. Set a lower value to save encoder time and bandwidth on static or low-framerate
-            content.}
+            client requested even when nothing on screen changes. Each duplicate is encoded, sent and decoded, and
+            together they are not free: a still desktop was measured at 4 to 7 Mbps in browser sessions. Set a lower
+            value to save encoder time and bandwidth on static or low-framerate content.}
+            @note{Browser sessions already slow down by themselves with the default of 0: after one second without a new
+            frame they send 5 duplicates per second, and return to the full framerate with the next new frame. Any
+            other value here applies to browser sessions as well and turns that off.}
         </td>
     </tr>
     <tr>

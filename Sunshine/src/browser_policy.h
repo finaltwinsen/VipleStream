@@ -32,6 +32,8 @@ namespace browser_policy {
   inline constexpr std::int64_t k_code_ttl_s = 600;
   inline constexpr int k_exit_config_error = 3;  ///< 閘道的結束碼：設定或憑證有錯，重啟也不會好
   inline constexpr int k_min_kbps = 500;
+  /// 畫面不動時每秒送幾張（still_pace.h）。頁面每一張都要解碼、上傳、重畫，走行動網路時還要付流量
+  inline constexpr int k_still_fps = 5;
 
   // ── 憑證檔 ────────────────────────────────────────────────────────────────
 

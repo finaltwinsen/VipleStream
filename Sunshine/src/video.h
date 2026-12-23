@@ -88,6 +88,8 @@ namespace video {
     /// NVENC 照 bitrate 建立：level／tier 釘在建立時的碼率，照起跑值建的話之後升不上去。其他編碼器照起跑值建立：
     /// 它們不一定能就地改碼率，照上限建等於開場就用全速塞爆那條 WebSocket
     int startKbps = 0;
+    /// §ENC-STILL：＞0＝畫面 1 秒沒有動之後，重複幀每秒只送這麼多張（still_pace.h）。0＝照原本的張數
+    int stillFps = 0;
   };
 
   /**

@@ -11074,6 +11074,7 @@ namespace stream {
         // §BROWSER：這一場的「client」是同一台機器上的閘道，丟包與延遲都看不到瀏覽器那一段；碼率由閘道決定。
         // 不論閘道開場時怎麼宣告都關掉，兩邊才不會同時調
         session.video.autoAdjustBitrate = false;
+        session.config.monitor.stillFps = browser_policy::k_still_fps;
       }
       // §VR-ABR-FAST 2026-10-30：VR 反應式快速降碼率控制器
       if (session.vr && config::vr.abr_fast) {

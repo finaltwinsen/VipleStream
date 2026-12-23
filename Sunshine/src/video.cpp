@@ -4241,7 +4241,17 @@ namespace video {
     // 多補一張（匿名 log：要求 144 實收 188～193、要求 60 實收 63～72）。只管 2D；VR 的逾時是 100 ms，不受影響。
     std::chrono::steady_clock::time_point pop_budget {};
     const bool pop_cap = config.captureSource == 0;
+    // §ENC-STILL：畫面不動時重複幀放慢（只有 stillFps＞0 的場次）。使用者自己設了最低張數就照他的
     const bool pop_desktop = pop_cap && !vr_state;
+    still_pace::pace_t still {pop_desktop && config::video.minimum_fps_target <= 0.0 ? config.stillFps : 0, std::chrono::steady_clock::now()};
+    still_pace::log_gate_t still_log;
+    const auto still_activity = [&](const char *why) {
+      const auto now = std::chrono::steady_clock::now();
+      if (still.on_activity(now) && still_log.off()) {
+        BOOST_LOG(info) << "[VIPLE-ENC-STILL] off f=" << frame_nr << " (" << why << "): slow for "
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(now - still.since()).count() << " ms, " << still.duplicates() << " duplicates";
+      }
+    };
     uint32_t cap_copied = 0;  // pop 到新影像的次數
     uint32_t cap_dup = 0;  // 逾時重編上一張的次數
     uint32_t cap_pop_timeout = 0;  // pop(max_frametime) 逾時的次數
@@ -4589,8 +4599,17 @@ namespace video {
       bool enc_dup_this = false;  // §ENC-DUP：這一張是等到逾時才重編的（要了 IDR 而不等影像的那種不算）
       std::shared_ptr<platf::img_t> active_img;  // §VR-FRUC-SRV：持有至 encode() 返回，避免並行 MV 讀取期間 capture_texture 歸還被覆寫
 
+      if (requested_idr_frame) {
+        still_activity("key frame");
+      }
       const auto pop_now = std::chrono::steady_clock::now();
-      const auto pop_period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(max_frametime);
+      const bool was_slow = still.is_slow();
+      const auto pop_period = still.period(std::chrono::duration_cast<std::chrono::steady_clock::duration>(max_frametime), pop_now);
+      if (still.is_slow() && !was_slow && still_log.on(pop_now)) {
+        BOOST_LOG(info) << "[VIPLE-ENC-STILL] on f=" << frame_nr << ": no new image for " << still_pace::k_quiet.count() << " ms, duplicates every "
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(pop_period).count() << " ms instead of " << std::format("{:.1f}", max_frametime.count())
+                        << " ms (+" << still_log.skipped << " suppressed)";
+      }
       // §REVIEW-1224 P10-8：重複幀的間隔很長時，作廢參考之後也馬上重編一張；等下一張重複幀的話，client 要多停最多 1 秒
       const bool resend_now = requested_idr_frame || (refs_invalidated && pop_desktop && still_pace::is_long(pop_period));
 
@@ -4690,6 +4709,7 @@ namespace video {
             }
             vr_state->set_next_frame((uint32_t) frame_nr + 1);  // §REVIEW-1111：這張確定要編了
           }
+          still_activity("new image");
           frame_timestamp = img->frame_timestamp;
           vr_repeated = false;
           if (carry_img && config.captureSource == 0) {
@@ -4732,6 +4752,7 @@ namespace video {
           break;
         } else {
           enc_dup_this = true;
+          still.on_duplicate();
           if (cap_track) {
             ++cap_dup;
             ++cap_pop_timeout;
