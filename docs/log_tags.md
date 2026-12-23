@@ -4937,6 +4937,7 @@ Windows is shutting down; not marking version <版號> as bad
 - 新版啟動之後、還沒確認就中斷（斷電、當機、重開機），開機還原後把版號記在 `self_update.interrupted`；同一版第二次才寫 `self_update.bad`。之後有任何一版確認成功，兩個檔都刪掉。
 - `self_update.swap` 是換檔記錄，確認新版在服務才刪；開機時服務看到還在的記錄會先還原再開 server（確認期間或換回途中斷電也算）。手動解壓縮蓋上新版之後要把它刪掉。更新腳本在確認途中被結束（例如使用者登出）時它會留著：server 啟動滿 5 分鐘後看一次，記錄裡啟動的就是正在跑的這一版、而且沒有人拿著 `self_update.lock`，就補上「不必還原」再刪掉；有人拿著就 5 分鐘後再看。`self_update.lock`＝正在更新，第二個更新以結束碼 9 結束、不動任何東西；server 的安裝與解除安裝程式也先看它，有人拿著就請使用者稍後再試（靜默模式直接以 2 結束，安裝紀錄有 `An automatic update is still in progress`）。舊的安裝程式與手動解壓縮不看這個鎖：確認期間 `viplestream-server.exe` 被換過，就不換回舊版、也不寫結果檔。phase 多一個 `verifying`。
 - 往前換檔時，要搬走的檔案或資料夾裡有檔案被別的程式開著，會每 0.5 秒再試，最多 15 秒（`vr\` 是 5 秒，之後改成逐檔就地替換）。一直沒放開就換回舊版，`self_update.result` 是 `FAILED cannot move <名稱> aside; a file in it may be in use`，系統給的原因在 log 的前一行。結果檔是 UTF-8、不帶 BOM。
+- 改到內嵌的更新腳本或安裝程式檢查更新鎖的那一段時，在 Windows 跑 `python Sunshine/tests/windows/test_update_script.py`（約一分鐘；只動暫存資料夾裡的假安裝目錄，不需要系統管理員）。
 - `viple_files.txt`（安裝目錄，server 與 client 都有）：安裝程式與自動更新放過的檔案，解除安裝只刪清單上的。
 
 host `[VIPLE-UPDATE]`（`sunshine.log`）：
