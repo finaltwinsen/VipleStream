@@ -587,6 +587,9 @@ INPUT 類別，app 從未設該類別等級，所以**永遠不會出現在 log*
 | `[SC-HID] client has a Steam Controller - virtual device enabled (result=N; …)` | 這一場第一次收到 client 的 feature 回應或 input report | client 有實體手把（睡著的也會回暖機查詢）。整場沒有這一行＝client 沒有手把在回應，虛擬裝置沒啟用；手把按了沒反應先看這一行有沒有 |
 | `[SC-HID] session ended - virtual Steam Controller disabled again (result=N)` | 啟用過虛擬裝置的場次結束（沒有別的場次在用） | — |
 
+`controller = disabled` 時 SC 的 report 與 feature 回應都不處理、輪詢也不開，所以「virtual device enabled」與「Session ended, final write stats」都不會出現；VR 場次也不會切到虛擬 Xbox 手把
+（印 `[VIPLE-VR-PADMODE] controller input is disabled in the settings; no virtual Xbox pad`，接著是一般的配置失敗 warning）。
+
 **client 行**
 
 | 行 | 何時印 | 判讀 |

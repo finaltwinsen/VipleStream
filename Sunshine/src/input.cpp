@@ -1921,6 +1921,11 @@ namespace input {
   }
 
   void passthrough_sc_hid_input(std::shared_ptr<input_t> &input, PSS_SC_HID_INPUT_PACKET packet) {
+    // §REVIEW-1224 S2-5：和其他手把一樣照 controller 設定；要在下面記下「client 有實體手把」之前擋掉，虛擬裝置才不會被啟用
+    if (!config::input.controller) {
+      return;
+    }
+
     // §SC-HID-GATE：client 的實體手把在送 report：讓 poll 執行緒把虛擬裝置啟用；啟用完成之前的 report 丟掉
     input->sc_client_evidence.store(true, std::memory_order_relaxed);
     if (!input->sc_dev_ready.load(std::memory_order_relaxed)) {
@@ -1999,6 +2004,11 @@ namespace input {
   // §SC-HID Phase 2C：client 經 SS_SC_HID_FEATURE_MAGIC (0x55000008) 回傳實體 SC 的
   // feature 回應 → 交付給 driver（WriteFile output 0x04）→ Steam GET_FEATURE(0x01) 取走。
   void passthrough_sc_hid_feature(std::shared_ptr<input_t> &input, PSS_SC_HID_FEATURE_PACKET packet) {
+    // §REVIEW-1224 S2-5：同 passthrough_sc_hid_input
+    if (!config::input.controller) {
+      return;
+    }
+
     // §SC-HID eager-poll 2026-07-02：改為自行 lazy-open——舊註解「feature
     // 回應總在 input 之後」在控制器睡眠情境不成立（只有握手、沒有 input），
     // 早退會把 client 轉發回來的實體 SC 回應整批丟掉。
@@ -2865,6 +2875,11 @@ namespace input {
     if (!input) {
       return -1;
     }
+    // §REVIEW-1224 S2-5：手把輸入關掉時也不給 VR 場次建虛擬手把；呼叫端當成配置失敗，留在 VR 手把
+    if (!config::input.controller) {
+      BOOST_LOG(info) << "[VIPLE-VR-PADMODE] controller input is disabled in the settings; no virtual Xbox pad"sv;
+      return -1;
+    }
     // 在 task pool 執行緒上建立並等結果（一般手把的 alloc／update／free 都在這條執行緒，避免與它們並行碰 ViGEm 的陣列）
     // §REVIEW-1111：分成兩段任務，中間的 200 ms 用延遲任務排，不在這條執行緒上睡——它是唯一的輸入執行緒，睡著的時候
     // 滑鼠、鍵盤、其他手把全部停住。另外：呼叫端等 2 秒逾時後任務其實還會跑完，建出來的手把沒有人擁有（padmode 以為失敗、
@@ -3016,7 +3031,10 @@ namespace input {
     // 因為沒人按而永遠不來。feature 請求是 host 主動發起的（睡眠中的
     // 實體 SC 仍會回 feature 查詢），不該被 input 流量閘住。
     // 無控制器的 session 只多一條 20ms 輪詢執行緒（裝置缺席時有退避）。
-    start_sc_hid_poll_thread(input);
+    // §REVIEW-1224 S2-5：手把輸入關掉時虛擬裝置不會用到，不必開
+    if (config::input.controller) {
+      start_sc_hid_poll_thread(input);
+    }
 #endif
 
     // Workaround to ensure new frames will be captured when a client connects
