@@ -51,8 +51,6 @@
 
 ### 瀏覽器串流（§BROWSER，規格 `docs/specs/browser_streaming.md`）
 
-- **Safari 走直連** — iPhone、iPad、Mac 的 Safari 只在 worker 裡有 `MediaStreamTrackProcessor`，現在的判斷在主執行緒，所以一律走 WebSocket。
-  把 track 傳進 worker 再讀；要真的 iPhone 驗。
 - **直連更容易** — 兩邊都打不通時要不要架 TURN。主機開 UPnP 時會自動轉發 UDP 48019，還沒在支援 UPnP 的路由器上看過（家裡的沒有開）。
 
 ### Quest（正式發佈前處理）
@@ -80,6 +78,8 @@
   120 fps 以上達得到、游標與輸入座標正常；結束後 3 秒內換解析度重連，實體螢幕不閃，結束後恢復原狀。
 - **FFmpeg `spatial-aq`（§NVENC-FFMPEG-AQ）** — 只有設定檔寫了 `nvenc_spatial_aq` 才送。差：走 FFmpeg 那條路量 VMAF 與編碼時間。
 - **主機換版後網頁自己重新載入、斷線期間的紀錄補送** — 瀏覽器模擬驗過。下一次換版時，開著的分頁點遊戲要先重新載入再接著開。
+- **Safari 走直連、切到背景再回來（2.1.190）** — 用假的瀏覽器驗過。差真的 iPhone（iOS 18 以上、補幀關）：log 有 `rtc=worker`、`[page] video-source rtc`，來回時間下降；
+  切到別的 App 10 秒與 2 分鐘再回來要自動接回、不黑畫面。
 
 ### 2.1.188 這一批
 - **轉場時隨機顯示操作說明（§TIPS）** — 頭盔從「啟動中」遮罩到載入畫面是同一條、讀得完、遊戲出現後會收掉；雙顯卡過場右下角的字不擋畫面；
