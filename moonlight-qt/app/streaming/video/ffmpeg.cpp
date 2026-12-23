@@ -156,7 +156,7 @@ std::atomic<int> s_LiveDecodedMax {0};
 std::atomic<int> s_StuckResets {0};
 std::atomic<uint64_t> s_LastStuckUs {0};  // 上一次判定卡住的時間；隔很久才又卡住＝另一場，不算連續
 // §VR-DEC-HANG：要求重建之前先記一筆，兩條規則（送封包 1.5 秒、VR 沒有進展）共用次數上限。回傳連續第幾次
-int noteStuckReset(uint64_t now)
+[[maybe_unused]] int noteStuckReset(uint64_t now)
 {
     // §REVIEW-1111：計數是行程全域的。超過一分鐘沒卡過＝已經是另一段（另一場串流），重新算；
     // 否則某一場用完 4 次之後，同一個行程之後的串流第一次卡住就直接放棄。
@@ -4598,7 +4598,6 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
                 }
             }
         }
-#endif
 
         // §VR-DEC-HANG（2026-12-23）：頭盔的解碼器超過 800 ms 沒有進展（卡在一次呼叫裡，或吃得下、吐不出）就重建並要關鍵幀。
         // 判斷見 vrdechang.h。繪製端自己卡在 renderFrame 時不算解碼器的錯（它扣著的影像不還，解碼器也吐不出來），重建救不了
@@ -4635,6 +4634,7 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
                 }
             }
         }
+#endif
 
         // 這個實例還沒出過任何一幀：只看相位——卡在送封包／收幀超過門檻也要報
         // （例如重建後的 decoder 在第一張 IDR 就卡住）
