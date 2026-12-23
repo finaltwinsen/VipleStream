@@ -7,6 +7,7 @@
 //      原點誤差剛好互相抵消（PSNR 相同），只看得出黑邊混進邊緣，所以另外要有平移與旋轉。
 //   3. 信心不足：外推重複這一張、內插重複上一張。
 //   4. §REVIEW-1224 P6-6：有向量與沒有向量交錯時，向量貼圖不重建，沒有向量的那一張仍當成零向量。
+//   5. §REVIEW-1224 P6-7：10-bit 串流時補幀貼圖是 10-bit，細緻的漸層不會掉到 256 階（8-bit 當對照）。
 #include "SDL_log.h"
 #include "path.h"
 
@@ -439,6 +440,54 @@ void testFieldKeptAcrossStillFrames()
     std::printf("field texture kept across frames without vectors: %s\n", fruc.fieldTexture() == field ? "yes" : "no");
 }
 
+// §REVIEW-1224 P6-7：把 1024 階的漸層畫進補幀貼圖（同一張送兩次、沒有向量），數補幀輸出剩下幾階
+int gradientLevels(SrvAssistFRUC::Mode mode, bool tenBit)
+{
+    constexpr int W = 1024, H = 16;
+    SrvAssistFRUC fruc(mode);
+    fruc.setTenBit(tenBit);
+    CHECK(fruc.initialize(g_dev.Get(), W, H));
+    CHECK(fruc.tenBit() == tenBit);
+    std::vector<uint32_t> row((size_t)W * H);
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const uint32_t v = tenBit ? (uint32_t)x : (uint32_t)std::lround(x * 255.0 / 1023.0);
+            row[(size_t)y * W + x] = tenBit ? (v | v << 10 | v << 20 | 3u << 30) : (v | v << 8 | v << 16 | 255u << 24);
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        g_ctx->UpdateSubresource(fruc.getRenderTexture(), 0, nullptr, row.data(), W * 4, 0);
+        fruc.setField(nullptr, 0, 0, 0);
+        fruc.submitFrame(g_ctx.Get(), 0);
+    }
+    const Image out = readback(fruc.getOutputTexture());  // 兩種格式都是每像素 4 位元組
+    std::vector<bool> seen(1024, false);
+    int levels = 0, worst = 0;
+    for (int x = 0; x < W; ++x) {
+        uint32_t p = 0;
+        memcpy(&p, out.at(x, H / 2), 4);
+        const int got = (int)(tenBit ? (p & 1023u) : (p & 255u));
+        const int want = (int)(row[(size_t)(H / 2) * W + x] & (tenBit ? 1023u : 255u));
+        worst = std::abs(got - want) > worst ? std::abs(got - want) : worst;
+        if (!seen[(size_t)got]) {
+            seen[(size_t)got] = true;
+            levels++;
+        }
+    }
+    CHECK(worst <= 1);
+    return levels;
+}
+
+void testTenBit()
+{
+    const int i8 = gradientLevels(SrvAssistFRUC::Mode::Interp, false);
+    const int i10 = gradientLevels(SrvAssistFRUC::Mode::Interp, true);
+    const int e10 = gradientLevels(SrvAssistFRUC::Mode::Extrap, true);
+    std::printf("gradient levels kept by the interpolated frame: 8-bit %d, 10-bit %d (extrapolate %d)\n", i8, i10, e10);
+    CHECK(i8 <= 256);
+    CHECK(i10 >= 1000 && e10 >= 1000);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -475,6 +524,7 @@ int main(int argc, char** argv)
     testScene("odd window", 1500, 1300, roll, Interp, 30.0, 2.0);
     testLowConfidence();
     testFieldKeptAcrossStillFrames();
+    testTenBit();
 
     std::printf("srvfruc_warp: %d checks, %d failures - %s\n", g_checks, g_failures, g_failures ? "FAIL" : "PASS");
     g_ctx.Reset();

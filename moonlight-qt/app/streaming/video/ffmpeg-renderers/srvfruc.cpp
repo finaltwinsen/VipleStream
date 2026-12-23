@@ -9,6 +9,19 @@
 
 using Microsoft::WRL::ComPtr;
 
+bool SrvAssistFRUC::supportsTenBit(ID3D11Device* device)
+{
+    const UINT need = D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_RENDER_TARGET |
+                      D3D11_FORMAT_SUPPORT_SHADER_SAMPLE | D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW;
+    UINT support = 0;
+    if (FAILED(device->CheckFormatSupport(DXGI_FORMAT_R10G10B10A2_UNORM, &support)) || (support & need) != need) {
+        return false;
+    }
+    D3D11_FEATURE_DATA_FORMAT_SUPPORT2 s2 = {DXGI_FORMAT_R10G10B10A2_UNORM, 0};
+    return SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &s2, sizeof(s2))) &&
+           (s2.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) != 0;
+}
+
 bool SrvAssistFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t height)
 {
     m_Device = device;
@@ -23,13 +36,21 @@ bool SrvAssistFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t he
         return false;
     }
 
+    // §REVIEW-1224 P6-7：10-bit（含 HDR）串流原本也經過 8-bit 貼圖，暗部與漸層出現色階。大小不變（一樣每像素 4 位元組），
+    // 只是分給顏色的位元變多。三種用途（畫進去、取樣、compute 寫入）都支援才用，否則照舊 8-bit。
+    m_TenBit = m_WantTenBit && supportsTenBit(m_Device);
+    if (m_WantTenBit && !m_TenBit) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-SRV] this GPU cannot use R10G10B10A2 for interpolation, falling back to 8-bit textures");
+    }
+
     // 兩張畫面貼圖輪替（這一張／上一張）
     D3D11_TEXTURE2D_DESC fd = {};
     fd.Width = width;
     fd.Height = height;
     fd.MipLevels = 1;
     fd.ArraySize = 1;
-    fd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    fd.Format = m_TenBit ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
     fd.SampleDesc.Count = 1;
     fd.Usage = D3D11_USAGE_DEFAULT;
     fd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
@@ -93,8 +114,8 @@ bool SrvAssistFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t he
         if (FAILED(m_Device->CreateTexture2D(&zd, &init, &m_ZeroFieldTex))) return false;
         if (FAILED(m_Device->CreateShaderResourceView(m_ZeroFieldTex.Get(), nullptr, &m_ZeroFieldSRV))) return false;
     }
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] client backend ready: %ux%u mode=%s",
-                width, height, m_Mode == Mode::Extrap ? "extrapolate" : "interpolate");
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] client backend ready: %ux%u %d-bit mode=%s",
+                width, height, m_TenBit ? 10 : 8, m_Mode == Mode::Extrap ? "extrapolate" : "interpolate");
     return true;
 }
 

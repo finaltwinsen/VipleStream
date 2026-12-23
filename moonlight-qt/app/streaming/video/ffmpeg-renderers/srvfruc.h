@@ -39,6 +39,9 @@ public:
     void setRepeat(bool repeat) { m_RepeatMode = repeat ? (int)SrvWarp::repeatMode(m_Mode == Mode::Extrap) : 0; }
     // 離線工具用：直接指定 SrvWarp::kModeRepeat*（0＝正常）
     void setRepeatMode(int mode) { m_RepeatMode = mode; }
+    // §REVIEW-1224 P6-7：10-bit 串流用 10-bit 的補幀貼圖。initialize() 之前呼叫；顯示卡不支援時自動退回 8-bit。
+    void setTenBit(bool on) { m_WantTenBit = on; }
+    bool tenBit() const { return m_TenBit; }
     int repeatMode() const { return m_RepeatMode; }
     // §FRUC-SRV-3X：這一幀是否跑兩次 warp（t 由 FrucSrvTriple::buildWarpPlan 決定）；false 維持原本 2x 單次 t=0.5。
     void setEffectiveTriple(bool triple) { m_EffectiveTriple = triple; }
@@ -103,6 +106,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_ZeroFieldSRV;
     float m_CellPx = 16.0f;
     float m_CellPxY = 16.0f;
+    bool m_WantTenBit = false;
+    bool m_TenBit = false;
     std::vector<float> m_Pending;
     int m_PendingW = 0, m_PendingH = 0;
     bool m_PendingValid = false;
@@ -135,6 +140,7 @@ private:
                   "SrvFrucCB layout must match d3d11_srvfruc_warp.hlsl");
 
     bool ensureField(int gw, int gh);
+    static bool supportsTenBit(ID3D11Device* device);
 };
 
 #endif // _WIN32

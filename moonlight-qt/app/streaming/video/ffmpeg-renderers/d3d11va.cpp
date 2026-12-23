@@ -3336,6 +3336,9 @@ bool D3D11VARenderer::initFRUC()
                 const auto mode = prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL ? SrvAssistFRUC::Mode::Extrap
                                                                                                   : SrvAssistFRUC::Mode::Interp;
                 auto* srv = new SrvAssistFRUC(mode);
+                // §REVIEW-1224 P6-7：跟 swapchain 用同一個條件（10-bit 串流時 swapchain 是 R10G10B10A2）。
+                // GenericFRUC 仍是 8-bit：一般補幀之後要退場，不另外改
+                srv->setTenBit((m_DecoderParams.videoFormat & VIDEO_FORMAT_MASK_10BIT) != 0);
                 if (srv->initialize(m_RenderDevice.Get(), fruW, fruH)) {
                     if (!createBlitVB()) {
                         delete srv;
