@@ -4,6 +4,8 @@
  */
 #pragma once
 
+#include <string_view>
+
 namespace session_rules {
   /**
    * @brief client 回報的更新率（x-nv-video[0].clientRefreshRateX100）能不能當成精確的擷取節拍。
@@ -85,5 +87,17 @@ namespace session_rules {
       return all ? clear_action_e::mark_only : clear_action_e::keep;
     }
     return (all || stopping) ? clear_action_e::stop_and_join : clear_action_e::keep;
+  }
+
+  /**
+   * @brief §REVIEW-1224 S2-1：場次放進清單之後、啟動之前再確認一次裝置：現在還可不可以用。
+   *
+   * 停用與取消配對是先改配對清單、再掃場次清單；這裡是先放進場次清單、再看配對清單，所以至少有一邊看得到對方。
+   * @param uuid 場次的裝置 uuid；空字串＝身分不明，照原本的規則放行。
+   * @param gateway_uuid 瀏覽器閘道的固定身分，不在配對清單裡，不適用。
+   * @param allowed 配對清單的答案（nvhttp::client_allowed）。
+   */
+  constexpr bool device_revoked(std::string_view uuid, std::string_view gateway_uuid, bool allowed) {
+    return !uuid.empty() && uuid != gateway_uuid && !allowed;
   }
 }  // namespace session_rules

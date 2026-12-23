@@ -29,6 +29,7 @@ extern "C" {
 
 // local includes
 #include "audio_remote_rate.h"
+#include "browser_policy.h"
 #include "busy_slot.h"  // §SHUTDOWN-BUSY
 #include "config.h"
 #include "exclusive_listener.h"
@@ -37,6 +38,7 @@ extern "C" {
 #include "logging.h"
 #include "network.h"
 #include "nvenc/nvenc_rfi_range.h"  // §VR-RFI：vr_num_ref_frames（只依賴標準函式庫，各平台都能含入）
+#include "nvhttp.h"
 #include "process.h"  // §M.1.f — proc::proc.clear_owner_uuid() on session count drop to 0
 #include "quic_cert_pin.h"  // §Q-SESSION-TOKEN v2：認出自己這條 TLS 連線的 QUIC 憑證
 #include "rtsp.h"
@@ -1767,9 +1769,13 @@ namespace rtsp_stream {
     // 之後每次 VR /launch 都會回忙碌（以前是整個行程結束再由服務重啟，現在例外不會結束行程了）。丟例外就當成啟動失敗。
     int start_failed = 1;
     // 這個 ANNOUNCE 處理到一半時來了 /cancel 或接管（場次那時還不在清單裡，沒有被標記）：不啟動，照啟動失敗收掉
-    const bool cancelled = server->terminate_epoch.load() != terminate_epoch_at_entry;
+    const bool terminated = server->terminate_epoch.load() != terminate_epoch_at_entry;
+    // §REVIEW-1224 S2-1：開場途中裝置被停用或取消配對時同樣不啟動。一定要在上面的 insert 之後查（說明在 device_revoked）
+    const bool revoked = session_rules::device_revoked(session.client_cert_uuid, browser_policy::k_client_uuid, nvhttp::client_allowed(session.client_cert_uuid));
+    const bool cancelled = terminated || revoked;
     if (cancelled) {
-      BOOST_LOG(info) << "[VIPLE-SESSION-STOP] sessions were terminated while this ANNOUNCE was being handled; not starting it"sv;
+      BOOST_LOG(info) << (revoked ? "[VIPLE-SESSION-STOP] the device is not paired or is disabled now; not starting its session"sv :
+                                    "[VIPLE-SESSION-STOP] sessions were terminated while this ANNOUNCE was being handled; not starting it"sv);
     } else {
       // remote_endpoint() 丟例外時 start() 還沒碰到場次，可以照一般的啟動失敗收掉
       std::string peer_addr;

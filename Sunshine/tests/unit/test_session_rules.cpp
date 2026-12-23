@@ -71,6 +71,13 @@ TEST(SessionRulesClear, StartedSlots) {
   EXPECT_EQ(sr::clear_action(false, false, false), sr::clear_action_e::keep);  // 例行清理不動還在跑的
 }
 
+TEST(SessionRulesDevice, OnlyKnownDevicesAreChecked) {
+  EXPECT_FALSE(sr::device_revoked("device", "gateway", true));
+  EXPECT_TRUE(sr::device_revoked("device", "gateway", false));  // 停用，或已經不在清單裡
+  EXPECT_FALSE(sr::device_revoked("gateway", "gateway", false));  // 瀏覽器閘道不在配對清單裡
+  EXPECT_FALSE(sr::device_revoked("", "gateway", false));  // 身分不明：照原本的規則
+}
+
 namespace {
   struct AbrSignalsTest: testing::Test {
     void SetUp() override {
