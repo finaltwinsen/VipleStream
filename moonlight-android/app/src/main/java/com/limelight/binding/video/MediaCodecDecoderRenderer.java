@@ -97,7 +97,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // VipleStream §I.B.0: holds the abstract backend so we can plug
     // in a Vulkan implementation without touching the Game/MediaCodec
     // wiring. Concrete type chosen at init based on prefs / fallback.
-    private IFrucBackend frucRenderer;
+    // §REVIEW-1223 R8 L4：主執行緒也會讀（setConnectionPoor），所以用 volatile
+    private volatile IFrucBackend frucRenderer;
     // §REVIEW-1104：保存 FRUC backend 回傳的 input Surface 供解碼器重啟時沿用
     private Surface frucInputSurface;
     private boolean frucEnabled = false;
@@ -118,8 +119,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     // VipleStream v17: pass connection quality to FRUC renderer
     public void setConnectionPoor(boolean poor) {
-        if (frucRenderer != null) {
-            frucRenderer.setConnectionPoor(poor);
+        // §REVIEW-1223 R8 L4：停止執行緒可能在判空與呼叫之間把欄位清成 null，先抄一份
+        final IFrucBackend fruc = frucRenderer;
+        if (fruc != null) {
+            fruc.setConnectionPoor(poor);
         }
     }
     private volatile boolean stopping;
