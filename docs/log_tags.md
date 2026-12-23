@@ -4842,6 +4842,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] gateway: [session] the viewer is back after <N> ms
 [VIPLE-BROWSER] gateway: [page] <訊息>   （頁面自己回報的；連不上時先留著，連回來才補送，結尾附 (<秒> s ago)）
 [VIPLE-BROWSER] gateway: [page] chrome=<版本> view=<寬>x<高> screen=<寬>x<高> bar=<0|1> cores=… memory=… visits=<N> codecs=… rtc=<0|1>   （每場開始；bar=1＝車機的網址列還在；visits＝這份儲存空間第幾次串流，每次都是 1 表示瀏覽器不替這個視窗留資料）
+[VIPLE-BROWSER] gateway: [page] refit <寬>x<高> to <寬>x<高>   （2.1.187 起：進全螢幕後發現螢幕大小跟開場時不同，換解析度重新連線）
 [VIPLE-BROWSER] gateway: [page] link lost <silent|connect-timeout|closed-<代碼>|refused> attempt=<N>   （頁面還活著、是連線斷掉；silent＝送出 ping 後 8 秒沒收到東西）
 [VIPLE-BROWSER] gateway: [page] <page|worker> stalled <N> ms   （頁面主執行緒／串流 worker 卡住）
 [VIPLE-BROWSER] gateway: [page] shown=<N>fps [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> depth=<0|1> via=<ws|rtc> rtt=<ms> decode=<ms> audio=<ms> underruns=<累計>   （每 30 秒；empty＝下一張晚到的次數，blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，depth＝為了抖動多留的張數）

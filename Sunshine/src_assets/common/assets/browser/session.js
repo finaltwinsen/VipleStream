@@ -5,7 +5,7 @@ import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
 import { Rtc, rtcSupported } from './rtc.js';
-import { autoLimit, directLimit, lastRate, rememberRate, settings, streamSize, visits } from './settings.js';
+import { HD_AREA, autoLimit, directLimit, fitSize, lastRate, rememberRate, settings, streamSize, visits } from './settings.js';
 import { Trace } from './trace.js';
 
 /** 文字還沒確認送達時，後面的輸入最多等這麼久；再久就像當掉，寧可接受順序可能顛倒 */
@@ -25,6 +25,7 @@ export class Session {
     this.told = 0;
     this.on = on;
     this.exclude = [];
+    this.size = null; // 這一場照螢幕算出來的解析度
     this.entry = 0; // 經過入口時的碼率上限
     this.motion = false; // 現在的畫布是不是給補幀用的
     this.app = 0;
@@ -75,9 +76,14 @@ export class Session {
   }
 
   async #params(takeover) {
-    const { w, h } = streamSize();
+    let { w, h } = (this.size = streamSize());
     const fps = settings.blend ? Math.max(30, settings.fps / 2) : settings.fps;
-    const codecs = await pickCodecs({ w, h, fps, saver: settings.saver, exclude: this.exclude });
+    const pick = () => pickCodecs({ w, h, fps, saver: settings.saver, exclude: this.exclude });
+    let codecs = await pick();
+    if (!codecs.length && w * h > HD_AREA) { // 這麼大的硬體解不動：退到 1080p
+      ({ w, h } = fitSize(w, h, HD_AREA));
+      codecs = await pick();
+    }
     if (!codecs.length) return null;
     return {
       t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, motion: settings.blend, codecs,
@@ -138,6 +144,16 @@ export class Session {
     this.entry = start.kbps;
     this.worker.postMessage({ k: 'restart', start, canvas }, canvas ? [canvas] : []);
     log(`restart ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs}`);
+  }
+
+  /** 螢幕的大小跟開場時想的不一樣（視窗搬到另一個螢幕、開場時算不準）：換成對的。傳回有沒有換 */
+  refit() {
+    if (!this.worker || !this.size || this.closed) return false;
+    const { w, h } = streamSize();
+    if (w === this.size.w && h === this.size.h) return false;
+    this.#note(`refit ${this.size.w}x${this.size.h} to ${w}x${h}`);
+    this.restart();
+    return true;
   }
 
   #fromWorker(d) {

@@ -307,7 +307,11 @@ class StreamView {
       this.lockScreen();
       this.session.retryNow();
     }, s);
-    document.addEventListener('fullscreenchange', () => this.paintTools(), s);
+    document.addEventListener('fullscreenchange', () => {
+      this.paintTools();
+      // 進全螢幕後版面要一下子才定下來。離開時不換：縮在視窗裡看就好，不要打斷遊戲
+      if (document.fullscreenElement) setTimeout(() => document.fullscreenElement && this.live && this.session.refit() && this.setLive(false), 500);
+    }, s);
     this.lockScreen();
     this.pads.start();
     let ok = false;

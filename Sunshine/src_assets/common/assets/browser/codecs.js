@@ -1,6 +1,6 @@
 // 開始前先問瀏覽器哪些格式解得動。
 
-// 60 張以上要更高的等級
+// 60 張以上或比 1080p 大時要更高的等級
 const FAST = {
   h264: ['avc1.640034', 'avc1.4D4034', 'avc1.42E034'],
   hevc: ['hev1.1.6.L156.B0', 'hvc1.1.6.L156.B0'],
@@ -25,15 +25,16 @@ async function supported(codec, w, h, fps, accel) {
 
 /**
  * 傳回照偏好排好的清單；空的代表這個瀏覽器完全不能用。
- * HEVC／AV1 只有硬體解得動才列：軟體解 1080p60 會吃掉整顆 CPU，畫面反而更卡。
+ * HEVC／AV1（比 1080p 大時連 H.264）只有硬體解得動才列：軟體解 1080p60 會吃掉整顆 CPU，畫面反而更卡。
  */
 export async function pickCodecs({ w, h, fps, saver, exclude = [] }) {
   if (typeof VideoDecoder === 'undefined') return [];
-  const probe = fps > 60 ? FAST : PROBE;
+  const big = w * h > 1920 * 1088;
+  const probe = fps > 60 || big ? FAST : PROBE;
   const test = async (name) => {
     if (exclude.includes(name)) return false;
     for (const c of probe[name]) if (await supported(c, w, h, fps, 'prefer-hardware')) return true;
-    if (name !== 'h264') return false;
+    if (name !== 'h264' || big) return false;
     for (const c of probe[name]) if (await supported(c, w, h, fps, 'no-preference')) return true;
     return false;
   };

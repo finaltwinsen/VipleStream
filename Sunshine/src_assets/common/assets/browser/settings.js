@@ -1,5 +1,7 @@
 // 使用者設定，存在 localStorage（車機可能不給存，讀寫都要容錯）。
 
+import { linuxTouch, metrics } from './car.js';
+
 const KEY = 'viple.settings';
 export const KBPS_MIN = 2000;
 export const KBPS_MAX = 50000;
@@ -54,7 +56,7 @@ const RATE = 'viple.rate';
 const RATE_DAYS = 7;
 
 /** 自動碼率的上限：再高也看不出差別的量，一個像素約 0.1 位元；張數少一半時每張可以多用一點 */
-export const autoLimit = (w, h, fps) => Math.round(Math.max(6000, (w * h * Math.min(60, fps * 1.3) * 0.1) / 1000));
+export const autoLimit = (w, h, fps) => Math.round(Math.min(20000, Math.max(6000, (w * h * Math.min(60, fps * 1.3) * 0.1) / 1000)));
 
 /** 直連時的上限。家裡的網路撐得住，快速轉鏡頭時看得出差別；撐不住時閘道會自己降 */
 export const directLimit = (w, h, fps) => Math.round(Math.min(KBPS_MAX, Math.max(15000, (w * h * Math.max(60, fps) * 0.25) / 1000)));
@@ -107,16 +109,59 @@ export function visits() {
   }
 }
 
+// 主機顯示器通常有的模式。差一點點的都算同一個：不是剛好的尺寸，主機只能用附近的模式再縮一次，畫面會變糊
+const COMMON = [
+  [1280, 720], [1280, 800], [1600, 900], [1680, 1050], [1920, 1080], [1920, 1200], [2560, 1080], [2560, 1440],
+  [2560, 1600], [2880, 1800], [3440, 1440], [3840, 1600], [3840, 2160], [3840, 2400],
+];
+const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+
+const near = (w, h) => COMMON.find(([a, b]) => Math.abs(a - w) <= a * 0.006 && Math.abs(b - h) <= b * 0.006);
+
+/** 寬高（實際像素）→ 要跟主機要的尺寸。總像素限制在 720p 到 maxArea 之間 */
+export function fitSize(pw, ph, maxArea) {
+  const native = near(pw, ph);
+  if (native && native[0] * native[1] <= maxArea) return { w: native[0], h: native[1] };
+  // 螢幕太大：改用同比例裡最大的（4K → 2560x1440）
+  if (pw * ph > maxArea) {
+    const same = COMMON.filter(([a, b]) => a * b <= maxArea && Math.abs((a * ph) / (b * pw) - 1) < 0.01).pop();
+    if (same) return { w: same[0], h: same[1] };
+  }
+  const area = Math.min(maxArea, Math.max(1280 * 720, pw * ph));
+  const k = Math.sqrt(area / (pw * ph));
+  const c = near(pw * k, ph * k);
+  if (c) return { w: c[0], h: c[1] };
+  // 有些編碼器只收 8 的倍數
+  return { w: Math.round((pw * k) / 8) * 8, h: Math.round((ph * k) / 8) * 8 };
+}
+
+/**
+ * 能全螢幕就照整個螢幕的大小要，不看視窗：之後切全螢幕不用重新連線，也不會有黑邊。
+ * 瀏覽器給的是換算過的尺寸（例如 2560x1440 在 160% 縮放下是 1600x901），要乘回去；頁面自己的縮放要先扣掉。
+ */
+function screenPixels() {
+  const dpr = devicePixelRatio || 1;
+  // 車機（Linux 加觸控）的全螢幕藏不掉網址列，能用多大只能看視窗
+  if (!document.fullscreenEnabled || linuxTouch(metrics())) return [innerWidth * dpr, innerHeight * dpr];
+  const ratio = outerWidth / innerWidth || 1;
+  const zoom = ZOOMS.reduce((a, b) => (Math.abs(b - ratio) < Math.abs(a - ratio) ? b : a));
+  const at = (z) => [(screen.width * dpr) / z, (screen.height * dpr) / z];
+  // 開著側邊欄時比例會誤判成縮放：算出來不像一般的螢幕，就看當成沒有縮放時像不像
+  return !near(...at(zoom)) && near(...at(1)) ? at(1) : at(zoom);
+}
+
+// 再大就太吃碼率與解碼能力，畫面不會更好
+const DESKTOP_AREA = 3440 * 1440;
+export const HD_AREA = 1920 * 1080;
+
 /** 依設定算出要跟主機要的解析度 */
-export function streamSize(res = settings.res, vw = innerWidth, vh = innerHeight, dpr = devicePixelRatio || 1) {
+export function streamSize(res = settings.res) {
   if (res === '900') return { w: 1600, h: 900 };
   if (res === '1080') return { w: 1920, h: 1080 };
   if (res !== 'screen') return { w: 1280, h: 720 };
+  const [a, b] = screenPixels();
+  // 電腦照螢幕原本的大小；手機、平板與車機的解碼能力有限，最多 1080p
+  const desktop = matchMedia('(pointer: fine)').matches;
   // 直向的手機不要給主機直向的桌面，多數遊戲不支援
-  const pw = Math.max(vw, vh) * dpr;
-  const ph = Math.min(vw, vh) * dpr;
-  // 總像素不超過 1080p、不低於 720p，寬高取 8 的倍數（有些編碼器只收這種）
-  const area = Math.min(1920 * 1080, Math.max(1280 * 720, pw * ph));
-  const k = Math.sqrt(area / (pw * ph));
-  return { w: Math.floor((pw * k) / 8) * 8, h: Math.floor((ph * k) / 8) * 8 };
+  return fitSize(Math.max(a, b), Math.min(a, b), desktop ? DESKTOP_AREA : HD_AREA);
 }

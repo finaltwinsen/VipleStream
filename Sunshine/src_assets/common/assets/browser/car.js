@@ -1,11 +1,13 @@
 // 車機瀏覽器的特殊處理。它的識別字串就是一般的 Linux 版 Chrome，只能從觸控與視窗大小認。
 
+export const linuxTouch = ({ ua, touch }) => /X11; Linux/.test(ua) && touch > 0;
+
 /**
  * 視窗佔滿螢幕寬度、上方卻被網址列佔掉一截，而且不是一般的全螢幕能藏掉的那種（車機的 requestFullscreen 藏不掉網址列）。
  * @param {{ua: string, touch: number, iw: number, ih: number, sw: number, sh: number}} v
  */
 export function barVisible({ ua, touch, iw, ih, sw, sh }) {
-  if (!/X11; Linux/.test(ua) || !touch) return false;
+  if (!linuxTouch({ ua, touch })) return false;
   return Math.abs(sw - iw) <= sw * 0.02 && sh - ih > 30 && sh - ih < sh * 0.25;
 }
 
