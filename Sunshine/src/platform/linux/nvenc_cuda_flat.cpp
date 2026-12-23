@@ -218,10 +218,12 @@ namespace platf::flat_nvenc {
     /// nvenc_base 的 CUDA 版本：輸入是我們轉好的 NV12／P010 device pointer，所有 NVENC 呼叫都在我們的 context 上。
     class flat_nvenc_base_t: public ::nvenc::nvenc_base {
     public:
-      flat_nvenc_base_t(CudaFunctions *cu, CUcontext ctx, CUdeviceptr input, size_t pitch, NV_ENC_BUFFER_FORMAT format, int video_format, const ::nvenc::hdr_metadata::metadata_t *hdr_metadata):
+      /// stream 指向影像轉換與複製用的那條 CUDA stream，要活得比編碼器久
+      flat_nvenc_base_t(CudaFunctions *cu, CUcontext ctx, CUstream *stream, CUdeviceptr input, size_t pitch, NV_ENC_BUFFER_FORMAT format, int video_format, const ::nvenc::hdr_metadata::metadata_t *hdr_metadata):
           nvenc_base(NV_ENC_DEVICE_TYPE_CUDA),
           cu_(cu),
           ctx_(ctx),
+          stream_(stream),
           input_(input),
           pitch_(pitch),
           format_(format),
@@ -256,7 +258,25 @@ namespace platf::flat_nvenc {
         if (!scope) {
           return false;
         }
-        return nvenc_base::create_encoder(config, client_config, colorspace, buffer_format);
+        gpu_ordered_ = false;
+        if (!nvenc_base::create_encoder(config, client_config, colorspace, buffer_format)) {
+          return false;
+        }
+        // §REVIEW-1224 P2-3：讓 NVENC 接在我們的 stream 後面，輸入的複製由 GPU 端排隊，編碼執行緒不必等它做完。
+        // SDK 9.1（API 9.1）就有這個函式，我們最低要求 11.0；標頭註解寫只給 NVCUVID 用，但 FFmpeg 的 CUDA 輸入一直這樣用。
+        // 每張都等到 nvEncLockBitstream 才返回，下一張不會覆寫還在讀的輸入。驅動不收就照舊由 CPU 等。
+        gpu_ordered_ = stream_ != nullptr && nvenc->nvEncSetIOCudaStreams != nullptr &&
+                       !nvenc_failed(nvenc->nvEncSetIOCudaStreams(encoder, stream_, stream_));
+        if (!gpu_ordered_) {
+          BOOST_LOG(warning) << "[VIPLE-FLAT-NVENC] nvEncSetIOCudaStreams not available (" << (nvenc->nvEncSetIOCudaStreams != nullptr ? last_nvenc_error_string : std::string {"missing"})
+                             << "); waiting for every input copy on the CPU";
+        }
+        return true;
+      }
+
+      /// NVENC 自己排在輸入的複製之後；false＝送編碼前要由 CPU 等複製做完
+      bool gpu_ordered() const {
+        return gpu_ordered_;
       }
 
       ::nvenc::nvenc_encoded_frame encode_frame(uint64_t frame_index, bool force_idr, uint32_t force_intra_refresh_frames, const std::function<void()> &on_submitted) override {
@@ -363,6 +383,8 @@ namespace platf::flat_nvenc {
     private:
       CudaFunctions *cu_ = nullptr;
       CUcontext ctx_ = nullptr;
+      CUstream *stream_ = nullptr;
+      bool gpu_ordered_ = false;
       CUdeviceptr input_ = 0;
       size_t pitch_ = 0;
       NV_ENC_BUFFER_FORMAT format_ = NV_ENC_BUFFER_FORMAT_NV12;
@@ -470,7 +492,9 @@ namespace platf::flat_nvenc {
         if (cu_->cuDeviceGet == nullptr || cu_->cuDeviceGet(&device, device_index) != CUDA_SUCCESS) {
           return fail("cuda-device-unavailable");
         }
-        if (cu_->cuCtxCreate == nullptr || cu_->cuCtxCreate(&ctx_, 0, device) != CUDA_SUCCESS) {
+        // §REVIEW-1224 P2-3：等 GPU 時讓出 CPU。旗標 0 在一般機器上是忙等，而這條執行緒優先權高，會跟遊戲搶核心。
+        // FFmpeg 自己建的 CUDA context 也是這個旗標
+        if (cu_->cuCtxCreate == nullptr || cu_->cuCtxCreate(&ctx_, CU_CTX_SCHED_BLOCKING_SYNC, device) != CUDA_SUCCESS) {
           ctx_ = nullptr;
           return fail("cuda-context-failed");
         }
@@ -486,7 +510,7 @@ namespace platf::flat_nvenc {
           hdr_metadata_.reset();
         }
         enc_ = std::make_unique<flat_nvenc_base_t>(
-          cu_, ctx_, nv12_, pitch_, buffer_format, client_config.videoFormat, hdr_metadata_ ? &*hdr_metadata_ : nullptr
+          cu_, ctx_, &stream_, nv12_, pitch_, buffer_format, client_config.videoFormat, hdr_metadata_ ? &*hdr_metadata_ : nullptr
         );
         video::config_t cfg = client_config;
         if (config::video.max_bitrate > 0) {
@@ -571,7 +595,7 @@ namespace platf::flat_nvenc {
       void log_native_once() {
         if (log_enabled_ && !native_logged_ && enc_ != nullptr) {
           native_logged_ = true;
-          log_path("native", "ok", true);
+          BOOST_LOG(info) << "[VIPLE-FLAT-NVENC] path=native reason=ok sync=" << (enc_->gpu_ordered() ? "gpu" : "cpu");
         }
       }
 
@@ -729,7 +753,7 @@ namespace platf::flat_nvenc {
         if (result == CUDA_SUCCESS) {
           result = unmapped;
         }
-        if (result == CUDA_SUCCESS) {
+        if (result == CUDA_SUCCESS && !enc_->gpu_ordered()) {
           result = cu_->cuStreamSynchronize(stream_);
         }
         if (result != CUDA_SUCCESS) {
@@ -751,6 +775,9 @@ namespace platf::flat_nvenc {
         }
         if (cu_ != nullptr && ctx_ != nullptr) {
           if (push_context(cu_, ctx_)) {
+            if (stream_ != nullptr && cu_->cuStreamSynchronize != nullptr) {
+              cu_->cuStreamSynchronize(stream_);  // 複製可能還在排隊（轉換完沒送編碼就結束），等它做完才能放掉兩端
+            }
             if (y_res_ != nullptr && cu_->cuGraphicsUnregisterResource != nullptr) {
               cu_->cuGraphicsUnregisterResource(y_res_);
             }
