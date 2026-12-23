@@ -158,7 +158,8 @@ namespace {
     void touch(touch_e, uint32_t, float, float, float) override {}
     void pad_arrival(uint8_t, uint16_t, uint8_t, bool) override {}
     void pad_state(uint8_t, uint16_t, const pad_state_t &) override {}
-    void text(std::string_view) override {}
+    void text(int, std::string_view) override {}
+    void cancel_text(int) override {}
     // clang-format on
   };
 }  // namespace
