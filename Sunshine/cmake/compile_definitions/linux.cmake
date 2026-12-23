@@ -130,6 +130,9 @@ if(${SUNSHINE_ENABLE_DRM} AND LIBDRM_FOUND AND LIBCAP_FOUND)
     set(VIPLE_DRM_CAPTURE ON)
     add_compile_definitions(SUNSHINE_BUILD_DRM)
     list(APPEND PLATFORM_TARGET_FILES
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/drm_broker_proto.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/drm_broker.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/drm_broker.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/kmsgrab.cpp")
     list(APPEND SUNSHINE_DEFINITIONS EGL_NO_X11=1)
 endif()
