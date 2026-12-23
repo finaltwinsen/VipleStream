@@ -146,7 +146,9 @@ namespace input {
 
   static task_pool_util::TaskPool::task_id_t key_press_repeat_id {};
   static std::unordered_map<key_press_id_t, bool> key_press {};
-  static std::array<std::uint8_t, 5> mouse_press {};
+  // 用 Moonlight 的按鍵編號當索引（BUTTON_LEFT＝1 到 BUTTON_X2＝5），第 0 格不用。
+  // §REVIEW-1223 U1：以前只有 5 格，X2 沒有記，斷線時不會放開（上游 Sunshine 3cf736e5）
+  static std::array<std::uint8_t, BUTTON_X2 + 1> mouse_press {};
 
   static platf::input_t platf_input;
   static std::bitset<platf::MAX_GAMEPADS> gamepadMask {};
@@ -925,8 +927,6 @@ namespace input {
 
       mouse_press[button] = !release;
       input->held.button(button, !release, input->current_via);
-    } else if (button == BUTTON_X2) {
-      input->held.button(button, !release, input->current_via);  // mouse_press 沒有這一格，只記在這一場
     }
     /**
      * When Moonlight sends mouse input through absolute coordinates,
@@ -1022,6 +1022,18 @@ namespace input {
         }
         break;
     }
+  }
+
+  /**
+   * @brief 照這一場還按著的鍵重算 Ctrl／Alt／Shift。
+   * @details §REVIEW-1223 U1（上游 Sunshine 9f7daa5e）：左右兩顆同時按著時放開一顆，旗標不可以跟著清掉；而且要用 client 送來的
+   * 鍵碼，不用換鍵之後的——這個旗標是拿來和封包裡的 modifiers 比的，把右 Alt 換成 Win 時用換過的鍵碼會一直補一個 Alt。
+   */
+  void refresh_shortcut_flags(input_t &input) {
+    input.shortcutFlags = 0;
+    input.held.for_each_key([&](key_press_id_t kpid) {
+      update_shortcutFlags(&input.shortcutFlags, vk_from_kpid(kpid) & 0x00FF, false);
+    });
   }
 
   bool is_modifier(uint16_t keyCode) {
@@ -1159,7 +1171,9 @@ namespace input {
 
     send_key_and_modifiers(keyCode, release, packet->flags, synthetic_modifiers);
 
-    update_shortcutFlags(&input->shortcutFlags, map_keycode(keyCode), release);
+    if (is_modifier(keyCode)) {
+      refresh_shortcut_flags(*input);
+    }
   }
 
   /**
@@ -2190,11 +2204,7 @@ namespace input {
       send_key_and_modifiers(vk_from_kpid(kpid), true, flags_from_kpid(kpid), 0);
       ++keys;
     }
-    // 組合鍵的狀態照還按著的重算：只清掉放開的那幾個會算錯左右兩顆 Shift 的情況
-    input->shortcutFlags = 0;
-    input->held.for_each_key([&](key_press_id_t kpid) {
-      update_shortcutFlags(&input->shortcutFlags, map_keycode(vk_from_kpid(kpid)), false);
-    });
+    refresh_shortcut_flags(*input);
 
     std::size_t buttons = 0;
     for (const int button : lost.buttons) {

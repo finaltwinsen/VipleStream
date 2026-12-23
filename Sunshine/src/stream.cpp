@@ -1725,6 +1725,9 @@ namespace stream {
           break;
         case ENET_EVENT_TYPE_CONNECT:
           BOOST_LOG(info) << "CLIENT CONNECTED"sv;
+          // §REVIEW-1223 U1：不修——上游 Sunshine aa21069b 在這裡把 ENet 的重送時限拉長到 ping_timeout，讓短暫斷線不結束場次。
+          // 我們斷線後不直接結束：下面 DISCONNECT 的各段保留（多連線、PING、平面、QUIC）會等 client 重連，它們與 client 的重連
+          // 時間都照 ENet 預設的 5 秒調過；拉長反而晚好幾秒才讓備援接手。
           session->ctrlLossGrace.reset();  // §CTRL-PING-GRACE：client 重連成功
           session->flatCtrlGrace.reset();  // §CTRL-FLAT-GRACE：client 重連成功
           session->control.was_connected = true;
