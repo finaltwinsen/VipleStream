@@ -2000,10 +2000,15 @@ Flickable {
 
                     Button {
                         id: resetBitrateButton
-                        text: qsTr("Use Default (%1 Mbps)").arg(StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444, StreamingPreferences.enableFrameInterpolation) / 1000.0)
-                        visible: StreamingPreferences.bitrateKbps !== StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444, StreamingPreferences.enableFrameInterpolation)
+                        // getDefaultBitrate() 是 C++ 函式，裡面讀的倍率 QML 看不到：先讀一次，切 2x／3x 時數字才會跟著變
+                        readonly property int defaultKbps: {
+                            StreamingPreferences.vkfrucEnableTriple
+                            return StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444, StreamingPreferences.enableFrameInterpolation)
+                        }
+                        text: qsTr("Use Default (%1 Mbps)").arg(defaultKbps / 1000.0)
+                        visible: StreamingPreferences.bitrateKbps !== defaultKbps
                         onClicked: {
-                            var defaultBitrate = StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444, StreamingPreferences.enableFrameInterpolation)
+                            var defaultBitrate = defaultKbps
                             StreamingPreferences.bitrateKbps = defaultBitrate
                             StreamingPreferences.autoAdjustBitrate = true
                             slider.value = defaultBitrate

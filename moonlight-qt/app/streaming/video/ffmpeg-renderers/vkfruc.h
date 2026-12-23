@@ -997,6 +997,14 @@ private:
     bool passThrough() const { return !m_Interpolate; }
     void beginRealFrame();
     bool     m_Interpolate      = false;
+    // §FRUC-SESSION：打算補幀的場次 swapchain 固定用 FIFO（張數也多），停補後照樣是。那時主機送完整幀率的整數值，螢幕實際
+    // 更新率略低時（119.88 對 120）每秒多一點點，佇列會慢慢填滿、每張多等好幾格。取影像等了超過 1 ms 就是滿了，接下來少畫
+    // 幾張讓它退下去；總共丟的張數跟 Pacer 自己丟的一樣多。只給繪製執行緒用。
+    bool skipForFullQueue(const AVFrame* frame);
+    void notePassThroughAcquire(uint64_t waitedUs);
+    uint32_t m_PassSkip         = 0;
+    uint32_t m_PassSkipped      = 0;      // 這一分鐘少畫幾張
+    uint64_t m_PassSkipLogUs    = 0;
     uint64_t m_LastRealFrameUs  = 0;      // 0＝剛建好，還沒有上一張
     bool     m_SrvTookField     = false;  // 上一張有沒有走到取向量那一步；下面兩個是那一步的結果
     bool     m_SrvGotVector     = false;  // 拿到可用的向量（主機停用、重置的不算）

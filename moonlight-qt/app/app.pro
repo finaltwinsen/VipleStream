@@ -438,6 +438,7 @@ HEADERS += \
     cli/startstream.h \
     settings/streamingpreferences.h \
     settings/frucbackendmigrate.h \
+    settings/defaultbitrate.h \
     streaming/input/input.h \
     streaming/session.h \
     streaming/autoreconnect.h \

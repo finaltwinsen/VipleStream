@@ -200,6 +200,7 @@ private:
     bool m_FRUCLastFrameInterpolated = false;
     int  m_FRUCLastFrameInterpCount = 0;  // §FRUC-SRV-3X：這一幀實際 Present 的補幀張數（三倍=2）
     bool m_FRUCInitFailed = false;
+    bool m_FrucGateLogged = false;  // 只給繪製執行緒用
 
     // VipleStream: frame gap detection for FRUC drop concealment.
     // We use a rolling-window average of recent gaps rather than the last gap

@@ -483,6 +483,7 @@ int gradientLevels(SrvAssistFRUC::Mode mode, bool tenBit)
 // 三倍內插兩張都是這一張、外推本來就只看這一張；第二張起要跟全新的後端一樣。
 void testRestartAfterPause()
 {
+    const int failuresBefore = g_failures;
     const Motion m = {"pan", 0.0f, 0.0f, 22.0f, -30.0f};
     const SrvWarp::Rect r = {0, 0, 1280, 720};
     const SrvWarp::Bounds b = SrvWarp::sampleBounds(r, 1280, 720);
@@ -530,7 +531,7 @@ void testRestartAfterPause()
             CHECK(!triple || second(fruc).px == second(fresh).px);
         }
     }
-    std::printf("restart after a pause: no trace of the picture from before it\n");
+    std::printf("restart after a pause: %s\n", g_failures == failuresBefore ? "no trace of the picture from before it" : "FAILED");
 }
 
 void testTenBit()

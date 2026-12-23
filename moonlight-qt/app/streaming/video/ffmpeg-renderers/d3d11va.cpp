@@ -1547,10 +1547,10 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     if (!m_SrvFruc && !m_FRUCInitFailed && FlatMv::expected()) {
         m_FRUCInitFailed = !initFRUC();
     }
-    // §REVIEW-1104（診斷）：印一次補幀起不起得來的條件
+    // §REVIEW-1104（診斷）：每次建好渲染器印一次補幀起不起得來的條件
     {
-        static std::atomic<bool> s_FrucGateLogged{false};
-        if (!s_FrucGateLogged.exchange(true)) {
+        if (!m_FrucGateLogged) {
+            m_FrucGateLogged = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-FRUC] D3D11 gate (first frame): enable=%d vrFlags=0x%x planned=%d negotiated=%d ready=%d initFailed=%d paused=%d",
                         (int)StreamingPreferences::get(nullptr)->enableFrameInterpolation, (unsigned)LiGetVrFlags(),
@@ -3484,7 +3484,7 @@ bool D3D11VARenderer::initFRUC()
 
     // §NO-DML（2026-12-14）：DirectML（ONNX RIFE）後端已移除：模型下載點不存在、使用者 12-12 決定整個拿掉。
     // §NO-RIFE（2026-12-21）：NCNN-Vulkan RIFE 後端已移除：使用者 12-21 決定退場。
-    // 舊設定的 DirectML（2）與 NCNN（3）由 StreamingPreferences::migrateFrucBackend() 轉成其他方式。
+    // 舊設定的 DirectML（2）與 NCNN（3）由 settings/frucbackendmigrate.h 轉成其他方式。
 
     // Default: GenericFRUC (D3D11 compute shader — low latency, cross-platform)
     auto* gen = new GenericFRUC();

@@ -600,6 +600,42 @@ void VkFrucRenderer::beginRealFrame()
         session->applyFrucDecision(decision);
     }
     m_Interpolate = decision.interpolate;
+    if (m_Interpolate) {
+        m_PassSkip = 0;
+    }
+}
+
+bool VkFrucRenderer::skipForFullQueue(const AVFrame* frame)
+{
+    if (!passThrough() || m_PassSkip == 0) {
+        return false;
+    }
+    --m_PassSkip;
+    ++m_PassSkipped;
+    if (m_SrvAssistActive) {
+        prepareSrvAssistField(frame, 0, 0, 0, false);
+    }
+    return true;
+}
+
+void VkFrucRenderer::notePassThroughAcquire(uint64_t waitedUs)
+{
+    const bool fifo = m_SwapchainPresentMode == VK_PRESENT_MODE_FIFO_KHR || m_SwapchainPresentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+    // 一定要看 m_DualMode：沒打算補幀的場次完全不受影響
+    if (!m_DualMode || !fifo || !passThrough()) {
+        return;
+    }
+    if (waitedUs > 1000 && m_SwapchainImages.size() > 2) {
+        m_PassSkip = (uint32_t)m_SwapchainImages.size() - 2;
+    }
+    const uint64_t nowUs = LiGetMicroseconds();
+    if (m_PassSkipped > 0 && (m_PassSkipLogUs == 0 || nowUs - m_PassSkipLogUs >= 60000000)) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-QUEUE] showing the host's frames directly: skipped %u to drain a full present queue (%u swapchain images)",
+                    m_PassSkipped, (uint32_t)m_SwapchainImages.size());
+        m_PassSkipped = 0;
+        m_PassSkipLogUs = nowUs;
+    }
 }
 
 bool VkFrucRenderer::lastFrameHadFRUCInterp() const
@@ -1213,31 +1249,9 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
                 "(deviceName='%s' deviceType=%d)",
                 tierName, chosen.deviceName, (int)chosen.deviceType);
 
-    // §J.3.e.2.i.11 (v1.4.66) — 寫回 StreamingPreferences cache，下次啟動可
-    // 跳過偵測直接讀 cache (除非 GPU name 變動).  GPU name 變動偵測 + cache
-    // 重跑邏輯由 v1.4.67 benchmark 完成；本版只負責填 heuristic + GPU name +
-    // save 一次.
+    // 後面決定起始檔位要讀它。只留在記憶體：這個等級不再存進設定檔（§FRUC-ONE），每次啟動看顯示卡名稱就有
     if (auto* prefs = StreamingPreferences::get()) {
-        const QString currentGpuName = QString::fromUtf8(chosen.deviceName);
-        const bool gpuChanged = (prefs->vkfrucDetectedGpuName != currentGpuName);
-        const bool firstRun   = (prefs->vkfrucDetectedTier == StreamingPreferences::VGT_UNKNOWN);
-        if (firstRun || gpuChanged) {
-            prefs->vkfrucDetectedTier    = heuristicTier;
-            prefs->vkfrucDetectedGpuName = currentGpuName;
-            prefs->vkfrucBenchmarkNs     = 0;  // not measured yet (v1.4.67)
-            prefs->save();
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-TIER] cache write (firstRun=%d gpuChanged=%d): "
-                        "tier=%s gpu='%s'",
-                        firstRun, gpuChanged, tierName,
-                        currentGpuName.toUtf8().constData());
-        } else {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-TIER] cache hit (gpu unchanged): tier=%s "
-                        "gpu='%s' benchmarkNs=%lld",
-                        tierName, currentGpuName.toUtf8().constData(),
-                        (long long)prefs->vkfrucBenchmarkNs);
-        }
+        prefs->vkfrucDetectedTier = heuristicTier;
     }
     // §J.3.e.2.i.8 — VK_KHR_video_decode capability probe.  Query whether
     // this device supports H.264 / H.265 / AV1 decode via raw Vulkan API
@@ -8234,6 +8248,9 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         }
         return;
     }
+    if (skipForFullQueue(frame)) {
+        return;
+    }
 
     if (!frame || frame->format != AV_PIX_FMT_VAAPI) {
         if (log) SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -8611,6 +8628,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         }
         imgIdx = imgIdxB;
     } else {
+        const uint64_t acquireUs = LiGetMicroseconds();
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdx);
@@ -8619,6 +8637,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
             noteAcquireFailure("VAAPI single", vrA);
             return;
         }
+        notePassThroughAcquire(LiGetMicroseconds() - acquireUs);
         imgIdxA = imgIdx;
     }
 
@@ -11766,6 +11785,9 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         }
         return;
     }
+    if (skipForFullQueue(frame)) {
+        return;
+    }
 
     static std::atomic<uint64_t> s_FrameCount{0};
     uint64_t fnum = s_FrameCount.fetch_add(1, std::memory_order_relaxed);
@@ -12132,6 +12154,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             }
         }
     } else {
+        const uint64_t acquireUs = LiGetMicroseconds();
         vr = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                           m_SlotAcquireSem[slot][0],
                                           VK_NULL_HANDLE, &imgIdxB);
@@ -12140,6 +12163,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             m_RtPfn.ResetCommandBuffer(m_SlotCmdBuf[slot], 0);
             return;
         }
+        notePassThroughAcquire(LiGetMicroseconds() - acquireUs);
     }
     uint32_t imgIdx = imgIdxB;  // legacy alias for the real-frame render pass
 
@@ -14265,6 +14289,9 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         }
         return;
     }
+    if (skipForFullQueue(frame)) {
+        return;
+    }
 
     static std::atomic<uint64_t> s_FrameCountSw{0};
     uint64_t fnum = s_FrameCountSw.fetch_add(1, std::memory_order_relaxed);
@@ -14529,6 +14556,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
             }
         }
     } else {
+        const uint64_t acquireUs = LiGetMicroseconds();
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdxB);
@@ -14536,6 +14564,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
             noteAcquireFailure("SW single", vrA);
             return;
         }
+        notePassThroughAcquire(LiGetMicroseconds() - acquireUs);
     }
     uint32_t imgIdx = imgIdxB;  // legacy alias for the existing single-render code below
 
