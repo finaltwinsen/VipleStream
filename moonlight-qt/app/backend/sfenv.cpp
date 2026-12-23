@@ -36,6 +36,7 @@
 
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 #include <dlfcn.h>
+#include <sys/utsname.h>  // §DEC-PROBE-STORE
 #if __has_include(<vulkan/vulkan.h>)
 #include <vulkan/vulkan.h>
 // VkPhysicalDeviceDriverProperties 是 1.2 核心結構；更舊的 header 就不列 Vulkan 裝置
@@ -819,6 +820,22 @@ bool isSteamFrame()
            c.os.value(QStringLiteral("VARIANT_ID")) == QStringLiteral("vr");
 #else
     return false;
+#endif
+}
+
+QString driverStamp()
+{
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    const CheapInfo& c = cheapInfo();
+    const QString build = c.os.value(QStringLiteral("BUILD_ID"));
+    struct utsname u;
+    if (build.isEmpty() || uname(&u) != 0) {
+        return QString();
+    }
+    return QStringLiteral("%1/%2/%3 %4 %5").arg(c.os.value(QStringLiteral("ID")), c.os.value(QStringLiteral("VERSION_ID")), build,
+                                                QString::fromUtf8(u.release), QString::fromUtf8(u.version));
+#else
+    return QString();
 #endif
 }
 

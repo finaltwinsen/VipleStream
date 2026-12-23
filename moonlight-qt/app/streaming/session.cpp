@@ -51,6 +51,8 @@
 #include "HolePunch.h"  // VipleStream: LocalControlPort global
 #include "SDL_compat.h"
 #include "utils.h"
+#include "decprobestore.h"  // §DEC-PROBE-STORE
+#include "version_string.h"
 #include "streaming/codecrequest.h"  // §CODEC-LOG：指定的影像編碼有沒有被換掉（只靠 Limelight.h）
 #include "streaming/vr/vrcodecoffer.h"  // §VR-DUAL-OFFER（只靠 Limelight.h、VipleVr.h）
 #include "streaming/vr/vrdecstall.h"  // §VR-DEC-STALL：VrDecStallStats
@@ -2465,6 +2467,55 @@ void Session::getDecoderInfo(SDL_Window* window,
                  "Failed to find ANY working H.264 or HEVC decoder!");
 }
 
+// §DEC-PROBE-STORE：存在設定檔的這一個鍵（不屬於使用者設定，不經過 StreamingPreferences）
+static const char* const kStoredProbesKey = "decoderprobes";
+
+std::string Session::storedProbeKey(StreamingPreferences::VideoDecoderSelection vds,
+                                    int videoFormat, int width, int height, int frameRate) const
+{
+#ifdef HAVE_FFMPEG
+    if (!SfEnv::isSteamFrame() || FFmpegVideoDecoder::hardwareDecoderNomemSeen()) {
+        return std::string();
+    }
+    // 開發用的環境變數會換掉解碼器或它的屬性：那種場次照舊每次探測，也不留下結果
+    for (const char* name : {"H264_DECODER_HINT", "HEVC_DECODER_HINT", "AV1_DECODER_HINT", "DECODER_CAPS", "SEPARATE_TEST_DECODER",
+                             "GL_IS_SLOW", "VULKAN_IS_SLOW", "PREFER_VULKAN", "VIPLE_USE_VK_DECODER", "VIPLE_VKFRUC_SW",
+                             "VIPLE_VKFRUC_DUMP_DIR", "H264_V4L2M2M_AVOPTIONS", "HEVC_V4L2M2M_AVOPTIONS", "AV1_V4L2M2M_AVOPTIONS"}) {
+        if (qEnvironmentVariableIsSet(name)) {
+            return std::string();
+        }
+    }
+    DecProbeStore::Inputs in;
+    in.clientVersion = VERSION_STR;
+    in.driverStamp = SfEnv::driverStamp().toStdString();
+    const char* videoDriver = SDL_GetCurrentVideoDriver();
+    in.videoDriver = videoDriver != nullptr ? videoDriver : "";
+    in.videoFormat = videoFormat;
+    in.vds = (int)vds;
+    in.width = width;
+    in.height = height;
+    in.frameRate = frameRate;
+    in.renderer = (int)m_Preferences->rendererSelection;
+    in.videoFrontend = (int)m_Preferences->linuxVideoFrontend;
+    in.frucBackend = (int)m_Preferences->frucBackend;
+    in.frameInterpolation = m_Preferences->enableFrameInterpolation;
+    in.flatMvExpected = FlatMv::expected();
+    return DecProbeStore::makeKey(in);
+#else
+    Q_UNUSED(vds); Q_UNUSED(videoFormat); Q_UNUSED(width); Q_UNUSED(height); Q_UNUSED(frameRate);
+    return std::string();
+#endif
+}
+
+void Session::dropStoredProbes(const char* why)
+{
+    QSettings settings;
+    if (settings.contains(QLatin1String(kStoredProbesKey))) {
+        settings.remove(QLatin1String(kStoredProbesKey));
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-DEC-PROBE] saved probe results dropped (%s) - probing again next time", why);
+    }
+}
+
 Session::DecoderAvailability
 Session::getDecoderAvailability(SDL_Window* window,
                                 StreamingPreferences::VideoDecoderSelection vds,
@@ -2483,6 +2534,23 @@ Session::getDecoderAvailability(SDL_Window* window,
                         e.result == DecoderAvailability::Hardware ? "HARDWARE" :
                         e.result == DecoderAvailability::Software ? "SOFTWARE" : "None");
             return e.result;
+        }
+    }
+
+    // §DEC-PROBE-STORE：以前同樣條件探測成功過就沿用，連同解碼器屬性（populateDecoderProperties() 會用到）
+    const std::string storeKey = storedProbeKey(vds, videoFormat, width, height, frameRate);
+    if (!storeKey.empty()) {
+        QSettings settings;
+        const std::vector<DecProbeStore::Entry> stored =
+                DecProbeStore::parse(settings.value(QLatin1String(kStoredProbesKey)).toString().toStdString());
+        if (const DecProbeStore::Entry* e = DecProbeStore::find(stored, storeKey)) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-DEC-PROBE] format=0x%x %dx%d@%d vds=%d: HARDWARE from a previous session, not probed",
+                        videoFormat, width, height, frameRate, (int)vds);
+            m_ProbedDecoderProps.push_back({videoFormat, (int)vds, width, height, frameRate, e->props.capabilities,
+                                            e->props.colorSpace, e->props.colorRange, e->props.alwaysFullScreen});
+            m_ProbeCache.push_back({videoFormat, (int)vds, width, height, frameRate, DecoderAvailability::Hardware});
+            return DecoderAvailability::Hardware;
         }
     }
 
@@ -2522,6 +2590,17 @@ Session::getDecoderAvailability(SDL_Window* window,
         props.colorRange = decoder->getDecoderColorRange();
         props.alwaysFullScreen = decoder->isAlwaysFullScreen();
         m_ProbedDecoderProps.push_back(props);
+
+        // §DEC-PROBE-STORE：只存硬體解碼成功的
+        if (hw && !storeKey.empty()) {
+            QSettings settings;
+            std::vector<DecProbeStore::Entry> stored =
+                    DecProbeStore::parse(settings.value(QLatin1String(kStoredProbesKey)).toString().toStdString());
+            DecProbeStore::put(&stored, storeKey, {props.capabilities, props.colorSpace, props.colorRange, props.alwaysFullScreen});
+            settings.setValue(QLatin1String(kStoredProbesKey), QString::fromStdString(DecProbeStore::serialize(stored)));
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-DEC-PROBE] format=0x%x %dx%d@%d vds=%d: HARDWARE, saved (%d entries)",
+                        videoFormat, width, height, frameRate, (int)vds, (int)stored.size());
+        }
     }
 
     delete decoder;
@@ -9867,6 +9946,11 @@ void Session::exec()
 
             // Fall through
         case SDL_RENDER_DEVICE_RESET:
+            // §DEC-PROBE-STORE：不是視窗事件＝解碼器或 renderer 自己要求重建，存下來的「解得了」不再可信
+            if (event.type != SDL_WINDOWEVENT) {
+                dropStoredProbes("the decoder asked to be recreated");
+            }
+
             // §DEC-NOMEM：硬體解碼器連續兩次開不起來就不再重建，沿用啟動錯誤的顯示路徑結束這一場。
             if (m_VideoDecoder != nullptr && hardwareDecoderNomemGiveUp(m_VideoDecoder)) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
@@ -9964,6 +10048,7 @@ void Session::exec()
                     SDL_UnlockMutex(m_DecoderLock);
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                                  "Failed to recreate decoder after reset");
+                    dropStoredProbes("the decoder could not be created");  // §DEC-PROBE-STORE
 #ifdef HAVE_FFMPEG
                     // 重建也失敗，而且這個行程的硬體解碼器出現過 ENOMEM
                     // （XR 不再退回軟體解碼時多半是這裡）。沿用既有那句，譯文不用重翻。

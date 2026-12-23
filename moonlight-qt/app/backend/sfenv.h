@@ -45,4 +45,8 @@ QJsonObject snapshot();
 // 非 Linux 回傳 false。只用來決定預設值，不取代使用者設定。
 bool isSteamFrame();
 
+// §DEC-PROBE-STORE：這台裝置的驅動版本代表值——系統映像的版本與核心的 release、version（V4L2 驅動在核心、韌體在系統映像，
+// 沒有單獨的版號可讀）。只拿來比對「和上次一樣不一樣」。核心或系統映像讀不到、或非 Linux 時回空字串。
+QString driverStamp();
+
 } // namespace SfEnv

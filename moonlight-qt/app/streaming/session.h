@@ -340,6 +340,12 @@ private:
     };
     std::vector<ProbedDecoderProps> m_ProbedDecoderProps;
 
+    // §DEC-PROBE-STORE（decprobestore.h）：頭盔上「硬體解碼成功」的探測結果跨場保存。上面兩個場內快取沒有的才問它；
+    // 不能用（不是頭盔、有開發用的環境變數、這個行程的硬體解碼器配不到記憶體）時鍵是空字串
+    std::string storedProbeKey(StreamingPreferences::VideoDecoderSelection vds,
+                               int videoFormat, int width, int height, int frameRate) const;
+    static void dropStoredProbes(const char* why);
+
     // §VR-DUAL-OFFER（2026-12-09）：VR 鎖定 AV1、又以 vrDualCodecs 提了 HEVC 的一幀兩張時，記下要換過去的 HEVC 格式與它的
     // 解碼器屬性（initialize() 在主執行緒探測時記；host 回 codec=hevc 時連線執行緒在 LiStartConnection 之前套用）。
     // 格式 0＝沒提；屬性沒探到時 m_VrDualHevcPropsValid 是 false，換格式時沿用 AV1 那一份

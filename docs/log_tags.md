@@ -471,6 +471,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | `[VIPLE-OVERLAY]` | `overlaymanager.cpp:344` | CJK 字型載入 |
 | `[VIPLE-INPUT]` | `input.cpp:421` / `mouse.cpp:311` | 滑鼠擷取狀態、指標區域鎖定 |
 | `[VIPLE-CACHE]` | `session.cpp:1733` | 同一場內的解碼器探測快取命中（`format=0x… WxH@Nfps vds=…`；§REVIEW-1204 起不跨場、鍵含寬高與幀率） |
+| `[VIPLE-DEC-PROBE]` | `session.cpp`（`decprobestore.h`） | §DEC-PROBE-STORE（2026-12-23，只有頭盔）：解碼器探測結果跨場保存。`HARDWARE, saved (N entries)`＝這一場探測成功、存下來；`HARDWARE from a previous session, not probed`＝沿用，不再建測試解碼器（每次省約 190 ms，那一次就沒有 `chooseDecoder testOnly=1`）；`saved probe results dropped (<原因>) - probing again next time`＝解碼器建不起來或自己要求重建，整份丟掉。鍵含 client 版本、系統映像與核心版本、格式、寬高、幀率與會改變解碼器選擇的設定；失敗與軟體解碼不存 |
 | `[VIPLE-VK-VIDEO]` | `vulkanvideo.cpp` | Vulkan Video 解碼路徑 |
 | `[VIPLE-PREFS]` | 多處 | 設定載入／存檔 |
 | `AutoUpdateChecker` / `[AutoUpdateChecker]` | `backend/autoupdatechecker.cpp` | §UPDATE-HEAD 自動更新檢查（每次啟動、5 分鐘 debounce）：`HEAD https://github.com/…/releases/latest` → `HEAD 302 → …/releases/tag/vX`（免 API 配額）→ `up to date` / `update available (head)`；HEAD 失敗才退回 REST API：`GET … (If-None-Match)` → `API 200 OK` / `API 304 Not Modified`（**匿名 304 仍計入 60 次/小時/IP 配額**）/ `API rate limited … back-off until <epoch>`；不打網路時（`debounce`／`back-off`／`error`）用上次快取判斷。發佈當天第一次啟動就該看到 `update available`；沒有就看是哪一行。`--dev-update-url <base>`（只這次執行、不寫設定、不讀環境變數）改打 `<base>/releases/latest`，log：`dev GET …`、`[VIPLE-UPDATE] dev update url …`；不走 debounce、不寫 `autoupdate/*`、失敗不退回 GitHub 快取 |
