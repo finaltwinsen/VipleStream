@@ -796,6 +796,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // §XFER-PICK：選檔畫面（SAF）蓋住串流時要把解碼器換到暫存 Surface，所以一般手機畫面也要啟用（每次解碼多一次
         // 沒有競爭的 synchronized）。補幀／PyroWave／直接輸出時 setOutputSurface 仍會拒絕，那時選檔回報 unsupported
         decoderRenderer.armOutputSurfaceSwap();
+        decoderRenderer.setFrucStopListener(this::showInterpolationNotice);
 
         // Don't stream HDR if the decoder can't support it
         boolean pyroWaveSupported = (prefConfig.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE && MoonBridge.isPyroWaveSupported());

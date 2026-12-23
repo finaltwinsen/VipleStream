@@ -98,6 +98,23 @@ public class DisplayRateWatchTest {
     }
 
     @Test
+    public void stoppingInterpolationKeepsWatchingTheFullRate() {
+        // 144 的目標被螢幕壓在 120：主機 72 → 60；停補後收 120 全幀，螢幕再變慢或恢復都要跟
+        DisplayRateWatch w = new DisplayRateWatch(72, 2);
+        Assert.assertEquals(0, w.onSample(120f));
+        Assert.assertEquals(60, w.onSample(120f));
+        w.onRatioChanged(1, 120);
+        Assert.assertEquals(120, w.outputFps());
+        for (int i = 0; i < 5; i++) {
+            Assert.assertEquals(0, w.onSample(120f));
+        }
+        Assert.assertEquals(0, w.onSample(90f));
+        Assert.assertEquals(90, w.onSample(90f));
+        Assert.assertEquals(0, w.onSample(144f));
+        Assert.assertEquals(144, w.onSample(144f));
+    }
+
+    @Test
     public void tripleRatioUsesThreeTimesHostFps() {
         // §FRUC-SRV-3X：主機送 1/3（40 fps）→ 輸出 120 fps；螢幕被壓在 90 Hz 時主機改要 90/3=30。
         DisplayRateWatch w = new DisplayRateWatch(40, 3);

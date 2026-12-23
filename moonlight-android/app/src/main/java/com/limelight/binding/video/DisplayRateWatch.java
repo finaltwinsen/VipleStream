@@ -53,7 +53,7 @@ public final class DisplayRateWatch {
     public synchronized int outputFps() { return ratio * hostFps; }
 
     /**
-     * §FRUC-3X-HOSTFPS：補幀倍率中途換了（三倍 ↔ 兩倍），主機幀率已改成 newHostFps。輸出幀率不變，只換基準；
+     * §FRUC-3X-HOSTFPS：補幀倍率中途換了（三倍 ↔ 兩倍，或停補改收全幀＝1），主機幀率已改成 newHostFps。輸出幀率不變，只換基準；
      * 還原時要回到的主機幀率照新倍率換算。不算一次調整。
      */
     public synchronized void onRatioChanged(int newRatio, int newHostFps) {

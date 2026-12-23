@@ -106,7 +106,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // （Game 在送 /launch 前交進來；0＝這一場沒砍半）。失敗一次就整場不再試，解碼器重設也一樣，
     // 否則主機已經改送全幀又被補成兩倍。pending 等串流起來（control stream 已連上）才送。
     private int frucFullFps;
-    private boolean frucInitFailed;
+    private volatile boolean frucInitFailed;
+    private volatile IFrucBackend.StopListener frucStopListener;
     private boolean frucConnectionLive;
     private int frucPendingFullFps;
     // 這一場補幀曾經建立成功過（之後解碼器重設才失敗的不記到 FrucFailureMemo）
@@ -1343,6 +1344,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         outputFps = refreshRate * frucActiveRatio;
                     }
                     gles.configureSrvTriple(frucActiveRatio == 3, outputFps);
+                    gles.setStopListener(this::notifyFrucStopped);
                     // §FRUC-3X-HOSTFPS：主機幀率改了，「到期才放行」的節拍與螢幕更新率監看要一起換
                     gles.setHostFpsListener((hostFps, ratio) -> {
                         refreshRate = hostFps;
@@ -1358,7 +1360,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                         decoderOutputSurface = frucInput;
                         frucEnabled = true;
                         frucEverStarted = true;
-                        LimeLog.info("FRUC enabled (Generic Compute, GLES)");
+                        LimeLog.info("FRUC enabled (host-assisted, GLES)");
                     }
                     else {
                         LimeLog.info("FRUC init failed, using direct rendering");
@@ -1371,13 +1373,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             }
 
             if (frucRenderer == null) {
-                onFrucInitFailed(true, "backend init failed");
+                onFrucInitFailed(FrucSession.Reason.InitFailed, true, "backend init failed");
             }
         }
         else if (directOutputSurface != null && prefs.enableFruc && !frucInitFailed && frucRenderer == null) {
             // §FRUC-FULLFPS-ANDROID：解碼器直接輸出到別的 Surface（眼鏡 timewarp、QXR 測試）時不會建補幀，
             // Game 卻已經砍半，一樣改要全幀。這不是裝置的問題，不記到 FrucFailureMemo。
-            onFrucInitFailed(false, "decoder output goes to a direct surface");
+            onFrucInitFailed(FrucSession.Reason.RendererCannot, false, "decoder output goes to a direct surface");
         }
 
         // §EXT-DISPLAY：跟 setOutputSurface 同一個計數。重設進行到一半不能讓另一條執行緒把輸出換走，
@@ -1536,7 +1538,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             LimeLog.info("Initialized PyroWave (Vulkan GPU) decoder for " + initialWidth + "x" + initialHeight);
             if (prefs.enableFruc && !frucInitFailed) {
                 // §FRUC-FULLFPS-ANDROID：PyroWave 直接由 Vulkan 顯示、沒有補幀，Game 已經砍半就改要全幀（不記 memo）
-                onFrucInitFailed(false, "PyroWave renders without interpolation");
+                onFrucInitFailed(FrucSession.Reason.PyroWave, false, "PyroWave renders without interpolation");
             }
             return 0;
         }
@@ -1569,7 +1571,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 if (frucRenderer != null || frucInputSurface != null) {
                     // §REVIEW-1215 R038：FRUC 已建立後才在 configure 失敗時，也要清 frucInputSurface／frucEnabled 並通知回退，否則 Surface 參照清不掉、frucFullFps 回退也送不出去。
                     releaseFrucBackend();
-                    onFrucInitFailed(false, "decoder configuration failed after FRUC init");
+                    onFrucInitFailed(FrucSession.Reason.InitFailed, false, "decoder configuration failed after FRUC init");
                 }
                 return -5;
             }
@@ -1687,6 +1689,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             final IFrucBackend fruc = frucRenderer;
             if (fruc != null && frucEnabled) {
                 fruc.onSourceFrameRateChanged(newFps);
+                // 之後停補、或補幀後端重建時，全幀也以螢幕跑得到的為準
+                setFrucFullFps(watch.outputFps());
             }
             MoonBridge.requestFpsChange(newFps);
         }
@@ -1720,6 +1724,18 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
         if (displayRateWatch != null) {
             setDisplayRateWatch(watchedDisplay, fullFps, 1);
+        }
+    }
+
+    /** 補幀中途停了（或起不來）時通知，用來提示使用者。要在 setup() 之前設。 */
+    public void setFrucStopListener(IFrucBackend.StopListener listener) {
+        frucStopListener = listener;
+    }
+
+    private void notifyFrucStopped(FrucSession.Reason reason, boolean hostStaysHalf) {
+        final IFrucBackend.StopListener listener = frucStopListener;
+        if (listener != null) {
+            listener.onInterpolationStopped(reason, hostStaysHalf);
         }
     }
 
@@ -1758,7 +1774,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
     }
 
-    private void onFrucInitFailed(boolean deviceFailure, String why) {
+    private void onFrucInitFailed(FrucSession.Reason reason, boolean deviceFailure, String why) {
+        FlatMvStore.stop(reason);
+        notifyFrucStopped(reason, false);
         int fps;
         synchronized (frucFallbackLock) {
             frucInitFailed = true;
@@ -2828,10 +2846,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 // since v1.2.184 — pre-184 the Vulkan path falsely reported
                 // input rate).
                 final IFrucBackend overlayFruc = frucRenderer;
-                final boolean frucActive = frucEnabled && overlayFruc != null;
+                // §D3：還在等主機的第一張向量＝Waiting，停補或起不來＝Off
+                final boolean frucActive = frucEnabled && overlayFruc != null && overlayFruc.isServerAssistedActive();
+                final boolean frucWaiting = !frucActive && prefs.enableFruc && !frucInitFailed && !FlatMvStore.isStopped();
                 final String frucBackendName = frucActive ? overlayFruc.backendName() : null;
-                // §D3：標示現在是主機協力還是退回一般補幀，再接後端字樣（GLES／Vulkan）。
-                final boolean frucServerAssisted = frucActive && overlayFruc.isServerAssistedActive();
                 final int interp = frucActive ? overlayFruc.getInterpolatedCount() : 0;
                 final float frucOutputFps = frucActive ? overlayFruc.getOutputFps() : 0f;
                 final int sessionRendered = globalVideoStats.totalFramesRendered
@@ -2859,10 +2877,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                         sb.append(context.getString(R.string.perf_overlay_fruc_separator)).append('\n');
                         if (frucActive) {
-                            final String frucMode = context.getString(
-                                    frucServerAssisted ? R.string.perf_overlay_fruc_mode_server
-                                                       : R.string.perf_overlay_fruc_mode_generic,
-                                    frucBackendName);
+                            final String frucMode = context.getString(R.string.perf_overlay_fruc_mode_server, frucBackendName);
                             sb.append(context.getString(R.string.perf_overlay_fruc_active,
                                       frucMode)).append('\n');
                             float ratio = sessionRendered > 0
@@ -2872,7 +2887,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                       interp, sessionRendered, ratio)).append('\n');
                             sb.append(context.getString(R.string.perf_overlay_fruc_effective_fps,
                                       frucOutputFps)).append('\n');
-                        } else if (prefs.enableFruc) {
+                        } else if (frucWaiting) {
                             sb.append(context.getString(R.string.perf_overlay_fruc_pending)).append('\n');
                         }
                         else {
@@ -3273,7 +3288,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         // §FLAT-FRUC-SRV：協商成立時，server 在每張影像 AU 的尾端接向量（H.264／HEVC 是 SEI，AV1 是 OBU_PADDING）。
         // 在把 AU 交給 MediaCodec 之前剝掉——縮短送進去的長度，不另外複製整張 AU。只有 PICDATA 尾端才有。
-        // 沒協商或已退回一般補幀時，strip 立刻返回。解碼器本來就會跳過這兩種附加資料，剝失敗不會讓畫面解不出來。
+        // 沒協商、或主機從頭沒送就停補時，strip 立刻返回。解碼器本來就會跳過這兩種附加資料，剝失敗不會讓畫面解不出來。
         if (FlatMvStore.negotiated && decodeUnitType == MoonBridge.BUFFER_TYPE_PICDATA) {
             final int srvCodec = (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0 ? 0
                     : (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0 ? 1

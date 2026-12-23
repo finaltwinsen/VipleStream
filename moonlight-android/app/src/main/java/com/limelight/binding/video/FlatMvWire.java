@@ -33,7 +33,7 @@ public final class FlatMvWire {
     public static final int FLAG_LOW_CONFIDENCE = 0x04;
     /**
      * 主機量到向量計算太慢而停用。會跟 {@link #FLAG_STATIC} 一起出現，沒有位元流，
-     * 標頭後面 8 B 是 {@link Status}。繪製端要改回一般補幀，不能繼續用零向量平均。
+     * 標頭後面 8 B 是 {@link Status}。繪製端要停補、請主機改送全幀，不能繼續用零向量平均。
      */
     public static final int FLAG_HOST_OFF = 0x08;
     public static final int HOST_OFF_REASON_COST = 1;

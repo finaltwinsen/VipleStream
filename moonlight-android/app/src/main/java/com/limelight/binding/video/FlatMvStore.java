@@ -31,26 +31,14 @@ public final class FlatMvStore {
      */
     public static volatile boolean negotiated = false;
 
-    /**
-     * 至少收到過一個可用向量（不含 host_off）。繪製端在這變成 true 之前維持原本的 ME，
-     * 不要退化成純平均。超過 2 秒仍沒有就 {@link #fallbackToGeneric}，之後不再切過去。
-     */
-    public static volatile boolean sawVectors = false;
-
-    /** 主機帶 host_off：這一場先改回一般補幀。下一個不是 host_off 的向量會清掉。 */
-    public static volatile boolean hostAutoOff = false;
-
-    /** 本機 warp 太慢，連續兩個 10 秒窗口超標。清不掉，這一場留在一般補幀。 */
-    public static volatile boolean clientAutoOff = false;
+    /** 主機帶 host_off：它停用了向量。下一個不是 host_off 的向量會清掉。 */
+    static volatile boolean hostAutoOff = false;
 
     /**
-     * 協商成功但從頭就沒有任何向量：熱切回一般補幀，並停止再剝（解碼器會自己跳過附加資料）。
-     * 跟桌面一樣，只在第一張向量出現之前判斷；中途空窗不鎖死，主機恢復才看得到。
+     * 這一場已經停補（狀態機在 StoppedFull／StoppedHalf，不會自己恢復）。解碼執行緒照樣剝掉向量，但不必再解；
+     * 從頭就沒收過向量的連找都不用找（解碼器會自己跳過附加資料）。
      */
-    public static volatile boolean fallbackToGeneric = false;
-
-    /** 給 log 用的短原因：no_vectors_timeout／host_cost／host_fps／client_overload／none。 */
-    public static volatile String fallbackReason = "none";
+    private static volatile boolean stopped = false;
 
     private static final int RING = 16;
     private static final long PTS_NONE = Long.MIN_VALUE;
@@ -67,6 +55,8 @@ public final class FlatMvStore {
         public int stepQ3;        // 量化步距 × 8
         public short[] qx;
         public short[] qy;
+        /** 解得開、而且不是主機的停用通知（靜止與 reset 也算）。 */
+        public boolean usable;
 
         public boolean hasField() {
             return qx != null && qy != null && gridW > 0 && gridH > 0;
@@ -104,13 +94,19 @@ public final class FlatMvStore {
     private static int logBlend;
     private static int logLowConf;
 
-    private static long negotiateMs;
-    private static int auSeen;
-    /** 至少成功剝到過一張（含 host_off／reset／靜止）。桌面用 auWith>0 擋掉初始逾時。 */
-    private static boolean gotAnyExtract;
-    private static boolean timeoutLogged;
+    /** 至少成功剝到過一張（含 host_off／reset／靜止）。 */
+    private static volatile boolean gotAnyExtract;
     private static boolean hostOffLogged;
-    private static int badGpuWindows;
+    private static String hostOffReason = "none";
+
+    // 補不補幀由狀態機決定。放在這裡而不是繪製端：解碼器或補幀後端中途重建時，狀態才接得上。
+    private static final FrucSession.Machine machine = new FrucSession.Machine();
+    private static final FrucSession.Input machineIn = new FrucSession.Input();
+    private static final FrameDecision decision = new FrameDecision();
+    private static long lastFrameMs;
+    private static int windowId;
+    private static int hostRateChanges;
+    private static String slowWarpDetail = "";
     private static final int GPU_RING = 32;
     private static final double[] gpuRing = new double[GPU_RING];
     private static int gpuRingN;
@@ -127,6 +123,21 @@ public final class FlatMvStore {
     }
 
     private FlatMvStore() {
+    }
+
+    /** {@link #evaluateFrame} 的結果。同一個物件重複使用，只給繪製執行緒讀。 */
+    public static final class FrameDecision {
+        /** 這一張要不要補幀；false＝直接顯示真實畫面。 */
+        public boolean interpolate;
+        /** 主機該送目標幀率的幾分之一（1＝全幀）。 */
+        public int hostRatio;
+        public boolean changed;
+        /** changed 時換之前的狀態。 */
+        public FrucSession.State from = FrucSession.State.NotPlanned;
+        public FrucSession.State state = FrucSession.State.NotPlanned;
+        public FrucSession.Reason reason = FrucSession.Reason.None;
+        /** 要告訴使用者的原因；None＝不提示。 */
+        public FrucSession.Reason notify = FrucSession.Reason.None;
     }
 
     /**
@@ -150,44 +161,122 @@ public final class FlatMvStore {
             logStartMs = 0;
             logBytes = 0;
             logWith = logWithout = logUsed = logBlend = logLowConf = 0;
-            negotiateMs = 0;
-            auSeen = 0;
             gotAnyExtract = false;
-            timeoutLogged = false;
             hostOffLogged = false;
-            badGpuWindows = 0;
+            hostOffReason = "none";
             gpuRingN = 0;
             gpuRingIdx = 0;
             lastGpuMs = -1;
             lastGpuStalled = false;
+            lastFrameMs = 0;
+            windowId = 0;
+            hostRateChanges = 0;
+            slowWarpDetail = "";
+            machine.begin(false);
+            hostAutoOff = false;
+            stopped = false;
         }
         sPendingPts = PTS_NONE;
-        sawVectors = false;
-        hostAutoOff = false;
-        clientAutoOff = false;
-        fallbackToGeneric = false;
-        fallbackReason = "none";
     }
 
     /** /launch 或 /resume 讀完回應後呼叫。沒接受時 reason 是 server 回的短字（可為空）。 */
     public static void markNegotiated(boolean accepted, String reason) {
+        synchronized (LOCK) {
+            machine.begin(accepted);
+        }
         negotiated = accepted;
-        negotiateMs = android.os.SystemClock.uptimeMillis();
         if (!accepted) {
             final String why = (reason == null || reason.isEmpty()) ? "server_refused" : reason;
-            fallbackReason = why;
             LimeLog.info("[VIPLE-FRUC-SRV] server did not accept flatFrucSrv (reason=" + why
-                    + ") - the client interpolates on its own");
+                    + ") - this session does not interpolate");
         } else {
             LimeLog.info("[VIPLE-FRUC-SRV] negotiated=true: waiting for motion vectors");
         }
     }
 
     /**
-     * 繪製端要不要走 server warp。向量還沒到、主機停用、2 秒逾時、或本機 warp 太慢時維持一般 ME。
+     * 繪製執行緒：每張真實畫面無條件呼叫一次，決定這一張要不要補、主機該送多少。
+     *
+     * @param field          這一張的向量（{@link #take} 的結果，可為 null）
+     * @param resourcesOk    補幀需要的貼圖都還能用
+     * @param playRatio      目前要補的倍率（三倍場次降級後是 2）
+     * @param hostIntervalMs 主機每張的間隔；那段時間內要補完一張或兩張
      */
-    public static boolean useServerWarp() {
-        return negotiated && sawVectors && !fallbackToGeneric && !hostAutoOff && !clientAutoOff;
+    public static FrameDecision evaluateFrame(Field field, boolean resourcesOk, int playRatio, double hostIntervalMs) {
+        return evaluateFrame(android.os.SystemClock.uptimeMillis(), field, resourcesOk, playRatio, hostIntervalMs);
+    }
+
+    static FrameDecision evaluateFrame(long nowMs, Field field, boolean resourcesOk, int playRatio,
+                                       double hostIntervalMs) {
+        String why = null;
+        synchronized (LOCK) {
+            final FrucSession.State before = machine.state();
+            final FrucSession.Input in = machineIn;
+            in.nowMs = nowMs;
+            in.resourcesOk = resourcesOk;
+            in.hostOff = hostAutoOff;
+            in.gotVector = field != null && field.usable;
+            in.realGapMs = lastFrameMs != 0 ? nowMs - lastFrameMs : 0;
+            in.expectedGapMs = hostIntervalMs;
+            in.playRatio = playRatio;
+            in.windowBad = rollWindow(nowMs, hostIntervalMs, playRatio);
+            in.windowId = windowId;
+            lastFrameMs = nowMs;
+
+            final FrucSession.Output out = machine.step(in);
+            decision.interpolate = out.interpolate;
+            decision.hostRatio = out.hostRatio;
+            decision.changed = out.changed;
+            decision.from = before;
+            decision.state = machine.state();
+            decision.reason = machine.reason();
+            decision.notify = out.notify;
+            if (out.changed) {
+                stopped = isStopped(decision.state);
+                if (decision.state == FrucSession.State.StoppedFull) {
+                    if (decision.reason == FrucSession.Reason.NoVectors) {
+                        why = "no motion vectors received (auWith=" + stWith + ", auWithout=" + stWithout + ")";
+                    } else if (decision.reason == FrucSession.Reason.WarpTooSlow) {
+                        why = slowWarpDetail;
+                    }
+                }
+            }
+        }
+        if (why != null) {
+            LimeLog.warning("[VIPLE-FRUC-SRV] " + why + " - switching to the full frame rate");
+        }
+        return decision;
+    }
+
+    private static boolean isStopped(FrucSession.State state) {
+        return state == FrucSession.State.StoppedFull || state == FrucSession.State.StoppedHalf;
+    }
+
+    /** 這一場已經停補（效能視窗用）。 */
+    public static boolean isStopped() {
+        return stopped;
+    }
+
+    /** 補幀後端建不起來：整場不再補。主機要改送全幀由呼叫端負責（那時還沒有繪製執行緒）。 */
+    public static void stop(FrucSession.Reason why) {
+        synchronized (LOCK) {
+            machine.stop(why, true);
+            stopped = isStopped(machine.state());
+        }
+    }
+
+    /**
+     * 請主機改了幀率之後呼叫：間隔變了，算到一半的 10 秒窗與 GPU 時間不能跟新的混在一起。
+     * 回傳這一場第幾次改。
+     */
+    public static int onHostRateChanged() {
+        synchronized (LOCK) {
+            gpuRingN = 0;
+            gpuRingIdx = 0;
+            machine.clearWindows();
+            startWindow(0);
+            return ++hostRateChanges;
+        }
     }
 
     /** 輸出端在呼叫 FrucRenderer.onFrameAvailable 之前，把這一張真正的 presentationTimeUs 交過來。 */
@@ -212,7 +301,7 @@ public final class FlatMvStore {
      * @return 送進 MediaCodec 的長度（剝掉向量之後；沒有向量時原樣回傳 len）
      */
     public static int stripAccessUnit(byte[] au, int len, int codec, long ptsUs) {
-        if (!negotiated || fallbackToGeneric || au == null || len <= 0) {
+        if (!negotiated || (stopped && !gotAnyExtract) || au == null || len <= 0) {
             return len;
         }
         if (codec != 0 && codec != 1 && codec != 2) {
@@ -228,6 +317,13 @@ public final class FlatMvStore {
 
         final int cut = sExtract.cut;
         final int nalBytes = len - cut;
+        if (stopped) {
+            synchronized (LOCK) {
+                stWith++;
+                stBytes += nalBytes;
+            }
+            return cut;
+        }
 
         // §REVIEW-1215 R037：不修——環狀格 16 張後回繞時會原地覆寫繪製端可能還拿著的 Field 與陣列；改成每張複製會讓每幀路徑多出配置。
         // 在環狀格上解碼（解碼本身在鎖外做；環狀格要 16 幀之後才會被覆寫，繪製端早已取用完）
@@ -238,7 +334,6 @@ public final class FlatMvStore {
 
         final boolean hostOff = ok && (d.flags & FlatMvWire.FLAG_HOST_OFF) != 0;
         synchronized (LOCK) {
-            auSeen++;
             gotAnyExtract = true;
             stWith++;
             stBytes += nalBytes;
@@ -263,8 +358,6 @@ public final class FlatMvStore {
                         hostOffLogged = false;
                         LimeLog.info("[VIPLE-FRUC-SRV] host resumed server-assisted interpolation - motion vectors are flowing again");
                     }
-                    // reset 也算「有收到向量訊息」，避免第一張就把 2 秒逾時誤觸
-                    sawVectors = true;
                 }
             } else {
                 // 解碼失敗：當作「沒有可用的上一張」，繪製端會退回平均
@@ -279,6 +372,7 @@ public final class FlatMvStore {
                 f.qx = null;
                 f.qy = null;
             }
+            f.usable = ok && !hostOff;
             f.seq = ++sSeq;
             sKey[slot] = ptsUs;
             sValid[slot] = true;
@@ -349,98 +443,74 @@ public final class FlatMvStore {
     }
 
     /**
-     * 繪製執行緒：每 10 秒印一行統計。hostIntervalMs 是主機每張的間隔（那段時間內要補完一張或兩張），
-     * 每張真實畫面的 warp 合計時間 p95 超過它的 60% 連續兩窗就停用。effectiveRatio 是目前實際呈現倍率（2 或 3）。
+     * 每 10 秒印一行統計、結束一個窗，回傳這一窗超標的原因（沒到 10 秒或沒超標都是 None）。
+     * 每張真實畫面的 warp 合計時間 p95 超過主機間隔的 60%（三倍 120%）就算太慢。
      */
-    public static void maybeLog(double hostIntervalMs, int effectiveRatio) {
-        final long now = android.os.SystemClock.uptimeMillis();
-        synchronized (LOCK) {
-            if (logStartMs == 0) {
-                logStartMs = now;
-                return;
-            }
-            if (now - logStartMs < 10000) {
-                return;
-            }
-            final double secs = (now - logStartMs) / 1000.0;
-            final int dWith = stWith - logWith;
-            final int dWithout = stWithout - logWithout;
-            final double kbps = secs > 0 ? (stBytes - logBytes) * 8.0 / 1000.0 / secs : 0;
-            final double gpuP95 = gpuPercentile(0.95);
-            final int ratio = Math.max(2, effectiveRatio);
-            LimeLog.info("[VIPLE-FRUC-SRV] client 10s: vectors=" + dWith + "/" + (dWith + dWithout)
-                    + " kbps=" + Math.round(kbps)
-                    + " interp_used=" + (stUsed - logUsed)
-                    + " interp_lowconf=" + (stLowConf - logLowConf)
-                    + " interp_blend_fallback=" + (stBlend - logBlend)
-                    + " ratio=" + ratio + "x"
-                    + " gpu_ms=" + (lastGpuMs < 0 ? "-1" : String.format(java.util.Locale.US, "%.2f", lastGpuMs))
-                    + " gpu_sample=" + (lastGpuMs < 0 ? "none" : (lastGpuStalled ? "stall" : "timer"))
-                    + " gpu_p95=" + (gpuRingN == 0 ? "-1" : String.format(java.util.Locale.US, "%.2f", gpuP95))
-                    + " decode_err=" + stDecodeErr
-                    + " static=" + stStatic
-                    + " host_off=" + hostAutoOff
-                    + " reason=" + fallbackReason);
-            final int active = (stUsed - logUsed) + (stBlend - logBlend) + (stLowConf - logLowConf);
-            if (!clientAutoOff && !hostAutoOff && !fallbackToGeneric && useServerWarp()
-                    && gpuRingN >= 8 && hostIntervalMs > 1.0 && active >= 30
-                    && gpuP95 > hostIntervalMs * FrucSrvTriple.autoOffBudgetFrac(effectiveRatio == 3)) {
-                badGpuWindows++;
-                if (badGpuWindows >= 2) {
-                    clientAutoOff = true;
-                    fallbackReason = "client_overload";
-                    LimeLog.warning("[VIPLE-FRUC-SRV] client warp GPU p95 " + String.format(java.util.Locale.US, "%.2f", gpuP95)
-                            + " ms over " + Math.round(FrucSrvTriple.autoOffBudgetFrac(effectiveRatio == 3) * 100.0) + "% of " + String.format(java.util.Locale.US, "%.2f", hostIntervalMs)
-                            + " ms host frame interval - switching to Generic interpolation");
-                }
-            } else if (!clientAutoOff) {
-                badGpuWindows = 0;
-            }
-            logStartMs = now;
-            logWith = stWith;
-            logWithout = stWithout;
-            logUsed = stUsed;
-            logBlend = stBlend;
-            logLowConf = stLowConf;
-            logBytes = stBytes;
+    private static FrucSession.Reason rollWindow(long now, double hostIntervalMs, int playRatio) {
+        if (logStartMs == 0) {
+            startWindow(now);
+            return FrucSession.Reason.None;
         }
+        if (now - logStartMs < 10000) {
+            return FrucSession.Reason.None;
+        }
+        final double secs = (now - logStartMs) / 1000.0;
+        final int dWith = stWith - logWith;
+        final int dWithout = stWithout - logWithout;
+        final double kbps = secs > 0 ? (stBytes - logBytes) * 8.0 / 1000.0 / secs : 0;
+        final double gpuP95 = gpuPercentile(0.95);
+        final boolean triple = playRatio == 3;
+        final FrucSession.State state = machine.state();
+        LimeLog.info("[VIPLE-FRUC-SRV] client 10s: vectors=" + dWith + "/" + (dWith + dWithout)
+                + " kbps=" + Math.round(kbps)
+                + " interp_used=" + (stUsed - logUsed)
+                + " interp_lowconf=" + (stLowConf - logLowConf)
+                + " interp_blend_fallback=" + (stBlend - logBlend)
+                + " ratio=" + (stopped ? 1 : triple ? 3 : 2) + "x"
+                + " gpu_ms=" + (lastGpuMs < 0 ? "-1" : String.format(java.util.Locale.US, "%.2f", lastGpuMs))
+                + " gpu_sample=" + (lastGpuMs < 0 ? "none" : (lastGpuStalled ? "stall" : "timer"))
+                + " gpu_p95=" + (gpuRingN == 0 ? "-1" : String.format(java.util.Locale.US, "%.2f", gpuP95))
+                + " decode_err=" + stDecodeErr
+                + " static=" + stStatic
+                + " host_off=" + hostAutoOff
+                + " state=" + state.code
+                + " reason=" + machine.reason().code);
+        FrucSession.Reason bad = FrucSession.Reason.None;
+        final int active = (stUsed - logUsed) + (stBlend - logBlend) + (stLowConf - logLowConf);
+        final double budgetFrac = FrucSrvTriple.autoOffBudgetFrac(triple);
+        if (state == FrucSession.State.Running && gpuRingN >= 8 && hostIntervalMs > 1.0 && active >= 30
+                && gpuP95 > hostIntervalMs * budgetFrac) {
+            bad = FrucSession.Reason.WarpTooSlow;
+            slowWarpDetail = "client warp GPU p95 " + String.format(java.util.Locale.US, "%.2f", gpuP95)
+                    + " ms over " + Math.round(budgetFrac * 100.0) + "% of "
+                    + String.format(java.util.Locale.US, "%.2f", hostIntervalMs) + " ms host frame interval";
+        }
+        windowId++;
+        startWindow(now);
+        return bad;
+    }
+
+    /** now＝0：從下一張畫面開始算。 */
+    private static void startWindow(long now) {
+        logStartMs = now;
+        logWith = stWith;
+        logWithout = stWithout;
+        logUsed = stUsed;
+        logBlend = stBlend;
+        logLowConf = stLowConf;
+        logBytes = stBytes;
     }
 
     private static void noteMissingVector() {
-        final long now = android.os.SystemClock.uptimeMillis();
-        boolean fire = false;
-        long elapsed = 0;
-        int seen = 0;
-        int without = 0;
         synchronized (LOCK) {
             stWithout++;
-            auSeen++;
-            seen = auSeen;
-            without = stWithout;
-            // 桌面（d3d11va／vkfruc）：auWith>0 之後就不再做 2 秒逾時。host_off 也算有收到，
-            // 之後保持剝除，主機恢復送向量才切得回來。中途空窗維持協力路徑的零向量混合，不鎖死。
-            if (fallbackToGeneric || timeoutLogged || gotAnyExtract) {
-                return;
-            }
-            elapsed = negotiateMs == 0 ? 0 : now - negotiateMs;
-            fire = elapsed >= 2000 && (seen >= 10 || elapsed >= 2500);
-            if (fire) {
-                timeoutLogged = true;
-                fallbackToGeneric = true;
-                fallbackReason = "no_vectors_timeout";
-            }
-        }
-        if (fire) {
-            LimeLog.warning("[VIPLE-FRUC-SRV] no motion vectors received after " + elapsed
-                    + " ms (frames=" + seen + ", auWithout=" + without
-                    + ", reason=no_vectors_timeout) - switching to Generic interpolation");
         }
     }
 
     private static void noteHostOffLocked(byte[] body, int off, int len) {
         hostAutoOff = true;
         final boolean haveStatus = FlatMvWire.readStatus(body, off, len, sStatus);
-        fallbackReason = haveStatus && sStatus.reason == FlatMvWire.HOST_OFF_REASON_FPS ? "host_fps" : "host_cost";
+        hostOffReason = haveStatus && sStatus.reason == FlatMvWire.HOST_OFF_REASON_FPS ? "host_fps" : "host_cost";
         if (!hostOffLogged) {
             hostOffLogged = true;
             final String extra = haveStatus
@@ -450,7 +520,7 @@ public final class FlatMvStore {
                         + " load_pct=" + sStatus.loadPct)
                     : "";
             LimeLog.warning("[VIPLE-FRUC-SRV] host disabled server-assisted interpolation (reason="
-                    + fallbackReason + extra + ") - switching to Generic interpolation");
+                    + hostOffReason + extra + ") - switching to the full frame rate");
         }
     }
 

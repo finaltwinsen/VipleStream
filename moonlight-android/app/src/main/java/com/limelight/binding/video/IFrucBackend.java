@@ -61,8 +61,7 @@ public interface IFrucBackend {
     String backendName();
 
     /**
-     * §D3：現在是不是真的走主機協力補幀（效能視窗標示「主機協力」或「一般」用）。
-     * 一般後端沒有這個模式，預設 false。
+     * §D3：現在是不是正在用主機的向量補幀（效能視窗標示用）。還在等第一張向量、或已經停補時是 false。
      */
     default boolean isServerAssistedActive() {
         return false;
@@ -75,10 +74,18 @@ public interface IFrucBackend {
     default void onSourceFrameRateChanged(int fps) {}
 
     /**
-     * §FRUC-3X-HOSTFPS：補幀後端自己請主機改了幀率（三倍降成兩倍、升回、退回一般補幀）。
+     * §FRUC-3X-HOSTFPS：補幀後端自己請主機改了幀率（三倍降成兩倍、升回、停補改全幀；ratio 1＝不補幀）。
      * 解碼端的出幀節拍與螢幕更新率監看都要跟著改，否則會照舊的幀率丟掉多出來的影像。在繪製執行緒呼叫。
      */
     interface HostFpsListener {
         void onHostFpsRequested(int hostFps, int ratio);
+    }
+
+    /**
+     * 補幀中途停了，要告訴使用者。hostStaysHalf＝主機仍只送一半（裝置連全幀都跟不上）。
+     * 在繪製執行緒或連線執行緒呼叫。
+     */
+    interface StopListener {
+        void onInterpolationStopped(FrucSession.Reason reason, boolean hostStaysHalf);
     }
 }
