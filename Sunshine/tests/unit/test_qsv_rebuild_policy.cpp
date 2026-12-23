@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/test_qsv_rebuild_policy.cpp
- * @brief §QSV-ABR／§ABR-REBUILD：編碼器碼率重建時機與就地改碼率判定。
+ * @brief §QSV-ABR／§ABR-REBUILD／§QSV-INPLACE：編碼器碼率重建時機、就地改碼率判定、Quick Sync 直接改的條件與失敗時的走法。
  */
 #include <src/qsv_rebuild_policy.h>
 
@@ -8,7 +8,9 @@
 
 using video::qsv_rebuild::due;
 using video::qsv_rebuild::encoder_rebuilds_for_bitrate;
+using video::qsv_rebuild::in_place_t;
 using video::qsv_rebuild::kMinAgeMs;
+using video::qsv_rebuild::max_frame_bytes;
 using video::qsv_rebuild::rebuild_target_kbps;
 using video::qsv_rebuild::takes_bitrate_in_place;
 
@@ -123,4 +125,166 @@ TEST(QsvRebuildPolicy, ControlSideGuessMatchesTheCodecRule) {
   EXPECT_EQ(encoder_rebuilds_for_bitrate("software", 1), !takes_bitrate_in_place("libx265"));
   EXPECT_EQ(encoder_rebuilds_for_bitrate("software", 2), !takes_bitrate_in_place("libsvtav1"));
   EXPECT_FALSE(encoder_rebuilds_for_bitrate("", 1));
+}
+
+namespace {
+  in_place_t opened(const char *codec, int kbps) {
+    in_place_t s;
+    s.on_open(codec, kbps);
+    return s;
+  }
+}  // namespace
+
+TEST(QsvInPlace, OnlyQuickSyncH264AndHevc) {
+  EXPECT_TRUE(opened("h264_qsv", 17000).fits(5000, 60));
+  EXPECT_TRUE(opened("hevc_qsv", 17000).fits(5000, 60));
+  for (const char *n : {"av1_qsv", "hevc_amf", "hevc_nvenc", "libx264", ""}) {
+    EXPECT_FALSE(opened(n, 17000).usable()) << n;
+    EXPECT_FALSE(opened(n, 17000).fits(5000, 60)) << n;
+  }
+  EXPECT_FALSE(in_place_t {}.fits(5000, 60));  // 還沒開
+  EXPECT_FALSE(opened("hevc_qsv", 17000).fits(0, 60));
+  EXPECT_FALSE(opened("hevc_qsv", 17000).fits(5000, 0));
+}
+
+// 硬體上實測失敗的組合都不可以說能直接改；離失敗還遠的要說可以
+TEST(QsvInPlace, MatchesWhatTheHardwareRejects) {
+  EXPECT_FALSE(opened("hevc_qsv", 600).fits(30000, 60));
+  EXPECT_FALSE(opened("hevc_qsv", 600).fits(38000, 60));
+  EXPECT_FALSE(opened("hevc_qsv", 1000).fits(60000, 60));
+  EXPECT_FALSE(opened("hevc_qsv", 1500).fits(46000, 30));
+  // 跨過 16 位元的倍數
+  EXPECT_FALSE(opened("hevc_qsv", 150000).fits(100000, 60));
+  EXPECT_FALSE(opened("hevc_qsv", 60000).fits(70000, 60));
+  EXPECT_FALSE(opened("hevc_qsv", 65535).fits(65536, 60));
+  EXPECT_TRUE(opened("hevc_qsv", 100000).fits(70000, 60));  // 同一個倍數
+  // 剛好在界線上：60 fps 是 15 倍、30 fps 是 7.5 倍
+  EXPECT_TRUE(opened("hevc_qsv", 1500).fits(22500, 60));
+  EXPECT_FALSE(opened("hevc_qsv", 1500).fits(22501, 60));
+  EXPECT_TRUE(opened("hevc_qsv", 1500).fits(11250, 30));
+  EXPECT_FALSE(opened("hevc_qsv", 1500).fits(11251, 30));
+}
+
+TEST(QsvInPlace, ConditionUsesTheRateTheEncoderWasOpenedWith) {
+  auto s = opened("hevc_qsv", 1500);
+  s.on_change(20000);
+  EXPECT_EQ(s.kbps(), 20000);
+  // 目前是 20,000，但緩衝仍是照 1,500 開的
+  EXPECT_FALSE(s.fits(30000, 60));
+  s.on_open("hevc_qsv", 30000);
+  EXPECT_TRUE(s.fits(60000, 60));
+}
+
+TEST(QsvInPlace, FrameLimitFollowsTheRate) {
+  EXPECT_EQ(max_frame_bytes(12000, 60), 35000);  // 25,000 的 1.4 倍
+  EXPECT_EQ(max_frame_bytes(12000, 30), 70000);
+  EXPECT_EQ(max_frame_bytes(12000, 0), 0);
+}
+
+TEST(QsvInPlace, FailureRebuildsAtTheNewRateAndStopsUsingThatEncoder) {
+  auto s = opened("hevc_qsv", 17000);
+  s.on_change(5000);
+  EXPECT_EQ(s.on_failure(), 5000);
+  EXPECT_FALSE(s.usable());
+  EXPECT_FALSE(s.fits(6000, 60));
+  EXPECT_EQ(s.on_failure(), 0);  // 同一個編碼器只算一次
+  EXPECT_TRUE(s.take_rebuild());
+  EXPECT_FALSE(s.take_rebuild());  // 問過就清掉：重建也失敗時，外層要照一般的失敗處理（等待、有上限）
+  // 重建出來的是用新碼率開的，條件不同了，再給一次機會
+  s.on_open("hevc_qsv", 5000);
+  EXPECT_TRUE(s.fits(6000, 60));
+  s.on_change(6000);
+  EXPECT_FALSE(s.on_encoded(false));
+  s.on_change(7000);
+  EXPECT_EQ(s.on_failure(), 7000);
+  EXPECT_EQ(s.failures(), 2);
+  // 失敗兩次：這一場之後都重建
+  s.on_open("hevc_qsv", 7000);
+  EXPECT_FALSE(s.usable());
+  EXPECT_FALSE(s.fits(6000, 60));
+}
+
+TEST(QsvInPlace, NextEncoderOpensAtTheRateThisOneReached) {
+  auto s = opened("hevc_qsv", 1500);
+  EXPECT_EQ(s.reopen_kbps(), 0);
+  s.on_change(20000);
+  EXPECT_EQ(s.reopen_kbps(), 20000);  // 照 1,500 開的話，30 fps 直接改不回 20,000
+  s.on_change(1000);
+  EXPECT_EQ(s.reopen_kbps(), 0);  // 照原本的開，再直接降下來
+  s.on_change(20000);
+  s.on_failure();
+  EXPECT_EQ(s.reopen_kbps(), 0);  // 失敗時的值由 on_failure() 給
+  EXPECT_EQ(opened("hevc_amf", 1500).reopen_kbps(), 0);
+}
+
+TEST(QsvInPlace, FailureOfAnUntouchedEncoderIsNotOurs) {
+  auto s = opened("hevc_qsv", 17000);
+  EXPECT_EQ(s.on_failure(), 0);
+  EXPECT_FALSE(s.take_rebuild());
+  EXPECT_EQ(s.failures(), 0);
+  // 改過之後又重建（別的原因）：新的編碼器沒被改過
+  s.on_change(5000);
+  s.on_open("hevc_qsv", 5000);
+  EXPECT_EQ(s.on_failure(), 0);
+}
+
+TEST(QsvInPlace, CountsOnlyTheKeyFrameTheChangeCaused) {
+  auto s = opened("hevc_qsv", 17000);
+  s.on_change(5000);  // 第一張之前就改（中繼場次的開場）：第一張本來就是關鍵幀
+  EXPECT_FALSE(s.on_encoded(true));
+  s.on_change(24000);
+  EXPECT_TRUE(s.on_encoded(true));  // 跨過 level
+  EXPECT_FALSE(s.on_encoded(true));  // 之後的不是換碼率造成的
+  s.on_change(12000);
+  EXPECT_FALSE(s.on_encoded(false));  // 沒有多出來，或這一張是我們要的
+  EXPECT_FALSE(s.on_encoded(true));
+}
+
+// 編碼迴圈的簡化版：能直接改就改，不能就照 due() 重建。@return 重建幾次
+namespace {
+  int replay(in_place_t &s, const std::vector<int> &targets, int step_ms, double fps) {
+    int pending = 0, rebuilds = 0;
+    long age = 0;
+    for (const int t : targets) {
+      if (s.fits(t, fps)) {
+        s.on_change(t);
+        pending = 0;
+      } else {
+        pending = rebuild_target_kbps(t, 0, s.kbps());
+      }
+      for (int ms = 0; ms < step_ms; ms += 100, age += 100) {
+        if (due(s.kbps(), pending, age)) {
+          s.on_open("hevc_qsv", pending);
+          pending = 0;
+          age = 0;
+          ++rebuilds;
+        }
+      }
+    }
+    return rebuilds;
+  }
+}  // namespace
+
+TEST(QsvInPlace, AdaptiveBitrateNoLongerRebuilds) {
+  // 12-16 的實例：17 Mbps 砍到 1.5，再每 1.5 秒加 850 kbps 爬回去（舊做法重建 4～5 次）
+  std::vector<int> t {8500, 4250, 1500};
+  for (int k = 1500; k < 17000; k += 850) {
+    t.push_back(k);
+  }
+  t.push_back(17000);
+  auto s = opened("hevc_qsv", 17000);
+  EXPECT_EQ(replay(s, t, 1500, 60), 0);
+  EXPECT_EQ(s.kbps(), 17000);
+}
+
+TEST(QsvInPlace, ClimbFromALowOpeningRebuildsAtMostTwice) {
+  // 照起跑值 1,500 開、30 fps、爬到 60,000：條件用光才重建（例：先降到 1,500 重建過的場次）
+  std::vector<int> t;
+  for (int k = 1500; k < 60000; k += k / 5) {
+    t.push_back(k);
+  }
+  t.push_back(60000);
+  auto low = opened("hevc_qsv", 1500);
+  EXPECT_LE(replay(low, t, 1000, 30), 2);
+  EXPECT_EQ(low.kbps(), 60000);
 }

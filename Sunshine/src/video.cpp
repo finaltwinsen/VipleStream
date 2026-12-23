@@ -512,7 +512,8 @@ namespace video {
 
     ~avcodec_encode_session_t() {
       // Flush any remaining frames in the encoder
-      if (avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
+      // §REVIEW-1224 P1-1：編碼失敗過的不沖洗。裡面沒有要留的東西，而 Quick Sync 失敗之後再送一張就不會返回
+      if (!failed && avcodec_send_frame(avcodec_ctx.get(), nullptr) == 0) {
         packet_raw_avcodec pkt;
         while (pkt.av_packet && avcodec_receive_packet(avcodec_ctx.get(), pkt.av_packet) == 0) {
           av_packet_unref(pkt.av_packet);
@@ -547,6 +548,8 @@ namespace video {
       flat_mv_stash.reset();
 
       inject = other.inject;
+      failed = other.failed;
+      own_key_frame = other.own_key_frame;
 
       return *this;
     }
@@ -626,6 +629,9 @@ namespace video {
     /// §SF-PARAMSETS-HRD：level 已固定的 *_nvenc（H.264／HEVC），改碼率後的 IDR 換回場次開頭的 VPS／SPS（見 param_set_keep.h）
     bool keep_param_sets = false;
     param_set_keep::keeper_t param_sets;
+
+    bool failed = false;  ///< 編碼失敗過：不可以再送任何東西給它
+    bool own_key_frame = false;  ///< 最近一張是關鍵幀，但不是我們要的（換編碼器後的第一張、換碼率時驅動自己插的）
 
     // 緩存每幀結尾 EAGAIN 產生的空封包，避免熱路徑重複 heap alloc/free
     std::unique_ptr<packet_raw_avcodec> spare_packet;
@@ -2596,9 +2602,11 @@ namespace video {
         session.vr_mv_finish_job(nullptr);
       }
     });
+    session.own_key_frame = false;
     // send the frame to the encoder
     auto ret = avcodec_send_frame(ctx.get(), frame);
     if (ret < 0) {
+      session.failed = true;
       char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
       BOOST_LOG(error) << "Could not send a frame for encoding: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, ret);
 
@@ -2620,11 +2628,13 @@ namespace video {
         session.spare_packet = std::move(packet);
         return 0;
       } else if (ret < 0) {
+        session.failed = true;
         return ret;
       }
       const auto enc_end = std::chrono::steady_clock::now();
 
       if (av_packet->flags & AV_PKT_FLAG_KEY) {
+        session.own_key_frame = !(frame->flags & AV_FRAME_FLAG_KEY);
         BOOST_LOG(debug) << "Frame "sv << frame_nr << ": IDR Keyframe (AV_FRAME_FLAG_KEY)"sv;
       }
 
@@ -3599,6 +3609,23 @@ namespace video {
     int good_x100 = 0;
   };
 
+  /**
+   * @brief §QSV-INPLACE：Quick Sync 不重建、直接換碼率與幀率。這裡只寫進 AVCodecContext，下一次 avcodec_send_frame 才送進驅動，
+   *        所以成不成功要看下一張編不編得出來（encode_run 用 in_place->on_failure() 接手）。條件不合回 false，呼叫端照舊重建。
+   */
+  static bool qsv_change_in_place(AVCodecContext *ctx, qsv_rebuild::in_place_t *in_place, int kbps, AVRational framerate) {
+    const double fps = framerate.den > 0 ? av_q2d(framerate) : 0;
+    if (!in_place || !in_place->fits(kbps, fps)) {
+      return false;
+    }
+    ctx->rc_max_rate = kbps * 1000LL;
+    ctx->bit_rate = ctx->rc_max_rate - 1;  // CBR_WITH_VBR，同開啟時
+    ctx->framerate = framerate;  // time_base 不動：它只換算時間戳，封包的 pts 要換得回同一個幀號
+    av_opt_set_int(ctx->priv_data, "max_frame_size", qsv_rebuild::max_frame_bytes(kbps, fps), 0);
+    in_place->on_change(kbps);
+    return true;
+  }
+
   void encode_run(
     int &frame_nr,  // Store progress of the frame number
     safe::mail_t mail,
@@ -3612,7 +3639,8 @@ namespace video {
     int *qsv_rebuild_kbps = nullptr,
     int *applied_kbps = nullptr,
     fps_change_state_t *fps_state = nullptr,
-    std::shared_ptr<platf::img_t> *carry_img = nullptr
+    std::shared_ptr<platf::img_t> *carry_img = nullptr,
+    qsv_rebuild::in_place_t *in_place = nullptr
   ) {
     // §QSV-ABR：上一輪因為碼率改變而重建時，用那個碼率建立，不要回到 session 起始碼率又被調降一次。
     if (qsv_rebuild_kbps && *qsv_rebuild_kbps > 0) {
@@ -3850,7 +3878,8 @@ namespace video {
     // §FPS-CHANGE（2026-12-14）：桌面串流中途收到 0x5504。原本 framerateX100 > 0（Android 一律送）時只改了 config.framerate 與
     // max_frametime，NVENC 與擷取節拍都沒動：擷取停在 30、編碼端每 16.7 ms 逾時重編上一張（[VIPLE-CAP] copied=300 dup=300）。
     // 現在：X100 跟新幀率對不上就清掉改用整數；NVENC 就地改 frameRateNum（不 reset，封包處理端已要求 IDR），PyroWave 就地改，
-    // 其他編碼器（AVCodec：AMF／QuickSync／軟體）在 Windows 用新幀率重建（建立後 time_base／VBV 改了編碼器也不會照新的算），
+    // QuickSync 的 H.264／HEVC 也可以就地改（§QSV-INPLACE），
+    // 其他編碼器（AVCodec：AMF／軟體）在 Windows 用新幀率重建（建立後 time_base／VBV 改了編碼器也不會照新的算），
     // NVENC 就地改被拒時也重建。擷取節拍一律跟著（display_base 的 set_client_frame_rate）。
     // 成功（含不必改）回 true；要重建回 false（fps_state 已寫好，呼叫端 return）。
     auto apply_desktop_fps_change = [&](int new_fps) -> bool {
@@ -3925,6 +3954,20 @@ namespace video {
         return true;
       }
 #ifdef _WIN32
+      // §REVIEW-1224 P1-1：不叫 mark_good()，因為還沒編出一張。編不出來時離開 encode_run 用新幀率重建，
+      // 重建也不行就退回上一個建得起來的幀率
+      if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get()); avcodec_session && avcodec_session->avcodec_ctx && in_place) {
+        const AVRational rate = new_x100 > 0 ? video::framerateX100_to_rational(new_x100) : AVRational {new_fps, 1};
+        if (qsv_change_in_place(avcodec_session->avcodec_ctx.get(), in_place, in_place->kbps(), rate)) {
+          commit();
+          if (new_x100 == 0) {
+            disp->set_client_frame_rate(new_fps);
+          }
+          BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << old_fps << " -> " << new_fps << " fps (x100 " << old_x100 << " -> " << new_x100
+                          << "): Quick Sync reconfigured in place, capture pacing follows";
+          return true;
+        }
+      }
       return rebuild("encoder cannot change its frame rate in place");
 #else
       // VAAPI、Vulkan 與軟體編碼器只在開啟時讀幀率：就地改的話每張仍照舊幀率分配位元，40 改 60 後實際碼率約 1.5 倍
@@ -4056,9 +4099,10 @@ namespace video {
     // 實際每秒的張數少了，設定值要乘「建立時的幀率 ÷ 現在的更新率」（換算在 vr_refresh.h 的 enc_setting_kbps）。
     // 0＝沒換過（和協商值相同）
     int vr_enc_hz_x10 = 0;
-    // §QSV-ABR（2026-11-25）：Intel QuickSync（hevc_qsv）不接受執行中改碼率：FFmpeg 改 bit_rate 後呼叫 MFX Reset，
-    // 回「incompatible video parameters」，之後每張都編不出來、編碼器重建，重建又用 session 起始碼率（VR 是 150 Mbps 上限），
+    // §QSV-ABR（2026-11-25）：Intel QuickSync 執行中改碼率有條件：改的幅度跨過 FFmpeg 的 16 位元倍數時 MFX Reset 回
+    // 「incompatible video parameters」。當時沒有處理失敗，重建又用 session 起始碼率（VR 是 150 Mbps 上限），
     // ABR 再調降又失敗——實機（UHD 770、眼鏡 VR）每秒只剩約 10 張，連續 30 次後整場結束。
+    // §QSV-INPLACE（2026-12-23）：條件合的直接改（qsv_rebuild::in_place_t），不合或失敗才走下面的重建。
     // §ABR-REBUILD：不只 QuickSync，FFmpeg 裡除了 *_nvenc 與 libx264 之外（*_amf、*_vaapi、*_mf、*_vulkan、
     // *_videotoolbox、libx265、libsvtav1 等）只在開編碼器時讀一次碼率，之後改 avctx->bit_rate 不生效。
     // 所以這些編碼器的碼率變動都改成「用新碼率重建編碼器」：變動不到 10% 不動；時機沿用 qsv_rebuild::due
@@ -4069,6 +4113,11 @@ namespace video {
                                              rebuild_ff_session->avcodec_ctx->codec->name :
                                              nullptr;
     const bool rebuild_mode = qsv_rebuild_kbps != nullptr && rebuild_codec_name != nullptr && !qsv_rebuild::takes_bitrate_in_place(rebuild_codec_name);
+    if (in_place) {
+      // 每個編碼器都登記（不是 Quick Sync 的只是記下「不能直接改」）。碼率用實際開啟的值：主機的 max_bitrate 已經夾過
+      in_place->on_open(rebuild_mode ? std::string_view {rebuild_codec_name} : std::string_view {},
+                        rebuild_mode ? (int) (rebuild_ff_session->avcodec_ctx->rc_max_rate / 1000) : 0);
+    }
     const auto encoder_created_at = std::chrono::steady_clock::now();
     int qsv_pending_kbps = 0;
     // 還沒輪到重建就因為別的原因離開（改解析度、改幀率）：把待套用的碼率交給下一個編碼器。控制端已經當成套用了，
@@ -4076,6 +4125,8 @@ namespace video {
     const auto qsv_keep_pending = util::fail_guard([&]() {
       if (rebuild_mode && qsv_pending_kbps > 0) {
         *qsv_rebuild_kbps = qsv_pending_kbps;
+      } else if (const int reopen_kbps = rebuild_mode && in_place ? in_place->reopen_kbps() : 0; reopen_kbps > 0) {
+        *qsv_rebuild_kbps = reopen_kbps;
       }
     });
     // §REVIEW-1119：回傳編碼器有沒有真的套用。NVENC 重設失敗時呼叫端不可以把 last_applied_bitrate_kbps 往前推，
@@ -4098,6 +4149,27 @@ namespace video {
                         << nvenc_ff_ramp::k_min_gap_ms << " ms apart)";
       }
     }
+    // 換碼率帶出來的關鍵幀不經閘門，也要記進「最近送了幾張」：NVENC 降碼強制的 IDR（abr_cut_idr = enabled 才有，預設關），
+    // 以及 Quick Sync 直接改碼率時跨過 level、驅動自己插的那一張（§REVIEW-1224 P1-1）。
+    // 審查 11-20：這一張是 host 在降碼（多半是壅塞）當下主動送的完整恢復點，所以也啟動間隔（last_idr_emit）、
+    // 並取消延後中的 client 請求。以前兩者都不動：IDR 請求觸發緊急降碼時，同一輪閘門先把請求延後、接著這裡
+    // 強制一張，幾秒後延後的那張又送一次——每次緊急降碼都是兩張大幀，L3 的長間隔等於沒有作用。
+    // 這一張丟了的話 client 會再要，照間隔放行或延後補送。只在有壅塞提示時這樣做（緊急降碼會先發布提示再送
+    // 碼率事件）；沒有提示的降碼（例如單純丟包）照舊只記進 idr_recent。
+    const auto host_idr_sent = [&](const char *why) {
+      const auto now = std::chrono::steady_clock::now();
+      idr_note_emit(now);
+      const bool congested = idr_fast && abr_cong::host_idr_cancels_deferred(abr_cong::idr_hint_load(now));  // VR 不讀提示
+      const bool had_deferred = congested && idr_deferred;
+      if (congested) {
+        last_idr_emit = now;
+        idr_deferred = false;
+        // 審查 11-21：這一張更新了 last_idr_emit，算已送出非開場 IDR，下一張請求不可再走「還沒送過」的放行
+        idr_emitted_once = true;
+      }
+      BOOST_LOG(info) << "[VIPLE-QLOG] IDR-HOST f=" << frame_nr << " (" << why << ", counted as a recent IDR"
+                      << (congested ? ", congested: gap restarted" : "") << (had_deferred ? ", deferred request dropped)" : ")");
+    };
     const auto apply_encoder_bitrate = [&](int kbps, bool is_decrease) -> bool {
       const int div = std::max(1, vr_enc_div);
       const int enc_kbps = ::vr::refresh::enc_setting_kbps(kbps, config.bitrate, config.framerate * 10, vr_enc_hz_x10, div);
@@ -4105,7 +4177,16 @@ namespace video {
       // 第三輪審查 C13：這個提示不在這裡印（每次調碼率都會走這裡；沒開 vr_abr_fast 時沒有控制器夾上限，會整段半速洗版），
       // 改在分頻剛變動的那一次（下方 vr_rate_applied）照實印一行
       auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
+      // 主機自己設的上限：開啟時夾過，之後往上調也要夾，不然第一次回升就衝過去
+      const int capped_kbps = config::video.max_bitrate > 0 ? std::min(enc_kbps, config::video.max_bitrate) : enc_kbps;
       if (rebuild_mode && avcodec_session && avcodec_session->avcodec_ctx) {
+        if (qsv_change_in_place(avcodec_session->avcodec_ctx.get(), in_place, capped_kbps, avcodec_session->avcodec_ctx->framerate)) {
+          qsv_pending_kbps = 0;
+          abr_signals::enc_kbps.store(capped_kbps, std::memory_order_relaxed);
+          BOOST_LOG(info) << "[VIPLE-ABR] AVCodec bitrate updated to " << kbps << " kbps (" << (is_decrease ? "cut" : "ramp") << ", " << rebuild_codec_name
+                          << " in place" << (capped_kbps != kbps ? std::format(", encoder setting {} kbps", capped_kbps) : std::string {}) << ")";
+          return true;
+        }
         const int64_t current_kbps = std::max<int64_t>(1, avcodec_session->avcodec_ctx->rc_max_rate / 1000);
         // 建立編碼器時碼率會被主機的 max_bitrate 夾過（rc_max_rate 是夾過的值），這裡要用同一把尺比：
         // 不夾的話目標高過上限時每次調整都算「差超過 10%」，重建出碼率一模一樣的編碼器，白送一張關鍵幀
@@ -4132,7 +4213,7 @@ namespace video {
       // 要根治只能讓 Linux 平面串流改走原生 NVENC（比照 platform/linux/nvenc_cuda.cpp）。
       if (avcodec_session && avcodec_session->avcodec_ctx) {
         auto &ctx = avcodec_session->avcodec_ctx;
-        int64_t newBitrate = enc_kbps * 1000LL;
+        int64_t newBitrate = capped_kbps * 1000LL;
         ctx->bit_rate = newBitrate;
         ctx->rc_max_rate = newBitrate;
         // §REVIEW-1103：比照初始化——CBR_WITH_VBR 要讓 bit_rate≠rc_max_rate 維持 VBR 模擬 CBR，
@@ -4145,7 +4226,7 @@ namespace video {
         if (!(encoder.flags & NO_RC_BUF_LIMIT)) {
           ctx->rc_buffer_size = newBitrate / std::max(1, config.framerate);
         }
-        abr_signals::enc_kbps.store(enc_kbps, std::memory_order_relaxed);
+        abr_signals::enc_kbps.store(capped_kbps, std::memory_order_relaxed);
         BOOST_LOG(info) << "[VIPLE-ABR] AVCodec bitrate updated to " << kbps
                         << " kbps (" << (is_decrease ? "cut" : "ramp") << (div > 1 ? std::format(", encoder setting {} kbps for 1/{} rate", enc_kbps, div) : std::string {}) << ")";
         return true;
@@ -4159,24 +4240,7 @@ namespace video {
           const bool cut_idr = is_decrease && !config.vrProfile && config::video.abr_cut_idr;
           const bool ok = nvenc_dev->nvenc->reconfigure_bitrate(enc_kbps, config.framerate, cut_idr);
           if (ok && cut_idr) {
-            // §P2：降碼強制的 IDR（abr_cut_idr = enabled 才有，預設關）不經閘門，以前不算進「最近送了幾張」。
-            // 審查 11-20：這一張是 host 在降碼（多半是壅塞）當下主動送的完整恢復點，所以也啟動間隔（last_idr_emit）、
-            // 並取消延後中的 client 請求。以前兩者都不動：IDR 請求觸發緊急降碼時，同一輪閘門先把請求延後、接著這裡
-            // 強制一張，幾秒後延後的那張又送一次——每次緊急降碼都是兩張大幀，L3 的長間隔等於沒有作用。
-            // 這一張丟了的話 client 會再要，照間隔放行或延後補送。只在有壅塞提示時這樣做（緊急降碼會先發布提示再送
-            // 碼率事件）；沒有提示的降碼（例如單純丟包）照舊只記進 idr_recent。
-            const auto cut_now = std::chrono::steady_clock::now();
-            idr_note_emit(cut_now);
-            const bool congested = abr_cong::host_idr_cancels_deferred(abr_cong::idr_hint_load(cut_now));
-            const bool had_deferred = congested && idr_deferred;
-            if (congested) {
-              last_idr_emit = cut_now;
-              idr_deferred = false;
-              // 審查 11-21：這一張更新了 last_idr_emit，算已送出非開場 IDR，下一張請求不可再走「還沒送過」的放行
-              idr_emitted_once = true;
-            }
-            BOOST_LOG(info) << "[VIPLE-QLOG] IDR-HOST f=" << frame_nr << " (bitrate cut forced an IDR, counted as a recent IDR"
-                            << (congested ? ", congested: gap restarted" : "") << (had_deferred ? ", deferred request dropped)" : ")");
+            host_idr_sent("bitrate cut forced an IDR");
           }
           return ok;
         }
@@ -4203,8 +4267,8 @@ namespace video {
     };
     // §REVIEW-1204：編碼器在場次中途重建（解析度、HDR、擷取裝置改變）時，新的編碼器從場次建立時的碼率起跑；控制器的值沒變就
     // 不會重送，經 Tailscale 這類窄路徑等於突然跳回上限（VR 是 150 Mbps）。把上一個編碼器實際套用的值先套回去。
-    // 改碼率要重建的編碼器有自己的重建路徑（上面的 qsv_rebuild_kbps）。
-    if (applied_kbps && *applied_kbps > 0 && *applied_kbps != last_applied_bitrate_kbps && !rebuild_mode) {
+    // 改碼率要重建的編碼器有自己的重建路徑（上面的 qsv_rebuild_kbps）；Quick Sync 直接改過之後那個值是舊的，也要套。
+    if (applied_kbps && *applied_kbps > 0 && *applied_kbps != last_applied_bitrate_kbps && (!rebuild_mode || (in_place && in_place->usable()))) {
       const int carry_kbps = *applied_kbps;
       if (apply_encoder_bitrate(carry_kbps, carry_kbps < last_applied_bitrate_kbps)) {
         BOOST_LOG(info) << "[VIPLE-ABR] rebuilt encoder continues at " << carry_kbps << " kbps (session start was " << last_applied_bitrate_kbps << ')';
@@ -4533,7 +4597,7 @@ namespace video {
       }
       // §QSV-ABR／§ABR-REBUILD：到時間就用最後一個待套用的碼率重建（離開 encode_run，外層迴圈會照 *qsv_rebuild_kbps 建新的編碼器）
       // 12-16：回升改成夠大一步才重建（qsv_rebuild_policy.h），不再每一步都重建。
-      if (rebuild_mode && qsv_rebuild::due(config.bitrate, qsv_pending_kbps, (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - encoder_created_at).count())) {
+      if (rebuild_mode && qsv_rebuild::due(in_place && in_place->usable() ? in_place->kbps() : config.bitrate, qsv_pending_kbps, (long) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - encoder_created_at).count())) {
         *qsv_rebuild_kbps = qsv_pending_kbps;
         BOOST_LOG(info) << "[VIPLE-ABR] " << rebuild_codec_name << ": rebuilding the encoder at " << qsv_pending_kbps << " kbps";
         return;
@@ -4865,7 +4929,21 @@ namespace video {
 #endif
       if (!encoded_ok) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
+        // §REVIEW-1224 P1-1：直接改過碼率或幀率的編碼器編不出來，就用改過的值重建一個。馬上離開：這個編碼器不能再送
+        if (const int kbps = in_place ? in_place->on_failure() : 0; kbps > 0) {
+          *qsv_rebuild_kbps = kbps;
+          BOOST_LOG(warning) << "[VIPLE-ABR] " << rebuild_codec_name << ": the encoder failed after an in-place change to " << kbps << " kbps @" << config.framerate
+                             << " fps (" << in_place->failures() << " of " << qsv_rebuild::kInPlaceFailLimit << ")"
+                             << (in_place->failures() >= qsv_rebuild::kInPlaceFailLimit ? "; from now on every change rebuilds it" : "; rebuilding it at that rate");
+        }
         return;
+      }
+      if (in_place) {
+        const auto *const avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
+        if (in_place->on_encoded(avcodec_session && avcodec_session->own_key_frame)) {
+          host_idr_sent("the bitrate change crossed a level and the driver added an IDR");
+          still_activity("key frame");
+        }
       }
       ++frame_nr;
       opening_frame = false;
@@ -5450,6 +5528,7 @@ namespace video {
     int applied_kbps = 0;  // §REVIEW-1204：最後一次真的套用的碼率（0＝還沒改過），編碼器重建時沿用
     fps_change_state_t fps_state;  // §FPS-CHANGE：0x5504 改過的幀率，編碼器重建／顯示器 reinit 時沿用
     std::shared_ptr<platf::img_t> carry_img;  // §ENC-REBUILD-CARRY：上一個編碼器最後編的影像（同一個顯示器上重建時沿用）
+    qsv_rebuild::in_place_t in_place;  // §QSV-INPLACE：Quick Sync 直接改碼率的狀態（失敗次數整場共用）
 
     while (!shutdown_event->peek() && images->running()) {
       // Wait for the main capture event when the display is being reinitialized
@@ -5512,7 +5591,8 @@ namespace video {
         &qsv_rebuild_kbps,
         &applied_kbps,
         &fps_state,
-        &carry_img
+        &carry_img,
+        &in_place
       );
       if (ref->reinit_event.peek()) {
         carry_img.reset();
@@ -5520,8 +5600,8 @@ namespace video {
       if (shutdown_event->peek() || !images->running()) {
         break;
       }
-      if (fps_state.rebuild) {
-        fast_failures = 0;  // §FPS-CHANGE：為了改幀率主動重建，不是編碼器壞掉，馬上用新幀率再建
+      if (const bool in_place_failed = in_place.take_rebuild(); fps_state.rebuild || in_place_failed) {
+        fast_failures = 0;  // §FPS-CHANGE：為了改幀率主動重建，不是編碼器壞掉，馬上用新幀率再建；§QSV-INPLACE 直接改失敗也是（一場最多兩次）
       } else if (std::chrono::steady_clock::now() - run_started < 1s && !ref->reinit_event.peek()) {
         if (++fast_failures >= 30) {
           BOOST_LOG(error) << "Encoder failed "sv << fast_failures << " times in a row right after being created; ending the stream"sv;
