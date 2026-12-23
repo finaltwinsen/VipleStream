@@ -69,6 +69,23 @@ public class HostVersionTest {
     }
 
     @Test
+    public void onlyHostsThatCanChangeTheRateMidStream() {
+        assertTrue(HostVersion.canChangeRateMidStream("2.1.27"));
+        assertTrue(HostVersion.canChangeRateMidStream("2.1.139"));
+        assertTrue(HostVersion.canChangeRateMidStream("v2.1.196"));
+        assertTrue(HostVersion.canChangeRateMidStream("3.0"));
+        assertFalse(HostVersion.canChangeRateMidStream("2.1.26"));
+        assertFalse(HostVersion.canChangeRateMidStream("2.1.1"));
+        assertFalse(HostVersion.canChangeRateMidStream("2.1"));
+        assertFalse(HostVersion.canChangeRateMidStream("1.9.999"));
+        // 跟「主機比較舊」相反：不知道版號就當作不行
+        assertFalse(HostVersion.canChangeRateMidStream(null));
+        assertFalse(HostVersion.canChangeRateMidStream(""));
+        assertFalse(HostVersion.canChangeRateMidStream("?"));
+        assertFalse(HostVersion.canChangeRateMidStream("2.1.x"));
+    }
+
+    @Test
     public void longestSegmentsDoNotOverflow() {
         assertTrue(outdated("2.999999998", "2.999999999"));
         assertFalse(outdated("999999999.0", "2.1.196"));

@@ -50,6 +50,21 @@ public final class HostVersion {
         return host != null && compare(host, app) < 0;
     }
 
+    /**
+     * 串流中途改幀率（0x5504）從這一版起有效；更早的主機改了只會多出重複的畫面。Linux 主機其實要到 2.1.139，
+     * 但這裡看不出主機的作業系統：那幾版的 Linux 主機中途停補時會收到重複的畫面，更新主機就好。
+     */
+    private static final String MID_STREAM_RATE = "2.1.27";
+
+    /**
+     * 補幀開場時主機只送一半，中途補不了要能改回全幀；改不了的主機就不要開始補。
+     * 版號沒給或認不得時當作不行：寧可這一場不補幀，也不要卡在一半的幀率。
+     */
+    public static boolean canChangeRateMidStream(String hostVersion) {
+        String host = normalize(hostVersion);
+        return host != null && compare(host, MID_STREAM_RATE) >= 0;
+    }
+
     // 兩個都要先通過 normalize()。逐段比數字，少的段當 0。
     private static int compare(String a, String b) {
         String[] as = a.split("[.]");
