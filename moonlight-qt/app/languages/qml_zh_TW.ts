@@ -2509,8 +2509,8 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>顯示用於排除問題與測試的選項：渲染器與影像解碼器、補幀引擎、實驗性影像格式，以及網路測試開關。收起來的選項仍沿用目前的值。</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>顯示用於排除問題與測試的選項：渲染器與影像解碼器、實驗性影像格式，以及網路測試開關。收起來的選項仍沿用目前的值。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="519"/>
@@ -2534,13 +2534,13 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>半速，並補出中間的畫面</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>半速＋補幀</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>自動：平常用全速串流；網路一直讓畫面晚到時，不必重開遊戲就改成半速，網路穩定後再試著回到全速。半速：每兩張畫面只送一張，頭盔照樣以全速顯示，網路流量減半，補回遺失封包的時間也比較充裕。補出中間的畫面能讓動作看起來比較順，但快速移動的物體可能會晃動或破圖。</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>自動：平常用全速串流；網路一直讓畫面晚到時，不必重開遊戲就改成半速，網路穩定後再試著回到全速。半速：每兩張畫面只送一張，頭盔照樣以全速顯示，網路流量減半，補回遺失封包的時間也比較充裕。補幀讓動作看起來比較順，但快速移動的物體可能會晃動或破圖。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="572"/>
@@ -2675,60 +2675,6 @@ Vulkan：一律優先 Vulkan (libplacebo) 呈現，失敗時自動退回原本�
 EGL：維持原本順序，不主動偏好 Vulkan。</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>Vulkan 渲染器使用內建補幀引擎（與一般相同）。主機協力補幀也在此渲染器上運作。若要選擇不同的引擎，請切換至 Direct3D 11。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>補幀模式：</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>主動（推薦）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>Server 推 UI fps / 2（或 / 3 高刷新顯示器），client always-on dual/triple 補幀。低 server 負載，需 client GPU 夠強。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>被動</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>Server 全力推 UI fps. 客戶端依 recv% 動態升 ratio: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. 適合 server 不一定能滿推時。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute（備援 — 主機太慢時自動使用）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>主機協力（建議 — 由主機計算動態；任何 GPU 負擔都輕）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>主機協力（新安裝的預設）：主機在編碼前用原始畫面算出動態向量，隨影像一起送來（約 1-5 Mbps）；這台裝置只做位移與混合，所以任何 GPU（含內顯）都跑得動。主機量到動態向量的計算已經趕不上每張畫面的時間預算時，會關掉這個功能，用戶端平順地退回 Generic，之後會再試。動態不可靠的場景（快速甩鏡頭、大量新內容）會重複顯示，不做變形。低延遲版本從最新一張往前推，不等下一張。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute：D3D11／GLES 動態估計＋變形 shader。延遲約 1-2 ms，可到 240 fps，所有 D3D11 GPU（包括內顯）都能用。主機協力無法使用、或主機太慢時自動採用。
-
-NVIDIA Optical Flow：使用 Turing 以後（RTX 20/30/40 系列）專用的 NVOFA 硬體。消費級顯示卡約 5 ms，工作站 Ampere（A1000 等級）約 13 ms。硬體光流在遮擋邊緣產生的瑕疵型態跟 Generic 略有不同。</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>補幀倍率：</translation>
@@ -2752,59 +2698,6 @@ NVIDIA Optical Flow：使用 Turing 以後（RTX 20/30/40 系列）專用的 NVO
         <translation>3x</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY（內顯／舊顯示卡）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN（未偵測，重新啟動用戶端即可偵測）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>（尚未偵測）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU：</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   偵測 tier：</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain（最低 FRUC）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = 暫停 FRUC（GPU 跑不動，hold 5min 重試）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>邊緣 MV 閾值 (Edge MV threshold):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>Warp shader 的 motion vector 邊緣偵測閾值（L² diff 單位）。
-預設 8（= 2.83px L2 diff）。
-低值（4）：更多邊緣保護，抑制方塊 mosaic，但邊界可能偏糊。
-高值（12-16）：邊緣更銳利，但高對比 motion boundary 可能殘留 mosaic。
-建議先用預設值，若補幀邊緣有方塊感再降到 4-6。</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2250"/>
         <source>Use Default (%1 Mbps)</source>
         <translation>使用預設值 (%1 Mbps)</translation>
@@ -2817,18 +2710,8 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — 鎖死 D3D11VA，可搭配 NV-OF 補幀引擎</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>FRUC 自動分級 (Vulkan):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>Runtime 沿 4 階 (T-1..T2) 自動升降：</translation>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — 一律使用 D3D11VA</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2275"/>
@@ -3326,47 +3209,47 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — 以 Vulkan 解碼與繪製，內建補幀</translation>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — 用 Vulkan 解碼與顯示</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
         <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
 
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
         <translation>自動（推薦）：等同上游 Moonlight 的 hwaccel cascade，由 ffmpeg 挑第一個能 init 的硬解（Windows 通常 = D3D11VA）。沒有特殊需求就選這個。
 
-Direct3D 11：明確鎖死 D3D11VA，補幀引擎可選 Generic / NV-OF。跟「自動」目前行為相同，但保留為將來「禁止 helper 切到 Vulkan」的 hard-pin.</translation>
+Direct3D 11：明確鎖死 D3D11VA。跟「自動」目前行為相同，但保留為將來「禁止 helper 切到 Vulkan」的 hard-pin.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan：以 Vulkan 解碼與繪製，使用內建補幀引擎；主機協力補幀也在這裡執行。用這個渲染器開不了串流時，請改回「自動」。</translation>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan：用 Vulkan 解碼與顯示。用這個渲染器開不了串流時，請改回「自動」。</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>補幀（FRUC）</translation>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>補幀</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>在每兩張真實畫面之間插入一張補出來的畫面，讓實際輸出的幀率加倍。伺服器實際的幀率會減半（例如設定 120 FPS → 向伺服器要求 60 FPS → 輸出 120 FPS）。</translation>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>主機用原始畫面算出動態，隨影像送過來；這台裝置用它在真實畫面之間補上畫面，不必多傳畫面就比較順。任何顯示卡都能用。</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>會增加一點延遲（低延遲的引擎除外）。</translation>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>主機只送設定幀率的一半：設定 120 FPS 時主機送 60，畫面上是 120。主機做不到時，改收完整的幀率。</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow（硬體光流＋變形；NVIDIA RTX 20 以上）</translation>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>直接從最新的畫面往前推算，不等下一張，所以不增加延遲。動得快的畫面瑕疵會比較明顯。</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>主機協力・低延遲（外推；不額外增加延遲）</translation>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>較低延遲（瑕疵可能較多）</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
@@ -3572,21 +3455,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>自動偵測被封鎖的連線（建議）</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>品質 — 最佳畫質，GPU 負載較高</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>平衡 — 建議（預設）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>效能 — 最低延遲，適合內顯</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT 穿透（訊令中繼）</translation>
@@ -3605,15 +3473,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>強制透過中繼串流（用於測試 UDP 通道）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>品質：8 鄰域搜尋 + 子像素 + 適應性混合（內顯約 12 ms）
-平衡：8 鄰域搜尋 + 時域平滑（內顯約 8 ms）
-效能：4 鄰域搜尋 + 最少處理（內顯約 6 ms）</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2649"/>

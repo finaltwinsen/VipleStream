@@ -349,7 +349,7 @@ Flickable {
             ToolTip.delay: 1000
             ToolTip.timeout: 6000
             ToolTip.visible: hovered
-            ToolTip.text: qsTr("Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.")
+            ToolTip.text: qsTr("Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.")
         }
 
         // VR（Steam Frame PCVR）：從 GUI 啟動的 VR 串流是另一個行程，讀的是這裡存下來的值
@@ -529,7 +529,7 @@ Flickable {
                         ListElement { text: qsTr("Automatic (half rate while the network is unstable)"); half: false; synth: false; rateAuto: true }
                         ListElement { text: qsTr("Full (same as the headset refresh rate)"); half: false; synth: false; rateAuto: false }
                         ListElement { text: qsTr("Half (each frame shown twice)"); half: true; synth: false; rateAuto: false }
-                        ListElement { text: qsTr("Half with synthesized in-between frames"); half: true; synth: true; rateAuto: false }
+                        ListElement { text: qsTr("Half rate with frame interpolation"); half: true; synth: true; rateAuto: false }
                     }
                     Component.onCompleted: {
                         currentIndex = StreamingPreferences.vrHalfRate ? (StreamingPreferences.vrSynth ? 3 : 2)
@@ -544,7 +544,7 @@ Flickable {
                     ToolTip.delay: 1000
                     ToolTip.timeout: 8000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.")
+                    ToolTip.text: qsTr("Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.")
                 }
 
                 // §VR-DUALGPU（2026-12-10）：雙顯卡 VR 加速模式（自動／啟用／關閉）
@@ -1695,8 +1695,8 @@ Flickable {
                     }
                     Component.onCompleted: {
                         rendererSelectionModel.append({text: qsTr("Auto (recommended) — let the system pick the most stable hardware decoding path"), val: 2})
-                        rendererSelectionModel.append({text: qsTr("Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine"), val: 1})
-                        rendererSelectionModel.append({text: qsTr("Vulkan — Vulkan decoding and rendering with built-in frame interpolation"), val: 0})
+                        rendererSelectionModel.append({text: qsTr("Direct3D 11 — always use D3D11VA"), val: 1})
+                        rendererSelectionModel.append({text: qsTr("Vulkan — Vulkan decoding and rendering"), val: 0})
                         // Lookup currentIndex by val (enum value) — model
                         // order is no longer 1:1 with enum integer.
                         for (var i = 0; i < rendererSelectionModel.count; i++) {
@@ -1708,22 +1708,12 @@ Flickable {
                     }
                     onActivated: {
                         StreamingPreferences.rendererSelection = rendererSelectionModel.get(currentIndex).val
-                        // §REVIEW-1104：切換渲染器會影響 FRUC 的 host fps，autoAdjustBitrate 開啟時同步重算預設位元率
-                        if (StreamingPreferences.autoAdjustBitrate) {
-                            StreamingPreferences.bitrateKbps = StreamingPreferences.getDefaultBitrate(
-                                StreamingPreferences.width,
-                                StreamingPreferences.height,
-                                StreamingPreferences.fps,
-                                StreamingPreferences.enableYUV444,
-                                StreamingPreferences.enableFrameInterpolation)
-                            slider.value = StreamingPreferences.bitrateKbps
-                        }
                     }
 
                     ToolTip.delay: 1000
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Auto (recommended): same as upstream Moonlight's hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.\n\nDirect3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.") + "\n\n" + qsTr("Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.")
+                    ToolTip.text: qsTr("Auto (recommended): same as upstream Moonlight's hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.\n\nDirect3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.") + "\n\n" + qsTr("Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.")
                 }
 
                 // §F6 — Linux 視訊 frontend（畫面呈現端）。只在 Linux 顯示。
@@ -1772,27 +1762,18 @@ Flickable {
 
                 CheckBox {
                     id: frameInterpolationCheck
+                    // 頭盔上的平面串流畫在虛擬螢幕，那條路不補幀（開場就收完整幀率），所以補幀的選項在頭盔上都不顯示
+                    visible: !VrLauncher.available
                     width: parent.width
-                    text: qsTr("Frame interpolation (FRUC)")
+                    text: qsTr("Frame interpolation")
                     font.pointSize: 12
                     checked: StreamingPreferences.enableFrameInterpolation
-                    // VipleStream: 180 fps cap removed in v1.2.57.  No
-                    // hard upper limit any more — backend selection
-                    // (especially Generic) handles 240 fps + on the
-                    // benchmark machine.  Settings UI follows suit.
                     onCheckedChanged: {
                         console.log("[VIPLE-PREFS] FRUC checkbox onCheckedChanged:"
                             + " checked=" + checked
                             + " model=" + StreamingPreferences.enableFrameInterpolation)
-                        // VipleStream: FRUC on/off changes the host-side
-                        // encode fps (ON → fps/2) AND adds a source-
-                        // quality headroom multiplier to the default
-                        // bitrate (see streamingpreferences.cpp). If the
-                        // user hasn't manually pinned a bitrate (i.e.
-                        // autoAdjustBitrate is still on), re-derive the
-                        // default so the slider follows the FRUC state.
-                        // Otherwise respect their pinned value — matches
-                        // how YUV444 / resolution / fps toggles behave.
+                        // 開關補幀會改變主機送的幀率，預設碼率跟著變；使用者自己設過碼率（autoAdjustBitrate 關）就不動，
+                        // 跟 4:4:4、解析度、幀率的做法一樣
                         if (StreamingPreferences.enableFrameInterpolation != checked) {
                             console.log("[VIPLE-PREFS] FRUC model updated: "
                                 + StreamingPreferences.enableFrameInterpolation
@@ -1811,161 +1792,35 @@ Flickable {
                     }
 
                     ToolTip.delay: 1000
-                    ToolTip.timeout: 5000
+                    ToolTip.timeout: 10000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).") + "\n" + qsTr("This adds a little latency, except with the low-latency engine.")
+                    ToolTip.text: qsTr("The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.") + "\n\n" + qsTr("The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.")
                 }
 
-                // §J.3.e.2.i — Vulkan renderer 用內建 compute 補幀引擎，不
-                //吃 frucBackend 選擇 (還沒接 IFRUCBackend 抽象)；D3D11 才需要
-                // 選 backend.  顯示提示讓使用者知道 Vulkan 等同 Generic.
-                Label {
+                CheckBox {
+                    id: frucLowLatencyCheck
+                    visible: !VrLauncher.available && frameInterpolationCheck.checked
                     width: parent.width
-                    visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
-                             && Qt.platform.os === "windows"
-                             && StreamingPreferences.rendererSelection === StreamingPreferences.RS_VULKAN
-                    text: qsTr("The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.")
-                    font.pointSize: 10
-                    font.italic: true
-                    opacity: 0.75
-                    wrapMode: Text.Wrap
-                }
-
-                // v1.4.153 §R2-γ — Vulkan 補幀模式: 主動 / 被動.
-                // 主動 (default): server 推 UI/ratio fps + always-on dual present.
-                //                  低 server 負載, 需要 client GPU 夠強.
-                // 被動: server 推 UI fps 全速, client 看 recv% 動態升 ratio.
-                //       適合 server 跟不上時, 從 1x pass-through → 2x → 3x 階梯升.
-                Row {
-                    width: parent.width
-                    spacing: 8
-                    visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
-                             && StreamingPreferences.rendererSelection === StreamingPreferences.RS_VULKAN
-                    Label {
-                        text: qsTr("Interpolation mode:")
-                        font.pointSize: 12
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    RadioButton {
-                        id: frucActiveRadio
-                        text: qsTr("Active (recommended)")
-                        font.pointSize: 12
-                        checked: !StreamingPreferences.vkfrucPassiveMode
-                        onCheckedChanged: {
-                            if (checked && StreamingPreferences.vkfrucPassiveMode) {
-                                StreamingPreferences.vkfrucPassiveMode = false
-                                // §REVIEW-1104：切回主動補幀會改變 host fps，autoAdjustBitrate 開啟時同步重算預設位元率
-                                if (StreamingPreferences.autoAdjustBitrate) {
-                                    StreamingPreferences.bitrateKbps = StreamingPreferences.getDefaultBitrate(
-                                        StreamingPreferences.width,
-                                        StreamingPreferences.height,
-                                        StreamingPreferences.fps,
-                                        StreamingPreferences.enableYUV444,
-                                        StreamingPreferences.enableFrameInterpolation)
-                                    slider.value = StreamingPreferences.bitrateKbps
-                                }
-                            }
-                        }
-                        ToolTip.delay: 1000
-                        ToolTip.timeout: 5000
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.")
-                    }
-                    RadioButton {
-                        id: frucPassiveRadio
-                        text: qsTr("Passive")
-                        font.pointSize: 12
-                        checked: StreamingPreferences.vkfrucPassiveMode
-                        onCheckedChanged: {
-                            if (checked && !StreamingPreferences.vkfrucPassiveMode) {
-                                StreamingPreferences.vkfrucPassiveMode = true
-                                // §REVIEW-1104：切到被動補幀會改變 host fps，autoAdjustBitrate 開啟時同步重算預設位元率
-                                if (StreamingPreferences.autoAdjustBitrate) {
-                                    StreamingPreferences.bitrateKbps = StreamingPreferences.getDefaultBitrate(
-                                        StreamingPreferences.width,
-                                        StreamingPreferences.height,
-                                        StreamingPreferences.fps,
-                                        StreamingPreferences.enableYUV444,
-                                        StreamingPreferences.enableFrameInterpolation)
-                                    slider.value = StreamingPreferences.bitrateKbps
-                                }
-                            }
-                        }
-                        ToolTip.delay: 1000
-                        ToolTip.timeout: 5000
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, < 40% 3x. Good when the host cannot always keep up.")
-                    }
-                }
-
-                AutoResizingComboBox {
-                    id: frucBackendCombo
-                    width: parent.width
-                    // Vulkan renderer 的 compute 補幀內建,不需 frucBackend.
-                    // RS_AUTO 走標準 cascade（實際也是 D3D11VA on Windows），
-                    // 所以跟 RS_D3D11 一樣需要選 backend.
-                    // §FLAT-FRUC-SRV：Vulkan 渲染器時也顯示（選「server 協力」會讓這一場改走 Direct3D 11）
-                    visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
+                    text: qsTr("Lower latency (may show more artifacts)")
                     font.pointSize: 12
-                    textRole: "text"
-                    model: ListModel {
-                        id: frucBackendModel
-                    }
-                    Component.onCompleted: {
-                        // VipleStream v1.2.92: backend labels honestly
-                        // reflect the v1.2.86+ reality. Generic remains
-                        // the default & all-rounder. NvOF is good for
-                        // up to ~120 fps on consumer NVIDIA cards (slower
-                        // on workstation Ampere).
-                        // §NO-DML（2026-12-14）：DirectML（val 2）已移除，val 保留空號；
-                        // §NO-RIFE（2026-12-21）：NCNN-Vulkan RIFE（val 3）已移除，val 保留空號；
-                        // 清單順序不再等於 val，一律用 val 找 index（跟 rendererSelectionCombo 一樣）。
-                        frucBackendModel.append({text: qsTr("Generic Compute (fallback — used automatically when the host is too slow)"), val: 0})
-                        frucBackendModel.append({text: qsTr("NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)"), val: 1})
-                        // §FLAT-FRUC-SRV（2026-12-01）：向量由主機在編碼前算好、隨影像送來；這台只做位移＋混合（任何 GPU）。
-                        // §FLAT-FRUC-SRV-AUTO（2026-12-02）：新安裝的預設；主機不支援或量到自己太慢時自動退回 Generic。
-                        frucBackendModel.append({text: qsTr("Server-assisted (recommended — host computes motion; light on any GPU)"), val: 4})
-                        frucBackendModel.append({text: qsTr("Server-assisted, low latency (extrapolate; no added delay)"), val: 5})
-                        // §REVIEW-1111（第二輪）：存檔的值超出清單時選第一項，不要變成「什麼都沒選」
-                        var fb = StreamingPreferences.frucBackend
-                        currentIndex = 0
-                        for (var i = 0; i < frucBackendModel.count; i++) {
-                            if (frucBackendModel.get(i).val === fb) {
-                                currentIndex = i
-                                break
-                            }
-                        }
-                    }
-                    onActivated: {
-                        StreamingPreferences.frucBackend = frucBackendModel.get(currentIndex).val
-                        // §FRUC-SRV-3X：切到或離開主機協力可能影響被動／三倍與預設位元率，開著自動碼率時同步重算。
-                        if (StreamingPreferences.autoAdjustBitrate) {
-                            StreamingPreferences.bitrateKbps = StreamingPreferences.getDefaultBitrate(
-                                StreamingPreferences.width,
-                                StreamingPreferences.height,
-                                StreamingPreferences.fps,
-                                StreamingPreferences.enableYUV444,
-                                StreamingPreferences.enableFrameInterpolation)
-                            slider.value = StreamingPreferences.bitrateKbps
+                    checked: StreamingPreferences.frucBackend === StreamingPreferences.FB_SERVER_ASSIST_LL
+                    onCheckedChanged: {
+                        var backend = checked ? StreamingPreferences.FB_SERVER_ASSIST_LL : StreamingPreferences.FB_SERVER_ASSIST
+                        if (StreamingPreferences.frucBackend !== backend) {
+                            StreamingPreferences.frucBackend = backend
                         }
                     }
 
                     ToolTip.delay: 1000
-                    ToolTip.timeout: 5000
+                    ToolTip.timeout: 8000
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.") + "\n\n" + qsTr("Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.\n\nNVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.")
+                    ToolTip.text: qsTr("Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.")
                 }
 
-                // §FRUC-SRV-3X：Vulkan 渲染器（一般主動補幀或被動以外的模式）或主機協力（D3D11／Auto 也可以）時顯示；
-                // D3D11／Auto 的一般補幀維持兩倍，不顯示此選項。
                 Row {
                     width: parent.width
                     spacing: 8
-                    visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
-                             && ((StreamingPreferences.rendererSelection === StreamingPreferences.RS_VULKAN
-                                  && !StreamingPreferences.vkfrucPassiveMode)
-                                 || StreamingPreferences.frucBackend === StreamingPreferences.FB_SERVER_ASSIST
-                                 || StreamingPreferences.frucBackend === StreamingPreferences.FB_SERVER_ASSIST_LL)
+                    visible: !VrLauncher.available && frameInterpolationCheck.checked
                     Label {
                         text: qsTr("Interpolation ratio:")
                         font.pointSize: 12
@@ -2020,108 +1875,6 @@ Flickable {
                         ToolTip.text: qsTr("2x: the host streams at half the target frame rate and the client inserts 1 interpolated frame per real frame.\n3x: the host streams at 1/3 of the target frame rate and the client inserts 2 interpolated frames per real frame. If the target frame rate is below 90 FPS, it automatically falls back to 2x.")
                     }
                 }
-
-                AutoResizingComboBox {
-                    id: frucQualityCombo
-                    width: parent.width
-                    // Quality preset only applies to D3D11 + Generic
-                    // Compute backend (shader-based). NVIDIA Optical
-                    // Flow runs its own internal pipeline that doesn't
-                    // take a quality hint.
-                    // Vulkan renderer 走自己內建 compute，不吃 quality hint.
-                    // RS_AUTO 跟 RS_D3D11 一樣會吃 Generic backend，顯示 quality.
-                    visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
-                             && StreamingPreferences.rendererSelection !== StreamingPreferences.RS_VULKAN
-                             && frucBackendCombo.currentIndex >= 0 && frucBackendCombo.currentIndex < frucBackendModel.count
-                             && frucBackendModel.get(frucBackendCombo.currentIndex).val === 0
-                    font.pointSize: 12
-                    textRole: "text"
-                    model: ListModel {
-                        id: frucQualityModel
-                    }
-                    Component.onCompleted: {
-                        frucQualityModel.append({text: qsTr("Quality — Best visual quality, higher GPU load"), val: 0})
-                        frucQualityModel.append({text: qsTr("Balanced — Recommended (default)"), val: 1})
-                        frucQualityModel.append({text: qsTr("Performance — Lowest latency, suitable for iGPU"), val: 2})
-                        var fq = StreamingPreferences.frucQuality
-                        currentIndex = (fq >= 0 && fq < frucQualityModel.count) ? fq : 1
-                    }
-                    onActivated: {
-                        StreamingPreferences.frucQuality = frucQualityModel.get(currentIndex).val
-                    }
-                    ToolTip.delay: 1000
-                    ToolTip.timeout: 5000
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)\nBalanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)\nPerformance: 4-neighbor search + minimal processing (~6ms on iGPU)")
-                }
-
-                // §J.3.e.2.i.60 (v1.4.127) — Vulkan FRUC 子選項統一收進 autotier.
-                // §NO-RIFE（2026-12-21）：移除 RIFE 推論後只剩 T-1..T2 四個檔位，
-                // 依 runtime latency / NVOF fails 動態升降.
-                //
-                // 顯示 read-only 偵測結果.
-                Label {
-                    width: parent.width
-                    visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
-                             && StreamingPreferences.rendererSelection === StreamingPreferences.RS_VULKAN
-                    font.pointSize: 11
-                    wrapMode: Text.Wrap
-                    text: {
-                        var tier = StreamingPreferences.vkfrucDetectedTier
-                        var tierName = tier === StreamingPreferences.VGT_ENTRY       ? qsTr("ENTRY (integrated / older GPUs)") :
-                                       tier === StreamingPreferences.VGT_PERFORMANCE ? "PERFORMANCE (GTX 16xx, RX 5xxx)" :
-                                       tier === StreamingPreferences.VGT_BALANCED    ? "BALANCED (RTX 20/30, RX 6700+, Arc A7)" :
-                                       tier === StreamingPreferences.VGT_QUALITY     ? "QUALITY (RTX 40+, RX 7800+)" :
-                                                                                       qsTr("UNKNOWN (not detected; restart the client to detect)")
-                        var gpu = StreamingPreferences.vkfrucDetectedGpuName === ""
-                                  ? qsTr("(not detected yet)")
-                                  : StreamingPreferences.vkfrucDetectedGpuName
-                        return qsTr("FRUC auto tiering (Vulkan):") + "\n"
-                             + qsTr("   GPU: ")       + gpu      + "\n"
-                             + qsTr("   Detected tier: ") + tierName + "\n\n"
-                             + qsTr("At runtime it moves up and down 4 tiers (T-1..T2):") + "\n"
-                             + "  T2 = NVOF / block-match + ASYNC" + "\n"
-                             + "  T1 = chain_lv2 (no NVOF)" + "\n"
-                             + qsTr("  T0 = SYNC chain (minimum FRUC)") + "\n"
-                             + qsTr("  T-1 = FRUC paused (GPU too slow; retry after 5 min)")
-                    }
-                }
-
-                // §β.11.b — edge-aware MV 閾值 slider（Vulkan 補幀 warp shader 參數）。
-                Row {
-                    width: parent.width
-                    spacing: 8
-                    visible: frameInterpolationCheck.checked && StreamingPreferences.showAdvancedSettings  // §SETTINGS-ADV
-                             && StreamingPreferences.rendererSelection === StreamingPreferences.RS_VULKAN
-                    Label {
-                        text: qsTr("Edge MV threshold:")
-                        font.pointSize: 11
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    SpinBox {
-                        id: edgeMvThresholdSpinBox
-                        from: 2; to: 20
-                        value: Math.round(StreamingPreferences.vkfrucEdgeMvThreshold)
-                        font.pointSize: 11
-                        onValueChanged: {
-                            if (Math.abs(StreamingPreferences.vkfrucEdgeMvThreshold - value) > 0.01)
-                                StreamingPreferences.vkfrucEdgeMvThreshold = value
-                        }
-                        ToolTip.delay: 1000
-                        ToolTip.timeout: 7000
-                        ToolTip.visible: hovered
-                        ToolTip.text: qsTr("Edge-detection threshold for motion vectors in the warp shader (in L² diff units).\n"
-                            + "Default 8 (= 2.83 px L2 diff).\n"
-                            + "Lower (4): more edge protection and less blocky mosaic, but edges may look softer.\n"
-                            + "Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.\n"
-                            + "Start with the default; if interpolated edges look blocky, lower it to 4-6.")
-                    }
-                }
-
-                // VipleStream v1.2.92: 180 fps cap warning removed
-                // along with the cap itself.  Generic FRUC happily
-                // does 240 fps on the benchmark machine; the old red
-                // ⚠ label was a leftover from the v1.2.56-era cap.
 
                 // §PYROWAVE-HINT（2026-11-18）：編碼格式放在碼率上面——它決定碼率要多少才夠，放在後面的群組裡沒有人會注意到
                 Label {
