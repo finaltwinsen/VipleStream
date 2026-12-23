@@ -55,9 +55,10 @@ failed=0
 for t in test_rate_control test_rate_sim test_input test_input_queue test_control_queue test_http_rules test_auth test_admission test_host_client test_pairing test_audio_convert; do
   "$OUTDIR/$t" "$OUTDIR" || failed=1
 done
-# 前端的規則（鎖住滑鼠、WebRTC 的畫面交給 worker、從背景回來）。有 node 才跑
+# 前端的規則（鎖住滑鼠、WebRTC 的畫面交給 worker、從背景回來、輸入的開關、解碼失敗、補幀停用、文字分段、聲音格式）。有 node 才跑
 if command -v node > /dev/null; then
   node "$HERE/test_pointer_policy.mjs" || failed=1
   node "$HERE/test_rtc_worker.mjs" || failed=1
+  node "$HERE/test_browser_logic.mjs" "$OUTDIR" || failed=1
 fi
 exit $failed

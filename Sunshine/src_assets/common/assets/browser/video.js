@@ -4,6 +4,7 @@
 import { Blender } from './blend.js';
 import { takeMotion } from './motion.js';
 import { parseMotion, parseVideo } from './protocol.js';
+import { VectorWatch } from './recovery.js';
 
 const MAX_QUEUE = 3;
 // TCP 停一下再一次吐出十幾張是常態，硬體幾十毫秒就消化得完；
@@ -24,6 +25,7 @@ const MANY_EMPTY = 12; // 每 300 格有這麼多格沒有新畫面，就多留�
 const CALM_WINDOWS = 6;
 // 補幀：前幾張先量這張顯示卡要多久，太慢就不補。兩張影像之間有 33 ms，做一次；量的時候每一步都等它畫完，比平常慢
 const TRIALS = 15;
+const RTP_TIME_TRIES = 3; // 連續幾張 WebRTC 的畫面沒有 RTP 時間才算這個瀏覽器不給
 const BLEND_MAX_MS = 15; // 30 張補成 60 時；張數更多時照比例收緊
 
 // 解碼器出錯時依序換：硬體 → 瀏覽器自選 → 軟體
@@ -31,13 +33,14 @@ const ACCEL = ['prefer-hardware', 'no-preference', 'prefer-software'];
 
 export class VideoPipe {
   /** @param {{requestKey: () => void, onFirst: (via: string) => void, onSize: (w: number, h: number) => void, onCanvasLost: () => void,
-   *           onFatal: (codec: string) => void, onEvent: (e: string) => void}} cb */
+   *           onBlendOff: (why: 'gl' | 'slow' | 'data') => void, onNoRtpTime: () => void, onFatal: (codec: string) => void, onEvent: (e: string) => void}} cb */
   constructor(cb) {
     this.cb = cb;
     this.canvas = null;
     this.ctx = null;
     this.ready = []; // {f, m, n, mid}：mid＝補出來的中間那張，排在同一張 f 的前面
     this.blender = null;
+    this.vectors = new VectorWatch();
     this.motions = new Map(); // 時間戳記 → 向量
     this.used = null; // 最近用掉的那一份；WebRTC 時每份會來兩次
     this.pushed = null; // 顯示卡裡最新的那一張
@@ -89,6 +92,7 @@ export class VideoPipe {
     this.blender?.dispose();
     this.blender = this.ctx = this.pushed = null;
     this.lostTold = false;
+    this.vectors = new VectorWatch();
     this.motions.clear();
     this.used = null;
     this.trials = [];
@@ -97,7 +101,10 @@ export class VideoPipe {
     if (blend) {
       this.blender = Blender.on(canvas);
       this.cb.onEvent(this.blender ? 'blend on' : 'blend off no-webgl2');
-      if (this.blender) return;
+      // §REVIEW-1223 R4 M5、L1：主機只送一半的張數，補不出來就要改回全部。著色器建不起來時這張畫布也已經不能再用 2D 畫，
+      // 留著會整場全黑；頁面會換一張新的重新連線
+      if (!this.blender) this.cb.onBlendOff('gl');
+      return;
     }
     // desynchronized 省掉一次合成器排隊；alpha 關掉才能走不透明的快速路徑
     this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
@@ -309,6 +316,7 @@ export class VideoPipe {
       } else {
         this.accel = 0;
         this.accelOk = null;
+        this.first = false; // 之後又解得出來的話要再通知一次，介面才會收起提示
         this.cb.onFatal(this.config.codec);
       }
     }
@@ -386,12 +394,21 @@ export class VideoPipe {
     const gen = ++this.generation;
     this.reader?.cancel().catch(() => {});
     const reader = (this.reader = stream.getReader());
+    let untimed = 0;
     try {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
         if (gen !== this.generation) {
           value.close();
+          break;
+        }
+        // §REVIEW-1223 R4 M5：Chrome 146 以前畫面不帶 RTP 時間，向量全部對不回去。還沒切過來就知道，畫面不會中斷
+        if (this.blender && untimed < RTP_TIME_TRIES && this.source !== 'rtc' && value.metadata?.().rtpTimestamp === undefined) {
+          value.close();
+          if (++untimed < RTP_TIME_TRIES) continue;
+          this.cb.onNoRtpTime();
+          reader.cancel().catch(() => {});
           break;
         }
         if (this.source !== 'rtc') {
@@ -426,6 +443,10 @@ export class VideoPipe {
       else if (m.reset || m.unsure || m.off) this.count.unsure++;
       else if (!m.field) this.count.still++;
       else this.ready.push({ f: frame, m, mid: true });
+      if (this.vectors.feed(m)) {
+        this.cb.onEvent('blend off no-vectors');
+        this.cb.onBlendOff('data');
+      }
     }
     this.ready.push({ f: frame, m, mid: false });
     while (this.ready.length > this.depth + (this.blender ? SPARE * 2 : SPARE)) this.#skip();
@@ -597,5 +618,6 @@ export class VideoPipe {
     const slow = ms > Math.min(BLEND_MAX_MS, 600 / this.config.fps);
     if (slow) b.between = () => false;
     this.cb.onEvent(`blend ${slow ? 'off too-slow' : 'ok'} ${ms.toFixed(1)} ms upload ${up.toFixed(1)} ms ${b.w}x${b.h}`);
+    if (slow) this.cb.onBlendOff('slow'); // §REVIEW-1223 R4 M5：不說的話整場停在一半的張數
   }
 }

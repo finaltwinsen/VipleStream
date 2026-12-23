@@ -1,0 +1,447 @@
+// 前端不靠畫面就能測的規則：輸入的開關、手把、解碼失敗怎麼退、補幀停用、文字分段、換路時的順序、ADPCM。瀏覽器的東西全部用假的：
+//   node test_browser_logic.mjs [test_audio_convert 產生檔案的資料夾]
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+
+// ── 假的瀏覽器 ──
+let now = 1000;
+const timers = [];
+let timerId = 0;
+const addTimer = (f, ms, every) => {
+  timers.push({ id: ++timerId, at: now + (ms || 0), f, every });
+  return timerId;
+};
+globalThis.setTimeout = (f, ms) => addTimer(f, ms, 0);
+globalThis.setInterval = (f, ms) => addTimer(f, ms, ms);
+globalThis.clearTimeout = globalThis.clearInterval = (id) => {
+  const i = timers.findIndex((t) => t.id === id);
+  if (i >= 0) timers.splice(i, 1);
+};
+globalThis.requestAnimationFrame = () => 1;
+globalThis.cancelAnimationFrame = () => {};
+const define = (k, value) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+define('performance', { now: () => now });
+const settle = async () => {
+  for (let i = 0; i < 40; i++) await Promise.resolve();
+};
+const pass = async (ms) => {
+  const end = now + ms;
+  for (;;) {
+    timers.sort((a, b) => a.at - b.at);
+    if (!timers.length || timers[0].at > end) break;
+    const t = timers.shift();
+    now = Math.max(now, t.at);
+    if (t.every) timers.push({ ...t, at: now + t.every });
+    t.f();
+    await settle();
+  }
+  now = end;
+};
+const target = (more = {}) => {
+  const on = new Map();
+  return Object.assign({
+    addEventListener: (n, f) => on.set(n, [...(on.get(n) || []), f]),
+    fire: (n, e = {}) => (on.get(n) || []).forEach((f) => f({ preventDefault() {}, ...e })),
+  }, more);
+};
+globalThis.self = globalThis;
+globalThis.location = new URL('https://host.example/');
+globalThis.localStorage = {
+  m: new Map(),
+  getItem(k) { return this.m.get(k) ?? null; },
+  setItem(k, v) { this.m.set(k, v); },
+  removeItem(k) { this.m.delete(k); },
+};
+globalThis.window = target();
+globalThis.document = target({ hidden: false, pointerLockElement: null, hasFocus: () => true });
+globalThis.matchMedia = () => ({ matches: true });
+let pads = [];
+define('navigator', { userAgent: 'Chrome/140', getGamepads: () => pads });
+Object.assign(globalThis, { innerWidth: 1280, innerHeight: 720, outerWidth: 1280, outerHeight: 800, devicePixelRatio: 1, screen: { width: 1280, height: 720 } });
+
+const dir = process.env.BROWSER_DIR || '../../../src_assets/common/assets/browser'; // 拿舊版來跑時改這裡
+const load = (f) => import(`${dir}/${f}`);
+const { SurfaceInput } = await load('input.js');
+const { Gamepads } = await load('gamepad.js');
+const { Session } = await load('session.js');
+const { settings } = await load('settings.js');
+
+let done = 0;
+const test = async (name, f) => {
+  timers.length = 0;
+  await f();
+  done++;
+  console.log('ok   ' + name);
+};
+const kinds = (list) => list.map((b) => new Uint8Array(b)[0]);
+
+// ── 換路時的順序（L3） ──
+function session() {
+  const events = [];
+  const on = new Proxy({}, { get: (_, k) => (...a) => events.push([k, ...a]) });
+  const canvas = { transferControlToOffscreen: () => ({}), cloneNode: () => canvas, replaceWith() {} };
+  const s = new Session(canvas, on);
+  const sent = []; // 照閘道看到的先後：[走哪條, 第一個位元組或文字]
+  s.worker = {
+    postMessage: (m) => {
+      if (m.k === 'in') sent.push(['ws', new Uint8Array(m.b)[0]]);
+      if (m.k === 'json') sent.push(['ws', m.m.t === 'text' ? m.m.s : m.m.t]);
+      if (['restart', 'halt'].includes(m.k)) sent.push([m.k, m.start]);
+      if (m.k === 'json' && m.m.t === 'ping') s.ping = m.m.id;
+    },
+    terminate() {},
+  };
+  s.connect = () => {
+    s.rtc.pc = { connectionState: 'connected', close() {} };
+    s.rtc.input = { readyState: 'open', send: (b) => sent.push(['dc', new Uint8Array(b)[0]]) };
+  };
+  s.pong = () => s.worker && s.fromWorker({ k: 'msg', m: { t: 'pong', id: s.ping } });
+  return { s, sent, events };
+}
+const one = (n) => new Uint8Array([n]).buffer;
+
+await test('輸入改走直連時，要等前面走 WebSocket 的都處理完', async () => {
+  const { s, sent } = session();
+  s.input(one(1), false); // 按下，走 WebSocket
+  s.connect();
+  s.input(one(2), false); // 放開
+  assert.deepEqual(sent.map((x) => x.join()), ['ws,1', 'ws,ping'], '放開不可以搶先從直連送出去');
+  s.input(one(3), false);
+  await pass(1600); // 沒有 pong 也不會永遠扣著
+  assert.deepEqual(sent.slice(2).map((x) => x.join()), ['dc,2', 'dc,3']);
+  s.input(one(4), false);
+  assert.deepEqual(sent.at(-1), ['dc', 4]); // 換過之後不必再等
+  s.text('a'); // 走 WebSocket，不可以追過剛才那一下
+  s.input(one(5), false);
+  assert.deepEqual(sent.slice(-2).map((x) => x.join()), ['dc,4', 'ws,ping']);
+  s.pong?.();
+  await pass(1600);
+  await pass(1600);
+  assert.deepEqual(sent.filter((x) => x[1] !== 'ping').slice(-2).map((x) => x.join()), ['ws,a', 'dc,5']);
+});
+
+// 以下都是這次加的模組，舊版沒有
+if (process.env.BROWSER_DIR) process.exit(0);
+
+const { InputGate } = await load('gate.js');
+const { DecodeRecovery, SMALL_AREA, VectorWatch } = await load('recovery.js');
+const { MAX_CHARS, MAX_LINES, splitText } = await load('typing.js');
+const { decodeAdpcm } = await load('adpcm.js');
+const { AudioPipe } = await load('audio-pipe.js');
+const { PAD, packReleaseAll } = await load('protocol.js');
+const { allowBlend, blendBlocked, blockBlend } = await load('settings.js');
+const { VideoPipe } = await load('video.js');
+const RELEASE = kinds([packReleaseAll()])[0];
+
+// ── 輸入的開關（M1） ──
+function surface() {
+  const sent = [];
+  const el = target({ setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) });
+  globalThis.window = target();
+  globalThis.document = target({ hidden: false, pointerLockElement: null, hasFocus: () => true });
+  let input = null;
+  const gate = new InputGate({ send: (b) => sent.push(b), release: () => input.releaseAll() });
+  input = new SurfaceInput(el, {
+    send: (b, mv) => gate.send(b, mv), video: () => ({ w: 100, h: 100, fill: false }), mode: () => 'direct', blocked: () => false,
+  });
+  return { sent, el, gate, input };
+}
+const press = (el, type, buttons, more = {}) => el.fire(type, { pointerType: 'mouse', button: 0, buttons, clientX: 5, clientY: 5, pointerId: 1, ...more });
+
+await test('線路停住時先放開，恢復後再放開一次才收新的，不補按', () => {
+  const { sent, el, gate } = surface();
+  gate.set(true);
+  assert.deepEqual(kinds(sent), [RELEASE]);
+  window.fire('keydown', { code: 'KeyW' });
+  press(el, 'pointerdown', 1);
+  sent.length = 0;
+  gate.set(false);
+  assert.deepEqual(kinds(sent), [RELEASE], '停送之前要先放開');
+  gate.set(false);
+  window.fire('keyup', { code: 'KeyW' });
+  press(el, 'pointerup', 0);
+  window.fire('keydown', { code: 'KeyA' });
+  assert.equal(sent.length, 1); // 關著的時候什麼都不送
+  gate.set(true);
+  assert.deepEqual(kinds(sent), [RELEASE, RELEASE]);
+  window.fire('keydown', { code: 'KeyA', repeat: true }); // 一直按著的
+  assert.equal(sent.length, 2);
+  window.fire('keyup', { code: 'KeyA' });
+  assert.equal(sent.length, 2);
+  window.fire('keydown', { code: 'KeyA' });
+  assert.equal(sent.length, 3);
+  gate.set(true); // 已經開著就不動
+  assert.equal(sent.length, 3);
+});
+
+await test('切到背景與回來都放開；用點擊回到視窗的那一下不切掉', () => {
+  const { sent, el, gate } = surface();
+  gate.set(true);
+  sent.length = 0;
+  document.hidden = true;
+  document.fire('visibilitychange');
+  document.hidden = false;
+  document.fire('visibilitychange');
+  assert.deepEqual(kinds(sent), [RELEASE, RELEASE]);
+  window.fire('focus');
+  assert.equal(sent.length, 3);
+  press(el, 'pointerdown', 1);
+  const n = sent.length;
+  window.fire('focus');
+  assert.equal(sent.length, n);
+});
+
+await test('手把：恢復時還按著的不算，放開再按才送，搖桿照送', () => {
+  const button = (on) => ({ pressed: on, value: on ? 1 : 0 });
+  const pad = { index: 0, id: 'xbox', mapping: 'standard', connected: true, axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => button(false)) };
+  pads = [pad];
+  const sent = [];
+  const g = new Gamepads({ send: (b) => sent.push(new DataView(b)), swap: () => false });
+  const last = () => sent.at(-1);
+  const clear = () => sent.length = 0;
+  pad.buttons[0] = pad.buttons[7] = button(true);
+  g.poll();
+  const pressed = new Uint8Array(last().buffer).join();
+  g.rest();
+  g.resync();
+  clear();
+  pad.axes = [1, 0, 0, 0];
+  g.poll();
+  const muted = new Uint8Array(last().buffer);
+  pad.buttons[0] = pad.buttons[7] = button(false);
+  clear();
+  g.poll();
+  assert.equal(sent.length, 0, '主機本來就認為是放開的');
+  assert.notEqual(muted.join(), pressed);
+  pad.axes = [0, 0, 0, 0];
+  pad.buttons[0] = pad.buttons[7] = button(true);
+  g.poll();
+  assert.equal(new Uint8Array(last().buffer).join(), pressed);
+  // 只放開其中一顆
+  g.rest();
+  g.resync();
+  g.poll();
+  clear();
+  pad.buttons[0] = button(false);
+  g.poll();
+  pad.buttons[0] = button(true);
+  g.poll();
+  const again = new Uint8Array(last().buffer).join();
+  assert.notEqual(again, pressed); // 板機還沒放開過
+  pad.buttons[7] = button(false);
+  g.poll();
+  pad.buttons[7] = button(true);
+  g.poll();
+  assert.equal(new Uint8Array(last().buffer).join(), pressed);
+  assert.ok(PAD.A);
+});
+
+// ── 解碼失敗（M4） ──
+await test('換格式、降解析度、等一下，最後一定停', () => {
+  const r = new DecodeRecovery();
+  assert.equal(r.next(true, 1920 * 1080, 0), 'codec');
+  assert.equal(r.next(false, 1920 * 1080, 1), 'small');
+  assert.equal(r.next(true, SMALL_AREA, 2), 'codec');
+  assert.equal(r.next(false, SMALL_AREA, 3), 'wait');
+  let steps = 0;
+  while (r.next(true, SMALL_AREA, 4) !== 'stop') assert.ok(++steps < 20);
+  assert.equal(r.next(true, SMALL_AREA, 400000), 'codec'); // 很久以前的不算
+  assert.equal(new DecodeRecovery().next(false, SMALL_AREA, 0), 'wait');
+});
+
+const video = (codec, w = 1280, h = 720) => ({ k: 'msg', m: { t: 'video', codec, w, h, fps: 60 } });
+globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^(avc|hev)/.test(c.codec) }) };
+settings.res = '1080';
+
+await test('場次：每一種都失敗後停下來，重試會從頭再來', async () => {
+  const { s, sent, events } = session();
+  s.caps = { track: false };
+  s.mode = Promise.resolve('0');
+  s.size = { w: 1920, h: 1080 };
+  const step = async (codec, w, h) => {
+    s.fromWorker({ k: 'link', state: 'open', attempt: 0 });
+    s.fromWorker(video(codec, w, h));
+    s.fromWorker({ k: 'fatal', codec });
+    await settle();
+    return sent.filter((x) => x[0] === 'restart').at(-1)?.[1];
+  };
+  let start = await step('avc1.64002A', 1920, 1080);
+  assert.deepEqual(start.codecs, ['hevc']);
+  s.fromWorker({ k: 'fatal', codec: 'avc1.64002A' }); // 重新連線之前說的，不可以再算一次
+  await settle();
+  start = await step('hev1.1.6.L123.B0', 1920, 1080);
+  assert.deepEqual([start.w, start.h, start.codecs.join()], [1280, 720, 'h264,hevc']);
+  start = await step('avc1.64002A');
+  assert.deepEqual(start.codecs, ['hevc']);
+  await step('hev1.1.6.L123.B0');
+  assert.equal(events.filter((e) => e[0] === 'giveUp').length, 0);
+  await pass(13000);
+  assert.equal(events.filter((e) => e[0] === 'giveUp').length, 1);
+  assert.equal(sent.at(-1)[0], 'halt');
+  const names = events.map((e) => e[0]);
+  assert.deepEqual(names.filter((n) => ['fatal', 'smaller', 'giveUp'].includes(n)), ['fatal', 'smaller', 'fatal', 'giveUp']);
+  await s.again();
+  start = sent.filter((x) => x[0] === 'restart').at(-1)[1];
+  assert.deepEqual([start.w, start.codecs.join()], [1920, 'h264,hevc']);
+});
+
+await test('說開始送了卻沒有畫面：等夠久就停，在背景不算', async () => {
+  const { s, events } = session();
+  const gave = () => events.some((e) => e[0] === 'giveUp');
+  s.fromWorker({ k: 'msg', m: { t: 'stage', s: 'streaming' } });
+  document.hidden = true;
+  await pass(70000);
+  assert.equal(gave(), false);
+  document.hidden = false;
+  await pass(31000);
+  assert.equal(gave(), true);
+  const b = session();
+  b.s.fromWorker({ k: 'msg', m: { t: 'stage', s: 'streaming' } });
+  b.s.fromWorker({ k: 'first' });
+  await pass(70000);
+  assert.equal(b.events.some((e) => e[0] === 'giveUp'), false);
+});
+
+// ── 補幀停用（M5、L1） ──
+await test('補不出來就要求完整的張數，並記住這台裝置', async () => {
+  settings.blend = true;
+  const { s, sent, events } = session();
+  s.mode = Promise.resolve('0');
+  s.motion = true;
+  s.info.video = { w: 1920, h: 1080, fps: 30 };
+  s.fromWorker({ k: 'blendOff', why: 'slow' });
+  s.fromWorker({ k: 'blendOff', why: 'slow' });
+  await settle();
+  const restarts = sent.filter((x) => x[0] === 'restart');
+  assert.equal(restarts.length, 1);
+  assert.deepEqual([restarts[0][1].motion, restarts[0][1].fps], [false, 60]);
+  assert.deepEqual(events.filter((e) => e[0] === 'blendOff'), [['blendOff', 'slow']]);
+  assert.equal(s.info.blendOff, 'slow');
+  assert.equal(blendBlocked(1920 * 1080, 30), 'slow');
+  assert.equal(blendBlocked(1280 * 720, 30), ''); // 小一點的還可以試
+  allowBlend();
+  assert.equal(blendBlocked(1920 * 1080, 30), '');
+  blockBlend('gl');
+  assert.equal(blendBlocked(1280 * 720, 30), 'gl');
+  allowBlend();
+  settings.blend = false;
+});
+
+await test('主機一直沒有給向量才算，斷斷續續的不算', () => {
+  const w = new VectorWatch();
+  let told = 0;
+  for (let i = 0; i < 500; i++) told += w.feed(i % 80 ? null : { off: false });
+  assert.equal(told, 0);
+  for (let i = 0; i < 500; i++) told += w.feed(i % 2 ? null : { off: true });
+  assert.equal(told, 1);
+});
+
+await test('不能用 WebGL 2 時會說出來', () => {
+  const said = [];
+  const v = new VideoPipe({ onEvent() {}, onBlendOff: (w) => said.push(w) });
+  v.attach({ addEventListener() {}, getContext: (k) => (k === '2d' ? {} : null) }, true);
+  assert.deepEqual(said, ['gl']);
+  v.dispose();
+});
+
+await test('WebRTC 的畫面沒有 RTP 時間：不切過去', async () => {
+  let told = 0;
+  const v = new VideoPipe({ onEvent() {}, onNoRtpTime: () => told++ });
+  v.blender = { dispose() {} };
+  let closed = 0;
+  const reader = { read: async () => ({ value: { metadata: () => ({}), close: () => closed++ } }), cancel: async () => {} };
+  await v.readable({ getReader: () => reader });
+  assert.deepEqual([told, closed, v.source], [1, 3, 'ws']);
+  v.dispose();
+});
+
+// ── 文字（M7） ──
+await test('文字分段：順序、長度、換行、不切開字元', () => {
+  assert.deepEqual(splitText('a\r\nb\rc'), ['a\nb\nc']);
+  assert.deepEqual(splitText('x\ud800y'), ['x\ufffdy']);
+  assert.deepEqual(splitText(''), []);
+  const face = '\u{1F600}'.repeat(2500);
+  const parts = splitText(face);
+  assert.equal(parts.join(''), face);
+  assert.ok(parts.every((p) => [...p].length <= 1000 && !/^[\udc00-\udfff]/.test(p)));
+  const lines = 'ab\n'.repeat(MAX_LINES);
+  assert.equal(splitText(lines).join(''), lines);
+  assert.ok(splitText(lines).every((p) => p.split('\n').length <= 21));
+  assert.equal(splitText(lines + '\n'), null);
+  assert.ok(splitText('a'.repeat(MAX_CHARS)));
+  assert.equal(splitText('a'.repeat(MAX_CHARS + 1)), null);
+});
+
+await test('長文字一段一段送，按鍵排在最後，斷線就不送了', async () => {
+  const { s, sent } = session();
+  const text = 'x'.repeat(2500);
+  assert.equal(s.type(text), true);
+  s.input(one(9), false);
+  assert.deepEqual(sent.map((x) => String(x[1]).length), [999, 4]); // 第一段與 ping
+  for (let i = 0; i < 5; i++) {
+    s.pong();
+    await pass(300);
+  }
+  assert.equal(sent.filter((x) => /^x/.test(x[1])).map((x) => x[1]).join(''), text);
+  assert.deepEqual(sent.at(-1), ['ws', 9]);
+  assert.equal(s.type('y'.repeat(MAX_CHARS + 1)), false);
+  sent.length = 0;
+  s.type(text);
+  s.fromWorker({ k: 'link', state: 'waiting', attempt: 1 });
+  await pass(5000);
+  assert.equal(sent.filter((x) => /^x/.test(x[1])).length, 1);
+});
+
+// ── 聲音（M2） ──
+await test('沒有 AudioDecoder：要求換格式，收到的能直接放，掉包補空檔', async () => {
+  let asked = 0;
+  let silent = 0;
+  const out = [];
+  delete globalThis.AudioDecoder;
+  const p = new AudioPipe(() => {}, () => asked++, () => silent++);
+  assert.equal(p.plain, true);
+  p.setPort({ postMessage: (m) => out.push(m), close() {} });
+  p.setEnabled(true);
+  out.length = 0;
+  const packet = (type, seq, size) => {
+    const b = new Uint8Array(8 + size);
+    b[0] = type;
+    new DataView(b.buffer).setUint16(2, seq, true);
+    return b.buffer;
+  };
+  p.packet(packet(4, 1, 488));
+  p.packet(packet(4, 3, 488));
+  p.packet(packet(4, 2, 488)); // 晚到的不要
+  assert.deepEqual(out.map((m) => m.gap ?? m.l.length), [480, 480, 480]);
+  assert.equal(p.lost, 1);
+  for (let i = 0; i < 1200; i++) p.packet(packet(2, i, 50));
+  assert.equal(silent, 1); // 閘道不會轉：只說一次
+  // 有 AudioDecoder 但不收 Opus
+  globalThis.AudioDecoder = class { static isConfigSupported = async () => ({ supported: false }); };
+  const q = new AudioPipe(() => {}, () => asked++, () => {});
+  assert.equal(q.plain, false);
+  await q.probe();
+  assert.deepEqual([q.plain, asked], [true, 1]);
+  delete globalThis.AudioDecoder;
+});
+
+const vectors = process.argv[2];
+if (vectors) {
+  await test('ADPCM 解出來跟閘道算的完全一樣', () => {
+    const packets = fs.readFileSync(path.join(vectors, 'adpcm_packets.bin'));
+    const answers = fs.readFileSync(path.join(vectors, 'adpcm_answers.bin'));
+    assert.equal(packets.length, 60 * 488);
+    for (let f = 0; f < 60; f++) {
+      const { l, r } = decodeAdpcm(new Uint8Array(packets.subarray(f * 488, (f + 1) * 488)));
+      for (let i = 0; i < 480; i++) {
+        const at = (f * 480 + i) * 4;
+        if (l[i] * 32768 !== answers.readInt16LE(at) || r[i] * 32768 !== answers.readInt16LE(at + 2)) assert.fail(`packet ${f} sample ${i}`);
+      }
+    }
+    assert.equal(decodeAdpcm(new Uint8Array(8)), null);
+  });
+}
+
+console.log(`browser logic: ${done} tests passed`);
+process.exit(0);

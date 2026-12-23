@@ -2,7 +2,7 @@
 
 import { t } from './i18n.js';
 import { languageButton } from './lang-picker.js';
-import { KBPS_MAX, KBPS_MIN, fpsChoices, save, settings } from './settings.js';
+import { KBPS_MAX, KBPS_MIN, allowBlend, fpsChoices, save, settings } from './settings.js';
 import { dialog, h, icon, segmented, toggle } from './ui.js';
 
 const RECONNECT = ['res', 'fps', 'kbps', 'auto', 'saver', 'blend'];
@@ -54,6 +54,7 @@ export async function openSettings(o) {
 
   const row = (label, ctl, extra) => h('div.row', null, h('div.label', null, h('b', null, label), extra), ctl);
   let relang = false;
+  let reblend = false;
   const body = h('div.form', null,
     h('div.col', null,
       row(t('sRes'), segmented([
@@ -61,7 +62,14 @@ export async function openSettings(o) {
         { value: 'screen', label: t('sScreen') },
       ], draft.res, set('res'), t('sRes'))),
       row(t('sFps'), segmented(fpsChoices().map((value) => ({ value, label: String(value) })), draft.fps, set('fps'), t('sFps'))),
-      toggle(t('sBlend'), t('sBlendHint'), draft.blend, set('blend')),
+      toggle(t('sBlend'), t('sBlendHint'), draft.blend, (v) => {
+        // 之前因為補不動而停用的，重新打開就是要再試一次；值沒有變也要重新連線
+        if (v) {
+          allowBlend();
+          reblend = true;
+        }
+        set('blend')(v);
+      }),
       toggle(t('sAuto'), t('sAutoHint'), draft.auto, onAuto),
       rateRow,
       warn,
@@ -85,5 +93,5 @@ export async function openSettings(o) {
   if (relang) o.onLang?.();
   if (!o.streaming || r !== 'apply') return false;
   save(draft);
-  return RECONNECT.some((k) => draft[k] !== before[k]);
+  return (reblend && draft.blend) || RECONNECT.some((k) => draft[k] !== before[k]);
 }

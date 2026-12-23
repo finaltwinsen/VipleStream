@@ -62,6 +62,37 @@ export const autoLimit = (w, h, fps) => Math.round(Math.min(20000, Math.max(6000
 /** 直連時的上限。家裡的網路撐得住，快速轉鏡頭時看得出差別；撐不住時閘道會自己降 */
 export const directLimit = (w, h, fps) => Math.round(Math.min(KBPS_MAX, Math.max(15000, (w * h * Math.max(60, fps) * 0.25) / 1000)));
 
+const BLEND = 'viple.blend';
+
+/** 這台裝置補幀補不動，記幾天就好：瀏覽器更新或換了顯示卡之後要能再試 */
+export function blockBlend(why, { w, h, fps } = {}) {
+  try {
+    // 瀏覽器不給 WebGL 時跟大小無關；太慢的話，之後選小一點或慢一點仍然可以試
+    localStorage.setItem(BLEND, JSON.stringify({ why, area: why === 'slow' ? w * h : 0, fps: why === 'slow' ? fps : 0, at: Date.now() }));
+  } catch {
+    // 存不了就每次開始時再量一次
+  }
+}
+
+/** 使用者重新打開補幀：再試一次 */
+export function allowBlend() {
+  try {
+    localStorage.removeItem(BLEND);
+  } catch {
+    // 同上
+  }
+}
+
+/** 傳回停用的原因；空的＝可以補 */
+export function blendBlocked(area, fps) {
+  try {
+    const r = JSON.parse(localStorage.getItem(BLEND));
+    return r && ['gl', 'slow'].includes(r.why) && Date.now() - r.at < RATE_DAYS * 864e5 && area >= r.area && fps >= r.fps ? r.why : '';
+  } catch {
+    return '';
+  }
+}
+
 let hz = 60;
 /** 量這個螢幕每秒更新幾次。背景分頁量不到，就當作 60 */
 export function measureHz() {

@@ -4,8 +4,11 @@ import { AudioOut } from './audio.js';
 import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
+import { DecodeRecovery, SMALL_AREA } from './recovery.js';
 import { Rtc, rtcMode } from './rtc.js';
-import { HD_AREA, autoLimit, directLimit, fitSize, lastRate, rememberRate, settings, streamSize, visits } from './settings.js';
+import {
+  HD_AREA, autoLimit, blendBlocked, blockBlend, directLimit, fitSize, lastRate, rememberRate, settings, streamSize, visits,
+} from './settings.js';
 import { Trace } from './trace.js';
 import { splitText, typingMs } from './typing.js';
 
@@ -15,6 +18,10 @@ const FENCE_MS = 1500;
 const DIRECT_MS = 100;
 const RTC_WAIT_MS = 3000;
 const CAPS_WAIT_MS = 5000;
+/** 主機說開始送了、卻一直沒有畫面：不可以無限等 */
+const PICTURE_WAIT_MS = 30000;
+/** 能換的都換過了：WebRTC 用的是瀏覽器另一套解碼器，等它接通看看 */
+const LAST_CHANCE_MS = 12000;
 
 /** 主機上網址的 token、配對碼、輸入的文字與程式名稱都不可以進 log */
 const log = (s) => console.info('[VIPLE-BROWSER] ' + s);
@@ -22,7 +29,7 @@ const log = (s) => console.info('[VIPLE-BROWSER] ' + s);
 export class Session {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、cursor、fatal、renew
+   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、cursor、fatal、smaller、renew、blendOff、giveUp
    */
   constructor(canvas, on) {
     this.canvas = canvas;
@@ -33,7 +40,10 @@ export class Session {
     this.entry = 0; // 經過入口時的碼率上限
     this.motion = false; // 現在的畫布是不是給補幀用的
     this.canvasLost = false; // WebGL 被系統收走過
-    this.noBlend = false;
+    this.blendOff = ''; // 補幀為什麼停用：gl、slow、data；空的＝沒有停用
+    this.recovery = new DecodeRecovery();
+    this.recovering = false;
+    this.pictureTimer = 0;
     this.caps = null; // worker 有什麼，見 #rtcMode()
     this.gotCaps = null;
     this.app = 0;
@@ -43,6 +53,7 @@ export class Session {
     this.fenceEnd = 0;
     this.viaDirect = false; // 可靠的輸入目前走 DataChannel
     this.directAt = -1e9;
+    this.noRtpTime = false; // 這個瀏覽器的 WebRTC 畫面不帶 RTP 時間
     this.worker = null;
     this.rtcReady = settings.transport === 'rtc';
     this.early = []; // 第一張畫面出來前收到的 offer 與 ice
@@ -109,7 +120,9 @@ export class Session {
 
   async #params(takeover) {
     let { w, h } = (this.size = streamSize());
-    const motion = settings.blend && !this.noBlend;
+    if (this.recovery.small) ({ w, h } = fitSize(w, h, SMALL_AREA));
+    this.info.blendOff = settings.blend ? this.blendOff || blendBlocked(w * h, Math.max(30, settings.fps / 2)) : '';
+    const motion = settings.blend && !this.info.blendOff;
     const fps = motion ? Math.max(30, settings.fps / 2) : settings.fps;
     const pick = () => pickCodecs({ w, h, fps, saver: settings.saver, exclude: this.exclude });
     let codecs = await pick();
@@ -120,7 +133,7 @@ export class Session {
     if (!codecs.length) return null;
     const mode = await this.mode;
     // 補幀要用 RTP 時間把向量對回畫面。瀏覽器不給的話，走 WebRTC 就只剩一半的張數又補不出來
-    const rtc = mode === '1' || (mode === 'worker' && (!motion || this.caps.rtpTime));
+    const rtc = (mode === '1' || (mode === 'worker' && (!motion || this.caps.rtpTime))) && !(motion && this.noRtpTime);
     return {
       t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, motion, codecs,
       transport: rtc ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
@@ -162,7 +175,7 @@ export class Session {
   #spawn() {
     const worker = (this.worker = new Worker(new URL('stream-worker.js', import.meta.url), { type: 'module' }));
     this.mode = this.#rtcMode();
-    worker.onmessage = (e) => this.#fromWorker(e.data);
+    worker.onmessage = (e) => this.fromWorker(e.data);
     worker.onerror = (e) => {
       log('worker error ' + e.message);
       this.#note('worker error');
@@ -174,8 +187,15 @@ export class Session {
   /** 換設定後重新連線。takeover 只有使用者剛按了「接手」才帶，不沿用上一次的 */
   async restart(takeover) {
     const start = await this.#params(takeover);
-    if (!start || this.closed) return;
+    if (this.closed) return;
+    this.recovering = false;
+    if (!start) {
+      this.#giveUp(true);
+      return;
+    }
+    clearTimeout(this.pictureTimer);
     this.rtc.close();
+    this.rtc.refuse = false;
     this.viaDirect = false;
     this.#release();
     this.info.video = null;
@@ -204,7 +224,91 @@ export class Session {
     return true;
   }
 
-  #fromWorker(d) {
+  /** 使用者按了重試，或改了設定：之前降過的解析度、停用過的補幀都重新試 */
+  again() {
+    this.linkState = 'none';
+    this.exclude = [];
+    this.recovery = new DecodeRecovery();
+    this.blendOff = '';
+    this.canvasLost = false;
+    return this.restart();
+  }
+
+  /** §REVIEW-1223 R4 M4：解碼器全部失敗。以前 H.264 會無限重來、其他格式會停在「正在連線」；現在一步一步退，最後一定有結果 */
+  async #failed(name) {
+    if (this.recovering || this.closed || this.waiting === 'last') return;
+    this.recovering = true;
+    const { w, h } = this.info.video || this.size;
+    // 已經說不要的格式又失敗一次，或主機沒有剩下的那幾種：再換格式也沒有用
+    const others = !this.exclude.includes(name) && (await this.#others(name)).length > 0;
+    const step = this.recovery.next(others, w * h, performance.now());
+    if (this.closed) return;
+    this.note(`codec failed ${name} next=${step}`);
+    if (step === 'wait' || step === 'stop') {
+      this.recovering = false;
+      if (step === 'stop' || this.linkState !== 'open') this.#giveUp();
+      else {
+        this.on.renew();
+        this.#await(LAST_CHANCE_MS, 'last');
+      }
+      return;
+    }
+    if (step === 'codec') {
+      this.exclude.push(name);
+      this.on.fatal(name);
+    } else {
+      this.exclude = [];
+      this.on.smaller();
+    }
+    this.restart();
+  }
+
+  #others(name) {
+    const { w, h } = this.info.video || this.size;
+    const fps = this.motion ? Math.max(30, settings.fps / 2) : settings.fps;
+    return pickCodecs({ w, h, fps, saver: settings.saver, exclude: [...this.exclude, name] });
+  }
+
+  /** 等畫面出來；時間到還沒有就停下來，讓使用者選 */
+  #await(ms, why) {
+    clearTimeout(this.pictureTimer);
+    this.waiting = why;
+    this.pictureTimer = setTimeout(() => {
+      // 分頁在背景時瀏覽器不解碼，不能算；其實已經有畫面的也不可以停
+      if (document.hidden || this.info.local.fps > 0) this.#await(ms, why);
+      else this.#giveUp();
+    }, ms);
+  }
+
+  #gotPicture() {
+    clearTimeout(this.pictureTimer);
+    this.waiting = '';
+  }
+
+  #giveUp(failed) {
+    if (this.closed || this.linkState === 'stopped') return;
+    this.#gotPicture();
+    this.note('gave up: no picture');
+    this.rtc.close();
+    this.dropTyping();
+    this.linkState = 'stopped';
+    this.exclude = [];
+    // 解碼器沒有出過錯就是一直沒有收到畫面。裡面會先送全部放開
+    this.on.giveUp(failed || this.recovery.tried ? 'decodeFail' : 'err_no_video');
+    this.#release();
+    this.worker?.postMessage({ k: 'halt' });
+  }
+
+  /** 補幀補不出來：主機改送完整的張數。張數在開始串流時就決定，所以要重新連線 */
+  #stopBlend(why) {
+    if (!this.motion || this.blendOff) return;
+    this.note('blend stopped ' + why);
+    this.blendOff = why;
+    this.on.blendOff(why);
+    this.restart();
+  }
+
+  fromWorker(d) {
     if (this.closed) return;
     switch (d.k) {
       case 'msg': this.#message(d.m); break;
@@ -212,6 +316,7 @@ export class Session {
         // WebSocket 斷了，閘道那邊的 WebRTC 也跟著結束；留著只會讓畫面停在最後一張
         this.linkState = d.state;
         if (d.state === 'waiting') {
+          this.#gotPicture(); // 斷線有自己的提示與期限
           this.viaDirect = false;
           this.dropTyping();
           this.rtc.close();
@@ -222,6 +327,7 @@ export class Session {
         this.trace.mark('link-' + d.state);
         break;
       case 'first':
+        this.#gotPicture();
         this.#startRtc();
         this.on.first();
         break;
@@ -235,24 +341,30 @@ export class Session {
         this.heardAt = performance.now();
         this.on.stats(this.info);
         break;
-      case 'fatal': {
-        const name = codecName(d.codec);
-        log('codec failed ' + name);
-        this.#note('codec failed ' + name);
-        if (name !== 'h264') {
-          this.exclude.push(name);
-          this.on.fatal(name);
-          this.restart();
-        }
+      case 'fatal':
+        if (this.info.video) this.#failed(codecName(d.codec)); // 沒有的話是重新連線之前的那一個說的
         break;
-      }
+      case 'blendOff':
+        // 向量是主機的事，下次可能就有了；這張顯示卡趕不趕得上則記起來，不然每次開始都要白白重新連線一次
+        if (this.motion && !this.blendOff && d.why !== 'data') blockBlend(d.why, this.info.video || undefined);
+        this.#stopBlend(d.why);
+        break;
+      case 'noRtpTime':
+        this.note('rtc frames have no rtp time');
+        this.noRtpTime = this.rtc.refuse = true;
+        this.rtc.close();
+        break;
+      case 'noAudio': this.on.noAudio(); break;
       case 'canvasLost':
         this.note('canvas lost');
         // 又來一次就不補幀了，2D 的畫布瀏覽器會自己救回來
-        this.noBlend = this.canvasLost;
+        if (this.canvasLost) {
+          this.#stopBlend('gl');
+          break;
+        }
         this.canvasLost = true;
-        this.restart();
         this.on.renew();
+        this.restart();
         break;
       case 'caps':
         this.caps = d.caps;
@@ -267,7 +379,10 @@ export class Session {
 
   #message(m) {
     switch (m.t) {
-      case 'stage': this.on.stage(m.s); break;
+      case 'stage':
+        if (m.s === 'streaming') this.#await(PICTURE_WAIT_MS, 'first');
+        this.on.stage(m.s);
+        break;
       case 'video':
         this.info.video = m;
         this.on.video(m);
@@ -299,6 +414,13 @@ export class Session {
       case 'cursor': this.on.cursor(m.s); break;
       case 'end':
         log('end ' + m.code);
+        this.#gotPicture();
+        // 換過去的格式主機不會編：不是使用者的主機有問題，接著試下一步
+        if (m.msg === 'no_common_codec' && this.exclude.length && this.linkState !== 'stopped') {
+          this.linkState = 'ended';
+          this.#failed(this.exclude.at(-1));
+          break;
+        }
         this.on.end(m);
         break;
     }
@@ -427,6 +549,7 @@ export class Session {
     this.closed = true;
     this.trace.end();
     clearTimeout(this.earlyTimer);
+    clearTimeout(this.pictureTimer);
     this.dropTyping();
     this.rtc.close();
     this.#release();

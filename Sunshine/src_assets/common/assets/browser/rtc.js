@@ -51,6 +51,7 @@ export class Rtc {
     this.track = 0; // 交給 worker 的那條軌的編號，0＝沒有
     this.tracks = 0;
     this.broken = false; // 軌交不過去：再試也一樣
+    this.refuse = false; // 這次的設定用不到 WebRTC，由 session.js 決定
     this.pc = null;
     this.input = null;
     this.move = null;
@@ -73,7 +74,7 @@ export class Rtc {
 
   async offer(sdp) {
     this.close();
-    if (this.mode === '0' || this.broken) {
+    if (this.mode === '0' || this.broken || this.refuse) {
       this.#refuse();
       return;
     }

@@ -60,6 +60,8 @@ const video = new VideoPipe({
   onFirst: (via) => post({ k: 'first', via }),
   onSize: (w, h) => post({ k: 'size', w, h }),
   onCanvasLost: () => post({ k: 'canvasLost' }),
+  onBlendOff: (why) => post({ k: 'blendOff', why }),
+  onNoRtpTime: () => post({ k: 'noRtpTime' }),
   onFatal: (codec) => post({ k: 'fatal', codec }),
   onEvent: event,
 });
@@ -237,6 +239,11 @@ self.onmessage = (ev) => {
       restartTimer = setTimeout(() => openLink(url), 400);
       break;
     }
+    case 'halt':
+      // 解不出畫面而停下來：頁面留著讓使用者選重試（之後走 restart）或離開
+      clearTimeout(restartTimer);
+      link?.stop({ t: 'stop', quit: false });
+      break;
     case 'bye':
       clearTimeout(restartTimer);
       link?.stop({ t: 'stop', quit: !!d.quit });

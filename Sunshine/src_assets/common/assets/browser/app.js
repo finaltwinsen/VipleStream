@@ -295,6 +295,8 @@ const GIVE_UP_MS = 60000;
 const TIP_READ_MS = 4000;
 const combo = (k) => `Ctrl+${APPLE ? 'Option' : 'Alt'}+Shift+${k}`;
 const DESKTOP = /desktop|桌面/i; // 主機預設的桌面項目，不是遊戲
+/** 補幀停用的原因 → 說明 */
+const BLEND_WHY = { slow: 'blendSlow', gl: 'blendGl', data: 'blendData' };
 
 /** 轉場時隨機顯示一條操作說明；怎麼結束的機會加倍 */
 function pickTip() {
@@ -313,6 +315,7 @@ class StreamView {
     this.vh = 720;
     this.gate = new InputGate({ send: (b, mv) => this.session.input(b, mv), release: () => this.input.releaseAll() });
     this.hadPicture = false;
+    this.stopped = ''; // 沒有畫面而停下來，等使用者選；內容是要顯示哪一句
     this.stage = 'stLaunching';
     this.panel = null; // 'keys' | 'text'
     this.wake = null;
@@ -340,7 +343,16 @@ class StreamView {
         this.setLive(false);
         toast(t('codecFail', { codec: CODEC_LABEL[name] || name }));
       },
+      smaller: () => {
+        this.setLive(false);
+        toast(t('codecSmall'));
+      },
       renew: () => this.setLive(false),
+      blendOff: (why) => {
+        this.setLive(false);
+        toast(`${t('blendOff')} ${t(BLEND_WHY[why])}`, 8000);
+      },
+      giveUp: (why) => this.onGiveUp(why),
       end: (m) => this.onEnd(m),
     });
     this.input = new SurfaceInput(this.surface, {
@@ -461,7 +473,8 @@ class StreamView {
     show(h('main.stream', null, this.surface, this.stats, this.hint, this.top, this.bottom, this.handle, this.tools, this.sound, this.cover));
     this.paintTools();
     this.paintPanel();
-    this.setStage(this.stage);
+    if (this.stopped) this.paintStopped();
+    else this.setStage(this.stage);
     this.cover.hidden = this.live;
     this.paintSound();
     this.paintHint(false);
@@ -472,7 +485,7 @@ class StreamView {
 
   setStage(key) {
     this.stage = key;
-    if (this.live) return;
+    if (this.live || this.stopped) return;
     this.input.unlock(); // 蓋上來的提示有按鈕要點
     this.cover.hidden = false;
     // 已經有過畫面就留著最後一張當背景，不要整片變黑
@@ -488,6 +501,7 @@ class StreamView {
 
   setLive(on) {
     this.openInput(on);
+    this.stopped = '';
     if (on) {
       this.hadPicture = true;
       // 接通得快時那一條只閃一下：同一條再留幾秒
@@ -515,6 +529,31 @@ class StreamView {
       // 真的斷線的話提示已經換成重新連線的那一個，由它自己收
       if (this.session.linkState === 'open') this.setLive(true);
     }
+  }
+
+  /** §REVIEW-1223 R4 M4：能換的格式與解析度都試過了，還是沒有畫面 */
+  onGiveUp(why) {
+    if (this.ended) return;
+    this.setLive(false);
+    this.stopped = why;
+    this.quiet = false;
+    clearToast();
+    this.paintStopped();
+  }
+
+  paintStopped() {
+    this.cover.hidden = false;
+    this.cover.classList.toggle('over', this.hadPicture);
+    this.cover.replaceChildren(h('h2', null, this.app.title), h('p.lead', { role: 'alert' }, t(this.stopped)),
+      h('div.actions', null,
+        h('button.btn', { type: 'button', onclick: () => this.leave(false) }, t('leave')),
+        h('button.btn.primary', {
+          type: 'button',
+          onclick: () => {
+            this.setLive(false);
+            this.session.again();
+          },
+        }, t('retry'))));
   }
 
   retryButton() {
@@ -612,7 +651,7 @@ class StreamView {
       if (!r || this.ended) return;
       quit = r === 'quit';
     }
-    const offline = (this.quiet || this.session.linkState !== 'open') && this.hadPicture;
+    const offline = !this.stopped && (this.quiet || this.session.linkState !== 'open') && this.hadPicture;
     this.teardown(quit, fromHistory);
     // §REVIEW-1223 R4 L7：要結束程式的那一則這時送不到主機，要讓使用者知道它可能還開著
     if (offline) offlineView(quit ? 'quitMissed' : '');
@@ -704,7 +743,7 @@ class StreamView {
       return b;
     };
     this.tools.replaceChildren(...[
-      btn('leave', t('tbLeave'), () => this.leave(true)),
+      btn('leave', t('tbLeave'), () => this.leave(!this.stopped)), // 停下來之後已經沒有連線，問了也結束不了程式
       btn('keyboard', t('tbKeys'), () => this.togglePanel('keys'), this.panel === 'keys'),
       btn('text', t('tbText'), () => this.togglePanel('text'), this.panel === 'text'),
       btn(pad ? 'trackpad' : 'touch', pad ? t('tbPad') : t('tbTouch'), () => {
@@ -755,7 +794,7 @@ class StreamView {
     });
     if (again && !this.ended) {
       this.setLive(false);
-      this.session.restart();
+      this.session.again();
     }
   }
 
@@ -800,6 +839,7 @@ class StreamView {
     const row = (k, v) => [h('dt', null, k), h('dd', null, v)];
     this.stats.replaceChildren(...[
       row(t('stVideo'), `${i.w || '–'}×${i.h || '–'} · ${Math.round(l.fps)} ${t('perSec')} · ${CODEC_LABEL[codec] || '–'}${l.blended ? ` · ${t('sBlend')}` : ''}`),
+      i.blendOff ? row(t('sBlend'), `${t('blendNo')} · ${t(BLEND_WHY[i.blendOff])}`) : [],
       row(t('stRate'), `${(kbps / 1000).toFixed(1)} Mbps`),
       row(t('stRtt'), `${rtt} ms`),
       row(t('stPath'), t(rtc ? 'pathRtc' : 'pathWs')),
