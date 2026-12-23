@@ -2473,6 +2473,12 @@ namespace platf {
   }
 #endif
 
+  /// §DRM-BROKER：有沒有上次同意擷取時存下來的授權。沒有的話開 portal 會在主機的螢幕上問，而且一直等到有人回答
+  bool portal_has_saved_permission() {
+    portal::restore_token_t::load();
+    return !portal::restore_token_t::empty();
+  }
+
   std::vector<std::string> portal_display_names() {
     std::vector<std::string> display_names;
     auto dbus = std::make_shared<portal::dbus_t>();

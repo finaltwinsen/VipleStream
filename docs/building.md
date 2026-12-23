@@ -632,10 +632,12 @@ KMS 擷取要 `CAP_SYS_ADMIN`（`DRM_IOCTL` 檢查的是呼叫行程本身的權
   connector；多張顯示卡時索引和桌面環境的順序不一定相同，以 log 為準）。
 - **換版**：新二進位放進依版號命名的目錄，symlink 改指它，再 `systemctl restart` 那個 unit。不用 sudo、不用 `setcap`。
   polkit 規則只允許那位使用者對這一個 unit 做 start／stop／restart。
-- **確認**：啟動 log 有 `Screencasting with KMS`；`/proc/<pid>/status` 的 `CapPrm`／`CapAmb` 是 `0xa00000`。
+- **確認**：啟動 log 有 `[VIPLE-CAP] drm broker started … CapPrm=0000000000200000` 與 `Screencasting with KMS`。
+  2.1.197 起 `CAP_SYS_ADMIN` 只在 server 開頭 fork 出來的小行程 `viple-drm` 裡：server 每一條執行緒
+  （`/proc/<pid>/task/*/status`）的 `CapPrm` 是 `0x800000`、`CapAmb` 是 0，`viple-drm` 的 `CapPrm` 是 `0x200000`。
 - **不採用的做法與原因**：每次換檔 `setcap`（權限綁 inode，換檔就沒了）；user unit 的 `AmbientCapabilities`（systemd 不允許）；
   世界可執行的特權 launcher（誰執行誰就有權限）；套件管理員的 hook（測試用的二進位不是套件）；只傳 DRM fd 的 helper（權限檢查
-  在呼叫行程，不夠）。
+  在呼叫行程，不夠；`viple-drm` 是連讀 framebuffer 與匯出都在小行程裡做，交回來的是 dma-buf）。
 
 ## 8. Steam Frame client（Linux arm64 Flatpak）
 

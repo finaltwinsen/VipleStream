@@ -1209,8 +1209,13 @@ namespace platf {
 
         auto fb = card.fb(plane.get());
         if (!fb) {
+          const int fb_err = errno;
+          if (!drm_broker::available()) {
+            // §DRM-BROKER：小行程不在了，之後也不會回來。回 timeout 畫面就停在最後一張；重建時 display() 會換來源或結束這一場
+            return capture_e::reinit;
+          }
           // This can happen if the display is being reconfigured while streaming
-          BOOST_LOG(warning) << "Couldn't get drm fb for plane ["sv << plane->fb_id << "]: "sv << strerror(errno);
+          BOOST_LOG(warning) << "Couldn't get drm fb for plane ["sv << plane->fb_id << "]: "sv << strerror(fb_err);
           return capture_e::timeout;
         }
 

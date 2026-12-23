@@ -4224,8 +4224,9 @@ host：
 [VIPLE-HTTP-LIMIT] <nvhttp http|nvhttp https|confighttp>: closed new connection from <位址> (too many connections from this address|too many connections in total), <n> closed since the last report   (warning，每個伺服器最多每 10 秒一行)
 [SC-HID] client has a Steam Controller, but the passthrough driver is not installed on this PC - <installing it|install it with the server installer, or set sc_hid_auto_install = enabled>: <診斷>   (warning，每場一次)
 [VIPLE-CAP] main thread dropped CAP_SYS_ADMIN at startup; kept CAP_SYS_NICE. threads before drop=<n>   (Linux)
-[VIPLE-CAP] drm_worker at startup thread CapPrm=<hex> CapEff=<hex> CapAmb=<hex>   (Linux)
 ```
+（原本還有一行 `drm_worker at startup …`；2.1.197 起沒有那條執行緒了，見下面的〈DRM 小行程〉。）
+
 client：
 ```
 [VIPLE-RELAY-AUTH] host did not offer a relay nonce (older host); sending the request unsigned   (warning)
@@ -4235,6 +4236,26 @@ client：
 - 經 relay 的請求：client 先拿一份沒簽章的 `/serverinfo`（精簡版，帶一次性的 `VipleRelayNonce`），再用配對金鑰簽下一個請求。
   `not_paired`／`client_disabled`＝那張憑證沒配對或被停用；`replayed`＝同一個 nonce 用了第二次；`expired`＝拿到 nonce 之後超過 120 秒才送。
 - `[VIPLE-HTTP-LIMIT]`：同一個來源位址最多 16 條（web UI 32 條）、全部最多 64 條同時連線；loopback 不算每位址的上限。正常使用不會出現。
+
+#### DRM 小行程（host Linux，2.1.197 起；§DRM-BROKER）
+
+```
+[VIPLE-CAP] drm broker started pid=<n> CapPrm=<hex> CapEff=<hex>
+[VIPLE-CAP] drm broker stopped (<no KMS capture source|portal capture|server restart>)[, still exiting]
+[VIPLE-CAP] drm broker getfb n=<次數> rtt_us p50=<微秒> p99=<微秒> max=<微秒>
+[VIPLE-CAP] drm broker failed to start (<socketpair|fcntl|fork>: <原因>) - KMS capture is unavailable until the server restarts   (error；capture = kms 時是 fatal)
+[VIPLE-CAP] drm broker lost: <closed|timeout|bad reply> - KMS capture is unavailable until the server restarts   (error；capture = kms 時是 fatal)
+[VIPLE-CAP] drm broker is busy; not stopped (<原因>)   (warning)
+[VIPLE-CAP] KMS capture is unavailable; screencasting with <X11|XDG portal> instead   (warning)
+[VIPLE-CAP] KMS capture is unavailable and there is no other capture source; ending the stream   (error)
+```
+- 讀別人的 framebuffer 要 `CAP_SYS_ADMIN`。這個權限只在一個小行程（行程名稱 `viple-drm`）裡，server 本身在 `main()` 開頭就丟掉。
+- 沒有 `CAP_SYS_ADMIN` 的啟動（一般使用者直接執行、沒有 setcap）不開小行程，這幾行都沒有；要用 KMS 時照舊印 `Probably not permitted`。
+- `started`：`CapPrm` 應該是 `0000000000200000`、`CapEff` 是 0（處理請求的那一刻才拉起來）。`CapPrm` 印 `?` 是小行程在那之前就結束了。
+- `stopped (no KMS capture source)`：偵測完擷取來源、確定不會用 KMS 時就結束，通常緊接在 `started` 後面。KMS 擷取的主機在執行期間不會有這行。
+- `getfb`：每張畫面問一次小行程的往返時間（含讀 framebuffer 與匯出）。KMS 擷取中每 60 秒一次；第一次與 p99 到 1000 微秒時是 info，其餘是 debug。
+- `lost`：`closed`＝小行程結束了，`timeout`＝顯示驅動 5 秒（開裝置 10 秒）沒有回應。不會自動重開，因為 server 已經沒有權限可以給它；要重新啟動 server。
+  正在進行的場次接著會有 `screencasting with … instead` 或 `ending the stream` 其中一行。portal 只在以前同意過、授權有存下來時才會試，免得等人在主機前面回答。
 
 ## 2.1.28 第一批（2026-12-17）
 

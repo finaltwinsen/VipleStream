@@ -1441,7 +1441,7 @@ namespace platf {
   std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   bool verify_kms() {
-    return !kms_display_names(mem_type_e::unknown).empty();
+    return drm_broker::available() && !kms_display_names(mem_type_e::unknown).empty();
   }
 #endif
 
@@ -1457,6 +1457,7 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_PORTAL
   std::vector<std::string> portal_display_names();
   std::shared_ptr<display_t> portal_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
+  bool portal_has_saved_permission();
 
   bool verify_portal() {
     return !portal_display_names().empty();
@@ -1483,14 +1484,16 @@ namespace platf {
 #endif
 #ifdef SUNSHINE_BUILD_DRM
     if (src[source::KMS]) {
-      auto names = kms_display_names(hwdevice_type);
+      // §DRM-BROKER：小行程不在了就列不出來，也不必叫醒螢幕；呼叫端沿用上一次的清單，display() 會改用別的來源或結束這一場
+      const bool usable = drm_broker::available();
+      auto names = usable ? kms_display_names(hwdevice_type) : std::vector<std::string> {};
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
       // §LINUX-VDISP：虛擬螢幕存在時實體螢幕是我們關掉的，不要當成休眠去叫醒；擷取走虛擬螢幕，名稱只是佔位
       if (names.empty() && kwin_vdisplay::active()) {
         return {kwin_vdisplay::logic::virtual_output_name()};
       }
 #endif
-      if (names.empty()) {
+      if (names.empty() && usable) {
         // §VIPLE-WAKE：串流中途螢幕被電源管理關掉時，擷取重建會走到這裡。
         // §REVIEW-1203 #25：「醒了沒」不依裝置類型過濾（混合 GPU 時螢幕可能接在另一張卡上）；醒了之後再依類型重列。
         if (display_wake::wake_and_wait("enumerate", []() {
@@ -1543,6 +1546,60 @@ namespace platf {
     }
   #endif
     return true;
+  }
+#endif
+
+#ifdef SUNSHINE_BUILD_DRM
+  /**
+   * @brief §DRM-BROKER：沒有畫面可以擷取、也不會再有時給場次用的 display，一開始擷取就回 capture_e::interrupted 結束這一場。
+   *
+   * display() 回空的話，擷取執行緒會一直重試：場次還在、畫面停在最後一張。
+   */
+  class ended_display_t: public display_t {
+  public:
+    explicit ended_display_t(const video::config_t &config) {
+      // 編碼執行緒可能搶先一步讀到它
+      env_width = env_logical_width = width = logical_width = config.width;
+      env_height = env_logical_height = height = logical_height = config.height;
+    }
+
+    capture_e capture(const push_captured_image_cb_t &, const pull_free_image_cb_t &, bool *) override {
+      return capture_e::interrupted;
+    }
+
+    std::shared_ptr<img_t> alloc_img() override {
+      return nullptr;
+    }
+
+    int dummy_img(img_t *) override {
+      return -1;
+    }
+  };
+
+  /// §DRM-BROKER：挑到的來源是 KMS，但小行程不在了：改用偵測時一起找到的別的來源，沒有就結束這一場（探測時回空）
+  static std::shared_ptr<display_t> display_without_kms([[maybe_unused]] const sources_t &src, [[maybe_unused]] mem_type_e hwdevice_type, [[maybe_unused]] const std::string &display_name, const video::config_t &config) {
+  #ifdef SUNSHINE_BUILD_X11
+    if (src[source::X11]) {
+      if (auto disp = x11_display(hwdevice_type, display_name, config)) {
+        BOOST_LOG(warning) << "[VIPLE-CAP] KMS capture is unavailable; screencasting with X11 instead"sv;
+        return disp;
+      }
+    }
+  #endif
+  #ifdef SUNSHINE_BUILD_PORTAL
+    // 沒有存下來的授權時不試：等人回答的期間畫面一樣停在最後一張，client 斷線也停不下來
+    if (src[source::PORTAL] && portal_has_saved_permission()) {
+      if (auto disp = portal_display(hwdevice_type, display_name, config)) {
+        BOOST_LOG(warning) << "[VIPLE-CAP] KMS capture is unavailable; screencasting with XDG portal instead"sv;
+        return disp;
+      }
+    }
+  #endif
+    if (!config.streamCapture) {
+      return nullptr;
+    }
+    BOOST_LOG(error) << "[VIPLE-CAP] KMS capture is unavailable and there is no other capture source; ending the stream"sv;
+    return std::make_shared<ended_display_t>(config);
   }
 #endif
 
@@ -1605,10 +1662,16 @@ namespace platf {
 #endif
 #ifdef SUNSHINE_BUILD_DRM
     if (src[source::KMS]) {
-      BOOST_LOG(info) << "Screencasting with KMS"sv;
-      auto disp = kms_display(hwdevice_type, display_name, config);
+      std::shared_ptr<display_t> disp;
+      if (drm_broker::available()) {
+        BOOST_LOG(info) << "Screencasting with KMS"sv;
+        disp = kms_display(hwdevice_type, display_name, config);
+      }
       if (disp) {
         return disp;
+      }
+      if (!drm_broker::available()) {
+        return display_without_kms(src, hwdevice_type, display_name, config);
       }
       // §VIPLE-WAKE：螢幕休眠（沒有點亮的 CRTC）→ 叫醒後重列、重試。
       // 已經有點亮的螢幕時 wake_and_wait 一開始的 ready() 就成立，不會送喚醒。
@@ -1746,6 +1809,12 @@ namespace platf {
 
   /// §VIPLE-WAKE：啟動時沒有任何擷取來源（例如螢幕休眠中），連線時再叫醒一次並重新挑來源。回傳之後的來源快照。
   static sources_t ensure_capture_sources(std::string_view why) {
+#ifdef SUNSHINE_BUILD_DRM
+    // §DRM-BROKER：指定用 KMS 而它不能用了，叫醒螢幕也不會有來源
+    if (config::video.capture == "kms" && !drm_broker::available()) {
+      return sources_snapshot();
+    }
+#endif
     if (sources_snapshot().none()) {
       display_wake::wake_and_wait(why, []() {
         return sources_snapshot().any() || detect_capture_sources();
