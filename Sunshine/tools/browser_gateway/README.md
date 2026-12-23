@@ -47,11 +47,12 @@ ninja -C temp/browser_gateway viplestream-browser
 | `src/ws_transport.*` | WebSocket：控制＞聲音＞影像的佇列 |
 | `src/rtc_peer.*` | 一次 WebRTC 連線 |
 | `src/rate_control.*` | 碼率規則、排隊延遲、丟包率、丟幀閘門、WebRTC 斷線判斷（純邏輯） |
-| `src/input.*` | 輸入解析、按住狀態、手把編號 |
+| `src/input.*` | 輸入解析、按住狀態、手把編號、WebRTC 接通前後的順序 |
+| `src/input_queue.*` | common-c 收不下時的佇列：文字分批送、放開一定送到（純邏輯） |
 | `src/codec_info.*` | 從關鍵幀讀出 WebCodecs 的 codec 字串 |
 
-執行緒：HTTP、WebSocket、場次邏輯全部在一條主執行緒；對 server 的 HTTP 在兩條工作執行緒；common-c 的啟動與停止在場次自己的執行緒；
-common-c 與 libdatachannel 的回呼一律先轉回主執行緒。
+執行緒：HTTP、WebSocket、場次邏輯全部在一條主執行緒；對 server 的 HTTP 在兩條工作執行緒；common-c 的啟動與停止在場次自己的執行緒，
+還沒送完的輸入在另一條；common-c 與 libdatachannel 的回呼一律先轉回主執行緒。
 
 ## 碼率怎麼判斷
 

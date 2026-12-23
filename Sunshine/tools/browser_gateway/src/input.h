@@ -33,6 +33,16 @@ namespace gw {
     cancel_all = 5
   };
 
+  inline bool is_modifier(uint16_t vk) {
+    return (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5) || vk == 0x5B || vk == 0x5C;
+  }
+
+  /// 輸入走哪一條送來
+  enum class via_e {
+    ws,
+    rtc
+  };
+
   /// 輸入的去處（正式是 moonlight-common-c，測試是記錄器）
   class input_sink_t {
   public:
@@ -45,7 +55,10 @@ namespace gw {
     virtual void touch(touch_e ev, uint32_t id, float x, float y, float pressure) = 0;
     virtual void pad_arrival(uint8_t slot, uint16_t mask, uint8_t type, bool rumble) = 0;
     virtual void pad_state(uint8_t slot, uint16_t mask, const pad_state_t &state) = 0;
-    virtual void text(std::string_view utf8) = 0;
+    /// 慢慢送，不等它送完；conn 只用來對應 cancel_text
+    virtual void text(int conn, std::string_view utf8) = 0;
+    /// 這條連線還沒送的文字不送了
+    virtual void cancel_text(int conn) = 0;
   };
 
   /**
@@ -58,9 +71,14 @@ namespace gw {
   public:
     explicit input_hub_t(input_sink_t &sink);
 
+    /// WebRTC 接通之後這段時間內，WebSocket 上可能還有更早送出、比較晚到的輸入
+    static constexpr uint64_t change_ms = 3000;
+
     /// 長度或範圍不對時回 false（呼叫端計數）
-    bool handle(int conn, std::span<const uint8_t> message);
-    void text(std::string_view utf8);
+    bool handle(int conn, std::span<const uint8_t> message, via_e via = via_e::ws, uint64_t now = 0);
+    void text(int conn, std::string_view utf8);
+    /// WebRTC 那條重開或收掉了
+    void channel_reset(int conn);
 
     /// 放開這個連線按住的所有東西；手把歸零但還在
     void release(int conn);
@@ -92,7 +110,34 @@ namespace gw {
       bool rumble {};
     };
 
+    /// WebRTC 送來的第一筆之後，每個鍵在那條上最後是按下還是放開
+    struct change_t {
+      struct mark_t {
+        bool down {};
+        bool seen {};  ///< 那次按下已經給過主機了
+      };
+
+      uint64_t since {};
+      bool all_up {};  ///< 收過「全部放開」
+      bool position {};
+      std::map<uint32_t, mark_t> marks;
+      std::set<uint8_t> pads;
+    };
+
+    enum class held_e : uint32_t {
+      key = 1,
+      button = 2,
+      touch = 3
+    };
+
+    enum class verdict_e {
+      normal,
+      tap,  ///< 放開已經先到了：按下之後馬上放開
+      stale
+    };
+
     struct conn_t {
+      std::optional<change_t> change;
       std::map<uint8_t, pad_info_t> known_pads;
       std::set<uint16_t> keys;
       std::set<uint8_t> buttons;
@@ -102,6 +147,7 @@ namespace gw {
     };
 
     conn_t &state_of(int conn);
+    static verdict_e judge(conn_t &c, via_e via, uint64_t now, held_e kind, uint16_t id, bool down, bool held);
     pad_t *open_pad(int conn, conn_t &c, uint8_t pad);
     void close_pad(conn_t &c, uint8_t pad);
     bool key_held_elsewhere(int conn, uint16_t vk) const;

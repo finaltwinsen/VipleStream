@@ -224,7 +224,7 @@ namespace gw {
       if (s.empty() || !valid_utf8(s) || utf8_length(s) > max_text_chars) {
         invalid(id);
       } else {
-        inputs.text(s);
+        inputs.text(id, s);
       }
       return;
     }
@@ -257,13 +257,13 @@ namespace gw {
     invalid(id);
   }
 
-  void controller_t::on_binary(int id, std::span<const uint8_t> data) {
+  void controller_t::on_binary(int id, std::span<const uint8_t> data, via_e via) {
     auto *c = find(id);
     if (!c) {
       return;
     }
     heard_from(id, *c);
-    if (c->role == role_e::none || !inputs.handle(id, data)) {
+    if (c->role == role_e::none || !inputs.handle(id, data, via, now_ms())) {
       invalid(id);
     }
   }
@@ -837,6 +837,7 @@ namespace gw {
   void controller_t::rtc_begin(uint64_t now) {
     const int failures = rtc.failures;
     rtc_reset();
+    inputs.channel_reset(viewer);
     const auto generation = rtc.generation;
     rtc.failures = failures;
     rtc.since = now;
@@ -869,7 +870,7 @@ namespace gw {
       rtc_drop(now_ms(), "disconnected", true);
     });
     ev.input = on_main([this](bytes_t b) {
-      on_binary(viewer, b);
+      on_binary(viewer, b, via_e::rtc);
     });
     ev.key_request = on_main([this] {
       ask_key(now_ms());
@@ -910,6 +911,7 @@ namespace gw {
       // 按住的東西可能是從 DataChannel 送來的，放開的訊息還卡在裡面、永遠到不了：不放開的話角色會一直往前走
       inputs.release(viewer);
     }
+    inputs.channel_reset(viewer);
     log::print(log::info, "[rtc] closed: {}", reason);
     if (viewer != 0) {
       send(viewer, {{"t", "rtcoff"}});

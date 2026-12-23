@@ -190,6 +190,7 @@ add_library(viple-browser-core STATIC EXCLUDE_FROM_ALL
         src/http_rules.cpp
         src/http_server.cpp
         src/input.cpp
+        src/input_queue.cpp
         src/log.cpp
         src/rate_control.cpp
         src/rtc_peer.cpp

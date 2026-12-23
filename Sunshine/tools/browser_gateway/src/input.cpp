@@ -61,10 +61,6 @@ namespace gw {
           return 0;
       }
     }
-
-    bool is_modifier(uint16_t vk) {
-      return (vk >= 0x10 && vk <= 0x12) || (vk >= 0xA0 && vk <= 0xA5) || vk == 0x5B || vk == 0x5C;
-    }
   }  // namespace
 
   input_hub_t::input_hub_t(input_sink_t &sink):
@@ -121,13 +117,49 @@ namespace gw {
     out.pad_state(slot, mask, {});  // 遮罩少了這一位＝拔掉
   }
 
-  bool input_hub_t::handle(int conn, std::span<const uint8_t> m) {
+  /**
+   * §REVIEW-1223 R2 L1：WebRTC 接通的前後，同一個鍵的按下與放開走不同的路，到的順序可能顛倒。WebSocket 上還會到的都是
+   * 接通之前送的，比 WebRTC 上收過的舊：放開先到時，晚到的按下只算點一下；其他的不理。
+   */
+  input_hub_t::verdict_e input_hub_t::judge(conn_t &c, via_e via, uint64_t now, held_e kind, uint16_t id, bool down, bool held) {
+    if (!c.change || now - c.change->since > change_ms) {
+      return verdict_e::normal;
+    }
+    auto &marks = c.change->marks;
+    const uint32_t key = static_cast<uint32_t>(kind) << 16 | id;
+    const auto it = marks.find(key);
+    if (via == via_e::rtc) {
+      const bool seen = down || held || (it != marks.end() && it->second.seen);
+      marks[key] = {down, seen};
+      return verdict_e::normal;
+    }
+    if (it == marks.end() && !c.change->all_up) {
+      return verdict_e::normal;
+    }
+    if (!down || (it != marks.end() && (it->second.down || it->second.seen))) {
+      return verdict_e::stale;
+    }
+    marks[key] = {false, true};
+    return verdict_e::tap;
+  }
+
+  void input_hub_t::channel_reset(int conn) {
+    if (const auto it = conns.find(conn); it != conns.end()) {
+      it->second.change.reset();
+    }
+  }
+
+  bool input_hub_t::handle(int conn, std::span<const uint8_t> m, via_e via, uint64_t now) {
     if (m.empty() || m.size() != expected_size(m[0])) {
       return false;
     }
     reader_t r {m};
     const uint8_t type = r.u8();
     auto &c = state_of(conn);
+    if (via == via_e::rtc && !c.change) {
+      c.change.emplace().since = now;
+    }
+    const bool late = via == via_e::ws && c.change && now - c.change->since <= change_ms;
     if (!active && type != 0x17) {
       return true;  // 沒有場次：其他輸入沒有地方送
     }
@@ -146,6 +178,11 @@ namespace gw {
         {
           const auto x = r.u16();
           const auto y = r.u16();
+          if (via == via_e::rtc) {
+            c.change->position = true;
+          } else if (late && c.change->position) {
+            return true;
+          }
           out.mouse_position(x, y);
           return true;
         }
@@ -155,6 +192,17 @@ namespace gw {
           const auto down = r.u8();
           if (button < 1 || button > 5 || down > 1) {
             return false;
+          }
+          const auto verdict = judge(c, via, now, held_e::button, button, down, c.buttons.contains(button));
+          if (verdict == verdict_e::stale) {
+            return true;
+          }
+          if (verdict == verdict_e::tap) {
+            if (!button_held_elsewhere(conn, button)) {
+              out.mouse_button(button, true);
+              out.mouse_button(button, false);
+            }
+            return true;
           }
           if (down) {
             const bool held = button_held_elsewhere(conn, button);
@@ -180,6 +228,17 @@ namespace gw {
           const auto mods = r.u8();
           if (vk < 1 || vk > 0xFE || down > 1 || mods > 0x0F) {
             return false;
+          }
+          const auto verdict = judge(c, via, now, held_e::key, vk, down, c.keys.contains(vk));
+          if (verdict == verdict_e::stale) {
+            return true;
+          }
+          if (verdict == verdict_e::tap) {
+            if (!key_held_elsewhere(conn, vk)) {
+              out.key(vk, true, mods);
+              out.key(vk, false, mods);
+            }
+            return true;
           }
           if (down) {
             // 按住時瀏覽器會一直送 keydown（自動重複）；host 自己會重複，但有些程式只認重複的按下事件，照送
@@ -209,12 +268,24 @@ namespace gw {
             c.touches.clear();
             return true;
           }
+          const bool lifts = event == touch_e::up || event == touch_e::cancel;
+          if (event == touch_e::down || lifts) {
+            const auto verdict = judge(c, via, now, held_e::touch, id, !lifts, c.touches.contains(id));
+            if (verdict == verdict_e::stale) {
+              return true;
+            }
+            if (verdict == verdict_e::tap) {
+              out.touch(touch_e::down, finger, x / 65535.0f, y / 65535.0f, pressure / 255.0f);
+              out.touch(touch_e::up, finger, x / 65535.0f, y / 65535.0f, 0);
+              return true;
+            }
+          }
           if (event == touch_e::down) {
             if (c.touches.size() >= 10 && !c.touches.contains(id)) {
               return true;  // 比十指還多：多的忽略
             }
             c.touches.insert(id);
-          } else if (event == touch_e::up || event == touch_e::cancel) {
+          } else if (lifts) {
             if (!c.touches.erase(id)) {
               return true;  // 沒按下過的放開不用送
             }
@@ -238,6 +309,11 @@ namespace gw {
           s.ry = r.i16();
           if (pad > 7 || (s.buttons & ~known_buttons)) {
             return false;
+          }
+          if (via == via_e::rtc) {
+            c.change->pads.insert(pad);
+          } else if (late && c.change->pads.contains(pad)) {
+            return true;  // 每一筆都是整個狀態，舊的蓋過去的話搖桿會停在舊的位置
           }
           if (!(pad_mask & 1u << pad)) {
             c.known_pads.erase(pad);
@@ -271,14 +347,33 @@ namespace gw {
           return true;
         }
       default:
+        if (via == via_e::rtc) {
+          auto &change = *c.change;
+          change.all_up = true;
+          for (auto &[key, mark] : change.marks) {
+            mark.down = false;
+          }
+          const auto mark_up = [&](held_e kind, uint16_t id) {
+            change.marks[static_cast<uint32_t>(kind) << 16 | id] = {false, true};
+          };
+          for (const auto vk : c.keys) {
+            mark_up(held_e::key, vk);
+          }
+          for (const auto button : c.buttons) {
+            mark_up(held_e::button, button);
+          }
+          for (const auto id : c.touches) {
+            mark_up(held_e::touch, id);
+          }
+        }
         release(conn);
         return true;
     }
   }
 
-  void input_hub_t::text(std::string_view utf8) {
+  void input_hub_t::text(int conn, std::string_view utf8) {
     if (active) {
-      out.text(utf8);
+      out.text(conn, utf8);
     }
   }
 
@@ -316,6 +411,9 @@ namespace gw {
   }
 
   void input_hub_t::remove(int conn) {
+    if (active) {
+      out.cancel_text(conn);
+    }
     release(conn);
     const auto it = conns.find(conn);
     if (it == conns.end()) {

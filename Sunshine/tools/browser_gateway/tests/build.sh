@@ -40,6 +40,7 @@ build() {  # 測試名 來源…
 
 build test_rate_control rate_control
 build test_input input
+build test_input_queue input_queue
 build test_http_rules http_rules config util
 build test_auth auth util log
 build test_admission admission
@@ -48,7 +49,7 @@ build test_host_client host_client codec_info util log
 build test_pairing http_server http_rules admission auth host_client ws_transport input rate_control codec_info util log
 
 failed=0
-for t in test_rate_control test_rate_sim test_input test_http_rules test_auth test_admission test_host_client test_pairing; do
+for t in test_rate_control test_rate_sim test_input test_input_queue test_http_rules test_auth test_admission test_host_client test_pairing; do
   "$OUTDIR/$t" "$OUTDIR" || failed=1
 done
 # 前端的規則（鎖住滑鼠、WebRTC 的畫面交給 worker、從背景回來）。有 node 才跑

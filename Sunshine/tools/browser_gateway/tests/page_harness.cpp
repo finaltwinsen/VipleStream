@@ -125,7 +125,9 @@ namespace {
       log::print(log::info, "[input] pad {} {:x}", s, p.buttons);
     }
 
-    void text(std::string_view s) override {
+    void cancel_text(int) override {}
+
+    void text(int, std::string_view s) override {
       log::print(log::info, "[input] text length {}", s.size());
     }
 

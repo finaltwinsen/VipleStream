@@ -6,6 +6,7 @@
 
 #include "backend.h"
 #include "host_client.h"
+#include "input_queue.h"
 
 #include <condition_variable>
 #include <mutex>
@@ -31,7 +32,8 @@ namespace gw {
     void touch(touch_e ev, uint32_t id, float x, float y, float pressure) override;
     void pad_arrival(uint8_t slot, uint16_t mask, uint8_t type, bool rumble) override;
     void pad_state(uint8_t slot, uint16_t mask, const pad_state_t &state) override;
-    void text(std::string_view utf8) override;
+    void text(int conn, std::string_view utf8) override;
+    void cancel_text(int conn) override;
 
   private:
     struct callbacks_t;  ///< common-c 的 C 回呼
@@ -41,7 +43,10 @@ namespace gw {
     stream_end_t session();
     std::optional<stream_end_t> launch(struct launch_params_t &params, struct launch_result_t &result, const server_info_t &info);
     void set_live(bool on);
-    void emulate_touch(touch_e ev, uint32_t id, float x, float y);
+    void feed();
+    void enqueue(input_event_t event);
+    bool deliver(const input_event_t &event);
+    int emulate_touch(const input_event_t &event);
 
     const host_client_t &host;
     std::thread worker;
@@ -56,6 +61,9 @@ namespace gw {
 
     std::mutex input;  ///< LiSend* 與 LiStopConnection 不能同時跑
     bool live {};
+    input_queue_t queue;
+    std::condition_variable queue_wake;
+    std::thread feeder;  ///< 佇列裡還有東西時每 10 毫秒試一次
     bool touch_unsupported {};
     std::optional<uint32_t> mouse_finger;
 

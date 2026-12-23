@@ -112,7 +112,7 @@ namespace gw {
     };
 
     void on_text(int id, std::string_view text);
-    void on_binary(int id, std::span<const uint8_t> data);
+    void on_binary(int id, std::span<const uint8_t> data, via_e via = via_e::ws);
     void on_closed(int id);
     void invalid(int id);
 

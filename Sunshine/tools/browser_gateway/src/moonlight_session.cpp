@@ -151,7 +151,10 @@ namespace gw {
   };
 
   moonlight_session_t::moonlight_session_t(const host_client_t &client):
-      host {client} {
+      host {client},
+      queue {[this](const input_event_t &e) {
+        return deliver(e);
+      }} {
   }
 
   moonlight_session_t::~moonlight_session_t() {
@@ -396,10 +399,48 @@ namespace gw {
   // ── 輸入 ─────────────────────────────────────────────────────────────────
 
   void moonlight_session_t::set_live(bool on) {
+    {
+      std::lock_guard lock {input};
+      live = on;
+      touch_unsupported = false;
+      mouse_finger.reset();
+      queue.clear();
+      queue_wake.notify_all();
+    }
+    if (feeder.joinable()) {
+      feeder.join();
+    }
+    if (on) {
+      feeder = std::thread {[this] {
+        feed();
+      }};
+    }
+  }
+
+  void moonlight_session_t::feed() {
+    // 不放在場次那條執行緒：它換碼率時會等主機回應，這段時間還沒送出的「放開」不能跟著等
+    std::unique_lock lock {input};
+    while (live) {
+      if (queue.empty()) {
+        queue_wake.wait(lock);
+      } else {
+        queue_wake.wait_for(lock, std::chrono::milliseconds {10});
+      }
+      if (live) {
+        queue.pump(now_ms());
+      }
+    }
+  }
+
+  void moonlight_session_t::enqueue(input_event_t e) {
     std::lock_guard lock {input};
-    live = on;
-    touch_unsupported = false;
-    mouse_finger.reset();
+    if (!live) {
+      return;
+    }
+    queue.push(std::move(e), now_ms());
+    if (!queue.empty()) {
+      queue_wake.notify_all();
+    }
   }
 
   void moonlight_session_t::request_idr() {
@@ -410,113 +451,156 @@ namespace gw {
   }
 
   void moonlight_session_t::mouse_move(int16_t dx, int16_t dy) {
-    std::lock_guard lock {input};
-    if (live) {
-      LiSendMouseMoveEvent(dx, dy);
-    }
+    input_event_t e {.kind = input_event_t::kind_e::move};
+    e.dx = dx;
+    e.dy = dy;
+    enqueue(std::move(e));
   }
 
   void moonlight_session_t::mouse_position(uint16_t x, uint16_t y) {
-    std::lock_guard lock {input};
-    if (live) {
-      LiSendMousePositionEvent(static_cast<short>(x / 2), static_cast<short>(y / 2), 32767, 32767);
-    }
+    input_event_t e {.kind = input_event_t::kind_e::position};
+    e.px = x;
+    e.py = y;
+    enqueue(std::move(e));
   }
 
   void moonlight_session_t::mouse_button(uint8_t button, bool down) {
-    std::lock_guard lock {input};
-    if (live) {
-      LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, button);
-    }
+    enqueue({.kind = input_event_t::kind_e::button, .id = button, .down = down});
   }
 
   void moonlight_session_t::scroll(int16_t dy, int16_t dx) {
-    std::lock_guard lock {input};
-    if (!live) {
-      return;
-    }
     if (dy != 0) {
-      LiSendHighResScrollEvent(dy);
+      input_event_t e {.kind = input_event_t::kind_e::wheel};
+      e.dy = dy;
+      enqueue(std::move(e));
     }
     if (dx != 0) {
-      LiSendHighResHScrollEvent(dx);
+      input_event_t e {.kind = input_event_t::kind_e::hwheel};
+      e.dx = dx;
+      enqueue(std::move(e));
     }
   }
 
   void moonlight_session_t::key(uint16_t vk, bool down, uint8_t mods) {
-    std::lock_guard lock {input};
-    if (live) {
-      LiSendKeyboardEvent2(static_cast<short>(0x8000 | vk), down ? KEY_ACTION_DOWN : KEY_ACTION_UP, static_cast<char>(mods), 0);
-    }
+    enqueue({.kind = input_event_t::kind_e::key, .id = vk, .down = down, .mods = mods});
   }
 
   void moonlight_session_t::touch(touch_e ev, uint32_t id, float x, float y, float pressure) {
-    std::lock_guard lock {input};
-    if (!live) {
-      return;
-    }
-    if (!touch_unsupported) {
-      static constexpr uint8_t types[] {LI_TOUCH_EVENT_HOVER, LI_TOUCH_EVENT_DOWN, LI_TOUCH_EVENT_UP, LI_TOUCH_EVENT_MOVE, LI_TOUCH_EVENT_CANCEL, LI_TOUCH_EVENT_CANCEL_ALL};
-      if (LiSendTouchEvent(types[static_cast<uint8_t>(ev)], id, x, y, pressure, 0, 0, LI_ROT_UNKNOWN) != LI_ERR_UNSUPPORTED) {
-        return;
-      }
-      touch_unsupported = true;
-      log::print(log::info, "[stream] the host has no touch input; the first finger acts as the mouse");
-    }
-    emulate_touch(ev, id, x, y);
-  }
-
-  void moonlight_session_t::emulate_touch(touch_e ev, uint32_t id, float x, float y) {
-    const auto move = [&] {
-      LiSendMousePositionEvent(static_cast<short>(x * 32767), static_cast<short>(y * 32767), 32767, 32767);
-    };
-    if (ev == touch_e::down && !mouse_finger) {
-      mouse_finger = id;
-      move();
-      LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
-    } else if (ev == touch_e::move && mouse_finger == id) {
-      move();
-    } else if (ev == touch_e::cancel_all || ((ev == touch_e::up || ev == touch_e::cancel) && mouse_finger == id)) {
-      if (mouse_finger) {
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-      }
-      mouse_finger.reset();
-    }
+    input_event_t e {.kind = input_event_t::kind_e::touch, .id = id};
+    e.action = ev;
+    e.x = x;
+    e.y = y;
+    e.pressure = pressure;
+    enqueue(std::move(e));
   }
 
   void moonlight_session_t::pad_arrival(uint8_t slot, uint16_t mask, uint8_t type, bool rumble) {
-    std::lock_guard lock {input};
-    if (live) {
-      constexpr uint32_t buttons = 0xF7FF;  // 標準手把（含 Guide）；背鍵與觸控板有沒有，網頁不一定知道
-      LiSendControllerArrivalEvent(slot, mask, type, buttons, static_cast<uint16_t>(LI_CCAP_ANALOG_TRIGGERS | (rumble ? LI_CCAP_RUMBLE : 0)));
-    }
+    input_event_t e {.kind = input_event_t::kind_e::arrival, .id = slot};
+    e.mask = mask;
+    e.type = type;
+    e.rumble = rumble;
+    enqueue(std::move(e));
   }
 
-  void moonlight_session_t::pad_state(uint8_t slot, uint16_t mask, const pad_state_t &s) {
-    std::lock_guard lock {input};
-    if (live) {
-      LiSendMultiControllerEvent(slot, static_cast<short>(mask), static_cast<int>(s.buttons), s.lt, s.rt, s.lx, s.ly, s.rx, s.ry);
-    }
+  void moonlight_session_t::pad_state(uint8_t slot, uint16_t mask, const pad_state_t &state) {
+    input_event_t e {.kind = input_event_t::kind_e::pad, .id = slot};
+    e.mask = mask;
+    e.pad = state;
+    enqueue(std::move(e));
   }
 
-  void moonlight_session_t::text(std::string_view utf8) {
+  void moonlight_session_t::text(int conn, std::string_view utf8) {
     std::lock_guard lock {input};
     if (!live) {
       return;
     }
-    // 換行用 Enter 送：以文字送的換行很多程式不當成送出
-    while (!utf8.empty()) {
-      const auto n = utf8.find_first_of("\r\n");
-      const auto line = utf8.substr(0, n);
-      if (!line.empty()) {
-        LiSendUtf8TextEvent(line.data(), static_cast<unsigned int>(line.size()));
-      }
-      if (n == std::string_view::npos) {
-        break;
-      }
-      LiSendKeyboardEvent2(static_cast<short>(0x8000 | 0x0D), KEY_ACTION_DOWN, 0, 0);
-      LiSendKeyboardEvent2(static_cast<short>(0x8000 | 0x0D), KEY_ACTION_UP, 0, 0);
-      utf8.remove_prefix(n + (utf8.substr(n).starts_with("\r\n") ? 2 : 1));
+    if (!queue.text(conn, utf8, now_ms())) {
+      log::print(log::warning, "[input] too much text is waiting; {} bytes were not typed", utf8.size());
     }
+    if (!queue.empty()) {
+      queue_wake.notify_all();
+    }
+  }
+
+  void moonlight_session_t::cancel_text(int conn) {
+    std::lock_guard lock {input};
+    queue.cancel_text(conn);
+  }
+
+  bool moonlight_session_t::deliver(const input_event_t &e) {
+    using kind_e = input_event_t::kind_e;
+    // LiSend* 直接回傳它佇列的結果：2＝滿了（LinkedBlockingQueue.h 的 LBQ_BOUND_EXCEEDED）。其他失敗再送也一樣
+    constexpr int queue_full = 2;
+    int rc = 0;
+    switch (e.kind) {
+      case kind_e::move:
+        LiSendMouseMoveEvent(e.dx, e.dy);
+        return true;  // 滿了的時候位移已經加進它自己的累計，下一次移動會一起送；再送一次就變成兩倍
+      case kind_e::position:
+        rc = LiSendMousePositionEvent(static_cast<short>(e.px / 2), static_cast<short>(e.py / 2), 32767, 32767);
+        break;
+      case kind_e::button:
+        rc = LiSendMouseButtonEvent(e.down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, static_cast<int>(e.id));
+        break;
+      case kind_e::wheel:
+        rc = LiSendHighResScrollEvent(e.dy);
+        break;
+      case kind_e::hwheel:
+        rc = LiSendHighResHScrollEvent(e.dx);
+        break;
+      case kind_e::key:
+        rc = LiSendKeyboardEvent2(static_cast<short>(0x8000 | e.id), e.down ? KEY_ACTION_DOWN : KEY_ACTION_UP, static_cast<char>(e.mods), 0);
+        break;
+      case kind_e::touch:
+        if (!touch_unsupported) {
+          static constexpr uint8_t types[] {LI_TOUCH_EVENT_HOVER, LI_TOUCH_EVENT_DOWN, LI_TOUCH_EVENT_UP, LI_TOUCH_EVENT_MOVE, LI_TOUCH_EVENT_CANCEL, LI_TOUCH_EVENT_CANCEL_ALL};
+          rc = LiSendTouchEvent(types[static_cast<uint8_t>(e.action)], e.id, e.x, e.y, e.pressure, 0, 0, LI_ROT_UNKNOWN);
+          if (rc != LI_ERR_UNSUPPORTED) {
+            break;
+          }
+          touch_unsupported = true;
+          log::print(log::info, "[stream] the host has no touch input; the first finger acts as the mouse");
+        }
+        rc = emulate_touch(e);
+        break;
+      case kind_e::arrival:
+        {
+          constexpr uint32_t buttons = 0xF7FF;  // 標準手把（含 Guide）；背鍵與觸控板有沒有，網頁不一定知道
+          rc = LiSendControllerArrivalEvent(static_cast<uint8_t>(e.id), e.mask, e.type, buttons, static_cast<uint16_t>(LI_CCAP_ANALOG_TRIGGERS | (e.rumble ? LI_CCAP_RUMBLE : 0)));
+          break;
+        }
+      case kind_e::pad:
+        rc = LiSendMultiControllerEvent(static_cast<short>(e.id), static_cast<short>(e.mask), static_cast<int>(e.pad.buttons), e.pad.lt, e.pad.rt, e.pad.lx, e.pad.ly, e.pad.rx, e.pad.ry);
+        break;
+      case kind_e::text:
+        rc = LiSendUtf8TextEvent(e.text.data(), static_cast<unsigned int>(e.text.size()));
+        break;
+    }
+    return rc != queue_full;
+  }
+
+  /// 可能因為佇列滿了再叫一次同樣的內容，所以送成了才記狀態
+  int moonlight_session_t::emulate_touch(const input_event_t &e) {
+    const auto move = [&] {
+      return LiSendMousePositionEvent(static_cast<short>(e.x * 32767), static_cast<short>(e.y * 32767), 32767, 32767);
+    };
+    int rc = 0;
+    if (e.action == touch_e::down && !mouse_finger) {
+      rc = move();
+      if (rc == 0) {
+        rc = LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+      }
+      if (rc == 0) {
+        mouse_finger = e.id;
+      }
+    } else if (e.action == touch_e::move && mouse_finger == e.id) {
+      rc = move();
+    } else if (mouse_finger && (e.action == touch_e::cancel_all || ((e.action == touch_e::up || e.action == touch_e::cancel) && mouse_finger == e.id))) {
+      rc = LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+      if (rc == 0) {
+        mouse_finger.reset();
+      }
+    }
+    return rc;
   }
 }  // namespace gw
