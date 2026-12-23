@@ -400,7 +400,13 @@ public class CachedAppAssetLoader {
         // cancel it. If the task is already loading the same image,
         // we return and let that load finish.
         if (!cancelPendingLoad(tuple, imgView)) {
-            return true;
+            // §BOXART-STUCK（2026-12-23）：載入已經做完、只剩淡入動畫時，上面的 clearAnimation() 會把還沒開始的動畫拿掉
+            // （不會有 onAnimationEnd），這裡再返回的話格子就停在灰底圖、名稱也已經藏起來。圖已在記憶體裡就往下直接換上。
+            final LoaderTask pending = getLoaderTask(imgView);
+            if (pending == null || pending.getStatus() != AsyncTask.Status.FINISHED ||
+                    memoryLoader.loadBitmapFromCache(tuple) == null) {
+                return true;
+            }
         }
 
         // Always set the name text so we have it if needed later

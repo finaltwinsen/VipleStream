@@ -518,6 +518,32 @@ void testAfterEof()
     }
 }
 
+// §MEDIA-PAUSE-REOPEN：只有暫停夠久之後的第一次斷線算數
+void testIdlePause()
+{
+    IdlePause p;
+    p.sample(false, 0.0);
+    p.sample(true, 10.0);
+    p.sample(true, 10.0 + kIdlePauseSec - 1.0);
+    CHECK(!p.longPaused());
+    p.sample(false, 80.0);  // 短暫停好幾次不累加
+    p.sample(true, 81.0);
+    p.sample(true, 100.0);
+    CHECK(!p.longPaused());
+    p.sample(true, 81.0 + kIdlePauseSec);
+    CHECK(p.longPaused());
+    p.sample(false, 200.0);  // 續播後仍要記得：緩衝播完才會發現斷線
+    CHECK(p.longPaused());
+    p.reset(210.0);
+    CHECK(!p.longPaused());
+    p.sample(true, 300.0);  // 暫停途中重開過：從重開那一刻重新算
+    p.reset(340.0);
+    p.sample(true, 340.0 + kIdlePauseSec - 1.0);
+    CHECK(!p.longPaused());
+    p.sample(true, 340.0 + kIdlePauseSec);
+    CHECK(p.longPaused());
+}
+
 }  // namespace
 
 int main()
@@ -535,6 +561,7 @@ int main()
     testAdvice();
     testHeightAndCodec();
     testAfterEof();
+    testIdlePause();
     std::printf("player_quality: %d checks, %d failed\n", g_Checks, g_Failed);
     return g_Failed;
 }

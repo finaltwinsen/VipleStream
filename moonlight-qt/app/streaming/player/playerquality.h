@@ -391,4 +391,39 @@ private:
     double m_FailBackoffSec = 0.0;
 };
 
+// §MEDIA-PAUSE-REOPEN（2026-12-23）：暫停很久時緩衝存滿、不再讀，主機約 120 秒後會收掉那條轉檔串流。續播把緩衝播完才會發現斷了，
+// 這不是線路或轉檔有問題：要用原來的畫質接回，換回原檔的話慢的線路會先卡一次才又降下來。
+// 只在暫停過這麼久之後的第一次斷線算數；重開或換過來源就重新計算（reset）。
+constexpr double kIdlePauseSec = 60.0;
+
+class IdlePause
+{
+public:
+    void sample(bool paused, double nowSec)
+    {
+        if (!paused) {
+            m_SinceSec = -1.0;
+            return;
+        }
+        if (m_SinceSec < 0.0) {
+            m_SinceSec = nowSec;
+        }
+        if (nowSec - m_SinceSec >= kIdlePauseSec) {
+            m_Long = true;
+        }
+    }
+    bool longPaused() const { return m_Long; }
+    void reset(double nowSec)
+    {
+        m_Long = false;
+        if (m_SinceSec >= 0.0) {
+            m_SinceSec = nowSec;
+        }
+    }
+
+private:
+    double m_SinceSec = -1.0;
+    bool m_Long = false;
+};
+
 }  // namespace playerquality

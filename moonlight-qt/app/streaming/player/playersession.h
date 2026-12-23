@@ -238,6 +238,7 @@ private:
     MediaOptions m_BaseOpts;            // 原檔的開檔設定（開成功之後存下來）
     bool m_HostShare = false;           // 主機分享的檔（才有轉檔）
     playerquality::Controller m_Quality;
+    playerquality::IdlePause m_IdlePause;  // §MEDIA-PAUSE-REOPEN
     std::string m_TranscodeCodec;       // 要主機轉成的格式；空＝主機不能轉
     SourceChoice m_Active;
     double m_OrigNeedMbps = 0.0;        // 原檔需要的速率（播原檔時量的；之前用容器寫的平均）

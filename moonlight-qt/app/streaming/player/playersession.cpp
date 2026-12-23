@@ -1887,6 +1887,7 @@ void PlayerSession::finishStandby(bool ok)
     m_Media->setPaused(paused);
     m_Active = m_Next;
     m_Quality.switched(nowSec, m_Active.kbps);
+    m_IdlePause.reset(nowSec);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] switched to %s%s at %.2f s (handover point %.2f s, ready in %llu ms): %s",
                 sourceName(m_Active.kbps), m_Active.kbps > 0 ? (" " + m_Active.codec + " h=" + std::to_string(m_Active.height)).c_str() : "",
                 pos, m_SwitchAtSec, static_cast<unsigned long long>((nowNs - m_SwitchStartNs) / 1000000ull), m_Media->describe().c_str());
@@ -1937,6 +1938,7 @@ bool PlayerSession::reopenAt(const SourceChoice& c, double atSec, QString* error
     m_Media->setVolume(vol);
     const double nowSec = static_cast<double>(steadyNowNs() - m_StartNs) / 1e9;
     m_Quality.forced(nowSec, got.kbps);
+    m_IdlePause.reset(nowSec);
     const bool changed = got.kbps != m_Active.kbps;
     m_Active = got;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] reopened %s at %.1f s in %llu ms: %s", sourceName(got.kbps), atSec,
@@ -1951,6 +1953,7 @@ bool PlayerSession::pumpQuality()
 {
     const uint64_t nowNs = steadyNowNs();
     const double nowSec = static_cast<double>(nowNs - m_StartNs) / 1e9;
+    m_IdlePause.sample(m_Media->paused(), nowSec);
 
     // 1. 轉檔中跳轉：從新位置重開一條
     if (m_SeekReopenTo >= 0.0) {
@@ -1962,20 +1965,25 @@ bool PlayerSession::pumpQuality()
         }
         return true;
     }
-    // 2. 正在播的轉檔串流斷了、或還沒到片尾就結束了（主機把它關掉）：從目前位置換回原檔，之後退避
+    // 2. 正在播的轉檔串流斷了、或還沒到片尾就結束了（主機把它關掉）：從目前位置換回原檔，之後退避；
+    //    長時間暫停後才斷的（§MEDIA-PAUSE-REOPEN）用原來的畫質接回，不算轉檔失敗
     if (m_Active.kbps > 0 && m_Standby == nullptr) {
         const double pos = m_Media->position();
         const bool broken = !m_Media->fatalError().empty();
         const bool early = m_Media->finished() && m_DurationSec > 0.0 && pos < m_DurationSec - 2.0;
         if (broken || early) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] the transcoded stream %s at %.1f s (%s): back to the original",
-                        broken ? "broke" : "ended early", pos, broken ? m_Media->fatalError().c_str() : "eof");
+            const bool idle = m_IdlePause.longPaused();
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] the transcoded stream %s at %.1f s (%s): %s",
+                        broken ? "broke" : "ended early", pos, broken ? m_Media->fatalError().c_str() : "eof",
+                        idle ? "closed during a long pause, opening the same quality again" : "back to the original");
             QString err;
-            if (!reopenAt(SourceChoice(), pos, &err)) {
+            if (!reopenAt(idle ? m_Active : SourceChoice(), pos, &err)) {
                 m_QualityFatal = err;
                 return true;
             }
-            m_Quality.switchFailed(nowSec);
+            if (!idle) {
+                m_Quality.switchFailed(nowSec);
+            }
             return true;
         }
     }
