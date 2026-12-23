@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Touchpad',
   sFill: 'Vyplnit obrazovku',
   sFillHint: 'Roztáhne obraz, takže nezůstanou černé pruhy.',
+  sLock: 'Zamknout myš ve hrách',
+  sLockHint: 'Ve hře nebo na celé obrazovce kliknutím do obrazu udržíte myš uvnitř. Ctrl+Alt+Shift+Z ji uvolní nebo zamkne. Na celé obrazovce jde Esc do hry.',
   sSwap: 'Prohodit na gamepadu A/B a X/Y',
   sLang: 'Jazyk',
   sApply: 'Použít a znovu připojit',

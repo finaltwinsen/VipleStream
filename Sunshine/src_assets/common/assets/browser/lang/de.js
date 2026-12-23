@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Touchpad',
   sFill: 'Bildschirm ausfüllen',
   sFillHint: 'Streckt das Bild, statt schwarze Balken anzuzeigen.',
+  sLock: 'Maus in Spielen sperren',
+  sLockHint: 'Im Spiel oder im Vollbild hält ein Klick ins Bild die Maus darin fest. Strg+Alt+Umschalt+Z gibt sie frei oder sperrt sie. Im Vollbild geht Esc an das Spiel.',
   sSwap: 'A/B und X/Y am Gamepad tauschen',
   sLang: 'Sprache',
   sApply: 'Übernehmen und neu verbinden',

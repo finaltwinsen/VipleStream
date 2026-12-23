@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Bàn di chuột',
   sFill: 'Lấp đầy màn hình',
   sFillHint: 'Kéo giãn hình ảnh thay vì để lại viền đen.',
+  sLock: 'Khóa chuột trong trò chơi',
+  sLockHint: 'Trong trò chơi hoặc khi toàn màn hình, nhấp vào hình để chuột không ra ngoài. Ctrl+Alt+Shift+Z để thả hoặc khóa chuột. Khi toàn màn hình, Esc được gửi vào trò chơi.',
   sSwap: 'Hoán đổi A/B và X/Y trên tay cầm',
   sLang: 'Ngôn ngữ',
   sApply: 'Áp dụng và kết nối lại',

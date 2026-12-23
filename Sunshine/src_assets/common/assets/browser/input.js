@@ -16,6 +16,9 @@ export function contentRect(r, vw, vh, fill) {
 const wheelScale = (e) => (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1.2);
 export const mouseButton = (e) => [MOUSE.LEFT, MOUSE.MIDDLE, MOUSE.RIGHT, MOUSE.X1, MOUSE.X2][e.button];
 
+const BUTTON_BITS = [[MOUSE.LEFT, 1], [MOUSE.RIGHT, 2], [MOUSE.MIDDLE, 4], [MOUSE.X1, 8], [MOUSE.X2, 16]];
+const ESC = 0x1b;
+
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 /** 觸控板手勢：一指移動、點一下左鍵、點兩下按住拖曳、兩指捲動／右鍵、三指中鍵 */
@@ -218,7 +221,8 @@ export class SurfaceInput {
   /**
    * @param {HTMLElement} el 接收觸控與滑鼠的元素
    * @param {{send: (b: ArrayBuffer, move?: boolean) => void, video: () => {w: number, h: number, fill: boolean},
-   *          mode: () => string, onActivity?: () => void, blocked: () => boolean}} o
+   *          mode: () => string, onActivity?: () => void, blocked: () => boolean, wantLock?: () => boolean, shortcut?: (e: KeyboardEvent) => boolean}} o
+   *          wantLock：點畫面時要不要把滑鼠鎖住（遊戲）
    */
   constructor(el, o) {
     this.el = el;
@@ -233,6 +237,10 @@ export class SurfaceInput {
     this.buttons = new Set();
     this.rel = { x: 0, y: 0 };
     this.wheel = { x: 0, y: 0 };
+    this.free = false; // 使用者按快速鍵放開的，點畫面不要再鎖回去
+    this.unlocking = false;
+    this.relock = false; // 按 Esc 被瀏覽器放開的：下一次按鍵就鎖回去，不必特地點畫面
+    this.escAt = -1e9;
     this.abort = new AbortController();
     this.#listen();
   }
@@ -254,14 +262,52 @@ export class SurfaceInput {
       if (document.hidden) this.releaseAll();
     });
     on(document, 'pointerlockchange', () => {
-      if (document.pointerLockElement !== el) this.#releaseButtons();
+      if (this.locked) {
+        this.mouse = null;
+        return;
+      }
+      this.#releaseButtons();
+      // 視窗模式下，放開鎖定的那一下 Esc 被瀏覽器拿走了；遊戲在等它開選單，替使用者補送
+      if (!this.unlocking && document.hasFocus() && performance.now() - this.escAt > 300) {
+        this.keys.combo([ESC]);
+        this.relock = true;
+      }
+      this.unlocking = false;
     });
+  }
+
+  get locked() {
+    return document.pointerLockElement === this.el;
+  }
+
+  /** 要在使用者手勢裡呼叫。遊戲自己會處理加速，拿得到沒加速過的位移就用 */
+  async lock() {
+    this.free = this.relock = false;
+    if (this.locked || !this.el.requestPointerLock) return;
+    try {
+      await this.el.requestPointerLock({ unadjustedMovement: true });
+    } catch (e) {
+      if (e?.name !== 'NotSupportedError') return; // 剛按 Esc 放開的一秒內瀏覽器不給鎖，下一次點擊再試
+      try {
+        await this.el.requestPointerLock();
+      } catch {
+        // 同上
+      }
+    }
+  }
+
+  /** 程式要放開（畫面上出現要點的東西）；下次點畫面會再鎖回去 */
+  unlock() {
+    this.relock = false;
+    if (!this.locked) return;
+    this.unlocking = true;
+    document.exitPointerLock();
   }
 
   dispose() {
     this.releaseAll();
     this.abort.abort();
-    if (document.pointerLockElement === this.el) document.exitPointerLock();
+    this.unlock();
   }
 
   releaseAll() {
@@ -294,7 +340,8 @@ export class SurfaceInput {
     e.preventDefault();
     this.o.onActivity?.();
     if (e.pointerType === 'mouse') {
-      this.#mouseButton(e, true);
+      this.#mouseButtons(e);
+      if (!this.locked && !this.free && this.o.wantLock?.()) this.lock();
       return;
     }
     try {
@@ -320,13 +367,8 @@ export class SurfaceInput {
 
   #move(e) {
     if (e.pointerType === 'mouse') {
-      if (document.pointerLockElement === this.el) {
-        this.rel.x += e.movementX;
-        this.rel.y += e.movementY;
-      } else {
-        this.mouse = this.#norm(e);
-      }
-      this.#schedule();
+      this.follow(e);
+      this.#mouseButtons(e);
       return;
     }
     if (this.pad.pts.has(e.pointerId)) {
@@ -343,10 +385,21 @@ export class SurfaceInput {
     this.#schedule();
   }
 
+  /** 滑鼠移到哪裡。畫面上蓋著的按鈕也會轉過來，游標經過時主機那邊才不會停住 */
+  follow(e) {
+    if (this.locked) {
+      this.rel.x += e.movementX;
+      this.rel.y += e.movementY;
+    } else {
+      this.mouse = this.#norm(e);
+    }
+    this.#schedule();
+  }
+
   #up(e, cancelled) {
     if (e.pointerType === 'mouse') {
       if (cancelled) this.#releaseButtons();
-      else this.#mouseButton(e, false);
+      else this.#mouseButtons(e);
       return;
     }
     if (this.pad.pts.has(e.pointerId)) {
@@ -381,9 +434,20 @@ export class SurfaceInput {
     this.mouse = null;
   }
 
-  #mouseButton(e, down) {
-    const b = mouseButton(e);
-    if (!b || down === this.buttons.has(b)) return;
+  /**
+   * 已經按著一個鍵時，再按下或放開別的鍵只會有 pointermove，沒有 pointerdown／up（按住右鍵瞄準、左鍵開火）。
+   * 所以每個事件都對一次按鍵狀態。按下只認這個事件自己說的那一顆：在別的地方按住再拖進來的不算。
+   */
+  #mouseButtons(e) {
+    const now = mouseButton(e);
+    for (const [b, bit] of BUTTON_BITS) {
+      if (!(e.buttons & bit)) this.#mouseButton(e, b, false);
+      else if (b === now) this.#mouseButton(e, b, true);
+    }
+  }
+
+  #mouseButton(e, b, down) {
+    if (down === this.buttons.has(b)) return;
     if (down) {
       this.buttons.add(b);
       try {
@@ -393,7 +457,7 @@ export class SurfaceInput {
       }
     } else this.buttons.delete(b);
     this.#flush();
-    if (document.pointerLockElement !== this.el) {
+    if (!this.locked) {
       // 位置走不保序的通道，點擊走保序的，兩者可能對調；點之前在同一條再送一次位置
       const n = this.#norm(e);
       this.send(packMoveAbs(n.x, n.y));
@@ -424,6 +488,28 @@ export class SurfaceInput {
     // 輸入法組字中的按鍵不是要給主機的
     if (e.isComposing || e.keyCode === 229) return;
     if (down && codeToVk(e.code)) e.preventDefault();
+    if (e.code === 'Escape') this.escAt = performance.now();
+    // 跟桌面版一樣的快速鍵：放開或鎖住滑鼠
+    if (down && e.code === 'KeyZ' && e.ctrlKey && e.altKey && e.shiftKey) {
+      if (e.repeat) return;
+      this.releaseAll();
+      if (this.locked) {
+        this.unlock();
+        this.free = true;
+      } else this.lock();
+      return;
+    }
+    if (down && this.o.shortcut?.(e)) {
+      e.preventDefault();
+      this.releaseAll();
+      return;
+    }
+    // Esc 不算使用者手勢，而且那一下多半就是要關選單
+    if (down && this.relock && e.code !== 'Escape' && this.o.wantLock?.()) {
+      this.lock().then(() => {
+        this.relock = !this.locked && !this.free;
+      });
+    }
     this.keys.hardware(e, down);
   }
 }

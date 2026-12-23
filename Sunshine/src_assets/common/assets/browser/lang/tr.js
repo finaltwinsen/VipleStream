@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Touchpad',
   sFill: 'Ekranı doldur',
   sFillHint: 'Siyah şerit bırakmak yerine görüntüyü esnetir.',
+  sLock: 'Oyunlarda fareyi kilitle',
+  sLockHint: 'Oyunda veya tam ekranda görüntüye tıklayınca fare dışarı çıkmaz. Ctrl+Alt+Shift+Z serbest bırakır veya kilitler. Tam ekranda Esc oyuna gider.',
   sSwap: 'Oyun kolunda A/B ve X/Y’nin yerini değiştir',
   sLang: 'Dil',
   sApply: 'Uygula ve yeniden bağlan',

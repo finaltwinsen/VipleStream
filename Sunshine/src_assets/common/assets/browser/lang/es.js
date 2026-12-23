@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Panel táctil',
   sFill: 'Llenar la pantalla',
   sFillHint: 'Estira la imagen en lugar de dejar bandas negras.',
+  sLock: 'Bloquear el ratón en los juegos',
+  sLockHint: 'En un juego o a pantalla completa, haz clic en la imagen para que el ratón no se salga. Ctrl+Alt+Mayús+Z lo libera o lo bloquea. A pantalla completa, Esc va al juego.',
   sSwap: 'Intercambiar A/B y X/Y en el mando',
   sLang: 'Idioma',
   sApply: 'Aplicar y reconectar',

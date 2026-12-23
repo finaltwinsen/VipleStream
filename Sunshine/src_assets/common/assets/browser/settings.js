@@ -13,6 +13,7 @@ const DEFAULTS = {
   saver: false,
   touch: 'direct', // direct | pad
   fill: false,
+  lock: true, // 遊戲或全螢幕時，點畫面就鎖住滑鼠
   padSwap: false,
   stats: false,
   transport: 'auto', // 不放進介面；排查問題時手動改

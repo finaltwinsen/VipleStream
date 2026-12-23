@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Touchpad',
   sFill: 'Udfyld skærmen',
   sFillHint: 'Strækker billedet i stedet for at vise sorte bjælker.',
+  sLock: 'Lås musen i spil',
+  sLockHint: 'I et spil eller i fuld skærm holder et klik på billedet musen inde. Ctrl+Alt+Shift+Z slipper eller låser den. I fuld skærm går Esc til spillet.',
   sSwap: 'Byt om på A/B og X/Y på gamepadden',
   sLang: 'Sprog',
   sApply: 'Anvend, og opret forbindelse igen',

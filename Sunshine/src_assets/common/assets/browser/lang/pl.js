@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Touchpad',
   sFill: 'Wypełnij ekran',
   sFillHint: 'Rozciąga obraz zamiast zostawiać czarne pasy.',
+  sLock: 'Blokuj mysz w grach',
+  sLockHint: 'W grze lub na pełnym ekranie kliknięcie obrazu zatrzymuje mysz wewnątrz. Ctrl+Alt+Shift+Z zwalnia ją lub blokuje. Na pełnym ekranie Esc trafia do gry.',
   sSwap: 'Zamień przyciski A/B i X/Y kontrolera',
   sLang: 'Język',
   sApply: 'Zastosuj i połącz ponownie',

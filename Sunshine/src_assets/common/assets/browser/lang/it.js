@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Touchpad',
   sFill: 'Riempi lo schermo',
   sFillHint: 'Estende l’immagine invece di lasciare bande nere.',
+  sLock: 'Blocca il mouse nei giochi',
+  sLockHint: 'In un gioco o a schermo intero, un clic sull’immagine trattiene il mouse al suo interno. Ctrl+Alt+Maiusc+Z lo libera o lo blocca. A schermo intero Esc va al gioco.',
   sSwap: 'Scambia A/B e X/Y sul controller',
   sLang: 'Lingua',
   sApply: 'Applica e riconnetti',

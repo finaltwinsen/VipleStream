@@ -47,6 +47,8 @@ export class VideoPipe {
     this.shownAt = -1e9;
     this.drewAt = -1e9;
     this.late = false;
+    this.step = 1000 / 60; // 畫完這一張之後，下一張該隔多久
+    this.wasMid = false;
     this.window = { draws: 0, empty: 0, calm: 0 };
     this.config = null;
     this.decoder = null;
@@ -390,8 +392,9 @@ export class VideoPipe {
     }
     if (this.filling && this.ready.length > this.depth) this.filling = false;
     const none = this.filling || !this.ready.length;
-    // 螢幕更新率不是影像的整數倍時本來就有空的格；離上一張超過一張半才是真的晚到，一次只算一回
-    const empty = none && !this.late && performance.now() - this.drewAt > 1500 / this.rate;
+    // 螢幕更新率不是影像的整數倍時本來就有空的格；離上一張超過一張半才是真的晚到，一次只算一回。
+    // 有補幀時，沒有中間那張可以補（畫面沒動）的話，下一張本來就要等一整張的時間
+    const empty = none && !this.late && performance.now() - this.drewAt > 1.5 * this.step;
     if (none) {
       if (empty) {
         this.late = true;
@@ -402,6 +405,9 @@ export class VideoPipe {
     } else {
       this.late = false;
       this.drewAt = performance.now();
+      const { mid } = this.ready[0];
+      this.step = 1000 / (mid || this.wasMid ? this.rate : this.config?.fps || 60);
+      this.wasMid = mid;
       this.#draw();
       this.behind = this.ready.length > this.depth ? this.behind + 1 : 0;
       if (this.behind >= CATCH_UP_DRAWS) {

@@ -71,6 +71,7 @@ export async function openSettings(o) {
         { value: 'direct', label: t('sTouchDirect') }, { value: 'pad', label: t('sTouchPad') },
       ], settings.touch, live('touch'), t('sTouch'))),
       toggle(t('sFill'), t('sFillHint'), settings.fill, live('fill')),
+      matchMedia('(any-pointer: fine)').matches ? toggle(t('sLock'), t('sLockHint'), settings.lock, live('lock')) : null,
       toggle(t('sSwap'), null, settings.padSwap, live('padSwap')),
       row(t('sLang'), languageButton(() => {
         relang = true;

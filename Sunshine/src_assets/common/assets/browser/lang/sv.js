@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Styrplatta',
   sFill: 'Fyll skärmen',
   sFillHint: 'Sträcker ut bilden i stället för att visa svarta kanter.',
+  sLock: 'Lås musen i spel',
+  sLockHint: 'I ett spel eller i helskärm håller ett klick på bilden kvar musen. Ctrl+Alt+Skift+Z släpper eller låser den. I helskärm går Esc till spelet.',
   sSwap: 'Byt plats på A/B och X/Y på handkontrollen',
   sLang: 'Språk',
   sApply: 'Verkställ och återanslut',

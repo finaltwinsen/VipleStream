@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Pavé tactile',
   sFill: 'Remplir l’écran',
   sFillHint: 'Étire l’image au lieu de laisser des bandes noires.',
+  sLock: 'Verrouiller la souris dans les jeux',
+  sLockHint: 'En jeu ou en plein écran, un clic dans l’image y retient la souris. Ctrl+Alt+Maj+Z la libère ou la verrouille. En plein écran, Échap va au jeu.',
   sSwap: 'Inverser A/B et X/Y sur la manette',
   sLang: 'Langue',
   sApply: 'Appliquer et reconnecter',

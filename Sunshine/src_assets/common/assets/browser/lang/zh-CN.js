@@ -74,6 +74,8 @@ export default {
   sTouchPad: '触控板',
   sFill: '铺满屏幕',
   sFillHint: '拉伸画面，不留黑边。',
+  sLock: '游戏中锁定鼠标',
+  sLockHint: '在游戏或全屏时点一下画面，鼠标就不会跑出去。按 Ctrl+Alt+Shift+Z 松开或锁定。全屏时 Esc 会直接传给游戏。',
   sSwap: '互换手柄 A/B 和 X/Y 键',
   sLang: '语言',
   sApply: '应用并重新连接',

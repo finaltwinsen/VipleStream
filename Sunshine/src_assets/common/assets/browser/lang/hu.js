@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Érintőpad',
   sFill: 'Képernyő kitöltése',
   sFillHint: 'Fekete sávok helyett megnyújtja a képet.',
+  sLock: 'Egér zárolása játékban',
+  sLockHint: 'Játékban vagy teljes képernyőn a képre kattintva az egér a képen belül marad. A Ctrl+Alt+Shift+Z elengedi vagy zárolja. Teljes képernyőn az Esc a játékhoz jut.',
   sSwap: 'Az A/B és az X/Y gombok felcserélése a kontrolleren',
   sLang: 'Nyelv',
   sApply: 'Alkalmazás és újracsatlakozás',

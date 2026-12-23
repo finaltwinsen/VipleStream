@@ -229,6 +229,7 @@ async function launch(app) {
 }
 
 const GIVE_UP_MS = 60000;
+const DESKTOP = /desktop|桌面/i; // 主機預設的桌面項目，不是遊戲
 
 class StreamView {
   constructor(app) {
@@ -275,6 +276,13 @@ class StreamView {
         this.setTools(false);
         // 正在打字時點畫面，鍵盤才會收起來
         if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+      },
+      // 全螢幕時也鎖：碰到螢幕邊緣就沒有位移了。視窗裡的桌面不鎖，滑鼠要能自由進出
+      wantLock: () => settings.lock && this.live && (!DESKTOP.test(this.app.title) || !!document.fullscreenElement),
+      shortcut: (e) => {
+        if (e.code !== 'KeyX' || !e.ctrlKey || !e.altKey || !e.shiftKey || !document.fullscreenEnabled) return false;
+        if (!e.repeat) this.toggleFull();
+        return true;
       },
       blocked: () => dialogOpen() || document.activeElement instanceof HTMLInputElement,
     });
@@ -328,6 +336,7 @@ class StreamView {
     this.tools = h('nav.tools', { 'aria-label': t('tbOpen') });
     this.handle = h('button.handle', { type: 'button', onclick: () => this.setTools(true) }, icon('menu'));
     this.handle.setAttribute('aria-label', t('tbOpen'));
+    this.handle.addEventListener('pointermove', (e) => e.pointerType === 'mouse' && this.input.follow(e));
     this.top = h('div.dock.top');
     this.bottom = h('div.dock.bottom');
     show(h('main.stream', null, this.surface, this.stats, this.top, this.bottom, this.handle, this.tools, this.sound, this.cover));
@@ -344,6 +353,7 @@ class StreamView {
   setStage(key) {
     this.stage = key;
     if (this.live) return;
+    this.input.unlock(); // 蓋上來的提示有按鈕要點
     this.cover.hidden = false;
     // 已經有過畫面就留著最後一張當背景，不要整片變黑
     this.cover.classList.toggle('over', this.hadPicture);
@@ -367,6 +377,7 @@ class StreamView {
     if (on && this.live) {
       this.live = false;
       this.quiet = true;
+      this.input.unlock();
       this.cover.hidden = false;
       this.cover.classList.add('over');
       this.cover.replaceChildren(h('div.spinner'), h('h2', null, t('reconnecting')),
@@ -544,7 +555,7 @@ class StreamView {
       matchMedia('(any-pointer: fine)').matches && this.surface.requestPointerLock
         ? btn('mouse', t('tbMouse'), () => {
           this.setTools(false);
-          Promise.resolve(this.surface.requestPointerLock()).catch(() => {});
+          this.input.lock();
         }) : null,
       document.fullscreenEnabled
         ? btn(full ? 'fullexit' : 'full', full ? t('tbFullExit') : t('tbFull'), () => this.toggleFull()) : null,
@@ -574,6 +585,7 @@ class StreamView {
 
   async openSettings() {
     this.setTools(false);
+    this.input.unlock();
     this.input.releaseAll();
     const again = await openSettings({
       streaming: true,

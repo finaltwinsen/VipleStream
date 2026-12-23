@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Styreflate',
   sFill: 'Fyll skjermen',
   sFillHint: 'Strekker bildet i stedet for å vise svarte kanter.',
+  sLock: 'Lås musen i spill',
+  sLockHint: 'I et spill eller i fullskjerm holder et klikk på bildet musen inne. Ctrl+Alt+Shift+Z slipper eller låser den. I fullskjerm går Esc til spillet.',
   sSwap: 'Bytt om A/B og X/Y på kontrolleren',
   sLang: 'Språk',
   sApply: 'Bruk og koble til på nytt',

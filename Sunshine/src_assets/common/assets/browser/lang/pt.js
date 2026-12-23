@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Touchpad',
   sFill: 'Preencher o ecrã',
   sFillHint: 'Estica a imagem em vez de deixar barras pretas.',
+  sLock: 'Prender o rato nos jogos',
+  sLockHint: 'Num jogo ou em ecrã inteiro, clique na imagem para o rato não sair dela. Ctrl+Alt+Shift+Z liberta-o ou prende-o. Em ecrã inteiro, Esc vai para o jogo.',
   sSwap: 'Trocar A/B e X/Y no comando',
   sLang: 'Idioma',
   sApply: 'Aplicar e voltar a ligar',

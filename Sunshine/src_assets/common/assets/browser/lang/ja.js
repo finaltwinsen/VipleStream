@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'タッチパッド',
   sFill: '画面いっぱいに表示',
   sFillHint: '黒帯を残さず、映像を引き伸ばして表示します。',
+  sLock: 'ゲーム中はマウスを固定',
+  sLockHint: 'ゲーム中や全画面のとき、映像をクリックするとマウスが外に出なくなります。Ctrl+Alt+Shift+Z で解除・固定します。全画面では Esc はゲームに送られます。',
   sSwap: 'ゲームパッドのA/B、X/Yを入れ替える',
   sLang: '言語',
   sApply: '適用して再接続',

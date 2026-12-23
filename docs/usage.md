@@ -48,6 +48,8 @@ Devices that cannot install a client can stream in their web browser. This is of
 
 **Bitrate and frame generation:** from 2.1.182 the bitrate is fully automatic and needs no limit. **Frame generation** (off by default) has the host send half of the frames while this device fills in the rest: clearer on slow networks, with about 0.02 s more delay. It turns itself off on a device that is too slow.
 
+**Mouse in games:** from 2.1.185, clicking the picture in a game or in full screen keeps the mouse inside it, away from the edges and the toolbar. `Ctrl+Alt+Shift+Z` releases or locks it, and `Ctrl+Alt+Shift+X` toggles full screen. Use full screen for games that need Esc: in a window the browser releases the mouse when you press Esc, and the next key or click locks it again. For games started from the desktop, switch to full screen first or press `Ctrl+Alt+Shift+Z` once.
+
 **When the network drops:** from 2.1.181 a notice with **Leave** appears after about 2.5 seconds without data. After 1 minute without a connection the stream is left by itself, and the application list comes back when the network does.
 
 **From outside (always the case in a car):** a car's browser cannot reach the addresses in your home network, so you need an HTTPS address that leads to port 48019 of the host.

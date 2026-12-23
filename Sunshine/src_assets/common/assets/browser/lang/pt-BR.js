@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Touchpad',
   sFill: 'Preencher a tela',
   sFillHint: 'Estica a imagem em vez de deixar barras pretas.',
+  sLock: 'Prender o mouse nos jogos',
+  sLockHint: 'Em um jogo ou em tela cheia, clique na imagem para o mouse não sair dela. Ctrl+Alt+Shift+Z solta ou prende o mouse. Em tela cheia, Esc vai para o jogo.',
   sSwap: 'Inverter A/B e X/Y no controle',
   sLang: 'Idioma',
   sApply: 'Aplicar e reconectar',

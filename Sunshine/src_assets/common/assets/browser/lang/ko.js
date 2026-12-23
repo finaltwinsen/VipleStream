@@ -74,6 +74,8 @@ export default {
   sTouchPad: '터치패드',
   sFill: '화면 채우기',
   sFillHint: '검은 여백 없이 화면을 늘려서 표시합니다.',
+  sLock: '게임에서 마우스 고정',
+  sLockHint: '게임 중이거나 전체 화면일 때 화면을 클릭하면 마우스가 밖으로 나가지 않습니다. Ctrl+Alt+Shift+Z로 풀거나 고정합니다. 전체 화면에서는 Esc가 게임으로 전달됩니다.',
   sSwap: '게임패드 A/B, X/Y 바꾸기',
   sLang: '언어',
   sApply: '적용하고 다시 연결',

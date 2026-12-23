@@ -74,6 +74,8 @@ export default {
   sTouchPad: 'Touchpad',
   sFill: 'Scherm vullen',
   sFillHint: 'Rekt het beeld uit in plaats van zwarte balken te tonen.',
+  sLock: 'Muis vastzetten in games',
+  sLockHint: 'In een game of op volledig scherm houdt een klik op het beeld de muis erbinnen. Ctrl+Alt+Shift+Z laat hem los of zet hem vast. Op volledig scherm gaat Esc naar de game.',
   sSwap: 'A/B en X/Y op de gamepad omwisselen',
   sLang: 'Taal',
   sApply: 'Toepassen en opnieuw verbinden',
