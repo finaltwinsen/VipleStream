@@ -63,6 +63,9 @@ public:
 
     bool initialize(SDL_Window* window, int maxVideoFps, bool enablePacing);
 
+    // §FRUC-SESSION：串流中途請主機改了幀率。任何執行緒都可以呼叫；initialize() 之後才有意義
+    void setMaxVideoFps(int maxVideoFps);
+
     void signalVsync();
 
     void renderOnMainThread();
@@ -113,7 +116,7 @@ private:
 
     IVsyncSource* m_VsyncSource;
     IFFmpegRenderer* m_VsyncRenderer;
-    int m_MaxVideoFps;
+    std::atomic<int> m_MaxVideoFps;
     int m_DisplayFps;
     PVIDEO_STATS m_VideoStats;
     int m_RendererAttributes;

@@ -316,6 +316,8 @@ public:
     virtual const char* getUpscalerName() const { return nullptr; }
     virtual void toggleFRUC() {}
     std::atomic<bool> m_FRUCPaused{false};
+    // §FRUC-SESSION：這個渲染器會不會照主機的向量補幀。不會的話要請主機送完整幀率，不可以留在半幀
+    virtual bool canInterpolate() const { return false; }
 
     // v1.4.153 §R2-γ — Vulkan 主動 / 被動補幀模式查詢 + ratio 控制.
     // VkFrucRenderer override 提供真實實作; 其他 renderer 默認 active + 2x.

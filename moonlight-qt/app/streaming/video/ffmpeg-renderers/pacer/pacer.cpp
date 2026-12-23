@@ -370,6 +370,13 @@ void Pacer::handleVsync(int timeUntilNextVsyncUs)
 }
 
 
+void Pacer::setMaxVideoFps(int maxVideoFps)
+{
+    if (maxVideoFps > 0) {
+        m_MaxVideoFps = maxVideoFps;
+    }
+}
+
 bool Pacer::initialize(SDL_Window* window, int maxVideoFps, bool enablePacing)
 {
     m_MaxVideoFps = maxVideoFps;
@@ -379,7 +386,7 @@ bool Pacer::initialize(SDL_Window* window, int maxVideoFps, bool enablePacing)
     if (enablePacing) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Frame pacing: target %d Hz with %d FPS stream",
-                    m_DisplayFps, m_MaxVideoFps);
+                    m_DisplayFps, maxVideoFps);
 
         SDL_SysWMinfo info;
         SDL_VERSION(&info.version);
@@ -421,7 +428,7 @@ bool Pacer::initialize(SDL_Window* window, int maxVideoFps, bool enablePacing)
     else {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Frame pacing disabled: target %d Hz with %d FPS stream",
-                    m_DisplayFps, m_MaxVideoFps);
+                    m_DisplayFps, maxVideoFps);
     }
 
     if (m_VsyncSource != nullptr) {
@@ -507,7 +514,8 @@ void Pacer::renderFrame(AVFrame* frame)
         if (beforeRender - m_DiagStartUs >= 10000000ull && m_DiagN > 0) {
             // §LOGHYG-PACER-SEQ：這一行一次約 1 KB，占外部報告一成以上的篇幅，而七成的視窗每一張都準時、看不出東西。
             // 只在這一窗有幀等超過一個來源幀間隔、或 Pacer 丟過幀時才印；下面的 PACER10 照舊每窗都印
-            const uint32_t frameUs = 1000000u / (uint32_t)(m_MaxVideoFps > 0 ? m_MaxVideoFps : 60);
+            const int maxVideoFps = m_MaxVideoFps;
+            const uint32_t frameUs = 1000000u / (uint32_t)(maxVideoFps > 0 ? maxVideoFps : 60);
             const bool dropped = droppedSnapshot > 0;
             if (dropped || std::any_of(m_DiagPaceUs, m_DiagPaceUs + m_DiagN, [frameUs](uint32_t us) { return us > frameUs; })) {
                 // 這一窗最後 240 張的逐幀等待（0.1 ms 為單位），看多排的那一格怎麼來、怎麼走
@@ -547,7 +555,7 @@ void Pacer::renderFrame(AVFrame* frame)
                         m_DiagN, q(m_DiagPaceUs, 0.05), q(m_DiagPaceUs, 0.5), q(m_DiagPaceUs, 0.95),
                         q(m_DiagRendUs, 0.05), q(m_DiagRendUs, 0.5), q(m_DiagRendUs, 0.95),
                         m_DiagVsEmpty.exchange(0), m_DiagVsOne.exchange(0), m_DiagVsMore.exchange(0), m_DiagVsLate.exchange(0),
-                        m_DisplayFps, m_MaxVideoFps);
+                        m_DisplayFps, maxVideoFps);
             m_DiagN = 0;
             m_DiagStartUs = beforeRender;
         }
@@ -581,7 +589,10 @@ void Pacer::renderFrame(AVFrame* frame)
         }
 
         // Keep a rolling 500 ms window of render queue history
-        if (m_RenderQueueHistory.count() == m_MaxVideoFps / 2) {
+        // §FRUC-SESSION：用 while 與 >=，中途改成較低的幀率時多出來的紀錄才會丟掉（原本的 == 會永遠對不上、一直累積）
+        const int maxVideoFps = m_MaxVideoFps;
+        const int historyLimit = maxVideoFps >= 2 ? maxVideoFps / 2 : 1;
+        while (m_RenderQueueHistory.count() >= historyLimit) {
             m_RenderQueueHistory.dequeue();
         }
 
