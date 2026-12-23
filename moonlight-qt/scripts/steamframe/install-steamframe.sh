@@ -57,7 +57,7 @@ if [ "$UNINSTALL" = 1 ]; then
     rm -f "$HOME/.config/systemd/user/viplestream-hotspot.service" "$HOME/.config/systemd/user/viplestream-netmode.service" "$HOME/.config/systemd/user/viplestream-update.service" "$HOME/.config/systemd/user/viplestream-update.timer"
     systemctl --user daemon-reload 2>/dev/null || true
     rm -rf "$DEST/update"
-    rm -f "$LAUNCHER" "$SHIM" "$DEST/update-hotspot.sh" "$DEST/netmode.sh" "$DEST/auto-update.sh" "$DEST/auto-update.log" "$DEST/installed-version" "$DEST/icon.png" "$DEST/no-steam" "$DEST/steam-shortcuts" "$DESKTOP"
+    rm -f "$LAUNCHER" "$SHIM" "$DEST/update-hotspot.sh" "$DEST/netmode.sh" "$DEST/auto-update.sh" "$DEST/auto-update.log" "$DEST/installed-version" "$DEST/update-failed" "$DEST/icon.png" "$DEST/no-steam" "$DEST/steam-shortcuts" "$DESKTOP"
     rmdir "$DEST" 2>/dev/null || true
     flatpak --user uninstall -y "$APP_ID//$BRANCH" 2>/dev/null || true
     say "removed. Delete the VipleStream shortcut from your Steam library by hand."
@@ -539,10 +539,45 @@ if flatpak ps --columns=application 2>/dev/null | grep -qx "$APP_ID"; then
     exit 0
 fi
 
-rm -rf "$WORK" && mkdir -p -m 0700 "$WORK"
+# §REVIEW-1223 R9-L8：同一版安裝失敗太多次就停，等下一版。以前每 6 小時整包重抓一次，在手機熱點上會一直耗流量。
+FAILED_FILE="$DEST/update-failed"
+MAX_FAILS=3
+fails=0
+failed_ver=
+if [ -f "$FAILED_FILE" ]; then read -r failed_ver fails < "$FAILED_FILE" || true; fi
+case "$fails" in ''|*[!0-9]*) fails=0 ;; esac
+if [ "$failed_ver" != "$loc" ]; then fails=0; fi
+if [ "$fails" -ge "$MAX_FAILS" ]; then
+  log "v$loc failed to install $fails times; waiting for the next version"
+  exit 0
+fi
+
+# 上一輪下載好、雜湊相符的檔案留著用（下面會重驗），其他版本的刪掉
+if [ -L "${WORK:?}" ]; then rm -f -- "$WORK"; fi
+mkdir -p -m 0700 "$WORK" || { log "cannot create the download folder"; exit 0; }
+find "$WORK" -mindepth 1 -maxdepth 1 ! -name "VipleStream-*-$loc-*" -exec rm -rf -- {} +
+sums=
 if [ -z "$api" ]; then
-  api="$(curl -fsS --max-time 30 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/tags/v$loc")" \
-    || { log "release API failed"; exit 0; }
+  api="$(curl -fsS --max-time 30 -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/releases/tags/v$loc")" || api=
+  if [ -z "$api" ]; then
+    # §REVIEW-1223 R9-L8：GitHub API 每個對外 IP 有次數上限（共用 IP 的網路常被用光）。跟其他平台一樣改讀 release 裡的
+    # 校驗檔；檔名要完全相符，查不到雜湊的檔案一樣不裝。
+    base="https://github.com/$REPO/releases/download/v$loc"
+    sums="$(curl -fsSL --max-time 30 --max-filesize 1048576 "$base/VipleStream-$loc-SHA256SUMS.txt")" || sums=
+    if [ -z "$sums" ]; then log "release API failed"; exit 0; fi
+    log "release API failed; using the checksum file"
+    api="$(printf '%s' "$sums" | python3 -c '
+import json, re, sys
+base = sys.argv[1]
+assets = []
+for line in sys.stdin:
+    m = re.fullmatch(r"([0-9A-Fa-f]{64}) [ *]([A-Za-z0-9._+-]+)", line.rstrip("\r\n"))
+    if m:
+        assets.append({"name": m.group(2), "digest": "sha256:" + m.group(1).lower(),
+                       "browser_download_url": base + "/" + m.group(2)})
+print(json.dumps({"assets": assets}))
+' "$base")" || { log "cannot parse the checksum file"; exit 0; }
+  fi
 fi
 plan="$(printf '%s' "$api" | python3 -c '
 import json, sys
@@ -580,7 +615,11 @@ while read -r kind name sha url; do
     sha=$(printf '%s' "$sha" | tr '[:upper:]' '[:lower:]')
     if [ -z "$sha" ] || [ -z "$url" ]; then log "$name has no sha256 digest; refusing"; exit 0; fi
     if [ -n "$API_URL" ] && ! url_ok "$url"; then log "refusing download url for $name"; exit 0; fi
-    if [ -n "$API_URL" ]; then
+    case "$name" in ''|.*|*/*) log "refusing file name"; exit 0 ;; esac
+    if [ -f "$WORK/$name" ] && [ ! -L "$WORK/$name" ] \
+        && [ "$(sha256sum "$WORK/$name" | awk '{print $1}')" = "$sha" ]; then
+        log "reusing the downloaded $name"
+    elif [ -n "$API_URL" ]; then
         # 測試 JSON 不能把下載轉到別台。正式 GitHub asset 會 302，所以只有這條拿掉 -L。
         code=$(curl -sS --max-time 1800 -o "$WORK/$name" -w '%{http_code}' "$url") || { log "download failed: $name"; exit 0; }
         if [ "$code" != 200 ]; then log "download status $code: $name"; rm -f "$WORK/$name"; exit 0; fi
@@ -627,8 +666,11 @@ else
 fi
 if [ "$install_ok" = 1 ]; then
     log "updated to v$loc"
-    rm -rf "$WORK"
+    rm -rf -- "${WORK:?}"
+    rm -f -- "$FAILED_FILE"
 else
+    fails=$((fails + 1))
+    printf '%s %s\n' "$loc" "$fails" > "$FAILED_FILE.tmp" && mv -f -- "$FAILED_FILE.tmp" "$FAILED_FILE"
     log "install of v$loc failed (see above)"
 fi
 AUTO_EOF
