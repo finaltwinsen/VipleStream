@@ -466,6 +466,7 @@ private:
     Uint32 m_FullScreenFlag;
     QQuickWindow* m_QtWindow;
     std::atomic<bool> m_UnexpectedTermination;
+    std::atomic<bool> m_FreshLaunch{false};  // §REVIEW-1223 R8：host 上的 app 是這一場用 /launch 新開的（不是 /resume 接回）
     std::atomic<bool> m_AutoReconnect {false};   // §AUTO-RECONNECT：斷線回呼時照規則判斷過
     std::atomic<bool> m_UnexpectedSeen {false};  // 斷線回呼來過（見 exec() 裡清旗標的地方）
     SdlInputHandler* m_InputHandler;

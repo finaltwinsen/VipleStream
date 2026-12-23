@@ -7081,6 +7081,7 @@ bool Session::startConnectionAsync()
                     okResponse ? 1 : 0);
 
         if (okResponse) {
+            m_FreshLaunch = !relayResumeSent;
             declaredRelayPeers = relayPeers;
 #ifdef VIPLE_MPQUIC
             // §QUIC-PIN（T59）：經中繼的 /launch、/resume 回應也有 <VipleStreamQuicCertSha256>（已簽章的配對裝置）。
@@ -7420,6 +7421,7 @@ bool Session::startConnectionAsync()
                           m_Takeover,
                           directExtraQuery,
                           &launchResponse);
+            m_FreshLaunch = !resumeSent;
             declaredRelayPeers = directPeers;
             // §FLAT-FRUC-SRV：送了 flatFrucSrv=1 而且 server 回了 <VipleStreamFlatFrucSrv>1 才等向量
             if (flatFrucSrvAsked) {
@@ -9132,13 +9134,14 @@ void Session::exec()
                          SDL_GetError());
 
             // §REVIEW-1215 R057：/launch 已經讓 host 啟動 app，這裡失敗也要通知使用者並要求清理時送 /cancel。
+            // §REVIEW-1223 R8：接回（/resume）的不送——host 收到 /cancel 會把原本在跑的遊戲關掉。
             emit displayLaunchError(tr("Failed to create the streaming window: %1").arg(QString::fromUtf8(SDL_GetError())));
             delete m_InputHandler;
             m_InputHandler = nullptr;
             destroyXrContext();  // §VR M3a X1
             releaseXrOwner();
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
-            QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this, true));
+            QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this, m_FreshLaunch.load()));
             return;
         }
     }

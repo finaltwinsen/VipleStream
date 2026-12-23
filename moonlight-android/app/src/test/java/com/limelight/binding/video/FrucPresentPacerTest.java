@@ -27,7 +27,7 @@ public class FrucPresentPacerTest {
         Assert.assertEquals(T0, pacer.onFrame(T0, PERIOD_NS, 2, true));
 
         long lastPresent = 0;
-        int frames = 0;
+        int frames = 1;  // 上面重設節拍的那一張也算
         while (!pacer.hasReport()) {
             now[0] += SOURCE_NS;
             lastPresent = pacer.onFrame(now[0], PERIOD_NS, 2, false);
