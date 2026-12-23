@@ -26,6 +26,8 @@
  *   - `sunshine_state.json` 第一次由 `--creds`／配對建立時（§REVIEW-1204 U012#1），state_file 向 new_secret_file_sd
  *     要安全描述元、直接以它建立；身分不符時照舊繼承，到下一次 server 啟動才收緊。
  *     之後的寫入走 state_file：暫存檔帶同樣的 DACL、再原子替換，`.bak` 也帶同樣的 DACL，權限不會變鬆；
+ *   - `credentials\` 的主機金鑰第一次產生時（§REVIEW-1224 S4-2），http::create_creds() 先用 precreate_secret_file
+ *     建好收緊的空檔再寫內容；
  *   - 其他人（管理員以 Copy-Item 做的 conf 備份等）建立的檔案，在下一次 server 啟動時收緊。
  */
 #pragma once
@@ -63,7 +65,8 @@ namespace platf::config_acl {
    * @brief §REVIEW-1204 U012#1：state_file 新建機密檔（sunshine_state.json 與它的暫存檔），又沒有既有檔的權限可沿用時，
    *        要帶的安全描述元。
    *
-   * 規則與 prepare_log_file 相同：只處理位於 config 目錄（platf::appdata()＝`<exe 目錄>\config`）頂層的檔案；
+   * 只處理位於 config 目錄（platf::appdata()＝`<exe 目錄>\config`）頂層、或它的 `credentials\` 底下的檔案（範圍與
+   * tighten_config_dir 一致）；身分規則與 prepare_log_file 相同：
    *   - SYSTEM：完整 SD（owner/group = SYSTEM）；
    *   - 提升的管理員：`sunshine.conf` 已經被收緊過時，只給 protected DACL；
    *   - 其他身分、檔案在別處、或這條執行緒正在模擬別的使用者：回空，呼叫端照舊沿用目錄繼承的權限。
@@ -73,6 +76,16 @@ namespace platf::config_acl {
    * @param file 即將建立的檔案（state_file 的暫存檔）完整路徑。
    */
   std::vector<unsigned char> new_secret_file_sd(const std::filesystem::path &file);
+
+  /**
+   * @brief §REVIEW-1224 S4-2：機密檔寫入之前，先以 new_secret_file_sd() 的權限建一個空檔；之後截斷式開檔寫入會保留這份權限。
+   *
+   * 只是多一道保護，不影響能不能寫：檔案已經存在、不在範圍內、或建不出來都回 false、什麼都不動，呼叫端照原流程寫。
+   *
+   * @param file 即將寫入的檔案完整路徑。
+   * @return 這次真的建了空檔回 true。
+   */
+  bool precreate_secret_file(const std::filesystem::path &file);
 
   /**
    * @brief server 啟動時收緊 config 目錄內機密檔案的 DACL；只有以 SYSTEM 執行時才動作（冪等）。

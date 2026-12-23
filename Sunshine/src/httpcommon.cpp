@@ -26,6 +26,12 @@
 #include <Simple-Web-Server/server_http.hpp>
 #include <Simple-Web-Server/server_https.hpp>
 
+// platform includes
+#ifndef _WIN32
+  #include <fcntl.h>
+  #include <unistd.h>
+#endif
+
 // local includes
 #include "config.h"
 #include "crypto.h"
@@ -36,6 +42,9 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#ifdef _WIN32
+  #include "platform/windows/config_acl.h"
+#endif
 #if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
   #include "src/platform/linux/portable.h"
 #endif
@@ -256,6 +265,23 @@ namespace http {
     return 0;
   }
 
+  namespace {
+    /**
+     * §REVIEW-1224 S4-2：私鑰寫入之前先以收緊的權限建一個空檔，後面的截斷式寫入會保留它的權限。
+     * 結果不檢查：金鑰與憑證只缺一個時也會走 create_creds()，檔案可能已經存在，pkey 也可以設在設定目錄以外；
+     * 建不出來就照原流程寫，不可以讓主機起不來。
+     */
+    void reserve_private_file(const fs::path &file) {
+#ifdef _WIN32
+      platf::config_acl::precreate_secret_file(file);
+#else
+      if (const int fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600); fd >= 0) {
+        ::close(fd);
+      }
+#endif
+    }
+  }  // namespace
+
   int create_creds(const std::string &pkey, const std::string &cert) {
     fs::path pkey_path = pkey;
     fs::path cert_path = cert;
@@ -280,6 +306,7 @@ namespace http {
       return -1;
     }
 
+    reserve_private_file(pkey_path);
     if (file_handler::write_file(pkey.c_str(), creds.pkey)) {
       BOOST_LOG(error) << "Couldn't open ["sv << config::nvhttp.pkey << ']';
       return -1;

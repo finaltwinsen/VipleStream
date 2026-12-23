@@ -567,14 +567,16 @@ namespace platf::config_acl {
     }
 
     // config 目錄＝platf::appdata()（<exe 目錄>\config，misc.cpp）。這裡不 include platform/common.h（會拉進 asio），照同一個算法取。
-    // 只處理 config 頂層：file_state 設到別處是使用者自選的位置，與 tighten_config_dir 一樣不動。
+    // 只處理 config 頂層與 credentials\ 底下：設到別處是使用者自選的位置，與 tighten_config_dir 一樣不動。
     WCHAR module_path[MAX_PATH] {};
     const DWORD module_length = GetModuleFileNameW(nullptr, module_path, MAX_PATH);
     if (module_length == 0 || module_length >= MAX_PATH) {
       return {};
     }
     const std::wstring dir = normalized(std::filesystem::path {module_path}.remove_filename() / L"config");
-    if (ascii_lower(normalized(file.parent_path())) != ascii_lower(dir)) {
+    const std::wstring dir_lower = ascii_lower(dir);
+    const std::wstring parent_lower = ascii_lower(normalized(file.parent_path()));
+    if (parent_lower != dir_lower && !(parent_lower + L"\\").starts_with(dir_lower + L"\\credentials\\")) {
       return {};
     }
 
@@ -604,6 +606,21 @@ namespace platf::config_acl {
     }
     const auto *bytes = static_cast<const unsigned char *>(target.sd());
     return std::vector<unsigned char>(bytes, bytes + sd_length);
+  }
+
+  bool precreate_secret_file(const std::filesystem::path &file) {
+    auto sd = new_secret_file_sd(file);
+    if (sd.empty()) {
+      return false;
+    }
+    SECURITY_ATTRIBUTES sa {sizeof(sa), sd.data(), FALSE};
+    // CREATE_NEW：已經有檔案時不動它的內容與權限（那個檔在啟動時已經由 tighten_config_dir 收緊）
+    const HANDLE created = CreateFileW(file.c_str(), GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (created == INVALID_HANDLE_VALUE) {
+      return false;
+    }
+    CloseHandle(created);
+    return true;
   }
 
   void tighten_config_dir(const std::filesystem::path &config_dir, std::span<const std::filesystem::path> extra_secret_files) {
