@@ -111,6 +111,47 @@ int main() {
     CHECK(!std::get<0>(moved([](uint64_t) { return 140; }, 50)));
     CHECK(!std::get<0>(moved([](uint64_t t) { return 100 + static_cast<int64_t>(t) / 20; }, 0)));
   }
+  {  // 延遲升到新的高度之後樣本停住，回報照樣每 250 毫秒來一次。停住的時間不是「延遲很平穩」的證據：這段期間不可以還原碼率。
+     // 恢復之後照樣要認得出是路徑變長
+    int restored = 0;
+    int stuck = 0;
+    for (const int step : {60, 120, 200}) {
+      for (uint64_t lead = 0; lead <= 3000; lead += 125) {  // 新的高度先有這麼久的樣本才停住
+        for (uint64_t pause = 500; pause <= 10000; pause += 250) {
+          for (const bool growing : {false, true}) {  // 停住時的回報：沒有延遲，或「現在減送出時間」一直變大
+            rate_controller_t r;
+            r.start(10000, true, 0);
+            uint64_t t = 0;
+            for (; t < 5000; t += 250) {
+              r.on_feedback({.now = t, .delay_ms = 20});
+            }
+            const int before = r.current_kbps();
+            const auto moved = t;
+            for (; t < moved + lead; t += 125) {
+              r.on_feedback({.now = t, .delay_ms = 20 + step});
+            }
+            const auto stopped = t;
+            for (; t < stopped + pause; t += 250) {
+              const int was = r.current_kbps();
+              feedback_t fb {.now = t, .advanced = false};
+              if (growing) {
+                fb.delay_ms = 20 + step + static_cast<int64_t>(t - stopped);
+              }
+              r.on_feedback(fb);
+              // 還原至少一次 13%，剛開始停住時一般的往上調只有 5%。回報裡沒有延遲時本來就照一般的步伐往上調，不在這裡判斷
+              restored += growing && r.current_kbps() > was * 1.06;
+            }
+            for (const auto end = t + 8000; t < end; t += 250) {
+              r.on_feedback({.now = t, .delay_ms = 20 + step});
+            }
+            stuck += r.current_kbps() < before || r.queue_delay_ms() > 0;
+          }
+        }
+      }
+    }
+    CHECK(restored == 0);
+    CHECK(stuck == 0);
+  }
   {  // 在下限反覆塞住不是線路的寬度：好了之後不可以卡在最低。換傳輸方式時，舊的那條路塞住的位置也不算
     const auto climb = [](bool change) {
       rate_controller_t r;

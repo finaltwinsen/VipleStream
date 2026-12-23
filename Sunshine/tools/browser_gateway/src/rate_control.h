@@ -215,6 +215,7 @@ namespace gw {
     static constexpr uint64_t moved_slow_ms = 8000;  ///< 只比平常高一點、沒有因此降碼：也可能是剛好打平的線路，看久一點
     static constexpr int64_t moved_slow_tolerance_ms = 20;
     static constexpr size_t moved_samples = 6;
+    static constexpr uint64_t moved_gap_ms = 1500;  ///< 兩筆樣本隔超過這麼久＝中間停住過，前後不能連起來看（WebRTC 畫面靜止時一秒才一份）
     static constexpr double calm_wobble_ms = 8;  ///< 抖動在這以下照原本的門檻
     static constexpr uint64_t moved_again_ms = 20000;  ///< 這段時間內又判斷一次就只換基準，不把碼率一次加回去
     static constexpr double probe_step = 1.3;  ///< §REVIEW-1223 R2 M3：記得上次的線路能力時，開場往那裡走的步伐
@@ -298,7 +299,7 @@ namespace gw {
     void note_sample(const feedback_t &fb);
     double noise() const;  ///< 抖動超過平常畫面大小不一造成的部分
     int64_t slack() const;  ///< 抖動大時各個門檻放寬多少
-    std::optional<int64_t> new_level(uint64_t now) const;
+    std::optional<int64_t> new_level(uint64_t now) const;  ///< now 要是最後一筆樣本的時間
     bool accept_new_path(uint64_t now);
   };
 

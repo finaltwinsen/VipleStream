@@ -21,7 +21,8 @@ if [ -z "${JSON_INCLUDE:-}" ]; then
     fi
   done
 fi
-FLAGS=(-std=c++20 -O1 -Wall -Wextra -Werror -I"$SRC" -I"$HERE")
+# _GLIBCXX_ASSERTIONS：測試時檢查容器的使用前提
+FLAGS=(-std=c++20 -O1 -Wall -Wextra -Werror -D_GLIBCXX_ASSERTIONS -I"$SRC" -I"$HERE")
 if [ -n "${JSON_INCLUDE:-}" ]; then
   FLAGS+=(-isystem "$JSON_INCLUDE")
 fi

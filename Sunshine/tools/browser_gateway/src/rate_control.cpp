@@ -302,11 +302,16 @@ namespace gw {
     if (levels.empty() || (lossy_at && now - lossy_at < 2000)) {
       return std::nullopt;
     }
+    // §REVIEW-1223 R2 M1：樣本停住的那一段看不出延遲平不平：只看最後一次停住之後的
+    size_t usable = levels.size() - 1;
+    while (usable > 0 && levels[usable].now - levels[usable - 1].now <= moved_gap_ms) {
+      --usable;
+    }
     const auto floor = levels.back().delay - queue_delay;
     const auto settled = [&](uint64_t span, int64_t above, int64_t tolerance) -> std::optional<int64_t> {
       span += static_cast<uint64_t>(noise() * 120);
       size_t first = levels.size() - 1;
-      while (first > 0 && (levels.size() - first < moved_samples || now - levels[first].now < span)) {
+      while (first > usable && (levels.size() - first < moved_samples || now - levels[first].now < span)) {
         --first;
       }
       if (levels.size() - first < moved_samples || now - levels[first].now < span) {
@@ -353,7 +358,7 @@ namespace gw {
     moved_at = now;
     before.reset();
     base.reset();
-    while (now - levels.front().now > moved_ms / 2) {
+    while (levels.size() > 1 && now - levels.front().now > moved_ms / 2) {
       levels.pop_front();
     }
     for (const auto &l : levels) {
@@ -410,7 +415,8 @@ namespace gw {
     if (!adaptive) {
       return;
     }
-    if (accept_new_path(fb.now)) {
+    // 只在有新樣本時判斷：時間一直走、樣本沒有進來的時候，手上的樣本說明不了現在
+    if (fb.delay_ms && fb.advanced && accept_new_path(fb.now)) {
       return;
     }
     const auto lasting = standing(fb.now) - slack();
