@@ -488,17 +488,47 @@ public class ComputerManagerService extends Service {
         }
 
         public void invalidateStateForComputer(String uuid) {
+            PollingTuple found = null;
             synchronized (pollingTuples) {
                 for (PollingTuple tuple : pollingTuples) {
                     if (uuid.equals(tuple.computer.uuid)) {
-                        // We need the network lock to prevent a concurrent poll
-                        // from wiping this change out
-                        synchronized (tuple.networkLock) {
-                            tuple.computer.state = ComputerDetails.State.UNKNOWN;
-                            tuple.relay.clear();
-                        }
+                        found = tuple;
+                        break;
                     }
                 }
+            }
+            if (found != null) {
+                // We need the network lock to prevent a concurrent poll
+                // from wiping this change out
+                synchronized (found.networkLock) {
+                    found.computer.state = ComputerDetails.State.UNKNOWN;
+                    found.relay.clear();
+                }
+            }
+        }
+    }
+
+    // 這台裝置的網路變了：每一台都改成同一個狀態並通知。networkLock 要等進行中的輪詢，最久十幾秒，所以不能拿著
+    // pollingTuples 等——主執行緒在 onResume／onPause 開始與停止輪詢時要用那把鎖，會整個卡住。
+    private void resetAllStates(ComputerDetails.State state) {
+        networkGeneration.incrementAndGet();
+        final ArrayList<PollingTuple> tuples;
+        synchronized (pollingTuples) {
+            tuples = new ArrayList<>(pollingTuples);
+        }
+        for (PollingTuple tuple : tuples) {
+            // §REVIEW-1104：先取得 networkLock 避免與並行輪詢競爭將狀態蓋回
+            synchronized (tuple.networkLock) {
+                tuple.computer.state = state;
+            }
+            synchronized (pollingTuples) {
+                if (!pollingTuples.contains(tuple)) {
+                    continue;  // 等的時候被使用者刪掉了，通知出去會又出現在主機頁
+                }
+            }
+            ComputerManagerListener l = listener;
+            if (l != null) {
+                l.notifyComputerUpdated(tuple.computer);
             }
         }
     }
@@ -1199,55 +1229,13 @@ public class ComputerManagerService extends Service {
                 @Override
                 public void onAvailable(Network network) {
                     LimeLog.info("Resetting PC state for new available network");
-                    networkGeneration.incrementAndGet();
-                    synchronized (pollingTuples) {
-                        for (PollingTuple tuple : pollingTuples) {
-                            // §REVIEW-1104：先取得 networkLock 避免與並行輪詢競爭將狀態蓋回，鎖順序與 invalidateStateForComputer 一致
-                            synchronized (tuple.networkLock) {
-                                tuple.computer.state = ComputerDetails.State.UNKNOWN;
-                                ComputerManagerListener l = listener;
-                                if (l != null) {
-                                    l.notifyComputerUpdated(tuple.computer);
-                                }
-                            }
-                        }
-                    }
-                    if (false)
-                    synchronized (pollingTuples) {
-                        for (PollingTuple tuple : pollingTuples) {
-                            tuple.computer.state = ComputerDetails.State.UNKNOWN;
-                            if (listener != null) {
-                                listener.notifyComputerUpdated(tuple.computer);
-                            }
-                        }
-                    }
+                    resetAllStates(ComputerDetails.State.UNKNOWN);
                 }
 
                 @Override
                 public void onLost(Network network) {
                     LimeLog.info("Offlining PCs due to network loss");
-                    networkGeneration.incrementAndGet();
-                    synchronized (pollingTuples) {
-                        for (PollingTuple tuple : pollingTuples) {
-                            // §REVIEW-1104：先取得 networkLock 避免與並行輪詢競爭將狀態蓋回，鎖順序與 invalidateStateForComputer 一致
-                            synchronized (tuple.networkLock) {
-                                tuple.computer.state = ComputerDetails.State.OFFLINE;
-                                ComputerManagerListener l = listener;
-                                if (l != null) {
-                                    l.notifyComputerUpdated(tuple.computer);
-                                }
-                            }
-                        }
-                    }
-                    if (false)
-                    synchronized (pollingTuples) {
-                        for (PollingTuple tuple : pollingTuples) {
-                            tuple.computer.state = ComputerDetails.State.OFFLINE;
-                            if (listener != null) {
-                                listener.notifyComputerUpdated(tuple.computer);
-                            }
-                        }
-                    }
+                    resetAllStates(ComputerDetails.State.OFFLINE);
                 }
             };
 
