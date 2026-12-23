@@ -365,7 +365,7 @@ void note_push_imgs(VkCommandBuffer cb, uint32_t n, const VkWriteDescriptorSet *
       if (v != g.views.end()) c->push_imgs.push_back(K(v->second.image));
     }
   }
-  c->ei_dirty = true;  // §EYE-INTER
+  c->ei_dirty = 1;  // §EYE-INTER
   ep_push(c);  // §EP-SKIP（viple_layer_ep.inc）
   if (shr_any()) shr_note_push(c);  // §DUAL-SHARED
   c->cs_gsets_dirty = true;

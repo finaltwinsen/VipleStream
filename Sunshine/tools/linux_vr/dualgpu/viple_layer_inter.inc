@@ -13,6 +13,12 @@
 // 分給一張卡之後，後面全部沿用眼睛貼圖那一層的做法（c->mp_side／mp_tag／rp_eye）：draw 只送那張卡、occlusion query 在畫的那張卡算、
 // 第二張卡可以不 begin。猜錯時走 §DUAL-TAINT（這一對不送），不會有錯的畫面送出去；taint 被關掉時就不分。
 //
+// 「第二眼要不要用到第一眼留在貼圖裡的內容」能證明的判斷（這裡全部做了；不能證明的只在 probe 量，見 README.md）：
+//   - loadOp 不是 LOAD、renderArea 滿版；vkCmdClear*Image 整張；barrier 的 oldLayout 是 UNDEFINED。
+//   - LOAD 但第一筆 draw 之前就用 vkCmdClearAttachments 整張清掉；從頭到尾沒有 draw。
+//   - 綁了深度但每一筆 draw 都沒開深度、模板、depth bounds 測試：沒讀也沒寫。唯讀的深度（layout 或 STORE_OP_NONE）：只讀不寫。
+//   - 這一層會不會寫別的地方、讀了哪幾個 descriptor set：看 pipeline 的 SPIR-V（viple_layer_inter_spv.h），不看 set layout 的型別。
+//
 // 限制：compute 讀寫、拷到 buffer、陣列或 mipmap 的貼圖一律當成兩眼都要，所以鏈上有這些的遊戲只分得到它們之後的部分。
 // 只在一張卡畫過、之後很久沒再畫、突然給另一眼用的貼圖：會抓到並停送兩幀，但那張卡上的內容要等遊戲重畫才會對。
 
@@ -26,6 +32,138 @@ struct EiGlobal {
   viple_dual_inter::Stats s;  // 上一次統計時的值
 };
 EiGlobal g_ei;
+
+// probe 專用：量「接著畫在另一眼內容上的那一層，第一筆 draw 有沒有蓋滿整張」。用 occlusion query 包住第一張卡上的那一筆
+//（probe 時第一張卡每一層都會畫），之後不等待地讀結果。每幀最多 8 個、最多 128 個在途
+struct EiCov {
+  static constexpr int kN = 128, kPerFrame = 8;
+  struct S {
+    uint64_t key = 0, want = 0, frame = 0;  // key＝0：沒人用
+  } s[kN];
+  VkQueryPool pool = VK_NULL_HANDLE;
+  bool failed = false;
+  int next = 0, now = 0;
+  uint64_t frame = 1;
+  // 每張貼圖一行的診斷
+  uint64_t rep_ns = 0, rep_frame = 0;
+  int reps = 0;
+};
+EiCov g_eic;
+
+// 讀 VIPLE_MIRROR_INTER（只讀一次）。建 shader 與 pipeline 時就要知道，那時還沒有任何一幀
+int ei_cfg() {
+  static const int v = [] {
+    const char *e = vcfg("VIPLE_MIRROR_INTER");
+    return !e || !e[0] || e[0] == '0' ? 0 : (e[0] == 'p' ? 1 : 2);
+  }();
+  return v;
+}
+
+// ---------------------------------------------------------------- pipeline 的靜態資訊
+
+// g.ei_pipes 的內容。bit0～7：shader 宣告了哪幾個 set
+constexpr uint64_t kEiShader = 1ull << 8;  // 看得到全部 shader（沒有這個位元時，bit0～7 與 kEiWrites 不能用）
+constexpr uint64_t kEiHidden = 1ull << 9;  // 有看不到內容的 shader 或不認得的 library
+constexpr uint64_t kEiWrites = 1ull << 10;  // 會寫附件以外的地方
+constexpr uint64_t kEiDs = 1ull << 11;  // 看得到深度模板狀態
+constexpr uint64_t kEiDsOn = 1ull << 12;  // 靜態開著深度、模板或 depth bounds 測試
+constexpr uint64_t kEiDsDynD = 1ull << 13, kEiDsDynS = 1ull << 14, kEiDsDynB = 1ull << 15;  // 開關是動態狀態
+constexpr uint64_t kEiCb = 1ull << 16;  // 看得到混合狀態
+constexpr uint64_t kEiCbPart = 1ull << 17;  // 有混合、logic op、只寫部分通道，或開關是動態狀態
+
+void ei_note_module(uint64_t key, const uint32_t *code, size_t words) {
+  using namespace viple_dual_inter;
+  const SpvIo s = spv_io(code, words);
+  g.ei_mods[key] = s.known ? kEiShader | s.sets | (s.writes ? kEiWrites : 0) : kEiHidden;
+}
+
+// 建 pipeline 之後（拿著 g.mu）。library 與由 library 連結的只能讀「自己那一部分」的狀態，其餘指標規格說可以是任意值
+void ei_note_pipe(VkPipeline p, const VkGraphicsPipelineCreateInfo &ci) {
+  using namespace viple_dual_inter;
+  constexpr VkGraphicsPipelineLibraryFlagsEXT kPre = VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT, kFs = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT,
+                                              kOut = VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT;
+  const VkGraphicsPipelineLibraryCreateInfoEXT *lib = nullptr;
+  const VkPipelineLibraryCreateInfoKHR *link = nullptr;
+  const VkPipelineRenderingCreateInfo *fmt = nullptr;
+  VkPipelineCreateFlags2 fl = ci.flags;
+  for (auto *n = (const VkBaseInStructure *) ci.pNext; n; n = n->pNext) {
+    if (n->sType == VK_STRUCTURE_TYPE_PIPELINE_CREATE_FLAGS_2_CREATE_INFO) fl = ((const VkPipelineCreateFlags2CreateInfo *) n)->flags;
+    if (n->sType == VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT) lib = (const VkGraphicsPipelineLibraryCreateInfoEXT *) n;
+    if (n->sType == VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR) link = (const VkPipelineLibraryCreateInfoKHR *) n;
+    if (n->sType == VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO) fmt = (const VkPipelineRenderingCreateInfo *) n;
+  }
+  const bool linked = link && link->libraryCount;
+  const VkGraphicsPipelineLibraryFlagsEXT part = lib ? lib->flags : (linked || (fl & VK_PIPELINE_CREATE_2_LIBRARY_BIT_KHR)) ? 0 : kPre | kFs | kOut;
+  uint64_t f = 0;
+  for (uint32_t i = 0; linked && i < link->libraryCount; i++) {
+    const uint64_t *l = g.ei_pipes.get(K(link->pLibraries[i]));
+    f |= l ? *l : kEiHidden;
+  }
+  if (part & (kPre | kFs))
+    for (uint32_t i = 0; i < ci.stageCount; i++) {
+      const auto &s = ci.pStages[i];
+      if (!(part & (s.stage == VK_SHADER_STAGE_FRAGMENT_BIT ? kFs : kPre))) continue;
+      uint64_t m = kEiHidden;  // 只給識別碼（VK_EXT_shader_module_identifier）的也算看不到
+      if (s.module) {
+        if (const uint64_t *x = g.ei_mods.get(K(s.module))) m = *x;
+      } else
+        for (auto *n = (const VkBaseInStructure *) s.pNext; n; n = n->pNext)
+          if (n->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) {
+            auto *c = (const VkShaderModuleCreateInfo *) n;
+            const SpvIo o = spv_io(c->pCode, c->codeSize / 4);
+            if (o.known) m = kEiShader | o.sets | (o.writes ? kEiWrites : 0);
+          }
+      f |= m;
+    }
+  bool dyn_discard = false;
+  auto each_dyn = [&](auto fn) {
+    for (uint32_t i = 0; ci.pDynamicState && i < ci.pDynamicState->dynamicStateCount; i++) fn(ci.pDynamicState->pDynamicStates[i]);
+  };
+  each_dyn([&](VkDynamicState d) { dyn_discard = dyn_discard || d == VK_DYNAMIC_STATE_RASTERIZER_DISCARD_ENABLE; });
+  const bool discard = (part & kPre) && !dyn_discard && ci.pRasterizationState && ci.pRasterizationState->rasterizerDiscardEnable;
+  // 完整的 pipeline：附件格式都是 UNDEFINED 時，對應的狀態指標不保證有效
+  const bool has_ds = !(part & kOut) || ci.renderPass || (fmt && (fmt->depthAttachmentFormat != VK_FORMAT_UNDEFINED || fmt->stencilAttachmentFormat != VK_FORMAT_UNDEFINED));
+  if ((part & kFs) && !discard) {
+    if (!has_ds) f |= kEiDs;  // 沒有深度格式：這支 pipeline 碰不到深度
+    else {
+      each_dyn([&](VkDynamicState d) {
+        if (d == VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE) f |= kEiDsDynD;
+        if (d == VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE) f |= kEiDsDynS;
+        if (d == VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE) f |= kEiDsDynB;
+      });
+      if (const auto *ds = ci.pDepthStencilState) {
+        f |= kEiDs;
+        if ((ds->depthTestEnable && !(f & kEiDsDynD)) || (ds->stencilTestEnable && !(f & kEiDsDynS)) || (ds->depthBoundsTestEnable && !(f & kEiDsDynB))) f |= kEiDsOn;
+      } else if ((f & kEiDsDynD) && (f & kEiDsDynS) && (f & kEiDsDynB)) f |= kEiDs;
+    }
+  }
+  if ((part & kOut) && !discard) {
+    bool col = ci.renderPass != VK_NULL_HANDLE;
+    for (uint32_t i = 0; !col && fmt && i < fmt->colorAttachmentCount; i++) col = fmt->pColorAttachmentFormats[i] != VK_FORMAT_UNDEFINED;
+    if (const auto *cb = col ? ci.pColorBlendState : nullptr; cb && cb->pAttachments) {
+      f |= kEiCb;
+      if (cb->logicOpEnable) f |= kEiCbPart;
+      for (uint32_t i = 0; i < cb->attachmentCount; i++) {
+        if (fmt && !ci.renderPass && (i >= fmt->colorAttachmentCount || fmt->pColorAttachmentFormats[i] == VK_FORMAT_UNDEFINED)) continue;
+        if (cb->pAttachments[i].blendEnable || (cb->pAttachments[i].colorWriteMask & 0xf) != 0xf) f |= kEiCbPart;
+      }
+    }
+    each_dyn([&](VkDynamicState d) {
+      if (d == VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT || d == VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT || d == VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT || d == VK_DYNAMIC_STATE_LOGIC_OP_ENABLE_EXT ||
+          d == VK_DYNAMIC_STATE_COLOR_BLEND_ADVANCED_EXT)
+        f |= kEiCbPart;
+    });
+  }
+  g.ei_pipes[K(p)] = f;
+}
+
+// 目前這支 pipeline 的 draw 會不會讀寫深度或模板。看不到就當成會
+bool ei_uses_depth(const Cb *c, uint64_t f) {
+  if (!(f & kEiDs) || (f & kEiDsOn)) return true;
+  if ((f & kEiDsDynD) && !(c->has_dtest && !c->dtest)) return true;
+  if ((f & kEiDsDynS) && !(c->has_stencil && !c->stencil_en)) return true;
+  return (f & kEiDsDynB) && c->ei_dbounds != 1;
+}
 thread_local int t_ei_hold = 0;  // 產生的包裝正在翻譯 resolve：影像由 ei_xfer 處理，不當成看不懂的讀者
 
 bool ei_live() { return g_ei.on > 0 && g_ei.dev.load(std::memory_order_relaxed) == t_dev && g_ei.t.on(); }
@@ -37,9 +175,17 @@ void ei_stop(const char *why) {
   g_ei.stop_logged = true;
 }
 
+void ei_new_tracker() {
+  using namespace viple_dual_inter;
+  g_ei.t = Tracker(g_ei.on == 2 ? Mode::Split : Mode::Probe);
+  if (g_ei.on == 1) g_ei.t.enable_diag();
+}
+
 void ei_device_gone() {
   if (g_ei.dev.load(std::memory_order_relaxed) != t_dev) return;
-  g_ei.t = viple_dual_inter::Tracker(g_ei.on == 2 ? viple_dual_inter::Mode::Split : viple_dual_inter::Mode::Probe);
+  if (g_eic.pool && g.A.destroy_qp) g.A.destroy_qp(devA(), g_eic.pool, nullptr);  // 應用程式關裝置前已經等 GPU 閒置
+  g_eic = {};
+  ei_new_tracker();
   g_ei.tid = nullptr;
   g_ei.stop_logged = false;
   g_ei.s = {};
@@ -75,12 +221,69 @@ bool ei_is_xr(uint64_t key) {
 bool ei_trackable(uint64_t key, const Img &im) {
   return (im.usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) && im.layers == 1 && im.mips == 1 && im.depth == 1 && !im.proxy && !im.ext && !im.mvs_eye && im.mp_tag != 1 && im.mp_tag != 2 && im.mp_tag != 4 && !ei_is_xr(key);
 }
+// ---------------------------------------------------------------- 量第一筆 draw 有沒有蓋滿（只在 probe）
+
+// BeginRendering 之前：先拿一格、重設（vkCmdResetQueryPool 只能在繪圖層外面）
+void ei_cov_arm(Cb *c) {
+  if (g_eic.failed || g_eic.now >= EiCov::kPerFrame || !c->app || !c->aq.empty() || c->q_active || c->xfb_on) return;
+  if (!g.A.create_qp || !g.A.get_query || !g.A.cmd_reset_q || !g.occl_precise || !fn2<PFN_vkCmdBeginQuery>(2, "vkCmdBeginQuery").a || !fn2<PFN_vkCmdEndQuery>(3, "vkCmdEndQuery").a) return;
+  if (!g_ei.t.want_cover(c->ei)) return;
+  if (!g_eic.pool) {
+    VkQueryPoolCreateInfo ci {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    ci.queryType = VK_QUERY_TYPE_OCCLUSION;
+    ci.queryCount = EiCov::kN;
+    if (g.A.create_qp(devA(), &ci, nullptr, &g_eic.pool) != VK_SUCCESS) return (void) (g_eic.failed = true, g_eic.pool = VK_NULL_HANDLE);
+  }
+  for (int i = 0; i < EiCov::kN; i++) {
+    const int s = (g_eic.next + i) % EiCov::kN;
+    if (g_eic.s[s].key) continue;
+    g_eic.next = s + 1;
+    g_eic.now++;
+    g_eic.s[s] = {c->ei.key, 0, g_eic.frame};
+    c->ei_q = (int16_t) s;
+    c->ei_qon = false;
+    g.A.cmd_reset_q(c->app, g_eic.pool, (uint32_t) s, 1);
+    return;
+  }
+}
+void ei_cov_end(Cb *c) {
+  if (c->ei_q < 0) return;
+  if (c->ei_qon) fn2<PFN_vkCmdEndQuery>(3, "vkCmdEndQuery").a(c->app, g_eic.pool, (uint32_t) c->ei_q);
+  else g_eic.s[c->ei_q].key = 0;  // 這一層沒有可以量的 draw
+  c->ei_q = -1;
+  c->ei_qon = false;
+}
+// 第一筆 draw：不混合、寫全部通道才量得出意義。樣本數把深度測試、discard、scissor、sample mask 都算進去了
+void ei_cov_begin(Cb *c, uint64_t pf) {
+  if (c->ei_q < 0) return;
+  if (!(pf & kEiCb) || (pf & kEiCbPart) || !c->aq.empty() || c->q_active || c->xfb_on) return ei_cov_end(c);
+  g_eic.s[c->ei_q].want = c->ei_want;
+  fn2<PFN_vkCmdBeginQuery>(2, "vkCmdBeginQuery").a(c->app, g_eic.pool, (uint32_t) c->ei_q, VK_QUERY_CONTROL_PRECISE_BIT);
+  c->ei_qon = true;
+}
+// 一幀結束：讀已經做完的。不等待；command buffer 沒送出去的永遠不會好，120 幀後放掉
+void ei_cov_poll() {
+  g_eic.frame++;
+  g_eic.now = 0;
+  for (int i = 0; g_eic.pool && i < EiCov::kN; i++) {
+    auto &s = g_eic.s[i];
+    if (!s.key || s.frame + 4 > g_eic.frame) continue;
+    uint64_t v[2] {};
+    const VkResult r = g.A.get_query(devA(), g_eic.pool, (uint32_t) i, 1, sizeof v, v, sizeof v, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+    if (r == VK_SUCCESS && v[1]) g_ei.t.cover(s.key, v[0], s.want);
+    else if (s.frame + 120 > g_eic.frame) continue;
+    s.key = 0;
+  }
+}
+
 uint64_t ei_shape(const Img &im) { return ((uint64_t) im.w << 40) ^ ((uint64_t) im.h << 16) ^ ((uint64_t) im.format << 4) ^ im.samples; }
 
 // BeginRendering：mp_begin_rp 之後（已知眼別的它分好了）、vs_rp 之前。呼叫端拿著 g.mu
 void ei_rp(Cb *c, const VkRenderingInfo *info) {
   using namespace viple_dual_inter;
+  if (g_ei.on <= 0) return;  // 沒開：c->ei 從開始錄就是空的
   c->ei = {};
+  c->ei_q = -1;
   if (!ei_live()) return;
   static thread_local char me;
   if (!g_ei.tid) g_ei.tid = &me;
@@ -93,10 +296,14 @@ void ei_rp(Cb *c, const VkRenderingInfo *info) {
     Img *im;
     const View *v;
     bool load, color, dep, sten;
+    bool write;  // 有任何一個 aspect 可以寫
+    uint8_t lo;
+    VkImageLayout lay;
   } at[16];
   int n = 0;
   bool lost = false;
-  auto add = [&](VkImageView view, VkAttachmentLoadOp lo, int kind) {  // kind：0 color、1 depth、2 stencil、3 resolve
+  // kind：0 color、1 depth、2 stencil、3 resolve。wr：這個 aspect 可以寫
+  auto add = [&](VkImageView view, VkAttachmentLoadOp lo, int kind, VkImageLayout lay, bool wr = true) {
     if (!view) return;
     const View *v = g.views.get(K(view));
     auto it = v ? g.images.find(K(v->image)) : g.images.end();
@@ -107,22 +314,33 @@ void ei_rp(Cb *c, const VkRenderingInfo *info) {
         at[i].load = at[i].load || load;
         at[i].dep = at[i].dep || kind == 1;
         at[i].sten = at[i].sten || kind == 2;
+        at[i].write = at[i].write || wr;
+        if (load) at[i].lo = (uint8_t) lo;
         return;
       }
-    at[n++] = {it->first, &it->second, v, load, kind == 0 || kind == 3, kind == 1, kind == 2};
+    at[n++] = {it->first, &it->second, v, load, kind == 0 || kind == 3, kind == 1, kind == 2, wr, (uint8_t) lo, lay};
   };
   for (uint32_t i = 0; info->pColorAttachments && i < info->colorAttachmentCount; i++) {
     const auto &a = info->pColorAttachments[i];
-    add(a.imageView, a.loadOp, 0);
-    if (a.resolveMode != VK_RESOLVE_MODE_NONE) add(a.resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 3);
+    add(a.imageView, a.loadOp, 0, a.imageLayout);
+    if (a.resolveMode != VK_RESOLVE_MODE_NONE) add(a.resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 3, a.resolveImageLayout);
   }
-  if (info->pDepthAttachment) {
-    add(info->pDepthAttachment->imageView, info->pDepthAttachment->loadOp, 1);
-    if (info->pDepthAttachment->resolveMode != VK_RESOLVE_MODE_NONE) add(info->pDepthAttachment->resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 1);
+  // 唯讀的深度（規格保證內容不變）：layout 是唯讀的，或 storeOp 是 NONE
+  auto ro_d = [](const VkRenderingAttachmentInfo &a) {
+    return a.storeOp == VK_ATTACHMENT_STORE_OP_NONE || a.imageLayout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL || a.imageLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL ||
+           a.imageLayout == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_STENCIL_ATTACHMENT_OPTIMAL || a.imageLayout == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
+  };
+  auto ro_s = [](const VkRenderingAttachmentInfo &a) {
+    return a.storeOp == VK_ATTACHMENT_STORE_OP_NONE || a.imageLayout == VK_IMAGE_LAYOUT_STENCIL_READ_ONLY_OPTIMAL || a.imageLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL ||
+           a.imageLayout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL || a.imageLayout == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
+  };
+  if (const auto *a = info->pDepthAttachment) {
+    add(a->imageView, a->loadOp, 1, a->imageLayout, !ro_d(*a));
+    if (a->resolveMode != VK_RESOLVE_MODE_NONE) add(a->resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 1, a->resolveImageLayout);
   }
-  if (info->pStencilAttachment) {
-    add(info->pStencilAttachment->imageView, info->pStencilAttachment->loadOp, 2);
-    if (info->pStencilAttachment->resolveMode != VK_RESOLVE_MODE_NONE) add(info->pStencilAttachment->resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 2);
+  if (const auto *a = info->pStencilAttachment) {
+    add(a->imageView, a->loadOp, 2, a->imageLayout, !ro_s(*a));
+    if (a->resolveMode != VK_RESOLVE_MODE_NONE) add(a->resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 2, a->resolveImageLayout);
   }
   const bool odd = lost || info->viewMask || info->layerCount > 1 || c->mvs_split || c->mvs_tgt || c->mvs_vma || c->mvs_vmb || (info->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT));
   Att a[16];
@@ -133,13 +351,26 @@ void ei_rp(Cb *c, const VkRenderingInfo *info) {
     // 整張蓋掉：不是 LOAD、renderArea 滿版；深度與模板共用一張時兩個都要有
     const bool full = !at[i].load && im.layers == 1 && im.mips == 1 && im.depth == 1 && info->renderArea.offset.x == 0 && info->renderArea.offset.y == 0 && info->renderArea.extent.width >= im.w &&
                       info->renderArea.extent.height >= im.h && (at[i].color || ((!(asp & VK_IMAGE_ASPECT_DEPTH_BIT) || at[i].dep) && (!(asp & VK_IMAGE_ASPECT_STENCIL_BIT) || at[i].sten)));
-    a[i] = {at[i].key, !full, !odd && at[i].v->n == 1 && ei_trackable(at[i].key, im), ei_shape(im)};
+    a[i] = {at[i].key, !full, !odd && at[i].v->n == 1 && ei_trackable(at[i].key, im), ei_shape(im), !at[i].color, !full && !at[i].color && !at[i].write, at[i].lo, (uint32_t) at[i].lay};
     desktop = desktop || im.proxy;
   }
   const bool may = !odd && c->mp_side == 2 && c->mp_tag == 0 && g_mp.mode == 1 && g.out_local && g.dev_b && !g.split_off && !g.b_failed && c->b_recording && c->b_ok && c->skip_rp == 0 && c->q_active == 0 &&
                    c->aq.empty() && !c->xfb_on && vs_taint_drop_on() && !g_mp.taint_off;
-  const uint8_t s = g_ei.t.begin(c->ei, a, n, odd ? 0 : c->mp_tag, desktop, ((uint64_t) info->renderArea.extent.width << 32) | info->renderArea.extent.height, may);
-  c->ei_dirty = true;  // 前面的繪圖層綁的 set 這一層可能沒重綁就直接用
+  // 次級 command buffer 裡的 draw、暫停後繼續的層看不完整：保留的內容一開始就算讀到
+  const bool defer = !odd && !(info->flags & VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT);
+  const uint8_t s = g_ei.t.begin(c->ei, a, n, odd ? 0 : c->mp_tag, desktop, ((uint64_t) info->renderArea.extent.width << 32) | info->renderArea.extent.height, may, defer);
+  c->ei_dirty = 1;  // 前面的繪圖層綁的 set 這一層可能沒重綁就直接用
+  if (g_ei.on == 1 && !odd && s == 3 && c->ei.kind == Ctx::Node && c->ei.npend) {
+    // 蓋滿要涵蓋每一張保留的顏色：尺寸與樣本數都一樣才量
+    const Img *one = nullptr;
+    bool same = true;
+    for (int i = 0; i < n; i++)
+      if (at[i].color) same = same && (!one || (one->w == at[i].im->w && one->h == at[i].im->h && one->samples == at[i].im->samples)), one = at[i].im;
+    if (one && same && info->renderArea.offset.x == 0 && info->renderArea.offset.y == 0 && info->renderArea.extent.width >= one->w && info->renderArea.extent.height >= one->h) {
+      c->ei_want = (uint64_t) one->w * one->h * std::max<uint32_t>(1, one->samples);
+      ei_cov_arm(c);
+    }
+  }
   if (s != 3) {
     const int tag = s;  // 1 左＝第一張卡、2 右＝第二張卡
     const int vf = c->pv_a ? 1 : g_mp.verify;  // §DUAL-VERIFY：同 mp_begin_rp
@@ -155,8 +386,55 @@ void ei_rp(Cb *c, const VkRenderingInfo *info) {
 
 void ei_end_rp(Cb *c) {
   if (c->ei.kind == viple_dual_inter::Ctx::None) return;
+  HotLock lk(g.mu);
+  ei_cov_end(c);
   if (c->ei.want != 3) g_ei.n_draw += c->mp_draws;
-  g_ei.t.end(c->ei);
+  g_ei.t.end(c->ei, c->mp_draws);
+}
+
+// vkCmdClearAttachments（拿著 g.mu）：第一筆 draw 之前整張清掉的附件，舊內容就沒有人看得到
+void ei_clear_att(Cb *c, uint32_t na, const VkClearAttachment *atts, uint32_t nr, const VkClearRect *rects) {
+  using namespace viple_dual_inter;
+  if (g_ei.on <= 0 || c->ei.kind == Ctx::None || !ei_live() || !atts || !rects) return;
+  ei_cov_end(c);
+  struct {
+    uint64_t img;
+    VkImageAspectFlags got;
+  } seen[10];
+  int n = 0;
+  auto add = [&](VkImageView view, VkImageAspectFlags asp) {
+    const View *v = view ? g.views.get(K(view)) : nullptr;
+    if (!v) return;
+    for (int i = 0; i < n; i++)
+      if (seen[i].img == K(v->image)) return (void) (seen[i].got |= asp);
+    if (n < 10) seen[n++] = {K(v->image), asp};
+  };
+  for (uint32_t i = 0; i < na; i++) {
+    const auto &a = atts[i];
+    if (a.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT) {
+      if (a.colorAttachment < 4 && a.colorAttachment < c->rp_ncol) add(c->rp_col[a.colorAttachment].imageView, VK_IMAGE_ASPECT_COLOR_BIT);
+      else if (a.colorAttachment != VK_ATTACHMENT_UNUSED) g_ei.t.draw(c->ei, false);  // 沒記到是哪一張：全部當成讀到
+    }
+    if ((a.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) && c->rp_has_depth) add(c->rp_depth.imageView, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if ((a.aspectMask & VK_IMAGE_ASPECT_STENCIL_BIT) && c->rp_has_stencil) add(c->rp_stencil.imageView, VK_IMAGE_ASPECT_STENCIL_BIT);
+  }
+  for (int i = 0; i < n; i++) {
+    auto it = g.images.find(seen[i].img);
+    if (it == g.images.end()) continue;
+    const Img &im = it->second;
+    const VkImageAspectFlags all = vs_aspect(im.format);
+    uint32_t w = 0, h = 0;
+    bool whole = false;
+    for (uint32_t r = 0; r < nr; r++) {
+      const VkRect2D &q = rects[r].rect;
+      w = std::max(w, q.extent.width), h = std::max(h, q.extent.height);
+      whole = whole || (rects[r].baseArrayLayer == 0 && rects[r].layerCount >= 1 && q.offset.x == 0 && q.offset.y == 0 && q.extent.width >= im.w && q.extent.height >= im.h);
+    }
+    whole = whole && (seen[i].got & all) == all && im.layers == 1 && im.mips == 1 && im.depth == 1;
+    g_ei.t.note_clear(c->ei, seen[i].img, w, h, whole);
+    g_ei.t.clear_att(c->ei, seen[i].img, whole);
+  }
+  ei_after(c);
 }
 
 // 第二張卡上這一層 begin 失敗：第一張卡把整層畫完，之後不再分
@@ -169,25 +447,37 @@ void ei_b_fail(Cb *c) {
   vs_taint(c, kTaintInter);
 }
 
-// draw 之前：綁定有變動時看它讀了哪些影像、會不會寫到別的地方
+// draw 之前：綁定有變動時看它讀了哪些影像、會不會寫到別的地方；還有附件的舊內容沒算讀到時，每一筆都進來
 void ei_draw(Cb *c) {
   using namespace viple_dual_inter;
-  const bool dirty = std::exchange(c->ei_dirty, false);
+  const uint8_t dirty = std::exchange(c->ei_dirty, (uint8_t) 0);
+  if (c->ei_qon) ei_cov_end(c);  // 量的只有第一筆
   if (c->ei.kind == Ctx::None) return;
   HotLock lk(g.mu);
   if (!ei_live()) return;
+  const uint64_t *pi = c->cur_pipe ? g.ei_pipes.get(K(c->cur_pipe)) : nullptr;
+  const uint64_t pf = pi ? *pi : 0;
+  const bool seen = (pf & kEiShader) && !(pf & kEiHidden);  // 每一支 shader 都看得到
+  if (c->ei.npend) {
+    const bool blend_known = (pf & kEiCb) || (pf & kEiCbPart);
+    g_ei.t.note_draw(c->ei, c->draw_inst ? c->draw_vtx : 0, c->draw_inst, !blend_known ? 0 : (pf & kEiCbPart) ? 2 : 1);
+    g_ei.t.draw(c->ei, ei_uses_depth(c, pf));
+  }
   if (c->xfb_on) g_ei.t.effect(c->ei);
-  if (dirty) {
-    if (!c->push_stor.empty()) g_ei.t.effect(c->ei);
-    for (VkDescriptorSet s : c->gsets) {
-      if (!s) continue;
-      SetRec &r = *set_rec(s);
-      if (ep_storage_dsl(r.dsl)) g_ei.t.effect(c->ei);
+  if (dirty & 1) {
+    // 會不會寫：看得到 shader 就看 shader，看不到才看 set layout 有沒有 storage（唯讀的 buffer 也會是這個型別）
+    if (seen ? (pf & kEiWrites) != 0 : !c->push_stor.empty()) g_ei.t.effect(c->ei);
+    for (int i = 0; i < 8; i++) {
+      if (!c->gsets[i] || (seen && !(pf & (1ull << i)))) continue;  // 前一支 pipeline 留下來、這一支沒宣告的 set 讀不到
+      SetRec &r = *set_rec(c->gsets[i]);
+      if (!seen && ep_storage_dsl(r.dsl)) g_ei.t.effect(c->ei);
       ep_set_imgs(r, [&](uint64_t k) { g_ei.t.read(c->ei, k, kByOpaque); });
     }
     for (uint64_t k : c->push_imgs) g_ei.t.read(c->ei, k, kByOpaque);
     for (auto &s : c->push_stor) g_ei.t.read(c->ei, s.img, kByOpaque);
   }
+  if (c->ei_q >= 0) ei_cov_begin(c, pf);
+  if (c->ei.npend || c->ei_qon) c->ei_dirty = 2;  // 下一筆也要進來
   ei_after(c);
 }
 
@@ -217,14 +507,15 @@ void ei_gen_img(VkImage x) {
 // 舊式 render pass：附件從 framebuffer 查。當成看不懂的繪圖層（它讀到的兩張卡都要）
 void ei_legacy_rp(Cb *c, const Fb *fb) {
   using namespace viple_dual_inter;
-  if (!c) return;
+  if (!c || g_ei.on <= 0) return;
   c->ei = {};
+  c->ei_q = -1;
   if (!ei_live()) return;
   if (!fb || (fb->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT)) ei_stop("legacy render pass with unknown attachments");
   std::vector<Att> a;
   for (uint64_t k : fb ? fb->imgs : std::vector<uint64_t> {}) a.push_back({k, true, false, 0});
   g_ei.t.begin(c->ei, a.data(), (int) a.size(), 0, false, 0, false);
-  c->ei_dirty = true;
+  c->ei_dirty = 1;
   ei_after(c);
 }
 
@@ -233,11 +524,10 @@ void ei_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss
   using namespace viple_dual_inter;
   if (g_ei.on == 0) return;
   if (g_ei.on < 0) {
-    const char *e = vcfg("VIPLE_MIRROR_INTER");
-    g_ei.on = !e || !e[0] || e[0] == '0' ? 0 : (e[0] == 'p' ? 1 : 2);
+    g_ei.on = ei_cfg();
     if (mp_mode() != 1 || !g.out_local) g_ei.on = 0;
     if (g_ei.on) {
-      g_ei.t = Tracker(g_ei.on == 2 ? Mode::Split : Mode::Probe);
+      ei_new_tracker();
       logfmt("[VIPLE-DUAL-INTER] intermediate textures by eye: %s (VIPLE_MIRROR_INTER)", g_ei.on == 2 ? "split" : "probe only");
     }
     if (!g_ei.on) return;
@@ -268,7 +558,7 @@ void ei_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss
   const bool whole = D.layers == 1 && D.mips == 1 && D.depth == 1 && w >= D.w && h >= D.h && (ds.aspectMask & vs_aspect(D.format)) == vs_aspect(D.format);
   g_ei.t.copy(K(src), {K(dst), !whole, ei_trackable(K(dst), D), ei_shape(D)}, eyes, D.proxy, whole, mix(((uint64_t) w << 32) | h, ((uint64_t) ss.baseArrayLayer << 32) | ss.mipLevel));
   ei_after(c);
-  if (sc) g_ei.t.submit_eyes(eyes);
+  if (sc && g_ei.t.submit_eyes(eyes) && g_ei.on == 1) ei_cov_poll();
 }
 
 void ei_clear(VkImage img, uint32_t n, const VkImageSubresourceRange *ranges) {
@@ -282,8 +572,82 @@ void ei_clear(VkImage img, uint32_t n, const VkImageSubresourceRange *ranges) {
   if ((got & vs_aspect(im.format)) == vs_aspect(im.format)) g_ei.t.cleared(K(img));
 }
 
+// barrier 的 oldLayout 是 UNDEFINED：內容依規格可以丟掉，之後的 LOAD 不算用到舊的
+void ei_barrier(VkImage img, const VkImageSubresourceRange &r) { ei_clear(img, 1, &r); }
+
 void ei_image_gone(uint64_t key) {
   if (ei_live()) g_ei.t.gone(key);
+}
+
+// probe：被判成兩眼都要的貼圖，每張一行。30 秒一輪、整場最多 6 輪、每輪最多 24 張（自己有原因的先，再照「面積×層數」）
+void ei_report_images() {
+  using namespace viple_dual_inter;
+  Diag *dg = g_ei.t.diag();
+  if (!dg || g_eic.reps >= 6) return;
+  const uint64_t now = now_ns(), fr = g_ei.t.stats().frames;
+  if (!g_eic.rep_ns) return (void) (g_eic.rep_ns = now, g_eic.rep_frame = fr, dg->next_window());
+  if (now - g_eic.rep_ns < 30ull * 1000000000ull || fr < g_eic.rep_frame + 300) return;
+  const double d = (double) (fr - g_eic.rep_frame);
+  g_eic.rep_ns = now;
+  g_eic.rep_frame = fr;
+  g_eic.reps++;
+  struct Row {
+    const ImgDiag *d;
+    const Img *im;
+    uint16_t cause;
+    bool own;
+    uint64_t rank;
+  };
+  std::vector<Row> v;
+  for (auto &kv : g_ei.t.both_images()) {
+    const ImgDiag *x = dg->find(kv.first);
+    auto it = g.images.find(kv.first);
+    if (!x || it == g.images.end() || !(x->w[0] + x->w[1] + x->w[2])) continue;
+    const bool own = kv.second || x->keep_this || x->keep_prev || x->dkeep_this || x->dkeep_prev || x->read_other;
+    v.push_back({x, &it->second, kv.second, own, (uint64_t) it->second.w * it->second.h * (x->w[0] + x->w[1] + x->w[2])});
+  }
+  std::sort(v.begin(), v.end(), [](const Row &a, const Row &b) { return a.own != b.own ? a.own : a.rank > b.rank; });
+  const WhatIf w0 = g_ei.t.what_if(0), w1 = g_ei.t.what_if(1), w2 = g_ei.t.what_if(2);
+  logfmt("[VIPLE-DUAL-INTER] what-if (draws/frame left/right/both): now=%llu/%llu/%llu full-cover-draws-cut=%llu/%llu/%llu every-carry-over-cut=%llu/%llu/%llu (the last one is only an upper bound)", (unsigned long long) w0.dleft,
+    (unsigned long long) w0.dright, (unsigned long long) w0.dboth, (unsigned long long) w1.dleft, (unsigned long long) w1.dright, (unsigned long long) w1.dboth, (unsigned long long) w2.dleft, (unsigned long long) w2.dright,
+    (unsigned long long) w2.dboth);
+  logfmt("[VIPLE-DUAL-INTER] textures needed by both eyes: %zu (report %d of 6, listing up to 24)", v.size(), g_eic.reps);
+  static const char *const kHow[] = {"none", "pass", "copy", "copy-part", "clear-image", "sampled"};
+  static const char *const kLoad[] = {"load", "clear", "dontcare"};
+  static const char *const kClr[] = {"no", "part", "whole"};
+  static const char *const kBlend[] = {"unknown", "opaque", "blend-or-mask"};
+  for (size_t i = 0; i < v.size() && i < 24; i++) {
+    const ImgDiag &x = *v[i].d;
+    const Img &im = *v[i].im;
+    const Touch &t = x.second;
+    std::string why;
+    auto add = [&](bool on, const char *s) {
+      if (on) why += (why.empty() ? "" : ",") + std::string(s);
+    };
+    const int cov = t.key ? g_ei.t.cover_of(t.key) : -1;
+    add(x.keep_this, "color-kept-from-other-eye");
+    add(x.keep_prev, "color-kept-from-last-frame");
+    add(x.dkeep_this, "depth-kept-from-other-eye");
+    add(x.dkeep_prev, "depth-kept-from-last-frame");
+    add(x.read_other, "sampled-by-other-eye");
+    add(v[i].cause & kByEyes, "both-eye-images-read-it");
+    add(v[i].cause & kByDesktop, "desktop");
+    add(v[i].cause & kByCompute, "compute");
+    add(v[i].cause & kByCpu, "cpu");
+    add(v[i].cause & kByOpaque, "untracked-pass");
+    add(v[i].cause & kByUnknown, "unknown-command");
+    add(v[i].cause & kByStorage, "shader-writes-storage");
+    add(v[i].cause & kByMany, "too-many-readers");
+    if (why.empty()) why = "only-because-of-later-passes";
+    char draw[96] = "none", cover[24] = "not-measured";
+    if (!t.keeps || t.clr == Touch::ClearWhole) std::snprintf(draw, sizeof draw, "-");  // 舊內容用不到，第一筆畫什麼不重要
+    else if (t.drawn) std::snprintf(draw, sizeof draw, "%u verts x%u %s", t.vtx, t.inst, kBlend[t.blend < 3 ? t.blend : 0]);
+    if (cov >= 0) std::snprintf(cover, sizeof cover, "%d.%d%%", cov / 10, cov % 10);
+    logfmt("[VIPLE-DUAL-INTER] tex %zu: %ux%u fmt=%d samples=%u usage=0x%x passes/frame=%.1f/%.1f/%.1f | second eye starts with %s load=%s layout=%d cleared=%s(%ux%u) first-draw=%s covers=%s | blocked by %s", i + 1, im.w, im.h,
+      (int) im.format, (unsigned) im.samples, (unsigned) im.usage, x.w[0] / d, x.w[1] / d, x.w[2] / d, kHow[t.how < 6 ? t.how : 0], t.how != Touch::Pass ? "-" : t.load < 3 ? kLoad[t.load] : "none", (int) t.layout, kClr[t.clr < 3 ? t.clr : 0],
+      t.cw, t.ch, draw, cover, why.c_str());
+  }
+  dg->next_window();
 }
 
 // MP-STAT 每 5 秒一次（mp_present 進來前兩層鎖都拿著，見 s1b_submit2）
@@ -298,4 +662,5 @@ void ei_stats(double df) {
     s.unread, s.learning, s.bad, s.by[0], s.by[1], s.by[2], s.by[3], s.by[4], s.by[5], s.by[6], s.by[7], (t.keep_cross - g_ei.s.keep_cross) / d, (unsigned long long) t.miss);
   g_ei.s = t;
   g_ei.s_draw = g_ei.n_draw;
+  if (g_ei.on == 1) ei_report_images();
 }

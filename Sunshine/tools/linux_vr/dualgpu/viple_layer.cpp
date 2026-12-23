@@ -64,6 +64,7 @@
 #include "viple_layer_memtype.h"  // §DUAL-REBAR：小 BAR heap 判斷與系統記憶體備援型別挑選
 #include "viple_layer_verify.h"  // §DUAL-VERIFY：核對第二張卡的純邏輯
 #include "viple_layer_inter.h"  // §EYE-INTER：中間貼圖屬於哪一眼的純邏輯
+#include "viple_layer_inter_spv.h"
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
@@ -521,13 +522,18 @@ namespace {
     bool ep_skip = false; // §EP-SKIP：這一層是另一眼的前置繪圖層、B 跳過
     std::vector<uint64_t> ep_h;  // §EP-SKIP：這條 command buffer 裡 B 畫過的繪圖層的 attachment 雜湊（算「第幾次出現」）
     viple_dual_inter::Ctx ei;  // §EYE-INTER：目前這一層（viple_layer_inter.inc）
-    bool ei_dirty = false;     // §EYE-INTER：綁的 set 有變動，下一筆 draw 要看它讀了什麼
+    uint8_t ei_dirty = 0;      // §EYE-INTER：下一筆 draw 要進 ei_draw。bit0 綁的 set 或 pipeline 有變動、bit1 附件的舊內容還沒算讀到
+    bool ei_qon = false;       // §EYE-INTER：probe 的覆蓋率 query 進行中
+    int16_t ei_q = -1;         // §EYE-INTER：這一層拿到的 query 格（-1＝沒有）
+    uint8_t ei_dbounds = 0;    // §EYE-INTER：vkCmdSetDepthBoundsTestEnable（0 沒設過、1 關、2 開）
+    uint64_t ei_want = 0;      // §EYE-INTER：蓋滿的話應該通過幾個樣本
     std::shared_ptr<RpRec> rp_rec[2];  // VIPLE_MIRROR_RPTIME：A／B 逐 pass 計時錄製紀錄
     std::vector<uint64_t> rp_hashes;   // VIPLE_MIRROR_RPTIME：本 CB 出現過的 pass 鍵雜湊（算第幾次出現）
     uint8_t mp_sc_mask = 0;  // 這條 command buffer 把畫面複製進 XR swapchain 的哪幾層
     uint32_t mp_draws = 0;
     uint32_t mvs_pf = 0;  // 偵查：目前綁的 graphics pipeline 的旗標（viple_layer_mvs.inc）
     uint32_t draw_inst = 0;  // §SBS-ISR：這一筆直接繪製的 instance 數（間接繪製＝0，看不到）
+    uint32_t draw_vtx = 0;   // §EYE-INTER：同一筆的頂點或索引數（draw_inst＝0 時沒有意義；只給診斷用）
     uint64_t nvk_rp = 0, nvk_fb = 0;  // 原生 Vulkan 引擎（viple_layer_nvk.inc）：目前的傳統 render pass 與 framebuffer；0＝不在裡面
     uint8_t nvk_rp_sc = 0, nvk_sc = 0;  // 目前這一層／整條 command buffer 畫到 XR swapchain 的哪幾層
     bool nvk_sec = false;      // 次級：錄製開始時用繼承的 render pass／framebuffer 判斷過眼別
@@ -1776,6 +1782,12 @@ namespace {
   void ei_legacy_rp(Cb *c, const Fb *fb);
   void ei_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, uint32_t w, uint32_t h);
   void ei_clear(VkImage img, uint32_t n, const VkImageSubresourceRange *ranges);
+  void ei_clear_att(Cb *c, uint32_t na, const VkClearAttachment *atts, uint32_t nr, const VkClearRect *rects);
+  void ei_barrier(VkImage img, const VkImageSubresourceRange &r);
+  void ei_cov_end(Cb *c);
+  int ei_cfg();
+  void ei_note_module(uint64_t key, const uint32_t *code, size_t words);
+  void ei_note_pipe(VkPipeline p, const VkGraphicsPipelineCreateInfo &ci);
   void ei_image_gone(uint64_t key);
   void ei_stop(const char *why);
   void ei_device_gone();
@@ -3764,6 +3776,9 @@ namespace {
       g.features = *ci->pEnabledFeatures;
       g.has_features = true;
     }
+    g.occl_precise = ci->pEnabledFeatures && ci->pEnabledFeatures->occlusionQueryPrecise;  // §EYE-INTER 的 probe 要用
+    for (auto *n = (const VkBaseInStructure *) ci->pNext; n; n = n->pNext)
+      if (n->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) g.occl_precise = ((const VkPhysicalDeviceFeatures2 *) n)->features.occlusionQueryPrecise;
     init_split();
     g.spec_maint1 = spec_maint1;
     if (g.spec_maint1) {
@@ -4295,6 +4310,7 @@ namespace {
       if (mi.lx || mi.mod_ok) g.cs_mod[K(*out)] = std::move(mi);
       else g.cs_mod.erase(K(*out));
       if (mvs_need()) mvs_mod_new(K(*out), ci->pCode, ci->codeSize / 4);
+      if (ei_cfg()) ei_note_module(K(*out), ci->pCode, ci->codeSize / 4);  // §EYE-INTER
     }
     if (r == VK_SUCCESS && g.B.create_shader) {
       VkShaderModule bh = VK_NULL_HANDLE;
@@ -4311,6 +4327,7 @@ namespace {
     if (it != g.shaders.end() && g.B.destroy_shader) g.B.destroy_shader(g.dev_b, as_h<VkShaderModule>(it->second), nullptr);
     g.shaders.erase(K(h));
     g.cs_mod.erase(K(h));
+    g.ei_mods.erase(K(h));
     {
       // §REVIEW-1215 SV-R031：module 銷毀時清掉 MVS 留的 SPIR-V 副本（只在建 pipeline 時讀，那時 module 一定還在）；
       // 原本要等同一個 handle 值被重用才清，長時間遊玩會一直累積。鎖的順序與 CreateShader → mvs_mod_new 相同（g.mu → g_mvs.mu）
@@ -4489,6 +4506,7 @@ namespace {
     for (uint32_t i = 0; i < n && g.dev_b; i++) {
       if (!out[i]) continue;
       xfb_note_pipe(out[i], ci[i]);
+      if (ei_cfg()) ei_note_pipe(out[i], ci[i]);  // §EYE-INTER
       if (v[i].ok && v[i].r == VK_SUCCESS && v[i].bp) g.pipes[K(out[i])] = K(v[i].bp);
       else {
         miss("vkCreateGraphicsPipelines");
@@ -4553,6 +4571,7 @@ namespace {
     g.pipes.erase(K(h));
     g.cs_pipes.erase(K(h));
     g.xfb_pipes.erase(K(h));
+    g.ei_pipes.erase(K(h));
     if (g_mvs.n_eye_pipe.load(std::memory_order_relaxed)) mvs_pipe_gone(dev, h);
     if (g.A.destroy_pipe) g.A.destroy_pipe(dev, h, ac);
   }
@@ -5399,7 +5418,9 @@ namespace {
       c->n_drawn = 0;
       c->skip_rp = 0;
       c->ei = {};
-      c->ei_dirty = false;
+      c->ei_dirty = 0;
+      c->ei_q = -1;
+      c->ei_qon = false;
       ep_cb_close(c, false);  // §EP-SKIP：沒結束就重錄的，候選層一律不算乾淨
       if (rptime_cfg()) rptime_reset_cb(c);
       c->begin_flags = bi ? bi->flags : 0;
@@ -5574,6 +5595,7 @@ namespace {
     if (pi) {
       for (uint32_t i = 0; i < ni; i++) {
         note_img_layout(pi[i].image, pi[i].newLayout);
+        if (pi[i].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) ei_barrier(pi[i].image, pi[i].subresourceRange);  // §EYE-INTER
         if (cbar) cbar->lays.push_back({K(pi[i].image), pi[i].newLayout});
         if (cbar && cbar->split_color && pi[i].image == cbar->split_color) cbar->split_layout = pi[i].newLayout;
         else if (cbar && cbar->color && pi[i].image == cbar->color) cbar->split_layout = pi[i].newLayout;
@@ -5845,7 +5867,10 @@ namespace {
     std::lock_guard lk(g.mu);
     hit("vkCmdEndRenderPass");
     Cb *c = cb_of(cb);
-    if (c) c->cs_gsets_dirty = false, c->ei = {};
+    if (c) {
+      c->cs_gsets_dirty = false;
+      if (c->ei.kind != viple_dual_inter::Ctx::None) c->ei = {};  // §EYE-INTER
+    }
     if (c && g.nvk_log) nvk_rp_end(c);
     if (c && c->b_recording && g.B.cmd_end_rp) {
       if (c->b_rp) {
@@ -5871,6 +5896,7 @@ namespace {
       c->cur_pipe_bp = bp;
       // §SBS-ISR：認出並排之後要知道 pipeline 是不是 instanced stereo（mvs_pf），統計關著也要查
       if (g_mvs.on > 0 || g_mp.sbs || g_mvs.n_eye_pipe.load(std::memory_order_relaxed)) mvs_bind(c, pipe);
+      if (c->ei.kind != viple_dual_inter::Ctx::None) c->ei_dirty = 1;  // §EYE-INTER：換了 shader，讀的 set、會不會寫都要重看
     }
     if (c && bp == VK_PIPELINE_BIND_POINT_COMPUTE) {
       if (rptime_cfg()) rptime_on_bind_compute(c, pipe);
@@ -6068,7 +6094,7 @@ namespace {
       hit("vkCmdDraw");
       Cb *c = cb_hot(cb);
       if (g_mvs.on > 0) mvs_draw(c, ic, fi, 0);
-      if (c) c->draw_inst = ic;
+      if (c) c->draw_inst = ic, c->draw_vtx = vc;
       bool a = true, b = false;
       if (g.bq_on && c && c->side_c != 0) {  // 第二張卡可能要畫：descriptor、綁定、draw 一起編
         HotLock lk(g.mu);
@@ -6098,7 +6124,7 @@ namespace {
       hit("vkCmdDrawIndexed");
       Cb *c = cb_hot(cb);
       if (g_mvs.on > 0) mvs_draw(c, inst, fi, 1);
-      if (c) c->draw_inst = inst;
+      if (c) c->draw_inst = inst, c->draw_vtx = ic;
       bool a = true, b = false;
       if (g.bq_on && c && c->side_c != 0) {  // 第二張卡可能要畫：descriptor、綁定、draw 一起編
         HotLock lk(g.mu);

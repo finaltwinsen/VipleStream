@@ -839,7 +839,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBindSets2(VkCommandBuffer cb, const VkBindDescript
     if (info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT) c->csets[info->firstSet + i] = info->pDescriptorSets[i];
     if (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) c->gsets[info->firstSet + i] = info->pDescriptorSets[i];
   }
-  if (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) c->cs_gsets_dirty = c->ei_dirty = true;
+  if (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) c->cs_gsets_dirty = true, c->ei_dirty = 1;
   if (!g.out_local && (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS)) {
     c->has_sets = c->sets2 = true;
     c->set_bp = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -887,7 +887,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBindSets(VkCommandBuffer cb, VkPipelineBindPoint b
     return;
   }
   for (uint32_t i = 0; i < n && first + i < 8; i++) (bp == VK_PIPELINE_BIND_POINT_COMPUTE ? c->csets : c->gsets)[first + i] = sets[i];
-  if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS) c->cs_gsets_dirty = c->ei_dirty = true;
+  if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS) c->cs_gsets_dirty = true, c->ei_dirty = 1;
   if (!g.out_local && bp == VK_PIPELINE_BIND_POINT_GRAPHICS) {
     c->has_sets = true;
     c->sets2 = false;

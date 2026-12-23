@@ -20,8 +20,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <unordered_map>
 #include <vector>
+
+#include "viple_layer_inter_diag.h"
 
 namespace viple_dual_inter {
 
@@ -59,6 +62,10 @@ namespace viple_dual_inter {
     bool keeps = false;  ///< 保留了之前的內容（LOAD、沒有滿版、只寫其中一部分）＝也讀了它
     bool tracked = false;  ///< 單層、單 mip、不是任何 XR swapchain、不是桌面視窗、不是別的裝置來的
     uint64_t shape = 0;  ///< 尺寸與格式（影像的 handle 會被重用）
+    bool depth = false;  ///< 深度／模板：沒有開測試的 draw 碰不到它
+    bool ro = false;  ///< 唯讀的深度：只讀不寫
+    uint8_t load = 0;  ///< 診斷用，原樣印
+    uint32_t layout = 0;  ///< 診斷用，原樣印
   };
 
   struct Ctx {  ///< 一條 command buffer 目前這一層的狀態
@@ -70,8 +77,16 @@ namespace viple_dual_inter {
     uint8_t valid = 3;  ///< Node：到目前為止輸出在哪張卡是對的
     bool effect = false;  ///< Node：這一層還會寫到追蹤不到的地方
     uint8_t nout = 0;
+    uint8_t npend = 0;
     uint64_t key = 0, by = 0;
     uint64_t out[kMaxOut] {};
+    struct Pend {  ///< 保留舊內容的附件：到真的有 draw 用到之前，都還不算讀、也不算寫
+      uint64_t img = 0;
+      bool depth = false, ro = false;
+    };
+    Pend pend[kMaxOut];
+    uint32_t noted = 0;  ///< 診斷：這一層是第二眼第一次碰到的附件（最多記 4 張）
+    uint64_t note[4] {};
   };
 
   struct Stats {  // 累計
@@ -80,6 +95,11 @@ namespace viple_dual_inter {
   struct Summary {  // 目前這張表的樣子
     uint32_t keys = 0, left = 0, right = 0, both = 0, unread = 0, learning = 0, bad = 0;
     uint32_t by[8] {};  ///< 兩眼都要的節點各是什麼原因（照 Cause 的位元順序；自己直接碰到的才算，往上傳的不算）
+  };
+  /// 「如果多會一種判斷」的估計：節點數與 draw 數（只算最近兩幀出現過的節點）
+  struct WhatIf {
+    uint32_t left = 0, right = 0, both = 0;
+    uint64_t dleft = 0, dright = 0, dboth = 0;
   };
   struct MissInfo {
     uint64_t img = 0, key = 0;
@@ -97,6 +117,8 @@ namespace viple_dual_inter {
     bool healing() const { return heal_ > 0; }
     const Stats &stats() const { return st_; }
     const MissInfo &last_miss() const { return miss_; }
+    Diag *diag() { return diag_.get(); }
+    void enable_diag() { diag_ = std::make_unique<Diag>(); }
 
     /// 整場不再分。已經只在一張卡的內容要等兩張卡都重畫過，所以補救期照走
     void disable() {
@@ -107,7 +129,8 @@ namespace viple_dual_inter {
 
     /// 繪圖層開始。eye：1 左、2 右（輸出是那一眼的眼睛貼圖）、0 不知道。desktop：畫進桌面視窗。
     /// may_split：這一層現在可不可以只給一張卡畫。回傳哪張卡要畫（1 第一張、2 第二張、3 兩張）
-    uint8_t begin(Ctx &x, const Att *a, int n, int eye, bool desktop, uint64_t area, bool may_split) {
+    /// defer：保留的內容等到第一筆 draw（draw()）才算讀到。呼叫端看得到這一層的每一筆 draw 與 clear 才可以給 true
+    uint8_t begin(Ctx &x, const Att *a, int n, int eye, bool desktop, uint64_t area, bool may_split, bool defer = false) {
       x = {};
       if (!on()) return 3;
       bool tracked = n > 0 && n <= kMaxOut;
@@ -135,17 +158,79 @@ namespace viple_dual_inter {
         x.kind = Ctx::Opaque;
         x.demand = 3;
       }
-      // 先讀（保留的內容），再寫
+      if (diag_) note_begin(x, a, n);
+      // 先讀（保留的內容），再寫。能延後的延到第一筆 draw：這一層開始之後才整張清掉、或從頭到尾沒有 draw 碰到的，就沒有讀到
+      const bool all = defer && n <= kMaxOut;
       for (int i = 0; i < n; i++)
-        if (a[i].keeps) read(x, a[i].img, kByOpaque, true);
-      for (int i = 0; i < n; i++) write(x, a[i].img);
+        if (a[i].keeps) {
+          if (all) x.pend[x.npend++] = {a[i].img, a[i].depth, a[i].ro};
+          else read(x, a[i].img, kByOpaque, a[i].depth ? kKeepDepth : kKeep);
+        }
+      for (int i = 0; i < n; i++)
+        if (!a[i].keeps || (!all && !a[i].ro)) write(x, a[i].img);
       return x.exec;
     }
 
-    void end(Ctx &x) { x = {}; }
+    /// 這一層的一筆 draw。depth：這筆會讀或寫深度／模板（不確定就給 true）
+    void draw(Ctx &x, bool depth) {
+      if (!x.npend) return;
+      settle(x, [&](const Ctx::Pend &p) { return !p.depth || depth; });
+    }
+
+    /// vkCmdClearAttachments。whole：整張、所有 aspect 都清掉
+    void clear_att(Ctx &x, uint64_t img, bool whole) {
+      for (int i = 0; i < x.npend; i++) {
+        if (x.pend[i].img != img) continue;
+        if (!whole || x.pend[i].ro) return settle(x, [&](const Ctx::Pend &p) { return p.img == img; });
+        x.pend[i] = x.pend[--x.npend];
+        return write(x, img);  // 舊內容沒有人看得到了
+      }
+    }
+
+    /// 一層結束。draws：這一層幾筆 draw（估計用）。還沒算讀的附件沒有被碰過：它的內容與「誰寫的」都照舊
+    void end(Ctx &x, uint32_t draws = 0) {
+      if (x.kind == Ctx::Node)
+        if (Key *k = find(x.key)) k->draws = draws;
+      x = {};
+    }
+
+    /// 要不要量這一層的第一筆 draw 有沒有蓋滿（只有接著畫在另一眼內容上的節點值得量；抽樣）
+    bool want_cover(const Ctx &x) {
+      if (!diag_ || x.kind != Ctx::Node || !x.npend) return false;
+      Key *k = find(x.key);
+      if (!k || !k->keepx || (k->cov_try && k->cov_try + (k->cov_n < 4 ? 2 : 120) > frame_)) return false;
+      k->cov_try = frame_;
+      return true;
+    }
+    /// 量到的結果：got／want 是通過的樣本數
+    void cover(uint64_t key, uint64_t got, uint64_t want) {
+      Key *k = find(key);
+      if (!k || !want) return;
+      k->cov_n++;
+      if (got != want) k->cov_part = true;
+      const uint32_t pm = got >= want ? 1000 : (uint32_t) (got * 1000 / want);
+      if (k->cov_n == 1 || pm < k->cov_pm) k->cov_pm = (uint16_t) pm;
+    }
+    /// 這個節點第一筆 draw 蓋住的千分比（量到的最小值；-1＝沒量過）
+    int cover_of(uint64_t key) {
+      const Key *k = find(key);
+      return k && k->cov_n ? (k->cov_part && k->cov_pm == 1000 ? 999 : k->cov_pm) : -1;
+    }
+
+    /// 診斷：這一層的第一筆 draw／清除
+    void note_draw(Ctx &x, uint32_t vtx, uint32_t inst, uint8_t blend) {
+      each_note(x, [&](Touch &t) {
+        if (!t.drawn) t.drawn = true, t.vtx = vtx, t.inst = inst, t.blend = blend;
+      });
+    }
+    void note_clear(Ctx &x, uint64_t img, uint32_t w, uint32_t h, bool whole) {
+      for (uint32_t i = 0; diag_ && i < x.noted; i++)
+        if (x.note[i] == img)
+          if (ImgDiag *d = diag_->at(img); d && !d->second.drawn && d->second.clr != Touch::ClearWhole) d->second.clr = whole ? Touch::ClearWhole : Touch::ClearPart, d->second.cw = w, d->second.ch = h;
+    }
 
     /// 目前這一層（或 render pass 外，x.kind＝None）讀到一張影像。cause：不是 Node 時記在寫的那個節點上的原因
-    void read(Ctx &x, uint64_t img, uint16_t cause = kByUnknown, bool keep = false) {
+    void read(Ctx &x, uint64_t img, uint16_t cause = kByUnknown, uint8_t how = kReal) {
       if (imgs_.empty()) return;
       auto it = imgs_.find(img);
       if (it == imgs_.end()) return;
@@ -153,8 +238,12 @@ namespace viple_dual_inter {
       Key *w = find(s.w);
       if (x.kind == Ctx::Node) {
         if (w && s.w != x.key) {
-          if (keep && w->phase != phase_) st_.keep_cross++;
-          w->add_reader(x.key, *this);
+          const bool cross = w->phase != phase_;
+          if (how != kReal && cross) st_.keep_cross++;
+          if (how == kKeep && cross)
+            if (Key *k = find(x.key)) k->keepx = true;
+          if (diag_) note_read(img, s, how, cross);
+          w->add_reader(x.key, how, *this);
         }
         if (x.effect) need(img, s, 3);
         const uint8_t nv = x.valid & s.valid;
@@ -194,6 +283,7 @@ namespace viple_dual_inter {
       }
       Att a = dst;
       a.keeps = !whole;
+      a.load = kCopyLoad;
       begin(x, &a, 1, 0, false, mix(mix(shape, src), 0x636f7079ull), false);
       if (x.kind != Ctx::Node) return;
       if (Key *k = find(x.key)) k->add_img(src);
@@ -201,10 +291,15 @@ namespace viple_dual_inter {
     }
 
     /// 整張清掉：兩張卡都是同樣的內容
-    void cleared(uint64_t img) { imgs_.erase(img); }
+    void cleared(uint64_t img) {
+      if (diag_)
+        if (Touch *t = diag_->first(img, phase_, frame_)) t->how = Touch::Clear;
+      imgs_.erase(img);
+    }
 
     /// 影像銷毀：handle 會被重用，含它的節點不能留
     void gone(uint64_t img) {
+      if (diag_) diag_->gone(img);
       if (!imgs_.erase(img)) return;
       for (auto it = keys_.begin(); it != keys_.end();) {
         bool has = false;
@@ -243,11 +338,43 @@ namespace viple_dual_inter {
       return s;
     }
 
+    /// 現在分得到多少（level 0），以及多會一種判斷的話分得到多少：
+    /// 1＝第一筆 draw 量到都蓋滿的節點不算讀到舊內容；2＝跨眼的「接著畫」一律不算（理論上限，不保證畫面對）
+    WhatIf what_if(int level) const {
+      std::vector<const Key *> v;
+      for (auto &kv : keys_) v.push_back(&kv.second);
+      const auto nd = infer(level);
+      WhatIf o;
+      for (size_t i = 0; i < v.size(); i++) {
+        const Key &k = *v[i];
+        if (k.seen + 2 < frame_) continue;
+        if (nd[i] == 1) o.left++, o.dleft += k.draws;
+        else if (nd[i] == 2) o.right++, o.dright += k.draws;
+        else if (nd[i] == 3) o.both++, o.dboth += k.draws;
+      }
+      return o;
+    }
+
+    /// 被判成兩眼都要的影像，連同它的節點自己直接碰到的原因（0＝自己沒事，是後面用到它的那幾層要兩眼）
+    std::unordered_map<uint64_t, uint16_t> both_images() const {
+      std::unordered_map<uint64_t, uint16_t> o;
+      for (auto &kv : keys_) {
+        const Key &k = kv.second;
+        if (k.seen + 2 < frame_ || (k.needs != 3 && !k.bad) || k.streak < kLearn) continue;
+        const uint16_t c = k.flags == 3 ? k.cause : (uint16_t) (k.cause & ~kByEyes);
+        for (int i = 0; i < k.nimg; i++) o[k.img[i]] |= c;
+      }
+      return o;
+    }
+
     // 單元測試用
     uint8_t valid_of(uint64_t img) const {
       auto it = imgs_.find(img);
       return it == imgs_.end() ? 3 : it->second.valid;
     }
+
+    static constexpr uint8_t kCopyLoad = 0xff;  ///< Att::load：這個輸出是複製寫的（診斷用）
+    enum ReadKind : uint8_t { kReal = 1, kKeep = 2, kKeepDepth = 4 };  ///< 取樣或複製、接著畫在舊的顏色上、接著用舊的深度
 
    private:
     struct Key {
@@ -260,6 +387,12 @@ namespace viple_dual_inter {
       uint64_t seen = 0, changed = 0;  ///< 最近一次出現、最近一次有新讀者的幀（從 1 起）
       int nrd = 0, nimg = 0;
       uint64_t rd[kMaxReaders] {};
+      uint8_t rk[kMaxReaders] {};  ///< 每個讀者用過哪幾種 ReadKind
+      bool keepx = false;  ///< 接著畫在另一眼寫的顏色上
+      bool cov_part = false;  ///< 量過第一筆 draw 沒蓋滿
+      uint16_t cov_pm = 0;
+      uint32_t cov_n = 0, draws = 0;
+      uint64_t cov_try = 0;
       uint64_t img[kMaxOut + 1] {};
       void add_img(uint64_t i) {
         for (int k = 0; k < nimg; k++)
@@ -273,10 +406,11 @@ namespace viple_dual_inter {
         flags |= f;
         touch(t);
       }
-      void add_reader(uint64_t k, Tracker &t) {
+      void add_reader(uint64_t k, uint8_t how, Tracker &t) {
         for (int i = 0; i < nrd; i++)
-          if (rd[i] == k) return;
+          if (rd[i] == k) return (void) (rk[i] |= how);
         if (nrd >= kMaxReaders) return add_flags(3, kByMany, t);
+        rk[nrd] = how;
         rd[nrd++] = k;
         touch(t);
       }
@@ -285,7 +419,53 @@ namespace viple_dual_inter {
       uint64_t w = 0;  ///< 目前內容是哪個節點寫的（0＝不是節點）
       uint64_t by = 0;  ///< 只剩一張卡對，是哪個節點造成的
       uint8_t valid = 3;
+      uint64_t f = 0;  ///< 哪一幀寫的（診斷用）
     };
+
+    template <class F>
+    void settle(Ctx &x, F want) {
+      Ctx::Pend go[kMaxOut];
+      int n = 0, left = 0;
+      for (int i = 0; i < x.npend; i++) {
+        if (want(x.pend[i])) go[n++] = x.pend[i];
+        else x.pend[left++] = x.pend[i];
+      }
+      x.npend = (uint8_t) left;
+      for (int i = 0; i < n; i++) read(x, go[i].img, kByOpaque, go[i].depth ? kKeepDepth : kKeep);
+      for (int i = 0; i < n; i++)
+        if (!go[i].ro) write(x, go[i].img);
+    }
+
+    // ---- 診斷（diag_ 有建才會進來）
+    void note_begin(Ctx &x, const Att *a, int n) {
+      for (int i = 0; i < n; i++) {
+        if (Touch *t = diag_->first(a[i].img, phase_, frame_)) {
+          t->how = a[i].load == kCopyLoad ? (a[i].keeps ? Touch::CopyPart : Touch::Copy) : Touch::Pass;
+          t->keeps = a[i].keeps;
+          t->load = a[i].load;
+          t->layout = a[i].layout;
+          t->key = x.key;
+          if (x.noted < 4) x.note[x.noted++] = a[i].img;
+        }
+        diag_->wrote(a[i].img, phase_, frame_);
+      }
+    }
+    template <class F>
+    void each_note(Ctx &x, F f) {
+      for (uint32_t i = 0; diag_ && i < x.noted; i++)
+        if (ImgDiag *d = diag_->at(x.note[i])) f(d->second);
+    }
+    void note_read(uint64_t img, const ImgSt &s, uint8_t how, bool cross) {
+      const bool same = s.f == frame_;
+      if (how == kReal) {
+        if (Touch *t = diag_->first(img, phase_, frame_)) t->how = Touch::Read;
+        if (cross && same)
+          if (ImgDiag *d = diag_->at(img)) d->read_other++;
+        return;
+      }
+      if (same && !cross) return;
+      if (ImgDiag *d = diag_->at(img)) (how == kKeep ? (same ? d->keep_this : d->keep_prev) : (same ? d->dkeep_this : d->dkeep_prev))++;
+    }
 
     Key *find(uint64_t k) {
       if (!k) return nullptr;
@@ -324,6 +504,7 @@ namespace viple_dual_inter {
       s.w = x.key;
       s.valid = x.valid;
       s.by = x.valid == 3 ? 0 : x.by;
+      s.f = frame_;
       if (x.nout < kMaxOut) x.out[x.nout++] = img;
     }
 
@@ -378,29 +559,49 @@ namespace viple_dual_inter {
       occ_.clear();
     }
 
-    /// 往回推：一個節點要哪張卡＝直接的根＋所有讀者要的。有迴圈（TAA 讀上一幀），所以求最小不動點
-    void solve() {
-      dirty_ = false;
-      std::vector<Key *> v;
+    /// 往回推：一個節點要哪張卡＝直接的根＋所有讀者要的。有迴圈（TAA 讀上一幀），所以求最小不動點。
+    /// 回傳的順序＝keys_ 走訪的順序。level 見 what_if
+    std::vector<uint8_t> infer(int level) const {
+      std::vector<const Key *> v;
       std::unordered_map<uint64_t, uint32_t> at;
       v.reserve(keys_.size());
       at.reserve(keys_.size());
       for (auto &kv : keys_) at[kv.first] = (uint32_t) v.size(), v.push_back(&kv.second);
+      std::vector<uint8_t> nd(v.size());
       std::vector<std::vector<uint32_t>> rd(v.size());
       for (size_t i = 0; i < v.size(); i++) {
-        Key &k = *v[i];
-        k.needs = k.bad || k.streak < kLearn ? 3 : k.flags;  // 還沒學滿的讀者：當成兩眼都要
-        int n = 0;
-        for (int j = 0; j < k.nrd; j++)
-          if (auto r = at.find(k.rd[j]); r != at.end()) k.rd[n++] = k.rd[j], rd[i].push_back(r->second);  // 丟掉已經不存在的
-        k.nrd = n;
+        const Key &k = *v[i];
+        nd[i] = k.bad || k.streak < kLearn ? 3 : k.flags;  // 還沒學滿的讀者：當成兩眼都要
+        for (int j = 0; j < k.nrd; j++) {
+          const auto r = at.find(k.rd[j]);
+          if (r == at.end()) continue;
+          const Key &q = *v[r->second];
+          if (level >= 1 && k.rk[j] == kKeep && q.cov_n && !q.cov_part) continue;
+          if (level >= 2 && !(k.rk[j] & kReal) && q.phase != k.phase) continue;
+          rd[i].push_back(r->second);
+        }
       }
-      for (bool ch = true; ch;) {  // needs 只會變大，一定停
+      for (bool ch = true; ch;) {  // 只會變大，一定停
         ch = false;
         for (size_t i = 0; i < v.size(); i++)
           for (uint32_t r : rd[i])
-            if ((v[i]->needs | v[r]->needs) != v[i]->needs) v[i]->needs |= v[r]->needs, ch = true;
+            if ((nd[i] | nd[r]) != nd[i]) nd[i] |= nd[r], ch = true;
       }
+      return nd;
+    }
+
+    void solve() {
+      dirty_ = false;
+      for (auto &kv : keys_) {  // 丟掉已經不存在的讀者
+        Key &k = kv.second;
+        int n = 0;
+        for (int j = 0; j < k.nrd; j++)
+          if (keys_.count(k.rd[j])) k.rk[n] = k.rk[j], k.rd[n++] = k.rd[j];
+        k.nrd = n;
+      }
+      const auto nd = infer(0);
+      size_t i = 0;
+      for (auto &kv : keys_) kv.second.needs = nd[i++];
     }
 
     Mode mode_;
@@ -414,5 +615,6 @@ namespace viple_dual_inter {
     std::unordered_map<uint64_t, ImgSt> imgs_;
     Stats st_;
     MissInfo miss_;
+    std::unique_ptr<Diag> diag_;
   };
 }  // namespace viple_dual_inter

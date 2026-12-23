@@ -811,8 +811,45 @@ memfd 封印與跨行程同一塊記憶體、abstract 擷取、擷取轉接、ru
   `both` 降多少、`[VIPLE-DUAL-VERIFY]` 的核對結果。
 - 分不到時看 `both because`。鏈上有 compute（自動曝光、部分環境光遮蔽）時整條會退回兩張都畫；常見的話下一步是把 dispatch 也當成節點
   （輸出＝storage image，要攔 `vkCmdDispatch*`，寫到 buffer 的照舊當成兩張都要）。
-- `kept-from-other-eye` 大於 0：遊戲沒清就接著畫（D3D11 沒有 `ClearRenderTargetView`／`DiscardView` 就是 `LOAD`），左眼的內容被右眼那一層
-  保留了。要確定那一層會蓋滿整張才能切斷，得看 pipeline（關混合、關深度測試、沒有 discard）與頂點是不是全畫面三角形；看 shader 才知道，先不做。
+- `kept-from-other-eye` 大於 0：遊戲沒清就接著畫，左眼的內容被右眼那一層保留了。Premium Bowling 2.1.191 實測每幀 28 次，分不開就是因為這個。
+
+**第二眼用不用得到第一眼留下的內容：哪些能證明**（DXVK 的行為看公開原始碼 https://github.com/doitsujin/dxvk 的 `v2.7.1`）
+
+| 訊號 | 能不能證明 | DXVK 什麼時候給 | layer |
+|---|---|---|---|
+| `loadOp` 是 `CLEAR`／`DONT_CARE`，`renderArea` 滿版 | 能（規格） | `ClearRenderTargetView` 併進下一層（`dxvk_context.cpp` 的 `deferClear`）；`DiscardView` 也只有併得進下一層時才變 `DONT_CARE`（`deferDiscard`），併不進去就忽略 | 有 |
+| `vkCmdClear*Image` 整張、複製蓋滿 | 能 | 格式不能當附件的清除、整張複製 | 有 |
+| barrier 的 `oldLayout` 是 `UNDEFINED` | 能（規格說內容可以丟掉） | 新影像初始化、整張 resolve、`loadOp` 不是 `LOAD` 時，多半跟第一列重複 | 2.1.193 |
+| `LOAD`，第一筆 draw 之前 `vkCmdClearAttachments` 整張 | 能 | 繪圖層已經開著時的清除（`flushClearsInline`） | 2.1.193 |
+| 整層沒有 draw | 能 | 只為了轉換或清別張附件開的層 | 2.1.193 |
+| 綁著深度，但每一筆都沒開深度、模板、depth bounds 測試 | 能：看 pipeline 與動態狀態 | 後處理還綁著場景深度時（`LOAD`） | 2.1.193 |
+| 第一筆 draw 蓋滿整張、不混合、寫全部通道 | 光看呼叫**不能**：頂點位置要跑 vertex shader 才知道，還有 discard、scissor、可視範圍網格。**可以事後量** | D3D11 沒清也沒 discard 就畫（Unreal 的 `NoAction` 推測是這樣），Vulkan 看到 `LOAD` | 只在 probe 量 |
+| 深度整張清掉、顏色只寫「有深度的地方」（GBuffer） | **不能**：沒畫到的像素留著另一眼的顏色，後面會不會讀要看 shader | 顏色沒清、深度有清 | 不做，設計在下面 |
+
+另外兩個誤判也修了：唯讀的 StructuredBuffer／ByteAddressBuffer 在 DXVK 是 `STORAGE_BUFFER` 加 `NonWritable`（`dxbc_compiler.cpp`），以前只看型別就當成
+「會寫、兩眼都要」（統計上的 `storage=`），現在找 SPIR-V 裡實際的寫入指令；上一支 pipeline 留下來、這一支沒宣告的 descriptor set 不再算讀者。
+真的會寫 UAV 的層不能歸到單眼：buffer 的內容沒有逐個追蹤「哪張卡是對的」。
+
+**量測式切斷（設計，等 probe 的數字再決定做不做）**
+
+- 條件：保留顏色的那一層，第一筆 draw 不混合、寫全部通道、一個 instance、3 個頂點（一個三角形）。
+- 證明：用 precise occlusion query 包住那一筆，通過的樣本數＝寬×高×samples。一個三角形對同一個樣本最多算一次，所以相等就等於蓋滿；
+  深度測試、discard、scissor、sample mask 都已經算在內。兩個三角形（四邊形）理論上可能「重疊的剛好等於漏掉的」，不算證明，probe 會列出頂點數，
+  真的很多再另外想（例如拆成兩筆、加一次涵蓋檢查）。
+- 時機：分的時候每一幀、每一個這樣切斷的層都量（在畫它的那張卡）。結果要 GPU 做完才有，所以在擷取的 fence 做完、`send_cap` 之前核對；
+  有一個不符，這一對不送。
+- 猜錯怎麼退：那個節點永久改回「有讀到舊內容」；從下一個還沒錄的幀開始走現有的兩幀補救；猜錯那一幀到補救結束之間已經錄好的幀全部不送
+  （它們可能從錯的那一幀繼承了 TAA 歷史）。比現有的核對晚 1～3 幀知道，丟的對數也多這麼多。
+- 成本：每個切斷的層多一對 begin／end query（Bowling 估每幀 28 對以內），重設與讀回在 CPU 不等待；遊戲自己的 occlusion query 開著的層不切。
+- 要改：兩張卡各一個 query 池、`Tracker` 的讀者加「有條件的」一種、`s1b_cap_finish` 核對、錯誤回報到錄製執行緒。
+
+**先猜再比對（設計，只給上面不能證明的那一列）**
+
+- 做法：把跨眼的「接著畫」也切斷，但先不分，定期讓兩張卡都畫完整的一幀來比。§DUAL-VERIFY 已經會讓第一張卡也畫右眼再比，涵蓋「右眼少了左眼留下的內容」；
+  左眼保留的是上一幀右眼的內容，要反過來讓第二張卡也畫左眼，現在沒有。
+- 缺點：比對之間的幀沒有保證，只能說「抽查時沒看到差」；兩張不同的卡浮點結果本來就有小差異，要用容差，小面積的錯會漏掉。跟「猜錯一律不能送出去」抵觸，
+  所以**不預設、也不併進 `=1`**。真的要做就另開一個值，並先在 probe 用同一套比對累積夠多幀才開始分。
+- 決定的依據：probe 的 `what-if` 第三組（全部切斷）比第二組（量測式）多很多，才考慮。
 
 **(b) 並排的 Unreal：把頂點也省下來（設計）**
 

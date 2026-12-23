@@ -982,6 +982,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBarrier2(VkCommandBuffer cb, const VkDependencyInf
     for (uint32_t i = 0; i < dep->imageMemoryBarrierCount; i++) {
       const VkImageMemoryBarrier2 &b = dep->pImageMemoryBarriers[i];
       note_img_layout(b.image, b.newLayout);
+      if (b.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) ei_barrier(b.image, b.subresourceRange);  // §EYE-INTER
       if (c) c->lays.push_back({K(b.image), b.newLayout});
       if (c && c->split_color && b.image == c->split_color) c->split_layout = b.newLayout;
       else if (c && c->color && b.image == c->color) c->split_layout = b.newLayout;
@@ -1601,6 +1602,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearAtt(VkCommandBuffer cb, uint32_t na, const Vk
   std::lock_guard lk(g.mu);
   hit("vkCmdClearAttachments");
   Cb *c = cb_of(cb);
+  if (c) ei_clear_att(c, na, atts, nr, rects);  // §EYE-INTER
   if (c && c->b_recording && c->skip_rp == 0 && !c->xfb_rp && g.B.cmd_clear_att) g.B.cmd_clear_att(c->b, na, atts, nr, rects);
   if (g.A.cmd_clear_att) g.A.cmd_clear_att(cb, na, atts, nr, rects);
 }

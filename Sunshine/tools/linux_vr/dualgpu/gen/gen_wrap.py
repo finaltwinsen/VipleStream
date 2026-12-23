@@ -157,6 +157,11 @@ EXTRA = {
     'vkCmdClearDepthStencilImage': 'img_cleared(image, rangeCount, pRanges);\n  note_img_layout(image, imageLayout);',
 }
 
+# 只在 Cb 上記一個狀態（不多拿鎖）
+STATE = {
+    'vkCmdSetDepthBoundsTestEnable': 'if (c) c->ei_dbounds = depthBoundsTestEnable ? 2 : 1;  // §EYE-INTER',
+}
+
 fns, rows, lists = [], [], {'mirror': [], 'a': [], 'off': []}
 idx = 0
 tab = []
@@ -267,7 +272,7 @@ for name, c in cmds.items():
                   '  if (eye != 0 && c && c->b_recording && c->b_ok) {']
         else:
             hot = name not in EXTRA and 'PushDescriptor' not in name
-            b += (['  Cb *c = cb_hot(%s);' % h0] + (['  HotLock lk(g.mu);'] if tr else []) + ['  hit("%s");' % name] if hot else ['  std::lock_guard lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0]) + (['  bind_flush(c, true, true);'] if 'PushDescriptor' in name else []) + ([] if name in ('vkCmdResolveImage', 'vkCmdResolveImage2') else ['  if (c && c->b_recording) {'])
+            b += (['  Cb *c = cb_hot(%s);' % h0] + (['  HotLock lk(g.mu);'] if tr else []) + ['  hit("%s");' % name] + (['  ' + STATE[name]] if name in STATE else []) if hot else ['  std::lock_guard lk(g.mu);', '  hit("%s");' % name, '  Cb *c = cb_of(%s);' % h0]) + (['  bind_flush(c, true, true);'] if 'PushDescriptor' in name else []) + ([] if name in ('vkCmdResolveImage', 'vkCmdResolveImage2') else ['  if (c && c->b_recording) {'])
         if name in ('vkCmdResolveImage', 'vkCmdResolveImage2'):
             if name == 'vkCmdResolveImage':
                 src_e, dst_e, reg_n = 'srcImage', 'dstImage', 'regionCount'

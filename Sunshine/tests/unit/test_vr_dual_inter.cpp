@@ -18,6 +18,7 @@
 #include <set>
 #include <string>
 #include <tools/linux_vr/dualgpu/viple_layer_inter.h>
+#include <tools/linux_vr/dualgpu/viple_layer_inter_spv.h>
 #include <vector>
 
 using namespace viple_dual_inter;
@@ -30,6 +31,21 @@ namespace {
     std::vector<uint8_t> sides;  // 這一幀每個繪圖層分給誰
 
     static Att att(uint64_t img, bool keeps = false, bool tracked = true) { return {img, keeps, tracked, 77}; }
+    static Att depth(uint64_t img, bool keeps = true, bool ro = false) { return {img, keeps, true, 77, true, ro}; }
+
+    // 有保留內容、第一筆 draw 之前可能整張清掉的一層。draws＝0：開了又關，什麼都沒畫
+    uint8_t layer(std::vector<Att> out, std::vector<uint64_t> in, int draws = 1, bool uses_depth = false, uint64_t clear = 0, bool whole = true) {
+      Ctx x;
+      const uint8_t s = t.begin(x, out.data(), (int) out.size(), 0, false, 1, true, true);
+      if (clear) t.clear_att(x, clear, whole);
+      for (int i = 0; i < draws; i++) {
+        t.draw(x, uses_depth);
+        for (uint64_t k : in) t.read(x, k, kByOpaque);
+      }
+      t.end(x, (uint32_t) draws);
+      sides.push_back(s);
+      return s;
+    }
 
     uint8_t pass(std::vector<Att> out, std::vector<uint64_t> in, int eye = 0, bool desktop = false, bool may = true, bool effect = false) {
       Ctx x;
@@ -343,6 +359,193 @@ TEST(VrDualInter, EndlessFrameIsBounded) {
   EXPECT_EQ(g.t.stats().miss, 1u);
 }
 
+// LOAD，但第一筆 draw 之前用 vkCmdClearAttachments 整張清掉：右眼不需要左眼的內容。只清一部分就還是要
+TEST(VrDualInter, ClearBeforeFirstDrawCutsTheCarryOver) {
+  for (int whole = 0; whole < 2; whole++) {
+    Game g;
+    g.run(90, [&](Game &g) {
+      for (int e = 1; e <= 2; e++) {
+        g.layer({Game::att(1, true)}, {}, 1, false, 1, whole);
+        g.eye(e, 1);
+      }
+    });
+    EXPECT_EQ(g.sides, whole ? (std::vector<uint8_t> {1, 3, 2, 3}) : (std::vector<uint8_t> {3, 3, 3, 3})) << whole;
+    EXPECT_EQ(g.t.stats().miss, 0u);
+  }
+}
+
+// 畫過之後才清：已經畫上去的那些 draw 用到了舊內容
+TEST(VrDualInter, ClearAfterDrawDoesNotCut) {
+  Game g;
+  g.run(90, [](Game &g) {
+    for (int e = 1; e <= 2; e++) {
+      Ctx x;
+      const Att a = Game::att(1, true);
+      g.sides.push_back(g.t.begin(x, &a, 1, 0, false, 1, true, true));
+      g.t.draw(x, false);
+      g.t.clear_att(x, 1, true);
+      g.t.end(x);
+      g.eye(e, 1);
+    }
+  });
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {3, 3, 3, 3}));
+}
+
+// 後處理綁著場景的深度（LOAD）但沒開深度測試：沒讀也沒寫，左右眼不會因此串在一起
+TEST(VrDualInter, BoundButUnusedDepthIsIgnored) {
+  for (int uses = 0; uses < 2; uses++) {
+    Game g;
+    g.run(90, [&](Game &g) {
+      for (int e = 1; e <= 2; e++) {
+        g.layer({Game::att(1), Game::depth(2)}, {}, 3, uses);
+        g.eye(e, 1);
+      }
+    });
+    EXPECT_EQ(g.sides, uses ? (std::vector<uint8_t> {3, 3, 3, 3}) : (std::vector<uint8_t> {1, 3, 2, 3})) << uses;
+  }
+}
+
+// 沒有 draw 碰到的附件：內容是誰的、在哪張卡是對的都照舊；後面真的讀到時照樣抓得到
+TEST(VrDualInter, UntouchedAttachmentKeepsItsState) {
+  Game g;
+  g.run(60, bowling);
+  ASSERT_EQ(g.t.valid_of(2), 2);
+  g.layer({Game::att(50), Game::depth(2)}, {}, 1, false);
+  g.layer({Game::att(3, true)}, {}, 0);
+  EXPECT_EQ(g.t.valid_of(50), 3);
+  EXPECT_EQ(g.t.valid_of(2), 2);
+  EXPECT_EQ(g.t.valid_of(3), 2);
+  EXPECT_EQ(g.t.stats().miss, 0u);
+  g.eye(1, 3);
+  EXPECT_EQ(g.t.stats().miss, 1u);
+}
+
+// 唯讀的深度：讀到（那張卡的深度要對），但不會變成深度的作者
+TEST(VrDualInter, ReadOnlyDepthIsReadNotWritten) {
+  Game g;
+  g.run(90, [](Game &g) {
+    g.pass({Game::att(2)}, {});  // 兩眼共用的深度
+    for (int e = 1; e <= 2; e++) {
+      g.layer({Game::att(1), Game::depth(2, true, true)}, {}, 1, true);
+      g.eye(e, 1);
+    }
+  });
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {3, 1, 3, 2, 3}));
+  EXPECT_EQ(g.t.valid_of(2), 3);
+  EXPECT_EQ(g.t.stats().miss, 0u);
+}
+
+// probe 的診斷：第二眼怎麼開始、被什麼擋住；以及「多會一種判斷的話分得到多少」
+TEST(VrDualInter, DiagnosticsNameTheCarryOver) {
+  Game g;
+  g.t = Tracker(Mode::Probe);
+  g.t.enable_diag();
+  uint64_t key = 0;
+  auto f = [&](Game &g) {
+    for (int e = 1; e <= 2; e++) {
+      Ctx x;
+      Att a = Game::att(1, true);
+      a.layout = 7;
+      g.t.begin(x, &a, 1, 0, false, 1, true, true);
+      if (e == 2) key = x.key;
+      g.t.note_draw(x, 3, 1, 1);
+      g.t.draw(x, false);
+      g.t.end(x, 5);
+      g.eye(e, 1);
+    }
+  };
+  g.run(60, f);
+  const auto both = g.t.both_images();
+  ASSERT_TRUE(both.count(1));
+  const ImgDiag *d = g.t.diag()->find(1);
+  ASSERT_NE(d, nullptr);
+  EXPECT_EQ(d->w[0], 60u);
+  EXPECT_EQ(d->w[1], 60u);
+  EXPECT_EQ(d->keep_this, 60u);
+  EXPECT_EQ(d->keep_prev, 59u);
+  EXPECT_EQ(d->second.how, Touch::Pass);
+  EXPECT_TRUE(d->second.keeps);
+  EXPECT_EQ(d->second.layout, 7u);
+  EXPECT_EQ(d->second.vtx, 3u);
+  EXPECT_EQ(d->second.blend, 1);
+  EXPECT_EQ(d->second.key, key);
+
+  EXPECT_EQ(g.t.what_if(0).dboth, 10u);
+  EXPECT_EQ(g.t.what_if(1).dboth, 10u);  // 還沒量
+  EXPECT_EQ(g.t.what_if(2).dleft, 5u);
+  EXPECT_EQ(g.t.what_if(2).dright, 5u);
+  EXPECT_EQ(g.t.cover_of(key), -1);
+  Ctx x;
+  const Att a = Game::att(1, true);
+  g.t.begin(x, &a, 1, 0, false, 1, true, true);
+  EXPECT_TRUE(g.t.want_cover(x));
+  EXPECT_FALSE(g.t.want_cover(x));  // 同一個節點隔幾幀才再量
+  g.t.cover(x.key, 100, 100);
+  g.t.cover(key, 100, 100);
+  EXPECT_EQ(g.t.cover_of(key), 1000);
+  EXPECT_EQ(g.t.what_if(1).dleft, 5u);
+  EXPECT_EQ(g.t.what_if(1).dright, 5u);
+  g.t.cover(key, 99, 100);  // 有一次沒蓋滿就不算
+  EXPECT_EQ(g.t.cover_of(key), 990);
+  EXPECT_EQ(g.t.what_if(1).dboth, 5u);
+  g.t.gone(1);
+  EXPECT_EQ(g.t.diag()->find(1), nullptr);
+}
+
+namespace {
+  // 組一小段 SPIR-V
+  struct Spv {
+    std::vector<uint32_t> w {0x07230203u, 0x00010600u, 0u, 100u, 0u};
+    Spv &op(uint32_t o, std::vector<uint32_t> a) {
+      w.push_back(((uint32_t) (a.size() + 1) << 16) | o);
+      w.insert(w.end(), a.begin(), a.end());
+      return *this;
+    }
+    // 常用的開頭：Shader capability、一個 storage class 為 sc 的指標型別 10 與它的變數 20（set＝set）
+    static Spv var(uint32_t sc, uint32_t set) {
+      Spv s;
+      s.op(17, {1}).op(71, {20, 34, set}).op(32, {10, sc, 5}).op(59, {10, 20, sc});
+      return s;
+    }
+    SpvIo io() const { return spv_io(w.data(), w.size()); }
+  };
+}  // namespace
+
+TEST(VrDualInterSpv, ReadingAStorageBufferIsNotAWrite) {
+  Spv s = Spv::var(12, 2);
+  s.op(65, {10, 30, 20, 40}).op(61, {6, 31, 30});  // access chain、load
+  const SpvIo o = s.io();
+  EXPECT_TRUE(o.known);
+  EXPECT_FALSE(o.writes);
+  EXPECT_EQ(o.sets, 1u << 2);
+  s.op(62, {30, 31});  // store
+  EXPECT_TRUE(s.io().writes);
+}
+
+TEST(VrDualInterSpv, OnlyExternalMemoryCounts) {
+  for (uint32_t sc : {3u, 4u, 6u, 7u}) EXPECT_FALSE(Spv::var(sc, 0).op(62, {20, 31}).io().writes) << sc;
+  for (uint32_t sc : {2u, 11u, 12u, 5349u, 9999u}) EXPECT_TRUE(Spv::var(sc, 0).op(62, {20, 31}).io().writes) << sc;
+  EXPECT_TRUE(Spv::var(7, 0).op(62, {99, 31}).io().writes);  // 不知道從哪來的指標：當成寫
+  EXPECT_TRUE(Spv::var(12, 0).op(234, {6, 50, 20, 1, 2, 3}).io().writes);  // atomic add
+  EXPECT_FALSE(Spv::var(12, 0).op(227, {6, 50, 20, 1, 2}).io().writes);  // atomic load
+  EXPECT_TRUE(Spv::var(0, 0).op(99, {1, 2, 3}).io().writes);  // image write
+  EXPECT_TRUE(Spv::var(12, 0).op(63, {20, 31}).io().writes);  // copy memory
+}
+
+TEST(VrDualInterSpv, AnythingUnfamiliarIsUnknown) {
+  EXPECT_FALSE(spv_io(nullptr, 0).known);
+  Spv s = Spv::var(12, 0);
+  EXPECT_TRUE(s.io().known);
+  s.w[0] = 1;
+  EXPECT_FALSE(s.io().known);
+  EXPECT_FALSE(Spv::var(12, 0).op(17, {4473}).io().known);  // 沒有型別的指標
+  EXPECT_FALSE(Spv::var(12, 9).io().known);  // set 9 放不下
+  EXPECT_FALSE(Spv::var(12, 0).op(73, {1}).io().known);  // decoration group
+  s = Spv::var(12, 0);
+  s.w.push_back(5u << 16 | 62);  // 被截斷
+  EXPECT_FALSE(s.io().known);
+}
+
 // 隨機的遊戲，畫法還會中途改變：模擬兩張卡上每張影像的內容，和「單卡會畫出來的」比。
 // 任何一眼讀到不一樣的內容，這一幀一定要被標成不送；沒有被標就是漏抓
 TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
@@ -354,6 +557,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
       int eye;  // 0 中間、1／2 眼睛貼圖、3 複製、4 桌面視窗
       std::vector<uint64_t> out, in;
       bool keeps, may;
+      int how = 0;  // keeps 時：0 直接接著畫、1 先整張清掉才畫、2 開了沒畫
     };
     std::vector<P> frame;
     auto make = [&] {
@@ -368,6 +572,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
           for (uint32_t k = r(3); k && !have.empty(); k--) p.in.push_back(have[have.size() - 1 - r((uint32_t) std::min<size_t>(have.size(), 3))]);
           if (p.eye == 3) p.in = {have.back()};
           if (p.keeps && std::find(have.begin(), have.end(), p.out[0]) == have.end()) p.keeps = false;
+          if (p.keeps && p.eye == 0) p.how = (int) r(4) % 3;
           if (p.eye == 3 && p.in[0] == p.out[0]) continue;
           have.push_back(p.out[0]);
           frame.push_back(p);
@@ -380,7 +585,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
     auto dump = [](const std::vector<P> &v) {
       std::string o;
       for (const P &p : v) {
-        o += "\n  eye=" + std::to_string(p.eye) + " out=" + std::to_string(p.out[0]) + (p.keeps ? " keeps" : "") + (p.may ? "" : " fixed") + " in=";
+        o += "\n  eye=" + std::to_string(p.eye) + " out=" + std::to_string(p.out[0]) + (p.keeps ? " keeps" + std::to_string(p.how) : "") + (p.may ? "" : " fixed") + " in=";
         for (uint64_t x : p.in) o += std::to_string(x) + ",";
       }
       return o;
@@ -407,16 +612,20 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
         if (!written) continue;  // 讀到這一幀還沒寫過的（上一幀留下來的）：不在這個模型裡，跳過
         done.insert(p.out[0]);
         auto calc = [&](int c) {
+          if (p.keeps && p.how == 2) return img[c][p.out[0]];
           uint64_t h = mix(i + 1, (uint64_t) f);
           for (uint64_t x : p.in) h = mix(h, img[c][x]);
-          return p.keeps ? mix(h, img[c][p.out[0]]) : h;
+          return p.keeps && p.how == 0 ? mix(h, img[c][p.out[0]]) : h;
         };
         if (p.eye == 3) t.copy(p.in[0], {p.out[0], p.keeps, true, 1}, 0, false, !p.keeps, 1);
         else {
           Ctx x;
           const Att a {p.out[0], p.keeps, p.eye == 0, 1};
-          side = t.begin(x, &a, 1, p.eye <= 2 ? p.eye : 0, p.eye == 4, 1, p.may);
-          for (uint64_t k : p.in) t.read(x, k, kByOpaque);
+          side = t.begin(x, &a, 1, p.eye <= 2 ? p.eye : 0, p.eye == 4, 1, p.may, f & 1);
+          if ((f & 1) && p.how == 1) t.clear_att(x, p.out[0], true);
+          if (p.how != 2) t.draw(x, true);
+          for (uint64_t k : p.in)
+            if (p.how != 2) t.read(x, k, kByOpaque);
           t.end(x);
         }
         splits += side != 3;

@@ -110,6 +110,7 @@ VKAPI_ATTR void VKAPI_CALL BeginQuery(VkCommandBuffer cb, VkQueryPool qp, uint32
   std::lock_guard lk(g.mu);
   hit("vkCmdBeginQuery");
   if (Cb *c = cb_of(cb)) {
+    if (c->ei_q >= 0) ei_cov_end(c);  // §EYE-INTER：同一種 query 不能同時開兩個
     if (g.nvk_log && c->nvk_rp) nvk_stat(kNvkQuery, 1);
     auto it = g.qps.find(K(qp));
     if (it != g.qps.end() && !it->second.slots.empty()) {
