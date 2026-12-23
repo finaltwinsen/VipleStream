@@ -32,10 +32,14 @@ namespace proto = platf::drm_broker::proto;
 namespace {
   constexpr auto k_wait = std::chrono::milliseconds {3000};
 
+  /// 開著幾個 /dev/null（這裡所有假的 fd 都是它）。整套測試跑在同一個行程，別的測試的執行緒隨時會開關別的檔，不能數全部
   int open_fd_count() {
+    struct stat null {};
+    EXPECT_EQ(::stat("/dev/null", &null), 0);
     int n = 0;
     for (int fd = 0; fd < 1024; ++fd) {
-      n += ::fcntl(fd, F_GETFD) != -1;
+      struct stat st {};
+      n += ::fstat(fd, &st) == 0 && S_ISCHR(st.st_mode) && st.st_rdev == null.st_rdev;
     }
     return n;
   }
