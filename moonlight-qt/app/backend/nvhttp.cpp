@@ -777,7 +777,9 @@ NvHTTP::openConnection(QUrl baseUrl,
     if (!reply->isFinished())
     {
         if (logLevel >= NvLogLevel::NVLL_ERROR) {
-            qWarning() << "Aborting unfinished request (timed out or app quitting) for" << url.toString();
+            // §REVIEW-1224 S4-4：呼叫端用 NVLL_ERROR 就是不要 query 進 log（帳號、資料夾路徑），這一行也一樣
+            qWarning() << "Aborting unfinished request (timed out or app quitting) for"
+                       << (logLevel >= NvLogLevel::NVLL_VERBOSE ? url.toString() : url.toString(QUrl::RemoveQuery));
         }
         reply->abort();
     }
@@ -834,7 +836,12 @@ NvHTTP::openConnection(QUrl baseUrl,
             throw exception;
         }
         else {
-            QtNetworkReplyException exception(reply->error(), reply->errorString());
+            // §REVIEW-1224 S4-4：HTTP 錯誤的說明帶完整網址，而呼叫端會把例外文字寫進 log 或顯示出來；同樣拿掉 query
+            QString detail = reply->errorString();
+            if (logLevel < NvLogLevel::NVLL_VERBOSE) {
+                detail.replace(url.toString(), url.toString(QUrl::RemoveQuery));
+            }
+            QtNetworkReplyException exception(reply->error(), detail);
             delete reply;
             throw exception;
         }
