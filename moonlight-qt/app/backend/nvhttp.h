@@ -308,4 +308,7 @@ private:
     NvAddress m_Address;
     QNetworkAccessManager* m_Nam;
     QSslCertificate m_ServerCert;
+    // §LAUNCH-CONNECT-RETRY：最近一次 openConnection() 的 TLS 交握有沒有完成、花了多久（失敗時 startApp 用來判斷能不能重送）
+    bool m_LastTlsUp = false;
+    qint64 m_LastElapsedMs = 0;
 };

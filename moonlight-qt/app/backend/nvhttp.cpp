@@ -1,10 +1,12 @@
 #include "nvcomputer.h"
+#include "launchconnectretry.h"
 #include <Limelight.h>
 
 #include <QDebug>
 #include <QReadLocker>
 #include <QUuid>
 #include <QtNetwork/QNetworkReply>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QTimer>
 #include <QXmlStreamReader>
@@ -224,9 +226,7 @@ NvHTTP::startApp(QString verb,
     memcpy(&riKeyId, streamConfig->remoteInputAesIv, sizeof(riKeyId));
     riKeyId = qFromBigEndian(riKeyId);
 
-    QString response =
-            openConnectionToString(m_BaseUrlHttps,
-                                   verb,
+    const QString arguments =
                                    "appid="+QString::number(appId)+
                                    "&mode="+QString::number(streamConfig->width)+"x"+
                                    QString::number(streamConfig->height)+"x"+
@@ -249,8 +249,40 @@ NvHTTP::startApp(QString verb,
                                    // §M.2: send takeover=1 when user confirmed session takeover
                                    (takeover ? "&takeover=1" : "")+
                                    LiGetLaunchUrlQueryParameters()+
-                                   extraQuery,
-                                   LAUNCH_TIMEOUT_MS);
+                                   extraQuery;
+
+    // §LAUNCH-CONNECT-RETRY（LD-020）：TLS 交握還沒完成就失敗＝請求還沒送出去，可以安全重送
+    QString response;
+    for (int attempt = 0; ; attempt++) {
+        try {
+            response = openConnectionToString(m_BaseUrlHttps, verb, arguments, LAUNCH_TIMEOUT_MS);
+            break;
+        } catch (const QtNetworkReplyException& e) {
+            const QNetworkReply::NetworkError err = e.getError();
+            LaunchConnectRetry::Failure failure;
+            failure.tlsUp = m_LastTlsUp;
+            failure.connectionError = err == QNetworkReply::UnknownNetworkError ||
+                                      err == QNetworkReply::ConnectionRefusedError ||
+                                      err == QNetworkReply::RemoteHostClosedError ||
+                                      err == QNetworkReply::TemporaryNetworkFailureError ||
+                                      err == QNetworkReply::NetworkSessionFailedError;
+            failure.elapsedMs = m_LastElapsedMs;
+            const int delayMs = LaunchConnectRetry::nextDelayMs(attempt, failure);
+            if (delayMs < 0 || QCoreApplication::closingDown()) {
+                throw;
+            }
+            qWarning() << "[VIPLE-HTTP]" << verb << "failed before the connection was up (error" << static_cast<int>(err)
+                       << "after" << failure.elapsedMs << "ms) - retry" << attempt + 1 << "of"
+                       << LaunchConnectRetry::kMaxRetries << "in" << delayMs << "ms";
+            // 等的途中程式要結束就不再送（結果 1），免得主機在使用者離開之後才開 app
+            QEventLoop wait;
+            connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, &wait, [&wait]() { wait.exit(1); });
+            QTimer::singleShot(delayMs, &wait, &QEventLoop::quit);
+            if (wait.exec(QEventLoop::ExcludeUserInputEvents) != 0) {
+                throw;
+            }
+        }
+    }
 
     // §REVIEW-1215 R047：不修——launch 回應照舊整包寫進 log：驗測與問題回報要靠它看 host 回了什麼（裡面的位址由 LogRedactor 遮）
     qInfo() << "Launch response:" << response;
@@ -641,7 +673,14 @@ NvHTTP::openConnection(QUrl baseUrl,
 #endif
 
     auto sslErrorsConnection = connect(m_Nam, &QNetworkAccessManager::sslErrors, this, &NvHTTP::handleSslErrors);
+    QElapsedTimer elapsed;
+    elapsed.start();
+    m_LastTlsUp = false;
+    m_LastElapsedMs = 0;
     QNetworkReply* reply = m_Nam->get(request);
+    // §LAUNCH-CONNECT-RETRY：ConnectionEncryptedAttribute 只說明網址是不是 https，看不出交握有沒有完成；要聽 encrypted()。
+    // 每個請求都是新連線（上面把閒置連線保留時間設成 0），所以沒有收到就是交握沒完成
+    const auto encryptedConn = connect(reply, &QNetworkReply::encrypted, reply, [this]() { m_LastTlsUp = true; });
 
     // §REVIEW-1213 M5：回應大小上限。原本整包讀完才檢查（封面 16 MiB 的檢查也在讀完之後），未配對的 HTTP serverinfo
     // （含 mDNS 自動找到的對端）或 120 秒逾時的 launch 都可以被灌任意大的資料吃光記憶體。收到的量（或宣告的
@@ -697,6 +736,8 @@ NvHTTP::openConnection(QUrl baseUrl,
     // 兩個 lambda 捕捉了區域變數 tooLarge 的參照，回傳 reply 之前先斷開
     disconnect(sizeConn1);
     disconnect(sizeConn2);
+    disconnect(encryptedConn);
+    m_LastElapsedMs = elapsed.elapsed();
 
     if (tooLarge) {
         // §REVIEW-1213 M5：不要當成逾時回報
@@ -717,7 +758,8 @@ NvHTTP::openConnection(QUrl baseUrl,
             QDebug warn = qWarning();
             warn << command << "request failed with error:" << reply->error()
                  << "[VIPLE-HTTP] httpStatus:" << reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
-                 << "encrypted:" << reply->attribute(QNetworkRequest::ConnectionEncryptedAttribute).toBool();
+                 << "encrypted:" << reply->attribute(QNetworkRequest::ConnectionEncryptedAttribute).toBool()
+                 << "tlsUp:" << m_LastTlsUp << "ms:" << m_LastElapsedMs;
             // Qt 的說明文字在 HTTP 錯誤時會帶完整網址（含 query）。呼叫端用 NVLL_ERROR 就是不要網址進 log
             // （§REVIEW-1215 R047：媒體庫的資料夾路徑），所以只在本來就會印網址的 NVLL_VERBOSE 才附上；
             // /launch、/resume 是 NVLL_VERBOSE，金鑰欄位照舊由寫檔端與 LogRedactor 遮掉

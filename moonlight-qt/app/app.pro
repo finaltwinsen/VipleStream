@@ -456,6 +456,7 @@ HEADERS += \
     backend/updater.h \
     backend/updateassetrules.h \
     backend/updatenotes.h \
+    backend/launchconnectretry.h \
     path.h \
     settings/mappingmanager.h \
     gui/sdlgamepadkeynavigation.h \
