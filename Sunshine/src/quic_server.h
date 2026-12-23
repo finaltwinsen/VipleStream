@@ -37,6 +37,7 @@
 #include "quic_audio_starve.h"
 #include "quic_session_proof.h"
 #include "quic_session_registry.h"
+#include "quic_video_backlog.h"  // §Q-STALE-RATE
 
 struct _reed_solomon;
 
@@ -404,20 +405,21 @@ namespace quic_server {
     // §Q-STALE-DGLEN（2026-11-18）：估計值的換算單位＝這一場影像 datagram 實際的線上大小（payload＋約 32 B 封包開銷）。
     // 原本寫死 1420：經 VPN 的場次 client 把影像封包縮成 1024（線上約 1076 B），每送 4 個只扣 3 個，估計值每秒
     // 虛增數百；再加上整數除法每次 drain 丟掉餘數。grace 期間沒有人看這個值，grace 一結束就超過
-    // STALE_STARVE_THRESHOLD，佇列明明是空的卻把影像整批丟掉 3 秒（到 SAFETY-VALVE 才停），然後 grace 500 個
+    // 飢餓門檻，佇列明明是空的卻把影像整批丟掉 3 秒（到 SAFETY-VALVE 才停），然後 grace 500 個
     // drain、再來一次：11-18 遠端 2D 實測每 14 秒停格一次、碼率被 ABR 壓到 1.5 Mbps 再爬回去（糊→清→糊）。
     uint32_t _videoDgramWireLen = 1420;
     uint64_t _sentBytesCarry = 0;      // 還沒換算成 datagram 個數的已送位元組
     uint64_t _lastStaleVerifyUs = 0;   // 上次實際數佇列（飢餓分支丟棄前的查核）的時間
-    static constexpr int64_t MAX_VIDEO_QUEUE_DEPTH = 60; // ~4 frames × 14 dgrams/frame
+    // §Q-STALE-RATE：實際的丟棄門檻照產出速率換算（quic_video_backlog.h）；這個固定值只剩 §K.16-BBR-REVIVE 在用
+    static constexpr int64_t MAX_VIDEO_QUEUE_DEPTH = quic_video_backlog::BLOCKED_FLOOR;
+    quic_video_backlog::limits_t _videoBacklog;  // 只有 IO 執行緒會碰
 
     // §Q-STALE-STARVE 2026-07-17：pacing 飢餓型無條件淘汰門檻。
     // 07-17 晚間 lag 事故：BBR bw_lo 自陷讓 pacing 掐死輸出，
     // inFlight=0、cwnd 未滿 → quicBackpressured 恆假 → §Q-STALE
     // 不觸發，video 佇列 20 秒 1471→8652 無界成長（秒級畫面延遲）。
-    // 佇列深過此值（≈0.5-1 秒份量，遠大於單張大 IDR 的 ~36-40 個
-    // dgram burst）就不看 backpressure 直接淘汰。
-    static constexpr int64_t STALE_STARVE_THRESHOLD = 240;
+    // 佇列深過 quic_video_backlog 的 starved()（下限 240 個）就不看
+    // backpressure 直接淘汰。
 
     // §K.16-BBR-REVIVE 2026-07-17：BBR 崩塌偵測狀態（連續兩次
     // 500-drain 取樣成立才觸發 reset；10 秒限頻）。

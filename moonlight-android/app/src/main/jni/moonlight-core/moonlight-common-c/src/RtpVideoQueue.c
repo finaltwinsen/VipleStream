@@ -319,6 +319,8 @@ static struct {
     uint32_t minPct;            // unrecFrame 裡收到比例最低的一次（%）
     uint32_t dropEvents;        // Network dropped 的次數
     uint32_t dropFrames;        // 與幀數
+    uint32_t recBlocks;         // 靠 FEC 救回來的 block 數（沒有逐筆行，只進彙總）
+    uint32_t recShards;         // 與補回的 data shard 數
     uint32_t lines;             // 這一窗印出的逐筆行
     uint32_t suppressed;        // 被壓掉的
 } ll;
@@ -327,13 +329,14 @@ static struct {
 static void llSummary(uint64_t nowUs, bool final) {
     const uint32_t unrec = ll.unrecFrame + ll.unrecBlock + ll.unrecLostBlocks;
 
-    if (unrec != 0 || ll.dropEvents != 0) {
+    if (unrec != 0 || ll.dropEvents != 0 || ll.recBlocks != 0) {
         const uint32_t secs = ll.windowUs != 0 && nowUs > ll.windowUs ? (uint32_t)((nowUs - ll.windowUs + 500000u) / 1000000u) : 0;
 
         Limelog("[VIPLE-VIDEO] loss 10s: secs=%u unrecoverable=%u (frame=%u block=%u lostBlocks=%u) shards=%u/%u minPct=%u parity0=%u "
-                "netDropped=%u/%u lines=%u suppressed=%u%s\n",
+                "netDropped=%u/%u lines=%u suppressed=%u recovered=%u/%u%s\n",
                 secs, unrec, ll.unrecFrame, ll.unrecBlock, ll.unrecLostBlocks, ll.shardsHave, ll.shardsNeed,
                 ll.unrecFrame != 0 ? ll.minPct : 100u, ll.parityZero, ll.dropFrames, ll.dropEvents, ll.lines, ll.suppressed,
+                ll.recBlocks, ll.recShards,
                 final ? " (final)" : "");
     }
     ll.windowUs = 0;
@@ -341,6 +344,7 @@ static void llSummary(uint64_t nowUs, bool final) {
     ll.unrecFrame = ll.unrecBlock = ll.unrecLostBlocks = 0;
     ll.parityZero = ll.shardsHave = ll.shardsNeed = ll.minPct = 0;
     ll.dropEvents = ll.dropFrames = 0;
+    ll.recBlocks = ll.recShards = 0;
     ll.lines = ll.suppressed = 0;
 }
 
@@ -383,6 +387,22 @@ static bool llTake(uint64_t nowUs) {
     }
     ll.suppressed++;
     return false;
+}
+
+// 一個 block 靠 FEC 救回來了（shards＝補回幾個 data shard）。只記進彙總：沒有這個數字時，log 看得到掉了什麼，
+// 看不出 FEC 有沒有在救
+static void llNoteRecovered(PRTP_VIDEO_QUEUE queue, uint32_t shards) {
+    const uint64_t nowUs = queue->bufferFirstRecvTimeUs;
+
+    llRoll(nowUs);
+    ll.recBlocks++;
+    ll.recShards += shards;
+    if (nowUs != 0) {
+        if (ll.windowUs == 0) {
+            ll.windowUs = nowUs;
+        }
+        ll.lastUs = nowUs;
+    }
 }
 
 // 佇列放棄了正在等的對象。kind：0＝單一 block 的幀、1＝多 block 幀的其中一個 block、2＝前面的 block 整個沒到。
@@ -1196,6 +1216,8 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
                 queue->bufferDataPackets - queue->receivedDataPackets,
                 queue->currentFrameNumber);
 #endif
+
+        llNoteRecovered(queue, queue->bufferDataPackets - queue->receivedDataPackets);
 
         // Report the final FEC status if we needed to perform a recovery
         reportFinalFrameFecStatus(queue);

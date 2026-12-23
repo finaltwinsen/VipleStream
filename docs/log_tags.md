@@ -307,7 +307,7 @@ Unrecoverable frame %d: %d+%d=%d received < %d needed
 `(block i of n)`、`lost FEC blocks a to b`）與 `Network dropped …`（兩種）五種行共用一個額度：一口氣 20 行、
 之後每秒 5 行；能印出來的行格式不變。事件數看彙總行：
 ```
-[VIPLE-VIDEO] loss 10s: secs=N unrecoverable=N (frame=N block=N lostBlocks=N) shards=H/W minPct=P parity0=N netDropped=F/E lines=N suppressed=N[ (final)]
+[VIPLE-VIDEO] loss 10s: secs=N unrecoverable=N (frame=N block=N lostBlocks=N) shards=H/W minPct=P parity0=N netDropped=F/E lines=N suppressed=N recovered=B/S[ (final)]
 ```
 - `RtpVideoQueue.c`，影像接收執行緒。這一窗第一個事件起算滿 10 秒後印；沒有事件的 10 秒不印。每場結束時印最後一窗，行尾 ` (final)`
   （在 `Stopping video stream` 之後）。
@@ -317,6 +317,8 @@ Unrecoverable frame %d: %d+%d=%d received < %d needed
 - `netDropped=F/E`：`Network dropped` 跳過的幀數／次數。`lines`：這一窗印出的逐筆行；`suppressed`：被壓掉的。
 - `scripts/benchmark/analyze_client_log.ps1` 與 `scripts/vr/s0_ml.sh` 已改讀這一行；其他靠數 `Unrecoverable frame` 行數的舊工具
   （例如 `scripts/benchmark/results/round-m0-game-20260923/tools/analyze_round.py`）要改讀它。
+- `recovered=B/S`（2.1.169 起）：靠 FEC 救回來的 block 數／補回的 data shard 數。只有救回來、沒有救不回來的那 10 秒也會印這一行
+  （`unrecoverable=0`），所以看到這一行不等於畫面有掉；FEC 有沒有用看 `recovered` 與 `unrecoverable` 的比例。
 - §FRZ-WATCHDOG 重設佇列時被打斷的那個 block 也算進 `unrecoverable`（佇列確實放棄了它）。
 
 > QUIC 層另有獨立的 FEC decoder，目前是**編譯期固定 RS 4+2**
@@ -499,6 +501,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | `[VIPLE-MPQUIC] §MP-BACKUP-FLIP: video path id=… flipped to backup by peer — back to cnx-level queue, purged N video datagrams` | **host** `quic_server.cpp` | per-path 模式下目前影像路徑被 peer 的 PATH_BACKUP 翻成 backup：退回 cnx-level queue（3 s 後才可 resume）並清掉卡住的影像。client 的 REGAIN 駐留期間常見 |
 | （無專屬 log）§MP-REJOIN | **host** `quic_server.cpp` | 單路徑期間 `_lastVideoPath = -1`（走 cnx-level）；第二條路徑加入時比照初次選路：path 0 未 demoted／backup 就留著，它暫時 RTO 時只有其他路徑已暖（cwin ≥ 64 KB）才讓出。觀察點：`§Q-PATH-SWITCH: bestVideoPath -1(...) -> <idx>` 若切到 cwin 很小的新路徑就是 regression。起因：M9 path 0 載了 30 s，家用 Wi-Fi 子流重新加入瞬間被選中（cwin 15 KB），凍結 16 s |
 | `[VIPLE-MPQUIC] Connection closed (<transport\|application>) local=0x… remote=0x… app=0x… paths=N` | client `QuicTransport.c`（common-c，Q／A 兩份相同） | §MP-CLOSE-DIAG：QUIC 連線關閉原因（picoquic local／remote／application error）。三個都 0 且是 session 結束時＝正常關閉 |
+| `[VIPLE-MPQUIC] §K.11 drain: pending=… approxVQ=… batch=… path=… cwnd=… inFlight=… headroom=… losses=… retx=… lostB=… stale=N staleAt=A/B` | **host** `quic_server.cpp` | 每 500 次送出印一行。`stale`：主機自己丟掉的過時影像 datagram（累計）；`staleAt`（§Q-STALE-RATE，2.1.170 起）＝現在佇列堆到多深才丟：線路塞住時 A 個（約 0.1 秒份量）、不論塞不塞 B 個（約 0.2 秒），下限 60／240。以前固定 60／240，40 Mbps 時不到一張，手機背景掃描 Wi-Fi 就會把每張切掉一截。`stale` 一直漲而 client 的 `recovered` 沒動＝線路真的比碼率窄 |
 | （無專屬 log）§Q-MTU-PIN | **host** `quic_server.cpp`＋picoquic fork `loss_recovery.c`、`picoquic_internal.h` | boost 到 1500 的路徑設 `viple_mtu_pinned`，picoquic 因遺失（多為 PTO／RACK 誤判）重置 MTU 時跳過；§K.9 takeover／PAROLE 判定黑洞時解除，§K.9-TS6（2026-11-13）的 Tailscale IPv6 路徑一開始就不設。以前 MTU 被打回 1232 到下次 drain 重新 boost 之間，佇列開頭 >1232B 的影像資料報會在 `picoquic_format_first_datagram_frame`（§K.11）被無聲刪除。觀察點：`§Q-ACCT queued-never-acked` 應只剩在途的 1～2 個；成段缺號就是 regression |
 | （無專屬 log）§DG-FAIR | picoquic fork `sender.c`、`viple_dg_sched.h`、`picoquic_internal.h`（host 與 Qt client 共用同一份原始碼） | 2026-12-06：準備封包時，路徑專屬佇列（§5d，多路徑時的影像）和連線層佇列（音訊、控制 datagram）**兩個都有東西就輪流送**，先選的那個放不下這個封包就試另一個。以前路徑專屬佇列嚴格優先：影像路徑受 cwnd／pacing 限制時 §Q-STALE 讓那個佇列一直維持在門檻深度、永遠不空，音訊整場送不出去（client 音訊計數停住、影像照跑；§AUD-Q-TRIM 只是一直淘汰舊音訊）。路徑專屬佇列是空的時候（單一路徑、client 端）行為和以前完全相同。觀察點：多路徑丟包期間 client `§K.10 RECV … AUDIO` 每 5 秒的增量不該掉到 0；host 不該出現 `[VIPLE-AUDIO-QSTARVE]` |
 | `[VIPLE-AUDIO-QSTARVE] no audio datagram left the QUIC queue for N ms: queued=… trimmed=… inQueue=… nbPaths=… videoPath=… videoPathQueue=… failoverCnxQ=…` | **host** `quic_server.cpp`（判斷在 `quic_audio_starve.h`） | 2026-12-06 防線：音訊一直進連線層佇列（5 秒內 ≥ 50 個），卻 5 秒沒有任何一個離開佇列（＝入隊−§AUD-Q-TRIM 淘汰−佇列增量為 0）。持續時每 30 秒再印一次；恢復時印一次 `audio datagrams leaving the queue again after N ms`。每秒最多走訪一次連線層佇列。`trimmed≈queued` 且 `videoPathQueue` 很深＝排程又把連線層佇列餓死了（§DG-FAIR 失效）；`nbPaths=1` 時＝整條連線都送不動（影像也一樣卡）。**正常場次一筆都不該有** |

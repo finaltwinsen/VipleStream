@@ -12,6 +12,7 @@
 
 #include <picoquic.h>
 #include <picoquic_utils.h>
+#include <algorithm>
 #include <filesystem>
 #include <iomanip>
 #include <string>
@@ -681,6 +682,7 @@ namespace quic_server {
                         << " retx=" << nbRetransmit
                         << " lostB=" << totalBytesLost
                         << " stale=" << _dgramDroppedStale.load()
+                        << " staleAt=" << _videoBacklog.blocked() << '/' << _videoBacklog.starved()
                         << (_failoverCnxQueue ? " [FAILOVER-CNXQ]" : "");
         // §K.16: cwnd 警戒。§LOGDROP-1127：門檻改成相對值（48×MTU 與 0.2×bw×rtt 取大者），
         // 且只在佇列裡真的有東西（pending>0）時警告、每 60 秒最多一行——原本寫死的 200 KB
@@ -1650,6 +1652,13 @@ namespace quic_server {
       }
     }
 
+    // §Q-STALE-RATE：丟棄門檻照影像的產出速率換算（兩個下限就是原本的固定值）
+    _videoBacklog.on_batch(std::count_if(batch.begin(), batch.end(), [](const auto &dg) {
+      return !dg.isStream && dg.flowType == FLOW_VIDEO;
+    }), picoquic_current_time());
+    const int64_t staleBlockedDepth = _videoBacklog.blocked();
+    const int64_t staleStarvedDepth = _videoBacklog.starved();
+
     bool audioQueuedThisBatch = false;
     for (auto &dg : batch) {
       if (dg.isStream) {
@@ -1666,7 +1675,7 @@ namespace quic_server {
       // 因果鏈：所有 non-backup path 暫時無法送 → bestVideoPath=-1 →
       // 沒有 PATH-SWITCH → grace 不重設 → §Q-STALE 永不解除。
       // §Q-STALE-STARVE 2026-07-17：淘汰條件加 pacing 飢餓分支——
-      // 佇列深過 STALE_STARVE_THRESHOLD 時不看 backpressure 直接淘汰
+      // 佇列深過 staleStarvedDepth 時不看 backpressure 直接淘汰
       //（BBR bw_lo 自陷時 inFlight=0、cwnd 未滿，quicBackpressured 恆假，
       // 原條件漏接 → 佇列無界成長 → 秒級畫面延遲）。
       //
@@ -1681,8 +1690,8 @@ namespace quic_server {
       // ＝下行壅塞最直接的證據，回饋 run_abr_aimd。
       // §Q-STALE-ONCE (ultrareview #6)：條件與丟棄帳本以前寫了兩份，合成一份。
       bool staleDrop = ft == FLOW_VIDEO && _pathSwitchGraceCycles == 0 &&
-          ((quicBackpressured && _approxVideoQueueDepth > MAX_VIDEO_QUEUE_DEPTH) ||
-           _approxVideoQueueDepth > STALE_STARVE_THRESHOLD);
+          ((quicBackpressured && _approxVideoQueueDepth > staleBlockedDepth) ||
+           _approxVideoQueueDepth > staleStarvedDepth);
       // §Q-STALE-DGLEN：飢餓分支（沒有 backpressure、只憑估計值）在丟之前先實際數一次佇列。估計值是用位元組
       // 換算的，偏掉時會把空佇列當成塞滿。只在單一路徑（影像走連線層佇列，和 §K.11 的實數同一條）時查核，
       // 每 100 ms 最多一次；佇列真的很深時走訪成本才高，而那時本來就該丟。
@@ -1696,7 +1705,7 @@ namespace quic_server {
               real++;
             }
           }
-          if (real <= STALE_STARVE_THRESHOLD) {
+          if (real <= staleStarvedDepth) {
             static int corrected = 0;
             if (corrected++ < 20) {
               BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-STALE-DGLEN: estimate " << _approxVideoQueueDepth << " but the queue really holds "

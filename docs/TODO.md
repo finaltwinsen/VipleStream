@@ -165,7 +165,6 @@
 
 - **Android 補幀還沒看的** — 2.1.27 與現在的總延遲沒有直接比過；Vulkan 補幀後端 2.1.154 起兩張平均排開（Pixel 5 驗過），延遲跟 GLES 比沒量過。
 - **Linux 主機用 AMD／Intel 編碼時，中途改幀率與碼率（§FPS-CHANGE-LINUX／§ABR-REBUILD）** — 這些編碼器只在開啟時讀幀率或碼率，改成重建編碼器。軟體編碼（同一條路）已在 CachyOS 驗過：升降碼率、上限、40 改 60 都正常。差：在 AMD 的 Linux 主機上各改一次，看 log 的 `rebuilding the encoder` 與實際碼率。
-- **審查修正批次 C 的 Android 部分（§REVIEW-1213）** — Pixel 5 用 MP-QUIC 串流 17 分鐘正常，但整場沒有丟包。差：有丟包、要靠 FEC 補的一場。
 - **頭盔子行程的錯誤訊息** — 頭盔上讓子行程失敗，看錯誤訊息有沒有顯示。
 - **Android 補幀起不來改要全幀（§FRUC-FULLFPS-ANDROID／§FPS-CHANGE）的其餘路徑** — 差：VR 半速、Linux 建置、PyroWave 的補救（眼鏡與 Quest 見 E 節）；Qt 被動補幀改幀率時會重建編碼器，要看 Linux 的 v4l2m2m 換參數集會不會出事。
 - **外接觸控板頁殘留的長寬比（§ASPECT-1610）** — Android client 用過外接觸控板頁後會留下長寬比設定，已改成勾「延展」時清掉，實機沒驗。驗：Android 裝置先開過外接觸控板頁，再勾延展串流，畫面應填滿螢幕，並看 log 的 `[VIPLE-ASPECT]`。
