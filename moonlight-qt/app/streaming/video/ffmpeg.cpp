@@ -478,17 +478,16 @@ static bool provesNoAv1Hardware()
 static inline bool provesNoAv1Hardware() { return false; }
 #endif
 
-// §FLAT-FRUC-SRV（2026-12-01）：使用者選了「server 協力」補幀而且 server 接受了：
-// Windows 預設走 D3D11 渲染路徑（SrvAssistFRUC），渲染器選 Vulkan 時走 VkFrucRenderer；Linux 一律走 VkFrucRenderer。
+// §FLAT-FRUC-SRV（2026-12-01）：這一場打算補幀時挑有補幀的渲染器。
+// Windows 預設走 D3D11（SrvAssistFRUC），渲染器選 Vulkan 時走 VkFrucRenderer；Linux 一律走 VkFrucRenderer。
+// §FRUC-SESSION：看 planned()，不看偏好也不看 expected()——開場前的測試解碼器要和真的那個選同一個；
+// 開場前就放棄補幀的（4:4:4、主機拒絕……）照沒開補幀的順序挑。
 static inline bool srvAssistWantsD3D11()
 {
 #ifdef Q_OS_WIN32
     auto* prefs = StreamingPreferences::get(nullptr);
     // §FRUC-SRV-VK-WIN（2.1.95）：使用者選了 Vulkan 渲染器時留在 Vulkan，由 VkFrucRenderer 做主機協力（與 Linux 同一條路）
-    return FlatMv::expected() && prefs && prefs->enableFrameInterpolation &&
-           prefs->rendererSelection != StreamingPreferences::RS_VULKAN &&
-           (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
-            prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
+    return FlatMv::planned() && prefs && prefs->rendererSelection != StreamingPreferences::RS_VULKAN;
 #else
     return false;
 #endif
@@ -497,14 +496,26 @@ static inline bool srvAssistWantsD3D11()
 static inline bool srvAssistWantsVkFruc()
 {
 #if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID) && !defined(Q_OS_WIN32)
-    auto* prefs = StreamingPreferences::get(nullptr);
-    return prefs && prefs->enableFrameInterpolation &&
-           !(LiGetVrFlags() & VIPLE_VR_SF_ENABLED) &&
-           (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
-            prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
+    return FlatMv::planned();  // VR 場次不會是 true
 #else
     return false;
 #endif
+}
+
+// §FRUC-SESSION：主機答應了，但挑到的渲染器不會補、或這種編碼沒有向量：停補，請主機改送完整幀率，不可以留在半幀。
+// 只給真的要拿來串流的解碼器，而且要在初始化全部成功之後才呼叫：停了這一場就不再補，後面還會失敗、換別的渲染器時不能先停
+static void stopInterpolationIfUnsupported(IFFmpegRenderer* renderer, int videoFormat)
+{
+    if (!FlatMv::expected() || (renderer->canInterpolate() && FlatMv::codec() >= 0)) {
+        return;
+    }
+    const FrucSession::Reason why = (videoFormat & VIDEO_FORMAT_MASK_PYROWAVE) ? FrucSession::Reason::PyroWave :
+                                    (videoFormat & VIDEO_FORMAT_MASK_YUV444)   ? FrucSession::Reason::Yuv444 :
+                                                                                 FrucSession::Reason::RendererCannot;
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-FRUC] renderer '%s' cannot interpolate this stream (format 0x%x, reason=%s)",
+                renderer->getRendererName(), videoFormat, FrucSession::reasonCode(why));
+    Session::get()->applyFrucDecision(FlatMv::stopInterpolation(why, true));
 }
 
 // §J.3.f integration (2026-05-04) — fold three env-var gates into Settings:
@@ -2183,23 +2194,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
                     m_FrontendRenderer->getRendererName(), m_BackendRenderer->getRendererName());
 #endif
 
-#if defined(HAVE_LIBPLACEBO_VULKAN) && !defined(Q_OS_ANDROID)
-        // §FRUC-444-NOTICE（2026-11-04）：開了補幀但串流是 4:4:4 時，D3D11VA 解不了（NVIDIA 回 Operation not permitted），
-        // 會改由 Vulkan 解碼＋libplacebo 顯示，而這條路沒有補幀——原本默默不作用。通知 session 顯示提示
-        {
-            auto* frucPrefs = StreamingPreferences::get(nullptr);
-            if (frucPrefs != nullptr && frucPrefs->enableFrameInterpolation &&
-                    !(LiGetVrFlags() & VIPLE_VR_SF_ENABLED) &&
-                    (params->videoFormat & VIDEO_FORMAT_MASK_YUV444) &&
-                    dynamic_cast<PlVkRenderer*>(m_FrontendRenderer) != nullptr &&
-                    Session::get() != nullptr) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC] frame interpolation unavailable: YUV 4:4:4 stream (format 0x%x) is rendered by libplacebo, which has no FRUC",
-                            params->videoFormat);
-                Session::get()->notifyInterpolation(FrucSession::Reason::Yuv444);
-            }
-        }
-#endif
+        stopInterpolationIfUnsupported(m_FrontendRenderer, params->videoFormat);
 
 #ifdef Q_OS_LINUX
         // §F6 — G-α 驗收用摘要：decoder / 像素格式 / frontend / isGpuSlow
@@ -2650,27 +2645,18 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
         }
     }
 
-    // VipleStream FRUC overlay (v1.4.151 \u00A7R2-\u03B1-6 \u2014 always-on dual \u4E09\u614B).
-    //   paused (Ctrl+Alt+Shift+F)  \u2192 \u5DF2\u66AB\u505C
-    //   active + frucInterpolatedFrames>0 \u2192 \u5DF2\u555F\u7528, \u88DC\u5E40\u7D71\u8A08
-    //   active \u4F46\u9084\u6C92\u5E40 \u2192 \u7B49\u5F85\u4E2D
-    //   FRUC off \u2192 \u672A\u555F\u7528
+    // 補幀：狀態與原因只看這一場的狀態機（flatmvstore.cpp），和 log 的 [VIPLE-FRUC-SRV] state 是同一份；
+    // 渲染器的旗標不拿來當狀態，那樣分不出「主機太忙」「這台裝置跟不上」「自己暫停」「還在等」
     if (m_FrontendRenderer != nullptr) {
-        const bool frucPaused = m_FrontendRenderer->m_FRUCPaused;
-        const bool frucActive = m_FrontendRenderer->isFRUCActive();
-        const char* backendName = m_FrontendRenderer->getFRUCBackendName();
+        const FrucSession::State frucState = FlatMv::interpolationState();
+        char frucText[512];
+        FlatMv::formatState(frucText, sizeof(frucText));
+        ret = snprintf(&output[offset], length - offset, u8"--- 補幀 ---\n%s", frucText);
+        if (!appendStats(ret)) {
+            return;
+        }
 
-        if (frucPaused) {
-            ret = snprintf(&output[offset], length - offset,
-                u8"--- \u88DC\u5E40 (FRUC) ---\n"
-                u8"\u72C0\u614B: \u5DF2\u66AB\u505C (Ctrl+Alt+Shift+F \u6062\u5FA9)\n");
-        } else if (frucActive && stats.renderedFrames > 0) {
-            // v1.4.159 \u00A7R2-\u03B7: \u62FF\u6389 frucInterpolatedFrames > 0 gate, \u88AB\u52D5 1x
-            // \u6A21\u5F0F (effRatio=1) interp \u8A08\u6578\u6B63\u78BA\u70BA 0, \u4E0D\u8A72\u6389\u5230\u300C\u7B49\u5F85\u4E2D\u300D\u5206\u652F.
-            // \u88DC\u5E40\u6578 0/N + \u6BD4\u4F8B 0% + \u6709\u6548\u8F38\u51FA = renderedFps \u662F\u6B63\u78BA\u986F\u793A.
-            double interpRatio  = (stats.renderedFrames > 0)
-                ? ((double)stats.frucInterpolatedFrames / stats.renderedFrames * 100.0)
-                : 0.0;
+        if (frucState == FrucSession::State::Running && stats.renderedFrames > 0) {
             // §REVIEW-1119：measurementStartUs 與現在同一微秒（或時鐘倒退）時分母是 0。
             // 補幀數也是 0 會得到 NaN，否則是 Inf。
             const uint64_t frucNowUs = LiGetMicroseconds();
@@ -2681,63 +2667,32 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             if (frucElapsedSec > 0.0) {
                 effectiveFps += (double)stats.frucInterpolatedFrames / frucElapsedSec;
             }
-            // v1.4.153 \u00A7R2-\u03B3-6: \u62FF\u6389\u6A19\u984C\u5C3E (Nx), \u6A21\u5F0F/ratio \u6539\u653E\u5167\u6587.
-            // v1.4.156 \u00A7R2-\u03B6-3: \u6A21\u5F0F\u884C\u52A0\u4E0A autotier \u7576\u524D tier.
-            const bool passive = m_FrontendRenderer && m_FrontendRenderer->isPassiveFrucMode();
-            const int  curRatio = m_FrontendRenderer ? m_FrontendRenderer->effectiveFrucRatio() : 2;
-            const int  curTier = m_FrontendRenderer ? m_FrontendRenderer->frucCurrentTier() : -2;
-            const double recvRatio = (m_StreamFps > 0)
-                ? (stats.receivedFps / (double)m_StreamFps) * 100.0
-                : 0.0;
-            // tier label: T-1=DISABLED, T0..T5 = \u5C0D\u61C9\u6578\u5B57; -2 = N/A (\u975E Vulkan renderer).
-            char tierLabel[16] = {0};
-            if (curTier == -1) snprintf(tierLabel, sizeof(tierLabel), "T-1");
-            else if (curTier >= 0 && curTier <= 5) snprintf(tierLabel, sizeof(tierLabel), "T%d", curTier);
-            else snprintf(tierLabel, sizeof(tierLabel), "N/A");
             ret = snprintf(&output[offset], length - offset,
-                u8"--- \u88DC\u5E40 (FRUC) ---\n"
-                u8"\u72C0\u614B: \u5DF2\u555F\u7528 (%s)\n"
-                u8"\u6A21\u5F0F: %s (current %dx, autotier %s)\n"
-                u8"\u88DC\u5E40\u6578: %u / %u (\u6BD4\u4F8B: %.0f%%)\n"
-                u8"\u6709\u6548\u8F38\u51FA\u5E40\u7387: %.1f FPS\n"
-                u8"\u4F3A\u670D\u5668 fps: %d (\u5BE6\u6536 %.0f, %.0f%%)\n"
-                u8"(Ctrl+Alt+Shift+F \u5207\u63DB)\n",
-                backendName,
-                passive ? u8"\u88AB\u52D5" : u8"\u4E3B\u52D5",
-                curRatio, tierLabel,
-                stats.frucInterpolatedFrames, stats.renderedFrames,
-                interpRatio, effectiveFps, m_StreamFps, stats.receivedFps, recvRatio);
-        } else {
-            ret = snprintf(&output[offset], length - offset,
-                u8"--- \u88DC\u5E40 (FRUC) ---\n"
-                u8"\u72C0\u614B: %s\n",
-                frucActive ? u8"\u7B49\u5F85\u4E2D..." : u8"\u672A\u555F\u7528");
+                           u8"補幀數: %u / %u (比例: %.0f%%)\n"
+                           u8"有效輸出幀率: %.1f FPS\n",
+                           stats.frucInterpolatedFrames, stats.renderedFrames,
+                           (double)stats.frucInterpolatedFrames / stats.renderedFrames * 100.0, effectiveFps);
+            if (!appendStats(ret)) {
+                return;
+            }
+            // 每幀補幀成本＋向量的狀態（使用者遠端驗測時看這幾個數字）
+            if (FlatMv::frucGpuMs() > 0.0) {
+                ret = snprintf(&output[offset], length - offset, u8"每幀補幀 GPU: %.2f ms\n", FlatMv::frucGpuMs());
+                if (!appendStats(ret)) {
+                    return;
+                }
+            }
         }
-        if (!appendStats(ret)) {
-            return;
+        if (frucState != FrucSession::State::NotPlanned && m_StreamFps > 0) {
+            ret = snprintf(&output[offset], length - offset, u8"主機幀率: %d (實收 %.0f, %.0f%%)\n",
+                           m_StreamFps, stats.receivedFps, stats.receivedFps / (double)m_StreamFps * 100.0);
+            if (!appendStats(ret)) {
+                return;
+            }
         }
-    }
-
-    // §FLAT-FRUC-SRV：每幀補幀成本（所有 D3D11 後端共用，方便並排比較）＋server 協力補幀的向量狀態（使用者遠端驗測時看這幾個數字）
-    if (m_FrontendRenderer != nullptr && m_FrontendRenderer->isFRUCActive() && !m_FrontendRenderer->m_FRUCPaused &&
-        FlatMv::frucGpuMs() > 0.0) {
-        ret = snprintf(&output[offset], length - offset, u8"每幀補幀 GPU: %.2f ms\n", FlatMv::frucGpuMs());
-        if (!appendStats(ret)) {
-            return;
-        }
-    }
-    if (FlatMv::expected()) {
-        char srvLine[256];
-        FlatMv::formatOverlay(srvLine, sizeof(srvLine));
-        ret = snprintf(&output[offset], length - offset, "%s", srvLine);
-        if (!appendStats(ret)) {
-            return;
-        }
-    }
-    else if (FlatMv::requestedButUnavailable() || FlatMv::unavailableReason() != FlatMv::UnavailableReason::None) {
-        ret = snprintf(&output[offset], length - offset,
-                       u8"主機協力: 已改用一般補幀（%s）\n",
-                       FlatMv::unavailableReasonTextZh(FlatMv::unavailableReason()));
+        FlatMv::formatOverlay(frucText, sizeof(frucText));
+        ret = snprintf(&output[offset], length - offset, "%s%s", frucText,
+                       frucState == FrucSession::State::Running ? u8"(Ctrl+Alt+Shift+F 切換)\n" : "");
         if (!appendStats(ret)) {
             return;
         }
@@ -2888,9 +2843,7 @@ IFFmpegRenderer* FFmpegVideoDecoder::createHwAccelRenderer(const AVCodecHWConfig
             //  兩種情況都退純 VAAPIRenderer（= RS_AUTO 的 VAAPI 路徑，已實機確認可顯示，
             //  只是沒補幀），不再 crash／黑畫面。
             {
-                auto* frucPrefs = StreamingPreferences::get(nullptr);
-                const bool frucOn  = frucPrefs && frucPrefs->enableFrameInterpolation
-                                     && !(LiGetVrFlags() & VIPLE_VR_SF_ENABLED);  // §VR
+                const bool frucOn  = FlatMv::planned();  // §FRUC-SESSION；VR 場次不會是 true
                 const bool is10bit = (videoFormat & VIDEO_FORMAT_MASK_10BIT) != 0;
                 if (shouldUseVkFrucRendererForVulkanHwaccel() && !is10bit && frucOn &&
                     !m_VaapiVkCompositeFailed) {
@@ -4099,6 +4052,7 @@ bool FFmpegVideoDecoder::initializePyroWave(PDECODER_PARAMETERS params)
                         initParams.width,
                         initParams.height,
                         initParams.frameRate);
+            stopInterpolationIfUnsupported(m_FrontendRenderer, initParams.videoFormat);
         }
 
         return true;
@@ -6167,8 +6121,10 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                     // §LOGHYG-A3 — mode 標籤跟實際 FRUC 狀態走：FRUC 全關時
                     // isPassiveFrucMode()/effectiveFrucRatio() 是 stub 預設值
                     // （恆 ACTIVE/2x 假標籤），改印 mode=OFF ratio=1x。
-                    const bool frucOn10 =
-                        m_FrontendRenderer && m_FrontendRenderer->isFRUCActive();
+                    // §FRUC-SESSION：停補與暫停時渲染器的補幀資源還在，所以看這一場的狀態
+                    const FrucSession::State frucState10 = FlatMv::interpolationState();
+                    const bool frucOn10 = m_FrontendRenderer &&
+                        (frucState10 == FrucSession::State::Waiting || frucState10 == FrucSession::State::Running);
                     const bool passive10 =
                         frucOn10 && m_FrontendRenderer->isPassiveFrucMode();
                     const int ratio10 =
@@ -6193,17 +6149,22 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         // VipleStream v1.4.152 §R2-β-2 + v1.4.153 §R2-γ-5: FRUC ratio passive
         // controller（telemetry 行改 §LOGHYG-NET10 的 10 秒彙總，controller
         // 邏輯照舊每秒跑）.
-        // §FRUC-3X-HOSTFPS：三倍場次中途請主機改過幀率時，收到比例要照新的算
-        if (const int tripleFps = FlatMv::tripleHostFps();
-            tripleFps > 0 && !(m_FrontendRenderer && m_FrontendRenderer->isPassiveFrucMode())) {
-            m_StreamFps = tripleFps;
+        // §FRUC-SESSION：中途請主機改過幀率（停補、三倍改兩倍）之後，收到比例與 Pacer 都要照新的算。
+        // 被動模式是舊的一般補幀自己改幀率的那一套，主機協力的場次不用
+        const bool passiveFruc = m_FrontendRenderer && m_FrontendRenderer->isPassiveFrucMode() &&
+                                 m_FrontendRenderer->isFRUCActive() && !FlatMv::expected();
+        if (const int hostFps = FlatMv::hostFps(); hostFps > 0 && !isVrSession() && !passiveFruc) {
+            m_StreamFps = hostFps;
+            if (m_Pacer != nullptr) {
+                m_Pacer->setMaxVideoFps(hostFps);
+            }
         }
         if (m_StreamFps > 0) {
             const double recvRatio = (double)m_ActiveWndVideoStats.receivedFrames / (double)m_StreamFps;
             const double recvPct = recvRatio * 100.0;
 
             // 取 renderer 端 passive mode + 當前 ratio 給 adaptive 用.
-            const bool passive = m_FrontendRenderer && m_FrontendRenderer->isPassiveFrucMode();
+            const bool passive = passiveFruc;
             const int  curRatio = m_FrontendRenderer ? m_FrontendRenderer->effectiveFrucRatio() : 2;
 
             if (passive) {
@@ -6400,7 +6361,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                         snprintf(warnMsg, sizeof(warnMsg),
                                  "主機實際輸出僅 ~%d fps（設定 %d fps）："
                                  "近 60 秒 %d 秒低收但丟包≈0，%s"
-                                 "與網路無關，切被動補幀也救不了。",
+                                 "與網路無關。",
                                  avgRecvFps, m_StreamFps, lowSecs,
                                  dupPct >= 0
                                      ? "可能是主機擷取／編碼跟不上或遊戲本身更新慢；"
@@ -6409,9 +6370,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                     else {
                         snprintf(warnMsg, sizeof(warnMsg),
                                  "網路收幀不足：近 60 秒 %d 秒 recv<80%%"
-                                 "（server %d fps、實收 ~%d fps、丟包 %llu）。"
-                                 "建議切到「被動補幀」模式 (Settings → Vulkan "
-                                 "FRUC) 讓 client 動態 ratio。",
+                                 "（server %d fps、實收 ~%d fps、丟包 %llu）。",
                                  lowSecs, m_StreamFps, avgRecvFps,
                                  (unsigned long long)dropSum);
                     }
