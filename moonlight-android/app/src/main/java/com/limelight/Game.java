@@ -1351,7 +1351,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 // Disable sensors while in PiP mode
-                controllerHandler.disableSensors();
+                // onCreate() 提早結束時（連結壞掉、沒有解碼器）下面這幾個都還沒建立，系統照樣可能來通知換設定或分割畫面
+                if (controllerHandler != null) {
+                    controllerHandler.disableSensors();
+                }
 
                 // Update GameManager state to indicate we're in PiP (still gaming, but interruptible)
                 UiHelper.notifyStreamEnteringPiP(this);
@@ -1384,7 +1387,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 // Enable sensors again after exiting PiP
-                controllerHandler.enableSensors();
+                if (controllerHandler != null) {
+                    controllerHandler.enableSensors();
+                }
 
                 // Update GameManager state to indicate we're out of PiP (gaming, non-interruptible)
                 UiHelper.notifyStreamExitingPiP(this);
@@ -1451,14 +1456,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // 畫面在外接顯示器或是雙眼並排（含 glasses_vr 3840×1080）時，手機視窗進子母畫面沒有對應的畫面。
             return;
         }
-        if (!prefConfig.enablePip) {
+        if (!prefConfig.enablePip || isFinishing() || isDestroyed()) {
             return;
         }
 
         boolean autoEnter = connected && suppressPipRefCount == 0;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            setPictureInPictureParams(getPictureInPictureParams(autoEnter));
+            try {
+                setPictureInPictureParams(getPictureInPictureParams(autoEnter));
+            } catch (IllegalArgumentException | IllegalStateException e) {
+                // 系統已經把這個畫面收掉，或這台裝置不支援子母畫面：不能進而已，不可以讓串流跟著當掉
+                LimeLog.warning("[VIPLE-PIP] auto-enter not set: " + e.getClass().getSimpleName());
+            }
         }
         else {
             autoEnterPip = autoEnter;
@@ -2761,11 +2771,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // that case here too.
         if (isInMultiWindowMode) {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-            decoderRenderer.notifyVideoBackground();
+            if (decoderRenderer != null) {
+                decoderRenderer.notifyVideoBackground();
+            }
         }
         else {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-            decoderRenderer.notifyVideoForeground();
+            if (decoderRenderer != null) {
+                decoderRenderer.notifyVideoForeground();
+            }
         }
 
         // Correct the system UI visibility flags
@@ -3006,7 +3020,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void setInputGrabState(boolean grab) {
         // Grab/ungrab the mouse cursor
-        if (grab) {
+        if (grab && !isFinishing() && !isDestroyed()) {
             inputCaptureProvider.enableCapture();
 
             // Enabling capture may hide the cursor again, so
@@ -3237,7 +3251,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (event.isMetaPressed()) {
             modifier |= KeyboardPacket.MODIFIER_META;
         }
-        return modifier;
+        return withKeyModifiers(event.getKeyCode(), modifier);
+    }
+
+    // 主機的虛擬鍵裡「=」跟「+」是同一顆，Android 的加號鍵（數字小鍵盤以外）要自己帶 Shift，不然打出來是等號
+    private static byte withKeyModifiers(int keyCode, byte modifier) {
+        return keyCode == KeyEvent.KEYCODE_PLUS ? (byte) (modifier | KeyboardPacket.MODIFIER_SHIFT) : modifier;
     }
 
     private byte getModifierState() {
@@ -3267,7 +3286,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // Send the right mouse button event if mouse back and forward
             // are disabled. If they are enabled, handleMotionEvent() will take
             // care of this.
-            if (!prefConfig.mouseNavButtons) {
+            if (!prefConfig.mouseNavButtons && conn != null) {
                 conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
             }
 
@@ -3278,7 +3297,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         boolean handled = false;
 
-        if (ControllerHandler.isGameControllerDevice(event.getDevice())) {
+        if (controllerHandler != null && ControllerHandler.isGameControllerDevice(event.getDevice())) {
             // Always try the controller handler first, unless it's an alphanumeric keyboard device.
             // Otherwise, controller handler will eat keyboard d-pad events.
             handled = controllerHandler.handleButtonDown(event);
@@ -3348,7 +3367,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // Send the right mouse button event if mouse back and forward
             // are disabled. If they are enabled, handleMotionEvent() will take
             // care of this.
-            if (!prefConfig.mouseNavButtons) {
+            if (!prefConfig.mouseNavButtons && conn != null) {
                 conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
             }
 
@@ -3358,7 +3377,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         boolean handled = false;
-        if (ControllerHandler.isGameControllerDevice(event.getDevice())) {
+        if (controllerHandler != null && ControllerHandler.isGameControllerDevice(event.getDevice())) {
             // Always try the controller handler first, unless it's an alphanumeric keyboard device.
             // Otherwise, controller handler will eat keyboard d-pad events.
             handled = controllerHandler.handleButtonUp(event);
@@ -5962,10 +5981,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             if (buttonDown) {
-                conn.sendKeyboardInput(keyMap, KeyboardPacket.KEY_DOWN, getModifierState(), (byte)0);
+                conn.sendKeyboardInput(keyMap, KeyboardPacket.KEY_DOWN, withKeyModifiers(keyCode, getModifierState()), (byte)0);
             }
             else {
-                conn.sendKeyboardInput(keyMap, KeyboardPacket.KEY_UP, getModifierState(), (byte)0);
+                conn.sendKeyboardInput(keyMap, KeyboardPacket.KEY_UP, withKeyModifiers(keyCode, getModifierState()), (byte)0);
             }
         }
     }
