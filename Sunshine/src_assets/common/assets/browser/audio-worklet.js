@@ -13,7 +13,7 @@ const CROSS = 192; // 補的與真的之間 4 ms 內換過去
 const PAUSE = 6; // 主機那邊隔了比包數多這麼多格（60 ms）才送下一包：是它沒有聲音，不是路上晚到
 const QUIET = 300 * MS; // 舊的閘道不說時間：放完之後這麼久才有下一包，當作主機沒有聲音
 const LEAD = 12 * MS; // 剩這麼少時，缺口後面的要先解好送來
-const SLACK = 60 * MS; // 超過上限再這麼多才直接跳，其他的用變速
+const SLACK = 60 * MS; // 超過上限再這麼多才直接跳，其他的用變速；剛接上或剛換路時，比該留的多這麼多就跳
 
 class Ring extends AudioWorkletProcessor {
   constructor() {
@@ -41,6 +41,7 @@ class Ring extends AudioWorkletProcessor {
   reset() {
     this.ids.fill(-1);
     this.delay.reset();
+    this.via = 0; // 現在走哪一條路
     this.top = -1; // 收到的最後一包（序號）
     this.topAt = 0; // 主機送出它的時間
     this.shift = 0; // 時間軸上的格子＝序號＋shift；主機停過聲音就往後移
@@ -60,14 +61,15 @@ class Ring extends AudioWorkletProcessor {
       this.reset();
       return;
     }
-    if (m.path) {
-      this.delay.reset(); // 換了一條路，舊的那條多會抖不算數
-      return;
-    }
-    const { n, t, held = 0 } = m; // held＝到了之後為了等前面的缺口，多放了幾毫秒才解；不是路上晚到
+    const { n, t, via = 0, held = 0 } = m; // held＝到了之後為了等前面的缺口，多放了幾毫秒才解；不是路上晚到
     if (m.l && this.top >= 0 && n > this.top) this.#extend(n, t);
     const f = n + this.shift;
-    const target = this.delay.saw(this.clock - held * MS - f * FRAME, this.clock);
+    const moved = via >= 0 && via !== this.via;
+    if (moved) {
+      this.via = via;
+      this.delay.reset(); // 換了一條路，舊的那條多會抖不算數
+    }
+    const target = via < 0 ? this.delay.target : this.delay.saw(this.clock - held * MS - f * FRAME, this.clock);
     if (!m.l) return; // 來不及放的，只算進該留多少
     const done = this.playing ? this.read : this.heard;
     if ((f + 1) * FRAME > done) this.#store(f, m.l, m.r);
@@ -78,8 +80,8 @@ class Ring extends AudioWorkletProcessor {
     }
     if (!this.playing) {
       if ((f + 1) * FRAME > done) this.#resume(Math.max(f * FRAME, done), target);
-    } else if (this.clock - this.read > this.delay.base + CEILING + SLACK) {
-      // 換到快很多的路：放得再快也追不上，直接跳到目標，中間用補的接過去
+    } else if (this.clock - this.read > (moved ? target + 2 * SLACK : this.delay.base + CEILING + SLACK)) {
+      // 換到快很多的路：放得再快也要很久才追得上，直接跳到目標，中間用補的接過去
       this.trimmed++;
       this.read = this.clock - target;
       this.#cover();
@@ -179,9 +181,10 @@ class Ring extends AudioWorkletProcessor {
     const n = outL.length;
     const { fill, delay } = this;
 
-    // 緩衝太多就放快一點、太少就放慢：0.5% 聽不出來，差很多時 1%。真的不夠會先斷，那時直接補到目標，不靠這個
+    // 緩衝太多就放快一點、太少就放慢：0.5% 聽不出來，差很多時放寬。多太多（剛換到快的路、停住之後一次補齊）時跟以前一樣用 2%：
+    // 1% 的話多出來的 0.2 秒要 20 秒才消得掉。真的不夠會先斷，那時直接補到目標，不靠這個
     const err = (this.clock - this.read - delay.target) / MS;
-    const most = Math.abs(err) > 40 ? 0.01 : 0.005;
+    const most = err > 40 ? 0.02 : err < -40 ? 0.01 : 0.005;
     this.rate = 1 + Math.max(-most, Math.min(most, err * 0.0005));
 
     for (let i = 0; i < n; i++) {
@@ -190,7 +193,7 @@ class Ring extends AudioWorkletProcessor {
       if (!this.playing && this.clock + i >= this.startAt) {
         this.playing = true;
         // 該開始的時間已經過了：手上最早的那一包也放，不要為了追回目標跳掉它，之後用變速追；太晚的才跳
-        this.read = Math.max(this.read, this.clock + i - delay.base - CEILING);
+        this.read = Math.max(this.read, this.clock + i - Math.min(delay.base + CEILING, delay.target + SLACK));
         this.startAt = Infinity;
         this.mix = 0;
       }

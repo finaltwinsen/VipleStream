@@ -45,6 +45,7 @@ export class Delay {
 
   reset() {
     this.slow = new Top(30, 1000 * MS, RANK);
+    this.over = new Top(30, 1000 * MS, RANK); // 同樣的東西，但記的是「比當時最快的晚多少」，見 saw()
     // 最快的只看最近半秒，夠蓋住一批一批到的間隔。看更久的話，路變慢（換路、開始塞車）之後每一包都超過上限，會整段沒有聲音
     this.fast = new Top(6, 100 * MS, 1);
     this.base = 0;
@@ -54,8 +55,10 @@ export class Delay {
   /** 收到一包。傳回現在該有的緩衝（放的位置要比時間軸晚多少，跟 late 同一個基準） */
   saw(late, clock) {
     this.base = -this.fast.add(-late, clock);
-    const peak = this.slow.add(late, clock);
-    this.target = this.base + Math.min(CEILING, Math.max(FLOOR, peak - this.base + MARGIN));
+    // 基準會動：路變慢時舊的比現在的早（第一個夠小）；音效裝置停了一下、時鐘少走時舊的比現在的晚（第二個夠小）。
+    // 只看第一個的話，裝置每停一下就多留那麼久，而且留半分鐘
+    const peak = Math.min(this.slow.add(late, clock) - this.base, this.over.add(late - this.base, clock));
+    this.target = this.base + Math.min(CEILING, Math.max(FLOOR, peak + MARGIN));
     return this.target;
   }
 

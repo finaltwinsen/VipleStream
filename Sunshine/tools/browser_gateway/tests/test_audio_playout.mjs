@@ -73,10 +73,11 @@ function packet(n, sent, { olds = [], clock = true, first = 0 }) {
 }
 
 /**
- * 放 secs 秒。sound(t)：主機那時候有沒有聲音，沒有就不送；arrive(t, n)：t 送出的那一包什麼時候到，null＝掉了。
+ * 放 secs 秒。sound(t)：主機那時候有沒有聲音，沒有就不送；arrive(t, n)：t 送出的那一包什麼時候到，null＝掉了；via(t)：走哪條路；
+ * deaf(t)：音效裝置那時候停住。
  * 傳回第 skip 秒起：每分鐘斷幾次、補出來的佔多少、完全沒聲音幾毫秒、延遲（從主機到放出來）
  */
-function play(secs, arrive, { sound = () => true, skip = 5, twice = false, ...how } = {}) {
+function play(secs, arrive, { sound = () => true, skip = 5, twice = false, via = () => 2, deaf = () => false, ...how } = {}) {
   now = 0;
   order = [];
   const sent = new Map();
@@ -86,8 +87,8 @@ function play(secs, arrive, { sound = () => true, skip = 5, twice = false, ...ho
     sent.set(n, t);
     const at = arrive(t, n);
     if (at !== null) {
-      events.push([at, packet(n, sent, how)]);
-      if (twice) events.push([at + 35, packet(n, sent, { ...how, olds: [] })]);
+      events.push([at, packet(n, sent, how), via(t)]);
+      if (twice) events.push([at + 35, packet(n, sent, { ...how, olds: [] }), 1]);
     }
     n++;
   }
@@ -110,9 +111,10 @@ function play(secs, arrive, { sound = () => true, skip = 5, twice = false, ...ho
   for (let q = 0; q < (secs * 48000) / 128; q++) {
     now = (q * 128) / 48;
     for (const m of toPipe.splice(0)) other.onmessage({ data: m });
-    while (events.length && events[0][0] <= now) pipe.packet(events.shift()[1], true);
+    while (events.length && events[0][0] <= now) pipe.packet(...events.shift().slice(1));
     for (const m of toRing.splice(0)) port.onmessage({ data: m });
     const out = [new Float32Array(128), new Float32Array(128)];
+    if (deaf(now)) continue; // 音效裝置停了一下：這段時間不會補叫
     ring.process([], [out]);
     r.most = Math.max(r.most, pipe.info.target);
     for (let i = 0; i < 128; i++) {
@@ -183,7 +185,7 @@ const LINES = [
 ];
 const results = {};
 for (const [name, how, spares] of LINES) {
-  const r = play(60, line(how), { olds: process.env.BROWSER_DIR ? [] : SPARES.slice(0, spares) });
+  const r = play(60, line(how), { skip: 11, olds: process.env.BROWSER_DIR ? [] : SPARES.slice(0, spares) });
   results[name.split(/[ :]/)[0] + (how.loss && !how.run ? how.loss * 100 : '')] = r;
   console.log(`     ${name.padEnd(36)} breaks/min=${r.breaks.toFixed(0).padStart(3)} not real=${(r.fake * 100).toFixed(1).padStart(4)}% silent=${r.silent.toFixed(0).padStart(5)}ms longest=${r.longest.toFixed(0).padStart(3)}ms latency=${r.p50.toFixed(0)}/${r.p95.toFixed(0)}ms`);
 }
@@ -254,6 +256,30 @@ test('線路突然慢很多或快很多：馬上跟上，不會整段沒有聲�
   assert.ok(slower.breaks === 0 && slower.p95 < 640, JSON.stringify([slower.breaks, slower.p95]));
   const faster = play(12, (t) => Math.max(t + (t < 6000 ? 420 : 20), t < 6000 ? 0 : 6420), { skip: 8 });
   assert.ok(faster.breaks <= 15 && faster.p95 < 290, JSON.stringify([faster.breaks, faster.p95]));
+});
+
+// 開場先走 WebSocket，排了幾百毫秒；換到直連之後，舊的那條還在路上的幾十包晚到很多，不可以拿來決定新的那條要留多少
+test('換到快的路：剩下的舊封包不算，很快就回到該有的延遲', () => {
+  for (const queue of [100, 300, 600]) {
+    const r = play(20, (t) => t + (t < 5000 ? 20 + queue : 20), { via: (t) => (t < 5000 ? 0 : 2), skip: 12 });
+    assert.ok(r.info.target < 60 && r.p95 < 100, JSON.stringify([queue, r.info.target, r.p95]));
+  }
+  // 建立直連時整頁會停一下，之後一次補齊
+  const r = play(20, (t) => (t >= 5000 && t < 5500 ? 5500 : t) + 20, { via: (t) => (t < 5500 ? 0 : 2), skip: 7 });
+  assert.ok(r.p95 < 130, String(r.p95));
+});
+
+test('音效裝置自己停一下、時鐘少走：不會每停一次就多留一點', () => {
+  const r = play(60, (t) => t + 30, { deaf: (t) => t % 5000 < 50, skip: 10 });
+  assert.ok(r.most < 60, String(r.most));
+});
+
+test('舊的閘道不說時間：聲音斷斷續續加上線路有點抖，不會越留越多', () => {
+  let seed = 3;
+  const rnd = () => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) / 0x7fffffff;
+  let last = 0;
+  const r = play(60, (t) => (last = Math.max(last, t + 20 + rnd() * 20)), { clock: false, sound: (t) => t % 1537 < 400 });
+  assert.ok(r.most < 60, String(r.most));
 });
 
 // §REVIEW-1224 P10：主機無聲時根本不送，不可以當成線路斷
