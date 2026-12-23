@@ -436,7 +436,7 @@ stream #0 送一個 `'P'`，靠它的 ACK 讓路徑保持活躍；server 端只�
   client 以「晚於 lastLost 的 IDR」結束 degraded。背景：2026-12-03 配戴時，AV1 的 VR 場次丟一張之後畫面一路花到場次結束，
   之後幾輪 intra refresh 波都洗不掉。不認得這個 key 的 client 照常送幀（等同 `vr_av1_recovery = idr_feed`）。
   log：`[VIPLE-VR-LOSS] hold begin f=…`、`hold end: IDR f=… after … ms, … frames withheld`、`(final) hold events=…`。
-- **§VR-AV1-RFI：`holdRfi=1`（2026-12-23，host 預設不用）**：停送不等 IDR，改由作廢參考（NVENC reference frame invalidation）
+- **§VR-AV1-RFI：`holdRfi=1`（2.1.187 起，host 預設不用）**：停送不等 IDR，改由作廢參考（NVENC reference frame invalidation）
   的那一張結束。條件：host 的 `vr_av1_recovery = rfi_hold`、client 在 `vrCaps` 帶 `0x1000`（`VIPLE_VR_CLIENT_CAP_HOLD_RFI`）、
   `lossHold` 成立，而且這條路徑的編碼器做得到（條件同 HEVC 的 §VR-RFI）。`<VipleStreamVRSession>` 在 `lossHold=1` 後面多
   `holdRfi=1`、`irFrames=1`，client 據此設 `VIPLE_VR_SF_HOLD_RFI`（0x40，只在本機用）。丟幀後 host 從 LOSS 的第一張起把編碼過的
