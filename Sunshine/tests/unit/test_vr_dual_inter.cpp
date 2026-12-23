@@ -12,6 +12,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -726,6 +727,76 @@ TEST(VrDualInter, ReadsThatStoppedHappeningAreForgotten) {
     EXPECT_EQ(g.t.stats().miss, 1u);
     EXPECT_TRUE(g.t.healing());
   }
+}
+
+namespace {
+  // 每張圖在兩張卡上各是第幾版：一眼讀到比最新版舊的，就是看到舊內容
+  struct Seen {
+    Game g;
+    std::map<uint64_t, std::array<uint64_t, 3>> v;
+    long wrong = 0, held = 0;
+    bool ok = true;
+
+    void draw(uint64_t img, std::vector<uint64_t> in = {}) {
+      const uint8_t e = g.pass({Game::att(img)}, in);
+      auto &a = v[img];
+      a[0]++;
+      for (int c = 1; c <= 2; c++) {
+        bool fresh = e & c;
+        for (uint64_t i : in) fresh = fresh && v[i][c] == v[i][0];
+        if (fresh) a[c] = a[0];
+      }
+    }
+    void eye(int e, std::vector<uint64_t> in) {
+      g.pass({Game::att(e == 1 ? kEyeL : kEyeR, true, false)}, in, e);
+      for (uint64_t i : in) ok = ok && v[i][e] == v[i][0];
+    }
+    void submit() {
+      if (g.t.healing()) held++;
+      else if (!ok) wrong++;
+      ok = true;
+      g.submit();
+    }
+  };
+}  // namespace
+
+// 右眼每 12 秒才讀一次左眼每幀都在讀的那張：讀到的那一次會猜錯、停送兩對，但不可以因為整場累計就永久停用
+TEST(VrDualInter, MissesFarApartDoNotTurnItOff) {
+  Seen s;
+  for (uint64_t scene = 0; scene < 24; scene++) {
+    const uint64_t b = 1000 + scene * 10, before = s.g.t.stats().split_a + s.g.t.stats().split_b;
+    for (int f = 0; f < 2400; f++) {
+      s.draw(b + 1);
+      s.eye(1, {b + 1});
+      s.draw(b + 2);
+      s.eye(2, f < 100 || f % 1080 == 0 ? std::vector<uint64_t> {b + 2, b + 1} : std::vector<uint64_t> {b + 2});
+      s.submit();
+    }
+    EXPECT_FALSE(s.g.t.off()) << scene;
+    EXPECT_GT(s.g.t.stats().split_a + s.g.t.stats().split_b - before, 2000u) << scene;
+    for (uint64_t i = 1; i <= 2; i++) s.g.t.gone(b + i);
+  }
+  EXPECT_EQ(s.wrong, 0);
+  EXPECT_GT(s.g.t.stats().miss, kMaxMiss);  // 真的猜錯過這麼多次，才算測到「不累計」
+}
+
+// 猜錯之後只重畫兩幀。隔很久才重畫一次的貼圖不會剛好在那兩幀重畫，猜錯就一直是舊內容，所以讀過它的關係不可以忘
+TEST(VrDualInter, RarelyRedrawnContentIsNeverShownOld) {
+  for (int gap : {90, 450})
+    for (int depth = 0; depth < 3; depth++) {  // 0：自己畫；1：讀另一張同樣很少重畫的；2：讀另一張每幀重畫的
+      SCOPED_TRACE(gap * 10 + depth);
+      Seen s;
+      const int away = std::max(gap * 40, 3600);
+      for (int f = 0; f < 450 + away + 1500; f++) {
+        const bool redraw = f % gap == 0;
+        if (depth == 2 || (depth == 1 && redraw)) s.draw(21);
+        if (redraw) s.draw(22, depth ? std::vector<uint64_t> {21} : std::vector<uint64_t> {});
+        s.eye(1, {22});
+        s.eye(2, f < 450 || f >= 450 + away + gap / 3 ? std::vector<uint64_t> {22} : std::vector<uint64_t> {});
+        s.submit();
+      }
+      EXPECT_EQ(s.wrong, 0);
+    }
 }
 
 // 切斷：每一層都量滿 kCovTrust 次之後才分。左眼整串只在第一張卡、右眼整串只在第二張卡，反射兩張都要

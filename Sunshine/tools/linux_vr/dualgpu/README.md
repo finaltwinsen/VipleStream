@@ -128,6 +128,7 @@ variable rate shading（`VK_KHR_fragment_shading_rate` 的密度附件）少算�
   query 看不出來的（混合、discard、沒寫到某張附件、開著深度測試）錄製時就不切。剩下的風險與理由見 `docs/specs/linux_vr_backend_v2.md` §4.5.1。
 - 整個停用：繪圖層在一條以上的執行緒錄、command buffer 會重複送、次級 command buffer、兩眼並排在同一張貼圖（那個另有做法）。
 - 已知限制：只在一張卡畫過、之後不再畫、突然給另一眼用的貼圖，會抓到並停送兩對，但那張卡上的內容要等遊戲重畫才會對。
+  隔很多幀才重畫一次、而另一眼第一次讀得比較晚的貼圖也是。
 - log：`[VIPLE-DUAL-INTER]`（見 `docs/log_tags.md`）。
 
 ## 授權

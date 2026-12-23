@@ -46,7 +46,7 @@ namespace viple_dual_inter {
   inline constexpr uint32_t kMaxFrameNodes = 4096;  ///< 一幀最多幾個節點；超過多半是「沒有在交幀」（載入畫面），全部重學
   inline constexpr uint32_t kPruneFrames = 900;  ///< 這麼多幀沒出現的節點丟掉；讀者還在、這麼多幀沒再讀的關係也忘掉
   inline constexpr uint32_t kResolveEvery = 128;  ///< 沒有變動也每隔這麼多幀重推一次（忘掉舊關係靠這個）
-  inline constexpr uint32_t kMaxMiss = 16;  ///< 整場最多猜錯幾次
+  inline constexpr uint32_t kMaxMiss = 16;  ///< 最多連續猜錯幾次（隔 kPruneFrames 幀以上的不算連續）
   inline constexpr int kHealFrames = 2;  ///< 猜錯之後（含那一幀）幾幀不分
   inline constexpr uint32_t kCovTrust = 16;  ///< 第一筆 draw 連續量到這麼多次蓋滿，才把保留的舊內容當成沒人看得到
 
@@ -520,6 +520,7 @@ namespace viple_dual_inter {
       uint8_t needs = 3;  ///< 推論出來要哪張卡（0＝沒有人讀）
       uint8_t phase = 0;
       bool bad = false;
+      bool slow = false;  ///< 隔超過 kHealFrames 幀才又出現：補救的那兩幀重畫不到它，猜錯就補不回來，所以讀過它的關係不忘
       uint32_t streak = 0;  ///< 連續幾次出現都沒有新讀者（要不要分給一張卡看這個）
       uint32_t times = 0;  ///< 一共出現過幾次
       uint64_t seen = 0, changed = 0;  ///< 最近一次出現、最近一次有新讀者的幀（從 1 起；剛建的節點算有）
@@ -567,36 +568,36 @@ namespace viple_dual_inter {
         }
         bool grew = false;
         for (int i = 0; i < kKinds; i++)
-          if (how & (1 << i)) grew = grew || !live(rt[at][i], last), rt[at][i] = (uint32_t) t.frame_;
+          if (how & (1 << i)) grew = grew || !live(rt[at][i], last, slow), rt[at][i] = (uint32_t) t.frame_;
         if (grew) touch(t);
       }
     };
     /// 上一次發生在 at 幀的關係，到 last 幀還算不算數
-    static bool live(uint32_t at, uint64_t last) { return at && at + (uint64_t) kPruneFrames >= last; }
+    static bool live(uint32_t at, uint64_t last, bool slow) { return at && (slow || at + (uint64_t) kPruneFrames >= last); }
     static uint8_t kinds_of(const Key &w, int i, const Key &q) {  ///< 讀者 q（w 的第 i 個）還算數的讀取種類
       uint8_t m = 0;
       for (int j = 0; j < kKinds; j++)
-        if (live(w.rt[i][j], q.seen)) m |= (uint8_t) (1 << j);
+        if (live(w.rt[i][j], q.seen, w.slow)) m |= (uint8_t) (1 << j);
       return m;
     }
     static uint8_t root_mask(int r) { return r == kRootEyeL || r == kRootDesktop ? 1 : r == kRootEyeR ? 2 : 3; }
     static uint8_t flags_of(const Key &k) {  ///< 直接的根要哪張卡
       uint8_t f = 0;
       for (int r = 0; r < kRoots; r++)
-        if (live(k.root[r], k.seen)) f |= root_mask(r);
+        if (live(k.root[r], k.seen, k.slow)) f |= root_mask(r);
       return f;
     }
     static uint16_t cause_of(const Key &k) {
-      uint16_t c = live(k.root[kRootEyeL], k.seen) || live(k.root[kRootEyeR], k.seen) ? (uint16_t) kByEyes : (uint16_t) 0;
+      uint16_t c = live(k.root[kRootEyeL], k.seen, k.slow) || live(k.root[kRootEyeR], k.seen, k.slow) ? (uint16_t) kByEyes : (uint16_t) 0;
       for (int r = kRootDesktop; r < kRoots; r++)
-        if (live(k.root[r], k.seen)) c |= (uint16_t) (1u << (r - kRootDesktop + 1));
+        if (live(k.root[r], k.seen, k.slow)) c |= (uint16_t) (1u << (r - kRootDesktop + 1));
       return c;
     }
     uint8_t root_of(const Key &k, uint8_t card) const {
       if (k.bad) return kRootBad;
       if (fresh(k)) return kRootLearning;
       for (int r = 0; r < kRoots; r++)
-        if ((root_mask(r) & card) && live(k.root[r], k.seen)) return (uint8_t) r;
+        if ((root_mask(r) & card) && live(k.root[r], k.seen, k.slow)) return (uint8_t) r;
       return kRootNone;
     }
     /// 第一筆 draw 一定會蓋滿：保留的舊內容不算讀
@@ -700,6 +701,7 @@ namespace viple_dual_inter {
       x.key = id ? id : 1;
       Key &k = keys_[x.key];
       if (!k.seen) k.touch(*this);
+      if (const bool slow = k.seen && frame_ - k.seen > kHealFrames; slow != k.slow) k.slow = slow, dirty_ = true;
       k.seen = frame_;
       k.times++;
       k.phase = phase_;
@@ -736,7 +738,9 @@ namespace viple_dual_inter {
       heal_ = kHealFrames;
       st_.miss++;
       miss_ = {img, by, d, valid};
-      if (st_.miss >= kMaxMiss) off_ = true;
+      recent_ = miss_at_ && frame_ - miss_at_ <= kPruneFrames ? recent_ + 1 : 1;
+      miss_at_ = frame_;
+      if (recent_ >= kMaxMiss) off_ = true;
     }
 
     bool any_one_sided() const {
@@ -857,6 +861,8 @@ namespace viple_dual_inter {
     std::unordered_map<uint64_t, uint32_t> occ_;
     std::unordered_map<uint64_t, ImgSt> imgs_;
     Stats st_;
+    uint32_t recent_ = 0;  ///< 連續猜錯幾次（離上一次超過 kPruneFrames 幀就重算）
+    uint64_t miss_at_ = 0;  ///< 上一次猜錯在哪一幀
     MissInfo miss_;
     std::unique_ptr<Diag> diag_;
   };
