@@ -859,7 +859,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     private boolean storeOutputSurfaceForConfigure(Surface surface, SurfaceHolder holder) {
-        if (prefs.enableFruc && frucRenderer == null && frucInputSurface == null) {
+        if (prefs.enableFruc && !frucInitFailed && frucRenderer == null && frucInputSurface == null) {
             LimeLog.warning("[VIPLE-EXTDISP] setOutputSurface unsupported before the decoder is executing while FRUC is enabled");
             return false;
         }
@@ -1732,10 +1732,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         frucStopListener = listener;
     }
 
-    private void notifyFrucStopped(FrucSession.Reason reason, boolean hostStaysHalf) {
+    private void notifyFrucStopped(FrucSession.Reason reason) {
         final IFrucBackend.StopListener listener = frucStopListener;
         if (listener != null) {
-            listener.onInterpolationStopped(reason, hostStaysHalf);
+            listener.onInterpolationStopped(reason);
         }
     }
 
@@ -1775,8 +1775,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     private void onFrucInitFailed(FrucSession.Reason reason, boolean deviceFailure, String why) {
+        final boolean alreadyStopped = FlatMvStore.isStopped();  // 這一場停過、講過了，不再講一次別的原因
         FlatMvStore.stop(reason);
-        notifyFrucStopped(reason, false);
+        if (!alreadyStopped) {
+            notifyFrucStopped(reason);
+        }
         int fps;
         synchronized (frucFallbackLock) {
             frucInitFailed = true;
@@ -1815,9 +1818,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             frucPendingFullFps = 0;
         }
         // 主機改送全幀之後，節拍（每張 80% 週期才放行）與 overlay 的 FPS target 都跟著改
-        refreshRate = fps;
-        displayRateWatch = null;  // §DISP-RATE-WATCH：補幀關了、改送全幀，開場的計算不再成立
-        MoonBridge.requestFpsChange(fps);
+        synchronized (FrucSrvTriple.HOST_FPS_LOCK) {
+            refreshRate = fps;
+            final DisplayRateWatch watch = displayRateWatch;
+            if (watch != null) {
+                watch.onRatioChanged(1, fps);  // §DISP-RATE-WATCH：改送全幀之後照樣跟著螢幕降
+            }
+            MoonBridge.requestFpsChange(fps);
+        }
         LimeLog.info("[VIPLE-FRUC] requested full frame rate from host: " + fps + " fps (interpolation unavailable)");
     }
 
@@ -2877,9 +2885,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                         sb.append(context.getString(R.string.perf_overlay_fruc_separator)).append('\n');
                         if (frucActive) {
-                            final String frucMode = context.getString(R.string.perf_overlay_fruc_mode_server, frucBackendName);
                             sb.append(context.getString(R.string.perf_overlay_fruc_active,
-                                      frucMode)).append('\n');
+                                      frucBackendName)).append('\n');
                             float ratio = sessionRendered > 0
                                         ? (float) interp / sessionRendered * 100f
                                         : 0f;

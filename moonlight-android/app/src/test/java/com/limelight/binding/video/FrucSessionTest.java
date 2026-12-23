@@ -66,7 +66,7 @@ public class FrucSessionTest {
     private void toStoppedHalf() {
         toStoppedFull();
         window(Reason.RenderSlow);
-        check(State.StoppedHalf, Reason.RenderSlow, window(Reason.RenderSlow), false, 2);
+        check(State.StoppedHalf, Reason.CannotKeepUp, window(Reason.RenderSlow), false, 2);
     }
 
     private void toResuming(int playRatio) {
@@ -125,10 +125,45 @@ public class FrucSessionTest {
     public void waitingWithFewFramesGetsHalfASecondMore() {
         m.begin(true);
         step(0);
-        step(2000);
+        for (int i = 0; i < 4; i++) {
+            step(500);
+        }
         step(499);
         assertEquals(State.Waiting, m.state());
         check(State.StoppedFull, Reason.NoVectors, step(1), false, 1);
+    }
+
+    @Test
+    public void aGapWithoutPicturesIsNotTheHostHoldingVectorsBack() {
+        m.begin(true);
+        for (int i = 0; i < 4; i++) {
+            step(16);
+        }
+        assertEquals(State.Waiting, m.state());
+        step(3000);  // 斷線、解碼器重建：兩張之間最多算 500 ms
+        assertEquals(State.Waiting, m.state());
+
+        toResuming(2);
+        step(3000);
+        assertEquals(State.Resuming, m.state());
+        step(-5000);  // 時間倒退當成沒有前進
+        assertEquals(State.Resuming, m.state());
+    }
+
+    @Test
+    public void retryingAfterATimeoutStartsTheClockAgain() {
+        m.begin(true);
+        for (int i = 0; i < 130; i++) {
+            step(16);
+        }
+        assertEquals(Reason.NoVectors, m.reason());
+        in.userPaused = true;
+        step(16);
+        in.userPaused = false;
+        for (int i = 0; i < 61; i++) {
+            step(16);
+        }
+        assertEquals(State.Resuming, m.state());
     }
 
     @Test
@@ -181,12 +216,14 @@ public class FrucSessionTest {
     }
 
     @Test
-    public void differentReasonsDoNotAddUp() {
+    public void twoBadWindowsStopEvenWhenTheReasonsDiffer() {
         toRunning(2);
         window(Reason.WarpTooSlow);
+        check(State.StoppedFull, Reason.VectorsMissing, window(Reason.VectorsMissing), false, 1);
+
+        toRunning(2);
         window(Reason.VectorsMissing);
-        window(Reason.RenderSlow);
-        check(State.Running, Reason.None, window(Reason.WarpTooSlow), true, 2);
+        check(State.Observing, Reason.RenderSlow, window(Reason.RenderSlow), false, 2);  // 照最後一窗的原因
     }
 
     @Test
@@ -221,6 +258,7 @@ public class FrucSessionTest {
         assertEquals(Reason.None, o.notify);
         check(State.Observing, Reason.RenderSlow, o, false, 3);
         in.hostOff = true;  // 觀察中不理主機停用
+        in.playRatio = 2;   // 倍率停在進來的那一刻
         check(State.Observing, Reason.RenderSlow, step(16), false, 3);
         check(State.StoppedFull, Reason.RenderSlow, window(Reason.None), false, 1);
         assertEquals(Reason.RenderSlow, lastNotice);
@@ -231,7 +269,7 @@ public class FrucSessionTest {
         toRunning(3);
         window(Reason.RenderSlow);
         window(Reason.RenderSlow);
-        check(State.StoppedHalf, Reason.RenderSlow, window(Reason.RenderSlow), false, 2);
+        check(State.StoppedHalf, Reason.CannotKeepUp, window(Reason.RenderSlow), false, 3);
         assertEquals(1, notices);
     }
 
@@ -268,9 +306,42 @@ public class FrucSessionTest {
         window(Reason.RenderSlow);
         assertEquals(State.StoppedFull, m.state());
         final Output o = window(Reason.RenderSlow);
-        check(State.StoppedHalf, Reason.RenderSlow, o, false, 2);
-        assertEquals(Reason.RenderSlow, o.notify);
+        check(State.StoppedHalf, Reason.CannotKeepUp, o, false, 2);
+        assertEquals(Reason.CannotKeepUp, o.notify);
         assertEquals(2, notices);
+    }
+
+    @Test
+    public void fallingBackToHalfIsAnnouncedAfterTheRenderSlowNotice() {
+        toRunning(2);
+        window(Reason.RenderSlow);
+        window(Reason.RenderSlow);
+        window(Reason.None);
+        assertEquals(Reason.RenderSlow, lastNotice);
+        window(Reason.RenderSlow);
+        window(Reason.RenderSlow);
+        assertEquals(State.StoppedHalf, m.state());
+        assertEquals(Reason.CannotKeepUp, lastNotice);
+        assertEquals(2, notices);
+    }
+
+    @Test
+    public void pausingAtHalfDoesNotAskForTheFullRate() {
+        toRunning(3);
+        window(Reason.RenderSlow);
+        window(Reason.RenderSlow);
+        window(Reason.RenderSlow);
+        in.userPaused = true;
+        check(State.UserPaused, Reason.UserPaused, step(16), false, 3);
+        in.userPaused = false;
+        check(State.Resuming, Reason.None, step(16), false, 3);
+
+        toStoppedHalf();
+        in.userPaused = true;
+        step(16);
+        m.stop(Reason.InitFailed, true);
+        in.userPaused = false;
+        check(State.StoppedHalf, Reason.CannotKeepUp, step(16), false, 2);
     }
 
     @Test
@@ -284,10 +355,10 @@ public class FrucSessionTest {
             in.resourcesOk = i < 20;
             final Output o = window(any[i % any.length]);
             assertFalse(o.changed);
-            check(State.StoppedHalf, Reason.RenderSlow, o, false, 2);
+            check(State.StoppedHalf, Reason.CannotKeepUp, o, false, 2);
         }
         m.stop(Reason.InitFailed, true);
-        check(State.StoppedHalf, Reason.RenderSlow, step(16), false, 2);
+        check(State.StoppedHalf, Reason.CannotKeepUp, step(16), false, 2);
     }
 
     // ---- 使用者暫停與恢復
@@ -343,12 +414,29 @@ public class FrucSessionTest {
     }
 
     @Test
+    public void goingFromHalfToAThirdAlsoWaits() {
+        toResuming(3);
+        in.gotVector = true;
+        in.expectedGapMs = 25;
+        in.realGapMs = 16.7;  // 主機還在送 1/2
+        for (int i = 0; i < 30; i++) {
+            step(16);
+        }
+        assertEquals(State.Resuming, m.state());
+        in.realGapMs = 25;
+        step(25);
+        step(25);
+        step(25);
+        assertEquals(State.Running, m.state());
+    }
+
+    @Test
     public void resumingGivesUpLikeWaiting() {
         toResuming(3);
-        for (int i = 0; i < 9; i++) {
+        for (int i = 0; i < 19; i++) {
             step(100);
         }
-        step(1099);
+        step(99);
         assertEquals(State.Resuming, m.state());
         check(State.StoppedFull, Reason.NoVectors, step(1), false, 1);
 
@@ -411,7 +499,7 @@ public class FrucSessionTest {
     public void logCodesMatchTheDesktopClient() {
         final String[] reasons = {"none", "user_paused", "host_unsupported", "host_too_old", "yuv444", "pyrowave",
                 "headset_desktop", "client_platform", "host_refused", "renderer_cannot", "init_failed", "no_vectors",
-                "vectors_missing", "host_busy", "warp_too_slow", "render_slow"};
+                "vectors_missing", "host_busy", "warp_too_slow", "render_slow", "cannot_keep_up"};
         assertEquals(reasons.length, Reason.values().length);
         for (int i = 0; i < reasons.length; i++) {
             assertEquals(reasons[i], Reason.values()[i].code);

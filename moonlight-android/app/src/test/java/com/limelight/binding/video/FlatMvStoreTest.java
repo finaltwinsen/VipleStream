@@ -76,6 +76,17 @@ public class FlatMvStoreTest {
     }
 
     @Test
+    public void aBusyHostDoesNotStopTheNextSession() {
+        FlatMvStore.markNegotiated(true, null);
+        assertEquals(State.StoppedFull, frame(FlatMvWire.FLAG_STATIC | FlatMvWire.FLAG_HOST_OFF, 2).state);
+        assertTrue(FlatMvStore.isStopped());
+        FlatMvStore.reset();
+        FlatMvStore.markNegotiated(true, null);
+        assertFalse(FlatMvStore.isStopped());
+        assertEquals(State.Waiting, frame(-1, 2).state);
+    }
+
+    @Test
     public void firstVectorStartsRunning() {
         FlatMvStore.markNegotiated(true, null);
         FrameDecision d = frame(-1, 3);

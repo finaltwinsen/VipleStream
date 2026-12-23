@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.limelight.binding.video.FlatMvStore;
 import com.limelight.binding.video.FrucSession.Reason;
 
 import org.junit.Test;
@@ -40,5 +41,18 @@ public class FlatFrucLaunchTest {
         assertEquals("&flatFrucSrv=1&flatFrucSrvCodec=1&flatFrucSrvRatio=2", FlatFrucLaunch.query(true, 1, 2));
         assertEquals("&flatFrucSrv=1&flatFrucSrvCodec=2&flatFrucSrvRatio=3", FlatFrucLaunch.query(true, 2, 3));
         assertEquals("", FlatFrucLaunch.query(false, 1, 2));
+    }
+
+    @Test
+    public void onlyAPlainOneMeansAccepted() {
+        for (final String answer : new String[]{null, "", "0", "true", "2"}) {  // null＝舊主機不回這個元素
+            FlatMvStore.reset();
+            FlatFrucLaunch.readAnswer(answer, "disabled", 1, CAP);
+            assertFalse(FlatMvStore.negotiated);
+        }
+        FlatFrucLaunch.readAnswer("1", null, 1, CAP);
+        assertTrue(FlatMvStore.negotiated);
+        FlatMvStore.reset();
+        assertFalse(FlatMvStore.negotiated);
     }
 }

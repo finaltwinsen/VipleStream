@@ -82,10 +82,10 @@ public interface IFrucBackend {
     }
 
     /**
-     * 補幀中途停了，要告訴使用者。hostStaysHalf＝主機仍只送一半（裝置連全幀都跟不上）。
+     * 補幀中途停了，要告訴使用者。
      * 在繪製執行緒或連線執行緒呼叫。
      */
     interface StopListener {
-        void onInterpolationStopped(FrucSession.Reason reason, boolean hostStaysHalf);
+        void onInterpolationStopped(FrucSession.Reason reason);
     }
 }

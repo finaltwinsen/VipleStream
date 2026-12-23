@@ -999,7 +999,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 prefConfig.enableFruc = false;
                 LimeLog.warning("[VIPLE-FRUC] not interpolating this session (reason=" + frucBlocker.code
                         + "): asking the host for the full " + prefConfig.fps + " fps");
-                showInterpolationNotice(frucBlocker, false);
+                showInterpolationNotice(frucBlocker);
             }
         }
         if (prefConfig.enableFruc) {
@@ -5672,11 +5672,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (decoderRenderer != null) {
             decoderRenderer.disableInterpolation(fullFps);
         }
-        showInterpolationNotice(reason, false);
+        showInterpolationNotice(reason);
     }
 
-    /** 這一場不補幀了，告訴使用者為什麼。stoppedHalf＝主機仍只送一半（裝置連全幀都跟不上）。 */
-    private void showInterpolationNotice(FrucSession.Reason reason, boolean stoppedHalf) {
+    /** 這一場不補幀了，告訴使用者為什麼。 */
+    private void showInterpolationNotice(FrucSession.Reason reason) {
         final int text;
         boolean oncePerHost = false;
         switch (reason) {
@@ -5706,7 +5706,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 break;
             case WarpTooSlow:
             case RenderSlow:
-                text = stoppedHalf ? R.string.fruc_notice_cannot_keep_up : R.string.fruc_notice_too_slow;
+                text = R.string.fruc_notice_too_slow;
+                break;
+            case CannotKeepUp:
+                text = R.string.fruc_notice_cannot_keep_up;
                 break;
             default:
                 return;

@@ -1023,7 +1023,7 @@ public class FrucRenderer implements IFrucBackend {
                     + ", host fps " + fpsBefore + (fpsNow != fpsBefore ? " -> " + fpsNow : "") + ")");
         }
         if (d.notify != FrucSession.Reason.None && stopListener != null) {
-            stopListener.onInterpolationStopped(d.notify, d.state == FrucSession.State.StoppedHalf);
+            stopListener.onInterpolationStopped(d.notify);
         }
         return d.interpolate;
     }

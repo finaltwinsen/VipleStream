@@ -32,7 +32,9 @@ public final class FrucSession {
         VectorsMissing("vectors_missing"),
         HostBusy("host_busy"),
         WarpTooSlow("warp_too_slow"),
-        RenderSlow("render_slow");
+        RenderSlow("render_slow"),
+        /** 停補後還是跟不上，留在低幀率直接顯示。跟 RenderSlow 要顯示的字不同，所以分開。 */
+        CannotKeepUp("cannot_keep_up");
 
         public final String code;
 
@@ -62,11 +64,13 @@ public final class FrucSession {
     static final long WAIT_MS = 2000L;
     static final int WAIT_FRAMES = 10;
     static final long WAIT_MAX_MS = 2500L;
+    /** 兩張之間最多算這麼久：網路斷掉或解碼器重建時沒有畫面，不算主機沒送。 */
+    static final long MAX_STEP_MS = 500L;
     /** 連續幾個 10 秒窗超標才動作。 */
     static final int BAD_WINDOWS = 2;
     /** 恢復時：連續幾張有向量、而且間隔夠長（主機真的改回半幀了）才開始補。 */
     static final int RESUME_FRAMES = 3;
-    static final double RESUME_GAP_FRAC = 0.6;
+    static final double RESUME_GAP_FRAC = 0.75;  // 1/2 → 1/3 時舊的間隔是新的 0.67
 
     public static final class Input {
         public long nowMs;
@@ -103,11 +107,14 @@ public final class FrucSession {
         private Reason permanentReason = Reason.None;
         private boolean lastUserPaused;
         private boolean started;
-        private long enteredMs;
+        private long lastMs;
+        private long waitedMs;
+        private int halfRatio = 2;
+        private int playRatio = 2;
+        private boolean pausedFromHalf;
         private int framesInState;
         private int goodFrames;
         private int lastWindowId;
-        private Reason badReason = Reason.None;
         private int badCount;
         private boolean pendingChanged;
         private Reason pendingNotify = Reason.None;
@@ -121,7 +128,10 @@ public final class FrucSession {
             permanentReason = Reason.None;
             lastUserPaused = false;
             started = false;
-            enteredMs = 0;
+            lastMs = 0;
+            waitedMs = 0;
+            halfRatio = 2;
+            pausedFromHalf = false;
             framesInState = 0;
             goodFrames = 0;
             lastWindowId = 0;
@@ -147,7 +157,6 @@ public final class FrucSession {
 
         /** 主機幀率改了：之前算到一半的壞窗不能跟新的幀率混在一起算。 */
         public void clearWindows() {
-            badReason = Reason.None;
             badCount = 0;
         }
 
@@ -163,7 +172,7 @@ public final class FrucSession {
         public Output step(Input in) {
             if (!started) {
                 started = true;
-                enteredMs = in.nowMs;
+                lastMs = in.nowMs;
                 lastWindowId = in.windowId;
             }
             if (state != State.NotPlanned) {
@@ -173,11 +182,14 @@ public final class FrucSession {
             out.notify = pendingNotify;
             pendingChanged = false;
             pendingNotify = Reason.None;
-            fillOutput(in.playRatio);
+            fillOutput();
             return out;
         }
 
         private void advance(Input in) {
+            final long dt = Math.max(0, Math.min(MAX_STEP_MS, in.nowMs - lastMs));
+            lastMs = in.nowMs;
+            playRatio = in.playRatio >= 3 ? 3 : 2;
             final boolean windowClosed = in.windowId != lastWindowId;
             lastWindowId = in.windowId;
             final Reason windowBad = windowClosed && in.windowBad != null ? in.windowBad : Reason.None;
@@ -189,20 +201,20 @@ public final class FrucSession {
             final boolean pausedNow = in.userPaused && !lastUserPaused;
             lastUserPaused = in.userPaused;
             if (pausedNow) {
+                pausedFromHalf = state == State.StoppedHalf;
                 enter(State.UserPaused, Reason.UserPaused);
-                enteredMs = in.nowMs;
                 return;
             }
 
-            final State before = state;
             framesInState++;
+            waitedMs += dt;
             switch (state) {
                 case Waiting:
                     if (in.hostOff) {
                         enter(State.StoppedFull, Reason.HostBusy);
                     } else if (in.gotVector) {
                         enter(State.Running, Reason.None);
-                    } else if (timedOut(in.nowMs)) {
+                    } else if (timedOut()) {
                         enter(State.StoppedFull, Reason.NoVectors);
                     }
                     break;
@@ -219,14 +231,15 @@ public final class FrucSession {
                     }
                     if (goodFrames >= RESUME_FRAMES) {
                         enter(State.Running, Reason.None);
-                    } else if (timedOut(in.nowMs)) {
+                    } else if (timedOut()) {
                         enter(State.StoppedFull, Reason.NoVectors);
                     }
                     break;
                 case Running:
                     if (in.hostOff) {
                         enter(State.StoppedFull, Reason.HostBusy);
-                    } else if (windowClosed && badTwice(windowBad, true)) {
+                    } else if (windowClosed && badTwice(windowBad)) {
+                        halfRatio = playRatio;
                         // 補幀本身太慢或沒資料：全幀就好；整條路徑都慢時先停補看一窗，再決定全幀還是半幀
                         enter(windowBad == Reason.RenderSlow ? State.Observing : State.StoppedFull, windowBad);
                     }
@@ -234,17 +247,24 @@ public final class FrucSession {
                 case Observing:
                     // 進來的時候剛好換窗，所以下一次換窗就是第一個完整的窗
                     if (windowClosed) {
-                        enter(windowBad == Reason.RenderSlow ? State.StoppedHalf : State.StoppedFull, Reason.RenderSlow);
+                        if (windowBad == Reason.RenderSlow) {
+                            enter(State.StoppedHalf, Reason.CannotKeepUp);
+                        } else {
+                            enter(State.StoppedFull, Reason.RenderSlow);
+                        }
                     }
                     break;
                 case StoppedFull:
-                    if (windowClosed && badTwice(windowBad, false)) {
-                        enter(State.StoppedHalf, Reason.RenderSlow);
+                    if (windowClosed && badTwice(windowBad == Reason.RenderSlow ? windowBad : Reason.None)) {
+                        halfRatio = 2;
+                        enter(State.StoppedHalf, Reason.CannotKeepUp);
                     }
                     break;
                 case UserPaused:
                     if (!in.userPaused) {
-                        if (permanentReason != Reason.None) {
+                        if (permanentReason != Reason.None && pausedFromHalf) {
+                            enter(State.StoppedHalf, Reason.CannotKeepUp);
+                        } else if (permanentReason != Reason.None) {
                             enter(State.StoppedFull, permanentReason);
                         } else {
                             enter(State.Resuming, Reason.None);
@@ -255,35 +275,23 @@ public final class FrucSession {
                 default:
                     break;
             }
-            if (state != before) {
-                enteredMs = in.nowMs;
-            }
         }
 
-        private boolean timedOut(long nowMs) {
-            final long elapsed = nowMs - enteredMs;
-            return (elapsed >= WAIT_MS && framesInState >= WAIT_FRAMES) || elapsed >= WAIT_MAX_MS;
+        private boolean timedOut() {
+            return (waitedMs >= WAIT_MS && framesInState >= WAIT_FRAMES) || waitedMs >= WAIT_MAX_MS;
         }
 
-        /** 同一個原因連續兩窗。anyReason＝false 時只看 RenderSlow（已經不補了，其他原因沒有意義）。 */
-        private boolean badTwice(Reason windowBad, boolean anyReason) {
-            final boolean counts = windowBad == Reason.RenderSlow
-                    || (anyReason && (windowBad == Reason.WarpTooSlow || windowBad == Reason.VectorsMissing));
-            if (!counts) {
-                clearWindows();
-                return false;
-            }
-            if (windowBad != badReason) {
-                badReason = windowBad;
-                badCount = 0;
-            }
-            return ++badCount >= BAD_WINDOWS;
+        /** 連續兩個壞窗（原因不必一樣，照最後一窗的處理）。 */
+        private boolean badTwice(Reason windowBad) {
+            badCount = windowBad != Reason.None ? badCount + 1 : 0;
+            return badCount >= BAD_WINDOWS;
         }
 
         private void enter(State next, Reason why) {
             state = next;
             reason = why;
             framesInState = 0;
+            waitedMs = 0;
             goodFrames = 0;
             clearWindows();
             pendingChanged = true;
@@ -296,26 +304,28 @@ public final class FrucSession {
             }
         }
 
-        private void fillOutput(int playRatio) {
-            final int play = playRatio >= 3 ? 3 : 2;
+        private void fillOutput() {
             switch (state) {
                 case Waiting:
                 case Running:
                     out.interpolate = true;
-                    out.hostRatio = play;
+                    out.hostRatio = playRatio;
                     break;
-                case Observing:
                 case Resuming:
                     out.interpolate = false;
-                    out.hostRatio = play;
+                    out.hostRatio = playRatio;
                     break;
+                case Observing:
                 case StoppedHalf:
                     out.interpolate = false;
-                    out.hostRatio = 2;
+                    out.hostRatio = halfRatio;
+                    break;
+                case UserPaused:
+                    out.interpolate = false;
+                    out.hostRatio = pausedFromHalf ? halfRatio : 1;
                     break;
                 case NotPlanned:
                 case StoppedFull:
-                case UserPaused:
                 default:
                     out.interpolate = false;
                     out.hostRatio = 1;
