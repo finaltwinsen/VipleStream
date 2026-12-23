@@ -8,7 +8,8 @@
  * - 認：Steam 對它開的遊戲整棵行程都設 `SteamAppId=<appid>`（Wine fork 出來、改了名字的行程也一樣），
  *   所以掃 /proc/<pid>/environ，只看自己 uid 的行程。Steam 本身（steam、steamwebhelper 等）一律排除。
  * - 收：先 SIGTERM 遊戲本體（Wine、Proton 腳本等），啟動外殼（Steam 的 reaper、pressure-vessel、bwrap）等它們的子行程
- *   結束後自己會走；寬限期過了還有行程在就連外殼也 SIGTERM 一次（讓 Steam 照正常流程收尾），還在的才 SIGKILL。送訊號前用 pidfd 鎖住行程並重新核對 environ 與 uid，
+ *   結束後自己會走；遊戲本體走完、只剩 Wine 的服務行程（或寬限期過了還有行程在）就連外殼也 SIGTERM 一次（讓 Steam 照正常流程
+ *   收尾），還在的才 SIGKILL。送訊號前用 pidfd 鎖住行程並重新核對 environ 與 uid，
  *   不會打到 PID 被重用的別的行程。只結束掃到的那些 PID，不用 pkill／killall／行程群組。
  *
  * /proc 的根目錄是參數，單元測試用假的目錄樹。不依賴 Boost 與 server 的全域狀態。
@@ -16,6 +17,7 @@
 #pragma once
 
 // standard includes
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -66,6 +68,32 @@ namespace platf::linux_vr {
   /// 第一輪送 SIGTERM 的對象：非外殼的行程；全部都是外殼時（遊戲本體已經沒了）就是全部
   std::vector<pid_t> first_round_targets(const std::vector<game_proc_t> &procs);
 
+  /**
+   * §REVIEW-1224 P11-6：遊戲本體已經走完，只剩要由外殼收掉的——啟動外殼，加上送過 SIGTERM 的 winedevice.exe。
+   * winedevice.exe 是 Wine 的驅動服務行程，不理 SIGTERM；外殼又在等它，所以誰都不會先走：不看這個條件的話，每一場都把
+   * 寬限期等滿。遊戲還在存檔時一定還有別的行程在，不成立。
+   * 只剩外殼時回 false：外殼的子行程都走了，它們自己馬上會結束，照舊等。只剩 winedevice.exe、沒有外殼可以收它時也回 false。
+   * @param termed 已經送過 SIGTERM 的 pid
+   */
+  inline bool only_wine_services_left(const std::vector<game_proc_t> &procs, const std::vector<pid_t> &termed) {
+    bool service = false;
+    bool wrapper = false;
+    for (const auto &p : procs) {
+      if (p.supervisor) {
+        wrapper = true;
+        continue;
+      }
+      if (p.comm != "winedevice.exe" || std::find(termed.begin(), termed.end(), p.pid) == termed.end()) {
+        return false;
+      }
+      service = true;
+    }
+    return service && wrapper;
+  }
+
+  /// 上面的條件要連續成立這麼久才算數（掃 /proc 不是同一瞬間的快照，新 fork 的行程可能剛好沒掃到）
+  inline constexpr std::chrono::milliseconds k_wine_services_settle {300};
+
   struct terminate_result_t {
     size_t found = 0;  ///< 開始時掃到幾個
     size_t termed = 0;  ///< 送出 SIGTERM 幾個
@@ -74,7 +102,8 @@ namespace platf::linux_vr {
     std::chrono::milliseconds elapsed {0};
   };
 
-  /// 結束這款遊戲的行程：SIGTERM → 等到 grace → 還有剩就 SIGTERM 外殼、再等 min(grace, 3 秒) → 還在的 SIGKILL → 再等 kill_wait。會阻塞呼叫端到結束或逾時
+  /// 結束這款遊戲的行程：SIGTERM → 等到遊戲本體走完（最多 grace）→ 還有剩就 SIGTERM 外殼、再等 min(grace, 3 秒) → 還在的 SIGKILL → 再等
+  /// kill_wait。會阻塞呼叫端到結束或逾時（Proton 遊戲：本體結束的時間＋0.3 秒＋外殼收尾約 2 秒）
   terminate_result_t terminate_game(uint32_t appid, std::chrono::milliseconds grace = std::chrono::seconds(5),
     std::chrono::milliseconds kill_wait = std::chrono::seconds(3));
 

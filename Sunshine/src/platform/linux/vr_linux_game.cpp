@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
+#include <optional>
 #include <thread>
 
 // lib includes
@@ -238,17 +239,32 @@ namespace platf::linux_vr {
       return r;
     }
     BOOST_LOG(info) << "[VIPLE-VR-ORCH] stop: ending appid=" << appid << " processes: " << describe_procs(procs);
-    auto wait_gone = [&](std::chrono::milliseconds limit) {
+    std::vector<pid_t> termed_pids;
+    // 等到全部結束或 limit。until_game_gone：遊戲本體走完、只剩要外殼去收的服務行程時提早回 true（only_wine_services_left）
+    auto wait_gone = [&](std::chrono::milliseconds limit, bool until_game_gone) {
       const auto end = clock::now() + limit;
+      std::optional<clock::time_point> services_since;
       for (;;) {
         procs = find_game_processes(appid);
-        if (procs.empty() || clock::now() >= end) {
-          return;
+        const auto now = clock::now();
+        if (procs.empty() || now >= end) {
+          return false;
+        }
+        if (until_game_gone) {
+          if (!only_wine_services_left(procs, termed_pids)) {
+            services_since.reset();
+          } else if (!services_since) {
+            services_since = now;
+          } else if (now - *services_since >= k_wine_services_settle) {
+            return true;
+          }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
       }
     };
-    std::vector<pid_t> termed_pids;
+    const auto ms_since_start = [&] {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count();
+    };
     auto term_round = [&](bool everyone) {
       std::vector<pid_t> targets;
       if (everyone) {
@@ -272,22 +288,24 @@ namespace platf::linux_vr {
       return sent;
     };
     term_round(false);
-    wait_gone(grace);
-    // 第二輪（12-07 端到端 F7）：寬限期過了還在的，啟動外殼（Steam 的 reaper、pressure-vessel…）也送 SIGTERM，
+    const bool game_gone = wait_gone(grace, true);
+    const auto first_round_ms = ms_since_start();
+    // 第二輪（12-07 端到端 F7）：遊戲本體走完、或寬限期過了還在的，啟動外殼（Steam 的 reaper、pressure-vessel…）也送 SIGTERM，
     // 讓它們照自己的流程收掉底下的行程（Wine 的服務行程 winedevice.exe 不理 SIGTERM，要等外殼收；Steam 也才不會
     // 記成異常結束），還不走才 SIGKILL
     if (!procs.empty() && term_round(true) > 0) {
-      BOOST_LOG(info) << "[VIPLE-VR-ORCH] stop: still running after SIGTERM, asked the launch wrappers to exit too: " << describe_procs(procs);
-      wait_gone(std::min(grace, std::chrono::milliseconds(3000)));
+      BOOST_LOG(info) << "[VIPLE-VR-ORCH] stop: " << (game_gone ? "the game itself has exited" : "still running after SIGTERM") << " (" << first_round_ms
+                      << " ms), asked the launch wrappers to exit too: " << describe_procs(procs);
+      wait_gone(std::min(grace, std::chrono::milliseconds(3000)), false);
     }
     if (!procs.empty()) {
-      BOOST_LOG(warning) << "[VIPLE-VR-ORCH] stop: still running after SIGTERM (" << grace.count() << " ms): " << describe_procs(procs) << " - SIGKILL";
+      BOOST_LOG(warning) << "[VIPLE-VR-ORCH] stop: still running after SIGTERM (" << ms_since_start() << " ms): " << describe_procs(procs) << " - SIGKILL";
       for (const auto &p : procs) {
         if (signal_verified(p.pid, uid, appid, SIGKILL)) {
           ++r.killed;
         }
       }
-      wait_gone(kill_wait);
+      wait_gone(kill_wait, false);
     }
     r.remaining = procs;
     r.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0);

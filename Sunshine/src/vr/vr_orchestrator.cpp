@@ -5639,7 +5639,8 @@ namespace vr::orchestrator {
     {
       // §VR-RELAUNCH（2026-12-06）：上一場正在收（stop 已要求、編排執行緒還沒收成 RESTORE_PENDING）就等它收完再接手，
       // 不回 503。等待在 HTTP 執行緒上、最多 k_wind_down_wait；編排執行緒收完會 notify。收場裡會久等的兩處
-      // （§QUIT-SETTLE、§STEAM-RELAUNCH）都會被 stop 要求打斷，實際上多半在 1 秒內。
+      // （§QUIT-SETTLE、§STEAM-RELAUNCH）都會被 stop 要求打斷：Windows 實際上多半在 1 秒內；Linux 還要等
+      // Proton 的啟動外殼收尾，約 2～3 秒（vr_linux_game.h 的 terminate_game）。
       constexpr auto k_wind_down_wait = 10s;
       const auto wait_t0 = steady::now();
       bool waited = false;

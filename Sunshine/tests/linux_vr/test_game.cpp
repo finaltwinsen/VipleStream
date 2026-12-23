@@ -143,6 +143,36 @@ TEST(LinuxGame, OnlySupervisorsLeftGetSignalledToo) {
   EXPECT_TRUE(first_round_targets({}).empty());
 }
 
+// §REVIEW-1224 P11-6：遊戲本體走完、只剩 Wine 的服務行程與外殼時要認得出來（原本每一場都把 5 秒寬限期等滿）
+TEST(LinuxGame, GameGoneWhenOnlyWineServicesAndWrappersLeft) {
+  auto p = [](pid_t pid, const char *comm, bool supervisor) {
+    game_proc_t g;
+    g.pid = pid;
+    g.comm = comm;
+    g.supervisor = supervisor;
+    return g;
+  };
+  const auto reaper = p(10, "reaper", true);
+  const auto bwrap = p(11, "srt-bwrap", true);
+  const auto adverb = p(12, "pv-adverb", true);
+  const auto service = p(20, "winedevice.exe", false);
+  const auto game = p(30, "game.exe", false);
+  const std::vector<pid_t> termed {20, 21, 30, 31};
+
+  EXPECT_TRUE(only_wine_services_left({reaper, bwrap, adverb, service}, termed));
+  EXPECT_TRUE(only_wine_services_left({reaper, service, p(21, "winedevice.exe", false)}, termed));
+  // 遊戲還沒走完（可能在存檔）：不可以提早叫外殼收
+  EXPECT_FALSE(only_wine_services_left({reaper, bwrap, adverb, service, game}, termed));
+  EXPECT_FALSE(only_wine_services_left({reaper, service, p(31, "wineserver", false)}, termed));
+  // 還沒送過 SIGTERM 的（剛開的）不算
+  EXPECT_FALSE(only_wine_services_left({reaper, service, p(22, "winedevice.exe", false)}, termed));
+  EXPECT_FALSE(only_wine_services_left({reaper, service}, {}));
+  // 只剩外殼：它們自己會走，照舊等；沒有外殼可以收：照舊等；全部結束：不必再收
+  EXPECT_FALSE(only_wine_services_left({reaper, bwrap, adverb}, termed));
+  EXPECT_FALSE(only_wine_services_left({service}, termed));
+  EXPECT_FALSE(only_wine_services_left({}, termed));
+}
+
 TEST(LinuxGame, WaitFailureClassification) {
   // 遊戲行程從沒出現：Steam 在主機桌面等人（EULA）
   EXPECT_EQ(classify_wait_failure(false, false, false, true), wait_fail_e::host_action_required);
