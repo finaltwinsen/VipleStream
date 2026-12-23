@@ -2832,7 +2832,7 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 [VIPLE-PLAYER] opened in <ms> ms: container=<c> video=<codec>/<profile> <bits>bit <W>x<H> aspect=<a> fps=<f> decoder=<name>(hw|sw) audio=<codec|none> duration=<s> s seekable=<0|1> start=<s> s
 [VIPLE-PLAYER] web resolved in <ms> ms: <single stream|video+audio>[ (live)][ - title known]   ← YouTube 等網站經 yt-dlp
 [VIPLE-PLAYER] format <name> (from user|metadata|filename|default)       ← 名稱見 playerformat.h（flat、flat-sbs、360-tb…）
-[VIPLE-PLAYER] 10s pos=<s>/<dur> <playing|paused|ended> submitted=<n> (<fps>) dropped=<n> late=<n> preview=<n> slots(0,1..6,7+)=… leadMin=<ms> | decoded=<n> decErr=<n> decMax=<µs> seekDrop=<n> | clkErr=<ms> underrun=<n> buffered=<s> fq=<n> rx=<Mbps> | hz=<Hz>[ (approx)]
+[VIPLE-PLAYER] 10s pos=<s>/<dur> <playing|paused|ended> submitted=<n> (<fps>) dropped=<n> late=<n> preview=<n> slots(0,1..6,7+)=… leadMin=<ms> | decoded=<n> decErr=<n> decMax=<µs> seekDrop=<n> | clkErr=<ms> underrun=<n> buffered=<s> fq=<n> rx=<Mbps> | hz=<Hz>[ (approx)] | need=<Mbps> holds=<n> (<s> s) | panel=<n>
 [VIPLE-PLAYER] final …                                                   ← 同上，結束時那一段
 [VIPLE-PLAYER] pause|play at <s> s / seek to <s> s / format -> <name> (user) / screen <S|M|L> (<m>, <deg>) / exit requested
 [VIPLE-PLAYER] immersive swapchain <W>x<H> fmt=<vk> linear=<0|1> images=<n>   ← 180°／360° 第一次畫
@@ -2850,6 +2850,8 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 - `decMax`：一個封包送進解碼器到幀出來最長多久（不含等佇列空位）；`seekDrop`：seek 之後在目標時間之前、丟掉的幀。
 - `clkErr`：聲音回呼量到的時刻和平滑後的時鐘差最多多少（大＝音訊回呼抖動大）；`underrun`：播放中聲音不夠（網路卡住）；
   `buffered`：讀取領先播放位置幾秒；`rx`：讀進來的位元率。`hz`：XR 的顯示更新率（`--no-xr` 時 0）。
+- `panel`（2.1.196 起）：這 10 秒控制列畫了幾次。內容沒變就不畫（§REVIEW-1224 P7-7）：暫停不動時約 2（每 5 秒重送一次），
+  之前固定約 40；播放中控制列收起後是 0。
 - 結束碼：0 正常（播完、離開、XR session 由使用者結束）、2 XR 起不來、3 影片開不了或讀取失敗、4 XR session 中途失效。
   錯誤原因同時印在 stderr（`Play error: …`），GUI 的對話框顯示它。
 

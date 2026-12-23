@@ -184,6 +184,7 @@ private:
     // 10 秒視窗統計
     uint64_t m_WinStartNs = 0;
     uint32_t m_Submitted = 0, m_Dropped = 0, m_Late = 0, m_Previews = 0;
+    uint32_t m_PanelDraws = 0;       // 這 10 秒控制列畫了幾次（暫停時應該只剩每 5 秒一次）
     uint32_t m_SlotHist[8] = {};     // 相鄰兩張相差幾格：1..6、7＝更多、0＝同一格或倒退
     int64_t m_LastSlotAbs = INT64_MIN;  // 上一張交出的那一張排到的格點時刻（steady ns）
     float m_LeadMinMs = 1e9f;        // 交出時距離挑影像還有多久（最小）

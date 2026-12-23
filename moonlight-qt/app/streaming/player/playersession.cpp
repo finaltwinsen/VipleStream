@@ -1623,6 +1623,7 @@ void PlayerSession::updatePanel(bool force)
     m_PanelDrawn = m_PanelState;
     m_PanelSentNs = m_PanelVisible ? now : 0;  // 收起時沒有交出影像：下一次一定要畫
     const QImage img = m_PanelVisible ? PlayerPanel::render(m_PanelState) : QImage();
+    m_PanelDraws += m_PanelVisible ? 1 : 0;
     if (!img.isNull() && !m_PanelDumped && !m_Config.dumpPanelPath.isEmpty()) {
         m_PanelDumped = true;
         const bool ok = img.save(m_Config.dumpPanelPath, "PNG");
@@ -1645,7 +1646,7 @@ void PlayerSession::logWindow(uint64_t nowNs, bool final)
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-PLAYER] %s pos=%.1f/%.1f %s submitted=%u (%.2f fps) dropped=%u late=%u preview=%u "
                 "slots(0,1..6,7+)=%u,%u,%u,%u,%u,%u,%u,%u leadMin=%.1f ms | decoded=%u decErr=%u decMax=%u us seekDrop=%u | "
-                "clkErr=%.1f ms underrun=%u buffered=%.1f s fq=%d rx=%.1f Mbps | hz=%.2f%s | need=%.1f Mbps holds=%u (%.1f s)",
+                "clkErr=%.1f ms underrun=%u buffered=%.1f s fq=%d rx=%.1f Mbps | hz=%.2f%s | need=%.1f Mbps holds=%u (%.1f s) | panel=%u",
                 final ? "final" : "10s", m_Media->position(), m_Media->info().durationSec,
                 m_Media->paused() ? "paused" : (m_Ended ? "ended" : "playing"), m_Submitted,
                 winSec > 0.0 ? m_Submitted / winSec : 0.0, m_Dropped, m_Late, m_Previews, m_SlotHist[0], m_SlotHist[1],
@@ -1654,9 +1655,10 @@ void PlayerSession::logWindow(uint64_t nowNs, bool final)
                 s.seekDropped, static_cast<double>(s.clockErrMaxMs), s.audioUnderruns, s.bufferedSec, s.frameQueue,
                 winSec > 0.0 ? static_cast<double>(s.demuxBytes) * 8.0 / winSec / 1e6 : 0.0,
                 dt.periodNs > 0 ? 1e9 / static_cast<double>(dt.periodNs) : 0.0, dt.periodNs > 0 && !dt.exact ? " (approx)" : "",
-                s.needMbps, s.holds, s.holdSec);
+                s.needMbps, s.holds, s.holdSec, m_PanelDraws);
     m_WinStartNs = nowNs;
     m_Submitted = m_Dropped = m_Late = m_Previews = 0;
+    m_PanelDraws = 0;
     std::fill(std::begin(m_SlotHist), std::end(m_SlotHist), 0u);
     m_LeadMinMs = 1e9f;
 }
