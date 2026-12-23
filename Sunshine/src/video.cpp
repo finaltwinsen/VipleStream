@@ -1561,15 +1561,18 @@ namespace video {
     &software
   };
 
-  static encoder_t *chosen_encoder;
+  // §REVIEW-1223 R5-5：探測執行緒會改、串流的影像執行緒與控制執行緒會讀。完整探測期間是空的（幾秒），探測失敗就一直是空的；
+  // 要用好幾次的地方先取一份，不要每次重讀
+  static std::atomic<encoder_t *> chosen_encoder {nullptr};
   int active_hevc_mode;
 
   bool hevc_10bit_supported() {
-    return chosen_encoder && chosen_encoder->hevc[encoder_t::PASSED] && chosen_encoder->hevc[encoder_t::DYNAMIC_RANGE];
+    const auto *const encoder = chosen_encoder.load();
+    return encoder && encoder->hevc[encoder_t::PASSED] && encoder->hevc[encoder_t::DYNAMIC_RANGE];
   }
 
   bool bitrate_change_rebuilds_encoder(int video_format) {
-    const auto *const encoder = chosen_encoder;  // 控制執行緒也會問；重新探測時它會暫時變空
+    const auto *const encoder = chosen_encoder.load();  // 控制執行緒也會問；重新探測時它會暫時變空
     if (!encoder) {
       return false;
     }
@@ -5090,13 +5093,12 @@ namespace video {
   }
 
   encode_e encode_run_sync(
+    const encoder_t &encoder,
     std::vector<std::unique_ptr<sync_session_ctx_t>> &synced_session_ctxs,
     encode_session_ctx_queue_t &encode_session_ctx_queue,
     std::vector<std::string> &display_names,
     int &display_p
   ) {
-    const auto &encoder = *chosen_encoder;
-
     std::shared_ptr<platf::display_t> disp;
 
     auto switch_display_event = mail::man->event<int>(mail::switch_display);
@@ -5258,7 +5260,7 @@ namespace video {
     return encode_e::ok;
   }
 
-  void captureThreadSync() {
+  void captureThreadSync(const encoder_t *encoder) {
     auto ref = capture_thread_sync.ref();
 
     std::vector<std::unique_ptr<sync_session_ctx_t>> synced_session_ctxs;
@@ -5284,7 +5286,7 @@ namespace video {
 
     std::vector<std::string> display_names;
     int display_p = -1;
-    while (encode_run_sync(synced_session_ctxs, ctx, display_names, display_p) == encode_e::reinit) {}
+    while (encode_run_sync(*encoder, synced_session_ctxs, ctx, display_names, display_p) == encode_e::reinit) {}
   }
 
   void capture_async(
@@ -5339,14 +5341,16 @@ namespace video {
       std::shared_ptr<platf::display_t> display;
       {
         auto lg = ref->display_wp.lock();
-        if (ref->display_wp->expired()) {
-          continue;
-        }
-
         display = ref->display_wp->lock();
       }
+      if (!display) {
+        // §REVIEW-1223 R5-6：顯示器還在建。放掉鎖再等一下，否則這條高優先權執行緒會一直空轉，還跟擷取執行緒搶這把鎖
+        platf::short_sleep(1ms);
+        continue;
+      }
 
-      auto &encoder = *chosen_encoder;
+      // §REVIEW-1223 R5-5：跟擷取執行緒、下面的 encode_run 用同一個，不再重讀 chosen_encoder（中途重新探測會變空或換成別的）
+      const auto &encoder = *ref->encoder_p;
 
       auto encode_device = make_encode_device(*display, encoder, config);
       if (!encode_device) {
@@ -5382,7 +5386,7 @@ namespace video {
         display,
         std::move(encode_device),
         ref->reinit_event,
-        *ref->encoder_p,
+        encoder,
         channel_data,
         &qsv_rebuild_kbps,
         &applied_kbps,
@@ -5409,23 +5413,62 @@ namespace video {
     }
   }
 
+  /**
+   * @brief 這一場要用的編碼器。§REVIEW-1223 R5-5：別的 client 剛好讓 host 重新探測時 chosen_encoder 是空的，等它做完（有上限）。
+   * @return nullptr＝等不到，或這一場已經要停止
+   */
+  static const encoder_t *encoder_for_stream(safe::mail_t &mail) {
+    constexpr auto k_wait = 10s;  // 完整探測要幾秒
+    auto shutdown_event = mail->event<bool>(mail::shutdown);
+    const auto deadline = std::chrono::steady_clock::now() + k_wait;
+    bool waited = false;
+    for (;;) {
+      if (const auto *encoder = chosen_encoder.load()) {
+        if (waited) {
+          BOOST_LOG(info) << "[VIPLE-ENC-PICK] encoder detection finished; starting the video"sv;
+        }
+        return encoder;
+      }
+      if (shutdown_event->peek()) {
+        return nullptr;
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        BOOST_LOG(error) << "[VIPLE-ENC-PICK] no encoder is available; ending the stream"sv;
+        return nullptr;
+      }
+      if (!waited) {
+        waited = true;
+        BOOST_LOG(info) << "[VIPLE-ENC-PICK] encoder detection is running; the video starts when it is done"sv;
+      }
+      std::this_thread::sleep_for(20ms);
+    }
+  }
+
   void capture(
     safe::mail_t mail,
     config_t config,
     void *channel_data
   ) {
+    const auto *const encoder = encoder_for_stream(mail);
+    if (!encoder) {
+      return;  // 呼叫端（影像執行緒）返回時會停掉這一場
+    }
+
     auto idr_events = mail->event<bool>(mail::idr);
 
     idr_events->raise(true);
     // §RELAY-WS-RATE：不是 NVENC 就照起跑值建立（理由見 config_t::startKbps）
-    if (config.startKbps > 0 && config.startKbps < config.bitrate && std::string_view(chosen_encoder->name) != "nvenc"sv) {
+    if (config.startKbps > 0 && config.startKbps < config.bitrate && std::string_view(encoder->name) != "nvenc"sv) {
       config.bitrate = config.startKbps;
     }
-    if (chosen_encoder->flags & PARALLEL_ENCODING) {
+    if (encoder->flags & PARALLEL_ENCODING) {
       capture_async(std::move(mail), config, channel_data);
     } else {
       safe::signal_t join_event;
       auto ref = capture_thread_sync.ref();
+      if (!ref) {
+        return;
+      }
       ref->encode_session_ctx_queue.raise(sync_session_ctx_t {
         &join_event,
         mail->event<bool>(mail::shutdown),
@@ -5964,7 +6007,7 @@ namespace video {
       }
 
       // 先套回、再驗：驗的時候各編碼器的能力旗標和串流真正建編碼器時一樣
-      auto *const chosen_before = chosen_encoder;
+      auto *const chosen_before = chosen_encoder.load();
       apply_probe_globals(*hit);
       auto &encoder = *chosen_encoder;
       const int vr_format = vr_probe_video_format(shape, encoder);
@@ -6161,7 +6204,7 @@ namespace video {
       }
 
       // 先套回、再驗：驗的時候各編碼器的能力旗標和串流真正建編碼器時一樣
-      auto *const chosen_before = chosen_encoder;
+      auto *const chosen_before = chosen_encoder.load();
       apply_probe_globals(*state);
       const auto pick_now = []() {
         auto &e = *chosen_encoder;
@@ -6180,7 +6223,7 @@ namespace video {
       cfg_h264.captureSource = 0;
       const auto output_name {display_device::map_output_name(config::video.output_name)};
       std::shared_ptr<platf::display_t> disp;
-      const auto dev_type = chosen_encoder->platform_formats->dev_type;
+      const auto dev_type = chosen_encoder.load()->platform_formats->dev_type;
       reset_display(disp, dev_type, output_name, cfg);
       std::string adapter_now;
       bool ok = false;
@@ -6412,7 +6455,7 @@ namespace video {
     // 同形狀的沿用由下面的 §VR-PROBE-CACHE 負責。
     // §PROBE-CACHE-2D：這次是不是 main.cpp 的啟動探測（行程裡第一次呼叫）
     const bool startup_probe = !std::exchange(probe_encoders_called, true);
-    if (!redo && !vr_probe && chosen_encoder && last_probe_capture_source == capture_source && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+    if (!redo && !vr_probe && chosen_encoder && last_probe_capture_source == capture_source && !(chosen_encoder.load()->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
       full_slept_base.reset();
       return 0;
     }
@@ -6456,7 +6499,7 @@ namespace video {
       return -1;
     }
     bool stopped = false;
-    auto previous_encoder = chosen_encoder;
+    auto previous_encoder = chosen_encoder.load();
     chosen_encoder = nullptr;
     active_hevc_mode = config::video.hevc_mode;
     // VR 也用 AV1（§VR-AV1-DEFAULT：一張卡的 VR 預設就是 AV1，vr/vr_av1_policy.h）：頭盔 0.5.11（kernel 7.2）的 iris 已列
@@ -6877,7 +6920,10 @@ namespace video {
 #endif
 
   int start_capture_async(capture_thread_async_ctx_t &capture_thread_ctx) {
-    capture_thread_ctx.encoder_p = chosen_encoder;
+    capture_thread_ctx.encoder_p = chosen_encoder.load();
+    if (!capture_thread_ctx.encoder_p) {
+      return -1;  // §REVIEW-1223 R5-5：這一瞬間又開始重新探測；capture_async 拿不到 ref 就結束這一場
+    }
     capture_thread_ctx.reinit_event.reset();
 
     capture_thread_ctx.capture_ctx_queue = std::make_shared<safe::queue_t<capture_ctx_t>>(30);
@@ -6900,7 +6946,11 @@ namespace video {
   }
 
   int start_capture_sync(capture_thread_sync_ctx_t &ctx) {
-    std::thread {&captureThreadSync}.detach();
+    const encoder_t *encoder = chosen_encoder.load();
+    if (!encoder) {
+      return -1;  // §REVIEW-1223 R5-5
+    }
+    std::thread {captureThreadSync, encoder}.detach();
     return 0;
   }
 
