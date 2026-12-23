@@ -43,6 +43,7 @@
 
   #include "platform/windows/browser_firewall.h"
   #include "platform/windows/config_acl.h"
+  #include "platform/windows/misc.h"
 #elif defined(__linux__)
   #include <fcntl.h>
   #include <poll.h>
@@ -238,6 +239,9 @@ namespace browser_stream {
 #ifdef _WIN32
       DeleteFileW(tmp.c_str());
       auto sd = platf::config_acl::new_secret_file_sd(tmp);
+      if (sd.empty() && platf::is_running_as_system()) {
+        return false;  // 空的在一般身分是「照舊繼承」；服務身分拿到空的就是建不出來
+      }
       SECURITY_ATTRIBUTES sa {sizeof(sa), sd.empty() ? nullptr : sd.data(), FALSE};
       const HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
       if (h == INVALID_HANDLE_VALUE) {
