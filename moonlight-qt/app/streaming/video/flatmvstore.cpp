@@ -224,7 +224,8 @@ void beginHostRatio(int uiFps, int launchFps, bool frucOn)
 int changeHostRatio(int ratio)
 {
     std::lock_guard<std::mutex> lk(g_HostRatioLock);
-    return g_HostRatio.change(ratio);
+    // §FRUC-SESSION：HostRatioTracker 現在兩倍場次也能改；走這個舊入口的渲染器照舊只有三倍場次會動
+    return g_HostRatio.triple ? g_HostRatio.change(ratio) : 0;
 }
 bool mayReturnToTriple()
 {

@@ -69,6 +69,23 @@ inline SessionFpsPlan planSessionFps(int uiFps, int displayHz,
     return out;
 }
 
+// §FRUC-SESSION：只剩主機協力時用這兩個（上面與下面那兩個多參數的之後會刪）。不分渲染器，也沒有被動模式
+inline SessionFpsPlan planSessionFps(int uiFps, int displayHz, bool triplePref)
+{
+    const FrucFpsPolicy::Plan p = FrucFpsPolicy::activePlan(uiFps, displayHz, triplePref);
+    SessionFpsPlan out;
+    out.serverFps = p.serverFps;
+    out.ratio = p.ratio;
+    out.tripleActive = p.ratio == 3;
+    out.reason = p.reason;
+    return out;
+}
+
+inline int effectiveBitrateFps(int uiFps, bool triplePref)
+{
+    return triplePref && uiFps / 3 >= FrucFpsPolicy::kMinServerFps ? uiFps / 3 : uiFps / 2;
+}
+
 // 預設碼率用的有效主機幀率（對齊 planSessionFps，避免主機協力開三倍卻照 fps/2 估碼率）。
 inline int effectiveBitrateFps(int uiFps, bool isVulkanRenderer, bool isServerAssist,
                                bool passivePref, bool triplePref, bool& outPassiveFullFps)
@@ -85,25 +102,33 @@ inline int effectiveBitrateFps(int uiFps, bool isVulkanRenderer, bool isServerAs
     return uiFps / 2;
 }
 
-// 主機協力退回一般補幀／恢復時，用 LiRequestFpsChange 要求主機改送的幀率（畫面 fps ÷ ratio）。
-// 只用在原本以三倍起算的場次（uiFps / 3 >= 30），所以 /2、/3 不必再套 30 fps 下限。
+constexpr int kMaxRequestFps = 360;  // 改幀率訊息（0x5504）的上限
+
+// 用 LiRequestFpsChange 要求主機改送的幀率（畫面 fps ÷ ratio；1＝完整幀率）。
+// 只用在開場就向主機要 1/2 或 1/3 的場次（HostRatioTracker::active），所以 /2、/3 不必再套 30 fps 下限。
 inline int serverFpsForRatio(int uiFps, int ratio)
 {
     if (uiFps <= 0) {
         return 0;
     }
+    if (ratio <= 1) {
+        return uiFps < kMaxRequestFps ? uiFps : kMaxRequestFps;
+    }
     return ratio >= 3 ? uiFps / 3 : uiFps / 2;
 }
 
-// §FRUC-3X-HOSTFPS：三倍場次目前請主機送的幀率。動態降成兩倍時主機要改送 1/2，否則輸出只剩目標的三分之二
+// §FRUC-3X-HOSTFPS：補幀場次目前請主機送的幀率。動態降成兩倍時主機要改送 1/2，否則輸出只剩目標的三分之二
 // （小米平板實測：目標 120、主機 40、補成 80）。升回三倍再改回 1/3。主機換幀率要送一次關鍵幀，所以升回有次數上限；
-// 用完就留在兩倍（輸出仍是目標幀率）。只有開場以三倍起算的場次才有動作。
+// 用完就留在兩倍（輸出仍是目標幀率）。
+// §FRUC-SESSION：停補時改要完整幀率（ratio 1），兩倍起算的場次也要。開場就向主機要完整幀率的場次（沒開補幀、
+// 低於 60 fps 而螢幕跟得上的那種）active 是 false，完全不動。
 constexpr int kMaxTripleReturns = 3;
 
 struct HostRatioTracker {
     int uiFps = 0;
     int hostFps = 0;
     int returns = 0;     // 改回 1/3 的次數
+    bool active = false; // 這一場開場向主機要的是 1/2 或 1/3，中途可以改
     bool triple = false; // 這一場開場向主機要的是 1/3
     bool gpuLimited = false; // 目前因為 GPU 太慢停在兩倍；協力停用再恢復、渲染器重建時從兩倍接著跑
 
@@ -113,23 +138,27 @@ struct HostRatioTracker {
         hostFps = launchFps;
         returns = 0;
         gpuLimited = false;
+        active = frucOn && ui > 0 && launchFps > 0 && launchFps < ui;
         triple = frucOn && ui > 0 && ui / 3 >= FrucFpsPolicy::kMinServerFps && launchFps == ui / 3;
     }
 
     bool mayReturnToTriple() const { return !triple || returns < kMaxTripleReturns; }
 
-    // 回傳要請主機改送的幀率；0＝不用動（不是三倍場次，或主機已經是這個幀率）
+    // 回傳要請主機改送的幀率；0＝不用動（主機開場就送完整幀率，或已經是這個幀率）
     int change(int ratio)
     {
-        if (!triple) {
+        if (!active) {
             return 0;
+        }
+        if (ratio >= 3 && !triple) {
+            ratio = 2;  // 兩倍起算的場次沒有 1/3（可能低於 30 fps）
         }
         const int target = serverFpsForRatio(uiFps, ratio);
         if (target <= 0 || target == hostFps) {
             return 0;
         }
-        if (target < hostFps) {
-            ++returns;
+        if (ratio >= 3 && hostFps == serverFpsForRatio(uiFps, 2)) {
+            ++returns;  // 只算 1/2 → 1/3；停補後使用者恢復（完整幀率 → 1/3）不算
         }
         hostFps = target;
         return target;

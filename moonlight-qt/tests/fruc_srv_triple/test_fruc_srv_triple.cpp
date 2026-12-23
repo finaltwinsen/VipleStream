@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <initializer_list>
 
 static int g_failures = 0;
 static int g_checks = 0;
@@ -111,6 +112,10 @@ int main()
         // 退回一般補幀／恢復主機協力時 LiRequestFpsChange 的目標幀率
         CHECK(serverFpsForRatio(120, 2) == 60);
         CHECK(serverFpsForRatio(120, 3) == 40);
+        CHECK(serverFpsForRatio(120, 1) == 120);   // 停補：完整幀率
+        CHECK(serverFpsForRatio(120, 0) == 120);
+        CHECK(serverFpsForRatio(480, 1) == 360);   // 改幀率訊息的上限
+        CHECK(serverFpsForRatio(0, 1) == 0);
         CHECK(serverFpsForRatio(0, 2) == 0);
         CHECK(serverFpsForRatio(-1, 3) == 0);
     }
@@ -284,7 +289,7 @@ int main()
         t.gpuLimited = true;
         t.begin(120, 40, true);           // 新的一場重新起算
         CHECK(!t.gpuLimited && t.returns == 0 && t.hostFps == 40);
-        t.begin(120, 60, true);           // 兩倍起算的場次不動作
+        t.begin(120, 60, true);           // 兩倍起算的場次沒有 1/3
         CHECK(!t.triple && t.change(3) == 0 && t.change(2) == 0 && t.hostFps == 60);
         t.begin(120, 40, false);          // 沒開補幀（40 是使用者自己設的幀率）
         CHECK(!t.triple && t.change(2) == 0);
@@ -292,6 +297,53 @@ int main()
         CHECK(!t.triple);
         t.begin(0, 0, true);
         CHECK(!t.triple && t.change(2) == 0);
+    }
+
+    // 8. HostRatioTracker：停補（ratio 1）改要完整幀率，兩倍起算的場次也要（§FRUC-SESSION）
+    {
+        HostRatioTracker t;
+        t.begin(120, 60, true);
+        CHECK(t.active && !t.triple);
+        CHECK(t.change(1) == 120);
+        CHECK(t.change(1) == 0);          // 重複要求不送
+        CHECK(t.change(3) == 60);         // 要 1/3 也只給 1/2
+        CHECK(t.change(2) == 0 && t.hostFps == 60 && t.returns == 0);
+        t.begin(50, 25, true);            // 螢幕跟不上而維持 1/2 的低幀率場次
+        CHECK(t.active && t.change(1) == 50 && t.change(2) == 25);
+
+        t.begin(120, 40, true);           // 三倍場次：停補再恢復不消耗升回的次數
+        for (int i = 0; i < kMaxTripleReturns + 2; ++i) {
+            CHECK(t.change(1) == 120);
+            CHECK(t.change(3) == 40);
+        }
+        CHECK(t.returns == 0 && t.mayReturnToTriple());
+        CHECK(t.change(2) == 60 && t.change(3) == 40 && t.returns == 1);
+        CHECK(t.change(1) == 120 && t.change(2) == 60 && t.change(3) == 40 && t.returns == 2);
+
+        t.begin(30, 30, true);            // 主機開場就送完整幀率（DualFloorFullRate）
+        CHECK(!t.active && t.change(1) == 0 && t.change(2) == 0 && t.hostFps == 30);
+        t.begin(120, 60, false);          // 沒開補幀
+        CHECK(!t.active && t.change(1) == 0 && t.hostFps == 60);
+        t.begin(120, 0, true);
+        CHECK(!t.active && t.change(1) == 0);
+    }
+
+    // 9. 不分渲染器的兩個多載，和「主機協力」那一組結果一樣
+    {
+        bool passiveFull = false;
+        for (int ui : { 0, 30, 45, 60, 89, 90, 120, 144, 240 }) {
+            for (int hz : { 0, 60, 120 }) {
+                for (bool triple : { false, true }) {
+                    const auto a = planSessionFps(ui, hz, triple);
+                    const auto b = planSessionFps(ui, hz, false, true, false, triple);
+                    CHECK(a.serverFps == b.serverFps && a.ratio == b.ratio && a.tripleActive == b.tripleActive &&
+                          a.reason == b.reason && !a.passive);
+                    CHECK(effectiveBitrateFps(ui, triple) == effectiveBitrateFps(ui, false, true, false, triple, passiveFull));
+                }
+            }
+        }
+        CHECK(planSessionFps(120, 144, true).serverFps == 40);
+        CHECK(planSessionFps(30, 60, false).serverFps == 30);
     }
 
     printf("%d checks, %d failures\n", g_checks, g_failures);
