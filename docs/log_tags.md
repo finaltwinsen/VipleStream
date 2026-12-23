@@ -5081,7 +5081,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] gateway: [page] earlier <秒> s ago: <那一行>   （2.1.189 起：上次斷線後沒連回來就關掉頁面，當時沒送出的紀錄）
 [VIPLE-BROWSER] gateway: [page] link lost <silent|connect-timeout|closed-<代碼>|refused> attempt=<N>   （頁面還活著、是連線斷掉；silent＝送出 ping 後 8 秒沒收到東西）
 [VIPLE-BROWSER] gateway: [page] <page|worker> stalled <N> ms   （頁面主執行緒／串流 worker 卡住）
-[VIPLE-BROWSER] gateway: [page] shown=<N>fps [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> depth=<0|1> via=<ws|rtc> rtt=<ms> decode=<ms> audio=<ms> underruns=<累計>   （每 30 秒；empty＝下一張晚到的次數，blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，depth＝為了抖動多留的張數）
+[VIPLE-BROWSER] gateway: [page] shown=<N>fps [blended=<N> still=<N> unsure=<N> lost=<N> gap=<N>] empty=<N> dropped=<N> depth=<0|1> hz=<N> via=<ws|rtc> rtt=<ms> decode=<ms> audio=<ms> underruns=<累計>   （每 30 秒；empty＝下一張晚到的次數，blended＝補出來的張數，沒補的原因：still＝畫面沒動、unsure＝向量不可信、lost＝沒收到向量、gap＝前後不是相鄰的兩張，depth＝為了抖動多留的張數，hz＝量到的螢幕更新率，2.1.196 起）
 [VIPLE-BROWSER] gateway: [page] blend on | blend off no-webgl2 | blend ok <ms> upload <ms> <寬>x<高> | blend off too-slow <ms> upload <ms> <寬>x<高>   （補幀：每張在這台裝置上要多久，upload＝其中把畫面交給顯示卡的時間）
 [VIPLE-BROWSER] gateway: [page] no data for <N> ms   （線路停住，恢復後才印）
 [VIPLE-BROWSER] gateway: [page] rtc not connected mine=<種類:數量,…> host=<種類:數量,…>   （WebRTC 接不通時兩邊的候選；兩邊都有 srflx 還接不通＝NAT 擋住）

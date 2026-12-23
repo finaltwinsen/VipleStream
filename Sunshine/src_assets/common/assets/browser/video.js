@@ -51,6 +51,9 @@ export class VideoPipe {
     this.behind = 0;
     this.shownAt = -1e9;
     this.drewAt = -1e9;
+    this.due = -1e9; // 上一張「該」在什麼時候上螢幕
+    this.tickAt = 0;
+    this.refresh = 1000 / 60; // 螢幕多久更新一次，量出來的
     this.late = false;
     this.step = 1000 / 60; // 畫完這一張之後，下一張該隔多久
     this.wasMid = false;
@@ -442,13 +445,13 @@ export class VideoPipe {
       if (!m) this.count.lost++;
       else if (m.reset || m.unsure || m.off) this.count.unsure++;
       else if (!m.field) this.count.still++;
-      else this.ready.push({ f: frame, m, mid: true });
+      else this.ready.push({ f: frame, m, mid: true, from: this.shownAt });
       if (this.vectors.feed(m)) {
         this.cb.onEvent('blend off no-vectors');
         this.cb.onBlendOff('data');
       }
     }
-    this.ready.push({ f: frame, m, mid: false });
+    this.ready.push({ f: frame, m, mid: false, from: this.shownAt + (this.ready.at(-1)?.f === frame ? 1000 / this.rate : 0) });
     while (this.ready.length > this.depth + (this.blender ? SPARE * 2 : SPARE)) this.#skip();
     if (!this.first) {
       this.first = true;
@@ -468,7 +471,7 @@ export class VideoPipe {
     if (this.drawPending) return;
     this.drawPending = true;
     // 對齊螢幕更新才畫：照到達時間畫會讓間隔在一格與兩格之間跳，看起來就是頓
-    if (self.requestAnimationFrame) self.requestAnimationFrame(() => this.#tick());
+    if (self.requestAnimationFrame) self.requestAnimationFrame((t) => this.#tick(t));
     else setTimeout(() => this.#tick(), 0);
   }
 
@@ -477,17 +480,33 @@ export class VideoPipe {
     return (this.config?.fps || 60) * (this.blender ? 2 : 1);
   }
 
-  /** 每次螢幕更新 */
-  #tick() {
+  /**
+   * 每次螢幕更新。
+   * §REVIEW-1224 P10-1：下一張從「該畫的時間」往下排，不從實際畫的時間。螢幕不是影像的整數倍時（90、165 Hz），差的那一點
+   * 才不會每張都累積，變成少畫、一直丟張。P10-5：前後兩張都是真的畫面（沒有中間那張）就隔一整張的時間，不會擠在一起。
+   */
+  #tick(at = performance.now()) {
     this.drawPending = false;
+    // 時間戳記和 performance.now() 起點不同的瀏覽器，或卡了很久才輪到：照現在的時間算
+    if (!(Math.abs(performance.now() - at) < 100)) at = performance.now();
+    // 連著兩格的間隔取平均；漏掉一格或晚叫一次不可以讓它跳走
+    const d = at - this.tickAt;
+    this.refresh += (Math.min(Math.max(d, 0.7 * this.refresh), 1.4 * this.refresh) - this.refresh) * 0.05;
+    this.tickAt = at;
+    // §REVIEW-1224 P10 漏掉的 2：螢幕比影像慢，佇列會一直是滿的，等於多等三張。反正畫不完，只留最新的
+    while (this.refresh > 1100 / this.rate && this.ready.length > this.depth + 1) this.#skip();
     if (performance.now() - this.shownAt > IDLE_MS) {
       for (const e of this.ready.splice(0, Math.max(0, this.ready.length - 1))) if (!e.mid) e.f.close();
       this.#draw();
       this.filling = this.depth > 0;
       return;
     }
-    // 螢幕更新得比影像快：還沒到下一張的時間就先不動，兩張才不會靠在一起
-    if (performance.now() - this.drewAt < 750 / this.rate) {
+    // 螢幕更新得比影像快：還沒到下一張的時間就先不動。一直落後時照補幀的間隔趕上來
+    const next = this.ready[0];
+    const whole = this.blender && next && !next.mid && !this.wasMid && this.behind < CATCH_UP_DRAWS;
+    const gap = 1000 / (whole ? this.config?.fps || 60 : this.rate);
+    // 有多出來的在等時可以早一點畫，把晚到造成的延遲收回來
+    if (at < this.due + gap - Math.min(0.5 * this.refresh, 0.5 * gap) && !(this.behind && at >= this.drewAt + 0.75 * gap)) {
       this.#schedule();
       return;
     }
@@ -495,7 +514,7 @@ export class VideoPipe {
     const none = this.filling || !this.ready.length;
     // 螢幕更新率不是影像的整數倍時本來就有空的格；離上一張超過一張半才是真的晚到，一次只算一回。
     // 有補幀時，沒有中間那張可以補（畫面沒動）的話，下一張本來就要等一整張的時間
-    const empty = none && !this.late && performance.now() - this.drewAt > 1.5 * this.step;
+    const empty = none && !this.late && at - this.drewAt > 1.5 * this.step;
     if (none) {
       if (empty) {
         this.late = true;
@@ -505,7 +524,10 @@ export class VideoPipe {
       this.behind = 0;
     } else {
       this.late = false;
-      this.drewAt = performance.now();
+      this.drewAt = at;
+      // 在這裡多等的（扣掉故意多留的那一張）每張收回一成，晚到造成的延遲幾張之內就還回去
+      const extra = at - next.from - this.depth * (1000 / (this.config?.fps || 60));
+      this.due = at - this.due < gap + 0.6 * this.refresh ? this.due + gap - Math.min(0.1 * gap, Math.max(0, extra)) : at;
       const { mid } = this.ready[0];
       this.step = 1000 / (mid || this.wasMid ? this.rate : this.config?.fps || 60);
       this.wasMid = mid;
@@ -514,6 +536,7 @@ export class VideoPipe {
       // 補幀時丟補出來的那張就好：丟真的那張，下一張也會補不出來
       if (this.behind >= CATCH_UP_DRAWS && (!this.blender || this.ready[0]?.mid)) {
         this.behind = 0;
+        if (this.blender) this.wasMid = true; // 丟掉的那張已經佔掉中間那一格
         this.#skip();
       }
     }

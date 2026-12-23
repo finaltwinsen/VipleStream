@@ -167,7 +167,7 @@ setInterval(() => {
   if (now - past.at >= REPORT_MS) {
     const secs = (now - past.at) / 1000;
     if (link?.open && video.config && !hidden) {
-      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} depth=${video.depth} via=${video.source}`
+      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} depth=${video.depth} hz=${Math.round(1000 / video.refresh)} via=${video.source}`
         + ` rtt=${Math.round((video.source === 'rtc' && rtc?.rtt) || link.rtt)} decode=${(video.source === 'ws' ? video.decodeMs : rtc?.decodeMs || 0).toFixed(1)}`
         + ` audio=${Math.round(audio.info.level)} underruns=${audio.info.underruns}`);
     }

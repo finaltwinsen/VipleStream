@@ -1,4 +1,4 @@
-// 前端不靠畫面就能測的規則：輸入的開關、手把、解碼失敗怎麼退、補幀停用、文字分段、換路時的順序、ADPCM。瀏覽器的東西全部用假的：
+// 前端不靠畫面就能測的規則：畫面的節拍、輸入的開關、手把、解碼失敗怎麼退、補幀停用、文字分段、換路時的順序、ADPCM。瀏覽器的東西全部用假的：
 //   node test_browser_logic.mjs [test_audio_convert 產生檔案的資料夾]
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -121,6 +121,126 @@ await test('輸入改走直連時，要等前面走 WebSocket 的都處理完', 
   assert.deepEqual(sent.filter((x) => x[1] !== 'ping').slice(-2).map((x) => x.join()), ['ws,a', 'dc,5']);
 });
 
+// ── 畫面的節拍（§REVIEW-1224 P10-1、P10-5） ──
+const { VideoPipe } = await load('video.js');
+
+/**
+ * 正式的 VideoPipe＋假的螢幕與假的時鐘：照 times（主機畫這張的時間，毫秒）送畫面進去，記下每次螢幕更新畫了哪一張。
+ * @param {{fps: number, hz?: number, times?: number[], secs?: number, blend?: boolean, field?: (k: number) => boolean,
+ *          depth?: number, late?: (k: number, t: number) => number}} o field：這張有沒有向量（可以補）；late：這張晚到多久
+ */
+async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () => true, depth = 0, late = () => 0 }) {
+  times ??= Array.from({ length: secs * fps }, (_, i) => (i * 1000) / fps);
+  const start = now;
+  let calls = [];
+  let hit = null;
+  let give = null;
+  const queue = [];
+  const old = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = (f) => calls.push(f);
+  const v = new VideoPipe(new Proxy({}, { get: () => () => {} }));
+  v.attach({ addEventListener() {}, getContext: () => ({ drawImage: (f) => (hit = { k: f.k, mid: false }) }) }, false);
+  if (blend) {
+    let cur = null;
+    v.trials = null; // 不量顯示卡的速度
+    v.blender = { w: 1, h: 1, push: (f) => (cur = f), between: () => (hit = { k: cur.k, mid: true }), current: () => (hit = { k: cur.k, mid: false }), dispose() {} };
+  }
+  v.configure({ via: 'rtc', fps, codec: 'avc1', w: 1920, h: 1080 });
+  v.depth = depth;
+  v.readable({ getReader: () => ({ read: () => (queue.length ? Promise.resolve({ value: queue.shift() }) : new Promise((r) => (give = r))), cancel: async () => {} }) });
+  const settled = async () => {
+    for (let i = 0; i < 6; i++) await null;
+  };
+  await settled();
+  let before = 0;
+  const arrive = times.map((t, k) => (before = Math.max(before, t + 5 + late(k, t))));
+  const shown = [];
+  let ticks = 0;
+  let deep = 0;
+  let next = 3.1;
+  for (let k = 0; k < times.length || next < times.at(-1) + 600; ) {
+    if (k < times.length && arrive[k] <= next) {
+      now = start + arrive[k];
+      const rtpTimestamp = (4294000000 + Math.round(times[k] * 90)) % 2 ** 32; // 十秒左右會繞回 0
+      if (blend) v.motions.set(rtpTimestamp, { n: k, w: 1, h: 1, cell: 32, sw: 1920, sh: 1080, field: field(k) ? [] : null });
+      const value = { k, displayWidth: 1920, displayHeight: 1080, metadata: () => ({ rtpTimestamp }), close() {} };
+      if (give) give({ value });
+      else queue.push(value);
+      give = null;
+      await settled();
+      k++;
+    } else {
+      now = start + next;
+      const due = calls;
+      calls = [];
+      hit = null;
+      if (due.length) ticks++;
+      for (const f of due) f(now);
+      if (hit) shown.push({ at: next, of: times[hit.k] - (hit.mid ? 500 / fps : 0) });
+      if (v.depth) deep++;
+      next += 1000 / hz;
+    }
+  }
+  v.dispose();
+  globalThis.requestAnimationFrame = old;
+  const waits = shown.map((s) => s.at - s.of).sort((a, b) => a - b);
+  const steps = shown.slice(1).map((s, i) => s.at - shown[i].at - (s.of - shown[i].of));
+  return {
+    fps: (shown.length - 1) / ((shown.at(-1).at - shown[0].at) / 1000),
+    wait: waits.reduce((a, b) => a + b, 0) / waits.length, // 主機畫好到上螢幕
+    longest: waits.at(-1),
+    uneven: steps.filter((d) => Math.abs(d) > 6).length / steps.length, // 上螢幕的間隔跟內容的間隔差多少
+    dropped: v.count.dropped, empty: v.count.empty, ticks: ticks / (times.at(-1) / 1000), deep: deep / (next / (1000 / hz)), hz: 1000 / v.refresh,
+  };
+}
+/** 每次都一樣的亂數，0～1 */
+const dice = () => {
+  let x = 7;
+  return () => (x = (x * 48271) % 2147483647) / 2147483647;
+};
+
+await test('螢幕不是影像的整數倍也不少畫、不丟張', async () => {
+  const measured = [];
+  for (const [hz, fps] of [[60, 30], [60, 60], [90, 60], [120, 60], [144, 60], [165, 60], [120, 90], [144, 90], [165, 120], [240, 90]]) {
+    const r = await pace({ fps, hz });
+    const what = `${fps} fps on ${hz} Hz: ${JSON.stringify(r)}`;
+    assert.ok(Math.abs(r.fps - fps) < 0.5, what);
+    assert.ok(r.dropped <= 1, what);
+    assert.ok(r.wait < 5 + 1.6 * (1000 / hz), what);
+    measured.push([r.hz, hz, what]);
+  }
+  for (const [got, hz, what] of measured) assert.ok(Math.abs(got - hz) < 1, what);
+});
+
+await test('補幀開著、沒有中間那張可以補時，每張一樣長', async () => {
+  for (const depth of [0, 1]) {
+    const r = await pace({ fps: 30, blend: true, field: () => false, depth });
+    assert.ok(r.uneven < 0.01, `depth ${depth}: ${JSON.stringify(r)}`);
+    assert.ok(r.wait < 40, `depth ${depth}: ${JSON.stringify(r)}`);
+  }
+  const all = await pace({ fps: 30, blend: true });
+  assert.ok(Math.abs(all.fps - 60) < 0.5 && all.uneven < 0.01 && all.dropped === 0, JSON.stringify(all));
+});
+
+await test('線路抖過之後，延遲與間隔都會回到原來的樣子', async () => {
+  const roll = dice();
+  const late = (k, t) => (t < 10000 && roll() < 0.25 ? roll() * 80 : 0);
+  const clean = await pace({ fps: 30, blend: true, field: () => false });
+  const times = Array.from({ length: 30 * 90 }, (_, i) => (i * 1000) / 30);
+  const r = await pace({ fps: 30, blend: true, field: () => false, times, late });
+  assert.ok(r.uneven < 0.06, JSON.stringify(r)); // 抖的那 10 秒佔九分之一
+  assert.ok(r.wait < clean.wait + 8, `${JSON.stringify(r)} / ${JSON.stringify(clean)}`);
+});
+
+await test('螢幕比影像慢：只留最新的，不多等', async () => {
+  for (const [hz, fps] of [[30, 60], [60, 90], [60, 120], [50, 60]]) {
+    const r = await pace({ fps, hz });
+    const what = `${fps} fps on ${hz} Hz: ${JSON.stringify(r)}`;
+    assert.ok(Math.abs(r.fps - hz) < 0.5, what);
+    assert.ok(r.wait < 5 + 1000 / hz, what);
+  }
+});
+
 // 以下都是這次加的模組，舊版沒有
 if (process.env.BROWSER_DIR) process.exit(0);
 
@@ -131,7 +251,6 @@ const { decodeAdpcm } = await load('adpcm.js');
 const { AudioPipe } = await load('audio-pipe.js');
 const { PAD, packReleaseAll } = await load('protocol.js');
 const { allowBlend, blendBlocked, blockBlend } = await load('settings.js');
-const { VideoPipe } = await load('video.js');
 const RELEASE = kinds([packReleaseAll()])[0];
 
 // ── 輸入的開關（M1） ──
