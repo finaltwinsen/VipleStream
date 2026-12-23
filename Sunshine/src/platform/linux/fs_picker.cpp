@@ -73,7 +73,9 @@ namespace fs_picker {
       child_proc = bp::child(zenity.string(),
                              bp::args(args),
                              bp::std_out > out_stream,
-                             bp::std_err > bp::null);
+                             bp::std_err > bp::null,
+                             // §REVIEW-1223 R9-L5：不把 server 的監聽 socket 留給對話框與它帶起的常駐子行程
+                             bp::limit_handles);
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "[VIPLE-XFER] Linux fs_picker: spawning zenity failed: " << e.what();
       return std::nullopt;

@@ -300,6 +300,10 @@ namespace platf::display_wake {
       posix_spawn_file_actions_addopen(&fa, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
       posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
       posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
+      // §REVIEW-1223 R9-L5：server 的監聽 socket 沒有 O_CLOEXEC，不留給子行程（逾時時它可能活得比 server 久）
+      posix_spawn_file_actions_addclosefrom_np(&fa, 3);
+#endif
       char a0[] = "kscreen-doctor";
       char a1[] = "--dpms";
       char a2[] = "on";
