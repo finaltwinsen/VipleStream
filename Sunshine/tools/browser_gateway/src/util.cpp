@@ -247,7 +247,7 @@ namespace gw {
   }
 
   std::string clean_note(std::string_view s) {
-    std::string out {s.substr(0, 240)};
+    std::string out {s.substr(0, 400)};
     for (auto &c : out) {
       const bool keep = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || std::string_view {" .,:=+-()@_"}.find(c) != std::string_view::npos;
       if (!keep) {

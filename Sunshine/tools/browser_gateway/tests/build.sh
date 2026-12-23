@@ -98,10 +98,11 @@ failed=0
 for t in "${TESTS[@]}"; do
   "$OUTDIR/$t" "$OUTDIR" || failed=1
 done
-# 前端的規則（鎖住滑鼠、WebRTC 的畫面交給 worker、從背景回來、輸入的開關、解碼失敗、補幀停用、文字分段、聲音格式）。有 node 才跑
+# 前端的規則（鎖住滑鼠、WebRTC 的畫面交給 worker、從背景回來、輸入的開關、解碼失敗、補幀停用、文字分段、聲音格式與緩衝）。有 node 才跑
 if command -v node > /dev/null; then
   node "$HERE/test_pointer_policy.mjs" || failed=1
   node "$HERE/test_rtc_worker.mjs" || failed=1
   node "$HERE/test_browser_logic.mjs" "$OUTDIR" || failed=1
 fi
+  node "$HERE/test_audio_playout.mjs" || failed=1
 exit $failed

@@ -1,13 +1,15 @@
 // 聲音解碼（在 worker 裡跑）：Opus 或 ADPCM → PCM，直接交給 AudioWorklet，中間不經過主執行緒，
-// 主執行緒被版面或系統卡住時聲音才不會跟著斷。
+// 主執行緒被版面或系統卡住時聲音才不會跟著斷。這裡只認「是第幾包」，什麼時候放由 audio-worklet.js 決定。
 
 import { decodeAdpcm } from './adpcm.js';
 import { parseAudio } from './protocol.js';
 
-const FRAME = 480;
 const OPUS = { codec: 'opus', sampleRate: 48000, numberOfChannels: 2 };
 const MAX_BAD = 3; // 連續失敗這麼多次，中間一次都沒解出來：這個解碼器不能用
 const NO_SOUND = 500; // 要了 ADPCM 還一直來 Opus（約 5 秒）：閘道做不到
+const SEEN = 256; // 記住最近收過哪些；同一包可能從兩條路、又跟著後面的封包再來一次
+const WAITING = 100; // 缺口後面最多等這麼多包（1 秒），再多就是播放端沒在動
+const JUMP = 1000; // 重新連上：跟之前的分開，不要被當成掉了一大段
 
 export class AudioPipe {
   /**
@@ -25,11 +27,18 @@ export class AudioPipe {
     this.port = null;
     this.dec = null;
     this.enabled = false;
-    this.lastSeq = -1;
     this.errors = 0;
-    this.info = { level: 0, target: 0, underruns: 0, trimmed: 0 };
-    this.lost = 0;
-    this.pts = 0;
+    this.info = { level: 0, target: 0, underruns: 0, trimmed: 0, lost: 0 };
+    this.top = 65536; // 收到的最後一包，序號展開成不會繞回的
+    this.fresh = true; // 還沒有上一包可以比
+    this.seen = new Float64Array(SEEN).fill(-1);
+    this.first = 0; // 這一段從哪一包開始；更前面的是夾帶來的，不需要
+    this.next = 0; // 下一個要解的
+    this.wait = new Map(); // 到了、前面還有缺口的
+    this.hurry = false; // 播放端快沒東西放了：缺口不等了
+    this.fed = 0; // 送進解碼器幾包了
+    this.meta = new Map(); // 送進解碼器、還沒出來的：第幾個送進去的 → 它是哪一包
+    this.direct = false;
   }
 
   /** §REVIEW-1223 R4 M2：Safari 26 以前沒有 AudioDecoder，也有瀏覽器有它卻不收 Opus。以前是默默丟掉、整場無聲 */
@@ -49,7 +58,12 @@ export class AudioPipe {
   setPort(port) {
     this.port = port;
     port.onmessage = (e) => {
-      this.info = e.data;
+      if (!e.data.hurry) {
+        this.info = e.data;
+        return;
+      }
+      this.hurry = true;
+      this.#drain();
     };
   }
 
@@ -57,15 +71,19 @@ export class AudioPipe {
   setEnabled(on) {
     if (this.enabled === on) return;
     this.enabled = on;
-    this.lastSeq = -1;
-    this.port?.postMessage({ flush: true });
+    this.relink();
   }
 
   relink() {
-    this.lastSeq = -1;
+    this.fresh = true;
+    this.hurry = false;
+    this.wait.clear();
+    this.meta.clear();
+    this.port?.postMessage({ reset: true });
   }
 
-  packet(buf) {
+  /** @param {boolean} [direct] 從 WebRTC 來的 */
+  packet(buf, direct = false) {
     if (!this.enabled || !this.port) return;
     const p = parseAudio(buf);
     if (!p) return;
@@ -73,35 +91,65 @@ export class AudioPipe {
       if (++this.unusable === NO_SOUND) this.onSilent(); // 剛換過來時會有幾包舊的，不算
       return;
     }
-    if (this.lastSeq >= 0) {
-      const step = (p.seq - this.lastSeq) & 0xffff;
-      // 不保序的通道會有晚到的封包，時間已經過了就不要插回去
-      if (step === 0 || step > 0x8000) return;
-      if (step > 1) {
-        this.lost += step - 1;
-        // 補上等長的空檔，水位才不會因為掉包越來越低；掉太多就當成重新開始
-        if (step <= 6) this.#gap(step - 1);
-      }
+    if (this.fresh) {
+      this.fresh = false;
+      this.top += JUMP;
+      this.top += (p.seq - this.top) & 0xffff;
+      this.first = this.next = this.top--;
     }
-    this.lastSeq = p.seq;
-    if (p.type === 4) {
-      const a = decodeAdpcm(p.data);
-      if (a) this.port.postMessage(a, [a.l.buffer, a.r.buffer]);
+    const n = this.top + (((p.seq - this.top) << 16) >> 16);
+    if (n > this.top && direct !== this.direct) {
+      this.direct = direct;
+      this.port.postMessage({ path: true });
+    }
+    for (const o of p.old) this.#frame(n - o.back, p.type, o.data, p.clock - o.ago);
+    this.#frame(n, p.type, p.data, p.clock);
+    this.#drain();
+  }
+
+  #frame(n, type, data, t) {
+    if (n < this.first || n <= this.top - SEEN || this.seen[n % SEEN] === n) return;
+    this.seen[n % SEEN] = n;
+    this.top = Math.max(this.top, n);
+    if (n >= this.next) this.wait.set(n, { type, data, t, at: performance.now() });
+    else this.port.postMessage({ n, t }); // 已經放棄的才來：不解了，但播放端要知道它晚了多少，下次才留得夠
+  }
+
+  /**
+   * 照順序解。Opus 前後包互相參考，補回來的那一包照到達的順序解的話，它跟後面幾包都會壞：實測掉 10%、一次掉 3 包時
+   * 有 15% 的聲音壞掉，照順序只有 0.5%。所以缺口後面的先等著，播放端快放到那裡了才跳過去
+   */
+  #drain() {
+    for (;;) {
+      if (!this.wait.has(this.next)) {
+        if (!this.wait.size || !(this.hurry || this.wait.size > WAITING)) return;
+        this.next = Math.min(...this.wait.keys());
+      }
+      const f = this.wait.get(this.next);
+      this.wait.delete(this.next);
+      this.hurry = false; // 只跳這一個缺口；還是不夠的話播放端會再說一次
+      this.#decode(this.next++, f);
+    }
+  }
+
+  #decode(n, { type, data, t, at }) {
+    const held = performance.now() - at;
+    if (type === 4) {
+      const a = decodeAdpcm(data);
+      if (a) this.port.postMessage({ n, t, held, ...a }, [a.l.buffer, a.r.buffer]);
       return;
     }
     const d = this.#decoder();
     if (!d) return;
-    // 解碼器給的時間戳記沒有用到，用自己的計數避開 ptsMs 繞回
-    this.pts += 10000;
+    // 時間戳給「第幾個送進去的」，不給它在時間軸上的位置：Chrome 解出來的時間是自己從頭累計的，中間缺一包之後就全部對不上
+    const k = this.fed++;
+    this.meta.set(k, { n, t, held });
+    if (this.meta.size > SEEN) this.meta.delete(this.meta.keys().next().value); // 解壞掉的不會出來
     try {
-      d.decode(new EncodedAudioChunk({ type: 'key', timestamp: this.pts, data: p.data }));
+      d.decode(new EncodedAudioChunk({ type: 'key', timestamp: k * 10000, data }));
     } catch {
       this.#failed();
     }
-  }
-
-  #gap(n) {
-    this.port.postMessage({ gap: n * FRAME });
   }
 
   #decoder() {
@@ -114,8 +162,12 @@ export class AudioPipe {
         const r = new Float32Array(n);
         a.copyTo(l, { planeIndex: 0, format: 'f32-planar' });
         a.copyTo(r, { planeIndex: a.numberOfChannels > 1 ? 1 : 0, format: 'f32-planar' });
+        const k = Math.round(a.timestamp / 10000);
         a.close();
-        if (d === this.dec && this.enabled) this.port.postMessage({ l, r }, [l.buffer, r.buffer]);
+        const meta = this.meta.get(k);
+        if (d !== this.dec || !meta) return; // 解碼器換過，或中間重新連上了
+        this.meta.delete(k);
+        this.port.postMessage({ ...meta, l, r }, [l.buffer, r.buffer]);
       },
       error: () => {
         if (d === this.dec) this.#failed();
@@ -134,6 +186,7 @@ export class AudioPipe {
   #failed() {
     const d = this.dec;
     this.dec = null;
+    this.meta.clear();
     if (d && d.state !== 'closed') d.close();
     if (++this.errors <= 5) this.onEvent(`audio-decoder-error count=${this.errors}`);
     if (++this.bad >= MAX_BAD) this.#goPlain();

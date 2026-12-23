@@ -166,15 +166,15 @@ setInterval(() => {
     source: video.source,
     rtt: link ? link.rtt : 0,
     audio: audio.info,
-    audioLost: audio.lost,
+    audioLost: audio.info.lost,
   });
   if (now - past.at >= REPORT_MS) {
     const secs = (now - past.at) / 1000;
     if (link?.open && video.config && !hidden) {
-      // 閘道只留前 240 個字
+      // 閘道只留前 400 個字（util.cpp 的 clean_note）
       note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps decoded=${((c.decoded - past.decoded + unread.count) / secs).toFixed(1)} missed=${unread.count}${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} target=${Math.round(video.play.target)} late=${Math.round(video.play.late)} hz=${Math.round(1000 / video.refresh)} via=${video.source}`
         + ` loss=${net.lost > 0 ? Math.round((net.lost * 1000) / (net.got + net.lost)) : 0} jb=${net.emitted ? Math.round(net.waited / net.emitted) : 0} rtt=${Math.round((video.source === 'rtc' && rtc?.rtt) || link.rtt)} decode=${(video.source === 'ws' ? video.decodeMs : rtc?.decodeMs || 0).toFixed(1)} size=${Math.floor(video.size / 65536)}x${video.size % 65536}`
-        + ` audio=${Math.round(audio.info.level)} underruns=${audio.info.underruns}`);
+        + ` audio=${Math.round(audio.info.level)} atarget=${Math.round(audio.info.target)} underruns=${audio.info.underruns} alost=${audio.info.lost}`);
     }
     unread.count = 0;
     net = { got: 0, lost: 0, waited: 0, emitted: 0 };
@@ -226,7 +226,7 @@ self.onmessage = (ev) => {
     case 'audio':
       // WebRTC 的這條通道也帶補幀用的向量
       if (new Uint8Array(d.b, 0, 1)[0] === 3) video.motion(d.b);
-      else audio.packet(d.b);
+      else audio.packet(d.b, true);
       break;
     case 'audioOn':
       audio.setEnabled(d.on);
