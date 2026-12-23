@@ -66,6 +66,7 @@ class Remote {
       return;
     }
     this.ended = true;
+    this.unlockScreen(); // §REVIEW-1223 R4 L6：已經結束，不可以讓手機的螢幕一直亮著
     this.dot.textContent = ''; // 不會自己重試，不可以還寫「連線中」
     this.body.replaceChildren(h('div.center', null, h('p.lead', null, m.code === 'error' && m.msg !== 'no_session' ? errText(m.msg) || t('endError') : t('rNone')),
       h('button.btn.primary.big', { type: 'button', onclick: () => this.openTab(this.tab) }, t('retry')),
@@ -94,11 +95,19 @@ class Remote {
   }
 
   async lockScreen() {
+    if (this.ended || !navigator.wakeLock || (this.wake && !this.wake.released)) return;
     try {
-      this.wake = await navigator.wakeLock?.request('screen');
+      const w = await navigator.wakeLock.request('screen');
+      if (this.ended) w.release();
+      else this.wake = w;
     } catch {
       // 沒有就算了
     }
+  }
+
+  unlockScreen() {
+    this.wake?.release().catch(() => {});
+    this.wake = null;
   }
 
   build() {
@@ -119,6 +128,7 @@ class Remote {
     this.showTab(id);
     if (!this.ended) return;
     this.ended = false;
+    this.lockScreen();
     this.setOnline(false);
     this.link.start();
   }

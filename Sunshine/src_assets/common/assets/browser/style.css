@@ -16,7 +16,7 @@
   --tap: 64px;
   --font: "Inter", "Segoe UI", Roboto, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei UI", "Microsoft JhengHei", system-ui, sans-serif;
   color-scheme: dark;
-  /* §REVIEW-1223 R4-M6：頁面鋪到瀏海與圓角底下（viewport-fit=cover），所以能按的、要讀的都要自己讓開。畫面本身不讓 */
+  /* §REVIEW-1223 R4 M6：頁面鋪到瀏海與圓角底下（viewport-fit=cover），所以能按的、要讀的都要自己讓開。畫面本身不讓 */
   --st: env(safe-area-inset-top, 0px);
   --sr: env(safe-area-inset-right, 0px);
   --sb: env(safe-area-inset-bottom, 0px);
@@ -334,7 +334,7 @@ input[type="range"]::-moz-range-thumb { width: 40px; height: 40px; border-radius
   .remote .letters .keys > .key { min-width: 0; }
 }
 
-/* §REVIEW-1223 R4-M3：一列放不下就換行，手機才按得到右邊那幾顆 */
+/* §REVIEW-1223 R4 M3：一列放不下就換行，手機才按得到右邊那幾顆 */
 @media (max-width: 1080px) {
   .stream .keys { flex-wrap: wrap; gap: 6px; }
   .stream .keybar { gap: 6px; }

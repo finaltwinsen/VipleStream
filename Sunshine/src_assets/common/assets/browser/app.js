@@ -144,13 +144,14 @@ function errorView() {
     h('button.btn.primary.big', { type: 'button', onclick: () => boot() }, t('retry')), langSwitch()));
 }
 
-/** 斷網時離開串流：不等網路就能顯示，網路回來自己回到清單 */
-function offlineView() {
-  view = offlineView;
+/** 斷網時離開串流：不等網路就能顯示，網路回來自己回到清單。note＝還要讓使用者知道的事 */
+function offlineView(note) {
+  view = () => offlineView(note);
   document.title = t('appTitle');
   let trying = false;
   const go = h('button.btn.primary.big', { type: 'button', onclick: () => check(true) }, t('retry'));
-  const page = h('main.center', null, brand(), h('p.lead', null, t('netError')), go, langSwitch());
+  const page = h('main.center', null, brand(), h('p.lead', null, t('netError')),
+    note ? h('p.muted', null, t(note)) : null, go, langSwitch());
   const check = async (asked) => {
     if (trying || !page.isConnected) return;
     trying = true;
@@ -250,7 +251,15 @@ async function askLogout() {
     actions: [{ label: t('cancel'), value: null }, { label: t('logout'), value: true, kind: 'danger' }],
   });
   if (!r) return;
-  await api.logout().catch(() => {});
+  try {
+    await api.logout();
+  } catch (e) {
+    // §REVIEW-1223 R4 L4：主機沒收到就還是配對著，不可以裝作已經取消。401＝本來就已經不算配對了
+    if (e.status !== 401) {
+      toast(t('netError'));
+      return;
+    }
+  }
   pairView();
 }
 
@@ -591,7 +600,8 @@ class StreamView {
     }
     const offline = (this.quiet || this.session.linkState !== 'open') && this.hadPicture;
     this.teardown(quit, fromHistory);
-    if (offline) offlineView();
+    // §REVIEW-1223 R4 L7：要結束程式的那一則這時送不到主機，要讓使用者知道它可能還開著
+    if (offline) offlineView(quit ? 'quitMissed' : '');
     else appsView();
   }
 

@@ -32,7 +32,7 @@ export class AudioPipe {
     this.pts = 0;
   }
 
-  /** §REVIEW-1223 R4-M2：Safari 26 以前沒有 AudioDecoder，也有瀏覽器有它卻不收 Opus。以前是默默丟掉、整場無聲 */
+  /** §REVIEW-1223 R4 M2：Safari 26 以前沒有 AudioDecoder，也有瀏覽器有它卻不收 Opus。以前是默默丟掉、整場無聲 */
   async probe() {
     if (this.plain) return;
     const ok = await AudioDecoder.isConfigSupported(OPUS).then((r) => r.supported, () => false);
