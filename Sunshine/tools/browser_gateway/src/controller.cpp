@@ -551,8 +551,9 @@ namespace gw {
 
   void controller_t::attach_viewer() {
     const auto now = now_ms();
-    // 重新連上時網路狀況可能不同，碼率從頭探
-    rate.start(want.entry_kbps, want.adaptive, now);
+    // 碼率從頭探。§REVIEW-1223 R2 M3：要帶上次的線路能力，begin_session() 算好的那個在這裡會被蓋掉；
+    // 網路換過也不要緊，比平常的起點高的部分是確認沒有排隊才走過去
+    rate.start(want.entry_kbps, want.adaptive, now, want.from_kbps);
     running.entry_kbps = want.entry_kbps;
     direct_kbps = want.req.limit_kbps;
     apply_rate();

@@ -7,24 +7,35 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <vector>
 
 namespace gw {
-  /// 最近 30 秒的最小值。每秒一格，不必存每一筆。
-  class windowed_min_t {
+  /**
+   * @brief 這條路沒有塞的時候要多久：最近 30 秒裡最好的一秒。
+   *
+   * 平常「一秒」用那一秒的最小值代表。行動網路的延遲本來就會跳，30 秒裡運氣最好的那一筆比平常低很多，拿它當基準的話，
+   * 每一筆都像在排隊；所以抖動大時（tolerance＞0）改用那一秒裡偏低的那一筆（三分之一處），最多比最小值高 tolerance。
+   */
+  class delay_base_t {
   public:
-    explicit windowed_min_t(uint64_t window_ms = 30000);
+    static constexpr uint64_t window_ms = 30000;
+    static constexpr size_t bucket_samples = 4;  ///< 一格至少這麼多筆：WebRTC 畫面靜止時一秒只有一份報告
+    static constexpr size_t learned = 4;  ///< 滿幾格之後才不看最小值
+
     void add(uint64_t now, int64_t value);
-    std::optional<int64_t> get(uint64_t now);
+    std::optional<int64_t> get(uint64_t now, int64_t tolerance = 0);
     void reset();
 
   private:
     struct bucket_t {
       uint64_t start;
-      int64_t value;
+      int64_t lowest;
+      int64_t typical;
     };
 
-    uint64_t window;
     std::deque<bucket_t> buckets;
+    std::vector<int64_t> open;  ///< 正在收的這一格，由小到大
+    uint64_t open_at {};
   };
 
   /**
@@ -184,7 +195,9 @@ namespace gw {
     static constexpr uint64_t raise_every_ms = 2500;
     static constexpr uint64_t ceiling_memory_ms = 60000;  ///< 上次塞住的碼率記多久
     static constexpr uint64_t ceiling_memory_max_ms = 480000;
+    static constexpr uint64_t raise_blame_ms = 20000;  ///< 往上調之後過了這麼久才掉封包：不是調太高造成的
     static constexpr uint64_t retry_ms = 1000;  ///< host 沒有照做時多久再要求一次
+    static constexpr uint64_t retry_max_ms = 30000;  ///< §REVIEW-1223 R2 L2：連續失敗時每次加倍，最長這麼久
     /// 塞住要持續這麼久、至少兩個樣本才降：TCP 掉一個封包、基地台換手都會停個幾百毫秒，那不是頻寬不夠
     static constexpr uint64_t confirm_ms = 400;
     /// 一直消不掉的排隊：最近一秒連最好的那個樣本都超過這裡，就是送得比線路快一點點。這時候先小退一步；
@@ -192,6 +205,20 @@ namespace gw {
     static constexpr int64_t standing_limit_ms = 45;
     static constexpr int64_t standing_hold_ms = 25;  ///< 超過這裡就先不往上調
     static constexpr uint64_t standing_window_ms = 1000;
+    /**
+     * §REVIEW-1223 R2 M1：分辨「路徑本身變長」（換基地台、換路由）與排隊：排隊的資料在降碼之後一定會變少，路徑變長不會。
+     * 降碼的前後延遲都停在同一個高度、也沒有掉封包，就把它當成新的基準。抖動大的線路要看久一點。
+     */
+    static constexpr uint64_t moved_ms = 1600;
+    static constexpr uint64_t moved_effect_ms = 700;  ///< 降碼之後這麼久才看得出效果
+    static constexpr int64_t moved_tolerance_ms = 25;
+    static constexpr uint64_t moved_slow_ms = 8000;  ///< 只比平常高一點、沒有因此降碼：也可能是剛好打平的線路，看久一點
+    static constexpr int64_t moved_slow_tolerance_ms = 20;
+    static constexpr size_t moved_samples = 6;
+    static constexpr double calm_wobble_ms = 8;  ///< 抖動在這以下照原本的門檻
+    static constexpr uint64_t moved_again_ms = 20000;  ///< 這段時間內又判斷一次就只換基準，不把碼率一次加回去
+    static constexpr double probe_step = 1.3;  ///< §REVIEW-1223 R2 M3：記得上次的線路能力時，開場往那裡走的步伐
+    static constexpr uint64_t probe_every_ms = 1000;
 
     /// limit_kbps＝使用者要的上限；adaptive 為 false 時固定在上限
     /// from_kbps＝上次這條線路撐得住的碼率，0＝不知道
@@ -201,7 +228,7 @@ namespace gw {
     void on_transport_change(uint64_t now);
     /// 換了路徑，上限不同：直連撐得住的比經過入口多。只改上限，目前的碼率照規則慢慢爬
     void set_limit(int limit_kbps);
-    /// host 回報實際套用的碼率與它允許的上限
+    /// host 回報實際套用的碼率與它允許的上限；applied_kbps 是負數＝這次的要求沒有成功
     void on_host_rate(int applied_kbps, int max_kbps);
 
     int current_kbps() const {
@@ -224,12 +251,14 @@ namespace gw {
     bool adaptive {true};
     double requested {0};
     uint64_t requested_at {0};
+    uint64_t retry_wait {retry_ms};
     int64_t queue_delay {0};
     std::optional<uint64_t> over_since;  ///< 從什麼時候起每個樣本都是塞住
     uint64_t trend_at {0};
     int64_t trend_queue {0};
     bool shrinking {false};  ///< 正在消化：停頓之後補送、或已經降過碼，再降只會白白變糊
     uint64_t last_down {0};
+    uint64_t last_raise {0};
     uint64_t good_since {0};
     uint64_t raise_wait {recover_wait_ms};
     int raises {0};  ///< 連續往上調了幾次；越多次步伐越大
@@ -241,9 +270,36 @@ namespace gw {
     };
     std::deque<sample_t> recent;  ///< 最近一秒的排隊延遲
     int64_t standing(uint64_t now) const;
+    bool standing_known(uint64_t now) const;
     void back_off(uint64_t now, double factor);
     bool ever_down {false};
-    windowed_min_t base;
+    delay_base_t base;
+
+    /// 每一筆樣本，用來看延遲是不是停在同一個高度
+    struct level_t {
+      uint64_t now;
+      int64_t delay;
+    };
+    std::deque<level_t> levels;
+    double wobble {0};  ///< 延遲平常跳動的幅度（約等於標準差），跟長期的變化無關
+    uint64_t lossy_at {0};  ///< 上一次掉很多包
+    /// 這一波降碼之前的樣子：最後發現只是路徑變長時還原回去
+    struct before_t {
+      double current;
+      double ceiling;
+      uint64_t ceiling_ms;
+      uint64_t last_down;
+      bool ever_down;
+    };
+    std::optional<before_t> before;
+    int64_t worst_delay {0};  ///< 這一波裡最久的延遲
+    std::optional<uint64_t> moved_at;
+    double probe_to {0};  ///< 開場要走回去的碼率；0＝沒有，照一般的規則
+    void note_sample(const feedback_t &fb);
+    double noise() const;  ///< 抖動超過平常畫面大小不一造成的部分
+    int64_t slack() const;  ///< 抖動大時各個門檻放寬多少
+    std::optional<int64_t> new_level(uint64_t now) const;
+    bool accept_new_path(uint64_t now);
   };
 
   /**

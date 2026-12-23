@@ -358,9 +358,12 @@ namespace gw {
         const auto reply = host.set_bitrate(kbps);
         if (reply.status == 200) {
           events.bitrate(reply.kbps, reply.max_kbps);
-        } else if (!warned) {
-          warned = true;
-          log::print(log::warning, "[stream] the host did not accept the bitrate change (HTTP {})", reply.status);
+        } else {
+          events.bitrate(-1, 0);  // §REVIEW-1223 R2 L2：不回報的話，碼率那邊會以為已經照做，不再要求
+          if (!warned) {
+            warned = true;
+            log::print(log::warning, "[stream] the host did not accept the bitrate change (HTTP {})", reply.status);
+          }
         }
         lock.lock();
       }

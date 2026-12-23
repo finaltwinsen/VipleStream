@@ -3,6 +3,7 @@
 #include "rate_control.h"
 
 #include <algorithm>
+#include <tuple>
 
 using namespace gw;
 
@@ -44,11 +45,103 @@ int main() {
     r.start(12000, true, 0, 8000);
     CHECK(r.current_kbps() == 6800);
     r.start(12000, true, 0, 50000);
-    CHECK(r.current_kbps() == 12000);
+    CHECK(r.current_kbps() == 7200);  // 比平常的起點高：先從平常的起點開始，見下面
     r.start(12000, true, 0, 500);
     CHECK(r.current_kbps() == 800);
     r.start(12000, false, 0, 8000);
     CHECK(r.current_kbps() == 12000);
+  }
+  {  // 記得的線路能力比平常的起點高：沒有排隊的話幾秒內走到，途中一塞就不再往那裡衝
+    rate_controller_t r;
+    r.start(12000, true, 0, 12000);
+    uint64_t t = 0;
+    for (; t <= 5000 && r.current_kbps() < 10200; t += 250) {
+      const int before = r.current_kbps();
+      r.on_feedback({.now = t, .delay_ms = 20});
+      CHECK(r.current_kbps() <= before * 1.301);
+    }
+    CHECK(r.current_kbps() == 10200 && t >= 1500 && t <= 4000);
+    r.start(12000, true, 0, 12000);
+    r.on_feedback({.now = 0, .delay_ms = 20});
+    for (t = 250; t <= 1000; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20 + static_cast<int64_t>(t) / 2});
+    }
+    CHECK(r.current_kbps() == 5760);
+    for (; t <= 6000; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20});
+      CHECK(r.current_kbps() < 6100);
+    }
+    r.start(12000, true, 0, 12000);  // 沒有任何樣本＝不知道有沒有塞住，不可以往上走
+    for (t = 0; t <= 5000; t += 250) {
+      r.on_feedback({.now = t});
+    }
+    CHECK(r.current_kbps() <= 7560);
+  }
+  {  // 固定延遲變長、之後一直是平的：降一兩步後看得出不是排隊，換成新的基準並還原；有掉封包、或越來越長就不行
+    const auto moved = [](auto delay, int loss) {
+      rate_controller_t r;
+      r.start(10000, true, 0);
+      uint64_t t = 0;
+      for (; t < 5000; t += 250) {
+        r.on_feedback({.now = t, .delay_ms = 20});
+      }
+      const int before = r.current_kbps();
+      int lowest = before;
+      for (; t < 9000; t += 250) {
+        r.on_feedback({.now = t, .delay_ms = delay(t - 5000), .loss_permille = loss});
+        lowest = std::min(lowest, r.current_kbps());
+      }
+      return std::tuple {r.current_kbps() >= before, lowest < before, r.queue_delay_ms()};
+    };
+    CHECK((moved([](uint64_t) { return 140; }, 0) == std::tuple {true, true, int64_t {0}}));
+    CHECK(!std::get<0>(moved([](uint64_t) { return 140; }, 50)));
+    CHECK(!std::get<0>(moved([](uint64_t t) { return 100 + static_cast<int64_t>(t) / 20; }, 0)));
+  }
+  {  // 在下限反覆塞住不是線路的寬度：好了之後不可以卡在最低。換傳輸方式時，舊的那條路塞住的位置也不算
+    const auto climb = [](bool change) {
+      rate_controller_t r;
+      r.start(5000, true, 0);
+      r.on_feedback({.now = 0, .delay_ms = 20});
+      uint64_t t = 250;
+      for (; t < 60000; t += 250) {
+        r.on_feedback({.now = t, .loss_permille = change && t > 5000 ? 0 : 100});
+      }
+      CHECK(change || r.current_kbps() == 800);
+      if (change) {
+        r.on_transport_change(t);
+      }
+      const auto from = t;
+      for (; r.current_kbps() < 3000 && t < from + 400000; t += 250) {
+        r.on_feedback({.now = t, .delay_ms = 20});
+      }
+      return t - from;
+    };
+    CHECK(climb(false) < 45000);
+    CHECK(climb(true) < 45000);
+  }
+  {  // host 沒有照做：不能當成已經套用；一直失敗時越隔越久，成功一次就恢復
+    rate_controller_t r;
+    r.start(5000, true, 0);
+    uint64_t t = 0;
+    int asked = 0;
+    uint64_t last = 0, longest = 0;
+    for (; t < 200000; t += 100) {
+      if (r.take_update(t)) {
+        longest = std::max(longest, t - last);
+        last = t;
+        ++asked;
+        r.on_host_rate(-1, 0);
+      }
+    }
+    CHECK(asked >= 9 && asked < 14 && longest == rate_controller_t::retry_max_ms);
+    const auto end = t + 60000;
+    while (t < end && !r.take_update(t)) {
+      t += 100;
+    }
+    r.on_host_rate(3000, 0);
+    CHECK(!r.take_update(t + 60000));
+    r.on_host_rate(1000, 0);
+    CHECK(r.take_update(t + 1100) == 3000);
   }
   {  // 丟包剛好 3% 不降，超過才降；下限 800
     rate_controller_t r;

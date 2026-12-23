@@ -7,36 +7,45 @@
 #include <cmath>
 
 namespace gw {
-  windowed_min_t::windowed_min_t(uint64_t window_ms):
-      window {window_ms} {
+  void delay_base_t::add(uint64_t now, int64_t value) {
+    if (!open.empty() && now - open_at >= 1000 && open.size() >= bucket_samples) {
+      buckets.push_back({open_at, open.front(), open[open.size() / 3]});
+      open.clear();
+    }
+    if (open.empty()) {
+      open_at = now;
+    }
+    open.insert(std::upper_bound(open.begin(), open.end(), value), value);
   }
 
-  void windowed_min_t::add(uint64_t now, int64_t value) {
-    if (!buckets.empty() && now - buckets.back().start < 1000) {
-      buckets.back().value = std::min(buckets.back().value, value);
-    } else {
-      buckets.push_back({now, value});
-    }
-    while (!buckets.empty() && now - buckets.front().start > window) {
+  std::optional<int64_t> delay_base_t::get(uint64_t now, int64_t tolerance) {
+    while (!buckets.empty() && now - buckets.front().start > window_ms) {
       buckets.pop_front();
     }
+    if (!open.empty() && now - open_at > window_ms) {
+      open.clear();
+    }
+    std::optional<int64_t> best;
+    const auto take = [&](int64_t v) {
+      best = std::min(best.value_or(v), v);
+    };
+    const bool enough = buckets.size() >= learned;
+    const auto value = [&](int64_t lowest, int64_t typical) {
+      return enough ? std::min(typical, lowest + tolerance) : lowest;
+    };
+    for (const auto &b : buckets) {
+      take(value(b.lowest, b.typical));
+    }
+    // 還沒收滿的這一格樣本太少，抖動大時不能代表什麼
+    if (!open.empty() && (!enough || tolerance == 0 || open.size() >= bucket_samples - 1)) {
+      take(value(open.front(), open[open.size() / 3]));
+    }
+    return best;
   }
 
-  std::optional<int64_t> windowed_min_t::get(uint64_t now) {
-    while (!buckets.empty() && now - buckets.front().start > window) {
-      buckets.pop_front();
-    }
-    if (buckets.empty()) {
-      return std::nullopt;
-    }
-    return std::min_element(buckets.begin(), buckets.end(), [](const auto &a, const auto &b) {
-             return a.value < b.value;
-           })
-      ->value;
-  }
-
-  void windowed_min_t::reset() {
+  void delay_base_t::reset() {
     buckets.clear();
+    open.clear();
   }
 
   void send_clock_t::on_sent(uint32_t send_ms, uint64_t now, size_t bytes) {
@@ -184,17 +193,22 @@ namespace gw {
     host_limit = 0;
     lowest = std::min<double>(floor_kbps, limit);
     adaptive = adaptive_rate;
-    // 這次的線路不一定跟上次一樣，留一點餘地
-    const double first = from_kbps > 0 ? std::min(from_kbps * 0.85, limit) : limit * 0.6;
-    current = adaptive ? std::max(first, lowest) : limit;
+    // §REVIEW-1223 R2 M3：這次的線路不一定跟上次一樣，留一點餘地。記得的比平常的起點高時也不直接從那裡開始：可能已經換了一個網路，
+    // 一開場就塞爆。從平常的起點出發，確認沒有排隊就幾秒內走過去（probe_to）。
+    const double usual = limit * 0.6;
+    const double known = from_kbps > 0 ? std::min(from_kbps * 0.85, limit) : usual;
+    current = adaptive ? std::max(std::min(known, usual), lowest) : limit;
+    probe_to = adaptive && known > current ? known : 0;
     applied = 0;
     requested = 0;
+    retry_wait = retry_ms;
     queue_delay = 0;
     over_since.reset();
     shrinking = false;
     trend_at = now;
     trend_queue = 0;
     last_down = 0;
+    last_raise = 0;
     ever_down = false;
     good_since = now;
     raise_wait = recover_wait_ms;
@@ -203,11 +217,25 @@ namespace gw {
     ceiling_ms = ceiling_memory_ms;
     recent.clear();
     base.reset();
+    levels.clear();
+    wobble = 0;
+    lossy_at = 0;
+    before.reset();
+    moved_at.reset();
   }
 
   void rate_controller_t::on_transport_change(uint64_t now) {
     base.reset();
     recent.clear();
+    levels.clear();
+    wobble = 0;
+    before.reset();
+    moved_at.reset();
+    // §REVIEW-1223 R2 M4：上次塞住的位置是另一條路的寬度，跟著帶過來的話，在新的路上會白白停在那裡好幾分鐘
+    ceiling = 0;
+    ceiling_ms = ceiling_memory_ms;
+    ever_down = false;
+    raise_wait = recover_wait_ms;
     queue_delay = 0;
     good_since = now;
     over_since.reset();
@@ -237,19 +265,125 @@ namespace gw {
     }
     if (applied_kbps > 0) {
       applied = applied_kbps;
+      retry_wait = retry_ms;
+    } else if (applied_kbps < 0) {
+      // 沒有成功：不能當成已經套用，不然要等到下一次變動才會再送。一直不成功時越隔越久
+      applied = 0;
+      retry_wait = std::min(retry_wait * 2, retry_max_ms);
     }
   }
 
+  void rate_controller_t::note_sample(const feedback_t &fb) {
+    if (levels.size() >= 2) {
+      // 中間那一筆離前後兩筆的連線多遠：等速變長或變短（在排隊、在消化）不算抖動，樣本的間隔不一樣也沒關係。
+      // 封頂是因為一次的跳變也不是抖動
+      const auto &a = levels[levels.size() - 2];
+      const auto &b = levels.back();
+      const double part = static_cast<double>(b.now - a.now) / static_cast<double>(std::max<uint64_t>(fb.now - a.now, 1));
+      const double off = static_cast<double>(b.delay - a.delay) - static_cast<double>(*fb.delay_ms - a.delay) * part;
+      wobble += (std::min(std::abs(off), 100.0) - wobble) / 24;
+    }
+    levels.push_back({fb.now, *fb.delay_ms});
+    while (fb.now - levels.front().now > 2 * moved_slow_ms) {
+      levels.pop_front();
+    }
+    worst_delay = std::max(worst_delay, *fb.delay_ms);
+  }
+
+  double rate_controller_t::noise() const {
+    return std::max(wobble - calm_wobble_ms, 0.0);
+  }
+
+  int64_t rate_controller_t::slack() const {
+    return static_cast<int64_t>(std::min(1.5 * noise(), 90.0));
+  }
+
+  std::optional<int64_t> rate_controller_t::new_level(uint64_t now) const {
+    if (levels.empty() || (lossy_at && now - lossy_at < 2000)) {
+      return std::nullopt;
+    }
+    const auto floor = levels.back().delay - queue_delay;
+    const auto settled = [&](uint64_t span, int64_t above, int64_t tolerance) -> std::optional<int64_t> {
+      span += static_cast<uint64_t>(noise() * 120);
+      size_t first = levels.size() - 1;
+      while (first > 0 && (levels.size() - first < moved_samples || now - levels[first].now < span)) {
+        --first;
+      }
+      if (levels.size() - first < moved_samples || now - levels[first].now < span) {
+        return std::nullopt;
+      }
+      // 降碼要落在這一段裡面，而且已經過了一陣子：排隊的話，前面在變長或後面在變短，不可能兩邊都平
+      if (span < moved_slow_ms && !(ever_down && last_down >= levels[first].now && now - last_down >= moved_effect_ms)) {
+        return std::nullopt;
+      }
+      int64_t low = levels[first].delay;
+      int64_t high = low;
+      double sum = 0;
+      for (size_t i = first; i < levels.size(); ++i) {
+        low = std::min(low, levels[i].delay);
+        high = std::max(high, levels[i].delay);
+        sum += static_cast<double>(levels[i].delay);
+      }
+      const auto level = static_cast<int64_t>(sum / static_cast<double>(levels.size() - first));
+      if (level - floor <= above || high - low > tolerance + static_cast<int64_t>(3 * noise())) {
+        return std::nullopt;
+      }
+      return level;
+    };
+    if (const auto level = settled(moved_ms, standing_limit_ms + slack(), moved_tolerance_ms)) {
+      return level;
+    }
+    return settled(moved_slow_ms, standing_hold_ms + slack(), moved_slow_tolerance_ms);
+  }
+
+  bool rate_controller_t::accept_new_path(uint64_t now) {
+    const auto level = new_level(now);
+    if (!level) {
+      return false;
+    }
+    // 只是一路平平地變長：降碼是誤會，還原。中間還衝得更高的話，新的路是真的比較窄，留在降過的碼率慢慢爬
+    const bool only_longer = before && worst_delay <= *level + std::max<int64_t>(40, static_cast<int64_t>(4 * wobble));
+    if (only_longer && (!moved_at || now - *moved_at > moved_again_ms)) {
+      current = std::max(current, std::min(before->current, limit));
+      ceiling = before->ceiling;
+      ceiling_ms = before->ceiling_ms;
+      last_down = before->last_down;
+      ever_down = before->ever_down;
+    }
+    moved_at = now;
+    before.reset();
+    base.reset();
+    while (now - levels.front().now > moved_ms / 2) {
+      levels.pop_front();
+    }
+    for (const auto &l : levels) {
+      base.add(l.now, l.delay);
+    }
+    recent.clear();
+    queue_delay = 0;
+    over_since.reset();
+    shrinking = false;
+    trend_at = now;
+    trend_queue = 0;
+    good_since = now;
+    raise_wait = raise_every_ms;
+    return true;
+  }
+
   void rate_controller_t::on_feedback(const feedback_t &fb) {
+    if (fb.loss_permille > loss_limit_permille) {
+      lossy_at = fb.now;
+    }
     if (fb.delay_ms) {
       base.add(fb.now, *fb.delay_ms);
-      queue_delay = *fb.delay_ms - base.get(fb.now).value_or(*fb.delay_ms);
+      queue_delay = std::max<int64_t>(*fb.delay_ms - base.get(fb.now, static_cast<int64_t>(3 * noise())).value_or(*fb.delay_ms), 0);
     } else {
       queue_delay = 0;
     }
-    const bool over = queue_delay > queue_limit_ms;
+    const bool over = queue_delay > queue_limit_ms + slack();
     if (fb.delay_ms && fb.advanced) {
       recent.push_back({fb.now, queue_delay});
+      note_sample(fb);
     }
     while (!recent.empty() && fb.now - recent.front().now > standing_window_ms) {
       recent.pop_front();
@@ -262,7 +396,12 @@ namespace gw {
     bool congested = false;
     if (!over) {
       over_since.reset();
-    } else if (fb.advanced && !shrinking) {
+    } else if (!fb.advanced) {
+      // 整條停住（換基地台、等重傳）：之後一次補齊的那一筆很久，但不是塞住。重新算起
+      if (over_since) {
+        over_since = fb.now;
+      }
+    } else if (!shrinking) {
       if (!over_since) {
         over_since = fb.now;
       }
@@ -271,7 +410,10 @@ namespace gw {
     if (!adaptive) {
       return;
     }
-    const auto lasting = standing(fb.now);
+    if (accept_new_path(fb.now)) {
+      return;
+    }
+    const auto lasting = standing(fb.now) - slack();
     if (congested || fb.loss_permille > loss_limit_permille) {
       good_since = fb.now;
       if (!ever_down || fb.now - last_down >= 1000) {
@@ -282,6 +424,12 @@ namespace gw {
           factor = std::clamp(*fb.delivered_kbps * 0.8 / current, 0.4, 0.8);
         }
         back_off(fb.now, factor);
+        if (fb.loss_permille > loss_limit_permille) {
+          before.reset();  // 掉封包是真的，這一步不能當成誤會還原
+          if (lasting <= standing_limit_ms && fb.now - last_raise >= raise_blame_ms) {
+            ceiling = 0;  // 沒有排隊、最近也沒有往上調：換基地台掉了一批，不是線路只有這麼寬
+          }
+        }
       }
       return;
     }
@@ -294,6 +442,18 @@ namespace gw {
     }
     if (over || lasting > standing_hold_ms || (applied > 0 && applied < current * 0.94)) {
       return;  // 還不確定，或 host 還沒跟上（它會合併太密的調升）：先不動
+    }
+    if (standing_known(fb.now)) {
+      before.reset();
+    }
+    if (probe_to > current) {
+      // 開場走回上次的能力：每一步都要看到新的樣本沒有排隊
+      if (fb.now - good_since >= probe_every_ms && standing_known(fb.now)) {
+        current = std::min(current * probe_step, probe_to);
+        good_since = fb.now;
+        raise_wait = current >= probe_to ? recover_wait_ms : raise_wait;
+      }
+      return;
     }
     if (fb.now - good_since >= raise_wait) {
       // 一直很順就越調越快（5、8、11、14%），不然從谷底爬回來要好幾分鐘；快到上次塞住的地方時改成小步試探
@@ -308,14 +468,18 @@ namespace gw {
         ++raises;
       }
       current = std::min(current * (1 + step), limit);
-      good_since = fb.now;
+      good_since = last_raise = fb.now;
       raise_wait = raise_every_ms;
     }
   }
 
+  bool rate_controller_t::standing_known(uint64_t now) const {
+    return recent.size() >= 2 && now - recent.front().now >= standing_window_ms * 3 / 5;
+  }
+
   int64_t rate_controller_t::standing(uint64_t now) const {
     // 樣本不夠就當作沒有：TCP 掉一個封包會停一下，那不是線路不夠
-    if (recent.size() < 2 || now - recent.front().now < standing_window_ms * 3 / 5) {
+    if (!standing_known(now)) {
       return 0;
     }
     return std::min_element(recent.begin(), recent.end(), [](const auto &a, const auto &b) {
@@ -325,12 +489,22 @@ namespace gw {
   }
 
   void rate_controller_t::back_off(uint64_t now, double factor) {
-    // 又在差不多的地方塞住：線路就是這麼寬，記久一點
-    const bool same_place = ceiling > 0 && current > ceiling * 0.85 && current < ceiling * 1.15;
+    if (!before) {
+      before = {current, ceiling, ceiling_ms, last_down, ever_down};
+      worst_delay = levels.empty() ? 0 : levels.back().delay;
+    }
+    probe_to = 0;
+    // 又在差不多的地方塞住：線路就是這麼寬，記久一點。抖動大時不算：可能只是看錯，記久了會越記越低
+    const bool same_place = ceiling > 0 && current > ceiling * 0.85 && current < ceiling * 1.15 && noise() < calm_wobble_ms / 2;
     if (ever_down && now - last_down > 3000) {
       ceiling_ms = same_place ? std::min(ceiling_ms * 2, ceiling_memory_max_ms) : ceiling_memory_ms;
     }
     ceiling = current;
+    if (current <= lowest) {
+      // §REVIEW-1223 R2 M4：已經降到底還塞：是訊號差，不是「這條線路就這麼寬」。記下來的話，線路好了還會停在最低好幾分鐘
+      ceiling = 0;
+      ceiling_ms = ceiling_memory_ms;
+    }
     current = std::max(current * factor, lowest);
     raise_wait = recover_wait_ms;
     raises = 0;
@@ -344,7 +518,7 @@ namespace gw {
     if (applied > 0 && std::abs(current - applied) / applied < 0.049) {
       return std::nullopt;
     }
-    if (requested == current && now - requested_at < retry_ms) {
+    if (requested == current && now - requested_at < retry_wait) {
       return std::nullopt;
     }
     requested = applied = current;
