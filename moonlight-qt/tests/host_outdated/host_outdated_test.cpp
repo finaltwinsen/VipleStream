@@ -74,6 +74,14 @@ int main()
     check(HostOutdated::displayVersion(QStringLiteral("v2.1.9")) == QLatin1String("2.1.9"), "displayVersion");
     check(HostOutdated::displayVersion(QString()) == QLatin1String("?"), "displayVersion without a version");
 
+    // 串流中改得了幀率的主機：2.1.27 起。版號沒給或看不懂當作不行
+    for (const char* ok : {"2.1.27", " v2.1.27 ", "2.1.27.0", "2.1.28", "2.1.139", "2.1.197", "2.2", "3.0.0"}) {
+        check(HostOutdated::canChangeRateMidStream(QString::fromUtf8(ok)), ok);
+    }
+    for (const char* no : {"", " ", "?", "2", "2.1", "2.1.1", "2.1.14", "2.1.26", "2.1.26.9", "2.0.417", "1.9.300", "2.1.27-beta", "2.1.x"}) {
+        check(!HostOutdated::canChangeRateMidStream(QString::fromUtf8(no)), *no ? no : "no version: cannot change the rate");
+    }
+
     std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     return failures;
 }

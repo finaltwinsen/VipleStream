@@ -55,4 +55,14 @@ inline bool isOutdated(bool isVipleHost, bool online, const QString& hostVersion
         && UpdateAssetRules::compareVersions(host, client) < 0;
 }
 
+// 串流中能不能請主機改送別的幀率。2.1.27 之前的主機收到後只改編碼、擷取還是開場的幀率，多出來的都是重複的畫面。
+// 補幀的場次一開始只要一半，中途補不了要能改回全幀；改不了的主機就不要開始補。
+// 版號沒給或看不懂當作不行：寧可這一場不補幀，也不要卡在一半的幀率。
+inline bool canChangeRateMidStream(const QString& hostVersion)
+{
+    QVector<int> host;
+    return UpdateAssetRules::parseVersion(plainVersion(hostVersion), &host)
+        && UpdateAssetRules::compareVersions(host, {2, 1, 27}) >= 0;
+}
+
 } // namespace HostOutdated
