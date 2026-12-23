@@ -12,6 +12,8 @@ import SystemProperties 1.0
 import SdlGamepadKeyNavigation 1.0
 import VrLauncher 1.0
 
+import "HostText.js" as HostText
+
 CenteredGridView {
     property ComputerModel computerModel : createModel()
 
@@ -1560,7 +1562,7 @@ CenteredGridView {
 
             TextField {
                 id: editText
-                placeholderText: renamePcDialog.originalName
+                placeholderText: HostText.plain(renamePcDialog.originalName)   // §REVIEW-1224 S3-7：提示文字沒有 textFormat 可設
                 Layout.fillWidth: true
                 focus: true
 

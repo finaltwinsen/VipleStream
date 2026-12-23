@@ -1,0 +1,3 @@
+module AppModel
+AppModel 1.0 AppModel.qml
+singleton HostNames 1.0 HostNames.qml

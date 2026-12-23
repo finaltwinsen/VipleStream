@@ -11,6 +11,8 @@ import SdlGamepadKeyNavigation 1.0
 import StreamingPreferences 1.0
 import VrLauncher 1.0
 
+import "HostText.js" as HostText
+
 CenteredGridView {
     property int computerIndex
     property AppModel appModel : createModel()
@@ -1519,7 +1521,8 @@ CenteredGridView {
                 valueRole: "account"
                 property bool suppressActivated: false
 
-                // §REVIEW-1215 R051：不修——自訂 contentItem／delegate 不跟 Material 主題配色（深色底上字看不到），維持樣式預設
+                // §REVIEW-1215 R051：自訂 contentItem／delegate 不跟 Material 主題配色（深色底上字看不到），維持樣式預設；
+                // §REVIEW-1224 S3-6：樣式的選項沒有 textFormat 可設，populate() 填 persona 時先用 HostText.plain() 處理
 
                 onActivated: {
                     if (suppressActivated) return
@@ -1580,7 +1583,8 @@ CenteredGridView {
             steamProfileModel.clear()
             for (var i = 0; i < n; i++) {
                 steamProfileModel.append({
-                    "persona":  appModel.steamProfilePersona(i),
+                    // 只有顯示用的 persona 經過 plain()；account 會送回主機，維持原值
+                    "persona":  HostText.plain(appModel.steamProfilePersona(i)),
                     "account":  appModel.steamProfileAccount(i),
                     "switchable": appModel.steamProfileSwitchable(i)
                 })

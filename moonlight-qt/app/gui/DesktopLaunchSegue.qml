@@ -5,6 +5,8 @@ import QtQuick.Layouts 1.3
 import AppModel 1.0
 import ComputerManager 1.0
 
+import "HostText.js" as HostText
+
 // §UI-DESKTOP-MODE（2026-12-01）：主機開了「桌面模式」時，點主機卡片推的是這一頁，不是 App 清單（AppView）。
 // 這一頁只是連線畫面：在背景用一份不顯示的 AppModel 找到名為 Desktop 的 app（主機還沒有快取清單時等輪詢抓回來），
 // 處理「主機上已經有別的 app 在跑」「被別台裝置佔用」，然後用 replace 把自己換成 StreamSegue。
@@ -490,8 +492,9 @@ Item {
                 Layout.maximumWidth: 480
                 // 正在跑的 app 不在清單裡（例如 host 端自己開的 VR 程式）時不能接回
                 enabled: runningAppDialog.runningInList
-                text: qsTr("Resume %1").arg(runningAppDialog.runningName)
-                // §REVIEW-1215 SV-R051：不修——這顆與下面 Quit 的文字含主機給的 app 名稱，Material Button 預設 AutoText，名稱含標籤會被當成 HTML；改用自訂 contentItem 的 Label 在深色主題下文字顏色會錯（同類寫法先前已因此改回），這裡沒辦法實看顯示。
+                // §REVIEW-1224 S3-6：這顆與下面 Quit 的文字含主機給的 app 名稱。Material Button 沒有 textFormat，
+                // 自訂 contentItem 在深色主題下文字顏色會錯（§REVIEW-1215 SV-R051），所以改成先把名稱處理成純文字
+                text: qsTr("Resume %1").arg(HostText.plain(runningAppDialog.runningName))
                 KeyNavigation.down: quitButton
                 Keys.onReturnPressed: clicked()
                 Keys.onEnterPressed: clicked()
@@ -502,7 +505,7 @@ Item {
                 id: quitButton
                 Layout.fillWidth: true
                 Layout.maximumWidth: 480
-                text: qsTr("Quit %1 and stream the desktop").arg(runningAppDialog.runningName)
+                text: qsTr("Quit %1 and stream the desktop").arg(HostText.plain(runningAppDialog.runningName))
                 KeyNavigation.up: resumeButton
                 KeyNavigation.down: cancelChoiceButton
                 Keys.onReturnPressed: clicked()
