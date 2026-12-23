@@ -298,18 +298,21 @@
       "version": "Sunshine：c7353c0（2026-02-20）；client 兩份：78cc9b4（2026-02-06）",
       "base_commit": "78cc9b4b03bdd4f95c277391cac6e0951407072b",
       "match": {
-        "same_files": 35,
-        "modified_files": 2,
+        "same_files": 32,
+        "modified_files": 5,
         "local_only_files": 0,
         "upstream_only_files": 1,
         "content_modified": [
-          "protocol.c"
+          "include/enet/enet.h",
+          "peer.c",
+          "protocol.c",
+          "win32.c"
         ],
         "eol_only": [
           "enet.dsp"
         ],
         "added_locally": [],
-        "status": "1 檔修改（protocol.c，三份相同：回移 lsalzman/enet 657eaf9 的 unreliable fragment 檢查）；unix.c 只差換行；其餘內容與各自基底相同"
+        "status": "4 檔修改（三份的改動相同）：protocol.c 回移 lsalzman/enet 657eaf9 的 unreliable fragment 檢查、Windows 的重送逾時至少 15 ms；enet.h、peer.c、protocol.c 檢查封包的來源位址（§ENET-SRC-CHECK，2.1.29）；win32.c 的時鐘改用 QueryPerformanceCounter；unix.c 只差換行；其餘內容與各自基底相同"
       },
       "provenance": "blob-match",
       "license": "MIT",
@@ -337,7 +340,7 @@
       "purl": "pkg:github/cgutman/enet@78cc9b4b03bdd4f95c277391cac6e0951407072b",
       "delta": {
         "patch": "docs/third_party/patches/enet.patch",
-        "summary": "unreliable fragment 的長度檢查（lsalzman/enet 657eaf9 的對應部分）"
+        "summary": "unreliable fragment 的長度檢查（lsalzman/enet 657eaf9 的對應部分）；控制連線的來源位址檢查（§ENET-SRC-CHECK）；Windows 的時鐘精度與重送逾時下限"
       }
     },
     {

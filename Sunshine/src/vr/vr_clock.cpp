@@ -133,11 +133,11 @@ namespace vr::clk {
     }
     if (enet_rtt_ms >= 0) {
       out.src = rtt_src_e::enet;
-      // GetTickCount 15/16 ms 量化：LAN 上的小值只是雜訊，當 0（scout F B2）。§VR-CLK-RTT-CONT：8～16 ms 之間線性接上，
-      // 不可以一刀切（見 vr_clock.h 的 kEnetQuantMs）
-      const int64_t eff_ms = enet_rtt_ms >= kEnetQuantMs ? enet_rtt_ms :
+      // 區網上的小值分不出是網路還是對方的處理時間，當 0。§VR-CLK-RTT-CONT：到 kEnetFullMs 之間線性接上，不可以一刀切
+      // （見 vr_clock.h 的 kEnetFullMs）
+      const int64_t eff_ms = enet_rtt_ms >= kEnetFullMs ? enet_rtt_ms :
                              enet_rtt_ms <= kEnetZeroMs ? 0 :
-                                                          (enet_rtt_ms - kEnetZeroMs) * kEnetQuantMs / (kEnetQuantMs - kEnetZeroMs);
+                                                          (enet_rtt_ms - kEnetZeroMs) * kEnetFullMs / (kEnetFullMs - kEnetZeroMs);
       out.rtt_ns = std::min(eff_ms, kRttMaxNs / 1'000'000) * 1'000'000;
       return out;
     }
@@ -789,10 +789,18 @@ namespace vr::clk {
       };
       check(select_rtt(5 * kMs, 30), rtt_src_e::quic, 5 * kMs);  // QUIC 優先
       check(select_rtt(0, 30), rtt_src_e::enet, 30 * kMs);  // rtt_min 0 = 還沒有樣本
-      check(select_rtt(-1, 8), rtt_src_e::enet, 0);  // ≤ 8 ms 當 0
-      check(select_rtt(-1, 12), rtt_src_e::enet, 8 * kMs);  // 8～16 ms 線性接上（§VR-CLK-RTT-CONT）
-      check(select_rtt(-1, 15), rtt_src_e::enet, 14 * kMs);
-      check(select_rtt(-1, 16), rtt_src_e::enet, 16 * kMs);
+      check(select_rtt(-1, 4), rtt_src_e::enet, 0);  // ≤ 4 ms 當 0
+      check(select_rtt(-1, 6), rtt_src_e::enet, 4 * kMs);  // 4～8 ms 線性接上（§VR-CLK-RTT-CONT）
+      check(select_rtt(-1, 7), rtt_src_e::enet, 6 * kMs);
+      check(select_rtt(-1, 8), rtt_src_e::enet, 8 * kMs);
+      check(select_rtt(-1, 12), rtt_src_e::enet, 12 * kMs);  // 以上照實用
+      // 整段連續、不倒退：基線每變 1 ms，用到的值最多變 2 ms
+      for (int64_t ms = 0; ms < 40; ++ms) {
+        const int64_t dv = select_rtt(-1, ms + 1).rtt_ns - select_rtt(-1, ms).rtt_ns;
+        if (dv < 0 || dv > 2 * kMs) {
+          ++fails;
+        }
+      }
       check(select_rtt(-1, 0), rtt_src_e::enet, 0);
       check(select_rtt(-1, -1), rtt_src_e::none, 0);
       check(select_rtt(60 * kSec, -1), rtt_src_e::quic, 10 * kSec);  // 夾上限
@@ -837,17 +845,17 @@ namespace vr::clk {
     selftest_case_t case_rtt_enet_quantized() {
       sim_cfg_t cfg;
       cfg.seed = 13;
-      cfg.d_min_ns = 10 * kMs;  // 真實 RTT 20 ms
+      cfg.d_min_ns = 5 * kMs;  // 真實 RTT 10 ms
       const auto o = run_sim(cfg, [](int64_t t_rel, sim_ctl_t &c) {
-        // 沒有 QUIC；ENet 基線在 16／15／31 ms 之間跳（GetTickCount 量化），每 500 ms 換一次
-        static constexpr int64_t seq[] = {16, 15, 31};
+        // 沒有 QUIC；ENet 基線是整數毫秒，在 10／11／13 之間跳，每 500 ms 換一次
+        static constexpr int64_t seq[] = {11, 10, 13};
         c.quic_rtt_ns = 0;
         c.enet_rtt_ms = seq[(t_rel / (500 * kMs)) % 3];
       });
-      // 15 → 14（§VR-CLK-RTT-CONT），10 s 最小值濾波後固定用 14：offset 偏「單程 10 ms − 14/2」= +3 ms（粗後備的已知偏差），但要穩定
+      // 10 s 最小值濾波後固定用 10，照實用：offset 沒有偏差，而且穩定（門檻還是 8／16 的時候 10 只算 4，offset 偏 +3 ms）
       const double bias = mean_err(o, 30 * kSec, cfg.duration_ns);
-      const int64_t lo = 3 * kMs - kErrMaxNs;
-      const int64_t hi = 3 * kMs + kErrMaxNs;
+      const int64_t lo = -kErrMaxNs;
+      const int64_t hi = kErrMaxNs;
       int64_t worst = 0;
       for (const auto &r : o.recs) {
         if (r.t_rel >= 30 * kSec && (r.err_ns < lo || r.err_ns > hi)) {
@@ -856,22 +864,22 @@ namespace vr::clk {
       }
       selftest_case_t c;
       c.name = "clk.rtt-enet-quantized";
-      c.pass = worst == 0 && o.st.steps == 0 && o.st.rtt_src == rtt_src_e::enet && o.st.rtt_ns == 14 * kMs;
-      c.detail = std::format("bias={:.1f}us expect=3000us+-300 (30-60s) rtt={}us {}", us((int64_t) bias), o.st.rtt_ns / 1000, common_detail(o));
+      c.pass = worst == 0 && o.st.steps == 0 && o.st.rtt_src == rtt_src_e::enet && o.st.rtt_ns == 10 * kMs;
+      c.detail = std::format("bias={:.1f}us expect=0us+-300 (30-60s) rtt={}us {}", us((int64_t) bias), o.st.rtt_ns / 1000, common_detail(o));
       return c;
     }
 
     selftest_case_t case_rtt_enet_dips() {
       sim_cfg_t cfg;
       cfg.seed = 14;
-      cfg.d_min_ns = 9 * kMs;  // 真實 RTT 18 ms：ENet 平常回報 18，偶爾有一筆掉到門檻（16）以下——外出經 VPN 的實況
+      cfg.d_min_ns = 4 * kMs;  // 真實 RTT 8 ms：ENet 平常回報 9，偶爾有一筆掉到照實用的門檻（8）以下
       const auto o = run_sim(cfg, [](int64_t t_rel, sim_ctl_t &c) {
         c.quic_rtt_ns = 0;
         const int64_t s = t_rel / kSec;
-        c.enet_rtt_ms = ((s == 20 || s == 45) && t_rel % kSec < 100 * kMs) ? 15 : 18;
+        c.enet_rtt_ms = ((s == 20 || s == 45) && t_rel % kSec < 100 * kMs) ? 7 : 9;
       });
-      // 原本每次掉到門檻以下，10 s 最小值就變 0、十秒後回到 18，扣掉的 RTT/2 差 9 ms，超過 5 ms 就一次跳（所有姿態的時間標記
-      // 一起移）。§VR-CLK-RTT-CONT 之後 15 → 14：扣掉的那一半只差 2 ms——不可以有 step，相隔 1 s 的 offset 變化不超過 2 ms＋雜訊
+      // 一刀切的話，每次掉到門檻以下 10 s 最小值就變 0、十秒後才回來，扣掉的 RTT/2 一次差好幾 ms（所有姿態的時間標記一起移）。
+      // §VR-CLK-RTT-CONT 線性接上，7 → 6：扣掉的那一半只差 1.5 ms——不可以有 step，相隔 1 s 的 offset 變化不超過 1.5 ms＋雜訊
       int64_t worst = 0;
       const std::size_t per_sec = (std::size_t) (2 * cfg.hz);
       for (std::size_t i = 0; i + per_sec < o.recs.size(); ++i) {
@@ -883,8 +891,8 @@ namespace vr::clk {
       }
       selftest_case_t c;
       c.name = "clk.rtt-enet-dips";
-      c.pass = o.st.steps == 0 && worst < 2'400'000 && o.st.rtt_src == rtt_src_e::enet;
-      c.detail = std::format("maxOffsetChangePerSec={:.1f}us (limit 2400us, steps=0) rttMin={}us {}", us(worst), o.st.rtt_ns / 1000, common_detail(o));
+      c.pass = o.st.steps == 0 && worst < 1'900'000 && o.st.rtt_src == rtt_src_e::enet;
+      c.detail = std::format("maxOffsetChangePerSec={:.1f}us (limit 1900us, steps=0) rttMin={}us {}", us(worst), o.st.rtt_ns / 1000, common_detail(o));
       return c;
     }
 

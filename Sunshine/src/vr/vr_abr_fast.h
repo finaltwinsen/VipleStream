@@ -424,7 +424,7 @@ namespace vr::abr {
   constexpr int k_wan_leave_rtt_ms = 8;              ///< 降到這以下就恢復區網規則（遲滯）
   constexpr int k_wan_enter_rtt_far_ms = 7;          ///< 對方是公網或 Tailscale 位址時的門檻：同城光纖只有 8～11 ms，一樣會塞
   constexpr int k_wan_leave_rtt_far_ms = 4;          ///< 在家用 Tailscale 位址連、實際走區網是 1～2 ms，不會誤認
-  constexpr auto k_wan_confirm = std::chrono::seconds(3);  ///< 對方不是外地位址時要觀察這麼久（區網第一筆 RTT 常因計時器粒度是 16 ms）
+  constexpr auto k_wan_confirm = std::chrono::seconds(3);  ///< 對方不是外地位址時要觀察這麼久（區網第一筆 RTT 可能剛好碰上一次抖動；2.1.197 以前 Windows 還會因時鐘粒度讀成 16 ms）
   constexpr auto k_wan_undo = std::chrono::seconds(5);     ///< 開場這段時間內發現其實是區網，起始碼率直接還原；之後才換回區網就照常回升
   constexpr int k_wan_start_kbps = 20000;            ///< 外地路徑的起始碼率：容量未知，從這裡探上去
   constexpr double k_wan_queue_cut_ms = 18.0;        ///< 常駐佇列（視窗內最低的多餘延遲）到這裡就降碼
@@ -990,7 +990,7 @@ namespace vr::abr {
       restore_step_block_logged_ = true;
       return true;
     }
-    /// §VR-ABR-WAN：對方位址是外地（公網或 Tailscale）。單看第一筆往返時間會把區網誤認（計時器粒度 16 ms）
+    /// §VR-ABR-WAN：對方位址是外地（公網或 Tailscale）。單看第一筆往返時間會把區網誤認（一次抖動就夠）
     void set_far_peer(bool far_peer) { far_peer_ = far_peer; }
     bool remote() const { return remote_; }
     int remote_rebases() const { return wan_rebases_; }

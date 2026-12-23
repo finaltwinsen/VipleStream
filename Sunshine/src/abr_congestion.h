@@ -83,7 +83,7 @@ namespace abr_cong {
   constexpr std::chrono::milliseconds k_rtt_fresh {3000};
   /// 審查 11-20 第二輪（D1／D3）：超過 k_rtt_fresh、但還在「ping 被 ENet 重傳擋住」可能的範圍內時，壅塞狀態維持原樣
   /// （不歸零、也不依凍結的值做任何新動作）。範圍＝max(3 秒, min(4 × RTT, 4 秒) + 1 秒)：
-  /// client 的 ENet 重傳逾時是 RTT + min(RTT, 4 × 變異)、上限 timeoutMaximum/5＝2 秒（protocol.c；enet_peer_timeout
+  /// client 的 ENet 重傳逾時是 RTT + min(RTT, 4 × 變異)、上限 timeoutMaximum/5＝2 秒（Windows 至少 15 ms；protocol.c；enet_peer_timeout
   /// 10000），所以同一個 ping 連丟兩次最多擋 min(4 × RTT, 4 秒)，再加 ping 間隔與上行排隊的餘量 1 秒。
   /// RTT 500 ms 以下時範圍就是 3 秒（＝沒有維持段，行為與以前相同）；最長 5 秒，遠短於 ENet 的斷線逾時（10 秒）。
   constexpr uint32_t k_rtt_hold_rto_cap_ms = 2000;

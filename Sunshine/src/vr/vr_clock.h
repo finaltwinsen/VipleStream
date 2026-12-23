@@ -28,7 +28,7 @@
  *     改變後的點對把斜率中位數拉壞。
  *   - 離群：d 比長期下限低 50 ms 以上（單程延遲不可能是負的）→ 不進估計器，target 改用到達時刻
  *     推算；連續 8 個才當成 client 時鐘真的跳了：估計器重置並重新暖機。
- *   - RTT 以 10 s 最小值濾波，吃掉 ENet 15/16 ms 量化在「< 16 ms 當 0」門檻上的來回跳。
+ *   - RTT 以 10 s 最小值濾波，吃掉 ENet 的值偶爾變大或在「很小就當 0」的門檻附近來回。
  *
  * 誤差模型：offset 誤差 = 上下行最小延遲不對稱量的一半；client 以 0x81 回傳的 render pose
  * 呈現，offset 誤差只影響 SteamVR 的外插量，所以目標是「穩定、不跳」勝過絕對準確。
@@ -64,7 +64,7 @@ namespace vr::clk {
 
   enum class rtt_src_e : uint8_t {
     none = 0,  ///< 沒有可用的 RTT：offset 含整段單程延遲
-    enet = 1,  ///< ENet `abr_rtt_baseline()`（ms，GetTickCount 15/16 ms 量化）
+    enet = 1,  ///< ENet `abr_rtt_baseline()`（整數 ms，包含對方多久才回應）
     quic = 2,  ///< QUIC path 的 rtt_min（µs 精確度）
   };
 
@@ -76,20 +76,22 @@ namespace vr::clk {
     int64_t rtt_ns = 0;  ///< 來源為 none 時一律 0
   };
 
-  /// ENet 的值有 GetTickCount 的 15/16 ms 量化（scout F B2）：小的值只是雜訊，當 0；kEnetQuantMs 以上照實用。
+  /// ENet 的值是整數毫秒，還包含對方的控制迴圈多久才回應：很小的值分不出是網路還是處理時間，當 0；kEnetFullMs 以上照實用。
   /// §VR-CLK-RTT-CONT（2026-11-13）：兩者之間不可以是一刀切。原本「< 16 當 0」，往返基線在 16～21 ms 的路徑（外出經 VPN）
   /// 上基線一掉到 15 就變成 0、回到 16 又變回來，扣掉的那一半差 8～10 ms、超過 clock_map_t::kStepNs 就一次跳——頭和手的
-  /// 姿態時刻一起移（實測 14 分鐘 7 次，拍子瞬移「速度×8～16 ms」）。現在 kEnetZeroMs 以下當 0，到 kEnetQuantMs 之間
-  /// 線性接上（斜率 2），16 以上不變：15 → 14、12 → 8、8 → 0。區網的基線（30 s 以上的最小值）在 0～2 ms，不受影響。
-  inline constexpr int64_t kEnetQuantMs = 16;
-  inline constexpr int64_t kEnetZeroMs = 8;
+  /// 姿態時刻一起移（實測 14 分鐘 7 次，拍子瞬移「速度×8～16 ms」）。現在 kEnetZeroMs 以下當 0，到 kEnetFullMs 之間
+  /// 線性接上（斜率 2），以上照實用：7 → 6、6 → 4、4 → 0。區網的基線（30 s 以上的最小值）通常在 4 ms 以下，當 0。
+  /// 兩個門檻 2.1.197 以前是 8 與 16：Windows 的 ENet 時鐘那時 15.6 ms 才跳一格，要到 16 以上才可信。時鐘準了之後，
+  /// 真的 8～15 ms 的路徑會被少算最多 8 ms（姿態時刻差一半，4 ms），所以縮小；Linux 主機的時鐘一直是準的，也照這組。
+  inline constexpr int64_t kEnetFullMs = 8;
+  inline constexpr int64_t kEnetZeroMs = 4;
 
   /**
    * @brief 依 §F.1 的優先序選 RTT。
    * @param quic_rtt_min_ns QUIC path 的 rtt_min（ns）；≤ 0 表示沒有 QUIC session 或還沒有樣本
    *        （picoquic 的 rtt_min 在第一個樣本前是 0）。
    * @param enet_rtt_ms ENet 的 RTT 基線（ms）；< 0 表示還沒取樣過。
-   * @return QUIC 可用 → quic；否則 ENet 可用 → enet（< 16 ms 當 0）；都沒有 → none、0。
+   * @return QUIC 可用 → quic；否則 ENet 可用 → enet（很小的值當 0，見上面）；都沒有 → none、0。
    */
   rtt_input_t select_rtt(int64_t quic_rtt_min_ns, int64_t enet_rtt_ms);
 

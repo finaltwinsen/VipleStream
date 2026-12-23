@@ -9,6 +9,15 @@
 #include "enet/time.h"
 #include "enet/enet.h"
 
+/* VipleStream: on a LAN the computed resend timeout is about 2 ms. With the coarse Windows clock a resend never went out before
+ * the next 15.6 ms step anyway; with the accurate clock, ordinary Wi-Fi jitter would make every other packet go out twice.
+ * Other platforms always had an accurate clock and keep the computed value. */
+#ifdef _WIN32
+#define ENET_PROTOCOL_RESEND_TIMEOUT(timeout) ENET_MAX (timeout, 15)
+#else
+#define ENET_PROTOCOL_RESEND_TIMEOUT(timeout) (timeout)
+#endif
+
 static const size_t commandSizes [ENET_PROTOCOL_COMMAND_COUNT] =
 {
     0,
@@ -1408,6 +1417,7 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
           outgoingCommand -> roundTripTimeout = roundTripTimeout * ENET_MAX (1, outgoingCommand -> sendAttempts);
        else
           outgoingCommand -> roundTripTimeout = roundTripTimeout * peer -> timeoutLimit;
+       outgoingCommand -> roundTripTimeout = ENET_PROTOCOL_RESEND_TIMEOUT (outgoingCommand -> roundTripTimeout);
 
        if (outgoingCommand -> packet != NULL)
        {
@@ -1529,6 +1539,7 @@ enet_protocol_check_outgoing_commands (ENetHost * host, ENetPeer * peer, ENetLis
           if (outgoingCommand -> roundTripTimeout == 0) {
              outgoingCommand -> roundTripTimeout = peer -> roundTripTime + ENET_MIN (peer -> roundTripTime, 4 * ENET_MAX (1, peer -> roundTripTimeVariance));
              outgoingCommand -> roundTripTimeout = ENET_MIN (outgoingCommand -> roundTripTimeout, peer->timeoutMaximum / 5);
+             outgoingCommand -> roundTripTimeout = ENET_PROTOCOL_RESEND_TIMEOUT (outgoingCommand -> roundTripTimeout);
           }
 
           if (enet_list_empty (& peer -> sentReliableCommands))

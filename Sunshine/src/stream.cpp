@@ -512,8 +512,9 @@ namespace stream {
    * M1 的 VR session 會把自己的 loopTimeout 設成 4 ms，讓 S→C 即時
    * 訊息（haptics 等）與 feedback 佇列的處理延遲壓到一幀以內。
    *
-   * §REVIEW-1224 P3-2：Windows 的 ENet 用 15.6 ms 一格的時鐘，4 ms 實際約 16 ms，上面那個目的並沒有達到。回饋改成一產生
+   * §REVIEW-1224 P3-2：Windows 的 ENet 原本用 15.6 ms 一格的時鐘，4 ms 實際約 16 ms，上面那個目的並沒有達到。回饋改成一產生
    * 就叫醒控制迴圈（ctrl_wake.h）；這個逾時只剩 VR 震動的冗餘重送與其他定時工作在用。
+   * §REVIEW-1224 P3-5：ENet 的時鐘改成 1 ms 精度之後（win32.c），4 ms 就是 4～5 ms。
    */
   constexpr std::chrono::milliseconds kControlLoopTimeoutDefault {150};
 
@@ -3234,7 +3235,7 @@ namespace stream {
   //   - 0x5506 handler 一進來取 arrival = platf::vr_clock_ticks()，呼叫
   //     on_tracking(sample, via_quic, arrival, &timing)，timing 帶回 target_server_ticks 與時鐘事件；
   //   - RTT：QUIC 的 rtt_min 由本檔 control 執行緒每秒 set_rtt_quic_min_ns()；ENet 的基線由
-  //     IDX_PERIODIC_PING handler（持 abrMutex）set_rtt_enet_ms()；「< 16 ms 當 0」在 clk::select_rtt() 做；
+  //     IDX_PERIODIC_PING handler（持 abrMutex）set_rtt_enet_ms()；「很小的值當 0」在 clk::select_rtt() 做；
   //   - log 由呼叫端印：step／transport-switch／clock-reset 事件、10 秒與 (final) 行（clk::format_stats）。
   // 時間一律是 platf::vr_clock_ticks()（Windows = raw QPC），不跨模組傳 steady_clock。
 
@@ -6871,7 +6872,7 @@ namespace stream {
       if (!t_ctrl_via_quic) {
         std::lock_guard<std::mutex> lk(session->video.abrMutex);
         abr_sample_rtt(session);
-        // §M1b S1-12：VR session 的時鐘對映以 ENet 基線當 QUIC rtt_min 的後備（< 16 ms 當 0 在
+        // §M1b S1-12：VR session 的時鐘對映以 ENet 基線當 QUIC rtt_min 的後備（很小的值當 0，在
         // clk::select_rtt() 裡做）；還沒取樣過發布 -1。一般 session 沒有 vr，不受影響。
         if (session->vr) {
           session->vr->set_rtt_enet_ms(session->video.abrRttSampled ? (int64_t) abr_rtt_baseline(session) : -1);

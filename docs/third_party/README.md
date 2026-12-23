@@ -167,7 +167,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | Simple-Web-Server | `546895a` | 2 檔修改 | [patch](patches/sunshine-simple-web-server.patch)：取 TLS handle、handler 例外不再結束 server、連線數上限、收本體的逾時與讀本體前的檢查、handler 調整單一連線逾時（影片串流） |
 | TPCircularBuffer、build-deps、Vulkan-Headers、nv-codec-headers（build-deps 內）、doxyconfig、doxygen-awesome-css、glad、googletest（三份）、wayland-protocols、SDL_GameControllerDB、SIMDe、Granite（子集） | 見 inventory | 完全相同 | 無 |
 | AMF（build-deps 內，子集）、flathub shared-modules | 見 inventory | 只差換行 | 無 |
-| enet（三份） | 見 inventory | 1 檔修改（三份相同；另 `unix.c` 只差換行） | [patch](patches/enet.patch)：unreliable fragment 的長度檢查，回移 lsalzman/enet `657eaf9` 的對應部分 |
+| enet（三份） | 見 inventory | 4 檔修改（三份的改動相同；另 `unix.c` 只差換行） | [patch](patches/enet.patch)：unreliable fragment 的長度檢查，回移 lsalzman/enet `657eaf9` 的對應部分；控制連線的來源位址檢查（§ENET-SRC-CHECK）；Windows 的時鐘從 15.6 ms 一格改成 1 ms，並給重送逾時 15 ms 的下限（只有 Windows） |
 | ViGEmClient | `8d71f67` | 1 檔修改 | [patch](patches/sunshine-vigemclient.patch)：DS4 output report 的序號先檢查範圍再當索引 |
 | lz4 | v1.10.0 | 三個檔完全相同 | 無 |
 | libdisplaydevice | v2026.322.2407 | 2 檔修改 | [patch](patches/sunshine-libdisplaydevice.patch) |

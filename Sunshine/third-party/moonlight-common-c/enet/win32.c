@@ -115,16 +115,31 @@ enet_host_random_seed (void)
     return (enet_uint32) GetTickCount ();
 }
 
+/* VipleStream: GetTickCount () only advances every 15.6 ms, whatever the timer resolution is, so a 4 ms wait took up to
+ * 18 ms and round trip times of a few ms were often measured as 15 or 16. The performance counter has no such steps.
+ * It wraps after the same 49.7 days. */
+static enet_uint32
+enet_time_milliseconds (void)
+{
+    LARGE_INTEGER counter, frequency;
+
+    QueryPerformanceFrequency (& frequency);
+    QueryPerformanceCounter (& counter);
+
+    return (enet_uint32) ((counter.QuadPart / frequency.QuadPart) * 1000 +
+                          (counter.QuadPart % frequency.QuadPart) * 1000 / frequency.QuadPart);
+}
+
 enet_uint32
 enet_time_get (void)
 {
-    return (enet_uint32) GetTickCount () - timeBase;
+    return enet_time_milliseconds () - timeBase;
 }
 
 void
 enet_time_set (enet_uint32 newTimeBase)
 {
-    timeBase = (enet_uint32) GetTickCount () - newTimeBase;
+    timeBase = enet_time_milliseconds () - newTimeBase;
 }
 
 int

@@ -1,8 +1,155 @@
+diff --git a/include/enet/enet.h b/include/enet/enet.h
+index 985b8835a..6d9bfbd35 100644
+--- a/include/enet/enet.h
++++ b/include/enet/enet.h
+@@ -230,6 +230,10 @@ enum
+    ENET_PEER_TIMEOUT_MINIMUM              = 5000,
+    ENET_PEER_TIMEOUT_MAXIMUM              = 30000,
+    ENET_PEER_PING_INTERVAL                = 500,
++   /* VipleStream §ENET-SRC-CHECK (R076): a datagram from an address other than the peer's current one is
++    * dropped unless the current address has been silent for this long (NAT rebinding / client changed
++    * network); then the new address is adopted. */
++   ENET_PEER_ADDRESS_REBIND_QUIET         = 1000,
+    ENET_PEER_UNSEQUENCED_WINDOWS          = 64,
+    ENET_PEER_UNSEQUENCED_WINDOW_SIZE      = 1024,
+    ENET_PEER_FREE_UNSEQUENCED_WINDOWS     = 32,
+@@ -272,6 +276,13 @@ typedef struct _ENetPeer
+    enet_uint8    incomingSessionID;
+    ENetAddress   address;            /**< Internet address of the peer */
+    ENetAddress   localAddress;
++   /* VipleStream §ENET-SRC-CHECK (R076) */
++   ENetAddress   previousAddress;          /**< address before the last adoption (for enet_peer_revert_address) */
++   ENetAddress   previousLocalAddress;
++   enet_uint32   lastAddressReceiveTime;   /**< last datagram from the current address (0 = none yet) */
++   enet_uint32   addressAdoptedTime;       /**< when a new address was adopted and not yet confirmed (0 = none) */
++   enet_uint32   foreignDatagramsDropped;  /**< datagrams dropped because they came from another address */
++   enet_uint32   addressChanges;
+    void *        data;               /**< Application private data, may be freely modified */
+    ENetPeerState state;
+    ENetChannel * channels;
+@@ -558,6 +569,8 @@ ENET_API void                enet_peer_ping (ENetPeer *);
+ ENET_API void                enet_peer_ping_interval (ENetPeer *, enet_uint32);
+ ENET_API void                enet_peer_timeout (ENetPeer *, enet_uint32, enet_uint32, enet_uint32);
+ ENET_API void                enet_peer_reset (ENetPeer *);
++ENET_API void                enet_peer_confirm_address (ENetPeer *);
++ENET_API int                 enet_peer_revert_address (ENetPeer *, enet_uint32);
+ ENET_API void                enet_peer_disconnect (ENetPeer *, enet_uint32);
+ ENET_API void                enet_peer_disconnect_now (ENetPeer *, enet_uint32);
+ ENET_API void                enet_peer_disconnect_later (ENetPeer *, enet_uint32);
+diff --git a/peer.c b/peer.c
+index a7ac01207..99abcffca 100644
+--- a/peer.c
++++ b/peer.c
+@@ -4,6 +4,7 @@
+ */
+ #include <string.h>
+ #define ENET_BUILDING_LIB 1
++#include "enet/time.h"
+ #include "enet/enet.h"
+ 
+ /** @defgroup peer ENet peer functions 
+@@ -275,8 +276,11 @@ enet_peer_reset_outgoing_commands (ENetList * queue)
+     }
+ }
+ 
++/* VipleStream (R076 batch): peer != NULL when commands are dropped while the peer stays up, so the
++ * waiting-data count is given back (it was only ever reduced on dispatch, so dropped unreliable packets
++ * slowly filled maximumWaitingData). The reset path passes NULL: totalWaitingData is zeroed there. */
+ static void
+-enet_peer_remove_incoming_commands (ENetList * queue, ENetListIterator startCommand, ENetListIterator endCommand, ENetIncomingCommand * excludeCommand)
++enet_peer_remove_incoming_commands (ENetPeer * peer, ENetList * queue, ENetListIterator startCommand, ENetListIterator endCommand, ENetIncomingCommand * excludeCommand)
+ {
+     ENetListIterator currentCommand;    
+     
+@@ -295,6 +299,10 @@ enet_peer_remove_incoming_commands (ENetList * queue, ENetListIterator startComm
+        {
+           -- incomingCommand -> packet -> referenceCount;
+ 
++          if (peer != NULL)
++            peer -> totalWaitingData = peer -> totalWaitingData > incomingCommand -> packet -> dataLength ?
++                                         peer -> totalWaitingData - incomingCommand -> packet -> dataLength : 0;
++
+           if (incomingCommand -> packet -> referenceCount == 0)
+             enet_packet_destroy (incomingCommand -> packet);
+        }
+@@ -309,7 +317,7 @@ enet_peer_remove_incoming_commands (ENetList * queue, ENetListIterator startComm
+ static void
+ enet_peer_reset_incoming_commands (ENetList * queue)
+ {
+-    enet_peer_remove_incoming_commands(queue, enet_list_begin (queue), enet_list_end (queue), NULL);
++    enet_peer_remove_incoming_commands(NULL, queue, enet_list_begin (queue), enet_list_end (queue), NULL);
+ }
+  
+ void
+@@ -429,6 +437,10 @@ enet_peer_reset (ENetPeer * peer)
+     peer -> eventData = 0;
+     peer -> totalWaitingData = 0;
+     peer -> flags = 0;
++    peer -> lastAddressReceiveTime = 0;
++    peer -> addressAdoptedTime = 0;
++    peer -> foreignDatagramsDropped = 0;
++    peer -> addressChanges = 0;
+ 
+     memset (peer -> unsequencedWindow, 0, sizeof (peer -> unsequencedWindow));
+     
+@@ -801,7 +813,7 @@ enet_peer_dispatch_incoming_unreliable_commands (ENetPeer * peer, ENetChannel *
+        droppedCommand = currentCommand;
+     }
+ 
+-    enet_peer_remove_incoming_commands (& channel -> incomingUnreliableCommands, enet_list_begin (& channel -> incomingUnreliableCommands), droppedCommand, queuedCommand);
++    enet_peer_remove_incoming_commands (peer, & channel -> incomingUnreliableCommands, enet_list_begin (& channel -> incomingUnreliableCommands), droppedCommand, queuedCommand);
+ }
+ 
+ void
+@@ -1025,3 +1037,27 @@ notifyError:
+ }
+ 
+ /** @} */
++
++/** VipleStream §ENET-SRC-CHECK (R076): the application authenticated a message after an address change. */
++void
++enet_peer_confirm_address (ENetPeer * peer)
++{
++    peer -> addressAdoptedTime = 0;
++}
++
++/** VipleStream §ENET-SRC-CHECK (R076): a message failed authentication within withinMs of an address
++ *  change: go back to the previous address. The current address then has to fall silent again before
++ *  another one is adopted. Returns 1 if the address was reverted. */
++int
++enet_peer_revert_address (ENetPeer * peer, enet_uint32 withinMs)
++{
++    if (peer -> addressAdoptedTime == 0 ||
++        ENET_TIME_DIFFERENCE (peer -> host -> serviceTime, peer -> addressAdoptedTime) > withinMs)
++      return 0;
++
++    memcpy (& peer -> address, & peer -> previousAddress, sizeof (peer -> address));
++    memcpy (& peer -> localAddress, & peer -> previousLocalAddress, sizeof (peer -> localAddress));
++    peer -> addressAdoptedTime = 0;
++    peer -> lastAddressReceiveTime = peer -> host -> serviceTime != 0 ? peer -> host -> serviceTime : 1;
++    return 1;
++}
 diff --git a/protocol.c b/protocol.c
-index 1fa4de0cb..8437d836a 100644
+index 1fa4de0cb..1974dd4ee 100644
 --- a/protocol.c
 +++ b/protocol.c
-@@ -665,7 +665,8 @@ enet_protocol_handle_send_unreliable_fragment (ENetHost * host, ENetPeer * peer,
+@@ -9,6 +9,15 @@
+ #include "enet/time.h"
+ #include "enet/enet.h"
+ 
++/* VipleStream: on a LAN the computed resend timeout is about 2 ms. With the coarse Windows clock a resend never went out before
++ * the next 15.6 ms step anyway; with the accurate clock, ordinary Wi-Fi jitter would make every other packet go out twice.
++ * Other platforms always had an accurate clock and keep the computed value. */
++#ifdef _WIN32
++#define ENET_PROTOCOL_RESEND_TIMEOUT(timeout) ENET_MAX (timeout, 15)
++#else
++#define ENET_PROTOCOL_RESEND_TIMEOUT(timeout) (timeout)
++#endif
++
+ static const size_t commandSizes [ENET_PROTOCOL_COMMAND_COUNT] =
+ {
+     0,
+@@ -665,7 +674,8 @@ enet_protocol_handle_send_unreliable_fragment (ENetHost * host, ENetPeer * peer,
  
      fragmentLength = ENET_NET_TO_HOST_16 (command -> sendFragment.dataLength);
      * currentData += fragmentLength;
@@ -12,7 +159,7 @@ index 1fa4de0cb..8437d836a 100644
          * currentData < host -> receivedData ||
          * currentData > & host -> receivedData [host -> receivedDataLength])
        return -1;
-@@ -695,6 +696,7 @@ enet_protocol_handle_send_unreliable_fragment (ENetHost * host, ENetPeer * peer,
+@@ -695,6 +705,7 @@ enet_protocol_handle_send_unreliable_fragment (ENetHost * host, ENetPeer * peer,
      if (fragmentCount > ENET_PROTOCOL_MAXIMUM_FRAGMENT_COUNT ||
          fragmentNumber >= fragmentCount ||
          totalLength > host -> maximumPacketSize ||
@@ -20,3 +167,87 @@ index 1fa4de0cb..8437d836a 100644
          fragmentOffset >= totalLength ||
          fragmentLength > totalLength - fragmentOffset)
        return -1;
+@@ -1085,8 +1096,28 @@ enet_protocol_handle_incoming_commands (ENetHost * host, ENetEvent * event)
+        
+     if (peer != NULL)
+     {
+-       memcpy(& peer -> address, & host -> receivedPeerAddress, sizeof (host -> receivedPeerAddress));
++       /* VipleStream §ENET-SRC-CHECK (R076): the source-address check above is disabled so that NAT rebinding
++        * and a client changing networks keep the control connection. Taking the address of every datagram let
++        * anyone who guessed the peer ID redirect or break the session, so a datagram from another address is
++        * now dropped while the current address is still active, and adopted only after it has been silent for
++        * ENET_PEER_ADDRESS_REBIND_QUIET. The application can confirm (or undo) an adoption once it has
++        * authenticated a message (enet_peer_confirm_address / enet_peer_revert_address). */
++       if (! enet_address_equal (& host -> receivedPeerAddress, & peer -> address))
++       {
++          if (peer -> lastAddressReceiveTime != 0 &&
++              ENET_TIME_DIFFERENCE (host -> serviceTime, peer -> lastAddressReceiveTime) < ENET_PEER_ADDRESS_REBIND_QUIET)
++          {
++             ++ peer -> foreignDatagramsDropped;
++             return 0;
++          }
++          memcpy (& peer -> previousAddress, & peer -> address, sizeof (peer -> address));
++          memcpy (& peer -> previousLocalAddress, & peer -> localAddress, sizeof (peer -> localAddress));
++          memcpy (& peer -> address, & host -> receivedPeerAddress, sizeof (host -> receivedPeerAddress));
++          peer -> addressAdoptedTime = host -> serviceTime != 0 ? host -> serviceTime : 1;
++          ++ peer -> addressChanges;
++       }
+        memcpy(& peer -> localAddress, & host -> receivedLocalAddress, sizeof (host -> receivedLocalAddress));
++       peer -> lastAddressReceiveTime = host -> serviceTime != 0 ? host -> serviceTime : 1;
+        peer -> incomingDataTotal += host -> receivedDataLength;
+     }
+     
+@@ -1386,6 +1417,7 @@ enet_protocol_check_timeouts (ENetHost * host, ENetPeer * peer, ENetEvent * even
+           outgoingCommand -> roundTripTimeout = roundTripTimeout * ENET_MAX (1, outgoingCommand -> sendAttempts);
+        else
+           outgoingCommand -> roundTripTimeout = roundTripTimeout * peer -> timeoutLimit;
++       outgoingCommand -> roundTripTimeout = ENET_PROTOCOL_RESEND_TIMEOUT (outgoingCommand -> roundTripTimeout);
+ 
+        if (outgoingCommand -> packet != NULL)
+        {
+@@ -1507,6 +1539,7 @@ enet_protocol_check_outgoing_commands (ENetHost * host, ENetPeer * peer, ENetLis
+           if (outgoingCommand -> roundTripTimeout == 0) {
+              outgoingCommand -> roundTripTimeout = peer -> roundTripTime + ENET_MIN (peer -> roundTripTime, 4 * ENET_MAX (1, peer -> roundTripTimeVariance));
+              outgoingCommand -> roundTripTimeout = ENET_MIN (outgoingCommand -> roundTripTimeout, peer->timeoutMaximum / 5);
++             outgoingCommand -> roundTripTimeout = ENET_PROTOCOL_RESEND_TIMEOUT (outgoingCommand -> roundTripTimeout);
+           }
+ 
+           if (enet_list_empty (& peer -> sentReliableCommands))
+diff --git a/win32.c b/win32.c
+index a93594b66..2f52c3aec 100644
+--- a/win32.c
++++ b/win32.c
+@@ -115,16 +115,31 @@ enet_host_random_seed (void)
+     return (enet_uint32) GetTickCount ();
+ }
+ 
++/* VipleStream: GetTickCount () only advances every 15.6 ms, whatever the timer resolution is, so a 4 ms wait took up to
++ * 18 ms and round trip times of a few ms were often measured as 15 or 16. The performance counter has no such steps.
++ * It wraps after the same 49.7 days. */
++static enet_uint32
++enet_time_milliseconds (void)
++{
++    LARGE_INTEGER counter, frequency;
++
++    QueryPerformanceFrequency (& frequency);
++    QueryPerformanceCounter (& counter);
++
++    return (enet_uint32) ((counter.QuadPart / frequency.QuadPart) * 1000 +
++                          (counter.QuadPart % frequency.QuadPart) * 1000 / frequency.QuadPart);
++}
++
+ enet_uint32
+ enet_time_get (void)
+ {
+-    return (enet_uint32) GetTickCount () - timeBase;
++    return enet_time_milliseconds () - timeBase;
+ }
+ 
+ void
+ enet_time_set (enet_uint32 newTimeBase)
+ {
+-    timeBase = (enet_uint32) GetTickCount () - newTimeBase;
++    timeBase = enet_time_milliseconds () - newTimeBase;
+ }
+ 
+ int
