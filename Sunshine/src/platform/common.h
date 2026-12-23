@@ -872,6 +872,20 @@ namespace platf {
 #endif
 
   /**
+   * @brief §REVIEW-1224 P11-1：中途重開擷取時收掉舊的 display，但它的裝置先留著，讓驅動不必整個卸掉再載入。
+   * @details 回傳值只是握著那個裝置，不可以拿來擷取；新的 display 開好（或等太久）就放掉。還有別人握著 display、
+   *          裝置已經遺失、或不是 Windows 時回 nullptr，等於單純的 disp.reset()。
+   */
+#ifdef _WIN32
+  std::shared_ptr<void> release_display_keep_device(std::shared_ptr<display_t> &disp);
+#else
+  inline std::shared_ptr<void> release_display_keep_device(std::shared_ptr<display_t> &disp) {
+    disp.reset();
+    return nullptr;
+  }
+#endif
+
+  /**
    * @brief Check if GPUs/drivers have changed since the last call to this function.
    * @return `true` if a change has occurred or if it is unknown whether a change occurred.
    */

@@ -1352,6 +1352,28 @@ namespace platf {
     return dxgi::t_shared_devices->reused();
   }
 
+  std::shared_ptr<void> release_display_keep_device(std::shared_ptr<display_t> &disp) {
+    dxgi::device_t device;
+    dxgi::device_ctx_t ctx;
+    // 別的執行緒還握著 display（放棄等待的那條路）就不留：它可能正卡在這個裝置的鎖裡
+    if (disp.use_count() == 1) {
+      if (auto *base = dynamic_cast<dxgi::display_base_t *>(disp.get()); base && base->device && base->device_ctx) {
+        base->device->AddRef();
+        device.reset(base->device.get());
+        base->device_ctx->AddRef();
+        ctx.reset(base->device_ctx.get());
+      }
+    }
+    disp.reset();
+    if (!device || FAILED(device->GetDeviceRemovedReason())) {
+      return nullptr;
+    }
+    // 舊的貼圖現在就還回去，不要跟新的 display 一起佔著顯示記憶體
+    ctx->ClearState();
+    ctx->Flush();
+    return std::make_shared<dxgi::device_t>(std::move(device));
+  }
+
   /**
    * Pick a display adapter and capture method.
    * @param hwdevice_type enables possible use of hardware encoder

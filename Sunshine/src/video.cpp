@@ -2483,10 +2483,25 @@ namespace video {
               std::this_thread::sleep_for(20ms);
             }
 
+            // Release the display before reenumerating displays, since some capture backends
+            // only support a single display session per device/application.
+            // §REVIEW-1224 P11-1：複製先放掉，裝置留到新的 display 開好。原本這一刻行程裡沒有任何裝置，NVIDIA 要把驅動
+            // 整個重新載入（約 0.2 秒），改解析度、跳 UAC 時畫面就多停這麼久。
+            const auto reopen_t0 = std::chrono::steady_clock::now();
+            std::shared_ptr<void> old_device;
+            if (disp_source == 0) {
+              old_device = platf::release_display_keep_device(disp);
+            }
+            const bool old_device_kept = static_cast<bool>(old_device);
+            int reopen_tries = 0;
+
             while (capture_ctx_queue->running()) {
-              // Release the display before reenumerating displays, since some capture backends
-              // only support a single display session per device/application.
               disp.reset();
+
+              // 一直開不起來（沒有輸出、螢幕關著）：不要一直握著顯示卡
+              if (old_device && std::chrono::steady_clock::now() - reopen_t0 > 3s) {
+                old_device.reset();
+              }
 
               // §REVIEW-1103：上面等 display 參照釋放時會 erase 掉已停止的 ctx；reinit 剛好碰上最後一個
               // client 離開時 capture_ctxs 會是空的，display_config_for 對空 vector 取 front() 是 UB。
@@ -2500,6 +2515,7 @@ namespace video {
                 capture_ctxs.emplace_back(std::move(*queued_ctx));
               }
               if (capture_ctxs.empty()) {
+                old_device.reset();  // 不知道要等多久
                 auto next_ctx = capture_ctx_queue->pop();
                 if (!next_ctx) {
                   return;
@@ -2510,6 +2526,8 @@ namespace video {
               // M1b S1-08（§C.5）：與舊版同樣以 capture_ctxs 的設定建 display（舊版固定用 front()）
               const auto &cfg = display_config_for(capture_ctxs);
               disp_source = cfg.captureSource;
+              ++reopen_tries;
+              const platf::capture_device_scope_t open_devices;  // 每試一次重來：上一次失敗的裝置不要再拿來用
 
               if (disp_source == 1 || disp_source == 2) {
                 // VR／palvr：不列舉桌面、不處理 switch_display（display 自己依 adapter 規則建 device）
@@ -2528,9 +2546,17 @@ namespace video {
                 reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], cfg);
               }
               if (disp) {
+                const auto now = std::chrono::steady_clock::now();
+                const auto ms_since = [now](std::chrono::steady_clock::time_point from) {
+                  return std::chrono::duration_cast<std::chrono::milliseconds>(now - from).count();
+                };
+                BOOST_LOG(info) << "[VIPLE-CAP-OPEN] capture reopened ms="sv << ms_since(reopen_t0) << " waitMs="sv << ms_since(reinit_wait_started) - ms_since(reopen_t0)
+                                << " tries="sv << reopen_tries << " keptOld="sv << (old_device_kept ? 1 : 0) << " source="sv << disp_source
+                                << " devices created="sv << open_devices.created() << " reused="sv << open_devices.reused();
                 break;
               }
             }
+            old_device.reset();
             if (!disp) {
               return;
             }

@@ -4526,9 +4526,13 @@ client：
 ```
 [VIPLE-CAP-OPEN] capture opened ms=<毫秒> source=<0|1|2> devices created=<N> reused=<M>
 [VIPLE-CAP-OPEN] encoder probe source=<0|1> devices created=<N> reused=<M>
+[VIPLE-CAP-OPEN] capture reopened ms=<毫秒> waitMs=<毫秒> tries=<次數> keptOld=<0|1> source=<0|1|2> devices created=<N> reused=<M>
 ```
 - 第一行每場一次：擷取執行緒從列舉顯示器到擷取開好花了多久。`source` 0 是桌面、1 與 2 是 VR。擷取執行緒還在（第二個 client 加入）時不會再印。
 - 第二行每次探測編碼器一次，沿用既有結果、完全沒建裝置時不印。
+- 第三行每次串流中重開擷取一次（改解析度、切 HDR、跳 UAC、切換顯示器、擷取失敗重試）。`waitMs` 是等編碼器放開舊畫面的時間，
+  `ms` 是之後列舉加開擷取的時間，`tries` 大於 1 表示前幾次開不起來（每次失敗隔 0.2 秒以上）。
+  `keptOld=1` 表示舊的裝置有留到新的開好，NVIDIA 不必重新載入驅動；VR、裝置已經遺失、或等超過 10 秒放棄時是 0。
 - `created` 是這段時間新建的 D3D11 裝置數，`reused` 是沿用了幾次。Windows 桌面正常是 `created=1`（有輸出的卡每張一個）、`reused` 2 以上；
   NVIDIA 卡在行程裡沒有別的裝置時每多建一個大約多 0.2 秒。`created` 變大表示中間開擷取失敗過，或沿用的裝置擷取不了、換了新的，往上看錯誤行。
 - Linux 與 macOS 的 `created`、`reused` 固定是 0，只看 `ms`。
