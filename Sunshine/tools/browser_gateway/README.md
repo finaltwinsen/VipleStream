@@ -76,6 +76,8 @@ common-c 與 libdatachannel 的回呼一律先轉回主執行緒。
 
 - `tests/build.sh`：單元測試（碼率與線路模擬、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析）。只需要編譯器、Boost 標頭、OpenSSL、nlohmann_json。
 - `tests/test_pointer_policy.mjs`：前端鎖住與放開滑鼠的規則，用假的瀏覽器跑正式的 `input.js`。`node test_pointer_policy.mjs`，`build.sh` 有 node 時也會跑。
+- `tests/test_rtc_worker.mjs`：WebRTC 的影像軌交給 worker（Safari）、交不過去時留在 WebSocket、手機切到背景再回來。用假的瀏覽器跑正式的
+  `rtc.js`、`video.js`、`link.js`，跑法同上。
 - `tests/page_harness.cpp`＋`tests/page_check.mjs`：端到端。harness 用預先編好的 H.264 檔代替主機（每張補到要求的碼率，壓低線路時才量得出反應），其他全是正式的程式；
   page_check 用 headless Chrome 跑真正的前端，涵蓋配對、清單、WebSocket 與 WebRTC 的畫面、退回、輸入。需要一個會回
   `/serverinfo`、`/applist`、`/appasset` 的 HTTP 伺服器。設定裡的 `bindAddress` 填 `127.0.0.1` 就只綁迴路，也不會去問 STUN。

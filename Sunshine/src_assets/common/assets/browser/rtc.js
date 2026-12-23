@@ -2,14 +2,55 @@
 
 const ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
 
-export const rtcSupported = () =>
-  typeof RTCPeerConnection !== 'undefined' && typeof MediaStreamTrackProcessor !== 'undefined';
+/**
+ * 從 WebRTC 的影像軌拿到一張張畫面的地方：'1'＝這個執行緒（Chrome）；'worker'＝只有 worker 裡有
+ * MediaStreamTrackProcessor，要把整條軌交過去（Safari 18 起，照 W3C 規格）；'0'＝都沒有，只能走 WebSocket。
+ * @param {object} env 全域物件
+ * @param {{track: boolean}|null} worker worker 回報自己有什麼
+ */
+export const rtcMode = (env, worker) => {
+  if (!env.RTCPeerConnection) return '0';
+  if (env.MediaStreamTrackProcessor) return '1';
+  return worker?.track ? 'worker' : '0';
+};
+
+/** 緩衝由編碼端與遊戲節奏決定就好，瀏覽器預設會為了平順多壓幾十毫秒。兩個屬性都沒有的，靠閘道在封包裡帶的 playout-delay */
+export function lowLatency(receiver) {
+  try {
+    if ('jitterBufferTarget' in receiver) receiver.jitterBufferTarget = 0;
+    else if ('playoutDelayHint' in receiver) receiver.playoutDelayHint = 0;
+  } catch {
+    // 不收這個值就用預設的
+  }
+}
+
+/** 兩次 inbound-rtp 之間的變化。每個瀏覽器給的欄位不一樣，缺的算 0，不可以讓 NaN 進到畫面與回報 */
+export function statsDelta(p, s, rtt) {
+  const d = (k) => (Number.isFinite(s[k] - p[k]) ? s[k] - p[k] : 0);
+  const got = d('packetsReceived');
+  const lost = d('packetsLost');
+  const emitted = d('jitterBufferEmittedCount');
+  const decoded = d('framesDecoded');
+  const secs = d('timestamp') / 1000;
+  return {
+    loss: got + lost > 0 ? Math.max(0, Math.round((lost * 1000) / (got + lost))) : 0,
+    rtt: Math.round(rtt) || 0,
+    jb: emitted > 0 ? Math.round((d('jitterBufferDelay') * 1000) / emitted) : 0,
+    kbps: secs > 0 ? (d('bytesReceived') * 8) / 1000 / secs : 0,
+    decodeMs: decoded > 0 ? (d('totalDecodeTime') * 1000) / decoded : 0,
+  };
+}
 
 export class Rtc {
-  /** @param {{send: (m: object) => void, onReadable: (s: ReadableStream) => void, onAudio: (b: ArrayBuffer) => void,
+  /** @param {{send: (m: object) => void, onReadable: (s: ReadableStream) => void,
+   *           onTrack: (t: MediaStreamTrack, id: number) => void, onTrackEnd: () => void, onAudio: (b: ArrayBuffer) => void,
    *           onStats: (s: object) => void, onEvent: (e: string) => void, onStep: (s: string) => void}} cb */
   constructor(cb) {
     this.cb = cb;
+    this.mode = '0'; // 見 rtcMode()，由 session.js 問過 worker 之後填
+    this.track = 0; // 交給 worker 的那條軌的編號，0＝沒有
+    this.tracks = 0;
+    this.broken = false; // 軌交不過去：再試也一樣
     this.pc = null;
     this.input = null;
     this.move = null;
@@ -32,7 +73,10 @@ export class Rtc {
 
   async offer(sdp) {
     this.close();
-    if (!rtcSupported()) return;
+    if (this.mode === '0' || this.broken) {
+      this.#refuse();
+      return;
+    }
     this.cb.onStep('rtc-create');
     this.kinds = { me: {}, host: {} };
     for (const m of sdp.matchAll(/a=candidate[^\r\n]*/g)) this.#kind('host', m[0]);
@@ -45,15 +89,20 @@ export class Rtc {
     };
     pc.ontrack = (e) => {
       if (pc !== this.pc || e.track.kind !== 'video') return;
-      try {
-        // 緩衝由編碼端與遊戲節奏決定就好，瀏覽器預設會為了平順多壓幾十毫秒
-        e.receiver.jitterBufferTarget = 0;
-      } catch {
-        // 舊版沒有這個屬性
-      }
+      lowLatency(e.receiver);
       this.cb.onStep('rtc-track');
-      const { readable } = new MediaStreamTrackProcessor({ track: e.track, maxBufferSize: 1 });
-      this.cb.onReadable(readable);
+      if (this.mode === 'worker') {
+        this.track = ++this.tracks;
+        try {
+          this.cb.onTrack(e.track, this.track);
+        } catch (x) {
+          this.trackFailed(this.track, x && x.name);
+          return;
+        }
+      } else {
+        const { readable } = new MediaStreamTrackProcessor({ track: e.track, maxBufferSize: 1 });
+        this.cb.onReadable(readable);
+      }
       this.#watch(pc, e.receiver);
     };
     pc.ondatachannel = (e) => {
@@ -85,6 +134,20 @@ export class Rtc {
         this.close();
       }
     }
+  }
+
+  /** 空的 answer＝這個瀏覽器不收，閘道這一場就不再試，不會每隔一陣子又連一次 */
+  #refuse() {
+    this.cb.send({ t: 'answer', sdp: '' });
+  }
+
+  /** worker 拿不到畫面：留在 WebSocket，畫面一直是它在出，不會中斷 */
+  trackFailed(id, why) {
+    if (!id || id !== this.track) return; // 已經換成別條或關掉了
+    this.broken = true;
+    this.cb.onEvent('rtc track-failed ' + (why || 'unknown'));
+    this.#refuse();
+    this.close();
   }
 
   ice(m) {
@@ -124,18 +187,7 @@ export class Rtc {
       const p = this.prev;
       this.prev = inb;
       if (!p || p.id !== inb.id) return;
-      const got = inb.packetsReceived - p.packetsReceived;
-      const lost = inb.packetsLost - p.packetsLost;
-      const emitted = inb.jitterBufferEmittedCount - p.jitterBufferEmittedCount;
-      const secs = (inb.timestamp - p.timestamp) / 1000;
-      this.cb.onStats({
-        loss: got + lost > 0 ? Math.max(0, Math.round((lost * 1000) / (got + lost))) : 0,
-        rtt: Math.round(rtt),
-        jb: emitted > 0 ? Math.round(((inb.jitterBufferDelay - p.jitterBufferDelay) * 1000) / emitted) : 0,
-        kbps: secs > 0 ? ((inb.bytesReceived - p.bytesReceived) * 8) / 1000 / secs : 0,
-        decodeMs: inb.framesDecoded > p.framesDecoded
-          ? ((inb.totalDecodeTime - p.totalDecodeTime) * 1000) / (inb.framesDecoded - p.framesDecoded) : 0,
-      });
+      this.cb.onStats(statsDelta(p, inb, rtt));
     }, 250);
   }
 
@@ -144,6 +196,11 @@ export class Rtc {
     const pc = this.pc;
     this.pc = this.input = this.move = null;
     this.pending = [];
+    if (this.track) {
+      // 交出去的軌不會跟著 pc.close() 結束（WebKit 會為了 worker 那一份留著來源），要另外叫它停
+      this.track = 0;
+      this.cb.onTrackEnd();
+    }
     if (pc) {
       pc.onicecandidate = pc.ontrack = pc.ondatachannel = pc.onconnectionstatechange = null;
       this.cb.onStep('rtc-close');

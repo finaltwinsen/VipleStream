@@ -4,13 +4,14 @@ import { AudioOut } from './audio.js';
 import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
-import { Rtc, rtcSupported } from './rtc.js';
+import { Rtc, rtcMode } from './rtc.js';
 import { HD_AREA, autoLimit, directLimit, fitSize, lastRate, rememberRate, settings, streamSize, visits } from './settings.js';
 import { Trace } from './trace.js';
 
 /** 文字還沒確認送達時，後面的輸入最多等這麼久；再久就像當掉，寧可接受順序可能顛倒 */
 const FENCE_MS = 1500;
 const RTC_WAIT_MS = 3000;
+const CAPS_WAIT_MS = 5000;
 
 /** 主機上網址的 token、配對碼、輸入的文字與程式名稱都不可以進 log */
 const log = (s) => console.info('[VIPLE-BROWSER] ' + s);
@@ -18,7 +19,7 @@ const log = (s) => console.info('[VIPLE-BROWSER] ' + s);
 export class Session {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、cursor、fatal
+   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、cursor、fatal、renew
    */
   constructor(canvas, on) {
     this.canvas = canvas;
@@ -28,6 +29,10 @@ export class Session {
     this.size = null; // 這一場照螢幕算出來的解析度
     this.entry = 0; // 經過入口時的碼率上限
     this.motion = false; // 現在的畫布是不是給補幀用的
+    this.canvasLost = false; // WebGL 被系統收走過
+    this.noBlend = false;
+    this.caps = null; // worker 有什麼，見 #rtcMode()
+    this.gotCaps = null;
     this.app = 0;
     this.held = null; // 等文字送達的輸入，見 text()
     this.fence = 0;
@@ -57,6 +62,9 @@ export class Session {
     this.rtc = new Rtc({
       send: (m) => this.json(m),
       onReadable: (stream) => this.worker?.postMessage({ k: 'readable', stream }, [stream]),
+      // 沒有 worker 就是正在離開，軌留在原地跟著連線一起關。交不出去時這裡會丟例外，由 rtc.js 處理
+      onTrack: (track, id) => this.worker?.postMessage({ k: 'track', track, id }, [track]),
+      onTrackEnd: () => this.worker?.postMessage({ k: 'trackEnd' }),
       onAudio: (b) => this.worker?.postMessage({ k: 'audio', b }, [b]),
       onStats: (s) => {
         this.info.rtc = s;
@@ -81,9 +89,21 @@ export class Session {
     this.#note(e);
   }
 
+  /** 這個瀏覽器從哪裡拿得到 WebRTC 的畫面。主執行緒自己有就不必等 worker；worker 沒載入好之前本來也不能開始 */
+  async #rtcMode() {
+    if (rtcMode(self, { track: true }) === 'worker' && !this.caps) {
+      this.caps = await new Promise((ok) => {
+        this.gotCaps = ok;
+        setTimeout(() => ok({ track: false }), CAPS_WAIT_MS);
+      });
+    }
+    return (this.rtc.mode = rtcMode(self, this.caps));
+  }
+
   async #params(takeover) {
     let { w, h } = (this.size = streamSize());
-    const fps = settings.blend ? Math.max(30, settings.fps / 2) : settings.fps;
+    const motion = settings.blend && !this.noBlend;
+    const fps = motion ? Math.max(30, settings.fps / 2) : settings.fps;
     const pick = () => pickCodecs({ w, h, fps, saver: settings.saver, exclude: this.exclude });
     let codecs = await pick();
     if (!codecs.length && w * h > HD_AREA) { // 這麼大的硬體解不動：退到 1080p
@@ -91,9 +111,12 @@ export class Session {
       codecs = await pick();
     }
     if (!codecs.length) return null;
+    const mode = await this.mode;
+    // 補幀要用 RTP 時間把向量對回畫面。瀏覽器不給的話，走 WebRTC 就只剩一半的張數又補不出來
+    const rtc = mode === '1' || (mode === 'worker' && (!motion || this.caps.rtpTime));
     return {
-      t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, motion: settings.blend, codecs,
-      transport: rtcSupported() ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
+      t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, motion, codecs,
+      transport: rtc ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
     };
   }
 
@@ -101,21 +124,18 @@ export class Session {
   async start(app, takeover) {
     this.app = app;
     const audioPort = this.audio.open(); // 先呼叫再 await，手勢才還有效
+    const worker = this.#spawn(); // 要先問它開不開得了影像軌
     const start = await this.#params(takeover);
+    if (this.closed) return true;
     if (!start) {
       this.audio.close();
+      this.worker = null;
+      worker.terminate();
       return false;
     }
     const port = await audioPort;
     if (this.closed) return true;
     if (this.audio.failed) this.on.noAudio();
-    const worker = (this.worker = new Worker(new URL('stream-worker.js', import.meta.url), { type: 'module' }));
-    worker.onmessage = (e) => this.#fromWorker(e.data);
-    worker.onerror = (e) => {
-      log('worker error ' + e.message);
-      this.#note('worker error');
-      this.on.end({ code: 'error', msg: '' });
-    };
     const canvas = this.canvas.transferControlToOffscreen();
     this.motion = start.motion;
     this.entry = start.kbps;
@@ -123,11 +143,25 @@ export class Session {
     worker.postMessage({ k: 'audioOn', on: this.audio.running });
     log(`start ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs} transport=${start.transport}`);
     const chrome = /Chrome\/(\d+)/.exec(navigator.userAgent)?.[1] || '0';
+    // 同一個問題在不同 iOS 版本結果不同（18 起 worker 才有影像軌處理器），要看得出是哪一版
+    const safari = chrome === '0' && /Version\/([\d.]+).* Safari\//.exec(navigator.userAgent)?.[1];
     const m = metrics();
-    this.#note(`chrome=${chrome} view=${m.iw}x${m.ih} screen=${m.sw}x${m.sh} bar=${barVisible(m) ? 1 : 0} cores=${navigator.hardwareConcurrency || 0} memory=${navigator.deviceMemory || 0} visits=${visits()}`
-      + ` codecs=${start.codecs.join('+')} rtc=${rtcSupported() ? 1 : 0}`);
+    this.#note(`chrome=${chrome}${safari ? ` safari=${safari}` : ''} view=${m.iw}x${m.ih} screen=${m.sw}x${m.sh} bar=${barVisible(m) ? 1 : 0} cores=${navigator.hardwareConcurrency || 0} memory=${navigator.deviceMemory || 0} visits=${visits()}`
+      + ` codecs=${start.codecs.join('+')} rtc=${this.rtc.mode}`);
     this.trace.begin();
     return true;
+  }
+
+  #spawn() {
+    const worker = (this.worker = new Worker(new URL('stream-worker.js', import.meta.url), { type: 'module' }));
+    this.mode = this.#rtcMode();
+    worker.onmessage = (e) => this.#fromWorker(e.data);
+    worker.onerror = (e) => {
+      log('worker error ' + e.message);
+      this.#note('worker error');
+      this.on.end({ code: 'error', msg: '' });
+    };
+    return worker;
   }
 
   /** 換設定後重新連線。takeover 只有使用者剛按了「接手」才帶，不沿用上一次的 */
@@ -202,6 +236,19 @@ export class Session {
         }
         break;
       }
+      case 'canvasLost':
+        this.note('canvas lost');
+        // 又來一次就不補幀了，2D 的畫布瀏覽器會自己救回來
+        this.noBlend = this.canvasLost;
+        this.canvasLost = true;
+        this.restart();
+        this.on.renew();
+        break;
+      case 'caps':
+        this.caps = d.caps;
+        this.gotCaps?.(d.caps);
+        break;
+      case 'trackFail': this.rtc.trackFailed(d.id, d.why); break;
       case 'quiet': this.on.quiet(d.on); break;
       case 'event': log(d.e); break;
       case 'unsent': this.trace.keep(d.list); break;

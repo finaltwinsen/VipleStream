@@ -11,6 +11,7 @@ let start = null;
 let rtc = null; // 主執行緒量到的 {loss, rtt, jb}
 let restartTimer = 0;
 let hidden = false; // 分頁在背景
+let wake = { until: 0, decoded: 0 }; // 剛回到前景：解碼器還沒重新開始
 let lastDropped = 0;
 let lastDecoded = 0;
 const last = { at: 0, drawn: 0, blended: 0, decoded: 0, dropped: 0, bytes: 0 };
@@ -24,6 +25,7 @@ const MAX_NOTES = 40;
 const STALL_MS = 1500;
 // 閘道每秒至少有一則統計，聲音更密：這麼久什麼都沒有就是線路停了。真的判定斷線要 8 秒，先讓人看到提示、可以離開
 const QUIET_MS = 2500;
+const WAKE_MS = 5000;
 let quietAt = 0;
 let notes = [];
 let ready = false;
@@ -55,6 +57,7 @@ const video = new VideoPipe({
   requestKey: () => link?.json({ t: 'idr' }),
   onFirst: (via) => post({ k: 'first', via }),
   onSize: (w, h) => post({ k: 'size', w, h }),
+  onCanvasLost: () => post({ k: 'canvasLost' }),
   onFatal: (codec) => post({ k: 'fatal', codec }),
   onEvent: event,
 });
@@ -129,8 +132,9 @@ setInterval(() => {
     fb.frame = video.ack.frame;
     fb.at = video.ack.at;
   }
-  // 分頁切到背景時瀏覽器會停止解碼，不是解不出來
-  if (hidden) fb.hid = true;
+  // 分頁切到背景時瀏覽器會停止解碼，不是解不出來。剛回來時也一樣：手機要等下一張關鍵幀才接得起來，
+  // 這時說沒有解出東西的話，閘道會當成這個瀏覽器解不了，整場不再用 WebRTC
+  if (hidden || (performance.now() < wake.until && c.decoded === wake.decoded)) fb.hid = true;
   link.json(fb);
 }, FB_MS);
 
@@ -190,6 +194,14 @@ self.onmessage = (ev) => {
     case 'readable':
       video.readable(d.stream);
       break;
+    case 'track': {
+      const why = video.openTrack(d.track);
+      if (why) post({ k: 'trackFail', id: d.id, why });
+      break;
+    }
+    case 'trackEnd':
+      video.endTrack();
+      break;
     case 'rtc':
       rtc = d.s;
       break;
@@ -202,7 +214,9 @@ self.onmessage = (ev) => {
       audio.setEnabled(d.on);
       break;
     case 'hidden':
+      if (hidden && !d.on) wake = { until: performance.now() + WAKE_MS, decoded: video.count.decoded };
       hidden = d.on;
+      video.setHidden(d.on);
       break;
     case 'retry':
       link?.retryNow();
@@ -230,3 +244,13 @@ self.onmessage = (ev) => {
       break;
   }
 };
+
+// 主執行緒要先知道這裡開不開得了影像軌，才決定要不要跟閘道說能走 WebRTC。
+// rtpTime＝畫面帶不帶 RTP 時間；沒有的話（Safari）補幀用的向量對不回畫面
+post({
+  k: 'caps',
+  caps: {
+    track: typeof MediaStreamTrackProcessor !== 'undefined',
+    rtpTime: typeof VideoFrame !== 'undefined' && 'metadata' in VideoFrame.prototype,
+  },
+});

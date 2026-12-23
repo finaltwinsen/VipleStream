@@ -5,9 +5,35 @@ const PING_MS = 2000;
 // 行動網路換基地台時 TCP 常會卡好幾秒才恢復，太早放棄反而更慢；
 // 但完全不設的話，斷掉的 TCP 要好幾分鐘才會被系統發現。
 const DEAD_MS = 8000;
+// 從背景回來時那條連線多半已經沒了（手機把整個頁面停住、插座收走），不必再等滿 8 秒
+const WAKE_QUIET_MS = 2500;
+const WAKE_DEAD_MS = 3000;
 const CONNECT_MS = 10000;
 const STABLE_MS = 5000;
 const RETRY_GAP_MS = 1000;
+const LOST_STEP_MS = CONNECT_MS + BACKOFF_MS.at(-1) + 1000;
+
+/**
+ * 斷線多久了，用來決定要不要放棄。頁面在背景時整個被停住，那段時間沒有試過重連，不能算：
+ * 不然切出去五分鐘、一回來就直接離開串流。所以兩次狀態之間最多只算一次連線嘗試的長度。
+ */
+export class LostTime {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.total = 0;
+    this.at = null;
+  }
+
+  /** @param {number} now 每次連線狀態改變時呼叫。傳回算到現在的毫秒數 */
+  step(now) {
+    if (this.at !== null) this.total += Math.min(now - this.at, LOST_STEP_MS);
+    this.at = now;
+    return this.total;
+  }
+}
 
 export class Link {
   /**
@@ -26,6 +52,7 @@ export class Link {
     this.tickTimer = 0;
     this.pingId = 0;
     this.pingAt = 0;
+    this.deadMs = DEAD_MS;
     this.lastRx = 0;
     this.openedAt = 0;
     this.bytes = 0;
@@ -64,6 +91,10 @@ export class Link {
   /** 使用者點「立即重試」，或分頁回到前景 */
   retryNow() {
     if (this.stopped) return;
+    if (this.open) {
+      this.#probe();
+      return;
+    }
     if (this.ws) {
       // 沒有訊號時一次連線要等 10 秒才放棄。使用者按了就丟掉那一次重來，不然看起來像按鈕壞了
       if (this.ws.readyState !== 0 || performance.now() - this.lastRx < RETRY_GAP_MS) return;
@@ -71,6 +102,20 @@ export class Link {
     }
     clearTimeout(this.retryTimer);
     this.#connect();
+  }
+
+  /** 看起來還連著，但很久沒有東西：馬上問一次，等得比平常短 */
+  #probe() {
+    const now = performance.now();
+    if (now - this.lastRx < WAKE_QUIET_MS) return;
+    this.deadMs = WAKE_DEAD_MS;
+    this.#ping(this.ws, now);
+  }
+
+  #ping(ws, now) {
+    this.pingId = (this.pingId + 1) & 0x7fffffff;
+    this.pingAt = this.lastPing = now;
+    ws.send(JSON.stringify({ t: 'ping', id: this.pingId }));
   }
 
   #connect() {
@@ -88,6 +133,7 @@ export class Link {
     this.openedAt = 0;
     this.lastRx = began;
     this.pingAt = 0;
+    this.deadMs = DEAD_MS;
     this.rtt = 0;
     this.cb.onState({ state: 'connecting', attempt: this.attempt });
 
@@ -103,6 +149,7 @@ export class Link {
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
       this.lastRx = performance.now();
+      this.deadMs = DEAD_MS;
       if (typeof e.data !== 'string') {
         this.bytes += e.data.byteLength;
         this.cb.onBinary(e.data);
@@ -150,7 +197,7 @@ export class Link {
     if (this.pingAt) {
       // 只看「ping 送出之後有沒有收到任何東西」：分頁在背景時計時器會被拉長，
       // 用單純的閒置時間會把好好的連線誤判成斷線。
-      if (this.lastRx < this.pingAt && now - this.pingAt > DEAD_MS) {
+      if (this.lastRx < this.pingAt && now - this.pingAt > this.deadMs) {
         this.#drop();
         this.#lost('silent');
         return;
@@ -159,9 +206,7 @@ export class Link {
     } else if (now - (this.lastPing || 0) < PING_MS) {
       return;
     }
-    this.pingId = (this.pingId + 1) & 0x7fffffff;
-    this.pingAt = this.lastPing = now;
-    ws.send(JSON.stringify({ t: 'ping', id: this.pingId }));
+    this.#ping(ws, now);
   }
 
   #drop(code) {

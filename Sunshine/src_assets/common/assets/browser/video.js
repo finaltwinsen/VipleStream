@@ -14,6 +14,7 @@ const KEY_RETRY_MS = 1000;
 const STUCK_MS = 1500;
 const STUCK_CHUNKS = 8;
 const RTC_FRESH_MS = 700;
+const WAKE_KEY_MS = 500;
 // 等著上螢幕的畫面。網路與解碼的抖動會讓兩張擠在同一格、下一格沒有：分兩格顯示就順了，不必丟掉一張。
 const SPARE = 3; // 最多比目標多留幾張；一次補來十幾張時只留最新的
 const CATCH_UP_DRAWS = 20; // 多出來的一直消不掉（約三分之一秒）就丟一張，延遲不可以越積越多
@@ -29,7 +30,7 @@ const BLEND_MAX_MS = 15; // 30 張補成 60 時；張數更多時照比例收緊
 const ACCEL = ['prefer-hardware', 'no-preference', 'prefer-software'];
 
 export class VideoPipe {
-  /** @param {{requestKey: () => void, onFirst: (via: string) => void, onSize: (w: number, h: number) => void,
+  /** @param {{requestKey: () => void, onFirst: (via: string) => void, onSize: (w: number, h: number) => void, onCanvasLost: () => void,
    *           onFatal: (codec: string) => void, onEvent: (e: string) => void}} cb */
   constructor(cb) {
     this.cb = cb;
@@ -68,6 +69,11 @@ export class VideoPipe {
     this.generation = 0;
     this.first = false;
     this.reader = null;
+    this.processor = null; // 影像軌在這裡開的時候才有，見 openTrack()
+    this.rtcTrack = null;
+    this.hidden = false;
+    this.asleep = false; // 在背景時解碼器被系統收掉，等回到前景再開
+    this.lostTold = false;
     this.size = 0;
     this.arrival = new Map();
     this.ack = null;
@@ -82,6 +88,7 @@ export class VideoPipe {
     this.#drop();
     this.blender?.dispose();
     this.blender = this.ctx = this.pushed = null;
+    this.lostTold = false;
     this.motions.clear();
     this.used = null;
     this.trials = [];
@@ -117,12 +124,38 @@ export class VideoPipe {
 
   dispose() {
     clearInterval(this.timer);
+    this.endTrack();
     this.generation++;
     this.reader?.cancel().catch(() => {});
     this.reader = null;
     this.#closeDecoder();
     this.#drop();
     this.blender?.dispose();
+  }
+
+  /**
+   * 分頁切到背景或回來。手機在背景時不給用硬體解碼器：那時出的錯不是格式解不動，不可以算進「換一種解碼器」；
+   * 重建也只會再錯一次，等回到前景再開。
+   */
+  setHidden(on) {
+    if (on === this.hidden) return;
+    this.hidden = on;
+    if (on) return;
+    this.asleep = false;
+    if (this.source === 'ws') {
+      if (this.config && this.needKey) this.#wakeKey();
+      return;
+    }
+    // WebRTC 的解碼器是瀏覽器自己的。多半會自己接著解；沒有的話它要一張關鍵幀
+    const seen = this.count.decoded;
+    setTimeout(() => {
+      if (!this.hidden && this.source === 'rtc' && this.count.decoded === seen) this.#wakeKey();
+    }, WAKE_KEY_MS);
+  }
+
+  #wakeKey() {
+    this.keyAskedAt = -1e9;
+    this.#askKey(performance.now());
   }
 
   /** 還沒畫的全部不要 */
@@ -159,6 +192,11 @@ export class VideoPipe {
       this.source = 'ws';
       this.needKey = true;
       this.cb.onEvent('video-source ws');
+    }
+
+    if (this.asleep) {
+      this.needKey = true;
+      return;
     }
 
     const gap = this.lastFrameNo >= 0 && p.frame !== ((this.lastFrameNo + 1) >>> 0);
@@ -254,6 +292,11 @@ export class VideoPipe {
     const now = performance.now();
     this.#closeDecoder();
     this.needKey = true;
+    if (this.hidden) {
+      this.asleep = true;
+      this.cb.onEvent(`video-decoder-error ${e && e.name} accel=${this.accel} hidden`);
+      return;
+    }
     this.errors = this.errors.filter((t) => now - t < 10000);
     this.errors.push(now);
     const unsupported = e && e.name === 'NotSupportedError';
@@ -309,6 +352,35 @@ export class VideoPipe {
   }
 
   // ---- WebRTC ----
+
+  /**
+   * 整條影像軌交到這裡來開（Safari 只有 worker 有 MediaStreamTrackProcessor）。之後跟主執行緒給 readable 的走同一條路，
+   * 所以真的讀到第一張之前，畫面一直是 WebSocket 那條的。傳回失敗的原因，成功是 null
+   */
+  openTrack(track) {
+    this.endTrack();
+    try {
+      // 處理器要自己留著，不然被回收之後就不再有畫面
+      this.processor = new MediaStreamTrackProcessor({ track, maxBufferSize: 1 });
+      this.rtcTrack = track;
+      this.readable(this.processor.readable);
+      return null;
+    } catch (e) {
+      this.processor = this.rtcTrack = null;
+      track?.stop();
+      return (e && e.name) || 'unknown';
+    }
+  }
+
+  endTrack() {
+    if (!this.rtcTrack) return;
+    this.generation++;
+    this.reader?.cancel().catch(() => {});
+    this.reader = null;
+    this.rtcTrack.stop();
+    this.rtcTrack = this.processor = null;
+    this.lastRtcAt = -1e9; // WebSocket 的下一張就能接手
+  }
 
   async readable(stream) {
     const gen = ++this.generation;
@@ -472,6 +544,15 @@ export class VideoPipe {
 
   #blend({ f, m, mid }) {
     const b = this.blender;
+    if (b.lost) {
+      // 手機把頁面放到背景時可能收走 WebGL，之後怎麼畫都是黑的：要換一張新的畫布
+      if (!mid) f.close();
+      if (!this.lostTold) {
+        this.lostTold = true;
+        this.cb.onCanvasLost();
+      }
+      return;
+    }
     const began = performance.now();
     let took = 0;
     if (this.pushed?.f !== f) {

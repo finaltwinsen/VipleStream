@@ -8,6 +8,7 @@ import { errText, t } from './i18n.js';
 import { APPLE, SurfaceInput } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
 import { languageButton } from './lang-picker.js';
+import { LostTime } from './link.js';
 import { lockReason } from './pointer-policy.js';
 import { Session } from './session.js';
 import { openSettings } from './settings-panel.js';
@@ -287,6 +288,7 @@ class StreamView {
     this.panel = null; // 'keys' | 'text'
     this.wake = null;
     this.ended = false;
+    this.lostTime = new LostTime();
     this.abort = new AbortController();
     const canvas = h('canvas', { width: 1280, height: 720 }); // 重新連線時可能換成新的，要用就拿 session.canvas
     this.surface = h('div.surface', { tabIndex: -1 }, canvas);
@@ -309,6 +311,7 @@ class StreamView {
         this.setLive(false);
         toast(t('codecFail', { codec: CODEC_LABEL[name] || name }));
       },
+      renew: () => this.setLive(false),
       end: (m) => this.onEnd(m),
     });
     this.input = new SurfaceInput(this.surface, {
@@ -486,15 +489,15 @@ class StreamView {
   onLink(state, attempt) {
     if (this.ended || state === 'closed') return;
     if (state === 'open') {
-      this.lostAt = 0;
+      this.lostTime.reset();
       this.lost = null;
       // 重新連上到第一個新畫面之間，留著最後一張畫面和提示
       return;
     }
     if (attempt === 0) return;
-    this.lostAt ||= performance.now();
+    const lost = this.lostTime.step(performance.now());
     this.quiet = false;
-    if (state === 'waiting' && performance.now() - this.lostAt > GIVE_UP_MS) {
+    if (state === 'waiting' && lost > GIVE_UP_MS) {
       // 主機那邊早就收場了。一直試只會佔著解碼器與聲音，回到離線頁等網路就好
       this.leave(false);
       return;

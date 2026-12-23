@@ -97,10 +97,10 @@ HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
   `motion`＝要自己補幀，請主機把動態向量附在每張影像後面。
 - `{"t":"join","role":"remote"}`：當遙控器，只送輸入（場次要已在進行）。
 - `{"t":"stop","quit":false}`：離開；`quit` 為 true 時連應用程式一起結束。
-- `{"t":"answer","sdp":"..."}`、`{"t":"ice","c":"candidate...","mid":"0"}`（offer 由閘道送）
+- `{"t":"answer","sdp":"..."}`、`{"t":"ice","c":"candidate...","mid":"0"}`（offer 由閘道送）。`sdp` 是空字串＝這個瀏覽器收不了，這一場不要再試
 - `{"t":"idr"}`：解碼壞掉或跳號，要關鍵幀。
 - `{"t":"fb","via":"ws|rtc","frame":N,"at":ms,"dec":n,"drop":n,"q":n,"loss":‰,"rtt":ms,"jb":ms}`：每 250 ms 一次；`via`＝畫面目前來自哪條路，`frame` 是最後收到的影像編號，`at` 是那一幀標頭的 sendMs 原樣送回，
-  `dec`／`drop` 是上次回報之後的張數。走 WebRTC 時沒有我們的標頭，不帶 `frame`／`at`。分頁在背景時帶 `hid:true`，閘道不把解不出畫面當成故障。
+  `dec`／`drop` 是上次回報之後的張數。走 WebRTC 時沒有我們的標頭，不帶 `frame`／`at`。分頁在背景時、以及剛回到前景還沒解出第一張時（最多 5 秒）帶 `hid:true`，閘道不把解不出畫面當成故障。
 - `{"t":"ping","id":n}` → `{"t":"pong","id":n}`：`id` 可以是負數，原樣送回（前端用負數確認文字已送達，再放行後面的按鍵）。
 - `{"t":"text","s":"..."}`：輸入文字（UTF-8，最多 1000 字元）。
 - `{"t":"log","e":"..."}`：頁面自己的一行紀錄，寫進主機 log 的 `[page]`（最多 240 字元，只留英數與少數標點；一次最多 40 行，之後每 2 秒一行）。
@@ -177,6 +177,13 @@ WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不�
 純 HTML＋JS 模組，不經打包，放 `Sunshine/src_assets/common/assets/browser/`。
 
 - 收流、解碼、繪圖在 worker：WSS → `VideoDecoder`（`optimizeForLatency`）→ OffscreenCanvas；WebRTC → `MediaStreamTrackProcessor` 的 readable 轉給 worker → 同一個繪圖函式。
+  - Safari（18 起）只有 worker 裡有 `MediaStreamTrackProcessor`（W3C 規格就是這樣定）：改把整條影像軌交給 worker 在那裡開（2.1.190 起，`rtc.js` 的 `rtcMode()`）。
+    `start` 之前要先等 worker 回報有沒有。交不過去、開不起來就回空的 answer，留在 WebSocket；開了卻沒有畫面時，閘道 2.5 秒後收掉那條，這段時間畫面一直是 WebSocket 的。
+    交出去的軌不會跟著連線關閉而結束，要另外叫 worker 停。
+  - Safari 的畫面不帶 RTP 時間（沒有 `VideoFrame.metadata()`），補幀的向量對不回去，所以補幀開著時仍走 WebSocket。
+  - iPhone 只列 Constrained High 與 Constrained Baseline 兩種 H.264；閘道報的三種裡 `42e01f` 對得上，解碼器看的是位元流自己的 SPS，High 照樣解。
+  - 手機把頁面放到背景時會收走解碼器、停住整個頁面、關掉連線（2.1.190 起的處理）：背景裡的解碼錯誤不算進「換一種解碼器」，回到前景才重開並馬上要關鍵幀；
+    看起來還連著的連線先問一次，3 秒沒有回應就重連；被停住的時間不算進「滿 1 分鐘就離開」。
   照影像的間隔一張一張畫：擠在一起到達的分幾格顯示，最多留 3 張，三分之一秒還消不掉就丟一張；線路一直抖時多留一張（多一格延遲），穩定 30 秒後收回。
   解碼佇列超過 3 張且 150 ms 內消不掉，就丟到下一個關鍵幀。
 - 聲音：`AudioDecoder` → AudioWorklet 環形緩衝（目標 60 ms、上限 200 ms，用微幅變速調水位）。AudioContext 不是 running 就顯示「點一下開啟聲音」。
