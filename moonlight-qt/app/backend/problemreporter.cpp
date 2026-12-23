@@ -333,16 +333,8 @@ QString frucSummary(const StreamingPreferences* prefs)
     if (!prefs->enableFrameInterpolation) {
         return QStringLiteral("Off");
     }
-    if (prefs->rendererSelection == StreamingPreferences::RS_VULKAN) {
-        return QStringLiteral("On (Vulkan)");
-    }
-    switch (prefs->frucBackend) {
-    case StreamingPreferences::FB_GENERIC: return QStringLiteral("On (Generic)");
-    case StreamingPreferences::FB_NVIDIA_OF: return QStringLiteral("On (NVOF)");
-    case StreamingPreferences::FB_SERVER_ASSIST: return QStringLiteral("On (Server-Assist)");
-    case StreamingPreferences::FB_SERVER_ASSIST_LL: return QStringLiteral("On (Server-Assist-LL)");
-    }
-    return QStringLiteral("On");
+    return prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL ? QStringLiteral("On (low latency)")
+                                                                           : QStringLiteral("On");
 }
 
 QString languageSummary(const StreamingPreferences* prefs)
