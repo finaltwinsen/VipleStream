@@ -5,6 +5,7 @@
 #include "launcherrorpolicy.h"
 #include "frucfpspolicy.h"
 #include "frucsrvtriple.h"  // §FRUC-SRV-3X
+#include "frucpresentpace.h"  // §REVIEW-1224 P6-1
 #include "video/flatmvstore.h"  // §FLAT-FRUC-SRV
 #include "flatmlpolicy.h"        // §FLAT-ML／§FLAT-REPAIR-TS
 #include "displaymodepolicy.h"   // §STALL-MODESET
@@ -3225,6 +3226,23 @@ bool Session::initialize(QQuickWindow* qtWindow)
                         "(UI %d fps target ÷ %dx FRUC, display=%dHz, reason: %s)",
                         m_StreamConfig.fps, m_OriginalFps, frucRatio,
                         displayHz, reason);
+            // §REVIEW-1224 P6-1：螢幕實際是 179.8 Hz、主機照整數 90 fps 送時，補幀後每秒多出 0.2 張沒有更新可用，
+            // 送出佇列慢慢填滿（多等好幾格更新），再由 Pacer 丟掉真實畫面。把實際能亮的速度告訴主機。
+            // 串流視窗還沒建立，用這時的螢幕；之後換到別的螢幕或模式，最多差 1%，等於主機少送一點點。
+            // XR 虛擬螢幕的更新率是 runtime 的，不是這個螢幕。
+            if (!xrDesktopTarget) {
+                const double exactHz = StreamUtils::getExactDisplayRefreshRate(
+                    testWindow, m_QtWindow != nullptr ? m_QtWindow->screen() : nullptr);
+                const int presentsPerFrame = frucPlan.tripleActive ? 3 : 2;  // 請主機送全幀時（ratio=1）仍是補成兩倍
+                m_StreamConfig.clientRefreshRateX100 =
+                    FrucPresentPace::captureFpsX100(exactHz, presentsPerFrame, m_StreamConfig.fps);
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC] display %.3f Hz, %d presents per host frame -> capture rate hint %d.%02d fps%s",
+                            exactHz, presentsPerFrame,
+                            m_StreamConfig.clientRefreshRateX100 / 100, m_StreamConfig.clientRefreshRateX100 % 100,
+                            m_StreamConfig.clientRefreshRateX100 > 0 ? "" :
+                            (exactHz > 0.0 ? " (not needed)" : " (exact refresh rate unknown)"));
+            }
         }
     } else {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,

@@ -457,6 +457,7 @@ HEADERS += \
     streaming/video/decoder.h \
     streaming/bandwidth.h \
     streaming/streamutils.h \
+    streaming/frucpresentpace.h \
     backend/autoupdatechecker.h \
     backend/updater.h \
     backend/updateassetrules.h \

@@ -1,7 +1,14 @@
 #include "streamutils.h"
 
+#include "frucpresentpace.h"
+
 #include <Qt>
 #include <QDir>
+#include <QGuiApplication>
+#include <QScreen>
+
+#include <cmath>
+#include <vector>
 
 #ifdef Q_OS_DARWIN
 #include <ApplicationServices/ApplicationServices.h>
@@ -9,6 +16,7 @@
 
 #ifdef Q_OS_WINDOWS
 #include <Windows.h>
+#include <SDL_syswm.h>
 #endif
 
 #ifdef Q_OS_UNIX
@@ -20,6 +28,13 @@
 
 #ifdef Q_OS_LINUX
 #include <sys/auxv.h>
+
+// 只用核心的介面標頭，不連 libdrm（AppImage 沒有啟用它）
+#if !defined(Q_OS_ANDROID) && __has_include(<drm/drm.h>)
+#include <sys/ioctl.h>
+#include <drm/drm.h>
+#define VIPLE_HAVE_DRM_UAPI
+#endif
 
 #if defined(Q_PROCESSOR_ARM)
 
@@ -159,6 +174,146 @@ int StreamUtils::getDisplayRefreshRate(SDL_Window* window)
     }
 
     return mode.refresh_rate;
+}
+
+#ifdef Q_OS_WINDOWS
+double StreamUtils::getExactMonitorRefreshRate(void* hwnd)
+{
+    HMONITOR monitor = MonitorFromWindow(static_cast<HWND>(hwnd), MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW mi = {};
+    mi.cbSize = sizeof(mi);
+    if (monitor == nullptr || !GetMonitorInfoW(monitor, &mi)) {
+        return 0.0;
+    }
+
+    UINT32 pathCount = 0, modeCount = 0;
+    if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount) != ERROR_SUCCESS || pathCount == 0) {
+        return 0.0;
+    }
+    std::vector<DISPLAYCONFIG_PATH_INFO> paths(pathCount);
+    std::vector<DISPLAYCONFIG_MODE_INFO> modes(modeCount);
+    if (QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &pathCount, paths.data(), &modeCount, modes.data(), nullptr) != ERROR_SUCCESS) {
+        return 0.0;
+    }
+
+    for (UINT32 i = 0; i < pathCount; i++) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME name = {};
+        name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+        name.header.size = sizeof(name);
+        name.header.adapterId = paths[i].sourceInfo.adapterId;
+        name.header.id = paths[i].sourceInfo.id;
+        if (DisplayConfigGetDeviceInfo(&name.header) != ERROR_SUCCESS ||
+                lstrcmpiW(name.viewGdiDeviceName, mi.szDevice) != 0) {
+            continue;
+        }
+
+        const DISPLAYCONFIG_RATIONAL rate = paths[i].targetInfo.refreshRate;
+        const double hz = rate.Denominator != 0 ? static_cast<double>(rate.Numerator) / rate.Denominator : 0.0;
+        // 跟 GDI 的整數更新率對一次。動態更新率、複製螢幕時兩邊可能是不同的東西，對不上就當成不知道
+        DEVMODEW dm = {};
+        dm.dmSize = sizeof(dm);
+        if (!EnumDisplaySettingsExW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm, 0) ||
+                std::fabs(hz - static_cast<double>(dm.dmDisplayFrequency)) >= 1.0) {
+            return 0.0;
+        }
+        return hz;
+    }
+    return 0.0;
+}
+#endif
+
+#ifdef VIPLE_HAVE_DRM_UAPI
+// 顯示卡目前輸出的模式。只讀 CRTC：不碰 connector（查 connector 會重新偵測螢幕，慢，也可能讓畫面閃一下）。
+static std::vector<FrucPresentPace::ScanoutMode> readScanoutModes()
+{
+    std::vector<FrucPresentPace::ScanoutMode> out;
+    QDir driDir("/dev/dri");
+    driDir.setFilter(QDir::Files | QDir::System);
+    for (const QFileInfo& node : driDir.entryInfoList(QStringList("card*"))) {
+        const int fd = open(node.absoluteFilePath().toUtf8().constData(), O_RDWR | O_CLOEXEC);
+        if (fd < 0) {
+            continue;
+        }
+        // 沒有別人持有時，打開主節點的人會自動成為 DRM master；馬上放掉，不要擋到桌面
+        ioctl(fd, DRM_IOCTL_DROP_MASTER, 0);
+
+        drm_mode_card_res res = {};
+        if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) == 0 && res.count_crtcs > 0 && res.count_crtcs <= 64) {
+            std::vector<__u32> crtcs(res.count_crtcs);
+            const __u32 room = res.count_crtcs;
+            res = {};
+            res.crtc_id_ptr = static_cast<__u64>(reinterpret_cast<uintptr_t>(crtcs.data()));
+            res.count_crtcs = room;
+            if (ioctl(fd, DRM_IOCTL_MODE_GETRESOURCES, &res) == 0) {
+                for (__u32 i = 0; i < res.count_crtcs && i < room; i++) {
+                    drm_mode_crtc crtc = {};
+                    crtc.crtc_id = crtcs[i];
+                    if (ioctl(fd, DRM_IOCTL_MODE_GETCRTC, &crtc) != 0 || !crtc.mode_valid ||
+                            crtc.mode.clock == 0 || crtc.mode.htotal == 0 || crtc.mode.vtotal == 0) {
+                        continue;
+                    }
+                    double hz = crtc.mode.clock * 1000.0 / (static_cast<double>(crtc.mode.htotal) * crtc.mode.vtotal);
+                    if (crtc.mode.flags & DRM_MODE_FLAG_INTERLACE) {
+                        hz *= 2;
+                    }
+                    if (crtc.mode.flags & DRM_MODE_FLAG_DBLSCAN) {
+                        hz /= 2;
+                    }
+                    if (crtc.mode.vscan > 1) {
+                        hz /= crtc.mode.vscan;
+                    }
+                    out.push_back({ hz, crtc.mode.hdisplay, crtc.mode.vdisplay });
+                }
+            }
+        }
+        close(fd);
+    }
+    return out;
+}
+#endif
+
+double StreamUtils::getExactDisplayRefreshRate(SDL_Window* window, QScreen* screen)
+{
+#if defined(Q_OS_WINDOWS)
+    Q_UNUSED(screen);
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (window == nullptr || !SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_WINDOWS) {
+        return 0.0;
+    }
+    return getExactMonitorRefreshRate(info.info.win.window);
+#elif defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    if (window == nullptr) {
+        return 0.0;
+    }
+    const int nominalHz = getDisplayRefreshRate(window);
+    const QString platform = QGuiApplication::platformName();
+    // XWayland（AppImage 走這條；gamescope 也是）的模式是它自己依整數更新率湊出來的，最多差千分之一，不能當成實際值
+    const bool xwayland = platform == QLatin1String("xcb") &&
+        (!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY") || !qEnvironmentVariableIsEmpty("GAMESCOPE_WAYLAND_DISPLAY") ||
+         qgetenv("XDG_SESSION_TYPE") == "wayland");
+    if ((platform == QLatin1String("xcb") && !xwayland) || platform.startsWith(QLatin1String("wayland"))) {
+        // 原生 Wayland 是合成器報的 mHz，X11 是由 RandR 模式的時脈算的，都是實際值
+        const double hz = screen != nullptr ? screen->refreshRate() : 0.0;
+        return std::fabs(hz - nominalHz) < 1.0 ? hz : 0.0;
+    }
+#ifdef VIPLE_HAVE_DRM_UAPI
+    if (xwayland) {
+        SDL_DisplayMode mode = {};
+        const int displayIndex = SDL_GetWindowDisplayIndex(window);
+        if (displayIndex < 0 || SDL_GetCurrentDisplayMode(displayIndex, &mode) != 0) {
+            mode.w = mode.h = 0;
+        }
+        const std::vector<FrucPresentPace::ScanoutMode> modes = readScanoutModes();
+        return FrucPresentPace::pickScanoutHz(modes.data(), static_cast<int>(modes.size()), nominalHz, mode.w, mode.h);
+    }
+#endif
+    return 0.0;
+#else
+    Q_UNUSED(window);
+    Q_UNUSED(screen);
+    return 0.0;
+#endif
 }
 
 bool StreamUtils::hasFastAes()

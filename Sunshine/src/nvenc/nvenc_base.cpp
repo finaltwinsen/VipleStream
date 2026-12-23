@@ -247,9 +247,10 @@ namespace nvenc {
     // §FRUC-3X-HOSTFPS：三倍場次開場只送 1/3，補幀退回兩倍時要升到 1/2。HEVC／H.264／AV1 的 level 看每秒像素，而建立後
     // level 就固定（pin_level_for_reconfigure），照開場的幀率選會選到剛好夠用的那一級，之後升幀率一定被拒、只能重建
     // （畫面停約 0.26 秒）。所以先照 1/2 的幀率建，再改回來。
+    // §REVIEW-1224 P6-1：client 會送精確更新率（例如 40 fps 配 39.95），四捨五入同一個整數就算同一個幀率
     const int real_fps = client_config.framerate;
     if (client_config.flatFrucTriple && !client_config.vrProfile && real_fps > 0 &&
-        (client_config.framerateX100 <= 0 || client_config.framerateX100 == real_fps * 100)) {
+        (client_config.framerateX100 <= 0 || (client_config.framerateX100 + 50) / 100 == real_fps)) {
       auto headroom = client_config;
       headroom.framerate = real_fps * 3 / 2;
       headroom.framerateX100 = 0;

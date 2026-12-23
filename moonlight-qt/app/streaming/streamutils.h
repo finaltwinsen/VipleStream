@@ -2,6 +2,8 @@
 
 #include "SDL_compat.h"
 
+class QScreen;
+
 class StreamUtils
 {
 public:
@@ -22,6 +24,17 @@ public:
 
     static
     int getDisplayRefreshRate(SDL_Window* window);
+
+    // §REVIEW-1224 P6-1: actual (fractional) refresh rate of the display the window is on, 0 if unknown.
+    // Pass the Qt screen of the same display; only Linux uses it. Call from the main thread.
+    static
+    double getExactDisplayRefreshRate(SDL_Window* window, QScreen* screen);
+
+#ifdef _WIN32
+    // Same, by HWND. Only Win32 calls, so any thread may use it. Not cheap while a mode change is in progress.
+    static
+    double getExactMonitorRefreshRate(void* hwnd);
+#endif
 
     static
     bool hasFastAes();
