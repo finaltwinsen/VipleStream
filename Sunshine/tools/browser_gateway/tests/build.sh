@@ -27,33 +27,72 @@ if [ -n "${JSON_INCLUDE:-}" ]; then
   FLAGS+=(-isystem "$JSON_INCLUDE")
 fi
 
-build() {  # 測試名 來源…
+# 每個來源只編一次，JOBS 個一起編；連結也一起。JOBS 不要超過機器空下來的核心數
+JOBS=${JOBS:-4}
+OBJ=$OUTDIR/obj
+mkdir -p "$OBJ"
+TESTS=()
+SOURCES=()
+declare -A PARTS
+
+add() {  # 測試名 來源…
   local name=$1
   shift
-  local sources=()
+  TESTS+=("$name")
+  PARTS[$name]="$*"
+  SOURCES+=("$HERE/$name.cpp")
   local s
   for s in "$@"; do
-    sources+=("$SRC/$s.cpp")
+    SOURCES+=("$SRC/$s.cpp")
   done
-  # shellcheck disable=SC2086
-  g++ "${FLAGS[@]}" "$HERE/$name.cpp" "${sources[@]}" -o "$OUTDIR/$name" $LIBS
 }
 
-build test_rate_control rate_control
-build test_input input
-build test_input_queue input_queue
-build test_control_queue
-build test_http_rules http_rules config util
-build test_auth auth admission util log
-build test_admission admission
-build test_rate_sim rate_control
-build test_host_client host_client codec_info util log
-build test_ws ws_transport util
-LIBS="$LIBS -lopus" build test_pairing http_server http_rules admission auth host_client ws_transport input rate_control codec_info util log audio_convert
-LIBS="$LIBS -lopus" build test_audio_convert audio_convert
+add test_rate_control rate_control
+add test_input input
+add test_input_queue input_queue
+add test_control_queue
+add test_http_rules http_rules config util
+add test_auth auth admission util log
+add test_admission admission
+add test_rate_sim rate_control
+add test_host_client host_client codec_info util log
+add test_ws ws_transport util
+add test_pairing http_server http_rules admission auth host_client ws_transport input rate_control codec_info util log audio_convert
+add test_audio_convert audio_convert
+
+running=0
+reap() {  # 等到剩下不到 $1 個，任何一個失敗就停
+  while [ "$running" -ge "$1" ]; do
+    wait -n || exit 1
+    running=$((running - 1))
+  done
+}
+
+start() {
+  reap "$JOBS"
+  "$@" &
+  running=$((running + 1))
+}
+
+while IFS= read -r f; do
+  start g++ "${FLAGS[@]}" -c "$f" -o "$OBJ/$(basename "$f" .cpp).o"
+done < <(printf '%s\n' "${SOURCES[@]}" | sort -u)
+reap 1
+
+for t in "${TESTS[@]}"; do
+  objects=("$OBJ/$t.o")
+  opus=
+  for s in ${PARTS[$t]}; do
+    objects+=("$OBJ/$s.o")
+    [ "$s" != audio_convert ] || opus=-lopus
+  done
+  # shellcheck disable=SC2086
+  start g++ "${objects[@]}" -o "$OUTDIR/$t" $LIBS $opus
+done
+reap 1
 
 failed=0
-for t in test_rate_control test_rate_sim test_input test_input_queue test_control_queue test_http_rules test_auth test_admission test_host_client test_ws test_pairing test_audio_convert; do
+for t in "${TESTS[@]}"; do
   "$OUTDIR/$t" "$OUTDIR" || failed=1
 done
 # 前端的規則（鎖住滑鼠、WebRTC 的畫面交給 worker、從背景回來、輸入的開關、解碼失敗、補幀停用、文字分段、聲音格式）。有 node 才跑
