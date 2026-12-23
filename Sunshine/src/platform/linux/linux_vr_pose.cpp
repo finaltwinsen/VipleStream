@@ -360,7 +360,8 @@ namespace platf::linux_vr {
           }
         }
         if (r < 0) {
-          std::this_thread::sleep_for(2ms);
+          // §REVIEW-1224 P9-6：這裡也跑在 Windows（異色瞳／單顯卡 OpenXR），MinGW 的 sleep_for 至少睡 15.6 ms，震動平均晚 7.8 ms
+          platf::short_sleep(2ms);
           continue;
         }
         idle_ring = r ^ 1;
