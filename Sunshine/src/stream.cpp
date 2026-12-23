@@ -93,6 +93,7 @@ extern "C" {
 #include "vr/vr_radio_budget.h"
 #include "vr/vr_fec_spread.h"
 #include "vr/vr_game_mv_job.h"
+#include "vr/vr_gpu_prio_auto.h"
 #include "vr/vr_mv_codec.h"
 #include "vr/vr_mv_late.h"
 #include "vr/vr_predict.h"
@@ -8798,7 +8799,16 @@ namespace stream {
       // present_qpc 換算的 steady_clock（S1-01），此處在送出第一個 shard 之前取樣。
       if (vr_force_rtp && (session->config.monitor.captureSource == 1 || session->config.monitor.captureSource == 2) && packet->frame_timestamp) {
         const auto now = std::chrono::steady_clock::now();
-        session->vrTxPresentToFirstPktMs.push_back(std::chrono::duration<double, std::milli>(now - *packet->frame_timestamp).count());
+        const double present_to_first_ms = std::chrono::duration<double, std::milli>(now - *packet->frame_timestamp).count();
+        session->vrTxPresentToFirstPktMs.push_back(present_to_first_ms);
+        if (packet->vr_meta.valid) {
+          // §VR-GPU-PRIO-AUTO：擷取端據此決定行程的 GPU 優先權（只有 Windows 的 VR 擷取期間會收）。等待畫面與黑幀沒有姿態，不算
+          auto &prio_box = ::vr::gpu_prio::inbox();
+          prio_box.note(::vr::gpu_prio::lane_e::sent, present_to_first_ms - static_cast<double>(packet->vr_meta.present_to_ready_ns) / 1e6);
+          if (packet->encode_start && packet->encode_end && !packet->is_idr()) {
+            prio_box.note(::vr::gpu_prio::lane_e::encode, std::chrono::duration<double, std::milli>(*packet->encode_end - *packet->encode_start).count());
+          }
+        }
         ++session->vrTxFrames;
         if (session->vrTxLastLog == std::chrono::steady_clock::time_point {}) {
           session->vrTxLastLog = now;

@@ -4698,9 +4698,13 @@ not matter). Any other value is reported in the log as an invalid value and the 
         <td>Description</td>
         <td colspan="2">
             VipleStream 2.0 (Windows): the GPU scheduling priority of the host process while it captures a PCVR
-            session. `realtime` (default since 2.0.134): the priority is not lowered. `high`: as in earlier
-            versions, the priority is lowered from realtime to high for the duration of the capture, so that the
-            host cannot take GPU time away from the game. With `high`, the host's own GPU work for each frame (the copy,
+            session. `realtime` (default since 2.0.134): the session starts at realtime priority. On some NVIDIA
+            GPUs that priority makes the colour conversion stop for several milliseconds every few tens of seconds;
+            when the host sees that happen repeatedly, it lowers the priority to high for the session, and goes back
+            to realtime if frames then take longer to leave. The next session starts from what was learned, until
+            the host restarts. `high`: as in earlier versions, the priority is high for the duration of the capture,
+            so that the host cannot take GPU time away from the game, and it is never changed automatically. With
+            `high`, the host's own GPU work for each frame (the copy,
             the colour conversion and the encoder's preparation) is scheduled at the same level as the game: when
             the game keeps the GPU busy, that work waits behind the game's next frame and every stream frame leaves
             about one game frame later. SteamVR's compositor and vrserver already run at realtime priority.

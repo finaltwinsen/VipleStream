@@ -35,6 +35,7 @@
   // §VR-WIN-RUNTIME（異色瞳 Windows M1）：這份檔在 Windows 也編（runtime 經 named pipe 交 OPAQUE_WIN32 擷取環）。
   // 平台不同的只有：擷取環的 handle 型別（vr_os_handle.h）、PTX 與測試開關檔的位置、runtime 的 ns 時鐘換成 QPC tick、
   // 還沒收到擷取環時暖機用哪張卡
+  #include "src/platform/windows/gpu_priority.h"
   #include "src/platform/windows/vr_win_runtime.h"
   #include "src/vr/vr_clock.h"
 #endif
@@ -45,6 +46,7 @@
 #include "src/vr/vr_dual_tiles.h"
 #include "src/vr/vr_platform.h"  // §VR-ARRIVAL-JITTER：foreground_kind
 #include "src/vr/vr_game_mv_job.h"
+#include "src/vr/vr_gpu_prio_auto.h"
 #if defined(_WIN32) || defined(SUNSHINE_BUILD_VULKAN)
   // §VR-DUAL-MV：向量的打包（vr_mv_codec）在 Linux 只跟著 Vulkan 建置編進來；協商那邊（nvhttp.cpp）用同一個條件
   #define VIPLE_VR_DUAL_MV 1
@@ -886,6 +888,7 @@ namespace platf::linux_vr {
             pattern = false;
             fresh = true;
             last_convert_ms = converted.convert_ms;
+            ::vr::gpu_prio::inbox().note(::vr::gpu_prio::lane_e::convert_left, converted.convert_ms);  // §VR-GPU-PRIO-AUTO
             if (tile_w > 0) {
               std::memcpy(pic_org, org, sizeof(pic_org));
             }
@@ -1611,6 +1614,8 @@ namespace platf::linux_vr {
           one(0);
           worker.wait();
           if (ok[0] && ok[1]) {
+            ::vr::gpu_prio::inbox().note(::vr::gpu_prio::lane_e::convert_left, times.convert_ms[0]);  // §VR-GPU-PRIO-AUTO
+            ::vr::gpu_prio::inbox().note(::vr::gpu_prio::lane_e::convert_right, times.convert_ms[1]);
             // §VR-DUAL-CONSIST：兩眼的縮圖帶同一個取樣序號才是同一幀的一對；一眼取樣失敗就跳過這一對。
             if (res[0].has_thumb && res[1].has_thumb && res[0].thumb_seq != 0 && res[0].thumb_seq == res[1].thumb_seq) {
               ::vr::compat::note_dual_thumbs(res[0].thumb, res[1].thumb, res[0].thumb_ms + res[1].thumb_ms, vr->tick, consist_regular != 0, consist_burst_on);
@@ -2292,6 +2297,11 @@ namespace platf::linux_vr {
         ::video::vr_capture_state.store(static_cast<uint8_t>(::vr::rate_guard::capture_state_e::pattern), std::memory_order_relaxed);
         capture_started_.store(true);
         health_start();
+#if defined(_WIN32)
+        // §VR-GPU-PRIO-AUTO：擷取期間行程的 GPU 優先權，離開時還原
+        platf::gpu_prio::capture_scope prio {dual_ ? platf::gpu_prio::path_e::runtime_dual : platf::gpu_prio::path_e::runtime_single,
+                                             std::to_string(width) + "x" + std::to_string(height) + "@" + std::to_string(fps_) + (av1_ ? " av1" : "")};
+#endif
         if (!server_) {
           server_ = std::make_shared<CaptureServer>();
           CaptureServer::Options options;
@@ -2335,6 +2345,9 @@ namespace platf::linux_vr {
 
         while (true) {
           health_tick();
+#if defined(_WIN32)
+          prio.tick();
+#endif
           if (dual_) {
             // §VR-DUAL-EYE：來源換卡由編碼端就地處理，這裡不 reinit（reinit 會拆掉擷取 socket）
             dual_tick();

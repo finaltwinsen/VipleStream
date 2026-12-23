@@ -35,6 +35,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 #include "capture_device_pool.h"
 #include "display.h"
 #include "dup_retry.h"
+#include "gpu_priority.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/display_device.h"
@@ -907,23 +908,7 @@ namespace platf::dxgi {
 
     // Bump up thread priority
     {
-      const DWORD flags = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
-      TOKEN_PRIVILEGES tp;
-      HANDLE token = nullptr;
-      LUID val;
-
-      if (OpenProcessToken(GetCurrentProcess(), flags, &token)) {
-        if (LookupPrivilegeValue(nullptr, SE_INC_BASE_PRIORITY_NAME, &val)) {
-          tp.PrivilegeCount = 1;
-          tp.Privileges[0].Luid = val;
-          tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-
-          if (!AdjustTokenPrivileges(token, false, &tp, sizeof(tp), nullptr, nullptr)) {
-            BOOST_LOG(warning) << "Could not set privilege to increase GPU priority";
-          }
-        }
-        CloseHandle(token);
-      }
+      gpu_prio::enable_privilege();
 
       HMODULE gdi32 = GetModuleHandleA("GDI32");
       if (gdi32) {
@@ -966,24 +951,24 @@ namespace platf::dxgi {
           return result;
         };
 
-        auto d3dkmt_set_process_priority = (PD3DKMTSetProcessSchedulingPriorityClass) GetProcAddress(gdi32, "D3DKMTSetProcessSchedulingPriorityClass");
-        if (d3dkmt_set_process_priority) {
-          auto priority = D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME;
-          bool hags_enabled = check_hags(adapter_desc.AdapterLuid);
-          if (adapter_desc.VendorId == 0x10DE) {
-            // As of 2023.07, NVIDIA driver has unfixed bug(s) where "realtime" can cause unrecoverable encoding freeze or outright driver crash
-            // This issue happens more frequently with HAGS, in DX12 games or when VRAM is filled close to max capacity
-            // Track OBS to see if they find better workaround or NVIDIA fixes it on their end, they seem to be in communication
-            if (hags_enabled && !config::video.nv_realtime_hags) {
-              priority = D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH;
-            }
+        auto priority = gpu_prio::level_e::realtime;
+        bool hags_enabled = check_hags(adapter_desc.AdapterLuid);
+        if (adapter_desc.VendorId == 0x10DE) {
+          // As of 2023.07, NVIDIA driver has unfixed bug(s) where "realtime" can cause unrecoverable encoding freeze or outright driver crash
+          // This issue happens more frequently with HAGS, in DX12 games or when VRAM is filled close to max capacity
+          // Track OBS to see if they find better workaround or NVIDIA fixes it on their end, they seem to be in communication
+          if (hags_enabled && !config::video.nv_realtime_hags) {
+            priority = gpu_prio::level_e::high;
           }
-          BOOST_LOG(info) << "Active GPU has HAGS " << (hags_enabled ? "enabled" : "disabled");
-          BOOST_LOG(info) << "Using " << (priority == D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH ? "high" : "realtime") << " GPU priority";
-          if (FAILED(d3dkmt_set_process_priority(GetCurrentProcess(), priority))) {
-            BOOST_LOG(warning) << "Failed to adjust GPU priority. Please run application as administrator for optimal performance.";
-          }
-        } else {
+        }
+        // §VR-GPU-PRIO-AUTO：VR 擷取期間不蓋掉那一場選好的等級，只登記，擷取結束時才套用（gpu_priority.h）
+        const auto applied = gpu_prio::set_base(priority);
+        BOOST_LOG(info) << "Active GPU has HAGS " << (hags_enabled ? "enabled" : "disabled");
+        BOOST_LOG(info) << "Using " << ::vr::gpu_prio::level_name(priority) << " GPU priority"
+                        << (applied == gpu_prio::base_e::deferred ? " after the running VR capture ends" : "");
+        if (applied == gpu_prio::base_e::failed) {
+          BOOST_LOG(warning) << "Failed to adjust GPU priority. Please run application as administrator for optimal performance.";
+        } else if (applied == gpu_prio::base_e::unavailable) {
           BOOST_LOG(error) << "Couldn't load D3DKMTSetProcessSchedulingPriorityClass function from gdi32.dll to adjust GPU priority";
         }
       }

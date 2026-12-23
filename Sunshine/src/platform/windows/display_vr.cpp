@@ -3,7 +3,7 @@
  * @brief VipleStream 2.0 §VR（M1b S1-08、設計 §C）：display_vr_t——從 VR bridge 的 frame ring 擷取 driver 合成的 SBS 影像。
  *
  * - init()（§C.2）：探測與 live 共用，不需要 IPC。adapter 依 K22 規則選（有 session config 時用它的 LUID），
- *   幾何＝協商的打包尺寸、BGRA8、SDR。不做桌面 DDA 的 GPU 優先權區塊（改在 capture() 以 HIGH 為準，§C.7）。
+ *   幾何＝協商的打包尺寸、BGRA8、SDR。不做桌面 DDA 的 GPU 優先權區塊（行程的等級在 capture() 期間由 gpu_priority.h 決定，§C.7）。
  * - capture()（§C.3）：事件驅動。driver 還沒 READY／generation 換了 → 以 bridge 的 NT handle 在自己的 device 上
  *   重開 ring／fence（不 reinit，避免重建 encoder 與 IDR）；等 evtFrm → frame_reader_t 讀最新一筆（§B.8 驗證）→
  *   fence_waiter_t 在 CPU 端確認 sharedFence（§B.7；上限依週期 2～6 ms，§VR-FENCE-WAIT；不變式 8：絕不 GPU Wait
@@ -48,6 +48,7 @@
 // local includes
 #include "display.h"
 #include "display_vram.h"
+#include "gpu_priority.h"
 #include "misc.h"
 #include "src/config.h"
 #include "src/logging.h"
@@ -347,75 +348,10 @@ namespace platf::dxgi {
       return std::move(chosen.adapter);
     }
 
-    /// §C.7：HAGS 狀態（與 display_base_t::init() 的判斷相同）
-    bool hags_enabled(const LUID &luid) {
-      HMODULE gdi32 = GetModuleHandleA("GDI32");
-      if (!gdi32) {
-        return false;
-      }
-      auto open_adapter = (display_base_t::PD3DKMTOpenAdapterFromLuid) GetProcAddress(gdi32, "D3DKMTOpenAdapterFromLuid");
-      auto query_info = (display_base_t::PD3DKMTQueryAdapterInfo) GetProcAddress(gdi32, "D3DKMTQueryAdapterInfo");
-      auto close_adapter = (display_base_t::PD3DKMTCloseAdapter) GetProcAddress(gdi32, "D3DKMTCloseAdapter");
-      if (!open_adapter || !query_info || !close_adapter) {
-        return false;
-      }
-      display_base_t::D3DKMT_OPENADAPTERFROMLUID oa = {luid};
-      if (FAILED(open_adapter(&oa))) {
-        return false;
-      }
-      display_base_t::D3DKMT_WDDM_2_7_CAPS caps = {};
-      display_base_t::D3DKMT_QUERYADAPTERINFO qi = {};
-      qi.hAdapter = oa.hAdapter;
-      qi.Type = 70;  // KMTQAITYPE_WDDM_2_7_CAPS
-      qi.pPrivateDriverData = &caps;
-      qi.PrivateDriverDataSize = sizeof(caps);
-      const bool enabled = SUCCEEDED(query_info(&qi)) && caps.HwSchEnabled;
-      display_base_t::D3DKMT_CLOSEADAPTER ca = {oa.hAdapter};
-      close_adapter(&ca);
-      return enabled;
+    /// 行程的 GPU 優先權要看的那張卡（gpu_priority.h）
+    gpu_prio::adapter_id_t priority_adapter(const DXGI_ADAPTER_DESC &desc) {
+      return {desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart, desc.VendorId};
     }
-
-    /**
-     * @brief §C.7：擷取期間把行程的 GPU 排程優先權設成 HIGH（vrcompositor 與遊戲在同一張卡，REALTIME 會搶走遊戲的 GPU）；
-     *        結束時還原成「依設定該有的值」（HAGS＋NVIDIA＋!nv_realtime_hags → HIGH，其他 REALTIME；同 display_base.cpp）。
-     *
-     * §VR-GPU-PRIO（2026-10-11）：vr_gpu_priority = realtime 時擷取期間不降，用「依設定該有的值」。量到的依據（重負載、
-     * 同一場由外部來回切）：HIGH 時進 NVENC 的兩個呼叫平均多等約 4.4 ms、Present→第一個封包 p50 16.8 ms；REALTIME 時
-     * 回到輕負載的水準（9.5 ms），遊戲的 presentToFence 只多 0.2 ms、出幀數不變。HIGH 和遊戲在同一個排程層級，
-     * 不會搶佔；合成器與 vrserver 本來就是 REALTIME。
-     * §PERF-1113（註解更正）：vr_gpu_priority 的預設值現在是 realtime（config.h），擷取期間預設不降；
-     * 設成 high 才是第一段描述的舊行為。
-     */
-    class gpu_priority_guard {
-    public:
-      gpu_priority_guard(const LUID &luid, UINT vendor) {
-        HMODULE gdi32 = GetModuleHandleA("GDI32");
-        set_ = gdi32 ? (display_base_t::PD3DKMTSetProcessSchedulingPriorityClass) GetProcAddress(gdi32, "D3DKMTSetProcessSchedulingPriorityClass") : nullptr;
-        if (!set_) {
-          return;
-        }
-        restore_ = (vendor == 0x10DE && hags_enabled(luid) && !config::video.nv_realtime_hags) ? display_base_t::D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH : display_base_t::D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME;
-        const bool want_realtime = config::vr.gpu_priority == config::vr_t::gpu_priority_e::realtime;
-        const auto during = want_realtime ? restore_ : display_base_t::D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH;
-        const bool ok = SUCCEEDED(set_(GetCurrentProcess(), during));
-        BOOST_LOG(info) << "[VIPLE-VR-CAP] gpu-priority="sv << (during == display_base_t::D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH ? "high"sv : "realtime"sv)
-                        << " (was "sv << (restore_ == display_base_t::D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH ? "high"sv : "realtime"sv) << ')'
-                        << (want_realtime ? " vr_gpu_priority=realtime"sv : ""sv) << (ok ? ""sv : " set-failed"sv);
-      }
-
-      ~gpu_priority_guard() {
-        if (set_) {
-          set_(GetCurrentProcess(), restore_);
-        }
-      }
-
-      gpu_priority_guard(const gpu_priority_guard &) = delete;
-      gpu_priority_guard &operator=(const gpu_priority_guard &) = delete;
-
-    private:
-      display_base_t::PD3DKMTSetProcessSchedulingPriorityClass set_ = nullptr;
-      display_base_t::D3DKMT_SCHEDULINGPRIORITYCLASS restore_ = display_base_t::D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME;
-    };
   }  // namespace
 
   /// 本 generation 的 ring／fence（開在 display 的 capture device 上）與讀取器
@@ -983,7 +919,7 @@ namespace platf::dxgi {
     client_frame_rate = config.framerate;
     client_frame_rate_strict = {0, 0};
 
-    // 3. device（不做桌面的 GPU 優先權區塊；§C.7 在 capture() 設 HIGH）
+    // 3. device（不做桌面的 GPU 優先權區塊；§C.7 在 capture() 期間設）
     if (init_device(adapter.get()) || configure_frame_latency()) {
       return -1;
     }
@@ -994,7 +930,7 @@ namespace platf::dxgi {
     {
       // §PERF-1113：capture device 的 GPU 執行緒優先權也設成 7，和 encoder device（display_vram.cpp）、桌面擷取
       // （display_base.cpp）一致。VR 不走桌面那個優先權區塊，這一行原本漏掉：同一個行程裡複製排在色彩轉換前面，
-      // 兩者的相對優先權卻不一樣。行程層級的排程類別不在這裡動（仍由 capture() 的 gpu_priority_guard 管）。
+      // 兩者的相對優先權卻不一樣。行程層級的排程類別不在這裡動（由 capture() 的 gpu_prio::capture_scope 管）。
       // 失敗只警告、照常繼續（和另外兩處相同）；init 每個 display 只跑一次。
       dxgi::dxgi_t dxgi_dev;
       if (FAILED(device->QueryInterface(IID_IDXGIDevice, (void **) &dxgi_dev)) || FAILED(dxgi_dev->SetGPUThreadPriority(7))) {
@@ -1097,7 +1033,7 @@ namespace platf::dxgi {
   capture_e display_vr_t::capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *) {
     DXGI_ADAPTER_DESC adesc {};
     adapter->GetDesc(&adesc);
-    gpu_priority_guard prio {adesc.AdapterLuid, adesc.VendorId};
+    gpu_prio::capture_scope prio {gpu_prio::path_e::steamvr, std::format("{}x{}@{}", width, height, client_frame_rate), priority_adapter(adesc)};
 
     device1_t dev1;
     device5_t dev5;
@@ -1462,6 +1398,7 @@ namespace platf::dxgi {
 
     while (true) {
       log_window();
+      prio.tick();  // §VR-GPU-PRIO-AUTO
 
       // ── frame source：driver 還沒 READY／generation 換了 ──────────────────────
       auto cur = vr::bridge::frame_source();
@@ -1817,6 +1754,7 @@ namespace platf::dxgi {
       meta.space_epoch = d.space_epoch;
       meta.frame_id = d.frame_id;
       meta.present_qpc = d.present_qpc;
+      meta.present_to_ready_ns = platf::qpc_ticks_to_ns(fence_qpc - d.present_qpc);
 
       // §VR-GAME-MV（M-MV1）：在確定要編碼此筆 driver frame 之後、push 之前執行 MV 配對、複製與壓縮。
       // 未啟用或無外掛連線時，vr::mv_bridge::is_active() 僅為一次 inline atomic 讀取（零成本）。
@@ -2258,7 +2196,7 @@ namespace platf::dxgi {
   capture_e display_vr_clip_t::capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *) {
     DXGI_ADAPTER_DESC adesc {};
     adapter->GetDesc(&adesc);
-    gpu_priority_guard prio {adesc.AdapterLuid, adesc.VendorId};
+    gpu_prio::capture_scope prio {gpu_prio::path_e::clip, {}, priority_adapter(adesc)};
 
     using clk = std::chrono::steady_clock;
     const double nominal_ns = 1e9 / (double) framerate_;

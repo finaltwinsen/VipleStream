@@ -1174,10 +1174,20 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
     - `[VIPLE-VR-CAP] runtime health: late=<on|off> fps=<n> marginMs=<2–6> over the recent average overloadMode=<late|cadence>`：每次進擷取迴圈一行。`late=off`（`vr_capture_late = disabled`）＝只記數，旗標恆為 0。這條路徑沒有 Present 節拍，`cadence` 時也照晚到的旗標。
     - `[VIPLE-VR-CAP] runtime 10s: path=<single|pair|sbs|mono|hold|pattern> images=<n> late=<n> lost=<n> noTime=<n> waitMs avg/max=<a>/<b> baseMs=<ms> slowerEye L/R=<n>/<n> latePermille=<‰> overload=<0|1> latchHold=<0|1> predictHold=<0|1> offGrid=<n>/<n> fg=<game|steam|shell|self|other|none>`：每 10 秒一行（有影像才印）。`fg`（2.1.83，§VR-ARRIVAL-JITTER 的診斷）＝主機桌面的前景視窗屬於哪一類，只記分類不記程式名稱（`game`＝執行檔在 Steam 收藏庫的 `steamapps\common` 底下；Linux 恆為 `none`）。`offGrid`＝沒趕上虛擬 vsync 格線的影像／有資料的影像（§VR-LATCH-ONTIME）。`lost`＝等不到另一隻眼而退回的；`noTime`＝擷取端沒給時間、當成準時的（佔多數＝這一場等於沒有在判）；`slowerEye`＝哪一張卡拖慢的張數。**一般場次 `overload` 應該幾乎都是 0**，整場是 1 就是門檻不對。
     - `[VIPLE-VR-CAP] overload <on|off> path=runtime/<…> latePermille=<‰> fps=<n> abandonOvl=<0|1> baseMs=<ms> waitMaxMs=<ms> why=<late-frames|recovered|no-frame-source|new-generation|capture-exit>`：旗標變化各一行。設著的期間 §VR-PREDICT 的 `[VIPLE-VR-PREDICT] runtime 10s` 行尾是 `hold=1`、提前量不動。
-  - `[VIPLE-VR-CAP] gpu-priority=high|realtime (was realtime|high)[ vr_gpu_priority=realtime]`：擷取期間行程的 GPU 優先權。
-    預設改成 HIGH（原本的顧慮是 REALTIME 會搶遊戲）；`vr_gpu_priority = realtime` 時不降，行尾會多那一段
-    （§VR-GPU-PRIO：HIGH 和遊戲同一個排程層級，遊戲把 GPU 佔滿時每一幀晚一個遊戲幀才送出）。括號裡是擷取結束後還原的值；
-    硬體加速 GPU 排程開著而且 `nvenc_realtime_hags` 關著時兩個都是 high。
+  - `[VIPLE-VR-CAP] gpu-priority=high|realtime (was realtime|high)[ vr_gpu_priority=realtime] auto=<…> path=<steamvr|runtime|runtime-dual|clip>[ set-failed]`：
+    每次進擷取迴圈一行，擷取期間行程的 GPU 優先權（2.1.197 起 runtime 路徑也有，Windows 才有）。括號裡是擷取結束後還原的值；
+    硬體加速 GPU 排程開著而且 `nvenc_realtime_hags` 關著時兩個都是 high。`vr_gpu_priority = high` 時恆為 high、沒有中間那一段。
+    `auto`（§VR-GPU-PRIO-AUTO，規格 `docs/specs/vr_gpu_priority_auto.md`）：`off`＝不自動（設成 high、不能用 realtime、不是 NVIDIA、
+    網路測試的片段）；`watch`＝從 realtime 開始觀察；`high-last-session`＝這個行程之前的場次確認過 high 有好轉，直接從 high 開始；
+    `off-last-session`＝之前的場次降了反而慢或沒有好轉，整場 realtime；`resumed`＝同一場重新進擷取迴圈，接著算。
+  - `[VIPLE-VR-CAP] gpu-priority auto: realtime -> high why=stalls stalls=<次數>/<秒數>s lane=<convert-L|convert-R|encode> max=<ms>ms usual=<ms>ms send p50/p95=<a>/<b>ms[ set-failed]`：
+    那一條平常只要 `usual`（中位數），最近這幾秒卻停了幾次超過 4 ms 的，降成 high。`send`＝降之前「影像可用 → 第一個封包」的時間
+    （不含遊戲自己的繪圖時間，所以比 `presentToFirstPkt` 短；SteamVR 路徑的 `lane` 恆為 `encode`，轉色停住算在 NVENC 呼叫裡）。
+  - `[VIPLE-VR-CAP] gpu-priority auto: high -> realtime why=<slower|no-gain> stalls=… send p50/p95=<a>/<b>ms before=<a>/<b>ms; staying realtime[ set-failed]`：
+    `slower`＝連續兩個 10 秒視窗的 p50 比 `before` 多 2 ms 以上或 p95 多 4 ms 以上；`no-gain`＝降了照樣停。這一場不再換，之後的場次也不再試。
+  - `[VIPLE-VR-CAP] gpu-priority auto: high kept why=confirmed stalls=… send p50/p95=… before=…; later sessions start high`：
+    降了約兩分鐘停頓不見了、送出沒有變慢。一場最多一行。
+  - 桌面擷取的初始化在 VR 擷取期間只登記它要的值，那一行會是 `Using <high|realtime> GPU priority after the running VR capture ends`。
   - `[VIPLE-VR-CAP] capture ctx mixed sources; using newest (source=…)`：前一個桌面擷取執行緒還沒結束就接上 VR ctx，強制重建成 display_vr_t。`sync capture path does not support captureSource=1`＝防呆（Windows 走不到）。
   - `[VIPLE-VR-ENC] desktop probe state saved|restored (source=…)`：VR 探測（`vr_probe_scope`）前後保存／還原桌面探測結果，`/serverinfo` 前後必須逐字相同（selftest T1b）；`probe shape codec=… <W>x<H>@<hz> ir=<n>` 與 `intra refresh: …` 是 VR 形狀的探測結果。
   - `[VIPLE-VR-TX] 10s: frames=… presentToFirstPkt p50/p95 transport=rtp`：VR session 的 Present→首封包（§8.3 量測點）。

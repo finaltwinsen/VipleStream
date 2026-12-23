@@ -101,7 +101,7 @@
 | C20 | v4l2m2m 帶 `AV_CODEC_CAP_HARDWARE`，一定會走 separate test decoder（`ffmpeg.cpp:1752-1764`）。params 整份複製（`:1789`，連 `xr` 一起），接著 testRenderFrame（`:1023`）；每次 RENDER_DEVICE_RESET 都會重來（`session.cpp:3324`） | XrRenderer 必須明確處理測試實例（§2.4） |
 | C21 | `LiStopConnection` 要到 exec 結束後，在 `DeferredSessionCleanupTask` 才執行（`session.cpp:1711-1781`）；common-c 的 async callback thread（`Q/ControlStream.c:1094`）在這之前都會持續派送回呼 | 拆除順序和回呼派送方式要改（§2.4） |
 | C22 | `/launch` 在 `startConnectionAsync` 裡送出。這個函式在非主執行緒的 `AsyncConnectionStartThread` 執行（`session.cpp:2120-2139`、`:2270`；relay 路徑 `:2177-2227`），早於 `exec()` 建立視窗（`:2872`）。decoder 只在 `SDL_WINDOWEVENT_SHOWN` 或 `SIZE_CHANGED` 時建立（`:3157-3161`） | XrContext 必須在 `/launch` 之前建立；XR 模式的 decoder 由程式主動觸發建立 |
-| C23 | `D3DKMTSetProcessSchedulingPriorityClass` 作用在整個行程（`display_base.cpp:~678-694`） | GPU 優先權改由 vr_session 在行程層級管理 |
+| C23 | `D3DKMTSetProcessSchedulingPriorityClass` 作用在整個行程（`display_base.cpp:~678-694`） | GPU 優先權在行程層級統一管理（`src/platform/windows/gpu_priority.*`） |
 | C24 | `IVRDriverDirectModeComponent_009` 只有 SwapTextureSet 系列、`SubmitLayer`、`Present`、`PostPresent(const Throttling_t*)`、`GetFrameTiming`。`WaitForPresent`、`GetTimeSinceLastVsync` 屬於 `IVRVirtualDisplay`。`GetFrameTiming` 如果沒有實作，必須清掉 `m_nReprojectionFlags` | virtual_vsync 重寫（§3.1） |
 | C25 | `C:\ProgramData` 的預設 ACL 允許 Users 建立子目錄，建立者會以 CREATOR OWNER 取得完全控制。self-update 腳本會跳過 `config`、`credentials`（`self_update.cpp:482`） | driver 部署改放 `<install>\config\steamvr\` 並做完整性檢查（§3.10） |
 | C26 | `SUNSHINE_TARGET_FILES` 是全平台共用（`common.cmake:177-181,214,222,224`）；非 Windows 的 self-update 固定找 `-linux-x64.deb`（`self_update.cpp:67-73`） | VR 程式碼在 Linux 要提供 stub（§3.11） |
@@ -216,7 +216,7 @@ SDL 視窗：有 Wayland 時照常建立；沒有時用 SDL offscreen driver（�
 | 跨行程同步 | fence | **絕不 GPU-Wait 對方行程的 fence**。一律先用 `GetCompletedValue()`，或 `SetEventOnCompletion` 加上 ≤ 2 ms 的 wait，確認完成後才在本端下 GPU 工作。（現況補註 2026-10-09：「≤ 2 ms」是設計當時的數字；server 擷取端現在第一段等 2～6 ms，`vr_capture_late = enabled` 時最多等到等待預算、晚到照收，見 §1.2 的補註。不變的是「CPU 端確認完成之後才下 GPU 工作」。） |
 | 網路執行緒 | ENet control、picoquic IO | VR handler 只做 lock-free 的 seqlock 寫入加 SetEvent |
 | 單執行緒 task_pool | VR 輸入 | 不經過 task_pool |
-| GPU | server、driver、vrcompositor | 同一張 adapter（握手時比對 LUID）。GPU 優先權是**行程層級**的：vr_session 在 session 開始、以及每次 probe 之後設為 HIGH，結束時還原，並記 `[VIPLE-VR-CAP] gpu-priority=` |
+| GPU | server、driver、vrcompositor | 同一張 adapter（握手時比對 LUID）。GPU 優先權是**行程層級**的：擷取期間由 `gpu_prio::capture_scope` 決定（預設 REALTIME，看到轉色一再停頓才自動降成 HIGH，§VR-GPU-PRIO-AUTO，`docs/specs/vr_gpu_priority_auto.md`），桌面探測只登記、不蓋掉；結束時還原，並記 `[VIPLE-VR-CAP] gpu-priority=` |
 | client 沙箱 | Flatpak | PoC-F；不通就改 P2 |
 | client main thread | `LiSendMousePositionEvent` 不可並行呼叫 | XR 指標和 haptic 都用 SDL_USEREVENT 送回 main thread |
 | common-c 回呼 → XR | `vrMessage` 在 async thread 上執行 | 一律包成 SDL_USEREVENT 送回 main loop；迴圈結束後的事件自然丟棄（和既有 rumble 做法一樣） |
@@ -503,7 +503,7 @@ SDL 視窗：有 Wayland 時照常建立；沒有時用 SDL offscreen driver（�
 | slices | 固定 4（IR wave 期間由 NVENC 覆寫） | — |
 | fps | 一個 session 固定；換 Hz 要重開 session | — |
 | HDR | 固定 8-bit SDR | — |
-| GPU 優先權 | 由 vr_session 在行程層級設為 HIGH，每次 probe 之後重設，結束時還原（C23） | `SS/vr/vr_session.cpp` |
+| GPU 優先權 | 擷取期間由 `gpu_prio::capture_scope` 在行程層級決定（`vr_gpu_priority`，預設自動），桌面探測不蓋掉，結束時還原（C23） | `SS/platform/windows/gpu_priority.cpp`、`SS/vr/vr_gpu_prio_auto.h` |
 | foveation（GA／T4b） | 合成器幾何三次式重取樣（非 QP map）；靜態中心 = 依協商 FOV tangent 算出光軸；動態眼動（T4b，`vr_gaze_fovea`）由 client 上報 eye gaze pose，host 經死區（1.5°）、角速度限制（200°/s）、saccade 凍結（>250°/s 凍結直至 <50°/s 連續 2 樣本）、邊界夾制（[0.15, 0.85]）及平滑回退，以 0x82 header（32 B）逐幀下行每眼中心，client 依幀 meta 進行 unwarp 還原 | `SS/.../direct_mode.cpp`、`SS/.../frame_compositor.cpp`、`Q/.../xrvideo.cpp` |
 | sub-frame、split-encode | GA 之後的選配 | — |
 

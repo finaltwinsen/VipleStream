@@ -96,6 +96,10 @@ namespace video {
     // §VR-LATCH-ONTIME：這一張從不從 host 虛擬 vsync 的格線上開始（只有走自己 runtime 的場次知道；其他恆為 unknown）。
     // 廣播端依幀號登記給 LATCH 控制器，不進 0x81
     ::vr::host_phase::phase_e host_phase = ::vr::host_phase::phase_e::unknown;
+
+    // §VR-GPU-PRIO-AUTO：frame_timestamp（Present）到這一張可以用（driver 的 GPU 做完）多久。SteamVR 路徑才有；
+    // runtime 路徑的 frame_timestamp 本來就是可以用的時刻，維持 0。只給廣播端扣掉遊戲自己的繪圖時間，不進封包
+    int64_t present_to_ready_ns = 0;
   };
 
 }  // namespace video
