@@ -12,7 +12,7 @@ Usage:
     python relay_server.py --host 127.0.0.1 --psk mykey             # behind Cloudflare Tunnel / nginx (TLS upstream)
     python relay_server.py --host 127.0.0.1 --allow-open            # local testing only
 
-§REVIEW-1213 H2：a relay reachable from other machines must run with --psk and with TLS (--tls, or bind to
+§REVIEW-1213 H2：a relay reachable from other machines must run with a PSK (--psk-file, RELAY_PSK or --psk) and with TLS (--tls, or bind to
 loopback behind a TLS-terminating proxy). Without them anyone who knows a host's UUID can talk to the host.
 --allow-open / --allow-plaintext turn the checks off explicitly.
 
@@ -65,6 +65,10 @@ MAX_ID_LEN = 128                  # uuid／request_id 等字串欄位的長度�
 
 # §RELAY-UDP-V2：peer 在 register 宣告的能力。兩端都有才配置 v2 flow（每一側各自的收送金鑰＋序號）
 CAP_UDP_SIDE_TOKEN_V2 = "udp-side-token-v2"
+# §REVIEW-1223 R9-L11：還沒 register 的連線
+REGISTER_DEADLINE_S = 15.0        # 連上之後這麼久還沒 register 就關閉（host 與兩種 client 都是一連上就送 register）
+MAX_CONNECTIONS = 4096            # WebSocket 連線總數；實際上限還會依行程可開的檔案數往下調（connection_cap）
+MAX_UNREGISTERED_PER_SOURCE = 32  # 每個來源位址同時還沒 register 的連線
 KNOWN_CAPS = frozenset((CAP_UDP_SIDE_TOKEN_V2,))
 REPLAY_WINDOW = 2048              # 重放視窗大小（序號數）
 DROP_LOG_INTERVAL_S = 30.0        # 同一條 flow 的同一種事件，第一次立刻記，之後最多這麼久記一行
@@ -368,6 +372,69 @@ registry = Registry()
 # Authentication
 # ============================================================
 
+def connection_cap(limit: int = MAX_CONNECTIONS) -> int:
+    """連線總數的上限：不可以超過行程開得了的檔案數，並留一些給監聽、UDP 與 log。"""
+    try:
+        import resource  # Windows 沒有
+        soft, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY:
+            limit = min(limit, max(16, soft - 64))
+    except (ImportError, OSError, ValueError):
+        pass
+    return limit
+
+
+def _is_loopback(ip: str) -> bool:
+    try:
+        return ipaddress.ip_address(ip).is_loopback
+    except ValueError:
+        return False
+
+
+class ConnLimiter:
+    """§REVIEW-1223 R9-L11：連線總數與「每個來源還沒 register 的連線數」。
+
+    來源是 loopback（本機的 TLS 反向代理沒有給真實位址）時不套每來源上限：那會讓所有人共用同一份額度。
+    這時靠總數上限與 register 的期限。"""
+
+    def __init__(self, total: int = MAX_CONNECTIONS, per_source: int = MAX_UNREGISTERED_PER_SOURCE):
+        self.total = total
+        self.per_source = per_source
+        self.open = 0
+        self.pending: Dict[str, int] = {}
+
+    def admit(self) -> bool:
+        if self.open >= self.total:
+            return False
+        self.open += 1
+        return True
+
+    def leave(self):
+        self.open -= 1
+
+    def begin_pending(self, source: str) -> Optional[str]:
+        """記一條還沒 register 的連線。回傳之後要交給 end_pending 的鍵（空字串＝不計）；None＝這個來源已經滿了。"""
+        if not source or _is_loopback(source):
+            return ""
+        count = self.pending.get(source, 0)
+        if count >= self.per_source:
+            return None
+        self.pending[source] = count + 1
+        return source
+
+    def end_pending(self, key: Optional[str]):
+        if not key:
+            return
+        count = self.pending.get(key, 0) - 1
+        if count > 0:
+            self.pending[key] = count
+        else:
+            self.pending.pop(key, None)
+
+
+limiter = ConnLimiter()
+
+
 def verify_psk(psk: str, uuid: str, provided_hash: str) -> bool:
     """Verify PSK: client sends HMAC-SHA256(psk, uuid)[:16] as hex."""
     if not psk:
@@ -615,7 +682,19 @@ async def handle_client(reader, writer, psk: str):
     logger.info(f"[CONN] New connection from {addr}")
 
     peer_uuid = None
+    # §REVIEW-1223 R9-L11：原本握手後不 register 的連線可以一直留著（期限每收到一個訊框就重算），也沒有數量上限
+    if not limiter.admit():
+        logger.warning(f"[CONN] {addr} refused: too many connections ({limiter.total})")
+        writer.close()
+        return
+    register_by = time.monotonic() + REGISTER_DEADLINE_S
+    pending_key: Optional[str] = ""
     try:
+        source = addr[0] if isinstance(addr, tuple) and addr else ""
+        pending_key = limiter.begin_pending(source)
+        if pending_key is None:
+            logger.warning(f"[CONN] {addr} refused: too many connections waiting to register")
+            return
         # Disable Nagle. The tunneled WS carrier ships per-packet RTP
         # through this connection; batching inflates latency by hundreds
         # of ms. Has to happen before the handshake so the first binary
@@ -634,10 +713,22 @@ async def handle_client(reader, writer, psk: str):
             logger.warning(f"[CONN] {addr} WebSocket handshake failed")
             return
         real_ip = _real_ip(addr, headers)
+        if not pending_key and real_ip != source:
+            # 經本機反向代理：握手之後才知道真正的來源
+            pending_key = limiter.begin_pending(real_ip)
+            if pending_key is None:
+                logger.warning(f"[CONN] {addr} refused: too many connections waiting to register")
+                return
         logger.info(f"[CONN] {addr} WebSocket handshake OK")
 
         while True:
-            frame = await asyncio.wait_for(ws_recv_frame(reader), timeout=120)
+            wait_s = 120.0
+            if not peer_uuid:
+                wait_s = register_by - time.monotonic()
+                if wait_s <= 0:
+                    logger.warning(f"[CONN] {addr} did not register in time - closing")
+                    break
+            frame = await asyncio.wait_for(ws_recv_frame(reader), timeout=wait_s)
             if frame is None:
                 break
             opcode, payload = frame
@@ -738,6 +829,8 @@ async def handle_client(reader, writer, psk: str):
                     await ws_send(writer, json.dumps({"type": "error", "msg": "uuid_in_use"}))
                     continue
                 peer_uuid = uuid
+                limiter.end_pending(pending_key)
+                pending_key = ""
 
                 resp = {"type": "registered", "uuid": uuid, "stats": registry.stats,
                         "resume_token": peer.resume_token}
@@ -983,6 +1076,8 @@ async def handle_client(reader, writer, psk: str):
     except (ConnectionError, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as e:
         logger.info(f"[ERROR] {addr} {type(e).__name__}")
     finally:
+        limiter.end_pending(pending_key)
+        limiter.leave()
         uuid_str = _short(peer_uuid) if peer_uuid else "unknown"
         registry.unregister(writer)
         try:
@@ -1388,7 +1483,9 @@ async def run_server(host: str, port: int, psk: str,
         except Exception as e:
             logger.error(f"Handler error: {e}")
 
-    server = await asyncio.start_server(client_cb, host, port, ssl=ssl_ctx)
+    limiter.total = connection_cap()
+    tls_args = {"ssl": ssl_ctx, "ssl_handshake_timeout": REGISTER_DEADLINE_S} if ssl_ctx else {}
+    server = await asyncio.start_server(client_cb, host, port, **tls_args)
     addrs = ", ".join(str(s.getsockname()) for s in server.sockets)
 
     # UDP datagram plane (tunnel data).
@@ -1423,6 +1520,21 @@ async def run_server(host: str, port: int, psk: str,
         stats_task.cancel()  # §REVIEW-1215 R085：原本只取消 reaper，統計 task 會留在 event loop 裡
         udp_transport.close()
 
+def resolve_psk(psk: str, psk_file: str, allow_open: bool, env) -> str:
+    """§REVIEW-1223 R9-L10：密鑰的來源。命令列參數同一台機器的任何帳號用 ps 都看得到，所以可以改放檔案或環境變數。
+    順序：--psk、--psk-file、環境變數 RELAY_PSK。檔案讀不到或是空的會丟 OSError／ValueError，不可以變成沒有密鑰。
+    --allow-open 是明確要求不用密鑰，這時不看環境變數。"""
+    if psk:
+        return psk
+    if psk_file:
+        with open(psk_file, encoding="utf-8") as f:
+            value = f.read().strip()
+        if not value:
+            raise ValueError("the PSK file is empty")
+        return value
+    return "" if allow_open else env.get("RELAY_PSK", "").strip()
+
+
 def check_exposure(host: str, psk: str, tls: bool, allow_open: bool, allow_plaintext: bool) -> list:
     """§REVIEW-1213 H2：啟動前的安全檢查，回傳問題清單（空＝可以啟動）。只綁 loopback 時視為在本機 TLS 反向代理
     （cloudflared、nginx）後面，不要求 --tls。"""
@@ -1432,8 +1544,8 @@ def check_exposure(host: str, psk: str, tls: bool, allow_open: bool, allow_plain
     except ValueError:
         loopback_only = host == "localhost"
     if not psk and not allow_open:
-        problems.append("no --psk given. Without a PSK anyone who knows a host's UUID can register as it or talk to it. "
-                        "Pass --psk (and set the same relay_psk on hosts and clients), or --allow-open for testing.")
+        problems.append("no PSK given (--psk-file, RELAY_PSK or --psk). Without a PSK anyone who knows a host's UUID can register as it or talk to it. "
+                        "Pass --psk-file (and set the same relay_psk on hosts and clients), or --allow-open for testing.")
     if not tls and not loopback_only and not allow_plaintext:
         problems.append(f"listening on {host} without TLS. Use --tls CERT KEY, or bind --host 127.0.0.1 behind a "
                         "TLS-terminating proxy (Cloudflare Tunnel, nginx), or pass --allow-plaintext.")
@@ -1461,7 +1573,9 @@ def main():
                              "not advertised and both peers carry tunnel packets over the WebSocket instead "
                              "(Qt client, Android and the host all fall back to WS when this is empty). "
                              "Set it to the relay's public name/IP to get the UDP carrier.")
-    parser.add_argument("--psk", default="", help="Pre-shared key for authentication (required unless --allow-open)")
+    parser.add_argument("--psk", default="", help="Pre-shared key for authentication. Other accounts on this machine can see it "
+                                                 "in the process list; prefer --psk-file or RELAY_PSK.")
+    parser.add_argument("--psk-file", default="", help="Read the pre-shared key from this file")
     parser.add_argument("--tls", nargs=2, metavar=("CERT", "KEY"), help="TLS cert and key files")
     parser.add_argument("--allow-open", action="store_true",
                         help="Run without a PSK (anyone who knows a host UUID can reach it). Testing only.")
@@ -1472,7 +1586,12 @@ def main():
 
     # §REVIEW-1213 H2：對外的 relay 預設要求 PSK 與 TLS。原本預設完全開放：任何人都能用公開的 host UUID 註冊、查詢、
     # 送代理請求；明文 ws:// 時 /launch 的 rikey 也在路上看得到。要關掉檢查得明確帶旗標。
-    problems = check_exposure(args.host, args.psk, bool(args.tls), args.allow_open, args.allow_plaintext)
+    try:
+        psk = resolve_psk(args.psk, args.psk_file, args.allow_open, os.environ)
+    except (OSError, ValueError) as e:
+        print(f"relay_server: cannot read the PSK file: {e}", file=sys.stderr)
+        sys.exit(2)
+    problems = check_exposure(args.host, psk, bool(args.tls), args.allow_open, args.allow_plaintext)
     if problems:
         for p in problems:
             print(f"relay_server: {p}", file=sys.stderr)
@@ -1492,7 +1611,7 @@ def main():
     UDP_TUNNEL_ADVERTISE_HOST = args.udp_advertise_host
 
     try:
-        asyncio.run(run_server(args.host, args.port, args.psk, certfile, keyfile,
+        asyncio.run(run_server(args.host, args.port, psk, certfile, keyfile,
                                udp_port=args.udp_port, udp_host=args.udp_host or None))
     except KeyboardInterrupt:
         logger.info("Relay server stopped.")

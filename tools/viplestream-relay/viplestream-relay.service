@@ -7,22 +7,33 @@ Wants=network-online.target
 Type=simple
 # Replace /opt/viplestream-relay with the actual checkout path on the host.
 WorkingDirectory=/opt/viplestream-relay
-# Read the PSK from /etc/viplestream-relay.env (a file containing RELAY_PSK=...).
-# §REVIEW-1213 RELAY-BIND: also put RELAY_UDP_HOST=<public name or IP of this relay> there when 9998/udp is
+# §REVIEW-1223 R9-L10: the relay runs as an unprivileged throw-away user, and the PSK never appears on the
+# command line. Put the key (nothing else) in /etc/viplestream-relay.psk, owned by root with mode 0600;
+# systemd hands the relay its own read-only copy (LoadCredential, systemd 247 or later).
+# The checkout only has to be readable by everyone; the relay writes nothing.
+# On an older systemd remove the LoadCredential line and --psk-file, and keep RELAY_PSK=... in
+# /etc/viplestream-relay.env (root, 0600): the relay reads RELAY_PSK from the environment.
+DynamicUser=yes
+LoadCredential=psk:/etc/viplestream-relay.psk
+# One file descriptor per connection, plus one per UDP and listening socket.
+LimitNOFILE=8192
+# §REVIEW-1213 RELAY-BIND: put RELAY_UDP_HOST=<public name or IP of this relay> in /etc/viplestream-relay.env when 9998/udp is
 # reachable from the internet. Left empty, the UDP plane is not advertised and every stream goes over the
 # WebSocket carrier (video then starts at 1.5 Mbps and follows what that connection can carry).
 # The relay refuses to start without a PSK, and without TLS on a public address.
 # This unit assumes TLS ends at a local proxy (cloudflared / nginx) that forwards
 # to 127.0.0.1:9999; to terminate TLS in the relay instead, use
-# --host 0.0.0.0 --tls /path/cert.pem /path/key.pem.
-EnvironmentFile=/etc/viplestream-relay.env
+# --host 0.0.0.0 --tls ${CREDENTIALS_DIRECTORY}/cert.pem ${CREDENTIALS_DIRECTORY}/key.pem and add
+# LoadCredential=cert.pem:/path/cert.pem and LoadCredential=key.pem:/path/key.pem (the unprivileged user
+# normally cannot read the originals; restart the unit after the certificate is renewed).
+EnvironmentFile=-/etc/viplestream-relay.env
 ExecStart=/usr/bin/python3 relay_server.py \
     --host 127.0.0.1 \
     --port 9999 \
     --udp-host 0.0.0.0 \
     --udp-port 9998 \
     --udp-advertise-host "${RELAY_UDP_HOST}" \
-    --psk ${RELAY_PSK}
+    --psk-file ${CREDENTIALS_DIRECTORY}/psk
 Restart=on-failure
 RestartSec=5
 

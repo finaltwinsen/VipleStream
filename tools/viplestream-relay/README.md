@@ -23,7 +23,7 @@ TLS. It refuses to start otherwise (since the 2.1.x security review):
 
 ```bash
 # public relay with its own certificate
-python3 relay_server.py --psk "$RELAY_PSK" --tls cert.pem key.pem
+python3 relay_server.py --psk-file relay.psk --tls cert.pem key.pem
 
 # typical production invocation behind Cloudflare Tunnel (TLS ends at
 # cloudflared, which talks to the relay over loopback); the UDP tunnel
@@ -34,13 +34,15 @@ python3 relay_server.py \
     --udp-host 0.0.0.0 \
     --udp-port 9998 \
     --udp-advertise-host sunshine.example.com \
-    --psk "$RELAY_PSK"
+    --psk-file relay.psk
 
 # local testing only
 python3 relay_server.py --host 127.0.0.1 --allow-open
 ```
 
-- `--psk` is required unless `--allow-open` is given. Set the same key as
+- A pre-shared key is required unless `--allow-open` is given. It is taken from `--psk`, then
+  `--psk-file FILE`, then the environment variable `RELAY_PSK`. Prefer the file or the environment:
+  other accounts on the machine can read command-line arguments. Set the same key as
   `relay_psk` on every host and as *Relay PSK* in every client.
 - On a non-loopback `--host`, `--tls CERT KEY` is required unless
   `--allow-plaintext` is given (only for a TLS proxy on another machine).
@@ -48,8 +50,16 @@ python3 relay_server.py --host 127.0.0.1 --allow-open
   registration with the same UUID is refused while the first one is alive;
   the host proves a reconnect with the `resume_token` it got at registration,
   and a connection that has been silent for 60 s can be replaced.
+- A connection that has not registered within 15 seconds is closed. At most 32 connections per
+  source address may be waiting to register, and at most 4096 connections (fewer if the open-file
+  limit is lower) are accepted in total.
 - The relay logs message types and the first 8 characters of UUIDs only:
   no query strings (they carry the stream key), PSK hashes or tunnel data.
+
+`viplestream-relay.service` is an example systemd unit. It runs the relay as an unprivileged user
+(`DynamicUser=`) and passes the key with `LoadCredential=`. If you installed an earlier version of
+the unit, it keeps working with the new `relay_server.py`; to switch, put the key alone in
+`/etc/viplestream-relay.psk` (owned by root, mode 0600) and replace the unit.
 
 Ports:
 
@@ -120,7 +130,7 @@ relay, the host and the client are all updated; no setting is involved.
 
 ## Tests
 
-Run all five after every change to `relay_server.py` (isolated mode, UTF-8 output):
+Run all six after every change to `relay_server.py` (isolated mode, UTF-8 output):
 
 ```bash
 python3 -I -X utf8 test_udp_tunnel.py
@@ -128,9 +138,11 @@ python3 -I -X utf8 test_ws_fallback.py
 python3 -I -X utf8 test_udp_pinning.py
 python3 -I -X utf8 test_relay_security.py
 python3 -I -X utf8 test_udp_side_token.py
+python3 -I -X utf8 test_conn_limits.py
 ```
 
 The scripts run a relay in-process and exit 0 on success.
+`test_conn_limits.py` covers the connection limits and where the PSK comes from, and opens no ports.
 `test_udp_tunnel.py` covers UDP↔UDP forwarding, `test_ws_fallback.py` covers WS↔WS and
 UDP↔WS, `test_udp_pinning.py` covers how v1 flows tell the two sides apart,
 `test_relay_security.py` covers UUID takeover, forged proxy and tunnel
