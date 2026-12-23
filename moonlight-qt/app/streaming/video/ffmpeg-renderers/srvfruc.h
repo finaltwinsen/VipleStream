@@ -52,6 +52,8 @@ public:
 
     ID3D11RenderTargetView*   getRenderRTV()     const override { return m_FrameRTV[m_RenderIdx].Get(); }
     ID3D11ShaderResourceView* getLastRenderSRV() const override { return m_FrameSRV[m_LastIdx].Get(); }
+    // §REVIEW-1224 P6-5：getRenderRTV() 剛畫好的這一張。只在 submitFrame()／skipFrame() 之前有效（之後要用 getLastRenderSRV()）
+    ID3D11ShaderResourceView* getRenderSRV() const { return m_FrameSRV[m_RenderIdx].Get(); }
     ID3D11ShaderResourceView* getOutputSRV()     const override { return m_OutSRV.Get(); }
     // §FRUC-SRV-3X：三倍第二張補幀輸出（Interp2）
     ID3D11ShaderResourceView* getOutputSRV2()    const { return m_OutSRV2.Get(); }

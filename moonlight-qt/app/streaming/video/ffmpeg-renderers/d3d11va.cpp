@@ -1853,11 +1853,45 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         setViewport(m_FrucTextureWidth, m_FrucTextureHeight);
         renderVideo(frame);
 
+        // §FLAT-FRUC-SRV：外推模式先顯示真幀、再顯示往前推半格的那張（不多加延遲）
+        const bool srvExtrapOrder = m_SrvFruc && m_SrvFruc->mode() == SrvAssistFRUC::Mode::Extrap;
+        // 真幀（補幀貼圖裡那張）畫到 back buffer 並送出。補幀需要 V-sync，一次更新各亮一張
+        LARGE_INTEGER realBlit0 = {}, realBlit1 = {}, realPres1 = {};
+        auto presentReal = [&](ID3D11ShaderResourceView* srv) {
+            m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
+            setViewport(m_DisplayWidth, m_DisplayHeight);
+            QueryPerformanceCounter(&realBlit0);
+            blitFRUCTexture(srv);
+            for (int i = 0; i < Overlay::OverlayMax; i++) {
+                renderOverlay((Overlay::OverlayType)i);
+            }
+            QueryPerformanceCounter(&realBlit1);
+            dumpBackbufferIfActive("real");  // §B-DUMP-D3D11
+            LARGE_INTEGER pBegin;
+            QueryPerformanceCounter(&pBegin);
+            hr = m_SwapChain->Present(1, 0);
+            QueryPerformanceCounter(&realPres1);
+            recordPresent(m_PresentReal, pBegin, realPres1);
+            m_PresentRealTotal++;
+        };
+        // §REVIEW-1224 P6-5：外推時真幀先送出、再做位移。原本先派位移再畫真幀，顯示卡依序執行，真幀要等位移做完
+        // 才畫得到（Intel 內顯約 1.1～1.6 ms，三倍時兩次），而外推本來就不需要等。
+        if (srvExtrapOrder) {
+            presentReal(m_SrvFruc->getRenderSRV());
+            if (FAILED(hr)) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "[VIPLE-FRUC-Generic] Present(real) failed: %x", hr);
+                if (m_DecodeDevice == m_RenderDevice) unlockContext(this);
+                SDL_Event event;
+                event.type = SDL_RENDER_DEVICE_RESET;
+                SDL_PushEvent(&event);
+                return;
+            }
+        }
+
         srvFeed(true);  // §FLAT-FRUC-SRV
         double frameTimestampMs = static_cast<double>(SDL_GetTicks());
         bool hasInterp = m_GenericFRUC->submitFrame(m_RenderDeviceContext.Get(), frameTimestampMs);
-        // §FLAT-FRUC-SRV：外推模式先顯示真幀、再顯示往前推半格的那張（不多加延遲）
-        const bool srvExtrapOrder = m_SrvFruc && m_SrvFruc->mode() == SrvAssistFRUC::Mode::Extrap;
         // §FRUC-SRV-3X：三倍這一幀實際補兩張（Interp1、Interp2）
         const bool srvTripleFrame = m_SrvFruc && hasInterp && m_SrvFruc->lastInterpCount() >= 2;
         m_FrucSubmitCount++;
@@ -1922,9 +1956,12 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             // 三次 Present(1,0) 各佔一個顯示更新，間隔是主機幀間隔的 1/3。
             const FrucSrvTriple::PresentOrder pOrd = FrucSrvTriple::buildPresentOrder(
                 hasInterp, true, srvExtrapOrder);
-            LARGE_INTEGER tripleBlit0 = {}, triplePresLast = {};
+            LARGE_INTEGER tripleBlit0 = realBlit0, triplePresLast = {};
             for (int i = 0; i < pOrd.count; ++i) {
                 const FrucSrvTriple::PresentSlot slot = pOrd.order[i];
+                if (slot == FrucSrvTriple::PresentSlot::Real && srvExtrapOrder) {
+                    continue;  // 上面已經先送出
+                }
                 ID3D11ShaderResourceView* srv = nullptr;
                 const char* dumpLabel = "interp";
                 const char* slotName = "interp";
@@ -1945,7 +1982,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 }
                 m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
                 setViewport(m_DisplayWidth, m_DisplayHeight);
-                if (i == 0) {
+                if (tripleBlit0.QuadPart == 0) {
                     QueryPerformanceCounter(&tripleBlit0);
                 }
                 blitFRUCTexture(srv);
@@ -1993,8 +2030,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         else {
         // §REVIEW-1215 R059：全部先歸零，並用 interpTimed 追蹤補幀是否真的完成 blit 與 Present；
         // 外推模式若真幀 Present 失敗就不會跑到補幀區塊，避免診斷 log 讀未初始化值。
-        LARGE_INTEGER interpBlit0 = {}, interpBlit1 = {}, interpPres1 = {},
-                      realBlit0 = {}, realBlit1 = {}, realPres1 = {};
+        LARGE_INTEGER interpBlit0 = {}, interpBlit1 = {}, interpPres1 = {};
         bool interpTimed = false;
         if (hasInterp && !srvExtrapOrder) {
             m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
@@ -2032,27 +2068,11 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         }
 
         // Present the real frame - blit from GenericFRUC's render texture
-        m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
-        setViewport(m_DisplayWidth, m_DisplayHeight);
-        QueryPerformanceCounter(&realBlit0);
-        blitFRUCTexture(m_GenericFRUC->getLastRenderSRV());
-        for (int i = 0; i < Overlay::OverlayMax; i++) {
-            renderOverlay((Overlay::OverlayType)i);
-        }
-        QueryPerformanceCounter(&realBlit1);
-        // FRUC requires V-sync to pace 2x presents across separate refresh intervals
-        {
-            dumpBackbufferIfActive("real");  // §B-DUMP-D3D11
-            LARGE_INTEGER pBegin, pEnd;
-            QueryPerformanceCounter(&pBegin);
-            hr = m_SwapChain->Present(1, 0);
-            QueryPerformanceCounter(&pEnd);
-            realPres1 = pEnd;
-            recordPresent(m_PresentReal, pBegin, pEnd);
-            m_PresentRealTotal++;
+        if (!srvExtrapOrder) {
+            presentReal(m_GenericFRUC->getLastRenderSRV());
         }
         // §FLAT-FRUC-SRV：外推模式——真幀之後才顯示外推的那張
-        if (hasInterp && srvExtrapOrder && SUCCEEDED(hr)) {
+        if (hasInterp && srvExtrapOrder) {
             m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
             setViewport(m_DisplayWidth, m_DisplayHeight);
             QueryPerformanceCounter(&interpBlit0);
@@ -2081,13 +2101,16 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             auto us = [&](LARGE_INTEGER a, LARGE_INTEGER b) {
                 return (uint64_t)((b.QuadPart - a.QuadPart) * 1000000 / freq.QuadPart);
             };
+            // §REVIEW-1224 P6-5：外推時真幀在前、補幀在後；固定用「補幀起點到真幀終點」會減出負數（印成 18446744073709…us）
+            const LARGE_INTEGER pairBegin = srvExtrapOrder ? realBlit0 : interpBlit0;
+            const LARGE_INTEGER pairEnd = srvExtrapOrder ? interpPres1 : realPres1;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-FRUC-Pace] interp blit=%lluus pres=%lluus | real blit=%lluus pres=%lluus | pair total=%lluus",
                         us(interpBlit0, interpBlit1),
                         us(interpBlit1, interpPres1),
                         us(realBlit0, realBlit1),
                         us(realBlit1, realPres1),
-                        us(interpBlit0, realPres1));
+                        us(pairBegin, pairEnd));
         }
         }
     }
