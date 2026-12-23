@@ -5,8 +5,11 @@
  * Windows 設定顯示模式時，要求的解析度或更新率只要不在目標顯示器的模式表裡就整個失敗（錯誤 1610），
  * 連解析度都不切，場次只好照桌面原本的模式串流。這裡把要求對到表裡最接近的模式：
  *   - 解析度在表裡：解析度不動；更新率差不到 1 Hz 視為有，否則取 ≥ 要求值的最小者，沒有就取最高。
- *   - 解析度不在表裡：先看長寬比相同（差 1% 內）的，沒有才看全部；取寬高相對差距總和最小的解析度
- *     （同分取面積大的），更新率再照上一條挑。
+ *   - 解析度不在表裡，依序：
+ *     1. 長寬比完全相同、比要求大（每邊最多 2 倍）的：桌面照要求的比例排版，縮小後填滿整個畫面。
+ *        1366x768 不是剛好的 16:9，縮成 1280x720 時差半條線，整張畫面跟著重新取樣。
+ *     2. 長寬比差 1% 內的；3. 全部。
+ *     同一級取寬高相對差距總和最小的（同分取面積大的），更新率再照上一條挑。
  * 編碼的解析度與 fps 仍照 client 要求（擷取端自己縮放與節拍），被調整的只有顯示器模式。
  */
 #pragma once
@@ -20,6 +23,8 @@
 namespace display_mode_pick {
   /// 長寬比差在這個比例以內算相同（1366x768 與 1360x768 都算 16:9）。
   inline constexpr double k_aspect_tolerance = 0.01;
+  /// 比例完全相同的較大模式，每邊最多放大到這個倍數（720p 的要求最多用到 1440p，不會為了比例把桌面設成 4K）。
+  inline constexpr double k_exact_max_scale = 2.0;
 
   struct entry_t {
     unsigned int width;
@@ -82,8 +87,10 @@ namespace display_mode_pick {
    * @param modes         目標顯示器的模式表（呼叫端先濾掉交錯與更新率 ≤ 1 的項目）。
    * @param want_w,want_h 要求的解析度；任一為 0 時回傳 found=false。
    * @param requested_hz  要求的更新率；≤ 0＝沒有要求，只處理解析度。
+   * @param prefer_exact_larger  false＝略過第 1 級，只照差距挑（套用失敗後換模式用：設不上去的多半是頻寬或驅動
+   *                      的限制，這時不該優先往更大的解析度試）。
    */
-  inline pick_t pick(const std::vector<entry_t> &modes, unsigned int want_w, unsigned int want_h, double requested_hz) {
+  inline pick_t pick(const std::vector<entry_t> &modes, unsigned int want_w, unsigned int want_h, double requested_hz, bool prefer_exact_larger = true) {
     pick_t out;
     if (modes.empty() || want_w == 0 || want_h == 0) {
       return out;
@@ -102,7 +109,7 @@ namespace display_mode_pick {
     if (!have_res) {
       double best_score = -1.0;
       unsigned long long best_area = 0;
-      bool best_same_aspect = false;
+      int best_tier = 0;
       const double want_aspect = static_cast<double>(want_w) / want_h;
       for (const auto &m : modes) {
         if (m.width == 0 || m.height == 0) {
@@ -115,14 +122,17 @@ namespace display_mode_pick {
         // 長寬比相同（差 1% 內，1366x768 算 16:9）的優先：比例不同的話擷取端縮放時會補黑邊，
         // 桌面與遊戲也會照另一個比例排版；原本切換失敗時至少還是桌面自己的比例。
         const bool same_aspect = std::abs(static_cast<double>(m.width) / m.height - want_aspect) <= want_aspect * k_aspect_tolerance;
-        if (same_aspect != best_same_aspect && best_score >= 0.0) {
-          if (!same_aspect) {
+        const bool exact_larger = prefer_exact_larger && m.width > want_w && m.width / k_exact_max_scale <= want_w &&
+                                  static_cast<unsigned long long>(m.width) * want_h == static_cast<unsigned long long>(m.height) * want_w;
+        const int tier = exact_larger ? 2 : same_aspect ? 1 : 0;
+        if (tier != best_tier && best_score >= 0.0) {
+          if (tier < best_tier) {
             continue;
           }
-          best_score = -1.0;  // 第一個比例相同的：前面比例不同的候選作廢
+          best_score = -1.0;  // 第一個更好的等級：前面等級較低的候選作廢
         }
         if (best_score < 0.0 || score < best_score || (score == best_score && area > best_area)) {
-          best_same_aspect = same_aspect;
+          best_tier = tier;
           best_score = score;
           best_area = area;
           use_w = m.width;
@@ -282,7 +292,7 @@ namespace display_mode_pick {
         }
       }
       if (!remaining.empty()) {
-        const auto picked = pick(remaining, want_w, want_h, requested_hz);
+        const auto picked = pick(remaining, want_w, want_h, requested_hz, false);
         if (picked.found) {
           return {fallback_e::try_mode, picked.width, picked.height, picked.hz};
         }

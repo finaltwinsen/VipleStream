@@ -81,27 +81,44 @@ TEST(DisplayModePick, RefreshAboveTableTakesHighest) {
 }
 
 TEST(DisplayModePick, MissingResolutionTakesNearestAndSnapsRefresh) {
-  // 待辦的案例：1280x720@30 不在表裡 → 1366x768（同樣 16:9 裡最接近的），更新率 30 → 60
+  // 1280x720@30 不在表裡 → 1600x900（剛好 16:9、比要求大的裡面最接近的；1366x768 不是剛好的 16:9），更新率 30 → 60
   const auto p = pick(vdd_modes(), 1280, 720, 30.0);
   EXPECT_TRUE(p.found);
   EXPECT_TRUE(p.resolution_changed);
-  EXPECT_EQ(p.width, 1366u);
-  EXPECT_EQ(p.height, 768u);
+  EXPECT_EQ(p.width, 1600u);
+  EXPECT_EQ(p.height, 900u);
   EXPECT_TRUE(p.refresh_changed);
   EXPECT_EQ(p.hz, 60u);
 }
 
+TEST(DisplayModePick, ExactAspectLargerModeBeatsNearlySameAspect) {
+  // 虛擬螢幕實例：要求 1280x720，表裡有 1366x768 與 1920x1080 → 1920x1080；順序不影響結果
+  const std::vector<entry_t> modes {{1366, 768, 60}, {1920, 1080, 60}, {2560, 1440, 60}};
+  EXPECT_EQ(pick(modes, 1280, 720, 60.0).width, 1920u);
+  const std::vector<entry_t> reversed {{2560, 1440, 60}, {1920, 1080, 60}, {1366, 768, 60}};
+  EXPECT_EQ(pick(reversed, 1280, 720, 60.0).width, 1920u);
+  // 剛好 2 倍可以用，超過 2 倍就不為了比例放大
+  EXPECT_EQ(pick({{1366, 768, 60}, {2560, 1440, 60}}, 1280, 720, 60.0).width, 2560u);
+  EXPECT_EQ(pick({{1366, 768, 60}, {3840, 2160, 60}}, 1280, 720, 60.0).width, 1366u);
+  // 比要求小的不算第 1 級：1920x1080 的要求只有 1280x720 與 1366x768 時照差距挑
+  EXPECT_EQ(pick({{1280, 720, 60}, {1366, 768, 60}}, 1920, 1080, 60.0).width, 1366u);
+  // 直式也一樣
+  EXPECT_EQ(pick({{768, 1366, 60}, {1080, 1920, 60}}, 720, 1280, 60.0).width, 1080u);
+  // 套用失敗後換模式不優先往大的試
+  EXPECT_EQ(pick(modes, 1280, 720, 60.0, false).width, 1366u);
+}
+
 TEST(DisplayModePick, SameAspectRatioBeatsACloserSize) {
-  // 1280x800 的寬高差距比較小（0.11 對 0.13），但它是 16:10：16:9 的要求會補黑邊。取 16:9 的 1366x768。
-  const std::vector<entry_t> modes {{1280, 800, 60}, {1366, 768, 60}, {1920, 1080, 60}};
+  // 1280x800 的寬高差距比較小（0.11 對 0.13），但它是 16:10：16:9 的要求會補黑邊。沒有剛好 16:9 的較大模式時取 1366x768。
+  const std::vector<entry_t> modes {{1280, 800, 60}, {1366, 768, 60}, {3840, 2160, 60}};
   auto p = pick(modes, 1280, 720, 60.0);
   EXPECT_EQ(p.width, 1366u);
   EXPECT_EQ(p.height, 768u);
   // 順序不影響結果
-  const std::vector<entry_t> other_order {{1920, 1080, 60}, {1366, 768, 60}, {1280, 800, 60}};
+  const std::vector<entry_t> other_order {{3840, 2160, 60}, {1366, 768, 60}, {1280, 800, 60}};
   p = pick(other_order, 1280, 720, 60.0);
   EXPECT_EQ(p.width, 1366u);
-  const std::vector<entry_t> third_order {{1366, 768, 60}, {1280, 800, 60}, {1920, 1080, 60}};
+  const std::vector<entry_t> third_order {{1366, 768, 60}, {1280, 800, 60}, {3840, 2160, 60}};
   EXPECT_EQ(pick(third_order, 1280, 720, 60.0).width, 1366u);
   // 16:9 只有很大的也還是取它
   const std::vector<entry_t> far {{1280, 800, 60}, {3840, 2160, 60}};
@@ -130,9 +147,9 @@ TEST(DisplayModePick, MissingResolutionUsesThatResolutionsOwnRates) {
   EXPECT_EQ(p.height, 800u);
   EXPECT_EQ(p.hz, 120u);
   EXPECT_TRUE(p.refresh_changed);
-  // 1366x768 只有 60：要求 90 → 沒有更高的，取最高的 60
+  // 1600x900 只有 60：要求 90 → 沒有更高的，取最高的 60
   p = pick(vdd_modes(), 1280, 720, 90.0);
-  EXPECT_EQ(p.width, 1366u);
+  EXPECT_EQ(p.width, 1600u);
   EXPECT_EQ(p.hz, 60u);
   EXPECT_TRUE(p.refresh_changed);
 }
