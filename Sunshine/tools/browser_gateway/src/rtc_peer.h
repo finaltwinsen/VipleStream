@@ -52,9 +52,12 @@ namespace gw {
 
     std::optional<uint16_t> send_video(std::span<const uint8_t> bitstream, uint64_t pts_us);
     void send_audio(std::span<const uint8_t> packet);
+    void send_motion(std::span<const uint8_t> packet);  ///< 動態向量，跟聲音同一條通道；有東西在等就不送
     void set_rate(int stream_kbps);  ///< 影像現在的碼率；關鍵幀照它的幾倍分散送出
 
   private:
+    void send_data(std::span<const uint8_t> packet, size_t limit);
+
     struct impl_t;
     std::unique_ptr<impl_t> impl;
   };

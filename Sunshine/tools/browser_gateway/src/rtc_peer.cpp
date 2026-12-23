@@ -234,6 +234,10 @@ namespace gw {
         sctp.initialRetransmitTimeout = std::chrono::milliseconds {300};
         sctp.minRetransmitTimeout = std::chrono::milliseconds {60};
         sctp.delayedSackTime = std::chrono::milliseconds {10};
+        // §REVIEW-1223 R2 存疑：預設 1 MB，要等它滿了 bufferedAmount() 才不是 0，前面的東西全部送完才輪得到新的聲音。
+        // 掉封包時這條連線送得慢，向量（每秒好幾 Mb）會把它填滿：模擬 1% 掉包、來回 50～100 毫秒時，聲音晚好幾秒、丟三成以上。
+        // 32 KB 夠好的線路用，塞住時聲音最多晚零點幾秒。不可以小於 maxMessageSize
+        sctp.sendBufferSize = 32 * 1024;
         rtc::SetSctpSettings(sctp);
         // 每場只有少少幾條連線，不用每個核心開一條執行緒
         rtc::SetThreadPoolSize(2);
@@ -465,9 +469,17 @@ namespace gw {
   }
 
   void rtc_peer_t::send_audio(std::span<const uint8_t> packet) {
+    send_data(packet, 16 * 1024);  // 可以排在一整份向量後面，不能因為它剛好在等就丟掉
+  }
+
+  void rtc_peer_t::send_motion(std::span<const uint8_t> packet) {
+    send_data(packet, 0);  // 少一份只是那一張補不出來，聲音要先過
+  }
+
+  void rtc_peer_t::send_data(std::span<const uint8_t> packet, size_t limit) {
     try {
       // 塞住時丟新的：舊的已經在 SCTP 裡收不回來，再加只會讓聲音越來越晚
-      if (impl->audio->isOpen() && impl->audio->bufferedAmount() < 4096) {
+      if (impl->audio->isOpen() && impl->audio->bufferedAmount() <= limit) {
         impl->audio->send(reinterpret_cast<const std::byte *>(packet.data()), packet.size());
       }
     } catch (const std::exception &) {
