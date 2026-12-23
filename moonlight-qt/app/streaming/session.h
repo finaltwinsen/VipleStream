@@ -15,6 +15,7 @@
 #include "input/sc_hid.h"
 #include "wifiscanblock.h"  // §WIFI-SCANBLOCK
 #include "framehotspot.h"   // §FRAME-HOTSPOT-PAUSE
+#include "frucsession.h"    // §FRUC-SESSION
 #include "video/decoder.h"
 #include "audio/renderers/renderer.h"
 #include "audio/audioretrypolicy.h"  // §LOGFIX-1212
@@ -22,6 +23,10 @@
 #include "video/overlaymanager.h"
 #include "vr/vrlaunchparams.h"
 #include "vr/vrtracking.h"
+
+namespace FlatMv {
+struct FrameDecision;  // video/flatmvstore.h
+}
 
 class SupportedVideoFormatList : public QList<int>
 {
@@ -151,8 +156,11 @@ public:
         return s_ActiveSession;
     }
 
-    // §FRUC-444-NOTICE：解碼器發現補幀因串流格式無法使用時呼叫（任意執行緒），主迴圈顯示一次提示
-    void notifyFrucUnavailable() { m_FrucUnavailablePending.store(true); }
+    // §FRUC-SESSION：補幀不能用（或停下來）的原因，任意執行緒；主迴圈顯示一次提示。同時有兩個就顯示後到的
+    void notifyInterpolation(FrucSession::Reason reason) { m_InterpolationNotice.store(static_cast<int>(reason)); }
+    // §FRUC-SESSION：把 FlatMv::evaluateFrame()／stopInterpolation() 的結果送出去（請主機改幀率、提示使用者）。任意執行緒，
+    // 但要等串流開始之後：LiRequestFpsChange 在那之前不會送、也不會回報，而幀率已經記成改過了
+    void applyFrucDecision(const FlatMv::FrameDecision& decision);
 
     // §DEC-NOMEM：解碼執行緒印第一筆 ENOMEM 時讀（1 起算）。成功解出任何一張時歸零。
     int hardwareDecoderNomemAttempt() const
@@ -264,6 +272,9 @@ private:
     void refreshSessionBitrate(const char* why);
     // §RES-BITRATE：開場判定一次「碼率跟著預設值」（initialize 開頭、任何改寫之前）
     void decideBitrateFollowsDefault();
+    // §FRUC-SESSION：這一場不補幀，改向主機要完整幀率（連同預設碼率）。只在幀率送給主機（RTSP）之前呼叫；
+    // 重複呼叫無害，以第一個原因為準
+    void dropInterpolation(FrucSession::Reason reason);
 
     void toggleFullscreen();
     void toggleFRUC();
@@ -529,7 +540,7 @@ private:
 
     Overlay::OverlayManager m_OverlayManager;
 
-    std::atomic<bool> m_FrucUnavailablePending{false};  // §FRUC-444-NOTICE
+    std::atomic<int> m_InterpolationNotice{static_cast<int>(FrucSession::Reason::NoReason)};  // §FRUC-SESSION：等著顯示的原因
 public:
     // §VR-LOWBATT：音訊回呼在下一批聲音裡混入「嘟嘟」兩聲（主迴圈要求、音訊執行緒播放）
     std::atomic<bool> m_BeepRequest{false};
@@ -556,6 +567,7 @@ private:
     bool m_BitrateFollowsDefault = false;  // 一場判定一次：碼率跟著預設值（使用者沒自訂、CLI 沒帶 --bitrate）
     bool m_BitrateYuv444 = false;          // 預設碼率要不要算 4:4:4（這一場談不到 4:4:4 時改 false）
     bool m_BitrateFruc = false;            // 預設碼率要不要算補幀（initialize 的補幀分支定案；VR／4:4:4 全幀／補幀關閉＝false）
+    bool m_InterpolationDropped = false;   // §FRUC-SESSION：dropInterpolation() 已經做過
     bool m_RelayOverWebSocket = false;     // §RELAY-WS-RATE：這一場 client 到中繼走 WebSocket（送起跑值＋上限）
     int m_BitrateVrKbps = 0;               // PCVR 自己決定的碼率（>0 時不重算；晚退回平面也沿用）
 

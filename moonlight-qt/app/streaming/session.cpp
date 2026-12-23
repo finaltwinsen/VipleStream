@@ -4885,6 +4885,34 @@ void Session::refreshSessionBitrate(const char* why)
                 plan.maxKbps > 0 ? qPrintable(QString(", relay start, limit %1").arg(plan.maxKbps)) : "");
 }
 
+// §FRUC-SESSION：4:4:4、PyroWave、不支援的主機、主機拒絕……補不了的場次一律收完整幀率，不留在半幀又沒有補。
+void Session::dropInterpolation(FrucSession::Reason reason)
+{
+    m_StreamConfig.fps = m_OriginalFps;
+    m_BitrateFruc = false;  // 主機送完整幀率，預設碼率不砍半
+    FlatMv::setPlanned(false);
+    if (m_InterpolationDropped) {
+        return;
+    }
+    m_InterpolationDropped = true;
+    FlatMv::setDropReason(reason);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-FRUC] not interpolating this session (reason=%s): asking the host for the full %d fps",
+                FrucSession::reasonCode(reason), m_StreamConfig.fps);
+    refreshSessionBitrate("no frame interpolation");
+    notifyInterpolation(reason);
+}
+
+void Session::applyFrucDecision(const FlatMv::FrameDecision& decision)
+{
+    if (decision.requestFps > 0) {
+        LiRequestFpsChange(decision.requestFps);
+    }
+    if (decision.notify != FrucSession::Reason::NoReason) {
+        notifyInterpolation(decision.notify);
+    }
+}
+
 int Session::getStreamDisplayIndex()
 {
     int displayIndex = 0;
@@ -9570,7 +9598,10 @@ void Session::exec()
         // §FRUC-444-NOTICE：補幀因 4:4:4 無法使用時提示 10 秒。不受「連線警告」開關影響（這是回應使用者自己開的補幀，
         // 不是連線狀態）；只避開 mouse emulation 的常駐提示
         // §REVIEW-1215 R057：先看滑鼠模擬的 gate 再消耗旗標；否則正在用同一個 overlay 時旗標會被吃掉，之後永遠不提示。
-        if (m_MouseEmulationRefCount == 0 && m_FrucUnavailablePending.exchange(false)) {
+        // §FRUC-SESSION：目前只有 4:4:4 會通知，其他原因的字還沒有，先不顯示
+        if (m_MouseEmulationRefCount == 0 &&
+                m_InterpolationNotice.exchange(static_cast<int>(FrucSession::Reason::NoReason)) ==
+                    static_cast<int>(FrucSession::Reason::Yuv444)) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC] showing 4:4:4 frame interpolation notice");
             m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, k_FrucUnavailableOverlayMsg);
             m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);

@@ -2196,7 +2196,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-FRUC] frame interpolation unavailable: YUV 4:4:4 stream (format 0x%x) is rendered by libplacebo, which has no FRUC",
                             params->videoFormat);
-                Session::get()->notifyFrucUnavailable();
+                Session::get()->notifyInterpolation(FrucSession::Reason::Yuv444);
             }
         }
 #endif
