@@ -579,6 +579,20 @@ namespace nvhttp {
       }
     }
 
+    // 不在這裡存檔：規則固定，每次載入的結果都一樣，下次改動清單時自然寫成合併後的內容
+    const auto merged = paired_records::merge_same_client(
+      client.named_devices,
+      [](const named_cert_t &record) {
+        return crypto::x509(record.cert);
+      },
+      [](const crypto::x509_t &a, const crypto::x509_t &b) {
+        return crypto::same_certificate(a.get(), b.get());
+      }
+    );
+    if (merged > 0) {
+      BOOST_LOG(info) << "[VIPLE-STATE] merged "sv << merged << " repeated record(s) of already listed devices"sv;
+    }
+
     // Empty certificate chain and import certs from file
     rebuild_cert_chain(client);
 

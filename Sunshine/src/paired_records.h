@@ -5,6 +5,8 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -34,5 +36,38 @@ namespace paired_records {
     });
     list.push_back(std::move(fresh));
     return replaced;
+  }
+
+  /**
+   * @brief §REVIEW-1224 S2-dup：載入清單時把同一張憑證的多筆紀錄合成一筆。
+   *
+   * 2.1.192 以前每次重新配對都多一筆；網頁一列對應一個 uuid，連線認的卻是第一筆，改到後面那幾筆就沒有作用。
+   * 沿用第一筆的 uuid、名稱與管理者設定；任何一筆停用就算停用（和比對憑證時的規則相同）。
+   *
+   * @param list 配對清單，順序不變。
+   * @param key_of 取出一筆紀錄的憑證（每筆只叫一次，解析憑證不便宜）。
+   * @param same_key 兩個憑證是不是同一張；讀不懂的憑證要回 false。
+   * @return 合掉幾筆。
+   */
+  template<class Record, class KeyOf, class SameKey>
+  std::size_t merge_same_client(std::vector<Record> &list, KeyOf &&key_of, SameKey &&same_key) {
+    std::vector<Record> kept;
+    std::vector<std::decay_t<decltype(key_of(list.front()))>> keys;
+    for (auto &record : list) {
+      auto key = key_of(record);
+      const auto same = std::find_if(keys.begin(), keys.end(), [&](const auto &k) {
+        return same_key(k, key);
+      });
+      if (same == keys.end()) {
+        kept.push_back(std::move(record));
+        keys.push_back(std::move(key));
+      } else {
+        auto &first = kept[static_cast<std::size_t>(same - keys.begin())];
+        first.enabled = first.enabled && record.enabled;
+      }
+    }
+    const auto merged = list.size() - kept.size();
+    list = std::move(kept);
+    return merged;
   }
 }  // namespace paired_records
