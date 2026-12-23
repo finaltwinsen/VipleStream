@@ -3,6 +3,9 @@
 #ifdef VIPLE_MPQUIC
 #include "QuicTransport.h"
 #include "QuicSessionProof.h"  // §Q-SESSION-TOKEN（R020）
+
+#include <errno.h>
+#include <limits.h>
 #endif
 
 #define RTSP_CONNECT_TIMEOUT_SEC 10
@@ -159,6 +162,17 @@ static char* sealRtspMessage(PRTSP_MESSAGE request, int* messageLen) {
     return (char*)encryptedMessage;
 }
 
+// §REVIEW-1223 U1（上游 18a63ab）：多檢查一項——呼叫端一律讀 message.response，解析出來的是請求時那個 union 裡放的是別的欄位
+static bool acceptOnlyRtspResponse(PRTSP_MESSAGE response) {
+    if (response->type == TYPE_RESPONSE) {
+        return true;
+    }
+
+    Limelog("Rejecting non-response RTSP message\n");
+    freeMessage(response);
+    return false;
+}
+
 static bool unsealRtspMessage(char* rawMessage, int rawMessageLen, PRTSP_MESSAGE response) {
     char* decryptedMessage;
     int decryptedMessageLen;
@@ -235,7 +249,7 @@ static bool unsealRtspMessage(char* rawMessage, int rawMessageLen, PRTSP_MESSAGE
     }
 
     if (parseRtspMessage(response, decryptedMessage, decryptedMessageLen) == RTSP_ERROR_SUCCESS) {
-        success = true;
+        success = acceptOnlyRtspResponse(response);
     }
     else {
         Limelog("Failed to parse RTSP response\n");
@@ -353,7 +367,7 @@ static bool transactRtspMessageEnet(PRTSP_MESSAGE request, PRTSP_MESSAGE respons
 
     if (parseRtspMessage(response, responseBuffer, offset) == RTSP_ERROR_SUCCESS) {
         // Successfully parsed response
-        ret = true;
+        ret = acceptOnlyRtspResponse(response);
     }
     else {
         Limelog("Failed to parse RTSP response\n");
@@ -946,8 +960,15 @@ bool parseSdpAttributeToUInt(const char* payload, const char* name, unsigned int
     // Read the integer up to the newline at the end of the SDP attribute
     char* lineEnd = strpbrk(attribute, "\r\n");
     if (lineEnd && valst > lineEnd) { return false; }
-    *val = strtoul(valst + 1, NULL, 0);
+    // §REVIEW-1223 U1（上游 10f876b）：不是數字或超出範圍就當作沒有這個屬性，兩種平台的 long 寬度不同也得到一樣的結果
+    char* endPtr;
+    errno = 0;
+    unsigned long long parsedVal = strtoull(valst + 1, &endPtr, 0);
+    if (endPtr == valst + 1 || errno == ERANGE || parsedVal > UINT32_MAX) {
+        return false;
+    }
 
+    *val = (unsigned int)parsedVal;
     return true;
 }
 
@@ -967,8 +988,15 @@ bool parseSdpAttributeToInt(const char* payload, const char* name, int* val) {
     // Read the integer up to the newline at the end of the SDP attribute
     char* lineEnd = strpbrk(attribute, "\r\n");
     if (lineEnd && valst > lineEnd) { return false; }
-    *val = strtol(valst + 1, NULL, 0);
+    // §REVIEW-1223 U1：同上
+    char* endPtr;
+    errno = 0;
+    long long parsedVal = strtoll(valst + 1, &endPtr, 0);
+    if (endPtr == valst + 1 || errno == ERANGE || parsedVal < INT_MIN || parsedVal > INT_MAX) {
+        return false;
+    }
 
+    *val = (int)parsedVal;
     return true;
 }
 

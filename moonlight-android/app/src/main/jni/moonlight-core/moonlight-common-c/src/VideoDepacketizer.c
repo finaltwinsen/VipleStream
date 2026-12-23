@@ -444,7 +444,11 @@ static void dropFrameStateFrom(int caller) {
     bool wasWaiting = waitingForIdrFrame;
     // §VR-AV1-LOSS：lossHold 的場次，第一張 IDR 之後任何丟幀都等 IDR（回報仍走 LOSS，見 reportFrameLossToHost）
     bool holdForIdr = vrLossHold && idrFrameProcessed;
-    bool willWaitIdr = (strictIdrFrameWait || !idrFrameProcessed || waitingForIdrFrame || holdForIdr);
+    // §REVIEW-1223 U1（上游 be43885）：丟掉的是組到一半的 IDR，作廢參考救不回來，直接等下一張 IDR。
+    // intra refresh 與 PyroWave 的場次本來就不靠 IDR 恢復，照舊
+    bool droppingIdr = nalChainHead != NULL && frameType == FRAME_TYPE_IDR && !vrIntraRecovery &&
+                       !(NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE);
+    bool willWaitIdr = (strictIdrFrameWait || !idrFrameProcessed || waitingForIdrFrame || holdForIdr || droppingIdr);
 
     if (willWaitIdr) {
         waitingForIdrFrame = true;
@@ -1736,6 +1740,12 @@ static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
 corruptFrame:
     Limelog("Depacketizer rejected oversized or unallocatable frame: %u\n", frameIndex);
     discardCorruptFrame(frameIndex);
+}
+
+// §REVIEW-1223 U1：丟幀後不必等 IDR 就能恢復（作廢參考、VR 的 intra refresh、PyroWave）的場次才值得提早回報。
+// 只給影像接收執行緒用，和 notifyFrameLost 相同
+bool lossRecoversWithoutIdr(void) {
+    return !strictIdrFrameWait;
 }
 
 // Called by the video RTP FEC queue to notify us of a lost frame

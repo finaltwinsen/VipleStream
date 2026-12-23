@@ -369,6 +369,8 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS s) {
 
 static uint64_t sendUsOf(int n) { return F[1].sendUs + (uint64_t) (n - 1) * (1000000ull / (uint64_t) P_fps); }
 
+bool lossRecoversWithoutIdr(void) { return true; }  // 這個模型是 VR 的 recovery=intra
+
 void notifyFrameLost(unsigned int frameNumber, bool speculative) {
     const uint64_t up = (uint64_t) (P_rttMs * 500.0), down = up;
     (void) speculative;

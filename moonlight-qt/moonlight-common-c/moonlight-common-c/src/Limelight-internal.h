@@ -104,7 +104,7 @@ extern uint32_t EncryptionFeaturesEnabled;
 #define CTRL_CHANNEL_MOUSE        0x03
 #define CTRL_CHANNEL_PEN          0x04
 #define CTRL_CHANNEL_TOUCH        0x05
-#define CTRL_CHANNEL_UTF8         0x06
+#define CTRL_CHANNEL_UTF8         0x06 // 不再使用（§REVIEW-1223 U1：文字改走 CTRL_CHANNEL_KEYBOARD）；號碼保留
 #define CTRL_CHANNEL_GAMEPAD_BASE 0x10 // 0x10 to 0x1F by controller index
 #define CTRL_CHANNEL_SENSOR_BASE  0x20 // 0x20 to 0x2F by controller index
 #define CTRL_CHANNEL_COUNT        0x30
@@ -204,6 +204,7 @@ void queueRtpPacket(PRTPV_QUEUE_ENTRY queueEntry);
 void stopVideoDepacketizer(void);
 void requestDecoderRefresh(void);
 void notifyFrameLost(unsigned int frameNumber, bool speculative);
+bool lossRecoversWithoutIdr(void);
 // §FRZ-WATCHDOG: VideoStream 斷糧 watchdog 用（皆 VideoRecv 執行緒）
 uint64_t videoDepacketizerLastFrameTimeUs(void);
 void videoDepacketizerRequestResync(void);

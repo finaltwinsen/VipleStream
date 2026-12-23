@@ -84,6 +84,7 @@ static float absCurrentPosY;
 #define MAX_MOTION_EVENTS 2
 
 static uint8_t currentPenButtonState;
+static uint8_t currentPenToolType;
 
 #define CLAMP(val, min, max) (((val) < (min)) ? (min) : (((val) > (max)) ? (max) : (val)))
 
@@ -183,6 +184,7 @@ int initializeInputStream(void) {
     batchedScrollDelta = 0;
 
     currentPenButtonState = 0;
+    currentPenToolType = 0;
 
     // Start with the virtual mouse centered
     absCurrentPosX = absCurrentPosY = 0.5f;
@@ -697,8 +699,10 @@ static void inputSendThreadProc(void* context) {
                     break;
                 }
 
-                // If the buttons or event type is different, we cannot batch
+                // If the buttons, tool type, or event type is different, we cannot batch
+                // §REVIEW-1223 U1（上游 f1cca2d）：筆尖與橡皮擦的切換也是狀態變化，不可合併掉
                 if (holder->packet.pen.penButtons != penBatchHolder->packet.pen.penButtons ||
+                    holder->packet.pen.toolType != penBatchHolder->packet.pen.toolType ||
                     holder->packet.pen.eventType != penBatchHolder->packet.pen.eventType) {
                     break;
                 }
@@ -1191,6 +1195,8 @@ int LiSendMouseMoveAsMousePositionEvent(short deltaX, short deltaY, short refere
 }
 
 // §INPUT-RESEND-HELD：組封包＋放佇列但不拿 heldInputMutex，讓公開 API 與補送共用同一條路徑
+// §REVIEW-1223 U1（上游 421bd74）：不修——還沒送出的滑鼠移動會把按鍵之後的位移也併進去，所以按下的位置可能差最後
+// 1 ms 批次內的位移。改掉要把批次狀態搬進每個封包，累計位移（RelCum）與斷線重連的處理都得跟著重寫，換到的只有這 1 ms
 static int sendMouseButtonEventUnlocked(char action, int button) {
     PPACKET_HOLDER holder;
     int err;
@@ -1363,7 +1369,9 @@ int LiSendUtf8TextEvent(const char *text, unsigned int length) {
         return -1;
     }
 
-    holder->channelId = CTRL_CHANNEL_UTF8;
+    // §REVIEW-1223 U1（上游 4a95eb3）：和按鍵走同一個 channel。ENet 只保證同一個 channel 內的順序，分開走時
+    // 文字若要重傳，後面按的鍵（例如 Enter）會先到
+    holder->channelId = CTRL_CHANNEL_KEYBOARD;
     holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
 
     // Magic + string length
@@ -1859,9 +1867,11 @@ int LiSendPenEvent(uint8_t eventType, uint8_t toolType, uint8_t penButtons,
 
     holder->channelId = CTRL_CHANNEL_PEN;
 
-    // Allow move and hover events to be dropped if a newer one arrives (if no buttons changed),
+    // Allow move and hover events to be dropped if a newer one arrives (if no buttons or tool changed),
     // but don't allow state changing events like up/down/leave events to be dropped.
-    holder->enetPacketFlags = (TOUCH_EVENT_IS_BATCHABLE(eventType) && !(penButtons ^ currentPenButtonState)) ? 0 : ENET_PACKET_FLAG_RELIABLE;
+    holder->enetPacketFlags = (TOUCH_EVENT_IS_BATCHABLE(eventType) &&
+                               penButtons == currentPenButtonState &&
+                               toolType == currentPenToolType) ? 0 : ENET_PACKET_FLAG_RELIABLE;
 
     holder->packet.pen.header.size = BE32(sizeof(SS_PEN_PACKET) - sizeof(uint32_t));
     holder->packet.pen.header.magic = LE32(SS_PEN_MAGIC);
@@ -1887,6 +1897,7 @@ int LiSendPenEvent(uint8_t eventType, uint8_t toolType, uint8_t penButtons,
     else {
         // §REVIEW-1118：入佇列失敗時不能先改按鍵狀態，否則下一筆重試會失去 RELIABLE。
         currentPenButtonState = penButtons;
+        currentPenToolType = toolType;
     }
 
     return err;

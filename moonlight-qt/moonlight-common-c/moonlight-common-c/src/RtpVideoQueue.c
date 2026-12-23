@@ -985,7 +985,9 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
         // needed shards, there is no hope of recovering the data. The only way we could recover this frame is by
         // receiving OOS data, which is unlikely because we've not seen any recently from this host.
         // §FLAT-SPEC-LOSS：多連線的場次只有在 mlSpecLoss（2D、補包關著、沒有第二條連線在送）時才做這個推測
-        if (!queue->reportedLostFrame && !queue->receivedOosData && (!queue->multiLink || queue->mlSpecLoss)) {
+        // §REVIEW-1223 U1（上游 62e0663）：只能等 IDR 的場次不推測。那種場次推測只會讓這一幀注定作廢，要 IDR 的時機並不會提早
+        if (lossRecoversWithoutIdr() && !queue->reportedLostFrame && !queue->receivedOosData &&
+                (!queue->multiLink || queue->mlSpecLoss)) {
             // NB: We use totalPackets - neededPackets instead of just bufferParityPackets here because we require
             // one extra parity shard for recovery if we're in FEC validation mode.
             if (queue->missingPackets > totalPackets - neededPackets) {
@@ -1055,6 +1057,11 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
     int receiveSize = StreamConfig.packetSize + MAX_RTP_HEADER_SIZE;
     int packetBufferSize = receiveSize + sizeof(RTPV_QUEUE_ENTRY);
 
+    // §REVIEW-1223 U1（上游 632b66f）：host 可以送比要求還小的封包（官方 Sunshine 有封包大小上限的選項）。同一個
+    // FEC block 裡除了整幀最後一個資料封包，其餘都一樣大，所以補回來的封包長度用實際收到的最大值；用要求的大小會把
+    // 解碼前補的 0 當成影像資料接進幀的中間。收到的長度在 VideoStream.c 已限制在 receiveSize 以內。
+    int recoveredPacketLength = 0;
+
 #ifdef FEC_VALIDATION_MODE
     // Choose a packet to drop
     unsigned int dropIndex = rand() % queue->bufferDataPackets;
@@ -1069,6 +1076,10 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
         if (index >= totalPackets) {
             ret = -5;
             goto cleanup;
+        }
+
+        if (entry->length > recoveredPacketLength) {
+            recoveredPacketLength = entry->length;
         }
 
 #ifdef FEC_VALIDATION_MODE
@@ -1139,7 +1150,7 @@ static int reconstructFrame(PRTP_VIDEO_QUEUE queue) {
                     // Check the packet contents if this was our known drop
                     PNV_VIDEO_PACKET droppedNvPacket = (PNV_VIDEO_PACKET)(((char*)droppedRtpPacket) + dataOffset);
                     int droppedDataLength = droppedRtpPacketLength - dataOffset - sizeof(*nvPacket);
-                    int recoveredDataLength = StreamConfig.packetSize - sizeof(*nvPacket);
+                    int recoveredDataLength = recoveredPacketLength - dataOffset - sizeof(*nvPacket);
                     int j;
                     int recoveryErrors = 0;
 
@@ -1245,7 +1256,7 @@ cleanup_packets:
                 }
                 LC_ASSERT(isBefore16(rtpPacket->sequenceNumber, queue->bufferFirstParitySequenceNumber));
                 // §REVIEW-1127 commonc #10：被判為重複（回 false）時封包沒有入列，要自己釋放
-                if (!queuePacket(queue, queueEntry, rtpPacket, StreamConfig.packetSize + dataOffset, false, true)) {
+                if (!queuePacket(queue, queueEntry, rtpPacket, recoveredPacketLength, false, true)) {
                     free(packets[i]);
                     packets[i] = NULL;
                 }
@@ -3295,11 +3306,13 @@ static int RtpvAddPacketInternal(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int
                     // Notify the host of the loss of this frame
                     if (!queue->reportedLostFrame) {
                         notifyFrameLost(queue->currentFrameNumber, false);
-                        queue->reportedLostFrame = true;
                     }
 
+                    // §REVIEW-1223 U1（上游 d85371c）：這個旗標說的是「目前這一幀」已回報。換到下一幀就要清掉，
+                    // 否則下一幀整個不見時會被當成回報過
                     queue->currentFrameNumber++;
                     queue->multiFecCurrentBlockNumber = 0;
+                    queue->reportedLostFrame = false;
                     return RTPF_RET_REJECTED;
                 }
             }
@@ -3354,14 +3367,16 @@ static int RtpvAddPacketInternal(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int
             purgeListEntries(&queue->completedFecBlockList);
 
             // Notify the host of the loss of this frame
-            if (!queue->reportedLostFrame) {
-                notifyFrameLost(queue->currentFrameNumber, false);
-                queue->reportedLostFrame = true;
+            // §REVIEW-1223 U1（上游 d85371c）：放棄的是到 frameIndex 為止的每一幀，回報到這一幀；只報 currentFrameNumber
+            // 的話，中間那幾幀 host 不知道要作廢。推測時已回報過的只有 currentFrameNumber，後面還有幀就要再報一次
+            if (!queue->reportedLostFrame || queue->currentFrameNumber != nvPacket->frameIndex) {
+                notifyFrameLost(nvPacket->frameIndex, false);
             }
 
             // We dropped a block of this frame, so we must skip to the next one.
             queue->currentFrameNumber = nvPacket->frameIndex + 1;
             queue->multiFecCurrentBlockNumber = 0;
+            queue->reportedLostFrame = false;
             return RTPF_RET_REJECTED;
         }
 
@@ -3518,7 +3533,7 @@ static int RtpvAddPacketInternal(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int
     LC_ASSERT_VT(fecCurrentBlockNumber == queue->multiFecCurrentBlockNumber);
     LC_ASSERT_VT(((nvPacket->multiFecBlocks >> 6) & 0x3) == queue->multiFecLastBlockNumber);
 
-    LC_ASSERT_VT((nvPacket->flags & FLAG_EOF) || length - dataOffset == StreamConfig.packetSize);
+    LC_ASSERT_VT(length - dataOffset <= StreamConfig.packetSize);  // §REVIEW-1223 U1（上游 632b66f）：host 可以送小一點的
     if (!queuePacket(queue, packetEntry, packet, length, !isBefore16(packet->sequenceNumber, queue->bufferFirstParitySequenceNumber), false)) {
         return RTPF_RET_REJECTED;
     }
