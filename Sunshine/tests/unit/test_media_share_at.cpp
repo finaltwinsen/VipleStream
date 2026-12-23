@@ -646,3 +646,44 @@ TEST_F(MediaShareAt, RestoreReadonlyAttributeOnFailedLegacyDelete) {
   EXPECT_NE(GetFileAttributesW(p.c_str()) & FILE_ATTRIBUTE_READONLY, 0u);
 }
 #endif
+
+#ifdef _WIN32
+TEST_F(MediaShareAt, BaseMustBeTheConfiguredFolder) {
+  // §REVIEW-1224 S2-4：開根時照常跟隨連結，但開到之後要確認就是設定的那個資料夾
+  auto e = env();
+  at::handle_t h;
+  fs::create_directories(share / "Long Folder Name" / "inner");
+  EXPECT_EQ(at::open_base(share, &h, e), "");
+
+  // 同一個資料夾的其他寫法都可以：大小寫、斜線、結尾的分隔符號、短檔名、\\?\ 前綴、磁碟機根目錄
+  auto text = (share / "Long Folder Name").wstring();
+  EXPECT_EQ(at::open_base(text + L"\\", &h, e), "");
+  EXPECT_EQ(at::open_base(L"\\\\?\\" + fs::path(text).make_preferred().wstring(), &h, e), "");
+  auto upper = text;
+  CharUpperBuffW(upper.data(), static_cast<DWORD>(upper.size()));
+  EXPECT_EQ(at::open_base(upper, &h, e), "");
+  auto slashes = text;
+  for (auto &ch : slashes) {
+    ch = ch == L'\\' ? L'/' : ch;
+  }
+  EXPECT_EQ(at::open_base(slashes, &h, e), "");
+  wchar_t brief[MAX_PATH + 1] = {};
+  if (const DWORD n = GetShortPathNameW(text.c_str(), brief, MAX_PATH); n > 0 && n < MAX_PATH) {
+    EXPECT_EQ(at::open_base(brief, &h, e), "");
+    EXPECT_EQ(at::open_base(fs::path(brief) / "inner", &h, e), "");
+  }
+  EXPECT_EQ(at::open_base(share.root_path(), &h, e), "");
+
+  // 資料夾自己是連結、或上面某一層是連結：不可以
+  ASSERT_TRUE(make_link(root / "link", outside));
+  EXPECT_NE(at::open_base(root / "link", &h, e), "");
+  EXPECT_FALSE(h.valid());
+  fs::create_directories(outside / "sub");
+  EXPECT_NE(at::open_base(root / "link" / "sub", &h, e), "");
+  EXPECT_NE(at::erase_tree(root / "link", root / "link" / "f.txt", true, e), "");
+  bool created = false;
+  EXPECT_NE(at::copy_tree(share, share / "Long Folder Name", root / "link", root / "link" / "copy", &created, e), "");
+  EXPECT_FALSE(present(outside / "copy"));
+  EXPECT_EQ(get(outside / "f.txt"), "OUTSIDE-F");
+}
+#endif

@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "A rögzítés ütemét közel tartja ahhoz a pillanathoz, amikor az egyes képkockák megjelennek ezen a PC-n, így egy képkocka sem vár legfeljebb egy képkockaintervallumot a rögzítésre. Csak Windowson működik.",
     "media_dirs": "Megosztott videómappák",
     "media_dirs_desc": "A megosztandó mappák, vesszővel elválasztva. Üresen hagyva csak a ~/Videos mappa kerül megosztásra. Egyetlen * a teljes fájlrendszert megosztja.",
-    "media_dirs_desc_windows": "A megosztandó mappák, vesszővel elválasztva. Üresen hagyva csak a Nyilvános videók mappa (C:\\Users\\Public\\Videos) kerül megosztásra. A kiszolgáló szolgáltatásként fut, ezért nem tudja olvasni a személyes Videos mappát, ha nem sorolja fel itt. Egyetlen * minden meghajtót megoszt.",
+    "media_dirs_desc_windows": "A megosztandó mappák, vesszővel elválasztva. Üresen hagyva csak a Nyilvános videók mappa (C:\\Users\\Public\\Videos) kerül megosztásra. A kiszolgáló szolgáltatásként fut, ezért nem tudja olvasni a személyes Videos mappát, ha nem sorolja fel itt. Egyetlen * minden meghajtót megoszt. Magát a mappát adja meg: egy másik mappára mutató hivatkozás (csatlakozási pont vagy szimbolikus hivatkozás) nem kerül megosztásra.",
     "media_share": "Videók megosztása párosított kliensekkel",
     "media_share_desc": "Lehetővé teszi, hogy a párosított kliensek böngésszék és lejátsszák az ezen a PC-n lévő videófájlokat (a Steam Frame videómódja). Csak az alábbi mappák láthatók.",
     "media_write": "Párosított kliensek módosíthatják a megosztott mappákat",

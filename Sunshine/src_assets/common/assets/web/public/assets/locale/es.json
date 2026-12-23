@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "Mantiene la cadencia de captura cerca del momento en que cada fotograma aparece en este PC, de modo que un fotograma no tenga que esperar hasta un intervalo de fotograma antes de ser capturado. Solo Windows.",
     "media_dirs": "Carpetas de vídeo compartidas",
     "media_dirs_desc": "Carpetas que se comparten, separadas por comas. Déjalo vacío para compartir solo ~/Videos. Un único * comparte todo el sistema de archivos.",
-    "media_dirs_desc_windows": "Carpetas que se comparten, separadas por comas. Déjalo vacío para compartir solo Vídeos públicos (C:\\Users\\Public\\Videos). El servidor se ejecuta como servicio, así que no puede leer una carpeta Vídeos personal a menos que la incluyas aquí. Un único * comparte todas las unidades.",
+    "media_dirs_desc_windows": "Carpetas que se comparten, separadas por comas. Déjalo vacío para compartir solo Vídeos públicos (C:\\Users\\Public\\Videos). El servidor se ejecuta como servicio, así que no puede leer una carpeta Vídeos personal a menos que la incluyas aquí. Un único * comparte todas las unidades. Indica la carpeta real: un enlace a otra carpeta (unión o enlace simbólico) no se comparte.",
     "media_share": "Compartir vídeos con los clientes emparejados",
     "media_share_desc": "Permite que los clientes emparejados exploren y reproduzcan archivos de vídeo de este PC (el modo de vídeo de Steam Frame). Solo son visibles las carpetas indicadas a continuación.",
     "media_write": "Permitir que los clientes emparejados modifiquen las carpetas compartidas",

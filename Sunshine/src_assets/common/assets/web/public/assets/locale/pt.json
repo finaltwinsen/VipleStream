@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "Mantém a cadência de captura próxima do momento em que cada fotograma aparece neste PC, para que nenhum fotograma espere até um intervalo de fotograma antes de ser capturado. Apenas Windows.",
     "media_dirs": "Pastas de vídeos partilhadas",
     "media_dirs_desc": "Pastas a partilhar, separadas por vírgulas. Deixe vazio para partilhar apenas ~/Videos. Um único * partilha todo o sistema de ficheiros.",
-    "media_dirs_desc_windows": "Pastas a partilhar, separadas por vírgulas. Deixe vazio para partilhar apenas Vídeos Públicos (C:\\Users\\Public\\Videos). O servidor é executado como serviço, pelo que não consegue ler uma pasta de Vídeos pessoal a menos que a indique aqui. Um único * partilha todas as unidades.",
+    "media_dirs_desc_windows": "Pastas a partilhar, separadas por vírgulas. Deixe vazio para partilhar apenas Vídeos Públicos (C:\\Users\\Public\\Videos). O servidor é executado como serviço, pelo que não consegue ler uma pasta de Vídeos pessoal a menos que a indique aqui. Um único * partilha todas as unidades. Indique a própria pasta: uma ligação para outra pasta (junção ou ligação simbólica) não é partilhada.",
     "media_share": "Partilhar vídeos com clientes emparelhados",
     "media_share_desc": "Permite que os clientes emparelhados naveguem e reproduzam ficheiros de vídeo deste PC (o modo de vídeo no Steam Frame). Apenas as pastas abaixo são visíveis.",
     "media_write": "Permitir que clientes emparelhados alterem as pastas partilhadas",

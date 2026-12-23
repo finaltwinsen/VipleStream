@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "Utrzymuje rytm przechwytywania blisko momentu, w którym każda klatka pojawia się na tym komputerze, dzięki czemu klatka nie czeka aż do jednego interwału klatki, zanim zostanie przechwycona. Tylko w systemie Windows.",
     "media_dirs": "Udostępnione foldery wideo",
     "media_dirs_desc": "Foldery do udostępnienia, oddzielone przecinkami. Pozostaw puste, aby udostępnić tylko ~/Videos. Pojedyncza gwiazdka * udostępnia cały system plików.",
-    "media_dirs_desc_windows": "Foldery do udostępnienia, oddzielone przecinkami. Pozostaw puste, aby udostępnić tylko publiczne filmy wideo (C:\\Users\\Public\\Videos). Serwer działa jako usługa, więc nie może odczytać osobistego folderu Wideo, o ile nie podasz go tutaj. Pojedyncza gwiazdka * udostępnia wszystkie dyski.",
+    "media_dirs_desc_windows": "Foldery do udostępnienia, oddzielone przecinkami. Pozostaw puste, aby udostępnić tylko publiczne filmy wideo (C:\\Users\\Public\\Videos). Serwer działa jako usługa, więc nie może odczytać osobistego folderu Wideo, o ile nie podasz go tutaj. Pojedyncza gwiazdka * udostępnia wszystkie dyski. Podaj właściwy folder: łącze do innego folderu (punkt połączenia lub łącze symboliczne) nie jest udostępniane.",
     "media_share": "Udostępniaj filmy sparowanym klientom",
     "media_share_desc": "Pozwala sparowanym klientom przeglądać i odtwarzać pliki wideo z tego komputera (tryb wideo w Steam Frame). Widoczne są tylko foldery wymienione poniżej.",
     "media_write": "Zezwalaj sparowanym klientom zmieniać udostępnione foldery",

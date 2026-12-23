@@ -7,7 +7,8 @@
  * 它刪掉或讀出分享根以外的檔案、或把複製的檔案寫到任意位置。
  *
  * 這裡的做法：
- * - 從分享根（設定檔裡的資料夾，信任）開一個目錄 handle，之後每一層都用上一層的 handle 相對開檔，而且不跟隨連結：
+ * - 從分享根開一個目錄 handle（Windows 會確認開到的就是設定的那個資料夾，見 opened_in_place），之後每一層都用上一層的
+ *   handle 相對開檔，而且不跟隨連結：
  *   Windows 用 NtCreateFile 的 OBJECT_ATTRIBUTES.RootDirectory＋FILE_OPEN_REPARSE_POINT，開到之後用同一個 handle 讀屬性，
  *   是 reparse point 就當成連結（刪除只刪連結本身、複製略過）；POSIX 用 openat／fstatat／unlinkat／mkdirat 加
  *   O_NOFOLLOW／AT_SYMLINK_NOFOLLOW。
@@ -318,6 +319,110 @@ namespace media_share::at {
     SetFileInformationByHandle(h, FileBasicInfo, &cur, sizeof(cur));
   }
 
+  // 開著的 handle 現在的完整路徑（連結都已解析，結尾沒有分隔符號）。flags＝VOLUME_NAME_*｜FILE_NAME_*。拿不到回空字串。
+  inline std::wstring final_path_of(HANDLE h, DWORD flags) {
+    std::wstring buf(1024, L'\0');
+    for (int tries = 0; tries < 4; tries++) {
+      const DWORD n = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()), flags);
+      if (n == 0) {
+        return {};
+      }
+      if (n < buf.size()) {
+        buf.resize(n);
+        while (!buf.empty() && buf.back() == L'\\') {
+          buf.pop_back();
+        }
+        return buf;
+      }
+      buf.resize(static_cast<std::size_t>(n) + 1);
+    }
+    return {};
+  }
+
+  /**
+   * §REVIEW-1224 S2-4：開到的（h）是不是設定的那個資料夾本身，不是經過連結（junction、符號連結）到了別的地方。
+   *
+   * 不看連結是誰建的，位置不同就不算。比對的是持有的 handle，所以檢查完再換掉也沒有用。
+   * 短檔名、大小寫、斜線、subst 的磁碟機、掛在資料夾底下的磁碟區都視為同一個位置。
+   * 網路路徑，以及拿不到最終路徑的磁碟（部分第三方檔案系統）無從比對，照舊放行。
+   */
+  inline bool opened_in_place(HANDLE h, const fs::path &configured) {
+    const auto expand = [](const std::wstring &in, auto fn) {
+      std::wstring buf(1024, L'\0');
+      for (int tries = 0; tries < 4; tries++) {
+        const DWORD n = fn(in.c_str(), buf.data(), static_cast<DWORD>(buf.size()));
+        if (n == 0) {
+          return in;
+        }
+        if (n < buf.size()) {
+          buf.resize(n);
+          return buf;
+        }
+        buf.resize(static_cast<std::size_t>(n) + 1);
+      }
+      return in;
+    };
+    const auto full = expand(configured.wstring(), [](const wchar_t *in, wchar_t *out, DWORD size) {
+      return GetFullPathNameW(in, size, out, nullptr);
+    });
+    const auto has_prefix = [&](const wchar_t *prefix) {
+      const std::wstring p(prefix);
+      return full.size() >= p.size() && CompareStringOrdinal(full.data(), static_cast<int>(p.size()), p.data(), static_cast<int>(p.size()), TRUE) == CSTR_EQUAL;
+    };
+    std::size_t root_len = 3;  // X:\ 或 \\?\X:\、\\?\Volume{…}\ 的長度
+    const bool device_form = has_prefix(L"\\\\?\\") || has_prefix(L"\\\\.\\");
+    if (device_form && !has_prefix(L"\\\\?\\UNC\\")) {
+      const auto slash = full.find(L'\\', 4);
+      root_len = slash == std::wstring::npos ? full.size() : slash + 1;
+    } else if (full.size() < 3 || full[1] != L':' || full[2] != L'\\') {
+      return true;  // 網路路徑
+    }
+    const auto root = full.substr(0, root_len);
+    if (GetDriveTypeW(root.c_str()) == DRIVE_REMOTE) {
+      return true;
+    }
+    const auto below_root = [root_len](const std::wstring &path) {
+      auto rel = path.size() > root_len ? path.substr(root_len) : std::wstring {};
+      while (!rel.empty() && rel.back() == L'\\') {
+        rel.pop_back();
+      }
+      return rel;
+    };
+    const auto same = [](std::wstring base, const std::wstring &rel, const std::wstring &got) {
+      while (!base.empty() && base.back() == L'\\') {
+        base.pop_back();
+      }
+      if (!rel.empty()) {
+        base += L'\\' + rel;
+      }
+      return base.size() == got.size() && CompareStringOrdinal(base.data(), static_cast<int>(base.size()), got.data(), static_cast<int>(got.size()), TRUE) == CSTR_EQUAL;
+    };
+    const handle_t root_handle {CreateFileW(root.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
+    bool compared = false;
+    // 開檔時的名稱便宜，平常第一次就對得上；設定裡寫的是短檔名時，兩邊都展開成長檔名再比一次
+    for (const DWORD name_flag : {static_cast<DWORD>(FILE_NAME_OPENED), static_cast<DWORD>(FILE_NAME_NORMALIZED)}) {
+      const auto rel = below_root(name_flag == FILE_NAME_OPENED ? full : expand(full, [](const wchar_t *in, wchar_t *out, DWORD size) {
+        return GetLongPathNameW(in, out, size);
+      }));
+      // 裝置路徑：以磁碟機根目錄現在的位置為基準，所以 subst 的磁碟機也對得上
+      const auto base = root_handle.valid() ? final_path_of(root_handle.h, VOLUME_NAME_NT | name_flag) : std::wstring {};
+      if (const auto got = final_path_of(h, VOLUME_NAME_NT | name_flag); !base.empty() && !got.empty()) {
+        compared = true;
+        if (same(base, rel, got)) {
+          return true;
+        }
+      }
+      // 磁碟機代號的路徑：沒有代號、掛在資料夾底下的磁碟區，系統回的就是掛載的那個資料夾
+      if (const auto got = final_path_of(h, VOLUME_NAME_DOS | name_flag); !got.empty()) {
+        compared = true;
+        if (same(device_form ? root : L"\\\\?\\" + root, rel, got)) {
+          return true;
+        }
+      }
+    }
+    return !compared;
+  }
+
   constexpr ULONG k_share_all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
   // 要交給外部程式用真實路徑時，自己和上層目錄的 handle 都不允許別人刪除／改名
   constexpr ULONG k_share_no_delete = FILE_SHARE_READ | FILE_SHARE_WRITE;
@@ -381,7 +486,11 @@ namespace media_share::at {
     stat,  // 只查型別、大小、時間（計數、列目錄）；POSIX 的一般檔不開 fd，Windows 不要求讀內容權限
   };
 
-  // 開分享根。根是設定檔裡的資料夾（已經 canonical），這一層照常跟隨。
+  // open_base 開到的不是設定的資料夾本身時回這個（Windows；見 opened_in_place）
+  inline constexpr const char *k_base_is_link = "failed: the shared folder is a link to another folder";
+
+  // 開分享根。根是設定檔裡的資料夾（已經 canonical），這一層照常跟隨；Windows 開到之後再確認就是那個資料夾本身
+  // （POSIX 的 canonical 已經解析過連結，server 又是用使用者自己的身分執行）。
   inline std::string open_base(const fs::path &base, handle_t *out, const env_t &env, bool no_delete = false) {
 #ifdef _WIN32
     const ULONG share = no_delete ? k_share_no_delete : k_share_all;
@@ -398,6 +507,10 @@ namespace media_share::at {
     DWORD attrs = 0;
     if (!handle_attrs(out->h, &attrs) || !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
       return "not found";
+    }
+    if (!opened_in_place(out->h, base)) {
+      out->reset();
+      return k_base_is_link;
     }
     return {};
 #else

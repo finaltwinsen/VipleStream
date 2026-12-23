@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "Håller inspelningstakten nära det ögonblick då varje bildruta visas på den här datorn, så att en bildruta inte behöver vänta upp till ett bildruteintervall innan den fångas upp. Endast Windows.",
     "media_dirs": "Delade videomappar",
     "media_dirs_desc": "Mappar att dela, åtskilda med kommatecken. Lämna tomt för att endast dela ~/Videos. Ett enda * delar hela filsystemet.",
-    "media_dirs_desc_windows": "Mappar att dela, åtskilda med kommatecken. Lämna tomt för att endast dela Public Videos (C:\\Users\\Public\\Videos). Servern körs som en tjänst och kan därför inte läsa en personlig videomapp om du inte anger den här. Ett enda * delar alla enheter.",
+    "media_dirs_desc_windows": "Mappar att dela, åtskilda med kommatecken. Lämna tomt för att endast dela Public Videos (C:\\Users\\Public\\Videos). Servern körs som en tjänst och kan därför inte läsa en personlig videomapp om du inte anger den här. Ett enda * delar alla enheter. Ange själva mappen: en länk till en annan mapp (knutpunkt eller symbolisk länk) delas inte.",
     "media_share": "Dela videor med parade klienter",
     "media_share_desc": "Låter parade klienter bläddra bland och spela upp videofiler från den här datorn (videoläget på Steam Frame). Endast mapparna nedan visas.",
     "media_write": "Tillåt parade klienter att ändra delade mappar",

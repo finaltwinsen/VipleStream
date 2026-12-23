@@ -2262,6 +2262,8 @@ editing the `conf` file in a text editor. Use the examples as reference.
             (`/` on Linux).
             @note{Before 2.0.134 the default was the whole PC. Sharing anything other than the default folder
             now has to be set here, on the host.}
+            @note{On Windows, list the folder itself. A folder that is, or is inside, a link to another folder
+            (a junction or a symbolic link) is not shared.}
         </td>
     </tr>
     <tr>

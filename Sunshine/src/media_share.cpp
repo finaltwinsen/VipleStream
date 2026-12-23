@@ -122,12 +122,46 @@ namespace media_share {
     if (n == 0 || n >= MAX_PATH) {
       return {};
     }
-    return fs::path(buf) / L"Videos";
+    // §REVIEW-1224 S2-4：C:\Users 整個搬到別的磁碟時，%PUBLIC% 仍是舊路徑、中間經過一個連結；換成公用資料夾真正的位置，
+    // 下面的 root_in_place 才不會把它當成連結。Videos 這一層不解析。
+    fs::path pub(buf);
+    const at::handle_t h {CreateFileW(buf, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
+    if (h.valid()) {
+      const auto real = at::final_path_of(h.h, VOLUME_NAME_DOS | FILE_NAME_NORMALIZED);
+      if (real.size() > 7 && real.compare(0, 4, L"\\\\?\\") == 0 && real[5] == L':') {
+        pub = fs::path(real.substr(4));
+      }
+    }
+    return pub / L"Videos";
 #else
     const char *home = std::getenv("HOME");
     return home && *home ? fs::path(home) / "Videos" : fs::path {};
 #endif
   }
+
+  namespace {
+    /// §REVIEW-1224 S2-4：分享根就是設定的那個資料夾本身，不是連結。不是就不提供，log 只在狀態改變時記一次
+    /// （不印路徑）。真正開檔時 at::open_base 還會對持有的 handle 再查一次。
+    bool root_in_place([[maybe_unused]] int index, [[maybe_unused]] const fs::path &p) {
+#ifdef _WIN32
+      const at::handle_t h {CreateFileW(p.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
+      const bool ok = !h.valid() || at::opened_in_place(h.h, p);  // 打不開的照舊列出來，開檔時會有自己的錯誤
+      static std::mutex mu;
+      static std::vector<int> reported;
+      std::lock_guard lk(mu);
+      const auto it = std::find(reported.begin(), reported.end(), index);
+      if (!ok && it == reported.end()) {
+        reported.push_back(index);
+        BOOST_LOG(warning) << "[VIPLE-MEDIA] shared folder root="sv << index << " is not used: it is (or is inside) a link to another folder. Set media_dirs to the actual folder"sv;
+      } else if (ok && it != reported.end()) {
+        reported.erase(it);
+      }
+      return ok;
+#else
+      return true;
+#endif
+    }
+  }  // namespace
 
   std::vector<root_t> roots() {
     std::vector<root_t> out;
@@ -142,7 +176,7 @@ namespace media_share {
       std::error_code ec;
       const auto def = default_dir();
       const auto p = def.empty() ? fs::path {} : fs::canonical(def, ec);
-      if (!def.empty() && !ec && fs::is_directory(p, ec)) {
+      if (!def.empty() && !ec && fs::is_directory(p, ec) && root_in_place(0, p)) {
         auto name = to_utf8(p.filename());
         out.push_back({0, name.empty() ? to_utf8(p) : name, p, false});
       }
@@ -181,7 +215,7 @@ namespace media_share {
     for (const auto &dir : config::nvhttp.media_dirs) {
       std::error_code ec;
       const auto p = fs::canonical(from_utf8(dir), ec);
-      if (!ec && fs::is_directory(p, ec)) {
+      if (!ec && fs::is_directory(p, ec) && root_in_place(i, p)) {
         auto name = to_utf8(p.filename());
         if (name.empty()) {
           name = to_utf8(p);
@@ -302,22 +336,9 @@ namespace media_share {
       if (h == INVALID_HANDLE_VALUE) {
         return false;
       }
-      std::wstring buf(1024, L'\0');
-      DWORD n = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()), VOLUME_NAME_NT | name_flag);
-      if (n >= buf.size()) {
-        buf.resize(n + 1);
-        n = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()), VOLUME_NAME_NT | name_flag);
-      }
+      *out = at::final_path_of(h, VOLUME_NAME_NT | name_flag);
       CloseHandle(h);
-      if (n == 0 || n >= buf.size()) {
-        return false;
-      }
-      buf.resize(n);
-      while (!buf.empty() && buf.back() == L'\\') {
-        buf.pop_back();
-      }
-      *out = std::move(buf);
-      return true;
+      return !out->empty();
     }
 
     // p 真正的位置在 base 底下：*out＝base 加上解析過連結的相對路徑。不在底下或查不到都回 false（查不到就不給讀）。

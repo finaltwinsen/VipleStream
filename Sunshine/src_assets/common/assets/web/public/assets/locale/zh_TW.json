@@ -445,7 +445,7 @@
     "capture_phase_lock_desc": "讓桌面擷取的節拍貼著每一張畫面在這台電腦出現的時間，畫面不必多等最多一格才被擷取。只在 Windows 有作用。",
     "media_dirs": "分享的影片資料夾",
     "media_dirs_desc": "要分享的資料夾，用逗號分隔。留空＝只分享 ~/Videos。只填一個 * ＝整個檔案系統。",
-    "media_dirs_desc_windows": "要分享的資料夾，用逗號分隔。留空＝只分享「公用影片」（C:\\Users\\Public\\Videos）。Server 以系統服務執行，讀不到個人的「影片」資料夾，要分享請把路徑填在這裡。只填一個 * ＝所有磁碟機。",
+    "media_dirs_desc_windows": "要分享的資料夾，用逗號分隔。留空＝只分享「公用影片」（C:\\Users\\Public\\Videos）。Server 以系統服務執行，讀不到個人的「影片」資料夾，要分享請把路徑填在這裡。只填一個 * ＝所有磁碟機。請填實際的資料夾：指到別的資料夾的連結（junction 或符號連結）不會分享。",
     "media_share": "與已配對的裝置分享影片",
     "media_share_desc": "讓已配對的裝置瀏覽並播放這台電腦上的影片檔（Steam Frame 的影片模式）。只看得到下面列出的資料夾。",
     "media_write": "允許已配對的裝置修改分享資料夾",

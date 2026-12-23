@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "Yakalama temposunu her karenin bu bilgisayarda göründüğü ana yakın tutar; böylece bir kare alınmadan önce en fazla bir kare aralığı beklemez. Yalnızca Windows.",
     "media_dirs": "Paylaşılan video klasörleri",
     "media_dirs_desc": "Paylaşılacak klasörler, virgülle ayrılmış. Yalnızca ~/Videos paylaşmak için boş bırakın. Tek bir * tüm dosya sistemini paylaşır.",
-    "media_dirs_desc_windows": "Paylaşılacak klasörler, virgülle ayrılmış. Yalnızca Genel Videolar (C:\\Users\\Public\\Videos) paylaşmak için boş bırakın. Sunucu bir hizmet olarak çalıştığı için, burada belirtmediğiniz sürece kişisel Videolar klasörünü okuyamaz. Tek bir * tüm sürücüleri paylaşır.",
+    "media_dirs_desc_windows": "Paylaşılacak klasörler, virgülle ayrılmış. Yalnızca Genel Videolar (C:\\Users\\Public\\Videos) paylaşmak için boş bırakın. Sunucu bir hizmet olarak çalıştığı için, burada belirtmediğiniz sürece kişisel Videolar klasörünü okuyamaz. Tek bir * tüm sürücüleri paylaşır. Klasörün kendisini yazın: başka bir klasöre giden bağlantı (junction veya sembolik bağlantı) paylaşılmaz.",
     "media_share": "Videoları eşleştirilmiş istemcilerle paylaş",
     "media_share_desc": "Eşleştirilmiş istemcilerin bu bilgisayardaki video dosyalarına göz atmasına ve oynatmasına izin verir (Steam Frame'deki video modu). Yalnızca aşağıdaki klasörler görünür.",
     "media_write": "Eşleştirilmiş istemcilerin paylaşılan klasörleri değiştirmesine izin ver",

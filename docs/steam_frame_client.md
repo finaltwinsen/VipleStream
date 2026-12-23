@@ -3141,7 +3141,8 @@ SteamVR 的合成器手上有沒有一張「遊戲上一格已經交、還沒送
   （Windows 的每一個本機／抽取式磁碟機，光碟與網路磁碟機略過；隱藏、系統屬性的檔案與資料夾不列；Linux 的 `/`）；
   `media_share = disabled` 整個關掉。只列子資料夾與影片檔。預設唯讀；`media_write = enabled`
   （§MEDIA-FILEOPS，預設 disabled）之後，已配對的裝置才能在分享資料夾裡新增資料夾、複製、移動、永久刪除（不進資源回收筒，同時只跑一個背景工作）。
-  整台 PC（`media_dirs = *`，根是磁碟機）即使打開 `media_write` 也不能改。HTTPS 端點
+  整台 PC（`media_dirs = *`，根是磁碟機）即使打開 `media_write` 也不能改。Windows 上要填實際的資料夾，填的路徑本身或上層是連結
+  （junction、符號連結）時不分享，log 有一行 `[VIPLE-MEDIA] shared folder root=<n> is not used`。HTTPS 端點
   `/viple/media/roots`（每個 `<Folder>` 多 `<Writable>0|1</Writable>`；舊 server 沒有這個欄位時當成唯讀）、
   `/viple/media/list?root=&path=`、`/viple/media/file?root=&path=`、
   `/viple/media/op`（`mkdir` 同步完成；`delete`／`copy`／`move` 受理後回 `<Job>`）、

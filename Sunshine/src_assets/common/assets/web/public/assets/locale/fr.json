@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "Maintient la cadence de capture proche du moment où chaque image apparaît sur ce PC, afin qu'une image n'attende pas un intervalle d'image entier avant d'être capturée. Windows uniquement.",
     "media_dirs": "Dossiers vidéo partagés",
     "media_dirs_desc": "Dossiers à partager, séparés par des virgules. Laissez vide pour ne partager que ~/Videos. Un seul * partage tout le système de fichiers.",
-    "media_dirs_desc_windows": "Dossiers à partager, séparés par des virgules. Laissez vide pour ne partager que les Vidéos publiques (C:\\Users\\Public\\Videos). Le serveur s'exécute en tant que service, il ne peut donc pas lire un dossier Vidéos personnel sauf si vous l'indiquez ici. Un seul * partage tous les lecteurs.",
+    "media_dirs_desc_windows": "Dossiers à partager, séparés par des virgules. Laissez vide pour ne partager que les Vidéos publiques (C:\\Users\\Public\\Videos). Le serveur s'exécute en tant que service, il ne peut donc pas lire un dossier Vidéos personnel sauf si vous l'indiquez ici. Un seul * partage tous les lecteurs. Indiquez le dossier lui-même : un lien vers un autre dossier (jonction ou lien symbolique) n'est pas partagé.",
     "media_share": "Partager des vidéos avec les clients appairés",
     "media_share_desc": "Permet aux clients appairés de parcourir et de lire les fichiers vidéo de ce PC (le mode vidéo sur Steam Frame). Seuls les dossiers ci-dessous sont visibles.",
     "media_write": "Autoriser les clients appairés à modifier les dossiers partagés",

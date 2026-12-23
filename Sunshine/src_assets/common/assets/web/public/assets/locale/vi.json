@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "Giữ nhịp chụp gần với thời điểm mỗi khung hình xuất hiện trên PC này, để một khung hình không phải chờ tới một khoảng thời gian giữa các khung trước khi được lấy. Chỉ áp dụng trên Windows.",
     "media_dirs": "Thư mục video được chia sẻ",
     "media_dirs_desc": "Các thư mục cần chia sẻ, cách nhau bằng dấu phẩy. Để trống để chỉ chia sẻ ~/Videos. Một dấu * duy nhất sẽ chia sẻ toàn bộ hệ thống tệp.",
-    "media_dirs_desc_windows": "Các thư mục cần chia sẻ, cách nhau bằng dấu phẩy. Để trống để chỉ chia sẻ thư mục Video công khai (C:\\Users\\Public\\Videos). Máy chủ chạy dưới dạng dịch vụ, nên không thể đọc thư mục Video cá nhân trừ khi bạn liệt kê nó ở đây. Một dấu * duy nhất sẽ chia sẻ mọi ổ đĩa.",
+    "media_dirs_desc_windows": "Các thư mục cần chia sẻ, cách nhau bằng dấu phẩy. Để trống để chỉ chia sẻ thư mục Video công khai (C:\\Users\\Public\\Videos). Máy chủ chạy dưới dạng dịch vụ, nên không thể đọc thư mục Video cá nhân trừ khi bạn liệt kê nó ở đây. Một dấu * duy nhất sẽ chia sẻ mọi ổ đĩa. Hãy nhập chính thư mục đó: liên kết đến thư mục khác (junction hoặc liên kết tượng trưng) sẽ không được chia sẻ.",
     "media_share": "Chia sẻ video với các client đã ghép đôi",
     "media_share_desc": "Cho phép các client đã ghép đôi duyệt và phát các tệp video từ PC này (chế độ video trên Steam Frame). Chỉ những thư mục bên dưới mới hiển thị.",
     "media_write": "Cho phép các client đã ghép đôi thay đổi thư mục được chia sẻ",

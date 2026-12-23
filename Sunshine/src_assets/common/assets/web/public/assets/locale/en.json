@@ -445,7 +445,7 @@
     "capture_phase_lock_desc": "Keeps the capture cadence close to the moment each frame appears on this PC, so a frame does not wait up to one frame interval before it is picked up. Windows only.",
     "media_dirs": "Shared video folders",
     "media_dirs_desc": "Folders to share, separated by commas. Leave empty to share only ~/Videos. A single * shares the whole file system.",
-    "media_dirs_desc_windows": "Folders to share, separated by commas. Leave empty to share only Public Videos (C:\\Users\\Public\\Videos). The server runs as a service, so it cannot read a personal Videos folder unless you list it here. A single * shares every drive.",
+    "media_dirs_desc_windows": "Folders to share, separated by commas. Leave empty to share only Public Videos (C:\\Users\\Public\\Videos). The server runs as a service, so it cannot read a personal Videos folder unless you list it here. A single * shares every drive. List the folder itself: a link to another folder (a junction or symbolic link) is not shared.",
     "media_share": "Share videos with paired clients",
     "media_share_desc": "Lets paired clients browse and play video files from this PC (the video mode on Steam Frame). Only the folders below are visible.",
     "media_write": "Allow paired clients to change shared folders",

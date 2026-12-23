@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "Mantiene la cadenza di cattura vicina al momento in cui ogni fotogramma appare su questo PC, così un fotogramma non attende fino a un intervallo di fotogramma prima di essere rilevato. Solo Windows.",
     "media_dirs": "Cartelle video condivise",
     "media_dirs_desc": "Cartelle da condividere, separate da virgole. Lascia vuoto per condividere solo ~/Videos. Un singolo * condivide l'intero file system.",
-    "media_dirs_desc_windows": "Cartelle da condividere, separate da virgole. Lascia vuoto per condividere solo Video pubblici (C:\\Users\\Public\\Videos). Il server viene eseguito come servizio, quindi non può leggere una cartella Video personale a meno che tu non la elenchi qui. Un singolo * condivide tutti i dischi.",
+    "media_dirs_desc_windows": "Cartelle da condividere, separate da virgole. Lascia vuoto per condividere solo Video pubblici (C:\\Users\\Public\\Videos). Il server viene eseguito come servizio, quindi non può leggere una cartella Video personale a meno che tu non la elenchi qui. Un singolo * condivide tutti i dischi. Indica la cartella effettiva: un collegamento a un'altra cartella (giunzione o collegamento simbolico) non viene condiviso.",
     "media_share": "Condividi video con i client accoppiati",
     "media_share_desc": "Consente ai client accoppiati di sfogliare e riprodurre file video da questo PC (la modalità video su Steam Frame). Sono visibili solo le cartelle elencate di seguito.",
     "media_write": "Consenti ai client accoppiati di modificare le cartelle condivise",

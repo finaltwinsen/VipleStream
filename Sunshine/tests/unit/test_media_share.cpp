@@ -426,3 +426,62 @@ TEST_F(MediaShareReadTest, OnlyVideoFilesAreServed) {
     EXPECT_TRUE(media_share::open_file(0, "movie.mkv", &file, &err)) << err;
   }
 }
+
+#ifdef _WIN32
+TEST_F(MediaShareReadTest, SharedFolderMustBeTheConfiguredFolderItself) {
+  // §REVIEW-1224 S2-4：設定的資料夾（或它上面任何一層）變成連結時，整個分享根都不可以用
+  put(share / "video.mp4", "VIDEO");
+  put(outside / "keep.mp4", "KEEP");
+  std::vector<media_share::entry_t> entries;
+  media_share::file_t file;
+  std::string err;
+  ASSERT_EQ(media_share::roots().size(), 1u);
+
+  std::error_code ec;
+  fs::rename(share, base / "share_moved", ec);
+  ASSERT_FALSE(ec) << ec.message();
+  ASSERT_TRUE(make_link(share, outside));
+  EXPECT_TRUE(media_share::roots().empty());
+  EXPECT_FALSE(media_share::open_file(0, "keep.mp4", &file, &err));
+  EXPECT_FALSE(media_share::open_external_file(0, "keep.mp4", &file, &err));
+  EXPECT_FALSE(media_share::list(0, "", &entries, &err));
+  EXPECT_NE(media_share::make_directory(0, "", "made").status, 200);
+  EXPECT_FALSE(present(outside / "made"));
+  const auto del = media_share::start_background("delete", 0, "keep.mp4", 0, "", false);
+  EXPECT_NE(del.status, 200);
+  if (del.status == 200) {
+    wait_job(del.job);
+  }
+  EXPECT_TRUE(present(outside / "keep.mp4"));
+
+  ASSERT_TRUE(RemoveDirectoryW(share.c_str()));
+  fs::rename(base / "share_moved", share, ec);
+  ASSERT_FALSE(ec) << ec.message();
+  EXPECT_EQ(media_share::roots().size(), 1u);
+  EXPECT_TRUE(media_share::open_file(0, "video.mp4", &file, &err)) << err;
+}
+
+TEST_F(MediaShareReadTest, DefaultFolderFollowsARelocatedPublicFolder) {
+  // C:\Users 整個搬到別的磁碟時，%PUBLIC% 仍是舊路徑、中間經過一個連結：預設資料夾照樣可以用；Videos 自己是連結就不行
+  wchar_t saved[MAX_PATH + 1] = {};
+  const DWORD n = GetEnvironmentVariableW(L"PUBLIC", saved, MAX_PATH);
+  fs::create_directories(base / "disk2" / "Public" / "Videos");
+  put(base / "disk2" / "Public" / "Videos" / "video.mp4", "VIDEO");
+  ASSERT_TRUE(make_link(base / "users", base / "disk2"));
+  SetEnvironmentVariableW(L"PUBLIC", (base / "users" / "Public").c_str());
+  config::nvhttp.media_dirs.clear();
+  media_share::file_t file;
+  std::string err;
+  EXPECT_EQ(media_share::roots().size(), 1u);
+  EXPECT_TRUE(media_share::open_file(0, "video.mp4", &file, &err)) << err;
+  file = media_share::file_t {};
+
+  std::error_code ec;
+  fs::rename(base / "disk2" / "Public" / "Videos", base / "disk2" / "Public" / "old", ec);
+  ASSERT_FALSE(ec) << ec.message();
+  EXPECT_TRUE(make_link(base / "disk2" / "Public" / "Videos", outside));
+  EXPECT_TRUE(media_share::roots().empty());
+  EXPECT_FALSE(media_share::open_file(0, "secret.mp4", &file, &err));
+  SetEnvironmentVariableW(L"PUBLIC", n > 0 && n < MAX_PATH ? saved : nullptr);
+}
+#endif

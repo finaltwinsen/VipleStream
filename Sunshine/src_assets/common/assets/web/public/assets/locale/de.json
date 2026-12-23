@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "Hält den Aufnahmetakt nahe am Zeitpunkt, an dem jedes Bild auf diesem PC erscheint, sodass ein Bild nicht bis zu ein Bildintervall warten muss, bevor es aufgenommen wird. Nur unter Windows.",
     "media_dirs": "Freigegebene Videoordner",
     "media_dirs_desc": "Freizugebende Ordner, durch Kommas getrennt. Leer lassen, um nur ~/Videos freizugeben. Ein einzelnes * gibt das gesamte Dateisystem frei.",
-    "media_dirs_desc_windows": "Freizugebende Ordner, durch Kommas getrennt. Leer lassen, um nur „Öffentliche Videos“ freizugeben (C:\\Users\\Public\\Videos). Der Server läuft als Dienst und kann daher keinen persönlichen Videos-Ordner lesen, es sei denn, du gibst ihn hier an. Ein einzelnes * gibt jedes Laufwerk frei.",
+    "media_dirs_desc_windows": "Freizugebende Ordner, durch Kommas getrennt. Leer lassen, um nur „Öffentliche Videos“ freizugeben (C:\\Users\\Public\\Videos). Der Server läuft als Dienst und kann daher keinen persönlichen Videos-Ordner lesen, es sei denn, du gibst ihn hier an. Ein einzelnes * gibt jedes Laufwerk frei. Gib den eigentlichen Ordner an: Eine Verknüpfung auf einen anderen Ordner (Junction oder symbolischer Link) wird nicht freigegeben.",
     "media_share": "Videos für gekoppelte Clients freigeben",
     "media_share_desc": "Ermöglicht gekoppelten Clients, Videodateien von diesem PC zu durchsuchen und abzuspielen (der Videomodus auf Steam Frame). Nur die unten aufgeführten Ordner sind sichtbar.",
     "media_write": "Gekoppelten Clients das Ändern freigegebener Ordner erlauben",

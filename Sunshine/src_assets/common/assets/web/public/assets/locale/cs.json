@@ -447,7 +447,7 @@
     "capture_phase_lock_desc": "Udržuje tempo snímání blízko okamžiku, kdy se každý snímek objeví na tomto PC, takže snímek nečeká až jeden interval snímku, než je zachycen. Jen pro Windows.",
     "media_dirs": "Sdílené složky s videem",
     "media_dirs_desc": "Složky ke sdílení oddělené čárkami. Ponechte prázdné, chcete-li sdílet jen ~/Videos. Jediná * sdílí celý systém souborů.",
-    "media_dirs_desc_windows": "Složky ke sdílení oddělené čárkami. Ponechte prázdné, chcete-li sdílet jen Veřejná videa (C:\\Users\\Public\\Videos). Server běží jako služba, takže nemá přístup k osobní složce Videa, pokud ji sem neuvedete. Jediná * sdílí všechny disky.",
+    "media_dirs_desc_windows": "Složky ke sdílení oddělené čárkami. Ponechte prázdné, chcete-li sdílet jen Veřejná videa (C:\\Users\\Public\\Videos). Server běží jako služba, takže nemá přístup k osobní složce Videa, pokud ji sem neuvedete. Jediná * sdílí všechny disky. Uveďte přímo danou složku: odkaz na jinou složku (junction nebo symbolický odkaz) se nesdílí.",
     "media_share": "Sdílet videa se spárovanými klienty",
     "media_share_desc": "Umožňuje spárovaným klientům procházet a přehrávat videosoubory z tohoto PC (video režim na Steam Frame). Viditelné jsou jen níže uvedené složky.",
     "media_write": "Povolit spárovaným klientům měnit sdílené složky",
