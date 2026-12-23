@@ -10270,8 +10270,9 @@ DispatchDeferredCleanup:
         QGuiApplication::restoreOverrideCursor();
     }
 
-    // Raise any keys that are still down
+    // Raise any keys and emulated mouse buttons that are still down
     m_InputHandler->raiseAllKeys();
+    m_InputHandler->releaseAllEmulatedMouseButtons();
 
     // Destroy the input handler now. This must be destroyed
     // before allowwing the UI to continue execution or it could

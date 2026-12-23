@@ -358,7 +358,14 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     if (newMacString != "00:00:00:00:00:00") {
         QStringList macOctets = newMacString.split(':');
         for (const QString& macOctet : std::as_const(macOctets)) {
-            this->macAddress.append((char) macOctet.toInt(nullptr, 16));
+            // §REVIEW-1223 U1（上游 e6e67e95）：任何一段不是 00～FF 就整個不要，不要當成 0 存起來
+            bool ok = false;
+            const int octet = macOctet.toInt(&ok, 16);
+            if (!ok || octet < 0 || octet > 0xFF) {
+                this->macAddress.clear();
+                break;
+            }
+            this->macAddress.append((char) octet);
         }
         // §REVIEW-1111：不是 6 個位元組的不要留（會存進設定，之後按「喚醒」組出壞掉的封包）
         if (this->macAddress.size() != 6) {

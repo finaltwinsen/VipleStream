@@ -276,6 +276,7 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "Failed to queue audio sample: %s",
                      SDL_GetError());
+        return false;  // §REVIEW-1223 U1（上游 f9247227）：讓呼叫端重開音訊裝置（有退避），不然之後一直沒聲音
     }
 
     return true;

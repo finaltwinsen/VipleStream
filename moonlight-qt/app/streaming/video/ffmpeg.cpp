@@ -6851,6 +6851,8 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             noteHardwareDecodeEnomem(du->frameNumber);  // §DEC-NOMEM
         }
 
+        // §REVIEW-1223 U1（上游 127e1d24、cb36b6ad）：不修——上游在送出失敗後立刻清空解碼器。這裡清空會同時動到送出／取出的帳、
+        // 等待中幀的時間表、VR 的逐幀追蹤與卡住判定，各種硬體解碼器的清空行為也不同；下面連續失敗就重建解碼器，已經會恢復
         // If we've failed a bunch of decodes in a row, the decoder/renderer is
         // clearly unhealthy, so let's generate a synthetic reset event to trigger
         // the event loop to destroy and recreate the decoder.

@@ -19,17 +19,18 @@ struct GamepadState {
 #endif
 
     SDL_TimerID mouseEmulationTimer;
+    uint32_t emulatedMouseButtons;  // §REVIEW-1223 U1：手把模擬滑鼠時按著的滑鼠鍵（1 << BUTTON_*）
     uint32_t lastStartDownTime;
 
     bool clickpadButtonEmulationEnabled;
     bool emulatedClickpadButtonDown;
 
 #if SDL_VERSION_ATLEAST(2, 0, 14)
-    uint8_t gyroReportPeriodMs;
+    uint16_t gyroReportPeriodMs;
     float lastGyroEventData[SDL_arraysize(SDL_ControllerSensorEvent::data)];
     uint32_t lastGyroEventTime;
 
-    uint8_t accelReportPeriodMs;
+    uint16_t accelReportPeriodMs;
     float lastAccelEventData[SDL_arraysize(SDL_ControllerSensorEvent::data)];
     uint32_t lastAccelEventTime;
 #endif
@@ -149,6 +150,8 @@ public:
     int getAttachedGamepadMask();
 
     void raiseAllKeys();
+
+    void releaseAllEmulatedMouseButtons();
 
     void notifyMouseLeave();
 

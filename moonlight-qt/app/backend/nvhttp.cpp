@@ -481,6 +481,14 @@ NvHTTP::getAppList(bool vr)
         }
     }
 
+    // §REVIEW-1223 U1（上游 06b52b96）：最後一個 app 不完整、或格式中途就壞掉時整份不採用，留著原本的清單。
+    // 只看 NotWellFormedError：Qt 6.4 讀到正常文件的結尾也會回 PrematureEndOfDocumentError（上游 14fddddf）
+    if (xmlReader.error() == QXmlStreamReader::NotWellFormedError ||
+            (!apps.isEmpty() && !apps.last().isInitialized())) {
+        qWarning() << "Invalid applist XML";
+        throw std::runtime_error("Invalid applist XML");
+    }
+
     return apps;
 }
 
@@ -755,6 +763,8 @@ NvHTTP::openConnection(QUrl baseUrl,
     QEventLoop loop;
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
     connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, &loop, &QEventLoop::quit);
+    // §REVIEW-1223 U1（上游 74173b26）：不修——上游另外限制 5 秒內要把請求送出去。經 VPN 或 relay 的連線，TLS 交握本來就可能
+    // 超過 5 秒，改了會讓現在連得上的變成逾時；主機不在線上時，串流前的檢查與重試已經先擋下來
     if (timeoutMs) {
         QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
     }

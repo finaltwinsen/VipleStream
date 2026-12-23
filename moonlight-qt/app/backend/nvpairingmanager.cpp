@@ -208,7 +208,11 @@ NvPairingManager::signMessage(const QByteArray& message)
     EVP_DigestSignFinal(ctx, NULL, &signatureLength);
 
     QByteArray signature((int)signatureLength, 0);
-    EVP_DigestSignFinal(ctx, reinterpret_cast<unsigned char*>(signature.data()), &signatureLength);
+    if (EVP_DigestSignFinal(ctx, reinterpret_cast<unsigned char*>(signature.data()), &signatureLength) != 1) {
+        signatureLength = 0;
+    }
+    // §REVIEW-1223 U1（上游 f80dcc41）：第一次呼叫回報的是上限，實際長度以第二次為準
+    signature.resize((int)signatureLength);
 
     EVP_MD_CTX_destroy(ctx);
 
@@ -224,7 +228,7 @@ NvPairingManager::saltPin(const QByteArray& salt, QString pin)
 NvPairingManager::PairState
 NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverCert)
 {
-    int serverMajorVersion = NvHTTP::parseQuad(appVersion).at(0);
+    int serverMajorVersion = NvHTTP::parseQuad(appVersion).value(0);  // §REVIEW-1223 U1（上游 0c4f7aef）
     qInfo() << "Pairing with server generation:" << serverMajorVersion;
 
     QCryptographicHash::Algorithm hashAlgo;

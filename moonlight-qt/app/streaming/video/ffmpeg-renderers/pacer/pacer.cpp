@@ -615,6 +615,13 @@ void Pacer::dropFrameForEnqueue(QQueue<AVFrame*>& queue)
     // §REVIEW-1104：持鎖呼叫 av_frame_free 會占住 pool mutex；比照同檔另外兩處先解鎖，回來後重查佇列是否仍滿
     while (queue.size() >= MAX_QUEUED_FRAMES) {
         AVFrame* frame = queue.dequeue();
+        // §REVIEW-1223 U1（上游 dd795e35）：這裡丟的也要算進丟幀數。寫法與另外兩處相同
+        {
+            QMutexLocker ownerLock(&m_OwnerLock);
+            if (m_VideoStats != nullptr) {
+                m_VideoStats->pacerDroppedFrames++;
+            }
+        }
         m_FrameQueueLock.unlock();
         av_frame_free(&frame);
         m_FrameQueueLock.lock();

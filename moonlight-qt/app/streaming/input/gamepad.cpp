@@ -161,6 +161,42 @@ void SdlInputHandler::handleXrGamepad(int buttons, uint8_t lt, uint8_t rt, short
     LiSendMultiControllerEvent(0, m_GamepadMask, buttons, lt, rt, lx, ly, rx, ry);
 }
 
+// §REVIEW-1223 U1（上游 040493b8、5b8f7c4f）：手把模擬滑鼠時按著的鍵要自己記，離開模擬、手把拔掉、結束串流時才放得開
+static int emulatedMouseButtonForControllerButton(Uint8 button)
+{
+    switch (button) {
+    case SDL_CONTROLLER_BUTTON_A:
+        return BUTTON_LEFT;
+    case SDL_CONTROLLER_BUTTON_B:
+        return BUTTON_RIGHT;
+    case SDL_CONTROLLER_BUTTON_X:
+        return BUTTON_MIDDLE;
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:
+        return BUTTON_X1;
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:
+        return BUTTON_X2;
+    default:
+        return 0;
+    }
+}
+
+static void releaseEmulatedMouseButtons(GamepadState* state)
+{
+    for (int button = BUTTON_LEFT; button <= BUTTON_X2; button++) {
+        if (state->emulatedMouseButtons & (1U << button)) {
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+        }
+    }
+    state->emulatedMouseButtons = 0;
+}
+
+void SdlInputHandler::releaseAllEmulatedMouseButtons()
+{
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        releaseEmulatedMouseButtons(&m_GamepadState[i]);
+    }
+}
+
 void SdlInputHandler::sendGamepadState(GamepadState* state)
 {
     SDL_assert(m_GamepadMask == 0x1 || m_MultiController);
@@ -431,20 +467,10 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
             state->lastStartDownTime = SDL_GetTicks();
         }
         else if (state->mouseEmulationTimer != 0) {
-            if (event->button == SDL_CONTROLLER_BUTTON_A) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
-            }
-            else if (event->button == SDL_CONTROLLER_BUTTON_B) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
-            }
-            else if (event->button == SDL_CONTROLLER_BUTTON_X) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_MIDDLE);
-            }
-            else if (event->button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_X1);
-            }
-            else if (event->button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_X2);
+            const int emulatedButton = emulatedMouseButtonForControllerButton(event->button);
+            if (emulatedButton != 0) {
+                state->emulatedMouseButtons |= (1U << emulatedButton);
+                LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, emulatedButton);
             }
             else if (event->button == SDL_CONTROLLER_BUTTON_DPAD_UP) {
                 LiSendScrollEvent(1);
@@ -470,6 +496,7 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
                     invalidateMouseEmulation(slot);
                     SDL_RemoveTimer(state->mouseEmulationTimer);
                     state->mouseEmulationTimer = 0;
+                    releaseEmulatedMouseButtons(state);
 
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "Mouse emulation deactivated");
@@ -494,20 +521,10 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
             }
         }
         else if (state->mouseEmulationTimer != 0) {
-            if (event->button == SDL_CONTROLLER_BUTTON_A) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-            }
-            else if (event->button == SDL_CONTROLLER_BUTTON_B) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
-            }
-            else if (event->button == SDL_CONTROLLER_BUTTON_X) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_MIDDLE);
-            }
-            else if (event->button == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_X1);
-            }
-            else if (event->button == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) {
-                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_X2);
+            const int emulatedButton = emulatedMouseButtonForControllerButton(event->button);
+            if (emulatedButton != 0 && (state->emulatedMouseButtons & (1U << emulatedButton))) {
+                state->emulatedMouseButtons &= ~(1U << emulatedButton);
+                LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, emulatedButton);
             }
         }
     }
@@ -929,6 +946,7 @@ void SdlInputHandler::releaseGamepadState(GamepadState* state)
         // §REVIEW-1215 R055：先失效背景回呼世代，再移除計時器、memset state
         invalidateMouseEmulation(static_cast<int>(state - m_GamepadState));
         SDL_RemoveTimer(state->mouseEmulationTimer);
+        releaseEmulatedMouseButtons(state);
     }
 
     SDL_GameControllerClose(state->controller);
@@ -1107,7 +1125,8 @@ void SdlInputHandler::setMotionEventState(uint16_t controllerNumber, uint8_t mot
 
 #if SDL_VERSION_ATLEAST(2, 0, 14)
     if (m_GamepadState[controllerNumber].controller != nullptr) {
-        uint8_t reportPeriodMs = reportRateHz ? (1000 / reportRateHz) : 0;
+        // §REVIEW-1223 U1（上游 dab3e23c）：8 位元裝不下 3 Hz 以下的間隔；超過 1000 Hz 算出 0 會被當成關閉
+        const uint16_t reportPeriodMs = reportRateHz ? (uint16_t)SDL_max(1000 / reportRateHz, 1) : 0;
 
         switch (motionType) {
         case LI_MOTION_TYPE_ACCEL:

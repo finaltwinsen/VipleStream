@@ -200,22 +200,23 @@ static inline uint32_t bs_read_ue(bs_t* b)
         i++;
     }
     r = bs_read_u(b, i);
-    r += (1 << i) - 1;
+    // VipleStream §REVIEW-1223 U1（上游 moonlight-qt c8b3e891）：i 可以到 32，用 64 位元位移
+    r += (uint32_t)((1ULL << i) - 1);
     return r;
 }
 
 static inline int32_t bs_read_se(bs_t* b) 
 {
-    int32_t r = bs_read_ue(b);
+    // VipleStream §REVIEW-1223 U1（上游 moonlight-qt c8474c51）：用無號數換算，讀到的值可以大於 INT32_MAX
+    uint32_t r = bs_read_ue(b);
     if (r & 0x01)
     {
-        r = (r+1)/2;
+        return (int32_t)((r >> 1) + 1);
     }
     else
     {
-        r = -(r/2);
+        return -(int32_t)(r >> 1);
     }
-    return r;
 }
 
 

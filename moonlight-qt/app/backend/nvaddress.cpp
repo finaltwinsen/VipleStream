@@ -57,9 +57,10 @@ QString NvAddress::toString() const
     }
 
     if (QHostAddress(m_Address).protocol() == QAbstractSocket::IPv6Protocol) {
-        return QString("[%1]:%2").arg(m_Address).arg(m_Port);
+        // §REVIEW-1223 U1（上游 736b4604）：一次代入。IPv6 位址可以帶 %1 這種介面編號，分兩次代入時會被當成佔位符
+        return QString("[%1]:%2").arg(m_Address, QString::number(m_Port));
     }
     else {
-        return QString("%1:%2").arg(m_Address).arg(m_Port);
+        return QString("%1:%2").arg(m_Address, QString::number(m_Port));
     }
 }
