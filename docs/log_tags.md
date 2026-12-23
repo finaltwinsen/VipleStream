@@ -497,7 +497,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 | Tag | 位置 | 用途 |
 |---|---|---|
 | `[VIPLE-DIAG]` | `session.cpp` / `d3d11va.cpp` | 解碼器探測與 init 里程碑；`handleKeyEvent` 那組是 IME 調查遺留，量很大 |
-| `[VIPLE-XFER]` | `filetransferclient.cpp` | 檔案傳輸（poll / download / upload）。`FileTransferClient start — host <位址> port <埠> interval=<N>ms` 帶輪詢間隔（2026-11-14）；`poll firing url=…` 是 debug，`viple.xfer` 分類的預設等級是 Info，所以預設不寫進 log。host 端同名 tag 的取樣規則見文末「2026-11-13～14 新增」 |
+| `[VIPLE-XFER]` | `filetransferclient.cpp` | 檔案傳輸（poll / download / upload）。`FileTransferClient start — host <位址> port <埠> interval=<N>ms` 帶輪詢間隔（2026-11-14）；`poll firing url=…` 是 debug，`viple.xfer` 分類的預設等級是 Info，所以預設不寫進 log。`download finished … ok=<0/1> webmark=<0/1>` 的 webmark＝收到的檔已標記成來自網路（只有 Windows；存不了標記的磁碟是 0）（2.1.197 起）。host 端同名 tag 的取樣規則見文末「2026-11-13～14 新增」 |
 | `[VIPLE-OVERLAY]` | `overlaymanager.cpp:344` | CJK 字型載入 |
 | `[VIPLE-INPUT]` | `input.cpp:421` / `mouse.cpp:311` | 滑鼠擷取狀態、指標區域鎖定 |
 | `[VIPLE-CACHE]` | `session.cpp:1733` | 同一場內的解碼器探測快取命中（`format=0x… WxH@Nfps vds=…`；§REVIEW-1204 起不跨場、鍵含寬高與幀率） |

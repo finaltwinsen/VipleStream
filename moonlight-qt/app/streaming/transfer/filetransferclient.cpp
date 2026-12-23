@@ -6,6 +6,7 @@
 #include "filetransferclient.h"
 
 #include "backend/hosthttprules.h"
+#include "webmark.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -601,6 +602,7 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
             ok = false;
             errText = QStringLiteral("unexpected_redirect");
         }
+        bool webMarked = false;
         if (self->m_ActiveFile) {
             // flush 剩餘 readyRead 沒被觸發到的尾段
             QByteArray tail = r->readAll();
@@ -631,6 +633,7 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
             if (!ok) {
                 QFile::remove(finalPath);
             } else {
+                webMarked = WebMark::apply(finalPath);  // §REVIEW-1224 S3-5
                 emit self->statusChanged(tr("Received: %1 → Downloads").arg(filenameCopy));
             }
         }
@@ -640,7 +643,7 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
         if (!ok) obj["error"] = errText;
         self->postResult(QJsonDocument(obj).toJson(QJsonDocument::Compact));
         qCInfo(lcXfer) << "[VIPLE-XFER] download finished token=" << redactToken(self->m_ActiveToken)
-                       << "ok=" << ok;
+                       << "ok=" << ok << "webmark=" << webMarked;
         self->m_ActiveToken.clear();
         self->m_ActiveTransfer = false;
         self->m_ActiveTotalBytes = 0;

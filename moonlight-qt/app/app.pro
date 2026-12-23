@@ -472,6 +472,7 @@ HEADERS += \
     streaming/transfer/chunkuploadplan.h \
     streaming/transfer/filetransferclient.h \
     streaming/transfer/pollretrypolicy.h \
+    streaming/transfer/webmark.h \
     streaming/displaymodepolicy.h \
     streaming/inputstallpolicy.h \
     streaming/startupsummary.h \
