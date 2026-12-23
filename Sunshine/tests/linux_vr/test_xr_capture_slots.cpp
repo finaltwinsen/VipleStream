@@ -40,6 +40,50 @@ TEST(XrCaptureSlots, OldConnectionFrameIsReleasedNotSent) {
   EXPECT_EQ(copy_done_action(FenceWait::Signaled, true, true, true, true), CopyDone::Send);
 }
 
+// §REVIEW-1224 P9-2：背景執行緒在等 fence、接收端已經還了格子時，這一幀不可以被丟掉
+TEST(XrCaptureSlots, PicksASlotTheReceiverAlreadyReturned) {
+  SlotState s[3] = {COPYING, SENT, SENT};
+  int reads = 0;
+  const auto p = pick_slot(s, 3, 1, [&] {
+    ++reads;
+    s[2] = FREE;  // socket 裡早就有這一格的 ack
+    return true;
+  });
+  EXPECT_TRUE(p.link);
+  EXPECT_EQ(p.slot, 2);
+  EXPECT_EQ(reads, 1);
+}
+
+TEST(XrCaptureSlots, DoesNotReadAcksWhileASlotIsFree) {
+  SlotState s[3] = {FREE, SENT, FREE};
+  int reads = 0;
+  const auto p = pick_slot(s, 3, 1, [&] {
+    ++reads;
+    return true;
+  });
+  EXPECT_EQ(p.slot, 2);  // 從 start 開始輪
+  EXPECT_EQ(reads, 0);
+}
+
+TEST(XrCaptureSlots, StillBusyAfterReadingAcksDropsTheFrame) {
+  SlotState s[3] = {COPYING, SENT, COPYING};
+  const auto p = pick_slot(s, 3, 0, [] {
+    return true;
+  });
+  EXPECT_TRUE(p.link);
+  EXPECT_EQ(p.slot, -1);
+}
+
+TEST(XrCaptureSlots, LinkLostWhileReadingAcksTakesNoSlot) {
+  SlotState s[3] = {COPYING, SENT, SENT};
+  const auto p = pick_slot(s, 3, 0, [&] {
+    slots_on_reconnect(s, 3);  // 斷線會把 SENT 放回 FREE：有空格也不能用，沒有人收
+    return false;
+  });
+  EXPECT_FALSE(p.link);
+  EXPECT_EQ(p.slot, -1);
+}
+
 TEST(XrCaptureSlots, ReconnectThenFenceCompletesFreesSlot) {
   // 情境：slot 0 複製中斷線 → 重新連上（只收 SENT）→ fence 完成，世代不同 → 才放回 FREE
   SlotState s[3] = {COPYING, SENT, SENT};

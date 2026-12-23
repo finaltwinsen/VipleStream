@@ -326,14 +326,13 @@ namespace viple_xr {
         }
         ring_sent_ = true;
       }
-      int slot = -1;
-      for (int i = 0; i < kSlots; i++) {
-        const int c = (int) ((next_slot_ + i) % kSlots);
-        if (state_[c] == FREE) {
-          slot = c;
-          break;
-        }
-      }
+      // §REVIEW-1224 P9-2：都忙時先收 ack 再找（pick_slot）；收 ack 時可能斷線，link 沒了就跟沒連上一樣直接返回
+      const SlotPick pick = pick_slot(state_, kSlots, next_slot_, [this] {
+        read_acks_locked();
+        return link_.valid();
+      });
+      if (!pick.link) return;
+      const int slot = pick.slot;
       if (slot < 0) {
         dropped_++;
         return;

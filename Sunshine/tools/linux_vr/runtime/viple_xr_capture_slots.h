@@ -26,6 +26,42 @@ namespace viple_xr {
     }
   }
 
+  /// 從 start 開始輪著找一個可以用的 slot；都忙回 -1。
+  inline int find_free_slot(const SlotState *states, int n, uint32_t start) {
+    for (int i = 0; i < n; i++) {
+      const int c = (int) ((start + (uint32_t) i) % (uint32_t) n);
+      if (states[c] == FREE) {
+        return c;
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * §REVIEW-1224 P9-2：找這一幀要用的 slot。三格都忙時先收一次已經到的 ack 再找一次。
+   * ack 平常由背景執行緒收，但它等 GPU 做完複製時（顯示卡吃滿時可達一整幀）收不到：接收端早就還了的格子
+   * 還記成 SENT，畫好的這一幀就被白白丟掉。
+   * read_acks() 不阻塞，回連線還在不在；它可能剛好收到斷線（連線關掉、格子清空），那時回 no_link，這一幀不擷取。
+   */
+  struct SlotPick {
+    int slot = -1;
+    bool link = true;
+  };
+
+  template<class ReadAcks>
+  SlotPick pick_slot(const SlotState *states, int n, uint32_t start, ReadAcks &&read_acks) {
+    SlotPick p;
+    p.slot = find_free_slot(states, n, start);
+    if (p.slot >= 0) {
+      return p;
+    }
+    p.link = read_acks();
+    if (p.link) {
+      p.slot = find_free_slot(states, n, start);
+    }
+    return p;
+  }
+
   enum class FenceWait { Signaled, Timeout, Error };
 
   enum class CopyDone {
