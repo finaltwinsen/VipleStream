@@ -389,6 +389,8 @@ Section "!$(DESC_CORE)" SecCore
 
   ; 升級時整棵清掉舊的 vr\（File /r 只覆蓋不刪舊檔，會留下舊版本或開發備份）
   RMDir /r "$INSTDIR\vr"
+  ; §REVIEW-1224 M1#5：網頁檔的檔名帶雜湊，每一版都不同。2.1.139 以前裝的沒有檔案清單，不清掉的話解除安裝認不得、會留在磁碟上
+  RMDir /r "$INSTDIR\assets\web"
 
   ; config\ 不在暫存目錄裡，既有的設定、配對與帳密不會被覆蓋
   SetOutPath "$INSTDIR"
