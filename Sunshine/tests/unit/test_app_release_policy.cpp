@@ -13,7 +13,9 @@ using proc::cancel_action;
 using proc::cancel_e;
 using proc::idle_release_action;
 using proc::idle_release_e;
+using proc::resume_action;
 using proc::resume_claims_owner;
+using proc::resume_e;
 
 // 2026-12-06 實測的情境：REMNANT（Steam）串流中 client 被結束，約 1 分半後閒置看門狗清場，遊戲還開著
 TEST(AppReleasePolicy, IdleKeepsRunningSteamGame) {
