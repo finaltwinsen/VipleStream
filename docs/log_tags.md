@@ -4031,7 +4031,7 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
 [VIPLE-DUAL-INTER] textures needed by both eyes: <n> (report <i> of 6, listing up to 24)
 [VIPLE-DUAL-INTER] tex <i>: <W>x<H> fmt=<n> samples=<n> usage=0x<h> passes/frame=<左>/<右>/<右之後> | second eye starts with pass|copy|copy-part|clear-image|sampled|none load=load|clear|dontcare|none layout=<n> cleared=no|part|whole(<w>x<h>) first-draw=<n> verts x<n> opaque|blend-or-mask|unknown covers=<f>%|not-measured cut=ok|<原因>|- | blocked by <原因,…>
 [VIPLE-DUAL-INTER] cut on|stopped: passes trusted=<n> measuring=<n> never=<n> | cut/frame=<f> checked=<n> not-covered=<n> withdrawn=<n> in-flight=<n> pairs-held=<n>
-[VIPLE-DUAL-INTER] cut was wrong: pass <鍵> covered <n> of <n> samples on GPU 1|2 in frame <n>; nothing is cut from now on and pairs are held until both GPUs have redrawn|already stopped
+[VIPLE-DUAL-INTER] cut was wrong: pass <鍵> covered <n> of <n> samples on GPU 1|2 in frame <n>; this pass is not cut from now on and pairs are held until both GPUs have redrawn|nothing is cut from now on and pairs are held until both GPUs have redrawn|already stopped
 [VIPLE-DUAL-INTER] cut withdrawn #<n>: pass <鍵> on <W>x<H> no longer qualifies (<原因>, <n> verts x<n>); its kept content counts as read[, this pair is not sent]
 [VIPLE-DUAL-INTER] cut stopped: <原因>; kept content counts as read from now on, pairs up to frame <n> are not sent
 [VIPLE-DUAL-INTER] cut not available: no precise occlusion query on GPU 1|2
@@ -4068,7 +4068,7 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
     `both-eye-images-read-it`、`desktop`、`compute`、`cpu`、`untracked-pass`、`unknown-command`、`shader-writes-storage`、`too-many-readers`；
     `only-because-of-later-passes`＝自己沒事，後面用到它的層要兩眼，先解決那些。
 - `cut …`（`=2` 才有，跟著第二行每 5 秒）：`trusted` 會切的層、`measuring` 還在量（要連續 16 次蓋滿）、`never` 不會切的（量到過不滿、或後來不符合）；`cut/frame` 每幀切幾次、
-  `checked` 核對通過的總數、`not-covered` 沒蓋滿的次數（要是 0；大於 0 時整場停止切斷，狀態變 `stopped`）、`withdrawn` 後來不符合的層數、`pairs-held` 因此沒送的對數。
+  `checked` 核對通過的總數、`not-covered` 沒蓋滿的次數（每一次都不送那幾對，並且只有那一層不再切；接連錯 8 次才整場停止切斷，狀態變 `stopped`）、`withdrawn` 後來不符合的層數、`pairs-held` 因此沒送的對數。
   `in-flight` 是等 GPU 結果的格數，正常約每幀的切斷數乘 2～4；一直變大表示結果收不回來。
 - `cut was wrong`：畫面露出過那張卡上不對的舊內容，但那一對沒有送出去。`cut withdrawn` 只影響那一層；同時很多行多半是換了解析度。
 - `kept-from-other-eye` 在 `=2` 時不算已經切掉的。

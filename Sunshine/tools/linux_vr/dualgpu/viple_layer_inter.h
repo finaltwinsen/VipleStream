@@ -19,7 +19,7 @@
 //      猜錯太多次就整場停用。
 //
 // 量測式切斷（cut，另一個開關）：第一筆 draw 蓋滿整張的層，保留的舊內容不算讀。先量滿 kCovTrust 次才相信；相信之後每一次照樣量，
-// 結果不對（cut_result）就整場不再切、走同一套補救，may_send() 擋下已經錄好還沒送的。條件與理由見 viple_layer_inter_cut.h。
+// 結果不對（cut_result）那一層就不再切、走同一套補救，may_send() 擋下已經錄好還沒送的；短時間內錯太多次才整場不切。條件與理由見 viple_layer_inter_cut.h。
 //
 // 呼叫順序必須等於執行順序（D3D 轉譯層用一條執行緒依序錄製就是這樣）；做不到的呼叫端要呼叫 disable()。
 #pragma once
@@ -49,6 +49,8 @@ namespace viple_dual_inter {
   inline constexpr uint32_t kMaxMiss = 16;  ///< 最多連續猜錯幾次（隔 kPruneFrames 幀以上的不算連續）
   inline constexpr int kHealFrames = 2;  ///< 猜錯之後（含那一幀）幾幀不分
   inline constexpr uint32_t kCovTrust = 16;  ///< 第一筆 draw 連續量到這麼多次蓋滿，才把保留的舊內容當成沒人看得到
+
+  inline constexpr uint32_t kMaxCutWrong = 8;  ///< 切斷最多連續錯幾次（同一次補救裡的算一次，隔 kPruneFrames 幀以上的不算連續）
 
   enum class Mode : uint8_t { Off, Probe, Split };  ///< Probe：照樣學、照樣統計，但不分
 
@@ -284,21 +286,26 @@ namespace viple_dual_inter {
       const uint32_t pm = got >= want ? 1000 : (uint32_t) (got * 1000 / want);
       if (k->cov_n == 1 || pm < k->cov_pm) k->cov_pm = (uint16_t) pm;
     }
-    /// draw() 回 true 的那一次量完了。回 false＝沒有蓋滿：畫面露出了那張卡上不對的舊內容，整場不再切
-    bool cut_result(uint64_t got, uint64_t want) {
+    /// draw() 回 true 的那一次量完了。回 false＝沒有蓋滿：畫面露出了那張卡上不對的舊內容。那個節點不再切，其他照舊；
+    /// 載入畫面、旁觀視窗這種跟兩眼無關的層錯一次，不該賠掉整場。連續錯太多次＝這款遊戲的畫法不適合，整場不再切
+    bool cut_result(uint64_t key, uint64_t got, uint64_t want) {
       if (got == want && want) return st_.cut_ok++, true;
       st_.cut_fail++;
-      cut_stop();
+      if (!cut_) return false;
+      if (Key *k = find(key)) k->cov_part = true;
+      if (frame_ > hold_) {  // 還在上一次的補救裡：同一件事，不重複算
+        wrong_ = wrong_at_ && frame_ - wrong_at_ <= kPruneFrames ? wrong_ + 1 : 1;
+        wrong_at_ = frame_;
+      }
+      if (wrong_ >= kMaxCutWrong) cut_stop();
+      else cut_heal();
       return false;
     }
     /// 不再切斷（量不到、或量到沒蓋滿）。已經切過的內容要等兩張卡都重畫，補救期照走
     void cut_stop() {
       if (!cut_) return;
       cut_ = false;
-      dirty_ = true;
-      heal_ = kHealFrames;
-      hold_ = frame_ + kHealFrames - 1;
-      for (auto &kv : imgs_) kv.second.by[0] = kv.second.by[1] = 0;  // 只剩一張卡對的內容是照切斷的前提分的，不是那些節點猜錯
+      cut_heal();
     }
     /// 這個節點第一筆 draw 蓋住的千分比（量到的最小值；-1＝沒量過）
     int cover_of(uint64_t key) {
@@ -515,6 +522,12 @@ namespace viple_dual_inter {
     enum ReadKind : uint8_t { kReal = 1, kKeep = 2, kKeepDepth = 4, kKeepOwn = 8 };
 
    private:
+    void cut_heal() {
+      dirty_ = true;
+      heal_ = kHealFrames;
+      hold_ = frame_ + kHealFrames - 1;
+      for (auto &kv : imgs_) kv.second.by[0] = kv.second.by[1] = 0;  // 只剩一張卡對的內容是照切斷的前提分的，不是那些節點猜錯
+    }
     static constexpr int kKinds = 4;  ///< ReadKind 有幾種
     struct Key {
       uint8_t needs = 3;  ///< 推論出來要哪張卡（0＝沒有人讀）
@@ -805,7 +818,8 @@ namespace viple_dual_inter {
           if (r == at.end()) continue;
           const Key &q = *v[r->second];
           uint8_t m = kinds_of(k, j, q);
-          if (trusted(q) || (level >= 1 && q.cov_n && !q.cov_part && !q.cov_no)) m &= (uint8_t) ~kKeep;
+          // 隔很多幀才重畫的內容不切：切錯時補救的那兩幀重畫不到它，另一張卡會一直留著舊的
+          if ((trusted(q) && !k.slow) || (level >= 1 && q.cov_n && !q.cov_part && !q.cov_no)) m &= (uint8_t) ~kKeep;
           if (level >= 2) m &= kReal | kKeepOwn;
           if (m) rd[i].push_back({r->second, m});
         }
@@ -863,6 +877,8 @@ namespace viple_dual_inter {
     Stats st_;
     uint32_t recent_ = 0;  ///< 連續猜錯幾次（離上一次超過 kPruneFrames 幀就重算）
     uint64_t miss_at_ = 0;  ///< 上一次猜錯在哪一幀
+    uint32_t wrong_ = 0;  ///< 切斷連續錯幾次
+    uint64_t wrong_at_ = 0;
     MissInfo miss_;
     std::unique_ptr<Diag> diag_;
   };

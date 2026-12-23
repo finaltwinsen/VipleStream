@@ -412,9 +412,9 @@ void ei_cut_poll() {
     [](const CutSlots::Slot &s, bool b, uint64_t got) {
       if (!s.claim) return g_ei.t.cover(s.key, got, s.want, s.sig);
       const bool was = g_ei.t.cutting();
-      if (g_ei.t.cut_result(got, s.want) || g_eiq.logs++ >= 8) return;
+      if (g_ei.t.cut_result(s.key, got, s.want) || g_eiq.logs++ >= 16) return;
       logfmt("[VIPLE-DUAL-INTER] cut was wrong: pass %016llx covered %llu of %llu samples on GPU %d in frame %llu; %s", (unsigned long long) s.key, (unsigned long long) got, (unsigned long long) s.want, b ? 2 : 1,
-        (unsigned long long) s.frame, was ? "nothing is cut from now on and pairs are held until both GPUs have redrawn" : "already stopped");
+        (unsigned long long) s.frame, !was ? "already stopped" : g_ei.t.cutting() ? "this pass is not cut from now on and pairs are held until both GPUs have redrawn" : "nothing is cut from now on and pairs are held until both GPUs have redrawn");
     });
 }
 // 兩眼都畫完、要送出去之前：這一對以前「當成蓋滿」的每一筆都要核對過

@@ -554,7 +554,7 @@ namespace {
     void deliver(uint64_t upto) {
       for (; !qs.empty() && qs.front().frame <= upto; qs.pop_front()) {
         const Q &q = qs.front();
-        if (q.claim) t.cut_result(q.got, 100);
+        if (q.claim) t.cut_result(q.key, q.got, 100);
         else t.cover(q.key, q.got, 100, q.sig);
       }
       sent.push_back(t.may_send(upto) && !taint[upto - 1]);
@@ -834,7 +834,7 @@ TEST(VrDualInter, MeasuredFullCoverDrawsAreCut) {
 
 constexpr size_t kLong = kPruneFrames + 300;  // 比「太久沒發生的讀取會忘掉」還久
 
-// 猜錯：錄製時看起來都對，畫完才量到沒蓋滿。那一幀不送、之後已經錄好的也不送，兩張卡都重畫過才恢復；整場不再切
+// 猜錯：錄製時看起來都對，畫完才量到沒蓋滿。那一幀不送、之後已經錄好的也不送，兩張卡都重畫過才恢復；只有那一層不再切
 TEST(VrDualInter, DrawThatDidNotCoverIsNeverSent) {
   SharedBloom g;
   g.t = Tracker(Mode::Split, true);
@@ -845,12 +845,67 @@ TEST(VrDualInter, DrawThatDidNotCoverIsNeverSent) {
   g.hole = 0;
   g.run(60);
   EXPECT_EQ(g.t.stats().cut_fail, 1u);
-  EXPECT_FALSE(g.t.cutting());
-  EXPECT_EQ(g.sides.at(1000 + SharedBloom::kComposite), 3);  // 回到兩張卡都畫
+  EXPECT_TRUE(g.t.cutting());
+  EXPECT_EQ(g.t.summary().cut_never, 1u);
+  EXPECT_EQ(g.sides.at(SharedBloom::kComposite), 3);  // 右眼那一層讀得到左眼的：左眼這一串兩張卡都畫
+  EXPECT_EQ(g.sides.at(1000 + SharedBloom::kComposite), 2);
+  EXPECT_EQ(g.sides.at(1009), 2);
   EXPECT_EQ(g.t.stats().miss, 0u);  // 沒有別的節點因此被記成猜錯
   EXPECT_EQ(g.t.summary().bad, 0u);
   // ＋1 露出來；結果在 ＋3 錄完時才知道，＋4、＋5 補救
   for (size_t f = kLong - 10; f < g.sent.size(); f++) EXPECT_EQ(g.sent[f - 1], f <= kLong || f > kLong + 5) << f;
+}
+
+// 連續錯太多次整場不再切；隔很久才錯一次的不累計。同一次補救裡一起錯的算一次
+TEST(VrDualInter, ManyWrongCutsInARowTurnItOff) {
+  for (const bool apart : {false, true}) {
+    SharedBloom g;
+    g.t = Tracker(Mode::Split, true);
+    g.run(kLong);
+    uint32_t n = 0;
+    for (uint64_t img = SharedBloom::kBright; n + 1 < kMaxCutWrong; img++, n++) {
+      g.hole = img;
+      g.run(2);
+      g.hole = 0;
+      g.run(apart ? (int) kLong : 40);
+      EXPECT_TRUE(g.t.cutting()) << n;
+    }
+    g.hole = SharedBloom::kComposite;
+    g.run(1);
+    g.hole = 0;
+    g.run(40);
+    EXPECT_EQ(g.t.cutting(), apart);
+    EXPECT_EQ(g.t.stats().miss, 0u);
+    EXPECT_EQ(g.t.summary().bad, 0u);
+  }
+}
+
+// 隔很多幀才重畫的內容：切錯時補救的那兩幀重畫不到它，所以就算蓋它的那一層量起來都是滿的，它還是兩張卡都畫
+TEST(VrDualInter, SlowContentUnderACutIsDrawnOnBoth) {
+  for (const int every : {1, 2, 5}) {
+    Game g;
+    g.t = Tracker(Mode::Split, true);
+    int n = 0;
+    auto f = [&](Game &g) {
+      const bool now = n++ % every == 0;
+      g.pass({Game::att(7)}, {});
+      if (now) g.pass({Game::att(1)}, {});
+      g.eye(1, now ? 1 : 7);
+      Ctx x;
+      const Att a = Game::att(1, true);
+      g.t.begin(x, &a, 1, 0, false, 1, true, true);
+      const uint64_t key = x.key, sig = g.t.want_cover(x) ? 6 : 0;
+      if (g.t.draw(x, false, sig)) g.t.cut_result(key, 100, 100);
+      else if (sig) g.t.cover(key, 100, 100, sig);
+      g.t.end(x, 1);
+      g.eye(2, 1);
+    };
+    g.run(300, f);
+    while (n % every != 1 % every) g.run(1, f);
+    EXPECT_GT(g.t.stats().cuts, 0u);
+    EXPECT_EQ(g.sides[1], every > kHealFrames ? 3 : 1) << every;
+    EXPECT_EQ(g.t.stats().miss, 0u);
+  }
 }
 
 // 猜錯的另一種：錄製當下就看得出這次不符合（頂點數變了）。只有那個節點不再切，其他照舊
@@ -880,14 +935,13 @@ TEST(VrDualInter, StoppingTheCutRemembersWhoKeepsOldContent) {
   Game g;
   g.t = Tracker(Mode::Split, true);
   int n = 0;
-  bool hole = false;
-  auto over = [&](Game &g, uint64_t img, uint64_t got) {
+  auto over = [&](Game &g, uint64_t img) {
     Ctx x;
     const Att a = Game::att(img, true);
     const uint8_t s = g.t.begin(x, &a, 1, 0, false, 1, true, true);
     const uint64_t key = x.key, sig = g.t.want_cover(x) ? 6 : 0;
-    if (g.t.draw(x, false, sig)) g.t.cut_result(got, 100);
-    else if (sig) g.t.cover(key, got, 100, sig);
+    if (g.t.draw(x, false, sig)) g.t.cut_result(key, 100, 100);
+    else if (sig) g.t.cover(key, 100, 100, sig);
     g.t.end(x, 1);
     return s;
   };
@@ -896,17 +950,16 @@ TEST(VrDualInter, StoppingTheCutRemembersWhoKeepsOldContent) {
     g.pass({Game::att(1)}, {});
     g.pass({Game::att(5)}, {});
     g.pass({Game::att(kEyeL, true, false)}, {1, 5}, 1);
-    over(g, 5, hole ? 99 : 100);
-    if (rare) over(g, 1, 100);
+    over(g, 5);
+    if (rare) over(g, 1);
     g.eye(2, rare ? 1 : 5);
   };
   g.run((int) kLong + 2, f);
   EXPECT_EQ(g.sides[0], 1);
   EXPECT_EQ(g.sides[1], 1);
   ASSERT_EQ(n % 5, 2);
-  hole = true;
   g.run(1, f);
-  hole = false;
+  g.t.cut_stop();
   EXPECT_FALSE(g.t.cutting());
   g.run(100, f);
   EXPECT_EQ(g.t.stats().miss, 0u);
@@ -929,7 +982,7 @@ TEST(VrDualInter, PartialClearWithdrawsTheCut) {
       g.sides.push_back(s);
       if (part && e == 2) g.t.clear_att(x, 1, false);
       const uint64_t key = x.key, sig = g.t.want_cover(x) ? 6 : 0;
-      if (g.t.draw(x, false, sig)) g.t.cut_result(100, 100);
+      if (g.t.draw(x, false, sig)) g.t.cut_result(key, 100, 100);
       else if (sig) g.t.cover(key, 100, 100, sig);
       g.t.end(x, 1);
       healed = healed || g.t.healing();
@@ -1208,7 +1261,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
         fs.pop_front();
         for (; !qs.empty() && qs.front().frame <= o.frame; qs.pop_front()) {
           const Q &q = qs.front();
-          if (q.claim) t.cut_result(q.got, 100);
+          if (q.claim) t.cut_result(q.key, q.got, 100);
           else t.cover(q.key, q.got, 100, q.sig);
         }
         const bool send = !o.flagged && t.may_send(o.frame);
@@ -1218,7 +1271,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
     };
     for (int f = 1; f <= 600; f++) {
       now = f;
-      const int slip = cut && r(120) == 0 ? (int) r((uint32_t) frame.size()) : -1;  // 這一幀這一層沒蓋滿
+      const int slip = cut && r(30) == 0 ? (int) r((uint32_t) frame.size()) : -1;  // 這一幀這一層沒蓋滿
       const bool seen = r(2);  // 錄製當下就看得出來
       if (r(60) == 0) {  // 換場景（整個重來）或只動一小處
         if (r(3) == 0) make();
@@ -1287,7 +1340,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
   EXPECT_GT(misses, 0u);  // 真的有猜錯過
   EXPECT_GT(cs.cuts, 10000u);
   EXPECT_EQ(cs.cuts, cs.cut_ok + cs.cut_fail);  // 每一次都核對過
-  EXPECT_GT(cs.cut_fail, 20u);
+  EXPECT_GT(cs.cut_fail, 60u);  // 錯過之後其他層照切
   EXPECT_GT(cs.cut_broken, 20u);
   EXPECT_GT(shown, held * 10);
 }
