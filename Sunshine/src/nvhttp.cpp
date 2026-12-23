@@ -53,6 +53,7 @@
 #include "media_share.h"  // §VR-PLAYER（V3）
 #include "media_xcode.h"  // §MEDIA-XCODE
 #include "globals.h"
+#include "http_busy.h"  // §SHUTDOWN-BUSY
 #include "httpcommon.h"
 #include "logging.h"
 #include "network.h"
@@ -6678,6 +6679,9 @@ namespace nvhttp {
     if (media_share::enabled()) {
       media_xcode::start_probe();
     }
+    // §SHUTDOWN-BUSY（LD-018）：記住正在處理哪個端點，收尾卡在 join 時才查得出是誰
+    http_busy::track_handlers(https_server, busy_slot::nvhttp_https);
+    http_busy::track_handlers(http_server, busy_slot::nvhttp_http);
     std::thread ssl {accept_and_run, &https_server, nullptr};
     // HTTP 埠確定是自己的之後，relay 代理與瀏覽器閘道（§BROWSER）才可以把 token 送過來
     std::thread tcp {accept_and_run, &http_server, [](unsigned short) {

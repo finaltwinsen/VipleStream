@@ -3403,6 +3403,26 @@ namespace logdrop {
     }
   }
 
+  void note_forced_exit() {
+    try {
+      std::unique_lock lock {g_marker_mu, std::try_to_lock};
+      // pid 0＝這個行程從來沒寫過標記（CLI 模式）
+      if (!lock.owns_lock() || g_own_marker.pid == 0) {
+        return;
+      }
+      const auto path = config_dir() / "logdrop_running";
+      // 同 mark_clean_exit()：檔裡是別的行程的標記就不動它
+      if (const auto current = logdrop_prevlog::parse_marker(read_small_file(path, 1024)); current.pid != 0 && current.pid != own_pid()) {
+        return;
+      }
+      g_own_marker.phase = "stopping";
+      g_own_marker.how = logdrop_prevlog::append_how(g_own_marker.how, "forced");
+      write_own_marker_locked();
+    } catch (...) {
+      // 馬上就要強制結束，失敗就算了
+    }
+  }
+
   void mark_clean_exit() {
     // 先讓還在等的自動上傳停下來，再拿掉標記。順序反了的話，關機途中的串流結束仍會送出。
     g_shutdown.store(true);

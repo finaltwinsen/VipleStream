@@ -49,6 +49,7 @@
 #include "exclusive_listener.h"
 #include "file_handler.h"
 #include "globals.h"
+#include "http_busy.h"  // §SHUTDOWN-BUSY
 #include "httpcommon.h"
 #include "logging.h"
 #include "logdrop.h"
@@ -2672,7 +2673,27 @@ namespace confighttp {
     }
 
     // Wait for the installer to complete
-    child.wait(ec);
+    // LD-018：這裡佔著網頁介面唯一的 io 執行緒。原本 wait() 沒有期限，安裝程式卡住時 server 關不掉
+    // （main 收尾 join confighttp 等到 10 秒被強制結束）。改成要停止或超過期限就不再等，安裝程式留著自己跑完。
+    {
+      const auto shutdown_event = mail::man->event<bool>(mail::shutdown);
+      const auto deadline = std::chrono::steady_clock::now() + 5min;
+      while (child.running(ec) && !ec) {
+        const bool stopping = static_cast<bool>(shutdown_event->view(200ms));
+        if (stopping || std::chrono::steady_clock::now() >= deadline) {
+          BOOST_LOG(warning) << "ViGEmBus installer is still running; no longer waiting for it ("sv
+                             << (stopping ? "server is stopping"sv : "5 minute limit"sv) << ')';
+          child.detach();
+          output_tree["status"] = false;
+          output_tree["error"] = "The installer is still running";
+          send_response(response, output_tree);
+          return;
+        }
+      }
+    }
+    if (!ec) {
+      child.wait(ec);
+    }
 
     if (ec) {
       output_tree["status"] = false;
@@ -3021,6 +3042,7 @@ namespace confighttp {
         return;
       }
     };
+    http_busy::track_handlers(server, busy_slot::confighttp);  // §SHUTDOWN-BUSY（LD-018）
     std::thread tcp {accept_and_run, &server};
 
     // Wait for any event

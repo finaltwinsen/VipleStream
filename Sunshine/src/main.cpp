@@ -4,8 +4,10 @@
  */
 // standard includes
 #include <atomic>
+#include <chrono>
 #include <codecvt>
 #include <csignal>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -14,6 +16,8 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <system_error>
+#include <thread>
 
 #ifdef __APPLE__
   #include <mach-o/dyld.h>
@@ -35,6 +39,7 @@
 
 // local includes
 #include "browser_stream.h"
+#include "busy_slot.h"
 #include "confighttp.h"
 #include "display_device.h"
 #include "entry_handler.h"
@@ -83,6 +88,71 @@ namespace {
   void shutdown_step(const char *step) {
     g_shutdown_step.store(step, std::memory_order_relaxed);
     BOOST_LOG(info) << "[VIPLE-SHUTDOWN] step="sv << step;
+  }
+
+  // LD-018：強制結束的期限。原本是 task_pool 的延遲工作，有兩個漏洞：task_pool 只有一條執行緒，它自己卡住時期限永遠不會到；
+  // 收尾走到 task_pool.stop() 之後就完全沒有期限，之後的步驟（UPnP、中繼、結束遊戲、顯示卡設定…）卡住時行程會一直留著。
+  // 改成獨立的執行緒看期限，main 走過 task_pool 之後換成較長的第二段期限。
+  constexpr int k_shutdown_limit_s = 10;  ///< 從收到停止要求到各伺服器執行緒都 join 完
+  constexpr int k_teardown_limit_s = 45;  ///< 之後的解構；結束遊戲要等它自己關（exit-timeout）與還原指令，不可以太短
+  std::atomic<std::int64_t> g_force_at_ms {0};  ///< steady 毫秒；0＝沒有期限
+  std::atomic<int> g_force_limit_s {0};
+  /// 期限的中途先記一行卡在哪：Windows 服務停止時包裝程式只等 20 秒就結束行程，走不到第二段的期限
+  constexpr int k_slow_note_s = 5;
+  std::atomic<std::int64_t> g_slow_note_at_ms {0};
+  std::atomic<bool> g_watchdog_started {false};
+
+  void force_exit(int limit_s) {
+    BOOST_LOG(fatal) << limit_s << " seconds passed, yet VipleStream-Server's still running: Forcing shutdown"sv;
+    BOOST_LOG(fatal) << "[VIPLE-SHUTDOWN] forced: main thread stuck at step="sv << g_shutdown_step.load(std::memory_order_relaxed)
+                     << " busy="sv << busy_slot::describe_all();
+    // 走到這裡時「正常結束」多半已經記過了（mark_clean_exit 在 join 之前）：把標記寫回去，下次啟動才會把這一輪送出來
+    logdrop::note_forced_exit();
+    logging::log_flush();
+#ifdef _WIN32
+    // 結束碼有意義時（常駐圖示的 Quit 用 ERROR_SHUTDOWN_IN_PROGRESS 告訴服務包裝程式「連你也停」）照原本的意思結束。
+    // 用中斷點結束的話結束碼會變成例外代碼，包裝程式當成自己當掉、幾秒後又把 server 開起來（匿名 log 4XP9HW 就是這樣）。
+    if (const int code = lifetime::desired_exit_code.load(); code != 0) {
+      TerminateProcess(GetCurrentProcess(), static_cast<UINT>(code));
+    }
+#endif
+    lifetime::debug_trap();
+  }
+
+  /// 設定強制結束的期限；第一次呼叫時開執行緒。那條執行緒只碰上面的 atomic，行程結束時跟著消失。
+  /// keep_existing：已經有期限就不動（停止要求送了第二次時不重新起算，也不縮短第二段）。
+  void arm_shutdown_watchdog(int limit_s, bool keep_existing = false) {
+    if (keep_existing && g_force_at_ms.load(std::memory_order_acquire) != 0) {
+      return;
+    }
+    g_force_limit_s.store(limit_s, std::memory_order_relaxed);
+    g_slow_note_at_ms.store(busy_slot::now_ms() + k_slow_note_s * 1000LL, std::memory_order_relaxed);
+    g_force_at_ms.store(busy_slot::now_ms() + limit_s * 1000LL, std::memory_order_release);
+    if (g_watchdog_started.exchange(true)) {
+      return;
+    }
+    try {
+      std::thread([]() {
+        for (;;) {
+          std::this_thread::sleep_for(100ms);
+          const auto at = g_force_at_ms.load(std::memory_order_acquire);
+          if (at != 0 && busy_slot::now_ms() >= at) {
+            force_exit(g_force_limit_s.load(std::memory_order_relaxed));
+            return;
+          }
+          // 換成 0 才印：main 同時改設下一段期限時不會重複
+          if (auto note_at = g_slow_note_at_ms.load(std::memory_order_relaxed);
+              note_at != 0 && busy_slot::now_ms() >= note_at && g_slow_note_at_ms.compare_exchange_strong(note_at, 0)) {
+            BOOST_LOG(warning) << "[VIPLE-SHUTDOWN] still waiting after "sv << k_slow_note_s << " s: step="sv
+                               << g_shutdown_step.load(std::memory_order_relaxed) << " busy="sv << busy_slot::describe_all();
+            logging::log_flush();
+          }
+        }
+      }).detach();
+    } catch (const std::system_error &) {
+      g_watchdog_started.store(false);
+      BOOST_LOG(warning) << "[VIPLE-SHUTDOWN] could not start the shutdown watchdog; no time limit for this shutdown"sv;
+    }
   }
 }  // namespace
 
@@ -569,7 +639,6 @@ int main(int argc, char *argv[]) {
   // §REVIEW-1215 R004：訊號處理常式會在另一條執行緒執行（可能比 main 晚結束），它要改的狀態改由 shared_ptr 持有，
   // 不再捕獲 main 的堆疊變數；main 返回前仍會用 stop_signal_dispatch() 等處理常式跑完。
   struct shutdown_state_t {
-    task_pool_util::TaskPool::task_id_t force_shutdown = nullptr;
     std::unique_ptr<platf::deinit_t> display_guard;
   };
   auto shutdown_state = std::make_shared<shutdown_state_t>();
@@ -698,14 +767,7 @@ int main(int argc, char *argv[]) {
     // LD-005：標記改成 stopping。收尾沒走完（卡住被強制結束、被服務砍掉）時，下次啟動看得出來
     logdrop::note_stopping("sigint");
 
-    auto task = []() {
-      BOOST_LOG(fatal) << "10 seconds passed, yet VipleStream-Server's still running: Forcing shutdown"sv;
-      BOOST_LOG(fatal) << "[VIPLE-SHUTDOWN] forced: main thread stuck at step="sv << g_shutdown_step.load(std::memory_order_relaxed);
-      logdrop::note_stopping("forced");
-      logging::log_flush();
-      lifetime::debug_trap();
-    };
-    shutdown_state->force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
+    arm_shutdown_watchdog(k_shutdown_limit_s, true);
 
     // Break out of the main loop
     shutdown_event->raise(true);
@@ -725,14 +787,7 @@ int main(int argc, char *argv[]) {
     // LD-005：標記改成 stopping。收尾沒走完（卡住被強制結束、被服務砍掉）時，下次啟動看得出來
     logdrop::note_stopping("sigterm");
 
-    auto task = []() {
-      BOOST_LOG(fatal) << "10 seconds passed, yet VipleStream-Server's still running: Forcing shutdown"sv;
-      BOOST_LOG(fatal) << "[VIPLE-SHUTDOWN] forced: main thread stuck at step="sv << g_shutdown_step.load(std::memory_order_relaxed);
-      logdrop::note_stopping("forced");
-      logging::log_flush();
-      lifetime::debug_trap();
-    };
-    shutdown_state->force_shutdown = task_pool.pushDelayed(task, 10s).task_id;
+    arm_shutdown_watchdog(k_shutdown_limit_s, true);
 
     // Break out of the main loop
     shutdown_event->raise(true);
@@ -953,10 +1008,11 @@ int main(int argc, char *argv[]) {
   shutdown_step("join-rtsp");
   rtspThread.join();
 
-  // §REVIEW-1215 R004：先等訊號處理常式結束再停 task_pool，避免處理常式在此之後才 pushDelayed
+  // §REVIEW-1215 R004：先等訊號處理常式結束再停 task_pool，避免處理常式在此之後才用到它
   shutdown_step("signal-dispatch");
   stop_signal_dispatch();
-  // task_pool 停掉之後 10 秒強制結束就不會再觸發；之後的步驟只剩 log 可看
+  // 伺服器執行緒都收掉了：剩下的解構換成第二段期限
+  arm_shutdown_watchdog(k_teardown_limit_s);
   task_pool_stop_guard.disable();
   shutdown_step("task-pool");
   task_pool.stop();
@@ -975,7 +1031,27 @@ int main(int argc, char *argv[]) {
   }
 #endif
 
-  // 之後是區域變數的解構（mDNS、UPnP、STUN、relay、input、proc、platf、session monitor）
+  // LD-018：以下原本都是區域變數的解構，log 只看得到 locals-teardown。照同樣的順序（宣告的相反）逐個放掉並記名字；
+  // sync_* 要先等完，開機後馬上關閉時那條執行緒可能還在寫這個指標。
+  shutdown_step("relay");
+  sync_relay.wait();
+  relay_client.reset();
+  shutdown_step("stun");
+  sync_stun.wait();
+  stun_prober.reset();
+  shutdown_step("upnp");
+  sync_upnp.wait();
+  upnp_unmap.reset();
+  shutdown_step("mdns");
+  sync_mDNS.wait();
+  mDNS.reset();
+  shutdown_step("input");
+  input_deinit_guard.reset();
+  shutdown_step("apps");  // 結束執行中的遊戲與還原指令
+  proc_deinit_guard.reset();
+  shutdown_step("platform");
+  platf_deinit_guard.reset();
+  // 剩下的區域變數（Windows 的 session monitor、log）
   shutdown_step("locals-teardown");
   return lifetime::desired_exit_code;
 }

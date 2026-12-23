@@ -65,6 +65,9 @@ namespace logdrop {
   // 啟動還沒完成（phase=startup）時呼叫，how 會多一項 in-startup。
   void note_stopping(std::string_view how);
   void mark_clean_exit();
+  /// LD-018：收尾超過期限、馬上要強制結束。mark_clean_exit() 已經清掉標記也照樣寫回去（how 加 forced），
+  /// 下次啟動才會把這一輪當成沒正常結束、把 log 送出來。
+  void note_forced_exit();
 
   // §VIPLE-REPORT：供 Web UI /api/report-info 取得去識別化的 OS 與 GPU 摘要並套用與 logdrop 相同的主機祕密字遮罩。
   std::string os_summary();

@@ -11,6 +11,7 @@
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 
 // lib includes
@@ -29,6 +30,7 @@
 #include "config.h"
 #include "crypto.h"
 #include "file_handler.h"
+#include "globals.h"
 #include "httpcommon.h"
 #include "logging.h"
 #include "network.h"
@@ -345,6 +347,16 @@ namespace http {
     // 封面圖只有幾百 KB，30 秒足夠；協定限制（只收 https）放在呼叫端，單元測試仍用本機 http。
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+    // LD-018：下載期間要停止 server 時馬上放棄，不讓收尾等滿 30 秒（10 秒就會被強制結束）
+    const auto shutdown_event = mail::man ? mail::man->event<bool>(mail::shutdown) : nullptr;
+    if (shutdown_event) {
+      using shutdown_event_t = std::remove_reference_t<decltype(*shutdown_event)>;
+      curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+      curl_easy_setopt(curl, CURLOPT_XFERINFODATA, static_cast<void *>(shutdown_event.get()));
+      curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, +[](void *event, curl_off_t, curl_off_t, curl_off_t, curl_off_t) -> int {
+        return static_cast<shutdown_event_t *>(event)->peek() ? 1 : 0;
+      });
+    }
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, fwrite);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
 

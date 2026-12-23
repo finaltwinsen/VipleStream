@@ -29,6 +29,7 @@ extern "C" {
 
 // local includes
 #include "audio_remote_rate.h"
+#include "busy_slot.h"  // §SHUTDOWN-BUSY
 #include "config.h"
 #include "exclusive_listener.h"
 #include "globals.h"
@@ -497,6 +498,7 @@ namespace rtsp_stream {
       }
       auto func = _map_cmd_cb.find(req->message.request.command);
       if (func != std::end(_map_cmd_cb)) {
+        const busy_slot::scope_t busy {busy_slot::rtsp, func->first.data()};  // §SHUTDOWN-BUSY（LD-018）：鍵是 map() 傳進來的字串常值
         func->second(this, sock, session, std::move(req));
       } else {
         cmd_not_found(sock, session, std::move(req));

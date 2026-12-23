@@ -12,6 +12,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -24,6 +25,8 @@ namespace logdrop_prevlog {
   inline constexpr std::string_view kCleanExitLine = "[VIPLE-LOGDROP] running marker removed";
   /// 2.0.356 以前沒有上面那行：Windows 的 main() 返回時解構 mDNS 會印這行，它一定在 mark_clean_exit() 之後
   inline constexpr std::string_view kLegacyCleanLine = "Unregistered Sunshine mDNS service";
+  /// main.cpp 超過收尾期限、強制結束之前印的那一行
+  inline constexpr std::string_view kForcedExitLine = ": Fatal: [VIPLE-SHUTDOWN] forced:";
   /// 執行中輪替出來的新檔開頭（logging.cpp 的 rotated_tag）：這種檔是上一輪的後半段，開頭的時間不是啟動時間
   inline constexpr std::string_view kRotatedTag = "[VIPLE-LOG] rotated after ";
 
@@ -155,8 +158,10 @@ namespace logdrop_prevlog {
   }
 
   /// 這一段有沒有走到正常結束（標記已清掉）
+  /// LD-018：標記是在 join 各執行緒之前就清掉的，之後卡住被強制結束的那一輪也有這一行；後面又出現強制結束就不算。
   inline bool ended_clean(std::string_view run) {
-    return run.find(kCleanExitLine) != std::string_view::npos || run.find(kLegacyCleanLine) != std::string_view::npos;
+    const auto clean = std::min(run.find(kCleanExitLine), run.find(kLegacyCleanLine));
+    return clean != std::string_view::npos && run.find(kForcedExitLine, clean) == std::string_view::npos;
   }
 
   /// 這一段是不是執行中輪替出來的後半段（開頭幾行有輪替標記）

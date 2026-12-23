@@ -87,6 +87,22 @@ TEST(LogdropPrevlog, ChoosesNewerFileAndRejectsCleanTail) {
   EXPECT_EQ(c.reason, "missing");
 }
 
+TEST(LogdropPrevlog, ForcedExitAfterCleanLineIsNotClean) {
+  // LD-018：標記在 join 之前就清掉，之後卡住被強制結束的那一輪要送得出來
+  const marker_t legacy;
+  const std::string clean = start("2026-12-23 10:00:00.000", "2.1.140") +
+                            line("2026-12-23 11:00:00.000", "Info", "[VIPLE-LOGDROP] running marker removed");
+  const std::string forced = clean + line("2026-12-23 11:00:10.000", "Fatal", "10 seconds passed, yet VipleStream-Server's still running: Forcing shutdown") +
+                             line("2026-12-23 11:00:10.000", "Fatal", "[VIPLE-SHUTDOWN] forced: main thread stuck at step=join-confighttp busy=none");
+  EXPECT_FALSE(ended_clean(forced));
+  EXPECT_TRUE(choose_previous(cand("", 0), cand(forced, 1), "", legacy, kTag).ok);
+  // 解構階段才卡住：mDNS 解除註冊也已經印了
+  const std::string forced_late = clean + line("2026-12-23 11:00:01.000", "Info", "Unregistered Sunshine mDNS service") +
+                                  line("2026-12-23 11:00:46.000", "Fatal", "[VIPLE-SHUTDOWN] forced: main thread stuck at step=apps busy=none");
+  EXPECT_FALSE(ended_clean(forced_late));
+  EXPECT_TRUE(ended_clean(clean));
+}
+
 TEST(LogdropPrevlog, RejectsRunAfterCurrentStart) {
   const std::string old1 = start("2026-11-30 10:00:00.000", "2.0.356") + line("2026-11-30 12:00:00.000", "Info", "x");
   marker_t legacy;
