@@ -14,11 +14,15 @@ import com.limelight.ShortcutTrampoline;
 import com.limelight.glasses.GlassesVrLaunch;
 import com.limelight.binding.PlatformBinding;
 import com.limelight.computers.ComputerManagerService;
+import com.limelight.nvstream.NvConnection;
+import com.limelight.nvstream.SessionReleaseGate;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.HostHttpResponseException;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.relay.RelayClient;
 
 import org.xmlpull.v1.XmlPullParserException;
 
@@ -309,6 +313,24 @@ public class ServerHelper {
         }).start();
     }
 
+    /** 經中繼結束遊戲，回傳要給使用者看的文字。會做網路 I/O，不可以在主執行緒呼叫。 */
+    private static String quitViaRelay(Activity parent, ComputerDetails computer, NvApp app,
+                                       PreferenceConfiguration prefs, SessionReleaseGate.Ticket releaseTicket) {
+        releaseTicket.markViaRelay();
+        switch (RelayClient.quitApp(prefs.relayUrl, prefs.relayPsk, computer.uuid,
+                PlatformBinding.getCryptoProvider(parent), () -> NvConnection.mayStillCancel(releaseTicket))) {
+            case QUIT:
+                releaseTicket.markReleased();
+                // 只能走中繼時約 12 秒才問一次主機狀態，等它的話清單這段時間還顯示遊戲在跑（桌面同樣直接歸零）
+                computer.runningGameId = 0;
+                return parent.getResources().getString(R.string.applist_quit_success) + " " + app.getAppName();
+            case STILL_RUNNING:
+                return parent.getString(R.string.conn_quit_other_device, 599);
+            default:
+                return parent.getResources().getString(R.string.applist_quit_fail) + " " + app.getAppName();
+        }
+    }
+
     public static void doQuit(final Activity parent,
                               final ComputerDetails computer,
                               final NvApp app,
@@ -324,13 +346,21 @@ public class ServerHelper {
                 NvHTTP httpConn;
                 String message;
                 try {
-                    httpConn = new NvHTTP(ServerHelper.getCurrentAddressFromComputer(computer), computer.httpsPort,
-                            managerBinder.getUniqueId(), computer.serverCert, PlatformBinding.getCryptoProvider(parent));
-                    if (httpConn.quitApp()) {
-                        releaseTicket.markReleased();
-                        message = parent.getResources().getString(R.string.applist_quit_success) + " " + app.getAppName();
-                    } else {
-                        message = parent.getResources().getString(R.string.applist_quit_fail) + " " + app.getAppName();
+                    // 只能走中繼的主機，activeAddress 是以前存的位址，直連只會等到逾時
+                    PreferenceConfiguration relay = computer.onlineViaRelay && computer.uuid != null ?
+                            PreferenceConfiguration.readPreferences(parent) : null;
+                    if (relay != null && relay.relayUrl != null && !relay.relayUrl.isEmpty()) {
+                        message = quitViaRelay(parent, computer, app, relay, releaseTicket);
+                    }
+                    else {
+                        httpConn = new NvHTTP(ServerHelper.getCurrentAddressFromComputer(computer), computer.httpsPort,
+                                managerBinder.getUniqueId(), computer.serverCert, PlatformBinding.getCryptoProvider(parent));
+                        if (httpConn.quitApp()) {
+                            releaseTicket.markReleased();
+                            message = parent.getResources().getString(R.string.applist_quit_success) + " " + app.getAppName();
+                        } else {
+                            message = parent.getResources().getString(R.string.applist_quit_fail) + " " + app.getAppName();
+                        }
                     }
                 } catch (HostHttpResponseException e) {
                     if (e.getErrorCode() == 599) {
