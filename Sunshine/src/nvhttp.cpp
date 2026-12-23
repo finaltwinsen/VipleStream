@@ -65,6 +65,7 @@
   #include "platform/linux/vr_linux_hotspot.h"
 #endif
 #include "app_release_policy.h"
+#include "paired_records.h"
 #include "process.h"
 #include "rtsp.h"
 #include "src/utf_utils.h"
@@ -373,7 +374,7 @@ namespace nvhttp {
   /**
    * §CERT-EXACT（上游 4d768847 的 is_client_enabled 部分）：在配對清單裡找和這張憑證完全相同的紀錄。
    * 用解析後的憑證比對（crypto::same_certificate），不比 PEM 字串：存檔裡的 PEM 換行或空白不同時照樣認得。
-   * 同一張憑證可能有多筆紀錄（重新配對會再加一筆）：任何一筆停用就算停用，uuid 取第一筆。
+   * 同一張憑證可能有多筆紀錄（2.1.192 以前重新配對會再加一筆）：任何一筆停用就算停用，uuid 取第一筆。
    */
   struct paired_match_t {
     bool found = false;
@@ -590,7 +591,11 @@ namespace nvhttp {
     named_cert.name = name;
     named_cert.cert = std::move(cert);
     named_cert.uuid = uuid_util::uuid_t::generate().string();
-    client.named_devices.emplace_back(named_cert);
+    // §REVIEW-1223 U1：以前每配對一次就多一筆，同一台裝置的舊紀錄停用過就永遠連不上（任何一筆停用就算停用）
+    const auto x509 = crypto::x509(named_cert.cert);
+    paired_records::replace_same_client(client.named_devices, std::move(named_cert), [&x509](const named_cert_t &old) {
+      return crypto::same_certificate(crypto::x509(old.cert).get(), x509.get());
+    });
 
     if (!config::sunshine.flags[config::flag::FRESH_STATE]) {
       save_state();
