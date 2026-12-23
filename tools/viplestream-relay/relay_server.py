@@ -1573,8 +1573,7 @@ def main():
                              "not advertised and both peers carry tunnel packets over the WebSocket instead "
                              "(Qt client, Android and the host all fall back to WS when this is empty). "
                              "Set it to the relay's public name/IP to get the UDP carrier.")
-    parser.add_argument("--psk", default="", help="Pre-shared key for authentication. Other accounts on this machine can see it "
-                                                 "in the process list; prefer --psk-file or RELAY_PSK.")
+    parser.add_argument("--psk", default="", help="Pre-shared key for authentication (--psk-file or RELAY_PSK is recommended)")
     parser.add_argument("--psk-file", default="", help="Read the pre-shared key from this file")
     parser.add_argument("--tls", nargs=2, metavar=("CERT", "KEY"), help="TLS cert and key files")
     parser.add_argument("--allow-open", action="store_true",

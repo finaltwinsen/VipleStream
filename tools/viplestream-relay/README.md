@@ -41,8 +41,8 @@ python3 relay_server.py --host 127.0.0.1 --allow-open
 ```
 
 - A pre-shared key is required unless `--allow-open` is given. It is taken from `--psk`, then
-  `--psk-file FILE`, then the environment variable `RELAY_PSK`. Prefer the file or the environment:
-  other accounts on the machine can read command-line arguments. Set the same key as
+  `--psk-file FILE`, then the environment variable `RELAY_PSK`. The file or the
+  environment is recommended. Set the same key as
   `relay_psk` on every host and as *Relay PSK* in every client.
 - On a non-loopback `--host`, `--tls CERT KEY` is required unless
   `--allow-plaintext` is given (only for a TLS proxy on another machine).
