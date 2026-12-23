@@ -234,6 +234,12 @@
     },
     async created() {
       this.refreshLogdropConsent();
+      // VipleStream §M.1 — start polling current session for the dashboard card.
+      // §REVIEW-1224 P12-3：放在最前面，「目前場次」與「強制中斷」不必等設定、ViGEmBus 與 log 都抓完才出現
+      this.refreshCurrentSession();
+      this.currentSessionInterval = setInterval(() => {
+        this.refreshCurrentSession();
+      }, 5000);
       try {
         let config = await fetch("./api/config").then((r) => r.json());
         this.notifyPreReleases = config.notify_pre_releases;
@@ -257,17 +263,12 @@
         console.error(e);
       }
       try {
-        this.logs = (await fetch("./api/logs").then(r => r.text()))
+        // 首頁只列 Fatal，讓主機挑出來就好，不必把整份 log 傳過來
+        this.logs = (await fetch("./api/logs?level=fatal").then(r => r.text()))
       } catch (e) {
         console.error(e);
       }
       this.loading = false;
-
-      // VipleStream §M.1 — start polling current session for the dashboard card.
-      this.refreshCurrentSession();
-      this.currentSessionInterval = setInterval(() => {
-        this.refreshCurrentSession();
-      }, 5000);
     },
     beforeUnmount() {
       if (this.currentSessionInterval) {

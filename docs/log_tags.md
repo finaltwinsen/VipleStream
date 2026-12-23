@@ -3320,6 +3320,7 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
   - 合計上限約 97 MB。抓證據時 `.1` 與 `.0` 一起抓。
 - 已經有一個 server 在寫同一個 log 檔時又啟動第二個：第二個不輪替（Linux／macOS 靠鎖檔、Windows 靠改不了名），和以前一樣截斷同一個檔。
 - Web UI 的 log 頁與 `/api/logs` 只顯示 `sunshine.log`。`/api/logs?tail=<bytes>`（64 KB～16 MB）只回檔尾，回應帶 `X-Log-Size`／`X-Log-Start`；
+  `/api/logs?level=fatal`（2.1.196 起，首頁用）只回 Fatal 的紀錄，最多 64 KB；
   疑難排解頁每 5 秒抓最後 4 MB，有省略時顯示「… 顯示量 / 總量 MB」，Copy Logs 仍複製完整內容。
 - Windows 服務模式下 `viplestream-svc.log` 不再有 server 的每一行 log，只剩 logging 初始化之前的輸出、直接寫 stdout／stderr 的內容與 CRT 錯誤。
   找 server 的 log 一律看 `sunshine.log*`。CLI 指令仍寫 `sunshine-cli.log`（每次截斷）並照常印到 stdout。

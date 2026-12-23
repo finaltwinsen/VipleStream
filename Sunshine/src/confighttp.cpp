@@ -52,6 +52,7 @@
 #include "globals.h"
 #include "http_busy.h"  // §SHUTDOWN-BUSY
 #include "httpcommon.h"
+#include "log_filter.h"
 #include "logging.h"
 #include "logdrop.h"
 #include "network.h"
@@ -1711,6 +1712,8 @@ namespace confighttp {
   constexpr std::uint64_t LOG_TAIL_MAX_BYTES = 16ULL * 1024 * 1024;  ///< `/api/logs?tail=` 的上限（位元組），超過就夾下來
   constexpr std::uint64_t LOG_FULL_MAX_BYTES = 48ULL * 1024 * 1024;  ///< §REVIEW-1213 U082#6：不帶 tail 時最多回這麼多（log 32 MB 換檔，正常整檔都在內）
 
+  constexpr std::size_t LOG_FATAL_MAX_BYTES = 64 * 1024;  ///< `/api/logs?level=fatal` 最多回這麼多
+
   /**
    * @brief 把 CRLF 就地併成 LF（單獨的 CR 保留）。
    * @param s 要處理的內容。
@@ -1754,6 +1757,7 @@ namespace confighttp {
    * 不帶參數回整個檔。帶 `tail=N`（位元組，夾在 64 KB～16 MB，例如 `/api/logs?tail=4194304`）
    * 只回檔尾，並從第一個換行之後開始，不會回半行。兩種都帶 `X-Log-Size`（檔案大小）與
    * `X-Log-Start`（回應內容在檔案裡的起點，大於 0 代表前面有省略），單位是磁碟上的位元組。
+   * 帶 `level=fatal` 只回 Fatal 的紀錄（從檔頭找起，最多 64 KB；不帶上面兩個標頭），首頁用。
    *
    * @api_examples{/api/logs| GET| null}
    */
@@ -1764,10 +1768,25 @@ namespace confighttp {
 
     print_req(request);
 
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Content-Type", "text/plain");
+    headers.emplace("X-Frame-Options", "DENY");
+    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+
     bool tail_requested = false;
     std::uint64_t tail_bytes = 0;
     {
       const auto args = request->parse_query_string();
+      if (const auto it = args.find("level"); it != args.end()) {
+        if (it->second != "fatal") {
+          bad_request(response, request, "Invalid level value");
+          return;
+        }
+        // §REVIEW-1224 P12-3：首頁每次開都把整份 log（最多 32 MB）傳過去，只為了找 Fatal；改在這裡找
+        std::ifstream in {config::sunshine.log_file, std::ios::binary};
+        response->write(SimpleWeb::StatusCode::success_ok, log_filter::fatal_records(in, LOG_FATAL_MAX_BYTES), headers);
+        return;
+      }
       if (const auto it = args.find("tail"); it != args.end()) {
         const std::string &value = it->second;
         std::uint64_t parsed = 0;
@@ -1822,10 +1841,6 @@ namespace confighttp {
       }
     }
 
-    SimpleWeb::CaseInsensitiveMultimap headers;
-    headers.emplace("Content-Type", "text/plain");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
     // 省略與否放標頭：寫成沒有時間戳的文字行會被前端的解析丟掉
     headers.emplace("X-Log-Size", std::to_string(file_size));
     headers.emplace("X-Log-Start", std::to_string(start));
