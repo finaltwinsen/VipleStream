@@ -630,4 +630,24 @@
     <string name="perf_overlay_fruc_mode_generic">通用 %1$s</string>
     <string name="title_fruc_server_triple">三倍补帧</string>
     <string name="summary_fruc_server_triple">主机只发送三分之一的帧率，每个真实帧补两帧。设置的帧率低于 90 时自动改用两倍。</string>
+    <string name="stream_tip_format">提示: %1$s</string>
+    <string name="stream_tip_quit_combo">按 %1$s 可离开串流</string>
+    <string name="stream_tip_quit_back_gesture">要离开串流，从屏幕边缘滑入并使用返回</string>
+    <string name="stream_tip_quit_back_key">按返回键可离开串流</string>
+    <string name="stream_tip_quit_phone_button">要结束串流，点按手机上的“%1$s”</string>
+    <string name="stream_tip_quit_quest">要结束串流，按右手柄上的 Meta 键，再从系统菜单退出</string>
+    <string name="stream_tip_key_stats">按 %1$s 显示或隐藏性能叠加信息</string>
+    <string name="stream_tip_key_grab">按 %1$s 释放或捕获鼠标和键盘</string>
+    <string name="stream_tip_key_cursor">按 %1$s 显示或隐藏本地鼠标指针</string>
+    <string name="stream_tip_pad_mouse">手柄：按住 Start 把手柄当作鼠标使用</string>
+    <string name="stream_tip_touch_keyboard">三指点按可显示或隐藏键盘</string>
+    <string name="stream_tip_trackpad_tap">点按为左键单击，双指点按为右键单击</string>
+    <string name="stream_tip_trackpad_scroll">双指上下滑动可滚动</string>
+    <string name="stream_tip_trackpad_drag">按住后再滑动可拖动</string>
+    <string name="stream_tip_direct_tap">点按为单击，按住为右键单击</string>
+    <string name="stream_tip_osc_layout">点按齿轮按钮可移动屏幕按键或调整大小</string>
+    <string name="stream_tip_pip">回到主屏幕，串流会留在小窗口中</string>
+    <string name="stream_tip_glasses_recenter">点按手机上的“%1$s”可把画面移回你面前</string>
+    <string name="stream_tip_glasses_trigger">手机上的“%1$s”按钮就是 VR 手柄的扳机</string>
+    <string name="stream_tip_quest_dashboard">在左手柄上按住菜单键和扳机 1 秒，可打开电脑上的 SteamVR 仪表板</string>
 </resources>

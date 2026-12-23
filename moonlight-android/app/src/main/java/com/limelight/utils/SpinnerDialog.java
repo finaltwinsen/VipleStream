@@ -8,9 +8,12 @@ import android.app.ProgressDialog;
 import android.content.DialogInterface;
 import android.content.DialogInterface.OnCancelListener;
 
+import com.limelight.nvstream.StreamTips;
+
 public class SpinnerDialog implements Runnable,OnCancelListener {
     private final String title;
-    private final String message;
+    private String message;   // displayDialog 之後只在主執行緒動
+    private String tip;       // §TIPS：固定在訊息下面，換訊息不會蓋掉；同上
     private final Activity activity;
     private ProgressDialog progress;
     private final boolean finish;
@@ -62,12 +65,30 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                // §REVIEW-1103：run() 在 activity 已 finishing 時提早 return，progress 會維持 null
-                if (progress != null) {
-                    progress.setMessage(message);
-                }
+                SpinnerDialog.this.message = message;
+                updateText();
             }
         });
+    }
+
+    /** §TIPS（2.1.188 起）：在訊息下面加一條操作說明，之後的 setMessage 不會蓋掉它。 */
+    public void setTip(final String tip)
+    {
+        activity.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                SpinnerDialog.this.tip = tip;
+                updateText();
+            }
+        });
+    }
+
+    private void updateText()
+    {
+        // §REVIEW-1103：run() 在 activity 已 finishing 時提早 return，progress 會維持 null
+        if (progress != null) {
+            progress.setMessage(StreamTips.compose(message, tip));
+        }
     }
 
     @Override
@@ -99,7 +120,7 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
             progress = new ProgressDialog(activity);
 
             progress.setTitle(title);
-            progress.setMessage(message);
+            progress.setMessage(StreamTips.compose(message, tip));
             progress.setProgressStyle(ProgressDialog.STYLE_SPINNER);
             progress.setOnCancelListener(this);
 

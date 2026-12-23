@@ -611,4 +611,24 @@
     <string name="vr_notice_steam_busy_updating">Steam لەسەر هۆست ئەم یارییە نوێ دەکاتەوە. یارییەکە خۆی دەست پێ دەکات کاتێک نوێکردنەوەکە تەواو دەبێت.</string>
     <string name="vr_notice_steam_busy_ready">Steam لەسەر هۆست ئەم یارییە ئامادە دەکات. یارییەکە خۆی دەست پێ دەکات کاتێک ئەمە تەواو دەبێت.</string>
     <string name="vr_notice_unknown">هۆست ئاگادارییەکی ناردووە کە ئەم وەشانەی بەرنامەکە لێی تێناگات. بۆ بینینی، بەرنامەکە نوێ بکەرەوە.</string>
+    <string name="stream_tip_format">ئامۆژگاری: %1$s</string>
+    <string name="stream_tip_quit_combo">%1$s دابگرە بۆ جێهێشتنی پەخشەکە</string>
+    <string name="stream_tip_quit_back_gesture">بۆ جێهێشتنی پەخشەکە، لە لێواری شاشەکەوە پەنجە بکێشە و گەڕانەوە بەکاربهێنە</string>
+    <string name="stream_tip_quit_back_key">گەڕانەوە دابگرە بۆ جێهێشتنی پەخشەکە</string>
+    <string name="stream_tip_quit_phone_button">بۆ کۆتاییهێنان بە پەخشەکە، لەسەر مۆبایلەکە «%1$s» بتەپێنە</string>
+    <string name="stream_tip_quit_quest">بۆ کۆتاییهێنان بە پەخشەکە، دوگمەی Meta لەسەر کۆنترۆڵەری ڕاست دابگرە و لە لیستەی سیستەمەوە دەربچۆ</string>
+    <string name="stream_tip_key_stats">%1$s دابگرە بۆ نیشاندان یان شاردنەوەی چینی کارایی</string>
+    <string name="stream_tip_key_grab">%1$s دابگرە بۆ ئازادکردن یان گرتنی ماوس و تەختەکلیل</string>
+    <string name="stream_tip_key_cursor">%1$s دابگرە بۆ نیشاندان یان شاردنەوەی نیشاندەری ماوسی ناوخۆیی</string>
+    <string name="stream_tip_pad_mouse">دەستەی یاری: Start ڕابگرە بۆ بەکارهێنانی دەستەی یاری وەک ماوس</string>
+    <string name="stream_tip_touch_keyboard">بە سێ پەنجە بتەپێنە بۆ نیشاندان یان شاردنەوەی تەختەکلیل</string>
+    <string name="stream_tip_trackpad_tap">بۆ کلیکی چەپ بتەپێنە، بۆ کلیکی ڕاست بە دوو پەنجە بتەپێنە</string>
+    <string name="stream_tip_trackpad_scroll">بۆ خلیسکان بە دوو پەنجە بۆ سەرەوە یان خوارەوە بکێشە</string>
+    <string name="stream_tip_trackpad_drag">بۆ ڕاکێشان پەنجە دابنێ و ڕابگرە، پاشان بیکێشە</string>
+    <string name="stream_tip_direct_tap">بۆ کلیک بتەپێنە، بۆ کلیکی ڕاست پەنجە دابنێ و ڕابگرە</string>
+    <string name="stream_tip_osc_layout">دوگمەی چەرخەکە بتەپێنە بۆ جووڵاندن یان گۆڕینی قەبارەی دوگمەکانی سەر شاشە</string>
+    <string name="stream_tip_pip">بچۆ بۆ شاشەی سەرەکی بۆ ئەوەی پەخشەکە لە پەنجەرەیەکی بچووکدا بمێنێتەوە</string>
+    <string name="stream_tip_glasses_recenter">لەسەر مۆبایلەکە «%1$s» بتەپێنە بۆ گەڕاندنەوەی دیمەنەکە بۆ بەرامبەرت</string>
+    <string name="stream_tip_glasses_trigger">دوگمەی «%1$s» لەسەر مۆبایلەکە تریگەری کۆنترۆڵەری VRە</string>
+    <string name="stream_tip_quest_dashboard">دوگمەی لیستە و تریگەری کۆنترۆڵەری چەپ بۆ یەک چرکە ڕابگرە بۆ کردنەوەی داشبۆردی SteamVR لەسەر کۆمپیوتەرەکە</string>
 </resources>

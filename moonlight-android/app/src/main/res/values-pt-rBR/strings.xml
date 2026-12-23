@@ -615,4 +615,24 @@
     <string name="vr_notice_steam_busy_updating">O Steam no host está atualizando este jogo. O jogo inicia sozinho quando a atualização terminar.</string>
     <string name="vr_notice_steam_busy_ready">O Steam no host está preparando este jogo. O jogo inicia sozinho quando isso terminar.</string>
     <string name="vr_notice_unknown">O host enviou um aviso que esta versão do aplicativo não reconhece. Atualize o aplicativo para vê-lo.</string>
+    <string name="stream_tip_format">Dica: %1$s</string>
+    <string name="stream_tip_quit_combo">Pressione %1$s para sair da transmissão</string>
+    <string name="stream_tip_quit_back_gesture">Para sair da transmissão, deslize a partir da borda da tela e use Voltar</string>
+    <string name="stream_tip_quit_back_key">Pressione Voltar para sair da transmissão</string>
+    <string name="stream_tip_quit_phone_button">Para encerrar a transmissão, toque em “%1$s” no celular</string>
+    <string name="stream_tip_quit_quest">Para encerrar a transmissão, pressione o botão Meta no controle direito e saia pelo menu do sistema</string>
+    <string name="stream_tip_key_stats">Pressione %1$s para mostrar ou ocultar a sobreposição de desempenho</string>
+    <string name="stream_tip_key_grab">Pressione %1$s para liberar ou capturar o mouse e o teclado</string>
+    <string name="stream_tip_key_cursor">Pressione %1$s para mostrar ou ocultar o cursor do mouse local</string>
+    <string name="stream_tip_pad_mouse">Gamepad: segure Start para usar o gamepad como mouse</string>
+    <string name="stream_tip_touch_keyboard">Toque com três dedos para mostrar ou ocultar o teclado</string>
+    <string name="stream_tip_trackpad_tap">Toque para clique esquerdo, toque com dois dedos para clique direito</string>
+    <string name="stream_tip_trackpad_scroll">Deslize dois dedos para cima ou para baixo para rolar</string>
+    <string name="stream_tip_trackpad_drag">Pressione e segure e depois deslize para arrastar</string>
+    <string name="stream_tip_direct_tap">Toque para clicar, pressione e segure para clique direito</string>
+    <string name="stream_tip_osc_layout">Toque no botão de engrenagem para mover ou redimensionar os botões na tela</string>
+    <string name="stream_tip_pip">Vá para a tela inicial para manter a transmissão em uma janela pequena</string>
+    <string name="stream_tip_glasses_recenter">Toque em “%1$s” no celular para trazer a visão de volta para a sua frente</string>
+    <string name="stream_tip_glasses_trigger">O botão “%1$s” no celular é o gatilho do controle VR</string>
+    <string name="stream_tip_quest_dashboard">Segure o botão de menu e o gatilho do controle esquerdo por um segundo para abrir o painel do SteamVR no PC</string>
 </resources>

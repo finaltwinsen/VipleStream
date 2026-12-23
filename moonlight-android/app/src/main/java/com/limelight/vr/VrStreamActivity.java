@@ -27,6 +27,7 @@ import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
+import com.limelight.nvstream.StreamTips;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
@@ -36,6 +37,7 @@ import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.utils.LaunchFailure;
 import com.limelight.utils.LogDrop;
+import com.limelight.utils.StreamTipText;
 
 import java.io.ByteArrayInputStream;
 import java.security.cert.CertificateException;
@@ -108,6 +110,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
     private volatile boolean reportedCrash;
     // §QUEST-PCVR：2D 維持 false，releaseSession 才不會多叫 nativePcvrStop。
     private volatile boolean pcvrMode;
+    private Toast tipToast;   // §TIPS：主執行緒
     // §VR-CODE16（2026-11-26）：OpenXR runtime 警告一場只提示一次，STATE 重送不能洗版。
     private boolean openxrRuntimeOtherNotified;
     private final Handler pcvrPollHandler = new Handler(Looper.getMainLooper());
@@ -256,6 +259,13 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
             finish();
             return;
         }
+
+        // §TIPS（2.1.188 起）：這裡是沉浸式畫面，沒有等待對話框，用 Toast 顯示一條操作說明（同本頁其他提示）
+        StreamTips.Device tipDevice = new StreamTips.Device();
+        tipDevice.questImmersive = true;
+        tipDevice.pcvr = getIntent().getBooleanExtra("vr_pcvr", false);
+        tipToast = Toast.makeText(this, StreamTipText.random(this, tipDevice), Toast.LENGTH_LONG);
+        tipToast.show();
 
         X509Certificate serverCert = readServerCertificate(derCertData);
         NvApp app = new NvApp(appName != null ? appName : "app", appId, appSupportsHdr);
@@ -1136,7 +1146,16 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         return ": " + error;
     }
 
+    // Toast 是排隊的：啟動失敗時先收掉操作說明，錯誤才會馬上出現
+    private void cancelTipToast() {
+        if (tipToast != null) {
+            tipToast.cancel();
+            tipToast = null;
+        }
+    }
+
     private void abort(String message, boolean toast) {
+        cancelTipToast();
         LimeLog.severe("[VIPLE-QXR-ACT] " + message);
         if (toast) {
             Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -1146,12 +1165,14 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
 
     // log 保留英文便於查紀錄，Toast 改顯示在地化字串
     private void abortWithToast(String logMessage, String toastMessage) {
+        cancelTipToast();
         LimeLog.severe("[VIPLE-QXR-ACT] " + logMessage);
         Toast.makeText(this, toastMessage, Toast.LENGTH_LONG).show();
         finish();
     }
 
     private void abortPcvr(String logMessage, int toastRes) {
+        cancelTipToast();
         LimeLog.severe("[VIPLE-QXR-ACT] " + logMessage);
         Toast.makeText(this, toastRes, Toast.LENGTH_LONG).show();
         finish();
@@ -1162,6 +1183,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
             @Override
             public void run() {
                 if (!isFinishing() && !isDestroyed()) {
+                    cancelTipToast();
                     Toast.makeText(VrStreamActivity.this, toastRes, Toast.LENGTH_LONG).show();
                     finish();
                 }

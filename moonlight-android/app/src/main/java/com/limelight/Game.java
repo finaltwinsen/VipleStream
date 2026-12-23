@@ -41,6 +41,7 @@ import com.limelight.glasses.GlassesWearMonitor;
 import com.limelight.glasses.VitureGlasses;
 import com.limelight.glasses.VitureUsb;
 import com.limelight.glasses.VitureV2Protocol;
+import com.limelight.nvstream.StreamTips;
 import com.limelight.nvstream.vr.VrLaunchConfig;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
@@ -59,6 +60,7 @@ import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
 import com.limelight.utils.StreamRefreshRate;
+import com.limelight.utils.StreamTipText;
 import com.limelight.utils.UiHelper;
 import com.limelight.vr.QxrNative;
 import com.limelight.vr.QxrVideoTest;
@@ -1166,6 +1168,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     this);
             virtualController.refreshLayout();
             virtualController.show();
+        }
+
+        // §TIPS（2.1.188 起）：等待對話框加一條操作說明。放在這裡是因為外接顯示器與眼鏡到這時才確定
+        if (spinner != null) {
+            spinner.setTip(randomStreamTip(externalDisplayActive));
         }
 
         if (prefConfig.usbDriver) {
@@ -5036,6 +5043,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return AutoReconnect.shouldTry(errorCode, vipleStreamElapsedSec(), plain);
     }
 
+    /** §TIPS：隨機一條這台裝置用得到的操作說明。onExternal＝畫面在外接顯示器或眼鏡上。 */
+    private String randomStreamTip(boolean onExternal) {
+        StreamTips.Device device = StreamTipText.detect(this, prefConfig);
+        device.externalDisplay = onExternal;
+        device.glassesVr = glassesVr;
+        device.pip = device.pip && !skipPipForExternalOrVr();
+        return StreamTipText.random(this, device);
+    }
+
     /**
      * §AUTO-RECONNECT：網路斷太久、場次已經結束。先等主機重新連得到，同一個 app 還在跑就用原本的 intent 重開一場
      * （NvConnection 會走 /resume）。等不到、app 已經不在，或使用者按返回，就跟以前一樣。
@@ -5046,6 +5062,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         final SpinnerDialog waiting = SpinnerDialog.displayDialog(this,
                 getResources().getString(R.string.conn_establishing_title),
                 getResources().getString(R.string.conn_establishing_msg), true);
+        waiting.setTip(randomStreamTip(externalDisplayActive));  // §TIPS
         final int appId = getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID);
         final String uniqueId = getIntent().getStringExtra(EXTRA_UNIQUEID);
         final ComputerDetails.AddressTuple address = new ComputerDetails.AddressTuple(xferHost,

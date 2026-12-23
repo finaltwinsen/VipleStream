@@ -663,4 +663,24 @@
     <string name="vr_openxr_session_failed_detail">OpenXR session start failed: %1$s</string>
     <string name="title_checkbox_design_bold">Large headings</string>
     <string name="summary_checkbox_design_bold">Use larger headings on the home screen and bigger item numbers on each tile. Off uses a simpler look. Takes effect the next time a screen is opened.</string>
+    <string name="stream_tip_format">Tip: %1$s</string>
+    <string name="stream_tip_quit_combo">Press %1$s to leave the stream</string>
+    <string name="stream_tip_quit_back_gesture">To leave the stream, swipe in from the edge of the screen and use Back</string>
+    <string name="stream_tip_quit_back_key">Press Back to leave the stream</string>
+    <string name="stream_tip_quit_phone_button">To end the stream, tap “%1$s” on the phone</string>
+    <string name="stream_tip_quit_quest">To end the stream, press the Meta button on the right controller and quit from the system menu</string>
+    <string name="stream_tip_key_stats">Press %1$s to show or hide the performance overlay</string>
+    <string name="stream_tip_key_grab">Press %1$s to release or capture the mouse and keyboard</string>
+    <string name="stream_tip_key_cursor">Press %1$s to show or hide the local mouse cursor</string>
+    <string name="stream_tip_pad_mouse">Gamepad: hold Start to use the gamepad as a mouse</string>
+    <string name="stream_tip_touch_keyboard">Tap with three fingers to show or hide the keyboard</string>
+    <string name="stream_tip_trackpad_tap">Tap for left click, tap with two fingers for right click</string>
+    <string name="stream_tip_trackpad_scroll">Slide two fingers up or down to scroll</string>
+    <string name="stream_tip_trackpad_drag">Press and hold, then slide, to drag</string>
+    <string name="stream_tip_direct_tap">Tap to click, press and hold for right click</string>
+    <string name="stream_tip_osc_layout">Tap the gear button to move or resize the on-screen buttons</string>
+    <string name="stream_tip_pip">Go to the home screen to keep the stream in a small window</string>
+    <string name="stream_tip_glasses_recenter">Tap “%1$s” on the phone to bring the view back in front of you</string>
+    <string name="stream_tip_glasses_trigger">The “%1$s” button on the phone is the VR controller\'s trigger</string>
+    <string name="stream_tip_quest_dashboard">Hold the menu button and the trigger on the left controller for one second to open the SteamVR dashboard on the PC</string>
 </resources>

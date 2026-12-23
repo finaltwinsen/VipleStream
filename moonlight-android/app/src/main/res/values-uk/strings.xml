@@ -629,4 +629,24 @@
     <string name="vr_notice_steam_busy_updating">Steam на хості оновлює цю гру. Гра запуститься сама, коли оновлення завершиться.</string>
     <string name="vr_notice_steam_busy_ready">Steam на хості готує цю гру до запуску. Гра запуститься сама, коли все буде готово.</string>
     <string name="vr_notice_unknown">Хост надіслав сповіщення, яке ця версія застосунку не розпізнає. Оновіть застосунок, щоб його побачити.</string>
+    <string name="stream_tip_format">Порада: %1$s</string>
+    <string name="stream_tip_quit_combo">Натисніть %1$s, щоб вийти з трансляції</string>
+    <string name="stream_tip_quit_back_gesture">Щоб вийти з трансляції, проведіть від краю екрана й скористайтеся кнопкою «Назад»</string>
+    <string name="stream_tip_quit_back_key">Натисніть «Назад», щоб вийти з трансляції</string>
+    <string name="stream_tip_quit_phone_button">Щоб завершити трансляцію, торкніться «%1$s» на телефоні</string>
+    <string name="stream_tip_quit_quest">Щоб завершити трансляцію, натисніть кнопку Meta на правому контролері й вийдіть через системне меню</string>
+    <string name="stream_tip_key_stats">Натисніть %1$s, щоб показати або сховати накладку продуктивності</string>
+    <string name="stream_tip_key_grab">Натисніть %1$s, щоб звільнити або захопити мишу й клавіатуру</string>
+    <string name="stream_tip_key_cursor">Натисніть %1$s, щоб показати або сховати локальний курсор миші</string>
+    <string name="stream_tip_pad_mouse">Геймпад: утримуйте Start, щоб використовувати геймпад як мишу</string>
+    <string name="stream_tip_touch_keyboard">Торкніться трьома пальцями, щоб показати або сховати клавіатуру</string>
+    <string name="stream_tip_trackpad_tap">Торкніться для лівого клацання, двома пальцями — для правого</string>
+    <string name="stream_tip_trackpad_scroll">Проведіть двома пальцями вгору або вниз, щоб прокрутити</string>
+    <string name="stream_tip_trackpad_drag">Натисніть і утримуйте, а потім ведіть пальцем, щоб перетягнути</string>
+    <string name="stream_tip_direct_tap">Торкніться, щоб клацнути, утримуйте для правого клацання</string>
+    <string name="stream_tip_osc_layout">Торкніться шестірні, щоб перемістити екранні кнопки або змінити їхній розмір</string>
+    <string name="stream_tip_pip">Перейдіть на головний екран, щоб трансляція лишилася в маленькому вікні</string>
+    <string name="stream_tip_glasses_recenter">Торкніться «%1$s» на телефоні, щоб повернути зображення перед собою</string>
+    <string name="stream_tip_glasses_trigger">Кнопка «%1$s» на телефоні — це тригер VR-контролера</string>
+    <string name="stream_tip_quest_dashboard">Утримуйте кнопку меню й тригер лівого контролера одну секунду, щоб відкрити панель SteamVR на ПК</string>
 </resources>

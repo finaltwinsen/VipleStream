@@ -641,4 +641,24 @@
     <string name="vr_openxr_session_failed_detail">OpenXR 工作階段啟動失敗：%1$s</string>
     <string name="title_checkbox_design_bold">放大標題</string>
     <string name="summary_checkbox_design_bold">放大首頁標題與每個項目的編號。關閉時採用較樸素的外觀。下次開啟畫面時生效。</string>
+    <string name="stream_tip_format">提示：%1$s</string>
+    <string name="stream_tip_quit_combo">按下 %1$s 可離開串流</string>
+    <string name="stream_tip_quit_back_gesture">要離開串流，從螢幕邊緣滑入並使用返回</string>
+    <string name="stream_tip_quit_back_key">按下返回鍵可離開串流</string>
+    <string name="stream_tip_quit_phone_button">要結束串流，點一下手機上的「%1$s」</string>
+    <string name="stream_tip_quit_quest">要結束串流，按下右手控制器的 Meta 鍵，再從系統選單結束</string>
+    <string name="stream_tip_key_stats">按下 %1$s 可顯示或隱藏效能資訊</string>
+    <string name="stream_tip_key_grab">按下 %1$s 可釋放或擷取滑鼠與鍵盤</string>
+    <string name="stream_tip_key_cursor">按下 %1$s 可顯示或隱藏本機滑鼠游標</string>
+    <string name="stream_tip_pad_mouse">手把：長按 Start 可把手把當成滑鼠用</string>
+    <string name="stream_tip_touch_keyboard">三指點一下可顯示或隱藏鍵盤</string>
+    <string name="stream_tip_trackpad_tap">點一下是左鍵，兩指點一下是右鍵</string>
+    <string name="stream_tip_trackpad_scroll">兩指上下滑動可捲動</string>
+    <string name="stream_tip_trackpad_drag">按住之後再滑動可拖曳</string>
+    <string name="stream_tip_direct_tap">點一下是左鍵，按住是右鍵</string>
+    <string name="stream_tip_osc_layout">點一下齒輪按鈕可移動螢幕按鍵或調整大小</string>
+    <string name="stream_tip_pip">回到主畫面，串流會留在小視窗裡</string>
+    <string name="stream_tip_glasses_recenter">點一下手機上的「%1$s」可把畫面重新擺到正前方</string>
+    <string name="stream_tip_glasses_trigger">手機上的「%1$s」按鈕就是 VR 控制器的扳機</string>
+    <string name="stream_tip_quest_dashboard">左手控制器的選單鍵＋扳機按住 1 秒，開啟電腦上的 SteamVR 主控台</string>
 </resources>

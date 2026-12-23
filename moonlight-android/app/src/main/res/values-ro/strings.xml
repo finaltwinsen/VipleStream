@@ -625,4 +625,24 @@
     <string name="vr_notice_steam_busy_updating">Steam de pe gazdă actualizează acest joc. Jocul pornește singur când se termină actualizarea.</string>
     <string name="vr_notice_steam_busy_ready">Steam de pe gazdă pregătește acest joc. Jocul pornește singur când totul este gata.</string>
     <string name="vr_notice_unknown">Gazda a trimis o notificare pe care această versiune a aplicației nu o recunoaște. Actualizează aplicația ca să o vezi.</string>
+    <string name="stream_tip_format">Sfat: %1$s</string>
+    <string name="stream_tip_quit_combo">Apasă %1$s pentru a ieși din flux</string>
+    <string name="stream_tip_quit_back_gesture">Pentru a ieși din flux, glisează de la marginea ecranului și folosește Înapoi</string>
+    <string name="stream_tip_quit_back_key">Apasă Înapoi pentru a ieși din flux</string>
+    <string name="stream_tip_quit_phone_button">Pentru a încheia fluxul, atinge „%1$s” pe telefon</string>
+    <string name="stream_tip_quit_quest">Pentru a încheia fluxul, apasă butonul Meta de pe controlerul drept și ieși din meniul de sistem</string>
+    <string name="stream_tip_key_stats">Apasă %1$s pentru a afișa sau a ascunde informațiile de performanță</string>
+    <string name="stream_tip_key_grab">Apasă %1$s pentru a elibera sau a captura mouse-ul și tastatura</string>
+    <string name="stream_tip_key_cursor">Apasă %1$s pentru a afișa sau a ascunde cursorul local al mouse-ului</string>
+    <string name="stream_tip_pad_mouse">Controler: ține apăsat Start pentru a folosi controlerul ca mouse</string>
+    <string name="stream_tip_touch_keyboard">Atinge cu trei degete pentru a afișa sau a ascunde tastatura</string>
+    <string name="stream_tip_trackpad_tap">Atinge pentru clic stânga, atinge cu două degete pentru clic dreapta</string>
+    <string name="stream_tip_trackpad_scroll">Glisează cu două degete în sus sau în jos pentru a derula</string>
+    <string name="stream_tip_trackpad_drag">Ține apăsat, apoi glisează, pentru a trage</string>
+    <string name="stream_tip_direct_tap">Atinge pentru clic, ține apăsat pentru clic dreapta</string>
+    <string name="stream_tip_osc_layout">Atinge butonul cu roată dințată pentru a muta sau redimensiona butoanele de pe ecran</string>
+    <string name="stream_tip_pip">Mergi la ecranul de pornire pentru a păstra fluxul într-o fereastră mică</string>
+    <string name="stream_tip_glasses_recenter">Atinge „%1$s” pe telefon pentru a readuce imaginea în fața ta</string>
+    <string name="stream_tip_glasses_trigger">Butonul „%1$s” de pe telefon este declanșatorul controlerului VR</string>
+    <string name="stream_tip_quest_dashboard">Ține apăsate butonul de meniu și declanșatorul de pe controlerul stâng timp de o secundă pentru a deschide tabloul de bord SteamVR pe PC</string>
 </resources>

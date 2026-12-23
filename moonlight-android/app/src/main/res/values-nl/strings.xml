@@ -624,4 +624,24 @@
     <string name="vr_notice_steam_busy_updating">Steam op de host werkt deze game bij. De game start vanzelf zodra de update klaar is.</string>
     <string name="vr_notice_steam_busy_ready">Steam op de host maakt deze game klaar. De game start vanzelf zodra dat klaar is.</string>
     <string name="vr_notice_unknown">De host heeft een melding gestuurd die deze versie van de app niet begrijpt. Werk de app bij om de melding te zien.</string>
+    <string name="stream_tip_format">Tip: %1$s</string>
+    <string name="stream_tip_quit_combo">Druk op %1$s om de stream te verlaten</string>
+    <string name="stream_tip_quit_back_gesture">Veeg vanaf de rand van het scherm en gebruik Terug om de stream te verlaten</string>
+    <string name="stream_tip_quit_back_key">Druk op Terug om de stream te verlaten</string>
+    <string name="stream_tip_quit_phone_button">Tik op “%1$s” op de telefoon om de stream te beëindigen</string>
+    <string name="stream_tip_quit_quest">Druk op de Meta-knop op de rechtercontroller en sluit af via het systeemmenu om de stream te beëindigen</string>
+    <string name="stream_tip_key_stats">Druk op %1$s om de prestatie-overlay te tonen of te verbergen</string>
+    <string name="stream_tip_key_grab">Druk op %1$s om muis en toetsenbord vrij te geven of vast te leggen</string>
+    <string name="stream_tip_key_cursor">Druk op %1$s om de lokale muiscursor te tonen of te verbergen</string>
+    <string name="stream_tip_pad_mouse">Gamepad: houd Start ingedrukt om de gamepad als muis te gebruiken</string>
+    <string name="stream_tip_touch_keyboard">Tik met drie vingers om het toetsenbord te tonen of te verbergen</string>
+    <string name="stream_tip_trackpad_tap">Tik voor een linkermuisklik, tik met twee vingers voor een rechtermuisklik</string>
+    <string name="stream_tip_trackpad_scroll">Veeg met twee vingers omhoog of omlaag om te scrollen</string>
+    <string name="stream_tip_trackpad_drag">Houd ingedrukt en veeg daarna om te slepen</string>
+    <string name="stream_tip_direct_tap">Tik om te klikken, houd ingedrukt voor een rechtermuisklik</string>
+    <string name="stream_tip_osc_layout">Tik op het tandwiel om de knoppen op het scherm te verplaatsen of van grootte te veranderen</string>
+    <string name="stream_tip_pip">Ga naar het startscherm om de stream in een klein venster te houden</string>
+    <string name="stream_tip_glasses_recenter">Tik op “%1$s” op de telefoon om het beeld weer voor u te halen</string>
+    <string name="stream_tip_glasses_trigger">De knop “%1$s” op de telefoon is de trigger van de VR-controller</string>
+    <string name="stream_tip_quest_dashboard">Houd de menuknop en de trigger op de linkercontroller één seconde ingedrukt om het SteamVR-dashboard op de pc te openen</string>
 </resources>

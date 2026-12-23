@@ -613,4 +613,24 @@
     <string name="vr_notice_steam_busy_updating">Steam روی میزبان در حال به‌روزرسانی این بازی است. پس از پایان به‌روزرسانی، بازی خودش اجرا می‌شود.</string>
     <string name="vr_notice_steam_busy_ready">Steam روی میزبان در حال آماده‌سازی این بازی است. پس از پایان کار، بازی خودش اجرا می‌شود.</string>
     <string name="vr_notice_unknown">میزبان اعلانی فرستاد که این نسخه از برنامه آن را نمی‌شناسد. برای دیدن آن، برنامه را به‌روزرسانی کنید.</string>
+    <string name="stream_tip_format">نکته: %1$s</string>
+    <string name="stream_tip_quit_combo">برای خروج از پخش %1$s را فشار دهید</string>
+    <string name="stream_tip_quit_back_gesture">برای خروج از پخش، از لبه صفحه بکشید و از «بازگشت» استفاده کنید</string>
+    <string name="stream_tip_quit_back_key">برای خروج از پخش «بازگشت» را فشار دهید</string>
+    <string name="stream_tip_quit_phone_button">برای پایان پخش، روی تلفن «%1$s» را لمس کنید</string>
+    <string name="stream_tip_quit_quest">برای پایان پخش، دکمه Meta روی کنترلر راست را فشار دهید و از منوی سیستم خارج شوید</string>
+    <string name="stream_tip_key_stats">برای نمایش یا پنهان کردن اطلاعات عملکرد %1$s را فشار دهید</string>
+    <string name="stream_tip_key_grab">برای آزاد کردن یا گرفتن ماوس و صفحه‌کلید %1$s را فشار دهید</string>
+    <string name="stream_tip_key_cursor">برای نمایش یا پنهان کردن نشانگر ماوس محلی %1$s را فشار دهید</string>
+    <string name="stream_tip_pad_mouse">دسته بازی: برای استفاده از دسته به‌جای ماوس، Start را نگه دارید</string>
+    <string name="stream_tip_touch_keyboard">برای نمایش یا پنهان کردن صفحه‌کلید با سه انگشت ضربه بزنید</string>
+    <string name="stream_tip_trackpad_tap">برای کلیک چپ ضربه بزنید، برای کلیک راست با دو انگشت ضربه بزنید</string>
+    <string name="stream_tip_trackpad_scroll">برای پیمایش، دو انگشت را به بالا یا پایین بکشید</string>
+    <string name="stream_tip_trackpad_drag">برای کشیدن، فشار دهید و نگه دارید، سپس بکشید</string>
+    <string name="stream_tip_direct_tap">برای کلیک ضربه بزنید، برای کلیک راست فشار دهید و نگه دارید</string>
+    <string name="stream_tip_osc_layout">برای جابه‌جایی یا تغییر اندازه دکمه‌های روی صفحه، دکمه چرخ‌دنده را لمس کنید</string>
+    <string name="stream_tip_pip">برای نگه داشتن پخش در یک پنجره کوچک به صفحه اصلی بروید</string>
+    <string name="stream_tip_glasses_recenter">روی تلفن «%1$s» را لمس کنید تا نما دوباره روبه‌روی شما قرار گیرد</string>
+    <string name="stream_tip_glasses_trigger">دکمه «%1$s» روی تلفن، ماشه کنترلر VR است</string>
+    <string name="stream_tip_quest_dashboard">دکمه منو و ماشه کنترلر چپ را یک ثانیه نگه دارید تا داشبورد SteamVR در رایانه باز شود</string>
 </resources>

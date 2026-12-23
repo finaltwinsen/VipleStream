@@ -631,4 +631,24 @@
     <string name="vr_notice_steam_busy_updating">호스트의 Steam이 이 게임을 업데이트하고 있습니다. 업데이트가 끝나면 게임이 자동으로 시작됩니다.</string>
     <string name="vr_notice_steam_busy_ready">호스트의 Steam이 이 게임을 준비하고 있습니다. 준비가 끝나면 게임이 자동으로 시작됩니다.</string>
     <string name="vr_notice_unknown">호스트가 이 버전의 앱에서 인식할 수 없는 알림을 보냈습니다. 내용을 보려면 앱을 업데이트하세요.</string>
+    <string name="stream_tip_format">팁: %1$s</string>
+    <string name="stream_tip_quit_combo">%1$s 키를 누르면 스트리밍에서 나갑니다</string>
+    <string name="stream_tip_quit_back_gesture">스트리밍에서 나가려면 화면 가장자리에서 밀어 뒤로를 사용하세요</string>
+    <string name="stream_tip_quit_back_key">뒤로를 누르면 스트리밍에서 나갑니다</string>
+    <string name="stream_tip_quit_phone_button">스트리밍을 종료하려면 휴대전화에서 “%1$s”을(를) 탭하세요</string>
+    <string name="stream_tip_quit_quest">스트리밍을 종료하려면 오른쪽 컨트롤러의 Meta 버튼을 누르고 시스템 메뉴에서 종료하세요</string>
+    <string name="stream_tip_key_stats">%1$s을(를) 눌러 성능 오버레이 표시 또는 숨기기</string>
+    <string name="stream_tip_key_grab">%1$s을(를) 눌러 마우스와 키보드 해제 또는 캡처</string>
+    <string name="stream_tip_key_cursor">%1$s을(를) 눌러 로컬 마우스 커서 표시 또는 숨기기</string>
+    <string name="stream_tip_pad_mouse">게임패드: Start를 길게 눌러 게임패드를 마우스로 사용</string>
+    <string name="stream_tip_touch_keyboard">세 손가락으로 탭하면 키보드를 표시하거나 숨깁니다</string>
+    <string name="stream_tip_trackpad_tap">탭하면 왼쪽 클릭, 두 손가락으로 탭하면 오른쪽 클릭입니다</string>
+    <string name="stream_tip_trackpad_scroll">두 손가락을 위아래로 밀면 스크롤됩니다</string>
+    <string name="stream_tip_trackpad_drag">길게 누른 뒤 밀면 끌 수 있습니다</string>
+    <string name="stream_tip_direct_tap">탭하면 클릭, 길게 누르면 오른쪽 클릭입니다</string>
+    <string name="stream_tip_osc_layout">톱니바퀴 버튼을 탭하면 화면 버튼을 옮기거나 크기를 바꿀 수 있습니다</string>
+    <string name="stream_tip_pip">홈 화면으로 가면 스트리밍이 작은 창으로 유지됩니다</string>
+    <string name="stream_tip_glasses_recenter">휴대전화에서 “%1$s”을(를) 탭하면 시점이 다시 정면으로 돌아옵니다</string>
+    <string name="stream_tip_glasses_trigger">휴대전화의 “%1$s” 버튼은 VR 컨트롤러의 트리거입니다</string>
+    <string name="stream_tip_quest_dashboard">왼쪽 컨트롤러의 메뉴 버튼과 트리거를 1초간 누르고 있으면 PC에서 SteamVR 대시보드가 열립니다</string>
 </resources>

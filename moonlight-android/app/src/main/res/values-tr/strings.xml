@@ -613,4 +613,24 @@
     <string name="vr_notice_steam_busy_updating">Ana bilgisayardaki Steam bu oyunu güncelliyor. Güncelleme tamamlandığında oyun kendiliğinden başlayacak.</string>
     <string name="vr_notice_steam_busy_ready">Ana bilgisayardaki Steam bu oyunu hazırlıyor. İşlem tamamlandığında oyun kendiliğinden başlayacak.</string>
     <string name="vr_notice_unknown">Ana bilgisayar, uygulamanın bu sürümünün anlamadığı bir bildirim gönderdi. Görmek için uygulamayı güncelleyin.</string>
+    <string name="stream_tip_format">Tavsiye: %1$s</string>
+    <string name="stream_tip_quit_combo">Yayından çıkmak için %1$s tuşlarına basın</string>
+    <string name="stream_tip_quit_back_gesture">Yayından çıkmak için ekranın kenarından kaydırın ve Geri\'yi kullanın</string>
+    <string name="stream_tip_quit_back_key">Yayından çıkmak için Geri\'ye basın</string>
+    <string name="stream_tip_quit_phone_button">Yayını bitirmek için telefonda “%1$s” düğmesine dokunun</string>
+    <string name="stream_tip_quit_quest">Yayını bitirmek için sağ kumandadaki Meta düğmesine basın ve sistem menüsünden çıkın</string>
+    <string name="stream_tip_key_stats">Performans katmanını göstermek veya gizlemek için %1$s tuşlarına basın</string>
+    <string name="stream_tip_key_grab">Fareyi ve klavyeyi serbest bırakmak veya yakalamak için %1$s tuşlarına basın</string>
+    <string name="stream_tip_key_cursor">Yerel fare imlecini göstermek veya gizlemek için %1$s tuşlarına basın</string>
+    <string name="stream_tip_pad_mouse">Oyun kumandası: oyun kumandasını fare olarak kullanmak için Start\'ı basılı tutun</string>
+    <string name="stream_tip_touch_keyboard">Klavyeyi göstermek veya gizlemek için üç parmakla dokunun</string>
+    <string name="stream_tip_trackpad_tap">Sol tıklama için dokunun, sağ tıklama için iki parmakla dokunun</string>
+    <string name="stream_tip_trackpad_scroll">Sayfayı kaydırmak için iki parmağınızı yukarı veya aşağı kaydırın</string>
+    <string name="stream_tip_trackpad_drag">Sürüklemek için basılı tutup kaydırın</string>
+    <string name="stream_tip_direct_tap">Tıklamak için dokunun, sağ tıklama için basılı tutun</string>
+    <string name="stream_tip_osc_layout">Ekran düğmelerini taşımak veya boyutlandırmak için dişli düğmesine dokunun</string>
+    <string name="stream_tip_pip">Yayını küçük bir pencerede tutmak için ana ekrana gidin</string>
+    <string name="stream_tip_glasses_recenter">Görüntüyü tekrar önünüze getirmek için telefonda “%1$s” düğmesine dokunun</string>
+    <string name="stream_tip_glasses_trigger">Telefondaki “%1$s” düğmesi VR kumandasının tetiğidir</string>
+    <string name="stream_tip_quest_dashboard">Bilgisayarda SteamVR panosunu açmak için sol kumandadaki menü düğmesini ve tetiği bir saniye basılı tutun</string>
 </resources>

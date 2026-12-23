@@ -615,4 +615,24 @@
     <string name="vr_notice_steam_busy_updating">Steam trên máy chủ đang cập nhật trò chơi này. Trò chơi sẽ tự khởi động khi cập nhật xong.</string>
     <string name="vr_notice_steam_busy_ready">Steam trên máy chủ đang chuẩn bị trò chơi này. Trò chơi sẽ tự khởi động khi hoàn tất.</string>
     <string name="vr_notice_unknown">Máy chủ đã gửi một thông báo mà phiên bản ứng dụng này không hiểu. Hãy cập nhật ứng dụng để xem nội dung.</string>
+    <string name="stream_tip_format">Mẹo: %1$s</string>
+    <string name="stream_tip_quit_combo">Nhấn %1$s để thoát stream</string>
+    <string name="stream_tip_quit_back_gesture">Để thoát stream, vuốt vào từ cạnh màn hình rồi dùng Quay lại</string>
+    <string name="stream_tip_quit_back_key">Nhấn Quay lại để thoát stream</string>
+    <string name="stream_tip_quit_phone_button">Để kết thúc stream, chạm “%1$s” trên điện thoại</string>
+    <string name="stream_tip_quit_quest">Để kết thúc stream, nhấn nút Meta trên tay cầm phải rồi thoát từ menu hệ thống</string>
+    <string name="stream_tip_key_stats">Nhấn %1$s để hiện hoặc ẩn lớp phủ hiệu năng</string>
+    <string name="stream_tip_key_grab">Nhấn %1$s để nhả hoặc bắt chuột và bàn phím</string>
+    <string name="stream_tip_key_cursor">Nhấn %1$s để hiện hoặc ẩn con trỏ chuột cục bộ</string>
+    <string name="stream_tip_pad_mouse">Tay cầm điều khiển: giữ Start để dùng tay cầm điều khiển như chuột</string>
+    <string name="stream_tip_touch_keyboard">Chạm bằng ba ngón để hiện hoặc ẩn bàn phím</string>
+    <string name="stream_tip_trackpad_tap">Chạm để nhấp chuột trái, chạm bằng hai ngón để nhấp chuột phải</string>
+    <string name="stream_tip_trackpad_scroll">Vuốt hai ngón lên hoặc xuống để cuộn</string>
+    <string name="stream_tip_trackpad_drag">Nhấn giữ rồi vuốt để kéo</string>
+    <string name="stream_tip_direct_tap">Chạm để nhấp, nhấn giữ để nhấp chuột phải</string>
+    <string name="stream_tip_osc_layout">Chạm nút bánh răng để di chuyển hoặc đổi kích thước các nút trên màn hình</string>
+    <string name="stream_tip_pip">Về màn hình chính để giữ stream trong một cửa sổ nhỏ</string>
+    <string name="stream_tip_glasses_recenter">Chạm “%1$s” trên điện thoại để đưa khung nhìn trở lại phía trước bạn</string>
+    <string name="stream_tip_glasses_trigger">Nút “%1$s” trên điện thoại là cò của tay cầm VR</string>
+    <string name="stream_tip_quest_dashboard">Giữ nút menu và cò trên tay cầm trái trong một giây để mở bảng điều khiển SteamVR trên PC</string>
 </resources>

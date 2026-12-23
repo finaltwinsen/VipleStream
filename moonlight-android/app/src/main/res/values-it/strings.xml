@@ -631,4 +631,24 @@
     <string name="vr_notice_steam_busy_updating">Steam sull\'host sta aggiornando questo gioco. Il gioco si avvierà da solo al termine dell\'aggiornamento.</string>
     <string name="vr_notice_steam_busy_ready">Steam sull\'host sta preparando questo gioco. Il gioco si avvierà da solo al termine.</string>
     <string name="vr_notice_unknown">L\'host ha inviato un avviso che questa versione dell\'app non riconosce. Aggiorna l\'app per vederlo.</string>
+    <string name="stream_tip_format">Consiglio: %1$s</string>
+    <string name="stream_tip_quit_combo">Premi %1$s per uscire dallo streaming</string>
+    <string name="stream_tip_quit_back_gesture">Per uscire dallo streaming, scorri dal bordo dello schermo e usa Indietro</string>
+    <string name="stream_tip_quit_back_key">Premi Indietro per uscire dallo streaming</string>
+    <string name="stream_tip_quit_phone_button">Per terminare lo streaming, tocca “%1$s” sul telefono</string>
+    <string name="stream_tip_quit_quest">Per terminare lo streaming, premi il pulsante Meta sul controller destro ed esci dal menu di sistema</string>
+    <string name="stream_tip_key_stats">Premi %1$s per mostrare o nascondere la sovrapposizione delle prestazioni</string>
+    <string name="stream_tip_key_grab">Premi %1$s per rilasciare o catturare mouse e tastiera</string>
+    <string name="stream_tip_key_cursor">Premi %1$s per mostrare o nascondere il cursore del mouse locale</string>
+    <string name="stream_tip_pad_mouse">Controller: tieni premuto Start per usare il controller come mouse</string>
+    <string name="stream_tip_touch_keyboard">Tocca con tre dita per mostrare o nascondere la tastiera</string>
+    <string name="stream_tip_trackpad_tap">Tocca per il clic sinistro, tocca con due dita per il clic destro</string>
+    <string name="stream_tip_trackpad_scroll">Fai scorrere due dita in alto o in basso per scorrere</string>
+    <string name="stream_tip_trackpad_drag">Tieni premuto e poi scorri per trascinare</string>
+    <string name="stream_tip_direct_tap">Tocca per fare clic, tieni premuto per il clic destro</string>
+    <string name="stream_tip_osc_layout">Tocca il pulsante a ingranaggio per spostare o ridimensionare i pulsanti sullo schermo</string>
+    <string name="stream_tip_pip">Vai alla schermata Home per tenere lo streaming in una piccola finestra</string>
+    <string name="stream_tip_glasses_recenter">Tocca “%1$s” sul telefono per riportare la vista davanti a te</string>
+    <string name="stream_tip_glasses_trigger">Il pulsante “%1$s” sul telefono è il grilletto del controller VR</string>
+    <string name="stream_tip_quest_dashboard">Tieni premuti il pulsante menu e il grilletto del controller sinistro per un secondo per aprire la dashboard di SteamVR sul PC</string>
 </resources>

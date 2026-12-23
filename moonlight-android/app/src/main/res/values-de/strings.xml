@@ -627,4 +627,24 @@
     <string name="vr_notice_steam_busy_updating">Steam auf dem Host aktualisiert dieses Spiel. Das Spiel startet automatisch, sobald das Update abgeschlossen ist.</string>
     <string name="vr_notice_steam_busy_ready">Steam auf dem Host bereitet dieses Spiel vor. Das Spiel startet automatisch, sobald das abgeschlossen ist.</string>
     <string name="vr_notice_unknown">Der Host hat einen Hinweis gesendet, den diese App-Version nicht versteht. Aktualisiere die App, um ihn zu sehen.</string>
+    <string name="stream_tip_format">Tipp: %1$s</string>
+    <string name="stream_tip_quit_combo">Drücke %1$s, um den Stream zu verlassen</string>
+    <string name="stream_tip_quit_back_gesture">Zum Verlassen des Streams vom Bildschirmrand wischen und „Zurück“ verwenden</string>
+    <string name="stream_tip_quit_back_key">Drücke „Zurück“, um den Stream zu verlassen</string>
+    <string name="stream_tip_quit_phone_button">Zum Beenden des Streams auf dem Telefon auf „%1$s“ tippen</string>
+    <string name="stream_tip_quit_quest">Zum Beenden des Streams die Meta-Taste am rechten Controller drücken und über das Systemmenü beenden</string>
+    <string name="stream_tip_key_stats">%1$s drücken, um das Leistungs-Overlay ein- oder auszublenden</string>
+    <string name="stream_tip_key_grab">%1$s drücken, um Maus und Tastatur freizugeben oder zu erfassen</string>
+    <string name="stream_tip_key_cursor">%1$s drücken, um den lokalen Mauszeiger ein- oder auszublenden</string>
+    <string name="stream_tip_pad_mouse">Controller: Start gedrückt halten, um den Controller als Maus zu verwenden</string>
+    <string name="stream_tip_touch_keyboard">Tippe mit drei Fingern, um die Tastatur ein- oder auszublenden</string>
+    <string name="stream_tip_trackpad_tap">Tippen für Linksklick, mit zwei Fingern tippen für Rechtsklick</string>
+    <string name="stream_tip_trackpad_scroll">Wische mit zwei Fingern nach oben oder unten, um zu scrollen</string>
+    <string name="stream_tip_trackpad_drag">Zum Ziehen gedrückt halten und dann wischen</string>
+    <string name="stream_tip_direct_tap">Tippen zum Klicken, gedrückt halten für Rechtsklick</string>
+    <string name="stream_tip_osc_layout">Tippe auf das Zahnrad, um die Bildschirmtasten zu verschieben oder ihre Größe zu ändern</string>
+    <string name="stream_tip_pip">Wechsle zum Startbildschirm, um den Stream in einem kleinen Fenster zu behalten</string>
+    <string name="stream_tip_glasses_recenter">Tippe auf dem Telefon auf „%1$s“, um die Ansicht wieder vor dich zu holen</string>
+    <string name="stream_tip_glasses_trigger">Die Taste „%1$s“ auf dem Telefon ist der Trigger des VR-Controllers</string>
+    <string name="stream_tip_quest_dashboard">Halte die Menütaste und den Trigger am linken Controller eine Sekunde gedrückt, um das SteamVR-Dashboard auf dem PC zu öffnen</string>
 </resources>

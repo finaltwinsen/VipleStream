@@ -623,4 +623,24 @@
     <string name="vr_notice_steam_busy_updating">ホストの Steam がこのゲームを更新中です。更新が終わるとゲームは自動的に起動します。</string>
     <string name="vr_notice_steam_busy_ready">ホストの Steam がこのゲームを準備中です。準備が終わるとゲームは自動的に起動します。</string>
     <string name="vr_notice_unknown">このバージョンのアプリでは認識できない通知がホストから届きました。内容を確認するにはアプリを更新してください。</string>
+    <string name="stream_tip_format">ヒント: %1$s</string>
+    <string name="stream_tip_quit_combo">%1$s を押すとストリーミングを終了します</string>
+    <string name="stream_tip_quit_back_gesture">ストリーミングを終了するには、画面の端からスワイプして「戻る」を使います</string>
+    <string name="stream_tip_quit_back_key">「戻る」を押すとストリーミングを終了します</string>
+    <string name="stream_tip_quit_phone_button">ストリーミングを終了するには、スマートフォンの「%1$s」をタップします</string>
+    <string name="stream_tip_quit_quest">ストリーミングを終了するには、右コントローラーの Meta ボタンを押し、システムメニューから終了します</string>
+    <string name="stream_tip_key_stats">%1$sを押すとパフォーマンスオーバーレイを表示／非表示します</string>
+    <string name="stream_tip_key_grab">%1$sを押すとマウスとキーボードのキャプチャを解除／再取得します</string>
+    <string name="stream_tip_key_cursor">%1$sを押すとローカルのマウスカーソルを表示／非表示します</string>
+    <string name="stream_tip_pad_mouse">ゲームパッド: Startを長押しするとゲームパッドをマウスとして使用できます</string>
+    <string name="stream_tip_touch_keyboard">3本指でタップするとキーボードを表示／非表示します</string>
+    <string name="stream_tip_trackpad_tap">タップで左クリック、2本指タップで右クリック</string>
+    <string name="stream_tip_trackpad_scroll">2本指を上下にスライドするとスクロールします</string>
+    <string name="stream_tip_trackpad_drag">長押ししてからスライドするとドラッグできます</string>
+    <string name="stream_tip_direct_tap">タップでクリック、長押しで右クリック</string>
+    <string name="stream_tip_osc_layout">歯車ボタンをタップすると、画面上のボタンの移動やサイズ変更ができます</string>
+    <string name="stream_tip_pip">ホーム画面に戻ると、ストリーミングを小さなウィンドウで表示し続けます</string>
+    <string name="stream_tip_glasses_recenter">スマートフォンの「%1$s」をタップすると、視点を正面に戻します</string>
+    <string name="stream_tip_glasses_trigger">スマートフォンの「%1$s」ボタンは VR コントローラーのトリガーです</string>
+    <string name="stream_tip_quest_dashboard">左コントローラーのメニューボタンとトリガーを1秒間長押しすると、PC の SteamVR ダッシュボードを開きます</string>
 </resources>

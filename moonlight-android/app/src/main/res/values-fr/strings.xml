@@ -636,4 +636,24 @@
     <string name="vr_notice_steam_busy_updating">Steam sur l\'hôte met à jour ce jeu. Le jeu se lancera tout seul une fois la mise à jour terminée.</string>
     <string name="vr_notice_steam_busy_ready">Steam sur l\'hôte prépare ce jeu. Le jeu se lancera tout seul une fois que ce sera terminé.</string>
     <string name="vr_notice_unknown">L\'hôte a envoyé une notification que cette version de l\'application ne comprend pas. Mettez l\'application à jour pour la voir.</string>
+    <string name="stream_tip_format">Astuce : %1$s</string>
+    <string name="stream_tip_quit_combo">Appuyez sur %1$s pour quitter le streaming</string>
+    <string name="stream_tip_quit_back_gesture">Pour quitter le streaming, balayez depuis le bord de l\'écran et utilisez Retour</string>
+    <string name="stream_tip_quit_back_key">Appuyez sur Retour pour quitter le streaming</string>
+    <string name="stream_tip_quit_phone_button">Pour arrêter le streaming, touchez « %1$s » sur le téléphone</string>
+    <string name="stream_tip_quit_quest">Pour arrêter le streaming, appuyez sur le bouton Meta de la manette droite et quittez depuis le menu système</string>
+    <string name="stream_tip_key_stats">Appuyez sur %1$s pour afficher ou masquer l\'overlay des performances</string>
+    <string name="stream_tip_key_grab">Appuyez sur %1$s pour libérer ou capturer la souris et le clavier</string>
+    <string name="stream_tip_key_cursor">Appuyez sur %1$s pour afficher ou masquer le curseur de souris local</string>
+    <string name="stream_tip_pad_mouse">Manette : maintenez Start pour utiliser la manette comme une souris</string>
+    <string name="stream_tip_touch_keyboard">Touchez avec trois doigts pour afficher ou masquer le clavier</string>
+    <string name="stream_tip_trackpad_tap">Touchez pour un clic gauche, touchez à deux doigts pour un clic droit</string>
+    <string name="stream_tip_trackpad_scroll">Faites glisser deux doigts vers le haut ou le bas pour faire défiler</string>
+    <string name="stream_tip_trackpad_drag">Maintenez appuyé puis faites glisser pour déplacer un élément</string>
+    <string name="stream_tip_direct_tap">Touchez pour cliquer, maintenez appuyé pour un clic droit</string>
+    <string name="stream_tip_osc_layout">Touchez le bouton engrenage pour déplacer ou redimensionner les boutons à l\'écran</string>
+    <string name="stream_tip_pip">Allez à l\'écran d\'accueil pour garder le streaming dans une petite fenêtre</string>
+    <string name="stream_tip_glasses_recenter">Touchez « %1$s » sur le téléphone pour ramener la vue devant vous</string>
+    <string name="stream_tip_glasses_trigger">Le bouton « %1$s » du téléphone est la gâchette de la manette VR</string>
+    <string name="stream_tip_quest_dashboard">Maintenez le bouton menu et la gâchette de la manette gauche pendant une seconde pour ouvrir le tableau de bord SteamVR sur le PC</string>
 </resources>

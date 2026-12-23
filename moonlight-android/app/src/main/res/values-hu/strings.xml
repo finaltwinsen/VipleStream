@@ -613,4 +613,24 @@
     <string name="vr_notice_steam_busy_updating">A gazdagépen futó Steam frissíti ezt a játékot. A játék magától elindul, amint a frissítés befejeződik.</string>
     <string name="vr_notice_steam_busy_ready">A gazdagépen futó Steam előkészíti ezt a játékot. A játék magától elindul, amint ez befejeződik.</string>
     <string name="vr_notice_unknown">A gazdagép olyan értesítést küldött, amelyet az alkalmazásnak ez a verziója nem ismer fel. Frissítsd az alkalmazást a megtekintéséhez.</string>
+    <string name="stream_tip_format">Tipp: %1$s</string>
+    <string name="stream_tip_quit_combo">Nyomd meg a következőt a streamből való kilépéshez: %1$s</string>
+    <string name="stream_tip_quit_back_gesture">A streamből való kilépéshez húzd be az ujjad a képernyő széléről, és használd a Vissza gombot</string>
+    <string name="stream_tip_quit_back_key">Nyomd meg a Vissza gombot a streamből való kilépéshez</string>
+    <string name="stream_tip_quit_phone_button">A stream befejezéséhez koppints a telefonon erre: „%1$s”</string>
+    <string name="stream_tip_quit_quest">A stream befejezéséhez nyomd meg a Meta gombot a jobb kontrolleren, és lépj ki a rendszermenüből</string>
+    <string name="stream_tip_key_stats">Nyomd meg a(z) %1$s billentyűkombinációt a teljesítményátfedés megjelenítéséhez vagy elrejtéséhez</string>
+    <string name="stream_tip_key_grab">Nyomd meg a(z) %1$s billentyűkombinációt az egér és a billentyűzet elengedéséhez vagy rögzítéséhez</string>
+    <string name="stream_tip_key_cursor">Nyomd meg a(z) %1$s billentyűkombinációt a helyi egérkurzor megjelenítéséhez vagy elrejtéséhez</string>
+    <string name="stream_tip_pad_mouse">Gamepad: a gamepad egérként való használatához tartsd lenyomva a Start gombot</string>
+    <string name="stream_tip_touch_keyboard">Koppints három ujjal a billentyűzet megjelenítéséhez vagy elrejtéséhez</string>
+    <string name="stream_tip_trackpad_tap">Koppintás: bal kattintás, kétujjas koppintás: jobb kattintás</string>
+    <string name="stream_tip_trackpad_scroll">Csúsztasd két ujjad fel vagy le a görgetéshez</string>
+    <string name="stream_tip_trackpad_drag">Húzáshoz tartsd nyomva, majd csúsztasd</string>
+    <string name="stream_tip_direct_tap">Koppintás: kattintás, nyomva tartás: jobb kattintás</string>
+    <string name="stream_tip_osc_layout">Koppints a fogaskerék gombra a képernyőgombok mozgatásához vagy átméretezéséhez</string>
+    <string name="stream_tip_pip">Lépj a kezdőképernyőre, hogy a stream egy kis ablakban maradjon</string>
+    <string name="stream_tip_glasses_recenter">Koppints a telefonon erre: „%1$s”, hogy a kép újra eléd kerüljön</string>
+    <string name="stream_tip_glasses_trigger">A telefonon a(z) „%1$s” gomb a VR-kontroller ravasza</string>
+    <string name="stream_tip_quest_dashboard">Tartsd nyomva egy másodpercig a menügombot és a ravaszt a bal kontrolleren a SteamVR irányítópult megnyitásához a számítógépen</string>
 </resources>

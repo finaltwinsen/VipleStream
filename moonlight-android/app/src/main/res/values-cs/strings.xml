@@ -615,4 +615,24 @@
     <string name="vr_notice_steam_busy_updating">Steam na hostiteli tuto hru aktualizuje. Po dokončení aktualizace se hra sama spustí.</string>
     <string name="vr_notice_steam_busy_ready">Steam na hostiteli tuto hru připravuje. Po dokončení se hra sama spustí.</string>
     <string name="vr_notice_unknown">Hostitel poslal oznámení, kterému tato verze aplikace nerozumí. Chcete-li ho zobrazit, aktualizujte aplikaci.</string>
+    <string name="stream_tip_format">Tip: %1$s</string>
+    <string name="stream_tip_quit_combo">Stisknutím %1$s opustíte stream</string>
+    <string name="stream_tip_quit_back_gesture">Stream opustíte přejetím od okraje obrazovky a tlačítkem Zpět</string>
+    <string name="stream_tip_quit_back_key">Stisknutím tlačítka Zpět opustíte stream</string>
+    <string name="stream_tip_quit_phone_button">Stream ukončíte klepnutím na „%1$s“ v telefonu</string>
+    <string name="stream_tip_quit_quest">Stream ukončíte stisknutím tlačítka Meta na pravém ovladači a ukončením ze systémové nabídky</string>
+    <string name="stream_tip_key_stats">Stisknutím %1$s zobrazíte nebo skryjete překryv s výkonem</string>
+    <string name="stream_tip_key_grab">Stisknutím %1$s uvolníte nebo zachytíte myš a klávesnici</string>
+    <string name="stream_tip_key_cursor">Stisknutím %1$s zobrazíte nebo skryjete místní kurzor myši</string>
+    <string name="stream_tip_pad_mouse">Gamepad: podržením Start použijete gamepad jako myš</string>
+    <string name="stream_tip_touch_keyboard">Klepnutím třemi prsty zobrazíte nebo skryjete klávesnici</string>
+    <string name="stream_tip_trackpad_tap">Klepnutí je levé kliknutí, klepnutí dvěma prsty pravé kliknutí</string>
+    <string name="stream_tip_trackpad_scroll">Posunutím dvou prstů nahoru nebo dolů posouváte obsah</string>
+    <string name="stream_tip_trackpad_drag">Podržením a následným posunutím táhnete</string>
+    <string name="stream_tip_direct_tap">Klepnutí je kliknutí, podržení je pravé kliknutí</string>
+    <string name="stream_tip_osc_layout">Klepnutím na ozubené kolo přesunete tlačítka na obrazovce nebo změníte jejich velikost</string>
+    <string name="stream_tip_pip">Přejděte na domovskou obrazovku a stream zůstane v malém okně</string>
+    <string name="stream_tip_glasses_recenter">Klepnutím na „%1$s“ v telefonu vrátíte obraz před sebe</string>
+    <string name="stream_tip_glasses_trigger">Tlačítko „%1$s“ v telefonu je spoušť ovladače VR</string>
+    <string name="stream_tip_quest_dashboard">Podržením tlačítka menu a spouště na levém ovladači po jednu sekundu otevřete řídicí panel SteamVR v počítači</string>
 </resources>

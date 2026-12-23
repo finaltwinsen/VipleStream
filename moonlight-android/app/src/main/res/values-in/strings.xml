@@ -615,4 +615,24 @@
     <string name="vr_notice_steam_busy_updating">Steam di host sedang memperbarui game ini. Game akan dimulai otomatis setelah pembaruan selesai.</string>
     <string name="vr_notice_steam_busy_ready">Steam di host sedang menyiapkan game ini. Game akan dimulai otomatis setelah selesai.</string>
     <string name="vr_notice_unknown">Host mengirim pemberitahuan yang tidak dikenali versi aplikasi ini. Perbarui aplikasi untuk melihatnya.</string>
+    <string name="stream_tip_format">Tips: %1$s</string>
+    <string name="stream_tip_quit_combo">Tekan %1$s untuk keluar dari streaming</string>
+    <string name="stream_tip_quit_back_gesture">Untuk keluar dari streaming, geser dari tepi layar lalu gunakan Kembali</string>
+    <string name="stream_tip_quit_back_key">Tekan Kembali untuk keluar dari streaming</string>
+    <string name="stream_tip_quit_phone_button">Untuk mengakhiri streaming, ketuk “%1$s” di ponsel</string>
+    <string name="stream_tip_quit_quest">Untuk mengakhiri streaming, tekan tombol Meta di kontroler kanan lalu keluar dari menu sistem</string>
+    <string name="stream_tip_key_stats">Tekan %1$s untuk menampilkan atau menyembunyikan info performa</string>
+    <string name="stream_tip_key_grab">Tekan %1$s untuk melepas atau menangkap mouse dan keyboard</string>
+    <string name="stream_tip_key_cursor">Tekan %1$s untuk menampilkan atau menyembunyikan kursor mouse lokal</string>
+    <string name="stream_tip_pad_mouse">Gamepad: tahan Start untuk memakai gamepad sebagai mouse</string>
+    <string name="stream_tip_touch_keyboard">Ketuk dengan tiga jari untuk menampilkan atau menyembunyikan keyboard</string>
+    <string name="stream_tip_trackpad_tap">Ketuk untuk klik kiri, ketuk dengan dua jari untuk klik kanan</string>
+    <string name="stream_tip_trackpad_scroll">Geser dua jari ke atas atau ke bawah untuk menggulir</string>
+    <string name="stream_tip_trackpad_drag">Tekan dan tahan, lalu geser, untuk menyeret</string>
+    <string name="stream_tip_direct_tap">Ketuk untuk klik, tekan dan tahan untuk klik kanan</string>
+    <string name="stream_tip_osc_layout">Ketuk tombol roda gigi untuk memindahkan atau mengubah ukuran tombol di layar</string>
+    <string name="stream_tip_pip">Buka layar utama agar streaming tetap tampil di jendela kecil</string>
+    <string name="stream_tip_glasses_recenter">Ketuk “%1$s” di ponsel untuk mengembalikan tampilan ke depan Anda</string>
+    <string name="stream_tip_glasses_trigger">Tombol “%1$s” di ponsel adalah pemicu kontroler VR</string>
+    <string name="stream_tip_quest_dashboard">Tahan tombol menu dan pemicu di kontroler kiri selama satu detik untuk membuka dasbor SteamVR di PC</string>
 </resources>

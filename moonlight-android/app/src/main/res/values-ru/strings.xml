@@ -628,4 +628,24 @@
     <string name="vr_notice_steam_busy_updating">Steam на хосте обновляет эту игру. Игра запустится сама, когда обновление завершится.</string>
     <string name="vr_notice_steam_busy_ready">Steam на хосте готовит эту игру к запуску. Игра запустится сама, когда всё будет готово.</string>
     <string name="vr_notice_unknown">Хост отправил уведомление, которое эта версия приложения не распознаёт. Обновите приложение, чтобы его увидеть.</string>
+    <string name="stream_tip_format">Совет: %1$s</string>
+    <string name="stream_tip_quit_combo">Нажмите %1$s, чтобы выйти из стрима</string>
+    <string name="stream_tip_quit_back_gesture">Чтобы выйти из стрима, проведите от края экрана и используйте «Назад»</string>
+    <string name="stream_tip_quit_back_key">Нажмите «Назад», чтобы выйти из стрима</string>
+    <string name="stream_tip_quit_phone_button">Чтобы завершить стрим, нажмите «%1$s» на телефоне</string>
+    <string name="stream_tip_quit_quest">Чтобы завершить стрим, нажмите кнопку Meta на правом контроллере и выйдите через системное меню</string>
+    <string name="stream_tip_key_stats">Нажмите %1$s, чтобы показать или скрыть оверлей производительности</string>
+    <string name="stream_tip_key_grab">Нажмите %1$s, чтобы освободить или захватить мышь и клавиатуру</string>
+    <string name="stream_tip_key_cursor">Нажмите %1$s, чтобы показать или скрыть локальный курсор мыши</string>
+    <string name="stream_tip_pad_mouse">Геймпад: удерживайте Start, чтобы использовать геймпад как мышь</string>
+    <string name="stream_tip_touch_keyboard">Коснитесь тремя пальцами, чтобы показать или скрыть клавиатуру</string>
+    <string name="stream_tip_trackpad_tap">Касание — левый щелчок, касание двумя пальцами — правый щелчок</string>
+    <string name="stream_tip_trackpad_scroll">Проведите двумя пальцами вверх или вниз для прокрутки</string>
+    <string name="stream_tip_trackpad_drag">Нажмите и удерживайте, затем ведите пальцем, чтобы перетащить</string>
+    <string name="stream_tip_direct_tap">Касание — щелчок, долгое нажатие — правый щелчок</string>
+    <string name="stream_tip_osc_layout">Нажмите на шестерёнку, чтобы переместить экранные кнопки или изменить их размер</string>
+    <string name="stream_tip_pip">Перейдите на главный экран, чтобы стрим остался в маленьком окне</string>
+    <string name="stream_tip_glasses_recenter">Нажмите «%1$s» на телефоне, чтобы вернуть изображение перед собой</string>
+    <string name="stream_tip_glasses_trigger">Кнопка «%1$s» на телефоне — это курок VR-контроллера</string>
+    <string name="stream_tip_quest_dashboard">Удерживайте кнопку меню и курок левого контроллера одну секунду, чтобы открыть панель SteamVR на ПК</string>
 </resources>

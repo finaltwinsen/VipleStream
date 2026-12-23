@@ -612,4 +612,24 @@
     <string name="vr_notice_steam_busy_updating">Steam на хоста актуализира тази игра. Играта ще се стартира сама, когато актуализацията приключи.</string>
     <string name="vr_notice_steam_busy_ready">Steam на хоста подготвя тази игра. Играта ще се стартира сама, когато това приключи.</string>
     <string name="vr_notice_unknown">Хостът изпрати известие, което тази версия на приложението не разпознава. Актуализирайте приложението, за да го видите.</string>
+    <string name="stream_tip_format">Съвет: %1$s</string>
+    <string name="stream_tip_quit_combo">Натиснете %1$s, за да напуснете стрийма</string>
+    <string name="stream_tip_quit_back_gesture">За да напуснете стрийма, плъзнете от ръба на екрана и използвайте „Назад“</string>
+    <string name="stream_tip_quit_back_key">Натиснете „Назад“, за да напуснете стрийма</string>
+    <string name="stream_tip_quit_phone_button">За да спрете стрийма, докоснете „%1$s“ на телефона</string>
+    <string name="stream_tip_quit_quest">За да спрете стрийма, натиснете бутона Meta на десния контролер и излезте от системното меню</string>
+    <string name="stream_tip_key_stats">Натиснете %1$s, за да покажете или скриете слоя за производителност</string>
+    <string name="stream_tip_key_grab">Натиснете %1$s, за да освободите или прихванете мишката и клавиатурата</string>
+    <string name="stream_tip_key_cursor">Натиснете %1$s, за да покажете или скриете местния курсор на мишката</string>
+    <string name="stream_tip_pad_mouse">Контролер: задръжте Start, за да използвате контролера като мишка</string>
+    <string name="stream_tip_touch_keyboard">Докоснете с три пръста, за да покажете или скриете клавиатурата</string>
+    <string name="stream_tip_trackpad_tap">Докоснете за ляв клик, докоснете с два пръста за десен клик</string>
+    <string name="stream_tip_trackpad_scroll">Плъзнете с два пръста нагоре или надолу, за да превъртате</string>
+    <string name="stream_tip_trackpad_drag">Натиснете и задръжте, след което плъзнете, за да влачите</string>
+    <string name="stream_tip_direct_tap">Докоснете за клик, натиснете и задръжте за десен клик</string>
+    <string name="stream_tip_osc_layout">Докоснете бутона със зъбно колело, за да преместите или преоразмерите екранните бутони</string>
+    <string name="stream_tip_pip">Отидете на началния екран, за да остане стриймът в малък прозорец</string>
+    <string name="stream_tip_glasses_recenter">Докоснете „%1$s“ на телефона, за да върнете изгледа пред вас</string>
+    <string name="stream_tip_glasses_trigger">Бутонът „%1$s“ на телефона е спусъкът на VR контролера</string>
+    <string name="stream_tip_quest_dashboard">Задръжте бутона за меню и спусъка на левия контролер за една секунда, за да отворите таблото на SteamVR на компютъра</string>
 </resources>

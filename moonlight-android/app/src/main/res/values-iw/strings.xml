@@ -613,4 +613,24 @@
     <string name="vr_notice_steam_busy_updating">Steam במארח מעדכן את המשחק הזה. המשחק יופעל מעצמו כשהעדכון יסתיים.</string>
     <string name="vr_notice_steam_busy_ready">Steam במארח מכין את המשחק הזה. המשחק יופעל מעצמו כשהתהליך יסתיים.</string>
     <string name="vr_notice_unknown">המארח שלח הודעה שגרסה זו של האפליקציה לא מכירה. עדכן את האפליקציה כדי לראות אותה.</string>
+    <string name="stream_tip_format">טיפ: %1$s</string>
+    <string name="stream_tip_quit_combo">לחץ על %1$s כדי לצאת מהשידור</string>
+    <string name="stream_tip_quit_back_gesture">כדי לצאת מהשידור, החלק מקצה המסך והשתמש ב\"חזרה\"</string>
+    <string name="stream_tip_quit_back_key">לחץ על \"חזרה\" כדי לצאת מהשידור</string>
+    <string name="stream_tip_quit_phone_button">כדי להפסיק את השידור, הקש על \"%1$s\" בטלפון</string>
+    <string name="stream_tip_quit_quest">כדי להפסיק את השידור, לחץ על לחצן Meta בבקר הימני וצא מתפריט המערכת</string>
+    <string name="stream_tip_key_stats">לחצו %1$s כדי להציג או להסתיר את שכבת הביצועים</string>
+    <string name="stream_tip_key_grab">לחצו %1$s כדי לשחרר או ללכוד את העכבר והמקלדת</string>
+    <string name="stream_tip_key_cursor">לחצו %1$s כדי להציג או להסתיר את סמן העכבר המקומי</string>
+    <string name="stream_tip_pad_mouse">בקר משחק: החזיקו Start כדי להשתמש בבקר המשחק כעכבר</string>
+    <string name="stream_tip_touch_keyboard">הקש בשלוש אצבעות כדי להציג או להסתיר את המקלדת</string>
+    <string name="stream_tip_trackpad_tap">הקש ללחיצה שמאלית, הקש בשתי אצבעות ללחיצה ימנית</string>
+    <string name="stream_tip_trackpad_scroll">החלק בשתי אצבעות למעלה או למטה כדי לגלול</string>
+    <string name="stream_tip_trackpad_drag">לחץ והחזק ואז החלק כדי לגרור</string>
+    <string name="stream_tip_direct_tap">הקש כדי ללחוץ, לחץ והחזק ללחיצה ימנית</string>
+    <string name="stream_tip_osc_layout">הקש על לחצן גלגל השיניים כדי להזיז את הלחצנים שעל המסך או לשנות את גודלם</string>
+    <string name="stream_tip_pip">עבור למסך הבית כדי להשאיר את השידור בחלון קטן</string>
+    <string name="stream_tip_glasses_recenter">הקש על \"%1$s\" בטלפון כדי להחזיר את התצוגה אל מולך</string>
+    <string name="stream_tip_glasses_trigger">הלחצן \"%1$s\" בטלפון הוא ההדק של בקר ה-VR</string>
+    <string name="stream_tip_quest_dashboard">החזק את לחצן התפריט ואת ההדק בבקר השמאלי שנייה אחת כדי לפתוח את לוח הבקרה של SteamVR במחשב</string>
 </resources>

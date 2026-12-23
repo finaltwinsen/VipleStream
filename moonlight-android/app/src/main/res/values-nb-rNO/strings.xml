@@ -612,4 +612,24 @@
     <string name="vr_notice_steam_busy_updating">Steam på verten oppdaterer dette spillet. Spillet starter av seg selv når oppdateringen er ferdig.</string>
     <string name="vr_notice_steam_busy_ready">Steam på verten gjør dette spillet klart. Spillet starter av seg selv når det er ferdig.</string>
     <string name="vr_notice_unknown">Verten sendte et varsel som denne versjonen av appen ikke forstår. Oppdater appen for å se det.</string>
+    <string name="stream_tip_format">Tips: %1$s</string>
+    <string name="stream_tip_quit_combo">Trykk %1$s for å forlate strømmen</string>
+    <string name="stream_tip_quit_back_gesture">For å forlate strømmen, sveip inn fra kanten av skjermen og bruk Tilbake</string>
+    <string name="stream_tip_quit_back_key">Trykk Tilbake for å forlate strømmen</string>
+    <string name="stream_tip_quit_phone_button">For å avslutte strømmen, trykk «%1$s» på telefonen</string>
+    <string name="stream_tip_quit_quest">For å avslutte strømmen, trykk Meta-knappen på høyre kontroller og avslutt fra systemmenyen</string>
+    <string name="stream_tip_key_stats">Trykk %1$s for å vise eller skjule ytelsesoverlegget</string>
+    <string name="stream_tip_key_grab">Trykk %1$s for å slippe eller fange mus og tastatur</string>
+    <string name="stream_tip_key_cursor">Trykk %1$s for å vise eller skjule den lokale musepekeren</string>
+    <string name="stream_tip_pad_mouse">Spillkontroller: hold Start inne for å bruke spillkontrolleren som mus</string>
+    <string name="stream_tip_touch_keyboard">Trykk med tre fingre for å vise eller skjule tastaturet</string>
+    <string name="stream_tip_trackpad_tap">Trykk for venstreklikk, trykk med to fingre for høyreklikk</string>
+    <string name="stream_tip_trackpad_scroll">Sveip med to fingre opp eller ned for å rulle</string>
+    <string name="stream_tip_trackpad_drag">Trykk og hold, og sveip deretter for å dra</string>
+    <string name="stream_tip_direct_tap">Trykk for å klikke, trykk og hold for høyreklikk</string>
+    <string name="stream_tip_osc_layout">Trykk på tannhjulet for å flytte eller endre størrelse på skjermknappene</string>
+    <string name="stream_tip_pip">Gå til startskjermen for å beholde strømmen i et lite vindu</string>
+    <string name="stream_tip_glasses_recenter">Trykk «%1$s» på telefonen for å hente visningen tilbake foran deg</string>
+    <string name="stream_tip_glasses_trigger">Knappen «%1$s» på telefonen er avtrekkeren på VR-kontrolleren</string>
+    <string name="stream_tip_quest_dashboard">Hold menyknappen og avtrekkeren på venstre kontroller inne i ett sekund for å åpne SteamVR-dashbordet på PC-en</string>
 </resources>
