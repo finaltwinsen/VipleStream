@@ -696,7 +696,8 @@ Windows 發行檔目前**預設不簽**。`SIGN_MODE` 留空或根本沒有這�
 
 1. **內層 PE。** Server：`[3b/4]` 把要發行的 exe `strip --strip-debug` 之後、打 zip 之前，對 `temp\sunshine` 呼叫 `build-tools\sign_artifacts.cmd`。`-debug.zip` 裝的是剝之前的複本，不簽、也不發行。Client：`build_moonlight_package.cmd` 在 windeployqt 與第三方 DLL 都進 `temp\moonlight` 之後、`[pkg 5/5]` 打 zip 之前呼叫同一支腳本。
 2. **zip。** 打進 zip 的是已經簽過的內層檔。zip 本身沒有 Authenticode。
-3. **NSIS。** 用同一批已簽的暫存檔做出安裝程式。
+3. **NSIS。** 用同一批已簽的暫存檔做出安裝程式。兩支安裝程式共用 `Sunshine/src_assets/windows/installer/own-files.nsh`：建置時由暫存目錄
+   產生檔案清單，解除安裝只刪清單上的檔案（安裝目錄的 `viple_files.txt`，自動更新也會補）。
 4. **外層 setup。** `makensis` 成功後，再對 setup exe 呼叫一次簽章腳本。Server 檔名是 `VipleStream-Server-<版號>-windows-x64-setup.exe`，client 是 `VipleStream-Client-<版號>-windows-x64-setup.exe`。
 
 zip 裡的 exe 也要簽。使用者從 zip 解出來執行時，檔案仍帶著 Mark of the Web，SmartScreen 檢查的是那個 exe，不是 zip。安裝程式執行後，Defender 與 Smart App Control 還會看解出來的 exe，所以內層與外層都要簽。

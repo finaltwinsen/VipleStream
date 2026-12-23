@@ -679,6 +679,65 @@ void testRollback()
     CHECK(cleanupLeftovers(dir, nullptr) == 0);
 }
 
+// §REVIEW-1223 R9-L1：換檔中途被中斷的備份，要留到下一次更新裝成功
+void testInterruptedBackup()
+{
+    beginCase("apply: files of an interrupted update are kept until the next one succeeds");
+    const std::wstring dir = freshDir(L"interrupted");
+    makeOldInstall(dir);
+    const std::wstring dead = joinPath(dir, std::wstring(kBackupPrefix) + L"4242");
+    const std::wstring finished = joinPath(dir, std::wstring(kBackupPrefix) + L"4243");
+    CHECK(CreateDirectoryW(dead.c_str(), nullptr) && CreateDirectoryW(finished.c_str(), nullptr));
+    writeFile(joinPath(dead, kIncompleteName), Bytes());
+    writeFile(joinPath(dead, L"a.dll"), bytesOf("the only good copy"));
+    writeFile(joinPath(finished, L"a.dll"), bytesOf("leftover of a finished update"));
+    CHECK(cleanupLeftovers(dir, nullptr, true) == 0);
+    CHECK(textOf(joinPath(dead, L"a.dll")) == "the only good copy");
+    CHECK(!isDirectory(finished));
+
+    const std::wstring zip = joinPath(g_Work, L"interrupted.zip");
+    writeFile(zip, makeZip(newPackage()));
+    std::string detail;
+    CHECK(applyUpdate(dir, zip, shaOf(zip), 555, nullptr, &detail) == ApplyResult::Ok);
+    CHECK(!fileExists(joinPath(workPaths(dir, 555).backup, kIncompleteName)));  // 做完的那一次沒有標記
+    CHECK(cleanupLeftovers(dir, nullptr) == 0);
+    CHECK(!hasLeftovers(dir));
+}
+
+// §REVIEW-1223 R9-M2：更新後的檔案清單
+void testFileList()
+{
+    beginCase("apply: files added by an update are recorded for the uninstaller");
+    const auto utf16 = [](const std::wstring& s) {
+        const uint8_t* p = reinterpret_cast<const uint8_t*>(s.data());
+        return Bytes(p, p + s.size() * sizeof(wchar_t));
+    };
+    const std::wstring dir = freshDir(L"filelist");
+    const std::wstring list = joinPath(dir, kFileListName);
+    makeOldInstall(dir);
+    const std::wstring zip = joinPath(g_Work, L"filelist.zip");
+    writeFile(zip, makeZip(newPackage()));
+    std::string detail;
+    // 不是安裝程式裝的：不產生清單
+    CHECK(applyUpdate(dir, zip, shaOf(zip), 601, nullptr, &detail) == ApplyResult::Ok);
+    CHECK(!fileExists(list));
+    // 安裝程式裝的：原有的行（含新版沒有的檔、最後一行沒有換行）留著，新檔補上，已經有的不重複（不分大小寫）
+    writeFile(joinPath(dir, kUninstallerName), bytesOf("x"));
+    writeFile(list, utf16(L"only_in_old.dll\r\nA.DLL"));
+    CHECK(applyUpdate(dir, zip, shaOf(zip), 602, nullptr, &detail) == ApplyResult::Ok);
+    Bytes raw;
+    CHECK(readFile(list, &raw) && raw.size() % sizeof(wchar_t) == 0);
+    const std::wstring text(reinterpret_cast<const wchar_t*>(raw.data()), raw.size() / sizeof(wchar_t));
+    CHECK(text.compare(0, 24, L"only_in_old.dll\r\nA.DLL\r\n") == 0);
+    CHECK(text.find(L"\r\nplugins\\added.dll\r\n") != std::wstring::npos);
+    CHECK(text.find(L"\r\na.dll\r\n") == std::wstring::npos);
+    // 同一包再裝一次：清單不變
+    CHECK(applyUpdate(dir, zip, shaOf(zip), 603, nullptr, &detail) == ApplyResult::Ok);
+    Bytes again;
+    CHECK(readFile(list, &again) && again == raw);
+    CHECK(cleanupLeftovers(dir, nullptr) == 0);
+}
+
 void testRunningImage()
 {
     beginCase("apply: a running exe is moved aside and replaced");
@@ -999,6 +1058,8 @@ int runTests(const std::vector<std::wstring>& argv)
     testApplyBasic();
     testApplyRejects();
     testRollback();
+    testInterruptedBackup();
+    testFileList();
     testRunningImage();
     testWait();
     testWholeFlow(true);

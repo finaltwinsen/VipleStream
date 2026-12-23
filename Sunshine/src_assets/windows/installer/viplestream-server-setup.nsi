@@ -10,7 +10,7 @@
 ;   2. 服務的 ImagePath 一律加引號（"C:\Program Files\...\viplestream-svc.exe"）。沒加引號時
 ;      Windows 會依序嘗試 C:\Program.exe 等路徑。舊版手動註冊的服務沒加引號的，這裡一併改正。
 ;   3. 所有外部指令用 $SYSDIR 下的完整路徑，不靠 PATH；PowerShell 指令全部是固定字串，只插入固定的
-;      $INSTDIR（Program Files 底下、不含單引號）。不從使用者可寫的位置執行任何腳本。
+;      名稱。安裝路徑經環境變數 VIPLE_INSTDIR 傳（own-files.nsh）。不從使用者可寫的位置執行任何腳本。
 ;   4. 先停服務、確認停下，才覆蓋檔案；停不下來就中止，不動任何檔案。
 ;   5. 不覆蓋 config\（設定、配對憑證、帳密）。解除安裝預設也保留它。
 ;   6. 不動其他廠商的服務：偵測到 Sunshine／Apollo 服務只詢問，使用者同意才停用（不刪除）。
@@ -40,6 +40,8 @@ SetCompressor /SOLID lzma
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "FileFunc.nsh"
+
+!include "own-files.nsh"
 
 !define PRODUCT "VipleStream Server"
 !define SVC "VipleStreamServer"
@@ -247,6 +249,9 @@ Function .onInit
     MessageBox MB_ICONEXCLAMATION "$(TXT_ALREADY)" /SD IDOK
     Abort
   ${EndIf}
+  ; §REVIEW-1223 R9-M2：安裝位置固定（見檔頭原則 1），命令列的 /D= 也不收
+  StrCpy $INSTDIR "$PROGRAMFILES64\VipleStream-Server"
+  !insertmacro VIPLE_SET_INSTDIR_ENV
   ; 介面語言跟著 Windows 顯示語言：繁中系統用繁中，其他用英文
   System::Call 'kernel32::GetUserDefaultUILanguage() i .r0'
   ${If} $0 = 1028
@@ -278,7 +283,7 @@ FunctionEnd
 ; 停止本服務並確認停下；停不下就中止安裝（還沒動任何檔案）。
 Function StopOwnService
   DetailPrint "Stopping ${SVC} if it is running..."
-  !insertmacro PS "$$s = Get-Service -Name '${SVC}' -ErrorAction SilentlyContinue; if ($$s -and $$s.Status -ne 'Stopped') { Stop-Service -Name '${SVC}' -Force -ErrorAction SilentlyContinue; $$t = 0; while ((Get-Service -Name '${SVC}').Status -ne 'Stopped' -and $$t -lt 30) { Start-Sleep -Seconds 1; $$t++ } }; if ($$s -and (Get-Service -Name '${SVC}').Status -ne 'Stopped') { Get-Process -Name 'viplestream-svc','viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3 }"
+  !insertmacro PS "$$s = Get-Service -Name '${SVC}' -ErrorAction SilentlyContinue; if ($$s -and $$s.Status -ne 'Stopped') { Stop-Service -Name '${SVC}' -Force -ErrorAction SilentlyContinue; $$t = 0; while ((Get-Service -Name '${SVC}').Status -ne 'Stopped' -and $$t -lt 30) { Start-Sleep -Seconds 1; $$t++ } }; if ($$s -and (Get-Service -Name '${SVC}').Status -ne 'Stopped') { Get-Process -Name 'viplestream-svc','viplestream-server' -ErrorAction SilentlyContinue | Where-Object { ${PS_IN_INSTDIR} } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 3 }"
   !insertmacro PS_STACK "$$s = Get-Service -Name '${SVC}' -ErrorAction SilentlyContinue; if ($$s -and $$s.Status -ne 'Stopped') { 'running' } else { 'ok' }"
   ${If} $0 != "ok$\r$\n"
   ${AndIf} $0 != "ok"
@@ -286,7 +291,7 @@ Function StopOwnService
     Abort
   ${EndIf}
   ; 安裝目錄裡以主控台模式跑的 server（不是服務）也要收掉，否則 exe 被鎖住
-  !insertmacro PS "Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force -ErrorAction SilentlyContinue"
+  !insertmacro PS "Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { ${PS_IN_INSTDIR} } | Stop-Process -Force -ErrorAction SilentlyContinue"
 FunctionEnd
 
 ; 檢查有沒有行程載入了 $INSTDIR\vr\ 底下的模組（例如卡住的 VR 遊戲）。有就中止、不動任何檔案。
@@ -294,7 +299,7 @@ FunctionEnd
 ; （2.1.1 驗收實測：沒啟回來的話 host 的服務會一直停著，靜默安裝時使用者也看不到原因）。
 Function CheckVrInUse
   ${If} ${FileExists} "$INSTDIR\vr\*.*"
-    !insertmacro PS_STACK "$$vrPrefix = ('$INSTDIR\vr\').ToLowerInvariant(); $$hit = $$false; foreach ($$p in (Get-Process -ErrorAction SilentlyContinue)) { try { foreach ($$m in $$p.Modules) { if ($$m.FileName -and $$m.FileName.ToLowerInvariant().StartsWith($$vrPrefix)) { $$hit = $$true; break } } } catch {}; if ($$hit) { break } }; if ($$hit) { 'in_use' } else { 'ok' }"
+    !insertmacro PS_STACK "$$vrPrefix = ($$env:VIPLE_INSTDIR + '\vr\').ToLowerInvariant(); $$hit = $$false; foreach ($$p in (Get-Process -ErrorAction SilentlyContinue)) { try { foreach ($$m in $$p.Modules) { if ($$m.FileName -and $$m.FileName.ToLowerInvariant().StartsWith($$vrPrefix)) { $$hit = $$true; break } } } catch {}; if ($$hit) { break } }; if ($$hit) { 'in_use' } else { 'ok' }"
     ${If} $0 == "in_use$\r$\n"
     ${OrIf} $0 == "in_use"
       DetailPrint "Files in $INSTDIR\vr\ are in use; restarting ${SVC} and stopping Setup"
@@ -307,13 +312,13 @@ FunctionEnd
 
 ; 從別的資料夾執行的 server（例如直接在「下載」裡開的）會搶連接埠。先問，同意才結束。
 Function HandleForeignServer
-  !insertmacro PS_STACK "(Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path -notlike '$INSTDIR\*' } | Select-Object -ExpandProperty Path -Unique) -join ', '"
+  !insertmacro PS_STACK "(Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and -not (${PS_IN_INSTDIR}) } | Select-Object -ExpandProperty Path -Unique) -join ', '"
   ${If} $0 == ""
   ${OrIf} $0 == "$\r$\n"
     Return
   ${EndIf}
   MessageBox MB_YESNO|MB_ICONQUESTION "$(TXT_FOREIGN)" /SD IDYES IDNO done
-  !insertmacro PS "Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path -notlike '$INSTDIR\*' } | Stop-Process -Force -ErrorAction SilentlyContinue"
+  !insertmacro PS "Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and -not (${PS_IN_INSTDIR}) } | Stop-Process -Force -ErrorAction SilentlyContinue"
   done:
 FunctionEnd
 
@@ -351,6 +356,9 @@ Section "!$(DESC_CORE)" SecCore
   SetOutPath "$INSTDIR"
   SetOverwrite on
   File /r "${STAGE}\*.*"
+  !insertmacro VIPLE_LIST_INSTALL
+  ; 整套都重放了：之前中斷的自動更新不必再還原（否則服務啟動時會把舊檔搬回來）
+  Delete "$INSTDIR\config\self_update.swap"
 
   ; 服務程式要在下一層（viplestream-svc 以自己的上一層找 viplestream-server.exe）
   CreateDirectory "$INSTDIR\tools"
@@ -434,7 +442,7 @@ SectionEnd
 Section "-LogConsent"
   SetRegView 64
   IfSilent consent_done
-  !insertmacro PS_STACK "if (Select-String -LiteralPath '$INSTDIR\config\sunshine.conf' -Pattern '^\s*log_upload\s*=' -Quiet -ErrorAction SilentlyContinue) { 'set' } else { 'ask' }"
+  !insertmacro PS_STACK "if (Select-String -LiteralPath ($$env:VIPLE_INSTDIR + '\config\sunshine.conf') -Pattern '^\s*log_upload\s*=' -Quiet -ErrorAction SilentlyContinue) { 'set' } else { 'ask' }"
   ${If} $0 == "set$\r$\n"
   ${OrIf} $0 == "set"
     Goto consent_done
@@ -474,7 +482,8 @@ Section "Uninstall"
     Abort
   ${EndIf}
 
-  !insertmacro PS "Stop-Service -Name '${SVC}' -Force -ErrorAction SilentlyContinue; $$t = 0; while ((Get-Service -Name '${SVC}' -ErrorAction SilentlyContinue).Status -eq 'Running' -and $$t -lt 30) { Start-Sleep -Seconds 1; $$t++ }; Get-Process -Name 'viplestream-svc','viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force -ErrorAction SilentlyContinue"
+  !insertmacro VIPLE_SET_INSTDIR_ENV
+  !insertmacro PS "Stop-Service -Name '${SVC}' -Force -ErrorAction SilentlyContinue; $$t = 0; while ((Get-Service -Name '${SVC}' -ErrorAction SilentlyContinue).Status -eq 'Running' -and $$t -lt 30) { Start-Sleep -Seconds 1; $$t++ }; Get-Process -Name 'viplestream-svc','viplestream-server' -ErrorAction SilentlyContinue | Where-Object { ${PS_IN_INSTDIR} } | Stop-Process -Force -ErrorAction SilentlyContinue"
   DetailPrint "Removing service ${SVC}"
   !insertmacro SC 'delete ${SVC}'
 
@@ -490,10 +499,15 @@ Section "Uninstall"
   ${EndIf}
 
   ; 刪檔之前清掉指向 $INSTDIR\ 的 OpenXR ActiveRuntime 與 Vulkan ImplicitLayers（server 當機後直接解除安裝的保險）
-  !insertmacro PS "$$instPrefix = ('$INSTDIR\').ToLowerInvariant(); $$oxr = 'HKLM:\SOFTWARE\Khronos\OpenXR\1'; try { $$v = (Get-ItemProperty -Path $$oxr -Name 'ActiveRuntime' -ErrorAction SilentlyContinue).ActiveRuntime; if ($$v -and $$v.ToString().ToLowerInvariant().StartsWith($$instPrefix)) { Remove-ItemProperty -Path $$oxr -Name 'ActiveRuntime' -Force -ErrorAction SilentlyContinue } } catch {}; $$vkl = 'HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers'; try { $$it = Get-Item -Path $$vkl -ErrorAction SilentlyContinue; if ($$it) { foreach ($$n in $$it.GetValueNames()) { if ($$n.ToLowerInvariant().StartsWith($$instPrefix)) { Remove-ItemProperty -Path $$vkl -Name $$n -Force -ErrorAction SilentlyContinue } } } } catch {}"
+  !insertmacro PS "$$instPrefix = ($$env:VIPLE_INSTDIR + '\').ToLowerInvariant(); $$oxr = 'HKLM:\SOFTWARE\Khronos\OpenXR\1'; try { $$v = (Get-ItemProperty -Path $$oxr -Name 'ActiveRuntime' -ErrorAction SilentlyContinue).ActiveRuntime; if ($$v -and $$v.ToString().ToLowerInvariant().StartsWith($$instPrefix)) { Remove-ItemProperty -Path $$oxr -Name 'ActiveRuntime' -Force -ErrorAction SilentlyContinue } } catch {}; $$vkl = 'HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers'; try { $$it = Get-Item -Path $$vkl -ErrorAction SilentlyContinue; if ($$it) { foreach ($$n in $$it.GetValueNames()) { if ($$n.ToLowerInvariant().StartsWith($$instPrefix)) { Remove-ItemProperty -Path $$vkl -Name $$n -Force -ErrorAction SilentlyContinue } } } } catch {}"
 
-  ; 刪掉 config 以外的全部內容
-  !insertmacro PS "Get-ChildItem -LiteralPath '$INSTDIR' -Force | Where-Object { $$_.Name -ne 'config' -and $$_.Name -ne 'uninstall.exe' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"
+  ; §REVIEW-1223 R9-M2：只刪自己裝的檔案。以前是 config 以外全部刪掉，使用者放在這裡的腳本、圖片也會不見。
+  ; vr\ 整棵是我們的（升級時也整棵重放）；tools\ 的服務程式是安裝時另外複製的，不在清單裡。
+  !insertmacro VIPLE_LIST_UNINSTALL
+  RMDir /r "$INSTDIR\vr"
+  Delete "$INSTDIR\tools\viplestream-svc.exe"
+  Delete "$INSTDIR\tools\viplestream-svc.exe.old"
+  RMDir "$INSTDIR\tools"
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(TXT_UN_CONFIG)" /SD IDNO IDNO keepconfig
   RMDir /r "$INSTDIR\config"
   keepconfig:
@@ -511,3 +525,5 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecVigem} "$(DESC_VIGEM)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecSchid} "$(DESC_SCHID_TEXT)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+!delfile "${VIPLE_LIST}"

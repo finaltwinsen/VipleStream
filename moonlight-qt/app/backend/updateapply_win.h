@@ -35,6 +35,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <initializer_list>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,12 @@ constexpr size_t kMaxEntries = 20000;
 constexpr const wchar_t* kStagePrefix = L".viple_update_";
 constexpr const wchar_t* kBackupPrefix = L".viple_old_";
 constexpr const wchar_t* kLogName = L"viple_update.log";
+// 備份資料夾裡有這個檔＝那一次換檔沒有做完（§REVIEW-1223 R9-L1）
+constexpr const wchar_t* kIncompleteName = L".viple_incomplete";
+// 安裝程式裝了哪些檔案（§REVIEW-1223 R9-M2）。UTF-16LE、沒有 BOM，一行一個相對路徑；
+// 格式與解除安裝的那一方在 Sunshine/src_assets/windows/installer/own-files.nsh。
+constexpr const wchar_t* kFileListName = L"viple_files.txt";
+constexpr const wchar_t* kUninstallerName = L"uninstall.exe";
 constexpr const wchar_t* kApplyFlag = L"--apply-update";
 constexpr const wchar_t* kCleanupFlag = L"--apply-update-cleanup";
 
@@ -856,7 +863,10 @@ inline WorkPaths workPaths(const std::wstring& installDir, DWORD tag)
 // §REVIEW-1215 R048：不修——清理照舊以前綴刪、不加跨行程鎖。加鎖後取不到鎖（另一個行程占著、或提權行程建的鎖開不了）時，
 // 套用行程會在 client 已經關掉之後放棄：不更新也不重開；兩個套用行程同時跑同一個安裝目錄的情形沒有實際出現過。
 // 清掉以前留下的暫存與備份（上一次更新的清理行程沒刪完、或更新中途被關掉）。回傳還刪不掉的數量。
-inline int cleanupLeftovers(const std::wstring& installDir, Log* log)
+// §REVIEW-1223 R9-L1：keepIncomplete＝沒做完的那一次的備份先留著。換檔中途斷電時，被換下來的舊檔只剩備份裡那一份；
+// 以前下一次更新一開始就刪掉它，這次又沒裝成功的話就沒有可以救的版本。裝成功之後（整包都是新的）才刪。
+// 不自動搬回去：中斷之後使用者可能已經重新安裝過，備份又只含換到一半的那些檔，搬回去會變成新舊混雜。
+inline int cleanupLeftovers(const std::wstring& installDir, Log* log, bool keepIncomplete = false)
 {
     int remaining = 0;
     for (const wchar_t* prefix : {kStagePrefix, kBackupPrefix}) {
@@ -869,6 +879,10 @@ inline int cleanupLeftovers(const std::wstring& installDir, Log* log)
         } while (FindNextFileW(h, &fd));
         FindClose(h);
         for (const std::wstring& name : names) {
+            if (keepIncomplete && fileExists(joinPath(joinPath(installDir, name), kIncompleteName))) {
+                if (log) log->line("keeping the files of an interrupted update until this one is done: " + narrow(name));
+                continue;
+            }
             if (!removeTree(joinPath(installDir, name))) {
                 remaining++;
                 if (log) log->line("leftover not removed yet: " + narrow(name));
@@ -876,6 +890,60 @@ inline int cleanupLeftovers(const std::wstring& installDir, Log* log)
         }
     }
     return remaining;
+}
+
+// §REVIEW-1223 R9-M2：把這一版的檔案補進安裝程式的清單，解除安裝才認得更新後新增的檔案。只增不減：舊版才有的檔案更新時不會刪。
+// 不是安裝程式裝的（沒有 uninstall.exe，例如自己解壓的 zip）不需要清單。寫不了只記錄，不影響更新。
+inline bool mergeFileList(const std::wstring& installDir, const std::vector<ZipEntry>& entries)
+{
+    if (!fileExists(joinPath(installDir, kUninstallerName))) return true;
+    const std::wstring listPath = joinPath(installDir, kFileListName);
+    std::wstring text;
+    const HANDLE in = CreateFileW(listPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (in != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER size;
+        bool ok = GetFileSizeEx(in, &size) && size.QuadPart <= 16 * 1024 * 1024;
+        if (ok && size.QuadPart > 0) {
+            text.resize(size_t(size.QuadPart) / sizeof(wchar_t));
+            const DWORD want = DWORD(text.size() * sizeof(wchar_t));
+            DWORD got = 0;
+            ok = ReadFile(in, &text[0], want, &got, nullptr) && got == want;
+        }
+        CloseHandle(in);
+        if (!ok) return false;
+    }
+    else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+        return false;
+    }
+
+    const auto fold = [](std::wstring s) {
+        for (wchar_t& c : s) c = wchar_t(towlower(c));
+        return s;
+    };
+    std::set<std::wstring> known;
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text.find_first_of(L"\r\n", at);
+        if (end == std::wstring::npos) end = text.size();
+        if (end > at) known.insert(fold(text.substr(at, end - at)));
+        at = end + 1;
+    }
+    if (!text.empty() && text.back() != L'\n') text += L"\r\n";
+    for (const ZipEntry& e : entries) {
+        if (!e.isDir && known.insert(fold(e.relPath)).second) text += e.relPath + L"\r\n";
+    }
+
+    const std::wstring tmp = listPath + L".new";
+    const HANDLE out = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) return false;
+    const DWORD bytes = DWORD(text.size() * sizeof(wchar_t));
+    DWORD written = 0;
+    const bool wrote = WriteFile(out, text.data(), bytes, &written, nullptr) && written == bytes;
+    CloseHandle(out);
+    if (!wrote || !MoveFileExW(tmp.c_str(), listPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
 }
 
 // 把 zip 裝進 installDir。失敗時 installDir 的內容和呼叫前相同（RollbackFailed 例外）。
@@ -954,8 +1022,21 @@ inline ApplyResult applyUpdate(const std::wstring& installDir, const std::wstrin
     // §REVIEW-1215 R048：把舊檔搬回定位失敗時，這個 entry 還沒進 done，rollback 不會再處理它，
     // 要自己記下來並保留備份（否則下面 restored 還是 true，會把備份刪掉）。
     bool pendingRestoreFailed = false;
+    const std::wstring incomplete = joinPath(w.backup, kIncompleteName);
     if (!CreateDirectoryW(w.backup.c_str(), nullptr)) {
         swapError = "cannot create the backup directory (error " + std::to_string(GetLastError()) + ")";
+    }
+    else {
+        const HANDLE mark = CreateFileW(incomplete.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (mark == INVALID_HANDLE_VALUE) {
+            swapError = "cannot write to the backup directory (error " + std::to_string(GetLastError()) + ")";
+        }
+        else {
+            CloseHandle(mark);
+        }
+        if (swapError.empty() && !mergeFileList(installDir, entries) && log) {
+            log->line("the list of installed files was not updated; uninstalling will leave newly added files");
+        }
     }
     for (size_t i = 0; swapError.empty() && i < entries.size(); i++) {
         const ZipEntry& e = entries[i];
@@ -1031,6 +1112,7 @@ inline ApplyResult applyUpdate(const std::wstring& installDir, const std::wstrin
         return ApplyResult::RollbackFailed;
     }
 
+    DeleteFileW(incomplete.c_str());
     dropWork();
     note("update applied: " + std::to_string(done.size()) + " files");
     return ApplyResult::Ok;
@@ -1294,7 +1376,7 @@ inline int runApply(const ApplyArgs& args, const std::wstring& exePath, DWORD wa
         return 2;
     }
 
-    cleanupLeftovers(installDir, &log);
+    cleanupLeftovers(installDir, &log, true);
     const DWORD self = GetCurrentProcessId();
     std::string detail;
     const ApplyResult result = applyUpdate(installDir, args.zipPath, args.sha256, self, &log, &detail);

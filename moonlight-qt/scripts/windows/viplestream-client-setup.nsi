@@ -32,6 +32,8 @@ SetCompressor /SOLID lzma
 !include "x64.nsh"
 !include "FileFunc.nsh"
 
+!include "..\..\..\Sunshine\src_assets\windows\installer\own-files.nsh"
+
 !define PRODUCT "VipleStream"
 !define EXE "VipleStream.exe"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\VipleStreamClient"
@@ -63,6 +65,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "GPL-3.0"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchClient
 
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -88,6 +91,8 @@ LangString TXT_UN_SETTINGS ${LANG_ENGLISH} "Also delete settings and paired comp
 LangString TXT_UN_SETTINGS ${LANG_TRADCHINESE} "要一併刪除設定與已配對的電腦嗎？$\r$\n$\r$\n選「否」會保留，之後重新安裝可以沿用。"
 LangString TXT_UN_BADDIR ${LANG_ENGLISH} "Unexpected install folder; files were not removed: $INSTDIR"
 LangString TXT_UN_BADDIR ${LANG_TRADCHINESE} "安裝資料夾不符預期，沒有刪除檔案：$INSTDIR"
+LangString TXT_SUBDIR ${LANG_ENGLISH} "That folder already contains other files. VipleStream will be installed in its own folder:$\r$\n$INSTDIR"
+LangString TXT_SUBDIR ${LANG_TRADCHINESE} "那個資料夾裡已經有其他檔案，VipleStream 會裝在自己的資料夾：$\r$\n$INSTDIR"
 LangString DESC_CORE ${LANG_ENGLISH} "${PRODUCT} (required)"
 LangString DESC_CORE ${LANG_TRADCHINESE} "${PRODUCT}（必要）"
 LangString DESC_DESKTOP ${LANG_ENGLISH} "Desktop shortcut"
@@ -123,6 +128,48 @@ Function .onInit
   ${Else}
     StrCpy $LANGUAGE ${LANG_ENGLISH}
   ${EndIf}
+  ; 靜默安裝（/S /D=…）沒有資料夾頁，在這裡做同樣的檢查
+  ${If} ${Silent}
+    Call UseOwnFolder
+  ${EndIf}
+FunctionEnd
+
+; §REVIEW-1223 R9-M2：選到已經有其他東西的資料夾（例如 D:\Games）時，改裝到底下的 VipleStream 資料夾。
+; 已經是我們的安裝位置就不改：有主程式、有檔案清單、跟登記的安裝位置相同（主程式可能被防毒移走），或資料夾本來就叫
+; VipleStream。$0 回傳 1＝有改。
+Function UseOwnFolder
+  StrCpy $0 0
+  StrCpy $1 $INSTDIR 1 -1
+  ${If} $1 == "\"
+    StrCpy $INSTDIR $INSTDIR -1
+  ${EndIf}
+  ${GetFileName} "$INSTDIR" $1
+  ReadRegStr $2 HKLM "${UNINST_KEY}" "InstallLocation"
+  ${If} $1 == "VipleStream"
+  ${OrIf} $2 == $INSTDIR
+  ${OrIf} ${FileExists} "$INSTDIR\${EXE}"
+  ${OrIf} ${FileExists} "$INSTDIR\${VIPLE_LIST_NAME}"
+  ${OrIfNot} ${FileExists} "$INSTDIR\*.*"
+    Return
+  ${EndIf}
+  ; 磁碟根目錄一律當成有東西；其他資料夾看是不是空的（0＝空）
+  StrLen $1 $INSTDIR
+  ${If} $1 > 2
+    ${DirState} "$INSTDIR" $1
+    ${If} $1 = 0
+      Return
+    ${EndIf}
+  ${EndIf}
+  StrCpy $INSTDIR "$INSTDIR\VipleStream"
+  StrCpy $0 1
+FunctionEnd
+
+Function DirectoryLeave
+  Call UseOwnFolder
+  ${If} $0 = 1
+    MessageBox MB_OKCANCEL|MB_ICONINFORMATION "$(TXT_SUBDIR)" /SD IDOK IDOK +2
+    Abort
+  ${EndIf}
 FunctionEnd
 
 Function un.onInit
@@ -137,7 +184,8 @@ FunctionEnd
 
 ; 只處理「從安裝目錄執行」的那份。使用者另外解壓在別處的 zip 版不碰。
 Function CloseRunningClient
-  !insertmacro PS_STACK "if (Get-Process -Name 'VipleStream' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' }) { 'yes' } else { 'no' }"
+  !insertmacro VIPLE_SET_INSTDIR_ENV
+  !insertmacro PS_STACK "if (Get-Process -Name 'VipleStream' -ErrorAction SilentlyContinue | Where-Object { ${PS_IN_INSTDIR} }) { 'yes' } else { 'no' }"
   ${If} $0 != "yes$\r$\n"
   ${AndIf} $0 != "yes"
     Return
@@ -145,7 +193,7 @@ Function CloseRunningClient
   MessageBox MB_YESNO|MB_ICONQUESTION "$(TXT_RUNNING)" /SD IDYES IDYES close
   Abort
   close:
-  !insertmacro PS_STACK "Get-Process -Name 'VipleStream' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | ForEach-Object { $$_.CloseMainWindow() | Out-Null }; Start-Sleep -Seconds 3; Get-Process -Name 'VipleStream' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; if (Get-Process -Name 'VipleStream' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' }) { 'running' } else { 'ok' }"
+  !insertmacro PS_STACK "Get-Process -Name 'VipleStream' -ErrorAction SilentlyContinue | Where-Object { ${PS_IN_INSTDIR} } | ForEach-Object { $$_.CloseMainWindow() | Out-Null }; Start-Sleep -Seconds 3; Get-Process -Name 'VipleStream' -ErrorAction SilentlyContinue | Where-Object { ${PS_IN_INSTDIR} } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; if (Get-Process -Name 'VipleStream' -ErrorAction SilentlyContinue | Where-Object { ${PS_IN_INSTDIR} }) { 'running' } else { 'ok' }"
   ${If} $0 != "ok$\r$\n"
   ${AndIf} $0 != "ok"
     MessageBox MB_ICONSTOP "$(TXT_STILL_RUNNING)" /SD IDOK
@@ -162,6 +210,7 @@ Section "!$(DESC_CORE)" SecCore
   SetOutPath "$INSTDIR"
   SetOverwrite on
   File /r "${STAGE}\*.*"
+  !insertmacro VIPLE_LIST_INSTALL
 
   CreateDirectory "$SMPROGRAMS\${PRODUCT}"
   CreateShortCut "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk" "$INSTDIR\${EXE}"
@@ -190,15 +239,38 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext all
   SetRegView 64
-  ; 保險：安裝位置可以自選，所以不看資料夾名稱，改成「裡面真的有 client 主程式、而且不是磁碟根目錄」才刪
+  ; 保險：主程式與檔案清單都不在，就不是我們的安裝位置
   StrLen $1 "$INSTDIR"
-  ${IfNot} ${FileExists} "$INSTDIR\${EXE}"
-  ${OrIf} $1 <= 3
+  ${If} $1 <= 3
+    StrCpy $1 ""
+  ${ElseIf} ${FileExists} "$INSTDIR\${EXE}"
+  ${OrIf} ${FileExists} "$INSTDIR\${VIPLE_LIST_NAME}"
+    StrCpy $1 "ok"
+  ${Else}
+    StrCpy $1 ""
+  ${EndIf}
+  ${If} $1 != "ok"
     MessageBox MB_ICONSTOP "$(TXT_UN_BADDIR)" /SD IDOK
     Abort
   ${EndIf}
-  !insertmacro PS_STACK "Get-Process -Name 'VipleStream' -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force -ErrorAction SilentlyContinue"
-  !insertmacro PS_STACK "Get-ChildItem -LiteralPath '$INSTDIR' -Force | Where-Object { $$_.Name -ne 'uninstall.exe' } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"
+  !insertmacro VIPLE_SET_INSTDIR_ENV
+  !insertmacro PS_STACK "Get-Process -Name 'VipleStream' -ErrorAction SilentlyContinue | Where-Object { ${PS_IN_INSTDIR} } | Stop-Process -Force -ErrorAction SilentlyContinue"
+  ; §REVIEW-1223 R9-M2：以前刪掉安裝資料夾的全部內容，使用者放在同一個資料夾的東西也會不見
+  !insertmacro VIPLE_LIST_UNINSTALL
+  ; 自動更新留下的：紀錄檔、備份與暫存（名稱是我們取的）
+  Delete "$INSTDIR\viple_update.log"
+  Delete "$INSTDIR\.viple_update_*.zip"
+  FindFirst $1 $2 "$INSTDIR\.viple_*"
+  ${DoWhile} $2 != ""
+    StrCpy $3 $2 14
+    StrCpy $4 $2 11
+    ${If} $3 == ".viple_update_"
+    ${OrIf} $4 == ".viple_old_"
+      RMDir /r "$INSTDIR\$2"
+    ${EndIf}
+    FindNext $1 $2
+  ${Loop}
+  FindClose $1
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 
@@ -221,3 +293,5 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "$(DESC_CORE)"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "$(DESC_DESKTOP)"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+!delfile "${VIPLE_LIST}"
