@@ -4,7 +4,7 @@
 //
 // 影像與控制都斷滿 10 秒，場次就會結束。Wi-Fi 重連或換網路常要 5～9 秒，差一點就得自己再點一次。
 // 主機在意外斷線後會把遊戲留約 60 秒，這段時間同一台裝置可以接回去。
-// Android 的同一份規則在 nvstream/AutoReconnect.java，改數字要兩邊一起改（Android 只問原本那個位址，沒有 waitForHost() 這段）。
+// Android 的同一份規則在 nvstream/AutoReconnect.java，改數字要兩邊一起改（Android 沒有 waitForHost() 這段；它同時問每個位址的做法在 nvstream/ReconnectProber.java）。
 
 #include <cstdint>
 #include <cstdlib>

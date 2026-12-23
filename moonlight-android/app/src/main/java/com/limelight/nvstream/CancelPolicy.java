@@ -8,8 +8,9 @@ package com.limelight.nvstream;
  */
 public final class CancelPolicy {
     /**
-     * /launch 成功後多久以內還算「我們剛開的」。主機沒有人連大約 60 秒會自己放掉那個 app，
+     * /launch 成功後多久以內還算「我們剛開的」。主機沒有人連大約 60～90 秒會放掉這一場的擁有者，
      * 之後主機上在跑的可能已經是別的場次，不可以再送。
+     * 一般的 app 那時會一起關掉；還在跑的 Steam 遊戲主機會留著（跟意外斷線一樣），之後可以接回去或從選單結束。
      */
     public static final long FRESH_LAUNCH_MS = 50_000;
 

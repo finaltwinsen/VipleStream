@@ -33,14 +33,26 @@ namespace file_handler {
     return std::filesystem::create_directories(path);
   }
 
-  std::string read_file(const char *path) {
+  std::string read_file(const char *path, bool *read_error) {
+    if (read_error) {
+      *read_error = false;
+    }
     if (!std::filesystem::exists(path)) {
       BOOST_LOG(debug) << "Missing file: " << path;
       return {};
     }
 
     std::ifstream in(path);
-    return stream_read::rest(in);
+    auto text = stream_read::rest(in);
+    if (in.bad()) {
+      // §REVIEW-1223：半份內容比沒有更糟（設定檔會少掉後面的設定，存檔時就真的不見），一律當成沒讀到
+      BOOST_LOG(error) << "Could not read all of " << path;
+      if (read_error) {
+        *read_error = true;
+      }
+      return {};
+    }
+    return text;
   }
 
   int write_file(const char *path, const std::string_view &contents) {

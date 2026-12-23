@@ -299,31 +299,36 @@ void ei_rp(Cb *c, const VkRenderingInfo *info) {
     bool write;  // 有任何一個 aspect 可以寫
     uint8_t lo;
     VkImageLayout lay;
+    bool now;  // 不等 draw：這一層本身就會讀或改它（load op 清掉、結束時 resolve）
   } at[16];
   int n = 0;
   bool lost = false;
-  // kind：0 color、1 depth、2 stencil、3 resolve。wr：這個 aspect 可以寫
-  auto add = [&](VkImageView view, VkAttachmentLoadOp lo, int kind, VkImageLayout lay, bool wr = true) {
+  // kind：0 color、1 depth、2 stencil、3 resolve。wr：這個 aspect 可以寫。rs：這一層結束時會從它 resolve 出去、或 resolve 進來
+  // §REVIEW-1223：DXVK 的 ResolveSubresource 是一層只有 begin／end 的繪圖層，沒有任何 draw 也會讀整張來源、寫目標
+  auto add = [&](VkImageView view, VkAttachmentLoadOp lo, int kind, VkImageLayout lay, bool wr, bool rs) {
     if (!view) return;
     const View *v = g.views.get(K(view));
     auto it = v ? g.images.find(K(v->image)) : g.images.end();
     if (!v || it == g.images.end() || n >= 16) return (void) (lost = true);
     const bool load = (kind != 3 && lo == VK_ATTACHMENT_LOAD_OP_LOAD) || (info->flags & VK_RENDERING_RESUMING_BIT);
+    const bool now = rs || lo == VK_ATTACHMENT_LOAD_OP_CLEAR || lo == VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     for (int i = 0; i < n; i++)
       if (at[i].key == it->first) {
         at[i].load = at[i].load || load;
         at[i].dep = at[i].dep || kind == 1;
         at[i].sten = at[i].sten || kind == 2;
         at[i].write = at[i].write || wr;
+        at[i].now = at[i].now || now;
         if (load) at[i].lo = (uint8_t) lo;
         return;
       }
-    at[n++] = {it->first, &it->second, v, load, kind == 0 || kind == 3, kind == 1, kind == 2, wr, (uint8_t) lo, lay};
+    at[n++] = {it->first, &it->second, v, load, kind == 0 || kind == 3, kind == 1, kind == 2, wr, (uint8_t) lo, lay, now};
   };
   for (uint32_t i = 0; info->pColorAttachments && i < info->colorAttachmentCount; i++) {
     const auto &a = info->pColorAttachments[i];
-    add(a.imageView, a.loadOp, 0, a.imageLayout);
-    if (a.resolveMode != VK_RESOLVE_MODE_NONE) add(a.resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 3, a.resolveImageLayout);
+    const bool rs = a.resolveMode != VK_RESOLVE_MODE_NONE;
+    add(a.imageView, a.loadOp, 0, a.imageLayout, true, rs);
+    if (rs) add(a.resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 3, a.resolveImageLayout, true, true);
   }
   // 唯讀的深度（規格保證內容不變）：layout 是唯讀的，或 storeOp 是 NONE
   auto ro_d = [](const VkRenderingAttachmentInfo &a) {
@@ -335,12 +340,14 @@ void ei_rp(Cb *c, const VkRenderingInfo *info) {
            a.imageLayout == VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_STENCIL_READ_ONLY_OPTIMAL || a.imageLayout == VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL;
   };
   if (const auto *a = info->pDepthAttachment) {
-    add(a->imageView, a->loadOp, 1, a->imageLayout, !ro_d(*a));
-    if (a->resolveMode != VK_RESOLVE_MODE_NONE) add(a->resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 1, a->resolveImageLayout);
+    const bool rs = a->resolveMode != VK_RESOLVE_MODE_NONE;
+    add(a->imageView, a->loadOp, 1, a->imageLayout, !ro_d(*a), rs);
+    if (rs) add(a->resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 1, a->resolveImageLayout, true, true);
   }
   if (const auto *a = info->pStencilAttachment) {
-    add(a->imageView, a->loadOp, 2, a->imageLayout, !ro_s(*a));
-    if (a->resolveMode != VK_RESOLVE_MODE_NONE) add(a->resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 2, a->resolveImageLayout);
+    const bool rs = a->resolveMode != VK_RESOLVE_MODE_NONE;
+    add(a->imageView, a->loadOp, 2, a->imageLayout, !ro_s(*a), rs);
+    if (rs) add(a->resolveImageView, VK_ATTACHMENT_LOAD_OP_DONT_CARE, 2, a->resolveImageLayout, true, true);
   }
   const bool odd = lost || info->viewMask || info->layerCount > 1 || c->mvs_split || c->mvs_tgt || c->mvs_vma || c->mvs_vmb || (info->flags & (VK_RENDERING_SUSPENDING_BIT | VK_RENDERING_RESUMING_BIT));
   Att a[16];
@@ -351,7 +358,7 @@ void ei_rp(Cb *c, const VkRenderingInfo *info) {
     // 整張蓋掉：不是 LOAD、renderArea 滿版；深度與模板共用一張時兩個都要有
     const bool full = !at[i].load && im.layers == 1 && im.mips == 1 && im.depth == 1 && info->renderArea.offset.x == 0 && info->renderArea.offset.y == 0 && info->renderArea.extent.width >= im.w &&
                       info->renderArea.extent.height >= im.h && (at[i].color || ((!(asp & VK_IMAGE_ASPECT_DEPTH_BIT) || at[i].dep) && (!(asp & VK_IMAGE_ASPECT_STENCIL_BIT) || at[i].sten)));
-    a[i] = {at[i].key, !full, !odd && at[i].v->n == 1 && ei_trackable(at[i].key, im), ei_shape(im), !at[i].color, !full && !at[i].color && !at[i].write, at[i].lo, (uint32_t) at[i].lay};
+    a[i] = {at[i].key, !full, !odd && at[i].v->n == 1 && ei_trackable(at[i].key, im), ei_shape(im), !at[i].color, !full && !at[i].color && !at[i].write, at[i].lo, (uint32_t) at[i].lay, at[i].now};
     desktop = desktop || im.proxy;
   }
   const bool may = !odd && c->mp_side == 2 && c->mp_tag == 0 && g_mp.mode == 1 && g.out_local && g.dev_b && !g.split_off && !g.b_failed && c->b_recording && c->b_ok && c->skip_rp == 0 && c->q_active == 0 &&

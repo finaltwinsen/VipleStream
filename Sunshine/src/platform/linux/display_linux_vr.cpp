@@ -2648,6 +2648,9 @@ namespace platf::linux_vr {
             if (forced_open_failures_ > 0) {
               g_encoder_failure += " (development fault injection: dual-test.conf fail_open)";  // 這一句讓相容紀錄不記（failure_injected）
             }
+            if (av1_) {
+              g_encoder_failure += ::vr::compat::kDualAv1Only;  // 只有 AV1 開不起來：不可以讓這款遊戲之後連 HEVC 雙卡都不用
+            }
             return device;
           }
           const uint64_t delay_ms = viple_vr::dual_capture_open_retry_delay_ms(failures);
@@ -3306,7 +3309,7 @@ namespace platf::linux_vr {
                     // §VR-DUAL-AV1：猜錯第二張卡時不可讓右眼一直空著；通知編排器改用第一張卡單卡重開
                     std::lock_guard lock(g_encoder_failure_mu);
                     if (g_encoder_failure.empty()) {
-                      g_encoder_failure = "second GPU (CUDA device " + std::to_string(c.cuda_device) + ") has no AV1 NVENC for dual-GPU AV1";
+                      g_encoder_failure = "second GPU (CUDA device " + std::to_string(c.cuda_device) + ") has no AV1 NVENC for dual-GPU AV1" + std::string(::vr::compat::kDualAv1Only);
                     }
                   }
                   BOOST_LOG(::error) << "[VIPLE-VR-DUAL] capture conn=" << conn << " is on CUDA device " << c.cuda_device

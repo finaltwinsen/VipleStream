@@ -621,10 +621,15 @@ int main(int argc, char *argv[]) {
 #ifdef _WIN32
   // VipleStream [VIPLE-SEC]：server 模式、以 SYSTEM 執行時，把 config 目錄內的機密檔案（sunshine.conf、
   // sunshine*.conf* 備份、sunshine_state.json（或 config 頂層的 credentials_file／file_state）、
-  // sunshine*.log*、viplestream-svc.log、credentials\ 下的檔案）收成只有 SYSTEM 與 Administrators
+  // sunshine*.log*、viplestream-svc.log、credentials\ 下的檔案、驗證器密鑰與瀏覽器憑證）收成只有 SYSTEM 與 Administrators
   // 可存取；冪等，只動檔案不動目錄。非 SYSTEM（console 模式）直接返回。寫一行 [VIPLE-SEC] config-acl。
   {
-    const std::filesystem::path secret_files[] {config::sunshine.credentials_file, config::nvhttp.file_state};
+    const std::filesystem::path secret_files[] {
+      config::sunshine.credentials_file,
+      config::nvhttp.file_state,
+      platf::appdata() / "browser_otp.json",
+      platf::appdata() / "browser_tls.json",
+    };
     platf::config_acl::tighten_config_dir(platf::appdata(), secret_files);
   }
   // conf 收緊後，一般使用者的 `--shortcut` 讀不到 conf 裡的 port；另外發佈一份不含機密的 webui_port 給它讀

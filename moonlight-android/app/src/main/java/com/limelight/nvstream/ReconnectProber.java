@@ -12,7 +12,13 @@ import java.util.concurrent.Executors;
  */
 public final class ReconnectProber<T> {
     /** 排在後面的路先回時，再等前面的路一下（例如區網與外網同時通，優先用區網）。 */
-    static final long PREFER_MS = 250;
+    static final long PREFER_MS = 1000;
+
+    /**
+     * §REVIEW-1223：斷線前走區網時，先只問原本那個位址這麼久。Wi-Fi 斷一下就回來的時候，外網或 VPN 的位址一定先回，
+     * 不等的話整場會改走行動數據，而且之後不會自己換回來。桌面 client 的 kOtherAddressAfterMs 是同一個數字。
+     */
+    public static final long LAN_HEAD_START_MS = 4000;
 
     public static final class Reply {
         public final AutoReconnect.Probe probe;
@@ -46,9 +52,14 @@ public final class ReconnectProber<T> {
     private final Object lock = new Object();
     private final boolean[] busy;      // lock 保護
     private final Reply[] replies;     // lock 保護；只放有結論的（不是 UNREACHABLE）
+    private final long othersFromNs;
 
-    /** @param targets 依優先順序排列。 */
-    public ReconnectProber(List<T> targets, Asker<T> asker) {
+    /**
+     * @param targets     依優先順序排列。
+     * @param headStartMs 建立後這段時間內只問第一個；0＝一開始就全部一起問。
+     */
+    public ReconnectProber(List<T> targets, Asker<T> asker, long headStartMs) {
+        this.othersFromNs = System.nanoTime() + headStartMs * 1000000L;
         this.targets = targets;
         this.asker = asker;
         this.busy = new boolean[targets.size()];
@@ -67,8 +78,9 @@ public final class ReconnectProber<T> {
     public Found<T> poll(long waitMs) throws InterruptedException {
         final long deadlineNs = System.nanoTime() + waitMs * 1000000L;
         synchronized (lock) {
+            final boolean onlyFirst = System.nanoTime() - othersFromNs < 0;
             for (int i = 0; i < busy.length; i++) {
-                if (!busy[i]) {
+                if (!busy[i] && (i == 0 || !onlyFirst)) {
                     busy[i] = true;
                     final int index = i;
                     pool.execute(() -> askOne(index));

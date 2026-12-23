@@ -1388,7 +1388,16 @@ namespace confighttp {
     output_tree["platform"] = SUNSHINE_PLATFORM;
     output_tree["version"] = PROJECT_VERSION;
 
-    auto vars = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
+    bool read_error = false;
+    auto vars = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str(), &read_error));
+    if (read_error) {
+      // 回 200 的話，設定頁會顯示一整份預設值，使用者一存檔就把真的設定蓋掉
+      nlohmann::json err_tree;
+      err_tree["status"] = false;
+      err_tree["error"] = "The config file could not be read. Try again.";
+      response->write(SimpleWeb::StatusCode::server_error_internal_server_error, err_tree.dump(), {{"Content-Type", "application/json"}, {"X-Frame-Options", "DENY"}, {"Content-Security-Policy", "frame-ancestors 'none';"}});
+      return;
+    }
     // §CFG-RETIRED：已經拿掉的設定鍵不回給網頁；網頁存設定時就不會再寫回去，舊的那一行從設定檔消失
     (void) config::retired::take(vars);
 

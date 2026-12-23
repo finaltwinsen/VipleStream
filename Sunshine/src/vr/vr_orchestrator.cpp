@@ -1592,6 +1592,11 @@ namespace vr::orchestrator {
                              << (config::vr.dual_gpu_dev_fault.empty() ? std::string("dual-test.conf") : config::vr.dual_gpu_dev_fault) << ") reason=" << reason;
           return;
         }
+        if (::vr::compat::failure_dual_av1_only(reason)) {
+          // §REVIEW-1223：只有雙卡 AV1 開不起來。下一場會改用 HEVC 雙卡；那個也不行時，由那一次的失敗來記
+          BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] failure not recorded appid=" << appid << " check=" << check << ": only dual-GPU AV1 failed, HEVC on two GPUs is still allowed. reason=" << reason;
+          return;
+        }
         ::vr::compat::record_failure(appid, name, which ? *which : effective(), buildid, check, reason);
       }
 

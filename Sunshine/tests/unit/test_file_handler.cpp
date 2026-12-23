@@ -7,6 +7,10 @@
 #include <format>
 #include <src/file_handler.h>
 
+#ifdef _WIN32
+  #include <windows.h>
+#endif
+
 struct FileHandlerParentDirectoryTest: testing::TestWithParam<std::tuple<std::string, std::string>> {};
 
 TEST_P(FileHandlerParentDirectoryTest, Run) {
@@ -92,5 +96,25 @@ TEST_P(FileHandlerTests, ReadFileTest) {
 
 TEST(FileHandlerTests, ReadMissingFileTest) {
   // read missing file
-  EXPECT_EQ(file_handler::read_file("non-existing-file.txt"), "");
+  bool read_error = true;
+  EXPECT_EQ(file_handler::read_file("non-existing-file.txt", &read_error), "");
+  EXPECT_FALSE(read_error);
 }
+
+#ifdef _WIN32
+TEST(FileHandlerTests, ReadErrorIsReported) {
+  // 別的程式鎖住檔案的後半段：開得起來，讀到那裡才出錯。不可以回半份
+  const std::string name = "read_error_test.txt";
+  ASSERT_EQ(file_handler::write_file(name.c_str(), std::string(40000, 'x')), 0);
+  const HANDLE file = CreateFileA(name.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+  ASSERT_NE(file, INVALID_HANDLE_VALUE);
+  ASSERT_TRUE(LockFile(file, 20000, 0, 20000, 0));
+  bool read_error = false;
+  EXPECT_EQ(file_handler::read_file(name.c_str(), &read_error), "");
+  EXPECT_TRUE(read_error);
+  UnlockFile(file, 20000, 0, 20000, 0);
+  EXPECT_EQ(file_handler::read_file(name.c_str(), &read_error).size(), 40000u);
+  EXPECT_FALSE(read_error);
+  CloseHandle(file);
+}
+#endif

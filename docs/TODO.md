@@ -82,6 +82,11 @@
 - **自動接回改試主機的所有已知位址（桌面、頭盔平面串流、Android）** — 串流 30 秒以上後從家用 Wi-Fi 換到手機熱點（Tailscale 開著）：log 有 `host is back … another address` 並真的接回；
   等待時按 X 關視窗，約 2 秒內行程結束、可以馬上重開。Android 另驗：經中繼的場次、螢幕逾時設 15 秒、選檔畫面開著時斷線。
 - **Android 音訊重建失敗後會再試** — 串流中重啟 audioserver，聲音要恢復。
+- **程式結束後控制迴圈留著** — 程式清單放一個幾秒就自己結束的項目，串流中讓它結束：主機有 `CLIENT DISCONNECTED`，馬上開下一場連得上、沒有 `Hang detected`；
+  正常結束遊戲時 client 直接回到清單，不顯示錯誤、不自動重連。
+- **NVENC 開啟共用一把鎖** — VR → 2D → VR、雙顯卡 VR 同時開 2D 縮圖：log 沒有 `INVALID_VERSION`。
+- **KWin 虛擬螢幕的看門狗、KMS 游標、portal 換格式** — 連續開關 5 場後實體螢幕都恢復；接兩台螢幕時游標移到另一台，client 不會誤鎖滑鼠。
+- **設定頁只存這一頁改過的** — 設定頁開著，到配對頁改瀏覽器串流，再回設定頁存檔：瀏覽器串流的設定不可以被蓋掉。
 
 ### 2.1.192
 - **接通太快時操作說明再留 4 秒（§TIPS）** — Pixel 5 錄影看過，原本只閃 0.4 秒。看 Android 的系統小提示、桌面 client 左下角的浮層（log `keeping the tip on the stream`）、瀏覽器頁面下方。

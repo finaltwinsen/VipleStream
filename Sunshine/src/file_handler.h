@@ -34,12 +34,13 @@ namespace file_handler {
   /**
    * @brief Read a file to string.
    * @param path The path of the file.
-   * @return The contents of the file.
+   * @param read_error Optional. Set to true when the file could be opened but reading it failed, false otherwise.
+   * @return The contents of the file. Empty when the file is missing, cannot be opened, or reading it failed.
    * @examples
    * std::string contents = read_file("path/to/file");
    * @examples_end
    */
-  std::string read_file(const char *path);
+  std::string read_file(const char *path, bool *read_error = nullptr);
 
   /**
    * @brief Writes a file.

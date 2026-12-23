@@ -264,6 +264,12 @@ TEST(VrCompatLadder, InjectedFailuresAreRecognisedByTheirReason) {
   EXPECT_FALSE(vc::failure_injected("second GPU failed: the encoder on the second GPU could not be opened after 4 attempts"));
 }
 
+TEST(VrCompatLadder, DualAv1OnlyFailuresAreRecognisedByTheirReason) {
+  // 只有雙卡 AV1 開不起來：不留紀錄，不然「自動」之後連 HEVC 雙卡都不用
+  EXPECT_TRUE(vc::failure_dual_av1_only("second GPU failed: the encoder on the second GPU could not be opened after 4 attempts" + std::string(vc::kDualAv1Only)));
+  EXPECT_FALSE(vc::failure_dual_av1_only("second GPU failed: the encoder on the second GPU could not be opened after 4 attempts"));
+}
+
 TEST(VrCompatLadder, EncoderFailureNeverEndsAnAttemptWhileTheLaunchIsInFlight) {
   using phase = vc::attempt_phase_e;
   // 還沒送出：不要送，直接改一張卡

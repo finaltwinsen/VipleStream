@@ -405,6 +405,40 @@ TEST(VrDualInter, BoundButUnusedDepthIsIgnored) {
   }
 }
 
+// §REVIEW-1223：DXVK 的 MSAA resolve 是一層只有開跟關的繪圖層，沒有 draw 也讀了整張來源
+TEST(VrDualInter, ResolveOnlyLayerReadsTheSource) {
+  Game g;
+  g.run(90, [](Game &g) {
+    for (int e = 1; e <= 2; e++) {
+      Att src = Game::att(1, true), dst = Game::att(2);
+      src.now = dst.now = true;
+      g.layer({Game::att(1)}, {});  // 場景畫進多重取樣的貼圖
+      g.layer({src, dst}, {}, 0);  // resolve
+      g.layer({Game::att(3)}, {2});
+      g.eye(e, 3);
+    }
+  });
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {1, 1, 1, 3, 2, 2, 2, 3}));
+  EXPECT_EQ(g.t.valid_of(2), 2);  // 目標跟著來源，只在畫它的那張卡是對的
+  EXPECT_EQ(g.t.stats().miss, 0u);
+}
+
+// 深度在這一層開始時清掉（模板保留，所以不算整張蓋掉），draw 都沒開深度測試：清掉就是寫了，後面讀到的是這一層的結果
+TEST(VrDualInter, ClearedDepthIsWrittenWithoutADraw) {
+  Game g;
+  g.run(90, [](Game &g) {
+    Att d = Game::depth(10);
+    d.now = true;
+    g.layer({Game::att(1), d}, {}, 1, false);
+    g.eye(1, 1);
+    g.layer({Game::att(5), Game::depth(10)}, {}, 1, true);  // 兩眼共用
+    g.eye(1, 5);
+    g.eye(2, 5);
+  });
+  EXPECT_EQ(g.sides.front(), 3);
+  EXPECT_EQ(g.t.stats().miss, 0u);
+}
+
 // 沒有 draw 碰到的附件：內容是誰的、在哪張卡是對的都照舊；後面真的讀到時照樣抓得到
 TEST(VrDualInter, UntouchedAttachmentKeepsItsState) {
   Game g;

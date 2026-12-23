@@ -2888,8 +2888,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             // §RELEASE-GATE：app 清單的 onResume 排在這裡與 onStop（真正停連線、送 /cancel）之間，那時就點得到 app。
             // 等到 onStop 才登記的話，這段時間開的新場次看不到它，/cancel 一樣會關到新的
-            if ((connecting || connected) && shouldCancelOnLeave()) {
-                openReleaseTicket();
+            // §REVIEW-1223：不送 /cancel 也要登記。conn.stop() 動的是整個行程共用的連線，下一場先開始的話會被它拆掉
+            if (connecting || connected) {
+                openReleaseTicket(shouldCancelOnLeave());
             }
         }
 
@@ -4639,10 +4640,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // §RELEASE-GATE：這一場要送 /cancel 的登記，還沒交給停止執行緒之前放這裡。只在主執行緒用
     private com.limelight.nvstream.SessionReleaseGate.Ticket pendingReleaseTicket = null;
 
-    private void openReleaseTicket() {
+    // sendsCancel 是 false 時不填 app：遊戲還留在主機上，app 清單要照舊開「繼續／結束」選單
+    private void openReleaseTicket(boolean sendsCancel) {
         if (pendingReleaseTicket == null && xferHost != null && xferHttpsPort != 0 && xferServerCert != null) {
             pendingReleaseTicket = com.limelight.nvstream.SessionReleaseGate.SHARED.open(xferServerCert,
-                    getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID));
+                    sendsCancel ? getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID)
+                            : StreamConfiguration.INVALID_APP_ID);
         }
     }
 
@@ -4702,8 +4705,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 externalDismissPending = true;
             }
             // §RELEASE-GATE：在主執行緒上就登記，app 清單上下一個點擊開出的場次才看得到它
-            if (releaseOwnership) {
-                openReleaseTicket();
+            if (releaseOwnership || connectFailed) {
+                openReleaseTicket(releaseOwnership);
             }
             else {
                 closeReleaseTicket();  // 離開途中才斷線：這次不送 /cancel，別讓下一場等
@@ -5102,7 +5105,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 ReconnectProber.Found<ReconnectPath> found = null;
                 final ReconnectProber<ReconnectPath> prober = new ReconnectProber<>(
                         reconnectPaths(address, hostUuid, viaRelay),
-                        path -> askHostForReconnect(path, address, hostUuid, appId));
+                        path -> askHostForReconnect(path, address, hostUuid, appId),
+                        ComputerDetails.isPrivateLanIpv4(address.address) ? ReconnectProber.LAN_HEAD_START_MS : 0);
                 try {
                     while (step == AutoReconnect.Step.WAIT) {
                         if (isFinishing() || isDestroyed()) {

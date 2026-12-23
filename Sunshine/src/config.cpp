@@ -2186,7 +2186,20 @@ namespace config {
       }
 
       // Read config file
-      auto vars = parse_config(file_handler::read_file(sunshine.config_file.c_str()));
+      // §REVIEW-1223：讀到一半出錯（別的程式鎖住、磁碟錯誤）不可以拿空的設定往下跑，埠號與憑證路徑都會變成預設值
+      bool read_error = false;
+      std::string text;
+      for (int attempt = 0; attempt < 10; attempt++) {
+        text = file_handler::read_file(sunshine.config_file.c_str(), &read_error);
+        if (!read_error) {
+          break;
+        }
+        std::this_thread::sleep_for(300ms);
+      }
+      if (read_error) {
+        throw fs::filesystem_error("the config file could not be read", sunshine.config_file, std::make_error_code(std::errc::io_error));
+      }
+      auto vars = parse_config(text);
 
       for (auto &[name, value] : cmd_vars) {
         vars.insert_or_assign(std::move(name), std::move(value));

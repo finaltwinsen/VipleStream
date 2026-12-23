@@ -27,7 +27,7 @@ public class ReconnectProberTest {
                 never.await();
             }
             return same(1234);
-        });
+        }, 0);
         ReconnectProber.Found<String> found = prober.poll(2000);
         prober.close();
         assertNotNull(found);
@@ -42,10 +42,32 @@ public class ReconnectProberTest {
                 Thread.sleep(50);
             }
             return same(1);
-        });
+        }, 0);
         ReconnectProber.Found<String> found = prober.poll(2000);
         prober.close();
         assertEquals("lan", found.target);
+    }
+
+    @Test(timeout = 5000)
+    public void onlyTheFirstAddressIsAskedDuringTheHeadStart() throws Exception {
+        AtomicInteger others = new AtomicInteger();
+        AtomicInteger lan = new AtomicInteger();
+        ReconnectProber<String> prober = new ReconnectProber<>(Arrays.asList("lan", "wan"), address -> {
+            if (address.equals("lan")) {
+                lan.incrementAndGet();
+                throw new IOException("no route");
+            }
+            others.incrementAndGet();
+            return same(1);
+        }, 400);
+        assertNull(prober.poll(150));
+        assertNull(prober.poll(150));
+        assertEquals(0, others.get());
+        assertEquals(2, lan.get());
+        assertNull(prober.poll(150));
+        ReconnectProber.Found<String> found = prober.poll(2000);  // 讓先的時間過了，其他位址才接手
+        prober.close();
+        assertEquals("wan", found.target);
     }
 
     @Test(timeout = 5000)
@@ -56,7 +78,7 @@ public class ReconnectProberTest {
                 throw new IOException("no route");
             }
             return same(1);
-        });
+        }, 0);
         long start = System.nanoTime();
         assertNull(prober.poll(100));
         assertNull(prober.poll(100));
@@ -74,7 +96,7 @@ public class ReconnectProberTest {
             asked.incrementAndGet();
             never.await();
             return null;
-        });
+        }, 0);
         assertNull(prober.poll(50));
         assertNull(prober.poll(50));
         assertNull(prober.poll(50));
@@ -89,7 +111,7 @@ public class ReconnectProberTest {
                 return null;
             }
             return new ReconnectProber.Reply(AutoReconnect.Probe.OTHER, 0);
-        });
+        }, 0);
         ReconnectProber.Found<String> found = prober.poll(1000);
         prober.close();
         assertEquals(AutoReconnect.Probe.OTHER, found.reply.probe);

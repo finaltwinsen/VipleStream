@@ -422,7 +422,11 @@
     },
     created() {
       fetch("./api/config")
-        .then((r) => r.json())
+        .then((r) => {
+          // Without this a failed read would show a form full of default values, ready to be saved over the real ones
+          if (!r.ok) throw new Error(`config: HTTP ${r.status}`);
+          return r.json();
+        })
         .then((r) => {
           this.config = r;
           this.platform = this.config.platform;
@@ -515,7 +519,9 @@
 
         // create a temp copy of this.config to use for the post request
         let config = this.serialize();
-        const untouched = Object.keys(this.sharedLoaded || {}).filter((key) => this.sharedLoaded[key] === config[key]);
+        const loaded = this.sharedLoaded || {};
+        const untouched = Object.keys(loaded).filter((key) => loaded[key] === config[key]);
+        const sent = Object.fromEntries(Object.keys(loaded).map((key) => [key, config[key]]));
 
         // delete default values from this.config
         this.tabs.forEach(tab => {
@@ -544,10 +550,12 @@
           if (r.status === 200) {
             // Show what the config file has now for the keys the server kept
             const kept = (await r.json().catch(() => ({}))).kept || {};
-            for (const key of Object.keys(kept)) {
-              this.config[key] = kept[key] ?? this.optionDefault(key);
+            for (const key of Object.keys(sent)) {
+              const now = key in kept ? kept[key] ?? this.optionDefault(key) : sent[key];
+              // Changed again while the request was on its way: leave it, the next save sends it
+              if (this.config[key] === sent[key]) this.config[key] = now;
+              this.sharedLoaded[key] = now;
             }
-            this.rememberShared();
             this.saved = true
             return this.saved
           }

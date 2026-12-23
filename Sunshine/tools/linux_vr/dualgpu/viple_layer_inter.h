@@ -66,6 +66,7 @@ namespace viple_dual_inter {
     bool ro = false;  ///< 唯讀的深度：只讀不寫
     uint8_t load = 0;  ///< 診斷用，原樣印
     uint32_t layout = 0;  ///< 診斷用，原樣印
+    bool now = false;  ///< 不等 draw：load op 已經改了內容，或這一層結束時會 resolve
   };
 
   struct Ctx {  ///< 一條 command buffer 目前這一層的狀態
@@ -161,13 +162,14 @@ namespace viple_dual_inter {
       if (diag_) note_begin(x, a, n);
       // 先讀（保留的內容），再寫。能延後的延到第一筆 draw：這一層開始之後才整張清掉、或從頭到尾沒有 draw 碰到的，就沒有讀到
       const bool all = defer && n <= kMaxOut;
+      const auto later = [&](const Att &t) { return all && !t.now; };
       for (int i = 0; i < n; i++)
         if (a[i].keeps) {
-          if (all) x.pend[x.npend++] = {a[i].img, a[i].depth, a[i].ro};
+          if (later(a[i])) x.pend[x.npend++] = {a[i].img, a[i].depth, a[i].ro};
           else read(x, a[i].img, kByOpaque, a[i].depth ? kKeepDepth : kKeep);
         }
       for (int i = 0; i < n; i++)
-        if (!a[i].keeps || (!all && !a[i].ro)) write(x, a[i].img);
+        if (!a[i].keeps || (!later(a[i]) && !a[i].ro)) write(x, a[i].img);
       return x.exec;
     }
 

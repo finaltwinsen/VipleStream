@@ -196,6 +196,14 @@ namespace vr::compat {
     return reason.find("development fault injection") != std::string_view::npos;
   }
 
+  /// §REVIEW-1223：雙卡 AV1 的編碼器開不起來時，產生原因字串的地方帶這一句。這是編碼格式的問題（dual_av1_failure_log_t 會改用
+  /// HEVC，冷卻後再試），不是這款遊戲不能分眼；記下去的話，「自動」之後連 HEVC 雙卡都不會用
+  inline constexpr std::string_view kDualAv1Only = " (dual-GPU AV1 only)";
+
+  inline bool failure_dual_av1_only(std::string_view reason) {
+    return reason.find(kDualAv1Only) != std::string_view::npos;
+  }
+
   /// §DUAL-BFAIL：layer 中途停分眼（DualDegraded）要記成哪一種。DegradeReason 7／8／9（viple_vr_ipc::degrade_reason_second_gpu：
   /// 第二張卡記憶體不足、回錯誤、卡住）是第二張卡自己出錯，和 Xid 同一類（second_gpu），不是「這款遊戲分不了眼」——後者
   /// （Unsupported、記憶體位址不同…）記 dual_degraded，換了 server 版本就再試。DevInjected（5）的原因字串帶
