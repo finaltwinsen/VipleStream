@@ -3428,6 +3428,11 @@ static int RtpvAddPacketInternal(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int
             // wire 不變；server 只讀 missingPacketsBeforeHighestReceived）。
             // 附帶效益：刷新 server 端 lastFecStatusTime → ping-tick 自動讓位。
             {
+                // §REVIEW-1223 U1：上一幀的缺包數剛由 reportFinalFrameFecStatus() 送過，就不再當成整幀消失估一次。
+                // 只能等 IDR 的場次不推測、不會設 reportedLostFrame，所以用同一組條件再判斷一次（這幾個欄位此刻還是上一幀的值）
+                const bool counted = queue->reportedLostFrame ||
+                    (hadPending && !queue->receivedOosData && (!queue->multiLink || queue->mlSpecLoss) &&
+                     queue->missingPackets > queue->bufferParityPackets);
                 uint32_t gap = nvPacket->frameIndex - queue->currentFrameNumber;
                 if (queue->currentFrameNumber == 0) {
                     // §FRZ-RESYNC-SENTINEL 2026-07-20：watchdog 完整 reset
@@ -3436,10 +3441,10 @@ static int RtpvAddPacketInternal(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int
                     // gap=4096 假回報，server AIMD 被釘死）。
                     gap = 0;
                 }
-                else if (queue->currentFrameNumber + 1 == nvPacket->frameIndex && queue->reportedLostFrame) {
-                    gap = 0;  // 唯一消失的幀已由 speculative 路徑回報過
+                else if (queue->currentFrameNumber + 1 == nvPacket->frameIndex && counted) {
+                    gap = 0;  // 唯一消失的幀已回報過
                 }
-                else if (queue->reportedLostFrame) {
+                else if (counted) {
                     gap--;    // 扣掉已回報的那一幀，其餘照算
                 }
                 if (gap > 4096) {

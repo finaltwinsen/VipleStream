@@ -10,7 +10,7 @@
 //   丟幀只能靠 IDR 恢復的場次        → 不會（§REVIEW-1223 U1）
 //
 // 另外測回報的範圍（多個 FEC block 的幀丟掉之後，下一幀整個不見也要報；報到最後放棄的那一幀）與 host 送得比要求小時
-// 補回來的封包長度（§REVIEW-1223 U1）。
+// 補回來的封包長度（§REVIEW-1223 U1）。也看回報給 host 的缺包總數：同一次丟失不可以算兩次。
 //
 // mlSpecLoss 平常由 VideoStream.c 每個封包設定（sgFlatSpecLoss）；這裡直接設欄位。封包的組法照 vr_repair_sim/sim.c。
 #include "Limelight-internal.h"
@@ -47,6 +47,7 @@ static int g_checks;
 
 // ── 佇列的外部相依 ──
 static int g_specCount, g_lostCount, g_fecStatusCount, g_doneCount;
+static unsigned g_missingSum;  // 回報給 host 的缺包總數
 static unsigned g_lastSpecFrame, g_lastDoneFrame, g_lastLostFrame;
 static bool g_noIdrNeeded = true;
 static int g_minLen, g_maxLen;
@@ -56,7 +57,10 @@ bool lossRecoversWithoutIdr(void) { return g_noIdrNeeded; }
 void connectionSawFrame(uint32_t frameIndex) { (void)frameIndex; }
 void vrmlNoteVideoUsed(int linkIdx) { (void)linkIdx; }
 int vrmlSendCtrl(const unsigned char* tlv, int length) { (void)tlv; (void)length; return 0; }
-void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS s) { (void)s; g_fecStatusCount++; }
+void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS s) {
+    g_fecStatusCount++;
+    g_missingSum += BE16(s->missingPacketsBeforeHighestReceived);
+}
 
 void notifyFrameLost(unsigned int frameNumber, bool speculative) {
     if (speculative) {
@@ -178,6 +182,7 @@ static void reset(bool multiLink, bool specLoss) {
     g_lastSpecFrame = g_lastDoneFrame = g_lastLostFrame = 0;
     g_noIdrNeeded = true;
     g_minLen = g_maxLen = 0;
+    g_missingSum = 0;
     deliverAll(1);  // 第 1 幀完整：建立基準
     CHECK(g_doneCount == 1);
 }
@@ -355,6 +360,40 @@ int main(void) {
         CHECK(g_minLen == size && g_maxLen == size);
         printf("  k host sends %d-byte packets (%d requested) -> recovered packet: %d\n", size, g_blocksize, g_maxLen);
         free(f2);
+    }
+
+    // l. 回報給 host 的缺包數：同一次丟失只算一次，和這場能不能不靠 IDR 恢復無關（host 的自動碼率照這個數字降）
+    for (n = 0; n < 2; n++) {
+        const bool noIdr = n == 0;
+
+        // 第 2 幀中間缺 4 個、下一幀接著到：只有真實的那 4 個
+        reset(false, false);
+        g_noIdrNeeded = noIdr;
+        deliver(2, 0);
+        deliver(2, 5);
+        deliver(2, 6);
+        deliver(2, 7);
+        deliverAll(3);
+        CHECK(g_specCount == (noIdr ? 1 : 0));
+        CHECK(g_fecStatusCount == 1 && g_missingSum == 4);
+        printf("  l 4 of 8 missing, %-15s         -> reports: %d, missing: %u\n",
+               noIdr ? "RFI session" : "IDR-only session", g_fecStatusCount, g_missingSum);
+
+        // 第 2 幀同上、第 3 幀整個不見：4 個，加上第 3 幀的 8 個
+        reset(false, false);
+        g_noIdrNeeded = noIdr;
+        deliver(2, 0);
+        deliver(2, 5);
+        deliverAll(4);
+        CHECK(g_fecStatusCount == 2 && g_missingSum == 4 + T_BT);
+
+        // 缺的在幀尾（看不出中間少了什麼）：估一整幀，維持原狀
+        reset(false, false);
+        g_noIdrNeeded = noIdr;
+        deliver(2, 0);
+        deliver(2, 1);
+        deliverAll(3);
+        CHECK(g_fecStatusCount == 2 && g_missingSum == T_BT);
     }
 
     printf("%s: %d checks, %d failed\n", g_fail == 0 ? "PASS" : "FAIL", g_checks, g_fail);

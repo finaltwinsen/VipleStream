@@ -3,10 +3,11 @@
 #ifdef VIPLE_MPQUIC
 #include "QuicTransport.h"
 #include "QuicSessionProof.h"  // §Q-SESSION-TOKEN（R020）
+#endif
 
+// §REVIEW-1223 U1：放在 #ifdef 外面。瀏覽器閘道編這份檔時沒有 VIPLE_MPQUIC，Linux 的其他標頭不會帶進 INT_MIN／INT_MAX
 #include <errno.h>
 #include <limits.h>
-#endif
 
 #define RTSP_CONNECT_TIMEOUT_SEC 10
 #define RTSP_RECEIVE_TIMEOUT_SEC 15
