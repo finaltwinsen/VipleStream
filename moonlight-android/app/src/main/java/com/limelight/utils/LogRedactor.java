@@ -1,9 +1,11 @@
 package com.limelight.utils;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -14,6 +16,29 @@ public final class LogRedactor {
     private static final Pattern EMAIL = Pattern.compile(
             "(?i)(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9-]+(?:\\.[A-Z0-9-]+)*\\.[A-Z]{2,}(?![A-Z0-9])");
 
+    // 前面不是識別字（basalt= 不動），或是百分號編碼的 & 與 ?
+    private static final String FIELD_START = "(?:(?<![A-Za-z0-9_])|(?<=%26)|(?<=%3F))";
+    // 欄位名稱後面可以是 "、=、:、%3D 與值的開頭引號（含跳脫過的 \"）；空白只認同一行的
+    private static final String FIELD_SEP = "(?:\\\\?\")?[ \\t]*(?:=|:|%3D)[ \\t]*(?:\\\\?[\"'])?";
+    private static final String FIELD_VALUE = "[^\\s&\"'<>\\\\]+";
+
+    private static final Pattern KEY_FIELD = Pattern.compile("(?i)" + FIELD_START
+            + "((?:rikeyid|rikey|salt|clientcert|clientchallenge|serverchallengeresp|clientpairingsecret|viplerelay_tunnels)"
+            + FIELD_SEP + ")" + FIELD_VALUE);
+    private static final Pattern AUTH_HEADER = Pattern.compile("(?i)(?<![A-Za-z0-9_])(authorization"
+            + "(?:\\\\?\")?[ \\t]*(?:=|:)[ \\t]*(?:\\\\?[\"'])?(?:(?:bearer|basic|token)[ \\t]+)?+)[^\\s\"'<>]+");
+    private static final Pattern BEARER = Pattern.compile("(?i)(?<![A-Za-z0-9_])(bearer[ \\t]+)[A-Za-z0-9._~+/=-]{8,}");
+    private static final Pattern FULL_FIELD = Pattern.compile("(?i)" + FIELD_START
+            + "((?:access_token|refresh_token|id_token|auth_token|api_key|apikey)" + FIELD_SEP + ")" + FIELD_VALUE);
+    // 前 8 碼後面直接是刪節號（… 或 ...）的是截過的，不動
+    private static final Pattern PREFIX_FIELD = Pattern.compile("(?i)" + FIELD_START
+            + "((?:token|query_id)" + FIELD_SEP + "[^\\s&\"'<>\\\\]{8})(?!\u2026|\\.\\.\\.(?:[\\s&\"'<>\\\\]|$))" + FIELD_VALUE);
+    private static final Pattern WINDOWS_HOME = Pattern.compile("(?i)([\\\\/]Users[\\\\/])"
+            + "[^\\\\/\\s\"<>:|*?]+(?:[ \\t]+(?![A-Za-z_][A-Za-z0-9_]*=)[^\\\\/\\s\"<>:|*?]+)*");
+    private static final Pattern UNIX_HOME = Pattern.compile("(?i)([\\\\/]home[\\\\/])[^\\\\/\\s\"<>:|*?]+");
+    // 選檔的 content:// 網址可能帶檔名（例外訊息會印出來），只留提供者
+    private static final Pattern CONTENT_URI = Pattern.compile("(?i)(content://[A-Za-z0-9._-]+/)[^\\s\"'<>]+");
+
     private LogRedactor() {
     }
 
@@ -21,10 +46,49 @@ public final class LogRedactor {
         if (text == null) {
             return null;
         }
+        // §REVIEW-1224 S4-4：跟桌面 client（logredactor.cpp）同樣的三組規則與順序。金鑰欄位與 token 要在名稱之前：
+        // 名稱剛好是值的一小段時會把值切開，後面就只遮得到前半段
+        String masked = redactKeyFields(text);
+        masked = redactTokenFields(masked);
         // §LOGDROP：名稱先遮。電腦名稱若剛好是一組公開 IP，要整段換成 <redacted>。
-        String masked = redactSecrets(text, extraSecrets);
+        masked = redactSecrets(masked, extraSecrets);
+        masked = redactHomeDirNames(masked);
+        masked = CONTENT_URI.matcher(masked).replaceAll("$1<redacted>");
         masked = redactStructured(masked);
         return redactEmails(masked);
+    }
+
+    /**
+     * 一個檔名寫進 log 的樣子，例如 {@code ext=.mp4 name_len=12}（跟主機的 loggable::file() 同樣的格式；長度是 UTF-8 位元組數）。
+     */
+    public static String describeFile(String name) {
+        if (name == null) {
+            return "ext=other name_len=0";
+        }
+        String base = name.substring(Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\')) + 1);
+        int dot = base.lastIndexOf('.');
+        String ext = dot > 0 ? base.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+        return "ext=" + (ext.matches("[a-z0-9]{1,5}") ? "." + ext : "other")
+                + " name_len=" + base.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    // §LOG-KEYFIELD：請求網址裡的金鑰欄位與配對的握手資料。清單跟桌面 client、主機端 print_req() 一樣，要一起改。
+    private static String redactKeyFields(String text) {
+        return KEY_FIELD.matcher(text).replaceAll("$1<redacted>");
+    }
+
+    // §REPORT-TOKEN：token／query_id 超過 8 個字元的截成前 8 碼加「…」，其餘（Authorization、Bearer、api_key…）整個值換掉。
+    private static String redactTokenFields(String text) {
+        String out = AUTH_HEADER.matcher(text).replaceAll("$1<redacted>");
+        out = BEARER.matcher(out).replaceAll("$1<redacted>");
+        out = FULL_FIELD.matcher(out).replaceAll("$1<redacted>");
+        return PREFIX_FIELD.matcher(out).replaceAll("$1\u2026");
+    }
+
+    // 使用者目錄的名稱（C:/Users/<名稱>、/home/<名稱>）。Windows 的名稱可以有空白，/home/ 的不會
+    private static String redactHomeDirNames(String text) {
+        String out = WINDOWS_HOME.matcher(text).replaceAll("$1<redacted>");
+        return UNIX_HOME.matcher(out).replaceAll("$1<redacted>");
     }
 
     // §LOGDROP：MAC 也是多組十六進位加冒號。先遮 MAC，否則會整段變成 <ipv6>，前三組就留不住。

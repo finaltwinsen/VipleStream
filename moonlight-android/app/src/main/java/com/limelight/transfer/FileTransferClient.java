@@ -30,6 +30,7 @@ import android.provider.OpenableColumns;
 import android.util.Log;
 
 import com.limelight.R;
+import com.limelight.utils.LogRedactor;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -230,7 +231,7 @@ public class FileTransferClient {
                     postResult(obj);
                 } catch (JSONException ignored) {}
                 emit(appContext.getString(R.string.xfer_cancelled), true);
-                Log.i(TAG, "[VIPLE-XFER] pick canceled by user token=" + pick);
+                Log.i(TAG, "[VIPLE-XFER] pick canceled by user token=" + shortToken(pick));
             }
             return;
         }
@@ -251,7 +252,12 @@ public class FileTransferClient {
             postResult(obj);
         } catch (JSONException ignored) {}
         emit(appContext.getString(R.string.xfer_cancelled), true);
-        Log.i(TAG, "[VIPLE-XFER] cancel token=" + token);
+        Log.i(TAG, "[VIPLE-XFER] cancel token=" + shortToken(token));
+    }
+
+    /** §REVIEW-1224 S4-4：token 是 /transfer/* 的存取憑證，log 只印前 8 碼（跟主機的 log 對得起來）。 */
+    private static String shortToken(String token) {
+        return token != null && token.length() > 8 ? token.substring(0, 8) + "..." : token;
     }
 
     private boolean isCanceled(String token) {
@@ -426,7 +432,8 @@ public class FileTransferClient {
         String token = cmd.optString("token", "");
         String filename = cmd.optString("filename", "");
         long size = cmd.optLong("size", 0);
-        Log.i(TAG, "[VIPLE-XFER] cmd type=" + type + " token=" + token + " filename=" + filename + " size=" + size);
+        Log.i(TAG, "[VIPLE-XFER] cmd type=" + type + " token=" + shortToken(token)
+                + (filename.isEmpty() ? "" : " " + LogRedactor.describeFile(filename)) + " size=" + size);  // 不印檔名（log 會匿名上傳）
         switch (type) {
             case "list_dir":
                 handleListDir(token);
@@ -436,7 +443,7 @@ public class FileTransferClient {
                 break;
             case "upload_from_client":
                 // §XFER-PICK：不再依 server 給的檔名從 Downloads 取檔（client 端沒有同意）。要送檔改走 pick_upload
-                Log.w(TAG, "[VIPLE-XFER] upload_from_client rejected (picker_required) token=" + token);
+                Log.w(TAG, "[VIPLE-XFER] upload_from_client rejected (picker_required) token=" + shortToken(token));
                 postFailed(token, "picker_required");
                 break;
             case "pick_upload":
@@ -453,7 +460,7 @@ public class FileTransferClient {
                         requester.cancelPick(token);
                     }
                     emit(appContext.getString(R.string.xfer_cancelled), true);
-                    Log.i(TAG, "[VIPLE-XFER] pick canceled by server token=" + token);
+                    Log.i(TAG, "[VIPLE-XFER] pick canceled by server token=" + shortToken(token));
                 }
                 break;
             default:
@@ -484,7 +491,7 @@ public class FileTransferClient {
                 try {
                     body.run();
                 } catch (Exception e) {
-                    Log.w(TAG, "[VIPLE-XFER] transfer error token=" + token, e);
+                    Log.w(TAG, "[VIPLE-XFER] transfer error token=" + shortToken(token), e);
                     if (!isCanceled(token)) {
                         postFailed(token, "client_error");
                     }
@@ -505,7 +512,7 @@ public class FileTransferClient {
      * 不會一直等）；新 server 不會送這個命令。
      */
     private void handleListDir(String queryId) throws JSONException {
-        Log.w(TAG, "[VIPLE-XFER] list_dir rejected (picker_required) query_id=" + queryId);
+        Log.w(TAG, "[VIPLE-XFER] list_dir rejected (picker_required) query_id=" + shortToken(queryId));
         JSONObject out = new JSONObject();
         out.put("kind", "listing");
         out.put("query_id", queryId);
@@ -537,18 +544,18 @@ public class FileTransferClient {
         ack.put("token", token);
         postResult(ack);
         emit(appContext.getString(R.string.xfer_pick_prompt), false);
-        Log.i(TAG, "[VIPLE-XFER] pick_upload: asking the activity to open the document picker token=" + token);
+        Log.i(TAG, "[VIPLE-XFER] pick_upload: asking the activity to open the document picker token=" + shortToken(token));
         requester.requestPick(token);
     }
 
     /** §XFER-PICK：Game 拿到使用者選的檔案（任何執行緒）。token 對不上（已取消）就忽略。 */
     public void onFilePicked(String token, Uri uri) {
         if (token == null || uri == null || !pendingPickToken.compareAndSet(token, null)) {
-            Log.i(TAG, "[VIPLE-XFER] pick result ignored token=" + token);
+            Log.i(TAG, "[VIPLE-XFER] pick result ignored token=" + shortToken(token));
             return;
         }
         final long chunkSize = pendingPickChunkSize;
-        Log.i(TAG, "[VIPLE-XFER] pick_upload: user chose a document token=" + token + " chunk=" + chunkSize);
+        Log.i(TAG, "[VIPLE-XFER] pick_upload: user chose a document token=" + shortToken(token) + " chunk=" + chunkSize);
         startTransfer(token, () -> handlePickedUpload(token, uri, chunkSize));
     }
 
@@ -557,7 +564,7 @@ public class FileTransferClient {
         if (token == null || !pendingPickToken.compareAndSet(token, null)) {
             return;
         }
-        Log.i(TAG, "[VIPLE-XFER] pick_upload ended without a file token=" + token + " error=" + error);
+        Log.i(TAG, "[VIPLE-XFER] pick_upload ended without a file token=" + shortToken(token) + " error=" + error);
         postFailed(token, error);
         if ("cancelled".equals(error)) {
             emit(appContext.getString(R.string.xfer_cancelled), true);
@@ -570,7 +577,7 @@ public class FileTransferClient {
     private void handleDownload(String token, String filename, long expectedSize) throws Exception {
         String safeName = sanitizeFilename(filename);
         if (safeName == null) {
-            Log.w(TAG, "[VIPLE-XFER] download: bad filename " + filename);
+            Log.w(TAG, "[VIPLE-XFER] download: bad filename (" + LogRedactor.describeFile(filename) + ")");
             postFailed(token, "bad_filename");  // §REVIEW-1103：原本不回報，server 端一直等
             return;
         }
@@ -696,7 +703,7 @@ public class FileTransferClient {
             emit(appContext.getString(R.string.xfer_receive_failed, safeName), true);
             postFailed(token, "io_error");
         }
-        Log.i(TAG, "[VIPLE-XFER] download finished token=" + token + " ok=" + ok
+        Log.i(TAG, "[VIPLE-XFER] download finished token=" + shortToken(token) + " ok=" + ok
                 + " canceled=" + canceled + " bytes=" + total);
     }
 
@@ -716,7 +723,7 @@ public class FileTransferClient {
         }
         String safeName = uploadName(displayName);
         if (safeName == null) {
-            Log.w(TAG, "[VIPLE-XFER] pick upload: unusable display name " + displayName);
+            Log.w(TAG, "[VIPLE-XFER] pick upload: unusable display name (" + LogRedactor.describeFile(displayName) + ")");
             emit(appContext.getString(R.string.xfer_send_failed, displayName != null ? displayName : ""), true);
             postFailed(token, "bad_filename");
             return;
@@ -806,7 +813,7 @@ public class FileTransferClient {
                 postFailed(token, "upload_failed");
             }
         }
-        Log.i(TAG, "[VIPLE-XFER] upload finished token=" + token + " ok=" + ok + " canceled=" + canceled
+        Log.i(TAG, "[VIPLE-XFER] upload finished token=" + shortToken(token) + " ok=" + ok + " canceled=" + canceled
                 + " size=" + fileSize);
     }
 
@@ -819,7 +826,7 @@ public class FileTransferClient {
     private void handleChunkedUpload(String token, Uri srcUri, String safeName, long size, long segment) throws Exception {
         ContentResolver cr = appContext.getContentResolver();
         ChunkUploadPlan plan = new ChunkUploadPlan(size >= 0 ? size : -1, segment);
-        final String shortToken = token.length() > 8 ? token.substring(0, 8) + "..." : token;
+        final String shortToken = shortToken(token);
         final long declared = Math.max(size, 0);
         Log.i(TAG, "[VIPLE-XFER] chunked upload started token=" + shortToken + " size=" + size + " seg=" + segment);
         final long startNs = System.nanoTime();

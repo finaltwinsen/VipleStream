@@ -134,4 +134,51 @@ public class LogRedactorTest {
         Assert.assertEquals("to <ip>.", LogRedactor.redact("to 8.8.8.8.", null));
         Assert.assertEquals("8.8.8.8.1", LogRedactor.redact("8.8.8.8.1", null));
     }
+
+    private static void expect(String expected, String input) {
+        Assert.assertEquals(expected, LogRedactor.redact(input, null));
+        Assert.assertEquals("again: " + input, expected, LogRedactor.redact(expected, null));
+    }
+
+    // §REVIEW-1224 S4-4：以下三組規則跟桌面 client 一樣
+    @Test
+    public void keyFieldsAreMasked() {
+        expect("/launch?rikey=<redacted>&rikeyid=<redacted>&mode=1", "/launch?rikey=00ff00ff&rikeyid=-12&mode=1");
+        expect("{\"rikey\": \"<redacted>\", \"x\": 1}", "{\"rikey\": \"00ff\", \"x\": 1}");
+        expect("a%26salt%3D<redacted>&b", "a%26salt%3Dabcd&b");
+        expect("basalt=abcd", "basalt=abcd");
+        expect("/pair?salt=\nnext line", "/pair?salt=\nnext line");
+    }
+
+    @Test
+    public void tokenFieldsKeepOnlyThePrefix() {
+        expect("token=0a1b2c3d\u2026 size=5", "token=0a1b2c3d4e5f6071 size=5");
+        expect("{\"token\":\"0a1b2c3d\u2026\",\"size\":5}", "{\"token\":\"0a1b2c3d4e5f6071\",\"size\":5}");
+        expect("query_id=0a1b2c3d\u2026", "query_id=0a1b2c3d4e5f6071");
+        expect("token=0a1b2c3d... size=5", "token=0a1b2c3d... size=5");
+        expect("token=short x", "token=short x");
+        expect("csrf_token=0a1b2c3d4e5f6071", "csrf_token=0a1b2c3d4e5f6071");
+        expect("access_token=<redacted> x", "access_token=0a1b x");
+        expect("Authorization: Bearer <redacted>", "Authorization: Bearer abcdefghijkl");
+        expect("sent bearer <redacted> ok", "sent bearer abcdefghijkl ok");
+    }
+
+    @Test
+    public void userFoldersAndDocumentUrisAreMasked() {
+        expect("open C:\\Users\\<redacted>\\a.txt", "open C:\\Users\\John Doe\\a.txt");
+        expect("open C:/Users/<redacted> size=3", "open C:/Users/john size=3");
+        expect("open /home/<redacted>/a.txt", "open /home/alice/a.txt");
+        expect("open failed: content://com.example.docs/<redacted> now",
+                "open failed: content://com.example.docs/document/primary%3AMy%20letter.pdf now");
+    }
+
+    @Test
+    public void fileDescriptionHasNoName() {
+        Assert.assertEquals("ext=.pdf name_len=16", LogRedactor.describeFile("offer letter.PDF"));
+        Assert.assertEquals("ext=.mp4 name_len=5", LogRedactor.describeFile("a/b\\c.mp4"));
+        Assert.assertEquals("ext=other name_len=8", LogRedactor.describeFile("Makefile"));
+        Assert.assertEquals("ext=other name_len=7", LogRedactor.describeFile(".secret"));
+        Assert.assertEquals("ext=other name_len=10", LogRedactor.describeFile("\u5831\u544a.\u6a94"));
+        Assert.assertEquals("ext=other name_len=0", LogRedactor.describeFile(null));
+    }
 }

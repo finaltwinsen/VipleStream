@@ -798,7 +798,8 @@ public class NvHTTP {
     // §REVIEW-1215 R040：/pair、/launch、/resume 的 query 帶 rikey／配對握手資料，回應也有配對秘密。
     // debug build 的 verbose 原本把完整 URL 與回應印進 logcat／匿名 log；這幾個路徑改成不印敏感內容。
     private static boolean isSensitiveVerbosePath(String path) {
-        return "pair".equals(path) || "launch".equals(path) || "resume".equals(path);
+        // §REVIEW-1224 S4-3：steamprofiles、steamswitch 的 query 與回應是登入帳號
+        return "pair".equals(path) || "launch".equals(path) || "resume".equals(path) || path.startsWith("steam");
     }
 
     // §REVIEW-1223 U1：以前整包讀進記憶體才解析，沒有上限。邊收邊看，超過就當成失敗
