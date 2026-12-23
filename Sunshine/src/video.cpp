@@ -4518,6 +4518,10 @@ namespace video {
           bool isDecrease = *newBitrateKbps < last_applied_bitrate_kbps;
           if (apply_encoder_bitrate(*newBitrateKbps, isDecrease)) {
             last_applied_bitrate_kbps = *newBitrateKbps;
+            // §ENC-STILL：換碼率會強制 IDR 的編碼器（Linux 的 FFmpeg nvenc），新的關鍵幀比較糊，要照原速補
+            if (abr_signals::rate_change_forces_idr.load(std::memory_order_relaxed)) {
+              still_activity("key frame");
+            }
             if (applied_kbps) {
               *applied_kbps = last_applied_bitrate_kbps;  // 編碼器重建時從這裡接著跑
             }
@@ -4599,7 +4603,7 @@ namespace video {
       bool enc_dup_this = false;  // §ENC-DUP：這一張是等到逾時才重編的（要了 IDR 而不等影像的那種不算）
       std::shared_ptr<platf::img_t> active_img;  // §VR-FRUC-SRV：持有至 encode() 返回，避免並行 MV 讀取期間 capture_texture 歸還被覆寫
 
-      if (requested_idr_frame) {
+      if (requested_idr_frame || idr_noted_frame == frame_nr) {  // 後者：作廢參考退回的、降碼時一起送的
         still_activity("key frame");
       }
       const auto pop_now = std::chrono::steady_clock::now();
