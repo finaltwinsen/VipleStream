@@ -2,6 +2,7 @@
 #include "launchconnectretry.h"
 #include "hosthttprules.h"
 #include "pinnedcert.h"
+#include "untrustedimage.h"
 #include <Limelight.h>
 
 #include <QDebug>
@@ -13,7 +14,6 @@
 #include <QTimer>
 #include <QXmlStreamReader>
 #include <QSslKey>
-#include <QImageReader>
 #include <QtEndian>
 #include <QNetworkProxy>
 
@@ -541,15 +541,11 @@ NvHTTP::getBoxArt(int appId)
                                           REQUEST_TIMEOUT_MS,
                                           NvLogLevel::NVLL_VERBOSE);
     // §REVIEW-1127 qt_ui #16：回應沒有大小上限、整個解碼。正常封面通常 < 1 MB；超過 16 MiB 就不解，
-    // 解碼的配置上限也從 Qt 預設的 256 MB 降到 64 MB
+    // 解碼的配置上限也降低（untrustedimage.h）
     static constexpr qint64 kMaxBoxArtBytes = 16ll * 1024 * 1024;
     QImage image;
     if (reply->bytesAvailable() <= kMaxBoxArtBytes) {
-        QImageReader reader(reply);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-        reader.setAllocationLimit(64);
-#endif
-        image = reader.read();
+        image = UntrustedImage::decode(reply->readAll());  // §REVIEW-1224 S3-1：只接受 PNG 與 JPEG
     }
     else {
         qWarning() << "[VIPLE-BOXART] appasset response too large:" << reply->bytesAvailable() << "bytes, app" << appId;

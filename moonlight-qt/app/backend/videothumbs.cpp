@@ -4,6 +4,7 @@
 #include "nvcomputer.h"
 #include "nvhttp.h"
 #include "path.h"
+#include "untrustedimage.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -333,7 +334,7 @@ private:
                 NvHTTP http(address, httpsPort, serverCert);
                 const QByteArray data = http.openConnectionToBytes(http.httpsBaseUrl(), QStringLiteral("viple/media/thumb"), query,
                                                                    kHostTimeoutMs, NvHTTP::NvLogLevel::NVLL_NONE);
-                img = QImage::fromData(data);
+                img = UntrustedImage::decode(data);  // §REVIEW-1224 S3-1
                 if (img.isNull()) {
                     // 舊 server 對不認得的路徑回 HTTP 200＋404 的 XML：確定沒有
                     err = QStringLiteral("bad image data");
@@ -420,7 +421,7 @@ private:
             QImage img;
             bool definitive = reply->error() == QNetworkReply::ContentNotFoundError;
             if (reply->error() == QNetworkReply::NoError) {
-                img = QImage::fromData(reply->readAll());
+                img = UntrustedImage::decode(reply->readAll());  // §REVIEW-1224 S3-1
                 if (img.isNull()) {
                     definitive = true;
                 }

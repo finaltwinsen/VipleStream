@@ -415,6 +415,7 @@ HEADERS += \
     backend/nvpairingmanager.h \
     backend/pinnedcert.h \
     backend/hosthttprules.h \
+    backend/untrustedimage.h \
     backend/taskgate.h \
     backend/computermanager.h \
     backend/uiactivity.h \
