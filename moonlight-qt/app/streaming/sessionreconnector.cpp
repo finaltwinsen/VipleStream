@@ -7,6 +7,7 @@
 
 #include "SDL_compat.h"
 
+#include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QReadLocker>
 #include <QRunnable>
@@ -85,6 +86,9 @@ private:
 SessionReconnector::SessionReconnector(QObject* parent)
     : QObject(parent)
 {
+    // §REVIEW-1223 R7M1：直接關掉程式時沒有人按返回，main() 收尾又要等全域執行緒池做完。不在這裡取消，
+    // 視窗關了行程還會留到等滿為止，期間重開程式會被當成已經在執行
+    connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &SessionReconnector::cancel);
 }
 
 SessionReconnector::~SessionReconnector()
