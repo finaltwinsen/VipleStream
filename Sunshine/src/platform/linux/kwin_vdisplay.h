@@ -19,6 +19,7 @@
 #include <mutex>
 
 #include "kwin_vdisplay_logic.h"
+#include "kwin_vdisplay_policy.h"
 
 namespace kwin_vdisplay {
 
@@ -29,6 +30,12 @@ namespace kwin_vdisplay {
     double hz = 0.0;  ///< 虛擬螢幕實際的更新率
     logic::geometry_t geo;  ///< uinput 絕對座標用的外框與位移
     bool exclusive = false;  ///< 實體螢幕已停用
+    // §KWIN-MODE-INPLACE：這次怎麼準備好的、花在哪裡（[VIPLE-KWIN-MODE] 用）
+    policy::path_e path = policy::path_e::fresh;
+    std::int64_t lock_ms = 0;  ///< 等上一個虛擬螢幕收完（管理者的鎖）
+    std::int64_t teardown_ms = 0;  ///< 收掉舊模式的虛擬螢幕
+    std::int64_t setup_ms = 0;  ///< 建立與對模式
+    bool inplace = false;  ///< node 是改模式後另外開的串流（stream_output），不是建立虛擬輸出的那一條
   };
 
   /// 擷取端持有的租約；最後一份放開後 3 秒收掉虛擬螢幕。
@@ -91,7 +98,7 @@ namespace kwin_vdisplay {
   /**
    * @brief §LINUX-VDISP-ASYNC：在背景執行緒 acquire。
    *
-   * 建立虛擬螢幕要 0.6–11 秒（KWin 先套用記住的排列、關實體螢幕要 modeset，改更新率還要重建一次），
+   * 建立虛擬螢幕要 0.6–11 秒（KWin 先套用記住的排列、關實體螢幕要 modeset；2.1.188 以前換模式還要重建一次），
    * 同步做會擋住擷取執行緒：編碼器建不起來、client 收不到任何一張畫面，外網 client 的 10 秒首幀逾時會先到
    * （moonlight-common-c 的 FIRST_FRAME_TIMEOUT_SEC）。改成背景建立，擷取端先讓編碼器送黑畫面。
    */
@@ -131,6 +138,12 @@ namespace kwin_vdisplay {
    * 如果一張影像都匯入不了（capture_import_diag.h 的計數），維持最短間隔後提早結束，下一次建立擷取就再試虛擬螢幕。
    */
   void note_failure();
+
+  /**
+   * @brief §KWIN-MODE-INPLACE：原地換模式開的串流接不上或沒有畫面。這個行程之後換模式都關掉再建；
+   * 不算虛擬螢幕失敗（不退回一般擷取），呼叫端放掉租約（abandon）後重建擷取，就會用以前的做法再建一次。
+   */
+  void note_inplace_failure(const char *why);
 
   /// 虛擬螢幕已經接上 PipeWire、開始擷取：連續失敗次數歸零。
   void note_success();

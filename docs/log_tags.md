@@ -2612,6 +2612,22 @@ Linux host（§HOTSPOT-LINUX，2.0.466，`Sunshine/src/platform/linux/vr_linux_h
   - 冷卻 30 s 起、連續取消每次加倍、上限 10 min；授權成功就歸零。
   - 對話框要顯示程式名稱，systemd 單元必須叫 `app-app.viplestream.server.service`（portal 用 cgroup 單元名稱找 app ID）。
 
+### `[VIPLE-KWIN-MODE]` —— Linux 虛擬螢幕開場與換模式的黑畫面（§KWIN-MODE-INPLACE，2.1.189 起）
+伺服器端（`portalgrab.cpp`、`kwin_vdisplay.cpp`）。做法與時間線見 `docs/linux_virtual_display.md`「換模式不重建」。
+```
+[VIPLE-KWIN-MODE] black=%d ms: ready=%d (lock=%d teardown=%d setup=%d) connect=%d first-frame=%d path=fresh|inplace|recreate|reuse WxH@Hz
+[VIPLE-KWIN-MODE] the virtual output did not take the new mode in place; recreating it
+[VIPLE-KWIN-MODE] cannot capture the virtual output in place: failed: …|timeout|closed|output not announced|wayland connection lost|aborted (server stopping) (waited %d ms)
+[VIPLE-KWIN-MODE] in-place mode change is off for this server run; the virtual output is recreated instead
+[VIPLE-KWIN-MODE] in-place mode change gave no usable stream (cannot connect to PipeWire|negotiation failed|no frame|cannot attach); recreating the virtual output for mode changes from now on
+```
+  - `black` 每次在背景建立虛擬螢幕（或換模式）之後、第一張真正的畫面出來時印一行（info），從擷取建立起算，單位都是毫秒：
+    - `ready`＝虛擬螢幕準備好；括號裡 `lock` 是等上一個虛擬螢幕收完、`teardown` 是收掉舊模式的虛擬螢幕、`setup` 是建立與對模式（細分看同一時間的 `[VIPLE-VDISP] setup phases`）。
+    - `connect`＝接 PipeWire 與格式協商，`first-frame`＝接上之後到第一張畫面。
+  - `path`：`fresh` 建立一次就是要的模式；`inplace` 改模式、不重建；`recreate` 改模式後關掉再建（以前的做法，多兩次實體螢幕 modeset）；`reuse` 沿用 3 秒寬限內的、模式本來就相符。
+  - 換了解析度的場次應該是 `path=inplace`。看到 `recreate` 就往上找原因那一行。
+  - 已有虛擬螢幕、直接接上的場次（同模式重連、大小不同而重建擷取）不印 `black`。
+
 ### `[VIPLE-VDISP]` —— Linux 虛擬螢幕（§LINUX-VDISP，2026-12-07）
 伺服器端（`Sunshine/src/platform/linux/kwin_vdisplay.cpp`）。KDE Plasma 上平面串流擷取 KWin 虛擬螢幕、串流期間關實體螢幕，
 說明見 `docs/linux_virtual_display.md`。
@@ -2619,7 +2635,7 @@ Linux host（§HOTSPOT-LINUX，2.0.466，`Sunshine/src/platform/linux/vr_linux_h
 [VIPLE-VDISP] KWin zkde_screencast_unstable_v1 v%d available | compositor has no zkde_screencast_unstable_v1 …
 [VIPLE-VDISP] outputs before: [<name> on|off WxH@Hz pos=x,y prio=n scale=s]…
 [VIPLE-VDISP] watchdog pid=%d armed: <kscreen-doctor 參數>
-[VIPLE-VDISP] virtual output came up as WxH@Hz, want WxH@Hz      ← KWin 套用了上次的模式，接著改模式並重建
+[VIPLE-VDISP] virtual output came up as WxH@Hz, want WxH@Hz      ← KWin 套用了上次的模式，接著改模式（2.1.189 起不重建，見 [VIPLE-KWIN-MODE]）
 [VIPLE-VDISP] virtual output mode verified: WxH@Hz | mode mismatch: got … wanted … -- streaming the actual mode
 [VIPLE-VDISP] ready in %d ms: node=%u WxH@Hz exclusive=0|1 input offset=x,y desktop=WxH zkde v%d
 [VIPLE-VDISP] capturing virtual output WxH node=%u input offset=x,y desktop=WxH
@@ -2627,7 +2643,7 @@ Linux host（§HOTSPOT-LINUX，2.0.466，`Sunshine/src/platform/linux/vr_linux_h
 [VIPLE-VDISP] could not restore physical outputs (…) -- marker kept at <path>
 [VIPLE-VDISP] found <marker> from pid %d (server did not stop cleanly); restoring physical outputs
 [VIPLE-VDISP] virtual display unavailable; falling back to the regular capture
-[VIPLE-VDISP] setup phases (ms since start): outputs-read=%d created=%d listed=%d mode=%d exclusive=%d; created-wait=%d ms over N create(s), limit %d ms (slowest of last K: %d ms), attempt n/2
+[VIPLE-VDISP] setup phases (ms since start): outputs-read=%d created=%d listed=%d mode=%d exclusive=%d; created-wait=%d ms over N create(s), limit %d ms (slowest of last K: %d ms), attempt n/2; path=fresh|inplace|recreate|reuse mode-set=%d
 [VIPLE-VDISP] no created event within %d ms; virtual output listed=yes|no|unknown outputs now: …
 [VIPLE-VDISP] created arrived late, %d ms after the request (limit %d ms); using it
 [VIPLE-VDISP] virtual output not created: timeout|failed: …|wayland connection lost|closed|aborted (server stopping) (waited %d ms, limit %d ms)

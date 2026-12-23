@@ -216,4 +216,87 @@ namespace kwin_vdisplay::policy {
     }
   };
 
+  // ---------------------------------------------------------------- 換模式不重建（§KWIN-MODE-INPLACE，2.1.189 起）
+
+  /*
+   * KWin 建虛擬輸出時套用上次存下的模式，和這次要的不同就得改。協定的更新率上限在「開始錄這個輸出」的那一刻固定，以前的做法是
+   * 改模式 → 關掉虛擬輸出 → 同名再建。關掉的瞬間 KWin 會把實體螢幕打開、再建時又關掉，多兩次 modeset，黑畫面大半花在這裡。
+   * 改成：虛擬輸出留著，改完模式之後另外開一條「錄這個輸出」的串流（zkde_screencast 的 stream_output），更新率上限就是新的。
+   * 行不通（KWin 拒絕、沒有回應、接上了卻沒有畫面）時照舊關掉再建；確定不行就這個 server 行程都不再試。
+   */
+  inline constexpr std::int64_t k_inplace_output_ms = 500;  ///< 等 wl_output 的名稱出現
+  inline constexpr std::int64_t k_inplace_timeout_ms = 3'000;  ///< 等第二條串流的 created；輸出已經在，正常是幾十毫秒
+  inline constexpr std::int64_t k_inplace_first_frame_ms = 5'000;  ///< 接上之後這麼久沒有任何一張畫面＝這條串流不能用
+  inline constexpr int k_inplace_max_misses = 2;  ///< 連續沒有回應幾次就不再試（一次可能只是 KWin 剛好在忙）
+
+  /// 換模式不重建這條路還能不能用。呼叫端自己上鎖。
+  struct inplace_t {
+    bool disabled = false;
+    int misses = 0;
+
+    bool allowed() const {
+      return !disabled;
+    }
+
+    /// 開第二條串流的結果
+    void on_open(create_result_e r) {
+      switch (r) {
+        case create_result_e::created:
+          misses = 0;
+          break;
+        case create_result_e::failed:
+        case create_result_e::closed:
+          disabled = true;  // compositor 明確說不行，再試也一樣
+          break;
+        case create_result_e::timeout:
+        case create_result_e::other:
+          disabled = disabled || ++misses >= k_inplace_max_misses;
+          break;
+        case create_result_e::broken:
+        case create_result_e::aborted:
+          break;  // 連線斷了或 server 要停了，看不出這條路行不行
+      }
+    }
+
+    /// 開得起來，但是接不上 PipeWire 或沒有畫面
+    void on_capture_failed() {
+      disabled = true;
+    }
+  };
+
+  /**
+   * @brief 已經有虛擬螢幕、要換成另一個模式時，能不能原地換（不收掉再建）。
+   * 還有別的擷取者時不行：KWin 會讓虛擬輸出跟著主串流的消費端改大小，舊的擷取者會把模式改回去。
+   */
+  inline bool can_switch_in_place(bool stream_alive, int refs, const inplace_t &s) {
+    return stream_alive && refs == 0 && s.allowed();
+  }
+
+  /// 接上之後一直沒有畫面，要不要放棄這條原地換模式的串流、改成關掉再建
+  inline bool first_frame_overdue(bool inplace, bool got_frame, std::int64_t since_connected_ms) {
+    return inplace && !got_frame && since_connected_ms >= k_inplace_first_frame_ms;
+  }
+
+  /// 虛擬螢幕這次是怎麼準備好的（log 用）
+  enum class path_e {
+    fresh,  ///< 建立一次就是要的模式
+    inplace,  ///< 建立後（或沿用 3 秒寬限內的）改模式，不重建
+    recreate,  ///< 改模式後關掉再建（以前的做法）
+    reuse,  ///< 沿用寬限內的，模式本來就相符
+  };
+
+  inline const char *to_string(path_e p) {
+    switch (p) {
+      case path_e::fresh:
+        return "fresh";
+      case path_e::inplace:
+        return "inplace";
+      case path_e::recreate:
+        return "recreate";
+      case path_e::reuse:
+        return "reuse";
+    }
+    return "?";
+  }
+
 }  // namespace kwin_vdisplay::policy

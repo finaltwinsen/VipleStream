@@ -29,14 +29,14 @@ linux_virtual_display = disabled
 |---|---|
 | 建立 | KWin 的 `zkde_screencast_unstable_v1.stream_virtual_output_with_description`（v4+；v2–3 用 `stream_virtual_output`）。不跳對話框、系統服務也拿得到（KWin 只擋 flatpak／snap）。游標畫進畫面（embedded）。 |
 | 擷取 | KWin 交出 PipeWire node，沿用 `portalgrab.cpp` 的 PipeWire→（DMA-BUF→CUDA／記憶體）→編碼路徑，只換「node 從哪來」。不送 maxFramerate。 |
-| 更新率 | 協定沒有更新率參數（KWin 以 60 Hz 建立，PipeWire 的上限在串流建立時就固定），而且 KWin 依名稱記住上次的模式。建好後讀回模式，不對就：沒有這個模式時加自訂模式（`addCustomMode … reduced`）→ 切過去 → 關掉 → 同名再建，再讀回核對；仍不對就記 log、照實際模式串流。120 Hz 的 CVT reduced 實際是 119.88 Hz（差 0.5% 內算相符）。 |
+| 更新率 | 協定沒有更新率參數（KWin 以 60 Hz 建立，PipeWire 的上限在串流建立時就固定），而且 KWin 依名稱記住上次的模式。建好後讀回模式，不對就：沒有這個模式時加自訂模式（`addCustomMode … reduced`）→ 切過去 → 核對 → 另外開一條串流錄這個輸出（見「換模式不重建」；開不起來才關掉、同名再建）；仍不對就記 log、照實際模式串流。120 Hz 的 CVT reduced 實際是 119.88 Hz（差 0.5% 內算相符）。 |
 | 只留虛擬螢幕 | `kscreen-doctor output.Virtual-VipleStream.priority.1 …position.0,0 output.<實體>.disable`。KWin 會把這組排列記在「有虛擬螢幕」的那組設定裡，之後建立虛擬螢幕時 KWin 自己就會先關實體螢幕。 |
 | 輸入 | uinput 絕對座標照 kmsgrab 的做法：虛擬螢幕的位置＋所有開著的輸出的外框（串流期間它是唯一的螢幕，等於 0,0＋自己的大小）。 |
 | 收尾 | 最後一個擷取者放開後 3 秒收掉（擷取重建、同模式重連不必重建）。關串流 → KWin 移除虛擬輸出並套用「只有實體螢幕」的排列 → 讀回和標記檔比對，不一致就用 `kscreen-doctor` 改回（模式用目前清單裡大小相同、更新率最接近的編號，KWin 增減輸出時會重編模式編號）。 |
 
 ## 開場不卡（§LINUX-VDISP-ASYNC，2.0.464 起）
 
-建立虛擬螢幕要 0.6–11 秒（KWin 先套用記住的「有虛擬螢幕」排列、關實體螢幕要 modeset 約 4 秒；更新率和上次不同時還要
+建立虛擬螢幕要 0.6–11 秒（KWin 先套用記住的「有虛擬螢幕」排列、關實體螢幕要 modeset 約 4 秒；2.1.188 以前更新率和上次不同時還要
 改模式再重建一次）。2.0.462 在擷取執行緒上同步建立，這段時間編碼器建不起來、client 一張畫面都收不到；
 moonlight-common-c 的首幀逾時是 10 秒（`FIRST_FRAME_TIMEOUT_SEC`），外網 client 會先斷線或使用者看著白色方塊自己按結束
 （12-07 實例：CONNECTED 後 10.9 秒 DISCONNECTED；另一次 6 秒時使用者按 Ctrl+Alt+Shift+Q）。
@@ -48,6 +48,36 @@ moonlight-common-c 的首幀逾時是 10 秒（`FIRST_FRAME_TIMEOUT_SEC`），�
 
 不採用「依模式取不同名稱」：實測 KWin 把所有虛擬輸出都對到同一筆沒有 EDID 的輸出紀錄（同一個 uuid），名稱不同
 也套用上一次的模式與排列，無法每種模式各記一份。
+
+## 換模式不重建（§KWIN-MODE-INPLACE，2.1.189 起）
+
+開場的解析度或更新率和上次不同時，以前黑畫面平常 5–6 秒、最久看過 15 秒。時間線：
+
+| 步驟 | 等什麼 | 是真的在等 KWin 嗎 |
+|---|---|---|
+| 等上一個虛擬螢幕收完（上一場剛結束時） | 管理者的鎖 | 是（KWin 移除輸出、打開實體螢幕） |
+| 收掉舊模式的虛擬螢幕（3 秒寬限內換模式） | 輸出消失、實體螢幕恢復 | 是，但**不必要** |
+| 讀輸出清單、寫標記、起看門狗 | `kscreen-doctor` 一次 | 是（幾十到幾百毫秒） |
+| 建立虛擬輸出 | `created` 事件 | 是（KWin 關實體螢幕要 modeset，最久的一段） |
+| 加自訂模式、切模式 | `kscreen-doctor` 二到三次 | 是（輕） |
+| 關掉虛擬輸出、同名再建 | 輸出消失＋第二個 `created` | 是，但**不必要**：關掉的瞬間 KWin 打開實體螢幕，再建時又關一次，多兩次 modeset |
+| 只留虛擬螢幕 | `kscreen-doctor` 至少一次 | 已經是這樣時不必要 |
+| 接 PipeWire、等第一張畫面 | 協商、第一張影像 | 是（幾十毫秒） |
+
+要重建的原因只有一個：串流的更新率上限在開始錄的那一刻固定。所以改成**虛擬輸出留著，改完模式後用
+`zkde_screencast_unstable_v1.stream_output` 另外開一條串流錄這個輸出**，上限就是新的模式。建立虛擬輸出的那一條只負責讓輸出
+存在（關了它 KWin 就收掉輸出），沒有人讀就不花力氣。3 秒寬限內換模式、而且沒有別的擷取者時也走這條路，實體螢幕不必打開又關掉。
+還有別的擷取者時照舊收掉再建：KWin 會讓虛擬輸出跟著主串流的消費端改大小，舊的擷取者會把模式改回去。
+
+不行的時候照舊關掉再建，client 只是多看一下黑畫面：KWin 明確拒絕、連續兩次沒有回應（每次最多 3 秒）、接不上 PipeWire、
+或接上 5 秒沒有任何一張畫面。後兩種會重建一次擷取，不算虛擬螢幕失敗（不退回一般擷取）。確定不行之後，這個 server 行程就不再試。
+規則在 `kwin_vdisplay_policy.h`（`inplace_t`）。
+
+等輸出清單變成要的樣子時，兩次 `kscreen-doctor` 之間從 150 ms 改成 50 ms；建好就已經只剩虛擬螢幕時不再多讀一次。
+KWin 真的慢的時候等待上限都和以前一樣。
+
+剩下的黑畫面大半是第一次建立時 KWin 關實體螢幕的 modeset，我們縮短不了。看 `[VIPLE-KWIN-MODE] black=…` 一行就知道花在哪裡
+（說明在 `docs/log_tags.md`）。
 
 ## 建不起來的時候（§LINUX-VDISP-FALLBACK，2026-12-19）
 

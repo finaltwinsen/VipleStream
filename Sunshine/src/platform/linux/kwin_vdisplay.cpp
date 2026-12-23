@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -57,6 +58,7 @@ namespace kwin_vdisplay {
     // §LINUX-VDISP-FALLBACK：等 KWin 的 created 事件的上限、逾時後要不要再試、失敗後退回一般擷取多久，
     // 都在 kwin_vdisplay_policy.h（純邏輯，tests/unit/test_kwin_vdisplay_policy.cpp）。原本是固定 10 秒與固定 10 分鐘。
     using policy::create_result_e;
+    constexpr auto k_outputs_poll = 50ms;  ///< 等輸出清單變成要的樣子時，兩次 kscreen-doctor 之間的間隔（它自己也要幾十毫秒以上）
     constexpr auto k_create_poll = 200ms;  ///< 等 created 期間多久看一次「server 要停了嗎」
     constexpr std::uint32_t k_pointer_embedded = 2;  ///< zkde_screencast pointer：游標畫進畫面
 
@@ -295,7 +297,7 @@ namespace kwin_vdisplay {
         if (clock_t_::now() >= deadline) {
           return last;
         }
-        std::this_thread::sleep_for(150ms);
+        std::this_thread::sleep_for(k_outputs_poll);
       }
     }
 
@@ -511,34 +513,20 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
       ///   上限放寬到 25～30 秒之後不能再一路等到底：server 停止時看門狗只等 10 秒（k_watchdog_script）。
       std::optional<std::uint32_t> create(int width, int height, std::chrono::milliseconds timeout, create_result_e &result, std::int64_t &waited_ms, const std::function<void()> &on_timeout, const std::function<bool()> &should_abort) {
         std::unique_lock lk(mtx_);
-        created_ = failed_ = closed_ = false;
-        node_ = 0;
+        destroy_stream_locked(main_);
         const auto t0 = clock_t_::now();
         const auto name = std::string {logic::k_virtual_name};
         if (version_ >= 4) {
-          stream_ = zkde_screencast_unstable_v1_stream_virtual_output_with_description(screencast_, name.c_str(), "VipleStream virtual display", width, height, wl_fixed_from_double(1.0), k_pointer_embedded);
+          main_.h = zkde_screencast_unstable_v1_stream_virtual_output_with_description(screencast_, name.c_str(), "VipleStream virtual display", width, height, wl_fixed_from_double(1.0), k_pointer_embedded);
         } else {
-          stream_ = zkde_screencast_unstable_v1_stream_virtual_output(screencast_, name.c_str(), width, height, wl_fixed_from_double(1.0), k_pointer_embedded);
+          main_.h = zkde_screencast_unstable_v1_stream_virtual_output(screencast_, name.c_str(), width, height, wl_fixed_from_double(1.0), k_pointer_embedded);
         }
-        zkde_screencast_stream_unstable_v1_add_listener(stream_, &stream_listener, this);
+        zkde_screencast_stream_unstable_v1_add_listener(main_.h, &stream_listener, &main_);
         wl_display_flush(display_);
         const auto answered = [&]() {
-          return created_ || failed_ || closed_ || broken_;
+          return main_.answered() || broken_;
         };
-        const auto deadline = t0 + timeout;
-        bool aborted = false;
-        while (!answered()) {
-          const auto now = clock_t_::now();
-          if (now >= deadline) {
-            break;
-          }
-          if (should_abort && should_abort()) {
-            aborted = true;
-            break;
-          }
-          const auto slice = std::min<clock_t_::duration>(deadline - now, k_create_poll);
-          cv_.wait_for(lk, slice, answered);
-        }
+        const bool aborted = wait_locked(lk, t0 + timeout, should_abort, answered);
         waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock_t_::now() - t0).count();
         if (!aborted && !answered() && on_timeout) {
           // 逾時的診斷要在關串流之前做（關了 KWin 就會把虛擬輸出收掉，看不出它當時建了沒）。放開鎖：讀輸出清單要跑
@@ -546,33 +534,71 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
           lk.unlock();
           on_timeout();
           lk.lock();
-          if (created_) {
+          if (main_.created) {
             waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock_t_::now() - t0).count();
             BOOST_LOG(warning) << "[VIPLE-VDISP] created arrived late, "sv << waited_ms << " ms after the request (limit "sv << timeout.count() << " ms); using it"sv;
           }
         }
-        if (!created_) {
-          result = failed_ ? create_result_e::failed : broken_ ? create_result_e::broken : closed_ ? create_result_e::closed : aborted ? create_result_e::aborted : create_result_e::timeout;
+        if (!main_.created) {
+          result = failure_locked(main_, aborted);
           // 「timeout」開頭照舊（既有的 log 檢查在找這幾個字），後面補上等了多久與上限
-          BOOST_LOG(warning) << "[VIPLE-VDISP] virtual output not created: "sv
-                             << (failed_ ? "failed: " + fail_msg_ : broken_ ? "wayland connection lost"s : closed_ ? "closed"s : aborted ? "aborted (server stopping)"s : "timeout"s)
-                             << " (waited "sv << waited_ms << " ms, limit "sv << timeout.count() << " ms)"sv;
-          destroy_stream_locked();
+          BOOST_LOG(warning) << "[VIPLE-VDISP] virtual output not created: "sv << failure_text_locked(main_, result) << " (waited "sv << waited_ms << " ms, limit "sv << timeout.count() << " ms)"sv;
+          destroy_stream_locked(main_);
           return std::nullopt;
         }
         result = create_result_e::created;
-        return node_;
+        return main_.node;
+      }
+
+      /**
+       * @brief §KWIN-MODE-INPLACE：虛擬輸出留著，另外開一條錄這個輸出的串流；回傳它的 PipeWire node。
+       *
+       * 更新率上限照輸出「現在」的模式。建立虛擬輸出的那一條（main_）只負責讓輸出存在，沒有消費端就不花力氣；
+       * 這一條不會讓輸出跟著消費端改大小。上一次開的（有的話）先關掉。
+       */
+      std::optional<std::uint32_t> capture_output(const std::string &name, std::chrono::milliseconds timeout, create_result_e &result, std::int64_t &waited_ms, const std::function<bool()> &should_abort) {
+        std::unique_lock lk(mtx_);
+        destroy_stream_locked(cap_);
+        const auto t0 = clock_t_::now();
+        // 輸出的名稱事件由讀取執行緒收，可能比 kscreen-doctor 列出來還晚一點
+        bool aborted = wait_locked(lk, t0 + std::chrono::milliseconds {policy::k_inplace_output_ms}, should_abort, [&]() {
+          return broken_ || find_output_locked(name);
+        });
+        auto *out = aborted || broken_ ? nullptr : find_output_locked(name);
+        if (out) {
+          cap_.h = zkde_screencast_unstable_v1_stream_output(screencast_, out, k_pointer_embedded);
+          zkde_screencast_stream_unstable_v1_add_listener(cap_.h, &stream_listener, &cap_);
+          wl_display_flush(display_);
+          aborted = wait_locked(lk, t0 + timeout, should_abort, [&]() {
+            return cap_.answered() || broken_;
+          });
+        }
+        waited_ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock_t_::now() - t0).count();
+        if (!cap_.created) {
+          result = !out && !aborted && !broken_ ? create_result_e::other : failure_locked(cap_, aborted);
+          BOOST_LOG(warning) << "[VIPLE-KWIN-MODE] cannot capture the virtual output in place: "sv << (result == create_result_e::other ? "output not announced"s : failure_text_locked(cap_, result))
+                             << " (waited "sv << waited_ms << " ms)"sv;
+          destroy_stream_locked(cap_);
+          return std::nullopt;
+        }
+        result = create_result_e::created;
+        return cap_.node;
+      }
+
+      std::uint32_t version() const {
+        return version_;
       }
 
       /// 關掉目前的串流（KWin 收掉虛擬輸出）；連線保留
       void close_stream() {
         std::scoped_lock lk(mtx_);
-        destroy_stream_locked();
+        destroy_stream_locked(cap_);
+        destroy_stream_locked(main_);
       }
 
       bool stream_alive() {
         std::scoped_lock lk(mtx_);
-        return stream_ && created_ && !closed_ && !broken_;
+        return !broken_ && main_.alive() && (!cap_.h || cap_.alive());
       }
 
       void close() {
@@ -583,7 +609,12 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         }
         {
           std::scoped_lock lk(mtx_);
-          destroy_stream_locked();
+          destroy_stream_locked(cap_);
+          destroy_stream_locked(main_);
+          for (auto &o : outputs_) {
+            wl_output_release(o->h);
+          }
+          outputs_.clear();
         }
         if (screencast_) {
           zkde_screencast_unstable_v1_destroy(screencast_);
@@ -605,14 +636,86 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
       }
 
     private:
-      void destroy_stream_locked() {
-        if (stream_) {
-          zkde_screencast_stream_unstable_v1_close(stream_);
-          stream_ = nullptr;
+      /// 一條 zkde_screencast 串流的狀態（mtx_ 保護）；位址就是 listener 的 data
+      struct stream_t {
+        wl_conn_t *self = nullptr;
+        zkde_screencast_stream_unstable_v1 *h = nullptr;
+        bool created = false;
+        bool failed = false;
+        bool closed = false;
+        std::uint32_t node = 0;
+        std::string fail_msg {};
+
+        bool answered() const {
+          return created || failed || closed;
+        }
+
+        bool alive() const {
+          return h && created && !closed;
+        }
+      };
+
+      struct out_t {
+        wl_conn_t *self = nullptr;
+        wl_output *h = nullptr;
+        std::uint32_t global = 0;
+        std::string name;
+      };
+
+      /// 等到 pred 成立或期限到；每 k_create_poll 問一次 should_abort。回 true＝中途不等了。
+      template<class Pred>
+      bool wait_locked(std::unique_lock<std::mutex> &lk, clock_t_::time_point deadline, const std::function<bool()> &should_abort, Pred pred) {
+        while (!pred()) {
+          const auto now = clock_t_::now();
+          if (now >= deadline) {
+            break;
+          }
+          if (should_abort && should_abort()) {
+            return true;
+          }
+          cv_.wait_for(lk, std::min<clock_t_::duration>(deadline - now, k_create_poll), pred);
+        }
+        return false;
+      }
+
+      create_result_e failure_locked(const stream_t &s, bool aborted) const {
+        return s.failed ? create_result_e::failed : broken_ ? create_result_e::broken : s.closed ? create_result_e::closed : aborted ? create_result_e::aborted : create_result_e::timeout;
+      }
+
+      std::string failure_text_locked(const stream_t &s, create_result_e r) const {
+        switch (r) {
+          case create_result_e::failed:
+            return "failed: " + s.fail_msg;
+          case create_result_e::broken:
+            return "wayland connection lost";
+          case create_result_e::aborted:
+            return "aborted (server stopping)";
+          default:
+            return policy::to_string(r);
+        }
+      }
+
+      void destroy_stream_locked(stream_t &s) {
+        if (s.h) {
+          zkde_screencast_stream_unstable_v1_close(s.h);
           if (display_) {
             wl_display_flush(display_);
           }
         }
+        s.h = nullptr;
+        s.created = s.failed = s.closed = false;
+        s.node = 0;
+        s.fail_msg.clear();
+      }
+
+      /// 最後出現的同名輸出（關掉再建時舊的可能還沒收到移除通知）
+      wl_output *find_output_locked(const std::string &name) const {
+        for (auto it = outputs_.rbegin(); it != outputs_.rend(); ++it) {
+          if ((*it)->name == name) {
+            return (*it)->h;
+          }
+        }
+        return nullptr;
       }
 
       void dispatch_loop() {
@@ -664,39 +767,87 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         if (std::strcmp(iface, zkde_screencast_unstable_v1_interface.name) == 0 && !self->screencast_ && ver >= 2) {
           self->version_ = std::min<std::uint32_t>(ver, static_cast<std::uint32_t>(zkde_screencast_unstable_v1_interface.version));
           self->screencast_ = static_cast<zkde_screencast_unstable_v1 *>(wl_registry_bind(registry, name, &zkde_screencast_unstable_v1_interface, self->version_));
+        } else if (std::strcmp(iface, wl_output_interface.name) == 0 && ver >= k_wl_output_version) {
+          // §KWIN-MODE-INPLACE：要用名稱認出虛擬輸出，名稱事件從第 4 版才有
+          auto o = std::make_unique<out_t>();
+          o->self = self;
+          o->global = name;
+          o->h = static_cast<wl_output *>(wl_registry_bind(registry, name, &wl_output_interface, k_wl_output_version));
+          wl_output_add_listener(o->h, &output_listener, o.get());
+          std::scoped_lock lk(self->mtx_);
+          self->outputs_.push_back(std::move(o));
         }
       }
 
-      static void on_global_remove(void *, wl_registry *, std::uint32_t) {}
-
-      static void on_closed(void *data, zkde_screencast_stream_unstable_v1 *) {
+      static void on_global_remove(void *data, wl_registry *, std::uint32_t name) {
         auto *self = static_cast<wl_conn_t *>(data);
+        std::scoped_lock lk(self->mtx_);
+        std::erase_if(self->outputs_, [&](const auto &o) {
+          if (o->global != name) {
+            return false;
+          }
+          wl_output_release(o->h);
+          return true;
+        });
+      }
+
+      static void on_output_geometry(void *, wl_output *, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t, const char *, const char *, std::int32_t) {}
+
+      static void on_output_mode(void *, wl_output *, std::uint32_t, std::int32_t, std::int32_t, std::int32_t) {}
+
+      static void on_output_done(void *, wl_output *) {}
+
+      static void on_output_scale(void *, wl_output *, std::int32_t) {}
+
+      static void on_output_name(void *data, wl_output *, const char *name) {
+        auto *o = static_cast<out_t *>(data);
         {
-          std::scoped_lock lk(self->mtx_);
-          self->closed_ = true;
+          std::scoped_lock lk(o->self->mtx_);
+          o->name = name ? name : "";
+        }
+        o->self->cv_.notify_all();
+      }
+
+      static void on_output_description(void *, wl_output *, const char *) {}
+
+      // 事件進來時那條串流可能剛被關掉、又開了新的：用 proxy 核對，舊的不算
+      static void on_closed(void *data, zkde_screencast_stream_unstable_v1 *h) {
+        auto *s = static_cast<stream_t *>(data);
+        {
+          std::scoped_lock lk(s->self->mtx_);
+          if (s->h != h) {
+            return;
+          }
+          s->closed = true;
         }
         BOOST_LOG(info) << "[VIPLE-VDISP] compositor closed the virtual output stream"sv;
-        self->cv_.notify_all();
+        s->self->cv_.notify_all();
       }
 
-      static void on_created(void *data, zkde_screencast_stream_unstable_v1 *, std::uint32_t node) {
-        auto *self = static_cast<wl_conn_t *>(data);
+      static void on_created(void *data, zkde_screencast_stream_unstable_v1 *h, std::uint32_t node) {
+        auto *s = static_cast<stream_t *>(data);
         {
-          std::scoped_lock lk(self->mtx_);
-          self->created_ = true;
-          self->node_ = node;
+          std::scoped_lock lk(s->self->mtx_);
+          if (s->h != h) {
+            return;
+          }
+          s->created = true;
+          s->node = node;
         }
-        self->cv_.notify_all();
+        s->self->cv_.notify_all();
       }
 
-      static void on_failed(void *data, zkde_screencast_stream_unstable_v1 *, const char *error) {
-        auto *self = static_cast<wl_conn_t *>(data);
+      static void on_failed(void *data, zkde_screencast_stream_unstable_v1 *h, const char *error) {
+        auto *s = static_cast<stream_t *>(data);
         {
-          std::scoped_lock lk(self->mtx_);
-          self->failed_ = true;
-          self->fail_msg_ = error ? error : "";
+          std::scoped_lock lk(s->self->mtx_);
+          if (s->h != h) {
+            return;
+          }
+          s->failed = true;
+          s->fail_msg = error ? error : "";
         }
-        self->cv_.notify_all();
+        s->self->cv_.notify_all();
       }
 
       static void on_serial(void *, zkde_screencast_stream_unstable_v1 *, std::uint32_t, std::uint32_t) {}
@@ -708,23 +859,29 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         .failed = on_failed,
         .serial = on_serial,
       };
+      static constexpr std::uint32_t k_wl_output_version = 4;
+      static constexpr wl_output_listener output_listener {
+        .geometry = on_output_geometry,
+        .mode = on_output_mode,
+        .done = on_output_done,
+        .scale = on_output_scale,
+        .name = on_output_name,
+        .description = on_output_description,
+      };
 
       wl_display *display_ = nullptr;
       wl_registry *registry_ = nullptr;
       zkde_screencast_unstable_v1 *screencast_ = nullptr;
-      zkde_screencast_stream_unstable_v1 *stream_ = nullptr;
       std::uint32_t version_ = 0;
       int efd_ = -1;
       std::thread thread_;
 
       std::mutex mtx_;
       std::condition_variable cv_;
-      bool created_ = false;
-      bool failed_ = false;
-      bool closed_ = false;
       bool broken_ = false;
-      std::uint32_t node_ = 0;
-      std::string fail_msg_;
+      stream_t main_ {this};  ///< 建立虛擬輸出的那一條；關掉它 KWin 就收掉虛擬輸出
+      stream_t cap_ {this};  ///< §KWIN-MODE-INPLACE：改模式後另外開的那一條（沒有就是空的）
+      std::vector<std::unique_ptr<out_t>> outputs_;
     };
 
     /// 這個 compositor 有沒有 zkde_screencast（只有 KWin 有）。成功的結果記住；失敗 30 秒後再試。
@@ -759,7 +916,10 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
     class manager_t {
     public:
       std::shared_ptr<lease_t> acquire(int width, int height, double hz, bool allow_create, session_info_t &out_info, const std::function<bool()> &cancelled) {
+        const auto t_req = clock_t_::now();
         std::unique_lock lk(mtx_);
+        const auto lock_ms = ms_since(t_req);  // 上一個虛擬螢幕正在收（3 秒寬限剛到）時會等在這裡
+        std::int64_t teardown_ms = 0;
         // §REVIEW-1215 R007：shutdown() 之後不可再由背景 acquire 建立虛擬螢幕（會留下標記檔與看門狗）。
         if (stopping_) {
           return nullptr;
@@ -781,8 +941,20 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         }
         if (active_) {
           BOOST_LOG(info) << "[VIPLE-VDISP] mode change "sv << cur_w_ << 'x' << cur_h_ << '@' << cur_hz_ << " -> "sv << width << 'x' << height << '@' << hz;
+          // §KWIN-MODE-INPLACE：沒有別的擷取者時原地換模式，實體螢幕不必打開又關掉
+          bool in_place = false;
+          {
+            std::scoped_lock flk(fb_mtx_);
+            in_place = policy::can_switch_in_place(conn_ && conn_->stream_alive(), refs_, inplace_);
+          }
+          if (in_place && switch_in_place_locked(width, height, hz) == create_result_e::created) {
+            return commit_locked(width, height, hz, lock_ms, 0, ms_since(t_req) - lock_ms, out_info);
+          }
+          const auto t_down = clock_t_::now();
           teardown_locked("mode change");
+          teardown_ms = ms_since(t_down);
         }
+        const auto t_setup = clock_t_::now();
         // §LINUX-VDISP-FALLBACK：等 created 逾時（KWin 主執行緒正忙）就收乾淨、放寬上限再建一次；其他失敗不重試。
         // 重試期間呼叫端（背景執行緒）還沒回報結果，擷取端照樣送黑畫面。
         for (int attempt = 0;; ++attempt) {
@@ -801,13 +973,7 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
           BOOST_LOG(warning) << "[VIPLE-VDISP] create timed out on attempt "sv << (attempt + 1) << '/' << policy::k_create_attempts << "; retrying once with a "sv
                              << policy::create_timeout_ms(create_hist_.slowest(), attempt + 1) << " ms limit"sv;
         }
-        bump_lease_gen_locked();  // §REVIEW-1215 R007：新虛擬螢幕是新世代，舊租約放開不影響它
-        cur_w_ = width;
-        cur_h_ = height;
-        cur_hz_ = hz;
-        ++refs_;
-        out_info = info_;
-        return std::make_shared<lease_t>(lease_gen_);
+        return commit_locked(width, height, hz, lock_ms, teardown_ms, ms_since(t_setup), out_info);
       }
 
       void release(std::uint64_t generation, bool abandoned) {
@@ -881,6 +1047,12 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         fallback_.on_success();
       }
 
+      void note_inplace_failure(const char *why) {
+        std::scoped_lock lk(fb_mtx_);
+        inplace_.on_capture_failed();
+        BOOST_LOG(warning) << "[VIPLE-KWIN-MODE] in-place mode change gave no usable stream ("sv << why << "); recreating the virtual output for mode changes from now on"sv;
+      }
+
       bool recently_failed() {
         const auto ok = platf::import_diag::ok_count();
         const auto fail = platf::import_diag::fail_count();
@@ -925,19 +1097,146 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         return std::chrono::duration_cast<std::chrono::milliseconds>(clock_t_::now().time_since_epoch()).count();
       }
 
+      static std::int64_t ms_since(clock_t_::time_point t) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(clock_t_::now() - t).count();
+      }
+
+      static bool mode_matches(const logic::output_t &o, int width, int height, double hz) {
+        return o.width == width && o.height == height && logic::refresh_matches(o.hz, hz);
+      }
+
+      /// 虛擬螢幕準備好了：記下模式、發租約
+      std::shared_ptr<lease_t> commit_locked(int width, int height, double hz, std::int64_t lock_ms, std::int64_t teardown_ms, std::int64_t setup_ms, session_info_t &out_info) {
+        bump_lease_gen_locked();  // §REVIEW-1215 R007：新虛擬螢幕是新世代，舊租約放開不影響它
+        cur_w_ = width;
+        cur_h_ = height;
+        cur_hz_ = hz;
+        info_.lock_ms = lock_ms;
+        info_.teardown_ms = teardown_ms;
+        info_.setup_ms = setup_ms;
+        ++refs_;
+        out_info = info_;
+        return std::make_shared<lease_t>(lease_gen_);
+      }
+
+      /// 各步驟做完時距開始幾毫秒（log 用）
+      struct phases_t {
+        clock_t_::time_point t0 = clock_t_::now();
+        std::int64_t before = 0;
+        std::int64_t created = 0;
+        std::int64_t listed = 0;
+        std::int64_t mode_set = 0;  ///< 模式改好（0＝不必改）
+        std::int64_t mode = 0;  ///< 對模式這一步整個做完（含重開串流或重建）
+        std::int64_t created_ms = 0;  ///< 等 created 事件合計（含改模式後那一次）
+        std::int64_t limit_ms = 0;
+        int creates = 0;
+        int attempt = 0;
+        policy::path_e path = policy::path_e::fresh;
+      };
+
+      /**
+       * @brief 把虛擬輸出換成 width×height@hz（沒有這個模式就先加自訂模式）。
+       * @param outs 目前的輸出清單；加過自訂模式的話會換成重讀的
+       * @return KWin 接受了嗎。呼叫端要重新從 outs 找虛擬輸出（清單可能換過）。
+       */
+      static bool set_mode(std::optional<std::vector<logic::output_t>> &outs, const std::string &vname, int width, int height, double hz) {
+        const auto pick = [&]() -> std::optional<std::string> {
+          const auto *v = outs ? logic::find_output(*outs, vname) : nullptr;
+          return v ? logic::find_mode(*v, width, height, hz) : std::nullopt;
+        };
+        auto id = pick();
+        if (!id) {
+          apply({logic::custom_mode_arg(vname, width, height, hz)});
+          outs = read_outputs();
+          id = pick();
+        }
+        return id && apply({"output." + vname + ".mode." + *id});
+      }
+
+      /**
+       * @brief §KWIN-MODE-INPLACE：模式已經改好，虛擬輸出不關，另外開一條串流來擷取。
+       * @return node；nullopt＝這條路不能用（result 是原因，other＝沒有試或模式沒換成），呼叫端照舊關掉再建。成功時 outs 換成改好模式後的清單。
+       */
+      std::optional<std::uint32_t> reopen_in_place_locked(std::optional<std::vector<logic::output_t>> &outs, const std::string &vname, int width, int height, double hz, create_result_e &result, std::int64_t &waited_ms) {
+        result = create_result_e::other;
+        waited_ms = 0;
+        {
+          std::scoped_lock lk(fb_mtx_);
+          if (!inplace_.allowed()) {
+            return std::nullopt;
+          }
+        }
+        // 串流的更新率上限在開的那一刻固定，所以一定要先看到模式真的換了
+        const auto switched = [&](const std::vector<logic::output_t> &o) {
+          const auto *v = logic::find_output(o, vname);
+          return v && mode_matches(*v, width, height, hz);
+        };
+        auto now_outs = wait_outputs(switched, 2s);
+        if (!now_outs || !switched(*now_outs)) {
+          BOOST_LOG(info) << "[VIPLE-KWIN-MODE] the virtual output did not take the new mode in place; recreating it"sv;
+          return std::nullopt;
+        }
+        auto node = conn_->capture_output(vname, std::chrono::milliseconds {policy::k_inplace_timeout_ms}, result, waited_ms, [this]() {
+          return stop_req_.load();
+        });
+        {
+          std::scoped_lock lk(fb_mtx_);
+          inplace_.on_open(result);
+          if (!inplace_.allowed()) {
+            BOOST_LOG(warning) << "[VIPLE-KWIN-MODE] in-place mode change is off for this server run; the virtual output is recreated instead"sv;
+          }
+        }
+        if (node) {
+          outs = std::move(now_outs);
+        }
+        return node;
+      }
+
+      /// §KWIN-MODE-INPLACE：已經有虛擬螢幕（放開後 3 秒內）、換成另一個模式。回 created＝成功；其他＝呼叫端收掉重建。
+      create_result_e switch_in_place_locked(int width, int height, double hz) {
+        phases_t ph;
+        ph.limit_ms = policy::k_inplace_timeout_ms;
+        const auto vname = logic::virtual_output_name();
+        auto outs = read_outputs();
+        const auto *v = outs ? logic::find_output(*outs, vname) : nullptr;
+        if (!v) {
+          return create_result_e::other;
+        }
+        ph.before = ph.created = ph.listed = ms_since(ph.t0);
+        std::uint32_t node = info_.node;
+        ph.path = policy::path_e::reuse;
+        bool inplace = info_.inplace;
+        // 只有更新率寫法不同（120 與 119.88）、而且目前的串流就是照這個模式開的：直接沿用
+        const bool same = mode_matches(*v, width, height, hz) && v->width == info_.width && v->height == info_.height && std::abs(v->hz - info_.hz) < 0.01;
+        if (!same) {
+          if (!mode_matches(*v, width, height, hz) && !set_mode(outs, vname, width, height, hz)) {
+            return create_result_e::other;
+          }
+          ph.mode_set = ms_since(ph.t0);
+          create_result_e res = create_result_e::other;
+          const auto n = reopen_in_place_locked(outs, vname, width, height, hz, res, ph.created_ms);
+          if (!n) {
+            return res;
+          }
+          node = *n;
+          ph.creates = 1;
+          ph.path = policy::path_e::inplace;
+          inplace = true;
+        }
+        ph.mode = ms_since(ph.t0);
+        return finish_locked(node, inplace, std::move(outs), width, height, hz, marker_ && logic::marker_has_enabled_output(*marker_), ph);
+      }
+
       /// 建立虛擬螢幕、對模式、只留虛擬螢幕。回 created＝成功；其他＝失敗的種類（呼叫端 teardown_locked，逾時才重試）。
       /// attempt：0＝第一次，1＝逾時後的重試（等 created 的上限較長）。
       create_result_e setup_locked(int width, int height, double hz, int attempt) {
         constexpr auto fail = create_result_e::other;
-        const auto t0 = clock_t_::now();
-        const auto since_t0 = [&]() {
-          return std::chrono::duration_cast<std::chrono::milliseconds>(clock_t_::now() - t0).count();
-        };
+        phases_t ph;
         const auto vname = logic::virtual_output_name();
         const auto limit = std::chrono::milliseconds {policy::create_timeout_ms(create_hist_.slowest(), attempt)};
         create_result_e cres = create_result_e::other;
-        std::int64_t created_ms = 0;  ///< 等 created 事件（含改模式後重建那一次）合計
-        int creates = 0;
+        ph.limit_ms = limit.count();
+        ph.attempt = attempt;
 
         // 1. 上次沒收好的標記檔：先恢復（它記的才是真正的原狀）
         if (auto old = load_marker()) {
@@ -956,7 +1255,7 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
           return fail;
         }
         BOOST_LOG(info) << "[VIPLE-VDISP] outputs before: "sv << describe(*before);
-        const auto ph_before = since_t0();
+        ph.before = ms_since(ph.t0);
         marker_ = logic::snapshot(*before, static_cast<long>(::getpid()), std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
         const bool has_physical = logic::marker_has_enabled_output(*marker_);
         if (has_physical) {
@@ -996,12 +1295,13 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
           return cres;  // 逾時的話呼叫端會收乾淨再試一次
         }
         create_hist_.add(waited);
-        created_ms += waited;
-        ++creates;
-        const auto ph_created = since_t0();
+        ph.created_ms += waited;
+        ++ph.creates;
+        ph.created = ms_since(ph.t0);
 
         // 4. 對模式。協定沒有更新率參數（KWin 以 60 Hz 建立，PipeWire 的 maxFramerate 在串流建立時就固定），
-        //    而且 KWin 依名稱套用上次存下的模式。不對就：加自訂模式（需要時）→ 切過去 → 關 → 同名再建一次。
+        //    而且 KWin 依名稱套用上次存下的模式。不對就：加自訂模式（需要時）→ 切過去 → 另外開一條串流錄這個輸出
+        //    （§KWIN-MODE-INPLACE）；開不起來才關掉、同名再建一次。
         auto outs = wait_outputs([&](const auto &o) {
           return logic::find_output(o, vname) != nullptr;
         },
@@ -1011,65 +1311,82 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
           BOOST_LOG(warning) << "[VIPLE-VDISP] "sv << vname << " not listed by kscreen-doctor"sv;
           return fail;
         }
-        const auto ph_listed = since_t0();
-        auto mode_ok = [&](const logic::output_t &o) {
-          return o.width == width && o.height == height && logic::refresh_matches(o.hz, hz);
-        };
-        if (!mode_ok(*v)) {
+        ph.listed = ms_since(ph.t0);
+        bool inplace = false;
+        if (!mode_matches(*v, width, height, hz)) {
           BOOST_LOG(info) << "[VIPLE-VDISP] virtual output came up as "sv << v->width << 'x' << v->height << '@' << v->hz << ", want "sv << width << 'x' << height << '@' << hz;
-          auto id = logic::find_mode(*v, width, height, hz);
-          if (!id) {
-            apply({logic::custom_mode_arg(vname, width, height, hz)});
-            outs = read_outputs();
-            v = outs ? logic::find_output(*outs, vname) : nullptr;
-            if (v) {
-              id = logic::find_mode(*v, width, height, hz);
+          if (set_mode(outs, vname, width, height, hz)) {
+            ph.mode_set = ms_since(ph.t0);
+            create_result_e ires = create_result_e::other;
+            if (auto n = reopen_in_place_locked(outs, vname, width, height, hz, ires, waited)) {
+              node = n;
+              inplace = true;
+              ph.path = policy::path_e::inplace;
+            } else if (ires == create_result_e::aborted || ires == create_result_e::broken) {
+              return ires;
+            } else {
+              // 關掉再同名建立：KWin 套用剛存下的模式，PipeWire 的 maxFramerate 才會跟著變
+              ph.path = policy::path_e::recreate;
+              ph.created_ms += waited;
+              conn_->close_stream();
+              wait_outputs([&](const auto &o) {
+                return logic::find_output(o, vname) == nullptr;
+              },
+                           2s);
+              node = conn_->create(width, height, limit, cres, waited, on_timeout, should_abort);
+              if (!node) {
+                return cres;
+              }
+              create_hist_.add(waited);
+              outs = wait_outputs([&](const auto &o) {
+                return logic::find_output(o, vname) != nullptr;
+              },
+                                  2s);
+              if (!outs || !logic::find_output(*outs, vname)) {
+                return fail;
+              }
             }
-          }
-          if (id && apply({"output." + vname + ".mode." + *id})) {
-            // 關掉再同名建立：KWin 套用剛存下的模式，PipeWire 的 maxFramerate 才會跟著變
-            conn_->close_stream();
-            wait_outputs([&](const auto &o) {
-              return logic::find_output(o, vname) == nullptr;
-            },
-                         2s);
-            node = conn_->create(width, height, limit, cres, waited, on_timeout, should_abort);
-            if (!node) {
-              return cres;
-            }
-            create_hist_.add(waited);
-            created_ms += waited;
-            ++creates;
-            outs = wait_outputs([&](const auto &o) {
-              return logic::find_output(o, vname) != nullptr;
-            },
-                                2s);
-            v = outs ? logic::find_output(*outs, vname) : nullptr;
-            if (!v) {
-              return fail;
-            }
+            ph.created_ms += waited;
+            ++ph.creates;
           } else {
             BOOST_LOG(warning) << "[VIPLE-VDISP] no "sv << width << 'x' << height << '@' << hz << " mode on "sv << vname;
           }
+          v = outs ? logic::find_output(*outs, vname) : nullptr;  // 清單可能換過，重新找
         }
         if (!v) {
           // §REVIEW-1207：上面補自訂模式後重讀 kscreen-doctor 失敗時 v 是空的，原本直接解參考讓 server 當掉
           BOOST_LOG(warning) << "[VIPLE-VDISP] "sv << vname << " disappeared while setting its mode"sv;
           return fail;
         }
-        if (mode_ok(*v)) {
+        ph.mode = ms_since(ph.t0);
+        return finish_locked(*node, inplace, std::move(outs), width, height, hz, has_physical, ph);
+      }
+
+      /// 建立與換模式共用的最後一段：核對模式、只留虛擬螢幕、填 info_。outs 裡一定有虛擬輸出。
+      create_result_e finish_locked(std::uint32_t node, bool inplace, std::optional<std::vector<logic::output_t>> outs, int width, int height, double hz, bool has_physical, const phases_t &ph) {
+        constexpr auto fail = create_result_e::other;
+        const auto vname = logic::virtual_output_name();
+        const auto *v = outs ? logic::find_output(*outs, vname) : nullptr;
+        if (!v) {
+          return fail;
+        }
+        if (mode_matches(*v, width, height, hz)) {
           BOOST_LOG(info) << "[VIPLE-VDISP] virtual output mode verified: "sv << v->width << 'x' << v->height << '@' << v->hz;
         } else {
           BOOST_LOG(warning) << "[VIPLE-VDISP] virtual output mode mismatch: got "sv << v->width << 'x' << v->height << '@' << v->hz << ", wanted "sv << width << 'x' << height << '@' << hz
                              << " -- streaming the actual mode"sv;
         }
-        const auto ph_mode = since_t0();
 
         // 5. 只留虛擬螢幕
         bool exclusive = false;
         if (has_physical) {
           for (int attempt = 0; attempt < 2 && !exclusive && outs; ++attempt) {
-            apply(logic::exclusive_args(*outs, vname));
+            const auto args = logic::exclusive_args(*outs, vname);
+            if (args.empty() && logic::exclusive_ok(*outs, vname)) {
+              exclusive = true;  // KWin 記得「有虛擬螢幕時」的排列，建好就已經是這樣：不必再讀一次
+              break;
+            }
+            apply(args);
             outs = wait_outputs([&](const auto &o) {
               return logic::exclusive_ok(o, vname);
             },
@@ -1091,19 +1408,22 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
         }
 
         info_ = {};
-        info_.node = *node;
+        info_.node = node;
         info_.width = v->width;
         info_.height = v->height;
         info_.hz = v->hz;
         info_.geo = *geo;
         info_.exclusive = exclusive;
-        BOOST_LOG(info) << "[VIPLE-VDISP] ready in "sv << std::chrono::duration_cast<std::chrono::milliseconds>(clock_t_::now() - t0).count() << " ms: node="sv << info_.node << ' '
+        info_.path = ph.path;
+        info_.inplace = inplace;
+        BOOST_LOG(info) << "[VIPLE-VDISP] ready in "sv << ms_since(ph.t0) << " ms: node="sv << info_.node << ' '
                         << info_.width << 'x' << info_.height << '@' << info_.hz << " exclusive="sv << exclusive << " input offset="sv << geo->offset_x << ',' << geo->offset_y
-                        << " desktop="sv << geo->env_width << 'x' << geo->env_height << " zkde v"sv << ver;
+                        << " desktop="sv << geo->env_width << 'x' << geo->env_height << " zkde v"sv << (conn_ ? conn_->version() : 0);
         // §LINUX-VDISP-FALLBACK：各步驟做完時距開始幾毫秒。逾時的上限只管「等 created」那一段，要看的是 created-wait，不是上面的 ready in。
-        BOOST_LOG(info) << "[VIPLE-VDISP] setup phases (ms since start): outputs-read="sv << ph_before << " created="sv << ph_created << " listed="sv << ph_listed << " mode="sv << ph_mode
-                        << " exclusive="sv << since_t0() << "; created-wait="sv << created_ms << " ms over "sv << creates << " create(s), limit "sv << limit.count()
-                        << " ms (slowest of last "sv << create_hist_.count << ": "sv << create_hist_.slowest() << " ms), attempt "sv << (attempt + 1) << '/' << policy::k_create_attempts;
+        BOOST_LOG(info) << "[VIPLE-VDISP] setup phases (ms since start): outputs-read="sv << ph.before << " created="sv << ph.created << " listed="sv << ph.listed << " mode="sv << ph.mode
+                        << " exclusive="sv << ms_since(ph.t0) << "; created-wait="sv << ph.created_ms << " ms over "sv << ph.creates << " create(s), limit "sv << ph.limit_ms
+                        << " ms (slowest of last "sv << create_hist_.count << ": "sv << create_hist_.slowest() << " ms), attempt "sv << (ph.attempt + 1) << '/' << policy::k_create_attempts
+                        << "; path="sv << policy::to_string(ph.path) << " mode-set="sv << ph.mode_set;
         return create_result_e::created;
       }
 
@@ -1164,8 +1484,9 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
       std::atomic<bool> active_pub_ {false};  ///< active_ 的複本，給不拿 mtx_ 的 active() 讀
       std::atomic<bool> stop_req_ {false};  ///< shutdown() 一進來就設（不等 mtx_）
 
-      std::mutex fb_mtx_;  ///< 只保護 fallback_
+      std::mutex fb_mtx_;  ///< 只保護 fallback_ 與 inplace_
       policy::fallback_t fallback_;
+      policy::inplace_t inplace_;  ///< §KWIN-MODE-INPLACE：換模式不重建這條路還能不能用
 
       std::mutex grace_mtx_;
       std::thread grace_;
@@ -1293,6 +1614,10 @@ echo "$(date '+%F %T') [VIPLE-VDISP] watchdog: kscreen-doctor rc=$?"
 
   void note_failure() {
     manager().note_failure();
+  }
+
+  void note_inplace_failure(const char *why) {
+    manager().note_inplace_failure(why);
   }
 
   void note_success() {

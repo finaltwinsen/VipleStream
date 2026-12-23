@@ -176,3 +176,54 @@ TEST(KwinVdispPolicy, SuccessDuringHoldEndsIt) {
   f.on_success();
   EXPECT_EQ(f.poll(1, 0, 0), state_e::idle);
 }
+
+// ---------------------------------------------------------------- 換模式不重建（§KWIN-MODE-INPLACE）
+
+TEST(KwinVdispPolicy, InPlaceSwitchStopsAfterAClearRefusal) {
+  for (const auto r : {create_result_e::failed, create_result_e::closed}) {
+    inplace_t s;
+    ASSERT_TRUE(s.allowed());
+    s.on_open(r);
+    EXPECT_FALSE(s.allowed()) << to_string(r);
+    s.on_open(create_result_e::created);
+    EXPECT_FALSE(s.allowed()) << to_string(r);  // 停用後不會自己恢復
+  }
+}
+
+TEST(KwinVdispPolicy, InPlaceSwitchToleratesOneSilentAttempt) {
+  inplace_t s;
+  s.on_open(create_result_e::timeout);
+  EXPECT_TRUE(s.allowed());  // KWin 可能只是剛好在忙
+  s.on_open(create_result_e::created);
+  s.on_open(create_result_e::other);
+  EXPECT_TRUE(s.allowed());  // 中間成功過，重新數
+  s.on_open(create_result_e::timeout);
+  EXPECT_FALSE(s.allowed());
+}
+
+TEST(KwinVdispPolicy, InPlaceSwitchIgnoresShutdownAndLostConnection) {
+  inplace_t s;
+  for (int i = 0; i < 5; ++i) {
+    s.on_open(create_result_e::aborted);
+    s.on_open(create_result_e::broken);
+  }
+  EXPECT_TRUE(s.allowed());
+  s.on_capture_failed();
+  EXPECT_FALSE(s.allowed());
+}
+
+TEST(KwinVdispPolicy, InPlaceSwitchNeedsAnIdleLiveDisplay) {
+  inplace_t s;
+  EXPECT_TRUE(can_switch_in_place(true, 0, s));
+  EXPECT_FALSE(can_switch_in_place(true, 1, s));  // 還有別的擷取者
+  EXPECT_FALSE(can_switch_in_place(false, 0, s));
+  s.on_capture_failed();
+  EXPECT_FALSE(can_switch_in_place(true, 0, s));
+}
+
+TEST(KwinVdispPolicy, OnlyTheInPlaceStreamIsGivenUpForMissingFrames) {
+  EXPECT_FALSE(first_frame_overdue(true, false, 4'999));
+  EXPECT_TRUE(first_frame_overdue(true, false, 5'000));
+  EXPECT_FALSE(first_frame_overdue(true, true, 60'000));
+  EXPECT_FALSE(first_frame_overdue(false, false, 60'000));  // 一般建立的那條照舊一直等
+}

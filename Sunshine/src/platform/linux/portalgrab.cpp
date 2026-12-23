@@ -1542,6 +1542,7 @@ namespace portal {
     /// 建起來送黑畫面；capture() 等它好了才接 PipeWire。實際大小或輸入外框和假設不同時回 reinit 重建（那時可立刻接上）。
     int init_kwin_async(platf::mem_type_e hwdevice_type, const ::video::config_t &config, std::shared_ptr<kwin_vdisplay::pending_t> pending) {
       vpending = std::move(pending);
+      vstart = std::chrono::steady_clock::now();
       return init(hwdevice_type, {}, config);
     }
 #endif
@@ -1763,6 +1764,10 @@ namespace portal {
       sleep_overshoot_logger.reset();
       reset_portal_stats();  // §SRV-CAP-PORTAL
       capture_running.store(true);
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+      const auto capture_start = std::chrono::steady_clock::now();
+      bool vgot_frame = false;
+#endif
 
       while (true) {
         // Check if PipeWire signaled a state change or error
@@ -1811,6 +1816,24 @@ namespace portal {
         } else if (status == platf::capture_e::timeout) {
           ++st_timeouts;
         }
+#ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+        if (vinfo && !vgot_frame) {
+          if (status == platf::capture_e::ok) {
+            vgot_frame = true;
+            if (vlog_first_frame) {
+              log_kwin_mode(capture_start);
+            }
+          } else if (status == platf::capture_e::timeout && kwin_vdisplay::policy::first_frame_overdue(vinfo->inplace, vgot_frame, ms_since(capture_start))) {
+            // 接上了卻一張都沒有：這條原地換模式的串流不能用。狀態照其他離開分支清掉，重建時改用關掉再建的做法。
+            capture_running.store(false);
+            stream_stopped.store(false);
+            previous_height.store(0);
+            previous_width.store(0);
+            pipewire.frame_cv().notify_all();
+            return give_up_virtual_display("no frame");
+          }
+        }
+#endif
         switch (status) {
           case platf::capture_e::reinit:
           case platf::capture_e::error:
@@ -1933,7 +1956,8 @@ namespace portal {
       kwin_vdisplay::session_info_t vi;
       vlease = vpending->take(vi);
       vinfo = vi;
-      const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+      const auto waited = ms_since(t0);
+      vready_ms = ms_since(vstart);
       if (vi.width != width || vi.height != height || !kwin_vdisplay::logic::matches_assumed_layout(vi.geo, width, height)) {
         // 大小或輸入外框和先前假設的不同：重建 display（虛擬螢幕已在，接上是立刻的）
         BOOST_LOG(info) << "[VIPLE-VDISP] virtual output ready after "sv << waited << " ms but differs from the assumed layout ("sv << vi.width << 'x' << vi.height
@@ -1946,9 +1970,7 @@ namespace portal {
       shared_state->negotiated_height.store(0);
       if (!pipewire.init(-1, static_cast<int>(vi.node), shared_state)) {
         BOOST_LOG(error) << "[VIPLE-VDISP] cannot connect to PipeWire"sv;
-        vlease->abandon();
-        kwin_vdisplay::note_failure();
-        return platf::capture_e::reinit;
+        return give_up_virtual_display("cannot connect to PipeWire");
       }
       pipewire.ensure_stream(mem_type, width, height, framerate, dmabuf_infos.data(), n_dmabuf_infos, display_is_nvidia);
       for (int t = 0; t < 150 && !shared_state->stream_dead.load(); ++t) {
@@ -1960,14 +1982,38 @@ namespace portal {
       if (shared_state->negotiated_width.load() != width || shared_state->negotiated_height.load() != height) {
         BOOST_LOG(warning) << "[VIPLE-VDISP] PipeWire negotiation with the virtual output failed ("sv << shared_state->negotiated_width.load() << 'x'
                            << shared_state->negotiated_height.load() << ')';
-        vlease->abandon();
-        kwin_vdisplay::note_failure();
-        return platf::capture_e::reinit;
+        return give_up_virtual_display("negotiation failed");
       }
       BOOST_LOG(info) << "[VIPLE-VDISP] capturing virtual output "sv << width << 'x' << height << " node="sv << vi.node << " after "sv << waited
                       << " ms of black frames; input offset="sv << offset_x << ',' << offset_y << " desktop="sv << env_width << 'x' << env_height;
       kwin_vdisplay::note_success();  // §LINUX-VDISP-FALLBACK：接上了，連續失敗次數歸零
+      vlog_first_frame = true;
       return platf::capture_e::ok;
+    }
+
+    static std::int64_t ms_since(std::chrono::steady_clock::time_point t) {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t).count();
+    }
+
+    /// 虛擬螢幕接不上：放掉（不等 3 秒）並重建擷取。原地換模式開的串流不行時不算虛擬螢幕失敗，重建時改用關掉再建的做法。
+    platf::capture_e give_up_virtual_display(const char *why) {
+      vlease->abandon();
+      if (vinfo && vinfo->inplace) {
+        kwin_vdisplay::note_inplace_failure(why);
+      } else {
+        kwin_vdisplay::note_failure();
+      }
+      return platf::capture_e::reinit;
+    }
+
+    /// §KWIN-MODE-INPLACE：開場（或換模式）的黑畫面花在哪裡，第一張真正的畫面出來時印一行；一場一次
+    void log_kwin_mode(std::chrono::steady_clock::time_point capture_start) {
+      vlog_first_frame = false;
+      const auto total = ms_since(vstart);
+      const auto first_frame = ms_since(capture_start);
+      BOOST_LOG(info) << "[VIPLE-KWIN-MODE] black="sv << total << " ms: ready="sv << vready_ms << " (lock="sv << vinfo->lock_ms << " teardown="sv << vinfo->teardown_ms
+                      << " setup="sv << vinfo->setup_ms << ") connect="sv << total - vready_ms - first_frame << " first-frame="sv << first_frame
+                      << " path="sv << kwin_vdisplay::policy::to_string(vinfo->path) << ' ' << width << 'x' << height << '@' << vinfo->hz;
     }
 #endif
 
@@ -2212,6 +2258,9 @@ namespace portal {
     std::shared_ptr<kwin_vdisplay::lease_t> vlease;
     std::optional<kwin_vdisplay::session_info_t> vinfo;
     std::shared_ptr<kwin_vdisplay::pending_t> vpending;  ///< §LINUX-VDISP-ASYNC：背景建立中（解構時 cancel）
+    std::chrono::steady_clock::time_point vstart {};  ///< 開始在背景建立（黑畫面從這裡算）
+    std::int64_t vready_ms = 0;  ///< 從 vstart 到虛擬螢幕準備好
+    bool vlog_first_frame = false;  ///< 等第一張畫面來印 [VIPLE-KWIN-MODE]
 #endif
     platf::capture_delay_t delay;
     // §SRV-CAP-PORTAL：擷取執行緒這一側的計數（只有 capture() 的執行緒讀寫）
@@ -2279,12 +2328,15 @@ namespace platf {
     });
     // §LINUX-VDISP-ASYNC：要新建或改模式時在背景做，這裡立刻回去（編碼器先送黑畫面）；已有可用的虛擬螢幕才同步接上。
     // 只接上（探測）時不必背景：沒有就是沒有，立刻回 nullptr。
-    if (allow_create && !kwin_vdisplay::can_attach_now(config.width, config.height, hz, allow_create)) {
+    const auto create_in_background = [&]() -> std::shared_ptr<display_t> {
       auto disp = std::make_shared<portal::portal_t>();
       if (disp->init_kwin_async(hwdevice_type, config, kwin_vdisplay::acquire_async(config.width, config.height, hz, allow_create))) {
         return nullptr;
       }
       return disp;
+    };
+    if (allow_create && !kwin_vdisplay::can_attach_now(config.width, config.height, hz, allow_create)) {
+      return create_in_background();
     }
     kwin_vdisplay::session_info_t info;
     auto lease = kwin_vdisplay::acquire(config.width, config.height, hz, allow_create, info);
@@ -2294,6 +2346,13 @@ namespace platf {
     auto disp = std::make_shared<portal::portal_t>();
     if (disp->init_kwin(hwdevice_type, config, lease, info)) {
       lease->abandon();
+      if (info.inplace) {
+        // §KWIN-MODE-INPLACE：不算虛擬螢幕失敗。放掉（立刻收掉），馬上在背景改用關掉再建的做法建一次
+        kwin_vdisplay::note_inplace_failure("cannot attach");
+        disp.reset();
+        lease.reset();
+        return allow_create ? create_in_background() : nullptr;
+      }
       kwin_vdisplay::note_failure();
       return nullptr;
     }
