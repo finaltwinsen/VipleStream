@@ -64,6 +64,8 @@ struct Frame {
 
 /**
  * @brief 解碼一份 v2 壓縮流（12 B 標頭 ＋ LZ4 payload）成 Frame。
+ * @param out 可以重複使用同一個（大小相同就不再配置）；失敗時內容不可用。videoFrameIndex、frameStep、gain、
+ *            repeatMarker 不在壓縮流裡，由呼叫端填
  * @param why 失敗原因（可為 nullptr）
  */
 bool decode(const uint8_t* data, size_t len, Frame& out, std::string* why);
@@ -99,7 +101,8 @@ public:
     // ── sink 執行緒 ──
     void pushRaw(uint32_t videoFrameIndex, uint8_t frameStep, uint16_t gainQ10, const uint8_t* data, size_t len);
     // ── 消費端（XrVideo 影像 render 執行緒）──
-    // 查不到（沒送、太舊被覆蓋）或解碼失敗回 nullptr
+    // 查不到（沒送、太舊被覆蓋）或解碼失敗回 nullptr。回傳的 Frame 在呼叫端放手之後會被同一條執行緒的下一次 lookup 重用，
+    // 要留著就留著 shared_ptr，不要留裡面的指標
     std::shared_ptr<const Frame> lookup(uint32_t videoFrameIndex);
     // 換場：清掉所有資料與統計（在 LiStartConnection 之前呼叫）
     void reset();

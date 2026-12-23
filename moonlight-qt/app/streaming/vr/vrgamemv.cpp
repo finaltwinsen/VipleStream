@@ -45,6 +45,105 @@ inline int16_t zigzagDecode16(uint16_t zz) noexcept
     return static_cast<int16_t>((zz >> 1) ^ static_cast<uint16_t>(-static_cast<int16_t>(zz & 1u)));
 }
 
+inline uint64_t rd8Bytes(const uint8_t* p) noexcept
+{
+    uint64_t v = 0;
+    std::memcpy(&v, p, sizeof(v));  // 只拿來判斷是不是全 0，和位元組順序無關
+    return v;
+}
+
+// 連續 8 格填同一個值
+inline void fill8(int16_t* p, uint16_t v) noexcept
+{
+    const uint64_t four = 0x0001000100010001ull * v;
+    std::memcpy(p, &four, sizeof(four));
+    std::memcpy(p + 4, &four, sizeof(four));
+}
+
+/**
+ * @brief 逐列還原水平差分（累加用 uint16_t，和伺服器端完全相同；16 bit 繞回語意一致）。
+ * @return false＝深度超出 6 bit，整幀拒收
+ *
+ * §REVIEW-1224 P7-2：這一步原本占解碼時間的八成以上（LZ4 本身只占一成多）。畫面大半不動，差分幾乎全是 0：
+ * 每 8 格先把各平面的 8 個位元組一起看，全 0 就整段填現在的累加值，否則照舊逐格做。輸出逐位元相同
+ * （tests/vr_gamemv_decode 用原本的寫法當基準比對）。
+ */
+bool undoDelta(const uint8_t* planar, uint16_t gw, uint16_t gh, bool hasDepth, int16_t* vx, int16_t* vy, uint8_t* depth) noexcept
+{
+    const size_t cells = static_cast<size_t>(gw) * static_cast<size_t>(gh);
+    const uint8_t* pVxLo = planar;
+    const uint8_t* pVxHi = pVxLo + cells;
+    const uint8_t* pVyLo = pVxHi + cells;
+    const uint8_t* pVyHi = pVyLo + cells;
+    const uint8_t* pDepth = hasDepth ? (pVyHi + cells) : nullptr;
+
+    size_t i = 0;
+    for (uint16_t y = 0; y < gh; y++) {
+        const size_t rowEnd = i + gw;
+        uint16_t accX = 0;
+        uint16_t accY = 0;
+        uint8_t accD = 0;
+        while (i < rowEnd) {
+            if (rowEnd - i >= 8 && (rd8Bytes(pVxLo + i) | rd8Bytes(pVxHi + i) | rd8Bytes(pVyLo + i) | rd8Bytes(pVyHi + i) |
+                                    (hasDepth ? rd8Bytes(pDepth + i) : 0u)) == 0) {
+                fill8(vx + i, accX);
+                fill8(vy + i, accY);
+                if (hasDepth) {
+                    std::memset(depth + i, accD, 8);  // accD 在累加的當下就檢查過上限
+                }
+                i += 8;
+                continue;
+            }
+            for (const size_t end = std::min(rowEnd, i + 8); i < end; i++) {
+                const uint16_t zzX = static_cast<uint16_t>(pVxLo[i]) | (static_cast<uint16_t>(pVxHi[i]) << 8);
+                const uint16_t zzY = static_cast<uint16_t>(pVyLo[i]) | (static_cast<uint16_t>(pVyHi[i]) << 8);
+                accX = static_cast<uint16_t>(accX + static_cast<uint16_t>(zigzagDecode16(zzX)));
+                accY = static_cast<uint16_t>(accY + static_cast<uint16_t>(zigzagDecode16(zzY)));
+                vx[i] = static_cast<int16_t>(accX);
+                vy[i] = static_cast<int16_t>(accY);
+                if (hasDepth) {
+                    accD = static_cast<uint8_t>(accD + pDepth[i]);
+                    // §REVIEW-1127 qt_xr #11：合法 server 的量化上限是 (1 << kDepthBits) - 1 = 63；uint8 累加繞回會超過，
+                    // 整幀拒收（out 由呼叫端丟掉，不會有人看到只填了一半的 Frame）
+                    // §REVIEW-1215 R071：不成立——不可改成較寬的整數累加：server 的差分是 uint8 模運算（cur - prev，深度變小時
+                    // 送 200 多的值），繞回是正常解碼。繞回後落在 0..63 的都是合法深度值，沒有越界，壞資料無從分辨
+                    if (accD > ((1u << kDepthBits) - 1u)) {
+                        return false;
+                    }
+                    depth[i] = accD;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/**
+ * @brief 取一個可以寫的 Frame：先找沒有人拿著的舊的，欄位歸零、平面的記憶體留著（1/8 網格一份約 580 KB，
+ *        每張影像重新配置再清零要幾十微秒）。平面的內容是舊的，呼叫端要嘛整份覆寫、要嘛清空。
+ *
+ * 每條執行緒各自一組：正常只有影像 render 執行緒（同時最多拿著這一張與核對用的前一張）。全部被拿著就另外配置一個。
+ */
+std::shared_ptr<Frame> writableFrame()
+{
+    thread_local std::shared_ptr<Frame> pool[3];
+    for (auto& p : pool) {
+        if (!p) {
+            p = std::make_shared<Frame>();
+            return p;
+        }
+        if (p.use_count() == 1) {
+            std::atomic_thread_fence(std::memory_order_acquire);  // 最後一個使用者若在別條執行緒放手，先看到它讀完
+            Frame blank;
+            blank.vx.swap(p->vx);
+            blank.vy.swap(p->vy);
+            blank.depth.swap(p->depth);
+            *p = std::move(blank);
+            return p;
+        }
+    }
+    return std::make_shared<Frame>();
+}
 
 inline uint64_t steadyUs() noexcept
 {
@@ -176,38 +275,8 @@ bool decode(const uint8_t* data, size_t len, Frame& out, std::string* why)
     out.headRotSubtracted = (flags & kFlagHeadRotSubtracted) != 0;
     out.hostOffMarker = (flags & kFlagHostOff) != 0;
 
-    const uint8_t* pVxLo = planar.data();
-    const uint8_t* pVxHi = pVxLo + cells;
-    const uint8_t* pVyLo = pVxHi + cells;
-    const uint8_t* pVyHi = pVyLo + cells;
-    const uint8_t* pDepth = hasDepth ? (pVyHi + cells) : nullptr;
-
-    // 逐列還原水平差分（累加用 uint16_t，和伺服器端完全相同；16 bit 繞回語意一致）
-    for (uint16_t y = 0; y < gh; y++) {
-        const size_t row = static_cast<size_t>(y) * static_cast<size_t>(gw);
-        uint16_t accX = 0;
-        uint16_t accY = 0;
-        uint8_t accD = 0;
-        for (uint16_t x = 0; x < gw; x++) {
-            const size_t i = row + x;
-            const uint16_t zzX = static_cast<uint16_t>(pVxLo[i]) | (static_cast<uint16_t>(pVxHi[i]) << 8);
-            const uint16_t zzY = static_cast<uint16_t>(pVyLo[i]) | (static_cast<uint16_t>(pVyHi[i]) << 8);
-            accX = static_cast<uint16_t>(accX + static_cast<uint16_t>(zigzagDecode16(zzX)));
-            accY = static_cast<uint16_t>(accY + static_cast<uint16_t>(zigzagDecode16(zzY)));
-            out.vx[i] = static_cast<int16_t>(accX);
-            out.vy[i] = static_cast<int16_t>(accY);
-            if (hasDepth) {
-                accD = static_cast<uint8_t>(accD + pDepth[i]);
-                // §REVIEW-1127 qt_xr #11：合法 server 的量化上限是 (1 << kDepthBits) - 1 = 63；uint8 累加繞回會超過，
-                // 整幀拒收（out 是呼叫端的新 Frame，失敗時會被丟掉）
-                // §REVIEW-1215 R071：不成立——不可改成較寬的整數累加：server 的差分是 uint8 模運算（cur - prev，深度變小時
-                // 送 200 多的值），繞回是正常解碼。繞回後落在 0..63 的都是合法深度值，沒有越界，壞資料無從分辨
-                if (accD > ((1u << kDepthBits) - 1u)) {
-                    return fail("depth");
-                }
-                out.depth[i] = accD;
-            }
-        }
+    if (!undoDelta(planar.data(), gw, gh, hasDepth, out.vx.data(), out.vy.data(), out.depth.data())) {
+        return fail("depth");
     }
     return true;
 }
@@ -290,9 +359,12 @@ std::shared_ptr<const Frame> Ring::lookup(uint32_t videoFrameIndex)
         return nullptr;
     }
 
-    auto f = std::make_shared<Frame>();
+    auto f = writableFrame();
     // §VR-GAMEMV-HOLD／§VR-FRUC-SRV：取到的是重送標記或 hostOff 標記時不解壓、不計入 decode 統計
     if (raw.size() == 12 && raw[0] == kVersion && ((raw[1] & kFlagRepeat) != 0 || (raw[1] & kFlagHostOff) != 0)) {
+        f->vx.clear();  // 標記沒有平面資料
+        f->vy.clear();
+        f->depth.clear();
         f->videoFrameIndex = videoFrameIndex;
         f->frameStep = step;
         f->gain = static_cast<float>(gainQ10) / 1024.0f;
