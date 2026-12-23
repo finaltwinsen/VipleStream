@@ -7,7 +7,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <fcntl.h>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <memory>
@@ -31,6 +33,7 @@
 
 // local includes
 #include "src/platform/linux/capture_delay.h"
+#include "src/platform/linux/compositor_gpu.h"
 #include "src/platform/linux/portal_pace.h"
 #include "cuda.h"
 #include "graphics.h"
@@ -1139,8 +1142,8 @@ namespace portal {
 
         // Add preferred parameters for DMA-BUF with modifiers
         // Use DMA-BUF for VAAPI, Vulkan encode, or CUDA when the display GPU is NVIDIA.
-        // On hybrid GPU systems (Intel+NVIDIA), DMA-BUFs come from the Intel GPU and cannot
-        // be imported into CUDA, so we fall back to memory buffers in that case.
+        // When the compositor runs on another GPU, its DMA-BUFs cannot be imported into CUDA,
+        // so we fall back to memory buffers in that case.
         // NVENC 的 mem_type 仍是 cuda，但沒編 SUNSHINE_BUILD_CUDA 時編碼端是軟體 sws，只讀 img->data。
         // 這時若協商成 DMA-BUF，data 是空的，sws_scale_frame 回 EINVAL，整路沒有畫面。
         bool cuda_can_import = false;
@@ -1981,8 +1984,7 @@ namespace portal {
           // Display GPU is NVIDIA - can use DMA-BUF directly
           return cuda::make_avcodec_gl_encode_device(width, height, 0, 0);
         } else {
-          // Hybrid system (Intel display + NVIDIA encode) - use memory buffer path
-          // DMA-BUFs from Intel GPU cannot be imported into CUDA
+          // The compositor runs on another GPU (or no DMA-BUF formats) - use memory buffer path
           return cuda::make_avcodec_encode_device(width, height, false);
         }
       }
@@ -1992,7 +1994,7 @@ namespace portal {
     }
 
     // §PROBE-CACHE-2D：PipeWire（portal 與 KWin 虛擬螢幕）說不出畫面在哪張卡，只用整組顯示卡當鍵。
-    // via 與 make_avcodec_encode_device_impl() 選的編碼裝置一致：CUDA 只有純 NVIDIA 的系統才直接吃 dmabuf。
+    // via 與 make_avcodec_encode_device_impl() 選的編碼裝置一致：CUDA 只有合成器跑在 NVIDIA 卡上才直接吃 dmabuf。
     std::string probe_adapter_identity() override {
       const bool dmabuf = n_dmabuf_infos > 0 && (mem_type != platf::mem_type_e::cuda || display_is_nvidia);
       return platf::probe_identity::report(platf::probe_identity::for_backend("pipewire"sv, (int) mem_type, dmabuf ? "dmabuf"sv : "mem"sv));
@@ -2230,39 +2232,35 @@ namespace portal {
     }
 
 #ifdef SUNSHINE_BUILD_WAYLAND
-    /// 合成器的影像是不是在 NVIDIA 卡上（只有這時 CUDA 才能直接匯入 PipeWire 給的 dmabuf）
-    static bool compositor_is_nvidia(EGLDisplay egl_display) {
-      // Detect if this is a pure NVIDIA system (not hybrid Intel+NVIDIA)
-      // On hybrid systems, the wayland compositor typically runs on Intel,
-      // so DMA-BUFs from portal will come from Intel and cannot be imported into CUDA.
-      // Check if Intel GPU exists - if so, assume hybrid system and disable CUDA DMA-BUF.
-      bool has_intel_gpu = std::ifstream("/sys/class/drm/card0/device/vendor").good() ||
-                           std::ifstream("/sys/class/drm/card1/device/vendor").good();
-      if (has_intel_gpu) {
-        // Read vendor IDs to check for Intel (0x8086)
-        auto check_intel = [](const std::string &path) {
-          if (std::ifstream f(path); f.good()) {
-            std::string vendor;
-            f >> vendor;
-            return vendor == "0x8086";
-          }
-          return false;
-        };
-        bool intel_present = check_intel("/sys/class/drm/card0/device/vendor") ||
-                             check_intel("/sys/class/drm/card1/device/vendor");
-        if (intel_present) {
-          BOOST_LOG(info) << "Hybrid GPU system detected (Intel + discrete) - CUDA will use memory buffers"sv;
-          return false;
-        } else {
-          // No Intel GPU found, check if NVIDIA is present
-          const char *vendor = eglQueryString(egl_display, EGL_VENDOR);
-          if (vendor && std::string_view(vendor).contains("NVIDIA")) {
-            BOOST_LOG(info) << "Pure NVIDIA system - DMA-BUF will be enabled for CUDA"sv;
-            return true;
-          }
+    /// 主機有沒有 Intel 顯示卡（編號不一定從 card0 開始）
+    static bool has_intel_gpu() {
+      std::error_code ec;
+      for (std::filesystem::directory_iterator it {"/sys/class/drm", ec}, end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        if (!name.starts_with("card") || name.contains('-')) {
+          continue;  // card0-HDMI-A-1 是輸出，不是卡
+        }
+        std::string vendor;
+        if (std::ifstream f(it->path() / "device/vendor"); f >> vendor && vendor == "0x8086") {
+          return true;
         }
       }
       return false;
+    }
+
+    /// 合成器的影像是不是在 NVIDIA 卡上（只有這時 CUDA 才能直接匯入 PipeWire 給的 dmabuf）
+    static bool compositor_is_nvidia(EGLDisplay egl_display, bool log) {
+      // §REVIEW-1224 P2-4：看合成器跑在哪張卡，不看主機裝了什麼卡；規則與例外見 compositor_gpu.h
+      const char *vendor = eglQueryString(egl_display, EGL_VENDOR);
+      const char *env = std::getenv("__NV_PRIME_RENDER_OFFLOAD");
+      const std::string_view offload = env ? env : "";
+      const bool intel = has_intel_gpu();
+      const bool direct = compositor_gpu::cuda_can_import(vendor ? vendor : "", offload, intel);
+      if (log) {
+        BOOST_LOG(info) << "[VIPLE-PORTAL] compositor EGL vendor ["sv << (vendor ? vendor : "unknown") << "], Intel GPU "sv << (intel ? "present"sv : "not present"sv)
+                        << (offload == "1" ? ", PRIME render offload forced"sv : ""sv) << ": CUDA uses "sv << (direct ? "GPU buffers (DMA-BUF)"sv : "memory buffers"sv);
+      }
+      return direct;
     }
 #endif
 
@@ -2284,7 +2282,7 @@ namespace portal {
         return -1;
       }
 
-      display_is_nvidia = compositor_is_nvidia(egl_display.get());
+      display_is_nvidia = compositor_is_nvidia(egl_display.get(), mem_type == platf::mem_type_e::cuda);
 
       if (eglQueryDmaBufFormatsEXT && eglQueryDmaBufModifiersEXT) {
         query_dmabuf_formats(egl_display.get());
@@ -2313,7 +2311,7 @@ namespace portal {
       if (eglQueryDmaBufFormatsEXT && eglQueryDmaBufModifiersEXT) {
         eglQueryDmaBufFormatsEXT(egl_display.get(), 0, nullptr, &formats);
       }
-      return formats > 0 && compositor_is_nvidia(egl_display.get());
+      return formats > 0 && compositor_is_nvidia(egl_display.get(), true);
 #endif
     }
 
