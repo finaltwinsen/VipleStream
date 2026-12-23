@@ -553,6 +553,7 @@ namespace platf::dxgi {
     std::mutex stats_mtx_;
     stats_t stats_;  ///< 累計（selftest）
     stats_t window_;  ///< 10 秒窗（log）
+    int video_format_ = 0;  ///< §VR-GPU-PRIO-AUTO：編碼時間跟格式有關，換了格式就不能跟上一場比
     std::chrono::steady_clock::time_point last_black_ {};
     std::chrono::steady_clock::time_point last_log_ {};
     bool live_logged_ = false;

@@ -13,6 +13,8 @@
  *   - convert_left／convert_right：自家 runtime 路徑的轉色（送出到 GPU 做完），一張卡一條
  *   - encode：SteamVR 路徑沒有單獨的轉色時間；轉色是非同步的 D3D11 工作，停住會算進接著的 NVENC 呼叫
  *   - sent：影像可用（遊戲那邊的 GPU 已經做完）→ 第一個封包。不含遊戲自己的繪圖時間，換場景不會誤判
+ *   - game：遊戲的 GPU 時間佔一個更新週期多少。REALTIME 會插隊，遊戲吃滿時轉色與送出看起來跟輕負載一樣，
+ *     只有這個數字分得出來；量到過 HIGH 的編碼在 68% 以下不受影響、85% 時中位數多 2.5 ms
  *
  * monitor_t 是純邏輯（不碰平台、不讀時鐘、時間都由呼叫端給），擷取執行緒獨占；其他執行緒只碰 inbox_t。
  * 套用等級與 log 在 src/platform/windows/gpu_priority.cpp。只有 Windows 會打開 inbox，其他平台 note() 只是讀一個旗標。
@@ -66,12 +68,13 @@ namespace vr::gpu_prio {
     convert_right,
     encode,
     sent,
+    game,  ///< 不是毫秒，是比例（1＝剛好一個更新週期）
   };
 
-  constexpr std::size_t k_lanes = 4;
+  constexpr std::size_t k_lanes = 5;
 
   constexpr const char *lane_name(lane_e lane) {
-    constexpr const char *names[k_lanes] = {"convert-L", "convert-R", "encode", "sent"};
+    constexpr const char *names[k_lanes] = {"convert-L", "convert-R", "encode", "sent", "game"};
     return names[static_cast<std::size_t>(lane)];
   }
 
@@ -84,7 +87,7 @@ namespace vr::gpu_prio {
   /// 編碼執行緒與送出執行緒放、擷取執行緒每 100 ms 取走一次
   class inbox_t {
   public:
-    static constexpr std::size_t k_cap = 1024;  ///< 100 ms 裡三條線各 144 Hz 只有 45 筆；擷取執行緒卡住時多的丟掉
+    static constexpr std::size_t k_cap = 1024;  ///< 100 ms 裡四條線各 144 Hz 只有 60 筆；擷取執行緒卡住時多的丟掉
 
     void enable(bool on) {
       std::lock_guard lock(mtx_);
@@ -142,7 +145,7 @@ namespace vr::gpu_prio {
   constexpr std::size_t k_min_sent = 60;
   constexpr std::size_t k_base_keep = 6;
   constexpr std::size_t k_base_min = 2;  ///< 沒有這麼多個「降之前」的視窗可比就先不降
-  constexpr std::size_t k_own_base = 3;  ///< 直接從 HIGH 開始又沒有可比的數字時，拿自己開頭這幾個視窗當基準
+  constexpr double k_busy_share = 0.8;  ///< 遊戲的 GPU 時間超過更新週期這麼多就不降：HIGH 要跟遊戲排隊
   constexpr double k_worse_p50_ms = 2.0;
   constexpr double k_worse_p95_ms = 4.0;
   constexpr int k_worse_windows = 2;
@@ -249,6 +252,7 @@ namespace vr::gpu_prio {
     int span_s = 0;  ///< 上面的次數是多久之內的
     double worst = 0;
     double usual = 0;  ///< 那一條的中位數
+    double game = 0;  ///< 遊戲的 GPU 時間佔更新週期多少（這個視窗的中位數；0＝沒有數字）
     pct_t before;  ///< 影像送出：降之前
     pct_t now;  ///< 影像送出：這個視窗
 
@@ -268,7 +272,7 @@ namespace vr::gpu_prio {
     /**
      * @brief 新的一場。
      * @param key   擷取路徑＋顯示卡組合；和上一場不同就忘掉上一場的結論
-     * @param shape 影像大小、幀率、格式；不同時上一場量到的送出時間不能拿來比
+     * @param shape 影像大小、幀率、格式；不同時上一場量到的送出時間不能拿來比，從 REALTIME 重新觀察
      */
     void start(int64_t now_ns, path_e path, const std::string &key, const std::string &shape) {
       path_ = path;
@@ -279,20 +283,17 @@ namespace vr::gpu_prio {
       }
       clear_history();
       base_count_ = 0;
-      base_ready_ = false;
       confirmed_ = false;
       level_ = level_e::realtime;
       phase_ = phase_e::watch;
       if (mem_.verdict == verdict_e::worse) {
         phase_ = phase_e::settled;
-      } else if (mem_.verdict == verdict_e::better) {
+      } else if (mem_.verdict == verdict_e::better && mem_.shape == shape) {
+        // 一定要有 REALTIME 量到的基準才能從 HIGH 開始：拿 HIGH 自己的數字當基準，一開場就變慢的場次永遠不會換回來
         level_ = level_e::high;
         phase_ = phase_e::trial;
         confirmed_ = true;
-        if (mem_.shape == shape) {
-          base_ = mem_.base;
-          base_ready_ = true;
-        }
+        base_ = mem_.base;
       }
       reopen(now_ns);
     }
@@ -337,7 +338,7 @@ namespace vr::gpu_prio {
       if (!watching()) {
         return;
       }
-      if (s.lane != lane_e::sent) {
+      if (s.lane != lane_e::sent && s.lane != lane_e::game) {
         if (!uses(s.lane)) {
           return;
         }
@@ -368,8 +369,11 @@ namespace vr::gpu_prio {
         }
       }
       const pct_t sent = percentiles(points_[static_cast<std::size_t>(lane_e::sent)], scratch_);
+      const double game = percentiles(points_[static_cast<std::size_t>(lane_e::game)], scratch_).p50;
       open_window(now_ns);
-      return phase_ == phase_e::watch ? on_watch(now_ns, lanes, sent, enough, steady) : on_trial(lanes, sent, enough, steady);
+      step_t step = phase_ == phase_e::watch ? on_watch(now_ns, lanes, sent, enough, steady && game <= k_busy_share) : on_trial(lanes, sent, enough, game > k_busy_share);
+      step.game = game;
+      return step;
     }
 
   private:
@@ -495,6 +499,7 @@ namespace vr::gpu_prio {
       return out;
     }
 
+    /// steady：轉色的主體又短又集中，而且遊戲沒有吃滿
     step_t on_watch(int64_t now_ns, const std::array<lane_window_t, k_lanes> &lanes, const pct_t &sent, bool enough, bool steady) {
       if (!enough) {
         return {};
@@ -510,7 +515,6 @@ namespace vr::gpu_prio {
         return {};
       }
       base_ = base_median();
-      base_ready_ = true;
       found.why = why_e::stalls;
       found.from = level_e::realtime;
       found.to = level_ = level_e::high;
@@ -521,7 +525,7 @@ namespace vr::gpu_prio {
       return found;
     }
 
-    step_t on_trial(const std::array<lane_window_t, k_lanes> &lanes, const pct_t &sent, bool enough, bool steady) {
+    step_t on_trial(const std::array<lane_window_t, k_lanes> &lanes, const pct_t &sent, bool enough, bool busy) {
       const bool sent_ok = sent.n >= k_min_sent;
       if (enough) {
         push_history(lanes);
@@ -530,25 +534,20 @@ namespace vr::gpu_prio {
       const std::size_t windows = worst_lane(lanes, found);
       found.before = base_;
       found.now = sent;
-      if (base_ready_ && sent_ok) {
-        const bool worse = sent.p50 > base_.p50 + k_worse_p50_ms || sent.p95 > base_.p95 + k_worse_p95_ms;
+      if (enough || sent_ok) {
+        // 影像照來、送出時間卻湊不滿（沒有姿態的影像不算）：看不出有沒有變慢，不留在 HIGH
+        const bool worse = !sent_ok || sent.p50 > base_.p50 + k_worse_p50_ms || sent.p95 > base_.p95 + k_worse_p95_ms;
         worse_run_ = worse ? worse_run_ + 1 : 0;
         if (worse_run_ >= k_worse_windows) {
-          return back(found, why_e::slower);
+          // 遊戲吃滿時 HIGH 本來就會慢，不代表輕負載時不好：下一場重新觀察
+          return back(found, why_e::slower, busy ? verdict_e::unknown : verdict_e::worse);
         }
       }
       if (!enough) {
         return {};
       }
       if (recurring(found, windows)) {
-        return back(found, why_e::no_gain);
-      }
-      if (!base_ready_ && steady && sent_ok) {
-        push_base(sent);
-        if (base_count_ >= k_own_base) {
-          base_ = base_median();
-          base_ready_ = true;
-        }
+        return back(found, why_e::no_gain, verdict_e::worse);
       }
       if (confirmed_ || ++trial_windows_ < k_confirm_windows || found.events > 1 || worse_run_ > 0) {
         return {};
@@ -562,12 +561,12 @@ namespace vr::gpu_prio {
       return found;
     }
 
-    step_t back(step_t found, why_e why) {
+    step_t back(step_t found, why_e why, verdict_e verdict) {
       found.why = why;
       found.from = level_e::high;
       found.to = level_ = level_e::realtime;
       phase_ = phase_e::settled;
-      mem_.verdict = verdict_e::worse;
+      mem_.verdict = verdict;
       return found;
     }
 
@@ -588,7 +587,6 @@ namespace vr::gpu_prio {
     std::array<pct_t, k_base_keep> base_windows_ {};
     std::size_t base_count_ = 0;
     pct_t base_;
-    bool base_ready_ = false;
 
     int worse_run_ = 0;
     std::size_t trial_windows_ = 0;

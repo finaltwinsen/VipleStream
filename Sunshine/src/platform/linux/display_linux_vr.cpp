@@ -3035,6 +3035,9 @@ namespace platf::linux_vr {
       }
 
       void health_image(int64_t left_wait_ns, int64_t right_wait_ns, uint64_t tick) {
+        if (const auto worst = ::vr::runtime_health::worst_eye(left_wait_ns, right_wait_ns); worst.wait_ns > 0) {
+          ::vr::gpu_prio::inbox().note(::vr::gpu_prio::lane_e::game, static_cast<double>(worst.wait_ns) * live_fps() / ::vr::capture::k_ns_per_s);  // §VR-GPU-PRIO-AUTO
+        }
         health_apply(health_.on_image(left_wait_ns, right_wait_ns, tick, health_now_ns()), nullptr);
       }
 

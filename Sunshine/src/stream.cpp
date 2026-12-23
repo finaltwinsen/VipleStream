@@ -8805,6 +8805,9 @@ namespace stream {
           // §VR-GPU-PRIO-AUTO：擷取端據此決定行程的 GPU 優先權（只有 Windows 的 VR 擷取期間會收）。等待畫面與黑幀沒有姿態，不算
           auto &prio_box = ::vr::gpu_prio::inbox();
           prio_box.note(::vr::gpu_prio::lane_e::sent, present_to_first_ms - static_cast<double>(packet->vr_meta.present_to_ready_ns) / 1e6);
+          if (packet->vr_meta.present_to_ready_ns > 0) {  // 自家 runtime 路徑在擷取端記（display_linux_vr.cpp 的 health_image）
+            prio_box.note(::vr::gpu_prio::lane_e::game, static_cast<double>(packet->vr_meta.present_to_ready_ns) * session->config.monitor.framerate / 1e9);
+          }
           if (packet->encode_start && packet->encode_end && !packet->is_idr()) {
             prio_box.note(::vr::gpu_prio::lane_e::encode, std::chrono::duration<double, std::milli>(*packet->encode_end - *packet->encode_start).count());
           }

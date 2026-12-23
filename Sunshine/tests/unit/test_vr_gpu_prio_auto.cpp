@@ -25,6 +25,7 @@ namespace {
     double right = 0.26;
     double encode = 3.0;
     double sent = 4.0;
+    double game = 0.55;  ///< 佔更新週期多少
   };
 
   class sim_t {
@@ -32,6 +33,7 @@ namespace {
     monitor_t m;
     path_e path = path_e::runtime_dual;
     int fps = 144;
+    bool with_sent = true;  ///< false＝影像沒有姿態戳記
     int64_t now = 1'000 * k_ns_per_s;
     double t = 0;  ///< 這一場開始到現在（秒）
     std::vector<step_t> steps;
@@ -65,7 +67,10 @@ namespace {
         m.add({lane_e::convert_left, static_cast<float>(f.left), now});
         m.add({lane_e::convert_right, static_cast<float>(f.right), now});
         m.add({lane_e::encode, static_cast<float>(f.encode), now});
-        m.add({lane_e::sent, static_cast<float>(f.sent), now});
+        if (with_sent) {
+          m.add({lane_e::sent, static_cast<float>(f.sent), now});
+        }
+        m.add({lane_e::game, static_cast<float>(f.game), now});
         if (i % 14 == 0) {
           if (const auto step = m.tick(now)) {
             steps.push_back(step);
@@ -211,6 +216,71 @@ TEST(VrGpuPrioAuto, HeavyLoadAfterLoweringGoesBack) {
   EXPECT_EQ(s.m.verdict(), verdict_e::worse);
 }
 
+// REALTIME 會插隊：遊戲吃滿時轉色與送出跟輕負載一樣，第二張卡也照樣偶爾停。只有遊戲自己的 GPU 時間看得出來
+TEST(VrGpuPrioAuto, BusyGameKeepsRealtime) {
+  sim_t s;
+  s.session();
+  const auto busy = [&] {
+    frame_t f = s.realtime();
+    f.game = s.noise(0.87, 0.04);
+    return f;
+  };
+  s.run(300, busy);
+  EXPECT_TRUE(s.steps.empty());
+  EXPECT_EQ(s.m.level(), level_e::realtime);
+
+  // 負載下來就照常判斷
+  s.run(120, [&] {
+    return s.live();
+  });
+  ASSERT_EQ(s.steps.size(), 1u);
+  EXPECT_EQ(s.steps[0].why, why_e::stalls);
+  EXPECT_NEAR(s.steps[0].game, 0.55, 0.01);
+}
+
+TEST(VrGpuPrioAuto, GoingBackForABusyGameIsNotAVerdict) {
+  sim_t s;
+  s.session();
+  s.run(300, [&] {
+    return s.live();
+  });
+  ASSERT_EQ(s.m.verdict(), verdict_e::better);
+  s.steps.clear();
+  s.run(60, [&] {
+    frame_t f = s.live();
+    f.game = 0.95;
+    if (s.m.level() == level_e::high) {
+      f.sent += 7.4;
+    }
+    return f;
+  });
+  ASSERT_EQ(s.steps.size(), 1u);
+  EXPECT_EQ(s.steps[0].why, why_e::slower);
+  EXPECT_NEAR(s.steps[0].game, 0.95, 0.01);
+  EXPECT_FALSE(s.m.watching());  // 這一場不再換
+
+  s.session();
+  EXPECT_EQ(s.m.level(), level_e::realtime);
+  EXPECT_TRUE(s.m.watching());
+}
+
+TEST(VrGpuPrioAuto, LeavesHighWhenSendTimesStopComing) {
+  sim_t s;
+  s.session();
+  s.run(300, [&] {
+    return s.live();
+  });
+  ASSERT_EQ(s.m.level(), level_e::high);
+  s.session();
+  ASSERT_EQ(s.m.level(), level_e::high);
+  s.with_sent = false;
+  s.run(60, [&] {
+    return s.live();
+  });
+  ASSERT_EQ(s.steps.size(), 1u);
+  EXPECT_EQ(s.steps[0].to, level_e::realtime);
+}
+
 TEST(VrGpuPrioAuto, OverallSlowIsNotAStall) {
   sim_t s;
   s.session();
@@ -327,22 +397,21 @@ TEST(VrGpuPrioAuto, NextSessionStartsHighUntilTheCardsChange) {
   });
   EXPECT_TRUE(s.steps.empty());
 
-  // 影像大小不同：編碼本來就久 3 ms，不能拿上一場的數字說它變慢
+  // 影像大小不同：編碼本來就久，沒有 REALTIME 的數字可比，要重新觀察。直接從 HIGH 開始的話，
+  // 一開場就慢的這一場會拿慢的數字當基準，永遠不換回來
   s.session("two cards", "bigger");
-  s.run(200, [&] {
+  EXPECT_EQ(s.m.level(), level_e::realtime);
+  EXPECT_TRUE(s.m.watching());
+  s.run(300, [&] {
     frame_t f = s.live();
-    f.sent += 3;
+    f.sent += s.m.level() == level_e::high ? 10.4 : 3;
     return f;
   });
-  EXPECT_TRUE(s.steps.empty());
-  // 但這一場自己變慢還是要換回來
-  s.run(60, [&] {
-    frame_t f = s.live();
-    f.sent += s.m.level() == level_e::high ? 10 : 3;
-    return f;
-  });
-  ASSERT_EQ(s.steps.size(), 1u);
-  EXPECT_EQ(s.steps[0].why, why_e::slower);
+  ASSERT_EQ(s.steps.size(), 2u);
+  EXPECT_EQ(s.steps[0].why, why_e::stalls);
+  EXPECT_NEAR(s.steps[0].before.p50, 7.0, 0.3);
+  EXPECT_EQ(s.steps[1].why, why_e::slower);
+  EXPECT_LT(s.at[1] - s.at[0], 40);
 
   s.session("other cards", "big");
   EXPECT_EQ(s.m.level(), level_e::realtime);

@@ -113,7 +113,7 @@ namespace platf::gpu_prio {
     }
 
     void log_step(const ::vr::gpu_prio::step_t &step, bool applied) {
-      const std::string stalls = std::format("stalls={}/{}s", step.events, step.span_s) +
+      const std::string stalls = std::format("game={:.0f}% stalls={}/{}s", step.game * 100, step.events, step.span_s) +
                                  (step.events > 0 ? std::format(" lane={} max={:.2f}ms usual={:.2f}ms", ::vr::gpu_prio::lane_name(step.lane), step.worst, step.usual) : std::string());
       const std::string before = std::format("{:.2f}/{:.2f}ms", step.before.p50, step.before.p95);
       const std::string now = std::format("{:.2f}/{:.2f}ms", step.now.p50, step.now.p95);

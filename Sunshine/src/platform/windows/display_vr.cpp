@@ -906,6 +906,7 @@ namespace platf::dxgi {
     // 2. 幾何：協商的打包尺寸，1:1、無旋轉、BGRA8（§C.2 第 2 步；make_port 以 width／height 當除數）
     width = config.width;
     height = config.height;
+    video_format_ = config.videoFormat;
     env_width = width;
     env_height = height;
     offset_x = 0;
@@ -1033,7 +1034,7 @@ namespace platf::dxgi {
   capture_e display_vr_t::capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *) {
     DXGI_ADAPTER_DESC adesc {};
     adapter->GetDesc(&adesc);
-    gpu_prio::capture_scope prio {gpu_prio::path_e::steamvr, std::format("{}x{}@{}", width, height, client_frame_rate), priority_adapter(adesc)};
+    gpu_prio::capture_scope prio {gpu_prio::path_e::steamvr, std::format("{}x{}@{} f{}", width, height, client_frame_rate, video_format_), priority_adapter(adesc)};
 
     device1_t dev1;
     device5_t dev5;

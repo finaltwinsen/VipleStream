@@ -1178,14 +1178,16 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
     每次進擷取迴圈一行，擷取期間行程的 GPU 優先權（2.1.197 起 runtime 路徑也有，Windows 才有）。括號裡是擷取結束後還原的值；
     硬體加速 GPU 排程開著而且 `nvenc_realtime_hags` 關著時兩個都是 high。`vr_gpu_priority = high` 時恆為 high、沒有中間那一段。
     `auto`（§VR-GPU-PRIO-AUTO，規格 `docs/specs/vr_gpu_priority_auto.md`）：`off`＝不自動（設成 high、不能用 realtime、不是 NVIDIA、
-    網路測試的片段）；`watch`＝從 realtime 開始觀察；`high-last-session`＝這個行程之前的場次確認過 high 有好轉，直接從 high 開始；
+    網路測試的片段）；`watch`＝從 realtime 開始觀察；`high-last-session`＝這個行程之前的場次確認過 high 有好轉、影像大小與幀率也一樣，直接從 high 開始；
     `off-last-session`＝之前的場次降了反而慢或沒有好轉，整場 realtime；`resumed`＝同一場重新進擷取迴圈，接著算。
-  - `[VIPLE-VR-CAP] gpu-priority auto: realtime -> high why=stalls stalls=<次數>/<秒數>s lane=<convert-L|convert-R|encode> max=<ms>ms usual=<ms>ms send p50/p95=<a>/<b>ms[ set-failed]`：
-    那一條平常只要 `usual`（中位數），最近這幾秒卻停了幾次超過 4 ms 的，降成 high。`send`＝降之前「影像可用 → 第一個封包」的時間
+  - `[VIPLE-VR-CAP] gpu-priority auto: realtime -> high why=stalls game=<n>% stalls=<次數>/<秒數>s lane=<convert-L|convert-R|encode> max=<ms>ms usual=<ms>ms send p50/p95=<a>/<b>ms[ set-failed]`：
+    那一條平常只要 `usual`（中位數），最近這幾秒卻停了幾次超過 4 ms 的，降成 high。`game`＝遊戲的 GPU 時間佔一個更新週期多少，
+    超過 80% 就不降（high 要跟遊戲排隊）。`send`＝降之前「影像可用 → 第一個封包」的時間
     （不含遊戲自己的繪圖時間，所以比 `presentToFirstPkt` 短；SteamVR 路徑的 `lane` 恆為 `encode`，轉色停住算在 NVENC 呼叫裡）。
-  - `[VIPLE-VR-CAP] gpu-priority auto: high -> realtime why=<slower|no-gain> stalls=… send p50/p95=<a>/<b>ms before=<a>/<b>ms; staying realtime[ set-failed]`：
-    `slower`＝連續兩個 10 秒視窗的 p50 比 `before` 多 2 ms 以上或 p95 多 4 ms 以上；`no-gain`＝降了照樣停。這一場不再換，之後的場次也不再試。
-  - `[VIPLE-VR-CAP] gpu-priority auto: high kept why=confirmed stalls=… send p50/p95=… before=…; later sessions start high`：
+  - `[VIPLE-VR-CAP] gpu-priority auto: high -> realtime why=<slower|no-gain> game=<n>% stalls=… send p50/p95=<a>/<b>ms before=<a>/<b>ms; staying realtime[ set-failed]`：
+    `slower`＝連續兩個 10 秒視窗的 p50 比 `before` 多 2 ms 以上或 p95 多 4 ms 以上；`no-gain`＝降了照樣停。這一場不再換，之後的場次也不再試；
+    但 `slower` 而且 `game` 超過 80% 的只算這一場，下一場重新觀察。
+  - `[VIPLE-VR-CAP] gpu-priority auto: high kept why=confirmed game=<n>% stalls=… send p50/p95=… before=…; later sessions start high`：
     降了約兩分鐘停頓不見了、送出沒有變慢。一場最多一行。
   - 桌面擷取的初始化在 VR 擷取期間只登記它要的值，那一行會是 `Using <high|realtime> GPU priority after the running VR capture ends`。
   - `[VIPLE-VR-CAP] capture ctx mixed sources; using newest (source=…)`：前一個桌面擷取執行緒還沒結束就接上 VR ctx，強制重建成 display_vr_t。`sync capture path does not support captureSource=1`＝防呆（Windows 走不到）。
