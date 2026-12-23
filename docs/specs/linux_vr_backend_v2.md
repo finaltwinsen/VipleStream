@@ -793,6 +793,57 @@ memfd 封印與跨行程同一塊記憶體、abstract 擷取、擷取轉接、ru
 - **P4 通過標準**：
   - 對比 P2 鏡像模式，每卡 GPU render busy time 下降 `>= 30%`，且 Palworld 的 TAA、陰影與粒子效果無閃爍或遺失（若有特定 render pass 具跨幀依賴，支援透過白名單保留雙卡執行）。
 
+#### 4.5.1 兩張卡分工很少的遊戲：三類的做法（2.1.187 起）
+
+分眼的 layer 要先知道「這一層是哪一眼的」。下面三類遊戲在畫的當下看不出來，結果是兩張卡都畫。
+三類共同的規則：不寫死遊戲名單；不用速度決定退回單卡；判斷不出來就照現況兩張都畫；猜錯的那一對不送（§DUAL-TAINT）。
+
+| 類 | 例子 | 現況 | 畫錯的風險 | 決定 |
+|---|---|---|---|---|
+| (a) 先畫進中間貼圖、最後才貼到眼睛貼圖 | Premium Bowling（每幀約 200 筆 draw，只有 4 筆分得出眼別）、Tilt Brush（182 筆裡 2 筆） | 幾乎沒有分工 | 中：貼圖重用、跨幀讀取。可以逐次核對 | **已實作，旗標後面**（§EYE-INTER） |
+| (b) 兩眼並排畫同一張的 Unreal | Moss（分眼 95%）、Moss II（71%） | **已分**：§SBS-ISR 用 scissor 各夾一半、§SBS-CS-SPLIT 分後處理 compute | 低 | 剩頂點沒省，設計如下 |
+| (c) 傳統 render pass 帶 multiview 的原生 Vulkan | 還沒遇到實際的遊戲 | 只觸發擷取，不分眼 | 高：要替應用程式另外建 render pass 與 pipeline | 設計如下，先等有遊戲可測 |
+
+**(a) §EYE-INTER**：程式在 `viple_layer_inter.h`（純邏輯）與 `viple_layer_inter.inc`，說明在 layer 的 `README.md`。
+
+- 從「知道眼別的那一步」往回推，學滿 30 幀才分；同時逐張影像記「現在的內容在哪張卡是對的」，任何一眼讀到不對的內容當場抓到。
+- 驗法：`layer_extra = VIPLE_MIRROR_INTER=probe` 只看統計；再改成 `1`，看 `[VIPLE-DUAL-INTER]` 的 `wrong` 是不是 0、`MP-STAT` 的
+  `both` 降多少、`[VIPLE-DUAL-VERIFY]` 的核對結果。
+- 分不到時看 `both because`。鏈上有 compute（自動曝光、部分環境光遮蔽）時整條會退回兩張都畫；常見的話下一步是把 dispatch 也當成節點
+  （輸出＝storage image，要攔 `vkCmdDispatch*`，寫到 buffer 的照舊當成兩張都要）。
+- `kept-from-other-eye` 大於 0：遊戲沒清就接著畫（D3D11 沒有 `ClearRenderTargetView`／`DiscardView` 就是 `LOAD`），左眼的內容被右眼那一層
+  保留了。要確定那一層會蓋滿整張才能切斷，得看 pipeline（關混合、關深度測試、沒有 discard）與頂點是不是全畫面三角形；看 shader 才知道，先不做。
+
+**(b) 並排的 Unreal：把頂點也省下來（設計）**
+
+- 現況：instanced stereo 一筆 draw 畫兩眼（偶數 instance 左、奇數右），兩張卡都跑全部的頂點，只有 fragment 各省一半。
+- 要攔：`vkCreateShaderModule`／`vkCreateGraphicsPipelines`（多建一份「只畫一眼」的 vertex shader）、`vkCmdDraw`、`vkCmdDrawIndexed`。
+  改寫沿用 `mvs_rewrite`：讀 `InstanceIndex` 的地方換成 `InstanceIndex * 2 + 眼`，那張卡的 `instanceCount` 減半；
+  `BaseInstance` 不是 0 或 vertex buffer 有 instance rate（divisor 不是 0）時座標會跟著變，要一起換或放棄。
+- 放棄（照舊用 scissor 夾）：看不到 shader；有 geometry／tessellation；instance 數是奇數；間接繪製（instance 數在 buffer 裡）；
+  shader 同時讀 `InstanceIndex` 又拿它當 storage buffer 的索引寫入；管線統計 query 期間；§DUAL-VERIFY 核對中的那張卡。
+- 驗：`VIPLE_MIRROR_VERIFY=A`／`B` 逐像素核對；`VIPLE_MIRROR_RPTIME` 比兩張卡的 pass 時間。Moss II 的瓶頸如果不在頂點就不值得做，**先量再決定**。
+- 沒有用 instanced stereo、直接跨中線畫的 draw（全畫面後處理）也可以用同一個 scissor 夾，但 fragment 會讀另一半（模糊、泛光）的
+  不行：要先認出「輸入也是並排的中間貼圖」，跟 (a) 的往回推同一套，只是「哪張卡是對的」要改成左右半邊各記一份。
+
+**(c) 傳統 render pass 帶 multiview（設計）**
+
+- 為什麼不能照 dynamic rendering 那樣換：`viewMask` 定死在 `VkRenderPass` 裡，pipeline 又要和 render pass 相容，所以要另外建單眼的一份。
+- 要攔：
+  - `vkCreateRenderPass`／`2`：`nvk_note_rp` 已記下每個 subpass 的 `viewMask`。每個 subpass 都是 `0b11` 才另建兩份：A 用 `0b01`、B 用 `0b10`，
+    `correlationMask` 與 `pViewOffsets` 一起改，其他欄位照抄。
+  - `vkCreateFramebuffer`：附件照舊（兩層的 view），framebuffer 要用新的 render pass 再建一份；`layers` 維持 1。
+  - `vkCreateGraphicsPipelines`：用新的 render pass 多建一份；shader 讀 `ViewIndex` 的不必改寫（單一位元的 `viewMask` 仍會給出原本的 view 編號）。
+    `mvs_pipe_eye` 現在對「傳統 render pass 而且有 viewMask」直接離開，要改成走這條。
+  - `vkCmdBeginRenderPass`／`2` 換成自己那份；`vkCmdNextSubpass`、次級的繼承（`VkCommandBufferInheritanceInfo::renderPass`）、
+    `vkCmdClearAttachments`（multiview 時 `baseArrayLayer` 要是 0、`layerCount` 是 1，不必改）跟著同一份。
+- 放棄（這一層照舊兩張都畫）：subpass 的 `viewMask` 不全是 `0b11`；view offset 不是 0；附件不是兩層一起；input attachment 或 depth resolve 的目標被非分眼的
+  用途讀過（沿用 `mvs_dbad`）；pipeline 是用 pipeline library 連起來的、或在建之後才拿到 render pass；次級繼承的 render pass 對不上；
+  occlusion query 期間（multiview 的 query 會佔兩格，換成單眼只佔一格）。
+- 認定眼睛：跟現在的 dynamic rendering 路徑一樣，要先確定附件是「眼睛陣列」（`mvs_eye`）。單眼版只在 A、B 各自要用時建，建不起來就不分。
+- 驗：先 `layer_extra = VIPLE_MIRROR_MVS=2` 看 `MVS-STAT` 有沒有「傳統 render pass＋multiview」的 draw，確定真的有這種遊戲再動工；
+  做完看 `MVS-SPLIT`、`VIPLE_MIRROR_MVS_EYEDUMP` 的左右眼傾印與 §DUAL-VERIFY。
+
 ---
 
 ## 5. 風險評估與退路設計
