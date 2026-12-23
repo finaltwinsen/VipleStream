@@ -71,11 +71,25 @@ int main() {
       r.on_feedback({.now = t, .delay_ms = 20});
       CHECK(r.current_kbps() < 6100);
     }
-    r.start(12000, true, 0, 12000);  // 沒有任何樣本＝不知道有沒有塞住，不可以往上走
+    r.start(12000, true, 0, 12000);  // 沒有任何樣本＝不知道有沒有塞住：照平常的步伐，不快走也不停在原地
     for (t = 0; t <= 5000; t += 250) {
       r.on_feedback({.now = t});
     }
-    CHECK(r.current_kbps() <= 7560);
+    CHECK(r.current_kbps() == 7560);
+    for (; t <= 60000; t += 250) {
+      r.on_feedback({.now = t});
+    }
+    CHECK(r.current_kbps() == 12000);
+    r.start(12000, true, 0, 12000);  // 主機的上限比較低
+    r.on_host_rate(7200, 8000);
+    for (t = 0; t <= 5000; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20});
+      CHECK(r.current_kbps() <= 8000);
+      if (const auto kbps = r.take_update(t)) {
+        r.on_host_rate(*kbps, 8000);
+      }
+    }
+    CHECK(r.current_kbps() == 8000);
   }
   {  // 固定延遲變長、之後一直是平的：降一兩步後看得出不是排隊，換成新的基準並還原；有掉封包、或越來越長就不行
     const auto moved = [](auto delay, int loss) {

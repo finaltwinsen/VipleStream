@@ -446,9 +446,10 @@ namespace gw {
     if (standing_known(fb.now)) {
       before.reset();
     }
-    if (probe_to > current) {
-      // 開場走回上次的能力：每一步都要看到新的樣本沒有排隊
-      if (fb.now - good_since >= probe_every_ms && standing_known(fb.now)) {
+    probe_to = std::min(probe_to, limit);  // 主機的上限可能之後才知道
+    if (probe_to > current && standing_known(fb.now)) {
+      // 開場走回上次的能力：每一步都要看到新的樣本沒有排隊。沒有樣本時照下面一般的步伐
+      if (fb.now - good_since >= probe_every_ms) {
         current = std::min(current * probe_step, probe_to);
         good_since = fb.now;
         raise_wait = current >= probe_to ? recover_wait_ms : raise_wait;
