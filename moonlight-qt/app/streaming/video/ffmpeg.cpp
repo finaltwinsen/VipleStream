@@ -11,6 +11,7 @@
 #include "streaming/vr/vrdualeye.h"  // §VR-DUAL-EYE
 #include "streaming/vr/vrlosshold.h"  // §VR-LOSS-HOLD-SHOW
 #include "streaming/vr/vrdecstall.h"  // §VR-DEC-STALL
+#include "streaming/vr/vrdechang.h"  // §VR-DEC-HANG
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
 #include "streaming/xr/xrstatuslogic.h"  // §VR-HUD：每秒數字給頭盔的狀態面板（不依賴 OpenXR）
 #include "bitstreamdump.h"
@@ -154,6 +155,17 @@ std::atomic<int> s_LiveDecodedMax {0};
 // §DEC-STUCK-RESET（2026-11-11）：連續幾次因為解碼執行緒卡在送封包而重建解碼器（解出任何一張就歸零）
 std::atomic<int> s_StuckResets {0};
 std::atomic<uint64_t> s_LastStuckUs {0};  // 上一次判定卡住的時間；隔很久才又卡住＝另一場，不算連續
+// §VR-DEC-HANG：要求重建之前先記一筆，兩條規則（送封包 1.5 秒、VR 沒有進展）共用次數上限。回傳連續第幾次
+int noteStuckReset(uint64_t now)
+{
+    // §REVIEW-1111：計數是行程全域的。超過一分鐘沒卡過＝已經是另一段（另一場串流），重新算；
+    // 否則某一場用完 4 次之後，同一個行程之後的串流第一次卡住就直接放棄。
+    const uint64_t lastStuck = s_LastStuckUs.exchange(now, std::memory_order_relaxed);
+    if (lastStuck != 0 && now > lastStuck && now - lastStuck > 60000000ull) {
+        s_StuckResets.store(0, std::memory_order_relaxed);
+    }
+    return s_StuckResets.fetch_add(1, std::memory_order_relaxed) + 1;
+}
 
 // §DEC-ABANDON（2026-11-11，§REVIEW-1111）：解碼執行緒卡在硬體解碼器裡被放生之後，FFmpegVideoDecoder 物件會被刪掉。
 // 那條執行緒如果之後從 avcodec_send_packet／avcodec_receive_frame 醒來，接下去碰的全是已經釋放的成員。
@@ -1148,6 +1160,51 @@ IFFmpegRenderer* FFmpegVideoDecoder::getBackendRenderer()
     return m_BackendRenderer;
 }
 
+// §VR-DEC-HANG（2026-12-23）：解碼器已知卡死時，關閉它（v4l2m2m 是對驅動停串流、放掉緩衝區）也可能不回來；在主執行緒上做
+// 會連視窗、結束串流一起卡住。改在另一條執行緒關，等不到就留給它：那條執行緒只碰 job 裡的東西，不碰這個物件。
+// 回 false＝還沒關完，呼叫端要把 renderer 留著（解碼器 context 還引用它的裝置），跟放生解碼執行緒時一樣。
+bool FFmpegVideoDecoder::closeDecodersWithTimeout(int timeoutMs)
+{
+    struct Job {
+        AVCodecContext* left;
+        AVCodecContext* right;
+        AVPacket* rightPkt;
+        std::atomic<bool> done {false};
+        void run()
+        {
+            avcodec_free_context(&left);
+            avcodec_free_context(&right);
+            av_packet_free(&rightPkt);
+            done.store(true);
+        }
+    };
+    auto job = std::make_shared<Job>();
+    job->left = m_VideoDecoderCtx;
+    job->right = m_RightCtx;
+    job->rightPkt = m_RightPkt;
+    m_VideoDecoderCtx = nullptr;
+    m_RightCtx = nullptr;
+    m_RightPkt = nullptr;
+
+    auto* arg = new std::shared_ptr<Job>(job);  // 執行緒自己的一份參照，用完由它放掉
+    SDL_ThreadFunction closeProc = [](void* p) -> int {
+        std::unique_ptr<std::shared_ptr<Job>> own((std::shared_ptr<Job>*)p);
+        (*own)->run();
+        return 0;
+    };
+    SDL_Thread* closer = SDL_CreateThread(closeProc, "DecClose", arg);
+    if (closer == nullptr) {
+        delete arg;
+        job->run();
+        return true;
+    }
+    SDL_DetachThread(closer);
+    for (int waited = 0; !job->done.load() && waited < timeoutMs; waited += 5) {
+        SDL_Delay(5);
+    }
+    return job->done.load();
+}
+
 bool FFmpegVideoDecoder::reset()
 {
     // Terminate the decoder thread before doing anything else.
@@ -1158,6 +1215,7 @@ bool FFmpegVideoDecoder::reset()
     bool abandoned = false;
     bool gateMissed = false;  // §REVIEW-1213 H11：放生了，但等不到那條執行緒停在安全的位置
     bool stuckInPacer = false;
+    const bool closeMayHang = m_DecoderKnownStuck.load();  // §VR-DEC-HANG：下面 join 完就歸零，先留一份
     if (m_DecoderThread != nullptr) {
         SDL_AtomicSet(&m_DecoderThreadShouldQuit, 1);
         LiWakeWaitForVideoFrame();
@@ -1339,9 +1397,18 @@ bool FFmpegVideoDecoder::reset()
             av_mediacodec_default_free(m_VideoDecoderCtx);
         }
 #endif
-        avcodec_free_context(&m_VideoDecoderCtx);
-        avcodec_free_context(&m_RightCtx);  // §VR-DUAL-EYE（平常是空的）
-        av_packet_free(&m_RightPkt);
+        if (!closeMayHang) {
+            avcodec_free_context(&m_VideoDecoderCtx);
+            avcodec_free_context(&m_RightCtx);  // §VR-DUAL-EYE（平常是空的）
+            av_packet_free(&m_RightPkt);
+        }
+        else if (!closeDecodersWithTimeout(1000)) {
+            // §VR-DEC-HANG：從這裡起跟放生解碼執行緒同一種處理：renderer 不釋放、行程結束時跳過靜態解構
+            abandoned = true;
+            s_AbandonedDecoderCount.fetch_add(1, std::memory_order_release);
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-DECHANG] closing the hung decoder did not finish within 1000 ms - leaving it behind");
+        }
     }
     m_VideoDecoderCtx = nullptr;
     m_RightCtx = nullptr;  // 放生時和左眼一樣留給那條執行緒
@@ -3824,6 +3891,7 @@ bool FFmpegVideoDecoder::initialize(PDECODER_PARAMETERS params)
     m_VrPairHeld = false;
     m_VrLossHoldLogUs = 0;
     m_VrLossHoldLogged = VrLossHold::Gate::Stats();
+    m_VrDecHang.configure(false);  // 解碼執行緒開跑時才知道要不要開
     if (!m_TestOnly && !params->testOnly && (LiGetVrFlags() & VIPLE_VR_SF_ENABLED)) {
         // M4a R1：幀要畫進 XR projection 才需要 render pose；--vr-emulate（平面）維持 M1a 只統計
         m_VrDropOnMetaMiss = (params->xr != nullptr);
@@ -4485,7 +4553,7 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
 #endif
 
     while (!SDL_AtomicGet(&m_FreezeWatchdogQuit)) {
-        SDL_SemWaitTimeout(m_FreezeWatchdogWake, 250);
+        SDL_SemWaitTimeout(m_FreezeWatchdogWake, m_VrDecHang.enabled() ? 100 : 250);  // §VR-DEC-HANG 的門檻是 800 ms，看密一點
         if (SDL_AtomicGet(&m_FreezeWatchdogQuit)) {
             break;
         }
@@ -4512,13 +4580,7 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
             const uint64_t since = s_DecPhaseSinceUs.load(std::memory_order_relaxed);
             if (dp == DP_SUBMIT && since != 0 && now > since && now - since >= kStuckResetUs) {
                 stuckResetAsked = true;
-                // §REVIEW-1111：計數是行程全域的。超過一分鐘沒卡過＝已經是另一段（另一場串流），重新算；
-                // 否則某一場用完 4 次之後，同一個行程之後的串流第一次卡住就直接放棄。
-                const uint64_t lastStuck = s_LastStuckUs.exchange(now, std::memory_order_relaxed);
-                if (lastStuck != 0 && now > lastStuck && now - lastStuck > 60000000ull) {
-                    s_StuckResets.store(0, std::memory_order_relaxed);
-                }
-                const int n = s_StuckResets.fetch_add(1, std::memory_order_relaxed) + 1;
+                const int n = noteStuckReset(now);
                 if (n <= kMaxStuckResets) {
                     m_DecoderKnownStuck.store(true);
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -4537,6 +4599,42 @@ void FFmpegVideoDecoder::freezeWatchdogProc()
             }
         }
 #endif
+
+        // §VR-DEC-HANG（2026-12-23）：頭盔的解碼器超過 800 ms 沒有進展（卡在一次呼叫裡，或吃得下、吐不出）就重建並要關鍵幀。
+        // 判斷見 vrdechang.h。繪製端自己卡在 renderFrame 時不算解碼器的錯（它扣著的影像不還，解碼器也吐不出來），重建救不了
+        if (!stuckResetAsked && m_CurrentTestMode == TestMode::NoTesting && m_VrDecHang.enabled()) {
+            const int dp = s_DecPhase.load(std::memory_order_relaxed);
+            const uint64_t since = s_DecPhaseSinceUs.load(std::memory_order_relaxed);
+            // 收幀的迴圈每一圈都重設相位時刻，所以在 receiveFrame 停很久也是真的沒有回來
+            const uint64_t inCallUs = (dp == DP_SUBMIT || dp == DP_RECEIVE) && since != 0 && now > since ? now - since : 0;
+            const VrDecHang::Poll hang = m_VrDecHang.poll(now, inCallUs, s_LastStuckUs.load(std::memory_order_relaxed));
+            const uint64_t renderSince = FreezeDiag::renderPhaseSinceUs();
+            const bool rendererBusy = FreezeDiag::renderPhase() == FreezeDiag::RP_RENDER && now > renderSince &&
+                                      now - renderSince >= VrDecHang::kHangUs / 2;
+            if (hang.verdict == VrDecHang::Verdict::Rebuild && !rendererBusy) {
+                stuckResetAsked = true;
+                const int n = noteStuckReset(now);
+                const bool retry = n <= kMaxStuckResets;
+                const uint32_t total = retry ? VrDecHangStats::noteRebuild(now, hang.stallUs) : VrDecHangStats::rebuilds();
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-VR-DECHANG] decoder hung: %s for %llu ms, inFlight=%d sent=%u queued=%d liveFrames=%d - %s "
+                            "(attempt %d of %d, #%u this session)",
+                            hang.inCall ? (dp == DP_SUBMIT ? "stuck submitting a packet" : "stuck receiving a frame")
+                                        : "takes packets but outputs nothing",
+                            (unsigned long long)(hang.stallUs / 1000),
+                            m_FramesIn - m_FramesOut + (hang.inCall && dp == DP_SUBMIT ? 1 : 0), hang.sent,
+                            LiGetPendingVideoFrames(), live,
+                            retry ? "recreating the decoder and asking for a keyframe" : "giving up",
+                            n, kMaxStuckResets, total);
+                if (retry) {
+                    m_DecoderKnownStuck.store(true);
+                    xrstatus::live().noteDecoderStall();  // §VR-HUD
+                    SDL_Event event;
+                    event.type = SDL_RENDER_DEVICE_RESET;  // Session 重建解碼器之後會 LiRequestIdrFrame()
+                    SDL_PushEvent(&event);
+                }
+            }
+        }
 
         // 這個實例還沒出過任何一幀：只看相位——卡在送封包／收幀超過門檻也要報
         // （例如重建後的 decoder 在第一張 IDR 就卡住）
@@ -4721,6 +4819,11 @@ void FFmpegVideoDecoder::decoderThreadProc()
     if (m_VrTracker != nullptr) {
         VrDecStallStats::setMonitored(m_VrDual ? m_VrDualDecStall.enabled() : decStall.enabled());
     }
+    // §VR-DEC-HANG：頭盔的硬體解碼器（HEVC 也算，才能跟 AV1 比短卡的發生率）。雙眼時以配好的一對計
+    m_VrDecHang.configure(m_VrTracker != nullptr && v4l2m2mDecoder);
+    VrDecHang::Recovered hangRecovered;  // 等這一張交出去之後（下一圈開頭）才印
+    int hangFrame = 0;
+    int hangQueued = 0;
     // §VR-DUAL-AV1：雙眼任一解碼器觸發卡住偵測時，統一在解碼執行緒收尾並丟掉堆積等待 IDR
     auto handleDualStallIfTriggered = [&](uint32_t lossReportsBefore) {
         if (!m_DualStallTriggered) {
@@ -4808,6 +4911,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
         vrPoll.lastSubmitUs = t1;
         if (m_FramesIn > framesInBefore) {
             decStall.onSubmit(t0, framesInBefore == m_FramesOut);  // §VR-DEC-STALL：卡在送出這一步也要算
+            m_VrDecHang.onSubmit(t0, t1);
         }
         // §PERF-1113：只有「這一張真的送進去了、而且解碼器裡只有它」才可以先睡一段；還有更早的一張在裡面時，
         // 先睡會把那一張的輸出一起拖晚
@@ -4878,6 +4982,15 @@ void FFmpegVideoDecoder::decoderThreadProc()
     }
 
     while (!SDL_AtomicGet(&m_DecoderThreadShouldQuit)) {
+        if (hangRecovered.report) {
+            const uint32_t n = VrDecHangStats::noteSelfRecovered(hangRecovered.stallUs);
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VR-DECHANG] decoder came back by itself after %llu ms (longest packet submit %llu ms, sent=%u, "
+                        "queued=%d) at frame %d codec=%s (#%u this session)",
+                        (unsigned long long)(hangRecovered.stallUs / 1000), (unsigned long long)(hangRecovered.longestCallUs / 1000),
+                        hangRecovered.sent, hangQueued, hangFrame, m_VideoDecoderCtx->codec->name, n);
+            hangRecovered = VrDecHang::Recovered();
+        }
         if (m_FramesIn == m_FramesOut) {
             VIDEO_FRAME_HANDLE handle;
             PDECODE_UNIT du;
@@ -4951,6 +5064,21 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     SDL_assert(m_FrameInfoQueue.size() == m_FramesIn - m_FramesOut);
                     m_FramesOut++;
                     noteDecodedFrame();  // §DEC-NOMEM：解碼器交出過一張，連續「開不起來」歸零
+                    if (m_VrDecHang.enabled()) {
+                        // §VR-DEC-HANG：放在配對之前——查不到 meta 或暫停顯示而丟掉的那一張，也是解碼器真的交出來了
+                        const uint64_t outUs = LiGetMicroseconds();
+                        hangRecovered = m_VrDecHang.onOutput(outUs);
+                        if (hangRecovered.report) {
+                            hangFrame = frame->pts != AV_NOPTS_VALUE ? (int)frame->pts : -1;
+                            hangQueued = LiGetPendingVideoFrames();
+                        }
+                        // 只看新實例的第一張：舊的在要求重建之後才吐出來的那一張不算
+                        if (const uint64_t askedUs = m_FramesOut == 1 ? VrDecHangStats::takeRebuildAsked() : 0) {
+                            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                        "[VIPLE-VR-DECHANG] first frame after the rebuild request: %llu ms later",
+                                        (unsigned long long)((outUs - askedUs) / 1000));
+                        }
+                    }
 
                     // §REVIEW-1119：平面串流也對齊一次。avcodec_receive_frame 回錯誤的那一張不會再出來，它的 FIFO
                     // 項目卻留著，之後每一張都配到前一張的資訊（幀號、延遲統計），佇列也只增不減。
@@ -5476,6 +5604,11 @@ void FFmpegVideoDecoder::vrLogVerifyFinal()
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VR-LOSS] (final) decoder output check: swallowed=%u unexpected=%u stalls=%u lossReports=%u idrRequests=%u",
                 vs.swallowed, vs.unexpected, vs.stalls, vs.lossReports, vs.idrRequests);
+    if (VrDecHangStats::selfRecovered() != 0 || VrDecHangStats::rebuilds() != 0) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-DECHANG] session so far: came back by itself=%u rebuilds=%u longest=%u ms",
+                    VrDecHangStats::selfRecovered(), VrDecHangStats::rebuilds(), VrDecHangStats::longestMs());
+    }
 }
 
 bool FFmpegVideoDecoder::vrHandleDecodeError(int frameNumber)

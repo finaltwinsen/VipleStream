@@ -14,6 +14,7 @@
 #include "../vr/vrdecodeverify.h"
 #include "../vr/vrdualpair.h"  // §VR-DUAL-EYE
 #include "../vr/vrdecstall.h"  // §VR-DUAL-AV1
+#include "../vr/vrdechang.h"  // §VR-DEC-HANG
 #include "../vr/vrlosshold.h"  // §VR-LOSS-HOLD-SHOW
 
 #include <memory>
@@ -313,7 +314,9 @@ private:
     // §DEC-JOIN-TIMEOUT（2026-11-09）：解碼執行緒已經結束（reset() 等它最多 3 秒，卡在硬體解碼器裡就放生）
     std::atomic<bool> m_DecoderThreadExited{false};
     // §DEC-STUCK-RESET（2026-11-11）：看門狗已確認解碼執行緒卡在送封包，reset() 不必等滿 3 秒
+    // §VR-DEC-HANG：「吃得下、吐不出」時執行緒停得下來，但關閉解碼器一樣可能卡在驅動裡——也立這個旗標，reset() 才會限時關閉
     std::atomic<bool> m_DecoderKnownStuck{false};
+    bool closeDecodersWithTimeout(int timeoutMs);  // §VR-DEC-HANG
     // §DEC-ABANDON：這個實例的解碼執行緒被放生了沒有（獨立於物件的生命期，見 ffmpeg.cpp 的 parkIfAbandoned）
     // §REVIEW-1119：改成三個旗標的交接（見 ffmpeg.cpp 的 decEnterBlocking）。只看「放生了沒」不夠：旗標立起來的當下
     // 那條執行緒可能正在跑我們自己的程式（剛過檢查、正要送幀），reset() 接著刪 Pacer、清佇列就是釋放後使用。
@@ -367,6 +370,7 @@ private:
     struct DualSend { int64_t pts; uint64_t us[2]; bool keyframe; };
     DualSend m_DualSent[32] = {};           // 最近幾張送進去的時刻（以幀號為索引）
     VrDualDecStall m_VrDualDecStall;        // §VR-DUAL-AV1：雙眼解碼器卡住偵測
+    VrDecHang m_VrDecHang;                  // §VR-DEC-HANG：長時間沒有進展就重建（解碼執行緒記、看門狗判斷）
     bool m_DualStallTriggered = false;      // vrDualDrain 觸發、待解碼執行緒處理的旗標
     VrDualDecStall::Decision m_DualStallDecision {};
     int m_DualStallFrame = 0;

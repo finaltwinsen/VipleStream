@@ -56,6 +56,7 @@
 #include "streaming/codecrequest.h"  // §CODEC-LOG：指定的影像編碼有沒有被換掉（只靠 Limelight.h）
 #include "streaming/vr/vrcodecoffer.h"  // §VR-DUAL-OFFER（只靠 Limelight.h、VipleVr.h）
 #include "streaming/vr/vrdecstall.h"  // §VR-DEC-STALL：VrDecStallStats
+#include "streaming/vr/vrdechang.h"  // §VR-DEC-HANG：VrDecHangStats
 #include "streaming/vr/vrdevsession.h"  // §VR-DEV-NOLEARN：/launch 的 vrDev 遮罩
 #include "streaming/xr/xrendnotice.h"  // §VR-GAME-STUCK-NOTIFY：IDLE 帶的結束原因（23／28）
 #include "streaming/xr/xrstatuspanel.h"  // §VR-HUD：「串流狀態」面板（不依賴 OpenXR）
@@ -2858,6 +2859,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_VrDualHevcPropsValid = false;
     m_VrForcedAv1HevcFormat = 0;
     VrDecStallStats::beginSession();  // §VR-DEC-STALL：整場的卡住次數，解碼器中途重建不歸零
+    VrDecHangStats::beginSession();   // §VR-DEC-HANG：同上，短卡與重建的次數
 
 #ifdef Q_OS_DARWIN
     if (qEnvironmentVariableIntValue("I_WANT_BUGGY_FULLSCREEN") == 0) {

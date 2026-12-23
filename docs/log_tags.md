@@ -320,6 +320,25 @@ FFmpeg: [hevc_v4l2m2m …] capture buffer N outside draining: last=1 bytesused=0
   長時間不動 ＝ 硬體解碼器自己停了（Steam Frame 2026-09-28 的參數集改變事故就是這個樣子，見 `steam_frame_client.md` §7.5）。
 - 純診斷：不改變解碼或渲染行為。
 
+### `[VIPLE-VR-DECHANG]` —— 頭盔解碼器卡住：自己回來的次數、不回來時重建（client `ffmpeg.cpp`，§VR-DEC-HANG，2026-12-23 起）
+只在 VR 場次＋v4l2m2m 解碼器（頭盔；AV1 與 HEVC 都算）。判斷在 `streaming/vr/vrdechang.h`。
+
+```
+[VIPLE-VR-DECHANG] decoder came back by itself after <ms> ms (longest packet submit <ms> ms, sent=<n>, queued=<n>) at frame <n> codec=<名稱> (#<n> this session)
+[VIPLE-VR-DECHANG] decoder hung: <stuck submitting a packet|stuck receiving a frame|takes packets but outputs nothing> for <ms> ms, inFlight=<n> sent=<n> queued=<n> liveFrames=<n> - <recreating the decoder and asking for a keyframe|giving up> (attempt <n> of 4, #<n> this session)
+[VIPLE-VR-DECHANG] first frame after the rebuild request: <ms> ms later
+[VIPLE-VR-DECHANG] closing the hung decoder did not finish within 1000 ms - leaving it behind
+[VIPLE-VR-DECHANG] session so far: came back by itself=<n> rebuilds=<n> longest=<ms> ms
+```
+
+- 第一行：100 ms 以上才回來的每一次（已知的短卡約 205 ms）。`longest packet submit` 接近總時間＝整段卡在驅動裡；
+  `sent`＝上一張輸出之後送進去幾張；`queued`＝恢復當下還堆在解碼佇列的張數。**統計 205 ms 的發生率數這一行**：
+  `[VIPLE-VR-LOSS] decoder stall` 只算「後面有堆積、不是關鍵幀、不在冷卻期」的那些，而且只有 AV1。
+- 第二行：800 ms 沒有進展（開場第一張之前是 3 秒）。重建之間至少隔 10 秒；連續 4 次都沒有解出任何一張就 `giving up`。
+  `inFlight`＝送進去還沒出來的張數（含卡住的那一張）。之後若接著 `decoder came back by itself`，代表門檻設太低。
+- 第四行：解碼器連關閉都不回來，留著不等；那一場結束後行程會直接離開（同 §DEC-ABANDON-EXIT）。
+- 最後一行在每個解碼器結束時印，數字是整場累計；都是 0 時不印。
+
 ### 非 tag 的 FEC 證據行
 ```
 Unrecoverable frame %d: %d+%d=%d received < %d needed

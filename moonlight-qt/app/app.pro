@@ -477,6 +477,7 @@ HEADERS += \
     streaming/vr/vrframemeta.h \
     streaming/vr/vrdecodeverify.h \
     streaming/vr/vrdecstall.h \
+    streaming/vr/vrdechang.h \
     streaming/vr/vrdualeye.h \
     streaming/vr/vrcodecoffer.h \
     streaming/codecrequest.h \
