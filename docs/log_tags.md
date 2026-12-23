@@ -4521,6 +4521,18 @@ client：
 
 `[VIPLE-VDISP]` 的新行寫在上面 `[VIPLE-VDISP]` 那一節；`[VIPLE-VR-RATE] host applied` 的新文字寫在 `[VIPLE-VR-RATE]` 那一節；`[SC-HID] feature queue full` 的格數寫在 `[SC-HID]` 那一節。
 
+#### `[VIPLE-CAP-OPEN]` —— 開擷取與探測編碼器時建了幾個顯示卡裝置（host，`Sunshine/src/video.cpp`，2.1.196 起）
+
+```
+[VIPLE-CAP-OPEN] capture opened ms=<毫秒> source=<0|1|2> devices created=<N> reused=<M>
+[VIPLE-CAP-OPEN] encoder probe source=<0|1> devices created=<N> reused=<M>
+```
+- 第一行每場一次：擷取執行緒從列舉顯示器到擷取開好花了多久。`source` 0 是桌面、1 與 2 是 VR。擷取執行緒還在（第二個 client 加入）時不會再印。
+- 第二行每次探測編碼器一次，沿用既有結果、完全沒建裝置時不印。
+- `created` 是這段時間新建的 D3D11 裝置數，`reused` 是沿用了幾次。Windows 桌面正常是 `created=1`（有輸出的卡每張一個）、`reused` 2 以上；
+  NVIDIA 卡在行程裡沒有別的裝置時每多建一個大約多 0.2 秒。`created` 變大表示中間開擷取失敗過，或沿用的裝置擷取不了、換了新的，往上看錯誤行。
+- Linux 與 macOS 的 `created`、`reused` 固定是 0，只看 `ms`。
+
 #### `[VIPLE-PROBE-SLEEP]` —— 編碼器探測撞上系統睡眠（Windows host，§PROBE-SLEEP，2.1.53 起）
 
 ```

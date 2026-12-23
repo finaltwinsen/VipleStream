@@ -831,6 +831,47 @@ namespace platf {
   std::vector<std::string> display_names(mem_type_e hwdevice_type);
 
   /**
+   * @brief §REVIEW-1224 P11-1：這個物件活著的期間，同一條執行緒上的 display_names() 與 display() 對同一張卡共用一個裝置。
+   * @details 只有 Windows 需要（NVIDIA 沒有別的裝置活著時，每建一次 D3D11 裝置都要重新載入驅動，約 0.2 秒；
+   *          規則見 platform/windows/capture_device_pool.h）。可以巢狀，裡面的沿用外層的。範圍結束就放掉，不留常駐裝置。
+   *          只能放在堆疊上，建立與解構要在同一條執行緒。
+   */
+#ifdef _WIN32
+  class capture_device_scope_t {
+  public:
+    capture_device_scope_t();
+    ~capture_device_scope_t();
+    capture_device_scope_t(const capture_device_scope_t &) = delete;
+    capture_device_scope_t &operator=(const capture_device_scope_t &) = delete;
+
+    /// 這個範圍（或它所屬的外層範圍）到目前為止新建了幾個、沿用了幾次
+    [[nodiscard]] int created() const;
+    [[nodiscard]] int reused() const;
+
+  private:
+    bool owner_ = false;  ///< 最外層的那一個
+  };
+#else
+  class capture_device_scope_t {
+  public:
+    capture_device_scope_t() {}
+
+    ~capture_device_scope_t() {}
+
+    capture_device_scope_t(const capture_device_scope_t &) = delete;
+    capture_device_scope_t &operator=(const capture_device_scope_t &) = delete;
+
+    [[nodiscard]] int created() const {
+      return 0;
+    }
+
+    [[nodiscard]] int reused() const {
+      return 0;
+    }
+  };
+#endif
+
+  /**
    * @brief Check if GPUs/drivers have changed since the last call to this function.
    * @return `true` if a change has occurred or if it is unknown whether a change occurred.
    */

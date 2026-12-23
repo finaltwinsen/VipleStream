@@ -32,6 +32,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
   D3DKMT_GPU_PREFERENCE_STATE_USER_SPECIFIED_GPU  ///< A specific GPU is preferred.
 } D3DKMT_GPU_PREFERENCE_QUERY_STATE;
 
+#include "capture_device_pool.h"
 #include "display.h"
 #include "dup_retry.h"
 #include "misc.h"
@@ -500,6 +501,69 @@ namespace platf::dxgi {
     return steady_now;
   }
 
+  namespace {
+    // §REVIEW-1224 P11-1：開擷取期間共用的裝置（規則見 capture_device_pool.h）
+    struct shared_device_ops_t {
+      using device = device_t;
+
+      static device_t share(device_t &d) {
+        d->AddRef();
+        return device_t {d.get()};
+      }
+
+      static bool usable(device_t &d) {
+        return SUCCEEDED(d->GetDeviceRemovedReason());
+      }
+    };
+
+    using shared_devices_t = device_pool::pool_t<shared_device_ops_t>;
+
+    /// 這條執行緒目前的範圍（capture_device_scope_t 建的）；沒有就是 nullptr。只存指標，執行緒結束時沒有東西要解構（§TLS-EXIT）
+    thread_local shared_devices_t *t_shared_devices = nullptr;
+
+    std::optional<std::uint64_t> adapter_luid_of(IDXGIAdapter *adapter) {
+      DXGI_ADAPTER_DESC desc {};
+      if (!adapter || FAILED(adapter->GetDesc(&desc))) {
+        return std::nullopt;
+      }
+      return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(desc.AdapterLuid.HighPart)) << 32) | desc.AdapterLuid.LowPart;
+    }
+
+    /// 擷取用的裝置，測試與正式擷取共用同一組旗標與 feature level
+    HRESULT create_capture_device(IDXGIAdapter *adapter, device_t &out) {
+      const D3D_FEATURE_LEVEL featureLevels[] {
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0,
+        D3D_FEATURE_LEVEL_9_3,
+        D3D_FEATURE_LEVEL_9_2,
+        D3D_FEATURE_LEVEL_9_1
+      };
+
+      device_t created;
+      const auto status = D3D11CreateDevice(
+        adapter,
+        D3D_DRIVER_TYPE_UNKNOWN,
+        nullptr,
+        D3D11_CREATE_DEVICE_FLAGS,
+        featureLevels,
+        sizeof(featureLevels) / sizeof(D3D_FEATURE_LEVEL),
+        D3D11_SDK_VERSION,
+        &created,
+        nullptr,
+        nullptr
+      );
+      if (SUCCEEDED(status)) {
+        out = std::move(created);
+        if (t_shared_devices) {
+          t_shared_devices->count_created();
+        }
+      }
+      return status;
+    }
+  }  // namespace
+
   /**
    * @brief Tests to determine if the Desktop Duplication API can capture the given output.
    * @details When testing for enumeration only, we avoid resyncing the thread desktop.
@@ -508,29 +572,18 @@ namespace platf::dxgi {
    * @param enumeration_only Specifies whether this test is occurring for display enumeration.
    */
   bool test_dxgi_duplication(adapter_t &adapter, output_t &output, bool enumeration_only) {
-    D3D_FEATURE_LEVEL featureLevels[] {
-      D3D_FEATURE_LEVEL_11_1,
-      D3D_FEATURE_LEVEL_11_0,
-      D3D_FEATURE_LEVEL_10_1,
-      D3D_FEATURE_LEVEL_10_0,
-      D3D_FEATURE_LEVEL_9_3,
-      D3D_FEATURE_LEVEL_9_2,
-      D3D_FEATURE_LEVEL_9_1
-    };
-
+    // §REVIEW-1224 P11-1：同一個範圍裡這張卡已經有裝置就沿用；測成功的裝置留給接下來的測試與 init_device()
+    const auto luid = t_shared_devices ? adapter_luid_of(adapter.get()) : std::nullopt;
     device_t device;
-    auto status = D3D11CreateDevice(
-      adapter.get(),
-      D3D_DRIVER_TYPE_UNKNOWN,
-      nullptr,
-      D3D11_CREATE_DEVICE_FLAGS,
-      featureLevels,
-      sizeof(featureLevels) / sizeof(D3D_FEATURE_LEVEL),
-      D3D11_SDK_VERSION,
-      &device,
-      nullptr,
-      nullptr
-    );
+    if (luid) {
+      device = t_shared_devices->take(*luid);
+    }
+    bool from_pool = static_cast<bool>(device);
+
+    HRESULT status = S_OK;
+    if (!from_pool) {
+      status = create_capture_device(adapter.get(), device);
+    }
     if (FAILED(status)) {
       BOOST_LOG(error) << "Failed to create D3D11 device for DD test [0x"sv << util::hex(status).to_string_view() << ']';
       return false;
@@ -556,6 +609,9 @@ namespace platf::dxgi {
 
       status = output1->DuplicateOutput((IUnknown *) device.get(), &dup);
       if (SUCCEEDED(status)) {
+        if (luid && !from_pool) {
+          t_shared_devices->put(*luid, device);
+        }
         return true;
       }
 
@@ -564,6 +620,15 @@ namespace platf::dxgi {
       if (enumeration_only && status == E_ACCESSDENIED) {
         break;
       } else {
+        // 失敗的原因也可能是沿用的那個裝置（驅動剛重置、輸出是它建好之後才出現的）：剩下的幾次改用新建的，
+        // 能不能擷取的判斷才會跟每次都建新的一樣。新的建好才放掉舊的，不必再載入一次驅動。
+        if (from_pool) {
+          device_t fresh;
+          if (SUCCEEDED(create_capture_device(adapter.get(), fresh))) {
+            device = std::move(fresh);
+            from_pool = false;
+          }
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(dup_retry::delay_ms(x)));
       }
     }
@@ -599,43 +664,31 @@ namespace platf::dxgi {
       return -1;
     }
 
-    D3D_FEATURE_LEVEL featureLevels[] {
-      D3D_FEATURE_LEVEL_11_1,
-      D3D_FEATURE_LEVEL_11_0,
-      D3D_FEATURE_LEVEL_10_1,
-      D3D_FEATURE_LEVEL_10_0,
-      D3D_FEATURE_LEVEL_9_3,
-      D3D_FEATURE_LEVEL_9_2,
-      D3D_FEATURE_LEVEL_9_1
-    };
-
-    // R-init-4：用自己的區域變數，不再借用 init() 列舉迴圈的 adapter_p
-    IDXGIAdapter *adapter_p = nullptr;
-    HRESULT status = selected_adapter->QueryInterface(IID_IDXGIAdapter, (void **) &adapter_p);
-    if (FAILED(status)) {
-      BOOST_LOG(error) << "Failed to query IDXGIAdapter interface"sv;
-      return -1;
+    // §REVIEW-1224 P11-1：剛才測試（或這個範圍裡上一個 display）用過的裝置直接接手，不再建一次
+    const auto luid = t_shared_devices ? adapter_luid_of(selected_adapter) : std::nullopt;
+    device.reset();
+    if (luid) {
+      device = t_shared_devices->take(*luid);
     }
+    const bool from_pool = static_cast<bool>(device);
+    if (!from_pool) {
+      const HRESULT status = create_capture_device(selected_adapter, device);
+      if (FAILED(status)) {
+        BOOST_LOG(error) << "Failed to create D3D11 device [0x"sv << util::hex(status).to_string_view() << ']';
 
-    status = D3D11CreateDevice(
-      adapter_p,
-      D3D_DRIVER_TYPE_UNKNOWN,
-      nullptr,
-      D3D11_CREATE_DEVICE_FLAGS,
-      featureLevels,
-      sizeof(featureLevels) / sizeof(D3D_FEATURE_LEVEL),
-      D3D11_SDK_VERSION,
-      &device,
-      &feature_level,
-      &device_ctx
-    );
-
-    adapter_p->Release();
-
-    if (FAILED(status)) {
-      BOOST_LOG(error) << "Failed to create D3D11 device [0x"sv << util::hex(status).to_string_view() << ']';
-
-      return -1;
+        return -1;
+      }
+      if (luid) {
+        t_shared_devices->put(*luid, device);
+      }
+    }
+    feature_level = device->GetFeatureLevel();
+    device_ctx.reset();
+    device->GetImmediateContext(&device_ctx);
+    if (from_pool) {
+      // 上一個 display 可能還綁著它的貼圖與著色器：回到剛建好的狀態，也讓 D3D11 真的把已經放掉的資源還回去
+      device_ctx->ClearState();
+      device_ctx->Flush();
     }
 
     // Try to get D3D11.4 device context for fence-based synchronization
@@ -698,7 +751,10 @@ namespace platf::dxgi {
     return adapter_t {adapter_p};
   }
 
-  int display_base_t::init(const ::video::config_t &config, const std::string &display_name) {
+  /**
+   * @brief 整個行程只做一次的 DPI 與 GPU 偏好設定。列舉輸出之前要先做，不然混合顯卡的輸出會被歸到另一張卡。
+   */
+  static void prepare_process_for_dxgi() {
     static std::once_flag windows_cpp_once_flag;
 
     std::call_once(windows_cpp_once_flag, []() {
@@ -723,6 +779,13 @@ namespace platf::dxgi {
         MH_EnableHook(MH_ALL_HOOKS);
       }
     });
+  }
+
+  int display_base_t::init(const ::video::config_t &config, const std::string &display_name) {
+    prepare_process_for_dxgi();
+
+    // §REVIEW-1224 P11-1：下面測試輸出用的裝置，init_device() 直接接手。外層已經有範圍時沿用外層的
+    capture_device_scope_t shared_devices;
 
     // Get rectangle of full desktop for absolute mouse coordinates
     env_width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -1268,16 +1331,46 @@ namespace platf::dxgi {
 }  // namespace platf::dxgi
 
 namespace platf {
+  capture_device_scope_t::capture_device_scope_t() {
+    if (!dxgi::t_shared_devices) {
+      dxgi::t_shared_devices = new dxgi::shared_devices_t;
+      owner_ = true;
+    }
+  }
+
+  capture_device_scope_t::~capture_device_scope_t() {
+    if (owner_) {
+      delete std::exchange(dxgi::t_shared_devices, nullptr);
+    }
+  }
+
+  int capture_device_scope_t::created() const {
+    return dxgi::t_shared_devices->created();
+  }
+
+  int capture_device_scope_t::reused() const {
+    return dxgi::t_shared_devices->reused();
+  }
+
   /**
    * Pick a display adapter and capture method.
    * @param hwdevice_type enables possible use of hardware encoder
    */
   std::shared_ptr<display_t> display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+    // §REVIEW-1224 P11-1：開不起來時不知道是不是沿用的裝置造成的，這個範圍剩下的時間改回每次建新的（換擷取方式、
+    // 呼叫端隔 200 ms 的重試，都跟沒有共用時一樣）
+    const auto opened = [](int init_rc) {
+      if (init_rc != 0 && dxgi::t_shared_devices) {
+        dxgi::t_shared_devices->stop_sharing();
+      }
+      return init_rc == 0;
+    };
+
     // §PALVR-DIRECT：captureSource=2 只建 display_palvr_t。放在 =1 之前，下面 =1 的本體不改。
     if (config.captureSource == 2) {
       if (hwdevice_type == mem_type_e::dxgi) {
         auto disp = std::make_shared<dxgi::display_palvr_t>();
-        if (!disp->init(config)) {
+        if (opened(disp->init(config))) {
           return disp;
         }
       } else {
@@ -1304,7 +1397,7 @@ namespace platf {
       }
       if (hwdevice_type == mem_type_e::dxgi) {
         auto disp = std::make_shared<dxgi::display_vr_t>();
-        if (!disp->init(config)) {
+        if (opened(disp->init(config))) {
           return disp;
         }
       } else {
@@ -1317,13 +1410,13 @@ namespace platf {
       if (hwdevice_type == mem_type_e::dxgi) {
         auto disp = std::make_shared<dxgi::display_ddup_vram_t>();
 
-        if (!disp->init(config, display_name)) {
+        if (opened(disp->init(config, display_name))) {
           return disp;
         }
       } else if (hwdevice_type == mem_type_e::system) {
         auto disp = std::make_shared<dxgi::display_ddup_ram_t>();
 
-        if (!disp->init(config, display_name)) {
+        if (opened(disp->init(config, display_name))) {
           return disp;
         }
       }
@@ -1333,13 +1426,13 @@ namespace platf {
       if (hwdevice_type == mem_type_e::dxgi) {
         auto disp = std::make_shared<dxgi::display_wgc_vram_t>();
 
-        if (!disp->init(config, display_name)) {
+        if (opened(disp->init(config, display_name))) {
           return disp;
         }
       } else if (hwdevice_type == mem_type_e::system) {
         auto disp = std::make_shared<dxgi::display_wgc_ram_t>();
 
-        if (!disp->init(config, display_name)) {
+        if (opened(disp->init(config, display_name))) {
           return disp;
         }
       }
@@ -1355,6 +1448,10 @@ namespace platf {
     HRESULT status;
 
     BOOST_LOG(debug) << "Detecting monitors..."sv;
+
+    // §REVIEW-1224 P11-1：這裡測過的裝置可能接著給 init() 用，所以列舉也要在同樣的行程設定之後做；同一張卡的輸出共用一個裝置
+    dxgi::prepare_process_for_dxgi();
+    capture_device_scope_t shared_devices;
 
     // We sync the thread desktop once before we start the enumeration process
     // to ensure test_dxgi_duplication() returns consistent results for all GPUs

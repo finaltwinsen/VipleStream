@@ -2217,6 +2217,9 @@ namespace video {
     // 不讀 display_name（display_base.cpp／display_palvr.cpp 的契約），所以和 =1 一樣不列舉桌面輸出。
     int disp_source = capture_ctxs.front().config.captureSource;
     std::shared_ptr<platf::display_t> disp;
+    // §REVIEW-1224 P11-1：列舉與開擷取共用同一張卡的裝置（原本各建各的，NVIDIA 每次約 0.2 秒），開好就放掉
+    const auto open_t0 = std::chrono::steady_clock::now();
+    std::optional<platf::capture_device_scope_t> open_devices {std::in_place};
     if (disp_source == 1 || disp_source == 2) {
       disp = platf::display(encoder.platform_formats->dev_type, "", capture_ctxs.front().config);
     } else {
@@ -2227,6 +2230,10 @@ namespace video {
       return;
     }
     display_wp = disp;
+    BOOST_LOG(info) << "[VIPLE-CAP-OPEN] capture opened ms="sv
+                    << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - open_t0).count()
+                    << " source="sv << disp_source << " devices created="sv << open_devices->created() << " reused="sv << open_devices->reused();
+    open_devices.reset();
 
     // M1b S1-08（§C.3）：VR 影像 3456×1728×4 ≈ 23.9 MB，池子上限降到 6（省 ~140 MB VRAM）。
     // 執行緒啟動時決定，之後不變：前一個桌面擷取執行緒還在時接上的 VR ctx 仍是 12 張（ops-m16）。
@@ -6408,6 +6415,14 @@ namespace video {
     // 互相蓋掉、甚至存進另一張卡的鍵。整個探測序列化；鎖序固定是這把在外、快取的鎖在內（探測裡不會再呼叫 probe_encoders）。
     static std::mutex probe_encoders_mtx;
     std::lock_guard probe_lock {probe_encoders_mtx};
+
+    // §REVIEW-1224 P11-1：一次探測會開擷取好幾次（SDR、HDR、VR 形狀各一次），同一張卡只建一次裝置；探測完就放掉
+    platf::capture_device_scope_t devices;
+    const auto log_devices = util::fail_guard([&]() {
+      if (devices.created() > 0) {
+        BOOST_LOG(info) << "[VIPLE-CAP-OPEN] encoder probe source="sv << capture_source << " devices created="sv << devices.created() << " reused="sv << devices.reused();
+      }
+    });
 
     std::optional<int64_t> full_slept_base = slept_total_ms();
     int64_t wait_budget_ms = rg::k_max_wait_ms;
