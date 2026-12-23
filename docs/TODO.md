@@ -70,14 +70,11 @@
 - **要求的解析度沒有時改用同比例的較大模式** — 要 1280x720 時主機改成 1600x900 或 1920x1080，不再是 1366x768（`[VIPLE-RES]`）。
 - **VR 介面與桌面串流的鍵盤可以拖（§XR-KBD-DRAG）** — 配戴時抓鍵盤下方白條拖動，關掉再開還在原位，重置視角才回來。
 - **頭盔沿用上次的解碼器探測（§DEC-PROBE-STORE）** — 第二場起有 `HARDWARE from a previous session, not probed`，開場時間變短；更新系統映像後會重新探測。
-- **先畫進中間貼圖的遊戲分給一張卡（§EYE-INTER，預設關）** — `dual-test.conf` 的 `layer_extra = VIPLE_MIRROR_INTER=probe` 跑 Premium Bowling、Tilt Brush，看 `[VIPLE-DUAL-INTER]` 的 `left`／`right`；
-  再改成 `=1`，`wrong` 要是 0。桌球不設旗標跑一次確認沒退步。
+- **先畫進中間貼圖的遊戲分給一張卡（§EYE-INTER，預設關）** — Premium Bowling 量過：每幀 282 個 draw 只有 2 個分得出來，中間貼圖兩眼輪流共用、第二眼沒清就接著畫；
+  要先補「第二眼用不到前一眼內容」的判斷。Tilt Brush 沒裝、沒量。桌球不設旗標跑過，沒退步（144 fps、猜錯 0）。
 
 ### 2.1.192
 - **接通太快時操作說明再留 4 秒（§TIPS）** — Pixel 5 錄影看過，原本只閃 0.4 秒。看 Android 的系統小提示、桌面 client 左下角的浮層（log `keeping the tip on the stream`）、瀏覽器頁面下方。
-
-### 2.1.191
-- **Linux 主機 VR → 2D → VR 不再開不起編碼器（§NVENC-REASSERT）** — 同一次 server 執行內，頭盔 VR、2D、再 VR，第二場要正常開始、沒有 `nvEncOpenEncodeSessionEx failed`。
 
 ### 2.1.189 這一批
 - **KWin 換模式不重建虛擬螢幕（§KWIN-MODE-INPLACE）** — 換更新率開場走 `path=inplace`、換模式 0.1～0.2 秒，驗過；有一場建立虛擬螢幕本身等了 6 秒（KWin 關實體螢幕）。
