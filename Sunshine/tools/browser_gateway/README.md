@@ -66,12 +66,15 @@ ninja -C temp/browser_gateway viplestream-browser
 
 ## 沒登入的人能做什麼
 
-- 從公網直接連來的每個來源（IPv4 一個位址、IPv6 一個 /64）最多 16 條 HTTP 連線、每秒約 5 條新的，全體每秒 40 條；內網與本機來的可能是
-  反向代理，只看每秒 100 條。全部加起來 48 條，滿了請佔最多的那個來源走，
-  不是拒絕新的。登入過的來源不受全體速率限制。WebSocket 另有 16 條。
+- 從公網直接連來的每個來源（IPv4 一個位址、IPv6 一個 /64）最多 16 條 HTTP 連線、每秒約 5 條新的，全體每秒 40 條；中間還有兩層較大的範圍
+  （IPv6 的 /48 每秒 10 條，IPv6 的 /32 與 IPv4 的 /24 每秒 20 條）。內網與本機來的可能是反向代理，只看每秒 100 條。全部加起來 48 條，滿了請佔最多的那個來源走，
+  不是拒絕新的。登入過的來源不受範圍與全體的速率限制。WebSocket 另有 16 條。
+- 記憶體：每條 HTTP 連線的讀取緩衝最多 24 KB、一個要求總共最多收 64 KB（含分塊傳輸的框架），超過就斷線或回 413；WebSocket 的讀取緩衝最多 260 KB。
+  連線全滿時讀取這一側合計約 8 MB。
 - 沒帶有效 cookie 的 keep-alive 最多 30 秒或 20 個要求。
-- 配對碼：每個來源錯 5 次就要等新的，全體每分鐘 120 次。
-- 驗證器的 6 位數：密鑰不在這裡，每次都問 server（`/viple/browser/otp`）。每個來源的次數跟配對碼合算，全體另外算 120 次；連續錯 30 次由 server 停用。
+- 配對碼：每個來源錯 5 次就要等新的、每分鐘 10 次，全體每分鐘 120 次。較大的範圍也有每分鐘的上限（/48 是 20 次，/32 與 IPv4 的 /24 是 40 次），
+  但不會讓配對碼作廢。內網對端沒有代理標頭時分不出是一個人還是很多人：每分鐘 60 次，猜錯不作廢。
+- 驗證器的 6 位數：密鑰不在這裡，每次都問 server（`/viple/browser/otp`）。每個來源與範圍的次數跟配對碼合算，全體另外算 120 次；連續錯 30 次由 server 停用。
   失敗一律滿 0.5 秒才回，看不出主機有沒有啟用。
 
 ## 結束碼
@@ -80,7 +83,8 @@ ninja -C temp/browser_gateway viplestream-browser
 
 ## 測試
 
-- `tests/build.sh`：單元測試（碼率與線路模擬、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析、配對的 HTTP 介面、聲音轉換）。只需要編譯器、Boost 標頭、OpenSSL、nlohmann_json、libopus。
+- `tests/build.sh`：單元測試（碼率與線路模擬、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析、
+  WebSocket 的佇列與收尾、配對與收要求的 HTTP 介面、聲音轉換）。只需要編譯器、Boost 標頭、OpenSSL、nlohmann_json、libopus。
 - `tests/test_pointer_policy.mjs`：前端鎖住與放開滑鼠的規則，用假的瀏覽器跑正式的 `input.js`。`node test_pointer_policy.mjs`，`build.sh` 有 node 時也會跑。
 - `tests/test_rtc_worker.mjs`：WebRTC 的影像軌交給 worker（Safari）、交不過去時留在 WebSocket、手機切到背景再回來。用假的瀏覽器跑正式的
   `rtc.js`、`video.js`、`link.js`，跑法同上。

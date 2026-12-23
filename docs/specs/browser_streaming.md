@@ -86,20 +86,22 @@ server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標
 | `GET /`、`/app.js`、… | 靜態檔（assetsDir，白名單副檔名，不列目錄） |
 | `POST /api/pair` `{"code":"12345678","name":"..."}` | 8 位＝配對碼，6 位＝驗證器。成功 → 204＋cookie `__Host-viple=<id>.<token>`（Secure、HttpOnly、SameSite=Strict、一年） |
 | `GET /api/me` | 已登入 → `{"device":{"name"},"host":{"name","version"},"busy":null\|{"owner":"..."}}`；未登入 → 401，不透露任何主機資訊 |
-| `POST /api/logout` | 撤銷自己 |
+| `POST /api/logout` | 撤銷自己，cookie 立刻失效 → 204；裝置檔這次刪不掉 → 500 `{"error":"storage"}`（cookie 一樣立刻失效，閘道每 5 秒再刪一次） |
 | `GET /api/apps` | `[{"id":123,"title":"..."}]` |
 | `GET /api/apps/<id>/art` | 封面（PNG 或 JPEG，依檔頭判斷） |
-| `GET /api/ws` | WebSocket（要 cookie，且 `Origin` 要是 https、主機等於 `Host`；http 只在主機本機開 `http://localhost:48019` 時收） |
+| `GET /api/ws` | WebSocket（要 cookie，且 `Origin` 要是 https、主機等於 `Host`；http 只在主機本機開 `http://localhost:48019`、`127.0.0.1` 或 `[::1]` 時收） |
 
 配對碼 8 位數、10 分鐘、用過即失效。猜錯依來源計（IPv4 一個位址、IPv6 一個 /64）：同一組碼錯 5 次就不再受理那個來源、每分鐘最多 10 次；全體每分鐘 120 次。
+兩者之間還有較大的範圍，只限每分鐘的次數：IPv6 的 /48 是 20 次，IPv6 的 /32 與 IPv4 的 /24 是 40 次。對端是內網位址又沒有代理標頭時（可能是路由器後面的很多人），每分鐘 60 次、猜錯不作廢。
 不是「錯 5 次整組作廢」，否則任何人都能讓使用者配不了對。
-6 位數由閘道轉給 server 判斷：每個來源的次數跟配對碼合算，全體另外算每分鐘 120 次，亂試 6 位數的人才不會害配對碼也用不了。
+6 位數由閘道轉給 server 判斷：每個來源與範圍的次數跟配對碼合算，全體另外算每分鐘 120 次，亂試 6 位數的人才不會害配對碼也用不了。
 沒設定、停用、錯的、用過的、server 沒回應都是同樣的 403，而且滿 0.5 秒才回：有沒有啟用時 server 花的時間不同，不能讓人從快慢看出來。
 所有 POST 要 `Origin` 相符。回應帶 CSP、`X-Content-Type-Options`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`。
 錯誤：格式不對 400、配對失敗 403 `{"error":"invalid"}`、限速 429 `{"error":"rate"}`、清單拿不到 502；server 暫時不回應時 `/api/me` 仍回 200，主機名稱可能是空字串。
-`Origin` 也接受等於 `X-Forwarded-Host`（反向代理常改掉 `Host`）；明文帶 `X-Forwarded-Proto: http` 時轉址到 https，因為 cookie 有 Secure。
-HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
-連線：HTTP 48 條、WebSocket 16 條；從公網直接連來的每個來源最多 16 條、每秒約 5 條新連線，全體每秒 40 條；內網與本機來的可能是反向代理（後面是很多人），只算總量與每秒 100 條。滿了就請占最多的來源裡閒置的那條離開。沒登入的連線最多留 30 秒或 20 個要求。
+`Origin` 也接受等於 `X-Forwarded-Host`（反向代理常改掉 `Host`）；明文帶 `X-Forwarded-Proto: http` 時轉址到 https，因為 cookie 有 Secure。轉址與 CSP 的主機名稱也是先用 `X-Forwarded-Host`。
+靜態檔的 `If-None-Match` 用弱比較：會壓縮的代理會把 ETag 改成 `W/"…"`。
+HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳輸的框架）、握手逾時 10 秒。
+連線：HTTP 48 條、WebSocket 16 條；從公網直接連來的每個來源最多 16 條、每秒約 5 條新連線，IPv6 的 /48 每秒 10 條，IPv6 的 /32 與 IPv4 的 /24 每秒 20 條，全體每秒 40 條；內網與本機來的可能是反向代理（後面是很多人），只算總量與每秒 100 條。滿了就請占最多的來源裡閒置的那條離開。沒登入的連線最多留 30 秒或 20 個要求。
 
 ## 5. WebSocket 協定
 
