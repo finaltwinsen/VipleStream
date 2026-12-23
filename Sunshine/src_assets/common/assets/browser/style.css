@@ -73,7 +73,9 @@ input[type="text"] {
 }
 input[type="text"]:focus { outline: none; border-color: var(--accent); }
 .pair .right { background: var(--panel); padding: 32px 56px; display: flex; flex-direction: column; justify-content: center; gap: 14px; }
-.slots { display: flex; gap: 8px; }
+.slots { display: flex; gap: 8px; position: relative; }
+.slots input[type="text"] { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; opacity: 0; cursor: text; }
+.slots:focus-within i { background: #14160f; }
 .slots span { width: 14px; }
 .slots i {
   flex: 1; height: 72px; display: grid; place-items: center; font: 700 40px/1 var(--font); font-variant-numeric: tabular-nums;

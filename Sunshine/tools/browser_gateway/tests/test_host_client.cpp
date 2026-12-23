@@ -106,6 +106,27 @@ int main() {
     CHECK(c.set_bitrate(5000).status == 0);
   }
 
+  // 驗證器：只有明確的可以才算，碼放標頭不放網址
+  CHECK(parse_otp({200, R"({"ok":true})"}));
+  for (const char *body : {R"({"ok":false})", R"({"ok":"true"})", R"({"ok":1})", "{}", "[true]", "true", ""}) {
+    CHECK(!parse_otp({200, body}));
+  }
+  CHECK(!parse_otp({404, R"({"ok":true})"}));
+  CHECK(!parse_otp({0, ""}));
+  {
+    fake_server_t s {{R"({"ok":true})", R"({"ok":false})", ""}};
+    const host_client_t c {s.acceptor.local_endpoint().port(), "secret-token"};
+    CHECK(c.verify_otp("012345"));
+    CHECK(!c.verify_otp("012345"));
+    CHECK(!c.verify_otp("012345"));  // 沒回應就關掉
+    s.thread.join();
+    CHECK(s.requests[0].starts_with("GET /viple/browser/otp HTTP/1.1\r\n"));
+    CHECK(s.requests[0].find("X-Viple-Browser: secret-token\r\n") != std::string::npos);
+    CHECK(s.requests[0].find("X-Viple-Browser-Otp: 012345\r\n") != std::string::npos);
+    s.acceptor.close();
+    CHECK(!c.verify_otp("012345"));  // 連不上
+  }
+
   auto rate = parse_bitrate({200, R"({"kbps":2400,"max":4500})"});
   CHECK(rate.status == 200 && rate.kbps == 2400 && rate.max_kbps == 4500);
   rate = parse_bitrate({200, ""});  // 只回 200 的舊 host

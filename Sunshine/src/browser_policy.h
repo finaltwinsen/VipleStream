@@ -22,6 +22,9 @@ namespace browser_policy {
   /// 閘道打本機 HTTP 埠時帶的行程身分標頭（值是每次啟動閘道時重新產生的 token）
   inline constexpr std::string_view k_token_header = "X-Viple-Browser";
 
+  /// 閘道請 server 驗證 6 位數時放碼的標頭。不放網址：網址在找不到端點時會進 debug log，標頭有遮罩清單（httpcommon.cpp）
+  inline constexpr std::string_view k_otp_header = "X-Viple-Browser-Otp";
+
   /// 閘道的埠相對於基準埠的位移（TCP 與 UDP 同一個號碼）
   inline constexpr int k_port_offset = 30;
 

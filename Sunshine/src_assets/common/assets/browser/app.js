@@ -40,15 +40,30 @@ function pairView(message) {
   const err = h('p.error', { role: 'alert' }, message || '');
   const name = h('input', { type: 'text', maxLength: 40, value: api.guessName(), autocomplete: 'off', id: 'devname' });
   const go = h('button.btn.primary.big', { type: 'button', disabled: true, onclick: () => submit() }, t('pairGo'));
-  const box = h('div.slots', { role: 'img' }, slots.slice(0, 4), h('span'), slots.slice(4));
+  // 蓋在格子上的真正輸入欄：點格子叫得出數字鍵盤，密碼管理員也填得進來。不自動取得焦點，車機的螢幕鍵盤會蓋住下面的按鍵
+  const field = h('input', {
+    type: 'text', inputMode: 'numeric', autocomplete: 'one-time-code', maxLength: 16, id: 'code', 'aria-label': t('pairSlots'),
+    oninput: () => {
+      code = field.value.replace(/\D/g, '').slice(0, 8);
+      err.textContent = '';
+      paint();
+    },
+    onkeydown: (e) => {
+      if (e.key === 'Enter') submit();
+    },
+    onclick: () => field.setSelectionRange(field.value.length, field.value.length), // 看不到游標，固定接在後面打
+  });
+  const box = h('div.slots', null, slots.slice(0, 4), h('span'), slots.slice(4), field);
+  // 6 位＝驗證器，8 位＝主機產生的配對碼。打滿 6 位不自動送出：可能正在打 8 位的
+  const complete = () => code.length === 6 || code.length === 8;
 
   const paint = () => {
     slots.forEach((s, i) => {
       s.textContent = code[i] || '';
       s.classList.toggle('cur', i === code.length);
     });
-    box.setAttribute('aria-label', `${t('pairSlots')} ${code}`);
-    go.disabled = code.length !== 8;
+    if (field.value !== code) field.value = code;
+    go.disabled = !complete();
   };
   const put = (d) => {
     if (code.length >= 8) return;
@@ -61,7 +76,8 @@ function pairView(message) {
     paint();
   };
   const submit = async () => {
-    if (code.length !== 8 || go.classList.contains('busy')) return;
+    if (!complete() || go.classList.contains('busy')) return;
+    const wrong = code.length === 6 ? 'pairBadOtp' : 'pairBad';
     go.classList.add('busy');
     go.textContent = t('pairWorking');
     try {
@@ -70,7 +86,7 @@ function pairView(message) {
       await boot();
       return;
     } catch (e) {
-      err.textContent = t(e.status === 0 || e.status >= 500 ? 'netError' : e.status === 429 ? 'pairLimited' : 'pairBad');
+      err.textContent = t(e.status === 0 || e.status >= 500 ? 'netError' : e.status === 429 ? 'pairLimited' : wrong);
       if (e.status && e.status < 500 && e.status !== 429) code = '';
     }
     go.classList.remove('busy');
@@ -83,16 +99,16 @@ function pairView(message) {
       document.removeEventListener('keydown', onKey);
       return;
     }
-    if (e.target === name) return;
+    if (e.target === name || e.target === field) return;
     if (/^\d$/.test(e.key)) put(e.key);
     else if (e.key === 'Backspace') back();
     else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) submit();
   };
   document.addEventListener('keydown', onKey);
   document.addEventListener('paste', (e) => {
-    if (!box.isConnected || e.target === name) return;
+    if (!box.isConnected || e.target === name || e.target === field) return;
     const d = (e.clipboardData?.getData('text') || '').replace(/\D/g, '');
-    if (d.length !== 8) return;
+    if (d.length !== 6 && d.length !== 8) return;
     code = d;
     paint();
   });
@@ -114,6 +130,7 @@ function pairView(message) {
       h('div.top', null, brand(), langSwitch()),
       h('h1', null, t('pairTitle')),
       h('p.lead', null, t('pairLead')),
+      h('p.muted', null, t('pairOtp')),
       h('p.muted', null, t('pairOnce')),
       h('label.field', { htmlFor: 'devname' }, h('span', null, t('pairName')), name)),
     h('section.right', null, box, err, pad, go)));

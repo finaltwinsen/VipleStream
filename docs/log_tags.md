@@ -4931,6 +4931,11 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] could not <步驟> (0x<HRESULT>); add an inbound rule for viplestream-browser.exe yourself   (info)
 [VIPLE-BROWSER] browser_stream=<enabled|disabled> (changed from the web UI)   (info)
 [VIPLE-BROWSER] new pairing code created, valid for 600 s   (info)
+[VIPLE-BROWSER] authenticator pairing enabled   /   enabled again   /   disabled   /   disabled: a new key is being set up   （info；2.1.192 起，都是在 Web UI 按的。enabled again＝錯太多次停用後重新啟用）
+[VIPLE-BROWSER] authenticator code accepted, pairing a browser   （info；2.1.192 起。閘道接著印 [pair] new browser paired）
+[VIPLE-BROWSER] authenticator pairing disabled after 30 wrong codes in a row; turn it on again in the web UI   （warning；2.1.192 起。一次性配對碼仍可用）
+[VIPLE-BROWSER] could not <save|delete> the authenticator state in the config folder   （error；2.1.192 起。存不了檔時碼就算對也不給配對）
+[VIPLE-BROWSER] could not set up authenticator pairing: <原因>   （error；2.1.192 起）
 [VIPLE-BROWSER] revoked a paired browser id=<前 4 碼>...   (info)
 [VIPLE-BROWSER] bitrate <舊> -> <新> kbps (max <上限>)   (debug)
 [VIPLE-BROWSER] cursor <shown|hidden|unknown> (change <第幾次>)   （2.1.188 起：告訴閘道游標有沒有被程式藏起來。第一次一定印，之後最多每 10 秒一行，次數是實際送出的）
@@ -4943,7 +4948,7 @@ client（Qt `SDL_Log`／Android logcat）：
 - Linux 上 `code=` 大於 128 是被訊號結束（128＋訊號編號）。`unknown` 是結束碼被別處的 waitpid 先收走。
 - 防火牆那幾行只在 Windows、每次 server 啟動最多一行；閘道已有規則（就算停用或封鎖）時不印也不動。
 - 打開功能卻一直沒有 `gateway started`、也沒有 `not started`：閘道在等 HTTP 埠開始接受連線。Windows 上這個埠被別的程式占住時，server 約 5 秒後印 `Couldn't start http server on ports` 並結束。
-- 配對碼、token、cookie、裝置名稱與網址參數都不會出現在這裡。
+- 配對碼、驗證器的數字與密鑰、token、cookie、裝置名稱與網址參數都不會出現在這裡。
 - 閘道自己的訊息（接在 `gateway: ` 後面；查問題時主要看這些）：
 
 ```

@@ -39,7 +39,7 @@ ninja -C temp/browser_gateway viplestream-browser
 | `src/http_server.*` | TCP 埠：分辨 TLS／明文、靜態檔、API、WebSocket 交握、換憑證 |
 | `src/http_rules.*` | 靜態檔路徑、Origin、轉址、cookie 的判斷（純函式） |
 | `src/admission.*` | 誰可以連進來：每個來源的連線數與速率、滿了請誰走、代理標頭要不要信（純邏輯） |
-| `src/auth.*` | 配對碼、裝置檔、限次（以來源計） |
+| `src/auth.*` | 配對碼、裝置檔、限次（以來源計）。驗證器的 6 位數只在這裡算次數，對不對問 server |
 | `src/host_client.*` | 對 server 的 HTTP 與回應解析 |
 | `src/controller.*` | 場次主控：觀看者、遙控器、接管、斷線寬限、WebRTC 切換與退回、碼率 |
 | `src/backend.h` | 串流來源的介面 |
@@ -67,6 +67,8 @@ common-c 與 libdatachannel 的回呼一律先轉回主執行緒。
   不是拒絕新的。登入過的來源不受全體速率限制。WebSocket 另有 16 條。
 - 沒帶有效 cookie 的 keep-alive 最多 30 秒或 20 個要求。
 - 配對碼：每個來源錯 5 次就要等新的，全體每分鐘 120 次。
+- 驗證器的 6 位數：密鑰不在這裡，每次都問 server（`/viple/browser/otp`）。每個來源的次數跟配對碼合算，全體另外算 120 次；連續錯 30 次由 server 停用。
+  失敗一律滿 0.5 秒才回，看不出主機有沒有啟用。
 
 ## 結束碼
 
@@ -74,7 +76,7 @@ common-c 與 libdatachannel 的回呼一律先轉回主執行緒。
 
 ## 測試
 
-- `tests/build.sh`：單元測試（碼率與線路模擬、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析）。只需要編譯器、Boost 標頭、OpenSSL、nlohmann_json。
+- `tests/build.sh`：單元測試（碼率與線路模擬、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析、配對的 HTTP 介面）。只需要編譯器、Boost 標頭、OpenSSL、nlohmann_json。
 - `tests/test_pointer_policy.mjs`：前端鎖住與放開滑鼠的規則，用假的瀏覽器跑正式的 `input.js`。`node test_pointer_policy.mjs`，`build.sh` 有 node 時也會跑。
 - `tests/test_rtc_worker.mjs`：WebRTC 的影像軌交給 worker（Safari）、交不過去時留在 WebSocket、手機切到背景再回來。用假的瀏覽器跑正式的
   `rtc.js`、`video.js`、`link.js`，跑法同上。

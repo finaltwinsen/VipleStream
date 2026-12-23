@@ -48,6 +48,20 @@ namespace gw {
     /// name 已經由呼叫端清過。now＝系統時間秒。source＝要求從哪裡來（client_source）；空的＝認不出來，只算進全體的上限
     pair_t pair(std::string_view code, std::string_view name, int64_t now, const std::string &source = {});
 
+    /// 驗證器的 6 位數（要問 server，見 host_client）還是配對碼（這裡自己比）
+    static bool is_otp(std::string_view code);
+
+    /**
+     * @brief 去問 server 之前先看次數。ok＝可以問；rate_limited＝先擋下來。
+     *
+     * 每分鐘的次數和配對碼合算（同一個來源不會因為換一種碼就多猜幾次）；全體的上限分開算，
+     * 有人亂試 6 位數時一次性配對碼照樣能用。連續錯太多次的停用由 server 決定。
+     */
+    pair_result_e admit_otp(int64_t now, const std::string &source);
+
+    /// 登記一個已經確認可以配對的瀏覽器。name 已經由呼叫端清過
+    pair_t add_device(std::string_view name, int64_t now);
+
     /// cookie 的值（`<id>.<token>`）對得上才回傳裝置
     std::optional<device_t> authenticate(std::string_view cookie, int64_t now);
     bool exists(std::string_view id) const;
@@ -68,5 +82,6 @@ namespace gw {
     std::filesystem::path dir;
     std::map<std::string, source_t> sources;
     std::deque<int64_t> attempts;
+    std::deque<int64_t> otp_attempts;
   };
 }  // namespace gw

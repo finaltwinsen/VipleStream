@@ -1,0 +1,239 @@
+// POST /api/pair 走哪一條路：6 位數問 server、8 位數自己比。正式的 http_server 加一個假的主機，只用 127.0.0.1
+#include "check.h"
+#include "http_server.h"
+#include "log.h"
+
+#include <atomic>
+#include <boost/asio.hpp>
+#include <boost/beast/http.hpp>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <thread>
+
+namespace gw {
+  // 配對用不到場次主控：空的就好，不必連結 WebRTC
+  controller_t::controller_t(boost::asio::io_context &c, stream_backend_t &b, auth_t &a, rtc_config_t r):
+      io {c},
+      backend {b},
+      auth {a},
+      rtc_config {std::move(r)},
+      timer {c},
+      inputs {b} {
+  }
+
+  controller_t::~controller_t() = default;
+
+  void controller_t::add_connection(std::shared_ptr<ws_link_t>, device_t, std::string) {
+  }
+
+  std::optional<std::string> controller_t::viewer_name(std::string_view) const {
+    return std::nullopt;
+  }
+
+  void controller_t::drop_device(std::string_view) {
+  }
+
+  struct rtc_peer_t::impl_t {};
+
+  rtc_peer_t::~rtc_peer_t() = default;
+}  // namespace gw
+
+using namespace gw;
+namespace asio = boost::asio;
+namespace beast = boost::beast;
+namespace http = beast::http;
+namespace fs = std::filesystem;
+using asio::ip::tcp;
+
+namespace {
+  std::string pem(const std::function<void(BIO *)> &write) {
+    BIO *b = BIO_new(BIO_s_mem());
+    write(b);
+    char *data = nullptr;
+    const auto n = BIO_get_mem_data(b, &data);
+    std::string s {data, static_cast<size_t>(n)};
+    BIO_free(b);
+    return s;
+  }
+
+  void make_certificate(config_t &c) {
+    EVP_PKEY *key = EVP_EC_gen("P-256");
+    X509 *cert = X509_new();
+    X509_set_version(cert, 2);
+    ASN1_INTEGER_set(X509_get_serialNumber(cert), 1);
+    X509_gmtime_adj(X509_getm_notBefore(cert), 0);
+    X509_gmtime_adj(X509_getm_notAfter(cert), 3600);
+    X509_set_pubkey(cert, key);
+    X509_sign(cert, key, EVP_sha256());
+    c.cert_pem = pem([&](BIO *b) {
+      PEM_write_bio_X509(b, cert);
+    });
+    c.key_pem = pem([&](BIO *b) {
+      PEM_write_bio_PrivateKey(b, key, nullptr, nullptr, 0, nullptr, nullptr);
+    });
+    X509_free(cert);
+    EVP_PKEY_free(key);
+  }
+
+  /// 假的主機：answer 是空的就不回應、直接關掉
+  struct fake_host_t {
+    asio::io_context io;
+    tcp::acceptor acceptor {io, tcp::endpoint {asio::ip::address_v4::loopback(), 0}};
+    std::string answer;
+    std::atomic<int> asked {0};
+    std::string last;
+    std::thread thread {[this] {
+      for (;;) {
+        tcp::socket s {io};
+        boost::system::error_code ec;
+        acceptor.accept(s, ec);
+        std::string req;
+        asio::read_until(s, asio::dynamic_buffer(req), "\r\n\r\n", ec);
+        if (ec || req.starts_with("QUIT")) {
+          return;
+        }
+        last = req;
+        ++asked;
+        if (!answer.empty()) {
+          asio::write(s, asio::buffer("HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(answer.size()) + "\r\n\r\n" + answer), ec);
+        }
+      }
+    }};
+
+    uint16_t port() const {
+      return acceptor.local_endpoint().port();
+    }
+
+    ~fake_host_t() {
+      tcp::socket s {io};
+      boost::system::error_code ec;
+      s.connect({asio::ip::address_v4::loopback(), port()}, ec);
+      asio::write(s, asio::buffer(std::string {"QUIT\r\n\r\n"}), ec);
+      thread.join();
+    }
+  };
+
+  struct answer_t {
+    int status {};
+    std::string body;
+    std::string cookie;
+    int ms {};
+  };
+
+  answer_t post_pair(uint16_t port, const std::string &code) {
+    asio::io_context io;
+    tcp::socket s {io};
+    s.connect({asio::ip::address_v4::loopback(), port});
+    http::request<http::string_body> req {http::verb::post, "/api/pair", 11};
+    const auto host = "localhost:" + std::to_string(port);
+    req.set(http::field::host, host);
+    req.set(http::field::origin, "http://" + host);
+    req.set(http::field::connection, "close");
+    req.set("X-Forwarded-For", "203.0.113.5");  // 本機直接來的不分來源，裝成反向代理轉進來的
+    req.body() = nlohmann::json {{"code", code}, {"name", "Car"}}.dump();
+    req.prepare_payload();
+    const auto begin = std::chrono::steady_clock::now();
+    http::write(s, req);
+    beast::flat_buffer buffer;
+    http::response<http::string_body> r;
+    http::read(s, buffer, r);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
+    return {static_cast<int>(r.result_int()), r.body(), std::string {r[http::field::set_cookie]}, static_cast<int>(ms)};
+  }
+
+  struct no_backend_t: stream_backend_t {
+    // clang-format off
+    void start(stream_request_t, stream_events_t) override {}
+    void stop(bool) override {}
+    void request_idr() override {}
+    void set_bitrate(int) override {}
+    void mouse_move(int16_t, int16_t) override {}
+    void mouse_position(uint16_t, uint16_t) override {}
+    void mouse_button(uint8_t, bool) override {}
+    void scroll(int16_t, int16_t) override {}
+    void key(uint16_t, bool, uint8_t) override {}
+    void touch(touch_e, uint32_t, float, float, float) override {}
+    void pad_arrival(uint8_t, uint16_t, uint8_t, bool) override {}
+    void pad_state(uint8_t, uint16_t, const pad_state_t &) override {}
+    void text(std::string_view) override {}
+    // clang-format on
+  };
+}  // namespace
+
+int main(int, char **argv) {
+  log::set_level(9);
+  const fs::path dir = fs::path {argv[1]} / "pairing";
+  fs::remove_all(dir);
+  fs::create_directories(dir / "assets");
+  std::ofstream {dir / "assets" / "index.html"} << "x";
+
+  fake_host_t upstream;
+  config_t config;
+  config.http_port = upstream.port();
+  config.token = "secret-token-secret-token";
+  config.assets_dir = dir / "assets";
+  config.bind_address = "127.0.0.1";
+  make_certificate(config);
+
+  asio::io_context io {1};
+  auth_t auth {dir / "state"};
+  const host_client_t host {config.http_port, config.token};
+  no_backend_t backend;
+  controller_t controller {io, backend, auth, {}};
+  http_server_t server {io, config, auth, host, controller};
+  server.start();
+  const auto port = server.port();
+  std::thread loop {[&] {
+    io.run();
+  }};
+  const auto devices = [&] {
+    return std::distance(fs::directory_iterator {dir / "state" / "devices"}, fs::directory_iterator {});
+  };
+
+  // 6 位：問 server。可以才配對
+  upstream.answer = R"({"ok":true})";
+  auto r = post_pair(port, "012345");
+  CHECK(r.status == 204 && r.cookie.starts_with("__Host-viple="));
+  CHECK(upstream.asked == 1 && upstream.last.find("X-Viple-Browser-Otp: 012345\r\n") != std::string::npos);
+  CHECK(devices() == 1);
+
+  // 不可以、主機沒回應、回看不懂的：同樣的 403，而且都沒有變快
+  for (const char *answer : {R"({"ok":false})", "", "<html/>"}) {
+    upstream.answer = answer;
+    r = post_pair(port, "012345");
+    CHECK(r.status == 403 && r.body == R"({"error":"invalid"})" && r.cookie.empty());
+    CHECK(r.ms >= 490);
+  }
+  CHECK(devices() == 1 && upstream.asked == 4);
+
+  // 8 位：不問 server，沒有配對碼時就是不對；對了就配
+  r = post_pair(port, "12345678");
+  CHECK(r.status == 403 && r.body == R"({"error":"invalid"})");
+  const auto salt = random_bytes(16);
+  std::ofstream {dir / "state" / "pair.json", std::ios::binary}
+    << nlohmann::json {{"salt", to_hex(salt)}, {"hash", sha256_hex(std::string {salt.begin(), salt.end()} + "12345678")}, {"expires", unix_seconds() + 60}, {"tries", 0}}.dump();
+  r = post_pair(port, "12345678");
+  CHECK(r.status == 204 && devices() == 2);
+  // 其他長度都是格式不對
+  CHECK(post_pair(port, "1234567").status == 400);
+  CHECK(post_pair(port, "12345x").status == 400);
+  CHECK(upstream.asked == 4);
+
+  // 同一個來源一分鐘 10 次，擋下來的不去煩 server
+  upstream.answer = R"({"ok":true})";
+  int limited = 0;
+  for (int i = 0; i < 8; ++i) {
+    limited += post_pair(port, "012345").status == 429 ? 1 : 0;
+  }
+  CHECK(limited == 4 && upstream.asked == 8);  // 前面已經用掉 6 次（4 次 6 位、2 次 8 位）
+
+  asio::post(io, [&] {
+    server.stop();
+    io.stop();
+  });
+  loop.join();
+  return report("pairing");
+}

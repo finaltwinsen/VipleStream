@@ -62,6 +62,34 @@ namespace browser_stream {
   /// 產生新的配對碼（舊的立刻作廢）。寫不進設定目錄時回空，原因在 reason（不含路徑）
   std::optional<pair_code_t> create_pair_code(std::string &reason);
 
+  // ── 驗證器 App（TOTP，規則見 browser_otp.h）────────────────────────────────
+
+  /// off｜on｜locked（錯太多次而停用）
+  std::string_view otp_state();
+
+  struct otp_setup_t {
+    std::string secret;  ///< base32。和 uri 都只在這裡出現一次，不可以寫進 log
+    std::string uri;  ///< otpauth://，給 App 掃
+  };
+
+  /// 產生新的密鑰，等使用者確認；原本的立刻失效。失敗時回空，原因在 reason
+  std::optional<otp_setup_t> otp_begin(std::string &reason);
+
+  enum class otp_confirm_e {
+    ok,
+    wrong,
+    expired,
+    failed  ///< 存不了檔
+  };
+
+  otp_confirm_e otp_confirm(std::string_view code);
+  /// 停用並刪掉密鑰；也用來取消還沒確認的
+  bool otp_disable();
+  /// 錯太多次而停用之後重新開啟，密鑰不變
+  bool otp_reopen();
+  /// 閘道送來的 6 位數可不可以配對。可以的話這一組就用掉了
+  bool otp_verify(std::string_view code);
+
   struct device_t {
     std::string id;
     std::string name;

@@ -120,6 +120,33 @@ int main(int, char **argv) {
   CHECK(a.pair("88889999", "x", 5002, "good").result == result_e::rate_limited);
   CHECK(a.pair("88889999", "x", 5061, "good").result == result_e::ok);
 
+  // 驗證器的 6 位數：這裡只管次數，對不對由 server 說
+  CHECK(auth_t::is_otp("012345"));
+  for (const char *bad : {"", "12345", "1234567", "12345678", "12345a", " 12345"}) {
+    CHECK(!auth_t::is_otp(bad));
+  }
+  CHECK(a.pair("123456", "x", 6000, "otp").result == result_e::bad_request);  // 6 位永遠不會拿去跟配對碼比
+  for (int i = 0; i < 10; ++i) {
+    CHECK(a.admit_otp(6000 + i, "otp") == result_e::ok);
+  }
+  CHECK(a.admit_otp(6010, "otp") == result_e::rate_limited);
+  CHECK(a.admit_otp(6010, "other") == result_e::ok);
+  CHECK(a.admit_otp(6060, "otp") == result_e::ok);
+  // 同一個來源換一種碼也是同一個額度
+  new_code(dir, "12121212", 9000);
+  for (int i = 0; i < 10; ++i) {
+    CHECK(a.admit_otp(6130, "otp") == result_e::ok);
+  }
+  CHECK(a.pair("12121212", "x", 6131, "otp").result == result_e::rate_limited);
+  // 全體的上限各算各的：有人換著來源亂試 6 位數，配對碼照樣能用
+  for (int i = 0; i < 120; ++i) {
+    CHECK(a.admit_otp(6200, "o" + std::to_string(i)) == result_e::ok);
+  }
+  CHECK(a.admit_otp(6200, "fresh") == result_e::rate_limited);
+  CHECK(a.pair("12121212", "x", 6201, "good").result == result_e::ok);
+  const auto by_otp = a.add_device("Phone", 6300);
+  CHECK(by_otp.result == result_e::ok && a.authenticate(by_otp.cookie, 6301)->name == "Phone");
+
   // 壞掉的檔案
   write(dir / "pair.json", "{");
   CHECK(a.pair("55556666", "x", 3300).result == result_e::invalid);

@@ -1,6 +1,6 @@
 /**
  * @file src/browser_stream.cpp
- * @brief §BROWSER：啟動與監看瀏覽器閘道、配對碼與裝置清單。說明見 browser_stream.h。
+ * @brief §BROWSER：啟動與監看瀏覽器閘道、配對碼、驗證器與裝置清單。說明見 browser_stream.h。
  */
 // standard includes
 #include <algorithm>
@@ -24,6 +24,7 @@
 #include <openssl/rand.h>
 
 // local includes
+#include "browser_otp.h"
 #include "browser_policy.h"
 #include "browser_sandbox.h"
 #include "browser_stream.h"
@@ -223,6 +224,65 @@ namespace browser_stream {
       }
       fs::remove(tmp, ec);
       return false;
+#endif
+    }
+
+    /**
+     * 只給 server 自己讀的檔案（驗證器的密鑰）：放在設定目錄，不放 browser\\，閘道的身分與 Landlock 規則都讀不到那裡。
+     * 設定目錄繼承 Program Files 的權限，一般使用者與 LocalService 讀得到，所以 Windows 上建檔時就帶收緊的權限；
+     * 該收緊卻建不出來就算失敗，不退回繼承的權限。寫完要確實落到磁碟：斷電後退回舊的內容等於用過的碼又能再用。
+     */
+    bool write_server_only_file(const fs::path &file, const std::string &text) {
+      auto tmp = file;
+      tmp += ".tmp";
+#ifdef _WIN32
+      DeleteFileW(tmp.c_str());
+      auto sd = platf::config_acl::new_secret_file_sd(tmp);
+      SECURITY_ATTRIBUTES sa {sizeof(sa), sd.empty() ? nullptr : sd.data(), FALSE};
+      const HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        return false;
+      }
+      DWORD written = 0;
+      const bool ok = WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) && written == text.size() && FlushFileBuffers(h);
+      CloseHandle(h);
+      // 防毒或備份程式正好開著檔案時換不上去，稍等再試
+      for (int i = 0; ok && i < 10; ++i) {
+        if (MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+          return true;
+        }
+        std::this_thread::sleep_for(30ms);
+      }
+      DeleteFileW(tmp.c_str());
+      return false;
+#else
+      ::unlink(tmp.c_str());
+      const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+      if (fd < 0) {
+        return false;
+      }
+      std::size_t done = 0;
+      while (done < text.size()) {
+        const auto n = ::write(fd, text.data() + done, text.size() - done);
+        if (n < 0 && errno == EINTR) {
+          continue;
+        }
+        if (n <= 0) {
+          break;
+        }
+        done += static_cast<std::size_t>(n);
+      }
+      const bool synced = done == text.size() && ::fsync(fd) == 0;
+      if (::close(fd) != 0 || !synced || ::rename(tmp.c_str(), file.c_str()) != 0) {
+        ::unlink(tmp.c_str());
+        return false;
+      }
+      // 改名本身也要落到磁碟；做不到時新內容已經換上，這次執行期間仍然有效
+      if (const int dir = ::open(file.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); dir >= 0) {
+        ::fsync(dir);
+        ::close(dir);
+      }
+      return true;
 #endif
     }
 
@@ -1245,6 +1305,31 @@ namespace browser_stream {
     };
 
     std::mutex g_conf_mtx;  // 讀出、改一個鍵、寫回要連在一起
+
+    /// 驗證器的密鑰、最後用掉的時間格與錯誤次數（browser_otp.h）
+    fs::path otp_file() {
+      return platf::appdata() / "browser_otp.json";
+    }
+
+    browser_otp::authority_t &otp() {
+      static browser_otp::authority_t a {{
+        []() {
+          return read_small_file(otp_file());
+        },
+        [](const std::string &text) {
+          return write_server_only_file(otp_file(), text);
+        },
+        []() {
+          std::error_code ec;
+          fs::remove(otp_file(), ec);
+          return !ec;
+        },
+        [](unsigned char *out, std::size_t n) {
+          return RAND_bytes(out, static_cast<int>(n)) == 1;
+        },
+      }};
+      return a;
+    }
   }  // namespace
 
   std::unique_ptr<platf::deinit_t> start() {
@@ -1322,6 +1407,86 @@ namespace browser_stream {
     }
     BOOST_LOG(info) << "[VIPLE-BROWSER] new pairing code created, valid for "sv << out.ttl_s << " s"sv;
     return out;
+  }
+
+  std::string_view otp_state() {
+    switch (otp().state()) {
+      case browser_otp::state_e::on:
+        return "on";
+      case browser_otp::state_e::locked:
+        return "locked";
+      default:
+        return "off";
+    }
+  }
+
+  std::optional<otp_setup_t> otp_begin(std::string &reason) {
+    const bool replaced = otp().state() != browser_otp::state_e::off;
+    auto secret = otp().begin_setup(unix_now());
+    if (!secret) {
+      reason = "no random numbers available, or the previous key could not be deleted";
+      return std::nullopt;
+    }
+    if (replaced) {
+      BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator pairing disabled: a new key is being set up"sv;
+    }
+    otp_setup_t out;
+    // 主機名稱和用戶端清單上顯示的相同
+    out.uri = browser_otp::otpauth_uri(*secret, policy::clip_utf8(config::nvhttp.sunshine_name, 64));
+    out.secret = std::move(*secret);
+    return out;
+  }
+
+  otp_confirm_e otp_confirm(std::string_view code) {
+    switch (otp().confirm_setup(code, unix_now())) {
+      case browser_otp::confirm_e::ok:
+        BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator pairing enabled"sv;
+        return otp_confirm_e::ok;
+      case browser_otp::confirm_e::wrong:
+        return otp_confirm_e::wrong;
+      case browser_otp::confirm_e::expired:
+        return otp_confirm_e::expired;
+      default:
+        BOOST_LOG(error) << "[VIPLE-BROWSER] could not save the authenticator state in the config folder"sv;
+        return otp_confirm_e::failed;
+    }
+  }
+
+  bool otp_disable() {
+    const bool active = otp().state() != browser_otp::state_e::off;
+    if (!otp().disable()) {
+      BOOST_LOG(error) << "[VIPLE-BROWSER] could not delete the authenticator state in the config folder"sv;
+      return false;
+    }
+    if (active) {
+      BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator pairing disabled"sv;
+    }
+    return true;
+  }
+
+  bool otp_reopen() {
+    if (!otp().reopen()) {
+      BOOST_LOG(error) << "[VIPLE-BROWSER] could not save the authenticator state in the config folder"sv;
+      return false;
+    }
+    BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator pairing enabled again"sv;
+    return true;
+  }
+
+  bool otp_verify(std::string_view code) {
+    switch (otp().verify(code, unix_now())) {
+      case browser_otp::verify_e::ok:
+        BOOST_LOG(info) << "[VIPLE-BROWSER] authenticator code accepted, pairing a browser"sv;
+        return true;
+      case browser_otp::verify_e::locked_now:
+        BOOST_LOG(warning) << "[VIPLE-BROWSER] authenticator pairing disabled after "sv << browser_otp::k_max_failures << " wrong codes in a row; turn it on again in the web UI"sv;
+        return false;
+      case browser_otp::verify_e::storage_failed:
+        BOOST_LOG(error) << "[VIPLE-BROWSER] could not save the authenticator state in the config folder"sv;
+        return false;
+      default:
+        return false;
+    }
   }
 
   std::vector<device_t> devices() {

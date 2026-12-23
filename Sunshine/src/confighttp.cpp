@@ -1890,7 +1890,7 @@ namespace confighttp {
     send_response(response, output_tree);
   }
 
-  // §BROWSER：瀏覽器串流的狀態與已配對的瀏覽器。不含配對碼、token 或它們的雜湊。
+  // §BROWSER：瀏覽器串流的狀態與已配對的瀏覽器。不含配對碼、token、它們的雜湊，也不含驗證器的密鑰。
   void getBrowserStream(const resp_https_t &response, const req_https_t &request) {
     if (!authenticate(response, request)) {
       return;
@@ -1906,6 +1906,7 @@ namespace confighttp {
     output_tree["port"] = st.port;
     output_tree["public_url"] = st.public_url;
     output_tree["public_url_invalid"] = st.public_url_invalid;
+    output_tree["otp"] = std::string {browser_stream::otp_state()};
     output_tree["devices"] = nlohmann::json::array();
     for (const auto &d : browser_stream::devices()) {
       output_tree["devices"].push_back({{"id", d.id}, {"name", d.name}, {"created", d.created}, {"last_seen", d.last_seen}});
@@ -1913,7 +1914,7 @@ namespace confighttp {
     send_response(response, output_tree);
   }
 
-  /// 三個 POST 端點共用：檢查內容類型、登入與 CSRF，再把本體解析成 JSON 物件。沒過就已經回應了，回空
+  /// POST 端點共用：檢查內容類型、登入與 CSRF，再把本體解析成 JSON 物件。沒過就已經回應了，回空
   static std::optional<nlohmann::json> browserStreamPost(const resp_https_t &response, const req_https_t &request) {
     if (!check_content_type(response, request, "application/json")) {
       return std::nullopt;
@@ -1979,6 +1980,76 @@ namespace confighttp {
       BOOST_LOG(error) << "[VIPLE-BROWSER] could not create a pairing code: "sv << reason;
       output_tree["error"] = "write_failed";
     }
+    send_response(response, output_tree);
+  }
+
+  // §BROWSER：驗證器 App。密鑰與 otpauth 網址只在這個回應裡出現一次，不寫 log；要再打一次 App 的碼才會啟用
+  void setupBrowserOtp(const resp_https_t &response, const req_https_t &request) {
+    if (!browserStreamPost(response, request)) {
+      return;
+    }
+    nlohmann::json output_tree;
+    if (!browser_stream::status().enabled) {
+      output_tree["status"] = false;
+      output_tree["error"] = "disabled";
+      send_response(response, output_tree);
+      return;
+    }
+    std::string reason;
+    const auto setup = browser_stream::otp_begin(reason);
+    output_tree["status"] = setup.has_value();
+    if (setup) {
+      output_tree["secret"] = setup->secret;
+      output_tree["uri"] = setup->uri;
+    } else {
+      BOOST_LOG(error) << "[VIPLE-BROWSER] could not set up authenticator pairing: "sv << reason;
+      output_tree["error"] = "write_failed";
+    }
+    output_tree["otp"] = std::string {browser_stream::otp_state()};
+    send_response(response, output_tree);
+  }
+
+  void confirmBrowserOtp(const resp_https_t &response, const req_https_t &request) {
+    const auto input = browserStreamPost(response, request);
+    if (!input) {
+      return;
+    }
+    const auto code = input->find("code");
+    if (code == input->end() || !code->is_string()) {
+      bad_request(response, request, "Missing code");
+      return;
+    }
+    const auto result = browser_stream::otp_confirm(code->get_ref<const std::string &>());
+    nlohmann::json output_tree;
+    output_tree["status"] = result == browser_stream::otp_confirm_e::ok;
+    if (result == browser_stream::otp_confirm_e::wrong) {
+      output_tree["error"] = "wrong_code";
+    } else if (result == browser_stream::otp_confirm_e::expired) {
+      output_tree["error"] = "expired";
+    } else if (result == browser_stream::otp_confirm_e::failed) {
+      output_tree["error"] = "write_failed";
+    }
+    output_tree["otp"] = std::string {browser_stream::otp_state()};
+    send_response(response, output_tree);
+  }
+
+  void disableBrowserOtp(const resp_https_t &response, const req_https_t &request) {
+    if (!browserStreamPost(response, request)) {
+      return;
+    }
+    nlohmann::json output_tree;
+    output_tree["status"] = browser_stream::otp_disable();
+    output_tree["otp"] = std::string {browser_stream::otp_state()};
+    send_response(response, output_tree);
+  }
+
+  void reopenBrowserOtp(const resp_https_t &response, const req_https_t &request) {
+    if (!browserStreamPost(response, request)) {
+      return;
+    }
+    nlohmann::json output_tree;
+    output_tree["status"] = browser_stream::otp_reopen();
+    output_tree["otp"] = std::string {browser_stream::otp_state()};
     send_response(response, output_tree);
   }
 
@@ -2978,6 +3049,10 @@ namespace confighttp {
     server.resource["^/api/browser/enable$"]["POST"] = setBrowserStreamEnabled;
     server.resource["^/api/browser/code$"]["POST"] = createBrowserPairCode;
     server.resource["^/api/browser/revoke$"]["POST"] = revokeBrowserDevice;
+    server.resource["^/api/browser/otp/setup$"]["POST"] = setupBrowserOtp;
+    server.resource["^/api/browser/otp/confirm$"]["POST"] = confirmBrowserOtp;
+    server.resource["^/api/browser/otp/disable$"]["POST"] = disableBrowserOtp;
+    server.resource["^/api/browser/otp/reopen$"]["POST"] = reopenBrowserOtp;
     server.resource["^/api/reset-display-device-persistence$"]["POST"] = resetDisplayDevicePersistence;
     server.resource["^/api/restart$"]["POST"] = restart;
     server.resource["^/api/net-interfaces$"]["GET"] = getNetInterfaces;  // §ML-LINUX

@@ -6617,7 +6617,7 @@ namespace nvhttp {
       resume<SimpleWeb::HTTP>(host_audio, resp, req);
     };
 
-    // §BROWSER：只給閘道的兩個端點。其他人打過來的回應要和「沒有這個路徑」一樣（功能關閉時的行為完全不變）；
+    // §BROWSER：只給閘道的三個端點。其他人打過來的回應要和「沒有這個路徑」一樣（功能關閉時的行為完全不變）；
     // relay 代理也不行，它的 client 走 HTTPS 的 /appasset
     http_server.resource["^/appasset$"]["GET"] = [](auto resp, auto req) {
       if (!is_browser_gateway_request(req)) {
@@ -6642,6 +6642,21 @@ namespace nvhttp {
       } else {
         resp->write(SimpleWeb::StatusCode::client_error_not_found);
       }
+      resp->close_connection_after_response = true;
+    };
+
+    http_server.resource["^/viple/browser/otp$"]["GET"] = [](auto resp, auto req) {
+      if (!is_browser_gateway_request(req)) {
+        not_found<SimpleWeb::HTTP>(resp, req);
+        return;
+      }
+      // 只回可以或不可以。沒設定、已停用、錯的、用過的都一樣，閘道也就沒有東西可以洩漏
+      static const std::string header {browser_policy::k_otp_header};
+      const auto code = req->header.find(header);
+      const bool ok = code != req->header.end() && browser_stream::otp_verify(code->second);
+      SimpleWeb::CaseInsensitiveMultimap headers;
+      headers.emplace("Content-Type", "application/json");
+      resp->write(SimpleWeb::StatusCode::success_ok, ok ? "{\"ok\":true}" : "{\"ok\":false}", headers);
       resp->close_connection_after_response = true;
     };
 

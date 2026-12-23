@@ -39,6 +39,18 @@ namespace gw {
       return it != j.end() && it->is_number_integer() ? it->get<int64_t>() : 0;
     }
 
+    /// 一分鐘內滿了就回 true，沒滿就記一次
+    bool over_limit(std::deque<int64_t> &recent, size_t limit, int64_t now) {
+      while (!recent.empty() && (now - recent.front() >= 60 || recent.front() > now)) {
+        recent.pop_front();
+      }
+      if (recent.size() >= limit) {
+        return true;
+      }
+      recent.push_back(now);
+      return false;
+    }
+
     std::string dump(const json &j) {
       return j.dump(-1, ' ', false, json::error_handler_t::replace);
     }
@@ -78,18 +90,8 @@ namespace gw {
     if (code.size() != 8 || code.find_first_not_of("0123456789") != std::string_view::npos) {
       return {pair_result_e::bad_request, {}};
     }
-    const auto over_limit = [now](std::deque<int64_t> &recent, size_t limit) {
-      while (!recent.empty() && (now - recent.front() >= 60 || recent.front() > now)) {
-        recent.pop_front();
-      }
-      if (recent.size() >= limit) {
-        return true;
-      }
-      recent.push_back(now);
-      return false;
-    };
     source_t *from = source.empty() ? nullptr : &source_of(source, now);
-    if (from && over_limit(from->recent, max_per_minute)) {
+    if (from && over_limit(from->recent, max_per_minute, now)) {
       return {pair_result_e::rate_limited, {}};
     }
 
@@ -114,7 +116,7 @@ namespace gw {
         return {pair_result_e::invalid, {}};  // 對這個來源來說這組碼已經作廢，也不再扣大家的額度
       }
     }
-    if (over_limit(attempts, max_per_minute_all)) {
+    if (over_limit(attempts, max_per_minute_all, now)) {
       return {pair_result_e::rate_limited, {}};
     }
 
@@ -137,6 +139,21 @@ namespace gw {
     if (!std::filesystem::remove(file, ec) || ec) {
       return {pair_result_e::failed, {}};
     }
+    return add_device(name, now);
+  }
+
+  bool auth_t::is_otp(std::string_view code) {
+    return code.size() == 6 && code.find_first_not_of("0123456789") == std::string_view::npos;
+  }
+
+  auth_t::pair_result_e auth_t::admit_otp(int64_t now, const std::string &source) {
+    if (!source.empty() && over_limit(source_of(source, now).recent, max_per_minute, now)) {
+      return pair_result_e::rate_limited;
+    }
+    return over_limit(otp_attempts, max_per_minute_all, now) ? pair_result_e::rate_limited : pair_result_e::ok;
+  }
+
+  auth_t::pair_t auth_t::add_device(std::string_view name, int64_t now) {
     const auto id = random_hex(8);
     const auto token = random_hex(32);
     const json device {

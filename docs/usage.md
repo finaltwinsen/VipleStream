@@ -41,8 +41,15 @@ A Windows or Linux host with two NVIDIA cards can render and encode each eye on 
 Devices that cannot install a client can stream in their web browser. This is off by default and has not been tested in a moving car: use it while parked or charging.
 
 1. On the host, open the **PIN** page of the web settings, turn on **Browser streaming** and press **Create pairing code**. On a Linux host without a desktop, `viplestream-server --browser-code` prints a code too.
-2. On a device in the same network, open `https://<host address>:48019/`, enter the code and pick an application. Without your own certificate the browser shows a certificate warning the first time; continue past it. A code works once and expires after 10 minutes; a paired browser does not need it again, and you can remove it on the same page.
+2. On a device in the same network, open `https://<host address>:48019/`, enter the code and pick an application. Without your own certificate the browser shows a certificate warning the first time; continue past it. A code works once and expires after 10 minutes; a paired browser does not need it again, and you can remove it on the same page. The code can also come from an authenticator app, see below.
 3. Touch, mouse, a physical keyboard and gamepads all work. The toolbar on the picture has a trackpad, a key bar, text input, gamepad, settings and leave. A second paired device, such as a phone, can open `/remote.html` and act as a remote control (trackpad, keyboard, virtual gamepad). From 2.1.182 a physical mouse, keyboard or gamepad connected to the phone works too; keep the phone on this page with the screen on.
+
+**Pairing with an authenticator app:** from 2.1.192 you can pair with the 6-digit code from Google Authenticator or a similar app, so you do not have to go back to the host for a pairing code. This is off by default.
+
+- **Set it up:** under **Browser streaming** on the **PIN** page, press **Set up an authenticator app**, scan the QR code with the app (or enter the key by hand), then enter the 6 digits the app shows and press **Turn on**. The QR code and the key are shown only this once.
+- **Use it:** on the pairing page, enter the app's current 6 digits instead of the 8-digit pairing code. Each code works only once, so after setting up or pairing, wait for the next one before pairing another browser.
+- **If codes are never accepted:** check that the time on the host and on the phone is correct; more than about half a minute apart is too much. If the host's clock was ahead and has since been corrected, press **Create a new key**.
+- After 30 wrong codes in a row, the app's codes are turned off and the PIN page says so; press **Turn on again** there. Pairing codes keep working. **Create a new key** makes the old one stop working right away, and **Turn off** deletes it. Browsers that are already paired are not affected.
 
 **The address bar in a car:** from 2.1.181 the application list shows a **Full screen** button in a car's browser. It opens YouTube's redirect page, which leads back here, and the car then hides the address bar. YouTube first asks whether you want to leave; choose to go to the site. Your address passes through YouTube, without pairing codes or sign-in data. This full-screen window does not share the sign-in of the normal window, so pair once more the first time.
 

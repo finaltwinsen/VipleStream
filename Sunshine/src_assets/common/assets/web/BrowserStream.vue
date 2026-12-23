@@ -3,6 +3,7 @@
 // 開關、配對碼與撤銷都立刻生效，不必按設定頁的儲存與套用。
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Globe, KeyRound, Trash2 } from 'lucide-vue-next'
+import BrowserOtp from './BrowserOtp.vue'
 import { apiFetch } from './fetch_utils'
 
 const info = ref(null)       // GET ./api/browser 的內容；null＝還沒拿到，或這個 server 沒有這項功能
@@ -155,6 +156,7 @@ onBeforeUnmount(() => {
           <div class="form-text">{{ $t('browser.code_note', { time: timeLeft }) }}</div>
         </div>
       </div>
+      <browser-otp v-model:state="info.otp"></browser-otp>
     </template>
 
     <template v-if="info.enabled || info.devices.length > 0">

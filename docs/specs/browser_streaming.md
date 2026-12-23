@@ -57,12 +57,24 @@
 server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標頭 `X-Viple-Browser: <token>`（常數時間比較）。
 它可以呼叫 `/serverinfo`（完整版）、`/applist`、`/appasset`、`/launch`、`/resume`、`/cancel`，呼叫者 uuid 固定為 `viple-browser-gateway`、名稱「Browser」；
 另外一個端點 `GET /viple/browser/bitrate?kbps=N`：把 uuid 是閘道的那個場次的編碼碼率改成 N（夾在 500～場次上限），回 200 `{"kbps":實際值,"max":上限}`／404。N 是含修復資料與標頭的總量，跟 client 要求的碼率同一種算法；場次上限＝要求的碼率×5/4＋240。
+還有 `GET /viple/browser/otp`，標頭 `X-Viple-Browser-Otp: 123456`：驗證器的 6 位數可不可以配對，一律回 200 `{"ok":true|false}`，不說原因。放標頭不放網址，debug log 才遮得掉。
 閘道的場次關掉 server 自己的自動碼率（迴路永遠沒有丟包），由閘道決定。
 
 配對碼與裝置（檔案在 `<config>/browser/`）：
 - `pair.json`：`{"salt":hex,"hash":hex(sha256(salt||code)),"expires":unix秒,"tries":0}`（`tries` 保留不用，猜錯的次數由閘道記在記憶體）。salt 是 16 進位寫成的原始位元組（先解開再接配對碼）。由 server 產生，明碼只顯示一次。
 - `devices/<id>.json`：`{"id":16hex,"name":"...","hash":hex(sha256(token)),"created":秒,"lastSeen":秒}`。閘道在配對成功時建立；刪掉檔案＝撤銷（閘道每 5 秒核對使用中的場次）。
 - 產生配對碼：Web UI「PIN」頁的「瀏覽器串流」卡片，或在主機上執行 `viplestream-server --browser-code`（要能寫設定資料夾）。
+
+驗證器 App（2.1.192 起，預設關閉；規則在 `src/browser_otp.h`）：一次性配對碼之外的另一種配對方式，兩種可以同時用。
+- TOTP（RFC 6238），SHA1、6 位、30 秒，前後各多收一格。密鑰 20 位元組，Web UI 按「設定驗證器」時產生，顯示 QR code 與 base32；使用者打對 App 目前的 6 位數才存檔啟用，10 分鐘沒確認就作廢。
+  密鑰只在那一個回應裡出現，之後任何 API 都拿不到。QR code 由網頁自己畫（`web/qr.js`），不送到外面。重新產生時舊的立刻失效，不等新的確認。
+- **密鑰只在 server**：閘道對外又以低權限執行，只能送 6 位數來問。檔案是 `<config>/browser_otp.json`，不在 `browser/` 底下：Windows 上建檔時就只給 SYSTEM 與 Administrators，Linux 上是 0600，而且不在 Landlock 給閘道的範圍
+  （核心沒有 Landlock 時閘道與 server 是同一個使用者，擋不住被攻破的閘道讀它，跟設定資料夾的其他檔案一樣）。
+  內容 `{"secret":hex,"lastStep":N,"failures":N,"locked":bool}`，少一個欄位就整份不認。
+- 防重放：記住上次成功的時間格，小於等於它的都不收（設定時確認用的那一格也算），所以重啟、把時鐘往回調都不能重用。主機時間曾經超前很多、之後調回來時，要重新產生密鑰才能再用。
+- 防猜：連續錯 30 次就停用（猜中的機會約萬分之一），要在 Web UI 重新啟用；成功一次歸零。用過的碼也算一次錯。一次性配對碼不受影響。
+- 讀檔、判斷、寫檔在同一把鎖裡；寫檔失敗就當成不對，存不進去的錯誤次數先記在記憶體。
+- Web UI 的 API（都要登入與 CSRF token）：`GET /api/browser` 多一個 `otp`（`off`｜`on`｜`locked`）；`POST /api/browser/otp/setup`、`confirm` `{"code"}`、`disable`、`reopen`。
 
 ## 4. 閘道的 HTTP 介面
 
@@ -71,7 +83,7 @@ server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標
 | 路徑 | 說明 |
 |---|---|
 | `GET /`、`/app.js`、… | 靜態檔（assetsDir，白名單副檔名，不列目錄） |
-| `POST /api/pair` `{"code":"12345678","name":"..."}` | 成功 → 204＋cookie `__Host-viple=<id>.<token>`（Secure、HttpOnly、SameSite=Strict、一年） |
+| `POST /api/pair` `{"code":"12345678","name":"..."}` | 8 位＝配對碼，6 位＝驗證器。成功 → 204＋cookie `__Host-viple=<id>.<token>`（Secure、HttpOnly、SameSite=Strict、一年） |
 | `GET /api/me` | 已登入 → `{"device":{"name"},"host":{"name","version"},"busy":null\|{"owner":"..."}}`；未登入 → 401，不透露任何主機資訊 |
 | `POST /api/logout` | 撤銷自己 |
 | `GET /api/apps` | `[{"id":123,"title":"..."}]` |
@@ -79,7 +91,10 @@ server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標
 | `GET /api/ws` | WebSocket（要 cookie，且 `Origin` 要是 https、主機等於 `Host`；http 只在主機本機開 `http://localhost:48019` 時收） |
 
 配對碼 8 位數、10 分鐘、用過即失效。猜錯依來源計（IPv4 一個位址、IPv6 一個 /64）：同一組碼錯 5 次就不再受理那個來源、每分鐘最多 10 次；全體每分鐘 120 次。
-不是「錯 5 次整組作廢」，否則任何人都能讓使用者配不了對。所有 POST 要 `Origin` 相符。回應帶 CSP、`X-Content-Type-Options`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`。
+不是「錯 5 次整組作廢」，否則任何人都能讓使用者配不了對。
+6 位數由閘道轉給 server 判斷：每個來源的次數跟配對碼合算，全體另外算每分鐘 120 次，亂試 6 位數的人才不會害配對碼也用不了。
+沒設定、停用、錯的、用過的、server 沒回應都是同樣的 403，而且滿 0.5 秒才回：有沒有啟用時 server 花的時間不同，不能讓人從快慢看出來。
+所有 POST 要 `Origin` 相符。回應帶 CSP、`X-Content-Type-Options`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`。
 錯誤：格式不對 400、配對失敗 403 `{"error":"invalid"}`、限速 429 `{"error":"rate"}`、清單拿不到 502；server 暫時不回應時 `/api/me` 仍回 200，主機名稱可能是空字串。
 `Origin` 也接受等於 `X-Forwarded-Host`（反向代理常改掉 `Host`）；明文帶 `X-Forwarded-Proto: http` 時轉址到 https，因為 cookie 有 Secure。
 HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
@@ -226,4 +241,4 @@ WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不�
 1. 主機開啟「瀏覽器串流」，產生配對碼。
 2. 準備一個 HTTPS 網址指到主機的 48019：Cloudflare Tunnel（service 填 `https://<主機>:48019`，開 No TLS Verify；或 `http://`）、反向代理，或埠轉發＋自己的憑證。
 3. 想要更低延遲：把 UDP 48019 轉發到主機，或開啟主機的 UPnP（不轉發也會嘗試直連）。
-4. 車上開網址、輸入配對碼，之後不用再輸入。
+4. 車上開網址、輸入配對碼，之後不用再輸入。常在新的瀏覽器配對的人可以先設定驗證器 App，就不必每次回主機產生配對碼。

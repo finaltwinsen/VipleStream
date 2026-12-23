@@ -32,6 +32,8 @@ namespace gw {
     constexpr auto handshake_timeout = std::chrono::seconds {10};
     constexpr auto idle_timeout = std::chrono::seconds {15};
     constexpr auto work_timeout = std::chrono::seconds {30};
+    /// 6 位數配對失敗一律滿這麼久才回：server 有沒有啟用驗證器，花的時間不一樣（要算、要寫檔），不能讓人從快慢看出來
+    constexpr auto otp_refusal_time = std::chrono::milliseconds {500};
     constexpr const char *cookie_name = "__Host-viple";
 
     using request_t = http::request<http::string_body>;
@@ -237,7 +239,7 @@ namespace gw {
           return reply(make(http::status::forbidden));
         }
         if (path == "/api/pair") {
-          return reply(pair(req, peer));
+          return pair(req, peer, std::move(reply));
         }
         if (path == "/api/logout") {
           if (!device) {
@@ -295,7 +297,7 @@ namespace gw {
       return value;
     }
 
-    response_t pair(const request_t &req, const net::ip::address &peer) {
+    void pair(const request_t &req, const net::ip::address &peer, reply_fn_t reply) {
       const auto body = json::parse(req.body(), nullptr, false);
       const auto field = [&](const char *name) -> std::string {
         if (!body.is_object()) {
@@ -304,7 +306,34 @@ namespace gw {
         const auto it = body.find(name);
         return it != body.end() && it->is_string() ? it->get<std::string>() : std::string {};
       };
-      const auto r = auth.pair(field("code"), clean_name(field("name"), 64, "Browser"), unix_seconds(), client_source(peer, last_header(req, "X-Forwarded-For"), last_header(req, "CF-Connecting-IP")));
+      const auto code = field("code");
+      auto name = clean_name(field("name"), 64, "Browser");
+      const auto source = client_source(peer, last_header(req, "X-Forwarded-For"), last_header(req, "CF-Connecting-IP"));
+      if (!auth_t::is_otp(code)) {
+        return reply(pair_response(auth.pair(code, name, unix_seconds(), source)));
+      }
+      if (const auto admitted = auth.admit_otp(unix_seconds(), source); admitted != auth_t::pair_result_e::ok) {
+        return reply(pair_response({admitted, {}}));
+      }
+      auto refusal = std::make_shared<net::steady_timer>(io, otp_refusal_time);
+      offload(
+        [this, code] {
+          return host.verify_otp(code);
+        },
+        [this, name = std::move(name), refusal, reply](bool ok) {
+          if (ok) {
+            return reply(pair_response(auth.add_device(name, unix_seconds())));
+          }
+          // 時間已經過了的話 async_wait 馬上就完成
+          refusal->async_wait([refusal, reply](boost::system::error_code) {
+            log::print(log::info, "[pair] wrong code");
+            reply(pair_response({auth_t::pair_result_e::invalid, {}}));
+          });
+        }
+      );
+    }
+
+    static response_t pair_response(const auth_t::pair_t &r) {
       switch (r.result) {
         case auth_t::pair_result_e::ok:
           {

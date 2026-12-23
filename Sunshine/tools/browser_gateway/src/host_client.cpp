@@ -116,7 +116,7 @@ namespace gw {
       token {std::move(auth_token)} {
   }
 
-  http_reply_t host_client_t::get(const std::string &target, int timeout_ms, size_t max_body) const {
+  http_reply_t host_client_t::get(const std::string &target, int timeout_ms, size_t max_body, const std::string &otp) const {
     http_reply_t reply;
     try {
       // 每次一個自己的 io_context：同步呼叫沒有逾時，這樣才能用 run_for 限時
@@ -126,6 +126,9 @@ namespace gw {
       http::request<http::empty_body> req {http::verb::get, target, 11};
       req.set(http::field::host, std::format("127.0.0.1:{}", port));
       req.set("X-Viple-Browser", token);
+      if (!otp.empty()) {
+        req.set("X-Viple-Browser-Otp", otp);  // 放標頭不放網址：server 的 log 會遮掉它
+      }
       req.set(http::field::connection, "close");
       http::response_parser<http::string_body> parser;
       parser.body_limit(max_body);
@@ -212,5 +215,18 @@ namespace gw {
 
   bitrate_reply_t host_client_t::set_bitrate(int kbps) const {
     return parse_bitrate(get(std::format("/viple/browser/bitrate?kbps={}", kbps), 3000, 65536));
+  }
+
+  bool parse_otp(const http_reply_t &reply) {
+    if (reply.status != 200) {
+      return false;
+    }
+    const auto j = nlohmann::json::parse(reply.body, nullptr, false);
+    const auto it = j.is_object() ? j.find("ok") : j.end();
+    return j.is_object() && it != j.end() && it->is_boolean() && it->get<bool>();
+  }
+
+  bool host_client_t::verify_otp(const std::string &code) const {
+    return parse_otp(get("/viple/browser/otp", 3000, 65536, code));
   }
 }  // namespace gw
