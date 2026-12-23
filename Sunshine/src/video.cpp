@@ -3781,15 +3781,18 @@ namespace video {
       vr_rate_pub_last_sent_ns.store(0, std::memory_order_relaxed);
     });
 
+    // 第一張編碼失敗時（Linux 換編碼裝置重試）要重新轉換的影像：佔位圖，或沿用的那張。編完第一張就放掉
     std::shared_ptr<platf::img_t> opening_img;
-    {
+    // 編碼器的輸入已經有內容（佔位圖或真影像）。編第一張之前一定要是 true
+    bool input_ready = false;
+    const auto load_placeholder = [&]() -> bool {
       // Load a dummy image into the AVFrame to ensure we have something to encode
       // even if we timeout waiting on the first frame. This is a relatively large
       // allocation which can be freed immediately after convert(), so we do this
       // in a separate scope.
       auto dummy_img = disp->alloc_img();
       if (!dummy_img || disp->dummy_img(dummy_img.get())) {
-        return;
+        return false;
       }
       if (session->convert(*dummy_img) != 0) {
         bool converted = false;
@@ -3799,11 +3802,13 @@ namespace video {
         }
 #endif
         if (!converted) {
-          return;
+          return false;
         }
       }
       opening_img = std::move(dummy_img);
-    }
+      input_ready = true;
+      return true;
+    };
     bool opening_frame = true;
     // §ENC-REBUILD-CARRY（2026-12-16）：同一個顯示器上重建編碼器（QuickSync 改碼率、§FPS-CHANGE 改幀率）時擷取沒有重來，
     // 桌面靜止就不會有新影像，新的編碼器會一直重編上面那張全黑的佔位圖，到畫面有變化才恢復——client 看到的是整個畫面黑掉。
@@ -3824,6 +3829,21 @@ namespace video {
       } else {
         BOOST_LOG(info) << "[VIPLE-ENC-CARRY] rebuilt encoder starts from the last captured image";
       }
+      opening_img = *carry_img;
+      input_ready = true;
+    }
+
+    // §REVIEW-1224 P11-2：輸入已經有內容就不建佔位圖。佔位圖的貼圖建在擷取裝置上，擷取執行緒在等下一張畫面時握著那個
+    // 裝置的鎖（桌面靜止時一次最久 0.2 秒），建一張用不到的圖要排隊等它。第一張真影像已經在佇列裡就由下面的迴圈取來轉換；
+    // 萬一它在取走之前被清掉（擷取剛好要重開），迴圈會在編第一張之前補建佔位圖。
+    // 只在 Windows 的桌面擷取這樣做：Linux 沒有這個鎖，而且靠佔位圖提早發現原生 NVENC 轉換不了、改走備援。
+#ifdef _WIN32
+    const bool first_image_queued = !input_ready && config.captureSource == 0 && images->peek();
+#else
+    constexpr bool first_image_queued = false;
+#endif
+    if (!input_ready && !first_image_queued && !load_placeholder()) {
+      return;
     }
 
     // §FPS-CHANGE（2026-12-14）：桌面串流中途收到 0x5504。原本 framerateX100 > 0（Android 一律送）時只改了 config.framerate 與
@@ -4681,6 +4701,7 @@ namespace video {
             BOOST_LOG(error) << "Could not convert image"sv;
             return;
           }
+          input_ready = true;
           if (cap_track) {
             cap_convert_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - convert_t0).count());
           }
@@ -4693,6 +4714,11 @@ namespace video {
             ++cap_pop_timeout;
           }
         }
+      }
+
+      // §REVIEW-1224 P11-2：開場時在佇列裡的那張真影像沒有拿到，輸入還是空的
+      if (!input_ready && !load_placeholder()) {
+        return;
       }
 
       // VipleStream §K.14: 開機 IDR 重試。第一個 IDR frame 在 BBR
