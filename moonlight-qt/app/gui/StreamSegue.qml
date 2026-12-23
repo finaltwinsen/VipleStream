@@ -16,6 +16,46 @@ Item {
     property bool isResume : false
     property bool quitAfter : false
 
+    // §AUTO-RECONNECT：網路斷太久、場次結束後留在這一頁等主機回來（規則在 streaming/autoreconnect.h）
+    property bool reconnecting : false
+    property bool cleanupDone : false
+    property bool hostReady : false
+    property int finishedPortTestResult : 0
+
+    SessionReconnector {
+        id: reconnector
+        onFinished: function(ready) {
+            if (!reconnecting) {
+                return
+            }
+            if (ready) {
+                hostReady = true
+                resumeWhenReady()
+            }
+            else {
+                reconnecting = false
+                finishSession(finishedPortTestResult)
+            }
+        }
+    }
+
+    // 主機回來了、上一場也清乾淨了，才用同一個 app 開下一場
+    function resumeWhenReady()
+    {
+        if (!reconnecting || !hostReady || !cleanupDone) {
+            return
+        }
+        reconnecting = false
+        streamSegueErrorDialog.text = ""
+        var component = Qt.createComponent("StreamSegue.qml")
+        stackView.replace(stackView.currentItem, component.createObject(stackView, {
+                                                                            "appName": appName,
+                                                                            "session": reconnector.createSession(),
+                                                                            "isResume": true,
+                                                                            "quitAfter": quitAfter
+                                                                        }), StackView.Immediate)
+    }
+
     function stageStarting(stage)
     {
         // Update the spinner text
@@ -71,6 +111,26 @@ Item {
 
     function sessionFinished(portTestResult)
     {
+        // 頭盔的串流子行程沒有視窗（offscreen），等待畫面沒有人看得到，照舊結束、由上層處理
+        if (session && session.canAutoReconnect() && Qt.platform.pluginName !== "offscreen") {
+            finishedPortTestResult = portTestResult
+            reconnecting = true
+            stageText = qsTr("Resuming %1...").arg(appName)
+            stageSpinner.visible = true
+            stageLabel.visible = true
+            SdlGamepadKeyNavigation.enable()   // 等待時可以用手把的 B 離開
+            window.visible = true
+            window.raise()
+            window.requestActivate()
+            reconnector.begin(session)
+            return
+        }
+
+        finishSession(portTestResult)
+    }
+
+    function finishSession(portTestResult)
+    {
         if (portTestResult !== 0 && portTestResult !== -1 && streamSegueErrorDialog.text) {
             streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking VipleStream. Streaming over the Internet may not work while connected to this network.")
         }
@@ -125,9 +185,19 @@ Item {
         // and keeps other libraries (like SDL_TTF) around until it is deleted.
         session = null
         gc()
+
+        cleanupDone = true
+        resumeWhenReady()
     }
 
     StackView.onDeactivating: {
+        // §AUTO-RECONNECT：等待時按返回＝不接了
+        if (reconnecting) {
+            reconnecting = false
+            reconnector.cancel()
+            streamSegueErrorDialog.text = ""
+        }
+
         // Show the toolbar again when popped off the stack
         toolBar.visible = true
 

@@ -1,5 +1,6 @@
 #include "session.h"
 #include "startupsummary.h"
+#include "autoreconnect.h"         // §AUTO-RECONNECT
 #include "launcherrorpolicy.h"
 #include "frucfpspolicy.h"
 #include "frucsrvtriple.h"  // §FRUC-SRV-3X
@@ -1163,11 +1164,30 @@ void Session::clConnectionTerminated(int errorCode)
                  "Connection terminated: %d",
                  errorCode);
 
+    // §AUTO-RECONNECT：VR 場次有自己的重連與收尾，不走這條
+    if (s_ActiveSession->m_UnexpectedSeen.load() && !s_ActiveSession->m_VrSession.valid
+            && s_ActiveSession->m_VipleStreamStarted) {
+        const uint32_t streamedSec = (SDL_GetTicks() - s_ActiveSession->m_VipleStreamStartTicks) / 1000;
+        s_ActiveSession->m_AutoReconnect.store(autoreconnect::shouldTry(errorCode, streamedSec));
+    }
+
     // Push a quit event to the main loop
     SDL_Event event;
     event.type = SDL_QUIT;
     event.quit.timestamp = SDL_GetTicks();
     SDL_PushEvent(&event);
+}
+
+bool Session::canAutoReconnect() const
+{
+    // 使用者先按了結束的話，斷線回呼不會設 m_AutoReconnect。這裡不可以再看 m_UserInitiatedQuit：
+    // 斷線回呼自己推的 SDL_QUIT 也會把它設起來
+    if (!m_AutoReconnect.load() || m_ShouldExit) {
+        return false;
+    }
+    // 只能經中繼連到的主機，直接問 serverinfo 一定沒有回應，不必讓使用者空等
+    QReadLocker lock(&m_Computer->lock);
+    return !m_Computer->onlineViaRelay;
 }
 
 void Session::clLogMessage(const char* format, ...)

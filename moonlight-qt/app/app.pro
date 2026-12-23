@@ -305,6 +305,7 @@ SOURCES += \
     streaming/input/reltouch.cpp \
     streaming/input/sc_hid.cpp \
     streaming/session.cpp \
+    streaming/sessionreconnector.cpp \
     streaming/audio/audio.cpp \
     streaming/audio/miccapture.cpp \
     streaming/audio/renderers/sdlaud.cpp \
@@ -435,6 +436,8 @@ HEADERS += \
     settings/frucbackendmigrate.h \
     streaming/input/input.h \
     streaming/session.h \
+    streaming/autoreconnect.h \
+    streaming/sessionreconnector.h \
     streaming/wifiscanblock.h \
     streaming/framehotspot.h \
     streaming/batterymonitor.h \

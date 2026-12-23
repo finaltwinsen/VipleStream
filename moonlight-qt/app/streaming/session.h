@@ -124,6 +124,7 @@ class Session : public QObject
     friend class SdlInputHandler;
     friend class DeferredSessionCleanupTask;
     friend class AsyncConnectionStartThread;
+    friend class SessionReconnector;
 
 public:
     explicit Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences = nullptr,
@@ -136,6 +137,8 @@ public:
     // 呼叫端可以放掉這個物件；已經開始的場次不受影響、回 false
     Q_INVOKABLE bool cancelStart();
     Q_INVOKABLE void interrupt();
+    // §AUTO-RECONNECT：這一場是不是因為網路斷掉而結束、可以等主機回來自動接回（sessionFinished 時由串流頁問；GUI 執行緒）
+    Q_INVOKABLE bool canAutoReconnect() const;
     Q_PROPERTY(QStringList launchWarnings MEMBER m_LaunchWarnings NOTIFY launchWarningsChanged);
 
     static
@@ -453,6 +456,7 @@ private:
     Uint32 m_FullScreenFlag;
     QQuickWindow* m_QtWindow;
     std::atomic<bool> m_UnexpectedTermination;
+    std::atomic<bool> m_AutoReconnect {false};   // §AUTO-RECONNECT：斷線回呼時照規則判斷過
     std::atomic<bool> m_UnexpectedSeen {false};  // 斷線回呼來過（見 exec() 裡清旗標的地方）
     SdlInputHandler* m_InputHandler;
     // §VR M3a X1：--display-target xr-desktop 時在 startConnectionAsync 開頭建立；bring-up 失敗

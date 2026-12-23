@@ -148,7 +148,6 @@
 - **Linux 套件安裝腳本降權（§REVIEW-1213 L-ROOT／L-BUILD）** — 容器內已驗。差：真機上用 sudo／pkexec 走一次主機自我更新、RPM 安裝。
 - **Linux 可攜安裝** — 驗：實機用 sudo 完整安裝一次，舊版留下的 root 擁有的 `~/.config` 要還給使用者（容器裡已驗；.deb 的 postinst 沒有這段）；sudo 安裝後的檔案擁有者、換版失敗後可重試；在指定發行版以外的容器各跑安裝、啟動、移除。
 - **Linux 桌機當 client／主機** — 驗：按住左鍵時斷線、螢幕清單是否空白。
-- **AppImage 與 Linux 畫面** — 驗：隔離的 HOME 裡按一次更新。
 - **Linux 其他** — 驗：主機被別台佔用時桌面模式的接管對話框；client 與主機 log 上傳各一份。
 - **Linux 擷取連續匯入失敗時自己重建（§CAP-HEAL）** — 單元測試與正常場次都沒問題，真的失敗還沒遇過。驗：內顯接螢幕＋NVENC 的主機，8-bit 場次在 `step=cpu-copy` 之後有畫面，10-bit 場次重建 2 次後停止。
 - **平面向量選卡提示跟著場次走（§FLAT-MV-HINT-SESSION）** — 同一場中途有別的 client `/launch`，再改幀率或碼率，不出現 `Vulkan compute device moves to`。
@@ -331,7 +330,7 @@
 - **觀察：雙顯卡場次掉到半速的時間點不在注入的斷線窗內（12-19 真頭盔，只有一場）** — 原因沒查；再看到同樣情況才追。
 - **觀察：CachyOS 在 2.0.562 出現過一次 Xid 31** — 之後沒再出現，原因沒查。
 - **觀察：host 的虛擬螢幕沒有 1280x720 模式** — 手機要 1280x720 時主機改設 1366x768，桌面等於被非等比縮放（差很小）。可評估在模式表加 1280x720。
-- **網路斷超過 10 秒後自動接回：桌面 client（§AUTO-RECONNECT）** — Android 已做（2.1.172，等主機最多 30 秒，app 還在就 `/resume`）。差：Windows／Linux client 照同一套規則做；頭盔的 2D 介面與 VR 場次另外看。
+- **網路斷超過 10 秒後自動接回（§AUTO-RECONNECT）** — Android 與桌面 client 都做了。差：頭盔的平面串流（串流在沒有視窗的子行程裡，要由 VR 介面決定重開）；Linux client 實跑一次。
 - **觀察：Android 補幀在 Adreno 上 timer query 不可用** — GPU 成本只有 glFinish 取樣、沒有 p95，判讀補幀成本時要知道。
 - **觀察：上一場收掉約 40 秒後再開，主機送了 steam://launch 但 46 秒遊戲都沒起來**（`result=aborted`、`streamed=0`）— 只看到一次。
 
