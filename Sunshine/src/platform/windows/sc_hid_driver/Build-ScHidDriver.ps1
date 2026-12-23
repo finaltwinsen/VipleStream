@@ -197,9 +197,10 @@ if ($Install) {
     Import-Certificate -FilePath $certFile -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
 
     Write-Host "[SC-HID] 安裝 driver（pnputil）..."
-    & pnputil /add-driver $infPath /install
+    $pnputil = Join-Path $env:SystemRoot 'System32\pnputil.exe'  # §REVIEW-1224 S4-5
+    & $pnputil /add-driver $infPath /install
     if ($LASTEXITCODE -ne 0) { Fail "pnputil 安裝失敗" }
-    & pnputil /scan-devices
+    & $pnputil /scan-devices
     Write-Host "[SC-HID] ✅ 安裝完成"
 }
 

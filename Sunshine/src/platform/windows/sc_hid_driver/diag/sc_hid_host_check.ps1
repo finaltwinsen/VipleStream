@@ -560,7 +560,7 @@ foreach ($c in $legacy) { Write-Host ("  legacy/odd node: {0} status={1} name='{
 
 $pkgs = @()
 try {
-  $enum = (& pnputil /enum-drivers 2>&1 | ForEach-Object { "$_" }) -join "`n"
+  $enum = (& (Join-Path $env:SystemRoot 'System32\pnputil.exe') /enum-drivers 2>&1 | ForEach-Object { "$_" }) -join "`n"
   foreach ($blk in ($enum -split "(?m)^\s*$")) {
     if ($blk -match '(?i)vipleschid\.inf') {
       $oem = if ($blk -match '(?i)(oem\d+\.inf)') { $matches[1] } else { '?' }

@@ -15,6 +15,7 @@
 
 #include "logging.h"
 #include "src/utf_utils.h"
+#include "tailscale_cli.h"
 #include "tailscale_retry.h"
 
 #include <algorithm>
@@ -47,7 +48,11 @@
 #include <boost/process/v1/io.hpp>
 #include <boost/process/v1/search_path.hpp>
 #ifdef _WIN32
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
   #include <boost/process/v1/windows.hpp>
+  #include <windows.h>
 #else
   #include <signal.h>
   #include <sys/types.h>
@@ -293,8 +298,16 @@ namespace tailscale_path {
           return to_bp(candidate);
         }
       }
-      if (auto found = bp::search_path("tailscale"); !found.empty()) {
-        return found;
+      // §REVIEW-1224 S4-5：裝在別的位置時看 Tailscale 服務登記的執行檔。不找 PATH——這裡是以服務身分執行，
+      // PATH 裡可能有一般使用者寫得進去的資料夾；服務登記只有系統管理員改得到
+      wchar_t image[1024] = {};
+      DWORD bytes = sizeof(image);
+      if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tailscale", L"ImagePath", RRF_RT_REG_SZ, nullptr, image, &bytes) == ERROR_SUCCESS) {
+        const std::filesystem::path candidate = tailscale_cli::beside_service(image);
+        std::error_code ec;
+        if (!candidate.empty() && std::filesystem::is_regular_file(candidate, ec)) {
+          return to_bp(candidate);
+        }
       }
       return {};
 #else

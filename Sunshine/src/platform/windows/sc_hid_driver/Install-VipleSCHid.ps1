@@ -64,6 +64,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# §REVIEW-1224 S4-5：這支會由服務與更新程式以高權限執行，系統工具一律用完整路徑，不靠 PATH
+$Pnputil = Join-Path $env:SystemRoot 'System32\pnputil.exe'
 # Cert: provider + Get-AuthenticodeSignature 都在 Microsoft.PowerShell.Security 模組。
 # Windows PowerShell 5.1 若繼承了 PowerShell 7 的 PSModulePath（由 pwsh 型 host worker
 # 或 pwsh 殼啟動 powershell.exe 時會發生），會誤載 7 版同名模組 → TypeData 衝突載入
@@ -255,14 +257,14 @@ function Remove-VipleDriverPackages {
     $removed = @()
     $failed = @()
     $enumOk = $true
-    $enumRaw = @(& pnputil /enum-drivers 2>&1)
+    $enumRaw = @(& $Pnputil /enum-drivers 2>&1)
     if ($LASTEXITCODE -ne 0) { $enumOk = $false }
     $enum = $enumRaw -join "`n"
     foreach ($blk in ($enum -split "(?m)^\s*$")) {
         if ($blk -match 'vipleschid\.inf' -and $blk -match '(oem\d+\.inf)') {
             $oem = $matches[1]
             Write-Host "[SC-HID] delete old driver package $oem ..."
-            & pnputil /delete-driver $oem /uninstall /force 2>&1 | Write-Host
+            & $Pnputil /delete-driver $oem /uninstall /force 2>&1 | Write-Host
             if ($LASTEXITCODE -eq 0) {
                 $removed += $oem
             } else {
@@ -783,7 +785,7 @@ if ($doReinstall) {
 
 # ---- 1) Stage the driver package into the store --------------------------
 Write-Host "[SC-HID] pnputil /add-driver ..."
-& pnputil /add-driver $inf /install | Write-Host
+& $Pnputil /add-driver $inf /install | Write-Host
 $pnputilRc = $LASTEXITCODE
 if (-not (Test-PnputilAddDriverOk $pnputilRc)) {
     Write-Result @{ ok = $false; op = "add-driver"; reason = "pnputil /add-driver exit $pnputilRc" }
@@ -810,7 +812,7 @@ if ($rc2 -ne 0) {
     Write-Host ("[SC-HID] UpdateDriverForPlugAndPlayDevices rc=0x{0:X8} (continuing)" -f $rc2)
 }
 
-& pnputil /scan-devices | Out-Null
+& $Pnputil /scan-devices | Out-Null
 Start-Sleep -Seconds 3
 
 # ---- 3) Report final device status + driver stack ------------------------

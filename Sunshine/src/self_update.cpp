@@ -1924,7 +1924,7 @@ function Update-HidDriver {
             catch { }
             if (-not $hidPresent) {
                 try {
-                    $enum = & pnputil.exe /enum-drivers 2>&1 | Out-String
+                    $enum = & (Join-Path $env:SystemRoot 'System32\pnputil.exe') /enum-drivers 2>&1 | Out-String
                     if ($enum -match 'VipleSCHid\.inf') { $hidPresent = $true }
                 }
                 catch { }
