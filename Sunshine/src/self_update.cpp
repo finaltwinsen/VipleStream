@@ -950,6 +950,7 @@ function Close-UpdateLock {
 }
 # §REVIEW-1223 R9-L1：換檔記錄（config\self_update.swap）。每一步「先寫記錄、再動檔案」，斷電後才知道要搬回什麼。
 #   V1 <時間戳>／F <還沒動的檔> <大小與時間>／R <原路徑> <備份路徑>／C <新建的路徑>
+#   T <版號> <新版自己報的版號>：檔案都放好了，從這裡開始啟動新版。之後才中斷的話，不能排除是新版害的（見 Write-InterruptedVersion）
 #   S：不需要還原。確認新版在服務之後先寫 S 再刪掉整份記錄；沒拿到更新鎖時更早就寫（見下面）
 #   U：要還原了。取消前面的 S 與 G
 #   G <server 執行檔> <大小與時間>：還原沒做完、之後再試時的樣子。下次再看不一樣＝有人重新安裝過，不可以再還原
@@ -992,6 +993,7 @@ function Read-SwapJournal {
     $renamedList = @()
     $createdList = @()
     $stamps = @{}
+    $started = ''
     $complete = $false
     $guard = $null
     $lines = [IO.File]::ReadAllText($script:journalPath, [Text.Encoding]::UTF8).Split([char]10)
@@ -1000,6 +1002,7 @@ function Read-SwapJournal {
         $f = $lines[$i].Split([char]9)
         if ($f[0] -eq 'S') { $complete = $true; continue }
         if ($f[0] -eq 'U') { $complete = $false; $guard = $null; continue }
+        if ($f[0] -eq 'T' -and $f.Length -ge 3) { $started = $f[1]; continue }
         if ($f[0] -eq 'G' -and $f.Length -ge 3) { $guard = @($f[1], $f[2]); continue }
         if ($f[0] -eq 'R' -and $f.Length -ge 3) {
             if ((Test-IsPathUnderDirectory $f[1] $InstallPath) -and (Test-IsPathUnderDirectory $f[2] $InstallPath)) {
@@ -1012,7 +1015,7 @@ function Read-SwapJournal {
             if (Test-IsPathUnderDirectory $f[1] $InstallPath) { $createdList += $f[1] }
         }
     }
-    return @{ Complete = $complete; Renamed = $renamedList; Created = $createdList; Stamps = $stamps; Guard = $guard }
+    return @{ Complete = $complete; Renamed = $renamedList; Created = $createdList; Stamps = $stamps; Guard = $guard; Started = $started }
 }
 # 寫檔並等到內容真的在磁碟上。一般的複製與寫入只到系統快取，幾秒內斷電的話檔案大小對、內容是 0。
 function Write-DurableFile([string]$path, [byte[]]$bytes) {
@@ -1241,6 +1244,7 @@ function Restore-InterruptedSwap {
     $failed = Invoke-RollbackWithRetry $j.Renamed $j.Created (Get-Date -Format 'yyyyMMddHHmmss') $true 60
     if ($script:rollbackDone -gt 0) { $script:restoreState = 'restored' } else { $script:restoreState = 'untouched' }
     if ($failed -eq 0) {
+        if ($j.Started -and $script:restoreState -eq 'restored') { Write-InterruptedVersion $j.Started }
         Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue
         # 上一次還原到一半就中斷時，讓開的新檔還留著
         foreach ($lf in @(Get-ChildItem -LiteralPath $InstallPath -Force -ErrorAction SilentlyContinue)) {
@@ -1300,6 +1304,7 @@ function Initialize-NativeHelpers {
             Add-Type -Namespace VipleSelfUpdate -Name Native -ErrorAction Stop -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
 [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool MoveFileExW(string src, string dst, uint flags);
 [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool CreateHardLinkW(string link, string existing, System.IntPtr reserved);
 '@
@@ -1325,6 +1330,12 @@ function Start-ServerAfterRollback {
 function Test-NoConsoleSession {
     if (-not (Initialize-NativeHelpers)) { return $false }
     try { return ([VipleSelfUpdate.Native]::WTSGetActiveConsoleSessionId() -eq [uint32]::MaxValue) } catch { return $false }
+}
+# 正在登出或關機：這時程式開不起來、服務啟動不了都很正常
+function Test-ShuttingDown {
+    if (-not (Initialize-NativeHelpers)) { return $false }
+    # 0x2000＝SM_SHUTTINGDOWN
+    try { return ([VipleSelfUpdate.Native]::GetSystemMetrics(0x2000) -ne 0) } catch { return $false }
 }
 function Get-ConfiguredPort {
     try {
@@ -1477,7 +1488,7 @@ function Wait-ServerServing([string]$expected, [bool]$needHttp, [int]$baseSecond
 }
 # 動任何檔案之前，先在暫存目錄把新版跑一次 --version（不開連接埠、設定寫在暫存目錄裡）。
 # 開不起來（缺 DLL、啟動就崩、被防毒擋下）就不停服務。跑不出結論（逾時、不能執行）不擋，後面還有上面那一關。
-function Test-NewServerBinary([string]$exePath) {
+function Invoke-NewServerProbe([string]$exePath) {
     $dir = Split-Path -Parent $exePath
     $outFile = Join-Path $dir 'viple_probe.out'
     $errFile = Join-Path $dir 'viple_probe.err'
@@ -1510,11 +1521,38 @@ function Test-NewServerBinary([string]$exePath) {
     if ($m.Success) { return @{ Ok = $true; Version = $m.Groups[1].Value } }
     return @{ Ok = $true; Version = '' }
 }
+# §REVIEW-1224 M1#4：記憶體一時不夠、或剛好在關機，好的新版也會以非 0 結束。隔 3 秒再試一次，兩次都不行才算開不起來。
+function Test-NewServerBinary([string]$exePath) {
+    $r = Invoke-NewServerProbe $exePath
+    if ($r.Ok) { return $r }
+    Start-Sleep -Seconds 3
+    Log 'trying the new server once more'
+    return (Invoke-NewServerProbe $exePath)
+}
 # 這一版在這台起不來：記下來，背景自動更新不再裝同一版（使用者從選單或命令列仍可以裝）
-function Write-BadVersion {
-    if (-not $Version) { return }
+function Write-BadVersion([string]$bad = $Version) {
+    if (-not $bad) { return }
+    if (Test-ShuttingDown) {
+        Log ('Windows is shutting down; not marking version ' + $bad + ' as bad')
+        return
+    }
     $epoch = [int64]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
-    try { Set-Content -LiteralPath (Join-Path $InstallPath 'config\self_update.bad') -Value ($Version + ' ' + $epoch) -Encoding ASCII } catch {}
+    try { Set-Content -LiteralPath (Join-Path $InstallPath 'config\self_update.bad') -Value ($bad + ' ' + $epoch) -Encoding ASCII } catch {}
+}
+# §REVIEW-1224 M1#4：新版啟動之後、還沒確認就中斷，已經還原成舊版。可能是新版讓整台當掉，也可能只是剛好斷電或重開機：
+# 第一次只把版號記在 config\self_update.interrupted，同一版第二次才當成起不來。確認成功時兩個檔都刪掉。
+function Write-InterruptedVersion([string]$name) {
+    $path = Join-Path $InstallPath 'config\self_update.interrupted'
+    $before = ''
+    try { $before = ([IO.File]::ReadAllText($path)).Trim() } catch {}
+    if ($before -eq $name) {
+        Log ('version ' + $name + ' was interrupted right after starting for the second time; marking it as bad')
+        Write-BadVersion $name
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        return
+    }
+    Log ('version ' + $name + ' was interrupted right after starting; it may be installed once more')
+    try { [IO.File]::WriteAllText($path, $name + "`r`n") } catch {}
 }
 function Test-FileLocked([string]$path) {
     try {
@@ -2105,6 +2143,8 @@ $secureStage = ''
 $swapStarted = $false
 $keepBackups = $false
 $placedStamp = ''
+$startingNew = $false
+$verifiedNew = $false
 $script:hidTouched = $false
 # §REVIEW-1223 R9-L2：同時只能有一個更新。拿不到鎖就什麼都不動；不寫結果檔，那是正在跑的那一個要寫的。
 if (-not (Open-UpdateLock)) {
@@ -2391,6 +2431,9 @@ try {
     $script:hidTouched = $true
     Update-HidDriver
     $ErrorActionPreference = 'Stop'
+    # 從這裡到確認完成之前出的事，都算這一版起不來（下面的 catch、Write-InterruptedVersion）
+    Add-SwapJournal 'T' $Version $expectedVersion
+    $startingNew = $true
     if ($serviceMode) {
         # §SELF-UPDATE：舊版手動註冊的服務 ImagePath 可能沒加引號；路徑含空白時 Windows 會
         # 依序去試 C:\Program.exe 等路徑。這裡只在 ImagePath 指到我們自己的 svc 時補上引號，
@@ -2443,18 +2486,17 @@ try {
     $health = Wait-ServerServing $expectedVersion $servedBefore
     if ($health.Unknown) {
         # 判斷不了就不退，但備份留到下一次更新
+        $verifiedNew = $true
         $keepBackups = $true
         Log ('WARN: cannot verify the new version: ' + $health.Reason + '; keeping the backups')
     }
     elseif (-not $health.Ok) {
-        # 照樣換回舊版；只是舊版本來就活不穩時不記成壞的，原因排除之後自動更新還會再裝
-        if ($stableBefore) { Write-BadVersion }
-        else { Log 'the previous version was not running steadily before the update either; not marking this version as bad' }
         throw ('version ' + $Version + ' did not start serving on this PC: ' + $health.Reason)
     }
     else {
+        $verifiedNew = $true
         Log 'new version verified'
-        Remove-Item -LiteralPath (Join-Path $InstallPath 'config\self_update.bad') -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $InstallPath 'config\self_update.bad'), (Join-Path $InstallPath 'config\self_update.interrupted') -Force -ErrorAction SilentlyContinue
     }
     # §SELF-UPDATE：覆蓋成功而且服務已拉起（或 standalone 已重開）才寫。
     # 登錄不會跟著 zip 走，「新增或移除程式」會停在安裝時的版號。
@@ -2505,6 +2547,12 @@ catch {
             Remove-Item -LiteralPath (Join-Path $InstallPath 'config\self_update.result') -Force -ErrorAction SilentlyContinue
             exit 1
         }
+    }
+    # §REVIEW-1224 M1#4：服務啟動不了也算起不來。以前只有「啟動了但沒在服務」才記，起不來的服務程式會每天再裝一次、再停一次服務。
+    # 照樣換回舊版；只是舊版本來就活不穩時不記成壞的，原因排除之後自動更新還會再裝
+    if ($startingNew -and -not $verifiedNew) {
+        if ($stableBefore) { Write-BadVersion }
+        else { Log 'the previous version was not running steadily before the update either; not marking this version as bad' }
     }
     if ($swapStarted) {
         # 回滾途中斷電，開機也要接著還原
