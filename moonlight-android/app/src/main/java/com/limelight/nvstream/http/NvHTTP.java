@@ -57,6 +57,7 @@ import com.limelight.nvstream.vr.VrLaunchConfig;
 import com.limelight.nvstream.vr.VrSessionInfo;
 
 import okhttp3.ConnectionPool;
+import okhttp3.Handshake;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -95,10 +96,28 @@ public class NvHTTP {
     private X509TrustManager defaultTrustManager;
     private X509TrustManager trustManager;
     private X509KeyManager keyManager;
-    private X509Certificate serverCert;
+    // volatile：交握在 OkHttp 的執行緒上比對，換發後的新憑證在發請求的執行緒寫回
+    private volatile X509Certificate serverCert;
+
+    // 憑證不符（TLS 對端不是釘選的那一台）用 401 加這個訊息回報；伺服器真的回的 401 是「沒有配對」，兩者處理不同
+    static final String CERT_MISMATCH_MESSAGE = "Server certificate mismatch";
+
+    // 明文 HTTP 的回應（/serverinfo、/pair、/unpair）沒有驗證過身分，不讓對端灌太多資料。我們自己的 host 給沒配對的人
+    // 不到 2 KiB；舊版 host 會給完整的那一份，網卡最多 32 張、名稱最長、每個字元都要跳脫時也在 64 KiB 內。
+    // 桌面的對應是 nvhttp.h 的 kMaxUnverifiedResponseBytes 與 nvhttp.cpp 的 kMaxResponseBytes
+    static final long MAX_UNVERIFIED_RESPONSE_BYTES = 128 * 1024;
+    static final long MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
     void setServerCert(X509Certificate serverCert) {
         this.serverCert = serverCert;
+    }
+
+    X509Certificate getServerCert() {
+        return serverCert;
+    }
+
+    public static boolean isCertMismatch(HostHttpResponseException e) {
+        return e.getErrorCode() == 401 && CERT_MISMATCH_MESSAGE.equals(e.getErrorMessage());
     }
 
     private static X509TrustManager getDefaultTrustManager() {
@@ -145,24 +164,16 @@ public class NvHTTP {
                 throw new IllegalStateException("Should never be called");
             }
             public void checkServerTrusted(X509Certificate[] certs, String authType) throws CertificateException {
-                try {
-                    // Try the default trust manager first to allow pairing with certificates
-                    // that chain up to a trusted root CA. This will raise CertificateException
-                    // if the certificate is not trusted (expected for GFE's self-signed certs).
-                    defaultTrustManager.checkServerTrusted(certs, authType);
-                } catch (CertificateException e) {
-                    // Check the server certificate if we've paired to this host
-                    if (certs.length == 1 && NvHTTP.this.serverCert != null) {
-                        if (!certs[0].equals(NvHTTP.this.serverCert)) {
-                            throw new CertificateException("Certificate mismatch");
-                        }
-                    }
-                    else {
-                        // The cert chain doesn't look like a self-signed cert or we don't have
-                        // a certificate pinned, so re-throw the original validation error.
-                        throw e;
-                    }
+                // §REVIEW-1223 U1：先比對釘選憑證。釘選的是自簽憑證時不採用系統的 CA，規則和桌面一樣（PinnedCert）
+                X509Certificate pinned = NvHTTP.this.serverCert;
+                if (certs != null && certs.length == 1 && PinnedCert.matches(pinned, certs[0])) {
+                    return;
                 }
+                if (PinnedCert.isSelfSigned(pinned)) {
+                    throw new CertificateException("Certificate mismatch");
+                }
+                // 釘選的是 CA 簽發的憑證（自己換過憑證的 Sunshine）：換發後的新憑證由系統的 CA 驗證
+                defaultTrustManager.checkServerTrusted(certs, authType);
             }
         };
 
@@ -170,7 +181,7 @@ public class NvHTTP {
             public boolean verify(String hostname, SSLSession session) {
                 try {
                     Certificate[] certificates = session.getPeerCertificates();
-                    if (certificates.length == 1 && certificates[0].equals(NvHTTP.this.serverCert)) {
+                    if (certificates.length == 1 && PinnedCert.matches(NvHTTP.this.serverCert, certificates[0])) {
                         // Allow any hostname if it's our pinned cert
                         return true;
                     }
@@ -494,6 +505,9 @@ public class NvHTTP {
         }
     }
     
+    // 最近一次 getServerInfo() 的內容是不是從明文 HTTP 來的
+    private boolean serverInfoUnverified;
+
     public String getServerInfo(boolean likelyOnline) throws IOException, XmlPullParserException {
         String resp;
 
@@ -506,7 +520,8 @@ public class NvHTTP {
         // like there are extra request headers required to make this stuff work over HTTP.
         //
 
-        // When we have a pinned cert, use HTTPS to fetch serverinfo and fall back on cert mismatch
+        // When we have a pinned cert, use HTTPS to fetch serverinfo
+        serverInfoUnverified = serverCert == null;
         if (serverCert != null) {
             try {
                 try {
@@ -514,9 +529,7 @@ public class NvHTTP {
                 } catch (SSLHandshakeException e) {
                     // Detect if we failed due to a server cert mismatch
                     if (e.getCause() instanceof CertificateException) {
-                        // Jump to the GfeHttpResponseException exception handler to retry
-                        // over HTTP which will allow us to pair again to update the cert
-                        throw new HostHttpResponseException(401, "Server certificate mismatch");
+                        throw new HostHttpResponseException(401, CERT_MISMATCH_MESSAGE);
                     }
                     else {
                         throw e;
@@ -528,8 +541,10 @@ public class NvHTTP {
                 getServerVersion(resp);
             }
             catch (HostHttpResponseException e) {
-                if (e.getErrorCode() == 401) {
-                    // Cert validation error - fall back to HTTP
+                // §REVIEW-1223 U1：憑證不符代表這個位址不是配對過的那一台，不再退回明文 HTTP（桌面 nvhttp.cpp 同一條規則；
+                // 上游 moonlight-android 957a3805）。只有釘選的那一台自己回 401（配對紀錄被刪了）才用明文確認狀態
+                if (e.getErrorCode() == 401 && !isCertMismatch(e)) {
+                    serverInfoUnverified = true;
                     return openHttpConnectionToString(client, baseUrlHttp, "serverinfo");
                 }
 
@@ -663,7 +678,11 @@ public class NvHTTP {
     }
     
     public ComputerDetails getComputerDetails(boolean likelyOnline) throws IOException, XmlPullParserException {
-        return getComputerDetails(getServerInfo(likelyOnline));
+        ComputerDetails details = getComputerDetails(getServerInfo(likelyOnline));
+        details.unverified = serverInfoUnverified;
+        // 主機用同一把金鑰換了自簽憑證時，openHttpConnection() 已經換成新的；帶出去讓輪詢存檔
+        details.serverCert = serverCert;
+        return details;
     }
 
     // §QUEST-VR：十進位 bitmask。元素不在、或不是整數，回 0（對齊 Qt QString::toInt() 失敗當 0）。
@@ -737,6 +756,17 @@ public class NvHTTP {
         Response response = performAndroidTlsHack(client).newCall(request).execute();
 
         ResponseBody body = response.body();
+
+        // §REVIEW-1223 U1：主機用同一把金鑰換了自簽憑證——記下新的（上游 moonlight-android 3b21c0a2）
+        Handshake handshake = response.handshake();
+        X509Certificate pinned = serverCert;
+        if (pinned != null && handshake != null && handshake.peerCertificates().size() == 1) {
+            Certificate peer = handshake.peerCertificates().get(0);
+            if (!peer.equals(pinned) && PinnedCert.matches(pinned, peer)) {
+                LimeLog.info("[VIPLE-HTTP] host certificate was reissued with the same key - updating the pinned copy");
+                serverCert = (X509Certificate) peer;
+            }
+        }
         
         if (response.isSuccessful()) {
             return body;
@@ -765,11 +795,24 @@ public class NvHTTP {
         return "pair".equals(path) || "launch".equals(path) || "resume".equals(path);
     }
 
+    // §REVIEW-1223 U1：以前整包讀進記憶體才解析，沒有上限。邊收邊看，超過就當成失敗
+    static String readLimited(ResponseBody body, long maxBytes) throws IOException {
+        if (body.contentLength() > maxBytes || body.source().request(maxBytes + 1)) {
+            LimeLog.warning("[VIPLE-HTTP] response larger than " + maxBytes + " bytes - aborted");
+            throw new IOException("Response too large");
+        }
+        return body.string();
+    }
+
     private String openHttpConnectionToString(OkHttpClient client, HttpUrl baseUrl, String path, String query) throws IOException {
         try {
             ResponseBody resp = openHttpConnection(client, baseUrl, path, query);
-            String respString = resp.string();
-            resp.close();
+            String respString;
+            try {
+                respString = readLimited(resp, baseUrl.isHttps() ? MAX_RESPONSE_BYTES : MAX_UNVERIFIED_RESPONSE_BYTES);
+            } finally {
+                resp.close();
+            }
 
             if (verbose && !path.equals("serverinfo")) {
                 if (isSensitiveVerbosePath(path)) {

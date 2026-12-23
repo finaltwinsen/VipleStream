@@ -131,6 +131,9 @@ public class ComputerDetails {
     // VR 串流需要直連，決策用它擋下「只能經 relay」的主機。
     public boolean onlineViaRelay;
 
+    // 這一份是明文 HTTP 的 /serverinfo 解出來的，沒有驗證過身分。只給剛拿到結果的那一段程式判斷用，update() 不抄
+    public boolean unverified;
+
     public ComputerDetails() {
         // Use defaults
         state = State.UNKNOWN;
@@ -139,6 +142,26 @@ public class ComputerDetails {
     public ComputerDetails(ComputerDetails details) {
         // Copy details from the other computer
         update(details);
+    }
+
+    /**
+     * §REVIEW-1223 U1：配對過的主機回「沒有配對」時，明文只拿來確認這件事（桌面 tryPollComputer 同一條規則）：
+     * 位址、MAC、名稱、STUN 這些會存檔、之後拿去連線的欄位都沿用原本的值。
+     * 明文說的不是「沒有配對」就回 null，當成這個位址沒有回應。
+     */
+    public static ComputerDetails unpairedStateOnly(ComputerDetails known, ComputerDetails answer) {
+        if (answer.pairState != PairingManager.PairState.NOT_PAIRED) {
+            return null;
+        }
+        ComputerDetails out = new ComputerDetails(known);
+        out.state = State.ONLINE;
+        out.pairState = PairingManager.PairState.NOT_PAIRED;
+        out.onlineViaRelay = false;
+        out.runningGameId = answer.runningGameId;  // 配對畫面用它提示「遊戲執行中不能配對」
+        if (out.httpsPort == 0) {
+            out.httpsPort = answer.httpsPort;
+        }
+        return out;
     }
 
     public int guessExternalPort() {
@@ -199,7 +222,10 @@ public class ComputerDetails {
         this.pairState = details.pairState;
         this.runningGameId = details.runningGameId;
         this.nvidiaServer = details.nvidiaServer;
-        this.rawAppList = details.rawAppList;
+        // §REVIEW-1223 U1：/serverinfo 不帶遊戲清單，以前每輪輪詢都把已經抓到的清單清掉（上游 moonlight-android 4078d6a6）
+        if (details.rawAppList != null) {
+            this.rawAppList = details.rawAppList;
+        }
         // §REVIEW-1104：當傳入的 stunAddress 非空時更新，避免直連成功後仍保留舊的 STUN 位址
         if (details.stunAddress != null) {
             this.stunAddress = details.stunAddress;

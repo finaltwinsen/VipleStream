@@ -24,6 +24,7 @@ import com.limelight.binding.PlatformBinding;
 import com.limelight.discovery.DiscoveryService;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.http.ComputerDetails;
+import com.limelight.nvstream.http.HostHttpResponseException;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.http.PairingManager;
@@ -98,6 +99,13 @@ public class ComputerManagerService extends Service {
         }
     };
 
+    // 資料庫的「讀出來合併再寫回」與「刪除」不可交錯，否則剛刪掉的主機會被進行中的輪詢寫回去
+    private final Object dbWriteLock = new Object();
+
+    // 憑證和釘選的不同，每台只記一次（uuid）
+    private final java.util.Set<String> certMismatchLogged =
+            java.util.Collections.synchronizedSet(new HashSet<String>());
+
     // Returns true if the details object was modified
     private boolean runPoll(ComputerDetails details, boolean newPc, int offlineCount) throws InterruptedException {
         if (!getLocalDatabaseReference()) {
@@ -126,7 +134,8 @@ public class ComputerManagerService extends Service {
                     details.onlineViaRelay = false;
 
                     // VipleStream: If all direct addresses failed, try relay
-                    if (!details.state.equals(ComputerDetails.State.ONLINE)) {
+                    // §REVIEW-1223 U1：加入主機（newPc）時不走 relay：這時 details 裡還有剛才明文查到的欄位，直連沒有通過釘選憑證就不可以存
+                    if (!newPc) {
                         PreferenceConfiguration prefs = PreferenceConfiguration.readPreferences(ComputerManagerService.this);
                         if (prefs.relayUrl != null && !prefs.relayUrl.isEmpty() && details.uuid != null) {
                             LimeLog.info("[VIPLE-NAT] Direct poll failed, trying relay for " + details.name);
@@ -151,7 +160,10 @@ public class ComputerManagerService extends Service {
 
                                         if (relayDetails != null && details.uuid.equals(relayDetails.uuid)) {
                                             // Update fields but preserve security state
-                                            details.name = relayDetails.name;
+                                            // 名稱會存檔，relay 轉來的內容沒有經過配對憑證驗證，沿用原本的（桌面 §REVIEW-1213 M4 同一條規則）
+                                            if (details.name == null || details.name.isEmpty()) {
+                                                details.name = relayDetails.name;
+                                            }
                                             details.state = ComputerDetails.State.ONLINE;
                                             details.onlineViaRelay = true;
                                             details.serverCert = details.serverCert; // keep cached
@@ -202,37 +214,41 @@ public class ComputerManagerService extends Service {
 
             // If it's online, update our persistent state
             if (details.state == ComputerDetails.State.ONLINE) {
-                ComputerDetails existingComputer = dbManager.getComputerByUUID(details.uuid);
+                ComputerDetails existingComputer;
+                // §REVIEW-1223 U1：從讀出來到寫回要在同一把鎖裡（上游 moonlight-android 75abc7d4 修的同一個競態）
+                synchronized (dbWriteLock) {
+                    existingComputer = dbManager.getComputerByUUID(details.uuid);
 
-                // Check if it's in the database because it could have been
-                // removed after this was issued
-                if (!newPc && existingComputer == null) {
-                    // It's gone
-                    return false;
-                }
+                    // Check if it's in the database because it could have been
+                    // removed after this was issued
+                    if (!newPc && existingComputer == null) {
+                        // It's gone
+                        return false;
+                    }
 
-                // If we already have an entry for this computer in the DB, we must
-                // combine the existing data with this new data (which may be partially available
-                // due to detecting the PC via mDNS) without the saved external address. If we
-                // write to the DB without doing this first, we can overwrite our existing data.
-                if (existingComputer != null) {
-                    // existingComputer 是剛從資料庫讀出來的，這裡先記下「資料庫裡現在的值」。
-                    // 位址要抄成值再比：update() 會原地改 remoteAddress.port。
-                    String persistedBefore = persistedFieldsOf(existingComputer);
-                    X509Certificate certBefore = existingComputer.serverCert;
+                    // If we already have an entry for this computer in the DB, we must
+                    // combine the existing data with this new data (which may be partially available
+                    // due to detecting the PC via mDNS) without the saved external address. If we
+                    // write to the DB without doing this first, we can overwrite our existing data.
+                    if (existingComputer != null) {
+                        // existingComputer 是剛從資料庫讀出來的，這裡先記下「資料庫裡現在的值」。
+                        // 位址要抄成值再比：update() 會原地改 remoteAddress.port。
+                        String persistedBefore = persistedFieldsOf(existingComputer);
+                        X509Certificate certBefore = existingComputer.serverCert;
 
-                    existingComputer.update(details);
+                        existingComputer.update(details);
 
-                    // 輪詢每 1.5 秒一輪、多半什麼都沒變；要存的欄位（名稱、位址、MAC、憑證）
-                    // 有變才寫，否則每輪每台主機都是一次內容相同的 INSERT OR REPLACE。
-                    if (!persistedBefore.equals(persistedFieldsOf(existingComputer)) ||
-                            !sameCert(certBefore, existingComputer.serverCert)) {
-                        dbManager.updateComputer(existingComputer);
-                        // 靜置時不該一直出現；一直出現表示有欄位每輪在變
-                        LimeLog.info("[VIPLE-PCLIST] saved " + existingComputer.name + " (persisted fields changed)");
+                        // 輪詢每 1.5 秒一輪、多半什麼都沒變；要存的欄位（名稱、位址、MAC、憑證）
+                        // 有變才寫，否則每輪每台主機都是一次內容相同的 INSERT OR REPLACE。
+                        if (!persistedBefore.equals(persistedFieldsOf(existingComputer)) ||
+                                !sameCert(certBefore, existingComputer.serverCert)) {
+                            dbManager.updateComputer(existingComputer);
+                            // 靜置時不該一直出現；一直出現表示有欄位每輪在變
+                            LimeLog.info("[VIPLE-PCLIST] saved " + existingComputer.name + " (persisted fields changed)");
+                        }
                     }
                 }
-                else {
+                if (existingComputer == null) {
                     try {
                         // If the active address is a site-local address (RFC 1918),
                         // then use STUN to populate the external address field if
@@ -641,6 +657,8 @@ public class ComputerManagerService extends Service {
 
         // We cannot use runPoll() here because it will attempt to persist the state of the machine
         // in the database, which would be bad because we don't have our pinned cert loaded yet.
+        final ComputerDetails.AddressTuple requestedLocal = fakeDetails.localAddress;
+        final ComputerDetails.AddressTuple requestedRemote = fakeDetails.remoteAddress;
         if (pollComputer(fakeDetails)) {
             // See if we have record of this PC to pull its pinned cert
             synchronized (pollingTuples) {
@@ -650,6 +668,16 @@ public class ComputerManagerService extends Service {
                         break;
                     }
                 }
+            }
+
+            if (fakeDetails.serverCert != null) {
+                // §REVIEW-1223 U1：這台已經配對過。上面那次是明文查的，會存檔的欄位先還原成呼叫端給的，只收下面通過釘選憑證的內容
+                fakeDetails.localAddress = requestedLocal;
+                fakeDetails.remoteAddress = requestedRemote;
+                fakeDetails.macAddress = null;
+                fakeDetails.stunAddress = null;
+                fakeDetails.stunPunchPort = 0;
+                fakeDetails.lanAddresses = new ArrayList<>();
             }
 
             // Poll again, possibly with the pinned cert, to get accurate pairing information.
@@ -682,9 +710,7 @@ public class ComputerManagerService extends Service {
             return;
         }
         try {
-            // Remove it from the database
-            dbManager.deleteComputer(computer);
-
+            // §REVIEW-1223 U1：先從清單拿掉再刪資料庫，進行中的輪詢才不會在兩步之間又把它寫回去（上游 moonlight-android 75abc7d4）
             synchronized (pollingTuples) {
                 // Remove the computer from the computer list
                 for (PollingTuple tuple : pollingTuples) {
@@ -698,6 +724,11 @@ public class ComputerManagerService extends Service {
                         break;
                     }
                 }
+            }
+
+            // Remove it from the database
+            synchronized (dbWriteLock) {
+                dbManager.deleteComputer(computer);
             }
         } finally {
             // §REVIEW-1215 R038：deleteComputer 或後續例外也要釋放參照，否則 dbRefCount 不會歸零。
@@ -762,7 +793,17 @@ public class ComputerManagerService extends Service {
                 return null;
             }
 
+            if (details.serverCert != null && newDetails.unverified) {
+                return ComputerDetails.unpairedStateOnly(details, newDetails);
+            }
+
             return newDetails;
+        } catch (HostHttpResponseException e) {
+            if (NvHTTP.isCertMismatch(e) && details.uuid != null && certMismatchLogged.add(details.uuid)) {
+                LimeLog.warning("[VIPLE-HTTP] host answered with a different certificate than the paired one - " +
+                        "treated as unreachable (if the host was reinstalled, remove it and pair again)");
+            }
+            return null;
         } catch (XmlPullParserException e) {
             e.printStackTrace();
             return null;
