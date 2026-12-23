@@ -1027,6 +1027,7 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
     Limelog("done\n");
     
     // Wiggle the mouse a bit to wake the display up
+    // §REVIEW-1224 P5-5：不修——兩次睡眠共 20 ms，第一個影像封包要再過 200 ms 以上才到，移走不會讓第一張畫面變早
     LiSendMouseMoveEvent(1, 1);
     PltSleepMs(10);
     LiSendMouseMoveEvent(-1, -1);

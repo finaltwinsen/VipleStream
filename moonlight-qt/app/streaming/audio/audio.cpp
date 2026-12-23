@@ -176,6 +176,8 @@ int Session::arInit(int /* audioConfiguration */,
                     void* /* arContext */, int /* arFlags */)
 {
     SDL_memcpy(&s_ActiveSession->m_OriginalAudioConfig, opusConfig, sizeof(*opusConfig));
+    // §REVIEW-1224 P5-5：不修——這裡同步開音訊裝置要 50～120 ms，看起來擋住開場，但麥克風移走之後解碼器已經比第一個影像
+    // 封包早好，再提前沒有好處；而 m_AudioRenderer 是空的現在代表「開失敗、要重試」，改成背景開要多一種狀態
     s_ActiveSession->initializeAudioRenderer();
     return 0;
 }
