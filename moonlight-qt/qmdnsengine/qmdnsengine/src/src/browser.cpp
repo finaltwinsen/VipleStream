@@ -35,6 +35,10 @@
 
 using namespace QMdnsEngine;
 
+// VIPLE §REVIEW-1224 S3-3：一秒內最多查幾個服務的 SRV／TXT、定期的 PTR 查詢最多附幾筆已知答案
+static const int MaxServiceQueriesPerSecond = 32;
+static const int MaxKnownAnswers = 32;
+
 BrowserPrivate::BrowserPrivate(Browser *browser, AbstractServer *server, const QByteArray &type, Cache *existingCache)
     : QObject(browser),
       q(browser),
@@ -47,6 +51,7 @@ BrowserPrivate::BrowserPrivate(Browser *browser, AbstractServer *server, const Q
     connect(cache, &Cache::recordExpired, this, &BrowserPrivate::onRecordExpired);
     connect(&queryTimer, &QTimer::timeout, this, &BrowserPrivate::onQueryTimeout);
     connect(&serviceTimer, &QTimer::timeout, this, &BrowserPrivate::onServiceTimeout);
+    connect(&detailTimer, &QTimer::timeout, this, &BrowserPrivate::onDetailTimeout);
 
     queryTimer.setInterval(60 * 1000);
     queryTimer.setSingleShot(true);
@@ -58,6 +63,9 @@ BrowserPrivate::BrowserPrivate(Browser *browser, AbstractServer *server, const Q
     // discovery flow that's already a slow async operation.
     serviceTimer.setInterval(500);
     serviceTimer.setSingleShot(true);
+
+    detailTimer.setInterval(1000);
+    detailTimer.setSingleShot(true);
 
     // Immediately begin browsing for services
     onQueryTimeout();
@@ -116,23 +124,89 @@ bool BrowserPrivate::updateService(const QByteArray &fqName)
     return false;
 }
 
+// VIPLE §REVIEW-1224 S3-3：這個 Browser 用得到的紀錄——自己這個服務型別的 PTR，和它底下的 SRV、TXT。
+// 位址（A、AAAA）由 Resolver 自己收，不經過這裡。一個封包最多處理快取放得下的筆數
+QList<Record> BrowserPrivate::relevantRecords(const Message &message) const
+{
+    const bool any = type == MdnsBrowseType;
+    const QByteArray suffix = "." + type;
+    const QList<Record> received = message.records();
+    QList<Record> records;
+    for (const Record &record : received) {
+        const quint16 recordType = record.type();
+        if (any || (recordType == PTR && record.name() == type) ||
+                ((recordType == SRV || recordType == TXT) && record.name().endsWith(suffix))) {
+            records.append(record);
+            if (records.count() >= Cache::MaxRecords) {
+                break;
+            }
+        }
+    }
+    return records;
+}
+
+// VIPLE §REVIEW-1224 S3-3：查缺少的 SRV／TXT。第一次馬上查；同一個名稱一秒內再出現、或這一秒查太多個時，
+// 留到下一秒，那時還缺才查。等待的名單只留一秒查得完的數量，滿了讓給新的，剛出現的主機最多只晚一秒
+void BrowserPrivate::queryServices(const QSet<QByteArray> &names)
+{
+    Message message;
+    for (const QByteArray &name : names) {
+        if (queriedNames.contains(name) || queriedNames.count() >= MaxServiceQueriesPerSecond) {
+            if (deferredNames.count() >= MaxServiceQueriesPerSecond && !deferredNames.contains(name)) {
+                deferredNames.erase(deferredNames.begin());
+            }
+            deferredNames.insert(name);
+            continue;
+        }
+        queriedNames.insert(name);
+        Query query;
+        query.setName(name);
+        query.setType(SRV);
+        message.addQuery(query);
+        query.setType(TXT);
+        message.addQuery(query);
+    }
+    if (message.queries().count()) {
+        server->sendMessageToAll(message);
+        if (!detailTimer.isActive()) {
+            detailTimer.start();
+        }
+    }
+}
+
+void BrowserPrivate::onDetailTimeout()
+{
+    queriedNames.clear();
+    const QSet<QByteArray> waiting = deferredNames;
+    deferredNames.clear();
+    QSet<QByteArray> missing;
+    for (const QByteArray &name : waiting) {
+        if (updateService(name)) {
+            missing.insert(name);
+        }
+    }
+    queryServices(missing);
+}
+
 void BrowserPrivate::onMessageReceived(const Message &message)
 {
     if (!message.isResponse()) {
         return;
     }
 
+    const QList<Record> records = relevantRecords(message);
+
     // Invalidate each record in the cache first. This ensures
     // that we properly handle the case where we have multiple
     // records of the same type with 'flush cache' set.
-    foreach (Record record, message.records()) {
+    for (const Record &record : records) {
         cache->invalidateRecord(record);
     }
 
     // Use a set to track all services that are updated in the message to
     // prevent unnecessary queries for SRV and TXT records
     QSet<QByteArray> updateNames;
-    foreach (Record record, message.records()) {
+    for (const Record &record : records) {
         cache->addRecord(record);
         bool any = type == MdnsBrowseType;
         switch (record.type()) {
@@ -164,16 +238,7 @@ void BrowserPrivate::onMessageReceived(const Message &message)
 
     // Build and send a query for all of the SRV and TXT records
     if (queryNames.count()) {
-        Message queryMessage;
-        foreach (QByteArray name, queryNames) {
-            Query query;
-            query.setName(name);
-            query.setType(SRV);
-            queryMessage.addQuery(query);
-            query.setType(TXT);
-            queryMessage.addQuery(query);
-        }
-        server->sendMessageToAll(queryMessage);
+        queryServices(queryNames);
     }
 }
 
@@ -239,7 +304,8 @@ void BrowserPrivate::onQueryTimeout()
     // Include PTR records for the target that are already known
     QList<Record> records;
     if (cache->lookupRecords(query.name(), PTR, records)) {
-        foreach (Record record, records) {
+        // VIPLE §REVIEW-1224 S3-3：筆數有上限；沒附到的只是對方會再回答一次
+        foreach (Record record, records.mid(0, MaxKnownAnswers)) {
             message.addRecord(record);
         }
     }

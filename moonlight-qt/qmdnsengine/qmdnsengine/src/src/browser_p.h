@@ -51,6 +51,8 @@ public:
     explicit BrowserPrivate(Browser *browser, AbstractServer *server, const QByteArray &type, Cache *existingCache);
 
     bool updateService(const QByteArray &fqName);
+    QList<Record> relevantRecords(const Message &message) const;
+    void queryServices(const QSet<QByteArray> &names);
 
     AbstractServer *server;
     QByteArray type;
@@ -59,8 +61,13 @@ public:
     QSet<QByteArray> ptrTargets;
     QMap<QByteArray, Service> services;
 
+    // VIPLE §REVIEW-1224 S3-3：SRV／TXT 查詢的頻率限制（queryServices）
+    QSet<QByteArray> queriedNames;
+    QSet<QByteArray> deferredNames;
+
     QTimer queryTimer;
     QTimer serviceTimer;
+    QTimer detailTimer;
 
 private Q_SLOTS:
 
@@ -70,6 +77,7 @@ private Q_SLOTS:
 
     void onQueryTimeout();
     void onServiceTimeout();
+    void onDetailTimeout();
 
 private:
 

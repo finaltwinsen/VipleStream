@@ -83,26 +83,42 @@ void ResolverPrivate::query() const
     server->sendMessageToAll(message);
 }
 
+// VIPLE §REVIEW-1224 S3-3：只處理這個名稱的位址紀錄，數量同樣有上限（快取的上限在 Cache::addRecord）
+QList<Record> ResolverPrivate::relevantRecords(const Message &message) const
+{
+    const QList<Record> received = message.records();
+    QList<Record> records;
+    for (const Record &record : received) {
+        if ((record.type() == A || record.type() == AAAA) && record.name() == name) {
+            records.append(record);
+            if (records.count() >= Cache::MaxRecords) {
+                break;
+            }
+        }
+    }
+    return records;
+}
+
 void ResolverPrivate::onMessageReceived(const Message &message)
 {
     if (!message.isResponse()) {
         return;
     }
 
+    const QList<Record> records = relevantRecords(message);
+
     // Invalidate each record in the cache first. This ensures
     // that we properly handle the case where we have multiple
     // records of the same type with 'flush cache' set.
-    foreach (Record record, message.records()) {
+    for (const Record &record : records) {
         cache->invalidateRecord(record);
     }
 
-    foreach (Record record, message.records()) {
-        if (record.name() == name && (record.type() == A || record.type() == AAAA)) {
-            cache->addRecord(record);
-            if (!addresses.contains(record.address())) {
-                emit q->resolved(record.address());
-                addresses.insert(record.address());
-            }
+    for (const Record &record : records) {
+        cache->addRecord(record);
+        if (addresses.count() < Cache::MaxRecords && !addresses.contains(record.address())) {
+            emit q->resolved(record.address());
+            addresses.insert(record.address());
         }
     }
 }

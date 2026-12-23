@@ -1,0 +1,238 @@
+// §REVIEW-1224 S3-3：qmdnsengine 的快取上限、相關性過濾與查詢頻率。封包直接餵給 Browser／Resolver，不開 socket。
+// 用法：mdns_cache_test.cmd [輸出目錄] [qmdnsengine 原始碼目錄]
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QTimer>
+
+#include <qmdnsengine/abstractserver.h>
+#include <qmdnsengine/browser.h>
+#include <qmdnsengine/cache.h>
+#include <qmdnsengine/dns.h>
+#include <qmdnsengine/message.h>
+#include <qmdnsengine/query.h>
+#include <qmdnsengine/record.h>
+#include <qmdnsengine/resolver.h>
+#include <qmdnsengine/service.h>
+
+#include <cstdio>
+
+using namespace QMdnsEngine;
+
+static const QByteArray kType = "_nvstream._tcp.local.";
+static const int kMaxRecords = 256;
+static int g_Fails = 0;
+
+static void check(bool ok, const char* what)
+{
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    g_Fails += ok ? 0 : 1;
+}
+
+static void spin(int ms)
+{
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+class FakeServer : public AbstractServer
+{
+public:
+    void sendMessage(const Message& m) override { sent.append(m); }
+    void sendMessageToAll(const Message& m) override { sent.append(m); }
+    void deliver(const QList<Record>& records)
+    {
+        Message m;
+        m.setResponse(true);
+        for (const Record& r : records) {
+            m.addRecord(r);
+        }
+        emit messageReceived(m);
+    }
+    int queriesFor(const QByteArray& name, quint16 type) const
+    {
+        int n = 0;
+        for (const Message& m : sent) {
+            const QList<Query> queries = m.queries();
+            for (const Query& q : queries) {
+                n += q.name() == name && q.type() == type ? 1 : 0;
+            }
+        }
+        return n;
+    }
+    QList<Message> sent;
+};
+
+static Record ptr(const QByteArray& fqdn, const QByteArray& type = kType)
+{
+    Record r;
+    r.setName(type);
+    r.setType(PTR);
+    r.setTarget(fqdn);
+    return r;
+}
+
+static Record srv(const QByteArray& fqdn, const QByteArray& host)
+{
+    Record r;
+    r.setName(fqdn);
+    r.setType(SRV);
+    r.setTarget(host);
+    r.setPort(47989);
+    r.setFlushCache(true);
+    return r;
+}
+
+static Record txt(const QByteArray& fqdn)
+{
+    Record r;
+    r.setName(fqdn);
+    r.setType(TXT);
+    r.addAttribute("k", "v");
+    r.setFlushCache(true);
+    return r;
+}
+
+static Record addr(const QByteArray& host, quint32 v4)
+{
+    Record r;
+    r.setName(host);
+    r.setType(A);
+    r.setAddress(QHostAddress(v4));
+    return r;
+}
+
+static int cached(const Cache& cache)
+{
+    QList<Record> all;
+    cache.lookupRecords(QByteArray(), ANY, all);
+    return static_cast<int>(all.count());
+}
+
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+
+    {
+        Cache cache;
+        QList<QByteArray> expired;
+        QObject::connect(&cache, &Cache::recordExpired, &cache, [&](const Record& r) { expired.append(r.target()); });
+        for (int i = 0; i < kMaxRecords + 3; i++) {
+            cache.addRecord(ptr("h" + QByteArray::number(i) + "." + kType));
+        }
+        check(cached(cache) == kMaxRecords, "the cache holds at most 256 records");
+        check(expired.count() == 3 && expired.first() == "h0." + kType, "the oldest records are dropped first and reported");
+        Record found;
+        check(cache.lookupRecord(kType, PTR, found) && found.target() == "h3." + kType, "lookupRecord returns the oldest remaining record");
+        Record longTtl = ptr("long." + kType);
+        longTtl.setTtl(0xffffffffu);
+        cache.addRecord(longTtl);
+        spin(50);
+        QList<Record> ptrs;
+        cache.lookupRecords(kType, PTR, ptrs);
+        check(ptrs.last().target() == "long." + kType, "a very long TTL is kept, not expired at once");
+
+        FakeServer server;
+        Browser browser(&server, kType, &cache);
+        check(server.sent.count() == 1 && server.sent.first().records().count() == 32, "the PTR query carries at most 32 known answers");
+    }
+
+    {
+        FakeServer server;
+        Cache cache;
+        Browser browser(&server, kType, &cache);
+        QList<QByteArray> added;
+        int alive = 0;
+        int alivePeak = 0;
+        QObject::connect(&browser, &Browser::serviceAdded, &browser, [&](const Service& s) {
+            added.append(s.name());
+            alivePeak = qMax(alivePeak, ++alive);
+        });
+        QObject::connect(&browser, &Browser::serviceRemoved, &browser, [&](const Service&) { alive--; });
+
+        // 一般主機：PTR → 馬上查 SRV／TXT → 出現
+        const QByteArray first = "first." + kType;
+        server.deliver({ptr(first)});
+        check(server.queriesFor(first, SRV) == 1 && server.queriesFor(first, TXT) == 1, "a new PTR is queried at once");
+        server.deliver({srv(first, "first.local."), txt(first), addr("first.local.", 0x0a000001)});
+        check(added == QList<QByteArray>({"first"}), "the host is discovered");
+        check(cached(cache) == 3, "only PTR, SRV and TXT of our type are cached");
+
+        // 同一個缺 SRV 的 PTR 一直來：一秒最多查一次，下一秒還缺會再查
+        const QByteArray silent = "silent." + kType;
+        for (int i = 0; i < 50; i++) {
+            server.deliver({ptr(silent)});
+        }
+        check(server.queriesFor(silent, SRV) == 1, "a repeated PTR is not queried for every packet");
+        spin(1200);
+        check(server.queriesFor(silent, SRV) == 2, "it is asked again in the next second while SRV is missing");
+        spin(1200);
+        check(server.queriesFor(silent, SRV) == 2, "and not again without a new PTR");
+
+        // 不相關的紀錄
+        const int before = cached(cache);
+        QElapsedTimer t;
+        t.start();
+        for (int p = 0; p < 63; p++) {
+            QList<Record> packet;
+            for (int i = 0; i < 80; i++) {
+                packet.append(ptr("x" + QByteArray::number(p * 80 + i) + "._ipp._tcp.local.", "_ipp._tcp.local."));
+            }
+            server.deliver(packet);
+        }
+        std::printf("     unrelated: %.2f ms per packet\n", t.nsecsElapsed() / 63e6);
+        check(cached(cache) == before, "unrelated records are not cached");
+
+        // 大量相關的紀錄：每包 80 筆，共 5,040 筆
+        const int sentBefore = static_cast<int>(server.sent.count());
+        qint64 lastNs = 0;
+        for (int p = 0; p < 63; p++) {
+            QList<Record> packet;
+            for (int i = 0; i < 20; i++) {
+                const QByteArray name = "f" + QByteArray::number(p * 40 + i) + "." + kType;
+                packet.append(ptr(name));
+                packet.append(srv(name, "f.local."));
+                packet.append(txt(name));
+                packet.append(ptr("g" + QByteArray::number(p * 40 + i) + "." + kType));  // 缺 SRV
+            }
+            t.restart();
+            server.deliver(packet);
+            lastNs = t.nsecsElapsed();
+        }
+        std::printf("     related: %.2f ms for the last packet, %d query messages, %d services at most\n", lastNs / 1e6,
+                    static_cast<int>(server.sent.count()) - sentBefore, alivePeak);
+        check(cached(cache) <= kMaxRecords, "related records stay within the limit");
+        check(lastNs < 200 * 1000 * 1000ll, "one packet stays far below a visible stall");
+        check(server.sent.count() - sentBefore <= 3, "queries do not grow with the number of packets");
+        check(alivePeak <= kMaxRecords, "the service list is bounded too");
+
+        // 之後正常的主機仍然會被發現（回應分兩包，SRV 要靠我們查）
+        const QByteArray late = "late." + kType;
+        server.deliver({ptr(late)});
+        spin(2300);
+        check(server.queriesFor(late, SRV) == 1, "a real host is still queried after the flood, from a single PTR");
+        server.deliver({srv(late, "late.local."), txt(late)});
+        check(added.contains("late"), "a real host is still discovered after the flood");
+    }
+
+    {
+        FakeServer server;
+        Resolver resolver(&server, "late.local.");
+        QList<QHostAddress> resolved;
+        QObject::connect(&resolver, &Resolver::resolved, &resolver, [&](const QHostAddress& a) { resolved.append(a); });
+        server.deliver({addr("other.local.", 1), addr("late.local.", 0x0a000002), addr("late.local.", 0x0a000002)});
+        check(resolved == QList<QHostAddress>({QHostAddress(0x0a000002)}), "the resolver reports only its own name, once per address");
+        for (int p = 0; p < 10; p++) {
+            QList<Record> packet;
+            for (int i = 0; i < 80; i++) {
+                packet.append(addr("late.local.", 0x0b000000 + p * 80 + i));
+            }
+            server.deliver(packet);
+        }
+        check(resolved.count() == kMaxRecords, "the number of addresses is limited");
+    }
+
+    std::printf("%s\n", g_Fails == 0 ? "mdns_cache: PASS" : "mdns_cache: FAIL");
+    return g_Fails == 0 ? 0 : 1;
+}

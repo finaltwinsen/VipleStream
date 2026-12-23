@@ -68,6 +68,9 @@ class QMDNSENGINE_EXPORT Cache : public QObject
 
 public:
 
+    // VIPLE §REVIEW-1224 S3-3：筆數上限，滿了丟最舊的（一台主機用 PTR、SRV、TXT 三筆，夠約 80 台）
+    enum { MaxRecords = 256 };
+
     /**
      * @brief Create an empty cache.
      */
@@ -80,6 +83,10 @@ public:
      * The TTL for the record will be added to the current time to calculate
      * when the record expires. Call invalidateRecord() before addRecord()
      * to ensure any superseded records are removed.
+     *
+     * VIPLE: the TTL is limited to 75 minutes. When the cache already holds
+     * MaxRecords records, the oldest one is removed first and reported with
+     * recordExpired().
      */
     void addRecord(const Record &record);
 

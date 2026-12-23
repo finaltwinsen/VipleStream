@@ -35,6 +35,9 @@
 
 using namespace QMdnsEngine;
 
+// VIPLE §REVIEW-1224 S3-3：TTL 上限，RFC 6762 §10 建議的 75 分鐘；下面的 ttl * 950 也因此不會超出 32 位元
+static const quint32 MaxTtl = 75 * 60;
+
 CachePrivate::CachePrivate(Cache *cache)
     : QObject(cache),
       q(cache)
@@ -49,7 +52,7 @@ void CachePrivate::onTimeout()
     // Loop through all of the records in the cache, emitting the appropriate
     // signal when a trigger has passed, determining when the next trigger
     // will occur, and removing records that have expired
-    QDateTime now = QDateTime::currentDateTime();
+    QDateTime now = QDateTime::currentDateTimeUtc();
     QDateTime newNextTrigger;
 
     for (auto i = entries.begin(); i != entries.end();) {
@@ -104,20 +107,28 @@ void Cache::addRecord(const Record &record)
     }
 
     // Use the current time to calculate the triggers and add a random offset
-    QDateTime now = QDateTime::currentDateTime();
+    // VIPLE §REVIEW-1224 S3-3：用 UTC——當地時間每加一次都要查時區，在 Windows 上佔掉這個函式大半的時間
+    QDateTime now = QDateTime::currentDateTimeUtc();
 #ifdef USE_QRANDOMGENERATOR
     qint64 random = QRandomGenerator::global()->bounded(20);
 #else
     qint64 random = qrand() % 20;
 #endif
 
+    const quint32 ttl = qMin(record.ttl(), MaxTtl);
     QList<QDateTime> triggers{
-        now.addMSecs(record.ttl() * 500 + random),  // 50%
-        now.addMSecs(record.ttl() * 850 + random),  // 85%
-        now.addMSecs(record.ttl() * 900 + random),  // 90%
-        now.addMSecs(record.ttl() * 950 + random),  // 95%
-        now.addSecs(record.ttl())
+        now.addMSecs(ttl * 500 + random),  // 50%
+        now.addMSecs(ttl * 850 + random),  // 85%
+        now.addMSecs(ttl * 900 + random),  // 90%
+        now.addMSecs(ttl * 950 + random),  // 95%
+        now.addSecs(ttl)
     };
+
+    // VIPLE §REVIEW-1224 S3-3：滿了先丟最舊的。照過期處理，Browser 記的服務才會跟著移除、不會只增不減
+    while (d->entries.count() >= MaxRecords) {
+        const Record oldest = d->entries.takeFirst().record;
+        emit recordExpired(oldest);
+    }
 
     // Append the record and its triggers
     d->entries.append({record, triggers});
@@ -153,10 +164,13 @@ void Cache::invalidateRecord(const Record &record)
 
 bool Cache::lookupRecord(const QByteArray &name, quint16 type, Record &record) const
 {
-    QList<Record> records;
-    if (lookupRecords(name, type, records)) {
-        record = records.at(0);
-        return true;
+    // VIPLE §REVIEW-1224 S3-3：找到第一筆就返回；兩個查詢都不複製整份快取
+    for (const CachePrivate::Entry &entry : static_cast<const CachePrivate*>(d)->entries) {
+        if ((name.isNull() || entry.record.name() == name) &&
+                (type == ANY || entry.record.type() == type)) {
+            record = entry.record;
+            return true;
+        }
     }
     return false;
 }
@@ -164,7 +178,7 @@ bool Cache::lookupRecord(const QByteArray &name, quint16 type, Record &record) c
 bool Cache::lookupRecords(const QByteArray &name, quint16 type, QList<Record> &records) const
 {
     bool recordsAdded = false;
-    foreach (CachePrivate::Entry entry, d->entries) {
+    for (const CachePrivate::Entry &entry : static_cast<const CachePrivate*>(d)->entries) {
         if ((name.isNull() || entry.record.name() == name) &&
                 (type == ANY || entry.record.type() == type)) {
             records.append(entry.record);

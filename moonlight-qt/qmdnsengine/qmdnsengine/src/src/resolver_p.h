@@ -48,6 +48,7 @@ public:
     explicit ResolverPrivate(Resolver *resolver, AbstractServer *server, const QByteArray &name, Cache *cache);
 
     QList<Record> existing() const;
+    QList<Record> relevantRecords(const Message &message) const;
     void query() const;
 
     AbstractServer *server;
