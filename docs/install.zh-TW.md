@@ -88,6 +88,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 <summary>用 zip 安裝 Windows 主機</summary>
 
 1. 把 `VipleStream-Server-X.Y.Z-windows-x64.zip` 解壓縮到 `C:\Program Files\VipleStream-Server\`。
+   蓋在既有的版本上時，先停止服務；解壓縮之後，如果有 `config\self_update.swap` 就把它刪掉。它是自動更新中斷時的記錄，留著的話下次啟動可能會把舊檔搬回來。
 2. 用**系統管理員**身分開 PowerShell，註冊服務並允許通過防火牆：
    ```powershell
    cd "C:\Program Files\VipleStream-Server"

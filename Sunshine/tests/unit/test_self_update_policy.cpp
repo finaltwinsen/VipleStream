@@ -376,3 +376,12 @@ TEST(SelfUpdatePolicy, WindowsUpdaterExitText) {
     EXPECT_TRUE(p::windows_updater_exit_text(code).empty()) << code;
   }
 }
+
+TEST(SelfUpdatePolicy, SwapRecordNeedsRestore) {
+  const std::string begin = "V1\t20261223\t\nF\tC:\\a\\S\t1|2\nR\tC:\\a\\S\tC:\\a\\S.old\n";
+  EXPECT_FALSE(p::swap_record_needs_restore(""));
+  EXPECT_TRUE(p::swap_record_needs_restore(begin));  // 路徑裡的 S 不是標記
+  EXPECT_FALSE(p::swap_record_needs_restore(begin + "S\t\t\n"));
+  EXPECT_TRUE(p::swap_record_needs_restore(begin + "S\t\t\n\nU\t\t\n"));
+  EXPECT_TRUE(p::swap_record_needs_restore(begin + "\nU\t\t\n\nG\tC:\\a\\x.exe\t1|2\n"));
+}

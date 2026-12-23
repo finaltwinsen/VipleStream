@@ -948,7 +948,11 @@ function Close-UpdateLock {
     if ($script:lockStream) { try { $script:lockStream.Dispose() } catch {}; $script:lockStream = $null }
 }
 # §REVIEW-1223 R9-L1：換檔記錄（config\self_update.swap）。每一步「先寫記錄、再動檔案」，斷電後才知道要搬回什麼。
-#   V1 <時間戳>／F <還沒動的檔> <大小與時間>／R <原路徑> <備份路徑>／C <新建的路徑>／S（全部放完，不需要還原）
+#   V1 <時間戳>／F <還沒動的檔> <大小與時間>／R <原路徑> <備份路徑>／C <新建的路徑>
+#   S：不需要還原。只有沒拿到更新鎖時才寫（見下面）。確認新版在服務之後直接刪掉整份記錄，所以平常不會有 S。
+#   U：要還原了。取消前面的 S 與 G
+#   G <server 執行檔> <大小與時間>：還原沒做完、之後再試時的樣子。下次再看不一樣＝有人重新安裝過，不可以再還原
+# 只在尾端加一行、不改寫整份：改寫到一半斷電的話，記錄就沒了。
 $script:journalPath = Join-Path $InstallPath 'config\self_update.swap'
 $script:journal = $null
 function Add-SwapJournal([string]$kind, [string]$a = '', [string]$b = '') {
@@ -965,35 +969,83 @@ function Close-SwapJournal([bool]$remove) {
     if ($script:journal) { try { $script:journal.Dispose() } catch {}; $script:journal = $null }
     if ($remove) { Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue }
 }
-# 還原沒做完：把記錄改寫成「未完成」的樣子（拿掉 S 那一行），之後才會再試
-function Reset-SwapJournal {
+# 記錄已經關起來之後再補一行
+function Add-SwapNote([string]$kind, [string]$a = '', [string]$b = '') {
+    if (-not (Test-Path -LiteralPath $script:journalPath -PathType Leaf)) { return }
     try {
-        $keep = @([IO.File]::ReadAllText($script:journalPath, [Text.Encoding]::UTF8).Split([char]10) | Where-Object { $_ -and -not $_.StartsWith("S`t") })
-        [IO.File]::WriteAllText($script:journalPath, (($keep -join "`n") + "`n"))
+        $script:journal = [IO.File]::Open($script:journalPath, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+        # 上一次可能停在寫到一半的那一行，先換行
+        $script:journal.WriteByte(10)
+        Add-SwapJournal $kind $a $b
     }
-    catch { Log ('WARN: could not keep the swap record: ' + $_.Exception.Message) }
+    catch { Log ('WARN: could not update the swap record: ' + $_.Exception.Message) }
+    Close-SwapJournal $false
+}
+function Add-SwapGuard {
+    $server = Join-Path $InstallPath 'viplestream-server.exe'
+    Add-SwapNote 'G' $server (Get-FileStamp $server)
 }
 function Read-SwapJournal {
     $renamedList = @()
     $createdList = @()
     $stamps = @{}
     $complete = $false
+    $guard = $null
     $lines = [IO.File]::ReadAllText($script:journalPath, [Text.Encoding]::UTF8).Split([char]10)
     # 最後一段沒有換行＝寫到一半：那一步還沒動檔案，不看
     for ($i = 0; $i -lt $lines.Length - 1; $i++) {
         $f = $lines[$i].Split([char]9)
         if ($f[0] -eq 'S') { $complete = $true; continue }
+        if ($f[0] -eq 'U') { $complete = $false; $guard = $null; continue }
+        if ($f[0] -eq 'G' -and $f.Length -ge 3) { $guard = @($f[1], $f[2]); continue }
         if ($f[0] -eq 'R' -and $f.Length -ge 3) {
             if ((Test-IsPathUnderDirectory $f[1] $InstallPath) -and (Test-IsPathUnderDirectory $f[2] $InstallPath)) {
                 $renamedList += ,@($f[1], $f[2])
             }
         }
         elseif ($f[0] -eq 'F' -and $f.Length -ge 3) { $stamps[$f[1]] = $f[2] }
-        elseif ($f[0] -eq 'C' -and $f.Length -ge 2) {
+        # 每一行都寫滿三欄；欄數不對＝寫到一半，路徑可能被截短，不可以拿來刪
+        elseif ($f[0] -eq 'C' -and $f.Length -ge 3) {
             if (Test-IsPathUnderDirectory $f[1] $InstallPath) { $createdList += $f[1] }
         }
     }
-    return @{ Complete = $complete; Renamed = $renamedList; Created = $createdList; Stamps = $stamps }
+    return @{ Complete = $complete; Renamed = $renamedList; Created = $createdList; Stamps = $stamps; Guard = $guard }
+}
+# 寫檔並等到內容真的在磁碟上。一般的複製與寫入只到系統快取，幾秒內斷電的話檔案大小對、內容是 0。
+function Write-DurableFile([string]$path, [byte[]]$bytes) {
+    $fs = [IO.File]::Open($path, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $fs.Write($bytes, 0, $bytes.Length)
+        $fs.Flush($true)
+    }
+    finally { $fs.Dispose() }
+}
+# 一次改名蓋過去（同一個磁碟區的 NTFS 是單一步驟）：目的路徑上任何時候都有一份完整的檔案。做不到回 $false、什麼都沒動。
+# 不用 [IO.File]::Replace：它分成兩次改名，中途失敗會留下缺檔。
+function Move-OverFile([string]$src, [string]$dst) {
+    if (-not (Test-Path -LiteralPath $dst -PathType Leaf) -or -not (Initialize-NativeHelpers)) { return $false }
+    # 1＝MOVEFILE_REPLACE_EXISTING、8＝MOVEFILE_WRITE_THROUGH
+    try { return [VipleSelfUpdate.Native]::MoveFileExW($src, $dst, 9) } catch { return $false }
+}
+# 剛放好的檔案逐一寫進磁碟。要在啟動 server 之前做：之後執行檔與載入的 DLL 不能用寫入模式開。
+function Sync-PlacedFiles($entries) {
+    $failed = 0
+    foreach ($entry in @($entries)) {
+        $dst = Join-Path $InstallPath $entry.Name
+        $paths = @($dst)
+        if ($entry.PSIsContainer) {
+            $skip = $entry.FullName.TrimEnd([char]92).Length
+            $paths = @(Get-ChildItem -LiteralPath $entry.FullName -Recurse -File -Force | ForEach-Object { $dst + $_.FullName.Substring($skip) })
+        }
+        foreach ($path in $paths) {
+            try {
+                $fs = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+                try { $fs.Flush($true) } finally { $fs.Dispose() }
+            }
+            catch { $failed++ }
+        }
+    }
+    if ($failed -gt 0) { Log ('WARN: ' + $failed + ' new file(s) could not be flushed to disk') }
 }
 # <安裝目錄>\viple_files.txt：UTF-16LE、沒有 BOM，一行一個相對路徑。格式與讀的那一方在 own-files.nsh。
 # 只增不減：舊版才有的檔案更新時不會刪，解除安裝仍要認得。
@@ -1020,7 +1072,20 @@ function Get-FileStamp([string]$path) {
     return ([string]$fi.Length + '|' + $fi.LastWriteTimeUtc.Ticks)
 }
 # 照相反順序把舊檔搬回去、刪掉這次新建的項目。回傳沒做成的步數。
-# $tolerant：從換檔記錄還原時用。記錄比動作早寫，備份不存在代表那一步還沒做（或已經搬回去），不算失敗。
+# $tolerant：從換檔記錄還原、或再試一次時用。備份不存在代表那一步還沒做、或已經搬回去，不算失敗。
+# $script:rollbackMissing＝備份不見、再試也沒有用的步數（含在回傳值裡）；$script:rollbackDone＝真的動了幾個。
+$script:rollbackQuiet = $false
+$script:rollbackMissing = 0
+$script:rollbackDone = 0
+function Write-RollbackLog([string]$text) {
+    if (-not $script:rollbackQuiet) { Log $text }
+}
+# §REVIEW-1223 R9-L1：檔案或資料夾改名。PS 5.1 的 Move-Item 遇到資料夾裡有檔案被占用時會改成一個一個搬、搬到一半才失敗，
+# 留下拆成兩半的資料夾，之後就還原不回來。Directory.Move 是一次改名：不是整個成功，就是什麼都沒動。
+function Move-Entry([string]$src, [string]$dst) {
+    if (Test-Path -LiteralPath $src -PathType Container) { [IO.Directory]::Move($src, $dst) }
+    else { Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop }
+}
 function Invoke-Rollback($renamedList, $createdList, [string]$stamp, [bool]$tolerant) {
     $failures = 0
     $renamedList = @($renamedList)
@@ -1033,80 +1098,124 @@ function Invoke-Rollback($renamedList, $createdList, [string]$stamp, [bool]$tole
             if (-not (Test-Path -LiteralPath $old)) {
                 if ($tolerant) { continue }
                 $failures++
-                Log ('ERROR: rollback backup missing: ' + $old + ' (target ' + $dst + ')')
+                $script:rollbackMissing++
+                Write-RollbackLog ('ERROR: rollback backup missing: ' + $old + ' (target ' + $dst + ')')
+                continue
+            }
+            # 服務程式一步換回去：斷電後它還要能起來做還原。它正在執行（由它自己叫起還原）時換不了，照下面一般的做法
+            if ((Split-Path -Leaf $dst) -eq 'viplestream-svc.exe' -and (Move-OverFile $old $dst)) {
+                $script:rollbackDone++
                 continue
             }
             if (Test-Path -LiteralPath $dst) {
                 # 先把新檔改名讓開（被載入的檔案不能直接刪），舊檔移回成功後才刪讓開的檔
                 $rb = New-OldBackupPath $dst ($stamp + '-rb')
                 try {
-                    Move-Item -LiteralPath $dst -Destination $rb -Force -ErrorAction Stop
+                    Move-Entry $dst $rb
                 }
                 catch {
                     $failures++
-                    Log ('ERROR: rollback could not move aside ' + $dst + ' -> ' + $rb + ': ' + $_.Exception.Message)
+                    Write-RollbackLog ('ERROR: rollback could not move aside ' + $dst + ' -> ' + $rb + ': ' + $_.Exception.Message)
                     continue
                 }
             }
             try {
-                Move-Item -LiteralPath $old -Destination $dst -Force -ErrorAction Stop
+                Move-Entry $old $dst
+                $script:rollbackDone++
             }
             catch {
                 $failures++
-                Log ('ERROR: rollback could not restore ' + $old + ' -> ' + $dst + ': ' + $_.Exception.Message)
-                if ($rb) { Log ('ERROR: rollback left new entry at ' + $rb) }
+                Write-RollbackLog ('ERROR: rollback could not restore ' + $old + ' -> ' + $dst + ': ' + $_.Exception.Message)
+                if ($rb) { Write-RollbackLog ('ERROR: rollback left new entry at ' + $rb) }
                 continue
             }
             if ($rb) {
                 try { Remove-Item -LiteralPath $rb -Recurse -Force -ErrorAction Stop }
                 catch {
-                    Log ('WARN: rollback restored ' + $dst + ' but could not delete ' + $rb + ': ' + $_.Exception.Message)
+                    Write-RollbackLog ('WARN: rollback restored ' + $dst + ' but could not delete ' + $rb + ': ' + $_.Exception.Message)
                 }
             }
         }
         catch {
             $failures++
-            Log ('ERROR: rollback failed for ' + $dst + ': ' + $_.Exception.Message)
-            if ($rb) { Log ('ERROR: rollback left new entry at ' + $rb) }
+            Write-RollbackLog ('ERROR: rollback failed for ' + $dst + ': ' + $_.Exception.Message)
+            if ($rb) { Write-RollbackLog ('ERROR: rollback left new entry at ' + $rb) }
         }
     }
     # §REVIEW-1215 R021：移除本次新建、原本不存在的項目
     for ($i = $createdList.Count - 1; $i -ge 0; $i--) {
         if (-not (Test-Path -LiteralPath $createdList[$i])) { continue }
-        try { Remove-Item -LiteralPath $createdList[$i] -Recurse -Force -ErrorAction Stop }
-        catch { Log ('ERROR: rollback cleanup failed for ' + $createdList[$i] + ': ' + $_.Exception.Message) }
+        try { Remove-Item -LiteralPath $createdList[$i] -Recurse -Force -ErrorAction Stop; $script:rollbackDone++ }
+        catch { Write-RollbackLog ('ERROR: rollback cleanup failed for ' + $createdList[$i] + ': ' + $_.Exception.Message) }
         if (Test-Path -LiteralPath $createdList[$i]) {
             $failures++
-            Log ('ERROR: rollback leftover could not be removed: ' + $createdList[$i])
+            Write-RollbackLog ('ERROR: rollback leftover could not be removed: ' + $createdList[$i])
         }
     }
     return [int]$failures
 }
+# 檔案可能正被防毒或別的程式開著，一下子就放開：每 2 秒再試，最多 $seconds 秒。回傳還沒做成的步數。
+function Invoke-RollbackWithRetry($renamedList, $createdList, [string]$stamp, [bool]$tolerant, [int]$seconds) {
+    $script:rollbackMissing = 0
+    $left = (Invoke-Rollback $renamedList $createdList $stamp $tolerant)
+    $missing = $script:rollbackMissing
+    $left -= $missing
+    if ($left -gt 0) {
+        Log ('' + $left + ' file(s) are in use; trying again for up to ' + $seconds + ' s')
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $script:rollbackQuiet = $true
+        while ($left -gt 0 -and $clock.Elapsed.TotalSeconds -lt $seconds) {
+            Start-Sleep -Seconds 2
+            $left = (Invoke-Rollback $renamedList $createdList $stamp $true)
+        }
+        $script:rollbackQuiet = $false
+        if ($left -gt 0) { $left = (Invoke-Rollback $renamedList $createdList $stamp $true) }
+        else { Log 'the files were released and restored' }
+    }
+    $script:rollbackMissing = $missing
+    return [int]($left + $missing)
+}
 # §REVIEW-1223 R9-L1：上一次換檔被中斷（斷電、當機）就先還原成換檔前的樣子。回傳沒做成的步數。
 # 沒有這一步的話，下面清 *.old 會把唯一完好的那一份刪掉。
+# $script:restoreState：none＝沒有記錄或不需要還原；dropped＝有人重新安裝過，記錄丟掉；untouched＝中斷時還沒動到檔案；restored＝真的搬回去了
+$script:restoreState = 'none'
 function Restore-InterruptedSwap {
+    $script:restoreState = 'none'
     if (-not (Test-Path -LiteralPath $script:journalPath -PathType Leaf)) { return 0 }
     $j = Read-SwapJournal
     if ($j.Complete) {
         Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue
         return 0
     }
-    # 中斷之後有人重新安裝或手動解壓蓋過去：那些「還沒動」的檔會跟記錄不同。這時搬回舊檔會變成新舊混雜，所以不還原。
-    $touched = @($j.Renamed | ForEach-Object { $_[0] })
+    # 中斷之後有人重新安裝或手動解壓蓋過去。這時搬回舊檔會變成新舊混雜，所以不還原。
+    #   現在應該是舊版的檔（還沒動、或已經搬回去：沒有備份）跟記錄不同，或上一次沒還原完時記下的 server 執行檔（G）已經換過
+    $touched = @($j.Renamed | Where-Object { Test-Path -LiteralPath $_[1] } | ForEach-Object { $_[0] })
+    $replaced = $j.Guard -and (Get-FileStamp $j.Guard[0]) -ne $j.Guard[1]
     foreach ($path in @($j.Stamps.Keys)) {
-        if ($touched -notcontains $path -and (Get-FileStamp $path) -ne $j.Stamps[$path]) {
-            Log 'an earlier update was interrupted, but the files were replaced since; dropping its record'
-            Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue
-            return 0
-        }
+        if ($touched -notcontains $path -and (Get-FileStamp $path) -ne $j.Stamps[$path]) { $replaced = $true; break }
+    }
+    if ($replaced) {
+        Log 'an earlier update was interrupted, but the files were replaced since; dropping its record'
+        Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue
+        $script:restoreState = 'dropped'
+        return 0
     }
     Log ('previous update was interrupted while replacing files; restoring ' + @($j.Renamed).Count + ' entries')
-    $failed = Invoke-Rollback $j.Renamed $j.Created (Get-Date -Format 'yyyyMMddHHmmss') $true
+    # server 執行檔等一下就會換掉，G 要先作廢，否則還原到一半又中斷時會被當成有人重新安裝過
+    Add-SwapNote 'U'
+    $script:rollbackDone = 0
+    $failed = Invoke-RollbackWithRetry $j.Renamed $j.Created (Get-Date -Format 'yyyyMMddHHmmss') $true 60
+    if ($script:rollbackDone -gt 0) { $script:restoreState = 'restored' } else { $script:restoreState = 'untouched' }
     if ($failed -eq 0) {
         Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue
-        Log 'interrupted update restored'
+        # 上一次還原到一半就中斷時，讓開的新檔還留著
+        foreach ($lf in @(Get-ChildItem -LiteralPath $InstallPath -Force -ErrorAction SilentlyContinue)) {
+            if ($lf.Name -match '\.old-[0-9]+-rb(-[0-9]+)?$') { Remove-Item -LiteralPath $lf.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+        Log ('interrupted update handled (' + $script:rollbackDone + ' item(s) restored)')
     }
     else {
+        Add-SwapGuard
         Log ('ERROR: interrupted update not fully restored (' + $failed + ' step(s) failed); keeping the record for the next try')
     }
     return [int]$failed
@@ -1157,11 +1266,25 @@ function Initialize-NativeHelpers {
             Add-Type -Namespace VipleSelfUpdate -Name Native -ErrorAction Stop -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool MoveFileExW(string src, string dst, uint flags);
 '@
         }
         return $true
     }
     catch { return $false }
+}
+function Stop-ServerForRollback {
+    try {
+        if (-not (Stop-ServerForSwap)) { Log 'WARN: the service did not stop before the rollback' }
+        Stop-LeftoverServers
+    }
+    catch { Log ('WARN: could not stop the server before the rollback: ' + $_.Exception.Message) }
+}
+function Start-ServerAfterRollback {
+    if ($serviceMode) { Start-Service -Name $ServiceName -ErrorAction SilentlyContinue }
+    elseif (@(Get-InstallProcess @('viplestream-server')).Count -eq 0) {
+        Start-Process -FilePath (Join-Path $InstallPath 'viplestream-server.exe') -WorkingDirectory $InstallPath
+    }
 }
 # 沒有主控台工作階段時服務本來就不會開 server，這種情況不能當成新版壞了
 function Test-NoConsoleSession {
@@ -1838,7 +1961,12 @@ if ($RecoverOnly) {
     if (-not (Open-UpdateLock)) { exit 9 }
     $failed = 1
     try { $failed = Restore-InterruptedSwap } catch { Log ('ERROR: recovery failed: ' + $_.Exception.Message) }
-    if ($failed -eq 0) { Write-Result 'FAILED the update was interrupted; the previous version was restored' }
+    if ($failed -eq 0 -and $script:restoreState -eq 'restored') {
+        Write-Result 'FAILED the update was interrupted; the previous version was restored'
+        # 中斷前可能已經裝了新版的虛擬 HID 驅動，換回跟舊版同一份
+        Update-HidDriver
+    }
+    elseif ($failed -eq 0 -and $script:restoreState -eq 'untouched') { Write-Result 'FAILED the update was interrupted before any file was replaced' }
     Close-UpdateLock
     if ($failed -eq 0) { exit 0 }
     exit 1
@@ -2011,7 +2139,12 @@ try {
     foreach ($sp in @(Get-InstallProcess @('viplestream-server'))) {
         if (Get-RunningServerVersion $sp.Id) { $servedBefore = $true; break }
     }
-    Log ('new server probed: version=' + $probe.Version + ' servedBefore=' + $servedBefore)
+    # 更新前有沒有一個活得久的 server。沒有的話（例如埠被別的程式占用，一啟動就結束、服務一直重開它），新版起不來不能怪新版
+    $stableBefore = $servedBefore
+    foreach ($sp in @(Get-InstallProcess @('viplestream-server'))) {
+        try { if (((Get-Date) - $sp.StartTime).TotalSeconds -ge 60) { $stableBefore = $true } } catch {}
+    }
+    Log ('new server probed: version=' + $probe.Version + ' servedBefore=' + $servedBefore + ' stableBefore=' + $stableBefore)
     if (-not $serviceMode -and $ProceedMarker) {
         Set-Content -Path $ProceedMarker -Value 'go' -Encoding ASCII
         Log 'proceed marker written'
@@ -2074,6 +2207,11 @@ try {
         try { Remove-Item -LiteralPath $lf.FullName -Recurse -Force -ErrorAction Stop }
         catch { Log ('WARN: could not remove top-level leftover ' + $lf.FullName + ': ' + $_.Exception.Message) }
     }
+    # 服務程式自己執行還原時，換下來的那一份還在執行、刪不掉。
+    # 不用 -Filter 'viplestream-svc.exe.*'：Windows 的萬用字元會連 viplestream-svc.exe 本身也對上。
+    foreach ($lf in @(Get-ChildItem -LiteralPath (Join-Path $InstallPath 'tools') -File -Force -ErrorAction SilentlyContinue)) {
+        if ($lf.Name -match '^viplestream-svc\.exe\.(new|old.*)$') { Remove-Item -LiteralPath $lf.FullName -Force -ErrorAction SilentlyContinue }
+    }
     if (Test-Path -LiteralPath $vrDir -PathType Container) {
         $oldRemoved = 0
         $oldKept = 0
@@ -2103,8 +2241,9 @@ try {
     $copied = 0
     if ($serviceMode) {
         # 斷電後服務會用這一份還原（<install>\config\update 只有 Admin/SYSTEM 可寫）
+        # 內容要先到磁碟上，才可以開始寫換檔記錄；寫不了就不換檔
         New-Item -ItemType Directory -Force -Path $secureRoot | Out-Null
-        Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $secureRoot 'recover.ps1') -Force
+        Write-DurableFile (Join-Path $secureRoot 'recover.ps1') ([IO.File]::ReadAllBytes($PSCommandPath))
     }
     # §REVIEW-1223 R9-M2：安裝程式裝的那一份，解除安裝只刪清單上的檔案；這一版新增的檔案要補進清單
     if (Test-Path -LiteralPath (Join-Path $InstallPath 'uninstall.exe') -PathType Leaf) {
@@ -2134,7 +2273,7 @@ try {
             }
             try {
                 Add-SwapJournal 'R' $dst $old
-                Move-Item -LiteralPath $dst -Destination $old -Force
+                Move-Entry $dst $old
                 $script:renamed += ,@($dst, $old)
                 Copy-Item -LiteralPath $entry.FullName -Destination $dst -Recurse -Force
                 Log 'vr files not in use - replaced normally'
@@ -2163,7 +2302,7 @@ try {
         }
         if (Test-Path -LiteralPath $dst) {
             Add-SwapJournal 'R' $dst $old
-            Move-Item -LiteralPath $dst -Destination $old -Force
+            Move-Entry $dst $old
             $script:renamed += ,@($dst, $old)
         }
         else {
@@ -2176,25 +2315,38 @@ try {
     }
     Log "copied $copied top-level entries"
     # §SELF-UPDATE：NSIS 實際跑的是 tools\viplestream-svc.exe，zip 只在根目錄放一份。
-    # 服務這時已停，檔案沒被鎖。先改名 .old 再複製，後面失敗才跟其他項目一起還原。
+    # 服務這時已停，檔案沒被鎖。留一份 .old，後面失敗才跟其他項目一起還原。
+    # 斷電後負責還原的就是這支服務程式，所以那個路徑上任何時候都要有一份完整的：先把新的寫好、寫進磁碟，再一步換入。
     $svcDst = Join-Path (Join-Path $InstallPath 'tools') 'viplestream-svc.exe'
     $svcSrc = Join-Path $root 'viplestream-svc.exe'
     if (Test-Path -LiteralPath $svcDst -PathType Leaf) {
         if (Test-Path -LiteralPath $svcSrc -PathType Leaf) {
             $svcOld = $svcDst + '.old'
-            if (Test-Path -LiteralPath $svcOld) { Remove-Item -LiteralPath $svcOld -Force -ErrorAction SilentlyContinue }
+            $svcNew = $svcDst + '.new'
+            Add-SwapJournal 'C' $svcNew
+            $script:created += $svcNew
+            Write-DurableFile $svcNew ([IO.File]::ReadAllBytes($svcSrc))
+            # 備份用複製的，而且完整寫好才記 R：有 R 就代表備份可以用
+            Write-DurableFile $svcOld ([IO.File]::ReadAllBytes($svcDst))
             Add-SwapJournal 'R' $svcDst $svcOld
-            Move-Item -LiteralPath $svcDst -Destination $svcOld -Force
             $script:renamed += ,@($svcDst, $svcOld)
-            Copy-Item -LiteralPath $svcSrc -Destination $svcDst -Force
+            if (-not (Move-OverFile $svcNew $svcDst)) {
+                # 退一步：兩次改名，中間只有幾毫秒
+                $svcAside = New-OldBackupPath $svcDst $ts
+                Move-Item -LiteralPath $svcDst -Destination $svcAside -Force
+                Move-Item -LiteralPath $svcNew -Destination $svcDst -Force
+                Remove-Item -LiteralPath $svcAside -Force -ErrorAction SilentlyContinue
+            }
             Log 'updated tools\viplestream-svc.exe'
         }
         else {
             Log 'tools\viplestream-svc.exe present but package has no viplestream-svc.exe; left unchanged'
         }
     }
-    # 檔案都放好了：從這裡斷電就讓新版跑，不必還原
-    Add-SwapJournal 'S'
+    Sync-PlacedFiles $topEntries
+    # 換檔記錄留到確認新版在服務之後才刪：在那之前斷電，開機就換回舊版（好的新版之後會再裝一次）。
+    # 下面啟動服務時，服務看得出更新鎖有人拿著，不會動手。沒拿到鎖（見 Open-UpdateLock）就擋不住它，只好現在標成不必還原。
+    if (-not $script:lockStream) { Add-SwapJournal 'S' }
     Write-Result $Version
     Set-Phase 'restarting'
     # Steam Controller 虛擬 HID：檔案蓋完、服務拉起之前（內容見 Update-HidDriver）
@@ -2257,7 +2409,9 @@ try {
         Log ('WARN: cannot verify the new version: ' + $health.Reason + '; keeping the backups')
     }
     elseif (-not $health.Ok) {
-        Write-BadVersion
+        # 照樣換回舊版；只是舊版本來就活不穩時不記成壞的，原因排除之後自動更新還會再裝
+        if ($stableBefore) { Write-BadVersion }
+        else { Log 'the previous version was not running steadily before the update either; not marking this version as bad' }
         throw ('version ' + $Version + ' did not start serving on this PC: ' + $health.Reason)
     }
     else {
@@ -2302,21 +2456,21 @@ catch {
     $updateError = $_.Exception.Message
     Set-Phase 'failed'
     Log ('ERROR: ' + $updateError)
+    if ($swapStarted) {
+        # 回滾途中斷電，開機也要接著還原
+        Add-SwapJournal 'U'
+        Close-SwapJournal $false
+    }
     if ($swapStarted -and ($renamed.Count + $created.Count) -gt 0) {
         # §REVIEW-1223 R9-M1：新版已經被拉起來時，要先停掉才換得回去
-        Close-SwapJournal $false
-        try {
-            if (-not (Stop-ServerForSwap)) { Log 'WARN: the service did not stop before the rollback' }
-            Stop-LeftoverServers
-        }
-        catch { Log ('WARN: could not stop the server before the rollback: ' + $_.Exception.Message) }
+        Stop-ServerForRollback
     }
     Log ('rolling back ' + $renamed.Count + ' entries')
-    $rollbackFailures = Invoke-Rollback $renamed $created $ts $false
-    # 還原不完整時記錄留著（去掉「已完成」的標記），下一次啟動服務或更新時再試
+    $rollbackFailures = Invoke-RollbackWithRetry $renamed $created $ts $false 60
+    # 還原不完整時記錄留著，下一次啟動服務或更新時再試
     if ($swapStarted) {
-        if ($rollbackFailures -eq 0) { Close-SwapJournal $true }
-        else { Reset-SwapJournal }
+        if ($rollbackFailures -eq $script:rollbackMissing) { Close-SwapJournal $true }
+        else { Add-SwapGuard }
     }
     if ($script:hidTouched) { Update-HidDriver }
     if ($rollbackFailures -gt 0) {
@@ -2328,12 +2482,28 @@ catch {
         Write-Result ('FAILED ' + $updateError)
     }
     try {
-        if ($serviceMode) { Start-Service -Name $ServiceName -ErrorAction SilentlyContinue }
-        elseif (@(Get-InstallProcess @('viplestream-server')).Count -eq 0) {
-            Start-Process -FilePath (Join-Path $InstallPath 'viplestream-server.exe') -WorkingDirectory $InstallPath
-        }
+        Start-ServerAfterRollback
         if ($swapStarted) {
             $back = Wait-ServerServing '' $servedBefore
+            # 還有檔案沒換回去、server 也沒在服務：停下來再試幾次。已經在服務就不打斷，留給下一次啟動。
+            for ($round = 0; $round -lt 3 -and -not $back.Ok -and $rollbackFailures -gt $script:rollbackMissing; $round++) {
+                Log 'the rollback is incomplete and the server is not serving; restoring again'
+                Stop-ServerForRollback
+                Add-SwapNote 'U'
+                $missing = $script:rollbackMissing
+                $rollbackFailures = $missing + (Invoke-RollbackWithRetry $renamed $created $ts $true 30)
+                $script:rollbackMissing = $missing
+                if ($rollbackFailures -eq $missing) {
+                    Close-SwapJournal $true
+                    if ($missing -eq 0) {
+                        Log 'rollback complete'
+                        Write-Result ('FAILED ' + $updateError)
+                    }
+                }
+                else { Add-SwapGuard }
+                Start-ServerAfterRollback
+                $back = Wait-ServerServing '' $servedBefore
+            }
             if ($back.Ok) { Log 'the previous version is serving again' }
             else { Log ('ERROR: the previous version is not serving after the rollback: ' + $back.Reason) }
         }

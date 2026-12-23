@@ -4832,19 +4832,25 @@ ERROR: VR update aborted: vr files in use (Restart Manager reported no holding p
 Windows（`config\self_update.log`，內嵌腳本）：
 
 ```
-new server probed: version=<版號> servedBefore=<True|False>
+new server probed: version=<版號> servedBefore=<True|False> stableBefore=<True|False>
 server answers /serverinfo with version <版號> after <N> s
 server process is stable; /serverinfo was not reachable before the update either, so it is not required
 WARN: cannot verify the new version: <原因>; keeping the backups
 the previous version is serving again
 ERROR: the previous version is not serving after the rollback: <原因>
 previous update was interrupted while replacing files; restoring <N> entries
-interrupted update restored
+interrupted update handled (<N> item(s) restored)
+ERROR: interrupted update not fully restored (<N> step(s) failed); keeping the record for the next try
 an earlier update was interrupted, but the files were replaced since; dropping its record
+<N> file(s) are in use; trying again for up to <S> s                    （換回舊版時檔案被占用，每 2 秒再試）
+the files were released and restored
+the rollback is incomplete and the server is not serving; restoring again   （最多三次）
+the previous version was not running steadily before the update either; not marking this version as bad
+WARN: <N> new file(s) could not be flushed to disk
 ```
 
-- 更新成功＝新版真的在服務：動檔案前先試跑一次新版（開不起來就以結束碼 10 結束、不動檔案）；重啟後要從本機 `/serverinfo` 讀到新版號而且同一個行程穩定 10 秒，期限 90 秒（行程一直活著就延長到 180 秒）。沒達到就換回舊版、寫 `self_update.result`（`FAILED version …`）與 `self_update.bad`（版號＋時間）。`servedBefore=False`＝更新前舊版就讀不到，這時只要求行程活得穩。
-- `self_update.swap` 是換檔記錄，更新完就刪；開機時服務看到沒做完的記錄會先還原再開 server。`self_update.lock`＝正在更新，第二個更新以結束碼 9 結束、不動任何東西。phase 多一個 `verifying`。
+- 更新成功＝新版真的在服務：動檔案前先試跑一次新版（開不起來就以結束碼 10 結束、不動檔案）；重啟後要從本機 `/serverinfo` 讀到新版號而且同一個行程穩定 10 秒，期限 90 秒（行程一直活著就延長到 180 秒）。沒達到就換回舊版、寫 `self_update.result`（`FAILED version …`）與 `self_update.bad`（版號＋時間）。`servedBefore=False`＝更新前舊版就讀不到，這時只要求行程活得穩。`stableBefore=False`＝更新前連一個活滿 60 秒的 server 都沒有（例如埠被別的程式占用）：新版起不來時照樣換回舊版，但不寫 `self_update.bad`。
+- `self_update.swap` 是換檔記錄，確認新版在服務才刪；開機時服務看到還在的記錄會先還原再開 server（確認期間或換回途中斷電也算）。手動解壓縮蓋上新版之後要把它刪掉。`self_update.lock`＝正在更新，第二個更新以結束碼 9 結束、不動任何東西。phase 多一個 `verifying`。
 - `viple_files.txt`（安裝目錄，server 與 client 都有）：安裝程式與自動更新放過的檔案，解除安裝只刪清單上的。
 
 host `[VIPLE-UPDATE]`（`sunshine.log`）：
@@ -4860,7 +4866,7 @@ host `[VIPLE-UPDATE]`（`sunshine.log`）：
 ```
 
 - Linux 可攜版（使用者模式）的確認與換回由腳本做，結果同樣寫在 `self_update.result`／`self_update.bad`，過程在 `~/.config/sunshine/self_update.log`（`server answers /serverinfo with version …`、`the server keeps restarting (N starts in T s)`、`the previous version is running again`）。`.deb` 裝好後試跑失敗回 5：不重啟，舊版繼續服務。可攜版回 6＝換回舊版了，但舊版更新前就活不穩，不記成壞的。結果檔寫在每次重啟之前，讀到它的那次啟動才會跳通知。
-- `sunshine.log` 的 `cannot execute the updated server (<errno>); starting the current file again`：更新後自己重啟時開不了新版的入口，退回正在執行的檔案。
+- `cannot execute the updated server (<errno>); starting the current file again`：更新後自己重啟時開不了新版的入口，退回正在執行的檔案。那時 log 檔已經關了，只會出現在標準輸出（systemd 服務看 `journalctl`）。
 
 頭盔 `auto-update.log`：`release API failed; using the checksum file`（改讀 `SHA256SUMS`）、`reusing the downloaded <檔名>`、`v<版號> failed to install <次數> times; trying again a day after the last attempt`（滿 3 次之後一天試一次；真的再試的那次印 `trying once more today`）。
 

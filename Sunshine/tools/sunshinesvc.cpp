@@ -12,6 +12,8 @@
 
 // §LOGFIX-1215 LD-005：子行程結束記錄的格式（只用標準函式庫的標頭，跟 server 共用）
 #include "../src/logdrop_exitkind.h"
+// §REVIEW-1223 R9-L1：換檔記錄要不要還原的規則（一樣只用標準函式庫）
+#include "../src/self_update_policy.h"
 
 // PROC_THREAD_ATTRIBUTE_JOB_LIST is currently missing from MinGW headers
 #ifndef PROC_THREAD_ATTRIBUTE_JOB_LIST
@@ -302,7 +304,8 @@ bool RunTerminationHelper(HANDLE console_token, DWORD pid) {
 
 // §REVIEW-1223 R9-L1：更新換檔到一半斷電或當機時，開機後可能缺檔、server 起不來，而還原的程式只在更新腳本裡。
 // 更新腳本換檔前在 config\self_update.swap 記下每一步，並把自己複製到 config\update\recover.ps1（只有 Admin／SYSTEM 可寫）。
-// 服務第一次開 server 之前看一次：記錄還在、沒有「全部放完」的標記、也沒有更新正在跑，就用那一份把舊檔搬回去。
+// 服務第一次開 server 之前看一次：記錄還在、沒有「不必還原」的標記、也沒有更新正在跑，就用那一份把舊檔搬回去。
+// 記錄要到新版確認在服務之後才刪，所以確認期間、回滾途中斷電也會還原。
 // 記錄的內容、哪些可以搬都由那支腳本判斷，這裡只決定要不要叫它。
 
 // 小檔讀進來（最多 1 MB）；讀不到回空字串
@@ -327,7 +330,7 @@ static void RecoverInterruptedUpdate() {
   }
   const std::wstring config_dir = g_install_dir + L"\\config";
   const std::string journal = ReadSmallFile(config_dir + L"\\self_update.swap");
-  if (journal.empty() || journal.find("\nS\t") != std::string::npos) {
+  if (!self_update_policy::swap_record_needs_restore(journal)) {
     return;
   }
   // 更新腳本整段都握著這個檔（不共用）。打不開＝它還活著，不要插手。

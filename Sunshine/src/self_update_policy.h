@@ -71,6 +71,19 @@ namespace self_update_policy {
     }
   }
 
+  /**
+   * @brief 換檔記錄（Windows 的 self_update.swap）的內容要不要拿來還原。給服務程式決定要不要叫還原腳本；細節由腳本再判斷。
+   *
+   * §REVIEW-1223 R9-L1：一行一步。S＝不必還原；後面又出現 U＝之後還是決定要還原。空的＝沒有記錄。
+   */
+  constexpr bool swap_record_needs_restore(std::string_view text) {
+    if (text.empty()) {
+      return false;
+    }
+    const auto keep = text.rfind("\nS\t");
+    return keep == std::string_view::npos || text.find("\nU\t", keep) != std::string_view::npos;
+  }
+
   /// 這一版是不是「在這台起不來、已經換回舊版」的那一版
   constexpr bool is_bad_version(std::string_view bad_version, std::string_view target) {
     return !bad_version.empty() && bad_version == target;

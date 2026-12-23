@@ -88,6 +88,7 @@ You only need this if you cannot or do not want to use the installers.
 <summary>Windows host from the zip</summary>
 
 1. Extract `VipleStream-Server-X.Y.Z-windows-x64.zip` to `C:\Program Files\VipleStream-Server\`.
+   Over an existing copy, stop the service first, and after extracting delete `config\self_update.swap` if it is there. It is the record of an interrupted automatic update; if it stays, the next start may put the old files back.
 2. In an **Administrator** PowerShell, register the service and allow it through the firewall:
    ```powershell
    cd "C:\Program Files\VipleStream-Server"
