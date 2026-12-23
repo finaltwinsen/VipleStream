@@ -23,6 +23,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -194,6 +195,22 @@ namespace flat_mv_wire {
       return true;
     }
 
+    /// 接下來 8 個位元是不是全 1（＝連續 8 個殘差 0）。是就一次吃掉
+    bool take_ones8() {
+      if (pos + 8 > limit) {
+        return false;
+      }
+      const size_t i = pos >> 3;
+      const unsigned s = (unsigned) (pos & 7);
+      // s != 0 時最後一個位元落在下一個位元組，上面的長度檢查保證它還在範圍內
+      const unsigned v = s == 0 ? p[i] : (((unsigned) p[i] << 8) | p[i + 1]) >> (8 - s);
+      if ((v & 0xFFu) != 0xFFu) {
+        return false;
+      }
+      pos += 8;
+      return true;
+    }
+
     bool exp_golomb(uint32_t &z) {
       int len = 0;
       uint32_t b = 0;
@@ -290,6 +307,22 @@ namespace flat_mv_wire {
       std::vector<int16_t> &q = plane == 0 ? qx : qy;
       for (int y = 0; y < H; ++y) {
         for (int x = 0; x < W; ++x) {
+          // §REVIEW-1224 P7-2：大半的格子不動，殘差連續是 0（各 1 個位元）。殘差 0 而且「左 == 左上」時，預測值就是上面那一格，
+          // 填進去之後下一格仍然成立，所以一次搬 8 格；第一列沒有上一列（當 0），預測值就是左邊那一格。結果和逐格做相同
+          if (W - x >= 8) {
+            int16_t *const d = &q[y * W + x];
+            const int16_t left = x > 0 ? d[-1] : (int16_t) 0;
+            const int16_t *const up = y > 0 ? d - W : nullptr;
+            if ((up == nullptr || left == (x > 0 ? up[-1] : 0)) && br.take_ones8()) {
+              if (up != nullptr) {
+                std::memcpy(d, up, 8 * sizeof(int16_t));
+              } else {
+                std::fill_n(d, 8, left);
+              }
+              x += 7;
+              continue;
+            }
+          }
           uint32_t z = 0;
           if (!br.exp_golomb(z) || z > 131071u) {
             return false;

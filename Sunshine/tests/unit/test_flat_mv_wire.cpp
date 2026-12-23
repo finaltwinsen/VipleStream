@@ -20,6 +20,38 @@ namespace {
     x.src_h = 1080;
     return x;
   }
+
+  // 2.1.195 以前的逐格解碼（照抄），當「一次搬 8 格」的基準
+  bool ref_decode(const uint8_t *data, size_t len, std::vector<int16_t> &qx, std::vector<int16_t> &qy) {
+    flat_mv_wire::header_t h {};
+    std::memcpy(&h, data, sizeof(h));
+    const int W = h.grid_w;
+    const int H = h.grid_h;
+    qx.assign((size_t) W * H, 0);
+    qy.assign((size_t) W * H, 0);
+    flat_mv_wire::bit_reader_t br(data + sizeof(h), len - sizeof(h), h.payload_bits);
+    for (int plane = 0; plane < 2; ++plane) {
+      std::vector<int16_t> &q = plane == 0 ? qx : qy;
+      for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+          uint32_t z = 0;
+          if (!br.exp_golomb(z) || z > 131071u) {
+            return false;
+          }
+          const int r = (z & 1u) ? (int) ((z + 1) / 2) : -(int) (z / 2);
+          const int a = x > 0 ? q[y * W + x - 1] : 0;
+          const int b = y > 0 ? q[(y - 1) * W + x] : 0;
+          const int c = (x > 0 && y > 0) ? q[(y - 1) * W + x - 1] : 0;
+          const int v = r + flat_mv_wire::med_pred(a, b, c);
+          if (v < -32768 || v > 32767) {
+            return false;
+          }
+          q[y * W + x] = (int16_t) v;
+        }
+      }
+    }
+    return true;
+  }
 }  // namespace
 
 TEST(FlatMvWire, RoundTripRandomAndExtremes) {
@@ -43,6 +75,73 @@ TEST(FlatMvWire, RoundTripRandomAndExtremes) {
     EXPECT_EQ(dy, qy);
     EXPECT_EQ(out.grid_w, w);
     EXPECT_EQ(out.grid_h, h);
+  }
+}
+
+// §REVIEW-1224 P7-2：連續殘差 0 一次搬 8 格，結果（含壞資料被拒收的位置）要和逐格做完全相同
+TEST(FlatMvWire, BlockDecodeMatchesPerCellDecode) {
+  std::mt19937 rng(20261223);
+  auto compare = [](const std::vector<uint8_t> &body) {
+    flat_mv_wire::header_t out {};
+    std::vector<int16_t> dx, dy, rx, ry;
+    const bool ok = flat_mv_wire::decode(body.data(), body.size(), out, dx, dy);
+    ASSERT_EQ(ok, ref_decode(body.data(), body.size(), rx, ry));
+    ASSERT_EQ(dx, rx);
+    ASSERT_EQ(dy, ry);
+  };
+  for (int iter = 0; iter < 600; ++iter) {
+    // 每一種寬度餘數都要有；內容：靜止、整片平移、幾塊在動、每列／每欄不同、滿的亂數
+    const int w = iter < 40 ? 1 + iter : (int) (1 + rng() % 200);
+    const int h = 1 + rng() % 40;
+    std::vector<int16_t> qx(w * h, 0), qy(w * h, 0);
+    const int kind = iter % 6;
+    const int16_t px = (int16_t) ((int) (rng() % 61) - 30);
+    const int16_t py = (int16_t) ((int) (rng() % 61) - 30);
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        const size_t i = (size_t) y * w + x;
+        if (kind == 1 || (kind == 2 && x > w / 3 && x < w / 2 && y > h / 4)) {
+          qx[i] = px;
+          qy[i] = py;
+        } else if (kind == 3) {
+          qx[i] = (int16_t) (y * 3);
+          qy[i] = (int16_t) (x / 9);
+        } else if (kind == 4) {
+          qx[i] = (int16_t) rng();
+          qy[i] = (int16_t) rng();
+        }
+      }
+    }
+    for (int k = 0; kind == 5 && k < 1 + w * h / 40; ++k) {
+      qx[rng() % qx.size()] = (int16_t) ((int) (rng() % 9) - 4);
+      qy[rng() % qy.size()] = (int16_t) ((int) (rng() % 9) - 4);
+    }
+    std::vector<uint8_t> body;
+    flat_mv_wire::encode(hdr((uint16_t) w, (uint16_t) h), qx.data(), qy.data(), body);
+    compare(body);
+    {
+      flat_mv_wire::header_t out {};
+      std::vector<int16_t> dx, dy;
+      ASSERT_TRUE(flat_mv_wire::decode(body.data(), body.size(), out, dx, dy));
+      ASSERT_EQ(dx, qx);
+      ASSERT_EQ(dy, qy);
+    }
+    if (body.size() > sizeof(flat_mv_wire::header_t) + 1) {
+      // 截短的位元流、少宣告幾個位元、亂掉的位元組
+      std::vector<uint8_t> cut(body.begin(), body.begin() + (long) (sizeof(flat_mv_wire::header_t) + rng() % (body.size() - sizeof(flat_mv_wire::header_t))));
+      compare(cut);
+      flat_mv_wire::header_t less {};
+      std::memcpy(&less, body.data(), sizeof(less));
+      less.payload_bits -= 1 + rng() % std::min<uint32_t>(less.payload_bits, 9);
+      std::vector<uint8_t> bits = body;
+      std::memcpy(bits.data(), &less, sizeof(less));
+      compare(bits);
+      std::vector<uint8_t> bad = body;
+      for (int k = 0; k < 3; ++k) {
+        bad[sizeof(flat_mv_wire::header_t) + rng() % (bad.size() - sizeof(flat_mv_wire::header_t))] = rng() % 2 ? 0xFF : (uint8_t) rng();
+      }
+      compare(bad);
+    }
   }
 }
 
