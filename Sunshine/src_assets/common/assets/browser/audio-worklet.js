@@ -8,6 +8,7 @@ const BASE_TARGET = 60 * MS;
 const MAX_TARGET = 140 * MS;
 const MAX_LEVEL = 200 * MS;
 const FADE = 96;
+const QUIET = 300 * MS; // 放完之後這麼久才有下一包＝主機這段時間沒有聲音
 
 class Ring extends AudioWorkletProcessor {
   constructor() {
@@ -26,6 +27,9 @@ class Ring extends AudioWorkletProcessor {
     this.trimmed = 0;
     this.calm = 0;
     this.tick = 0;
+    this.clock = 0; // 放了多少樣本，當時鐘用
+    this.cameAt = 0; // 上一包什麼時候到
+    this.dryAt = -1; // 什麼時候放完的；-1＝還沒放完，或已經算過
     this.fadeIn = false;
     this.src = null;
     // 資料通道由主執行緒轉交過來，之後 worker 直接寫進來
@@ -39,8 +43,18 @@ class Ring extends AudioWorkletProcessor {
     if (m.flush) {
       this.read = this.write;
       this.playing = false;
+      this.dryAt = -1;
       return;
     }
+    // §REVIEW-1224 P10 漏掉的 1：主機沒出聲時根本不送，放完不一定是線路斷。很快又有下一包的才是：這條網路需要更多緩衝，
+    // 之後穩定了再慢慢收回來
+    if (this.dryAt >= 0 && this.clock - this.dryAt < QUIET) {
+      this.underruns++;
+      this.calm = 0;
+      this.target = Math.min(MAX_TARGET, this.target + 20 * MS);
+    }
+    this.dryAt = -1;
+    this.cameAt = this.clock;
     if (m.gap) {
       // 從最後一個樣本滑到 0，接縫才不會有「啪」一聲
       const i0 = (this.write - 1 + CAP) % CAP;
@@ -92,7 +106,8 @@ class Ring extends AudioWorkletProcessor {
     const n = outL.length;
     let level = this.write - this.read;
 
-    if (!this.playing && level >= this.target) {
+    // 比緩衝還短的聲音湊不到那麼多：後面沒有了就直接放完，不要留到下一次
+    if (!this.playing && (level >= this.target || (level >= 4 && this.clock - this.cameAt > this.target))) {
       this.playing = true;
       this.smooth = level;
       this.gain = 0;
@@ -110,10 +125,7 @@ class Ring extends AudioWorkletProcessor {
     for (let i = 0; i < n; i++) {
       if (this.playing && this.write - this.read < 4) {
         this.playing = false;
-        this.underruns++;
-        this.calm = 0;
-        // 這條網路需要更多緩衝；之後穩定了再慢慢收回來
-        this.target = Math.min(MAX_TARGET, this.target + 20 * MS);
+        this.dryAt = this.clock;
       }
       if (this.playing) {
         const p = Math.floor(this.read);
@@ -130,6 +142,7 @@ class Ring extends AudioWorkletProcessor {
       outR[i] = this.lastR;
     }
 
+    this.clock += n;
     this.calm += n;
     if (this.calm > 20 * RATE && this.target > BASE_TARGET) {
       this.target -= 10 * MS;

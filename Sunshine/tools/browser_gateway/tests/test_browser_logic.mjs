@@ -1,4 +1,4 @@
-// 前端不靠畫面就能測的規則：畫面的節拍、輸入的開關、手把、解碼失敗怎麼退、補幀停用、文字分段、換路時的順序、ADPCM。瀏覽器的東西全部用假的：
+// 前端不靠畫面就能測的規則：畫面的節拍、聲音的緩衝、輸入的開關、手把、解碼失敗怎麼退、補幀停用、文字分段、換路時的順序、ADPCM。瀏覽器的東西全部用假的：
 //   node test_browser_logic.mjs [test_audio_convert 產生檔案的資料夾]
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -280,6 +280,66 @@ await test('真的一直晚到時，照樣算得出來、多留一張', async ()
   const roll = dice();
   const r = await pace({ fps: 60, hz: 144, secs: 40, late: () => (roll() < 0.25 ? roll() * 50 : 0) });
   assert.ok(r.empty > 40 && r.deep > 0.5, JSON.stringify(r));
+});
+
+// ── 聲音的緩衝（§REVIEW-1224 P10 漏掉的 1） ──
+let Ring = null;
+globalThis.AudioWorkletProcessor = class { port = {}; };
+globalThis.registerProcessor = (_, c) => (Ring = c);
+await load('audio-worklet.js');
+
+/** 正式的緩衝，每包 10 ms。sound(t)：主機這時候有沒有聲音（沒有就不送）；late(t)：這包晚到幾毫秒 */
+function listen(secs, sound, late = () => 0) {
+  const r = new Ring();
+  let info = null;
+  r.port.onmessage({ data: { port: { postMessage: (m) => (info = m) } } });
+  const packets = [];
+  let before = 0;
+  for (let t = 0; t < secs * 1000; t += 10) if (sound(t)) packets.push((before = Math.max(before, t + late(t))));
+  const heard = []; // 每 1 ms 有沒有聲音
+  let most = 0;
+  let level = 0;
+  let playing = 0;
+  for (let n = 0; n < secs * 48000; n += 128) {
+    while (packets.length && packets[0] <= n / 48) {
+      packets.shift();
+      r.push({ l: new Float32Array(480).fill(0.5), r: new Float32Array(480).fill(0.5) });
+    }
+    const out = [new Float32Array(128), new Float32Array(128)];
+    r.process([], [out]);
+    for (let i = 0; i < 128; i++) if (out[0][i] > 0.25) heard[Math.floor((n + i) / 48)] = true;
+    most = Math.max(most, info?.target ?? 0);
+    if (r.playing) {
+      playing++;
+      level += (r.write - r.read) / 48;
+    }
+  }
+  return { underruns: r.underruns, most, level: level / playing, heard };
+}
+
+await test('主機沒出聲不算斷線，緩衝不變大', () => {
+  for (const [on, every] of [[1000, 5000], [30000, 60000]]) {
+    const r = listen(180, (t) => t % every < on);
+    assert.deepEqual([r.underruns, r.most], [0, 60], `${on}/${every}: ${r.level}`);
+    assert.ok(r.level < 65, String(r.level));
+  }
+});
+
+await test('比緩衝還短的提示音也馬上放完', () => {
+  for (const ms of [20, 50, 100]) {
+    const { heard } = listen(31, (t) => t % 3000 < ms);
+    for (let at = 0; at < 30000; at += 3000) {
+      const n = heard.slice(at, at + 250).filter(Boolean).length;
+      assert.ok(n > ms - 5 && n < ms + 5, `${ms} ms at ${at}: ${n}`);
+    }
+    assert.ok(heard.filter(Boolean).length < (ms + 5) * 11, String(heard.filter(Boolean).length));
+  }
+});
+
+await test('線路真的斷斷續續時照樣加大緩衝', () => {
+  const r = listen(60, () => true, (t) => (t % 2000 < 150 ? 150 - (t % 2000) : 0));
+  assert.ok(r.underruns >= 2 && r.most >= 100, JSON.stringify([r.underruns, r.most]));
+  assert.ok(r.heard.slice(30000).filter(Boolean).length > 29500, String(r.heard.slice(30000).filter(Boolean).length));
 });
 
 // 以下都是這次加的模組，舊版沒有
