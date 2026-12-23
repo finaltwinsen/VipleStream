@@ -571,6 +571,32 @@ if(FREEBSD)
 endif()
 
 add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/inputtino")
+
+# §INPUTTINO-REPRESS：inputtino 有一條執行緒每 50 ms 把按著的鍵再按一次，跟按下／放開之間沒有互斥：剛好排在「放開」後面的那一下會讓鍵
+# 一直按著。核心對已經按著的鍵再收到按下一律忽略（input.c 只在狀態改變時才往上送），重送本來就沒有作用，所以直接拿掉。
+# 子模組不改，用改過的那一份來編；上游改寫這一段時設定會停下來，要回來重看還需不需要。
+set(_viple_kb_in "${CMAKE_SOURCE_DIR}/third-party/inputtino/src/uinput/keyboard.cpp")
+set(_viple_kb_out "${CMAKE_CURRENT_BINARY_DIR}/viple_inputtino_keyboard.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_viple_kb_in}")
+file(READ "${_viple_kb_in}" _viple_kb)
+string(REPLACE "for (auto key : state->cur_press_keys) {" "if (false) { short key = 0;" _viple_kb_new "${_viple_kb}")
+if(_viple_kb_new STREQUAL _viple_kb)
+    message(FATAL_ERROR "inputtino keyboard.cpp changed; review INPUTTINO-REPRESS in linux.cmake")
+endif()
+set(_viple_kb_old "")
+if(EXISTS "${_viple_kb_out}")
+    file(READ "${_viple_kb_out}" _viple_kb_old)
+endif()
+if(NOT _viple_kb_old STREQUAL _viple_kb_new)
+    file(WRITE "${_viple_kb_out}" "${_viple_kb_new}")
+endif()
+get_target_property(_viple_inputtino_src libinputtino SOURCES)
+list(TRANSFORM _viple_inputtino_src REPLACE "^.*src/uinput/keyboard\\.cpp$" "${_viple_kb_out}")
+if(NOT _viple_kb_out IN_LIST _viple_inputtino_src)
+    message(FATAL_ERROR "inputtino no longer lists src/uinput/keyboard.cpp; review INPUTTINO-REPRESS in linux.cmake")
+endif()
+set_target_properties(libinputtino PROPERTIES SOURCES "${_viple_inputtino_src}")
+
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES inputtino::libinputtino)
 file(GLOB_RECURSE INPUTTINO_SOURCES
         ${CMAKE_SOURCE_DIR}/src/platform/linux/input/inputtino*.h
