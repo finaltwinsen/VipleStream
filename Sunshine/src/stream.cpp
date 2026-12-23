@@ -11068,6 +11068,16 @@ namespace stream {
       // §REVIEW-1103：原本在 videoThread 的 recv_ping 之後才寫，control 執行緒那時可能已在讀
       // （unique_ptr 從 null 變非 null 的無鎖發布）→ 移到這裡，session 加入清單、執行緒啟動之前。
       stage = "vr abr";
+      // §REVIEW-1224：主機設的最大位元率以前只有 FFmpeg 的編碼器與 Linux 的 CUDA 直送會照做，Windows 原生 NVENC 開場與調碼率都不看。
+      // 在這裡夾一次，之後不論用哪個編碼器、自動碼率怎麼調都不會超過。VR 有自己的上限（vr_abr_ceiling_kbps），不套
+      if (const int limit = config::video.max_bitrate; limit > 0 && !session.vr) {
+        auto &monitor = session.config.monitor;
+        if (monitor.bitrate > limit) {
+          BOOST_LOG(info) << "[VIPLE-ABR] host max_bitrate: " << monitor.bitrate << " -> " << limit << " kbps";
+          monitor.bitrate = limit;
+        }
+        session.config.relayStartKbps = std::min(session.config.relayStartKbps, limit);
+      }
       session.video.configuredBitrateKbps = session.config.monitor.bitrate;
       session.video.autoAdjustBitrate = session.config.autoAdjustBitrate;
       if (is_browser_session(session)) {
