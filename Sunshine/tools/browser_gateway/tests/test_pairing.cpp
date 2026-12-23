@@ -32,7 +32,7 @@ namespace gw {
 
   controller_t::~controller_t() = default;
 
-  void controller_t::add_connection(std::shared_ptr<ws_link_t>, device_t, std::string) {
+  void controller_t::add_connection(std::shared_ptr<ws_link_t>, device_t, std::string, std::string) {
   }
 
   std::optional<std::string> controller_t::viewer_name(std::string_view) const {

@@ -34,6 +34,7 @@ export class Session {
   constructor(canvas, on) {
     this.canvas = canvas;
     this.told = 0;
+    this.toldDirect = 0;
     this.on = on;
     this.exclude = [];
     this.size = null; // 這一場照螢幕算出來的解析度
@@ -135,9 +136,18 @@ export class Session {
     // 補幀要用 RTP 時間把向量對回畫面。瀏覽器不給的話，走 WebRTC 就只剩一半的張數又補不出來
     const rtc = (mode === '1' || (mode === 'worker' && (!motion || this.caps.rtpTime))) && !(motion && this.noRtpTime);
     return {
-      t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, motion, codecs,
+      t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, fromDirect: settings.auto ? lastRate(true) : 0, motion, codecs,
       transport: rtc ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
     };
+  }
+
+  /** 每秒一次；剛開始（剛換到直連時也是）還在摸索，不算那條線路的能力。0＝還不知道 */
+  #remember(kbps, direct) {
+    this.told++;
+    this.toldDirect = direct ? this.toldDirect + 1 : 0;
+    if (!kbps) return;
+    if (this.told >= 30 && this.told % 10 === 0) rememberRate(Math.min(kbps, this.entry)); // 直連的數字不能拿來當經過入口時的起點
+    if (this.toldDirect >= 30 && this.toldDirect % 10 === 0) rememberRate(kbps, true);
   }
 
   /** 要在使用者手勢裡呼叫（聲音）。傳回 false＝這個瀏覽器不能解碼 */
@@ -404,8 +414,7 @@ export class Session {
         break;
       case 'stats':
         this.info.server = m;
-        // 剛開始還在摸索，不算這條線路的能力
-        if (settings.auto && m.rate && ++this.told % 10 === 0 && this.told >= 30) rememberRate(Math.min(m.rate, this.entry)); // 直連的數字不能拿來當經過入口時的起點
+        if (settings.auto) this.#remember(m.keep ?? m.rate, m.via === 'rtc'); // 舊的閘道沒有 keep
         break;
       case 'pong':
         if (m.id === this.fence) this.#passed();

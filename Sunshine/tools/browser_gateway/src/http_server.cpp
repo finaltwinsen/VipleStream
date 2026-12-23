@@ -604,11 +604,12 @@ namespace gw {
         return write(http_server_t::impl_t::make(http::status::service_unavailable), false);
       }
       const auto address = direct_address(peer, req.count("X-Forwarded-For") + req.count("CF-Connecting-IP") + req.count("Forwarded") > 0);
+      const auto network = client_source(peer, http_server_t::impl_t::last_header(req, "X-Forwarded-For"), http_server_t::impl_t::last_header(req, "CF-Connecting-IP"));
       slot->cut = nullptr;
       slot.reset();  // 從這裡起不佔 HTTP 的名額
-      accept_websocket(std::move(stream), std::move(req), std::move(lease), [server = srv, device = *device, address](std::shared_ptr<ws_link_t> link) {
+      accept_websocket(std::move(stream), std::move(req), std::move(lease), [server = srv, device = *device, address, network](std::shared_ptr<ws_link_t> link) {
         if (!server->stopped) {
-          server->controller.add_connection(std::move(link), device, address);
+          server->controller.add_connection(std::move(link), device, address, network);
         }
       });
     }

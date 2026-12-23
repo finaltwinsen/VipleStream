@@ -5138,7 +5138,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [session] viewer disconnected; keeping the session for 20 s   /   viewer reattached   /   viewer did not come back; stopping
 [session] viewer left, quit_app=<bool>   /   ended, code=<quit|host|busy|error|replaced|revoked>
 [stream] connected   /   stage failed: <階段> (error <碼>)   /   connection failed (<碼>)   /   terminated with error <碼>
-[rtc] connected   →   video now goes over WebRTC   →   closed: <原因>
+[rtc] connected   →   video now goes over WebRTC (<目前> kbps, limit <上限>, remembered <直連上次撐得住的碼率，0＝不知道>)   →   closed: <原因>
 [rate] <舊> -> <新> kbps (queue <排隊> ms, loss <千分比> per mille, delivered <送達> kbps)
 ```
 - 看車上卡不卡：`[rate]` 往下降而且 `queue` 大＝線路窄；`loss` 大＝線路掉包。只有 `[rtc] closed` 而 `[rate]` 沒動＝UDP 那條斷了，畫面改走 WSS。

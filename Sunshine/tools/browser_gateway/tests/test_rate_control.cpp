@@ -498,10 +498,94 @@ int main() {
       r.on_feedback(fb);
     }
     CHECK(r.current_kbps() == 6000);
+    CHECK(r.worth_keeping() == 10000);  // 什麼都沒學到：維持原本記得的，不是把起點記回去
     for (uint64_t t = 60200; t <= 63000; t += 200) {
       r.on_feedback({.now = t, .drained = true});  // 區網：回報到的時候都收完了
     }
     CHECK(r.current_kbps() == 8500);
+  }
+  {  // 值得記的碼率：爬到一半離開，記得的比現在高；降過就只信現在的
+    rate_controller_t r;
+    r.start(10000, true, 0);
+    CHECK(r.worth_keeping() == 0);  // 還不知道
+    r.on_feedback({0, 20, 0});
+    r.on_feedback({5000, 20, 0});
+    CHECK(r.worth_keeping() == 6300);
+    r.start(10000, true, 0, 9000);
+    r.on_feedback({0, 20, 0});
+    r.on_feedback({700, 20, 0});
+    r.on_feedback({1400, 20, 0});
+    CHECK(r.current_kbps() > 6000 && r.worth_keeping() == 9000);
+    r.on_feedback({2000, 20, 200});
+    CHECK(r.current_kbps() < 6500 && r.worth_keeping() == r.current_kbps());
+  }
+  {  // §REVIEW-1224 P10-6：接上直連時走回記得的碼率；沒有排隊才走，塞住就作廢；離開後不再往那裡爬
+    rate_controller_t r;
+    r.start(6000, true, 0, 6000);
+    r.on_transport_change(1000);
+    r.set_limit(30000);
+    r.recall(30000);
+    const int from = r.current_kbps();
+    CHECK(from <= 6000);  // 不跳
+    uint64_t t = 1000;
+    for (; t <= 12000; t += 200) {
+      r.on_feedback({t, 10, 0});
+    }
+    CHECK(r.current_kbps() == 25500);
+    r.on_transport_change(t);
+    r.set_limit(6000);
+    r.recall(0);
+    CHECK(r.current_kbps() == 6000 && r.worth_keeping() == 0);
+    r.start(8000, false, 0);  // 固定碼率不受影響
+    r.recall(30000);
+    r.on_feedback({100, 10, 0});
+    CHECK(r.current_kbps() == 8000);
+  }
+  {  // 直連的記憶
+    direct_memory_t m;
+    m.attach(0, "a", "net1", 20000);
+    CHECK(m.kbps() == 20000);  // 還沒有自己的經驗：用頁面記的
+    m.on_lowered(500);  // 開場時入口自己塞住，跟直連無關
+    CHECK(m.kbps() == 20000);
+    m.on_enter(1000);
+    m.on_leave(60000, 25000);
+    CHECK(m.kbps() == 25000);  // 斷了再接：用剛才撐住的
+    m.on_enter(75000);
+    m.on_lowered(90000);
+    CHECK(m.kbps() == 0);
+    m.on_leave(91000, 15000);  // 剛降過就斷：不可以又衝回去
+    CHECK(m.kbps() == 0);
+    m.attach(92000, "a", "net1", 20000);  // 頁面自動重連，帶的還是開場那個舊數字
+    CHECK(m.kbps() == 0);
+    m.on_enter(100000);
+    m.on_leave(103000, 15000);  // 接上沒多久就斷
+    CHECK(m.kbps() == 0);
+    m.on_enter(110000);
+    m.on_leave(120000, 15000);
+    CHECK(m.kbps() == 15000);
+    m.on_lowered(130000);  // 退回入口之後降的也算：網路變差了
+    CHECK(m.kbps() == 0);
+    m.on_enter(140000);
+    m.on_leave(150000, 12000);
+    m.attach(151000, "a", "net2", 20000);  // 換了網路
+    CHECK(m.kbps() == 0);
+    m.on_enter(152000);
+    m.on_leave(160000, 9000);
+    m.attach(161000, "a", "", 20000);  // 這次不知道從哪來：不當成換了網路
+    CHECK(m.kbps() == 9000);
+    m.attach(162000, "a", "net2", 20000);
+    CHECK(m.kbps() == 9000);
+    m.seen(700000);
+    m.attach(1290000, "a", "net2", 20000);  // 一直在看，剛離開不久
+    CHECK(m.kbps() == 9000);
+    m.attach(1290000 + direct_memory_t::recent_ms + 1, "a", "net2", 21000);  // 隔很久：頁面記的比較新
+    CHECK(m.kbps() == 21000);
+    m.attach(1900000, "b", "net2", 0);  // 別的裝置
+    CHECK(m.kbps() == 0);
+    m.on_enter(1901000);
+    m.on_leave(1960000, 0);  // 固定碼率：沒學到東西，之後改成自動時用頁面記的
+    m.attach(1961000, "b", "net2", 18000);
+    CHECK(m.kbps() == 18000);
   }
   {  // 丟幀閘門
     ws_video_gate_t g;

@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace gw {
@@ -237,6 +239,16 @@ namespace gw {
     void on_transport_change(uint64_t now);
     /// 換了路徑，上限不同：直連撐得住的比經過入口多。只改上限，目前的碼率照規則慢慢爬
     void set_limit(int limit_kbps);
+    /**
+     * 換到的這條路上次撐得住多少：看著排隊幾秒內走回去（同 start 的 from_kbps）。0＝不知道，也不再往原本那條路的目標走。
+     * 在 on_transport_change()、set_limit() 之後呼叫
+     */
+    void recall(int from_kbps);
+    /**
+     * 值得記到下次的碼率；0＝沒有。降過或調升過才算知道這條線路的能力；一直沒有動靜的話維持原本記得的，
+     * 不然整場畫面都不動時，會把起點（記得的 85%）記回去，一場比一場低
+     */
+    int worth_keeping() const;
     /// host 回報實際套用的碼率與它允許的上限；applied_kbps 是負數＝這次的要求沒有成功
     void on_host_rate(int applied_kbps, int max_kbps);
 
@@ -299,17 +311,56 @@ namespace gw {
       uint64_t ceiling_ms;
       uint64_t last_down;
       bool ever_down;
+      double remembered;
+      bool learned;
     };
     std::optional<before_t> before;
     int64_t worst_delay {0};  ///< 這一波裡最久的延遲
     std::optional<uint64_t> moved_at;
     double probe_to {0};  ///< 開場要走回去的碼率；0＝沒有，照一般的規則
+    double remembered {0};  ///< 帶進來的線路能力；降過碼就作廢
+    bool learned {false};  ///< 這條路上調升或降過
     uint64_t evidence_at {0};  ///< 上一次有證據說線路載得動
     void note_sample(const feedback_t &fb);
     double noise() const;  ///< 抖動超過平常畫面大小不一造成的部分
     int64_t slack() const;  ///< 抖動大時各個門檻放寬多少
     std::optional<int64_t> new_level(uint64_t now) const;  ///< now 要是最後一筆樣本的時間
     bool accept_new_path(uint64_t now);
+  };
+
+  /**
+   * @brief §REVIEW-1224 P10-6：直連撐得住多少，接上直連時從哪裡走回去（交給 rate_controller_t::recall）。
+   *
+   * 直連在一場裡會斷線再接上好幾次，頁面重新連上時帶來的又是開場那個舊數字。所以頁面記的只在還沒有自己的經驗時用；
+   * 直連降過碼或斷過，就只信實際撐住一陣子的值；換了網路則全部忘掉。改走入口之後才降的也算：兩條共用兩端的網路。直連還沒接上之前
+   * 在入口降的不算：多半是入口自己比較窄，算進來的話，入口窄的人每一場都記不住。
+   * 回傳 0＝不知道，照一般的步伐慢慢爬。
+   */
+  class direct_memory_t {
+  public:
+    static constexpr uint64_t settled_ms = 5000;  ///< 撐這麼久才算數
+    static constexpr uint64_t recent_ms = 600000;  ///< 同一個人這麼久內回來，自己的經驗優先於頁面記的
+
+    /// 觀看者接上。network＝對方的網路（client_source），不知道時是空的
+    void attach(uint64_t now, std::string_view device, std::string_view network, int from_kbps);
+    /// 還在看：每秒叫一次
+    void seen(uint64_t now);
+    void on_enter(uint64_t now);  ///< 影像改走直連
+    void on_leave(uint64_t now, int kbps);  ///< 離開直連；kbps＝那時的 worth_keeping()
+    void on_lowered(uint64_t now);  ///< 碼率被降了，不管走哪條路
+
+    int kbps() const {
+      return value;
+    }
+
+  private:
+    std::string device;
+    std::string network;
+    int value {};
+    bool own {};  ///< value 是這段時間自己量到的
+    bool entered {};  ///< 這次接上之後走過直連
+    uint64_t seen_at {};
+    uint64_t unsettled_at {};  ///< 最後一次降碼或接上直連
   };
 
   /**

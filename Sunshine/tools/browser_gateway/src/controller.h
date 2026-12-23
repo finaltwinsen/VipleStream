@@ -30,8 +30,8 @@ namespace gw {
     controller_t(boost::asio::io_context &io, stream_backend_t &backend, auth_t &auth, rtc_config_t rtc);
     ~controller_t();
 
-    /// address＝瀏覽器自己的位址（direct_address），不確定時是空的
-    void add_connection(std::shared_ptr<ws_link_t> link, device_t device, std::string address);
+    /// address＝瀏覽器自己的位址（direct_address），不確定時是空的；network＝它從哪個網路來（client_source），不知道時是空的
+    void add_connection(std::shared_ptr<ws_link_t> link, device_t device, std::string address, std::string network);
     /// 正在看的瀏覽器的名稱（別的裝置在看才回傳）
     std::optional<std::string> viewer_name(std::string_view except_device) const;
     /// 撤銷：馬上斷掉這個裝置的所有連線
@@ -61,6 +61,7 @@ namespace gw {
       std::shared_ptr<ws_link_t> link;
       device_t device;
       std::string address;
+      std::string network;
       role_e role {role_e::none};
       int invalid {};
       uint64_t since {};
@@ -82,6 +83,7 @@ namespace gw {
       bool adaptive {true};
       int entry_kbps {};  ///< 經過入口（WebSocket）時的上限；req.limit_kbps 是直連時的，兩者取大的
       int from_kbps {};  ///< 瀏覽器記得的上次線路能力；0＝不知道
+      int from_direct_kbps {};  ///< 同上，直連的
       transport_e transport {transport_e::auto_};
     };
 
@@ -124,6 +126,7 @@ namespace gw {
     void on_feedback(const nlohmann::json &m);
     void on_note(conn_t &c, std::string_view note);
     void heard_from(int id, conn_t &c);
+    void leave_direct(uint64_t now);
     void on_rtc_report(uint16_t highest_seq, int32_t cumulative_lost);
     void adjust_rate(const feedback_t &fb);
 
@@ -194,6 +197,7 @@ namespace gw {
     bool key_wanted {};
     std::optional<uint64_t> key_asked;
     rate_controller_t rate;
+    direct_memory_t direct_memory;
     int direct_kbps {};  ///< 走直連時的碼率上限；經過入口時用 running.entry_kbps
     std::unique_ptr<audio_convert_t> converter;  ///< 有人要才建
     send_clock_t clock;

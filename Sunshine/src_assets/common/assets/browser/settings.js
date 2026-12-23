@@ -54,6 +54,7 @@ export function save(patch) {
 }
 
 const RATE = 'viple.rate';
+const RATE_DIRECT = 'viple.rate.direct';
 const RATE_DAYS = 7;
 
 /** 自動碼率的上限：再高也看不出差別的量，一個像素約 0.1 位元；張數少一半時每張可以多用一點 */
@@ -112,19 +113,19 @@ export function measureHz() {
 /** 螢幕顯示得出來的張數才列 */
 export const fpsChoices = () => [30, 60, 90, 120].filter((f) => f <= 60 || f <= hz * 1.04 || f === settings.fps);
 
-/** 上次這條線路撐得住多少，下次從附近開始；太舊的不算 */
-export function lastRate() {
+/** 上次這條線路撐得住多少，下次從附近開始；太舊的不算。直連常是經過入口的好幾倍，分開記（§REVIEW-1224 P10-6） */
+export function lastRate(direct = false) {
   try {
-    const r = JSON.parse(localStorage.getItem(RATE));
+    const r = JSON.parse(localStorage.getItem(direct ? RATE_DIRECT : RATE));
     return r && Date.now() - r.at < RATE_DAYS * 864e5 && r.kbps >= 500 && r.kbps <= 50000 ? Math.round(r.kbps) : 0;
   } catch {
     return 0;
   }
 }
 
-export function rememberRate(kbps) {
+export function rememberRate(kbps, direct = false) {
   try {
-    localStorage.setItem(RATE, JSON.stringify({ kbps, at: Date.now() }));
+    localStorage.setItem(direct ? RATE_DIRECT : RATE, JSON.stringify({ kbps, at: Date.now() }));
   } catch {
     // 存不了就每次從預設值開始
   }

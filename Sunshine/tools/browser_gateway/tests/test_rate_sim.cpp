@@ -37,6 +37,7 @@ namespace {
     };
     uint64_t direct_at = 0;  ///< 什麼時候從入口（TCP）改走直連（UDP）
     int direct_limit = 0;
+    int direct_from = 0;  ///< 直連上次撐得住多少（direct_memory_t::kbps）
     uint64_t one_way = 40;
     uint64_t frame_ms = 16;
     /// 畫面在動嗎；不動時主機每 200 毫秒送一張
@@ -130,6 +131,9 @@ namespace {
         udp = true;
         rate.on_transport_change(t);
         rate.set_limit(link.direct_limit);
+        if (link.direct_from > 0) {
+          rate.recall(link.direct_from);
+        }
         clock.reset();
         meter.reset();
         gate.open();
@@ -404,6 +408,32 @@ int main() {
     const auto n = run(other, udp, 60);
     std::printf("  %s remembered 12 Mbps: 10 Mbps after %.1f s; on a 2 Mbps line the queue is %lld ms at most, %lld ms without memory\n", udp ? "udp" : "tcp", k.first_reach(0, 10000), static_cast<long long>(o.queue_in(0, 60000)), static_cast<long long>(n.queue_in(0, 60000)));
     CHECK(k.first_reach(0, 10000) < 6 && o.queue_in(0, 60000) <= n.queue_in(0, 60000) + 20);
+  }
+  // §REVIEW-1224 P10-6：接上直連時記得上次的能力。區網的來回比一格還短，也要走得動；換了比較差的網路不可以塞得更久
+  for (const uint64_t one_way : {1u, 4u, 20u, 40u}) {
+    link_t known;
+    known.limit = known.from = 12442;
+    known.direct_at = 3000;
+    known.direct_limit = known.direct_from = 31104;
+    known.one_way = one_way;
+    known.capacity = [](uint64_t) {
+      return 300000.0;
+    };
+    const auto k = run(known, false, 90);
+    known.direct_from = 0;
+    const auto n = run(known, false, 90);
+    known.direct_from = known.direct_limit;
+    known.capacity = [](uint64_t) {
+      return 14000.0;
+    };
+    const auto narrow = run(known, false, 90);
+    known.direct_from = 0;
+    const auto unknown = run(known, false, 90);
+    std::printf("  one way %2u ms, direct remembered: 25 Mbps after %.1f s, %.1f s without memory; on a 14 Mbps line the queue is %lld ms once and %lld ms later, without memory %lld and %lld ms\n", static_cast<unsigned>(one_way), k.first_reach(3000, 25000), n.first_reach(3000, 25000), static_cast<long long>(narrow.queue_in(3000, 15000)), static_cast<long long>(narrow.queue_in(15000, 90000)), static_cast<long long>(unknown.queue_in(3000, 15000)), static_cast<long long>(unknown.queue_in(15000, 90000)));
+    CHECK(k.first_reach(3000, 25000) < 10);
+    // 記錯了最多就是一步的份量塞一次（每步 30%，一兩秒才看得出來），記憶跟著作廢，之後不會再犯
+    CHECK(narrow.queue_in(3000, 15000) < 600);
+    CHECK(narrow.queue_in(15000, 90000) <= unknown.queue_in(15000, 90000) + 60);
   }
   // §REVIEW-1224 P10-2：畫面 5 分鐘不動之後一有動作：碼率不可以是憑空爬上去的
   for (const bool udp : {true, false}) {

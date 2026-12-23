@@ -351,8 +351,29 @@ const { MAX_CHARS, MAX_LINES, splitText } = await load('typing.js');
 const { decodeAdpcm } = await load('adpcm.js');
 const { AudioPipe } = await load('audio-pipe.js');
 const { PAD, packReleaseAll } = await load('protocol.js');
-const { allowBlend, blendBlocked, blockBlend } = await load('settings.js');
+const { allowBlend, blendBlocked, blockBlend, lastRate } = await load('settings.js');
 const RELEASE = kinds([packReleaseAll()])[0];
+
+// ── 記住線路撐得住的碼率（P10-6） ──
+await test('入口與直連的碼率分開記；剛換過去的前半分鐘不算、還不知道的不記', () => {
+  const { s } = session();
+  s.entry = 6000;
+  const stats = (n, m) => {
+    for (let i = 0; i < n; i++) s.fromWorker({ k: 'msg', m: { t: 'stats', ...m } });
+  };
+  stats(40, { rate: 3600, keep: 0, via: 'ws' }); // 畫面一直沒動：起點不是量到的能力
+  assert.deepEqual([lastRate(), lastRate(true)], [0, 0]);
+  stats(20, { rate: 5000, keep: 5000, via: 'ws' });
+  assert.deepEqual([lastRate(), lastRate(true)], [5000, 0]);
+  stats(29, { rate: 14000, keep: 14000, via: 'rtc' });
+  assert.deepEqual([lastRate(), lastRate(true)], [6000, 0]);
+  stats(1, { rate: 14000, keep: 14000, via: 'rtc' });
+  assert.deepEqual([lastRate(), lastRate(true)], [6000, 14000]);
+  stats(20, { rate: 4000, keep: 4000, via: 'ws' });
+  assert.deepEqual([lastRate(), lastRate(true)], [4000, 14000]);
+  stats(10, { rate: 4500, via: 'ws' }); // 舊的閘道
+  assert.equal(lastRate(), 4500);
+});
 
 // ── 輸入的開關（M1） ──
 function surface() {

@@ -198,9 +198,8 @@ namespace gw {
     // §REVIEW-1223 R2 M3：這次的線路不一定跟上次一樣，留一點餘地。記得的比平常的起點高時也不直接從那裡開始：可能已經換了一個網路，
     // 一開場就塞爆。從平常的起點出發，確認沒有排隊就幾秒內走過去（probe_to）。
     const double usual = limit * 0.6;
-    const double known = from_kbps > 0 ? std::min(from_kbps * 0.85, limit) : usual;
-    current = adaptive ? std::max(std::min(known, usual), lowest) : limit;
-    probe_to = adaptive && known > current ? known : 0;
+    current = adaptive ? std::max(from_kbps > 0 ? std::min(from_kbps * 0.85, usual) : usual, lowest) : limit;
+    recall(from_kbps);
     evidence_at = now;
     applied = 0;
     requested = 0;
@@ -227,6 +226,17 @@ namespace gw {
     moved_at.reset();
   }
 
+  void rate_controller_t::recall(int from_kbps) {
+    remembered = std::max(from_kbps, 0);
+    learned = false;
+    const double known = std::min(from_kbps * 0.85, limit);
+    probe_to = adaptive && known > current ? known : 0;
+  }
+
+  int rate_controller_t::worth_keeping() const {
+    return static_cast<int>(std::min(learned ? std::max(current, remembered) : remembered, limit) + 0.5);
+  }
+
   void rate_controller_t::on_transport_change(uint64_t now) {
     base.reset();
     recent.clear();
@@ -238,6 +248,8 @@ namespace gw {
     ceiling = 0;
     ceiling_ms = ceiling_memory_ms;
     ever_down = false;
+    remembered = 0;
+    learned = false;
     raise_wait = recover_wait_ms;
     queue_delay = 0;
     good_since = now;
@@ -357,6 +369,8 @@ namespace gw {
       ceiling_ms = before->ceiling_ms;
       last_down = before->last_down;
       ever_down = before->ever_down;
+      remembered = before->remembered;
+      learned = before->learned;
     }
     moved_at = now;
     before.reset();
@@ -470,6 +484,7 @@ namespace gw {
       // 開場走回上次的能力：每一步都要看到新的樣本沒有排隊。沒有樣本時照下面一般的步伐
       if (fb.now - good_since >= probe_every_ms) {
         current = std::min(current * probe_step, probe_to);
+        learned = true;
         good_since = fb.now;
         raise_wait = current >= probe_to ? recover_wait_ms : raise_wait;
       }
@@ -488,6 +503,7 @@ namespace gw {
         ++raises;
       }
       current = std::min(current * (1 + step), limit);
+      learned = true;
       good_since = last_raise = fb.now;
       raise_wait = raise_every_ms;
     }
@@ -510,10 +526,12 @@ namespace gw {
 
   void rate_controller_t::back_off(uint64_t now, double factor) {
     if (!before) {
-      before = {current, ceiling, ceiling_ms, last_down, ever_down};
+      before = {current, ceiling, ceiling_ms, last_down, ever_down, remembered, learned};
       worst_delay = levels.empty() ? 0 : levels.back().delay;
     }
     probe_to = 0;
+    remembered = 0;
+    learned = true;
     // 又在差不多的地方塞住：線路就是這麼寬，記久一點。抖動大時不算：可能只是看錯，記久了會越記越低
     const bool same_place = ceiling > 0 && current > ceiling * 0.85 && current < ceiling * 1.15 && noise() < calm_wobble_ms / 2;
     if (ever_down && now - last_down > 3000) {
@@ -544,6 +562,54 @@ namespace gw {
     requested = applied = current;
     requested_at = now;
     return current_kbps();
+  }
+
+  void direct_memory_t::attach(uint64_t now, std::string_view who, std::string_view where, int from_kbps) {
+    const bool again = !device.empty() && who == device && now - seen_at <= recent_ms;
+    const bool moved = again && !where.empty() && !network.empty() && where != network;
+    if (moved) {
+      value = 0;
+      own = true;  // 頁面帶來的也是在原本的網路記的
+    } else if (!again || !own) {
+      value = from_kbps;
+      own = false;
+    }
+    device = who;
+    if (!again || !where.empty()) {
+      network = where;
+    }
+    seen_at = now;
+    entered = false;
+  }
+
+  void direct_memory_t::seen(uint64_t now) {
+    seen_at = now;
+  }
+
+  void direct_memory_t::on_enter(uint64_t now) {
+    entered = true;
+    unsettled_at = now;
+  }
+
+  void direct_memory_t::on_leave(uint64_t now, int kbps) {
+    seen_at = now;
+    if (now - unsettled_at < settled_ms) {
+      value = 0;
+    } else if (kbps > 0) {
+      value = kbps;
+    } else {
+      return;  // 整段都沒有動靜，或碼率是固定的：什麼都沒學到
+    }
+    own = true;
+  }
+
+  void direct_memory_t::on_lowered(uint64_t now) {
+    if (!entered) {
+      return;
+    }
+    value = 0;
+    own = true;
+    unsettled_at = now;
   }
 
   void ws_video_gate_t::require_key() {

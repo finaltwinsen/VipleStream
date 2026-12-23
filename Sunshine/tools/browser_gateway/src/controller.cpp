@@ -74,12 +74,12 @@ namespace gw {
 
   // ── 連線 ─────────────────────────────────────────────────────────────────
 
-  void controller_t::add_connection(std::shared_ptr<ws_link_t> link, device_t device, std::string address) {
+  void controller_t::add_connection(std::shared_ptr<ws_link_t> link, device_t device, std::string address, std::string network) {
     if (closing) {
       return;
     }
     const int id = next_id++;
-    conns[id] = {link, std::move(device), std::move(address), role_e::none, 0, now_ms(), now_ms(), false};
+    conns[id] = {link, std::move(device), std::move(address), std::move(network), role_e::none, 0, now_ms(), now_ms(), false};
     ws_events_t ev;
     ev.text = [this, id](std::string_view m) {
       on_text(id, m);
@@ -375,6 +375,7 @@ namespace gw {
     s.req.takeover = flag(m, "takeover");
     s.adaptive = flag(m, "auto", true);
     s.from_kbps = number(m, "from", 500, 50000).value_or(0);
+    s.from_direct_kbps = number(m, "fromDirect", 500, 50000).value_or(0);
     s.req.motion = flag(m, "motion");
     const auto transport = text(m, "transport");
     s.transport = transport == "ws" ? transport_e::ws : transport == "rtc" ? transport_e::rtc : transport_e::auto_;
@@ -563,6 +564,7 @@ namespace gw {
     // 碼率從頭探。§REVIEW-1223 R2 M3：要帶上次的線路能力，begin_session() 算好的那個在這裡會被蓋掉；
     // 網路換過也不要緊，比平常的起點高的部分是確認沒有排隊才走過去
     rate.start(want.entry_kbps, want.adaptive, now, want.from_kbps);
+    direct_memory.attach(now, viewer_device, find(viewer)->network, want.from_direct_kbps);
     running.entry_kbps = want.entry_kbps;
     direct_kbps = want.req.limit_kbps;
     apply_rate();
@@ -584,10 +586,17 @@ namespace gw {
   }
 
   void controller_t::detach_viewer() {
+    if (rtc.state == rtc_state_e::active) {
+      leave_direct(now_ms());
+    }
     viewer = 0;
     rtc_reset();
     info_sent = false;
     key_wanted = false;
+  }
+
+  void controller_t::leave_direct(uint64_t now) {
+    direct_memory.on_leave(now, rate.worth_keeping());
   }
 
   // ── 影音 ─────────────────────────────────────────────────────────────────
@@ -794,6 +803,7 @@ namespace gw {
     const int before = rate.current_kbps();
     rate.on_feedback(fb);
     if (const int after = rate.current_kbps(); after < before) {
+      direct_memory.on_lowered(fb.now);
       log::print(log::info, "[rate] {} -> {} kbps (queue {} ms, loss {} per mille, delivered {} kbps)", before, after, rate.queue_delay_ms(), fb.loss_permille, fb.delivered_kbps.value_or(-1));
     }
     apply_rate();
@@ -918,8 +928,13 @@ namespace gw {
     rtc.failures = 0;
     rate.on_transport_change(now);
     rate.set_limit(direct_kbps);
+    direct_memory.on_enter(now);
+    if (direct_memory.kbps() > 0) {
+      // §REVIEW-1224 P10-6：直連的上限是入口的兩倍以上，照一般的步伐要半分鐘才到，而且每次重連都要再等一次
+      rate.recall(direct_memory.kbps());
+    }
     send_video_info();
-    log::print(log::info, "[rtc] video now goes over WebRTC");
+    log::print(log::info, "[rtc] video now goes over WebRTC ({} kbps, limit {}, remembered {})", rate.current_kbps(), direct_kbps, direct_memory.kbps());
   }
 
   void controller_t::rtc_drop(uint64_t now, const char *reason, bool retry) {
@@ -927,6 +942,9 @@ namespace gw {
       return;
     }
     const bool was_active = rtc.state == rtc_state_e::active;
+    if (was_active) {
+      leave_direct(now);
+    }
     if (rtc.state != rtc_state_e::connecting && viewer != 0) {
       // 按住的東西可能是從 DataChannel 送來的，放開的訊息還卡在裡面、永遠到不了：不放開的話角色會一直往前走
       inputs.release(viewer);
@@ -955,6 +973,9 @@ namespace gw {
       ws_fallback = true;
       rate.on_transport_change(now);
       rate.set_limit(running.entry_kbps);
+      if (was_active) {
+        rate.recall(0);  // 還沒爬到的那個目標是直連的
+      }
       clock.reset();
       gate.require_key();
       info_sent = false;  // 關鍵幀來時再送一次 video（via ws），前端靠它切回去
@@ -1064,10 +1085,12 @@ namespace gw {
     const auto elapsed = std::max<uint64_t>(now - second_at, 1);
     second_at = now;
     if (viewer != 0 && state == state_e::streaming) {
+      direct_memory.seen(now);
       send(viewer, {
                      {"t", "stats"},
                      {"kbps", sent_bytes * 8 / elapsed},
                      {"rate", rate.current_kbps()},
+                     {"keep", rate.worth_keeping()},
                      {"fps", static_cast<int>(std::lround(sent_frames * 1000.0 / static_cast<double>(elapsed)))},
                      {"via", rtc.state == rtc_state_e::active ? "rtc" : "ws"},
                      {"rtt", last_rtt},
