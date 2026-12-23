@@ -1,5 +1,6 @@
 package com.limelight;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.StringReader;
 import java.security.cert.CertificateEncodingException;
@@ -32,6 +33,7 @@ import com.limelight.utils.ServerHelper;
 import com.limelight.vr.VrStreamActivity;
 import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
+import com.limelight.utils.SteamProfileGate;
 import com.limelight.utils.UiHelper;
 
 import android.app.Activity;
@@ -94,9 +96,16 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     private boolean showHiddenApps;
     private HashSet<Integer> hiddenAppIds = new HashSet<>();
 
-    // VipleStream H.4: Steam profile dropdown state.  Populated on first
-    // load via /steamprofiles; spinner fires onItemSelected when the
+    // 這一頁建立的時刻，[VIPLE-APPLIST] 的時間從這裡算
+    private long createdAtMs;
+    // 格線有過可以選的遊戲（只在 UI 執行緒用），見 focusGridOnFirstContent
+    private boolean gridHadContent;
+
+    // VipleStream H.4: Steam profile dropdown state.  Populated by
+    // /steamprofiles once the host is known to be reachable (the game
+    // grid never waits for it); spinner fires onItemSelected when the
     // user picks a different account, kicking off the async switch.
+    private final SteamProfileGate steamProfileGate = new SteamProfileGate();
     private LinearLayout steamProfileBar;
     private Spinner      steamProfileSpinner;
     private LinkedList<SteamProfile> steamProfiles = new LinkedList<>();
@@ -120,6 +129,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     private final static int GLASSES_VR_ID = 10;
 
     public final static String HIDDEN_APPS_PREF_FILENAME = "HiddenApps";
+    // uuid → 上次打開遊戲頁時這台主機有沒有 Steam 帳號清單
+    public final static String STEAM_PROFILE_PREF_FILENAME = "SteamProfileHosts";
 
     public final static String NAME_EXTRA = "Name";
     public final static String UUID_EXTRA = "UUID";
@@ -180,16 +191,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                     // icon.
                     populateAppGridWithCache();
 
-                    // VipleStream H.4: fetch Steam profiles list on the
-                    // same worker thread we're already on (we're inside
-                    // localBinder.waitForReady()'s callback).  Failures
-                    // are silent — vanilla Sunshine hosts return 404
-                    // and we just leave the dropdown hidden.
-                    if (computer.isVipleStreamPeer) {
-                        refreshSteamProfilesBlocking();
-                    }
-
-                    // Start updates
+                    // Start updates.  This also requests the Steam account
+                    // list (H.4) as soon as the host is known to be online,
+                    // on its own thread: the grid must not wait for it.
                     startComputerUpdates();
 
                     runOnUiThread(new Runnable() {
@@ -209,6 +213,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                             } catch (IllegalStateException e) {
                                 e.printStackTrace();
                             }
+                            LimeLog.info("[VIPLE-APPLIST] games shown +" + (SystemClock.elapsedRealtime() - createdAtMs)
+                                    + "ms count=" + appGridAdapter.getCount());
                         }
                     });
                 }
@@ -295,6 +301,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                     return;
                 }
 
+                requestSteamProfilesIfNeeded(details);
+
                 // App list is the same or empty
                 if (details.rawAppList == null || details.rawAppList.equals(lastRawApplist)) {
 
@@ -368,6 +376,8 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        createdAtMs = SystemClock.elapsedRealtime();
+
         // Assume we're in the foreground when created to avoid a race
         // between binding to CMS and onResume()
         inForeground = true;
@@ -412,6 +422,13 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         // vanilla Sunshine hosts.
         steamProfileBar     = findViewById(R.id.steamProfileBar);
         steamProfileSpinner = findViewById(R.id.steamProfileSpinner);
+        // 上次這台主機有帳號清單：先把那一列的位置空出來（看不到、也拿不到焦點）。
+        // 清單比遊戲晚到，那時才加這一列的話，遊戲會往下跳，正要點的人就點錯
+        if (getSharedPreferences(STEAM_PROFILE_PREF_FILENAME, MODE_PRIVATE).getBoolean(uuidString, false)) {
+            // 放一個空白項目，高度才會跟真的清單一樣
+            steamProfileSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new String[] {" "}));
+            steamProfileBar.setVisibility(View.INVISIBLE);
+        }
 
         // Bind to the computer manager service
         // §REVIEW-1104：bind 成功就記住，onDestroy 一律 unbind；不要等 managerBinder，連上前 finish 會漏 ServiceConnection
@@ -437,15 +454,42 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     // ── VipleStream H.4: Steam profile dropdown + async switch ─────────────
 
     /**
+     * 輪詢每次回報這台主機時呼叫（任何執行緒）。該問的時候開一條執行緒去問帳號清單，不佔用輪詢與 UI；
+     * 規則在 SteamProfileGate。
+     */
+    private void requestSteamProfilesIfNeeded(ComputerDetails details) {
+        final ComputerDetails.AddressTuple address = details.activeAddress;
+        final boolean directlyOnline = details.state == ComputerDetails.State.ONLINE &&
+                details.pairState == PairingManager.PairState.PAIRED && !details.onlineViaRelay;
+        if (!steamProfileGate.begin(details.isVipleStreamPeer, directlyOnline,
+                address == null ? null : address.toString(), SystemClock.elapsedRealtime())) {
+            return;
+        }
+        new Thread("Steam account list") {
+            @Override
+            public void run() {
+                boolean answered = false;
+                try {
+                    answered = refreshSteamProfilesBlocking();
+                } finally {
+                    steamProfileGate.finished(answered);
+                }
+            }
+        }.start();
+    }
+
+    /**
      * Hit /steamprofiles, populate the dropdown.  Runs on a worker
      * thread (caller's responsibility); does its own runOnUiThread for
      * UI work.  Silently no-ops when host isn't a VipleStream peer.
+     *
+     * @return true when the host answered, even if the answer is "no such feature"
      */
-    private void refreshSteamProfilesBlocking() {
+    private boolean refreshSteamProfilesBlocking() {
         // §REVIEW-1215 R034：先取區域變數再判空並使用，避免 onServiceDisconnected 設 null 後 NPE
         final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
         if (binder == null || computer == null || !computer.isVipleStreamPeer) {
-            return;
+            return false;
         }
         try {
             NvHTTP http = new NvHTTP(
@@ -461,16 +505,47 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                     // §REVIEW-1215 R034：Activity 正在銷毀／配置變更時不要更新舊 UI
                     if (isFinishing() || isDestroyed() || isChangingConfigurations()) return;
                     steamProfiles = fetched;
+                    LimeLog.info("[VIPLE-APPLIST] Steam accounts ready +" + (SystemClock.elapsedRealtime() - createdAtMs)
+                            + "ms count=" + fetched.size()
+                            + " space=" + (steamProfileBar.getVisibility() == View.GONE ? "new" : "kept"));
                     populateSteamProfileSpinner();
                 }
             });
+            return true;
         } catch (HostHttpResponseException e) {
-            // Vanilla Sunshine returns 404 on /steamprofiles — that's expected.
-            // Anything else is also non-fatal; just leave the dropdown hidden.
+            // A Linux host answers 503.  Any refusal is non-fatal; just
+            // leave the dropdown hidden.
             LimeLog.info("[H.4] /steamprofiles returned " + e.getErrorCode()
                     + " — hiding profile dropdown");
+            onSteamProfilesRefused();
+            return true;
+        } catch (FileNotFoundException e) {
+            // 404: a host without this feature
+            LimeLog.info("[H.4] /steamprofiles returned 404 — hiding profile dropdown");
+            onSteamProfilesRefused();
+            return true;
         } catch (Exception e) {
             LimeLog.warning("[H.4] /steamprofiles failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    // 主機說沒有清單（或不給這台裝置）：下次打開遊戲頁不必先留位置。這一頁已經有清單時（切換帳號之後重抓）不算
+    private void onSteamProfilesRefused() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (steamProfiles.isEmpty()) {
+                    rememberSteamProfiles(false);
+                }
+            }
+        });
+    }
+
+    private void rememberSteamProfiles(boolean any) {
+        SharedPreferences prefs = getSharedPreferences(STEAM_PROFILE_PREF_FILENAME, MODE_PRIVATE);
+        if (prefs.getBoolean(uuidString, false) != any) {
+            prefs.edit().putBoolean(uuidString, any).apply();
         }
     }
 
@@ -480,8 +555,13 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
      */
     private void populateSteamProfileSpinner() {
         if (steamProfileSpinner == null) return;
-        if (steamProfiles == null || steamProfiles.isEmpty()) {
-            steamProfileBar.setVisibility(View.GONE);
+        final boolean any = steamProfiles != null && !steamProfiles.isEmpty();
+        rememberSteamProfiles(any);
+        if (!any) {
+            // 位置已經空出來的話這次就留著、只是看不到；現在收掉，遊戲會往上跳。下次打開才不留
+            if (steamProfileBar.getVisibility() != View.GONE) {
+                steamProfileBar.setVisibility(View.INVISIBLE);
+            }
             return;
         }
         // Build display strings (persona names, with "•" prefix on the
@@ -1196,9 +1276,23 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                     // stale ordering until the user re-enters settings).
                     appGridAdapter.resort();
                     appGridAdapter.notifyDataSetChanged();
+                    focusGridOnFirstContent();
                 }
             }
         });
+    }
+
+    // 格線是空的時候不能聚焦，receiveAbsListView 那次 requestFocus 沒有作用；沒有快取、遊戲比帳號清單晚到時，
+    // 焦點就會先落在帳號那一列。第一次有遊戲可以選就把焦點交給格線，遙控器與手把才會從遊戲開始
+    private void focusGridOnFirstContent() {
+        final AbsListView grid = findViewById(R.id.fragmentView);
+        if (gridHadContent || grid == null || appGridAdapter.getCount() == 0) {
+            return;
+        }
+        gridHadContent = true;
+        if (!grid.hasFocus()) {
+            grid.requestFocus();
+        }
     }
 
     @Override
@@ -1240,6 +1334,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         UiHelper.applyStatusBarPadding(listView);
         registerForContextMenu(listView);
         listView.requestFocus();
+        gridHadContent |= appGridAdapter.getCount() > 0;
     }
 
     public static class AppObject {

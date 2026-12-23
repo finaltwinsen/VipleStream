@@ -1022,6 +1022,10 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 .edit()
                 .remove(details.uuid)
                 .apply();
+        getSharedPreferences(AppView.STEAM_PROFILE_PREF_FILENAME, MODE_PRIVATE)
+                .edit()
+                .remove(details.uuid)
+                .apply();
 
         for (int i = 0; i < pcGridAdapter.getCount(); i++) {
             ComputerObject computer = (ComputerObject) pcGridAdapter.getItem(i);
