@@ -118,6 +118,16 @@ public class NvConnection {
         return usedRelay && context.streamConfig.getVrLaunch() == null;
     }
 
+    // 使用者可能已經離開、正在等這一場的 /launch 回來再補送 /cancel。經中繼的 /launch 也比較久，那張登記一起改成中繼的上限
+    private void noteRelayUsed() {
+        usedRelay = true;
+        synchronized (releaseLock) {
+            if (lateCancelTicket != null && cancelsViaRelay()) {
+                lateCancelTicket.markViaRelay();
+            }
+        }
+    }
+
     /** 經中繼送這一場的 /cancel；cancelsViaRelay() 是 true 才可以呼叫，而且不可以在主執行緒。ticket 是 null＝沒有登記。 */
     public RelayQuit.Result cancelViaRelay(SessionReleaseGate.Ticket ticket) {
         if (ticket != null) {
@@ -289,6 +299,9 @@ public class NvConnection {
             if (startThreadActive && lateCancelTicket == null) {
                 lateCancelTicket = SessionReleaseGate.SHARED.open(context.serverCert,
                         context.streamConfig.getApp().getAppId());
+                if (cancelsViaRelay()) {
+                    lateCancelTicket.markViaRelay();
+                }
             }
         }
         // §REVIEW-1215 R040：不修——stop() 無條件拆全域 MoonBridge、網路監看在鎖外釋放的順序維持原樣；改成只有擁有者才拆會動到所有串流的收尾順序，沒有實機驗過。
@@ -543,7 +556,7 @@ public class NvConnection {
                 serverInfo = resp;
                 usedRelayForServerInfo = true;
                 // §REVIEW-1104：記錄 serverinfo 走過 relay，stop() 清掉 relayTunnel 後仍保留此旗標
-                usedRelay = true;
+                noteRelayUsed();
             } else {
                 throw directFail;
             }
@@ -857,7 +870,7 @@ public class NvConnection {
         // gamesession-only (resume path was incorrectly reported as failed).
         if (launchResp != null && launchResp.contains("sessionUrl0")) {
             // §REVIEW-1104：記錄 launch/resume 走過 relay，stop() 清掉 relayTunnel 後仍保留此旗標
-            usedRelay = true;
+            noteRelayUsed();
             if ("launch".equals(verb)) {
                 freshLaunchElapsed = android.os.SystemClock.elapsedRealtime();
             }
