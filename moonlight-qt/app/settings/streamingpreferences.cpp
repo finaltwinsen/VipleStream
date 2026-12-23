@@ -1,6 +1,5 @@
 #include "streamingpreferences.h"
-#include "frucbackendmigrate.h"  // §NO-DML
-#include "streaming/frucsrvtriple.h"  // §FRUC-SRV-3X
+#include "frucbackendmigrate.h"
 #include "utils.h"
 #include "backend/sfenv.h"
 #include "clioverride.h"
@@ -12,7 +11,6 @@
 #include <QLocale>
 #include <QReadWriteLock>
 #include <QAtomicInt>
-#include <QtMath>
 
 #include <QtDebug>
 
@@ -43,17 +41,9 @@
 #define SER_FRUCBACKEND "frucBackend"
 #define SER_RENDERERSEL "rendererSelection"
 #define SER_LINUXVIDEOFRONTEND "linuxVideoFrontend"  // §F6
-#define SER_FRUCQUALITY "frucQuality"
 #define SER_UPSCALINGMODE "upscalingMode"  // §UPSCALE-2D
-#define SER_VKFRUCNVOF  "vkfrucEnableNvOf"   // §B-NVOF UI 整合
-#define SER_VKFRUCTRIPLE "vkfrucEnableTriple" // §B2 UI 整合
-#define SER_VKFRUCPASSIVE "vkfrucPassiveMode" // §R2-γ 主動/被動補幀切換
-// §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測結果 cache。process 啟動時 vkfruc.cpp
-// 透過 StreamingPreferences::get() 寫入這三個 field 並 save()。
-#define SER_VKFRUC_DETECTED_TIER     "vkfrucDetectedTier"
-#define SER_VKFRUC_DETECTED_GPU_NAME "vkfrucDetectedGpuName"
-#define SER_VKFRUC_BENCHMARK_NS      "vkfrucBenchmarkNs"
-#define SER_VKFRUC_EDGE_MV_THRESHOLD "vkfrucEdgeMvThreshold"  // §β.11.b
+#define SER_VKFRUCTRIPLE "vkfrucEnableTriple"
+#define SER_VKFRUCPASSIVE "vkfrucPassiveMode"  // 設定版本 4 起不用了，只有搬移時讀
 #define SER_DESIGNVARIANT "designVariant"
 #define SER_APPSORTMODE "appSortMode"
 #define SER_RELAYURL "relayUrl"
@@ -114,10 +104,19 @@
 #define SER_VREYEHEIGHT "vreyeheight"
 #define SER_LANGUAGE "language"
 
-// §FLAT-FRUC-SRV-AUTO（2026-12-02）：3＝補幀方式預設改「主機協力（內插）」。
-// 舊版（<3）的 0 是當時的預設 Generic，無法區分「沒設過」與「手動選 Generic」，
-// 因此只把值仍是舊預設 0 的設定遷移；手動選過 NVOF／server 等其他方式的一律保留（DirectML 與 NCNN/RIFE 已移除，見 migrateFrucBackend）。
-#define CURRENT_DEFAULT_VER 3
+// 4＝補幀只剩主機協力，舊的引擎、被動模式、三倍與預設碼率要轉換（frucbackendmigrate.h）
+#define CURRENT_DEFAULT_VER 4
+
+// 設定版本 4 起不用的鍵：存檔時移除。舊版寫回來的話 defaultver 也會是舊的，下次載入重新搬移一次
+static const char* const k_RemovedKeys[] = {
+    "frucQuality",
+    "vkfrucEnableNvOf",
+    SER_VKFRUCPASSIVE,
+    "vkfrucEdgeMvThreshold",
+    "vkfrucDetectedTier",
+    "vkfrucDetectedGpuName",
+    "vkfrucBenchmarkNs",
+};
 
 static StreamingPreferences* s_GlobalPrefs;
 
@@ -211,24 +210,32 @@ void StreamingPreferences::reload()
     autoResolution = settings.value(SER_AUTORES, !settings.contains(SER_WIDTH)).toBool();
     autoFps = settings.value(SER_AUTOFPS, !settings.contains(SER_FPS)).toBool();
     enableYUV444 = settings.value(SER_YUV444, false).toBool();
-    // VipleStream: read enableFrameInterpolation BEFORE bitrate, so
-    // getDefaultBitrate() can factor it into the default (halved
-    // host encode fps + small source-quality headroom). Upstream
-    // read this after bitrate; moving it up is the minimum change
-    // to let the default be FRUC-aware without restructuring load.
+    // 補幀的設定要在碼率之前讀：預設碼率看主機實際送的幀率
     enableFrameInterpolation = settings.value(SER_FRAMEINTERP, false).toBool();
     qInfo() << "[VIPLE-PREFS] reload: fps =" << fps
             << "enableFrameInterpolation =" << enableFrameInterpolation
             << "(raw registry: fps=" << settings.value(SER_FPS).toString()
             << "frameInterp=" << settings.value(SER_FRAMEINTERP).toString() << ")";
-    bitrateKbps = settings.value(SER_BITRATE,
-        getDefaultBitrate(width, height, fps, enableYUV444,
-                          enableFrameInterpolation)).toInt();
-    if (bitrateKbps <= 0) {  // §REVIEW-1111（第二輪）
-        bitrateKbps = getDefaultBitrate(width, height, fps, enableYUV444, enableFrameInterpolation);
+    // RS_AUTO 走 ffmpeg 標準的順序（Windows 是 D3D11VA 優先，再來 DXVA2、Vulkan、軟解），讓它自己挑第一個開得起來的
+    rendererSelection = static_cast<RendererSelection>(settings.value(SER_RENDERERSEL, static_cast<int>(RS_AUTO)).toInt());
+    vkfrucEnableTriple = settings.value(SER_VKFRUCTRIPLE, false).toBool();
+    autoAdjustBitrate = settings.value(SER_AUTOADJUSTBITRATE, true).toBool();
+    bitrateKbps = settings.value(SER_BITRATE, 0).toInt();
+    const int storedBackend = settings.value(SER_FRUCBACKEND, static_cast<int>(FB_SERVER_ASSIST)).toInt();
+    if (defaultVer < 4) {
+        migrateFrucSettings(storedBackend, settings.value(SER_VKFRUCPASSIVE, false).toBool());
+    }
+    else {
+        // 每次都檢查：這個值可能是手動改的
+        frucBackend = static_cast<FrucBackend>(FrucBackendMigrate::normalizeBackend(storedBackend));
+        if (frucBackend != storedBackend) {
+            qInfo() << "[VIPLE-FRUC-MIGRATE] unknown backend" << storedBackend << "->" << static_cast<int>(frucBackend);
+        }
+    }
+    if (bitrateKbps <= 0) {  // 沒存過，或存的值壞了
+        bitrateKbps = DefaultBitrate::forSettings(width, height, fps, enableYUV444, enableFrameInterpolation, vkfrucEnableTriple);
     }
     unlockBitrate = settings.value(SER_UNLOCK_BITRATE, false).toBool();
-    autoAdjustBitrate = settings.value(SER_AUTOADJUSTBITRATE, true).toBool();
     adaptiveBitrate = settings.value(SER_ADAPTIVEBITRATE, true).toBool();
     enableVsync = settings.value(SER_VSYNC, true).toBool();
     gameOptimizations = settings.value(SER_GAMEOPTS, true).toBool();
@@ -236,21 +243,6 @@ void StreamingPreferences::reload()
     multiController = settings.value(SER_MULTICONT, true).toBool();
     enableMdns = settings.value(SER_MDNS, true).toBool();
     autoWakeOnLan = settings.value(SER_AUTOWOL, false).toBool();
-    // enableFrameInterpolation already read above (before bitrate)
-    // so getDefaultBitrate can be FRUC-aware.
-    // §FLAT-FRUC-SRV-AUTO：從來沒存過（新安裝）→ 主機協力（內插）。已經有值的人先照舊讀，
-    // 下面再用 settings 版本把「舊版預設 Generic」遷移成新的預設；其他方式不動。
-    frucBackend = static_cast<FrucBackend>(settings.value(SER_FRUCBACKEND, static_cast<int>(FB_SERVER_ASSIST)).toInt());
-    // §J.3.e.2.i (v1.4.137) — 預設改 RS_AUTO，走 ffmpeg 標準 cascade
-    // （Windows = D3D11VA 優先 → DXVA2 → Vulkan → SW），讓 ffmpeg 自己挑
-    // 第一個能 init 的 hwaccel。等同 upstream Moonlight 行為，user 不用
-    // 手動選 renderer 就拿到穩定 path.  歷史：v1.3.308 從 RS_VULKAN 退成
-    // RS_D3D11；本次加 RS_AUTO 並改成預設。Vulkan 路徑（VkFruc native
-    // VK_KHR_video_decode + SW upload）在 NV 596.36 driver 上有 ONLY-mode
-    // NVDEC device-lost、AMD APU 上 video session memory bind 226MB 階段
-    // driver crash、PARALLEL+SW 路徑單核 80+ ms/frame 的 perf 限制。
-    // 舊 user 在 settings 已選 Vulkan/D3D11 的不被改動，仍依設定走。
-    rendererSelection = static_cast<RendererSelection>(settings.value(SER_RENDERERSEL, static_cast<int>(RS_AUTO)).toInt());
     // §F6 — Linux 視訊 frontend，預設 AUTO。超出已知範圍（例如之後版本新增的
     // 值被舊版讀到）一律退回 AUTO。
     {
@@ -260,7 +252,6 @@ void StreamingPreferences::reload()
         }
         linuxVideoFrontend = static_cast<LinuxVideoFrontend>(lvf);
     }
-    frucQuality = static_cast<FrucQuality>(settings.value(SER_FRUCQUALITY, static_cast<int>(FQ_BALANCED)).toInt());
     // §UPSCALE-2D — 超出已知範圍（舊版／損毀設定）一律退回預設「品質」。
     {
         int um = settings.value(SER_UPSCALINGMODE, static_cast<int>(US_QUALITY)).toInt();
@@ -269,30 +260,6 @@ void StreamingPreferences::reload()
         }
         upscalingMode = static_cast<UpscalingMode>(um);
     }
-    // §B-NVOF / §B2 — Vulkan-renderer-only 補幀進階開關.
-    //   - NVOF (HW optical flow) 量化 testufo 三指標贏 software block-match
-    //     (commit 71d1592, c82196e). §J.3.e.2.i.44 (v1.4.108) 預設改 ON
-    //     (NV GPU 自動啟用, 非 NV 沒 VK_NV_optical_flow extension 自動 fall
-    //     back block-match 不會 crash). 開 PROF log [VIPLE-VKFRUC-NVOF-PROF]
-    //     觀測 dispatches / fails / chain_mean. 連 30 frame nvOFExecuteVk
-    //     fail 自我 demote m_NvOfReady=false 整 session 走 block-match.
-    //     依據: v1.4.107 4-hour PixArk session zero-drop + Pyramid 解耦修好
-    //     block-match fallback 也夠輕 (cmpDur mean 4.29ms / 0% drop).
-    //   - TRIPLE 60→180 infrastructure ship'd (commit bc88eba) 但只有 180Hz
-    //     panel 用得上, 仍 opt-in.
-    // env var (`VIPLE_VKFRUC_NV_OF` / `VIPLE_VKFRUC_TRIPLE`) 仍是 dev escape
-    // hatch — v1.4.108 起 helper 改用 qEnvironmentVariableIsSet, =0 真的
-    // 會 override prefs ON (之前 silently no-op).
-    vkfrucEnableNvOf   = settings.value(SER_VKFRUCNVOF, true).toBool();
-    vkfrucEnableTriple = settings.value(SER_VKFRUCTRIPLE, false).toBool();
-    vkfrucPassiveMode  = settings.value(SER_VKFRUCPASSIVE, false).toBool();
-    // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測結果 cache 讀回。default
-    // VGT_UNKNOWN 表示「尚未偵測」。
-    vkfrucDetectedTier     = static_cast<VkfrucGpuTier>(
-        settings.value(SER_VKFRUC_DETECTED_TIER, static_cast<int>(VGT_UNKNOWN)).toInt());
-    vkfrucDetectedGpuName  = settings.value(SER_VKFRUC_DETECTED_GPU_NAME, QString()).toString();
-    vkfrucBenchmarkNs      = settings.value(SER_VKFRUC_BENCHMARK_NS, qint64(0)).toLongLong();
-    vkfrucEdgeMvThreshold  = settings.value(SER_VKFRUC_EDGE_MV_THRESHOLD, 8.0f).toFloat();
     designVariant = static_cast<DesignVariant>(settings.value(SER_DESIGNVARIANT, static_cast<int>(DV_SAFE)).toInt());
     // VipleStream H Phase 2.2: default to ASM_RECENT so users see their
     // recently-played Steam games at the top — which is what they
@@ -441,17 +408,6 @@ void StreamingPreferences::reload()
             windowMode = WindowMode::WM_FULLSCREEN_DESKTOP;
         }
     }
-    if (defaultVer < 3) {
-        // §FLAT-FRUC-SRV-AUTO：2.0.383 起補幀方式預設改「主機協力（內插）」。舊版把 Generic（0）
-        // 當預設寫進設定，所以值還是 0 的一律視為沒選過、遷移；1～5 是使用者選過的方式，保留。
-        if (frucBackend == FB_GENERIC) {
-            frucBackend = FB_SERVER_ASSIST;
-        }
-    }
-
-    // §NO-DML（2026-12-14）、§NO-RIFE（2026-12-21）：DirectML 與 NCNN/RIFE 補幀已移除。不掛在 defaultVer 底下、每次都檢查：
-    // 舊版降級再升級、或手動改設定檔都可能再寫回 2 或 3。轉換後的值在下次 save() 寫回設定。
-    frucBackend = migrateFrucBackend(static_cast<int>(frucBackend), rendererSelection, true);
 
     // Fixup VCC value to the new settings format with codec and HDR separate
     if (videoCodecConfig == VCC_FORCE_HEVC_HDR_DEPRECATED) {
@@ -460,25 +416,35 @@ void StreamingPreferences::reload()
     }
 }
 
-// §NO-DML／§NO-RIFE：轉換規則在 frucbackendmigrate.h（純邏輯、有單元測試）；這裡確認常數跟 enum 對得上。
-static_assert(FrucBackendMigrate::kGeneric == StreamingPreferences::FB_GENERIC, "frucBackend 0");
-static_assert(FrucBackendMigrate::kNvidiaOf == StreamingPreferences::FB_NVIDIA_OF, "frucBackend 1");
-static_assert(FrucBackendMigrate::kServerAssist == StreamingPreferences::FB_SERVER_ASSIST, "frucBackend 4");
-static_assert(FrucBackendMigrate::kServerAssistLl == StreamingPreferences::FB_SERVER_ASSIST_LL, "frucBackend 5");
+static_assert(FrucBackendMigrate::kSettingsVersion == CURRENT_DEFAULT_VER, "settings version");
+static_assert(FrucBackendMigrate::kInterpolate == StreamingPreferences::FB_SERVER_ASSIST, "frucBackend 4");
+static_assert(FrucBackendMigrate::kLowLatency == StreamingPreferences::FB_SERVER_ASSIST_LL, "frucBackend 5");
 
-StreamingPreferences::FrucBackend StreamingPreferences::migrateFrucBackend(int stored, RendererSelection renderer, bool logChange)
+void StreamingPreferences::migrateFrucSettings(int storedBackend, bool passive)
 {
-    const int migrated = FrucBackendMigrate::migrate(stored, renderer == RS_VULKAN);
-    if (logChange && migrated != stored) {
-        const char* reason = (stored == FrucBackendMigrate::kRemovedDirectMl) ? " (DirectML, removed)" :
-                             (stored == FrucBackendMigrate::kRemovedNcnn)     ? " (NCNN, removed)" :
-                                                                                " (unknown)";
-        qInfo().nospace() << "[VIPLE-FRUC-MIGRATE] frucBackend=" << stored
-                          << reason
-                          << " -> " << migrated
-                          << (migrated == FB_GENERIC ? " (Generic; Vulkan renderer)" : " (server-assisted)");
+    FrucBackendMigrate::Stored in;
+    in.width = width;
+    in.height = height;
+    in.fps = fps;
+    in.yuv444 = enableYUV444;
+    in.interpolation = enableFrameInterpolation;
+    in.vulkanRenderer = rendererSelection == RS_VULKAN;
+    in.backend = storedBackend;
+    in.passive = passive;
+    in.triple = vkfrucEnableTriple;
+    in.bitrateKbps = bitrateKbps;
+    in.bitrateFollowsDefault = autoAdjustBitrate;
+    const FrucBackendMigrate::Migrated out = FrucBackendMigrate::migrate(in);
+
+    if (out.backend != storedBackend || passive || out.triple != in.triple || out.bitrateKbps != in.bitrateKbps) {
+        qInfo().nospace() << "[VIPLE-FRUC-MIGRATE] v4: backend " << storedBackend << " -> " << out.backend
+                          << ", triple " << (in.triple ? 1 : 0) << " -> " << (out.triple ? 1 : 0)
+                          << ", bitrate " << in.bitrateKbps << " -> " << out.bitrateKbps
+                          << (out.bitrateWasDefault ? " (was the old default)" : " (kept)");
     }
-    return static_cast<FrucBackend>(migrated);
+    frucBackend = static_cast<FrucBackend>(out.backend);
+    vkfrucEnableTriple = out.triple;
+    bitrateKbps = out.bitrateKbps;
 }
 
 bool StreamingPreferences::shouldPreferVulkanVideoFrontend() const
@@ -678,16 +644,8 @@ QVariantMap StreamingPreferences::settingsMap() const
     kv.insert(SER_FRUCBACKEND, static_cast<int>(frucBackend));
     kv.insert(SER_RENDERERSEL, static_cast<int>(rendererSelection));
     kv.insert(SER_LINUXVIDEOFRONTEND, static_cast<int>(linuxVideoFrontend));
-    kv.insert(SER_FRUCQUALITY, static_cast<int>(frucQuality));
     kv.insert(SER_UPSCALINGMODE, static_cast<int>(upscalingMode));
-    kv.insert(SER_VKFRUCNVOF, vkfrucEnableNvOf);
     kv.insert(SER_VKFRUCTRIPLE, vkfrucEnableTriple);
-    kv.insert(SER_VKFRUCPASSIVE, vkfrucPassiveMode);
-    // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測結果 cache 寫入。
-    kv.insert(SER_VKFRUC_DETECTED_TIER, static_cast<int>(vkfrucDetectedTier));
-    kv.insert(SER_VKFRUC_DETECTED_GPU_NAME, vkfrucDetectedGpuName);
-    kv.insert(SER_VKFRUC_BENCHMARK_NS, vkfrucBenchmarkNs);
-    kv.insert(SER_VKFRUC_EDGE_MV_THRESHOLD, vkfrucEdgeMvThreshold);
     kv.insert(SER_DESIGNVARIANT, static_cast<int>(designVariant));
     kv.insert(SER_APPSORTMODE, static_cast<int>(appSortMode));
     kv.insert(SER_RELAYURL, relayUrl);
@@ -779,6 +737,9 @@ void StreamingPreferences::save()
     for (auto it = kv.cbegin(); it != kv.cend(); ++it) {
         settings.setValue(it.key(), it.value());
     }
+    for (const char* key : k_RemovedKeys) {
+        settings.remove(key);
+    }
     qInfo() << "[VIPLE-PREFS] save: enableFrameInterpolation ="
             << enableFrameInterpolation;
     if (pinned > 0) {
@@ -820,114 +781,7 @@ bool StreamingPreferences::bitrateLooksDefault() const
 
 int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool yuv444, bool fruc)
 {
-    // v1.4.151 §R2-α-2: 還原 v1.4.145 半切邏輯 (R1-2 revert).
-    // FRUC dual present 時 server 只推一半 fps real, bitrate 也對應半切.
-    // R1-2 不砍半的版本造成 default bitrate 高估, 浪費頻寬 + 加重 client decode 壓力.
-    int effectiveFps = fps;
-    bool passiveFullFps = false;  // §REVIEW-1104（使用者決策 B）：被動補幀 host 送全幀，不加 FRUC headroom
-    if (fruc) {
-        // §REVIEW-1104：預設位元率跟 host fps 對齊（Vulkan 被動＝全 fps、Vulkan triple 才 /3、其餘 FRUC 含 fps>180 都 /2）；建構中 s_GlobalPrefs 還沒設，改讀 QSettings
-        bool vulkan = false;
-        bool passivePref = false;
-        bool triplePref = false;
-        StreamingPreferences* prefs = s_GlobalPrefs;
-        FrucBackend backend = FB_SERVER_ASSIST;
-        if (prefs != nullptr) {
-            vulkan = prefs->rendererSelection == RS_VULKAN;
-            passivePref = prefs->vkfrucPassiveMode;
-            triplePref = prefs->vkfrucEnableTriple;
-            backend = prefs->frucBackend;
-        }
-        else {
-            QSettings settings;
-            vulkan = static_cast<RendererSelection>(settings.value(SER_RENDERERSEL, static_cast<int>(RS_AUTO)).toInt()) == RS_VULKAN;
-            passivePref = settings.value(SER_VKFRUCPASSIVE, false).toBool();
-            triplePref = settings.value(SER_VKFRUCTRIPLE, false).toBool();
-            // §NO-DML：建構中的後備路徑也要套同一個轉換（不記 log，reload() 會記）
-            backend = migrateFrucBackend(settings.value(SER_FRUCBACKEND, static_cast<int>(FB_SERVER_ASSIST)).toInt(),
-                                         static_cast<RendererSelection>(settings.value(SER_RENDERERSEL, static_cast<int>(RS_AUTO)).toInt()),
-                                         false);
-        }
-        // §FRUC-SRV-3X：與 session.cpp 共用 effectiveBitrateFps（Vulkan 或主機協力＋3x 照 fps/3 算，
-        // 主機協力忽略被動模式；D3D11／Auto 的一般補幀照 fps/2）。
-        const bool isSrvAssist = (backend == FB_SERVER_ASSIST || backend == FB_SERVER_ASSIST_LL);
-        const bool wantTriple = triplePref || qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0;
-        // §REVIEW-1215 R054：不修——改公式會讓已存的舊預設碼率不再被認成預設值（升版後這一場碼率改變）；
-        // 4:4:4 全幀與 fps 下限由 session 用 fruc=false 傳進來，這裡不自己再判一次
-        effectiveFps = FrucSrvTriple::effectiveBitrateFps(fps, vulkan, isSrvAssist, passivePref, wantTriple, passiveFullFps);
-    }
-
-    // Don't scale bitrate linearly beyond 60 FPS. It's definitely not a linear
-    // bitrate increase for frame rate once we get to values that high.
-    float frameRateFactor = (effectiveFps <= 60 ? effectiveFps : (qSqrt(effectiveFps / 60.f) * 60.f)) / 30.f;
-
-    // TODO: Collect some empirical data to see if these defaults make sense.
-    // We're just using the values that the Shield used, as we have for years.
-    static const struct resTable {
-        int pixels;
-        int factor;
-    } resTable[] {
-        { 640 * 360, 1 },
-        { 854 * 480, 2 },
-        { 1280 * 720, 5 },
-        { 1920 * 1080, 10 },
-        { 2560 * 1440, 20 },
-        { 3840 * 2160, 40 },
-        { -1, -1 },
-    };
-
-    // Calculate the resolution factor by linear interpolation of the resolution table
-    float resolutionFactor;
-    // §REVIEW-1111：很大的解析度相乘會溢位成負數、落到最低一檔；夾在表的範圍以上就會用最後一檔
-    const long long pixels64 = static_cast<long long>(width) * height;
-    int pixels = pixels64 > 0x7fffffffLL ? 0x7fffffff : (pixels64 < 0 ? 0 : static_cast<int>(pixels64));
-    for (int i = 0;; i++) {
-        if (pixels == resTable[i].pixels) {
-            // We can bail immediately for exact matches
-            resolutionFactor = resTable[i].factor;
-            break;
-        }
-        else if (pixels < resTable[i].pixels) {
-            if (i == 0) {
-                // Never go below the lowest resolution entry
-                resolutionFactor = resTable[i].factor;
-            }
-            else {
-                // Interpolate between the entry greater than the chosen resolution (i) and the entry less than the chosen resolution (i-1)
-                resolutionFactor = ((float)(pixels - resTable[i-1].pixels) / (resTable[i].pixels - resTable[i-1].pixels)) * (resTable[i].factor - resTable[i-1].factor) + resTable[i-1].factor;
-            }
-            break;
-        }
-        else if (resTable[i].pixels == -1) {
-            // Never go above the highest resolution entry
-            resolutionFactor = resTable[i-1].factor;
-            break;
-        }
-    }
-
-    if (yuv444) {
-        // This is rough estimation based on the fact that 4:4:4 doubles the amount of raw YUV data compared to 4:2:0
-        resolutionFactor *= 2;
-    }
-
-    // VipleStream: FRUC source-quality headroom.
-    // When frame interpolation is on, the encoder is running at
-    // half the display rate. Each encoded frame now has to carry
-    // enough detail to supply *two* displayed frames (itself +
-    // the interpolator's reconstruction), so a compressed source
-    // with the "just enough" default bitrate produces visible
-    // artefacts in the interpolated output. Add ~15% headroom —
-    // empirically a good balance between visual cleanup of the
-    // interpolated frame and total bandwidth (still well below
-    // the non-FRUC default, because the fps/2 halving dominates).
-    //
-    // Net effect at 4K120 FRUC-on: ~80 Mbps default
-    // (vs ~113 Mbps at 4K120 FRUC-off — lower, not higher).
-    // Net effect at 4K60 FRUC-on:  ~46 Mbps default
-    // (vs ~80 Mbps at 4K60 FRUC-off — same direction, halved.)
-    // §REVIEW-1104（使用者決策 B）：headroom 的理由是「一張來源要撐兩張顯示」，只適用主動補幀（host 半幀）
-    float frucHeadroom = (fruc && !passiveFullFps) ? 1.15f : 1.0f;
-
-    // §REVIEW-1111（第二輪）：fps 傳 0 或 1 時算出來會是 0；最少 500 kbps（滑桿的下限）
-    return qMax(500, qRound(resolutionFactor * frameRateFactor * frucHeadroom) * 1000);
+    // §REVIEW-1215 R054：4:4:4 與低於 30 fps 時主機其實送完整幀率，那由 session 用 fruc=false 傳進來，這裡不自己再判一次
+    const bool triple = s_GlobalPrefs != nullptr && s_GlobalPrefs->vkfrucEnableTriple;
+    return DefaultBitrate::forSettings(width, height, fps, yuv444, fruc, triple);
 }

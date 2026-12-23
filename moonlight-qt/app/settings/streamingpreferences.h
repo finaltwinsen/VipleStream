@@ -15,16 +15,8 @@ class StreamingPreferences : public QObject
 public:
     static StreamingPreferences* get(QQmlEngine *qmlEngine = nullptr);
 
-    // VipleStream: `fruc` reflects whether frame interpolation is
-    // ON (enableFrameInterpolation). When ON, the host actually
-    // encodes at fps/2 (see session.cpp — we request half frame rate
-    // from the server and reconstruct locally via FRUC), so the
-    // default bitrate must be computed against the *host-side*
-    // frame rate, not the user's target frame rate. A small
-    // headroom multiplier is then applied so the halved source
-    // keeps enough detail for the interpolator to work from.
-    // Defaulted to false so existing call sites that don't care
-    // (legacy) behave as before.
+    // fruc＝補幀開著（enableFrameInterpolation）：主機只送畫面幀率的 1/2，三倍時 1/3（看目前的 vkfrucEnableTriple），
+    // 預設碼率照主機實際送的幀率算，再多給一點讓來源乾淨。算法在 defaultbitrate.h。
     Q_INVOKABLE static int
     getDefaultBitrate(int width, int height, int fps, bool yuv444, bool fruc = false);
 
@@ -142,14 +134,11 @@ public:
 
     enum FrucBackend
     {
-        // 設定檔存的是整數，數值一律寫明、不可位移。
-        FB_GENERIC = 0,     // D3D11/GLES compute shader (low latency, default)
-        FB_NVIDIA_OF = 1,   // NVIDIA Optical Flow via CUDA (higher quality, higher latency)
-        // §NO-DML（2026-12-14）：2 原本是 DirectML（ONNX RIFE），模型下載點不存在、使用者 12-12 決定整個拿掉。
-        // §NO-RIFE（2026-12-21）：3 原本是 NCNN-Vulkan RIFE，使用者 12-21 決定整個拿掉。
-        // 2、3 皆保留空號不再使用；舊設定讀到 2 或 3 由 migrateFrucBackend() 轉成其他方式。
-        FB_SERVER_ASSIST = 4,     // §FLAT-FRUC-SRV：server 算向量、client 只做位移＋混合（內插，多半格延遲）
-        FB_SERVER_ASSIST_LL = 5,  // §FLAT-FRUC-SRV：同上但外推（不多加延遲，遮蔽邊緣較差）
+        // 設定檔存的是整數，數值不可位移。載入後只會是 4 或 5（frucbackendmigrate.h），0、1 留給還沒拿掉的舊程式編譯用
+        FB_GENERIC = 0,
+        FB_NVIDIA_OF = 1,
+        FB_SERVER_ASSIST = 4,     // 補幀：主機算向量，這裡只做位移＋混合（內插，多半格延遲）
+        FB_SERVER_ASSIST_LL = 5,  // 補幀（較低延遲）：往前推算，不多加延遲，遮蔽邊緣較差
     };
     Q_ENUM(FrucBackend);
 
@@ -166,14 +155,9 @@ public:
     // RS_D3D11 = 跟 RS_AUTO 行為一樣，但使用者明確選了 D3D11；保留以後當
     // 「不允許 helper 自動切到 Vulkan」的 hard-pin 用.
     //
-    // RS_VULKAN = 強制 Vulkan-first cascade + VkFrucRenderer (SW upload +
-    // dual-present + Vulkan compute FRUC).  AMD APU / 部分機種 native vulkan
-    // video decode 不穩，user 自願承擔.
+    // RS_VULKAN = 強制 Vulkan-first cascade + VkFrucRenderer。AMD 內顯等部分機種的 Vulkan 解碼不穩，由使用者自行選擇。
     //
-    // FRUC engine 對應：RS_AUTO/RS_D3D11 用 frucBackend 設定的 backend；
-    // RS_VULKAN 因為還沒接 IFRUCBackend 抽象，固定用 VkFruc 內建的 ME→
-    // median→warp compute（行為等同 FB_GENERIC），UI 會把 frucBackend
-    // dropdown disable + 顯示提示.
+    // 補幀跟這個設定無關：三種都能補。
     //
     // Enum 值穩定（QSettings backwards-compat）：RS_VULKAN=0 / RS_D3D11=1 /
     // RS_AUTO=2 是 v1.4.137 新增.
@@ -298,28 +282,14 @@ public:
     Q_PROPERTY(FrucQuality frucQuality MEMBER frucQuality NOTIFY frucQualityChanged)
     // §UPSCALE-2D — 串流解析度低於顯示時的空間放大品質（見 UpscalingMode）
     Q_PROPERTY(UpscalingMode upscalingMode MEMBER upscalingMode NOTIFY upscalingModeChanged)
-    // §B-NVOF UI 整合 2026-05-07 — Vulkan-only 補幀進階開關，跟既有的
-    // VIPLE_VKFRUC_NV_OF / VIPLE_VKFRUC_TRIPLE env var 平行：env var 優先
-    // (escape hatch / dev override)，沒設 env var 才看 settings.
-    // RS_D3D11 path 完全 ignore 這兩個 (UI 也只在 RS_VULKAN 時顯示).
+    // vkfrucEnableTriple＝補幀三倍（鍵名沿用舊的）。frucQuality、vkfrucEnableNvOf、vkfrucPassiveMode、vkfrucDetected*、
+    // vkfrucBenchmarkNs、vkfrucEdgeMvThreshold 不再存進設定檔、也沒有介面，一律是預設值；還有舊程式引用，之後一起刪
     Q_PROPERTY(bool vkfrucEnableNvOf MEMBER vkfrucEnableNvOf NOTIFY vkfrucEnableNvOfChanged)
     Q_PROPERTY(bool vkfrucEnableTriple MEMBER vkfrucEnableTriple NOTIFY vkfrucEnableTripleChanged)
-    // v1.4.153 §R2-γ — Vulkan FRUC 主動/被動模式切換.
-    //   false (default): 主動補幀 — server 砍半推 + always-on dual-present.
-    //                    可預期低 server 負載, 客戶端 GPU 必須夠強.
-    //   true: 被動補幀 — server 全推 UI fps, 客戶端依 recv% 動態升 ratio
-    //                    (recv ≥ 70% → 1x pass-through, 40-70% → 2x dual,
-    //                    < 40% → 3x triple). 適合 server 端不一定能滿推時.
     Q_PROPERTY(bool vkfrucPassiveMode MEMBER vkfrucPassiveMode NOTIFY vkfrucPassiveModeChanged)
-    // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測欄位。vkfrucDetectedTier 是
-    // process 啟動時被 vkfruc.cpp 寫入的偵測結果（heuristic），
-    // 之後存進 QSettings 讓下一次啟動讀 cache。vkfrucDetectedGpuName 用來
-    // 判斷 GPU 是否變更。vkfrucBenchmarkNs 保留舊設定欄位。三個都 read-only from QML side。
     Q_PROPERTY(VkfrucGpuTier vkfrucDetectedTier MEMBER vkfrucDetectedTier NOTIFY vkfrucDetectedTierChanged)
     Q_PROPERTY(QString vkfrucDetectedGpuName MEMBER vkfrucDetectedGpuName NOTIFY vkfrucDetectedGpuNameChanged)
     Q_PROPERTY(qint64 vkfrucBenchmarkNs MEMBER vkfrucBenchmarkNs NOTIFY vkfrucBenchmarkNsChanged)
-    // §β.11.b (v1.4.194) — warp shader edge-aware MV 閾值（L2² diff 單位）。
-    // 預設 8.0（= 2.83px L2）。太低留馬賽克 / 太高失邊緣銳利度。UI slider 2-20。
     Q_PROPERTY(float vkfrucEdgeMvThreshold MEMBER vkfrucEdgeMvThreshold NOTIFY vkfrucEdgeMvThresholdChanged)
     Q_PROPERTY(DesignVariant designVariant MEMBER designVariant NOTIFY designVariantChanged)
     Q_PROPERTY(AppSortMode appSortMode MEMBER appSortMode NOTIFY appSortModeChanged)
@@ -410,16 +380,16 @@ public:
     FrucBackend frucBackend;
     RendererSelection rendererSelection;  // §J.3.e.2.i — D3D11 vs Vulkan renderer
     LinuxVideoFrontend linuxVideoFrontend; // §F6 — Linux frontend（auto/vulkan/egl）
-    FrucQuality frucQuality;
+    FrucQuality frucQuality = FQ_BALANCED;
     UpscalingMode upscalingMode; // §UPSCALE-2D — 低於顯示解析度時的空間放大品質
-    bool vkfrucEnableNvOf;     // §B-NVOF — VK_NV_optical_flow 取代 software block-match ME
-    bool vkfrucEnableTriple;   // §B2 — TRIPLE 60→180 (兩 interp / server frame)
-    bool vkfrucPassiveMode;    // §R2-γ — false=主動補幀, true=被動補幀 (依 recv% 動態 ratio)
-    // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測結果 cache 欄位。
-    VkfrucGpuTier vkfrucDetectedTier;
+    bool vkfrucEnableTriple;   // 補幀三倍（一張真實畫面補兩張）；關＝兩倍
+    // 以下不再載入也不再存檔，永遠是這裡的值（見上面 Q_PROPERTY 的說明）
+    bool vkfrucEnableNvOf = true;
+    bool vkfrucPassiveMode = false;
+    VkfrucGpuTier vkfrucDetectedTier = VGT_UNKNOWN;
     QString       vkfrucDetectedGpuName;
-    qint64        vkfrucBenchmarkNs;
-    float         vkfrucEdgeMvThreshold;  // §β.11.b — warp edge-aware MV 閾值，預設 8.0
+    qint64        vkfrucBenchmarkNs = 0;
+    float         vkfrucEdgeMvThreshold = 8.0f;
     DesignVariant designVariant;
     AppSortMode appSortMode;
     QString relayUrl;      // VipleStream: signaling relay WebSocket URL
@@ -645,7 +615,6 @@ signals:
     void vkfrucEnableNvOfChanged();
     void vkfrucEnableTripleChanged();
     void vkfrucPassiveModeChanged();
-    // §J.3.e.2.i.11 (v1.4.66) — auto-tier 偵測欄位 NOTIFY signals。
     void vkfrucDetectedTierChanged();
     void vkfrucDetectedGpuNameChanged();
     void vkfrucBenchmarkNsChanged();
@@ -689,11 +658,9 @@ signals:
 private:
     explicit StreamingPreferences(QQmlEngine *qmlEngine);
 
-    // §NO-DML（2026-12-14）、§NO-RIFE（2026-12-21）：設定檔裡的補幀方式整數 → 目前有效的值。
-    // 2（已移除的 DirectML）、3（已移除的 NCNN/RIFE）與超出範圍的值轉成其他方式：Vulkan 渲染器
-    // 原本就不吃這個設定（走內建補幀，等同 Generic），轉 Generic 保持原行為；其餘轉成預設的主機協力
-    // （主機不支援時自動退回 Generic）。logChange＝有轉換時寫一行 [VIPLE-FRUC-MIGRATE]。
-    static FrucBackend migrateFrucBackend(int stored, RendererSelection renderer, bool logChange);
+    // 設定版本 3 → 4：把舊的補幀設定換成現在的（規則在 frucbackendmigrate.h）。reload() 讀完寬高、fps、4:4:4、補幀、
+    // 渲染器、三倍與碼率之後呼叫；結果寫進 frucBackend、vkfrucEnableTriple、bitrateKbps，記一行 [VIPLE-FRUC-MIGRATE]
+    void migrateFrucSettings(int storedBackend, bool passive);
 
     QString getSuffixFromLanguage(Language lang);
 
