@@ -3,6 +3,7 @@
  * @brief 協定大小、版本欄位與既有 viple_xr::InitMsg 的記憶體配置必須一致。
  */
 #include "src/platform/linux/vr_linux_capture.h"
+#include "tools/linux_vr/common/viple_vr_ipc.h"
 #include "viple_xr_proto.h"
 
 #include <cstdlib>
@@ -170,9 +171,13 @@ TEST(Proto, DefaultSocketFollowsXdg) {
   const std::string xdg = (std::filesystem::temp_directory_path() / "b6-xdg").string();
   ASSERT_EQ(::setenv("XDG_RUNTIME_DIR", xdg.c_str(), 1), 0);
   EXPECT_EQ(default_capture_socket_path(), xdg + "/viple-vr/capture.sock");
+  // §REVIEW-1224 S4-7：layer 的路徑式連線要連到 server 聽的那一個
+  EXPECT_EQ(viple_vr_ipc::runtime_socket_dir(std::getenv("XDG_RUNTIME_DIR"), ::getuid()) + "/capture.sock", default_capture_socket_path());
   ASSERT_EQ(::unsetenv("XDG_RUNTIME_DIR"), 0);
   // §REVIEW-1213 M9：沒有 XDG_RUNTIME_DIR 時是每個 uid 一個目錄
   EXPECT_EQ(default_capture_socket_path(), "/tmp/viple-vr-" + std::to_string((unsigned long) ::getuid()) + "/capture.sock");
+  EXPECT_EQ(viple_vr_ipc::runtime_socket_dir(nullptr, ::getuid()) + "/capture.sock", default_capture_socket_path());
+  EXPECT_EQ(viple_vr_ipc::runtime_socket_dir("", 7), "/tmp/viple-vr-7");
   if (had) {
     ASSERT_EQ(::setenv("XDG_RUNTIME_DIR", saved.c_str(), 1), 0);
   }

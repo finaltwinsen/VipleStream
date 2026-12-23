@@ -41,6 +41,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "../common/viple_vr_ipc.h"
 #include "../runtime/viple_xr_proto.h"
 #include "viple_dual_proto.h"
 
@@ -916,9 +917,11 @@ static void serve_x2(int socks[2], const Opts &o, const std::vector<char> &ptx_b
 }
 
 static int listen_sock(const char *name) {
-  const char *xdg = getenv("XDG_RUNTIME_DIR");
-  std::string dir = std::string(xdg ? xdg : "/tmp") + "/viple-vr";
+  // §REVIEW-1224 S4-7：跟 layer 的 conn_connect_dir() 同一個目錄規則；目錄要是自己的
+  const std::string dir = viple_vr_ipc::runtime_socket_dir(getenv("XDG_RUNTIME_DIR"), getuid());
   mkdir(dir.c_str(), 0700);
+  struct stat st {};
+  if (lstat(dir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) die("%s 不是自己的目錄", dir.c_str());
   sockaddr_un addr {};
   addr.sun_family = AF_UNIX;
   snprintf(addr.sun_path, sizeof addr.sun_path, "%s/%s", dir.c_str(), name);

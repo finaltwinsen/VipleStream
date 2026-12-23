@@ -276,10 +276,9 @@ namespace vos {
   /// 映射 $XDG_RUNTIME_DIR/viple-vr/eye_state（唯讀）；*how 是給 log 的來源說明（Linux 是空字串，log 跟搬進這個檔之前一樣）
   inline void *eye_state_map(size_t n, const char **how) {
     *how = "";
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
     // 目錄規則要跟寫這個檔的 runtime（viple_xr_platform_posix.h 的 runtime_dir()）逐字相同：
     // XDG_RUNTIME_DIR 是絕對路徑就用它，否則用每個 uid 一個的暫存目錄
-    std::string path = (xdg && xdg[0] == '/') ? std::string(xdg) + "/viple-vr/eye_state" : "/tmp/viple-vr-" + std::to_string((unsigned long) getuid()) + "/eye_state";
+    std::string path = viple_vr_ipc::runtime_socket_dir(getenv("XDG_RUNTIME_DIR"), getuid()) + "/eye_state";
     int fd = open(path.c_str(), O_RDONLY);
     if (fd < 0) return nullptr;
     // §REVIEW-1215 R031：檔案比映射長度短時 mmap 仍會成功，讀取會 SIGBUS；先確認大小（對齊 Windows 的 GetFileSizeEx 檢查）
@@ -303,12 +302,15 @@ namespace vos {
 
   /// 路徑式：$XDG_RUNTIME_DIR/viple-vr/<file>，試一次
   inline int conn_connect_dir(const char *file) {
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    // §REVIEW-1224 S4-7：目錄跟 server（default_capture_socket_path()）與 runtime 同一個規則；連上之後核對對方是同一個帳號
+    // （跟 conn_connect_name() 一樣），不是就不送
+    const std::string path = viple_vr_ipc::runtime_socket_dir(getenv("XDG_RUNTIME_DIR"), getuid()) + "/" + file;
     sockaddr_un addr {};
     addr.sun_family = AF_UNIX;
-    snprintf(addr.sun_path, sizeof addr.sun_path, "%s/viple-vr/%s", xdg ? xdg : "/tmp", file);
+    if (path.size() >= sizeof addr.sun_path) return -1;
+    memcpy(addr.sun_path, path.c_str(), path.size() + 1);
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-    if (fd >= 0 && connect(fd, (sockaddr *) &addr, sizeof addr) == 0) return fd;
+    if (fd >= 0 && connect(fd, (sockaddr *) &addr, sizeof addr) == 0 && viple_vr_ipc::peer_uid(fd) == getuid()) return fd;
     if (fd >= 0) close(fd);
     return -1;
   }

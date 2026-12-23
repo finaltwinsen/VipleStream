@@ -52,6 +52,12 @@ namespace viple_vr_ipc {
   inline constexpr const char *kNamePrefix = "viplestream-vr-";
   inline constexpr const char *kCaptureSuffix = "-cap";
 
+  /// §REVIEW-1224 S4-7：Linux 路徑式 socket 與 eye_state 所在的目錄。XDG_RUNTIME_DIR 是絕對路徑就用它，否則每個 uid 一個目錄。
+  /// server 的 default_capture_socket_path()、runtime 的 runtime_dir() 是同樣的規則，要一起改
+  inline std::string runtime_socket_dir(const char *xdg, unsigned long uid) {
+    return xdg && xdg[0] == '/' ? std::string(xdg) + "/viple-vr" : "/tmp/viple-vr-" + std::to_string(uid);
+  }
+
   enum class MsgType : uint16_t {
     Hello = 1,
     Session = 2,
