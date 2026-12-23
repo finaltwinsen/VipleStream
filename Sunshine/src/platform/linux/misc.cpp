@@ -1546,6 +1546,22 @@ namespace platf {
   #endif
     return true;
   }
+
+  bool stream_capture_is_nvfbc(mem_type_e hwdevice_type) {
+  #ifdef SUNSHINE_BUILD_CUDA
+    if (hwdevice_type != mem_type_e::cuda || !sources_snapshot()[source::NVFBC]) {
+      return false;
+    }
+    #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
+    return !kwin_vdisplay::may_use_for_stream();  // 虛擬螢幕排在 NvFBC 前面
+    #else
+    return true;
+    #endif
+  #else
+    (void) hwdevice_type;
+    return false;
+  #endif
+  }
 #endif
 
 #ifdef SUNSHINE_BUILD_DRM

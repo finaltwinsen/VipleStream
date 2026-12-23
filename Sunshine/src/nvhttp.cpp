@@ -635,6 +635,16 @@ namespace nvhttp {
     return true;
   }
 
+  /// §FRUC-SRV-OFFER：這一場的編碼器選好之後再確認一次給得出向量（軟體編碼、NvFBC 給不出來）。給不出來就不答應：
+  /// 答應了卻不送，client 要空等 2 秒才會改收完整幀率。跟 /serverinfo 的能力位元問同一個函式
+  void withdraw_flat_fruc_srv_if_unusable(rtsp_stream::launch_session_t &launch_session) {
+    if (launch_session.flat_fruc_srv && !video::flat_fruc_srv_usable()) {
+      launch_session.flat_fruc_srv = false;
+      launch_session.flat_fruc_srv_reason = "capture";
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] frame interpolation not offered: the current encoder or capture gives no picture to the motion estimator (reason=capture)"sv;
+    }
+  }
+
   std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool host_audio, const args_t &args) {
     auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
 
@@ -687,6 +697,7 @@ namespace nvhttp {
     const auto flat_fruc_codec = get_arg(args, "flatFrucSrvCodec", "");
     launch_session->flat_fruc_triple = get_arg(args, "flatFrucSrvRatio", "") == "3";
     if (flat_fruc_asked) {
+      // 編碼器與擷取來源給不給得出向量，要等 /launch 探測完編碼器才知道：見 withdraw_flat_fruc_srv_if_unusable()
 #ifdef _WIN32
       if (get_arg(args, "vr", "0") == "1") {
         launch_session->flat_fruc_srv = false;
@@ -702,7 +713,7 @@ namespace nvhttp {
         launch_session->flat_fruc_srv_reason.clear();
       }
 #elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
-      // 有 Vulkan compute 就接受。裝置暫時起不來時仍接受協商、這一場不送向量，client 走既有的 2 秒退回。
+      // 有 Vulkan compute 就接受。裝置暫時起不來時仍接受協商、這一場不送向量，client 2 秒收不到就停補、改收完整幀率。
       if (!platf::flat_mv_vk::available()) {
         launch_session->flat_fruc_srv = false;
         launch_session->flat_fruc_srv_reason = "platform";
@@ -1695,11 +1706,12 @@ namespace nvhttp {
       if (::vr::multilink::flat_ml_advertise(::vr::multilink::flat_ml_platform_supported, config::vr.multilink == config::vr_t::multilink_e::disabled)) {
         vr_caps |= VIPLE_VR_SERVER_CAP_FLAT_ML;
       }
-#ifdef _WIN32
-      // §FLAT-FRUC-SRV（2026-12-01）：平面串流 server 協力補幀（host 編碼前算向量、隨影像送出）。只有 Windows 的 D3D11 擷取有實作
-      if (config::video.flat_fruc_srv) {
+      // §FLAT-FRUC-SRV（2026-12-01）：平面串流 server 協力補幀（host 編碼前算向量、隨影像送出）。Windows 用 D3D11、Linux 用 Vulkan
+      // compute；其他平台、或目前的編碼器與擷取給不出向量時不設這個位元
+      if (video::flat_fruc_srv_usable()) {
         vr_caps |= VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV;
       }
+#ifdef _WIN32
       // §HOTSPOT-FLAT（2026-11-18）：平面（2D）場次也收頭盔的熱點資訊、讓無線網卡連上去，給 MP-QUIC 當第二條路徑。
       // 和 pcvr 無關；只有 Windows 有連熱點的實作
       if (config::vr.hotspot_autoconnect) {
@@ -1711,12 +1723,6 @@ namespace nvhttp {
       // （結果快取 30 秒）；不宣告時平面場次不收熱點資訊，VR 場次照樣收、回 UNSUPPORTED。
       if (config::vr.hotspot_autoconnect && platf::linux_hotspot::available()) {
         vr_caps |= VIPLE_VR_SERVER_CAP_HOTSPOT_FLAT;
-      }
-#endif
-#if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
-      // §FLAT-FRUC-SRV：Linux 只用 Vulkan compute。沒有可用裝置就不設這個位元。
-      if (config::video.flat_fruc_srv && platf::flat_mv_vk::available()) {
-        vr_caps |= VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV;
       }
 #endif
       // §HOTSPOT-ADAPT（2026-11-20）：回報熱點加入狀態（S2C HOTSPOT_STATUS）、收 C2S HOTSPOT_STATE。每個平台都宣告：
@@ -3535,6 +3541,7 @@ namespace nvhttp {
     } else if (launch_session->flat_ml) {
       tree.put("root.VipleStreamFlatMl", 1);  // §FLAT-ML：client 看到這個元素才啟用
     }
+    withdraw_flat_fruc_srv_if_unusable(*launch_session);
     if (launch_session->flat_fruc_srv) {
       tree.put("root.VipleStreamFlatFrucSrv", 1);  // §FLAT-FRUC-SRV：client 看到這個元素才等向量
     } else if (!launch_session->flat_fruc_srv_reason.empty()) {
@@ -3905,6 +3912,7 @@ namespace nvhttp {
     } else if (launch_session->flat_ml) {
       tree.put("root.VipleStreamFlatMl", 1);  // §FLAT-ML：client 看到這個元素才啟用
     }
+    withdraw_flat_fruc_srv_if_unusable(*launch_session);
     if (launch_session->flat_fruc_srv) {
       tree.put("root.VipleStreamFlatFrucSrv", 1);  // §FLAT-FRUC-SRV：client 看到這個元素才等向量
     } else if (!launch_session->flat_fruc_srv_reason.empty()) {

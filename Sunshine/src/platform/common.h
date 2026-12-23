@@ -899,6 +899,11 @@ namespace platf {
    *        探測用的來源和串流用的可能不同（KDE 的虛擬螢幕只在串流時才建）。只有確定走不了才回 false。
    */
   bool stream_capture_allows_cuda_yuv444();
+
+  /**
+   * @brief §FRUC-SRV-OFFER：真的串流時，這種編碼器會不會用 NvFBC 擷取（影像只在 CUDA 裡，別的 API 讀不到）。跟 display() 的挑法同一套條件。
+   */
+  bool stream_capture_is_nvfbc(mem_type_e hwdevice_type);
 #endif
 
   /**

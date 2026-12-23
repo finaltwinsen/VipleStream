@@ -471,6 +471,10 @@ namespace video {
   /// §VR-AV1-DEFAULT：目前選用的編碼器是 NVENC。跟 last_encoder_probe_supported_vr_intra_refresh 不同：那個旗標在 VR 探測後
   /// 還要 VR 形狀驗過才是 true，這裡只問「是哪一種編碼器」，/serverinfo 與協商問到的意思一樣
   bool active_encoder_is_nvenc();
+  /// §FRUC-SRV-OFFER：這台主機現在給不給得出平面協力補幀的向量。/serverinfo 的能力位元與 /launch 的回答都問這裡：
+  /// 設定開著，而且目前的編碼器與擷取來源走得到估計器（Windows 的軟體編碼、Linux 的 NvFBC 走不到；Linux 另外要有 Vulkan）。
+  /// 還沒探測過編碼器時不知道會選到哪一個，當作可以（/launch 在探測完之後才問）
+  bool flat_fruc_srv_usable();
   extern int active_av1_mode;
   extern bool last_encoder_probe_supported_ref_frames_invalidation;
   extern std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec;  // 0 - H.264, 1 - HEVC, 2 - AV1

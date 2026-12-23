@@ -1593,6 +1593,32 @@ namespace video {
     return false;
 #endif
   }
+
+  bool flat_fruc_srv_usable() {
+    if (!config::video.flat_fruc_srv) {
+      return false;
+    }
+#ifdef _WIN32
+    // 向量是在編碼裝置的 D3D11 上算的；軟體編碼走記憶體擷取，沒有那個裝置
+    const auto *const encoder = chosen_encoder.load();
+    return encoder != &software;
+#elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
+    if (!platf::flat_mv_vk::available()) {
+      return false;
+    }
+  #if !defined(__FreeBSD__)
+    // NvFBC 的影像只在 CUDA 裡，Vulkan 估計器讀不到
+    const auto *const encoder = chosen_encoder.load();
+    if (encoder && platf::stream_capture_is_nvfbc(encoder->platform_formats->dev_type)) {
+      return false;
+    }
+  #endif
+    return true;
+#else
+    return false;
+#endif
+  }
+
   int active_av1_mode;
   bool last_encoder_probe_supported_ref_frames_invalidation = false;
   std::array<bool, 3> last_encoder_probe_supported_yuv444_for_codec = {};
