@@ -399,3 +399,30 @@ TEST_F(MediaShareReadTest, ExternalOpenStillRefusesEscape) {
   EXPECT_FALSE(err.empty());
   EXPECT_FALSE(media_share::open_external_file(0, "../outside/secret.mp4", &file, &err));
 }
+
+TEST_F(MediaShareReadTest, OnlyVideoFilesAreServed) {
+  // §REVIEW-1224 S2-3：清單只列影片，讀檔要用同一條規則（看請求的檔名）
+  put(share / "notes.txt", "TEXT");
+  put(share / "noext", "NOEXT");
+  put(share / "Clip.MP4", "CLIP");
+  media_share::file_t file;
+  std::string err;
+  for (const char *name : {"notes.txt", "noext", "notes.txt.", "notes.txt ", "missing.txt", ""}) {
+    err.clear();
+    EXPECT_FALSE(media_share::open_file(0, name, &file, &err)) << name;
+    EXPECT_EQ(err, "not a file") << name;
+    EXPECT_FALSE(media_share::open_external_file(0, name, &file, &err)) << name;
+  }
+  EXPECT_TRUE(media_share::open_file(0, "Clip.MP4", &file, &err)) << err;
+  EXPECT_TRUE(media_share::open_external_file(0, "Clip.MP4", &file, &err)) << err;
+
+  // 清單用連結自己的名字判斷，指到沒有副檔名的檔也列得出來，所以也要打得開（Windows 要有建立符號連結的權限才測得到）
+#ifdef _WIN32
+  const bool linked = CreateSymbolicLinkW((share / "movie.mkv").c_str(), (share / "noext").c_str(), 0x2 /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */) != 0;
+#else
+  const bool linked = make_link(share / "movie.mkv", share / "noext");
+#endif
+  if (linked) {
+    EXPECT_TRUE(media_share::open_file(0, "movie.mkv", &file, &err)) << err;
+  }
+}

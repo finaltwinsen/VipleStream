@@ -1132,6 +1132,12 @@ namespace media_share {
     // 好讓外部程式在我們持有 handle 的期間可以用查出的真實路徑讀同一個檔。
     bool open_file_impl(int root, const std::string &relative, file_t *out, std::string *error, bool pin_for_external) {
       *out = file_t {};
+      // §REVIEW-1224 S2-3：清單只列影片，讀檔也只給影片。和清單一樣看「請求的檔名」：分享裡指到別的檔的連結是用連結自己的
+      // 名字列出來的，看解析後的檔名會變成列得出來卻打不開。
+      if (!is_video(from_utf8(relative).filename())) {
+        *error = "not a file";
+        return false;
+      }
       fs::path resolved;
       if (!resolve(root, relative, &resolved, error)) {
         return false;

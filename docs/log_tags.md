@@ -2863,7 +2863,7 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 ```
 [VIPLE-MEDIA] serving root=<n> size=<bytes>           ← 某個檔案第一次從頭讀（之後的範圍請求不印）
 [VIPLE-MEDIA] keep-awake on: … / keep-awake released: …   ← §MEDIA-AWAKE／§STREAM-AWAKE（Windows／Linux）：有人在用影片模式（最後一次請求後留 10 分鐘）、在選單裡操作（/serverinfo 帶 vipleactive=1）、剛開始串流（/launch、/resume，2.1.53 起）或串流進行中（VR 與平面場次皆然，由 `stream.cpp` 每 60 秒續期一次；留 5 分鐘，全數結束後到期自動放掉）時擋住閒置睡眠；只在狀態改變時印 log，Windows `powercfg /requests` 看得到；Linux 尾端加 `(via org.freedesktop.PowerManagement|org.gnome.SessionManager|logind)`，三個介面都失敗時印一次 `keep-awake unavailable` warning 並冷卻 10 分鐘
-[VIPLE-MEDIA] file denied root=<n> (<原因>)            ← 路徑跑出分享資料夾、不存在、或不是檔案
+[VIPLE-MEDIA] file denied root=<n> (<原因>)            ← 路徑跑出分享資料夾、不存在、不是檔案或不是影片檔（`not a file`）
 [VIPLE-MEDIA] thumb denied root=<n> (<原因>) / thumb unavailable root=<n>: <原因>   ← §VR-PLAYER-THUMB：縮圖的路徑不對，或系統拿不到縮圖（Windows Shell／Linux 快取與 ffmpeg 都沒有）；成功的只在 debug 等級印耗時。2.1.123 起縮圖與轉檔都先用已驗證的 handle 開檔：Linux 給外部程式繼承的 /proc/self/fd/3，Windows 用 handle 查出的真實路徑並在 handle（含上層目錄）不允許刪除／改名期間讀取；log 錯誤摘要裡的輸入一律換成 <file>
 [VIPLE-MEDIA] op=<mkdir|delete|copy|move> root=<n> [droot=<n>] result=<ok|cancelled|busy|exists|read-only|not found|bad name|bad request|into itself|no space|failed: …>
                                                       ← §MEDIA-FILEOPS（2.0.231 起）：每個檔案操作一行，不印路徑。copy／move／delete 是背景工作，這一行在工作結束時才印
