@@ -2324,9 +2324,9 @@ namespace proc {
 #ifdef _WIN32
       // VipleStream Phase 2 of H (Steam auto-import): augment in-memory
       // apps list with installed Steam games. 5-minute cache inside the
-      // scanner — scan() is cheap enough that we could call it on every
-      // parse() but users editing apps.json via Web UI trigger a refresh
-      // and we don't want a 200ms stall on each edit.
+      // scanner — a scan costs a few ms per game (hundreds of ms for a
+      // library with hundreds of games), and users editing apps.json via
+      // Web UI trigger a refresh, so it must not run on every parse().
       //
       // Merge rules (per docs/TODO.md §H):
       //   - only append Steam apps whose name doesn't clash with an

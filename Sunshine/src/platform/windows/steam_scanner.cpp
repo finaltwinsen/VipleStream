@@ -216,15 +216,16 @@ namespace viple::steam {
           fs::path best;
           fs::file_time_type best_time {};
           for (const auto &f : files) {
-            // §REVIEW-1215 R014：拒絕連結到 librarycache 之外的路徑。
-            if (!allowed(f)) {
-              continue;
-            }
             const auto name = lower(f.filename().wstring());
             const bool exact = name == base + L".jpg";
             const bool variant = name.size() > base.size() + 5 && name.compare(0, base.size() + 1, base + L"_") == 0 &&
                                  name.compare(name.size() - 4, 4, L".jpg") == 0;
             if (pass == 0 ? !exact : !variant) {
+              continue;
+            }
+            // §REVIEW-1215 R014：拒絕連結到 librarycache 之外的路徑。
+            // §REVIEW-1224 P12-5：這個檢查每次都要問檔案系統，只對名字符合的檔做（回傳的檔仍然一定檢查過）
+            if (!allowed(f)) {
               continue;
             }
             std::error_code ec2;
