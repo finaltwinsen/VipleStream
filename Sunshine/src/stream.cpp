@@ -6171,10 +6171,13 @@ namespace stream {
       // VR 走到這裡＝斷訊級丟包（≥ k_outage_loss_pct；較輕的由 vrRandomLoss 擋掉）
       aimdReason = session->vr && lossPct >= vr::abr::k_outage_loss_pct ? "aimd-outage-loss" : "aimd-loss";
       // §ABR-ADAPT（2D）：丟包分類。延遲沒有上升、server 也沒有自己丟（staleDrops／QUIC 壅塞）＝無線環境的隨機掉包，
-      // 降碼沒用（FEC 與 RFI 處理）：只有很重（> 30 個／秒）才小降一階，其餘維持。沒有 RTT 樣本（QUIC-only）時照舊
+      // 降碼沒用（FEC 與 RFI 處理）：只有很重（> 30 個／秒而且 ≥ 1%，abr_cong::desk_random_loss_heavy）才小降一階，其餘維持。
+      // 沒有 RTT 樣本（QUIC-only）時照舊
       const bool deskRandomLoss = !session->vr && rttFresh && staleDrops == 0 && !quicCongested && !deskTrendOver;
       if (deskRandomLoss) {
-        target = lossPerSec > 30 ? base * 85 / 100 : holdTarget;
+        target = ::abr_cong::desk_random_loss_heavy(effectiveLoss, elapsedMs, abr_expected_packets(session, elapsedMs)) ?
+                   base * 85 / 100 :
+                   holdTarget;
       } else if (lossPct >= 0.0f) {
         // §VR-ABR-RATIO：VR 依丟包比例（到這裡一定 ≥ 1%）
         if (lossPct > 8.0f) {

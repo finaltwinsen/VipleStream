@@ -238,6 +238,26 @@ namespace abr_cong {
     return m;
   }
 
+  /// 2D 的隨機掉包（延遲沒有上升、host 也沒有自己丟）要多重才降碼：每秒超過這麼多個，而且至少占送出封包的這個比例
+  constexpr int k_desk_random_loss_per_sec = 30;
+  constexpr int k_desk_random_loss_pct = 1;
+  /// 這段時間估出來的封包數少於這麼多時比例沒有意義，只看每秒幾個
+  constexpr int k_desk_random_min_expected = 200;
+
+  /**
+   * §REVIEW-1224 P5-1：每秒幾個是照 20 Mbps 左右定的；100 Mbps 每秒約 9000 個封包，0.35% 就超過 30 個，會一路降到
+   * 每秒剛好 30 個的碼率。client 的丟包回報以前常在送出前就被 ENet 丟掉，所以不明顯；現在每一則都會到，要再看比例。
+   * @param expected_pkts 這段時間照已套用的碼率大約送出的影像封包數（不含 FEC）；估不出來傳 0
+   */
+  constexpr bool desk_random_loss_heavy(int loss, long long elapsed_ms, int expected_pkts) {
+    const long long ms = elapsed_ms > 1 ? elapsed_ms : 1;
+    if ((long long) loss * 1000 <= k_desk_random_loss_per_sec * ms) {
+      return false;
+    }
+    return expected_pkts < k_desk_random_min_expected ||
+           (long long) loss * 100 >= (long long) expected_pkts * k_desk_random_loss_pct;
+  }
+
   // ── 給編碼執行緒的提示（唯一的跨執行緒狀態）──────────────────────────────
   /// 低 13 位元＝間隔（ms，1～8191）、其餘＝寫入時刻（steady_clock µs）；0＝沒有提示
   constexpr int64_t k_idr_hint_ms_span = 8192;

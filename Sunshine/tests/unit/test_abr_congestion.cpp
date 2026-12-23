@@ -1094,3 +1094,25 @@ TEST_F(AbrCongestionTest, TrendOverCutsOnceInflationReachesFloor) {
   o = c2.update(in(25, 2, 20.0, false, true), t0 + 500ms);  // 膨脹 23 ms ≥ 20
   EXPECT_EQ(o.action, ac::action_e::cut_trend);
 }
+
+// §REVIEW-1224 P5-1：2D 的隨機掉包要「每秒超過 30 個」而且「≥ 1%」才降碼
+TEST(AbrDeskRandomLoss, NeedsBothTheRateAndTheRatio) {
+  // 500 ms 內大約送出幾個 1392 位元組的封包：100 Mbps ≈ 4490、40 Mbps ≈ 1796、20 Mbps ≈ 898
+  EXPECT_FALSE(ac::desk_random_loss_heavy(9, 500, 4490));  // 100 Mbps、0.2%：每秒 18 個，兩個都不到
+  EXPECT_FALSE(ac::desk_random_loss_heavy(22, 500, 4490));  // 100 Mbps、0.5%：每秒 44 個，但比例很低
+  EXPECT_TRUE(ac::desk_random_loss_heavy(45, 500, 4490));  // 100 Mbps、1%
+  EXPECT_TRUE(ac::desk_random_loss_heavy(18, 500, 1796));  // 40 Mbps、1%：每秒 36 個
+  EXPECT_FALSE(ac::desk_random_loss_heavy(17, 500, 1796));  // 剛好不到 1%
+  EXPECT_FALSE(ac::desk_random_loss_heavy(15, 500, 898));  // 20 Mbps、1.7%：每秒剛好 30 個，照舊不降
+  EXPECT_TRUE(ac::desk_random_loss_heavy(16, 500, 898));
+}
+
+TEST(AbrDeskRandomLoss, FallsBackToTheRateWhenThePacketCountIsUnknown) {
+  EXPECT_TRUE(ac::desk_random_loss_heavy(16, 500, 0));
+  EXPECT_FALSE(ac::desk_random_loss_heavy(15, 500, 0));
+  EXPECT_TRUE(ac::desk_random_loss_heavy(16, 500, ac::k_desk_random_min_expected - 1));
+  // 時間是 0 或負數不可以除以零，也不可以把沒有丟包當成很重
+  EXPECT_TRUE(ac::desk_random_loss_heavy(1, 0, 0));
+  EXPECT_FALSE(ac::desk_random_loss_heavy(0, 0, 0));
+  EXPECT_FALSE(ac::desk_random_loss_heavy(0, -5, 0));
+}
