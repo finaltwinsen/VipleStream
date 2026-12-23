@@ -1709,6 +1709,20 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
     }
 
+    /**
+     * 送 /launch 前後就確定這一場不補幀、主機直接送 fullFps：不要建立補幀後端，也不用再請主機改幀率。
+     * 要在 setup() 之前呼叫。
+     */
+    public void disableInterpolation(int fullFps) {
+        synchronized (frucFallbackLock) {
+            frucInitFailed = true;
+            frucFullFps = fullFps;
+        }
+        if (displayRateWatch != null) {
+            setDisplayRateWatch(watchedDisplay, fullFps, 1);
+        }
+    }
+
     public void setFrucFullFps(int fullFps) {
         synchronized (frucFallbackLock) {
             frucFullFps = fullFps;
@@ -1758,7 +1772,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             LimeLog.warning("[VIPLE-FRUC] interpolation failed to start after /launch (" + why + "): host was asked for "
                     + refreshRate + " fps, switching this session to the full " + fps
                     + " fps (interpolation stays off for this session)");
-            // 中途改幀率時 host 的擷取節拍仍停在半幀（一半是重複幀），下一場在送 /launch 前就要全幀
+            // 裝置建不起補幀，下一場在送 /launch 前就要全幀，不必再中途改一次
             if (deviceFailure && !frucEverStarted && context != null) {
                 int glEs = FrucFailureMemo.deviceGlEsVersion(context);
                 FrucFailureMemo.record(context, glEs);

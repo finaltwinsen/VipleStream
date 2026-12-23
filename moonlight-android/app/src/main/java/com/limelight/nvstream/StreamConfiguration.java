@@ -34,8 +34,11 @@ public class StreamConfiguration {
     private int mpQuicPort = 48010;
     private boolean autoAdjustBitrate = true;
 
-    // §FLAT-FRUC-SRV：enableFruc 且使用者勾了 server 協力補幀（/launch 帶 flatFrucSrv=1）
+    // §FLAT-FRUC-SRV：這一場打算補幀（/launch 帶 flatFrucSrv=1），上面的幀率是砍過的
     private boolean frucServerAssist;
+    // 不補幀時要的幀率；0＝幀率沒有因為補幀砍過
+    private int fullRefreshRate;
+    private int fullClientRefreshRateX100;
     // 這一場預期的編碼：0＝H.264、1＝HEVC、2＝AV1。server 只拒絕不在這三個值裡的數字；實際包裝看協商出來的格式。
     private int frucServerAssistCodec;
     // §FRUC-3X-HOSTFPS：這一場要的補幀倍率（2 或 3）；主機選顯示器更新率時用
@@ -153,9 +156,15 @@ public class StreamConfiguration {
             return this;
         }
 
-        // §FLAT-FRUC-SRV：enableFruc 且使用者勾了 server 協力補幀時為 true（/launch 會帶 flatFrucSrv=1）
+        // §FLAT-FRUC-SRV：這一場打算補幀時為 true（/launch 會帶 flatFrucSrv=1）；要一起給 setFullFrameRate
         public StreamConfiguration.Builder setFrucServerAssist(boolean enable) {
             config.frucServerAssist = enable;
+            return this;
+        }
+
+        public StreamConfiguration.Builder setFullFrameRate(int fps, int clientRefreshRateX100) {
+            config.fullRefreshRate = fps;
+            config.fullClientRefreshRateX100 = clientRefreshRateX100;
             return this;
         }
 
@@ -273,9 +282,23 @@ public class StreamConfiguration {
         return enableMpQuic;
     }
 
-    // §FLAT-FRUC-SRV：/launch 要不要要求 server 協力補幀（enableFruc && frucServerAssist）
+    // §FLAT-FRUC-SRV：這一場打算補幀，/launch 要帶要求
     public boolean getFrucServerAssist() {
         return frucServerAssist;
+    }
+
+    /**
+     * 補不了：把幀率改回完整的，這一場不再要求補幀。實際幀率在 RTSP 才送，所以 /launch 之後改也來得及。
+     * 只由連線執行緒呼叫。回傳改完的幀率。
+     */
+    public int useFullFrameRate() {
+        frucServerAssist = false;
+        if (fullRefreshRate > 0) {
+            refreshRate = fullRefreshRate;
+            launchRefreshRate = fullRefreshRate;
+            clientRefreshRateX100 = fullClientRefreshRateX100;
+        }
+        return refreshRate;
     }
 
     public int getFrucServerAssistCodec() {

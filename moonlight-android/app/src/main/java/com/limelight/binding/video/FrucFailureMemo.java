@@ -8,8 +8,8 @@ import com.limelight.BuildConfig;
 /**
  * §FRUC-FULLFPS-ANDROID（2026-12-14）：補幀在 /launch 之後才建立失敗時記下來，下一場送 /launch 前就要全幀。
  *
- * <p>為什麼要記：串流中途請 host 改送全幀（0x5504）時，NVENC 的擷取節拍仍停在 /launch 的半幀，
- * 一半是重複幀（見 FrucStartupPolicy）。記錄綁 app 版本與裝置宣告的 GLES 版本：升版或換了 GPU 設定
+ * <p>為什麼要記：串流中途請 host 改送全幀（0x5504）畫面會跳一格，開場先試一次補幀也要時間；同一台裝置建不起來的
+ * 話下一場多半也一樣（見 FrucStartupPolicy）。記錄綁 app 版本與裝置宣告的 GLES 版本：升版或換了 GPU 設定
  * （例如模擬器改用主機 GPU）就重新試；另外 3 天過期，暫時性的失敗不會把補幀一直關著。
  */
 public final class FrucFailureMemo {

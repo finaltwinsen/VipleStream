@@ -18,12 +18,12 @@ import com.limelight.binding.input.virtual_controller.VirtualController;
 import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.DisplayRateMemo;
 import com.limelight.binding.video.FrucFailureMemo;
+import com.limelight.binding.video.FrucSession;
 import com.limelight.binding.video.FrucSrvTriple;
 import com.limelight.binding.video.FrucStartupPolicy;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
-import com.limelight.binding.video.VkBackend;
 import com.limelight.nvstream.AutoReconnect;
 import com.limelight.nvstream.CancelPolicy;
 import com.limelight.nvstream.NvConnection;
@@ -143,7 +143,10 @@ import java.lang.reflect.Method;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -986,16 +989,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // §FRUC-RATE：螢幕把目標壓到 50 以下時改成不補幀。/launch 的幀率要跟著實際要的幀率（見 setLaunchRefreshRate）。
         boolean frucDirectFallback = false;
         int frucRatio = 2;
-        // §FRUC-FULLFPS-ANDROID（2026-12-14）：補幀確定起不來（GLES 不到 3.1、又不會先試 Vulkan）就不砍半。
+        // §FRUC-FULLFPS-ANDROID（2026-12-14）：補幀確定起不來（GLES 不到 3.1、編碼選了 PyroWave）就不砍半。
         // 補幀是在 /launch 之後設定解碼器時才建立，原本失敗時主機已經只送一半（12-13 模擬器實測 90 Hz 只剩 45 fps）。
         // 這裡當成這一場沒開補幀（prefConfig 是這個 Activity 的副本，不寫回設定）；/launch 之後才失敗的由解碼器補救。
         if (prefConfig.enableFruc) {
-            String frucBlocker = frucPreLaunchBlocker();
-            if (frucBlocker != null) {
+            FrucSession.Reason frucBlocker = frucPreLaunchBlocker(supportedVideoFormats);
+            if (frucBlocker != FrucSession.Reason.None) {
                 prefConfig.enableFruc = false;
-                LimeLog.warning("[VIPLE-FRUC] interpolation cannot start on this device (" + frucBlocker
-                        + "): interpolation off for this session, requesting the full " + prefConfig.fps
-                        + " fps from host instead of half");
+                LimeLog.warning("[VIPLE-FRUC] not interpolating this session (reason=" + frucBlocker.code
+                        + "): asking the host for the full " + prefConfig.fps + " fps");
+                showInterpolationNotice(frucBlocker, false);
             }
         }
         if (prefConfig.enableFruc) {
@@ -1012,10 +1015,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         + chosenFrameRate + " FPS directly");
             }
             else {
-                // §FRUC-SRV-3X：只有主機協力＋勾了三倍＋目標幀率 / 3 >= 30 時才要主機送 1/3，否則照舊 1/2。
+                // §FRUC-SRV-3X：勾了三倍＋目標幀率 / 3 >= 30 時才要主機送 1/3，否則照舊 1/2。
                 // 倍率決定抽在 FrucSrvTriple，跟桌面版 frucsrvtriple.h 同一套規則。
-                final boolean srvTripleWanted = prefConfig.frucServerAssist && prefConfig.frucServerTriple;
-                frucRatio = FrucSrvTriple.activeRatioForUiFps(frucTargetFps, srvTripleWanted);
+                frucRatio = FrucSrvTriple.activeRatioForUiFps(frucTargetFps, prefConfig.frucServerTriple);
                 chosenFrameRate = frucTargetFps / frucRatio;
                 frucOutputFps = frucTargetFps;
                 // §FRUC-FULLFPS-ANDROID：補幀在 /launch 之後才失敗時，解碼器用這個值請主機改送全幀
@@ -1119,9 +1121,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setColorRange(decoderRenderer.getPreferredColorRange())
                 .setPersistGamepadsAfterDisconnect(!prefConfig.multiController)
                 .setMpQuic(prefConfig.enableMpQuic, prefConfig.mpQuicScheduler)
-                // §FLAT-FRUC-SRV：只有補幀開著、且勾了 server 協力補幀才在 /launch 要求。
+                // §FLAT-FRUC-SRV：補幀開著就在 /launch 要求主機的向量；主機做不到時 NvConnection 改用 setFullFrameRate 的值。
                 // codec 跟這一場真正會選的編碼走（Android 的自動不會選 AV1，除非使用者強制）。
-                .setFrucServerAssist(prefConfig.enableFruc && prefConfig.frucServerAssist)
+                .setFrucServerAssist(prefConfig.enableFruc)
+                .setFullFrameRate(prefConfig.enableFruc ? frucOutputFps : 0,
+                        StreamRefreshRate.clientRefreshRateX100(frucOutputFps, displayRefreshRate))
                 .setFrucServerAssistCodec(flatFrucServerCodec(prefConfig, supportedVideoFormats))
                 .setFrucServerAssistRatio(frucRatio)
                 .setAutoAdjustBitrate(cliAutoAdjustBitrate != null ? cliAutoAdjustBitrate : true);
@@ -5658,6 +5662,66 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    // 主機端的原因同一台主機每次啟動 app 只講一次：每一場都一樣，重複講沒有幫助。鍵＝主機＋文字
+    private static final Set<String> hostInterpolationNotices =
+            Collections.synchronizedSet(new HashSet<String>());
+
+    @Override
+    public void interpolationDropped(FrucSession.Reason reason, int fullFps) {
+        if (decoderRenderer != null) {
+            decoderRenderer.disableInterpolation(fullFps);
+        }
+        showInterpolationNotice(reason, false);
+    }
+
+    /** 這一場不補幀了，告訴使用者為什麼。stoppedHalf＝主機仍只送一半（裝置連全幀都跟不上）。 */
+    private void showInterpolationNotice(FrucSession.Reason reason, boolean stoppedHalf) {
+        final int text;
+        boolean oncePerHost = false;
+        switch (reason) {
+            case HostUnsupported:
+            case HostRefused:
+                text = R.string.fruc_notice_host_unsupported;
+                oncePerHost = true;
+                break;
+            case HostTooOld:
+                text = R.string.fruc_notice_host_too_old;
+                oncePerHost = true;
+                break;
+            case PyroWave:
+                text = R.string.fruc_notice_pyrowave;
+                break;
+            case RendererCannot:
+            case InitFailed:
+            case ClientPlatform:
+                text = R.string.fruc_notice_device;
+                break;
+            case NoVectors:
+            case VectorsMissing:
+                text = R.string.fruc_notice_no_data;
+                break;
+            case HostBusy:
+                text = R.string.fruc_notice_host_busy;
+                break;
+            case WarpTooSlow:
+            case RenderSlow:
+                text = stoppedHalf ? R.string.fruc_notice_cannot_keep_up : R.string.fruc_notice_too_slow;
+                break;
+            default:
+                return;
+        }
+        if (oncePerHost) {
+            String host = getIntent().getStringExtra(EXTRA_PC_UUID);
+            if (host == null) {
+                host = getIntent().getStringExtra(EXTRA_HOST);
+            }
+            if (!hostInterpolationNotices.add(host + "/" + text)) {
+                return;
+            }
+        }
+        displayTransientMessage(getString(text));
+    }
+
     @Override
     public void displayTransientMessage(final String message) {
         if (!prefConfig.disableWarnings) {
@@ -7858,20 +7922,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         });
     }
 
-    // §FRUC-FULLFPS-ANDROID：送 /launch 前判斷補幀確定起不來的原因；可以試時回 null。純判斷在 FrucStartupPolicy。
-    private String frucPreLaunchBlocker() {
+    // §FRUC-FULLFPS-ANDROID：送 /launch 前判斷補幀確定起不來的原因；可以試時回 None。純判斷在 FrucStartupPolicy。
+    private FrucSession.Reason frucPreLaunchBlocker(int supportedVideoFormats) {
         int glEsVersion = FrucFailureMemo.deviceGlEsVersion(this);
-        // 解碼器會先試 Vulkan 的條件（設定或 vkprobe 覆寫，且沒有上次 SIGSEGV 的 canary）；這時交給 /launch 之後那一層
-        boolean vulkanFirst = (prefConfig.frucBackendVulkan || VkBackend.isOptedIn())
-                && !VkBackend.isCanaryActive(this);
+        // PyroWave 只在使用者指定、而且主機與這台裝置都支援時才留在清單裡，留著就會選它
+        boolean pyroWave = (supportedVideoFormats & MoonBridge.VIDEO_FORMAT_MASK_PYROWAVE) != 0;
         // 偵錯用：adb shell setprop debug.viplestream.fruc_noprobe 1 跳過這一層，在 GLES 3.0 的模擬器上驗 /launch 之後那一層
         boolean probeSkipped = "1".equals(readSystemProperty("debug.viplestream.fruc_noprobe"));
-        // 之前的場次（同 app 版本、同 GLES 版本）在 /launch 之後才失敗過：中途改幀率救不完整，這一場直接要全幀
+        // 之前的場次（同 app 版本、同 GLES 版本）在 /launch 之後才失敗過：這一場直接要全幀，不必再中途改一次
         boolean failedEarlier = FrucFailureMemo.failedEarlier(this, glEsVersion);
-        String blocker = FrucStartupPolicy.preLaunchBlocker(glEsVersion, vulkanFirst, probeSkipped, failedEarlier);
+        FrucSession.Reason blocker = FrucStartupPolicy.preLaunchBlocker(glEsVersion, pyroWave, probeSkipped, failedEarlier);
         LimeLog.info("[VIPLE-FRUC] pre-launch check: GLES=0x" + Integer.toHexString(glEsVersion)
-                + " vulkanFirst=" + vulkanFirst + " probeSkipped=" + probeSkipped + " failedEarlier=" + failedEarlier
-                + " -> " + (blocker == null ? "try interpolation" : "cannot interpolate"));
+                + " pyrowave=" + pyroWave + " probeSkipped=" + probeSkipped + " failedEarlier=" + failedEarlier
+                + " -> " + (blocker == FrucSession.Reason.None ? "try interpolation" : blocker.code));
         return blocker;
     }
 
@@ -7940,8 +8003,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             LimeLog.info("[VIPLE-CLI] enableFruc=" + pref.enableFruc);
         }
         if (intent.hasExtra("cli_enableFrucServerAssist")) {
-            pref.frucServerAssist = intent.getBooleanExtra("cli_enableFrucServerAssist", false);
-            LimeLog.info("[VIPLE-CLI] enableFrucServerAssist=" + pref.frucServerAssist);
+            // 舊的捷徑還會帶：補幀現在一律用主機的向量，這個開關收下但沒有作用
+            LimeLog.info("[VIPLE-CLI] enableFrucServerAssist is no longer needed: interpolation always uses the host's data");
         }
         if (intent.hasExtra("cli_frucServerTriple")) {
             pref.frucServerTriple = intent.getBooleanExtra("cli_frucServerTriple", false);

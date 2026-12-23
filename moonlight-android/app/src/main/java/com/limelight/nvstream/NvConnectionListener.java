@@ -1,5 +1,7 @@
 package com.limelight.nvstream;
 
+import com.limelight.binding.video.FrucSession;
+
 public interface NvConnectionListener {
     void stageStarting(String stage);
     void stageComplete(String stage);
@@ -9,6 +11,10 @@ public interface NvConnectionListener {
     // httpCode 是 host 回的 status_code，hostReason 是清理過的 status_message（純文字、已限長；沒有就是空字串）。
     // 以前只有數字代碼到得了失敗畫面，host 說的原因在半路被丟掉。
     default void launchRejected(int httpCode, String hostReason) {
+    }
+
+    // 這一場不補幀，主機會送完整的 fullFps（主機不支援、太舊或拒絕）。在 stageComplete 之前、解碼器 setup 之前呼叫。
+    default void interpolationDropped(FrucSession.Reason reason, int fullFps) {
     }
     
     void connectionStarted();

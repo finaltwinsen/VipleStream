@@ -134,6 +134,16 @@
     <string name="perf_overlay_fruc_count">Interpolated: %1$d / %2$d (ratio: %3$.0f%%)</string>
     <string name="perf_overlay_fruc_effective_fps">Effective output: %1$.1f FPS</string>
 
+    <!-- Shown once when a session cannot use frame interpolation -->
+    <string name="fruc_notice_host_unsupported">This host does not support frame interpolation. Receiving the full frame rate instead.</string>
+    <string name="fruc_notice_host_too_old">This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</string>
+    <string name="fruc_notice_pyrowave">Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</string>
+    <string name="fruc_notice_device">Frame interpolation is not available on this device. Receiving the full frame rate instead.</string>
+    <string name="fruc_notice_no_data">The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</string>
+    <string name="fruc_notice_host_busy">The host is too busy for frame interpolation. Receiving the full frame rate instead.</string>
+    <string name="fruc_notice_too_slow">This device is too slow for frame interpolation. Receiving the full frame rate instead.</string>
+    <string name="fruc_notice_cannot_keep_up">This device cannot keep up. Frame interpolation is off for this session.</string>
+
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Frame interpolation (FRUC)</string>
     <string name="summary_enable_fruc">Doubles displayed frame rate by interpolating between server frames on-device. Same smoothness with half the bandwidth. Adds a little latency.\n\nRecommended: set host FPS to half your display refresh rate (e.g. 45 for a 90 Hz screen, 60 for 120 Hz).</string>

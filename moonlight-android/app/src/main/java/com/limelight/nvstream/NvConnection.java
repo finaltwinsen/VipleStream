@@ -31,9 +31,12 @@ import org.xmlpull.v1.XmlPullParserException;
 
 import com.limelight.LimeLog;
 import com.limelight.R;
+import com.limelight.binding.video.FlatMvStore;
+import com.limelight.binding.video.FrucSession;
 import com.limelight.nvstream.av.audio.AudioRenderer;
 import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import com.limelight.nvstream.http.ComputerDetails;
+import com.limelight.nvstream.http.FlatFrucLaunch;
 import com.limelight.nvstream.http.HostHttpResponseException;
 import com.limelight.utils.LaunchFailure;
 import com.limelight.nvstream.http.LimelightCryptoProvider;
@@ -533,6 +536,14 @@ public class NvConnection {
         context.isNvidiaServerSoftware = details.nvidiaServer;
         // §FLAT-FRUC-SRV：server 宣告的能力 bit（/launch 決定要不要要求 server 協力補幀）
         context.serverVipleStreamVr = details.vipleStreamVr;
+        // 補幀的場次只向主機要一半的幀率。這台主機補不了的話現在就改成全幀，/launch 的 mode 才會是對的
+        if (plansInterpolation()) {
+            FrucSession.Reason blocker = FlatFrucLaunch.blocker(details.isVipleStreamPeer,
+                    details.vipleStreamVersion, details.vipleStreamVr);
+            if (blocker != FrucSession.Reason.None) {
+                dropInterpolation(blocker);
+            }
+        }
         // §LAT-2D：host 收不收累計位移的相對滑鼠封包
         context.serverVipleStreamInput = h.getVipleStreamInput(serverInfo);
 
@@ -683,6 +694,18 @@ public class NvConnection {
         }
     }
 
+    private boolean plansInterpolation() {
+        return context.streamConfig.getVrLaunch() == null && context.streamConfig.getFrucServerAssist();
+    }
+
+    // 這一場不補幀：向主機要全幀，並通知解碼器不要建立補幀後端。
+    private void dropInterpolation(FrucSession.Reason reason) {
+        int fps = context.streamConfig.useFullFrameRate();
+        LimeLog.warning("[VIPLE-FRUC] not interpolating this session (reason=" + reason.code
+                + "): asking the host for the full " + fps + " fps");
+        context.connListener.interpolationDropped(reason, fps);
+    }
+
     protected boolean quitAndLaunch(NvHTTP h, ConnectionContext context) throws IOException,
             XmlPullParserException {
         try {
@@ -776,6 +799,7 @@ public class NvConnection {
 
         // 新的 /launch、/resume 嘗試重新宣告一組 TCP 隧道 peer UUID；成功後 RelayTcpTunnel 就用這一個。
         prepareRelayTunnelPeer(ctx, verb);
+        FlatMvStore.reset();
         String launchPath = buildRelayLaunchPath(verb, appId, ctx);
         boolean[] relayTlsVerified = {false};
         String launchResp = RelayClient.httpProxy(ctx.relayUrl, ctx.relayPsk,
@@ -789,6 +813,11 @@ public class NvConnection {
             usedRelay = true;
             if ("launch".equals(verb)) {
                 freshLaunchElapsed = android.os.SystemClock.elapsedRealtime();
+            }
+            if (asksFlatFruc(ctx)) {
+                FlatFrucLaunch.readAnswer(extractXmlTag(launchResp, FlatFrucLaunch.ANSWER_TAG),
+                        extractXmlTag(launchResp, FlatFrucLaunch.REASON_TAG),
+                        ctx.streamConfig.getFrucServerAssistCodec(), ctx.serverVipleStreamVr);
             }
             try {
                 // §QUIC-PIN（T59）：經中繼的 /launch、/resume 回應也帶 <VipleStreamQuicCertSha256>（已簽章的配對裝置）。
@@ -871,6 +900,11 @@ public class NvConnection {
                 + RelayTunnelPeers.logId(ctx.relayTcpPeerUuid) + " for /" + verb);
     }
 
+    private static boolean asksFlatFruc(ConnectionContext ctx) {
+        return FlatFrucLaunch.shouldAsk(ctx.streamConfig.getVrLaunch() != null,
+                ctx.streamConfig.getFrucServerAssist(), ctx.serverVipleStreamVr);
+    }
+
     private String buildRelayLaunchPath(String verb, int appId, ConnectionContext ctx) {
         // §REVIEW-1104：relay launch 參數組改與 NvHTTP.launchApp 一致（FPS、SOPS、HDR、音訊模式與聲道等）
         int fps = ctx.isNvidiaServerSoftware && ctx.streamConfig.getLaunchRefreshRate() > 60 ?
@@ -904,14 +938,9 @@ public class NvConnection {
                 NvHTTP.vipleStreamQuery(ctx) +  // §STREAM-ID
                 (RelayTunnelPeers.validId(ctx.relayTcpPeerUuid)
                         ? "&" + RelayTunnelPeers.PARAM_NAME + "=" + ctx.relayTcpPeerUuid
-                        : "");
-
-
-
-
-
-
-
+                        : "") +
+                FlatFrucLaunch.query(asksFlatFruc(ctx), ctx.streamConfig.getFrucServerAssistCodec(),
+                        ctx.streamConfig.getFrucServerAssistRatio());
     }
 
     private static String bytesToHex(byte[] bytes) {
@@ -1081,6 +1110,10 @@ public class NvConnection {
                     if (!startApp()) {
                         context.connListener.stageFailed(appName, 0, 0);
                         return;
+                    }
+                    // 主機在 /launch 的回覆裡拒絕補幀（直連與中繼都在這裡看）
+                    if (plansInterpolation() && !FlatMvStore.negotiated) {
+                        dropInterpolation(FrucSession.Reason.HostRefused);
                     }
                     context.connListener.stageComplete(appName);
                 } catch (HostHttpResponseException e) {

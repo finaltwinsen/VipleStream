@@ -10,15 +10,15 @@ package com.limelight.binding.video;
  *
  * <p>兩層：
  * <ol>
- *   <li>送 /launch 之前：裝置宣告的 GLES 版本不到 3.1、這一場又不會先試 Vulkan 後端時，補幀確定起不來，
+ *   <li>送 /launch 之前：裝置宣告的 GLES 版本不到 3.1、編碼選了 PyroWave、或前幾場才失敗過時，補幀確定起不來，
  *       這一場直接關補幀、要全幀（{@link #preLaunchBlocker}）。</li>
- *   <li>送 /launch 之後才失敗（shader 編譯、EGL、Vulkan 建立失敗等）：串流起來時用 0x5504 FPS change
+ *   <li>送 /launch 之後才失敗（shader 編譯、EGL 建立失敗等）：串流起來時用 0x5504 FPS change
  *       請主機改送全幀（{@link #runtimeFullFps}）。這一場之後解碼器重設也不再試補幀，以免主機已經送全幀
  *       又被補成兩倍。</li>
  * </ol>
- * 12-14 實測第二層只救得了一半：host 收到 FPS change 後把編碼節拍改成 60，但 NVENC 的擷取節拍還是 /launch 的 30，
- * 結果是 60 fps 裡一半是重複幀（sunshine.log 的 [VIPLE-CAP] copied=300 dup=300）。所以第二層失敗時另外記下來
- * （FrucFailureMemo，綁 app 版本與 GLES 版本），下一場由第一層直接要全幀。
+ * 第二層的主機行為：2.1.14 之前收到 FPS change 只改編碼節拍、擷取還停在一半，多出來的都是重複幀；之後的版本兩邊一起改。
+ * 主機比 2.1.27 舊時 NvConnection 在 /launch 之前就改成全幀，不會走到第二層。即使如此，中途改幀率畫面仍會跳一格，
+ * 所以裝置真的建不起補幀時另外記下來（FrucFailureMemo，綁 app 版本與 GLES 版本），下一場由第一層直接要全幀。
  * 只放純計算、不碰 Android 類別，單元測試見 FrucStartupPolicyTest。
  */
 public final class FrucStartupPolicy {
@@ -36,27 +36,26 @@ public final class FrucStartupPolicy {
      * 送 /launch 之前判斷補幀是不是確定起不來。
      *
      * @param reqGlEsVersion ConfigurationInfo.reqGlEsVersion（0 表示讀不到，當成不知道、不擋）
-     * @param vulkanWillBeTried 這一場會先試 Vulkan 後端（設定勾選或 vkprobe 覆寫，且沒有 SIGSEGV canary）
-     * @param probeSkipped 偵錯用：跳過這一層（用來在 GLES 3.0 的模擬器上驗第二層）
+     * @param pyroWave 這一場會用 PyroWave 編碼：它直接由 Vulkan 顯示，不經過補幀
+     * @param probeSkipped 偵錯用：跳過裝置能力的檢查（用來在 GLES 3.0 的模擬器上驗第二層）
      * @param failedEarlier 這個 app 版本、同樣的 GLES 版本下，之前的場次補幀在 /launch 之後建立失敗過
-     * @return 起不來的原因（給 log 用）；可以試時回 null
+     * @return 起不來的原因；可以試時回 None
      */
-    public static String preLaunchBlocker(int reqGlEsVersion, boolean vulkanWillBeTried, boolean probeSkipped,
-                                          boolean failedEarlier) {
+    public static FrucSession.Reason preLaunchBlocker(int reqGlEsVersion, boolean pyroWave, boolean probeSkipped,
+                                                      boolean failedEarlier) {
+        if (pyroWave) {
+            return FrucSession.Reason.PyroWave;
+        }
         if (probeSkipped) {
-            return null;
+            return FrucSession.Reason.None;
         }
         if (failedEarlier) {
-            return "interpolation failed to start in an earlier session with this app version";
+            return FrucSession.Reason.InitFailed;
         }
-        if (vulkanWillBeTried || reqGlEsVersion <= 0) {
-            return null;
+        if (reqGlEsVersion > 0 && reqGlEsVersion < MIN_GLES_VERSION) {
+            return FrucSession.Reason.ClientPlatform;
         }
-        if (reqGlEsVersion < MIN_GLES_VERSION) {
-            return "device OpenGL ES " + (reqGlEsVersion >>> 16) + "." + (reqGlEsVersion & 0xffff)
-                    + " is below the 3.1 the GLES interpolation shaders need";
-        }
-        return null;
+        return FrucSession.Reason.None;
     }
 
     /**

@@ -1291,12 +1291,11 @@ public class NvHTTP {
         // §QUEST-VR：vrLaunch == null 時尾端是空字串，query 與改動前逐字相同。
         String vrQuery = vrLaunch != null ? vrLaunch.toQuery() : "";
 
-        // §FLAT-FRUC-SRV（2026-12-01）：平面場次、補幀開著且勾了 server 協力補幀、server 宣告支援（0x1000）才要求。
+        // §FLAT-FRUC-SRV（2026-12-01）：平面場次、補幀開著、server 宣告支援（0x1000）才要求。
         // 每次 /launch、/resume 前先清掉上一個場次的狀態；回應有 <VipleStreamFlatFrucSrv>1 才算成立。
         FlatMvStore.reset();
-        final boolean flatFrucSrvAsked = vrLaunch == null
-                && context.streamConfig.getFrucServerAssist()
-                && (context.serverVipleStreamVr & FlatMvStore.SERVER_CAP_FLAT_FRUC_SRV) != 0;
+        final boolean flatFrucSrvAsked = FlatFrucLaunch.shouldAsk(vrLaunch != null,
+                context.streamConfig.getFrucServerAssist(), context.serverVipleStreamVr);
         final int flatFrucCodec = context.streamConfig.getFrucServerAssistCodec();
 
         String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb,
@@ -1317,22 +1316,18 @@ public class NvHTTP {
             (com.limelight.relay.RelayTunnelPeers.validId(context.relayTcpPeerUuid)
                     ? "&" + com.limelight.relay.RelayTunnelPeers.PARAM_NAME + "=" + context.relayTcpPeerUuid
                     : "") +
-            (flatFrucSrvAsked ? "&flatFrucSrv=1&flatFrucSrvCodec=" + flatFrucCodec
-                    + "&flatFrucSrvRatio=" + context.streamConfig.getFrucServerAssistRatio() : ""));
+            FlatFrucLaunch.query(flatFrucSrvAsked, flatFrucCodec, context.streamConfig.getFrucServerAssistRatio()));
         // §QUEST-VR：為什麼只在 VR 檢查——Sunshine 的錯誤是 HTTP 200，status_code 寫在 root。
         // 不檢查的話 VRLINK_ACTIVE 只會讓 launchApp 回 false，vrForce 重試不會發生。
         // 一般 session 不走這裡，成敗仍只看 gamesession／resume 是不是 0。
         if (vrLaunch != null) {
             throwIfVrHostError(xmlStr);
         }
-        // §FLAT-FRUC-SRV：要求了才讀回應元素；server 沒回（舊 server）或回不是 1 都維持 false，client 自己補幀。
+        // §FLAT-FRUC-SRV：要求了才讀回應元素；沒談成的由 NvConnection 改收全幀。
         if (flatFrucSrvAsked) {
-            final boolean accepted = "1".equals(getXmlString(xmlStr, "VipleStreamFlatFrucSrv", false));
-            final String reason = getXmlString(xmlStr, "VipleStreamFlatFrucSrvReason", false);
-            FlatMvStore.markNegotiated(accepted, reason);
-            LimeLog.info("[VIPLE-FRUC-SRV] negotiated=" + accepted + " codec=" + flatFrucCodec
-                    + " caps=0x" + Integer.toHexString(context.serverVipleStreamVr)
-                    + (reason == null || reason.isEmpty() ? "" : " reason=" + reason));
+            FlatFrucLaunch.readAnswer(getXmlString(xmlStr, FlatFrucLaunch.ANSWER_TAG, false),
+                    getXmlString(xmlStr, FlatFrucLaunch.REASON_TAG, false),
+                    flatFrucCodec, context.serverVipleStreamVr);
         }
         // §REVIEW-1213 H4：每次都先清掉，不沿用上一台 host 的指紋
         context.quicCertSha256 = null;

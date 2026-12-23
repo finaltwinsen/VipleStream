@@ -98,6 +98,14 @@
     <string name="perf_overlay_fruc_off">狀態：未啟用</string>
     <string name="perf_overlay_fruc_count">補幀數：%1$d / %2$d (比例：%3$.0f%%)</string>
     <string name="perf_overlay_fruc_effective_fps">有效輸出幀率：%1$.1f FPS</string>
+    <string name="fruc_notice_host_unsupported">主機不支援補幀，改收完整幀率</string>
+    <string name="fruc_notice_host_too_old">主機版本太舊，不能補幀，改收完整幀率。更新主機就能用</string>
+    <string name="fruc_notice_pyrowave">PyroWave 不能補幀，改收完整幀率</string>
+    <string name="fruc_notice_device">這台裝置不能補幀，改收完整幀率</string>
+    <string name="fruc_notice_no_data">主機沒有送出補幀需要的資料，改收完整幀率</string>
+    <string name="fruc_notice_host_busy">主機太忙，不能補幀，改收完整幀率</string>
+    <string name="fruc_notice_too_slow">這台裝置來不及補幀，改收完整幀率</string>
+    <string name="fruc_notice_cannot_keep_up">這台裝置跟不上，這次串流不補幀</string>
     <!-- AppList activity -->
     <string name="applist_connect_msg">正在連線電腦…</string>
     <string name="applist_menu_resume">繼續工作階段</string>

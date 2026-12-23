@@ -9,37 +9,44 @@ public class FrucStartupPolicyTest {
     private static final int GLES_31 = 0x30001;
     private static final int GLES_32 = 0x30002;   // 一般手機
 
+    private static void check(FrucSession.Reason expected, int gles, boolean pyroWave, boolean probeSkipped,
+                              boolean failedEarlier) {
+        Assert.assertEquals(expected, FrucStartupPolicy.preLaunchBlocker(gles, pyroWave, probeSkipped, failedEarlier));
+    }
+
     @Test
-    public void glesBelow31BlocksWhenVulkanIsNotTriedFirst() {
-        Assert.assertNotNull(FrucStartupPolicy.preLaunchBlocker(GLES_30, false, false, false));
-        Assert.assertNotNull(FrucStartupPolicy.preLaunchBlocker(0x20000, false, false, false));
-        Assert.assertTrue(FrucStartupPolicy.preLaunchBlocker(GLES_30, false, false, false).contains("3.0"));
+    public void glesBelow31Blocks() {
+        check(FrucSession.Reason.ClientPlatform, GLES_30, false, false, false);
+        check(FrucSession.Reason.ClientPlatform, 0x20000, false, false, false);
     }
 
     @Test
     public void gles31AndAboveCanTry() {
-        Assert.assertNull(FrucStartupPolicy.preLaunchBlocker(GLES_31, false, false, false));
-        Assert.assertNull(FrucStartupPolicy.preLaunchBlocker(GLES_32, false, false, false));
+        check(FrucSession.Reason.None, GLES_31, false, false, false);
+        check(FrucSession.Reason.None, GLES_32, false, false, false);
     }
 
     @Test
-    public void vulkanFirstOrUnknownOrSkippedDoesNotBlock() {
-        // 會先試 Vulkan 時交給 /launch 之後那一層
-        Assert.assertNull(FrucStartupPolicy.preLaunchBlocker(GLES_30, true, false, false));
+    public void unknownVersionOrSkippedProbeDoesNotBlock() {
         // 讀不到版本：不知道就不擋（維持原本行為）
-        Assert.assertNull(FrucStartupPolicy.preLaunchBlocker(0, false, false, false));
+        check(FrucSession.Reason.None, 0, false, false, false);
         // 偵錯旗標跳過
-        Assert.assertNull(FrucStartupPolicy.preLaunchBlocker(GLES_30, false, true, false));
+        check(FrucSession.Reason.None, GLES_30, false, true, false);
     }
 
     @Test
-    public void earlierRuntimeFailureBlocksEvenWithGles31OrVulkan() {
-        // 中途改幀率救不完整（host 擷取停在半幀），下一場直接要全幀
-        Assert.assertNotNull(FrucStartupPolicy.preLaunchBlocker(GLES_32, false, false, true));
-        Assert.assertNotNull(FrucStartupPolicy.preLaunchBlocker(GLES_32, true, false, true));
-        Assert.assertNotNull(FrucStartupPolicy.preLaunchBlocker(0, false, false, true));
+    public void earlierRuntimeFailureBlocksEvenWithGles31() {
+        check(FrucSession.Reason.InitFailed, GLES_32, false, false, true);
+        check(FrucSession.Reason.InitFailed, 0, false, false, true);
         // 偵錯旗標仍可跳過
-        Assert.assertNull(FrucStartupPolicy.preLaunchBlocker(GLES_30, false, true, true));
+        check(FrucSession.Reason.None, GLES_30, false, true, true);
+    }
+
+    @Test
+    public void pyroWaveNeverInterpolates() {
+        check(FrucSession.Reason.PyroWave, GLES_32, true, false, false);
+        // 跟裝置能力無關，偵錯旗標不能跳過；同時成立時講使用者改得了的那一個
+        check(FrucSession.Reason.PyroWave, GLES_30, true, true, true);
     }
 
     @Test
