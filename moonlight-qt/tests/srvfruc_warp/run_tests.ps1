@@ -16,6 +16,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $here = $PSScriptRoot
+$app = (Resolve-Path (Join-Path $here "..\..\app")).Path   # srvfruc.cpp 會 include "streaming/frucsrvtriple.h"
 $renderers = (Resolve-Path (Join-Path $here "..\..\app\streaming\video\ffmpeg-renderers")).Path
 
 if (-not (Test-Path $VcVars)) {
@@ -29,7 +30,7 @@ Set-Content -Path $cmdFile -Encoding ascii -Value @(
     "@echo off",
     "call `"$VcVars`" >nul 2>&1",
     "if errorlevel 1 exit /b 90",
-    "cl /nologo /std:c++17 /permissive- /Zc:__cplusplus /EHsc /MD /utf-8 /W4 /O2 /I`"$here\stub`" /I`"$renderers`" /Fo`"$OutDir\\`" /Fe`"$OutDir\test_srvfruc_warp.exe`" `"$here\test_srvfruc_warp.cpp`" `"$renderers\srvfruc.cpp`" d3d11.lib d3dcompiler.lib"
+    "cl /nologo /std:c++17 /permissive- /Zc:__cplusplus /EHsc /MD /utf-8 /W4 /O2 /I`"$here\stub`" /I`"$renderers`" /I`"$app`" /Fo`"$OutDir\\`" /Fe`"$OutDir\test_srvfruc_warp.exe`" `"$here\test_srvfruc_warp.cpp`" `"$renderers\srvfruc.cpp`" d3d11.lib d3dcompiler.lib"
 )
 cmd /c "`"$cmdFile`"" | Out-Host
 $rc = $LASTEXITCODE

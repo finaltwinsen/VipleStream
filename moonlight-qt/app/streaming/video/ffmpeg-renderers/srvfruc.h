@@ -56,6 +56,8 @@ public:
     int  lastInterpCount() const { return m_LastInterpCount; }
     // harness 用：直接拿到這一張要畫進去的貼圖
     ID3D11Texture2D*          getRenderTexture() const { return m_FrameTex[m_RenderIdx].Get(); }
+    // 測試用：向量貼圖（一張有向量之後才建立）
+    ID3D11Texture2D*          fieldTexture() const { return m_FieldTex.Get(); }
 
     bool isInitialized() const override { return m_CS != nullptr; }
     void setQualityLevel(int) override {}
@@ -97,6 +99,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_FieldTex;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_FieldSRV;
     int m_FieldW = 0, m_FieldH = 0;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_ZeroFieldTex;  // §REVIEW-1224 P6-6：固定 1×1 零向量
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_ZeroFieldSRV;
     float m_CellPx = 16.0f;
     float m_CellPxY = 16.0f;
     std::vector<float> m_Pending;

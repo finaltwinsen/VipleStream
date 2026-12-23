@@ -6,6 +6,7 @@
 //      同時用「修正前的換算」（整張貼圖、網格從左上角起算）跑一次當對照。以畫面中心放大時，修正前的縮放誤差與
 //      原點誤差剛好互相抵消（PSNR 相同），只看得出黑邊混進邊緣，所以另外要有平移與旋轉。
 //   3. 信心不足：外推重複這一張、內插重複上一張。
+//   4. §REVIEW-1224 P6-6：有向量與沒有向量交錯時，向量貼圖不重建，沒有向量的那一張仍當成零向量。
 #include "SDL_log.h"
 #include "path.h"
 
@@ -387,6 +388,57 @@ void testLowConfidence()
     CHECK(interpolate(SrvAssistFRUC::Mode::Extrap, prev, cur, m, r, true, true).px == cur.px);
 }
 
+// §REVIEW-1224 P6-6：有向量 → 靜止 → 有向量。大張向量貼圖要一直是同一張；靜止那張的結果要跟「從沒給過向量」一樣
+// （＝沒有殘留上一次的向量），之後再給向量也要跟第一次一樣。
+void testFieldKeptAcrossStillFrames()
+{
+    const Motion m = {"pan", 0.0f, 0.0f, 22.0f, -30.0f};
+    const SrvWarp::Rect r = {0, 0, 1280, 720};
+    const SrvWarp::Bounds b = SrvWarp::sampleBounds(r, 1280, 720);
+    const Image prev = drawScene(m, 0.0f, r, b, 1280, 720);
+    const Image cur = drawScene(m, 1.0f, r, b, 1280, 720);
+    const SrvWarp::Scale s = SrvWarp::fieldScale(r, kSrcW, kSrcH);
+    const int cell = 16;
+    std::vector<float> xy;
+    int gw = 0, gh = 0;
+    serverField(m, cell, xy, gw, gh);
+    for (size_t k = 0; k + 1 < xy.size(); k += 2) {
+        xy[k] *= s.x;
+        xy[k + 1] *= s.y;
+    }
+    SrvAssistFRUC fruc(SrvAssistFRUC::Mode::Interp);
+    CHECK(fruc.initialize(g_dev.Get(), 1280, 720));
+    CHECK(fruc.fieldTexture() == nullptr);
+    // prev → cur 為一組；withField 決定 cur 那張帶不帶向量
+    auto pair = [&](bool withField) {
+        for (int i = 0; i < 2; ++i) {
+            g_ctx->UpdateSubresource(fruc.getRenderTexture(), 0, nullptr, (i ? cur : prev).px.data(), 1280 * 4, 0);
+            fruc.setRepeat(false);
+            if (i == 1 && withField) {
+                fruc.setField(xy.data(), gw, gh, cell * s.x, cell * s.y);
+            }
+            else {
+                fruc.setField(nullptr, 0, 0, 0);
+            }
+            fruc.submitFrame(g_ctx.Get(), 0);
+        }
+        return readback(fruc.getOutputTexture());
+    };
+    const Image still0 = pair(false);
+    CHECK(!fruc.lastHadVectors());
+    const Image moved0 = pair(true);
+    ID3D11Texture2D* const field = fruc.fieldTexture();
+    CHECK(field != nullptr && fruc.lastHadVectors());
+    const Image still1 = pair(false);
+    CHECK(fruc.fieldTexture() == field && !fruc.lastHadVectors());
+    const Image moved1 = pair(true);
+    CHECK(fruc.fieldTexture() == field);
+    CHECK(still0.px == still1.px);
+    CHECK(moved0.px == moved1.px);
+    CHECK(still0.px != moved0.px);
+    std::printf("field texture kept across frames without vectors: %s\n", fruc.fieldTexture() == field ? "yes" : "no");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -422,6 +474,7 @@ int main(int argc, char** argv)
     testScene("odd window", 1500, 1300, pan, Interp, 30.0, 2.0);
     testScene("odd window", 1500, 1300, roll, Interp, 30.0, 2.0);
     testLowConfidence();
+    testFieldKeptAcrossStillFrames();
 
     std::printf("srvfruc_warp: %d checks, %d failures - %s\n", g_checks, g_failures, g_failures ? "FAIL" : "PASS");
     g_ctx.Reset();

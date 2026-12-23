@@ -79,7 +79,20 @@ bool SrvAssistFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t he
         }
     }
 
-    ensureField(1, 1);
+    // §REVIEW-1224 P6-6：沒有可用向量（靜止、信心不足、遺失）時綁的固定 1×1 零向量。原本是把大張的向量貼圖丟掉、
+    // 重建成 1×1，下一張有向量再建回大張：畫面斷續移動時每次切換都要多花 0.4～0.8 ms 配置記憶體。
+    {
+        D3D11_TEXTURE2D_DESC zd = {};
+        zd.Width = zd.Height = zd.MipLevels = zd.ArraySize = 1;
+        zd.Format = DXGI_FORMAT_R32G32_FLOAT;
+        zd.SampleDesc.Count = 1;
+        zd.Usage = D3D11_USAGE_IMMUTABLE;
+        zd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        const float zero[2] = {0.0f, 0.0f};
+        const D3D11_SUBRESOURCE_DATA init = {zero, sizeof(zero), 0};
+        if (FAILED(m_Device->CreateTexture2D(&zd, &init, &m_ZeroFieldTex))) return false;
+        if (FAILED(m_Device->CreateShaderResourceView(m_ZeroFieldTex.Get(), nullptr, &m_ZeroFieldSRV))) return false;
+    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] client backend ready: %ux%u mode=%s",
                 width, height, m_Mode == Mode::Extrap ? "extrapolate" : "interpolate");
     return true;
@@ -105,6 +118,8 @@ void SrvAssistFRUC::destroy()
     m_FieldTex.Reset();
     m_FieldSRV.Reset();
     m_FieldW = m_FieldH = 0;
+    m_ZeroFieldTex.Reset();
+    m_ZeroFieldSRV.Reset();
     for (int i = 0; i < TS_RING; i++) {
         m_TsDisjoint[i].Reset();
         m_TsBegin[i].Reset();
@@ -183,9 +198,7 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
         ctx->UpdateSubresource(m_FieldTex.Get(), 0, nullptr, m_Pending.data(), (UINT)(m_PendingW * 8), 0);
         haveVec = true;
     }
-    else if (ensureField(1, 1)) {
-        const float zero[2] = {0.0f, 0.0f};
-        ctx->UpdateSubresource(m_FieldTex.Get(), 0, nullptr, zero, 8, 0);
+    else {
         m_CellPx = 16.0f;
         m_CellPxY = 16.0f;
     }
@@ -221,8 +234,8 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
         CB* cb = (CB*)m.pData;
         cb->size[0] = m_Width;
         cb->size[1] = m_Height;
-        cb->gridSize[0] = (uint32_t)m_FieldW;
-        cb->gridSize[1] = (uint32_t)m_FieldH;
+        cb->gridSize[0] = haveVec ? (uint32_t)m_FieldW : 1u;
+        cb->gridSize[1] = haveVec ? (uint32_t)m_FieldH : 1u;
         cb->gridCell[0] = m_CellPx;
         cb->gridCell[1] = m_CellPxY;
         cb->t = plan.pass[pass].t;
@@ -243,7 +256,7 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
         ID3D11ShaderResourceView* srvs[3] = {
             m_FrameSRV[needPrev ? prevIdx : curIdx].Get(),
             m_FrameSRV[curIdx].Get(),
-            m_FieldSRV.Get()
+            haveVec ? m_FieldSRV.Get() : m_ZeroFieldSRV.Get()
         };
         ctx->CSSetShaderResources(0, 3, srvs);
         ID3D11UnorderedAccessView* uavs[1] = {
