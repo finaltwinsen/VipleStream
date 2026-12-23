@@ -148,7 +148,7 @@ export class Trackpad {
   }
 }
 
-const APPLE = /Mac/.test(globalThis.navigator?.userAgent ?? ''); // 含 iPad、iPhone 接實體鍵盤
+export const APPLE = /Mac/.test(globalThis.navigator?.userAgent ?? ''); // 含 iPad、iPhone 接實體鍵盤
 const MODIFIERS = new Set([0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0x5b, 0x5c]);
 
 /** 按鍵狀態：實體鍵盤與畫面上的按鍵列共用，放開時才不會互相打架 */
@@ -223,7 +223,8 @@ export class SurfaceInput {
    * @param {HTMLElement} el 接收觸控與滑鼠的元素
    * @param {{send: (b: ArrayBuffer, move?: boolean) => void, video: () => {w: number, h: number, fill: boolean},
    *          mode: () => string, onActivity?: () => void, blocked: () => boolean, wantLock?: () => string, full?: () => boolean,
-   *          note?: (s: string) => void, shortcut?: (e: KeyboardEvent) => boolean}} o
+   *          note?: (s: string) => void, onLock?: () => void, shortcut?: (e: KeyboardEvent) => boolean}} o
+   *          onLock：鎖住、放開，或使用者用快速鍵換過
    *          wantLock：點畫面時要不要把滑鼠鎖住，見 lockReason()
    */
   constructor(el, o) {
@@ -269,6 +270,7 @@ export class SurfaceInput {
       if (document.hidden) this.releaseAll();
     });
     on(document, 'pointerlockchange', () => {
+      this.o.onLock?.();
       if (this.locked) {
         this.mouse = null;
         this.checkRelease(); // 等瀏覽器鎖好的這段時間，游標可能已經出現
@@ -549,6 +551,7 @@ export class SurfaceInput {
         this.unlock();
         this.free = true;
       } else this.lock();
+      this.o.onLock?.();
       return;
     }
     if (down && this.o.shortcut?.(e)) {

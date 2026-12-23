@@ -16,6 +16,7 @@ const DEFAULTS = {
   touch: 'direct', // direct | pad
   fill: false,
   lock: true, // 遊戲或全螢幕時，點畫面就鎖住滑鼠
+  hint: true, // 左下角的快速鍵提示
   padSwap: false,
   stats: false,
   transport: 'auto', // 不放進介面；排查問題時手動改

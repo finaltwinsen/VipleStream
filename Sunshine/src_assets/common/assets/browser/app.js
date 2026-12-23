@@ -1,11 +1,11 @@
 // 主頁：配對 → 應用程式清單 → 串流。
 
 import * as api from './api.js';
-import { barVisible, fullPageUrl, metrics } from './car.js';
+import { barVisible, fullPageUrl, linuxTouch, metrics } from './car.js';
 import { CODEC_LABEL, codecName } from './codecs.js';
 import { Gamepads } from './gamepad.js';
 import { errText, t } from './i18n.js';
-import { SurfaceInput } from './input.js';
+import { APPLE, SurfaceInput } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
 import { languageButton } from './lang-picker.js';
 import { lockReason } from './pointer-policy.js';
@@ -232,7 +232,18 @@ async function launch(app) {
 }
 
 const GIVE_UP_MS = 60000;
+const combo = (k) => `Ctrl+${APPLE ? 'Option' : 'Alt'}+Shift+${k}`;
 const DESKTOP = /desktop|桌面/i; // 主機預設的桌面項目，不是遊戲
+
+/** 轉場時隨機顯示一條操作說明；怎麼結束的機會加倍 */
+function pickTip() {
+  const key = (k, label) => `${combo(k)} ${t(label)}`;
+  const quit = key('Q', 'hkQuit');
+  const list = matchMedia('(any-pointer: fine)').matches
+    ? [quit, quit, key('Z', 'hkFree'), key('S', 'hkStats'), key('X', 'hkFull'), key('V', 'hkPaste')]
+    : [t('tipTools'), t('tipTools'), t('toastPad')];
+  return list[Math.floor(Math.random() * list.length)];
+}
 
 class StreamView {
   constructor(app) {
@@ -291,9 +302,11 @@ class StreamView {
       }),
       full: () => !!document.fullscreenElement,
       note: (s) => this.session.note(s),
+      onLock: () => this.paintHint(true),
       shortcut: (e) => {
-        if (e.code !== 'KeyX' || !e.ctrlKey || !e.altKey || !e.shiftKey || !document.fullscreenEnabled) return false;
-        if (!e.repeat) this.toggleFull();
+        const run = e.ctrlKey && e.altKey && e.shiftKey && this.shortcuts[e.code];
+        if (!run) return false;
+        if (!e.repeat) run();
         return true;
       },
       blocked: () => dialogOpen() || document.activeElement instanceof HTMLInputElement,
@@ -305,12 +318,24 @@ class StreamView {
     };
   }
 
+  /** 跟桌面版用戶端同一組快速鍵（Ctrl+Alt+Shift+字母；Z 在 input.js） */
+  shortcuts = {
+    KeyQ: () => this.leave(false), // 跟桌面版一樣，程式留在主機上
+    KeyS: () => this.toggleStats(),
+    KeyX: () => document.fullscreenEnabled && this.toggleFull(),
+    KeyV: () => this.paste(),
+  };
+
   async start() {
     this.build();
     history.pushState({ stream: true }, '');
     const s = { signal: this.abort.signal };
     // 瀏覽器的返回鍵＝離開串流，不是離開網站
     window.addEventListener('popstate', () => this.leave(false, true), s);
+    // 視窗模式時 Alt+F4、Ctrl+W 是關掉瀏覽器，不會到主機：先問一次。車機的頁面卡住時要能直接關，不擋
+    if (matchMedia('(any-pointer: fine)').matches && !linuxTouch(metrics())) {
+      window.addEventListener('beforeunload', (e) => this.live && e.preventDefault(), s);
+    }
     document.addEventListener('visibilitychange', () => {
       this.session.setHidden(document.hidden);
       if (document.hidden) return;
@@ -350,18 +375,20 @@ class StreamView {
     this.sound = h('button.sound', { type: 'button', hidden: true, onclick: () => this.session.audio.resume() },
       icon('volume'), t('tapSound'));
     this.stats = h('dl.stats', { hidden: !settings.stats });
+    this.hint = h('div.hint', { hidden: true });
     this.tools = h('nav.tools', { 'aria-label': t('tbOpen') });
     this.handle = h('button.handle', { type: 'button', onclick: () => this.setTools(true) }, icon('menu'));
     this.handle.setAttribute('aria-label', t('tbOpen'));
     this.handle.addEventListener('pointermove', (e) => e.pointerType === 'mouse' && this.input.follow(e));
     this.top = h('div.dock.top');
     this.bottom = h('div.dock.bottom');
-    show(h('main.stream', null, this.surface, this.stats, this.top, this.bottom, this.handle, this.tools, this.sound, this.cover));
+    show(h('main.stream', null, this.surface, this.stats, this.hint, this.top, this.bottom, this.handle, this.tools, this.sound, this.cover));
     this.paintTools();
     this.paintPanel();
     this.setStage(this.stage);
     this.cover.hidden = this.live;
     this.paintSound();
+    this.paintHint(false);
     this.surface.focus({ preventScroll: true });
   }
 
@@ -375,6 +402,7 @@ class StreamView {
     // 已經有過畫面就留著最後一張當背景，不要整片變黑
     this.cover.classList.toggle('over', this.hadPicture);
     this.cover.replaceChildren(h('div.spinner'), h('h2', null, this.app.title), h('p', null, t(key)),
+      h('p.tip', null, h('b', null, t('tip')), ` ${this.tip ||= pickTip()}`),
       h('button.btn', { type: 'button', onclick: () => this.leave(false) }, t('cancel')));
   }
 
@@ -382,10 +410,12 @@ class StreamView {
     this.live = on;
     if (on) {
       this.hadPicture = true;
+      this.tip = null; // 下次轉場換一條
       this.cover.hidden = true;
       this.pads.resync();
     } else this.setStage('stConnecting');
     this.paintSound();
+    this.paintHint(on);
   }
 
   /** 線路停住但還沒判定斷線：蓋一層提示，恢復就收掉 */
@@ -542,6 +572,38 @@ class StreamView {
     this.sound.hidden = !this.live || a.running || a.failed;
   }
 
+  /** 左下角的快速鍵提示。剛出現或狀態變了先亮一下，再淡下去 */
+  paintHint(fresh) {
+    if (!this.hint) return;
+    this.hint.hidden = !this.live || !settings.hint || !matchMedia('(any-pointer: fine)').matches;
+    if (this.hint.hidden) return;
+    const { locked, free } = this.input;
+    const item = (k, label) => h('span', null, h('b', null, combo(k)), label);
+    this.hint.replaceChildren(...[
+      locked ? item('Z', t('hkFree')) : free ? item('Z', t('tbMouse')) : null,
+      item('Q', t('hkQuit')),
+    ].filter(Boolean));
+    if (!fresh) return;
+    this.hint.classList.add('new');
+    clearTimeout(this.hintTimer);
+    this.hintTimer = setTimeout(() => this.hint.classList.remove('new'), 6000);
+  }
+
+  toggleStats() {
+    save({ stats: !settings.stats });
+    this.stats.hidden = !settings.stats;
+    this.paintTools();
+  }
+
+  async paste() {
+    try {
+      const s = await navigator.clipboard.readText();
+      if (s && this.live) this.session.text(s);
+    } catch {
+      // 使用者不允許讀剪貼簿
+    }
+  }
+
   // ---- 工具列 ----
 
   setTools(open) {
@@ -576,11 +638,7 @@ class StreamView {
         }) : null,
       document.fullscreenEnabled
         ? btn(full ? 'fullexit' : 'full', full ? t('tbFullExit') : t('tbFull'), () => this.toggleFull()) : null,
-      btn('stats', t('tbStats'), () => {
-        save({ stats: !settings.stats });
-        this.stats.hidden = !settings.stats;
-        this.paintTools();
-      }, settings.stats),
+      btn('stats', t('tbStats'), () => this.toggleStats(), settings.stats),
       btn('settings', t('tbSettings'), () => this.openSettings()),
       btn('close', t('tbClose'), () => this.setTools(false)),
     ].filter(Boolean));
@@ -609,6 +667,7 @@ class StreamView {
       onLive: () => {
         this.session.canvas.classList.toggle('fill', settings.fill);
         this.input.releaseAll();
+        this.paintHint(false);
       },
       onLang: () => this.build(),
     });
