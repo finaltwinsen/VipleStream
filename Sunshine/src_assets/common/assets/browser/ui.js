@@ -69,8 +69,17 @@ export function dialog({ title, body, actions, wide }) {
       e.preventDefault();
       done(null);
     });
+    // §REVIEW-1223 R4-L5：點在對話框自己的留白上時，target 也是它；看位置才知道是不是外面。按下與放開都在外面才算，選字拖出去不關
+    const outside = (e) => {
+      const r = d.getBoundingClientRect();
+      return e.target === d && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom);
+    };
+    let began = false;
+    d.addEventListener('pointerdown', (e) => {
+      began = outside(e);
+    });
     d.addEventListener('click', (e) => {
-      if (e.target === d) done(null);
+      if (began && outside(e)) done(null);
     });
     document.body.append(d);
     d.showModal();

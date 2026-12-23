@@ -3,6 +3,10 @@
 import { icon, h } from './ui.js';
 import { MOD } from './protocol.js';
 
+/** 按鍵列要捲動時，按下去等這麼久、沒有滑開這麼遠才算按 */
+const SCROLL_WAIT_MS = 120;
+const SCROLL_SLOP = 8;
+
 const K = { esc: 0x1b, tab: 0x09, enter: 0x0d, back: 0x08, del: 0x2e, space: 0x20, win: 0x5b, alt: 0xa4, ctrl: 0xa2, shift: 0xa0 };
 
 const MAIN = [
@@ -63,6 +67,16 @@ export function buildKeybar(keys, { letters = false, expanded = false } = {}) {
       return b;
     }
     let held = false;
+    let wait = 0;
+    let from = null;
+    const down = () => {
+      clearTimeout(wait);
+      wait = 0;
+      if (!b.isConnected) return; // 等的時候按鍵列收掉了
+      held = true;
+      b.classList.add('down');
+      keys.press(d.k);
+    };
     const up = () => {
       if (!held) return;
       held = false;
@@ -73,12 +87,32 @@ export function buildKeybar(keys, { letters = false, expanded = false } = {}) {
     b.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       b.setPointerCapture(e.pointerId);
-      held = true;
-      b.classList.add('down');
-      keys.press(d.k);
+      // 可以捲動時，手指放下去可能是要捲：等一下，沒有滑開才算按
+      if (e.pointerType === 'mouse' || !root.classList.contains('scrolls')) {
+        down();
+        return;
+      }
+      from = e;
+      clearTimeout(wait);
+      wait = setTimeout(down, SCROLL_WAIT_MS);
     });
-    b.addEventListener('pointerup', up);
-    b.addEventListener('pointercancel', up);
+    const dropWait = () => {
+      clearTimeout(wait);
+      wait = 0;
+    };
+    b.addEventListener('pointermove', (e) => {
+      if (wait && Math.hypot(e.clientX - from.clientX, e.clientY - from.clientY) > SCROLL_SLOP) dropWait();
+    });
+    b.addEventListener('pointerup', () => {
+      if (wait) {
+        down();
+        setTimeout(up, 40);
+      } else up();
+    });
+    b.addEventListener('pointercancel', () => {
+      dropWait();
+      up();
+    });
     b.addEventListener('contextmenu', (e) => e.preventDefault());
     return b;
   };
@@ -95,6 +129,11 @@ export function buildKeybar(keys, { letters = false, expanded = false } = {}) {
     more,
     letters ? h('div.letters', null, LETTERS.map((r) => h('div.keys', null, r.map(make)))) : null,
     h('div.keys', null, tog, MAIN.map(make)));
+  // 高度跟著螢幕與展開變；聲音按鈕與把手要讓開（style.css 的 --kb）
+  new ResizeObserver(() => {
+    root.classList.toggle('scrolls', root.scrollHeight > root.clientHeight + 1);
+    root.closest('.stream')?.style.setProperty('--kb', root.offsetHeight + 'px');
+  }).observe(root);
   root.clearSticky = () => {
     for (const b of sticky.values()) b.setAttribute('aria-pressed', 'false');
     sticky.clear();
