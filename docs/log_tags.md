@@ -5013,6 +5013,16 @@ client（Qt `SDL_Log`／Android logcat）：
 ```
 - 所有 `[VIPLE-RELAY-BIND]` 只印短碼（前綴＋最後 4 碼，例如 `tunnel~3fa9`），不印完整 peer UUID、token 或任何密鑰。
 
+### `[VIPLE-CTRL-FB]`：主機往 client 的回饋多快送出（host `Sunshine/src/stream.cpp`、`ctrl_wake.h`，2.1.196 起）
+
+```
+[VIPLE-CTRL-FB] 60s: feedback batches=<N> queued to sent ms p50=<..> p95=<..> max=<..> wakes=<N>   (info)
+[VIPLE-CTRL-FB] could not open the local wake-up socket; rumble and lights wait for the control loop   (warning)
+```
+- 遊戲的震動、燈號、扳機回饋（含 VR 控制器的震動）從排進佇列到交給 ENet 的時間，各場次合計。每 60 秒一行，這段時間沒有回饋就不印；最後一場結束時補印剩下的。
+- 正常 p95 在 1 ms 以下，`wakes` 約等於 `batches`。p95 有十幾毫秒以上而且 `wakes=0`＝喚醒封包沒送到（本機迴路被防護軟體擋住），回饋退回等控制迴圈自己醒來：功能正常，只是晚一點。
+- 開發用的 `vr_dev_haptic_every_ms` 不算在內：那是控制執行緒自己排的，本來就不用等。
+
 ### `[RELAY-TUNNEL]`：中繼的 RTSP 隧道（host `Sunshine/src/relay.cpp`、`relay_tcp_tunnel.h`，2.1.196 起的變動）
 
 ```

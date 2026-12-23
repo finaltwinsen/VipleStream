@@ -308,26 +308,37 @@ namespace safe {
      */
     template<class... Args>
     bool raise(Args &&...args) {
-      std::lock_guard ul {_lock};
+      {
+        std::lock_guard ul {_lock};
 
-      if (!_continue) {
-        return false;
+        if (!_continue) {
+          return false;
+        }
+
+        if (_overflow_policy == overflow_policy_e::reject && _queue.size() >= _max_elements) {
+          return false;
+        }
+
+        if (_queue.size() == _max_elements) {
+          _queue.clear();
+          // §BCAST-GUARD：整批丟掉時計一次，讓取出的一方知道中間少了東西（例如影像要關鍵幀）
+          _cleared.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        _queue.emplace_back(std::forward<Args>(args)...);
+
+        _cv.notify_all();
       }
-
-      if (_overflow_policy == overflow_policy_e::reject && _queue.size() >= _max_elements) {
-        return false;
+      if (auto *fn = _on_raise.load(std::memory_order_acquire)) {
+        fn();
       }
-
-      if (_queue.size() == _max_elements) {
-        _queue.clear();
-        // §BCAST-GUARD：整批丟掉時計一次，讓取出的一方知道中間少了東西（例如影像要關鍵幀）
-        _cleared.fetch_add(1, std::memory_order_relaxed);
-      }
-
-      _queue.emplace_back(std::forward<Args>(args)...);
-
-      _cv.notify_all();
       return true;
+    }
+
+    /// §REVIEW-1224 P3-2：每放進一筆就（在鎖外）呼叫一次，給「取出的一方不是等在這個佇列上」的情況。只收不帶狀態的函式，
+    /// 佇列活多久都不會指到已經不在的物件
+    void set_on_raise(void (*fn)()) {
+      _on_raise.store(fn, std::memory_order_release);
     }
 
     bool peek() {
@@ -406,6 +417,7 @@ namespace safe {
 
     std::vector<T> _queue;
     std::atomic<std::uint64_t> _cleared {0};
+    std::atomic<void (*)()> _on_raise {nullptr};
     overflow_policy_e _overflow_policy;
   };
 

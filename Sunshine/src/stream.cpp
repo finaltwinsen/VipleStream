@@ -59,6 +59,7 @@ extern "C" {
 #include "control_replay_window.h"
 #include "cursor_watch.h"  // §BROWSER-CURSOR
 #include "ctrl_bad_tag.h"
+#include "ctrl_wake.h"  // §REVIEW-1224 P3-2
 #include "send_deadline.h"
 #include "relay.h"
 #include "relay_peer_bind.h"
@@ -419,6 +420,14 @@ namespace stream {
     return session::running_sessions.load(std::memory_order_relaxed);
   }
 
+  // §REVIEW-1224 P3-2：回饋一產生就叫醒控制迴圈（做法見 ctrl_wake.h）。行程層級、不解構：別的執行緒在關閉途中還可能呼叫。
+  static ctrl_wake::waker_t g_ctrl_wake;
+
+  /// 任何執行緒：已經把要送給 client 的東西放進佇列，請控制執行緒馬上來拿
+  static void wake_control_loop() {
+    g_ctrl_wake.wake();
+  }
+
   // VipleStream: Hole punch magic for intercept detection
   static constexpr uint32_t HOLEPUNCH_MAGIC = 0x56504C50;
 
@@ -427,6 +436,14 @@ namespace stream {
    * Returns 1 to consume the packet (don't pass to ENet), 0 to let ENet handle it.
    */
   static int holePunchIntercept(ENetHost *host, ENetEvent *event) {
+    // §REVIEW-1224 P3-2：自己送來的喚醒封包。型別填 NONE 以外的值，enet_host_service 才會立刻返回；iterate() 會先看
+    // take_woken()，不會把這個沒有 peer 的事件往下處理
+    if (host && g_ctrl_wake.intercept(host->receivedData, host->receivedDataLength)) {
+      if (event) {
+        event->type = ENET_EVENT_TYPE_RECEIVE;
+      }
+      return 1;
+    }
     if (host && host->receivedData && host->receivedDataLength >= 38) { // sizeof(HOLEPUNCH_PACKET)
       uint32_t magic;
       memcpy(&magic, host->receivedData, 4);
@@ -493,6 +510,9 @@ namespace stream {
    * session 的 control.loopTimeout 成員，預設就是這個值，行為不變；
    * M1 的 VR session 會把自己的 loopTimeout 設成 4 ms，讓 S→C 即時
    * 訊息（haptics 等）與 feedback 佇列的處理延遲壓到一幀以內。
+   *
+   * §REVIEW-1224 P3-2：Windows 的 ENet 用 15.6 ms 一格的時鐘，4 ms 實際約 16 ms，上面那個目的並沒有達到。回饋改成一產生
+   * 就叫醒控制迴圈（ctrl_wake.h）；這個逾時只剩 VR 震動的冗餘重送與其他定時工作在用。
    */
   constexpr std::chrono::milliseconds kControlLoopTimeoutDefault {150};
 
@@ -504,9 +524,23 @@ namespace stream {
       // VipleStream: install hole punch intercept callback
       if (_host) {
         _host->intercept = holePunchIntercept;
+
+        // §REVIEW-1224 P3-2：開不了就照原本的等待跑（回饋晚一點送），不影響串流
+        ctrl_wake::token_t token;
+        const auto random = crypto::rand(token.size());
+        if (random.size() == token.size()) {
+          std::copy(random.begin(), random.end(), token.begin());
+        }
+        if (random.size() != token.size() || !g_ctrl_wake.open(reinterpret_cast<const sockaddr *>(&_host->address.address), token)) {
+          BOOST_LOG(warning) << "[VIPLE-CTRL-FB] could not open the local wake-up socket; rumble and lights wait for the control loop"sv;
+        }
       }
 
       return !(bool) _host;
+    }
+
+    ~control_server_t() {
+      g_ctrl_wake.close();  // 控制執行緒已經結束（end_broadcast 先 join）
     }
 
     // Get session associated with address.
@@ -1690,6 +1724,10 @@ namespace stream {
   void control_server_t::iterate(std::chrono::milliseconds timeout) {
     ENetEvent event;
     auto res = enet_host_service(_host.get(), &event, (enet_uint32) timeout.count());
+
+    if (g_ctrl_wake.take_woken()) {
+      return;  // §REVIEW-1224 P3-2：只是被叫醒回去抽佇列，event 沒有 peer 也沒有封包，不可以往下走
+    }
 
     if (res > 0) {
       g_ctrl_events.fetch_add(1, std::memory_order_relaxed);
@@ -7535,6 +7573,21 @@ namespace stream {
     };
 
     std::chrono::steady_clock::time_point last_keep_awake {};
+    // §REVIEW-1224 P3-2：回饋從排進佇列到交給 ENet 花多久（各場次合計，每 60 秒一行，沒有回饋就不印）
+    ctrl_wake::latency_t fb_latency;
+    auto fb_log_at = std::chrono::steady_clock::now();
+    auto log_fb_latency = [&](std::chrono::steady_clock::time_point now) {
+      const auto window_s = std::chrono::duration_cast<std::chrono::seconds>(now - fb_log_at).count();
+      fb_log_at = now;
+      const auto wakes = g_ctrl_wake.take_wakes();
+      if (fb_latency.empty()) {
+        return;
+      }
+      const auto s = fb_latency.take();
+      BOOST_LOG(info) << "[VIPLE-CTRL-FB] "sv << window_s << "s: feedback batches="sv << s.n << " queued to sent ms p50="sv
+                      << std::format("{:.2f} p95={:.2f} max={:.2f}", s.p50_us / 1000.0, s.p95_us / 1000.0, s.max_us / 1000.0)
+                      << " wakes="sv << wakes;
+    };
     std::uint64_t pass = 0;
     while (!::ctrl_app_exit::leave_loop(shutdown_event->peek(), broadcast_shutdown_event->peek())) {
       ++pass;
@@ -7550,6 +7603,8 @@ namespace stream {
       // 就是 150 ms，與舊版寫死的 server->iterate(150ms) 相同。
       auto loop_timeout = kControlLoopTimeoutDefault;
       const auto body_t0 = std::chrono::steady_clock::now();  // [VIPLE-VR-UPLINK] 診斷：迴圈本體耗時
+      // §REVIEW-1224 P3-2：要在抽佇列之前。之後才排進來的會再送一次喚醒，下一次等待馬上返回，不會漏
+      const std::int64_t fb_queued_ns = g_ctrl_wake.begin_round();
 
       {
         auto lg = server->_sessions.lock();
@@ -7783,6 +7838,13 @@ namespace stream {
 
           ++pos;
         })
+      }
+
+      if (fb_queued_ns != 0 && has_running_session) {
+        fb_latency.add((ctrl_wake::now_ns() - fb_queued_ns) / 1000);  // 交給 ENet；iterate() 一進去就送出
+      }
+      if (body_t0 - fb_log_at >= std::chrono::seconds(60) || (!has_running_session && !fb_latency.empty())) {
+        log_fb_latency(body_t0);
       }
 
       // §STREAM-AWAKE：任何串流場次（VR／平面）進行中每 60 秒續期一次，避免無鍵鼠輸入的場次被 Windows 閒置睡眠；
@@ -10983,6 +11045,7 @@ namespace stream {
           ::vr::bridge::set_haptic_sink([](const vripc_haptic_evt_t &e) {
             if (auto s = ::vr::active(); s && s->negotiated().pcvr) {
               s->queue_haptic((uint8_t) e.device, e.duration_us, e.frequency_hz, e.amplitude, vr_client_now_ns(*s));
+              wake_control_loop();  // §REVIEW-1224 P3-2
             }
           });
           rollback.push([]() {
@@ -11227,6 +11290,7 @@ namespace stream {
 
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);
+      session->control.feedback_queue->set_on_raise(&wake_control_loop);  // §REVIEW-1224 P3-2：各平台的手把後端只管排進佇列
       session->control.hdr_queue = mail->event<video::hdr_info_t>(mail::hdr);
       session->control.audio_status_queue = mail->queue<int>(mail::audio_status);
       session->control.capture_status_event = mail->event<cap_verdict::status_t>(mail::capture_status);
