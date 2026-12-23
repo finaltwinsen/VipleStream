@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <vector>
 
 namespace gw {
   namespace {
@@ -12,6 +13,11 @@ namespace gw {
 
     constexpr double source_burst = 24;
     constexpr double source_rate = 5;
+    // §REVIEW-1223 R1-L1：較大的範圍也加上上限（都比單一來源寬）
+    constexpr double network_burst = 48;
+    constexpr double network_rate = 10;
+    constexpr double region_burst = 60;
+    constexpr double region_rate = 20;
     constexpr uint64_t known_ms = 24 * 3600 * 1000ull;
     constexpr size_t max_known = 256;
     constexpr size_t max_rates = 1024;
@@ -51,6 +57,12 @@ namespace gw {
       const auto a = ip::make_address(std::string {s}, ec);
       return ec ? std::nullopt : std::optional {a};
     }
+
+    std::string v6_prefix(const ip::address_v6 &a, int bytes) {
+      auto b = a.to_bytes();
+      std::fill(b.begin() + bytes, b.end(), static_cast<unsigned char>(0));
+      return ip::address_v6 {b}.to_string() + "/" + std::to_string(bytes * 8);
+    }
   }  // namespace
 
   bool is_loopback(const ip::address &address) {
@@ -62,9 +74,23 @@ namespace gw {
     if (a.is_v4()) {
       return a.to_string();
     }
-    auto b = a.to_v6().to_bytes();
-    std::fill(b.begin() + 8, b.end(), static_cast<unsigned char>(0));
-    return ip::address_v6 {b}.to_string() + "/64";
+    return v6_prefix(a.to_v6(), 8);
+  }
+
+  source_scope_t source_scope(std::string_view source) {
+    const auto a = parse(source.substr(0, source.find('/')));
+    if (!a) {
+      return {};
+    }
+    if (is_private(*a)) {
+      return {true, {}, {}};
+    }
+    if (a->is_v6()) {
+      return {false, v6_prefix(a->to_v6(), 6), v6_prefix(a->to_v6(), 4)};
+    }
+    auto b = a->to_v4().to_bytes();
+    b[3] = 0;
+    return {false, {}, ip::address_v4 {b}.to_string() + "/24"};
   }
 
   std::string client_source(const ip::address &peer, std::string_view forwarded_for, std::string_view cf_connecting_ip) {
@@ -133,28 +159,47 @@ namespace gw {
       proxies.take();
       return true;
     }
-    auto it = rates.find(source);
-    // 先看自己的額度：單一來源再怎麼灌，也不可以扣到大家共用的那份
-    if (it != rates.end() && !it->second.available(now)) {
-      return false;
-    }
+    struct limit_t {
+      std::string key;
+      double burst;
+      double rate;
+    };
+
+    std::vector<limit_t> limits {{source, source_burst, source_rate}};
     const auto friendly = known.find(source);
-    if (friendly == known.end() || now - friendly->second > known_ms) {
+    const bool stranger = friendly == known.end() || now - friendly->second > known_ms;
+    if (stranger) {
+      // 登入過的只看自己的額度：同一家業者有別人在灌，也不可以把他擋在外面
+      auto scope = source_scope(source);
+      if (!scope.network.empty()) {
+        limits.push_back({std::move(scope.network), network_burst, network_rate});
+      }
+      if (!scope.region.empty()) {
+        limits.push_back({std::move(scope.region), region_burst, region_rate});
+      }
+    }
+    // 先看自己與所在範圍的額度：單一來源再怎麼灌，也不可以扣到大家共用的那份
+    for (const auto &l : limits) {
+      if (const auto it = rates.find(l.key); it != rates.end() && !it->second.available(now)) {
+        return false;
+      }
+    }
+    if (stranger) {
       if (!everyone.available(now)) {
         return false;
       }
       everyone.take();
     }
-    if (it == rates.end()) {
-      if (rates.size() >= max_rates) {
-        std::erase_if(rates, [now](auto &r) {
-          return r.second.full(now);  // 額度已滿的跟沒見過的一樣
-        });
-      }
-      it = rates.try_emplace(source, source_burst, source_rate).first;
-      it->second.available(now);
+    if (rates.size() >= max_rates) {
+      std::erase_if(rates, [now](auto &r) {
+        return r.second.full(now);  // 額度已滿的跟沒見過的一樣
+      });
     }
-    it->second.take();
+    for (const auto &l : limits) {
+      auto &bucket = rates.try_emplace(l.key, l.burst, l.rate).first->second;
+      bucket.available(now);
+      bucket.take();
+    }
     return true;
   }
 
@@ -164,16 +209,16 @@ namespace gw {
       std::map<std::string_view, size_t> counts;
       size_t most = 0;
       for (const auto *s : book->slots) {
-        if (!s->trusted && ++counts[s->source] > most) {
-          most = counts[s->source];
-          target = s->source;
+        if (!s->trusted && ++counts[s->group] > most) {
+          most = counts[s->group];
+          target = s->group;
         }
       }
     }
     // slots 照連上的先後排：第一個閒著的就是最舊的；都在忙就拿最舊的（對方可能故意不收回應）
     slot_t *victim = nullptr;
     for (auto *s : book->slots) {
-      if (s->trusted || s->source != target) {
+      if (s->trusted || (only_source ? s->source : s->group) != target) {
         continue;
       }
       if (!s->busy) {
@@ -215,6 +260,10 @@ namespace gw {
                                            delete s;
                                          }};
     slot->source = source;
+    slot->group = source_scope(source).network;
+    if (slot->group.empty()) {
+      slot->group = source;
+    }
     slot->local = is_loopback(peer);
     slot->since = now;
     book->slots.push_back(slot.get());

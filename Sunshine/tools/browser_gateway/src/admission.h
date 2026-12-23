@@ -22,6 +22,16 @@ namespace gw {
 
   bool is_loopback(const boost::asio::ip::address &address);
 
+  /// source_key 之外更大的範圍，共用的額度也要看這一層
+  struct source_scope_t {
+    bool shared {};  ///< 內網位址又沒有代理標頭：後面可能是一個人，也可能是做了 SNAT 的路由器後面的所有人
+    std::string network;  ///< IPv6 的 /48；IPv4 是空的
+    std::string region;  ///< IPv6 的 /32、IPv4 的 /24：同一家業者的很多用戶，上限要比 network 寬
+  };
+
+  /// source 是 source_key／client_source 的結果；看不懂的（含空字串）全部留空
+  source_scope_t source_scope(std::string_view source);
+
   /**
    * @brief 瀏覽器自己的位址，不確定時是空的（從本機來，或中間有代理）。給 localize_candidate 用。
    */
@@ -81,6 +91,7 @@ namespace gw {
 
     struct slot_t {
       std::string source;
+      std::string group;  ///< 滿了要請誰走時用這個算：IPv6 以 /48 計
       bool local {};
       uint64_t since {};  ///< 連上的時間；帶有效 cookie 的要求會重算
       int requests {};
@@ -120,7 +131,7 @@ namespace gw {
     // 本機的代理是所有人共用的，不能用單一來源的額度算。
     token_bucket_t everyone {80, 40};
     token_bucket_t proxies {200, 100};  ///< 內網與本機來的（可能是代理）
-    std::map<std::string, token_bucket_t> rates;
+    std::map<std::string, token_bucket_t> rates;  ///< 來源與它所在的較大範圍（source_scope）
     std::map<std::string, uint64_t> known;  ///< 最近登入過的來源：總量用完時仍然放行，被攻擊時自己人還進得來
   };
 }  // namespace gw

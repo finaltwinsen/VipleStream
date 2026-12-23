@@ -15,6 +15,7 @@ namespace gw {
     constexpr size_t max_file = 4096;
     constexpr int64_t forget_after = 600;  ///< 配對碼最長的壽命，之後記著誰猜錯也沒用
     constexpr size_t max_sources = 4096;
+    constexpr size_t max_ranges = 1024;
     constexpr int64_t last_seen_step = 60;  ///< 最後使用時間一分鐘寫一次就夠
 
     std::optional<json> read_json(const std::filesystem::path &path) {
@@ -39,12 +40,16 @@ namespace gw {
       return it != j.end() && it->is_number_integer() ? it->get<int64_t>() : 0;
     }
 
-    /// 一分鐘內滿了就回 true，沒滿就記一次
-    bool over_limit(std::deque<int64_t> &recent, size_t limit, int64_t now) {
+    bool full(std::deque<int64_t> &recent, size_t limit, int64_t now) {
       while (!recent.empty() && (now - recent.front() >= 60 || recent.front() > now)) {
         recent.pop_front();
       }
-      if (recent.size() >= limit) {
+      return recent.size() >= limit;
+    }
+
+    /// 一分鐘內滿了就回 true，沒滿就記一次
+    bool over_limit(std::deque<int64_t> &recent, size_t limit, int64_t now) {
+      if (full(recent, limit, now)) {
         return true;
       }
       recent.push_back(now);
@@ -86,12 +91,37 @@ namespace gw {
     return s;
   }
 
+  bool auth_t::over_shared_limits(std::deque<int64_t> &all, const source_scope_t &scope, int64_t now) {
+    const std::pair<const std::string &, size_t> limits[] {{scope.network, max_per_minute_network}, {scope.region, max_per_minute_region}};
+    for (const auto &[key, limit] : limits) {
+      if (const auto it = ranges.find(key); it != ranges.end() && full(it->second, limit, now)) {
+        return true;
+      }
+    }
+    if (over_limit(all, max_per_minute_all, now)) {
+      return true;
+    }
+    // 走到這裡的一分鐘最多兩百多次，清掉過期的就不會一直長
+    if (ranges.size() >= max_ranges) {
+      std::erase_if(ranges, [now](auto &r) {
+        return !full(r.second, 1, now);
+      });
+    }
+    for (const auto &[key, limit] : limits) {
+      if (!key.empty()) {
+        ranges[key].push_back(now);
+      }
+    }
+    return false;
+  }
+
   auth_t::pair_t auth_t::pair(std::string_view code, std::string_view name, int64_t now, const std::string &source) {
     if (code.size() != 8 || code.find_first_not_of("0123456789") != std::string_view::npos) {
       return {pair_result_e::bad_request, {}};
     }
     source_t *from = source.empty() ? nullptr : &source_of(source, now);
-    if (from && over_limit(from->recent, max_per_minute, now)) {
+    const auto scope = source_scope(source);
+    if (from && over_limit(from->recent, scope.shared ? max_per_minute_shared : max_per_minute, now)) {
       return {pair_result_e::rate_limited, {}};
     }
 
@@ -112,11 +142,11 @@ namespace gw {
         from->code = expected;
         from->wrong = 0;
       }
-      if (from->wrong >= max_tries) {
+      if (from->wrong >= max_tries && !scope.shared) {
         return {pair_result_e::invalid, {}};  // 對這個來源來說這組碼已經作廢，也不再扣大家的額度
       }
     }
-    if (over_limit(attempts, max_per_minute_all, now)) {
+    if (over_shared_limits(attempts, scope, now)) {
       return {pair_result_e::rate_limited, {}};
     }
 
@@ -127,7 +157,7 @@ namespace gw {
     const std::string plain = std::string {salt->begin(), salt->end()} + std::string {code};
     if (!ct_equal(sha256_hex(plain), lower)) {
       const int wrong = from ? ++from->wrong : 0;
-      if (wrong == max_tries) {
+      if (wrong == max_tries && !scope.shared) {
         log::print(log::warning, "[pair] too many wrong codes from one address; it has to wait for a new pairing code");
       } else {
         log::print(log::info, "[pair] wrong code");
@@ -147,10 +177,11 @@ namespace gw {
   }
 
   auth_t::pair_result_e auth_t::admit_otp(int64_t now, const std::string &source) {
-    if (!source.empty() && over_limit(source_of(source, now).recent, max_per_minute, now)) {
+    const auto scope = source_scope(source);
+    if (!source.empty() && over_limit(source_of(source, now).recent, scope.shared ? max_per_minute_shared : max_per_minute, now)) {
       return pair_result_e::rate_limited;
     }
-    return over_limit(otp_attempts, max_per_minute_all, now) ? pair_result_e::rate_limited : pair_result_e::ok;
+    return over_shared_limits(otp_attempts, scope, now) ? pair_result_e::rate_limited : pair_result_e::ok;
   }
 
   auth_t::pair_t auth_t::add_device(std::string_view name, int64_t now) {

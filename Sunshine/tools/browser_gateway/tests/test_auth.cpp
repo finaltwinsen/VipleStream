@@ -120,6 +120,54 @@ int main(int, char **argv) {
   CHECK(a.pair("88889999", "x", 5002, "good").result == result_e::rate_limited);
   CHECK(a.pair("88889999", "x", 5061, "good").result == result_e::ok);
 
+  // 換著 /64 猜：同一個 /48 一分鐘最多扣 20 次，別處的人照樣配得到；過一分鐘同一個 /48 的人也可以再試（不作廢）
+  const auto at = [](int net, int i) {
+    return "2001:db8:" + std::to_string(net) + ":" + std::to_string(1000 + i) + "::/64";
+  };
+  new_code(dir, "10101010", 9000);
+  int counted = 0;
+  for (int i = 0; i < 300; ++i) {
+    counted += a.pair("00000000", "x", 5200, at(1, i)).result == result_e::invalid;
+  }
+  CHECK(counted == 20);
+  CHECK(a.pair("10101010", "x", 5200, "2001:db9:1:1::/64").result == result_e::ok);
+  new_code(dir, "10101010", 9000);
+  CHECK(a.pair("10101010", "x", 5260, at(1, 999)).result == result_e::ok);
+  // 換著 /48：寬一點，一樣用不完全體的
+  new_code(dir, "10101010", 9000);
+  counted = 0;
+  for (int i = 0; i < 300; ++i) {
+    counted += a.pair("00000000", "x", 5400, at(1000 + i, 1)).result == result_e::invalid;
+  }
+  CHECK(counted == 40);
+  CHECK(a.pair("10101010", "x", 5400, "2001:db9:1:1::/64").result == result_e::ok);
+  // 一般家庭：同一個 /64 的人打錯四次再打對
+  new_code(dir, "10101010", 9000);
+  for (int i = 0; i < 4; ++i) {
+    CHECK(a.pair("00000000", "x", 5500, at(1, 1)).result == result_e::invalid);
+  }
+  CHECK(a.pair("10101010", "x", 5500, at(1, 1)).result == result_e::ok);
+  // 內網對端沒有代理標頭（可能是路由器後面的所有人）：別人猜錯不會讓這組碼作廢，也用不完全體的
+  new_code(dir, "10101010", 9000);
+  counted = 0;
+  for (int i = 0; i < 300; ++i) {
+    counted += a.pair("00000000", "x", 5600, "192.168.1.1").result == result_e::invalid;
+  }
+  CHECK(counted == 60);
+  CHECK(a.pair("10101010", "x", 5600, "192.0.2.7").result == result_e::ok);
+  new_code(dir, "10101010", 9000);
+  CHECK(a.pair("10101010", "x", 5660, "192.168.1.1").result == result_e::ok);
+  // 6 位數一樣，而且兩種碼合算
+  counted = 0;
+  for (int i = 0; i < 300; ++i) {
+    counted += a.admit_otp(5800, at(1, i)) == result_e::ok;
+  }
+  CHECK(counted == 20);
+  CHECK(a.admit_otp(5800, "2001:db9:1:1::/64") == result_e::ok);
+  new_code(dir, "10101010", 9000);
+  CHECK(a.pair("10101010", "x", 5800, at(1, 999)).result == result_e::rate_limited);
+  CHECK(a.pair("10101010", "x", 5861, at(1, 999)).result == result_e::ok);
+
   // 驗證器的 6 位數：這裡只管次數，對不對由 server 說
   CHECK(auth_t::is_otp("012345"));
   for (const char *bad : {"", "12345", "1234567", "12345678", "12345a", " 12345"}) {

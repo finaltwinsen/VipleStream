@@ -53,6 +53,21 @@ int main() {
   CHECK(client_source(ip("127.0.0.1"), "garbage", "") == "");
   CHECK(client_source(ip("192.168.1.2"), "", "") == "192.168.1.2");
 
+  // 較大的範圍：IPv6 的 /48 與 /32、IPv4 的 /24；內網的是共用的
+  {
+    const auto a = source_scope(source_key(ip("2001:db8:1:2::1")));
+    const auto b = source_scope(source_key(ip("2001:db8:1:ffff::1")));
+    const auto c = source_scope(source_key(ip("2001:db8:2:2::1")));
+    CHECK(!a.shared && !a.network.empty() && a.network == b.network && a.network != c.network);
+    CHECK(!a.region.empty() && a.region == c.region && a.region != source_scope(source_key(ip("2001:db9::1"))).region);
+    CHECK(source_scope("203.0.113.9").network.empty() && source_scope("203.0.113.9").region == source_scope("203.0.113.200").region);
+    CHECK(source_scope("203.0.113.9").region != source_scope("203.0.112.9").region);
+    for (const char *lan : {"192.168.1.2", "100.64.0.9", "fd00:1::/64"}) {
+      CHECK(source_scope(lan).shared && source_scope(lan).network.empty() && source_scope(lan).region.empty());
+    }
+    CHECK(!source_scope("").shared && source_scope("garbage").region.empty());
+  }
+
   CHECK(direct_address(ip("::ffff:192.0.2.7"), false) == "192.0.2.7");
   CHECK(direct_address(ip("2001:db8::7"), false) == "2001:db8::7");
   CHECK(direct_address(ip("192.0.2.7"), true) == "" && direct_address(ip("127.0.0.1"), false) == "" && direct_address(ip("fe80::1"), false) == "");
@@ -148,6 +163,52 @@ int main() {
     CHECK(accepted == 79);
     client_t again;
     CHECK(again.open(a, "192.0.2.7", 0));
+  }
+  {  // 較大範圍的速率：同一個 /48 用不完全體的，別處的人照樣進得來；同一個 /48 裡登入過的也不受影響
+    admission_t a;
+    client_t friendly;
+    CHECK(friendly.open(a, "2001:db8:1:aaaa::1", 0));
+    a.on_request(*friendly.slot, true, 0);
+    const auto flood = [&a](uint64_t now) {
+      int accepted = 0;
+      for (int i = 0; i < 200; ++i) {
+        accepted += a.admit(ip("2001:db8:1:" + std::to_string(1000 + i) + "::1"), now) != nullptr;
+      }
+      return accepted;
+    };
+    CHECK(flood(0) == 47);  // 上面那條也算一次
+    CHECK(flood(1000) == 10);
+    client_t car;
+    client_t again;
+    CHECK(car.open(a, "2001:db9:1:1::1", 1000) && again.open(a, "2001:db8:1:aaaa::1", 1000));
+    // 換著 /48 也一樣，只是寬一點
+    int accepted = 0;
+    for (int i = 0; i < 200; ++i) {
+      accepted += a.admit(ip("2001:db8:" + std::to_string(1000 + i) + "::1"), 20000) != nullptr;
+    }
+    CHECK(accepted == 60);
+  }
+  {  // 一般家庭：同一個 /64 的兩台裝置各開一頁（各六條連線），馬上重新整理一次
+    admission_t a;
+    std::vector<client_t> page(24);
+    for (size_t i = 0; i < page.size(); ++i) {
+      CHECK(page[i].open(a, i % 2 ? "2001:db8:1:2::1" : "2001:db8:1:2::2", 0));
+    }
+  }
+  {  // 滿了請誰走：很多 /64 各一條的算同一家，不會先請走開一頁用了六條的人
+    admission_t a;
+    std::vector<client_t> page(6);
+    for (auto &c : page) {
+      CHECK(c.open(a, "192.0.2.7", 0));
+    }
+    std::vector<client_t> many(60);
+    for (size_t i = 0; i < many.size(); ++i) {
+      CHECK(many[i].open(a, "2001:db8:1:" + std::to_string(1000 + i) + "::1", 200 * i));
+    }
+    CHECK(a.http_count() == admission_t::max_http);
+    for (const auto &c : page) {
+      CHECK(c.alive());
+    }
   }
   {  // 沒登入的 keep-alive：20 個要求或 30 秒
     admission_t a;

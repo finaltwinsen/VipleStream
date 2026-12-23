@@ -44,7 +44,7 @@ build test_input input
 build test_input_queue input_queue
 build test_control_queue
 build test_http_rules http_rules config util
-build test_auth auth util log
+build test_auth auth admission util log
 build test_admission admission
 build test_rate_sim rate_control
 build test_host_client host_client codec_info util log
