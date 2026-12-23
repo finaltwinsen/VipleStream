@@ -1,5 +1,5 @@
 @echo off
-rem VipleStream REVIEW-1224 S3-5: build xfer_download_test.exe (MSVC + Qt 6; fix QT below if needed) and run it.
+rem VipleStream REVIEW-1224 S3-5, S3-9: build xfer_download_test.exe (MSVC + Qt 6; fix QT below if needed) and run it.
 rem Usage: xfer_download_test.cmd [output dir]   (default <repo>\temp\xfer_download).
 rem cmd.exe reads this file as ANSI: keep it ASCII-only with CRLF line endings.
 setlocal

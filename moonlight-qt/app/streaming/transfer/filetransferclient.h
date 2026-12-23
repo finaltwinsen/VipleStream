@@ -16,6 +16,7 @@
 #pragma once
 
 #include "chunkuploadplan.h"
+#include "downloadlimits.h"
 #include "pollretrypolicy.h"
 
 #include <QElapsedTimer>
@@ -223,7 +224,8 @@ private:
     quint64 m_ActiveBytesDone = 0;
     int m_LastProgressBucket = -1;   ///< 0-20 (每 5%)，用來抑制 toast 重複更新
     QFile *m_ActiveFile = nullptr;   ///< Download writer / upload reader 共用
-    bool m_DownloadWriteFailed = false; ///< §REVIEW-1103：下載寫檔失敗（磁碟滿等）
+    DownloadLimits::Guard m_DownloadGuard;  ///< §REVIEW-1224 S3-9：這次下載的大小與磁碟空間上限
+    QString m_DownloadFailure;       ///< 收到一半由這一端中止的原因（write_failed、size_mismatch、no_space）；空＝沒有
     bool m_Started = false;
 
     // §XFER-PICK（2026-12-07）：資料夾上傳（先壓 zip）跟著 upload_from_client 一起拿掉；選檔只支援單一檔案

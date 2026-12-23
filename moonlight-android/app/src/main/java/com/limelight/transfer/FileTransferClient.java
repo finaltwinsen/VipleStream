@@ -25,11 +25,13 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.StatFs;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Log;
 
 import com.limelight.R;
+import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.utils.LogRedactor;
 
 import org.json.JSONArray;
@@ -416,7 +418,7 @@ public class FileTransferClient {
                 }
                 ResponseBody body = r.body();
                 if (body == null) return;
-                JSONObject cmd = new JSONObject(body.string());
+                JSONObject cmd = new JSONObject(NvHTTP.readLimited(body, DownloadLimits.MAX_REPLY_BYTES));  // §REVIEW-1224 S3-9
                 dispatch(cmd);
                 return;
             } catch (Exception e) {
@@ -582,6 +584,15 @@ public class FileTransferClient {
             return;
         }
         emit(appContext.getString(R.string.xfer_receiving, safeName, 0), false);
+        // §REVIEW-1224 S3-9：大小與儲存空間的上限
+        DownloadLimits limits = new DownloadLimits(expectedSize);
+        String error = limits.next(0, FileTransferClient::freeSpace);
+        if (error != null) {
+            Log.w(TAG, "[VIPLE-XFER] download refused: " + error + " size=" + expectedSize + " free=" + freeSpace());
+            emit(appContext.getString(R.string.xfer_receive_failed, safeName + " (" + error + ")"), true);
+            postFailed(token, error);
+            return;
+        }
 
         ContentValues values = new ContentValues();
         values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
@@ -605,7 +616,6 @@ public class FileTransferClient {
         Uri uri = null;
         boolean ok = false;
         boolean canceled = false;
-        long total = 0;
         OkHttpClient usedClient = null;
         try {
             uri = cr.insert(downloadsCollection(), values);
@@ -644,23 +654,25 @@ public class FileTransferClient {
                             canceled = true;
                             break;
                         }
+                        error = limits.next(n, FileTransferClient::freeSpace);
+                        if (error != null) {
+                            throw new IOException(error + " got=" + (limits.done() + n) + " expected=" + expectedSize);
+                        }
                         out.write(buf, 0, n);
-                        total += n;
-                        if (expectedSize > 0) {
-                            int bucket = (int) (total * 20L / expectedSize);
-                            if (bucket != lastBucket && bucket <= 20) {
-                                lastBucket = bucket;
-                                int pct = bucket * 5;
-                                emit(appContext.getString(R.string.xfer_receiving, safeName, pct), false);
-                                reportProgress(token, total, expectedSize);
-                            }
+                        int bucket = limits.bucket();
+                        if (bucket != lastBucket) {
+                            lastBucket = bucket;
+                            int pct = bucket * 5;
+                            emit(appContext.getString(R.string.xfer_receiving, safeName, pct), false);
+                            reportProgress(token, limits.done(), expectedSize);
                         }
                     }
                 }
                 if (!canceled) {
                     // §REVIEW-1103：連線中途被切但沒報錯時大小會對不上，不能當成功
-                    if (expectedSize > 0 && total != expectedSize) {
-                        throw new IOException("size mismatch got=" + total + " expected=" + expectedSize);
+                    error = limits.finish();
+                    if (error != null) {
+                        throw new IOException(error + " got=" + limits.done() + " expected=" + expectedSize);
                     }
                     completed = true;
                 }
@@ -700,11 +712,20 @@ public class FileTransferClient {
             postDone(token);
         } else {
             // §REVIEW-1104：下載失敗也要通知 UI 進入終態，3 秒後才會收起進度浮層
-            emit(appContext.getString(R.string.xfer_receive_failed, safeName), true);
-            postFailed(token, "io_error");
+            emit(appContext.getString(R.string.xfer_receive_failed, error == null ? safeName : safeName + " (" + error + ")"), true);
+            postFailed(token, error == null ? "io_error" : error);
         }
         Log.i(TAG, "[VIPLE-XFER] download finished token=" + shortToken(token) + " ok=" + ok
-                + " canceled=" + canceled + " bytes=" + total);
+                + " canceled=" + canceled + " bytes=" + limits.done());
+    }
+
+    /** 下載資料夾所在的儲存空間還能寫多少；-1＝查不到 */
+    private static long freeSpace() {
+        try {
+            return new StatFs(Environment.getExternalStorageDirectory().getPath()).getAvailableBytes();
+        } catch (RuntimeException e) {
+            return -1;
+        }
     }
 
     // ── Handler: 使用者選的檔案上傳（§XFER-PICK，在傳輸執行緒上跑）─────────
@@ -1023,7 +1044,7 @@ public class FileTransferClient {
         try (Response resp = call.execute()) {
             res.code = resp.code();
             ResponseBody b = resp.body();
-            String text = b != null ? b.string() : "";
+            String text = b != null ? NvHTTP.readLimited(b, DownloadLimits.MAX_REPLY_BYTES) : "";
             try {
                 JSONObject j = new JSONObject(text);
                 res.error = j.optString("error", "");

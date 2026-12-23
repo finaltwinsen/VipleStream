@@ -21,4 +21,24 @@ inline bool isRedirect(const QNetworkReply* reply)
     return status >= 300 && status < 400;
 }
 
+// §REVIEW-1224 S3-9：回應本體的上限，給「收完才整包讀」的端點用。宣告的長度或還沒讀走的資料一超過就中止，finished 照常會發
+inline bool isTooLarge(const QNetworkReply* reply)
+{
+    return reply->property("vipleTooLarge").toBool();
+}
+
+inline void limitReply(QNetworkReply* reply, qint64 maxBytes)
+{
+    const auto check = [reply, maxBytes](qint64 bytes) {
+        if (bytes > maxBytes && !isTooLarge(reply) && !reply->isFinished()) {
+            reply->setProperty("vipleTooLarge", true);
+            reply->abort();
+        }
+    };
+    QObject::connect(reply, &QNetworkReply::metaDataChanged, reply, [reply, check]() {
+        check(reply->header(QNetworkRequest::ContentLengthHeader).toLongLong());  // 沒有這個欄位是 0
+    });
+    QObject::connect(reply, &QNetworkReply::readyRead, reply, [reply, check]() { check(reply->bytesAvailable()); });
+}
+
 }  // namespace HostHttp

@@ -470,6 +470,7 @@ HEADERS += \
     gui/sdlgamepadkeynavigation.h \
     streaming/video/overlaymanager.h \
     streaming/transfer/chunkuploadplan.h \
+    streaming/transfer/downloadlimits.h \
     streaming/transfer/filetransferclient.h \
     streaming/transfer/pollretrypolicy.h \
     streaming/transfer/webmark.h \

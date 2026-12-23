@@ -20,6 +20,7 @@
 #include <QProcess>
 #include <QSet>
 #include <QStandardPaths>
+#include <QStorageInfo>
 #include <QStringList>
 #include <QUuid>
 #include <QProcessEnvironment>
@@ -60,6 +61,13 @@ QString redactToken(const QString &token)
         return QStringLiteral("<redacted>");
     }
     return token.left(8) + QStringLiteral("…");
+}
+
+// 這個資料夾還能寫多少；-1＝查不到。先取真正的位置：下載資料夾可能連到別的磁碟
+qint64 freeSpaceOf(const QString &dir)
+{
+    const QStorageInfo storage(QFileInfo(dir).canonicalFilePath());
+    return storage.isValid() && storage.isReady() ? storage.bytesAvailable() : -1;
 }
 }
 
@@ -344,6 +352,7 @@ void FileTransferClient::onPollTimer()
     qCDebug(lcXfer) << "[VIPLE-XFER] poll firing url=" << url.toString();
     QNetworkRequest req = buildRequest(url);
     m_PollReply = m_Nam->get(req);
+    HostHttp::limitReply(m_PollReply, DownloadLimits::kMaxReplyBytes);  // §REVIEW-1224 S3-9
     connect(m_PollReply.data(), &QNetworkReply::finished,
             this, &FileTransferClient::onPollFinished);
     QTimer::singleShot(k_PollTimeoutMs, m_PollReply.data(), [reply = m_PollReply]() {
@@ -360,6 +369,10 @@ void FileTransferClient::onPollFinished()
     m_PollReply.clear();
     auto cleanup = qScopeGuard([reply] { reply->deleteLater(); });
 
+    if (HostHttp::isTooLarge(reply)) {
+        qCWarning(lcXfer) << "[VIPLE-XFER] poll response larger than" << DownloadLimits::kMaxReplyBytes << "bytes - aborted";
+        return;
+    }
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const QByteArray body = reply->readAll();
 
@@ -406,7 +419,7 @@ void FileTransferClient::onPollFinished()
     PendingCommand cmd;
     cmd.token = obj.value("token").toString();
     cmd.filename = obj.value("filename").toString();
-    cmd.size = static_cast<quint64>(obj.value("size").toDouble());
+    cmd.size = DownloadLimits::declaredSize(obj.value("size").toDouble());
     // §XFER-CHUNK：能力協商。舊 server 不帶這個欄位 → 0＝照舊整檔上傳
     cmd.chunkSize = ChunkUpload::segmentSizeFromCommand(obj.value("chunk_size").toDouble(0));
     QString typeStr = obj.value("type").toString();
@@ -496,6 +509,13 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
         return;
     }
     QString dir = downloadsDir();
+    const auto freeSpace = [dir]() { return freeSpaceOf(dir); };
+    m_DownloadGuard = DownloadLimits::Guard(cmd.size);
+    if (const char *why = m_DownloadGuard.next(0, freeSpace)) {
+        qCWarning(lcXfer) << "[VIPLE-XFER] download refused:" << why << "size=" << cmd.size << "free=" << freeSpace();
+        postFailed(cmd.token, QString::fromLatin1(why));
+        return;
+    }
     // §REVIEW-1219：不修——下載直接寫最終檔名，失敗／取消／串流結束都會刪，只有行程當掉會留下半個檔；它和使用者自己的檔
     // 分不出來，不可在啟動時自動清。不會被續寫（NewOnly 撞名就換 -1）。要根治得改成「暫存檔收完再不覆寫改名」，另案處理。
     // §REVIEW-1215 R058：用 NewOnly 原子建立新檔（不跟隨符號連結、不截斷既有檔）；撞名或懸空連結就換下一個候選
@@ -548,7 +568,7 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
     m_ActiveToken = cmd.token;
     m_ActiveTransfer = true;
     m_ActiveDirection = QStringLiteral("in");
-    m_DownloadWriteFailed = false;
+    m_DownloadFailure.clear();
     m_ActiveTotalBytes = cmd.size;
     m_ActiveBytesDone = 0;
     m_LastProgressBucket = -1;
@@ -565,21 +585,28 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
 
     QPointer<FileTransferClient> self(this);
     QString filenameCopy = safeName;
-    connect(m_ActiveTransferReply.data(), &QNetworkReply::readyRead, this, [self]() {
+    connect(m_ActiveTransferReply.data(), &QNetworkReply::readyRead, this, [self, freeSpace]() {
         if (!self || !self->m_ActiveFile || !self->m_ActiveTransferReply) return;
         QByteArray chunk = self->m_ActiveTransferReply->readAll();
-        if (chunk.isEmpty()) return;
+        const int status = self->m_ActiveTransferReply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (chunk.isEmpty() || status != 200) return;  // 錯誤回應的本體不是檔案，finished 會回報原因
+        // §REVIEW-1224 S3-9：寫之前先看
+        if (const char *why = self->m_DownloadGuard.next(static_cast<quint64>(chunk.size()), freeSpace)) {
+            qCWarning(lcXfer) << "[VIPLE-XFER] download aborted:" << why << "got=" << self->m_DownloadGuard.done() + chunk.size()
+                              << "expected=" << self->m_ActiveTotalBytes;
+            self->m_DownloadFailure = QString::fromLatin1(why);
+            self->m_ActiveTransferReply->abort();  // 同下
+            return;
+        }
         // §REVIEW-1103：寫檔失敗（磁碟滿等）原本不檢查，網路端照樣 NoError → 回報 done、留下截斷的檔案
         if (self->m_ActiveFile->write(chunk) != chunk.size()) {
             qCWarning(lcXfer) << "[VIPLE-XFER] download write failed:" << self->m_ActiveFile->errorString();
-            self->m_DownloadWriteFailed = true;
+            self->m_DownloadFailure = QStringLiteral("write_failed");
             self->m_ActiveTransferReply->abort();  // 同步觸發 finished，在那裡清理並回報失敗
             return;
         }
-        self->m_ActiveBytesDone += static_cast<quint64>(chunk.size());
-        int bucket = (self->m_ActiveTotalBytes > 0)
-                         ? static_cast<int>(self->m_ActiveBytesDone * 20 / self->m_ActiveTotalBytes)
-                         : -1;
+        self->m_ActiveBytesDone = self->m_DownloadGuard.done();
+        const int bucket = self->m_DownloadGuard.bucket();
         if (bucket != self->m_LastProgressBucket && bucket >= 0) {
             self->m_LastProgressBucket = bucket;
             int pct = bucket * 5;
@@ -591,13 +618,13 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
         }
     });
 
-    connect(m_ActiveTransferReply.data(), &QNetworkReply::finished, this, [self, filenameCopy]() {
+    connect(m_ActiveTransferReply.data(), &QNetworkReply::finished, this, [self, filenameCopy, freeSpace]() {
         if (!self) return;
         QNetworkReply *r = self->m_ActiveTransferReply.data();
         self->m_ActiveTransferReply.clear();
         if (!r) return;
-        bool ok = (r->error() == QNetworkReply::NoError) && !self->m_DownloadWriteFailed;
-        QString errText = self->m_DownloadWriteFailed ? QStringLiteral("write_failed") : r->errorString();
+        bool ok = (r->error() == QNetworkReply::NoError) && self->m_DownloadFailure.isEmpty();
+        QString errText = self->m_DownloadFailure.isEmpty() ? r->errorString() : self->m_DownloadFailure;
         if (ok && HostHttp::isRedirect(r)) {
             ok = false;
             errText = QStringLiteral("unexpected_redirect");
@@ -605,26 +632,28 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
         bool webMarked = false;
         if (self->m_ActiveFile) {
             // flush 剩餘 readyRead 沒被觸發到的尾段
-            QByteArray tail = r->readAll();
-            if (ok && !tail.isEmpty()) {
-                if (self->m_ActiveFile->write(tail) != tail.size()) {
+            const QByteArray tail = ok ? r->readAll() : QByteArray();
+            if (!tail.isEmpty()) {
+                if (const char *why = self->m_DownloadGuard.next(static_cast<quint64>(tail.size()), freeSpace)) {
+                    ok = false;
+                    errText = QString::fromLatin1(why);
+                }
+                else if (self->m_ActiveFile->write(tail) != tail.size()) {
                     ok = false;
                     errText = QStringLiteral("write_failed");
                 }
-                else {
-                    self->m_ActiveBytesDone += static_cast<quint64>(tail.size());
-                }
+                self->m_ActiveBytesDone = self->m_DownloadGuard.done();
             }
             if (ok && !self->m_ActiveFile->flush()) {
                 ok = false;
                 errText = QStringLiteral("write_failed");
             }
             // §REVIEW-1103：大小對不上（連線中途被切但沒報錯）也算失敗
-            if (ok && self->m_ActiveTotalBytes > 0 && self->m_ActiveBytesDone != self->m_ActiveTotalBytes) {
+            if (const char *why = self->m_DownloadGuard.finish(); ok && why != nullptr) {
                 qCWarning(lcXfer) << "[VIPLE-XFER] download size mismatch got=" << self->m_ActiveBytesDone
                                   << "expected=" << self->m_ActiveTotalBytes;
                 ok = false;
-                errText = QStringLiteral("size_mismatch");
+                errText = QString::fromLatin1(why);
             }
             self->m_ActiveFile->close();
             QString finalPath = self->m_ActiveFile->fileName();
@@ -710,6 +739,7 @@ void FileTransferClient::startUpload(const QString &token, const QString &upload
 
     // QNetworkAccessManager::post(QIODevice*) 會自動以 streaming 方式發送
     m_ActiveTransferReply = m_Nam->post(req, m_ActiveFile);
+    HostHttp::limitReply(m_ActiveTransferReply, DownloadLimits::kMaxReplyBytes);
 
     emit statusChanged(tr("Sending: %1 (0%)").arg(displayName));
     // §REVIEW-1215 R058：token 遮罩、檔名降到 debug
@@ -885,6 +915,7 @@ void FileTransferClient::sendNextChunk()
     req.setTransferTimeout(ChunkUpload::kSegmentIdleTimeoutMs);
 #endif
     QNetworkReply *reply = m_Nam->post(req, data);
+    HostHttp::limitReply(reply, DownloadLimits::kMaxReplyBytes);
     m_ActiveTransferReply = reply;
     connect(reply, &QNetworkReply::uploadProgress, this, [this, reply, offset](qint64 sent, qint64) {
         if (reply != m_ActiveTransferReply || sent < 0) {
@@ -920,6 +951,10 @@ void FileTransferClient::onChunkReplyFinished(QNetworkReply *reply, quint64 offs
     }
     m_ActiveTransferReply.clear();
     if (!m_Started || !m_ChunkMode || !m_Chunk) {
+        return;
+    }
+    if (HostHttp::isTooLarge(reply)) {
+        endChunkedUpload(false, QStringLiteral("response_too_large"), true);
         return;
     }
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -969,6 +1004,7 @@ void FileTransferClient::sendChunkFinish()
     req.setTransferTimeout(ChunkUpload::kSegmentIdleTimeoutMs);
 #endif
     QNetworkReply *reply = m_Nam->post(req, QByteArray());
+    HostHttp::limitReply(reply, DownloadLimits::kMaxReplyBytes);
     m_ActiveTransferReply = reply;
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         onChunkFinishReplyFinished(reply);
@@ -983,6 +1019,10 @@ void FileTransferClient::onChunkFinishReplyFinished(QNetworkReply *reply)
     }
     m_ActiveTransferReply.clear();
     if (!m_Started || !m_ChunkMode || !m_Chunk) {
+        return;
+    }
+    if (HostHttp::isTooLarge(reply)) {
+        endChunkedUpload(false, QStringLiteral("response_too_large"), true);
         return;
     }
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -1495,6 +1535,7 @@ void FileTransferClient::postResult(const QByteArray &json)
     QNetworkRequest req = buildRequest(buildUrl(QStringLiteral("/transfer/result")));
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     QNetworkReply *reply = m_Nam->post(req, json);
+    HostHttp::limitReply(reply, DownloadLimits::kMaxReplyBytes);
     connect(reply, &QNetworkReply::finished, reply, &QNetworkReply::deleteLater);
 }
 

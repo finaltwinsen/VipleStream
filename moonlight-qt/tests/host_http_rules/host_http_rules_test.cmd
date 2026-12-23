@@ -1,5 +1,5 @@
 @echo off
-rem VipleStream REVIEW-1224 S3-8: build host_http_rules_test.exe (MSVC + Qt 6; fix QT below if needed) and run it.
+rem VipleStream REVIEW-1224 S3-8, S3-9: build host_http_rules_test.exe (MSVC + Qt 6; fix QT below if needed) and run it.
 rem Usage: host_http_rules_test.cmd [output dir]   (default <repo>\temp\host_http_rules). Listens on 127.0.0.1 only.
 rem cmd.exe reads this file as ANSI: keep it ASCII-only with CRLF line endings.
 setlocal

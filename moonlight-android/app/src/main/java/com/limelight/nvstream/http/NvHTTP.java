@@ -809,7 +809,7 @@ public class NvHTTP {
     }
 
     // §REVIEW-1223 U1：以前整包讀進記憶體才解析，沒有上限。邊收邊看，超過就當成失敗
-    static String readLimited(ResponseBody body, long maxBytes) throws IOException {
+    public static String readLimited(ResponseBody body, long maxBytes) throws IOException {
         if (body.contentLength() > maxBytes || body.source().request(maxBytes + 1)) {
             LimeLog.warning("[VIPLE-HTTP] response larger than " + maxBytes + " bytes - aborted");
             throw new IOException("Response too large");
