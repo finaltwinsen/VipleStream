@@ -121,15 +121,16 @@ await test('輸入改走直連時，要等前面走 WebSocket 的都處理完', 
   assert.deepEqual(sent.filter((x) => x[1] !== 'ping').slice(-2).map((x) => x.join()), ['ws,a', 'dc,5']);
 });
 
-// ── 畫面的節拍（§REVIEW-1224 P10-1、P10-5） ──
+// ── 畫面的節拍（§REVIEW-1224 P10-1、P10-2、P10-5） ──
 const { VideoPipe } = await load('video.js');
 
 /**
  * 正式的 VideoPipe＋假的螢幕與假的時鐘：照 times（主機畫這張的時間，毫秒）送畫面進去，記下每次螢幕更新畫了哪一張。
  * @param {{fps: number, hz?: number, times?: number[], secs?: number, blend?: boolean, field?: (k: number) => boolean,
- *          depth?: number, late?: (k: number, t: number) => number}} o field：這張有沒有向量（可以補）；late：這張晚到多久
+ *          depth?: number, late?: (k: number, t: number) => number, rtp?: boolean}} o
+ *          field：這張有沒有向量（可以補）；late：這張晚到多久；rtp：畫面帶不帶 RTP 時間（Safari 不帶）
  */
-async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () => true, depth = 0, late = () => 0 }) {
+async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () => true, depth = 0, late = () => 0, rtp = true }) {
   times ??= Array.from({ length: secs * fps }, (_, i) => (i * 1000) / fps);
   const start = now;
   let calls = [];
@@ -163,7 +164,7 @@ async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () 
       now = start + arrive[k];
       const rtpTimestamp = (4294000000 + Math.round(times[k] * 90)) % 2 ** 32; // 十秒左右會繞回 0
       if (blend) v.motions.set(rtpTimestamp, { n: k, w: 1, h: 1, cell: 32, sw: 1920, sh: 1080, field: field(k) ? [] : null });
-      const value = { k, displayWidth: 1920, displayHeight: 1080, metadata: () => ({ rtpTimestamp }), close() {} };
+      const value = { k, displayWidth: 1920, displayHeight: 1080, metadata: () => (rtp ? { rtpTimestamp } : {}), close() {} };
       if (give) give({ value });
       else queue.push(value);
       give = null;
@@ -239,6 +240,46 @@ await test('螢幕比影像慢：只留最新的，不多等', async () => {
     assert.ok(Math.abs(r.fps - hz) < 0.5, what);
     assert.ok(r.wait < 5 + 1000 / hz, what);
   }
+});
+
+/** 桌面：動 on 秒、停 off 秒，停的時候每 every 毫秒才一張（0＝完全不送） */
+const bursts = (secs, on, off, every) => {
+  const roll = dice();
+  const list = [];
+  for (let t = 0; t < secs * 1000; ) {
+    const still = t + 1000 * (on[0] + roll() * (on[1] - on[0]));
+    for (; t < still; t += 1000 / 60) list.push(t);
+    const again = t + 1000 * (off[0] + roll() * (off[1] - off[0]));
+    for (; every && t < again; t += every) list.push(t);
+    t = Math.max(t, again);
+  }
+  return list;
+};
+
+await test('主機畫面不動、隔很久才送一張：不當作晚到，不多留，也不必每格都跑', async () => {
+  for (const rtp of [true, false]) {
+    const still = await pace({ fps: 60, times: Array.from({ length: 300 }, (_, i) => i * 200), rtp });
+    assert.equal(still.empty, 0, JSON.stringify(still));
+    assert.ok(still.ticks < 20, JSON.stringify(still));
+    const slows = await pace({ fps: 60, times: bursts(60, [1, 3], [1, 4], 200), rtp });
+    assert.equal(slows.deep, 0, JSON.stringify(slows));
+    assert.ok(slows.wait < 21 && slows.longest < 40, JSON.stringify(slows));
+    assert.ok(slows.uneven < 0.01, JSON.stringify(slows));
+  }
+  const desktop = await pace({ fps: 60, times: bursts(60, [0.1, 0.5], [0.1, 0.4], 0) });
+  assert.equal(desktop.deep, 0, JSON.stringify(desktop));
+  assert.ok(desktop.wait < 21, JSON.stringify(desktop));
+});
+
+await test('多留一張時，後面沒有下一張的那一張也不會等到下一張才畫', async () => {
+  const r = await pace({ fps: 60, depth: 1, times: Array.from({ length: 30 }, (_, i) => i * 1000) });
+  assert.ok(r.longest < 40, JSON.stringify(r));
+});
+
+await test('真的一直晚到時，照樣算得出來、多留一張', async () => {
+  const roll = dice();
+  const r = await pace({ fps: 60, hz: 144, secs: 40, late: () => (roll() < 0.25 ? roll() * 50 : 0) });
+  assert.ok(r.empty > 40 && r.deep > 0.5, JSON.stringify(r));
 });
 
 // 以下都是這次加的模組，舊版沒有
