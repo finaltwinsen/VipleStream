@@ -1187,6 +1187,9 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
 - 匿名 log 的第二道遮罩（`src/logdrop_credential_mask.h`，§REVIEW-1224，2.1.196 起）：`password=`／`secret=`／`api_key=`、`--password …`、
   `Authorization:`、`Bearer …`、超過 12 個字元的 `token=`（我們自己印的前 8 碼留著）換成 `<redacted>`；網址的 `使用者:密碼@` 換成
   `<redacted>@`、`?` 之後換成 `<query>`；`account=`、`persona=` 與 `owner=` 一樣換成 `<name>`。
+- `[steam-switch] task=<編號> …`（切換 Steam 帳號，Windows 主機；§REVIEW-1224，2.1.196 起）：不印登入帳號、暱稱與 SteamID，只有工作編號、
+  `state=…` 與目前登入的是不是目標帳號（`active account: none|another account`、`SUCCESS signed in to the target account`）。
+  client 的 `[H.4] switch start` 也不再帶帳號。
 - `Saving an application; the list has <n> entries`：網頁介面儲存一個應用程式（原本印整份清單）。
 - `config: … vr_launch_hooks: entry <n> <原因>`：那一項寫錯被略過；只說第幾項，不印內容。
 - `[RELAY] Target: wss://<host#xxxxxxxx>:443`：relay 連線 log 不印 host 原文，改印 SHA-256 前 8 hex。

@@ -1533,7 +1533,8 @@ CenteredGridView {
                         pinnedSteamBar.populate()
                         return
                     }
-                    console.log("[H.4] switch start: account=" + account)
+                    // §REVIEW-1224 S4-3：log 會被匿名上傳，不印登入帳號
+                    console.log("[H.4] switch start")
                     appGrid.steamSwitchInProgress = true
                     // §REVIEW-1104：輪詢還在 GUI 執行緒時，返回會把這一頁拆掉；旗標讓 goBack 直接回來
                     stackView.steamSwitchInProgress = true

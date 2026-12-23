@@ -56,6 +56,7 @@
 #include "http_busy.h"  // §SHUTDOWN-BUSY
 #include "http_gate.h"
 #include "httpcommon.h"
+#include "loggable_command.h"
 #include "loopback_host.h"
 #include "logging.h"
 #include "network.h"
@@ -4802,7 +4803,8 @@ namespace nvhttp {
     auto child = platf::run_command(/*elevated*/ false, /*interactive*/ true,
                                     cmdline, wd, env, nullptr, ec, nullptr);
     if (ec) {
-      BOOST_LOG(warning) << "[steam-switch] run_command(" << cmdline
+      // §REVIEW-1224 S4-3：指令列帶著要登入的帳號，只留程式名稱
+      BOOST_LOG(warning) << "[steam-switch] run_command(" << loggable::command(cmdline)
                          << ") failed: " << utf_utils::errmsg(ec);
       return false;
     }
@@ -4813,13 +4815,15 @@ namespace nvhttp {
   // Worker body — runs on a detached std::thread spawned by
   // /steamswitch.  Writes progress to `task` under `task->mu` so the
   // /steamswitch/status handler sees consistent snapshots.
+  // §REVIEW-1224 S4-3：log 不寫登入帳號、暱稱與 SteamID；要對照時用 task 編號與「是不是目標帳號」。
+  // `task->message` 是 client 畫面上的文字，照舊帶帳號，所以 set_state 的 log 文字可以另外給。
   inline void run_steam_switch_worker(std::shared_ptr<SteamSwitchTask> task) {
-    auto set_state = [&](const std::string &state, const std::string &msg) {
+    auto set_state = [&](const std::string &state, const std::string &msg, const char *log_msg = nullptr) {
       std::lock_guard<std::mutex> lk{task->mu};
       task->state   = state;
       task->message = msg;
       BOOST_LOG(warning) << "[steam-switch] task=" << task->id
-                         << " state=" << state << " msg=" << msg;
+                         << " state=" << state << " msg=" << (log_msg ? log_msg : msg.c_str());
     };
     auto set_terminal = [&](const std::string &state, int http_status,
                             const std::string &msg, const std::string &err) {
@@ -4865,7 +4869,7 @@ namespace nvhttp {
     }
 
     // 3. -login <account_name>
-    set_state("logging_in", "Logging in as " + task->target_account + "…");
+    set_state("logging_in", "Logging in as " + task->target_account + "…", "Logging in to the target account");
     if (!spawn_steam_command(task->steam_root,
                              "\"" + task->steam_exe + "\" -login " + task->target_account)) {
       set_terminal("error", 500, "Failed to spawn steam.exe -login",
@@ -4880,6 +4884,10 @@ namespace nvhttp {
     auto next_log   = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     auto login_start = std::chrono::steady_clock::now();
     std::string last_seen;
+    // 走到要印的地方時 cur 一定不是目標（是目標就已經返回）
+    const auto signed_in_as = [](const std::string &cur) {
+      return cur.empty() || cur == "0" ? "none" : "another account";
+    };
     while (std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(750));
       auto now = std::chrono::steady_clock::now();
@@ -4912,21 +4920,18 @@ namespace nvhttp {
         task->current_user_after = task->target_steam_id3;
         task->finished_at        = std::chrono::steady_clock::now();
         BOOST_LOG(warning) << "[steam-switch] task=" << task->id
-                           << " SUCCESS ActiveUser=" << cur
-                           << " account=" << task->target_account
-                           << " persona=" << task->target_persona_name;
+                           << " SUCCESS signed in to the target account";
         return;
       }
 
       if (cur != last_seen) {
         BOOST_LOG(warning) << "[steam-switch] task=" << task->id
-                           << " ActiveUser → '" << cur
-                           << "' (target=" << task->target_steam_id3 << ")";
+                           << " active account changed: " << signed_in_as(cur);
         last_seen = cur;
       }
       if (now > next_log) {
         BOOST_LOG(warning) << "[steam-switch] task=" << task->id
-                           << " still waiting for login… ActiveUser='" << cur << "'";
+                           << " still waiting for login… active account: " << signed_in_as(cur);
         next_log = now + std::chrono::seconds(5);
       }
     }
@@ -5198,9 +5203,8 @@ namespace nvhttp {
     }
 
     BOOST_LOG(warning) << "[steam-switch] task=" << task->id
-                       << " target account=" << target_account
-                       << " (steam_id3=" << target->steam_id3
-                       << "), current=" << fresh_current;
+                       << " start; the target is not the active account"
+                       << (fresh_current.empty() || fresh_current == "0" ? " (nobody is signed in)" : "");
 
     {
       std::lock_guard<std::mutex> lk{g_switch_tasks_mu};
