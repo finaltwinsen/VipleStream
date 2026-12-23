@@ -10237,6 +10237,9 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
                         FlatMv::effectiveRatio());
         }
     }
+    if (!use && m_FRUCPaused.load()) {
+        m_FrucPrevStale = true;  // §REVIEW-1224 P6-5：暫停中的畫面不經過補幀鏈，恢復時「上一張」是暫停前的舊畫面
+    }
     if (!m_SrvAssistActive || slot >= kFrucFramesInFlight || !m_SrvFieldMapped[slot]) {
         return;
     }
@@ -11175,6 +11178,38 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                              m_FrucTimerPool, timerBase + 1);
     }
 
+    // 這一張複製成下一張的「上一張」（內插與一般補幀的比對要讀；見下面 Stage 4）
+    auto copyCurrToPrev = [&]() {
+        bufBarrier(m_FrucCurrRgbBuf,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        bufBarrier(m_FrucPrevRgbBuf,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkBufferCopy cpyRegion = {};
+        cpyRegion.srcOffset = 0;
+        cpyRegion.dstOffset = 0;
+        cpyRegion.size      = (VkDeviceSize)width * height * 3 * sizeof(float);
+        // §REVIEW-1215 R067：不修——（效能）每幀整張 fp32 RGB（與下面的 MV）實體複製，1080p 約 25 MB、4K 約 100 MB。
+        // 改成兩個 buffer 輪替要重綁補幀鏈所有 descriptor 並改每幀的讀寫順序，屬於補幀推論路徑的結構改動，要整輪量測與畫面驗證。
+        pfnCmdCopyBuffer(cmd, m_FrucCurrRgbBuf, m_FrucPrevRgbBuf, 1, &cpyRegion);
+        // Make prev visible to next frame's compute reads (via implicit chain
+        // — next frame's NV12→RGB writes currRGB, ME reads both).
+        bufBarrier(m_FrucPrevRgbBuf,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    };
+    // §REVIEW-1224 P6-5：主機協力的外推（低延遲）只讀這一張（SrvWarp 的 kModeExtrap／kModeRepeatCurrent），
+    // 「上一張」沒有人讀，整張複製白做（1080p：Intel 約 3.8 ms、RTX 3060 約 0.18 ms，真幀也要等它）。
+    // 傾印開著時照舊複製（傾印靠那一段的 barrier）。這條路一定錄在 graphics queue（async 鏈不跑主機協力）。
+    const bool prevUnused = m_SrvAssistActive && m_SrvExtrap && !m_DumpEnabled && !m_FrucChainRecordingOnCompute
+        && m_SrvWarpPipeline != VK_NULL_HANDLE
+        && slotIdx < kFrucFramesInFlight && m_SrvWarpDescSet[slotIdx] != VK_NULL_HANDLE;
+    if (m_FrucPrevStale && !prevUnused) {
+        copyCurrToPrev();
+        m_FrucPrevStale = false;
+    }
+
     // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀——跳過 ME / Median / RIFE / NVOF，
     // 直接以 server 送來的動態向量做位移＋混合。
     // §FRUC-SRV-3X：三倍且未動態降級時跑兩次 srv_warp（1/3 → InterpRgbBuf, 2/3 → InterpRgbBuf2）；
@@ -11671,24 +11706,31 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
     // ME shader reads (prevRGB, currRGB) — we want prevRGB to be the
     // PREVIOUS frame's RGB on next call.  Copy curr→prev at end of chain.
     // (Alternative: ping-pong descriptors, but cmdCopyBuffer is simpler.)
-    bufBarrier(m_FrucCurrRgbBuf,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    bufBarrier(m_FrucPrevRgbBuf,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    VkBufferCopy cpyRegion = {};
-    cpyRegion.srcOffset = 0;
-    cpyRegion.dstOffset = 0;
-    cpyRegion.size      = (VkDeviceSize)width * height * 3 * sizeof(float);
-    // §REVIEW-1215 R067：不修——（效能）每幀整張 fp32 RGB（與下面的 MV）實體複製，1080p 約 25 MB、4K 約 100 MB。
-    // 改成兩個 buffer 輪替要重綁補幀鏈所有 descriptor 並改每幀的讀寫順序，屬於補幀推論路徑的結構改動，要整輪量測與畫面驗證。
-    pfnCmdCopyBuffer(cmd, m_FrucCurrRgbBuf, m_FrucPrevRgbBuf, 1, &cpyRegion);
-    // Make prev visible to next frame's compute reads (via implicit chain
-    // — next frame's NV12→RGB writes currRGB, ME reads both).
-    bufBarrier(m_FrucPrevRgbBuf,
-        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    if (srvHandled && prevUnused) {
+        m_FrucPrevStale = true;
+        // 複製少了，順帶的那道 barrier 也少了：明確讓後面的 compute 放大與 fragment 讀得到這一張與補出來的
+        VkBufferMemoryBarrier toDraw[3] = {};
+        const VkBuffer drawn[3] = { m_FrucCurrRgbBuf, m_FrucInterpRgbBuf, m_FrucInterpRgbBuf2 };
+        uint32_t nDraw = 0;
+        for (VkBuffer b : drawn) {
+            if (b == VK_NULL_HANDLE) continue;
+            VkBufferMemoryBarrier& bmb = toDraw[nDraw++];
+            bmb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            bmb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            bmb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            bmb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bmb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            bmb.buffer = b;
+            bmb.offset = 0;
+            bmb.size = VK_WHOLE_SIZE;
+        }
+        pfnCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            0, 0, nullptr, nDraw, toDraw, 0, nullptr);
+    }
+    else {
+        copyCurrToPrev();
+    }
 
     // §J.3.e.2.i.15 (v1.4.80) — mvFiltered → prevMv for next frame's
     // temporal-coherence fade in warp shader (binding 4).  Also wakes up the

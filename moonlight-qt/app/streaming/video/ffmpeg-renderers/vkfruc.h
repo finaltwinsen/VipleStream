@@ -1401,6 +1401,9 @@ private:
     void destroyFrucComputeResources();
     // 這一幀呈現排程決定的倍率（1＝三張、0＝兩張、-1＝沒有指定，照降級旗標）；只在同步呼叫前後設
     int m_ChainTripleHint = -1;
+    // §REVIEW-1224 P6-5：外推只看這一張，補幀鏈不把這一張複製成「上一張」；補幀暫停時也沒有人更新它。
+    // 之後第一張要用到上一張的（改回內插、退回一般補幀、暫停後恢復）先用這一張補上，等於那一次重複真幀。
+    bool m_FrucPrevStale = false;
     bool runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, uint32_t height,
                              bool useNativeSrc, uint32_t slotIdx = 0);
 
