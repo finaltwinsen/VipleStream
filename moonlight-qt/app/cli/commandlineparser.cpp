@@ -203,6 +203,21 @@ public:
         m_Choices[name] = choices;
     }
 
+    // 已經拿掉的參數：收下（舊捷徑要照常開串流）、不列在說明裡，有帶就由 warnIfObsolete 印一行警告
+    void addObsoleteOption(QString name, bool takesValue)
+    {
+        QCommandLineOption option(name, QString(), takesValue ? name : QString());
+        option.setFlags(QCommandLineOption::HiddenFromHelp);
+        addOption(option);
+    }
+
+    void warnIfObsolete(QString name) const
+    {
+        if (isSet(name)) {
+            showMessage(QString("Warning: --%1 no longer has any effect").arg(name), Error);
+        }
+    }
+
 private:
     QMap<QString, QStringList> m_Choices;
 };
@@ -695,22 +710,9 @@ StreamCommandLineParser::StreamCommandLineParser()
         {"fullscreen", StreamingPreferences::CSK_FULLSCREEN},
         {"always",     StreamingPreferences::CSK_ALWAYS},
     };
-    m_FrucBackendMap = {
-        {"generic",  StreamingPreferences::FB_GENERIC},
-        {"nvidia",   StreamingPreferences::FB_NVIDIA_OF},
-        // §NO-DML（2026-12-14）：directml 已移除（下載點不存在、使用者 12-12 決定拿掉）
-        // §NO-RIFE（2026-12-21）：ncnn／rife 已移除；下方解析相容舊捷徑（印說明並改用一般補幀）
-        {"server",   StreamingPreferences::FB_SERVER_ASSIST},     // §FLAT-FRUC-SRV
-        {"server-ll", StreamingPreferences::FB_SERVER_ASSIST_LL}, // §FLAT-FRUC-SRV：外推、不多加延遲
-    };
-    m_FrucQualityMap = {
-        {"quality",     StreamingPreferences::FQ_QUALITY},
-        {"balanced",    StreamingPreferences::FQ_BALANCED},
-        {"performance", StreamingPreferences::FQ_PERFORMANCE},
-    };
     // §J.3.e.2.i — D3D11 vs Vulkan renderer.  CLI override added 2026-05-07
     // for benchmark scripts that need to force RS_VULKAN regardless of saved
-    // user setting (Phase 7E NVOF/TRIPLE 只在 Vulkan path 生效).
+    // user setting.
     m_RendererSelectionMap = {
         {"vulkan", StreamingPreferences::RS_VULKAN},
         {"d3d11",  StreamingPreferences::RS_D3D11},
@@ -772,15 +774,15 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     parser.addToggleOption("performance-overlay", "show performance overlay");
     parser.addToggleOption("hdr", "HDR streaming");
     parser.addToggleOption("yuv444", "YUV 4:4:4 sampling, if supported");
-    parser.addToggleOption("frame-interpolation", "frame interpolation (FRUC)");
-    parser.addChoiceOption("fruc-backend", "FRUC backend", m_FrucBackendMap.keys());
-    parser.addChoiceOption("fruc-quality", "FRUC quality preset", m_FrucQualityMap.keys());
-    // §B-NVOF / §B2 — Vulkan-only 補幀進階開關 (RS_VULKAN 才生效;
-    // RS_D3D11 設了會被忽略).  --vk-nvof / --no-vk-nvof 切換 NVIDIA
-    // Optical Flow 硬體 ME (取代 software block-match);
-    // --vk-triple / --no-vk-triple 切換 60→180 三倍補幀 mode (需 180Hz panel).
-    parser.addToggleOption("vk-nvof", "NVIDIA Optical Flow Vulkan path (Vulkan renderer only)");
-    parser.addToggleOption("vk-triple", "TRIPLE 60→180 frame interpolation (Vulkan renderer only, needs 180Hz panel)");
+    parser.addToggleOption("frame-interpolation", "frame interpolation");
+    parser.addOption(QCommandLineOption("vk-triple", "Triple the frame rate with frame interpolation (needs 90 FPS or more)."));
+    parser.addOption(QCommandLineOption("no-vk-triple", "Double the frame rate with frame interpolation."));
+    // 任何值都收：以前還有 generic、nvidia、ncnn、rife、directml，舊捷徑帶著也要開得起來
+    parser.addOption(QCommandLineOption("fruc-backend", "Select frame interpolation: server/server-ll "
+                                                        "(server-ll = lower latency, may show more artifacts).", "fruc-backend"));
+    parser.addObsoleteOption("fruc-quality", true);
+    parser.addObsoleteOption("vk-nvof", false);
+    parser.addObsoleteOption("no-vk-nvof", false);
     parser.addChoiceOption("renderer", "renderer selection (vulkan / d3d11)", m_RendererSelectionMap.keys());
     parser.addToggleOption("auto-bitrate", "adaptive bitrate for lossy networks");
     parser.addChoiceOption("capture-system-keys", "capture system key combos", m_CaptureSysKeysModeMap.keys());
@@ -1000,13 +1002,12 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     const int savedFps = preferences->cliPersist.fps ? preferences->cliPersist.fpsValue : preferences->fps;
     const int savedBitrate = preferences->cliPersist.bitrate ? preferences->cliPersist.bitrateKbps : preferences->bitrateKbps;
     // §RES-BITRATE（第二輪審查 C06）：場次只認「存的值＝偏好組合的預設值」才跟著預設值走。CLI 只改 4:4:4／補幀／
-    // renderer／vk-triple（不改解析度、fps）時，預設值變了、存的值沒跟著變，會被當成使用者的值。套用 CLI 之前先記下
+    // vk-triple（不改解析度、fps）時，預設值變了、存的值沒跟著變，會被當成使用者的值。套用 CLI 之前先記下
     // 「原本是不是跟著預設值」，下面沒帶 --bitrate 時照這個決定要不要重算。
     const bool bitrateWasDefault = preferences->autoAdjustBitrate && preferences->bitrateLooksDefault();
     const bool savedYuv444 = preferences->enableYUV444;
     const bool savedFrameInterp = preferences->enableFrameInterpolation;
     const bool savedTriple = preferences->vkfrucEnableTriple;
-    const auto savedRenderer = preferences->rendererSelection;
     if (displaySet) {
         QString name = resoOptions.last();
         if (name == "720") {
@@ -1066,7 +1067,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     // Resolve --frame-interpolation and --no-frame-interpolation options
     preferences->enableFrameInterpolation = parser.getToggleOptionValue("frame-interpolation", preferences->enableFrameInterpolation);
 
-    // §REVIEW-1104：預設位元率會看 renderer 與 vk-triple，這兩個覆寫要在重算之前套用
+    // §REVIEW-1104：預設位元率會看 vk-triple，要在重算之前套用
     preferences->vkfrucEnableTriple =
         parser.getToggleOptionValue("vk-triple", preferences->vkfrucEnableTriple);
 
@@ -1087,7 +1088,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     } else if (bitrateWasDefault &&
                (displaySet || parser.isSet("fps") ||
                 preferences->enableYUV444 != savedYuv444 || preferences->enableFrameInterpolation != savedFrameInterp ||
-                preferences->vkfrucEnableTriple != savedTriple || preferences->rendererSelection != savedRenderer)) {
+                preferences->vkfrucEnableTriple != savedTriple)) {
         // 審查 11-21：只有碼率本來就跟著預設走，命令列改解析度／幀率才重算。
         // 手動設的碼率留在這一場，不能蓋成 getDefaultBitrate。
         // §RES-BITRATE（C06）：後半＝原本跟著預設值、CLI 只改了會影響預設碼率的開關
@@ -1108,12 +1109,12 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
         preferences->cliPersist.fps = true;
         preferences->cliPersist.fpsValue = savedFps;
     }
-    // §RES-BITRATE（第三輪審查 C36／C40）：4:4:4、補幀、renderer、vk-triple 不在 cliPersist 裡，照 CLI 的新值存。
+    // §RES-BITRATE（第三輪審查 C36／C40）：4:4:4、補幀、vk-triple 不在 cliPersist 裡，照 CLI 的新值存。
     // 原本跟著預設值、這次碼率是重算出來的：存回去的碼率要是「存回去的那一組」（舊的解析度／fps＋新的開關）的預設值，
     // 下次 bitrateLooksDefault() 才對得上；直接存 savedBitrate 會留下「4:4:4 開＋4:2:0 的碼率」，從此被當成使用者的值。
-    // getDefaultBitrate 讀 renderer／triple 的來源和上面重算時同一份（這時已經是 CLI 的值，和存回去的一致）。
+    // getDefaultBitrate 讀 triple 的來源和上面重算時同一份（這時已經是 CLI 的值，和存回去的一致）。
     // 使用者自訂的碼率（bitrateWasDefault 為否）照舊存原值
-    // §CLI-NOPERSIST（2026-12-06）：現在 4:4:4、補幀、renderer、vk-triple 也由 end/beginCliOverrides 寫回原值；這裡算出的
+    // §CLI-NOPERSIST（2026-12-06）：現在 4:4:4、補幀、vk-triple 也由 end/beginCliOverrides 寫回原值；這裡算出的
     // persistBitrate 和原值不同時，那個鍵同樣被寫回原值（和寫回的舊開關一致）
     int persistBitrate = savedBitrate;
     if (bitrateRecomputed && bitrateWasDefault) {
@@ -1196,28 +1197,18 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
 
     // Resolve --fruc-backend option
     if (parser.isSet("fruc-backend")) {
-        const QString rawBackend = parser.value("fruc-backend");
-        // §NO-RIFE（2026-12-21）：舊捷徑可能仍帶 ncnn／rife；印說明並改用一般補幀，不報錯結束
-        if (QString::compare(rawBackend, "ncnn", Qt::CaseInsensitive) == 0 ||
-            QString::compare(rawBackend, "rife", Qt::CaseInsensitive) == 0) {
-            parser.showMessage(
-                QString("Warning: --fruc-backend %1 was removed; using generic frame interpolation instead.").arg(rawBackend),
-                CommandLineParser::Error);
-            preferences->frucBackend = StreamingPreferences::FB_GENERIC;
+        const QString backend = parser.value("fruc-backend");
+        const bool lowLatency = backend.compare("server-ll", Qt::CaseInsensitive) == 0;
+        if (!lowLatency && backend.compare("server", Qt::CaseInsensitive) != 0) {
+            parser.showMessage(QString("Warning: --fruc-backend %1 was removed; using frame interpolation").arg(backend),
+                               CommandLineParser::Error);
         }
-        else {
-            preferences->frucBackend = mapValue(m_FrucBackendMap, parser.getChoiceOptionValue("fruc-backend"));
-        }
+        preferences->frucBackend = lowLatency ? StreamingPreferences::FB_SERVER_ASSIST_LL
+                                              : StreamingPreferences::FB_SERVER_ASSIST;
     }
-
-    // Resolve --fruc-quality option
-    if (parser.isSet("fruc-quality")) {
-        preferences->frucQuality = mapValue(m_FrucQualityMap, parser.getChoiceOptionValue("fruc-quality"));
-    }
-
-    // §B-NVOF / §B2 — Vulkan-only 補幀進階開關 CLI override (default=既有 prefs).
-    preferences->vkfrucEnableNvOf =
-        parser.getToggleOptionValue("vk-nvof",   preferences->vkfrucEnableNvOf);
+    parser.warnIfObsolete("fruc-quality");
+    parser.warnIfObsolete("vk-nvof");
+    parser.warnIfObsolete("no-vk-nvof");
 
     // Resolve --auto-bitrate and --no-auto-bitrate options
     // §ABR-AUTO：這個旗標的說明一直是「依網路調整」，對應 adaptiveBitrate
