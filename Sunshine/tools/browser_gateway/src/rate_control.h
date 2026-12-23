@@ -202,6 +202,15 @@ namespace gw {
     static constexpr uint64_t raise_every_ms = 2500;
     static constexpr uint64_t ceiling_memory_ms = 60000;  ///< 上次塞住的碼率記多久
     static constexpr uint64_t ceiling_memory_max_ms = 480000;
+    static constexpr uint64_t ceiling_hold_min_ms = 15000;  ///< 塞住之後最少停在那底下這麼久
+    static constexpr double ceiling_passed = 1.1;  ///< 比上次塞住的地方高出這麼多還順，那個紀錄就過期了
+    /**
+     * 只掉封包、沒有排隊，而且一下子就過去：換基地台，跟送多少無關。照降（那時本來就送不到），但不再掉之後看著排隊
+     * 每秒一步走回原本的碼率。走回去之後馬上又掉，就是真的跟碼率有關，不再這樣做
+     */
+    static constexpr uint64_t loss_burst_ms = 5000;  ///< 掉了比這更久的不算
+    static constexpr uint64_t loss_gap_ms = 3000;  ///< 隔這麼久沒有掉，下一次就是另一陣
+    static constexpr uint64_t loss_blame_ms = 5000;
     static constexpr uint64_t raise_blame_ms = 20000;  ///< 往上調之後過了這麼久才掉封包：不是調太高造成的
     static constexpr uint64_t retry_ms = 1000;  ///< host 沒有照做時多久再要求一次
     static constexpr uint64_t retry_max_ms = 30000;  ///< §REVIEW-1223 R2 L2：連續失敗時每次加倍，最長這麼久
@@ -304,6 +313,16 @@ namespace gw {
     std::deque<level_t> levels;
     double wobble {0};  ///< 延遲平常跳動的幅度（約等於標準差），跟長期的變化無關
     uint64_t lossy_at {0};  ///< 上一次掉很多包
+
+    /// 這一陣掉包
+    struct burst_t {
+      uint64_t at;
+      double from;  ///< 開始掉的時候是多少
+      bool innocent;  ///< 到目前為止只有掉封包，看不出跟碼率有關
+    };
+
+    burst_t burst {};
+    uint64_t probed_at {0};  ///< 上一次大步走回去
     /// 這一波降碼之前的樣子：最後發現只是路徑變長時還原回去
     struct before_t {
       double current;

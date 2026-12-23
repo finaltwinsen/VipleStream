@@ -20,6 +20,10 @@ namespace {
       return 20000.0;
     };
     double loss = 0;  ///< 隨機丟包（UDP）
+    /// 某些時候才有的丟包（換基地台、訊號邊緣），跟送多少無關；加在 loss 上
+    std::function<double(uint64_t)> loss_at {};
+    double buffer_ms = 500;  ///< 路上的緩衝有多深：排隊超過這麼久的整張丟掉（UDP）
+    uint64_t batch_ms = 0;  ///< 行動網路分批放行：每這麼久才到一次
     uint64_t stall_every = 0;  ///< TCP 掉封包：平均多久停一次
     uint64_t stall_ms = 0;
     double content = 1;  ///< 畫面內容用掉目標碼率的幾成
@@ -54,6 +58,7 @@ namespace {
     double sent_part {};  ///< 送出去的幀佔全部的比例
     double queue_average {};  ///< 第 30 秒之後真正的排隊（毫秒）
     int64_t queue_p95 {};
+    double lost_part {};  ///< 掉的封包佔全部的比例
     std::vector<int> rates;  ///< 每 100 毫秒的目標碼率
     std::vector<int64_t> queues;  ///< 每 100 毫秒內真正的排隊最大值
 
@@ -107,6 +112,7 @@ namespace {
     double busy_until = 0;
     uint16_t seq = 0;
     int32_t lost = 0;
+    int64_t all = 0;
     uint64_t stall_end = 0;
     uint64_t next_stall = link.stall_every;
     uint64_t next_report = 250;
@@ -168,18 +174,23 @@ namespace {
           key = false;
           const double start = link.resume(std::max(busy_until, static_cast<double>(t)));
           const auto packets = static_cast<int>(bytes / packet_bytes) + 1;
-          bool ok = !(udp && start - static_cast<double>(t) > 500);
+          bool ok = !(udp && start - static_cast<double>(t) > link.buffer_ms);
+          const double loss = link.loss + (link.loss_at ? link.loss_at(t) : 0);
           int gone = 0;
           for (int i = 0; udp && i < packets; ++i) {
-            gone += !ok || u(rng) < link.loss;
+            gone += !ok || u(rng) < loss;
           }
           if (ok) {
             busy_until = start + bytes * 8 / link.capacity(t);
           }
           seq = static_cast<uint16_t>(seq + packets);
           lost += gone;
+          all += packets;
           clock.on_sent(static_cast<uint32_t>(t), t, static_cast<size_t>(bytes));
           latest = std::max(latest, std::max(busy_until, start) + one_way + link.extra(t) + wobble);
+          if (link.batch_ms) {
+            latest = std::ceil(latest / static_cast<double>(link.batch_ms)) * static_cast<double>(link.batch_ms);
+          }
           frames.push_back({t, static_cast<uint64_t>(latest), seq, ok});
           worst_now = std::max(worst_now, static_cast<int64_t>(start) - static_cast<int64_t>(t));
           if (t > 30000) {
@@ -234,6 +245,7 @@ namespace {
       }
     }
     r.average = sum / std::max(count, 1);
+    r.lost_part = static_cast<double>(lost) / static_cast<double>(std::max<int64_t>(all, 1));
     r.last = applied;
     if (!waits.empty()) {
       for (const auto w : waits) {
@@ -466,6 +478,57 @@ int main() {
     };
     const auto w = show(udp ? "udp 6-11 Mbps wave, limit 13" : "tcp 6-11 Mbps wave, limit 13", run(car, udp, 600));
     CHECK(w.average > 5000 && w.queue_average < 35 && w.queue_p95 < 150);
+  }
+  // 車上的行動網路（2026-12-23 實車紀錄的樣子）：封包分批到、進出弱訊號時頻寬掉到 2～3 Mbps 而且緩衝很淺（塞住就掉），
+  // 換基地台那一兩秒掉六成，出來之後又有 30 Mbps 以上
+  for (const uint64_t batch : {50u, 100u, 180u}) {
+    link_t road;
+    road.limit = road.from = 32947;
+    road.batch_ms = batch;
+    road.buffer_ms = 120;
+    road.capacity = [](uint64_t t) {
+      return t >= 60000 && t < 180000 ? 2500.0 + 500.0 * std::sin(static_cast<double>(t) / 9000) : 40000.0;
+    };
+    road.loss_at = [](uint64_t t) {
+      return (t >= 58500 && t < 60000) || (t >= 180000 && t < 181000) ? 0.6 : (t >= 60000 && t < 180000 && t / 500 % 30 == 0) ? 0.3 : 0.0;
+    };
+    const auto c = run(road, true, 420);
+    double low = 0;
+    for (size_t i = 700; i < 1800; ++i) {
+      low += c.rates[i] / 1100.0;
+    }
+    std::printf("  car, batches of %3u ms: before %d, in the weak spot avg %.0f low %d queue %lld ms; 10 / 20 / 30 Mbps again after %.1f / %.1f / %.1f s\n", static_cast<unsigned>(batch), c.rates[580], low, c.lowest_in(70000, 180000), static_cast<long long>(c.queue_in(70000, 180000)), c.first_reach(181000, 10000), c.first_reach(181000, 20000), c.first_reach(181000, 30000));
+    // 以前弱訊號時反覆塞在同一個地方，會記成「這條線路只有這麼寬」，好了之後最久停在那裡四分鐘
+    CHECK(low > 1700 && low < 2600 && c.queue_in(70000, 180000) < 150);
+    CHECK(c.first_reach(181000, 10000) < 75 && c.first_reach(181000, 30000) < 100);
+    // 偶爾掉一批、頻寬沒變：照降，但很快回來。以前每次都要從頭慢慢爬，掉得密一點就一路降到底
+    link_t hop = road;
+    hop.capacity = [](uint64_t) {
+      return 40000.0;
+    };
+    hop.loss_at = [](uint64_t t) {
+      return t % 45000 > 43500 ? 0.6 : 0.0;
+    };
+    CHECK(show("  600 per mille for 1.5 s every 45 s", run(hop, true, 600)).average > 28000);
+    hop.loss_at = [](uint64_t t) {
+      return t % 15000 > 14500 ? 0.4 : 0.0;
+    };
+    CHECK(show("  400 per mille for 0.5 s every 15 s", run(hop, true, 600)).average > 26000);
+    hop.loss_at = {};
+    CHECK(show("  no loss", run(hop, true, 300)).average > 29000);
+    // 緩衝淺到看不出排隊，送多了就直接掉：掉包跟碼率有關，不可以一直走回去再掉一次
+    for (const double buffer : {20.0, 40.0}) {
+      link_t shallow = road;
+      shallow.limit = shallow.from = 13000;
+      shallow.loss_at = {};
+      shallow.buffer_ms = buffer;
+      shallow.capacity = [](uint64_t) {
+        return 6000.0;
+      };
+      const auto s = show(buffer < 30 ? "  6 Mbps, drops above 20 ms of queue" : "  6 Mbps, drops above 40 ms of queue", run(shallow, true, 600));
+      std::printf("    %.1f%% of the packets lost\n", s.lost_part * 100);
+      CHECK(s.average > 2400 && s.average < 6200 && s.lost_part < 0.02);
+    }
   }
   return report("rate_sim");
 }

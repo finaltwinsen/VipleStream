@@ -222,6 +222,8 @@ namespace gw {
     levels.clear();
     wobble = 0;
     lossy_at = 0;
+    burst = {};
+    probed_at = 0;
     before.reset();
     moved_at.reset();
   }
@@ -243,6 +245,8 @@ namespace gw {
     recent.clear();
     levels.clear();
     wobble = 0;
+    lossy_at = 0;
+    burst = {};
     before.reset();
     moved_at.reset();
     // §REVIEW-1223 R2 M4：上次塞住的位置是另一條路的寬度，跟著帶過來的話，在新的路上會白白停在那裡好幾分鐘
@@ -394,7 +398,11 @@ namespace gw {
   }
 
   void rate_controller_t::on_feedback(const feedback_t &fb) {
-    if (fb.loss_permille > loss_limit_permille) {
+    const bool lossy = fb.loss_permille > loss_limit_permille;
+    if (lossy) {
+      if (!lossy_at || fb.now - lossy_at > loss_gap_ms) {
+        burst = {fb.now, current, fb.now - probed_at >= loss_blame_ms};
+      }
       lossy_at = fb.now;
     }
     if (fb.delay_ms) {
@@ -445,7 +453,7 @@ namespace gw {
       return;
     }
     const auto lasting = standing(fb.now) - slack();
-    if (congested || fb.loss_permille > loss_limit_permille) {
+    if (congested || lossy) {
       good_since = fb.now;
       if (!ever_down || fb.now - last_down >= 1000) {
         double factor = 0.8;
@@ -454,11 +462,16 @@ namespace gw {
           // 頻寬一下子掉很多：一次 ×0.8 要好幾秒才追得上，這段時間畫面都是卡的。留兩成讓排隊的資料消化掉。
           factor = std::clamp(*fb.delivered_kbps * 0.8 / current, 0.4, 0.8);
         }
+        const bool only_loss = lossy && !congested && lasting <= standing_limit_ms && burst.innocent;
         back_off(fb.now, factor);
-        if (fb.loss_permille > loss_limit_permille) {
+        if (lossy) {
           before.reset();  // 掉封包是真的，這一步不能當成誤會還原
-          if (lasting <= standing_limit_ms && fb.now - last_raise >= raise_blame_ms) {
+          if (lasting <= standing_limit_ms && fb.now - last_raise >= raise_blame_ms && fb.now - probed_at >= loss_blame_ms) {
             ceiling = 0;  // 沒有排隊、最近也沒有往上調：換基地台掉了一批，不是線路只有這麼寬
+          }
+          if (only_loss && fb.now - burst.at <= loss_burst_ms) {
+            burst.innocent = true;
+            probe_to = std::min(burst.from, limit);  // 掉完就看著排隊走回去，不必從谷底慢慢爬
           }
         }
       }
@@ -486,7 +499,7 @@ namespace gw {
       if (fb.now - good_since >= probe_every_ms) {
         current = std::min(current * probe_step, probe_to);
         learned = true;
-        good_since = fb.now;
+        good_since = probed_at = fb.now;
         raise_wait = current >= probe_to ? recover_wait_ms : raise_wait;
       }
       return;
@@ -494,10 +507,15 @@ namespace gw {
     if (fb.now - good_since >= raise_wait) {
       // 一直很順就越調越快（5、8、11、14%），不然從谷底爬回來要好幾分鐘；快到上次塞住的地方時改成小步試探
       double step = std::min(0.05 + 0.03 * raises, 0.14);
+      if (current > ceiling * ceiling_passed) {
+        ceiling = 0;  // 已經比上次塞住的地方高一截還是沒有排隊：線路變寬了
+      }
       if (ceiling > 0 && fb.now - last_down < ceiling_ms && current * (1 + step) > ceiling * 0.92) {
         step = 0.05;
-        // 上次就是在這裡塞住的：停久一點再試，不要每十秒塞一次
-        if (current * (1 + step) > ceiling * 0.98 && fb.now - last_down < ceiling_ms / 2) {
+        // 上次就是在這裡塞住的：停久一點再試，不要每十秒塞一次。比使用者要的一半還低時，停在這裡的代價大，越低越早再試
+        const double part = std::min(2 * ceiling / limit, 1.0);
+        const double hold = std::max(static_cast<double>(ceiling_ms) / 2 * part * part, static_cast<double>(ceiling_hold_min_ms));
+        if (current * (1 + step) > ceiling * 0.98 && static_cast<double>(fb.now - last_down) < hold) {
           return;
         }
       } else {
@@ -531,6 +549,7 @@ namespace gw {
       worst_delay = levels.empty() ? 0 : levels.back().delay;
     }
     probe_to = 0;
+    burst.innocent = false;
     remembered = 0;
     learned = true;
     // 又在差不多的地方塞住：線路就是這麼寬，記久一點。抖動大時不算：可能只是看錯，記久了會越記越低
