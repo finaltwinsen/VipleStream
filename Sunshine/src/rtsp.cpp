@@ -1776,6 +1776,14 @@ namespace rtsp_stream {
     if (cancelled) {
       BOOST_LOG(info) << (revoked ? "[VIPLE-SESSION-STOP] the device is not paired or is disabled now; not starting its session"sv :
                                     "[VIPLE-SESSION-STOP] sessions were terminated while this ANNOUNCE was being handled; not starting it"sv);
+      if (revoked) {
+        // 沒有 /cancel 會來收：丟掉還沒被取走的 launch 與 VR 預約，別台才不必等它們逾時
+        server->session_clear(session.id);
+        if (session.vr) {
+          ::vr::clear_reservation_if(session.client_cert_uuid);
+          video::restore_desktop_probe_state();
+        }
+      }
     } else {
       // remote_endpoint() 丟例外時 start() 還沒碰到場次，可以照一般的啟動失敗收掉
       std::string peer_addr;

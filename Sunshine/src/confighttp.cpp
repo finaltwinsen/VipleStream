@@ -1184,6 +1184,8 @@ namespace confighttp {
     rtsp_stream::terminate_sessions_for_client(uuid, why, true);
 
     if (rtsp_stream::session_count() == 0 && proc::proc.running() > 0 && proc::proc.running_owner_uuid() == uuid) {
+      // terminate() 關不到 Steam 的遊戲（同 /cancel）；要在它之前叫，讀的是這一場的 app 資料
+      proc::proc.quit_steam_game();
       proc::proc.terminate();
     }
   }
