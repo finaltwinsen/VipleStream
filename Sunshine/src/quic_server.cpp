@@ -69,6 +69,9 @@ extern "C" {
 using namespace std::chrono_literals;
 
 // §5b FEC constants for video datagrams
+// §REVIEW-1224 P3-6：不修——每 4 個固定附 2 個冗餘（總流量 1.5 倍），不看有沒有丟包。沒丟包時改成附 1 個可以省六分之一流量，
+// 但 MP-QUIC 預設關，會開的就是線路不穩的人：剛開始連掉兩包的那一組會救不回來；而且 client 判斷缺口湊不湊得齊時假設
+// 冗餘有 2 個（quicFecGapStillCompletable），會多等到最長期限才跳過，那一刻反而更卡。不拿復原能力換乾淨時的流量。
 static constexpr int FEC_DATA_SHARDS   = 4;
 static constexpr int FEC_PARITY_SHARDS = 2;
 static constexpr int FEC_TOTAL_SHARDS  = 6;
