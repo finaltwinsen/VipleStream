@@ -55,6 +55,22 @@ namespace self_update_policy {
   /// 自動安裝失敗後，同一版至少隔這麼久才再自動試一次
   constexpr std::int64_t auto_retry_seconds = 24 * 60 * 60;
 
+  /**
+   * @brief Windows 更新腳本的結束碼裡，只看數字與 log 尾巴不容易懂的那幾個，給使用者看的一句話。其他回空字串。
+   *
+   * §REVIEW-1223 R9-M1／L2：9＝另一個更新正在進行（log 尾巴是那一個寫的，不能當原因），10＝新版在這台開不起來。
+   */
+  constexpr std::string_view windows_updater_exit_text(unsigned long code) {
+    switch (code) {
+      case 9:
+        return "another update is already in progress; nothing was changed";
+      case 10:
+        return "the new version does not start on this PC; nothing was changed";
+      default:
+        return {};
+    }
+  }
+
   /// 這一版是不是「在這台起不來、已經換回舊版」的那一版
   constexpr bool is_bad_version(std::string_view bad_version, std::string_view target) {
     return !bad_version.empty() && bad_version == target;

@@ -853,9 +853,10 @@ namespace self_update {
 #ifdef _WIN32
     // 內嵌的 Windows 更新腳本（PowerShell 5.1）。
     //   -Mode 由 C++ 提示（service / standalone），腳本再自行核對。
-    //   service：確認 Stopped 才動檔；兩段式 rename .old → 覆蓋，失敗回滾；Start-Service 驗 Running。
+    //   service：確認 Stopped 才動檔；兩段式 rename .old → 覆蓋，失敗回滾；重啟後確認新版真的在服務（Wait-ServerServing）。
     //   standalone：解壓成功後寫 ProceedMarker（server 看到才退出）→ 等 ParentPid 結束 → 覆蓋 → 重啟。
     //   非管理員且需要提權：Start-Process -Verb RunAs -Wait，回傳子行程 exit code；取消 → exit 3。
+    //   已有另一個更新在進行 → exit 9；新版試跑就起不來 → exit 10；兩者都還沒動任何檔案（顯示文字在 updater_error）。
     //   結果寫 config\self_update.result（版號或 "FAILED …"），tray 下次啟動讀取。
     //   §SELF-UPDATE：NSIS 服務實際跑 tools\viplestream-svc.exe，zip 沒有這個目錄。不另外複製的話，服務程式永遠停在安裝時那一版。
     //   服務確認已停才換檔，所以不會被鎖；先改名 .old 再複製，失敗走同一條回滾。
@@ -1199,7 +1200,7 @@ function Get-ServerInfoVersion([string]$addr, [int]$port) {
         $req.Proxy = $null
         $req.KeepAlive = $false
         $req.Timeout = 10000
-        $req.ReadWriteTimeout = 10000
+        $req.ReadWriteTimeout = 5000
         $resp = $req.GetResponse()
         $reader = New-Object IO.StreamReader($resp.GetResponseStream())
         $buf = New-Object char[] 65536
@@ -1215,9 +1216,12 @@ function Get-RunningServerVersion([int]$procId) {
     $port = Get-ConfiguredPort
     $all = Get-ListeningEndpoints $procId
     $candidates = @($all | Where-Object { $_[1] -eq $port })
-    # 設定檔讀不到（不是管理員）或埠是用命令列給的：逐一問它正在聽的每個埠
-    if ($candidates.Count -eq 0) { $candidates = @($all) }
+    # 設定檔讀不到（不是管理員）或埠是用命令列給的：逐一問它正在聽的每個埠，小的先問
+    if ($candidates.Count -eq 0) { $candidates = @($all | Sort-Object { $_[1] }) }
+    # 整次最多約 25 秒：花了 10 秒就不再問下一個，每一個最多等回應 10 秒、讀內容 5 秒（Wait-ServerServing 靠這個上限認出睡眠）
+    $spent = [Diagnostics.Stopwatch]::StartNew()
     foreach ($ep in $candidates) {
+        if ($spent.Elapsed.TotalSeconds -ge 10) { break }
         $v = Get-ServerInfoVersion $ep[0] $ep[1]
         if ($v) { return $v }
     }
@@ -1225,18 +1229,37 @@ function Get-RunningServerVersion([int]$procId) {
 }
 # $needHttp：更新前舊版讀得到 /serverinfo 才要求新版也讀得到。更新前就讀不到（埠被占、設定有問題、server 沒開）時
 # 用同樣的條件量新版沒有意義，會把每一次更新都退回去，只看行程有沒有活穩。
-# 起始期限 90 秒；行程一直活著（慢機器在偵測編碼器、防毒在掃新檔）就延長到 180 秒。
+# 起始期限 90 秒；行程還在（慢機器在偵測編碼器、防毒在掃新檔）就延長到 180 秒。
+# 已經看到成功的樣子、只差穩定時間沒走完時不看期限：這時退回去等於丟掉一個好的新版。它中途死掉或不再回應就重新照期限判斷。
+# 期限不算主機睡著的時間。睡著時這支腳本也停著，醒來才發現一小段工作花了很久，所以拿「正常最多花多久」去比：
+#   查一次：列行程與 netstat 正常不到 2 秒（慢機器抓 10 秒）＋HTTP 最多 25 秒，約 35 秒 → 超過 45 秒當成睡過
+#   兩輪之間：只睡 1 秒 → 超過 10 秒當成睡過
+# 睡過的那一段整段不計，查到一半睡著的那一次結果也不看（連線逾時是睡眠造成的）。次數有上限，機器真的慢成這樣時還是會結束。
 function Wait-ServerServing([string]$expected, [bool]$needHttp, [int]$baseSeconds = 90, [int]$maxSeconds = 180, [int]$stableSeconds = 10, [int]$aliveSeconds = 30) {
     $maxRestarts = 2
+    $queryLimit = 45
+    $pauseLimit = 10
+    $maxSleeps = 20
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    $mark = 0.0
+    $slept = 0.0
+    $sleeps = 0
     $seen = @()
     $cur = 0
     $curSince = 0
     $okSince = -1
     $lastVersion = ''
     while ($true) {
+        $raw = $clock.Elapsed.TotalSeconds
+        if ($raw - $mark -gt $pauseLimit -and $sleeps -lt $maxSleeps) {
+            $slept += $raw - $mark
+            $sleeps++
+            Log ('this PC was asleep for about ' + [int]($raw - $mark) + ' s; not counted')
+        }
+        $mark = $raw
+        $now = $raw - $slept
         $procs = @(Get-InstallProcess @('viplestream-server'))
-        $now = $clock.Elapsed.TotalSeconds
+        $v = ''
         if ($procs.Count -eq 0) {
             $cur = 0
             $okSince = -1
@@ -1252,7 +1275,18 @@ function Wait-ServerServing([string]$expected, [bool]$needHttp, [int]$baseSecond
                 }
             }
             $v = Get-RunningServerVersion $cur
-            $now = $clock.Elapsed.TotalSeconds
+        }
+        $raw = $clock.Elapsed.TotalSeconds
+        if ($raw - $mark -gt $queryLimit -and $sleeps -lt $maxSleeps) {
+            $slept += $raw - $mark
+            $sleeps++
+            Log ('this PC was asleep for about ' + [int]($raw - $mark) + ' s; not counted')
+            $mark = $raw
+            continue
+        }
+        $mark = $raw
+        $now = $raw - $slept
+        if ($cur -ne 0) {
             if ($v) { $lastVersion = $v }
             if ($v -and (-not $expected -or $v -eq $expected)) {
                 if ($okSince -lt 0) {
@@ -1267,18 +1301,17 @@ function Wait-ServerServing([string]$expected, [bool]$needHttp, [int]$baseSecond
                 return @{ Ok = $true; Unknown = $false; Reason = '' }
             }
         }
-        if ($now -ge $baseSeconds) {
-            $alive = $cur -ne 0 -and ($now - $curSince) -ge [Math]::Min($aliveSeconds, $baseSeconds)
-            if (-not $alive -or $now -ge $maxSeconds) {
-                if ($serviceMode -and $seen.Count -eq 0 -and (Test-NoConsoleSession)) {
-                    return @{ Ok = $false; Unknown = $true; Reason = 'there is no console session, so the service does not start the server' }
-                }
-                $why = 'the server did not answer /serverinfo'
-                if ($seen.Count -eq 0) { $why = 'the server process never started' }
-                elseif ($cur -eq 0) { $why = 'the server process exited' }
-                elseif ($lastVersion -and $expected -and $lastVersion -ne $expected) { $why = 'the running server reports version ' + $lastVersion }
-                return @{ Ok = $false; Unknown = $false; Reason = ($why + ' within ' + [int]$now + ' s') }
+        # 重啟次數有上限，所以 $settling 不會讓迴圈無限延長
+        $settling = $okSince -ge 0 -or (-not $needHttp -and $cur -ne 0)
+        if (-not $settling -and $now -ge $baseSeconds -and ($cur -eq 0 -or $now -ge $maxSeconds)) {
+            if ($serviceMode -and $seen.Count -eq 0 -and (Test-NoConsoleSession)) {
+                return @{ Ok = $false; Unknown = $true; Reason = 'there is no console session, so the service does not start the server' }
             }
+            $why = 'the server did not answer /serverinfo'
+            if ($seen.Count -eq 0) { $why = 'the server process never started' }
+            elseif ($cur -eq 0) { $why = 'the server process exited' }
+            elseif ($lastVersion -and $expected -and $lastVersion -ne $expected) { $why = 'the running server reports version ' + $lastVersion }
+            return @{ Ok = $false; Unknown = $false; Reason = ($why + ' within ' + [int]$now + ' s') }
         }
         Start-Sleep -Milliseconds 1000
     }
@@ -2421,6 +2454,15 @@ finally {
       return true;
     }
 
+    /// 更新腳本自己結束時的錯誤訊息。看得懂的原因放最前面，log 尾巴照附。
+    std::string updater_error(DWORD code, const char *when, const std::filesystem::path &log_file, int lines) {
+      std::string text;
+      if (const auto why = self_update_policy::windows_updater_exit_text(code); !why.empty()) {
+        text = std::string(why) + "\n";
+      }
+      return text + "updater exited " + when + "with code " + std::to_string(code) + "\n" + log_tail(log_file, lines);
+    }
+
     bool apply_windows(const std::filesystem::path &package, const release_info &rel, bool tray_mode, std::string *error) {
       // §REVIEW-1215 R021：launch_updater() 以安裝目錄當子行程的工作目錄，CLI 給的相對路徑要先轉絕對路徑
       std::error_code abs_ec;
@@ -2500,7 +2542,7 @@ finally {
         GetExitCodeProcess(child.process, &code);
         CloseHandle(child.process);
         if (code != 0) {
-          if (error) *error = "updater exited with code " + std::to_string(code) + "\n" + log_tail(log_file, 6);
+          if (error) *error = updater_error(code, "", log_file, 6);
           return false;
         }
         return true;
@@ -2516,7 +2558,7 @@ finally {
             DWORD code = 0;
             GetExitCodeProcess(child.process, &code);
             CloseHandle(child.process);
-            if (error) *error = "updater exited with code " + std::to_string(code) + " before restarting the service\n" + log_tail(log_file, 4);
+            if (error) *error = updater_error(code, "before restarting the service ", log_file, 4);
             return false;
           }
         }
@@ -2544,7 +2586,7 @@ finally {
           DWORD code = 0;
           GetExitCodeProcess(child.process, &code);
           CloseHandle(child.process);
-          if (error) *error = "updater exited early with code " + std::to_string(code) + "\n" + log_tail(log_file, 4);
+          if (error) *error = updater_error(code, "early ", log_file, 4);
           return false;
         }
       }

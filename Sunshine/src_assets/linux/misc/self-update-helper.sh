@@ -172,7 +172,8 @@ fi
 # 沒有做到「自動換回舊的 .deb」：主機上沒有舊版的套件檔（裝完就刪，發佈頁也不保證還在），dpkg 又不能從已裝的檔案
 # 還原；要做就得每次多留一份約 100 MB 的舊套件給 root 降版，而這支 helper 是刻意拒絕降版的（審查 F6）。
 BIN=$(readlink -f -- /usr/bin/viplestream-server 2>/dev/null || true)
-if [ -n "$BIN" ] && [ -f "$BIN" ]; then
+# 函式在這支腳本一開始就讀進來了，安裝時換掉旁邊的檔案不影響；真的沒有（檔案不成套）就不試，不可以當成新版壞了。
+if [ -n "$BIN" ] && [ -f "$BIN" ] && command -v viple_probe_file >/dev/null 2>&1; then
   viple_probe_file "$BIN"
   PROBE_RC=$?
   case "$PROBE_RC" in

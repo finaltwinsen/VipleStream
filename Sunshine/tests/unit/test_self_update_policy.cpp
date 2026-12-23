@@ -368,3 +368,11 @@ TEST(SelfUpdatePolicySystemd, OnlyTheRestartedMainProcessMayJustExit) {
   EXPECT_FALSE(p::systemd_restarts_main_pid("MainPID=x\nRestart=always\n", 42));
   EXPECT_FALSE(p::systemd_restarts_main_pid("MainPID=0\nRestart=always\n", 0));
 }
+
+TEST(SelfUpdatePolicy, WindowsUpdaterExitText) {
+  EXPECT_NE(p::windows_updater_exit_text(9).find("already in progress"), std::string_view::npos);
+  EXPECT_NE(p::windows_updater_exit_text(10).find("does not start"), std::string_view::npos);
+  for (const unsigned long code : {0UL, 1UL, 2UL, 3UL, 4UL, 5UL, 6UL, 7UL, 8UL, 11UL, 0xC0000409UL}) {
+    EXPECT_TRUE(p::windows_updater_exit_text(code).empty()) << code;
+  }
+}

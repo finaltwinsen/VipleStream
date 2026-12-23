@@ -619,27 +619,51 @@ viple_served_version() {
   if command -v curl >/dev/null 2>&1; then
     vs_body=$(curl -g -s --noproxy '*' --max-time 10 "$vs_url" 2>/dev/null || true)
   elif command -v wget >/dev/null 2>&1; then
-    vs_body=$(wget -q --no-proxy -T 10 -t 1 -O - "$vs_url" 2>/dev/null || true)
+    # -T 是每個階段（連線、讀取）各算一次，合計仍在 10 秒內
+    vs_body=$(wget -q --no-proxy -T 5 -t 1 -O - "$vs_url" 2>/dev/null || true)
   else
     return 0
   fi
   printf '%s\n' "$vs_body" | sed -n 's/.*<VipleStreamVersion>\([0-9][0-9.]*\)<\/VipleStreamVersion>.*/\1/p' | head -n 1
 }
 
+# viple_wait_serving 用：從 vw_mark 到現在（vw_raw）超過 $1 秒就當成主機睡過，整段不計（/proc/uptime 含睡眠時間）。
+# 回 0＝剛剛睡過。次數有上限，機器真的慢成這樣時還是會結束。
+viple_skip_sleep() {
+  vw_raw=$(viple_uptime)
+  vw_gap=$((vw_raw - vw_mark))
+  vw_mark=$vw_raw
+  if [ "$vw_gap" -gt "$1" ] && [ "$vw_sleeps" -lt 20 ]; then
+    vw_slept=$((vw_slept + vw_gap))
+    vw_sleeps=$((vw_sleeps + 1))
+    echo "this PC was asleep for about $vw_gap s; not counted"
+    return 0
+  fi
+  return 1
+}
+
 # §REVIEW-1223 R9-M1：重啟後真的在服務才算成功。
 #   $1＝要看到的版號（空＝任何版號）；$2＝1：更新前讀得到 /serverinfo，更新後也要讀得到；0：只看行程活不活得穩。
-# 期限 90 秒，行程一直活著就延長到 180 秒；換了三次以上的行程（反覆重啟）直接算失敗。
+# 期限 90 秒，行程還在就延長到 180 秒；換了三次以上的行程（反覆重啟）直接算失敗。
+# 已經看到成功的樣子、只差穩定時間沒走完時不看期限；中途死掉或不再回應就重新照期限判斷。
+# 期限不算主機睡著的時間。查一次正常最多約 35 秒（systemctl 等 D-Bus 最多 25 秒、curl／wget 最多 10 秒），超過 45 秒當成
+# 睡過、那一次的結果不看；兩輪之間只睡 1 秒，超過 10 秒當成睡過。
 viple_wait_serving() {
   vw_want=$1
   vw_need=$2
   vw_begin=$(viple_uptime)
+  vw_mark=$vw_begin
+  vw_slept=0
+  vw_sleeps=0
   vw_pid=0
   vw_since=0
   vw_starts=0
   vw_ok=
   while :; do
+    viple_skip_sleep 10 || true
+    vw_now=$((vw_raw - vw_begin - vw_slept))
     vw_cur=$(viple_main_pid)
-    vw_now=$(($(viple_uptime) - vw_begin))
+    vw_got=
     if [ "$vw_cur" = 0 ]; then
       vw_pid=0
       vw_ok=
@@ -655,23 +679,33 @@ viple_wait_serving() {
         fi
       fi
       vw_got=$(viple_served_version)
-      vw_now=$(($(viple_uptime) - vw_begin))
+    fi
+    if viple_skip_sleep 45; then
+      continue
+    fi
+    vw_now=$((vw_raw - vw_begin - vw_slept))
+    vw_settling=0
+    if [ "$vw_pid" != 0 ]; then
       if [ -n "$vw_got" ] && { [ -z "$vw_want" ] || [ "$vw_got" = "$vw_want" ]; }; then
         [ -n "$vw_ok" ] || vw_ok=$vw_now
         if [ $((vw_now - vw_ok)) -ge "${vw_stable_s:-10}" ]; then
           echo "server answers /serverinfo with version $vw_got"
           return 0
         fi
+        vw_settling=1
       else
         vw_ok=
       fi
-      if [ "$vw_need" != 1 ] && [ $((vw_now - vw_since)) -ge "${vw_alive_s:-30}" ]; then
-        echo "server process is stable (/serverinfo was not readable before the update either)"
-        return 0
+      if [ "$vw_need" != 1 ]; then
+        if [ $((vw_now - vw_since)) -ge "${vw_alive_s:-30}" ]; then
+          echo "server process is stable (/serverinfo was not readable before the update either)"
+          return 0
+        fi
+        vw_settling=1
       fi
     fi
-    if [ "$vw_now" -ge "${vw_base_s:-90}" ]; then
-      if [ "$vw_pid" = 0 ] || [ $((vw_now - vw_since)) -lt "${vw_alive_s:-30}" ] || [ "$vw_now" -ge "${vw_max_s:-180}" ]; then
+    if [ "$vw_settling" = 0 ] && [ "$vw_now" -ge "${vw_base_s:-90}" ]; then
+      if [ "$vw_pid" = 0 ] || [ "$vw_now" -ge "${vw_max_s:-180}" ]; then
         echo "the server did not start serving within $vw_now s" >&2
         return 1
       fi
