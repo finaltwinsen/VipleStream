@@ -3981,6 +3981,25 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
   `左眼專用的影像`＝同上，而且那張只屬於左眼（輸出如果也只給左眼用其實無害，確定後可以放寬）；
   `兩眼分在兩張卡上`＝並排的眼睛 RT、同尺寸的深度或眼睛陣列，每張卡只有自己那一眼是對的。
 
+**§EYE-INTER（一卡一眼的 layer：先畫進中間貼圖的遊戲往回推眼別；layer.log，2.1.187 起，預設關）**
+```
+[VIPLE-DUAL-INTER] intermediate textures by eye: split|probe only (VIPLE_MIRROR_INTER)
+[VIPLE-DUAL-INTER] split|probe|stopped: passes/frame=<f> left=<f> right=<f> draws=<f> | known=<n> left=<n> right=<n> both=<n> unread=<n> learning=<n> bad=<n> | both because eyes=<n> desktop=<n> compute=<n> cpu=<n> opaque=<n> unknown=<n> storage=<n> many=<n> | kept-from-other-eye=<f>/frame wrong=<n>
+[VIPLE-DUAL-INTER] wrong guess #<n>: image <W>x<H> fmt=<n> is valid on GPU mask <m> but mask <m> was needed; pass <鍵> goes back to both GPUs and this pair is not sent
+[VIPLE-DUAL-INTER] stopped: <原因>; every pass is drawn on both GPUs from now on
+[VIPLE-DUAL-INTER] not used: this device does not record in execution order
+```
+- 開法：`dual-test.conf` 寫 `layer_extra = VIPLE_MIRROR_INTER=probe`（只統計、不改變畫法）或 `=1`（真的分）。沒開就沒有這些行。
+- 第二行每 5 秒一次，跟著 `MP-STAT`。第一段是每幀平均：看到幾個繪圖層與複製（passes）、其中幾個只給左眼（left）／右眼（right）、
+  這些層共幾筆 draw（probe 時是「開了會省的」）。第二段是目前學到的：`both`＝兩眼都要、`unread`＝沒看到誰讀它（照畫兩張）、
+  `learning`＝還沒連續 30 幀不變、`bad`＝猜錯過，永遠兩張都畫。
+- `both because`＝兩眼都要的原因（只算直接碰到的，往上傳的不算）：`eyes` 兩眼的眼睛貼圖都讀、`desktop` 桌面視窗讀、`compute` compute 用到、
+  `cpu` 拷到 buffer、`opaque` 被追蹤不到的繪圖層讀（陣列、mipmap、舊式 render pass）、`unknown` 看不懂的命令、`storage` 這一層自己寫
+  buffer／transform feedback、`many` 讀者超過 16 個。
+- `kept-from-other-eye`：另一眼的繪圖層沒清就接著畫在同一張上的次數。大於 0 時左右眼會串在一起分不開。
+- `wrong` 要是 0。每一筆猜錯那一對與下一對不送（`MP-STAT` 的 `taint_drop` 會跟著加，原因是「中間貼圖的眼別猜錯」），滿 16 次整場停用。
+- `mask`：1＝第一張卡、2＝第二張卡、3＝兩張。
+
 **§XR-QUAD（OpenXR runtime：平面層；runtime 的 log，單卡與一卡一眼都有，2026-12-20）**
 ```
 [VIPLE-XR-QUAD] first|changed|60s|end: frames=<n> with-quads=<n> quads=<n> max/frame=<n> drawn-by=runtime|layer | last: over=<n> under=<n> hidden=<n> unsupported=<n> no-projection=<n> unusable=<n> eyes(both/left/right)=<n>/<n>/<n> space(view/local/stage/other)=<n>/<n>/<n>/<n> blend(opaque/premult/alpha)=<n>/<n>/<n> largest=<寬>x<高> m <W>x<H> px | other layers: projection=<n> cylinder=<n> cube=<n> equirect=<n> other=<n>

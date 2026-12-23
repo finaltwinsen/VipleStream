@@ -1075,6 +1075,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
   // 原生 Vulkan 的次級 command buffer：自己開的繪圖層錄完可能重複執行、繼承 dynamic rendering 的次級不知道這一層分不分眼，都沒有核對的路
   if (g.nvk && c && info && (c->is_secondary || (info->flags & VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT))) nvk_unsplit(c);
   if (c && c->rp_eye && g_mp.mode == 1 && g_mp.sbs.load(std::memory_order_relaxed)) cs_split_on_eye_rp();
+  if (c && info) ei_rp(c, info);  // §EYE-INTER：還不知道眼別的，從之後誰讀它往回推（viple_layer_inter.inc）
   if (rptime_cfg() && c) {
     rptime_flush_disp(c, 0);
     rptime_flush_disp(c, 1);
@@ -1127,6 +1128,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBeginRendering(VkCommandBuffer cb, const VkRenderi
     if (!ok) {
       // 這一層 begin 沒有鏡像。後面的 draw／end 要跟著跳過，否則 B 的 CB 不合法。
       ep_disable("B 上 begin 失敗");
+      ei_b_fail(c);  // §EYE-INTER
       c->skip_rp++;
       c->b_rp = false;
       if (c->mvs_vma || c->mvs_vmb) c->mvs_split = false, c->mvs_vma = c->mvs_vmb = 0;  // multiview：第二張卡畫不了，第一張卡照原樣兩眼都畫
@@ -1162,6 +1164,7 @@ VKAPI_ATTR void VKAPI_CALL CmdEndRendering(VkCommandBuffer cb) {
   RecLock lk(g.mu, !g.out_local || (c && !c->aq.empty()));
   hit("vkCmdEndRendering");
   ep_end_rp(c);
+  if (c) ei_end_rp(c);  // §EYE-INTER：要在 mp_end_rp 清掉 mp_side 之前
   mp_end_rp(c);
   if (c && !c->aq.empty()) s2b_rp_end(c);
   if (c && !c->res_pend.empty()) img_apply_resolves(c);
@@ -1587,6 +1590,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearColor(VkCommandBuffer cb, VkImage img, VkImag
     ep_clear(c, img, n, ranges);
     xfb_note_clear(img, n, ranges);
   }
+  ei_clear(img, n, ranges);  // §EYE-INTER
   note_clear_img(img);
   img_cleared(img, n, ranges);
   note_img_layout(img, layout);

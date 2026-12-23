@@ -94,7 +94,7 @@ thread_local Cb *t_vs_c = nullptr;  // 這條執行緒最近在錄的 command bu
 // §DUAL-TAINT（2026-12-14）：B 這一幀會讀到沒有內容（或不完整）的影像。開場時這類事件集中出現（旁觀鏡頭判斷的影像其實是
 // 陰影圖、延後配置的 RT 第一次被讀、clear 補不到），那一幀右眼畫成別的樣子，兩眼對不上。記在正在錄的 command buffer 上，
 // 送出時收集、擷取時決定這一幀要不要送（VIPLE_MIRROR_TAINT_DROP，預設開：兩眼都不送，server 沿用上一對）。
-enum : uint32_t { kTaintRevoke = 1, kTaintReadEmpty = 2, kTaintLoadFirst = 4, kTaintClrLost = 8, kTaintMatFail = 16, kTaintXferSkip = 32, kTaintWarm = 64, kTaintXfb = 128 };
+enum : uint32_t { kTaintRevoke = 1, kTaintReadEmpty = 2, kTaintLoadFirst = 4, kTaintClrLost = 8, kTaintMatFail = 16, kTaintXferSkip = 32, kTaintWarm = 64, kTaintXfb = 128, kTaintInter = 256 };
 thread_local bool t_vs_write = false;  // vs_need 這次是要整張寫（copy 的目的）：不算讀到空內容
 void vs_taint(Cb *c, uint32_t why) {
   Cb *w = c ? c : t_vs_c;
@@ -104,9 +104,9 @@ void vs_taint(Cb *c, uint32_t why) {
 void vs_taint_xfb(Cb *c) { vs_taint(c, kTaintXfb); }
 std::string vs_taint_names(uint32_t t) {
   static const char *n[] = {"旁觀鏡頭影像改回兩張卡（這次讀到空的）", "延後配置的影像第一次被讀", "第一次當 attachment 就 LOAD", "clear 沒補到", "B 配置失敗", "copy 來源在 B 上沒內容",
-    "第一幀 B 不畫", "transform feedback 沒在 B 做"};
+    "第一幀 B 不畫", "transform feedback 沒在 B 做", "中間貼圖的眼別猜錯"};
   std::string o;
-  for (int i = 0; i < 8; i++)
+  for (int i = 0; i < 9; i++)
     if (t & (1u << i)) o += o.empty() ? n[i] : std::string("、") + n[i];
   return o;
 }
@@ -422,6 +422,7 @@ VKAPI_ATTR void VKAPI_CALL CmdClearDS(VkCommandBuffer cb, VkImage image, VkImage
   hit("vkCmdClearDepthStencilImage");
   auto f = fn2<PFN_vkCmdClearDepthStencilImage>(13, "vkCmdClearDepthStencilImage");
   Cb *c = cb_of(cb);
+  ei_clear(image, n, ranges);  // §EYE-INTER
   if (rptime_cfg() && c) rptime_flush_disp(c, 0), rptime_flush_disp(c, 1);
   if (c && c->b_recording && vs_clear(image, nullptr, v)) {
     ep_clear(c, image, n, ranges);
@@ -454,6 +455,7 @@ bool vs_xfer(Cb *c, VkImage src, VkImage dst, VkImageLayout dst_layout, const ch
   const bool r = vs_xfer0(c, src, dst, dst_layout, why);
   xfb_note_xfer(src, dst, r);
   if (r && shr_any()) shr_note_xfer(c, src, dst);  // §DUAL-SHARED（viple_layer_shared.inc）
+  if (src && !dst) ei_other(c, src, viple_dual_inter::kByCpu);  // §EYE-INTER：image→image 的在 mp_note_xfer
   if (r) ep_xfer(c, src, dst);  // B 照做的 copy：讀了 §EP-SKIP 追蹤中的輸出（viple_layer_ep.inc）
   return r;
 }

@@ -1,0 +1,437 @@
+/**
+ * @file tests/unit/test_vr_dual_inter.cpp
+ * @brief §EYE-INTER：中間貼圖這一次只給哪一眼用（tools/linux_vr/dualgpu/viple_layer_inter.h）。
+ *
+ * 每個測試用一小段「遊戲」每幀呼叫一次，看學滿之後每個繪圖層分給哪張卡，以及猜錯時有沒有抓到。
+ */
+#include <gtest/gtest.h>
+
+#ifdef _WIN32
+  // 放在受測標頭之前：確認識別字不會撞到 Windows 標頭巨集
+  #include <windows.h>
+#endif
+
+#include <algorithm>
+#include <cstdint>
+#include <map>
+#include <random>
+#include <set>
+#include <string>
+#include <tools/linux_vr/dualgpu/viple_layer_inter.h>
+#include <vector>
+
+using namespace viple_dual_inter;
+
+namespace {
+  constexpr uint64_t kEyeL = 101, kEyeR = 102, kSc = 200, kWin = 300;
+
+  struct Game {
+    Tracker t {Mode::Split};
+    std::vector<uint8_t> sides;  // 這一幀每個繪圖層分給誰
+
+    static Att att(uint64_t img, bool keeps = false, bool tracked = true) { return {img, keeps, tracked, 77}; }
+
+    uint8_t pass(std::vector<Att> out, std::vector<uint64_t> in, int eye = 0, bool desktop = false, bool may = true, bool effect = false) {
+      Ctx x;
+      const uint8_t s = t.begin(x, out.data(), (int) out.size(), eye, desktop, 1, may);
+      for (uint64_t i : in) t.read(x, i, kByOpaque);
+      if (effect) t.effect(x);
+      t.end(x);
+      sides.push_back(s);
+      return s;
+    }
+    void eye(int e, uint64_t src) { pass({att(e == 1 ? kEyeL : kEyeR, true, false)}, {src}, e); }
+    void copy(uint64_t src, uint64_t dst, bool whole = true) { t.copy(src, att(dst), 0, false, whole, 1); }
+    bool submit() {
+      t.copy(kEyeL, att(kSc, false, false), 1, false, true, 1);
+      t.submit_eyes(1);
+      t.copy(kEyeR, att(kSc, false, false), 2, false, true, 1);
+      return t.submit_eyes(2);
+    }
+    template<class F>
+    void run(int n, F f) {
+      for (int i = 0; i < n; i++) {
+        sides.clear();
+        f(*this);
+        submit();
+      }
+    }
+  };
+
+  // 陰影 → 每眼：場景（共用同一組貼圖 1、深度 2）→ 後處理 3 → 眼睛貼圖
+  void bowling(Game &g) {
+    g.pass({Game::att(9)}, {});
+    for (int e = 1; e <= 2; e++) {
+      g.pass({Game::att(1), Game::att(2)}, {9});
+      g.pass({Game::att(3)}, {1, 2});
+      g.eye(e, 3);
+    }
+  }
+}  // namespace
+
+TEST(VrDualInter, SplitsSharedIntermediatesByEye) {
+  Game g;
+  g.run(10, bowling);
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {3, 3, 3, 3, 3, 3, 3}));  // 還在學
+  g.run(80, bowling);
+  // 陰影圖兩眼都要；左眼的場景與後處理只有第一張卡，右眼的只有第二張卡（眼睛貼圖那一層由別的機制分，這裡一律回 3）
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {3, 1, 1, 3, 2, 2, 3}));
+  EXPECT_EQ(g.t.stats().miss, 0u);
+  const Summary s = g.t.summary();
+  EXPECT_EQ(s.keys, 5u);
+  EXPECT_EQ(s.left, 2u);
+  EXPECT_EQ(s.right, 2u);
+  EXPECT_EQ(s.both, 1u);
+}
+
+TEST(VrDualInter, ProbeLearnsButNeverSplits) {
+  Game g;
+  g.t = Tracker(Mode::Probe);
+  g.run(90, bowling);
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {3, 3, 3, 3, 3, 3, 3}));
+  EXPECT_GT(g.t.stats().split_a, 0u);
+  EXPECT_EQ(g.t.summary().left, 2u);
+}
+
+TEST(VrDualInter, OffDoesNothing) {
+  Game g;
+  g.t = Tracker(Mode::Off);
+  g.run(90, bowling);
+  EXPECT_FALSE(g.t.on());
+  EXPECT_EQ(g.t.summary().keys, 0u);
+}
+
+TEST(VrDualInter, CopyChainKeepsTheEye) {
+  Game g;
+  auto f = [](Game &g) {
+    for (int e = 1; e <= 2; e++) {
+      g.pass({Game::att(1)}, {});
+      g.copy(1, 4);
+      g.pass({Game::att(5)}, {4});
+      g.eye(e, 5);
+    }
+  };
+  g.run(90, f);
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {1, 1, 3, 2, 2, 3}));
+  EXPECT_EQ(g.t.stats().miss, 0u);
+}
+
+// 沒清也沒滿版就接著畫：右眼那一層保留了左眼寫的內容，左眼那一層就兩張卡都要畫
+TEST(VrDualInter, LoadOnTopOfOtherEyeStaysOnBoth) {
+  Game g;
+  auto f = [](Game &g) {
+    for (int e = 1; e <= 2; e++) {
+      g.pass({Game::att(1, true)}, {});
+      g.eye(e, 1);
+    }
+  };
+  g.run(90, f);
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {3, 3, 3, 3}));
+  EXPECT_GT(g.t.stats().keep_cross, 0u);
+  EXPECT_EQ(g.t.stats().miss, 0u);
+}
+
+// TAA：每眼自己的歷史貼圖兩張輪流（讀上一幀、寫這一幀），有迴圈也要推得出來
+TEST(VrDualInter, TemporalHistoryLoop) {
+  Game g;
+  int n = 0;
+  auto f = [&](Game &g) {
+    const int cur = n & 1, old = 1 - cur;
+    n++;
+    for (int e = 1; e <= 2; e++) {
+      g.pass({Game::att(1)}, {});
+      g.pass({Game::att(10u * e + cur)}, {1, 10u * e + old});
+      g.eye(e, 10u * e + cur);
+    }
+  };
+  g.run(200, f);
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {1, 1, 3, 2, 2, 3}));
+  EXPECT_EQ(g.t.stats().miss, 0u);
+}
+
+TEST(VrDualInter, UnknownReadersKeepBoth) {
+  // compute、CPU 讀回、輸出不能追蹤的繪圖層、桌面視窗（只要求第一張卡）
+  for (int kind = 0; kind < 4; kind++) {
+    Game g;
+    auto f = [&](Game &g) {
+      for (int e = 1; e <= 2; e++) {
+        g.pass({Game::att(1)}, {});
+        g.eye(e, 1);
+        Ctx none;
+        if (kind == 0) g.t.read(none, 1, kByCompute);
+        if (kind == 1) g.t.read(none, 1, kByCpu);
+        if (kind == 2) g.pass({Game::att(50, false, false)}, {1});
+      }
+      if (kind == 3) g.pass({Game::att(kWin, false, false)}, {1}, 0, true);
+    };
+    g.run(90, f);
+    const uint8_t left = kind == 3 ? 1 : 3;  // 桌面視窗讀的是最後寫的那份＝右眼的：右眼那一層兩張卡都要，左眼的不受影響
+    EXPECT_EQ(g.sides[0], left) << kind;
+    EXPECT_EQ(g.sides[kind == 2 ? 3 : 2], 3) << kind;
+    EXPECT_EQ(g.t.stats().miss, 0u) << kind;
+  }
+}
+
+TEST(VrDualInter, StorageWritesKeepBoth) {
+  Game g;
+  auto f = [](Game &g) {
+    for (int e = 1; e <= 2; e++) {
+      g.pass({Game::att(2)}, {});
+      g.pass({Game::att(1)}, {2}, 0, false, true, true);
+      g.eye(e, 1);
+    }
+  };
+  g.run(90, f);
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {3, 3, 3, 3, 3, 3}));
+}
+
+// 分了之後另一眼突然讀到：當場抓到、這一幀與下一幀不送、之後那個節點永遠兩張卡都畫
+TEST(VrDualInter, WrongGuessIsCaughtAndHealed) {
+  Game g;
+  bool cross = false;
+  auto f = [&](Game &g) {
+    g.pass({Game::att(1)}, {});
+    g.eye(1, 1);
+    g.pass({Game::att(2)}, {});
+    if (cross) g.pass({Game::att(kEyeR, true, false)}, {2, 1}, 2);
+    else g.eye(2, 2);
+  };
+  g.run(60, f);
+  ASSERT_EQ(g.sides, (std::vector<uint8_t> {1, 3, 2, 3}));
+  EXPECT_FALSE(g.t.healing());
+  cross = true;
+  g.sides.clear();
+  f(g);
+  EXPECT_TRUE(g.t.healing());  // 猜錯的這一幀
+  EXPECT_EQ(g.t.stats().miss, 1u);
+  EXPECT_EQ(g.t.last_miss().img, 1u);
+  EXPECT_EQ(g.t.last_miss().need, 2);
+  g.submit();
+  EXPECT_TRUE(g.t.healing());
+  g.sides.clear();
+  f(g);
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {3, 3, 3, 3}));  // 補救：兩張卡都重畫
+  g.submit();
+  EXPECT_FALSE(g.t.healing());
+  g.run(200, f);
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {3, 3, 2, 3}));  // 猜錯的不再分，沒出事的照分
+  EXPECT_EQ(g.t.stats().miss, 1u);
+}
+
+// 不對的內容經過兩張卡都畫的繪圖層與複製，傳到另一眼時照樣抓得到
+TEST(VrDualInter, StaleContentIsFollowedThroughSharedPasses) {
+  Game g;
+  bool cross = false;
+  auto f = [&](Game &g) {
+    g.pass({Game::att(1)}, {});
+    g.eye(1, 1);
+    if (cross) {
+      g.pass({Game::att(7)}, {1}, 0, false, false);
+      EXPECT_EQ(g.t.valid_of(7), 1);
+      g.copy(7, 8);
+      EXPECT_EQ(g.t.valid_of(8), 1);
+    }
+    g.eye(2, cross ? 8 : 6);
+  };
+  g.run(60, f);
+  ASSERT_EQ(g.sides[0], 1);
+  cross = true;
+  f(g);
+  EXPECT_EQ(g.t.stats().miss, 1u);
+  EXPECT_TRUE(g.t.healing());
+}
+
+TEST(VrDualInter, LateStorageWriteIsCaught) {
+  Game g;
+  bool eff = false;
+  auto f = [&](Game &g) {
+    g.pass({Game::att(1)}, {}, 0, false, true, eff);
+    g.eye(1, 1);
+    g.eye(2, 5);
+  };
+  g.run(60, f);
+  ASSERT_EQ(g.sides[0], 1);
+  eff = true;
+  f(g);
+  EXPECT_EQ(g.t.stats().miss, 1u);
+  g.submit();
+  g.run(100, f);
+  EXPECT_EQ(g.sides[0], 3);
+  EXPECT_EQ(g.t.stats().miss, 1u);
+}
+
+TEST(VrDualInter, TooManyWrongGuessesTurnItOff) {
+  Game g;
+  for (uint64_t k = 0; k < kMaxMiss + 4 && !g.t.off(); k++) {
+    const uint64_t a = 1000 + k * 2;
+    g.run(40, [&](Game &g) {
+      g.pass({Game::att(a)}, {});
+      g.eye(1, a);
+      g.eye(2, 5);
+    });
+    g.eye(2, a);  // 右眼讀了只有左眼畫的
+    g.submit();
+  }
+  EXPECT_TRUE(g.t.off());
+  EXPECT_EQ(g.t.stats().miss, kMaxMiss);
+  EXPECT_TRUE(g.t.on());  // 補救那一幀還要走完
+  g.submit();
+  EXPECT_FALSE(g.t.on());
+}
+
+TEST(VrDualInter, DisableHealsWhatWasSplit) {
+  Game g;
+  g.run(90, bowling);
+  g.t.disable();
+  EXPECT_TRUE(g.t.healing());
+  g.sides.clear();
+  bowling(g);
+  EXPECT_EQ(g.sides, (std::vector<uint8_t> {3, 3, 3, 3, 3, 3, 3}));
+  g.submit();
+  g.submit();
+  EXPECT_FALSE(g.t.on());
+
+  Game fresh;  // 還沒分過：直接停，不必補救
+  fresh.run(3, bowling);
+  fresh.t.disable();
+  EXPECT_FALSE(fresh.t.healing());
+  EXPECT_FALSE(fresh.t.on());
+}
+
+// 這一層不能只給一張卡（occlusion query 進行中、第二張卡沒在錄…）：照畫兩張，內容也算兩張都對
+TEST(VrDualInter, MaySplitFalseDrawsBoth) {
+  Game g;
+  g.run(60, bowling);
+  Ctx x;
+  Att a = Game::att(9);
+  g.t.begin(x, &a, 1, 0, false, 1, true);
+  a = Game::att(1);
+  const Att two[2] = {Game::att(1), Game::att(2)};
+  EXPECT_EQ(g.t.begin(x, two, 2, 0, false, 1, false), 3);
+  EXPECT_EQ(g.t.valid_of(1), 3);
+}
+
+TEST(VrDualInter, DestroyedImageForgetsItsPasses) {
+  Game g;
+  g.run(60, bowling);
+  ASSERT_EQ(g.sides[1], 1);
+  g.t.gone(1);
+  g.sides.clear();
+  bowling(g);  // 同一個 handle 值、可能是別的東西：重新學
+  EXPECT_EQ(g.sides[1], 3);
+  EXPECT_EQ(g.sides[4], 3);
+  EXPECT_EQ(g.t.stats().miss, 0u);
+}
+
+TEST(VrDualInter, ClearResetsValidity) {
+  Game g;
+  g.run(60, bowling);
+  EXPECT_EQ(g.t.valid_of(3), 2);
+  g.t.cleared(3);
+  EXPECT_EQ(g.t.valid_of(3), 3);
+}
+
+// 載入畫面不交幀、一直畫：節點表不會無限長大，也不會因為重學就把不對的內容當成對的
+TEST(VrDualInter, EndlessFrameIsBounded) {
+  Game g;
+  g.run(60, bowling);
+  ASSERT_EQ(g.t.valid_of(3), 2);
+  for (uint32_t i = 0; i < kMaxFrameNodes * 3; i++) g.pass({Game::att(5)}, {});
+  EXPECT_LE(g.t.summary().keys, kMaxKeys);
+  EXPECT_EQ(g.t.valid_of(3), 2);
+  g.eye(1, 3);
+  EXPECT_EQ(g.t.stats().miss, 1u);
+}
+
+// 隨機的遊戲，畫法還會中途改變：模擬兩張卡上每張影像的內容，和「單卡會畫出來的」比。
+// 任何一眼讀到不一樣的內容，這一幀一定要被標成不送；沒有被標就是漏抓
+TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
+  uint64_t splits = 0, misses = 0;
+  for (uint32_t seed = 1; seed <= 60; seed++) {
+    std::mt19937 rng(seed);
+    auto r = [&](uint32_t n) { return rng() % n; };
+    struct P {
+      int eye;  // 0 中間、1／2 眼睛貼圖、3 複製、4 桌面視窗
+      std::vector<uint64_t> out, in;
+      bool keeps, may;
+    };
+    std::vector<P> frame;
+    auto make = [&] {
+      frame.clear();
+      std::vector<uint64_t> have;
+      const bool shared = r(2);
+      for (int e = 1; e <= 2; e++) {
+        const uint64_t base = shared ? 10 : 10 * e;
+        if (e == 2 && !shared && r(4)) have.clear();
+        for (uint32_t i = 0, n = 2 + r(4); i < n; i++) {
+          P p {r(5) == 0 && !have.empty() ? 3 : 0, {base + r(6)}, {}, r(8) == 0, r(12) != 0};
+          for (uint32_t k = r(3); k && !have.empty(); k--) p.in.push_back(have[have.size() - 1 - r((uint32_t) std::min<size_t>(have.size(), 3))]);
+          if (p.eye == 3) p.in = {have.back()};
+          if (p.keeps && std::find(have.begin(), have.end(), p.out[0]) == have.end()) p.keeps = false;
+          if (p.eye == 3 && p.in[0] == p.out[0]) continue;
+          have.push_back(p.out[0]);
+          frame.push_back(p);
+        }
+        frame.push_back({e, {e == 1 ? kEyeL : kEyeR}, {have.back()}, false, true});
+      }
+      if (r(3) == 0) frame.push_back({4, {kWin}, {have[r((uint32_t) have.size())]}, false, true});
+    };
+    make();
+    auto dump = [](const std::vector<P> &v) {
+      std::string o;
+      for (const P &p : v) {
+        o += "\n  eye=" + std::to_string(p.eye) + " out=" + std::to_string(p.out[0]) + (p.keeps ? " keeps" : "") + (p.may ? "" : " fixed") + " in=";
+        for (uint64_t x : p.in) o += std::to_string(x) + ",";
+      }
+      return o;
+    };
+    Tracker t(Mode::Split);
+    std::map<uint64_t, uint64_t> img[3];  // 第一張卡、第二張卡、單卡
+    for (int f = 1; f <= 600; f++) {
+      if (r(60) == 0) {  // 換場景（整個重來）或只動一小處
+        if (r(3) == 0) make();
+        else {
+          P &p = frame[r((uint32_t) frame.size())];
+          const P &q = frame[r((uint32_t) frame.size())];
+          if (p.eye != 3 && q.eye == 0) p.in.push_back(q.out[0]);
+        }
+      }
+      bool wrong = false, flagged = t.healing();
+      std::set<uint64_t> done;
+      for (size_t i = 0; i < frame.size(); i++) {
+        const P &p = frame[i];
+        uint8_t side = 3;
+        bool written = true;
+        for (uint64_t x : p.in) written = written && done.count(x) && x != p.out[0];
+        if (p.keeps) written = written && done.count(p.out[0]);
+        if (!written) continue;  // 讀到這一幀還沒寫過的（上一幀留下來的）：不在這個模型裡，跳過
+        done.insert(p.out[0]);
+        auto calc = [&](int c) {
+          uint64_t h = mix(i + 1, (uint64_t) f);
+          for (uint64_t x : p.in) h = mix(h, img[c][x]);
+          return p.keeps ? mix(h, img[c][p.out[0]]) : h;
+        };
+        if (p.eye == 3) t.copy(p.in[0], {p.out[0], p.keeps, true, 1}, 0, false, !p.keeps, 1);
+        else {
+          Ctx x;
+          const Att a {p.out[0], p.keeps, p.eye == 0, 1};
+          side = t.begin(x, &a, 1, p.eye <= 2 ? p.eye : 0, p.eye == 4, 1, p.may);
+          for (uint64_t k : p.in) t.read(x, k, kByOpaque);
+          t.end(x);
+        }
+        splits += side != 3;
+        const uint64_t v[3] = {calc(0), calc(1), calc(2)};
+        for (int c = 0; c < 3; c++)
+          if (c == 2 || (side & (1 << c))) img[c][p.out[0]] = v[c];
+        if (p.eye == 1 || p.eye == 4) wrong = wrong || v[0] != v[2];
+        if (p.eye == 2) wrong = wrong || v[1] != v[2];
+        flagged = flagged || t.healing();
+      }
+      ASSERT_TRUE(!wrong || flagged) << "seed " << seed << " frame " << f << dump(frame);
+      t.submit_eyes(3);
+    }
+    misses += t.stats().miss;
+  }
+  EXPECT_GT(splits, 10000u);  // 真的有分到
+  EXPECT_GT(misses, 0u);  // 真的有猜錯過
+}

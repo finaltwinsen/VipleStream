@@ -117,6 +117,7 @@ bool s1_draw_flags(Cb *c, bool *to_a, bool *to_b) {
   if (!g.out_local) return false;
   if (!c) return *to_a = true, *to_b = false, true;
   c->has_draw = true;
+  if (c->ei_dirty || c->xfb_on) ei_draw(c);  // §EYE-INTER
   if (!c->mvs_tgt) mvs_depth_draw(c);  // 目標不是眼睛陣列的 pass：mvs_draw_state 不掃取樣，這裡補看深度陣列（有深度候選才會做事）
   if (g_mvs.split > 0 && (c->mvs_split || c->mvs_tgt || c->mvs_bound) && mvs_draw_state(c)) return *to_a = *to_b = false, true;
   if (c->cs_gsets_dirty) {

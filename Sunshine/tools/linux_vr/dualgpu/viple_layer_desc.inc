@@ -820,6 +820,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBindSets2(VkCommandBuffer cb, const VkBindDescript
   Cb *c = cb_hot(cb);  // 只動這條 command buffer 自己的狀態，不必上鎖
   if (!c || info->descriptorSetCount > 8 || info->dynamicOffsetCount > 16 || info->pNext) {
     std::lock_guard lk(g.mu);
+    ei_stop("descriptor sets bound in a form that is not tracked");  // §EYE-INTER：讀了什麼看不到
     if (c) bind_flush(c, true, true);
     if (c && c->b_recording && g.B.cmd_bind_sets2) {
       GenTx t;
@@ -838,7 +839,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBindSets2(VkCommandBuffer cb, const VkBindDescript
     if (info->stageFlags & VK_SHADER_STAGE_COMPUTE_BIT) c->csets[info->firstSet + i] = info->pDescriptorSets[i];
     if (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) c->gsets[info->firstSet + i] = info->pDescriptorSets[i];
   }
-  if (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) c->cs_gsets_dirty = true;
+  if (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS) c->cs_gsets_dirty = c->ei_dirty = true;
   if (!g.out_local && (info->stageFlags & VK_SHADER_STAGE_ALL_GRAPHICS)) {
     c->has_sets = c->sets2 = true;
     c->set_bp = VK_PIPELINE_BIND_POINT_GRAPHICS;
@@ -871,6 +872,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBindSets(VkCommandBuffer cb, VkPipelineBindPoint b
   hit("vkCmdBindDescriptorSets");
   Cb *c = cb_of(cb);
   if (!c || n > 8 || nd > 16) {
+    ei_stop("descriptor sets bound in a form that is not tracked");  // §EYE-INTER：讀了什麼看不到
     if (c) bind_flush(c, true, true);
     if (c && c->b_recording && g.B.cmd_bind_sets) {
       GenTx t;
@@ -885,7 +887,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBindSets(VkCommandBuffer cb, VkPipelineBindPoint b
     return;
   }
   for (uint32_t i = 0; i < n && first + i < 8; i++) (bp == VK_PIPELINE_BIND_POINT_COMPUTE ? c->csets : c->gsets)[first + i] = sets[i];
-  if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS) c->cs_gsets_dirty = true;
+  if (bp == VK_PIPELINE_BIND_POINT_GRAPHICS) c->cs_gsets_dirty = c->ei_dirty = true;
   if (!g.out_local && bp == VK_PIPELINE_BIND_POINT_GRAPHICS) {
     c->has_sets = true;
     c->sets2 = false;

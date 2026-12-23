@@ -63,6 +63,7 @@
 #include "viple_layer_bfail.h"
 #include "viple_layer_memtype.h"  // §DUAL-REBAR：小 BAR heap 判斷與系統記憶體備援型別挑選
 #include "viple_layer_verify.h"  // §DUAL-VERIFY：核對第二張卡的純邏輯
+#include "viple_layer_inter.h"  // §EYE-INTER：中間貼圖屬於哪一眼的純邏輯
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
@@ -519,6 +520,8 @@ namespace {
     uint32_t ep_cur = 0;  // §EP-SKIP：目前這一層是哪個候選繪圖層（EpFr id；0＝不是候選或在繪圖層外；0xffffffff＝B 不畫這一層）
     bool ep_skip = false; // §EP-SKIP：這一層是另一眼的前置繪圖層、B 跳過
     std::vector<uint64_t> ep_h;  // §EP-SKIP：這條 command buffer 裡 B 畫過的繪圖層的 attachment 雜湊（算「第幾次出現」）
+    viple_dual_inter::Ctx ei;  // §EYE-INTER：目前這一層（viple_layer_inter.inc）
+    bool ei_dirty = false;     // §EYE-INTER：綁的 set 有變動，下一筆 draw 要看它讀了什麼
     std::shared_ptr<RpRec> rp_rec[2];  // VIPLE_MIRROR_RPTIME：A／B 逐 pass 計時錄製紀錄
     std::vector<uint64_t> rp_hashes;   // VIPLE_MIRROR_RPTIME：本 CB 出現過的 pass 鍵雜湊（算第幾次出現）
     uint8_t mp_sc_mask = 0;  // 這條 command buffer 把畫面複製進 XR swapchain 的哪幾層
@@ -1762,6 +1765,26 @@ namespace {
   void ep_cb_close(Cb *c, bool ended);
   void ep_disable(const char *why);
   void ep_legacy_rp(Cb *c);
+  // §EYE-INTER 中間貼圖往回推是哪一眼（viple_layer_inter.inc）
+  void ei_rp(Cb *c, const VkRenderingInfo *info);
+  void ei_end_rp(Cb *c);
+  void ei_b_fail(Cb *c);
+  void ei_draw(Cb *c);
+  void ei_dispatch(Cb *c, uint32_t mask);
+  void ei_other(Cb *c, VkImage x, uint16_t why);
+  void ei_gen_img(VkImage x);
+  void ei_legacy_rp(Cb *c, const Fb *fb);
+  void ei_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss, const VkImageSubresourceLayers &ds, uint32_t w, uint32_t h);
+  void ei_clear(VkImage img, uint32_t n, const VkImageSubresourceRange *ranges);
+  void ei_image_gone(uint64_t key);
+  void ei_stop(const char *why);
+  void ei_device_gone();
+  void ei_stats(double df);
+  extern thread_local int t_ei_hold;
+  struct EiGenHold {  // 產生的 resolve 包裝：影像由 ei_xfer 處理
+    EiGenHold() { t_ei_hold++; }
+    ~EiGenHold() { t_ei_hold--; }
+  };
   // §DUAL-NVK 原生 Vulkan 引擎的分眼（viple_layer_nvk.inc）。只在 g.nvk_log／g.nvk 成立時呼叫
   void nvk_stat(int i, uint64_t n);
   void nvk_give_up(const char *why, uint32_t reason = (uint32_t) viple_vr_ipc::DegradeReason::Unsupported);
@@ -3889,6 +3912,7 @@ namespace {
       }
       bq_stop();
       s1b_reset_dev();
+      ei_device_gone();  // §EYE-INTER
       if (g.rptime && !g.out_local) {
         if (g.A.device_wait) g.A.device_wait(dev);
         rptime_poll(true);
@@ -4180,6 +4204,7 @@ namespace {
     auto it = g.images.find(K(h));
     if (it != g.images.end() && it->second.vs) vs_image_gone(K(h), it->second);  // B 上延後配置的影像：B 的影像在這裡銷毀
     if (it != g.images.end() && it->second.ep_w) ep_image_gone(it->second);
+    ei_image_gone(K(h));  // §EYE-INTER
     if (it != g.images.end() && it->second.eye_scratch) cs_scratch_gone(it->second);
     if (it != g.images.end() && it->second.ext) shr_image_gone();  // §DUAL-SHARED
     if (it != g.images.end() && it->second.b && g.B.destroy_image) s1b_defer([b = it->second.b] { g.B.destroy_image(g.dev_b, b, nullptr); });
@@ -5373,6 +5398,8 @@ namespace {
       c->split_need = false;
       c->n_drawn = 0;
       c->skip_rp = 0;
+      c->ei = {};
+      c->ei_dirty = false;
       ep_cb_close(c, false);  // §EP-SKIP：沒結束就重錄的，候選層一律不算乾淨
       if (rptime_cfg()) rptime_reset_cb(c);
       c->begin_flags = bi ? bi->flags : 0;
@@ -5780,6 +5807,7 @@ namespace {
       }
       auto ft = g.fbs.find(K(bi->framebuffer));
       if (ft != g.fbs.end()) c->color = ft->second.image;
+      ei_legacy_rp(c, ft == g.fbs.end() ? nullptr : &ft->second);  // §EYE-INTER
       if (g.nvk_log) nvk_rp_begin(c, bi, contents);
       if (c->b_recording && g.B.cmd_begin_rp) {
         bb = *bi;
@@ -5817,7 +5845,7 @@ namespace {
     std::lock_guard lk(g.mu);
     hit("vkCmdEndRenderPass");
     Cb *c = cb_of(cb);
-    if (c) c->cs_gsets_dirty = false;
+    if (c) c->cs_gsets_dirty = false, c->ei = {};
     if (c && g.nvk_log) nvk_rp_end(c);
     if (c && c->b_recording && g.B.cmd_end_rp) {
       if (c->b_rp) {
@@ -7141,6 +7169,7 @@ namespace {
 #include "viple_layer_vsave.inc"
 #include "viple_layer_vrs.inc"
 #include "viple_layer_ep.inc"
+#include "viple_layer_inter.inc"  // §EYE-INTER
 #include "viple_layer_rptime.inc"
 #include "viple_layer_nvk.inc"  // §DUAL-NVK：原生 Vulkan 引擎的分眼
 #include "viple_layer_shared.inc"  // §DUAL-SHARED：從別的裝置匯入的影像

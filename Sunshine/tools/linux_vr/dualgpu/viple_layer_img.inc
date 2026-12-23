@@ -295,6 +295,7 @@ void img_note_dispatch(Cb *c, int eye) {
       has_mask = true;
     }
   }
+  ei_dispatch(c, has_mask ? set_mask : 0xffu);  // §EYE-INTER
   auto one = [&](const ImgSub &s) {
     auto im = g.images.find(s.img);
     if (im == g.images.end()) return;

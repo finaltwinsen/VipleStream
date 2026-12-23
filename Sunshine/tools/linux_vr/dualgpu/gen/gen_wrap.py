@@ -152,8 +152,8 @@ DISABLE = {'vkCmdBindDescriptorBufferEmbeddedSamplers2EXT', 'vkCmdBindDescriptor
 EXTRA = {
     'vkCmdPushDescriptorSet': 'note_push_imgs(commandBuffer, descriptorWriteCount, pDescriptorWrites);',
     # mvs_note_resolve：resolve 進每眼各自的單層 XR swapchain（或先 resolve 到單層中間貼圖）時認眼睛陣列（viple_layer_mvx.inc）
-    'vkCmdResolveImage': 'for (uint32_t i = 0; pRegions && i < regionCount; i++) {\n    img_note_copy_ext(srcImage, dstImage, pRegions[i].srcSubresource, pRegions[i].dstSubresource, pRegions[i].srcOffset, pRegions[i].dstOffset, pRegions[i].extent);\n    mvs_note_resolve(srcImage, dstImage, pRegions[i].srcSubresource, pRegions[i].dstSubresource);\n  }\n  s1_note_present_src(srcImage, dstImage);',
-    'vkCmdResolveImage2': 'for (uint32_t i = 0; i < pResolveImageInfo->regionCount; i++) {\n    const VkImageResolve2 &r = pResolveImageInfo->pRegions[i];\n    img_note_copy_ext(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage, r.srcSubresource, r.dstSubresource, r.srcOffset, r.dstOffset, r.extent);\n    mvs_note_resolve(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage, r.srcSubresource, r.dstSubresource);\n  }\n  s1_note_present_src(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage);',
+    'vkCmdResolveImage': 'for (uint32_t i = 0; pRegions && i < regionCount; i++) {\n    img_note_copy_ext(srcImage, dstImage, pRegions[i].srcSubresource, pRegions[i].dstSubresource, pRegions[i].srcOffset, pRegions[i].dstOffset, pRegions[i].extent);\n    mvs_note_resolve(srcImage, dstImage, pRegions[i].srcSubresource, pRegions[i].dstSubresource);\n    ei_xfer(c, srcImage, dstImage, pRegions[i].srcSubresource, pRegions[i].dstSubresource, pRegions[i].extent.width, pRegions[i].extent.height);\n  }\n  s1_note_present_src(srcImage, dstImage);',
+    'vkCmdResolveImage2': 'for (uint32_t i = 0; i < pResolveImageInfo->regionCount; i++) {\n    const VkImageResolve2 &r = pResolveImageInfo->pRegions[i];\n    img_note_copy_ext(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage, r.srcSubresource, r.dstSubresource, r.srcOffset, r.dstOffset, r.extent);\n    mvs_note_resolve(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage, r.srcSubresource, r.dstSubresource);\n    ei_xfer(c, pResolveImageInfo->srcImage, pResolveImageInfo->dstImage, r.srcSubresource, r.dstSubresource, r.extent.width, r.extent.height);\n  }\n  s1_note_present_src(pResolveImageInfo->srcImage, pResolveImageInfo->dstImage);',
     'vkCmdClearDepthStencilImage': 'img_cleared(image, rangeCount, pRanges);\n  note_img_layout(image, imageLayout);',
 }
 
@@ -279,7 +279,7 @@ for name, c in cmds.items():
                 sz_b = ['    if (rptime_cfg() && pResolveImageInfo) {', '      rpk = rptime_copy_key(c, K(pResolveImageInfo->srcImage), K(pResolveImageInfo->dstImage), 6);',
                         '      if (pResolveImageInfo->regionCount && pResolveImageInfo->pRegions) { rpw = pResolveImageInfo->pRegions[0].extent.width; rph = pResolveImageInfo->pRegions[0].extent.height; rpl = pResolveImageInfo->pRegions[0].dstSubresource.layerCount ? pResolveImageInfo->pRegions[0].dstSubresource.layerCount : 1; }',
                         '    }']
-            b += ['  uint64_t rpk = 0; uint32_t rpw = 0, rph = 0, rpl = 1;', '  bool rp_b = false;'] + sz_b
+            b += ['  EiGenHold ei_hold;  // §EYE-INTER', '  uint64_t rpk = 0; uint32_t rpw = 0, rph = 0, rpl = 1;', '  bool rp_b = false;'] + sz_b
             b += ['  if (c && c->b_recording) {', '    auto f = %s;' % B, '    GenTx t;']
             names = []
             for k, a in enumerate(args):

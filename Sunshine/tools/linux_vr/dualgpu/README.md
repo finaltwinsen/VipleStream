@@ -104,6 +104,22 @@ variable rate shading（`VK_KHR_fragment_shading_rate` 的密度附件）少算�
   永遠改回 B 照畫（那一次 B 讀到舊內容）。舊式 render pass 出現時，還在追蹤的輸出一律當成被讀。
 - log：`[VIPLE-VR-DUAL] ep-skip ...`（學到哪些繪圖層、安全網改回、每 5 秒 B 跳過幾層幾個 draw）。
 
+## 中間貼圖往回推是哪一眼（`VIPLE_MIRROR_INTER`，2.1.187 起，預設關）
+
+有些遊戲先把一眼畫進中間貼圖、做完後處理，最後才用一兩筆 draw 貼到眼睛貼圖。眼別只在最後那一步看得到，前面全部兩張卡都畫，
+等於沒有分工。這一項從最後那一步往回推。純邏輯在 `viple_layer_inter.h`（單元測試 `tests/unit/test_vr_dual_inter.cpp`），接線在
+`viple_layer_inter.inc`。
+
+- 值：不設或 `0` 關、`probe` 只學與統計、`1` 分眼。只在 `VIPLE_MIRROR_MP=1`、DXVK、兩眼用複製交給 XR swapchain 時作用。
+- 猜：節點＝一次繪圖層或一次影像複製，鍵＝附件與載入方式＋這一幀畫到哪一眼＋第幾次出現（左右眼共用一張貼圖也分得開）。
+  記下誰讀了誰的輸出，連續 30 幀沒有新的讀者才推論；只有一眼用得到才只給那張卡。
+- 核對：每張影像記「內容在哪張卡是對的」，經過兩張都畫的繪圖層與複製也會往下傳。那一眼的眼睛貼圖、桌面視窗、CPU 讀回、compute 或看不懂的
+  用途讀到不對的內容＝猜錯：這一對與下一對不送（§DUAL-TAINT），那個節點永遠改回兩張都畫。滿 16 次整場停用。
+- 當成兩眼都要：compute 用到、拷到 buffer、陣列或 mipmap 的貼圖、會寫 storage 或 transform feedback 的繪圖層、沒清就接著畫在另一眼上面的。
+- 整個停用：繪圖層在一條以上的執行緒錄、command buffer 會重複送、次級 command buffer、兩眼並排在同一張貼圖（那個另有做法）。
+- 已知限制：只在一張卡畫過、之後不再畫、突然給另一眼用的貼圖，會抓到並停送兩對，但那張卡上的內容要等遊戲重畫才會對。
+- log：`[VIPLE-DUAL-INTER]`（見 `docs/log_tags.md`）。
+
 ## 授權
 
 GPL-3.0，與 VipleStream server 相同。`gen/` 的產生器讀 Khronos 的 `vk.xml`（Apache-2.0）。

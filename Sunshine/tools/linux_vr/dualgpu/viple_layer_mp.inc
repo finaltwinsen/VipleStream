@@ -224,6 +224,7 @@ void mp_note_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayer
   } else if (std::strcmp(kind, "resolve") == 0 && is->second.layers == 1 && (id->second.mp_tag == 1 || id->second.mp_tag == 2)) {
     mp_evidence(K(src), is->second, id->second.mp_tag);
   }
+  ei_xfer(c, src, dst, ss, ds, w, h);  // §EYE-INTER：眼別認完之後（viple_layer_inter.inc）
   // 診斷：並排場次前 8 筆複製到 XR swapchain 時印出 srcOffset／ext，驗證右眼來源偏移（1987 vs 1988）
   if (dsc && g_mp.sbs) {
     if (g_mp.sbs_xfer_logs.load(std::memory_order_relaxed) < 8) {
@@ -992,6 +993,7 @@ void mp_stats_tick() {
   vs_stats();
   vrs_stats((double) df);
   ep_stats((double) df);
+  ei_stats((double) df);
   xfb_stats((double) df);
   if (rptime_cfg()) rptime_poll(false);
 #if defined(_WIN32)
