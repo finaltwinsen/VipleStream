@@ -167,6 +167,10 @@ static int audioHbLoggedClass = AUDIO_HB_CLASS_NONE;
 // [VIPLE-SRV-CAP]，app 的 log 摘要讀這一行，把 SERVER_LIMITED 分成「新畫面不足」與「主機擷取／編碼慢」。
 #define VIPLE_CAPTURE_STATUS_PTYPE 0x5511
 static int serverCaptureVerdictLogged = -1;
+// 最新一則的內容，給 LiGetServerCaptureStatus()（控制接收執行緒寫）。判定 4 位元＋新畫面 14 位元＋送出 14 位元擠在
+// 一個 32 位元數裡，不會讀到半新半舊；0＝還沒收到，或主機不下結論
+static volatile uint32_t serverCapturePacked;
+static volatile uint32_t serverCaptureAtMs;
 static int serverCaptureRepeatCount;  // 同一個非正常判定連續收到幾則（每 6 則＝約 60 秒重印一次，長場次被截斷的 log 才留得住）
 // §HOTSPOT-ADAPT：server 最新一則 HOTSPOT_STATUS（控制接收執行緒寫、app 輪詢）。seq 是奇數＝正在寫
 static volatile uint32_t hotspotStatusSeq;
@@ -682,6 +686,8 @@ int initializeControlStream(void) {
     hdrEnabled = false;
     serverCaptureVerdictLogged = -1;
     serverCaptureRepeatCount = 0;
+    serverCapturePacked = 0;
+    serverCaptureAtMs = 0;
     memset(&hdrMetadata, 0, sizeof(hdrMetadata));
     serverAudioStatus = -1;
     serverAudioStatusSeq = 0;
@@ -3570,10 +3576,17 @@ enet_main_loop:
             }
 
             // §SRV-LIMIT：p[0]＝版本、p[1]＝判定、p[2]＝旗標（bit0 事件驅動）、p[3] 保留，之後四個 u16（little-endian）：
-            // 目標 fps、新畫面 fps×10、送出 fps×10、convert＋encode p95 毫秒×10。只記 log，不影響串流
+            // 目標 fps、新畫面 fps×10、送出 fps×10、convert＋encode p95 毫秒×10。記 log，並留最新一則給 app 判斷低收的原因
             if (IS_SUNSHINE() && ctlHdr->type == VIPLE_CAPTURE_STATUS_PTYPE && packetLength >= (int)sizeof(*ctlHdr) + 12) {
                 static const char* const capVerdictNames[] = { "unknown", "ok", "ok_dup", "content_slow", "encode_slow", "host_stall" };
                 const uint8_t* p = (const uint8_t*)(ctlHdr + 1);
+                const uint32_t capNewX10 = (uint32_t)p[6] | ((uint32_t)p[7] << 8);
+                const uint32_t capSentX10 = (uint32_t)p[8] | ((uint32_t)p[9] << 8);
+                serverCaptureAtMs = (uint32_t)PltGetMillis();
+                VIPLE_RELEASE_FENCE();  // 讀的那一邊看到新的內容時，時間不會是舊的
+                serverCapturePacked = (uint32_t)(p[1] <= LI_CAPTURE_VERDICT_HOST_STALL ? p[1] : LI_CAPTURE_VERDICT_UNKNOWN) |
+                                      ((capNewX10 < 0x3FFF ? capNewX10 : 0x3FFF) << 4) |
+                                      ((capSentX10 < 0x3FFF ? capSentX10 : 0x3FFF) << 18);
                 const bool capChanged = (int)p[1] != serverCaptureVerdictLogged;
                 // 判定不變時：非正常（content_slow 以上）每 6 則重印一次；ok／ok_dup 不重印
                 const bool capRepeat = !capChanged && p[1] >= 3 && ++serverCaptureRepeatCount >= 6;
@@ -5595,6 +5608,25 @@ bool LiGetCurrentHostDisplayHdrMode(void) {
 // §LOGFIX-1215 LD-038／LD-007：見 Limelight.h
 int LiGetAudioHeartbeatClass(void) {
     return audioHbClass;
+}
+
+// §SRV-LIMIT：見 Limelight.h
+int LiGetServerCaptureStatus(uint32_t* ageMs, int* newFpsX10, int* sentFpsX10) {
+    const uint32_t packed = serverCapturePacked;
+    VIPLE_ACQUIRE_FENCE();
+    if (packed == 0) {
+        return -1;
+    }
+    if (ageMs != NULL) {
+        *ageMs = (uint32_t)PltGetMillis() - serverCaptureAtMs;
+    }
+    if (newFpsX10 != NULL) {
+        *newFpsX10 = (int)((packed >> 4) & 0x3FFF);
+    }
+    if (sentFpsX10 != NULL) {
+        *sentFpsX10 = (int)(packed >> 18);
+    }
+    return (int)(packed & 0xF);
 }
 
 int LiGetServerAudioStatus(uint32_t* seq) {

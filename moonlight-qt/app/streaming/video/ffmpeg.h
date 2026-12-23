@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../bandwidth.h"
+#include "lowrecvcause.h"  // §LOWRECV-HOST
 #include "decoder.h"
 #include "../vr/vrframemeta.h"
 #include "../vr/vrdecodeverify.h"
@@ -271,10 +272,11 @@ private:
     // reused, semantics now "recv against display × X%".
     // §LOGHYG-WARN (v1.5.268) — 取代舊的「連續 5 秒 streak + 永久靜音」：
     // 近 60 秒內 recv%<80 的秒數 ≥ 42 才警告、冷卻 300 秒可重警，並依視窗
-    // 內 networkDropped 分流 SERVER_LIMITED（伺服器產幀不足）vs 網路型。
+    // 內 networkDropped 分流 SERVER_LIMITED（伺服器產幀不足）vs 網路型；主機有回報判定時再分出 CONTENT_SLOW（§LOWRECV-HOST）。
     uint64_t m_LowRecvWindowBits = 0;  // 每秒 1 bit：該秒 recv% < 80
     uint32_t m_WarnWndRecv[60] = {};   // 該秒 receivedFrames
     uint32_t m_WarnWndDrop[60] = {};   // 該秒 networkDroppedFrames
+    LowRecv::HostSays m_WarnWndHost[60] = {};  // §LOWRECV-HOST：該秒主機自己的判定（0x5511）
     uint32_t m_WarnWndDup[60] = {};    // §LOGHYG-NET10：該秒 host 重送幀（hostRepeatFrames）
     // §LOGHYG-NET10：這個 session 的 host 至少回報過一次非 0 的處理延遲。只有這樣，
     // 「延遲 = 0」才能解讀成「重送上一張」；舊 host／不報延遲的擷取路徑整場都是 0。

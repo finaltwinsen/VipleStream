@@ -1126,6 +1126,17 @@ int LiGetServerAudioStatus(uint32_t* seq);
 // 4 host-queue-starve、5 lost、6 capture-dead。
 int LiGetAudioHeartbeatClass(void);
 
+// VipleStream §SRV-LIMIT：server 每 10 秒回報的 2D 擷取／編碼判定（0x5511，定義在 server 的 cap_verdict.h）。
+// 回傳最後一則的判定；這一場還沒收到過（舊 server、VR 場次）回 -1。ageMs＝收到多久了，太舊的由呼叫端自己不採用；
+// newFpsX10／sentFpsX10＝主機上的新畫面、實際送出的每秒張數 ×10。三個輸出都可為 NULL。可從任何執行緒呼叫。
+#define LI_CAPTURE_VERDICT_UNKNOWN      0 // 主機不下結論
+#define LI_CAPTURE_VERDICT_OK           1 // 新畫面與送出都跟得上
+#define LI_CAPTURE_VERDICT_OK_DUP       2 // 新畫面不足，主機用重複幀補滿
+#define LI_CAPTURE_VERDICT_CONTENT_SLOW 3 // 新畫面不足（遊戲或桌面本身更新慢），編碼有餘裕
+#define LI_CAPTURE_VERDICT_ENCODE_SLOW  4 // 主機編碼跟不上
+#define LI_CAPTURE_VERDICT_HOST_STALL   5 // 主機的編碼迴圈被卡住
+int LiGetServerCaptureStatus(uint32_t* ageMs, int* newFpsX10, int* sentFpsX10);
+
 // VipleStream §HOTSPOT-ADAPT：server 回報的「host 這一端加入頭盔熱點的狀態」（0x5508 的 HOTSPOT_STATUS，VR 與平面場次都收）。
 // 回傳最後一則的 state（VIPLE_VR_HS_*），內容寫進 status（可為 NULL）；這一場還沒收到過（舊 server、或沒送過
 // version 2 的 HOTSPOT_INFO／HOTSPOT_STATE）回 -1。seq（可為 NULL）每收到一則 +1（重送的同一則也算）。

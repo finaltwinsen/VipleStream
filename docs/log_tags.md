@@ -157,7 +157,21 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
   2026-11-27 起（§LOGHYG-NET10）用同一份 60 秒視窗裡的 `hostRepeatFrames` 分辨：
   多數（≥50%）是 host 重送的幀就當成**靜態畫面省流**，文案明講、也不跳畫面通知；
   這個 host 不報延遲（`dups=n/a` 的情況）則不下結論，文案保持中性。
+- `cause=CONTENT_SLOW`（§LOWRECV-HOST，2.1.187 起，Info）—— 丟包 < 0.5%，而且低收的那些秒至少一半主機自己都判定「新畫面不足」
+  （`content_slow` 或 `ok_dup`，見下面的 `[VIPLE-SRV-CAP]`）、也多過判定主機慢的秒數：遊戲或桌面本身更新慢，不是主機或網路的問題，
+  不跳畫面通知。以前這種場次（事件驅動擷取的 Linux 主機最常見）都記成 `SERVER_LIMITED`。
 - `cause=NETWORK` —— 真的是網路收幀不足。
+- 2.1.187 起原因後面多一欄 `host=content:%d,slow:%d,ok:%d/%d`：低收的秒數（最後一個數）裡，主機當時判定內容慢／主機慢／正常的
+  各幾秒；加起來不到總數的部分是沒有判定（舊主機）或判定超過 30 秒沒更新。沒有判定時分類與以前相同。
+
+### `[VIPLE-SRV-CAP]` —— 主機自己的擷取／編碼判定（client `ControlStream.c`，§SRV-LIMIT，2.1.14 起）
+
+```
+[VIPLE-SRV-CAP] verdict=unknown|ok|ok_dup|content_slow|encode_slow|host_stall newFps=%u.%u sentFps=%u.%u target=%u busyP95Ms=%u.%u eventDriven=0|1
+```
+
+主機每 10 秒用控制訊息 0x5511 送一則（平面場次才有；判定規則在 `Sunshine/src/cap_verdict.h`）。判定改變時印，`content_slow` 以上不變時
+約每 60 秒重印。`ok_dup`＝新畫面不足、用重複幀補滿；`content_slow`＝新畫面不足、編碼有餘裕；`encode_slow`／`host_stall`＝主機跟不上。
 
 ### `[VIPLE-DEC-DEPTH]` —— 解碼器背壓
 `ffmpeg.cpp`（`decDepthLog` 事件；2026-11-27 起沒有 heartbeat 分支）

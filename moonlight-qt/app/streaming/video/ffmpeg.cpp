@@ -6206,6 +6206,11 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                 m_WarnWndRecv[m_WarnWndIdx] = m_ActiveWndVideoStats.receivedFrames;
                 m_WarnWndDrop[m_WarnWndIdx] = m_ActiveWndVideoStats.networkDroppedFrames;
                 m_WarnWndDup[m_WarnWndIdx] = m_ActiveWndVideoStats.hostRepeatFrames;
+                // §LOWRECV-HOST：主機這時候怎麼說（舊主機、太舊的判定＝None，行為與以前相同）
+                uint32_t hostVerdictAgeMs = 0;
+                int hostNewFpsX10 = 0, hostSentFpsX10 = 0;
+                const int hostVerdict = LiGetServerCaptureStatus(&hostVerdictAgeMs, &hostNewFpsX10, &hostSentFpsX10);
+                m_WarnWndHost[m_WarnWndIdx] = LowRecv::fromVerdict(hostVerdict, hostVerdictAgeMs);
                 m_WarnWndIdx = (m_WarnWndIdx + 1) % 60;
                 if (m_WarnWndFill < 60) {
                     m_WarnWndFill++;
@@ -6229,13 +6234,13 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                         dropSum += m_WarnWndDrop[i];
                         dupSum += m_WarnWndDup[i];
                     }
-                    const uint64_t wndFrames = recvSum + dropSum;
                     const int avgRecvFps = m_WarnWndFill > 0
                         ? (int)(recvSum / (uint64_t)m_WarnWndFill) : 0;
-                    // dropSum < wndFrames × 0.5% ⇒ SERVER_LIMITED（整數運算
-                    // 避免浮點：dropSum×200 < wndFrames）。
-                    const bool serverLimited =
-                        wndFrames > 0 && dropSum * 200 < wndFrames;
+                    // 丟包 < 0.5% ⇒ 不是網路；再看主機的判定分「內容本來就更新慢」與 SERVER_LIMITED（§LOWRECV-HOST）
+                    const LowRecv::Tally hostTally = LowRecv::tally(m_LowRecvWindowBits, m_WarnWndHost, m_WarnWndIdx);
+                    const LowRecv::Cause cause = LowRecv::classify(recvSum, dropSum, hostTally);
+                    const bool contentSlow = cause == LowRecv::Cause::ContentSlow;
+                    const bool serverLimited = cause == LowRecv::Cause::ServerLimited;
                     // §LOGHYG-NET10：host 重送上一張的幀（header 沒帶延遲＝0）占收到的比例。
                     // -1＝這個 host 不報延遲、無法分辨；≥50% ⇒ 靜態畫面省流，不是主機跟不上。
                     const int dupPct = (serverLimited && m_HostLatReported && recvSum > 0)
@@ -6243,7 +6248,13 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                     const bool mostlyRepeat = dupPct >= 50;
 
                     char warnMsg[512];
-                    if (serverLimited && mostlyRepeat) {
+                    if (contentSlow) {
+                        snprintf(warnMsg, sizeof(warnMsg),
+                                 "主機上的畫面本身更新慢：近 60 秒 %d 秒低收但丟包≈0，實收 ~%d fps（設定 %d fps），"
+                                 "主機最近回報新畫面 %.1f fps、送出 %.1f fps。不是主機跟不上，也不是網路問題。",
+                                 lowSecs, avgRecvFps, m_StreamFps, hostNewFpsX10 / 10.0, hostSentFpsX10 / 10.0);
+                    }
+                    else if (serverLimited && mostlyRepeat) {
                         snprintf(warnMsg, sizeof(warnMsg),
                                  "主機實際輸出僅 ~%d fps（設定 %d fps）："
                                  "近 60 秒 %d 秒低收但丟包≈0，其中約 %d%% 是主機重送上一張"
@@ -6271,10 +6282,13 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                                  lowSecs, m_StreamFps, avgRecvFps,
                                  (unsigned long long)dropSum);
                     }
-                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-RATIO-WARN] cause=%s %s",
-                                serverLimited ? "SERVER_LIMITED" : "NETWORK",
-                                warnMsg);
+                    // host＝低收的那些秒裡，主機說內容慢／主機慢／正常的各幾秒（其餘＝沒有判定或太舊）
+                    SDL_LogMessage(SDL_LOG_CATEGORY_APPLICATION,
+                                   contentSlow ? SDL_LOG_PRIORITY_INFO : SDL_LOG_PRIORITY_WARN,
+                                   "[VIPLE-RATIO-WARN] cause=%s host=content:%d,slow:%d,ok:%d/%d %s",
+                                   LowRecv::causeName(cause),
+                                   hostTally.contentSlow, hostTally.hostSlow, hostTally.healthy, hostTally.low,
+                                   warnMsg);
                     // 畫面通知：借既有 status overlay（session.cpp:1905 同款
                     // 用法），顯示數秒後由下方倒數自動收掉。
                     // gate：尊重使用者的 connectionWarnings 偏好與 mouse
@@ -6284,7 +6298,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                     // §LOGHYG-NET10：已判定是多數為 host 重送幀（靜態畫面省流）時只記 log，不提示使用者。
                     const bool overlayAllowed = Session::get() &&
                         Session::get()->shouldShowStatusOverlayWarning() &&
-                        !mostlyRepeat &&
+                        !mostlyRepeat && !contentSlow &&  // §LOWRECV-HOST：內容本來就更新慢，使用者沒有要處理的事
                         (!serverLimited || !m_RatioWarnSrvLtdOverlayShown);
                     if (overlayAllowed) {
                         if (serverLimited) {
