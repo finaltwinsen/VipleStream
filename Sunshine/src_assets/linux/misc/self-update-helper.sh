@@ -32,7 +32,8 @@
 #   self-update --portable-managed <archive.tar.zst> <sha256 hex> <install-root> <reinstall: 0 | 1> <server config dir>
 #   self-update --portable-setcap <install-root>
 # Exit: 0 installed; 2 install failed; 3 interrupted; 4 rejected (bad arguments / verification failed);
-#       5 the .deb is installed but the new program does not start.
+#       5 the .deb is installed but the new program does not start;
+#       6 portable: rolled back like 2, but the previous version was not staying up before the update either.
 #
 # --portable 只搬檔、核對 MANIFEST、setcap、切 current。不執行套件裡的 install.sh 或任何維護腳本。
 # 使用者模式（~/.local/opt）搬檔不需要 root；--portable-setcap 才要 root。

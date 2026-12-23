@@ -48,6 +48,7 @@
   #include <pwd.h>
   #include <signal.h>
   #include <sys/stat.h>
+  #include <sys/syscall.h>
   #include <sys/wait.h>
   #include <unistd.h>
 
@@ -2611,7 +2612,7 @@ finally {
     /// §REVIEW-1223 R9-M3：這個行程是不是 systemd 單元的主行程、而且正常結束後會被重啟。
     /// 不看 INVOCATION_ID：桌面環境與終端機本身就是 systemd 使用者服務，從那裡開的程式會繼承它，照著退出就沒人再啟動 server。
     /// 也不能只看 SYSTEMD_EXEC_PID：有的桌面把每個程式放進自己的臨時單元，那種單元不會重啟。直接問 systemd。
-    /// 任何一步不確定都回 false，由呼叫端自己重啟自己（原地 exec，PID 不變；在服務裡這樣做也安全）。
+    /// 任何一步不確定都回 false，由呼叫端自己重啟自己（原地 exec 新版，PID 不變；在服務裡這樣做也安全）。
     bool systemd_will_restart_us() {
       std::string cgroup;
       {
@@ -2624,6 +2625,7 @@ finally {
       if (unit.name.empty()) return false;
       // 單元名稱只含 systemd 允許的字元（policy 檢查過，沒有引號），所以可以放進單引號
       const std::string cmd = std::string("systemctl ") + (unit.user ? "--user " : "") + "show -p MainPID -p Restart -- '" + unit.name + "' 2>/dev/null";
+      // popen 的子行程也會繼承 server 的 socket；這裡等它結束才往下走，不會留到重啟之後
       FILE *pipe = popen(cmd.c_str(), "r");
       if (!pipe) return false;
       std::string out;
@@ -2663,6 +2665,13 @@ finally {
           dup2(nullfd, STDIN_FILENO);
           if (nullfd > STDERR_FILENO) close(nullfd);
         }
+        // §REVIEW-1223 R9-L5：監聽中的 socket 沒有 O_CLOEXEC。安裝腳本活得比這個 server 久，拿著它們的話新的 server 綁不到埠
+  #ifdef SYS_close_range
+        const bool closed = ::syscall(SYS_close_range, 3u, ~0u, 0u) == 0;
+  #else
+        const bool closed = false;
+  #endif
+        for (int other = 3; !closed && other < 65536; ++other) ::close(other);
         execvp(args[0], args.data());
         _exit(127);
       }
@@ -2904,7 +2913,7 @@ finally {
         if (error) *error = "version " + rel.version + " was installed but does not start on this PC. The server keeps running the previous version until it is restarted.";
         return false;
       }
-      // 可攜版的 2 只有「試跑失敗」與「重啟失敗」兩種，都已經換回舊版
+      // 可攜版的 2 只有「試跑失敗」與「重啟失敗」兩種，都已經換回舊版。6＝也換回去了，但舊版本來就活不穩，不記成壞的
       if (rc == 2 && portable) write_bad_version(rel.version);
       if (rc != 0) {
         if (error) *error = "package install failed (rc " + std::to_string(rc) + ")\n" + log_tail(log, 4);
@@ -3331,7 +3340,7 @@ finally {
       }
 #ifndef _WIN32
       // Linux：套件已裝好。systemd 會重啟我們時直接退出交給它；
-      // 否則 platf::restart()（linux/misc.cpp 已處理 /proc/self/exe 的 " (deleted)" 尾綴）。
+      // 否則自己重啟自己。這個行程的執行檔路徑帶舊版號（.deb 升級後已經刪掉、可攜版還留著舊版），所以要指定新版的入口。
       if (g_handed_off.load()) {
         BOOST_LOG(info) << "[VIPLE-UPDATE] the update script restarts the server and checks the new version";
         return;
@@ -3351,6 +3360,10 @@ finally {
         lifetime::exit_sunshine(0, true);
       }
       else {
+  #if defined(__linux__) || defined(__FreeBSD__)
+        const auto layout = linux_runtime_layout();
+        platf::set_restart_executable(linux_restart_executable(layout.kind, layout.root));
+  #endif
         platf::restart();
       }
 #endif

@@ -598,6 +598,28 @@ viple_main_pid() {
   printf '%s\n' "$vm_pid"
 }
 
+# 行程活了幾秒。讀不到（沒有行程、沒有 /proc）回 0。
+viple_pid_age() {
+  va_line=
+  if [ "$1" != 0 ] && [ -r "/proc/$1/stat" ]; then
+    # 第 2 欄是程式名稱，可能含空白與括號，從最後一個「) 」之後數：第 22 欄（啟動時間）變成第 20 個
+    va_line=$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -d ' ' -f 20 || true)
+  fi
+  va_hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
+  case "$va_line$va_hz" in
+    ""|*[!0-9]*) va_line= ;;
+  esac
+  if [ -z "$va_line" ]; then
+    echo 0
+    return 0
+  fi
+  va_age=$(($(viple_uptime) - va_line / va_hz))
+  if [ "$va_age" -lt 0 ]; then
+    va_age=0
+  fi
+  echo "$va_age"
+}
+
 # 設定檔裡某一項的值（最後一次出現的算數）。只給埠與綁定位址用。
 viple_conf_value() {
   [ -n "${vh_conf:-}" ] && [ -r "$vh_conf" ] || return 0
@@ -746,7 +768,13 @@ viple_maybe_restart() {
   if [ -n "$(viple_served_version)" ]; then
     vh_need=1
   fi
+  # 更新前舊版本來就活不穩（例如埠被別的程式占用，一直被重開）時，新版起不來不能怪新版：照樣換回去，但不記成壞的
+  vh_stable=1
+  if [ "$vh_need" = 0 ] && [ "$(viple_pid_age "$(viple_main_pid)")" -lt 60 ]; then
+    vh_stable=0
+  fi
   vp_restarted=1
+  viple_note_result "$vp_new"
   viple_ctl restart -- "$viple_unit" || return 1
   viple_wait_serving "${vp_new:-}" "$vh_need" || return 1
   echo "restarted $viple_unit"
@@ -758,6 +786,7 @@ viple_restart_previous() {
   if [ "${vp_restarted:-0}" != 1 ]; then
     return 0
   fi
+  viple_note_failed
   viple_ctl reset-failed -- "$viple_unit" 2>/dev/null || true
   if viple_ctl restart -- "$viple_unit" && viple_wait_serving "" "${vh_need:-0}"; then
     echo "the previous version is running again" >&2
@@ -767,8 +796,25 @@ viple_restart_previous() {
   return 0
 }
 
+# 結果檔（server 啟動時讀一次、跳通知）要在「會讀到它的那次啟動」之前寫，所以寫在每次重啟的前面。
+# 只有 viple_portable_managed 會設 vp_note_dir；其他入口由 server 自己寫。
+vp_note_dir=
+viple_note_result() {
+  if [ -n "$vp_note_dir" ]; then
+    viple_write_note "$vp_note_dir" self_update.result "$1" || echo "could not write self_update.result" >&2
+  fi
+  return 0
+}
+viple_note_failed() {
+  viple_note_result "FAILED version $vp_new did not start serving on this PC; the previous version was restored"
+  if [ -n "$vp_note_dir" ] && [ "${vh_stable:-1}" = 1 ]; then
+    viple_write_note "$vp_note_dir" self_update.bad "$vp_new $(date +%s)" || echo "could not write self_update.bad" >&2
+  fi
+  return 0
+}
+
 # §REVIEW-1223 R9-L5：server 在自己的單元外（systemd-run --scope）執行這一個入口。重啟之後 server 已經換了一個行程，
-# 結果檔與套件要由這裡處理。$5＝server 的設定目錄。只有真的重啟過才寫結果；還沒重啟就失敗時 server 還活著，由它回報。
+# 結果檔與套件要由這裡處理。$5＝server 的設定目錄。還沒重啟就失敗時 server 還活著，由它回報，這裡不寫。
 viple_portable_managed() {
   vg_arc=$1
   vg_dir=$5
@@ -779,22 +825,18 @@ viple_portable_managed() {
       return 4
       ;;
   esac
-  if [ -L "$vg_dir" ] || [ ! -d "$vg_dir" ]; then
+  # 設定目錄本身是符號連結也可以：這個入口只用使用者自己的身分在自己的目錄裡寫檔
+  if [ ! -d "$vg_dir" ]; then
     echo "config directory not found: $vg_dir" >&2
     return 4
   fi
   vh_conf=$vg_dir/sunshine.conf
+  vp_note_dir=$vg_dir
   vp_restarted=0
   vg_rc=0
   viple_portable_apply "$1" "$2" "$3" "$4" || vg_rc=$?
-  if [ "$vp_restarted" = 1 ]; then
-    if [ "$vg_rc" = 0 ]; then
-      viple_write_note "$vg_dir" self_update.result "$vp_new"
-      rm -f -- "$vg_dir/self_update.bad" || true
-    else
-      viple_write_note "$vg_dir" self_update.result "FAILED version $vp_new did not start serving on this PC; the previous version was restored"
-      viple_write_note "$vg_dir" self_update.bad "$vp_new $(date +%s)"
-    fi
+  if [ "$vp_restarted" = 1 ] && [ "$vg_rc" = 0 ]; then
+    rm -f -- "$vg_dir/self_update.bad" || true
   fi
   if [ "$vg_rc" = 0 ]; then
     case "$vg_arc" in
@@ -1120,6 +1162,10 @@ viple_portable_apply() {
       viple_park_failed
     fi
     viple_restart_previous
+    # 2 會被記成「這一版在這台起不來」。舊版本來就活不穩時不能這樣算，用另一個代碼
+    if [ "$vp_restarted" = 1 ] && [ "${vh_stable:-1}" = 0 ]; then
+      return 6
+    fi
     return 2
   fi
   # 這一版裝成功了，以前失敗留下的那一份、以及同版重裝時搬開的舊樹都不用再留。

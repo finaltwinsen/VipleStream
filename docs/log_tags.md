@@ -4859,7 +4859,8 @@ host `[VIPLE-UPDATE]`（`sunshine.log`）：
 [VIPLE-UPDATE] the update script restarts the server and checks the new version
 ```
 
-- Linux 可攜版（使用者模式）的確認與換回由腳本做，結果同樣寫在 `self_update.result`／`self_update.bad`，過程在 `~/.config/sunshine/self_update.log`（`server answers /serverinfo with version …`、`the server keeps restarting (N starts in T s)`、`the previous version is running again`）。`.deb` 裝好後試跑失敗回 5：不重啟，舊版繼續服務。
+- Linux 可攜版（使用者模式）的確認與換回由腳本做，結果同樣寫在 `self_update.result`／`self_update.bad`，過程在 `~/.config/sunshine/self_update.log`（`server answers /serverinfo with version …`、`the server keeps restarting (N starts in T s)`、`the previous version is running again`）。`.deb` 裝好後試跑失敗回 5：不重啟，舊版繼續服務。可攜版回 6＝換回舊版了，但舊版更新前就活不穩，不記成壞的。結果檔寫在每次重啟之前，讀到它的那次啟動才會跳通知。
+- `sunshine.log` 的 `cannot execute the updated server (<errno>); starting the current file again`：更新後自己重啟時開不了新版的入口，退回正在執行的檔案。
 
 頭盔 `auto-update.log`：`release API failed; using the checksum file`（改讀 `SHA256SUMS`）、`reusing the downloaded <檔名>`、`v<版號> failed to install <次數> times; trying again a day after the last attempt`（滿 3 次之後一天試一次；真的再試的那次印 `trying once more today`）。
 

@@ -128,6 +128,15 @@ namespace self_update {
     bool via_current = false;
   };
 
+  /// 更新裝好之後要重新執行的檔案。不可以用正在執行的那個路徑：它帶舊版號，.deb 升級後已經刪掉、可攜版還留著舊版。
+  /// 可攜版是安裝根底下 `current` 指到的那一份，.deb 是固定的 /usr/bin 連結。
+  inline std::string linux_restart_executable(linux_install_kind kind, const std::string &root) {
+    if (kind == linux_install_kind::portable) {
+      return root.empty() ? std::string() : root + "/current/bin/viplestream-server";
+    }
+    return "/usr/bin/viplestream-server";
+  }
+
   inline linux_install_layout classify_linux_install_path(const std::string &exe, const std::string &home) {
     linux_install_layout layout;
     if (exe.empty() || exe.front() != '/') return layout;

@@ -752,6 +752,17 @@ namespace platf {
     // Nothing to do
   }
 
+  namespace {
+    // 固定大小、平凡解構：atexit 處理函式執行時，後來才建構的靜態 std::string 可能已經解構
+    char g_restart_executable[PATH_MAX] = {};
+  }  // namespace
+
+  void set_restart_executable(const std::string &path) {
+    if (path.size() < sizeof(g_restart_executable)) {
+      std::memcpy(g_restart_executable, path.c_str(), path.size() + 1);
+    }
+  }
+
   void restart_on_exit() {
 #ifdef __linux__
     // main 的區域物件（含虛擬輸入）在 std::exit 跑 atexit 之前就拆掉了。
@@ -782,6 +793,12 @@ namespace platf {
     int openmax = (int) sysconf(_SC_OPEN_MAX);
     for (int fd = STDERR_FILENO + 1; fd < openmax; fd++) {
       close(fd);
+    }
+
+    // 更新後指定的新版入口。執行不了才往下用原本的檔案
+    if (g_restart_executable[0] != '\0') {
+      execv(g_restart_executable, lifetime::get_argv());
+      BOOST_LOG(warning) << "cannot execute the updated server ("sv << errno << "); starting the current file again"sv;
     }
 
     // Re-exec ourselves with the same arguments

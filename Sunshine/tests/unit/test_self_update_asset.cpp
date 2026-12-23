@@ -277,3 +277,16 @@ TEST(ServerSha256Sums, Rejects) {
   // 同一個檔名兩次（內容不一致）整份不收
   EXPECT_TRUE(self_update::parse_sha256_sums(a + "  VipleStream-A.zip\n" + b + "  VipleStream-A.zip\n").empty());
 }
+
+TEST(SelfUpdateAsset, RestartExecutableHasNoVersion) {
+  using self_update::classify_linux_install_path;
+  using self_update::linux_restart_executable;
+  const std::string home = "/home/u";
+  const auto user = classify_linux_install_path(home + "/.local/opt/viplestream-server/2.1.9/bin/viplestream-server", home);
+  EXPECT_EQ(linux_restart_executable(user.kind, user.root), home + "/.local/opt/viplestream-server/current/bin/viplestream-server");
+  const auto opt = classify_linux_install_path("/opt/viplestream-server/2.1.9/bin/viplestream-server", home);
+  EXPECT_EQ(linux_restart_executable(opt.kind, opt.root), "/opt/viplestream-server/current/bin/viplestream-server");
+  const auto deb = classify_linux_install_path("/usr/bin/viplestream-server-2.1.9", home);
+  EXPECT_EQ(linux_restart_executable(deb.kind, deb.root), "/usr/bin/viplestream-server");
+  EXPECT_EQ(linux_restart_executable(self_update::linux_install_kind::portable, ""), "");
+}

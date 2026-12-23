@@ -921,6 +921,13 @@ namespace platf {
 #endif
 
   void restart();
+#if defined(__linux__) || defined(__FreeBSD__)
+  /**
+   * @brief 下一次 restart() 要執行的檔案。更新之後，正在執行的那個檔案（路徑帶舊版號）已經不是新版。
+   * @param path 絕對路徑；執行不了會退回正在執行的檔案。空字串或沒設定過＝照舊。
+   */
+  void set_restart_executable(const std::string &path);
+#endif
 
   /**
    * @brief Set an environment variable.
