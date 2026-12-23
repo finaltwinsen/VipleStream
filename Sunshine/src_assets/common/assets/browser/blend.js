@@ -1,5 +1,5 @@
 // 主機協力補幀的繪圖：照主機給的向量把前後兩張位移再混合，畫出中間那一張。沒有任何比對搜尋，弱的顯示卡也做得動。
-// 演算法同 moonlight-android 的 fruc_srv_warp.comp（compute 改成 fragment shader）。
+// 演算法同 moonlight-android 的 fruc_srv_warp.comp（compute 改成 fragment shader，權重多一個下限）。
 
 const VERT = `#version 300 es
 void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }`;
@@ -16,6 +16,8 @@ vec2 here() { return vec2(gl_FragCoord.x, size.y - gl_FragCoord.y); }
 
 const COPY = HEAD + `void main() { color = vec4(texelFetch(currFrame, ivec2(here()), 0).rgb, 1.0); }`;
 
+// §REVIEW-1224 P10-4：前後兩張差很多的地方，每一種取法的權重都接近 0，除下來會變成一塊黑。所以權重有下限；
+// 附近都沒有動的格子只有一種取法，直接平均，也少讀幾次貼圖
 const WARP = HEAD + `
 uniform vec2 cell, scale;
 const float T = 0.5, SIGMA = 0.05;
@@ -24,7 +26,7 @@ vec2 at(ivec2 c) { return texelFetch(motion, clamp(c, ivec2(0), textureSize(moti
 vec4 one(vec2 p, vec2 v) {
   vec3 a = textureLod(prevFrame, (p + T * v) / size, 0.0).rgb;
   vec3 b = textureLod(currFrame, (p - (1.0 - T) * v) / size, 0.0).rgb;
-  float w = exp(-abs(lum(a) - lum(b)) / SIGMA);
+  float w = exp(-abs(lum(a) - lum(b)) / SIGMA) + 1e-4;
   return vec4(mix(a, b, T) * w, w);
 }
 void main() {
@@ -34,8 +36,12 @@ void main() {
   vec2 vb = mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
   vec2 d1 = v00 - v10, d2 = v00 - v01, d3 = v00 - v11;
   float apart = max(max(dot(d1, d1), dot(d2, d2)), dot(d3, d3));
+  if (apart == 0.0 && dot(v00, v00) == 0.0) {
+    ivec2 q = ivec2(p);
+    color = vec4(mix(texelFetch(prevFrame, q, 0).rgb, texelFetch(currFrame, q, 0).rgb, T), 1.0);
+    return;
+  }
   vec4 s = one(p, vec2(0.0));
-  if (apart == 0.0 && dot(v00, v00) == 0.0) { color = vec4(s.rgb / max(s.a, 1e-6), 1.0); return; }
   if (apart < 0.25) s += 5.0 * one(p, vb);
   else s += one(p, vb) + one(p, v00) + one(p, v10) + one(p, v01) + one(p, v11);
   color = vec4(s.rgb / max(s.a, 1e-6), 1.0);
