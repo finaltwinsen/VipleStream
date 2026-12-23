@@ -141,7 +141,12 @@ CenteredGridView {
             toast.width = 480
             toast.x = (parentItem.width - toast.width) / 2
         }
+        var reminder = stackView.hostReminder
+        if (reminder && reminder.visible) {
+            toast.y = reminder.y + reminder.height + 6
+        }
         toast.visible = true
+        return toast
     }
 
     // ── §HOST-OUTDATED：主機的 VipleStream Server 比這個 app 舊 ─────────────────────────────
@@ -160,8 +165,8 @@ CenteredGridView {
             return
         }
         outdatedReminded[uuid] = true
-        showToast(stackView, fillPlaceholders(qsTr("%1 is running an older VipleStream Server (%2). Update the host to use new features."),
-                                              [st.name, st.versionText]))
+        stackView.hostReminder = showToast(stackView, fillPlaceholders(qsTr("%1 is running an older VipleStream Server (%2). Update the host to use new features."),
+                                                                       [st.name, st.versionText]))
     }
 
     function showOutdatedHelp(uuid) {

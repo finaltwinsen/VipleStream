@@ -880,17 +880,20 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         i.putExtra(AppView.UUID_EXTRA, computer.uuid);
         i.putExtra(AppView.NEW_PAIR_EXTRA, newlyPaired);
         i.putExtra(AppView.SHOW_HIDDEN_APPS_EXTRA, showHiddenGames);
-        startActivity(i);
-
         remindIfHostOutdated(computer, newlyPaired);
+        startActivity(i);
     }
 
-    // §HOST-OUTDATED：進入較舊的主機時提醒，同一次執行每台一次。畫面已經先開了，這裡不擋操作
+    // §HOST-OUTDATED：進入較舊的主機時提醒，同一次執行每台一次。
+    // 一定要在 startActivity 之前：Android 11 起，自訂 view 的 Toast 在送出當下沒有 RESUMED 的畫面就會被系統丟掉，
+    // 而 startActivity 回來時這一頁已經是 PAUSING。Toast 不依附畫面，換到遊戲清單後照樣看得到
     @SuppressWarnings("deprecation")
     private void remindIfHostOutdated(ComputerDetails computer, boolean newlyPaired) {
         // 剛配對完時 state 會先被重設成 UNKNOWN，但主機一定在線上
         boolean online = newlyPaired || computer.state == ComputerDetails.State.ONLINE;
-        if (!HostVersion.isOutdated(computer.isVipleStreamPeer, online, computer.vipleStreamVersion, BuildConfig.VERSION_NAME) ||
+        // 在背景配對完成（切去別的 app 輸入 PIN）時 Toast 一樣會被丟掉，留到下一次進入再提醒
+        if (!inForeground ||
+                !HostVersion.isOutdated(computer.isVipleStreamPeer, online, computer.vipleStreamVersion, BuildConfig.VERSION_NAME) ||
                 !hostOutdatedReminded.add(computer.uuid)) {
             return;
         }

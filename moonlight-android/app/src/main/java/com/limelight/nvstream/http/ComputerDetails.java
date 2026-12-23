@@ -165,7 +165,21 @@ public class ComputerDetails {
         if (out.httpsPort == 0) {
             out.httpsPort = answer.httpsPort;
         }
+        out.adoptServerVersion(answer);
         return out;
+    }
+
+    /**
+     * 採用這一輪回應裡的主機版號。給沒有經過配對憑證驗證的回應用（relay 轉來的、配對紀錄被清掉的主機）：版號只拿來顯示，不存檔、
+     * 也不影響連線。不更新的話，主機更新之後會一直被標成比這個 app 舊（§HOST-OUTDATED）。
+     */
+    public void adoptServerVersion(ComputerDetails answer) {
+        if (!answer.isVipleStreamPeer) {
+            return;
+        }
+        this.vipleStreamVersion = answer.vipleStreamVersion;  // 先寫版號，理由同 update()
+        this.vipleStreamProtocol = answer.vipleStreamProtocol;
+        this.isVipleStreamPeer = true;
     }
 
     public int guessExternalPort() {

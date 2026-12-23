@@ -172,6 +172,7 @@ public class ComputerManagerService extends Service {
                                             if (details.name == null || details.name.isEmpty()) {
                                                 details.name = relayDetails.name;
                                             }
+                                            details.adoptServerVersion(relayDetails);
                                             details.state = ComputerDetails.State.ONLINE;
                                             details.onlineViaRelay = true;
                                             details.serverCert = details.serverCert; // keep cached

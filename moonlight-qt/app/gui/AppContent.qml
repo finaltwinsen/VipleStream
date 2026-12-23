@@ -141,6 +141,8 @@ Page {
         id: stackView
         // §REVIEW-1104：AppView 切換 Steam 帳號時設這旗標，goBack 才擋得住返回（屬性放這一層，其他頁沒有這個欄位）
         property bool steamSwitchInProgress : false
+        // §HOST-OUTDATED：進入較舊主機時的提示（PcView.remindIfOutdated）。它跨頁留著，下一頁自己的提示要排在它下面
+        property var hostReminder: null
         anchors.fill: parent
         focus: true
 

@@ -29,7 +29,7 @@ Pick the host, then an app (**Desktop** streams the whole screen). If the host h
 From 2.1.196, the app marks a host that runs an older VipleStream Server than the app itself: its card shows **Update the host to use new features** and the version number turns amber. Opening such a host shows a reminder, once per host each time you run the app. Streaming keeps working; only the features that need a newer server are missing. A host that is offline or runs Sunshine is not marked.
 
 - **Update the host:** on the host, open the menu of the VipleStream icon in the notification area and choose **Check for updates...**. When a new version is found, the item changes to **Install update**; choose it again. Or download the latest version from the [releases page](https://github.com/finaltwinsen/VipleStream/releases). A host also updates by itself unless you turned that off, see [Install](install.md#host-on-windows). **How to Update the Host** in the host's menu (right-click, long press, or grip in the headset) shows these steps.
-- **See the versions:** the host's version is at the bottom of its card (on Android below its name). The app's version is at the top of the **Settings** page; on Android it is next to **VipleStream** at the top of the host list, and **App version** in the settings next to **App updates**.
+- **See the versions:** the host's version is at the bottom of its card (on Android below its name). The app's version is at the top of the **Settings** page; on Android it is under **VipleStream** at the top of the host list (in landscape, below the **+** button on the left), and **App version** in the settings next to **App updates**.
 
 ## On the Steam Frame
 

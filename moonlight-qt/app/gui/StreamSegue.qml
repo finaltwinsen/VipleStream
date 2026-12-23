@@ -80,6 +80,11 @@ Item {
         stageLabel.visible = false
         hintText.visible = false
 
+        // §HOST-OUTDATED：提示的計時器要 Qt 的事件迴圈才會到期，串流中不跑；不先收掉，結束串流回來會再閃一下
+        if (stackView.hostReminder) {
+            stackView.hostReminder.close()
+        }
+
         // Hide the window now that streaming has begun
         window.visible = false
     }
@@ -327,6 +332,9 @@ Item {
 
             // Display the toasts together in a vertical centered arrangement
             var yOffset = 0
+            // §HOST-OUTDATED：進入主機時的提示還開著的話，從它下面開始排，不要蓋掉它
+            var reminder = stackView.hostReminder
+            var firstY = reminder && reminder.visible ? reminder.y + reminder.height + 6 : null
             for (var i = 0; i < session.launchWarnings.length; i++) {
                 var text = session.launchWarnings[i]
                 console.warn(text)
@@ -341,6 +349,13 @@ Item {
                 // §REVIEW-1119：警告文字帶主機名稱，不要讓它被當成 HTML
                 if (toast.contentItem) {
                     toast.contentItem.textFormat = Text.PlainText
+                }
+                if (firstY !== null) {
+                    toast.y = firstY + yOffset
+                    yOffset += toast.implicitHeight + 6
+                    toast.visible = true
+                    startSessionTimer.interval = toast.timeout + 500
+                    continue
                 }
                 toast.y += yOffset
                 toast.visible = true

@@ -24,6 +24,7 @@ Item {
         anchors.fill: parent
         focus: true
         property bool steamSwitchInProgress: false
+        property var hostReminder: null
         Keys.onEscapePressed: testCase.escapes++   // AppContent.qml 在這裡做「返回」
     }
 
@@ -157,6 +158,11 @@ Item {
             verify(label.width <= 480)   // 不橫跨工具列兩側的按鈕
             keyClick(Qt.Key_Escape)      // 提示不可以吃掉返回鍵
             compare(escapes, 1)
+            // 這時別的提示要排在它下面，不可以蓋掉它
+            var later = pcView.showToast(stackView, "Another notice")
+            var otherLabel = overlayText(/^Another notice$/)
+            verify(otherLabel.mapToItem(null, 0, 0).y >= label.mapToItem(null, 0, 0).y + label.height)
+            later.close()
             tryVerify(function() { return overlayText(toast) === null }, 9000)
             stackView.pop()
             settle(1)
