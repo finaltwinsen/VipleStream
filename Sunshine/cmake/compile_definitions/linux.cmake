@@ -201,13 +201,16 @@ if(NOT FREEBSD)
                 OUTPUT "${VIPLE_VR_PTX}"
                 # -O2 必開。沒開時 clang 不內聯 device 函式，還會把參數吐到 local memory；
                 # 3840x1920 縮到 1920x960 會從約 0.2 ms 變成約 8 ms。
-                COMMAND ${VIPLE_VR_CLANG} -O2 -x cuda --cuda-device-only -nocudainc -nocudalib --cuda-gpu-arch=sm_75 -S
+                # PTX 版本要寫明（7.8，跟 windows.cmake 一樣；驅動 520 起支援，VR 用的 NVENC SDK 13 本來就要更新的驅動）：
+                # 建置機沒裝 CUDA 時，clang 22 會自己挑 4.2 版，sm_75 不支援，編不過；21 與 23 挑 6.3。
+                COMMAND ${VIPLE_VR_CLANG} -O2 -x cuda --cuda-device-only -nocudainc -nocudalib --cuda-gpu-arch=sm_75
+                        -Xclang -target-feature -Xclang +ptx78 -S
                         -o "${VIPLE_VR_PTX}"
                         "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
                 DEPENDS "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_bgra_to_nv12.cu"
                         "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_nv12_color.h"
                         "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_mv_est_core.h"
-                COMMENT "Compiling VR BGRA to NV12 PTX (sm_75)"
+                COMMENT "Compiling VR BGRA to NV12 PTX (sm_75, ptx78)"
                 VERBATIM)
         add_custom_target(viple_vr_ptx DEPENDS "${VIPLE_VR_PTX}")
         set(SUNSHINE_TARGET_DEPENDENCIES ${SUNSHINE_TARGET_DEPENDENCIES} viple_vr_ptx)

@@ -2837,7 +2837,7 @@ namespace nvhttp {
 #if defined(_WIN32)
     mv_in.single_path = true;  // SteamVR 那條路由 D3D11 擷取估；runtime 路徑由 CUDA 編碼器估（§VR-SINGLE-MV，線上格式相同，client 不用新的能力位元）
 #elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
-    mv_in.single_path = cuda_capture_host;  // §REVIEW-1224 P9-3：Linux 單顯卡也由 CUDA 編碼器估（§VR-SINGLE-MV），不再需要上面說的 Vulkan compute
+    mv_in.single_path = cuda_capture_host;  // §REVIEW-1224 P9-3：Linux 單顯卡也由 CUDA 編碼器估（§VR-SINGLE-MV）
 #endif
     neg->srv_fruc = ::vr::mv_dual::negotiate(mv_in);
     if (neg->dual_eye && mv_in.wanted && mv_in.enabled) {
