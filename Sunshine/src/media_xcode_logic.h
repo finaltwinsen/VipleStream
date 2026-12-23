@@ -418,6 +418,7 @@ namespace media_xcode::logic {
   /**
    * @brief 畫面可以留在顯示卡的來源：NVDEC 解出來的位元深度（8＝nv12、10＝p010le）；0＝不行。
    * 留在顯示卡時 FFmpeg 不做旋轉與裁切，來源格式 NVDEC 不收時也不會自己退成軟體解碼，所以只收確定可以的組合。
+   * 已知例外：影像參數集裡有左／上裁切的檔（少見），留在顯示卡時只會裁右、下兩邊，畫面左、上會多出一條；ffmpeg -i 看不出來，所以沒有排除。
    */
   inline int nvdec_gpu_depth(const stream_t &v, bool av1_ok) {
     if (v.reoriented) {
