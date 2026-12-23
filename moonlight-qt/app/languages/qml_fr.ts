@@ -1298,9 +1298,14 @@ Si cela dure plus longtemps, vérifiez l&apos;hôte : Steam Guard demande peut-�
         <translation>Réveil de %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 a répondu avec une identité différente de celle de l&apos;appairage. Si vous l&apos;avez réinstallé, supprimez-le ici, ajoutez-le à nouveau et refaites l&apos;appairage. Sinon, un autre PC utilise peut-être son adresse.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 a répondu avec une identité différente de celle de l&apos;appairage. Si vous l&apos;avez réinstallé ou avez réinitialisé ses paramètres, refaites l&apos;appairage. Sinon, un autre appareil se fait peut-être passer pour lui.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>Appairer à nouveau</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

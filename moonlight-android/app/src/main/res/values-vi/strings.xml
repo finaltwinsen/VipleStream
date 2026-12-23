@@ -635,5 +635,5 @@
     <string name="stream_tip_glasses_recenter">Chạm “%1$s” trên điện thoại để đưa khung nhìn trở lại phía trước bạn</string>
     <string name="stream_tip_glasses_trigger">Nút “%1$s” trên điện thoại là cò của tay cầm VR</string>
     <string name="stream_tip_quest_dashboard">Giữ nút menu và cò trên tay cầm trái trong một giây để mở bảng điều khiển SteamVR trên PC</string>
-    <string name="pc_identity_changed">%1$s phản hồi với danh tính khác với lúc ghép đôi. Nếu bạn đã cài đặt lại máy, hãy xoá máy ở đây, thêm lại rồi ghép đôi. Nếu không, có thể một PC khác đang dùng địa chỉ của máy.</string>
+    <string name="pc_identity_changed">%1$s phản hồi với danh tính khác với lúc ghép đôi. Nếu bạn đã cài đặt lại máy hoặc đặt lại cài đặt của máy, hãy ghép đôi lại. Nếu không, có thể một thiết bị khác đang giả làm máy này.</string>
 </resources>

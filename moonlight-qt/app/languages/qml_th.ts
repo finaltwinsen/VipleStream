@@ -1298,9 +1298,14 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>กำลังปลุก %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 ตอบกลับด้วยตัวตนที่ต่างจากตอนที่จับคู่ หากคุณติดตั้งเครื่องใหม่ ให้ลบที่นี่ เพิ่มใหม่ แล้วจับคู่อีกครั้ง มิฉะนั้นอาจมีพีซีเครื่องอื่นกำลังใช้ที่อยู่ของเครื่องนี้</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 ตอบกลับด้วยตัวตนที่ต่างจากตอนที่จับคู่ หากคุณติดตั้งใหม่หรือรีเซ็ตการตั้งค่าของเครื่องนี้ ให้จับคู่อีกครั้ง หากไม่ใช่ อาจมีอุปกรณ์อื่นกำลังแอบอ้างเป็นเครื่องนี้</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>จับคู่อีกครั้ง</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

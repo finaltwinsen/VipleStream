@@ -303,6 +303,10 @@ public:
     // 回傳 false＝這段時間已經改走 relay，不算連不上
     bool markHostUnreachable(NvComputer* computer);
 
+    // §REVIEW-1223 U1：使用者確認要和這台重新配對——清掉釘選的憑證（存檔與輪詢中的都清），之後走第一次配對的流程。
+    // 主機已經不在清單時回 false
+    bool forgetPairing(NvComputer* computer);
+
     // §HOST-ASLEEP：目前打開的是這台主機的遊戲清單或影片頁（空字串＝沒有）。見 uiactivity.h
     Q_INVOKABLE void setOpenHost(const QString& uuid);
 

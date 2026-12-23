@@ -58,6 +58,9 @@ public:
     // §REVIEW-1213 U401#1：回傳這一次配對的序號，pairingCompleted 會帶同一個序號
     Q_INVOKABLE int pairComputer(int computerIndex, QString pin);
 
+    // §REVIEW-1223 U1：清掉這台釘選的憑證，讓使用者重新配對（見 ComputerManager::forgetPairing）。找不到這台回 false
+    Q_INVOKABLE bool forgetPairing(QString uuid);
+
     Q_INVOKABLE void testConnectionForComputer(int computerIndex);
 
     Q_INVOKABLE void wakeComputer(int computerIndex);

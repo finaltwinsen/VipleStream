@@ -635,5 +635,5 @@
     <string name="stream_tip_glasses_recenter">Ketuk “%1$s” di ponsel untuk mengembalikan tampilan ke depan Anda</string>
     <string name="stream_tip_glasses_trigger">Tombol “%1$s” di ponsel adalah pemicu kontroler VR</string>
     <string name="stream_tip_quest_dashboard">Tahan tombol menu dan pemicu di kontroler kiri selama satu detik untuk membuka dasbor SteamVR di PC</string>
-    <string name="pc_identity_changed">%1$s merespons dengan identitas yang berbeda dari saat dipasangkan. Jika Anda menginstal ulang PC ini, hapus di sini, tambahkan lagi, lalu pasangkan. Jika tidak, mungkin PC lain sedang memakai alamatnya.</string>
+    <string name="pc_identity_changed">%1$s merespons dengan identitas yang berbeda dari saat dipasangkan. Jika Anda menginstal ulang PC ini atau mengatur ulang setelannya, pasangkan lagi. Jika tidak, mungkin perangkat lain menyamar sebagai PC ini.</string>
 </resources>

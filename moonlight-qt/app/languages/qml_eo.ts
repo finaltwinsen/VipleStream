@@ -1298,9 +1298,14 @@ Se ĝi haltas pli longe, kontrolu la gastiganton — eble Steam Guard petas dufa
         <translation>Vekante %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 respondis kun alia identeco ol dum la parigo. Se vi reinstalis ĝin, forigu ĝin ĉi tie, aldonu ĝin denove kaj parigu. Alie eble alia komputilo uzas ĝian adreson.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 respondis kun alia identeco ol dum la parigo. Se vi reinstalis ĝin aŭ restarigis ĝiajn agordojn, parigu ĝin denove. Se ne, eble alia aparato ŝajnigas esti ĝi.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>Parigi denove</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

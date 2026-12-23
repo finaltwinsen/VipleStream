@@ -661,5 +661,5 @@
     <string name="stream_tip_glasses_recenter">點一下手機上的「%1$s」可把畫面重新擺到正前方</string>
     <string name="stream_tip_glasses_trigger">手機上的「%1$s」按鈕就是 VR 控制器的扳機</string>
     <string name="stream_tip_quest_dashboard">左手控制器的選單鍵＋扳機按住 1 秒，開啟電腦上的 SteamVR 主控台</string>
-    <string name="pc_identity_changed">%1$s 的身分和當初配對時不同。如果你重裝過這台電腦，請在這裡刪除它，再重新加入並配對；否則可能是別台電腦正在使用它的位址。</string>
+    <string name="pc_identity_changed">%1$s 的身分和當初配對時不同。如果你重裝過這台電腦或重設過它的設定，請重新配對；否則可能是別的裝置冒充它。</string>
 </resources>

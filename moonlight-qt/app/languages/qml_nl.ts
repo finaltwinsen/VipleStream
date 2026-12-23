@@ -1298,9 +1298,14 @@ Als het langer blijft hangen, controleer dan de host — mogelijk vraagt Steam G
         <translation>%1 wordt gewekt...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 antwoordde met een andere identiteit dan bij het koppelen. Als je de pc opnieuw hebt geïnstalleerd, verwijder hem dan hier, voeg hem opnieuw toe en koppel opnieuw. Anders gebruikt mogelijk een andere pc dit adres.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 antwoordde met een andere identiteit dan bij het koppelen. Als je de pc opnieuw hebt geïnstalleerd of de instellingen hebt gereset, koppel hem dan opnieuw. Zo niet, dan doet mogelijk een ander apparaat zich voor als deze pc.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>Opnieuw koppelen</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

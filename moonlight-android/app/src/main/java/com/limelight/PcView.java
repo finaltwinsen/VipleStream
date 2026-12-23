@@ -992,8 +992,8 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         }, null);
     }
 
-    // §REVIEW-1223 U1：這個位址上的主機身分和配對時不同（重裝過，或位址被別台拿走），光等不會好。
-    // 說明原因，讓使用者選刪除（重新加入、配對）或喚醒（原本那台只是在睡覺、位址被別台用了）。
+    // §REVIEW-1223 U1：主機的身分和配對時不同（重裝過、或憑證重建過），光等不會好。說明原因，讓使用者選重新配對或刪除。
+    // 對話框最多三顆按鈕；它正在回應，喚醒用不到，要喚醒的話長按主機還是有。
     private void showCertMismatchDialog(final ComputerDetails details) {
         if (certMismatchDialog != null && certMismatchDialog.isShowing()) {
             return;
@@ -1002,21 +1002,43 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 .setTitle(details.name)
                 .setMessage(getResources().getString(R.string.pc_identity_changed, details.name))
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.pcview_menu_delete_pc, new DialogInterface.OnClickListener() {
+                .setNeutralButton(R.string.pcview_menu_delete_pc, new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface d, int which) {
                         confirmDeleteComputer(details);
                     }
+                })
+                .setPositiveButton(R.string.pcview_menu_pair_pc, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        pairAgain(details);
+                    }
                 });
-        if (details.macAddress != null) {
-            builder.setNeutralButton(R.string.pcview_menu_send_wol, new DialogInterface.OnClickListener() {
-                @Override
-                public void onClick(DialogInterface d, int which) {
-                    doWakeOnLan(details);
+        certMismatchDialog = builder.show();
+    }
+
+    // 清掉這台釘選的憑證、重新查一次狀態，再走第一次配對的流程。沒先清掉的話，新憑證和釘選的不同，配對會被擋下來
+    private void pairAgain(final ComputerDetails details) {
+        final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
+        if (binder == null) {
+            Toast.makeText(PcView.this, getResources().getString(R.string.error_manager_not_running), Toast.LENGTH_LONG).show();
+            return;
+        }
+        // 重新查狀態可能要好幾秒，先讓使用者知道有收到
+        Toast.makeText(PcView.this, getResources().getString(R.string.pairing), Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            final ComputerDetails fresh;
+            try {
+                fresh = binder.forgetPairing(details.uuid);
+            } catch (InterruptedException e) {
+                return;
+            }
+            runOnUiThread(() -> {
+                if (fresh != null && !isDestroyed && inForeground) {
+                    doPair(fresh);
                 }
             });
-        }
-        certMismatchDialog = builder.show();
+        }).start();
     }
 
     private void updateComputer(ComputerDetails details) {

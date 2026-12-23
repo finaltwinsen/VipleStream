@@ -1298,9 +1298,14 @@ Jei užtrunka ilgiau, patikrinkite pagrindinį kompiuterį — galbūt Steam Gua
         <translation>Žadinamas %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 atsakė su kita tapatybe nei susiejant. Jei kompiuterį įdiegėte iš naujo, ištrinkite jį čia, pridėkite iš naujo ir susiekite. Kitu atveju jo adresą gali naudoti kitas kompiuteris.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 atsakė su kita tapatybe nei susiejant. Jei kompiuterį įdiegėte iš naujo arba atkūrėte jo nustatymus, susiekite jį dar kartą. Jei ne, juo gali apsimetinėti kitas įrenginys.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>Susieti iš naujo</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

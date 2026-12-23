@@ -218,7 +218,8 @@ public class ComputerManagerService extends Service {
 
                     // §REVIEW-1223 U1：憑證不符時照樣當成離線，但要讓介面說得出原因，不然主機重裝後使用者只看到「離線」
                     details.certMismatch = details.state == ComputerDetails.State.OFFLINE &&
-                            details.uuid != null && certMismatchSeen.contains(details.uuid);
+                            details.uuid != null && details.serverCert != null &&  // 清掉釘選憑證之後，上一輪較晚回來的結果不算
+                            certMismatchSeen.contains(details.uuid);
                 }
             } finally {
                 activePolls.decrementAndGet();
@@ -425,6 +426,14 @@ public class ComputerManagerService extends Service {
 
         public void removeComputer(ComputerDetails computer) {
             ComputerManagerService.this.removeComputer(computer);
+        }
+
+        /**
+         * §REVIEW-1223 U1：使用者確認要和這台重新配對——清掉釘選的憑證（資料庫與輪詢中的那份），馬上再查一次狀態。
+         * 會等網路，不可以在主執行緒呼叫。這台已經不在清單時回 null。
+         */
+        public ComputerDetails forgetPairing(String uuid) throws InterruptedException {
+            return ComputerManagerService.this.forgetPairing(uuid);
         }
 
         public void stopPolling() {
@@ -748,6 +757,48 @@ public class ComputerManagerService extends Service {
         }
     }
 
+    private ComputerDetails forgetPairing(String uuid) throws InterruptedException {
+        PollingTuple found = null;
+        synchronized (pollingTuples) {
+            for (PollingTuple tuple : pollingTuples) {
+                if (tuple.computer.uuid.equals(uuid)) {
+                    found = tuple;
+                    break;
+                }
+            }
+        }
+        if (found == null || !getLocalDatabaseReference()) {
+            return null;
+        }
+        try {
+            // 進行中的輪詢帶著舊憑證，等它做完再清；清完到下一次查詢之間也不讓別的輪詢插進來
+            synchronized (found.networkLock) {
+                ComputerDetails computer = found.computer;
+                synchronized (dbWriteLock) {
+                    ComputerDetails saved = dbManager.getComputerByUUID(uuid);
+                    if (saved == null) {
+                        return null;  // 剛被刪掉
+                    }
+                    // ComputerDetails.update() 不會用空的憑證蓋掉舊的，所以資料庫這一份要自己清
+                    saved.serverCert = null;
+                    dbManager.updateComputer(saved);
+                }
+                computer.serverCert = null;
+                computer.pairState = PairingManager.PairState.NOT_PAIRED;
+                computer.rawAppList = null;  // 經 relay 查到時，有清單就會被當成已配對
+                computer.certMismatch = false;
+                computer.state = ComputerDetails.State.UNKNOWN;
+                certMismatchLogged.remove(uuid);
+                LimeLog.info("[VIPLE-HTTP] stored certificate removed at the user's request, pairing starts over");
+
+                runPoll(computer, false, INITIAL_POLL_TRIES);
+                return computer;
+            }
+        } finally {
+            releaseLocalDatabaseReference();
+        }
+    }
+
     private boolean getLocalDatabaseReference() {
         // §REVIEW-1104：使用 CAS 迴圈確保「非 0 則遞增」為原子操作，避免與 onDestroy 競爭打到已關閉的資料庫
         while (true) {
@@ -778,6 +829,7 @@ public class ComputerManagerService extends Service {
     }
 
     private ComputerDetails tryPollIp(ComputerDetails details, ComputerDetails.AddressTuple address) {
+        NvHTTP http = null;
         try {
             // If the current address's port number matches the active address's port number, we can also assume
             // the HTTPS port will also match. This assumption is currently safe because Sunshine sets all ports
@@ -785,7 +837,7 @@ public class ComputerManagerService extends Service {
             boolean portMatchesActiveAddress = details.state == ComputerDetails.State.ONLINE &&
                     details.activeAddress != null && address.port == details.activeAddress.port;
 
-            NvHTTP http = new NvHTTP(address, portMatchesActiveAddress ? details.httpsPort : 0, idManager.getUniqueId(), details.serverCert,
+            http = new NvHTTP(address, portMatchesActiveAddress ? details.httpsPort : 0, idManager.getUniqueId(), details.serverCert,
                     PlatformBinding.getCryptoProvider(ComputerManagerService.this));
 
             // If this PC is currently online at this address, extend the timeouts to allow more time for the PC to respond.
@@ -811,11 +863,13 @@ public class ComputerManagerService extends Service {
 
             return newDetails;
         } catch (HostHttpResponseException e) {
-            if (NvHTTP.isCertMismatch(e) && details.uuid != null) {
+            // §REVIEW-1223 U1：自稱是這一台才向使用者說「身分和配對時不同」。同一個公網 IP 後面的另一台、或同一台電腦的另一套
+            // 系統回應時，這台只是沒上線，維持顯示離線（桌面 tryPollComputer 同一條規則）
+            if (NvHTTP.isCertMismatch(e) && http != null && http.claimsToBe(details.uuid)) {
                 certMismatchSeen.add(details.uuid);
                 if (certMismatchLogged.add(details.uuid)) {
                     LimeLog.warning("[VIPLE-HTTP] host answered with a different certificate than the paired one - " +
-                            "treated as unreachable (if the host was reinstalled, remove it and pair again)");
+                            "treated as unreachable (if the host was reinstalled, pair with it again)");
                 }
             }
             return null;

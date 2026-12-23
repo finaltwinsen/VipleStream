@@ -1298,9 +1298,14 @@ Hvis det tar lenger tid, sjekk verten — Steam Guard 2FA kan be om bekreftelse.
         <translation>Vekker %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 svarte med en annen identitet enn ved paringen. Hvis du har installert den på nytt, sletter du den her, legger den til igjen og parer på nytt. Ellers kan en annen PC bruke adressen.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 svarte med en annen identitet enn ved paringen. Hvis du har installert den på nytt eller tilbakestilt innstillingene, parer du den på nytt. Hvis ikke, kan en annen enhet utgi seg for å være den.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>Par på nytt</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

@@ -1298,9 +1298,14 @@ Om det står still längre, kontrollera värden — Steam Guard kanske ber om tv
         <translation>Väcker %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 svarade med en annan identitet än vid parkopplingen. Om du har installerat om datorn tar du bort den här, lägger till den igen och parkopplar. Annars kan en annan dator använda dess adress.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 svarade med en annan identitet än vid parkopplingen. Om du har installerat om datorn eller återställt dess inställningar parkopplar du den igen. Annars kan en annan enhet utge sig för att vara den.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>Parkoppla igen</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

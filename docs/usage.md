@@ -10,7 +10,7 @@ Part of the [VipleStream README](../README.md). Pairing, streaming, the Steam Fr
 2. The client shows a 4-digit PIN. On the host's Web UI (`https://<host>:47990`) open **PIN** and enter it.
 3. The host appears with its apps; installed Steam games are listed automatically. Each device pairs once.
 
-If you reinstall the host, its identity changes and the paired devices no longer trust it: the host shows as unpaired (a lock icon) and selecting it explains why. Delete the host on the device, add it again and pair.
+If the host's identity changes (its certificate was recreated, for example after its settings were reset), the paired devices no longer trust it: the host shows as offline, and selecting it explains why. Choose **Pair Again** there (**Pair with PC** on Android) and enter the new PIN. After a complete reinstall the host appears as a new, unpaired entry instead: pair that one and delete the old one, which stays offline.
 
 ## Stream
 

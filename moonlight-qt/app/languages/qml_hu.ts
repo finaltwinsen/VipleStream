@@ -1298,9 +1298,14 @@ Ha tovább elakad, nézd meg a gazdagépet — lehet, hogy a Steam Guard kétlé
         <translation>%1 ébresztése...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>A(z) %1 a párosításkoritól eltérő azonosítóval válaszolt. Ha újratelepítette, törölje itt, adja hozzá újra, és párosítsa. Ellenkező esetben lehet, hogy egy másik PC használja a címét.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>A(z) %1 a párosításkoritól eltérő azonosítóval válaszolt. Ha újratelepítette vagy visszaállította a beállításait, párosítsa újra. Ha nem, lehet, hogy egy másik eszköz adja ki magát ennek a gépnek.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>Párosítás újra</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

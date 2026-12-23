@@ -647,5 +647,5 @@
     <string name="stream_tip_glasses_recenter">Tippe auf dem Telefon auf „%1$s“, um die Ansicht wieder vor dich zu holen</string>
     <string name="stream_tip_glasses_trigger">Die Taste „%1$s“ auf dem Telefon ist der Trigger des VR-Controllers</string>
     <string name="stream_tip_quest_dashboard">Halte die Menütaste und den Trigger am linken Controller eine Sekunde gedrückt, um das SteamVR-Dashboard auf dem PC zu öffnen</string>
-    <string name="pc_identity_changed">%1$s hat mit einer anderen Identität geantwortet als bei der Kopplung. Wenn Sie den PC neu installiert haben, löschen Sie ihn hier, fügen Sie ihn erneut hinzu und koppeln Sie ihn. Andernfalls verwendet möglicherweise ein anderer PC seine Adresse.</string>
+    <string name="pc_identity_changed">%1$s hat mit einer anderen Identität geantwortet als bei der Kopplung. Wenn Sie den PC neu installiert oder seine Einstellungen zurückgesetzt haben, koppeln Sie ihn erneut. Andernfalls gibt sich möglicherweise ein anderes Gerät als dieser PC aus.</string>
 </resources>

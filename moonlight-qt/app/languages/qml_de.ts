@@ -1298,9 +1298,14 @@ Wenn es länger hängt, prüfen Sie den Host — möglicherweise wartet Steam Gu
         <translation>%1 wird aufgeweckt...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 hat mit einer anderen Identität geantwortet als bei der Kopplung. Wenn Sie den PC neu installiert haben, löschen Sie ihn hier, fügen Sie ihn erneut hinzu und koppeln Sie ihn. Andernfalls verwendet möglicherweise ein anderer PC seine Adresse.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 hat mit einer anderen Identität geantwortet als bei der Kopplung. Wenn Sie den PC neu installiert oder seine Einstellungen zurückgesetzt haben, koppeln Sie ihn erneut. Andernfalls gibt sich möglicherweise ein anderes Gerät als dieser PC aus.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>Erneut koppeln</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

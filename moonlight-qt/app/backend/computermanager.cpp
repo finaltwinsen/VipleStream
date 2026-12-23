@@ -168,12 +168,13 @@ private:
         NvHTTP http(address, httpsPort, serverCert, nam);
 
         QString serverInfo;
+        QString plaintextUuid;  // 明文裡自稱的 uuid。沒有驗證過，只用來決定畫面上怎麼說明
         bool httpsAttempt = false;
         try {
             if (!serverCert.isNull()) {
                 // §REVIEW-1119：已配對時 getServerInfo 在憑證不符（401）會退回明文，
                 // 同一份 uuid 就能改位址。這裡只採用釘選憑證的 HTTPS。逾時比照 fastFail 的 2 秒。
-                // 埠還沒學到時，明文只拿來讀 HttpsPort。
+                // 埠還沒學到時，明文只拿來讀 HttpsPort（與畫面說明用的 uniqueid）。
                 if (http.httpsPort() == 0) {
                     const QString probe = http.openConnectionToString(
                         http.m_BaseUrlHttp, QStringLiteral("serverinfo"), QString(), 2000, NvHTTP::NVLL_NONE);
@@ -181,6 +182,7 @@ private:
                     NvHTTP::verifyResponseStatus(probe);
                     const uint16_t learned = NvHTTP::getXmlString(probe, QStringLiteral("HttpsPort")).toUShort();
                     http.setHttpsPort(learned == 0 ? DEFAULT_HTTPS_PORT : learned);
+                    plaintextUuid = NvHTTP::getXmlString(probe, QStringLiteral("uniqueid"));
                 }
                 httpsAttempt = true;
                 // §HOST-ASLEEP：使用者正在翻這台主機的遊戲清單或影片時告訴主機，主機才不會翻到一半閒置睡著。
@@ -210,11 +212,25 @@ private:
             // §REVIEW-1119：憑證不符和伺服器真的回 401 共用狀態碼。不符代表這個位址不是釘選的那台，
             // 不能降級、也不能把 activeAddress 鎖在這裡，否則冷啟動會停在攻擊者的位址、不再試後面的位址。
             if (NvHTTP::isCertMismatch(e)) {
+                // §REVIEW-1223 U1：自稱是這一台才向使用者說「身分和配對時不同」。同一個公網 IP 後面的另一台、或同一台電腦的另一套
+                // 系統回應時，這台只是沒上線，維持顯示離線。帶快取埠的這一次沒有問過明文，補問一次（Android tryPollIp 同一條規則）
+                if (plaintextUuid.isEmpty()) {
+                    try {
+                        const QString probe = http.openConnectionToString(
+                            http.m_BaseUrlHttp, QStringLiteral("serverinfo"), QString(), 2000, NvHTTP::NVLL_NONE);
+                        NvHTTP::verifyResponseStatus(probe);
+                        plaintextUuid = NvHTTP::getXmlString(probe, QStringLiteral("uniqueid"));
+                    } catch (...) {
+                    }
+                }
+                if (hostUuid.isEmpty() || plaintextUuid != hostUuid) {
+                    return false;
+                }
                 m_CertMismatchThisRound = true;
                 if (!m_CertMismatchLogged) {
                     m_CertMismatchLogged = true;  // 每 3 秒輪詢一次，只記第一次
                     qWarning() << "[VIPLE-HTTP]" << hostName << "answered with a different certificate than the paired one -"
-                               << "treated as unreachable (if the host was reinstalled, remove it and pair again)";
+                               << "treated as unreachable (if the host was reinstalled, pair with it again)";
                 }
                 return false;
             }
@@ -593,9 +609,11 @@ private:
                                         // Relay proxy can't verify pairing (no client TLS cert),
                                         // so trust the cached state. If we have cached apps,
                                         // the device was paired at some point — force PAIRED.
+                                        // §REVIEW-1223 U1：釘選憑證被清掉（重新配對）之後清單還在，不可以因此又算成已配對
                                         m_Computer->serverCert = cachedServerCert;
                                         if (!cachedAppList.isEmpty()) {
-                                            m_Computer->pairState = NvComputer::PS_PAIRED;
+                                            m_Computer->pairState = cachedServerCert.isNull() ? NvComputer::PS_NOT_PAIRED
+                                                                                             : NvComputer::PS_PAIRED;
                                             m_Computer->appList = cachedAppList;
                                         } else {
                                             m_Computer->pairState = cachedPairState;
@@ -647,7 +665,9 @@ private:
                     startedOnline = false;
                 }
 
-                if (!online && !graceKeptOnline && m_Computer->state != NvComputer::CS_OFFLINE) {
+                // 這一輪途中使用者選了「重新配對」（釘選憑證被清掉）：這一輪比的是舊憑證，結果作廢，維持「未知」等下一輪
+                const bool pinForgotten = m_CertMismatchThisRound && m_Computer->serverCert.isNull();
+                if (!online && !graceKeptOnline && !pinForgotten && m_Computer->state != NvComputer::CS_OFFLINE) {
                     qInfo() << hostName << "is now offline";
                     m_Computer->state = NvComputer::CS_OFFLINE;
                     stateChanged = true;
@@ -662,7 +682,7 @@ private:
                 }
 
                 // §REVIEW-1223 U1：憑證不符時照樣當成離線，但要讓介面說得出原因，不然主機重裝後使用者只看到「離線」
-                const bool certMismatch = !online && m_CertMismatchThisRound;
+                const bool certMismatch = !online && m_CertMismatchThisRound && !pinForgotten;
                 if (!graceKeptOnline && m_Computer->certMismatch != certMismatch) {
                     m_Computer->certMismatch = certMismatch;
                     stateChanged = true;
@@ -1317,6 +1337,28 @@ bool ComputerManager::markHostUnreachable(NvComputer* computer)
     }
     // 主機其實還在的話，下一輪輪詢（最多 3 秒）會把它標回上線
     handleComputerStateChanged(computer);
+    return true;
+}
+
+bool ComputerManager::forgetPairing(NvComputer* computer)
+{
+    // 已刪除的主機不必處理（物件到 ~ComputerManager 才釋放）
+    if (computer == nullptr || !isKnownHost(computer)) {
+        return false;
+    }
+    QString uuid;
+    {
+        QWriteLocker lock(&computer->lock);
+        uuid = computer->uuid;
+        qInfo() << "[VIPLE-HTTP]" << computer->name << "- stored certificate removed at the user's request, pairing starts over";
+        computer->serverCert = QSslCertificate();
+        computer->pairState = NvComputer::PS_NOT_PAIRED;
+        computer->certMismatch = false;
+        computer->state = NvComputer::CS_UNKNOWN;
+    }
+    // 存檔並通知介面，再叫輪詢立刻查一次：沒有釘選憑證時走明文，查到就是「上線、沒有配對」
+    handleComputerStateChanged(computer);
+    notifyExplicitWake(uuid);
     return true;
 }
 

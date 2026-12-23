@@ -1298,9 +1298,14 @@ Kui see venib kauem, kontrollige hosti — võimalik, et Steam Guardi 2FA ootab 
         <translation>%1 äratamine...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 vastas teise identiteediga kui sidumisel. Kui paigaldasid selle uuesti, kustuta see siin, lisa uuesti ja seo. Muul juhul võib selle aadressi kasutada mõni teine arvuti.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 vastas teise identiteediga kui sidumisel. Kui paigaldasid selle uuesti või lähtestasid selle seaded, seo see uuesti. Kui mitte, võib mõni teine seade esineda selle arvutina.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>Seo uuesti</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

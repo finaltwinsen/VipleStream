@@ -203,7 +203,7 @@ CenteredGridView {
                      " unknown=" + st.statusUnknown + " paired=" + st.paired + " desktopMode=" + st.directLaunchDesktop)
 
         if (!st.online && st.certMismatch) {
-            // §REVIEW-1223 U1：這個位址上的主機身分和配對時不同（重裝過，或位址被別台拿走），光等不會好。說明原因，讓使用者選刪除或喚醒
+            // §REVIEW-1223 U1：主機的身分和配對時不同（重裝過、或憑證重建過），光等不會好。說明原因，讓使用者選重新配對、刪除或喚醒
             showHostOffline(uuid, null, "host-list")
             return
         }
@@ -1116,9 +1116,24 @@ CenteredGridView {
         property string uuid: ""
         property string hostName: ""
         property bool wakeable: false
-        property bool certMismatch: false   // §REVIEW-1223 U1：連不上的原因是身分和配對時不同，多一顆「刪除」
+        property bool certMismatch: false   // §REVIEW-1223 U1：連不上的原因是身分和配對時不同，多「重新配對」與「刪除」
         property var returnToApps: null
         property bool chosen: false
+
+        // §REVIEW-1223 U1：清掉這台釘選的憑證，等下一次輪詢查到「上線、沒有配對」，接著照平常點未配對主機的流程顯示 PIN
+        function pairAgain() {
+            if (chosen) {
+                return
+            }
+            chosen = true
+            var id = uuid
+            close()
+            Qt.callLater(function() {
+                if (computerModel.forgetPairing(id)) {
+                    hostWaitDialog.startWait(id, computerModel.hostState(id), null, true)
+                }
+            })
+        }
 
         function removeHost() {
             if (chosen) {
@@ -1155,7 +1170,7 @@ CenteredGridView {
 
         onOpened: {
             chosen = false
-            // 身分不同時焦點放「關閉」：刪除不當預設值
+            // 身分不同時焦點放「關閉」：重新配對與刪除都不當預設值，要使用者自己選
             var button = wakeable && !certMismatch ? offlineWakeButton : offlineCloseButton
             // 上次關閉時就有焦點的話，forceActiveFocus() 不會重畫焦點框。先放掉再給
             button.focus = false
@@ -1170,13 +1185,28 @@ CenteredGridView {
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText   // 主機名稱來自網路
                 text: hostOfflineDialog.certMismatch
-                      ? qsTr("%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.").arg(hostOfflineDialog.hostName)
+                      ? qsTr("%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.").arg(hostOfflineDialog.hostName)
                       : hostOfflineDialog.wakeable
                       ? qsTr("%1 is offline. It may have gone to sleep.").arg(hostOfflineDialog.hostName)
                       : qsTr("%1 is offline. Make sure it is turned on and connected to the network.").arg(hostOfflineDialog.hostName)
             }
 
-            // KeyNavigation 會跳過看不見的按鈕，三顆照順序串起來就好
+            // KeyNavigation 會跳過看不見的按鈕，四顆照順序串起來就好
+            Button {
+                id: offlinePairButton
+                Layout.fillWidth: true
+                Layout.maximumWidth: 480
+                Layout.minimumWidth: 320
+                visible: hostOfflineDialog.certMismatch
+                focusPolicy: Qt.TabFocus
+                text: qsTr("Pair Again")
+                KeyNavigation.down: offlineDeleteButton
+                KeyNavigation.right: offlineDeleteButton
+                Keys.onReturnPressed: clicked()
+                Keys.onEnterPressed: clicked()
+                onClicked: hostOfflineDialog.pairAgain()
+            }
+
             Button {
                 id: offlineDeleteButton
                 Layout.fillWidth: true
@@ -1185,6 +1215,8 @@ CenteredGridView {
                 visible: hostOfflineDialog.certMismatch
                 focusPolicy: Qt.TabFocus
                 text: qsTr("Delete PC")
+                KeyNavigation.up: offlinePairButton
+                KeyNavigation.left: offlinePairButton
                 KeyNavigation.down: offlineWakeButton
                 KeyNavigation.right: offlineWakeButton
                 Keys.onReturnPressed: clicked()

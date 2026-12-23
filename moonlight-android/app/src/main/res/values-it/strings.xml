@@ -651,5 +651,5 @@
     <string name="stream_tip_glasses_recenter">Tocca “%1$s” sul telefono per riportare la vista davanti a te</string>
     <string name="stream_tip_glasses_trigger">Il pulsante “%1$s” sul telefono è il grilletto del controller VR</string>
     <string name="stream_tip_quest_dashboard">Tieni premuti il pulsante menu e il grilletto del controller sinistro per un secondo per aprire la dashboard di SteamVR sul PC</string>
-    <string name="pc_identity_changed">%1$s ha risposto con un\'identità diversa da quella con cui è stato accoppiato. Se lo hai reinstallato, eliminalo qui, aggiungilo di nuovo ed esegui l\'accoppiamento. In caso contrario, un altro PC potrebbe usare il suo indirizzo.</string>
+    <string name="pc_identity_changed">%1$s ha risposto con un\'identità diversa da quella con cui è stato accoppiato. Se lo hai reinstallato o ne hai ripristinato le impostazioni, accoppialo di nuovo. In caso contrario, un altro dispositivo potrebbe spacciarsi per questo PC.</string>
 </resources>

@@ -499,6 +499,13 @@ void ComputerModel::testConnectionForComputer(int)
     QThreadPool::globalInstance()->start(testConnectionTask);
 }
 
+bool ComputerModel::forgetPairing(QString uuid)
+{
+    // 用 UUID 找列號：對話框開著的時候清單可能重排（同 hostState）
+    const int row = indexForUuid(uuid);
+    return row >= 0 && m_ComputerManager->forgetPairing(m_Computers[row]);
+}
+
 int ComputerModel::pairComputer(int computerIndex, QString pin)
 {
     // §REVIEW-1215 R053：release 會拿掉 Q_ASSERT，列號越界回 0（不發起配對）

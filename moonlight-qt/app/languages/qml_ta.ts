@@ -1298,9 +1298,14 @@ If it stalls longer, check the host — Steam Guard 2FA may be prompting.</sourc
         <translation>%1 ஐ எழுப்புகிறது...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 இணைத்தபோது இருந்ததை விட வேறு அடையாளத்துடன் பதிலளித்தது. நீங்கள் அதை மீண்டும் நிறுவியிருந்தால், இங்கே நீக்கி, மீண்டும் சேர்த்து இணைக்கவும். இல்லையெனில் வேறொரு பிசி அதன் முகவரியைப் பயன்படுத்தலாம்.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 இணைத்தபோது இருந்ததை விட வேறு அடையாளத்துடன் பதிலளித்தது. நீங்கள் அதை மீண்டும் நிறுவியிருந்தால் அல்லது அதன் அமைப்புகளை மீட்டமைத்திருந்தால், மீண்டும் இணைக்கவும். இல்லையெனில் வேறொரு சாதனம் அதைப் போல நடிக்கலாம்.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>மீண்டும் இணை</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

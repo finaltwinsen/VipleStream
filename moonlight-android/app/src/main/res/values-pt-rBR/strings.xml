@@ -635,5 +635,5 @@
     <string name="stream_tip_glasses_recenter">Toque em “%1$s” no celular para trazer a visão de volta para a sua frente</string>
     <string name="stream_tip_glasses_trigger">O botão “%1$s” no celular é o gatilho do controle VR</string>
     <string name="stream_tip_quest_dashboard">Segure o botão de menu e o gatilho do controle esquerdo por um segundo para abrir o painel do SteamVR no PC</string>
-    <string name="pc_identity_changed">%1$s respondeu com uma identidade diferente da que foi pareada. Se você o reinstalou, exclua-o aqui, adicione-o novamente e faça o pareamento. Caso contrário, outro PC pode estar usando o endereço dele.</string>
+    <string name="pc_identity_changed">%1$s respondeu com uma identidade diferente da que foi pareada. Se você o reinstalou ou redefiniu as configurações dele, faça o pareamento novamente. Caso contrário, outro dispositivo pode estar se passando por ele.</string>
 </resources>

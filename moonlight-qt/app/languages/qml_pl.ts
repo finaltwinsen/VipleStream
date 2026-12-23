@@ -1298,9 +1298,14 @@ Jeśli trwa to dłużej, sprawdź hosta — może pojawić się monit Steam Guar
         <translation>Wybudzanie %1...</translation>
     </message>
     <message>
-        <location filename="../gui/PcView.qml" line="1173"/>
-        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it, delete it here, add it again and pair. Otherwise another PC may be using its address.</source>
-        <translation>%1 odpowiada z inną tożsamością niż podczas parowania. Jeśli zainstalowano go ponownie, usuń go tutaj, dodaj jeszcze raz i sparuj. W przeciwnym razie jego adresu może używać inny komputer.</translation>
+        <location filename="../gui/PcView.qml" line="1188"/>
+        <source>%1 answered with a different identity than the one you paired with. If you reinstalled it or reset its settings, pair with it again. If not, another device may be pretending to be it.</source>
+        <translation>%1 odpowiada z inną tożsamością niż podczas parowania. Jeśli zainstalowano go ponownie lub zresetowano jego ustawienia, sparuj go jeszcze raz. Jeśli nie, może się pod niego podszywać inne urządzenie.</translation>
+    </message>
+    <message>
+        <location filename="../gui/PcView.qml" line="1202"/>
+        <source>Pair Again</source>
+        <translation>Sparuj ponownie</translation>
     </message>
     <message>
         <location filename="../gui/PcView.qml" line="1134"/>

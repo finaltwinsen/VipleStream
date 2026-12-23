@@ -649,5 +649,5 @@
     <string name="stream_tip_glasses_recenter">Toca «%1$s» en el teléfono para volver a poner la vista delante de ti</string>
     <string name="stream_tip_glasses_trigger">El botón «%1$s» del teléfono es el gatillo del mando VR</string>
     <string name="stream_tip_quest_dashboard">Mantén pulsados el botón de menú y el gatillo del mando izquierdo durante un segundo para abrir el panel de SteamVR en el PC</string>
-    <string name="pc_identity_changed">%1$s respondió con una identidad distinta de la que emparejaste. Si lo has reinstalado, elimínalo aquí, vuelve a añadirlo y empareja de nuevo. Si no, puede que otro PC esté usando su dirección.</string>
+    <string name="pc_identity_changed">%1$s respondió con una identidad distinta de la que emparejaste. Si lo has reinstalado o has restablecido su configuración, vuelve a emparejarlo. Si no, puede que otro dispositivo se esté haciendo pasar por él.</string>
 </resources>
