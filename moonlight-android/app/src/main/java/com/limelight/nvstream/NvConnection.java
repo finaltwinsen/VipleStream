@@ -1358,6 +1358,12 @@ public class NvConnection {
                         if (holdsConnectionPermit.compareAndSet(true, false)) {  // §REVIEW-1104
                             connectionAllowed.release();
                         }
+                        // §REVIEW-1223 R8：參數檢查沒過的那幾條路，native 不會回報 stageFailed，畫面會一直停在
+                        // 「連線中」。沒有人回報過、使用者也還沒離開時，在這裡補報一次。
+                        if (!MoonBridge.wasStageFailureReported() && !stopRequested) {
+                            LimeLog.severe("Connection setup was rejected before the first stage: " + ret);
+                            context.connListener.stageFailed(appName, 0, ret);
+                        }
                         return;
                     }
                 }

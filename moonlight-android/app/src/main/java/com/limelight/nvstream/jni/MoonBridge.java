@@ -150,6 +150,8 @@ public class MoonBridge {
     private static volatile AudioRenderer audioRenderer;
     private static volatile VideoDecoderRenderer videoRenderer;
     private static volatile NvConnectionListener connectionListener;
+    // §REVIEW-1223 R8：這一場 native 有沒有回報過 stageFailed（setupBridge 時清掉）
+    private static volatile boolean stageFailureReported;
     private static final AtomicReference<ScHidFeatureRequestHandler> scHidFeatureRequestHandler = new AtomicReference<>(null);
 
     static {
@@ -321,11 +323,17 @@ public class MoonBridge {
     }
 
     public static void bridgeClStageFailed(int stage, int errorCode) {
+        stageFailureReported = true;
         // §REVIEW-1104：先將靜態參考抄至區域變數再檢查與呼叫，防止與 cleanupBridge 產生資料競爭導致 NPE
         NvConnectionListener listener = connectionListener;
         if (listener != null) {
             listener.stageFailed(getStageName(stage), getPortFlagsFromStage(stage), errorCode);
         }
+    }
+
+    /** §REVIEW-1223 R8：startConnection() 回非 0 時，native 是不是已經回報過失敗。 */
+    public static boolean wasStageFailureReported() {
+        return stageFailureReported;
     }
 
     public static void bridgeClConnectionStarted() {
@@ -420,6 +428,7 @@ public class MoonBridge {
         MoonBridge.videoRenderer = videoRenderer;
         MoonBridge.audioRenderer = audioRenderer;
         MoonBridge.connectionListener = connectionListener;
+        stageFailureReported = false;
         // §REVIEW-1104：每次新連線初始化時先將 native 殘留的 LocalControlPort 歸零，避免跳過 NAT 打洞時沿用上一場舊 port
         resetLocalControlPort();
     }
