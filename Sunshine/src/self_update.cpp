@@ -894,7 +894,8 @@ function Log($m) {
     try { Add-Content -Path $logPath -Value $line -Encoding UTF8 } catch {}
 }
 function Write-Result($text) {
-    try { Set-Content -Path (Join-Path $InstallPath 'config\self_update.result') -Value $text -Encoding ASCII } catch {}
+    # UTF-8、不帶 BOM：讀的那一方照 UTF-8 顯示。以前用 ASCII，中文 Windows 的例外訊息會變成一串問號
+    try { [IO.File]::WriteAllText((Join-Path $InstallPath 'config\self_update.result'), [string]$text + "`r`n") } catch {}
 }
 function Set-Phase($name) {
     if (-not $PhaseFile) { return }
@@ -1085,6 +1086,27 @@ function Write-RollbackLog([string]$text) {
 function Move-Entry([string]$src, [string]$dst) {
     if (Test-Path -LiteralPath $src -PathType Container) { [IO.Directory]::Move($src, $dst) }
     else { Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop }
+}
+# §REVIEW-1224 M1#1：往前換檔用。資料夾裡只要有一個檔被掃毒、備份或索引程式開著，改名就失敗，通常一下子就放開。
+# 改名失敗時什麼都沒動，所以可以每 0.5 秒再試。換回舊版那一邊有自己的重試（Invoke-RollbackWithRetry）。
+function Move-EntryWithRetry([string]$src, [string]$dst, [int]$seconds = 15) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $waited = $false
+    while ($true) {
+        try {
+            Move-Entry $src $dst
+            if ($waited) { Log ('' + (Split-Path -Leaf $src) + ' was in use; moved aside after ' + [int]$clock.Elapsed.TotalSeconds + ' s') }
+            return
+        }
+        catch {
+            $waited = $true
+            if ($clock.Elapsed.TotalSeconds -ge $seconds) {
+                Log ('ERROR: ' + $_.Exception.Message)
+                throw ('cannot move ' + (Split-Path -Leaf $src) + ' aside; a file in it may be in use')
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
 }
 function Invoke-Rollback($renamedList, $createdList, [string]$stamp, [bool]$tolerant) {
     $failures = 0
@@ -1862,7 +1884,7 @@ function Replace-VrDirInPlace([string]$srcVr, [string]$dstVr, [string]$ts) {
             $wasLocked = Test-FileLocked $df
             $aside = New-OldBackupPath $df $ts
             Add-SwapJournal 'R' $df $aside
-            Move-Item -LiteralPath $df -Destination $aside -Force
+            Move-EntryWithRetry $df $aside 5
             $script:renamed += ,@($df, $aside)
             if ($wasLocked) { $movedAside++ }
         }
@@ -1881,7 +1903,7 @@ function Replace-VrDirInPlace([string]$srcVr, [string]$dstVr, [string]$ts) {
             $wasLocked = Test-FileLocked $df.FullName
             $aside = New-OldBackupPath $df.FullName $ts
             Add-SwapJournal 'R' $df.FullName $aside
-            Move-Item -LiteralPath $df.FullName -Destination $aside -Force
+            Move-EntryWithRetry $df.FullName $aside 5
             $script:renamed += ,@($df.FullName, $aside)
             if ($wasLocked) { $movedAside++ }
         }
@@ -2273,7 +2295,8 @@ try {
             }
             try {
                 Add-SwapJournal 'R' $dst $old
-                Move-Entry $dst $old
+                # 後面還有逐檔就地替換可以退，不必等太久
+                Move-EntryWithRetry $dst $old 5
                 $script:renamed += ,@($dst, $old)
                 Copy-Item -LiteralPath $entry.FullName -Destination $dst -Recurse -Force
                 Log 'vr files not in use - replaced normally'
@@ -2302,7 +2325,7 @@ try {
         }
         if (Test-Path -LiteralPath $dst) {
             Add-SwapJournal 'R' $dst $old
-            Move-Entry $dst $old
+            Move-EntryWithRetry $dst $old
             $script:renamed += ,@($dst, $old)
         }
         else {
