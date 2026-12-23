@@ -10,6 +10,7 @@
  */
 // standard includes
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cwctype>
@@ -19,6 +20,7 @@
 #include <mutex>
 #include <regex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -37,6 +39,7 @@
 
 // local includes
 #include "misc.h"
+#include "proc_list_win.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/self_update.h"
@@ -446,27 +449,70 @@ namespace vr {
         std::wstring image;
       };
 
-      /// 主控台 session 內映像名稱為 exe 的行程（附完整映像路徑）
-      std::vector<proc_t> console_procs(const wchar_t *exe) {
-        std::vector<proc_t> out;
-        const DWORD console = WTSGetActiveConsoleSessionId();
+      bool same_exe(std::wstring_view name, std::wstring_view exe) {
+        return name.size() == exe.size() && _wcsnicmp(name.data(), exe.data(), exe.size()) == 0;
+      }
+
+      /**
+       * @brief 走訪全部行程，f(編號, 執行檔名稱)。§REVIEW-1224 P11-8：先用便宜的查詢，不行才用 Toolhelp（proc_list_win.h）。
+       * @details 順序和 Toolhelp 相同。列不出來時一筆都不會呼叫，和原本的快照失敗一樣。
+       */
+      template<class F>
+      void for_each_process(F &&f) {
+        using query_fn_t = LONG(NTAPI *)(ULONG, PVOID, ULONG, PULONG);
+        static const auto nt_query = reinterpret_cast<query_fn_t>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation")));
+        static platf::proclist::source_t source;
+        static std::atomic<int> logged {-1};
+
+        platf::proclist::source_t::list_t list;
+        const bool listed = source.query(
+          [](unsigned info_class, void *buf, std::uint32_t size, std::uint32_t &got) -> std::int32_t {
+            if (!nt_query) {
+              return static_cast<std::int32_t>(0xC0000002);  // STATUS_NOT_IMPLEMENTED
+            }
+            ULONG written = 0;
+            const auto status = nt_query(info_class, buf, size, &written);
+            got = written;
+            return status;
+          },
+          GetCurrentProcessId(),
+          list
+        );
+        if (const int now = static_cast<int>(source.preferred()); logged.exchange(now, std::memory_order_relaxed) != now) {
+          constexpr std::array names {"system information class 252"sv, "system information class 5"sv, "Toolhelp snapshots"sv};
+          BOOST_LOG(info) << "[VIPLE-PROCLIST] listing processes with "sv << names[now];
+        }
+        if (listed) {
+          list.for_each(f);
+          return;
+        }
+
         handle_t snap {CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)};
         if (!snap) {
-          return out;
+          return;
         }
         PROCESSENTRY32W pe {};
         pe.dwSize = sizeof(pe);
         for (BOOL ok = Process32FirstW(snap.h, &pe); ok; ok = Process32NextW(snap.h, &pe)) {
-          if (_wcsicmp(pe.szExeFile, exe) != 0) {
-            continue;
+          f(static_cast<std::uint32_t>(pe.th32ProcessID), std::wstring_view {pe.szExeFile});
+        }
+      }
+
+      /// 主控台 session 內映像名稱為 exe 的行程（附完整映像路徑）
+      std::vector<proc_t> console_procs(const wchar_t *exe) {
+        std::vector<proc_t> out;
+        const DWORD console = WTSGetActiveConsoleSessionId();
+        for_each_process([&](DWORD pid, std::wstring_view name) {
+          if (!same_exe(name, exe)) {
+            return;
           }
           DWORD sess = 0;
-          if (!ProcessIdToSessionId(pe.th32ProcessID, &sess) || sess != console) {
-            continue;
+          if (!ProcessIdToSessionId(pid, &sess) || sess != console) {
+            return;
           }
           proc_t p;
-          p.pid = pe.th32ProcessID;
-          handle_t h {OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID)};
+          p.pid = pid;
+          handle_t h {OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)};
           if (h) {
             std::wstring buf(1024, L'\0');
             DWORD n = static_cast<DWORD>(buf.size());
@@ -476,7 +522,7 @@ namespace vr {
             }
           }
           out.push_back(std::move(p));
-        }
+        });
         return out;
       }
 
@@ -1180,30 +1226,24 @@ namespace vr {
       // vrserver_image_running()＝第一個查得到映像的，detect_conflicts 的 VirtualDesktop 檢查＝有就算）
       proc_snapshot_t out;
       const DWORD console = WTSGetActiveConsoleSessionId();
-      handle_t snap {CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)};
-      if (!snap) {
-        return out;
-      }
-      PROCESSENTRY32W pe {};
-      pe.dwSize = sizeof(pe);
-      for (BOOL ok = Process32FirstW(snap.h, &pe); ok; ok = Process32NextW(snap.h, &pe)) {
-        const bool is_vrserver = _wcsicmp(pe.szExeFile, L"vrserver.exe") == 0;
-        if (!is_vrserver && _wcsicmp(pe.szExeFile, L"VirtualDesktop.Streamer.exe") != 0) {
-          continue;
+      for_each_process([&](DWORD pid, std::wstring_view name) {
+        const bool is_vrserver = same_exe(name, L"vrserver.exe");
+        if (!is_vrserver && !same_exe(name, L"VirtualDesktop.Streamer.exe")) {
+          return;
         }
         DWORD sess = 0;
-        if (!ProcessIdToSessionId(pe.th32ProcessID, &sess) || sess != console) {
-          continue;
+        if (!ProcessIdToSessionId(pid, &sess) || sess != console) {
+          return;
         }
         if (!is_vrserver) {
           out.vd_streamer = true;
-          continue;
+          return;
         }
         if (out.vrserver_pid == 0) {
-          out.vrserver_pid = pe.th32ProcessID;
+          out.vrserver_pid = pid;
         }
         if (out.vrserver_image.empty()) {
-          handle_t h {OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID)};
+          handle_t h {OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)};
           if (h) {
             std::wstring buf(1024, L'\0');
             DWORD n = static_cast<DWORD>(buf.size());
@@ -1213,7 +1253,7 @@ namespace vr {
             }
           }
         }
-      }
+      });
       return out;
     }
 

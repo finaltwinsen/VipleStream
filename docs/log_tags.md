@@ -4537,6 +4537,14 @@ client：
   NVIDIA 卡在行程裡沒有別的裝置時每多建一個大約多 0.2 秒。`created` 變大表示中間開擷取失敗過，或沿用的裝置擷取不了、換了新的，往上看錯誤行。
 - Linux 與 macOS 的 `created`、`reused` 固定是 0，只看 `ms`。
 
+#### `[VIPLE-PROCLIST]` —— VR 的常駐檢查用哪個方法列行程（Windows host，`Sunshine/src/platform/windows/vr_platform_win.cpp`，2.1.196 起）
+
+```
+[VIPLE-PROCLIST] listing processes with <system information class 252|system information class 5|Toolhelp snapshots>
+```
+- 服務啟動後第一次列行程時一行，換成後面的方法時再一行，之後不再印。Windows 11 24H2 以後應該是 252，較舊的 Windows 是 5。
+- 每 2 秒列一次。四百多個行程時一次的 CPU 時間：252 約 0.3 毫秒、5 約 29 毫秒、Toolhelp 約 46 毫秒。
+
 #### `[VIPLE-PROBE-SLEEP]` —— 編碼器探測撞上系統睡眠（Windows host，§PROBE-SLEEP，2.1.53 起）
 
 ```
