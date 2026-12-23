@@ -290,18 +290,29 @@ namespace browser_stream {
 #endif
     }
 
-    std::optional<std::string> read_small_file(const fs::path &file) {
+    /// 讀不到、超過 max 都回 nullopt；空檔回空字串。§REVIEW-1223 R3-M1：先看大小與種類再開檔（資料夾在這裡就擋下），而且一定
+    /// 用 istream::read：它把讀取錯誤轉成 badbit，istreambuf_iterator 會丟例外（同 state_file.cpp 的 slurp()）
+    std::optional<std::string> read_limited(const fs::path &file, std::uintmax_t max) {
       std::error_code ec;
       const auto size = fs::file_size(file, ec);
-      if (ec || size > k_max_device_file) {
+      if (ec || size > max) {
         return std::nullopt;
       }
       std::ifstream in {file, std::ios::binary};
-      std::string text {std::istreambuf_iterator<char> {in}, {}};
-      if (in.bad() || text.size() > k_max_device_file) {
+      if (!in.is_open()) {
+        return std::nullopt;
+      }
+      std::string text(static_cast<std::size_t>(max) + 1, '\0');
+      in.read(text.data(), static_cast<std::streamsize>(text.size()));
+      text.resize(static_cast<std::size_t>(in.gcount()));
+      if (in.bad() || text.size() < size || text.size() > max) {
         return std::nullopt;
       }
       return text;
+    }
+
+    std::optional<std::string> read_small_file(const fs::path &file) {
+      return read_limited(file, k_max_device_file);
     }
 
     // ── 閘道的啟動資料 ──────────────────────────────────────────────────────
@@ -361,15 +372,12 @@ namespace browser_stream {
           return read_builtin(out);
         }
         for (const auto &[file, name] : {std::pair {&cert_, "certPem"}, std::pair {&key_, "keyPem"}}) {
-          std::error_code ec;
-          const auto size = fs::file_size(*file, ec);
-          std::ifstream in {*file, std::ios::binary};
-          std::string text {std::istreambuf_iterator<char> {in}, {}};
-          if (ec || size == 0 || size > k_max_pem || in.bad() || text.empty()) {
+          auto text = read_limited(*file, k_max_pem);
+          if (!text || text->empty()) {
             return name == "certPem"sv ? "the certificate file could not be read" : "the private key file could not be read";
           }
-          auto pem = policy::pem_blocks(text);
-          OPENSSL_cleanse(text.data(), text.size());
+          auto pem = policy::pem_blocks(*text);
+          OPENSSL_cleanse(text->data(), text->size());
           if (pem.empty()) {
             return name == "certPem"sv ? "the certificate file is not in PEM format" : "the private key file is not in PEM format";
           }
@@ -441,8 +449,12 @@ namespace browser_stream {
       }
 
       static fs::path path_of(const std::string &value) {
-        fs::path p {value};
-        return p.is_relative() ? platf::appdata() / p : p;
+        try {
+          fs::path p {value};
+          return p.is_relative() ? platf::appdata() / p : p;
+        } catch (const std::exception &) {
+          return {};  // §REVIEW-1223 R3-M1：設定檔不是 UTF-8 時路徑轉不過去；當成讀不到，照樣有說明
+        }
       }
 
       std::pair<fs::file_time_type, fs::file_time_type> stamp() const {
@@ -1118,7 +1130,14 @@ namespace browser_stream {
               }
             }
 #endif
-            r = run_once(exe, changed);
+            // §REVIEW-1223 R3-M1：閘道是附加功能，任何例外都不可以帶走 server。照一般的失敗處理：隔一段時間再開
+            try {
+              r = run_once(exe, changed);
+            } catch (const std::exception &) {
+              clear_token();
+              r = {};
+              r.what = "an unexpected error stopped the gateway";  // 不印例外內容：可能帶檔案路徑
+            }
           }
           lk.lock();
           if (changed()) {

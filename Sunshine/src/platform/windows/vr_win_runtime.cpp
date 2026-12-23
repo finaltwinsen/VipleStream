@@ -31,6 +31,7 @@
 #include "src/platform/windows/vr_win_user.h"
 #include "src/self_update.h"  // sha256_file
 #include "src/self_update_policy.h"  // is_vr_old_backup_name
+#include "src/stream_read.h"
 #include "src/vr/steam_appinfo.h"
 #include "src/vr/vr_orchestrator.h"
 #include "src/vr/vr_platform.h"
@@ -143,7 +144,7 @@ namespace platf::win_vr {
       if (!in) {
         return std::nullopt;
       }
-      std::string buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      std::string buf = stream_read::rest(in);
       if (in.bad()) {
         return std::nullopt;
       }

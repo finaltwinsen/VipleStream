@@ -10,6 +10,7 @@
 // local includes
 #include "file_handler.h"
 #include "logging.h"
+#include "stream_read.h"
 
 namespace file_handler {
   std::string get_parent_directory(const std::string &path) {
@@ -39,7 +40,7 @@ namespace file_handler {
     }
 
     std::ifstream in(path);
-    return std::string {(std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()};
+    return stream_read::rest(in);
   }
 
   int write_file(const char *path, const std::string_view &contents) {

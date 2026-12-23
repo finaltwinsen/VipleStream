@@ -64,6 +64,7 @@
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/stream_read.h"
 
 using namespace std::literals;
 
@@ -732,7 +733,7 @@ namespace platf {
 
     std::string read_all(const std::filesystem::path &p) {
       std::ifstream in(p);
-      std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      std::string s = stream_read::rest(in);
       if (s.size() > 4096) {
         s.resize(4096);
       }

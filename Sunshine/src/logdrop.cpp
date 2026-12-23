@@ -40,6 +40,7 @@
 #include "logging.h"
 #include "nvhttp.h"
 #include "platform/common.h"
+#include "stream_read.h"
 #if defined(__linux__) && defined(SUNSHINE_BUILD_PORTABLE)
   #include "src/platform/linux/portable.h"
 #endif
@@ -2727,8 +2728,8 @@ namespace logdrop {
           if (!in.is_open()) {
             continue;
           }
-          const std::string bytes {std::istreambuf_iterator<char> {in}, std::istreambuf_iterator<char> {}};
-          if (bytes.empty() && file.bytes > 0) {
+          const std::string bytes = stream_read::rest(in);
+          if (in.bad() || (bytes.empty() && file.bytes > 0)) {
             continue;
           }
           spool_record rec;
@@ -2944,7 +2945,7 @@ namespace logdrop {
           continue;
         }
         std::ifstream in {file.path, std::ios::binary};
-        const std::string bytes {std::istreambuf_iterator<char> {in}, std::istreambuf_iterator<char> {}};
+        const std::string bytes = stream_read::rest(in);
         spool_record rec;
         if (!parse_record(bytes, rec) || !rec.hold) {
           continue;
