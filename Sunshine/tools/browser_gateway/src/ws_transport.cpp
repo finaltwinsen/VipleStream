@@ -18,13 +18,16 @@ namespace gw {
     namespace beast = boost::beast;
     namespace websocket = beast::websocket;
 
+    constexpr size_t read_buffer_limit = ws_link_t::max_message + 4 * 1024;  ///< 比 max_message 大一點，超過時才會回正確的「訊息太大」
+
     template<class Next>
     class link_t final: public ws_link_t, public std::enable_shared_from_this<link_t<Next>> {
     public:
       link_t(Next stream, std::shared_ptr<void> connection_lease):
           ws {std::move(stream)},
           hard_close {ws.get_executor()},
-          lease {std::move(connection_lease)} {
+          lease {std::move(connection_lease)},
+          buffer {read_buffer_limit} {
       }
 
       void accept(ws_request_t request, std::function<void(std::shared_ptr<ws_link_t>)> ready) {
@@ -128,6 +131,8 @@ namespace gw {
         }
         done = true;
         hard_close.cancel();
+        // §REVIEW-1223 R1-L6：讀的那邊結束就整條關掉，還沒完成的寫入跟著結束、名額馬上還
+        abort();
         auto e = std::move(events);
         events = {};
         if (e.closed) {
@@ -170,8 +175,17 @@ namespace gw {
     if (closing) {
       return;
     }
-    audio.push_back({{}, std::move(packet), now_ms()});
+    // §REVIEW-1223 R1-L7：放進來時也丟過期的，佇列的長度不必靠寫入有沒有在動
+    const auto now = now_ms();
+    drop_old_audio(now);
+    audio.push_back({{}, std::move(packet), now});
     pump();
+  }
+
+  void ws_link_t::drop_old_audio(uint64_t now) {
+    while (!audio.empty() && now - audio.front().queued > audio_limit_ms) {
+      audio.pop_front();
+    }
   }
 
   int64_t ws_link_t::video_backlog_ms(uint64_t now) const {
@@ -193,9 +207,7 @@ namespace gw {
     if (closing) {
       return std::nullopt;
     }
-    while (!audio.empty() && now - audio.front().queued > audio_limit_ms) {
-      audio.pop_front();
-    }
+    drop_old_audio(now);
     if (!audio.empty()) {
       return take(audio);
     }

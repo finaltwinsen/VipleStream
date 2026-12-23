@@ -61,6 +61,8 @@ namespace gw {
     std::optional<uint64_t> video_in_flight;  ///< 正在寫的那一筆影像是什麼時候排進來的
 
   private:
+    void drop_old_audio(uint64_t now);
+
     control_queue_t control;
     std::deque<item_t> audio;
     std::deque<item_t> video;
