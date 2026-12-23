@@ -1512,6 +1512,20 @@ namespace portal {
       d->frame_cv.notify_one();
     }
 
+    /**
+     * §REVIEW-1224 P2-5：PipeWire 收回一個緩衝（重新協商、換一組緩衝、關閉串流），返回之後它的 pw_buffer 與對映就不在了，
+     * 不一定伴隨格式改變。手上那張（current_buffer）就是它的時候要放掉，也不可再還回去。
+     * 其他地方不握著 PipeWire 的對映：DMA-BUF 的 fd 是複製出來的，記憶體緩衝在 on_process 就複製完並還掉。
+     */
+    static void on_remove_buffer(void *user_data, struct pw_buffer *buffer) {
+      const auto d = static_cast<struct stream_data_t *>(user_data);
+      std::scoped_lock lock(d->frame_mutex);
+      if (d->current_buffer == buffer) {
+        d->current_buffer = nullptr;
+        d->frame_ready = false;
+      }
+    }
+
     static void on_param_changed(void *user_data, uint32_t id, const struct spa_pod *param) {
       const auto d = static_cast<struct stream_data_t *>(user_data);
 
@@ -1601,6 +1615,7 @@ namespace portal {
       .version = PW_VERSION_STREAM_EVENTS,
       .state_changed = on_stream_state_changed,
       .param_changed = on_param_changed,
+      .remove_buffer = on_remove_buffer,
       .process = on_process,
     };
   };
