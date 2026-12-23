@@ -17,13 +17,14 @@ namespace gw {
   struct rtc_config_t {
     uint16_t udp_port {};
     std::string bind_address;  ///< 空＝所有介面
-    std::vector<std::string> stun;  ///< `主機:埠`；空＝只用主機候選
+    std::vector<std::string> stun;  ///< `主機:埠`；空＝只用主機候選。只用第一個，見 rtc_peer_t
   };
 
   /// 都從 libdatachannel 的執行緒呼叫，收的那一方自己轉到主執行緒
   struct rtc_events_t {
     std::function<void(std::string sdp)> offer;
     std::function<void(std::string candidate, std::string mid)> candidate;
+    std::function<void()> path;  ///< 找到通的路了（還沒做完加密的握手）；可能不只一次
     std::function<void()> connected;
     std::function<void()> failed;  ///< 斷線或失敗；可能不只一次
     std::function<void(bytes_t)> input;

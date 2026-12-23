@@ -4,6 +4,7 @@
 #include "admission.h"
 
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <vector>
 
@@ -141,6 +142,26 @@ namespace gw {
 #else
     return {};
 #endif
+  }
+
+  std::string candidate_kind(std::string_view candidate) {
+    std::array<std::string_view, 8> field {};
+    for (auto &f : field) {
+      const auto space = candidate.find(' ');
+      f = candidate.substr(0, space);
+      candidate.remove_prefix(space == std::string_view::npos ? candidate.size() : space + 1);
+    }
+    const auto protocol = field[2];
+    const auto address = field[4];
+    const auto type = field[7];
+    if ((protocol != "udp" && protocol != "UDP") || field[6] != "typ") {
+      return {};
+    }
+    // 只收認得的：這裡的字串會進 log，頁面送什麼來都不能照抄
+    if (type != "host" && type != "srflx" && type != "prflx" && type != "relay") {
+      return {};
+    }
+    return std::string {type} + (address.ends_with(".local") ? "name" : address.find(':') != std::string_view::npos ? "6" : "4");
   }
 
   bool token_bucket_t::available(uint64_t now) {

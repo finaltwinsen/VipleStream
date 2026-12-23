@@ -274,8 +274,8 @@ namespace gw {
     // 行動網路與通道常低於 1500；寧可多幾個封包，也不要靠分段
     rc.mtu = 1200;
     if (!config.stun.empty()) {
-      // libjuice 一次只用一個 STUN。隨機挑：其中一家連不上時，下一次重試多半會換到另一家
-      rc.iceServers.emplace_back("stun:" + config.stun[random_u32() % config.stun.size()]);
+      // libjuice 一次只用一個 STUN。呼叫端每次重試把清單輪一格：其中一家連不上時，下一次一定是另一家
+      rc.iceServers.emplace_back("stun:" + config.stun.front());
     }
 
     impl->codec = codec;
@@ -295,6 +295,13 @@ namespace gw {
         ev->connected();
       } else if (s == state_e::Disconnected || s == state_e::Failed || s == state_e::Closed) {
         ev->failed();
+      }
+    });
+
+    impl->pc->onIceStateChange([ev](rtc::PeerConnection::IceState s) {
+      using state_e = rtc::PeerConnection::IceState;
+      if (s == state_e::Connected || s == state_e::Completed) {
+        ev->path();
       }
     });
 

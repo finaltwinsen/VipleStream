@@ -594,6 +594,25 @@ int main() {
     m.attach(1961000, "b", "net2", 18000);
     CHECK(m.kbps() == 18000);
   }
+  {  // 直連沒接上：前兩次馬上重來，之後的退讓跟以前一樣
+    rtc_retry_t r;
+    CHECK(r.on_dropped(0, true) == 1000 && r.on_dropped(0, true) == 1000);
+    for (const uint64_t s : {15, 30, 60, 120, 240, 480, 600, 600}) {
+      CHECK(r.on_dropped(0, true) == s * 1000);
+    }
+    // 接上又斷：從 15 秒算起，但沒有馬上重來的額度；撐過一分鐘才有
+    r.on_active(1000000);
+    CHECK(r.on_dropped(1059000, false) == 15000);
+    CHECK(r.on_dropped(1080000, true) == 30000);
+    r.on_active(2000000);
+    CHECK(r.on_dropped(2060000, false) == 1000);
+    CHECK(r.on_dropped(2067000, true) == 1000);
+    CHECK(r.on_dropped(2074000, true) == 15000);
+  }
+  {  // 通了卻沒有畫面：不是打洞的運氣，不馬上重來（每試一次都要一張關鍵幀）
+    rtc_retry_t r;
+    CHECK(r.on_dropped(0, false) == 15000 && r.on_dropped(0, false) == 30000 && r.on_dropped(0, true) == 1000);
+  }
   {  // 丟幀閘門
     ws_video_gate_t g;
     auto v = g.on_frame(0, false, 0);

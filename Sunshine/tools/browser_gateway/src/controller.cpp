@@ -24,6 +24,8 @@ namespace gw {
     constexpr uint64_t input_silence_ms = 5000;
     constexpr uint64_t key_interval_ms = 500;
     constexpr uint64_t rtc_connect_ms = 20000;
+    /// 打洞成功都在一秒內（實車 0.25～0.7 秒）。這麼久還沒有通，多等也不會通，換一組新的連線才有機會；瀏覽器自己要 15 秒才放棄
+    constexpr uint64_t rtc_path_ms = 5000;
     constexpr uint64_t rtc_only_ms = 10000;  ///< 指定 WebRTC 卻接不通：不能一直黑畫面
     constexpr uint64_t rtc_probe_ms = 2500;
     constexpr int max_invalid = 100;
@@ -56,6 +58,20 @@ namespace gw {
       for (int i = 0; i < 4; ++i) {
         p[i] = static_cast<uint8_t>(v >> (8 * i));
       }
+    }
+
+    void count_kind(std::map<std::string, int> &kinds, std::string_view candidate) {
+      if (const auto kind = candidate_kind(candidate); !kind.empty()) {
+        ++kinds[kind];
+      }
+    }
+
+    std::string kinds_text(const std::map<std::string, int> &kinds) {
+      std::string s;
+      for (const auto &[kind, n] : kinds) {
+        s += (s.empty() ? "" : ",") + kind + ":" + std::to_string(n);
+      }
+      return s.empty() ? "none" : s;
     }
   }  // namespace
 
@@ -247,14 +263,19 @@ namespace gw {
         return;
       }
       if (type == "answer") {
-        if (rtc.state == rtc_state_e::connecting && !rtc.peer->answer(text(m, "sdp"))) {
-          rtc.gave_up = true;  // 瀏覽器不收這個編碼：再試一次也一樣
-          rtc_drop(now_ms(), "answer rejected", false);
+        if (rtc.state == rtc_state_e::connecting) {
+          if (rtc.peer->answer(text(m, "sdp"))) {
+            rtc.answered_at = rtc.answered_at.value_or(now_ms());
+          } else {
+            rtc.gave_up = true;  // 瀏覽器不收這個編碼：再試一次也一樣
+            rtc_drop(now_ms(), "answer rejected", false);
+          }
         }
         return;
       }
       if (type == "ice") {
         if (rtc.peer) {
+          count_kind(rtc.their_kinds, text(m, "c"));
           rtc.peer->candidate(localize_candidate(text(m, "c"), find(id)->address), text(m, "mid"));
         }
         return;
@@ -878,11 +899,11 @@ namespace gw {
   }
 
   void controller_t::rtc_begin(uint64_t now) {
-    const int failures = rtc.failures;
+    const auto retry = rtc.retry;
     rtc_reset();
     inputs.channel_reset(viewer);
     const auto generation = rtc.generation;
-    rtc.failures = failures;
+    rtc.retry = retry;
     rtc.since = now;
     rtc.state = rtc_state_e::connecting;
     const auto on_main = [this, generation](auto handler) {
@@ -899,7 +920,11 @@ namespace gw {
       send(viewer, {{"t", "offer"}, {"sdp", sdp}});
     });
     ev.candidate = on_main([this](std::string c, std::string mid) {
+      count_kind(rtc.own_kinds, c);
       send(viewer, {{"t", "ice"}, {"c", c}, {"mid", mid}});
+    });
+    ev.path = on_main([this] {
+      rtc.path = true;
     });
     ev.connected = on_main([this] {
       if (rtc.state == rtc_state_e::connecting) {
@@ -921,6 +946,9 @@ namespace gw {
     ev.report = on_main([this](uint16_t seq, int32_t lost) {
       on_rtc_report(seq, lost);
     });
+    if (!rtc_config.stun.empty()) {
+      std::rotate(rtc_config.stun.begin(), rtc_config.stun.begin() + 1, rtc_config.stun.end());
+    }
     try {
       rtc.peer = std::make_unique<rtc_peer_t>(rtc_config, codec, std::move(ev));
       rtc.peer->set_rate(rate.current_kbps());
@@ -938,7 +966,7 @@ namespace gw {
     rtc.loss.reset();
     rtc.queue = 0;
     gate.open();  // WebRTC 這條已經從關鍵幀開始送了
-    rtc.failures = 0;
+    rtc.retry.on_active(now);
     rate.on_transport_change(now);
     rate.set_limit(direct_kbps);
     direct_memory.on_enter(now);
@@ -958,12 +986,17 @@ namespace gw {
     if (was_active) {
       leave_direct(now);
     }
+    const bool never_connected = rtc.state == rtc_state_e::connecting;
     if (rtc.state != rtc_state_e::connecting && viewer != 0) {
       // 按住的東西可能是從 DataChannel 送來的，放開的訊息還卡在裡面、永遠到不了：不放開的話角色會一直往前走
       inputs.release(viewer);
     }
     inputs.channel_reset(viewer);
     log::print(log::info, "[rtc] closed: {}", reason);
+    if (never_connected && rtc.answered_at && !rtc.path) {
+      // 不含位址。瀏覽器有兩個 srflx＝它那邊的 NAT 對不同的目的地用不同的對外埠，打洞本來就不一定會中
+      log::print(log::info, "[rtc] candidates: host {}, browser {}", kinds_text(rtc.own_kinds), kinds_text(rtc.their_kinds));
+    }
     if (viewer != 0) {
       send(viewer, {{"t", "rtcoff"}}, control_e::must);
     }
@@ -975,9 +1008,7 @@ namespace gw {
     rtc.clock.reset();
     rtc.frames.clear();
     if (retry && !rtc.gave_up && viewer != 0) {
-      // 15、30、60、120 秒…最長 10 分鐘：通常不是馬上就會好的原因，一直試只會多做白工，瀏覽器每次都要佔用解碼的時間
-      rtc.retry_at = now + std::min<uint64_t>(15000ull << std::min(rtc.failures, 6), 600000);
-      ++rtc.failures;
+      rtc.retry_at = now + rtc.retry.on_dropped(now, never_connected);
     }
     if (viewer == 0 || state != state_e::streaming) {
       return;
@@ -1009,7 +1040,9 @@ namespace gw {
           gate.require_key();
           ask_key(now);
         }
-        if (now - rtc.since > rtc_connect_ms) {
+        if (rtc.answered_at && !rtc.path && now - *rtc.answered_at > rtc_path_ms) {
+          rtc_drop(now, "no way through to the browser", true);
+        } else if (now - rtc.since > rtc_connect_ms) {
           rtc_drop(now, "connection timed out", true);
         }
         break;

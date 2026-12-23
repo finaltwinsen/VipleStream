@@ -633,6 +633,26 @@ namespace gw {
     unsettled_at = now;
   }
 
+  void rtc_retry_t::on_active(uint64_t now) {
+    active_at = now;
+    failures = 0;
+  }
+
+  uint64_t rtc_retry_t::on_dropped(uint64_t now, bool never_connected) {
+    const bool settled = active_at && now - *active_at >= settled_ms;
+    active_at.reset();
+    if (settled) {
+      quick = 0;
+    }
+    if ((never_connected || settled) && quick < quick_tries) {
+      ++quick;
+      return quick_ms;
+    }
+    const auto wait = std::min(first_ms << std::min(failures, 6), longest_ms);
+    ++failures;
+    return wait;
+  }
+
   void ws_video_gate_t::require_key() {
     waiting_key = true;
     last_idr.reset();

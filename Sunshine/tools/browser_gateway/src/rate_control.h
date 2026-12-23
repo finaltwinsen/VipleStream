@@ -173,6 +173,31 @@ namespace gw {
     std::optional<uint16_t> seq;
   };
 
+  /**
+   * @brief WebRTC 沒接上或斷掉之後，隔多久再試。
+   *
+   * 兩端都在 NAT 後面時打洞時中時不中：實車 8 次成功 3 次，成功的都不到 1 秒，前一次失敗、下一次就通。所以沒接上的前兩次馬上
+   * 重來；還是不行的話多半不是馬上會好的原因，照 15、30、60、120 秒…最長 10 分鐘，一直試只會多做白工，瀏覽器每次都要佔用解碼的時間。
+   */
+  class rtc_retry_t {
+  public:
+    static constexpr int quick_tries = 2;
+    static constexpr uint64_t quick_ms = 1000;
+    static constexpr uint64_t first_ms = 15000;
+    static constexpr uint64_t longest_ms = 600000;
+    /// 直連撐過這麼久，才又有馬上重來的額度。接上又斷的線路不可以每次都馬上重來：每切換一次都要一張關鍵幀
+    static constexpr uint64_t settled_ms = 60000;
+
+    void on_active(uint64_t now);
+    /// 收掉的那一刻呼叫，回傳再等多久。never_connected＝還沒有接通，畫面一直是另一條路在送，再試不影響它
+    uint64_t on_dropped(uint64_t now, bool never_connected);
+
+  private:
+    std::optional<uint64_t> active_at;
+    int quick {};
+    int failures {};
+  };
+
   struct feedback_t {
     uint64_t now {};
     std::optional<int64_t> delay_ms {};  ///< 單程（含回報）延遲；沒有樣本時不給
