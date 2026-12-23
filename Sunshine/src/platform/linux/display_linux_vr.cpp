@@ -25,6 +25,7 @@
 #include "src/platform/linux/vr_dual_mode.h"
 #include "src/platform/linux/vr_linux_capture.h"
 #if !defined(_WIN32)
+  #include "src/platform/linux/probe_identity.h"
   #include "src/platform/linux/vr_linux_guard.h"
 #endif
 #include "src/platform/linux/vr_linux_ipc.h"
@@ -3902,3 +3903,26 @@ namespace platf::linux_vr {
     return out;
   }
 }  // namespace platf::linux_vr
+
+#if defined(__linux__)
+namespace platf {
+  // §REVIEW-1224 P9-4：VR 編碼器探測快取的鍵（宣告與格式在 common.h）。VR 一律由 NvencCuda 編碼，開在 choose_cuda_device()
+  // 那張卡；驅動版本與其他顯示卡由 probe_identity.h 一起放進去，任何一項變了就重新探測
+  bool vr_probe_adapter_identity(uint32_t, int32_t, std::string &adapter, std::string &gpus) {
+    const int device = linux_vr::choose_cuda_device();
+    char pci[64] {};
+    if (!linux_vr::NvencCuda::device_pci_bus_id(device, pci, sizeof(pci))) {
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] encoder probe cache unavailable: CUDA device " << device << " has no PCI address";
+      return false;
+    }
+    adapter = "cuda" + std::to_string(device) + "@" + pci;
+    auto id = probe_identity::for_backend("vr", static_cast<int>(mem_type_e::cuda), adapter);
+    if (id.id.empty()) {
+      BOOST_LOG(info) << "[VIPLE-VR-LINUX] encoder probe cache unavailable: " << id.why;
+      return false;
+    }
+    gpus = std::move(id.id);
+    return true;
+  }
+}  // namespace platf
+#endif

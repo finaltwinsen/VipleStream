@@ -15,6 +15,7 @@
 // local imports
 #include <src/platform/linux/probe_identity.h>
 #include <src/video_probe_cache_2d.h>
+#include <src/vr/vr_probe_store.h>
 
 namespace fs = std::filesystem;
 namespace pi = platf::probe_identity;
@@ -406,6 +407,45 @@ TEST(ProbeIdentityLinux, CollectedIdentityChangesWithTheModuleVersion) {
   const auto after = pi::for_capture("kms", 4, "card1", t.sys(), t.proc()).id;
   ASSERT_FALSE(after.empty());
   EXPECT_NE(before, after);
+}
+
+// §REVIEW-1224 P9-4：VR 探測快取的鍵（display_linux_vr.cpp 的 vr_probe_adapter_identity）。命中的條件是整串相同
+TEST(ProbeIdentityLinux, VrKeyChangesWithTheEncodeCardAndTheDriver) {
+  fake_tree_t t;
+  t.card("card1", k_nvidia_uevent_a);
+  t.card("card2", k_nvidia_uevent_b);
+  t.module_version("nvidia", "580.95.05\n");
+  t.kernel("6.18.2-2-cachyos\n");
+  const auto key = [&](const char *adapter) {
+    return pi::for_backend("vr", 4, adapter, t.sys(), t.proc()).id;
+  };
+  const auto first = key("cuda0@0000:01:00.0");
+  ASSERT_FALSE(first.empty());
+  EXPECT_EQ(first, key("cuda0@0000:01:00.0"));  // 下一場同一張卡：要命中
+  EXPECT_NE(first, key("cuda1@0000:02:00.0"));  // 遊戲（編碼器）換到另一張
+  EXPECT_NE(first, key("cuda0@0000:02:00.0"));  // CUDA 序號重排
+
+  t.module_version("nvidia", "590.44.01\n");
+  EXPECT_NE(first, key("cuda0@0000:01:00.0"));  // 驅動換版
+
+  t.module_version("nvidia", "580.95.05\n");
+  EXPECT_EQ(first, key("cuda0@0000:01:00.0"));
+  t.card("card0", k_intel_uevent, "0x04\n");
+  EXPECT_NE(first, key("cuda0@0000:01:00.0"));  // 多了一張卡
+
+  // 落地檔：同一份字串存進去、讀回來要對得上，驅動換版就對不上
+  namespace ps = vr::probe_store;
+  ps::entry_t e;
+  e.key.adapter = ps::sanitize("cuda0@0000:01:00.0");
+  e.key.gpus = ps::sanitize(first);
+  e.state.chosen = "nvenc";
+  e.stored_unix = 1000;
+  const auto parsed = ps::parse(ps::serialize({e}), 4);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_NE(ps::find(*parsed, e.key, 1001, 3600), nullptr);
+  auto newer = e.key;
+  newer.gpus = "vr|other";
+  EXPECT_EQ(ps::find(*parsed, newer, 1001, 3600), nullptr);
 }
 
 TEST(ProbeIdentityLinux, CollectInTreeDriverUsesKernelRelease) {

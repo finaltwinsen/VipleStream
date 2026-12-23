@@ -847,13 +847,14 @@ namespace platf {
   /**
    * @brief §VR-PROBE-CACHE：上次呼叫之後顯示卡／驅動的列舉有沒有變過（VR 編碼器探測的快取要不要作廢）。
    *        自己留一個 DXGI factory：不可以借用 needs_encoder_reenumeration() 的那一個，問過它就會吃掉桌面探測要看的變動訊號。
-   * @return `true`＝變過、第一次呼叫、或無法判斷。只有 Windows 有 VR 探測，其他平台一律回 `true`（不快取）。
+   * @return `true`＝變過、第一次呼叫、或無法判斷。Windows 以外一律回 `false`：Linux 的快取鍵本身就含全部顯示卡與核心驅動版本
+   *         （下面的 vr_probe_adapter_identity），卡或驅動變了鍵就對不上，不必另外問；macOS 沒有 VR 探測，沒有鍵、不會查。
    */
 #ifdef _WIN32
   bool vr_probe_gpu_changed();
 #else
   inline bool vr_probe_gpu_changed() {
-    return true;
+    return false;
   }
 #endif
 
@@ -863,16 +864,19 @@ namespace platf {
    *
    * vr_probe_adapter_identity()：§VR-PROBE-STORE：落地快取鍵要用的卡身分（不含 LUID，重開機後仍相同）。
    * adapter＝這張卡：vendor:device:subsys:rev:驅動版本:名稱
-   * gpus＝全部硬體卡的指紋（含驅動版本、有沒有接輸出）；找不到這張卡（或不是 Windows）時 false
+   * gpus＝全部硬體卡的指紋（含驅動版本、有沒有接輸出）；找不到這張卡（或不是 Windows、Linux）時 false
+   * Linux（display_linux_vr.cpp）不看 LUID：adapter＝編碼器會開在哪個 CUDA 裝置（序號＠PCI 位址），gpus＝probe_identity.h 的字串。
    */
 #ifdef _WIN32
   bool vr_probe_pick_luid(uint32_t &low, int32_t &high);
-  bool vr_probe_adapter_identity(uint32_t low, int32_t high, std::string &adapter, std::string &gpus);
 #else
   inline bool vr_probe_pick_luid(uint32_t &, int32_t &) {
     return false;
   }
-
+#endif
+#if defined(_WIN32) || defined(__linux__)
+  bool vr_probe_adapter_identity(uint32_t low, int32_t high, std::string &adapter, std::string &gpus);
+#else
   inline bool vr_probe_adapter_identity(uint32_t, int32_t, std::string &, std::string &) {
     return false;
   }

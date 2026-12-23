@@ -1431,6 +1431,9 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
 [VIPLE-VR-ENC] probe cache cleared (<原因>, entries=<N>)
                                                                                     探測結果在行程內依「形狀＋session config 的 adapter LUID＋指定的編碼器＋hevc_mode」快取（最多 8 筆）。
                                                                                     not used＝還沒有 session config（服務啟動後的第一場、selftest 之後的第一場），照舊完整探測、不存。
+                                                                                    Linux（2.1.196 起）也有這份快取：鍵用「CUDA 裝置＠PCI 位址＋全部顯示卡與核心驅動版本」代替 LUID，
+                                                                                    沒有 adapters changed（卡或驅動變了就是 not cached）；說不出身分時先印
+                                                                                    `[VIPLE-VR-LINUX] encoder probe cache unavailable: <原因>`，再印 not used。
                                                                                     hit＝套回存下來的結果，只用 VR 形狀真的開一次編碼器確認（ms 是這一次花的時間）；這時不會再印
                                                                                     `probe: HEVC 10-bit …`、`probe shape codec=…`、`intra refresh: … supported=…`、`Found … encoder`。
                                                                                     adapters changed＝DXGI 的 adapter 列舉變過，全部作廢。cleared 的原因有兩種：

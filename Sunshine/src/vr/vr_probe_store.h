@@ -33,8 +33,8 @@ namespace vr::probe_store {
     int hz = 0;
     unsigned codec_mask = 0;
     int ir_frames = 0;
-    std::string adapter;  ///< 探測用的那張卡：vendor:device:subsys:rev:umd 驅動版本:名稱
-    std::string gpus;  ///< 全部硬體卡的指紋（同上＋有沒有接輸出），換卡、插拔螢幕到另一張卡就不同
+    std::string adapter;  ///< 探測用的那張卡：vendor:device:subsys:rev:umd 驅動版本:名稱（Linux：CUDA 序號＠PCI 位址）
+    std::string gpus;  ///< 全部硬體卡的指紋（同上＋有沒有接輸出），換卡、插拔螢幕到另一張卡就不同（Linux：probe_identity.h 的字串）
     std::string server;  ///< server 版號（編碼器清單、旗標佈局跟著版號走）
     std::string encoder;  ///< config::video.encoder
     int hevc_mode = 0;  ///< config::video.hevc_mode

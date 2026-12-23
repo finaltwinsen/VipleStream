@@ -1731,6 +1731,8 @@ namespace video {
       int ir_frames = 0;
       uint32_t luid_low = 0;  ///< display_vr_t 建 device 用的那張卡（session config 的 LUID）
       int32_t luid_high = 0;
+      std::string adapter;  ///< Linux：編碼器會開在哪個 CUDA 裝置（platf::vr_probe_adapter_identity）；Windows 留空，用上面的 LUID
+      std::string gpus;  ///< Linux：全部顯示卡與核心驅動版本；Windows 留空，另外問 vr_probe_gpu_changed()
       std::string encoder;  ///< config::video.encoder：指定的編碼器不同，選到的結果就不同
       int hevc_mode = 0;  ///< config::video.hevc_mode
       int av1_mode = 0;  ///< config::video.av1_mode
@@ -1765,22 +1767,29 @@ namespace video {
         }
         luid = ::vr::bridge::luid_t {low, high};
       }
+#elif !defined(__linux__)
+      return std::nullopt;  // 沒有 VR 擷取的平台
+#endif
       vr_probe_cache_key_t k;
       k.packed_w = shape.packed_w;
       k.packed_h = shape.packed_h;
       k.hz = shape.hz;
       k.codec_mask = shape.codec_mask;
       k.ir_frames = shape.ir_frames;
+#if defined(_WIN32) && VIPLE_VR_BRIDGE_HAS_ABI
       k.luid_low = luid->low;
       k.luid_high = luid->high;
+#elif defined(__linux__)
+      // §REVIEW-1224 P9-4：Linux 原本沒有鍵，每次 /launch 都完整探測一次（約 0.5 秒）。卡沒有 LUID，改用身分字串當鍵；
+      // 說不出來就不快取。用的是 display 開編碼器時同一套選卡規則，兩邊一定是同一張
+      if (!platf::vr_probe_adapter_identity(0, 0, k.adapter, k.gpus)) {
+        return std::nullopt;
+      }
+#endif
       k.encoder = config::video.encoder;
       k.hevc_mode = config::video.hevc_mode;
       k.av1_mode = config::video.av1_mode;
       return k;
-#else
-      (void) shape;
-      return std::nullopt;  // 沒有 VR 擷取的平台
-#endif
     }
 
     // ── §VR-PROBE-STORE（§LAUNCH-FAST 第 1 項）：同一份結果寫成檔案，服務重啟後第一場也能沿用 ──────────────
@@ -1814,9 +1823,14 @@ namespace video {
     /// 落地用的鍵；回 nullopt＝這張卡問不到身分，不查也不存
     std::optional<ps::key_t> vr_probe_store_key(const vr_probe_cache_key_t &k) {
       ps::key_t s;
+#if defined(__linux__)
+      s.adapter = k.adapter;  // 組行程內的鍵時已經問過，同一份
+      s.gpus = k.gpus;
+#else
       if (!platf::vr_probe_adapter_identity(k.luid_low, k.luid_high, s.adapter, s.gpus)) {
         return std::nullopt;
       }
+#endif
       s.adapter = ps::sanitize(s.adapter);
       s.gpus = ps::sanitize(s.gpus);
       s.packed_w = k.packed_w;
