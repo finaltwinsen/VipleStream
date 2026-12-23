@@ -248,14 +248,11 @@ namespace platf::linux_vr {
           error = "NvEncodeAPICreateInstance failed";
           return false;
         }
-#if defined(_WIN32)
         create_instance = create;
-#endif
         ready = true;
         return true;
       }
 
-#if defined(_WIN32)
       NVENCSTATUS(NVENCAPI *create_instance)(NV_ENCODE_API_FUNCTION_LIST *) = nullptr;
 
       /// §VR-WIN-RUNTIME：Windows 的 nvEncodeAPI64.dll 以「最後一次 NvEncodeAPICreateInstance 的函式表版本」為準，跟 session 的
@@ -263,6 +260,8 @@ namespace platf::linux_vr {
       /// （nvenc_d3d11::init_library，每個編碼器、每次探測都會呼叫）用 SDK 12 的版本建表 → 第一場之後我們快取的 13.0 表就失效
       /// （2026-12-08 host 實測：service 重啟後第一場成功、之後每場都 status 15）。開 session 前用 13.0 再宣告一次；
       /// 結果寫進暫存表，不動 fn（別的執行緒可能正在用）
+      /// §NVENC-REASSERT（2026-12-23）：Linux 的 libnvidia-encode 也一樣。2D 的原生編碼（nvenc_cuda_flat）每次都用 SDK 12 的版本建表，
+      /// 所以「VR → 2D → VR」的第二場 VR 一律開不起編碼器，client 看到 503，重啟服務才好
       void reassert_version() {
         if (create_instance == nullptr) {
           return;
@@ -271,7 +270,17 @@ namespace platf::linux_vr {
         again.version = NV_ENCODE_API_FUNCTION_LIST_VER;
         create_instance(&again);
       }
-#endif
+
+      /// 宣告版本、開 session。宣告與開啟之間剛好有 2D 編碼器建表時會回版本不符，再宣告一次重試
+      NVENCSTATUS open_session_ex(NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS &session, void **encoder) {
+        NVENCSTATUS status = NV_ENC_ERR_INVALID_VERSION;
+        for (int attempt = 0; attempt < 3 && status == NV_ENC_ERR_INVALID_VERSION; ++attempt) {
+          reassert_version();
+          *encoder = nullptr;
+          status = fn.nvEncOpenEncodeSessionEx(&session, encoder);
+        }
+        return status;
+      }
     };
 
     CudaApi &cuda_api() {
@@ -1327,11 +1336,8 @@ namespace platf::linux_vr {
     session.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
     session.device = ctx;
     session.apiVersion = NVENCAPI_VERSION;
-#if defined(_WIN32)
-    nv.reassert_version();
-#endif
     void *encoder = nullptr;
-    const NVENCSTATUS opened = nv.fn.nvEncOpenEncodeSessionEx(&session, &encoder);
+    const NVENCSTATUS opened = nv.open_session_ex(session, &encoder);
     if (opened == NV_ENC_SUCCESS && encoder != nullptr) {
       result = session_has_codec(nv, encoder, NV_ENC_CODEC_AV1_GUID);
       if (result < 0) {
@@ -1482,19 +1488,12 @@ namespace platf::linux_vr {
       session.deviceType = NV_ENC_DEVICE_TYPE_CUDA;
       session.device = impl_->ctx;
       session.apiVersion = NVENCAPI_VERSION;
-#if defined(_WIN32)
-      nv.reassert_version();
-#endif
-      open_status = nv.fn.nvEncOpenEncodeSessionEx(&session, &impl_->encoder);
+      open_status = nv.open_session_ex(session, &impl_->encoder);
       return open_status == NV_ENC_SUCCESS;
     };
-    // §VR-WIN-RUNTIME：Windows 失敗時把 NVENCSTATUS 帶進錯誤（Linux 的訊息照舊）
+    // 失敗時把 NVENCSTATUS 帶進錯誤（15＝函式表版本不符、10＝記憶體不足）
     auto open_failed = [&](const char *text) {
-#if defined(_WIN32)
       return std::string(text) + " (status " + std::to_string(static_cast<int>(open_status)) + ")";
-#else
-      return std::string(text);
-#endif
     };
     if (!open_session()) {
       impl_->encoder = nullptr;

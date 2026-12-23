@@ -73,18 +73,20 @@
 - **先畫進中間貼圖的遊戲分給一張卡（§EYE-INTER，預設關）** — `dual-test.conf` 的 `layer_extra = VIPLE_MIRROR_INTER=probe` 跑 Premium Bowling、Tilt Brush，看 `[VIPLE-DUAL-INTER]` 的 `left`／`right`；
   再改成 `=1`，`wrong` 要是 0。桌球不設旗標跑一次確認沒退步。
 
+### 2.1.191
+- **Linux 主機 VR → 2D → VR 不再開不起編碼器（§NVENC-REASSERT）** — 同一次 server 執行內，頭盔 VR、2D、再 VR，第二場要正常開始、沒有 `nvEncOpenEncodeSessionEx failed`。
+
 ### 2.1.189 這一批
-- **KWin 換模式不重建虛擬螢幕（§KWIN-MODE-INPLACE）** — CachyOS 用跟上次不同的解析度開場：`[VIPLE-KWIN-MODE] … path=inplace`，黑畫面比以前的 5～6 秒短；
-  120 fps 以上達得到、游標與輸入座標正常；結束後 3 秒內換解析度重連，實體螢幕不閃，結束後恢復原狀。
+- **KWin 換模式不重建虛擬螢幕（§KWIN-MODE-INPLACE）** — 換更新率開場走 `path=inplace`、換模式 0.1～0.2 秒，驗過；有一場建立虛擬螢幕本身等了 6 秒（KWin 關實體螢幕）。
+  差：120 fps 達得到、游標與輸入座標正常；結束後 3 秒內換解析度重連，實體螢幕不閃，結束後恢復原狀。
 - **FFmpeg `spatial-aq`（§NVENC-FFMPEG-AQ）** — 只有設定檔寫了 `nvenc_spatial_aq` 才送。差：走 FFmpeg 那條路量 VMAF 與編碼時間。
 - **主機換版後網頁自己重新載入、斷線期間的紀錄補送** — 瀏覽器模擬驗過。下一次換版時，開著的分頁點遊戲要先重新載入再接著開。
 - **Safari 走直連、切到背景再回來（2.1.190）** — 用假的瀏覽器驗過。差真的 iPhone（iOS 18 以上、補幀關）：log 有 `rtc=worker`、`[page] video-source rtc`，來回時間下降；
   切到別的 App 10 秒與 2 分鐘再回來要自動接回、不黑畫面。
 
 ### 2.1.188 這一批
-- **轉場時隨機顯示操作說明（§TIPS）** — 頭盔從「啟動中」遮罩到載入畫面是同一條、讀得完、遊戲出現後會收掉；雙顯卡過場右下角的字不擋畫面；
+- **轉場時隨機顯示操作說明（§TIPS）** — 頭盔從「啟動中」遮罩到載入畫面同一條驗過。差：讀得完、遊戲出現後會收掉；雙顯卡過場右下角的字不擋畫面；
   手機接鍵盤、接手把時列的內容對；Quest 沉浸式畫面看不看得到 Toast。
-- **頭盔解碼器卡死時自己重建（§VR-DEC-HANG）** — `--vr-inject-dec-stuck 500` 看 `[VIPLE-VR-DECHANG] decoder hung` 與重建後第一張；正常長場次不可以出現。
 - **補幀細線（§VR-SYNTH-LINE）** — 桌球左右移動頭看桌面中線與球網；揮拍時看手旁的背景有沒有被帶著走。
 - **AV1 掉包後不送關鍵幀就恢復（§VR-AV1-RFI，預設關）** — `vr_av1_recovery = rfi_hold` 跑真頭盔加注入丟包，跟預設比凍結長度與畫質。
 
