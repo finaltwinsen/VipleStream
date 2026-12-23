@@ -1,5 +1,5 @@
 #!/bin/bash
-# StreamGuards.h、extendBuffer、「只建一次的鎖」、2D 多連線提早回報丟幀、文字輸入與音訊補救的離線測試（獨立編譯，不接任何建置腳本）。
+# StreamGuards.h、extendBuffer、「只建一次的鎖」、控制連線的節流、2D 多連線提早回報丟幀、文字輸入與音訊補救的離線測試（獨立編譯，不接任何建置腳本）。
 #
 #   bash run_tests.sh
 #
@@ -54,6 +54,10 @@ link_with_stubs() {
 gcc $CF -w -DVIPLE_MPQUIC $INC -c "$SRC/ControlStream.c" -o "$OUT/ControlStream.o"
 link_with_stubs test_lock_once "$OUT/ControlStream.o"
 "$OUT/test_lock_once$EXE"
+
+# 同一個 ControlStream.o：連上之後有沒有把 ENet 節流設成只升不降（§REVIEW-1224 P5-1）
+link_with_stubs test_ctrl_throttle "$OUT/ControlStream.o"
+"$OUT/test_ctrl_throttle$EXE"
 
 # 真的 InputStream.c：送文字前要不要等、順序與字數（§REVIEW-1224 P5-6）
 gcc $CF -w -DVIPLE_MPQUIC $INC -c "$SRC/InputStream.c" -o "$OUT/InputStream.o"

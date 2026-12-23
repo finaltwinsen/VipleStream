@@ -276,7 +276,7 @@ VIPLE_VR_INLINE int viple_vr_dual_av1_parse_header(const unsigned char* frame, u
 // 扣掉 4 B V2 header 後必須「嚴格小於」252（§F2 runtime 檢查）。
 #define VIPLE_VR_MAX_CTRL_PAYLOAD  251
 
-// ENet throttle（F5）：VR session 在首次連線與 §Q-ENET-RECONNECT 之後都要套用。
+// ENet throttle（F5）：Sunshine 系列的 host 一律套用（平面與 VR，§REVIEW-1224 P5-1），首次連線與 §Q-ENET-RECONNECT 之後各一次。
 #define VIPLE_VR_ENET_THROTTLE_INTERVAL      5000
 #define VIPLE_VR_ENET_THROTTLE_ACCELERATION  2
 #define VIPLE_VR_ENET_THROTTLE_DECELERATION  0

@@ -595,7 +595,7 @@ static void vrRecoveryInit(void);
 static void vrRecoveryDestroy(void);
 static void vrSendThreadFunc(void* context);
 static void vrHandleS2CInline(const uint8_t* tlv, int length);
-static void configureVrThrottle(ENetPeer* p);
+static void configureCtrlThrottle(ENetPeer* p);
 
 // Initializes the control stream
 // §VR-API-GATE (ultrareview #5)：VR 公開 API（LiSendVrMessage／Tracking／
@@ -1756,10 +1756,6 @@ static void vrHandleS2CInline(const uint8_t* tlv, int length) {
     }
 }
 
-// §F5（M1a）：VR tracking 走 UNSEQUENCED，ENet 預設的 throttle 會依 RTT 變異
-// 機率性丟棄 unreliable 封包。VR session 把 deceleration 設 0，throttle 只升不降。
-// server 收到 THROTTLE_CONFIGURE 也會套用到它那端的 peer（S→C 的 unsequenced 同樣受益）。
-// 呼叫端必須持有 enetMutex，或確定沒有其他執行緒碰 peer。
 void vrLinkS2C(const uint8_t* tlv, int length) {
     // 恢復狀態機自己有鎖（vrRecMutex），可以在影像接收執行緒直接呼叫
     vrHandleS2CInline(tlv, length);
@@ -1772,14 +1768,20 @@ void vrLinkS2C(const uint8_t* tlv, int length) {
     }
 }
 
-static void configureVrThrottle(ENetPeer* p) {
-    if (p == NULL || !(VrFlags & VIPLE_VR_SF_ENABLED)) {
+// §F5／§REVIEW-1224 P5-1：ENet 依往返時間的變化調整 throttle（0～32），一有變大就往下調。throttle 低的時候 unreliable
+// 封包（VR tracking、手把體感、丟包回報）在送出前就被依比例丟掉；可靠訊息同時在途的量也跟著縮，降到 0 時只剩約一個
+// 封包，手把、鍵盤與 IDR 請求都要排隊等前面的確認。這條通道的流量很小，縮了也不會讓網路變好，所以 deceleration 設 0，
+// throttle 只升不降（連上時就是最大值）。server 收到 THROTTLE_CONFIGURE 也會套用到它那端的 peer；這是標準的 ENet 命令，
+// 舊版 host 與上游 Sunshine 都認得。GFE 沒有測過，維持 ENet 的預設。
+// 呼叫端必須持有 enetMutex，或確定沒有其他執行緒碰 peer。
+static void configureCtrlThrottle(ENetPeer* p) {
+    if (p == NULL || !IS_SUNSHINE()) {
         return;
     }
     enet_peer_throttle_configure(p, VIPLE_VR_ENET_THROTTLE_INTERVAL,
                                  VIPLE_VR_ENET_THROTTLE_ACCELERATION,
                                  VIPLE_VR_ENET_THROTTLE_DECELERATION);
-    Limelog("[VIPLE-VR-SESSION] ENet throttle configured (interval=%d accel=%d decel=%d)\n",
+    Limelog("[VIPLE-CTRL-THROTTLE] ENet throttle configured (interval=%d accel=%d decel=%d)\n",
             VIPLE_VR_ENET_THROTTLE_INTERVAL, VIPLE_VR_ENET_THROTTLE_ACCELERATION,
             VIPLE_VR_ENET_THROTTLE_DECELERATION);
 }
@@ -4211,7 +4213,7 @@ enet_reconnect_wait:
                         disconnectPending = false;
                         // §F5：重連後 peer 是新的，throttle 設定要重新套用
                         //（peer 已發布、enetReconnecting 尚未清除，持 enetMutex）
-                        configureVrThrottle(peer);
+                        configureCtrlThrottle(peer);
                         // §Q-REMOTE Fix R.3：發布完成後才打開控制平面的 ENet 路徑
                         //（順序刻意：先讓 peer 非 NULL、再清 reconnecting；無鎖
                         // 讀者不論看到哪種交錯，至少一個條件成立都會安全走 QUIC）。
@@ -5279,9 +5281,9 @@ int startControlStream(void) {
         enetRttValid = 1;
 #endif
 
-        // §F5：VR session 的 throttle 設定（controlReceiveThread 尚未建立，這裡是
+        // §F5：throttle 設定（controlReceiveThread 尚未建立，這裡是
         // 唯一碰 peer 的執行緒；命令會隨 START A 一起 flush 出去）
-        configureVrThrottle(peer);
+        configureCtrlThrottle(peer);
     }
     else {
         // NB: Do NOT use ControlPortNumber here. 47995 is correct for these old versions.

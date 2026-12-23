@@ -144,7 +144,7 @@ gaze：f16 yaw, f16 pitch, u8 conf, u8 flags, u16 sampleAgeMs                   
 
 - **頻率**：2×顯示 Hz。b5 相位對齊取樣從 GA **提前到 rc**：每幀依 latch 回授多送 1 個樣本。
 - **通道**：ch 0x07 UNSEQUENCED，沿用 C5 的 fallback。
-- **ENet throttle**：抽成 helper `configureVrThrottle(peer)`，參數 `(5000, 2, 0)`。**首次連線（`:2477-2480` 之後）和 §Q-ENET-RECONNECT（`:1756` 之後）都在 `enetMutex` 內呼叫**，只在 VR session 生效。
+- **ENet throttle**：抽成 helper `configureCtrlThrottle(peer)`，參數 `(5000, 2, 0)`。**首次連線（`:2477-2480` 之後）和 §Q-ENET-RECONNECT（`:1756` 之後）都在 `enetMutex` 內呼叫**。原本只在 VR session 生效，v2.1.196 起連 Sunshine 系列 host 的平面場次也套用（§REVIEW-1224 P5-1）。
 - **server handler**：
   - 檢查 size、version、seq，套用時鐘對映，寫 seqlock，SetEvent；
   - 沒有協商 VR 的 session 一律丟棄；

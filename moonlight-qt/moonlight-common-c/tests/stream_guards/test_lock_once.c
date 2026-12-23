@@ -2,7 +2,7 @@
 // 有沒有「只建一次、不刪」，以及收掉之後晚到的公開 API 上鎖時鎖還在不在。
 //
 // 鎖與條件變數的建立／刪除／上鎖由這裡的替身記錄（以位址辨認）；ControlStream.c 其餘沒用到的相依由
-// run_tests.sh 依 nm 的結果自動產生「被呼叫就 abort」的替身（gen_stubs.c）。這個測試只走
+// run_tests.sh 依 nm 的結果自動產生「被呼叫就 abort」的替身（<測試名>.stubs.c）。這個測試只走
 // initializeControlStream → destroyControlStream 與兩個只上鎖、看 peer 的公開函式，不會碰到那些替身。
 #include "Limelight-internal.h"
 #include "HolePunch.h"
