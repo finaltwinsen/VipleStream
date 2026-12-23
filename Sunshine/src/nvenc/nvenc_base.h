@@ -353,6 +353,7 @@ namespace nvenc {
       prof_stat_t prof_async;
       prof_stat_t prof_lock;
       prof_stat_t prof_bsize;
+      prof_stat_t prof_qp;  // §REVIEW-1224 P10 漏 5：frameAvgQP。畫面不動時還在降就是在補畫質，停在最低還很大張才是白花碼率
       uint32_t prof_calls = 0;  // 這個視窗 encode_frame 被呼叫幾次（算 calls/sec）
     } encoder_state;
   };

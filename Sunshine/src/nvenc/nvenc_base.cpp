@@ -1207,6 +1207,7 @@ namespace nvenc {
       es.prof_async.add(std::chrono::duration_cast<ms_d>(_profAfterWait - _profBeforeWait).count());
       es.prof_lock.add(std::chrono::duration_cast<ms_d>(_profAfterLock - _profAfterWait).count());
       es.prof_bsize.add(static_cast<double>(encoded_frame.data.size()));
+      es.prof_qp.add(encoded_frame.avg_qp);
       ++es.prof_calls;
       // §LOGDROP-1127：只有 info 可見時才輸出（debug 場次不需要這些統計）
       const auto window = _profExit - es.prof_window_start;
@@ -1220,13 +1221,15 @@ namespace nvenc {
                         << " encode_frame total=" << f(es.prof_total) << "ms"
                         << " wait_async_evt=" << f(es.prof_async) << "ms"
                         << " lock_bitstream=" << f(es.prof_lock) << "ms"
-                        << " bitstream_size=" << f(es.prof_bsize) << "B";
+                        << " bitstream_size=" << f(es.prof_bsize) << "B"
+                        << " qp=" << f(es.prof_qp);
         es.prof_window_start = _profExit;
         es.prof_calls = 0;
         es.prof_total.reset();
         es.prof_async.reset();
         es.prof_lock.reset();
         es.prof_bsize.reset();
+        es.prof_qp.reset();
       }
     }
 
