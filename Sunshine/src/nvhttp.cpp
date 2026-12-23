@@ -55,6 +55,7 @@
 #include "globals.h"
 #include "http_busy.h"  // §SHUTDOWN-BUSY
 #include "httpcommon.h"
+#include "loopback_host.h"
 #include "logging.h"
 #include "network.h"
 #include "stream.h"  // §BROWSER：set_browser_bitrate
@@ -1557,8 +1558,13 @@ namespace nvhttp {
     if constexpr (!std::is_same_v<SunshineHTTPS, T>) {
       const auto remote = net::addr_to_normalized_string(request->remote_endpoint().address());
       // §RELAY-AUTH：relay 代理的請求只有在附上已配對 client 的簽章時才拿完整版；沒有簽章的回精簡版，並帶一個 nonce 讓 client 簽下一個請求
-      const bool relay_unsigned = is_relay_proxy_request(request) && relay_client_uuid(request).empty();
-      if ((remote != "127.0.0.1" && remote != "::1") || relay_unsigned) {
+      const bool relay_request = is_relay_proxy_request(request);
+      const bool relay_unsigned = relay_request && relay_client_uuid(request).empty();
+      // §REVIEW-1223 R3-L2：其他從 loopback 來的，Host 也要是本機（loopback_host.h）
+      const auto host = request->header.find("Host");
+      const bool local_program = relay_request || is_browser_gateway_request(request) ||
+                                 (host != request->header.end() && ::loopback_host::matches(host->second));
+      if ((remote != "127.0.0.1" && remote != "::1") || relay_unsigned || !local_program) {
         const auto appid = proc::proc.running();
         tree.put("root.<xmlattr>.status_code", 200);
         tree.put("root.hostname", config::nvhttp.sunshine_name);
