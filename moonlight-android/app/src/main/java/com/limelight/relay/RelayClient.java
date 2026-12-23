@@ -18,17 +18,25 @@ import java.security.PrivateKey;
 import java.security.SecureRandom;
 import java.security.Signature;
 import java.security.cert.X509Certificate;
+import java.util.function.BooleanSupplier;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.json.JSONObject;
 
+import com.limelight.LimeLog;
 import com.limelight.nvstream.http.LimelightCryptoProvider;
 
 public class RelayClient {
 
     private static final String TAG = "RelayClient";
+
+    // 結束 app：連上中繼與主機的每一步最多等多久、送出 /cancel 後最多等多久（中繼代理讓主機收 30 秒，要比它長；
+    // 桌面 RelayLookup::quitApp 也是 35 秒）、最後問一次狀態的逾時（同輪詢）
+    private static final int QUIT_SETUP_TIMEOUT_MS = 10000;
+    private static final int QUIT_TIMEOUT_MS = 35000;
+    private static final int QUIT_CONFIRM_TIMEOUT_MS = 8000;
 
     public static class LookupResult {
         public boolean success;
@@ -197,6 +205,17 @@ public class RelayClient {
     public static String httpProxy(String relayUrl, String psk,
                                    String serverUuid, String path, int timeoutMs,
                                    LimelightCryptoProvider crypto, boolean[] outTlsVerified) {
+        return httpProxy(relayUrl, psk, serverUuid, path, timeoutMs, timeoutMs, crypto, outTlsVerified, null);
+    }
+
+    /**
+     * setupTimeoutMs：送出真正的請求之前，每一步（連線、握手、註冊、拿 nonce）最多等多久。
+     * maySend（選填）：真的要送出請求的那一刻才問，回 false 就不送、回 null。前面幾步可能花上好幾秒，太早問就不準了。
+     */
+    private static String httpProxy(String relayUrl, String psk,
+                                    String serverUuid, String path, int setupTimeoutMs, int timeoutMs,
+                                    LimelightCryptoProvider crypto, boolean[] outTlsVerified,
+                                    BooleanSupplier maySend) {
         if (outTlsVerified != null) {
             outTlsVerified[0] = false;
         }
@@ -227,11 +246,11 @@ public class RelayClient {
             // Connect
             if (useTls) {
                 // §REVIEW-1103：改走系統信任庫＋主機名稱驗證，自簽 relay 改用釘選（RelayTls），不再全部信任。
-                sock = RelayTls.connect(host, port, timeoutMs);
+                sock = RelayTls.connect(host, port, setupTimeoutMs);
             } else {
                 sock = new Socket();
-                sock.setSoTimeout(timeoutMs);
-                sock.connect(new InetSocketAddress(host, port), timeoutMs);
+                sock.setSoTimeout(setupTimeoutMs);
+                sock.connect(new InetSocketAddress(host, port), setupTimeoutMs);
             }
 
             InputStream in = sock.getInputStream();
@@ -252,7 +271,7 @@ public class RelayClient {
             out.write(httpReq.getBytes("UTF-8"));
             out.flush();
 
-            String hsResp = readUntilHeaderEnd(in, timeoutMs);
+            String hsResp = readUntilHeaderEnd(in, setupTimeoutMs);
             if (!isValidWebSocketHandshake(hsResp, wsKey)) {
                 return null;
             }
@@ -271,14 +290,14 @@ public class RelayClient {
             out.write(wsFrameMasked(regMsg.toString().getBytes("UTF-8")));
             out.flush();
 
-            String regResp = wsRead(in, timeoutMs);
+            String regResp = wsRead(in, setupTimeoutMs);
             if (regResp == null || !regResp.contains("registered")) {
                 return null;
             }
 
             // §RELAY-AUTH：先拿 host 發的一次性 nonce（未簽章 /serverinfo 精簡版裡的 VipleRelayNonce），
             // 再用配對私鑰對要送的請求簽章。舊版 host 不發 nonce：照舊送不簽章的請求。
-            int infoWaitMs = Math.min(timeoutMs, 10000);
+            int infoWaitMs = Math.min(setupTimeoutMs, 10000);
             ProxyResponse info = sendProxy(in, out, serverUuid,
                     "/serverinfo?uniqueid=0123456789ABCDEF", infoWaitMs);
             if (info == null || info.status != 200) {
@@ -307,6 +326,11 @@ public class RelayClient {
                 finalPath = path + (path.indexOf('?') >= 0 ? "&" : "?") + suffix;
             }
 
+            // 讀取逾時是整條連線共用的，等真正的回應時改成呼叫端給的
+            sock.setSoTimeout(timeoutMs);
+            if (maySend != null && !maySend.getAsBoolean()) {
+                return null;
+            }
             ProxyResponse resp = sendProxy(in, out, serverUuid, finalPath, timeoutMs);
             if (resp == null) {
                 return null;
@@ -329,6 +353,38 @@ public class RelayClient {
         }
 
         return null;
+    }
+
+    /**
+     * 經中繼結束主機上正在跑的 app：送 /cancel，再問一次 /serverinfo 確認。只能經中繼連到的主機，
+     * NvHTTP.quitApp() 的直連 HTTPS 只會等到逾時。規則同桌面的 RelayLookup::quitApp。不可以在主執行緒呼叫。
+     *
+     * @param maySend 真的要送出 /cancel 的那一刻才問，回 false 就不送（結果是 FAILED）。主機分不出 /cancel 是哪一場的，
+     *                連上中繼的這幾秒裡新場次已經開始的話，送出去會關到新的。
+     */
+    public static RelayQuit.Result quitApp(String relayUrl, String psk, String serverUuid,
+                                           LimelightCryptoProvider crypto, BooleanSupplier maySend) {
+        final boolean[] withheld = {false};
+        String cancelResp = httpProxy(relayUrl, psk, serverUuid, "/cancel?uniqueid=0123456789ABCDEF",
+                QUIT_SETUP_TIMEOUT_MS, QUIT_TIMEOUT_MS, crypto, null, () -> {
+                    withheld[0] = !maySend.getAsBoolean();
+                    return !withheld[0];
+                });
+        if (withheld[0]) {
+            return RelayQuit.Result.FAILED;
+        }
+        if (cancelResp == null || cancelResp.isEmpty()) {
+            LimeLog.warning("[VIPLE-QUIT] /cancel via relay got no response");
+            return RelayQuit.Result.FAILED;
+        }
+        String info = httpProxy(relayUrl, psk, serverUuid, "/serverinfo?uniqueid=0123456789ABCDEF",
+                QUIT_CONFIRM_TIMEOUT_MS, crypto);
+        int status = RelayQuit.statusCode(cancelResp);
+        int current = RelayQuit.currentGame(info);
+        LimeLog.info("[VIPLE-QUIT] /cancel via relay: status=" + (status == RelayQuit.UNKNOWN ? "?" : status)
+                + ", serverinfo " + (info == null || info.isEmpty() ? "unavailable" : "ok")
+                + ", current game " + (current == RelayQuit.UNKNOWN ? "?" : current));
+        return RelayQuit.judge(cancelResp, info);
     }
 
     // -----------------------------------------------------------------------
@@ -516,7 +572,7 @@ public class RelayClient {
     }
 
     /** 取出 XML 裡第一個 <tag>值</tag>（只用在 host 回的 serverinfo）。 */
-    private static String xmlString(String xml, String tag) {
+    static String xmlString(String xml, String tag) {
         if (xml == null) {
             return null;
         }
