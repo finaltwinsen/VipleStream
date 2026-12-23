@@ -24,6 +24,7 @@ import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
+import com.limelight.nvstream.CancelPolicy;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
@@ -105,6 +106,8 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
     private X509Certificate streamServerCert;
     // 非正常斷線時 host 會自己留著 app。connectionTerminated 會關掉這個旗標，releaseSession 才不會再送 /cancel。
     private volatile boolean releaseHostOwnership = true;
+    // §REVIEW-1223 R8 M1：連線階段失敗過（連線執行緒寫）。要不要送 /cancel 由 CancelPolicy 決定，跟 Game 一樣
+    private volatile boolean connectFailed;
     private boolean connectionStartRequested;
     private boolean released;
     private volatile boolean reportedCrash;
@@ -1179,6 +1182,8 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
     }
 
     private void failPcvrFromAnyThread(final int toastRes) {
+        // §REVIEW-1223 R8 M1：上行起不來也是這一場沒開成，跟 stageFailed 同樣處理（接續中的遊戲要留著）
+        connectFailed = true;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -1245,7 +1250,8 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         }
 
         // conn.stop() 可能在這條執行緒同步進 connectionTerminated 並改掉旗標。要先抄下來。
-        final boolean ownership = releaseHostOwnership;
+        final boolean ownership = releaseHostOwnership
+                && CancelPolicy.sendOnLeave(connectFailed, conn != null ? conn.getFreshLaunchAgeMs() : -1);
         final boolean started = connectionStartRequested;
         final String cancelHost = streamHost;
         final int cancelHttpsPort = streamHttpsPort;
@@ -1272,7 +1278,7 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
         // 跟 Game 正常離開一樣：conn.stop() 只拆串流，HTTPS /cancel 才放掉 host 上的 app。
         // quitApp() 沒有短逾時，不能放在主執行緒。這裡不等那條執行緒。
         if (started && !ownership) {
-            LimeLog.info("[VIPLE-QXR-ACT] unexpected disconnect: not sending /cancel");
+            LimeLog.info("[VIPLE-QXR-ACT] unexpected disconnect or failed connection: not sending /cancel");
         } else if (started && cancelHost != null && cancelHttpsPort != 0 && cancelCert != null) {
             // §RELEASE-GATE：換執行緒之前登記，下一場才會等這次 /cancel
             final com.limelight.nvstream.SessionReleaseGate.Ticket releaseTicket =
@@ -1574,6 +1580,10 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
 
     @Override
     public void stageFailed(final String stage, int portFlags, int errorCode) {
+        // 要在 finish 之前寫。使用者已經在離開的話，這個失敗是我們自己停連線造成的，不算
+        if (!isFinishing()) {
+            connectFailed = true;
+        }
         LimeLog.severe("[VIPLE-QXR-ACT] stageFailed stage=" + stage
                 + " portFlags=" + portFlags + " error=" + errorCode);
         // §LOGFIX-1215 LD-010：以前這裡不出聲就 finish，頭盔上只看到畫面退回清單，原因只在 log 裡。

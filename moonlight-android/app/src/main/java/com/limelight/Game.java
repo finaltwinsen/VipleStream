@@ -24,6 +24,7 @@ import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.binding.video.VkBackend;
 import com.limelight.nvstream.AutoReconnect;
+import com.limelight.nvstream.CancelPolicy;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
@@ -204,6 +205,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private final Runnable xferPickBackgroundLimit = this::onXferPickBackgroundLimit;
     private boolean fileTransferOverlayTerminal = true;
     private boolean displayedFailureDialog = false;
+    // §REVIEW-1223 R8 M1：連線階段失敗過（連線執行緒寫）。之後按對話框的「確定」離開時，不可以把接續中的遊戲關掉
+    private volatile boolean connectFailed;
     // §CONSOLE-LOGIN：host 拒絕訊息先到 displayMessage，對話框在 stageFailed 才畫。
     private volatile boolean hostNeedsLogin;
     // §LOGFIX-1215 LD-010：host 用 HTTP 拒絕啟動時給的代碼與原因（連線執行緒寫，stageFailed 取走）。
@@ -2881,7 +2884,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             // §RELEASE-GATE：app 清單的 onResume 排在這裡與 onStop（真正停連線、送 /cancel）之間，那時就點得到 app。
             // 等到 onStop 才登記的話，這段時間開的新場次看不到它，/cancel 一樣會關到新的
-            if (connecting || connected) {
+            if ((connecting || connected) && shouldCancelOnLeave()) {
                 openReleaseTicket();
             }
         }
@@ -4600,7 +4603,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
-        stopConnection(true);
+        stopConnection(shouldCancelOnLeave());
+    }
+
+    // §REVIEW-1223 R8 M1：連線失敗後離開只在遊戲是這一場新開的時候送 /cancel；沒有失敗、使用者自己離開照舊送
+    private boolean shouldCancelOnLeave() {
+        return CancelPolicy.sendOnLeave(connectFailed, conn != null ? conn.getFreshLaunchAgeMs() : -1);
     }
 
     private String vipleStreamIdForLog() {
@@ -4744,7 +4752,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     // 不放 host 擁有權。這步失敗不可擋住已經做完的 teardown。
                     try {
                         if (!releaseOwnership) {
-                            android.util.Log.i("VipleStream", "[§M.1.f] unexpected disconnect: not sending /cancel (the host keeps the app for a resume)");
+                            android.util.Log.i("VipleStream", "[§M.1.f] unexpected disconnect or failed connection: not sending /cancel (the host keeps the app for a resume)");
                         }
                         else if (releaseTicket != null && NvConnection.mayStillCancel(releaseTicket)) {
                             String uniqueId = "0123456789ABCDEF";  // same value FileTransferClient uses
@@ -4859,6 +4867,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void stageFailed(final String stage, final int portFlags, final int errorCode) {
+        // 使用者已經在離開的話，這個失敗是我們自己停連線造成的，不算
+        if (!isFinishing()) {
+            connectFailed = true;
+        }
         // §LOGDROP：先記結束原因。對話框關掉之後才會 onStop → stopConnection。
         if (streamEndError == Integer.MIN_VALUE) {
             streamEndError = errorCode;

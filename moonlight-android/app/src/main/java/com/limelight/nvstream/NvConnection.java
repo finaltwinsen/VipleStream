@@ -70,6 +70,8 @@ public class NvConnection {
     private RelayTcpTunnel relayTunnel;  // VipleStream: RTSP tunnel for relay
     // §REVIEW-1104：記錄本次 serverinfo 或 launch/resume 是否走過 relay，stop() 清掉 relayTunnel 後旗標仍保留
     private volatile boolean usedRelay = false;
+    // §REVIEW-1223 R8 M1：這一場的 /launch（不是 /resume）主機回成功的時刻（elapsedRealtime）；0＝沒有
+    private volatile long freshLaunchElapsed = 0;
 
     public NvConnection(Context appContext, ComputerDetails.AddressTuple host, int httpsPort, String uniqueId, StreamConfiguration config, LimelightCryptoProvider cryptoProvider, X509Certificate serverCert)
     {
@@ -102,6 +104,12 @@ public class NvConnection {
     // §REVIEW-1104：公開本次 serverinfo 或 launch/resume 是否走過 relay（stop() 清掉 relayTunnel 後旗標仍保留）
     public boolean isUsingRelay() {
         return usedRelay;
+    }
+
+    /** §REVIEW-1223 R8 M1：主機上的遊戲若是這一場剛用 /launch 開的，回開了多久；不是（接續、或主機沒回成功）回 -1。 */
+    public long getFreshLaunchAgeMs() {
+        long at = freshLaunchElapsed;
+        return at == 0 ? -1 : android.os.SystemClock.elapsedRealtime() - at;
     }
 
     // §STREAM-ID：這一次連線的編號。還沒 launch／resume 時是 null。
@@ -704,6 +712,7 @@ public class NvConnection {
                 context.connListener.displayMessage(appContext.getString(R.string.conn_launch_failed));
                 return false;
             }
+            freshLaunchElapsed = android.os.SystemClock.elapsedRealtime();
             if (!acceptVrSession(context)) {
                 return false;
             }
@@ -778,6 +787,9 @@ public class NvConnection {
         if (launchResp != null && launchResp.contains("sessionUrl0")) {
             // §REVIEW-1104：記錄 launch/resume 走過 relay，stop() 清掉 relayTunnel 後仍保留此旗標
             usedRelay = true;
+            if ("launch".equals(verb)) {
+                freshLaunchElapsed = android.os.SystemClock.elapsedRealtime();
+            }
             try {
                 // §QUIC-PIN（T59）：經中繼的 /launch、/resume 回應也帶 <VipleStreamQuicCertSha256>（已簽章的配對裝置）。
                 // 只有 relay 通道已驗證（wss 經 RelayTls）才採信；沒有驗證的明文 relay 可被改回應，
