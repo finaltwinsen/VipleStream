@@ -30,6 +30,7 @@
 #include "backend/hidprobe.h"   // §HID-PROBE
 #include "backend/sfenv.h"      // §SF-ENV（M2a）
 #include "backend/logdrop.h"    // §LOGDROP
+#include "backend/hostoutdated.h"  // §REVIEW-1224 P6-1：太舊的主機不送精確幀率
 #include "backend/vrhosthold.h" // §VR-HOST-ACTION
 #include "backend/vrcompatretry.h" // §VR-COMPAT-RETRY
 #include <cstdio>
@@ -3236,11 +3237,22 @@ bool Session::initialize(QQuickWindow* qtWindow)
                 const int presentsPerFrame = frucPlan.tripleActive ? 3 : 2;  // 請主機送全幀時（ratio=1）仍是補成兩倍
                 m_StreamConfig.clientRefreshRateX100 =
                     FrucPresentPace::captureFpsX100(exactHz, presentsPerFrame, m_StreamConfig.fps);
+                // 2.1.14 之前的主機收到精確值之後，就不理串流中途改幀率的要求（補幀起不來、三倍改兩倍都要靠它）
+                bool hostTooOld = false;
+                {
+                    QReadLocker computerLock(&m_Computer->lock);
+                    hostTooOld = HostOutdated::isOutdated(m_Computer->isVipleStreamPeer, true,
+                                                          m_Computer->vipleStreamVersion, QStringLiteral("2.1.14"));
+                }
+                if (hostTooOld) {
+                    m_StreamConfig.clientRefreshRateX100 = 0;
+                }
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-FRUC] display %.3f Hz, %d presents per host frame -> capture rate hint %d.%02d fps%s",
                             exactHz, presentsPerFrame,
                             m_StreamConfig.clientRefreshRateX100 / 100, m_StreamConfig.clientRefreshRateX100 % 100,
                             m_StreamConfig.clientRefreshRateX100 > 0 ? "" :
+                            hostTooOld ? " (host too old)" :
                             (exactHz > 0.0 ? " (not needed)" : " (exact refresh rate unknown)"));
             }
         }

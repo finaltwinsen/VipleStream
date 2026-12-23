@@ -408,6 +408,21 @@ static struct {
     int used;
 } preconnect;
 
+// UDP 也走中繼時，app 給的位址本來就是 127.0.0.1，Connection.c 看到兩個位址相同就不設 RtspAddrString，所以要另外看
+static bool remoteIsLoopback(void) {
+    if (RemoteAddr.ss_family == AF_INET) {
+        const unsigned char* a = (const unsigned char*)&((const struct sockaddr_in*)&RemoteAddr)->sin_addr;
+        return a[0] == 127;
+    }
+#ifdef AF_INET6
+    if (RemoteAddr.ss_family == AF_INET6) {
+        static const unsigned char loopback[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+        return memcmp(&((const struct sockaddr_in6*)&RemoteAddr)->sin6_addr, loopback, sizeof(loopback)) == 0;
+    }
+#endif
+    return false;
+}
+
 static void openPreconnects(void) {
     int i;
 
@@ -415,9 +430,9 @@ static void openPreconnects(void) {
     preconnect.firstConnectMs = -1;
     preconnect.startMs = PltGetMillis();
 
-    // 中繼隧道（RtspAddrString）照舊一條一條開：那一頭是本機的轉接程式，它再替每條連線各開一條隧道，一次來五條沒有驗過。
+    // 中繼隧道（目標是本機，或另外給了 RtspAddrString）照舊一條一條開：那一頭是本機的轉接程式，它再替每條連線各開一條隧道，一次來五條沒有驗過。
     // GFE 也照舊。
-    if (useEnet || !IS_SUNSHINE() || RtspAddrString != NULL) {
+    if (useEnet || !IS_SUNSHINE() || RtspAddrString != NULL || remoteIsLoopback()) {
         return;
     }
 

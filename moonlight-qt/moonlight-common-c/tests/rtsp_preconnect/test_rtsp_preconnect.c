@@ -203,6 +203,15 @@ int main(int argc, char** argv) {
     CHECK(shake(true, &ms) == 0);
     CHECK(ms == 10 * g_rtt + 5 * g_hostMs && g_connects == 5 && g_openNow == 0);
     RtspAddrString = NULL;
+    // UDP 也走中繼：沒有另外給位址，但目標就是本機
+    netReset(40);
+    ((struct sockaddr_in*)&RemoteAddr)->sin_family = AF_INET;
+    ((unsigned char*)&((struct sockaddr_in*)&RemoteAddr)->sin_addr)[0] = 127;
+    ((unsigned char*)&((struct sockaddr_in*)&RemoteAddr)->sin_addr)[3] = 1;
+    CHECK(shake(true, &ms) == 0);
+    CHECK(ms == 10 * g_rtt + 5 * g_hostMs && g_connects == 5 && g_openNow == 0);
+    CHECK(strstr(g_log, "0 request(s) on connections opened in advance") != NULL);
+    memset(&RemoteAddr, 0, sizeof(RemoteAddr));
     netReset(40);
     CHECK(shake(false, &ms) == 0);
     CHECK(ms == 14 * g_rtt + 7 * g_hostMs && g_connects == 7 && g_openNow == 0 && strcmp(g_order, "ODavcAP") == 0);

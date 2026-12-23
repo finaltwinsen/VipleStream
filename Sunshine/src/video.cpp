@@ -3955,7 +3955,7 @@ namespace video {
       }
 #ifdef _WIN32
       // §REVIEW-1224 P1-1：不叫 mark_good()，因為還沒編出一張。編不出來時離開 encode_run 用新幀率重建，
-      // 重建也不行就退回上一個建得起來的幀率
+      // 重建也不行就退回上一個建得起來的幀率。編出第一張之後才在 encode 成功那裡記成「建得起來」
       if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get()); avcodec_session && avcodec_session->avcodec_ctx && in_place) {
         const AVRational rate = new_x100 > 0 ? video::framerateX100_to_rational(new_x100) : AVRational {new_fps, 1};
         if (qsv_change_in_place(avcodec_session->avcodec_ctx.get(), in_place, in_place->kbps(), rate)) {
@@ -4941,8 +4941,12 @@ namespace video {
       if (in_place) {
         const auto *const avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
         if (in_place->on_encoded(avcodec_session && avcodec_session->own_key_frame)) {
-          host_idr_sent("the bitrate change crossed a level and the driver added an IDR");
+          host_idr_sent("the driver added an IDR after an in-place rate change");
           still_activity("key frame");
+        }
+        if (fps_state && desktop_fps_path) {
+          fps_state->good_fps = fps_state->fps;
+          fps_state->good_x100 = fps_state->x100;
         }
       }
       ++frame_nr;

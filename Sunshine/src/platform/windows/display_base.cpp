@@ -42,6 +42,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/linux/display_linux_vr.h"  // §VR-WIN-RUNTIME：跟 Linux 共用的 runtime 擷取＋CUDA 編碼 display
+#include "capture_phase.h"  // §CAP-PHASE：往前拉的時間要還
 #include "src/session_rules.h"  // §FPS-CHANGE：capture_rate_needs_update
 #include "src/video.h"
 
@@ -266,6 +267,8 @@ namespace platf::dxgi {
     uint32_t phase_pulls = 0;
     uint32_t phase_regroups = 0;
     std::chrono::nanoseconds phase_pull_total {0};
+    uint32_t phase_skips = 0;
+    capture_phase::debt_t phase_debt;
     std::chrono::steady_clock::time_point phase_log_last = std::chrono::steady_clock::now();
 
     // Keep the display awake during capture. If the display goes to sleep during
@@ -301,6 +304,7 @@ namespace platf::dxgi {
             const auto old_den = client_frame_rate_adjusted.Denominator;
             client_frame_rate = live_fps;
             client_frame_rate_strict = {0, 0};
+            phase_debt.reset();
             client_frame_rate_adjusted = adjust_client_frame_rate();
             frame_pacing_group_start = std::nullopt;
             frame_pacing_group_frames = 0;
@@ -355,6 +359,9 @@ namespace platf::dxgi {
                 if (phase_min_age > k_phase_target + k_phase_deadband && phase_min_age < 100ms) {
                   const auto shift = phase_min_age - k_phase_target;
                   *frame_pacing_group_start -= shift;
+                  const uint32_t skip = phase_debt.on_pull(shift, client_frame_rate_strict.Numerator, client_frame_rate_strict.Denominator);
+                  frame_pacing_group_frames += skip;
+                  phase_skips += skip;
                   ++phase_pulls;
                   phase_pull_total += shift;
                 }
@@ -365,11 +372,12 @@ namespace platf::dxgi {
               if (now - phase_log_last >= 30s) {
                 if (phase_pulls > 0 || phase_regroups > 0) {
                   BOOST_LOG(info) << "[VIPLE-CAP-PHASE] 30s: pulls=" << phase_pulls << " pulled=" << std::chrono::duration<double, std::milli>(phase_pull_total).count()
-                                  << "ms regroups=" << phase_regroups << " lastAge=" << std::chrono::duration<double, std::milli>(age).count() << "ms";
+                                  << "ms skips=" << phase_skips << " regroups=" << phase_regroups << " lastAge=" << std::chrono::duration<double, std::milli>(age).count() << "ms";
                 }
                 phase_log_last = now;
                 phase_pulls = 0;
                 phase_regroups = 0;
+                phase_skips = 0;
                 phase_pull_total = 0ns;
               }
             }
