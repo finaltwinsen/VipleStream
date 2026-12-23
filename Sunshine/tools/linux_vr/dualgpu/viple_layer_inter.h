@@ -9,6 +9,9 @@
 //   1. 猜（只影響省多少）：把一次繪圖層或一次複製叫做「節點」，記下誰讀了誰的輸出，連續看很多幀都一樣，才推論
 //      「這個節點只有左眼用得到」。節點的鍵＝附件影像與載入方式＋這一幀已經畫到哪一眼＋同樣的東西第幾次出現，
 //      所以左右眼輪流用同一張貼圖也分得開。
+//      很少出現的節點（每隔幾秒才畫一次）用「多少幀沒有新讀者」判斷看清楚了沒有，不用出現次數：不然它永遠學不滿，
+//      它讀到的東西就永遠當成兩眼都要。太久沒再發生的讀取關係會忘掉（載入畫面留下來的不可以綁住整場）。
+//      這兩個放寬都只影響猜，猜錯由下面的核對抓。
 //   2. 核對（決定對不對）：每張影像記「現在的內容在哪張卡是對的」（valid）。節點只在一張卡畫，它的輸出就只有那張卡是對的；
 //      節點讀到只在一張卡對的東西，自己的輸出也跟著只剩那張卡對；真正需要某張卡內容的人（那一眼的眼睛貼圖、
 //      複製進 XR swapchain、桌面視窗、CPU 讀回、看不懂的用途）讀到那張卡不對的影像＝猜錯了。
@@ -18,10 +21,13 @@
 // 呼叫順序必須等於執行順序（D3D 轉譯層用一條執行緒依序錄製就是這樣）；做不到的呼叫端要呼叫 disable()。
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "viple_layer_inter_diag.h"
@@ -34,7 +40,8 @@ namespace viple_dual_inter {
   inline constexpr size_t kMaxKeys = 2048;  ///< 節點表的上限；超過就全部重學
   inline constexpr size_t kMaxImgs = 4096;  ///< 追蹤的影像上限；超過就停用
   inline constexpr uint32_t kMaxFrameNodes = 4096;  ///< 一幀最多幾個節點；超過多半是「沒有在交幀」（載入畫面），全部重學
-  inline constexpr uint32_t kPruneFrames = 900;  ///< 這麼多幀沒出現的節點丟掉
+  inline constexpr uint32_t kPruneFrames = 900;  ///< 這麼多幀沒出現的節點丟掉；讀者還在、這麼多幀沒再讀的關係也忘掉
+  inline constexpr uint32_t kResolveEvery = 128;  ///< 沒有變動也每隔這麼多幀重推一次（忘掉舊關係靠這個）
   inline constexpr uint32_t kMaxMiss = 16;  ///< 整場最多猜錯幾次
   inline constexpr int kHealFrames = 2;  ///< 猜錯之後（含那一幀）幾幀不分
 
@@ -97,10 +104,27 @@ namespace viple_dual_inter {
     uint32_t keys = 0, left = 0, right = 0, both = 0, unread = 0, learning = 0, bad = 0;
     uint32_t by[8] {};  ///< 兩眼都要的節點各是什麼原因（照 Cause 的位元順序；自己直接碰到的才算，往上傳的不算）
   };
-  /// 「如果多會一種判斷」的估計：節點數與 draw 數（只算最近兩幀出現過的節點）
+  /// 「如果多會一種判斷」的估計：節點數（最近兩幀出現過的）與每幀平均的 draw 數（next_window() 以來）。
+  /// 遊戲常常隔幀輪流用兩組貼圖，同一件工作是兩個節點，所以 draw 一定要照幀平均，直接加起來會多算一倍
   struct WhatIf {
     uint32_t left = 0, right = 0, both = 0;
     uint64_t dleft = 0, dright = 0, dboth = 0;
+  };
+  /// 一個節點直接要某張卡的理由，也是往回推的起點
+  enum Root : uint8_t { kRootEyeL, kRootEyeR, kRootDesktop, kRootCompute, kRootCpu, kRootOpaque, kRootUnknown, kRootStorage, kRootMany, kRoots, kRootLearning = kRoots, kRootBad, kRootNone };
+  /// 兩張卡都要畫的那些節點，各張卡是被誰要去的（起點相同的合成一組）
+  struct Why {
+    uint64_t draws = 0;  ///< 每幀平均
+    uint32_t nodes = 0;
+    uint64_t img = 0;  ///< 這一組裡 draw 最多的那一層的第一張輸出
+    struct Side {
+      uint8_t root = kRootNone;
+      uint32_t steps = 0;  ///< 從那一層走到起點經過幾次讀取
+      uint64_t img = 0;  ///< 起點那個節點的第一張輸出
+      uint8_t phase = 0, how = 0;  ///< 起點那個節點的階段、最後一步是哪一種讀取（ReadKind 的位元）
+      uint32_t times = 0;  ///< 起點那個節點一共出現過幾次
+      uint64_t ago = 0;  ///< 起點那個節點幾幀前出現過
+    } side[2];  ///< 0 第一張卡、1 第二張卡
   };
   struct MissInfo {
     uint64_t img = 0, key = 0;
@@ -192,7 +216,7 @@ namespace viple_dual_inter {
     /// 一層結束。draws：這一層幾筆 draw（估計用）。還沒算讀的附件沒有被碰過：它的內容與「誰寫的」都照舊
     void end(Ctx &x, uint32_t draws = 0) {
       if (x.kind == Ctx::Node)
-        if (Key *k = find(x.key)) k->draws = draws;
+        if (Key *k = find(x.key)) k->wdraw += draws;
       x = {};
     }
 
@@ -245,6 +269,7 @@ namespace viple_dual_inter {
           if (how == kKeep && cross)
             if (Key *k = find(x.key)) k->keepx = true;
           if (diag_) note_read(img, s, how, cross);
+          if (how != kReal && !cross && s.f == frame_) how = kKeepOwn;
           w->add_reader(x.key, how, *this);
         }
         if (x.effect) need(img, s, 3);
@@ -326,22 +351,24 @@ namespace viple_dual_inter {
       for (auto &kv : keys_) {
         const Key &k = kv.second;
         s.keys++;
+        const uint8_t fl = flags_of(k);
+        const uint16_t ca = cause_of(k);
         if (k.bad) s.bad++;
-        else if (k.streak < kLearn) s.learning++;
+        else if (fresh(k)) s.learning++;
         else if (k.needs == 1) s.left++;
         else if (k.needs == 2) s.right++;
         else if (k.needs == 0) s.unread++;
         else {
           s.both++;
           for (int i = 0; i < 8; i++)
-            if ((k.cause & (1u << i)) && ((1u << i) != kByEyes || k.flags == 3)) s.by[i]++;
+            if ((ca & (1u << i)) && ((1u << i) != kByEyes || fl == 3)) s.by[i]++;
         }
       }
       return s;
     }
 
     /// 現在分得到多少（level 0），以及多會一種判斷的話分得到多少：
-    /// 1＝第一筆 draw 量到都蓋滿的節點不算讀到舊內容；2＝跨眼的「接著畫」一律不算（理論上限，不保證畫面對）
+    /// 1＝第一筆 draw 量到都蓋滿的節點不算讀到舊內容；2＝接著畫在另一眼或上一幀內容上的一律不算（理論上限，不保證畫面對）
     WhatIf what_if(int level) const {
       std::vector<const Key *> v;
       for (auto &kv : keys_) v.push_back(&kv.second);
@@ -349,12 +376,54 @@ namespace viple_dual_inter {
       WhatIf o;
       for (size_t i = 0; i < v.size(); i++) {
         const Key &k = *v[i];
-        if (k.seen + 2 < frame_) continue;
-        if (nd[i] == 1) o.left++, o.dleft += k.draws;
-        else if (nd[i] == 2) o.right++, o.dright += k.draws;
-        else if (nd[i] == 3) o.both++, o.dboth += k.draws;
+        const bool now = k.seen + 2 >= frame_;
+        if (nd[i] == 1) o.left += now, o.dleft += k.wdraw;
+        else if (nd[i] == 2) o.right += now, o.dright += k.wdraw;
+        else if (nd[i] == 3) o.both += now, o.dboth += k.wdraw;
       }
+      for (uint64_t *d : {&o.dleft, &o.dright, &o.dboth}) *d = per_frame(*d);
       return o;
+    }
+
+    /// what_if(level) 還是兩張卡都要的那些 draw，各張卡是被誰要去的。draw 多的在前
+    std::vector<Why> why(int level) const {
+      std::vector<const Key *> v;
+      for (auto &kv : keys_) v.push_back(&kv.second);
+      std::vector<From> from;
+      const auto nd = infer(level, &from);
+      struct Acc {
+        Why w;
+        uint64_t best = 0;
+      };
+      std::unordered_map<uint64_t, Acc> g;
+      for (size_t i = 0; i < v.size(); i++) {
+        if (nd[i] != 3 || !v[i]->wdraw) continue;
+        Why::Side sd[2];
+        uint64_t id = 7;
+        for (int c = 0; c < 2; c++) {
+          size_t at = i;
+          for (; from[at].r[c] >= 0 && sd[c].steps < v.size(); at = (size_t) from[at].r[c]) sd[c].steps++, sd[c].how = from[at].how[c];
+          const Key &k = *v[at];
+          sd[c].root = root_of(k, (uint8_t) (1 << c));
+          sd[c].img = k.img[0], sd[c].phase = k.phase, sd[c].times = k.times, sd[c].ago = frame_ - k.seen;
+          id = mix(mix(id, at), sd[c].root);
+        }
+        Acc &a = g[id];
+        a.w.nodes++;
+        a.w.draws += v[i]->wdraw;
+        if (v[i]->wdraw >= a.best) a.best = v[i]->wdraw, a.w.img = v[i]->img[0], a.w.side[0] = sd[0], a.w.side[1] = sd[1];
+      }
+      std::vector<Why> o;
+      for (auto &kv : g) o.push_back(kv.second.w), o.back().draws = per_frame(o.back().draws);
+      std::sort(o.begin(), o.end(), [](const Why &a, const Why &b) { return a.draws != b.draws ? a.draws > b.draws : a.img < b.img; });
+      return o;
+    }
+
+    /// 每幀平均（what_if、why）從這裡重新算起
+    void next_window() {
+      for (auto &kv : keys_) kv.second.wdraw = 0;
+      win_ = st_.frames;
+      if (diag_) diag_->next_window();
     }
 
     /// 被判成兩眼都要的影像，連同它的節點自己直接碰到的原因（0＝自己沒事，是後面用到它的那幾層要兩眼）
@@ -362,8 +431,8 @@ namespace viple_dual_inter {
       std::unordered_map<uint64_t, uint16_t> o;
       for (auto &kv : keys_) {
         const Key &k = kv.second;
-        if (k.seen + 2 < frame_ || (k.needs != 3 && !k.bad) || k.streak < kLearn) continue;
-        const uint16_t c = k.flags == 3 ? k.cause : (uint16_t) (k.cause & ~kByEyes);
+        if (k.seen + 2 < frame_ || (k.needs != 3 && !k.bad) || fresh(k)) continue;
+        const uint16_t c = flags_of(k) == 3 ? cause_of(k) : (uint16_t) (cause_of(k) & ~kByEyes);
         for (int i = 0; i < k.nimg; i++) o[k.img[i]] |= c;
       }
       return o;
@@ -376,25 +445,28 @@ namespace viple_dual_inter {
     }
 
     static constexpr uint8_t kCopyLoad = 0xff;  ///< Att::load：這個輸出是複製寫的（診斷用）
-    enum ReadKind : uint8_t { kReal = 1, kKeep = 2, kKeepDepth = 4 };  ///< 取樣或複製、接著畫在舊的顏色上、接著用舊的深度
+    /// 取樣或複製、接著畫在舊的顏色上、接著用舊的深度、接著畫在同一眼這一幀剛畫的東西上（顏色或深度；這種一定要）
+    enum ReadKind : uint8_t { kReal = 1, kKeep = 2, kKeepDepth = 4, kKeepOwn = 8 };
 
    private:
+    static constexpr int kKinds = 4;  ///< ReadKind 有幾種
     struct Key {
-      uint8_t flags = 0;  ///< 直接的根要哪張卡
       uint8_t needs = 3;  ///< 推論出來要哪張卡（0＝沒有人讀）
       uint8_t phase = 0;
       bool bad = false;
-      uint16_t cause = 0;
-      uint32_t streak = 0;
-      uint64_t seen = 0, changed = 0;  ///< 最近一次出現、最近一次有新讀者的幀（從 1 起）
+      uint32_t streak = 0;  ///< 連續幾次出現都沒有新讀者（要不要分給一張卡看這個）
+      uint32_t times = 0;  ///< 一共出現過幾次
+      uint64_t seen = 0, changed = 0;  ///< 最近一次出現、最近一次有新讀者的幀（從 1 起；剛建的節點算有）
+      uint32_t root[kRoots] {};  ///< 直接的根：最近一次發生在哪一幀（0＝沒有過）
       int nrd = 0, nimg = 0;
       uint64_t rd[kMaxReaders] {};
-      uint8_t rk[kMaxReaders] {};  ///< 每個讀者用過哪幾種 ReadKind
+      uint32_t rt[kMaxReaders][kKinds] {};  ///< 每個讀者每一種 ReadKind 最近一次發生在哪一幀（0＝沒有過）
       bool keepx = false;  ///< 接著畫在另一眼寫的顏色上
       bool cov_part = false;  ///< 量過第一筆 draw 沒蓋滿
       uint16_t cov_pm = 0;
-      uint32_t cov_n = 0, draws = 0;
+      uint32_t cov_n = 0;
       uint64_t cov_try = 0;
+      uint64_t wdraw = 0;  ///< next_window() 以來的 draw 數
       uint64_t img[kMaxOut + 1] {};
       void add_img(uint64_t i) {
         for (int k = 0; k < nimg; k++)
@@ -403,25 +475,68 @@ namespace viple_dual_inter {
       }
       void touch(Tracker &t) { changed = t.frame_, streak = 0, t.dirty_ = true; }
       void add_flags(uint8_t f, uint16_t why, Tracker &t) {
-        cause |= why;
-        if ((flags | f) == flags) return;
-        flags |= f;
-        touch(t);
+        const uint8_t old = flags_of(*this);
+        if (why & kByEyes) {
+          if (f & 1) root[kRootEyeL] = (uint32_t) t.frame_;
+          if (f & 2) root[kRootEyeR] = (uint32_t) t.frame_;
+        }
+        for (int i = 1; i < 8; i++)
+          if (why & (1u << i)) root[kRootDesktop + i - 1] = (uint32_t) t.frame_;
+        if (flags_of(*this) != old) touch(t);
       }
       void add_reader(uint64_t k, uint8_t how, Tracker &t) {
-        for (int i = 0; i < nrd; i++)
-          if (rd[i] == k) return (void) (rk[i] |= how);
-        if (nrd >= kMaxReaders) return add_flags(3, kByMany, t);
-        rk[nrd] = how;
-        rd[nrd++] = k;
-        touch(t);
+        const Key *q = t.find(k);
+        const uint64_t last = q ? q->seen : t.frame_;
+        int at = -1;
+        for (int i = 0; i < nrd && at < 0; i++)
+          if (rd[i] == k) at = i;
+        if (at < 0) {
+          if (nrd >= kMaxReaders) return add_flags(3, kByMany, t);
+          at = nrd++;
+          rd[at] = k;
+          for (uint32_t &x : rt[at]) x = 0;
+        }
+        bool grew = false;
+        for (int i = 0; i < kKinds; i++)
+          if (how & (1 << i)) grew = grew || !live(rt[at][i], last), rt[at][i] = (uint32_t) t.frame_;
+        if (grew) touch(t);
       }
     };
+    /// 上一次發生在 at 幀的關係，到 last 幀還算不算數
+    static bool live(uint32_t at, uint64_t last) { return at && at + (uint64_t) kPruneFrames >= last; }
+    static uint8_t kinds_of(const Key &w, int i, const Key &q) {  ///< 讀者 q（w 的第 i 個）還算數的讀取種類
+      uint8_t m = 0;
+      for (int j = 0; j < kKinds; j++)
+        if (live(w.rt[i][j], q.seen)) m |= (uint8_t) (1 << j);
+      return m;
+    }
+    static uint8_t root_mask(int r) { return r == kRootEyeL || r == kRootDesktop ? 1 : r == kRootEyeR ? 2 : 3; }
+    static uint8_t flags_of(const Key &k) {  ///< 直接的根要哪張卡
+      uint8_t f = 0;
+      for (int r = 0; r < kRoots; r++)
+        if (live(k.root[r], k.seen)) f |= root_mask(r);
+      return f;
+    }
+    static uint16_t cause_of(const Key &k) {
+      uint16_t c = live(k.root[kRootEyeL], k.seen) || live(k.root[kRootEyeR], k.seen) ? (uint16_t) kByEyes : (uint16_t) 0;
+      for (int r = kRootDesktop; r < kRoots; r++)
+        if (live(k.root[r], k.seen)) c |= (uint16_t) (1u << (r - kRootDesktop + 1));
+      return c;
+    }
+    uint8_t root_of(const Key &k, uint8_t card) const {
+      if (k.bad) return kRootBad;
+      if (fresh(k)) return kRootLearning;
+      for (int r = 0; r < kRoots; r++)
+        if ((root_mask(r) & card) && live(k.root[r], k.seen)) return (uint8_t) r;
+      return kRootNone;
+    }
+    /// 還不知道誰會讀它。看過了幾「幀」，不看出現幾次：每隔幾秒才出現一次的節點，它的讀者在那一幀就看完了
+    bool fresh(const Key &k) const { return frame_ - k.changed < kLearn; }
     struct ImgSt {
       uint64_t w = 0;  ///< 目前內容是哪個節點寫的（0＝不是節點）
       uint64_t by = 0;  ///< 只剩一張卡對，是哪個節點造成的
       uint8_t valid = 3;
-      uint64_t f = 0;  ///< 哪一幀寫的（診斷用）
+      uint64_t f = 0;  ///< 哪一幀寫的
     };
 
     template <class F>
@@ -489,8 +604,9 @@ namespace viple_dual_inter {
       x.kind = Ctx::Node;
       x.key = id ? id : 1;
       Key &k = keys_[x.key];
-      if (!k.seen) dirty_ = true;
+      if (!k.seen) k.touch(*this);
       k.seen = frame_;
+      k.times++;
       k.phase = phase_;
       st_.nodes++;
       return &k;
@@ -548,9 +664,10 @@ namespace viple_dual_inter {
           dirty_ = true;
           continue;
         }
+        if (frame_ - k.changed == kLearn) dirty_ = true;
         ++it;
       }
-      if (dirty_) solve();
+      if (dirty_ || frame_ % kResolveEvery == 0) solve();
       if (heal_ > 0 && --heal_ == 0)
         // 補救的那一幀兩張卡都整張重畫過了。只剩「前一幀的畫面混進來」的（TAA 歷史）會慢慢淡掉，不再算不對；
         // 不這樣的話它每一幀都從上一幀繼承，永遠回不來
@@ -561,44 +678,61 @@ namespace viple_dual_inter {
       occ_.clear();
     }
 
+    struct From {
+      int r[2] {-1, -1};  ///< 這張卡是從哪個讀者來的（keys_ 走訪順序的編號；-1＝自己就是根）
+      uint8_t how[2] {};
+    };
     /// 往回推：一個節點要哪張卡＝直接的根＋所有讀者要的。有迴圈（TAA 讀上一幀），所以求最小不動點。
-    /// 回傳的順序＝keys_ 走訪的順序。level 見 what_if
-    std::vector<uint8_t> infer(int level) const {
+    /// 回傳的順序＝keys_ 走訪的順序。level 見 what_if。from：記下每一位元最先從哪裡來（一層一層往回，所以是最短的那條）
+    std::vector<uint8_t> infer(int level, std::vector<From> *from = nullptr) const {
       std::vector<const Key *> v;
       std::unordered_map<uint64_t, uint32_t> at;
       v.reserve(keys_.size());
       at.reserve(keys_.size());
       for (auto &kv : keys_) at[kv.first] = (uint32_t) v.size(), v.push_back(&kv.second);
       std::vector<uint8_t> nd(v.size());
-      std::vector<std::vector<uint32_t>> rd(v.size());
+      std::vector<std::vector<std::pair<uint32_t, uint8_t>>> rd(v.size());
+      if (from) from->assign(v.size(), {});
       for (size_t i = 0; i < v.size(); i++) {
         const Key &k = *v[i];
-        nd[i] = k.bad || k.streak < kLearn ? 3 : k.flags;  // 還沒學滿的讀者：當成兩眼都要
+        nd[i] = k.bad || fresh(k) ? 3 : flags_of(k);  // 還沒看清楚的讀者：當成兩眼都要
         for (int j = 0; j < k.nrd; j++) {
           const auto r = at.find(k.rd[j]);
           if (r == at.end()) continue;
           const Key &q = *v[r->second];
-          if (level >= 1 && k.rk[j] == kKeep && q.cov_n && !q.cov_part) continue;
-          if (level >= 2 && !(k.rk[j] & kReal) && q.phase != k.phase) continue;
-          rd[i].push_back(r->second);
+          uint8_t m = kinds_of(k, j, q);
+          if (level >= 1 && q.cov_n && !q.cov_part) m &= (uint8_t) ~kKeep;
+          if (level >= 2) m &= kReal | kKeepOwn;
+          if (m) rd[i].push_back({r->second, m});
         }
       }
       for (bool ch = true; ch;) {  // 只會變大，一定停
         ch = false;
+        const auto was = nd;  // 一輪只走一步：from 記到的才會是最短的
         for (size_t i = 0; i < v.size(); i++)
-          for (uint32_t r : rd[i])
-            if ((nd[i] | nd[r]) != nd[i]) nd[i] |= nd[r], ch = true;
+          for (const auto &[r, m] : rd[i]) {
+            const uint8_t add = was[r] & (uint8_t) ~nd[i];
+            if (!add) continue;
+            nd[i] |= add, ch = true;
+            for (int c = 0; from && c < 2; c++)
+              if (add & (1 << c)) (*from)[i].r[c] = (int) r, (*from)[i].how[c] = m;
+          }
       }
       return nd;
     }
 
     void solve() {
       dirty_ = false;
-      for (auto &kv : keys_) {  // 丟掉已經不存在的讀者
+      for (auto &kv : keys_) {  // 丟掉已經不存在的讀者與太久沒再發生的關係
         Key &k = kv.second;
         int n = 0;
-        for (int j = 0; j < k.nrd; j++)
-          if (keys_.count(k.rd[j])) k.rk[n] = k.rk[j], k.rd[n++] = k.rd[j];
+        for (int j = 0; j < k.nrd; j++) {
+          const auto q = keys_.find(k.rd[j]);
+          if (q == keys_.end() || !kinds_of(k, j, q->second)) continue;
+          k.rd[n] = k.rd[j];
+          std::copy(std::begin(k.rt[j]), std::end(k.rt[j]), std::begin(k.rt[n]));
+          n++;
+        }
         k.nrd = n;
       }
       const auto nd = infer(0);
@@ -606,11 +740,17 @@ namespace viple_dual_inter {
       for (auto &kv : keys_) kv.second.needs = nd[i++];
     }
 
+    uint64_t per_frame(uint64_t sum) const {
+      const uint64_t n = st_.frames > win_ ? st_.frames - win_ : 1;
+      return (sum + n / 2) / n;
+    }
+
     Mode mode_;
     bool off_ = false, dirty_ = false;
     int heal_ = 0;
     uint8_t phase_ = 0, sc_mask_ = 0;
     uint64_t frame_ = 1;
+    uint64_t win_ = 0;  ///< next_window() 時的 st_.frames
     uint32_t frame_nodes_ = 0;
     std::unordered_map<uint64_t, Key> keys_;
     std::unordered_map<uint64_t, uint32_t> occ_;

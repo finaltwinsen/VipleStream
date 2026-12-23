@@ -112,7 +112,8 @@ variable rate shading（`VK_KHR_fragment_shading_rate` 的密度附件）少算�
 
 - 值：不設或 `0` 關、`probe` 只學與統計、`1` 分眼。只在 `VIPLE_MIRROR_MP=1`、DXVK、兩眼用複製交給 XR swapchain 時作用。
 - 猜：節點＝一次繪圖層或一次影像複製，鍵＝附件與載入方式＋這一幀畫到哪一眼＋第幾次出現（左右眼共用一張貼圖也分得開）。
-  記下誰讀了誰的輸出，連續 30 幀沒有新的讀者才推論；只有一眼用得到才只給那張卡。
+  記下誰讀了誰的輸出，連續 30 幀沒有新的讀者才推論；只有一眼用得到才只給那張卡。很少出現的層也是等 30 幀，不是等它出現 30 次
+  （不然它讀到的整串永遠當成兩眼都要）；900 幀沒再發生的讀取會忘掉。
 - 核對：每張影像記「內容在哪張卡是對的」，經過兩張都畫的繪圖層與複製也會往下傳。那一眼的眼睛貼圖、桌面視窗、CPU 讀回、compute 或看不懂的
   用途讀到不對的內容＝猜錯：這一對與下一對不送（§DUAL-TAINT），那個節點永遠改回兩張都畫。滿 16 次整場停用。
 - 當成兩眼都要：compute 用到、拷到 buffer、陣列或 mipmap 的貼圖、會寫 storage 或 transform feedback 的繪圖層、沒清就接著畫在另一眼上面的。
@@ -120,7 +121,7 @@ variable rate shading（`VK_KHR_fragment_shading_rate` 的密度附件）少算�
   之前就用 `vkCmdClearAttachments` 整張清掉、整層沒有 draw、綁了深度但每一筆 draw 都沒開深度／模板／depth bounds 測試。唯讀的深度只算讀、不算寫。
 - 會不會寫 storage、讀了哪幾個 set 看 pipeline 的 SPIR-V（`viple_layer_inter_spv.h`），看不懂的 shader 才看 set layout 的型別
   （DXVK 把唯讀的 StructuredBuffer 也翻成 `STORAGE_BUFFER`）。
-- `probe` 另外列出每一張要兩眼的貼圖與原因，並用 occlusion query 量「接著畫的那一層，第一筆 draw 有沒有蓋滿整張」，估計多會這個判斷能多分多少。
+- `probe` 另外列出還是兩張都要的 draw 是被哪一層要去的（`why both`）、每一張要兩眼的貼圖與原因，並用 occlusion query 量「接著畫的那一層，第一筆 draw 有沒有蓋滿整張」，估計多會這個判斷能多分多少。
   這是量測、不是判斷，`1` 不會拿來用；要用的話怎麼做見 `docs/specs/linux_vr_backend_v2.md` §4.5.1。
 - 整個停用：繪圖層在一條以上的執行緒錄、command buffer 會重複送、次級 command buffer、兩眼並排在同一張貼圖（那個另有做法）。
 - 已知限制：只在一張卡畫過、之後不再畫、突然給另一眼用的貼圖，會抓到並停送兩對，但那張卡上的內容要等遊戲重畫才會對。

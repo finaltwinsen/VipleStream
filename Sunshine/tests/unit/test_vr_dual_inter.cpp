@@ -522,8 +522,183 @@ TEST(VrDualInter, DiagnosticsNameTheCarryOver) {
   g.t.cover(key, 99, 100);  // 有一次沒蓋滿就不算
   EXPECT_EQ(g.t.cover_of(key), 990);
   EXPECT_EQ(g.t.what_if(1).dboth, 5u);
+  g.t.next_window();
+  EXPECT_EQ(g.t.what_if(0).dboth, 0u);
   g.t.gone(1);
   EXPECT_EQ(g.t.diag()->find(1), nullptr);
+}
+
+namespace {
+  // 2026-12-23 在兩張相同的卡上量到的一款遊戲（Unity 內建管線經 DXVK）的樣子，照它的統計一層一層排出來：
+  //   反射兩張（兩眼都取樣）→ 每眼：場景（兩組 HDR 目標隔幀輪流、整張清掉）→ 亮部 → 六級縮小模糊（每級兩張小圖、三層）→ 合成 → 眼睛貼圖，
+  //   最後桌面鏡像。後處理的 14 張貼圖兩眼共用、沒有清就用滿版四邊形直接蓋上去（保留另一眼的內容）。
+  struct SharedBloom {
+    enum Extra { Plain, RareReader, RightReadsLeft, ComputeReadsLeft, DesktopReadsLeft };
+    static constexpr uint64_t kComposite = 3, kBright = 4;
+    Tracker t {Mode::Probe};
+    int f = 0;
+    Extra extra = Plain;
+    bool full = true;  // 滿版四邊形真的蓋滿
+    std::map<uint64_t, uint8_t> sides;  // 這一幀第一次畫每張貼圖的那一層分給誰（右眼的加 1000）
+    int eye_now = 1;
+
+    void layer(std::vector<Att> o, std::vector<uint64_t> in, uint32_t draws, int eye = 0, bool desktop = false) {
+      Ctx x;
+      const uint8_t side = t.begin(x, o.data(), (int) o.size(), eye, desktop, 1, true, true);
+      sides.emplace(o[0].img + (eye_now == 2 ? 1000 : 0), side);
+      const bool q = t.want_cover(x);
+      const uint64_t key = x.key;
+      t.note_draw(x, 6, 1, 1);
+      t.draw(x, false);
+      for (uint64_t i : in) t.read(x, i, kByOpaque);
+      t.end(x, draws);
+      if (q) t.cover(key, full ? 100 : 99, 100);
+    }
+    void frame() {
+      f++;
+      sides.clear();
+      eye_now = 1;
+      const Att depth17 = Game::depth(17, false), depth19 = Game::depth(19, false), depth20 = Game::depth(20, false);
+      layer({Game::att(18), depth17}, {}, 5);
+      layer({Game::att(1), depth19}, {18}, 1);
+      layer({Game::att(18), depth17}, {}, 5);
+      layer({Game::att(2), depth20}, {18}, 1);
+      const uint64_t hdr = 21 + 2 * (f & 1);
+      for (int e = 1; e <= 2; e++) {
+        eye_now = e;
+        if (e == 2) t.cleared(hdr), t.cleared(hdr + 1);
+        layer({Game::att(hdr), Game::depth(hdr + 1, false)}, {1, 2}, e == 1 ? 110 : 113);
+        layer({Game::att(kBright, true)}, {hdr}, 1);
+        std::vector<uint64_t> all {hdr};
+        for (uint64_t from = kBright, a = 5; a <= 15; from = a, a += 2) {
+          std::vector<uint64_t> in {from};
+          if (extra == RightReadsLeft && e == 2 && a == 5) in.push_back(kComposite);
+          layer({Game::att(a, true)}, in, 1);
+          layer({Game::att(a + 1, true)}, {a}, 1);
+          layer({Game::att(a, true)}, {a + 1}, 1);
+          all.push_back(a);
+        }
+        layer({Game::att(kComposite, true)}, all, 1);
+        std::vector<uint64_t> last {kComposite};
+        if (e == 1) {
+          Ctx none;
+          if (extra == ComputeReadsLeft) t.read(none, kComposite, kByCompute);
+          if (extra == DesktopReadsLeft) layer({Game::att(kWin, false, false)}, {kComposite}, 1, 0, true);
+          // 每隔幾秒才出現一次的一層，輸出也隔幀輪流用兩張
+          if (extra == RareReader && f % 211 < 2) layer({Game::att(40 + (f & 1))}, {kComposite}, 1), last.push_back(40 + (f & 1));
+        }
+        layer({Game::att(e == 1 ? kEyeL : kEyeR, true, false)}, last, 2, e);
+      }
+      layer({Game::att(60)}, {kEyeL}, 1);
+      layer({Game::att(61 + (f & 1))}, {60}, 1);
+      layer({Game::att(kWin, false, false)}, {61u + (f & 1)}, 1, 0, true);
+      t.copy(kEyeL, Game::att(kSc, false, false), 1, false, true, 1);
+      t.submit_eyes(1);
+      t.copy(kEyeR, Game::att(kSc, false, false), 2, false, true, 1);
+      t.submit_eyes(2);
+    }
+    void run(int n) {
+      for (int i = 0; i < n; i++) frame();
+    }
+  };
+}  // namespace
+
+// 那份統計是 known=53 both=48 left=3 learning=2、把接著畫的都切掉之後右眼整串分得開而左眼整串分不開，而且沒有記到任何原因。
+// 能同時得到這些數字的只有「左眼最後一層的輸出偶爾被一個很少出現的層讀走」：它學滿 30 次之前一律當成兩眼都要，
+// 每隔幾秒才出現一次就永遠學不滿，讀到的整串都被綁住。其他原因（右眼讀、compute、桌面視窗）都會留下名字，或擋的是別的東西
+TEST(VrDualInter, RareReaderDoesNotHoldBackAWholeEye) {
+  for (int e = SharedBloom::Plain; e <= SharedBloom::DesktopReadsLeft; e++) {
+    SharedBloom g;
+    g.extra = (SharedBloom::Extra) e;
+    g.t.enable_diag();
+    g.run(300);
+    g.t.next_window();
+    g.run(1700);
+    SCOPED_TRACE(e);
+    const Summary s = g.t.summary();
+    EXPECT_EQ(s.keys, e == SharedBloom::RareReader ? 53u : 51u);
+    EXPECT_EQ(s.learning, 0u);
+    const WhatIf now = g.t.what_if(0), cut = g.t.what_if(1), all = g.t.what_if(2);
+    EXPECT_EQ(now.dleft, 2u);  // 桌面鏡像那兩層
+    EXPECT_EQ(now.dright, 0u);
+    EXPECT_EQ(now.dboth, 275u);  // 5+1+5+1、110+20、113+20
+    // 反射 12 筆兩眼都要；右眼整串 133 筆只給第二張卡
+    EXPECT_EQ(cut.dright, 133u);
+    const bool held = e == SharedBloom::RightReadsLeft || e == SharedBloom::ComputeReadsLeft;
+    EXPECT_EQ(cut.dleft, held ? 2u : 132u);
+    EXPECT_EQ(cut.dboth, held ? 142u : 12u);
+    EXPECT_EQ(all.dleft, cut.dleft);
+    // 擋住的是誰，直接說得出來
+    const auto why = g.t.why(1);
+    ASSERT_FALSE(why.empty());
+    if (e == SharedBloom::ComputeReadsLeft) {
+      EXPECT_EQ(why[0].side[1].root, kRootCompute);
+      EXPECT_EQ(why[0].side[1].img, SharedBloom::kComposite);
+    } else if (e == SharedBloom::RightReadsLeft) {
+      EXPECT_EQ(why[0].side[0].root, kRootEyeL);
+      EXPECT_EQ(why[0].side[1].root, kRootEyeR);
+      EXPECT_EQ(why[0].draws, 142u);  // 左眼整串 130 筆與反射 12 筆：起點一樣
+      EXPECT_EQ(g.t.diag()->find(SharedBloom::kComposite)->read_other, 1700u);
+    } else {
+      EXPECT_EQ(why.size(), 1u);
+      EXPECT_EQ(why[0].draws, 12u);
+      EXPECT_EQ(why[0].side[0].root, kRootEyeL);
+      EXPECT_EQ(why[0].side[1].root, kRootEyeR);
+    }
+  }
+}
+
+// 很少出現的層自己還沒看清楚的那段時間：說得出是它擋的、出現過幾次
+TEST(VrDualInter, WhyNamesTheReaderThatIsStillUnknown) {
+  Game g;
+  int n = 0;
+  auto f = [&](Game &g) {
+    g.layer({Game::att(1)}, {}, 4);
+    if (n++ == 100) g.layer({Game::att(7)}, {1});
+    g.eye(1, 1);
+    g.eye(2, 5);
+  };
+  g.run(100, f);
+  EXPECT_EQ(g.sides[0], 1);
+  g.run(5, f);
+  ASSERT_FALSE(g.t.why(0).empty());
+  g.run(10, f);
+  for (const Why &w : g.t.why(0)) {
+    EXPECT_EQ(w.side[1].root, kRootLearning);
+    EXPECT_NE(w.side[1].times, 0u);
+  }
+  g.run(40, f);
+  EXPECT_EQ(g.sides[0], 1);  // 那一層的輸出沒有人讀：不擋
+  EXPECT_TRUE(g.t.why(0).empty());
+  EXPECT_EQ(g.t.stats().miss, 0u);
+}
+
+// 載入畫面時右眼讀過左眼那張，之後再也沒有：不可以一輩子記著。忘掉之後真的又讀到，照樣當場抓到
+TEST(VrDualInter, ReadsThatStoppedHappeningAreForgotten) {
+  for (int direct = 0; direct < 2; direct++) {
+    Game g;
+    bool cross = true;
+    auto f = [&](Game &g) {
+      g.pass({Game::att(1)}, {});
+      g.eye(1, 1);
+      g.pass({Game::att(2)}, cross && !direct ? std::vector<uint64_t> {1} : std::vector<uint64_t> {});
+      if (cross && direct) g.pass({Game::att(kEyeR, true, false)}, {2, 1}, 2);
+      else g.eye(2, 2);
+    };
+    g.run(100, f);
+    EXPECT_EQ(g.sides[0], 3) << direct;
+    cross = false;
+    g.run(300, f);
+    EXPECT_EQ(g.sides[0], 3) << direct;  // 還沒過期
+    g.run((int) (kPruneFrames + kResolveEvery + kLearn), f);
+    EXPECT_EQ(g.sides[0], 1) << direct;
+    EXPECT_EQ(g.sides[2], 2) << direct;
+    EXPECT_EQ(g.t.stats().miss, 0u);
+    cross = true;
+    g.run(1, f);
+    EXPECT_EQ(g.t.stats().miss, 1u);
+    EXPECT_TRUE(g.t.healing());
+  }
 }
 
 namespace {
@@ -592,6 +767,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
       std::vector<uint64_t> out, in;
       bool keeps, may;
       int how = 0;  // keeps 時：0 直接接著畫、1 先整張清掉才畫、2 開了沒畫
+      uint32_t every = 1;  // 每幾幀才出現一次
     };
     std::vector<P> frame;
     auto make = [&] {
@@ -608,6 +784,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
           if (p.keeps && std::find(have.begin(), have.end(), p.out[0]) == have.end()) p.keeps = false;
           if (p.keeps && p.eye == 0) p.how = (int) r(4) % 3;
           if (p.eye == 3 && p.in[0] == p.out[0]) continue;
+          if (r(10) == 0) p.every = 2 + r(60);
           have.push_back(p.out[0]);
           frame.push_back(p);
         }
@@ -619,7 +796,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
     auto dump = [](const std::vector<P> &v) {
       std::string o;
       for (const P &p : v) {
-        o += "\n  eye=" + std::to_string(p.eye) + " out=" + std::to_string(p.out[0]) + (p.keeps ? " keeps" + std::to_string(p.how) : "") + (p.may ? "" : " fixed") + " in=";
+        o += "\n  eye=" + std::to_string(p.eye) + " out=" + std::to_string(p.out[0]) + (p.keeps ? " keeps" + std::to_string(p.how) : "") + (p.may ? "" : " fixed") + (p.every > 1 ? " every" + std::to_string(p.every) : "") + " in=";
         for (uint64_t x : p.in) o += std::to_string(x) + ",";
       }
       return o;
@@ -639,6 +816,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
       std::set<uint64_t> done;
       for (size_t i = 0; i < frame.size(); i++) {
         const P &p = frame[i];
+        if ((uint32_t) f % p.every) continue;
         uint8_t side = 3;
         bool written = true;
         for (uint64_t x : p.in) written = written && done.count(x) && x != p.out[0];

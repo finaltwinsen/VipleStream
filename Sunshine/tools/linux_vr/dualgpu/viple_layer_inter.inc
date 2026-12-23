@@ -586,13 +586,37 @@ void ei_image_gone(uint64_t key) {
   if (ei_live()) g_ei.t.gone(key);
 }
 
+// probe：還是兩張卡都要的 draw，是被誰要去的。只看「哪些原因碰到它」不夠：很少出現的層、猜錯過的層擋住整串時，那些原因全是 0
+void ei_report_why(int level, const char *what) {
+  using namespace viple_dual_inter;
+  static const char *const kRoot[] = {"left-eye-image", "right-eye-image", "desktop", "compute", "cpu", "untracked-pass", "unknown-command", "shader-writes-storage", "too-many-readers", "reader-not-known-yet", "wrong-guess-before", "nothing"};
+  static_assert(sizeof kRoot / sizeof kRoot[0] == kRootNone + 1);
+  static const char *const kPhase[] = {"left", "right", "after"};
+  auto tex = [](uint64_t img) {
+    char b[64];
+    auto it = g.images.find(img);
+    std::snprintf(b, sizeof b, "%ux%u fmt=%d", it == g.images.end() ? 0 : it->second.w, it == g.images.end() ? 0 : it->second.h, it == g.images.end() ? 0 : (int) it->second.format);
+    return std::string(b);
+  };
+  auto side = [&](const Why::Side &x) {
+    char b[200];
+    std::snprintf(b, sizeof b, "%s (%u reads later, last one %s; pass on %s in phase %s, seen %u times, last %llu frames ago)", kRoot[x.root], x.steps, !x.steps ? "none" : x.how & Tracker::kReal ? "sampled" : x.how & Tracker::kKeepOwn ? "drawn-over-same-eye" : "drawn-over-old-content",
+      tex(x.img).c_str(), kPhase[x.phase < 3 ? x.phase : 0], x.times, (unsigned long long) x.ago);
+    return std::string(b);
+  };
+  const auto v = g_ei.t.why(level);
+  for (size_t i = 0; i < v.size() && i < 5; i++)
+    logfmt("[VIPLE-DUAL-INTER] why both (%s) %zu/%zu: %llu draws/frame in %u passes, largest on %s | GPU 1 for %s | GPU 2 for %s", what, i + 1, v.size(), (unsigned long long) v[i].draws, v[i].nodes, tex(v[i].img).c_str(), side(v[i].side[0]).c_str(),
+      side(v[i].side[1]).c_str());
+}
+
 // probe：被判成兩眼都要的貼圖，每張一行。30 秒一輪、整場最多 6 輪、每輪最多 24 張（自己有原因的先，再照「面積×層數」）
 void ei_report_images() {
   using namespace viple_dual_inter;
   Diag *dg = g_ei.t.diag();
   if (!dg || g_eic.reps >= 6) return;
   const uint64_t now = now_ns(), fr = g_ei.t.stats().frames;
-  if (!g_eic.rep_ns) return (void) (g_eic.rep_ns = now, g_eic.rep_frame = fr, dg->next_window());
+  if (!g_eic.rep_ns) return (void) (g_eic.rep_ns = now, g_eic.rep_frame = fr, g_ei.t.next_window());
   if (now - g_eic.rep_ns < 30ull * 1000000000ull || fr < g_eic.rep_frame + 300) return;
   const double d = (double) (fr - g_eic.rep_frame);
   g_eic.rep_ns = now;
@@ -618,6 +642,8 @@ void ei_report_images() {
   logfmt("[VIPLE-DUAL-INTER] what-if (draws/frame left/right/both): now=%llu/%llu/%llu full-cover-draws-cut=%llu/%llu/%llu every-carry-over-cut=%llu/%llu/%llu (the last one is only an upper bound)", (unsigned long long) w0.dleft,
     (unsigned long long) w0.dright, (unsigned long long) w0.dboth, (unsigned long long) w1.dleft, (unsigned long long) w1.dright, (unsigned long long) w1.dboth, (unsigned long long) w2.dleft, (unsigned long long) w2.dright,
     (unsigned long long) w2.dboth);
+  ei_report_why(0, "now");
+  ei_report_why(1, "full-cover-draws-cut");
   logfmt("[VIPLE-DUAL-INTER] textures needed by both eyes: %zu (report %d of 6, listing up to 24)", v.size(), g_eic.reps);
   static const char *const kHow[] = {"none", "pass", "copy", "copy-part", "clear-image", "sampled"};
   static const char *const kLoad[] = {"load", "clear", "dontcare"};
@@ -654,7 +680,7 @@ void ei_report_images() {
       (int) im.format, (unsigned) im.samples, (unsigned) im.usage, x.w[0] / d, x.w[1] / d, x.w[2] / d, kHow[t.how < 6 ? t.how : 0], t.how != Touch::Pass ? "-" : t.load < 3 ? kLoad[t.load] : "none", (int) t.layout, kClr[t.clr < 3 ? t.clr : 0],
       t.cw, t.ch, draw, cover, why.c_str());
   }
-  dg->next_window();
+  g_ei.t.next_window();
 }
 
 // MP-STAT 每 5 秒一次（mp_present 進來前兩層鎖都拿著，見 s1b_submit2）

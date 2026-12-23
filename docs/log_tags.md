@@ -4027,6 +4027,7 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
 [VIPLE-DUAL-INTER] intermediate textures by eye: split|probe only (VIPLE_MIRROR_INTER)
 [VIPLE-DUAL-INTER] split|probe|stopped: passes/frame=<f> left=<f> right=<f> draws=<f> | known=<n> left=<n> right=<n> both=<n> unread=<n> learning=<n> bad=<n> | both because eyes=<n> desktop=<n> compute=<n> cpu=<n> opaque=<n> unknown=<n> storage=<n> many=<n> | kept-from-other-eye=<f>/frame wrong=<n>
 [VIPLE-DUAL-INTER] what-if (draws/frame left/right/both): now=<l>/<r>/<b> full-cover-draws-cut=<l>/<r>/<b> every-carry-over-cut=<l>/<r>/<b> (the last one is only an upper bound)
+[VIPLE-DUAL-INTER] why both (now|full-cover-draws-cut) <i>/<n>: <n> draws/frame in <n> passes, largest on <W>x<H> fmt=<n> | GPU 1 for <原因> (<n> reads later, last one sampled|drawn-over-old-content|drawn-over-same-eye|none; pass on <W>x<H> fmt=<n> in phase left|right|after, seen <n> times, last <n> frames ago) | GPU 2 for <同左>
 [VIPLE-DUAL-INTER] textures needed by both eyes: <n> (report <i> of 6, listing up to 24)
 [VIPLE-DUAL-INTER] tex <i>: <W>x<H> fmt=<n> samples=<n> usage=0x<h> passes/frame=<左>/<右>/<右之後> | second eye starts with pass|copy|copy-part|clear-image|sampled|none load=load|clear|dontcare|none layout=<n> cleared=no|part|whole(<w>x<h>) first-draw=<n> verts x<n> opaque|blend-or-mask|unknown covers=<f>%|not-measured | blocked by <原因,…>
 [VIPLE-DUAL-INTER] wrong guess #<n>: image <W>x<H> fmt=<n> is valid on GPU mask <m> but mask <m> was needed; pass <鍵> goes back to both GPUs and this pair is not sent
@@ -4036,16 +4037,21 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
 - 開法：`dual-test.conf` 寫 `layer_extra = VIPLE_MIRROR_INTER=probe`（只統計、不改變畫法）或 `=1`（真的分）。沒開就沒有這些行。
 - 第二行每 5 秒一次，跟著 `MP-STAT`。第一段是每幀平均：看到幾個繪圖層與複製（passes）、其中幾個只給左眼（left）／右眼（right）、
   這些層共幾筆 draw（probe 時是「開了會省的」）。第二段是目前學到的：`both`＝兩眼都要、`unread`＝沒看到誰讀它（照畫兩張）、
-  `learning`＝還沒連續 30 幀不變、`bad`＝猜錯過，永遠兩張都畫。
+  `learning`＝30 幀內才看到新的讀者（2.1.194 前是「出現滿 30 次」，每隔幾秒才出現一次的層永遠停在這裡）、`bad`＝猜錯過，永遠兩張都畫。
 - `both because`＝兩眼都要的原因（只算直接碰到的，往上傳的不算）：`eyes` 兩眼的眼睛貼圖都讀、`desktop` 桌面視窗讀、`compute` compute 用到、
   `cpu` 拷到 buffer、`opaque` 被追蹤不到的繪圖層讀（陣列、mipmap、舊式 render pass）、`unknown` 看不懂的命令、`storage` 這一層自己寫
   buffer／transform feedback、`many` 讀者超過 16 個。
 - `kept-from-other-eye`：另一眼的繪圖層沒清就接著畫在同一張上的次數（左眼接著畫在上一幀右眼的內容上也算）。大於 0 時左右眼會串在一起分不開。
   2.1.193 起不算進來的（能證明用不到舊內容）：第一筆 draw 之前用 `vkCmdClearAttachments` 整張清掉、整層沒有 draw、綁了深度但每一筆都沒開深度／模板測試。
 - `storage` 2.1.193 起看 shader 有沒有真的寫；以前唯讀的 buffer（D3D 的 StructuredBuffer）也算在內，數字會變小。
-- `what-if`／`textures needed`／`tex`（2.1.193 起）**只有 `probe` 才有**：30 秒一輪、整場最多 6 輪、每輪最多 24 張（自己有原因的排前面，再照面積×層數）。
+- `what-if`／`why both`／`textures needed`／`tex`（2.1.193 起）**只有 `probe` 才有**：30 秒一輪、整場最多 6 輪、每輪最多 24 張（自己有原因的排前面，再照面積×層數）。
   - `what-if` 是每幀 draw 數的三種估計：`now` 現在分得到的；`full-cover-draws-cut` 把「第一筆 draw 每次都量到蓋滿整張」的層也切斷；
     `every-carry-over-cut` 不管三七二十一把跨眼的「接著畫」全切斷，只是上限、不保證畫面對。中間那組的 `both` 比 `now` 少很多，才值得做量測式的切斷。
+    2.1.194 起是這一輪的平均；以前把輪流用兩組貼圖的遊戲算成兩倍，舊 log 的數字不能直接比。
+  - `why both`（2.1.194 起）：還是兩張卡都要的 draw 被誰要去的，draw 多的在前、每組最多 5 行。從那一層往後數，經過幾次讀取碰到真正的理由：
+    `left-eye-image`／`right-eye-image` 那一眼的眼睛貼圖、`desktop`、`compute`、`cpu`、`untracked-pass`、`unknown-command`、`shader-writes-storage`、
+    `too-many-readers`、`reader-not-known-yet`（30 幀內才出現新讀者）、`wrong-guess-before`。`GPU 1` 是右眼的層卻被左眼要去時，看 `GPU 1 for` 那一半，反過來看另一半。
+    `seen` 很小、`last … frames ago` 很大＝很少出現的層擋住的，`both because` 看不到這種。
   - `second eye starts with`：右眼這一幀第一次碰這張（左眼也畫過的）是怎麼開始的；`load=load` 而且 `cleared=no`＝接著畫在左眼的內容上。
     `first-draw` 是那一層的第一筆：`3 verts x1 opaque`＝全畫面三角形而且不混合；`0 verts x0`＝間接繪製。`-`＝用不到舊內容，不必看。
   - `covers`：那一筆通過的樣本數佔整張的比例（第一張卡的 occlusion query，取量到的最小值）。`100.0%`＝蓋滿；`not-measured`＝沒量到（有混合、
