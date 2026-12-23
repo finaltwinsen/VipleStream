@@ -635,4 +635,8 @@
     <string name="stream_tip_quest_dashboard">Tartsd nyomva egy másodpercig a menügombot és a ravaszt a bal kontrolleren a SteamVR irányítópult megnyitásához a számítógépen</string>
     <string name="pc_identity_changed">A(z) %1$s a párosításkoritól eltérő azonosítóval válaszolt. Ha újratelepítette vagy visszaállította a beállításait, párosítsa újra. Ha nem, lehet, hogy egy másik eszköz adja ki magát ennek a gépnek.</string>
     <string name="title_app_version">Alkalmazás verziója</string>
+    <string name="pcview_host_outdated_hint">Frissítsd a gazdagépet az új funkciókhoz</string>
+    <string name="pcview_menu_update_host">Így frissítsd a gazdagépet</string>
+    <string name="pcview_host_outdated_message">A(z) %1$s gépen futó VipleStream Server régebbi ennél az alkalmazásnál.\n\nGazdagép: %2$s\nEz az alkalmazás: %3$s\n\nA streamelés továbbra is működik, de az új funkciókhoz frissíteni kell a gazdagépet. A gazdagépen nyisd meg a VipleStream ikon menüjét az értesítési területen, és válaszd a „Check for updates...” lehetőséget, vagy töltsd le a legújabb verziót innen: %4$s.</string>
+    <string name="pcview_host_outdated_toast">A(z) %1$s gépen régebbi VipleStream Server fut (%2$s). Az új funkciók használatához frissítsd a gazdagépet.</string>
 </resources>

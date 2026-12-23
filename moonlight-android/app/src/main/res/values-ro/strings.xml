@@ -647,4 +647,8 @@
     <string name="stream_tip_quest_dashboard">Ține apăsate butonul de meniu și declanșatorul de pe controlerul stâng timp de o secundă pentru a deschide tabloul de bord SteamVR pe PC</string>
     <string name="pc_identity_changed">%1$s a răspuns cu o identitate diferită de cea de la împerechere. Dacă l-ați reinstalat sau i-ați resetat setările, împerecheați-l din nou. Altfel, este posibil ca alt dispozitiv să se dea drept el.</string>
     <string name="title_app_version">Versiunea aplicației</string>
+    <string name="pcview_host_outdated_hint">Actualizează gazda pentru funcții noi</string>
+    <string name="pcview_menu_update_host">Cum se actualizează gazda</string>
+    <string name="pcview_host_outdated_message">VipleStream Server de pe %1$s este mai vechi decât această aplicație.\n\nGazdă: %2$s\nAceastă aplicație: %3$s\n\nStreamingul funcționează în continuare, dar pentru funcțiile noi trebuie actualizată gazda. Pe gazdă, deschide meniul pictogramei VipleStream din zona de notificare și alege „Check for updates...”, sau descarcă cea mai nouă versiune de pe %4$s.</string>
+    <string name="pcview_host_outdated_toast">Pe %1$s rulează o versiune mai veche de VipleStream Server (%2$s). Actualizează gazda ca să folosești funcțiile noi.</string>
 </resources>

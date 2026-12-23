@@ -637,4 +637,8 @@
     <string name="stream_tip_quest_dashboard">Giữ nút menu và cò trên tay cầm trái trong một giây để mở bảng điều khiển SteamVR trên PC</string>
     <string name="pc_identity_changed">%1$s phản hồi với danh tính khác với lúc ghép đôi. Nếu bạn đã cài đặt lại máy hoặc đặt lại cài đặt của máy, hãy ghép đôi lại. Nếu không, có thể một thiết bị khác đang giả làm máy này.</string>
     <string name="title_app_version">Phiên bản ứng dụng</string>
+    <string name="pcview_host_outdated_hint">Cập nhật máy chủ để dùng tính năng mới</string>
+    <string name="pcview_menu_update_host">Cách cập nhật máy chủ</string>
+    <string name="pcview_host_outdated_message">%1$s đang chạy phiên bản VipleStream Server cũ hơn ứng dụng này.\n\nMáy chủ: %2$s\nỨng dụng này: %3$s\n\nBạn vẫn có thể stream, nhưng cần cập nhật máy chủ để dùng các tính năng mới. Trên máy chủ, hãy mở menu của biểu tượng VipleStream trong khu vực thông báo và chọn \"Check for updates...\", hoặc tải phiên bản mới nhất từ %4$s.</string>
+    <string name="pcview_host_outdated_toast">%1$s đang chạy phiên bản VipleStream Server cũ hơn (%2$s). Hãy cập nhật máy chủ để dùng các tính năng mới.</string>
 </resources>

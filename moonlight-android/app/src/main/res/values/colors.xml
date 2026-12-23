@@ -22,6 +22,7 @@
 
     <!-- Status -->
     <color name="vs_danger">#FF5A4E</color>
+    <color name="vs_warn">#FFB347</color>
 
     <!-- Hairlines -->
     <color name="vs_line">#1F2219</color>

@@ -3336,6 +3336,7 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - client（Linux）`CJK font found on the system (<路徑>); using it through fontconfig, not registering it again`：系統路徑有 `NotoSansCJK-Regular.ttc` 時取代原本的 `Loaded CJK font: <路徑>`；系統沒有、用 AppImage 內附那一份時仍是 `Loaded CJK font`。
 - client `Loaded N new gamepad mappings` 的行數：GUI 啟動 1 行（原 2 行）、平面 CLI 串流 3 行（原 4 行）、頭盔 VR 子行程 2 行（原 4 行）、VR 介面 1 行（原 2 行）。命令列的 `stream`／`quit` 不檢查更新、不另外輪詢已知主機（每台主機只會有一次 `is now online`）。
 - Android `[VIPLE-PCLIST] shortcut confirmed for <主機名稱>`：主機清單輪詢確認這台主機的啟動器捷徑存在、名稱正確，並記進行程內的表；之後同名同主機的輪詢不再呼叫 ShortcutManager。每台主機每個行程正常只出現一次（改名、刪除後重加、重新配對、捷徑被擠掉後補回時會再出現）；每輪都出現＝有東西一直在清表。`[VIPLE-PCLIST] saved <主機名稱> (persisted fields changed)`：輪詢結果讓要存進資料庫的欄位（名稱、各位址與埠、MAC、釘選的憑證）有變才寫一次資料庫；靜置時不該出現，一直出現＝某個欄位每輪在變。
+- Android `[VIPLE-HOST-OUTDATED] server=<主機版號> client=<app 版號>`（2.1.196 起）：主機清單看到一台比這個 app 舊、正在線上的 VipleStream 主機，卡片會標「更新主機以使用新功能」。每台主機每次執行一行，不寫主機名稱；`server=?` 是還不會回報版號的很舊的主機。
 - Android `[VIPLE-VK-PROBE]`：app 啟動時不再出現（原本每次開 app 約 90～160 行）；只在 Vulkan 補幀後端初始化（`VkBackend.initialize()`）時出現。
 
 ### `[VIPLE-REFRESH]` —— Android：串流時螢幕實際會用的更新率（client，§FRUC-RATE，2026-12-04）

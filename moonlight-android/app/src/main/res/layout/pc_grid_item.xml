@@ -105,6 +105,32 @@
                 android:layout_width="40dp"
                 android:layout_height="40dp"
                 android:indeterminate="true" />
+
+            <!--
+                §HOST-OUTDATED：主機比這個 app 舊時才顯示。疊在固定高度的圖示區裡，不影響卡片高度。
+                高度固定成兩行：系統字級放大時字縮到放得下，不會只剩前半句。
+            -->
+            <TextView
+                android:id="@+id/grid_host_outdated"
+                android:layout_width="match_parent"
+                android:layout_height="34dp"
+                android:layout_alignParentBottom="true"
+                android:background="@drawable/vs_tile_hint_bg"
+                android:paddingLeft="4dp"
+                android:paddingRight="4dp"
+                android:paddingTop="3dp"
+                android:paddingBottom="2dp"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="2"
+                android:ellipsize="end"
+                android:text="@string/pcview_host_outdated_hint"
+                android:textColor="@color/vs_warn"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="4sp"
+                android:autoSizeMaxTextSize="10sp"
+                android:fontFamily="@font/inter"
+                android:visibility="gone" />
         </RelativeLayout>
 
         <View

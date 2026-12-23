@@ -652,4 +652,8 @@
     <string name="stream_tip_quest_dashboard">在左手柄上按住菜单键和扳机 1 秒，可打开电脑上的 SteamVR 仪表板</string>
     <string name="pc_identity_changed">%1$s 的身份和当初配对时不同。如果你重装过这台电脑或重置过它的设置，请重新配对；否则可能是别的设备冒充它。</string>
     <string name="title_app_version">应用版本</string>
+    <string name="pcview_host_outdated_hint">更新主机以使用新功能</string>
+    <string name="pcview_menu_update_host">如何更新主机</string>
+    <string name="pcview_host_outdated_message">%1$s 的 VipleStream Server 版本比此应用旧。\n\n主机：%2$s\n此应用：%3$s\n\n串流仍可正常使用，但需要更新主机才能使用新功能。请在主机上打开通知区域中 VipleStream 图标的菜单，选择“Check for updates...”，或从 %4$s 下载最新版本。</string>
+    <string name="pcview_host_outdated_toast">%1$s 的 VipleStream Server 版本较旧（%2$s），更新主机后才能使用新功能。</string>
 </resources>

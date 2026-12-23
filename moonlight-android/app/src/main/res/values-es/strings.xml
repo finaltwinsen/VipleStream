@@ -651,4 +651,8 @@
     <string name="stream_tip_quest_dashboard">Mantén pulsados el botón de menú y el gatillo del mando izquierdo durante un segundo para abrir el panel de SteamVR en el PC</string>
     <string name="pc_identity_changed">%1$s respondió con una identidad distinta de la que emparejaste. Si lo has reinstalado o has restablecido su configuración, vuelve a emparejarlo. Si no, puede que otro dispositivo se esté haciendo pasar por él.</string>
     <string name="title_app_version">Versión de la aplicación</string>
+    <string name="pcview_host_outdated_hint">Actualizar el host para nuevas funciones</string>
+    <string name="pcview_menu_update_host">Cómo actualizar el host</string>
+    <string name="pcview_host_outdated_message">%1$s ejecuta una versión de VipleStream Server más antigua que esta aplicación.\n\nHost: %2$s\nEsta aplicación: %3$s\n\nLa transmisión sigue funcionando, pero para usar las nuevas funciones hay que actualizar el host. Para ello, basta con abrir en el host el menú del icono de VipleStream en el área de notificación y elegir «Check for updates...», o descargar la última versión desde %4$s.</string>
+    <string name="pcview_host_outdated_toast">%1$s ejecuta una versión anterior de VipleStream Server (%2$s). Para usar las nuevas funciones hay que actualizar el host.</string>
 </resources>

@@ -653,4 +653,8 @@
     <string name="stream_tip_quest_dashboard">왼쪽 컨트롤러의 메뉴 버튼과 트리거를 1초간 누르고 있으면 PC에서 SteamVR 대시보드가 열립니다</string>
     <string name="pc_identity_changed">%1$s이(가) 페어링할 때와 다른 ID로 응답했습니다. PC를 다시 설치했거나 설정을 초기화했다면 다시 페어링하세요. 그렇지 않다면 다른 기기가 이 PC로 위장하고 있을 수 있습니다.</string>
     <string name="title_app_version">앱 버전</string>
+    <string name="pcview_host_outdated_hint">새 기능을 사용하려면 호스트를 업데이트하세요</string>
+    <string name="pcview_menu_update_host">호스트 업데이트 방법</string>
+    <string name="pcview_host_outdated_message">%1$s의 VipleStream Server는 이 앱보다 오래된 버전입니다.\n\n호스트: %2$s\n이 앱: %3$s\n\n스트리밍은 계속 사용할 수 있지만 새 기능을 사용하려면 호스트를 업데이트해야 합니다. 호스트의 알림 영역에서 VipleStream 아이콘의 메뉴를 열고 \"Check for updates...\"를 선택하거나 %4$s에서 최신 버전을 다운로드하세요.</string>
+    <string name="pcview_host_outdated_toast">%1$s의 VipleStream Server가 이전 버전(%2$s)입니다. 새 기능을 사용하려면 호스트를 업데이트하세요.</string>
 </resources>

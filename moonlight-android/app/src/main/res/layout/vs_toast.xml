@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 句子較長的 Toast 用（PcView.remindIfHostOutdated）。外層的 LayoutParams 由 Toast 自己給，寬度上限寫在 TextView 上 -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:maxWidth="340dp"
+    android:background="@drawable/vs_tile_bg"
+    android:paddingLeft="16dp"
+    android:paddingRight="16dp"
+    android:paddingTop="12dp"
+    android:paddingBottom="12dp"
+    android:textColor="@color/vs_paper"
+    android:textSize="14sp"
+    android:fontFamily="@font/inter" />

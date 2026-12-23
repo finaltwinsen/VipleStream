@@ -635,4 +635,8 @@
     <string name="stream_tip_quest_dashboard">Bilgisayarda SteamVR panosunu açmak için sol kumandadaki menü düğmesini ve tetiği bir saniye basılı tutun</string>
     <string name="pc_identity_changed">%1$s, eşleştirildiğinden farklı bir kimlikle yanıt verdi. Yeniden kurduysanız veya ayarlarını sıfırladıysanız tekrar eşleştirin. Aksi halde başka bir cihaz onun yerine geçmeye çalışıyor olabilir.</string>
     <string name="title_app_version">Uygulama sürümü</string>
+    <string name="pcview_host_outdated_hint">Yeni özellikler için ana bilgisayarı güncelleyin</string>
+    <string name="pcview_menu_update_host">Güncelleme Yönergeleri</string>
+    <string name="pcview_host_outdated_message">%1$s üzerindeki VipleStream Server bu uygulamadan daha eski.\n\nAna bilgisayar: %2$s\nBu uygulama: %3$s\n\nYayın çalışmaya devam eder, ancak yeni özellikler için ana bilgisayarın güncellenmesi gerekir. Ana bilgisayarda, bildirim alanındaki VipleStream simgesinin menüsünü açıp \"Check for updates...\" öğesini seçin veya en son sürümü %4$s adresinden indirin.</string>
+    <string name="pcview_host_outdated_toast">%1$s üzerinde daha eski bir VipleStream Server (%2$s) çalışıyor. Yeni özellikleri kullanmak için ana bilgisayarı güncelleyin.</string>
 </resources>

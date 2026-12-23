@@ -637,4 +637,8 @@
     <string name="stream_tip_quest_dashboard">Mantenha premidos o botão de menu e o gatilho do comando esquerdo durante um segundo para abrir o painel do SteamVR no PC</string>
     <string name="pc_identity_changed">%1$s respondeu com uma identidade diferente daquela com que foi emparelhado. Se o reinstalou ou repôs as definições, emparelhe-o novamente. Caso contrário, outro dispositivo pode estar a fazer-se passar por ele.</string>
     <string name="title_app_version">Versão da aplicação</string>
+    <string name="pcview_host_outdated_hint">Atualize o anfitrião para novas funções</string>
+    <string name="pcview_menu_update_host">Como atualizar o anfitrião</string>
+    <string name="pcview_host_outdated_message">%1$s está a executar uma versão do VipleStream Server mais antiga do que esta aplicação.\n\nAnfitrião: %2$s\nEsta aplicação: %3$s\n\nA transmissão continua a funcionar, mas as novas funcionalidades exigem a atualização do anfitrião. No anfitrião, abra o menu do ícone do VipleStream na área de notificação e escolha \"Check for updates...\", ou transfira a versão mais recente a partir de %4$s.</string>
+    <string name="pcview_host_outdated_toast">%1$s tem uma versão mais antiga do VipleStream Server (%2$s). Atualize o anfitrião para usar as novas funcionalidades.</string>
 </resources>

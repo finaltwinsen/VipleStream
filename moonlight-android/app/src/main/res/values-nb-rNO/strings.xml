@@ -634,4 +634,8 @@
     <string name="stream_tip_quest_dashboard">Hold menyknappen og avtrekkeren på venstre kontroller inne i ett sekund for å åpne SteamVR-dashbordet på PC-en</string>
     <string name="pc_identity_changed">%1$s svarte med en annen identitet enn ved paringen. Hvis du har installert den på nytt eller tilbakestilt innstillingene, parer du den på nytt. Hvis ikke, kan en annen enhet utgi seg for å være den.</string>
     <string name="title_app_version">App-versjon</string>
+    <string name="pcview_host_outdated_hint">Oppdater verten for å bruke nye funksjoner</string>
+    <string name="pcview_menu_update_host">Slik oppdaterer du verten</string>
+    <string name="pcview_host_outdated_message">VipleStream Server på %1$s er eldre enn denne appen.\n\nVert: %2$s\nDenne appen: %3$s\n\nStrømming fungerer fortsatt, men nye funksjoner krever at verten oppdateres. Åpne menyen til VipleStream-ikonet i systemstatusfeltet på verten og velg «Check for updates...», eller last ned den nyeste versjonen fra %4$s.</string>
+    <string name="pcview_host_outdated_toast">%1$s kjører en eldre versjon av VipleStream Server (%2$s). Oppdater verten for å bruke nye funksjoner.</string>
 </resources>

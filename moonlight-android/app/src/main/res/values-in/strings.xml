@@ -637,4 +637,8 @@
     <string name="stream_tip_quest_dashboard">Tahan tombol menu dan pemicu di kontroler kiri selama satu detik untuk membuka dasbor SteamVR di PC</string>
     <string name="pc_identity_changed">%1$s merespons dengan identitas yang berbeda dari saat dipasangkan. Jika Anda menginstal ulang PC ini atau mengatur ulang setelannya, pasangkan lagi. Jika tidak, mungkin perangkat lain menyamar sebagai PC ini.</string>
     <string name="title_app_version">Versi aplikasi</string>
+    <string name="pcview_host_outdated_hint">Perbarui host untuk menggunakan fitur baru</string>
+    <string name="pcview_menu_update_host">Cara memperbarui host</string>
+    <string name="pcview_host_outdated_message">%1$s menjalankan versi VipleStream Server yang lebih lama daripada aplikasi ini.\n\nHost: %2$s\nAplikasi ini: %3$s\n\nStreaming tetap berfungsi, tetapi host harus diperbarui agar fitur baru dapat digunakan. Di host, buka menu ikon VipleStream di area pemberitahuan lalu pilih \"Check for updates...\", atau unduh versi terbaru dari %4$s.</string>
+    <string name="pcview_host_outdated_toast">%1$s menjalankan versi VipleStream Server yang lebih lama (%2$s). Perbarui host untuk menggunakan fitur baru.</string>
 </resources>

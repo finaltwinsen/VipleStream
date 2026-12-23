@@ -237,11 +237,13 @@ public class ComputerDetails {
             // 原本會保留上一個位址的舊埠，打洞就打向「新 IP＋舊埠」而逾時。這裡一併重設（0＝退回 HTTP 埠＋10）。
             this.stunPunchPort = details.stunPunchPort;
         }
-        this.isVipleStreamPeer = details.isVipleStreamPeer;
-        this.vipleStreamProtocol = details.vipleStreamProtocol;
+        // §HOST-OUTDATED：版號要比 isVipleStreamPeer 先寫。介面執行緒可能正好讀到一半，
+        // 「是 VipleStream 主機、沒有版號」會被當成很舊的主機
         if (details.vipleStreamVersion != null) {
             this.vipleStreamVersion = details.vipleStreamVersion;
         }
+        this.isVipleStreamPeer = details.isVipleStreamPeer;
+        this.vipleStreamProtocol = details.vipleStreamProtocol;
         this.serverCodecModeSupport = details.serverCodecModeSupport;
         // §QUEST-VR：漏複製的話，輪詢換過一份 ComputerDetails 之後能力會變回 0。
         this.vipleStreamVr = details.vipleStreamVr;

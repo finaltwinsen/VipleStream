@@ -129,5 +129,9 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
         TextView versionText = parentView.findViewById(R.id.grid_host_version);
         versionText.setText(obj.shownHostVersion != null ? "v" + obj.shownHostVersion : "");
         versionText.setVisibility(obj.shownHostVersion != null ? View.VISIBLE : View.INVISIBLE);
+
+        // §HOST-OUTDATED
+        versionText.setTextColor(context.getColor(obj.shownHostOutdated ? R.color.vs_warn : R.color.vs_mute));
+        parentView.findViewById(R.id.grid_host_outdated).setVisibility(obj.shownHostOutdated ? View.VISIBLE : View.GONE);
     }
 }

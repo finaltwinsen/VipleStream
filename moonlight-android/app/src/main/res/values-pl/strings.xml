@@ -644,4 +644,8 @@
     <string name="stream_tip_quest_dashboard">Przytrzymaj przycisk menu i spust na lewym kontrolerze przez jedną sekundę, aby otworzyć pulpit SteamVR na komputerze</string>
     <string name="pc_identity_changed">%1$s odpowiada z inną tożsamością niż podczas parowania. Jeśli zainstalowano go ponownie lub zresetowano jego ustawienia, sparuj go jeszcze raz. Jeśli nie, może się pod niego podszywać inne urządzenie.</string>
     <string name="title_app_version">Wersja aplikacji</string>
+    <string name="pcview_host_outdated_hint">Zaktualizuj hosta, aby używać nowych funkcji</string>
+    <string name="pcview_menu_update_host">Jak zaktualizować hosta</string>
+    <string name="pcview_host_outdated_message">VipleStream Server na %1$s jest starszy niż ta aplikacja.\n\nHost: %2$s\nTa aplikacja: %3$s\n\nStrumieniowanie nadal działa, ale nowe funkcje wymagają aktualizacji hosta. Na hoście otwórz menu ikony VipleStream w obszarze powiadomień i wybierz „Check for updates...” albo pobierz najnowszą wersję z %4$s.</string>
+    <string name="pcview_host_outdated_toast">Na %1$s działa starsza wersja VipleStream Server (%2$s). Zaktualizuj hosta, aby korzystać z nowych funkcji.</string>
 </resources>

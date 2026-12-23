@@ -645,4 +645,8 @@
     <string name="stream_tip_quest_dashboard">左コントローラーのメニューボタンとトリガーを1秒間長押しすると、PC の SteamVR ダッシュボードを開きます</string>
     <string name="pc_identity_changed">%1$s は、ペアリングしたときとは異なる ID で応答しました。このコンピュータを再インストールした場合や設定をリセットした場合は、もう一度ペアリングしてください。そうでない場合は、別のデバイスがこのコンピュータになりすましている可能性があります。</string>
     <string name="title_app_version">アプリのバージョン</string>
+    <string name="pcview_host_outdated_hint">新機能を使うにはホストを更新</string>
+    <string name="pcview_menu_update_host">ホストの更新方法</string>
+    <string name="pcview_host_outdated_message">%1$s で動作している VipleStream Server は、このアプリより古いバージョンです。\n\nホスト: %2$s\nこのアプリ: %3$s\n\nストリーミングは引き続き利用できますが、新機能を使うにはホストの更新が必要です。ホストの通知領域にある VipleStream アイコンのメニューを開いて「Check for updates...」を選択するか、%4$s から最新バージョンをダウンロードしてください。</string>
+    <string name="pcview_host_outdated_toast">%1$s の VipleStream Server は古いバージョン（%2$s）です。新機能を使うにはホストを更新してください。</string>
 </resources>

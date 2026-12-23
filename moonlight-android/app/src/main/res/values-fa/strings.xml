@@ -635,4 +635,8 @@
     <string name="stream_tip_quest_dashboard">دکمه منو و ماشه کنترلر چپ را یک ثانیه نگه دارید تا داشبورد SteamVR در رایانه باز شود</string>
     <string name="pc_identity_changed">%1$s با هویتی متفاوت از زمان جفت‌سازی پاسخ داد. اگر آن را دوباره نصب کرده‌اید یا تنظیماتش را بازنشانی کرده‌اید، دوباره آن را جفت کنید. در غیر این صورت ممکن است دستگاه دیگری خود را به جای آن جا بزند.</string>
     <string name="title_app_version">نسخه برنامه</string>
+    <string name="pcview_host_outdated_hint">برای قابلیت‌های جدید، میزبان را به‌روزرسانی کنید</string>
+    <string name="pcview_menu_update_host">نحوه به‌روزرسانی میزبان</string>
+    <string name="pcview_host_outdated_message">نسخه VipleStream Server روی %1$s از این برنامه قدیمی‌تر است.\n\nمیزبان: %2$s\nاین برنامه: %3$s\n\nپخش همچنان کار می‌کند، اما برای استفاده از قابلیت‌های جدید باید میزبان به‌روزرسانی شود. روی میزبان، منوی نماد VipleStream را در ناحیه اعلان باز کنید و «Check for updates...» را انتخاب کنید، یا جدیدترین نسخه را از %4$s دانلود کنید.</string>
+    <string name="pcview_host_outdated_toast">نسخه قدیمی‌تری از VipleStream Server (%2$s) روی %1$s در حال اجراست. برای استفاده از قابلیت‌های جدید، میزبان را به‌روزرسانی کنید.</string>
 </resources>

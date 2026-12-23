@@ -635,4 +635,8 @@
     <string name="stream_tip_quest_dashboard">החזק את לחצן התפריט ואת ההדק בבקר השמאלי שנייה אחת כדי לפתוח את לוח הבקרה של SteamVR במחשב</string>
     <string name="pc_identity_changed">%1$s השיב בזהות שונה מזו שאיתה בוצע הצימוד. אם התקנת אותו מחדש או איפסת את ההגדרות שלו, בצע צימוד מחדש. אם לא, ייתכן שמכשיר אחר מתחזה אליו.</string>
     <string name="title_app_version">גרסת האפליקציה</string>
+    <string name="pcview_host_outdated_hint">לתכונות חדשות יש לעדכן את המארח</string>
+    <string name="pcview_menu_update_host">כיצד לעדכן את המארח</string>
+    <string name="pcview_host_outdated_message">ב-%1$s פועל VipleStream Server ישן יותר מהאפליקציה הזו.\n\nמארח: %2$s\nהאפליקציה הזו: %3$s\n\nההזרמה ממשיכה לעבוד, אך כדי להשתמש בתכונות חדשות יש לעדכן את המחשב המארח. במחשב המארח, יש לפתוח את התפריט של סמל VipleStream באזור ההודעות ולבחור \"Check for updates...\", או להוריד את הגרסה האחרונה מ-%4$s.</string>
+    <string name="pcview_host_outdated_toast">ב-%1$s פועלת גרסה ישנה יותר של VipleStream Server (%2$s). כדי להשתמש בתכונות חדשות יש לעדכן את המחשב המארח.</string>
 </resources>

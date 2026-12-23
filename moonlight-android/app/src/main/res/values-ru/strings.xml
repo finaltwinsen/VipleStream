@@ -650,4 +650,8 @@
     <string name="stream_tip_quest_dashboard">Удерживайте кнопку меню и курок левого контроллера одну секунду, чтобы открыть панель SteamVR на ПК</string>
     <string name="pc_identity_changed">Идентификатор %1$s отличается от того, с которым выполнялось сопряжение. Если вы переустановили этот ПК или сбросили его настройки, выполните сопряжение ещё раз. Если нет, за него может выдавать себя другое устройство.</string>
     <string name="title_app_version">Версия приложения</string>
+    <string name="pcview_host_outdated_hint">Обновите хост для новых функций</string>
+    <string name="pcview_menu_update_host">Как обновить хост</string>
+    <string name="pcview_host_outdated_message">На %1$s работает VipleStream Server более старой версии, чем это приложение.\n\nХост: %2$s\nЭто приложение: %3$s\n\nСтриминг по-прежнему работает, но для новых функций нужно обновить хост. На хосте откройте меню значка VipleStream в области уведомлений и выберите «Check for updates...» либо скачайте последнюю версию с %4$s.</string>
+    <string name="pcview_host_outdated_toast">На %1$s работает более старая версия VipleStream Server (%2$s). Обновите хост, чтобы использовать новые функции.</string>
 </resources>

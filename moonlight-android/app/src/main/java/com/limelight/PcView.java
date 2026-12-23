@@ -3,7 +3,9 @@ package com.limelight;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.UnknownHostException;
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 
 import com.limelight.binding.PlatformBinding;
@@ -73,6 +75,12 @@ import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 public class PcView extends Activity implements AdapterFragmentCallbacks {
+    private static final String RELEASES_PAGE = "github.com/finaltwinsen/VipleStream/releases";
+
+    // §HOST-OUTDATED：這次執行已經記過 log、提醒過的主機（uuid）。畫面重建不重來，所以是 static；只在 UI 執行緒用
+    private static final Set<String> hostOutdatedLogged = new HashSet<>();
+    private static final Set<String> hostOutdatedReminded = new HashSet<>();
+
     private RelativeLayout noPcFoundLayout;
     private PcGridAdapter pcGridAdapter;
     private ShortcutHelper shortcutHelper;
@@ -98,6 +106,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     private BroadcastReceiver glassesUsbWatcher;
     private AlertDialog logDropConsentDialog;
     private AlertDialog certMismatchDialog;
+    private AlertDialog hostOutdatedDialog;
     private boolean logDropConsentScheduled;
     private int logDropConsentWaits;
     private final Handler logDropHandler = new Handler(Looper.getMainLooper());
@@ -202,6 +211,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     private final static int TEST_NETWORK_ID = 10;
     private final static int GAMESTREAM_EOL_ID = 11;
     private final static int GLASSES_VR_APPS_ID = 12;
+    private final static int UPDATE_HOST_ID = 13;
 
     private void initializeViews() {
         setContentView(R.layout.activity_pc_view);
@@ -526,6 +536,10 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             certMismatchDialog.dismiss();
             certMismatchDialog = null;
         }
+        if (hostOutdatedDialog != null) {
+            hostOutdatedDialog.dismiss();
+            hostOutdatedDialog = null;
+        }
         // 關閉更新相關對話方塊，避免視窗洩漏
         AppUpdater.onActivityStop(this);
     }
@@ -590,6 +604,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             }
         }
 
+        if (computer.shownHostOutdated) {
+            menu.add(Menu.NONE, UPDATE_HOST_ID, 4, getResources().getString(R.string.pcview_menu_update_host));
+        }
         menu.add(Menu.NONE, TEST_NETWORK_ID, 5, getResources().getString(R.string.pcview_menu_test_network));
         menu.add(Menu.NONE, DELETE_ID, 6, getResources().getString(R.string.pcview_menu_delete_pc));
         menu.add(Menu.NONE, VIEW_DETAILS_ID, 7,  getResources().getString(R.string.pcview_menu_details));
@@ -864,6 +881,39 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         i.putExtra(AppView.NEW_PAIR_EXTRA, newlyPaired);
         i.putExtra(AppView.SHOW_HIDDEN_APPS_EXTRA, showHiddenGames);
         startActivity(i);
+
+        remindIfHostOutdated(computer, newlyPaired);
+    }
+
+    // §HOST-OUTDATED：進入較舊的主機時提醒，同一次執行每台一次。畫面已經先開了，這裡不擋操作
+    @SuppressWarnings("deprecation")
+    private void remindIfHostOutdated(ComputerDetails computer, boolean newlyPaired) {
+        // 剛配對完時 state 會先被重設成 UNKNOWN，但主機一定在線上
+        boolean online = newlyPaired || computer.state == ComputerDetails.State.ONLINE;
+        if (!HostVersion.isOutdated(computer.isVipleStreamPeer, online, computer.vipleStreamVersion, BuildConfig.VERSION_NAME) ||
+                !hostOutdatedReminded.add(computer.uuid)) {
+            return;
+        }
+        // Android 12 起系統畫的文字 Toast 最多兩行，這一句放不下，後半句「更新主機」會被截掉，所以自己給 view
+        TextView text = (TextView) getLayoutInflater().inflate(R.layout.vs_toast, null);
+        text.setText(getString(R.string.pcview_host_outdated_toast, computer.name,
+                HostVersion.display(computer.vipleStreamVersion)));
+        Toast toast = new Toast(this);
+        toast.setView(text);
+        toast.setDuration(Toast.LENGTH_LONG);
+        toast.show();
+    }
+
+    private void showHostOutdatedDialog(ComputerDetails details) {
+        if (hostOutdatedDialog != null && hostOutdatedDialog.isShowing()) {
+            return;
+        }
+        hostOutdatedDialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.pcview_menu_update_host)
+                .setMessage(getString(R.string.pcview_host_outdated_message, details.name,
+                        HostVersion.display(details.vipleStreamVersion), BuildConfig.VERSION_NAME, RELEASES_PAGE))
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
     }
 
     @Override
@@ -935,6 +985,10 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                                 new NvApp("app", 0, false), managerBinder, null);
                     }
                 }, null);
+                return true;
+
+            case UPDATE_HOST_ID:
+                showHostOutdatedDialog(computer.details);
                 return true;
 
             case VIEW_DETAILS_ID:
@@ -1073,11 +1127,16 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         }
         else {
             // Add a new entry
-            pcGridAdapter.addComputer(new ComputerObject(details));
+            existingEntry = new ComputerObject(details);
+            pcGridAdapter.addComputer(existingEntry);
 
             // Remove the "Discovery in progress" view
             noPcFoundLayout.setVisibility(View.INVISIBLE);
             changed = true;
+        }
+
+        if (existingEntry.shownHostOutdated && hostOutdatedLogged.add(details.uuid)) {
+            LimeLog.info("[VIPLE-HOST-OUTDATED] server=" + existingEntry.shownHostVersion + " client=" + BuildConfig.VERSION_NAME);
         }
 
         // Notify the view that the data has changed
@@ -1229,6 +1288,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         public boolean shownViplePeer;
         public boolean shownCertMismatch;
         public String shownHostVersion;  // §HOST-OUTDATED：null＝不是 VipleStream 主機，或還沒連上過
+        public boolean shownHostOutdated;
 
         public ComputerObject(ComputerDetails details) {
             if (details == null) {
@@ -1245,10 +1305,13 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             String name = details.name;
             boolean viplePeer = details.isVipleStreamPeer;
             boolean certMismatch = details.certMismatch;
-            String hostVersion = viplePeer ? HostVersion.display(details.vipleStreamVersion) : null;
+            String rawVersion = details.vipleStreamVersion;  // 要在 isVipleStreamPeer 之後讀，見 ComputerDetails.update()
+            String hostVersion = viplePeer ? HostVersion.display(rawVersion) : null;
+            boolean hostOutdated = HostVersion.isOutdated(viplePeer, state == ComputerDetails.State.ONLINE,
+                    rawVersion, BuildConfig.VERSION_NAME);
 
             boolean changed = state != shownState || pairState != shownPairState ||
-                    viplePeer != shownViplePeer || certMismatch != shownCertMismatch ||
+                    viplePeer != shownViplePeer || certMismatch != shownCertMismatch || hostOutdated != shownHostOutdated ||
                     !Objects.equals(hostVersion, shownHostVersion) || !Objects.equals(name, shownName);
 
             shownState = state;
@@ -1257,6 +1320,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             shownViplePeer = viplePeer;
             shownCertMismatch = certMismatch;
             shownHostVersion = hostVersion;
+            shownHostOutdated = hostOutdated;
             return changed;
         }
 

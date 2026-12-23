@@ -646,4 +646,8 @@
     <string name="stream_tip_quest_dashboard">Houd de menuknop en de trigger op de linkercontroller één seconde ingedrukt om het SteamVR-dashboard op de pc te openen</string>
     <string name="pc_identity_changed">%1$s antwoordde met een andere identiteit dan bij het koppelen. Als je de pc opnieuw hebt geïnstalleerd of de instellingen hebt gereset, koppel hem dan opnieuw. Zo niet, dan doet mogelijk een ander apparaat zich voor als deze pc.</string>
     <string name="title_app_version">App-versie</string>
+    <string name="pcview_host_outdated_hint">Werk de host bij voor nieuwe functies</string>
+    <string name="pcview_menu_update_host">Uitleg: host bijwerken</string>
+    <string name="pcview_host_outdated_message">VipleStream Server op %1$s is ouder dan deze app.\n\nHost: %2$s\nDeze app: %3$s\n\nStreamen werkt nog steeds, maar voor nieuwe functies moet de host worden bijgewerkt. Open op de host het menu van het VipleStream-pictogram in het systeemvak en kies \"Check for updates...\", of download de nieuwste versie van %4$s.</string>
+    <string name="pcview_host_outdated_toast">Op %1$s draait een oudere versie van VipleStream Server (%2$s). Werk de host bij om nieuwe functies te gebruiken.</string>
 </resources>

@@ -658,4 +658,8 @@
     <string name="stream_tip_quest_dashboard">Maintenez le bouton menu et la gâchette de la manette gauche pendant une seconde pour ouvrir le tableau de bord SteamVR sur le PC</string>
     <string name="pc_identity_changed">%1$s a répondu avec une identité différente de celle de l\'appairage. Si vous l\'avez réinstallé ou avez réinitialisé ses paramètres, refaites l\'appairage. Sinon, un autre appareil se fait peut-être passer pour lui.</string>
     <string name="title_app_version">Version de l\'application</string>
+    <string name="pcview_host_outdated_hint">Mettez l\'hôte à jour pour avoir les nouveautés</string>
+    <string name="pcview_menu_update_host">Guide de mise à jour</string>
+    <string name="pcview_host_outdated_message">%1$s exécute une version de VipleStream Server plus ancienne que cette application.\n\nHôte : %2$s\nCette application : %3$s\n\nLe streaming fonctionne toujours, mais les nouvelles fonctionnalités nécessitent la mise à jour de l\'hôte. Sur l\'hôte, ouvrez le menu de l\'icône VipleStream dans la zone de notification et choisissez « Check for updates... », ou téléchargez la dernière version depuis %4$s.</string>
+    <string name="pcview_host_outdated_toast">%1$s exécute une ancienne version de VipleStream Server (%2$s). Mettez l\'hôte à jour pour utiliser les nouvelles fonctionnalités.</string>
 </resources>
