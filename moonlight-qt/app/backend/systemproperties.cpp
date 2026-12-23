@@ -429,5 +429,9 @@ QString SystemProperties::transitionTip(bool headset, bool gamepad) const
         have |= transitiontips::kWindowed;
     }
     const unsigned places = headset ? (transitiontips::kFlat | transitiontips::kVr) : transitiontips::kDesktop;
-    return transitiontips::text(transitiontips::pickRandom(places, have));
+    const int tip = transitiontips::pickRandom(places, have);
+    if (!headset) {
+        transitiontips::noteDesktopTip(tip);
+    }
+    return transitiontips::text(tip);
 }

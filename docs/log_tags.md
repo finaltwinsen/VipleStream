@@ -4967,6 +4967,7 @@ client（Qt `SDL_Log`／Android logcat）：
 
 ```
 [VIPLE-TIP] headset loading screen: tip=<索引> (<vr|flat>, <same as the VR interface|picked here>)
+- 桌面 client `[VIPLE-TIP] transition was short - keeping the tip on the stream`（2.1.192 起）：轉場頁那一條出現不到 4 秒就接通，串流畫面角落再留 4 秒。Android 用系統小提示、瀏覽器用頁面下方的提示做同一件事，沒有 log。
 ```
 - 每場在頭盔上建立 XR 場次時一行（重建與網路測試不印）。索引是 `streaming/transitiontips.h` 的 `kTips` 第幾條（0 起算）。
 - `same as the VR interface`＝和 VR 介面「啟動中」遮罩上的是同一條；從 VR 介面啟動卻是 `picked here`，表示索引沒有帶到串流行程。

@@ -5206,7 +5206,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                String unreadTip = null;
                 if (spinner != null) {
+                    unreadTip = spinner.unreadTip();
                     spinner.dismiss();
                     spinner = null;
                 }
@@ -5220,6 +5222,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 connected = true;
                 connecting = false;
+                // §TIPS：接通得快時對話框只閃一下，同一條再留幾秒。眼鏡與 VR 畫面裡看不到手機的提示，不做
+                if (unreadTip != null && !glassesVr && !vrEmulate && qxrVideoTestHandle == 0) {
+                    Toast.makeText(Game.this, unreadTip, Toast.LENGTH_LONG).show();
+                }
                 if (!glassesVr) {
                     // §VITURE：串流已經起來才切 3D。更早送的話，外接畫面會在連線前消失。
                     maybeAutoSwitchSbs();

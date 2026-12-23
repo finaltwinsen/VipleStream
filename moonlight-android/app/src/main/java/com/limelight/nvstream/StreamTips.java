@@ -115,6 +115,14 @@ public final class StreamTips {
         return list.get(Math.max(0, Math.min(at, list.size() - 1)));
     }
 
+    /** 一條操作說明至少要看得到多久才讀得完；跟桌面、頭盔的 LoadingGate::kMinReadMs 一樣。 */
+    public static final long MIN_READ_MS = 4000;
+
+    /** 那一條出現過、但還沒看滿 {@link #MIN_READ_MS}。shownAt＝0 是還沒出現過：沒看到開頭的就不補了。 */
+    public static boolean unread(String tip, long shownAt, long now) {
+        return tip != null && !tip.isEmpty() && shownAt != 0 && now - shownAt < MIN_READ_MS;
+    }
+
     /** 等待對話框的內文：階段文字會一直換，操作說明固定在下面。 */
     public static String compose(String message, String tip) {
         if (tip == null || tip.isEmpty()) {

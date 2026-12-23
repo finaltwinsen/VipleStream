@@ -7,6 +7,7 @@ import android.app.Activity;
 import android.app.ProgressDialog;
 import android.content.DialogInterface;
 import android.content.DialogInterface.OnCancelListener;
+import android.os.SystemClock;
 
 import com.limelight.nvstream.StreamTips;
 
@@ -14,6 +15,7 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
     private final String title;
     private String message;   // displayDialog 之後只在主執行緒動
     private String tip;       // §TIPS：固定在訊息下面，換訊息不會蓋掉；同上
+    private long tipShownAt;  // 那一條第一次看得到的時間（elapsedRealtime），0＝還沒
     private final Activity activity;
     private ProgressDialog progress;
     private final boolean finish;
@@ -79,8 +81,22 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
             public void run() {
                 SpinnerDialog.this.tip = tip;
                 updateText();
+                noteTipShown();
             }
         });
+    }
+
+    private void noteTipShown()
+    {
+        if (tip != null && tipShownAt == 0 && progress != null && progress.isShowing()) {
+            tipShownAt = SystemClock.elapsedRealtime();
+        }
+    }
+
+    /** 主執行緒呼叫：那一條還沒看滿 {@link StreamTips#MIN_READ_MS} 就回傳它（主機接通得快時對話框只閃一下），否則 null。 */
+    public String unreadTip()
+    {
+        return StreamTips.unread(tip, tipShownAt, SystemClock.elapsedRealtime()) ? tip : null;
     }
 
     private void updateText()
@@ -138,6 +154,7 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
             synchronized (rundownDialogs) {
                 rundownDialogs.add(this);
                 progress.show();
+            noteTipShown();
             }
         }
         else

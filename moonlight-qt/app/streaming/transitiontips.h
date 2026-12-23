@@ -169,6 +169,7 @@ private:
 #include <QString>
 
 #include <atomic>
+#include <chrono>
 
 namespace transitiontips {
 
@@ -205,6 +206,32 @@ inline int handoff()
     bool ok = false;
     const int v = qEnvironmentVariableIntValue(kHandoffEnv, &ok);
     return ok ? v : -1;
+}
+
+// 桌面的轉場頁：主機接通得快的時候一秒多就換成串流畫面，那一條根本來不及讀。記下是哪一條、什麼時候出現的，
+// 串流畫面起來時還沒留滿 LoadingGate::kMinReadMs 就在角落再留一次（Session::exec）。頭盔由 LoadingGate 自己管，不走這裡
+inline std::atomic<int> g_DesktopTip{-1};
+inline std::atomic<qint64> g_DesktopTipAtMs{0};
+
+inline qint64 monotonicMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+inline void noteDesktopTip(int index)
+{
+    g_DesktopTipAtMs.store(monotonicMs(), std::memory_order_relaxed);
+    g_DesktopTip.store(index, std::memory_order_relaxed);
+}
+
+// 取走（一次轉場只補一次）；讀得夠久或沒有就是空字串
+inline QString takeUnreadDesktopTip()
+{
+    const int index = g_DesktopTip.exchange(-1, std::memory_order_relaxed);
+    if (index < 0 || monotonicMs() - g_DesktopTipAtMs.load(std::memory_order_relaxed) >= LoadingGate::kMinReadMs) {
+        return QString();
+    }
+    return text(index);
 }
 
 }  // namespace transitiontips

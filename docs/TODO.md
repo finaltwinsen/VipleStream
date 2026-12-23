@@ -73,6 +73,9 @@
 - **先畫進中間貼圖的遊戲分給一張卡（§EYE-INTER，預設關）** — `dual-test.conf` 的 `layer_extra = VIPLE_MIRROR_INTER=probe` 跑 Premium Bowling、Tilt Brush，看 `[VIPLE-DUAL-INTER]` 的 `left`／`right`；
   再改成 `=1`，`wrong` 要是 0。桌球不設旗標跑一次確認沒退步。
 
+### 2.1.192
+- **接通太快時操作說明再留 4 秒（§TIPS）** — Pixel 5 錄影看過，原本只閃 0.4 秒。看 Android 的系統小提示、桌面 client 左下角的浮層（log `keeping the tip on the stream`）、瀏覽器頁面下方。
+
 ### 2.1.191
 - **Linux 主機 VR → 2D → VR 不再開不起編碼器（§NVENC-REASSERT）** — 同一次 server 執行內，頭盔 VR、2D、再 VR，第二場要正常開始、沒有 `nvEncOpenEncodeSessionEx failed`。
 

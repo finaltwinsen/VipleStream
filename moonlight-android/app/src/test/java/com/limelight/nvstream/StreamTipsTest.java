@@ -152,4 +152,14 @@ public class StreamTipsTest {
         assertEquals("Starting x", StreamTips.compose("Starting x", ""));
         assertEquals("Tip: y", StreamTips.compose("", "Tip: y"));
     }
+
+    @Test
+    public void unreadOnlyWhenSeenTooBriefly() {
+        assertTrue(StreamTips.unread("x", 1000, 1400));
+        assertTrue(StreamTips.unread("x", 1000, 1000 + StreamTips.MIN_READ_MS - 1));
+        assertFalse(StreamTips.unread("x", 1000, 1000 + StreamTips.MIN_READ_MS));
+        assertFalse(StreamTips.unread("x", 0, 1400));
+        assertFalse(StreamTips.unread(null, 1000, 1400));
+        assertFalse(StreamTips.unread("", 1000, 1400));
+    }
 }

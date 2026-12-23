@@ -264,6 +264,7 @@ async function launch(app) {
 }
 
 const GIVE_UP_MS = 60000;
+const TIP_READ_MS = 4000;
 const combo = (k) => `Ctrl+${APPLE ? 'Option' : 'Alt'}+Shift+${k}`;
 const DESKTOP = /desktop|桌面/i; // 主機預設的桌面項目，不是遊戲
 
@@ -435,8 +436,12 @@ class StreamView {
     this.cover.hidden = false;
     // 已經有過畫面就留著最後一張當背景，不要整片變黑
     this.cover.classList.toggle('over', this.hadPicture);
+    if (!this.tip) {
+      this.tip = pickTip();
+      this.tipAt = performance.now();
+    }
     this.cover.replaceChildren(h('div.spinner'), h('h2', null, this.app.title), h('p', null, t(key)),
-      h('p.tip', null, h('b', null, t('tip')), ` ${this.tip ||= pickTip()}`),
+      h('p.tip', null, h('b', null, t('tip')), ` ${this.tip}`),
       h('button.btn', { type: 'button', onclick: () => this.leave(false) }, t('cancel')));
   }
 
@@ -444,6 +449,8 @@ class StreamView {
     this.live = on;
     if (on) {
       this.hadPicture = true;
+      // 接通得快時那一條只閃一下：同一條再留幾秒
+      if (this.tip && performance.now() - this.tipAt < TIP_READ_MS) toast(`${t('tip')} ${this.tip}`, TIP_READ_MS);
       this.tip = null; // 下次轉場換一條
       this.cover.hidden = true;
       this.pads.resync();

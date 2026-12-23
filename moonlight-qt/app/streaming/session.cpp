@@ -9267,6 +9267,9 @@ void Session::exec()
     const char* audioOverlayMsg = nullptr;
     Uint32 audioOverlayHideTime = 0;
     uint32_t audioStatusSeq = 0;
+    // §TIPS：轉場頁那一條還沒讀完就接通時，在角落再留幾秒。文字要活到收掉為止（共用計時收掉時比對的是這個指標的內容）
+    const QByteArray unreadTip = m_XrContext == nullptr ? transitiontips::takeUnreadDesktopTip().toUtf8() : QByteArray();
+    bool unreadTipPending = !unreadTip.isEmpty();
 
     // Hijack this thread to be the SDL main thread. We have to do this
     // because we want to suspend all Qt processing until the stream is over.
@@ -9540,6 +9543,18 @@ void Session::exec()
             m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
             audioOverlayMsg = k_FrucUnavailableOverlayMsg;  // 共用計時收掉的邏輯（比對文字才關）
             audioOverlayHideTime = SDL_GetTicks() + 10000;
+        }
+        // §TIPS：等解碼器（浮層由它畫）起來才顯示；別的通知正在用這一格就讓給它
+        if (unreadTipPending && m_VideoDecoder != nullptr) {
+            unreadTipPending = false;
+            if (m_MouseEmulationRefCount == 0 && audioOverlayHideTime == 0 &&
+                !m_OverlayManager.isOverlayEnabled(Overlay::OverlayStatusUpdate)) {
+                m_OverlayManager.updateOverlayText(Overlay::OverlayStatusUpdate, unreadTip.constData());
+                m_OverlayManager.setOverlayState(Overlay::OverlayStatusUpdate, true);
+                audioOverlayMsg = unreadTip.constData();
+                audioOverlayHideTime = SDL_GetTicks() + static_cast<Uint32>(transitiontips::LoadingGate::kMinReadMs);
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-TIP] transition was short - keeping the tip on the stream");
+            }
         }
         if (audioOverlayHideTime != 0 &&
             SDL_TICKS_PASSED(SDL_GetTicks(), audioOverlayHideTime)) {
