@@ -146,7 +146,7 @@ QList<Record> BrowserPrivate::relevantRecords(const Message &message) const
 }
 
 // VIPLE §REVIEW-1224 S3-3：查缺少的 SRV／TXT。第一次馬上查；同一個名稱一秒內再出現、或這一秒查太多個時，
-// 留到下一秒，那時還缺才查。等待的名單只留一秒查得完的數量，滿了讓給新的，剛出現的主機最多只晚一秒
+// 留到下一秒，那時還缺才查。等待的名單只留一秒查得完的數量，滿了就隨意丟一個；同一秒超過 64 個名稱時，多的要等它下一次宣告
 void BrowserPrivate::queryServices(const QSet<QByteArray> &names)
 {
     Message message;

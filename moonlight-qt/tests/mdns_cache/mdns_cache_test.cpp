@@ -211,9 +211,9 @@ int main(int argc, char** argv)
         const QByteArray late = "late." + kType;
         server.deliver({ptr(late)});
         spin(2300);
-        check(server.queriesFor(late, SRV) == 1, "a real host is still queried after the flood, from a single PTR");
+        check(server.queriesFor(late, SRV) == 1, "a real host is still queried after many records, from a single PTR");
         server.deliver({srv(late, "late.local."), txt(late)});
-        check(added.contains("late"), "a real host is still discovered after the flood");
+        check(added.contains("late"), "a real host is still discovered after many records");
     }
 
     {
