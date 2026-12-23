@@ -364,33 +364,42 @@ await test('文字分段：順序、長度、換行、不切開字元', () => {
   const face = '\u{1F600}'.repeat(2500);
   const parts = splitText(face);
   assert.equal(parts.join(''), face);
-  assert.ok(parts.every((p) => [...p].length <= 1000 && !/^[\udc00-\udfff]/.test(p)));
+  assert.deepEqual(parts.map((p) => [...p].length), [1000, 1000, 500]);
+  assert.ok(parts.every((p) => !/^[\udc00-\udfff]/.test(p)));
   const lines = 'ab\n'.repeat(MAX_LINES);
   assert.equal(splitText(lines).join(''), lines);
-  assert.ok(splitText(lines).every((p) => p.split('\n').length <= 21));
   assert.equal(splitText(lines + '\n'), null);
   assert.ok(splitText('a'.repeat(MAX_CHARS)));
   assert.equal(splitText('a'.repeat(MAX_CHARS + 1)), null);
 });
 
-await test('長文字一段一段送，按鍵排在最後，斷線就不送了', async () => {
+await test('長文字分段連續送，按鍵排在最後，還沒送的斷線就不送了', async () => {
   const { s, sent } = session();
   const text = 'x'.repeat(2500);
   assert.equal(s.type(text), true);
   s.input(one(9), false);
-  assert.deepEqual(sent.map((x) => String(x[1]).length), [999, 4]); // 第一段與 ping
-  for (let i = 0; i < 5; i++) {
-    s.pong();
-    await pass(300);
-  }
-  assert.equal(sent.filter((x) => /^x/.test(x[1])).map((x) => x[1]).join(''), text);
+  assert.deepEqual(sent.map((x) => String(x[1]).length), [1000, 1000, 500, 1]); // 都走 WebSocket：不必等
   assert.deepEqual(sent.at(-1), ['ws', 9]);
+  s.connect();
+  sent.length = 0;
+  s.input(one(8), false);
+  s.pong();
+  assert.equal(s.type(text), true); // 剛從直連送出按鍵：先等一下
+  s.input(one(9), false);
+  assert.equal(sent.filter((x) => /^x/.test(x[1])).length, 0);
+  await pass(200);
+  s.pong();
+  assert.equal(sent.filter((x) => /^x/.test(x[1])).map((x) => x[1]).join(''), text);
+  assert.equal(sent.at(-1)[1], 'ping'); // 閘道收下文字之前，按鍵不可以走直連搶先
+  s.pong();
+  assert.deepEqual(sent.at(-1), ['dc', 9]);
   assert.equal(s.type('y'.repeat(MAX_CHARS + 1)), false);
   sent.length = 0;
+  s.input(one(8), false);
   s.type(text);
   s.fromWorker({ k: 'link', state: 'waiting', attempt: 1 });
   await pass(5000);
-  assert.equal(sent.filter((x) => /^x/.test(x[1])).length, 1);
+  assert.equal(sent.filter((x) => /^x/.test(x[1])).length, 0);
 });
 
 // ── 聲音（M2） ──

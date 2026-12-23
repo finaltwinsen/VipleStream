@@ -10,7 +10,7 @@ import {
   HD_AREA, autoLimit, blendBlocked, blockBlend, directLimit, fitSize, lastRate, rememberRate, settings, streamSize, visits,
 } from './settings.js';
 import { Trace } from './trace.js';
-import { splitText, typingMs } from './typing.js';
+import { splitText } from './typing.js';
 
 /** 文字還沒確認送達時，後面的輸入最多等這麼久；再久就像當掉，寧可接受順序可能顛倒 */
 const FENCE_MS = 1500;
@@ -450,27 +450,27 @@ export class Session {
    * 輸入文字。文字走 WebSocket、按鍵走 DataChannel，兩條不保證先後：緊接著按的 Enter 會比文字先到，
    * 變成送出空白。所以文字後面跟一個 ping，收到 pong（閘道依序處理完）之前先扣住其他可靠的輸入。
    * 不改成「按鍵也暫時走 WebSocket」，因為換路的那一刻按下與放開可能顛倒，鍵就卡住了。
-   * @param {boolean} more 後面還有：主機打字比網路慢，要照它的速度送
+   * @param {string | string[]} s 分成幾則的要一次給：中間不可以插進別的
    */
-  text(s, more) {
+  text(s) {
     if (this.held) {
-      this.held.push({ s, more });
+      this.held.push({ s });
       return;
     }
     const left = this.directAt + DIRECT_MS - performance.now();
     if (left > 0) {
       this.#hold(left);
-      this.held.push({ s, more });
+      this.held.push({ s });
       return;
     }
-    this.json({ t: 'text', s });
-    if (this.rtc.connected || more) this.#hold(more ? typingMs(s) : 0);
+    for (const p of [s].flat()) this.json({ t: 'text', s: p });
+    if (this.rtc.connected) this.#hold(0); // 都走 WebSocket 的話順序本來就對
   }
 
-  /** §REVIEW-1223 R4 M7：剪貼簿的文字，多長都分段依序送。傳回 false＝太長，什麼都沒送 */
+  /** §REVIEW-1223 R4 M7：剪貼簿的文字，分段依序送。傳回 false＝太長，什麼都沒送 */
   type(s) {
     const parts = splitText(s);
-    parts?.forEach((p, i) => this.text(p, i < parts.length - 1));
+    if (parts?.length) this.text(parts);
     return !!parts;
   }
 
@@ -513,7 +513,7 @@ export class Session {
     while (q?.length) {
       const x = q.shift();
       if (x.s === undefined) this.input(x, false);
-      else this.text(x.s, x.more);
+      else this.text(x.s);
       if (this.held) {
         this.held.push(...q); // 後面的改等這一個
         return;
