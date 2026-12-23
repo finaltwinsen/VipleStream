@@ -134,7 +134,7 @@ TEST(ProcessEnvironmentSecurity, SucceedsWhenNothingIsSet) {
   EXPECT_TRUE(platf::sanitize_process_environment());
 }
 
-// DRM 執行緒的佇列用 reject：滿了拒收、已排隊的保留；停止後拒收
+// reject：滿了拒收、已排隊的保留；停止後拒收
 TEST(QueueOverflowPolicy, RejectKeepsQueuedItems) {
   using queue_t = safe::queue_t<int>;
   queue_t q {2, queue_t::overflow_policy_e::reject};
@@ -169,7 +169,7 @@ TEST(QueueOverflowPolicy, DefaultDropOldestUnchanged) {
   EXPECT_FALSE(q.peek());
 }
 
-// DRM 執行緒的佇列元素型別
+// 元素是 std::function 時也一樣
 TEST(QueueOverflowPolicy, RejectWithFunctionTasks) {
   using queue_t = safe::queue_t<std::function<void()>>;
   queue_t q {1, queue_t::overflow_policy_e::reject};

@@ -410,6 +410,10 @@ namespace platf::drm_broker {
     }
     switch (g_state.load()) {
       case state_e::running:
+        // 小行程開頭要先整理 fd 與權限；主機很忙時可能還沒做完，等它做完再印，否則印出來的是中途的權限
+        for (int i = 0; i < 100 && status_field(l.pid, "CapEff").find_first_not_of('0') != std::string::npos; ++i) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         BOOST_LOG(info) << "[VIPLE-CAP] drm broker started pid="sv << l.pid << " CapPrm="sv << status_field(l.pid, "CapPrm")
                         << " CapEff="sv << status_field(l.pid, "CapEff");
         break;

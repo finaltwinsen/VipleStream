@@ -263,7 +263,6 @@ namespace platf {
   void drop_startup_privileges() {
     // §DRM-BROKER：DRM 小行程先在主執行緒還持有 CAP_SYS_ADMIN 時 fork（繼承當時的集合），接著主執行緒丟掉 CAP_SYS_ADMIN。
     // CAP_SYS_NICE 保留（EGL 高優先權 context、setpriority）。這之後這個行程建立的執行緒與子程式都不帶 CAP_SYS_ADMIN。
-    // 以前是同一個行程裡留一條帶權限的執行緒；同一塊記憶體裡的程式碼都能動它，等於整個行程都有權限。
     startup_drop_note.ran = true;
     startup_drop_note.threads_before = count_process_threads();
     startup_drop_note.had_admin = has_elevated_privileges(false);
@@ -1485,15 +1484,15 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_DRM
     if (src[source::KMS]) {
       // §DRM-BROKER：小行程不在了就列不出來，也不必叫醒螢幕；呼叫端沿用上一次的清單，display() 會改用別的來源或結束這一場
-      const bool usable = drm_broker::available();
-      auto names = usable ? kms_display_names(hwdevice_type) : std::vector<std::string> {};
+      auto names = drm_broker::available() ? kms_display_names(hwdevice_type) : std::vector<std::string> {};
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
       // §LINUX-VDISP：虛擬螢幕存在時實體螢幕是我們關掉的，不要當成休眠去叫醒；擷取走虛擬螢幕，名稱只是佔位
       if (names.empty() && kwin_vdisplay::active()) {
         return {kwin_vdisplay::logic::virtual_output_name()};
       }
 #endif
-      if (names.empty() && usable) {
+      // 重新問一次：可能就是在剛才列舉的途中不見的，那就不必花時間叫醒螢幕
+      if (names.empty() && drm_broker::available()) {
         // §VIPLE-WAKE：串流中途螢幕被電源管理關掉時，擷取重建會走到這裡。
         // §REVIEW-1203 #25：「醒了沒」不依裝置類型過濾（混合 GPU 時螢幕可能接在另一張卡上）；醒了之後再依類型重列。
         if (display_wake::wake_and_wait("enumerate", []() {

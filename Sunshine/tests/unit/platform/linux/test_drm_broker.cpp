@@ -18,6 +18,7 @@
 
   // platform includes
   #include <fcntl.h>
+  #include <sys/resource.h>
 
   // lib includes
   #include <gtest/gtest.h>
@@ -332,6 +333,72 @@ TEST(DrmBrokerChannel, ErrorsDoNotEndTheChannel) {
     EXPECT_TRUE(ch.usable());
     EXPECT_TRUE(ch.alive());
     ch.close();
+  }
+  EXPECT_EQ(open_fd_count(), before);
+}
+
+// 主行程的 fd 一時用完：只有那一次失敗，有空出來之後照常。整個通道放棄的話，KMS 擷取要重新啟動 server 才會好
+TEST(DrmBrokerChannel, RunningOutOfFdsFailsOnlyThatRequest) {
+  struct fd_limit_t {
+    fd_limit_t() {
+      EXPECT_EQ(::getrlimit(RLIMIT_NOFILE, &old), 0);
+      rlimit low = old;
+      low.rlim_cur = 3;  // 0～2 都開著，之後不管要哪一個新的都拿不到
+      EXPECT_EQ(::setrlimit(RLIMIT_NOFILE, &low), 0);
+    }
+
+    ~fd_limit_t() {
+      ::setrlimit(RLIMIT_NOFILE, &old);
+    }
+
+    rlimit old {};
+  };
+
+  const int before = open_fd_count();
+  {
+    pair_t p;
+    int spare[4] {null_fd(), null_fd(), null_fd(), null_fd()};  // 假的小行程跟測試同一個行程，要附的 fd 先開好
+    fake_broker_t child {p.take(1), [&spare](int sock) {
+                           for (int i = 0; i < 2; ++i) {
+                             proto::request_t req;
+                             if (::recv(sock, &req, sizeof(req), 0) != static_cast<ssize_t>(sizeof(req))) {
+                               return;
+                             }
+                             auto rep = reply_to(req);
+                             int n = 1;
+                             if (req.op == proto::op_getfb) {
+                               rep.fb.handle_mask = rep.fb.fd_mask = 0b0011;
+                               n = 2;
+                             }
+                             proto::send_packet(sock, &rep, sizeof(rep), spare + i, n);
+                           }
+                           proto::serve(sock, fake_ops_t {});
+                         }};
+    broker::channel_t ch;
+    ch.attach(p.take(0));
+    const int drm = null_fd();
+    broker::fb_info_t info;
+    int fds[broker::k_max_planes];
+    int fd = -1;
+    {
+      fd_limit_t limit;
+      EXPECT_EQ(ch.open_card(1, k_wait, fd), EMFILE);
+      EXPECT_EQ(fd, -1);
+      EXPECT_EQ(ch.get_fb(drm, 5, true, k_wait, info, fds), 0);
+      EXPECT_EQ(info.handle_mask, 0b0011u);
+      EXPECT_EQ(info.fd_mask, 0u);
+      EXPECT_EQ(info.export_err, EMFILE);
+      EXPECT_EQ(fds[0], -1);
+    }
+    EXPECT_TRUE(ch.usable());
+    EXPECT_EQ(ch.get_fb(drm, 6, true, k_wait, info, fds), 0);
+    EXPECT_EQ(info.fd_mask, 0b0011u);
+    EXPECT_GE(fds[1], 0);
+    proto::close_fds(fds, broker::k_max_planes);
+    ::close(drm);
+    ch.close();
+    child.join();
+    proto::close_fds(spare, 4);
   }
   EXPECT_EQ(open_fd_count(), before);
 }

@@ -92,13 +92,14 @@ namespace platf::drm_broker {
       long len = -1;  ///< 0＝對方關閉；< 0＝失敗，看 err
       int err = 0;
       int nfds = 0;  ///< 收到幾個 fd（超過 k_max_planes 的已經關掉，數字照算）
-      bool truncated = false;  ///< 內容或 fd 放不下
+      bool truncated = false;  ///< 內容放不下
+      bool fds_lost = false;  ///< 附來的 fd 沒有全部收進來（這個行程的 fd 用完了）
       int fds[k_max_planes] {-1, -1, -1, -1};
     };
 
     /// 小行程收到的請求：格式對不對。不對代表兩邊已經對不上，小行程直接結束
     constexpr bool request_ok(const request_t &req, const packet_t &pkt) {
-      if (pkt.truncated || pkt.len != static_cast<long>(sizeof(request_t)) || req.version != k_version) {
+      if (pkt.truncated || pkt.fds_lost || pkt.len != static_cast<long>(sizeof(request_t)) || req.version != k_version) {
         return false;
       }
       switch (req.op) {
@@ -121,7 +122,7 @@ namespace platf::drm_broker {
 
     /// 主行程收到的回覆：是不是這一個請求的、格式對不對
     constexpr bool reply_ok(const reply_t &rep, const packet_t &pkt, const request_t &req) {
-      if (pkt.truncated || pkt.len != static_cast<long>(sizeof(reply_t)) || rep.version != k_version ||
+      if (pkt.truncated || pkt.fds_lost || pkt.len != static_cast<long>(sizeof(reply_t)) || rep.version != k_version ||
           rep.op != req.op || rep.seq != req.seq || rep.err < 0 || rep.err > k_max_errno) {
         return false;
       }
@@ -282,7 +283,8 @@ namespace platf::drm_broker {
         out.err = errno;
         return out;
       }
-      out.truncated = (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0;
+      out.truncated = (msg.msg_flags & MSG_TRUNC) != 0;
+      out.fds_lost = (msg.msg_flags & MSG_CTRUNC) != 0;
       for (cmsghdr *cmsg = CMSG_FIRSTHDR(&msg); cmsg != nullptr; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
         if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) {
           continue;
@@ -530,6 +532,19 @@ namespace platf::drm_broker {
       if (pkt.len <= 0) {
         proto::close_fds(pkt.fds, k_max_planes);
         return fail(lost_e::closed);
+      }
+      if (pkt.fds_lost && !pkt.truncated && pkt.len == static_cast<long>(sizeof(rep)) && rep.version == proto::k_version &&
+          rep.op == req.op && rep.seq == req.seq && rep.err == 0) {
+        // 這個行程的 fd 一時用完，附來的收不進來。一問一答沒有錯位，只算這一次失敗，有空出來就恢復
+        proto::close_fds(pkt.fds, k_max_planes);
+        pkt.nfds = 0;
+        if (req.op == proto::op_open) {
+          rep.err = EMFILE;
+        } else {
+          rep.fb.fd_mask = 0;
+          rep.fb.export_err = EMFILE;
+        }
+        return true;
       }
       if (!proto::reply_ok(rep, pkt, req)) {
         proto::close_fds(pkt.fds, k_max_planes);
