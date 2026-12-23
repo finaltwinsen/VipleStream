@@ -143,6 +143,9 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 [VIPLE-RATIO] PASSIVE switch %dx → %dx (recv_of_display=..., below40s=.., below70s=.., above95s=.., display_Hz=.., ...)
 ```
 
+`RATIO10` 在模式、倍率或主機幀率改變時印，沒變每 60 秒一次（§LOGHYG-RATIO10，2.1.186 起；之前每 10 秒）；每 10 秒的
+`recvPct` 看同一時刻的 `NET10`，是同一個數。
+
 ⚠ `[VIPLE-RATIO] PASSIVE switch` 的格式字串寫 `above95s`，實際印的是
 `m_RecvAbove80Seconds`（`ffmpeg.cpp:3305`）—— 命名不一致，別被誤導。
 
@@ -216,6 +219,9 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 [VIPLE-PRESENT-Stats] cumul real=%u [interp=%u]
 ```
 
+`cumul` 第一次印、之後每 60 秒一次（§LOGHYG-PRESENT-CUMUL，2.1.186 起；之前每 5 秒）。同一版起 D3D11 的 `[VIPLE-FRUC-Stats]` 開場
+一分鐘每 5 秒、之後沒有新的 skip 就 30 秒一行（§LOGHYG-FRUC-STATS）；單幀快照 `[VIPLE-FRUC-Pace]` 是第 120 幀與每 1800 幀。
+
 | 欄位 | 意義 |
 |---|---|
 | label | `real` = 真實幀；`interp` = FRUC 內插幀（§LOGHYG-A6：整場沒有 interp 時會抑制該行） |
@@ -287,15 +293,15 @@ FFmpeg: [hevc_v4l2m2m …] capture buffer N outside draining: last=1 bytesused=0
 [VIPLE-FREEZE] beat liveFrames=%d max=%d in=%d out=%d
 ```
 
+- **Windows（§FREEZE-WIN）只印「no decoded frame／no first frame yet／recovered」**：不自動重建解碼器、不印 `beat`，`liveFrames` 固定 -1；
+  `dec=waitInput`（主機沒送新畫面）時 30 秒才重印一次。`dec=receiveFrame`／`submitPacket` 久留＝卡在顯示卡的解碼驅動，
+  `dec=toPacer`＋`render=renderFrame` 久留＝卡在繪製（Present／鎖）。
 - 超過 1.5 s 沒有解出新幀就印第一行，之後每 5 s 重印；恢復時印 `recovered`；平常每 10 s 一行 `beat`。
 - `dec` 相位：`waitInput`（等 host 送幀）、`submitPacket`（`avcodec_send_packet`）、`receiveFrame`（`avcodec_receive_frame`）、
   `toPacer`；`render` 相位：`waitToRender`（renderer 的 `waitToRender()`，PlVk 是 swapchain）、`waitQueue`（等幀）、`renderFrame`。
 - `liveFrames`：目前還活著的解碼幀（標記串在 `opaque_ref` 上，libplacebo 的 clone、renderer 扣著的都算）。**判讀**：凍結時
   `liveFrames` 接近 v4l2m2m capture buffer 總數（10）＝ app 扣住或漏掉 buffer；很低（1～2）而 `dec=submitPacket`／`receiveFrame`
   長時間不動 ＝ 硬體解碼器自己停了（Steam Frame 2026-09-28 的參數集改變事故就是這個樣子，見 `steam_frame_client.md` §7.5）。
-- **Windows（§FREEZE-WIN）只印「no decoded frame／no first frame yet／recovered」**：不自動重建解碼器、不印 `beat`，`liveFrames` 固定 -1；
-  `dec=waitInput`（主機沒送新畫面）時 30 秒才重印一次。`dec=receiveFrame`／`submitPacket` 久留＝卡在顯示卡的解碼驅動，
-  `dec=toPacer`＋`render=renderFrame` 久留＝卡在繪製（Present／鎖）。
 - 純診斷：不改變解碼或渲染行為。
 
 ### 非 tag 的 FEC 證據行
@@ -3048,7 +3054,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - host `[VIPLE-VR-ABR-FAST] cut reason=quality-trim …`／`ramp reason=quality-restore`：§VR-ABR-TRIM-PROP，品質過剩時的調降幅度隨 QP 離門檻的距離加大（5%～25%）；QP 回到飽和門檻以上時幾步內補回調降前的碼率。
 - host `RTSP ANNOUNCE rejected: packetSize=… minRequiredFecPackets=… audio packetDuration=…`：§REVIEW-1111 參數超出範圍，回 400。
 - client `[VIPLE-PACER10] n=<張> pace p05/p50/p95=… ms rend p05/p50/p95=… ms | at vsync: empty=<次> one=<次> more=<次> late=<次> | display=<Hz> stream=<fps>`：節拍器把「佇列」拆成等垂直同步交接（pace）與交接後等繪製（rend）；at vsync＝每次垂直同步時 pacing 佇列的張數分布（more＝多排了一格以上），late＝垂直同步到了才來的張數。
-- client `[VIPLE-PACER-SEQ] drops=<累計> <逐幀 pace，0.1 ms 為單位，最後 240 張>`：診斷用（§LAT-2D 3a 查完後移除）。
+- client `[VIPLE-PACER-SEQ] drops=<這一秒 Pacer 丟的張數> <逐幀 pace，0.1 ms 為單位，最後 240 張>`：診斷用（§LAT-2D 3a 查完後移除）。§LOGHYG-PACER-SEQ（2.1.186 起）：只在那 10 秒有幀等超過一個來源幀間隔、或正好有丟幀時才印；沒印＝每一張都準時交出去。
 - client `[VIPLE-DEC] an abandoned decoder thread came back from the hardware decoder - parking it for good`：§DEC-ABANDON，被放生的解碼執行緒從硬體解碼器醒來，原地停住不再碰已釋放的物件。
 - client `[VIPLE-VR-FOVEA] layers: mode <0|1|2> (…)`：§VR-FOVEA-REPROJ（2026-11-15，`streaming/xr/xrdevknobs.h`）。有注視點 quad 時 projection 層的做法，
   每場一行（dev 的 `--vr-fovea-layers cycle` 每 20 秒換一次時各一行）：0＝projection 用算圖當時的眼睛位置（原本）；1＝改用顯示時的
@@ -4687,18 +4693,18 @@ logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現�
 ### `[VIPLE-DEC]` —— 放生解碼執行緒後的 Pacer 拆解與快速離開（client `ffmpeg.cpp`／`main.cpp`，§DEC-ABANDON-EXIT，2026-12-22 起）
 
 ```
+[VIPLE-DEC] decoder thread did not stop within <ms> ms (stuck in the hardware decoder) - leaving it and its decoder objects behind (frames in=<n> out=<n> dec=<相位> <ms> ms render=<相位> <ms> ms renderQueue=<n> lastOut=<ms> ms ago)   (warning)
 [VIPLE-DEC] pacer thread(s) did not stop within <ms> ms (vsync=<stopped|stuck> render=<stopped|stuck>) - leaving the pacer behind   (warning)
 [VIPLE-DEC] exiting with an abandoned decoder thread - skipping decoder teardown (count=<n>)   (warning)
 ```
 
+- `decoder thread did not stop ...`：括號裡的相位與時間 2.1.186 起才有（各平台），說明它卡在哪一步、卡了多久；相位的意思同 `[VIPLE-FREEZE]`。`lastOut=0` 表示沒有解出過畫面。
 - `pacer thread(s) did not stop ...`: 解碼執行緒逾時被放生後，`FFmpegVideoDecoder::reset()` 改呼叫限時停止（500 ms）取代會永久死鎖在 D3D11 `m_ContextLock` 上的 `delete m_Pacer`。逾時時將仍卡住的執行緒 detach 並保留 `Pacer` 物件不釋放，讓串流視窗可以關閉並回到主畫面或結束行程。
 - `exiting with an abandoned decoder thread ...`: 本次行程至少有一次放生過卡在硬體解碼器的執行緒。印出此行之前已完成 `LogDrop::markCleanExit()`；之後完成 log flush 與單一實例 mutex 釋放，Windows 以 `TerminateProcess`（跳過 `atexit(SDL_Quit)`、靜態解構與驅動 `DllMain`）、其他平台以 `std::_Exit` 結束，避免行程離開時撞上殘留執行緒而卡死或被誤判為異常結束。
-[VIPLE-DEC] decoder thread did not stop within <ms> ms (stuck in the hardware decoder) - leaving it and its decoder objects behind (frames in=<n> out=<n> dec=<相位> <ms> ms render=<相位> <ms> ms renderQueue=<n> lastOut=<ms> ms ago)   (warning)
 
 ### Windows 自我更新 `vr\` 檔案佔用處理（host `self_update.cpp` 內嵌腳本 `config\self_update.log`，§4.10／T45，2026-12-22 起）
 
 `self_update.log` 與失敗時的 `config\self_update.result`：
-- `decoder thread did not stop ...`：括號裡的相位與時間 2.1.186 起才有（各平台），說明它卡在哪一步、卡了多久；相位的意思同 `[VIPLE-FREEZE]`。`lastOut=0` 表示沒有解出過畫面。
 
 ```
 vr files not in use - replaced normally

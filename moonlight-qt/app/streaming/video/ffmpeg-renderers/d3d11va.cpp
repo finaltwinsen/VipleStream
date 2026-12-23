@@ -72,6 +72,13 @@ typedef struct _CSC_CONST_BUF
 } CSC_CONST_BUF, *PCSC_CONST_BUF;
 static_assert(sizeof(CSC_CONST_BUF) % 16 == 0, "Constant buffer sizes must be a multiple of 16");
 
+// §LOGHYG-FRUC-PACE：[VIPLE-FRUC-Pace] 只是單一幀的快照，原本每 120 幀一行；改成第 120 幀一次、之後每 1800 幀
+// （60 fps 約 30 秒）。持續性的變慢看 [VIPLE-PRESENT-Stats] 的 call_mean／p95
+static inline bool frucPaceLogDue(uint32_t frames)
+{
+    return frames == 120 || (frames != 0 && frames % 1800 == 0);
+}
+
 static const std::array<const char*, D3D11VARenderer::PixelShaders::_COUNT> k_VideoShaderNames =
 {
     "d3d11_yuv420_pixel.fxc",
@@ -1864,7 +1871,9 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         // GenericFRUC (EMA of the ME and warp dispatches). Reports in
         // ms so we can tell at a glance whether additions to either
         // stage are still in budget.
-        if (now - m_FrucLastStatLogMs > 5000) {
+        // §LOGHYG-FRUC-STATS：前一分鐘照舊每 5 秒；之後一切正常（沒有新的 skip）就 30 秒一行，有 skip 立刻回到 5 秒
+        if (now - m_FrucLastStatLogMs > 5000 &&
+                (m_FrucStatLogCount < 12 || m_FrucSkipCount != m_FrucLastStatSkip || now - m_FrucLastStatLogMs > 30000)) {
             uint32_t tot = m_FrucSubmitCount + m_FrucSkipCount;
             if (tot > 0) {
                 double me_ms     = m_GenericFRUC ? m_GenericFRUC->getLastMeTimeMs() : 0.0;
@@ -1881,6 +1890,8 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                             me_ms + median_ms + warp_ms);
             }
             m_FrucLastStatLogMs = now;
+            m_FrucLastStatSkip = m_FrucSkipCount;
+            m_FrucStatLogCount++;
         }
 
         // Present interpolated frame first (if available)
@@ -1967,7 +1978,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                     m_FRUCLastFrameInterpolated = true;  // 補幀確定 Present 成功才計數
                 }
             }
-            if ((m_FrucSubmitCount + m_FrucSkipCount) % 120 == 0) {
+            if (frucPaceLogDue(m_FrucSubmitCount + m_FrucSkipCount)) {
                 LARGE_INTEGER freq;
                 QueryPerformanceFrequency(&freq);
                 const uint64_t totalUs = (uint64_t)((triplePresLast.QuadPart - tripleBlit0.QuadPart) *
@@ -2061,8 +2072,8 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 m_FRUCLastFrameInterpolated = true;  // §REVIEW-1215 R059：補幀確定 Present 成功才計數
             }
         }
-        // Per-frame timing diagnostics (every 120 frames ≈ 2s at 60fps)
-        if ((m_FrucSubmitCount + m_FrucSkipCount) % 120 == 0 && hasInterp && interpTimed) {
+        // Per-frame timing diagnostics（單幀快照；頻率見 frucPaceLogDue）
+        if (frucPaceLogDue(m_FrucSubmitCount + m_FrucSkipCount) && hasInterp && interpTimed) {
             LARGE_INTEGER freq;
             QueryPerformanceFrequency(&freq);
             auto us = [&](LARGE_INTEGER a, LARGE_INTEGER b) {
@@ -2164,13 +2175,15 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         // 行與 cumul 的 interp 欄位；session 內只要出現過任何 interp
         // present 就恢復完整輸出（沿用上面 flushBucket 的 n=0 佔位行為，
         // 讓 parser 仍能分辨「FRUC 開但這 5 秒沒 interp」）。
+        // §LOGHYG-PRESENT-CUMUL：累計數第一次印、之後每 60 秒一次（每 5 秒的張數上面的 n= 就有）
+        const bool logCumul = m_PresentStatFlushes++ % 12 == 0;
         if (m_PresentInterpTotal > 0 || !m_PresentInterp.intervalMs.empty()) {
             flushBucket(m_PresentInterp, "interp");
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+            if (logCumul) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-PRESENT-Stats] cumul real=%u interp=%u",
                         m_PresentRealTotal, m_PresentInterpTotal);
         }
-        else {
+        else if (logCumul) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-PRESENT-Stats] cumul real=%u",
                         m_PresentRealTotal);

@@ -1434,8 +1434,11 @@ void PlVkRenderer::recordPresentStats(uint64_t submitBeginNs, uint64_t submitEnd
                     pct(m_PresentIntervalsMs, 0.99), pct(m_PresentIntervalsMs, 0.999),
                     callMean, pct(m_PresentSubmitMs, 0.95));
     }
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-PRESENT-Stats] cumul real=%u", m_PresentTotal);
+    // §LOGHYG-PRESENT-CUMUL：第一次印、之後每 60 秒一次
+    if (m_PresentStatFlushes++ % 12 == 0) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-PRESENT-Stats] cumul real=%u", m_PresentTotal);
+    }
     m_PresentIntervalsMs.clear();
     m_PresentSubmitMs.clear();
 }

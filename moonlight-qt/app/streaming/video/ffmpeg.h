@@ -253,6 +253,8 @@ private:
     NetSecondSample m_NetRing[k_NetRingSize] = {};
     int m_NetRingHead = 0;             // 下一寫入位置
     int m_NetRingCount = 0;            // 有效格數（<= k_NetRingSize）
+    int m_Ratio10LastKey = -1;         // §LOGHYG-RATIO10：上次印的模式＋倍率＋主機幀率
+    int m_Ratio10Skipped = 0;
     int m_NetSecsSinceAggregate = 0;   // 距上次 [VIPLE-NET10] 的非暖機秒數
     uint64_t m_NetWindowSeq = 0;       // stream (re)start 起算的視窗序號
     bool m_NetAnomalyActive = false;   // 連續異常期間每秒照印

@@ -162,6 +162,7 @@ private:
     uint64_t m_LastSubmitNs = 0;
     uint64_t m_PresentLastLogNs = 0;
     uint32_t m_PresentTotal = 0;
+    uint32_t m_PresentStatFlushes = 0;  // §LOGHYG-PRESENT-CUMUL
     void recordPresentStats(uint64_t submitBeginNs, uint64_t submitEndNs);
 
     // Pending swapchain state shared between waitToRender(), renderFrame(), and cleanupRenderContext()

@@ -6040,12 +6040,19 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                         frucOn10 && m_FrontendRenderer->isPassiveFrucMode();
                     const int ratio10 =
                         frucOn10 ? m_FrontendRenderer->effectiveFrucRatio() : 1;
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-RATIO10] mode=%s ratio=%dx server_fps=%d "
-                                "recvPct %s",
-                                frucOn10 ? (passive10 ? "PASSIVE" : "ACTIVE")
-                                         : "OFF",
-                                ratio10, m_StreamFps, pctBuf);
+                    // §LOGHYG-RATIO10：recvPct 與上面的 NET10 同一個數，這一行只剩模式有用——
+                    // 模式、倍率或主機幀率變了就印，沒變每 60 秒一次
+                    const int key10 = m_StreamFps * 100 + ratio10 * 10 + (frucOn10 ? (passive10 ? 2 : 1) : 0);
+                    if (key10 != m_Ratio10LastKey || ++m_Ratio10Skipped >= 6) {
+                        m_Ratio10LastKey = key10;
+                        m_Ratio10Skipped = 0;
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-RATIO10] mode=%s ratio=%dx server_fps=%d "
+                                    "recvPct %s",
+                                    frucOn10 ? (passive10 ? "PASSIVE" : "ACTIVE")
+                                             : "OFF",
+                                    ratio10, m_StreamFps, pctBuf);
+                    }
                 }
             }
         }

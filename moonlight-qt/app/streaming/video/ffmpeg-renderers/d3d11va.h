@@ -205,6 +205,8 @@ private:
     uint32_t m_FrucSubmitCount = 0;
     uint32_t m_FrucSkipCount = 0;
     uint64_t m_FrucLastStatLogMs = 0;
+    uint32_t m_FrucLastStatSkip = 0;   // §LOGHYG-FRUC-STATS
+    uint32_t m_FrucStatLogCount = 0;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_FRUCBlitVertexBuffer;
     void blitFRUCTexture(ID3D11ShaderResourceView* srv);
     bool initFRUC(); // Lazy-init: try NvOFFRUC, fall back to GenericFRUC
@@ -242,6 +244,7 @@ private:
     uint32_t      m_PresentRealTotal = 0;    // cumulative, never cleared
     uint32_t      m_PresentInterpTotal = 0;  // cumulative, never cleared
     uint64_t      m_PresentLastLogMs = 0;    // SDL_GetTicks() of last flush
+    uint32_t      m_PresentStatFlushes = 0;  // §LOGHYG-PRESENT-CUMUL
     void recordPresent(PresentBucket& b,
                        LARGE_INTEGER callBegin,
                        LARGE_INTEGER callEnd);

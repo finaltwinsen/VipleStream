@@ -505,7 +505,11 @@ void Pacer::renderFrame(AVFrame* frame)
     // 那一幀因此晚交 0.1～0.3 ms；搬到這一幀交出去之後。上面只留每幀兩筆樣本的記錄
     {
         if (beforeRender - m_DiagStartUs >= 10000000ull && m_DiagN > 0) {
-            {
+            // §LOGHYG-PACER-SEQ：這一行一次約 1 KB，占外部報告一成以上的篇幅，而七成的視窗每一張都準時、看不出東西。
+            // 只在這一窗有幀等超過一個來源幀間隔、或 Pacer 丟過幀時才印；下面的 PACER10 照舊每窗都印
+            const uint32_t frameUs = 1000000u / (uint32_t)(m_MaxVideoFps > 0 ? m_MaxVideoFps : 60);
+            const bool dropped = droppedSnapshot > 0;
+            if (dropped || std::any_of(m_DiagPaceUs, m_DiagPaceUs + m_DiagN, [frameUs](uint32_t us) { return us > frameUs; })) {
                 // 這一窗最後 240 張的逐幀等待（0.1 ms 為單位），看多排的那一格怎麼來、怎麼走
                 char seq[240 * 4 + 8];
                 size_t o = 0;

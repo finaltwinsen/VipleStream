@@ -1041,6 +1041,9 @@ public final class LogDrop {
         }
         // §LOGDROP-1127：MediaCodec 只留錯誤與統計行；設定類的每幀一行全丟。
         if ("MediaCodec".equals(tag) || "CCodec".equals(tag) || "CCodecBufferChannel".equals(tag)) {
+            if (level == 'I' && isRoutineDecoderStats(line, message)) {
+                return false;
+            }
             return level == 'W'
                     || message.contains("Stats")
                     || message.contains("Drop")
@@ -1051,6 +1054,27 @@ public final class LogDrop {
             return true;
         }
         return isNetworkLogTag(tag);
+    }
+
+    /**
+     * §LOGHYG-ANDROID-STATS：小米的系統每 5 秒印一行解碼器統計（`[video-debug-dec] state 6 Stats 5001ms:…`），
+     * 占 Android 報告將近兩成。沒有丟幀、也有在輸出的只留每分鐘開頭 5 秒內的那一行；有丟幀或停住的全部保留。
+     * 只看這一行自己（不記上一行），錄製中與結束時各過濾一次才會得到同樣的內容，LogcatMerge 才接得起來。
+     */
+    private static boolean isRoutineDecoderStats(String line, String message) {
+        if (!message.contains("[video-debug-dec]") || !message.contains(",Drop:0,")
+                || message.contains(",Render:0(") || message.contains(",DQout:0/")) {
+            return false;
+        }
+        // threadtime 的時間是 HH:MM:SS.mmm，秒數在第二個冒號後面
+        int colon = line.indexOf(':');
+        colon = colon < 0 ? -1 : line.indexOf(':', colon + 1);
+        if (colon < 0 || colon + 2 >= line.length()) {
+            return false;
+        }
+        char tens = line.charAt(colon + 1);
+        char ones = line.charAt(colon + 2);
+        return !(tens == '0' && ones >= '0' && ones <= '4');
     }
 
     private static boolean isAppLogTag(String tag) {
