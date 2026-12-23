@@ -205,6 +205,11 @@ QVector<RowText> rowTexts(const State& s)
                                            : QCoreApplication::translate("XrStatusPanel", "%1 (half rate)")).arg(fps),
                                   QCoreApplication::translate("XrStatusPanel", "%1 (half)", "short for: half rate").arg(fps));
             if (s.synthPaused) {
+                // 補幀只有半速才有，「補幀暫停」就看得出是半速：短的說法還放不下時，讓出編碼名稱與「半速」
+                video.segments.last().minimal = fps;
+                if (video.segments.size() > 1) {
+                    video.segments.first().optional = true;
+                }
                 // §VR-SYNTH-LOADGUARD：自動關掉的東西要看得到原因；另成一段，上面那一段縮短時才不會跟著不見
                 video.segments << seg(QCoreApplication::translate("XrStatusPanel", "headset busy, fill-in paused",
                                                                   "the headset's graphics chip is overloaded, so filling in frames is paused for a while"),
@@ -441,6 +446,10 @@ QVector<Piece> pieces(const QVector<Segment>& segs, Wording wording)
     QVector<Piece> out;
     for (const Segment& s : segs) {
         if (wording == Wording::BriefRequired && s.optional) {
+            continue;
+        }
+        if (wording == Wording::BriefRequired && !s.minimal.isEmpty()) {
+            out << Piece{s.minimal, s.warn};
             continue;
         }
         out << Piece{wording != Wording::Full && !s.brief.isEmpty() ? s.brief : s.full, s.warn};

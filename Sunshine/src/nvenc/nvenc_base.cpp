@@ -241,6 +241,28 @@ namespace nvenc {
   }
 
   bool nvenc_base::create_encoder(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format) {
+    // §FRUC-3X-HOSTFPS：三倍場次開場只送 1/3，補幀退回兩倍時要升到 1/2。HEVC／H.264／AV1 的 level 看每秒像素，而建立後
+    // level 就固定（pin_level_for_reconfigure），照開場的幀率選會選到剛好夠用的那一級，之後升幀率一定被拒、只能重建
+    // （畫面停約 0.26 秒）。所以先照 1/2 的幀率建，再改回來。
+    const int real_fps = client_config.framerate;
+    if (client_config.flatFrucTriple && !client_config.vrProfile && real_fps > 0 &&
+        (client_config.framerateX100 <= 0 || client_config.framerateX100 == real_fps * 100)) {
+      auto headroom = client_config;
+      headroom.framerate = real_fps * 3 / 2;
+      headroom.framerateX100 = 0;
+      if (create_encoder_at(config, headroom, colorspace, buffer_format)) {
+        if (reconfigure_framerate(real_fps)) {
+          return true;
+        }
+        destroy_encoder();
+      }
+      BOOST_LOG(warning) << "[VIPLE-FPS] NvEnc: could not create the encoder with room for " << headroom.framerate
+                         << " fps, creating it at " << real_fps;
+    }
+    return create_encoder_at(config, client_config, colorspace, buffer_format);
+  }
+
+  bool nvenc_base::create_encoder_at(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format) {
     auto try_create = [&](bool allow_split, bool &split_attempted) {
       bool deep_refs_init_failed = false;
       uint32_t deep_refs = 0;

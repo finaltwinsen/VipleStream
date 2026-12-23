@@ -66,6 +66,7 @@ class Remote {
       return;
     }
     this.ended = true;
+    this.dot.textContent = ''; // 不會自己重試，不可以還寫「連線中」
     this.body.replaceChildren(h('div.center', null, h('p.lead', null, m.code === 'error' && m.msg !== 'no_session' ? errText(m.msg) || t('endError') : t('rNone')),
       h('button.btn.primary.big', { type: 'button', onclick: () => this.openTab(this.tab) }, t('retry')),
       h('a.btn.ghost', { href: './' }, t('rBack'))));
@@ -118,6 +119,7 @@ class Remote {
     this.showTab(id);
     if (!this.ended) return;
     this.ended = false;
+    this.setOnline(false);
     this.link.start();
   }
 

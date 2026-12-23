@@ -333,8 +333,27 @@ TEST(FrucSrvAutoOff, MemoryStartsNextSessionOffUntilRetryTime) {
   EXPECT_DOUBLE_EQ(m.on_disable(), 1800.0);
   // 別的尺寸或幀率不受影響
   EXPECT_FALSE(mem.lookup(memory_key_t {1280, 720, 60, true}, t0).known);
-  EXPECT_FALSE(mem.lookup(memory_key_t {1920, 1080, 120, true}, t0).known);
+  EXPECT_FALSE(mem.lookup(memory_key_t {1920, 1080, 40, true}, t0).known);
   EXPECT_FALSE(mem.lookup(memory_key_t {1920, 1080, 60, false}, t0).known);
+}
+
+// 停用後 client 會要求升幀率（1/3 → 1/2），編碼器重建時估計器是新的：等待期內要照樣停用，不可馬上又打開
+TEST(FrucSrvAutoOff, HigherRateInheritsTheWait) {
+  using clock = std::chrono::steady_clock;
+  memory_t mem;
+  const auto t0 = clock::now();
+  memory_entry_t e;
+  e.retries = 1;
+  e.retry_at = t0 + std::chrono::seconds(60);
+  mem.remember(memory_key_t {1920, 1080, 30, false}, e);
+  const auto r = mem.lookup(memory_key_t {1920, 1080, 45, false}, t0 + std::chrono::seconds(1));
+  EXPECT_TRUE(r.known);
+  EXPECT_TRUE(r.start_off);
+  EXPECT_TRUE(r.entry.retry_at == e.retry_at);
+  EXPECT_FALSE(mem.lookup(memory_key_t {1920, 1080, 45, false}, t0 + std::chrono::seconds(61)).known);
+  EXPECT_FALSE(mem.lookup(memory_key_t {1920, 1080, 24, false}, t0).known);
+  EXPECT_FALSE(mem.lookup(memory_key_t {1280, 720, 45, false}, t0).known);
+  EXPECT_FALSE(mem.lookup(memory_key_t {1920, 1080, 45, true}, t0).known);
 }
 
 TEST(FrucSrvAutoOff, MemoryExpiresAndForgets) {

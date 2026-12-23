@@ -251,6 +251,15 @@ namespace fruc_srv_auto {
       memory_start_t r;
       const auto it = items.find(k);
       if (it == items.end()) {
+        // 同尺寸在比較低的幀率已經停用、還在等待期：幀率更高，每張的預算只會更少，一樣從停用開始。
+        // 串流中改幀率要重建編碼器時（估計器是新的）靠這裡接上，不然剛停用就又打開。
+        for (const auto &[key, e] : items) {
+          if (key.width == k.width && key.height == k.height && key.integrated == k.integrated && key.fps < k.fps &&
+              now < e.retry_at && (!r.known || r.entry.retry_at < e.retry_at)) {
+            r.known = r.start_off = true;
+            r.entry = e;
+          }
+        }
         return r;
       }
       if (std::chrono::duration<double>(now - it->second.retry_at).count() > k_memory_expire_secs) {

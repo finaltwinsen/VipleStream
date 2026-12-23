@@ -17,6 +17,7 @@ struct Segment {
     QString brief;
     bool warn = false;
     bool optional = false;
+    QString minimal;  // 短的說法也放不下時改用的字（空的＝不變）
 };
 struct RowText {
     QString label;

@@ -1093,6 +1093,9 @@ namespace platf::dxgi {
     }
 
     bool flat_mv_take(std::vector<uint8_t> &nal) override {
+      if (base.flat_mv.ok()) {
+        base.flat_mv.set_fps(flat_mv_fps);  // 靜止畫面不會進 convert()，預算在這裡也要跟著現在的幀率
+      }
       return base.flat_mv.take(nal);
     }
 
@@ -1260,6 +1263,9 @@ namespace platf::dxgi {
     }
 
     bool flat_mv_take(std::vector<uint8_t> &nal) override {
+      if (base.flat_mv.ok()) {
+        base.flat_mv.set_fps(flat_mv_fps);  // 靜止畫面不會進 convert()，預算在這裡也要跟著現在的幀率
+      }
       return base.flat_mv.take(nal);
     }
 

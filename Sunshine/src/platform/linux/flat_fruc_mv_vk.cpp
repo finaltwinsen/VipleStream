@@ -760,6 +760,13 @@ namespace platf::flat_mv_vk {
       }
 
       /// early＝video.cpp 在硬體編碼進行中先取（§FLAT-MV-OVERLAP 的 take_early）；false＝編碼完成之後才取
+      /// 靜止畫面不會進 observe()，取向量時預算也要跟著現在的幀率
+      void sync_rate(int new_fps) {
+        if (configured) {
+          set_fps(new_fps);
+        }
+      }
+
       bool take(std::vector<uint8_t> &nal, bool early) {
         if (config::video.flat_fruc_srv_test_suppress || !ok || src_w == 0) {
           return false;
@@ -2345,7 +2352,11 @@ namespace platf::flat_mv_vk {
       return false;
     }
     auto *eng = engine_for(dev);
-    return eng && eng->take(nal, early);
+    if (!eng) {
+      return false;
+    }
+    eng->sync_rate(dev.flat_mv_fps);
+    return eng->take(nal, early);
   }
 
   void release(encode_device_t &dev) {
