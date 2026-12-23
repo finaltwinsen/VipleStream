@@ -102,6 +102,13 @@ inline int effectiveBitrateFps(int uiFps, bool isVulkanRenderer, bool isServerAs
     return uiFps / 2;
 }
 
+// /launch、/resume 的 flatFrucSrvRatio：讓主機挑得出 1/3 與 1/2 都整除的顯示器更新率（舊主機忽略）。
+// 看實際要的幀率，不看偏好：目標太低時會從三倍退成兩倍（frucfpspolicy.h）
+inline int launchRatio(int uiFps, int hostFps)
+{
+    return hostFps > 0 && uiFps >= hostFps * 5 / 2 ? 3 : 2;
+}
+
 constexpr int kMaxRequestFps = 360;  // 改幀率訊息（0x5504）的上限
 
 // 用 LiRequestFpsChange 要求主機改送的幀率（畫面 fps ÷ ratio；1＝完整幀率）。

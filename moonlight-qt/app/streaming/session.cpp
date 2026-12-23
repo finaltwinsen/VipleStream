@@ -2501,9 +2501,7 @@ std::string Session::storedProbeKey(StreamingPreferences::VideoDecoderSelection 
     in.frameRate = frameRate;
     in.renderer = (int)m_Preferences->rendererSelection;
     in.videoFrontend = (int)m_Preferences->linuxVideoFrontend;
-    in.frucBackend = (int)m_Preferences->frucBackend;
-    in.frameInterpolation = m_Preferences->enableFrameInterpolation;
-    in.flatMvExpected = FlatMv::expected();
+    in.interpolation = FlatMv::planned();
     return DecProbeStore::makeKey(in);
 #else
     Q_UNUSED(vds); Q_UNUSED(videoFormat); Q_UNUSED(width); Q_UNUSED(height); Q_UNUSED(frameRate);
@@ -2937,6 +2935,12 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_OriginalFps = m_Preferences->fps;
     m_BitrateYuv444 = m_Preferences->enableYUV444;
     m_BitrateFruc = false;  // §RES-BITRATE（C08）：下面補幀分支定案時才設
+    // §FRUC-SESSION：上一場的補幀狀態不能帶進來（下面探測解碼器時就會看）
+    m_InterpolationDropped = false;
+    m_InterpolationNotice = static_cast<int>(FrucSession::Reason::NoReason);
+    FlatMv::setPlanned(false);
+    FlatMv::setDropReason(FrucSession::Reason::NoReason);
+    FlatMv::setExpected(false, -1);
     m_RelayOverWebSocket = false;
     m_BitrateVrKbps = 0;
     decideBitrateFollowsDefault();
@@ -2982,8 +2986,12 @@ bool Session::initialize(QQuickWindow* qtWindow)
     QString hostGpuModel;
     QString hostGfeVersion;
     int hostCodecModes = 0;
+    FrucSession::LaunchFacts frucFacts;  // §FRUC-SESSION：主機能不能配合補幀
     {
         QReadLocker computerLock(&m_Computer->lock);
+        frucFacts.vipleHost = m_Computer->isVipleStreamPeer;
+        frucFacts.hostChangesRate = HostOutdated::canChangeRateMidStream(m_Computer->vipleStreamVersion);
+        frucFacts.hostOffersVectors = (m_Computer->vipleStreamVr & VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV) != 0;
         hostIsNvidia = m_Computer->isNvidiaServerSoftware;
         hostCodecModes = m_Computer->serverCodecModeSupport;
         hostGpuModel = m_Computer->gpuModel;
@@ -3130,26 +3138,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
     // §RES-BITRATE：m_OriginalFps＝這一場的畫面 fps（自動模式由 resolveAutoDisplayMode 解析；否則＝偏好值）
     m_StreamConfig.fps = m_OriginalFps;
 
-    // §B-DUMP — VIPLE_VKFRUC_DUMP_DIR forces enableFrameInterpolation so the
-    // dump path actually has interp frames to capture.  Without this, server
-    // sends full fps + client shows real-only → FRUC compute chain never runs
-    // → dump captures nothing.  This override survives until session ends.
-    if (!qgetenv("VIPLE_VKFRUC_DUMP_DIR").isEmpty()
-        && !m_Preferences->enableFrameInterpolation) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-DUMP] forcing enableFrameInterpolation=true "
-                    "(VIPLE_VKFRUC_DUMP_DIR set, otherwise server sends full fps "
-                    "and FRUC chain never runs)");
-        m_Preferences->enableFrameInterpolation = true;
-    }
-
-    // VipleStream v1.4.151 §R2-α-1: 還原 v1.4.145 半切邏輯 (R1-1 revert).
-    // FRUC dual-present 數學上要求 server_fps × ratio = display_fps.
-    //
-    // VipleStream v1.4.152 §R2-β-1: smart initial ratio.
-    // VipleStream v1.4.153 §R2-γ-3: 主動 / 被動 兩條 server fps 路徑.
-    //   主動 (default): server fps = UI / ratio, always-on dual/triple present.
-    //   被動: server fps = UI (全推), client 端依 recv% 動態升 ratio.
+    // §FRUC-SESSION：補幀由主機算動態、這台裝置補畫面，主機只送畫面幀率的 1/2（或 1/3）。補不了的場次一律改要完整幀率，
+    // 不留在半幀又沒有補。看得出來的在這裡就決定，/launch 的 mode 才會是完整的幀率；主機拒絕、PyroWave、渲染器不會補的在後面。
     // §REVIEW-1119：prefs 指標是行程位址，寫進會被分享的 log 就洩漏 ASLR。
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-PREFS] session FRUC gate: enableFrameInterpolation=%d",
@@ -3165,101 +3155,62 @@ bool Session::initialize(QQuickWindow* qtWindow)
                     m_StreamConfig.width, m_StreamConfig.height, m_StreamConfig.fps,
                     m_Preferences->enableFrameInterpolation ? "ignored" : "off");
     }
-    // §REVIEW-1215 R057：不修——這個 gate 只看 host 有沒有任何一種 4:4:4，是刻意取捨（下面註解：談不到 4:4:4 也維持全幀）；
-    // 改成依實際談到的 codec 判斷要動 /launch 前的 fps 與碼率決定，沒有實測。
-    else if (m_Preferences->enableFrameInterpolation && m_Preferences->enableYUV444 && m_Computer != nullptr &&
-             (hostCodecModes &
-              (SCM_H264_HIGH8_444 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444 | SCM_AV1_HIGH8_444 | SCM_AV1_HIGH10_444)) != 0) {
-        // §FRUC-444-FULLFPS（2026-11-12）：4:4:4 的畫面由 libplacebo 顯示，那條路沒有補幀（§FRUC-444-NOTICE 會提示）。
-        // 原本照樣把 host 的幀率砍半，結果是「只有一半的幀率、也沒有補幀」（設定 60 實際 30 fps）。
-        // 補不了就請 host 送完整幀率；兩個設定本身不動。
-        m_StreamConfig.fps = m_OriginalFps;
-        // §RES-BITRATE（C08）：host 送全幀，預設碼率不砍半、不加補幀 headroom。之後就算 4:4:4 談不到
-        // （"no 4:4:4 this session"），fps 已經是全幀，維持 false。
-        m_BitrateFruc = false;
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] YUV 4:4:4 is on and this host offers it: frame interpolation cannot run on a 4:4:4 stream, "
-                    "so the host is asked for the full %d fps instead of half",
-                    m_StreamConfig.fps);
-    }
-    else if (m_Preferences->enableFrameInterpolation) {
-        // §FRUC-SRV-3X：Vulkan 渲染器或主機協力（含 D3D11／Auto）支援三倍；主機協力仍不吃被動模式。
-        const bool isSrvAssist = m_Preferences &&
-            (m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
-             m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
-        // §REVIEW-1104／§FRUC-SRV-3X：被動模式只有 RS_VULKAN 啟用；三倍需 Vulkan 或主機協力（D3D11 一般補幀維持兩倍）
-        const bool isVulkanRenderer = m_Preferences && m_Preferences->rendererSelection == StreamingPreferences::RS_VULKAN;
-        const bool triplePref = (qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0)
-                                || (m_Preferences && m_Preferences->vkfrucEnableTriple);
-        // 抓 primary display refresh (best-effort, multi-monitor 可能不準).
-        SDL_DisplayMode dispMode;
-        int displayHz = 0;
-        if (SDL_GetCurrentDisplayMode(0, &dispMode) == 0 && dispMode.refresh_rate > 0) {
-            displayHz = dispMode.refresh_rate;
-        }
-        // XR 虛擬螢幕的顯示率是 runtime 的、之後 applyXrDesktopAutoFps 還會改 fps：那裡不套下限（刷新率當成不知道）
-        const bool xrDesktopTarget = m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP;
-        const FrucSrvTriple::SessionFpsPlan frucPlan = FrucSrvTriple::planSessionFps(
-            m_OriginalFps, xrDesktopTarget ? 0 : displayHz,
-            isVulkanRenderer, isSrvAssist,
-            m_Preferences->vkfrucPassiveMode, triplePref);
-        // §RES-BITRATE（C08）：主動與被動都交給 getDefaultBitrate 判斷（被動＝全幀、不加 headroom；主動＝÷2／÷3）
-        m_BitrateFruc = true;
-        if (frucPlan.passive) {
-            m_StreamConfig.fps = frucPlan.serverFps;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] mode=PASSIVE — server fps = %d (UI 全推), "
-                        "client 依 recv%% 動態升 ratio (≥70%% 1x, 40-70%% 2x, <40%% 3x)",
-                        m_StreamConfig.fps);
-        } else {
-            // §FRUC-FPS-FLOOR（2026-12-13）：3 倍與 2 倍的下限都在 frucfpspolicy.h。2 倍會讓 host 低於 30 fps、
-            // 螢幕又跟得上時，改請 host 送完整畫面 fps（補幀照樣每張真實畫面配一張內插，顯示加倍），
-            // 不再要 15 fps（12-12 匿名 log 推論：設定 30 fps 加補幀時向 host 要的是 15 fps；未經原始 log 證實）
-            const int frucRatio = frucPlan.ratio;
-            const char* reason = FrucFpsPolicy::reasonText(frucPlan.reason);
-            m_StreamConfig.fps = frucPlan.serverFps;
-            if (frucPlan.reason == FrucFpsPolicy::Reason::DualFloorFullRate) {
-                // host 送全幀：預設碼率不砍半（同 §FRUC-444-FULLFPS 的做法）
-                m_BitrateFruc = false;
-            }
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] mode=ACTIVE — server fps = %d "
-                        "(UI %d fps target ÷ %dx FRUC, display=%dHz, reason: %s)",
-                        m_StreamConfig.fps, m_OriginalFps, frucRatio,
-                        displayHz, reason);
-            // §REVIEW-1224 P6-1：螢幕實際是 179.8 Hz、主機照整數 90 fps 送時，補幀後每秒多出 0.2 張沒有更新可用，
-            // 送出佇列慢慢填滿（多等好幾格更新），再由 Pacer 丟掉真實畫面。把實際能亮的速度告訴主機。
-            // 串流視窗還沒建立，用這時的螢幕；之後換到別的螢幕或模式，最多差 1%，等於主機少送一點點。
-            // XR 虛擬螢幕的更新率是 runtime 的，不是這個螢幕。
-            if (!xrDesktopTarget) {
-                const double exactHz = StreamUtils::getExactDisplayRefreshRate(
-                    testWindow, m_QtWindow != nullptr ? m_QtWindow->screen() : nullptr);
-                const int presentsPerFrame = frucPlan.tripleActive ? 3 : 2;  // 請主機送全幀時（ratio=1）仍是補成兩倍
-                m_StreamConfig.clientRefreshRateX100 =
-                    FrucPresentPace::captureFpsX100(exactHz, presentsPerFrame, m_StreamConfig.fps);
-                // 2.1.14 之前的主機收到精確值之後，就不理串流中途改幀率的要求（補幀起不來、三倍改兩倍都要靠它）
-                bool hostTooOld = false;
-                {
-                    QReadLocker computerLock(&m_Computer->lock);
-                    hostTooOld = HostOutdated::isOutdated(m_Computer->isVipleStreamPeer, true,
-                                                          m_Computer->vipleStreamVersion, QStringLiteral("2.1.14"));
-                }
-                if (hostTooOld) {
-                    m_StreamConfig.clientRefreshRateX100 = 0;
-                }
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC] display %.3f Hz, %d presents per host frame -> capture rate hint %d.%02d fps%s",
-                            exactHz, presentsPerFrame,
-                            m_StreamConfig.clientRefreshRateX100 / 100, m_StreamConfig.clientRefreshRateX100 % 100,
-                            m_StreamConfig.clientRefreshRateX100 > 0 ? "" :
-                            hostTooOld ? " (host too old)" :
-                            (exactHz > 0.0 ? " (not needed)" : " (exact refresh rate unknown)"));
-            }
-        }
-    } else {
+    else if (!m_Preferences->enableFrameInterpolation) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC] FRUC disabled — requesting %d FPS from server (pass-through).",
                     m_StreamConfig.fps);
+    }
+    else {
+#if !defined(Q_OS_WIN) && !defined(HAVE_LIBPLACEBO_VULKAN)
+        frucFacts.platformCan = false;
+#endif
+        frucFacts.headsetDesktop = m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP;
+        // §FRUC-444-FULLFPS（2026-11-12）：4:4:4 的畫面由 libplacebo 顯示，那條路沒有補幀。
+        // §REVIEW-1215 R057：不修——這裡只看 host 有沒有任何一種 4:4:4，是刻意取捨（談不到 4:4:4 也維持全幀）；
+        // 改成依實際談到的 codec 判斷要動 /launch 前的 fps 與碼率決定，沒有實測。
+        frucFacts.yuv444 = m_Preferences->enableYUV444 &&
+            (hostCodecModes &
+             (SCM_H264_HIGH8_444 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444 | SCM_AV1_HIGH8_444 | SCM_AV1_HIGH10_444)) != 0;
+        const FrucSession::Reason blocker = FrucSession::launchBlocker(frucFacts);
+        if (blocker != FrucSession::Reason::NoReason) {
+            dropInterpolation(blocker);
+        }
+        else {
+            // 抓 primary display refresh (best-effort, multi-monitor 可能不準).
+            SDL_DisplayMode dispMode;
+            int displayHz = 0;
+            if (SDL_GetCurrentDisplayMode(0, &dispMode) == 0 && dispMode.refresh_rate > 0) {
+                displayHz = dispMode.refresh_rate;
+            }
+            // §FRUC-FPS-FLOOR（2026-12-13）：3 倍與 2 倍的下限都在 frucfpspolicy.h。2 倍會讓 host 低於 30 fps、
+            // 螢幕又跟得上時，改請 host 送完整畫面 fps（補幀照樣每張真實畫面配一張內插，顯示加倍），
+            // 不再要 15 fps（12-12 匿名 log 推論：設定 30 fps 加補幀時向 host 要的是 15 fps；未經原始 log 證實）
+            const FrucSrvTriple::SessionFpsPlan frucPlan =
+                FrucSrvTriple::planSessionFps(m_OriginalFps, displayHz, m_Preferences->vkfrucEnableTriple);
+            FlatMv::setPlanned(true);
+            m_StreamConfig.fps = frucPlan.serverFps;
+            // §RES-BITRATE（C08）：host 送完整幀率時預設碼率不砍半
+            m_BitrateFruc = frucPlan.reason != FrucFpsPolicy::Reason::DualFloorFullRate;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC] mode=ACTIVE — server fps = %d "
+                        "(UI %d fps target ÷ %dx FRUC, display=%dHz, reason: %s)",
+                        m_StreamConfig.fps, m_OriginalFps, frucPlan.ratio,
+                        displayHz, FrucFpsPolicy::reasonText(frucPlan.reason));
+            // §REVIEW-1224 P6-1：螢幕實際是 179.8 Hz、主機照整數 90 fps 送時，補幀後每秒多出 0.2 張沒有更新可用，
+            // 送出佇列慢慢填滿（多等好幾格更新），再由 Pacer 丟掉真實畫面。把實際能亮的速度告訴主機。
+            // 串流視窗還沒建立，用這時的螢幕；之後換到別的螢幕或模式，最多差 1%，等於主機少送一點點。
+            const double exactHz = StreamUtils::getExactDisplayRefreshRate(
+                testWindow, m_QtWindow != nullptr ? m_QtWindow->screen() : nullptr);
+            const int presentsPerFrame = frucPlan.tripleActive ? 3 : 2;  // 請主機送全幀時（ratio=1）仍是補成兩倍
+            m_StreamConfig.clientRefreshRateX100 =
+                FrucPresentPace::captureFpsX100(exactHz, presentsPerFrame, m_StreamConfig.fps);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC] display %.3f Hz, %d presents per host frame -> capture rate hint %d.%02d fps%s",
+                        exactHz, presentsPerFrame,
+                        m_StreamConfig.clientRefreshRateX100 / 100, m_StreamConfig.clientRefreshRateX100 % 100,
+                        m_StreamConfig.clientRefreshRateX100 > 0 ? "" :
+                        (exactHz > 0.0 ? " (not needed)" : " (exact refresh rate unknown)"));
+        }
     }
     // §REVIEW-1104：算出的 server fps <= 0 時（含主動補幀整除變 0 或被動／直通偏好本身 <= 0）拒絕開串流
     if (m_StreamConfig.fps <= 0) {
@@ -3576,12 +3527,11 @@ bool Session::initialize(QQuickWindow* qtWindow)
     // §FLAT-FRUC-SRV（2026-12-02）：Linux 的 server 協力後端走 YUV420P／NV12
     // （8-bit）CPU 上傳＋Vulkan compute；10-bit（P010）目前沒有上傳路徑。
     // 這裡主動只要求 8-bit，避免 host 送 10-bit 後 VkFruc 只能退回一般路徑。
+    // PyroWave 的不拿：那種格式本來就不補幀，選到之後會改收完整幀率。
     {
-        const bool srvAssistSelected = !m_VrRequested && m_Preferences->enableFrameInterpolation &&
-            (m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
-             m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
-        if (srvAssistSelected && (m_SupportedVideoFormats & VIDEO_FORMAT_MASK_10BIT)) {
-            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
+        const int noUpload = VIDEO_FORMAT_MASK_10BIT & ~VIDEO_FORMAT_MASK_PYROWAVE;
+        if (FlatMv::planned() && (m_SupportedVideoFormats & noUpload)) {
+            m_SupportedVideoFormats.removeByMask(noUpload);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-FRUC-SRV] Linux server-assisted backend uploads 8-bit frames; "
                         "requesting 8-bit video instead of 10-bit");
@@ -3682,6 +3632,11 @@ bool Session::initialize(QQuickWindow* qtWindow)
     if (ret) {
         // Video format is now locked in
         m_StreamConfig.supportedVideoFormats = m_SupportedVideoFormats.front();
+
+        // §FRUC-SESSION：PyroWave 的畫面不經過補幀。格式到這裡才定案，幀率還沒送給主機，改得回來
+        if (FlatMv::planned() && (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_PYROWAVE)) {
+            dropInterpolation(FrucSession::Reason::PyroWave);
+        }
 
         // §CODEC-LOG：使用者指定了編碼，而鎖定的格式不是那一種（主機編不出來、這台解不了、VR 的限制…）——明講換成了什麼。
         // 原因在上面各自的 [VIPLE-CODEC]／[VIPLE-VR-SESSION] 行；這裡是「最後用哪個」。只記錄、不改選擇
@@ -4889,6 +4844,7 @@ void Session::refreshSessionBitrate(const char* why)
 void Session::dropInterpolation(FrucSession::Reason reason)
 {
     m_StreamConfig.fps = m_OriginalFps;
+    m_StreamConfig.clientRefreshRateX100 = 0;  // 照補幀的幀率算的，完整幀率用不到
     m_BitrateFruc = false;  // 主機送完整幀率，預設碼率不砍半
     FlatMv::setPlanned(false);
     if (m_InterpolationDropped) {
@@ -4901,6 +4857,49 @@ void Session::dropInterpolation(FrucSession::Reason reason)
                 FrucSession::reasonCode(reason), m_StreamConfig.fps);
     refreshSessionBitrate("no frame interpolation");
     notifyInterpolation(reason);
+}
+
+// 向量包裝方式跟編碼有關（server 的 flatFrucSrvCodec：0＝H.264、1＝HEVC、2＝AV1，其他主機會拒絕）
+static int flatFrucCodec(int videoFormat)
+{
+    return (videoFormat & VIDEO_FORMAT_MASK_AV1)  ? 2 :
+           (videoFormat & VIDEO_FORMAT_MASK_H265) ? 1 :
+           (videoFormat & VIDEO_FORMAT_MASK_H264) ? 0 : 3;
+}
+
+QString Session::interpolationLaunchQuery() const
+{
+    if (!FlatMv::planned()) {
+        return QString();
+    }
+    return QStringLiteral("&flatFrucSrv=1&flatFrucSrvCodec=%1&flatFrucSrvRatio=%2")
+        .arg(flatFrucCodec(m_StreamConfig.supportedVideoFormats))
+        .arg(FrucSrvTriple::launchRatio(m_OriginalFps, m_StreamConfig.fps));
+}
+
+void Session::applyInterpolationReply(const QString& response)
+{
+    if (!FlatMv::planned()) {
+        return;
+    }
+    if (NvHTTP::getXmlString(response, "VipleStreamFlatFrucSrv") == QLatin1String("1")) {
+        FlatMv::setExpected(true, flatFrucCodec(m_StreamConfig.supportedVideoFormats));
+    }
+    else {
+        // 主機的原因只認得出來的才寫進 log（回應的內容不直接印）
+        const QString reported = NvHTTP::getXmlString(response, "VipleStreamFlatFrucSrvReason");
+        const char* why = reported.isEmpty() ? "none given" : "unknown";
+        for (const char* known : {"disabled", "codec", "capture", "platform", "vr"}) {
+            if (reported == QLatin1String(known)) {
+                why = known;
+            }
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-SRV] the host did not accept flatFrucSrv (host reason: %s)", why);
+        dropInterpolation(FrucSession::Reason::HostRefused);
+    }
+    // 談定之後的幀率才是主機要送的（被拒時已經改回完整幀率）
+    FlatMv::beginHostRatio(m_OriginalFps, m_StreamConfig.fps, FlatMv::planned());
 }
 
 void Session::applyFrucDecision(const FlatMv::FrameDecision& decision)
@@ -7080,6 +7079,7 @@ bool Session::startConnectionAsync()
             .arg(m_InputHandler->getAttachedGamepadMask())
             + "&corever=1"  // Required for encrypted RTSP (rtspenc://)
             + (m_Takeover ? "&takeover=1" : "")
+            + interpolationLaunchQuery()  // §FLAT-FRUC-SRV：以前中繼沒帶，從外面連回家的場次一直沒有主機協力
             + "&vipleStreamId=" + m_VipleStreamId;  // §STREAM-ID：字元集不含保留字，不必再編碼
 
         // Pre-cancel any app the previous session left running. The
@@ -7141,6 +7141,7 @@ bool Session::startConnectionAsync()
         if (okResponse) {
             m_FreshLaunch = !relayResumeSent;
             declaredRelayPeers = relayPeers;
+            applyInterpolationReply(launchResp);
 #ifdef VIPLE_MPQUIC
             // §QUIC-PIN（T59）：經中繼的 /launch、/resume 回應也有 <VipleStreamQuicCertSha256>（已簽章的配對裝置）。
             // 直連那條在下面讀；中繼這條只有 relay 通道已驗證（wss 經 RelayTls）才採信，
@@ -7221,16 +7222,15 @@ bool Session::startConnectionAsync()
     }
     const bool wantRelayPath = hostOnlineViaRelay ||
                                m_Preferences->forceRelayStream;
-    // §FRUC-3X-HOSTFPS：記下這一場 /launch 要的幀率，之後三倍降級／升回才知道要不要請主機改
-    FlatMv::beginHostRatio(m_OriginalFps, m_StreamConfig.fps, m_Preferences->enableFrameInterpolation);
+    // §FRUC-3X-HOSTFPS：記下這一場 /launch 要的幀率，之後降級、停補才知道要不要請主機改。
+    // §FRUC-SESSION：主機答應了沒有，直連與中繼都在 applyInterpolationReply() 記，那裡會再記一次談定的幀率
+    FlatMv::beginHostRatio(m_OriginalFps, m_StreamConfig.fps, FlatMv::planned());
+    FlatMv::setExpected(false, -1);
     if (wantRelayPath) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-NAT] Taking relay path (onlineViaRelay=%d forceRelayStream=%d)",
                     hostOnlineViaRelay ? 1 : 0,
                     m_Preferences->forceRelayStream ? 1 : 0);
-        // §REVIEW-1203：relay 路徑不協商主機協力補幀；清掉同一個行程上一場留下的「已協商」狀態（direct 分支在 /launch 前也會清）
-        FlatMv::setExpected(false, -1);
-        FlatMv::setRequestedButUnavailable(false);
         // §REVIEW-1204 U017#1：decideVrRequest() 在 initialize() 時已經把只能走 relay 的主機擋在 VR 之外；這裡補的是
         // initialize() 之後、這裡之前輪詢才改判成只剩 relay 的窗口。這時串流尺寸已經是 VR 的左右並排、XR 也建好了，
         // relay 只能平面串流，有沒有桌面都不能改播平面（同直連例外那一條的 §REVIEW-1111），以啟動錯誤結束。
@@ -7285,34 +7285,6 @@ bool Session::startConnectionAsync()
             //   - 經 VPN 的場次不要求（保留，理由見下面）。
             bool flatMlAsked = false;
             m_StreamConfig.flatMultilink = 0;
-            // §FLAT-FRUC-SRV（2026-12-01）：使用者選了「server 協力」補幀、補幀有開、server 宣告支援、不是 VR 才要求。
-            // server 回 <VipleStreamFlatFrucSrv>1 才等向量；沒回（舊 server）時 renderer 照原本的順序退回 Generic。
-            // client 端支援 Windows（D3D11）與 Linux（Vulkan compute）後端；其他平台不要求，免得 server 白算、白送向量。
-            const bool flatFrucSrvSelected = !m_VrRequested && m_Preferences->enableFrameInterpolation &&
-                                             (m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
-                                              m_Preferences->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
-#if defined(Q_OS_WIN) || defined(HAVE_LIBPLACEBO_VULKAN)
-            const bool flatFrucSrvClientOk = true;
-#else
-            const bool flatFrucSrvClientOk = false;
-#endif
-            const int flatFrucCodec = (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_AV1)  ? 2 :
-                                      (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H265) ? 1 :
-                                      (m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_H264) ? 0 : 3;
-            const bool flatFrucSrvAsked = flatFrucSrvSelected && flatFrucSrvClientOk &&
-                                          (launchVrCaps & VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV);
-            FlatMv::setExpected(false, -1);
-            FlatMv::setRequestedButUnavailable(flatFrucSrvSelected && !flatFrucSrvAsked);
-            if (flatFrucSrvSelected && !flatFrucSrvAsked) {
-                const auto reason = !flatFrucSrvClientOk
-                    ? FlatMv::UnavailableReason::ClientPlatform
-                    : FlatMv::UnavailableReason::ServerUnsupported;
-                FlatMv::setUnavailableReason(reason);
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-SRV] server-assisted interpolation selected but not available (server caps=0x%x, client backend %s, reason=%s) - the client interpolates on its own",
-                            (unsigned)launchVrCaps, flatFrucSrvClientOk ? "ok" : "not on this platform",
-                            FlatMv::unavailableReasonCode(reason));
-            }
             if (!m_VrRequested && (launchVrCaps & VIPLE_VR_SERVER_CAP_FLAT_ML)) {
                 // §REVIEW-1119：activeAddress 的字串同樣會被輪詢執行緒整份換掉。先複製再解析。
                 QString activeAddrCopy;
@@ -7451,11 +7423,7 @@ bool Session::startConnectionAsync()
             const RelayTunnelPeers::Ids directPeers = makeRelayPeerIds(launchServerUuid);
             QString directExtraQuery =
                 (m_VrRequested ? m_VrLaunch.toQuery() : (flatMlAsked ? QStringLiteral("&flatMl=1") : QString()))
-                    // §FRUC-3X-HOSTFPS：倍率讓主機挑得出 1/3 與 1/2 都整除的顯示器更新率（舊主機忽略）
-                    + (flatFrucSrvAsked ? QStringLiteral("&flatFrucSrv=1&flatFrucSrvCodec=%1&flatFrucSrvRatio=%2")
-                                              .arg(flatFrucCodec)
-                                              .arg(m_StreamConfig.fps > 0 && m_OriginalFps >= m_StreamConfig.fps * 5 / 2 ? 3 : 2)
-                                        : QString())
+                    + interpolationLaunchQuery()  // §FLAT-FRUC-SRV
                     + QStringLiteral("&vipleStreamId=") + m_VipleStreamId;  // §STREAM-ID
             {
                 const std::string declared = RelayTunnelPeers::declarationValue(directPeers);
@@ -7481,35 +7449,7 @@ bool Session::startConnectionAsync()
                           &launchResponse);
             m_FreshLaunch = !resumeSent;
             declaredRelayPeers = directPeers;
-            // §FLAT-FRUC-SRV：送了 flatFrucSrv=1 而且 server 回了 <VipleStreamFlatFrucSrv>1 才等向量
-            if (flatFrucSrvAsked) {
-                const bool accepted = NvHTTP::getXmlString(launchResponse, "VipleStreamFlatFrucSrv") == QLatin1String("1");
-                if (accepted) {
-                    FlatMv::setExpected(true, flatFrucCodec);
-                }
-                else {
-                    const QString reasonStr = NvHTTP::getXmlString(launchResponse, "VipleStreamFlatFrucSrvReason");
-                    FlatMv::UnavailableReason r = FlatMv::UnavailableReason::ServerRefused;
-                    if (reasonStr == QLatin1String("disabled")) {
-                        r = FlatMv::UnavailableReason::ServerDisabled;
-                    }
-                    else if (reasonStr == QLatin1String("codec")) {
-                        r = FlatMv::UnavailableReason::CodecUnsupported;
-                    }
-                    else if (reasonStr == QLatin1String("capture") || reasonStr == QLatin1String("vr")) {
-                        r = FlatMv::UnavailableReason::CaptureUnsupported;
-                    }
-                    else if (reasonStr == QLatin1String("platform")) {
-                        r = FlatMv::UnavailableReason::ServerUnsupported;
-                    }
-                    FlatMv::setExpected(false, -1);
-                    FlatMv::setRequestedButUnavailable(true);
-                    FlatMv::setUnavailableReason(r);
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-FRUC-SRV] server did not accept flatFrucSrv (reason=%s) - the client interpolates on its own",
-                                FlatMv::unavailableReasonCode(r));
-                }
-            }
+            applyInterpolationReply(launchResponse);
             // §FLAT-ML：送了 flatMl=1 而且 server 回了 <VipleStreamFlatMl>1 才啟用（舊 server 不會回，維持現狀）
             if (flatMlAsked && NvHTTP::getXmlString(launchResponse, "VipleStreamFlatMl") == QLatin1String("1")) {
                 m_StreamConfig.flatMultilink = 1;

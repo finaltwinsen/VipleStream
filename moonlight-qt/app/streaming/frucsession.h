@@ -65,6 +65,35 @@ enum class State : int {
     Resuming,
 };
 
+// 開場前就看得出來能不能補。主機答不答應要等 /launch 的回覆
+struct LaunchFacts {
+    bool platformCan = true;         // 這個平台有補幀後端
+    bool headsetDesktop = false;     // 畫面顯示在頭盔裡的虛擬螢幕（那條路沒有補幀）
+    bool vipleHost = false;
+    bool hostChangesRate = false;    // 主機能在串流中改幀率（HostOutdated::canChangeRateMidStream）
+    bool hostOffersVectors = false;  // 主機的能力位元 VIPLE_VR_SERVER_CAP_FLAT_FRUC_SRV
+    bool yuv444 = false;             // 4:4:4 開著，而且主機編得出來
+};
+
+// 這一場補不了的原因，第一個成立的算；NoReason＝可以打算補。要在幀率送給主機之前問：補不了就直接要完整幀率。
+// 版本先於能力位元：太舊的主機更新就能用，講「不支援」會讓人以為沒救
+inline Reason launchBlocker(const LaunchFacts& f)
+{
+    if (!f.platformCan) {
+        return Reason::ClientPlatform;
+    }
+    if (f.headsetDesktop) {
+        return Reason::HeadsetDesktop;
+    }
+    if (f.vipleHost && !f.hostChangesRate) {
+        return Reason::HostTooOld;
+    }
+    if (!f.hostOffersVectors) {
+        return Reason::HostUnsupported;
+    }
+    return f.yuv444 ? Reason::Yuv444 : Reason::NoReason;
+}
+
 // log 用
 inline const char* reasonCode(Reason r)
 {

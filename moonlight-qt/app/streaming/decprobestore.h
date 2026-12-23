@@ -37,9 +37,7 @@ struct Inputs {
     int frameRate = 0;
     int renderer = 0;             // 會改變挑到哪個解碼器或 renderer 的設定
     int videoFrontend = 0;
-    int frucBackend = 0;
-    bool frameInterpolation = false;
-    bool flatMvExpected = false;  // 上一場平面串流協商留下的狀態，會改變 renderer 的選擇
+    bool interpolation = false;   // 這一場打算補幀（FlatMv::planned()）：會改變 renderer 的選擇
 };
 
 struct Props {
@@ -74,9 +72,8 @@ inline std::string makeKey(const Inputs& in)
         return std::string();
     }
     char nums[192];
-    std::snprintf(nums, sizeof(nums), "fmt=0x%x;vds=%d;%dx%d@%d;r=%d;vf=%d;fb=%d;fi=%d;mv=%d", in.videoFormat, in.vds, in.width,
-                  in.height, in.frameRate, in.renderer, in.videoFrontend, in.frucBackend, in.frameInterpolation ? 1 : 0,
-                  in.flatMvExpected ? 1 : 0);
+    std::snprintf(nums, sizeof(nums), "fmt=0x%x;vds=%d;%dx%d@%d;r=%d;vf=%d;fi=%d", in.videoFormat, in.vds, in.width,
+                  in.height, in.frameRate, in.renderer, in.videoFrontend, in.interpolation ? 1 : 0);
     return clean(std::string(nums) + ";sdl=" + in.videoDriver + ";v=" + in.clientVersion + ";drv=" + in.driverStamp);
 }
 

@@ -344,6 +344,15 @@ int main()
         }
         CHECK(planSessionFps(120, 144, true).serverFps == 40);
         CHECK(planSessionFps(30, 60, false).serverFps == 30);
+
+        // /launch 帶的倍率要和實際要的幀率一致（除不盡的也是）
+        for (int ui : { 30, 45, 60, 61, 75, 89, 90, 100, 119, 120, 144, 165, 240 }) {
+            for (bool triple : { false, true }) {
+                const auto p = planSessionFps(ui, 120, triple);
+                CHECK(launchRatio(ui, p.serverFps) == (p.tripleActive ? 3 : 2));
+            }
+        }
+        CHECK(launchRatio(120, 120) == 2 && launchRatio(120, 0) == 2);
     }
 
     printf("%d checks, %d failures\n", g_checks, g_failures);

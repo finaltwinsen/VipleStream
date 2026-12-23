@@ -736,6 +736,29 @@ void testJudgeWindow()
     }
 }
 
+void testLaunchBlocker()
+{
+    LaunchFacts ok;
+    ok.vipleHost = ok.hostChangesRate = ok.hostOffersVectors = true;
+    CHECK(launchBlocker(ok) == Reason::NoReason);
+
+    LaunchFacts f = ok;
+    f.yuv444 = true;
+    CHECK(launchBlocker(f) == Reason::Yuv444);
+    f.hostOffersVectors = false;
+    CHECK(launchBlocker(f) == Reason::HostUnsupported);
+    f.hostChangesRate = false;            // 太舊的主機也沒有能力位元：先講可以靠更新解決的
+    CHECK(launchBlocker(f) == Reason::HostTooOld);
+    f.headsetDesktop = true;
+    CHECK(launchBlocker(f) == Reason::HeadsetDesktop);
+    f.platformCan = false;
+    CHECK(launchBlocker(f) == Reason::ClientPlatform);
+
+    // 不是 VipleStream 的主機沒有版號，不能說它太舊
+    LaunchFacts other;
+    CHECK(launchBlocker(other) == Reason::HostUnsupported);
+}
+
 void testCodes()
 {
     CHECK(!std::strcmp(reasonCode(Reason::HostBusy), "host_busy"));
@@ -766,6 +789,7 @@ int main()
     testResuming();
     testClockAndWindows();
     testJudgeWindow();
+    testLaunchBlocker();
     testCodes();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -275,6 +275,10 @@ private:
     // §FRUC-SESSION：這一場不補幀，改向主機要完整幀率（連同預設碼率）。只在幀率送給主機（RTSP）之前呼叫；
     // 重複呼叫無害，以第一個原因為準
     void dropInterpolation(FrucSession::Reason reason);
+    // §FLAT-FRUC-SRV：/launch、/resume 怎麼談補幀，直連與中繼共用。要求：接在後面的參數，這一場不打算補就是空字串；
+    // 回覆：主機沒回（舊主機）或不是 1 都是拒絕，改收完整幀率（實際幀率在 RTSP 才送，還來得及）
+    QString interpolationLaunchQuery() const;
+    void applyInterpolationReply(const QString& response);
 
     void toggleFullscreen();
     void toggleFRUC();
@@ -319,7 +323,7 @@ private:
 
     // §REVIEW-1204 U015#1：getDecoderAvailability() 的結果只記在這個 Session 的這一次 initialize()（開頭清掉）。
     // 鍵是同一場裡各次探測之間會不同的 chooseDecoder() 參數：格式（已分出 codec、10-bit／HDR、4:4:4）、解碼器選擇、
-    // 寬、高、fps。其他會影響結果的東西（偏好裡的 renderer／補幀設定、測試視窗、上一場協商留下的 FlatMv 等全域狀態）在一次
+    // 寬、高、fps。其他會影響結果的東西（偏好裡的 renderer、這一場打不打算補幀、測試視窗）在一次
     // initialize() 裡不變，但場與場之間會變，所以不能跨場。原本是行程層級的 static、鍵只有格式與解碼器選擇：同一個行程的
     // 下一場沿用上一場的結果——平面 1080p 探到的硬解被 VR 打包解析度的 AV1 閘門拿去用、一次暫時性的失敗留到程式結束、
     // 換過 renderer／補幀設定也照舊回答。同一場裡重複的探測仍然只建一次測試解碼器（§STARTUP-PERF 要省的是這個）；

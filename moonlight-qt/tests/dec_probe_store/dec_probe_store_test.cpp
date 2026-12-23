@@ -50,9 +50,7 @@ int main()
         [](Inputs& i) { i.frameRate = 120; },
         [](Inputs& i) { i.renderer = 1; },
         [](Inputs& i) { i.videoFrontend = 1; },
-        [](Inputs& i) { i.frucBackend = 1; },
-        [](Inputs& i) { i.frameInterpolation = true; },
-        [](Inputs& i) { i.flatMvExpected = true; },
+        [](Inputs& i) { i.interpolation = true; },
     };
     std::vector<Entry> one;
     put(&one, k, {5, 1, 0, true});
