@@ -161,13 +161,32 @@ namespace gw {
     }
   }
 
+  void controller_t::heard_from(int id, conn_t &c) {
+    const auto now = now_ms();
+    if (c.muted && id == viewer) {
+      log::print(log::info, "[session] the viewer is back after {} ms", now - c.heard);
+    }
+    c.heard = now;
+    c.muted = false;
+  }
+
+  void controller_t::on_note(conn_t &c, std::string_view note) {
+    const auto now = now_ms();
+    c.notes = std::min(c.notes + static_cast<double>(now - c.noted) / 2000, 40.0);
+    c.noted = now;
+    if (c.role == role_e::none || c.notes < 1) {
+      return;
+    }
+    --c.notes;
+    log::print(log::info, "[page] {}", clean_note(note));
+  }
+
   void controller_t::on_text(int id, std::string_view raw) {
     auto *from = find(id);
     if (!from) {
       return;
     }
-    from->heard = now_ms();
-    from->muted = false;
+    heard_from(id, *from);
     const auto m = json::parse(raw, nullptr, false);
     if (!m.is_object()) {
       invalid(id);
@@ -193,6 +212,10 @@ namespace gw {
     }
     if (type == "stop") {
       on_stop(id, flag(m, "quit"));
+      return;
+    }
+    if (type == "log") {
+      on_note(*from, text(m, "e"));
       return;
     }
     const auto role = find(id)->role;
@@ -239,8 +262,7 @@ namespace gw {
     if (!c) {
       return;
     }
-    c->heard = now_ms();
-    c->muted = false;
+    heard_from(id, *c);
     if (c->role == role_e::none || !inputs.handle(id, data)) {
       invalid(id);
     }
@@ -847,6 +869,9 @@ namespace gw {
       inputs.release(viewer);
     }
     log::print(log::info, "[rtc] closed: {}", reason);
+    if (viewer != 0) {
+      send(viewer, {{"t", "rtcoff"}});
+    }
     rtc.peer.reset();
     ++rtc.generation;
     rtc.state = rtc_state_e::off;
@@ -855,8 +880,8 @@ namespace gw {
     rtc.clock.reset();
     rtc.frames.clear();
     if (retry && !rtc.gave_up && viewer != 0) {
-      // 15、30、60、120 秒：通常不是馬上就會好的原因，一直試只會多做白工
-      rtc.retry_at = now + std::min<uint64_t>(15000ull << std::min(rtc.failures, 3), 120000);
+      // 15、30、60、120 秒…最長 10 分鐘：通常不是馬上就會好的原因，一直試只會多做白工，瀏覽器每次都要佔用解碼的時間
+      rtc.retry_at = now + std::min<uint64_t>(15000ull << std::min(rtc.failures, 6), 600000);
       ++rtc.failures;
     }
     if (viewer == 0 || state != state_e::streaming) {
@@ -945,6 +970,9 @@ namespace gw {
       if (c.role != role_e::none && !c.muted && now - c.heard > input_silence_ms) {
         c.muted = true;
         inputs.release(id);
+        if (id == viewer) {
+          log::print(log::info, "[session] nothing from the viewer for {} s (video via {}, {} ms waiting to be sent)", input_silence_ms / 1000, rtc.state == rtc_state_e::active ? "rtc" : "ws", c.link->video_backlog_ms(now));
+        }
       }
       if (c.role == role_e::none && now - c.since > role_timeout_ms) {
         silent.push_back(id);

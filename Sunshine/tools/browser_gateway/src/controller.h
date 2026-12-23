@@ -65,6 +65,8 @@ namespace gw {
       uint64_t since {};
       uint64_t heard {};  ///< 上一次收到這條連線的東西（含 ping）
       bool muted {};  ///< 太久沒聲音，已經替它放開按住的東西
+      double notes {40};  ///< 還能寫幾行頁面紀錄
+      uint64_t noted {};
     };
 
     enum class transport_e {
@@ -116,6 +118,8 @@ namespace gw {
     void on_join(int id);
     void on_stop(int id, bool quit);
     void on_feedback(const nlohmann::json &m);
+    void on_note(conn_t &c, std::string_view note);
+    void heard_from(int id, conn_t &c);
     void on_rtc_report(uint16_t highest_seq, int32_t cumulative_lost);
     void adjust_rate(const feedback_t &fb);
 

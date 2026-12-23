@@ -1,6 +1,7 @@
 // 主頁：配對 → 應用程式清單 → 串流。
 
 import * as api from './api.js';
+import { barVisible, fullPageUrl, metrics } from './car.js';
 import { CODEC_LABEL, codecName } from './codecs.js';
 import { Gamepads } from './gamepad.js';
 import { errText, t } from './i18n.js';
@@ -121,6 +122,37 @@ function errorView() {
     h('button.btn.primary.big', { type: 'button', onclick: () => boot() }, t('retry')), langSwitch()));
 }
 
+/** 斷網時離開串流：不等網路就能顯示，網路回來自己回到清單 */
+function offlineView() {
+  view = offlineView;
+  document.title = t('appTitle');
+  let trying = false;
+  const go = h('button.btn.primary.big', { type: 'button', onclick: () => check(true) }, t('retry'));
+  const page = h('main.center', null, brand(), h('p.lead', null, t('netError')), go, langSwitch());
+  const check = async (asked) => {
+    if (trying || !page.isConnected) return;
+    trying = true;
+    if (asked) {
+      go.disabled = true;
+      go.textContent = t('stConnecting');
+    }
+    const e = await api.me(4000).then(() => null, (x) => x);
+    trying = false;
+    if (!page.isConnected) return;
+    if (!e) appsView();
+    else if (e.status === 401) pairView();
+    else {
+      go.disabled = false;
+      go.textContent = t('retry');
+    }
+  };
+  const timer = setInterval(() => {
+    if (page.isConnected) check(false);
+    else clearInterval(timer);
+  }, 5000);
+  show(page);
+}
+
 function loadingView() {
   show(h('main.center', null, h('div.spinner'), h('p.muted', null, t('loading'))));
 }
@@ -154,6 +186,8 @@ async function appsView() {
         h('div.who', null, icon('logo'), h('div', null, h('h1', null, host.host?.name || t('appTitle')),
           h('small', null, t('apps')))),
         h('nav', null,
+          barVisible(metrics())
+            ? h('button.btn.ghost', { type: 'button', onclick: () => location.assign(fullPageUrl(location)) }, icon('full'), t('tbFull')) : null,
           h('a.btn.ghost', { href: 'remote.html' }, icon('remote'), t('remote')),
           h('button.btn.ghost', { type: 'button', onclick: () => openSettings({ streaming: false, onLang: () => view() }) },
             icon('settings'), t('settings')),
@@ -194,6 +228,8 @@ async function launch(app) {
   await stream.start();
 }
 
+const GIVE_UP_MS = 60000;
+
 class StreamView {
   constructor(app) {
     this.app = app;
@@ -212,6 +248,7 @@ class StreamView {
       stage: (s) => this.setStage({ launching: 'stLaunching', connecting: 'stConnecting', streaming: 'stStreaming' }[s]),
       first: () => this.setLive(true),
       link: (s, n) => this.onLink(s, n),
+      quiet: (on) => this.onQuiet(on),
       audio: () => this.paintSound(),
       noAudio: () => toast(t('noAudio')),
       size: (w, hh) => {
@@ -324,20 +361,64 @@ class StreamView {
     this.paintSound();
   }
 
+  /** 線路停住但還沒判定斷線：蓋一層提示，恢復就收掉 */
+  onQuiet(on) {
+    if (this.ended) return;
+    if (on && this.live) {
+      this.live = false;
+      this.quiet = true;
+      this.cover.hidden = false;
+      this.cover.classList.add('over');
+      this.cover.replaceChildren(h('div.spinner'), h('h2', null, t('reconnecting')),
+        h('div.actions', null, h('button.btn', { type: 'button', onclick: () => this.leave(false) }, t('leave'))));
+    } else if (!on && this.quiet) {
+      this.quiet = false;
+      // 真的斷線的話提示已經換成重新連線的那一個，由它自己收
+      if (this.session.linkState === 'open') this.setLive(true);
+    }
+  }
+
+  retryButton() {
+    // 連線要等一陣子才有結果，先讓人看到有按到。按下去之後整塊會重畫，所以看時間、不是只改這一顆
+    const left = (this.retriedAt || -1e9) + 2000 - performance.now();
+    const b = h('button.btn.primary', {
+      type: 'button',
+      disabled: left > 0,
+      onclick: () => {
+        this.retriedAt = performance.now();
+        b.replaceWith(this.retryButton());
+        this.session.retryNow();
+      },
+    }, t(left > 0 ? 'stConnecting' : 'retryNow'));
+    if (left > 0) setTimeout(() => b.isConnected && b.replaceWith(this.retryButton()), left + 20);
+    return b;
+  }
+
   onLink(state, attempt) {
     if (this.ended || state === 'closed') return;
     if (state === 'open') {
+      this.lostAt = 0;
+      this.lost = null;
       // 重新連上到第一個新畫面之間，留著最後一張畫面和提示
       return;
     }
     if (attempt === 0) return;
+    this.lostAt ||= performance.now();
+    this.quiet = false;
+    if (state === 'waiting' && performance.now() - this.lostAt > GIVE_UP_MS) {
+      // 主機那邊早就收場了。一直試只會佔著解碼器與聲音，回到離線頁等網路就好
+      this.leave(false);
+      return;
+    }
     this.live = false;
     this.cover.hidden = false;
     this.cover.classList.add('over');
-    this.cover.replaceChildren(h('div.spinner'), h('h2', null, t('reconnecting')), h('p', null, t('reconnectTry', { n: attempt })),
+    // 同一塊只改次數：每次都重建的話，手指按下與放開之間按鈕被換掉，那一下就沒有作用
+    if (this.lost?.isConnected) this.lost.textContent = t('reconnectTry', { n: attempt });
+    else this.cover.replaceChildren(h('div.spinner'), h('h2', null, t('reconnecting')), this.lost = h('p', null, t('reconnectTry', { n: attempt })),
       h('div.actions', null,
         h('button.btn', { type: 'button', onclick: () => this.leave(false) }, t('leave')),
-        h('button.btn.primary', { type: 'button', onclick: () => this.session.retryNow() }, t('retryNow'))));
+        this.retryButton()));
     // 握手被拒和網路不通在 WebSocket 上看起來一樣，問一次才知道是不是配對被取消了
     if (attempt >= 2 && state === 'waiting') {
       api.me().catch((e) => {
@@ -392,8 +473,10 @@ class StreamView {
       if (!r || this.ended) return;
       quit = r === 'quit';
     }
+    const offline = (this.quiet || this.session.linkState !== 'open') && this.hadPicture;
     this.teardown(quit, fromHistory);
-    appsView();
+    if (offline) offlineView();
+    else appsView();
   }
 
   teardown(quit, fromHistory) {

@@ -126,6 +126,11 @@ int main(int, char **argv) {
   write(dir / "pair.json", R"({"salt":"zz","hash":"","expires":9000,"tries":0})");
   CHECK(a.pair("55556666", "x", 3301).result == result_e::invalid);
 
+  // 頁面回報的紀錄：網址、換行與非英數字元都不可以原樣進 log
+  CHECK(clean_note("link lost closed-1006 attempt=1 (3.2 s ago)") == "link lost closed-1006 attempt=1 (3.2 s ago)");
+  CHECK(clean_note("https://a.b/c\n\"x\"") == "https:??a.b?c??x?");
+  CHECK(clean_note(std::string(1000, 'a')).size() == 240);
+
   fs::remove_all(dir);
   return report("auth");
 }

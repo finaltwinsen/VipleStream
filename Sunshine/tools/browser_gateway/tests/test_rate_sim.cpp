@@ -3,10 +3,12 @@
 #include "rate_control.h"
 
 #include <algorithm>
+#include <cmath>
 #include <deque>
 #include <functional>
 #include <random>
 #include <string>
+#include <vector>
 
 using namespace gw;
 
@@ -31,6 +33,8 @@ namespace {
     int last {};
     int64_t worst_queue {};  ///< 最後一段時間真正的排隊（毫秒）
     double sent_part {};  ///< 送出去的幀佔全部的比例
+    double queue_average {};  ///< 第 30 秒之後真正的排隊（毫秒）
+    int64_t queue_p95 {};
   };
 
   struct frame_t {
@@ -61,6 +65,7 @@ namespace {
     bool key = true;
     result_t r;
     double sum = 0;
+    std::vector<int64_t> waits;
     int count = 0;
     int offered = 0;
     int passed = 0;
@@ -101,6 +106,9 @@ namespace {
           lost += gone;
           clock.on_sent(static_cast<uint32_t>(t), t, static_cast<size_t>(bytes));
           frames.push_back({t, static_cast<uint64_t>(std::max(busy_until, start)) + one_way, seq, ok});
+          if (t > 30000) {
+            waits.push_back(static_cast<int64_t>(start) - static_cast<int64_t>(t));
+          }
           if (t > queue_from) {
             r.worst_queue = std::max(r.worst_queue, static_cast<int64_t>(start) - static_cast<int64_t>(t));
           }
@@ -145,12 +153,19 @@ namespace {
     }
     r.average = sum / std::max(count, 1);
     r.last = applied;
+    if (!waits.empty()) {
+      for (const auto w : waits) {
+        r.queue_average += static_cast<double>(w) / static_cast<double>(waits.size());
+      }
+      std::sort(waits.begin(), waits.end());
+      r.queue_p95 = waits[waits.size() * 95 / 100];
+    }
     r.sent_part = static_cast<double>(passed) / offered;
     return r;
   }
 
   result_t show(const char *name, result_t r) {
-    std::printf("  %-44s avg %5.0f low %5d end %5d queue %4lld ms, frames %.1f%%\n", name, r.average, r.lowest, r.last, static_cast<long long>(r.worst_queue), r.sent_part * 100);
+    std::printf("  %-44s avg %5.0f low %5d end %5d queue avg %3.0f p95 %4lld max %4lld ms, frames %.1f%%\n", name, r.average, r.lowest, r.last, r.queue_average, static_cast<long long>(r.queue_p95), static_cast<long long>(r.worst_queue), r.sent_part * 100);
     return r;
   }
 }  // namespace
@@ -182,6 +197,21 @@ int main() {
     };
     const auto d = show(udp ? "udp 6 -> 1.5 Mbps, after 3 s" : "tcp 6 -> 1.5 Mbps, after 3 s", run(drop, udp, 100, 43000));
     CHECK(d.last < 1700 && d.last > 900 && d.worst_queue < 600);
+  }
+  // 上限遠高於線路（車上實測的樣子）：不可以反覆把線路塞滿再退
+  for (const bool udp : {true, false}) {
+    link_t car;
+    car.limit = 13000;
+    car.capacity = [](uint64_t) {
+      return 8500.0;
+    };
+    const auto c = show(udp ? "udp 8.5 Mbps, limit 13" : "tcp 8.5 Mbps, limit 13", run(car, udp, 600));
+    CHECK(c.average > 6500 && c.queue_average < 25 && c.queue_p95 < 100);
+    car.capacity = [](uint64_t t) {
+      return 8500.0 + 2500.0 * std::sin(static_cast<double>(t) / 7000);
+    };
+    const auto w = show(udp ? "udp 6-11 Mbps wave, limit 13" : "tcp 6-11 Mbps wave, limit 13", run(car, udp, 600));
+    CHECK(w.average > 5000 && w.queue_average < 35 && w.queue_p95 < 150);
   }
   return report("rate_sim");
 }

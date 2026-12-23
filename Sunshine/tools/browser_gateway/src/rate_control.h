@@ -157,9 +157,15 @@ namespace gw {
     static constexpr uint64_t recover_wait_ms = 5000;  ///< 塞過之後先觀察這麼久才開始往上調
     static constexpr uint64_t raise_every_ms = 2500;
     static constexpr uint64_t ceiling_memory_ms = 60000;  ///< 上次塞住的碼率記多久
+    static constexpr uint64_t ceiling_memory_max_ms = 480000;
     static constexpr uint64_t retry_ms = 1000;  ///< host 沒有照做時多久再要求一次
     /// 塞住要持續這麼久、至少兩個樣本才降：TCP 掉一個封包、基地台換手都會停個幾百毫秒，那不是頻寬不夠
     static constexpr uint64_t confirm_ms = 400;
+    /// 一直消不掉的排隊：最近一秒連最好的那個樣本都超過這裡，就是送得比線路快一點點。這時候先小退一步；
+    /// 等到 queue_limit_ms 才退的話，每次試探上限都要先卡兩三百毫秒
+    static constexpr int64_t standing_limit_ms = 45;
+    static constexpr int64_t standing_hold_ms = 25;  ///< 超過這裡就先不往上調
+    static constexpr uint64_t standing_window_ms = 1000;
 
     /// limit_kbps＝使用者要的上限；adaptive 為 false 時固定在上限
     void start(int limit_kbps, bool adaptive, uint64_t now);
@@ -198,6 +204,14 @@ namespace gw {
     uint64_t raise_wait {recover_wait_ms};
     int raises {0};  ///< 連續往上調了幾次；越多次步伐越大
     double ceiling {0};  ///< 上次塞住時的碼率；0＝沒有
+    uint64_t ceiling_ms {ceiling_memory_ms};  ///< 這次的 ceiling 記多久；一直在同一個地方塞住就記久一點
+    struct sample_t {
+      uint64_t now;
+      int64_t queue;
+    };
+    std::deque<sample_t> recent;  ///< 最近一秒的排隊延遲
+    int64_t standing(uint64_t now) const;
+    void back_off(uint64_t now, double factor);
     bool ever_down {false};
     windowed_min_t base;
   };

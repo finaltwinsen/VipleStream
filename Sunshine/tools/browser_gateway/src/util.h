@@ -48,4 +48,6 @@ namespace gw {
   /// 裝置名稱：去掉控制字元、截到 max_chars 個字元；空的或不是 UTF-8 時回 fallback
   std::string clean_name(std::string_view s, size_t max_chars, std::string_view fallback);
   size_t utf8_length(std::string_view s);
+  /// 頁面自己回報的一行紀錄：只留英數與少數標點、截短。斜線不留，就算頁面有錯也不會把網址寫進 log
+  std::string clean_note(std::string_view s);
 }  // namespace gw

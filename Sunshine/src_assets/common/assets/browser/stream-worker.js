@@ -14,9 +14,32 @@ let hidden = false; // 分頁在背景
 let lastDropped = 0;
 let lastDecoded = 0;
 const last = { at: 0, drawn: 0, decoded: 0, dropped: 0, bytes: 0 };
+const REPORT_MS = 30000;
+const past = { at: performance.now(), drawn: 0, dropped: 0, empty: 0 };
 
 const post = (m, t) => self.postMessage(m, t || []);
-const event = (e) => post({ k: 'event', e });
+
+// 車機瀏覽器沒有開發者工具，頁面自己的事件要送回主機的 log 才查得到。連不上的時候先留著，連回來再補送。
+const MAX_NOTES = 40;
+const STALL_MS = 1500;
+// 閘道每秒至少有一則統計，聲音更密：這麼久什麼都沒有就是線路停了。真的判定斷線要 8 秒，先讓人看到提示、可以離開
+const QUIET_MS = 2500;
+let quietAt = 0;
+let notes = [];
+let ready = false;
+const note = (e) => {
+  if (ready && link?.open) link.json({ t: 'log', e });
+  else if (notes.length < MAX_NOTES) notes.push({ e, at: performance.now() });
+};
+const flushNotes = () => {
+  ready = true;
+  const now = performance.now();
+  for (const n of notes.splice(0)) link.json({ t: 'log', e: `${n.e} (${((now - n.at) / 1000).toFixed(1)} s ago)` });
+};
+const event = (e) => {
+  post({ k: 'event', e });
+  note(e);
+};
 
 const audio = new AudioPipe(event);
 const video = new VideoPipe({
@@ -49,14 +72,34 @@ function openLink(url) {
       else if (type === 2) audio.packet(b);
     },
     onState: (s) => {
-      if (s.state !== 'open') rtc = null;
+      if (s.state !== 'open') {
+        rtc = null;
+        ready = false;
+      }
+      if (s.state === 'waiting') note(`link lost ${s.why} attempt=${s.attempt}`);
       post({ k: 'link', state: s.state, attempt: s.attempt });
+      if (s.state === 'open') flushNotes();
     },
   });
   link.start();
 }
 
+let ticked = performance.now();
+let wasHidden = false;
 setInterval(() => {
+  const now = performance.now();
+  if (now - ticked > STALL_MS && !hidden && !wasHidden) note(`worker stalled ${Math.round(now - ticked)} ms`);
+  ticked = now;
+  wasHidden = hidden;
+  const quiet = !!link?.open && !hidden && video.first && now - link.lastRx > QUIET_MS && now - video.shownAt > QUIET_MS;
+  if (quiet !== !!quietAt) {
+    if (quiet) quietAt = link.lastRx;
+    else {
+      if (link?.open) note(`no data for ${Math.round(link.lastRx - quietAt)} ms`);
+      quietAt = 0;
+    }
+    post({ k: 'quiet', on: quiet });
+  }
   if (!link?.open || !video.config) return;
   const c = video.count;
   const fb = {
@@ -100,6 +143,15 @@ setInterval(() => {
     audio: audio.info,
     audioLost: audio.lost,
   });
+  if (now - past.at >= REPORT_MS) {
+    const secs = (now - past.at) / 1000;
+    if (link?.open && video.config && !hidden) {
+      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} depth=${video.depth} via=${video.source}`
+        + ` rtt=${Math.round((video.source === 'rtc' && rtc?.rtt) || link.rtt)} decode=${(video.source === 'ws' ? video.decodeMs : rtc?.decodeMs || 0).toFixed(1)}`
+        + ` audio=${Math.round(audio.info.level)} underruns=${audio.info.underruns}`);
+    }
+    Object.assign(past, { at: now, drawn: c.drawn, dropped: c.dropped, empty: c.empty });
+  }
   Object.assign(last, { at: now, drawn: c.drawn, decoded: c.decoded, dropped: c.dropped, bytes });
 }, 1000);
 
@@ -121,6 +173,9 @@ self.onmessage = (ev) => {
       break;
     case 'json':
       link?.json(d.m);
+      break;
+    case 'log':
+      note(d.e);
       break;
     case 'readable':
       video.readable(d.stream);

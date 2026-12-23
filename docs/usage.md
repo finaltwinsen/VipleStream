@@ -44,6 +44,10 @@ Devices that cannot install a client can stream in their web browser. This is of
 2. On a device in the same network, open `https://<host address>:48019/`, enter the code and pick an application. Without your own certificate the browser shows a certificate warning the first time; continue past it. A code works once and expires after 10 minutes; a paired browser does not need it again, and you can remove it on the same page.
 3. Touch, mouse, a physical keyboard and gamepads all work. The toolbar on the picture has a trackpad, a key bar, text input, gamepad, settings and leave. A second paired device, such as a phone, can open `/remote.html` and act as a remote control (trackpad, keyboard, virtual gamepad).
 
+**The address bar in a car:** from 2.1.181 the application list shows a **Full screen** button in a car's browser. It opens YouTube's redirect page, which leads back here, and the car then hides the address bar. YouTube first asks whether you want to leave; choose to go to the site. (Not tested in a car yet.) Your address passes through YouTube, without pairing codes or sign-in data.
+
+**When the network drops:** from 2.1.181 a notice with **Leave** appears after about 2.5 seconds without data. After 1 minute without a connection the stream is left by itself, and the application list comes back when the network does.
+
 **From outside (always the case in a car):** a car's browser cannot reach the addresses in your home network, so you need an HTTPS address that leads to port 48019 of the host.
 
 - **Cloudflare Tunnel:** add a hostname to your tunnel with the service `https://<host address>:48019` and turn on **No TLS Verify** (or run cloudflared on the host itself with the service `http://127.0.0.1:48019`). No router port has to be opened.

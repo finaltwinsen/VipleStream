@@ -1,10 +1,12 @@
 // 一個串流場次：worker、聲音、WebRTC 的接線與狀態。介面在 app.js。
 
 import { AudioOut } from './audio.js';
+import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
 import { Rtc, rtcSupported } from './rtc.js';
 import { settings, streamSize } from './settings.js';
+import { Trace } from './trace.js';
 
 /** 文字還沒確認送達時，後面的輸入最多等這麼久；再久就像當掉，寧可接受順序可能顛倒 */
 const FENCE_MS = 1500;
@@ -32,6 +34,18 @@ export class Session {
     this.earlyTimer = 0;
     this.info = { video: null, server: {}, local: {}, rtc: null };
     this.closed = false;
+    this.linkState = 'none';
+    this.heardAt = 0; // worker 上一次回報
+    this.trace = new Trace((e) => this.#note(e), () => {
+      const l = this.info.local;
+      return {
+        link: this.linkState,
+        via: l.source || 'none',
+        rtc: this.rtc.pc?.connectionState || 'off',
+        fps: Math.round(l.fps || 0),
+        worker: this.heardAt ? Math.round(performance.now() - this.heardAt) : -1,
+      };
+    });
     this.audio = new AudioOut((running) => {
       this.worker?.postMessage({ k: 'audioOn', on: running });
       this.on.audio(running);
@@ -44,8 +58,17 @@ export class Session {
         this.info.rtc = s;
         this.worker?.postMessage({ k: 'rtc', s });
       },
-      onEvent: log,
+      onStep: (s) => this.trace.mark(s),
+      onEvent: (e) => {
+        log(e);
+        this.#note(e);
+      },
     });
+  }
+
+  /** 也寫進主機的 log。只送固定的字與數字，錯誤訊息、網址、名稱都不送 */
+  #note(e) {
+    this.worker?.postMessage({ k: 'log', e });
   }
 
   async #params(takeover) {
@@ -74,12 +97,18 @@ export class Session {
     worker.onmessage = (e) => this.#fromWorker(e.data);
     worker.onerror = (e) => {
       log('worker error ' + e.message);
+      this.#note('worker error');
       this.on.end({ code: 'error', msg: '' });
     };
     const canvas = this.canvas.transferControlToOffscreen();
     worker.postMessage({ k: 'init', url: wsUrl(), start, canvas, audioPort: port }, port ? [canvas, port] : [canvas]);
     worker.postMessage({ k: 'audioOn', on: this.audio.running });
     log(`start ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs} transport=${start.transport}`);
+    const chrome = /Chrome\/(\d+)/.exec(navigator.userAgent)?.[1] || '0';
+    const m = metrics();
+    this.#note(`chrome=${chrome} view=${m.iw}x${m.ih} screen=${m.sw}x${m.sh} bar=${barVisible(m) ? 1 : 0} cores=${navigator.hardwareConcurrency || 0} memory=${navigator.deviceMemory || 0}`
+      + ` codecs=${start.codecs.join('+')} rtc=${rtcSupported() ? 1 : 0}`);
+    this.trace.begin();
     return true;
   }
 
@@ -100,12 +129,14 @@ export class Session {
       case 'msg': this.#message(d.m); break;
       case 'link':
         // WebSocket 斷了，閘道那邊的 WebRTC 也跟著結束；留著只會讓畫面停在最後一張
+        this.linkState = d.state;
         if (d.state === 'waiting') {
           this.rtc.close();
           this.early = [];
           this.#release();
         }
         this.on.link(d.state, d.attempt);
+        this.trace.mark('link-' + d.state);
         break;
       case 'first':
         this.#startRtc();
@@ -118,11 +149,13 @@ export class Session {
         break;
       case 'stats':
         this.info.local = d;
+        this.heardAt = performance.now();
         this.on.stats(this.info);
         break;
       case 'fatal': {
         const name = codecName(d.codec);
         log('codec failed ' + name);
+        this.#note('codec failed ' + name);
         if (name !== 'h264') {
           this.exclude.push(name);
           this.on.fatal(name);
@@ -130,6 +163,7 @@ export class Session {
         }
         break;
       }
+      case 'quiet': this.on.quiet(d.on); break;
       case 'event': log(d.e); break;
     }
   }
@@ -149,6 +183,12 @@ export class Session {
           this.early.push(m);
           this.earlyTimer ||= setTimeout(() => this.#startRtc(), RTC_WAIT_MS);
         }
+        break;
+      case 'rtcoff':
+        // 閘道已經收掉那條。等瀏覽器自己發現要半分鐘，這段時間兩個解碼器會同時佔著顯示卡
+        this.early = [];
+        if (this.rtc.pc && this.rtc.pc.connectionState !== 'connected') this.#note(`rtc not connected ${this.rtc.candidates}`);
+        this.rtc.close();
         break;
       case 'stats': this.info.server = m; break;
       case 'pong':
@@ -238,6 +278,7 @@ export class Session {
   close(quit) {
     if (this.closed) return;
     this.closed = true;
+    this.trace.end();
     clearTimeout(this.earlyTimer);
     this.rtc.close();
     this.#release();

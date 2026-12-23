@@ -245,4 +245,15 @@ namespace gw {
     }
     return out.substr(first, out.find_last_not_of(' ') - first + 1);
   }
+
+  std::string clean_note(std::string_view s) {
+    std::string out {s.substr(0, 240)};
+    for (auto &c : out) {
+      const bool keep = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || std::string_view {" .,:=+-()@_"}.find(c) != std::string_view::npos;
+      if (!keep) {
+        c = '?';
+      }
+    }
+    return out;
+  }
 }  // namespace gw

@@ -174,11 +174,14 @@ namespace gw {
     raise_wait = recover_wait_ms;
     raises = 0;
     ceiling = 0;
+    ceiling_ms = ceiling_memory_ms;
+    recent.clear();
     base.reset();
   }
 
   void rate_controller_t::on_transport_change(uint64_t now) {
     base.reset();
+    recent.clear();
     queue_delay = 0;
     good_since = now;
     over_since.reset();
@@ -207,6 +210,12 @@ namespace gw {
       queue_delay = 0;
     }
     const bool over = queue_delay > queue_limit_ms;
+    if (fb.delay_ms && fb.advanced) {
+      recent.push_back({fb.now, queue_delay});
+    }
+    while (!recent.empty() && fb.now - recent.front().now > standing_window_ms) {
+      recent.pop_front();
+    }
     if (fb.now - trend_at >= 200) {  // 掉封包時接收報告十幾毫秒就來一份，太近的兩份比不出趨勢
       shrinking = queue_delay + 20 < trend_queue;
       trend_at = fb.now;
@@ -224,32 +233,39 @@ namespace gw {
     if (!adaptive) {
       return;
     }
+    const auto lasting = standing(fb.now);
     if (congested || fb.loss_permille > loss_limit_permille) {
       good_since = fb.now;
       if (!ever_down || fb.now - last_down >= 1000) {
-        ceiling = current;
         double factor = 0.8;
         // 送出的比送到的多很多，送到的量才等於線路的頻寬；差不多時它只是畫面內容的量
         if (queue_delay > severe_queue_ms && fb.delivered_kbps && fb.offered_kbps > *fb.delivered_kbps * 1.2) {
           // 頻寬一下子掉很多：一次 ×0.8 要好幾秒才追得上，這段時間畫面都是卡的。留兩成讓排隊的資料消化掉。
           factor = std::clamp(*fb.delivered_kbps * 0.8 / current, 0.4, 0.8);
         }
-        current = std::max(current * factor, lowest);
-        raise_wait = recover_wait_ms;
-        raises = 0;
-        last_down = fb.now;
-        ever_down = true;
+        back_off(fb.now, factor);
       }
       return;
     }
-    if (over || (applied > 0 && applied < current * 0.94)) {
+    if (lasting > standing_limit_ms && !shrinking && fb.advanced) {
+      good_since = fb.now;
+      if (!ever_down || fb.now - last_down >= standing_window_ms) {
+        back_off(fb.now, 0.88);
+      }
+      return;
+    }
+    if (over || lasting > standing_hold_ms || (applied > 0 && applied < current * 0.94)) {
       return;  // 還不確定，或 host 還沒跟上（它會合併太密的調升）：先不動
     }
     if (fb.now - good_since >= raise_wait) {
       // 一直很順就越調越快（5、8、11、14%），不然從谷底爬回來要好幾分鐘；快到上次塞住的地方時改成小步試探
       double step = std::min(0.05 + 0.03 * raises, 0.14);
-      if (ceiling > 0 && fb.now - last_down < ceiling_memory_ms && current * (1 + step) > ceiling * 0.95) {
+      if (ceiling > 0 && fb.now - last_down < ceiling_ms && current * (1 + step) > ceiling * 0.92) {
         step = 0.05;
+        // 上次就是在這裡塞住的：停久一點再試，不要每十秒塞一次
+        if (current * (1 + step) > ceiling * 0.98 && fb.now - last_down < ceiling_ms / 2) {
+          return;
+        }
       } else {
         ++raises;
       }
@@ -257,6 +273,32 @@ namespace gw {
       good_since = fb.now;
       raise_wait = raise_every_ms;
     }
+  }
+
+  int64_t rate_controller_t::standing(uint64_t now) const {
+    // 樣本不夠就當作沒有：TCP 掉一個封包會停一下，那不是線路不夠
+    if (recent.size() < 2 || now - recent.front().now < standing_window_ms * 3 / 5) {
+      return 0;
+    }
+    return std::min_element(recent.begin(), recent.end(), [](const auto &a, const auto &b) {
+             return a.queue < b.queue;
+           })
+      ->queue;
+  }
+
+  void rate_controller_t::back_off(uint64_t now, double factor) {
+    // 又在差不多的地方塞住：線路就是這麼寬，記久一點
+    const bool same_place = ceiling > 0 && current > ceiling * 0.85 && current < ceiling * 1.15;
+    if (ever_down && now - last_down > 3000) {
+      ceiling_ms = same_place ? std::min(ceiling_ms * 2, ceiling_memory_max_ms) : ceiling_memory_ms;
+    }
+    ceiling = current;
+    current = std::max(current * factor, lowest);
+    raise_wait = recover_wait_ms;
+    raises = 0;
+    last_down = now;
+    ever_down = true;
+    recent.clear();
   }
 
   std::optional<int> rate_controller_t::take_update(uint64_t now) {

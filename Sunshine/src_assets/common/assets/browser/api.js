@@ -10,9 +10,10 @@ export class ApiError extends Error {
 async function call(path, opt = {}) {
   let r;
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 15000);
+  const { timeout = 10000, ...init } = opt;
+  const timer = setTimeout(() => ctl.abort(), timeout);
   try {
-    r = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal: ctl.signal, ...opt });
+    r = await fetch(path, { credentials: 'same-origin', cache: 'no-store', signal: ctl.signal, ...init });
   } catch {
     throw new ApiError(0);
   } finally {
@@ -22,7 +23,7 @@ async function call(path, opt = {}) {
   return r;
 }
 
-export const me = async () => (await call('api/me')).json();
+export const me = async (timeout) => (await call('api/me', { timeout })).json();
 export const apps = async () => (await call('api/apps')).json();
 export const artUrl = (id) => `api/apps/${encodeURIComponent(id)}/art`;
 export const logout = () => call('api/logout', { method: 'POST' });

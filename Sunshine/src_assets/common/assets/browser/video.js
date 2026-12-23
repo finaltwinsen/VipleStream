@@ -12,6 +12,13 @@ const KEY_RETRY_MS = 1000;
 const STUCK_MS = 1500;
 const STUCK_CHUNKS = 8;
 const RTC_FRESH_MS = 700;
+// 等著上螢幕的畫面。網路與解碼的抖動會讓兩張擠在同一格、下一格沒有：分兩格顯示就順了，不必丟掉一張。
+const SPARE = 3; // 最多比目標多留幾張；一次補來十幾張時只留最新的
+const CATCH_UP_DRAWS = 20; // 多出來的一直消不掉（約三分之一秒）就丟一張，延遲不可以越積越多
+const IDLE_MS = 400; // 這麼久沒有新畫面就停下來，不算空格
+const WINDOW_DRAWS = 300;
+const MANY_EMPTY = 12; // 每 300 格有這麼多格沒有新畫面，就多留一張（多一格延遲）
+const CALM_WINDOWS = 6;
 
 // 解碼器出錯時依序換：硬體 → 瀏覽器自選 → 軟體
 const ACCEL = ['prefer-hardware', 'no-preference', 'prefer-software'];
@@ -23,8 +30,14 @@ export class VideoPipe {
     this.cb = cb;
     this.canvas = null;
     this.ctx = null;
-    this.latest = null;
+    this.ready = [];
     this.drawPending = false;
+    this.depth = 0; // 平常先留幾張再顯示：0 或 1，看這條線路抖不抖
+    this.filling = false;
+    this.behind = 0;
+    this.shownAt = -1e9;
+    this.drewAt = -1e9;
+    this.window = { draws: 0, empty: 0, calm: 0 };
     this.config = null;
     this.decoder = null;
     this.accel = 0;
@@ -46,7 +59,7 @@ export class VideoPipe {
     this.arrival = new Map();
     this.ack = null;
     // 累計值，由 stats() 換成每秒
-    this.count = { drawn: 0, decoded: 0, dropped: 0, received: 0 };
+    this.count = { drawn: 0, decoded: 0, dropped: 0, received: 0, empty: 0 };
     this.decodeMs = 0;
     this.timer = setInterval(() => this.#watch(), 250);
   }
@@ -82,8 +95,7 @@ export class VideoPipe {
     this.reader?.cancel().catch(() => {});
     this.reader = null;
     this.#closeDecoder();
-    this.latest?.close();
-    this.latest = null;
+    for (const f of this.ready.splice(0)) f.close();
   }
 
   // ---- WSS ----
@@ -276,27 +288,81 @@ export class VideoPipe {
   // ---- 繪圖 ----
 
   #show(frame, via) {
-    if (this.latest) {
-      this.latest.close();
-      this.count.dropped++;
-    }
-    this.latest = frame;
+    this.shownAt = performance.now();
+    this.ready.push(frame);
+    while (this.ready.length > this.depth + SPARE) this.#skip();
     if (!this.first) {
       this.first = true;
       this.cb.onFirst(via);
     }
+    this.#schedule();
+  }
+
+  #skip() {
+    this.ready.shift().close();
+    this.count.dropped++;
+  }
+
+  #schedule() {
     if (this.drawPending) return;
     this.drawPending = true;
     // 對齊螢幕更新才畫：照到達時間畫會讓間隔在一格與兩格之間跳，看起來就是頓
-    if (self.requestAnimationFrame) self.requestAnimationFrame(() => this.#draw());
-    else this.#draw();
+    if (self.requestAnimationFrame) self.requestAnimationFrame(() => this.#tick());
+    else setTimeout(() => this.#tick(), 0);
+  }
+
+  /** 每次螢幕更新 */
+  #tick() {
+    this.drawPending = false;
+    if (performance.now() - this.shownAt > IDLE_MS) {
+      for (const f of this.ready.splice(0, Math.max(0, this.ready.length - 1))) f.close();
+      this.#draw();
+      this.filling = this.depth > 0;
+      return;
+    }
+    // 螢幕更新得比影像快：還沒到下一張的時間就先不動，兩張才不會靠在一起
+    if (performance.now() - this.drewAt < 750 / (this.config?.fps || 60)) {
+      this.#schedule();
+      return;
+    }
+    if (this.filling && this.ready.length > this.depth) this.filling = false;
+    const empty = this.filling || !this.ready.length;
+    if (empty) {
+      this.count.empty++;
+      this.filling = this.depth > 0;
+      this.behind = 0;
+    } else {
+      this.drewAt = performance.now();
+      this.#draw();
+      this.behind = this.ready.length > this.depth ? this.behind + 1 : 0;
+      if (this.behind >= CATCH_UP_DRAWS) {
+        this.behind = 0;
+        this.#skip();
+      }
+    }
+    this.#adapt(empty);
+    this.#schedule();
+  }
+
+  #adapt(empty) {
+    const w = this.window;
+    if (empty) w.empty++;
+    if (++w.draws < WINDOW_DRAWS) return;
+    // 螢幕更新率比影像高時本來就有空格，多留一張也沒有用
+    const many = w.empty >= MANY_EMPTY && w.empty < WINDOW_DRAWS / 4;
+    if (many) {
+      this.depth = 1;
+      w.calm = 0;
+    } else if (this.depth && ++w.calm >= CALM_WINDOWS) {
+      this.depth = 0;
+      w.calm = 0;
+    }
+    w.draws = w.empty = 0;
   }
 
   #draw() {
-    this.drawPending = false;
-    const f = this.latest;
+    const f = this.ready.shift();
     if (!f) return;
-    this.latest = null;
     if (this.ctx) {
       const w = f.displayWidth;
       const h = f.displayHeight;

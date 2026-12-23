@@ -7,7 +7,7 @@ export const rtcSupported = () =>
 
 export class Rtc {
   /** @param {{send: (m: object) => void, onReadable: (s: ReadableStream) => void, onAudio: (b: ArrayBuffer) => void,
-   *           onStats: (s: object) => void, onEvent: (e: string) => void}} cb */
+   *           onStats: (s: object) => void, onEvent: (e: string) => void, onStep: (s: string) => void}} cb */
   constructor(cb) {
     this.cb = cb;
     this.pc = null;
@@ -16,14 +16,30 @@ export class Rtc {
     this.timer = 0;
     this.pending = [];
     this.prev = null;
+    this.kinds = { me: {}, host: {} };
+  }
+
+  /** 接不通時兩邊各有哪幾種候選，只有種類與數量、沒有位址 */
+  get candidates() {
+    const s = (o) => Object.entries(o).map(([k, n]) => `${k}:${n}`).join(',') || 'none';
+    return `mine=${s(this.kinds.me)} host=${s(this.kinds.host)}`;
+  }
+
+  #kind(side, c) {
+    const k = /typ ([a-z]+)/.exec(c)?.[1];
+    if (k) this.kinds[side][k] = (this.kinds[side][k] || 0) + 1;
   }
 
   async offer(sdp) {
     this.close();
     if (!rtcSupported()) return;
+    this.cb.onStep('rtc-create');
+    this.kinds = { me: {}, host: {} };
+    for (const m of sdp.matchAll(/a=candidate[^\r\n]*/g)) this.#kind('host', m[0]);
     const pc = (this.pc = new RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle' }));
     pc.onicecandidate = (e) => {
       if (pc === this.pc && e.candidate && e.candidate.candidate) {
+        this.#kind('me', e.candidate.candidate);
         this.cb.send({ t: 'ice', c: e.candidate.candidate, mid: e.candidate.sdpMid || '0' });
       }
     };
@@ -35,6 +51,7 @@ export class Rtc {
       } catch {
         // 舊版沒有這個屬性
       }
+      this.cb.onStep('rtc-track');
       const { readable } = new MediaStreamTrackProcessor({ track: e.track, maxBufferSize: 1 });
       this.cb.onReadable(readable);
       this.#watch(pc, e.receiver);
@@ -54,11 +71,14 @@ export class Rtc {
       if (pc.connectionState === 'failed' || pc.connectionState === 'closed') this.close();
     };
     try {
+      this.cb.onStep('rtc-offer');
       await pc.setRemoteDescription({ type: 'offer', sdp });
       for (const c of this.pending.splice(0)) await pc.addIceCandidate(c).catch(() => {});
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      if (pc === this.pc) this.cb.send({ t: 'answer', sdp: pc.localDescription.sdp });
+      if (pc !== this.pc) return;
+      this.cb.send({ t: 'answer', sdp: pc.localDescription.sdp });
+      this.cb.onStep('rtc-answered');
     } catch (e) {
       if (pc === this.pc) {
         this.cb.onEvent('rtc offer-failed ' + (e && e.name));
@@ -68,6 +88,7 @@ export class Rtc {
   }
 
   ice(m) {
+    this.#kind('host', m.c);
     const c = { candidate: m.c, sdpMid: m.mid ?? '0' };
     if (this.pc && this.pc.remoteDescription) this.pc.addIceCandidate(c).catch(() => {});
     else this.pending.push(c);
@@ -125,7 +146,9 @@ export class Rtc {
     this.pending = [];
     if (pc) {
       pc.onicecandidate = pc.ontrack = pc.ondatachannel = pc.onconnectionstatechange = null;
+      this.cb.onStep('rtc-close');
       pc.close();
+      this.cb.onStep('rtc-closed');
     }
   }
 }

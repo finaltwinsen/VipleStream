@@ -111,7 +111,6 @@
   ②先關掉 Steam 再從頭盔開（Steam 被這次啟動帶起來）也要登記監看，不可印 `Steam was restarted during the session`；③跳授權的遊戲在主機按接受、頭盔接回、遊戲接上前結束，也要登記；
   ④收場途中另一台裝置開同一款，舊場次印 `the same title was launched again … not watching`，新的遊戲不被關；⑤桌面開著 SteamVR、沒接頭盔時開場，約 3 秒後 `closed it` 並正常開始；
   別的頭盔真的在用（行程名 `vrcompositor.re`）時立刻回報、SteamVR 不被關。
-- **離開播放器後主機不會一度顯示離線** — 輪詢剛恢復時給寬限。驗：頭盔看完影片退出，主機清單不可閃一下離線。
 - **外網 VR 碼率爬回來（§VR-ABR-WAN-CLIMB）** — 持續丟包時會自己往上爬。差：補包次數擋住回升時往上試的那一段，主機 log 要有 `ramp reason=hitch-try`、`hitch try passed`（要丟包少但補包頻繁的線路）。
 - **影片播放器緩衝與說明（§VR-PLAYER-BUF）** — 連線比影片慢時存夠再播，音軌缺口補靜音。頭盔經外網播 12 Mbps 以上的片（含 180°／360°），看畫面下緣的說明、跳轉照舊快、音軌有缺口的檔影音一致。
 - **外網走 Tailscale 中繼時自動打洞回直連（§TS-ALWAYS）** — 沒有串流、只開著主機清單或看影片時掉到中繼，看會不會自己回到直連。打不通的線路本來就只能走中繼。
@@ -158,7 +157,6 @@
 
 - **Android 補幀還沒看的** — 2.1.27 與現在的總延遲沒有直接比過；Vulkan 補幀後端 2.1.154 起兩張平均排開（Pixel 5 驗過），延遲跟 GLES 比沒量過。
 - **Linux 主機用 AMD／Intel 編碼時，中途改幀率與碼率（§FPS-CHANGE-LINUX／§ABR-REBUILD）** — 這些編碼器只在開啟時讀幀率或碼率，改成重建編碼器。軟體編碼（同一條路）已在 CachyOS 驗過：升降碼率、上限、40 改 60 都正常。差：在 AMD 的 Linux 主機上各改一次，看 log 的 `rebuilding the encoder` 與實際碼率。
-- **頭盔子行程的錯誤訊息** — 頭盔上讓子行程失敗，看錯誤訊息有沒有顯示。
 - **Android 補幀起不來改要全幀（§FRUC-FULLFPS-ANDROID／§FPS-CHANGE）的其餘路徑** — 差：VR 半速、Linux 建置、PyroWave 的補救（眼鏡與 Quest 見 E 節）；Qt 被動補幀改幀率時會重建編碼器，要看 Linux 的 v4l2m2m 換參數集會不會出事。
 - **MP-QUIC 場次改用證明認人（§Q-SESSION-TOKEN，2.1.115）** — 新舊 client 連新主機、證明綁憑證都驗過（Android、Windows）。差：同一個對外 IP 的兩台同時用 MP-QUIC 串流；完全沒有場次證明的舊版（2.1.27）連線並重連，仍要走 QUIC。
 - **Android 檔案傳輸** — 驗：模擬器收送小檔與 200 MB，主機開 debug log，看以前的 SSL 錯誤會不會重現。
@@ -232,6 +230,10 @@
 
 - **車機瀏覽器實測（§BROWSER）** — 先在 Cloudflare 加一個子網域指到主機的 `https://<主機>:48019`（開 No TLS Verify），在主機 PIN 頁產生配對碼，停車時在車上打開。
   看：聲音要不要點一下、720p60 順不順、多點觸控、車上接的手把、全螢幕、實體鍵盤、走的是直連還是經入口、行進中瀏覽器會不會被停。Linux 主機開了防火牆的話，還要放行 TCP／UDP 48019。
+- **車上走不到 WebRTC 直連（§BROWSER）** — 12-23 實車：同一天一場 2 秒接通、另一場每次都逾時，只能走 Cloudflare 的 TCP，延遲較高。家裡沒有 IPv6、路由器上面還有一層 NAT。
+  要在兩層路由器都把 UDP 48019 轉給主機（你要動手），或另接 TURN。
+- **車機隱藏網址列（§BROWSER）** — 清單頁的「全螢幕」經 YouTube 轉回來，要在車上看有沒有藏掉；主機 log `[page] … bar=0` 就是成功。
+- **斷網時車機瀏覽器整個不能操作（§BROWSER）** — 桌面版 Chrome 斷網時按鈕都正常，沒有重現。再發生時看主機 log 的 `[page] previous page disappeared`，`step=` 是卡在哪一步。
 9. **CachyOS 桌機的 Steam 帳號** — Real VR Fishing 的授權合約要本人按；現在登入的帳號沒按過，另一個帳號按過。不急。All-In-One Sports VR 也一樣，可以順便測「Steam 跳對話框時自動切到主機桌面」
    （§VR-HOST-ACTION）：頭盔點它 → 提示倒數 → 主機桌面 → 你按接受 → 自動回 VR。
 10. **HITMAN 的隱私權政策** — 遊戲停在主機桌面等人按 Enter、接受政策；接受過一次，之後的「按 Enter」與「偵測到 VR 裝置」才接得下去。

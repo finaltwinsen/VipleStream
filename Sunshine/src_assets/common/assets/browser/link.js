@@ -7,12 +7,13 @@ const PING_MS = 2000;
 const DEAD_MS = 8000;
 const CONNECT_MS = 10000;
 const STABLE_MS = 5000;
+const RETRY_GAP_MS = 1000;
 
 export class Link {
   /**
    * @param {string} url
    * @param {{hello: () => object, onJson: (m: object) => void, onBinary: (b: ArrayBuffer) => void,
-   *          onState: (s: {state: string, attempt: number}) => void}} cb
+   *          onState: (s: {state: string, attempt: number, why?: string}) => void}} cb
    */
   constructor(url, cb) {
     this.url = url;
@@ -62,7 +63,12 @@ export class Link {
 
   /** 使用者點「立即重試」，或分頁回到前景 */
   retryNow() {
-    if (this.stopped || this.ws) return;
+    if (this.stopped) return;
+    if (this.ws) {
+      // 沒有訊號時一次連線要等 10 秒才放棄。使用者按了就丟掉那一次重來，不然看起來像按鈕壞了
+      if (this.ws.readyState !== 0 || performance.now() - this.lastRx < RETRY_GAP_MS) return;
+      this.#drop();
+    }
     clearTimeout(this.retryTimer);
     this.#connect();
   }
@@ -73,7 +79,7 @@ export class Link {
     try {
       ws = new WebSocket(this.url);
     } catch {
-      this.#lost();
+      this.#lost('refused');
       return;
     }
     this.ws = ws;
@@ -122,10 +128,10 @@ export class Link {
       if (m.t === 'end') this.stopped = true;
       this.cb.onJson(m);
     };
-    ws.onclose = () => {
+    ws.onclose = (e) => {
       if (ws !== this.ws) return;
       this.#drop();
-      this.#lost();
+      this.#lost('closed-' + e.code);
     };
   }
 
@@ -135,7 +141,7 @@ export class Link {
     if (ws.readyState === 0) {
       if (now - began > CONNECT_MS) {
         this.#drop();
-        this.#lost();
+        this.#lost('connect-timeout');
       }
       return;
     }
@@ -146,7 +152,7 @@ export class Link {
       // 用單純的閒置時間會把好好的連線誤判成斷線。
       if (this.lastRx < this.pingAt && now - this.pingAt > DEAD_MS) {
         this.#drop();
-        this.#lost();
+        this.#lost('silent');
         return;
       }
       if (now - this.pingAt < DEAD_MS) return;
@@ -171,14 +177,15 @@ export class Link {
     }
   }
 
-  #lost() {
+  /** @param {string} why 為什麼斷的，只給紀錄用 */
+  #lost(why) {
     if (this.stopped) {
       this.cb.onState({ state: 'closed', attempt: this.attempt });
       return;
     }
     const wait = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];
     this.attempt++;
-    this.cb.onState({ state: 'waiting', attempt: this.attempt });
+    this.cb.onState({ state: 'waiting', attempt: this.attempt, why });
     this.retryTimer = setTimeout(() => this.#connect(), wait);
   }
 }
