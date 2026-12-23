@@ -526,6 +526,12 @@ static void testTexts()
     s.synthPaused = true;
     CHECK(rowTexts(s)[kRowVideo].segments.size() == 3 && rowTexts(s)[kRowVideo].segments.last().warn);
     CHECK(logFields(s).find("half=1 synth=0(paused: headset load) | eye=") != std::string::npos);
+    // 用字：和設定頁、桌面一樣叫「frame interpolation」（補幀），不另外叫別的名字
+    CHECK(join(rowTexts(s)[kRowVideo]) == "AV1|142 / 144 fps (half rate)|headset busy, frame interpolation paused");
+    CHECK(rowTexts(s)[kRowVideo].segments.last().brief == "frame interpolation paused");
+    s.synthPaused = false;
+    s.synth = true;
+    CHECK(join(rowTexts(s)[kRowVideo]) == "AV1|142 / 144 fps (half rate, frame interpolation)");
 }
 
 // 比任何語系都長的假譯文：不論多長都不可以被切掉（壓扁也算數），短的說法放得下就一定要用短的

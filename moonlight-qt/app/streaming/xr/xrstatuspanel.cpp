@@ -201,7 +201,7 @@ QVector<RowText> rowTexts(const State& s)
                                 .arg(s.shownFps >= 0 ? QString::number(s.shownFps) : QStringLiteral("-"), QString::number(s.streamHz));
         if (s.halfRate) {
             // 半速一定要寫出來，不然看起來像掉了一半的幀
-            video.segments << seg((s.synth ? QCoreApplication::translate("XrStatusPanel", "%1 (half rate, frames filled in)")
+            video.segments << seg((s.synth ? QCoreApplication::translate("XrStatusPanel", "%1 (half rate, frame interpolation)")
                                            : QCoreApplication::translate("XrStatusPanel", "%1 (half rate)")).arg(fps),
                                   QCoreApplication::translate("XrStatusPanel", "%1 (half)", "short for: half rate").arg(fps));
             if (s.synthPaused) {
@@ -211,9 +211,9 @@ QVector<RowText> rowTexts(const State& s)
                     video.segments.first().optional = true;
                 }
                 // §VR-SYNTH-LOADGUARD：自動關掉的東西要看得到原因；另成一段，上面那一段縮短時才不會跟著不見
-                video.segments << seg(QCoreApplication::translate("XrStatusPanel", "headset busy, fill-in paused",
-                                                                  "the headset's graphics chip is overloaded, so filling in frames is paused for a while"),
-                                      QCoreApplication::translate("XrStatusPanel", "fill-in paused", "short for: headset busy, fill-in paused"), true);
+                video.segments << seg(QCoreApplication::translate("XrStatusPanel", "headset busy, frame interpolation paused",
+                                                                  "the headset's graphics chip is overloaded, so frame interpolation is paused for a while"),
+                                      QCoreApplication::translate("XrStatusPanel", "frame interpolation paused", "short for: headset busy, frame interpolation paused"), true);
             }
         }
         else {
