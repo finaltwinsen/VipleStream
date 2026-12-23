@@ -88,7 +88,7 @@ ninja -C temp/browser_gateway viplestream-browser
 - `tests/test_pointer_policy.mjs`：前端鎖住與放開滑鼠的規則，用假的瀏覽器跑正式的 `input.js`。`node test_pointer_policy.mjs`，`build.sh` 有 node 時也會跑。
 - `tests/test_rtc_worker.mjs`：WebRTC 的影像軌交給 worker（Safari）、交不過去時留在 WebSocket、手機切到背景再回來。用假的瀏覽器跑正式的
   `rtc.js`、`video.js`、`link.js`，跑法同上。
-- `tests/test_browser_logic.mjs`：前端其他不靠畫面的規則：輸入的開關、手把、解碼失敗怎麼退、補幀停用、文字分段、兩條路的先後、聲音格式。
+- `tests/test_browser_logic.mjs`：前端其他不靠畫面的規則：畫面的節拍與抖動緩衝、輸入的開關、手把、解碼失敗怎麼退、補幀停用、文字分段、兩條路的先後、聲音格式。
   參數給 `test_audio_convert` 的輸出資料夾時，連 ADPCM 解出來跟閘道算的是否一致也對，`build.sh` 會給。
 - `tests/page_harness.cpp`＋`tests/page_check.mjs`：端到端。harness 用預先編好的 H.264 檔代替主機，聲音是左右不同頻率的純音（每張補到要求的碼率，壓低線路時才量得出反應），其他全是正式的程式；
   page_check 用 headless Chrome 跑真正的前端，涵蓋配對、清單、WebSocket 與 WebRTC 的畫面、退回、輸入。需要一個會回
