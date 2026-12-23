@@ -3544,6 +3544,11 @@ enet_main_loop:
                         hbClientRecvValid = 1;
                     }
 #endif
+                    // §AUDIO-HB-UDP：不走 QUIC 時拿接收執行緒讀到的封包數來比
+                    if (!(hbReport.flags & AUDIO_HB_FLAG_QUIC)) {
+                        hbClientRecv = getAudioPacketsReceived();
+                        hbClientRecvValid = 1;
+                    }
                     hbCls = audioHbUpdate(&audioHbState, &hbReport, hbClientRecv, hbClientRecvValid);
                     audioHbClass = hbCls;
                     hbNowMs = PltGetMillis();

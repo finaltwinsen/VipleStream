@@ -108,7 +108,7 @@ static void testLostNeedsConfirm(void)
     r = mk(3600, 3600, 3600);
     CHECK(audioHbUpdate(&st, &r, 730 + 600, 1) == AUDIO_HB_CLASS_OK);
 
-    // 沒有可比的接收數（音訊不是走 QUIC）：不判 lost
+    // 沒有可比的接收數：不判 lost
     memset(&st, 0, sizeof(st));
     r = mk(600, 0, 0);
     r.flags = 0;
@@ -116,6 +116,38 @@ static void testLostNeedsConfirm(void)
     CHECK(audioHbUpdate(&st, &r, 0, 0) == AUDIO_HB_CLASS_OK);
     r.encoded = 1200; r.udp = 1200;
     CHECK(audioHbUpdate(&st, &r, 0, 0) == AUDIO_HB_CLASS_OK);
+}
+
+// §AUDIO-HB-UDP：走 UDP 時拿 client 讀到的封包數比主機的 udp 計數
+static void testLostUdp(void)
+{
+    AUDIO_HB_STATE st;
+    AUDIO_HB_REPORT r;
+    memset(&st, 0, sizeof(st));
+
+    r = mk(600, 0, 0);
+    r.flags = 0;
+    r.udp = 600;
+    CHECK(audioHbUpdate(&st, &r, 580, 1) == AUDIO_HB_CLASS_OK);
+    r.encoded = 1200; r.udp = 1200;
+    CHECK(audioHbUpdate(&st, &r, 580, 1) == AUDIO_HB_CLASS_OK);  // 第一則：等確認
+    r.encoded = 1800; r.udp = 1800;
+    CHECK(audioHbUpdate(&st, &r, 580, 1) == AUDIO_HB_CLASS_LOST);
+    CHECK(st.lastDelta.udp == 600 && st.lastDelta.clientRecv == 0);
+    r.encoded = 2400; r.udp = 2400;
+    CHECK(audioHbUpdate(&st, &r, 1180, 1) == AUDIO_HB_CLASS_OK);
+    // 主機安靜：兩邊都不動，不是 lost
+    CHECK(audioHbUpdate(&st, &r, 1180, 1) == AUDIO_HB_CLASS_SILENT);
+    // QUIC（計數 5000）退到 UDP（計數 1300）：接不起來的那一則不成立，下一則正常
+    r = mk(3000, 600, 600);
+    r.udp = 2400;
+    CHECK(audioHbUpdate(&st, &r, 5000, 1) == AUDIO_HB_CLASS_OK);
+    r.flags = 0;
+    r.encoded = 3600; r.udp = 3000;
+    CHECK(audioHbUpdate(&st, &r, 1300, 1) == AUDIO_HB_CLASS_OK);
+    r.encoded = 4200; r.udp = 3600;
+    CHECK(audioHbUpdate(&st, &r, 1890, 1) == AUDIO_HB_CLASS_OK);
+    CHECK(st.pendingCount == 0);
 }
 
 static void testSendDropAndQueueStarve(void)
@@ -244,6 +276,7 @@ int main(void)
     testParse();
     testSilentAndOk();
     testLostNeedsConfirm();
+    testLostUdp();
     testSendDropAndQueueStarve();
     testCaptureDead();
     testCounterWrapAndNames();

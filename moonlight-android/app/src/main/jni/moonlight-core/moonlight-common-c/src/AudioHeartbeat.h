@@ -119,7 +119,7 @@ static inline const char* audioHbClassName(int cls) {
 }
 
 // 只看這一則（與上一則的差）會怎麼判；不含「連續幾則才成立」。
-// clientRecvValid＝clientRecv 是不是可以跟 quicLeft 比的數（client 的 QUIC 音訊 datagram 累計）。
+// clientRecvValid＝clientRecv 是不是可以跟主機送出數（QUIC 看 quicLeft、UDP 看 udp）比的數。
 static inline int audioHbInstant(const AUDIO_HB_STATE* st, const AUDIO_HB_REPORT* r,
                                  const AUDIO_HB_DELTA* d, int clientRecvValid) {
     // 擷取端：這幾種情況主機不會有聲音可送
@@ -160,11 +160,17 @@ static inline int audioHbInstant(const AUDIO_HB_STATE* st, const AUDIO_HB_REPORT
             return AUDIO_HB_CLASS_LOST;
         }
     }
+    else if (clientRecvValid && d->udp >= AUDIO_HB_MIN_DGRAMS && d->clientRecv * 5 < d->udp) {
+        // §AUDIO-HB-UDP：走 UDP 時原本不判 lost（匿名 log 有一半以上的場次是這條路）。client 還在等 QUIC、
+        // 主機卻改送 UDP 的情況也會落在這裡
+        return AUDIO_HB_CLASS_LOST;
+    }
     return AUDIO_HB_CLASS_OK;
 }
 
-// 餵一則心跳，回傳目前成立的分類。clientRecv＝client 到目前為止收到的 QUIC 音訊 datagram 累計
-// （不是走 QUIC、或拿不到時傳 0 並把 clientRecvValid 設 0，那樣就不判 lost）。
+// 餵一則心跳，回傳目前成立的分類。clientRecv＝client 到目前為止收到的音訊封包累計：走 QUIC 時是 QUIC 音訊
+// datagram 數，走 UDP 時是接收執行緒讀到的封包數（拿不到時傳 0 並把 clientRecvValid 設 0，那樣就不判 lost）。
+// 傳輸換邊的那一則兩種計數接不起來，差值可能是 0；故障類要連續兩則才成立，不會因此誤判。
 // silent 與 ok 立刻成立；故障類要連續 AUDIO_HB_CONFIRM 則相同才成立，中間維持原本的分類。
 static inline int audioHbUpdate(AUDIO_HB_STATE* st, const AUDIO_HB_REPORT* r,
                                 uint64_t clientRecv, int clientRecvValid) {

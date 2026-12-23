@@ -228,6 +228,7 @@ int startVideoStream(void* rendererContext, int drFlags);
 void stopVideoStream(void);
 
 int initializeAudioStream(void);
+uint32_t getAudioPacketsReceived(void);  // §AUDIO-HB-UDP：這一場收到的音訊封包數（含 FEC）
 int notifyAudioPortNegotiationComplete(void);
 void destroyAudioStream(void);
 int startAudioStream(void* audioContext, int arFlags);

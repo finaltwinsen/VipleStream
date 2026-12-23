@@ -24,6 +24,13 @@ static bool pingThreadStarted;
 static bool receivedDataFromPeer;
 static uint64_t firstReceiveTime;
 
+// §AUDIO-HB-UDP（LD-007／LD-038）：這一場到目前為止收到的音訊封包數（含 FEC，不分 QUIC 或 UDP），給音訊心跳
+// 分類用。只由接收執行緒寫；控制執行緒讀到舊一點的值沒有關係。32 位元讓 ARMv7 上的讀寫也是單一動作。
+static volatile uint32_t audioPacketsReceived;
+
+// §AUDIO-FIRST-KEEP：主機安靜這麼久之後才來的第一個音訊封包不會有積壓，不必丟開頭的 500 ms
+#define AUDIO_NO_BACKLOG_WAIT_MS 2000
+
 // §AUD-OVFL-RATE（12-03）：「Audio packet queue overflow」限流。client 的
 // 音訊裝置打不開（解碼執行緒不消化）時每包都會溢位一次，匿名 log 裡一場
 // 洗出 6555 行、把 500 KB log 的前 6 分鐘擠掉。改成每秒最多一行並附上
@@ -169,6 +176,7 @@ int initializeAudioStream(void) {
     receivedDataFromPeer = false;
     pingThreadStarted = false;
     firstReceiveTime = 0;
+    audioPacketsReceived = 0;
     audioOvflWindowStartMs = 0;
     audioOvflWindowCount = 0;
     audioOvflTotal = 0;
@@ -410,7 +418,7 @@ static void AudioReceiveThreadProc(void* context) {
     int queueStatus;
     bool useSelect;
     uint32_t packetsToDrop;
-    int waitingForAudioMs;
+    uint64_t waitStartMs;
 
     // §VR-MULTILINK：0＝單一路徑，以下行為不變
     const int mlLinks = vrmlLinkCount();
@@ -427,7 +435,8 @@ static void AudioReceiveThreadProc(void* context) {
         useSelect = false;
     }
 
-    waitingForAudioMs = 0;
+    // §AUDIO-FIRST-KEEP：看時鐘，不再累加接收逾時的次數。走 QUIC 時沒有接收逾時，原本永遠印「after 0 ms」
+    waitStartMs = PltGetMillis();
     while (!PltIsThreadInterrupted(&receiveThread)) {
         if (packet == NULL) {
             packet = (PQUEUED_AUDIO_PACKET)malloc(sizeof(*packet));
@@ -468,10 +477,7 @@ static void AudioReceiveThreadProc(void* context) {
         else if (packet->header.size == 0) {
             // Receive timed out; try again
 
-            if (!receivedDataFromPeer) {
-                waitingForAudioMs += UDP_RECV_POLL_TIMEOUT_MS;
-            }
-            else {
+            if (receivedDataFromPeer) {
                 // If we hit this path, there are no queued audio packets on the host PC,
                 // so we don't need to drop anything.
                 packetsToDrop = 0;
@@ -485,15 +491,25 @@ static void AudioReceiveThreadProc(void* context) {
         }
 
         rtp = (PRTP_PACKET)&packet->data[0];
+        audioPacketsReceived++;
 
         if (!receivedDataFromPeer) {
+            const uint64_t waitedMs = PltGetMillis() - waitStartMs;
+
             receivedDataFromPeer = true;
-            Limelog("Received first audio packet after %d ms\n", waitingForAudioMs);
+            Limelog("Received first audio packet after %d ms\n", (int)waitedMs);
 
             if (firstReceiveTime != 0) {
                 // XXX firstReceiveTime is never set here...
                 // We're already dropping 500ms of audio so this probably doesn't matter
                 packetsToDrop += (uint32_t)(PltGetMillis() - firstReceiveTime) / AudioPacketDuration;
+            }
+
+            // §AUDIO-FIRST-KEEP（LD-007）：下面丟開頭 500 ms 是為了 GFE 在接收執行緒就緒之前積下的聲音。Sunshine 系的
+            // 主機安靜時不送音訊，常常開場十幾秒才有第一個聲音（匿名 log 有 13～155 秒的）；那時沒有任何積壓，照丟就會
+            // 把提示音、語音的第一個字吃掉。等了夠久才來的就從第一個封包開始播。
+            if (IS_SUNSHINE() && waitedMs >= AUDIO_NO_BACKLOG_WAIT_MS) {
+                packetsToDrop = 0;
             }
 
             Limelog("Initial audio resync period: %d milliseconds\n", packetsToDrop * AudioPacketDuration);
@@ -701,6 +717,11 @@ int startAudioStream(void* audioContext, int arFlags) {
     }
 
     return 0;
+}
+
+// §AUDIO-HB-UDP
+uint32_t getAudioPacketsReceived(void) {
+    return audioPacketsReceived;
 }
 
 int LiGetPendingAudioFrames(void) {
