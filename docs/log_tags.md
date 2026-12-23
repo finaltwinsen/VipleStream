@@ -241,9 +241,11 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 `cumul` 第一次印、之後每 60 秒一次（§LOGHYG-PRESENT-CUMUL，2.1.187 起；之前每 5 秒）。同一版起 D3D11 的 `[VIPLE-FRUC-Stats]` 開場
 一分鐘每 5 秒、之後沒有新的 skip 就 30 秒一行（§LOGHYG-FRUC-STATS）；單幀快照 `[VIPLE-FRUC-Pace]` 是第 120 幀與每 1800 幀。
 
-`[VIPLE-FRUC-QUEUE] skipped interp=N, queued min=M threshold=T, stats known K/F frames`（2.1.196 起，只有 D3D11、有補幀的場次；和 `cumul` 一起印）：
+`[VIPLE-FRUC-QUEUE] skipped interp=N, queued min=M threshold=T, stats known K/F frames, display X Hz, H refresh(es) per frame`（2.1.196 起，只有 D3D11、有補幀的場次；和 `cumul` 一起印）：
 送出佇列墊高時少送補幀的累計張數、最近 30 張來源畫面裡「已送出、還沒亮」的最小值、現在的門檻，以及交換鏈統計可用的比例。正常：`N` 每分鐘不到 10；
 `queued min` 視窗外 0～1、視窗模式 2。`threshold=3`＝學到平常值就是 2（桌面合成），`4`＝等於停用。`known` 一直是 0＝拿不到統計（視窗被蓋住、虛擬螢幕），這條規則不動作。
+`display`＝視窗所在螢幕的實際更新率（0＝查不到）；`H`＝補幀（外推時是真幀）每張亮幾格：240 Hz 螢幕、60 張補成 120 是 2，螢幕剛好等於補幀後的張數是 1，關掉 V-Sync 的
+內插模式固定 1。後面有 `(longer holds backed the queue up, off)`＝多亮幾格反而讓佇列墊高兩次，已退回 1。
 
 | 欄位 | 意義 |
 |---|---|

@@ -250,12 +250,20 @@ private:
                        LARGE_INTEGER callBegin,
                        LARGE_INTEGER callEnd);
 
-    // §REVIEW-1224 P6-1：送出佇列墊高時少送一張補幀（規則在 frucpresentpace.h）。都只在 m_RenderLock 裡用
+    // §REVIEW-1224 P6-1：送出佇列墊高時少送一張補幀（規則在 frucpresentpace.h）。都只在繪製執行緒用
     FrucPresentPace::QueueGuard m_FrucQueueGuard;
     uint32_t m_FrucQueueFrames = 0;   // 這一段 log 期間問了幾次
     uint32_t m_FrucQueueKnown = 0;    // 其中交換鏈統計可用的次數
     uint32_t m_FrucFewerTotal = 0;    // 整場少送的補幀張數
     int queuedPresents();
+    std::atomic<bool> m_FrucPaceDirty { true };  // 視窗換了螢幕或尺寸：平常的佇列高度與更新率都可能不同，重新學
+
+    // §REVIEW-1224 P6-2：螢幕更新比補幀後的張數快時，每張多亮幾格（規則在 frucpresentpace.h）
+    double m_FrucDisplayHz = 0.0;      // 視窗所在螢幕的實際更新率；0＝不知道
+    uint64_t m_FrucDisplayHzMs = 0;
+    UINT m_FrucHold = 1;               // 上一張來源畫面用的值
+    int m_FrucHoldTrips = 0;           // 多亮幾格時佇列還是墊高的次數
+    UINT frucHoldRefreshes(int presents, bool realFirst);
 
     SDL_SpinLock m_OverlayLock;
     std::array<Microsoft::WRL::ComPtr<ID3D11Buffer>, Overlay::OverlayMax> m_OverlayVertexBuffers;

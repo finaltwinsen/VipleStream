@@ -155,6 +155,26 @@ int D3D11VARenderer::queuedPresents()
     return static_cast<int>(last - stats.PresentCount);
 }
 
+// §REVIEW-1224 P6-2：這張來源畫面送出 presents 張時，最後一張以外每張要亮幾格更新（Present 的 SyncInterval）。
+// realFirst＝外推，真幀最先送出，多亮幾格不會讓它晚。內插的真幀是最後一張，會晚 (k-1)×(presents-1) 格，所以最多 2，
+// 使用者關掉 V-Sync（延遲優先）時不做。
+UINT D3D11VARenderer::frucHoldRefreshes(int presents, bool realFirst)
+{
+    const uint64_t now = SDL_GetTicks64();
+    if (m_FrucDisplayHzMs == 0 || now - m_FrucDisplayHzMs > 5000) {  // 只改更新率時不一定有視窗事件
+        HWND hwnd = nullptr;
+        m_FrucDisplayHzMs = now;
+        m_FrucDisplayHz = SUCCEEDED(m_SwapChain->GetHwnd(&hwnd)) ? StreamUtils::getExactMonitorRefreshRate(hwnd) : 0.0;
+    }
+    // 算好的格數留了餘裕，佇列不該變長；還是墊高，代表這個螢幕不照格數走（動態更新率之類），這個視窗狀態下不再用
+    if (m_FrucHoldTrips >= 2 || (!realFirst && !m_DecoderParams.enableVsync)) {
+        return 1;
+    }
+    const int tripleFps = FlatMv::tripleHostFps();  // 三倍場次降成兩倍時主機會改送的幀率
+    return static_cast<UINT>(FrucPresentPace::holdRefreshes(m_FrucDisplayHz, tripleFps > 0 ? tripleFps : m_StreamFps,
+                                                            presents, realFirst ? 4 : 2));
+}
+
 // §B-DUMP-D3D11 2026-05-07 — in-renderer dump of swapchain backbuffer.
 // Triggered by VIPLE_RENDERER_DUMP_DIR env var.  Writes BMP captured
 // from the EXACT pixels that go to the screen (post-FRUC composite,
@@ -1870,10 +1890,16 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     else if (m_GenericFRUC && m_GenericFRUC->isInitialized() && !m_FRUCPaused) {
         // §REVIEW-1224 P6-1：網路停一下之後、或主機送得比螢幕快一點點時，送出佇列會墊高而且自己退不回來，之後每一張
         // 都多等好幾格更新。墊高時這一張少送一張補幀（三倍時少第一張），畫面晚出的時間就少一格。
+        if (m_FrucPaceDirty.exchange(false)) {
+            m_FrucQueueGuard.reset();
+            m_FrucHoldTrips = 0;
+            m_FrucDisplayHzMs = 0;
+        }
         const int queued = queuedPresents();
         m_FrucQueueFrames++;
         if (queued >= 0) m_FrucQueueKnown++;
         const bool wantFewer = m_FrucQueueGuard.observe(queued, static_cast<double>(SDL_GetTicks64()));
+        if (wantFewer && m_FrucHold > 1) m_FrucHoldTrips++;  // §REVIEW-1224 P6-2：見 frucHoldRefreshes()
 
         // Render video into GenericFRUC's render texture (same pattern as NvOFFRUC)
         ID3D11RenderTargetView* gfrucRTV = m_GenericFRUC->getRenderRTV();
@@ -1886,7 +1912,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         const bool srvExtrapOrder = m_SrvFruc && m_SrvFruc->mode() == SrvAssistFRUC::Mode::Extrap;
         // 真幀（補幀貼圖裡那張）畫到 back buffer 並送出。補幀需要 V-sync，一次更新各亮一張
         LARGE_INTEGER realBlit0 = {}, realBlit1 = {}, realPres1 = {};
-        auto presentReal = [&](ID3D11ShaderResourceView* srv) {
+        auto presentReal = [&](ID3D11ShaderResourceView* srv, UINT refreshes) {
             m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
             setViewport(m_DisplayWidth, m_DisplayHeight);
             QueryPerformanceCounter(&realBlit0);
@@ -1898,15 +1924,19 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             dumpBackbufferIfActive("real");  // §B-DUMP-D3D11
             LARGE_INTEGER pBegin;
             QueryPerformanceCounter(&pBegin);
-            hr = m_SwapChain->Present(1, 0);
+            hr = m_SwapChain->Present(refreshes, 0);
             QueryPerformanceCounter(&realPres1);
             recordPresent(m_PresentReal, pBegin, realPres1);
             m_PresentRealTotal++;
         };
+        // §REVIEW-1224 P6-2：240 Hz 螢幕、60 張補成 120 時，每張各亮兩格。原本每張都是 Present(1)，後面那張一來前面那張
+        // 就下去：補幀亮一格、真幀亮三格，看起來仍像 60 張。最後一張照舊 Present(1)，網路抖動有餘裕可以吸收。
+        const int plannedPresents = (m_SrvFruc && m_SrvTripleRequested && !m_SrvTripleDowngraded) ? 3 : 2;
+        const UINT hold = m_FrucHold = frucHoldRefreshes(plannedPresents, srvExtrapOrder);
         // §REVIEW-1224 P6-5：外推時真幀先送出、再做位移。原本先派位移再畫真幀，顯示卡依序執行，真幀要等位移做完
         // 才畫得到（Intel 內顯約 1.1～1.6 ms，三倍時兩次），而外推本來就不需要等。
         if (srvExtrapOrder) {
-            presentReal(m_SrvFruc->getRenderSRV());
+            presentReal(m_SrvFruc->getRenderSRV(), plannedPresents - (wantFewer ? 1 : 0) > 1 ? hold : 1);
             if (FAILED(hr)) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                              "[VIPLE-FRUC-Generic] Present(real) failed: %x", hr);
@@ -2026,7 +2056,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 dumpBackbufferIfActive(dumpLabel);  // §B-DUMP-D3D11
                 LARGE_INTEGER pBegin, pEnd;
                 QueryPerformanceCounter(&pBegin);
-                hr = m_SwapChain->Present(1, 0);
+                hr = m_SwapChain->Present(i < pOrd.count - 1 ? hold : 1, 0);
                 QueryPerformanceCounter(&pEnd);
                 triplePresLast = pEnd;
                 if (slot == FrucSrvTriple::PresentSlot::Real) {
@@ -2075,12 +2105,12 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 renderOverlay((Overlay::OverlayType)i);
             }
             QueryPerformanceCounter(&interpBlit1);
-            // FRUC: Present interpolated frame with V-sync (1 vblank of pacing)
+            // FRUC: Present interpolated frame with V-sync
             {
                 dumpBackbufferIfActive("interp");  // §B-DUMP-D3D11
                 LARGE_INTEGER pBegin, pEnd;
                 QueryPerformanceCounter(&pBegin);
-                hr = m_SwapChain->Present(1, 0);
+                hr = m_SwapChain->Present(hold, 0);
                 QueryPerformanceCounter(&pEnd);
                 interpPres1 = pEnd;
                 recordPresent(m_PresentInterp, pBegin, pEnd);
@@ -2103,7 +2133,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
 
         // Present the real frame - blit from GenericFRUC's render texture
         if (!srvExtrapOrder) {
-            presentReal(m_GenericFRUC->getLastRenderSRV());
+            presentReal(m_GenericFRUC->getLastRenderSRV(), 1);
         }
         // §FLAT-FRUC-SRV：外推模式——真幀之後才顯示外推的那張
         if (hasInterp && srvExtrapOrder && !oneFewer) {
@@ -2244,9 +2274,11 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             // §REVIEW-1224 P6-1：跟累計數一起印（第一次、之後每 60 秒）
             if (logCumul && m_FrucQueueFrames > 0) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-QUEUE] skipped interp=%u, queued min=%d threshold=%d, stats known %u/%u frames",
+                            "[VIPLE-FRUC-QUEUE] skipped interp=%u, queued min=%d threshold=%d, stats known %u/%u frames, "
+                            "display %.3f Hz, %u refresh(es) per frame%s",
                             m_FrucFewerTotal, m_FrucQueueGuard.lastMin(), m_FrucQueueGuard.threshold(),
-                            m_FrucQueueKnown, m_FrucQueueFrames);
+                            m_FrucQueueKnown, m_FrucQueueFrames, m_FrucDisplayHz, m_FrucHold,
+                            m_FrucHoldTrips >= 2 ? " (longer holds backed the queue up, off)" : "");
                 m_FrucQueueFrames = m_FrucQueueKnown = 0;
             }
         }
@@ -2893,6 +2925,8 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
             return false;
         }
 
+        m_FrucPaceDirty = true;  // §REVIEW-1224 P6-1／P6-2：同一張顯示卡的另一台螢幕
+
         // We've handled this state change
         stateInfo->stateChangeFlags &= ~WINDOW_STATE_CHANGE_DISPLAY;
     }
@@ -2973,7 +3007,7 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
             m_OverlayVertexBuffers[i] = std::move(newVertexBuffer);
         }
         SDL_AtomicUnlock(&m_OverlayLock);
-        m_FrucQueueGuard.reset();  // §REVIEW-1224 P6-1：視窗與全螢幕的平常值不同，重新學
+        m_FrucPaceDirty = true;  // §REVIEW-1224 P6-1／P6-2
 
         unlockContext(this); SDL_UnlockMutex(m_RenderLock);
 
