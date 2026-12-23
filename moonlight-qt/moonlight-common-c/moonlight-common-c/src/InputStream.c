@@ -106,6 +106,9 @@ static uint8_t currentPenToolType;
 #define MOUSE_BATCHING_INTERVAL_MS 1
 #define PEN_BATCHING_INTERVAL_MS 1
 
+// GFE only: how long to wait for earlier key events to be acknowledged before sending text
+#define GFE_TEXT_WAIT_MAX_MS 500
+
 // Don't batch up/down/cancel events
 #define TOUCH_EVENT_IS_BATCHABLE(x) ((x) == LI_TOUCH_EVENT_HOVER || (x) == LI_TOUCH_EVENT_MOVE)
 
@@ -772,22 +775,31 @@ static void inputSendThreadProc(void* context) {
             // and UTF-8 text events with each other. We need to make sure any previous keyboard events
             // have been processed prior to sending these UTF-8 events to avoid interference between
             // the two (especially with modifier keys).
-            flushInputOnControlStream();
-            while (initialized && !PltIsThreadInterrupted(&inputSendThread) && isControlDataInTransit()) {
-                PltSleepMs(10);
-            }
-            // §REVIEW-1119：stopInputStream 只清 initialized、不會 interrupt。
-            // peer 仍連著且還有可靠資料在途時，只看 interrupt 會讓 join 一直睡。
-            if (!initialized) {
-                freePacketHolder(holder);
-                return;
-            }
+            //
+            // §REVIEW-1224 P5-6：Sunshine 系列的 host 把所有輸入放進同一條佇列、照到達順序執行，文字又和按鍵走同一個
+            // channel（LiSendUtf8TextEvent），ENet 已經保證先後，不必等。等的這段時間滑鼠和手把也一起停；而且往返到
+            // 100 ms 左右時路上永遠有一個定期 ping 還沒確認，這個迴圈要等到往返降下來才出得來。GFE 照舊等，加上時間上限。
+            if (!IS_SUNSHINE()) {
+                const uint64_t waitStartMs = PltGetMillis();
 
-            // Finally, sleep an additional 50 ms to allow the events to be processed by Windows
-            PltSleepMs(50);
-            if (!initialized) {
-                freePacketHolder(holder);
-                return;
+                flushInputOnControlStream();
+                while (initialized && !PltIsThreadInterrupted(&inputSendThread) && isControlDataInTransit() &&
+                       PltGetMillis() - waitStartMs < GFE_TEXT_WAIT_MAX_MS) {
+                    PltSleepMs(10);
+                }
+                // §REVIEW-1119：stopInputStream 只清 initialized、不會 interrupt。
+                // peer 仍連著且還有可靠資料在途時，只看 interrupt 會讓 join 一直睡。
+                if (!initialized) {
+                    freePacketHolder(holder);
+                    return;
+                }
+
+                // Finally, sleep an additional 50 ms to allow the events to be processed by Windows
+                PltSleepMs(50);
+                if (!initialized) {
+                    freePacketHolder(holder);
+                    return;
+                }
             }
 
             // We send each Unicode code point individually. This way we can always ensure they will
@@ -1355,8 +1367,8 @@ int LiSendUtf8TextEvent(const char *text, unsigned int length) {
         return -2;
     }
 
-    // VipleStream REVIEW-1111 (round 2): an empty text still queued a packet whose handling stalls the input
-    // queue for 50 ms, and a huge length turned negative in allocatePacketHolder(int) and overflowed the holder.
+    // VipleStream REVIEW-1111 (round 2): an empty text still queued a packet for nothing (on GFE it also stalls the
+    // input queue for 50 ms), and a huge length turned negative in allocatePacketHolder(int) and overflowed the holder.
     if (text == NULL || length == 0) {
         return 0;
     }
