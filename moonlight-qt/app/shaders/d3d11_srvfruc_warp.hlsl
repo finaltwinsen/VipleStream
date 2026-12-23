@@ -31,6 +31,12 @@ float lum(float3 c) {
   return dot(c, float3(0.2126, 0.7152, 0.0722));
 }
 
+// §REVIEW-1224 P10-4：前後兩張差很多的地方，每個候選的權重都接近 0，除下來會變成一塊黑，所以權重有下限。
+// 四端同一個公式：d3d11_srvfruc_warp.hlsl、vkfruc/srv_warp.comp、fruc_srv_warp.comp、瀏覽器的 blend.js。
+float weight(float3 a, float3 b) {
+  return exp(-abs(lum(a) - lum(b)) / sigma) + 1e-4;
+}
+
 float2 cellVec(int2 c) {
   return fieldTex.Load(int3(clamp(c, int2(0, 0), int2(gridSize) - 1), 0));
 }
@@ -49,7 +55,7 @@ float3 blendCandidates(float2 p, float2 cands[6], bool bars) {
     float2 m = cands[i];
     float3 a = prevTex.SampleLevel(linSamp, videoUv(p + t * m, bars), 0).rgb;
     float3 b = curTex.SampleLevel(linSamp, videoUv(p - (1.0 - t) * m, bars), 0).rgb;
-    float w = exp(-abs(lum(a) - lum(b)) / sigma);
+    float w = weight(a, b);
     acc += w * lerp(a, b, t);
     wsum += w;
   }
@@ -114,12 +120,12 @@ void main(uint3 id : SV_DispatchThreadID) {
     float2 u1b = videoUv(p - (1.0 - t) * vb, true);
     float3 a1 = prevTex.SampleLevel(linSamp, u1a, 0).rgb;
     float3 b1 = curTex.SampleLevel(linSamp, u1b, 0).rgb;
-    float w1 = 5.0 * exp(-abs(lum(a1) - lum(b1)) / sigma);
+    float w1 = 5.0 * weight(a1, b1);
 
     float2 u0 = p * invSize;
     float3 a0 = prevTex.SampleLevel(linSamp, u0, 0).rgb;
     float3 b0 = curTex.SampleLevel(linSamp, u0, 0).rgb;
-    float w0 = exp(-abs(lum(a0) - lum(b0)) / sigma);
+    float w0 = weight(a0, b0);
 
     outTex[id.xy] = float4((w1 * lerp(a1, b1, t) + w0 * lerp(a0, b0, t)) / max(w1 + w0, 1e-6), 1.0);
     return;

@@ -9,6 +9,7 @@
 //   4. §REVIEW-1224 P6-6：有向量與沒有向量交錯時，向量貼圖不重建，沒有向量的那一張仍當成零向量。
 //   5. §REVIEW-1224 P6-7：10-bit 串流時補幀貼圖是 10-bit，細緻的漸層不會掉到 256 階（8-bit 當對照）。
 //   6. §FRUC-SESSION：停補一段時間後 restart()，補出來的畫面不會混到停補之前的那一張。
+//   7. §REVIEW-1224 P10-4：前後兩張在同一點差很多時（暗處出現白色的東西），補出來的是兩張的平均，不是黑點。
 #include "SDL_log.h"
 #include "path.h"
 
@@ -544,6 +545,38 @@ void testTenBit()
     CHECK(i10 >= 1000 && e10 >= 1000);
 }
 
+// §REVIEW-1224 P10-4：上一張全黑、這一張全是 level，每個取樣位置的前後兩張都差很多。以前每個候選的權重都接近 0，
+// 總和小到被分母的下限吃掉，補出來就是黑的（level 235 時只剩 7）；正確的是兩張的平均。
+void testHighContrast()
+{
+    const int cell = 16;
+    const int gw = (kSrcW + cell - 1) / cell, gh = (kSrcH + cell - 1) / cell;
+    std::printf("bright on black, expected half:");
+    for (int uniform = 0; uniform < 2; ++uniform) {  // 四鄰一致、四鄰不一致兩條路
+        std::vector<float> xy((size_t)gw * gh * 2);
+        for (int k = 0; k < gw * gh; ++k) {
+            xy[(size_t)k * 2] = uniform ? 8.0f : 8.0f + (float)((k % gw + k / gw) % 2) * 6.0f;
+            xy[(size_t)k * 2 + 1] = 3.0f;
+        }
+        for (int level : {96, 170, 210, 235, 255}) {
+            SrvAssistFRUC fruc(SrvAssistFRUC::Mode::Interp);
+            CHECK(fruc.initialize(g_dev.Get(), kSrcW, kSrcH));
+            for (int i = 0; i < 2; ++i) {
+                const uint32_t v = i ? (uint32_t)level : 0u;
+                const std::vector<uint32_t> px((size_t)kSrcW * kSrcH, v | v << 8 | v << 16 | 255u << 24);
+                g_ctx->UpdateSubresource(fruc.getRenderTexture(), 0, nullptr, px.data(), kSrcW * 4, 0);
+                fruc.setField(i ? xy.data() : nullptr, i ? gw : 0, i ? gh : 0, cell, cell);
+                fruc.submitFrame(g_ctx.Get(), 0);
+            }
+            const Image out = readback(fruc.getOutputTexture());
+            const int got = out.at(kSrcW / 2, kSrcH / 2)[0];
+            std::printf(" %d->%d", level, got);
+            CHECK(std::abs(got * 2 - level) <= 3);
+        }
+    }
+    std::printf("\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -582,6 +615,7 @@ int main(int argc, char** argv)
     testFieldKeptAcrossStillFrames();
     testRestartAfterPause();
     testTenBit();
+    testHighContrast();
 
     std::printf("srvfruc_warp: %d checks, %d failures - %s\n", g_checks, g_failures, g_failures ? "FAIL" : "PASS");
     g_ctx.Reset();

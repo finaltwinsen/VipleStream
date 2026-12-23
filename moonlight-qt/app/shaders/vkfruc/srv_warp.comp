@@ -21,6 +21,12 @@ float lum(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
+// §REVIEW-1224 P10-4：前後兩張差很多的地方，每個候選的權重都接近 0，除下來會變成一塊黑，所以權重有下限。
+// 四端同一個公式：d3d11_srvfruc_warp.hlsl、vkfruc/srv_warp.comp、fruc_srv_warp.comp、瀏覽器的 blend.js。
+float weight(vec3 a, vec3 b) {
+    return exp(-abs(lum(a) - lum(b)) / pc.sigma) + 1e-4;
+}
+
 vec2 cellVec(ivec2 c) {
     ivec2 cc = clamp(c, ivec2(0), ivec2(int(pc.gridW) - 1, int(pc.gridH) - 1));
     int idx = (cc.y * int(pc.gridW) + cc.x) * 2;
@@ -82,7 +88,7 @@ void writeOut(uint x, uint y, vec3 col) {
 void evalCand(vec2 p, vec2 m, inout vec3 acc, inout float wsum) {
     vec3 a = samplePrev(p + pc.t * m);
     vec3 b = sampleCurr(p - (1.0 - pc.t) * m);
-    float w = exp(-abs(lum(a) - lum(b)) / pc.sigma);
+    float w = weight(a, b);
     acc += w * mix(a, b, pc.t);
     wsum += w;
 }
@@ -132,11 +138,11 @@ void main() {
     if (maxDiffSq < 0.25) {
         vec3 a1 = samplePrev(p + pc.t * vb);
         vec3 b1 = sampleCurr(p - (1.0 - pc.t) * vb);
-        float w1 = 5.0 * exp(-abs(lum(a1) - lum(b1)) / pc.sigma);
+        float w1 = 5.0 * weight(a1, b1);
 
         vec3 a0 = fetchPrev(int(x), int(y));
         vec3 b0 = fetchCurr(int(x), int(y));
-        float w0 = exp(-abs(lum(a0) - lum(b0)) / pc.sigma);
+        float w0 = weight(a0, b0);
 
         writeOut(x, y, (w1 * mix(a1, b1, pc.t) + w0 * mix(a0, b0, pc.t)) / max(w1 + w0, 1e-6));
         return;
