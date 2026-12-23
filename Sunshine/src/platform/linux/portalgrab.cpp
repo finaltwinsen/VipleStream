@@ -206,6 +206,31 @@ namespace portal {
     }
   };
 
+  // §REVIEW-1223 U1：連 portal 期間，這個執行緒的 D-Bus 訊號只在自己的 GMainContext 派送（做法同 keep_awake.cpp）。
+  // 用全域預設的那一個時，常駐圖示的主執行緒也會派送：Response 可能在這裡開始等之前就被它處理掉，之後的等待就不會結束
+  class private_context_t {
+  public:
+    private_context_t():
+        context(g_main_context_new()) {
+      g_main_context_push_thread_default(context);
+    }
+
+    ~private_context_t() {
+      g_main_context_pop_thread_default(context);
+      g_main_context_unref(context);
+    }
+
+    private_context_t(const private_context_t &) = delete;
+    private_context_t &operator=(const private_context_t &) = delete;
+
+    GMainContext *get() const {
+      return context;
+    }
+
+  private:
+    GMainContext *context;
+  };
+
   struct shared_state_t {
     std::atomic<int> negotiated_width {0};
     std::atomic<int> negotiated_height {0};
@@ -344,7 +369,8 @@ namespace portal {
     }
 
     int connect_to_portal() {
-      g_autoptr(GMainLoop) loop = g_main_loop_new(nullptr, FALSE);
+      private_context_t context;
+      g_autoptr(GMainLoop) loop = g_main_loop_new(context.get(), FALSE);
       g_autofree gchar *session_path = nullptr;
       g_autofree gchar *session_token = nullptr;
       create_session_path(conn, nullptr, &session_token);
