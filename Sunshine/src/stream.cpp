@@ -62,6 +62,7 @@ extern "C" {
 #include "send_deadline.h"
 #include "relay.h"
 #include "relay_peer_bind.h"
+#include "rtp_video_clock.h"  // §RTP-MONO
 #include "rtsp.h"
 #include "src/utf_utils.h"
 #include "stream.h"
@@ -700,6 +701,7 @@ namespace stream {
       std::string ping_payload;
 
       int lowseq;
+      rtp_video::clock_t rtpClock;  // §RTP-MONO（影像送出執行緒）
       udp::endpoint peer;
 
       std::optional<crypto::cipher::gcm_t> cipher;
@@ -9136,7 +9138,10 @@ namespace stream {
           // §M1b S1-01：QPC 換算修正後 frame_timestamp 是真正的 present 時間，session 第一幀的
           // present 可能早於 video_epoch（仍在 1 s 防呆內），相減為負轉 uint32 會繞回 2^32 附近。
           // 夾到 epoch：舊版的值一定 ≥ epoch，所以桌面行為不變。
-          uint32_t timestamp = std::chrono::round<rtp_tick>(std::max(*packet->frame_timestamp, video_epoch) - video_epoch).count();
+          const auto since_epoch = std::max(*packet->frame_timestamp, video_epoch) - video_epoch;
+          // §RTP-MONO：平面場次的時間戳不倒退（重複送的那一張用送出排程的時刻，後面的真畫面可能更早）；VR 維持原樣
+          const uint32_t timestamp = session->vr ? std::chrono::round<rtp_tick>(since_epoch).count() :
+                                                   session->video.rtpClock.stamp(packet->frame_index(), since_epoch);
 
           // set FEC info now that we know for sure what our percentage will be for this frame
           for (auto x = 0; x < shards.size(); ++x) {
