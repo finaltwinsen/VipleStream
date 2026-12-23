@@ -775,6 +775,48 @@ void testCodes()
 }
 }
 
+void testFullRateWatch()
+{
+    FullRateWatch w;
+    // 補幀中只收一半是正常的
+    for (int i = 0; i < 20; ++i) {
+        CHECK(!w.step(State::Running, 60, 60));
+    }
+    // 停補、主機照做
+    for (int i = 0; i < 20; ++i) {
+        CHECK(!w.step(State::StoppedFull, 120, i == 0 ? 60 : 118));
+    }
+    // 訊息丟了：第一秒不算，之後每 3 秒再請一次，3 次為止
+    FullRateWatch lost;
+    int asks = 0;
+    for (int i = 0; i < 60; ++i) {
+        const bool ask = lost.step(State::UserPaused, 120, 60);
+        CHECK(ask == (i == 3 || i == 6 || i == 9));
+        asks += ask ? 1 : 0;
+    }
+    CHECK(asks == 3 && lost.asked() == 3);
+    // 再請一次之後恢復，計數停住；中間好一秒就重新算
+    FullRateWatch once;
+    CHECK(!once.step(State::StoppedFull, 120, 60));
+    CHECK(!once.step(State::StoppedFull, 120, 60));
+    CHECK(!once.step(State::StoppedFull, 120, 60));
+    CHECK(!once.step(State::StoppedFull, 120, 84));  // 剛好七成
+    CHECK(!once.step(State::StoppedFull, 120, 60));
+    CHECK(!once.step(State::StoppedFull, 120, 60));
+    CHECK(once.step(State::StoppedFull, 120, 60));
+    CHECK(!once.step(State::StoppedFull, 120, 120));
+    CHECK(once.asked() == 1);
+    // 恢復補幀再停：重新開始
+    CHECK(!once.step(State::Resuming, 60, 60));
+    CHECK(!once.step(State::Running, 60, 60));
+    CHECK(!once.step(State::StoppedFull, 120, 60));
+    CHECK(once.asked() == 0);
+    // 退回半幀直接顯示的場次不請
+    for (int i = 0; i < 10; ++i) {
+        CHECK(!once.step(State::StoppedHalf, 60, 30));
+    }
+}
+
 int main()
 {
     testNotPlanned();
@@ -790,6 +832,7 @@ int main()
     testClockAndWindows();
     testJudgeWindow();
     testLaunchBlocker();
+    testFullRateWatch();
     testCodes();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;

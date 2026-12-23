@@ -466,4 +466,40 @@ inline Reason judgeWindow(State state, const WindowFacts& w)
     return Reason::NoReason;
 }
 
+// 請主機改送完整幀率的訊息只送一次，控制連線剛好在重連時會丟掉：狀態已經是「收完整幀率」，主機還在送一半，又沒有補幀。
+// 看實際收到的張數，連續 3 秒不到七成就再請一次，最多 3 次。畫面本來就更新得慢時會多請，主機收到同一個幀率不做事。
+class FullRateWatch {
+public:
+    // 每秒一次。回傳 true＝再請主機送 hostFps
+    bool step(State state, int hostFps, int received)
+    {
+        const int target = state == State::StoppedFull || state == State::UserPaused ? hostFps : 0;
+        if (target != m_Target) {
+            m_Target = target;
+            m_LowSecs = m_Asked = 0;
+            return false;  // 這一秒還混著改之前的張數
+        }
+        if (target <= 0 || m_Asked >= kMaxAsks) {
+            return false;
+        }
+        m_LowSecs = received * 10 < target * 7 ? m_LowSecs + 1 : 0;
+        if (m_LowSecs < kLowSecs) {
+            return false;
+        }
+        m_LowSecs = 0;
+        ++m_Asked;
+        return true;
+    }
+
+    int asked() const { return m_Asked; }
+
+    static constexpr int kLowSecs = 3;
+    static constexpr int kMaxAsks = 3;
+
+private:
+    int m_Target = 0;
+    int m_LowSecs = 0;
+    int m_Asked = 0;
+};
+
 } // namespace FrucSession

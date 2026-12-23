@@ -3162,8 +3162,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
                     m_StreamConfig.fps);
     }
     else {
-#if !defined(Q_OS_WIN) && !defined(HAVE_LIBPLACEBO_VULKAN)
-        frucFacts.platformCan = false;
+#if !defined(Q_OS_WIN) && (!defined(HAVE_LIBPLACEBO_VULKAN) || defined(Q_OS_ANDROID))
+        frucFacts.platformCan = false;  // Android（Quest）有 libplacebo，但沒有編會補幀的 vkfruc.cpp
 #endif
         frucFacts.headsetDesktop = m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP;
         // §FRUC-444-FULLFPS（2026-11-12）：4:4:4 的畫面由 libplacebo 顯示，那條路沒有補幀。
@@ -4960,6 +4960,7 @@ void Session::applyInterpolationReply(const QString& response)
         }
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC-SRV] the host did not accept flatFrucSrv (host reason: %s)", why);
+        FlatMv::setExpected(false, -1);
         dropInterpolation(FrucSession::Reason::HostRefused);
     }
     // 談定之後的幀率才是主機要送的（被拒時已經改回完整幀率）

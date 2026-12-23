@@ -6158,6 +6158,12 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             if (m_Pacer != nullptr) {
                 m_Pacer->setMaxVideoFps(hostFps);
             }
+            if (m_FullRateWatch.step(FlatMv::interpolationState(), hostFps, (int)m_ActiveWndVideoStats.receivedFrames)) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-FRUC-SRV] still receiving well below %d fps after asking for it: asking again (%d/%d)",
+                            hostFps, m_FullRateWatch.asked(), FrucSession::FullRateWatch::kMaxAsks);
+                LiRequestFpsChange(hostFps);
+            }
         }
         if (m_StreamFps > 0) {
             const double recvRatio = (double)m_ActiveWndVideoStats.receivedFrames / (double)m_StreamFps;

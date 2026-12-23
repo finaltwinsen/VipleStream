@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../bandwidth.h"
+#include "../frucsession.h"  // §FRUC-SESSION
 #include "lowrecvcause.h"  // §LOWRECV-HOST
 #include "decoder.h"
 #include "../vr/vrframemeta.h"
@@ -231,6 +232,7 @@ private:
 
     int m_LastFrameNumber;
     int m_StreamFps;
+    FrucSession::FullRateWatch m_FullRateWatch;  // 每秒統計那條執行緒用
     int m_OriginalVideoWidth;
     int m_OriginalVideoHeight;
     int m_VideoFormat;
