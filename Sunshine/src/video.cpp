@@ -5691,9 +5691,10 @@ namespace video {
     auto idr_events = mail->event<bool>(mail::idr);
 
     idr_events->raise(true);
-    // §RELAY-WS-RATE：照上限還是照起跑值建立，看編碼器能不能就地改碼率（理由見 config_t::startKbps）
+    // §RELAY-WS-RATE、VR 的自動碼率：照上限還是照起跑值建立，看編碼器能不能就地改碼率（理由見 config_t::startKbps）
     if (config.startKbps > 0 && config.startKbps < config.bitrate) {
-      config.bitrate = qsv_rebuild::open_kbps(encoder->name, config.videoFormat, config.startKbps, config.bitrate);
+      const auto pick = config.vrProfile ? qsv_rebuild::vr_open_kbps : qsv_rebuild::open_kbps;
+      config.bitrate = pick(encoder->name, config.videoFormat, config.startKbps, config.bitrate);
     }
     if (encoder->flags & PARALLEL_ENCODING) {
       capture_async(std::move(mail), config, channel_data);

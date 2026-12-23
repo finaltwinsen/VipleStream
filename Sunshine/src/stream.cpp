@@ -11111,6 +11111,8 @@ namespace stream {
       if (session.vr && config::vr.abr_fast) {
         // §ABR-ADAPT：上限＝邊際效應，不是 client 設定。編碼器用 vr_abr_ceiling_kbps 初始化（level／tier 夠用到這裡），
         // client 設定的碼率當起始值：先發一次 bitrate_change，編碼執行緒第一幀就降到起始值（VR 降碼不送 IDR）。
+        // 改碼率要重建的編碼器（Intel、AMD）不照上限開，不然開場兩秒用上限送、再重建一次才降下來（startKbps → vr_open_kbps）。
+        // 走自己的 runtime 的場次除外：那條一律用 CUDA 直送 NVENC，跟主機選到哪個編碼器無關。
         const int startKbps = session.config.monitor.bitrate;
         // 事件一律先持有：client 要求的碼率不低於上限時這裡不發起始值，但控制器開場的降碼（單連線上限的 cut reason=cap）
         // 會在編碼執行緒訂閱之前 raise——沒人持有的事件連同值一起消失，編碼器就照 client 的值跑到下一次調整（11-08 三場約 8 s）
@@ -11120,12 +11122,13 @@ namespace stream {
         abr_signals::enc_kbps.store(-1, std::memory_order_relaxed);
         if (config::vr.abr_ceiling_kbps > startKbps) {
           session.config.monitor.bitrate = config::vr.abr_ceiling_kbps;
+          session.config.monitor.startKbps = session.vr->negotiated().win_runtime ? 0 : startKbps;
           session.video.configuredBitrateKbps = config::vr.abr_ceiling_kbps;
           session.video.adaptiveBitrateKbps.store(startKbps);
           session.video.targetBitrateKbps.store(startKbps);
           ev->raise(startKbps);
           abr_mark_bitrate_event(&session, std::chrono::steady_clock::now());
-          BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] ceiling " << config::vr.abr_ceiling_kbps << " kbps (encoder init), start " << startKbps
+          BOOST_LOG(info) << "[VIPLE-VR-ABR-FAST] ceiling " << config::vr.abr_ceiling_kbps << " kbps, start " << startKbps
                           << " kbps (client setting)";
         }
         session.video.vrAbrFast = std::make_unique<::vr::abr::fast_controller_t>(session.video.configuredBitrateKbps);

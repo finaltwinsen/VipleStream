@@ -12,6 +12,7 @@ using video::qsv_rebuild::in_place_t;
 using video::qsv_rebuild::kMinAgeMs;
 using video::qsv_rebuild::max_frame_bytes;
 using video::qsv_rebuild::open_kbps;
+using video::qsv_rebuild::vr_open_kbps;
 using video::qsv_rebuild::rebuild_target_kbps;
 using video::qsv_rebuild::takes_bitrate_in_place;
 
@@ -265,6 +266,42 @@ TEST(QsvInPlace, RelaySessionsOpenHighEnoughToClimbWithoutARebuild) {
   }
 }
 
+TEST(QsvInPlace, VrSessionsOpenWhereTheyCanReachTheStartWithoutARebuild) {
+  constexpr int ceiling = 150000;  // vr_abr_ceiling_kbps 的預設
+  // Quick Sync：從 150 Mbps 降不下來（跨過倍數），從改過的開啟值就可以；爬升到同一個倍數的頂端也不必重建
+  for (const int start : {5000, 20000, 40000, 65535, 80000, 130000}) {
+    for (const int fps : {72, 90, 120}) {
+      for (const int fmt : {0, 1}) {
+        const int open = vr_open_kbps("quicksync", fmt, start, ceiling);
+        const auto s = opened(fmt == 0 ? "h264_qsv" : "hevc_qsv", open);
+        EXPECT_GE(open, start);
+        EXPECT_LE(open, ceiling);
+        EXPECT_TRUE(s.fits(start, fps)) << start << ' ' << fps;
+        EXPECT_TRUE(s.fits(open, fps)) << start << ' ' << fps;
+      }
+    }
+  }
+  EXPECT_FALSE(opened("hevc_qsv", ceiling).fits(40000, 90));  // 改之前就是這樣開的
+  EXPECT_EQ(vr_open_kbps("quicksync", 1, 40000, ceiling), 65535);
+  EXPECT_EQ(vr_open_kbps("quicksync", 1, 80000, ceiling), 131071);
+  // 改碼率一定要重建的：照起跑值開，第一次調整（起跑值本身）就不必重建
+  for (const char *name : {"amdvce", "mediafoundation"}) {
+    EXPECT_EQ(vr_open_kbps(name, 1, 40000, ceiling), 40000) << name;
+    EXPECT_EQ(rebuild_target_kbps(40000, 0, 40000), 0) << name;
+  }
+  EXPECT_EQ(vr_open_kbps("quicksync", 2, 40000, ceiling), 40000);
+  // 能直接改的照舊用上限：NVENC 的 level 照開啟時的碼率定；PyroWave 不經過選到的那個編碼器
+  EXPECT_EQ(vr_open_kbps("nvenc", 1, 40000, ceiling), ceiling);
+  EXPECT_EQ(vr_open_kbps("software", 0, 40000, ceiling), ceiling);
+  EXPECT_EQ(vr_open_kbps("vaapi", 1, 40000, ceiling), ceiling);  // Linux 的 VR 不管選到哪個都用 NVENC
+  EXPECT_EQ(vr_open_kbps("vulkan", 1, 40000, ceiling), ceiling);
+  EXPECT_EQ(vr_open_kbps("quicksync", 3, 40000, ceiling), ceiling);
+  EXPECT_EQ(vr_open_kbps("amdvce", 3, 40000, ceiling), ceiling);
+  // 沒有起跑值，或起跑值就是上限
+  EXPECT_EQ(vr_open_kbps("quicksync", 1, 0, ceiling), ceiling);
+  EXPECT_EQ(vr_open_kbps("amdvce", 1, ceiling, ceiling), ceiling);
+}
+
 // 編碼迴圈的簡化版：能直接改就改，不能就照 due() 重建。@return 重建幾次
 namespace {
   int replay(in_place_t &s, const std::vector<int> &targets, int step_ms, double fps) {
@@ -300,6 +337,16 @@ TEST(QsvInPlace, AdaptiveBitrateNoLongerRebuilds) {
   auto s = opened("hevc_qsv", 17000);
   EXPECT_EQ(replay(s, t, 1500, 60), 0);
   EXPECT_EQ(s.kbps(), 17000);
+}
+
+TEST(QsvInPlace, VrOpeningNeedsNoRebuild) {
+  // 上限 150 Mbps、client 要 40 Mbps：照上限開要重建一次，照新的開不用；之後在 65 Mbps 以下上下調也不用
+  auto before = opened("hevc_qsv", 150000);
+  EXPECT_EQ(replay(before, {40000}, 5000, 90), 1);
+  auto after = opened("hevc_qsv", vr_open_kbps("quicksync", 1, 40000, 150000));
+  EXPECT_EQ(replay(after, {40000, 20000, 8000, 30000, 60000}, 5000, 90), 0);
+  EXPECT_EQ(after.kbps(), 60000);
+  EXPECT_EQ(replay(after, {90000}, 15000, 90), 1);  // 再往上才要重建，跟以前一樣
 }
 
 TEST(QsvInPlace, ClimbFromALowOpeningRebuildsAtMostTwice) {

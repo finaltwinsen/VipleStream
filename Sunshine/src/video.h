@@ -87,7 +87,8 @@ namespace video {
     /// §RELAY-WS-RATE：＞0＝這一場從這個碼率起跑，bitrate 是之後可能爬到的上限（stream.cpp 另外發 bitrate_change）。
     /// NVENC 照 bitrate 建立：level／tier 釘在建立時的碼率，照起跑值建的話之後升不上去。QuickSync 的 H.264／HEVC 也是（輸出緩衝
     /// 照建立時的碼率定），第一張之前就地降到起跑值。其他編碼器照起跑值建立：它們不一定能就地改碼率，照上限建等於開場就用全速
-    /// 塞爆那條 WebSocket。選法在 qsv_rebuild_policy.h 的 open_kbps()
+    /// 塞爆那條 WebSocket。選法在 qsv_rebuild_policy.h 的 open_kbps()。
+    /// VR 開了自動碼率時也用這個（起跑值是 client 的設定）：只影響改碼率要重建的編碼器，見 vr_open_kbps()
     int startKbps = 0;
     /// §ENC-STILL：＞0＝畫面 1 秒沒有動之後，重複幀每秒只送這麼多張（still_pace.h）。0＝照原本的張數
     int stillFps = 0;

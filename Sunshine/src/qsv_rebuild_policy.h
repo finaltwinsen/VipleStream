@@ -202,4 +202,23 @@ namespace video::qsv_rebuild {
     }
     return start_kbps;
   }
+
+  /**
+   * @brief 自動碼率的 VR 場次：從 start_kbps（client 的設定）起跑、上限是 ceiling_kbps（vr_abr_ceiling_kbps，預設 150 Mbps）。
+   *
+   * 改碼率要重建的編碼器（AMF、Media Foundation、Quick Sync 的 AV1）照上限建立時，開場兩秒都用上限的碼率在送，然後重建一次
+   * 才降到起跑值；直接照起跑值建立，就是那次重建之後的狀態。Quick Sync 的 H.264／HEVC 能直接改，但 150 Mbps 降到一般的起跑值
+   * 會跨過倍數，一樣要重建，所以只開到降得回來的最高值。
+   *
+   * 其他一律照舊用上限建立。只認 Windows 的這三個名字，因為 encoder_name 是探測選到的編碼器，不一定是這一場真的在編的：
+   * Linux 的 VR 永遠用 CUDA 直送 NVENC（level 照建立時的碼率定），主機選到 vaapi 也一樣；video_format 3（PyroWave）也不經過它。
+   * Windows 上走自己的 runtime 的場次同樣是 CUDA，呼叫端不會給起跑值（stream.cpp）。
+   */
+  constexpr int vr_open_kbps(std::string_view encoder_name, int video_format, int start_kbps, int ceiling_kbps) {
+    const bool follows_choice = encoder_name == "quicksync" || encoder_name == "amdvce" || encoder_name == "mediafoundation";
+    if (follows_choice && video_format >= 0 && video_format <= 2) {
+      return open_kbps(encoder_name, video_format, start_kbps, ceiling_kbps);
+    }
+    return ceiling_kbps;
+  }
 }  // namespace video::qsv_rebuild
