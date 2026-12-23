@@ -5138,10 +5138,12 @@ client（Qt `SDL_Log`／Android logcat）：
 [session] viewer disconnected; keeping the session for 20 s   /   viewer reattached   /   viewer did not come back; stopping
 [session] viewer left, quit_app=<bool>   /   ended, code=<quit|host|busy|error|replaced|revoked>
 [stream] connected   /   stage failed: <階段> (error <碼>)   /   connection failed (<碼>)   /   terminated with error <碼>
+[session] key frame <ms> ms after asking   （2.1.196 起；最多 10 秒一行）
 [rtc] connected   →   video now goes over WebRTC (<目前> kbps, limit <上限>, remembered <直連上次撐得住的碼率，0＝不知道>)   →   closed: <原因>
 [rate] <舊> -> <新> kbps (queue <排隊> ms, loss <千分比> per mille, delivered <送達> kbps)
 ```
 - 看車上卡不卡：`[rate]` 往下降而且 `queue` 大＝線路窄；`loss` 大＝線路掉包。只有 `[rtc] closed` 而 `[rate]` 沒動＝UDP 那條斷了，畫面改走 WSS。
+- `key frame <ms> ms after asking`：從開始等關鍵幀到收到。正常是幾十毫秒（換碼率、開場會久一點）；畫面不動時接近 200 或 1000 就是主機等到下一張重複幀才處理。
 - 游標狀態一直是 `unknown`：Linux 用 KWin、portal 或 wlroots 擷取（看不出來），或 Windows 主機沒接滑鼠、開機後還沒出現過游標。完全沒有 `cursor` 行＝server 比 2.1.188 舊。
 - 閘道那一場的碼率由閘道依瀏覽器的回報決定，所以那一場不會有 `[VIPLE-ABR]` 的升降行；編碼器實際套用的行（`NvEnc`／`AVCodec bitrate updated`）照舊。
 

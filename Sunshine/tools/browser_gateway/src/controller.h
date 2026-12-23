@@ -196,6 +196,8 @@ namespace gw {
 
     bool key_wanted {};
     std::optional<uint64_t> key_asked;
+    std::optional<uint64_t> key_since;  ///< 從什麼時候起在等關鍵幀
+    uint64_t key_logged {};
     rate_controller_t rate;
     direct_memory_t direct_memory;
     int direct_kbps {};  ///< 走直連時的碼率上限；經過入口時用 running.entry_kbps

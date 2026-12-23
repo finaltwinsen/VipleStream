@@ -582,6 +582,7 @@ namespace gw {
       rtc_begin(now);
     }
     send_cursor();  // 重新連上的頁面不知道斷線期間變成怎樣
+    key_since.reset();  // 上一場或上一個人沒等到的不算
     ask_key(now);
   }
 
@@ -606,6 +607,9 @@ namespace gw {
       return;
     }
     key_wanted = true;
+    if (!key_since) {
+      key_since = now;
+    }
     if (key_asked && now - *key_asked < key_interval_ms) {
       return;  // tick 會補送
     }
@@ -626,6 +630,15 @@ namespace gw {
     const std::span<const uint8_t> bits {f.packet->data() + video_header_size, f.packet->size() - video_header_size};
     if (f.key) {
       key_wanted = false;
+      if (key_since) {
+        // §REVIEW-1224 P10-8：看得出主機多久才照做（畫面不動時最容易慢）。掉包時會一直要，最多 10 秒一行
+        const auto now = now_ms();
+        if (now - key_logged >= 10000) {
+          key_logged = now;
+          log::print(log::info, "[session] key frame {} ms after asking", now - *key_since);
+        }
+        key_since.reset();
+      }
       const auto text = codec_string(codec, bits);
       if (text != codec_text) {
         codec_text = text;
