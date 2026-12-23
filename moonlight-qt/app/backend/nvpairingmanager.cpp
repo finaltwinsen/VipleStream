@@ -15,7 +15,8 @@
 NvPairingManager::NvPairingManager(NvComputer* computer) :
     // §REVIEW-1215 R047：NvHTTP(NvComputer*) 會自己拿讀鎖；唯一呼叫端 ComputerManager::PendingPairingTask 已持有
     // computer->lock 讀鎖，直接傳欄位避免同執行緒再拿一次讀鎖（非遞迴讀鎖遇到等寫鎖的輪詢會死鎖）
-    m_Http(computer->activeAddress, computer->activeHttpsPort, computer->serverCert)
+    m_Http(computer->activeAddress, computer->activeHttpsPort, computer->serverCert),
+    m_PinnedCert(computer->serverCert)
 {
     QByteArray cert = IdentityManager::get()->getCertificate();
     BIO *bio = BIO_new_mem_buf(cert.data(), -1);
@@ -174,7 +175,11 @@ NvPairingManager::verifySignature(const QByteArray& data, const QByteArray& sign
     }
 
     EVP_PKEY* pubKey = X509_get_pubkey(cert);
-    THROW_BAD_ALLOC_IF_NULL(pubKey);
+    if (pubKey == nullptr) {
+        // §REVIEW-1223 U1：憑證裡的公鑰解不開不是記憶體不足，當成驗不過；丟 bad_alloc 的話配對執行緒沒有人接
+        X509_free(cert);
+        return false;
+    }
 
     EVP_MD_CTX* mdctx = EVP_MD_CTX_create();
     THROW_BAD_ALLOC_IF_NULL(mdctx);
@@ -279,6 +284,14 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
         Q_ASSERT(!unverifiedServerCert.isNull());
 
         qCritical() << "Failed to parse plaincert";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
+
+    // §REVIEW-1223 U1：重新配對時多檢查一項：回應的憑證要屬於已經釘選的那一台（上游 moonlight-common-c 5f9df3a 的 expectedServerId）。
+    // 第一次配對、或釘選的是 CA 簽發的憑證時沒有東西可比，照舊由 PIN 驗證
+    if (NvHTTP::isSelfSignedCert(m_PinnedCert) && !NvHTTP::matchesPinnedCert(m_PinnedCert, unverifiedServerCert)) {
+        qCritical() << "The host answered pairing with a different certificate than the pinned one";
         m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
         return PairState::FAILED;
     }

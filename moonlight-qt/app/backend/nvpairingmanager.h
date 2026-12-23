@@ -50,6 +50,7 @@ private:
     signMessage(const QByteArray& message);
 
     NvHTTP m_Http;
+    const QSslCertificate m_PinnedCert;  // 開始配對時已經釘選的憑證；沒配對過是空的
     X509* m_Cert;
     EVP_PKEY* m_PrivateKey;
 };

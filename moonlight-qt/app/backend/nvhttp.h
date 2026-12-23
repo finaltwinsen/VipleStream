@@ -240,6 +240,21 @@ public:
 
     void setServerCert(QSslCertificate serverCert);
 
+    // 憑證不符（TLS 對端不是釘選的那一台）用 401 加這個訊息回報；伺服器真的回的 401 是「沒有配對」，兩者處理不同
+    static constexpr const char* kCertMismatchMessage = "Server certificate mismatch";
+    static bool isCertMismatch(const GfeHttpResponseException& e)
+    {
+        return e.getStatusCode() == 401 && qstrcmp(e.getStatusMessage(), kCertMismatchMessage) == 0;
+    }
+
+    // 對端憑證合不合釘選的那一張：完全相同，或同一把金鑰重發的自簽憑證（規則在 pinnedcert.h）
+    static bool matchesPinnedCert(const QSslCertificate& pinned, const QSslCertificate& peer);
+    static bool isSelfSignedCert(const QSslCertificate& cert);
+
+    // 明文 HTTP 的回應（/serverinfo、/pair、/unpair）沒有驗證過身分，不讓對端灌太多資料。我們自己的 host 給沒配對的人
+    // 不到 2 KiB；舊版 host 會給完整的那一份，網卡最多 32 張、名稱最長、每個字元都要跳脫時也在 64 KiB 內
+    static constexpr qint64 kMaxUnverifiedResponseBytes = 128ll * 1024;
+
     // §VR-PLAYER（V3）：HTTPS 端點的基底網址（影片模式組 /viple/media/file 的網址用）
     QUrl httpsBaseUrl() const { return m_BaseUrlHttps; }
 

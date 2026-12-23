@@ -1,5 +1,6 @@
 #include "nvcomputer.h"
 #include "launchconnectretry.h"
+#include "pinnedcert.h"
 #include <Limelight.h>
 
 #include <QDebug>
@@ -88,6 +89,29 @@ NvAddress NvHTTP::address()
     return m_Address;
 }
 
+bool NvHTTP::matchesPinnedCert(const QSslCertificate& pinned, const QSslCertificate& peer)
+{
+    if (pinned.isNull() || peer.isNull()) {
+        return false;
+    }
+    if (pinned == peer) {
+        return true;
+    }
+    const QByteArray pinnedDer = pinned.toDer();
+    const QByteArray peerDer = peer.toDer();
+    return PinnedCert::matches(reinterpret_cast<const unsigned char*>(pinnedDer.constData()), static_cast<long>(pinnedDer.size()),
+                               reinterpret_cast<const unsigned char*>(peerDer.constData()), static_cast<long>(peerDer.size()));
+}
+
+bool NvHTTP::isSelfSignedCert(const QSslCertificate& cert)
+{
+    if (cert.isNull()) {
+        return false;
+    }
+    const QByteArray der = cert.toDer();
+    return PinnedCert::isSelfSigned(reinterpret_cast<const unsigned char*>(der.constData()), static_cast<long>(der.size()));
+}
+
 QSslCertificate NvHTTP::serverCert()
 {
     return m_ServerCert;
@@ -163,9 +187,10 @@ NvHTTP::getServerInfo(NvLogLevel logLevel, bool fastFail)
         }
         catch (const GfeHttpResponseException& e)
         {
-            if (e.getStatusCode() == 401)
+            // §REVIEW-1223 U1：憑證不符代表這個位址不是配對過的那一台，不再退回明文 HTTP（上游 moonlight-qt b9dd054b）。
+            // 只有釘選的那一台自己回 401（配對紀錄被刪了）才用明文確認狀態
+            if (e.getStatusCode() == 401 && !isCertMismatch(e))
             {
-                // Certificate validation error, fallback to HTTP
                 serverInfo = openConnectionToString(m_BaseUrlHttp,
                                                     "serverinfo",
                                                     nullptr,
@@ -594,6 +619,22 @@ void NvHTTP::handleSslErrors(QNetworkReply* reply, const QList<QSslError>& error
 
     if (ignoreErrors) {
         reply->ignoreSslErrors(errors);
+        return;
+    }
+
+    // §REVIEW-1223 U1：主機用同一把金鑰重發自簽憑證時不必重新配對（上游 moonlight-qt d75f0a6d）
+    const QList<QSslCertificate> peerChain = reply->sslConfiguration().peerCertificateChain();
+    if (peerChain.size() != 1) {
+        return;
+    }
+    const QSslCertificate peer = peerChain.first();
+    for (const QSslError& error : errors) {
+        if (error.certificate() != peer) {
+            return;
+        }
+    }
+    if (matchesPinnedCert(m_ServerCert, peer)) {
+        reply->ignoreSslErrors(errors);
     }
 }
 
@@ -658,7 +699,13 @@ NvHTTP::openConnection(QUrl baseUrl,
     QNetworkRequest request(url);
 
     // Add our client certificate
-    request.setSslConfiguration(IdentityManager::get()->getSslConfig());
+    QSslConfiguration sslConfig = IdentityManager::get()->getSslConfig();
+    if (isSelfSignedCert(m_ServerCert)) {
+        // §REVIEW-1223 U1：釘選的是自簽憑證時不採用系統的 CA——所有對端都要經過 handleSslErrors() 比對釘選憑證。
+        // 釘選的是 CA 簽發的憑證（自己換過憑證的 Sunshine）時照舊，換發後的新憑證由 CA 驗證
+        sslConfig.setCaCertificates(QList<QSslCertificate>());
+    }
+    request.setSslConfiguration(sslConfig);
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     // Disable HTTP/2 (GFE 3.22 doesn't like it) and Qt 6 enables it by default
@@ -686,9 +733,10 @@ NvHTTP::openConnection(QUrl baseUrl,
     // （含 mDNS 自動找到的對端）或 120 秒逾時的 launch 都可以被灌任意大的資料吃光記憶體。收到的量（或宣告的
     // Content-Length）一超過就中止；最大的正常回應是封面與縮圖（已各自限 16 MiB）
     static constexpr qint64 kMaxResponseBytes = 16ll * 1024 * 1024;
+    const qint64 maxResponseBytes = url.scheme() == QLatin1String("https") ? kMaxResponseBytes : kMaxUnverifiedResponseBytes;
     bool tooLarge = false;
-    auto abortIfTooLarge = [reply, &tooLarge](qint64 received) {
-        if (!tooLarge && received > kMaxResponseBytes) {
+    auto abortIfTooLarge = [reply, &tooLarge, maxResponseBytes](qint64 received) {
+        if (!tooLarge && received > maxResponseBytes) {
             tooLarge = true;
             reply->abort();
         }
@@ -742,7 +790,7 @@ NvHTTP::openConnection(QUrl baseUrl,
     if (tooLarge) {
         // §REVIEW-1213 M5：不要當成逾時回報
         if (logLevel >= NvLogLevel::NVLL_ERROR) {
-            qWarning() << "[VIPLE-HTTP]" << command << "response larger than" << kMaxResponseBytes << "bytes - aborted";
+            qWarning() << "[VIPLE-HTTP]" << command << "response larger than" << maxResponseBytes << "bytes - aborted";
         }
         QtNetworkReplyException exception(QNetworkReply::UnknownContentError, "Response too large");
         delete reply;
@@ -769,9 +817,8 @@ NvHTTP::openConnection(QUrl baseUrl,
         }
 
         if (reply->error() == QNetworkReply::SslHandshakeFailedError) {
-            // This will trigger falling back to HTTP for the serverinfo query
-            // then pairing again to get the updated certificate.
-            GfeHttpResponseException exception(401, "Server certificate mismatch");
+            // §REVIEW-1223 U1：TLS 交握失敗＝對端不是釘選的那一台（呼叫端用 isCertMismatch() 和真的 401 分開）
+            GfeHttpResponseException exception(401, kCertMismatchMessage);
             delete reply;
             throw exception;
         }
@@ -784,6 +831,15 @@ NvHTTP::openConnection(QUrl baseUrl,
             QtNetworkReplyException exception(reply->error(), reply->errorString());
             delete reply;
             throw exception;
+        }
+    }
+
+    // §REVIEW-1223 U1：主機用同一把金鑰換了自簽憑證——記下新的，NvComputer 會跟著存檔（上游 moonlight-qt d75f0a6d）
+    if (!m_ServerCert.isNull() && url.scheme() == QLatin1String("https")) {
+        const QList<QSslCertificate> peerChain = reply->sslConfiguration().peerCertificateChain();
+        if (peerChain.size() == 1 && peerChain.first() != m_ServerCert && matchesPinnedCert(m_ServerCert, peerChain.first())) {
+            qInfo() << "[VIPLE-HTTP] host certificate was reissued with the same key - updating the pinned copy";
+            m_ServerCert = peerChain.first();
         }
     }
 

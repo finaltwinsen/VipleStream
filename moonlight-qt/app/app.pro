@@ -413,6 +413,7 @@ HEADERS += \
     backend/reachabilitypolicy.h \
     backend/nvhttp.h \
     backend/nvpairingmanager.h \
+    backend/pinnedcert.h \
     backend/taskgate.h \
     backend/computermanager.h \
     backend/uiactivity.h \

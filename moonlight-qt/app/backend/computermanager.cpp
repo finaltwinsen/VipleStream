@@ -177,10 +177,7 @@ private:
                 if (http.httpsPort() == 0) {
                     const QString probe = http.openConnectionToString(
                         http.m_BaseUrlHttp, QStringLiteral("serverinfo"), QString(), 2000, NvHTTP::NVLL_NONE);
-                    // §REVIEW-1119：這段明文不經過 NvComputer 的 1 MiB 上限。先擋掉再掃描。
-                    if (probe.size() > (1 << 20)) {
-                        return false;
-                    }
+                    // 明文回應的大小上限在 NvHTTP::openConnection（kMaxUnverifiedResponseBytes），超過就丟例外、當成沒回應
                     NvHTTP::verifyResponseStatus(probe);
                     const uint16_t learned = NvHTTP::getXmlString(probe, QStringLiteral("HttpsPort")).toUShort();
                     http.setHttpsPort(learned == 0 ? DEFAULT_HTTPS_PORT : learned);
@@ -212,16 +209,18 @@ private:
             }
             // §REVIEW-1119：憑證不符和伺服器真的回 401 共用狀態碼。不符代表這個位址不是釘選的那台，
             // 不能降級、也不能把 activeAddress 鎖在這裡，否則冷啟動會停在攻擊者的位址、不再試後面的位址。
-            if (QLatin1String(e.getStatusMessage()) == QLatin1String("Server certificate mismatch")) {
+            if (NvHTTP::isCertMismatch(e)) {
+                if (!m_CertMismatchLogged) {
+                    m_CertMismatchLogged = true;  // 每 3 秒輪詢一次，只記第一次
+                    qWarning() << "[VIPLE-HTTP]" << hostName << "answered with a different certificate than the paired one -"
+                               << "treated as unreachable (if the host was reinstalled, remove it and pair again)";
+                }
                 return false;
             }
             QString httpInfo;
             try {
                 httpInfo = http.openConnectionToString(
                     http.m_BaseUrlHttp, QStringLiteral("serverinfo"), QString(), 2000, NvHTTP::NVLL_NONE);
-                if (httpInfo.size() > (1 << 20)) {
-                    return false;
-                }
                 NvHTTP::verifyResponseStatus(httpInfo);
             } catch (...) {
                 return false;
@@ -794,6 +793,7 @@ private:
     ComputerManager* m_Manager;          // §VR-LAUNCHER：app 清單模式與世代號
     std::atomic<bool> m_AppListRefresh {false};
     std::atomic<bool> m_ResumeGraceCancelled {false};
+    bool m_CertMismatchLogged = false;   // 憑證和釘選的不同只記一次（只在輪詢執行緒存取）
     bool m_UserActiveSent = false;       // §HOST-ASLEEP：上一次輪詢有沒有帶 vipleactive=1（只給 log；只在輪詢執行緒存取）
     qint64 m_LanProbeAtMs = 0;           // §LAN-PREF：上次探區網位址的時間（只在輪詢執行緒存取）
     // §REVIEW-1127 qt_ui #4：relay lookup 的快取與 relay-only 時 /serverinfo proxy 的間隔（只在輪詢執行緒存取）
@@ -2045,10 +2045,7 @@ private:
                     if (http.httpsPort() == 0) {
                         const QString probe = http.openConnectionToString(
                             http.m_BaseUrlHttp, QStringLiteral("serverinfo"), QString(), 5000, NvHTTP::NVLL_VERBOSE);
-                        // §REVIEW-1119：跟輪詢同一條，明文先過 1 MiB 再掃描。
-                        if (probe.size() > (1 << 20)) {
-                            throw GfeHttpResponseException(-1, "serverinfo too large");
-                        }
+
                         NvHTTP::verifyResponseStatus(probe);
                         const uint16_t learned = NvHTTP::getXmlString(probe, QStringLiteral("HttpsPort")).toUShort();
                         http.setHttpsPort(learned == 0 ? DEFAULT_HTTPS_PORT : learned);
@@ -2164,7 +2161,9 @@ private:
                 {
                     QReadLocker computerLock(&existingComputer->lock);
                     // §REVIEW-1119：查表時還沒有這台（或還沒配對），明文查完才發現已經配對。不能把明文蓋上去。
-                    rejectUnverified = !existingComputer->serverCert.isNull() && !verifiedWithPinnedCert;
+                    // §REVIEW-1223 U1：查詢途中這台被刪掉又重新配對時，驗證用的憑證已經不是現在這一張，同樣不採用（上游 moonlight-qt 552bc3b5）
+                    rejectUnverified = !existingComputer->serverCert.isNull() &&
+                            (!verifiedWithPinnedCert || !NvHTTP::matchesPinnedCert(existingComputer->serverCert, newComputer->serverCert));
                 }
                 if (rejectUnverified) {
                     m_ComputerManager->m_Lock.unlock();
