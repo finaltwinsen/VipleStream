@@ -63,6 +63,7 @@
 
 // local includes
 #include "display_wake.h"
+#include "drm_broker.h"
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #ifdef SUNSHINE_BUILD_KWIN_VDISPLAY
@@ -188,24 +189,6 @@ namespace platf {
                       << " CapInh="sv << cap_status_field("CapInh");
     }
 
-    /// 同 cap_status_field，但讀呼叫這條執行緒自己的 /proc/thread-self/status（/proc/self 是主執行緒）
-    std::string thread_cap_status_field(const char *key) {
-      std::ifstream in("/proc/thread-self/status");
-      std::string line;
-      const std::string prefix = std::string(key) + ":";
-      while (std::getline(in, line)) {
-        if (line.compare(0, prefix.size(), prefix) != 0) {
-          continue;
-        }
-        auto pos = line.find_first_not_of(" \t", prefix.size());
-        if (pos == std::string::npos) {
-          return "?"s;
-        }
-        return line.substr(pos);
-      }
-      return "?"s;
-    }
-
     // 依上游 Sunshine ecba5c3c：CAP_SYS_ADMIN 只給 KMS 讀 framebuffer；CAP_SYS_NICE 給 EGL 高優先權 context 與排程優先權。
     constexpr cap_value_t k_full_caps[] = {CAP_SYS_ADMIN, CAP_SYS_NICE};
     constexpr cap_value_t k_admin_caps[] = {CAP_SYS_ADMIN};
@@ -243,13 +226,6 @@ namespace platf {
     }
   }  // namespace
 
-  void log_thread_cap_sets(const char *where) {
-    BOOST_LOG(info) << "[VIPLE-CAP] "sv << where
-                    << " thread CapPrm="sv << thread_cap_status_field("CapPrm")
-                    << " CapEff="sv << thread_cap_status_field("CapEff")
-                    << " CapAmb="sv << thread_cap_status_field("CapAmb");
-  }
-
   bool has_elevated_privileges(bool all_caps) {
     // 依上游 Sunshine ecba5c3c；另外每條路徑都 cap_free，也不寫 log（main() 開頭 logging 還沒起來）
     const cap_t caps = cap_get_proc();
@@ -285,16 +261,16 @@ namespace platf {
   }
 
   void drop_startup_privileges() {
-    // 依上游 Sunshine c553565b：DRM 執行緒先在主執行緒還持有 CAP_SYS_ADMIN 時建立（繼承當時的集合），
-    // 接著主執行緒丟掉 CAP_SYS_ADMIN。CAP_SYS_NICE 保留（EGL 高優先權 context、setpriority）。
-    // 這之後主執行緒建立的執行緒（logging、HTTP、串流、子程式的 fork 等）都不帶 CAP_SYS_ADMIN。
+    // §DRM-BROKER：DRM 小行程先在主執行緒還持有 CAP_SYS_ADMIN 時 fork（繼承當時的集合），接著主執行緒丟掉 CAP_SYS_ADMIN。
+    // CAP_SYS_NICE 保留（EGL 高優先權 context、setpriority）。這之後這個行程建立的執行緒與子程式都不帶 CAP_SYS_ADMIN。
+    // 以前是同一個行程裡留一條帶權限的執行緒；同一塊記憶體裡的程式碼都能動它，等於整個行程都有權限。
     startup_drop_note.ran = true;
     startup_drop_note.threads_before = count_process_threads();
-  #ifdef SUNSHINE_BUILD_DRM
-    kms::ensure_privileged_drm_worker_started();
-  #endif
     startup_drop_note.had_admin = has_elevated_privileges(false);
     if (startup_drop_note.had_admin) {
+  #ifdef SUNSHINE_BUILD_DRM
+      drm_broker::start();
+  #endif
       startup_drop_note.dropped = drop_elevated_privileges(false) && !has_elevated_privileges(false);
     }
   }
@@ -314,18 +290,18 @@ namespace platf {
       BOOST_LOG(error) << "[VIPLE-CAP] main thread failed to drop CAP_SYS_ADMIN at startup"sv;
     }
   #ifdef SUNSHINE_BUILD_DRM
-    kms::log_drm_worker_caps("drm_worker at startup");
+    drm_broker::log_startup();
   #endif
     if (startup_drop_note.threads_before > 1) {
-      // DRM 執行緒之外，降權之前就存在的執行緒會留著 CAP_SYS_ADMIN
+      // 降權之前就存在的執行緒會留著 CAP_SYS_ADMIN
       BOOST_LOG(warning) << "[VIPLE-CAP] "sv << startup_drop_note.threads_before
                          << " threads existed before the startup capability drop; they keep their capabilities"sv;
     }
   }
 
   void clear_ambient_caps() {
-    // 只清 ambient。permitted／inheritable 留著：KMS（在 DRM 執行緒上，見 drop_startup_privileges）與 EGL 在行程內拉 CAP_EFFECTIVE，
-    // setpriority／RTKit 也是對自己，子程式不需要 CAP_SYS_NICE。
+    // 只清 ambient。permitted／inheritable 留著：EGL 在行程內拉 CAP_EFFECTIVE，setpriority／RTKit 也是對自己，
+    // 子程式不需要 CAP_SYS_NICE。
     // 沒有 file capability 的 exec 只會繼承 ambient，清掉之後子程式的 CapPrm／CapEff／CapAmb 都是 0。
     if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0) {
       BOOST_LOG(error) << "[VIPLE-CAP] PR_CAP_AMBIENT_CLEAR_ALL failed: "sv << strerror(errno);
@@ -764,6 +740,10 @@ namespace platf {
   }
 
   void restart_on_exit() {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_DRM)
+    // §DRM-BROKER：execv 不換 pid，舊的小行程還是這個行程的子行程；先收掉，新的映像會自己再 fork 一個
+    drm_broker::shutdown("server restart");
+#endif
 #ifdef __linux__
     // main 的區域物件（含虛擬輸入）在 std::exit 跑 atexit 之前就拆掉了。
     // 這裡只把 ambient 補回去，讓下一個行程啟動時還有 KMS 要用的 permitted；
@@ -1416,6 +1396,24 @@ namespace platf {
     return sources;
   }
 
+#ifdef SUNSHINE_BUILD_DRM
+  /**
+   * @brief §DRM-BROKER：這個行程不會再用 KMS 擷取時結束小行程（不可逆）。
+   *
+   * sources 只會增加（detect_capture_sources() 只在全空時執行、結果以 |= 併入），所以「非空且沒有 KMS」之後不會再變。
+   * 全空時（例如啟動時螢幕休眠，之後叫醒才偵測得到 KMS）留著。NvFBC 搭配 CUDA 時照上游 Sunshine c553565b 留著。
+   */
+  static void stop_unused_drm_broker(const sources_t &src, [[maybe_unused]] bool cuda) {
+    bool nvfbc_with_cuda = false;
+  #ifdef SUNSHINE_BUILD_CUDA
+    nvfbc_with_cuda = src[source::NVFBC] && cuda;
+  #endif
+    if (!drm_broker::still_needed(src.any(), src[source::KMS], nvfbc_with_cuda)) {
+      drm_broker::shutdown("no KMS capture source");
+    }
+  }
+#endif
+
   // §VIPLE-WAKE：定義在 init() 之後
   static bool detect_capture_sources();
   static sources_t ensure_capture_sources(std::string_view why);
@@ -1589,20 +1587,9 @@ namespace platf {
     }
 #endif
     const auto src = ensure_capture_sources("capture");
-#if defined(__linux__) && defined(SUNSHINE_BUILD_DRM)
-    {
-      // 依上游 Sunshine c553565b：這個行程不會再用 KMS 擷取時，DRM 執行緒也丟掉 CAP_SYS_ADMIN（不可逆）。
-      // sources 只會增加（detect_capture_sources() 只在全空時執行、結果以 |= 併入），所以「非空且沒有 KMS」之後不會再變。
-      // 全空時（例如啟動時螢幕休眠，之後叫醒才偵測得到 KMS）不降權。VR 與 KWin 虛擬螢幕在上面就 return，不經過這裡。
-      // NvFBC 搭配 CUDA 時照上游保留。
-      bool keep = src.none() || src[source::KMS];
-  #ifdef SUNSHINE_BUILD_CUDA
-      keep = keep || (src[source::NVFBC] && hwdevice_type == mem_type_e::cuda);
-  #endif
-      if (!keep) {
-        kms::drop_drm_worker_privileges("no KMS capture source");
-      }
-    }
+#ifdef SUNSHINE_BUILD_DRM
+    // 偵測完（detect_capture_sources）就判斷過一次；那時還不知道 NvFBC 會不會搭配 CUDA，這裡才知道
+    stop_unused_drm_broker(src, hwdevice_type == mem_type_e::cuda);
 #endif
 #ifdef SUNSHINE_BUILD_CUDA
     if (src[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
@@ -1800,9 +1787,16 @@ namespace platf {
       found[source::PORTAL] = true;
     }
 #endif
-    std::lock_guard lk {sources_mtx};
-    sources |= found;
-    return sources.any();
+    {
+      std::lock_guard lk {sources_mtx};
+      sources |= found;
+      found = sources;
+    }
+#ifdef SUNSHINE_BUILD_DRM
+    // VR 與 KWin 虛擬螢幕在 display() 裡提早返回，所以在這裡就決定，不等到第一次擷取
+    stop_unused_drm_broker(found, true);
+#endif
+    return found.any();
   }
 
   class linux_high_precision_timer: public high_precision_timer {

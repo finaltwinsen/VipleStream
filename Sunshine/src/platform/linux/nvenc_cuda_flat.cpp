@@ -22,6 +22,7 @@
 #include "src/platform/linux/capture_import_diag.h"
 #include "src/platform/linux/cuda_device_pick.h"
 #include "src/platform/linux/cuda.h"
+#include "src/platform/linux/drm_broker.h"
 #include "src/platform/linux/flat_mv_gpu_hint.h"
 #include "src/platform/linux/graphics.h"
 #include "src/platform/linux/misc.h"
@@ -187,7 +188,7 @@ namespace platf::flat_nvenc {
         }
         const std::string path = "/dev/dri/" + name;
   #ifdef SUNSHINE_BUILD_DRM
-        const int fd = platf::kms::privileged_open_drm_card_fd(path.c_str());
+        const int fd = platf::drm_broker::open_card(path.c_str());
   #else
         const int fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
   #endif

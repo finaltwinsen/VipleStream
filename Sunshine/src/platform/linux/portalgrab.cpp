@@ -36,6 +36,7 @@
 #include "src/platform/linux/compositor_gpu.h"
 #include "src/platform/linux/portal_pace.h"
 #include "cuda.h"
+#include "drm_broker.h"
 #include "graphics.h"
 #include "misc.h"
 #include "probe_identity.h"
@@ -362,9 +363,9 @@ namespace portal {
       cap_free(caps);
 
   #ifdef SUNSHINE_BUILD_DRM
-      // capability 是每條執行緒各自一份。下面的 PR_SET_DUMPABLE 是整個行程的設定，設之前讓保留 CAP_SYS_ADMIN 的
-      // DRM 執行緒也降權（依上游 Sunshine c553565b：portal 擷取時 display() 已讓它降權；這裡再確認一次）。
-      platf::kms::drop_drm_worker_privileges("portal capture");
+      // §DRM-BROKER：走 portal 就用不到 KMS。偵測擷取來源時通常已經結束它，這裡再確認一次。
+      // 小行程有自己的 PR_SET_DUMPABLE，下面改的只有主行程。
+      platf::drm_broker::shutdown("portal capture");
   #endif
 
       // Reset dumpable AFTER the caps have been pruned to ensure the Portal can

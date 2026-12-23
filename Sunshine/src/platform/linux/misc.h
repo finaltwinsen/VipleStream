@@ -36,7 +36,7 @@ namespace platf::probe_identity {
 
 #ifdef __linux__
 namespace platf {
-  /// 清掉 ambient capabilities。permitted 留著，KMS／優先權仍可在行程內暫時拉起 effective。
+  /// 清掉 ambient capabilities。permitted 留著，優先權仍可在行程內暫時拉起 effective。
   void clear_ambient_caps();
 
   /// 只給 exec 自己之前用。ambient 清掉之後，沒有 file capability 的 exec 會丟掉 permitted。
@@ -66,46 +66,15 @@ namespace platf {
   bool drop_elevated_privileges(bool all_caps);
 
   /**
-   * @brief main() 開頭呼叫：先建立 DRM 執行緒（保留 CAP_SYS_ADMIN），再讓主執行緒丟掉 CAP_SYS_ADMIN（保留 CAP_SYS_NICE）。
+   * @brief main() 開頭由主執行緒呼叫：有 CAP_SYS_ADMIN 時先 fork 出 DRM 小行程（drm_broker.h），再讓主執行緒丟掉
+   *        CAP_SYS_ADMIN（保留 CAP_SYS_NICE）。小行程開不起來也照樣丟掉。
    *
-   * 之後由主執行緒建立的執行緒都不帶 CAP_SYS_ADMIN。logging 還沒起來，結果先記著，由 log_startup_privilege_drop() 寫出。
-   * 依上游 Sunshine c553565b。
+   * 之後這個行程的執行緒都不帶 CAP_SYS_ADMIN。logging 還沒起來，結果先記著，由 log_startup_privilege_drop() 寫出。
    */
   void drop_startup_privileges();
 
   /// 把 drop_startup_privileges() 的結果寫進 sunshine.log（[VIPLE-CAP]）。
   void log_startup_privilege_drop();
-
-  /// 以 [VIPLE-CAP] 記下「呼叫這條執行緒」的 capability（讀 /proc/thread-self/status）。
-  void log_thread_cap_sets(const char *where);
-
-  #ifdef SUNSHINE_BUILD_DRM
-  namespace kms {
-    /**
-     * @brief 建立專門處理 DRM 的執行緒，它保留 CAP_SYS_ADMIN（permitted；只在每個工作期間拉 effective）。
-     *
-     * 必須在主執行緒丟掉 CAP_SYS_ADMIN 之前呼叫，因為新執行緒繼承建立者當時的 capability。依上游 Sunshine c553565b。
-     */
-    void ensure_privileged_drm_worker_started();
-
-    /**
-     * @brief 讓 DRM 執行緒丟掉 CAP_SYS_ADMIN 與 CAP_SYS_NICE。不可逆；之後的 DRM 工作改以一般權限執行。
-     *
-     * @param why 寫進 log 的原因。
-     */
-    void drop_drm_worker_privileges(const char *why);
-
-    /// 以 [VIPLE-CAP] 記下 DRM 執行緒目前的 capability（在 DRM 執行緒上讀 /proc/thread-self/status）。
-    void log_drm_worker_caps(const char *where);
-
-    /**
-     * @brief 在 DRM 執行緒上開啟 DRM card 節點（open(path, O_RDWR | O_CLOEXEC)）。
-     *
-     * @return 檔案描述元；失敗或 DRM 執行緒已停止時回 -1。
-     */
-    int privileged_open_drm_card_fd(const char *path);
-  }  // namespace kms
-  #endif
 }  // namespace platf
 #endif
 

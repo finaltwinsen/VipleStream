@@ -29,6 +29,7 @@ extern "C" {
 #include "cuda.h"
 #include "cuda_device_pick.h"
 #include "capture_import_diag.h"
+#include "drm_broker.h"
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "misc.h"
@@ -290,9 +291,8 @@ namespace cuda {
         fs::path dri_path {"/dev/dri"sv};
         auto device_path = dri_path / file;
 #ifdef SUNSHINE_BUILD_DRM
-        // 依上游 Sunshine c553565b：經 DRM 執行緒開啟。它還持有 CAP_SYS_ADMIN 時（擷取來源含 KMS）帶權限開；
-        // display() 已讓它降權時（來源沒有 KMS，例如只有 Wayland／portal）以一般權限開，與原本相同。
-        return platf::kms::privileged_open_drm_card_fd(device_path.c_str());
+        // §DRM-BROKER：小行程還在時（擷取來源含 KMS）由它帶權限開；已經結束時（只有 Wayland／portal 等）以一般權限開
+        return platf::drm_broker::open_card(device_path.c_str());
 #else
         return open(device_path.c_str(), O_RDWR | O_CLOEXEC);
 #endif

@@ -5,19 +5,12 @@
 // standard includes
 #include <algorithm>
 #include <atomic>
-#include <csignal>
 #include <errno.h>
-#include <exception>
 #include <fcntl.h>
 #include <filesystem>
-#include <functional>
-#include <future>
 #include <memory>
-#include <mutex>
 #include <optional>
-#include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -27,8 +20,6 @@
 // platform includes
 #include <drm_fourcc.h>
 #include <linux/dma-buf.h>
-#include <pthread.h>
-#include <sys/capability.h>
 #include <sys/mman.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
@@ -38,6 +29,7 @@
 #include "capture_import_diag.h"
 #include "src/platform/linux/capture_delay.h"
 #include "cuda.h"
+#include "drm_broker.h"
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
 #include "misc.h"
@@ -81,281 +73,34 @@ namespace platf {
       return cards;
     }
 
-    namespace {  // 權限相關的實作只留在這個編譯單元
-
-#if !defined(__FreeBSD__)
-      /**
-       * @brief 在這個物件存活期間，把呼叫這條執行緒的 CAP_SYS_ADMIN 拉進 effective（permitted 裡要有）。
-       */
-      class cap_sys_admin {
-      public:
-        cap_sys_admin() {
-          caps = cap_get_proc();
-
-          cap_value_t sys_admin = CAP_SYS_ADMIN;
-          if (cap_set_flag(caps, CAP_EFFECTIVE, 1, &sys_admin, CAP_SET) || cap_set_proc(caps)) {
-            BOOST_LOG(error) << "Failed to gain CAP_SYS_ADMIN";
-          }
-        }
-
-        ~cap_sys_admin() {
-          cap_value_t sys_admin = CAP_SYS_ADMIN;
-          if (cap_set_flag(caps, CAP_EFFECTIVE, 1, &sys_admin, CAP_CLEAR) || cap_set_proc(caps)) {
-            BOOST_LOG(error) << "Failed to drop CAP_SYS_ADMIN";
-          }
-          cap_free(caps);
-        }
-
-        cap_sys_admin(const cap_sys_admin &) = delete;
-        cap_sys_admin &operator=(const cap_sys_admin &) = delete;
-
-        cap_t caps;
-      };
-#endif
-
-      /**
-       * @brief 專門處理 DRM 的執行緒（依上游 Sunshine c553565b）。
-       *
-       * main() 開頭、主執行緒還持有 CAP_SYS_ADMIN 時建立，之後主執行緒丟掉 CAP_SYS_ADMIN，只有這條執行緒保留（permitted）。
-       * 需要 CAP_SYS_ADMIN 的 DRM 呼叫（開 card 節點、drmModeGetFB2／drmModeGetFB 取得 GEM handle）一律排進這條執行緒，
-       * 每個工作執行期間才拉 effective。佇列滿或執行緒已停止時拒收，呼叫端得到失敗值。
-       * drop_privileges() 之後不可逆：工作照常執行，但以一般權限執行。
-       */
-      class privileged_drm_worker {
-      public:
-        static void ensure_started() {
-          instance();
-        }
-
-        static void drop_worker_privileges(const char *why) {
-          instance().drop_privileges(why);
-        }
-
-        static int open_drm_card_fd_privileged(const char *path) {
-          try {
-            return instance().run([path]() -> int {
-              // 沿用這個 fork 原本的開法（原本在 card_t::init() 的 cap_sys_admin 範圍內呼叫 open）
-              return open(path, O_RDWR | O_CLOEXEC);
-            });
-          } catch (const std::exception &) {
-            errno = EAGAIN;
-            return -1;
-          }
-        }
-
-        static drmModeFB2Ptr drmModeGetFB2_privileged(int fd, uint32_t buffer_id) {
-          try {
-            return instance().run([fd, buffer_id]() -> drmModeFB2Ptr {
-              return drmModeGetFB2(fd, buffer_id);
-            });
-          } catch (const std::exception &) {
-            return nullptr;
-          }
-        }
-
-        static drmModeFBPtr drmModeGetFB_privileged(int fd, uint32_t buffer_id) {
-          try {
-            return instance().run([fd, buffer_id]() -> drmModeFBPtr {
-              return drmModeGetFB(fd, buffer_id);
-            });
-          } catch (const std::exception &) {
-            return nullptr;
-          }
-        }
-
-        static void log_worker_caps(const char *where) {
-          try {
-            instance().run_unprivileged([where]() {
-              platf::log_thread_cap_sets(where);
-            });
-          } catch (const std::exception &) {
-            BOOST_LOG(warning) << "[VIPLE-CAP] DRM worker is not running ("sv << where << ")"sv;
-          }
-        }
-
-      private:
-        static privileged_drm_worker &instance() {
-          static privileged_drm_worker w;
-          return w;
-        }
-
-        void drop_privileges(const char *why) {
-          // 後到的呼叫端等到降權真的做完才返回（portal 路徑接著要設 PR_SET_DUMPABLE）
-          std::lock_guard lk {drop_mtx_};
-          if (dropped_.exchange(true)) {
-            return;
-          }
-          try {
-            run_unprivileged([why]() {
-#if !defined(__FreeBSD__)
-              const bool ok = platf::drop_elevated_privileges(true);
-#else
-              const bool ok = true;
-#endif
-              BOOST_LOG(info) << "[VIPLE-CAP] DRM worker dropped CAP_SYS_ADMIN/CAP_SYS_NICE ("sv << why << ")"sv
-                              << (ok ? ""sv : " FAILED"sv);
-              platf::log_thread_cap_sets("drm_worker after drop");
-            });
-          } catch (const std::exception &) {
-            BOOST_LOG(warning) << "[VIPLE-CAP] DRM worker is not running; nothing to drop ("sv << why << ")"sv;
-          }
-        }
-
-        privileged_drm_worker() {
-          // 在呼叫端（main() 開頭，主執行緒）建立，繼承它當時的 capability
-          thread_ = std::thread([this] {
-            sigset_t all;
-            sigfillset(&all);
-            if (pthread_sigmask(SIG_BLOCK, &all, nullptr) != 0) {
-              BOOST_LOG(error) << "Failed to block signals in drm_worker"sv;
-              queue_.stop();
-              return;
-            }
-
-            platf::set_thread_name("drm_worker");
-            for (;;) {
-              auto task = queue_.pop();
-              if (!task) {
-                break;
-              }
-              (*task)();
-            }
-          });
-        }
-
-        ~privileged_drm_worker() {
-          queue_.stop();
-          if (thread_.joinable()) {
-            thread_.join();
-          }
-        }
-
-        /// 排進佇列並等結果。拒收時丟 std::runtime_error；工作沒執行就被丟棄時 future 丟 std::future_error。
-        template<class F>
-        auto submit(F &&f) -> std::invoke_result_t<F> {
-          using R = std::invoke_result_t<F>;
-          auto task = std::make_shared<std::packaged_task<R()>>(std::forward<F>(f));
-          auto fut = task->get_future();
-
-          if (!queue_.raise([task]() {
-                (*task)();
-              })) {
-            throw std::runtime_error("privileged_drm_worker: task rejected");
-          }
-
-          return fut.get();
-        }
-
-        /// 工作期間拉 CAP_SYS_ADMIN 到 effective；DRM 執行緒已降權時不拉（避免每次都印 Failed to gain）。
-        /// errno 是每條執行緒各自一份：工作結束時的 errno 帶回呼叫端，呼叫端照舊用 strerror(errno) 記錄失敗原因。
-        template<class F>
-        auto run(F &&f) -> std::invoke_result_t<F> {
-          using R = std::invoke_result_t<F>;
-          auto [result, err] = submit([this, f = std::forward<F>(f)]() mutable -> std::pair<R, int> {
-#if !defined(__FreeBSD__)
-            std::optional<cap_sys_admin> admin;
-            if (!dropped_.load()) {
-              admin.emplace();
-            }
-#endif
-            errno = 0;
-            R r = f();
-            const int e = errno;  // 在 cap_sys_admin 解構（cap_set_proc）之前取
-            return {r, e};
-          });
-          errno = err;
-          return result;
-        }
-
-        template<class F>
-        auto run_unprivileged(F &&f) -> std::invoke_result_t<F> {
-          return submit(std::forward<F>(f));
-        }
-
-        safe::queue_t<std::function<void()>> queue_ {32, safe::queue_t<std::function<void()>>::overflow_policy_e::reject};
-        std::atomic<bool> dropped_ {false};
-        std::mutex drop_mtx_;
-        std::thread thread_;
-      };
-    }  // namespace
-
-#if defined(__linux__)
-    int privileged_open_drm_card_fd(const char *path) {
-      return privileged_drm_worker::open_drm_card_fd_privileged(path);
-    }
-
-    void ensure_privileged_drm_worker_started() {
-      privileged_drm_worker::ensure_started();
-    }
-
-    void drop_drm_worker_privileges(const char *why) {
-      privileged_drm_worker::drop_worker_privileges(why);
-    }
-
-    void log_drm_worker_caps(const char *where) {
-      privileged_drm_worker::log_worker_caps(where);
-    }
-#endif
-
+    /// 一個 framebuffer 的資訊與各平面的 dma-buf（解構時關掉）。GEM handle 在 drm_broker::get_fb() 裡就用完關掉了。
     class wrapper_fb {
     public:
-      wrapper_fb(uint32_t card_fd, drmModeFB *fb):
-          card_fd {card_fd},
-          fb {fb},
-          fb_id {fb->fb_id},
-          width {fb->width},
-          height {fb->height} {
-        pixel_format = DRM_FORMAT_XRGB8888;
-        modifier = DRM_FORMAT_MOD_INVALID;
-        std::fill_n(handles, 4, 0);
-        std::fill_n(pitches, 4, 0);
-        std::fill_n(offsets, 4, 0);
-        handles[0] = fb->handle;
-        pitches[0] = fb->pitch;
-      }
-
-      wrapper_fb(uint32_t card_fd, drmModeFB2 *fb2):
-          card_fd {card_fd},
-          fb2 {fb2},
-          fb_id {fb2->fb_id},
-          width {fb2->width},
-          height {fb2->height} {
-        pixel_format = fb2->pixel_format;
-        modifier = (fb2->flags & DRM_MODE_FB_MODIFIERS) ? fb2->modifier : DRM_FORMAT_MOD_INVALID;
-
-        memcpy(handles, fb2->handles, sizeof(handles));
-        memcpy(pitches, fb2->pitches, sizeof(pitches));
-        memcpy(offsets, fb2->offsets, sizeof(offsets));
-      }
-
-      ~wrapper_fb() {
-        std::ranges::for_each(handles, [&](auto &handle) {
-          if (handle) {
-            struct drm_gem_close close_args = {};
-            close_args.handle = handle;
-
-            drmIoctl(card_fd, DRM_IOCTL_GEM_CLOSE, &close_args);
-          }
-        });
-
-        if (fb) {
-          drmModeFreeFB(fb);
-        } else if (fb2) {
-          drmModeFreeFB2(fb2);
+      wrapper_fb(uint32_t fb_id, const drm_broker::fb_info_t &info, const int (&fds)[4]):
+          fb_id {fb_id},
+          width {info.width},
+          height {info.height},
+          pixel_format {info.pixel_format},
+          modifier {info.modifier},
+          export_err {info.export_err} {
+        for (int i = 0; i < 4; ++i) {
+          granted[i] = (info.handle_mask >> i) & 1u;
+          pitches[i] = info.pitches[i];
+          offsets[i] = info.offsets[i];
+          planes[i].el = fds[i];
         }
       }
 
-      uint32_t card_fd;
-      drmModeFB *fb = nullptr;
-      drmModeFB2 *fb2 = nullptr;
       uint32_t fb_id;
       uint32_t width;
       uint32_t height;
       uint32_t pixel_format;
       uint64_t modifier;
-      uint32_t handles[4];
+      int export_err;  ///< 匯出成 dma-buf 失敗的 errno（planes[i] 是 -1 而 granted[i] 是 true 時看它）
+      bool granted[4];  ///< 核心肯給這個平面的 handle；全部是 false＝沒有權限（或平面沒有內容）
       uint32_t pitches[4];
       uint32_t offsets[4];
+      file_t planes[4];  ///< 各平面的 dma-buf，沒有的是 -1
     };
 
     using plane_res_t = util::safe_ptr<drmModePlaneRes, drmModeFreePlaneResources>;
@@ -558,9 +303,10 @@ namespace platf {
       using connector_interal_t = util::safe_ptr<drmModeConnector, drmModeFreeConnector>;
 
       int init(const char *path) {
-        // 依上游 Sunshine c553565b：open 在 DRM 執行緒上、帶 CAP_SYS_ADMIN 執行（這樣開出來的 fd 才能讀別人的 framebuffer）。
-        // 之後的 drmSetClientCap／drmModeGetPlaneResources 不需要 CAP_SYS_ADMIN，留在呼叫端執行緒。
-        fd.el = privileged_drm_worker::open_drm_card_fd_privileged(path);
+        // §DRM-BROKER：這個 fd 只拿來查詢（平面、property、CRTC、connector），都不需要權限，自己開。
+        // 不請小行程開：它開的 fd 第一次在主行程用時，核心要換擁有者、等一個 RCU 週期，每次列舉、每張卡都多等一次。
+        this->path = path;
+        fd.el = open(path, O_RDWR | O_CLOEXEC);
 
         if (fd.el < 0) {
           BOOST_LOG(error) << "Couldn't open: "sv << path << ": "sv << strerror(errno);
@@ -579,12 +325,12 @@ namespace platf {
           if (render_fd.el < 0) {
             BOOST_LOG(warning) << "Couldn't open render node: "sv << rendernode_path << ": "sv << strerror(errno);
             // §REVIEW-1215 SV-R007：後備的 dup 與 dma-buf fd 都加 CLOEXEC，擷取期間啟動的子行程才不會繼承（下面兩處同）。
-            render_fd.el = fcntl(fd.el, F_DUPFD_CLOEXEC, 0);
+            render_fd.el = primary_fd_for_render();
           }
           free(rendernode_path);
         } else {
           BOOST_LOG(warning) << "No render device name for: "sv << path;
-          render_fd.el = fcntl(fd.el, F_DUPFD_CLOEXEC, 0);
+          render_fd.el = primary_fd_for_render();
         }
 
         if (drmSetClientCap(fd.el, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1)) {
@@ -614,21 +360,36 @@ namespace platf {
         return 0;
       }
 
-      fb_t fb(plane_t::pointer plane) {
-        // 依上游 Sunshine c553565b：取 GEM handle 要 CAP_SYS_ADMIN，改在 DRM 執行緒上執行
-        // §REVIEW-1215 R007：已知每幀 GetFB2 走 privileged_drm_worker 的跨執行緒同步成本；不修是因為取得 GEM handle
-        // 必須有 CAP_SYS_ADMIN，擷取執行緒已刻意降權，維持權限邊界（property 列舉已改快取／降頻）。
-        auto fb2 = privileged_drm_worker::drmModeGetFB2_privileged(fd.el, plane->fb_id);
-        if (fb2) {
-          return std::make_unique<wrapper_fb>(fd.el, fb2);
+      /// 沒有 render node 可用時 VAAPI 改用 card 節點，那要通過 DRM 認證的 fd，由小行程開。沒有小行程時跟 fd 共用同一份
+      int primary_fd_for_render() {
+        return drm_broker::running() ? drm_broker::open_card(path.c_str()) : fcntl(fd.el, F_DUPFD_CLOEXEC, 0);
+      }
+
+      /**
+       * @brief 讀這個平面目前的 framebuffer。
+       * @param export_planes 要不要各平面的 dma-buf（只問拿不拿得到時不用）。
+       * @return 失敗回空，errno 是原因。
+       */
+      fb_t fb(plane_t::pointer plane, bool export_planes = true) {
+        // §REVIEW-1215 R007：已知每幀要跨行程往返一次；不修是因為讀別人的 framebuffer 必須有 CAP_SYS_ADMIN，
+        // 主行程刻意不帶它（property 列舉已改快取／降頻）。往返時間看 [VIPLE-CAP] drm broker getfb。
+        int target = fd.el;
+        if (drm_broker::running()) {
+          if (broker_fd.el < 0) {
+            broker_fd.el = drm_broker::open_card(path.c_str());
+          }
+          if (broker_fd.el < 0) {
+            return nullptr;
+          }
+          target = broker_fd.el;
         }
 
-        auto fb = privileged_drm_worker::drmModeGetFB_privileged(fd.el, plane->fb_id);
-        if (fb) {
-          return std::make_unique<wrapper_fb>(fd.el, fb);
+        drm_broker::fb_info_t info;
+        int fds[4];
+        if (!drm_broker::get_fb(target, plane->fb_id, export_planes, info, fds)) {
+          return nullptr;
         }
-
-        return nullptr;
+        return std::make_unique<wrapper_fb>(plane->fb_id, info, fds);
       }
 
       crtc_t crtc(std::uint32_t id) {
@@ -738,17 +499,6 @@ namespace platf {
         return monitors;
       }
 
-      file_t handleFD(std::uint32_t handle) {
-        file_t fb_fd;
-
-        auto status = drmPrimeHandleToFD(fd.el, handle, O_CLOEXEC /* flags；§REVIEW-1215 SV-R007 */, &fb_fd.el);
-        if (status) {
-          return {};
-        }
-
-        return fb_fd;
-      }
-
       std::vector<std::pair<prop_t, std::uint64_t>> props(std::uint32_t id, std::uint32_t type) {
         obj_prop_t obj_prop = drmModeObjectGetProperties(fd.el, id, type);
         if (!obj_prop) {
@@ -798,7 +548,9 @@ namespace platf {
         return plane_it_t {fd.el, plane_res->planes + plane_res->count_planes};
       }
 
+      std::string path;
       file_t fd;
+      file_t broker_fd;  ///< §DRM-BROKER：每次讀 framebuffer 都交給小行程用的那一個。主行程不可以對它下 ioctl（drm_broker_proto.h）
       file_t render_fd;
       plane_res_t plane_res;
     };
@@ -926,20 +678,14 @@ namespace platf {
               return -1;
             }
 
-            if (!fb->handles[0]) {
+            if (!fb->granted[0]) {
               BOOST_LOG(error) << "Couldn't get handle for DRM Framebuffer ["sv << plane->fb_id << "]: Probably not permitted"sv;
               return -1;
             }
 
-            for (int i = 0; i < 4; ++i) {
-              if (!fb->handles[i]) {
-                break;
-              }
-
-              auto fb_fd = card.handleFD(fb->handles[i]);
-              if (fb_fd.el < 0) {
-                BOOST_LOG(error) << "Couldn't get primary file descriptor for Framebuffer ["sv << fb->fb_id << "]: "sv << strerror(errno);
-                continue;
+            for (int i = 0; i < 4 && fb->granted[i]; ++i) {
+              if (fb->planes[i].el < 0) {
+                BOOST_LOG(error) << "Couldn't get primary file descriptor for Framebuffer ["sv << fb->fb_id << "]: "sv << strerror(fb->export_err);
               }
             }
 
@@ -1272,7 +1018,7 @@ namespace platf {
         // If the cursor is dirty, map it so we can download the new image
         if (cursor_dirty) {
           auto fb = card.fb(plane.get());
-          if (!fb || !fb->handles[0]) {
+          if (!fb || !fb->granted[0]) {
             // This means the cursor is not currently visible
             captured_cursor.visible = false;
             return;
@@ -1307,7 +1053,7 @@ namespace platf {
             return;
           }
 
-          file_t plane_fd = card.handleFD(fb->handles[0]);
+          const auto &plane_fd = fb->planes[0];
           if (plane_fd.el < 0) {
             captured_cursor.visible = false;
             return;
@@ -1319,8 +1065,19 @@ namespace platf {
 
           // If we got ENOSYS back, let's try to map it as a dumb buffer instead (required for Nvidia GPUs)
           if (mapped_data == MAP_FAILED && errno == ENOSYS) {
+            // The mapping has to go through a handle that belongs to our own fd. Importing a dma-buf
+            // into the device that exported it gives a handle to the same buffer.
             drm_mode_map_dumb map = {};
-            map.handle = fb->handles[0];
+            if (drmPrimeFDToHandle(card.fd.el, plane_fd.el, &map.handle)) {
+              BOOST_LOG(error) << "Failed to import cursor FB: "sv << strerror(errno);
+              captured_cursor.visible = false;
+              return;
+            }
+            const auto close_handle = util::fail_guard([this, handle = map.handle]() {
+              drm_gem_close close_args = {};
+              close_args.handle = handle;
+              drmIoctl(card.fd.el, DRM_IOCTL_GEM_CLOSE, &close_args);
+            });
             if (drmIoctl(card.fd.el, DRM_IOCTL_MODE_MAP_DUMB, &map) < 0) {
               BOOST_LOG(error) << "Failed to map cursor FB as dumb buffer: "sv << strerror(errno);
               captured_cursor.visible = false;
@@ -1457,13 +1214,13 @@ namespace platf {
           return capture_e::timeout;
         }
 
-        if (!fb->handles[0]) {
+        if (!fb->granted[0]) {
           BOOST_LOG(error) << "Couldn't get handle for DRM Framebuffer ["sv << plane->fb_id << "]: Probably not permitted"sv;
           return capture_e::error;
         }
 
         for (int y = 0; y < 4; ++y) {
-          if (!fb->handles[y]) {
+          if (!fb->granted[y]) {
             // setting sd->fds[y] to a negative value indicates that sd->offsets[y] and sd->pitches[y]
             // are uninitialized and contain invalid values.
             sd->fds[y] = -1;
@@ -1473,9 +1230,9 @@ namespace platf {
             continue;
           }
 
-          file[y] = card.handleFD(fb->handles[y]);
+          file[y] = std::move(fb->planes[y]);
           if (file[y].el < 0) {
-            BOOST_LOG(error) << "Couldn't get primary file descriptor for Framebuffer ["sv << fb->fb_id << "]: "sv << strerror(errno);
+            BOOST_LOG(error) << "Couldn't get primary file descriptor for Framebuffer ["sv << fb->fb_id << "]: "sv << strerror(fb->export_err);
             return capture_e::error;
           }
 
@@ -1568,7 +1325,11 @@ namespace platf {
           return -1;
         }
 
-        gbm.reset(gbm::create_device(card.fd.el));
+        // §DRM-BROKER：gbm 在 card 節點上畫圖要通過 DRM 認證的 fd，由小行程開；沒有小行程時用 card.fd
+        if (drm_broker::running()) {
+          gbm_fd.el = drm_broker::open_card(card.path.c_str());
+        }
+        gbm.reset(gbm::create_device(gbm_fd.el >= 0 ? gbm_fd.el : card.fd.el));
         if (!gbm) {
           BOOST_LOG(error) << "Couldn't create GBM device: ["sv << util::hex(eglGetError()).to_string_view() << ']';
           return -1;
@@ -1778,6 +1539,7 @@ namespace platf {
         return 0;
       }
 
+      file_t gbm_fd;  ///< 要比 gbm 晚關
       gbm::gbm_t gbm;
       egl::display_t display;
       egl::ctx_t ctx;
@@ -2155,13 +1917,13 @@ namespace platf {
           continue;
         }
 
-        auto fb = card.fb(plane.get());
+        auto fb = card.fb(plane.get(), false);
         if (!fb) {
           BOOST_LOG(error) << "Couldn't get drm fb for plane ["sv << plane->fb_id << "]: "sv << strerror(errno);
           continue;
         }
 
-        if (!fb->handles[0]) {
+        if (!fb->granted[0]) {
           BOOST_LOG(error) << "Couldn't get handle for DRM Framebuffer ["sv << plane->fb_id << "]: Probably not permitted"sv;
 #if defined(SUNSHINE_BUILD_FLATPAK) || defined(SUNSHINE_BUILD_APPIMAGE)
           BOOST_LOG((config::video.capture == "kms") ? fatal : error)

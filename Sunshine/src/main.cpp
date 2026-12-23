@@ -454,8 +454,9 @@ int main(int argc, char *argv[]) {
       return 1;
     }
   }
-  // 依上游 Sunshine c553565b：DRM 執行緒保留 CAP_SYS_ADMIN，主執行緒（與之後建立的執行緒）丟掉 CAP_SYS_ADMIN、保留 CAP_SYS_NICE。
-  // 新執行緒繼承建立者當下的 capability，所以這一步要維持在 main() 最前面（config 解析、logging 之前）。
+  // §DRM-BROKER：需要 CAP_SYS_ADMIN 的 DRM 操作交給這裡 fork 出來的小行程，這個行程丟掉 CAP_SYS_ADMIN、保留 CAP_SYS_NICE。
+  // 新執行緒繼承建立者當下的 capability，小行程也不該帶著設定、金鑰與開著的檔案，所以這一步要維持在 main() 最前面
+  // （config 解析、logging 之前），而且在主執行緒上（小行程跟著建立它的那條執行緒結束）。
   platf::drop_startup_privileges();
 #endif
 
@@ -551,7 +552,7 @@ int main(int argc, char *argv[]) {
 
 #ifdef __linux__
   // systemd 的 AmbientCapabilities 會穿過 exec。子程式（xdg-open、prep／undo、遊戲）不該帶著。
-  // permitted 留在這個行程，KMS（DRM 執行緒）與 setpriority 仍在 ioctl／自己身上暫時拉 effective。
+  // permitted 留在這個行程，EGL 與 setpriority 仍在自己身上暫時拉 effective。
   // 這裡印的是主執行緒：main() 開頭已丟掉 CAP_SYS_ADMIN，CapPrm 預期只剩 CAP_SYS_NICE（0x800000）。
   platf::clear_ambient_caps();
   platf::log_startup_privilege_drop();
