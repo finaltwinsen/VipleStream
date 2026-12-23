@@ -539,7 +539,8 @@ if flatpak ps --columns=application 2>/dev/null | grep -qx "$APP_ID"; then
     exit 0
 fi
 
-# §REVIEW-1223 R9-L8：同一版安裝失敗太多次就停，等下一版。以前每 6 小時整包重抓一次，在手機熱點上會一直耗流量。
+# §REVIEW-1223 R9-L8：同一版安裝失敗太多次就改成一天試一次（下載好的檔會留著重用）。以前每 6 小時整包重抓一次，
+# 在手機熱點上會一直耗流量；完全停下來的話，空間不足這類原因排除之後也不會再試。
 FAILED_FILE="$DEST/update-failed"
 MAX_FAILS=3
 fails=0
@@ -548,8 +549,11 @@ if [ -f "$FAILED_FILE" ]; then read -r failed_ver fails < "$FAILED_FILE" || true
 case "$fails" in ''|*[!0-9]*) fails=0 ;; esac
 if [ "$failed_ver" != "$loc" ]; then fails=0; fi
 if [ "$fails" -ge "$MAX_FAILS" ]; then
-  log "v$loc failed to install $fails times; waiting for the next version"
-  exit 0
+  if [ -z "$(find "$FAILED_FILE" -mmin +1440 2>/dev/null)" ]; then
+    log "v$loc failed to install $fails times; trying again a day after the last attempt"
+    exit 0
+  fi
+  log "v$loc failed to install $fails times; trying once more today"
 fi
 
 # 上一輪下載好、雜湊相符的檔案留著用（下面會重驗），其他版本的刪掉

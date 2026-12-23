@@ -4861,7 +4861,7 @@ host `[VIPLE-UPDATE]`（`sunshine.log`）：
 
 - Linux 可攜版（使用者模式）的確認與換回由腳本做，結果同樣寫在 `self_update.result`／`self_update.bad`，過程在 `~/.config/sunshine/self_update.log`（`server answers /serverinfo with version …`、`the server keeps restarting (N starts in T s)`、`the previous version is running again`）。`.deb` 裝好後試跑失敗回 5：不重啟，舊版繼續服務。
 
-頭盔 `auto-update.log`：`release API failed; using the checksum file`（改讀 `SHA256SUMS`）、`reusing the downloaded <檔名>`、`v<版號> failed to install 3 times; waiting for the next version`。
+頭盔 `auto-update.log`：`release API failed; using the checksum file`（改讀 `SHA256SUMS`）、`reusing the downloaded <檔名>`、`v<版號> failed to install <次數> times; trying again a day after the last attempt`（滿 3 次之後一天試一次；真的再試的那次印 `trying once more today`）。
 
 client `viple_update.log`：`keeping the files of an interrupted update until this one is done: <資料夾>`、`the list of installed files was not updated; …`。
 
