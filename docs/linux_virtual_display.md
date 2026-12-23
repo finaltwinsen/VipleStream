@@ -28,7 +28,7 @@ linux_virtual_display = disabled
 | 步驟 | 做法 |
 |---|---|
 | 建立 | KWin 的 `zkde_screencast_unstable_v1.stream_virtual_output_with_description`（v4+；v2–3 用 `stream_virtual_output`）。不跳對話框、系統服務也拿得到（KWin 只擋 flatpak／snap）。游標畫進畫面（embedded）。 |
-| 擷取 | KWin 交出 PipeWire node，沿用 `portalgrab.cpp` 的 PipeWire→（DMA-BUF→CUDA／記憶體）→編碼路徑，只換「node 從哪來」。不送 maxFramerate。 |
+| 擷取 | KWin 交出 PipeWire node，沿用 `portalgrab.cpp` 的 PipeWire→（DMA-BUF→CUDA／記憶體）→編碼路徑，只換「node 從哪來」。不送 maxFramerate。取張對準畫面到達的時刻（虛擬螢幕的更新率是串流幀率的整數倍時；`portal_pace.h`，§PORTAL-PACE），對不上才照串流幀率的計時器。 |
 | 更新率 | 協定沒有更新率參數（KWin 以 60 Hz 建立，PipeWire 的上限在串流建立時就固定），而且 KWin 依名稱記住上次的模式。建好後讀回模式，不對就：沒有這個模式時加自訂模式（`addCustomMode … reduced`）→ 切過去 → 核對 → 另外開一條串流錄這個輸出（見「換模式不重建」；開不起來才關掉、同名再建）；仍不對就記 log、照實際模式串流。120 Hz 的 CVT reduced 實際是 119.88 Hz（差 0.5% 內算相符）。 |
 | 只留虛擬螢幕 | `kscreen-doctor output.Virtual-VipleStream.priority.1 …position.0,0 output.<實體>.disable`。KWin 會把這組排列記在「有虛擬螢幕」的那組設定裡，之後建立虛擬螢幕時 KWin 自己就會先關實體螢幕。 |
 | 輸入 | uinput 絕對座標照 kmsgrab 的做法：虛擬螢幕的位置＋所有開著的輸出的外框（串流期間它是唯一的螢幕，等於 0,0＋自己的大小）。 |
