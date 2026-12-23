@@ -410,7 +410,7 @@ namespace video {
   inline bool flat_mv_take_linux(platf::encode_device_t &dev, std::vector<uint8_t> &nal, bool early = false) {
 #if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
     // codec 已交給 Vulkan 引擎時，take 回 false 代表這一張不附 SEI（匯入失敗或診斷抑制）。
-    // 不可再落到裝置的 virtual，否則會把「沒有向量」誤送成靜止、client 的 2 秒退回不會動。
+    // 不可再落到裝置的 virtual，否則會把「沒有向量」誤送成靜止、client 的「2 秒收不到就停補」不會動。
     if (dev.flat_mv_codec >= 0) {
       return platf::flat_mv_vk::take(dev, nal, early);
     }
@@ -5211,7 +5211,7 @@ namespace video {
           result->flat_mv_enc_w = config.width;
           result->flat_mv_enc_h = config.height;
         }
-        // §FLAT-FRUC-SRV-IGPU：內顯的向量成本幾乎必定超支（分析：28.7～54.7 ms，預算 33.3 ms），
+        // §FLAT-FRUC-SRV-IGPU：內顯單獨跑時 1080p 每張約 4 ms（2.1.109 起），但遊戲把它吃滿時會排隊、也會拖慢遊戲，
         // 開場直接把格子加粗一級（16→32、32→64 px），先降低負擔；真的還超支由 estimator 再加粗或停用。
         // 獨顯（或判定不了）走原本的 16／32 px 規則，行為不變。
         const bool igpu = disp.is_integrated_gpu();
@@ -5228,7 +5228,7 @@ namespace video {
                         << (igpu ? "integrated" : "discrete") << ", budget="sv << (1000.0 / std::max(1, result->flat_mv_fps)) << " ms)"sv;
       } else if (config.flatFrucSrv) {
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] requested but not available for this session (codec="sv << config.videoFormat
-                        << " captureSource="sv << config.captureSource << "); the client falls back to its own interpolation"sv;
+                        << " captureSource="sv << config.captureSource << "); the client switches to the full frame rate"sv;
       }
       // §VR-FRUC-SRV：VR 場次且 client 協商了 vrSrvFruc=1 時於 Windows GPU 計算扣旋轉殘差 MV
       if ((config.captureSource == 1 || config.captureSource == 2) &&

@@ -2,7 +2,7 @@
  * @file src/platform/linux/capture_delay.h
  * @brief §FPS-CHANGE-LINUX：擷取的幀間隔，串流中途可以改。
  *
- * client 中途改幀率（0x5504：補幀倍率改變、退回一般補幀）時，Linux 的擷取原本停在開場的間隔：編碼端照新幀率跑，
+ * client 中途改幀率（0x5504：補幀倍率改變、停補改收完整幀率）時，Linux 的擷取原本停在開場的間隔：編碼端照新幀率跑，
  * 多出來的都是重複上一張（事件驅動的 portal 連重複都沒有）。編碼執行緒寫、擷取執行緒讀，所以用 atomic。
  */
 #pragma once

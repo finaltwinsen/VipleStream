@@ -1649,14 +1649,16 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Server-assisted frame interpolation for regular (non-VR) streams. When a client asks for it (the
-            frame interpolation setting on the client), the host computes motion vectors from the original
+            Frame interpolation for regular (non-VR) streams. When a client asks for it (the frame
+            interpolation setting on the client), the host computes motion vectors from the original
             picture before encoding and sends them with the video (H.264, HEVC and AV1). Sessions that do not
             ask for it do no extra work. When the vector work takes more than 40% of the frame interval for
-            15 seconds (or, with capture that delivers frames at a fixed rate, consecutive new frames arrive
-            more than 25% late), the host stops for a while and the client uses its own interpolation; it
-            tries again after 60 seconds, then 120 and 240 seconds.
-            @note{Windows uses Direct3D 11; Linux uses Vulkan compute.}
+            15 seconds, the host stops for a while and the client receives every frame instead; the host
+            measures again after 60 seconds, then 180 and 300 seconds. When the work takes longer than a whole
+            frame interval, it stops after 3 seconds and waits 300, 900 and then 1,800 seconds. New frames
+            arriving late are only logged. While a client receives every frame, the host computes nothing.
+            @note{Windows uses Direct3D 11; Linux uses Vulkan compute. It is not offered with software encoding
+            on Windows or with NvFBC capture on Linux; clients then receive every frame.}
         </td>
     </tr>
     <tr>
@@ -1674,7 +1676,7 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td rowspan="2">Choices</td>
         <td>disabled</td>
-        <td>Never compute vectors; clients that ask for it use their own interpolation.</td>
+        <td>Never compute vectors; clients that ask for it receive every frame instead.</td>
     </tr>
     <tr>
         <td>enabled</td>
@@ -1738,8 +1740,8 @@ editing the `conf` file in a text editor. Use the examples as reference.
     <tr>
         <td>Description</td>
         <td colspan="2">
-            Diagnostics only (Linux): negotiate server-assisted interpolation but send no vectors, to check that
-            the client falls back to its own interpolation after 2 seconds without vectors. Windows ignores it.
+            Diagnostics only (Linux): agree to frame interpolation but send no vectors, to check that the client
+            stops interpolating and asks for every frame after 2 seconds without vectors. Windows ignores it.
         </td>
     </tr>
     <tr>
@@ -3428,13 +3430,13 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Description</td>
         <td colspan="2">
-            VipleStream 2.0: server-assisted motion vectors for VR frame synthesis. When the headset asks for it,
-            the host computes motion vectors on its GPU from each eye's picture (with the known head rotation
-            removed) for frames that carry no motion vectors from the game, and sends them with the video. When
-            the work takes more than 40% of the frame interval for 15 seconds the host stops for 60 seconds
-            (then 180 and 300 seconds after repeated failures) and the headset falls back to its own
-            reprojection. With dual-GPU VR acceleration each GPU computes the vectors for the eye it encodes,
-            and the headset estimates motion itself while the host is stopped. Single-GPU sessions on the
+            VipleStream 2.0: frame interpolation for VR sessions. When the headset asks for it, the host computes
+            motion vectors on its GPU from each eye's picture (with the known head rotation removed) for frames
+            that carry no motion vectors from the game, and sends them with the video. When the work takes
+            more than 40% of the frame interval for 15 seconds the host stops for 60 seconds (then 180 and
+            300 seconds after repeated failures) and the headset falls back to its own reprojection. With
+            dual-GPU VR acceleration each GPU computes the vectors for the eye it encodes, and the headset
+            estimates motion itself while the host is stopped. Single-GPU sessions on the
             vr_windows_runtime_path get vectors too, computed on the GPU that encodes both eyes.
             @note{Applies to VR sessions only.}
         </td>

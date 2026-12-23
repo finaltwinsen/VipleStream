@@ -931,13 +931,15 @@ namespace display_device {
         // §FRUC-3X-HOSTFPS：主機協力補幀的場次中途會在 1/3 與 1/2 之間換幀率，顯示器更新率卻是開場就定的。
         // 幀率低、或 client 明說是三倍的，一開始就挑三倍，1/3 與 1/2 都整除得到（跟 kwin_vdisplay::logic::display_hz
         // 同一條規則）。只動「自動」；手動指定、使用者的對應表改過的值，或顯示器到不了三倍時不碰。
+        // 不為「client 可能停補、改收完整幀率」再往上調：螢幕調高，遊戲每一場都要多畫一倍，為的只是少數停補的場次；
+        // 60 fps 的串流配 60 Hz 的螢幕節拍也最整齊。代價是開著自動設定螢幕時，中途停補之後每兩張有一張是重複的。
         if (session.flat_fruc_srv && video_config.dd.refresh_rate_option == config::video_t::dd_t::refresh_rate_option_e::automatic &&
             session.fps > 0 && (session.flat_fruc_triple || session.fps <= 50) && refresh_rate_hz(parsed_config->m_refresh_rate) == session.fps) {
           auto tripled {*parsed_config};
           tripled.m_refresh_rate = Rational {static_cast<unsigned int>(session.fps) * 3, 1};
           const auto snapped {snap_display_mode(tripled, devices)};
           if (refresh_rate_hz(snapped.m_refresh_rate) >= session.fps * 3) {
-            BOOST_LOG(info) << "[VIPLE-RES] server-assisted interpolation session: display refresh " << refresh_rate_hz(snapped.m_refresh_rate) << "Hz for a " << session.fps << " fps stream";
+            BOOST_LOG(info) << "[VIPLE-RES] frame interpolation session: display refresh " << refresh_rate_hz(snapped.m_refresh_rate) << "Hz for a " << session.fps << " fps stream";
             configure_display(snapped);
             return;
           }

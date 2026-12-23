@@ -2235,7 +2235,7 @@ namespace confighttp {
     const std::string vr_str = (config::vr.pcvr == config::vr_t::pcvr_e::disabled)
                                  ? "disabled"
                                  : (config::vr.pcvr == config::vr_t::pcvr_e::stub ? "stub" : "enabled");
-    const std::string fruc_str = config::video.flat_fruc_srv ? "server-assist" : "off";
+    const std::string fruc_str = config::video.flat_fruc_srv ? "on" : "off";
     std::string summary = std::format(
       "encoder={}, hevc_mode={}, av1_mode={}, max_bitrate={}kbps, fec={}%, flat_fruc={}, vr={}",
       encoder,
