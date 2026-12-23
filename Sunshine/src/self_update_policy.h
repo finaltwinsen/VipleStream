@@ -55,6 +55,11 @@ namespace self_update_policy {
   /// 自動安裝失敗後，同一版至少隔這麼久才再自動試一次
   constexpr std::int64_t auto_retry_seconds = 24 * 60 * 60;
 
+  /// 這一版是不是「在這台起不來、已經換回舊版」的那一版
+  constexpr bool is_bad_version(std::string_view bad_version, std::string_view target) {
+    return !bad_version.empty() && bad_version == target;
+  }
+
   /**
    * @brief 更新目錄裡的這個檔是不是自家的舊套件（可以刪）。
    *
@@ -91,8 +96,13 @@ namespace self_update_policy {
    *
    * 換版要先停服務，失敗後是新的行程起來，只記在記憶體會忘掉，變成每十幾分鐘停一次服務。
    * 時鐘被調回去（紀錄在未來）當成沒有紀錄，不可以因此永遠不更新。
+   * §REVIEW-1223 R9-M1：bad_version 是「裝了起不來、已經換回舊版」的那一版，不論過多久都不再自動裝，等下一版或使用者自己按。
    */
-  constexpr bool auto_install_allowed(std::string_view tried_version, std::int64_t tried_at, std::string_view target, std::int64_t now) {
+  constexpr bool auto_install_allowed(std::string_view tried_version, std::int64_t tried_at, std::string_view target, std::int64_t now,
+                                      std::string_view bad_version = {}) {
+    if (is_bad_version(bad_version, target)) {
+      return false;
+    }
     if (tried_version.empty() || tried_version != target) {
       return true;
     }

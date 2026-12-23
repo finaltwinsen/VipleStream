@@ -300,6 +300,70 @@ bool RunTerminationHelper(HANDLE console_token, DWORD pid) {
   return have_exit_code && exit_code == 0;
 }
 
+// §REVIEW-1223 R9-L1：更新換檔到一半斷電或當機時，開機後可能缺檔、server 起不來，而還原的程式只在更新腳本裡。
+// 更新腳本換檔前在 config\self_update.swap 記下每一步，並把自己複製到 config\update\recover.ps1（只有 Admin／SYSTEM 可寫）。
+// 服務第一次開 server 之前看一次：記錄還在、沒有「全部放完」的標記、也沒有更新正在跑，就用那一份把舊檔搬回去。
+// 記錄的內容、哪些可以搬都由那支腳本判斷，這裡只決定要不要叫它。
+
+// 小檔讀進來（最多 1 MB）；讀不到回空字串
+static std::string ReadSmallFile(const std::wstring &path) {
+  HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    return {};
+  }
+  std::string text;
+  char buf[4096];
+  DWORD got = 0;
+  while (text.size() < 1024 * 1024 && ReadFile(file, buf, sizeof(buf), &got, nullptr) && got > 0) {
+    text.append(buf, got);
+  }
+  CloseHandle(file);
+  return text;
+}
+
+static void RecoverInterruptedUpdate() {
+  if (g_install_dir.empty()) {
+    return;
+  }
+  const std::wstring config_dir = g_install_dir + L"\\config";
+  const std::string journal = ReadSmallFile(config_dir + L"\\self_update.swap");
+  if (journal.empty() || journal.find("\nS\t") != std::string::npos) {
+    return;
+  }
+  // 更新腳本整段都握著這個檔（不共用）。打不開＝它還活著，不要插手。
+  HANDLE lock = CreateFileW((config_dir + L"\\self_update.lock").c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (lock == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION) {
+    return;
+  }
+  if (lock != INVALID_HANDLE_VALUE) {
+    CloseHandle(lock);
+  }
+  const std::wstring script = config_dir + L"\\update\\recover.ps1";
+  const DWORD attrs = GetFileAttributesW(script.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+    return;
+  }
+  WCHAR system_dir[MAX_PATH];
+  if (GetSystemDirectoryW(system_dir, _countof(system_dir)) == 0) {
+    return;
+  }
+  const std::wstring shell = std::wstring(system_dir) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+  std::wstring command = L"\"" + shell + L"\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script +
+                         L"\" -InstallPath \"" + g_install_dir + L"\" -RecoverOnly";
+
+  STARTUPINFOW startup_info = {};
+  startup_info.cb = sizeof(startup_info);
+  PROCESS_INFORMATION process_info = {};
+  if (!CreateProcessW(shell.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr, g_install_dir.c_str(), &startup_info, &process_info)) {
+    return;
+  }
+  // 服務要停止時不等它，也不結束它：搬到一半被砍掉比讓它做完糟
+  const HANDLE wait_objects[] = {stop_event, process_info.hProcess};
+  WaitForMultipleObjects(_countof(wait_objects), wait_objects, FALSE, 5 * 60 * 1000);
+  CloseHandle(process_info.hThread);
+  CloseHandle(process_info.hProcess);
+}
+
 VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
   service_status_handle = RegisterServiceCtrlHandlerEx(SERVICE_NAME, HandlerEx, nullptr);
   if (service_status_handle == nullptr) {
@@ -360,6 +424,8 @@ VOID WINAPI ServiceMain(DWORD dwArgc, LPTSTR *lpszArgv) {
   service_status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_PRESHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE;
   service_status.dwCurrentState = SERVICE_RUNNING;
   SetServiceStatus(service_status_handle, &service_status);
+
+  RecoverInterruptedUpdate();
 
   // Loop every 3 seconds until the stop event is set or Sunshine.exe is running
   while (WaitForSingleObject(stop_event, 3000) != WAIT_OBJECT_0) {

@@ -519,6 +519,12 @@ viple_probe_binary() {
       return 1
       ;;
   esac
+  viple_probe_file "$real_bin"
+}
+
+# 以沒有權限的身分跑一次 --version。$1＝實體檔的絕對路徑。
+viple_probe_file() {
+  real_bin=$1
   # §REVIEW-1213 U072#1：系統安裝（/opt、/var/opt）時這支 helper 經 pkexec 以 root 執行，以前直接以 root 跑套件裡的
   # 二進位（雜湊由呼叫端提供，本機 --self-update 的雜湊是現算的，證明不了發行者）。現在 root 時改用 setpriv 降成
   # nobody＋no_new_privs（setcap 給的檔案權能也不會生效）再跑；沒有 setpriv 就不執行，只做 ELF 檔頭的靜態檢查。
@@ -559,24 +565,219 @@ viple_probe_binary() {
   return $probe_rc
 }
 
+viple_unit=app-app.viplestream.server.service
+
+# vh_user=1 時對使用者的 systemd 下指令，否則對系統的
+viple_ctl() {
+  if [ "${vh_user:-0}" = 1 ]; then
+    systemctl --user "$@"
+  else
+    systemctl "$@"
+  fi
+}
+
+# 單調時鐘（秒）。不用 date：量到一半被校時的話，期限會算錯。
+viple_uptime() {
+  vu_line=
+  if [ -r /proc/uptime ]; then
+    read -r vu_line _ < /proc/uptime || true
+  fi
+  vu_line=${vu_line%%.*}
+  case "$vu_line" in
+    ""|*[!0-9]*) date +%s ;;
+    *) printf '%s\n' "$vu_line" ;;
+  esac
+}
+
+viple_main_pid() {
+  vm_pid=$(viple_ctl show -p MainPID -- "$viple_unit" 2>/dev/null || true)
+  vm_pid=${vm_pid#MainPID=}
+  case "$vm_pid" in
+    ""|*[!0-9]*) vm_pid=0 ;;
+  esac
+  printf '%s\n' "$vm_pid"
+}
+
+# 設定檔裡某一項的值（最後一次出現的算數）。只給埠與綁定位址用。
+viple_conf_value() {
+  [ -n "${vh_conf:-}" ] && [ -r "$vh_conf" ] || return 0
+  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\{0,1\}\([0-9A-Za-z.:]*\).*/\1/p" "$vh_conf" 2>/dev/null | tail -n 1
+}
+
+# 從本機 /serverinfo 讀執行中的版號；讀不到就沒有輸出。使用者可能改過埠或綁特定位址，所以看設定檔。
+viple_served_version() {
+  vs_port=$(viple_conf_value port)
+  case "$vs_port" in
+    ""|*[!0-9]*) vs_port=47989 ;;
+  esac
+  vs_addr=$(viple_conf_value bind_address)
+  case "$vs_addr" in
+    ""|0.0.0.0|::) vs_addr=127.0.0.1 ;;
+    *:*) vs_addr="[$vs_addr]" ;;
+  esac
+  vs_url=http://$vs_addr:$vs_port/serverinfo
+  if command -v curl >/dev/null 2>&1; then
+    vs_body=$(curl -g -s --noproxy '*' --max-time 10 "$vs_url" 2>/dev/null || true)
+  elif command -v wget >/dev/null 2>&1; then
+    vs_body=$(wget -q --no-proxy -T 10 -t 1 -O - "$vs_url" 2>/dev/null || true)
+  else
+    return 0
+  fi
+  printf '%s\n' "$vs_body" | sed -n 's/.*<VipleStreamVersion>\([0-9][0-9.]*\)<\/VipleStreamVersion>.*/\1/p' | head -n 1
+}
+
+# §REVIEW-1223 R9-M1：重啟後真的在服務才算成功。
+#   $1＝要看到的版號（空＝任何版號）；$2＝1：更新前讀得到 /serverinfo，更新後也要讀得到；0：只看行程活不活得穩。
+# 期限 90 秒，行程一直活著就延長到 180 秒；換了三次以上的行程（反覆重啟）直接算失敗。
+viple_wait_serving() {
+  vw_want=$1
+  vw_need=$2
+  vw_begin=$(viple_uptime)
+  vw_pid=0
+  vw_since=0
+  vw_starts=0
+  vw_ok=
+  while :; do
+    vw_cur=$(viple_main_pid)
+    vw_now=$(($(viple_uptime) - vw_begin))
+    if [ "$vw_cur" = 0 ]; then
+      vw_pid=0
+      vw_ok=
+    else
+      if [ "$vw_cur" != "$vw_pid" ]; then
+        vw_pid=$vw_cur
+        vw_since=$vw_now
+        vw_ok=
+        vw_starts=$((vw_starts + 1))
+        if [ "$vw_starts" -gt 3 ]; then
+          echo "the server keeps restarting ($vw_starts starts in $vw_now s)" >&2
+          return 1
+        fi
+      fi
+      vw_got=$(viple_served_version)
+      vw_now=$(($(viple_uptime) - vw_begin))
+      if [ -n "$vw_got" ] && { [ -z "$vw_want" ] || [ "$vw_got" = "$vw_want" ]; }; then
+        [ -n "$vw_ok" ] || vw_ok=$vw_now
+        if [ $((vw_now - vw_ok)) -ge "${vw_stable_s:-10}" ]; then
+          echo "server answers /serverinfo with version $vw_got"
+          return 0
+        fi
+      else
+        vw_ok=
+      fi
+      if [ "$vw_need" != 1 ] && [ $((vw_now - vw_since)) -ge "${vw_alive_s:-30}" ]; then
+        echo "server process is stable (/serverinfo was not readable before the update either)"
+        return 0
+      fi
+    fi
+    if [ "$vw_now" -ge "${vw_base_s:-90}" ]; then
+      if [ "$vw_pid" = 0 ] || [ $((vw_now - vw_since)) -lt "${vw_alive_s:-30}" ] || [ "$vw_now" -ge "${vw_max_s:-180}" ]; then
+        echo "the server did not start serving within $vw_now s" >&2
+        return 1
+      fi
+    fi
+    sleep 1
+  done
+}
+
+# 這支腳本是不是跑在 server 自己的 systemd 單元裡。是的話不可以由它重啟單元：重啟會把同一個 cgroup 的行程
+# 全部結束，腳本自己也在裡面，後面的確認與還原都不會執行（§REVIEW-1223 R9-L5）。
+viple_in_own_unit() {
+  grep -q "/$viple_unit\$" "${viple_cgroup_file:-/proc/self/cgroup}" 2>/dev/null
+}
+
+# 重啟正在跑的服務並確認新版在服務。vp_restarted=1＝這裡重啟過；沒有服務在跑、或要由 server 自己重啟時是 0。
 viple_maybe_restart() {
-  if [ ! -d /run/systemd/system ] || ! command -v systemctl >/dev/null 2>&1; then
+  vp_restarted=0
+  if [ ! -d "${viple_systemd_dir:-/run/systemd/system}" ] || ! command -v systemctl >/dev/null 2>&1; then
     echo "systemd is not running; skipped service restart"
     return 0
   fi
-  unit=app-app.viplestream.server.service
-  if systemctl is-active --quiet -- "$unit"; then
-    systemctl restart -- "$unit" || return 1
-    systemctl is-active --quiet -- "$unit" || return 1
-    echo "restarted $unit"
+  # 系統安裝（root 經 pkexec／sudo 執行）通常走這裡：由使用者身分的 server 自己重啟，腳本沒有它的 systemd 可用。
+  # §REVIEW-1223 R9-M1：這條路不加「沒在服務就換回舊版」：那需要一個留在單元外、有 root 身分的行程等到重啟之後，
+  # 也就是把提權授權的效力延長到更新對話之外。切換前的試跑（viple_probe_binary）仍然會擋下開不起來的版本。
+  if viple_in_own_unit; then
+    echo "running inside $viple_unit; the server restarts itself"
     return 0
   fi
-  if systemctl --user is-active --quiet -- "$unit" 2>/dev/null; then
-    systemctl --user restart -- "$unit" || return 1
-    systemctl --user is-active --quiet -- "$unit" || return 1
-    echo "restarted user $unit"
+  vh_user=0
+  if ! viple_ctl is-active --quiet -- "$viple_unit"; then
+    vh_user=1
+    viple_ctl is-active --quiet -- "$viple_unit" 2>/dev/null || return 0
+  fi
+  if [ -z "${vh_conf:-}" ] && [ "$vh_user" = 1 ]; then
+    vh_conf=${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/sunshine/sunshine.conf
+  fi
+  vh_need=0
+  if [ -n "$(viple_served_version)" ]; then
+    vh_need=1
+  fi
+  vp_restarted=1
+  viple_ctl restart -- "$viple_unit" || return 1
+  viple_wait_serving "${vp_new:-}" "$vh_need" || return 1
+  echo "restarted $viple_unit"
+  return 0
+}
+
+# 換回舊版之後把服務也拉回舊版。reset-failed：新版反覆啟動失敗可能已經用完重啟次數。
+viple_restart_previous() {
+  if [ "${vp_restarted:-0}" != 1 ]; then
+    return 0
+  fi
+  viple_ctl reset-failed -- "$viple_unit" 2>/dev/null || true
+  if viple_ctl restart -- "$viple_unit" && viple_wait_serving "" "${vh_need:-0}"; then
+    echo "the previous version is running again" >&2
+  else
+    echo "could not bring the previous version back up; check: systemctl --user status $viple_unit" >&2
   fi
   return 0
+}
+
+# §REVIEW-1223 R9-L5：server 在自己的單元外（systemd-run --scope）執行這一個入口。重啟之後 server 已經換了一個行程，
+# 結果檔與套件要由這裡處理。$5＝server 的設定目錄。只有真的重啟過才寫結果；還沒重啟就失敗時 server 還活著，由它回報。
+viple_portable_managed() {
+  vg_arc=$1
+  vg_dir=$5
+  case "$vg_dir" in
+    /*) ;;
+    *)
+      echo "config directory must be absolute" >&2
+      return 4
+      ;;
+  esac
+  if [ -L "$vg_dir" ] || [ ! -d "$vg_dir" ]; then
+    echo "config directory not found: $vg_dir" >&2
+    return 4
+  fi
+  vh_conf=$vg_dir/sunshine.conf
+  vp_restarted=0
+  vg_rc=0
+  viple_portable_apply "$1" "$2" "$3" "$4" || vg_rc=$?
+  if [ "$vp_restarted" = 1 ]; then
+    if [ "$vg_rc" = 0 ]; then
+      viple_write_note "$vg_dir" self_update.result "$vp_new"
+      rm -f -- "$vg_dir/self_update.bad" || true
+    else
+      viple_write_note "$vg_dir" self_update.result "FAILED version $vp_new did not start serving on this PC; the previous version was restored"
+      viple_write_note "$vg_dir" self_update.bad "$vp_new $(date +%s)"
+    fi
+  fi
+  if [ "$vg_rc" = 0 ]; then
+    case "$vg_arc" in
+      "$vg_dir"/update/*) rm -f -- "$vg_arc" || true ;;
+    esac
+  fi
+  return "$vg_rc"
+}
+
+# 先寫暫存檔再改名換入，讀的人不會看到寫到一半的內容
+viple_write_note() {
+  vn_tmp=$(mktemp "$1/.note.XXXXXXXXXX") || return 1
+  if printf '%s\n' "$3" > "$vn_tmp" && mv -f -- "$vn_tmp" "$1/$2"; then
+    return 0
+  fi
+  rm -f -- "$vn_tmp" || true
+  return 1
 }
 
 # 靜態審查 #31：裝到一半失敗（啟動探測、服務重啟）的樹不可以留在版號目錄的名字上，否則同一版之後
@@ -884,6 +1085,7 @@ viple_portable_apply() {
     if [ -n "$vp_backup" ] || [ "$vp_cur_now" != "$vp_new" ]; then
       viple_park_failed
     fi
+    viple_restart_previous
     return 2
   fi
   # 這一版裝成功了，以前失敗留下的那一份、以及同版重裝時搬開的舊樹都不用再留。

@@ -128,7 +128,8 @@ viplestream-server/
   2. 搬到版號目錄；
   3. setcap；
   4. 切 `current`；
-  5. 啟動失敗就切回舊版。
+  5. 啟動失敗就切回舊版。2.1.193 起使用者模式由 `systemd-run --user --scope` 在 server 的單元外執行，重啟後要從本機 `/serverinfo`
+     讀到新版號才算成功，沒做到就切回舊版、重啟，並且不再自動裝同一版。系統安裝由 server 自己重啟，只有切換前的試跑。
 - **安全限制照舊**（polkit 政策檔檔頭，2026-11-20 審查 F1／F3）：不加 sudoers NOPASSWD，也不放寬 auth_admin。
   背景自動更新沒有免密碼 sudo 時停在「待安裝」，跟現在一樣。可攜模式不執行套件裡的腳本，只搬檔案和 setcap，
   比 `.deb` 安全。之後若要做無人值守，前提是 helper 先在 root 那一側驗簽章（另立項目，不在這次範圍）。

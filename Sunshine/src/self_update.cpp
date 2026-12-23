@@ -167,12 +167,24 @@ namespace self_update {
       out << version << ' ' << epoch_now() << '\n';
     }
 
+    /// §REVIEW-1223 R9-M1：在這台起不來而被換回舊版的那一版（更新腳本寫的，一行：版號 epoch 秒）
+    std::string bad_version() {
+      std::ifstream in(platf::appdata() / "self_update.bad");
+      std::string bad;
+      in >> bad;
+      return bad;
+    }
+
+    [[maybe_unused]] void write_bad_version(const std::string &version) {
+      std::ofstream(platf::appdata() / "self_update.bad", std::ios::trunc) << version << ' ' << epoch_now() << '\n';
+    }
+
     bool auto_install_allowed(const std::string &version) {
       std::ifstream in(tried_path());
       std::string tried;
       std::int64_t at = 0;
       if (!(in >> tried >> at)) at = 0;
-      return self_update_policy::auto_install_allowed(tried, at, version, epoch_now());
+      return self_update_policy::auto_install_allowed(tried, at, version, epoch_now(), bad_version());
     }
 
     /// §REVIEW-1223 R9-L3：延後或等授權時留下的套件，下一版出來就用不到了。下載新版前刪掉自家檔名、但不是這一次要用的。
@@ -861,7 +873,8 @@ param(
     [int]$CallerPid = 0,
     [string]$ScriptSha256 = '',
     [string]$PhaseFile = '',
-    [string]$CancelFile = ''
+    [string]$CancelFile = '',
+    [switch]$RecoverOnly
 )
 # 不依賴 script module（Get-FileHash / Expand-Archive 在某些環境的 PSModulePath 下載不到）
 Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
@@ -905,6 +918,411 @@ function Test-Cancelled {
         return $true
     }
     return $false
+}
+# §REVIEW-1223 R9-L1／L2：跨行程互斥。整段換檔期間握著這個檔（不共用）。第二個更新、以及服務啟動時的
+# 中斷還原，都看它判斷「現在有沒有更新在跑」。行程死掉或斷電時控制代碼自動放掉，不會留下過期的鎖。
+# 只有「共用違規」算有人在跑；其他開檔錯誤照舊往下做，不可以因為鎖檔本身有問題就永遠不能更新。
+$script:lockStream = $null
+function Open-UpdateLock {
+    $lockPath = Join-Path $InstallPath 'config\self_update.lock'
+    for ($n = 0; $n -lt 10; $n++) {
+        try {
+            $script:lockStream = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+            return $true
+        }
+        catch {
+            $ex = $_.Exception
+            while ($ex.InnerException) { $ex = $ex.InnerException }
+            if ($ex.HResult -ne -2147024864) {
+                Log ('WARN: cannot open the update lock: ' + $ex.Message)
+                return $true
+            }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    return $false
+}
+function Close-UpdateLock {
+    if ($script:lockStream) { try { $script:lockStream.Dispose() } catch {}; $script:lockStream = $null }
+}
+# §REVIEW-1223 R9-L1：換檔記錄（config\self_update.swap）。每一步「先寫記錄、再動檔案」，斷電後才知道要搬回什麼。
+#   V1 <時間戳>／F <還沒動的檔> <大小與時間>／R <原路徑> <備份路徑>／C <新建的路徑>／S（全部放完，不需要還原）
+$script:journalPath = Join-Path $InstallPath 'config\self_update.swap'
+$script:journal = $null
+function Add-SwapJournal([string]$kind, [string]$a = '', [string]$b = '') {
+    if (-not $script:journal) { return }
+    $bytes = [Text.Encoding]::UTF8.GetBytes($kind + "`t" + $a + "`t" + $b + "`n")
+    $script:journal.Write($bytes, 0, $bytes.Length)
+    $script:journal.Flush($true)
+}
+function Start-SwapJournal([string]$stamp) {
+    $script:journal = [IO.File]::Open($script:journalPath, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    Add-SwapJournal 'V1' $stamp
+}
+function Close-SwapJournal([bool]$remove) {
+    if ($script:journal) { try { $script:journal.Dispose() } catch {}; $script:journal = $null }
+    if ($remove) { Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue }
+}
+# 還原沒做完：把記錄改寫成「未完成」的樣子（拿掉 S 那一行），之後才會再試
+function Reset-SwapJournal {
+    try {
+        $keep = @([IO.File]::ReadAllText($script:journalPath, [Text.Encoding]::UTF8).Split([char]10) | Where-Object { $_ -and -not $_.StartsWith("S`t") })
+        [IO.File]::WriteAllText($script:journalPath, (($keep -join "`n") + "`n"))
+    }
+    catch { Log ('WARN: could not keep the swap record: ' + $_.Exception.Message) }
+}
+function Read-SwapJournal {
+    $renamedList = @()
+    $createdList = @()
+    $stamps = @{}
+    $complete = $false
+    $lines = [IO.File]::ReadAllText($script:journalPath, [Text.Encoding]::UTF8).Split([char]10)
+    # 最後一段沒有換行＝寫到一半：那一步還沒動檔案，不看
+    for ($i = 0; $i -lt $lines.Length - 1; $i++) {
+        $f = $lines[$i].Split([char]9)
+        if ($f[0] -eq 'S') { $complete = $true; continue }
+        if ($f[0] -eq 'R' -and $f.Length -ge 3) {
+            if ((Test-IsPathUnderDirectory $f[1] $InstallPath) -and (Test-IsPathUnderDirectory $f[2] $InstallPath)) {
+                $renamedList += ,@($f[1], $f[2])
+            }
+        }
+        elseif ($f[0] -eq 'F' -and $f.Length -ge 3) { $stamps[$f[1]] = $f[2] }
+        elseif ($f[0] -eq 'C' -and $f.Length -ge 2) {
+            if (Test-IsPathUnderDirectory $f[1] $InstallPath) { $createdList += $f[1] }
+        }
+    }
+    return @{ Complete = $complete; Renamed = $renamedList; Created = $createdList; Stamps = $stamps }
+}
+# <安裝目錄>\viple_files.txt：UTF-16LE、沒有 BOM，一行一個相對路徑。格式與讀的那一方在 own-files.nsh。
+# 只增不減：舊版才有的檔案更新時不會刪，解除安裝仍要認得。
+function Update-InstalledFileList([string]$packageRoot, [string]$installRoot) {
+    $enc = New-Object Text.UnicodeEncoding($false, $false)
+    $listPath = Join-Path $installRoot 'viple_files.txt'
+    $seen = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $lines = New-Object 'Collections.Generic.List[string]'
+    $known = @()
+    if (Test-Path -LiteralPath $listPath -PathType Leaf) { $known = @([IO.File]::ReadAllLines($listPath, $enc)) }
+    $prefix = $packageRoot.TrimEnd([char]92).Length + 1
+    $fresh = @(Get-ChildItem -LiteralPath $packageRoot -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($prefix) } |
+        Where-Object { $_ -notmatch '^(?i)(config|credentials)\\' })
+    foreach ($line in @($known + $fresh)) {
+        if ($line -and $seen.Add($line)) { $lines.Add($line) }
+    }
+    $tmp = $listPath + '.new'
+    [IO.File]::WriteAllLines($tmp, $lines, $enc)
+    Move-Item -LiteralPath $tmp -Destination $listPath -Force
+}
+function Get-FileStamp([string]$path) {
+    $fi = New-Object IO.FileInfo($path)
+    if (-not $fi.Exists) { return 'missing' }
+    return ([string]$fi.Length + '|' + $fi.LastWriteTimeUtc.Ticks)
+}
+# 照相反順序把舊檔搬回去、刪掉這次新建的項目。回傳沒做成的步數。
+# $tolerant：從換檔記錄還原時用。記錄比動作早寫，備份不存在代表那一步還沒做（或已經搬回去），不算失敗。
+function Invoke-Rollback($renamedList, $createdList, [string]$stamp, [bool]$tolerant) {
+    $failures = 0
+    $renamedList = @($renamedList)
+    $createdList = @($createdList)
+    for ($i = $renamedList.Count - 1; $i -ge 0; $i--) {
+        $dst = $renamedList[$i][0]; $old = $renamedList[$i][1]
+        $rb = $null
+        try {
+            # 先確認備份在才讓開新檔：備份不見時留著新檔，比留一個洞好
+            if (-not (Test-Path -LiteralPath $old)) {
+                if ($tolerant) { continue }
+                $failures++
+                Log ('ERROR: rollback backup missing: ' + $old + ' (target ' + $dst + ')')
+                continue
+            }
+            if (Test-Path -LiteralPath $dst) {
+                # 先把新檔改名讓開（被載入的檔案不能直接刪），舊檔移回成功後才刪讓開的檔
+                $rb = New-OldBackupPath $dst ($stamp + '-rb')
+                try {
+                    Move-Item -LiteralPath $dst -Destination $rb -Force -ErrorAction Stop
+                }
+                catch {
+                    $failures++
+                    Log ('ERROR: rollback could not move aside ' + $dst + ' -> ' + $rb + ': ' + $_.Exception.Message)
+                    continue
+                }
+            }
+            try {
+                Move-Item -LiteralPath $old -Destination $dst -Force -ErrorAction Stop
+            }
+            catch {
+                $failures++
+                Log ('ERROR: rollback could not restore ' + $old + ' -> ' + $dst + ': ' + $_.Exception.Message)
+                if ($rb) { Log ('ERROR: rollback left new entry at ' + $rb) }
+                continue
+            }
+            if ($rb) {
+                try { Remove-Item -LiteralPath $rb -Recurse -Force -ErrorAction Stop }
+                catch {
+                    Log ('WARN: rollback restored ' + $dst + ' but could not delete ' + $rb + ': ' + $_.Exception.Message)
+                }
+            }
+        }
+        catch {
+            $failures++
+            Log ('ERROR: rollback failed for ' + $dst + ': ' + $_.Exception.Message)
+            if ($rb) { Log ('ERROR: rollback left new entry at ' + $rb) }
+        }
+    }
+    # §REVIEW-1215 R021：移除本次新建、原本不存在的項目
+    for ($i = $createdList.Count - 1; $i -ge 0; $i--) {
+        if (-not (Test-Path -LiteralPath $createdList[$i])) { continue }
+        try { Remove-Item -LiteralPath $createdList[$i] -Recurse -Force -ErrorAction Stop }
+        catch { Log ('ERROR: rollback cleanup failed for ' + $createdList[$i] + ': ' + $_.Exception.Message) }
+        if (Test-Path -LiteralPath $createdList[$i]) {
+            $failures++
+            Log ('ERROR: rollback leftover could not be removed: ' + $createdList[$i])
+        }
+    }
+    return [int]$failures
+}
+# §REVIEW-1223 R9-L1：上一次換檔被中斷（斷電、當機）就先還原成換檔前的樣子。回傳沒做成的步數。
+# 沒有這一步的話，下面清 *.old 會把唯一完好的那一份刪掉。
+function Restore-InterruptedSwap {
+    if (-not (Test-Path -LiteralPath $script:journalPath -PathType Leaf)) { return 0 }
+    $j = Read-SwapJournal
+    if ($j.Complete) {
+        Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue
+        return 0
+    }
+    # 中斷之後有人重新安裝或手動解壓蓋過去：那些「還沒動」的檔會跟記錄不同。這時搬回舊檔會變成新舊混雜，所以不還原。
+    $touched = @($j.Renamed | ForEach-Object { $_[0] })
+    foreach ($path in @($j.Stamps.Keys)) {
+        if ($touched -notcontains $path -and (Get-FileStamp $path) -ne $j.Stamps[$path]) {
+            Log 'an earlier update was interrupted, but the files were replaced since; dropping its record'
+            Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue
+            return 0
+        }
+    }
+    Log ('previous update was interrupted while replacing files; restoring ' + @($j.Renamed).Count + ' entries')
+    $failed = Invoke-Rollback $j.Renamed $j.Created (Get-Date -Format 'yyyyMMddHHmmss') $true
+    if ($failed -eq 0) {
+        Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue
+        Log 'interrupted update restored'
+    }
+    else {
+        Log ('ERROR: interrupted update not fully restored (' + $failed + ' step(s) failed); keeping the record for the next try')
+    }
+    return [int]$failed
+}
+# §REVIEW-1223 R9-L2：以前提早結束或被砍掉的更新留下的暫存。只刪一天以上的。
+function Remove-StaleStages([string]$dir) {
+    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return }
+    $limit = (Get-Date).AddDays(-1)
+    foreach ($d in @(Get-ChildItem -LiteralPath $dir -Directory -Force -ErrorAction SilentlyContinue)) {
+        if ($d.Name -notmatch '^(stage|elevated)-[0-9a-f]{32}$' -or $d.CreationTime -gt $limit) { continue }
+        try { Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction Stop; Log ('removed stale ' + $d.Name) }
+        catch { Log ('WARN: could not remove stale ' + $d.Name + ': ' + $_.Exception.Message) }
+    }
+}
+# 安裝目錄底下、指定名稱的行程（比到目錄邊界）。發起更新的 CLI 行程（CallerPid）除外：它在等我們回報。
+function Get-InstallProcess([string[]]$names) {
+    return @(Get-Process -Name $names -ErrorAction SilentlyContinue | Where-Object {
+            $_.Id -ne $CallerPid -and (Test-IsPathUnderDirectory $_.Path $InstallPath)
+        })
+}
+# 停服務並收掉安裝目錄下的 server。回傳 $false＝服務停不下來。
+function Stop-ServerForSwap {
+    if ($serviceMode) {
+        Log 'stopping service'
+        Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
+        $tries = 0
+        while ((Get-Service -Name $ServiceName).Status -ne 'Stopped' -and $tries -lt 30) { Start-Sleep -Seconds 1; $tries++ }
+        if ((Get-Service -Name $ServiceName).Status -ne 'Stopped') {
+            Log 'service did not stop in 30 s; force killing'
+            Get-InstallProcess @('viplestream-svc', 'viplestream-server') | Stop-Process -Force -ErrorAction SilentlyContinue
+            $tries = 0
+            while ((Get-Service -Name $ServiceName).Status -ne 'Stopped' -and $tries -lt 10) { Start-Sleep -Seconds 1; $tries++ }
+        }
+        if ((Get-Service -Name $ServiceName).Status -ne 'Stopped') { return $false }
+    }
+    return $true
+}
+function Stop-LeftoverServers {
+    Get-InstallProcess @('viplestream-server') | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+}
+# ---- §REVIEW-1223 R9-M1：新版真的在服務才算更新成功 ----
+# 服務一啟動就回報 Running，過幾秒才去開 server；server 開不起來時服務仍是 Running。所以要看 server 本身：
+# 從本機 /serverinfo 讀得到新版號、而且同一個行程穩定一段時間。
+function Initialize-NativeHelpers {
+    try {
+        if (-not ('VipleSelfUpdate.Native' -as [type])) {
+            Add-Type -Namespace VipleSelfUpdate -Name Native -ErrorAction Stop -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
+[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);
+'@
+        }
+        return $true
+    }
+    catch { return $false }
+}
+# 沒有主控台工作階段時服務本來就不會開 server，這種情況不能當成新版壞了
+function Test-NoConsoleSession {
+    if (-not (Initialize-NativeHelpers)) { return $false }
+    try { return ([VipleSelfUpdate.Native]::WTSGetActiveConsoleSessionId() -eq [uint32]::MaxValue) } catch { return $false }
+}
+function Get-ConfiguredPort {
+    try {
+        $text = [IO.File]::ReadAllText((Join-Path $InstallPath 'config\sunshine.conf'))
+        $m = [regex]::Match($text, '(?m)^\s*port\s*=\s*"?([0-9]{1,5})')
+        if ($m.Success) { return [int]$m.Groups[1].Value }
+    }
+    catch {}
+    return 47989
+}
+# 這個行程正在聽的 TCP 位址。直接看行程，改過埠、綁特定位址、用命令列改埠都對得到；也保證回應的是它、不是別的程式。
+function Get-ListeningEndpoints([int]$procId) {
+    $found = @()
+    try {
+        # 「LISTENING」這個字會翻譯，所以看遠端位址是不是全 0、埠 0
+        foreach ($line in @(& (Join-Path $env:SystemRoot 'System32\netstat.exe') -ano)) {
+            $m = [regex]::Match([string]$line, '^\s*TCP\s+(\S+):(\d+)\s+(?:0\.0\.0\.0|\[::\]):0\s+\S+\s+(\d+)\s*$')
+            if (-not $m.Success -or [int]$m.Groups[3].Value -ne $procId) { continue }
+            $addr = $m.Groups[1].Value
+            if ($addr -eq '0.0.0.0') { $addr = '127.0.0.1' }
+            elseif ($addr -eq '[::]') { $addr = '[::1]' }
+            $found += ,@($addr, [int]$m.Groups[2].Value)
+        }
+    }
+    catch {}
+    return ,$found
+}
+function Get-ServerInfoVersion([string]$addr, [int]$port) {
+    $resp = $null
+    try {
+        $req = [Net.WebRequest]::Create(('http://{0}:{1}/serverinfo' -f $addr, $port))
+        $req.Proxy = $null
+        $req.KeepAlive = $false
+        $req.Timeout = 10000
+        $req.ReadWriteTimeout = 10000
+        $resp = $req.GetResponse()
+        $reader = New-Object IO.StreamReader($resp.GetResponseStream())
+        $buf = New-Object char[] 65536
+        $n = $reader.ReadBlock($buf, 0, $buf.Length)
+        $m = [regex]::Match((New-Object string($buf, 0, $n)), '<VipleStreamVersion>\s*([0-9][0-9.]*)\s*</VipleStreamVersion>')
+        if ($m.Success) { return $m.Groups[1].Value }
+    }
+    catch {}
+    finally { if ($resp) { $resp.Close() } }
+    return ''
+}
+function Get-RunningServerVersion([int]$procId) {
+    $port = Get-ConfiguredPort
+    $all = Get-ListeningEndpoints $procId
+    $candidates = @($all | Where-Object { $_[1] -eq $port })
+    # 設定檔讀不到（不是管理員）或埠是用命令列給的：逐一問它正在聽的每個埠
+    if ($candidates.Count -eq 0) { $candidates = @($all) }
+    foreach ($ep in $candidates) {
+        $v = Get-ServerInfoVersion $ep[0] $ep[1]
+        if ($v) { return $v }
+    }
+    return ''
+}
+# $needHttp：更新前舊版讀得到 /serverinfo 才要求新版也讀得到。更新前就讀不到（埠被占、設定有問題、server 沒開）時
+# 用同樣的條件量新版沒有意義，會把每一次更新都退回去，只看行程有沒有活穩。
+# 起始期限 90 秒；行程一直活著（慢機器在偵測編碼器、防毒在掃新檔）就延長到 180 秒。
+function Wait-ServerServing([string]$expected, [bool]$needHttp, [int]$baseSeconds = 90, [int]$maxSeconds = 180, [int]$stableSeconds = 10, [int]$aliveSeconds = 30) {
+    $maxRestarts = 2
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $seen = @()
+    $cur = 0
+    $curSince = 0
+    $okSince = -1
+    $lastVersion = ''
+    while ($true) {
+        $procs = @(Get-InstallProcess @('viplestream-server'))
+        $now = $clock.Elapsed.TotalSeconds
+        if ($procs.Count -eq 0) {
+            $cur = 0
+            $okSince = -1
+        }
+        else {
+            if (@($procs | ForEach-Object { $_.Id }) -notcontains $cur) {
+                $cur = $procs[0].Id
+                $curSince = $now
+                $okSince = -1
+                $seen += $cur
+                if ($seen.Count -gt $maxRestarts + 1) {
+                    return @{ Ok = $false; Unknown = $false; Reason = ('the server keeps restarting (' + $seen.Count + ' starts in ' + [int]$now + ' s)') }
+                }
+            }
+            $v = Get-RunningServerVersion $cur
+            $now = $clock.Elapsed.TotalSeconds
+            if ($v) { $lastVersion = $v }
+            if ($v -and (-not $expected -or $v -eq $expected)) {
+                if ($okSince -lt 0) {
+                    $okSince = $now
+                    Log ('server answers /serverinfo with version ' + $v + ' after ' + [int]$now + ' s')
+                }
+                if ($now - $okSince -ge $stableSeconds) { return @{ Ok = $true; Unknown = $false; Reason = '' } }
+            }
+            else { $okSince = -1 }
+            if (-not $needHttp -and $now - $curSince -ge $aliveSeconds) {
+                Log 'server process is stable; /serverinfo was not reachable before the update either, so it is not required'
+                return @{ Ok = $true; Unknown = $false; Reason = '' }
+            }
+        }
+        if ($now -ge $baseSeconds) {
+            $alive = $cur -ne 0 -and ($now - $curSince) -ge [Math]::Min($aliveSeconds, $baseSeconds)
+            if (-not $alive -or $now -ge $maxSeconds) {
+                if ($serviceMode -and $seen.Count -eq 0 -and (Test-NoConsoleSession)) {
+                    return @{ Ok = $false; Unknown = $true; Reason = 'there is no console session, so the service does not start the server' }
+                }
+                $why = 'the server did not answer /serverinfo'
+                if ($seen.Count -eq 0) { $why = 'the server process never started' }
+                elseif ($cur -eq 0) { $why = 'the server process exited' }
+                elseif ($lastVersion -and $expected -and $lastVersion -ne $expected) { $why = 'the running server reports version ' + $lastVersion }
+                return @{ Ok = $false; Unknown = $false; Reason = ($why + ' within ' + [int]$now + ' s') }
+            }
+        }
+        Start-Sleep -Milliseconds 1000
+    }
+}
+# 動任何檔案之前，先在暫存目錄把新版跑一次 --version（不開連接埠、設定寫在暫存目錄裡）。
+# 開不起來（缺 DLL、啟動就崩、被防毒擋下）就不停服務。跑不出結論（逾時、不能執行）不擋，後面還有上面那一關。
+function Test-NewServerBinary([string]$exePath) {
+    $dir = Split-Path -Parent $exePath
+    $outFile = Join-Path $dir 'viple_probe.out'
+    $errFile = Join-Path $dir 'viple_probe.err'
+    $text = ''
+    try {
+        # 子行程繼承錯誤模式：缺 DLL 時直接以錯誤碼結束，不跳系統對話框
+        if (Initialize-NativeHelpers) { [void][VipleSelfUpdate.Native]::SetErrorMode(0x8003) }
+        $p = Start-Process -FilePath $exePath -ArgumentList '--version' -WorkingDirectory $dir -PassThru -WindowStyle Hidden -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        $null = $p.Handle
+        if (-not $p.WaitForExit(60000)) {
+            try { $p.Kill(); [void]$p.WaitForExit(5000) } catch {}
+            Log 'WARN: the new server did not finish --version in 60 s; continuing'
+            return @{ Ok = $true; Version = '' }
+        }
+        $code = $p.ExitCode
+        try { $text = [IO.File]::ReadAllText($outFile) } catch {}
+        if ($code -ne 0) {
+            Log ('ERROR: the new server exits with code ' + $code + ' (0x' + $code.ToString('X8') + ') for --version')
+            return @{ Ok = $false; Version = '' }
+        }
+    }
+    catch {
+        Log ('WARN: could not try the new server before replacing files: ' + $_.Exception.Message)
+        return @{ Ok = $true; Version = '' }
+    }
+    finally {
+        Remove-Item -LiteralPath $outFile, $errFile -Force -ErrorAction SilentlyContinue
+    }
+    $m = [regex]::Match($text, 'version:\s*([0-9]+(?:\.[0-9]+)+)')
+    if ($m.Success) { return @{ Ok = $true; Version = $m.Groups[1].Value } }
+    return @{ Ok = $true; Version = '' }
+}
+# 這一版在這台起不來：記下來，背景自動更新不再裝同一版（使用者從選單或命令列仍可以裝）
+function Write-BadVersion {
+    if (-not $Version) { return }
+    $epoch = [int64]((Get-Date).ToUniversalTime() - [datetime]'1970-01-01').TotalSeconds
+    try { Set-Content -LiteralPath (Join-Path $InstallPath 'config\self_update.bad') -Value ($Version + ' ' + $epoch) -Encoding ASCII } catch {}
 }
 function Test-FileLocked([string]$path) {
     try {
@@ -1266,6 +1684,7 @@ function Replace-VrDirInPlace([string]$srcVr, [string]$dstVr, [string]$ts) {
         $rel = $sd.FullName.Substring($srcPrefix.Length)
         $dd = Join-Path $dstVr $rel
         if (-not (Test-Path -LiteralPath $dd -PathType Container)) {
+            Add-SwapJournal 'C' $dd
             New-Item -ItemType Directory -Force -Path $dd | Out-Null
             $script:created += $dd
         }
@@ -1277,6 +1696,7 @@ function Replace-VrDirInPlace([string]$srcVr, [string]$dstVr, [string]$ts) {
         $df = Join-Path $dstVr $rel
         $parent = Split-Path -Parent $df
         if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+            Add-SwapJournal 'C' $parent
             New-Item -ItemType Directory -Force -Path $parent | Out-Null
             $script:created += $parent
         }
@@ -1284,11 +1704,13 @@ function Replace-VrDirInPlace([string]$srcVr, [string]$dstVr, [string]$ts) {
             # 先改名挪開再放入新檔：Windows 上被載入的 DLL 不能覆寫但可以同磁碟區改名
             $wasLocked = Test-FileLocked $df
             $aside = New-OldBackupPath $df $ts
+            Add-SwapJournal 'R' $df $aside
             Move-Item -LiteralPath $df -Destination $aside -Force
             $script:renamed += ,@($df, $aside)
             if ($wasLocked) { $movedAside++ }
         }
         else {
+            Add-SwapJournal 'C' $df
             $script:created += $df
         }
         Copy-Item -LiteralPath $sf.FullName -Destination $df -Force
@@ -1301,6 +1723,7 @@ function Replace-VrDirInPlace([string]$srcVr, [string]$dstVr, [string]$ts) {
         if (-not $srcRelSet.Contains($rel)) {
             $wasLocked = Test-FileLocked $df.FullName
             $aside = New-OldBackupPath $df.FullName $ts
+            Add-SwapJournal 'R' $df.FullName $aside
             Move-Item -LiteralPath $df.FullName -Destination $aside -Force
             $script:renamed += ,@($df.FullName, $aside)
             if ($wasLocked) { $movedAside++ }
@@ -1308,6 +1731,83 @@ function Replace-VrDirInPlace([string]$srcVr, [string]$dstVr, [string]$ts) {
     }
 
     return [int]$movedAside
+}
+# Steam Controller 虛擬 HID。用安裝目錄裡目前那一份腳本：更新時裝新版驅動，回滾後再跑一次就換回舊版驅動。
+function Update-HidDriver {
+    # 只有安裝目錄裡有腳本，而且這台本來就有裝置節點或驅動套件，才跑預設模式（不帶 -Reinstall）。
+    # 失敗只記 log，不能丟出例外，否則外層 catch 會把已經蓋好的檔案回滾掉。
+    try {
+        $ErrorActionPreference = 'Continue'
+        $hidScript = $null
+        foreach ($hidCandidate in @(
+                (Join-Path $InstallPath 'Install-VipleSCHid.ps1'),
+                (Join-Path (Join-Path $InstallPath 'sc_hid_driver') 'Install-VipleSCHid.ps1')
+            )) {
+            if (Test-Path -LiteralPath $hidCandidate -PathType Leaf) {
+                $hidScript = $hidCandidate
+                break
+            }
+        }
+        if (-not $hidScript) {
+            Log 'Install-VipleSCHid.ps1 not in the install directory; skipping HID driver update'
+        }
+        else {
+            $hidPresent = $false
+            try {
+                $nodes = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+                        $_.InstanceId -like 'ROOT\*' -and (
+                            $_.InstanceId -like '*VID_28DE&PID_1302*' -or
+                            $_.InstanceId -like '*SteamController*' -or
+                            $_.HardwareID -like '*VID_28DE&PID_1302*' -or
+                            $_.HardwareID -like '*SteamController*'
+                        )
+                    })
+                if ($nodes.Count -gt 0) { $hidPresent = $true }
+            }
+            catch { }
+            if (-not $hidPresent) {
+                try {
+                    $enum = & pnputil.exe /enum-drivers 2>&1 | Out-String
+                    if ($enum -match 'VipleSCHid\.inf') { $hidPresent = $true }
+                }
+                catch { }
+            }
+            if (-not $hidPresent) {
+                Log 'Steam Controller HID not installed; not installing it during update'
+            }
+            else {
+                Log 'Steam Controller HID already present; running Install-VipleSCHid.ps1'
+                $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+                $hidOut = Join-Path $InstallPath 'config\hid_update.log'
+                $hidErr = Join-Path $InstallPath 'config\hid_update.err.log'
+                $p = Start-Process -FilePath $ps51 -ArgumentList @(
+                        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $hidScript + '"')
+                    ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $hidOut -RedirectStandardError $hidErr
+                # 先讓 Process 物件快取 handle，否則 5.1 的 ExitCode 讀出來是空的（§REVIEW-1203 #38）
+                $null = $p.Handle
+                if (-not $p.WaitForExit(180000)) {
+                    try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch { }
+                    Log 'WARN: Install-VipleSCHid.ps1 timed out after 180s'
+                }
+                else {
+                    Log ('Install-VipleSCHid.ps1 exit=' + $p.ExitCode)
+                }
+            }
+        }
+    }
+    catch {
+        Log ('WARN: Steam Controller HID update failed: ' + $_.Exception.Message)
+    }
+}
+# §REVIEW-1223 R9-L1：服務啟動時發現上一次換檔被中斷，會用這個模式把舊檔搬回去（tools\sunshinesvc.cpp）。只還原、不更新。
+if ($RecoverOnly) {
+    if (-not (Open-UpdateLock)) { exit 9 }
+    $failed = 1
+    try { $failed = Restore-InterruptedSwap } catch { Log ('ERROR: recovery failed: ' + $_.Exception.Message) }
+    if ($failed -eq 0) { Write-Result 'FAILED the update was interrupted; the previous version was restored' }
+    Close-UpdateLock
+    if ($failed -eq 0) { exit 0 }
+    exit 1
 }
 Set-Phase 'starting'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -1405,7 +1905,17 @@ $created = @()
 $ts = Get-Date -Format 'yyyyMMddHHmmss'
 $stage = ''
 $secureStage = ''
+$swapStarted = $false
+$keepBackups = $false
+$script:hidTouched = $false
+# §REVIEW-1223 R9-L2：同時只能有一個更新。拿不到鎖就什麼都不動；不寫結果檔，那是正在跑的那一個要寫的。
+if (-not (Open-UpdateLock)) {
+    Log 'ERROR: another update is already in progress; nothing was changed'
+    exit 9
+}
 try {
+    Remove-StaleStages (Join-Path (Join-Path $InstallPath 'config') 'update')
+    Remove-StaleStages $WorkDir
     # §SELF-UPDATE：zip 不在 <install>\config\update（只有 Admin/SYSTEM 可寫）底下時，例如提權的
     # standalone 更新（zip 在 %LOCALAPPDATA%），先複製進受保護的目錄再對複本重算 sha256，之後只用複本，
     # 驗完到解壓之間不會被一般使用者換掉。注意提權後試寫安裝目錄會成功，$needAdmin 在這裡是 false，
@@ -1452,6 +1962,22 @@ try {
     $exe = Get-ChildItem -Path $stage -Recurse -File -Force -Filter 'viplestream-server.exe' | Select-Object -First 1
     if (-not $exe) { Log 'ERROR: viplestream-server.exe not found in package'; Write-Result 'FAILED package has no server exe'; exit 2 }
     $root = $exe.DirectoryName
+    # §REVIEW-1223 R9-M1：先試跑新版，開不起來就不停服務
+    $probe = Test-NewServerBinary $exe.FullName
+    if (-not $probe.Ok) {
+        Write-BadVersion
+        Write-Result ('FAILED version ' + $Version + ' does not start on this PC; nothing was changed')
+        exit 10
+    }
+    # 換檔後要看到的版號：以那支程式自己報的為準
+    $expectedVersion = $probe.Version
+    if (-not $expectedVersion) { $expectedVersion = $Version }
+    # 換檔前舊版讀不讀得到 /serverinfo：決定換檔後能不能用同一個方法判斷
+    $servedBefore = $false
+    foreach ($sp in @(Get-InstallProcess @('viplestream-server'))) {
+        if (Get-RunningServerVersion $sp.Id) { $servedBefore = $true; break }
+    }
+    Log ('new server probed: version=' + $probe.Version + ' servedBefore=' + $servedBefore)
     if (-not $serviceMode -and $ProceedMarker) {
         Set-Content -Path $ProceedMarker -Value 'go' -Encoding ASCII
         Log 'proceed marker written'
@@ -1459,17 +1985,20 @@ try {
     if (Test-Cancelled) { exit 8 }
     if ($serviceMode) {
         Set-Phase 'replacing'
-        Log 'stopping service'
-        Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
-        $tries = 0
-        while ((Get-Service -Name $ServiceName).Status -ne 'Stopped' -and $tries -lt 30) { Start-Sleep -Seconds 1; $tries++ }
-        if ((Get-Service -Name $ServiceName).Status -ne 'Stopped') {
-            Log 'service did not stop in 30 s; force killing'
-            Get-Process -Name 'viplestream-svc','viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ($InstallPath + '*') } | Stop-Process -Force -ErrorAction SilentlyContinue
-            $tries = 0
-            while ((Get-Service -Name $ServiceName).Status -ne 'Stopped' -and $tries -lt 10) { Start-Sleep -Seconds 1; $tries++ }
+        if (-not (Stop-ServerForSwap)) {
+            Log 'ERROR: service still not stopped; aborting without touching files'
+            Write-Result 'FAILED service did not stop'
+            # §REVIEW-1223 R9-L2：停止的要求已經送出去了，它晚一點才停下來時沒有人會再啟動它。等它停、再啟動。
+            for ($n = 0; $n -lt 60; $n++) {
+                if ((Get-Service -Name $ServiceName).Status -eq 'Stopped') {
+                    Start-Service -Name $ServiceName -ErrorAction SilentlyContinue
+                    Log 'service stopped late; started again'
+                    break
+                }
+                Start-Sleep -Seconds 1
+            }
+            exit 5
         }
-        if ((Get-Service -Name $ServiceName).Status -ne 'Stopped') { Log 'ERROR: service still not stopped; aborting without touching files'; Write-Result 'FAILED service did not stop'; exit 5 }
     }
     elseif ($ParentPid -gt 0) {
         Log "waiting for pid $ParentPid to exit"
@@ -1480,8 +2009,9 @@ try {
     if (-not $serviceMode -and (Test-Cancelled)) { exit 8 }
     Set-Phase 'replacing'
     # 收掉 InstallPath 下其他 server 行程；發起更新的 CLI 行程（CallerPid）除外——它在等我們回報
-    Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ($InstallPath + '*') -and $_.Id -ne $CallerPid } | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 500
+    Stop-LeftoverServers
+    # §REVIEW-1223 R9-L1：上一次換檔被中斷就先還原，之後才可以清 *.old
+    if ((Restore-InterruptedSwap) -ne 0) { throw 'a previous update was interrupted and could not be restored' }
     # §4.10：檢查 vr\ 是否被佔用。用 Restart Manager 查佔用者；SteamVR、VR 遊戲／其他行程、
     # 查不到或無法辨識的佔用者一律中止；正面確認只有 Steam 用戶端佔用時改為逐檔就地替換。
     $vrDir = Join-Path $InstallPath 'vr'
@@ -1537,6 +2067,22 @@ try {
         Assert-NoTypeConflict $entry.FullName $dstCheck
     }
     $copied = 0
+    if ($serviceMode) {
+        # 斷電後服務會用這一份還原（<install>\config\update 只有 Admin/SYSTEM 可寫）
+        New-Item -ItemType Directory -Force -Path $secureRoot | Out-Null
+        Copy-Item -LiteralPath $PSCommandPath -Destination (Join-Path $secureRoot 'recover.ps1') -Force
+    }
+    # §REVIEW-1223 R9-M2：安裝程式裝的那一份，解除安裝只刪清單上的檔案；這一版新增的檔案要補進清單
+    if (Test-Path -LiteralPath (Join-Path $InstallPath 'uninstall.exe') -PathType Leaf) {
+        try { Update-InstalledFileList $root $InstallPath }
+        catch { Log ('WARN: could not update the installed file list: ' + $_.Exception.Message) }
+    }
+    Start-SwapJournal $ts
+    $swapStarted = $true
+    foreach ($entry in $topEntries) {
+        $dst = Join-Path $InstallPath $entry.Name
+        if (Test-Path -LiteralPath $dst -PathType Leaf) { Add-SwapJournal 'F' $dst (Get-FileStamp $dst) }
+    }
     foreach ($entry in $topEntries) {
         $dst = Join-Path $InstallPath $entry.Name
         $old = $dst + '.old'
@@ -1553,6 +2099,7 @@ try {
                 continue
             }
             try {
+                Add-SwapJournal 'R' $dst $old
                 Move-Item -LiteralPath $dst -Destination $old -Force
                 $script:renamed += ,@($dst, $old)
                 Copy-Item -LiteralPath $entry.FullName -Destination $dst -Recurse -Force
@@ -1581,11 +2128,13 @@ try {
             }
         }
         if (Test-Path -LiteralPath $dst) {
+            Add-SwapJournal 'R' $dst $old
             Move-Item -LiteralPath $dst -Destination $old -Force
             $script:renamed += ,@($dst, $old)
         }
         else {
             # §REVIEW-1215 R021：本次新建的頂層項目也記下來，回滾時才不會留在安裝目錄
+            Add-SwapJournal 'C' $dst
             $script:created += $dst
         }
         Copy-Item -LiteralPath $entry.FullName -Destination $dst -Recurse -Force
@@ -1600,6 +2149,7 @@ try {
         if (Test-Path -LiteralPath $svcSrc -PathType Leaf) {
             $svcOld = $svcDst + '.old'
             if (Test-Path -LiteralPath $svcOld) { Remove-Item -LiteralPath $svcOld -Force -ErrorAction SilentlyContinue }
+            Add-SwapJournal 'R' $svcDst $svcOld
             Move-Item -LiteralPath $svcDst -Destination $svcOld -Force
             $script:renamed += ,@($svcDst, $svcOld)
             Copy-Item -LiteralPath $svcSrc -Destination $svcDst -Force
@@ -1609,73 +2159,13 @@ try {
             Log 'tools\viplestream-svc.exe present but package has no viplestream-svc.exe; left unchanged'
         }
     }
+    # 檔案都放好了：從這裡斷電就讓新版跑，不必還原
+    Add-SwapJournal 'S'
     Write-Result $Version
     Set-Phase 'restarting'
-    # Steam Controller 虛擬 HID：檔案蓋完、服務拉起之前。
-    # 只有安裝目錄裡有腳本，而且這台本來就有裝置節點或驅動套件，才跑預設模式（不帶 -Reinstall）。
-    # 失敗只記 log，不能丟出例外，否則外層 catch 會把已經蓋好的檔案回滾掉。
-    try {
-        $ErrorActionPreference = 'Continue'
-        $hidScript = $null
-        foreach ($hidCandidate in @(
-                (Join-Path $InstallPath 'Install-VipleSCHid.ps1'),
-                (Join-Path (Join-Path $InstallPath 'sc_hid_driver') 'Install-VipleSCHid.ps1')
-            )) {
-            if (Test-Path -LiteralPath $hidCandidate -PathType Leaf) {
-                $hidScript = $hidCandidate
-                break
-            }
-        }
-        if (-not $hidScript) {
-            Log 'Install-VipleSCHid.ps1 not in the install directory; skipping HID driver update'
-        }
-        else {
-            $hidPresent = $false
-            try {
-                $nodes = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
-                        $_.InstanceId -like 'ROOT\*' -and (
-                            $_.InstanceId -like '*VID_28DE&PID_1302*' -or
-                            $_.InstanceId -like '*SteamController*' -or
-                            $_.HardwareID -like '*VID_28DE&PID_1302*' -or
-                            $_.HardwareID -like '*SteamController*'
-                        )
-                    })
-                if ($nodes.Count -gt 0) { $hidPresent = $true }
-            }
-            catch { }
-            if (-not $hidPresent) {
-                try {
-                    $enum = & pnputil.exe /enum-drivers 2>&1 | Out-String
-                    if ($enum -match 'VipleSCHid\.inf') { $hidPresent = $true }
-                }
-                catch { }
-            }
-            if (-not $hidPresent) {
-                Log 'Steam Controller HID not installed; not installing it during update'
-            }
-            else {
-                Log 'Steam Controller HID already present; running Install-VipleSCHid.ps1'
-                $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-                $hidOut = Join-Path $InstallPath 'config\hid_update.log'
-                $hidErr = Join-Path $InstallPath 'config\hid_update.err.log'
-                $p = Start-Process -FilePath $ps51 -ArgumentList @(
-                        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $hidScript + '"')
-                    ) -PassThru -WindowStyle Hidden -RedirectStandardOutput $hidOut -RedirectStandardError $hidErr
-                # 先讓 Process 物件快取 handle，否則 5.1 的 ExitCode 讀出來是空的（§REVIEW-1203 #38）
-                $null = $p.Handle
-                if (-not $p.WaitForExit(180000)) {
-                    try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch { }
-                    Log 'WARN: Install-VipleSCHid.ps1 timed out after 180s'
-                }
-                else {
-                    Log ('Install-VipleSCHid.ps1 exit=' + $p.ExitCode)
-                }
-            }
-        }
-    }
-    catch {
-        Log ('WARN: Steam Controller HID update failed: ' + $_.Exception.Message)
-    }
+    # Steam Controller 虛擬 HID：檔案蓋完、服務拉起之前（內容見 Update-HidDriver）
+    $script:hidTouched = $true
+    Update-HidDriver
     $ErrorActionPreference = 'Stop'
     if ($serviceMode) {
         # §SELF-UPDATE：舊版手動註冊的服務 ImagePath 可能沒加引號；路徑含空白時 Windows 會
@@ -1724,6 +2214,22 @@ try {
         Log 'relaunching standalone server'
         Start-Process -FilePath (Join-Path $InstallPath 'viplestream-server.exe') -WorkingDirectory $InstallPath
     }
+    # §REVIEW-1223 R9-M1：看到新版真的在服務，才寫 DisplayVersion、才刪備份
+    Set-Phase 'verifying'
+    $health = Wait-ServerServing $expectedVersion $servedBefore
+    if ($health.Unknown) {
+        # 判斷不了就不退，但備份留到下一次更新
+        $keepBackups = $true
+        Log ('WARN: cannot verify the new version: ' + $health.Reason + '; keeping the backups')
+    }
+    elseif (-not $health.Ok) {
+        Write-BadVersion
+        throw ('version ' + $Version + ' did not start serving on this PC: ' + $health.Reason)
+    }
+    else {
+        Log 'new version verified'
+        Remove-Item -LiteralPath (Join-Path $InstallPath 'config\self_update.bad') -Force -ErrorAction SilentlyContinue
+    }
     # §SELF-UPDATE：覆蓋成功而且服務已拉起（或 standalone 已重開）才寫。
     # 登錄不會跟著 zip 走，「新增或移除程式」會停在安裝時的版號。
     # $Version 空不寫，避免把 DisplayVersion 清成空白。寫失敗不回滾：檔案已經是新的。
@@ -1740,20 +2246,20 @@ try {
             Log ('WARN: DisplayVersion not updated: ' + $_.Exception.Message)
         }
     }
+    Close-SwapJournal $true
     $leftoverBackups = 0
     foreach ($pair in $renamed) {
+        if ($keepBackups) { break }
         try { Remove-Item -LiteralPath $pair[1] -Recurse -Force -ErrorAction Stop }
         catch { $leftoverBackups++ }
     }
     if ($leftoverBackups -gt 0) {
         Log ("cleanup: $leftoverBackups leftover backup(s) could not be removed; will retry on next update")
     }
-    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
     # 只刪自己下載到工作目錄的套件；使用者以 CLI 指定的路徑（例如 release 下的 zip）不能動
     if ($ZipPath.StartsWith($WorkDir.TrimEnd([char]92) + [string][char]92, [StringComparison]::OrdinalIgnoreCase)) {
         Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue
     }
-    if ($secureStage) { Remove-Item -LiteralPath $secureStage -Recurse -Force -ErrorAction SilentlyContinue }
     Set-Phase 'done'
     Log 'self-update done'
     exit 0
@@ -1762,62 +2268,23 @@ catch {
     $updateError = $_.Exception.Message
     Set-Phase 'failed'
     Log ('ERROR: ' + $updateError)
-    Log ('rolling back ' + $renamed.Count + ' entries')
-    $rollbackFailures = 0
-    for ($i = $renamed.Count - 1; $i -ge 0; $i--) {
-        $dst = $renamed[$i][0]; $old = $renamed[$i][1]
-        $rb = $null
+    if ($swapStarted -and ($renamed.Count + $created.Count) -gt 0) {
+        # §REVIEW-1223 R9-M1：新版已經被拉起來時，要先停掉才換得回去
+        Close-SwapJournal $false
         try {
-            if (Test-Path -LiteralPath $dst) {
-                # 先把新檔改名讓開（被載入的檔案不能直接刪），舊檔移回成功後才刪讓開的檔
-                $rb = New-OldBackupPath $dst ($ts + '-rb')
-                try {
-                    Move-Item -LiteralPath $dst -Destination $rb -Force -ErrorAction Stop
-                }
-                catch {
-                    $rollbackFailures++
-                    Log ('ERROR: rollback could not move aside ' + $dst + ' -> ' + $rb + ': ' + $_.Exception.Message)
-                    continue
-                }
-            }
-            if (-not (Test-Path -LiteralPath $old)) {
-                $rollbackFailures++
-                Log ('ERROR: rollback backup missing: ' + $old + ' (target ' + $dst + ')')
-                if ($rb) { Log ('ERROR: rollback left new entry at ' + $rb) }
-                continue
-            }
-            try {
-                Move-Item -LiteralPath $old -Destination $dst -Force -ErrorAction Stop
-            }
-            catch {
-                $rollbackFailures++
-                Log ('ERROR: rollback could not restore ' + $old + ' -> ' + $dst + ': ' + $_.Exception.Message)
-                if ($rb) { Log ('ERROR: rollback left new entry at ' + $rb) }
-                continue
-            }
-            if ($rb) {
-                try { Remove-Item -LiteralPath $rb -Recurse -Force -ErrorAction Stop }
-                catch {
-                    Log ('WARN: rollback restored ' + $dst + ' but could not delete ' + $rb + ': ' + $_.Exception.Message)
-                }
-            }
+            if (-not (Stop-ServerForSwap)) { Log 'WARN: the service did not stop before the rollback' }
+            Stop-LeftoverServers
         }
-        catch {
-            $rollbackFailures++
-            Log ('ERROR: rollback failed for ' + $dst + ': ' + $_.Exception.Message)
-            if ($rb) { Log ('ERROR: rollback left new entry at ' + $rb) }
-        }
+        catch { Log ('WARN: could not stop the server before the rollback: ' + $_.Exception.Message) }
     }
-    # §REVIEW-1215 R021：移除本次新建、原本不存在的頂層項目
-    for ($i = $created.Count - 1; $i -ge 0; $i--) {
-        if (-not (Test-Path -LiteralPath $created[$i])) { continue }
-        try { Remove-Item -LiteralPath $created[$i] -Recurse -Force -ErrorAction Stop }
-        catch { Log ('ERROR: rollback cleanup failed for ' + $created[$i] + ': ' + $_.Exception.Message) }
-        if (Test-Path -LiteralPath $created[$i]) {
-            $rollbackFailures++
-            Log ('ERROR: rollback leftover could not be removed: ' + $created[$i])
-        }
+    Log ('rolling back ' + $renamed.Count + ' entries')
+    $rollbackFailures = Invoke-Rollback $renamed $created $ts $false
+    # 還原不完整時記錄留著（去掉「已完成」的標記），下一次啟動服務或更新時再試
+    if ($swapStarted) {
+        if ($rollbackFailures -eq 0) { Close-SwapJournal $true }
+        else { Reset-SwapJournal }
     }
+    if ($script:hidTouched) { Update-HidDriver }
     if ($rollbackFailures -gt 0) {
         Log ('ERROR: rollback incomplete (' + $rollbackFailures + ' step(s) failed); vr\ may be incomplete')
         Write-Result ('FAILED ' + $updateError + '; rollback incomplete (' + $rollbackFailures + ' step(s) failed); vr\ may be incomplete')
@@ -1828,13 +2295,24 @@ catch {
     }
     try {
         if ($serviceMode) { Start-Service -Name $ServiceName -ErrorAction SilentlyContinue }
-        elseif (-not (Get-Process -Name 'viplestream-server' -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ($InstallPath + '*') })) {
+        elseif (@(Get-InstallProcess @('viplestream-server')).Count -eq 0) {
             Start-Process -FilePath (Join-Path $InstallPath 'viplestream-server.exe') -WorkingDirectory $InstallPath
         }
+        if ($swapStarted) {
+            $back = Wait-ServerServing '' $servedBefore
+            if ($back.Ok) { Log 'the previous version is serving again' }
+            else { Log ('ERROR: the previous version is not serving after the rollback: ' + $back.Reason) }
+        }
     } catch {}
-    if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
-    if ($secureStage) { Remove-Item -LiteralPath $secureStage -Recurse -Force -ErrorAction SilentlyContinue }
     exit 1
+}
+finally {
+    # §REVIEW-1223 R9-L2：上面每一個 exit 都會經過這裡，解開的整包不留在主機上
+    Close-SwapJournal $false
+    foreach ($tmp in @($stage, $secureStage)) {
+        if ($tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    Close-UpdateLock
 }
 )PS1";
 
@@ -1888,10 +2366,7 @@ catch {
       if (error) *error = "updater timed out " + std::string(what) + " before replacing files; terminated";
     }
 
-    // §REVIEW-1215 SV-R021：不修——同一個安裝目錄沒有跨行程互斥（g_busy 只擋同一個行程），服務的自動安裝與管理員手動
-    // --self-update、或逾時判成 left running 後再按一次安裝，兩個更新腳本可以同時換檔。要在內嵌的 PowerShell 腳本加具名 mutex
-    // 或 lock 檔、新增一個專用 exit code 並讓 C++ 端回報「已有更新在進行」：動到更新腳本的流程與結束碼（對外契約），
-    // 也要過發佈前的 update_e2e 閘門才知道沒有把正常更新擋掉，這裡不能執行。兩個更新要在同一段時間內重疊才會發生。
+    // §REVIEW-1223 R9-L2：同一個安裝目錄的跨行程互斥在更新腳本裡（config\self_update.lock），第二個以結束碼 9 結束、什麼都不動。
     bool launch_updater(const std::filesystem::path &script, const std::filesystem::path &package,
                         const std::string &package_sha, const std::string &script_sha, const release_info &rel,
                         const std::filesystem::path &work, const std::filesystem::path &marker,
@@ -2116,8 +2591,19 @@ catch {
       return self_update_policy::systemd_restarts_main_pid(out, static_cast<long>(::getpid()));
     }
 
+    bool executable_in_path(const char *name) {
+      for (const char *dir : {"/usr/bin/", "/bin/", "/usr/local/bin/"}) {
+        if (::access((std::string(dir) + name).c_str(), X_OK) == 0) return true;
+      }
+      return false;
+    }
+
+    constexpr int kHandedOff = -2;  ///< run_argv：server 要關了，子行程留著自己做完
+    std::atomic<bool> g_handed_off {false};  ///< 重啟與結果檔交給單元外的更新腳本
+
     // fork/execvp（不經 shell、不需引號逃逸），stdout/stderr 導向 log 檔
-    int run_argv(const std::vector<std::string> &argv, const std::filesystem::path &log) {
+    // leave_on_cancel：關機時不結束子行程，直接回 kHandedOff
+    int run_argv(const std::vector<std::string> &argv, const std::filesystem::path &log, bool leave_on_cancel = false) {
       std::vector<char *> args;
       for (const auto &a : argv) args.push_back(const_cast<char *>(a.c_str()));
       args.push_back(nullptr);
@@ -2152,6 +2638,7 @@ catch {
           return -1;
         }
         if (g_cancel.load()) {
+          if (leave_on_cancel) return kHandedOff;
           BOOST_LOG(info) << "[VIPLE-UPDATE] cancelling child process during shutdown";
           kill(pid, SIGTERM);
           bool reaped = false;
@@ -2198,7 +2685,7 @@ catch {
       return {};
     }
 
-    bool apply_linux(const std::filesystem::path &package, const release_info &rel, std::string *error) {
+    bool apply_linux(const std::filesystem::path &package, const release_info &rel, bool tray_mode, std::string *error) {
       const auto dir = update_dir();
       if (dir.empty()) {
         if (error) *error = "update directory is not private (refusing to run installer)";
@@ -2210,7 +2697,11 @@ catch {
       // §REVIEW-1215 R021：已知沒有 root 端 helper 時，備援腳本放在目前使用者 0700 目錄並由 root 執行，
       // 同 uid 的其他行程可在授權前替換；這是既有決策（§SELF-UPDATE (4)），可攜版尚無可搬移的 root helper，
       // 保留備援以免舊版或可攜版無法更新。
-      if (helper.empty()) {
+      const auto runtime = linux_runtime_layout();
+      const bool user_portable = runtime.kind == linux_install_kind::portable &&
+                                 runtime.root.find("/.local/opt/viplestream-server") != std::string::npos && ::geteuid() != 0;
+      // 使用者模式的可攜版不需要 root 端的 helper，一律用跟這支程式同一版的內嵌腳本
+      if (helper.empty() || user_portable) {
         std::ofstream out(script, std::ios::binary | std::ios::trunc);
         if (!out) {
           if (error) *error = "cannot write " + script.string();
@@ -2311,6 +2802,33 @@ catch {
         return pk_rc;
       };
       if (portable && user_mode && ::geteuid() != 0) {
+        // §REVIEW-1223 R9-L5／M1：server 是自己的 systemd 單元時，更新腳本要跑在單元外面，否則它重啟單元的那一刻自己也被
+        // 結束，「新版沒在服務就換回舊版」永遠做不到。systemd-run --scope 在新的 cgroup 裡直接變成那支腳本（同一個 PID）。
+        // 重啟之後這個行程就不在了：結果檔與刪套件都由腳本做。沒有 systemd-run 或開不了 scope 時走下面原本的路，
+        // 腳本看得出自己在單元裡，不重啟，由 server 自己來。
+        if (tray_mode && systemd_will_restart_us() && executable_in_path("systemd-run")) {
+          const std::vector<std::string> scope {"systemd-run", "--user", "--scope", "--collect", "--quiet", "--"};
+          auto probe = scope;
+          probe.push_back("true");
+          if (run_argv(probe, log) == 0) {
+            auto managed = scope;
+            managed.insert(managed.end(), {"/bin/sh", script.string(), "--portable-managed", package_abs.string(), sha,
+                                           layout.root, reinstall, platf::appdata().string()});
+            rc = run_argv(managed, log, true);
+            if (rc == kHandedOff) {
+              g_handed_off.store(true);
+              return true;
+            }
+            BOOST_LOG(info) << "[VIPLE-UPDATE] supervised portable update rc=" << rc;
+            if (rc == 2) write_bad_version(rel.version);
+            if (rc != 0) {
+              if (error) *error = "package install failed (rc " + std::to_string(rc) + ")\n" + log_tail(log, 4);
+              return false;
+            }
+            return true;
+          }
+          BOOST_LOG(info) << "[VIPLE-UPDATE] cannot start a systemd scope; updating without it";
+        }
         // 使用者模式搬檔不需要 root。setcap 才另外要一次授權，失敗只警告，不把更新判失敗。
         rc = run_argv(base, log);
         BOOST_LOG(info) << "[VIPLE-UPDATE] user portable path rc=" << rc;
@@ -2338,6 +2856,14 @@ catch {
           return false;
         }
       }
+      if (rc == 5 && !portable) {
+        // §REVIEW-1223 R9-M1：套件裝上去了，但新程式試跑失敗。這個行程還是舊版、還在服務，所以不重啟；也不再自動裝這一版。
+        write_bad_version(rel.version);
+        if (error) *error = "version " + rel.version + " was installed but does not start on this PC. The server keeps running the previous version until it is restarted.";
+        return false;
+      }
+      // 可攜版的 2 只有「試跑失敗」與「重啟失敗」兩種，都已經換回舊版
+      if (rc == 2 && portable) write_bad_version(rel.version);
       if (rc != 0) {
         if (error) *error = "package install failed (rc " + std::to_string(rc) + ")\n" + log_tail(log, 4);
         return false;
@@ -2569,8 +3095,7 @@ catch {
 #else
     // 可攜版遇到非 tar.zst、dpkg 安裝遇到 tar.zst，都要在 apply_linux 裡講明原因再拒絕。
     // 這裡若先用 looks_like_package 擋下，那兩句不會被執行到。
-    (void) tray_mode;
-    return apply_linux(package, rel, error);
+    return apply_linux(package, rel, tray_mode, error);
 #endif
   }
 
@@ -2765,7 +3290,15 @@ catch {
 #ifndef _WIN32
       // Linux：套件已裝好。systemd 會重啟我們時直接退出交給它；
       // 否則 platf::restart()（linux/misc.cpp 已處理 /proc/self/exe 的 " (deleted)" 尾綴）。
+      if (g_handed_off.load()) {
+        BOOST_LOG(info) << "[VIPLE-UPDATE] the update script restarts the server and checks the new version";
+        return;
+      }
       write_result(target.version);
+      {
+        std::error_code bad_ec;
+        std::filesystem::remove(platf::appdata() / "self_update.bad", bad_ec);
+      }
       {
         std::lock_guard<std::mutex> lg(g_pending_mtx);
         g_pending.reset();
@@ -2828,6 +3361,13 @@ catch {
         if (!pend || g_auto_announced == pend->version) return;
         g_auto_announced = pend->version;
         mode = g_auto_mode;
+      }
+      if (mode == "install" && self_update_policy::is_bad_version(bad_version(), pend->version)) {
+        // §REVIEW-1223 R9-M1：這一版在這台起不來、已經換回舊版。不再自動裝，也不說「會自動安裝」。
+        BOOST_LOG(info) << "[VIPLE-UPDATE] v" << pend->version << " did not start on this PC before; it will not be installed automatically";
+        ui_notify()(title, with_summary("Version " + pend->version + " is available, but it did not start on this PC and the previous version was restored. "
+                                        "It will not be installed automatically. You can try it again from the tray menu.", pend->summary));
+        return;
       }
       if (mode == "install") {
 #ifdef _WIN32
@@ -2892,8 +3432,10 @@ catch {
             if (g_auto_tried == pend->version) continue;
           }
           if (!auto_install_allowed(pend->version)) {
+            const bool bad = self_update_policy::is_bad_version(bad_version(), pend->version);
             BOOST_LOG(info) << "[VIPLE-UPDATE] auto install v" << pend->version
-                            << " was already tried within 24 h and did not complete; waiting (the tray menu can still install it)";
+                            << (bad ? " skipped: it did not start on this PC and was rolled back (the tray menu can still install it)" :
+                                      " was already tried within 24 h and did not complete; waiting (the tray menu can still install it)");
             std::lock_guard<std::mutex> lg(g_auto_mtx);
             g_auto_tried = pend->version;
             continue;

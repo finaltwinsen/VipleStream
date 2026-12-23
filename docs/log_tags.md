@@ -4827,6 +4827,44 @@ ERROR: VR update aborted: vr files in use (Restart Manager reported no holding p
 - `ERROR: VR update aborted: vr files in use (holder list unavailable, Restart Manager query failed)`：`Add-Type`／Restart Manager API 失敗，查不到佔用者（`Get-FileLockHolders` 回 `$null`），中止。
 - `ERROR: VR update aborted: vr files in use (Restart Manager reported no holding process)`：有檔案被鎖住，但 Restart Manager 回報空清單（不確定），中止。另外 Steam 名稱行程的 `Path` 讀不到、或登錄讀不到 Steam 安裝目錄時記為 `vr files in use by unknown process(es): <佔用者> (Steam install path unavailable)`；以上 `self_update.result` 都是 `FAILED <同一段原因>`。
 
+### 自我更新：確認新版在服務、中斷還原與互斥（§REVIEW-1223 R9，2.1.193 起）
+
+Windows（`config\self_update.log`，內嵌腳本）：
+
+```
+new server probed: version=<版號> servedBefore=<True|False>
+server answers /serverinfo with version <版號> after <N> s
+server process is stable; /serverinfo was not reachable before the update either, so it is not required
+WARN: cannot verify the new version: <原因>; keeping the backups
+the previous version is serving again
+ERROR: the previous version is not serving after the rollback: <原因>
+previous update was interrupted while replacing files; restoring <N> entries
+interrupted update restored
+an earlier update was interrupted, but the files were replaced since; dropping its record
+```
+
+- 更新成功＝新版真的在服務：動檔案前先試跑一次新版（開不起來就以結束碼 10 結束、不動檔案）；重啟後要從本機 `/serverinfo` 讀到新版號而且同一個行程穩定 10 秒，期限 90 秒（行程一直活著就延長到 180 秒）。沒達到就換回舊版、寫 `self_update.result`（`FAILED version …`）與 `self_update.bad`（版號＋時間）。`servedBefore=False`＝更新前舊版就讀不到，這時只要求行程活得穩。
+- `self_update.swap` 是換檔記錄，更新完就刪；開機時服務看到沒做完的記錄會先還原再開 server。`self_update.lock`＝正在更新，第二個更新以結束碼 9 結束、不動任何東西。phase 多一個 `verifying`。
+- `viple_files.txt`（安裝目錄，server 與 client 都有）：安裝程式與自動更新放過的檔案，解除安裝只刪清單上的。
+
+host `[VIPLE-UPDATE]`（`sunshine.log`）：
+
+```
+[VIPLE-UPDATE] auto install v<版號> skipped: it did not start on this PC and was rolled back (the tray menu can still install it)
+[VIPLE-UPDATE] v<版號> did not start on this PC before; it will not be installed automatically
+[VIPLE-UPDATE] installing needs administrator rights; package kept, waiting for tray Install update
+[VIPLE-UPDATE] removed an older downloaded package <檔名>
+[VIPLE-UPDATE] supervised portable update rc=<N>            （Linux 可攜版、使用者模式：更新腳本跑在 server 的單元外）
+[VIPLE-UPDATE] cannot start a systemd scope; updating without it
+[VIPLE-UPDATE] the update script restarts the server and checks the new version
+```
+
+- Linux 可攜版（使用者模式）的確認與換回由腳本做，結果同樣寫在 `self_update.result`／`self_update.bad`，過程在 `~/.config/sunshine/self_update.log`（`server answers /serverinfo with version …`、`the server keeps restarting (N starts in T s)`、`the previous version is running again`）。`.deb` 裝好後試跑失敗回 5：不重啟，舊版繼續服務。
+
+頭盔 `auto-update.log`：`release API failed; using the checksum file`（改讀 `SHA256SUMS`）、`reusing the downloaded <檔名>`、`v<版號> failed to install 3 times; waiting for the next version`。
+
+client `viple_update.log`：`keeping the files of an interrupted update until this one is done: <資料夾>`、`the list of installed files was not updated; …`。
+
 ### §T59：中繼 `/cancel` 逾時與經中繼的 QUIC 憑證指紋（2026-12-22）
 
 host（`Sunshine/src/relay.cpp`）：

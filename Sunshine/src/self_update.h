@@ -18,19 +18,26 @@
  *   service 模式：Stop-Service（逾時強殺、確認 Stopped 才動檔）→ 兩段式 rename .old
  *   再覆蓋、失敗回滾 → Start-Service（確認 Running）。standalone：腳本取得管理員權限並
  *   解壓成功後寫 proceed 標記，server 看到標記才退出，腳本再覆蓋、重新啟動。
- *   腳本會寫 phase（starting → replacing → restarting → done）。C++ 逾時只有明確看到
+ *   腳本會寫 phase（starting → replacing → restarting → verifying → done）。C++ 逾時只有明確看到
  *   starting 才結束腳本；已經 replacing 之後（或讀不到狀態）不中途殺掉，留下讓它完成或
  *   回滾，並把 phase 與處置寫進 <appdata>\self_update.timeout。逾時終止時另寫 cancel 檔，
  *   提升後的子行程即使沒被殺掉，也會在換檔前自己停手。服務 ImagePath 若指到自己的
  *   tools\viplestream-svc.exe，更新後會補成加引號的形式（路徑含空白才正確）。
  *   §SELF-UPDATE：NSIS 真正啟動的是 tools\viplestream-svc.exe，zip 只在根目錄放一份。
  *   那個路徑已存在才用套件裡的同名檔換掉，並跟其他項目共用 .old 回滾；服務已停，檔案不會被鎖。
- *   服務確認 Running（或 standalone 已重開）之後，解除安裝機碼在且版號非空才寫 DisplayVersion，
+ *   §REVIEW-1223 R9-M1：成功的定義是「新版真的在服務」。動檔案前先試跑新版的 --version；重啟後要從本機
+ *   /serverinfo 讀到新版號、而且同一個 server 行程穩定 10 秒（期限 90 秒，行程一直活著就延長到 180 秒）。
+ *   做不到就停服務、換回舊檔、重啟舊版，把版號寫進 self_update.bad，自動更新不再裝同一版。確認之前不刪備份。
+ *   更新前舊版就讀不到 /serverinfo（埠被占、設定有問題）時，只要求新行程活得穩。
+ *   換檔每一步先寫 self_update.swap：斷電後服務（viplestream-svc）或下一次更新先照它還原。
+ *   整段握著 self_update.lock，第二個更新不動任何東西就結束。
+ *   確認之後，解除安裝機碼在且版號非空才寫 DisplayVersion，
  *   避免「新增或移除程式」停在安裝當下的版號，也避免把空白寫進去。
  *   Linux：腳本與 .deb 放 <config>/update（0700、驗 owner）；先 `sudo -n true` 探測，
  *   不行才 pkexec；fork/execvp 不經 shell；apt-get install（--no-remove、鎖逾時、同版
- *   --reinstall），退回 dpkg -i + apt-get -f；成功後由使用者身分寫 result 檔、重啟
- *   （systemd 下直接退出交給 Restart=always）。
+ *   --reinstall），退回 dpkg -i + apt-get -f；裝好後試跑一次，起不來就不重啟（舊版還在記憶體裡服務）。
+ *   成功後由使用者身分寫 result 檔、重啟（systemd 會重啟這個行程時直接退出，否則自己重啟自己）。
+ *   使用者模式的可攜版由單元外的腳本切換、重啟並確認新版在服務，做不到就切回舊版。
  *   §SELF-UPDATE：背景自動安裝沒有免密碼 sudo 時不跑 pkexec（沒人在座位上會每輪彈密碼框或直接失敗）。
  *   套件下載並核對 sha256 後停在待安裝，選單維持 Install update；已核對過的套件不重抓。
  *   重啟後 tray 讀到 <config>/self_update.result 就跳一次「已更新」通知。

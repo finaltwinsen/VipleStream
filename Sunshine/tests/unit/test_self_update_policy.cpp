@@ -314,6 +314,17 @@ TEST(SelfUpdatePolicy, AutoInstallWaitsADayAfterAFailedTry) {
   EXPECT_TRUE(p::auto_install_allowed("2.2.0", 0, "2.2.0", now));  // 檔案壞掉、讀不到時間
 }
 
+TEST(SelfUpdatePolicy, BadVersionIsNeverInstalledAutomatically) {
+  const std::int64_t now = 1'800'000'000;
+  EXPECT_FALSE(p::auto_install_allowed("", 0, "2.1.200", now, "2.1.200"));
+  // 過了一天的重試期限也不裝同一個壞版本
+  EXPECT_FALSE(p::auto_install_allowed("2.1.200", now - 10 * p::auto_retry_seconds, "2.1.200", now, "2.1.200"));
+  // 下一版不受影響
+  EXPECT_TRUE(p::auto_install_allowed("2.1.200", now, "2.1.201", now, "2.1.200"));
+  EXPECT_TRUE(p::auto_install_allowed("", 0, "2.1.200", now, ""));
+  EXPECT_FALSE(p::is_bad_version("", ""));
+}
+
 TEST(SelfUpdatePolicy, StalePackagesMatchOurFullFileNameOnly) {
   const char *keep = "VipleStream-Server-2.1.200-linux-x64.deb";
   EXPECT_FALSE(p::is_stale_server_package(keep, keep));

@@ -29,8 +29,10 @@
 # Usage:
 #   self-update <package.deb> <sha256 hex> <reinstall: 0 | 1>
 #   self-update --portable <archive.tar.zst> <sha256 hex> <install-root> <reinstall: 0 | 1>
+#   self-update --portable-managed <archive.tar.zst> <sha256 hex> <install-root> <reinstall: 0 | 1> <server config dir>
 #   self-update --portable-setcap <install-root>
-# Exit: 0 installed; 2 install failed; 3 interrupted; 4 rejected (bad arguments / verification failed).
+# Exit: 0 installed; 2 install failed; 3 interrupted; 4 rejected (bad arguments / verification failed);
+#       5 the .deb is installed but the new program does not start.
 #
 # --portable 只搬檔、核對 MANIFEST、setcap、切 current。不執行套件裡的 install.sh 或任何維護腳本。
 # 使用者模式（~/.local/opt）搬檔不需要 root；--portable-setcap 才要 root。
@@ -57,6 +59,12 @@ fi
 if [ "${1:-}" = "--portable" ]; then
   [ "$#" -eq 5 ] || { echo "usage: self-update --portable <archive> <sha256> <install-root> <0|1>"; exit 4; }
   viple_portable_apply "$2" "$3" "$4" "$5"
+  exit $?
+fi
+if [ "${1:-}" = "--portable-managed" ]; then
+  [ "$#" -eq 6 ] || { echo "usage: self-update --portable-managed <archive> <sha256> <install-root> <0|1> <config dir>"; exit 4; }
+  shift
+  viple_portable_managed "$@"
   exit $?
 fi
 if [ "${1:-}" = "--portable-setcap" ]; then
@@ -151,10 +159,28 @@ if command -v apt-get >/dev/null 2>&1; then
   if [ "$SAME" = "1" ] && [ "$REINSTALL" = "1" ]; then
     set -- "$@" --reinstall
   fi
-  apt-get install "$@" "$DEB" && exit 0
-  echo "apt-get install failed; trying dpkg -i + apt-get -f install"
-  dpkg -i "$DEB" && apt-get -f install -y --no-remove && exit 0
-  exit 2
+  if ! apt-get install "$@" "$DEB"; then
+    echo "apt-get install failed; trying dpkg -i + apt-get -f install"
+    dpkg -i "$DEB" && apt-get -f install -y --no-remove || exit 2
+  fi
+else
+  dpkg -i "$DEB" || exit 2
 fi
-dpkg -i "$DEB" || exit 2
+
+# §REVIEW-1223 R9-M1：裝好後先試跑一次。起不來就回 5，呼叫端不重啟——正在執行的舊版（程式還在記憶體裡）繼續服務，
+# 比換成一個開不起來的版本好。相依套件要裝完才齊，所以不能在安裝前試。
+# 沒有做到「自動換回舊的 .deb」：主機上沒有舊版的套件檔（裝完就刪，發佈頁也不保證還在），dpkg 又不能從已裝的檔案
+# 還原；要做就得每次多留一份約 100 MB 的舊套件給 root 降版，而這支 helper 是刻意拒絕降版的（審查 F6）。
+BIN=$(readlink -f -- /usr/bin/viplestream-server 2>/dev/null || true)
+if [ -n "$BIN" ] && [ -f "$BIN" ]; then
+  viple_probe_file "$BIN"
+  PROBE_RC=$?
+  case "$PROBE_RC" in
+    0 | 124 | 137) ;;  # 逾時（慢機器）不算起不來
+    *)
+      echo "installed viplestream-server $NEWV, but it does not start (exit $PROBE_RC)"
+      exit 5
+      ;;
+  esac
+fi
 exit 0
