@@ -52,6 +52,8 @@ private:
     void sendKey(QEvent::Type type, Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier);
 
     void updateTimerState();
+
+    void pumpGamepadEvents();
     int pollIntervalMs() const;
 
 private slots:

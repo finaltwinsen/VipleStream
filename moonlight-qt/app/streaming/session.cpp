@@ -10243,6 +10243,9 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+    // §REVIEW-1223 U1（上游 moonlight-qt 460da951）：不修——上游在這裡就先 LiInterruptConnection()，免得收尾途中又冒出終止回呼。
+    // 使用者主動退出後才到的終止錯誤這裡已經有 m_UserInitiatedQuit 處理（見 clConnectionTerminated），回呼執行緒由
+    // LiStopConnection() 等完才返回；提早中斷會讓控制串流的收送迴圈先停，下面放開按鍵與 Steam Controller 收尾的封包就送不完
     // §VR：主迴圈已結束，佇列裡還沒處理的 VR_S2C 副本（clVrMessage 以 SDL_malloc 複製）
     // 不會再被 handleVrMessage 釋放。連線執行緒還沒停，最多排 16 批就停，避免對方一直灌就走不到 LiStopConnection。
     // LiStopConnection 之後還會再排一次（那次不設上限）。

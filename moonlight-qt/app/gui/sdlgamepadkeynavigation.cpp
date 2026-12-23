@@ -134,11 +134,7 @@ void SdlGamepadKeyNavigation::enable()
     // on first init of the GC subsystem. We can't depend on them due to
     // overlapping lifetimes of SdlGamepadKeyNavigation instances, so we
     // will attach ourselves.
-    //
-    // NB: We use SDL_JoystickUpdate() instead of SDL_PumpEvents() because
-    // the latter can do a bit more work that we want (like handling video
-    // events that we intentionally do not want to process yet).
-    SDL_JoystickUpdate();
+    pumpGamepadEvents();
     SDL_FlushEvent(SDL_CONTROLLERDEVICEADDED);
 
     // Open all currently attached game controllers
@@ -193,6 +189,22 @@ void SdlGamepadKeyNavigation::disable()
     SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
 }
 
+// §REVIEW-1223 U1（上游 moonlight-qt 457aa3ab）：只更新手把狀態（SDL_JoystickUpdate）時，有些後端收不到插拔，介面開著才接上的
+// 手把沒有反應。只在 video 子系統開著、SDL_PumpEvents() 可能重入 Qt 事件迴圈的平台才用它；Windows 與 Steam Link 的
+// video 子系統從頭到尾都開著，沒有「在 pump 途中被關掉」的問題，照常 pump。
+void SdlGamepadKeyNavigation::pumpGamepadEvents()
+{
+#if !defined(STEAM_LINK) && !defined(Q_OS_WIN32)
+    if (SDL_WasInit(SDL_INIT_VIDEO)) {
+        SDL_JoystickUpdate();
+    }
+    else
+#endif
+    {
+        SDL_PumpEvents();
+    }
+}
+
 void SdlGamepadKeyNavigation::notifyWindowFocus(bool hasFocus)
 {
     m_HasFocus = hasFocus;
@@ -203,8 +215,8 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
 {
     SDL_Event event;
 
-    // Update joystick state without pumping other events (see enable() comment)
-    SDL_JoystickUpdate();
+    // Pump all gamepad events before processing
+    pumpGamepadEvents();
 
     // Discard any pending button events on the first poll to avoid picking up
     // stale input data from the stream session (like the quit combo).
