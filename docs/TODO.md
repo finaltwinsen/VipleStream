@@ -29,7 +29,7 @@
 
 - **第二張卡畫錯時要不要自動改一張卡（§DUAL-VERIFY）** — 現在只記錄並提示，這是使用者 12-18 的決定，改之前要先問。技術上還缺：原生 Vulkan 遊戲不能核對、只驗得到右眼；
   吃滿顯示卡的遊戲核對期間幀間隔約 1.7 倍（兩次後自動停）。開關是 `kDualVerifyActs`，要連 `test_vr_dualgpu_exclude.cpp` 的 ShippedSwitchStillRecordsOnly 一起改。
-- **兩張卡分工很少的遊戲** — 先畫進中間貼圖的（Premium Bowling、Tilt Brush）程式已做、預設關，見 C 的 §EYE-INTER。Moss 兩款已經分眼，只剩頂點兩張卡都跑，先量瓶頸再決定。
+- **兩張卡分工很少的遊戲** — 先畫進中間貼圖的（Premium Bowling、Tilt Brush）見 C 的 §EYE-INTER。Moss 兩款已經分眼，只剩頂點兩張卡都跑，先量瓶頸再決定。
   傳統 render pass 帶 multiview 的原生 Vulkan 遊戲還沒遇到實際的，設計在 `docs/specs/linux_vr_backend_v2.md` §4.5.1；先量：`dual-test.conf` 的 `layer_extra = VIPLE_MIRROR_MVS=2` 看 `MVS-STAT`。
 
 ### 主機（Sunshine）
@@ -72,9 +72,8 @@
 - **要求的解析度沒有時改用同比例的較大模式** — 要 1280x720 時主機改成 1600x900 或 1920x1080，不再是 1366x768（`[VIPLE-RES]`）。
 - **VR 介面與桌面串流的鍵盤可以拖（§XR-KBD-DRAG）** — 配戴時抓鍵盤下方白條拖動，關掉再開還在原位，重置視角才回來。
 - **頭盔沿用上次的解碼器探測（§DEC-PROBE-STORE）** — 第二場起有 `HARDWARE from a previous session, not probed`，開場時間變短；更新系統映像後會重新探測。
-- **先畫進中間貼圖的遊戲分給一張卡（§EYE-INTER，預設關）** — 2.1.193 補了「證明得出用不到另一眼內容」的判斷，Premium Bowling 預期還是分不了多少。
-  保齡球量過：切掉「第一筆 draw 就蓋滿」的之後，右眼的 246 個 draw 可以只給一張卡，左眼那半還是兩張都要（進行中：找左眼的原因、做規格 §4.5.1 的切斷）；
-  桌球用 `=1` 再跑一場，`wrong` 要 0、fps 不變。Tilt Brush 沒裝、沒量。
+- **先畫進中間貼圖的遊戲分給一張卡（§EYE-INTER，預設關）** — 保齡球用 `=2` 通過（分工 85～95%、零錯誤）。進行中：其餘 VR 遊戲逐款用 `=2` 跑，
+  `not-covered`、`wrong` 都是 0 而且 fps 不降就改成預設開。Tilt Brush 沒裝、沒量。
 
 ### 2.1.194 這一批（瀏覽器串流的審查修正）
 - **碼率與輸入佇列** — 換基地台或換網路後幾秒內回到原本的碼率；換網路後重新開場；貼 100 行以上同時動滑鼠，字不漏、滑鼠不停；1% 掉包時聲音與補幀的向量還夠用；
@@ -252,7 +251,6 @@
 - 第二張卡的顯示卡錯誤（Xid）先等 6 秒讓第一張卡接手：模擬的 Xid 直接重開、不經這段等待，真的 Xid 出現時才看得到。
 - 頭盔狀態面板：有一場 `changed (graphics cards)` 在同一秒印了兩行。
 - 影片模式驗證主機憑證（§VR-PLAYER-PIN）：測試全過，頭盔用的 GnuTLS 版 FFmpeg 沒單獨跑。
-- Premium Bowling 的 OpenComposite 中止修正沒驗（跟 §EYE-INTER 一起驗）。
 - transform feedback 分眼（§DUAL-XFB）：第二張卡的命令沒疊 validation layer 檢查過。
 - 編碼器重建當下剛好顯示器重新初始化的情況沒驗。
 - 審查修正的罕見分支沒跑到：pyramid 的 shader（預設不啟用）、雙卡 layer 的 `MapMem` 長度與 shader 銷毀、Linux 可攜版更新切換失敗、QUIC 憑證產生失敗的清理。
