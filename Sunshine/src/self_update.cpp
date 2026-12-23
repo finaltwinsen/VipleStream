@@ -2556,7 +2556,8 @@ catch {
         else { Log 'the previous version was not running steadily before the update either; not marking this version as bad' }
     }
     if ($swapStarted) {
-        # 回滾途中斷電，開機也要接著還原
+        # 回滾途中斷電，開機也要接著還原。能不能怪新版上面已經判斷過，T 作廢，還原時不再算一次「剛啟動就中斷」
+        if ($startingNew) { Add-SwapJournal 'T' }
         Add-SwapJournal 'U'
         Close-SwapJournal $false
     }

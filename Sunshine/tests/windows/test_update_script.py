@@ -98,7 +98,8 @@ def patched_script(source):
     rep('$renamed $created $ts $false 60\n', '$renamed $created $ts $false 6\n')
     rep("$ErrorActionPreference = 'Stop'\ntry { New-Item", HOOK + "$ErrorActionPreference = 'Stop'\ntry { New-Item")
     rep("    Set-Phase 'restarting'\n", "    Set-Phase 'restarting'\n    Stop-Here 'placed'\n")
-    rep("    Set-Phase 'verifying'\n", "    Set-Phase 'verifying'\n    Stop-Here 'verifying'\n")
+    # 測試不去讀 phase：Python 開著它的時候，腳本會因為共用違規而寫不進去
+    rep("    Set-Phase 'verifying'\n", "    Set-Phase 'verifying'\n    [IO.File]::WriteAllText((Join-Path $InstallPath 'config\\ut_checking'), 'x')\n    Stop-Here 'verifying'\n")
     # 服務程式的路徑上有沒有空檔：把那幾毫秒拉長到看得見
     rep('    else { Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop }\n',
         '    else { Move-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop }\n'
@@ -195,7 +196,7 @@ class Case:
         return thread
 
     def when_checking(self, action):
-        return self.when(r'config\update\phase', 'verifying', action)
+        return self.when(r'config\ut_checking', 'x', action)
 
     def kill(self):
         # 只收這個假安裝目錄底下的行程
@@ -253,8 +254,8 @@ def folder_never_released(c):
 
 def reinstalled_while_checking(c):
     """確認期間有人重新安裝了另一版（舊的安裝程式、手動解壓縮不看更新鎖）：不可以把舊檔搬回來。"""
+    (c.dir / r'config\fake.cfg').write_text('exit 1.0.2')  # 假的 server 啟動時就讀，要先寫好
     c.start()
-    (c.dir / r'config\fake.cfg').write_text('exit 1.0.2')
 
     def reinstall():
         time.sleep(0.5)
@@ -272,8 +273,8 @@ def reinstalled_while_checking(c):
 
 def new_server_removed(c):
     """新的執行檔不見了（例如被防毒隔離）不是重新安裝：要換回舊版。"""
+    (c.dir / r'config\fake.cfg').write_text('exit 1.0.2')  # 假的 server 啟動時就讀，要先寫好
     c.start()
-    (c.dir / r'config\fake.cfg').write_text('exit 1.0.2')
 
     def remove():
         time.sleep(0.5)
