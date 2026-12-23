@@ -56,6 +56,37 @@ namespace self_update_policy {
   constexpr std::int64_t auto_retry_seconds = 24 * 60 * 60;
 
   /**
+   * @brief 更新目錄裡的這個檔是不是自家的舊套件（可以刪）。
+   *
+   * 整個檔名都要對上 `VipleStream-Server-<數字與點>-<平台>.<副檔名>`；keep（這一次要用的）除外。
+   * 使用者放在同一個目錄的其他檔不碰。
+   */
+  constexpr bool is_stale_server_package(std::string_view name, std::string_view keep) {
+    constexpr std::string_view kPrefix = "VipleStream-Server-";
+    if (name == keep || !name.starts_with(kPrefix)) {
+      return false;
+    }
+    std::string_view rest = name.substr(kPrefix.size());
+    bool suffix_ok = false;
+    for (const std::string_view suffix : {std::string_view("-windows-x64.zip"), std::string_view("-linux-x64.deb"), std::string_view("-linux-x64.tar.zst")}) {
+      if (rest.ends_with(suffix)) {
+        rest.remove_suffix(suffix.size());
+        suffix_ok = true;
+        break;
+      }
+    }
+    if (!suffix_ok || rest.empty() || rest.front() == '.' || rest.back() == '.') {
+      return false;
+    }
+    for (const char c : rest) {
+      if (!(c >= '0' && c <= '9') && c != '.') {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * @brief 上一次自動安裝的紀錄（版號＋時間）允不允許現在再自動安裝 target。
    *
    * 換版要先停服務，失敗後是新的行程起來，只記在記憶體會忘掉，變成每十幾分鐘停一次服務。

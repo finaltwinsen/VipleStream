@@ -314,6 +314,20 @@ TEST(SelfUpdatePolicy, AutoInstallWaitsADayAfterAFailedTry) {
   EXPECT_TRUE(p::auto_install_allowed("2.2.0", 0, "2.2.0", now));  // 檔案壞掉、讀不到時間
 }
 
+TEST(SelfUpdatePolicy, StalePackagesMatchOurFullFileNameOnly) {
+  const char *keep = "VipleStream-Server-2.1.200-linux-x64.deb";
+  EXPECT_FALSE(p::is_stale_server_package(keep, keep));
+  EXPECT_TRUE(p::is_stale_server_package("VipleStream-Server-2.1.199-linux-x64.deb", keep));
+  EXPECT_TRUE(p::is_stale_server_package("VipleStream-Server-2.1.199-linux-x64.tar.zst", keep));
+  EXPECT_TRUE(p::is_stale_server_package("VipleStream-Server-2.1.199-windows-x64.zip", keep));
+  EXPECT_FALSE(p::is_stale_server_package("VipleStream-Server-2.1.199-windows-x64.zip.bak", keep));
+  EXPECT_FALSE(p::is_stale_server_package("my-VipleStream-Server-2.1.199-windows-x64.zip", keep));
+  EXPECT_FALSE(p::is_stale_server_package("VipleStream-Server-backup-windows-x64.zip", keep));
+  EXPECT_FALSE(p::is_stale_server_package("VipleStream-Server--linux-x64.deb", keep));
+  EXPECT_FALSE(p::is_stale_server_package("self_update.sh", keep));
+  EXPECT_FALSE(p::is_stale_server_package("", keep));
+}
+
 TEST(SelfUpdatePolicySystemd, UnitFromCgroup) {
   const auto svc = p::systemd_unit_from_cgroup("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-app.viplestream.server.service\n");
   EXPECT_EQ(svc.name, "app-app.viplestream.server.service");

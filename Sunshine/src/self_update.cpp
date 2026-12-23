@@ -175,6 +175,23 @@ namespace self_update {
       return self_update_policy::auto_install_allowed(tried, at, version, epoch_now());
     }
 
+    /// §REVIEW-1223 R9-L3：延後或等授權時留下的套件，下一版出來就用不到了。下載新版前刪掉自家檔名、但不是這一次要用的。
+    void remove_other_packages(const std::filesystem::path &dir, const std::string &keep) {
+      std::error_code ec;
+      std::vector<std::filesystem::path> stale;
+      for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code st_ec;
+        if (!std::filesystem::is_regular_file(it->symlink_status(st_ec)) || st_ec) continue;
+        if (self_update_policy::is_stale_server_package(it->path().filename().string(), keep)) stale.push_back(it->path());
+      }
+      for (const auto &path : stale) {
+        std::error_code rm_ec;
+        if (std::filesystem::remove(path, rm_ec)) {
+          BOOST_LOG(info) << "[VIPLE-UPDATE] removed an older downloaded package " << path.filename().string();
+        }
+      }
+    }
+
     /// 有人在串流，或在看影片、操作選單、複製搬移檔案（那些沒有串流場次，停服務一樣會打斷）
     bool host_in_use() {
       return rtsp_stream::session_count() > 0 || media_share::client_active();
@@ -217,6 +234,31 @@ namespace self_update {
       fclose(fp);
       std::filesystem::remove(probe, ec);
       return true;
+    }
+
+    /// §REVIEW-1223 R9-L4：裝更新要不要跳 UAC。規則同更新腳本的 $needAdmin：安裝目錄寫不進去，或安裝目錄裡的程式
+    /// 已登記成服務；行程本身已提權（服務的 SYSTEM 也算）就不用。
+    bool update_needs_elevation() {
+      HANDLE token = nullptr;
+      TOKEN_ELEVATION elevation {};
+      DWORD len = 0;
+      if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        const bool have = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &len) != FALSE;
+        CloseHandle(token);
+        if (have && elevation.TokenIsElevated) return false;
+      }
+      const auto install = install_dir();
+      if (!dir_writable(install)) return true;
+      wchar_t image[1024] = {};
+      DWORD bytes = sizeof(image) - sizeof(wchar_t);
+      if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\VipleStreamServer", L"ImagePath",
+                       RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, image, &bytes) != ERROR_SUCCESS) {
+        return false;
+      }
+      std::wstring_view path(image);
+      if (!path.empty() && path.front() == L'"') path.remove_prefix(1);
+      const std::wstring prefix = install.wstring() + L"\\";
+      return path.size() > prefix.size() && _wcsnicmp(path.data(), prefix.c_str(), prefix.size()) == 0;
     }
 
     // 更新工作目錄：優先 <install>\config\update（Program Files：只有 Admin/SYSTEM 可寫，
@@ -2642,6 +2684,7 @@ catch {
         return;
       }
       const auto dest = dir / target.asset_name;
+      remove_other_packages(dir, target.asset_name);
       // §SELF-UPDATE：pkexec 取消、或背景已經下載待安裝時，檔案還在。雜湊相符就不要再抓一次。
       std::error_code reuse_ec;
       const auto reuse_st = std::filesystem::symlink_status(dest, reuse_ec);
@@ -2696,7 +2739,19 @@ catch {
         return;
       }
 #else
-      (void) from_auto;
+      // §REVIEW-1223 R9-L4：跟 Linux 一樣，背景自動安裝不可以突然跳授權對話框（使用者什麼都沒按）。
+      // 套件留下，選單維持 Install update，等使用者點了才提權。
+      if (from_auto && update_needs_elevation()) {
+        set_state(state_e::update_available, on_state);
+        BOOST_LOG(info) << "[VIPLE-UPDATE] installing needs administrator rights; package kept, waiting for tray Install update";
+        if (notify) {
+          notify("Update ready to install",
+                 with_summary("Version " + target.version + " is downloaded and waiting. Click \"Install update v" + target.version +
+                              "\" in the tray menu to install. Windows will ask for administrator permission.",
+                              target.summary));
+        }
+        return;
+      }
 #endif
       if (from_auto) write_tried(target.version);  // 從這裡開始會停服務；失敗後起來的是新行程，要靠檔案才記得
       set_state(state_e::installing, on_state);
@@ -2775,7 +2830,12 @@ catch {
         mode = g_auto_mode;
       }
       if (mode == "install") {
-#ifndef _WIN32
+#ifdef _WIN32
+        if (update_needs_elevation()) {
+          ui_notify()(title, with_summary("Version " + pend->version + " is available. It will be downloaded and kept ready. Click \"Install update v" + pend->version + "\" in the tray menu to install (Windows will ask for administrator permission).", pend->summary));
+          return;
+        }
+#else
         // §SELF-UPDATE：沒有免密碼 sudo 時背景不會真的裝上。通知若仍說即將自動安裝，人會空等。
         if (!passwordless_sudo()) {
           ui_notify()(title, with_summary("Version " + pend->version + " is available. It will be downloaded and kept ready. Click \"Install update v" + pend->version + "\" in the tray menu to install (an administrator password will be requested).", pend->summary));
@@ -2986,6 +3046,7 @@ catch {
         return 1;
       }
       package = dir / target.asset_name;
+      remove_other_packages(dir, target.asset_name);
       // §SELF-UPDATE：同一份已核對的套件不要重抓（背景待安裝、或上一次 pkexec 取消後再下指令）。
       std::error_code reuse_ec;
       const auto reuse_st = std::filesystem::symlink_status(package, reuse_ec);
