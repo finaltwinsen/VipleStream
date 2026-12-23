@@ -2443,9 +2443,36 @@ repair_home_parents() {
   return 0
 }
 
+# dpkg 套件的檔案有沒有放在這次的安裝根裡
+dpkg_owns_prefix() {
+  [ -n "$PREFIX" ] || return 1
+  dpkg-query -L "$PKG_NAME" 2>/dev/null | grep -qF -- "$PREFIX/"
+}
+
+# 使用者的服務現在是不是在跑
+user_service_active() {
+  if [ -z "$TARGET_USER" ] || ! command -v systemctl >/dev/null 2>&1; then
+    return 1
+  fi
+  usa_uid=$(id -u "$TARGET_USER") || return 1
+  [ -d "/run/user/$usa_uid" ] || return 1
+  as_target_user env XDG_RUNTIME_DIR="/run/user/$usa_uid" systemctl --user is-active --quiet -- "$UNIT_NAME" 2>/dev/null
+}
+
 do_install() {
-  if [ "$FROM_PACKAGE" != 1 ]; then
-    migrate_dpkg
+  # §REVIEW-1223 R9-L6：.deb 要等新檔案都放好、核對過才移除。以前一開始就移除，之後複製失敗（例如空間不足）時主機上
+  # 就沒有 server 了。沒有權限移除的情況仍然在動任何檔案之前就停。
+  # 套件的檔案本來就在同一個安裝根裡時維持先移除：晚一點移除會把剛放好的檔案一起刪掉。
+  dpkg_later=0
+  if [ "$FROM_PACKAGE" != 1 ] && dpkg_installed; then
+    if ! can_root; then
+      die "the dpkg package $PKG_NAME is installed, but root or sudo is required to remove it"
+    fi
+    if dpkg_owns_prefix; then
+      migrate_dpkg
+    else
+      dpkg_later=1
+    fi
   fi
   if [ -z "$PREFIX" ] || [ -z "$VERSION" ]; then
     die "install root or version is not set"
@@ -2471,6 +2498,9 @@ do_install() {
       die "$TARGET_USER cannot write to $PREFIX (an earlier install run as root may have left it owned by root). Remove that directory as root ('sudo ./install.sh --user --uninstall' from that account does it), then run install.sh again."
     fi
     copy_payload
+    if [ "$dpkg_later" = 1 ]; then
+      migrate_dpkg
+    fi
   fi
   switch_current
   if [ "$FROM_PACKAGE" != 1 ]; then
@@ -2489,7 +2519,11 @@ do_install() {
   SUCCESS=1
   info "VipleStream Server $VERSION installed at $DEST."
   info "current -> $VERSION"
-  if command -v systemctl >/dev/null 2>&1; then
+  if user_service_active; then
+    # §REVIEW-1223 R9-L7：服務還在跑舊版，start 沒有作用。不代為重啟：可能正在串流。
+    info "The previous version is still running. Switch to $VERSION with: systemctl --user restart $UNIT_NAME"
+    info "(this ends a stream that is in progress)"
+  elif command -v systemctl >/dev/null 2>&1; then
     info "Start it with: systemctl --user start $UNIT_NAME"
   else
     info "systemd is not available. Run: $PREFIX/current/bin/viplestream-server"
