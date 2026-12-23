@@ -193,4 +193,23 @@ public class PinnedCertTest {
         known.update(new ComputerDetails());
         assertEquals("<root/>", known.rawAppList);
     }
+
+    @Test
+    public void pinnedLeafIsAcceptedWithItsWholeChain() throws Exception {
+        KeyPair host = newKey();
+        KeyPair ca = newKey();
+        X509Certificate root = cert(ca, "ca", "ca", ca, 1);
+        X509Certificate leaf = cert(host, "host", "ca", ca, 2);
+        X509Certificate renewed = cert(host, "host", "ca", ca, 3);
+        PinnedTrustManager trust = new PinnedTrustManager(systemTrusting(root), () -> leaf);
+
+        // 主機送整條 CA 鏈：葉憑證就是釘選的那一張，不看系統 CA 與主機名稱
+        trust.checkServerTrusted(new X509Certificate[] {leaf, root}, "RSA");
+        assertNull(trust.takeReissued());
+        assertTrue(trust.isPinned(new X509Certificate[] {leaf, root}));
+
+        // CA 換發的新憑證不套用「同一把金鑰」那一條；釘選的那張只出現在鏈的後面也不算
+        assertFalse(trust.isPinned(new X509Certificate[] {renewed, root}));
+        assertFalse(trust.isPinned(new X509Certificate[] {root, leaf}));
+    }
 }

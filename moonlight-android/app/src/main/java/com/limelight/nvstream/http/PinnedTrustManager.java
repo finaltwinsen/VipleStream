@@ -47,9 +47,16 @@ final class PinnedTrustManager implements X509TrustManager {
         systemTrust.checkServerTrusted(certs, authType);
     }
 
-    /** 對端是不是釘選的那一台。釘選憑證相符時不看主機名稱。 */
+    /**
+     * 對端是不是釘選的那一台。釘選憑證相符時不看主機名稱。葉憑證一模一樣就是同一台（對方在交握裡證明了有那把私鑰），
+     * 主機送整條 CA 鏈也算，和桌面相同；同一把金鑰重發的那一條仍然只限單獨一張自簽憑證。
+     */
     boolean isPinned(Certificate[] chain) {
-        return chain.length == 1 && PinnedCert.matches(pinned.get(), chain[0]);
+        X509Certificate expected = pinned.get();
+        if (expected == null || chain == null || chain.length == 0) {
+            return false;
+        }
+        return chain[0].equals(expected) || (chain.length == 1 && PinnedCert.matches(expected, chain[0]));
     }
 
     /** 取走這次交握看到的新憑證；沒有換過時回 null。 */
