@@ -1,5 +1,5 @@
 #!/bin/bash
-# StreamGuards.h、extendBuffer、「只建一次的鎖」與 2D 多連線提早回報丟幀的離線測試（獨立編譯，不接任何建置腳本）。
+# StreamGuards.h、extendBuffer、「只建一次的鎖」、2D 多連線提早回報丟幀與音訊補救的離線測試（獨立編譯，不接任何建置腳本）。
 #
 #   bash run_tests.sh
 #
@@ -61,5 +61,11 @@ gcc $CF -w $INC $NINC -c "$SRC/RtpVideoQueue.c" -o "$OUT/RtpVideoQueue.o"
 gcc $CF $INC $NINC -c "$HERE/test_spec_loss.c" -o "$OUT/test_spec_loss.o"
 g++ "$OUT/test_spec_loss.o" "$OUT/RtpVideoQueue.o" "$OUT/rswrapper.o" $LIBS -o "$OUT/test_spec_loss$EXE"
 "$OUT/test_spec_loss$EXE"
+
+# 真的 RtpAudioQueue.c：湊滿 4 片的當場還原、另一條連線晚到時等多久（§REVIEW-1224 P5-3）
+gcc $CF -w $INC $NINC -c "$SRC/RtpAudioQueue.c" -o "$OUT/RtpAudioQueue.o"
+gcc $CF $INC $NINC -c "$HERE/test_audio_fec.c" -o "$OUT/test_audio_fec.o"
+g++ "$OUT/test_audio_fec.o" "$OUT/RtpAudioQueue.o" "$OUT/rswrapper.o" $LIBS -o "$OUT/test_audio_fec$EXE"
+"$OUT/test_audio_fec$EXE"
 
 echo "ALL PASS"

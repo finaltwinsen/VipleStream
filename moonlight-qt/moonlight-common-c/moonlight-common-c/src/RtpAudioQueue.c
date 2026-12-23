@@ -711,7 +711,10 @@ static void handleMissingPackets(PRTP_AUDIO_QUEUE queue) {
                     RTPA_MAX_LIVE_FEC_BLOCKS, queue->blockHead->fecHeader.baseSequenceNumber);
         }
     }
-    if (!queue->receivedOosData || overLimit || PltGetMicroseconds() - queue->blockHead->queueTimeUs > (uint64_t)(AudioPacketDuration * RTPA_DATA_SHARDS) + (RTPQ_OOS_WAIT_TIME_MS * 1000)) {
+    // §REVIEW-1224 P5-3：整組的播放時間也要換成微秒。原本兩項的單位不同，實際只等 10 ms 多一點，下一組的第一包通常在 20 ms 之後才到，
+    // 等於沒有等過；另一條連線慢 10 ms 以上送來的那一份就救不到。
+    if (!queue->receivedOosData || overLimit ||
+            PltGetMicroseconds() - queue->blockHead->queueTimeUs > (uint64_t)(AudioPacketDuration * RTPA_DATA_SHARDS + RTPQ_OOS_WAIT_TIME_MS) * 1000) {
         LC_ASSERT(!isBefore16(queue->nextRtpSequenceNumber, queue->blockHead->fecHeader.baseSequenceNumber));
 
         queue->stats.packetCountFecFailed++;
@@ -774,7 +777,12 @@ int RtpaAddPacket(PRTP_AUDIO_QUEUE queue, PRTP_PACKET packet, uint16_t length) {
 
         // This is the common case - an in-order receive of the next data shard.
         // We handle this quickly by telling the caller to immediately consume it.
-        if (packet->sequenceNumber == queue->nextRtpSequenceNumber) {
+        //
+        // §REVIEW-1224 P5-3：這一包如果剛好和手上的同位包湊滿可以還原的數量，就走下面的一般路徑：還原後整組一起交出。
+        // 走快路的話沒有人再去還原，這一組會一直缺到下一組來了才放棄。平常同位包在資料包之後才到（fecShardsReceived 是 0），照走快路。
+        if (packet->sequenceNumber == queue->nextRtpSequenceNumber &&
+                (fecBlock->fecShardsReceived == 0 ||
+                 fecBlock->dataShardsReceived + fecBlock->fecShardsReceived < RTPA_DATA_SHARDS)) {
             queue->nextRtpSequenceNumber = packet->sequenceNumber + 1;
 
             // We are going to return this entry, so update the FEC block
