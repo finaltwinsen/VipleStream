@@ -218,6 +218,11 @@ if(WIN32)
     target_compile_definitions(viple-browser-core PUBLIC _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
     target_link_libraries(viple-browser-core PUBLIC ws2_32 mswsock bcrypt crypt32)
 endif()
+if(MINGW)
+    # Asio 看「引入它之前有沒有先引入過 pthread.h」決定用 POSIX 還是 Windows 的執行緒與鎖。同一支程式裡各檔引入的順序不同，
+    # io_context 在各檔的大小就不同，會寫壞記憶體（2.1.194 就是這樣當掉的）。固定用同一種
+    target_compile_definitions(viple-browser-core PUBLIC BOOST_ASIO_HAS_PTHREADS=1)
+endif()
 target_compile_options(viple-browser-core PRIVATE -Wall -Wextra)
 if(MINGW)
     # Beast 的樣板會讓目的檔超過 COFF 的區段上限

@@ -126,6 +126,12 @@ set(VIGEMBUS_PACKAGED_V "1.21.442")
 set(VIGEMBUS_PACKAGED_V_2 "${VIGEMBUS_PACKAGED_V}.0")
 list(APPEND SUNSHINE_DEFINITIONS VIGEMBUS_PACKAGED_VERSION="${VIGEMBUS_PACKAGED_V_2}")
 
+if(MINGW)
+    # Asio 看「引入它之前有沒有先引入過 pthread.h」決定用哪一種執行緒與鎖；各檔不一致時 io_context 的大小會不同，
+    # 記憶體就被寫壞（瀏覽器閘道 2.1.194 發生過）。目前每個檔剛好都是 POSIX，這裡固定下來
+    list(APPEND SUNSHINE_DEFINITIONS BOOST_ASIO_HAS_PTHREADS=1)
+endif()
+
 set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/publish.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.h"

@@ -23,6 +23,9 @@ if [ -z "${JSON_INCLUDE:-}" ]; then
 fi
 # _GLIBCXX_ASSERTIONS：測試時檢查容器的使用前提
 FLAGS=(-std=c++20 -O1 -Wall -Wextra -Werror -D_GLIBCXX_ASSERTIONS -I"$SRC" -I"$HERE")
+if [ -x /c/msys64/ucrt64/bin/g++.exe ]; then
+  FLAGS+=(-DBOOST_ASIO_HAS_PTHREADS=1)  # 跟 CMakeLists.txt 一樣：各檔用同一種執行緒與鎖
+fi
 if [ -n "${JSON_INCLUDE:-}" ]; then
   FLAGS+=(-isystem "$JSON_INCLUDE")
 fi

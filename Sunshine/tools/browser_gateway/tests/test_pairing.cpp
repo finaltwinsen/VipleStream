@@ -299,8 +299,8 @@ int main(int, char **argv) {
   }
 
   // 會壓縮的代理把 ETag 改成弱的：檔案沒變照樣回 304
-  const auto get = [&](const std::string &more) {
-    return raw(port, false, "GET / HTTP/1.1\r\nConnection: close\r\n" + more + "\r\n").reply;
+  const auto get = [&](const std::string &more, const std::string &path = "/") {
+    return raw(port, false, "GET " + path + " HTTP/1.1\r\nConnection: close\r\n" + more + "\r\n").reply;
   };
   const auto page = get("Host: " + host_name + "\r\n");
   const auto tag_at = page.find("ETag: ") + 6;
@@ -314,6 +314,16 @@ int main(int, char **argv) {
   CHECK(moved.starts_with("HTTP/1.1 307") && moved.find("Location: https://a.example/\r\n") != std::string::npos && moved.find("192.0.2.7") == std::string::npos);
   moved = get("Host: a.example\r\nX-Forwarded-Proto: http\r\n");
   CHECK(moved.starts_with("HTTP/1.1 307") && moved.find("Location: https://a.example/\r\n") != std::string::npos);
+
+  // 登入後反覆問主機：每次都在工作執行緒另開一個 io_context，都要有結果
+  upstream.answer = R"(<root status_code="200"><hostname>PC</hostname><App><AppTitle>Desktop</AppTitle><ID>11</ID></App></root>)";
+  const auto reader = auth.add_device("Reader", unix_seconds()).cookie;
+  for (int i = 0; i < 20; ++i) {
+    const auto me = get("Host: a.example\r\nCookie: __Host-viple=" + reader + "\r\n", "/api/me");
+    CHECK(me.starts_with("HTTP/1.1 200") && me.find(R"("name":"PC")") != std::string::npos);
+    const auto apps = get("Host: a.example\r\nCookie: __Host-viple=" + reader + "\r\n", "/api/apps");
+    CHECK(apps.starts_with("HTTP/1.1 200") && apps.find(R"("title":"Desktop")") != std::string::npos);
+  }
 
   // 登出：檔案刪不掉要回失敗，而且同一個 cookie 馬上不能用
   const auto logout = [&](const std::string &cookie) {
