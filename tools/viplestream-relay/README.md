@@ -50,9 +50,12 @@ python3 relay_server.py --host 127.0.0.1 --allow-open
   registration with the same UUID is refused while the first one is alive;
   the host proves a reconnect with the `resume_token` it got at registration,
   and a connection that has been silent for 60 s can be replaced.
-- A connection that has not registered within 15 seconds is closed. At most 32 connections per
-  source address may be waiting to register, and at most 4096 connections (fewer if the open-file
-  limit is lower) are accepted in total.
+- A connection that has not registered within 15 seconds is closed. At most 4096 connections (fewer
+  if the open-file limit is lower) are accepted in total. With `--tls`, at most 32 connections per
+  source address may also be waiting to register. Without it that limit is off, because behind a
+  proxy all connections come from the same address; set a per-client limit in the proxy if you want
+  one. With `--tls` the limits count from the end of the TLS handshake, which has its own limit of
+  15 seconds.
 - The relay logs message types and the first 8 characters of UUIDs only:
   no query strings (they carry the stream key), PSK hashes or tunnel data.
 

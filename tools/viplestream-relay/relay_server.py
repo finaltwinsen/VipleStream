@@ -68,7 +68,7 @@ CAP_UDP_SIDE_TOKEN_V2 = "udp-side-token-v2"
 # §REVIEW-1223 R9-L11：還沒 register 的連線
 REGISTER_DEADLINE_S = 15.0        # 連上之後這麼久還沒 register 就關閉（host 與兩種 client 都是一連上就送 register）
 MAX_CONNECTIONS = 4096            # WebSocket 連線總數；實際上限還會依行程可開的檔案數往下調（connection_cap）
-MAX_UNREGISTERED_PER_SOURCE = 32  # 每個來源位址同時還沒 register 的連線
+MAX_UNREGISTERED_PER_SOURCE = 32  # 每個來源位址同時還沒 register 的連線（只在中繼自己接 TLS 時用）
 KNOWN_CAPS = frozenset((CAP_UDP_SIDE_TOKEN_V2,))
 REPLAY_WINDOW = 2048              # 重放視窗大小（序號數）
 DROP_LOG_INTERVAL_S = 30.0        # 同一條 flow 的同一種事件，第一次立刻記，之後最多這麼久記一行
@@ -394,8 +394,9 @@ def _is_loopback(ip: str) -> bool:
 class ConnLimiter:
     """§REVIEW-1223 R9-L11：連線總數與「每個來源還沒 register 的連線數」。
 
-    來源是 loopback（本機的 TLS 反向代理沒有給真實位址）時不套每來源上限：那會讓所有人共用同一份額度。
-    這時靠總數上限與 register 的期限。"""
+    每來源上限只在連線直接到達這裡（中繼自己接 TLS）時用，run_server 會設。前面有代理時看到的來源是代理自己，
+    所有人會共用同一份額度；代理轉送的位址標頭也不拿來計數。這時靠總數上限與 register 的期限。
+    per_source=0 或來源是 loopback＝不限每來源。"""
 
     def __init__(self, total: int = MAX_CONNECTIONS, per_source: int = MAX_UNREGISTERED_PER_SOURCE):
         self.total = total
@@ -414,7 +415,7 @@ class ConnLimiter:
 
     def begin_pending(self, source: str) -> Optional[str]:
         """記一條還沒 register 的連線。回傳之後要交給 end_pending 的鍵（空字串＝不計）；None＝這個來源已經滿了。"""
-        if not source or _is_loopback(source):
+        if not self.per_source or not source or _is_loopback(source):
             return ""
         count = self.pending.get(source, 0)
         if count >= self.per_source:
@@ -605,10 +606,7 @@ async def ws_send(writer, data: str):
         await asyncio.wait_for(writer.drain(), timeout=SEND_TIMEOUT_S)
     except asyncio.TimeoutError:
         logger.warning("[SEND] peer not reading - closing its connection")
-        try:
-            writer.close()
-        except Exception:
-            pass
+        _close_now(writer)
         raise ConnectionError("peer send timeout")
 
 
@@ -677,6 +675,15 @@ async def _forward(writer, text: str) -> bool:
         return False
 
 
+def _close_now(writer):
+    """立刻關掉連線。只呼叫 close() 的話，要等送出緩衝送完、TLS 還要等對方回應才會真的關。"""
+    try:
+        writer.close()
+        writer.transport.abort()
+    except Exception:
+        pass
+
+
 async def handle_client(reader, writer, psk: str):
     addr = writer.get_extra_info("peername")
     logger.info(f"[CONN] New connection from {addr}")
@@ -685,9 +692,11 @@ async def handle_client(reader, writer, psk: str):
     # §REVIEW-1223 R9-L11：連線總數、每個來源的上限與註冊期限（ConnLimiter、REGISTER_DEADLINE_S）
     if not limiter.admit():
         logger.warning(f"[CONN] {addr} refused: too many connections ({limiter.total})")
-        writer.close()
+        _close_now(writer)
         return
     register_by = time.monotonic() + REGISTER_DEADLINE_S
+    # 迴圈裡等的不一定是收訊息，期限到了由計時器直接關掉連線
+    deadline = asyncio.get_running_loop().call_later(REGISTER_DEADLINE_S, writer.transport.abort)
     pending_key: Optional[str] = ""
     try:
         source = addr[0] if isinstance(addr, tuple) and addr else ""
@@ -713,12 +722,6 @@ async def handle_client(reader, writer, psk: str):
             logger.warning(f"[CONN] {addr} WebSocket handshake failed")
             return
         real_ip = _real_ip(addr, headers)
-        if not pending_key and real_ip != source:
-            # 經本機反向代理：握手之後才知道真正的來源
-            pending_key = limiter.begin_pending(real_ip)
-            if pending_key is None:
-                logger.warning(f"[CONN] {addr} refused: too many connections waiting to register")
-                return
         logger.info(f"[CONN] {addr} WebSocket handshake OK")
 
         while True:
@@ -741,7 +744,7 @@ async def handle_client(reader, writer, psk: str):
 
             if opcode == 0x9:  # Ping
                 writer.write(ws_pong())
-                await writer.drain()
+                await asyncio.wait_for(writer.drain(), timeout=SEND_TIMEOUT_S)
                 continue
             if opcode == 0xA:  # Pong — ignore
                 continue
@@ -829,6 +832,7 @@ async def handle_client(reader, writer, psk: str):
                     await ws_send(writer, json.dumps({"type": "error", "msg": "uuid_in_use"}))
                     continue
                 peer_uuid = uuid
+                deadline.cancel()
                 limiter.end_pending(pending_key)
                 pending_key = ""
 
@@ -1076,14 +1080,20 @@ async def handle_client(reader, writer, psk: str):
     except (ConnectionError, OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as e:
         logger.info(f"[ERROR] {addr} {type(e).__name__}")
     finally:
+        deadline.cancel()
         limiter.end_pending(pending_key)
         limiter.leave()
         uuid_str = _short(peer_uuid) if peer_uuid else "unknown"
         registry.unregister(writer)
-        try:
-            writer.close()
-        except Exception:
-            pass
+        if peer_uuid:
+            # 給最後的訊息一點時間送出去
+            try:
+                writer.close()
+                asyncio.get_running_loop().call_later(SEND_TIMEOUT_S, writer.transport.abort)
+            except Exception:
+                pass
+        else:
+            _close_now(writer)
         logger.info(f"[DISC] {addr} (uuid={uuid_str}, remaining peers={registry.stats})")
 
 # ============================================================
@@ -1484,6 +1494,8 @@ async def run_server(host: str, port: int, psk: str,
             logger.error(f"Handler error: {e}")
 
     limiter.total = connection_cap()
+    # 不是自己接 TLS 時，前面多半有代理，來源位址都一樣（見 ConnLimiter）
+    limiter.per_source = MAX_UNREGISTERED_PER_SOURCE if ssl_ctx else 0
     tls_args = {"ssl": ssl_ctx, "ssl_handshake_timeout": REGISTER_DEADLINE_S} if ssl_ctx else {}
     server = await asyncio.start_server(client_cb, host, port, **tls_args)
     addrs = ", ".join(str(s.getsockname()) for s in server.sockets)
