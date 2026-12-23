@@ -52,7 +52,9 @@ const event = (e) => {
   note(e);
 };
 
-const audio = new AudioPipe(event);
+const plainAudio = () => link?.json({ t: 'audio', f: 'adpcm' });
+const audio = new AudioPipe(event, plainAudio, () => post({ k: 'noAudio' }));
+audio.probe();
 const video = new VideoPipe({
   requestKey: () => link?.json({ t: 'idr' }),
   onFirst: (via) => post({ k: 'first', via }),
@@ -81,7 +83,7 @@ function openLink(url) {
       if (b.byteLength < 1) return;
       const type = new Uint8Array(b, 0, 1)[0];
       if (type === 1) video.packet(b);
-      else if (type === 2) audio.packet(b);
+      else if (type === 2 || type === 4) audio.packet(b);
     },
     onState: (s) => {
       if (s.state !== 'open') {
@@ -90,7 +92,10 @@ function openLink(url) {
       }
       if (s.state === 'waiting') note(`link lost ${s.why} attempt=${s.attempt}`);
       post({ k: 'link', state: s.state, attempt: s.attempt });
-      if (s.state === 'open') flushNotes();
+      if (s.state === 'open') {
+        if (audio.plain) plainAudio(); // start 已經先送了
+        flushNotes();
+      }
     },
   });
   link.start();

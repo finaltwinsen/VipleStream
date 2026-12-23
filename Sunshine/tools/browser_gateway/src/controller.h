@@ -4,6 +4,7 @@
  */
 #pragma once
 
+#include "audio_convert.h"
 #include "auth.h"
 #include "backend.h"
 #include "rate_control.h"
@@ -67,6 +68,7 @@ namespace gw {
       bool muted {};  ///< 太久沒聲音，已經替它放開按住的東西
       double notes {40};  ///< 還能寫幾行頁面紀錄
       uint64_t noted {};
+      bool plain_audio {};  ///< 這個瀏覽器沒有 Opus 解碼器：聲音先在這裡解開再送
     };
 
     enum class transport_e {
@@ -193,6 +195,7 @@ namespace gw {
     std::optional<uint64_t> key_asked;
     rate_controller_t rate;
     int direct_kbps {};  ///< 走直連時的碼率上限；經過入口時用 running.entry_kbps
+    std::unique_ptr<audio_convert_t> converter;  ///< 有人要才建
     send_clock_t clock;
     ws_video_gate_t gate;
     rtc_link_t rtc;

@@ -34,6 +34,8 @@ if(VIPLE_BROWSER_STANDALONE)
     set(BOOST_USE_STATIC ON)
     include("${VIPLE_REPO_ROOT}/Sunshine/cmake/dependencies/Boost_Sunshine.cmake")
     include("${VIPLE_REPO_ROOT}/Sunshine/cmake/dependencies/nlohmann_json.cmake")
+    set(OPUS_USE_STATIC ON CACHE BOOL "Static linking for libopus")
+    include("${VIPLE_REPO_ROOT}/Sunshine/cmake/dependencies/FindOpus.cmake")
     set(ENET_NO_INSTALL ON CACHE BOOL "" FORCE)
     add_subdirectory("${VIPLE_MLCC_DIR}/enet" "${CMAKE_BINARY_DIR}/enet" EXCLUDE_FROM_ALL)
 else()
@@ -43,6 +45,11 @@ find_package(Threads REQUIRED)
 
 if(NOT TARGET enet)
     message(FATAL_ERROR "viplestream-browser: the enet target must exist before this directory is added")
+endif()
+
+# 主專案（dependencies/common.cmake）找到的那一份，Windows 與 Linux 都優先用靜態的：server 自己本來就靠它，不會多一個相依。
+if(NOT Opus_LIBRARY OR NOT Opus_INCLUDE_DIR)
+    message(FATAL_ERROR "viplestream-browser: Opus must be found before this directory is added")
 endif()
 
 # ── Boost ────────────────────────────────────────────────────────────────────
@@ -182,6 +189,7 @@ endif()
 # 除了 main 與 moonlight_session 之外的東西編成一個函式庫，測試程式可以直接連。
 add_library(viple-browser-core STATIC EXCLUDE_FROM_ALL
         src/admission.cpp
+        src/audio_convert.cpp
         src/auth.cpp
         src/codec_info.cpp
         src/config.cpp
@@ -198,11 +206,13 @@ add_library(viple-browser-core STATIC EXCLUDE_FROM_ALL
         src/ws_transport.cpp)
 set_target_properties(viple-browser-core PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 target_include_directories(viple-browser-core PUBLIC src)
+target_include_directories(viple-browser-core SYSTEM PRIVATE "${Opus_INCLUDE_DIR}")
 target_link_libraries(viple-browser-core PUBLIC
         ${VIPLE_BROWSER_BOOST}
         nlohmann_json::nlohmann_json
         LibDataChannel::LibDataChannelStatic
         viple-browser-openssl
+        "${Opus_LIBRARY}"
         Threads::Threads)
 if(WIN32)
     target_compile_definitions(viple-browser-core PUBLIC _WIN32_WINNT=0x0A00 WIN32_LEAN_AND_MEAN NOMINMAX)
@@ -233,6 +243,7 @@ if(VIPLE_BROWSER_STANDALONE)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${t}.cpp")
             add_executable(${t} EXCLUDE_FROM_ALL tests/${t}.cpp)
             set_target_properties(${t} PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
+            target_include_directories(${t} SYSTEM PRIVATE "${Opus_INCLUDE_DIR}")
             target_link_libraries(${t} PRIVATE viple-browser-core)
             if(MINGW)
                 target_compile_options(${t} PRIVATE -Wa,-mbig-obj)

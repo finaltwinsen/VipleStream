@@ -10,6 +10,7 @@
 #include <boost/asio/post.hpp>
 #include <cmath>
 #include <nlohmann/json.hpp>
+#include <utility>
 
 namespace gw {
   namespace {
@@ -237,6 +238,14 @@ namespace gw {
         ask_key(now_ms());
         return;
       }
+      if (type == "audio") {
+        auto &c = *find(id);
+        if (text(m, "f") == "adpcm" && !std::exchange(c.plain_audio, true)) {
+          converter = std::make_unique<audio_convert_t>();  // 重新連上時中間隔了一段，解碼器的狀態不可以接著用
+          log::print(log::info, "[session] the browser has no Opus decoder; audio is decoded here{}", *converter ? "" : " (failed to start)");
+        }
+        return;
+      }
       if (type == "answer") {
         if (rtc.state == rtc_state_e::connecting && !rtc.peer->answer(text(m, "sdp"))) {
           rtc.gave_up = true;  // 瀏覽器不收這個編碼：再試一次也一樣
@@ -251,7 +260,7 @@ namespace gw {
         return;
       }
     }
-    if (type == "fb" || type == "idr" || type == "answer" || type == "ice" || type == "text") {
+    if (type == "fb" || type == "idr" || type == "answer" || type == "ice" || type == "text" || type == "audio") {
       return;  // 剛被換下來的觀看者還會送幾則，不算錯
     }
     invalid(id);
@@ -702,6 +711,12 @@ namespace gw {
     auto *c = find(viewer);
     if (!c || state != state_e::streaming) {
       return;
+    }
+    if (c->plain_audio && converter && *converter) {
+      packet = converter->convert(*packet);
+      if (!packet) {
+        return;  // 頁面看序號補空檔
+      }
     }
     sent_bytes += packet->size();
     // 聲音照序號去重，切換期間兩條都送也不會重複播；只送一條的話切換那一刻會斷一下

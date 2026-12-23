@@ -10,6 +10,7 @@ server 啟動的獨立行程。對外是一個 HTTPS／WSS＋WebRTC 埠，對內
 | Boost（只用標頭）：`asio`、`beast`、`property_tree` | 主專案的 `cmake/dependencies/Boost_Sunshine.cmake` | HTTP、WebSocket、解 server 的 XML |
 | OpenSSL | 系統（MinGW 靜態連結 `.a`） | TLS、雜湊、亂數 |
 | nlohmann_json | 主專案 | 設定與控制訊息 |
+| libopus | 主專案的 `cmake/dependencies/FindOpus.cmake`（跟 server 同一份，優先靜態） | 替沒有 Opus 解碼器的瀏覽器解開聲音 |
 | moonlight-common-c | `moonlight-qt/moonlight-common-c`（client 那份，不編 `VIPLE_MPQUIC`） | 串流 client |
 | enet | 主專案既有的目標 | common-c 的控制通道 |
 | libdatachannel（MPL-2.0）＋libjuice、usrsctp、libsrtp、plog | FetchContent，釘在 `a782fe7d2863baa2c1221801e61476c6c2e4f6cf` | WebRTC |
@@ -42,6 +43,7 @@ ninja -C temp/browser_gateway viplestream-browser
 | `src/auth.*` | 配對碼、裝置檔、限次（以來源計）。驗證器的 6 位數只在這裡算次數，對不對問 server |
 | `src/host_client.*` | 對 server 的 HTTP 與回應解析 |
 | `src/controller.*` | 場次主控：觀看者、遙控器、接管、斷線寬限、WebRTC 切換與退回、碼率 |
+| `src/audio_convert.*`、`src/adpcm.h` | Opus → ADPCM，給沒有 Opus 解碼器的瀏覽器 |
 | `src/backend.h` | 串流來源的介面 |
 | `src/moonlight_session.*` | 正式的串流來源（moonlight-common-c） |
 | `src/ws_transport.*` | WebSocket：控制＞聲音＞影像的佇列 |
@@ -78,7 +80,7 @@ ninja -C temp/browser_gateway viplestream-browser
 
 ## 測試
 
-- `tests/build.sh`：單元測試（碼率與線路模擬、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析、配對的 HTTP 介面）。只需要編譯器、Boost 標頭、OpenSSL、nlohmann_json。
+- `tests/build.sh`：單元測試（碼率與線路模擬、輸入、配對與裝置檔、連線限額、HTTP 規則、server 回應解析、配對的 HTTP 介面、聲音轉換）。只需要編譯器、Boost 標頭、OpenSSL、nlohmann_json、libopus。
 - `tests/test_pointer_policy.mjs`：前端鎖住與放開滑鼠的規則，用假的瀏覽器跑正式的 `input.js`。`node test_pointer_policy.mjs`，`build.sh` 有 node 時也會跑。
 - `tests/test_rtc_worker.mjs`：WebRTC 的影像軌交給 worker（Safari）、交不過去時留在 WebSocket、手機切到背景再回來。用假的瀏覽器跑正式的
   `rtc.js`、`video.js`、`link.js`，跑法同上。

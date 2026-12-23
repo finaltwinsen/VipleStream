@@ -131,6 +131,7 @@ export function parseAudio(buf) {
   if (buf.byteLength <= AUDIO_HEADER) return null;
   const v = new DataView(buf);
   return {
+    type: v.getUint8(0), // 2＝Opus，4＝ADPCM
     seq: v.getUint16(2, true),
     ptsMs: v.getUint32(4, true),
     data: new Uint8Array(buf, AUDIO_HEADER),

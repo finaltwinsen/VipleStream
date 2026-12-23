@@ -14,7 +14,10 @@
 
 #include <atomic>
 #include <boost/asio.hpp>
+#include <cmath>
 #include <iostream>
+#include <numbers>
+#include <opus/opus.h>
 #include <thread>
 
 using namespace gw;
@@ -132,6 +135,27 @@ namespace {
     }
 
   private:
+    /// 左 440 Hz、右 1200 Hz，跟 server 一樣的 10 ms 立體聲：頁面真的有放出聲音才量得到
+    shared_bytes_t tone(uint16_t seq) {
+      constexpr int frame = 480;
+      if (!opus) {
+        int error = 0;
+        opus = opus_encoder_create(48000, 2, OPUS_APPLICATION_RESTRICTED_LOWDELAY, &error);
+      }
+      std::array<int16_t, frame * 2> pcm;
+      for (int i = 0; i < frame; ++i) {
+        const double t = 2 * std::numbers::pi * (seq % 100 * frame + i) / 48000;  // 兩個頻率每秒都剛好整數個週期
+        pcm[i * 2] = static_cast<int16_t>(9000 * std::sin(440 * t));
+        pcm[i * 2 + 1] = static_cast<int16_t>(9000 * std::sin(1200 * t));
+      }
+      auto a = std::make_shared<bytes_t>(1500);
+      (*a)[0] = 2;
+      (*a)[2] = static_cast<uint8_t>(seq);
+      (*a)[3] = static_cast<uint8_t>(seq >> 8);
+      a->resize(audio_header_size + std::max(0, opus_encode(opus, pcm.data(), frame, a->data() + audio_header_size, 1400)));
+      return a;
+    }
+
     void run(const stream_events_t &e) {
       using clock = std::chrono::steady_clock;
       std::this_thread::sleep_for(std::chrono::milliseconds {100});
@@ -147,9 +171,7 @@ namespace {
         const auto elapsed = std::chrono::microseconds {number * 1000000ull / static_cast<uint64_t>(fps)};
         std::this_thread::sleep_until(begin + elapsed);
         for (; seq * 10000ll < elapsed.count(); ++seq) {
-          // CELT 10 ms 立體聲的靜音封包
-          auto a = std::make_shared<bytes_t>(bytes_t {2, 0, static_cast<uint8_t>(seq), static_cast<uint8_t>(seq >> 8), 0, 0, 0, 0, 0xF4, 0xFF, 0xFE});
-          e.audio(a);
+          e.audio(tone(seq));
         }
         if (need_key.exchange(false)) {
           while (!units[at].key) {
@@ -189,6 +211,7 @@ namespace {
     std::atomic<int> idr_requests {};
     std::atomic<int> target_kbps {};
     std::thread thread;
+    OpusEncoder *opus {};
   };
 }  // namespace
 
