@@ -5013,6 +5013,18 @@ client（Qt `SDL_Log`／Android logcat）：
 ```
 - 所有 `[VIPLE-RELAY-BIND]` 只印短碼（前綴＋最後 4 碼，例如 `tunnel~3fa9`），不印完整 peer UUID、token 或任何密鑰。
 
+### `[RELAY-TUNNEL]`：中繼的 RTSP 隧道（host `Sunshine/src/relay.cpp`、`relay_tcp_tunnel.h`，2.1.196 起的變動）
+
+```
+[RELAY-TUNNEL] previous tunnel ended after <N> connections (a new one took over)   (info)
+[RELAY-TUNNEL] second tcp_tunnel_open while a tunnel is active (from=<peer>), refusing   (warning)
+[RELAY-TUNNEL] #<N> RTSP server reset the connection   (info)
+```
+- 每個 RTSP 請求一條本機連線（`#N`）。同一個請求的 `WS→TCP` 到 `TCP→WS` 應該只差幾毫秒；2.1.195 以前每個請求都會多約半秒。
+- client 交握完不會通知隧道結束，這一條會再留 30 秒（`Idle timeout (30s)`）。這段時間又有新的開場就換成新的一條（第一行）；原本一律回絕，退出後馬上再開會連不上。
+- 第二行只剩真的還在交握時才有：正在等回應、上一個請求結束不到 2 秒，或連上之後還沒送請求而且不到 5 秒。
+- 第三行：本機的 RTSP 伺服器直接重設連線。現在會馬上告訴 client；以前 client 要等自己逾時。
+
 ### `[VIPLE-RELAY-UDP2]`：中繼隧道第二版封包（host `Sunshine/src/tunnel_session.cpp`、`relay.cpp`，§RELAY-UDP-V2，2026-12-22 起）
 
 ```

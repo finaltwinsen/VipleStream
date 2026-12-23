@@ -19,6 +19,7 @@
 #include "relay_peer_bind.h"
 #include "relay_pending_flows.h"  // §REVIEW-1214 U092#3／#7
 #include "relay_proxy_policy.h"  // §T59
+#include "relay_tcp_tunnel.h"  // §REVIEW-1224 P3-1／P3-3
 #include "tunnel_binary_handlers.h"
 #include "relay_tx_queue.h"  // §WS-LOSS-1214
 #include "rtsp.h"
@@ -50,6 +51,7 @@
   #include <netinet/in.h>
   #include <arpa/inet.h>
   #include <netdb.h>
+  #include <poll.h>
   #include <unistd.h>
   #define SOCKET int
   #define INVALID_SOCKET (-1)
@@ -307,6 +309,20 @@ namespace relay {
     return e == WSAETIMEDOUT || e == WSAEWOULDBLOCK || e == WSAEINTR;
 #else
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+#endif
+  }
+
+  /// §REVIEW-1224 P3-1：等 socket 可讀，最多等 ms（0＝只看一眼）。對方關閉或有錯誤也算可讀，由接下來的 recv 分辨。
+  static bool wait_readable(SOCKET s, int ms) {
+#ifdef _WIN32
+    fd_set rd;
+    FD_ZERO(&rd);
+    FD_SET(s, &rd);
+    timeval tv {ms / 1000, (ms % 1000) * 1000};
+    return ::select(0, &rd, nullptr, nullptr, &tv) > 0;
+#else
+    pollfd p {s, POLLIN, 0};
+    return ::poll(&p, 1, ms) > 0;
 #endif
   }
 
@@ -1668,6 +1684,63 @@ namespace relay {
           relay_send_text(*transport, make_proxy_response(requestId, fromUuid, result.status, result.body));  // §REVIEW-1214 RELAY-HALFOPEN
       };
 
+      // tcp_tunnel_open 的檢查：連接埠、relay_psk、開隧道的 peer。不合的回關閉並回 false。
+      // §REVIEW-1224 P3：抽成 lambda，主迴圈與隧道迴圈（換成新的一條）用同一份。
+      auto acceptTunnelOpen = [&](const std::string &msg, std::string &tunnelId, std::string &fromUuid, int &targetPort) -> bool {
+        // §REVIEW-1213：兩個 id 會被原樣拼回 JSON，只留 id 會用到的字元
+        tunnelId = sanitize_relay_id(json_str(msg, "tunnel_id"));
+        fromUuid = sanitize_relay_id(json_str(msg, "from_uuid"));
+        targetPort = 0;
+        auto portPos = msg.find("\"target_port\"");
+        if (portPos != std::string::npos) {
+          auto numStart = msg.find_first_of("0123456789", portPos);
+          if (numStart != std::string::npos) {
+            try { targetPort = std::stoi(msg.substr(numStart)); } catch (...) { targetPort = 0; }
+          }
+        }
+        auto refuse = [&]() {
+          relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
+                                        "\",\"from_uuid\":\"" + fromUuid + "\"}");
+          return false;
+        };
+
+        BOOST_LOG(info) << "[RELAY-TUNNEL] Opening TCP tunnel to localhost:" << targetPort
+                        << " (from=" << fromUuid.substr(0, 12) << ")";
+
+        // §REVIEW-1103：target_port 來自 relay 訊息，原本不設限 → relay 對端可轉到本機任何埠
+        // （Web UI、資料庫…）。client 只會開 RTSP（Qt／Android 都是 RTSP_SETUP_PORT 對應的埠），
+        // 依目前設定的基準埠推導，其他一律拒絕。
+        if (targetPort != static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))) {
+          BOOST_LOG(warning) << "[RELAY-TUNNEL] Rejected tunnel to non-RTSP port " << targetPort;
+          return refuse();
+        }
+
+        // tcp_tunnel_open 的身分綁定：成功開場時 client 宣告了這一場會用的隧道 peer UUID，開隧道
+        // 的 from_uuid 必須在近期某一筆開場的宣告清單內；沒宣告的舊 client 維持原本「近期有簽章的
+        // /launch 或 /resume」規則並記一行 log。清單用多筆開場比對，別台裝置後來的開場不會蓋掉
+        // 目前還在用的那一份。不合就回關閉，不佔用 relay 執行緒。
+        if (relay_psk.empty()) {
+          BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] rejected tcp_tunnel_open (peer="
+                             << log_uuid(fromUuid) << "): relay_psk is not set on this host";
+          return refuse();
+        }
+        const auto openings = recent_opening_lists(std::chrono::steady_clock::now());
+        const auto match = relay_peer_bind::match_openings(openings, fromUuid);
+        if (match == relay_peer_bind::match_e::none) {
+          BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] rejected tcp_tunnel_open from undeclared peer "
+                             << log_uuid(fromUuid) << " (no recent opening declares this peer)";
+          return refuse();
+        }
+        if (match == relay_peer_bind::match_e::declared) {
+          BOOST_LOG(info) << "[VIPLE-RELAY-BIND] tcp_tunnel_open accepted for declared peer "
+                          << log_uuid(fromUuid);
+        } else {
+          BOOST_LOG(info) << "[VIPLE-RELAY-BIND] legacy tcp_tunnel_open without peer declaration accepted (peer="
+                          << log_uuid(fromUuid) << ")";
+        }
+        return true;
+      };
+
       // Main loop: publish STUN endpoint + handle incoming proxy requests
       auto lastEndpointPublish = std::chrono::steady_clock::now();
       auto lastTxStats = lastEndpointPublish;  // §WS-LOSS-1214
@@ -1768,16 +1841,6 @@ namespace relay {
           continue;
         }
 
-        // JSON field extractor (reused by http_proxy and tcp_tunnel)
-        auto extractField = [&](const std::string &key) -> std::string {
-            auto pos = msg.find("\"" + key + "\"");
-            if (pos == std::string::npos) return "";
-            pos = msg.find("\"", pos + key.size() + 3);
-            if (pos == std::string::npos) return "";
-            auto end = msg.find("\"", pos + 1);
-            return (end != std::string::npos) ? msg.substr(pos + 1, end - pos - 1) : "";
-          };
-
         // Handle http_proxy_request
         if (msg.find("http_proxy_request") != std::string::npos) {
           handleHttpProxy(msg);
@@ -1789,63 +1852,17 @@ namespace relay {
         //   connect → send request → recv response → server closes → done
         // So we must handle multiple sequential TCP connections over the same WS tunnel.
         if (msg.find("tcp_tunnel_open") != std::string::npos) {
-          // §REVIEW-1213：兩個 id 會被原樣拼回 JSON，只留 id 會用到的字元
-          std::string tunnelId = sanitize_relay_id(extractField("tunnel_id"));
-          std::string fromUuid = sanitize_relay_id(extractField("from_uuid"));
+          std::string tunnelId, fromUuid;
           int targetPort = 0;
-          auto portPos = msg.find("\"target_port\"");
-          if (portPos != std::string::npos) {
-            auto numStart = msg.find_first_of("0123456789", portPos);
-            if (numStart != std::string::npos) {
-              try { targetPort = std::stoi(msg.substr(numStart)); } catch (...) { targetPort = 0; }
-            }
-          }
-
-          BOOST_LOG(info) << "[RELAY-TUNNEL] Opening TCP tunnel to localhost:" << targetPort
-                          << " (from=" << fromUuid.substr(0, 12) << ")";
-
-          // §REVIEW-1103：target_port 來自 relay 訊息，原本不設限 → relay 對端可轉到本機任何埠
-          // （Web UI、資料庫…）。client 只會開 RTSP（Qt／Android 都是 RTSP_SETUP_PORT 對應的埠），
-          // 依目前設定的基準埠推導，其他一律拒絕。
-          if (targetPort != static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))) {
-            BOOST_LOG(warning) << "[RELAY-TUNNEL] Rejected tunnel to non-RTSP port " << targetPort;
-            relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
-                                          "\",\"from_uuid\":\"" + fromUuid + "\"}");
+          if (!acceptTunnelOpen(msg, tunnelId, fromUuid, targetPort)) {
             continue;
           }
 
-          // tcp_tunnel_open 的身分綁定：成功開場時 client 宣告了這一場會用的隧道 peer UUID，開隧道
-          // 的 from_uuid 必須在近期某一筆開場的宣告清單內；沒宣告的舊 client 維持原本「近期有簽章的
-          // /launch 或 /resume」規則並記一行 log。清單用多筆開場比對，別台裝置後來的開場不會蓋掉
-          // 目前還在用的那一份。不合就回關閉並留在主迴圈繼續等，不進入隧道佔用 relay 執行緒。
-          {
-            if (relay_psk.empty()) {
-              BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] rejected tcp_tunnel_open (peer="
-                                 << log_uuid(fromUuid) << "): relay_psk is not set on this host";
-              relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
-                                            "\",\"from_uuid\":\"" + fromUuid + "\"}");
-              continue;
-            }
-            const auto openings = recent_opening_lists(std::chrono::steady_clock::now());
-            const auto match = relay_peer_bind::match_openings(openings, fromUuid);
-            if (match == relay_peer_bind::match_e::none) {
-              BOOST_LOG(warning) << "[VIPLE-RELAY-BIND] rejected tcp_tunnel_open from undeclared peer "
-                                 << log_uuid(fromUuid) << " (no recent opening declares this peer)";
-              relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
-                                            "\",\"from_uuid\":\"" + fromUuid + "\"}");
-              continue;
-            }
-            if (match == relay_peer_bind::match_e::declared) {
-              BOOST_LOG(info) << "[VIPLE-RELAY-BIND] tcp_tunnel_open accepted for declared peer "
-                              << log_uuid(fromUuid);
-            } else {
-              BOOST_LOG(info) << "[VIPLE-RELAY-BIND] legacy tcp_tunnel_open without peer declaration accepted (peer="
-                              << log_uuid(fromUuid) << ")";
-            }
-          }
-
           // Switch WS transport to short timeout for tunnel polling
-          transport->setRecvTimeout(100); // 100ms poll
+          // §REVIEW-1224 P3-1：等多久由 relay_tcp_tunnel.h 決定（訊框順序與理由寫在那裡）
+          relay_tunnel::state_t tunnel {std::chrono::steady_clock::now()};
+          int wsWaitMs = tunnel.ws_wait_ms();
+          transport->setRecvTimeout(wsWaitMs);
 
           // Helper lambda: connect to localhost:targetPort with recv timeout
           auto connectLocal = [&]() -> SOCKET {
@@ -1871,6 +1888,7 @@ namespace relay {
 
           // Connect to RTSP for the first request
           SOCKET tunnelSock = connectLocal();
+          tunnel.on_open(tunnelSock != INVALID_SOCKET, std::chrono::steady_clock::now());
           int connectionCount = 1;
           if (tunnelSock != INVALID_SOCKET) {
             BOOST_LOG(info) << "[RELAY-TUNNEL] #" << connectionCount << " Connected to localhost:" << targetPort;
@@ -1883,17 +1901,13 @@ namespace relay {
           // Timeout after 30s of inactivity to avoid blocking the relay thread forever.
           bool tunnelDone = false;
           bool wsDead = false;  // §REVIEW-1213 H22：隧道期間 WS 斷了 → 收掉隧道並重連（原本 0xFF 被當成沒資料，等滿 30 秒）
-          auto lastActivity = std::chrono::steady_clock::now();
-          constexpr int TUNNEL_IDLE_TIMEOUT_SEC = 30;
           while (!shutdown_event->peek() && !tunnelDone) {
             expire_pending_allocates();  // §REVIEW-1215 R020
-            bool tunnelActivity = false;
+            const auto roundStart = std::chrono::steady_clock::now();
 
             // Check idle timeout
-            auto idleTime = std::chrono::duration_cast<std::chrono::seconds>(
-                std::chrono::steady_clock::now() - lastActivity).count();
-            if (idleTime >= TUNNEL_IDLE_TIMEOUT_SEC) {
-              BOOST_LOG(info) << "[RELAY-TUNNEL] Idle timeout (" << TUNNEL_IDLE_TIMEOUT_SEC
+            if (tunnel.idle_expired(roundStart)) {
+              BOOST_LOG(info) << "[RELAY-TUNNEL] Idle timeout (" << relay_tunnel::k_idle_timeout.count()
                               << "s), closing tunnel after " << connectionCount << " connections";
               tunnelDone = true;
               break;
@@ -1902,8 +1916,16 @@ namespace relay {
             // Check for data from relay WS (client → server)
             // §REVIEW-1213 H22：直接看訊框的 opcode，分得出「沒資料（0xFE）」與「連線斷了（0xFF）」
             std::string tunnelMsg;
+            auto got = relay_tunnel::got_e::none;
             {
-              auto tf = ws_recv_frame(*transport);  // 100ms timeout
+              if (const int want = tunnel.ws_wait_ms(); want != wsWaitMs) {
+                wsWaitMs = want;
+                transport->setRecvTimeout(wsWaitMs);
+              }
+              auto tf = ws_recv_frame(*transport);
+              if (tf.opcode != relay_ws::k_timeout) {
+                got = relay_tunnel::got_e::other;
+              }
               if (tf.opcode == relay_ws::k_closed) {
                 BOOST_LOG(warning) << "[RELAY-TUNNEL] relay connection closed during the tunnel";
                 wsDead = true;
@@ -1928,12 +1950,39 @@ namespace relay {
                 // §REVIEW-1213 M2：原本在這裡被丟掉（RELAY-DISPATCH-WARN）
                 handleHttpProxy(tunnelMsg);
               } else if (tunnelMsg.find("tcp_tunnel_open") != std::string::npos) {
-                // 同時只處理一條隧道：另一條直接回關閉，讓那邊馬上失敗重試，而不是等到逾時
                 const auto otherId = sanitize_relay_id(json_str(tunnelMsg, "tunnel_id"));
                 const auto otherFrom = sanitize_relay_id(json_str(tunnelMsg, "from_uuid"));
-                BOOST_LOG(warning) << "[RELAY-TUNNEL] second tcp_tunnel_open while a tunnel is active (from=" << otherFrom.substr(0, 12) << "), refusing";
-                relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + otherId +
-                                              "\",\"from_uuid\":\"" + otherFrom + "\"}");
+                if (tunnel.replaceable(roundStart)) {
+                  // §REVIEW-1224 P3：目前這一條的交握已經做完（client 不會通知），換成新的一條。原本這 30 秒內的開場一律回絕，
+                  // 退出後馬上再開就連不上。先檢查再換：不合規定的開啟不影響現有的這一條。
+                  std::string newId, newFrom;
+                  int newPort = 0;
+                  if (acceptTunnelOpen(tunnelMsg, newId, newFrom, newPort)) {
+                    BOOST_LOG(info) << "[RELAY-TUNNEL] previous tunnel ended after " << connectionCount
+                                    << " connections (a new one took over)";
+                    if (tunnelSock != INVALID_SOCKET) {
+                      closesocket(tunnelSock);
+                      relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
+                                                    "\",\"from_uuid\":\"" + fromUuid + "\"}");
+                    }
+                    tunnelId = std::move(newId);
+                    fromUuid = std::move(newFrom);
+                    targetPort = newPort;
+                    tunnelSock = connectLocal();
+                    tunnel.on_open(tunnelSock != INVALID_SOCKET, std::chrono::steady_clock::now());
+                    connectionCount = 1;
+                    if (tunnelSock != INVALID_SOCKET) {
+                      BOOST_LOG(info) << "[RELAY-TUNNEL] #" << connectionCount << " Connected to localhost:" << targetPort;
+                    } else {
+                      BOOST_LOG(warning) << "[RELAY-TUNNEL] Connect to localhost:" << targetPort << " failed";
+                    }
+                  }
+                } else {
+                  // 同時只處理一條隧道：另一條直接回關閉，讓那邊馬上失敗重試，而不是等到逾時
+                  BOOST_LOG(warning) << "[RELAY-TUNNEL] second tcp_tunnel_open while a tunnel is active (from=" << otherFrom.substr(0, 12) << "), refusing";
+                  relay_send_text(*transport, "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + otherId +
+                                                "\",\"from_uuid\":\"" + otherFrom + "\"}");
+                }
               } else if ((tunnelMsg.find("tcp_tunnel_data") != std::string::npos ||
                           tunnelMsg.find("tcp_tunnel_reconnect") != std::string::npos ||
                           tunnelMsg.find("tcp_tunnel_close_all") != std::string::npos) &&
@@ -1943,6 +1992,7 @@ namespace relay {
                 // If TCP socket is not connected, reconnect (shouldn't happen normally)
                 if (tunnelSock == INVALID_SOCKET) {
                   tunnelSock = connectLocal();
+                  tunnel.on_open(tunnelSock != INVALID_SOCKET, std::chrono::steady_clock::now());
                   if (tunnelSock != INVALID_SOCKET) {
                     connectionCount++;
                     BOOST_LOG(info) << "[RELAY-TUNNEL] #" << connectionCount
@@ -1968,7 +2018,8 @@ namespace relay {
 
                       if (decodedLen > 0) {
                         ::send(tunnelSock, decoded, decodedLen, kSendNoSigpipe);
-                        tunnelActivity = true;
+                        tunnel.on_request(std::chrono::steady_clock::now());
+                        got = relay_tunnel::got_e::request;
                         BOOST_LOG(info) << "[RELAY-TUNNEL] #" << connectionCount
                                         << " WS→TCP: " << decodedLen << " bytes";
                       }
@@ -1981,6 +2032,7 @@ namespace relay {
                   closesocket(tunnelSock);
                 }
                 tunnelSock = connectLocal();
+                tunnel.on_open(tunnelSock != INVALID_SOCKET, std::chrono::steady_clock::now());
                 connectionCount++;
                 if (tunnelSock != INVALID_SOCKET) {
                   BOOST_LOG(info) << "[RELAY-TUNNEL] #" << connectionCount
@@ -2013,7 +2065,12 @@ namespace relay {
             }
 
             // Check for data from local TCP (server → client)
-            if (tunnelSock != INVALID_SOCKET) {
+            // §REVIEW-1224 P3-1：只有請求送進本機之後才等；原本每一輪都等滿 500 ms，交握每個請求都多半秒
+            bool localActivity = false;
+            for (int reads = 0; tunnelSock != INVALID_SOCKET && reads < relay_tunnel::k_local_reads_per_round; ++reads) {
+              if (!wait_readable(tunnelSock, tunnel.local_wait_ms(got))) {
+                break;
+              }
               char tcpBuf[65536];
               int tcpN = ::recv(tunnelSock, tcpBuf, sizeof(tcpBuf), 0);
               if (tcpN > 0) {
@@ -2022,26 +2079,32 @@ namespace relay {
                                        "\",\"from_uuid\":\"" + fromUuid +
                                        "\",\"data\":\"" + b64data + "\"}";
                 relay_send_text(*transport, dataResp);  // §REVIEW-1214 RELAY-HALFOPEN
-                tunnelActivity = true;
+                tunnel.on_reply(std::chrono::steady_clock::now());
+                localActivity = true;
                 BOOST_LOG(info) << "[RELAY-TUNNEL] #" << connectionCount
                                 << " TCP→WS: " << tcpN << " bytes";
-              } else if (tcpN == 0) {
+              } else if (tcpN == 0 || !socket_error_is_timeout()) {
                 // RTSP server closed TCP — this is NORMAL (one conn per request)
+                // §REVIEW-1224 P3：RST 也算關閉。原本負值一律當成「還沒有資料」，client 不知道已經斷了，要等自己逾時
                 BOOST_LOG(info) << "[RELAY-TUNNEL] #" << connectionCount
-                                << " RTSP server closed TCP (normal per-request close)";
+                                << (tcpN == 0 ? " RTSP server closed TCP (normal per-request close)" : " RTSP server reset the connection");
                 std::string closeMsg = "{\"type\":\"tcp_tunnel_closed\",\"tunnel_id\":\"" + tunnelId +
                                         "\",\"from_uuid\":\"" + fromUuid + "\"}";
                 relay_send_text(*transport, closeMsg);
                 closesocket(tunnelSock);
                 tunnelSock = INVALID_SOCKET;
-                // DON'T break — wait for next tcp_tunnel_data or tcp_tunnel_reconnect
+                tunnel.on_local_closed(std::chrono::steady_clock::now());
+                localActivity = true;
+                // DON'T leave the tunnel — wait for next tcp_tunnel_data or tcp_tunnel_reconnect
+              } else {
+                break;
               }
-              // tcpN < 0 with timeout is normal (no data yet)
             }
 
-            if (tunnelActivity) {
-              lastActivity = std::chrono::steady_clock::now();
-            } else {
+            // §REVIEW-1224 P3-3：原本沒事的那一輪固定睡 5 ms（Windows 實際約 15 ms），而隧道封包不算有事，交握後 30 秒內進來的
+            // 輸入每秒只處理得了約 64 個。等待已經在上面的讀取裡，這裡只防「沒等就回逾時」（EINTR 之類）空轉。
+            if (got == relay_tunnel::got_e::none && !localActivity &&
+                std::chrono::steady_clock::now() - roundStart < std::chrono::milliseconds(2)) {
               std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
           }
