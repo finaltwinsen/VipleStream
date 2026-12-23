@@ -8,6 +8,7 @@
 #include <functional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace gw;
@@ -44,7 +45,11 @@ namespace {
     int direct_from = 0;  ///< 直連上次撐得住多少（direct_memory_t::kbps）
     uint64_t one_way = 40;
     uint64_t frame_ms = 16;
-    bool lower_frames = false;  ///< 碼率撐不起 1080p60 時每兩張送一張（frame_rule_t）
+    bool lower_frames = false;  ///< 碼率撐不起時每兩張送一張（frame_rule_t）
+    int width = 1920;
+    int height = 1080;
+    int full = 60;  ///< 選的張數
+    double scale = 1;  ///< H.264 是 1.5
     /// 畫面在動嗎；不動時主機每 200 毫秒送一張
     std::function<bool(uint64_t)> moving = [](uint64_t) {
       return true;
@@ -110,8 +115,8 @@ namespace {
     loss_meter_t meter;
     ws_video_gate_t gate;
     frame_rule_t rule;
-    int fps = 60;
-    rule.start(0, 1920, 1080, fps, 1);
+    int fps = link.full;
+    rule.start(0, link.width, link.height, fps, link.scale);
     rate.start(link.limit, true, 0, link.from);
     std::deque<frame_t> frames;
     std::deque<std::pair<uint64_t, std::function<void(uint64_t)>>> reports;
@@ -163,11 +168,11 @@ namespace {
         stall_end = t + link.stall_ms;
         next_stall = stall_end + static_cast<uint64_t>(link.stall_every * (0.5 + u(rng)));
       }
-      if (const int now_fps = link.lower_frames && t % 250 == 0 ? rule.update(t, rate.current_kbps(), rate.limit_kbps()) : fps; now_fps != fps) {
+      if (const int now_fps = link.lower_frames && t % 250 == 0 ? rule.update(t, rate.current_kbps(), rate.limit_kbps(), rate.climbing()) : fps; now_fps != fps) {
         fps = now_fps;
         r.switches.push_back(t);
       }
-      const uint64_t frame_ms = link.frame_ms * static_cast<uint64_t>(60 / fps);
+      const uint64_t frame_ms = link.frame_ms * 60 / static_cast<uint64_t>(fps);
       if (t % (link.moving(t) ? frame_ms : 200) == 0) {
         ++offered;
         int64_t backlog = rate.queue_delay_ms();
@@ -542,6 +547,18 @@ int main() {
       CHECK(s.average > 2400 && s.average < 6200 && s.lost_part < 0.02);
     }
   }
+  // 一直就這麼寬的線路、上限高很多（直連常是這樣）：不可以每十幾秒就試一次，每次都多排一兩秒的隊
+  for (const bool udp : {true, false}) {
+    for (const double wide : {3000.0, 5000.0, 8000.0, 12000.0}) {
+      link_t narrow {.limit = 50000, .one_way = 30};
+      narrow.capacity = [wide](uint64_t) {
+        return wide;
+      };
+      const auto n = run(narrow, udp, 1200);
+      std::printf("  %s steady %.0f Mbps, limit 50: avg %.0f queue avg %.1f p95 %lld ms\n", udp ? "udp" : "tcp", wide / 1000, n.average, n.queue_average, static_cast<long long>(n.queue_p95));
+      CHECK(n.average > wide * 0.9 && n.queue_p95 < 35);
+    }
+  }
   // 碼率撐不起張數時每兩張送一張：弱訊號那段每一張分到的位元要變兩倍，碼率規則照樣收得住；來回換要很少
   for (const bool udp : {true, false}) {
     link_t road;
@@ -580,6 +597,22 @@ int main() {
     CHECK(run(hop, udp, 600).switches.empty());
     for (const int limit : {4000, 5000, 8000, 30000}) {
       CHECK(run({.limit = limit, .lower_frames = true}, udp, 300).switches.empty());
+    }
+    // 高更新率、大畫面：碼率從入口的起點走到撐得起要二三十秒，線路很好時不可以先被減半。上限照頁面的 autoLimit／directLimit
+    for (const auto &[w, h] : {std::pair {1920, 1080}, std::pair {2560, 1440}, std::pair {3440, 1440}}) {
+      for (const int full : {60, 90, 120}) {
+        for (const double scale : {1.0, 1.5}) {
+          link_t good {.limit = static_cast<int>(std::clamp(w * h * 0.006, 6000.0, 20000.0)), .one_way = 20, .lower_frames = true, .width = w, .height = h, .full = full, .scale = scale};
+          good.capacity = [](uint64_t) {
+            return 200000.0;
+          };
+          if (udp) {
+            good.direct_at = 2500;
+            good.direct_limit = 50000;
+          }
+          CHECK(run(good, false, 120).switches.empty());
+        }
+      }
     }
     // 頻寬就在門檻附近晃：不可以一直來回換
     for (const double middle : {3500.0, 4500.0, 5500.0, 6500.0}) {

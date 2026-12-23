@@ -5165,7 +5165,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [stream] connected   /   stage failed: <階段> (error <碼>)   /   connection failed (<碼>)   /   terminated with error <碼>
 [session] key frame <ms> ms after asking   （2.1.196 起；最多 10 秒一行）
 [rtc] connected   →   video now goes over WebRTC (<目前> kbps, limit <上限>, remembered <直連上次撐得住的碼率，0＝不知道>)   →   closed: <原因>
-[rtc] last <秒> s: sent=<影像封包> loss=<千分比> nack=<次數> resent=<補送的封包> rtt=<ms> jitter=<ms> rate=<目前碼率 kbps> path=<主機的候選種類>><瀏覽器的>   （2.1.196 起；直連時每 30 秒一行，離開直連時補印最後一段；rtt、jitter 是平均，-1＝沒有）
+[rtc] last <秒> s: sent=<影像封包> loss=<千分比> nack=<次數> resent=<補送的封包> rtt=<ms> jitter=<ms> rate=<目前碼率 kbps> path=<主機的候選種類>><瀏覽器的>   （2.1.196 起；直連時每 30 秒一行，離開直連時補印最後一段；rtt、jitter 是平均；loss、rtt、jitter 是 -1＝這段時間沒有收到報告）
 [rtc] candidates: host <種類:數量,…>, browser <種類:數量,…>   （沒打通時才有，接在 closed: no way through to the browser 後面；不含位址。種類＝host／srflx 加上 4 或 6，hostname＝瀏覽器藏起來的區網位址）
 [rate] <舊> -> <新> kbps (queue <排隊> ms, loss <千分比> per mille, delivered <送達> kbps)
 [rate] <舊> -> <新> fps (<目前> kbps)   （2.1.196 起；碼率撐不起張數，主機改成每兩張送一張，或頻寬回來了恢復）

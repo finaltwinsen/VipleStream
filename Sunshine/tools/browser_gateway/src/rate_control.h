@@ -223,8 +223,9 @@ namespace gw {
     void disable();
     /// 碼率不是自動的時候用：回到開場的張數，之後重新判斷
     int reset();
-    /// 固定一段時間叫一次，回傳現在該送幾張。limit_kbps＝碼率最高能到多少：到頂了還不夠恢復的門檻時，頂就是門檻
-    int update(uint64_t now, int kbps, int limit_kbps);
+    /// 固定一段時間叫一次，回傳現在該送幾張。limit_kbps＝碼率最高能到多少：到頂了還不夠恢復的門檻時，頂就是門檻。
+    /// climbing＝碼率還在往上走（rate_controller_t::climbing）：高更新率時要走半分鐘，線路很好也會先低於門檻，不算撐不起
+    int update(uint64_t now, int kbps, int limit_kbps, bool climbing = false);
 
   private:
     double pixels {};
@@ -297,6 +298,7 @@ namespace gw {
     static constexpr uint64_t ceiling_memory_ms = 60000;  ///< 上次塞住的碼率記多久
     static constexpr uint64_t ceiling_memory_max_ms = 480000;
     static constexpr uint64_t ceiling_hold_min_ms = 15000;  ///< 塞住之後最少停在那底下這麼久
+    static constexpr uint64_t proven_ms = 600000;  ///< 這條路順順送過的碼率記多久
     static constexpr double ceiling_passed = 1.1;  ///< 比上次塞住的地方高出這麼多還順，那個紀錄就過期了
     /**
      * 只掉封包、沒有排隊，而且一下子就過去：換基地台，跟送多少無關。照降（那時本來就送不到），但不再掉之後看著排隊
@@ -359,6 +361,11 @@ namespace gw {
       return limit;
     }
 
+    /// 從起點往上走，還沒塞過也還沒到頂：現在的碼率是走到哪裡，不是線路撐得住多少
+    bool climbing() const {
+      return adaptive && !ever_down && current < limit * 0.95;
+    }
+
     int current_kbps() const {
       return static_cast<int>(current + 0.5);
     }
@@ -418,6 +425,9 @@ namespace gw {
       double from;  ///< 開始掉的時候是多少
       bool innocent;  ///< 到目前為止只有掉封包，看不出跟碼率有關
     };
+
+    double proven {0};  ///< 這條路順順送過的最高碼率（或上次記得的）；比它低很多的地方塞住＝暫時訊號差，不是線路就這麼寬
+    uint64_t proven_at {0};
 
     burst_t burst {};
     uint64_t probed_at {0};  ///< 上一次大步走回去

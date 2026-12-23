@@ -815,7 +815,7 @@ namespace gw {
 
   void controller_t::adjust_frames(uint64_t now) {
     // 碼率固定的話，碼率與張數都是使用者自己選的。補幀的場次主機本來就只送一半，再少就補不好
-    const int want = running.adaptive && !running.req.motion ? frames.update(now, rate.current_kbps(), rate.limit_kbps()) : frames.reset();
+    const int want = running.adaptive && !running.req.motion ? frames.update(now, rate.current_kbps(), rate.limit_kbps(), rate.climbing()) : frames.reset();
     if (want != wanted_fps && want > 0 && wanted_kbps > 0) {
       wanted_fps = want;
       backend.set_bitrate(wanted_kbps, wanted_fps);
@@ -1020,7 +1020,7 @@ namespace gw {
   void controller_t::rtc_summary(uint64_t now) {
     const auto c = rtc.peer->counts();
     const auto s = rtc.summary.take();
-    log::print(log::info, "[rtc] last {} s: sent={} loss={} nack={} resent={} rtt={} jitter={} rate={} path={}", (now - rtc.summary_at + 500) / 1000, c.sent - rtc.counted.sent, s.loss_permille, c.nacks - rtc.counted.nacks, c.resent - rtc.counted.resent, s.rtt_ms, s.jitter_ms, rate.current_kbps(), rtc.peer->path());
+    log::print(log::info, "[rtc] last {} s: sent={} loss={} nack={} resent={} rtt={} jitter={} rate={} path={}", (now - rtc.summary_at + 500) / 1000, c.sent - rtc.counted.sent, s.rtt_ms < 0 ? -1 : static_cast<int>(s.loss_permille), c.nacks - rtc.counted.nacks, c.resent - rtc.counted.resent, s.rtt_ms, s.jitter_ms, rate.current_kbps(), rtc.peer->path());
     rtc.counted = c;
     rtc.summary_at = now;
   }

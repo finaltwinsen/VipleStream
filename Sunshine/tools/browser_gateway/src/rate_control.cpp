@@ -224,12 +224,14 @@ namespace gw {
     lossy_at = 0;
     burst = {};
     probed_at = 0;
+    proven_at = now;
     before.reset();
     moved_at.reset();
   }
 
   void rate_controller_t::recall(int from_kbps) {
     remembered = std::max(from_kbps, 0);
+    proven = remembered;
     learned = false;
     const double known = std::min(from_kbps * 0.85, limit);
     probe_to = adaptive && known > current ? known : 0;
@@ -254,6 +256,8 @@ namespace gw {
     ceiling_ms = ceiling_memory_ms;
     ever_down = false;
     remembered = 0;
+    proven = 0;
+    proven_at = now;
     learned = false;
     raise_wait = recover_wait_ms;
     queue_delay = 0;
@@ -507,13 +511,18 @@ namespace gw {
     if (fb.now - good_since >= raise_wait) {
       // 一直很順就越調越快（5、8、11、14%），不然從谷底爬回來要好幾分鐘；快到上次塞住的地方時改成小步試探
       double step = std::min(0.05 + 0.03 * raises, 0.14);
+      if (current >= proven || fb.now - proven_at > proven_ms) {
+        proven = current;
+        proven_at = fb.now;
+      }
       if (current > ceiling * ceiling_passed) {
         ceiling = 0;  // 已經比上次塞住的地方高一截還是沒有排隊：線路變寬了
       }
       if (ceiling > 0 && fb.now - last_down < ceiling_ms && current * (1 + step) > ceiling * 0.92) {
         step = 0.05;
-        // 上次就是在這裡塞住的：停久一點再試，不要每十秒塞一次。比使用者要的一半還低時，停在這裡的代價大，越低越早再試
-        const double part = std::min(2 * ceiling / limit, 1.0);
+        // 上次就是在這裡塞住的：停久一點再試，不要每十秒塞一次。比這條路順順送過的一半還低時是暫時訊號差，越低越早再試。
+        // 不可以拿上限比：直連的上限常是線路的好幾倍，那樣穩定的線路會每十幾秒試一次、每次都多排隊
+        const double part = std::min(2 * ceiling / std::max(proven, 1.0), 1.0);
         const double hold = std::max(static_cast<double>(ceiling_ms) / 2 * part * part, static_cast<double>(ceiling_hold_min_ms));
         if (current * (1 + step) > ceiling * 0.98 && static_cast<double>(fb.now - last_down) < hold) {
           return;
@@ -677,7 +686,7 @@ namespace gw {
     return current = full;
   }
 
-  int frame_rule_t::update(uint64_t now, int kbps, int limit_kbps) {
+  int frame_rule_t::update(uint64_t now, int kbps, int limit_kbps, bool climbing) {
     if (!enabled) {
       return current;
     }
@@ -692,8 +701,12 @@ namespace gw {
       since = since.value_or(now);
       return now - *since >= ms;
     };
-    const double enough = std::max(std::min(raise_bits, bits(limit_kbps * 0.95, current * 2)), lower_bits * 1.1);
-    const bool lower = lasting(low_since, now >= settled_at && current % 2 == 0 && current / 2 >= min_fps && bits(kbps, current) < lower_bits, lower_after_ms);
+    // 上限本來就低的（高更新率時自動的上限不跟著張數加）：離上限不遠就是線路撐得起，不可以整場只剩一半
+    const auto scarce = [&](int fps) {
+      return std::min(lower_bits, bits(limit_kbps * 0.8, fps));
+    };
+    const double enough = std::max(std::min(raise_bits, bits(limit_kbps * 0.95, current * 2)), scarce(current * 2) * 1.1);
+    const bool lower = lasting(low_since, !climbing && now >= settled_at && current % 2 == 0 && current / 2 >= min_fps && bits(kbps, current) < scarce(current), lower_after_ms);
     const bool raise = lasting(high_since, current < full && bits(kbps, current * 2) > enough, raise_after_ms);
     if ((!lower && !raise) || (changed_at && now - *changed_at < dwell_ms)) {
       return current;
