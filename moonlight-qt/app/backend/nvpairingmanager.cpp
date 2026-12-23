@@ -293,8 +293,8 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
     }
 
     // §REVIEW-1223 U1：重新配對時多檢查一項：回應的憑證要屬於已經釘選的那一台（上游 moonlight-common-c 5f9df3a 的 expectedServerId）。
-    // 第一次配對、或釘選的是 CA 簽發的憑證時沒有東西可比，照舊由 PIN 驗證
-    if (NvHTTP::isSelfSignedCert(m_PinnedCert) && !NvHTTP::matchesPinnedCert(m_PinnedCert, unverifiedServerCert)) {
+    // 主機真的換過金鑰時，使用者先在主機清單選「重新配對」清掉釘選憑證，再走第一次配對
+    if (!NvHTTP::acceptablePairingCert(m_PinnedCert, unverifiedServerCert)) {
         qCritical() << "The host answered pairing with a different certificate than the pinned one";
         m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
         return PairState::FAILED;

@@ -103,13 +103,12 @@ bool NvHTTP::matchesPinnedCert(const QSslCertificate& pinned, const QSslCertific
                                reinterpret_cast<const unsigned char*>(peerDer.constData()), static_cast<long>(peerDer.size()));
 }
 
-bool NvHTTP::isSelfSignedCert(const QSslCertificate& cert)
+bool NvHTTP::acceptablePairingCert(const QSslCertificate& pinned, const QSslCertificate& answered)
 {
-    if (cert.isNull()) {
-        return false;
-    }
-    const QByteArray der = cert.toDer();
-    return PinnedCert::isSelfSigned(reinterpret_cast<const unsigned char*>(der.constData()), static_cast<long>(der.size()));
+    const QByteArray pinnedDer = pinned.toDer();
+    const QByteArray answeredDer = answered.toDer();
+    return PinnedCert::acceptableForPairing(reinterpret_cast<const unsigned char*>(pinnedDer.constData()), static_cast<long>(pinnedDer.size()),
+                                            reinterpret_cast<const unsigned char*>(answeredDer.constData()), static_cast<long>(answeredDer.size()));
 }
 
 QSslCertificate NvHTTP::serverCert()
@@ -707,12 +706,9 @@ NvHTTP::openConnection(QUrl baseUrl,
     QNetworkRequest request(url);
 
     // Add our client certificate
+    // §REVIEW-1223 U1：系統的 CA 要留著（規則見 pinnedcert.h）。配對之後換成 CA 憑證的主機（自己設定憑證的 Sunshine）用主機名稱
+    // 連線時由 CA 驗證；其餘的對端都會有 sslErrors，由 handleSslErrors() 比對釘選憑證
     QSslConfiguration sslConfig = IdentityManager::get()->getSslConfig();
-    if (isSelfSignedCert(m_ServerCert)) {
-        // §REVIEW-1223 U1：釘選的是自簽憑證時不採用系統的 CA——所有對端都要經過 handleSslErrors() 比對釘選憑證。
-        // 釘選的是 CA 簽發的憑證（自己換過憑證的 Sunshine）時照舊，換發後的新憑證由 CA 驗證
-        sslConfig.setCaCertificates(QList<QSslCertificate>());
-    }
     request.setSslConfiguration(sslConfig);
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)

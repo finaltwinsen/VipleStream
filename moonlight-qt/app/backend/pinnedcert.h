@@ -1,7 +1,8 @@
 #pragma once
 
 // 釘選憑證的比對規則（只用 OpenSSL，不連 Qt；單元測試在 tests/pinned_cert）。
-// 四個 client 用同一套：憑證完全相同就接受；主機用同一把金鑰重發了自簽憑證也接受（呼叫端再把新憑證存回去）；其他一律不接受。
+// 四個 client 用同一套：憑證完全相同就接受；主機用同一把金鑰重發了自簽憑證也接受（呼叫端再把新憑證存回去）；都不是的話交給
+// 系統的 CA 加主機名稱驗證（配對之後換成 CA 憑證的主機），還是不過就不接受。這裡只放前兩條，第三條由 TLS 層做。
 // 參考上游 moonlight-qt d75f0a6d（GPL-3.0）。Android 的對應在 nvstream/http/PinnedCert.java，改規則時兩邊一起改。
 
 #include <openssl/evp.h>
@@ -71,6 +72,14 @@ inline bool matches(const unsigned char* pinnedDer, long pinnedLength, const uns
     X509_free(pinned);
     X509_free(peer);
     return same;
+}
+
+// 重新配對時，主機給的憑證可不可以繼續走下去：釘選的和新給的都是自簽憑證時，必須是同一台（matches）。
+// 第一次配對、或其中一張是 CA 簽發的時候沒有東西可比，由 PIN 驗證
+inline bool acceptableForPairing(const unsigned char* pinnedDer, long pinnedLength, const unsigned char* answeredDer, long answeredLength)
+{
+    return !isSelfSigned(pinnedDer, pinnedLength) || !isSelfSigned(answeredDer, answeredLength) ||
+           matches(pinnedDer, pinnedLength, answeredDer, answeredLength);
 }
 
 }  // namespace PinnedCert

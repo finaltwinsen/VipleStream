@@ -57,7 +57,6 @@ import com.limelight.nvstream.vr.VrLaunchConfig;
 import com.limelight.nvstream.vr.VrSessionInfo;
 
 import okhttp3.ConnectionPool;
-import okhttp3.Handshake;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -94,7 +93,7 @@ public class NvHTTP {
     private OkHttpClient httpClientShortConnectTimeout;
 
     private X509TrustManager defaultTrustManager;
-    private X509TrustManager trustManager;
+    private PinnedTrustManager trustManager;
     private X509KeyManager keyManager;
     // volatile：交握在 OkHttp 的執行緒上比對，換發後的新憑證在發請求的執行緒寫回
     private volatile X509Certificate serverCert;
@@ -156,32 +155,13 @@ public class NvHTTP {
         };
 
         defaultTrustManager = getDefaultTrustManager();
-        trustManager = new X509TrustManager() {
-            public X509Certificate[] getAcceptedIssuers() {
-                return new X509Certificate[0];
-            }
-            public void checkClientTrusted(X509Certificate[] certs, String authType) {
-                throw new IllegalStateException("Should never be called");
-            }
-            public void checkServerTrusted(X509Certificate[] certs, String authType) throws CertificateException {
-                // §REVIEW-1223 U1：先比對釘選憑證。釘選的是自簽憑證時不採用系統的 CA，規則和桌面一樣（PinnedCert）
-                X509Certificate pinned = NvHTTP.this.serverCert;
-                if (certs != null && certs.length == 1 && PinnedCert.matches(pinned, certs[0])) {
-                    return;
-                }
-                if (PinnedCert.isSelfSigned(pinned)) {
-                    throw new CertificateException("Certificate mismatch");
-                }
-                // 釘選的是 CA 簽發的憑證（自己換過憑證的 Sunshine）：換發後的新憑證由系統的 CA 驗證
-                defaultTrustManager.checkServerTrusted(certs, authType);
-            }
-        };
+        trustManager = new PinnedTrustManager(defaultTrustManager, () -> serverCert);
 
         HostnameVerifier hv = new HostnameVerifier() {
             public boolean verify(String hostname, SSLSession session) {
                 try {
                     Certificate[] certificates = session.getPeerCertificates();
-                    if (certificates.length == 1 && PinnedCert.matches(NvHTTP.this.serverCert, certificates[0])) {
+                    if (trustManager.isPinned(certificates)) {
                         // Allow any hostname if it's our pinned cert
                         return true;
                     }
@@ -257,8 +237,14 @@ public class NvHTTP {
     public HttpUrl getHttpsUrl(boolean likelyOnline) throws IOException {
         if (httpsPort == 0) {
             // Fetch the HTTPS port if we don't have it already
-            httpsPort = getHttpsPort(openHttpConnectionToString(likelyOnline ? httpClientLongConnectTimeout : httpClientShortConnectTimeout,
-                    baseUrlHttp, "serverinfo"));
+            String plaintext = openHttpConnectionToString(likelyOnline ? httpClientLongConnectTimeout : httpClientShortConnectTimeout,
+                    baseUrlHttp, "serverinfo");
+            httpsPort = getHttpsPort(plaintext);
+            try {
+                plaintextUuid = getXmlString(plaintext, "uniqueid", false);
+            } catch (IOException | XmlPullParserException ignored) {
+                // 解不開就當沒說；要用的時候再問一次
+            }
         }
 
         return new HttpUrl.Builder().scheme("https").host(baseUrlHttp.host()).port(httpsPort).build();
@@ -508,6 +494,27 @@ public class NvHTTP {
     // 最近一次 getServerInfo() 的內容是不是從明文 HTTP 來的
     private boolean serverInfoUnverified;
 
+    // 問 HTTPS 埠時，明文裡自稱的 uuid
+    private String plaintextUuid;
+
+    /** 這個位址用明文自稱是哪一台。沒有驗證過，只可以用來決定畫面上怎麼說明；問不到回 null。 */
+    String getPlaintextUuid() {
+        if (plaintextUuid == null) {
+            try {
+                plaintextUuid = getXmlString(openHttpConnectionToString(httpClientShortConnectTimeout, baseUrlHttp, "serverinfo"),
+                        "uniqueid", false);
+            } catch (IOException | XmlPullParserException e) {
+                return null;
+            }
+        }
+        return plaintextUuid;
+    }
+
+    /** 這個位址自稱是 uuid 這一台嗎（{@link #getPlaintextUuid} 的限制相同）。 */
+    public boolean claimsToBe(String uuid) {
+        return uuid != null && uuid.equals(getPlaintextUuid());
+    }
+
     public String getServerInfo(boolean likelyOnline) throws IOException, XmlPullParserException {
         String resp;
 
@@ -534,6 +541,9 @@ public class NvHTTP {
                     else {
                         throw e;
                     }
+                } catch (SSLPeerUnverifiedException e) {
+                    // 系統的 CA 認得這張憑證，但不是簽給這個位址的
+                    throw new HostHttpResponseException(401, CERT_MISMATCH_MESSAGE);
                 }
 
                 // This will throw an exception if the request came back with a failure status.
@@ -757,15 +767,11 @@ public class NvHTTP {
 
         ResponseBody body = response.body();
 
-        // §REVIEW-1223 U1：主機用同一把金鑰換了自簽憑證——記下新的（上游 moonlight-android 3b21c0a2）
-        Handshake handshake = response.handshake();
-        X509Certificate pinned = serverCert;
-        if (pinned != null && handshake != null && handshake.peerCertificates().size() == 1) {
-            Certificate peer = handshake.peerCertificates().get(0);
-            if (!peer.equals(pinned) && PinnedCert.matches(pinned, peer)) {
-                LimeLog.info("[VIPLE-HTTP] host certificate was reissued with the same key - updating the pinned copy");
-                serverCert = (X509Certificate) peer;
-            }
+        // §REVIEW-1223 U1：主機用同一把金鑰換了自簽憑證——記下新的，輪詢會存檔（上游 moonlight-android 3b21c0a2）
+        X509Certificate renewed = trustManager.takeReissued();
+        if (renewed != null && PinnedCert.matches(serverCert, renewed)) {
+            LimeLog.info("[VIPLE-HTTP] host certificate was reissued with the same key - updating the pinned copy");
+            serverCert = renewed;
         }
         
         if (response.isSuccessful()) {

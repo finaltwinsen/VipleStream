@@ -8,7 +8,8 @@ import java.security.cert.X509Certificate;
 
 /**
  * 釘選憑證的比對規則。桌面的對應在 moonlight-qt/app/backend/pinnedcert.h，改規則時兩邊一起改：
- * 憑證完全相同就接受；主機用同一把金鑰重發了自簽憑證也接受（呼叫端再把新憑證存回去）；其他一律不接受。
+ * 憑證完全相同就接受；主機用同一把金鑰重發了自簽憑證也接受（呼叫端再把新憑證存回去）；都不是的話交給系統的 CA 加主機名稱
+ * 驗證（配對之後換成 CA 憑證的主機），還是不過就不接受。這裡只放前兩條，第三條在 PinnedTrustManager。
  * 參考上游 moonlight-android 8bc365ae（GPL-3.0）。
  */
 public final class PinnedCert {
@@ -49,5 +50,13 @@ public final class PinnedCert {
         }
         // 兩張都要是自簽：CA 簽發的憑證不套用這條
         return isSelfSigned(pinned) && isSelfSigned(peerX509);
+    }
+
+    /**
+     * 重新配對時，主機給的憑證可不可以繼續走下去：釘選的和新給的都是自簽憑證時，必須是同一台（matches）。
+     * 第一次配對、或其中一張是 CA 簽發的時候沒有東西可比，由 PIN 驗證。
+     */
+    public static boolean acceptableForPairing(X509Certificate pinned, X509Certificate answered) {
+        return !isSelfSigned(pinned) || !isSelfSigned(answered) || matches(pinned, answered);
     }
 }

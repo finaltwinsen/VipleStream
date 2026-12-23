@@ -16,8 +16,12 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
+import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Date;
+import java.util.concurrent.atomic.AtomicReference;
+
+import javax.net.ssl.X509TrustManager;
 
 import okhttp3.MediaType;
 import okhttp3.ResponseBody;
@@ -62,6 +66,78 @@ public class PinnedCertTest {
         assertFalse(PinnedCert.isSelfSigned(caIssued));
         assertFalse(PinnedCert.isSelfSigned(wrongSigner));
         assertFalse(PinnedCert.isSelfSigned(null));
+    }
+
+    @Test
+    public void pairingAcceptsAnotherIdentityOnlyWithoutSelfSignedPin() throws Exception {
+        KeyPair host = newKey();
+        KeyPair other = newKey();
+        X509Certificate pinned = cert(host, "host", "host", host, 1);
+        X509Certificate renewed = cert(host, "host", "host", host, 2);
+        X509Certificate stranger = cert(other, "host", "host", other, 1);
+        X509Certificate caIssued = cert(other, "host", "ca", host, 4);
+
+        assertTrue(PinnedCert.acceptableForPairing(null, stranger));
+        assertTrue(PinnedCert.acceptableForPairing(pinned, pinned));
+        assertTrue(PinnedCert.acceptableForPairing(pinned, renewed));
+        assertFalse(PinnedCert.acceptableForPairing(pinned, stranger));
+        assertTrue(PinnedCert.acceptableForPairing(pinned, caIssued));
+        assertTrue(PinnedCert.acceptableForPairing(caIssued, stranger));
+    }
+
+    /** 系統 CA 的替身：只認得一張憑證。 */
+    private static X509TrustManager systemTrusting(final X509Certificate known) {
+        return new X509TrustManager() {
+            @Override
+            public X509Certificate[] getAcceptedIssuers() {
+                return new X509Certificate[0];
+            }
+
+            @Override
+            public void checkClientTrusted(X509Certificate[] chain, String authType) {
+            }
+
+            @Override
+            public void checkServerTrusted(X509Certificate[] chain, String authType) throws CertificateException {
+                if (!chain[0].equals(known)) {
+                    throw new CertificateException("unknown issuer");
+                }
+            }
+        };
+    }
+
+    @Test
+    public void pinnedCertificateFirstThenSystemTrust() throws Exception {
+        KeyPair host = newKey();
+        KeyPair other = newKey();
+        X509Certificate pinned = cert(host, "host", "host", host, 1);
+        X509Certificate renewed = cert(host, "host", "host", host, 2);
+        X509Certificate stranger = cert(other, "host", "host", other, 1);
+        X509Certificate caIssued = cert(other, "host", "ca", host, 4);
+        AtomicReference<X509Certificate> pin = new AtomicReference<>(pinned);
+        PinnedTrustManager trust = new PinnedTrustManager(systemTrusting(caIssued), pin::get);
+
+        trust.checkServerTrusted(new X509Certificate[] {pinned}, "RSA");
+        assertNull(trust.takeReissued());
+
+        // 同一把金鑰重發：接受，而且記下新的那一張；取走一次就沒有了
+        trust.checkServerTrusted(new X509Certificate[] {renewed}, "RSA");
+        assertEquals(renewed, trust.takeReissued());
+        assertNull(trust.takeReissued());
+        assertTrue(trust.isPinned(new X509Certificate[] {renewed}));
+
+        // 配對之後換成 CA 憑證的主機：系統認得就接受，但不算釘選的那一台（主機名稱照常要驗）
+        trust.checkServerTrusted(new X509Certificate[] {caIssued, renewed}, "RSA");
+        assertNull(trust.takeReissued());
+        assertFalse(trust.isPinned(new X509Certificate[] {caIssued}));
+
+        try {
+            trust.checkServerTrusted(new X509Certificate[] {stranger}, "RSA");
+            fail("expected a failure");
+        } catch (CertificateException expected) {
+        }
+        assertNull(trust.takeReissued());
+        assertFalse(trust.isPinned(new X509Certificate[] {stranger}));
     }
 
     @Test

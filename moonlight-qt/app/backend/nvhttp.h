@@ -249,7 +249,8 @@ public:
 
     // 對端憑證合不合釘選的那一張：完全相同，或同一把金鑰重發的自簽憑證（規則在 pinnedcert.h）
     static bool matchesPinnedCert(const QSslCertificate& pinned, const QSslCertificate& peer);
-    static bool isSelfSignedCert(const QSslCertificate& cert);
+    // 配對時主機給的憑證可不可以繼續（同一個檔的 acceptableForPairing）
+    static bool acceptablePairingCert(const QSslCertificate& pinned, const QSslCertificate& answered);
 
     // 明文 HTTP 的回應（/serverinfo、/pair、/unpair）沒有驗證過身分，不讓對端灌太多資料。我們自己的 host 給沒配對的人
     // 不到 2 KiB；舊版 host 會給完整的那一份，網卡最多 32 張、名稱最長、每個字元都要跳脫時也在 64 KiB 內

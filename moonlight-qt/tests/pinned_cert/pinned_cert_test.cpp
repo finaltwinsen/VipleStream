@@ -81,6 +81,16 @@ int main()
     broken.resize(broken.size() / 2);
     check(!matches(pinned, broken), "truncated peer");
 
+    const auto pairing = [](const std::vector<unsigned char>& pin, const std::vector<unsigned char>& answered) {
+        return PinnedCert::acceptableForPairing(pin.data(), static_cast<long>(pin.size()), answered.data(), static_cast<long>(answered.size()));
+    };
+    check(pairing({}, stranger), "pairing: first time, nothing to compare");
+    check(pairing(pinned, pinned) && pairing(pinned, renewed), "pairing: same host again");
+    check(!pairing(pinned, stranger), "pairing: another self-signed host");
+    check(pairing(pinned, caIssued), "pairing: the host moved to a CA certificate");
+    check(pairing(caIssued, stranger), "pairing: pinned certificate was issued by a CA");
+    check(pairing(pinned, broken), "pairing: unreadable answer is left to the later steps");
+
     const auto selfSigned = [](const std::vector<unsigned char>& der) {
         return PinnedCert::isSelfSigned(der.data(), static_cast<long>(der.size()));
     };
