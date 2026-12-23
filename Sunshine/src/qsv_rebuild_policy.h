@@ -170,14 +170,35 @@ namespace video::qsv_rebuild {
   };
 
   /// 控制端（編碼器還沒開、拿不到實際的 codec 名稱時）用的同一個判斷：照選到的編碼器與影像格式猜「改碼率要不要重建」。
-  /// 要跟 takes_bitrate_in_place() 對得上：軟體編碼的 H.264 是 libx264（就地改），HEVC 是 libx265、AV1 是 libsvtav1（要重建）。
+  /// 要跟上面對得上：軟體編碼的 H.264 是 libx264（就地改），HEVC 是 libx265、AV1 是 libsvtav1（要重建）；
+  /// Quick Sync 的 H.264／HEVC 可以直接改，AV1 要重建。
   /// @param encoder_name video.cpp 的 encoder_t::name
   /// @param video_format 0＝H.264、1＝HEVC、2＝AV1
   constexpr bool encoder_rebuilds_for_bitrate(std::string_view encoder_name, int video_format) {
     if (encoder_name == "software") {
       return video_format == 1 || video_format == 2;
     }
-    return encoder_name == "quicksync" || encoder_name == "amdvce" || encoder_name == "mediafoundation" ||
-           encoder_name == "vaapi" || encoder_name == "vulkan" || encoder_name == "videotoolbox";
+    if (encoder_name == "quicksync") {
+      return video_format != 0 && video_format != 1;
+    }
+    return encoder_name == "amdvce" || encoder_name == "mediafoundation" || encoder_name == "vaapi" || encoder_name == "vulkan" ||
+           encoder_name == "videotoolbox";
+  }
+
+  /**
+   * @brief §RELAY-WS-RATE：這一場從 start_kbps 起跑、之後可能爬到 ceiling_kbps 時，編碼器要用多少建立。
+   *
+   * 照上限建立、第一張之前再就地降到起跑值，之後往上爬就不必重建（NVENC 的 level、Quick Sync 的 level 與輸出緩衝都照建立時的
+   * 碼率定）。Quick Sync 只能在同一個倍數內改，所以最多開到那個倍數的頂端。其他編碼器照起跑值建立：它們不一定能就地改，
+   * 照上限建等於開場就用全速。
+   */
+  constexpr int open_kbps(std::string_view encoder_name, int video_format, int start_kbps, int ceiling_kbps) {
+    if (start_kbps <= 0 || start_kbps >= ceiling_kbps || encoder_name == "nvenc") {
+      return ceiling_kbps;
+    }
+    if (encoder_name == "quicksync" && !encoder_rebuilds_for_bitrate(encoder_name, video_format)) {
+      return std::min(ceiling_kbps, rate_multiplier(start_kbps) * 0x10000 - 1);
+    }
+    return start_kbps;
   }
 }  // namespace video::qsv_rebuild

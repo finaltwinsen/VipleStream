@@ -5658,9 +5658,9 @@ namespace video {
     auto idr_events = mail->event<bool>(mail::idr);
 
     idr_events->raise(true);
-    // §RELAY-WS-RATE：不是 NVENC 就照起跑值建立（理由見 config_t::startKbps）
-    if (config.startKbps > 0 && config.startKbps < config.bitrate && std::string_view(encoder->name) != "nvenc"sv) {
-      config.bitrate = config.startKbps;
+    // §RELAY-WS-RATE：照上限還是照起跑值建立，看編碼器能不能就地改碼率（理由見 config_t::startKbps）
+    if (config.startKbps > 0 && config.startKbps < config.bitrate) {
+      config.bitrate = qsv_rebuild::open_kbps(encoder->name, config.videoFormat, config.startKbps, config.bitrate);
     }
     if (encoder->flags & PARALLEL_ENCODING) {
       capture_async(std::move(mail), config, channel_data);

@@ -411,7 +411,7 @@ namespace {
     std::function<double(double)> fill;  ///< 這一刻的畫面用掉那份預算的幾成（沒給＝1）
     std::function<double(double)> content_fps;  ///< 這一刻每秒幾張新畫面，其餘是重複幀（沒給＝每張都是新的）
     bool stamps = true;  ///< 擷取端有沒有給新畫面時間戳（Linux 的 NvFBC 沒有）
-    bool pinned = false;  ///< 編碼器改碼率要重建（QuickSync）
+    bool pinned = false;  ///< 編碼器改碼率要重建（AMF 之類）
     int fps = 60;
     int user_kbps = 20000;
     std::uint32_t seed = 1;

@@ -85,8 +85,9 @@ namespace video {
     bool vrTileGaze = false;
     float vrFovTan[2][4] = {};
     /// §RELAY-WS-RATE：＞0＝這一場從這個碼率起跑，bitrate 是之後可能爬到的上限（stream.cpp 另外發 bitrate_change）。
-    /// NVENC 照 bitrate 建立：level／tier 釘在建立時的碼率，照起跑值建的話之後升不上去。其他編碼器照起跑值建立：
-    /// 它們不一定能就地改碼率，照上限建等於開場就用全速塞爆那條 WebSocket
+    /// NVENC 照 bitrate 建立：level／tier 釘在建立時的碼率，照起跑值建的話之後升不上去。QuickSync 的 H.264／HEVC 也是（輸出緩衝
+    /// 照建立時的碼率定），第一張之前就地降到起跑值。其他編碼器照起跑值建立：它們不一定能就地改碼率，照上限建等於開場就用全速
+    /// 塞爆那條 WebSocket。選法在 qsv_rebuild_policy.h 的 open_kbps()
     int startKbps = 0;
     /// §ENC-STILL：＞0＝畫面 1 秒沒有動之後，重複幀每秒只送這麼多張（still_pace.h）。0＝照原本的張數
     int stillFps = 0;
@@ -460,7 +461,7 @@ namespace video {
   /// §VR-10BIT：目前選用的編碼器在最近一次探測裡通過了 HEVC 10-bit（VR 探測測的是 display_vr 來源的 10-bit SDR）
   bool hevc_10bit_supported();
 
-  /// §RELAY-WS-RATE／§ABR-REBUILD：目前的編碼器改碼率要整個重建（QuickSync、AMF、MediaFoundation、VAAPI、Vulkan、VideoToolbox，
+  /// §RELAY-WS-RATE／§ABR-REBUILD：目前的編碼器改碼率要整個重建（AMF、MediaFoundation、VAAPI、Vulkan、VideoToolbox、QuickSync 的 AV1，
   /// 以及軟體編碼的 HEVC／AV1；見 qsv_rebuild_policy.h 的 encoder_rebuilds_for_bitrate）
   /// @param video_format 這一場的影像格式（0＝H.264、1＝HEVC、2＝AV1）
   bool bitrate_change_rebuilds_encoder(int video_format);

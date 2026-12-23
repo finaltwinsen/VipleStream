@@ -11,6 +11,7 @@ using video::qsv_rebuild::encoder_rebuilds_for_bitrate;
 using video::qsv_rebuild::in_place_t;
 using video::qsv_rebuild::kMinAgeMs;
 using video::qsv_rebuild::max_frame_bytes;
+using video::qsv_rebuild::open_kbps;
 using video::qsv_rebuild::rebuild_target_kbps;
 using video::qsv_rebuild::takes_bitrate_in_place;
 
@@ -112,7 +113,7 @@ TEST(QsvRebuildPolicy, RebuildTargetIsClampedToTheHostLimit) {
 
 TEST(QsvRebuildPolicy, ControlSideGuessMatchesTheCodecRule) {
   // 控制端在編碼器開出來之前就要知道「改碼率要不要重建」，照編碼器種類猜；要跟實際 codec 名稱的判斷一致
-  for (const char *n : {"quicksync", "amdvce", "mediafoundation", "vaapi", "vulkan", "videotoolbox"}) {
+  for (const char *n : {"amdvce", "mediafoundation", "vaapi", "vulkan", "videotoolbox"}) {
     for (int fmt = 0; fmt <= 2; ++fmt) {
       EXPECT_TRUE(encoder_rebuilds_for_bitrate(n, fmt)) << n << ' ' << fmt;
     }
@@ -125,6 +126,11 @@ TEST(QsvRebuildPolicy, ControlSideGuessMatchesTheCodecRule) {
   EXPECT_EQ(encoder_rebuilds_for_bitrate("software", 1), !takes_bitrate_in_place("libx265"));
   EXPECT_EQ(encoder_rebuilds_for_bitrate("software", 2), !takes_bitrate_in_place("libsvtav1"));
   EXPECT_FALSE(encoder_rebuilds_for_bitrate("", 1));
+  // Quick Sync：H.264／HEVC 直接改，AV1 要重建（跟 qsv_changes_in_place() 同一條線）
+  EXPECT_EQ(encoder_rebuilds_for_bitrate("quicksync", 0), !video::qsv_rebuild::qsv_changes_in_place("h264_qsv"));
+  EXPECT_EQ(encoder_rebuilds_for_bitrate("quicksync", 1), !video::qsv_rebuild::qsv_changes_in_place("hevc_qsv"));
+  EXPECT_EQ(encoder_rebuilds_for_bitrate("quicksync", 2), !video::qsv_rebuild::qsv_changes_in_place("av1_qsv"));
+  EXPECT_TRUE(encoder_rebuilds_for_bitrate("quicksync", 2));
 }
 
 namespace {
@@ -240,6 +246,25 @@ TEST(QsvInPlace, CountsOnlyTheKeyFrameTheChangeCaused) {
   EXPECT_FALSE(s.on_encoded(true));
 }
 
+TEST(QsvInPlace, RelaySessionsOpenHighEnoughToClimbWithoutARebuild) {
+  EXPECT_EQ(open_kbps("nvenc", 1, 1500, 150000), 150000);
+  EXPECT_EQ(open_kbps("quicksync", 1, 1500, 50000), 50000);
+  EXPECT_EQ(open_kbps("quicksync", 0, 1500, 50000), 50000);
+  EXPECT_EQ(open_kbps("quicksync", 1, 1500, 100000), 65535);  // 超過就降不回起跑值
+  EXPECT_EQ(open_kbps("quicksync", 2, 1500, 50000), 1500);  // AV1 要重建：照起跑值
+  EXPECT_EQ(open_kbps("amdvce", 1, 1500, 50000), 1500);
+  EXPECT_EQ(open_kbps("software", 0, 1500, 50000), 1500);
+  EXPECT_EQ(open_kbps("quicksync", 1, 0, 50000), 50000);  // 不是中繼場次
+  EXPECT_EQ(open_kbps("quicksync", 1, 50000, 50000), 50000);
+  for (const int ceiling : {10000, 50000, 100000, 150000}) {
+    for (const int fps : {30, 60, 120}) {
+      const auto s = opened("hevc_qsv", open_kbps("quicksync", 1, 1500, ceiling));
+      EXPECT_TRUE(s.fits(1500, fps)) << ceiling << ' ' << fps;
+      EXPECT_TRUE(s.fits(std::min(ceiling, 65535), fps)) << ceiling << ' ' << fps;
+    }
+  }
+}
+
 // 編碼迴圈的簡化版：能直接改就改，不能就照 due() 重建。@return 重建幾次
 namespace {
   int replay(in_place_t &s, const std::vector<int> &targets, int step_ms, double fps) {
@@ -287,4 +312,7 @@ TEST(QsvInPlace, ClimbFromALowOpeningRebuildsAtMostTwice) {
   auto low = opened("hevc_qsv", 1500);
   EXPECT_LE(replay(low, t, 1000, 30), 2);
   EXPECT_EQ(low.kbps(), 60000);
+  auto high = opened("hevc_qsv", open_kbps("quicksync", 1, 1500, 60000));
+  high.on_change(1500);
+  EXPECT_EQ(replay(high, t, 1000, 30), 0);
 }
