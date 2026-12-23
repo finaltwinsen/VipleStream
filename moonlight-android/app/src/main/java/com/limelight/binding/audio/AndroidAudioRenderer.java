@@ -28,6 +28,7 @@ public class AndroidAudioRenderer implements AudioRenderer {
     // §PERF-1113：音訊解碼／播放執行緒是 common-c 用 pthread 開的（nice 0），第一次進 playDecodedAudio
     // 時提到 THREAD_PRIORITY_AUDIO（−16，Android 給音訊執行緒的標準級距），CPU 有競爭時不被背景工作擠掉
     private boolean playThreadPriorityRaised = false;
+    private final TrackRetry trackRetry = new TrackRetry();  // §REVIEW-1223 R8 L5：播放執行緒專用
 
     public AndroidAudioRenderer(Context context, boolean enableAudioFx) {
         this.context = context;
@@ -228,7 +229,11 @@ public class AndroidAudioRenderer implements AudioRenderer {
             while (offset < audioData.length && !stopping) {
                 AudioTrack currentTrack = track;
                 if (currentTrack == null) {
-                    break;
+                    // §REVIEW-1223 R8 L5：上次重建失敗（例如音訊服務還沒回來）。隔一段時間再試，不要整場沒有聲音
+                    if (!trackRetry.due(android.os.SystemClock.uptimeMillis()) || !recreateTrack()) {
+                        break;
+                    }
+                    continue;
                 }
                 int ret;
                 try {
@@ -353,9 +358,15 @@ public class AndroidAudioRenderer implements AudioRenderer {
             }
             // §REVIEW-1215 R036：全部成功才清掉 newTrack 的暫存參照，失敗時由 catch 釋放並清空 track
             newTrack = null;
+            int failedBefore = trackRetry.succeeded();
+            if (failedBefore > 0) {
+                LimeLog.info("AudioTrack recreated after " + failedBefore + " failed attempts");
+            }
             return true;
         } catch (Exception e) {
-            LimeLog.warning("Failed to recreate AudioTrack: " + e.getMessage());
+            if (trackRetry.failed(android.os.SystemClock.uptimeMillis())) {
+                LimeLog.warning("Failed to recreate AudioTrack (will keep trying): " + e.getMessage());
+            }
             // §REVIEW-1215 R036：重建失敗時釋放已配置的 AudioTrack，避免每次重建累積洩漏
             if (newTrack != null) {
                 try {
