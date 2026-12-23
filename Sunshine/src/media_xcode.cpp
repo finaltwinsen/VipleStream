@@ -752,6 +752,7 @@ namespace media_xcode {
       std::atomic<bool> stop {false};
       std::atomic<bool> done {false};
       std::mutex m;
+      std::condition_variable done_cv;  // done 變成 true（m 保護）
       std::string stop_reason;
       child_t *child = nullptr;  // 正在跑的子行程（m 保護）
       writer_t *writer = nullptr;
@@ -812,6 +813,21 @@ namespace media_xcode {
       session_t &s_;
     };
 
+    /// 探測結果的快取（跨場次共用）
+    struct input_cache_state_t {
+      std::mutex m;
+      logic::input_cache_t cache;
+    };
+
+    input_cache_state_t &input_cache() {
+      static input_cache_state_t s;
+      return s;
+    }
+
+    std::int64_t steady_seconds() {
+      return std::chrono::duration_cast<std::chrono::seconds>(clock_t_::now().time_since_epoch()).count();
+    }
+
     void session_main(std::shared_ptr<session_t> s, std::shared_ptr<session_t> previous, media_share::file_t file, logic::request_t req, std::unique_ptr<writer_t> writer, binary_t bin, logic::caps_t caps) {
       const auto t0 = clock_t_::now();
       const auto path_u8 = utf8(file.path);
@@ -819,15 +835,17 @@ namespace media_xcode {
       std::string reason = "failed";
       std::uint64_t bytes = 0;
       std::string encoder_name = "-";
+      long long first_ms = -1;  // 受理到轉檔器吐出第一段資料；跳轉時 client 多半就在等這個
       {
         std::lock_guard lk(s->m);
         s->writer = writer.get();
       }
       // 同一台 client 的上一條：先等它的子行程結束（已經叫它停了），同一台不會同時有兩個轉檔器
       if (previous) {
-        for (int i = 0; i < 100 && !previous->done.load(); i++) {
-          std::this_thread::sleep_for(50ms);
-        }
+        std::unique_lock lk(previous->m);
+        previous->done_cv.wait_for(lk, 5s, [&]() {
+          return previous->done.load();
+        });
       }
       do {
         if (s->stop.load()) {
@@ -837,7 +855,15 @@ namespace media_xcode {
         // 讀檔案資訊：挑串流、知道片長（起點不超過片尾）。輸入由已驗證的 handle 產生（Linux：/proc/self/fd/3；
         // Windows：handle 的真實路徑，file 的 handle 與上層目錄都還開著且不允許刪除／改名）。
         logic::probe_t src_info;  // 不能叫 info：會蓋掉 BOOST_LOG(info) 的 logger
+        const logic::input_cache_t::key_t cache_key {path_u8, file.size, file.mtime};
+        bool cached = false;
+        bool skip_hw = false;
         {
+          auto &ic = input_cache();
+          std::lock_guard lk(ic.m);
+          cached = ic.cache.get(cache_key, steady_seconds(), &src_info, &skip_hw);
+        }
+        if (!cached) {
           media_share::external_source_t src;
           std::string src_err;
           if (!media_share::make_external_source(file, &src, &src_err)) {
@@ -857,6 +883,9 @@ namespace media_xcode {
             reason = "unreadable file: " + summarize(r.err, path_u8, src.input);
             break;
           }
+          auto &ic = input_cache();
+          std::lock_guard lk(ic.m);
+          ic.cache.put(cache_key, src_info);
         }
         const auto sel = logic::select_streams(src_info);
         if (sel.video < 0) {
@@ -866,9 +895,15 @@ namespace media_xcode {
         }
         const double start = logic::clamp_start(req.start, src_info.duration);
         const auto encoders = logic::usable(req.codec, k_windows, caps);
+        const auto video = std::find_if(src_info.streams.begin(), src_info.streams.end(), [&](const logic::stream_t &x) {
+          return x.index == sel.video;
+        });
+        const logic::stream_t *src_video = video == src_info.streams.end() ? nullptr : &*video;
+        const int source_depth = src_video ? logic::nvdec_gpu_depth(*src_video, true) : 0;
         BOOST_LOG(info) << "[VIPLE-MEDIA-XCODE] start file="sv << tag << " start="sv << logic::format_seconds(start)
                         << " kbps="sv << req.kbps << " height="sv << req.height << " codec="sv << req.codec
                         << " encoder="sv << (encoders.empty() ? "-"s : encoders.front().name)
+                        << " source="sv << (src_video ? src_video->codec + '/' + src_video->pix_fmt : "-"s) << (cached ? " (known)"sv : ""sv)
                         << " binary="sv << (bin.system ? "system"sv : "bundled"sv) << " uuid="sv << s->uuid;
 
         std::vector<char> buf(k_read_chunk);
@@ -876,9 +911,14 @@ namespace media_xcode {
         int attempts = 0;
         std::string last_err = "no encoder";
         for (const auto &enc : encoders) {
-          for (const bool hw : {true, false}) {
+          bool hw_failed = false;
+          for (const auto decode : {logic::pick_decode(enc, src_video, caps), logic::decode_e::software}) {
             if (began || s->stop.load() || attempts >= k_max_attempts) {
               break;
+            }
+            const bool hw = decode != logic::decode_e::software;
+            if (hw && skip_hw) {
+              continue;
             }
             attempts++;
             media_share::external_source_t src;
@@ -893,7 +933,8 @@ namespace media_xcode {
             o.kbps = req.kbps;
             o.height = req.height;
             o.encoder = enc;
-            o.hwaccel = hw;
+            o.decode = decode;
+            o.source_depth = source_depth;
             o.vaapi_device = caps.vaapi_device;
             child_t c;
             std::string err;
@@ -914,11 +955,18 @@ namespace media_xcode {
               }
               last_err = summarize(c.err_text(), path_u8, src.input);
               BOOST_LOG(info) << "[VIPLE-MEDIA-XCODE] attempt failed file="sv << tag << " encoder="sv << enc.name
-                              << " hwaccel="sv << (hw ? "auto"sv : "none"sv) << " code="sv << code << ": "sv << last_err;
+                              << " decode="sv << logic::decode_name(decode) << " code="sv << code << ": "sv << last_err;
+              hw_failed = hw_failed || hw;
               continue;
             }
             began = true;
-            encoder_name = enc.name + (hw ? "+hwdec"s : "+swdec"s);
+            first_ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock_t_::now() - t0).count();
+            encoder_name = enc.name + '+' + logic::decode_name(decode);
+            if (hw_failed) {
+              auto &ic = input_cache();
+              std::lock_guard lk(ic.m);
+              ic.cache.hw_failed(cache_key, steady_seconds());
+            }
             writer->begin(start);
             auto last_awake = clock_t_::now();
             media_share::keep_awake();
@@ -960,6 +1008,11 @@ namespace media_xcode {
           if (s->stop.load()) {
             reason = s->stop_reason;
           } else {
+            {
+              auto &ic = input_cache();
+              std::lock_guard lk(ic.m);
+              ic.cache.drop(cache_key);  // 可能是檔案換過而時間與大小剛好一樣：下次重新探測
+            }
             writer->fail(503, "transcoder failed");
             reason = "all encoders failed: " + last_err;
           }
@@ -972,8 +1025,12 @@ namespace media_xcode {
       writer.reset();  // 回應物件在這條執行緒放掉（shutdown 會等這裡）
       const auto secs = std::chrono::duration_cast<std::chrono::milliseconds>(clock_t_::now() - t0).count() / 1000.0;
       BOOST_LOG(info) << "[VIPLE-MEDIA-XCODE] end file="sv << tag << " reason="sv << reason << " bytes="sv << bytes
-                      << " encoder="sv << encoder_name << " secs="sv << logic::format_seconds(secs);
-      s->done.store(true);
+                      << " encoder="sv << encoder_name << " first_ms="sv << first_ms << " secs="sv << logic::format_seconds(secs);
+      {
+        std::lock_guard lk(s->m);
+        s->done.store(true);
+      }
+      s->done_cv.notify_all();
     }
   }  // namespace
 

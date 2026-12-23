@@ -246,12 +246,33 @@ namespace media_xcode::logic {
     std::string codec;
     bool attached_pic = false;  // 封面圖（mp4 的 covr、mkv 的附圖）
     bool is_default = false;
+    std::string pix_fmt;  // 影像的像素格式（yuv420p、yuv420p10le…）；看不出來是空字串
+    bool reoriented = false;  // 容器帶旋轉／翻轉或裁切資訊：FFmpeg 要在主記憶體的畫面上處理
   };
 
   struct probe_t {
     double duration = -1;  // 秒；不知道是 -1
     std::vector<stream_t> streams;
   };
+
+  /// 影像行「<格式> (<profile>) (<標籤>), <像素格式>(<範圍>, …), <寬>x<高>」：括號外第一個逗號後面的那個字
+  inline std::string parse_pix_fmt(const std::string &line, std::size_t from) {
+    int depth = 0;
+    for (std::size_t i = from; i < line.size(); i++) {
+      if (line[i] == '(') {
+        depth++;
+      } else if (line[i] == ')') {
+        depth--;
+      } else if (line[i] == ',' && depth == 0) {
+        const auto b = line.find_first_not_of(' ', i + 1);
+        if (b == std::string::npos) {
+          break;
+        }
+        return line.substr(b, line.find_first_of(" (,", b) - b);
+      }
+    }
+    return {};
+  }
 
   inline probe_t parse_probe(const std::string &text) {
     probe_t p;
@@ -277,6 +298,10 @@ namespace media_xcode::logic {
       }
       const auto st = line.find("Stream #0:");
       if (st == std::string::npos) {
+        // 這條串流的 Side data（FFmpeg 7 以前旋轉那一行寫成 displaymatrix）
+        if (!p.streams.empty() && (line.find("Display Matrix: ") != std::string::npos || line.find("displaymatrix: ") != std::string::npos || line.find("Frame Cropping: ") != std::string::npos)) {
+          p.streams.back().reoriented = true;
+        }
         continue;
       }
       stream_t s;
@@ -309,6 +334,9 @@ namespace media_xcode::logic {
         e++;
       }
       s.codec = line.substr(after, e - after);
+      if (s.type == 'v') {
+        s.pix_fmt = parse_pix_fmt(line, e);
+      }
       s.attached_pic = line.find("(attached pic)") != std::string::npos;
       s.is_default = line.find("(default)") != std::string::npos;
       p.streams.push_back(s);
@@ -364,6 +392,64 @@ namespace media_xcode::logic {
     return sel;
   }
 
+  // ── 解碼方式 ──
+
+  enum class decode_e {
+    nvdec_gpu,  // NVDEC，畫面留在顯示卡：要縮放時才搬回主記憶體，不縮放就直接交給 NVENC
+    nvdec,  // NVDEC，每張都搬回主記憶體；顯示卡不會解的格式 FFmpeg 自己退成軟體解碼
+    automatic,  // -hwaccel auto：FFmpeg 照解碼器內建的順序選；沒有能用的就是軟體解碼
+    software,
+  };
+
+  /// log 用。寫的是要求的方式：nvdec 與 auto 遇到顯示卡不會解的格式時，實際是軟體解碼
+  inline const char *decode_name(decode_e d) {
+    switch (d) {
+      case decode_e::nvdec_gpu:
+        return "nvdec-gpu";
+      case decode_e::nvdec:
+        return "nvdec";
+      case decode_e::automatic:
+        return "auto";
+      default:
+        return "software";
+    }
+  }
+
+  /**
+   * @brief 畫面可以留在顯示卡的來源：NVDEC 解出來的位元深度（8＝nv12、10＝p010le）；0＝不行。
+   * 留在顯示卡時 FFmpeg 不做旋轉與裁切，來源格式 NVDEC 不收時也不會自己退成軟體解碼，所以只收確定可以的組合。
+   */
+  inline int nvdec_gpu_depth(const stream_t &v, bool av1_ok) {
+    if (v.reoriented) {
+      return 0;
+    }
+    const bool d8 = v.pix_fmt == "yuv420p" || v.pix_fmt == "yuvj420p";
+    if (v.codec == "h264" || v.codec == "mpeg2video" || v.codec == "vc1") {
+      return d8 ? 8 : 0;
+    }
+    if (v.codec == "hevc" || v.codec == "vp9" || (v.codec == "av1" && av1_ok)) {
+      return d8 ? 8 : (v.pix_fmt == "yuv420p10le" ? 10 : 0);
+    }
+    return 0;
+  }
+
+  /**
+   * @brief §REVIEW-1224 P12-1：第一次嘗試用哪種硬體解碼（失敗時呼叫端改 software 重試）。
+   * NVENC 能用＝有 NVIDIA 顯示卡，指定 NVDEC：auto 在 Windows 會先選到最舊的 DXVA2，起點前要丟掉的畫面也一張張搬回主記憶體。
+   * AV1 例外：指定 cuda 時 FFmpeg 會改用沒有軟體退路的解碼器，所以只有能編 AV1 的顯示卡（一定也能解）才指定，其他照舊 auto。
+   * 其他廠牌照舊 auto。
+   * @param video select_streams 選到的影像；nullptr＝不知道
+   */
+  inline decode_e pick_decode(const encoder_t &enc, const stream_t *video, const caps_t &caps) {
+    if (enc.family != family_e::nvenc || !video) {
+      return decode_e::automatic;
+    }
+    if (nvdec_gpu_depth(*video, caps.has("av1_nvenc")) > 0) {
+      return decode_e::nvdec_gpu;
+    }
+    return video->codec == "av1" ? decode_e::automatic : decode_e::nvdec;
+  }
+
   // ── 命令列 ──
 
   /// 允許的輸入格式（demuxer 名稱）。不含會再去開別的檔案或網址的 hls、concat、dash、image2 等；
@@ -401,7 +487,8 @@ namespace media_xcode::logic {
     int kbps = 0;
     int height = 0;
     encoder_t encoder;
-    bool hwaccel = true;  // 硬體解碼（-hwaccel auto）；失敗時呼叫端改 false 重試
+    decode_e decode = decode_e::automatic;  // 見 pick_decode；失敗時呼叫端改 software 重試
+    int source_depth = 8;  // 來源的位元深度（nvdec_gpu 才用到，見 nvdec_gpu_depth）
     std::string vaapi_device;
   };
 
@@ -415,8 +502,18 @@ namespace media_xcode::logic {
    */
   inline std::vector<std::string> build_transcode_args(const transcode_opts_t &o, const selection_t &sel) {
     auto a = common_head();
-    if (o.hwaccel) {
-      a.insert(a.end(), {"-hwaccel", "auto"});
+    switch (o.decode) {
+      case decode_e::nvdec_gpu:
+        a.insert(a.end(), {"-hwaccel", "cuda", "-hwaccel_output_format", "cuda"});
+        break;
+      case decode_e::nvdec:
+        a.insert(a.end(), {"-hwaccel", "cuda"});
+        break;
+      case decode_e::automatic:
+        a.insert(a.end(), {"-hwaccel", "auto"});
+        break;
+      case decode_e::software:
+        break;
     }
     const bool vaapi = o.encoder.family == family_e::vaapi;
     if (vaapi) {
@@ -442,6 +539,13 @@ namespace media_xcode::logic {
       }
       vf += f;
     };
+    const bool h264_from_10bit = o.encoder.codec == "h264" && o.source_depth > 8;
+    const bool on_gpu = o.decode == decode_e::nvdec_gpu && o.height <= 0 && !h264_from_10bit;  // 畫面直接從 NVDEC 交給 NVENC
+    if (o.decode == decode_e::nvdec_gpu && !on_gpu) {
+      // 縮放與轉 8-bit 在 CPU 做。起點前的畫面在這之前就丟掉了，不會搬回來。格式要寫死成來源的那一種，讓 FFmpeg 自己挑會失敗
+      add_filter("hwdownload");
+      add_filter(o.source_depth > 8 ? "format=p010le" : "format=nv12");
+    }
     if (o.height > 0) {
       // 不放大：比原片高時照原高；高度取偶數（4:2:0 的要求），寬度照比例取偶數
       const auto h = std::to_string(o.height);
@@ -450,7 +554,7 @@ namespace media_xcode::logic {
     if (vaapi) {
       add_filter("format=nv12");
       add_filter("hwupload");
-    } else if (o.encoder.codec == "h264") {
+    } else if (o.encoder.codec == "h264" && !on_gpu) {
       // 10-bit 的來源：H.264 的硬體編碼器只收 8-bit
       add_filter("format=pix_fmts=nv12|yuv420p");
     }
@@ -494,6 +598,76 @@ namespace media_xcode::logic {
     a.insert(a.end(), {"-max_muxing_queue_size", "1024", "-f", "matroska", "-live", "1", "-cluster_time_limit", "1000", "pipe:1"});
     return a;
   }
+
+  // ── 同一個檔的探測結果 ──
+
+  /**
+   * @brief §REVIEW-1224 P12-8：同一個檔（路徑、大小、修改時間都一樣）每次跳轉不必再跑一次 `ffmpeg -i`。
+   * 順便記住「這個檔硬體解碼失敗、同一個編碼器改軟體解碼就成功」：k_hw_retry_sec 之內的跳轉直接用軟體解碼，
+   * 不必每次都先失敗一次。不含鎖，呼叫端自己保護。
+   */
+  class input_cache_t {
+  public:
+    static constexpr std::size_t k_max = 8;  // 記最近用的幾個檔
+    static constexpr std::int64_t k_hw_retry_sec = 600;  // 失敗可能只是暫時的（顯示卡記憶體不夠），過一陣子再試
+
+    struct key_t {
+      std::string path;
+      std::uint64_t size = 0;
+      std::int64_t mtime = 0;
+      bool operator==(const key_t &) const = default;
+    };
+
+    /// 沒有記錄（或拿不到修改時間）時回 false；*skip_hw＝這個檔現在不要用硬體解碼
+    bool get(const key_t &key, std::int64_t now_sec, probe_t *out, bool *skip_hw) {
+      const auto it = find(key);
+      if (it == items_.end()) {
+        return false;
+      }
+      std::rotate(it, it + 1, items_.end());  // 最近用的放最後
+      *out = items_.back().probe;
+      *skip_hw = now_sec < items_.back().no_hw_until;
+      return true;
+    }
+
+    void put(const key_t &key, const probe_t &probe) {
+      if (key.mtime == 0) {
+        return;  // 沒有修改時間就分不出檔案有沒有換過
+      }
+      drop(key);
+      if (items_.size() >= k_max) {
+        items_.erase(items_.begin());
+      }
+      items_.push_back({key, probe, 0});
+    }
+
+    void hw_failed(const key_t &key, std::int64_t now_sec) {
+      if (const auto it = find(key); it != items_.end()) {
+        it->no_hw_until = now_sec + k_hw_retry_sec;
+      }
+    }
+
+    void drop(const key_t &key) {
+      if (const auto it = find(key); it != items_.end()) {
+        items_.erase(it);
+      }
+    }
+
+  private:
+    struct item_t {
+      key_t key;
+      probe_t probe;
+      std::int64_t no_hw_until = 0;
+    };
+
+    std::vector<item_t>::iterator find(const key_t &key) {
+      return std::find_if(items_.begin(), items_.end(), [&](const item_t &i) {
+        return i.key == key;
+      });
+    }
+
+    std::vector<item_t> items_;
+  };
 
   // ── 受理規則 ──
 

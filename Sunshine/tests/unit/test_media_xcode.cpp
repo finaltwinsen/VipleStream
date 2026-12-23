@@ -44,6 +44,27 @@ namespace {
     "  Stream #0:3(eng): Audio: opus, 48000 Hz, stereo, fltp\n"
     "  Stream #0:4(eng): Subtitle: hdmv_pgs_subtitle (pgssub), 1920x1080\n"
     "  Stream #0:5(chi): Subtitle: subrip (srt)\n";
+
+  /// 一條影像的 `ffmpeg -i` 輸出：desc 是「Video: 」後面那一段，side 是 Side data 的內容（空＝沒有）
+  stream_t video_of(const std::string &desc, const std::string &side = {}) {
+    std::string t = "Input #0, matroska,webm, from 'file:/v/a.mkv':\n  Duration: 00:01:00.00, start: 0.000000, bitrate: 5000 kb/s\n"
+                    "  Stream #0:0(eng): Video: " + desc + ", 1920x1080, 24 fps (default)\n      Metadata:\n        title           : x\n";
+    if (!side.empty()) {
+      t += "      Side data:\n        " + side + "\n";
+    }
+    t += "  Stream #0:1: Audio: aac (LC), 48000 Hz, stereo, fltp\n";
+    const auto p = parse_probe(t);
+    return p.streams.empty() ? stream_t {} : p.streams.front();
+  }
+
+  caps_t caps_of(const std::vector<std::string> &names) {
+    caps_t c;
+    c.encoders = names;
+    return c;
+  }
+
+  const encoder_t k_hevc_nvenc {"hevc_nvenc", "hevc", family_e::nvenc};
+  const encoder_t k_h264_nvenc {"h264_nvenc", "h264", family_e::nvenc};
 }  // namespace
 
 TEST(MediaXcodeParams, Valid) {
@@ -169,13 +190,17 @@ TEST(MediaXcodeArgs, NvencWithScaleSeekAndSubs) {
   o.kbps = 4000;
   o.height = 720;
   o.encoder = {"hevc_nvenc", "hevc", family_e::nvenc};
-  const auto sel = select_streams(parse_probe(k_probe_mp4));
+  const auto probe = parse_probe(k_probe_mp4);
+  const auto sel = select_streams(probe);
+  o.decode = pick_decode(o.encoder, &probe.streams[0], caps_of({"hevc_nvenc"}));
+  o.source_depth = nvdec_gpu_depth(probe.streams[0], false);
   const auto a = build_transcode_args(o, sel);
-  EXPECT_TRUE(has_seq(a, {"-hwaccel", "auto"}));
+  EXPECT_TRUE(has_seq(a, {"-hwaccel", "cuda", "-hwaccel_output_format", "cuda"}));
   EXPECT_TRUE(has_seq(a, {"-protocol_whitelist", "file", "-format_whitelist", k_format_whitelist}));
   EXPECT_TRUE(has_seq(a, {"-ss", "125.5", "-i", "file:/v/a b.mp4"}));  // -ss 在 -i 前面
   EXPECT_TRUE(has_seq(a, {"-map", "0:0", "-map", "0:2", "-map", "0:3"}));
-  EXPECT_TRUE(has_seq(a, {"-vf", "scale=w=-2:h='trunc(min(720,ih)/2)*2'"}));
+  // 10-bit 的來源搬回來是 p010le；搬回來在縮放前面
+  EXPECT_TRUE(has_seq(a, {"-vf", "hwdownload,format=p010le,scale=w=-2:h='trunc(min(720,ih)/2)*2'"}));
   EXPECT_TRUE(has_seq(a, {"-c:v", "hevc_nvenc", "-preset", "p4"}));
   EXPECT_TRUE(has_seq(a, {"-b:v", "4000k", "-maxrate", "4000k", "-bufsize", "8000k"}));
   EXPECT_TRUE(has_seq(a, {"-c:a", "aac", "-b:a", "160k", "-ac", "2"}));
@@ -190,7 +215,7 @@ TEST(MediaXcodeArgs, NoAudioNoSeekOriginalHeight) {
   o.path = "C:\\v\\c.mkv";
   o.kbps = 3000;
   o.encoder = {"libsvtav1", "av1", family_e::software};
-  o.hwaccel = false;
+  o.decode = decode_e::software;
   probe_t p;
   const auto a = build_transcode_args(o, select_streams(p));
   EXPECT_FALSE(has(a, "-hwaccel"));
@@ -200,6 +225,135 @@ TEST(MediaXcodeArgs, NoAudioNoSeekOriginalHeight) {
   EXPECT_FALSE(has(a, "-maxrate"));  // SVT-AV1 的 VBR 不收 maxrate
   EXPECT_TRUE(has_seq(a, {"-map", "0:V:0"}));
   EXPECT_TRUE(has_seq(a, {"-c:v", "libsvtav1", "-preset", "10", "-b:v", "3000k"}));
+}
+
+TEST(MediaXcodeProbe, PixelFormatAndSideData) {
+  EXPECT_EQ(video_of("hevc (Main 10) (hvc1 / 0x31637668), yuv420p10le(tv, bt2020nc/bt2020/smpte2084)").pix_fmt, "yuv420p10le");
+  EXPECT_EQ(video_of("h264 (High 4:4:4 Predictive), yuv444p(progressive)").pix_fmt, "yuv444p");
+  EXPECT_EQ(video_of("h264 (Constrained Baseline) (avc1 / 0x31637661), yuvj420p(pc)").pix_fmt, "yuvj420p");
+  EXPECT_EQ(video_of("av1 (libdav1d) (Main), yuv420p(tv, bt709)").codec, "av1");
+  EXPECT_EQ(video_of("av1 (libdav1d) (Main), yuv420p(tv, bt709)").pix_fmt, "yuv420p");
+  EXPECT_EQ(video_of("vp9 (Profile 0), yuv420p").pix_fmt, "yuv420p");
+  EXPECT_FALSE(video_of("h264 (High), yuv420p").reoriented);
+  EXPECT_FALSE(video_of("hevc (Main 10), yuv420p10le", "Mastering Display Metadata, has_primaries:1").reoriented);
+  EXPECT_TRUE(video_of("h264 (High), yuv420p", "Display Matrix: rotation of -90.00 degrees").reoriented);
+  EXPECT_TRUE(video_of("h264 (High), yuv420p", "displaymatrix: rotation of -90.00 degrees").reoriented);  // FFmpeg 7 以前
+  EXPECT_TRUE(video_of("h264 (High), yuv420p", "Frame Cropping: 0/0/8/8").reoriented);
+}
+
+TEST(MediaXcodeDecode, KeepsFramesOnTheGpuOnlyWhenKnownToWork) {
+  const auto nv = caps_of({"hevc_nvenc", "h264_nvenc"});
+  auto pick = [&](const std::string &desc, const std::string &side = {}) {
+    const auto v = video_of(desc, side);
+    return pick_decode(k_hevc_nvenc, &v, nv);
+  };
+  EXPECT_EQ(pick("h264 (High), yuv420p(tv, bt709, progressive)"), decode_e::nvdec_gpu);
+  EXPECT_EQ(pick("hevc (Main), yuv420p(tv)"), decode_e::nvdec_gpu);
+  EXPECT_EQ(pick("hevc (Main 10), yuv420p10le(tv)"), decode_e::nvdec_gpu);
+  EXPECT_EQ(pick("vp9 (Profile 2), yuv420p10le(tv)"), decode_e::nvdec_gpu);
+  EXPECT_EQ(pick("mpeg2video (Main), yuv420p(tv, top first)"), decode_e::nvdec_gpu);
+  EXPECT_EQ(pick("vc1 (Advanced) (WVC1 / 0x31435657), yuv420p(bt709)"), decode_e::nvdec_gpu);
+  // 顯示卡可能不收的格式、要旋轉或裁切的、認不得的：由 FFmpeg 自己決定要不要退成軟體解碼
+  EXPECT_EQ(pick("h264 (High 10), yuv420p10le(progressive)"), decode_e::nvdec);
+  EXPECT_EQ(pick("hevc (Rext), yuv444p(tv)"), decode_e::nvdec);
+  EXPECT_EQ(pick("mpeg4 (Advanced Simple Profile) (XVID / 0x44495658), yuv420p"), decode_e::nvdec);
+  EXPECT_EQ(pick("h264 (High), none"), decode_e::nvdec);
+  EXPECT_EQ(pick("h264 (High), yuv420p", "Display Matrix: rotation of -90.00 degrees"), decode_e::nvdec);
+}
+
+TEST(MediaXcodeDecode, Av1NeedsACardThatEncodesIt) {
+  const auto v = video_of("av1 (libdav1d) (Main), yuv420p10le(tv)");
+  EXPECT_EQ(pick_decode(k_hevc_nvenc, &v, caps_of({"hevc_nvenc", "libsvtav1"})), decode_e::automatic);
+  EXPECT_EQ(pick_decode(k_hevc_nvenc, &v, caps_of({"hevc_nvenc", "av1_nvenc"})), decode_e::nvdec_gpu);
+  const auto r = video_of("av1 (libdav1d) (Main), yuv420p(tv)", "Display Matrix: rotation of 90.00 degrees");
+  EXPECT_EQ(pick_decode(k_hevc_nvenc, &r, caps_of({"hevc_nvenc", "av1_nvenc"})), decode_e::automatic);
+}
+
+TEST(MediaXcodeDecode, OtherVendorsKeepAuto) {
+  const auto v = video_of("h264 (High), yuv420p");
+  const auto caps = caps_of({"hevc_nvenc", "hevc_qsv", "hevc_amf", "libsvtav1"});
+  for (const encoder_t &e : {encoder_t {"hevc_qsv", "hevc", family_e::qsv}, encoder_t {"hevc_amf", "hevc", family_e::amf}, encoder_t {"hevc_vaapi", "hevc", family_e::vaapi}, encoder_t {"libsvtav1", "av1", family_e::software}}) {
+    EXPECT_EQ(pick_decode(e, &v, caps), decode_e::automatic) << e.name;
+  }
+  EXPECT_EQ(pick_decode(k_hevc_nvenc, nullptr, caps), decode_e::automatic);
+}
+
+TEST(MediaXcodeArgs, FramesStayOnTheGpuUnlessTheyMustBeTouched) {
+  transcode_opts_t o;
+  o.path = "/v/a.mkv";
+  o.kbps = 8000;
+  o.encoder = k_hevc_nvenc;
+  o.decode = decode_e::nvdec_gpu;
+  const auto sel = select_streams(parse_probe(k_probe_mkv));
+  EXPECT_FALSE(has(build_transcode_args(o, sel), "-vf"));  // 不縮放：直接交給 NVENC
+  o.encoder = k_h264_nvenc;
+  EXPECT_FALSE(has(build_transcode_args(o, sel), "-vf"));  // 8-bit 來源轉 H.264 也不必搬
+  o.source_depth = 10;
+  EXPECT_TRUE(has_seq(build_transcode_args(o, sel), {"-vf", "hwdownload,format=p010le,format=pix_fmts=nv12|yuv420p"}));
+  o.source_depth = 8;
+  o.height = 720;
+  EXPECT_TRUE(has_seq(build_transcode_args(o, sel), {"-vf", "hwdownload,format=nv12,scale=w=-2:h='trunc(min(720,ih)/2)*2',format=pix_fmts=nv12|yuv420p"}));
+  // 其他解碼方式：畫面本來就在主記憶體
+  o.encoder = k_hevc_nvenc;
+  o.decode = decode_e::nvdec;
+  const auto a = build_transcode_args(o, sel);
+  EXPECT_TRUE(has_seq(a, {"-hwaccel", "cuda"}));
+  EXPECT_FALSE(has(a, "-hwaccel_output_format"));
+  EXPECT_TRUE(has_seq(a, {"-vf", "scale=w=-2:h='trunc(min(720,ih)/2)*2'"}));
+  o.decode = decode_e::automatic;
+  EXPECT_TRUE(has_seq(build_transcode_args(o, sel), {"-hwaccel", "auto"}));
+}
+
+TEST(MediaXcodeInputCache, SameFileOnly) {
+  input_cache_t c;
+  const input_cache_t::key_t a {"/v/a.mkv", 100, 5};
+  probe_t p = parse_probe(k_probe_mkv);
+  probe_t out;
+  bool skip = true;
+  EXPECT_FALSE(c.get(a, 0, &out, &skip));
+  c.put(a, p);
+  ASSERT_TRUE(c.get(a, 0, &out, &skip));
+  EXPECT_EQ(out.streams.size(), p.streams.size());
+  EXPECT_FALSE(skip);
+  EXPECT_FALSE(c.get({"/v/a.mkv", 101, 5}, 0, &out, &skip));  // 大小變了（還在寫）
+  EXPECT_FALSE(c.get({"/v/a.mkv", 100, 6}, 0, &out, &skip));  // 換過檔
+  EXPECT_FALSE(c.get({"/v/b.mkv", 100, 5}, 0, &out, &skip));
+  c.put({"/v/n.mkv", 100, 0}, p);  // 拿不到修改時間：不記
+  EXPECT_FALSE(c.get({"/v/n.mkv", 100, 0}, 0, &out, &skip));
+  c.drop(a);
+  EXPECT_FALSE(c.get(a, 0, &out, &skip));
+}
+
+TEST(MediaXcodeInputCache, RemembersFailedHardwareDecodingForAWhile) {
+  input_cache_t c;
+  const input_cache_t::key_t a {"/v/a.mkv", 100, 5};
+  probe_t out;
+  bool skip = false;
+  c.hw_failed(a, 1000);  // 沒有記錄：不做事
+  c.put(a, parse_probe(k_probe_mkv));
+  c.hw_failed(a, 1000);
+  ASSERT_TRUE(c.get(a, 1001, &out, &skip));
+  EXPECT_TRUE(skip);
+  ASSERT_TRUE(c.get(a, 1000 + input_cache_t::k_hw_retry_sec, &out, &skip));
+  EXPECT_FALSE(skip);  // 過一陣子再試一次
+}
+
+TEST(MediaXcodeInputCache, KeepsTheMostRecentlyUsed) {
+  input_cache_t c;
+  probe_t p;
+  probe_t out;
+  bool skip = false;
+  auto key = [](std::size_t i) {
+    return input_cache_t::key_t {"/v/" + std::to_string(i), 1, 1};
+  };
+  for (std::size_t i = 0; i < input_cache_t::k_max; i++) {
+    c.put(key(i), p);
+  }
+  EXPECT_TRUE(c.get(key(0), 0, &out, &skip));  // 剛用過
+  c.put(key(100), p);
+  EXPECT_TRUE(c.get(key(0), 0, &out, &skip));
+  EXPECT_FALSE(c.get(key(1), 0, &out, &skip));  // 最久沒用的被擠掉
+  EXPECT_TRUE(c.get(key(100), 0, &out, &skip));
 }
 
 TEST(MediaXcodeArgs, H264ForcesEightBitAndVaapiUploads) {

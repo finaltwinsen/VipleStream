@@ -10,7 +10,8 @@
  *     放進 job（server 結束時一起結束），CPU 與 GPU 排程優先權都設成「低於標準」；Linux 直接跑、nice 10。
  *   - 編碼器順序 nvenc → qsv → amf →（Linux）vaapi → 軟體（AV1：SVT-AV1；Linux 系統的 ffmpeg 另有 x264），
  *     能不能用看啟動時的探測（在背景跑、結果快取）。第一個失敗（還沒送出任何資料前）就換下一個；
- *     解碼先用硬體（-hwaccel auto），失敗再改軟體解碼重試。
+ *     解碼先用硬體（NVIDIA 用 NVDEC、畫面留在顯示卡；其他用 -hwaccel auto，見 pick_decode），失敗再改軟體解碼重試。
+ *   - 同一個檔的串流清單會記住（logic::input_cache_t），轉檔中跳轉不必每次重新探測。
  *   - 同一台 client（配對 uuid）同時最多一條，新的請求會結束舊的；不同 client 合計最多 k_max_sessions 條。
  *   - client 斷線、或 k_idle_timeout 都沒讀走任何資料，就結束子行程。
  */
