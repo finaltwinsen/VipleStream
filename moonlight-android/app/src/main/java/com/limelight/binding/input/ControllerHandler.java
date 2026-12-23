@@ -151,7 +151,12 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         this.conn = conn;
         this.gestures = gestures;
         this.prefConfig = prefConfig;
-        this.deviceVibrator = (Vibrator) activityContext.getSystemService(Context.VIBRATOR_SERVICE);
+        // §REVIEW-1223 U1（上游 3c6a0d12）：Android 12 起從 VibratorManager 拿預設震動器，舊的服務在部分裝置上不會震
+        this.deviceVibratorManager = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ?
+                (VibratorManager) activityContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) : null;
+        this.deviceVibrator = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && deviceVibratorManager != null) ?
+                deviceVibratorManager.getDefaultVibrator() :
+                (Vibrator) activityContext.getSystemService(Context.VIBRATOR_SERVICE);
         this.deviceSensorManager = (SensorManager) activityContext.getSystemService(Context.SENSOR_SERVICE);
         this.inputManager = (InputManager) activityContext.getSystemService(Context.INPUT_SERVICE);
         this.mainThreadHandler = new Handler(Looper.getMainLooper());
@@ -167,12 +172,6 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         this.backgroundHandlerThread.start();
         this.backgroundThreadHandler = new Handler(backgroundHandlerThread.getLooper());
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            this.deviceVibratorManager = (VibratorManager) activityContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
-        }
-        else {
-            this.deviceVibratorManager = null;
-        }
 
         this.sceManager = new SceManager(activityContext);
         this.sceManager.start();
@@ -839,6 +838,12 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                     context.hasRgbLed = true;
                     break;
                 }
+            }
+
+            // §REVIEW-1223 U1（上游 abde6021）：Android 14 之前 hasRgbControl() 一律回 true（見 sendControllerArrival），
+            // 只有 PlayStation 手把當成有 RGB LED，其餘不要去設燈
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE && context.vendorId != 0x054c) {
+                context.hasRgbLed = false;
             }
         }
 
@@ -2393,25 +2398,12 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
                 // Ignore input devices without an RGB LED
                 if (deviceContext.controllerNumber == controllerNumber && deviceContext.hasRgbLed) {
-                    // Create a new light session if one doesn't already exist
-                    if (deviceContext.lightsSession == null) {
-                        deviceContext.lightsSession = deviceContext.inputDevice.getLightsManager().openSession();
-                    }
-
                     // Convert the RGB components into the integer value that LightState uses
-                    int argbValue = 0xFF000000 | ((r << 16) & 0xFF0000) | ((g << 8) & 0xFF00) | (b & 0xFF);
-                    LightState lightState = new LightState.Builder().setColor(argbValue).build();
+                    deviceContext.ledArgbValue = 0xFF000000 | ((r << 16) & 0xFF0000) | ((g << 8) & 0xFF00) | (b & 0xFF);
 
-                    // Set the RGB value for each RGB-controllable LED on the device
-                    LightsRequest.Builder lightsRequestBuilder = new LightsRequest.Builder();
-                    for (Light light : deviceContext.inputDevice.getLightsManager().getLights()) {
-                        if (light.hasRgbControl()) {
-                            lightsRequestBuilder.addLight(light, lightState);
-                        }
-                    }
-
-                    // Apply the LED changes
-                    deviceContext.lightsSession.requestLights(lightsRequestBuilder.build());
+                    // §REVIEW-1223 U1（上游 abde6021）：設燈是跨行程呼叫，遊戲連續改顏色時會卡住主執行緒；改到背景執行緒，只做最後一次
+                    backgroundThreadHandler.removeCallbacks(deviceContext.setLedStateRunnable);
+                    backgroundThreadHandler.post(deviceContext.setLedStateRunnable);
                 }
             }
         }
@@ -3078,7 +3070,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public InputDevice inputDevice;
 
         public boolean hasRgbLed;
-        public LightsManager.LightsSession lightsSession;
+        public volatile LightsManager.LightsSession lightsSession;
+        public volatile int ledArgbValue;
 
         // These are BatteryState values, not Moonlight values
         public int lastReportedBatteryStatus;
@@ -3164,6 +3157,50 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             }
         };
 
+        public final Runnable setLedStateRunnable = new Runnable() {
+            @TargetApi(Build.VERSION_CODES.S)
+            @Override
+            public void run() {
+                if (destroyed) {
+                    return;
+                }
+
+                // §REVIEW-1223 U1（上游 51fc9c2b）：燈號不重要，裝置剛拔掉等情況丟的例外不可以讓程式結束
+                try {
+                    LightState lightState = new LightState.Builder().setColor(ledArgbValue).build();
+
+                    // Set the RGB value for each RGB-controllable LED on the device
+                    boolean hasRgbLight = false;
+                    LightsRequest.Builder lightsRequestBuilder = new LightsRequest.Builder();
+                    for (Light light : inputDevice.getLightsManager().getLights()) {
+                        if (light.hasRgbControl()) {
+                            lightsRequestBuilder.addLight(light, lightState);
+                            hasRgbLight = true;
+                        }
+                    }
+
+                    if (hasRgbLight) {
+                        // Create a new light session if one doesn't already exist
+                        LightsManager.LightsSession session = lightsSession;
+                        if (session == null) {
+                            session = inputDevice.getLightsManager().openSession();
+                            lightsSession = session;
+                        }
+
+                        // Apply the LED changes
+                        session.requestLights(lightsRequestBuilder.build());
+
+                        // destroy() 可能在上面開 session 的期間跑完，這裡補關
+                        if (destroyed) {
+                            session.close();
+                        }
+                    }
+                } catch (RuntimeException e) {
+                    LimeLog.warning("Failed to update controller LED state: " + e.getMessage());
+                }
+            }
+        };
+
         @Override
         public void destroy() {
             // §REVIEW-1104：先設 destroyed，正在跑的電量輪詢才不會結束後又把自己排回去
@@ -3179,6 +3216,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             }
 
             backgroundThreadHandler.removeCallbacks(enableSensorRunnable);
+            backgroundThreadHandler.removeCallbacks(setLedStateRunnable);
 
             if (gyroListener != null) {
                 sensorManager.unregisterListener(gyroListener);
@@ -3189,7 +3227,11 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (lightsSession != null) {
-                    lightsSession.close();
+                    try {
+                        lightsSession.close();
+                    } catch (RuntimeException e) {
+                        LimeLog.warning("Error closing LightsSession: " + e.getMessage());
+                    }
                 }
             }
 

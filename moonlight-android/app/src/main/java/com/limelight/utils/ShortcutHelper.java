@@ -106,6 +106,8 @@ public class ShortcutHelper {
         return false;
     }
 
+    // §REVIEW-1223 U1（上游 8b9ade92）：不修——上游把捷徑操作全部搬到另一條執行緒，避免偶發的卡頓。這裡已經記住輪詢確認過的主機，
+    // 不會每次輪詢都問系統；搬走之後「已確認」的記錄與系統實際狀態要另外同步，好處不值得
     public void reportComputerShortcutUsed(ComputerDetails computer) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
             if (getInfoForId(computer.uuid) != null) {
