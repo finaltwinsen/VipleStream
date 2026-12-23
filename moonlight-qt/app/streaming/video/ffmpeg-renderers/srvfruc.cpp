@@ -337,4 +337,15 @@ void SrvAssistFRUC::skipFrame(ID3D11DeviceContext* ctx)
     m_PendingValid = false;
 }
 
+void SrvAssistFRUC::restart()
+{
+    m_FrameCount = 0;
+    m_PendingValid = false;
+    m_LastInterpCount = 0;
+    m_LastWarpMs = 0.0;
+    for (bool& pending : m_TsPending) {
+        pending = false;
+    }
+}
+
 #endif // _WIN32

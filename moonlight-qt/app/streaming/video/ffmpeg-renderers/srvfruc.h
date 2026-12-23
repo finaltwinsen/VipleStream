@@ -49,6 +49,9 @@ public:
 
     bool submitFrame(ID3D11DeviceContext* ctx, double timestamp) override;
     void skipFrame(ID3D11DeviceContext* ctx) override;
+    // §FRUC-SESSION：停補一段時間後重新開始補。停補期間的畫面沒有經過這裡，手上的「上一張」是停補之前的，拿來內插會閃一張
+    // 舊畫面；所以下一張當成第一張（內插那一張不補，外推本來就不看上一張）。GPU 計時也不留停補前的值。
+    void restart();
 
     ID3D11RenderTargetView*   getRenderRTV()     const override { return m_FrameRTV[m_RenderIdx].Get(); }
     ID3D11ShaderResourceView* getLastRenderSRV() const override { return m_FrameSRV[m_LastIdx].Get(); }

@@ -8,6 +8,7 @@
 //   3. 信心不足：外推重複這一張、內插重複上一張。
 //   4. §REVIEW-1224 P6-6：有向量與沒有向量交錯時，向量貼圖不重建，沒有向量的那一張仍當成零向量。
 //   5. §REVIEW-1224 P6-7：10-bit 串流時補幀貼圖是 10-bit，細緻的漸層不會掉到 256 階（8-bit 當對照）。
+//   6. §FRUC-SESSION：停補一段時間後 restart()，補出來的畫面不會混到停補之前的那一張。
 #include "SDL_log.h"
 #include "path.h"
 
@@ -478,6 +479,60 @@ int gradientLevels(SrvAssistFRUC::Mode mode, bool tenBit)
     return levels;
 }
 
+// §FRUC-SESSION：停補期間的畫面不經過補幀後端。restart() 之後的第一張不可以拿停補之前的那一張來補：兩倍內插不補、
+// 三倍內插兩張都是這一張、外推本來就只看這一張；第二張起要跟全新的後端一樣。
+void testRestartAfterPause()
+{
+    const Motion m = {"pan", 0.0f, 0.0f, 22.0f, -30.0f};
+    const SrvWarp::Rect r = {0, 0, 1280, 720};
+    const SrvWarp::Bounds b = SrvWarp::sampleBounds(r, 1280, 720);
+    const Image before = drawScene(m, 9.0f, r, b, 1280, 720);  // 停補之前的畫面
+    const Image prev = drawScene(m, 0.0f, r, b, 1280, 720);
+    const Image cur = drawScene(m, 1.0f, r, b, 1280, 720);
+    auto submit = [](SrvAssistFRUC& fruc, const Image& frame) {
+        g_ctx->UpdateSubresource(fruc.getRenderTexture(), 0, nullptr, frame.px.data(), 1280 * 4, 0);
+        fruc.setField(nullptr, 0, 0, 0);
+        return fruc.submitFrame(g_ctx.Get(), 0);
+    };
+    auto second = [](SrvAssistFRUC& fruc) {
+        ComPtr<ID3D11Resource> res;
+        ComPtr<ID3D11Texture2D> tex;
+        fruc.getOutputSRV2()->GetResource(&res);
+        res.As(&tex);
+        return readback(tex.Get());
+    };
+    for (const auto mode : {SrvAssistFRUC::Mode::Interp, SrvAssistFRUC::Mode::Extrap}) {
+        const bool extrap = mode == SrvAssistFRUC::Mode::Extrap;
+        for (const bool triple : {false, true}) {
+            SrvAssistFRUC fresh(mode), fruc(mode);
+            CHECK(fresh.initialize(g_dev.Get(), 1280, 720) && fruc.initialize(g_dev.Get(), 1280, 720));
+            fresh.setEffectiveTriple(triple);
+            fruc.setEffectiveTriple(triple);
+            submit(fruc, before);
+            CHECK(submit(fruc, before));
+            // 對照：沒有 restart() 時，內插的第一張會混到停補之前的畫面
+            CHECK(submit(fruc, prev));
+            CHECK((readback(fruc.getOutputTexture()).px == prev.px) == extrap);
+            submit(fruc, before);
+
+            fruc.restart();
+            CHECK(fruc.lastInterpCount() == 0 && fruc.getLastWarpTimeMs() == 0.0);
+            submit(fresh, prev);
+            const bool has = submit(fruc, prev);
+            CHECK(has == (extrap || triple));
+            CHECK(fruc.lastInterpCount() == (has ? (triple ? 2 : 1) : 0));
+            if (has) {
+                CHECK(readback(fruc.getOutputTexture()).px == prev.px);
+                CHECK(!triple || second(fruc).px == prev.px);
+            }
+            CHECK(submit(fresh, cur) && submit(fruc, cur));
+            CHECK(readback(fruc.getOutputTexture()).px == readback(fresh.getOutputTexture()).px);
+            CHECK(!triple || second(fruc).px == second(fresh).px);
+        }
+    }
+    std::printf("restart after a pause: no trace of the picture from before it\n");
+}
+
 void testTenBit()
 {
     const int i8 = gradientLevels(SrvAssistFRUC::Mode::Interp, false);
@@ -524,6 +579,7 @@ int main(int argc, char** argv)
     testScene("odd window", 1500, 1300, roll, Interp, 30.0, 2.0);
     testLowConfidence();
     testFieldKeptAcrossStillFrames();
+    testRestartAfterPause();
     testTenBit();
 
     std::printf("srvfruc_warp: %d checks, %d failures - %s\n", g_checks, g_failures, g_failures ? "FAIL" : "PASS");
