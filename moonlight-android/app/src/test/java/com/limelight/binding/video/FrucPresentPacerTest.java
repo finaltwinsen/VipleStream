@@ -20,6 +20,16 @@ public class FrucPresentPacerTest {
         nowOut[0] = now;
     }
 
+    /** 一個 10 秒視窗：每 20 張有一張晚 30 ms，下一張緊接著到。 */
+    private static long runWithRepeatedLate(FrucPresentPacer pacer, long period, long source, long start) {
+        long due = start;
+        for (int i = 1; !pacer.hasReport() || i % 20 < 2; i++) {
+            due += source;
+            pacer.onFrame(due + (i % 20 == 0 ? 30_000_000L : i % 20 == 1 && i > 1 ? 15_000_000L : 0L), period, 2, false);
+        }
+        return due;
+    }
+
     @Test
     public void stableArrivalFollowsCadenceAndReportsStats() {
         FrucPresentPacer pacer = new FrucPresentPacer();
@@ -73,34 +83,37 @@ public class FrucPresentPacerTest {
     }
 
     @Test
-    public void persistentLateArrivalRaisesMarginToCap() {
-        // 來源每 22 ms 才到（比預期 16 ms 晚 6 ms，超過半格 4 ms）→ 每張都 slip/late。
+    public void repeatedLateFramesRaiseMarginToCap() {
         final long period = 8_000_000L;
-        final long lateGap = 22_000_000L;
+        final long source = 16_000_000L;
         FrucPresentPacer pacer = new FrucPresentPacer();
         long now = T0;
         pacer.onFrame(now, period, 2, true);
+        for (int w = 1; w <= 3; w++) {
+            now = runWithRepeatedLate(pacer, period, source, now);
+            Assert.assertTrue(pacer.report().late > 3);
+            Assert.assertTrue(pacer.report().held > 3);
+            // 第一窗加半格、第二窗到一格，之後不再加
+            Assert.assertEquals(Math.min(2, w) * period / 2, pacer.marginNs());
+            pacer.clearReport();
+        }
+    }
 
-        long[] end = { now };
-        runToNextReport(pacer, period, 2, lateGap, now, end);
-        FrucPresentPacer.Report r1 = pacer.report();
-        Assert.assertTrue(r1.late > 3);
-        Assert.assertTrue(r1.slip > 3);
-        Assert.assertEquals(period / 2.0 / 1_000_000.0, r1.marginMs, 1e-6);
-        pacer.clearReport();
-        now = end[0];
-
-        runToNextReport(pacer, period, 2, lateGap, now, end);
-        FrucPresentPacer.Report r2 = pacer.report();
-        Assert.assertEquals(period / 1_000_000.0, r2.marginMs, 1e-6);
-        pacer.clearReport();
-        now = end[0];
-
-        // 再一個晚到視窗：緩衝上限是一格輸出間隔。
-        runToNextReport(pacer, period, 2, lateGap, now, end);
-        FrucPresentPacer.Report r3 = pacer.report();
-        Assert.assertEquals(period / 1_000_000.0, r3.marginMs, 1e-6);
-        Assert.assertEquals(period, pacer.marginNs());
+    @Test
+    public void slowSourceFollowsItsOwnPaceAndCountsAsOneLateEvent() {
+        // 來源每 22 ms 才到（說好的是 16 ms）：每張都晚，加緩衝沒有用，節拍要跟著它走
+        final long period = 8_000_000L;
+        FrucPresentPacer pacer = new FrucPresentPacer();
+        long now = T0;
+        pacer.onFrame(now, period, 2, true);
+        while (!pacer.hasReport()) {
+            now += 22_000_000L;
+            Assert.assertEquals(now, pacer.onFrame(now, period, 2, false));
+            Assert.assertFalse(pacer.held());
+            Assert.assertEquals(0, pacer.skipSlots());
+        }
+        Assert.assertTrue(pacer.report().late > 400);
+        Assert.assertEquals(0, pacer.marginNs());
     }
 
     @Test
@@ -113,12 +126,10 @@ public class FrucPresentPacerTest {
 
         // 先拉到滿格 8 ms（兩個晚到視窗）。
         long[] end = { now };
-        runToNextReport(pacer, period, 2, 22_000_000L, now, end);
-        pacer.clearReport();
-        now = end[0];
-        runToNextReport(pacer, period, 2, 22_000_000L, now, end);
-        pacer.clearReport();
-        now = end[0];
+        for (int w = 0; w < 2; w++) {
+            now = runWithRepeatedLate(pacer, period, source, now);
+            pacer.clearReport();
+        }
         Assert.assertEquals(period, pacer.marginNs());
 
         // 穩定到達：連續 3 個 10 秒視窗 late=0 → 減半格。
@@ -139,40 +150,127 @@ public class FrucPresentPacerTest {
     }
 
     @Test
-    public void earlyArrivalPullsCadenceAtMostPointTwoMsPerFrame() {
+    public void constantWaitIsPulledBackGradually() {
         final long period = 8_000_000L;
         final long source = 16_000_000L;
+        final long early = 5_000_000L;
         FrucPresentPacer pacer = new FrucPresentPacer();
-        long now = T0;
-        pacer.onFrame(now, period, 2, true);
-
-        // 連續 10 張都提早 0.05 ms 到達（還沒到 60 張門檻）：節拍不動。
-        // 第 60 張時累計提早 3 ms（未超過兩個來源間隔），連續 60 張提早 → 只拉 0.2 ms。
-        long present = 0;
-        for (int i = 1; i <= 60; i++) {
-            now = T0 + i * (source - 50_000L);
-            present = pacer.onFrame(now, period, 2, false);
-            if (i < 60) {
-                Assert.assertEquals(T0 + i * source, present);
+        pacer.onFrame(T0, period, 2, true);
+        long wait = 0;
+        for (int i = 1; i <= 180; i++) {
+            final long now = T0 + i * source - early;
+            final long before = wait;
+            wait = pacer.onFrame(now, period, 2, false) - now;
+            if (i < FrucPresentPacer.EARLY_WINDOW_FRAMES) {
+                Assert.assertEquals(early, wait);  // 還看不出是不是每一張都提早
+            } else if (i == FrucPresentPacer.EARLY_WINDOW_FRAMES) {
+                Assert.assertEquals(early - early / FrucPresentPacer.EARLY_PULL_DIVISOR, wait);
+            } else {
+                Assert.assertTrue(wait <= before);
             }
         }
-        final long expected = T0 + 60 * source;
-        Assert.assertEquals(expected - 200_000L, present);
+        Assert.assertTrue("wait " + wait, wait <= FrucPresentPacer.EARLY_KEEP_NS);
     }
 
     @Test
-    public void bigEarlyArrivalPullsCadenceImmediatelyByAtMostPointTwoMs() {
+    public void oneFrameThatIsNotEarlyStopsThePull() {
+        final long period = 8_000_000L;
+        final long source = 16_000_000L;
+        FrucPresentPacer pacer = new FrucPresentPacer();
+        pacer.onFrame(T0, period, 2, true);
+        for (int i = 1; i <= 600; i++) {
+            // 每 50 張有一張剛好準時，其他都提早 5 ms：那是抖動，不是白等
+            final long now = T0 + i * source - (i % 50 == 0 ? 0 : 5_000_000L);
+            Assert.assertEquals(T0 + i * source, pacer.onFrame(now, period, 2, false));
+        }
+        Assert.assertEquals(0, pacer.report().slip);
+    }
+
+    /** 準時的 30 張之後，第 31 張起照 lateNs 晚到，再準時 10 張；回傳每一張的「呈現基準 − 該到的時刻」。 */
+    private static long[] offsetsAfterLate(FrucPresentPacer pacer, long period, int ratio, long... lateNs) {
+        final long source = period * ratio;
+        pacer.onFrame(T0, period, ratio, true);
+        for (int i = 1; i <= 30; i++) {
+            pacer.onFrame(T0 + i * source, period, ratio, false);
+        }
+        final long[] out = new long[lateNs.length + 10];
+        for (int i = 0; i < out.length; i++) {
+            final long due = T0 + (31 + i) * source;
+            out[i] = pacer.onFrame(due + (i < lateNs.length ? lateNs[i] : 0L), period, ratio, false) - due;
+        }
+        return out;
+    }
+
+    @Test
+    public void oneLateFrameDoesNotMoveTheCadence() {
+        // 一張晚 30 ms，下一張跟著晚 14.5 ms（緊接著到），之後都準時：節拍一直是原來的時刻，沒有哪一張多等
+        for (int ratio = 1; ratio <= 2; ratio++) {
+            FrucPresentPacer pacer = new FrucPresentPacer();
+            for (long off : offsetsAfterLate(pacer, 16_000_000L / ratio, ratio, 30_000_000L, 14_500_000L * ratio / 2)) {
+                Assert.assertTrue("ratio " + ratio + " offset " + off, off <= 14_500_000L * ratio / 2 && (ratio == 1 || off == 0));
+            }
+        }
+    }
+
+    @Test
+    public void lateFrameSkipsOnlyTheSlotsThatExpired() {
+        final long period = 8_000_000L;
+        final long source = 3 * period;
+        // 三倍、晚 10 ms：第一格過期，第二格還來得及；晚 30 ms：只剩真實畫面
+        final long[] late = { 10_000_000L, 30_000_000L };
+        for (int c = 0; c < late.length; c++) {
+            FrucPresentPacer pacer = new FrucPresentPacer();
+            pacer.onFrame(T0, period, 3, true);
+            for (int i = 1; i <= 20; i++) {
+                pacer.onFrame(T0 + i * source, period, 3, false);
+                Assert.assertEquals(0, pacer.skipSlots());
+            }
+            Assert.assertEquals(T0 + 21 * source, pacer.onFrame(T0 + 21 * source + late[c], period, 3, false));
+            Assert.assertTrue(pacer.held());
+            Assert.assertEquals(c + 1, pacer.skipSlots());
+        }
+    }
+
+    @Test
+    public void framesArrivingTogetherAfterAStallKeepTheCadence() {
+        final long period = 8_000_000L;
+        // 停 120 ms，之後每 8 ms 到一張，直到追上（來源間隔 16 ms）
+        final long[] late = new long[15];
+        for (int i = 0; i < late.length; i++) {
+            late[i] = 120_000_000L - i * 8_000_000L;
+        }
+        FrucPresentPacer pacer = new FrucPresentPacer();
+        final long[] off = offsetsAfterLate(pacer, period, 2, late);
+        // 晚超過一格的那些都不動節拍；最後剛好晚一格的那張讓節拍移最多一格，不是 120 ms
+        for (long o : off) {
+            Assert.assertTrue("offset " + o, o <= period);
+        }
+    }
+
+    @Test
+    public void lastingDelayMovesTheCadenceOnTheSecondFrame() {
+        final long period = 8_000_000L;
+        final long d = 20_000_000L;  // 換一條路，之後每張都多 20 ms
+        FrucPresentPacer pacer = new FrucPresentPacer();
+        final long[] off = offsetsAfterLate(pacer, period, 2, d, d, d, d, d);
+        Assert.assertEquals(0, off[0]);
+        for (int i = 1; i < 5; i++) {
+            Assert.assertEquals(d, off[i]);
+        }
+    }
+
+    @Test
+    public void cadenceFarAheadReturnsToNow() {
         final long period = 8_000_000L;
         final long source = 16_000_000L;
         FrucPresentPacer pacer = new FrucPresentPacer();
         long now = T0;
         pacer.onFrame(now, period, 2, true);
 
-        // 時間不動，但節拍每張往前加一個來源間隔；第三張時 now 已比節拍早超過 2 個來源間隔。
-        pacer.onFrame(now, period, 2, false); // cadence = T0 + 16ms
-        pacer.onFrame(now, period, 2, false); // cadence = T0 + 32ms（等於 2 倍，不算超過）
-        final long present = pacer.onFrame(now, period, 2, false); // 原 cadence = T0 + 48ms
-        Assert.assertEquals(T0 + 3 * source - 200_000L, present);
+        // 時間不動，節拍每張往前加一個來源間隔；超過兩個來源間隔就是來源比說好的快，回到現在
+        Assert.assertEquals(T0 + source, pacer.onFrame(now, period, 2, false));
+        Assert.assertEquals(T0 + 2 * source, pacer.onFrame(now, period, 2, false));
+        Assert.assertEquals(T0, pacer.onFrame(now, period, 2, false));
     }
 
     @Test

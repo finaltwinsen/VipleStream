@@ -544,12 +544,7 @@ public class FrucRenderer implements IFrucBackend {
         return tex;
     }
 
-    /** 送一張到螢幕，排在 presentNs 顯示。 */
-    private void present(int tex, long presentNs) {
-        present(tex, presentNs, true);
-    }
-
-    /** scheduled＝false：這張沒有排時間、收到就顯示（見 FrucPresenter.submit）。 */
+    /** 送一張到螢幕，排在 presentNs 顯示。scheduled＝false：不拿它來調提前量（見 FrucPresenter.submit）。 */
     private void present(int tex, long presentNs, boolean scheduled) {
         if (presenter != null) {
             presenter.submit(tex, presentNs, scheduled);
@@ -872,11 +867,11 @@ public class FrucRenderer implements IFrucBackend {
 
         // VipleStream v17: Skip FRUC on late frame or poor connection
         if (frameLate || connectionPoor) {
-            // §D3：略過分支重設節拍（呈現時間就是現在，不跟著舊時鐘）。
-            consumePaceReset();
-            final long presentNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, true);
+            // §REVIEW-1224 P8-2：這一張收到就顯示，但節拍照走、不重設。停一下之後後面幾張會整批補到，
+            // 重設的話，那段時間會變成之後每一張都多等的延遲
+            presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, consumePaceReset());
             // Skip ME/warp, just present real frame immediately and update state
-            present(currFrameTex, presentNs, false);
+            present(currFrameTex, frameArrivalNs, false);
             // §PERF-1113：這條分支原本也只更新「上一張」影像、不動 MV 場，交換版照舊
             swapFrameTextures();
             if (frameLate && frameCount % 100 == 0) {
@@ -911,7 +906,15 @@ public class FrucRenderer implements IFrucBackend {
             }
         }
 
-        if (presenter != null) {
+        // §D3：改用平滑節拍時鐘，不再直接跟著這一張的到達時刻跑。
+        final long paceBaseNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs,
+                srvTripleThisFrame ? 3 : 2, consumePaceReset());
+        final boolean paceHeld = presentPacer.held();
+        // §REVIEW-1224 P8-2：這一組前面已經過期的格子不算也不送，真實畫面才追得上原來的時刻
+        final int firstSlot = shouldDump ? 0 : presentPacer.skipSlots();
+        logPaceReport();
+
+        if (firstSlot == 0 && presenter != null) {
             interpFrameTex = acquireTexture();
             if (interpFrameTex == 0) {
                 present(currFrameTex, frameArrivalNs, false);
@@ -921,7 +924,10 @@ public class FrucRenderer implements IFrucBackend {
         }
         // §FLAT-FRUC-SRV：不跑 ME/median，只照 server 向量位移＋混合（向量已在 srvPrepare 上傳好）
         // §FRUC-SRV-3X：三倍時依 WarpPlan 跑兩次 warp（t=1/3、2/3），降級成兩倍跑一次（t=1/2）。
-        runSrvWarp(srvTripleThisFrame);
+        planSrvWarp(srvTripleThisFrame);
+        if (firstSlot == 0) {
+            dispatchSrvPass(0);
+        }
 
         if (checkGlErrors) {
             int glErr = GLES31.glGetError();
@@ -943,18 +949,14 @@ public class FrucRenderer implements IFrucBackend {
         // eglSwapInterval=1 to enforce ordering, which forces a full V-sync
         // block on every swap. With per-buffer presentation hints the
         // compositor can stage both swaps and only block when actually needed.
-        // §D3：改用平滑節拍時鐘，不再直接跟著這一張的到達時刻跑。
-        final boolean paceReset = consumePaceReset();
-        final long presentBaseNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs,
-                srvTripleThisFrame ? 3 : 2, paceReset) + presentLeadNs(srvTripleThisFrame ? 2 : 1)
+        final long presentBaseNs = paceBaseNs + presentLeadNs(srvTripleThisFrame ? 2 : 1)
                 + (presenter != null ? presenter.extraLeadNs() : 0L);
-        logPaceReport();
 
         // §FRUC-SRV-3X：呈現順序由 FrucSrvTriple.buildPresentOrder 決定（Android 只有內插模式：
         // 2x = Interp1 → Real；3x = Interp1 → Interp2 → Real）。每張間隔 vsyncPeriodNs（主機幀間隔 ÷ 倍率）。
         final FrucSrvTriple.PresentOrder presentOrder =
                 FrucSrvTriple.buildPresentOrder(true, srvTripleThisFrame, false);
-        for (int i = 0; i < presentOrder.count; i++) {
+        for (int i = firstSlot; i < presentOrder.count; i++) {
             final int tex;
             switch (presentOrder.order[i]) {
                 case Interp1:
@@ -975,7 +977,7 @@ public class FrucRenderer implements IFrucBackend {
                     tex = currFrameTex;
                     break;
             }
-            present(tex, presentBaseNs + i * vsyncPeriodNs);
+            present(tex, Math.max(frameArrivalNs, presentBaseNs + i * vsyncPeriodNs), !paceHeld);
             if (presenter != null && tex != currFrameTex) {
                 texPool.release(tex);  // 補幀只顯示一次，這邊不再用
             }
@@ -986,10 +988,10 @@ public class FrucRenderer implements IFrucBackend {
         swapFrameTextures();
 
         // 三倍每張真實畫面補兩張；兩倍補一張（overlay 的補幀比例也跟著變 200%）。
-        interpolatedCount += presentOrder.count - 1;
+        interpolatedCount += presentOrder.count - 1 - firstSlot;
 
         // Track output FPS (2 or 3 presents per input frame)
-        countPresents(presentOrder.count);
+        countPresents(presentOrder.count - firstSlot);
 
         if (frameCount <= 5 || frameCount % 300 == 0) {
             logToFile("frame=" + frameCount + " interpolated (total=" + interpolatedCount + ") fps=" + currentOutputFps);
@@ -1036,7 +1038,7 @@ public class FrucRenderer implements IFrucBackend {
         paceSourceFps = srvReturnSettle.onArrival(arrivalNs);
         updateVsyncPeriodForRatio(1);
         final long presentNs = presentPacer.onFrame(arrivalNs, vsyncPeriodNs, 1, consumePaceReset());
-        present(currFrameTex, presentNs, false);
+        present(currFrameTex, Math.max(arrivalNs, presentNs), false);
         swapFrameTextures();
         logPaceReport();
         countPresents(1);
@@ -1078,8 +1080,9 @@ public class FrucRenderer implements IFrucBackend {
         }
         final FrucPresentPacer.Report r = presentPacer.report();
         final String line = String.format(java.util.Locale.US,
-                "[VIPLE-FRUC-PACE] 10s: src=%d gap_p50=%.2f gap_p95=%.2f gap_max=%.2f late=%d slip=%d margin_ms=%.2f",
-                r.src, r.gapP50Ms, r.gapP95Ms, r.gapMaxMs, r.late, r.slip, r.marginMs);
+                "[VIPLE-FRUC-PACE] 10s: src=%d gap_p50=%.2f gap_p95=%.2f gap_max=%.2f late=%d slip=%d margin_ms=%.2f"
+                        + " held=%d offset_p50=%.2f offset_p95=%.2f",
+                r.src, r.gapP50Ms, r.gapP95Ms, r.gapMaxMs, r.late, r.slip, r.marginMs, r.held, r.offsetP50Ms, r.offsetP95Ms);
         logToFile(line);
         presentPacer.clearReport();
     }
@@ -1361,16 +1364,15 @@ public class FrucRenderer implements IFrucBackend {
     }
 
     /**
-     * §FRUC-SRV-3X：這一張真實畫面的派送計畫（2x 一張 t=0.5、3x 兩張 t=1/3、2/3；信心不足時都套同一個 repeat mode），
-     * 並派送第一張。第二張等第一張送去顯示之後才由 dispatchSrvPass(1) 派送：兩張一起算的話，第一張要等兩張都算完才亮得出來，
+     * §FRUC-SRV-3X：這一張真實畫面的派送計畫（2x 一張 t=0.5、3x 兩張 t=1/3、2/3；信心不足時都套同一個 repeat mode）。
+     * 派送由 dispatchSrvPass 做；第二張等第一張送去顯示之後才派送：兩張一起算的話，第一張要等兩張都算完才亮得出來，
      * GPU 較慢時會跟第二張擠在同一次螢幕更新、被直接蓋掉。
      */
-    private void runSrvWarp(boolean effectiveTriple) {
+    private void planSrvWarp(boolean effectiveTriple) {
         // Android 目前是內插模式（extrapolate=false、首幀在 frameCount<=1 已直接顯示）。
         final int repeatMode = srvLowConf ? FrucSrvTriple.MODE_REPEAT_PREVIOUS : 0;
         srvPlan = FrucSrvTriple.buildWarpPlan(effectiveTriple, false, false, repeatMode);
         srvWarpMode = srvPlan.pass[0].mode;
-        dispatchSrvPass(0);
     }
 
     private void dispatchSrvPass(int p) {

@@ -14,15 +14,24 @@ package com.limelight.binding.video;
  * <p>late 的「預期」是加過緩衝的呈現基準 {@code cadenceNs + marginNs}：晚超過半個輸出
  * 間隔（{@code outputPeriodNs / 2}）才算 late。slip 是 now 已經超過這個基準，被迫把
  * 呈現時間往後推、並把 cadenceNs 重設成 {@code now - marginNs}（不累積延遲）。</p>
+ *
+ * <p>§REVIEW-1224 P8-2：held 是偶爾一張晚到（或停一下之後整批補到）時節拍不動，已經過期的格子不送
+ * （{@link #skipSlots()}），真實畫面收到就顯示，下一張回到原來的時刻。slip 之後多等的時間由
+ * 最近一段的最小提早量收回：以前每張只收 0.2 ms，一張晚 30 ms 之後，每張都多等，要好幾秒才回得來。</p>
  */
 public final class FrucPresentPacer {
     /** 10 秒視窗。 */
     static final long WINDOW_NS = 10_000_000_000L;
-    /** 提早時每張最多往前拉的量（0.2 ms）。 */
-    static final long EARLY_PULL_MAX_NS = 200_000L;
-    /** 連續這麼多張都提早超過 margin 才開始往前拉。 */
-    static final int EARLY_STREAK_FRAMES = 60;
-    /** 單一 10 秒視窗 late 超過這個張數就加半格緩衝。 */
+    /** 看最近這麼多張（都沒有晚到）裡最不提早的那一張，它提早多少就是每張白等多少。 */
+    static final int EARLY_WINDOW_FRAMES = 60;
+    /** 白等不到這個量就不收：再收只會讓下一次抖動又晚到。 */
+    static final long EARLY_KEEP_NS = 300_000L;
+    /** 每張收回白等的 1/20，最多 1 ms：慢慢移，不會看出跳格。 */
+    static final int EARLY_PULL_DIVISOR = 20;
+    static final long EARLY_PULL_MAX_NS = 1_000_000L;
+    /** 前面這麼多張都沒有晚到，才算「偶爾一張」。來源本來就比較慢時每張都晚，要照它的步調走。 */
+    static final int ISOLATED_FRAMES = 15;
+    /** 單一 10 秒視窗晚到超過這個次數（連續好幾張算一次）就加半格緩衝。 */
     static final int LATE_LIMIT_PER_WINDOW = 3;
     /** 連續這麼多個 10 秒視窗（30 秒）late＝0 就減半格緩衝。 */
     static final int ZERO_LATE_WINDOWS_TO_SHRINK = 3;
@@ -72,13 +81,23 @@ public final class FrucPresentPacer {
         public double gapMaxMs;
         public int late;
         public int slip;
+        public int held;
         public double marginMs;
+        /** 節拍讓畫面多等了多久（呈現基準 − 到達）。 */
+        public double offsetP50Ms;
+        public double offsetP95Ms;
     }
 
     private boolean hasCadence;
     private long cadenceNs;
     private long marginNs;
-    private int earlyStreak;
+    private int framesSinceLate = ISOLATED_FRAMES;
+    private boolean lastLate;
+    private boolean lastHeld;
+    private int skipSlots;
+    private final long[] earlyNs = new long[EARLY_WINDOW_FRAMES];
+    private int earlyCount;
+    private int earlyIdx;
 
     private boolean hasLastArrival;
     private long lastArrivalNs;
@@ -86,12 +105,16 @@ public final class FrucPresentPacer {
     private long windowStartNs;
     private int windowSrcCount;
     private int windowLateCount;
+    private int windowLateEvents;
     private int windowSlipCount;
+    private int windowHeldCount;
     private int zeroLateWindows;
 
     private final long[] gapsNs = new long[GAP_CAPACITY];
     private final long[] sortScratch = new long[GAP_CAPACITY];
     private int gapCount;
+    private final long[] offsetsNs = new long[GAP_CAPACITY];
+    private int offsetCount;
 
     private boolean reportReady;
     private final Report report = new Report();
@@ -102,8 +125,8 @@ public final class FrucPresentPacer {
      * @param nowNs           進入補幀流程的 System.nanoTime()
      * @param outputPeriodNs  目前輸出每張的間隔（FrucRenderer 的 vsyncPeriodNs）
      * @param ratio           實際倍率（2 或 3）
-     * @param resetCadence    true＝這一張重設節拍（第一張、略過分支、解析度／幀率改變）
-     * @return 這一張的第一個呈現基準（presentBaseNs）
+     * @param resetCadence    true＝這一張重設節拍（第一張、解析度／幀率改變）
+     * @return 這一張的第一個呈現基準（presentBaseNs）；{@link #held()} 時可能比現在早
      */
     public long onFrame(long nowNs, long outputPeriodNs, int ratio, boolean resetCadence) {
         if (outputPeriodNs <= 0) {
@@ -116,11 +139,12 @@ public final class FrucPresentPacer {
         final long halfSlotNs = outputPeriodNs / 2;
 
         // 量測：相鄰兩張的到達間隔（固定陣列，滿了就只計數不配置）。
+        long gap = sourceIntervalNs;
         if (!hasLastArrival) {
             hasLastArrival = true;
             windowStartNs = nowNs;
         } else {
-            final long gap = nowNs - lastArrivalNs;
+            gap = nowNs - lastArrivalNs;
             if (gap >= 0 && gapCount < GAP_CAPACITY) {
                 gapsNs[gapCount++] = gap;
             }
@@ -133,54 +157,54 @@ public final class FrucPresentPacer {
             marginNs = outputPeriodNs;
         }
 
+        skipSlots = 0;
         final long presentBaseNs;
         if (resetCadence || !hasCadence) {
-            if (hasCadence) {
-                // 重設前仍量一下這一張是否明顯晚到（例如 frameLate 的略過分支）。
-                final long oldTarget = cadenceNs + sourceIntervalNs + marginNs;
-                if (nowNs > oldTarget + halfSlotNs) {
-                    windowLateCount++;
-                }
+            if (hasCadence && nowNs > cadenceNs + sourceIntervalNs + marginNs + halfSlotNs) {
+                noteLate();
             }
-            cadenceNs = nowNs;
-            hasCadence = true;
-            earlyStreak = 0;
+            resetCadence(nowNs);
             presentBaseNs = nowNs;
         } else {
             cadenceNs += sourceIntervalNs;
-            final long expectedTarget = cadenceNs + marginNs;
-
-            if (nowNs > expectedTarget + halfSlotNs) {
-                windowLateCount++;
-            }
-
-            // 到達明顯提早：比 cadence 早超過兩個來源幀間隔，或連續 60 張都提早超過 margin。
-            // 每張最多往前拉 0.2 ms，避免一次跳動又被看見。
-            final boolean earlyOverMargin = nowNs < cadenceNs - marginNs;
-            if (earlyOverMargin) {
-                if (earlyStreak < Integer.MAX_VALUE) {
-                    earlyStreak++;
-                }
+            final long behindNs = nowNs - (cadenceNs + marginNs);
+            if (behindNs > halfSlotNs) {
+                noteLate();
+                // 補到中：上一張也是這樣留下來的，而且這一張來得比來源間隔快（晚的量正在縮小）
+                final boolean catchingUp = lastHeld && gap * 10L < sourceIntervalNs * 9L;
+                lastHeld = behindNs > outputPeriodNs && (framesSinceLate >= ISOLATED_FRAMES || catchingUp);
+                framesSinceLate = 0;
+                lastLate = true;
             } else {
-                earlyStreak = 0;
-            }
-            final boolean bigEarly = nowNs < cadenceNs - 2L * sourceIntervalNs;
-            if (bigEarly || earlyStreak >= EARLY_STREAK_FRAMES) {
-                final long lead = cadenceNs - nowNs;
-                if (lead > 0) {
-                    cadenceNs -= Math.min(EARLY_PULL_MAX_NS, lead);
+                if (framesSinceLate < ISOLATED_FRAMES) {
+                    framesSinceLate++;
                 }
+                lastLate = false;
+                lastHeld = false;
             }
-
-            final long target = cadenceNs + marginNs;
-            if (nowNs > target) {
+            if (lastHeld) {
+                // 節拍不動：過期的格子不送，下一張回到原來的時刻
+                windowHeldCount++;
+                skipSlots = (int) Math.min(ratio - 1L, (behindNs - halfSlotNs + outputPeriodNs - 1L) / outputPeriodNs);
+                presentBaseNs = cadenceNs + marginNs;
+            } else if (behindNs > 0) {
                 // 來不及：算一次 slip，節拍重設到現在（扣掉緩衝），不累積延遲。
                 windowSlipCount++;
                 cadenceNs = nowNs - marginNs;
+                clearEarly();
                 presentBaseNs = nowNs;
             } else {
-                presentBaseNs = target;
+                if (cadenceNs - nowNs > 2L * sourceIntervalNs) {
+                    // 來源比說好的快：再照原來的步調排，會一張比一張晚顯示
+                    resetCadence(nowNs);
+                } else {
+                    pullBackWait(cadenceNs - nowNs);
+                }
+                presentBaseNs = Math.max(nowNs, cadenceNs + marginNs);
             }
+        }
+        if (offsetCount < GAP_CAPACITY) {
+            offsetsNs[offsetCount++] = Math.max(0L, presentBaseNs - nowNs);
         }
 
         if (nowNs - windowStartNs >= WINDOW_NS) {
@@ -197,7 +221,53 @@ public final class FrucPresentPacer {
     public void resetCadence(long nowNs) {
         cadenceNs = nowNs;
         hasCadence = true;
-        earlyStreak = 0;
+        lastLate = false;
+        lastHeld = false;
+        clearEarly();
+    }
+
+    /** 上一次 onFrame 的那一組前面有幾格已經過期、不必送（最多倍率 − 1，真實畫面一定要送）。 */
+    public int skipSlots() {
+        return skipSlots;
+    }
+
+    /** 上一次 onFrame 是不是「晚到但節拍不動」。這一組本來就趕不上排定的時間，不可以拿來調提前量。 */
+    public boolean held() {
+        return lastHeld;
+    }
+
+    /** 連續好幾張晚到是同一件事，只算一次；緩衝只該為一再發生的晚到加大。 */
+    private void noteLate() {
+        windowLateCount++;
+        if (!lastLate) {
+            windowLateEvents++;
+        }
+    }
+
+    private void clearEarly() {
+        earlyCount = 0;
+        earlyIdx = 0;
+    }
+
+    /** 記下這一張提早多少；最近一段每一張都提早的那個量是白等的，收回一點。 */
+    private void pullBackWait(long early) {
+        earlyNs[earlyIdx] = early;
+        earlyIdx = (earlyIdx + 1) % EARLY_WINDOW_FRAMES;
+        if (earlyCount < EARLY_WINDOW_FRAMES && ++earlyCount < EARLY_WINDOW_FRAMES) {
+            return;
+        }
+        long least = Long.MAX_VALUE;
+        for (int i = 0; i < EARLY_WINDOW_FRAMES; i++) {
+            least = Math.min(least, earlyNs[i]);
+        }
+        if (least <= EARLY_KEEP_NS) {
+            return;
+        }
+        final long pull = Math.min(EARLY_PULL_MAX_NS, least / EARLY_PULL_DIVISOR);
+        cadenceNs -= pull;
+        for (int i = 0; i < EARLY_WINDOW_FRAMES; i++) {
+            earlyNs[i] -= pull;
+        }
     }
 
     public boolean hasReport() {
@@ -234,10 +304,14 @@ public final class FrucPresentPacer {
             max = sortScratch[n - 1];
         }
 
+        java.util.Arrays.sort(offsetsNs, 0, offsetCount);
+        report.offsetP50Ms = offsetCount > 0 ? percentileSorted(offsetsNs, offsetCount, 0.50) / 1_000_000.0 : 0.0;
+        report.offsetP95Ms = offsetCount > 0 ? percentileSorted(offsetsNs, offsetCount, 0.95) / 1_000_000.0 : 0.0;
+
         final int late = windowLateCount;
         final int slip = windowSlipCount;
         final long halfSlotNs = outputPeriodNs / 2;
-        if (late > LATE_LIMIT_PER_WINDOW) {
+        if (windowLateEvents > LATE_LIMIT_PER_WINDOW) {
             marginNs = Math.min(outputPeriodNs, marginNs + halfSlotNs);
             zeroLateWindows = 0;
         } else if (late == 0) {
@@ -256,14 +330,18 @@ public final class FrucPresentPacer {
         report.gapMaxMs = max / 1_000_000.0;
         report.late = late;
         report.slip = slip;
+        report.held = windowHeldCount;
         report.marginMs = marginNs / 1_000_000.0;
         reportReady = true;
 
         windowStartNs = nowNs;
         windowSrcCount = 0;
         windowLateCount = 0;
+        windowLateEvents = 0;
         windowSlipCount = 0;
+        windowHeldCount = 0;
         gapCount = 0;
+        offsetCount = 0;
     }
 
     private static long percentileSorted(long[] sorted, int n, double p) {

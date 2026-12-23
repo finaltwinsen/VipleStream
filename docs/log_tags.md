@@ -4957,7 +4957,7 @@ client：
 logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現：
 
 ```
-[VIPLE-FRUC-PACE] 10s: src=<張數> gap_p50=<ms> gap_p95=<ms> gap_max=<ms> late=<張數> slip=<張數> margin_ms=<目前緩衝>
+[VIPLE-FRUC-PACE] 10s: src=<張數> gap_p50=<ms> gap_p95=<ms> gap_max=<ms> late=<張數> slip=<張數> margin_ms=<目前緩衝> held=<張數> offset_p50=<ms> offset_p95=<ms>
 ```
 
 | 欄位 | 意義 |
@@ -4967,9 +4967,11 @@ logcat tag 為 `FRUC`，每 10 秒一行，只有在補幀執行中才會出現�
 | `late` | 到達比「預期呈現基準＋緩衝」晚超過半個輸出間隔的張數 |
 | `slip` | 到達時已經超過預期呈現基準，呈現時間被迫往後推、節拍重設到現在的張數 |
 | `margin_ms` | 列印當下（套用本 10 秒調整後）的自動緩衝，範圍 0～一格輸出間隔 |
+| `held` | 2.1.197 起：晚到超過一格但節拍不動的張數（偶爾一張晚到，或停一下之後整批補到）；過期的格子不送 |
+| `offset_p50` / `offset_p95` | 2.1.197 起：節拍讓畫面多等了多久（呈現基準 − 到達，毫秒）。偶爾一張晚到之後 `offset_p95` 應該還是跟平常差不多 |
 
-- 節拍：`cadenceNs` 每張加一個來源幀間隔（`vsyncPeriodNs` × 實際倍率）；`presentBaseNs = max(now, cadenceNs + marginNs)`。晚到（slip）時 `cadenceNs = now - marginNs`，不累積延遲；明顯或連續提早時每張最多往前拉 0.2 ms。第一張、`frameLate`／`connectionPoor` 略過分支、解析度／幀率／倍率改變時重設節拍。
-- 緩衝：10 秒內 `late > 3` 加半格（上限一格輸出間隔 `vsyncPeriodNs`）；連續 30 秒（3 個視窗）`late = 0` 減半格（下限 0）。
+- 節拍：`cadenceNs` 每張加一個來源幀間隔（`vsyncPeriodNs` × 實際倍率）；`presentBaseNs = max(now, cadenceNs + marginNs)`。晚到（slip）時 `cadenceNs = now - marginNs`，不累積延遲；第一張、解析度／幀率／倍率改變時重設節拍。2.1.197 起（§REVIEW-1224 P8-2）：前 15 張都沒有晚到、這一張晚超過一格，或前一張也是這樣留下來而且正在補到，節拍不動（`held`）；最近 60 張裡最不提早的那一張提早多少，就每張收回它的 1/20（最多 1 ms，不到 0.3 ms 不收）；比現在早超過兩個來源間隔時直接回到現在；`frameLate`／`connectionPoor` 略過分支不再重設。以前是每張最多收 0.2 ms，而且中間有一張不提早就重算。
+- 緩衝：10 秒內晚到超過 3 次（2.1.197 起連續好幾張算一次）加半格（上限一格輸出間隔 `vsyncPeriodNs`）；連續 30 秒（3 個視窗）`late = 0` 減半格（下限 0）。
 
 ### `[VIPLE-DEC]` —— 放生解碼執行緒後的 Pacer 拆解與快速離開（client `ffmpeg.cpp`／`main.cpp`，§DEC-ABANDON-EXIT，2026-12-22 起）
 
