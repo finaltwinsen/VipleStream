@@ -203,13 +203,30 @@ int LbqPollQueueElement(PLINKED_BLOCKING_QUEUE queueHead, void** data) {
 }
 
 int LbqWaitForQueueElement(PLINKED_BLOCKING_QUEUE queueHead, void** data) {
+    return LbqWaitForQueueElementTimed(queueHead, data, -1);
+}
+
+// §REVIEW-1224 P5-2：最多等 timeoutMs 毫秒（負數＝一直等），時間到了還沒有資料就回 LBQ_NO_ELEMENT
+int LbqWaitForQueueElementTimed(PLINKED_BLOCKING_QUEUE queueHead, void** data, int timeoutMs) {
     PLINKED_BLOCKING_QUEUE_ENTRY entry;
+    uint64_t startMs = timeoutMs >= 0 ? PltGetMillis() : 0;
 
     PltLockMutex(&queueHead->mutex);
 
     // Wait for a waking condition: either data available or rundown
     while (queueHead->head == NULL && !queueHead->draining && !queueHead->shutdown && !queueHead->pendingUserWake) {
-        PltWaitForConditionVariable(&queueHead->cond, &queueHead->mutex);
+        if (timeoutMs < 0) {
+            PltWaitForConditionVariable(&queueHead->cond, &queueHead->mutex);
+        }
+        else {
+            // 條件變數可能假喚醒，每一圈都用時鐘重算還要等多久
+            uint64_t elapsedMs = PltGetMillis() - startMs;
+            if (elapsedMs >= (uint64_t)timeoutMs) {
+                PltUnlockMutex(&queueHead->mutex);
+                return LBQ_NO_ELEMENT;
+            }
+            PltWaitForConditionVariableTimed(&queueHead->cond, &queueHead->mutex, timeoutMs - (int)elapsedMs);
+        }
     }
 
     // If we're shutting down, abort immediately, even if there's data available

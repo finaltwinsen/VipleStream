@@ -4820,6 +4820,15 @@ client：
 ```
 - ENet 控制連線重連成功並解開 `enetMutex` 後呼叫 `inputResendHeld()`；只有 `IS_SUNSHINE()` 且補送數大於 0 時印出。順序為修飾鍵 → 一般鍵（各自維持按下先後）→ 滑鼠鍵 → 不在原位的手把。
 
+#### 手把軸值與絕對座標滑鼠改成不保證送達（client，2.1.196 起）
+`moonlight-common-c/src/InputStream.c`（規則 `InputLatest.h`；Qt 與 Android 兩份一致）
+```
+[VIPLE-INPUT] axes and pointer: unreliable=<n> edges=<n> confirms=<n>
+```
+- 場次結束時一行，這一場動過手把軸值或絕對座標滑鼠才印。`unreliable`＝只有軸值（或指標位置）改變、掉了由下一筆補上的筆數；
+  `edges`＝按鍵、扳機換格、手把增減，照舊保證送達；`confirms`＝停下 30 ms 後（或指標按下之前）補送的最後狀態。
+- 只對 Sunshine 系 host 生效；GFE 與更早的協定全部照舊可靠，不會有這一行。掉包時搖桿還是一頓一頓，先看有沒有這一行。
+
 #### §CTRL-BADTAG-BUDGET —— 控制訊息驗證失敗容忍額度（host）
 `Sunshine/src/stream.cpp`（規則在 `Sunshine/src/ctrl_bad_tag.h`）
 ```

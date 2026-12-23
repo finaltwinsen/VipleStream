@@ -1,6 +1,7 @@
 #include "Limelight-internal.h"
 #include "StreamGuards.h"
 #include "InputHeld.h"
+#include "InputLatest.h"
 
 // §LAT-2D（dev）：見 Limelight.h 的 LiSetRelativeMouseUnreliable
 static volatile bool RelativeMouseUnreliable = false;
@@ -150,6 +151,16 @@ static PLT_MUTEX batchedInputMutex;
 // 鎖序固定：heldInputMutex → batchedInputMutex，沒有任何一條路反過來。
 static PLT_MUTEX heldInputMutex;
 static INPUT_HELD_STATE heldInputs;
+
+// §REVIEW-1224 P5-2：手把軸值與絕對座標滑鼠改走不可靠傳送（規則在 InputLatest.h）。只有輸入送出執行緒碰 latestInputs。
+// 只給「整條控制連線都加密」的 Sunshine 系 host 用：更早的協定拿前一個手把封包的密文當下一個的 IV，掉一包後面全部解不開；
+// GFE 沒有測過（sendMessageEnet 對它也一律改成可靠）。host 端不必改，封包內容不變，舊版 host 也一樣。
+static INPUT_LATEST_STATE latestInputs;
+static bool latestInputsUnreliable;
+static bool forgetSentPads;  // 控制連線重連過：host 的手把狀態已經歸零，下一筆要可靠（batchedInputMutex 保護）
+static struct {
+    unsigned int unreliable, edges, confirms;
+} latestInputStats;
 static PPACKET_HOLDER currentQueuedControllerPacket[MAX_GAMEPADS];
 static struct {
     float x, y, z;
@@ -198,6 +209,10 @@ int initializeInputStream(void) {
     memset(&currentAbsoluteMouseState, 0, sizeof(currentAbsoluteMouseState));
     memset(currentQueuedControllerPacket, 0, sizeof(currentQueuedControllerPacket));
     inputHeldReset(&heldInputs);  // §INPUT-RESEND-HELD：新場次清空按鍵記錄
+    inputLatestReset(&latestInputs);
+    latestInputsUnreliable = encryptedControlStream && IS_SUNSHINE();
+    forgetSentPads = false;
+    memset(&latestInputStats, 0, sizeof(latestInputStats));
     PltCreateMutex(&batchedInputMutex);
     PltCreateMutex(&heldInputMutex);
 
@@ -450,6 +465,32 @@ static void floatToNetfloat(float in, netfloat out) {
     }
 }
 
+// §REVIEW-1224 P5-2：把這一格最後送出的狀態用可靠封包再送一次。回傳 sendInputPacket 的結果；沒送出去時那一格仍是待補送，
+// 重連後會再來一次。
+static int sendLatestConfirm(int slot) {
+    PACKET_HOLDER confirm;
+    int sendResult;
+
+    memset(&confirm, 0, sizeof(confirm));
+    confirm.enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
+    if (slot == INPUT_LATEST_ABS_MOUSE) {
+        confirm.channelId = CTRL_CHANNEL_MOUSE;
+        confirm.packet.mouseMoveAbs = latestInputs.absMouse;
+    }
+    else {
+        confirm.channelId = (uint8_t)(CTRL_CHANNEL_GAMEPAD_BASE + slot);
+        confirm.packet.multiController = latestInputs.pads[slot];
+    }
+
+    // 不用 moreData：下一筆可能被合併掉而沒有送出，這一筆就會留在 ENet 的佇列裡
+    sendResult = sendInputPacket(&confirm, false);
+    if (sendResult == INPUT_SEND_OK) {
+        latestInputs.pending[slot] = false;
+        latestInputStats.confirms++;
+    }
+    return sendResult;
+}
+
 // Input thread proc
 static void inputSendThreadProc(void* context) {
     SOCK_RET err;
@@ -475,16 +516,60 @@ static void inputSendThreadProc(void* context) {
     uint64_t lastPenPacketTime = 0;
 
     while (!PltIsThreadInterrupted(&inputSendThread)) {
+        bool resending = false;
+
 #ifdef VIPLE_MPQUIC
         if (resendHolder != NULL) {
             holder = resendHolder;
             resendHolder = NULL;
+            resending = true;
         }
         else
 #endif
         {
-            err = LbqWaitForQueueElement(&packetQueue, (void**)&holder);
+            // §REVIEW-1224 P5-2：每一圈都先看有沒有到期要補送的，不能只在佇列空下來時看（別的輸入可能一直在送）
+            int waitMs;
+            int dueSlot = inputLatestNextDue(&latestInputs, PltGetMillis(), &waitMs);
+            if (dueSlot >= 0) {
+                sendResult = sendLatestConfirm(dueSlot);
+                if (sendResult == INPUT_SEND_OK) {
+                    continue;
+                }
+#ifdef VIPLE_MPQUIC
+                if (sendResult == INPUT_SEND_WAIT_RECONNECT) {
+                    goto enet_input_reconnect_wait;
+                }
+#endif
+                return;
+            }
+
+            if (waitMs < 0) {
+                err = LbqWaitForQueueElement(&packetQueue, (void**)&holder);
+            }
+            else {
+                err = LbqWaitForQueueElementTimed(&packetQueue, (void**)&holder, waitMs);
+                if (err == LBQ_NO_ELEMENT) {
+                    continue;  // 期限到了，回到上面補送
+                }
+            }
             if (err != LBQ_SUCCESS) {
+                return;
+            }
+        }
+
+        // §REVIEW-1224 P5-2：指標位置還沒確認送到時，同一個 channel 的其他滑鼠輸入（按鍵、捲動、相對移動）要排在它後面，
+        // 否則位置那一筆掉了，按下去的會是舊位置。先補一筆可靠的，ENet 就會保證順序。
+        if (latestInputs.pending[INPUT_LATEST_ABS_MOUSE] && holder->channelId == CTRL_CHANNEL_MOUSE &&
+                holder->packet.header.magic != LE32(MOUSE_MOVE_ABS_MAGIC)) {
+            sendResult = sendLatestConfirm(INPUT_LATEST_ABS_MOUSE);
+            if (sendResult != INPUT_SEND_OK) {
+#ifdef VIPLE_MPQUIC
+                if (sendResult == INPUT_SEND_WAIT_RECONNECT) {
+                    resendHolder = holder;  // 這一筆還沒送，重連後接著送
+                    goto enet_input_reconnect_wait;
+                }
+#endif
+                freePacketHolder(holder);
                 return;
             }
         }
@@ -504,8 +589,30 @@ static void inputSendThreadProc(void* context) {
             if (holder == currentQueuedControllerPacket[controllerNumber]) {
                 currentQueuedControllerPacket[controllerNumber] = NULL;
             }
+            if (forgetSentPads) {
+                forgetSentPads = false;
+                inputLatestForgetAllPads(&latestInputs);
+            }
 
             PltUnlockMutex(&batchedInputMutex);
+
+            // §REVIEW-1224 P5-2：只有軸值變的那一筆不保證送達。重送的是上次沒送出去的可靠封包，維持可靠
+            if (latestInputsUnreliable) {
+                bool reliable = resending ||
+                                inputLatestPadIsEdge(&latestInputs, controllerNumber, &holder->packet.multiController);
+                holder->enetPacketFlags = reliable ? ENET_PACKET_FLAG_RELIABLE : 0;
+                inputLatestPadSent(&latestInputs, controllerNumber, &holder->packet.multiController, reliable, PltGetMillis());
+                if (reliable) {
+                    latestInputStats.edges++;
+                }
+                else {
+                    latestInputStats.unreliable++;
+                }
+            }
+        }
+        // §REVIEW-1224 P5-2：host 收到宣告會重新配置這支手把，之後的第一筆狀態要可靠
+        else if (holder->packet.header.magic == LE32(SS_CONTROLLER_ARRIVAL_MAGIC)) {
+            inputLatestForgetPad(&latestInputs, holder->packet.controllerArrival.controllerNumber);
         }
         // If it's a relative mouse move packet, we can do batching
         else if (holder->packet.header.magic == relMouseMagicLE) {
@@ -677,6 +784,13 @@ static void inputSendThreadProc(void* context) {
             PltUnlockMutex(&batchedInputMutex);
 
             lastMousePacketTime = now;
+
+            // §REVIEW-1224 P5-2：每一筆都是完整座標，掉了由下一筆或停下來之後的補送蓋過
+            if (latestInputsUnreliable) {
+                holder->enetPacketFlags = 0;
+                inputLatestAbsMouseSent(&latestInputs, &holder->packet.mouseMoveAbs, false, now);
+                latestInputStats.unreliable++;
+            }
         }
         // If it's a pen packet, we should only send the latest move or hover events
         else if (holder->packet.header.magic == LE32(SS_PEN_MAGIC) && TOUCH_EVENT_IS_BATCHABLE(holder->packet.pen.eventType)) {
@@ -1020,6 +1134,11 @@ int stopInputStream(void) {
     LbqSignalQueueDrain(&packetQueue);
     PltJoinThread(&inputSendThread);
 
+    if (latestInputStats.unreliable != 0) {
+        Limelog("[VIPLE-INPUT] axes and pointer: unreliable=%u edges=%u confirms=%u\n",
+                latestInputStats.unreliable, latestInputStats.edges, latestInputStats.confirms);
+    }
+
     PltLockMutex(&batchedInputMutex);
     memset(currentQueuedControllerPacket, 0, sizeof(currentQueuedControllerPacket));
     PltUnlockMutex(&batchedInputMutex);
@@ -1148,7 +1267,7 @@ int LiSendMousePositionEvent(short x, short y, short referenceWidth, short refer
 
         holder->channelId = CTRL_CHANNEL_MOUSE;
 
-        // TODO: Send this as unreliable sequenced when we have a delayed reliable retransmission thread
+        // §REVIEW-1224 P5-2：這是預設值，輸入執行緒送出前會改成不可靠（latestInputsUnreliable）
         holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
 
         holder->packet.mouseMoveAbs.header.size = BE32(sizeof(NV_ABS_MOUSE_MOVE_PACKET) - sizeof(uint32_t));
@@ -1424,8 +1543,11 @@ static int sendControllerEventUnlocked(short controllerNumber, short activeGamep
 
         // If this new packet has different button flags, end the batch to ensure the
         // host receives the exact axis values present at the time of the button press.
+        // §REVIEW-1224 P5-2：扳機按下與完全放開也一樣，兩者之間不可合併掉（送出執行緒被擋住時，快速扣一下會整個不見）
         if (holder->packet.multiController.buttonFlags != LE16((short)buttonFlags) ||
-            holder->packet.multiController.buttonFlags2 != (IS_SUNSHINE() ? LE16((short)(buttonFlags >> 16)) : 0)) {
+            holder->packet.multiController.buttonFlags2 != (IS_SUNSHINE() ? LE16((short)(buttonFlags >> 16)) : 0) ||
+            (holder->packet.multiController.leftTrigger == 0) != (leftTrigger == 0) ||
+            (holder->packet.multiController.rightTrigger == 0) != (rightTrigger == 0)) {
             // Pretend there wasn't a currently queued controller packet
             holder = NULL;
         }
@@ -1445,7 +1567,7 @@ static int sendControllerEventUnlocked(short controllerNumber, short activeGamep
         // Send each controller on a separate channel
         holder->channelId = CTRL_CHANNEL_GAMEPAD_BASE + controllerNumber;
 
-        // TODO: Send this as unreliable sequenced when we have a delayed reliable retransmission thread
+        // §REVIEW-1224 P5-2：這是預設值，輸入執行緒送出前會把只有軸值變的改成不可靠（latestInputsUnreliable）
         holder->enetPacketFlags = ENET_PACKET_FLAG_RELIABLE;
 
         // Remember that we need to enqueue this holder since it's new
@@ -1604,6 +1726,11 @@ int inputResendHeld(void) {
         PltUnlockMutex(&heldInputMutex);
         return 0;
     }
+
+    // §REVIEW-1224 P5-2：host 重連時把手把歸零了，和「上一次送出的」比不出邊緣，之後的第一筆一律可靠
+    PltLockMutex(&batchedInputMutex);
+    forgetSentPads = true;
+    PltUnlockMutex(&batchedInputMutex);
 
     count = inputHeldList(&heldInputs, items, INPUT_HELD_MAX_ITEMS);
     if (count == 0) {

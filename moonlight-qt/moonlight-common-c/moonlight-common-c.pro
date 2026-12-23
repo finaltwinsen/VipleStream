@@ -86,6 +86,7 @@ HEADERS += \
     $$COMMON_C_DIR/src/VrRepairRtt.h \
     $$COMMON_C_DIR/src/StreamGuards.h \
     $$COMMON_C_DIR/src/InputHeld.h \
+    $$COMMON_C_DIR/src/InputLatest.h \
     $$COMMON_C_DIR/src/AudioHeartbeat.h \
     $$COMMON_C_DIR/src/HolePunch.h \
     $$COMMON_C_DIR/src/UdpTunnel.h
