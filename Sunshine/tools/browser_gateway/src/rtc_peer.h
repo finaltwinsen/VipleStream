@@ -46,6 +46,10 @@ namespace gw {
 
     bool ready() const;  ///< 影像與聲音的通道都開了
     /// 回傳這一幀最後一個封包的序號；沒送出去回 nullopt
+    static uint32_t rtp_time(uint64_t pts_us) {
+      return static_cast<uint32_t>(pts_us * 9 / 100);
+    }
+
     std::optional<uint16_t> send_video(std::span<const uint8_t> bitstream, uint64_t pts_us);
     void send_audio(std::span<const uint8_t> packet);
 

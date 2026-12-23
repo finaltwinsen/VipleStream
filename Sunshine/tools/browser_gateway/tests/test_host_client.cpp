@@ -77,6 +77,12 @@ int main() {
   p.ri_key_id = -5;
   p.surround_audio_info = 196610;
   p.extra_query = "&corever=1";
+  CHECK(launch_target("launch", p).find("flatFrucSrv") == std::string::npos);
+  {
+    auto q = p;
+    q.motion_codec = 1;
+    CHECK(launch_target("launch", q).find("&flatFrucSrv=1&flatFrucSrvCodec=1") != std::string::npos);
+  }
   const auto target = launch_target("launch", p);
   CHECK(target.starts_with("/launch?"));
   for (const char *part : {"&appid=9&", "&mode=1280x720x60&", "&rikey=abababababababababababababababab&", "&rikeyid=-5&", "&surroundAudioInfo=196610&", "&takeover=1", "&corever=1"}) {
@@ -116,7 +122,36 @@ int main() {
   // 暫時分隔 OBU＋sequence header：profile 0、level 8（4.0）、main tier
   const std::vector<uint8_t> av1 {0x12, 0x00, 0x0A, 0x06, 0x00, 0x00, 0x00, 0x42, 0x00, 0x00};
   CHECK(codec_string(codec_e::av1, av1) == "av01.0.08M.08");
+  {  // 尾端的動態向量：找得到、差一個位元組就不認、只看最後一個單位
+    const std::vector<uint8_t> uuid {0x7a, 0x1c, 0x56, 0x69, 0x70, 0x6c, 0x65, 0x46, 0x4d, 0x56, 0x9e, 0x31, 0x42, 0xd8, 0x0b, 0x6e};
+    const auto join = [&](std::vector<uint8_t> frame, std::vector<uint8_t> head) {
+      frame.insert(frame.end(), head.begin(), head.end());
+      frame.insert(frame.end(), uuid.begin(), uuid.end());
+      frame.insert(frame.end(), 16, 1);
+      return frame;
+    };
+    std::vector<uint8_t> picture {0, 0, 0, 1, 0x26, 1};
+    picture.insert(picture.end(), 60, 9);
+    auto f = join(picture, {0, 0, 1, 0x50, 1, 5, 32});
+    CHECK(motion_offset(codec_e::hevc, f) == picture.size());
+    CHECK(motion_offset(codec_e::h264, f) == f.size());
+    f = join(picture, {0, 0, 1, 0x06, 5, 32});
+    CHECK(motion_offset(codec_e::h264, f) == picture.size());
+    f[picture.size() + 8] ^= 1;
+    CHECK(motion_offset(codec_e::h264, f) == f.size());
+    f = join(picture, {0, 0, 1, 0x06, 5, 32});
+    f.insert(f.end(), picture.begin(), picture.end());
+    CHECK(motion_offset(codec_e::h264, f) == f.size());
+    f = join(av1, {0x7a, 32});
+    CHECK(motion_offset(codec_e::av1, f) == av1.size());
+    f.pop_back();
+    CHECK(motion_offset(codec_e::av1, f) == f.size());
+  }
   for (const auto c : {codec_e::h264, codec_e::hevc, codec_e::av1}) {
+    CHECK(motion_offset(c, {}) == 0);
+    CHECK(motion_offset(c, std::vector<uint8_t> {0, 0, 1}) == 3);
+    CHECK(motion_offset(c, std::vector<uint8_t>(5000, 0xFF)) == 5000);
+    CHECK(motion_offset(c, std::vector<uint8_t>(5000, 0)) == 5000);
     CHECK(!codec_string(c, {}).empty());  // 壞資料回預設值，不讀過界
     CHECK(!codec_string(c, std::vector<uint8_t> {0, 0, 1}).empty());
     CHECK(!codec_string(c, std::vector<uint8_t>(5000, 0xFF)).empty());

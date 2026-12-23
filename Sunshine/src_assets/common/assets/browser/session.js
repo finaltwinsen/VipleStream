@@ -5,7 +5,7 @@ import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
 import { Rtc, rtcSupported } from './rtc.js';
-import { settings, streamSize } from './settings.js';
+import { autoLimit, lastRate, rememberRate, settings, streamSize, visits } from './settings.js';
 import { Trace } from './trace.js';
 
 /** 文字還沒確認送達時，後面的輸入最多等這麼久；再久就像當掉，寧可接受順序可能顛倒 */
@@ -22,6 +22,7 @@ export class Session {
    */
   constructor(canvas, on) {
     this.canvas = canvas;
+    this.told = 0;
     this.on = on;
     this.exclude = [];
     this.app = 0;
@@ -73,10 +74,11 @@ export class Session {
 
   async #params(takeover) {
     const { w, h } = streamSize();
-    const codecs = await pickCodecs({ w, h, fps: settings.fps, saver: settings.saver, exclude: this.exclude });
+    const fps = settings.blend ? 30 : settings.fps;
+    const codecs = await pickCodecs({ w, h, fps, saver: settings.saver, exclude: this.exclude });
     if (!codecs.length) return null;
     return {
-      t: 'start', app: this.app, w, h, fps: settings.fps, kbps: settings.kbps, auto: settings.auto, codecs,
+      t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, motion: settings.blend, codecs,
       transport: rtcSupported() ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
     };
   }
@@ -106,7 +108,7 @@ export class Session {
     log(`start ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs} transport=${start.transport}`);
     const chrome = /Chrome\/(\d+)/.exec(navigator.userAgent)?.[1] || '0';
     const m = metrics();
-    this.#note(`chrome=${chrome} view=${m.iw}x${m.ih} screen=${m.sw}x${m.sh} bar=${barVisible(m) ? 1 : 0} cores=${navigator.hardwareConcurrency || 0} memory=${navigator.deviceMemory || 0}`
+    this.#note(`chrome=${chrome} view=${m.iw}x${m.ih} screen=${m.sw}x${m.sh} bar=${barVisible(m) ? 1 : 0} cores=${navigator.hardwareConcurrency || 0} memory=${navigator.deviceMemory || 0} visits=${visits()}`
       + ` codecs=${start.codecs.join('+')} rtc=${rtcSupported() ? 1 : 0}`);
     this.trace.begin();
     return true;
@@ -190,7 +192,11 @@ export class Session {
         if (this.rtc.pc && this.rtc.pc.connectionState !== 'connected') this.#note(`rtc not connected ${this.rtc.candidates}`);
         this.rtc.close();
         break;
-      case 'stats': this.info.server = m; break;
+      case 'stats':
+        this.info.server = m;
+        // 剛開始還在摸索，不算這條線路的能力
+        if (settings.auto && m.rate && ++this.told % 10 === 0 && this.told >= 30) rememberRate(m.rate);
+        break;
       case 'pong':
         if (m.id === this.fence) this.#release();
         break;

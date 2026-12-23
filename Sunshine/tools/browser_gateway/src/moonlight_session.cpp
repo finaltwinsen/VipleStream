@@ -255,6 +255,7 @@ namespace gw {
     p.height = request.height;
     p.fps = request.fps;
     p.takeover = request.takeover;
+    p.motion_codec = !request.motion ? -1 : codec == codec_e::h264 ? 0 : codec == codec_e::hevc ? 1 : 2;
     const auto secret = random_bytes(20);
     std::copy_n(secret.begin(), 16, p.ri_key.begin());
     std::memcpy(sc.remoteInputAesKey, p.ri_key.data(), 16);

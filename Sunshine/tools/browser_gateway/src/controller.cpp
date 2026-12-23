@@ -364,6 +364,8 @@ namespace gw {
     s.req.limit_kbps = *kbps;
     s.req.takeover = flag(m, "takeover");
     s.adaptive = flag(m, "auto", true);
+    s.from_kbps = number(m, "from", 500, 50000).value_or(0);
+    s.req.motion = flag(m, "motion");
     const auto transport = text(m, "transport");
     s.transport = transport == "ws" ? transport_e::ws : transport == "rtc" ? transport_e::rtc : transport_e::auto_;
 
@@ -390,7 +392,7 @@ namespace gw {
     const bool live = state == state_e::starting || state == state_e::streaming;
     const auto &a = want.req;
     const auto &b = running.req;
-    const bool same = live && a.app == b.app && a.width == b.width && a.height == b.height && a.fps == b.fps && a.limit_kbps <= b.limit_kbps &&
+    const bool same = live && a.app == b.app && a.width == b.width && a.height == b.height && a.fps == b.fps && a.motion == b.motion && a.limit_kbps <= b.limit_kbps &&
                       (state == state_e::streaming ? std::find(a.codecs.begin(), a.codecs.end(), codec) != a.codecs.end() : a.codecs == b.codecs);
     if (same) {
       log::print(log::info, "[session] viewer reattached");
@@ -415,13 +417,13 @@ namespace gw {
     state = state_e::starting;
     running = want;
     const auto now = now_ms();
-    rate.start(running.req.limit_kbps, running.adaptive, now);
+    rate.start(running.req.limit_kbps, running.adaptive, now, running.from_kbps);
     running.req.start_kbps = rate.take_update(now).value_or(running.req.limit_kbps);
     stage = "launching";
     send(viewer, {{"t", "stage"}, {"s", stage}});
     log::print(
-      log::info, "[session] start {}x{}@{} limit={} kbps start={} kbps auto={} transport={}",
-      running.req.width, running.req.height, running.req.fps, running.req.limit_kbps, running.req.start_kbps, running.adaptive,
+      log::info, "[session] start {}x{}@{}{} limit={} kbps start={} kbps auto={} transport={}",
+      running.req.width, running.req.height, running.req.fps, running.req.motion ? " motion" : "", running.req.limit_kbps, running.req.start_kbps, running.adaptive,
       running.transport == transport_e::ws ? "ws" : running.transport == transport_e::rtc ? "rtc" : "auto"
     );
 
@@ -652,7 +654,17 @@ namespace gw {
         }
         pass = verdict.send;
       }
-      if (const auto seq = pass ? rtc.peer->send_video(bits, f.pts_us) : std::nullopt) {
+      // 瀏覽器只給解好的畫面，附在位元流裡的向量它看不到：拆下來另外送，用 RTP 時間對回那一張
+      const auto tail = running.req.motion ? motion_offset(codec, bits) : bits.size();
+      if (pass && tail < bits.size()) {
+        bytes_t m(motion_header_size);
+        m[0] = 3;
+        put_u32(m.data() + 4, f.number);
+        put_u32(m.data() + 8, rtc_peer_t::rtp_time(f.pts_us));
+        m.insert(m.end(), bits.begin() + static_cast<std::ptrdiff_t>(tail), bits.end());
+        rtc.peer->send_audio(m);
+      }
+      if (const auto seq = pass ? rtc.peer->send_video(bits.first(tail), f.pts_us) : std::nullopt) {
         if (f.key && !rtc.key_seq) {
           rtc.key_seq = seq;
         }
@@ -1002,6 +1014,7 @@ namespace gw {
       send(viewer, {
                      {"t", "stats"},
                      {"kbps", sent_bytes * 8 / elapsed},
+                     {"rate", rate.current_kbps()},
                      {"fps", static_cast<int>(std::lround(sent_frames * 1000.0 / static_cast<double>(elapsed)))},
                      {"via", rtc.state == rtc_state_e::active ? "rtc" : "ws"},
                      {"rtt", last_rtt},

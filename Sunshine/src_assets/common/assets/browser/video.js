@@ -1,7 +1,9 @@
 // 影像：解碼與繪圖（在 worker 裡跑）。
 // WSS 走 VideoDecoder、WebRTC 走 MediaStreamTrackProcessor 給的 VideoFrame，最後都進同一個 #show。
 
-import { parseVideo } from './protocol.js';
+import { Blender } from './blend.js';
+import { takeMotion } from './motion.js';
+import { parseMotion, parseVideo } from './protocol.js';
 
 const MAX_QUEUE = 3;
 // TCP 停一下再一次吐出十幾張是常態，硬體幾十毫秒就消化得完；
@@ -19,6 +21,9 @@ const IDLE_MS = 400; // 這麼久沒有新畫面就停下來，不算空格
 const WINDOW_DRAWS = 300;
 const MANY_EMPTY = 12; // 每 300 格有這麼多格沒有新畫面，就多留一張（多一格延遲）
 const CALM_WINDOWS = 6;
+// 補幀：前幾張先量這張顯示卡要多久，太慢就不補。兩次更新之間只有 16 ms，還要留給解碼與合成
+const TRIALS = 15;
+const BLEND_MAX_MS = 10;
 
 // 解碼器出錯時依序換：硬體 → 瀏覽器自選 → 軟體
 const ACCEL = ['prefer-hardware', 'no-preference', 'prefer-software'];
@@ -30,13 +35,18 @@ export class VideoPipe {
     this.cb = cb;
     this.canvas = null;
     this.ctx = null;
-    this.ready = [];
+    this.ready = []; // {f, m, n, mid}：mid＝補出來的中間那張，排在同一張 f 的前面
+    this.blender = null;
+    this.motions = new Map(); // 時間戳記 → 向量
+    this.pushed = null; // 顯示卡裡最新的那一張
+    this.trials = [];
     this.drawPending = false;
     this.depth = 0; // 平常先留幾張再顯示：0 或 1，看這條線路抖不抖
     this.filling = false;
     this.behind = 0;
     this.shownAt = -1e9;
     this.drewAt = -1e9;
+    this.late = false;
     this.window = { draws: 0, empty: 0, calm: 0 };
     this.config = null;
     this.decoder = null;
@@ -59,13 +69,18 @@ export class VideoPipe {
     this.arrival = new Map();
     this.ack = null;
     // 累計值，由 stats() 換成每秒
-    this.count = { drawn: 0, decoded: 0, dropped: 0, received: 0, empty: 0 };
+    this.count = { drawn: 0, decoded: 0, dropped: 0, received: 0, empty: 0, blended: 0 };
     this.decodeMs = 0;
     this.timer = setInterval(() => this.#watch(), 250);
   }
 
-  attach(canvas) {
+  attach(canvas, blend) {
     this.canvas = canvas;
+    if (blend) {
+      this.blender = Blender.on(canvas);
+      this.cb.onEvent(this.blender ? 'blend on' : 'blend off no-webgl2');
+      if (this.blender) return;
+    }
     // desynchronized 省掉一次合成器排隊；alpha 關掉才能走不透明的快速路徑
     this.ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
   }
@@ -95,7 +110,22 @@ export class VideoPipe {
     this.reader?.cancel().catch(() => {});
     this.reader = null;
     this.#closeDecoder();
-    for (const f of this.ready.splice(0)) f.close();
+    for (const e of this.ready.splice(0)) if (!e.mid) e.f.close();
+    this.blender?.dispose();
+  }
+
+  /** WebRTC 時向量走另一條，比畫面早到 */
+  motion(buf) {
+    const p = this.blender && parseMotion(buf);
+    if (!p || !this.config) return;
+    const m = takeMotion(p.data, this.config.codec);
+    if (m) this.#keep(p.rtp, m, p.frame);
+  }
+
+  #keep(key, m, n) {
+    if (this.motions.size > 60) this.motions.clear();
+    m.n = n;
+    this.motions.set(key, m);
   }
 
   // ---- WSS ----
@@ -127,6 +157,13 @@ export class VideoPipe {
 
     const dec = this.#ensureDecoder();
     if (!dec) return;
+    if (this.blender) {
+      const m = takeMotion(p.data, this.config.codec);
+      if (m) {
+        this.#keep(p.ptsUs, m, p.frame);
+        p.data = p.data.subarray(0, m.end);
+      }
+    }
 
     const queued = dec.decodeQueueSize;
     if (queued <= MAX_QUEUE) this.backlogSince = 0;
@@ -289,8 +326,15 @@ export class VideoPipe {
 
   #show(frame, via) {
     this.shownAt = performance.now();
-    this.ready.push(frame);
-    while (this.ready.length > this.depth + SPARE) this.#skip();
+    let m = null;
+    if (this.blender) {
+      const key = via === 'rtc' ? frame.metadata?.().rtpTimestamp : frame.timestamp;
+      m = this.motions.get(key) || null;
+      this.motions.delete(key);
+      if (m && !m.reset && !m.unsure && !m.off && m.field) this.ready.push({ f: frame, m, mid: true });
+    }
+    this.ready.push({ f: frame, m, mid: false });
+    while (this.ready.length > this.depth + (this.blender ? SPARE * 2 : SPARE)) this.#skip();
     if (!this.first) {
       this.first = true;
       this.cb.onFirst(via);
@@ -299,7 +343,9 @@ export class VideoPipe {
   }
 
   #skip() {
-    this.ready.shift().close();
+    const e = this.ready.shift();
+    if (e.mid) return;
+    e.f.close();
     this.count.dropped++;
   }
 
@@ -311,27 +357,38 @@ export class VideoPipe {
     else setTimeout(() => this.#tick(), 0);
   }
 
+  /** 每秒要畫幾張 */
+  get rate() {
+    return (this.config?.fps || 60) * (this.blender ? 2 : 1);
+  }
+
   /** 每次螢幕更新 */
   #tick() {
     this.drawPending = false;
     if (performance.now() - this.shownAt > IDLE_MS) {
-      for (const f of this.ready.splice(0, Math.max(0, this.ready.length - 1))) f.close();
+      for (const e of this.ready.splice(0, Math.max(0, this.ready.length - 1))) if (!e.mid) e.f.close();
       this.#draw();
       this.filling = this.depth > 0;
       return;
     }
     // 螢幕更新得比影像快：還沒到下一張的時間就先不動，兩張才不會靠在一起
-    if (performance.now() - this.drewAt < 750 / (this.config?.fps || 60)) {
+    if (performance.now() - this.drewAt < 750 / this.rate) {
       this.#schedule();
       return;
     }
     if (this.filling && this.ready.length > this.depth) this.filling = false;
-    const empty = this.filling || !this.ready.length;
-    if (empty) {
-      this.count.empty++;
+    const none = this.filling || !this.ready.length;
+    // 螢幕更新率不是影像的整數倍時本來就有空的格；離上一張超過一張半才是真的晚到，一次只算一回
+    const empty = none && !this.late && performance.now() - this.drewAt > 1500 / this.rate;
+    if (none) {
+      if (empty) {
+        this.late = true;
+        this.count.empty++;
+      }
       this.filling = this.depth > 0;
       this.behind = 0;
     } else {
+      this.late = false;
       this.drewAt = performance.now();
       this.#draw();
       this.behind = this.ready.length > this.depth ? this.behind + 1 : 0;
@@ -340,7 +397,7 @@ export class VideoPipe {
         this.#skip();
       }
     }
-    this.#adapt(empty);
+    if (empty || !none) this.#adapt(empty);
     this.#schedule();
   }
 
@@ -348,7 +405,7 @@ export class VideoPipe {
     const w = this.window;
     if (empty) w.empty++;
     if (++w.draws < WINDOW_DRAWS) return;
-    // 螢幕更新率比影像高時本來就有空格，多留一張也沒有用
+    // 來源本身就比較慢時（影片 24 張），多留一張也沒有用
     const many = w.empty >= MANY_EMPTY && w.empty < WINDOW_DRAWS / 4;
     if (many) {
       this.depth = 1;
@@ -361,8 +418,13 @@ export class VideoPipe {
   }
 
   #draw() {
-    const f = this.ready.shift();
-    if (!f) return;
+    const e = this.ready.shift();
+    if (!e) return;
+    if (this.blender) {
+      this.#blend(e);
+      return;
+    }
+    const { f } = e;
     if (this.ctx) {
       const w = f.displayWidth;
       const h = f.displayHeight;
@@ -379,5 +441,40 @@ export class VideoPipe {
       this.count.drawn++;
     }
     f.close();
+  }
+
+  #blend({ f, m, mid }) {
+    const b = this.blender;
+    const began = performance.now();
+    if (this.pushed?.f !== f) {
+      b.push(f);
+      // 向量說的是「上一張編碼的畫面」：中間掉過一張就對不上
+      this.pushed = { f, n: m?.n, next: this.pushed && m && this.pushed.n + 1 === m.n };
+      if (this.size !== b.w * 65536 + b.h) {
+        this.size = b.w * 65536 + b.h;
+        this.cb.onSize(b.w, b.h);
+      }
+    }
+    if (mid) {
+      if (!this.pushed.next || !b.between(m)) return;
+      this.count.drawn++;
+      this.count.blended++;
+      if (this.trials) this.#judge(b, began);
+      return;
+    }
+    b.current();
+    this.count.drawn++;
+    f.close();
+  }
+
+  /** 前幾次等顯示卡真的畫完，看趕不趕得上 */
+  #judge(b, began) {
+    b.finish();
+    this.trials.push(performance.now() - began);
+    if (this.trials.length < TRIALS) return;
+    const ms = this.trials.sort((x, y) => x - y)[TRIALS >> 1];
+    this.trials = null;
+    if (ms > BLEND_MAX_MS) b.between = () => false;
+    this.cb.onEvent(`blend ${ms > BLEND_MAX_MS ? 'off too-slow' : 'ok'} ${ms.toFixed(1)} ms ${b.w}x${b.h}`);
   }
 }

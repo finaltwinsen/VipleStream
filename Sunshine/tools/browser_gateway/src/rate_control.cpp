@@ -156,11 +156,13 @@ namespace gw {
     return static_cast<int>(std::ceil(with_audio / 0.8)) + 2;  // server 那邊每一步都無條件捨去
   }
 
-  void rate_controller_t::start(int limit_kbps, bool adaptive_rate, uint64_t now) {
+  void rate_controller_t::start(int limit_kbps, bool adaptive_rate, uint64_t now, int from_kbps) {
     limit = std::max(limit_kbps, 1);
     lowest = std::min<double>(floor_kbps, limit);
     adaptive = adaptive_rate;
-    current = adaptive ? std::max(limit * 0.6, lowest) : limit;
+    // 這次的線路不一定跟上次一樣，留一點餘地
+    const double first = from_kbps > 0 ? std::min(from_kbps * 0.85, limit) : limit * 0.6;
+    current = adaptive ? std::max(first, lowest) : limit;
     applied = 0;
     requested = 0;
     queue_delay = 0;

@@ -78,6 +78,7 @@ namespace gw {
     struct start_t {
       stream_request_t req;
       bool adaptive {true};
+      int from_kbps {};  ///< 瀏覽器記得的上次線路能力；0＝不知道
       transport_e transport {transport_e::auto_};
     };
 

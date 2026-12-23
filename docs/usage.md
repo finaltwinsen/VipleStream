@@ -42,9 +42,11 @@ Devices that cannot install a client can stream in their web browser. This is of
 
 1. On the host, open the **PIN** page of the web settings, turn on **Browser streaming** and press **Create pairing code**. On a Linux host without a desktop, `viplestream-server --browser-code` prints a code too.
 2. On a device in the same network, open `https://<host address>:48019/`, enter the code and pick an application. Without your own certificate the browser shows a certificate warning the first time; continue past it. A code works once and expires after 10 minutes; a paired browser does not need it again, and you can remove it on the same page.
-3. Touch, mouse, a physical keyboard and gamepads all work. The toolbar on the picture has a trackpad, a key bar, text input, gamepad, settings and leave. A second paired device, such as a phone, can open `/remote.html` and act as a remote control (trackpad, keyboard, virtual gamepad).
+3. Touch, mouse, a physical keyboard and gamepads all work. The toolbar on the picture has a trackpad, a key bar, text input, gamepad, settings and leave. A second paired device, such as a phone, can open `/remote.html` and act as a remote control (trackpad, keyboard, virtual gamepad). From 2.1.182 a physical mouse, keyboard or gamepad connected to the phone works too; keep the phone on this page with the screen on.
 
-**The address bar in a car:** from 2.1.181 the application list shows a **Full screen** button in a car's browser. It opens YouTube's redirect page, which leads back here, and the car then hides the address bar. YouTube first asks whether you want to leave; choose to go to the site. (Not tested in a car yet.) Your address passes through YouTube, without pairing codes or sign-in data.
+**The address bar in a car:** from 2.1.181 the application list shows a **Full screen** button in a car's browser. It opens YouTube's redirect page, which leads back here, and the car then hides the address bar. YouTube first asks whether you want to leave; choose to go to the site. Your address passes through YouTube, without pairing codes or sign-in data. This full-screen window does not share the sign-in of the normal window, so pair once more the first time.
+
+**Bitrate and frame generation:** from 2.1.182 the bitrate is fully automatic and needs no limit. **Frame generation** (off by default) has the host send half of the frames while this device fills in the rest: clearer on slow networks, with about 0.02 s more delay. It turns itself off on a device that is too slow.
 
 **When the network drops:** from 2.1.181 a notice with **Leave** appears after about 2.5 seconds without data. After 1 minute without a connection the stream is left by itself, and the application list comes back when the network does.
 

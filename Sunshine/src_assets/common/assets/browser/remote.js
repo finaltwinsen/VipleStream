@@ -3,10 +3,10 @@
 import * as api from './api.js';
 import { Gamepads, neutral } from './gamepad.js';
 import { errText, t } from './i18n.js';
-import { Trackpad, Keys } from './input.js';
+import { Trackpad, Keys, mouseButton } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
 import { Link, wsUrl } from './link.js';
-import { MOUSE, PAD, packReleaseAll } from './protocol.js';
+import { MOUSE, PAD, codeToVk, packReleaseAll } from './protocol.js';
 import { settings } from './settings.js';
 import { h, icon } from './ui.js';
 
@@ -90,7 +90,7 @@ class Remote {
   onKey(e, down) {
     if (e.target instanceof HTMLInputElement || e.isComposing || e.keyCode === 229) return;
     this.keys.hardware(e, down);
-    if (e.key === 'Tab' || e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
+    if (codeToVk(e.code)) e.preventDefault(); // F5、Ctrl+S 這些也是要給主機的
   }
 
   async lockScreen() {
@@ -139,11 +139,42 @@ class Remote {
 
   padTab() {
     const zone = h('div.padzone', null, h('p', null, t('rPadHint')));
+    // 接在手機上的實體滑鼠：能鎖住游標就鎖（不會撞到螢幕邊緣），不能就用位置的差
+    let at = null;
+    const locked = () => document.pointerLockElement === zone;
+    zone.addEventListener('pointerleave', () => {
+      at = null;
+    });
+    zone.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.pad.scroll(e);
+    }, { passive: false });
+    // 按著一顆再按另一顆時沒有 pointerdown，只有 mousedown
+    for (const [type, down] of [['mousedown', true], ['mouseup', false]]) {
+      zone.addEventListener(type, (e) => {
+        e.preventDefault();
+        if (e.sourceCapabilities?.firesTouchEvents) return; // 手指點一下之後補送的
+        const b = mouseButton(e);
+        if (b) this.pad.button(b, down);
+      });
+    }
     zone.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse') {
+        zone.setPointerCapture(e.pointerId);
+        zone.classList.add('used');
+        if (!locked()) Promise.resolve(zone.requestPointerLock?.()).catch(() => {});
+        return;
+      }
       e.preventDefault();
       zone.setPointerCapture(e.pointerId);
       zone.classList.add('used');
       this.pad.down(e.pointerId, e.clientX, e.clientY, e.timeStamp);
+    });
+    zone.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      if (locked()) this.pad.nudge(e.movementX, e.movementY);
+      else if (at) this.pad.nudge((e.clientX - at.x) * this.pad.scale, (e.clientY - at.y) * this.pad.scale);
+      at = { x: e.clientX, y: e.clientY };
     });
     zone.addEventListener('pointermove', (e) => this.pad.move(e.pointerId, e.clientX, e.clientY, e.timeStamp));
     zone.addEventListener('pointerup', (e) => this.pad.up(e.pointerId, e.clientX, e.clientY, e.timeStamp, false));

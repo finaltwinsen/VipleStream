@@ -8,7 +8,8 @@ const DEFAULTS = {
   res: '720', // 720 | 900 | 1080 | screen
   fps: 60,
   kbps: 5000,
-  auto: true,
+  auto: true, // 碼率完全自動；關掉才用 kbps
+  blend: false, // 補幀：跟主機要一半的張數，另一半在這裡補
   saver: false,
   touch: 'direct', // direct | pad
   fill: false,
@@ -45,6 +46,41 @@ export function save(patch) {
     localStorage.setItem(KEY, JSON.stringify(settings));
   } catch {
     // 存不了就只在這次有效
+  }
+}
+
+const RATE = 'viple.rate';
+const RATE_DAYS = 7;
+
+/** 自動碼率的上限：再高也看不出差別的量，一個像素約 0.1 位元；張數少一半時每張可以多用一點 */
+export const autoLimit = (w, h, fps) => Math.round(Math.max(6000, (w * h * Math.min(60, fps * 1.3) * 0.1) / 1000));
+
+/** 上次這條線路撐得住多少，下次從附近開始；太舊的不算 */
+export function lastRate() {
+  try {
+    const r = JSON.parse(localStorage.getItem(RATE));
+    return r && Date.now() - r.at < RATE_DAYS * 864e5 && r.kbps >= 500 && r.kbps <= 50000 ? Math.round(r.kbps) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function rememberRate(kbps) {
+  try {
+    localStorage.setItem(RATE, JSON.stringify({ kbps, at: Date.now() }));
+  } catch {
+    // 存不了就每次從預設值開始
+  }
+}
+
+/** 這份儲存空間是第幾次用。每次都是 1＝瀏覽器不替這個視窗留資料 */
+export function visits() {
+  try {
+    const n = (Number(localStorage.getItem('viple.visits')) || 0) + 1;
+    localStorage.setItem('viple.visits', String(n));
+    return n;
+  } catch {
+    return 0;
   }
 }
 

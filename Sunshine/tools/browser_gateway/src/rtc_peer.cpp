@@ -286,7 +286,7 @@ namespace gw {
       return std::nullopt;
     }
     try {
-      const auto ts = static_cast<uint32_t>(pts_us * 9 / 100);
+      const auto ts = rtp_time(pts_us);
       const auto before = impl->rtp->sequenceNumber;
       impl->video->sendFrame(reinterpret_cast<const std::byte *>(bitstream.data()), bitstream.size(), rtc::FrameInfo {ts});
       if (impl->rtp->sequenceNumber == before) {

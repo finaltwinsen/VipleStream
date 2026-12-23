@@ -15,6 +15,7 @@
 
 namespace gw {
   constexpr size_t video_header_size = 16;
+  constexpr size_t motion_header_size = 12;  ///< WebRTC 時另外送的動態向量，見規格 §5.2
   constexpr size_t audio_header_size = 8;
 
   struct video_frame_t {
@@ -32,6 +33,7 @@ namespace gw {
     int fps {};
     int limit_kbps {};  ///< 使用者要的上限；server 之後只能在這以下調
     int start_kbps {};
+    bool motion {};  ///< 瀏覽器要自己補幀：請 server 把動態向量附在每張影像後面
     std::vector<codec_e> codecs;  ///< 照瀏覽器的偏好排
     bool takeover {};
   };

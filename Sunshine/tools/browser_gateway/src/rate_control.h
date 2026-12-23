@@ -168,7 +168,8 @@ namespace gw {
     static constexpr uint64_t standing_window_ms = 1000;
 
     /// limit_kbps＝使用者要的上限；adaptive 為 false 時固定在上限
-    void start(int limit_kbps, bool adaptive, uint64_t now);
+    /// from_kbps＝上次這條線路撐得住的碼率，0＝不知道
+    void start(int limit_kbps, bool adaptive, uint64_t now, int from_kbps = 0);
     void on_feedback(const feedback_t &fb);
     /// 換了傳輸方式：延遲的基準不同，重新收集
     void on_transport_change(uint64_t now);

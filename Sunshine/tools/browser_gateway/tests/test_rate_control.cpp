@@ -39,6 +39,17 @@ int main() {
     r.on_feedback({.now = 2000, .delay_ms = 20});
     CHECK(r.current_kbps() == 6000);
   }
+  {  // 記得上次線路能力時從它的 85% 起，不超過上限；不自動調時不理
+    rate_controller_t r;
+    r.start(12000, true, 0, 8000);
+    CHECK(r.current_kbps() == 6800);
+    r.start(12000, true, 0, 50000);
+    CHECK(r.current_kbps() == 12000);
+    r.start(12000, true, 0, 500);
+    CHECK(r.current_kbps() == 800);
+    r.start(12000, false, 0, 8000);
+    CHECK(r.current_kbps() == 12000);
+  }
   {  // 丟包剛好 3% 不降，超過才降；下限 800
     rate_controller_t r;
     r.start(2000, true, 0);

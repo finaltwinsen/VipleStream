@@ -5,6 +5,7 @@
  * 用法：page_harness <annex-b 檔，要有 AUD，每個 GOP 從 IDR 開始> <寬> <高> <fps>，設定 JSON 從 stdin 給（與正式的閘道相同）。
  * 只在單獨建置時編（不會進發佈）。搭配 page_check.mjs 用 headless Chrome 跑真正的前端。
  */
+#include "codec_info.h"
 #include "backend.h"
 #include "config.h"
 #include "controller.h"
@@ -161,11 +162,12 @@ namespace {
         // 檔案本身的碼率不會變：不到目標的部分用填充 NAL 補足，碼率規則才看得到自己調整的效果
         const size_t wanted = static_cast<size_t>(target_kbps.load()) * 125 / static_cast<size_t>(fps);
         if (const auto size = f.packet->size() - video_header_size; size + 6 < wanted) {
-          for (const uint8_t b : {0, 0, 0, 1, 0x0C}) {
-            f.packet->push_back(b);
-          }
-          f.packet->insert(f.packet->end(), wanted - size - 6, 0xFF);
-          f.packet->push_back(0x80);
+          bytes_t filler {0, 0, 0, 1, 0x0C};
+          filler.insert(filler.end(), wanted - size - 6, 0xFF);
+          filler.push_back(0x80);
+          // 動態向量一定要是最後一個單位
+          const auto tail = motion_offset(codec_e::h264, std::span {*f.packet}.subspan(video_header_size));
+          f.packet->insert(f.packet->begin() + static_cast<ptrdiff_t>(video_header_size + tail), filler.begin(), filler.end());
         }
         f.number = number++;
         f.pts_us = static_cast<uint64_t>(elapsed.count());

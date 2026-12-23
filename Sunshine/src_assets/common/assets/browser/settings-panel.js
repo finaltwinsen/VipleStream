@@ -5,7 +5,7 @@ import { languageButton } from './lang-picker.js';
 import { KBPS_MAX, KBPS_MIN, save, settings } from './settings.js';
 import { dialog, h, icon, segmented, toggle } from './ui.js';
 
-const RECONNECT = ['res', 'fps', 'kbps', 'auto', 'saver'];
+const RECONNECT = ['res', 'fps', 'kbps', 'auto', 'saver', 'blend'];
 
 /**
  * 影響編碼的設定要重新連線才生效，其他的立即生效。
@@ -42,6 +42,16 @@ export async function openSettings(o) {
   };
   showKbps(draft.kbps);
 
+  const rateRow = h('div.row', { hidden: draft.auto }, h('div.label', null, h('b', null, t('sKbps')), out), h('div.slider', null,
+    h('button.step', { type: 'button', 'aria-label': '−', onclick: bump(-500) }, icon('minus')),
+    range,
+    h('button.step', { type: 'button', 'aria-label': '+', onclick: bump(500) }, icon('plus'))));
+  warn.hidden = draft.auto;
+  const onAuto = (v) => {
+    set('auto')(v);
+    rateRow.hidden = warn.hidden = v;
+  };
+
   const row = (label, ctl, extra) => h('div.row', null, h('div.label', null, h('b', null, label), extra), ctl);
   let relang = false;
   const body = h('div.form', null,
@@ -51,12 +61,10 @@ export async function openSettings(o) {
         { value: 'screen', label: t('sScreen') },
       ], draft.res, set('res'), t('sRes'))),
       row(t('sFps'), segmented([{ value: 30, label: '30' }, { value: 60, label: '60' }], draft.fps, set('fps'), t('sFps'))),
-      row(t('sKbps'), h('div.slider', null,
-        h('button.step', { type: 'button', 'aria-label': '−', onclick: bump(-500) }, icon('minus')),
-        range,
-        h('button.step', { type: 'button', 'aria-label': '+', onclick: bump(500) }, icon('plus'))), out),
+      toggle(t('sBlend'), t('sBlendHint'), draft.blend, set('blend')),
+      toggle(t('sAuto'), t('sAutoHint'), draft.auto, onAuto),
+      rateRow,
       warn,
-      toggle(t('sAuto'), t('sAutoHint'), draft.auto, set('auto')),
       toggle(t('sSaver'), t('sSaverHint'), draft.saver, set('saver'))),
     h('div.col', null,
       row(t('sTouch'), segmented([

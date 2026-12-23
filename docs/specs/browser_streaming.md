@@ -92,8 +92,9 @@ HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
 ### 5.1 控制（JSON，`t` 是種類）
 
 瀏覽器 → 閘道
-- `{"t":"start","app":123,"w":1280,"h":720,"fps":60,"kbps":5000,"auto":true,"codecs":["h264","hevc","av1"],"transport":"auto|ws|rtc","takeover":false,"role":"view"}`
-  `codecs` 照偏好排、只列瀏覽器確認能解的。`auto`＝碼率自動調，`kbps` 是上限。
+- `{"t":"start","app":123,"w":1280,"h":720,"fps":60,"kbps":5000,"auto":true,"from":0,"motion":false,"codecs":["h264","hevc","av1"],"transport":"auto|ws|rtc","takeover":false,"role":"view"}`
+  `codecs` 照偏好排、只列瀏覽器確認能解的。`auto`＝碼率自動調，`kbps` 是上限（自動時由前端照解析度算，不讓使用者設）；`from`＝上次這條線路撐得住的碼率，0 是不知道。
+  `motion`＝要自己補幀，請主機把動態向量附在每張影像後面。
 - `{"t":"join","role":"remote"}`：當遙控器，只送輸入（場次要已在進行）。
 - `{"t":"stop","quit":false}`：離開；`quit` 為 true 時連應用程式一起結束。
 - `{"t":"answer","sdp":"..."}`、`{"t":"ice","c":"candidate...","mid":"0"}`（offer 由閘道送）
@@ -109,7 +110,7 @@ HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
 - `{"t":"stage","s":"launching|connecting|streaming"}`
 - `{"t":"video","codec":"avc1.64002a","w":..,"h":..,"fps":..,"via":"ws|rtc"}`：開始前與變更時送。
 - `{"t":"offer","sdp":"..."}`、`{"t":"ice",...}`
-- `{"t":"stats","kbps":n,"fps":n,"via":"ws|rtc","rtt":n,"remotes":n}`：每秒。
+- `{"t":"stats","kbps":n,"rate":n,"fps":n,"via":"ws|rtc","rtt":n,"remotes":n}`：每秒。
 - `{"t":"rtcoff"}`：閘道收掉了 WebRTC 那條，前端跟著關，不要等瀏覽器自己發現（約半分鐘）。
 - `{"t":"rumble","pad":0,"lo":0-65535,"hi":0-65535}`
 - `{"t":"end","code":"quit|host|busy|error|replaced|revoked","msg":"...","owner":"..."}`；`code` 是 `error` 時 `msg` 是代碼：
@@ -121,6 +122,8 @@ HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
 ### 5.2 二進位：閘道 → 瀏覽器
 
 影像（16 位元組標頭＋Annex-B／OBU 位元流）：`u8 type=1, u8 flags(bit0＝關鍵幀), u16 0, u32 frame, u32 ptsUs, u32 sendMs`
+動態向量（只有走 WebRTC 且 `motion` 為 true 時；走 WebSocket 時留在位元流尾端）：`u8 type=3, u8 0, u16 0, u32 frame, u32 rtpTime`＋主機附在影像尾端的那一段原樣。
+走 DataChannel `audio`，用 RTP 時間對回畫面（`VideoFrame.metadata().rtpTimestamp`）。
 聲音（8 位元組標頭＋一個 Opus 封包，48 kHz 雙聲道、10 ms）：`u8 type=2, u8 0, u16 seq, u32 ptsMs`
 
 WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不保序），格式同上；輸入走 DataChannel `input`（可靠）與 `move`（不重傳、不保序）。
@@ -160,7 +163,8 @@ WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不�
     又在同一個地方塞住就加倍，最長 8 分鐘。下限 800 kbps。
   - 換碼率呼叫 `/viple/browser/bitrate`；server 沒有照做時 1 秒後再要求一次。
   - WSS 的在途資料超過 400 ms：丟掉後面的影像直到下一個關鍵幀，並要求關鍵幀。聲音超過 200 ms 就丟舊的。
-- 影像起始碼率＝上限的 60%。
+- 影像起始碼率＝上限的 60%；有 `from` 時是它的 85%。前端每 10 秒記一次目前的碼率，7 天內有效。
+- 自動時的上限＝每像素約 0.1 位元（1080p60 約 12 Mbps，最少 6 Mbps）。
 
 ## 7. 前端
 
@@ -172,7 +176,11 @@ WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不�
 - 聲音：`AudioDecoder` → AudioWorklet 環形緩衝（目標 60 ms、上限 200 ms，用微幅變速調水位）。AudioContext 不是 running 就顯示「點一下開啟聲音」。
 - 觸控模式：直接觸控、觸控板（相對移動、點一下左鍵、兩指右鍵／捲動）。手把、實體鍵鼠、按鍵列（Esc、Tab、Win、Alt+Tab、方向鍵、Enter…）、文字輸入框。
 - 斷網：2.5 秒沒有任何資料就蓋上提示與「離開」；8 秒算斷線，自動重連；滿 1 分鐘自動離開串流。離開時不等網路，直接顯示離線頁，網路回來自動回到清單。
-- 遙控頁 `remote.html`：手機登入同一個網址後當觸控板、鍵盤、手把。
+- 補幀（`motion.js`、`blend.js`，預設關）：跟主機要 30 張，中間那張用主機算好的向量位移混合（格式見 `Sunshine/src/flat_mv_wire.h`），所以不用在這裡做比對搜尋。
+  畫在 WebGL2。延遲多半張（約 17 ms）。開始時先量 15 次，一張超過 10 ms 就不補；中間掉過一張、主機沒把握、畫面沒動時也不補那一張。
+  不用在「自動」裡切換：張數在開始串流時就決定，中途改要重新連線。
+- 遙控頁 `remote.html`：手機登入同一個網址後當觸控板、鍵盤、手把。接在手機上的實體鍵盤、滑鼠、手把也能用（頁面要在前景、螢幕亮著）。
+  滑鼠能鎖住游標就鎖，不能就用位置的差，碰到螢幕邊緣會停。
 - 車機的網址列：`requestFullscreen` 藏不掉。清單頁在認出這種視窗時（Linux、有觸控、滿寬但比螢幕矮一截）多一顆「全螢幕」，
   經 `youtube.com/redirect` 轉回自己，車機會把網址列藏起來（`car.js`）。YouTube 會先問要不要離開，使用者要點過去；只帶網址，不帶查詢字串。
   頁面檔案不需要登入，之後的要求都是頁面自己發的，所以 `SameSite=Strict` 的 cookie 不受跨站轉址影響。實車尚未驗證。

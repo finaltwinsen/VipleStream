@@ -199,4 +199,49 @@ namespace gw {
     }
     return std::format("avc1.{:02x}{:02x}{:02x}", sps[1], sps[2], sps[3]);
   }
+
+  size_t motion_offset(codec_e codec, std::span<const uint8_t> d) {
+    static constexpr uint8_t uuid[16] = {0x7a, 0x1c, 0x56, 0x69, 0x70, 0x6c, 0x65, 0x46, 0x4d, 0x56, 0x9e, 0x31, 0x42, 0xd8, 0x0b, 0x6e};
+    // 起始碼或 OBU 標頭之後，隔幾個長度位元組就是 uuid（裡面沒有連續的 0，不會被插防競爭位元組）
+    const auto ours = [&](size_t from) {
+      const auto head = d.subspan(from, std::min<size_t>(d.size() - from, 1100));
+      return std::search(head.begin(), head.end(), std::begin(uuid), std::end(uuid)) != head.end();
+    };
+    if (codec == codec_e::av1) {
+      size_t at = 0;
+      size_t last = d.size();
+      while (at < d.size()) {
+        last = at;
+        const uint8_t header = d[at++];
+        if ((header & 0x80) || !(header & 2)) {
+          return d.size();
+        }
+        at += (header >> 2) & 1;
+        uint64_t size = 0;
+        for (int i = 0;; ++i) {
+          if (at >= d.size() || i == 5) {
+            return d.size();
+          }
+          size |= static_cast<uint64_t>(d[at] & 0x7f) << (7 * i);
+          if (!(d[at++] & 0x80)) {
+            break;
+          }
+        }
+        if (size > d.size() - at) {
+          return d.size();
+        }
+        at += static_cast<size_t>(size);
+      }
+      return last < d.size() && d[last] == 0x7a && ours(last) ? last : d.size();
+    }
+    // 向量一定在最後一個 NAL；只往回找 256 KB
+    const size_t stop = d.size() > 262144 ? d.size() - 262144 : 0;
+    for (size_t i = d.size() < 40 ? 0 : d.size() - 5; i-- > stop;) {
+      if (d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1) {
+        const bool sei = codec == codec_e::hevc ? d[i + 3] == 0x50 && d[i + 4] == 1 : d[i + 3] == 0x06;
+        return sei && ours(i) ? i : d.size();
+      }
+    }
+    return d.size();
+  }
 }  // namespace gw

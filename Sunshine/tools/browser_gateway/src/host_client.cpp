@@ -104,9 +104,10 @@ namespace gw {
     // 參數照 moonlight-qt/app/backend/nvhttp.cpp 的 startApp()
     return std::format(
       "/{}?uniqueid=0123456789ABCDEF&uuid={}&appid={}&mode={}x{}x{}&additionalStates=1&sops=1&rikey={}&rikeyid={}"
-      "&localAudioPlayMode=0&surroundAudioInfo={}&remoteControllersBitmap=0&gcmap=0&gcpersist=0{}{}",
+      "&localAudioPlayMode=0&surroundAudioInfo={}&remoteControllersBitmap=0&gcmap=0&gcpersist=0{}{}{}",
       verb, random_hex(16), p.app, p.width, p.height, p.fps, to_hex(p.ri_key), p.ri_key_id,
-      p.surround_audio_info, p.takeover ? "&takeover=1" : "", p.extra_query
+      p.surround_audio_info, p.takeover ? "&takeover=1" : "",
+      p.motion_codec >= 0 ? std::format("&flatFrucSrv=1&flatFrucSrvCodec={}", p.motion_codec) : "", p.extra_query
     );
   }
 

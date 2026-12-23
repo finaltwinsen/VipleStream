@@ -13,6 +13,9 @@ export function contentRect(r, vw, vh, fill) {
   return { x: r.left + (r.width - w) / 2, y: r.top + (r.height - h) / 2, w, h };
 }
 
+const wheelScale = (e) => (e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1.2);
+export const mouseButton = (e) => [MOUSE.LEFT, MOUSE.MIDDLE, MOUSE.RIGHT, MOUSE.X1, MOUSE.X2][e.button];
+
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 /** 觸控板手勢：一指移動、點一下左鍵、點兩下按住拖曳、兩指捲動／右鍵、三指中鍵 */
@@ -102,6 +105,21 @@ export class Trackpad {
       this.sx -= sx;
       this.send(packWheel(sy, sx));
     }
+  }
+
+  /** 實體滑鼠的位移，1:1 照送；加速由主機自己做 */
+  nudge(dx, dy) {
+    this.dx += dx;
+    this.dy += dy;
+    if (!this.raf) this.raf = requestAnimationFrame(() => this.flush());
+  }
+
+  /** 實體滑鼠的滾輪 */
+  scroll(e) {
+    const k = wheelScale(e);
+    this.sy -= e.deltaY * k;
+    this.sx += e.deltaX * k;
+    this.flush();
   }
 
   button(b, down) {
@@ -364,7 +382,7 @@ export class SurfaceInput {
   }
 
   #mouseButton(e, down) {
-    const b = [MOUSE.LEFT, MOUSE.MIDDLE, MOUSE.RIGHT, MOUSE.X1, MOUSE.X2][e.button];
+    const b = mouseButton(e);
     if (!b || down === this.buttons.has(b)) return;
     if (down) {
       this.buttons.add(b);
@@ -390,7 +408,7 @@ export class SurfaceInput {
 
   #wheel(e) {
     e.preventDefault();
-    const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1.2;
+    const k = wheelScale(e);
     this.wheel.y -= e.deltaY * k;
     this.wheel.x += e.deltaX * k;
     const y = Math.trunc(this.wheel.y);

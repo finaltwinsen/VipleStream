@@ -13,9 +13,9 @@ let restartTimer = 0;
 let hidden = false; // 分頁在背景
 let lastDropped = 0;
 let lastDecoded = 0;
-const last = { at: 0, drawn: 0, decoded: 0, dropped: 0, bytes: 0 };
+const last = { at: 0, drawn: 0, blended: 0, decoded: 0, dropped: 0, bytes: 0 };
 const REPORT_MS = 30000;
-const past = { at: performance.now(), drawn: 0, dropped: 0, empty: 0 };
+const past = { at: performance.now(), drawn: 0, dropped: 0, empty: 0, blended: 0 };
 
 const post = (m, t) => self.postMessage(m, t || []);
 
@@ -134,6 +134,7 @@ setInterval(() => {
     k: 'stats',
     fps: (c.drawn - last.drawn) / s,
     decoded: (c.decoded - last.decoded) / s,
+    blended: c.blended > last.blended,
     dropped: c.dropped - last.dropped,
     wsKbps: Math.max(0, bytes - last.bytes) * 8 / 1000 / s,
     decodeMs: video.source === 'ws' ? video.decodeMs : 0,
@@ -146,20 +147,20 @@ setInterval(() => {
   if (now - past.at >= REPORT_MS) {
     const secs = (now - past.at) / 1000;
     if (link?.open && video.config && !hidden) {
-      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} depth=${video.depth} via=${video.source}`
+      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps${video.blender ? ` blended=${c.blended - past.blended}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} depth=${video.depth} via=${video.source}`
         + ` rtt=${Math.round((video.source === 'rtc' && rtc?.rtt) || link.rtt)} decode=${(video.source === 'ws' ? video.decodeMs : rtc?.decodeMs || 0).toFixed(1)}`
         + ` audio=${Math.round(audio.info.level)} underruns=${audio.info.underruns}`);
     }
-    Object.assign(past, { at: now, drawn: c.drawn, dropped: c.dropped, empty: c.empty });
+    Object.assign(past, { at: now, drawn: c.drawn, dropped: c.dropped, empty: c.empty, blended: c.blended });
   }
-  Object.assign(last, { at: now, drawn: c.drawn, decoded: c.decoded, dropped: c.dropped, bytes });
+  Object.assign(last, { at: now, drawn: c.drawn, blended: c.blended, decoded: c.decoded, dropped: c.dropped, bytes });
 }, 1000);
 
 self.onmessage = (ev) => {
   const d = ev.data;
   switch (d.k) {
     case 'init':
-      video.attach(d.canvas);
+      video.attach(d.canvas, !!d.start.motion);
       if (d.audioPort) audio.setPort(d.audioPort);
       start = d.start;
       openLink(d.url);
@@ -184,7 +185,9 @@ self.onmessage = (ev) => {
       rtc = d.s;
       break;
     case 'audio':
-      audio.packet(d.b);
+      // WebRTC 的這條通道也帶補幀用的向量
+      if (new Uint8Array(d.b, 0, 1)[0] === 3) video.motion(d.b);
+      else audio.packet(d.b);
       break;
     case 'audioOn':
       audio.setEnabled(d.on);

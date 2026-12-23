@@ -39,6 +39,7 @@ namespace gw {
     int height {};
     int fps {};
     bool takeover {};
+    int motion_codec {-1};  ///< 要動態向量時是編碼的代號（0 H.264、1 HEVC、2 AV1），不要時 -1
     std::array<uint8_t, 16> ri_key {};
     int32_t ri_key_id {};
     int surround_audio_info {};

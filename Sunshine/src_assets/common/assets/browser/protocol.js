@@ -106,6 +106,7 @@ export const packReleaseAll = () => msg(1, IN.RELEASE_ALL).buffer;
 
 export const VIDEO_HEADER = 16;
 export const AUDIO_HEADER = 8;
+export const MOTION_HEADER = 12;
 
 export function parseVideo(buf) {
   if (buf.byteLength <= VIDEO_HEADER) return null;
@@ -117,6 +118,13 @@ export function parseVideo(buf) {
     sendMs: v.getUint32(12, true),
     data: new Uint8Array(buf, VIDEO_HEADER),
   };
+}
+
+/** WebRTC 時另外送來的動態向量；data 是主機附在影像尾端的那一段，原樣 */
+export function parseMotion(buf) {
+  if (buf.byteLength <= MOTION_HEADER) return null;
+  const v = new DataView(buf);
+  return { frame: v.getUint32(4, true), rtp: v.getUint32(8, true), data: new Uint8Array(buf, MOTION_HEADER) };
 }
 
 export function parseAudio(buf) {

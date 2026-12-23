@@ -625,7 +625,7 @@ class StreamView {
     const dec = rtc && i.rtc ? i.rtc.decodeMs : l.decodeMs;
     const row = (k, v) => [h('dt', null, k), h('dd', null, v)];
     this.stats.replaceChildren(...[
-      row(t('stVideo'), `${i.w || '–'}×${i.h || '–'} · ${Math.round(l.fps)} ${t('perSec')} · ${CODEC_LABEL[codec] || '–'}`),
+      row(t('stVideo'), `${i.w || '–'}×${i.h || '–'} · ${Math.round(l.fps)} ${t('perSec')} · ${CODEC_LABEL[codec] || '–'}${l.blended ? ` · ${t('sBlend')}` : ''}`),
       row(t('stRate'), `${(kbps / 1000).toFixed(1)} Mbps`),
       row(t('stRtt'), `${rtt} ms`),
       row(t('stPath'), t(rtc ? 'pathRtc' : 'pathWs')),
