@@ -39,6 +39,23 @@ int main()
     CHECK(next(Probe::SameApp, 40000) == Step::Reconnect);
     CHECK(next(Probe::Other, 100) == Step::GiveUp);
 
+    // 子行程的記號：印出來的要讀得回來，壞掉的不能當成目標
+    ChildTarget t;
+    t.appId = -881448767;
+    t.httpPort = 47989;
+    t.address = "fe80::1%eth0";
+    const ChildTarget back = parseChildLine(childLine(t));
+    CHECK(back.valid() && back.appId == t.appId && back.httpPort == t.httpPort && back.address == t.address);
+    CHECK(!parseChildLine("").valid());
+    CHECK(!parseChildLine("VIPLE-NET-LOST").valid());
+    CHECK(!parseChildLine("VIPLE-NET-LOST 0 47989 host").valid());
+    CHECK(!parseChildLine("VIPLE-NET-LOST 5 0 host").valid());
+    CHECK(!parseChildLine("VIPLE-NET-LOST 5 70000 host").valid());
+    CHECK(!parseChildLine("VIPLE-NET-LOST 5 47989 ").valid());
+    CHECK(!parseChildLine("VIPLE-NET-LOST 5 47989 a b").valid());
+    CHECK(!parseChildLine("VIPLE-NET-LOST x 47989 host").valid());
+    CHECK(!parseChildLine("Stream error: VIPLE-NET-LOST 5 47989 host").valid());
+
     std::printf("%d checks, %d failed\n", g_Checks, g_Failed);
     return g_Failed;
 }

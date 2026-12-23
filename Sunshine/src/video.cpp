@@ -3600,6 +3600,9 @@ namespace video {
       }
     }
     auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
+    if (session && fps_state && fps_state->fps > 0 && fps_state->fps == config::video.dev_fps_change_fail) {
+      session.reset();  // （dev）假裝這個幀率建不起來，驗下面的退回
+    }
     if (!session && fps_state && desktop_fps_path && session_rules::fps_change_should_fall_back(fps_state->fps, fps_state->x100, fps_state->good_fps, fps_state->good_x100)) {
       // §REVIEW-1214 FPS-FALLBACK：用 client 中途要求的幀率建不起來（例如 level／驅動不接受）：不是編碼器壞了，
       // 不作廢 2D 探測快取、外層也不算快速失敗（rebuild），退回上一個建成功的幀率再建，串流繼續。
@@ -3816,6 +3819,9 @@ namespace video {
         return false;
       };
 
+      if (new_fps == config::video.dev_fps_change_fail) {
+        return rebuild("dev_fps_change_fail");
+      }
       if (auto nvenc_session = dynamic_cast<nvenc_encode_session_t *>(session.get())) {
         if (!nvenc_session->reconfigure_framerate(new_fps)) {
           return rebuild("NVENC in-place reconfigure failed");

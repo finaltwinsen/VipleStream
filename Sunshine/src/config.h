@@ -197,6 +197,8 @@ namespace config {
     int flat_fruc_srv_test_delay_secs = 0;
     /// §FLAT-FRUC-SRV Linux 診斷：協商成功但不送向量，用來驗證 client 超過 2 秒沒向量會退回。Windows 的估計器不讀這個值。
     bool flat_fruc_srv_test_suppress = false;
+    /// （dev）dev_fps_change_fail（0 預設＝關）：串流中途改成這個幀率時假裝編碼器建不起來，驗 §REVIEW-1214 FPS-FALLBACK 的退回
+    int dev_fps_change_fail = 0;
     /// §LINUX-VDISP（2026-12-07）：linux_virtual_display = auto|disabled。Linux 的 KDE Plasma（KWin Wayland）上，
     /// 平面串流時建一個依 client 解析度／更新率的虛擬螢幕來擷取，串流期間只留它（實體螢幕停用，結束後恢復）。
     /// auto＝環境支援就用（capture 沒設、kwin_virtual、kms、portal 時）；disabled＝照舊擷取實體螢幕。其他平台不讀。

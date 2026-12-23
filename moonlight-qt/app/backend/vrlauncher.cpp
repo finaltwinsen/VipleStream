@@ -8,6 +8,7 @@
 #include "hostactionflow.h"  // §VR-HOST-ACTION
 #include "vrchildend.h"
 #include "vrpreflightcheck.h"
+#include "streaming/sessionreconnector.h"  // §AUTO-RECONNECT
 
 #include <QCoreApplication>
 #include <QPointer>
@@ -548,9 +549,11 @@ void VrLauncher::setShellFocused(bool focused)
 
 bool VrLauncher::launchDesktop(const QString& hostAddress, const QString& appName, bool takeover)
 {
-    if (!s_ChildHook || running() || hostAddress.isEmpty() || appName.isEmpty()) {
+    if (!s_ChildHook || running() || m_Reconnecting || hostAddress.isEmpty() || appName.isEmpty()) {
         return false;
     }
+    m_LastDesktopAddress = hostAddress;
+    m_LastDesktopApp = appName;
     QStringList args{QStringLiteral("stream"), QStringLiteral("--display-target"), QStringLiteral("xr-desktop")};
     if (takeover) {
         args << QStringLiteral("--takeover");
@@ -564,6 +567,54 @@ bool VrLauncher::launchDesktop(const QString& hostAddress, const QString& appNam
         return false;
     }
     setLaunching(true, appName, "desktop stream started");
+    return true;
+}
+
+void VrLauncher::beginReconnect(const autoreconnect::ChildTarget& target, const QString& error)
+{
+    if (!s_ChildHook || running() || m_Launching) {
+        return;  // 這一輪事件裡已經開了別的
+    }
+    if (m_Reconnector == nullptr) {
+        m_Reconnector = new SessionReconnector(this);
+        connect(m_Reconnector, &SessionReconnector::finished, this, &VrLauncher::reconnectFinished);
+    }
+    m_Reconnecting = true;
+    m_ReconnectError = error;
+    setLaunching(true, m_LastDesktopApp, "network lost - waiting for the host");
+    m_Reconnector->begin(NvAddress(QString::fromStdString(target.address), target.httpPort), target.appId);
+}
+
+void VrLauncher::reconnectFinished(bool hostReady)
+{
+    if (!m_Reconnecting) {
+        return;
+    }
+    m_Reconnecting = false;
+    if (hostReady && launchDesktop(m_LastDesktopAddress, m_LastDesktopApp, false)) {
+        emit launchingChanged();  // 遮罩從「等主機」換回一般的啟動中
+        return;
+    }
+    setLaunching(false, QString(), "reconnect gave up");
+    emit finished(-1, m_ReconnectError);
+}
+
+void VrLauncher::cancelReconnect()
+{
+    if (!m_Reconnecting) {
+        return;
+    }
+    m_Reconnecting = false;
+    m_Reconnector->cancel();
+    setLaunching(false, QString(), "reconnect cancelled");
+}
+
+bool VrLauncher::cancelReconnectOnBack()
+{
+    if (s_Instance == nullptr || !s_Instance->m_Reconnecting) {
+        return false;
+    }
+    s_Instance->cancelReconnect();
     return true;
 }
 
@@ -970,6 +1021,7 @@ bool VrLauncher::startChild(const QStringList& args, const QString& what)
     m_LastError.clear();
     m_ChildHostAction = false;
     m_ChildIsHostActionDesktop = false;
+    m_ChildNetLost = {};
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] starting the %s process", qPrintable(what));
     // §VR-SHELL：告訴 VR 介面（它保留自己的 XR session，等子行程的接手）
@@ -1041,6 +1093,12 @@ void VrLauncher::onStderr()
             m_ChildCompatNextMode = true;
             continue;
         }
+        // §AUTO-RECONNECT：桌面串流因為網路斷掉而結束
+        if (const autoreconnect::ChildTarget lost = autoreconnect::parseChildLine(line.toStdString()); lost.valid()) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] child: the stream ended because the network was lost");
+            m_ChildNetLost = lost;
+            continue;
+        }
         if (line == QLatin1String(VrHostHold::kChildReadyMarker)) {
             if (m_ChildIsHostActionDesktop) {
                 HostActionFlow::get()->noteReady();
@@ -1100,10 +1158,15 @@ void VrLauncher::processEnded(int exitCode, QProcess::ExitStatus status)
     if (m_ChildCompatNextMode && !compatRetry) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-COMPAT-RETRY] not starting it again (already retried once for this launch, or no VR shell)");
     }
+    // §AUTO-RECONNECT：使用者從清單開的桌面串流因為網路斷掉而結束：先不顯示錯誤，等主機回來自動重開
+    const bool netLost = m_ChildIsDesktop && !hostActionDesktopEnded && m_ChildNetLost.valid() && s_ChildHook && !m_LastDesktopApp.isEmpty();
+    const autoreconnect::ChildTarget netLostTarget = m_ChildNetLost;
+    const QString netLostError = error;
     m_ChildHostAction = false;
     m_ChildIsHostActionDesktop = false;
     m_ChildCompatNextMode = false;
-    if (hostAction || compatRetry) {
+    m_ChildNetLost = {};
+    if (hostAction || compatRetry || netLost) {
         error.clear();
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-LAUNCHER] stream process finished exit=%d status=%d%s%s%s",
@@ -1127,5 +1190,8 @@ void VrLauncher::processEnded(int exitCode, QProcess::ExitStatus status)
     else if (compatRetry) {
         const QString app = m_LastVrApp;
         QTimer::singleShot(0, this, [this, app]() { compatRetryRelaunch(app); });
+    }
+    else if (netLost) {
+        QTimer::singleShot(0, this, [this, netLostTarget, netLostError]() { beginReconnect(netLostTarget, netLostError); });
     }
 }

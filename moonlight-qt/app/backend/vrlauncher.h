@@ -10,7 +10,9 @@
 
 #include "vrhosthold.h"
 #include "vrcompatretry.h"
+#include "streaming/autoreconnect.h"
 
+class SessionReconnector;
 class VrPreflightCheck;
 
 // VipleStream 2.0 §VR-LAUNCHER（2026-10-04）：在 Steam Frame 上從收藏庫開 VipleStream 時，可以選「桌面模式」
@@ -44,6 +46,8 @@ class VrLauncher : public QObject
     Q_PROPERTY(QString launchingApp READ launchingApp NOTIFY launchingChanged)
     // §VR-COMPAT-RETRY：這一次「啟動中」是主機回代碼 26 之後自動重開的（遮罩改說「改用較相容的方式重新開啟」）
     Q_PROPERTY(bool launchingRetry READ launchingRetry NOTIFY launchingChanged)
+    // §AUTO-RECONNECT：桌面串流因為網路斷掉而結束，正在等主機回來（遮罩換句子、給「取消」）
+    Q_PROPERTY(bool launchingReconnect READ launchingReconnect NOTIFY launchingChanged)
     // §VR-PLAYER：這個建置有影片模式，而且在 Frame 上（available）
     Q_PROPERTY(bool playerAvailable READ playerAvailable CONSTANT)
     // §VR-SHELL：頭盔 VR 介面在跑（桌面模式也改開 XR 桌面子行程，不在這個程式裡開平面視窗串流）
@@ -92,6 +96,7 @@ public:
     bool launching() const { return m_Launching; }
     QString launchingApp() const { return m_LaunchingApp; }
     bool launchingRetry() const { return m_Launching && m_CompatRetrying; }
+    bool launchingReconnect() const { return m_Launching && m_Reconnecting; }
     // §VR-SHELL：一般啟動時預設開頭盔 VR 介面（Frame 上、VR 沒有被 PID 沙盒停用）。main() 在建立 QML engine 之前呼叫
     static bool vrShellByDefault();
 
@@ -200,6 +205,10 @@ public:
     // §VR-SHELL：VR 介面裡的桌面模式：另開 `stream --display-target xr-desktop --xr-handback` 子行程（XR 虛擬螢幕、
     // 無平面視窗、和 VR 串流一樣換手）。不做往返時間檢查（桌面串流不像 VR 那麼怕延遲）。回傳 false＝沒有接受
     Q_INVOKABLE bool launchDesktop(const QString& hostAddress, const QString& appName, bool takeover);
+    // §AUTO-RECONNECT：不等主機了（遮罩的「取消」、手把的返回鍵）。沒有在等時不做事
+    Q_INVOKABLE void cancelReconnect();
+    // 頭盔 VR 介面的返回鍵先問這裡（GUI 執行緒）：正在等主機的話取消並回 true
+    static bool cancelReconnectOnBack();
 
     Q_INVOKABLE bool launch(const QString& hostAddress, const QString& probeHost, int probePort,
                             const QString& appName, bool takeover);
@@ -242,6 +251,9 @@ private:
     void hostActionRelaunchVr(const QString& appName);
     // §VR-COMPAT-RETRY：主機回代碼 26 之後對同一台主機、同一款遊戲自動重開一次
     void compatRetryRelaunch(const QString& appName);
+    // §AUTO-RECONNECT：桌面串流的子行程因為網路斷掉而結束：等主機回來再重開；等不到就顯示 error
+    void beginReconnect(const autoreconnect::ChildTarget& target, const QString& error);
+    void reconnectFinished(bool hostReady);
     // 開子行程（VR 串流與影片模式共用）；what 只給 log
     bool startChild(const QStringList& args, const QString& what);
     // 影片模式的結束碼 → 給使用者看的錯誤（空＝正常結束）
@@ -276,6 +288,14 @@ private:
     bool m_ChildCompatNextMode = false;
     vrcompatretry::Gate m_CompatRetry;
     bool m_CompatRetrying = false;       // 正在自動重開（launch() 不重設閘門、遮罩換句子）
+
+    // §AUTO-RECONNECT：最近一次桌面串流的主機與 app、子行程印的記號、正在等的那一次
+    QString m_LastDesktopAddress;
+    QString m_LastDesktopApp;
+    autoreconnect::ChildTarget m_ChildNetLost;
+    SessionReconnector* m_Reconnector = nullptr;
+    bool m_Reconnecting = false;
+    QString m_ReconnectError;
 
     // §VR-PREFLIGHT：檢查通過之後要開的那一場
     VrPreflightCheck* m_Preflight = nullptr;

@@ -1249,6 +1249,10 @@ void XrShell::back()
         return;
     }
 #endif
+    // §AUTO-RECONNECT：遮罩蓋著、在等主機回來：返回＝不等了
+    if (VrLauncher::cancelReconnectOnBack()) {
+        return;
+    }
     // 同平面介面的 Esc：關對話框、回上一頁（StackView 的 Keys.onEscapePressed）
     sendKeyPress(Qt::Key_Escape, QString(), Qt::NoModifier, true);
     sendKeyPress(Qt::Key_Escape, QString(), Qt::NoModifier, false);

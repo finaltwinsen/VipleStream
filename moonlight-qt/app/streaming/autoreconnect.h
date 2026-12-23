@@ -7,6 +7,8 @@
 // Android 的同一份規則在 nvstream/AutoReconnect.java，改數字要兩邊一起改。
 
 #include <cstdint>
+#include <cstdlib>
+#include <string>
 
 namespace autoreconnect {
 
@@ -43,6 +45,51 @@ inline Step next(Probe probe, int64_t waitedMs)
         break;
     }
     return waitedMs >= kWaitLimitMs ? Step::GiveUp : Step::Wait;
+}
+
+// 頭盔的平面串流在沒有視窗的子行程裡跑，斷線時由子行程在 stderr 印一整行告訴 VR 介面要問哪一台、哪個 app：
+//   VIPLE-NET-LOST <appId> <HTTP 埠> <位址>
+// 其他欄位（畫質等）子行程重開時自己讀設定，不用帶
+constexpr const char* kChildMarker = "VIPLE-NET-LOST";
+
+struct ChildTarget {
+    int appId = 0;
+    uint16_t httpPort = 0;
+    std::string address;
+    bool valid() const { return appId != 0 && httpPort != 0 && !address.empty(); }
+};
+
+inline std::string childLine(const ChildTarget& t)
+{
+    return std::string(kChildMarker) + " " + std::to_string(t.appId) + " " + std::to_string(t.httpPort) + " " + t.address;
+}
+
+// 格式不對就回 valid() 為 false 的結果，呼叫端照一般的結束處理
+inline ChildTarget parseChildLine(const std::string& line)
+{
+    const std::string prefix = std::string(kChildMarker) + " ";
+    if (line.compare(0, prefix.size(), prefix) != 0) {
+        return {};
+    }
+    ChildTarget t;
+    const char* p = line.c_str() + prefix.size();
+    char* end = nullptr;
+    const long long appId = std::strtoll(p, &end, 10);
+    if (end == p || *end != ' ' || appId < INT32_MIN || appId > INT32_MAX) {
+        return {};
+    }
+    p = end + 1;
+    const long port = std::strtol(p, &end, 10);
+    if (end == p || *end != ' ' || port < 1 || port > 65535) {
+        return {};
+    }
+    t.address = end + 1;
+    if (t.address.find(' ') != std::string::npos) {
+        return {};
+    }
+    t.appId = static_cast<int>(appId);
+    t.httpPort = static_cast<uint16_t>(port);
+    return t;
 }
 
 } // namespace autoreconnect

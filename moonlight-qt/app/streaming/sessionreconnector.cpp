@@ -99,7 +99,6 @@ void SessionReconnector::begin(Session* session)
     m_Computer = session->m_Computer;
     m_App = session->m_App;
     m_Preferences = session->m_Preferences;
-    m_Cancel = std::make_shared<std::atomic<bool>>(false);
 
     NvAddress address;
     uint16_t httpsPort;
@@ -110,10 +109,23 @@ void SessionReconnector::begin(Session* session)
         httpsPort = m_Computer->activeHttpsPort;
         cert = m_Computer->serverCert;
     }
+    start(address, httpsPort, cert, m_App.id);
+}
+
+void SessionReconnector::begin(const NvAddress& address, int appId)
+{
+    cancel();
+    m_Computer = nullptr;
+    start(address, 0, QSslCertificate(), appId);
+}
+
+void SessionReconnector::start(const NvAddress& address, uint16_t httpsPort, const QSslCertificate& cert, int appId)
+{
+    m_Cancel = std::make_shared<std::atomic<bool>>(false);
 
     // 取消之後才到的回報不算：比對是不是目前這一輪
     auto cancelFlag = m_Cancel;
-    auto task = new ReconnectProbeTask(address, httpsPort, cert, m_App.id, cancelFlag);
+    auto task = new ReconnectProbeTask(address, httpsPort, cert, appId, cancelFlag);
     connect(task, &ReconnectProbeTask::finished, this, [this, cancelFlag](bool hostReady) {
         if (!cancelFlag->load()) {
             emit finished(hostReady);

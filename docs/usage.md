@@ -64,5 +64,5 @@ Do not expose port 47990 (the web settings) to the internet; browser streaming d
   - From 2.1.1 the host also requires every request that arrives through the relay (app list, launch, resume, quit, full host info) to be signed with the key of a paired client, so pair the client on the local network first and update the clients together with the host; older clients can still see the host through the relay but cannot start a stream through it.
 - **VR over the internet:** works, but a relayed path adds latency; the client measures the round trip before entering VR and tells you when it is too slow.
 
-If the network drops for more than about 10 seconds the stream ends. From 2.1.176 the client then waits up to 30 seconds for the host and reconnects by itself when the application is still running; press Back or Esc to stop waiting. Flat-screen streams of 30 seconds or longer on Windows, Linux and Android do this.
+If the network drops for more than about 10 seconds the stream ends. From 2.1.176 the client then waits up to 30 seconds for the host and reconnects by itself when the application is still running; press Back or Esc to stop waiting. Flat-screen streams of 30 seconds or longer on Windows, Linux and Android do this, and from 2.1.177 so do flat-screen streams on the Steam Frame.
 

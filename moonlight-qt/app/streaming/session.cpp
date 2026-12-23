@@ -1169,6 +1169,18 @@ void Session::clConnectionTerminated(int errorCode)
             && s_ActiveSession->m_VipleStreamStarted) {
         const uint32_t streamedSec = (SDL_GetTicks() - s_ActiveSession->m_VipleStreamStartTicks) / 1000;
         s_ActiveSession->m_AutoReconnect.store(autoreconnect::shouldTry(errorCode, streamedSec));
+        // 頭盔 VR 介面開的子行程（XR 虛擬螢幕）沒有畫面可以等：告訴介面，由它等主機回來再重開
+        if (VrHostHold::shellChild() && s_ActiveSession->canAutoReconnect()) {
+            autoreconnect::ChildTarget target;
+            target.appId = s_ActiveSession->m_App.id;
+            {
+                QReadLocker lock(&s_ActiveSession->m_Computer->lock);
+                target.httpPort = s_ActiveSession->m_Computer->activeAddress.port();
+                target.address = s_ActiveSession->m_Computer->activeAddress.address().toStdString();
+            }
+            fprintf(stderr, "%s\n", autoreconnect::childLine(target).c_str());
+            fflush(stderr);
+        }
     }
 
     // Push a quit event to the main loop

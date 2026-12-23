@@ -871,12 +871,16 @@ Page {
                 font.bold: true
                 color: "#D4FF3A"
                 // §VR-COMPAT-RETRY：主機回代碼 26 之後自動重開的那一次，說明為什麼又在啟動
-                text: VrLauncher.launchingRetry && VrLauncher.launchingApp !== ""
+                // §AUTO-RECONNECT：網路斷掉、正在等主機回來。句子跟桌面 client 的串流頁同一句
+                text: VrLauncher.launchingReconnect
+                      ? qsTranslate("StreamSegue", "Resuming %1...").arg(VrLauncher.launchingApp)
+                      : VrLauncher.launchingRetry && VrLauncher.launchingApp !== ""
                       ? qsTr("Reopening %1 in a more compatible mode...").arg(VrLauncher.launchingApp)
                       : VrLauncher.launchingApp !== "" ? qsTr("Starting %1...").arg(VrLauncher.launchingApp)
                                                        : qsTr("Starting the stream...")
             }
             Label {
+                visible: !VrLauncher.launchingReconnect
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.Wrap
@@ -884,6 +888,13 @@ Page {
                 color: "#C8CBB8"
                 text: qsTr("The headset switches to the stream when it is ready. This can take a few seconds.") + "\n\n" +
                       qsTr("Tip:") + " " + qsTr("To end the stream, hold A+X+trigger+grip on the VR controller")
+            }
+            Button {
+                visible: VrLauncher.launchingReconnect
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: qsTr("Cancel")
+                font.pointSize: 18
+                onClicked: VrLauncher.cancelReconnect()
             }
         }
     }

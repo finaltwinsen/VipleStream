@@ -1,8 +1,10 @@
 #pragma once
 
+#include "backend/nvaddress.h"
 #include "backend/nvapp.h"
 
 #include <QObject>
+#include <QSslCertificate>
 
 #include <atomic>
 #include <memory>
@@ -23,6 +25,8 @@ public:
 
     // 把這一場的主機、app 與設定記下來並開始問。之後 session 被回收也沒關係。GUI 執行緒
     Q_INVOKABLE void begin(Session* session);
+    // 頭盔 VR 介面用：場次在子行程裡，只知道位址與 app。沒有憑證，問的是 HTTP 的 serverinfo（有目前執行的 app）
+    void begin(const NvAddress& address, int appId);
     Q_INVOKABLE void cancel();
     // finished(true) 之後才可以呼叫。用同一台主機、同一個 app、同一份設定建新的場次（跟 AppModel::createSessionForApp 一樣交給 QML 管）
     Q_INVOKABLE Session* createSession();
@@ -31,6 +35,8 @@ signals:
     void finished(bool hostReady);
 
 private:
+    void start(const NvAddress& address, uint16_t httpsPort, const QSslCertificate& cert, int appId);
+
     NvComputer* m_Computer = nullptr;
     NvApp m_App;
     StreamingPreferences* m_Preferences = nullptr;

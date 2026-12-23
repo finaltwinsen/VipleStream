@@ -963,6 +963,7 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     // §VR-LAUNCHER：GUI 的 VR 模式以子行程串流，接管確認在 GUI 做完後帶這個旗標（不寫入設定）
     parser.addFlagOption("takeover", "take over the host even if another device is streaming from it (that device is disconnected)");
     parser.addFlagOption("xr-handback", "(internal) started by the headset VR interface: hand the headset back to it when the stream ends");
+    parser.addValueOption("dev-logdrop-url", "(dev) this run only: override LogDrop endpoint (http://127.0.0.1 or http://localhost only)");
     parser.addFlagOption("no-xr-appkey", "(dev) Steam Frame: keep Steam's SteamAppId for OpenXR instead of switching to SteamVR's "
                                          "STEAMVR_APPKEY (slower VR start). Not saved");
     // §VR-HOST-ACTION：VR 介面為了主機上的 Steam 對話框開的串流（不寫入設定）
@@ -1732,6 +1733,13 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     m_AppName = parser.positionalArguments().at(2);
     m_Takeover = parser.isSet("takeover");
     m_XrHandBack = parser.isSet("xr-handback");
+    if (parser.isSet("dev-logdrop-url")) {
+        const QString url = parser.value("dev-logdrop-url").trimmed();
+        if (!isLoopbackHttpUrl(url)) {
+            parser.showError(QString("dev-logdrop-url: only http://127.0.0.1 or http://localhost is allowed (got '%1')").arg(url));
+        }
+        devLogdropUrlStorage() = url;
+    }
     m_VrHostAction = parser.isSet("vr-host-action");
 
     // §CLI-NOPERSIST：命令列對設定的改動到此為止（見上面的 beginCliOverrides）
