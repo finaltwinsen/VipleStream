@@ -1,5 +1,8 @@
 package com.limelight.nvstream;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * §AUTO-RECONNECT：網路斷太久、場次結束之後要不要自動接回（純邏輯，不依賴 Android）。
  *
@@ -12,6 +15,8 @@ public final class AutoReconnect {
     /** 等主機重新連得到的上限。主機留遊戲約 60 秒，再晚接回去就是重新啟動了。 */
     public static final long WAIT_LIMIT_MS = 30_000;
     public static final long PROBE_INTERVAL_MS = 1_000;
+    /** 最多同時問幾個位址。主機有很多張虛擬網卡時，區網位址可以到十幾個。 */
+    static final int MAX_ADDRESSES = 8;
 
     /** 主機還連不到、連得到而且同一個 app 還在跑、連得到但 app 已經不在（或換成別的）。 */
     public enum Probe { UNREACHABLE, SAME_APP, OTHER }
@@ -32,6 +37,21 @@ public final class AutoReconnect {
     /** plainPhoneStream：畫面在手機或平板自己的螢幕上（不是外接螢幕、眼鏡、VR、子母畫面）。 */
     public static boolean shouldTry(int errorCode, long streamedSec, boolean plainPhoneStream) {
         return plainPhoneStream && streamedSec >= MIN_STREAMED_SEC && isNetworkLoss(errorCode);
+    }
+
+    /** 要問的位址：斷線當下那個排第一，其餘照原本的順序，重複與空的去掉。 */
+    public static <T> List<T> addressesToAsk(T current, List<T> known) {
+        ArrayList<T> out = new ArrayList<>();
+        out.add(current);
+        for (T address : known) {
+            if (out.size() >= MAX_ADDRESSES) {
+                break;
+            }
+            if (address != null && !out.contains(address)) {
+                out.add(address);
+            }
+        }
+        return out;
     }
 
     public static Step next(Probe probe, long waitedMs) {

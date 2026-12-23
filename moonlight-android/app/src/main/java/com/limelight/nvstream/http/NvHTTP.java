@@ -545,6 +545,26 @@ public class NvHTTP {
         }
     }
 
+    /**
+     * §REVIEW-1223 R8 L3、R7 M2：只走釘選憑證的 HTTPS，憑證不符或沒有釘選憑證就是失敗，不像 getServerInfo 會退回明文。
+     * 給「這個位址是不是那台已配對的主機」的判斷用。丟 HostHttpResponseException＝憑證相符、但主機拒絕這台裝置。
+     */
+    public String getServerInfoPinned() throws IOException, XmlPullParserException {
+        if (serverCert == null) {
+            throw new IOException("No pinned certificate");
+        }
+        HttpUrl httpsUrl;
+        try {
+            httpsUrl = getHttpsUrl(false);
+        } catch (HostHttpResponseException e) {
+            // 埠不知道時要先用明文問；這時還沒驗過對方是誰，不可以當成主機的拒絕
+            throw new IOException(e);
+        }
+        String resp = openHttpConnectionToString(httpClientShortConnectTimeout, httpsUrl, "serverinfo");
+        getServerVersion(resp);  // 回應是錯誤狀態時丟例外
+        return resp;
+    }
+
     private static ComputerDetails.AddressTuple makeTuple(String address, int port) {
         if (address == null) {
             return null;

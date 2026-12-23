@@ -2,6 +2,7 @@ package com.limelight;
 
 
 import com.limelight.binding.PlatformBinding;
+import com.limelight.computers.ComputerDatabaseManager;
 import com.limelight.computers.ComputerManagerService;
 import com.limelight.binding.audio.AndroidAudioRenderer;
 import com.limelight.binding.input.ControllerHandler;
@@ -27,8 +28,11 @@ import com.limelight.nvstream.AutoReconnect;
 import com.limelight.nvstream.CancelPolicy;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
+import com.limelight.nvstream.ReconnectProber;
 import com.limelight.nvstream.StreamConfiguration;
 import com.limelight.nvstream.http.ComputerDetails;
+import com.limelight.nvstream.http.HostHttpResponseException;
+import com.limelight.nvstream.http.LimelightCryptoProvider;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.input.ControllerPacket;
@@ -4962,8 +4966,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 releaseVrEmulation();
                 revealPhoneForFailureDialog();
 
+                // stopConnection 會把 connected 清掉，要先判斷
+                final boolean reconnect = !displayedFailureDialog && shouldAutoReconnect(errorCode);
+
                 // Let the display go to sleep now
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                // §REVIEW-1223 R8 L2：等自動接回時不可以熄螢幕，熄了就 onStop、這個 Activity 結束，沒有人接回去。
+                // 放棄時才清（startAutoReconnect）。
+                if (!reconnect) {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
 
                 // Stop processing controller input
                 controllerHandler.stop();
@@ -4974,8 +4985,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 if (!displayedFailureDialog) {
                     displayedFailureDialog = true;
                     LimeLog.severe("Connection terminated: " + errorCode);
-                    // stopConnection 會把 connected 清掉，要先判斷
-                    final boolean reconnect = shouldAutoReconnect(errorCode);
                     stopConnection(errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION);
 
                     if (reconnect) {
@@ -5051,6 +5060,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         boolean plain = connected && externalPresentation == null && !externalDisplayActive && !externalDisplayAwaiting
                 && !glassesVr && !vrEmulate && qxrVideoTestHandle == 0 && !isInPictureInPictureMode()
                 && !isFinishing() && !isDestroyed()
+                // §REVIEW-1223 R8 L1：選檔畫面開著時不自動接回：新的串流會蓋住它，選好的檔案也沒有人收；
+                // 這時我們也不在前景，系統可能不讓我們開新畫面。照舊顯示斷線對話框。
+                && xferPickToken == null && !xferPickParked && !xferPickStopped
                 && xferHost != null && xferServerCert != null;
         return AutoReconnect.shouldTry(errorCode, vipleStreamElapsedSec(), plain);
     }
@@ -5076,9 +5088,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 getResources().getString(R.string.conn_establishing_msg), true);
         waiting.setTip(randomStreamTip(externalDisplayActive));  // §TIPS
         final int appId = getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID);
-        final String uniqueId = getIntent().getStringExtra(EXTRA_UNIQUEID);
+        final String hostUuid = getIntent().getStringExtra(EXTRA_PC_UUID);
         final ComputerDetails.AddressTuple address = new ComputerDetails.AddressTuple(xferHost,
                 getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT));
+        final boolean viaRelay = conn != null && conn.isUsingRelay();
         final long startMs = SystemClock.elapsedRealtime();
 
         new Thread("AutoReconnect") {
@@ -5086,33 +5099,52 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             public void run() {
                 AutoReconnect.Step step = AutoReconnect.Step.WAIT;
                 AutoReconnect.Probe probe = AutoReconnect.Probe.UNREACHABLE;
-                while (step == AutoReconnect.Step.WAIT) {
-                    if (isFinishing() || isDestroyed()) {
-                        return;
+                ReconnectProber.Found<ReconnectPath> found = null;
+                final ReconnectProber<ReconnectPath> prober = new ReconnectProber<>(
+                        reconnectPaths(address, hostUuid, viaRelay),
+                        path -> askHostForReconnect(path, address, hostUuid, appId));
+                try {
+                    while (step == AutoReconnect.Step.WAIT) {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        long leftMs = AutoReconnect.WAIT_LIMIT_MS - (SystemClock.elapsedRealtime() - startMs);
+                        found = prober.poll(Math.max(1, Math.min(AutoReconnect.PROBE_INTERVAL_MS, leftMs)));
+                        probe = found != null ? found.reply.probe : AutoReconnect.Probe.UNREACHABLE;
+                        step = AutoReconnect.next(probe, SystemClock.elapsedRealtime() - startMs);
                     }
-                    long probeStartMs = SystemClock.elapsedRealtime();
-                    probe = probeHostForReconnect(address, uniqueId, appId);
-                    step = AutoReconnect.next(probe, SystemClock.elapsedRealtime() - startMs);
-                    long restMs = AutoReconnect.PROBE_INTERVAL_MS - (SystemClock.elapsedRealtime() - probeStartMs);
-                    if (step == AutoReconnect.Step.WAIT && restMs > 0) {
-                        SystemClock.sleep(restMs);
-                    }
+                } catch (InterruptedException e) {
+                    step = AutoReconnect.Step.GIVE_UP;
+                } finally {
+                    prober.close();
                 }
-                final boolean reconnect = step == AutoReconnect.Step.RECONNECT;
-                LimeLog.info("[VIPLE-AUTO-RECONNECT] " + (reconnect ? "host is back, resuming" : "giving up") + " after "
-                        + (SystemClock.elapsedRealtime() - startMs) + " ms (host: " + probe + ")");
+                final ReconnectProber.Found<ReconnectPath> back = step == AutoReconnect.Step.RECONNECT ? found : null;
+                // log 可能會上傳：只寫是哪一種路，不寫位址
+                LimeLog.info("[VIPLE-AUTO-RECONNECT] " + (back != null ? "host is back, resuming" : "giving up") + " after "
+                        + (SystemClock.elapsedRealtime() - startMs) + " ms (host: " + probe
+                        + (back == null ? "" : back.target.address == null ? ", via relay"
+                                : back.target.address.equals(address) ? ", same address" : ", another address") + ")");
                 runOnUiThread(() -> {
                     // 等待時按返回或切到別的 app，這個 Activity 已經在收尾
                     if (isFinishing() || isDestroyed()) {
                         return;
                     }
                     waiting.dismiss();
-                    if (!reconnect) {
+                    if (back == null) {
+                        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                         showTerminationDialog(errorCode, portFlags, portTestResult);
                         return;
                     }
                     // Game 是 singleTask：先標成 finishing，系統才會另建一個（跟登入串流轉正式串流同一個做法）
                     Intent again = new Intent(getIntent());
+                    if (back.target.address != null) {
+                        // 用問得到的那個位址。經 relay 的照原樣重開，NvConnection 直連不通時自己會走 relay
+                        again.putExtra(EXTRA_HOST, back.target.address.address);
+                        again.putExtra(EXTRA_PORT, back.target.address.port);
+                        if (back.reply.httpsPort != 0) {
+                            again.putExtra(EXTRA_HTTPS_PORT, back.reply.httpsPort);
+                        }
+                    }
                     finish();
                     startActivity(again);
                 });
@@ -5120,15 +5152,78 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }.start();
     }
 
-    private AutoReconnect.Probe probeHostForReconnect(ComputerDetails.AddressTuple address, String uniqueId, int appId) {
-        try {
-            NvHTTP http = new NvHTTP(address, xferHttpsPort, uniqueId, xferServerCert,
-                    com.limelight.binding.PlatformBinding.getCryptoProvider(Game.this));
-            return http.getCurrentGame(http.getServerInfo(false)) == appId
-                    ? AutoReconnect.Probe.SAME_APP : AutoReconnect.Probe.OTHER;
-        } catch (Exception e) {
-            return AutoReconnect.Probe.UNREACHABLE;
+    /** §AUTO-RECONNECT：通往主機的一條路；address 是 null＝經 relay。 */
+    private static final class ReconnectPath {
+        final ComputerDetails.AddressTuple address;
+
+        ReconnectPath(ComputerDetails.AddressTuple address) {
+            this.address = address;
         }
+    }
+
+    // §REVIEW-1223 R8 L3、R7 M2：斷線的原因常常就是換了網路，原本那個位址之後都到不了。主機的其他已知位址一起問；
+    // 這一場本來就經 relay 的，relay 也要問。會讀資料庫，不可以在主執行緒呼叫。
+    private List<ReconnectPath> reconnectPaths(ComputerDetails.AddressTuple current, String hostUuid, boolean viaRelay) {
+        java.util.ArrayList<ComputerDetails.AddressTuple> known = new java.util.ArrayList<>();
+        if (hostUuid != null) {
+            ComputerDatabaseManager db = null;
+            try {
+                db = new ComputerDatabaseManager(getApplicationContext());
+                ComputerDetails computer = db.getComputerByUUID(hostUuid);
+                if (computer != null) {
+                    known.add(computer.localAddress);
+                    known.add(computer.manualAddress);
+                    known.add(computer.remoteAddress);
+                    known.add(computer.ipv6Address);
+                    known.addAll(computer.lanAddresses);
+                }
+            } catch (RuntimeException e) {
+                LimeLog.warning("[VIPLE-AUTO-RECONNECT] could not read the saved host addresses: " + e.getClass().getSimpleName());
+            } finally {
+                if (db != null) {
+                    db.close();
+                }
+            }
+        }
+        java.util.ArrayList<ReconnectPath> paths = new java.util.ArrayList<>();
+        for (ComputerDetails.AddressTuple address : AutoReconnect.addressesToAsk(current, known)) {
+            paths.add(new ReconnectPath(address));
+        }
+        if (viaRelay) {
+            paths.add(new ReconnectPath(null));
+        }
+        LimeLog.info("[VIPLE-AUTO-RECONNECT] asking " + paths.size() + " path(s) to the host, relay=" + viaRelay);
+        return paths;
+    }
+
+    private ReconnectProber.Reply askHostForReconnect(ReconnectPath path, ComputerDetails.AddressTuple current,
+                                                      String hostUuid, int appId) throws Exception {
+        final LimelightCryptoProvider crypto = PlatformBinding.getCryptoProvider(getApplicationContext());
+        final ComputerDetails.AddressTuple address = path.address != null ? path.address : current;
+        // HTTP 埠相同時 HTTPS 埠也相同（同 ComputerManagerService.tryPollIp）；不同就讓 NvHTTP 自己問
+        final NvHTTP http = new NvHTTP(address, address.port == current.port ? xferHttpsPort : 0,
+                getIntent().getStringExtra(EXTRA_UNIQUEID), xferServerCert, crypto);
+        final String serverInfo;
+        if (path.address == null) {
+            serverInfo = com.limelight.relay.RelayClient.httpProxy(prefConfig.relayUrl, prefConfig.relayPsk, hostUuid,
+                    "/serverinfo?uniqueid=0123456789ABCDEF", 5000, crypto);
+            if (serverInfo == null || serverInfo.isEmpty()) {
+                return null;
+            }
+        } else {
+            try {
+                serverInfo = http.getServerInfoPinned();
+            } catch (HostHttpResponseException e) {
+                // 憑證對、但主機不認得這台裝置了：再等也接不回去
+                return e.getErrorCode() == 401 ? new ReconnectProber.Reply(AutoReconnect.Probe.OTHER, 0) : null;
+            }
+        }
+        final ComputerDetails details = http.getComputerDetails(serverInfo);
+        if (hostUuid != null && !hostUuid.equals(details.uuid)) {
+            return null;  // 這個位址上是別台主機
+        }
+        return new ReconnectProber.Reply(details.runningGameId == appId ? AutoReconnect.Probe.SAME_APP
+                : AutoReconnect.Probe.OTHER, path.address != null ? details.httpsPort : 0);
     }
 
     @Override

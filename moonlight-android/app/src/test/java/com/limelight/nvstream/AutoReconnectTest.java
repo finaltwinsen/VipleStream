@@ -6,6 +6,10 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
 // §AUTO-RECONNECT：只有網路斷掉才自動接回，而且不可以一直循環
 public class AutoReconnectTest {
     @Test
@@ -34,5 +38,17 @@ public class AutoReconnectTest {
         assertEquals(AutoReconnect.Step.GIVE_UP, AutoReconnect.next(AutoReconnect.Probe.UNREACHABLE, 30_000));
         assertEquals(AutoReconnect.Step.RECONNECT, AutoReconnect.next(AutoReconnect.Probe.SAME_APP, 40_000));
         assertEquals(AutoReconnect.Step.GIVE_UP, AutoReconnect.next(AutoReconnect.Probe.OTHER, 100));
+    }
+
+    @Test
+    public void asksTheCurrentAddressFirstAndEveryOtherOneOnce() {
+        assertEquals(Arrays.asList("b", "a", "c"),
+                AutoReconnect.addressesToAsk("b", Arrays.asList("a", null, "b", "c", "a")));
+        assertEquals(Arrays.asList("b"), AutoReconnect.addressesToAsk("b", new ArrayList<String>()));
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            many.add("lan" + i);
+        }
+        assertEquals(AutoReconnect.MAX_ADDRESSES, AutoReconnect.addressesToAsk("b", many).size());
     }
 }
