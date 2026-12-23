@@ -313,3 +313,33 @@ TEST(SelfUpdatePolicy, AutoInstallWaitsADayAfterAFailedTry) {
   EXPECT_TRUE(p::auto_install_allowed("2.2.0", now + 60, "2.2.0", now));  // 時鐘被調回去
   EXPECT_TRUE(p::auto_install_allowed("2.2.0", 0, "2.2.0", now));  // 檔案壞掉、讀不到時間
 }
+
+TEST(SelfUpdatePolicySystemd, UnitFromCgroup) {
+  const auto svc = p::systemd_unit_from_cgroup("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-app.viplestream.server.service\n");
+  EXPECT_EQ(svc.name, "app-app.viplestream.server.service");
+  EXPECT_TRUE(svc.user);
+  const auto sys = p::systemd_unit_from_cgroup("0::/system.slice/viplestream.service\n");
+  EXPECT_EQ(sys.name, "viplestream.service");
+  EXPECT_FALSE(sys.user);
+  // 終端機、桌面選單開的：最後一段是 scope，就算上層有 user@1000.service
+  EXPECT_TRUE(p::systemd_unit_from_cgroup("0::/user.slice/user-1000.slice/user@1000.service/app.slice/vte-spawn-1.scope\n").name.empty());
+  EXPECT_TRUE(p::systemd_unit_from_cgroup("0::/user.slice/user-1000.slice/session-3.scope\n").name.empty());
+  // v1／混合模式
+  EXPECT_EQ(p::systemd_unit_from_cgroup("12:cpu:/x.service\n1:name=systemd:/system.slice/a.service\n").name, "a.service");
+  // 桌面替每個程式開的臨時單元：名稱認得出來，會不會重啟由下一步判斷
+  EXPECT_EQ(p::systemd_unit_from_cgroup("0::/user.slice/user@1000.service/app.slice/app-x\\x2dy@ab12.service").name, "app-x\\x2dy@ab12.service");
+  EXPECT_TRUE(p::systemd_unit_from_cgroup("0::/a'b.service\n").name.empty());
+  EXPECT_TRUE(p::systemd_unit_from_cgroup("0::/\n").name.empty());
+  EXPECT_TRUE(p::systemd_unit_from_cgroup("").name.empty());
+}
+
+TEST(SelfUpdatePolicySystemd, OnlyTheRestartedMainProcessMayJustExit) {
+  EXPECT_TRUE(p::systemd_restarts_main_pid("MainPID=42\nRestart=always\n", 42));
+  EXPECT_TRUE(p::systemd_restarts_main_pid("Restart=on-success\nMainPID=42", 42));
+  EXPECT_FALSE(p::systemd_restarts_main_pid("MainPID=41\nRestart=always\n", 42));  // 繼承環境變數的子行程
+  EXPECT_FALSE(p::systemd_restarts_main_pid("MainPID=42\nRestart=no\n", 42));      // 桌面的臨時單元
+  EXPECT_FALSE(p::systemd_restarts_main_pid("MainPID=42\nRestart=on-failure\n", 42));
+  EXPECT_FALSE(p::systemd_restarts_main_pid("", 42));
+  EXPECT_FALSE(p::systemd_restarts_main_pid("MainPID=x\nRestart=always\n", 42));
+  EXPECT_FALSE(p::systemd_restarts_main_pid("MainPID=0\nRestart=always\n", 0));
+}

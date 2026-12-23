@@ -2049,6 +2049,31 @@ catch {
     //   參數：<套件絕對路徑> <64 字元小寫 sha256> <0|1：同版時是否 --reinstall>；結果檔由呼叫端（使用者身分）寫。
     constexpr const char *kLinuxScript = kViplestreamSelfUpdateHelperScript;
 
+    /// §REVIEW-1223 R9-M3：這個行程是不是 systemd 單元的主行程、而且正常結束後會被重啟。
+    /// 不看 INVOCATION_ID：桌面環境與終端機本身就是 systemd 使用者服務，從那裡開的程式會繼承它，照著退出就沒人再啟動 server。
+    /// 也不能只看 SYSTEMD_EXEC_PID：有的桌面把每個程式放進自己的臨時單元，那種單元不會重啟。直接問 systemd。
+    /// 任何一步不確定都回 false，由呼叫端自己重啟自己（原地 exec，PID 不變；在服務裡這樣做也安全）。
+    bool systemd_will_restart_us() {
+      std::string cgroup;
+      {
+        std::ifstream in("/proc/self/cgroup");
+        std::stringstream ss;
+        ss << in.rdbuf();
+        cgroup = ss.str();
+      }
+      const auto unit = self_update_policy::systemd_unit_from_cgroup(cgroup);
+      if (unit.name.empty()) return false;
+      // 單元名稱只含 systemd 允許的字元（policy 檢查過，沒有引號），所以可以放進單引號
+      const std::string cmd = std::string("systemctl ") + (unit.user ? "--user " : "") + "show -p MainPID -p Restart -- '" + unit.name + "' 2>/dev/null";
+      FILE *pipe = popen(cmd.c_str(), "r");
+      if (!pipe) return false;
+      std::string out;
+      char buf[256];
+      while (out.size() < 4096 && fgets(buf, sizeof(buf), pipe)) out += buf;
+      pclose(pipe);
+      return self_update_policy::systemd_restarts_main_pid(out, static_cast<long>(::getpid()));
+    }
+
     // fork/execvp（不經 shell、不需引號逃逸），stdout/stderr 導向 log 檔
     int run_argv(const std::vector<std::string> &argv, const std::filesystem::path &log) {
       std::vector<char *> args;
@@ -2683,7 +2708,7 @@ catch {
         return;
       }
 #ifndef _WIN32
-      // Linux：套件已裝好。systemd user unit（Restart=always）下直接退出交給 systemd；
+      // Linux：套件已裝好。systemd 會重啟我們時直接退出交給它；
       // 否則 platf::restart()（linux/misc.cpp 已處理 /proc/self/exe 的 " (deleted)" 尾綴）。
       write_result(target.version);
       {
@@ -2692,7 +2717,7 @@ catch {
       }
       set_state(state_e::idle, on_state);
       BOOST_LOG(info) << "[VIPLE-UPDATE] package installed, restarting";
-      if (std::getenv("INVOCATION_ID")) {
+      if (systemd_will_restart_us()) {
         lifetime::exit_sunshine(0, true);
       }
       else {

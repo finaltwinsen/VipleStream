@@ -99,6 +99,80 @@ namespace self_update_policy {
     return out;
   }
 
+  struct systemd_unit_t {
+    std::string name;  ///< 空字串＝不在服務單元裡
+    bool user = false; ///< 使用者的 systemd（user@UID.service 底下）
+  };
+
+  /**
+   * @brief 從 /proc/self/cgroup 的內容找出自己所在的服務單元。
+   *
+   * 只認「路徑最後一段是 .service」：從終端機或桌面選單開的程式落在 .scope，不算。
+   * cgroup v2 是 `0::<路徑>`；v1 與混合模式看 `name=systemd` 那一行。單元名稱含不該有的字元一律當成不在單元裡。
+   */
+  inline systemd_unit_t systemd_unit_from_cgroup(std::string_view text) {
+    systemd_unit_t out;
+    while (!text.empty()) {
+      const std::size_t eol = text.find('\n');
+      std::string_view line = text.substr(0, eol);
+      text = eol == std::string_view::npos ? std::string_view {} : text.substr(eol + 1);
+      std::string_view path;
+      if (line.starts_with("0::")) {
+        path = line.substr(3);
+      }
+      else if (const std::size_t at = line.find(":name=systemd:"); at != std::string_view::npos) {
+        path = line.substr(at + 14);
+      }
+      const std::size_t slash = path.rfind('/');
+      if (slash == std::string_view::npos) {
+        continue;
+      }
+      const std::string_view leaf = path.substr(slash + 1);
+      if (leaf.size() <= 8 || leaf.front() == '-' || !leaf.ends_with(".service")) {
+        continue;
+      }
+      bool ok = true;
+      for (const char c : leaf) {
+        const bool alnum = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        if (!alnum && std::string_view(":-_.\\@").find(c) == std::string_view::npos) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) {
+        continue;
+      }
+      out.name = std::string(leaf);
+      out.user = path.substr(0, slash).find("/user@") != std::string_view::npos;
+      return out;
+    }
+    return out;
+  }
+
+  /// `systemctl show -p MainPID -p Restart` 的輸出：pid 是主行程，而且正常結束（結束碼 0）也會被重啟
+  constexpr bool systemd_restarts_main_pid(std::string_view show_output, long pid) {
+    long main_pid = 0;
+    bool restarts = false;
+    while (!show_output.empty()) {
+      const std::size_t eol = show_output.find('\n');
+      std::string_view line = show_output.substr(0, eol);
+      show_output = eol == std::string_view::npos ? std::string_view {} : show_output.substr(eol + 1);
+      if (line.starts_with("MainPID=")) {
+        main_pid = 0;
+        for (const char c : line.substr(8)) {
+          if (c < '0' || c > '9' || main_pid > 1000000000L) {
+            return false;
+          }
+          main_pid = main_pid * 10 + (c - '0');
+        }
+      }
+      else if (line == "Restart=always" || line == "Restart=on-success") {
+        restarts = true;
+      }
+    }
+    return pid > 0 && main_pid == pid && restarts;
+  }
+
   enum class timeout_action_e {
     terminate,     ///< 腳本還沒開始換檔：可以結束
     leave_running, ///< 已經開始換檔（或狀態不明）：不可以中途殺掉，留給它完成或回滾
