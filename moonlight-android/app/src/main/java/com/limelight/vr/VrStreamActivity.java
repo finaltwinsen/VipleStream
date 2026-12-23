@@ -1275,11 +1275,15 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
             }
         }
 
+        // 大螢幕模式是平面場次，可能是經中繼連上的；PCVR 一定是直連（見 cancelsViaRelay）
+        final NvConnection stoppedConn = conn;
+        final boolean viaRelay = stoppedConn != null && stoppedConn.cancelsViaRelay();
+
         // 跟 Game 正常離開一樣：conn.stop() 只拆串流，HTTPS /cancel 才放掉 host 上的 app。
         // quitApp() 沒有短逾時，不能放在主執行緒。這裡不等那條執行緒。
         if (started && !ownership) {
             LimeLog.info("[VIPLE-QXR-ACT] unexpected disconnect or failed connection: not sending /cancel");
-        } else if (started && cancelHost != null && cancelHttpsPort != 0 && cancelCert != null) {
+        } else if (started && cancelHost != null && cancelCert != null && (cancelHttpsPort != 0 || viaRelay)) {
             // §RELEASE-GATE：換執行緒之前登記，下一場才會等這次 /cancel
             final com.limelight.nvstream.SessionReleaseGate.Ticket releaseTicket =
                     com.limelight.nvstream.SessionReleaseGate.SHARED.open(cancelCert,
@@ -1288,6 +1292,12 @@ public class VrStreamActivity extends Activity implements NvConnectionListener, 
                 @Override
                 public void run() {
                     try {
+                        if (viaRelay) {
+                            if (stoppedConn.cancelViaRelay(releaseTicket) == com.limelight.relay.RelayQuit.Result.QUIT) {
+                                releaseTicket.markReleased();
+                            }
+                            return;
+                        }
                         if (!NvConnection.mayStillCancel(releaseTicket)) {
                             return;
                         }

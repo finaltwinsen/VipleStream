@@ -47,6 +47,7 @@ import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.vr.VrSessionInfo;
 import com.limelight.relay.RelayClient;
+import com.limelight.relay.RelayQuit;
 import com.limelight.relay.RelayTunnelPeers;
 import com.limelight.relay.RelaySessionPorts;
 import com.limelight.relay.RelayTcpTunnel;
@@ -107,6 +108,23 @@ public class NvConnection {
     // §REVIEW-1104：公開本次 serverinfo 或 launch/resume 是否走過 relay（stop() 清掉 relayTunnel 後旗標仍保留）
     public boolean isUsingRelay() {
         return usedRelay;
+    }
+
+    /**
+     * 這一場的 /cancel 要不要經中繼送。經中繼連上的主機，直連的 HTTPS 只會等到逾時。
+     * VR 場次一定是直連（中繼的 /launch、/resume 不帶 vr*），照舊走直連。
+     */
+    public boolean cancelsViaRelay() {
+        return usedRelay && context.streamConfig.getVrLaunch() == null;
+    }
+
+    /** 經中繼送這一場的 /cancel；cancelsViaRelay() 是 true 才可以呼叫，而且不可以在主執行緒。ticket 是 null＝沒有登記。 */
+    public RelayQuit.Result cancelViaRelay(SessionReleaseGate.Ticket ticket) {
+        if (ticket != null) {
+            ticket.markViaRelay();
+        }
+        return RelayClient.quitApp(context.relayUrl, context.relayPsk, context.serverUuid, cryptoProvider,
+                () -> mayStillCancel(ticket));
     }
 
     /** §REVIEW-1223 R8 M1：主機上的遊戲若是這一場剛用 /launch 開的，回開了多久；不是（接續、或主機沒回成功）回 -1。 */
@@ -308,6 +326,11 @@ public class NvConnection {
             @Override
             public void run() {
                 try {
+                    if (cancelsViaRelay()) {
+                        LimeLog.info("Left before the stream connection started: sending /cancel via the relay");
+                        cancelViaRelay(ticket);
+                        return;
+                    }
                     if (!mayStillCancel(ticket)) {
                         return;
                     }
@@ -708,6 +731,9 @@ public class NvConnection {
 
     protected boolean quitAndLaunch(NvHTTP h, ConnectionContext context) throws IOException,
             XmlPullParserException {
+        if (cancelsViaRelay()) {
+            return quitViaRelayAndLaunch(h, context);
+        }
         try {
             if (!h.quitApp()) {
                 context.connListener.displayMessage(appContext.getString(R.string.conn_quit_previous_failed));
@@ -726,6 +752,27 @@ public class NvConnection {
         return launchNotRunningApp(h, context);
     }
     
+    private boolean quitViaRelayAndLaunch(NvHTTP h, ConnectionContext context) throws IOException,
+            XmlPullParserException {
+        // 使用者等到一半離開的話就不送、也不開新的：離開的那一方自己會送 /cancel，新場次等的是那一次
+        RelayQuit.Result result = RelayClient.quitApp(context.relayUrl, context.relayPsk, context.serverUuid,
+                cryptoProvider, () -> !stopRequested);
+        if (stopRequested) {
+            LimeLog.info("Left while the previous app was being quit via the relay; not starting");
+            return false;
+        }
+        switch (result) {
+            case QUIT:
+                return launchNotRunningApp(h, context);
+            case STILL_RUNNING:
+                context.connListener.displayMessage(appContext.getString(R.string.conn_quit_other_device, 599));
+                return false;
+            default:
+                context.connListener.displayMessage(appContext.getString(R.string.conn_quit_previous_failed));
+                return false;
+        }
+    }
+
     private boolean launchNotRunningApp(NvHTTP h, ConnectionContext context)
             throws IOException, XmlPullParserException {
         // Launch the app since it's not running
@@ -1176,6 +1223,11 @@ public class NvConnection {
                     final SessionReleaseGate.Ticket ticket;
                     synchronized (releaseLock) {
                         ticket = lateCancelTicket;
+                    }
+                    if (cancelsViaRelay()) {
+                        LimeLog.info("Left while the app was still launching: sending /cancel via the relay");
+                        cancelViaRelay(ticket);
+                        return;
                     }
                     if (!mayStillCancel(ticket)) {
                         return;

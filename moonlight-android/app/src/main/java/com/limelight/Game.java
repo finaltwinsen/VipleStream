@@ -4666,7 +4666,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     // sendsCancel 是 false 時不填 app：遊戲還留在主機上，app 清單要照舊開「繼續／結束」選單
     private void openReleaseTicket(boolean sendsCancel) {
-        if (pendingReleaseTicket == null && xferHost != null && xferHttpsPort != 0 && xferServerCert != null) {
+        // 只能走中繼的主機，App 剛啟動時還不知道 HTTPS 埠（0）；經中繼送 /cancel 也用不到它
+        if (pendingReleaseTicket == null && xferHost != null && xferServerCert != null
+                && (xferHttpsPort != 0 || conn.cancelsViaRelay())) {
             pendingReleaseTicket = com.limelight.nvstream.SessionReleaseGate.SHARED.open(xferServerCert,
                     sendsCancel ? getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID)
                             : StreamConfiguration.INVALID_APP_ID);
@@ -4784,6 +4786,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     try {
                         if (!releaseOwnership) {
                             android.util.Log.i("VipleStream", "[§M.1.f] unexpected disconnect or failed connection: not sending /cancel (the host keeps the app for a resume)");
+                        }
+                        else if (releaseTicket != null && conn.cancelsViaRelay()) {
+                            if (conn.cancelViaRelay(releaseTicket) == com.limelight.relay.RelayQuit.Result.QUIT) {
+                                releaseTicket.markReleased();
+                            }
                         }
                         else if (releaseTicket != null && NvConnection.mayStillCancel(releaseTicket)) {
                             String uniqueId = "0123456789ABCDEF";  // same value FileTransferClient uses
