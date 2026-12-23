@@ -281,6 +281,10 @@ namespace platf::gamepad {
         gamepad->ps5_fingers.clear();
         return;
       }
+      // §REVIEW-1223 R10H1：觸控板只有兩個觸控點，其他編號一律忽略（inputtino 拿它當索引）
+      if (touch.pointerId > 1) {
+        return;
+      }
       // §REVIEW-1103：依事件型別判斷按下／放開（同 Windows 版）；送小於 0.5 壓力值的 client 原本永遠按不下去。
       // 其他事件型別才退回看壓力。
       bool down;
