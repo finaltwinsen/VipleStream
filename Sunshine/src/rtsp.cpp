@@ -589,7 +589,16 @@ namespace rtsp_stream {
           BOOST_LOG(warning) << "[VIPLE-RTSP-REUSE] refused to reuse the cached launch (loopback=" << from_loopback
                              << " cached_loopback=" << last_session_loopback << " reuses=" << last_session_reuses << ')';
         }
-        BOOST_LOG(info) << "No pending session for incoming RTSP connection (closed)";
+        // 掃描埠或反覆重試的來源會讓這一行洗版：10 秒最多一行，附上這之間略過幾次
+        const auto refused_now = std::chrono::steady_clock::now();
+        if (refused_log_at == std::chrono::steady_clock::time_point {} || refused_now - refused_log_at >= 10s) {
+          BOOST_LOG(info) << "No pending session for incoming RTSP connection (closed)"
+                          << (refused_suppressed ? " (+" + std::to_string(refused_suppressed) + " since the previous line)" : std::string {});
+          refused_log_at = refused_now;
+          refused_suppressed = 0;
+        } else {
+          ++refused_suppressed;
+        }
 
         // If there is no session pending, close the connection immediately
         boost::system::error_code ec;
@@ -751,6 +760,8 @@ namespace rtsp_stream {
     bool last_session_loopback = false;
     std::chrono::steady_clock::time_point last_session_assigned_at {};
     int last_session_reuses = 0;
+    std::chrono::steady_clock::time_point refused_log_at {};  // 「No pending session」那一行的限流（只有 RTSP 的 io 執行緒碰）
+    std::uint64_t refused_suppressed = 0;
 
     // 「全部結束」（terminate_sessions）每次加一。cmd_announce 處理到一半（launch 已被 RTSP 連線取走、場次還沒放進
     // 清單）時 clear(true) 與 drop_pending_launch 都看不到它；cmd_announce 進來時記下這個值，放進清單後再比一次。

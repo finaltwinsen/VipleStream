@@ -385,7 +385,10 @@ namespace quic_server {
     std::vector<uint8_t> _acctSeqState = std::vector<uint8_t>(65536, 0);
     uint64_t _acctDgAcked = 0, _acctDgLost = 0, _acctDgSpurious = 0;
     void acctMark(const uint8_t *dgram, size_t len, uint8_t state);
-    void acctDump();
+    void acctDump(bool closing);
+    // 統計行的節流（只在 IO 執行緒存取）
+    uint64_t _acctDumpUs = 0, _acctPrintedUs = 0, _acctDumpedLost = 0, _acctDumpedSpurious = 0;
+    uint64_t _drainLogUs = 0, _drainLogLosses = 0;
 
     // §ABR-QSTALE-FEEDBACK：ABR 專用 consume 計數器。不重用
     // _dgramDroppedStale——它是累積診斷值且會在 §Q-GRACE-FIX 新

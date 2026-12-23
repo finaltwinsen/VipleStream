@@ -2095,15 +2095,18 @@ namespace platf::dxgi {
     if (img_out) {
       img_out->frame_timestamp = frame_timestamp;
 
-      // §PERF-R3-B23：第一次與每 600 張成功擷取印這一段走小塊／整張中介面的次數。印完歸零。
+      // §PERF-R3-B23：每一段成功擷取（第一段 600 張、之後 1800 張）印走小塊／整張中介面的次數，印完歸零。
+      // §LOG-TRIM：兩個都是 0 的段落不印；擷取每重建一次就印一行「frames=1」的情形也沒有了。
       if (copy_kind == cursor_copy_e::small) {
         ++cursor_copy_small;
       } else if (copy_kind == cursor_copy_e::full) {
         ++cursor_copy_full;
       }
       ++cursor_copy_frames;
-      if (!cursor_copy_logged || cursor_copy_frames >= 600) {
-        BOOST_LOG(info) << "[VIPLE-CURSOR-COPY] frames="sv << cursor_copy_frames << " small="sv << cursor_copy_small << " full="sv << cursor_copy_full;
+      if (cursor_copy_frames >= (cursor_copy_logged ? 1800 : 600)) {
+        if (cursor_copy_small > 0 || cursor_copy_full > 0) {
+          BOOST_LOG(info) << "[VIPLE-CURSOR-COPY] frames="sv << cursor_copy_frames << " small="sv << cursor_copy_small << " full="sv << cursor_copy_full;
+        }
         cursor_copy_frames = 0;
         cursor_copy_small = 0;
         cursor_copy_full = 0;

@@ -85,6 +85,21 @@ namespace cap_verdict {
     return verdict_e::content_slow;
   }
 
+  constexpr double log_merge_s = 25.0;  ///< 累計滿這麼久就印（三個 10 秒視窗；視窗實際略長於 10 秒）
+
+  /**
+   * §LOG-TRIM：這個視窗算完之後 [VIPLE-CAP] 要不要馬上印。
+   * 第一個視窗、判定變了、主機自己的問題（encode_slow／host_stall）每個視窗都印；其餘併到滿三個視窗。
+   * @param last_printed 上一次印出去的判定（還沒印過是 unknown）。
+   * @param accumulated_s 還沒印的累計秒數（含這個視窗）。
+   */
+  constexpr bool log_now(verdict_e last_printed, verdict_e current, double accumulated_s) {
+    if (current != last_printed || current == verdict_e::encode_slow || current == verdict_e::host_stall || current == verdict_e::unknown) {
+      return true;
+    }
+    return accumulated_s >= log_merge_s;
+  }
+
   constexpr const char *name(verdict_e v) {
     switch (v) {
       case verdict_e::ok:

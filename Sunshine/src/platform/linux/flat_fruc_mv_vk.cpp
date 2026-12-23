@@ -1127,6 +1127,7 @@ namespace platf::flat_mv_vk {
       int prev_gw = 0, prev_gh = 0;
 
       std::chrono::steady_clock::time_point stat_t0 {};
+      bool stat_logged = false;  ///< §LOG-TRIM：這一場印過統計行了（第一行 10 秒就印）
       uint32_t st_frames = 0, st_static = 0, st_gpu_n = 0, st_low_conf = 0, prep_n = 0, stat_frames = 0;
       uint64_t st_bytes = 0;
       double st_gpu_ms = 0, st_cpu_ms = 0, st_zero = 0, st_resid = 0, prep_ms = 0;
@@ -2101,11 +2102,13 @@ namespace platf::flat_mv_vk {
       void log_stats() {
         const auto now = std::chrono::steady_clock::now();
         const double secs = std::chrono::duration<double>(now - stat_t0).count();
-        if (secs < 10.0 || st_frames == 0) {
+        if (secs < 10.0 || st_frames == 0 ||
+            !fruc_srv_auto::stats_line_due(secs, !stat_logged, auto_off, st_cpu_ms / st_frames, fruc_srv_auto::budget_ms(fps))) {
           return;
         }
+        stat_logged = true;
         const uint32_t moving = st_frames - st_static;
-        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server 10s: frames="sv << st_frames << " static="sv << st_static
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server "sv << std::lround(secs) << "s: frames="sv << st_frames << " static="sv << st_static
                         << " kbps="sv << static_cast<int>(st_bytes * 8.0 / 1000.0 / secs)
                         << " bytes/frame="sv << static_cast<int>(st_bytes / st_frames)
                         << " gpu_ms="sv << (st_gpu_n ? st_gpu_ms / st_gpu_n : 0.0)

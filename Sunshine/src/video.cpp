@@ -8,6 +8,7 @@
 #include <atomic>
 #include <bitset>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 #include <filesystem>
 #include <format>
@@ -426,7 +427,7 @@ namespace video {
    * 相容的做法是把這段挪到硬體編碼「已送出、還沒取回位元流」的空檔：NVENC（Windows、Linux）用既有的 on_submitted。
    * AVCodec 沒有這個空檔（見 encode_avcodec），照舊編碼完才取。線上格式、順序、所在的 AU 都不變。先取好的結果記著幀號，只交給同一張的封包；
    * 對不上（編碼器延遲出張、這張沒編出來）就丟掉，退回原本「編碼完才取」的做法。
-   * 10 秒一行 [VIPLE-FRUC-SRV-TX]：overlapped＝在空檔取好的張數，after_encode＝還是在編碼完才取的張數，
+   * 10 秒（正常時 30 秒）一行 [VIPLE-FRUC-SRV-TX]：overlapped＝在空檔取好的張數，after_encode＝還是在編碼完才取的張數，
    * after_encode_ms＝這些張數平均多加在送出前的時間（舊版每一張都是這種）。
    */
   struct flat_mv_stash_t {
@@ -436,6 +437,7 @@ namespace video {
     uint32_t n_late = 0;
     double early_ms = 0;
     double late_ms = 0;
+    bool logged = false;
     std::chrono::steady_clock::time_point t0 {};
 
     void reset() {
@@ -479,10 +481,13 @@ namespace video {
         t0 = now;
         return;
       }
-      if (now - t0 < 10s) {
+      // §LOG-TRIM：第一次與有張數要等到編碼完才取時 10 秒一行，正常時 30 秒一行
+      const auto elapsed = now - t0;
+      if (elapsed < ((n_late > 0 || !logged) ? 10s : 30s)) {
         return;
       }
-      BOOST_LOG(info) << "[VIPLE-FRUC-SRV-TX] 10s: frames="sv << (n_early + n_late) << " overlapped="sv << n_early
+      logged = true;
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV-TX] "sv << std::lround(std::chrono::duration<double>(elapsed).count()) << "s: frames="sv << (n_early + n_late) << " overlapped="sv << n_early
                       << " overlap_ms="sv << (n_early ? early_ms / n_early : 0.0) << " after_encode="sv << n_late
                       << " after_encode_ms="sv << (n_late ? late_ms / n_late : 0.0);
       t0 = now;
@@ -4176,6 +4181,33 @@ namespace video {
       std::sort(v.begin(), v.end());
       return v[std::min(v.size() - 1, static_cast<std::size_t>(q * (double) (v.size() - 1) + 0.5))];
     };
+    // §LOG-TRIM：[VIPLE-CAP] 還沒印出去的累計（一到三個 10 秒視窗，都是同一種判定）
+    struct {
+      cap_verdict::verdict_e verdict = cap_verdict::verdict_e::unknown;
+      double secs = 0;
+      uint32_t copied = 0, dup = 0, pop_timeout = 0, encoded = 0;
+      int target = 0;
+      bool event_driven = false;
+      std::vector<double> convert_ms, encode_ms;
+    } cap_log;
+    auto cap_log_last_printed = cap_verdict::verdict_e::unknown;
+    const auto cap_log_flush = [&]() {
+      if (cap_log.secs <= 0) {
+        return;
+      }
+      BOOST_LOG(info) << "[VIPLE-CAP] " << std::lround(cap_log.secs) << "s: copied=" << cap_log.copied
+                      << " dup=" << cap_log.dup
+                      << " popTimeout=" << cap_log.pop_timeout
+                      << " convertMs p50/p95=" << std::format("{:.2f}", cap_pct(cap_log.convert_ms, 0.50)) << '/' << std::format("{:.2f}", cap_pct(cap_log.convert_ms, 0.95))
+                      << " encodeMs p50/p95=" << std::format("{:.2f}", cap_pct(cap_log.encode_ms, 0.50)) << '/' << std::format("{:.2f}", cap_pct(cap_log.encode_ms, 0.95))
+                      << " fps=" << std::format("{:.1f}", cap_log.encoded / cap_log.secs)
+                      << " target=" << cap_log.target << " eventDriven=" << (cap_log.event_driven ? 1 : 0)
+                      << " verdict=" << cap_verdict::name(cap_log.verdict);
+      cap_log_last_printed = cap_log.verdict;
+      cap_log = {};
+    };
+    // 編碼迴圈有好幾個出口：還沒印的累計在離開時印掉，場次最後半分鐘的數字才不會不見
+    const auto cap_log_guard = util::fail_guard(cap_log_flush);
 
     while (true) {
       // Break out of the encoding loop if any of the following are true:
@@ -4768,14 +4800,23 @@ namespace video {
             st.busy_p95_x10 = cap_verdict::ms_x10(cap_busy_p95);
             cap_status_events->raise(st);
           }
-          BOOST_LOG(info) << "[VIPLE-CAP] 10s: copied=" << cap_copied
-                          << " dup=" << cap_dup
-                          << " popTimeout=" << cap_pop_timeout
-                          << " convertMs p50/p95=" << std::format("{:.2f}", cap_pct(cap_convert_ms, 0.50)) << '/' << std::format("{:.2f}", cap_pct(cap_convert_ms, 0.95))
-                          << " encodeMs p50/p95=" << std::format("{:.2f}", cap_pct(cap_encode_ms, 0.50)) << '/' << std::format("{:.2f}", cap_pct(cap_encode_ms, 0.95))
-                          << " fps=" << std::format("{:.1f}", cap_encoded / secs)
-                          << " target=" << config.framerate << " eventDriven=" << (cap_event_driven ? 1 : 0)
-                          << " verdict=" << cap_verdict::name(cap_v);
+          // §LOG-TRIM（2026-12-23）：判定（與 0x5511）仍每 10 秒一次；log 在判定沒變而且不是主機的問題時三個視窗併成一行
+          if (cap_log.verdict != cap_v) {
+            cap_log_flush();  // 判定變了：先把前一種的累計印掉，兩種不混在同一行
+          }
+          cap_log.verdict = cap_v;
+          cap_log.secs += secs;
+          cap_log.copied += cap_copied;
+          cap_log.dup += cap_dup;
+          cap_log.pop_timeout += cap_pop_timeout;
+          cap_log.encoded += cap_encoded;
+          cap_log.target = config.framerate;
+          cap_log.event_driven = cap_event_driven;
+          cap_log.convert_ms.insert(cap_log.convert_ms.end(), cap_convert_ms.begin(), cap_convert_ms.end());
+          cap_log.encode_ms.insert(cap_log.encode_ms.end(), cap_encode_ms.begin(), cap_encode_ms.end());
+          if (cap_verdict::log_now(cap_log_last_printed, cap_v, cap_log.secs)) {
+            cap_log_flush();
+          }
           cap_copied = cap_dup = cap_pop_timeout = cap_encoded = 0;
           cap_convert_ms.clear();
           cap_encode_ms.clear();

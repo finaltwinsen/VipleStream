@@ -105,3 +105,15 @@ TEST(CapVerdict, WireScaling) {
   EXPECT_EQ(ms_x10(-1.0), 0);
   EXPECT_EQ(ms_x10(1e9), 65535);
 }
+
+TEST(CapVerdict, LogMerging) {
+  using enum verdict_e;
+  EXPECT_TRUE(log_now(unknown, ok, 10.0));  // 第一個視窗
+  EXPECT_FALSE(log_now(ok, ok, 10.0));
+  EXPECT_FALSE(log_now(ok, ok, 20.1));
+  EXPECT_TRUE(log_now(ok, ok, 30.1));
+  EXPECT_TRUE(log_now(ok, content_slow, 10.0));  // 判定變了
+  EXPECT_FALSE(log_now(content_slow, content_slow, 10.0));
+  EXPECT_TRUE(log_now(encode_slow, encode_slow, 10.0));  // 主機的問題每個視窗都印
+  EXPECT_TRUE(log_now(host_stall, host_stall, 10.0));
+}

@@ -6660,8 +6660,20 @@ namespace stream {
       auto gapMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - s_lastArrival).count();
       uint32_t before = std::max(s_prevRate, s_winCount);
       if (gapMs > 150 && before >= 30) {
-        BOOST_LOG(info) << "[VIPLE-INPUT-GAP] " << gapMs << " ms since last input packet (rate before gap "
-                        << before << "/s)";
+        // §LOG-TRIM：使用者自己停手也會進來，密集時 10 秒最多一行；略過的次數與最大值寫在下一行
+        static clock::time_point s_gapLogAt {};
+        static uint32_t s_gapSkipped = 0;
+        static long long s_gapSkippedMax = 0;
+        if (s_gapLogAt == clock::time_point {} || now - s_gapLogAt >= std::chrono::seconds(10)) {
+          BOOST_LOG(info) << "[VIPLE-INPUT-GAP] " << gapMs << " ms since last input packet (rate before gap "
+                          << before << "/s) skipped=" << s_gapSkipped << " skippedMax=" << s_gapSkippedMax;
+          s_gapLogAt = now;
+          s_gapSkipped = 0;
+          s_gapSkippedMax = 0;
+        } else {
+          ++s_gapSkipped;
+          s_gapSkippedMax = std::max(s_gapSkippedMax, static_cast<long long>(gapMs));
+        }
       }
     }
     if (s_winStart == clock::time_point {} || now - s_winStart >= std::chrono::seconds(1)) {

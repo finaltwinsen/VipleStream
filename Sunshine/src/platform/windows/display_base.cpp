@@ -361,9 +361,9 @@ namespace platf::dxgi {
                 phase_min_age = std::chrono::nanoseconds::max();
               }
               const auto now = *snapshot_steady_now;
-              if (now - phase_log_last >= 10s) {
+              if (now - phase_log_last >= 30s) {
                 if (phase_pulls > 0 || phase_regroups > 0) {
-                  BOOST_LOG(info) << "[VIPLE-CAP-PHASE] 10s: pulls=" << phase_pulls << " pulled=" << std::chrono::duration<double, std::milli>(phase_pull_total).count()
+                  BOOST_LOG(info) << "[VIPLE-CAP-PHASE] 30s: pulls=" << phase_pulls << " pulled=" << std::chrono::duration<double, std::milli>(phase_pull_total).count()
                                   << "ms regroups=" << phase_regroups << " lastAge=" << std::chrono::duration<double, std::milli>(age).count() << "ms";
                 }
                 phase_log_last = now;

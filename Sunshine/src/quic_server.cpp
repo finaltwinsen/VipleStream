@@ -480,7 +480,17 @@ namespace quic_server {
     }
   }
 
-  void QuicSession::acctDump() {
+  void QuicSession::acctDump(bool closing) {
+    // §LOG-TRIM：每次都掃 65536 格、印三行，大多跟上一次一樣。序號清單只在有新的遺失（或連線結束）時印；
+    // 沒有新遺失時總數那一行 60 秒一次。
+    const uint64_t now = picoquic_current_time();
+    const bool newLoss = _acctDgLost != _acctDumpedLost || _acctDgSpurious != _acctDumpedSpurious;
+    if (!closing && !newLoss && _acctPrintedUs != 0 && now - _acctPrintedUs < 60000000) {
+      return;
+    }
+    _acctPrintedUs = now;
+    _acctDumpedLost = _acctDgLost;
+    _acctDumpedSpurious = _acctDgSpurious;
     uint64_t n[5] = {};
     std::string lost, pending;
     int nl = 0, np = 0;
@@ -494,6 +504,9 @@ namespace quic_server {
                     << " lost=" << n[3] << " spurious=" << n[4]
                     << " (events acked=" << _acctDgAcked << " lost=" << _acctDgLost
                     << " spurious=" << _acctDgSpurious << ")";
+    if (!closing && !newLoss) {
+      return;
+    }
     BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-ACCT lost seqs:" << lost;
     BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-ACCT queued-never-acked seqs:" << pending;
   }
@@ -530,11 +543,11 @@ namespace quic_server {
       batch.swap(_pendingQueue);
     }
     {  // §Q-ACCT：每 10 秒在 IO 執行緒印一次逐序號累計（close 不一定經過 callback）
-      static thread_local uint64_t lastAcctDumpUs = 0;
+      // 時間記在每條連線自己身上：原本是執行緒共用的，同時有兩條連線時只有一條印得到
       uint64_t nowAcct = picoquic_current_time();
-      if (nowAcct - lastAcctDumpUs > 10000000) {
-        if (lastAcctDumpUs != 0) acctDump();
-        lastAcctDumpUs = nowAcct;
+      if (nowAcct - _acctDumpUs > 10000000) {
+        if (_acctDumpUs != 0) acctDump(false);
+        _acctDumpUs = nowAcct;
       }
     }
     if (_cnx != nullptr) {  // §Q-ACCT：IO 執行緒上抄一份計數給統計執行緒
@@ -671,19 +684,26 @@ namespace quic_server {
           nbRetransmit = _cnx->path[diagPathIdx]->nb_retransmit;
           totalBytesLost = _cnx->path[diagPathIdx]->total_bytes_lost;
         }
-        BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.11 drain: pending=" << queueDepth
-                        << " approxVQ=" << _approxVideoQueueDepth
-                        << " batch=" << batch.size()
-                        << " path=" << diagPathIdx
-                        << " cwnd=" << cwnd
-                        << " inFlight=" << inFlight
-                        << " headroom=" << (int64_t)(cwnd - inFlight)
-                        << " losses=" << nbLosses
-                        << " retx=" << nbRetransmit
-                        << " lostB=" << totalBytesLost
-                        << " stale=" << _dgramDroppedStale.load()
-                        << " staleAt=" << _videoBacklog.blocked() << '/' << _videoBacklog.starved()
-                        << (_failoverCnxQueue ? " [FAILOVER-CNXQ]" : "");
+        // §LOG-TRIM：佇列是空的而且沒有新遺失時 30 秒一行；有積壓或剛有遺失時最多 10 秒一行
+        const uint64_t drainNowUs = picoquic_current_time();
+        const bool drainNotable = queueDepth > 0 || nbLosses != _drainLogLosses || _failoverCnxQueue;
+        if (_drainLogUs == 0 || drainNowUs - _drainLogUs >= (drainNotable ? 10000000u : 30000000u)) {
+          _drainLogUs = drainNowUs;
+          _drainLogLosses = nbLosses;
+          BOOST_LOG(info) << "[VIPLE-MPQUIC] §K.11 drain: pending=" << queueDepth
+                          << " approxVQ=" << _approxVideoQueueDepth
+                          << " batch=" << batch.size()
+                          << " path=" << diagPathIdx
+                          << " cwnd=" << cwnd
+                          << " inFlight=" << inFlight
+                          << " headroom=" << (int64_t)(cwnd - inFlight)
+                          << " losses=" << nbLosses
+                          << " retx=" << nbRetransmit
+                          << " lostB=" << totalBytesLost
+                          << " stale=" << _dgramDroppedStale.load()
+                          << " staleAt=" << _videoBacklog.blocked() << '/' << _videoBacklog.starved()
+                          << (_failoverCnxQueue ? " [FAILOVER-CNXQ]" : "");
+        }
         // §K.16: cwnd 警戒。§LOGDROP-1127：門檻改成相對值（48×MTU 與 0.2×bw×rtt 取大者），
         // 且只在佇列裡真的有東西（pending>0）時警告、每 60 秒最多一行——原本寫死的 200 KB
         // 讓 2.2 Mbps 的連結永遠達不到，97% 的警告都是誤報。
@@ -3634,7 +3654,7 @@ namespace quic_server {
           if (!e.session) {
             continue;
           }
-          e.session->acctDump();  // §Q-ACCT
+          e.session->acctDump(true);  // §Q-ACCT
           // §Q-CNX-ATOMIC-FIX：先清 ready 再清 _cnx——sender 執行緒只讀
           // _ready，store 之後不會再進入任何 send 路徑。
           e.session->_ready.store(false, std::memory_order_release);

@@ -61,6 +61,14 @@ namespace fruc_srv_auto {
     return 300.0;
   }
 
+  /**
+   * §LOG-TRIM（2026-12-23）：「server 10s」統計行現在要不要印。
+   * 開場第一行、已停用、或平均成本超過預算一半的一段＝10 秒一行（出問題時線索照舊）；其餘 30 秒一行。
+   */
+  constexpr bool stats_line_due(double secs, bool first, bool auto_off, double avg_cost_ms, double budget) noexcept {
+    return secs >= 30.0 || (secs >= 10.0 && (first || auto_off || avg_cost_ms > budget * 0.5));
+  }
+
   /// 每幀預算（ms）＝1000／主機目標出幀率。fps ≤ 0 當 60。
   inline double budget_ms(int fps) noexcept {
     return 1000.0 / static_cast<double>(fps > 0 ? fps : 60);

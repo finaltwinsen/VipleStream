@@ -373,3 +373,12 @@ TEST(FrucSrvAutoOff, MemoryExpiresAndForgets) {
   mem.forget(k);
   EXPECT_FALSE(mem.lookup(k, t0).known);
 }
+
+TEST(FrucSrvAutoOff, StatsLineEveryTenSecondsOnlyWhenNotable) {
+  EXPECT_FALSE(stats_line_due(9.9, true, true, 20.0, 16.7));
+  EXPECT_TRUE(stats_line_due(10.0, true, false, 1.0, 16.7));  // 開場第一行
+  EXPECT_FALSE(stats_line_due(10.0, false, false, 1.0, 16.7));  // 正常：等到 30 秒
+  EXPECT_TRUE(stats_line_due(30.0, false, false, 1.0, 16.7));
+  EXPECT_TRUE(stats_line_due(10.0, false, true, 1.0, 16.7));  // 已停用
+  EXPECT_TRUE(stats_line_due(10.0, false, false, 9.0, 16.7));  // 超過預算一半
+}

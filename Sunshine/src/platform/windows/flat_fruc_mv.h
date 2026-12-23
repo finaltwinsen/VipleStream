@@ -146,6 +146,7 @@ namespace platf::dxgi {
 
     // 10 秒統計
     std::chrono::steady_clock::time_point stat_t0_ {};
+    bool stat_logged_ = false;  ///< §LOG-TRIM：這一場印過統計行了（第一行 10 秒就印）
     uint32_t st_frames_ = 0;
     uint32_t st_static_ = 0;
     uint64_t st_bytes_ = 0;

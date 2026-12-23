@@ -1140,13 +1140,21 @@ namespace input {
     // [VIPLE-DIAG] Log key events for modifier/IME debugging
     if (is_modifier(keyCode)) {
       auto mapped = map_keycode(keyCode);
-      BOOST_LOG(info) << "[VIPLE-DIAG] passthrough: keyCode=0x" << std::hex << keyCode
-                      << " mapped=0x" << mapped << std::dec
-                      << " release=" << release
-                      << " flags=0x" << (int)packet->flags
-                      << " modifiers=0x" << (int)packet->modifiers
-                      << " synthetic=0x" << (int)synthetic_modifiers
-                      << " shortcutFlags=" << input->shortcutFlags;
+#ifdef _WIN32
+      // §LOG-TRIM：Windows 緊接著還有 keyboard_update 那一行，內容重複。只在這一層改了什麼（換鍵、補修飾鍵、組合鍵）時才印
+      const bool worth_logging = mapped != keyCode || synthetic_modifiers != 0 || input->shortcutFlags != 0;
+#else
+      constexpr bool worth_logging = true;
+#endif
+      if (worth_logging) {
+        BOOST_LOG(info) << "[VIPLE-DIAG] passthrough: keyCode=0x" << std::hex << keyCode
+                        << " mapped=0x" << mapped << std::dec
+                        << " release=" << release
+                        << " flags=0x" << (int) packet->flags
+                        << " modifiers=0x" << (int) packet->modifiers
+                        << " synthetic=0x" << (int) synthetic_modifiers
+                        << " shortcutFlags=" << input->shortcutFlags;
+      }
     }
 
     send_key_and_modifiers(keyCode, release, packet->flags, synthetic_modifiers);

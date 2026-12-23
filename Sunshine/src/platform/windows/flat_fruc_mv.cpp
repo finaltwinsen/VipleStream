@@ -732,11 +732,13 @@ namespace platf::dxgi {
   void flat_mv_estimator_t::log_stats() {
     const auto now = std::chrono::steady_clock::now();
     const double secs = std::chrono::duration<double>(now - stat_t0_).count();
-    if (secs < 10.0 || st_frames_ == 0) {
+    if (secs < 10.0 || st_frames_ == 0 ||
+        !fruc_srv_auto::stats_line_due(secs, !stat_logged_, auto_off_, st_cpu_ms_ / st_frames_, fruc_srv_auto::budget_ms(fps_))) {
       return;
     }
+    stat_logged_ = true;
     const uint32_t moving = st_frames_ - st_static_;
-    BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server 10s: frames="sv << st_frames_ << " static="sv << st_static_
+    BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server "sv << std::lround(secs) << "s: frames="sv << st_frames_ << " static="sv << st_static_
                     << " kbps="sv << (int) (st_bytes_ * 8.0 / 1000.0 / secs)
                     << " bytes/frame="sv << (int) (st_bytes_ / st_frames_)
                     << " gpu_ms="sv << (st_gpu_n_ ? st_gpu_ms_ / st_gpu_n_ : 0.0)
