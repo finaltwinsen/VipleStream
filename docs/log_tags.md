@@ -4806,7 +4806,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] gateway: [page] link lost <silent|connect-timeout|closed-<代碼>|refused> attempt=<N>   （頁面還活著、是連線斷掉；silent＝送出 ping 後 8 秒沒收到東西）
 [VIPLE-BROWSER] gateway: [page] <page|worker> stalled <N> ms   （頁面主執行緒／串流 worker 卡住）
 [VIPLE-BROWSER] gateway: [page] shown=<N>fps [blended=<N>] empty=<N> dropped=<N> depth=<0|1> via=<ws|rtc> rtt=<ms> decode=<ms> audio=<ms> underruns=<累計>   （每 30 秒；empty＝下一張晚到的次數，blended＝補出來的張數，depth＝為了抖動多留的張數）
-[VIPLE-BROWSER] gateway: [page] blend on | blend off no-webgl2 | blend ok <ms> <寬>x<高> | blend off too-slow <ms> <寬>x<高>   （補幀：每張在這台裝置上要多久）
+[VIPLE-BROWSER] gateway: [page] blend on | blend off no-webgl2 | blend ok <ms> upload <ms> <寬>x<高> | blend off too-slow <ms> upload <ms> <寬>x<高>   （補幀：每張在這台裝置上要多久，upload＝其中把畫面交給顯示卡的時間）
 [VIPLE-BROWSER] gateway: [page] no data for <N> ms   （線路停住，恢復後才印）
 [VIPLE-BROWSER] gateway: [page] rtc not connected mine=<種類:數量,…> host=<種類:數量,…>   （WebRTC 接不通時兩邊的候選；兩邊都有 srflx 還接不通＝NAT 擋住）
 [VIPLE-BROWSER] gateway: [page] previous page <disappeared|was closed> while streaming: <秒> s ago, ran <秒> s, heap=<MB> hidden=… link=… via=… rtc=… fps=… worker=<ms>   （上一頁沒有正常離開：disappeared＝當掉或裝置斷電，was closed＝使用者關掉或重新整理；後面是最後一秒的狀態）

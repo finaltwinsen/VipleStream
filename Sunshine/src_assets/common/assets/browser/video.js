@@ -21,9 +21,9 @@ const IDLE_MS = 400; // 這麼久沒有新畫面就停下來，不算空格
 const WINDOW_DRAWS = 300;
 const MANY_EMPTY = 12; // 每 300 格有這麼多格沒有新畫面，就多留一張（多一格延遲）
 const CALM_WINDOWS = 6;
-// 補幀：前幾張先量這張顯示卡要多久，太慢就不補。兩次更新之間只有 16 ms，還要留給解碼與合成
+// 補幀：前幾張先量這張顯示卡要多久，太慢就不補。兩張影像之間有 33 ms，做一次；量的時候每一步都等它畫完，比平常慢
 const TRIALS = 15;
-const BLEND_MAX_MS = 10;
+const BLEND_MAX_MS = 15;
 
 // 解碼器出錯時依序換：硬體 → 瀏覽器自選 → 軟體
 const ACCEL = ['prefer-hardware', 'no-preference', 'prefer-software'];
@@ -446,8 +446,13 @@ export class VideoPipe {
   #blend({ f, m, mid }) {
     const b = this.blender;
     const began = performance.now();
+    let took = 0;
     if (this.pushed?.f !== f) {
       b.push(f);
+      if (mid && this.trials) {
+        b.finish();
+        took = performance.now() - began;
+      }
       // 向量說的是「上一張編碼的畫面」：中間掉過一張就對不上
       this.pushed = { f, n: m?.n, next: this.pushed && m && this.pushed.n + 1 === m.n };
       if (this.size !== b.w * 65536 + b.h) {
@@ -459,7 +464,7 @@ export class VideoPipe {
       if (!this.pushed.next || !b.between(m)) return;
       this.count.drawn++;
       this.count.blended++;
-      if (this.trials) this.#judge(b, began);
+      if (this.trials) this.#judge(b, began, took);
       return;
     }
     b.current();
@@ -468,13 +473,13 @@ export class VideoPipe {
   }
 
   /** 前幾次等顯示卡真的畫完，看趕不趕得上 */
-  #judge(b, began) {
+  #judge(b, began, upload) {
     b.finish();
-    this.trials.push(performance.now() - began);
+    this.trials.push([performance.now() - began, upload]);
     if (this.trials.length < TRIALS) return;
-    const ms = this.trials.sort((x, y) => x - y)[TRIALS >> 1];
+    const [ms, up] = this.trials.sort((x, y) => x[0] - y[0])[TRIALS >> 1];
     this.trials = null;
     if (ms > BLEND_MAX_MS) b.between = () => false;
-    this.cb.onEvent(`blend ${ms > BLEND_MAX_MS ? 'off too-slow' : 'ok'} ${ms.toFixed(1)} ms ${b.w}x${b.h}`);
+    this.cb.onEvent(`blend ${ms > BLEND_MAX_MS ? 'off too-slow' : 'ok'} ${ms.toFixed(1)} ms upload ${up.toFixed(1)} ms ${b.w}x${b.h}`);
   }
 }
