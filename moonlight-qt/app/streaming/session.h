@@ -220,6 +220,10 @@ signals:
 
     void launchWarningsChanged();
 
+    // §RELEASE-GATE：start() 在等上一場清理。true＝已經等了一陣子（還可以離開）；false＝等完了，這一場馬上要開始。
+    // 只在主執行緒發；false 是同步處理完才往下走（串流頁要先關掉介面的手把導覽，SDL 的手把才交給這一場）
+    void previousSessionWait(bool waiting);
+
 private:
     void exec();
 
@@ -613,7 +617,8 @@ private:
     static CONNECTION_LISTENER_CALLBACKS k_ConnCallbacks;
     static Session* s_ActiveSession;
     static QSemaphore s_ActiveSessionSemaphore;
-    bool m_StartCancelled = false;           // §RELEASE-GATE：見 cancelStart()。這三個只在主執行緒用
+    bool m_StartCancelled = false;           // §RELEASE-GATE：見 cancelStart()。以下幾個只在主執行緒用
     bool m_Started = false;
+    bool m_PreviousSessionWaitNotified = false;  // §RELEASE-GATE：這次等待已經發過 previousSessionWait(true)
     long long m_PreviousSessionWaitMs = -1;  // §RELEASE-GATE：開始等上一場清理的時刻；-1＝沒在等。只在主執行緒用
 };

@@ -4404,6 +4404,9 @@ private:
 
         // Finish cleanup of the connection state
         LiStopConnection();
+        // §STARTUP-SUM：摘要在這裡就組好。下面送 /cancel 最久要 30 秒，這段時間使用者可能已經開了下一場，
+        // 它的 initialize() 會把同一份時間軸歸零，等到最後才讀就是讀到下一場的
+        const std::string startupSum = StartupSummary::format(StartupSummary::current(), LiGetIdrRequestCount());
         // §REVIEW-1119：主迴圈那次排水時連線執行緒還能再推進帶 SDL_malloc 的事件。
         // LiStopConnection 會等那些執行緒停，這裡再排一次才收得到最後那一批（視窗建立失敗、沒走到主迴圈排水的也靠這次）。
         // 這次執行緒已停，不設上限，避免主迴圈那次為了不被灌住而提早停、漏掉剩下的。
@@ -4472,9 +4475,8 @@ private:
             m_Session->m_VipleStreamStarted = false;
             const quint32 sec = (SDL_GetTicks() - m_Session->m_VipleStreamStartTicks) / 1000;
             const QByteArray streamIdLog = vipleStreamIdForLog(m_Session->m_VipleStreamId);
-            // §STARTUP-SUM：開場各階段毫秒與整場 IDR 次數。LiStopConnection 之後計數仍在（下一場開始才歸零）。
+            // §STARTUP-SUM：開場各階段毫秒與整場 IDR 次數。LiStopConnection 之後就組好了（見上面）。
             // 排在 end 前面：logdrop 以 end 行切場次的範圍
-            const std::string startupSum = StartupSummary::format(StartupSummary::current(), LiGetIdrRequestCount());
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-STARTUP-SUM] id=%s %s",
                         streamIdLog.constData(),
@@ -8755,6 +8757,11 @@ void Session::start()
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-RELEASE-GATE] waiting for the previous session to finish cleaning up (it may still be sending /cancel)");
         }
+        // 多半幾十毫秒就等完；開關一次介面的手把導覽比那還久，等超過半秒才通知
+        else if (!m_PreviousSessionWaitNotified && startupNowMs() - m_PreviousSessionWaitMs >= 500) {
+            m_PreviousSessionWaitNotified = true;
+            emit previousSessionWait(true);
+        }
         QTimer::singleShot(20, this, &Session::start);
         return;
     }
@@ -8762,6 +8769,9 @@ void Session::start()
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-RELEASE-GATE] waited %lld ms for the previous session",
                     startupNowMs() - m_PreviousSessionWaitMs);
         m_PreviousSessionWaitMs = -1;
+        // 沒發過 true 也發：等的途中別頁蓋上來時，串流頁的 onDeactivating 會把手把導覽打開
+        m_PreviousSessionWaitNotified = false;
+        emit previousSessionWait(false);
     }
 
     m_Started = true;

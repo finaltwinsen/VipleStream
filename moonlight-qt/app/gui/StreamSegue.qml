@@ -91,6 +91,22 @@ Item {
         console.error(text)
     }
 
+    // §RELEASE-GATE：等上一場清理時（主機收遊戲可能要十幾秒）手把導覽早已關掉，B 鍵離不開這一頁，只有鍵盤 Esc 可以。
+    // 等的期間打開；等完、這一場真的要開始之前關回去（Session 同步等這裡做完，才初始化自己的手把）
+    function previousSessionWait(waiting)
+    {
+        if (waiting) {
+            SdlGamepadKeyNavigation.enable()
+        }
+        else {
+            SdlGamepadKeyNavigation.disable()
+        }
+    }
+
+    // 這一頁只能返回：手把的 X／Y／Start 會送出開設定頁的按鍵，不要讓設定頁疊在等待中的場次上面
+    Keys.onMenuPressed: function(event) { event.accepted = true }
+    Keys.onHangupPressed: function(event) { event.accepted = true }
+
     function quitStarting()
     {
         // Avoid the push transition animation
@@ -225,6 +241,7 @@ Item {
         session.quitStarting.connect(quitStarting)
         session.sessionFinished.connect(sessionFinished)
         session.readyForDeletion.connect(sessionReadyForDeletion)
+        session.previousSessionWait.connect(previousSessionWait)
 
         // Ensure the SystemProperties async thread is finished,
         // since it may currently be using the SDL video subsystem
