@@ -29,6 +29,7 @@
 #include "display_device.h"
 #include "file_transfer.h"
 #include "globals.h"
+#include "loggable_command.h"
 #include "logging.h"
 #include "platform/common.h"
 #include "src/utf_utils.h"
@@ -180,6 +181,14 @@ namespace proc {
     }
   }
 
+  namespace {
+    /// §REVIEW-1224 S4v-2：使用者設定的指令只在 debug 等級寫完整內容與工作目錄；info 只留程式名稱與其餘長度
+    void log_command(std::string_view what, const std::string &cmd, const boost::filesystem::path &working_dir) {
+      BOOST_LOG(info) << what << '[' << loggable::command(cmd) << ']';
+      BOOST_LOG(debug) << what << '[' << cmd << "] in ["sv << working_dir << ']';
+    }
+  }  // namespace
+
   boost::filesystem::path find_working_directory(const std::string &cmd, boost::process::v1::environment &env) {
     // Parse the raw command string into parts to get the actual command portion
     std::vector<std::string> parts;
@@ -190,11 +199,11 @@ namespace proc {
       parts = boost::program_options::split_unix(cmd);
 #endif
     } catch (boost::escaped_list_error &err) {
-      BOOST_LOG(error) << "Boost failed to parse command ["sv << cmd << "] because " << err.what();
+      BOOST_LOG(error) << "Boost failed to parse command ["sv << loggable::command(cmd) << "] because " << err.what();
       return boost::filesystem::path();
     }
     if (parts.empty()) {
-      BOOST_LOG(error) << "Unable to parse command: "sv << cmd;
+      BOOST_LOG(error) << "Unable to parse command: "sv << loggable::command(cmd);
       return boost::filesystem::path();
     }
 
@@ -221,7 +230,7 @@ namespace proc {
         cmd_path = boost::process::v1::search_path(parts.at(0));
       }
       if (cmd_path.empty()) {
-        BOOST_LOG(error) << "Unable to find executable ["sv << parts.at(0) << "]. Is it in your PATH?"sv;
+        BOOST_LOG(error) << "Unable to find executable ["sv << loggable::program(parts.at(0)) << "]. Is it in your PATH?"sv;
         return boost::filesystem::path();
       }
     }
@@ -426,10 +435,10 @@ namespace proc {
       launch = [cmd = _app.cmd, elevated = _app.elevated, env = _env]() {
         boost::filesystem::path working_dir;  // steam:// 網址沒有工作目錄（同 find_working_directory()）
         std::error_code ec;
-        BOOST_LOG(info) << "Executing: ["sv << cmd << ']';
+        log_command("Executing: "sv, cmd, working_dir);
         auto child = platf::run_command(elevated, true, cmd, working_dir, env, nullptr, ec, nullptr);
         if (ec) {
-          BOOST_LOG(warning) << "Couldn't run ["sv << cmd << "]: System: "sv << utf_utils::errmsg(ec);
+          BOOST_LOG(warning) << "Couldn't run ["sv << loggable::command(cmd) << "]: System: "sv << utf_utils::errmsg(ec);
         } else {
           child.detach();
         }
@@ -839,11 +848,11 @@ namespace proc {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(cmd.do_cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Executing Do Cmd: ["sv << cmd.do_cmd << ']';
+      log_command("Executing Do Cmd: "sv, cmd.do_cmd, working_dir);
       auto child = platf::run_command(cmd.elevated, true, cmd.do_cmd, working_dir, _env, _pipe.get(), ec, nullptr);
 
       if (ec) {
-        BOOST_LOG(error) << "Couldn't run ["sv << cmd.do_cmd << "]: System: "sv << utf_utils::errmsg(ec);
+        BOOST_LOG(error) << "Couldn't run ["sv << loggable::command(cmd.do_cmd) << "]: System: "sv << utf_utils::errmsg(ec);
         // We don't want any prep commands failing launch of the desktop.
         // This is to prevent the issue where users reboot their PC and need to log in with Sunshine.
         // permission_denied is typically returned when the user impersonation fails, which can happen when user is not signed in yet.
@@ -863,12 +872,12 @@ namespace proc {
 
       child.wait(ec);
       if (ec) {
-        BOOST_LOG(error) << '[' << cmd.do_cmd << "] wait failed with error code ["sv << ec << ']';
+        BOOST_LOG(error) << '[' << loggable::command(cmd.do_cmd) << "] wait failed with error code ["sv << ec << ']';
         return -1;
       }
       auto ret = child.exit_code();
       if (ret != 0) {
-        BOOST_LOG(error) << '[' << cmd.do_cmd << "] exited with code ["sv << ret << ']';
+        BOOST_LOG(error) << '[' << loggable::command(cmd.do_cmd) << "] exited with code ["sv << ret << ']';
         return -1;
       }
     }
@@ -877,10 +886,10 @@ namespace proc {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Spawning ["sv << cmd << "] in ["sv << working_dir << ']';
+      log_command("Spawning "sv, cmd, working_dir);
       auto child = platf::run_command(_app.elevated, true, cmd, working_dir, _env, _pipe.get(), ec, nullptr);
       if (ec) {
-        BOOST_LOG(warning) << "Couldn't spawn ["sv << cmd << "]: System: "sv << utf_utils::errmsg(ec);
+        BOOST_LOG(warning) << "Couldn't spawn ["sv << loggable::command(cmd) << "]: System: "sv << utf_utils::errmsg(ec);
       } else {
         child.detach();
       }
@@ -912,10 +921,10 @@ namespace proc {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(_app.cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Executing: ["sv << _app.cmd << "] in ["sv << working_dir << ']';
+      log_command("Executing: "sv, _app.cmd, working_dir);
       _process = platf::run_command(_app.elevated, true, _app.cmd, working_dir, _env, _pipe.get(), ec, &_process_group);
       if (ec) {
-        BOOST_LOG(warning) << "Couldn't run ["sv << _app.cmd << "]: System: "sv << utf_utils::errmsg(ec);
+        BOOST_LOG(warning) << "Couldn't run ["sv << loggable::command(_app.cmd) << "]: System: "sv << utf_utils::errmsg(ec);
 #ifdef _WIN32
         if (ec == std::errc::permission_denied && platf::is_running_as_system() && !platf::console::query().user_on_console) {
           return proc::ERR_NEEDS_LOGIN;
@@ -1046,7 +1055,7 @@ namespace proc {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(cmd.undo_cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Executing Undo Cmd: ["sv << cmd.undo_cmd << ']';
+      log_command("Executing Undo Cmd: "sv, cmd.undo_cmd, working_dir);
       auto child = platf::run_command(cmd.elevated, true, cmd.undo_cmd, working_dir, _env, _pipe.get(), ec, nullptr);
 
       if (ec) {

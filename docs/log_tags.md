@@ -1177,9 +1177,15 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
 
 ### 5b-1. 機密與權限（M1b 起，Windows server）
 
-- `config: 'relay_psk' = <redacted len=N>`：`config::is_secret_key()` 為真的鍵（`relay_psk`、`relay_url`、結尾
+- `config: 'relay_psk' = <redacted len=N>`：`config::is_secret_key()` 為真的鍵（`relay_psk`、`relay_url`、2.1.196 起加上值是指令列的 `global_prep_cmd`、`vr_launch_hooks`、結尾
   `_psk`／`_password`／`_secret`／`_token`／`_key`）在 config dump 一律遮蔽；兩個輸出點（`apply_config` 與
   `main.cpp` 重印）都遮。
+- 指令的寫法（§REVIEW-1224，2.1.196 起）：`Executing: […]`、`Executing Do Cmd: […]`、`Executing Undo Cmd: […]`、`Spawning […]`、
+  `Couldn't run […]`、`… running with PID <pid>`、`Resolved user-provided command '…' to '…'` 只留程式名稱與其餘長度，例如
+  `[curl.exe +84 chars]`；網址只留協定（`[steam://... +20 chars]`），認不出檔名的印 `<command>`。完整指令列與工作目錄在 debug 等級的同名行
+  （`… [<完整指令>] in [<目錄>]`、`PID <pid> command [<完整指令>]`）。格式在 `src/loggable_command.h`。
+- `Saving an application; the list has <n> entries`：網頁介面儲存一個應用程式（原本印整份清單）。
+- `config: … vr_launch_hooks: entry <n> <原因>`：那一項寫錯被略過；只說第幾項，不印內容。
 - `[RELAY] Target: wss://<host#xxxxxxxx>:443`：relay 連線 log 不印 host 原文，改印 SHA-256 前 8 hex。
 - `[VIPLE-SEC] config-acl tightened files=N skipped=M`：server（SYSTEM）啟動時把 `config\` 頂層的
   `sunshine.conf`、conf 備份、`sunshine*.log*`、`viplestream-svc.log`、`sunshine-cli.log`、`sunshine_state.json`
@@ -2893,7 +2899,7 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 
 ```
 [VIPLE-STEAM-RELAUNCH] <遊戲>: the previous run is still closing - the game starts once it is gone   ← 平面：/launch 照常回應、串流照常開，啟動指令先不跑
-[VIPLE-STEAM-RELAUNCH] app=<appid>: the previous run has closed - starting the game now (waited <ms> ms)   ← 看門狗在舊的行程消失後才跑啟動指令（下一行是 Executing: [steam://…]）
+[VIPLE-STEAM-RELAUNCH] app=<appid>: the previous run has closed - starting the game now (waited <ms> ms)   ← 看門狗在舊的行程消失後才跑啟動指令（下一行是 Executing: [steam://... +<n> chars]）
 [VIPLE-STEAM-RELAUNCH] <遊戲>: the previous run is still closing - VR startup waits for it        ← VR：編排器停在 PRECHECK 等，等完印下一行
 [VIPLE-VR-ORCH] step=previous-run-closed result=ok|fail reason=timeout ms=<等了多久>
 ```

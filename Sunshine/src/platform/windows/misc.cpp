@@ -54,6 +54,7 @@
 #include "src/config.h"
 #include "src/entry_handler.h"
 #include "src/globals.h"
+#include "src/loggable_command.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/send_deadline.h"
@@ -707,7 +708,9 @@ namespace platf {
       // §REVIEW-1215 R013：只要行程真的啟動就必須回傳 child，不能因呼叫端殘留的 ec 把已啟動行程當成失敗而關掉 handle
       // If the launch was successful, create a new bp::child object representing the new process
       auto child = bp::child((bp::pid_t) process_info.dwProcessId);
-      BOOST_LOG(info) << cmd << " running with PID "sv << child.id();
+      // §REVIEW-1224 S4v-2：指令是使用者的內容，info 只留程式名稱與其餘長度
+      BOOST_LOG(info) << loggable::command(cmd) << " running with PID "sv << child.id();
+      BOOST_LOG(debug) << "PID "sv << child.id() << " command ["sv << cmd << ']';
       return child;
     }
 
@@ -975,7 +978,7 @@ namespace platf {
     auto raw_cmd_parts = boost::program_options::split_winmain(raw_cmd_w);
     if (raw_cmd_parts.empty()) {
       // This is highly unexpected, but we'll just return the raw string and hope for the best.
-      BOOST_LOG(warning) << "Failed to split command string: "sv << raw_cmd;
+      BOOST_LOG(warning) << "Failed to split command string: "sv << loggable::command(raw_cmd);
       return utf_utils::from_utf8(raw_cmd);
     }
 
@@ -1041,7 +1044,7 @@ namespace platf {
       //
       // FIXME: Maybe we can improve this in the future.
       if (res == HRESULT_FROM_WIN32(ERROR_NO_ASSOCIATION)) {
-        BOOST_LOG(warning) << "Using trampoline to handle target: "sv << raw_cmd;
+        BOOST_LOG(warning) << "Using trampoline to handle target: "sv << loggable::command(raw_cmd);
         std::wcscpy(shell_command_string.data(), L"cmd.exe /c start \"\" /wait \"%1\" %*");
         needs_cmd_escaping = true;
 
@@ -1057,7 +1060,7 @@ namespace platf {
     }
 
     if (res != S_OK) {
-      BOOST_LOG(warning) << "Failed to query command string for raw command: "sv << raw_cmd << " ["sv << util::hex(res).to_string_view() << ']';
+      BOOST_LOG(warning) << "Failed to query command string for raw command: "sv << loggable::command(raw_cmd) << " ["sv << util::hex(res).to_string_view() << ']';
       return utf_utils::from_utf8(raw_cmd);
     }
 
@@ -1172,7 +1175,8 @@ namespace platf {
       match_pos += match_replacement.size();
     }
 
-    BOOST_LOG(info) << "Resolved user-provided command '"sv << raw_cmd << "' to '"sv << cmd_string << '\'';
+    BOOST_LOG(info) << "Resolved user-provided command '"sv << loggable::command(raw_cmd) << "' to '"sv << loggable::command(utf_utils::to_utf8(cmd_string)) << '\'';
+    BOOST_LOG(debug) << "Resolved user-provided command '"sv << raw_cmd << "' to '"sv << cmd_string << '\'';
     return cmd_string;
   }
 

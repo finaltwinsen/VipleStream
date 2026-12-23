@@ -1016,8 +1016,9 @@ namespace confighttp {
       nlohmann::json output_tree;
       nlohmann::json input_tree = nlohmann::json::parse(ss);
       std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-      BOOST_LOG(info) << file;
       nlohmann::json file_tree = nlohmann::json::parse(file);
+      // §REVIEW-1224 S4v-1：只記筆數，應用程式清單（名稱、指令、路徑、環境變數）是使用者的內容
+      BOOST_LOG(info) << "Saving an application; the list has "sv << (file_tree.contains("apps") && file_tree["apps"].is_array() ? file_tree["apps"].size() : 0) << " entries"sv;
 
       if (input_tree["prep-cmd"].empty()) {
         input_tree.erase("prep-cmd");

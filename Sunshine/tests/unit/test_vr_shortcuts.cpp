@@ -268,3 +268,21 @@ TEST(VrShortcuts, ExistingPadTokensStayPutWhenDirectIsAdded) {
   EXPECT_EQ(vr::shortcuts::pad_for("1623730,direct,touch", "1623730"), std::optional<bool> {false});
   EXPECT_TRUE(vr::shortcuts::direct_for("1623730,direct,touch", "1623730"));
 }
+
+// §REVIEW-1224 S4v-2：寫錯的項目只說是第幾項，不印內容
+TEST(VrLaunchHooks, WarningsNameTheEntryNotItsContent) {
+  std::vector<std::string> warnings;
+  const auto hooks = vr::shortcuts::parse_hooks(
+    "1623730|5|good.exe -a;;1623730|tool --key hunter2;;1623730|exe:a\\b.exe|x hunter2;;abc|5|x hunter2;;1|601|x hunter2",
+    [&](const std::string &message) {
+      warnings.push_back(message);
+    }
+  );
+  ASSERT_EQ(hooks.size(), 1u);
+  EXPECT_EQ(hooks[0].command, "good.exe -a");
+  ASSERT_EQ(warnings.size(), 4u);
+  for (std::size_t i = 0; i < warnings.size(); ++i) {
+    EXPECT_NE(warnings[i].find("entry " + std::to_string(i + 2) + ' '), std::string::npos) << warnings[i];
+    EXPECT_EQ(warnings[i].find("hunter2"), std::string::npos) << warnings[i];
+  }
+}

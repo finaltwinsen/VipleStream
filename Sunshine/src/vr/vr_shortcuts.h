@@ -312,6 +312,11 @@ namespace vr::shortcuts {
       }
       return true;
     };
+    // §REVIEW-1224 S4v-2：警告只說第幾項，不印那一項的內容（後半段是使用者寫的指令列）
+    int entry = 0;
+    const auto reject = [&](const char *why) {
+      warn("vr_launch_hooks: entry " + std::to_string(entry) + ' ' + why);
+    };
     std::size_t pos = 0;
     while (pos <= text.size()) {
       const auto end = text.find(";;", pos);
@@ -320,10 +325,11 @@ namespace vr::shortcuts {
       if (raw.empty()) {
         continue;
       }
+      ++entry;
       const auto p1 = raw.find('|');
       const auto p2 = p1 == std::string_view::npos ? std::string_view::npos : raw.find('|', p1 + 1);
       if (p2 == std::string_view::npos) {
-        warn(std::string {"vr_launch_hooks: entry needs <appid>|<delay>|<command>: "} + std::string {raw.substr(0, 60)});
+        reject("needs <appid>|<delay>|<command>");
         continue;
       }
       const auto id = trim(raw.substr(0, p1));
@@ -344,13 +350,13 @@ namespace vr::shortcuts {
           name_ok = name_ok && ok;
         }
         if (!name_ok) {
-          warn(std::string {"vr_launch_hooks: invalid exe name: "} + std::string {raw.substr(0, 60)});
+          reject("has an invalid exe name");
           continue;
         }
         wait_exe.assign(name);
       }
       if (!digits(id, 10) || !digits(when, 3) || cmd.empty() || cmd.size() > 1000) {
-        warn(std::string {"vr_launch_hooks: invalid app id, timing or command: "} + std::string {raw.substr(0, 60)});
+        reject("has an invalid app id, timing or command");
         continue;
       }
       int d = 0;
@@ -358,7 +364,7 @@ namespace vr::shortcuts {
         d = d * 10 + (c - '0');
       }
       if (d > 600) {
-        warn(std::string {"vr_launch_hooks: delay over 600 s: "} + std::string {raw.substr(0, 60)});
+        reject("has a delay over 600 s");
         continue;
       }
       out.push_back(hook_t {std::string {id}, d, std::move(wait_exe), std::string {cmd}});

@@ -87,6 +87,10 @@ namespace config {
     if (key == "relay_psk"sv || key == "relay_url"sv) {
       return true;
     }
+    // §REVIEW-1224 S4v-2：這兩個鍵的值是使用者自己寫的指令列，可能帶著別的服務的憑證；log 只留長度
+    if (key == "global_prep_cmd"sv || key == "vr_launch_hooks"sv) {
+      return true;
+    }
     for (const auto suffix : {"_psk"sv, "_password"sv, "_secret"sv, "_token"sv, "_key"sv}) {
       if (key.ends_with(suffix)) {
         return true;
