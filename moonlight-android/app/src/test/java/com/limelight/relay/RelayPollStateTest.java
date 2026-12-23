@@ -99,6 +99,17 @@ public class RelayPollStateTest {
     }
 
     @Test
+    public void aFailedProxyCountsAsNotFoundForAWhile() {
+        state.lookedUp(KEY, result(true, "192.0.2.1"), 0);
+        state.proxied(0);
+        state.proxyFailed(KEY, 1000);
+        assertFalse(state.proxiedRecently(KEY, 1001));
+        assertFalse(state.cachedLookup(KEY, 15999, true).success);
+        assertNull(state.cachedLookup(KEY, 15999, false));  // 判離線之前照樣重問
+        assertNull(state.cachedLookup(KEY, 16000, true));
+    }
+
+    @Test
     public void clearForgetsEverything() {
         state.lookedUp(KEY, result(true, "192.0.2.1"), 0);
         state.proxied(0);

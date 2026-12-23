@@ -268,7 +268,7 @@ public class ComputerManagerService extends Service {
             }
         }
         if (relayDetails == null || !details.uuid.equals(relayDetails.uuid)) {
-            relay.clear();
+            relay.proxyFailed(key, SystemClock.elapsedRealtime());
             return false;
         }
         relay.proxied(SystemClock.elapsedRealtime());

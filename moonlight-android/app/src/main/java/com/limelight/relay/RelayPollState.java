@@ -4,7 +4,7 @@ package com.limelight.relay;
  * 輪詢一台主機時的中繼查詢規則（每台一份）：什麼時候問中繼、答案可以沿用多久。間隔與桌面 client 的
  * computermanager.cpp 相同（kRelayLookupCacheOkMs 等三個）。
  *
- * <p>答案跟著 key 走：中繼網址、金鑰、這台裝置的網路，三個有一個變了就重問。主機那邊換了網路時，轉送失敗就馬上丟掉
+ * <p>答案跟著 key 走：中繼網址、金鑰、這台裝置的網路，三個有一個變了就重問。主機那邊換了網路時，轉送失敗就不再用
  * 舊答案，轉送成功也最多沿用 {@link #LOOKUP_OK_MS}。
  */
 public final class RelayPollState {
@@ -60,7 +60,15 @@ public final class RelayPollState {
         proxiedAtMs = nowMs;
     }
 
-    /** 忘掉查過的東西：轉送失敗、使用者叫醒主機，或配對狀態變了。 */
+    /**
+     * 查得到主機、但轉送失敗：當成查不到，隔一段時間再問。整個忘掉的話每一輪都會查詢加轉送兩次；主機一直拒絕這支手機時
+     * 會沒完沒了。判離線之前本來就會重問（failureCounts＝false），偶爾失敗一次不會閃成離線。
+     */
+    public synchronized void proxyFailed(String key, long nowMs) {
+        lookedUp(key, new RelayClient.LookupResult(), nowMs);
+    }
+
+    /** 忘掉查過的東西：使用者叫醒主機，或配對狀態變了。 */
     public synchronized void clear() {
         key = null;
         proxied = false;
