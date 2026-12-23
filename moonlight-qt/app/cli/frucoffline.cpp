@@ -112,6 +112,14 @@ int runFrucOffline(const FrucOfflineCommandLineParser& args)
         SDL_DestroyWindow(window);
         return 14;
     }
+    // §FRUC-SESSION：Vulkan 只剩主機協力補幀，沒有主機的向量就沒有補幀可量；硬體路徑也不收這裡餵的 CPU 影格
+    if (!renderer->canInterpolate()) {
+        fprintf(stderr, "[fruc-offline] the Vulkan renderer interpolates only with motion vectors from a host; "
+                        "use \"fruc-offline d3d11\" instead\n");
+        delete renderer;
+        SDL_DestroyWindow(window);
+        return 17;
+    }
     fprintf(stderr, "[fruc-offline] renderer initialized; feeding frames...\n");
 
     // RGB24 → NV12，BT.709 narrow（對齊引擎 NV12→RGB sampler 的 BT.709 narrow，見下方

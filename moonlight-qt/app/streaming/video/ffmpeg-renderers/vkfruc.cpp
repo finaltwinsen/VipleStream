@@ -159,21 +159,6 @@ static bool vkfrucWantNvOfFromUserOrEnv()
     auto* prefs = StreamingPreferences::get();
     return prefs && prefs->vkfrucEnableNvOf;
 }
-static bool vkfrucWantTripleFromUserOrEnv()
-{
-    if (qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0) return true;
-    auto* prefs = StreamingPreferences::get();
-    return prefs && prefs->vkfrucEnableTriple;
-}
-// v1.4.153 §R2-γ — 主動 vs 被動補幀模式 (Vulkan only).
-static bool vkfrucWantPassiveMode()
-{
-    if (qEnvironmentVariableIsSet("VIPLE_VKFRUC_PASSIVE")) {
-        return qEnvironmentVariableIntValue("VIPLE_VKFRUC_PASSIVE") != 0;
-    }
-    auto* prefs = StreamingPreferences::get();
-    return prefs && prefs->vkfrucPassiveMode;
-}
 // §NO-RIFE（2026-12-21）：已移除 RIFE／NCNN 相關設定查詢與 ncnn ref count。
 
 VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpload)
@@ -200,11 +185,6 @@ VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpl
     // Bypasses FFmpeg-Vulkan hwcontext entirely (currently broken; see
     // docs/J.3.e.2.i_vulkan_native_renderer.md).
     //
-    // Preference path：當使用者在 Settings dropdown 選 Vulkan 渲染器，
-    // m_FrucMode / m_DualMode 自動開（受 enableFrameInterpolation 控制
-    // —— 沒勾補幀就只跑 single present）.  Env-var path 留給 dev/CI
-    // 測試獨立子集.
-    //
     // §J.3.f integration (2026-05-04) — m_SwMode 不再因 RS_VULKAN 自動
     // 開.  HW path 經 §J.3.f rebuild FFmpeg 8.1 + extra_hw_frames=1 +
     // overlay round-2 fix 後在 4K120 + FRUC + DUAL × 3 codec 全跑得乾淨
@@ -213,39 +193,14 @@ VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpl
     // VIPLE_VKFRUC_SW=1 作 debug override (e.g. 比較解碼品質 / HW
     // driver broken 時 fallback).
     auto* prefs = StreamingPreferences::get(nullptr);
-    bool prefsWantVulkan = prefs && prefs->rendererSelection == StreamingPreferences::RS_VULKAN;
-    // §VR：VR session 不做 FRUC（幀與 0x81 pose 一一對應）
-    bool prefsWantInterp = prefs && prefs->enableFrameInterpolation
-                           && !(LiGetVrFlags() & VIPLE_VR_SF_ENABLED);
-    // §FLAT-FRUC-SRV（2026-12-01）：Linux 端選了「主機協力」補幀時，即使 rendererSelection 是 RS_AUTO 也走 VkFrucRenderer
-    const bool prefsWantSrvAssist = prefsWantInterp && prefs &&
-        (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
-         prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
-#if !defined(Q_OS_WIN32)
-    const bool srvAssistRoute = prefsWantSrvAssist;
-#else
-    // §FRUC-SRV-VK-WIN（2.1.95）：Windows 渲染器選 Vulkan 時也在這裡做主機協力；選自動或 D3D11 的仍由 D3D11 那條路做
-    const bool srvAssistRoute = prefsWantSrvAssist && prefsWantVulkan;
-#endif
-    // §B-DUMP — VIPLE_VKFRUC_DUMP_DIR implicitly enables FRUC + DUAL so the
-    // dump path actually has interp frames to capture.  Without this, dump
-    // wouldn't activate when user only sets DUMP_DIR (their RS_D3D11 default
-    // disables FRUC, so m_FrucMode=false → createFrucComputeResources never
-    // called → initFrameDump never called → no captures).
-    bool envDumpDir = !qgetenv("VIPLE_VKFRUC_DUMP_DIR").isEmpty();
-    // §FLAT-FRUC-SRV（2026-12-02）：server 協力的 Linux 後端由 ffmpeg.cpp
-    // 直接指定 swUpload，避免依賴 VIPLE_VKFRUC_SW。Vulkan 硬解目前在
-    // NVIDIA 驅動上會在 QueueSubmit2 崩潰，這條路徑固定走 CPU 解碼上傳。
-    m_SwMode   = swUpload || qEnvironmentVariableIntValue("VIPLE_VKFRUC_SW") != 0 || envDumpDir;
-    m_FrucMode = qEnvironmentVariableIntValue("VIPLE_VKFRUC_FRUC") != 0 || ((prefsWantVulkan || srvAssistRoute) && prefsWantInterp) || envDumpDir;
-    m_DualMode = qEnvironmentVariableIntValue("VIPLE_VKFRUC_DUAL") != 0 || ((prefsWantVulkan || srvAssistRoute) && prefsWantInterp) || envDumpDir;
-    // §J.3.e.2.i.8 Phase 3d.4i — diagnostic override: forces FRUC + dual mode
-    // OFF so we can isolate whether the AV1 grey-green flicker comes from the
-    // decode path or the FRUC interpolation/dual-present blending path.
-    if (qEnvironmentVariableIntValue("VIPLE_VKFRUC_NO_FRUC") != 0) {
-        m_FrucMode = false;
-        m_DualMode = false;
-    }
+    m_SwMode = swUpload || qEnvironmentVariableIntValue("VIPLE_VKFRUC_SW") != 0;
+
+    // §FRUC-SESSION：平面串流只有主機協力補幀。主機答應送向量（expected）才準備補幀資源；探測解碼器在 /launch 之前，
+    // 那時還不知道主機答不答應，看打算不打算補（planned）。只看 expected 的話，VAAPI_VK 在探測時會因為缺資源被判成
+    // 不能用，跟開場之後真的要用的渲染器不一樣。這兩個以外的場次只顯示真實畫面。
+    // VR 不補：每張畫面對應一個頭部姿勢（0x81）。
+    m_FrucMode = (FlatMv::planned() || FlatMv::expected()) && !(LiGetVrFlags() & VIPLE_VR_SF_ENABLED);
+    m_DualMode = m_FrucMode;
     // §J.3.e.2.i.8 Phase 1.5c — when running in ONLY mode (Pacer driven by
     // synth AVFrame from native decode, no FFmpeg avcodec_send_packet),
     // force FRUC + dual mode OFF.  Phase 2.5's graphics-queue image→buffer
@@ -274,57 +229,26 @@ VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpl
         m_DualMode = false;
     }
     // §J.3.e.2.i.7 HW path：§J.3.f (2026-05-04) 後 HW 是預設，m_SwMode
-    // 只在 VIPLE_VKFRUC_SW=1（dev debug）或 DUMP_DIR 模式下才 true。
-    // §B2 2026-05-06 — TRIPLE 60→180 mode opt-in via env var or user pref.
-    // §FRUC-SRV-3X：低於 90 fps 時 uiFps/3 < 30，退回 2x，避免 swapchain 與實際倍率不一致。
+    // 只在 VIPLE_VKFRUC_SW=1（dev debug）或呼叫端指定時才 true。
+    // §B2 2026-05-06 — TRIPLE 60→180。低於 90 fps 時 uiFps/3 < 30，退回兩倍；跟 session 向主機要的幀率同一條規則。
     Session* curSess = Session::get();
     const int uiFps = (curSess && curSess->getOriginalFps() > 0)
         ? curSess->getOriginalFps()
         : (prefs ? prefs->fps : 0);
-    const bool wantTriple = vkfrucWantTripleFromUserOrEnv();
-    // 審查 12-21：session 只在「渲染器選 Vulkan，或選了主機協力」時向主機要 1/3；其他情況留著三倍設定時
-    // （例如 Linux 選自動＋一般補幀）這裡不可以排三張。主機拒絕協力時一般補幀照三倍接手，跟主機的 1/3 對得上。
-    // 環境變數與傾印模式照舊。
-    const bool tripleAllowedHere = prefsWantVulkan || prefsWantSrvAssist || envDumpDir
-        || qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0;
-    m_TripleMode = m_DualMode && m_FrucMode && tripleAllowedHere
-        && (FrucSrvTriple::activeRatioForUiFps(uiFps, wantTriple) == 3);
-
-    // v1.4.153 §R2-γ-4 — passive mode 強制 m_TripleMode=true (swapchain alloc max).
-    // m_EffectiveRatio 初始 1 (pass-through 不補幀), runtime 由 ffmpeg.cpp 升 2/3.
-    m_PassiveMode = m_FrucMode && m_DualMode && vkfrucWantPassiveMode();
-    if (m_PassiveMode) {
-        m_TripleMode = true;  // 強制 swapchain 預配 5 image 給 runtime triple
-        m_EffectiveRatio.store(1, std::memory_order_release);
-    } else {
-        // ACTIVE: 初始 ratio = m_TripleMode ? 3 : 2.
-        m_EffectiveRatio.store(m_TripleMode ? 3 : (m_DualMode ? 2 : 1),
-                               std::memory_order_release);
-    }
-
-    // §FLAT-FRUC-SRV（2026-12-01）：主機協力補幀（§FRUC-SRV-3X：Vulkan 渲染器下支援三倍）。
-    if (m_FrucMode && srvAssistRoute) {
-        if (FlatMv::expected()) {
-            m_SrvAssistRequested = true;
-            m_SrvExtrap = (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
-            m_PassiveMode = false;
-            const bool wantSrvTriple = wantTriple;  // 主機協力時任何渲染器選擇都可三倍（跟 session 的要求一致）
-            const int srvRatio = FrucSrvTriple::activeRatioForUiFps(uiFps, wantSrvTriple);
-            m_TripleMode = (srvRatio == 3);
-            m_EffectiveRatio.store(srvRatio, std::memory_order_release);
-            FlatMv::setEffectiveRatio(srvRatio);
-        } else {
-            m_SrvWantFallbackLog = true;
-        }
+    m_SrvAssistRequested = m_FrucMode;
+    m_SrvExtrap = m_FrucMode && prefs && prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL;
+    m_TripleMode = m_DualMode
+        && FrucSrvTriple::activeRatioForUiFps(uiFps, prefs && prefs->vkfrucEnableTriple) == 3;
+    m_EffectiveRatio.store(m_TripleMode ? 3 : (m_DualMode ? 2 : 1), std::memory_order_release);
+    if (m_SrvAssistRequested) {
+        FlatMv::setEffectiveRatio(m_TripleMode ? 3 : 2);
     }
     m_TripleBaseFps = uiFps > 0 ? uiFps / 3 : 0;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC] §J.3.e.2.i.2 ctor (pass=%d, swMode=%d, frucMode=%d, dualMode=%d, tripleMode=%d, passive=%d, effRatio=%d, prefs=%s)",
+                "[VIPLE-VKFRUC] §J.3.e.2.i.2 ctor (pass=%d, swMode=%d, frucMode=%d, dualMode=%d, tripleMode=%d, extrapolate=%d, planned=%d, negotiated=%d)",
                 pass, m_SwMode ? 1 : 0, m_FrucMode ? 1 : 0, m_DualMode ? 1 : 0,
-                m_TripleMode ? 1 : 0,
-                m_PassiveMode ? 1 : 0,
-                m_EffectiveRatio.load(std::memory_order_relaxed),
-                prefsWantVulkan ? "RS_VULKAN" : "n/a");
+                m_TripleMode ? 1 : 0, m_SrvExtrap ? 1 : 0,
+                FlatMv::planned() ? 1 : 0, FlatMv::expected() ? 1 : 0);
 }
 
 // §J.3.e.2.i.3.e-SW — declare NV12 as preferred so FFmpeg get_format()
@@ -635,7 +559,14 @@ PFN_vkVoidFunction VkFrucRenderer::wrappedGetInstanceProcAddr(VkInstance instanc
 // 跳過 dual-acquire + interp render pass + FRUC compute chain (5 sites).
 bool VkFrucRenderer::isFRUCActive() const
 {
-    return m_FrucMode && m_FrucReady && m_DualMode;
+    return canInterpolate();
+}
+
+// §FRUC-SESSION：缺一樣就整場只顯示真實畫面，由 session 請主機送完整幀率。m_SrvAssistActive 是向量位移那支 compute
+// 建好了沒有，m_DualMode 在畫補幀的 graphics pipeline 建不起來時會被清掉
+bool VkFrucRenderer::canInterpolate() const
+{
+    return m_FrucMode && m_FrucReady && m_DualMode && m_SrvAssistActive;
 }
 
 bool VkFrucRenderer::lastFrameHadFRUCInterp() const
@@ -646,7 +577,7 @@ bool VkFrucRenderer::lastFrameHadFRUCInterp() const
     // v1.4.158 §R2-η: 加 m_EffectiveRatio >= 2 check. 被動模式 ratio=1x
     // (pass-through, 沒 dual/triple present) 不算 interp; ratio=2x/3x 才算.
     // 主動模式 effRatio 在 ctor 設成 2/3 不變, 行為等同舊邏輯.
-    return m_FrucMode && m_FrucReady && m_DualMode
+    return canInterpolate()
         && !m_FRUCPaused.load()
         && m_CurrentTier.load(std::memory_order_relaxed) != (int)VkFrucTier::DISABLED
         && m_EffectiveRatio.load(std::memory_order_acquire) >= 2;
@@ -4273,7 +4204,7 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
 
     // §J.3.e.2.i.4 — FRUC compute pipeline (motion estimate + median filter
     // + warp).  Independent of SW vs HW path; runs on storage buffers in
-    // either mode.  Only allocate when m_FrucMode is set (env-var gated).
+    // either mode.  Only allocate when m_FrucMode is set.
     if (m_FrucMode) {
         if (!createFrucComputeResources(params->width, params->height)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -4294,11 +4225,6 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
                         "failed — disabling dual-present");
             m_DualMode = false;
         }
-    } else if (m_DualMode && !m_FrucMode) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.4.2 VIPLE_VKFRUC_DUAL=1 requires "
-                    "VIPLE_VKFRUC_FRUC=1 — disabling dual-present");
-        m_DualMode = false;
     }
 
     // §REVIEW-1203 #41：VAAPI_VK 合成路徑的真實幀只能經 FRUC 的 NV12 鏡像（m_SwFrucNv12Buf）＋
@@ -4327,12 +4253,6 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
                          : "AVHWDeviceContext",
                 m_SwMode ? " (SW mode: AV_PIX_FMT_NV12 from CPU memory)"
                          : " (HW mode: AV_PIX_FMT_VULKAN)");
-
-    if (m_SrvWantFallbackLog && !params->testFrameOnly) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC-SRV] server-assisted interpolation unavailable (reason=%s) - falling back to Generic",
-                    FlatMv::unavailableReasonCode(FlatMv::unavailableReason()));
-    }
 
     // §J.3.e.2.i.60 — initial tier = cap (always-on dual present 需要 FRUC ready).
     // v1.4.151 §R2-α-3: legacy/new 區分拿掉 — R2 永遠 always-on dual, autotier

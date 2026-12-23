@@ -123,6 +123,8 @@ public:
     // Pacer::renderFrame (pacer.cpp:348) 也用 lastFrameHadFRUCInterp 來
     // 累加 frucInterpolatedFrames，要正確才能算出補幀比例.
     bool isFRUCActive() const override;
+    // §FRUC-SESSION：補幀資源齊了沒有，初始化之後不會再變。false＝這一場不能補，要請主機送完整幀率
+    bool canInterpolate() const override;
     bool lastFrameHadFRUCInterp() const override;
     int  lastFrameInterpolatedCount() const override;
     const char* getFRUCBackendName() const override;
@@ -1313,8 +1315,8 @@ private:
     void writeUpscaleTimestamp(VkCommandBuffer cmd, bool begin);
     // §B2 2026-05-06 — TRIPLE 60→180. Strictly subset of m_DualMode (i.e.
     // m_TripleMode=true → m_DualMode=true). Enables 3-present (interp_1 at
-    // 1/3 + interp_2 at 2/3 + real) instead of 2-present. Gated by env var
-    // VIPLE_VKFRUC_TRIPLE=1; session.cpp also asks server for fps/3.
+    // 1/3 + interp_2 at 2/3 + real) instead of 2-present. Set from the user
+    // setting; session.cpp asks the server for fps/3 by the same rule.
     bool             m_TripleMode           = false;
     // v1.4.153 §R2-γ-4 — passive mode flag (set at ctor from prefs).
     //   true: passive (server pushes full UI fps, client adjusts ratio runtime)
@@ -1760,7 +1762,6 @@ private:
     bool                  m_SrvAssistActive    = false;
     bool                  m_SrvExtrap          = false;
     int                   m_SrvRepeat          = 0;  // §FLAT-FRUC-SRV-AUTO：0 正常；信心不足時是 SrvWarp::repeatMode()（內插 2、外推 3）
-    bool                  m_SrvWantFallbackLog = false;
     VkShaderModule        m_SrvWarpShaderMod   = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_SrvWarpDsl         = VK_NULL_HANDLE;
     VkPipelineLayout      m_SrvWarpPipeLay     = VK_NULL_HANDLE;
