@@ -11,6 +11,7 @@
 // local includes
 #include "platform/common.h"
 #include "task_pool.h"
+#include "task_waker.h"
 
 namespace thread_pool_util {
   /**
@@ -31,7 +32,8 @@ namespace thread_pool_util {
     // §ENC-PACE（2026-11-27）：延遲工作的準時叫醒。MinGW 的 condition_variable::wait_until 至少等一個
     // 15.6 ms 的系統刻度（host 實測：等 10 ms 實際 11.6～24 ms，計時器調到 0.5 ms 也一樣），
     // 滑鼠左鍵放開延遲 10 ms 變 16 ms、按鍵連發 25 Hz 掉到約 21 Hz。這條執行緒用平台的高精度計時器睡到
-    // 最早的到期時刻（每次最多 2 ms，好接住中途插進來、更早到期的工作）再 notify；沒有延遲工作時只等 _waker_cv。
+    // 最早的到期時刻再 notify。§REVIEW-1224 P3-7：離到期還久時等 _waker_cv，最後 35 ms 才每 2 ms 看一次（task_waker.h）；
+    // 沒有延遲工作時只等 _waker_cv。排進延遲工作的兩個入口都會通知它。
     std::thread _waker;
     std::condition_variable _waker_cv;
 
@@ -142,9 +144,13 @@ namespace thread_pool_util {
           lk.lock();
           continue;
         }
-        const auto wait = std::min<std::chrono::steady_clock::duration>(*tp - now, std::chrono::milliseconds(2));
+        const auto nap = next_nap(*tp - now);
+        if (nap.interruptible) {
+          _waker_cv.wait_until(lk, now + nap.length);
+          continue;
+        }
         lk.unlock();
-        timer->sleep_for(wait);
+        timer->sleep_for(nap.length);
         lk.lock();
       }
     }
