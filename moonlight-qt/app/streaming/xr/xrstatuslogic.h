@@ -386,6 +386,7 @@ private:
 //   - 三類重複格（主機少出／網路／頭盔端）有一類是唯一最大且佔一半以上，就直接用它；
 //   - 分不出多數時才看輔助訊號：掉幀→線路、補幀暫停或解碼／合成超時（超過兩個目標格且至少 20 ms）→頭盔、
 //     主機供幀低於目標 80% 或主機時間超標（同上，至少 20 ms）→主機；兩類輔助訊號互相矛盾就不報；
+//   - 連輔助訊號都沒有，但影像幾乎都收到、換上的少了一成五以上→頭盔；
 //   - 主機真的沒出幀（收到的張數低於目標 5%、主機供幀低於 10%）時歸成 HostNoFrames；載入中／暫停／相容性重啟
 //     （hostSuppressed／hostStatic）期間不報主機的原因。
 // 補包次數與穩定偏高的往返時間在正常場次也很常見，只放進 log，不當證據。
@@ -469,6 +470,14 @@ inline Cause classifyCause(const CauseSignals& s)
     const bool hostSlowTime = s.hostMs >= 0 && static_cast<double>(s.hostMs) > timeoutMs;
     const bool hostAux = !hostSuppressed && (hostLow || hostSlowTime);
     const int kinds = (linkAux ? 1 : 0) + (headsetAux ? 1 : 0) + (hostAux ? 1 : 0);
+    if (kinds == 0) {
+        // 沒有別的線索，但影像幾乎都收到了、換上的卻明顯比收到的少＝頭盔來不及換。頭盔過載時 runtime 會把畫面更新率砍半，
+        // 每一格都有新影像、重複格是 0，解碼也正常，只看得出這一點（2026-12-23 真頭盔加顯示晶片負載：收到 72、換上 36）。
+        // 主機或網路的重複格多時不算：那是影像擠在一起才到。
+        const bool receivedNotShown = shownLow && s.receivedFps * 100 >= hz * 93 && s.shownFps * 100 < s.receivedFps * 85 &&
+                                      (hostSlots + networkSlots) * 100 <= panelHz * 15 * 2;
+        return receivedNotShown ? Cause::HeadsetSlow : Cause::Normal;
+    }
     if (kinds != 1) {
         return Cause::Normal;
     }

@@ -237,7 +237,7 @@ static void testCauseClassify()
     // 已經不順時，補包次數與 RTT 也只放進 log，不能單獨當證據
     {
         CauseSignals s = goodSignals();
-        s.shownFps = 96;  // 低於 144 的 93%
+        s.shownFps = 130;  // 低於 144 的 93%
         s.repaired10s = 80;
         s.rttMs = 150;
         CHECK(classifyCause(s) == Cause::Normal);
@@ -306,6 +306,28 @@ static void testCauseClassify()
         s.shownFps = 96;
         s.headsetLate = true;
         CHECK(classifyCause(s) == Cause::HeadsetSlow);
+    }
+
+    // 頭盔過載、runtime 把更新率砍半：影像全部收到、只換上一半，沒有重複格、解碼與合成都沒超時
+    {
+        CauseSignals s = goodSignals();
+        s.streamHz = 72;
+        s.panelHz = 144;
+        s.receivedFps = 72;
+        s.shownFps = 36;
+        s.renderMs = 24;
+        CHECK(classifyCause(s) == Cause::HeadsetSlow);
+        s.shownFps = 66;  // 只少一點：網路把兩張擠在一起也會這樣，不猜
+        CHECK(classifyCause(s) == Cause::Normal);
+        s.shownFps = 36;
+        s.receivedFps = 36;  // 收到的本來就少：不是頭盔
+        CHECK(classifyCause(s) != Cause::HeadsetSlow);
+        s.receivedFps = 72;
+        s.hostMissedSlots = s.networkSlots = 30;  // 主機與網路的重複格也多：影像擠在一起才到，不猜
+        CHECK(classifyCause(s) == Cause::Normal);
+        s.hostMissedSlots = s.networkSlots = 0;
+        s.dropped10s = 10;  // 有更直接的線索就用它
+        CHECK(classifyCause(s) == Cause::LinkBad);
     }
 
     // 分不出重複格多數（平手）又沒有輔助訊號：不猜
