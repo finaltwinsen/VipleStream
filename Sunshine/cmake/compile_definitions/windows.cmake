@@ -176,6 +176,7 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/browser_firewall.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/browser_firewall.cpp"
         "${CMAKE_SOURCE_DIR}/src/fs_picker.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/final_path.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/steam_scanner.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/steam_scanner.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vdf_parser.h"

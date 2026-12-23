@@ -38,6 +38,7 @@
 #include <WtsApi32.h>
 
 // local includes
+#include "final_path.h"
 #include "misc.h"
 #include "proc_list_win.h"
 #include "src/logging.h"
@@ -1915,8 +1916,8 @@ namespace vr {
       std::error_code ec;
       for (const auto &d : fs::directory_iterator(state_root(), ec)) {
         const auto name = utf_utils::to_utf8(d.path().filename().wstring());
-        if (name == keep_version || !std::regex_match(name, ver_re) || !d.is_directory(ec) || d.is_symlink(ec)) {
-          continue;
+        if (name == keep_version || !std::regex_match(name, ver_re) || !d.is_directory(ec) || platf::final_path::is_link(d.path())) {
+          continue;  // 連結不刪：fs::remove_all 認不出目錄連結，會進去把它指到的內容刪掉
         }
         std::error_code rm;
         fs::remove_all(d.path(), rm);

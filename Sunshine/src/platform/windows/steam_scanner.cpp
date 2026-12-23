@@ -5,6 +5,7 @@
 
 #ifdef _WIN32
 
+  #include "final_path.h"
   #include "steam_scanner.h"
   #include "vdf_parser.h"
   #include "src/utf_utils.h"
@@ -159,27 +160,11 @@ namespace viple::steam {
         return {};
       }
       std::error_code ec;
-      const fs::path lc_canon = fs::weakly_canonical(lc, ec);
-      const bool have_lc_canon = !ec;
+      // §REVIEW-1215 R014：連結到 librarycache 之外的檔不採用。比的是打開之後真正的位置（字串比對認不出目錄連結）；
+      // librarycache 自己搬到別處再連回來沒關係。查不到位置的檔案系統無從比對，照舊採用（封面換掉會連 app id 一起變）。
+      const platf::final_path::base_t lc_real {lc};
       auto allowed = [&](const fs::path &p) {
-        if (!have_lc_canon) {
-          return false;
-        }
-        std::error_code e2;
-        const fs::path full = fs::weakly_canonical(p, e2);
-        if (e2) {
-          return false;
-        }
-        const fs::path rel = full.lexically_relative(lc_canon);
-        if (rel.empty() || rel.is_absolute()) {
-          return false;
-        }
-        for (const auto &part : rel) {
-          if (part == fs::path(L"..")) {
-            return false;
-          }
-        }
-        return true;
+        return !lc_real.known() || lc_real.contains(p);
       };
       std::vector<fs::path> files;
       auto collect = [&](const fs::path &dir) {
@@ -198,7 +183,6 @@ namespace viple::steam {
         }
         ec.clear();
       };
-      ec.clear();
       collect(lc / app_id);
 
       auto lower = [](std::wstring w) {
@@ -223,7 +207,6 @@ namespace viple::steam {
             if (pass == 0 ? !exact : !variant) {
               continue;
             }
-            // §REVIEW-1215 R014：拒絕連結到 librarycache 之外的路徑。
             // §REVIEW-1224 P12-5：這個檢查每次都要問檔案系統，只對名字符合的檔做（回傳的檔仍然一定檢查過）
             if (!allowed(f)) {
               continue;

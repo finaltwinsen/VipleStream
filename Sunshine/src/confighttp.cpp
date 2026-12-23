@@ -841,6 +841,8 @@ namespace confighttp {
     std::string ext;
     try {
       // .relative_path is needed to shed any leading slash that might exist in the request path
+      // §REVIEW-1224 R014：不修——這裡不解開目錄連結，但網頁資料夾在安裝目錄裡、要管理員才能放東西；改成比對真正的位置，
+      // 可攜版把 assets 搬走再連回來的安裝反而會整個網頁打不開。擋的是要求路徑裡的 .. 與絕對路徑
       filePath = fs::weakly_canonical(webDirPath / fs::path(request->path).relative_path());
 
       // Don't do anything if the file does not exist or is outside the assets directory

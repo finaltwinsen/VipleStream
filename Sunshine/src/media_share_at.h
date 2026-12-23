@@ -46,6 +46,8 @@
     #define NOMINMAX
   #endif
   #include <windows.h>
+
+  #include "platform/windows/final_path.h"
 #else
   #include <cerrno>
   #include <dirent.h>
@@ -319,24 +321,9 @@ namespace media_share::at {
     SetFileInformationByHandle(h, FileBasicInfo, &cur, sizeof(cur));
   }
 
-  // 開著的 handle 現在的完整路徑（連結都已解析，結尾沒有分隔符號）。flags＝VOLUME_NAME_*｜FILE_NAME_*。拿不到回空字串。
+  // 開著的 handle 現在的完整路徑
   inline std::wstring final_path_of(HANDLE h, DWORD flags) {
-    std::wstring buf(1024, L'\0');
-    for (int tries = 0; tries < 4; tries++) {
-      const DWORD n = GetFinalPathNameByHandleW(h, buf.data(), static_cast<DWORD>(buf.size()), flags);
-      if (n == 0) {
-        return {};
-      }
-      if (n < buf.size()) {
-        buf.resize(n);
-        while (!buf.empty() && buf.back() == L'\\') {
-          buf.pop_back();
-        }
-        return buf;
-      }
-      buf.resize(static_cast<std::size_t>(n) + 1);
-    }
-    return {};
+    return platf::final_path::of_handle(h, flags);
   }
 
   /**

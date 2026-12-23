@@ -327,46 +327,6 @@ namespace media_share {
   }
 #endif
 
-#ifdef _WIN32
-  namespace {
-    // MinGW 的 fs::canonical／weakly_canonical 不解析 junction（2026-12-22 實測）：分享資料夾裡指到外面的 junction 會被當成
-    // 還在裡面。改問系統「開到的到底是哪一個」。用裝置路徑（\\Device\\…），沒有磁碟機代號的磁碟區也拿得到。
-    bool final_path(const fs::path &p, DWORD name_flag, std::wstring *out) {
-      const HANDLE h = CreateFileW(p.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-      if (h == INVALID_HANDLE_VALUE) {
-        return false;
-      }
-      *out = at::final_path_of(h, VOLUME_NAME_NT | name_flag);
-      CloseHandle(h);
-      return !out->empty();
-    }
-
-    // p 真正的位置在 base 底下：*out＝base 加上解析過連結的相對路徑。不在底下或查不到都回 false（查不到就不給讀）。
-    bool real_path_under(const fs::path &base, const fs::path &p, fs::path *out) {
-      // 有些網路磁碟拿不到正規化名稱，兩邊一起改用開檔時的名稱再試一次
-      for (const DWORD flag : {static_cast<DWORD>(FILE_NAME_NORMALIZED), static_cast<DWORD>(FILE_NAME_OPENED)}) {
-        std::wstring b, t;
-        if (!final_path(base, flag, &b) || !final_path(p, flag, &t)) {
-          continue;
-        }
-        if (t.size() < b.size() || CompareStringOrdinal(t.data(), static_cast<int>(b.size()), b.data(), static_cast<int>(b.size()), TRUE) != CSTR_EQUAL) {
-          return false;
-        }
-        if (t.size() == b.size()) {
-          *out = base;
-          return true;
-        }
-        if (t[b.size()] != L'\\') {
-          return false;
-        }
-        *out = base / fs::path(t.substr(b.size() + 1));
-        return true;
-      }
-      return false;
-    }
-  }  // namespace
-#endif
-
   bool resolve(int root, const std::string &relative, fs::path *out, std::string *error) {
     if (!safe_relative(relative)) {
       *error = "bad path";
@@ -387,7 +347,8 @@ namespace media_share {
         return false;
       }
 #ifdef _WIN32
-      if (!real_path_under(r.path, p, out)) {
+      // fs::weakly_canonical 不解開目錄連結，上面的 within() 只比得到字串；要不要給讀看打開之後真正的位置，查不到就不給
+      if (!platf::final_path::base_t(r.path).contains(p, out)) {
         *error = "path outside the shared folder";
         return false;
       }
