@@ -294,6 +294,23 @@ int main(int, char **argv) {
     CHECK(raw(port, secure, post("X-Forwarded-Proto: https\r\nCookie: " + std::string(15 * 1024, 'a') + "\r\nContent-Length: 4096\r\n\r\n") + body + std::string(4096 - body.size(), ' ')).reply.starts_with("HTTP/1.1 400"));
   }
 
+  // 會壓縮的代理把 ETag 改成弱的：檔案沒變照樣回 304
+  const auto get = [&](const std::string &more) {
+    return raw(port, false, "GET / HTTP/1.1\r\nConnection: close\r\n" + more + "\r\n").reply;
+  };
+  const auto page = get("Host: " + host_name + "\r\n");
+  const auto tag_at = page.find("ETag: ") + 6;
+  const auto tag = page.substr(tag_at, page.find("\r\n", tag_at) - tag_at);
+  CHECK(page.starts_with("HTTP/1.1 200") && tag.size() == 26);
+  CHECK(get("Host: " + host_name + "\r\nIf-None-Match: W/" + tag + "\r\n").starts_with("HTTP/1.1 304"));
+  CHECK(get("Host: " + host_name + "\r\nIf-None-Match: W/\"other\"\r\n").starts_with("HTTP/1.1 200"));
+
+  // 代理改掉 Host：轉址要去瀏覽器看到的網域，也不可以露出內部位址
+  auto moved = get("Host: 192.0.2.7:48019\r\nX-Forwarded-Proto: http\r\nX-Forwarded-Host: a.example\r\n");
+  CHECK(moved.starts_with("HTTP/1.1 307") && moved.find("Location: https://a.example/\r\n") != std::string::npos && moved.find("192.0.2.7") == std::string::npos);
+  moved = get("Host: a.example\r\nX-Forwarded-Proto: http\r\n");
+  CHECK(moved.starts_with("HTTP/1.1 307") && moved.find("Location: https://a.example/\r\n") != std::string::npos);
+
   asio::post(io, [&] {
     server.stop();
     io.stop();

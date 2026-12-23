@@ -427,7 +427,7 @@ namespace gw {
       }
       const auto &asset = it->second;
       // 每次都要問有沒有變（no-cache）：升級之後新舊檔混著用，協定會對不上
-      const bool fresh = sv(req[http::field::if_none_match]) == asset.tag;
+      const bool fresh = rules::etag_matches(sv(req[http::field::if_none_match]), asset.tag);
       auto r = make(fresh ? http::status::not_modified : http::status::ok, fresh ? std::string {} : asset.content, asset.type);
       r.set(http::field::etag, asset.tag);
       r.set(http::field::cache_control, "no-cache");
@@ -439,7 +439,7 @@ namespace gw {
         "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; manifest-src 'self'; "
         "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'";
       // 舊一點的瀏覽器不把 wss 算進 'self'，明寫這個站自己的
-      if (const auto h = sv(req[http::field::host]); rules::valid_host(h)) {
+      if (const auto h = public_host(req); rules::valid_host(h)) {
         csp += " wss://" + std::string {h};
       }
       csp += "; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -453,6 +453,10 @@ namespace gw {
       const auto size = r.body().size();
       if (r.result() != http::status::no_content && r.result() != http::status::not_modified) {
         r.content_length(size);
+    static std::string_view public_host(const request_t &req) {
+      return rules::public_host(sv(req[http::field::host]), sv(req["X-Forwarded-Host"]));
+    }
+
       }
       if (req.method() == http::verb::head) {
         r.body().clear();
@@ -539,7 +543,8 @@ namespace gw {
       received = 0;
       if constexpr (!secure) {
         const bool get = req.method() == http::verb::get || req.method() == http::verb::head;
-        const auto host = sv(req[http::field::host]);
+        // §REVIEW-1223 R1-L4：代理改掉 Host 時，轉址要用瀏覽器看到的那個，不是內部位址
+        const auto host = http_server_t::impl_t::public_host(req);
         switch (rules::plain_policy(slot->local, sv(req["X-Forwarded-Proto"]), get, host)) {
           case rules::plain_e::accept:
             break;

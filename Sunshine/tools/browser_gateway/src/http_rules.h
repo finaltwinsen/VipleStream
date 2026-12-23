@@ -22,8 +22,9 @@ namespace gw::rules {
   /**
    * @brief `Origin` 的主機（含埠）是否就是這個站。
    * @param forwarded_host 反向代理改掉 Host 時補的 X-Forwarded-Host，可以是空的
-   * @param allow_http 收不收 http:// 的頁面。只有在主機本機開 http://localhost:48019 時才收：公開網址的 http 頁面可能是
-   *                   同網路的中間人寫的，而 Firefox 與 Safari 的 SameSite 不分 http／https，cookie 會照帶。
+   * @param allow_http 收不收 http:// 的頁面（連線來自本機才會是 true）。就算是 true 也只收本機自己的名稱
+   *                   （http://localhost:48019）：公開網址的 http 頁面可能是同網路的中間人寫的，而 Firefox 與 Safari 的
+   *                   SameSite 不分 http／https，cookie 會照帶。
    */
   bool origin_matches(std::string_view origin, std::string_view host, std::string_view forwarded_host, bool allow_http);
 
@@ -37,6 +38,11 @@ namespace gw::rules {
   plain_e plain_policy(bool from_loopback, std::string_view forwarded_proto, bool get_or_head, std::string_view host);
   /// Host 標頭只含合法字元（要拿來組 Location）
   bool valid_host(std::string_view host);
+
+  /// 瀏覽器看到的主機：反向代理改掉 Host 時用它補的 X-Forwarded-Host，沒有或不合法就是 Host
+  std::string_view public_host(std::string_view host, std::string_view forwarded_host);
+  /// If-None-Match 對不對得上：弱比較（會壓縮的代理把 ETag 改成 W/"…"），可以是用逗號分開的好幾個
+  bool etag_matches(std::string_view if_none_match, std::string_view tag);
 
   std::optional<std::string> cookie_value(std::string_view header, std::string_view name);
 

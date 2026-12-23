@@ -66,6 +66,16 @@ namespace gw::rules {
       }
       return host;
     }
+
+    /// 只有這台主機自己開得到的名稱（可以帶埠）
+    bool local_name(std::string_view host) {
+      for (const std::string_view name : {"localhost", "127.0.0.1", "[::1]"}) {
+        if (host.size() >= name.size() && iequal(host.substr(0, name.size()), name) && (host.size() == name.size() || host[name.size()] == ':')) {
+          return true;
+        }
+      }
+      return false;
+    }
   }  // namespace
 
   std::string_view mime_type(std::string_view path) {
@@ -119,6 +129,10 @@ namespace gw::rules {
     } else if (allow_http && origin.starts_with("http://")) {
       origin.remove_prefix(7);
       port = ":80";
+      // §REVIEW-1223 R1-L2：除了連線來自本機，名稱也要是本機的
+      if (!local_name(origin)) {
+        return false;
+      }
     } else {
       return false;  // 含 "null"（沙箱 iframe、file://）與沒帶
     }
@@ -143,6 +157,30 @@ namespace gw::rules {
       }
     }
     return true;
+  }
+
+  std::string_view public_host(std::string_view host, std::string_view forwarded_host) {
+    const auto forwarded = first_item(forwarded_host);
+    return valid_host(forwarded) ? forwarded : host;
+  }
+
+  bool etag_matches(std::string_view if_none_match, std::string_view tag) {
+    // 我們的 ETag 裡沒有逗號，直接切就好
+    while (!if_none_match.empty()) {
+      const auto end = if_none_match.find(',');
+      auto item = trim(if_none_match.substr(0, end));
+      if (item.starts_with("W/")) {
+        item.remove_prefix(2);
+      }
+      if (item == tag) {
+        return true;
+      }
+      if (end == std::string_view::npos) {
+        break;
+      }
+      if_none_match.remove_prefix(end + 1);
+    }
+    return false;
   }
 
   plain_e plain_policy(bool from_loopback, std::string_view forwarded_proto, bool get_or_head, std::string_view host) {

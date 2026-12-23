@@ -28,6 +28,15 @@ int main() {
   CHECK(origin_matches("https://a.example", "127.0.0.1:48019", "a.example", false));
   CHECK(origin_matches("https://a.example", "127.0.0.1:48019", "a.example, proxy", false));
   CHECK(origin_matches("http://localhost:48019", "localhost:48019", "", true));
+  CHECK(origin_matches("http://127.0.0.1:48019", "127.0.0.1:48019", "", true) && origin_matches("http://[::1]:48019", "[::1]:48019", "", true));
+  CHECK(origin_matches("http://LOCALHOST", "localhost:80", "", true));
+  // 從本機連來的（同一台主機上的代理）也只收本機自己的名稱；https 的頁面照收
+  CHECK(!origin_matches("http://a.example", "a.example", "", true));
+  CHECK(!origin_matches("http://a.example", "localhost:48019", "a.example", true));
+  CHECK(!origin_matches("http://localhost.example", "localhost.example", "", true));
+  CHECK(origin_matches("https://a.example", "a.example", "", true));
+  CHECK(origin_matches("https://a.example", "localhost:48019", "a.example", true));
+  CHECK(!origin_matches("http://localhost:48019", "localhost:48019", "", false));
   CHECK(!origin_matches("http://a.example", "a.example", "", false));
   CHECK(!origin_matches("http://a.example:48019", "192.0.2.7:48019", "a.example:48019", false));
   CHECK(!origin_matches("https://evil.example", "a.example", "", false));
@@ -47,6 +56,14 @@ int main() {
   CHECK(plain_policy(false, "", true, "") == plain_e::reject);
   CHECK(plain_policy(false, "", true, "a/b") == plain_e::reject);
   CHECK(plain_policy(false, "", true, "a@b") == plain_e::reject);
+
+  CHECK(public_host("192.0.2.7:48019", "a.example") == "a.example");
+  CHECK(public_host("192.0.2.7:48019", " a.example:8443 , proxy") == "a.example:8443");
+  CHECK(public_host("a.example", "") == "a.example" && public_host("a.example", "a/b") == "a.example" && public_host("", "") == "");
+
+  CHECK(etag_matches("\"abc\"", "\"abc\"") && etag_matches("W/\"abc\"", "\"abc\""));
+  CHECK(etag_matches("\"x\", W/\"abc\" ,\"y\"", "\"abc\""));
+  CHECK(!etag_matches("", "\"abc\"") && !etag_matches("abc", "\"abc\"") && !etag_matches("W/\"abcd\"", "\"abc\"") && !etag_matches(",,", "\"abc\""));
 
   CHECK(cookie_value("a=1; __Host-viple=x.y; b=2", "__Host-viple") == "x.y");
   CHECK(cookie_value("__Host-viple=x", "__Host-viple") == "x");
