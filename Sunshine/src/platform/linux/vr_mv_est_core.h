@@ -5,11 +5,11 @@
  * vr_bgra_to_nv12.cu（clang -x cuda，device 端）與 tests/unit/test_vr_mv_dual.cpp（一般 C++，CPU 端）共用同一份，
  * 單元測試驗的就是 PTX 裡算的那一份。-nocudainc 建 PTX，所以 device 端不可 include 任何標頭。
  *
- * 演算法與門檻照單顯卡的 vr_mv_search／vr_mv_refine／vr_mv_pack*.comp（Windows 是 vr_mv_cs.hlsl），差別只有：
+ * 演算法與門檻照 SteamVR 那條路的 vr_mv_cs.hlsl（D3D11），差別只有：
  * - 輸入是剛轉好的 NV12 Y（BT.709；limited 先換回 0..1），不是擷取的 RGB。
  * - 座標是這一隻眼自己的像素；輸出換成整張左右並排影像的 UV（x 要再乘 0.5），所以合併時只要把兩眼的格子左右排好。
  * - 來源沒有注視點變形（分塊只讀上半的全視野），斜率固定是 1。
- * - 1/8 亮度直接取 8×8 平均（單顯卡是 1/4 再 2×2，結果相同）。
+ * - 1/8 亮度直接取 8×8 平均（那邊是 1/4 再 2×2，結果相同）。
  */
 #pragma once
 
@@ -129,7 +129,7 @@ VIPLE_MV_FN float viple_mv_sample(const float *img, int w, int h, float x, float
   return a + (b - a) * fy;
 }
 
-/// 頭部轉動造成的位移（這一層的像素，上一張 − 這一張）。x、y 是格；同 vr_mv_common.glsl 的 head_rot_px
+/// 頭部轉動造成的位移（這一層的像素，上一張 − 這一張）。x、y 是格；同 vr_mv_cs.hlsl 的 head_rot_px
 VIPLE_MV_FN void viple_mv_head_rot(const viple_mv_params_t &p, int w, int h, int x, int y, float &gx, float &gy) {
   const float tx = (((float) x + 0.5f) / (float) w - p.cx) * p.tan_w;
   const float ty = -(((float) y + 0.5f) / (float) h - p.cy) * p.tan_h;

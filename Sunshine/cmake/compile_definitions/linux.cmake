@@ -362,8 +362,6 @@ if(${SUNSHINE_ENABLE_VULKAN})
             "${CMAKE_SOURCE_DIR}/src/platform/linux/vulkan_encode.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/flat_fruc_mv_vk.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/flat_fruc_mv_vk.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_fruc_mv_vk.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/vr_fruc_mv_vk.cpp"
             "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_budget.h"
             "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_dual.h"
             "${CMAKE_SOURCE_DIR}/src/vr/vr_mv_codec.h"
@@ -382,13 +380,7 @@ if(${SUNSHINE_ENABLE_VULKAN})
             flat_mv_search
             flat_mv_refine
             flat_mv_final
-            flat_mv_pack
-            vr_mv_luma
-            vr_mv_down
-            vr_mv_search
-            vr_mv_refine
-            vr_mv_pack
-            vr_mv_pack_l3)
+            flat_mv_pack)
     set(VULKAN_SHADER_INCS "")
     foreach(_vk_shader IN LISTS VULKAN_SHADER_NAMES)
         set(_vk_src "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders/vulkan/${_vk_shader}.comp")
@@ -396,12 +388,9 @@ if(${SUNSHINE_ENABLE_VULKAN})
         set(_vk_inc "${VULKAN_SHADER_DIR}/${_vk_shader}.spv.inc")
         set(_vk_opt "")
         set(_vk_deps "${_vk_src}")
-        # flat_mv_* 與 vr_mv_* 都不加 -O。vr_mv_* 還 include 同一目錄的 vr_mv_common.glsl。
+        # flat_mv_* 不加 -O（見上）
         if(_vk_shader STREQUAL "rgb2yuv" AND GLSLC_EXECUTABLE)
             set(_vk_opt "-O")
-        endif()
-        if(_vk_shader MATCHES "^vr_mv_")
-            list(APPEND _vk_deps "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/assets/shaders/vulkan/vr_mv_common.glsl")
         endif()
         if(GLSLC_EXECUTABLE)
             add_custom_command(

@@ -1,14 +1,12 @@
 /**
  * @file src/fruc_srv_auto_off.h
- * @brief §FRUC-SRV-AUTO-SPLIT：主機協力補幀「自動停用」的純邏輯（平面 Windows／Linux 與 Linux VR 共用）。
+ * @brief §FRUC-SRV-AUTO-SPLIT：主機協力補幀「自動停用」的純邏輯（平面 Windows／Linux 與 VR 的 CUDA 估計器共用）。
  *
  * 不依賴 D3D11／Vulkan，單元測試在 tests/unit/test_fruc_srv_auto_off.cpp。
  *
  * 為什麼抽出來（2026-12-18，docs/TODO.md「主機端動態向量」）：
  *   - 平面的退避原本寫成 60·2^n（60／120／240 秒），規格（docs/specs/flat_fruc_server_assist.md）寫的是 60／180／300，
  *     VR 也是 60／180／300。三份實作各寫各的才會分岔，改成同一個函式。
- *   - Linux VR 的連續停用計數在開場 15 秒後、任何一張不慢的幀就歸零，每次停用都只等 60 秒；
- *     Windows（§REVIEW-1203 #44）是「從這次重試或最後一張慢幀起，連續 15 秒不慢」才歸零。改成共用的 streak_t。
  *   - 平面「成本超標」與「來源出幀比目標慢」原本混在同一個計數、同一行 over budget log 裡。來源慢（遊戲本身掉幀、
  *     擷取跟不上）不是算向量造成的，停掉向量也不會變快，所以分開計數、分開 log，停用只看成本。
  *     k_source_slow_disables 留著一行就能改回舊行為（出幀間隔也算進停用）。
@@ -35,7 +33,6 @@ namespace fruc_srv_auto {
   constexpr double k_severe_ratio = 1.0;
   constexpr int k_severe_secs_to_disable = 3;
   constexpr int k_stable_secs_to_reset = 60;  ///< 重試後連續幾秒正常才把退避歸零（平面）
-  constexpr double k_vr_streak_reset_secs = 15.0;  ///< VR：從最近一次重試或最後一張慢幀起，連續幾秒不慢才把退避歸零
 
   /// §FRUC-SRV-HOPELESS（2026-12-19）：內顯筆電實測，向量工作每幀 30～50 ms（預算 16.7 ms），主機出幀掉到 15～23 fps。
   /// 這種「成本超過整幀預算」的機器三件事都不對：(1) 先加粗格子沒有用（32→64 px 實測 51→47 ms，搜尋格大小不變），
@@ -305,37 +302,5 @@ namespace fruc_srv_auto {
     static shared_memory_t s;
     return s;
   }
-
-  /// VR 估計器的退避級數（Linux vr_fruc_mv_vk.cpp；跟 Windows vr_fruc_mv.cpp 的 §REVIEW-1203 #44 同一條規則）。
-  struct streak_t {
-    using clock = std::chrono::steady_clock;
-
-    int streak = 0;
-    clock::time_point retry_tp {};  ///< 最近一次冷卻後重試的時間
-    clock::time_point last_slow_tp {};  ///< 最近一張超出預算的時間
-
-    void on_slow(clock::time_point now) noexcept {
-      last_slow_tp = now;
-    }
-
-    /// 停用：回傳這次要等幾秒。
-    double on_disable() noexcept {
-      ++streak;
-      return retry_cooldown_secs(streak);
-    }
-
-    void on_retry(clock::time_point now) noexcept {
-      retry_tp = now;
-    }
-
-    /// 這一張不慢。從重試或最後一張慢幀起連續 15 秒不慢才歸零；回傳是否剛歸零。
-    bool on_good(clock::time_point now) noexcept {
-      if (streak > 0 && std::chrono::duration<double>(now - std::max(retry_tp, last_slow_tp)).count() > k_vr_streak_reset_secs) {
-        streak = 0;
-        return true;
-      }
-      return false;
-    }
-  };
 
 }  // namespace fruc_srv_auto

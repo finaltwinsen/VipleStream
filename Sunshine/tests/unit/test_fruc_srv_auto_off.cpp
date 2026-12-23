@@ -176,38 +176,6 @@ TEST(FrucSrvAutoOff, IntegratedGpuCoarsensBeforeCounting) {
   EXPECT_EQ(run_until_disable(m, win(0.6 * b, b), 30), k_warm_secs + k_bad_secs_to_disable);
 }
 
-TEST(FrucSrvAutoOff, VrStreakNotResetByFirstGoodFrameAfterRetry) {
-  using clock = std::chrono::steady_clock;
-  streak_t st;
-  const auto t0 = clock::now();
-  // 第一次停用（開場後 20 秒）
-  st.on_slow(t0 + std::chrono::seconds(20));
-  EXPECT_DOUBLE_EQ(st.on_disable(), 60.0);
-  // 60 秒後重試，第一張就不慢：舊的 Linux 規則（開場 15 秒後任何不慢的幀）會在這裡歸零
-  const auto retry = t0 + std::chrono::seconds(80);
-  st.on_retry(retry);
-  EXPECT_FALSE(st.on_good(retry + std::chrono::milliseconds(11)));
-  EXPECT_EQ(st.streak, 1);
-  // 之後又慢下來 → 第二次停用等 180 秒
-  st.on_slow(retry + std::chrono::seconds(5));
-  EXPECT_DOUBLE_EQ(st.on_disable(), 180.0);
-}
-
-TEST(FrucSrvAutoOff, VrStreakResetsAfter15sClean) {
-  using clock = std::chrono::steady_clock;
-  streak_t st;
-  const auto t0 = clock::now();
-  st.on_slow(t0);
-  st.on_disable();
-  const auto retry = t0 + std::chrono::seconds(60);
-  st.on_retry(retry);
-  st.on_slow(retry + std::chrono::seconds(2));  // 重試後還慢過一張：從那張起算
-  EXPECT_FALSE(st.on_good(retry + std::chrono::seconds(16)));
-  EXPECT_TRUE(st.on_good(retry + std::chrono::seconds(18)));
-  EXPECT_EQ(st.streak, 0);
-  EXPECT_DOUBLE_EQ(st.on_disable(), 60.0);
-}
-
 // §FRUC-SRV-SEVERE：成本整個超過一幀預算（平板實測 load 233～470%）時連續 3 秒就停，不等 15 秒。
 TEST(FrucSrvAutoOff, SevereCostDisablesAfterWarmupPlus3s) {
   flat_monitor_t m;
