@@ -4329,6 +4329,29 @@ client：
 | `[VIPLE-PLAYER-PIN]` | `streaming/player/playersession.cpp`、`streaming/player/mediapipeline.cpp` | 影片模式讀主機分享的檔案時固定驗證主機憑證（§VR-PLAYER-PIN，2.1.28）。`the PC proved it holds its saved certificate (<第幾張> of <幾張>)` ＝ 驗過；播放與畫面分析各開一次，會有兩行。`the PC did not prove it holds its saved certificate, or the connection broke (tried N)` ＝ 對方不是配對的那一台，或握手途中斷線，影片不開。`no saved certificate for this PC; not connecting to it` ＝ 電腦已從清單刪除、端點也沒有記錄。`this device's clock is outside the validity period of the PC's certificate` ＝ 裝置或主機的時鐘不對，接著一定驗不過。`the PC is NOT verified for this video: <原因>` ＝ 主機換過自己的憑證而 FFmpeg 驗不了，照舊不驗 |
 | `[VIPLE-CM-TASK]` | `backend/computermanager.cpp` | 背景的加入電腦／配對工作做完時，電腦清單（`ComputerManager`）已經收掉（§CM-TASK-GATE，2.1.28；以前這裡會當掉）。`the computer list was closed, dropping the result for <位址>` ＝ 命令列 `list`／`pair` 結束或關程式時正常會有。`pairing finished after the computer list was closed - the certificate is not saved` ＝ 配對在關程式的途中才完成，憑證沒存到，要重新配對 |
 
+### 補幀的場次狀態（§FRUC-SESSION、§FRUC-ONE，2.1.197 起；規則在 `streaming/frucsession.h`、Android `FrucSession.java`）
+
+補幀只剩主機協力一種。補不了的場次一律改收完整幀率，不會停在一半又沒有補。
+
+- `[VIPLE-FRUC-SRV] state A -> B (reason=<原因>, host fps N[ -> M, change #K])`（桌面 `flatmvstore.cpp`、Android `FrucRenderer.java`）：狀態改變時一行。
+  狀態：`waiting` 等主機的向量、`running` 補幀中、`observing` 停一下看改收完整幀率後正不正常、`stopped_full` 這一場不補、收完整幀率、`stopped_half` 完整幀率也跟不上，退回一半直接顯示、`user_paused` 使用者按快速鍵關掉、`resuming` 再打開、等主機改回一半。
+  原因：`host_unsupported`、`host_too_old`（2.1.27 以前）、`host_refused`、`yuv444`、`pyrowave`、`headset_desktop`、`client_platform`、`renderer_cannot`、`init_failed`、`no_vectors`、`vectors_missing`、`host_busy`、`warp_too_slow`、`render_slow`、`cannot_keep_up`。
+- `[VIPLE-FRUC] not interpolating this session (reason=<原因>): asking the host for the full N fps`：開場前或解碼器建好後就知道補不了。
+- `[VIPLE-FRUC-SRV] the host did not accept flatFrucSrv (host reason: disabled|codec|capture|platform|vr|…)`：主機在 `/launch` 拒絕；接著改收完整幀率。
+- `[VIPLE-FRUC] renderer '<名稱>' cannot interpolate this stream (format 0x…, reason=<原因>)`：選到的渲染器沒有補幀那一段。
+- `[VIPLE-FRUC-SRV] 10s window over the limit (reason=… state=…): shown=S/T arrived=A gap_p95= expected_ms= arrival_p95= warp_p95= vectors=`：這 10 秒超標；連續兩窗才會停。
+- `[VIPLE-FRUC-SRV] host stopped computing motion vectors (<說明>, reason=fps|cost, load=N%)`：主機自己停算。
+- `[VIPLE-FRUC-SRV] still receiving well below N fps after asking for it: asking again (k/3)`：請主機改送完整幀率之後，連續 3 秒實收不到七成，再請一次。
+- `[VIPLE-FRUC] interpolation on|off: SwapChain max frame latency set to 3|1`（D3D11）、`[VIPLE-FRUC-QUEUE] showing the host's frames directly: skipped N to drain a full present queue (M swapchain images)`（Vulkan）：
+  停補後每張只排一次，把多出來的排隊拿掉。
+- `[VIPLE-FRUC] D3D11 gate (first frame): enable= vrFlags= planned= negotiated= ready= initFailed= paused=`：每個 D3D11 渲染器第一張畫面一行，看補幀差哪個條件。
+- `[VIPLE-FRUC] showing the frame interpolation notice (reason=<原因>)`：畫面上跳出「為什麼沒有補幀」；主機類的原因同一台主機每次開 client 只講一次。
+- `[VIPLE-FRUC-MIGRATE] v4: backend A -> B, triple a -> b, bitrate X -> Y (was the old default)|(kept)`、`unknown backend N -> M`：舊設定換成只有主機協力的那一套；沒有東西要換時不印。
+- host `[VIPLE-FRUC-SRV] client takes the full frame rate (N fps, opened at M): motion estimation paused`、`client back to N fps: motion estimation resumed`：client 改收完整幀率時停算向量。
+- host `[VIPLE-FRUC-SRV] frame interpolation not offered: the current encoder or capture gives no picture to the motion estimator (reason=capture)`：軟體編碼、NVFBC 給不出向量，能力裡就不報。
+- host `server motion field …, from a half-size picture`：內顯，或獨顯大於 2560×1440 時，縮一半再估。
+- `[VIPLE-RATIO10] mode=OFF` 也包含停補與暫停；`server_fps` 是主機現在應該送的幀率。
+
 ### 補幀 renderer（§SWAPCHAIN-WATCH、§NVOF-TIMELINE、§FRUC-VIDEO-RECT）
 
 | `[VIPLE-VKFRUC-SWAPCHAIN] <位置> returned N: swapchain (WxH) no longer matches the window; …`、`… window is minimized (surface 0x0), waiting until it is visible`、`… unusable for N ms (K attempts), recreating the renderer (recent recreations: R)`、`swapchain works again, no recreation needed` | client `vkfruc.cpp`、`swapchain_watch.h` | §SWAPCHAIN-WATCH：acquire 或 present 回報 swapchain／surface 已失效。持續 500 ms 才請 session 重建 renderer（短時間內重複時拉長為 1／3／10 秒），最小化時等看得到再算。縮放視窗時出現第一種後面接 `works again` 或 session 自己的重建是正常的；一直重複 `recreating` 才是問題 |
