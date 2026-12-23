@@ -266,6 +266,26 @@ namespace browser_policy {
     return diff * 50 >= applied_kbps;
   }
 
+  // ── 張數 ──────────────────────────────────────────────────────────────────
+
+  inline constexpr int k_min_fps = 24;
+
+  /**
+   * @brief `fps=` 能不能照做：這一場的張數，或它的一半、四分之一（碼率撐不起時閘道會要求每兩張送一張）。
+   * 其他的不收：編碼器開場時證明過的只有這一場的張數。
+   */
+  inline bool valid_fps(int fps, int session_fps) {
+    for (int f = session_fps; f >= k_min_fps; f /= 2) {
+      if (f == fps) {
+        return true;
+      }
+      if (f % 2 != 0) {
+        return false;
+      }
+    }
+    return false;
+  }
+
   // ── 設定 ──────────────────────────────────────────────────────────────────
 
   /**

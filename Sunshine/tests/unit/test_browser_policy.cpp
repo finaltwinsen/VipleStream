@@ -150,6 +150,22 @@ TEST(BrowserPolicyBitrate, StaysWithinTheSession) {
   EXPECT_EQ(clamp_kbps(100, 300), 300);  // 場次上限比 500 還低：不可以拉高
 }
 
+TEST(BrowserPolicy, FrameRate) {
+  for (const int fps : {120, 60, 30}) {
+    EXPECT_TRUE(valid_fps(fps, 120)) << fps;
+  }
+  EXPECT_TRUE(valid_fps(60, 60));
+  EXPECT_TRUE(valid_fps(30, 60));
+  EXPECT_TRUE(valid_fps(45, 90));
+  EXPECT_TRUE(valid_fps(30, 30));
+  for (const int fps : {120, 59, 40, 20, 15, 0, -30}) {
+    EXPECT_FALSE(valid_fps(fps, 60)) << fps;
+  }
+  EXPECT_FALSE(valid_fps(22, 90));  // 45 不能再對半
+  EXPECT_FALSE(valid_fps(15, 30));
+  EXPECT_FALSE(valid_fps(30, 0));
+}
+
 TEST(BrowserPolicyBitrate, SkipsTinyChangesExceptTheLastStep) {
   EXPECT_FALSE(worth_applying(10000, 10000, 20000));
   EXPECT_FALSE(worth_applying(10000, 10100, 20000));

@@ -172,7 +172,7 @@ namespace gw {
     events = std::move(e);
     stop_requested = quit_requested = terminated = false;
     terminate_code = 0;
-    wanted_kbps = 0;
+    wanted_kbps = wanted_fps = 0;
     audio_seq = 0;
     audio_ms = 0;
     worker = std::thread {[this] {
@@ -188,9 +188,10 @@ namespace gw {
     wake.notify_all();
   }
 
-  void moonlight_session_t::set_bitrate(int kbps) {
+  void moonlight_session_t::set_bitrate(int kbps, int fps) {
     std::lock_guard lock {control};
     wanted_kbps = kbps;
+    wanted_fps = fps;
     wake.notify_all();
   }
 
@@ -357,12 +358,13 @@ namespace gw {
           continue;
         }
         const int kbps = std::exchange(wanted_kbps, 0);
+        const int fps = wanted_fps;
         lock.unlock();
-        const auto reply = host.set_bitrate(kbps);
+        const auto reply = host.set_bitrate(kbps, fps);
         if (reply.status == 200) {
-          events.bitrate(reply.kbps, reply.max_kbps);
+          events.bitrate(reply.kbps, reply.max_kbps, reply.fps);
         } else {
-          events.bitrate(-1, 0);  // §REVIEW-1223 R2 L2：不回報的話，碼率那邊會以為已經照做，不再要求
+          events.bitrate(-1, 0, 0);  // §REVIEW-1223 R2 L2：不回報的話，碼率那邊會以為已經照做，不再要求
           if (!warned) {
             warned = true;
             log::print(log::warning, "[stream] the host did not accept the bitrate change (HTTP {})", reply.status);

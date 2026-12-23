@@ -198,6 +198,45 @@ namespace gw {
     int failures {};
   };
 
+  /**
+   * @brief 碼率長時間撐不起選的張數時每兩張送一張，頻寬回來再恢復。
+   *
+   * 看每個像素分到幾個位元。同樣的碼率，張數減半後每一張的份量是兩倍：三款遊戲的錄影用 NVENC HEVC 編成 1080p 3 Mbps，
+   * 單張的 VMAF 60 張時是 78、80、58，30 張時是 87、86、71；6 Mbps 時 60 張就有 88、89、75。
+   * 兩個門檻差一截，又要維持一陣子才換：來回換比哪一邊都難看。
+   */
+  class frame_rule_t {
+  public:
+    static constexpr int min_fps = 30;
+    static constexpr double lower_bits = 0.027;  ///< 1080p60 約 3.4 Mbps
+    static constexpr double raise_bits = 0.045;  ///< 恢復之後每個像素還有這麼多才恢復：1080p60 約 5.6 Mbps
+    static constexpr uint64_t lower_after_ms = 5000;  ///< 換基地台那種幾秒就過去的不算
+    static constexpr uint64_t raise_after_ms = 10000;
+    static constexpr uint64_t dwell_ms = 20000;  ///< 換過之後至少維持這麼久
+    static constexpr uint64_t settle_ms = 10000;  ///< 碼率剛從比較低的地方起跑：還沒走到線路撐得住的地方，不算
+
+    /// scale＝這種編碼要的位元是 HEVC 的幾倍
+    void start(uint64_t now, int width, int height, int fps, double scale);
+    /// 碼率重新起跑（重新連上）
+    void settle(uint64_t now);
+    /// 主機不能中途改：之後 update() 一直回傳開場的張數
+    void disable();
+    /// 碼率不是自動的時候用：回到開場的張數，之後重新判斷
+    int reset();
+    /// 固定一段時間叫一次，回傳現在該送幾張。limit_kbps＝碼率最高能到多少：到頂了還不夠恢復的門檻時，頂就是門檻
+    int update(uint64_t now, int kbps, int limit_kbps);
+
+  private:
+    double pixels {};
+    int full {};
+    int current {};
+    bool enabled {};
+    uint64_t settled_at {};
+    std::optional<uint64_t> changed_at;
+    std::optional<uint64_t> low_since;
+    std::optional<uint64_t> high_since;
+  };
+
   /// 一段時間內的接收報告（給 log 用）：掉包、來回時間、抖動
   class report_summary_t {
   public:
@@ -315,6 +354,10 @@ namespace gw {
     int worth_keeping() const;
     /// host 回報實際套用的碼率與它允許的上限；applied_kbps 是負數＝這次的要求沒有成功
     void on_host_rate(int applied_kbps, int max_kbps);
+
+    int limit_kbps() const {
+      return limit;
+    }
 
     int current_kbps() const {
       return static_cast<int>(current + 0.5);

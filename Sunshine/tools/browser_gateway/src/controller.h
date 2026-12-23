@@ -153,6 +153,8 @@ namespace gw {
     void ask_key(uint64_t now);
     void send_video_info();
     void apply_rate();
+    void on_host_rate(int applied_kbps, int max_kbps, int host_fps);
+    void adjust_frames(uint64_t now);
     int64_t rtc_backlog(uint64_t now);
 
     void rtc_reset();
@@ -197,6 +199,9 @@ namespace gw {
     int width {};
     int height {};
     int fps {};
+    int host_fps {};  ///< 主機現在真的每秒送幾張：碼率撐不起時會減半
+    int wanted_fps {};
+    int wanted_kbps {};
     std::string codec_text;
     bool info_sent {};
     const char *stage {"launching"};
@@ -207,6 +212,7 @@ namespace gw {
     std::optional<uint64_t> key_since;  ///< 從什麼時候起在等關鍵幀
     uint64_t key_logged {};
     rate_controller_t rate;
+    frame_rule_t frames;
     direct_memory_t direct_memory;
     int direct_kbps {};  ///< 走直連時的碼率上限；經過入口時用 running.entry_kbps
     std::unique_ptr<audio_convert_t> converter;  ///< 有人要才建

@@ -780,6 +780,7 @@ namespace stream {
       relay_tunnel_rate::controller_t relayRate;
       std::shared_ptr<void> relayRateEvent;  // 持有碼率事件：編碼執行緒訂閱之前，沒人持有的事件會連同值一起消失
       std::shared_ptr<void> browserRateEvent;  // §BROWSER：同上（set_browser_bitrate）
+      int browserFps {0};  // §BROWSER：閘道要求過的張數；0＝沒有，照這一場的（abrMutex）
       std::chrono::steady_clock::time_point relayTickAt {};
       std::chrono::steady_clock::time_point relayLogAt {};
       std::uint64_t relayLogBytes {0};
@@ -5262,7 +5263,7 @@ namespace stream {
     }
   }
 
-  std::optional<browser_bitrate_t> set_browser_bitrate(int kbps) {
+  std::optional<browser_bitrate_t> set_browser_bitrate(int kbps, int fps) {
     std::lock_guard<std::mutex> lg(g_browserSessionMtx);
     session_t *session = g_browserSession;
     if (!session || session->state.load() == session::state_e::STOPPING) {
@@ -5279,6 +5280,12 @@ namespace stream {
     }
     browser_bitrate_t out;
     out.max_kbps = cap;
+    out.fps = v.browserFps > 0 ? v.browserFps : session->config.monitor.framerate;
+    if (fps != out.fps && browser_policy::valid_fps(fps, session->config.monitor.framerate)) {
+      // 跟 0x5504 同一條路，但不要關鍵幀：NVENC 就地改幀率，參考影格照用；要重建的編碼器自己會從關鍵幀開始
+      v.browserFps = out.fps = fps;
+      v.fps_events->raise(fps);
+    }
     const int adaptive = v.adaptiveBitrateKbps.load();
     const int applied = adaptive > 0 ? adaptive : cap;
     const int target = browser_policy::clamp_kbps(kbps, cap);

@@ -22,7 +22,7 @@ namespace gw {
     void start(stream_request_t request, stream_events_t events) override;
     void stop(bool quit_app) override;
     void request_idr() override;
-    void set_bitrate(int kbps) override;
+    void set_bitrate(int kbps, int fps) override;
 
     void mouse_move(int16_t dx, int16_t dy) override;
     void mouse_position(uint16_t x, uint16_t y) override;
@@ -58,6 +58,7 @@ namespace gw {
     bool terminated {};
     int terminate_code {};
     int wanted_kbps {};  ///< 0＝沒有要改
+    int wanted_fps {};  ///< 跟著碼率一起送
 
     std::mutex input;  ///< LiSend* 與 LiStopConnection 不能同時跑
     bool live {};

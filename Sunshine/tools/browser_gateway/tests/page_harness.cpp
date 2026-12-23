@@ -76,6 +76,8 @@ namespace {
       stopping = false;
       need_key = true;
       log::print(log::info, "[fake] start app={} {}x{}@{} start_kbps={}", r.app, r.width, r.height, r.fps, r.start_kbps);
+      every = 1;
+      reply = e.bitrate;
       thread = std::thread {[this, e = std::move(e)] {
         run(e);
       }};
@@ -88,12 +90,19 @@ namespace {
 
     void request_idr() override {
       ++idr_requests;
+      log::print(log::info, "[fake] key frame requested");
       need_key = true;
     }
 
-    void set_bitrate(int kbps) override {
-      log::print(log::info, "[fake] bitrate {}", kbps);
+    void set_bitrate(int kbps, int f) override {
+      log::print(log::info, "[fake] bitrate {} fps {}", kbps, f);
       target_kbps = kbps;
+      if (f > 0) {
+        every = std::max(1, fps / f);
+      }
+      if (reply) {
+        reply(kbps, 0, fps / every);
+      }
     }
 
     void mouse_move(int16_t x, int16_t y) override {
@@ -164,11 +173,13 @@ namespace {
       e.format(codec_e::h264, width, height, fps);
       e.stage("streaming");
       const auto begin = clock::now();
+      double due = 0;  // 微秒
       uint32_t number = 0;
       uint16_t seq = 0;
       size_t at = 0;
       while (!stopping) {
-        const auto elapsed = std::chrono::microseconds {number * 1000000ull / static_cast<uint64_t>(fps)};
+        const auto elapsed = std::chrono::microseconds {static_cast<int64_t>(due)};
+        due += 1e6 * every / fps;
         std::this_thread::sleep_until(begin + elapsed);
         for (; seq * 10000ll < elapsed.count(); ++seq) {
           e.audio(tone(seq));
@@ -184,7 +195,7 @@ namespace {
         f.packet = std::make_shared<bytes_t>(video_header_size);
         f.packet->insert(f.packet->end(), data.begin() + static_cast<ptrdiff_t>(u.begin), data.begin() + static_cast<ptrdiff_t>(u.end));
         // 檔案本身的碼率不會變：不到目標的部分用填充 NAL 補足，碼率規則才看得到自己調整的效果
-        const size_t wanted = static_cast<size_t>(target_kbps.load()) * 125 / static_cast<size_t>(fps);
+        const size_t wanted = static_cast<size_t>(target_kbps.load()) * 125 * static_cast<size_t>(every) / static_cast<size_t>(fps);
         if (const auto size = f.packet->size() - video_header_size; size + 6 < wanted) {
           bytes_t filler {0, 0, 0, 1, 0x0C};
           filler.insert(filler.end(), wanted - size - 6, 0xFF);
@@ -210,6 +221,8 @@ namespace {
     std::atomic<bool> need_key {};
     std::atomic<int> idr_requests {};
     std::atomic<int> target_kbps {};
+    std::atomic<int> every {1};  ///< 每幾張送一張（主機減半時的樣子）
+    std::function<void(int, int, int)> reply;
     std::thread thread;
     OpusEncoder *opus {};
   };

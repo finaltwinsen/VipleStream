@@ -63,6 +63,7 @@ namespace stream {
   struct browser_bitrate_t {
     int kbps = 0;  ///< 編碼器現在的目標碼率（變動太小或正在合併回升時，會和要求的不同）
     int max_kbps = 0;  ///< 這一場的上限
+    int fps = 0;  ///< 現在每秒送幾張
   };
 
   /**
@@ -70,9 +71,10 @@ namespace stream {
    *
    * 閘道那一場走 loopback，server 自己量不到瀏覽器那一段的網路，所以自動碼率關掉，由閘道依 WebRTC 的回報決定。
    * 其他場次（一般 client、VR）碰不到。可以在任何執行緒呼叫，不會等編碼器。
+   * @param fps 每秒送幾張（browser_policy::valid_fps 才照做）；0＝不改
    * @return 沒有閘道的場次時是空的
    */
-  std::optional<browser_bitrate_t> set_browser_bitrate(int kbps);
+  std::optional<browser_bitrate_t> set_browser_bitrate(int kbps, int fps = 0);
 
   namespace session {
     enum class state_e : int {

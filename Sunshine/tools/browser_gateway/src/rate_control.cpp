@@ -653,6 +653,58 @@ namespace gw {
     return wait;
   }
 
+  void frame_rule_t::start(uint64_t now, int width, int height, int fps, double scale) {
+    *this = {};
+    settle(now);
+    pixels = static_cast<double>(width) * height * scale;
+    full = current = fps;
+    enabled = pixels > 0 && fps > 0;
+  }
+
+  void frame_rule_t::settle(uint64_t now) {
+    settled_at = now + settle_ms;
+  }
+
+  void frame_rule_t::disable() {
+    reset();
+    enabled = false;
+  }
+
+  int frame_rule_t::reset() {
+    changed_at.reset();
+    low_since.reset();
+    high_since.reset();
+    return current = full;
+  }
+
+  int frame_rule_t::update(uint64_t now, int kbps, int limit_kbps) {
+    if (!enabled) {
+      return current;
+    }
+    const auto bits = [this](double rate, int fps) {
+      return rate * 1000 / (pixels * fps);
+    };
+    const auto lasting = [now](std::optional<uint64_t> &since, bool is, uint64_t ms) {
+      if (!is) {
+        since.reset();
+        return false;
+      }
+      since = since.value_or(now);
+      return now - *since >= ms;
+    };
+    const double enough = std::max(std::min(raise_bits, bits(limit_kbps * 0.95, current * 2)), lower_bits * 1.1);
+    const bool lower = lasting(low_since, now >= settled_at && current % 2 == 0 && current / 2 >= min_fps && bits(kbps, current) < lower_bits, lower_after_ms);
+    const bool raise = lasting(high_since, current < full && bits(kbps, current * 2) > enough, raise_after_ms);
+    if ((!lower && !raise) || (changed_at && now - *changed_at < dwell_ms)) {
+      return current;
+    }
+    current = lower ? current / 2 : current * 2;
+    changed_at = now;
+    low_since.reset();
+    high_since.reset();
+    return current;
+  }
+
   void report_summary_t::on_report(uint16_t highest_seq, int32_t cumulative_lost, uint32_t jitter, std::optional<int> rtt_ms) {
     if (!begin) {
       begin = last = {highest_seq, cumulative_lost};

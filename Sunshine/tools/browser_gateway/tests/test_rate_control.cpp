@@ -613,6 +613,62 @@ int main() {
     rtc_retry_t r;
     CHECK(r.on_dropped(0, false) == 15000 && r.on_dropped(0, false) == 30000 && r.on_dropped(0, true) == 1000);
   }
+  {  // 碼率撐不起選的張數：減半，回來再恢復
+    frame_rule_t r;
+    const auto begin = [&r](int w, int h, int fps, double scale) {  // 下面的時間從碼率走穩之後起算
+      r.start(0, w, h, fps, scale);
+      CHECK(r.update(frame_rule_t::settle_ms - 1, 500, 30000) == fps);
+    };
+    const auto at = [](uint64_t t) {
+      return frame_rule_t::settle_ms + t;
+    };
+    begin(1920, 1080, 60, 1);
+    CHECK(r.update(at(0), 2500, 30000) == 60 && r.update(at(4900), 2500, 30000) == 60);
+    CHECK(r.update(at(5000), 2500, 30000) == 30);
+    CHECK(r.update(at(40000), 2500, 30000) == 30 && r.update(at(50000), 800, 30000) == 30);  // 30 就是底
+    CHECK(r.update(at(60000), 5000, 30000) == 30 && r.update(at(80000), 5000, 30000) == 30);  // 兩個門檻中間：不動
+    CHECK(r.update(at(90000), 6000, 30000) == 30 && r.update(at(99900), 6000, 30000) == 30);
+    CHECK(r.update(at(100000), 6000, 30000) == 60);
+    // 才剛換過：至少維持 20 秒
+    CHECK(r.update(at(100250), 2500, 30000) == 60 && r.update(at(119900), 2500, 30000) == 60 && r.update(at(120000), 2500, 30000) == 30);
+    // 沒有連續低於門檻：換基地台那種幾秒的不算
+    begin(1920, 1080, 60, 1);
+    for (uint64_t t = 0; t < 120000; t += 250) {
+      CHECK(r.update(at(t), t / 1000 % 10 < 4 ? 2000 : 8000, 30000) == 60);
+    }
+    // 其他張數、解析度、編碼
+    begin(1920, 1080, 120, 1);
+    CHECK(r.update(at(0), 6000, 30000) == 120 && r.update(at(5000), 6000, 30000) == 60);
+    CHECK(r.update(at(25000), 6000, 30000) == 60 && r.update(at(60000), 3000, 30000) == 60 && r.update(at(65000), 3000, 30000) == 30);
+    CHECK(r.update(at(90000), 20000, 30000) == 30 && r.update(at(100000), 20000, 30000) == 60 && r.update(at(119000), 20000, 30000) == 60);
+    CHECK(r.update(at(130000), 20000, 30000) == 120);
+    begin(1920, 1080, 90, 1);
+    CHECK(r.update(at(0), 1000, 30000) == 90 && r.update(at(5000), 1000, 30000) == 45 && r.update(at(60000), 1000, 30000) == 45);
+    begin(1920, 1080, 30, 1);
+    CHECK(r.update(at(0), 800, 30000) == 30 && r.update(at(60000), 800, 30000) == 30);
+    begin(1280, 720, 60, 1);
+    CHECK(r.update(at(0), 2500, 30000) == 60 && r.update(at(60000), 2500, 30000) == 60);
+    begin(1920, 1080, 60, 1.5);
+    CHECK(r.update(at(0), 4500, 30000) == 60 && r.update(at(5000), 4500, 30000) == 30);
+    // 選的上限就只有 5 Mbps：到頂了就恢復，不可以從此停在一半
+    begin(1920, 1080, 60, 1);
+    CHECK(r.update(at(0), 2500, 5000) == 60 && r.update(at(5000), 2500, 5000) == 30);
+    CHECK(r.update(at(30000), 4500, 5000) == 30 && r.update(at(50000), 4500, 5000) == 30);
+    CHECK(r.update(at(51000), 5000, 5000) == 30 && r.update(at(61000), 5000, 5000) == 60);
+    // 上限比減半的門檻還低：一直是一半，不可以來回換
+    begin(1920, 1080, 60, 1);
+    CHECK(r.update(at(0), 3000, 3000) == 60 && r.update(at(5000), 3000, 3000) == 30);
+    CHECK(r.update(at(60000), 3000, 3000) == 30 && r.update(at(90000), 3000, 3000) == 30);
+    // 改成固定碼率再改回自動：重新判斷
+    CHECK(r.reset() == 60 && r.update(at(91000), 3000, 3000) == 60 && r.update(at(96000), 3000, 3000) == 30);
+    r.settle(at(200000));  // 重新連上
+    CHECK(r.reset() == 60 && r.update(at(209000), 3000, 3000) == 60);
+    CHECK(r.update(at(210000), 3000, 3000) == 60 && r.update(at(215000), 3000, 3000) == 30);
+    r.disable();  // 舊的主機
+    CHECK(r.update(at(216000), 4500, 30000) == 60 && r.update(at(260000), 800, 30000) == 60);
+    frame_rule_t none;
+    CHECK(none.update(0, 800, 30000) == 0);
+  }
   {  // 30 秒一行的統計
     report_summary_t s;
     auto t = s.take();

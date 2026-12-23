@@ -5168,8 +5168,11 @@ client（Qt `SDL_Log`／Android logcat）：
 [rtc] last <秒> s: sent=<影像封包> loss=<千分比> nack=<次數> resent=<補送的封包> rtt=<ms> jitter=<ms> rate=<目前碼率 kbps> path=<主機的候選種類>><瀏覽器的>   （2.1.196 起；直連時每 30 秒一行，離開直連時補印最後一段；rtt、jitter 是平均，-1＝沒有）
 [rtc] candidates: host <種類:數量,…>, browser <種類:數量,…>   （沒打通時才有，接在 closed: no way through to the browser 後面；不含位址。種類＝host／srflx 加上 4 或 6，hostname＝瀏覽器藏起來的區網位址）
 [rate] <舊> -> <新> kbps (queue <排隊> ms, loss <千分比> per mille, delivered <送達> kbps)
+[rate] <舊> -> <新> fps (<目前> kbps)   （2.1.196 起；碼率撐不起張數，主機改成每兩張送一張，或頻寬回來了恢復）
 ```
 - 看車上卡不卡：`[rate]` 往下降而且 `queue` 大＝線路窄；`loss` 大＝線路掉包。只有 `[rtc] closed` 而 `[rate]` 沒動＝UDP 那條斷了，畫面改走 WSS。
+- `[rate] 60 -> 30 fps`：server 應該同時有 `[VIPLE-FPS-CHANGE] 60 -> 30 fps …: NVENC reconfigured in place`（其他編碼器是 `rebuilding the encoder`）。之後 `[page] shown=` 是 30 左右才對。
+  server 沒有那一行＝那一場沒有照做；一分鐘來回換好幾次＝線路剛好在門檻附近。
 - `[rtc] last … s`：`resent`÷`sent`＝線路真正的掉包率；`loss` 是補送之後還缺的，瀏覽器要跳過或等關鍵幀的是這些。`resent` 多而 `loss` 是 0＝掉了都補得回來，代價是多等一個 `rtt`。
   `jitter` 是封包間隔跳動的平均，分批到的行動網路會大；`path` 的種類同 `candidates`，prflx＝打洞時才發現的位址，跟 srflx 一樣是經過 NAT 的直連。
 - `[rtc] closed: no way through to the browser`：5 秒打不通，1 秒後再試，連兩次不行才等 15 秒起。看下一行兩邊的候選：瀏覽器有兩個 `srflx`＝它那邊的 NAT 對不同的

@@ -492,8 +492,8 @@ namespace gw {
     ev.cursor = on_main([this](cursor_e now) {
       on_cursor(now);
     });
-    ev.bitrate = on_main([this](int applied, int max) {
-      rate.on_host_rate(applied, max);
+    ev.bitrate = on_main([this](int applied, int max, int f) {
+      on_host_rate(applied, max, f);
     });
     ev.ended = on_main([this](const stream_end_t &e) {
       on_ended(e);
@@ -540,7 +540,9 @@ namespace gw {
     codec = c;
     width = w;
     height = h;
-    fps = f;
+    fps = host_fps = wanted_fps = f;
+    // H.264 同樣的畫質要的位元約是 HEVC 的 1.5 倍（實測 1.4～1.6）；AV1 比 HEVC 省一點，照 HEVC 算
+    frames.start(now_ms(), w, h, f, c == codec_e::h264 ? 1.5 : 1.0);
     codec_text.clear();
     log::print(log::info, "[session] video {} {}x{}@{}", codec_name(c), w, h, f);
   }
@@ -587,6 +589,7 @@ namespace gw {
     // 碼率從頭探。§REVIEW-1223 R2 M3：要帶上次的線路能力，begin_session() 算好的那個在這裡會被蓋掉；
     // 網路換過也不要緊，比平常的起點高的部分是確認沒有排隊才走過去
     rate.start(want.entry_kbps, want.adaptive, now, want.from_kbps);
+    frames.settle(now);
     direct_memory.attach(now, viewer_device, find(viewer)->network, want.from_direct_kbps);
     running.entry_kbps = want.entry_kbps;
     direct_kbps = want.req.limit_kbps;
@@ -645,7 +648,7 @@ namespace gw {
 
   void controller_t::send_video_info() {
     info_sent = true;
-    send(viewer, {{"t", "video"}, {"codec", codec_text}, {"w", width}, {"h", height}, {"fps", fps}, {"via", ws_video_wanted() ? "ws" : "rtc"}}, control_e::must);
+    send(viewer, {{"t", "video"}, {"codec", codec_text}, {"w", width}, {"h", height}, {"fps", host_fps}, {"via", ws_video_wanted() ? "ws" : "rtc"}}, control_e::must);
   }
 
   bool controller_t::ws_video_wanted() const {
@@ -793,9 +796,36 @@ namespace gw {
     send(viewer, {{"t", "cursor"}, {"s", cursor == cursor_e::hidden ? "hidden" : cursor == cursor_e::shown ? "shown" : "unknown"}});
   }
 
+  void controller_t::on_host_rate(int applied_kbps, int max_kbps, int f) {
+    rate.on_host_rate(applied_kbps, max_kbps);
+    if (applied_kbps < 0) {
+      return;  // 沒有成功：碼率那邊會再要求一次，張數跟著一起送
+    }
+    if (f <= 0) {
+      frames.disable();  // 舊的主機：不能中途改
+      wanted_fps = fps;
+    } else if (f != host_fps) {
+      log::print(log::info, "[rate] {} -> {} fps ({} kbps)", host_fps, f, rate.current_kbps());
+      host_fps = f;
+      if (viewer != 0) {
+        send(viewer, {{"t", "fps"}, {"v", host_fps}}, control_e::must);
+      }
+    }
+  }
+
+  void controller_t::adjust_frames(uint64_t now) {
+    // 碼率固定的話，碼率與張數都是使用者自己選的。補幀的場次主機本來就只送一半，再少就補不好
+    const int want = running.adaptive && !running.req.motion ? frames.update(now, rate.current_kbps(), rate.limit_kbps()) : frames.reset();
+    if (want != wanted_fps && want > 0 && wanted_kbps > 0) {
+      wanted_fps = want;
+      backend.set_bitrate(wanted_kbps, wanted_fps);
+    }
+  }
+
   void controller_t::apply_rate() {
     if (const auto kbps = rate.take_update(now_ms())) {
-      backend.set_bitrate(*kbps);
+      wanted_kbps = *kbps;
+      backend.set_bitrate(*kbps, wanted_fps);
       if (rtc.peer) {
         rtc.peer->set_rate(*kbps);
       }
@@ -1115,6 +1145,7 @@ namespace gw {
         ask_key(now);
       }
       rtc_tick(now);
+      adjust_frames(now);
     }
     std::vector<int> silent;
     std::vector<int> orphans;

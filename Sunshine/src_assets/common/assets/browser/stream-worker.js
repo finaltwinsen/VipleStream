@@ -79,6 +79,7 @@ function openLink(url) {
     },
     onJson: (m) => {
       if (m.t === 'video') video.configure(m);
+      else if (m.t === 'fps') video.setFps?.(m.v); // 碼率撐不起時主機每兩張送一張，回來再恢復；不用關鍵幀
       post({ k: 'msg', m });
     },
     onBinary: (b) => {

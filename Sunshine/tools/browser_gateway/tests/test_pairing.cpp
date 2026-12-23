@@ -189,7 +189,7 @@ namespace {
     void start(stream_request_t, stream_events_t) override {}
     void stop(bool) override {}
     void request_idr() override {}
-    void set_bitrate(int) override {}
+    void set_bitrate(int, int) override {}
     void mouse_move(int16_t, int16_t) override {}
     void mouse_position(uint16_t, uint16_t) override {}
     void mouse_button(uint8_t, bool) override {}
