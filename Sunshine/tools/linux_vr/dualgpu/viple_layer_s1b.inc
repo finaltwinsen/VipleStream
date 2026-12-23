@@ -368,7 +368,7 @@ void s1b_wait_b(int which, std::vector<double> *ms) {
   for (auto &s : g.s1b_subs)
     if (s1b_wb_match(s, which)) last = s.fb;
   if (last) s1b_wait_fb(last, "已確認的提交");  // 從最舊的依序等到它，前面的都包含在內
-  if (last && ms) ms->push_back((now_ns() - t0) / 1e6);
+  if (last && ms) keep_recent(*ms, (now_ns() - t0) / 1e6);
   s1b_poll();
 }
 
@@ -791,7 +791,7 @@ void s1b_backpressure(std::unique_lock<DevMu> &lk) {
   uint64_t lag = lag_of(true), alag = lag_of(false);
   if (lag > g.s1b_lag_raw_max) g.s1b_lag_raw_max = lag;
   if (alag > g.s1b_a_lag_max) g.s1b_a_lag_max = alag;
-  if (N > 90) g.s1b_lag_hist.push_back((double) lag);
+  if (N > 90) keep_recent(g.s1b_lag_hist, (double) lag);
   static uint64_t lim = 0;
   if (!lim) {
     const char *e = vcfg("VIPLE_MIRROR_BLAG");  // 診斷用：背壓門檻（預設 2 幀）
@@ -811,7 +811,7 @@ void s1b_backpressure(std::unique_lock<DevMu> &lk) {
       }
       lag = lag_of(true);
     }
-    g.s1b_bp_ms.push_back((now_ns() - t0) / 1e6);
+    keep_recent(g.s1b_bp_ms, (now_ns() - t0) / 1e6);
   }
   if (lag > g.s1b_lag_max) g.s1b_lag_max = lag;
   g.b_lag_max = g.s1b_lag_max;
@@ -851,7 +851,7 @@ void s1b_cap_finish(uint64_t tick, int e, VkResult r, uint64_t t) {
   if (tick > 90) {
     if (g.s1b_capt.size() < 100000) g.s1b_capt.push_back({tick, cf->t_app, cf->t_claim, {cf->t_sub[0], cf->t_sub[1]}});
     int64_t d = cf->t_sub[1] - cf->t_sub[0];
-    g.s1_ready_diff.push_back((double) (d < 0 ? -d : d) / 1e6);
+    keep_recent(g.s1_ready_diff, (double) (d < 0 ? -d : d) / 1e6);
   }
   s1_parse_dump();
   for (uint64_t dt : g.s1_dump_ticks)
@@ -985,7 +985,7 @@ void s1b_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
       lk.lock();
       drain_acks();
     }
-    if (waited) g.s1b_capwait_ms.push_back((now_ns() - tw0) / 1e6);
+    if (waited) keep_recent(g.s1b_capwait_ms, (now_ns() - tw0) / 1e6);
   }
   uint64_t tick = g.present_calls;
   State::CapFrame *cf = s1b_cap_claim(tick);
@@ -1043,7 +1043,7 @@ void s1b_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
     }
   }
   cf->left_copied = cf->right_copied = true;
-  if (tick > 90) g.s1_cap_ms.push_back((now_ns() - t0) / 1e6);  // 非同步：只是錄製＋送出的 CPU 時間
+  if (tick > 90) keep_recent(g.s1_cap_ms, (now_ns() - t0) / 1e6);  // 非同步：只是錄製＋送出的 CPU 時間
   {
     std::lock_guard ck(g.s1b_cmu);
     g.s1b_cjobs[0].push_back({tick, s, g.s1b_capfen[0][s], false});

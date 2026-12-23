@@ -328,12 +328,11 @@ void split_prepare_read(std::unique_lock<DevMu> &lk, Cb *c, VkCommandBuffer app,
 void note_present_interval() {
   uint64_t t = now_ns();
   if (g.last_present_ns != 0) {
-    // 12-05：只留最近 1024～2048 筆。原本整場的樣本都留著，下面每 60 個 Present 把整個陣列複製、排序三次（在 g.mu 裡），
+    // 12-05：只留最近 1024～2048 筆（keep_recent；12-23 起其他每幀統計也一樣）。原本整場的樣本都留著，下面每 60 個 Present 把整個陣列複製、排序三次（在 g.mu 裡），
     // 72 Hz 開 12 分鐘後這一步要 9 ms、之後每分鐘再多 0.9 ms：別的執行緒的呼叫跟著等，變成每 60 幀掉一幀而且越來越長。
     // n 仍然印累計的 Present 數；avg／p50／p95／p99 變成最近這一段的值。
     static uint64_t present_total = 0;
-    if (g.present_ms.size() >= 2048) g.present_ms.erase(g.present_ms.begin(), g.present_ms.begin() + 1024);
-    g.present_ms.push_back((double) (t - g.last_present_ns) / 1e6);
+    keep_recent(g.present_ms, (double) (t - g.last_present_ns) / 1e6);
     if (++present_total % 60 == 0) {
       char b[512];
       snprintf(b, sizeof b, "present_ms n=%zu avg=%.3f p50=%.3f p95=%.3f p99=%.3f mid_cut=%llu a_only=%llu present_blit=%llu composite=%llu",

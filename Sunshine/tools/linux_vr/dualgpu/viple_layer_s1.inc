@@ -428,8 +428,8 @@ void s1_capture_present(std::unique_lock<DevMu> &lk, VkQueue queue) {
     return;
   }
   if (tick > 90) {
-    g.s1_ready_diff.push_back((double) (tb > ta ? tb - ta : ta - tb) / 1e6);
-    g.s1_cap_ms.push_back((double) (tb - t0) / 1e6);
+    keep_recent(g.s1_ready_diff, (double) (tb > ta ? tb - ta : ta - tb) / 1e6);
+    keep_recent(g.s1_cap_ms, (double) (tb - t0) / 1e6);
   }
   cf->left_copied = cf->right_copied = true;
   cf->left_done = cf->right_done = true;

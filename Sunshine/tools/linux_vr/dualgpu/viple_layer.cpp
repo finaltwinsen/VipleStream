@@ -65,6 +65,7 @@
 #include "viple_layer_verify.h"  // §DUAL-VERIFY：核對第二張卡的純邏輯
 #include "viple_layer_inter.h"  // §EYE-INTER：中間貼圖屬於哪一眼的純邏輯
 #include "viple_layer_inter_spv.h"
+#include "viple_layer_stats.h"  // 每幀統計只留最近一段
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
@@ -83,6 +84,8 @@ extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL VK_LAYER_VIPLE_dualgpuGetIns
 namespace {
 
   constexpr const char *kLayerName = "VK_LAYER_VIPLE_dualgpu";
+
+  using viple_dual_stats::keep_recent;
 
   uint64_t now_ns() { return vos::mono_ns(); }
 
@@ -1284,8 +1287,8 @@ namespace {
   void note_tick(uint64_t tick) {
     if (tick == 0 || tick == g.stat_tick) return;
     if (g.stat_tick != 0) {
-      g.cpu_ms.push_back((double) g.stat_cpu / 1e6);
-      g.copy_bytes_f.push_back((double) g.stat_copy);
+      keep_recent(g.cpu_ms, (double) g.stat_cpu / 1e6);
+      keep_recent(g.copy_bytes_f, (double) g.stat_copy);
     }
     g.stat_tick = tick;
     g.stat_cpu = 0;
@@ -3365,8 +3368,8 @@ namespace {
 
   void dump_stats() {
     if (g.stat_tick != 0) {
-      g.cpu_ms.push_back((double) g.stat_cpu / 1e6);
-      g.copy_bytes_f.push_back((double) g.stat_copy);
+      keep_recent(g.cpu_ms, (double) g.stat_cpu / 1e6);
+      keep_recent(g.copy_bytes_f, (double) g.stat_copy);
       g.stat_tick = 0;
     }
     const std::string spath = stats_path();
@@ -3379,6 +3382,8 @@ namespace {
     };
     char b[640];
     snprintf(b, sizeof b, "gpu_a=%s gpu_b=%s b_ok=%d", g.name_a, g.name_b, g.dev_b ? 1 : 0);
+    wr(b);
+    snprintf(b, sizeof b, "per-frame figures below cover the most recent %zu-%zu samples of each item", viple_dual_stats::kMaxRecent / 2, viple_dual_stats::kMaxRecent);
     wr(b);
     snprintf(b, sizeof b, "submits A=%llu B=%llu both=%llu present=%llu query_from_b=%llu", (unsigned long long) g.submits_a, (unsigned long long) g.submits_b, (unsigned long long) g.submits_both,
       (unsigned long long) g.present_calls, (unsigned long long) g.query_from_b);
@@ -5398,7 +5403,7 @@ namespace {
       c->eye = read_eye();
       c->tick = read_tick();
       if (c->eye == 0 && c->tick != 0) {
-        if (g.frame_t0 != 0 && c->tick > 1) g.frame_ms.push_back((double) (t0 - g.frame_t0) / 1e6);
+        if (g.frame_t0 != 0 && c->tick > 1) keep_recent(g.frame_ms, (double) (t0 - g.frame_t0) / 1e6);
         g.frame_t0 = t0;
       }
       note_tick(c->tick);
@@ -6271,7 +6276,7 @@ namespace {
       g.pair_open = false;
       return;
     }
-    g.gpu_frame_ms.push_back((double) (now - g.pair_t0) / 1e6);
+    keep_recent(g.gpu_frame_ms, (double) (now - g.pair_t0) / 1e6);
     g.pair_open = false;
   }
 
@@ -6280,7 +6285,7 @@ namespace {
     if (!g.fly.valid) return;
     double ms = read_query_ms(true, g.fly.q_b);
     if (ms >= 0) {
-      g.gpu_eye_ms[1].push_back(ms);
+      keep_recent(g.gpu_eye_ms[1], ms);
       g.b_query_ready = true;
     }
     if (State::CapFrame *cf = cap_find(g.fly.tick); cf && !cf->diag_done_b) cf->diag_done_b = now;
@@ -6298,7 +6303,7 @@ namespace {
   VkResult wait_fly_unlocked(std::unique_lock<DevMu> &lk, std::vector<double> *samples, uint64_t timeout = 2000000000ull) {
     if (!g.fly.valid || !g.fly.fence || !g.B.wait_fences) {
       if (g.fly.valid) note_b_complete_locked(now_ns(), "wait_fly");
-      if (samples) samples->push_back(0);
+      if (samples) keep_recent(*samples, 0);
       return VK_SUCCESS;
     }
     VkFence f = g.fly.fence;
@@ -6308,7 +6313,7 @@ namespace {
     VkResult wr = g.B.wait_fences(devb, 1, &f, VK_TRUE, timeout);
     uint64_t spent = now_ns() - t0;
     lk.lock();
-    if (samples) samples->push_back((double) spent / 1e6);
+    if (samples) keep_recent(*samples, (double) spent / 1e6);
     if (wr != VK_SUCCESS) {
       // 輪詢（timeout=0）的 VK_TIMEOUT 是正常結果，不要洗版；其他錯誤才記
       if (wr != VK_TIMEOUT) logfmt("等 GPU B fence 失敗 %d", (int) wr);
@@ -6769,7 +6774,7 @@ namespace {
     lk.lock();
     if (launched && g.fly.valid) {
       g.fly.t_submit_a = ta;
-      if (t_b && ta >= t_b) g.gap_us.push_back((double) (ta - t_b) / 1e3);
+      if (t_b && ta >= t_b) keep_recent(g.gap_us, (double) (ta - t_b) / 1e3);
     }
     add_cpu(now_ns() - ta);
     if (route == 0) g.submits_a++;
@@ -6908,7 +6913,7 @@ namespace {
               if (meta[i].eye == 0 && meta[i].tick) {
                 mark_eye_done(meta[i].tick, 0, 0);
                 double ms = read_query_ms(false, g.q_a);
-                if (ms >= 0) g.gpu_eye_ms[0].push_back(ms);
+                if (ms >= 0) keep_recent(g.gpu_eye_ms[0], ms);
               }
               any_done = true;
             }
@@ -6935,7 +6940,7 @@ namespace {
           if (f.eye == 0 && f.tick) {
             mark_eye_done(f.tick, 0, 0);
             double ms = read_query_ms(false, g.q_a);
-            if (ms >= 0) g.gpu_eye_ms[0].push_back(ms);
+            if (ms >= 0) keep_recent(g.gpu_eye_ms[0], ms);
           }
         }
         if (g.fly.valid && g.fly.t_submit_a) {
@@ -7007,7 +7012,7 @@ namespace {
         if (f.eye == 0 && f.tick) {
           mark_eye_done(f.tick, 0, 0);
           double ms = read_query_ms(false, g.q_a);
-          if (ms >= 0) g.gpu_eye_ms[0].push_back(ms);
+          if (ms >= 0) keep_recent(g.gpu_eye_ms[0], ms);
         }
       }
       if (g.fly.valid && g.fly.t_submit_a) {
