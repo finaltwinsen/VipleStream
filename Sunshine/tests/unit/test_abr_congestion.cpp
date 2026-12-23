@@ -1116,3 +1116,14 @@ TEST(AbrDeskRandomLoss, FallsBackToTheRateWhenThePacketCountIsUnknown) {
   EXPECT_FALSE(ac::desk_random_loss_heavy(0, 0, 0));
   EXPECT_FALSE(ac::desk_random_loss_heavy(0, -5, 0));
 }
+
+// 不到 1% 的零星掉包不可以擋住回升；封包數估不出來時照舊當成有丟包
+TEST(AbrCongestion, DeskLightRandomLossDoesNotBlockTheRampUp) {
+  EXPECT_TRUE(ac::desk_random_loss_light(1, 4490));
+  EXPECT_TRUE(ac::desk_random_loss_light(22, 4490));  // 0.5%
+  EXPECT_FALSE(ac::desk_random_loss_light(45, 4490));  // 1%
+  EXPECT_FALSE(ac::desk_random_loss_light(2, 200));  // 剛好 1%
+  EXPECT_TRUE(ac::desk_random_loss_light(1, 200));
+  EXPECT_FALSE(ac::desk_random_loss_light(1, 0));
+  EXPECT_FALSE(ac::desk_random_loss_light(1, ac::k_desk_random_min_expected - 1));
+}

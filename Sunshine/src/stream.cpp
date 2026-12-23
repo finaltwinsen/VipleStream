@@ -6183,6 +6183,10 @@ namespace stream {
     // §NVENC-FF-RAMP：這一場的回升是不是在合併（改碼率會強制 IDR 的編碼器、平面場次）。這一輪只讀一次，下面兩處共用
     const bool rampMerging = !session->vr && abr_signals::read(abr_running_sessions()).rate_change_forces_idr;
 
+    // §REVIEW-1224 P5-1：平面場次很輕微的隨機掉包當成沒有丟包——不降，也不擋回升；延遲的規則照常生效
+    const bool deskLightLoss = !session->vr && effectiveLoss > 0 && rttFresh && staleDrops == 0 && !quicCongested && !deskTrendOver &&
+                               ::abr_cong::desk_random_loss_light(effectiveLoss, abr_expected_packets(session, elapsedMs));
+
     if (fastBitrateChanged) {
       // §VR-ABR-FAST：本輪由反應式快速降碼率控制器主導 target
       session->video.bitrateZeroLossStreak = 0;
@@ -6197,7 +6201,7 @@ namespace stream {
       // 不降、也不累積零丟包回升（VR 的回升由控制器的 RAMP 決定）。fast-loss（LOSS 回報觸發、lossCount 傳 0）也不能當成
       // 乾淨視窗：否則斷訊尾聲連著幾則「剛好 2 幀」的 LOSS 會被 on_clean 數成乾淨，提前拉回斷訊前的碼率（審查）
       session->video.bitrateZeroLossStreak = 0;
-    } else if (effectiveLoss > 0) {
+    } else if (effectiveLoss > 0 && !deskLightLoss) {
       // 丟包：放棄回升累積（target 收斂回 applied），按嚴重度乘法削減
       float lossPerSec = effectiveLoss * 1000.0f / std::max<long long>(elapsedMs, 1);
       int base = std::min(target, applied);
@@ -6473,7 +6477,7 @@ namespace stream {
         }
         // §ABR-QSTALE-FEEDBACK：server 端丟棄也算持續 loss（floor-stuck
         // 偵測要涵蓋「client 無 missing 但 server 一直丟」的窄路徑情境）
-        if (effectiveLoss > 0) {
+        if (effectiveLoss > 0 && !deskLightLoss) {
           session->video.abrLowLossRounds++;
         }
         // AIMD ~500ms 一輪：30s 內 ≥20 輪有 loss = 確實是持續丟包，

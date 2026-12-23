@@ -258,6 +258,14 @@ namespace abr_cong {
            (long long) loss * 100 >= (long long) expected_pkts * k_desk_random_loss_pct;
   }
 
+  /**
+   * §REVIEW-1224 P5-1：不到 1% 的隨機掉包（FEC 與 RFI 處理得掉）不可以擋住回升。client 的丟包回報現在每一則都會到，
+   * 有任何掉包就把「連續幾輪零丟包」歸零的話，線路有零星掉包時降過一次就回不到上限。封包數估不出來時當成不輕微，照舊。
+   */
+  constexpr bool desk_random_loss_light(int loss, int expected_pkts) {
+    return expected_pkts >= k_desk_random_min_expected && (long long) loss * 100 < (long long) expected_pkts * k_desk_random_loss_pct;
+  }
+
   // ── 給編碼執行緒的提示（唯一的跨執行緒狀態）──────────────────────────────
   /// 低 13 位元＝間隔（ms，1～8191）、其餘＝寫入時刻（steady_clock µs）；0＝沒有提示
   constexpr int64_t k_idr_hint_ms_span = 8192;
