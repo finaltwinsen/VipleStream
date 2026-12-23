@@ -73,6 +73,8 @@ namespace gw {
     a.known = true;
     a.advanced = last_at != at;
     last_at = at;
+    const auto older = std::next(it);
+    a.flowing = a.advanced && older != sent.rend() && it->now - older->now <= flow_gap_ms;
     if (it == sent.rbegin()) {
       a.drained = true;
     } else if (const auto &next = *std::prev(it); next.now - it->now <= 60) {
@@ -199,6 +201,7 @@ namespace gw {
     const double known = from_kbps > 0 ? std::min(from_kbps * 0.85, limit) : usual;
     current = adaptive ? std::max(std::min(known, usual), lowest) : limit;
     probe_to = adaptive && known > current ? known : 0;
+    evidence_at = now;
     applied = 0;
     requested = 0;
     retry_wait = retry_ms;
@@ -386,9 +389,16 @@ namespace gw {
       queue_delay = 0;
     }
     const bool over = queue_delay > queue_limit_ms + slack();
-    if (fb.delay_ms && fb.advanced) {
+    if (fb.advanced && (fb.delay_ms || (fb.drained && fb.flowing))) {
+      // 畫面在動、送出去的又都收到了＝沒有排隊。區網的來回不到一格，回報到的時候下一幀多半還沒送，幾乎都是這一種；
+      // 不當樣本的話，最好的線路反而永遠湊不到「確認沒有排隊」
       recent.push_back({fb.now, queue_delay});
+    }
+    if (fb.delay_ms && fb.advanced) {
       note_sample(fb);
+    }
+    if (fb.advanced && (fb.delay_ms || fb.flowing)) {
+      evidence_at = fb.now;
     }
     while (!recent.empty() && fb.now - recent.front().now > standing_window_ms) {
       recent.pop_front();
@@ -451,6 +461,9 @@ namespace gw {
     }
     if (standing_known(fb.now)) {
       before.reset();
+    }
+    if (fb.now - evidence_at > evidence_ms) {
+      return;
     }
     probe_to = std::min(probe_to, limit);  // 主機的上限可能之後才知道
     if (probe_to > current && standing_known(fb.now)) {

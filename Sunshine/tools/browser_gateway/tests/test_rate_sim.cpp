@@ -13,7 +13,6 @@
 using namespace gw;
 
 namespace {
-  constexpr uint64_t one_way = 40;
   constexpr double packet_bytes = 1150;
 
   struct link_t {
@@ -38,6 +37,12 @@ namespace {
     };
     uint64_t direct_at = 0;  ///< 什麼時候從入口（TCP）改走直連（UDP）
     int direct_limit = 0;
+    uint64_t one_way = 40;
+    uint64_t frame_ms = 16;
+    /// 畫面在動嗎；不動時主機每 200 毫秒送一張
+    std::function<bool(uint64_t)> moving = [](uint64_t) {
+      return true;
+    };
   };
 
   struct result_t {
@@ -118,6 +123,7 @@ namespace {
     int32_t lost_seen = 0;
     double wobble = 0;
     double latest = 0;
+    const auto one_way = link.one_way;
     int64_t worst_now = 0;
     for (uint64_t t = 1; t < seconds * 1000; ++t) {
       if (link.direct_at && t == link.direct_at) {
@@ -141,7 +147,7 @@ namespace {
         stall_end = t + link.stall_ms;
         next_stall = stall_end + static_cast<uint64_t>(link.stall_every * (0.5 + u(rng)));
       }
-      if (t % 16 == 0) {
+      if (t % (link.moving(t) ? link.frame_ms : 200) == 0) {
         ++offered;
         int64_t backlog = rate.queue_delay_ms();
         if (udp) {
@@ -154,7 +160,7 @@ namespace {
         const auto v = gate.on_frame(t, key, backlog);
         if (v.send) {
           ++passed;
-          const double bytes = applied / 8.0 * 16 * link.content * (0.7 + 0.6 * u(rng)) * (key ? 4 : 1);
+          const double bytes = applied / 8.0 * static_cast<double>(link.frame_ms) * link.content * (0.7 + 0.6 * u(rng)) * (key ? 4 : 1);
           key = false;
           const double start = link.resume(std::max(busy_until, static_cast<double>(t)));
           const auto packets = static_cast<int>(bytes / packet_bytes) + 1;
@@ -189,11 +195,12 @@ namespace {
         frames.pop_front();
       }
       if (t >= next_report) {
-        next_report = t + (udp ? (t % 7 ? 200u : 1000u) : 250);
+        // 區網上回報與送出的時間差只有一兩毫秒，間隔固定的話每次都落在同一個位置
+        next_report = t + (udp ? (t % 7 ? 200u : 1000u) : 250) + (one_way < 10 ? static_cast<uint64_t>(u(rng) * 17) : 0);
         if (got.sent) {
           reports.push_back({t + one_way, [&, g = got, l = lost_seen](uint64_t now) {
                                const auto a = clock.acknowledge(static_cast<uint32_t>(g.sent), now);
-                               feedback_t fb {.now = now, .delay_ms = a.delay_ms, .delivered_kbps = a.delivered_kbps, .offered_kbps = a.offered_kbps, .advanced = a.advanced};
+                               feedback_t fb {.now = now, .delay_ms = a.delay_ms, .delivered_kbps = a.delivered_kbps, .offered_kbps = a.offered_kbps, .advanced = a.advanced, .flowing = a.flowing, .drained = a.drained};
                                if (udp) {
                                  fb.loss_permille = meter.on_report(now, g.seq, l);
                                }
@@ -397,6 +404,23 @@ int main() {
     const auto n = run(other, udp, 60);
     std::printf("  %s remembered 12 Mbps: 10 Mbps after %.1f s; on a 2 Mbps line the queue is %lld ms at most, %lld ms without memory\n", udp ? "udp" : "tcp", k.first_reach(0, 10000), static_cast<long long>(o.queue_in(0, 60000)), static_cast<long long>(n.queue_in(0, 60000)));
     CHECK(k.first_reach(0, 10000) < 6 && o.queue_in(0, 60000) <= n.queue_in(0, 60000) + 20);
+  }
+  // §REVIEW-1224 P10-2：畫面 5 分鐘不動之後一有動作：碼率不可以是憑空爬上去的
+  for (const bool udp : {true, false}) {
+    for (const uint64_t one_way : {1u, 40u}) {
+      link_t still;
+      still.limit = 20000;
+      still.one_way = one_way;
+      still.capacity = [](uint64_t) {
+        return 14000.0;
+      };
+      still.moving = [](uint64_t t) {
+        return t < 3000 || t >= 300000;
+      };
+      const auto s = run(still, udp, 330);
+      std::printf("  %s, one way %2u ms, still for 5 minutes: %d -> %d kbps, queue %lld ms when it moves again\n", udp ? "udp" : "tcp", static_cast<unsigned>(one_way), s.rates[40], s.rates[2990], static_cast<long long>(s.queue_in(300000, 305000)));
+      CHECK(s.rates[2990] <= s.rates[40] && s.queue_in(300000, 305000) < 100);
+    }
   }
   // 上限遠高於線路（車上實測的樣子）：不可以反覆把線路塞滿再退
   for (const bool udp : {true, false}) {

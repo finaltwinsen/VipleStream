@@ -784,6 +784,8 @@ namespace gw {
       fb.delivered_kbps = ack.delivered_kbps;
       fb.offered_kbps = ack.offered_kbps;
       fb.advanced = ack.advanced;
+      fb.flowing = ack.flowing;
+      fb.drained = ack.drained;
     }
     adjust_rate(fb);
   }
@@ -825,6 +827,8 @@ namespace gw {
       fb.delivered_kbps = ack.delivered_kbps;
       fb.offered_kbps = ack.offered_kbps;
       fb.advanced = ack.advanced;
+      fb.flowing = ack.flowing;
+      fb.drained = ack.drained;
       adjust_rate(fb);
       rtc.queue = rate.queue_delay_ms();
       rtc.queue_at = now;

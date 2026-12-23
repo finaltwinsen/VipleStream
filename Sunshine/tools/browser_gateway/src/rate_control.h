@@ -46,12 +46,15 @@ namespace gw {
    */
   class send_clock_t {
   public:
+    static constexpr uint64_t flow_gap_ms = 150;  ///< 相鄰兩幀隔不到這麼久＝畫面有在動。主機在畫面不動時是 200 ms 以上才送一張
+
     void on_sent(uint32_t send_ms, uint64_t now, size_t bytes = 0);
 
     struct ack_t {
       bool known {};  ///< at 對得上最近送過的某一幀
       bool drained {};  ///< 送出去的都收到了
       bool advanced {};  ///< 比上次回報多收到了東西；沒有就是線路整個停住（TCP 在等重傳），不是頻寬不夠
+      bool flowing {};  ///< advanced，而且新收到的那一幀跟它的前一幀靠得很近（flow_gap_ms）：畫面在動，不是靜止時偶爾一張
       std::optional<int64_t> delay_ms;  ///< 可以當成傳輸時間的樣本
       /// 最近約一秒送到的與同一段時間送出的量。資料不夠（剛開始、太久沒回報）時不給。
       std::optional<int> delivered_kbps;
@@ -174,7 +177,9 @@ namespace gw {
     int loss_permille {};
     std::optional<int> delivered_kbps {};  ///< 實際送到的量；只有塞得嚴重時才用
     int offered_kbps {};  ///< 同一段時間送出的量
-    bool advanced {true};  ///< 見 send_clock_t::ack_t
+    bool advanced {true};  ///< 這三個見 send_clock_t::ack_t
+    bool flowing {true};
+    bool drained {};
   };
 
   /**
@@ -220,6 +225,9 @@ namespace gw {
     static constexpr uint64_t moved_again_ms = 20000;  ///< 這段時間內又判斷一次就只換基準，不把碼率一次加回去
     static constexpr double probe_step = 1.3;  ///< §REVIEW-1223 R2 M3：記得上次的線路能力時，開場往那裡走的步伐
     static constexpr uint64_t probe_every_ms = 1000;
+    /// §REVIEW-1224 P10-2：這麼久沒有「線路載得動」的證據就不往上調。畫面不動時一秒只送幾張，什麼線路都載得動，
+    /// 照時間往上爬的話，一有動作就是用一個沒驗過的碼率送出去
+    static constexpr uint64_t evidence_ms = 1500;
 
     /// limit_kbps＝使用者要的上限；adaptive 為 false 時固定在上限
     /// from_kbps＝上次這條線路撐得住的碼率，0＝不知道
@@ -296,6 +304,7 @@ namespace gw {
     int64_t worst_delay {0};  ///< 這一波裡最久的延遲
     std::optional<uint64_t> moved_at;
     double probe_to {0};  ///< 開場要走回去的碼率；0＝沒有，照一般的規則
+    uint64_t evidence_at {0};  ///< 上一次有證據說線路載得動
     void note_sample(const feedback_t &fb);
     double noise() const;  ///< 抖動超過平常畫面大小不一造成的部分
     int64_t slack() const;  ///< 抖動大時各個門檻放寬多少

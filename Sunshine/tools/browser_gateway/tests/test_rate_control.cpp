@@ -473,6 +473,36 @@ int main() {
     CHECK(s.known && !s.delay_ms);
     CHECK(!c.acknowledge(77, 2050).known);
   }
+  {  // 畫面有沒有在動：靜止時主機 200 毫秒才送一張，什麼線路都載得動
+    send_clock_t c;
+    for (uint32_t t = 0; t <= 100; t += 20) {
+      c.on_sent(t, t);
+    }
+    CHECK(!c.acknowledge(0, 5).flowing);  // 沒有前一幀可比
+    auto s = c.acknowledge(100, 105);
+    CHECK(s.drained && s.flowing && !s.delay_ms);
+    CHECK(!c.acknowledge(100, 200).flowing);  // 沒有收到新的東西
+    c.on_sent(300, 300);
+    s = c.acknowledge(300, 305);
+    CHECK(s.advanced && s.drained && !s.flowing);
+    c.on_sent(400, 400);  // 每秒 10 張的內容也算在動
+    CHECK(c.acknowledge(400, 405).flowing);
+  }
+  {  // §REVIEW-1224 P10-2：沒有「線路載得動」的證據就不往上調；一有動作就照舊
+    rate_controller_t r;
+    r.start(10000, true, 0, 10000);
+    const feedback_t still {.now = 0, .advanced = true, .flowing = false, .drained = true};
+    for (uint64_t t = 200; t <= 60000; t += 200) {
+      auto fb = still;
+      fb.now = t;
+      r.on_feedback(fb);
+    }
+    CHECK(r.current_kbps() == 6000);
+    for (uint64_t t = 60200; t <= 63000; t += 200) {
+      r.on_feedback({.now = t, .drained = true});  // 區網：回報到的時候都收完了
+    }
+    CHECK(r.current_kbps() == 8500);
+  }
   {  // 丟幀閘門
     ws_video_gate_t g;
     auto v = g.on_frame(0, false, 0);
