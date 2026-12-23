@@ -66,6 +66,23 @@ std::atomic<int> g_ArrGapIdx{0}, g_ArrGapN{0};
 std::atomic<uint64_t> g_LastArrivalUs{0};
 uint32_t g_WinUsed = 0, g_WinBlend = 0, g_WinLowConf = 0;
 
+// §FRUC-SESSION：這一場的補幀狀態機。鎖保護 g_Machine、g_HostFpsChanges；狀態、原因另外存一份給不拿鎖的地方讀
+std::atomic<bool> g_Planned{false};
+std::atomic<int> g_DropReason{static_cast<int>(FrucSession::Reason::NoReason)};
+std::mutex g_SessionLock;
+FrucSession::Machine g_Machine;
+int g_HostFpsChanges = 0;
+std::atomic<int> g_SessionState{static_cast<int>(FrucSession::State::NotPlanned)};
+std::atomic<int> g_SessionReason{static_cast<int>(FrucSession::Reason::NoReason)};
+std::atomic<bool> g_UserPaused{false};
+std::atomic<bool> g_SessionDriven{false};       // 這一場的渲染器已經改用 evaluateFrame()
+std::atomic<bool> g_WindowResetPending{false};  // 別的執行緒要求把 10 秒窗從頭算；由繪製執行緒做
+std::atomic<bool> g_ArrResetPending{false};     // 同上，到達間隔；由解碼執行緒做
+// 以下只在繪製執行緒用
+int g_WindowId = 0;
+FrucSession::Reason g_WindowBad = FrucSession::Reason::NoReason;
+uint32_t g_WinShown = 0;                        // 這一窗呼叫 evaluateFrame() 的次數＝畫出來的真實畫面張數
+
 const char* codecLabel(int codec)
 {
     switch (codec) {
@@ -143,6 +160,19 @@ void setExpected(bool expected, int codec)
         g_AutoDetail[0] = '\0';
     }
     g_PrevAutoDisabled = false;
+    {
+        std::lock_guard<std::mutex> lk(g_SessionLock);
+        g_Machine.begin(expected);
+        g_HostFpsChanges = 0;
+        g_SessionState = static_cast<int>(g_Machine.state());
+        g_SessionReason = static_cast<int>(g_Machine.reason());
+        g_UserPaused = false;
+        g_SessionDriven = false;
+        g_WindowResetPending = false;
+        g_ArrResetPending = false;
+        g_WindowBad = FrucSession::Reason::NoReason;
+        g_WinShown = 0;
+    }
     if (expected) {
         g_RequestedUnavailable = false;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -247,6 +277,157 @@ int tripleHostFps()
     std::lock_guard<std::mutex> lk(g_HostRatioLock);
     return g_HostRatio.triple ? g_HostRatio.hostFps : 0;
 }
+
+void setPlanned(bool planned) { g_Planned.store(planned, std::memory_order_relaxed); }
+bool planned() { return g_Planned.load(std::memory_order_relaxed); }
+void setDropReason(FrucSession::Reason reason) { g_DropReason.store(static_cast<int>(reason), std::memory_order_relaxed); }
+FrucSession::Reason dropReason()
+{
+    return static_cast<FrucSession::Reason>(g_DropReason.load(std::memory_order_relaxed));
+}
+int hostFps()
+{
+    std::lock_guard<std::mutex> lk(g_HostRatioLock);
+    return g_HostRatio.hostFps;
+}
+FrucSession::State interpolationState()
+{
+    return static_cast<FrucSession::State>(g_SessionState.load(std::memory_order_relaxed));
+}
+FrucSession::Reason interpolationReason()
+{
+    return static_cast<FrucSession::Reason>(g_SessionReason.load(std::memory_order_relaxed));
+}
+bool userPaused() { return g_UserPaused.load(std::memory_order_relaxed); }
+
+namespace {
+// 把 10 秒窗與三個環狀緩衝從頭算起（繪製執行緒）。換了幀率或狀態之後，舊的樣本不能再拿來比新的門檻
+void restartWindow(uint64_t now)
+{
+    g_GapIdx = g_GapN = 0;
+    g_WarpIdx = g_WarpN = 0;
+    g_ArrResetPending = true;
+    g_LastLogMs = now;
+    g_LogWith = g_Stats.auWith.load();
+    g_LogWithout = g_Stats.auWithout.load();
+    g_LogUsed = g_Stats.used.load();
+    g_LogBlend = g_Stats.fallbackBlend.load();
+    g_LogInterp = g_Stats.interpFrames.load();
+    g_LogBytes = g_Stats.bytes.load();
+    g_WinLowConf = g_Stats.lowConfidence.load();
+    g_WinShown = 0;
+}
+
+// 狀態機的結果 → 要送出的幀率，並記錄改變。呼叫端拿著 g_SessionLock
+FrameDecision applyOutput(FrucSession::State prev, const FrucSession::Output& out)
+{
+    FrameDecision d;
+    d.interpolate = out.interpolate;
+    d.changed = out.changed;
+    d.notify = out.notify;
+    const FrucSession::State state = g_Machine.state();
+    if (state == FrucSession::State::NotPlanned) {
+        return d;
+    }
+    int before = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_HostRatioLock);
+        before = g_HostRatio.hostFps;
+        d.requestFps = g_HostRatio.change(out.hostRatio);
+    }
+    g_SessionState.store(static_cast<int>(state), std::memory_order_relaxed);
+    g_SessionReason.store(static_cast<int>(g_Machine.reason()), std::memory_order_relaxed);
+    if (!out.changed && d.requestFps == 0) {
+        return d;
+    }
+    char fps[64];
+    if (d.requestFps > 0) {
+        snprintf(fps, sizeof(fps), "host fps %d -> %d, change #%d", before, d.requestFps, ++g_HostFpsChanges);
+    }
+    else {
+        snprintf(fps, sizeof(fps), "host fps %d", before);
+    }
+    if (out.changed) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] state %s -> %s (reason=%s, %s)",
+                    FrucSession::stateCode(prev), FrucSession::stateCode(state),
+                    FrucSession::reasonCode(g_Machine.reason()), fps);
+    }
+    else {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] %s with ratio=%dx (state=%s)",
+                    fps, out.hostRatio, FrucSession::stateCode(state));
+    }
+    return d;
+}
+}
+
+FrameDecision evaluateFrame(const FrameFacts& facts)
+{
+    std::lock_guard<std::mutex> lk(g_SessionLock);
+    const FrucSession::State prev = g_Machine.state();
+    if (prev == FrucSession::State::NotPlanned) {
+        return {};
+    }
+    g_SessionDriven.store(true, std::memory_order_relaxed);
+    g_UserPaused.store(facts.userPaused, std::memory_order_relaxed);
+    const uint64_t now = SDL_GetTicks64();
+    if (g_WindowResetPending.exchange(false)) {
+        restartWindow(now);
+    }
+
+    int fps = 0;
+    int playRatio = facts.playRatio;
+    {
+        std::lock_guard<std::mutex> hostLk(g_HostRatioLock);
+        fps = g_HostRatio.hostFps;
+        if (playRatio <= 0) {
+            playRatio = g_HostRatio.triple && !g_HostRatio.gpuLimited ? 3 : 2;
+        }
+    }
+    const double expectedGapMs = fps > 0 ? 1000.0 / fps : g_ExpectedGapMs;
+    // 上一張沒有補時，渲染器手上的補幀時間是更早留下的
+    const bool wasInterpolating = prev == FrucSession::State::Waiting || prev == FrucSession::State::Running;
+    noteClientFrame(facts.realGapMs, expectedGapMs, wasInterpolating ? facts.warpMs : 0.0, facts.usedVectors);
+    g_WinShown++;
+    maybeLog();
+
+    FrucSession::Input in;
+    in.nowMs = (int64_t)now;
+    in.userPaused = facts.userPaused;
+    in.resourcesOk = facts.resourcesOk;
+    in.hostOff = g_HostAutoOff.load();
+    in.gotVector = facts.gotVector;
+    in.realGapMs = facts.realGapMs;
+    in.expectedGapMs = expectedGapMs;
+    in.windowId = g_WindowId;
+    in.windowBad = g_WindowBad;
+    in.playRatio = playRatio;
+    const FrucSession::Output out = g_Machine.step(in);
+    const FrameDecision d = applyOutput(prev, out);
+
+    const FrucSession::State state = g_Machine.state();
+    if (state == FrucSession::State::Resuming && prev != state) {
+        // 主機在送完整幀率時停算向量，「已停用」是停補之前留下的；只看恢復之後新到的
+        g_HostAutoOff = false;
+        g_LastVectorMs = 0;
+    }
+    // 開始補的那一次不用重算：等待中的樣本是同一個幀率，留著才看得到開場那幾張沒有向量的
+    if (d.requestFps > 0 || (out.changed && state != FrucSession::State::Running)) {
+        restartWindow(now);
+    }
+    return d;
+}
+
+FrameDecision stopInterpolation(FrucSession::Reason reason, bool permanent)
+{
+    std::lock_guard<std::mutex> lk(g_SessionLock);
+    const FrucSession::State prev = g_Machine.state();
+    const FrucSession::Output out = g_Machine.stop(reason, permanent);
+    const FrameDecision d = applyOutput(prev, out);
+    if (out.changed || d.requestFps > 0) {
+        g_WindowResetPending = true;
+    }
+    return d;
+}
 void setCodec(int codec)
 {
     if (g_Expected.load() && g_Codec.exchange(codec) != codec) {
@@ -275,6 +456,10 @@ int stripAccessUnit(const uint8_t* data, int len, uint32_t frameNumber, uint32_t
             ? arrivalUs
             : SDL_GetPerformanceCounter() * 1000000ull / SDL_GetPerformanceFrequency();
         const uint64_t last = g_LastArrivalUs.exchange(nowUs);
+        if (g_ArrResetPending.exchange(false)) {  // §FRUC-SESSION：換了幀率，間隔從頭算
+            g_ArrGapIdx = 0;
+            g_ArrGapN = 0;
+        }
         if (last != 0 && nowUs > last && nowUs - last < 10000000ull) {
             const int i = g_ArrGapIdx.load(std::memory_order_relaxed);
             g_ArrGapRing[i].store((uint32_t)((nowUs - last) / 10), std::memory_order_relaxed);
@@ -603,7 +788,30 @@ void maybeLog()
                         : "[VIPLE-FRUC-SRV] frames arrive on time again (p95 %.1f ms, %.1f fps, target %.1f ms)",
                     arrP95, rxFps, g_ExpectedGapMs);
     }
-    if (!g_ClientAutoOff.load() && !g_HostAutoOff.load() && g_Expected.load()) {
+    if (g_SessionDriven.load(std::memory_order_relaxed)) {
+        // §FRUC-SESSION：這裡只判斷這一窗哪裡超標，停不停由狀態機決定（evaluateFrame）
+        const FrucSession::State state = interpolationState();
+        FrucSession::WindowFacts w;
+        w.shown = (int)g_WinShown;
+        w.received = (int)(dWith + dWithout);
+        w.withVectors = (int)dWith;
+        w.interpolated = (int)(dUsed + dBlend);
+        w.sourceSlow = sourceSlow;
+        w.gapP95Ms = gapP95;
+        w.expectedGapMs = g_ExpectedGapMs;
+        w.warpP95Ms = warpP95;
+        w.warpBudgetFrac = FrucSrvTriple::autoOffBudgetFrac(curRatio >= 3);
+        g_WindowBad = FrucSession::judgeWindow(state, w);
+        g_WindowId++;
+        g_WinShown = 0;
+        if (g_WindowBad != FrucSession::Reason::NoReason) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC-SRV] 10s window over the limit (reason=%s, state=%s): shown=%d/%d gap_p95=%.1f expected_ms=%.1f arrival_p95=%.1f warp_p95=%.2f vectors=%d",
+                        FrucSession::reasonCode(g_WindowBad), FrucSession::stateCode(state), w.shown, w.received,
+                        gapP95, g_ExpectedGapMs, arrP95, warpP95, w.withVectors);
+        }
+    }
+    else if (!g_ClientAutoOff.load() && !g_HostAutoOff.load() && g_Expected.load()) {
         const uint32_t active = dUsed + dBlend;
         const double availability = (dWith + dWithout) ? (double)dWith / (double)(dWith + dWithout) : 1.0;
         const bool tripleNow = curRatio >= 3;

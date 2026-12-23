@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "../frucsession.h"  // §FRUC-SESSION
+
 namespace FlatMv {
 
 enum class UnavailableReason : int {
@@ -78,6 +80,49 @@ void setGpuLimited(bool limited);
 bool gpuLimited();
 // 三倍場次目前請主機送的幀率；不是三倍場次回 0
 int tripleHostFps();
+
+// ---- §FRUC-SESSION：補不了就收完整幀率 ----
+// 三件事分開，不要混用：
+//   planned()                    這一場打算補幀。幀率決定時定案，開場前放棄（Session::dropInterpolation）就清掉。
+//                                選渲染器、探測快取、10-bit、碼率看它
+//   expected()                   主機答應送向量。渲染器要不要準備補幀資源看它
+//   evaluateFrame().interpolate  這一張要不要補。出圖看它
+void setPlanned(bool planned);
+bool planned();
+// 開場前就放棄補幀的原因（浮層與提示用）；沒有就是 NoReason。每場開始時由 session 設回 NoReason
+void setDropReason(FrucSession::Reason reason);
+FrucSession::Reason dropReason();
+// 目前請主機送的幀率（開場要的、或中途改過的）；沒有 beginHostRatio 過回 0。之後取代 tripleHostFps
+int hostFps();
+
+struct FrameFacts {
+    double realGapMs = 0;      // 最近兩張真實畫面的間隔；第一張或剛重建渲染器填 0
+    double warpMs = 0;         // 最近一次補幀的 GPU 時間；沒有補就填 0
+    bool gotVector = false;    // 最近一張 take() 拿到可用的向量（帶 host_off 或 reset 旗標的不算）
+    bool usedVectors = false;  // 最近一張真的照向量補（目前沒有用在判斷）
+    bool userPaused = false;   // 使用者按快速鍵關掉補幀
+    bool resourcesOk = true;   // 補幀資源建得起來；false＝這一場不再補
+    int playRatio = 0;         // 渲染器目前要補的倍率（2 或 3）。0＝還不知道，照這一場談好的（降過級就是 2）；
+                               // 不要用 2 代替「不知道」，三倍場次會因此多請主機改兩次幀率
+};
+struct FrameDecision {
+    bool interpolate = false;  // 這一張要不要補；false＝直接顯示真實畫面
+    int requestFps = 0;        // 要用 LiRequestFpsChange 送出的幀率；0＝不用送
+    bool changed = false;      // 狀態變了
+    FrucSession::Reason notify = FrucSession::Reason::NoReason;  // 要提示使用者的原因
+};
+// 繪製執行緒，每張真實畫面開頭無條件呼叫一次（沒有在補也要）。facts 是上一張的結果。內含 maybeLog()。
+// 回傳值交給 Session::applyFrucDecision() 送出改幀率與提示。狀態放在這裡，解碼器與渲染器中途重建時接得上。
+// 開始用它之後，這一場就由狀態機決定停不停，autoDisabled()／shouldRetryServerAssist() 那一套不再由 client 端觸發
+FrameDecision evaluateFrame(const FrameFacts& facts);
+// 解碼器初始化時（渲染器不會補幀、資源建不起來）呼叫；還沒開始畫、不在繪製執行緒也可以
+FrameDecision stopInterpolation(FrucSession::Reason reason, bool permanent);
+// 給浮層與渲染器看的狀態；任何執行緒
+FrucSession::State interpolationState();
+FrucSession::Reason interpolationReason();
+// 使用者目前關掉了補幀。渲染器中途重建時，新的那個要拿它當 m_FRUCPaused 的初值，不然會自己恢復
+bool userPaused();
+
 int codec();
 // 解碼器初始化時（知道 codec 之後）設定：0＝H.264、1＝HEVC、2＝AV1、-1＝其他（如 PyroWave）
 void setCodec(int codec);
