@@ -387,6 +387,38 @@ await test('變抖一秒內就多等，變好過一陣子收回來', async () =>
   assert.ok(high.endWait < 82 && high.dropped < 5, JSON.stringify(high));
 });
 
+await test('線路整個變慢一陣子再恢復：那不是抖，延遲馬上回來', async () => {
+  const clean = await pace({ fps: 60, secs: 30 });
+  for (const [len, more] of [[3000, 200], [3000, 60], [1500, 150]]) {
+    const r = await pace({ fps: 60, secs: 30, line: (t) => t + (t > 10000 && t < 10000 + len ? more : 0) });
+    const after = r.shown.filter((x) => x.at > 11000 + len && x.at < 20000).map((x) => x.at - x.of);
+    const wait = after.reduce((q, x) => q + x, 0) / after.length;
+    assert.ok(wait < clean.wait + 5, `${len} ms +${more}: ${wait} / ${clean.wait}`);
+  }
+  // 整條變長之後還是一批一批到：不可以有好幾秒一直丟
+  const longer = await pace({ fps: 60, secs: 30, line: (t) => batches(50)(t) + (t < 10000 ? 0 : 150) });
+  assert.ok(longer.fpsAt(13000, 20000) > 59, JSON.stringify([longer, longer.fpsAt(13000, 20000)]));
+});
+
+await test('剛接上時解碼器還在暖機的那幾張不算', async () => {
+  const clean = await pace({ fps: 60, secs: 8 });
+  const r = await pace({ fps: 60, secs: 8, line: (t) => t + (t < 400 ? 90 : 0) });
+  const early = r.shown.filter((x) => x.at > 1500 && x.at < 5000).map((x) => x.at - x.of);
+  const wait = early.reduce((q, x) => q + x, 0) / early.length;
+  assert.ok(wait < clean.wait + 5, `${wait} / ${clean.wait}`);
+});
+
+await test('換一條影像軌，讀到的張數重新算', async () => {
+  const v = new VideoPipe(new Proxy({}, { get: () => () => {} }));
+  v.configure({ via: 'rtc', fps: 60, codec: 'avc1', w: 1280, h: 720 });
+  const track = (n) => ({ getReader: () => ({ read: async () => (n-- > 0 ? { value: { displayWidth: 1280, displayHeight: 720, metadata: () => ({ rtpTimestamp: n * 1500 }), close() {} } } : { done: true }), cancel: async () => {} }) });
+  await v.readable(track(5));
+  assert.equal(v.count.read, 5);
+  await v.readable(track(2));
+  assert.equal(v.count.read, 2);
+  v.dispose();
+});
+
 await test('停頓比上限還長：延遲有上限', async () => {
   const r = await pace({ fps: 60, line: batches(300) });
   assert.ok(r.wait < 210 && r.longest < 330, JSON.stringify(r)); // 一批裡最早的那一張，到的時候就已經晚了 300 毫秒
