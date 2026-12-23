@@ -2,6 +2,7 @@
 // 用真的 playerpanel.cpp 畫圖來比，不是只比欄位。
 #include "streaming/player/playerpanel.h"
 
+#include <QFontDatabase>
 #include <QGuiApplication>
 
 #include <cstdio>
@@ -39,6 +40,11 @@ static State base()
 int main(int argc, char** argv)
 {
     QGuiApplication app(argc, argv);
+    if (QFontDatabase::families().isEmpty()) {
+        // 沒有字型時文字全畫成方框，不同的文字畫出來一樣，比對沒有意義
+        std::printf("SKIP: no fonts (install a font, or set QT_QPA_FONTDIR)\n");
+        return 77;
+    }
 
     // 每次只改一項，而且畫面上看得到：一定要判成不一樣
     struct Case {

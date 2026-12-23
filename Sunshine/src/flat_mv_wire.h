@@ -195,23 +195,43 @@ namespace flat_mv_wire {
       return true;
     }
 
-    /// 接下來 8 個位元是不是全 1（＝連續 8 個殘差 0）。是就一次吃掉
-    bool take_ones8() {
+    /// 接下來 8 個位元開頭有幾個 1（＝連續幾個殘差 0），並吃掉它們。剩不到 8 個位元時回 0（交給逐位元的路）
+    int take_ones8() {
       if (pos + 8 > limit) {
-        return false;
+        return 0;
       }
       const size_t i = pos >> 3;
       const unsigned s = (unsigned) (pos & 7);
       // s != 0 時最後一個位元落在下一個位元組，上面的長度檢查保證它還在範圍內
-      const unsigned v = s == 0 ? p[i] : (((unsigned) p[i] << 8) | p[i + 1]) >> (8 - s);
-      if ((v & 0xFFu) != 0xFFu) {
-        return false;
+      const unsigned v = (s == 0 ? p[i] : (((unsigned) p[i] << 8) | p[i + 1]) >> (8 - s)) & 0xFFu;
+      int k = 0;
+      if (v == 0xFFu) {
+        k = 8;
+      } else {
+        while (v & (0x80u >> k)) {
+          ++k;
+        }
       }
-      pos += 8;
-      return true;
+      pos += (size_t) k;
+      return k;
     }
 
     bool exp_golomb(uint32_t &z) {
+      // 先一次看 3 個位元組（靠左對齊，至少 17 個有效位元）：前導 0 不超過 7 個就一次讀完，其餘照舊逐位元
+      const size_t i = pos >> 3;
+      if (i + 3 <= nbytes) {
+        const uint32_t w = (((uint32_t) p[i] << 16) | ((uint32_t) p[i + 1] << 8) | p[i + 2]) << (8 + (pos & 7));
+        int zeros = 0;
+        while (zeros < 8 && !(w & (0x80000000u >> zeros))) {
+          ++zeros;
+        }
+        const int nb = 2 * zeros + 1;
+        if (zeros < 8 && pos + (size_t) nb <= limit) {
+          z = (w >> (32 - nb)) - 1;
+          pos += (size_t) nb;
+          return true;
+        }
+      }
       int len = 0;
       uint32_t b = 0;
       for (;;) {
@@ -313,14 +333,21 @@ namespace flat_mv_wire {
             int16_t *const d = &q[y * W + x];
             const int16_t left = x > 0 ? d[-1] : (int16_t) 0;
             const int16_t *const up = y > 0 ? d - W : nullptr;
-            if ((up == nullptr || left == (x > 0 ? up[-1] : 0)) && br.take_ones8()) {
-              if (up != nullptr) {
-                std::memcpy(d, up, 8 * sizeof(int16_t));
-              } else {
-                std::fill_n(d, 8, left);
+            if (up == nullptr || left == (x > 0 ? up[-1] : 0)) {
+              const int k = br.take_ones8();
+              if (k == 8) {
+                if (up != nullptr) {
+                  std::memcpy(d, up, 8 * sizeof(int16_t));
+                } else {
+                  std::fill_n(d, 8, left);
+                }
+                x += 7;
+                continue;
               }
-              x += 7;
-              continue;
+              for (int i = 0; i < k; ++i) {
+                d[i] = up != nullptr ? up[i] : left;
+              }
+              x += k;  // k < 8 ≤ W - x：還在這一列，下面照舊逐格做這一格
             }
           }
           uint32_t z = 0;
