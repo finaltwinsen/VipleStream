@@ -1670,6 +1670,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (watch == null || display == null) {
             return;
         }
+        final IFrucBackend backend = frucRenderer;
+        if (backend != null && backend.isShowingStill()) {
+            return;  // §REVIEW-1224 P8-1：送出的張數本來就少，這時的更新率不算
+        }
         final float displayHz;
         try {
             displayHz = display.getRefreshRate();

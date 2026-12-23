@@ -68,6 +68,14 @@ public interface IFrucBackend {
     }
 
     /**
+     * §REVIEW-1224 P8-1：現在（或剛才）畫面沒有變，補幀那幾格沒有送。系統這時可能把螢幕更新率放低，
+     * 讀到的值不代表跟不上。可以在別的執行緒呼叫。
+     */
+    default boolean isShowingStill() {
+        return false;
+    }
+
+    /**
      * §DISP-RATE-WATCH：串流中主機幀率被改掉（螢幕實際更新率比開場預期低）。輸出節拍照新的幀率算；
      * 沒有自己節拍的後端不用處理。
      */

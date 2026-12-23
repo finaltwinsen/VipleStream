@@ -246,6 +246,19 @@ public class FlatMvStoreTest {
         assertEquals(20, runSlow(11.0, 40, 2));  // 主機間隔 16.7 ms 的 60% 是 10 ms
     }
 
+    /** 畫面停著時沒有新的 GPU 時間；停下來之前那幾筆不可以每一窗都拿來再判一次。 */
+    @Test
+    public void oldGpuTimesAreNotJudgedAgainWhileThePictureIsStill() {
+        FlatMvStore.markNegotiated(true, null);
+        assertEquals(-1, runSlow(11.0, 10, 2));  // 第一個窗會是壞的，再一個就停
+        for (int i = 0; i < 60 * 60; i++) {
+            FlatMvStore.noteInterp(true);
+            FlatMvStore.noteStill();
+            assertEquals(State.Running, frame(FlatMvWire.FLAG_STATIC, 2).state);
+        }
+        assertTrue("moving again is still judged", runSlow(11.0, 60, 2) > 0);
+    }
+
     @Test
     public void tripleHasAWiderBudget() {
         FlatMvStore.markNegotiated(true, null);

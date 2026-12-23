@@ -29,6 +29,7 @@ public class FrucRenderer implements IFrucBackend {
 
     @Override public String backendName() { return BACKEND; }
     @Override public boolean isServerAssistedActive() { return serverAssistedActive; }
+    @Override public boolean isShowingStill() { return stillGate.recentlySkipped(System.nanoTime()); }
     private static final int DOWNSCALE = 8;
 
     // Quality presets: 0=Quality, 1=Balanced, 2=Performance
@@ -91,7 +92,8 @@ public class FrucRenderer implements IFrucBackend {
     private int srvWarpMode = 0;            // 0＝照向量內插、2＝低信心，重複上一張
     private boolean srvLowConf = false;
     private boolean srvFieldBroken = false;
-    private boolean srvUploadProved = false;
+    private final FrucStillGate stillGate = new FrucStillGate();
+    private boolean srvStill = false;       // 補幀那幾格跟螢幕上的一樣，不必算也不必送
     private int srvTimerQuery = 0;
     private boolean srvTimerSupported = false;
     private boolean srvTimerPending = false;
@@ -105,8 +107,10 @@ public class FrucRenderer implements IFrucBackend {
     private static final int GL_GPU_DISJOINT_EXT = 0x8FBB;
     private int srvFieldTex = 0;
     private int srvFieldTexW = 0, srvFieldTexH = 0;
-    private int srvFieldW = 1, srvFieldH = 1;   // 目前上傳的向量網格尺寸
-    private float srvGridCell = 16.0f;          // 目前上傳的每格輸出像素（x）
+    private int srvZeroTex = 0;                 // 固定的 1×1 零向量（沒有向量、靜止時用）
+    private int srvFieldInUse = 0;              // 這一張補幀要讀的是上面哪一張
+    private int srvFieldW = 1, srvFieldH = 1;   // 這一張的向量網格尺寸
+    private float srvGridCell = 16.0f;          // 這一張的每格輸出像素（x）
     private float srvGridCellY = 16.0f;         // §REVIEW-1203 #4：每格輸出像素（y），兩軸比例可能不同
     private boolean srvUseVector = false;       // 這一張有沒有用到 server 向量
     private boolean srvHaveLast = false;        // 上一張取到的向量序號（連續性判斷）
@@ -624,9 +628,8 @@ public class FrucRenderer implements IFrucBackend {
         // §FRUC-SRV-3X：三倍第二張補幀輸出（t=2/3），跟第一張一起建立。
         interpFrameTex2 = createRgbaTexture(width, height);
 
-        // §FLAT-FRUC-SRV：向量貼圖（RG32F）。先配 1×1 的零向量，實際尺寸由每幀上傳時決定。
-        ensureSrvFieldTexture(1, 1);
-        uploadZeroField();
+        // §FLAT-FRUC-SRV：向量貼圖（RG32F）在第一次上傳時才建立，尺寸那時才知道。
+        createZeroField();
 
         // FBO for OES → RGBA conversion.
         // §PERF-1113：原本另外兩個給 copyTexture / copyMVTexture 用的 FBO 已隨每幀複製一起拿掉
@@ -911,8 +914,17 @@ public class FrucRenderer implements IFrucBackend {
         final long paceBaseNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs,
                 srvTripleThisFrame ? 3 : 2, consumePaceReset());
         final boolean paceHeld = presentPacer.held();
-        // §REVIEW-1224 P8-2：這一組前面已經過期的格子不算也不送，真實畫面才追得上原來的時刻
-        final int firstSlot = shouldDump ? 0 : presentPacer.skipSlots();
+        final boolean still = srvStill && !shouldDump && gpuTimeKnown();
+        final int firstSlot;
+        if (still) {
+            // §REVIEW-1224 P8-1：螢幕上已經是這一張了；只送真實畫面，照原本那一格
+            firstSlot = srvTripleThisFrame ? 2 : 1;
+            stillGate.noteSkipped(frameArrivalNs);
+            FlatMvStore.noteStill();
+        } else {
+            // §REVIEW-1224 P8-2：這一組前面已經過期的格子不算也不送，真實畫面才追得上原來的時刻
+            firstSlot = shouldDump ? 0 : presentPacer.skipSlots();
+        }
         logPaceReport();
 
         if (firstSlot == 0 && presenter != null) {
@@ -978,7 +990,8 @@ public class FrucRenderer implements IFrucBackend {
                     tex = currFrameTex;
                     break;
             }
-            present(tex, Math.max(frameArrivalNs, presentBaseNs + i * vsyncPeriodNs), !paceHeld);
+            // 靜止時只剩最不容易遲到的那一格，拿來調提前量會把學到的值收掉
+            present(tex, Math.max(frameArrivalNs, presentBaseNs + i * vsyncPeriodNs), !paceHeld && !still);
             if (presenter != null && tex != currFrameTex) {
                 texPool.release(tex);  // 補幀只顯示一次，這邊不再用
             }
@@ -989,10 +1002,12 @@ public class FrucRenderer implements IFrucBackend {
         swapFrameTextures();
 
         // 三倍每張真實畫面補兩張；兩倍補一張（overlay 的補幀比例也跟著變 200%）。
-        interpolatedCount += presentOrder.count - 1 - firstSlot;
+        // 靜止時沒送的也算：螢幕上看到的跟送了一樣，效能視窗的幀率不該因為畫面停著就掉下去
+        final int skipped = still ? 0 : firstSlot;
+        interpolatedCount += presentOrder.count - 1 - skipped;
 
         // Track output FPS (2 or 3 presents per input frame)
-        countPresents(presentOrder.count - firstSlot);
+        countPresents(presentOrder.count - skipped);
 
         if (frameCount <= 5 || frameCount % 300 == 0) {
             logToFile("frame=" + frameCount + " interpolated (total=" + interpolatedCount + ") fps=" + currentOutputFps);
@@ -1102,7 +1117,7 @@ public class FrucRenderer implements IFrucBackend {
         Log.i(TAG, "[VIPLE-REFRESH] streaming: display " + displayHz + " Hz, "
                 + (presentRatio > 1 ? "interpolation output " : "output without interpolation ") + outputFps
                 + " fps, measured " + currentOutputFps + " fps");
-        if (!slowDisplayLogged && displayHz > 1f && displayHz < outputFps * 0.9f) {
+        if (!slowDisplayLogged && displayHz > 1f && displayHz < outputFps * 0.9f && !isShowingStill()) {
             slowDisplayLogged = true;
             Log.w(TAG, "[VIPLE-REFRESH] display runs at " + displayHz + " Hz, below the " + outputFps
                     + " fps output: some frames are dropped (battery saver or a system limit changed after the stream started?)");
@@ -1209,10 +1224,15 @@ public class FrucRenderer implements IFrucBackend {
         srvUseVector = false;
         srvLowConf = false;
         srvWarpMode = 0;
+        useZeroField();
+        srvStill = stillGate.onFrame(prepareField(f));
+    }
+
+    /** srvPrepare 的內容；回傳補出來的影像是不是等於上一張（靜止、信心不足）。 */
+    private boolean prepareField(FlatMvStore.Field f) {
         if (f == null) {
             srvHaveLast = false;
-            uploadZeroField();
-            return;
+            return false;
         }
         final boolean contiguous = srvHaveLast && (f.seq == srvLastSeq + 1);
         srvLastSeq = f.seq;
@@ -1222,28 +1242,26 @@ public class FrucRenderer implements IFrucBackend {
         final boolean lowConf = (f.flags & FlatMvWire.FLAG_LOW_CONFIDENCE) != 0;
         final boolean stat = (f.flags & FlatMvWire.FLAG_STATIC) != 0;
         if (!contiguous || reset || hostOff) {
-            uploadZeroField();
-            return;
+            return false;
         }
         // 信心不足：重複上一張。跟桌面 mode 2 相同，不把錯誤的位移畫出來。
         if (lowConf) {
             srvLowConf = true;
-            srvWarpMode = 2;
             // mode 2 不讀向量，但 sampler 仍要是完整貼圖，否則部分驅動在 uniform 分支下會報錯。
-            uploadZeroField();
-            return;
+            srvWarpMode = 2;
+            return true;
         }
-        if (stat || !f.hasField()) {
-            uploadZeroField();
-            // 靜止的零向量本來就對，算「有用到向量」。
-            srvUseVector = stat;
-            return;
-        }
-        if (f.srcW > 0 && f.srcH > 0 && uploadSrvField(f)) {
-            srvUseVector = true;
-        } else {
-            uploadZeroField();
-        }
+        // 靜止的零向量本來就對，算「有用到向量」。
+        srvUseVector = stat || (f.hasField() && f.srcW > 0 && f.srcH > 0 && uploadSrvField(f));
+        return stat;
+    }
+
+    /**
+     * 補一張要多久已經量夠了沒。還沒量夠就先不略過靜止畫面：量測要取樣好幾十張，
+     * 沒有 timer query 的裝置每一筆都會卡住繪製執行緒，留到畫面開始動才量會看得出來。
+     */
+    private boolean gpuTimeKnown() {
+        return srvTripleSession ? srvSettled && srvWarpMsRingFilled >= SRV_WARP_RING : srvPassMsAvg > 0.0;
     }
 
     /** 建立／重建向量貼圖（RG32F）。尺寸沒變就沿用，避免每幀重建。 */
@@ -1254,18 +1272,22 @@ public class FrucRenderer implements IFrucBackend {
         if (srvFieldTex != 0) {
             GLES31.glDeleteTextures(1, new int[] { srvFieldTex }, 0);
         }
+        srvFieldTex = createFieldTexture(gw, gh);
+        srvFieldTexW = gw;
+        srvFieldTexH = gh;
+    }
+
+    private static int createFieldTexture(int gw, int gh) {
         int[] tex = new int[1];
         GLES31.glGenTextures(1, tex, 0);
-        srvFieldTex = tex[0];
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srvFieldTex);
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, tex[0]);
         GLES31.glTexImage2D(GLES31.GL_TEXTURE_2D, 0, GLES31.GL_RG32F, gw, gh, 0,
                 GLES31.GL_RG, GLES31.GL_FLOAT, null);
         GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MIN_FILTER, GLES31.GL_NEAREST);
         GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_NEAREST);
         GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_WRAP_S, GLES31.GL_CLAMP_TO_EDGE);
         GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_WRAP_T, GLES31.GL_CLAMP_TO_EDGE);
-        srvFieldTexW = gw;
-        srvFieldTexH = gh;
+        return tex[0];
     }
 
     /** 確保浮點暫存夠大（直接緩衝；只在網格尺寸變大時重配）。 */
@@ -1276,23 +1298,23 @@ public class FrucRenderer implements IFrucBackend {
         }
     }
 
-    /** 沒有向量：上傳 1×1 的 (0,0)。shader 的靜止快路徑會前後平均。 */
-    private void uploadZeroField() {
-        final boolean check = !srvUploadProved;
-        if (check) {
-            drainGlErrors();
-        }
-        ensureSrvFieldTexture(1, 1);
+    /**
+     * 固定的 1×1 零向量貼圖。跟真正的向量分開放：共用一張的話，靜止與會動交替時，向量貼圖每次都要整張重建。
+     */
+    private void createZeroField() {
+        drainGlErrors();
+        srvZeroTex = createFieldTexture(1, 1);
         ensureSrvFieldBuffer(2);
-        srvFieldBuf.clear();  // 絕對位置寫入對 limit 檢查，先放回 capacity
         srvFieldBuf.put(0, 0f);
         srvFieldBuf.put(1, 0f);
-        srvFieldBuf.position(0).limit(2);
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srvFieldTex);
         GLES31.glTexSubImage2D(GLES31.GL_TEXTURE_2D, 0, 0, 0, 1, 1, GLES31.GL_RG, GLES31.GL_FLOAT, srvFieldBuf);
-        if (check && !srvTexOk()) {
-            return;
-        }
+        srvTexOk();
+        useZeroField();
+    }
+
+    /** 沒有向量：shader 的靜止快路徑會前後平均。 */
+    private void useZeroField() {
+        srvFieldInUse = srvZeroTex;
         srvFieldW = 1;
         srvFieldH = 1;
         srvGridCell = 16.0f;
@@ -1305,7 +1327,7 @@ public class FrucRenderer implements IFrucBackend {
         }
     }
 
-    /** 第一次上傳（或貼圖重建）才查 GL 錯誤。查過一次就不再每幀同步。 */
+    /** 貼圖建立或重建後的第一次上傳才查 GL 錯誤，不每幀同步。 */
     private boolean srvTexOk() {
         final int err = GLES31.glGetError();
         if (err != GLES31.GL_NO_ERROR) {
@@ -1314,7 +1336,6 @@ public class FrucRenderer implements IFrucBackend {
                     + ") - switching to the full frame rate");
             return false;
         }
-        srvUploadProved = true;
         return true;
     }
 
@@ -1329,7 +1350,7 @@ public class FrucRenderer implements IFrucBackend {
         final int gw = f.gridW;
         final int gh = f.gridH;
         final int n = gw * gh;
-        final boolean check = !srvUploadProved || srvFieldTexW != gw || srvFieldTexH != gh;
+        final boolean check = srvFieldTexW != gw || srvFieldTexH != gh;
         if (check) {
             drainGlErrors();
         }
@@ -1359,6 +1380,7 @@ public class FrucRenderer implements IFrucBackend {
         if (check && !srvTexOk()) {
             return false;
         }
+        srvFieldInUse = srvFieldTex;
         srvFieldW = gw;
         srvFieldH = gh;
         srvGridCell = f.cell * sx;
@@ -1386,7 +1408,7 @@ public class FrucRenderer implements IFrucBackend {
         GLES31.glActiveTexture(GLES31.GL_TEXTURE1);
         GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, currFrameTex);
         GLES31.glActiveTexture(GLES31.GL_TEXTURE2);
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srvFieldTex);
+        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, srvFieldInUse);
 
         GLES31.glUniform1ui(srvU_FrameW, width);
         GLES31.glUniform1ui(srvU_FrameH, height);
@@ -1398,6 +1420,8 @@ public class FrucRenderer implements IFrucBackend {
         // 只量第一張，合計時間＝它乘上張數（兩張的工作量相同）。
         final boolean measurable = p == 0 && srvPlan.pass[0].mode == FrucSrvTriple.MODE_INTERP;
         final boolean timeThis = measurable && srvTimerSupported && srvTimerQuery != 0 && !srvTimerPending;
+        // §REVIEW-1224 P8-5：不修——glFinish 取樣會卡住繪製執行緒，但螢幕上看不出來。改成由顯示執行緒等 fence 再算時間，
+        // 量到的值會偏長（那條執行緒常卡在 eglSwapBuffers），而它決定要不要從三倍降成兩倍，差一毫秒多就會誤降。
         // 沒有 timer query 時用 glFinish 取樣。三倍場次要先湊滿平均視窗、並在快要降級時連續確認，其餘每 8 幀一次
         // （glFinish 會卡住繪製執行緒）；兩倍場次維持每 300 幀一次。
         final boolean denseSample = srvTripleSession && !srvTimerSupported

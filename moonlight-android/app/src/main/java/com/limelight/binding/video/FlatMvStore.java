@@ -97,6 +97,7 @@ public final class FlatMvStore {
     private static int stUsed;        // 用向量補出來的幀
     private static int stBlend;       // 沒有向量、退回平均的幀
     private static int stLowConf;     // 信心不足、重複上一張
+    private static int stStill;       // 畫面沒有變、補幀沒有算也沒有送的張數（也算在上面三項裡）
     private static int stVecWait;     // 影像到了向量還沒解完、等了一下的張數
     private static int stVecLate;     // 等到逾時、當作沒有向量的張數
     private static final double[] vecMs = new double[1024];  // 這一窗每張解向量花的時間
@@ -108,6 +109,7 @@ public final class FlatMvStore {
     private static int logUsed;
     private static int logBlend;
     private static int logLowConf;
+    private static int logStill;
     private static int logVecWait;
     private static int logVecLate;
 
@@ -174,10 +176,10 @@ public final class FlatMvStore {
             sSeq = 0;
             stWith = stWithout = stDecodeErr = stStatic = 0;
             stBytes = 0;
-            stUsed = stBlend = stLowConf = stVecWait = stVecLate = 0;
+            stUsed = stBlend = stLowConf = stStill = stVecWait = stVecLate = 0;
             logStartMs = 0;
             logBytes = 0;
-            logWith = logWithout = logUsed = logBlend = logLowConf = logVecWait = logVecLate = 0;
+            logWith = logWithout = logUsed = logBlend = logLowConf = logStill = logVecWait = logVecLate = 0;
             vecN = 0;
             pendingSlot = -1;
             gotAnyExtract = false;
@@ -516,6 +518,13 @@ public final class FlatMvStore {
         }
     }
 
+    /** 繪製執行緒：這一張跟螢幕上的一樣，補幀沒有算也沒有送。 */
+    public static void noteStill() {
+        synchronized (LOCK) {
+            stStill++;
+        }
+    }
+
     /**
      * 繪製執行緒：一筆 warp 的 GPU 時間（毫秒）。timer query 的結果才拿來判斷要不要停用；
      * glFinish 取样（stalled=true）只寫進 log，不觸發停用（同步本身會把數字墊高）。
@@ -561,6 +570,7 @@ public final class FlatMvStore {
                 + " interp_used=" + (stUsed - logUsed)
                 + " interp_lowconf=" + (stLowConf - logLowConf)
                 + " interp_blend_fallback=" + (stBlend - logBlend)
+                + " still_skip=" + (stStill - logStill)
                 + " ratio=" + (stopped ? 1 : triple ? 3 : 2) + "x"
                 + " gpu_ms=" + (lastGpuMs < 0 ? "-1" : String.format(java.util.Locale.US, "%.2f", lastGpuMs))
                 + " gpu_sample=" + (lastGpuMs < 0 ? "none" : (lastGpuStalled ? "stall" : "timer"))
@@ -575,7 +585,8 @@ public final class FlatMvStore {
                 + " state=" + state.code
                 + " reason=" + machine.reason().code);
         FrucSession.Reason bad = FrucSession.Reason.None;
-        final int active = (stUsed - logUsed) + (stBlend - logBlend) + (stLowConf - logLowConf);
+        // 沒有算的不算：GPU 時間的紀錄還是之前的，不可以拿來一判再判
+        final int active = (stUsed - logUsed) + (stBlend - logBlend) + (stLowConf - logLowConf) - (stStill - logStill);
         final double budgetFrac = FrucSrvTriple.autoOffBudgetFrac(triple);
         if (state == FrucSession.State.Running && gpuRingN >= 8 && hostIntervalMs > 1.0 && active >= 30
                 && gpuP95 > hostIntervalMs * budgetFrac) {
@@ -597,6 +608,7 @@ public final class FlatMvStore {
         logUsed = stUsed;
         logBlend = stBlend;
         logLowConf = stLowConf;
+        logStill = stStill;
         logVecWait = stVecWait;
         logVecLate = stVecLate;
         vecN = 0;
