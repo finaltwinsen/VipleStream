@@ -51,7 +51,8 @@ SetCompressor /SOLID lzma
 
 Name "${PRODUCT}"
 OutFile "${OUTFILE}"
-InstallDir "$PROGRAMFILES64\VipleStream-Server"
+!define FIXED_DIR "$PROGRAMFILES64\VipleStream-Server"
+InstallDir "${FIXED_DIR}"
 RequestExecutionLevel admin
 ShowInstDetails show
 ShowUninstDetails show
@@ -91,6 +92,8 @@ LangString TXT_NEED_X64 ${LANG_ENGLISH} "${PRODUCT} needs 64-bit Windows 10 or 1
 LangString TXT_NEED_X64 ${LANG_TRADCHINESE} "${PRODUCT} 需要 64 位元的 Windows 10 或 11。"
 LangString TXT_NEED_ADMIN ${LANG_ENGLISH} "Setup must be run by an administrator."
 LangString TXT_NEED_ADMIN ${LANG_TRADCHINESE} "請用系統管理員帳號執行安裝程式。"
+LangString TXT_FIXED_DIR ${LANG_ENGLISH} "${PRODUCT} is always installed in:$\r$\n${FIXED_DIR}$\r$\n$\r$\nAnother folder was given: $INSTDIR$\r$\nNothing was changed. Run Setup again without the /D option. To move an existing copy, first copy its config folder into the folder above; it holds the settings and paired devices."
+LangString TXT_FIXED_DIR ${LANG_TRADCHINESE} "${PRODUCT} 固定安裝在：$\r$\n${FIXED_DIR}$\r$\n$\r$\n目前指定了別的資料夾：$INSTDIR$\r$\n沒有變更任何檔案。請不要加 /D 參數，重新執行安裝程式。要搬移既有的那一份，請先把它的 config 資料夾（設定與已配對裝置）複製到上面的資料夾。"
 LangString TXT_ALREADY ${LANG_ENGLISH} "Setup is already running."
 LangString TXT_ALREADY ${LANG_TRADCHINESE} "安裝程式已經在執行中。"
 LangString TXT_STOP_FAIL ${LANG_ENGLISH} "The ${PRODUCT} service did not stop. Nothing was changed. Close any stream, then run Setup again."
@@ -231,6 +234,21 @@ LangString DESC_SCHID_TEXT ${LANG_TRADCHINESE} "安裝驅動程式，讓用戶�
   ${EndIf}
 !macroend
 
+; §REVIEW-1223 R9-M2：安裝位置固定（見檔頭原則 1）。命令列用 /D= 指定別的位置時說明並結束、什麼都不動：
+; 默默改裝到固定位置的話，那個資料夾裡的設定與配對看起來就像不見了。
+Function RequireFixedFolder
+  StrCpy $0 $INSTDIR 1 -1
+  ${If} $0 == "\"
+    StrCpy $INSTDIR $INSTDIR -1
+  ${EndIf}
+  ${If} $INSTDIR != "${FIXED_DIR}"
+    MessageBox MB_ICONSTOP "$(TXT_FIXED_DIR)" /SD IDOK
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+  StrCpy $INSTDIR "${FIXED_DIR}"
+FunctionEnd
+
 Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "$(TXT_NEED_X64)" /SD IDOK
@@ -249,9 +267,6 @@ Function .onInit
     MessageBox MB_ICONEXCLAMATION "$(TXT_ALREADY)" /SD IDOK
     Abort
   ${EndIf}
-  ; §REVIEW-1223 R9-M2：安裝位置固定（見檔頭原則 1），命令列的 /D= 也不收
-  StrCpy $INSTDIR "$PROGRAMFILES64\VipleStream-Server"
-  !insertmacro VIPLE_SET_INSTDIR_ENV
   ; 介面語言跟著 Windows 顯示語言：繁中系統用繁中，其他用英文
   System::Call 'kernel32::GetUserDefaultUILanguage() i .r0'
   ${If} $0 = 1028
@@ -261,6 +276,8 @@ Function .onInit
   ${Else}
     StrCpy $LANGUAGE ${LANG_ENGLISH}
   ${EndIf}
+  Call RequireFixedFolder
+  !insertmacro VIPLE_SET_INSTDIR_ENV
 FunctionEnd
 
 Function un.onInit
@@ -505,8 +522,9 @@ Section "Uninstall"
   ; vr\ 整棵是我們的（升級時也整棵重放）；tools\ 的服務程式是安裝時另外複製的，不在清單裡。
   !insertmacro VIPLE_LIST_UNINSTALL
   RMDir /r "$INSTDIR\vr"
+  ; 後面那一行是更新換檔時的備份與暫存（.new、.old…），正常情況更新完就刪了
   Delete "$INSTDIR\tools\viplestream-svc.exe"
-  Delete "$INSTDIR\tools\viplestream-svc.exe.old"
+  Delete "$INSTDIR\tools\viplestream-svc.exe.*"
   RMDir "$INSTDIR\tools"
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(TXT_UN_CONFIG)" /SD IDNO IDNO keepconfig
   RMDir /r "$INSTDIR\config"

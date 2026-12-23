@@ -1,7 +1,8 @@
 ; §REVIEW-1223 R9-M2：解除安裝只刪自己裝的檔案。server 與 client 的安裝程式共用。
 ;
 ; 清單是 $INSTDIR\viple_files.txt：UTF-16LE、沒有 BOM，一行一個相對路徑。
-;   - 建置時由 ${STAGE} 產生，包進安裝程式與解除安裝程式各一份。
+;   - 建置時由 ${STAGE} 產生，包進安裝程式與解除安裝程式各一份。File /r 也會建立空資料夾，所以完全空的資料夾
+;     也列進去，寫成「<資料夾>\_」：沒有這個檔案，刪檔那一輪不會刪到東西，刪空資料夾那一輪才認得它。
 ;   - 安裝與升級時跟原有的清單取聯集：舊版才有、新版沒有的檔案，解除安裝時也要認得。
 ;   - 自動更新（server 的更新腳本、client 的 updateapply_win.h）換檔前把新版的檔案補進同一份清單。
 ; 解除安裝照這兩份清單逐檔刪，再由下往上刪「空的」資料夾。清單以外的檔案一律留著，資料夾也就留著。
@@ -12,7 +13,7 @@
 
 !define VIPLE_LIST_NAME "viple_files.txt"
 !tempfile VIPLE_LIST
-!system `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $r=(Get-Item -LiteralPath '${STAGE}').FullName.TrimEnd('\'); $f=@(Get-ChildItem -LiteralPath $r -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($r.Length+1) }); if ($f.Count -eq 0) { exit 1 }; [IO.File]::WriteAllLines('${VIPLE_LIST}', $f, (New-Object Text.UnicodeEncoding($false,$false)))"` = 0
+!system `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference='Stop'; $r=(Get-Item -LiteralPath '${STAGE}').FullName.TrimEnd('\'); $f=@(Get-ChildItem -LiteralPath $r -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($r.Length+1) }); if ($f.Count -eq 0) { exit 1 }; $f+=@(Get-ChildItem -LiteralPath $r -Recurse -Directory -Force | Where-Object { @(Get-ChildItem -LiteralPath $_.FullName -Force).Count -eq 0 } | ForEach-Object { $_.FullName.Substring($r.Length+1)+'\_' }); [IO.File]::WriteAllLines('${VIPLE_LIST}', $f, (New-Object Text.UnicodeEncoding($false,$false)))"` = 0
 
 ; PowerShell 條件：這個行程的執行檔在安裝目錄裡
 !define PS_IN_INSTDIR "$$_.Path -and $$_.Path.StartsWith($$env:VIPLE_INSTDIR + '\', 'OrdinalIgnoreCase')"
