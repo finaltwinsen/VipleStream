@@ -468,6 +468,7 @@
               }
             });
           });
+          this.rememberShared();
         });
     },
     methods: {
@@ -493,6 +494,18 @@
       forceUpdate() {
         this.$forceUpdate()
       },
+      // Keys that other pages can change while this page is open. The server keeps the value in the config file
+      // for the ones that were not edited here, so saving does not bring back an old value (config_keep.h).
+      rememberShared() {
+        this.sharedLoaded = {};
+        for (const key of ["browser_stream", "log_upload"]) {
+          this.sharedLoaded[key] = this.config[key];
+        }
+      },
+      optionDefault(key) {
+        const tab = this.tabs.find((t) => key in t.options);
+        return tab ? tab.options[key] : undefined;
+      },
       serialize() {
         return JSON.parse(JSON.stringify(this.config));
       },
@@ -502,6 +515,7 @@
 
         // create a temp copy of this.config to use for the post request
         let config = this.serialize();
+        const untouched = Object.keys(this.sharedLoaded || {}).filter((key) => this.sharedLoaded[key] === config[key]);
 
         // delete default values from this.config
         this.tabs.forEach(tab => {
@@ -522,11 +536,18 @@
         return apiFetch("./api/config", {
           method: "POST",
           headers: {
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            ...(untouched.length ? { 'X-Viple-Keep': untouched.join(',') } : {})
           },
           body: JSON.stringify(config),
-        }).then((r) => {
+        }).then(async (r) => {
           if (r.status === 200) {
+            // Show what the config file has now for the keys the server kept
+            const kept = (await r.json().catch(() => ({}))).kept || {};
+            for (const key of Object.keys(kept)) {
+              this.config[key] = kept[key] ?? this.optionDefault(key);
+            }
+            this.rememberShared();
             this.saved = true
             return this.saved
           }

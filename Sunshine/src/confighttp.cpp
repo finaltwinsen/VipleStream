@@ -41,6 +41,7 @@
 // local includes
 #include "browser_stream.h"  // §BROWSER
 #include "config.h"
+#include "config_keep.h"
 #include "config_retired.h"  // §CFG-RETIRED：讀寫設定時略過已經拿掉的鍵
 #include "confighttp.h"
 #include "crypto.h"
@@ -1429,6 +1430,9 @@ namespace confighttp {
    *
    * @attention{It is recommended to ONLY save the config settings that differ from the default behavior.}
    *
+   * The optional X-Viple-Keep header lists keys (browser_stream, log_upload; comma separated) that the caller did not change:
+   * they keep the value the config file has now, and the response reports it in "kept" (null = not set).
+   *
    * @api_examples{/api/config| POST| {"key":"value"}}
    */
   void saveConfig(const resp_https_t &response, const req_https_t &request) {
@@ -1453,8 +1457,35 @@ namespace confighttp {
       std::stringstream config_stream;
       nlohmann::json output_tree;
       nlohmann::json input_tree = nlohmann::json::parse(ss);
+      // §REVIEW-1223 R3-L1：網頁說沒動過的鍵保留檔案裡現在的值（config_keep.h）。讀不到檔案就照送來的寫
+      std::vector<std::string_view> keep;
+      if (const auto it = request->header.find(config_keep::k_header); it != request->header.end()) {
+        keep = config_keep::parse(it->second);
+      }
+      if (!keep.empty()) {
+        const auto current = state_file::load(config::sunshine.config_file, [](const std::string &) {
+          return true;
+        });
+        if (current.unreadable) {
+          keep.clear();
+        } else {
+          const auto vars = config::parse_config(current.text);
+          output_tree["kept"] = nlohmann::json::object();
+          for (const auto key : keep) {
+            const auto it = vars.find(std::string {key});
+            const bool present = it != vars.end() && !it->second.empty();
+            if (present) {
+              config_stream << key << " = " << it->second << std::endl;
+            }
+            output_tree["kept"][std::string {key}] = present ? nlohmann::json(it->second) : nlohmann::json();
+          }
+        }
+      }
       for (const auto &[k, v] : input_tree.items()) {
         if (v.is_null() || (v.is_string() && v.get<std::string>().empty())) {
+          continue;
+        }
+        if (std::find(keep.begin(), keep.end(), k) != keep.end()) {
           continue;
         }
         // §CFG-RETIRED：已經拿掉的設定鍵不寫進設定檔（舊網頁或其他工具送來的也一樣）
