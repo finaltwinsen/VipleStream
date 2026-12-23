@@ -3190,13 +3190,15 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                         // Apply the LED changes
                         session.requestLights(lightsRequestBuilder.build());
 
-                        // destroy() 可能在上面開 session 的期間跑完，這裡補關
-                        if (destroyed) {
+                        // destroy() 可能在上面開 session 的期間跑完，這裡補關。migrateContext() 先把 lightsSession 移走
+                        // 才 destroy()，所以欄位已經不是這個 session 時，它歸新的 context 用，不可以關
+                        if (destroyed && lightsSession == session) {
                             session.close();
                         }
                     }
                 } catch (RuntimeException e) {
                     LimeLog.warning("Failed to update controller LED state: " + e.getMessage());
+                    lightsSession = null;  // session 可能已經不能用了，下一次設燈重開
                 }
             }
         };
@@ -3376,8 +3378,12 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public void migrateContext(InputDeviceContext oldContext) {
             // Take ownership of the sensor and light sessions
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                this.lightsSession = oldContext.lightsSession;
-                oldContext.lightsSession = null;
+                // 沒有 session 可搬時不要寫舊的欄位：背景可能正要把剛開好的放進去，清掉就沒有人關它了
+                final LightsManager.LightsSession session = oldContext.lightsSession;
+                if (session != null) {
+                    this.lightsSession = session;
+                    oldContext.lightsSession = null;
+                }
             }
             this.gyroReportRateHz = oldContext.gyroReportRateHz;
             this.accelReportRateHz = oldContext.accelReportRateHz;
@@ -3388,6 +3394,13 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             // §REVIEW-1104：destroy() 會關掉搖桿模擬滑鼠，先記下來，搬完狀態再在新 context 接回去
             final boolean wasMouseEmulation = oldContext.mouseEmulationActive;
             oldContext.destroy();
+
+            // §REVIEW-1223 U1：燈號也要搬。還排在背景的那一次設燈已被 destroy() 取消，由新的 context 重設
+            // （設過燈的值 alpha 固定是 0xFF，0 代表沒設過）
+            this.ledArgbValue = oldContext.ledArgbValue;
+            if (this.hasRgbLed && this.ledArgbValue != 0) {
+                backgroundThreadHandler.post(setLedStateRunnable);
+            }
 
             // §REVIEW-1104：按住的鍵、搖桿、扳機一起搬過來。原本新 context 從全零開始，下一包輸入就會讓
             // host 以為放開了（人還按著），裝置資訊變動（取得／失去焦點、觸控板軸出現）時常見
