@@ -399,7 +399,7 @@ namespace platf::dxgi {
         if (flat_mv_codec >= 0) {
           if (!flat_mv_tried && flat_mv_shaders().done()) {  // shader 還在背景編時這幾張先不附向量，不等
             flat_mv_tried = true;
-            flat_mv.configure(flat_mv_codec, flat_mv_cell_log2, flat_mv_fps, flat_mv_test_delay_ms, flat_mv_test_delay_secs, flat_mv_content_paced, flat_mv_gpu_integrated);
+            flat_mv.configure(flat_mv_codec, flat_mv_cell_log2, flat_mv_fps, flat_mv_test_delay_ms, flat_mv_test_delay_secs, flat_mv_content_paced, flat_mv_gpu_integrated, flat_mv_open_fps);
             const int flat_mv_rot = (display && display->display_rotation != DXGI_MODE_ROTATION_UNSPECIFIED) ?
                                       (static_cast<int>(display->display_rotation) - 1) :
                                       0;
@@ -1021,6 +1021,7 @@ namespace platf::dxgi {
     int flat_mv_cell_log2 = 4;
     // §FLAT-FRUC-SRV-AUTO：目標出幀率與診斷延遲（由 video.cpp 的 encode_device 帶進來）
     int flat_mv_fps = 60;
+    int flat_mv_open_fps = 0;  // §FRUC-SRV-FULL-RATE
     int flat_mv_test_delay_ms = 0;
     int flat_mv_test_delay_secs = 0;
     // §REVIEW-1203 #5：由 encode_device_t 帶進來；Windows 平面擷取目前都不是事件驅動，實際一律 false
@@ -1066,6 +1067,7 @@ namespace platf::dxgi {
       base.flat_mv_codec = flat_mv_codec;
       base.flat_mv_cell_log2 = flat_mv_cell_log2;
       base.flat_mv_fps = flat_mv_fps;
+      base.flat_mv_open_fps = flat_mv_open_fps;
       base.flat_mv_test_delay_ms = flat_mv_test_delay_ms;
       base.flat_mv_test_delay_secs = flat_mv_test_delay_secs;
       base.flat_mv_content_paced = flat_mv_content_paced;
@@ -1236,6 +1238,7 @@ namespace platf::dxgi {
       base.flat_mv_codec = flat_mv_codec;
       base.flat_mv_cell_log2 = flat_mv_cell_log2;
       base.flat_mv_fps = flat_mv_fps;
+      base.flat_mv_open_fps = flat_mv_open_fps;
       base.flat_mv_test_delay_ms = flat_mv_test_delay_ms;
       base.flat_mv_test_delay_secs = flat_mv_test_delay_secs;
       base.flat_mv_content_paced = flat_mv_content_paced;

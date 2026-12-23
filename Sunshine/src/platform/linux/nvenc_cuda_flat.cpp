@@ -399,6 +399,7 @@ namespace platf::flat_nvenc {
       to.flat_mv_codec = from.flat_mv_codec;
       to.flat_mv_cell_log2 = from.flat_mv_cell_log2;
       to.flat_mv_fps = from.flat_mv_fps;
+      to.flat_mv_open_fps = from.flat_mv_open_fps;
       to.flat_mv_test_delay_ms = from.flat_mv_test_delay_ms;
       to.flat_mv_test_delay_secs = from.flat_mv_test_delay_secs;
       to.flat_mv_content_paced = from.flat_mv_content_paced;

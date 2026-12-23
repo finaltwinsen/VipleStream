@@ -3268,6 +3268,7 @@ namespace video {
       software_encode_device->flat_mv_codec = encode_device->flat_mv_codec;
       software_encode_device->flat_mv_cell_log2 = encode_device->flat_mv_cell_log2;
       software_encode_device->flat_mv_fps = encode_device->flat_mv_fps;
+      software_encode_device->flat_mv_open_fps = encode_device->flat_mv_open_fps;
       // 事件驅動擷取（portal）走軟體編碼備援時也要帶著，不然自動停用又回頭看出幀間隔
       software_encode_device->flat_mv_content_paced = encode_device->flat_mv_content_paced;
       software_encode_device->flat_mv_gpu_integrated = encode_device->flat_mv_gpu_integrated;
@@ -5191,6 +5192,7 @@ namespace video {
         result->flat_mv_gpu_integrated = igpu;
         result->flat_mv_cell_log2 = flat_fruc_gpu::initial_cell_log2(igpu, config.bitrate);
         result->flat_mv_fps = fruc_srv_auto::session_fps(config.framerate, config.framerateX100);
+        result->flat_mv_open_fps = config.flatFrucOpenFps;
         // 診斷用（模擬慢主機）：只在 sunshine.conf 明確設定時生效，正式預設 0。
         result->flat_mv_test_delay_ms = config::video.flat_fruc_srv_test_delay_ms;
         result->flat_mv_test_delay_secs = config::video.flat_fruc_srv_test_delay_secs;

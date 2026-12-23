@@ -21,6 +21,7 @@
 #include "nvenc_vr_vbv.h"  // §VR-AV1-IDR-QUALITY
 #include "src/abr_signals.h"
 #include "src/config.h"
+#include "src/fruc_srv_auto_off.h"  // §FRUC-SRV-FULL-RATE：level 的幀率餘裕
 #include "src/logging.h"
 #include "src/utility.h"
 
@@ -244,15 +245,16 @@ namespace nvenc {
   }
 
   bool nvenc_base::create_encoder(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format) {
-    // §FRUC-3X-HOSTFPS：三倍場次開場只送 1/3，補幀退回兩倍時要升到 1/2。HEVC／H.264／AV1 的 level 看每秒像素，而建立後
-    // level 就固定（pin_level_for_reconfigure），照開場的幀率選會選到剛好夠用的那一級，之後升幀率一定被拒、只能重建
-    // （畫面停約 0.26 秒）。所以先照 1/2 的幀率建，再改回來。
-    // §REVIEW-1224 P6-1：client 會送精確更新率（例如 40 fps 配 39.95），四捨五入同一個整數就算同一個幀率
+    // §FRUC-SRV-FULL-RATE（原 §FRUC-3X-HOSTFPS）：協力補幀的場次開場只送 1/2 或 1/3，client 停補時要升到全幀。
+    // level 建立後就固定（pin_level_for_reconfigure），照開場的幀率選會選到剛好夠用的那一級，之後升幀率一定被拒、只能重建
+    // （畫面停約 0.26 秒）。所以先照全幀建，再改回來。多少幀率見 fruc_srv_auto::encoder_headroom_fps。
     const int real_fps = client_config.framerate;
-    if (client_config.flatFrucTriple && !client_config.vrProfile && real_fps > 0 &&
-        (client_config.framerateX100 <= 0 || (client_config.framerateX100 + 50) / 100 == real_fps)) {
+    const int headroom_fps = fruc_srv_auto::encoder_headroom_fps(client_config.flatFrucSrv != 0 && !client_config.vrProfile, client_config.flatFrucTriple,
+                                                                 client_config.flatFrucOpenFps, real_fps);
+    // §REVIEW-1224 P6-1：client 會送精確更新率（例如 40 fps 配 39.95），四捨五入同一個整數就算同一個幀率
+    if (headroom_fps > 0 && (client_config.framerateX100 <= 0 || (client_config.framerateX100 + 50) / 100 == real_fps)) {
       auto headroom = client_config;
-      headroom.framerate = real_fps * 3 / 2;
+      headroom.framerate = headroom_fps;
       headroom.framerateX100 = 0;
       if (create_encoder_at(config, headroom, colorspace, buffer_format)) {
         if (reconfigure_framerate(real_fps)) {

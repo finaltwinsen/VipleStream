@@ -479,6 +479,8 @@ namespace platf {
     int flat_mv_cell_log2 = 4;
     /// §FLAT-FRUC-SRV-AUTO：這一場主機的目標出幀率（自動停用的每幀預算＝1000/fps）
     int flat_mv_fps = 60;
+    /// §FRUC-SRV-FULL-RATE：這一場開場的幀率（不隨中途改幀率變）。0＝不知道，估計器一直算
+    int flat_mv_open_fps = 0;
     /// §FLAT-FRUC-SRV-AUTO：診斷用（模擬慢主機；正式設定為 0）
     int flat_mv_test_delay_ms = 0;
     int flat_mv_test_delay_secs = 0;

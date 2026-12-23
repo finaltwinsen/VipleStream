@@ -47,6 +47,36 @@ TEST(FrucSrvAutoOff, BudgetAndSessionFps) {
   EXPECT_EQ(session_fps(0, 0), 60);
 }
 
+TEST(FrucSrvAutoOff, FullRateSuspendsOnlyWhenClientStoppedFilling) {
+  // 1/2 或 1/3 改收全幀：client 已停補
+  EXPECT_TRUE(full_rate_suspend(60, 120));
+  EXPECT_TRUE(full_rate_suspend(30, 60));
+  EXPECT_TRUE(full_rate_suspend(40, 120));
+  EXPECT_TRUE(full_rate_suspend(37, 75));  // 開場幀率四捨五入過
+  EXPECT_TRUE(full_rate_suspend(72, 144));
+  // 三倍降成兩倍、沒變、或又降低：還在補
+  EXPECT_FALSE(full_rate_suspend(40, 60));
+  EXPECT_FALSE(full_rate_suspend(80, 120));
+  EXPECT_FALSE(full_rate_suspend(60, 60));
+  EXPECT_FALSE(full_rate_suspend(60, 40));
+  // 不知道開場幀率：照算
+  EXPECT_FALSE(full_rate_suspend(0, 60));
+  EXPECT_FALSE(full_rate_suspend(-1, 60));
+}
+
+TEST(FrucSrvAutoOff, EncoderHeadroomCoversTheFullRateOnce) {
+  EXPECT_EQ(encoder_headroom_fps(true, false, 60, 60), 120);  // 1/2 開場
+  EXPECT_EQ(encoder_headroom_fps(true, true, 40, 40), 120);  // 1/3 開場
+  EXPECT_EQ(encoder_headroom_fps(true, true, 40, 60), 120);  // 退成 1/2 之後重建
+  EXPECT_EQ(encoder_headroom_fps(true, false, 0, 60), 120);  // 不知道開場幀率
+  // 已經是全幀時重建：不再往上要
+  EXPECT_EQ(encoder_headroom_fps(true, false, 60, 120), 0);
+  EXPECT_EQ(encoder_headroom_fps(true, true, 40, 120), 0);
+  // 沒有協商（一般平面、VR、探測）
+  EXPECT_EQ(encoder_headroom_fps(false, true, 60, 60), 0);
+  EXPECT_EQ(encoder_headroom_fps(true, false, 60, 0), 0);
+}
+
 TEST(FrucSrvAutoOff, FrameCostCountsGpuOnce) {
   // 編碼完才取：GPU 早做完，等待約 0 → 打包＋GPU（跟原本一樣）
   EXPECT_DOUBLE_EQ(frame_cost_ms(0.5, 0.0, 4.4), 4.9);

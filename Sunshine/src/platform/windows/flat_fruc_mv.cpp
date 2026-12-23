@@ -147,7 +147,7 @@ namespace platf::dxgi {
     cs_final_ = shaders.create(dev_, "cs_final");
     cs_pack_ = shaders.create(dev_, "cs_pack");
     if (!cs_luma_ || !cs_down_ || !cs_search_ || !cs_refine_ || !cs_final_ || !cs_pack_) {
-      BOOST_LOG(error) << "[VIPLE-FRUC-SRV] server motion estimation unavailable (shader); clients fall back to their own interpolation"sv;
+      BOOST_LOG(error) << "[VIPLE-FRUC-SRV] server motion estimation unavailable (shader); the client switches to the full frame rate"sv;
       return false;
     }
     D3D11_BUFFER_DESC bd {};
@@ -186,6 +186,10 @@ namespace platf::dxgi {
                     << " cell="sv << (1 << cell_log2_) << "px gpu="sv << (gpu_integrated_ ? "integrated" : "discrete")
                     << ", ready in "sv
                     << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count() << " ms"sv;
+    if (suspended_) {
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] client takes the full frame rate ("sv << fps_ << " fps, opened at "sv << open_fps_
+                      << "): motion estimation paused"sv;
+    }
     return true;
   }
 
@@ -258,7 +262,7 @@ namespace platf::dxgi {
   }
 
   void flat_mv_estimator_t::run(ID3D11ShaderResourceView *capture_srv, int src_w, int src_h, bool linear_in) {
-    if (!ok_ || !capture_srv || auto_off_) {
+    if (!ok_ || !capture_srv || suspended_ || auto_off_) {
       return;
     }
     if (!ensure_size(src_w, src_h)) {
@@ -439,7 +443,7 @@ namespace platf::dxgi {
                        << ", load="sv << load_pct << "%, gpuType="sv << (gpu_integrated_ ? "integrated" : "discrete")
                        << ", reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
                        << ", streak="sv << mon_.retries << ", severe="sv << (mon_.last_severe ? 1 : 0)
-                       << "); client falls back to its own interpolation, retry in "sv << delay_s << " s"sv;
+                       << "); the client switches to the full frame rate, retry in "sv << delay_s << " s"sv;
   }
 
   void flat_mv_estimator_t::reset_window() {
@@ -447,6 +451,15 @@ namespace platf::dxgi {
     mon_cost_n_ = mon_interval_n_ = 0;
     mon_costs_.clear();
     mon_t0_ = std::chrono::steady_clock::now();
+  }
+
+  /// 從靜止重新開始：上一張的亮度與向量都不再可信（停用或停算一段時間之後）
+  void flat_mv_estimator_t::restart_field() {
+    have_prev_ = 0;
+    fresh_ = false;
+    prev_gw_ = prev_gh_ = 0;
+    prev_qx_.clear();
+    prev_qy_.clear();
   }
 
   void flat_mv_estimator_t::set_fps(int fps) {
@@ -460,6 +473,22 @@ namespace platf::dxgi {
     reset_window();
     mon_.on_rate_change();
     have_last_take_ = false;
+    // §FRUC-SRV-FULL-RATE：停算期間 auto_off_ 與重試時間原封不動——回來時還沒等滿就照樣回 host_off，等滿了才重量
+    const bool was_suspended = suspended_;
+    suspended_ = fruc_srv_auto::full_rate_suspend(open_fps_, fps_);
+    if (suspended_) {
+      if (!was_suspended) {
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] client takes the full frame rate ("sv << fps << " fps, opened at "sv << open_fps_
+                        << "): motion estimation paused"sv;
+      }
+      return;
+    }
+    if (was_suspended) {
+      restart_field();  // 上一張是停算之前的畫面，不能拿來比
+      reset_stats();
+      BOOST_LOG(info) << "[VIPLE-FRUC-SRV] client back to "sv << fps << " fps: motion estimation resumed"sv;
+      return;
+    }
     BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server frame rate changed "sv << old_fps << " -> "sv << fps
                     << " fps: vector budget "sv << old_budget << " -> "sv << fruc_srv_auto::budget_ms(fps) << " ms, measuring again"sv;
   }
@@ -535,7 +564,7 @@ namespace platf::dxgi {
   }
 
   bool flat_mv_estimator_t::take(std::vector<uint8_t> &nal) {
-    if (!ok_ || src_w_ == 0) {
+    if (!ok_ || suspended_ || src_w_ == 0) {
       return false;
     }
     const auto t0 = std::chrono::steady_clock::now();
@@ -582,11 +611,7 @@ namespace platf::dxgi {
       }
       // 條件解除後再試：清掉上一張、從靜止重新開始，避免拿 60 秒前的向量去補
       auto_off_ = false;
-      have_prev_ = 0;
-      fresh_ = false;
-      prev_gw_ = prev_gh_ = 0;
-      prev_qx_.clear();
-      prev_qy_.clear();
+      restart_field();
       mon_.on_reenable();
       mon_cost_sum_ = mon_interval_sum_ = 0;
       mon_cost_n_ = mon_interval_n_ = 0;
@@ -750,7 +775,11 @@ namespace platf::dxgi {
                     << " budget_ms="sv << (1000.0 / (double) std::max(1, fps_))
                     << " auto_off="sv << (auto_off_ ? 1 : 0)
                     << " grid="sv << gw_ << 'x' << gh_;
-    stat_t0_ = now;
+    reset_stats();
+  }
+
+  void flat_mv_estimator_t::reset_stats() {
+    stat_t0_ = std::chrono::steady_clock::now();
     st_frames_ = st_static_ = 0;
     st_bytes_ = 0;
     st_gpu_ms_ = st_cpu_ms_ = st_zero_ = st_wait_ms_ = 0;

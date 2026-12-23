@@ -5,7 +5,7 @@
  * 不跟 VAAPI／NVENC／Vulkan 編碼器共用佇列，所以每條桌面編碼路徑都能算。
  * 優先把擷取 dmabuf 匯入成可採樣的影像；匯入失敗且 modifier 是 linear／invalid 時 mmap 上傳；
  * RAM／X11 路徑本來就是 CPU 像素，直接上傳。掃瞄輸出是 tiled、又沒有 CPU 像素時這一張不附向量
- * （client 既有的 2 秒退回）。游標是另一張平面，不進向量。
+ * （client 2 秒收不到就停補、改收完整幀率）。游標是另一張平面，不進向量。
  */
 #include "flat_fruc_mv_vk.h"
 
@@ -731,10 +731,10 @@ namespace platf::flat_mv_vk {
         if (!ok || config::video.flat_fruc_srv_test_suppress) {
           return;
         }
-        if (auto_off) {
-          // §FRUC-SRV-FPS：停用期間 client 常會改幀率（退回自己補幀時要 40 -> 60），新的預算先記下來，跟 Windows 一樣每張都同步。
-          // 原本要等重新啟用後的下一張才換，停用期間 10 秒行印的是舊預算，重新啟用的第一張也照舊預算算
-          sync_config(dev);
+        // §FRUC-SRV-FPS：停用期間 client 常會改幀率（停補後要全幀），新的預算每張都先記下來，跟 Windows 一樣。
+        // 只動 CPU 端的欄位，不必等 GPU；§FRUC-SRV-FULL-RATE 要不要停算也在這裡決定，停算的那幾張不算進 es.observed
+        sync_config(dev);
+        if (suspended || auto_off) {
           return;
         }
         const auto t0 = std::chrono::steady_clock::now();
@@ -743,7 +743,6 @@ namespace platf::flat_mv_vk {
           frame_missed = true;
           return;
         }
-        sync_config(dev);
         if (!bind_source(dev, img) || !ensure_size(frame_w, frame_h) || !record_and_submit()) {
           frame_missed = true;
           return;
@@ -768,7 +767,7 @@ namespace platf::flat_mv_vk {
       }
 
       bool take(std::vector<uint8_t> &nal, bool early) {
-        if (config::video.flat_fruc_srv_test_suppress || !ok || src_w == 0) {
+        if (config::video.flat_fruc_srv_test_suppress || !ok || suspended || src_w == 0) {
           return false;
         }
         const auto t0 = std::chrono::steady_clock::now();
@@ -818,17 +817,8 @@ namespace platf::flat_mv_vk {
             return true;
           }
           auto_off = false;
-          // 第一張在查記憶前已送出 GPU 工作時，若數分鐘後重試前就已做完，清掉 submitted 免得把等待期算進 lead_ms
-          if (submitted && vkGetFenceStatus(gpu.dev, fence) == VK_SUCCESS) {
-            submitted = false;
-          }
-          have_prev = 0;
-          fresh = false;
-          prev_gw = prev_gh = 0;
-          prev_qx.clear();
-          prev_qy.clear();
+          restart_field();
           mon.on_reenable();
-          pending_prep_ms = 0;
           mon_cost_sum = mon_interval_sum = 0;
           mon_cost_n = mon_interval_n = 0;
           mon_costs.clear();
@@ -1133,6 +1123,9 @@ namespace platf::flat_mv_vk {
       double st_gpu_ms = 0, st_cpu_ms = 0, st_zero = 0, st_resid = 0, prep_ms = 0;
       double latest_gpu_ms = 0;
       bool auto_off = false;
+      /// §FRUC-SRV-FULL-RATE：client 正在收完整幀率，不算、不附、不記監測。跟 auto_off 各自獨立，停算優先
+      bool suspended = false;
+      int open_fps = 0;  ///< 開場的幀率（0＝不知道＝一直算）
       uint8_t auto_reason = 0;
       double auto_gpu_ms = 0, auto_cpu_ms = 0, auto_budget_ms = 16.6667;
       int auto_load_pct = 0;
@@ -1338,6 +1331,11 @@ namespace platf::flat_mv_vk {
         codec = dev.flat_mv_codec;
         cell_log2 = dev.flat_mv_cell_log2 >= 3 && dev.flat_mv_cell_log2 <= 5 ? dev.flat_mv_cell_log2 : 4;
         fps = dev.flat_mv_fps > 0 ? dev.flat_mv_fps : 60;
+        open_fps = dev.flat_mv_open_fps;
+        suspended = fruc_srv_auto::full_rate_suspend(open_fps, fps);  // 編碼器在全幀期間重建：一開始就不算
+        if (suspended) {
+          log_paused();
+        }
         enc_w = dev.flat_mv_enc_w;
         enc_h = dev.flat_mv_enc_h;
         content_paced = dev.flat_mv_content_paced;
@@ -2021,7 +2019,21 @@ namespace platf::flat_mv_vk {
                            << ", load="sv << load_pct << "%, gpuType="sv << (gpu.integrated ? "integrated" : "discrete")
                            << ", reason="sv << (reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost")
                            << ", streak="sv << mon.retries << ", severe="sv << (mon.last_severe ? 1 : 0)
-                           << "); client falls back to its own interpolation, retry in "sv << delay_s << " s"sv;
+                           << "); the client switches to the full frame rate, retry in "sv << delay_s << " s"sv;
+      }
+
+      /// 從靜止重新開始：上一張的亮度與向量都不再可信（停用或停算一段時間之後）
+      void restart_field() {
+        // 停下來之前送出的 GPU 工作若已做完，清掉 submitted，免得把停下來的那段算進 lead_ms；還沒做完的由 observe() 開頭等
+        if (submitted && vkGetFenceStatus(gpu.dev, fence) == VK_SUCCESS) {
+          submitted = false;
+        }
+        have_prev = 0;
+        fresh = false;
+        prev_gw = prev_gh = 0;
+        prev_qx.clear();
+        prev_qy.clear();
+        pending_prep_ms = 0;
       }
 
       void set_fps(int new_fps) {
@@ -2037,9 +2049,31 @@ namespace platf::flat_mv_vk {
         mon_t0 = std::chrono::steady_clock::now();
         mon.on_rate_change();
         have_last_take = false;
+        // §FRUC-SRV-FULL-RATE：停算期間 auto_off 與重試時間原封不動——回來時還沒等滿就照樣回 host_off，等滿了才重量
+        const bool was_suspended = suspended;
+        suspended = fruc_srv_auto::full_rate_suspend(open_fps, fps);
+        if (suspended) {
+          if (!was_suspended) {
+            log_paused();
+          }
+          return;
+        }
+        if (was_suspended) {
+          restart_field();  // 上一張是停算之前的畫面，不能拿來比
+          copy_ready = false;
+          frame_missed = false;
+          reset_stats();
+          BOOST_LOG(info) << "[VIPLE-FRUC-SRV] client back to "sv << fps << " fps: motion estimation resumed"sv;
+          return;
+        }
         BOOST_LOG(info) << "[VIPLE-FRUC-SRV] server frame rate changed "sv << old_fps << " -> "sv << new_fps
                         << " fps: vector budget "sv << fruc_srv_auto::budget_ms(old_fps) << " -> "sv << fruc_srv_auto::budget_ms(new_fps)
                         << " ms, measuring again"sv;
+      }
+
+      void log_paused() const {
+        BOOST_LOG(info) << "[VIPLE-FRUC-SRV] client takes the full frame rate ("sv << fps << " fps, opened at "sv << open_fps
+                        << "): motion estimation paused"sv;
       }
 
       void monitor_after_take(double pack_ms, double wait_ms, double interval_ms) {
@@ -2134,7 +2168,11 @@ namespace platf::flat_mv_vk {
                         << " pack_ms="sv << (st_pack_n ? st_pack_ms / st_pack_n : 0.0)
                         << " lead_ms="sv << (st_lead_n ? st_lead_ms / st_lead_n : 0.0)
                         << " readback="sv << (q_buf.cached && cost_buf.cached ? "cached"sv : "uncached"sv);
-        stat_t0 = now;
+        reset_stats();
+      }
+
+      void reset_stats() {
+        stat_t0 = std::chrono::steady_clock::now();
         st_frames = st_static = st_gpu_n = st_low_conf = prep_n = 0;
         st_bytes = 0;
         st_gpu_ms = st_cpu_ms = st_zero = st_resid = prep_ms = 0;

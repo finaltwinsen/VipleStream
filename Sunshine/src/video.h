@@ -91,6 +91,9 @@ namespace video {
     int startKbps = 0;
     /// §ENC-STILL：＞0＝畫面 1 秒沒有動之後，重複幀每秒只送這麼多張（still_pace.h）。0＝照原本的張數
     int stillFps = 0;
+    /// §FRUC-SRV-FULL-RATE：協商了協力補幀的場次開場時的幀率（RTSP 設一次，中途改幀率不動它）。client 停補後要全幀，
+    /// 估計器拿它跟目前的幀率比、決定要不要停算；NVENC 拿它算 level 的餘裕。0＝沒有協商或不知道
+    int flatFrucOpenFps = 0;
   };
 
   /**

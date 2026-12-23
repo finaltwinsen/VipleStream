@@ -274,7 +274,7 @@ namespace nvenc {
     NV_ENC_INPUT_PTR inflight_mapped_input = nullptr;  ///< §REVIEW-1214 U047#4：那張圖還對應著的輸入，確認完成或裝置遺失後才解除
 
   private:
-    /// create_encoder() 扣掉「三倍場次先照 1/2 幀率建」那一步：照 client_config 的幀率建一次（含 split 與參考張數的退回重試）
+    /// create_encoder() 扣掉「協力補幀的場次先照全幀建」那一步：照 client_config 的幀率建一次（含 split 與參考張數的退回重試）
     bool create_encoder_at(const nvenc_config &config, const video::config_t &client_config, const nvenc_colorspace_t &colorspace, NV_ENC_BUFFER_FORMAT buffer_format);
 
     /// create_encoder_at() 的本體。allow_split=false 時一定走 11.0／12.0 結構（與不開 split 完全相同）。

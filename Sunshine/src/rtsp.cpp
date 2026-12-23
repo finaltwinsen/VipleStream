@@ -33,6 +33,7 @@ extern "C" {
 #include "busy_slot.h"  // §SHUTDOWN-BUSY
 #include "config.h"
 #include "exclusive_listener.h"
+#include "fruc_srv_auto_off.h"  // §FRUC-SRV-FULL-RATE：開場幀率的算法
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
@@ -1587,6 +1588,7 @@ namespace rtsp_stream {
     // §FLAT-FRUC-SRV：/launch 協商過 server 協力補幀（只有平面場次會成立，VR 那邊會把它清掉）
     config.monitor.flatFrucSrv = session.flat_fruc_srv ? 1 : 0;
     config.monitor.flatFrucTriple = session.flat_fruc_srv && session.flat_fruc_triple;
+    config.monitor.flatFrucOpenFps = session.flat_fruc_srv ? fruc_srv_auto::session_fps(config.monitor.framerate, config.monitor.framerateX100) : 0;
     // §LINUX-VDISP：這份設定是 client 的串流場次（不是編碼器探測），Linux 可為它建虛擬螢幕
     config.monitor.streamCapture = true;
     // VipleStream 2.0 §VR：/launch 協商過 VR 的 session 在這裡套上 VR encode profile。

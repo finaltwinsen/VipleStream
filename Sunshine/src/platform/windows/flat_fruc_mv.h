@@ -31,10 +31,13 @@ namespace platf::dxgi {
     /// test_delay_ms／test_delay_secs：診斷用（模擬慢主機；0＝關閉，secs>0＝只在前 N 秒加延遲）。
     /// content_paced：擷取是事件驅動（節拍由內容決定）時為 true，自動停用不看出幀間隔（§REVIEW-1203 #5）。
     /// gpu_integrated：內顯時為 true（§FLAT-FRUC-SRV-IGPU）。成本超支先加粗格子，最粗仍超支才停用。
-    void configure(int codec, int cell_log2, int fps = 60, int test_delay_ms = 0, int test_delay_secs = 0, bool content_paced = false, bool gpu_integrated = false) {
+    /// open_fps：這一場開場的幀率（§FRUC-SRV-FULL-RATE；0＝不知道＝一直算）。編碼器在全幀期間重建時 fps 已經是全幀，這裡就要停。
+    void configure(int codec, int cell_log2, int fps = 60, int test_delay_ms = 0, int test_delay_secs = 0, bool content_paced = false, bool gpu_integrated = false, int open_fps = 0) {
       codec_ = codec;
       cell_log2_ = cell_log2;
       fps_ = fps > 0 ? fps : 60;
+      open_fps_ = open_fps;
+      suspended_ = fruc_srv_auto::full_rate_suspend(open_fps_, fps_);
       content_paced_ = content_paced;
       gpu_integrated_ = gpu_integrated;
       test_delay_ms_ = test_delay_ms > 0 ? test_delay_ms : 0;
@@ -44,6 +47,7 @@ namespace platf::dxgi {
 
     /// §FRUC-SRV-FPS（2026-12-18）：串流中改了主機目標出幀率（client 0x5504，編碼器就地改、沒有重建）。
     /// 每幀預算跟著換，量測窗與暖機重來（退避級數保留）。display_vram.cpp 的 convert() 每張呼叫，沒變就不做事。
+    /// §FRUC-SRV-FULL-RATE：client 改收完整幀率（不補幀了）時停算，回到開場的幀率再從靜止開始。
     void set_fps(int fps);
 
     /// §FLAT-MV-LAYOUT：設定編碼輸出影像尺寸與螢幕旋轉（0／1／2／3＝順時針 0／90／180／270 度；DXGI rotation − 1，UNSPECIFIED 當 0）。
@@ -55,14 +59,14 @@ namespace platf::dxgi {
     /// convert() 每畫一張新畫面呼叫一次。linear_in＝擷取格式是 fp16 線性（HDR）
     void run(ID3D11ShaderResourceView *capture_srv, int src_w, int src_h, bool linear_in);
 
-    /// 編碼完成後呼叫：把這一張的 SEI NAL（含起始碼）放進 nal。沒有新畫面時給「靜止」標記。回傳 false＝不附加
+    /// 編碼完成後呼叫：把這一張的 SEI NAL（含起始碼）放進 nal。沒有新畫面時給「靜止」標記。回傳 false＝不附加（停算期間一律不附）
     bool take(std::vector<uint8_t> &nal);
 
     bool ok() const {
       return ok_;
     }
 
-    /// §FLAT-FRUC-SRV-AUTO：主機自己量到向量計算太慢而停用（client 會收到 host_off 狀態並平順退回一般補幀）。
+    /// §FLAT-FRUC-SRV-AUTO：主機自己量到向量計算太慢而停用（client 會收到 host_off 狀態，改收完整幀率；舊 client 退回自己的補幀）。
     bool auto_disabled() const {
       return auto_off_;
     }
@@ -72,6 +76,8 @@ namespace platf::dxgi {
     void release_sized();
     void update_layout();
     void log_stats();
+    void reset_stats();
+    void restart_field();
     void monitor_after_take(double pack_ms, double wait_ms, double interval_ms);
     void emit_host_off(std::vector<uint8_t> &nal);
     void set_auto_off(uint8_t reason, double gpu_ms, double cpu_ms, double budget_ms, int load_pct);
@@ -181,6 +187,8 @@ namespace platf::dxgi {
     std::vector<float> mon_costs_;  // 這一秒的每幀成本（算 p95）
     double latest_gpu_ms_ = 0;
     int fps_ = 60;
+    int open_fps_ = 0;  ///< §FRUC-SRV-FULL-RATE：開場的幀率（0＝不知道）
+    bool suspended_ = false;  ///< client 正在收完整幀率：不算、不附、不記監測。跟 auto_off_ 各自獨立，停算優先
     int test_delay_ms_ = 0;
     int test_delay_secs_ = 0;
     std::chrono::steady_clock::time_point test_delay_until_ {};

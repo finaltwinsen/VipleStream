@@ -87,6 +87,29 @@ namespace fruc_srv_auto {
     return fps > 0 ? fps : 60;
   }
 
+  /**
+   * §FRUC-SRV-FULL-RATE（2026-12-23）：client 停補時請主機改送完整幀率（0x5504），之後它不讀向量；繼續算只是跟遊戲搶顯示卡。
+   * 開場幀率的 1.75 倍以上＝已經是全幀：1/2 改全幀是 2 倍、1/3 改全幀是 3 倍，三倍降成兩倍（1/3 改 1/2）只有 1.5 倍，那時還在補。
+   * open_fps ≤ 0＝不知道開場幀率，一律照算。
+   */
+  constexpr bool full_rate_suspend(int open_fps, int fps) noexcept {
+    return open_fps > 0 && fps * 4 >= open_fps * 7;
+  }
+
+  /**
+   * 協力補幀的場次，編碼器建立時要留多少幀率的餘裕（回傳要先照它建的幀率；0＝不用留）。
+   * HEVC／H.264／AV1 的 level 看每秒像素、建立後就固定，照開場幀率選會剛好夠用，之後要升的那一次就被拒、只能重建（畫面停一下）。
+   * 會升到的是：1/2 開場→全幀（兩倍）、1/3 開場→全幀（三倍，也涵蓋先退成 1/2）。用開場幀率乘，不用目前的：中途重建時幀率可能已經
+   * 是全幀，再乘一次會去要一個根本不會用到的幀率。
+   */
+  constexpr int encoder_headroom_fps(bool negotiated, bool triple, int open_fps, int fps) noexcept {
+    if (!negotiated || fps <= 0) {
+      return 0;
+    }
+    const int full = (open_fps > 0 ? open_fps : fps) * (triple ? 3 : 2);
+    return full > fps ? full : 0;
+  }
+
   /// 一秒窗口的量測。have_interval＝這一秒有「連續兩張都是新畫面」的間隔可看（事件驅動擷取永遠沒有）。
   struct window_t {
     double avg_cost_ms = 0.0;
