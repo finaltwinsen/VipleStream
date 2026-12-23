@@ -1088,8 +1088,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
             @Override
             public void run() {
                 boolean updated = false;
-                // 這一輪新出現的 app；它們的捷徑在迴圈結束後一次查、一次啟用
+                // 這一輪新出現的 app；它們的捷徑在迴圈結束後一次查、一次啟用，格子也是一次加完再排序
                 ArrayList<NvApp> addedApps = new ArrayList<>();
+                ArrayList<AppObject> addedObjects = new ArrayList<>();
 
                 // First handle app updates and additions
                 for (NvApp app : appList) {
@@ -1138,7 +1139,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                         // This app must be new
                         AppObject newApp = new AppObject(app);
                         allApps.add(newApp);
-                        appGridAdapter.addApp(newApp);
+                        addedObjects.add(newApp);
 
                         // We could have a leftover shortcut from last time this PC was paired
                         // or if this app was removed then added again. Enable those shortcuts
@@ -1147,6 +1148,10 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
                         updated = true;
                     }
+                }
+
+                if (!addedObjects.isEmpty()) {
+                    appGridAdapter.addApps(addedObjects);
                 }
 
                 // AppView 每次建立，整份清單（Steam 匯入時上百款）都算新 app；

@@ -43,7 +43,7 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
 
     // VipleStream H Phase 2: live sort mode. Captured at adapter
     // construction and refreshed by AppView whenever user pops the
-    // settings sheet. Volatile because addApp() / removeApp() can be
+    // settings sheet. Volatile because addApps() / removeApp() can be
     // called from a poller thread while the UI thread sets a new mode.
     private volatile PreferenceConfiguration.AppSortMode sortMode =
             PreferenceConfiguration.AppSortMode.RECENT;
@@ -272,26 +272,29 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
         });
     }
 
-    public void addApp(AppView.AppObject app) {
+    // 一次加完再排序。遊戲頁每次打開，整份清單都算新的；每加一款就排兩份清單的話，300 款要比較九萬次（在 UI 執行緒上）
+    public void addApps(List<AppView.AppObject> apps) {
         synchronized (dataLock) {
-            // Update hidden state
-            app.isHidden = hiddenAppIds.contains(app.app.getAppId());
+            for (AppView.AppObject app : apps) {
+                // Update hidden state
+                app.isHidden = hiddenAppIds.contains(app.app.getAppId());
 
-            // Always add the app to the all apps list
-            allApps.add(app);
-            sortList(allApps);
+                // Always add the app to the all apps list
+                allApps.add(app);
 
-            // Add the app to the adapter data if it's not hidden
-            if (showHiddenApps || !app.isHidden) {
-                // Queue a request to fetch this bitmap into cache
-                if (loader != null) {
-                    loader.queueCacheLoad(app.app);
+                // Add the app to the adapter data if it's not hidden
+                if (showHiddenApps || !app.isHidden) {
+                    // Queue a request to fetch this bitmap into cache
+                    if (loader != null) {
+                        loader.queueCacheLoad(app.app);
+                    }
+
+                    itemList.add(app);
                 }
-
-                // Add the app to our sorted list
-                itemList.add(app);
-                sortList(itemList);
             }
+
+            sortList(allApps);
+            sortList(itemList);
         }
     }
 
