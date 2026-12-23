@@ -4926,10 +4926,11 @@ the rollback is incomplete and the server is not serving; restoring again   （�
 the previous version was not running steadily before the update either; not marking this version as bad
 WARN: <N> new file(s) could not be flushed to disk
 <檔案或資料夾> was in use; moved aside after <N> s                        （往前換檔時被占用，等到放開了）
+the server was reinstalled while the new version was being checked; leaving the installed files as they are
 ```
 
 - 更新成功＝新版真的在服務：動檔案前先試跑一次新版（開不起來就以結束碼 10 結束、不動檔案）；重啟後要從本機 `/serverinfo` 讀到新版號而且同一個行程穩定 10 秒，期限 90 秒（行程一直活著就延長到 180 秒）。沒達到就換回舊版、寫 `self_update.result`（`FAILED version …`）與 `self_update.bad`（版號＋時間）。`servedBefore=False`＝更新前舊版就讀不到，這時只要求行程活得穩。`stableBefore=False`＝更新前連一個活滿 60 秒的 server 都沒有（例如埠被別的程式占用）：新版起不來時照樣換回舊版，但不寫 `self_update.bad`。
-- `self_update.swap` 是換檔記錄，確認新版在服務才刪；開機時服務看到還在的記錄會先還原再開 server（確認期間或換回途中斷電也算）。手動解壓縮蓋上新版之後要把它刪掉。`self_update.lock`＝正在更新，第二個更新以結束碼 9 結束、不動任何東西。phase 多一個 `verifying`。
+- `self_update.swap` 是換檔記錄，確認新版在服務才刪；開機時服務看到還在的記錄會先還原再開 server（確認期間或換回途中斷電也算）。手動解壓縮蓋上新版之後要把它刪掉。`self_update.lock`＝正在更新，第二個更新以結束碼 9 結束、不動任何東西；server 的安裝與解除安裝程式也先看它，有人拿著就請使用者稍後再試（靜默模式直接以 2 結束，安裝紀錄有 `An automatic update is still in progress`）。舊的安裝程式與手動解壓縮不看這個鎖：確認期間 `viplestream-server.exe` 被換過，就不換回舊版、也不寫結果檔。phase 多一個 `verifying`。
 - 往前換檔時，要搬走的檔案或資料夾裡有檔案被別的程式開著，會每 0.5 秒再試，最多 15 秒（`vr\` 是 5 秒，之後改成逐檔就地替換）。一直沒放開就換回舊版，`self_update.result` 是 `FAILED cannot move <名稱> aside; a file in it may be in use`，系統給的原因在 log 的前一行。結果檔是 UTF-8、不帶 BOM。
 - `viple_files.txt`（安裝目錄，server 與 client 都有）：安裝程式與自動更新放過的檔案，解除安裝只刪清單上的。
 

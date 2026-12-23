@@ -96,6 +96,8 @@ LangString TXT_FIXED_DIR ${LANG_ENGLISH} "${PRODUCT} is always installed in:$\r$
 LangString TXT_FIXED_DIR ${LANG_TRADCHINESE} "${PRODUCT} 固定安裝在：$\r$\n${FIXED_DIR}$\r$\n$\r$\n目前指定了別的資料夾：$INSTDIR$\r$\n沒有變更任何檔案。請不要加 /D 參數，重新執行安裝程式。要搬移既有的那一份，請先把它的 config 資料夾（設定與已配對裝置）複製到上面的資料夾。"
 LangString TXT_ALREADY ${LANG_ENGLISH} "Setup is already running."
 LangString TXT_ALREADY ${LANG_TRADCHINESE} "安裝程式已經在執行中。"
+LangString TXT_UPDATING ${LANG_ENGLISH} "${PRODUCT} is installing an automatic update or checking the new version. This usually takes less than 4 minutes.$\r$\n$\r$\nNothing was changed. Wait a moment, then choose Retry."
+LangString TXT_UPDATING ${LANG_TRADCHINESE} "${PRODUCT} 正在安裝自動更新，或正在確認新版本。通常不到 4 分鐘。$\r$\n$\r$\n沒有變更任何檔案。請稍等一下，再按「重試」。"
 LangString TXT_STOP_FAIL ${LANG_ENGLISH} "The ${PRODUCT} service did not stop. Nothing was changed. Close any stream, then run Setup again."
 LangString TXT_STOP_FAIL ${LANG_TRADCHINESE} "${PRODUCT} 服務停不下來，沒有變更任何檔案。請先結束串流，再重新執行安裝程式。"
 LangString TXT_VR_IN_USE ${LANG_ENGLISH} "A VR game or application is still using files in $INSTDIR\vr\.$\r$\n$\r$\nNothing was changed. Close any running VR game and exit Steam completely (right-click its icon in the notification area, then Exit), then run Setup again."
@@ -145,6 +147,24 @@ LangString DESC_SCHID_TEXT ${LANG_TRADCHINESE} "安裝驅動程式，讓用戶�
   Pop $9
   Pop $0
   ${EnableX64FSRedirection}
+!macroend
+; §REVIEW-1224 M1#2：自動更新從換檔到確認新版在服務，整段握著 config\self_update.lock（不共用）。這時動手的話，
+; 更新沒通過時會把更新前的舊檔搬回來，剛裝好的就不見了。所以停服務之前先看：有人拿著就請使用者稍後再試，取消（靜默模式也是）就什麼都不動、
+; 以 2 結束。只有「共用違規」算有人拿著；沒有這個檔、或打不開的其他原因都照常往下。別的程式也可能只開一下子，所以先自己試 3 秒。
+; 安裝與解除安裝共用。要先設好 VIPLE_INSTDIR（VIPLE_SET_INSTDIR_ENV）。
+!macro VIPLE_WAIT_UPDATE_LOCK
+  ${Do}
+    !insertmacro PS_STACK "for ($$n = 0; $$n -lt 6; $$n++) { $$r = 'ok'; try { ([IO.File]::Open(($$env:VIPLE_INSTDIR + '\config\self_update.lock'), 'Open', 'Read', 'None')).Dispose() } catch { $$e = $$_.Exception; while ($$e.InnerException) { $$e = $$e.InnerException }; if ($$e.HResult -eq -2147024864) { $$r = 'busy' } }; if ($$r -eq 'ok') { break }; Start-Sleep -Milliseconds 500 }; $$r"
+    ${If} $0 != "busy$\r$\n"
+    ${AndIf} $0 != "busy"
+      ${ExitDo}
+    ${EndIf}
+    DetailPrint "An automatic update is still in progress"
+    ${IfNot} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(TXT_UPDATING)" /SD IDCANCEL IDRETRY`
+      SetErrorLevel 2
+      Abort
+    ${EndIf}
+  ${Loop}
 !macroend
 !macro SC ARGS
   ${DisableX64FSRedirection}
@@ -360,6 +380,7 @@ Section "!$(DESC_CORE)" SecCore
   SetShellVarContext all
   SetRegView 64
 
+  !insertmacro VIPLE_WAIT_UPDATE_LOCK
   Call HandleForeignServer
   !insertmacro OTHER_SERVICE "SunshineService"
   !insertmacro OTHER_SERVICE "ApolloService"
@@ -500,6 +521,7 @@ Section "Uninstall"
   ${EndIf}
 
   !insertmacro VIPLE_SET_INSTDIR_ENV
+  !insertmacro VIPLE_WAIT_UPDATE_LOCK
   !insertmacro PS "Stop-Service -Name '${SVC}' -Force -ErrorAction SilentlyContinue; $$t = 0; while ((Get-Service -Name '${SVC}' -ErrorAction SilentlyContinue).Status -eq 'Running' -and $$t -lt 30) { Start-Sleep -Seconds 1; $$t++ }; Get-Process -Name 'viplestream-svc','viplestream-server' -ErrorAction SilentlyContinue | Where-Object { ${PS_IN_INSTDIR} } | Stop-Process -Force -ErrorAction SilentlyContinue"
   DetailPrint "Removing service ${SVC}"
   !insertmacro SC 'delete ${SVC}'

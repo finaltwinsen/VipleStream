@@ -950,7 +950,7 @@ function Close-UpdateLock {
 }
 # §REVIEW-1223 R9-L1：換檔記錄（config\self_update.swap）。每一步「先寫記錄、再動檔案」，斷電後才知道要搬回什麼。
 #   V1 <時間戳>／F <還沒動的檔> <大小與時間>／R <原路徑> <備份路徑>／C <新建的路徑>
-#   S：不需要還原。只有沒拿到更新鎖時才寫（見下面）。確認新版在服務之後直接刪掉整份記錄，所以平常不會有 S。
+#   S：不需要還原。確認新版在服務之後先寫 S 再刪掉整份記錄；沒拿到更新鎖時更早就寫（見下面）
 #   U：要還原了。取消前面的 S 與 G
 #   G <server 執行檔> <大小與時間>：還原沒做完、之後再試時的樣子。下次再看不一樣＝有人重新安裝過，不可以再還原
 # 只在尾端加一行、不改寫整份：改寫到一半斷電的話，記錄就沒了。
@@ -967,6 +967,8 @@ function Start-SwapJournal([string]$stamp) {
     Add-SwapJournal 'V1' $stamp
 }
 function Close-SwapJournal([bool]$remove) {
+    # 還開著就要刪＝不必還原了。先寫 S 再刪：刪不掉（正被別的程式開著）時才不會被當成中斷
+    if ($remove) { try { Add-SwapJournal 'S' } catch {} }
     if ($script:journal) { try { $script:journal.Dispose() } catch {}; $script:journal = $null }
     if ($remove) { Remove-Item -LiteralPath $script:journalPath -Force -ErrorAction SilentlyContinue }
 }
@@ -2102,6 +2104,7 @@ $stage = ''
 $secureStage = ''
 $swapStarted = $false
 $keepBackups = $false
+$placedStamp = ''
 $script:hidTouched = $false
 # §REVIEW-1223 R9-L2：同時只能有一個更新。拿不到鎖就什麼都不動；不寫結果檔，那是正在跑的那一個要寫的。
 if (-not (Open-UpdateLock)) {
@@ -2378,6 +2381,7 @@ try {
         }
     }
     Sync-PlacedFiles $topEntries
+    $placedStamp = Get-FileStamp (Join-Path $InstallPath 'viplestream-server.exe')
     # 換檔記錄留到確認新版在服務之後才刪：在那之前斷電，開機就換回舊版（好的新版之後會再裝一次）。
     # 下面啟動服務時，服務看得出更新鎖有人拿著，不會動手。沒拿到鎖（見 Open-UpdateLock）就擋不住它，只好現在標成不必還原。
     if (-not $script:lockStream) { Add-SwapJournal 'S' }
@@ -2490,6 +2494,18 @@ catch {
     $updateError = $_.Exception.Message
     Set-Phase 'failed'
     Log ('ERROR: ' + $updateError)
+    # §REVIEW-1224 M1#2：放好新版之後，server 執行檔又被換過＝確認期間有人重新安裝（舊的安裝程式、手動解壓縮不看更新鎖）。
+    # 這時換回去會把剛裝好的蓋掉，所以不動檔案、丟掉記錄；備份由下一次更新清掉。
+    # 執行檔不見了（例如被防毒隔離）不算，那要換回舊版。
+    if ($placedStamp) {
+        $nowStamp = Get-FileStamp (Join-Path $InstallPath 'viplestream-server.exe')
+        if ($nowStamp -ne $placedStamp -and $nowStamp -ne 'missing') {
+            Log 'the server was reinstalled while the new version was being checked; leaving the installed files as they are'
+            Close-SwapJournal $true
+            Remove-Item -LiteralPath (Join-Path $InstallPath 'config\self_update.result') -Force -ErrorAction SilentlyContinue
+            exit 1
+        }
+    }
     if ($swapStarted) {
         # 回滾途中斷電，開機也要接著還原
         Add-SwapJournal 'U'
