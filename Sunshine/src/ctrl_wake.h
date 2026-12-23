@@ -134,12 +134,14 @@ namespace ctrl_wake {
       _sock = s;
       _since_ns.store(0);
       _woken = false;
+      _armed = true;
       return true;
     }
 
     /// 控制執行緒結束之後呼叫
     void close() {
       std::lock_guard lk {_mtx};
+      _armed = false;
       if (_sock != k_no_socket) {
         close_socket(_sock);
         _sock = k_no_socket;
@@ -162,9 +164,9 @@ namespace ctrl_wake {
       }
     }
 
-    /// 控制執行緒（ENet 的 intercept）：是喚醒封包就記下並回 true。內容要完全等於這次啟動隨機產生的權杖，外面送不進來
+    /// 控制執行緒（ENet 的 intercept）：是喚醒封包就記下並回 true。內容要完全等於這次啟動隨機產生的權杖；沒開成功就不認
     bool intercept(const void *data, std::size_t len) {
-      if (len != _token.size() || std::memcmp(data, _token.data(), len) != 0) {
+      if (!_armed || len != _token.size() || std::memcmp(data, _token.data(), len) != 0) {
         return false;
       }
       _woken = true;
@@ -198,6 +200,7 @@ namespace ctrl_wake {
 
     std::mutex _mtx;  // 只包開關與送出（非阻塞），不會跟控制執行緒的其他鎖交錯
     native_socket_t _sock = k_no_socket;
+    bool _armed = false;  ///< 開成功才認喚醒封包；只在控制執行緒沒在跑的時候改
     token_t _token {};  // 只在控制執行緒沒在跑的時候改
     std::atomic<std::int64_t> _since_ns {0};
     bool _woken = false;

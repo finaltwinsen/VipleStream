@@ -149,6 +149,8 @@ TEST(CtrlWake, ClosedIsHarmless) {
   EXPECT_NE(w.begin_round(), 0);
   sockaddr other {};
   EXPECT_FALSE(w.open(&other, token));
+  const ctrl_wake::token_t zero {};
+  EXPECT_FALSE(w.intercept(zero.data(), zero.size()));
   w.wake();
   w.close();
 }
