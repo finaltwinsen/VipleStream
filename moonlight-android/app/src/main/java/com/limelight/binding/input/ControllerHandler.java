@@ -3002,6 +3002,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
         public boolean mouseEmulationActive;
         public int mouseEmulationLastInputMap;
+        // §REVIEW-1224 P8-6：不修——每 50 ms 才動一次會一格一格跳，但不能只把週期縮短、每次的位移照比例變小：Windows 主機
+        // 預設開著「提高指標精確度」，放大倍率看的是每一筆的位移大小，總位移一樣，游標在全推時仍會慢一半以上。
         public final int mouseEmulationReportPeriod = 50;
 
         public final Runnable mouseEmulationRunnable = new Runnable() {
