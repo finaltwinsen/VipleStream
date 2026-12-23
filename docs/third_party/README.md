@@ -58,8 +58,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
    （`0bbe56e`），2026-12 已回移；另外本地加上解析器的位移與名稱長度界限（上游沒有）。上游 moonlight-qt 已經更新到 `920c097`，其餘 commit 沒有同步。
 6. **FFmpeg 有三個來源**（2026-12-22 整理過，當初盤點時都落後或沒有來源紀錄）：Windows client 是自己從上游 n8.1.4 建的 DLL
    （`moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh`）；頭盔是官方 n9.0.3 加上 cgutman fork 的補丁；server 用 LizardByte build-deps 的預建包，
-   兩個平台固定同一個 tag（n8.1.2）並核對 SHA256。server 那份只編進編碼器、AMF 解碼器與 bitstream filter，n8.1.3 以後修的
-   demuxer、muxer 與解碼器弱點不在裡面；上游沒有 n8.1.4 的預建包，下一版是 FFmpeg 9＋NVENC 13.1，要等 NVENC 程式碼一起升。
+   兩個平台固定同一個 tag（n9.1，2026-12-23 起）並核對 SHA256。server 那份用只有編碼器的套件，demuxer、muxer 與解碼器的弱點不在裡面。
 7. **頭盔的影片模式直接處理網際網路內容**：QtWebEngine 關掉了 sandbox（manifest 設 `QTWEBENGINE_DISABLE_SANDBOX=1`）又會載入任意網站；
    yt-dlp 解析任意網站，「更新」按鈕會下載最新版、不驗 hash；解出的網址交給 FFmpeg 的 libavformat 開啟（`mediapipeline.cpp`），
    所以頭盔的 FFmpeg、dav1d、libplacebo 都列 tier 0，FFmpeg 的 demuxer 與網路協定 CVE（HLS、TLS 等）在這裡是相關的。
@@ -94,7 +93,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 | `win-client-nvofa` | `NvOFFRUC.dll`、`cudart64_110.dll` | **2026-12-24 已移除**（隨一般補幀一起拿掉，inventory.json 已刪這一筆）。原為 Optical Flow SDK 5.0、CUDA 11.8.89；NVIDIA 專有 |
 | `win-client-aftermath` | `GFSDK_Aftermath_Lib.x64.dll` | 2.26；目錄被 gitignore，建置機上有才會打包（2.0.520 的 client zip 裡有），release 不可重現 |
 | `win-client-msvc-runtime` | `msvcp140*.dll`、`vcruntime140*.dll`、`vcomp140.dll` | 14.44.35211.0，Microsoft 簽章；repo 沒有記錄來源 |
-| `server-ffmpeg-build-deps` | server 靜態連結的 FFmpeg | 上游 release 固定 tag 並核對 SHA256；兩個平台都是 n8.1.2 |
+| `server-ffmpeg-build-deps` | server 靜態連結的 FFmpeg | 上游 release 固定 tag 並核對 SHA256；兩個平台都是 n9.1（只有編碼器的套件） |
 | `win-server-*`（OpenSSL、curl、miniupnpc 以外） | MSYS2 靜態庫 | 有版本（2026-12-09 在開發機觀察），沒有每個 release 的紀錄 |
 
 有來源紀錄的預建檔：`libplacebo-360.dll`、`SDL2.dll`（sdl2-compat 2.32.62）、`SDL3.dll`、`SDL2_ttf.dll`、`opus.dll`、
@@ -295,7 +294,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 2 | `qt-build-exes` | tool | jom 1.1.4.0；vswhere 3.1.7 | build | blob-match 上游 moonlight-qt | Windows 建置工具 |
 | 2 | `qt-libs-vulkan-headers` | vendored | 約 v1.4.321 @4fcc684 | build | blob-match | 只是標頭（Windows client 編譯用） |
 | 2 | `qt-sdl-gamecontrollerdb` | vendored | 16ac3e5（2025-12-11） | C-W C-L HS | blob-match | 手把對應資料檔，本機讀取 |
-| 2 | `server-ffmpeg-build-deps` | prebuilt | n8.1.2 @38b8833 | S-W S-L | GitHub release＋SHA256 | 只做編碼，輸入是本機擷取的畫面；但靜態連結進 SYSTEM 程序 |
+| 2 | `server-ffmpeg-build-deps` | prebuilt | n9.1 @74e4393 | S-W S-L | GitHub release＋SHA256 | 只做編碼，輸入是本機擷取的畫面；但靜態連結進 SYSTEM 程序 |
 | 2 | `simde` | vendored | v0.8.4-rc1-85-g595b743 | C-W C-L And HS | blob-match | 只有 SIMD intrinsics 的可攜包裝，不解析輸入 |
 | 2 | `steamlink-prebuilts` | prebuilt | 上游 prebuilts aba5ddf | build | blob-match 上游 prebuilts | Steam Link 版，我們不出 |
 | 2 | `sunshine-build-deps` | vendored | v2026.221.143859 @91ac60f | build | blob-match | 只有 CMake 腳本；Linux 建置取其中的 Vulkan-Headers。FFmpeg … |

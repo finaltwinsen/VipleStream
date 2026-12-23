@@ -556,10 +556,11 @@ illegal instruction），`.deb` 的 Depends 也必須是 Ubuntu 的套件名。�
 - 產物的 glibc 需求應為 2.43（Ubuntu 26.04），可用 `objdump -T` 核對。
 
 **FFmpeg 預編譯包版本**：`Sunshine/cmake/dependencies/ffmpeg.cmake` 在 Linux 與 Windows 都固定使用 LizardByte/build-deps
-的 `v2026.713.132551`（最後一版 NVENC 13.0；之後的 release 是 13.1，`nvenc_base.cpp` 的版本檢查會擋，也會抬高
-NVIDIA 驅動下限）。cmake 看到 `Sunshine/build/_deps/ffmpeg` 已解壓就不會重抓，換版或第一次用釘選版時先清
-`Sunshine/build`。Windows 的快取在 `Sunshine/build_mingw/_deps/ffmpeg`。
-下載檔會核對寫在 `ffmpeg.cmake` 的 SHA256。可用 `-DVIPLE_FFMPEG_BUILD_DEPS_TAG=<tag>` 覆寫。
+的 `v2026.1207.15500`（FFmpeg n9.1，只有編碼器的 `-ffmpeg-encode` 套件）。它附的 NVENC 標頭是 13.1，我們的程式由
+`src/nvenc/nvenc_api.h` 固定以 13.0 溝通，NVIDIA 驅動下限不變；換版時要重新核對這個檔。
+解壓目錄（Linux `Sunshine/build/_deps/ffmpeg`、Windows `Sunshine/build_mingw/_deps/ffmpeg`）裡有標記檔，tag 換了 cmake 會自己
+清掉重抓並核對寫在 `ffmpeg.cmake` 的 SHA256。跨大版本換版時仍建議先清整個建置目錄，確定沒有舊的目的檔。
+可用 `-DVIPLE_FFMPEG_BUILD_DEPS_TAG=<tag>` 覆寫；更早、沒有 `-ffmpeg-encode` 的 release 要再加 `-DVIPLE_FFMPEG_ASSET=ffmpeg`。
 
 **Windows client 的 FFmpeg DLL**（`moonlight-qt/libs/windows/lib/x64/` 的 avcodec-62、avutil-60、swscale-9）是自己從上游原始碼建的，
 換版用 `moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh`（MSYS2 UCRT64）。
