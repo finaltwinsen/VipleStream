@@ -12,11 +12,13 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <optional>
 #include <string.h>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 // lib includes
 #include <gio/gio.h>
@@ -248,6 +250,7 @@ namespace portal {
     std::condition_variable frame_cv;
     size_t local_stride = 0;
     bool frame_ready = false;
+    std::chrono::steady_clock::time_point arrived_at {};  ///< §PORTAL-PACE：手上這張畫面到達的時刻（frame_mutex）
     // Two distinct memory pools
     std::vector<uint8_t> buffer_a;
     std::vector<uint8_t> buffer_b;
@@ -1166,8 +1169,6 @@ namespace portal {
     }
 
     static void fill_img_metadata(egl::img_descriptor_t *img_descriptor, struct spa_buffer *buf) {
-      img_descriptor->frame_timestamp = std::chrono::steady_clock::now();
-
       struct spa_meta_header *h = static_cast<struct spa_meta_header *>(
         spa_buffer_find_meta_data(buf, SPA_META_Header, sizeof(*h))
       );
@@ -1217,10 +1218,13 @@ namespace portal {
       // §REVIEW-1103：MemPtr 幀。原本 img->data 直接指向 front_buffer，PipeWire 執行緒兩幀後就會覆寫它
       // （resize 時還會重新配置而懸空），編碼端慢一點就讀到撕裂或已釋放的畫面；改成複製到這張 img 自己的緩衝。
       // 複製在 frame_mutex 內做，on_process 只在拿鎖時交換前後緩衝，所以 front_buffer 此時不會被寫。
+      // §REVIEW-1224 P2-1：影像的時間是「到達的時刻」，不是拿到的時刻，等計時器的那段才算得進主機延遲與 RTP 時間戳。
+      // 等到畫面與進來這裡之間可能又到了一張：拿走的就是最新那張，frame_ready 在這裡再清一次，同一張才不會下一輪又拿一次。
       if (stream_data.mem_frame) {
         if (stream_data.mem_size != 0) {
           auto *img_descriptor = static_cast<egl::img_descriptor_t *>(img);
-          img_descriptor->frame_timestamp = std::chrono::steady_clock::now();
+          img_descriptor->frame_timestamp = stream_data.arrived_at;
+          stream_data.frame_ready = false;
           if (stream_data.mem_seq) {
             img_descriptor->seq = stream_data.mem_seq;
           }
@@ -1256,6 +1260,8 @@ namespace portal {
       struct spa_buffer *buf = stream_data.current_buffer->buffer;
       if (buf->datas[0].chunk->size != 0) {
         auto *img_descriptor = static_cast<egl::img_descriptor_t *>(img);
+        img_descriptor->frame_timestamp = stream_data.arrived_at;
+        stream_data.frame_ready = false;
         fill_img_metadata(img_descriptor, buf);
         if (buf->datas[0].type == SPA_DATA_DmaBuf) {
           fill_img_dmabuf(img_descriptor, buf, stream_data);
@@ -1400,6 +1406,7 @@ namespace portal {
     }
 
     static void on_process(void *user_data) {
+      const auto arrived = std::chrono::steady_clock::now();
       const auto d = static_cast<struct stream_data_t *>(user_data);
       struct pw_buffer *b = nullptr;
 
@@ -1430,6 +1437,7 @@ namespace portal {
         if (d->frame_ready) {
           d->st_unconsumed.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL：上一張沒被拿走
         }
+        d->arrived_at = arrived;
         d->frame_ready = true;
       }
       // 3. Optimized Path: Software/MemPtr
@@ -1451,6 +1459,7 @@ namespace portal {
           if (d->frame_ready) {
             d->st_unconsumed.fetch_add(1, std::memory_order_relaxed);  // §SRV-CAP-PORTAL：上一張沒被拿走
           }
+          d->arrived_at = arrived;
           d->frame_ready = true;
           // §REVIEW-1103：這個 buffer 下面就還給 PipeWire 了，不可再留指標；需要的欄位先存起來
           d->current_buffer = nullptr;
@@ -1862,6 +1871,9 @@ namespace portal {
         st_wait_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - snap_t0).count();
         if (status == platf::capture_e::ok) {
           ++st_captured;
+          if (img_out->frame_timestamp) {
+            st_age_ms.push_back(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - *img_out->frame_timestamp).count());
+          }
         } else if (status == platf::capture_e::timeout) {
           ++st_timeouts;
         }
@@ -2071,12 +2083,14 @@ namespace portal {
       pipewire.take_pw_stats();
       st_captured = st_redundant = st_timeouts = 0;
       st_wait_ms = 0;
+      st_age_ms.clear();
       st_at = std::chrono::steady_clock::now();
     }
 
     /// §SRV-CAP-PORTAL（2026-12-13）：每 10 秒一行，和 video.cpp 的 [VIPLE-CAP] 對得起來。
     /// pwBuffers 是合成器實際送來的張數；captured 是交給編碼器的新畫面（＝[VIPLE-CAP] 的 copied）。
     /// pwBuffers≈captured 而低於目標＝新畫面就這麼多（內容或合成器的節拍）；pwBuffers 高、captured 低＝擷取端漏接。
+    /// ageMs 是畫面到了之後多久才被拿走（§PORTAL-PACE）。
     void log_portal_stats() {
       const auto now = std::chrono::steady_clock::now();
       const auto win = now - st_at;
@@ -2086,13 +2100,22 @@ namespace portal {
       const double secs = std::chrono::duration<double>(win).count();
       const auto pw = pipewire.take_pw_stats();
       const std::uint32_t polls = st_captured + st_timeouts;
+      double age_avg = 0.0;
+      double age_p95 = 0.0;
+      if (!st_age_ms.empty()) {
+        age_avg = std::accumulate(st_age_ms.begin(), st_age_ms.end(), 0.0) / static_cast<double>(st_age_ms.size());
+        const auto p95 = st_age_ms.begin() + static_cast<std::ptrdiff_t>(st_age_ms.size() * 95 / 100);
+        std::nth_element(st_age_ms.begin(), p95, st_age_ms.end());
+        age_p95 = *p95;
+      }
       BOOST_LOG(info) << "[VIPLE-PORTAL-CAP] "sv << std::format("{:.1f}", secs) << "s: pwProcess="sv << pw[0] << " pwBuffers="sv << pw[1]
                       << " pwDrained="sv << pw[2] << " pwUnconsumed="sv << pw[3] << " captured="sv << st_captured << " redundant="sv << st_redundant
                       << " timeouts="sv << st_timeouts << " waitMsAvg="sv << std::format("{:.2f}", polls ? st_wait_ms / polls : 0.0)
                       << " pwFps="sv << std::format("{:.1f}", pw[1] / secs) << " capFps="sv << std::format("{:.1f}", st_captured / secs)
-                      << " target="sv << framerate;
+                      << " target="sv << framerate << " ageMs avg/p95="sv << std::format("{:.2f}/{:.2f}", age_avg, age_p95);
       st_captured = st_redundant = st_timeouts = 0;
       st_wait_ms = 0;
+      st_age_ms.clear();
       st_at = now;
     }
 
@@ -2317,6 +2340,7 @@ namespace portal {
     std::uint32_t st_redundant = 0;
     std::uint32_t st_timeouts = 0;
     double st_wait_ms = 0;
+    std::vector<float> st_age_ms;  ///< 這個視窗每張新畫面「到達→拿走」的時間
     std::chrono::steady_clock::time_point st_at {};
     std::optional<std::uint64_t> last_pts {};
     std::optional<std::uint64_t> last_seq {};
