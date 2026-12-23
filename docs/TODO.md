@@ -34,7 +34,6 @@
 
 - **主機升到 FFmpeg 9** — 程式 2.1.187 起 8 與 9 都相容，NVENC 維持用 13.0 跟驅動溝通。剩：合併切換預編套件的 commit（分支 `worktree-agent-a790730d9bd144c50` 的 `2e949f1b`）、清掉兩個平台的建置目錄重建；
   驗 AMF、QSV、VAAPI、Vulkan、軟體編碼、中途調碼率、VR 的 CUDA 編碼與 570～609 的舊驅動；切換後 `CLAUDE.md` 的固定版本要改。
-- **FFmpeg `*_nvenc` 的自適應量化一直沒作用** — `video.cpp` 送的選項名稱是 `aq`，FFmpeg 要的是 `spatial-aq`。只影響 Linux 退回 FFmpeg 的那條路；修好會改變畫質與負載，要一起量 VMAF 與編碼時間。
 
 ### 連線（moonlight-common-c、MP-QUIC、中繼）
 
@@ -52,8 +51,9 @@
 
 ### 瀏覽器串流（§BROWSER，規格 `docs/specs/browser_streaming.md`）
 
+- **Safari 走直連** — iPhone、iPad、Mac 的 Safari 只在 worker 裡有 `MediaStreamTrackProcessor`，現在的判斷在主執行緒，所以一律走 WebSocket。
+  把 track 傳進 worker 再讀；要真的 iPhone 驗。
 - **直連更容易** — 兩邊都打不通時要不要架 TURN。主機開 UPnP 時會自動轉發 UDP 48019，還沒在支援 UPnP 的路由器上看過（家裡的沒有開）。
-- **主機虛擬螢幕換模式時的黑畫面（KWin）** — 開場換解析度平常 5～6 秒、最久看過 15 秒，這段時間送黑畫面；一般 client 也一樣。
 
 ### Quest（正式發佈前處理）
 
@@ -74,6 +74,12 @@
 - **頭盔沿用上次的解碼器探測（§DEC-PROBE-STORE）** — 第二場起有 `HARDWARE from a previous session, not probed`，開場時間變短；更新系統映像後會重新探測。
 - **先畫進中間貼圖的遊戲分給一張卡（§EYE-INTER，預設關）** — `dual-test.conf` 的 `layer_extra = VIPLE_MIRROR_INTER=probe` 跑 Premium Bowling、Tilt Brush，看 `[VIPLE-DUAL-INTER]` 的 `left`／`right`；
   再改成 `=1`，`wrong` 要是 0。桌球不設旗標跑一次確認沒退步。
+
+### 2.1.189 這一批
+- **KWin 換模式不重建虛擬螢幕（§KWIN-MODE-INPLACE）** — CachyOS 用跟上次不同的解析度開場：`[VIPLE-KWIN-MODE] … path=inplace`，黑畫面比以前的 5～6 秒短；
+  120 fps 以上達得到、游標與輸入座標正常；結束後 3 秒內換解析度重連，實體螢幕不閃，結束後恢復原狀。
+- **FFmpeg `spatial-aq`（§NVENC-FFMPEG-AQ）** — 只有設定檔寫了 `nvenc_spatial_aq` 才送。差：走 FFmpeg 那條路量 VMAF 與編碼時間。
+- **主機換版後網頁自己重新載入、斷線期間的紀錄補送** — 瀏覽器模擬驗過。下一次換版時，開著的分頁點遊戲要先重新載入再接著開。
 
 ### 2.1.188 這一批
 - **轉場時隨機顯示操作說明（§TIPS）** — 頭盔從「啟動中」遮罩到載入畫面是同一條、讀得完、遊戲出現後會收掉；雙顯卡過場右下角的字不擋畫面；

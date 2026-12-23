@@ -29,12 +29,21 @@ let notes = [];
 let ready = false;
 const note = (e) => {
   if (ready && link?.open) link.json({ t: 'log', e });
-  else if (notes.length < MAX_NOTES) notes.push({ e, at: performance.now() });
+  else if (notes.length < MAX_NOTES) {
+    notes.push({ e, at: performance.now() });
+    keep();
+  }
+};
+// 沒連回來就把頁面關掉的話，這幾行由主執行緒存著，下一次開始串流時補送
+const keep = () => {
+  const now = performance.now();
+  post({ k: 'unsent', list: notes.map((n) => ({ e: n.e, at: Date.now() - (now - n.at) })) });
 };
 const flushNotes = () => {
   ready = true;
   const now = performance.now();
   for (const n of notes.splice(0)) link.json({ t: 'log', e: `${n.e} (${((now - n.at) / 1000).toFixed(1)} s ago)` });
+  keep();
 };
 const event = (e) => {
   post({ k: 'event', e });

@@ -204,6 +204,7 @@ export class Session {
       }
       case 'quiet': this.on.quiet(d.on); break;
       case 'event': log(d.e); break;
+      case 'unsent': this.trace.keep(d.list); break;
     }
   }
 

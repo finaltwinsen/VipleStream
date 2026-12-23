@@ -2,6 +2,7 @@
 // 把最後的狀態送回主機的 log。車機瀏覽器當掉時沒有別的地方看得到原因。
 
 const KEY = 'viple.trace';
+const UNSENT = 'viple.unsent';
 const TICK_MS = 1000;
 const STALL_MS = 1500;
 
@@ -20,6 +21,7 @@ export class Trace {
 
   begin() {
     this.#reportPrevious();
+    this.#sendUnsent();
     this.began = Date.now();
     this.last = performance.now();
     this.hidden = document.hidden;
@@ -63,6 +65,31 @@ export class Trace {
       localStorage.setItem(KEY, JSON.stringify({ at: Date.now(), up: Date.now() - this.began, closed, heap, hidden: document.hidden, step: this.step, ...this.state() }));
     } catch {
       // 同上
+    }
+  }
+
+  /** 還沒送到主機的紀錄；空的＝都送到了 */
+  keep(list) {
+    try {
+      if (list.length) localStorage.setItem(UNSENT, JSON.stringify(list));
+      else localStorage.removeItem(UNSENT);
+    } catch {
+      // 同上
+    }
+  }
+
+  #sendUnsent() {
+    let list;
+    try {
+      list = JSON.parse(localStorage.getItem(UNSENT));
+      localStorage.removeItem(UNSENT);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(list)) return;
+    // 上次也沒送成的不要一層包一層；留一半的額度給這一次
+    for (const { e, at } of list.slice(-20)) {
+      this.note(String(e).startsWith('earlier ') ? String(e) : `earlier ${Math.round((Date.now() - at) / 1000)} s ago: ${e}`);
     }
   }
 

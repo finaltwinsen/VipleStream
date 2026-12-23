@@ -21,6 +21,7 @@ const show = (...els) => root.replaceChildren(...els);
 const goRemote = new URLSearchParams(location.search).get('next') === 'remote';
 
 let host = null; // /api/me 的結果
+let loaded = ''; // 這一頁的程式是主機哪一版給的
 let view = null; // 目前畫面的重畫函式，換語言時用
 let stream = null;
 
@@ -170,6 +171,21 @@ function poster(app) {
   return h('button.poster', { type: 'button', onclick: () => launch(app) }, art, h('span.name', null, app.title));
 }
 
+/** 主機換版時早就開著的分頁還在跑舊程式：重新載入。app＝正要開的那一個，載入後接著開 */
+function outdated(me, app) {
+  const now = me.host?.version || '';
+  loaded ||= now;
+  if (!now || now === loaded || stream) return false;
+  try {
+    if (app) sessionStorage.setItem(NEXT, String(app.id));
+  } catch {
+    // 不給存就讓使用者自己再點一次
+  }
+  location.reload();
+  return true;
+}
+const NEXT = 'viple.next';
+
 async function appsView() {
   loadingView();
   let list;
@@ -180,6 +196,7 @@ async function appsView() {
     else errorView();
     return;
   }
+  if (outdated(host)) return;
   const paint = () => {
     view = paint;
     document.title = `${host.host?.name || ''} · ${t('appTitle')}`;
@@ -199,6 +216,14 @@ async function appsView() {
       list.length ? h('div.grid', null, list.map(poster)) : h('p.lead.empty', null, t('noApps'))));
   };
   paint();
+  try {
+    const next = sessionStorage.getItem(NEXT);
+    sessionStorage.removeItem(NEXT);
+    const app = next && list.find((a) => String(a.id) === next);
+    if (app) launch(app);
+  } catch {
+    // 同上
+  }
 }
 
 async function askLogout() {
@@ -225,8 +250,14 @@ async function notice() {
   return !!r;
 }
 
+let launching = false;
+
 async function launch(app) {
-  if (stream || !(await notice())) return;
+  if (launching || stream) return;
+  launching = true;
+  const go = await notice() && !outdated(await api.me(2000).catch(() => ({})), app);
+  launching = false;
+  if (!go) return;
   stream = new StreamView(app);
   await stream.start();
 }
@@ -729,6 +760,7 @@ async function boot() {
   loadingView();
   try {
     host = await api.me();
+    outdated(host); // 記下版本
   } catch (e) {
     if (e.status === 401) pairView();
     else errorView();
