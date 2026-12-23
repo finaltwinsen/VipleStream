@@ -682,7 +682,7 @@ async def handle_client(reader, writer, psk: str):
     logger.info(f"[CONN] New connection from {addr}")
 
     peer_uuid = None
-    # §REVIEW-1223 R9-L11：原本握手後不 register 的連線可以一直留著（期限每收到一個訊框就重算），也沒有數量上限
+    # §REVIEW-1223 R9-L11：連線總數、每個來源的上限與註冊期限（ConnLimiter、REGISTER_DEADLINE_S）
     if not limiter.admit():
         logger.warning(f"[CONN] {addr} refused: too many connections ({limiter.total})")
         writer.close()
@@ -1521,7 +1521,7 @@ async def run_server(host: str, port: int, psk: str,
         udp_transport.close()
 
 def resolve_psk(psk: str, psk_file: str, allow_open: bool, env) -> str:
-    """§REVIEW-1223 R9-L10：密鑰的來源。命令列參數同一台機器的任何帳號用 ps 都看得到，所以可以改放檔案或環境變數。
+    """§REVIEW-1223 R9-L10：密鑰的來源：命令列之外也可以放檔案或環境變數。
     順序：--psk、--psk-file、環境變數 RELAY_PSK。檔案讀不到或是空的會丟 OSError／ValueError，不可以變成沒有密鑰。
     --allow-open 是明確要求不用密鑰，這時不看環境變數。"""
     if psk:
