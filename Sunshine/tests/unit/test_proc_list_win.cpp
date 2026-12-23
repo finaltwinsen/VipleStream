@@ -149,6 +149,19 @@ TEST(ProcList, LengthMismatchIsNotRemembered) {
   EXPECT_EQ(l.method, method_e::basic);
 }
 
+TEST(ProcList, ShortageOfResourcesIsNotRemembered) {
+  source_t src;
+  fake_t sys;
+  sys.basic_status = static_cast<std::int32_t>(0xC000009A);
+  source_t::list_t l;
+  ASSERT_TRUE(src.query(sys, 77, l));
+  EXPECT_EQ(l.method, method_e::full);
+  EXPECT_EQ(src.preferred(), method_e::basic);
+  sys.basic_status = 0;
+  ASSERT_TRUE(src.query(sys, 77, l));
+  EXPECT_EQ(l.method, method_e::basic);
+}
+
 // 清單裡找不到自己＝排法和預期的不同，不可以拿來判斷別的行程在不在
 TEST(ProcList, AListWithoutOurselvesIsRejected) {
   source_t src;

@@ -178,6 +178,10 @@ namespace platf::proclist {
           want = std::max<std::size_t>(got, bytes) + k_slack_bytes;
           continue;
         }
+        // 系統資源一時不足（STATUS_INSUFFICIENT_RESOURCES、STATUS_NO_MEMORY）不代表這個類別不能用：只有這一次改用下一個
+        if (status == static_cast<std::int32_t>(0xC000009A) || status == static_cast<std::int32_t>(0xC0000017)) {
+          return result_e::transient;
+        }
         if (status < 0) {
           return result_e::unusable;
         }

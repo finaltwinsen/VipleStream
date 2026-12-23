@@ -453,18 +453,12 @@ namespace vr {
         return name.size() == exe.size() && _wcsnicmp(name.data(), exe.data(), exe.size()) == 0;
       }
 
-      /**
-       * @brief 走訪全部行程，f(編號, 執行檔名稱)。§REVIEW-1224 P11-8：先用便宜的查詢，不行才用 Toolhelp（proc_list_win.h）。
-       * @details 順序和 Toolhelp 相同。列不出來時一筆都不會呼叫，和原本的快照失敗一樣。
-       */
-      template<class F>
-      void for_each_process(F &&f) {
+      /// 查一份清單；false＝呼叫端用 Toolhelp。狀態放在非樣板函式裡，所有呼叫端共用一份
+      bool query_process_list(platf::proclist::source_t::list_t &list) {
         using query_fn_t = LONG(NTAPI *)(ULONG, PVOID, ULONG, PULONG);
         static const auto nt_query = reinterpret_cast<query_fn_t>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation")));
         static platf::proclist::source_t source;
         static std::atomic<int> logged {-1};
-
-        platf::proclist::source_t::list_t list;
         const bool listed = source.query(
           [](unsigned info_class, void *buf, std::uint32_t size, std::uint32_t &got) -> std::int32_t {
             if (!nt_query) {
@@ -482,7 +476,17 @@ namespace vr {
           constexpr std::array names {"system information class 252"sv, "system information class 5"sv, "Toolhelp snapshots"sv};
           BOOST_LOG(info) << "[VIPLE-PROCLIST] listing processes with "sv << names[now];
         }
-        if (listed) {
+        return listed;
+      }
+
+      /**
+       * @brief 走訪全部行程，f(編號, 執行檔名稱)。§REVIEW-1224 P11-8：先用便宜的查詢，不行才用 Toolhelp（proc_list_win.h）。
+       * @details 順序和 Toolhelp 相同。列不出來時一筆都不會呼叫，和原本的快照失敗一樣。
+       */
+      template<class F>
+      void for_each_process(F &&f) {
+        platf::proclist::source_t::list_t list;
+        if (query_process_list(list)) {
           list.for_each(f);
           return;
         }
