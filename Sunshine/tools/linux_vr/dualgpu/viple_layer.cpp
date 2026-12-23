@@ -526,7 +526,13 @@ namespace {
     bool ei_qon = false;       // §EYE-INTER：probe 的覆蓋率 query 進行中
     int16_t ei_q = -1;         // §EYE-INTER：這一層拿到的 query 格（-1＝沒有）
     uint8_t ei_dbounds = 0;    // §EYE-INTER：vkCmdSetDepthBoundsTestEnable（0 沒設過、1 關、2 開）
-    uint64_t ei_want = 0;      // §EYE-INTER：蓋滿的話應該通過幾個樣本
+    uint64_t ei_want = 0;      // §EYE-INTER：蓋滿的話應該通過幾個樣本（0＝附件尺寸不一樣或沒有滿版，不能量）
+    uint32_t ei_w = 0, ei_h = 0;  // §EYE-INTER：那些附件的尺寸
+    uint8_t ei_outs = 0;       // §EYE-INTER：這一層有哪幾張顏色附件
+    bool ei_con = false;       // §EYE-INTER 切斷：ei_cut 的 query 進行中
+    viple_dual_inter::CutSlots::Ref ei_cut;  // §EYE-INTER 切斷：這一層拿到的 query 格
+    std::vector<viple_dual_inter::CutSlots::Ref> ei_cuts;  // §EYE-INTER 切斷：這條 command buffer 量了哪幾格
+    uint64_t ei_fr = 0;        // §EYE-INTER 切斷：這條 command buffer 錄完了第幾幀（0＝不是一幀的結尾）
     std::shared_ptr<RpRec> rp_rec[2];  // VIPLE_MIRROR_RPTIME：A／B 逐 pass 計時錄製紀錄
     std::vector<uint64_t> rp_hashes;   // VIPLE_MIRROR_RPTIME：本 CB 出現過的 pass 鍵雜湊（算第幾次出現）
     uint8_t mp_sc_mask = 0;  // 這條 command buffer 把畫面複製進 XR swapchain 的哪幾層
@@ -1035,6 +1041,7 @@ namespace {
       bool sent = false;
       bool left_copied = false;   // 左眼這條 CB 真的錄進擷取拷貝
       bool right_copied = false;
+      uint64_t ei_fr = 0, ei_seq = 0;  // §EYE-INTER 切斷：這是第幾幀（那邊的編號）、送到第幾筆為止
       int64_t t_sub[2] {};
       int64_t t_app = 0;    // 這一幀的繪圖送出去的時刻（診斷用）
       int64_t t_claim = 0;  // 佔到擷取槽、送出拷貝的時刻（接收端用來算槽被佔住多久）
@@ -1785,6 +1792,7 @@ namespace {
   void ei_clear_att(Cb *c, uint32_t na, const VkClearAttachment *atts, uint32_t nr, const VkClearRect *rects);
   void ei_barrier(VkImage img, const VkImageSubresourceRange &r);
   void ei_cov_end(Cb *c);
+  void ei_cut_end(Cb *c);
   int ei_cfg();
   void ei_note_module(uint64_t key, const uint32_t *code, size_t words);
   void ei_note_pipe(VkPipeline p, const VkGraphicsPipelineCreateInfo &ci);
@@ -1792,6 +1800,22 @@ namespace {
   void ei_stop(const char *why);
   void ei_device_gone();
   void ei_stats(double df);
+  void ei_cut_sent(Cb *c, uint64_t seq, bool b);
+  void ei_cut_lost(uint64_t seq, bool b);
+  void ei_cut_poll();
+  bool ei_send_ok(State::CapFrame *f);
+  // 切斷（VIPLE_MIRROR_INTER=2）的 query 與計數。內層鎖保護；fr 只在送出那邊用（外層鎖）
+  struct EiCut {
+    viple_dual_inter::CutSlots slots;
+    VkQueryPool pool[2] {};  // 第一張卡、第二張卡
+    bool failed = false, used = false;
+    uint64_t fr = UINT64_MAX;  // 正在送的這一幀是第幾幀（UINT64_MAX＝錄它的時候沒在追蹤，兩張卡都畫了）
+    uint64_t cur = UINT64_MAX, cur_seq = 0;  // 剛湊齊兩眼的那一幀、它的最後一筆送出
+    uint32_t late = 0;  // 連續幾對要送的時候還沒核對完
+    uint64_t held = 0;  // 擋下幾對
+    int logs = 0;
+  };
+  extern EiCut g_eiq;
   extern thread_local int t_ei_hold;
   struct EiGenHold {  // 產生的 resolve 包裝：影像由 ei_xfer 處理
     EiGenHold() { t_ei_hold++; }
@@ -2172,6 +2196,13 @@ namespace {
         note_cap_drop(f->tick);
         if (g.cap_ready) g_mp.cap_broken.store(true);
       }
+      return;
+    }
+    if (!ei_send_ok(f)) {  // §EYE-INTER 切斷：這一對有一筆「當成蓋滿」的 draw 沒有蓋滿或還沒核對完，兩眼都不送
+      g.slot_state[f->slot] = 0;
+      f->skip = true;
+      f->live = false;
+      note_cap_drop(f->tick);
       return;
     }
     if (g.proto_x2) {
@@ -5420,7 +5451,10 @@ namespace {
       c->ei = {};
       c->ei_dirty = 0;
       c->ei_q = -1;
-      c->ei_qon = false;
+      c->ei_qon = c->ei_con = false;
+      c->ei_cut = {};
+      c->ei_cuts.clear();  // 沒送出去的格子由 CutSlots 過一陣子收走
+      c->ei_fr = 0;
       ep_cb_close(c, false);  // §EP-SKIP：沒結束就重錄的，候選層一律不算乾淨
       if (rptime_cfg()) rptime_reset_cb(c);
       c->begin_flags = bi ? bi->flags : 0;

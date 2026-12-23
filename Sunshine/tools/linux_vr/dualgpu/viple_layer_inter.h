@@ -18,6 +18,9 @@
 //      猜錯：這一幀與下一幀回報「不要送」、造成它的節點永遠改回兩張卡都畫、整個機制先停一幀讓兩張卡都重畫一次。
 //      猜錯太多次就整場停用。
 //
+// 量測式切斷（cut，另一個開關）：第一筆 draw 蓋滿整張的層，保留的舊內容不算讀。先量滿 kCovTrust 次才相信；相信之後每一次照樣量，
+// 結果不對（cut_result）就整場不再切、走同一套補救，may_send() 擋下已經錄好還沒送的。條件與理由見 viple_layer_inter_cut.h。
+//
 // 呼叫順序必須等於執行順序（D3D 轉譯層用一條執行緒依序錄製就是這樣）；做不到的呼叫端要呼叫 disable()。
 #pragma once
 
@@ -30,6 +33,7 @@
 #include <utility>
 #include <vector>
 
+#include "viple_layer_inter_cut.h"
 #include "viple_layer_inter_diag.h"
 
 namespace viple_dual_inter {
@@ -44,6 +48,7 @@ namespace viple_dual_inter {
   inline constexpr uint32_t kResolveEvery = 128;  ///< 沒有變動也每隔這麼多幀重推一次（忘掉舊關係靠這個）
   inline constexpr uint32_t kMaxMiss = 16;  ///< 整場最多猜錯幾次
   inline constexpr int kHealFrames = 2;  ///< 猜錯之後（含那一幀）幾幀不分
+  inline constexpr uint32_t kCovTrust = 16;  ///< 第一筆 draw 連續量到這麼多次蓋滿，才把保留的舊內容當成沒人看得到
 
   enum class Mode : uint8_t { Off, Probe, Split };  ///< Probe：照樣學、照樣統計，但不分
 
@@ -86,7 +91,8 @@ namespace viple_dual_inter {
     bool effect = false;  ///< Node：這一層還會寫到追蹤不到的地方
     uint8_t nout = 0;
     uint8_t npend = 0;
-    uint64_t key = 0, by = 0;
+    uint64_t key = 0;
+    uint64_t by[2] {};  ///< 哪張卡不對時，是哪個節點造成的（要怪對人：被怪的永遠兩張都畫）
     uint64_t out[kMaxOut] {};
     struct Pend {  ///< 保留舊內容的附件：到真的有 draw 用到之前，都還不算讀、也不算寫
       uint64_t img = 0;
@@ -99,10 +105,12 @@ namespace viple_dual_inter {
 
   struct Stats {  // 累計
     uint64_t frames = 0, nodes = 0, split_a = 0, split_b = 0, miss = 0, keep_cross = 0;
+    uint64_t cuts = 0, cut_ok = 0, cut_fail = 0, cut_broken = 0;  ///< 切斷：幾次、核對過幾次、不符幾次、幾個節點錄製當下就不再符合
   };
   struct Summary {  // 目前這張表的樣子
     uint32_t keys = 0, left = 0, right = 0, both = 0, unread = 0, learning = 0, bad = 0;
     uint32_t by[8] {};  ///< 兩眼都要的節點各是什麼原因（照 Cause 的位元順序；自己直接碰到的才算，往上傳的不算）
+    uint32_t cut = 0, cut_learn = 0, cut_never = 0;  ///< 切斷：相信會蓋滿的、還在量的、不會再切的節點
   };
   /// 「如果多會一種判斷」的估計：節點數（最近兩幀出現過的）與每幀平均的 draw 數（next_window() 以來）。
   /// 遊戲常常隔幀輪流用兩組貼圖，同一件工作是兩個節點，所以 draw 一定要照幀平均，直接加起來會多算一倍
@@ -133,13 +141,17 @@ namespace viple_dual_inter {
 
   class Tracker {
    public:
-    explicit Tracker(Mode m = Mode::Off): mode_(m) {}
+    explicit Tracker(Mode m = Mode::Off, bool cut = false): mode_(m), cut_(cut && m == Mode::Split) {}
 
     Mode mode() const { return mode_; }
     bool on() const { return mode_ != Mode::Off && !(off_ && heal_ == 0); }
     bool off() const { return off_; }
     /// 這一幀不可以送（猜錯的那一幀與補救中的幀）
     bool healing() const { return heal_ > 0; }
+    bool cutting() const { return cut_; }
+    uint64_t frame() const { return frame_; }  ///< 正在錄的是第幾幀
+    /// 第 fr 幀可不可以送。切斷猜錯是畫完才知道的，那時後面幾幀可能已經錄好了；到補救結束為止都不送
+    bool may_send(uint64_t fr) const { return fr > hold_; }
     const Stats &stats() const { return st_; }
     const MissInfo &last_miss() const { return miss_; }
     Diag *diag() { return diag_.get(); }
@@ -177,7 +189,7 @@ namespace viple_dual_inter {
         if (may_split && assignable(*k)) {
           (k->needs == 1 ? st_.split_a : st_.split_b)++;
           x.want = k->needs;
-          if (mode_ == Mode::Split) x.exec = k->needs, x.valid = x.exec, x.by = x.key;
+          if (mode_ == Mode::Split) x.exec = k->needs, x.valid = x.exec, x.by[k->needs == 1] = x.key;
         }
       } else {
         x.kind = Ctx::Opaque;
@@ -197,17 +209,41 @@ namespace viple_dual_inter {
       return x.exec;
     }
 
-    /// 這一層的一筆 draw。depth：這筆會讀或寫深度／模板（不確定就給 true）
-    void draw(Ctx &x, bool depth) {
-      if (!x.npend) return;
+    /// 這一層的一筆 draw。depth：這筆會讀或寫深度／模板（不確定就給 true）。
+    /// sig：這筆符合切斷的條件而且正在量，值是「同一種 draw」的識別；0＝不符合。
+    /// 回 true＝已經當成蓋滿整張，這次的結果一定要交給 cut_result()
+    bool draw(Ctx &x, bool depth, uint64_t sig = 0) {
+      if (!x.npend) return false;
+      Key *k = cut_ && x.kind == Ctx::Node && keeps_color(x) ? find(x.key) : nullptr;
+      if (k && trusted(*k) && sig && sig == k->cov_sig) {
+        st_.cuts++;
+        int n = 0;
+        for (int i = 0; i < x.npend; i++) {
+          if (x.pend[i].depth) {
+            x.pend[n++] = x.pend[i];
+            continue;
+          }
+          still_keeps(x, x.pend[i].img);
+          write(x, x.pend[i].img);
+        }
+        x.npend = (uint8_t) n;
+        if (depth) settle(x, [](const Ctx::Pend &) { return true; });
+        return true;
+      }
+      if (k && trusted(*k)) distrust(x, *k);
+      else if (k && k->cov_sig != sig) k->cov_sig = sig, k->cov_ok = 0;
       settle(x, [&](const Ctx::Pend &p) { return !p.depth || depth; });
+      return false;
     }
 
     /// vkCmdClearAttachments。whole：整張、所有 aspect 都清掉
     void clear_att(Ctx &x, uint64_t img, bool whole) {
       for (int i = 0; i < x.npend; i++) {
         if (x.pend[i].img != img) continue;
-        if (!whole || x.pend[i].ro) return settle(x, [&](const Ctx::Pend &p) { return p.img == img; });
+        if (!whole || x.pend[i].ro) {
+          if (Key *k = cut_ && !x.pend[i].depth && x.kind == Ctx::Node ? find(x.key) : nullptr; k && trusted(*k)) distrust(x, *k);
+          return settle(x, [&](const Ctx::Pend &p) { return p.img == img; });
+        }
         x.pend[i] = x.pend[--x.npend];
         return write(x, img);  // 舊內容沒有人看得到了
       }
@@ -220,22 +256,49 @@ namespace viple_dual_inter {
       x = {};
     }
 
-    /// 要不要量這一層的第一筆 draw 有沒有蓋滿（只有接著畫在另一眼內容上的節點值得量；抽樣）
+    /// 要不要量這一層的第一筆 draw 有沒有蓋滿。只有接著畫在另一眼內容上的節點值得量；切斷每一次都要量，只是統計就抽樣
     bool want_cover(const Ctx &x) {
-      if (!diag_ || x.kind != Ctx::Node || !x.npend) return false;
+      if ((!diag_ && !cut_) || x.kind != Ctx::Node || !keeps_color(x)) return false;
       Key *k = find(x.key);
-      if (!k || !k->keepx || (k->cov_try && k->cov_try + (k->cov_n < 4 ? 2 : 120) > frame_)) return false;
+      if (!k || !k->keepx) return false;
+      if (cut_) return !k->cov_part;
+      if (k->cov_try && k->cov_try + (k->cov_n < 4 ? 2 : 120) > frame_) return false;
       k->cov_try = frame_;
       return true;
     }
-    /// 量到的結果：got／want 是通過的樣本數
-    void cover(uint64_t key, uint64_t got, uint64_t want) {
+    /// 統計：第一筆 draw（在 draw() 之前呼叫）能不能切（CutNo）。只要有一次不行就記著
+    void note_cut(const Ctx &x, uint8_t no) {
+      if (Key *k = no && x.kind == Ctx::Node && keeps_color(x) ? find(x.key) : nullptr) k->cov_no = no;
+    }
+    uint8_t cut_no_of(uint64_t key) {
+      const Key *k = find(key);
+      return k ? k->cov_no : (uint8_t) kCutOk;
+    }
+    /// 量到的結果：got／want 是通過的樣本數。sig：量的是哪一種 draw
+    void cover(uint64_t key, uint64_t got, uint64_t want, uint64_t sig = 0) {
       Key *k = find(key);
-      if (!k || !want) return;
+      if (!k || !want || (cut_ && sig != k->cov_sig)) return;
       k->cov_n++;
       if (got != want) k->cov_part = true;
+      else if (++k->cov_ok == kCovTrust) dirty_ = true;
       const uint32_t pm = got >= want ? 1000 : (uint32_t) (got * 1000 / want);
       if (k->cov_n == 1 || pm < k->cov_pm) k->cov_pm = (uint16_t) pm;
+    }
+    /// draw() 回 true 的那一次量完了。回 false＝沒有蓋滿：畫面露出了那張卡上不對的舊內容，整場不再切
+    bool cut_result(uint64_t got, uint64_t want) {
+      if (got == want && want) return st_.cut_ok++, true;
+      st_.cut_fail++;
+      cut_stop();
+      return false;
+    }
+    /// 不再切斷（量不到、或量到沒蓋滿）。已經切過的內容要等兩張卡都重畫，補救期照走
+    void cut_stop() {
+      if (!cut_) return;
+      cut_ = false;
+      dirty_ = true;
+      heal_ = kHealFrames;
+      hold_ = frame_ + kHealFrames - 1;
+      for (auto &kv : imgs_) kv.second.by[0] = kv.second.by[1] = 0;  // 只剩一張卡對的內容是照切斷的前提分的，不是那些節點猜錯
     }
     /// 這個節點第一筆 draw 蓋住的千分比（量到的最小值；-1＝沒量過）
     int cover_of(uint64_t key) {
@@ -273,12 +336,13 @@ namespace viple_dual_inter {
           w->add_reader(x.key, how, *this);
         }
         if (x.effect) need(img, s, 3);
-        const uint8_t nv = x.valid & s.valid;
-        if (nv == x.valid) return;
-        x.valid = nv;
-        if (s.by) x.by = s.by;
+        const uint8_t lost = x.valid & ~s.valid;
+        if (!lost) return;
+        x.valid &= s.valid;
+        for (int c = 0; c < 2; c++)
+          if (lost & (1 << c)) x.by[c] = s.by[c];
         for (int i = 0; i < x.nout; i++)
-          if (auto o = imgs_.find(x.out[i]); o != imgs_.end() && o->second.w == x.key) o->second.valid = nv, o->second.by = x.by;
+          if (auto o = imgs_.find(x.out[i]); o != imgs_.end() && o->second.w == x.key) mark(o->second, x);
         return;
       }
       const uint8_t d = x.kind == Ctx::None ? 3 : x.demand;
@@ -292,7 +356,8 @@ namespace viple_dual_inter {
       x.effect = true;
       Key *k = find(x.key);
       if (k) k->add_flags(3, kByStorage, *this);
-      if (x.valid != 3) miss(0, x.by, 3, x.valid);
+      for (int c = 0; c < 2; c++)
+        if (!(x.valid & (1 << c))) miss(0, x.by[c], 3, x.valid);
     }
 
     /// image→image 的複製（兩張卡都照做）。eyes：目的是哪一眼的眼睛貼圖或 XR swapchain（位元；0 不是）。
@@ -353,6 +418,7 @@ namespace viple_dual_inter {
         s.keys++;
         const uint8_t fl = flags_of(k);
         const uint16_t ca = cause_of(k);
+        if (k.keepx && (cut_ || st_.cuts)) (trusted(k) ? s.cut : cut_ && !k.cov_part ? s.cut_learn : s.cut_never)++;
         if (k.bad) s.bad++;
         else if (fresh(k)) s.learning++;
         else if (k.needs == 1) s.left++;
@@ -368,7 +434,7 @@ namespace viple_dual_inter {
     }
 
     /// 現在分得到多少（level 0），以及多會一種判斷的話分得到多少：
-    /// 1＝第一筆 draw 量到都蓋滿的節點不算讀到舊內容；2＝接著畫在另一眼或上一幀內容上的一律不算（理論上限，不保證畫面對）
+    /// 1＝第一筆 draw 可以切、量到都蓋滿的節點不算讀到舊內容；2＝接著畫在另一眼或上一幀內容上的一律不算（理論上限，不保證畫面對）
     WhatIf what_if(int level) const {
       std::vector<const Key *> v;
       for (auto &kv : keys_) v.push_back(&kv.second);
@@ -464,7 +530,10 @@ namespace viple_dual_inter {
       bool keepx = false;  ///< 接著畫在另一眼寫的顏色上
       bool cov_part = false;  ///< 量過第一筆 draw 沒蓋滿
       uint16_t cov_pm = 0;
+      uint8_t cov_no = kCutOk;  ///< 統計：不能切的原因
       uint32_t cov_n = 0;
+      uint32_t cov_ok = 0;  ///< cov_sig 這種 draw 連續幾次蓋滿
+      uint64_t cov_sig = 0;
       uint64_t cov_try = 0;
       uint64_t wdraw = 0;  ///< next_window() 以來的 draw 數
       uint64_t img[kMaxOut + 1] {};
@@ -530,11 +599,37 @@ namespace viple_dual_inter {
         if ((root_mask(r) & card) && live(k.root[r], k.seen)) return (uint8_t) r;
       return kRootNone;
     }
+    /// 第一筆 draw 一定會蓋滿：保留的舊內容不算讀
+    bool trusted(const Key &k) const { return cut_ && !k.cov_part && k.cov_ok >= kCovTrust; }
+    static bool keeps_color(const Ctx &x) {
+      for (int i = 0; i < x.npend; i++)
+        if (!x.pend[i].depth) return true;
+      return false;
+    }
+    /// 切斷的那一次沒有讀，但「它用 LOAD 開始」這件事要記著：之後不能切了，誰要它才推得出來，不會等到畫錯才發現
+    void still_keeps(const Ctx &x, uint64_t img) {
+      const auto it = imgs_.find(img);
+      Key *w = it == imgs_.end() ? nullptr : find(it->second.w);
+      if (w && it->second.w != x.key) w->add_reader(x.key, w->phase == phase_ && it->second.f == frame_ ? kKeepOwn : kKeep, *this);
+    }
+    /// 相信它會蓋滿，錄製當下卻發現這次不符合（頂點數、viewport、混合…）：不再相信它，這一次老實算讀到。
+    /// 讀到的內容不對時不是「寫的那個節點」的錯，所以直接補救，不讓它背（bad 是永遠的）
+    void distrust(Ctx &x, Key &k) {
+      k.cov_part = true;
+      dirty_ = true;
+      st_.cut_broken++;
+      for (int i = 0; i < x.npend; i++) {
+        const auto it = x.pend[i].depth ? imgs_.end() : imgs_.find(x.pend[i].img);
+        if (it == imgs_.end() || !(x.valid & ~it->second.valid)) continue;
+        miss(x.pend[i].img, 0, x.valid, it->second.valid);
+        for (int c = 0; c < 2; c++) x.by[c] = it->second.by[c] = 0;
+      }
+    }
     /// 還不知道誰會讀它。看過了幾「幀」，不看出現幾次：每隔幾秒才出現一次的節點，它的讀者在那一幀就看完了
     bool fresh(const Key &k) const { return frame_ - k.changed < kLearn; }
     struct ImgSt {
       uint64_t w = 0;  ///< 目前內容是哪個節點寫的（0＝不是節點）
-      uint64_t by = 0;  ///< 只剩一張卡對，是哪個節點造成的
+      uint64_t by[2] {};  ///< 哪張卡不對時，是哪個節點造成的
       uint8_t valid = 3;
       uint64_t f = 0;  ///< 哪一幀寫的
     };
@@ -620,14 +715,19 @@ namespace viple_dual_inter {
       if (imgs_.size() >= kMaxImgs && !imgs_.count(img)) return disable();
       ImgSt &s = imgs_[img];
       s.w = x.key;
-      s.valid = x.valid;
-      s.by = x.valid == 3 ? 0 : x.by;
       s.f = frame_;
+      mark(s, x);
       if (x.nout < kMaxOut) x.out[x.nout++] = img;
     }
 
+    static void mark(ImgSt &s, const Ctx &x) {
+      s.valid = x.valid;
+      for (int c = 0; c < 2; c++) s.by[c] = x.valid & (1 << c) ? 0 : x.by[c];
+    }
+
     void need(uint64_t img, const ImgSt &s, uint8_t d) {
-      if (d & ~s.valid & 3) miss(img, s.by, d, s.valid);
+      for (int c = 0; c < 2; c++)
+        if (d & ~s.valid & (1 << c)) miss(img, s.by[c], d, s.valid);
     }
 
     void miss(uint64_t img, uint64_t by, uint8_t d, uint8_t valid) {
@@ -671,7 +771,7 @@ namespace viple_dual_inter {
       if (heal_ > 0 && --heal_ == 0)
         // 補救的那一幀兩張卡都整張重畫過了。只剩「前一幀的畫面混進來」的（TAA 歷史）會慢慢淡掉，不再算不對；
         // 不這樣的話它每一幀都從上一幀繼承，永遠回不來
-        for (auto &kv : imgs_) kv.second.valid = 3, kv.second.by = 0;
+        for (auto &kv : imgs_) kv.second.valid = 3, kv.second.by[0] = kv.second.by[1] = 0;
       frame_++;
       frame_nodes_ = 0;
       phase_ = 0;
@@ -701,7 +801,7 @@ namespace viple_dual_inter {
           if (r == at.end()) continue;
           const Key &q = *v[r->second];
           uint8_t m = kinds_of(k, j, q);
-          if (level >= 1 && q.cov_n && !q.cov_part) m &= (uint8_t) ~kKeep;
+          if (trusted(q) || (level >= 1 && q.cov_n && !q.cov_part && !q.cov_no)) m &= (uint8_t) ~kKeep;
           if (level >= 2) m &= kReal | kKeepOwn;
           if (m) rd[i].push_back({r->second, m});
         }
@@ -746,8 +846,9 @@ namespace viple_dual_inter {
     }
 
     Mode mode_;
-    bool off_ = false, dirty_ = false;
+    bool cut_ = false, off_ = false, dirty_ = false;
     int heal_ = 0;
+    uint64_t hold_ = 0;  ///< 到這一幀為止都不送
     uint8_t phase_ = 0, sc_mask_ = 0;
     uint64_t frame_ = 1;
     uint64_t win_ = 0;  ///< next_window() 時的 st_.frames

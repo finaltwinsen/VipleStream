@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <random>
 #include <set>
@@ -539,6 +540,24 @@ namespace {
     int f = 0;
     Extra extra = Plain;
     bool full = true;  // 滿版四邊形真的蓋滿
+    // 切斷：量到的結果晚 kLate 幀才回來，那時才決定那一幀送不送
+    static constexpr int kLate = 2;
+    struct Q {
+      uint64_t frame, key, sig, got;
+      bool claim;
+    };
+    std::deque<Q> qs;
+    std::vector<bool> sent;  // 第 n 幀送了沒（從 0 起）
+    std::vector<bool> taint;
+    uint64_t hole = 0, odd = 0;  // 右眼這張的四邊形：真的沒蓋滿（錄製時看不出來）、頂點數變了
+    void deliver(uint64_t upto) {
+      for (; !qs.empty() && qs.front().frame <= upto; qs.pop_front()) {
+        const Q &q = qs.front();
+        if (q.claim) t.cut_result(q.got, 100);
+        else t.cover(q.key, q.got, 100, q.sig);
+      }
+      sent.push_back(t.may_send(upto) && !taint[upto - 1]);
+    }
     std::map<uint64_t, uint8_t> sides;  // 這一幀第一次畫每張貼圖的那一層分給誰（右眼的加 1000）
     int eye_now = 1;
 
@@ -546,14 +565,18 @@ namespace {
       Ctx x;
       const uint8_t side = t.begin(x, o.data(), (int) o.size(), eye, desktop, 1, true, true);
       sides.emplace(o[0].img + (eye_now == 2 ? 1000 : 0), side);
-      const bool q = t.want_cover(x);
-      const uint64_t key = x.key;
+      const bool q = t.want_cover(x), second = eye_now == 2 && eye == 0;
+      const uint64_t key = x.key, sig = !q ? 0 : second && o[0].img == odd ? 3 : 6;
       t.note_draw(x, 6, 1, 1);
-      t.draw(x, false);
+      const bool claim = t.draw(x, false, sig);
       for (uint64_t i : in) t.read(x, i, kByOpaque);
       t.end(x, draws);
-      if (q) t.cover(key, full ? 100 : 99, 100);
+      const uint64_t got = full && !(second && o[0].img == hole) ? 100 : 99;
+      if (q && t.mode() == Mode::Split) qs.push_back({t.frame(), key, sig, got, claim});
+      else if (q) t.cover(key, got, 100);
+      bad_now = bad_now || t.healing();
     }
+    bool bad_now = false;
     void frame() {
       f++;
       sides.clear();
@@ -595,7 +618,11 @@ namespace {
       t.copy(kEyeL, Game::att(kSc, false, false), 1, false, true, 1);
       t.submit_eyes(1);
       t.copy(kEyeR, Game::att(kSc, false, false), 2, false, true, 1);
+      taint.push_back(bad_now || t.healing());
+      bad_now = false;
+      const uint64_t now = t.frame();
       t.submit_eyes(2);
+      if (now > kLate) deliver(now - kLate);
     }
     void run(int n) {
       for (int i = 0; i < n; i++) frame();
@@ -701,6 +728,272 @@ TEST(VrDualInter, ReadsThatStoppedHappeningAreForgotten) {
   }
 }
 
+// 切斷：每一層都量滿 kCovTrust 次之後才分。左眼整串只在第一張卡、右眼整串只在第二張卡，反射兩張都要
+TEST(VrDualInter, MeasuredFullCoverDrawsAreCut) {
+  SharedBloom g;
+  g.t = Tracker(Mode::Split, true);
+  g.extra = SharedBloom::RareReader;
+  g.run(kCovTrust);
+  EXPECT_EQ(g.t.stats().cuts, 0u);
+  g.run(120);
+  const uint64_t before = g.t.stats().cuts;
+  g.run(1);
+  EXPECT_EQ(g.t.stats().cuts - before, 28u);  // 每眼 14 張第一次碰到的共用貼圖
+  for (const auto &[img, side] : g.sides) {
+    const uint64_t i = img % 1000;
+    if (i == SharedBloom::kComposite || (i >= SharedBloom::kBright && i <= 16) || i >= 21) EXPECT_EQ(side, i >= 100 ? 3 : i >= 60 ? 1 : img < 1000 ? 1 : 2) << img;
+    else if (img < 1000) EXPECT_EQ(side, 3) << img;
+  }
+  const Summary s = g.t.summary();
+  EXPECT_EQ(s.cut, 28u);
+  EXPECT_EQ(s.cut_learn, 0u);
+  EXPECT_EQ(s.cut_never, 0u);
+  g.run(500);
+  EXPECT_EQ(g.t.stats().miss, 0u);
+  EXPECT_EQ(g.t.stats().cut_fail, 0u);
+  EXPECT_EQ(std::count(g.sent.begin(), g.sent.end(), false), 0);
+  // 沒開切斷：同一款遊戲一筆都分不到
+  SharedBloom n;
+  n.t = Tracker(Mode::Split);
+  n.run(140);
+  EXPECT_EQ(n.t.stats().cuts, 0u);
+  EXPECT_EQ(n.sides.at(SharedBloom::kComposite), 3);
+  EXPECT_EQ(n.sides.at(1000 + SharedBloom::kComposite), 3);
+}
+
+constexpr size_t kLong = kPruneFrames + 300;  // 比「太久沒發生的讀取會忘掉」還久
+
+// 猜錯：錄製時看起來都對，畫完才量到沒蓋滿。那一幀不送、之後已經錄好的也不送，兩張卡都重畫過才恢復；整場不再切
+TEST(VrDualInter, DrawThatDidNotCoverIsNeverSent) {
+  SharedBloom g;
+  g.t = Tracker(Mode::Split, true);
+  g.run(kLong);
+  EXPECT_EQ(g.sides.at(1000 + SharedBloom::kComposite), 2);
+  g.hole = SharedBloom::kComposite;
+  g.run(1);  // 第 kLong＋1 幀露出了舊內容
+  g.hole = 0;
+  g.run(60);
+  EXPECT_EQ(g.t.stats().cut_fail, 1u);
+  EXPECT_FALSE(g.t.cutting());
+  EXPECT_EQ(g.sides.at(1000 + SharedBloom::kComposite), 3);  // 回到兩張卡都畫
+  EXPECT_EQ(g.t.stats().miss, 0u);  // 沒有別的節點因此被記成猜錯
+  EXPECT_EQ(g.t.summary().bad, 0u);
+  // ＋1 露出來；結果在 ＋3 錄完時才知道，＋4、＋5 補救
+  for (size_t f = kLong - 10; f < g.sent.size(); f++) EXPECT_EQ(g.sent[f - 1], f <= kLong || f > kLong + 5) << f;
+}
+
+// 猜錯的另一種：錄製當下就看得出這次不符合（頂點數變了）。只有那個節點不再切，其他照舊
+TEST(VrDualInter, DrawThatNoLongerQualifiesIsReadHonestly) {
+  SharedBloom g;
+  g.t = Tracker(Mode::Split, true);
+  g.run(kLong);
+  g.odd = 9;
+  g.run(1);
+  EXPECT_EQ(g.t.stats().cut_broken, 1u);
+  g.run(100);
+  EXPECT_TRUE(g.t.cutting());
+  EXPECT_EQ(g.t.stats().cut_fail, 0u);
+  EXPECT_EQ(g.t.stats().cut_broken, 1u);
+  EXPECT_EQ(g.t.summary().bad, 0u);
+  EXPECT_EQ(g.t.summary().cut_never, 1u);
+  // 右眼那一層老實算讀到左眼的：左眼那一層與它的上游兩張卡都要；右眼自己與後面照樣只要第二張卡
+  EXPECT_EQ(g.sides.at(9), 3);
+  EXPECT_EQ(g.sides.at(1009), 2);
+  EXPECT_EQ(g.sides.at(SharedBloom::kComposite), 1);
+  EXPECT_EQ(g.sides.at(1000 + SharedBloom::kComposite), 2);
+  for (size_t f = kLong - 10; f < g.sent.size(); f++) EXPECT_EQ(g.sent[f - 1], f <= kLong || f > kLong + 2) << f;
+}
+
+// 切斷的層沒有真的讀，但「它用 LOAD 開始」不可以忘：補救的那兩幀它剛好沒出現，之後才出現時，寫的那一層要已經改回兩張卡都畫
+TEST(VrDualInter, StoppingTheCutRemembersWhoKeepsOldContent) {
+  Game g;
+  g.t = Tracker(Mode::Split, true);
+  int n = 0;
+  bool hole = false;
+  auto over = [&](Game &g, uint64_t img, uint64_t got) {
+    Ctx x;
+    const Att a = Game::att(img, true);
+    const uint8_t s = g.t.begin(x, &a, 1, 0, false, 1, true, true);
+    const uint64_t key = x.key, sig = g.t.want_cover(x) ? 6 : 0;
+    if (g.t.draw(x, false, sig)) g.t.cut_result(got, 100);
+    else if (sig) g.t.cover(key, got, 100, sig);
+    g.t.end(x, 1);
+    return s;
+  };
+  auto f = [&](Game &g) {
+    const bool rare = n++ % 5 == 0;
+    g.pass({Game::att(1)}, {});
+    g.pass({Game::att(5)}, {});
+    g.pass({Game::att(kEyeL, true, false)}, {1, 5}, 1);
+    over(g, 5, hole ? 99 : 100);
+    if (rare) over(g, 1, 100);
+    g.eye(2, rare ? 1 : 5);
+  };
+  g.run((int) kLong + 2, f);
+  EXPECT_EQ(g.sides[0], 1);
+  EXPECT_EQ(g.sides[1], 1);
+  ASSERT_EQ(n % 5, 2);
+  hole = true;
+  g.run(1, f);
+  hole = false;
+  EXPECT_FALSE(g.t.cutting());
+  g.run(100, f);
+  EXPECT_EQ(g.t.stats().miss, 0u);
+  EXPECT_EQ(g.t.summary().bad, 0u);
+  EXPECT_EQ(g.sides[0], 3);
+  EXPECT_EQ(g.sides[1], 3);
+}
+
+// 只清一部分也是一樣：舊內容還看得到
+TEST(VrDualInter, PartialClearWithdrawsTheCut) {
+  Game g;
+  g.t = Tracker(Mode::Split, true);
+  bool part = false;
+  bool healed = false;
+  auto f = [&](Game &g) {
+    for (int e = 1; e <= 2; e++) {
+      Ctx x;
+      const Att a = Game::att(1, true);
+      const uint8_t s = g.t.begin(x, &a, 1, 0, false, 1, true, true);
+      g.sides.push_back(s);
+      if (part && e == 2) g.t.clear_att(x, 1, false);
+      const uint64_t key = x.key, sig = g.t.want_cover(x) ? 6 : 0;
+      if (g.t.draw(x, false, sig)) g.t.cut_result(100, 100);
+      else if (sig) g.t.cover(key, 100, 100, sig);
+      g.t.end(x, 1);
+      healed = healed || g.t.healing();
+      g.eye(e, 1);
+    }
+  };
+  g.run(100, f);
+  EXPECT_EQ(g.sides[0], 1);
+  EXPECT_EQ(g.sides[2], 2);
+  EXPECT_FALSE(healed);
+  part = true;
+  g.run(1, f);
+  EXPECT_TRUE(healed);
+  g.run(100, f);
+  EXPECT_EQ(g.sides[0], 3);  // 右眼看得到左眼留下的
+  EXPECT_EQ(g.sides[2], 2);
+  EXPECT_EQ(g.t.summary().bad, 0u);
+}
+
+// 還沒相信之前只要量到一次沒蓋滿，就永遠不切；量的是另一種 draw 的結果不算數
+TEST(VrDualInter, NeverTrustedUnlessEveryMeasurementIsFull) {
+  SharedBloom g;
+  g.t = Tracker(Mode::Split, true);
+  g.run(10);
+  g.full = false;
+  g.run(1);
+  g.full = true;
+  g.run(200);
+  EXPECT_EQ(g.t.stats().cuts, 0u);
+  EXPECT_EQ(g.t.summary().cut_never, 28u);
+  EXPECT_TRUE(g.t.cutting());  // 沒有猜錯過，只是用不上
+
+  Tracker t(Mode::Split, true);
+  Ctx x;
+  const Att a = Game::att(1, true);
+  auto layer = [&](uint64_t sig) {
+    t.begin(x, &a, 1, 0, false, 1, true, true);
+    const uint64_t key = x.key;
+    const bool c = t.want_cover(x) && t.draw(x, false, sig);
+    t.draw(x, false);
+    t.end(x);
+    return std::pair {key, c};
+  };
+  for (int f = 0; f < 60; f++) {
+    for (int e = 1; e <= 2; e++) {
+      const auto [key, c] = layer(f % 20 < 15 ? 4 : 6);  // 每種都連不到 kCovTrust 次
+      EXPECT_FALSE(c);
+      t.cover(key, 100, 100, 6);
+      Ctx eye;
+      const Att out = Game::att(e == 1 ? kEyeL : kEyeR, true, false);
+      t.begin(eye, &out, 1, e, false, 1, false);
+      t.read(eye, 1);
+    }
+    t.submit_eyes(3);
+  }
+}
+
+TEST(VrDualInter, CutSlotsAreReadOnlyAfterTheirSubmissionFinished) {
+  CutSlots q;
+  std::set<uint64_t> done;  // 做完的送出
+  std::map<std::pair<bool, int>, uint64_t> res;  // 格子裡現在讀得到的值（上一次的也讀得到）
+  std::vector<std::pair<uint64_t, uint64_t>> got;  // (key, 樣本數)
+  auto poll = [&](uint64_t frame) {
+    q.poll(frame, [&](bool, uint64_t seq) { return done.count(seq) != 0; },
+      [&](bool c, int i, uint64_t *v) { return res.count({c, i}) ? (*v = res[{c, i}], true) : false; }, [&](const CutSlots::Slot &s, bool, uint64_t v) { got.push_back({s.key, v}); });
+  };
+  const auto a = q.take(true, 11, 1), b = q.take(false, 12, 1);
+  q.measure(a, 6, 100, true);
+  q.measure(b, 6, 100, false);
+  res[{true, a.i}] = 100, res[{false, b.i}] = 100;  // 上一次留下來的「蓋滿」
+  EXPECT_FALSE(q.pending(99));  // 還沒送
+  EXPECT_TRUE(q.sent(a, 7, true));
+  EXPECT_TRUE(q.sent(b, 7, true));
+  EXPECT_FALSE(q.pending(6));
+  EXPECT_TRUE(q.pending(7));
+  poll(2);
+  EXPECT_TRUE(got.empty());
+  done.insert(7);
+  res[{true, a.i}] = 40;
+  poll(3);
+  EXPECT_EQ(got, (std::vector<std::pair<uint64_t, uint64_t>> {{11, 40}, {12, 100}}));
+  EXPECT_FALSE(q.pending(99));
+  EXPECT_EQ(q.live(), 0u);
+  // 做完了卻沒有結果：當成一個樣本都沒有
+  got.clear();
+  res.clear();
+  const auto c = q.take(true, 13, 3);
+  q.measure(c, 6, 100, true);
+  EXPECT_TRUE(q.sent(c, 7, true));
+  poll(4);
+  EXPECT_EQ(got, (std::vector<std::pair<uint64_t, uint64_t>> {{13, 0}}));
+  // 沒有送到那張卡：已經當成蓋滿的回 false，只是量的無所謂
+  const auto d = q.take(true, 14, 4), e = q.take(true, 15, 4), f = q.take(true, 16, 4), h = q.take(false, 17, 4);
+  q.measure(d, 6, 100, true);
+  q.measure(f, 6, 100, true);
+  q.measure(h, 6, 100, true);
+  EXPECT_FALSE(q.sent(d, 8, false));
+  EXPECT_TRUE(q.sent(e, 8, false));
+  EXPECT_TRUE(q.sent(f, 8, true));
+  EXPECT_TRUE(q.sent(h, 8, true));
+  EXPECT_TRUE(q.lost(8, true));
+  EXPECT_TRUE(q.pending(8));  // 第一張卡那一筆還在
+  EXPECT_FALSE(q.lost(8, true));
+  // 沒送出去的格子過一陣子收走；之後才送的核對不到
+  got.clear();
+  const auto g = q.take(true, 18, 5);
+  q.measure(g, 6, 100, true);
+  poll(5 + CutSlots::kUnsent);
+  EXPECT_EQ(q.live(), 2u);
+  poll(6 + CutSlots::kUnsent);
+  EXPECT_EQ(q.live(), 1u);
+  EXPECT_TRUE(got.empty());
+  EXPECT_FALSE(q.sent(g, 9, true));
+  const auto old = q.take(true, 19, 6);
+  q.clear();
+  EXPECT_EQ(q.live(), 0u);
+  EXPECT_NE(q.take(true, 20, 6).id, old.id);
+  EXPECT_FALSE(q.sent(old, 9, true));  // 清掉之前的編號對不到新的
+  q.clear();
+  for (int i = 0; i < CutSlots::kN; i++) EXPECT_NE(q.take(true, 1, 1).id, 0u);
+  EXPECT_EQ(q.take(true, 1, 1).id, 0u);  // 滿了
+  EXPECT_NE(q.take(false, 1, 1).id, 0u);
+}
+
+TEST(VrDualInter, FullViewNeedsViewportAndScissor) {
+  EXPECT_TRUE(full_view(0, 0, 100, 50, 0, 0, 100, 50, 100, 50));
+  EXPECT_TRUE(full_view(0, 50, 100, -50, 0, 0, 16384, 16384, 100, 50));  // 上下翻轉、scissor 開到最大
+  EXPECT_TRUE(full_view(-5, -5, 110, 60, -1, -1, 101, 51, 100, 50));
+  EXPECT_FALSE(full_view(0, 0, 99, 50, 0, 0, 100, 50, 100, 50));
+  EXPECT_FALSE(full_view(1, 0, 100, 50, 0, 0, 200, 50, 100, 50));
+  EXPECT_FALSE(full_view(0, 49, 100, -49, 0, 0, 100, 50, 100, 50));
+  EXPECT_FALSE(full_view(0, 0, 100, 50, 0, 1, 100, 50, 100, 50));
+  EXPECT_FALSE(full_view(0, 0, 100, 50, 0, 0, 100, 49, 100, 50));
+}
+
 namespace {
   // 組一小段 SPIR-V
   struct Spv {
@@ -741,6 +1034,24 @@ TEST(VrDualInterSpv, OnlyExternalMemoryCounts) {
   EXPECT_TRUE(Spv::var(12, 0).op(63, {20, 31}).io().writes);  // copy memory
 }
 
+TEST(VrDualInterSpv, FragmentOutputsAndDiscard) {
+  auto frag = [](uint32_t model) {
+    Spv s;
+    s.op(17, {1}).op(15, {model, 1, 0x6e69616d, 0, 20, 21, 22}).op(71, {20, 30, 0}).op(71, {21, 30, 2}).op(71, {22, 30, 1});
+    s.op(32, {10, 3, 5}).op(32, {11, 1, 5}).op(59, {10, 20, 3}).op(59, {10, 21, 3}).op(59, {11, 22, 1});  // 22 是輸入
+    return s;
+  };
+  EXPECT_EQ(frag(4).io().outs, 1u << 0 | 1u << 2);
+  EXPECT_EQ(frag(0).io().outs, 0u);  // vertex shader 的輸出也有 Location，不是附件
+  EXPECT_FALSE(frag(4).io().kills);
+  EXPECT_FALSE(frag(4).op(62, {20, 31}).io().writes);
+  EXPECT_TRUE(frag(4).op(252, {}).io().kills);
+  EXPECT_TRUE(frag(4).op(4416, {}).io().kills);
+  EXPECT_TRUE(frag(4).op(5380, {}).io().kills);
+  EXPECT_TRUE(frag(4).op(16, {1, 9}).io().kills);  // EarlyFragmentTests：query 數完才丟的看不到
+  EXPECT_FALSE(frag(4).op(16, {1, 7}).io().kills);  // OriginUpperLeft
+}
+
 TEST(VrDualInterSpv, AnythingUnfamiliarIsUnknown) {
   EXPECT_FALSE(spv_io(nullptr, 0).known);
   Spv s = Spv::var(12, 0);
@@ -756,17 +1067,21 @@ TEST(VrDualInterSpv, AnythingUnfamiliarIsUnknown) {
 }
 
 // 隨機的遊戲，畫法還會中途改變：模擬兩張卡上每張影像的內容，和「單卡會畫出來的」比。
-// 任何一眼讀到不一樣的內容，這一幀一定要被標成不送；沒有被標就是漏抓
+// 任何一眼讀到不一樣的內容，這一幀一定要被標成不送；沒有被標就是漏抓。
+// 後半的種子開著量測式切斷：有些層用 LOAD 開始、第一筆蓋滿整張；偶爾那一筆其實沒蓋滿（畫完 1～3 幀後才量到），
+// 或錄製當下就看得出不符合。送不送在量到結果時才決定，跟 layer 一樣
 TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
-  uint64_t splits = 0, misses = 0;
-  for (uint32_t seed = 1; seed <= 60; seed++) {
+  uint64_t splits = 0, misses = 0, shown = 0, held = 0;
+  Stats cs;
+  for (uint32_t seed = 1; seed <= 180; seed++) {
     std::mt19937 rng(seed);
+    const bool cut = seed > 60;
     auto r = [&](uint32_t n) { return rng() % n; };
     struct P {
       int eye;  // 0 中間、1／2 眼睛貼圖、3 複製、4 桌面視窗
       std::vector<uint64_t> out, in;
       bool keeps, may;
-      int how = 0;  // keeps 時：0 直接接著畫、1 先整張清掉才畫、2 開了沒畫
+      int how = 0;  // keeps 時：0 直接接著畫、1 先整張清掉才畫、2 開了沒畫、3 第一筆蓋滿整張
       uint32_t every = 1;  // 每幾幀才出現一次
     };
     std::vector<P> frame;
@@ -783,6 +1098,7 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
           if (p.eye == 3) p.in = {have.back()};
           if (p.keeps && std::find(have.begin(), have.end(), p.out[0]) == have.end()) p.keeps = false;
           if (p.keeps && p.eye == 0) p.how = (int) r(4) % 3;
+          if (cut && p.eye == 0 && r(3)) p.keeps = true, p.how = 3;
           if (p.eye == 3 && p.in[0] == p.out[0]) continue;
           if (r(10) == 0) p.every = 2 + r(60);
           have.push_back(p.out[0]);
@@ -801,9 +1117,38 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
       }
       return o;
     };
-    Tracker t(Mode::Split);
+    Tracker t(Mode::Split, cut);
+    struct Q {
+      uint64_t frame, key, sig, got;
+      bool claim;
+    };
+    std::deque<Q> qs;
+    struct F {
+      uint64_t frame;
+      bool wrong, flagged;
+      int due;
+    };
+    std::deque<F> fs;  // 錄好了、還沒決定送不送
     std::map<uint64_t, uint64_t> img[3];  // 第一張卡、第二張卡、單卡
+    int now = 0;
+    auto settle = [&](bool all) {
+      while (!fs.empty() && (all || fs.front().due <= now)) {
+        const F o = fs.front();
+        fs.pop_front();
+        for (; !qs.empty() && qs.front().frame <= o.frame; qs.pop_front()) {
+          const Q &q = qs.front();
+          if (q.claim) t.cut_result(q.got, 100);
+          else t.cover(q.key, q.got, 100, q.sig);
+        }
+        const bool send = !o.flagged && t.may_send(o.frame);
+        (send ? shown : held)++;
+        ASSERT_TRUE(!(send && o.wrong)) << "seed " << seed << " frame " << o.frame << " decided at " << now << dump(frame);
+      }
+    };
     for (int f = 1; f <= 600; f++) {
+      now = f;
+      const int slip = cut && r(120) == 0 ? (int) r((uint32_t) frame.size()) : -1;  // 這一幀這一層沒蓋滿
+      const bool seen = r(2);  // 錄製當下就看得出來
       if (r(60) == 0) {  // 換場景（整個重來）或只動一小處
         if (r(3) == 0) make();
         else {
@@ -816,26 +1161,34 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
       std::set<uint64_t> done;
       for (size_t i = 0; i < frame.size(); i++) {
         const P &p = frame[i];
+        if (r(6) == 0) {  // 送出的執行緒隨時會插進來
+          settle(false);
+          if (HasFatalFailure()) return;
+        }
         if ((uint32_t) f % p.every) continue;
         uint8_t side = 3;
+        const bool open = slip == (int) i;
         bool written = true;
         for (uint64_t x : p.in) written = written && done.count(x) && x != p.out[0];
-        if (p.keeps) written = written && done.count(p.out[0]);
+        if (p.keeps && p.how != 3) written = written && done.count(p.out[0]);
         if (!written) continue;  // 讀到這一幀還沒寫過的（上一幀留下來的）：不在這個模型裡，跳過
         done.insert(p.out[0]);
         auto calc = [&](int c) {
           if (p.keeps && p.how == 2) return img[c][p.out[0]];
           uint64_t h = mix(i + 1, (uint64_t) f);
           for (uint64_t x : p.in) h = mix(h, img[c][x]);
-          return p.keeps && p.how == 0 ? mix(h, img[c][p.out[0]]) : h;
+          return p.keeps && (p.how == 0 || (p.how == 3 && open)) ? mix(h, img[c][p.out[0]]) : h;
         };
         if (p.eye == 3) t.copy(p.in[0], {p.out[0], p.keeps, true, 1}, 0, false, !p.keeps, 1);
         else {
           Ctx x;
           const Att a {p.out[0], p.keeps, p.eye == 0, 1};
-          side = t.begin(x, &a, 1, p.eye <= 2 ? p.eye : 0, p.eye == 4, 1, p.may, f & 1);
-          if ((f & 1) && p.how == 1) t.clear_att(x, p.out[0], true);
-          if (p.how != 2) t.draw(x, true);
+          const bool defer = cut || (f & 1);
+          side = t.begin(x, &a, 1, p.eye <= 2 ? p.eye : 0, p.eye == 4, 1, p.may, defer);
+          if (defer && p.how == 1) t.clear_att(x, p.out[0], true);
+          const uint64_t key = x.key, sig = cut && t.want_cover(x) && p.how == 3 && !(open && seen) ? 6 : 0;
+          const bool claim = p.how != 2 && t.draw(x, true, sig);
+          if (sig) qs.push_back({t.frame(), key, sig, open ? 99u : 100u, claim});
           for (uint64_t k : p.in)
             if (p.how != 2) t.read(x, k, kByOpaque);
           t.end(x);
@@ -848,11 +1201,22 @@ TEST(VrDualInter, RandomGamesNeverShowWrongContentSilently) {
         if (p.eye == 2) wrong = wrong || v[1] != v[2];
         flagged = flagged || t.healing();
       }
-      ASSERT_TRUE(!wrong || flagged) << "seed " << seed << " frame " << f << dump(frame);
+      fs.push_back({t.frame(), wrong, flagged, f + (cut ? 1 + (int) r(3) : 0)});
       t.submit_eyes(3);
+      settle(false);
+      if (HasFatalFailure()) return;
     }
+    settle(true);
+    if (HasFatalFailure()) return;
     misses += t.stats().miss;
+    const Stats &x = t.stats();
+    cs.cuts += x.cuts, cs.cut_ok += x.cut_ok, cs.cut_fail += x.cut_fail, cs.cut_broken += x.cut_broken;
   }
   EXPECT_GT(splits, 10000u);  // 真的有分到
   EXPECT_GT(misses, 0u);  // 真的有猜錯過
+  EXPECT_GT(cs.cuts, 10000u);
+  EXPECT_EQ(cs.cuts, cs.cut_ok + cs.cut_fail);  // 每一次都核對過
+  EXPECT_GT(cs.cut_fail, 20u);
+  EXPECT_GT(cs.cut_broken, 20u);
+  EXPECT_GT(shown, held * 10);
 }

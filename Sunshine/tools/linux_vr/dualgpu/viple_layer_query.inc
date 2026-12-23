@@ -111,6 +111,7 @@ VKAPI_ATTR void VKAPI_CALL BeginQuery(VkCommandBuffer cb, VkQueryPool qp, uint32
   hit("vkCmdBeginQuery");
   if (Cb *c = cb_of(cb)) {
     if (c->ei_q >= 0) ei_cov_end(c);  // §EYE-INTER：同一種 query 不能同時開兩個
+    if (c->ei_cut.id) ei_cut_end(c);
     if (g.nvk_log && c->nvk_rp) nvk_stat(kNvkQuery, 1);
     auto it = g.qps.find(K(qp));
     if (it != g.qps.end() && !it->second.slots.empty()) {

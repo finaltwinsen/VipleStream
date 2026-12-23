@@ -1072,6 +1072,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   cs_split_end_frame();
   g_mp.frame.fetch_add(1);
   if (g.pv_on) g_mp.pv_win_frames++;
+  const uint64_t ei_fr = g_eiq.cur, ei_seq = g_eiq.cur_seq;  // 下面會放鎖，先取
   mp_stats_tick();
   {
     // §DUAL-WD 自測：設定 VIPLE_MIRROR_WD_SELFTEST=<毫秒> 時，第 300 個擷取幀在持有 g.mu 的情況下睡這麼久（只一次），
@@ -1256,6 +1257,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
     }
   }
   if (!cf || cf->skip) return;
+  cf->ei_fr = ei_fr, cf->ei_seq = ei_seq;  // §EYE-INTER：送出之前要核對到哪裡
   uint32_t s = cf->slot;
   if (!s1b_cap_res(0, s) || !s1b_cap_res(1, s)) {
     logf("多 pass：擷取的 command buffer／fence 建立失敗");

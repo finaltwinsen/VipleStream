@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// §EYE-INTER：看 shader 的 SPIR-V 回答兩件事（不依賴 Vulkan，單元測試直接引入）：
+// §EYE-INTER：看 shader 的 SPIR-V 回答幾件事（不依賴 Vulkan，單元測試直接引入）：
 //   writes：會不會寫到附件以外的地方（storage buffer、storage image、buffer device address）
 //   sets：宣告了哪幾個 descriptor set（沒宣告的 set 就算綁著也讀不到）
+//   kills：會不會丟掉像素；outs：fragment shader 寫哪幾張顏色附件。兩個都是量測式切斷用的（viple_layer_inter_cut.h）
 //
 // 為什麼要看：D3D 轉譯層把唯讀的 StructuredBuffer／ByteAddressBuffer 也翻成 STORAGE_BUFFER，只看 descriptor set layout 的型別
 // 會把「只是讀一個 buffer」當成「會寫」，那一層與它讀到的所有東西就都變成兩眼都要；另外上一支 pipeline 留下來、
@@ -18,9 +19,11 @@
 namespace viple_dual_inter {
 
   struct SpvIo {
-    bool known = false;  ///< false＝看不懂，另外兩個欄位不能用
+    bool known = false;  ///< false＝看不懂，其他欄位不能用
     bool writes = false;
     uint8_t sets = 0;  ///< bit n＝用到 set n
+    bool kills = false;  ///< discard、terminate、demote，或強制先做深度測試（occlusion query 在 shader 之前就數完，看不到後面丟掉的）
+    uint8_t outs = 0;  ///< bit n＝fragment shader 宣告了 Location n 的輸出（不是 fragment shader 就是 0）
   };
 
   /// 這些 capability 不會帶來下面沒列到的寫入指令
@@ -48,6 +51,8 @@ namespace viple_dual_inter {
     if (!w || n < 5 || w[0] != 0x07230203u) return r;
     std::unordered_map<uint32_t, uint32_t> ptr_type;  // 指標型別 → storage class
     std::unordered_map<uint32_t, uint32_t> ptr;  // 結果 id → 型別（只有指標）
+    std::unordered_map<uint32_t, uint32_t> loc;  // 結果 id → Location
+    bool frag = false;
     // 這個指標寫下去會不會離開 shader。-1＝不知道
     auto ext = [&](uint32_t id) {
       const auto it = ptr.find(id);
@@ -63,6 +68,12 @@ namespace viple_dual_inter {
       if (!wc || i + wc > n) return {};
       const uint32_t *a = w + i;
       uint32_t target = 0;  // 寫入指令的指標
+      if (op == 15 && wc >= 4) frag = frag || a[1] == 4;  // OpEntryPoint Fragment
+      if (op == 252 || op == 4416 || op == 5380) r.kills = true;  // OpKill、OpTerminateInvocation、OpDemoteToHelperInvocation
+      if (op == 16 && wc >= 3 && (a[2] == 9 || a[2] == 5017)) r.kills = true;  // OpExecutionMode EarlyFragmentTests、EarlyAndLateFragmentTestsAMD
+      if (op == 71 && wc >= 4 && a[2] == 30) loc[a[1]] = a[3];
+      if (op == 59 && wc >= 4 && a[3] == 3)  // Output 變數；decoration 一定在前面
+        if (const auto l = loc.find(a[2]); l != loc.end() && l->second < 8) r.outs |= (uint8_t) (1u << l->second);
       switch (op) {
         case 17:  // OpCapability
           if (wc < 2 || !spv_cap_ok(a[1])) return {};
@@ -109,6 +120,7 @@ namespace viple_dual_inter {
       if (target && ext(target) != 0) r.writes = true;  // 來源不明也當成寫
       i += wc;
     }
+    if (!frag) r.outs = 0;
     r.known = true;
     return r;
   }

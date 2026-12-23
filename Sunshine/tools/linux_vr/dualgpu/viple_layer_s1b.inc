@@ -1272,6 +1272,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       for (auto &l : c->lays)
         if (auto ii = g.images.find(l.first); ii != g.images.end()) ii->second.sub_layout = l.second;
       if (!c->b) {
+        ei_cut_sent(c, sub.seq, false);
         const size_t prev_b = binfs.size();
         s1b_resend(c, app, sub, binfs);
         if (rptime_cfg() && binfs.size() > prev_b) rptime_collect_cb(c, 1, sub.rp_b);
@@ -1283,6 +1284,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
         for (int k = 0; k < c->ring_n; k++)
           if (c->ring[k] == c->b) slot = k;
       }
+      ei_cut_sent(c, sub.seq, slot >= 0 && c->ring_st[slot] == 2);  // §EYE-INTER：量蓋滿的 query 跟著這一筆
       if (slot < 0) continue;
       if (c->ring_st[slot] != 2) {
         if (g.b_skip_n++ < 6) logfmt("影子 CB 還沒 end（slot=%d st=%u），這一筆不送 B", slot, (unsigned) c->ring_st[slot]);
@@ -1340,6 +1342,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     me->rp_a.clear();
     me->rp_b.clear();
     me->sent = me->a_done = me->b_done = me->a_synced = me->b_synced = true;
+    ei_cut_lost(me->seq, false), ei_cut_lost(me->seq, true);
     if (shr) shr_orphan();
     return ra;
   }
@@ -1374,6 +1377,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
   if (!me->fb) {
     if (shr) shr_orphan();
     me->b_done = true;
+    ei_cut_lost(me->seq, true);
     if (b_fault_now() != BFault::None) me->b_synced = true;  // §DUAL-BFAIL：B 沒做這一筆，它那邊是舊內容，不讀回
     me->rp_b.clear();
     s1b_retire_slots(*me);
@@ -1432,6 +1436,8 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     g.mu.take_inner();
     const uint64_t eye_sc[2] = {g_mp.pend_eye_sc[0], g_mp.pend_eye_sc[1]};  // mp_present 中途會放鎖：先取下來再清
     g_mp.pend_eye_sc[0] = g_mp.pend_eye_sc[1] = 0;
+    g_eiq.cur = std::exchange(g_eiq.fr, UINT64_MAX), g_eiq.cur_seq = seq;
+    ei_cut_poll();  // §EYE-INTER：沒有擷取的幀也要核對
     mp_present(lk, queue, g_mp.pend_sc, eye_sc);
   }
   if (g.s1b_nopresent && has_eye_draw) {

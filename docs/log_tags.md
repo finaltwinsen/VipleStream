@@ -4024,17 +4024,22 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
 
 **§EYE-INTER（一卡一眼的 layer：先畫進中間貼圖的遊戲往回推眼別；layer.log，2.1.187 起，預設關）**
 ```
-[VIPLE-DUAL-INTER] intermediate textures by eye: split|probe only (VIPLE_MIRROR_INTER)
+[VIPLE-DUAL-INTER] intermediate textures by eye: split|probe only|split, first draws that cover everything cut the old content (VIPLE_MIRROR_INTER)
 [VIPLE-DUAL-INTER] split|probe|stopped: passes/frame=<f> left=<f> right=<f> draws=<f> | known=<n> left=<n> right=<n> both=<n> unread=<n> learning=<n> bad=<n> | both because eyes=<n> desktop=<n> compute=<n> cpu=<n> opaque=<n> unknown=<n> storage=<n> many=<n> | kept-from-other-eye=<f>/frame wrong=<n>
 [VIPLE-DUAL-INTER] what-if (draws/frame left/right/both): now=<l>/<r>/<b> full-cover-draws-cut=<l>/<r>/<b> every-carry-over-cut=<l>/<r>/<b> (the last one is only an upper bound)
 [VIPLE-DUAL-INTER] why both (now|full-cover-draws-cut) <i>/<n>: <n> draws/frame in <n> passes, largest on <W>x<H> fmt=<n> | GPU 1 for <原因> (<n> reads later, last one sampled|drawn-over-old-content|drawn-over-same-eye|none; pass on <W>x<H> fmt=<n> in phase left|right|after, seen <n> times, last <n> frames ago) | GPU 2 for <同左>
 [VIPLE-DUAL-INTER] textures needed by both eyes: <n> (report <i> of 6, listing up to 24)
-[VIPLE-DUAL-INTER] tex <i>: <W>x<H> fmt=<n> samples=<n> usage=0x<h> passes/frame=<左>/<右>/<右之後> | second eye starts with pass|copy|copy-part|clear-image|sampled|none load=load|clear|dontcare|none layout=<n> cleared=no|part|whole(<w>x<h>) first-draw=<n> verts x<n> opaque|blend-or-mask|unknown covers=<f>%|not-measured | blocked by <原因,…>
+[VIPLE-DUAL-INTER] tex <i>: <W>x<H> fmt=<n> samples=<n> usage=0x<h> passes/frame=<左>/<右>/<右之後> | second eye starts with pass|copy|copy-part|clear-image|sampled|none load=load|clear|dontcare|none layout=<n> cleared=no|part|whole(<w>x<h>) first-draw=<n> verts x<n> opaque|blend-or-mask|unknown covers=<f>%|not-measured cut=ok|<原因>|- | blocked by <原因,…>
+[VIPLE-DUAL-INTER] cut on|stopped: passes trusted=<n> measuring=<n> never=<n> | cut/frame=<f> checked=<n> not-covered=<n> withdrawn=<n> in-flight=<n> pairs-held=<n>
+[VIPLE-DUAL-INTER] cut was wrong: pass <鍵> covered <n> of <n> samples on GPU 1|2 in frame <n>; nothing is cut from now on and pairs are held until both GPUs have redrawn|already stopped
+[VIPLE-DUAL-INTER] cut withdrawn #<n>: pass <鍵> on <W>x<H> no longer qualifies (<原因>, <n> verts x<n>); its kept content counts as read[, this pair is not sent]
+[VIPLE-DUAL-INTER] cut stopped: <原因>; kept content counts as read from now on, pairs up to frame <n> are not sent
+[VIPLE-DUAL-INTER] cut not available: no precise occlusion query on GPU 1|2
 [VIPLE-DUAL-INTER] wrong guess #<n>: image <W>x<H> fmt=<n> is valid on GPU mask <m> but mask <m> was needed; pass <鍵> goes back to both GPUs and this pair is not sent
 [VIPLE-DUAL-INTER] stopped: <原因>; every pass is drawn on both GPUs from now on
 [VIPLE-DUAL-INTER] not used: this device does not record in execution order
 ```
-- 開法：`dual-test.conf` 寫 `layer_extra = VIPLE_MIRROR_INTER=probe`（只統計、不改變畫法）或 `=1`（真的分）。沒開就沒有這些行。
+- 開法：`dual-test.conf` 寫 `layer_extra = VIPLE_MIRROR_INTER=probe`（只統計、不改變畫法）、`=1`（真的分）或 `=2`（2.1.194 起：分，再加上「第一筆蓋滿整張就不算用到舊內容」）。沒開就沒有這些行。
 - 第二行每 5 秒一次，跟著 `MP-STAT`。第一段是每幀平均：看到幾個繪圖層與複製（passes）、其中幾個只給左眼（left）／右眼（right）、
   這些層共幾筆 draw（probe 時是「開了會省的」）。第二段是目前學到的：`both`＝兩眼都要、`unread`＝沒看到誰讀它（照畫兩張）、
   `learning`＝30 幀內才看到新的讀者（2.1.194 前是「出現滿 30 次」，每隔幾秒才出現一次的層永遠停在這裡）、`bad`＝猜錯過，永遠兩張都畫。
@@ -4056,10 +4061,18 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
     `first-draw` 是那一層的第一筆：`3 verts x1 opaque`＝全畫面三角形而且不混合；`0 verts x0`＝間接繪製。`-`＝用不到舊內容，不必看。
   - `covers`：那一筆通過的樣本數佔整張的比例（第一張卡的 occlusion query，取量到的最小值）。`100.0%`＝蓋滿；`not-measured`＝沒量到（有混合、
     那時遊戲自己的 query 開著、應用程式沒開 precise query…）。
+  - `cut`（2.1.194 起）：`=2` 會不會切這一層。`ok`＝會；其他是不能的原因：`attachments` 附件尺寸不一樣或沒有滿版、`draw` 間接繪製、多個 instance 或不是 3／4／6 個頂點、
+    `blend` 有混合或只寫部分通道、`depth` 開著深度模板測試、`shader` 看不到內容、`discard`、`outputs` 沒寫到每一張附件、`viewport` 或 scissor 蓋不住整張、`query` 遊戲自己的 query 開著。
+    `what-if` 的 `full-cover-draws-cut` 只算 `ok` 而且量到都是 100% 的，跟 `=2` 會分到的一樣。
   - `blocked by`：`color-kept-from-other-eye`／`color-kept-from-last-frame`（顏色接著畫）、`depth-kept-…`（同上，深度）、`sampled-by-other-eye`（另一眼取樣）、
     `both-eye-images-read-it`、`desktop`、`compute`、`cpu`、`untracked-pass`、`unknown-command`、`shader-writes-storage`、`too-many-readers`；
     `only-because-of-later-passes`＝自己沒事，後面用到它的層要兩眼，先解決那些。
-- `wrong` 要是 0。每一筆猜錯那一對與下一對不送（`MP-STAT` 的 `taint_drop` 會跟著加，原因是「中間貼圖的眼別猜錯」），滿 16 次整場停用。
+- `cut …`（`=2` 才有，跟著第二行每 5 秒）：`trusted` 會切的層、`measuring` 還在量（要連續 16 次蓋滿）、`never` 不會切的（量到過不滿、或後來不符合）；`cut/frame` 每幀切幾次、
+  `checked` 核對通過的總數、`not-covered` 沒蓋滿的次數（要是 0；大於 0 時整場停止切斷，狀態變 `stopped`）、`withdrawn` 後來不符合的層數、`pairs-held` 因此沒送的對數。
+  `in-flight` 是等 GPU 結果的格數，正常約每幀的切斷數乘 2～4；一直變大表示結果收不回來。
+- `cut was wrong`：畫面露出過那張卡上不對的舊內容，但那一對沒有送出去。`cut withdrawn` 只影響那一層；同時很多行多半是換了解析度。
+- `kept-from-other-eye` 在 `=2` 時不算已經切掉的。
+- `wrong` 要是 0（`cut withdrawn … this pair is not sent` 也會加在這裡）。每一筆猜錯那一對與下一對不送（`MP-STAT` 的 `taint_drop` 會跟著加，原因是「中間貼圖的眼別猜錯」），滿 16 次整場停用。
 - `mask`：1＝第一張卡、2＝第二張卡、3＝兩張。
 
 **§XR-QUAD（OpenXR runtime：平面層；runtime 的 log，單卡與一卡一眼都有，2026-12-20）**

@@ -158,7 +158,7 @@ struct DevState {
   // transform feedback（viple_layer_xfb.inc）
   HMap playout_sets;       // pipeline layout → 有幾個 descriptor set
   HMap xfb_pipes;          // graphics pipeline → 代用繪圖層要知道的事（見 xfb_note_pipe）
-  bool occl_precise = false;  // 應用程式開了 occlusionQueryPrecise（§EYE-INTER 的 probe 量覆蓋率要用）
+  bool occl_precise = false;  // 應用程式開了 occlusionQueryPrecise（§EYE-INTER 量覆蓋率要用）
   HMap ei_mods, ei_pipes;  // §EYE-INTER：shader module／graphics pipeline → 讀寫了什麼（kEi*；VIPLE_MIRROR_INTER 沒開就是空的）
   std::unordered_set<uint64_t> xfb_ctrs;  // End 寫過、之後還沒被 vkCmdUpdateBuffer 重設的 counter（統計接續寫入用）
   int8_t xfb_feats = -1;   // 第二張卡開了哪些功能：位元 0 transformFeedback、位元 1 dynamicRenderingUnusedAttachments（-1＝還沒看）

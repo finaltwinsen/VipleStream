@@ -2,7 +2,8 @@
 // §EYE-INTER（VIPLE_MIRROR_INTER，預設關）：先畫進中間貼圖、最後才貼到眼睛貼圖的遊戲，從最後那一步往回推每一層是哪一眼的。
 // 判斷與核對的邏輯在 viple_layer_inter.h（單元測試 tests/unit/test_vr_dual_inter.cpp）；這裡只把 Vulkan 的呼叫翻成它的節點與讀寫。
 //
-// VIPLE_MIRROR_INTER：沒設或 0＝關、probe＝照樣學與統計但不分、1＝分。只在多 pass 立體分眼（VIPLE_MIRROR_MP=1、OUT=local）時作用。
+// VIPLE_MIRROR_INTER：沒設或 0＝關、probe＝照樣學與統計但不分、1＝分（只用證明得出來的）、
+// 2＝分，加上量測式切斷（第一筆 draw 蓋滿整張的，保留的舊內容不算讀；每一次都量、量完才送，見 viple_layer_inter_cut.h）。只在多 pass 立體分眼（VIPLE_MIRROR_MP=1、OUT=local）時作用。
 //
 // 適用條件（不成立就整個不動，兩張卡照舊都畫）：
 //   - 錄製順序等於執行順序：引擎名稱是 DXVK（D3D 轉譯層，一條執行緒依 API 順序錄），而且實際看到的繪圖層都在同一條執行緒、
@@ -13,7 +14,7 @@
 // 分給一張卡之後，後面全部沿用眼睛貼圖那一層的做法（c->mp_side／mp_tag／rp_eye）：draw 只送那張卡、occlusion query 在畫的那張卡算、
 // 第二張卡可以不 begin。猜錯時走 §DUAL-TAINT（這一對不送），不會有錯的畫面送出去；taint 被關掉時就不分。
 //
-// 「第二眼要不要用到第一眼留在貼圖裡的內容」能證明的判斷（這裡全部做了；不能證明的只在 probe 量，見 README.md）：
+// 「第二眼要不要用到第一眼留在貼圖裡的內容」能證明的判斷（這裡全部做了；不能證明的在 probe 量、在 2 邊用邊量，見 README.md）：
 //   - loadOp 不是 LOAD、renderArea 滿版；vkCmdClear*Image 整張；barrier 的 oldLayout 是 UNDEFINED。
 //   - LOAD 但第一筆 draw 之前就用 vkCmdClearAttachments 整張清掉；從頭到尾沒有 draw。
 //   - 綁了深度但每一筆 draw 都沒開深度、模板、depth bounds 測試：沒讀也沒寫。唯讀的深度（layout 或 STORE_OP_NONE）：只讀不寫。
@@ -24,11 +25,12 @@
 
 struct EiGlobal {
   int on = -1;  // 0 關、1 probe、2 分眼
+  bool cut = false;  // 分眼加量測式切斷
   viple_dual_inter::Tracker t;
   std::atomic<State *> dev {nullptr};  // 目前追蹤哪個裝置（第一個把眼睛畫面複製進 XR swapchain 的）
   const void *tid = nullptr;  // 錄繪圖層的那條執行緒
   bool stop_logged = false;
-  uint64_t n_draw = 0, s_draw = 0, miss_logged = 0;
+  uint64_t n_draw = 0, s_draw = 0, miss_logged = 0, broken_logged = 0;
   viple_dual_inter::Stats s;  // 上一次統計時的值
 };
 EiGlobal g_ei;
@@ -49,12 +51,13 @@ struct EiCov {
   int reps = 0;
 };
 EiCov g_eic;
+EiCut g_eiq;
 
 // 讀 VIPLE_MIRROR_INTER（只讀一次）。建 shader 與 pipeline 時就要知道，那時還沒有任何一幀
 int ei_cfg() {
   static const int v = [] {
     const char *e = vcfg("VIPLE_MIRROR_INTER");
-    return !e || !e[0] || e[0] == '0' ? 0 : (e[0] == 'p' ? 1 : 2);
+    return !e || !e[0] || e[0] == '0' ? 0 : e[0] == 'p' ? 1 : e[0] == '2' ? 3 : 2;
   }();
   return v;
 }
@@ -70,11 +73,16 @@ constexpr uint64_t kEiDsOn = 1ull << 12;  // 靜態開著深度、模板或 dept
 constexpr uint64_t kEiDsDynD = 1ull << 13, kEiDsDynS = 1ull << 14, kEiDsDynB = 1ull << 15;  // 開關是動態狀態
 constexpr uint64_t kEiCb = 1ull << 16;  // 看得到混合狀態
 constexpr uint64_t kEiCbPart = 1ull << 17;  // 有混合、logic op、只寫部分通道，或開關是動態狀態
+constexpr uint64_t kEiKills = 1ull << 18;  // 有 shader 會丟掉像素（SpvIo::kills）
+constexpr int kEiOuts = 24;  // bit24～31：fragment shader 寫哪幾張顏色附件（SpvIo::outs）
+
+uint64_t ei_shader_bits(const viple_dual_inter::SpvIo &s) {
+  return s.known ? kEiShader | s.sets | (s.writes ? kEiWrites : 0) | (s.kills ? kEiKills : 0) | ((uint64_t) s.outs << kEiOuts) : kEiHidden;
+}
 
 void ei_note_module(uint64_t key, const uint32_t *code, size_t words) {
   using namespace viple_dual_inter;
-  const SpvIo s = spv_io(code, words);
-  g.ei_mods[key] = s.known ? kEiShader | s.sets | (s.writes ? kEiWrites : 0) : kEiHidden;
+  g.ei_mods[key] = ei_shader_bits(spv_io(code, words));
 }
 
 // 建 pipeline 之後（拿著 g.mu）。library 與由 library 連結的只能讀「自己那一部分」的狀態，其餘指標規格說可以是任意值
@@ -110,8 +118,7 @@ void ei_note_pipe(VkPipeline p, const VkGraphicsPipelineCreateInfo &ci) {
         for (auto *n = (const VkBaseInStructure *) s.pNext; n; n = n->pNext)
           if (n->sType == VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO) {
             auto *c = (const VkShaderModuleCreateInfo *) n;
-            const SpvIo o = spv_io(c->pCode, c->codeSize / 4);
-            if (o.known) m = kEiShader | o.sets | (o.writes ? kEiWrites : 0);
+            m = ei_shader_bits(spv_io(c->pCode, c->codeSize / 4));
           }
       f |= m;
     }
@@ -177,7 +184,7 @@ void ei_stop(const char *why) {
 
 void ei_new_tracker() {
   using namespace viple_dual_inter;
-  g_ei.t = Tracker(g_ei.on == 2 ? Mode::Split : Mode::Probe);
+  g_ei.t = Tracker(g_ei.on == 2 ? Mode::Split : Mode::Probe, g_ei.cut);
   if (g_ei.on == 1) g_ei.t.enable_diag();
 }
 
@@ -185,27 +192,31 @@ void ei_device_gone() {
   if (g_ei.dev.load(std::memory_order_relaxed) != t_dev) return;
   if (g_eic.pool && g.A.destroy_qp) g.A.destroy_qp(devA(), g_eic.pool, nullptr);  // 應用程式關裝置前已經等 GPU 閒置
   g_eic = {};
+  if (g_eiq.pool[0] && g.A.destroy_qp) g.A.destroy_qp(devA(), g_eiq.pool[0], nullptr);
+  if (g_eiq.pool[1]) g.q_pools.push_back(g_eiq.pool[1]);  // 第二張卡的物件統一在關它的裝置時銷毀（destroy_b_objects）
+  g_eiq = {};
   ei_new_tracker();
   g_ei.tid = nullptr;
   g_ei.stop_logged = false;
   g_ei.s = {};
-  g_ei.n_draw = g_ei.s_draw = g_ei.miss_logged = 0;
+  g_ei.n_draw = g_ei.s_draw = g_ei.miss_logged = g_ei.broken_logged = 0;
   g_ei.dev.store(nullptr);
 }
 
 // 有節點猜錯：記下來，並讓這條 command buffer 所在的那一幀不送
 void ei_after(Cb *c) {
   if (g_ei.t.healing()) vs_taint(c, kTaintInter);
-  if (g_ei.t.stats().miss == g_ei.miss_logged) return;
-  g_ei.miss_logged = g_ei.t.stats().miss;
-  const auto &m = g_ei.t.last_miss();
-  auto it = g.images.find(m.img);
-  logfmt("[VIPLE-DUAL-INTER] wrong guess #%llu: image %ux%u fmt=%d is valid on GPU mask %u but mask %u was needed; pass %016llx goes back to both GPUs and this pair is not sent", (unsigned long long) g_ei.miss_logged,
-    it == g.images.end() ? 0 : it->second.w, it == g.images.end() ? 0 : it->second.h, it == g.images.end() ? 0 : (int) it->second.format, (unsigned) m.valid, (unsigned) m.need, (unsigned long long) m.key);
   if (g_ei.t.off() && !g_ei.stop_logged) {
     g_ei.stop_logged = true;
     logf("[VIPLE-DUAL-INTER] stopped: too many wrong guesses; every pass is drawn on both GPUs from now on");
   }
+  if (g_ei.t.stats().miss == g_ei.miss_logged) return;
+  g_ei.miss_logged = g_ei.t.stats().miss;
+  const auto &m = g_ei.t.last_miss();
+  if (!m.key) return;  // 切斷撤回：ei_cut_note 記
+  auto it = g.images.find(m.img);
+  logfmt("[VIPLE-DUAL-INTER] wrong guess #%llu: image %ux%u fmt=%d is valid on GPU mask %u but mask %u was needed; pass %016llx goes back to both GPUs and this pair is not sent", (unsigned long long) g_ei.miss_logged,
+    it == g.images.end() ? 0 : it->second.w, it == g.images.end() ? 0 : it->second.h, it == g.images.end() ? 0 : (int) it->second.format, (unsigned) m.valid, (unsigned) m.need, (unsigned long long) m.key);
 }
 
 // 任何一個顏色 XR swapchain（投影層以外的也算：平面層的內容兩張卡都要）
@@ -276,6 +287,149 @@ void ei_cov_poll() {
   }
 }
 
+// ---------------------------------------------------------------- 量測式切斷（VIPLE_MIRROR_INTER=2）
+
+// 目前這一筆（那一層的第一筆）能不能當成蓋滿整張。蓋不蓋得滿由 query 決定，這裡擋的是 query 看不出來的，與一看就知道不會滿的
+uint8_t ei_cut_no(const Cb *c, uint64_t pf) {
+  using namespace viple_dual_inter;
+  if (!c->ei_want) return kCutAttachments;
+  if (c->draw_inst != 1 || (c->draw_vtx != 3 && c->draw_vtx != 4 && c->draw_vtx != 6)) return kCutDraw;
+  if (!(pf & kEiCb) || (pf & kEiCbPart)) return kCutBlend;
+  if (ei_uses_depth(c, pf)) return kCutDepth;
+  if (!(pf & kEiShader) || (pf & kEiHidden)) return kCutShader;
+  if (pf & kEiKills) return kCutDiscard;
+  if (c->ei_outs & ~(uint8_t) (pf >> kEiOuts)) return kCutOutputs;
+  const auto &v = c->vps[0];
+  const auto &r = c->scissors[0];
+  if (!c->nvp || !c->nsc || !full_view(v.x, v.y, v.width, v.height, r.offset.x, r.offset.y, r.extent.width, r.extent.height, c->ei_w, c->ei_h)) return kCutView;
+  return !c->aq.empty() || c->q_active || c->xfb_on ? kCutQuery : kCutOk;
+}
+
+void ei_cut_fail(const char *why) {
+  if (!g_ei.t.cutting()) return;
+  g_ei.t.cut_stop();
+  logfmt("[VIPLE-DUAL-INTER] cut stopped: %s; kept content counts as read from now on, pairs up to frame %llu are not sent", why, (unsigned long long) g_ei.t.frame() + viple_dual_inter::kHealFrames - 1);
+}
+
+bool ei_cut_pool(bool b) {
+  if (g_eiq.failed || g_eiq.pool[b]) return !g_eiq.failed;
+  Disp &d = own_disp(b);
+  const auto q0 = fn2<PFN_vkCmdBeginQuery>(2, "vkCmdBeginQuery");
+  const auto q1 = fn2<PFN_vkCmdEndQuery>(3, "vkCmdEndQuery");
+  VkQueryPoolCreateInfo ci {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+  ci.queryType = VK_QUERY_TYPE_OCCLUSION;
+  ci.queryCount = viple_dual_inter::CutSlots::kN;
+  if (g.occl_precise && d.create_qp && d.get_query && d.cmd_reset_q && d.fence_status && (b ? q0.b && q1.b : q0.a && q1.a) && d.create_qp(b ? g.dev_b : devA(), &ci, nullptr, &g_eiq.pool[b]) == VK_SUCCESS) return true;
+  g_eiq.pool[b] = VK_NULL_HANDLE;
+  g_eiq.failed = true;
+  logfmt("[VIPLE-DUAL-INTER] cut not available: no precise occlusion query on GPU %d", b ? 2 : 1);
+  return false;
+}
+
+// BeginRendering 之前：在實際會畫的那張卡（兩張都畫時量第一張）拿一格、重設。拿不到就不切，那一筆照舊算讀到
+void ei_cut_arm(Cb *c) {
+  if (!c->app || !c->ei_want || !c->aq.empty() || c->q_active || c->xfb_on || !g_ei.t.want_cover(c->ei)) return;
+  const bool b = c->ei.exec == 2;
+  if ((b && !(c->b_recording && c->b && c->b_ok && c->skip_rp == 0)) || !ei_cut_pool(b)) return;
+  c->ei_cut = g_eiq.slots.take(b, c->ei.key, g_ei.t.frame());
+  if (!c->ei_cut.id) return;
+  g_eiq.used = true;
+  if (b) g.B.cmd_reset_q(c->b, g_eiq.pool[1], (uint32_t) c->ei_cut.i, 1);
+  else g.A.cmd_reset_q(c->app, g_eiq.pool[0], (uint32_t) c->ei_cut.i, 1);
+}
+void ei_cut_begin(Cb *c, uint64_t sig, bool claim) {
+  g_eiq.slots.measure(c->ei_cut, sig, c->ei_want, claim);
+  c->ei_cuts.push_back(c->ei_cut);
+  c->ei_con = true;
+  const auto f = fn2<PFN_vkCmdBeginQuery>(2, "vkCmdBeginQuery");
+  if (c->ei_cut.b) bq_call(f.b, c->b, g_eiq.pool[1], (uint32_t) c->ei_cut.i, (VkQueryControlFlags) VK_QUERY_CONTROL_PRECISE_BIT);
+  else f.a(c->app, g_eiq.pool[0], (uint32_t) c->ei_cut.i, VK_QUERY_CONTROL_PRECISE_BIT);
+}
+// 下一筆 draw、清除、應用程式自己的 query 或這一層結束之前
+void ei_cut_end(Cb *c) {
+  if (!c->ei_cut.id) return;
+  if (c->ei_con) {
+    const auto f = fn2<PFN_vkCmdEndQuery>(3, "vkCmdEndQuery");
+    if (c->ei_cut.b) bq_call(f.b, c->b, g_eiq.pool[1], (uint32_t) c->ei_cut.i);
+    else f.a(c->app, g_eiq.pool[0], (uint32_t) c->ei_cut.i);
+  } else {
+    HotLock lk(g.mu);
+    g_eiq.slots.drop(c->ei_cut);
+  }
+  c->ei_cut = {};
+  c->ei_con = false;
+}
+// 有節點不再切：最多記 16 個
+void ei_cut_note(const Cb *c, const char *why) {
+  const auto n = g_ei.t.stats().cut_broken;
+  if (n == g_ei.broken_logged) return;
+  g_ei.broken_logged = n;
+  if (n <= 16)
+    logfmt("[VIPLE-DUAL-INTER] cut withdrawn #%llu: pass %016llx on %ux%u no longer qualifies (%s, %u verts x%u); its kept content counts as read%s", (unsigned long long) n, (unsigned long long) c->ei.key, c->ei_w, c->ei_h, why,
+      c->draw_vtx, c->draw_inst, g_ei.t.healing() ? ", this pair is not sent" : "");
+}
+
+// 以下三個在送出那邊（拿著外層鎖）
+void ei_cut_sent(Cb *c, uint64_t seq, bool b) {
+  if (c->ei_fr) g_eiq.fr = std::exchange(c->ei_fr, 0);
+  if (c->ei_cuts.empty()) return;
+  HotLock lk(g.mu);
+  bool ok = true;
+  for (const auto &r : c->ei_cuts) ok = g_eiq.slots.sent(r, seq, !r.b || b) && ok;
+  c->ei_cuts.clear();
+  if (!ok) ei_cut_fail("a measured draw did not reach the second GPU");
+}
+void ei_cut_lost(uint64_t seq, bool b) {
+  if (!g_eiq.used || g_ei.dev.load(std::memory_order_relaxed) != t_dev) return;
+  HotLock lk(g.mu);
+  if (g_eiq.slots.lost(seq, b)) ei_cut_fail("a measured submission did not run");
+}
+bool ei_sub_done(bool b, uint64_t seq) {
+  for (const auto &s : g.s1b_subs) {
+    if (s.seq != seq) continue;
+    if (!s.sent) return false;
+    if (b ? s.b_done : s.a_done) return true;
+    const VkFence f = b ? s.fb : s.fa;
+    return f && own_disp(b).fence_status(b ? g.dev_b : devA(), f) == VK_SUCCESS;
+  }
+  return true;
+}
+void ei_cut_poll() {
+  using namespace viple_dual_inter;
+  if (!g_eiq.used || g_ei.dev.load(std::memory_order_relaxed) != t_dev) return;
+  HotLock lk(g.mu);
+  if (g.split_off || g.b_failed || b_fault_now() != BFault::None) {  // 第二張卡的結果讀不到了。停分眼之後由第一張卡接手（§DUAL-BFAIL）
+    g_eiq.slots.clear();
+    return ei_cut_fail("the second GPU stopped");
+  }
+  g_eiq.slots.poll(g_ei.t.frame(), ei_sub_done,
+    [](bool b, int i, uint64_t *got) {
+      uint64_t v[2] {};
+      const VkResult r = own_disp(b).get_query(b ? g.dev_b : devA(), g_eiq.pool[b], (uint32_t) i, 1, sizeof v, v, sizeof v, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+      *got = v[0];
+      return r == VK_SUCCESS && v[1];
+    },
+    [](const CutSlots::Slot &s, bool b, uint64_t got) {
+      if (!s.claim) return g_ei.t.cover(s.key, got, s.want, s.sig);
+      const bool was = g_ei.t.cutting();
+      if (g_ei.t.cut_result(got, s.want) || g_eiq.logs++ >= 8) return;
+      logfmt("[VIPLE-DUAL-INTER] cut was wrong: pass %016llx covered %llu of %llu samples on GPU %d in frame %llu; %s", (unsigned long long) s.key, (unsigned long long) got, (unsigned long long) s.want, b ? 2 : 1,
+        (unsigned long long) s.frame, was ? "nothing is cut from now on and pairs are held until both GPUs have redrawn" : "already stopped");
+    });
+}
+// 兩眼都畫完、要送出去之前：這一對以前「當成蓋滿」的每一筆都要核對過
+bool ei_send_ok(State::CapFrame *f) {
+  if (!g_eiq.used || g_ei.dev.load(std::memory_order_relaxed) != t_dev) return true;
+  HotLock lk(g.mu);
+  ei_cut_poll();
+  const bool wait = g_eiq.slots.pending(f->ei_seq);
+  g_eiq.late = wait ? g_eiq.late + 1 : 0;
+  if (g_eiq.late >= 8) ei_cut_fail("results are still missing when pairs are ready");
+  if (!wait && g_ei.t.may_send(f->ei_fr)) return true;
+  g_eiq.held++;
+  return false;
+}
+
 uint64_t ei_shape(const Img &im) { return ((uint64_t) im.w << 40) ^ ((uint64_t) im.h << 16) ^ ((uint64_t) im.format << 4) ^ im.samples; }
 
 // BeginRendering：mp_begin_rp 之後（已知眼別的它分好了）、vs_rp 之前。呼叫端拿著 g.mu
@@ -284,6 +438,7 @@ void ei_rp(Cb *c, const VkRenderingInfo *info) {
   if (g_ei.on <= 0) return;  // 沒開：c->ei 從開始錄就是空的
   c->ei = {};
   c->ei_q = -1;
+  c->ei_want = 0;
   if (!ei_live()) return;
   static thread_local char me;
   if (!g_ei.tid) g_ei.tid = &me;
@@ -367,15 +522,20 @@ void ei_rp(Cb *c, const VkRenderingInfo *info) {
   const bool defer = !odd && !(info->flags & VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT);
   const uint8_t s = g_ei.t.begin(c->ei, a, n, odd ? 0 : c->mp_tag, desktop, ((uint64_t) info->renderArea.extent.width << 32) | info->renderArea.extent.height, may, defer);
   c->ei_dirty = 1;  // 前面的繪圖層綁的 set 這一層可能沒重綁就直接用
-  if (g_ei.on == 1 && !odd && s == 3 && c->ei.kind == Ctx::Node && c->ei.npend) {
+  if ((g_ei.on == 1 || g_ei.t.cutting()) && !odd && c->ei.kind == Ctx::Node && c->ei.npend) {
     // 蓋滿要涵蓋每一張保留的顏色：尺寸與樣本數都一樣才量
     const Img *one = nullptr;
-    bool same = true;
+    bool same = info->colorAttachmentCount <= 8;
     for (int i = 0; i < n; i++)
       if (at[i].color) same = same && (!one || (one->w == at[i].im->w && one->h == at[i].im->h && one->samples == at[i].im->samples)), one = at[i].im;
     if (one && same && info->renderArea.offset.x == 0 && info->renderArea.offset.y == 0 && info->renderArea.extent.width >= one->w && info->renderArea.extent.height >= one->h) {
+      c->ei_w = one->w, c->ei_h = one->h;
       c->ei_want = (uint64_t) one->w * one->h * std::max<uint32_t>(1, one->samples);
-      ei_cov_arm(c);
+      c->ei_outs = 0;
+      for (uint32_t i = 0; i < info->colorAttachmentCount; i++)
+        if (info->pColorAttachments[i].imageView) c->ei_outs |= (uint8_t) (1u << i);
+      if (g_ei.on == 1) ei_cov_arm(c);
+      else ei_cut_arm(c);
     }
   }
   if (s != 3) {
@@ -395,6 +555,7 @@ void ei_end_rp(Cb *c) {
   if (c->ei.kind == viple_dual_inter::Ctx::None) return;
   HotLock lk(g.mu);
   ei_cov_end(c);
+  ei_cut_end(c);
   if (c->ei.want != 3) g_ei.n_draw += c->mp_draws;
   g_ei.t.end(c->ei, c->mp_draws);
 }
@@ -404,6 +565,7 @@ void ei_clear_att(Cb *c, uint32_t na, const VkClearAttachment *atts, uint32_t nr
   using namespace viple_dual_inter;
   if (g_ei.on <= 0 || c->ei.kind == Ctx::None || !ei_live() || !atts || !rects) return;
   ei_cov_end(c);
+  ei_cut_end(c);
   struct {
     uint64_t img;
     VkImageAspectFlags got;
@@ -441,12 +603,14 @@ void ei_clear_att(Cb *c, uint32_t na, const VkClearAttachment *atts, uint32_t nr
     g_ei.t.note_clear(c->ei, seen[i].img, w, h, whole);
     g_ei.t.clear_att(c->ei, seen[i].img, whole);
   }
+  ei_cut_note(c, "cleared in part");
   ei_after(c);
 }
 
 // 第二張卡上這一層 begin 失敗：第一張卡把整層畫完，之後不再分
 void ei_b_fail(Cb *c) {
   if (c->ei.exec == 3) return;
+  ei_cut_end(c);
   c->mp_side = 2;
   c->mp_eye_side = false;
   c->rp_eye = false;
@@ -459,16 +623,24 @@ void ei_draw(Cb *c) {
   using namespace viple_dual_inter;
   const uint8_t dirty = std::exchange(c->ei_dirty, (uint8_t) 0);
   if (c->ei_qon) ei_cov_end(c);  // 量的只有第一筆
+  if (c->ei_con) ei_cut_end(c);
   if (c->ei.kind == Ctx::None) return;
   HotLock lk(g.mu);
   if (!ei_live()) return;
   const uint64_t *pi = c->cur_pipe ? g.ei_pipes.get(K(c->cur_pipe)) : nullptr;
   const uint64_t pf = pi ? *pi : 0;
   const bool seen = (pf & kEiShader) && !(pf & kEiHidden);  // 每一支 shader 都看得到
+  uint64_t sig = 0;
+  bool claim = false;
   if (c->ei.npend) {
     const bool blend_known = (pf & kEiCb) || (pf & kEiCbPart);
     g_ei.t.note_draw(c->ei, c->draw_inst ? c->draw_vtx : 0, c->draw_inst, !blend_known ? 0 : (pf & kEiCbPart) ? 2 : 1);
-    g_ei.t.draw(c->ei, ei_uses_depth(c, pf));
+    const uint8_t no = g_ei.on == 1 || g_ei.t.cutting() ? ei_cut_no(c, pf) : (uint8_t) kCutQuery;
+    if (g_ei.on == 1) g_ei.t.note_cut(c->ei, no);
+    // 第二張卡的這一層沒有 begin 起來就不能在它上面量
+    if (c->ei_cut.id && no == kCutOk && (!c->ei_cut.b || (c->b_rp && c->skip_rp == 0 && c->b_recording))) sig = mix(c->draw_vtx, c->ei_outs) | 1;
+    claim = g_ei.t.draw(c->ei, ei_uses_depth(c, pf), sig);
+    ei_cut_note(c, no ? cut_no_name(no) : sig ? "other draw" : "no query");
   }
   if (c->xfb_on) g_ei.t.effect(c->ei);
   if (dirty & 1) {
@@ -484,7 +656,11 @@ void ei_draw(Cb *c) {
     for (auto &s : c->push_stor) g_ei.t.read(c->ei, s.img, kByOpaque);
   }
   if (c->ei_q >= 0) ei_cov_begin(c, pf);
-  if (c->ei.npend || c->ei_qon) c->ei_dirty = 2;  // 下一筆也要進來
+  if (c->ei_cut.id) {
+    if (sig) ei_cut_begin(c, sig, claim);
+    else ei_cut_end(c);
+  }
+  if (c->ei.npend || c->ei_qon || c->ei_con) c->ei_dirty = 2;  // 下一筆也要進來
   ei_after(c);
 }
 
@@ -531,11 +707,13 @@ void ei_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss
   using namespace viple_dual_inter;
   if (g_ei.on == 0) return;
   if (g_ei.on < 0) {
-    g_ei.on = ei_cfg();
+    const int v = ei_cfg();
+    g_ei.cut = v == 3;
+    g_ei.on = std::min(v, 2);
     if (mp_mode() != 1 || !g.out_local) g_ei.on = 0;
     if (g_ei.on) {
       ei_new_tracker();
-      logfmt("[VIPLE-DUAL-INTER] intermediate textures by eye: %s (VIPLE_MIRROR_INTER)", g_ei.on == 2 ? "split" : "probe only");
+      logfmt("[VIPLE-DUAL-INTER] intermediate textures by eye: %s (VIPLE_MIRROR_INTER)", g_ei.cut ? "split, first draws that cover everything cut the old content" : g_ei.on == 2 ? "split" : "probe only");
     }
     if (!g_ei.on) return;
   }
@@ -565,7 +743,10 @@ void ei_xfer(Cb *c, VkImage src, VkImage dst, const VkImageSubresourceLayers &ss
   const bool whole = D.layers == 1 && D.mips == 1 && D.depth == 1 && w >= D.w && h >= D.h && (ds.aspectMask & vs_aspect(D.format)) == vs_aspect(D.format);
   g_ei.t.copy(K(src), {K(dst), !whole, ei_trackable(K(dst), D), ei_shape(D)}, eyes, D.proxy, whole, mix(((uint64_t) w << 32) | h, ((uint64_t) ss.baseArrayLayer << 32) | ss.mipLevel));
   ei_after(c);
-  if (sc && g_ei.t.submit_eyes(eyes) && g_ei.on == 1) ei_cov_poll();
+  const uint64_t fr = g_ei.t.frame();
+  if (!sc || !g_ei.t.submit_eyes(eyes)) return;
+  if (g_ei.on == 1) ei_cov_poll();
+  if (c && g_ei.cut) c->ei_fr = fr;  // 這條 command buffer 送出去時，第 fr 幀就齊了
 }
 
 void ei_clear(VkImage img, uint32_t n, const VkImageSubresourceRange *ranges) {
@@ -676,9 +857,9 @@ void ei_report_images() {
     if (!t.keeps || t.clr == Touch::ClearWhole) std::snprintf(draw, sizeof draw, "-");  // 舊內容用不到，第一筆畫什麼不重要
     else if (t.drawn) std::snprintf(draw, sizeof draw, "%u verts x%u %s", t.vtx, t.inst, kBlend[t.blend < 3 ? t.blend : 0]);
     if (cov >= 0) std::snprintf(cover, sizeof cover, "%d.%d%%", cov / 10, cov % 10);
-    logfmt("[VIPLE-DUAL-INTER] tex %zu: %ux%u fmt=%d samples=%u usage=0x%x passes/frame=%.1f/%.1f/%.1f | second eye starts with %s load=%s layout=%d cleared=%s(%ux%u) first-draw=%s covers=%s | blocked by %s", i + 1, im.w, im.h,
+    logfmt("[VIPLE-DUAL-INTER] tex %zu: %ux%u fmt=%d samples=%u usage=0x%x passes/frame=%.1f/%.1f/%.1f | second eye starts with %s load=%s layout=%d cleared=%s(%ux%u) first-draw=%s covers=%s cut=%s | blocked by %s", i + 1, im.w, im.h,
       (int) im.format, (unsigned) im.samples, (unsigned) im.usage, x.w[0] / d, x.w[1] / d, x.w[2] / d, kHow[t.how < 6 ? t.how : 0], t.how != Touch::Pass ? "-" : t.load < 3 ? kLoad[t.load] : "none", (int) t.layout, kClr[t.clr < 3 ? t.clr : 0],
-      t.cw, t.ch, draw, cover, why.c_str());
+      t.cw, t.ch, draw, cover, !t.keeps || t.clr == Touch::ClearWhole || !t.drawn ? "-" : cut_no_name(g_ei.t.cut_no_of(t.key)), why.c_str());
   }
   g_ei.t.next_window();
 }
@@ -693,6 +874,9 @@ void ei_stats(double df) {
          "| kept-from-other-eye=%.1f/frame wrong=%llu",
     g_ei.t.off() ? "stopped" : g_ei.on == 2 ? "split" : "probe", (t.nodes - g_ei.s.nodes) / d, (t.split_a - g_ei.s.split_a) / d, (t.split_b - g_ei.s.split_b) / d, (g_ei.n_draw - g_ei.s_draw) / d, s.keys, s.left, s.right, s.both,
     s.unread, s.learning, s.bad, s.by[0], s.by[1], s.by[2], s.by[3], s.by[4], s.by[5], s.by[6], s.by[7], (t.keep_cross - g_ei.s.keep_cross) / d, (unsigned long long) t.miss);
+  if (g_ei.cut)
+    logfmt("[VIPLE-DUAL-INTER] cut %s: passes trusted=%u measuring=%u never=%u | cut/frame=%.1f checked=%llu not-covered=%llu withdrawn=%llu in-flight=%zu pairs-held=%llu", g_ei.t.cutting() ? "on" : "stopped", s.cut, s.cut_learn, s.cut_never,
+      (t.cuts - g_ei.s.cuts) / d, (unsigned long long) t.cut_ok, (unsigned long long) t.cut_fail, (unsigned long long) t.cut_broken, g_eiq.slots.live(), (unsigned long long) g_eiq.held);
   g_ei.s = t;
   g_ei.s_draw = g_ei.n_draw;
   if (g_ei.on == 1) ei_report_images();
