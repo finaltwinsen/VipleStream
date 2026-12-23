@@ -1023,10 +1023,19 @@ function Write-DurableFile([string]$path, [byte[]]$bytes) {
 }
 # 一次改名蓋過去（同一個磁碟區的 NTFS 是單一步驟）：目的路徑上任何時候都有一份完整的檔案。做不到回 $false、什麼都沒動。
 # 不用 [IO.File]::Replace：它分成兩次改名，中途失敗會留下缺檔。
-function Move-OverFile([string]$src, [string]$dst) {
+# §REVIEW-1224 M1#3：正在執行的檔案蓋不過去，除非它還有別的名字。給了 $aside 就先替目的檔多做一個硬連結（正在執行的那一份留在那裡），
+# 再蓋一次。以前改走兩次改名，中間那幾毫秒路徑上沒有檔案。磁碟不支援硬連結時回 $false，由呼叫端退回舊做法。
+function Move-OverFile([string]$src, [string]$dst, [string]$aside = '') {
     if (-not (Test-Path -LiteralPath $dst -PathType Leaf) -or -not (Initialize-NativeHelpers)) { return $false }
     # 1＝MOVEFILE_REPLACE_EXISTING、8＝MOVEFILE_WRITE_THROUGH
-    try { return [VipleSelfUpdate.Native]::MoveFileExW($src, $dst, 9) } catch { return $false }
+    try {
+        if ([VipleSelfUpdate.Native]::MoveFileExW($src, $dst, 9)) { return $true }
+        if (-not $aside -or -not [VipleSelfUpdate.Native]::CreateHardLinkW($aside, $dst, [IntPtr]::Zero)) { return $false }
+        if ([VipleSelfUpdate.Native]::MoveFileExW($src, $dst, 9)) { return $true }
+        Remove-Item -LiteralPath $aside -Force -ErrorAction SilentlyContinue
+    }
+    catch {}
+    return $false
 }
 # 剛放好的檔案逐一寫進磁碟。要在啟動 server 之前做：之後執行檔與載入的 DLL 不能用寫入模式開。
 function Sync-PlacedFiles($entries) {
@@ -1124,8 +1133,9 @@ function Invoke-Rollback($renamedList, $createdList, [string]$stamp, [bool]$tole
                 Write-RollbackLog ('ERROR: rollback backup missing: ' + $old + ' (target ' + $dst + ')')
                 continue
             }
-            # 服務程式一步換回去：斷電後它還要能起來做還原。它正在執行（由它自己叫起還原）時換不了，照下面一般的做法
-            if ((Split-Path -Leaf $dst) -eq 'viplestream-svc.exe' -and (Move-OverFile $old $dst)) {
+            # 服務程式一步換回去：斷電後它還要能起來做還原。由它自己叫起還原時它正在執行，換下來的那一份留到下一次更新才刪。
+            # 做不到（磁碟不支援硬連結）才照下面一般的做法
+            if ((Split-Path -Leaf $dst) -eq 'viplestream-svc.exe' -and (Move-OverFile $old $dst (New-OldBackupPath $dst ($stamp + '-rb')))) {
                 $script:rollbackDone++
                 continue
             }
@@ -1289,6 +1299,7 @@ function Initialize-NativeHelpers {
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint WTSGetActiveConsoleSessionId();
 [System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern uint SetErrorMode(uint mode);
 [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool MoveFileExW(string src, string dst, uint flags);
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] public static extern bool CreateHardLinkW(string link, string existing, System.IntPtr reserved);
 '@
         }
         return $true
@@ -2353,13 +2364,13 @@ try {
             Write-DurableFile $svcOld ([IO.File]::ReadAllBytes($svcDst))
             Add-SwapJournal 'R' $svcDst $svcOld
             $script:renamed += ,@($svcDst, $svcOld)
-            if (-not (Move-OverFile $svcNew $svcDst)) {
-                # 退一步：兩次改名，中間只有幾毫秒
-                $svcAside = New-OldBackupPath $svcDst $ts
+            $svcAside = New-OldBackupPath $svcDst $ts
+            if (-not (Move-OverFile $svcNew $svcDst $svcAside)) {
+                # 退一步（磁碟不支援硬連結）：兩次改名，中間只有幾毫秒
                 Move-Item -LiteralPath $svcDst -Destination $svcAside -Force
                 Move-Item -LiteralPath $svcNew -Destination $svcDst -Force
-                Remove-Item -LiteralPath $svcAside -Force -ErrorAction SilentlyContinue
             }
+            Remove-Item -LiteralPath $svcAside -Force -ErrorAction SilentlyContinue
             Log 'updated tools\viplestream-svc.exe'
         }
         else {
