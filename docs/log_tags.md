@@ -4489,6 +4489,7 @@ client：
 - client `[VIPLE-HTTP] <主機名稱> - stored certificate removed at the user's request, pairing starts over`（2.1.194 起；Android 沒有主機名稱）：使用者在「身分不同」的對話框選了重新配對，記下的憑證已清掉，接著走第一次配對的流程。
 - client `[VIPLE-HTTP] host certificate was reissued with the same key - updating the pinned copy`（2.1.193 起）：主機用同一把金鑰換了自簽憑證，client 更新記下的那一份，不必重新配對。
 - client `[VIPLE-HTTP] <指令> response larger than N bytes - aborted`：回應超過上限就中止。明文 HTTP（沒有驗證過身分的 `/serverinfo`、`/pair`）是 128 KiB（2.1.193 起，以前 16 MiB），配對過的 HTTPS 是 16 MiB。
+- client `[VIPLE-HTTP] <指令> unexpected redirect, httpStatus: N`（§REVIEW-1224，2.1.196 起，只有桌面與頭盔 client）：主機回了轉址。主機與中繼的端點都不用轉址，client 不跟隨、當成請求失敗；正常情況不會出現。Android 不記這一行，照一般的 HTTP 錯誤狀態處理。
 - client `[VIPLE-HTTP] "launch"|"resume" failed before the connection was up (error N after N ms) - retry N of 2 in N ms`（§LAUNCH-CONNECT-RETRY，LD-020，2.1.187 起；`nvhttp.cpp`、`launchconnectretry.h`）：TLS 交握完成之前、3 秒內就失敗的 `/launch`、`/resume` 自動再送，最多兩次（隔 400、1200 毫秒）。請求還沒送出去，不會重複開 app；交握完成後才失敗的不重送。都失敗才走 relay 或顯示錯誤。
 - Android 報告的 logcat（§LOGHYG-ANDROID-STATS，2.1.187 起；`LogDrop.java`）：小米系統每 5 秒一行的 `MediaCodec … [video-debug-dec] state N Stats …`，沒有丟幀也有輸出時每分鐘只留一行；`Drop` 不是 0、`Render:0` 或 `DQout:0` 的全部保留。
 - Android `[VIPLE-OVERLAY] modifier resync: dropping stale modifierFlags=0x… (key=… down=… meta=0x…)`、`metaState lacks the modifier being pressed …`（§MOD-RESYNC，2.1.35 起）：自己記的修飾鍵狀態與系統回報的不一致（放開事件被系統攔走）時清掉殘留；裝置回報的 metaState 不可信時停用這個校正。
