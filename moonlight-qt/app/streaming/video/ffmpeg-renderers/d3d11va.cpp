@@ -104,6 +104,7 @@ D3D11VARenderer::D3D11VARenderer(int decoderSelectionPass)
 {
     m_ContextLock = SDL_CreateMutex();
     m_RenderLock = SDL_CreateMutex();
+    m_FRUCPaused = FlatMv::userPaused();  // §FRUC-SESSION：換螢幕重建渲染器時，使用者關掉的補幀不可以自己回來
 
     DwmEnableMMCSS(TRUE);
 
@@ -170,9 +171,53 @@ UINT D3D11VARenderer::frucHoldRefreshes(int presents, bool realFirst)
     if (m_FrucHoldTrips >= 2 || (!realFirst && !m_DecoderParams.enableVsync)) {
         return 1;
     }
-    const int tripleFps = FlatMv::tripleHostFps();  // 三倍場次降成兩倍時主機會改送的幀率
-    return static_cast<UINT>(FrucPresentPace::holdRefreshes(m_FrucDisplayHz, tripleFps > 0 ? tripleFps : m_StreamFps,
+    const int hostFps = FlatMv::hostFps();  // 降級、停補後恢復時主機會改送別的幀率，不能用開場的
+    return static_cast<UINT>(FrucPresentPace::holdRefreshes(m_FrucDisplayHz, hostFps > 0 ? hostFps : m_StreamFps,
                                                             presents, realFirst ? 4 : 2));
+}
+
+// §FRUC-SESSION：開始或停止補幀。繪製執行緒，在這一張開始畫之前呼叫。
+// 停補時不釋放補幀資源：使用者按快速鍵要能馬上恢復。
+void D3D11VARenderer::setInterpolating(bool on)
+{
+    if (m_FrucInterpolate.exchange(on) == on) {
+        return;
+    }
+    // 補幀時一張來源畫面要排兩、三張；直接顯示只排一張，跟沒開補幀的場次一樣，不多等一格
+    const UINT latency = on ? 3 : 1;
+    const HRESULT hr = m_SwapChain->SetMaximumFrameLatency(latency);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-FRUC] interpolation %s: SwapChain max frame latency set to %u%s",
+                on ? "on" : "off", latency, FAILED(hr) ? " (failed)" : "");
+    if (on) {
+        m_SrvFruc->restart();
+        // 三倍降級的量測從頭來（停補前的時間不能用）；降級的時間要留著，升回的冷卻才會照算
+        const uint64_t lastDowngradeMs = m_SrvLastDowngradeMs;
+        resetSrvTripleState();
+        m_SrvLastDowngradeMs = lastDowngradeMs;
+        std::fill(std::begin(m_RecentGapsMs), std::end(m_RecentGapsMs), 0.0);
+        m_FrucPaceDirty = true;  // §REVIEW-1224 P6-1／P6-2：送出佇列平常的高度與每張亮幾格重新學
+    }
+    else {
+        m_PresentInterp.lastPresent = {};  // 統計：恢復後的第一張不把停補的那一段算成間隔
+    }
+}
+
+// §FRUC-SESSION：停補後，把等待物件多出來的格數拿掉。繪製執行緒，在這一張送出之前呼叫。
+// 等待物件是計數的：每送出一張、顯示完就加一格，waitToRender() 每張真實畫面只拿走一格。補幀時一次送兩、三張，格數
+// 越積越多，SetMaximumFrameLatency(1) 也不會收回（2026-12-23 實測）。不拿掉的話停補後 waitToRender() 永遠不等，
+// 畫面的節拍就跟沒開補幀的場次不同。這一張手上的那格要等它顯示完才會還回來，所以現在還拿得到的都是多的。
+void D3D11VARenderer::drainLatencyTokens()
+{
+    if (!m_FrameLatencyWaitableObject) {
+        return;
+    }
+    // 補幀跑了一小時會有二十萬格以上，一次約 0.25 us；分成好幾張拿，不要讓哪一張停住
+    for (int i = 0; i < 1000; i++) {
+        if (WaitForSingleObjectEx(m_FrameLatencyWaitableObject, 0, FALSE) != WAIT_OBJECT_0) {
+            break;
+        }
+    }
 }
 
 // §B-DUMP-D3D11 2026-05-07 — in-renderer dump of swapchain backbuffer.
@@ -1496,72 +1541,58 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         m_LastColorTrc = frame->color_trc;
     }
 
-    // VipleStream: Apply deferred swap chain latency change (set by keyboard thread)
-    int pendingLatency = m_PendingSwapChainLatency.exchange(0);
-    if (pendingLatency > 0 && m_SwapChain) {
-        m_SwapChain->SetMaximumFrameLatency(pendingLatency);
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] SwapChain max frame latency set to %d", pendingLatency);
+    // §FRUC-SESSION：主機答應送向量才建補幀資源，在第一張畫面建。建不起來時下面的 resourcesOk 是 false，
+    // 狀態機會請主機改送完整幀率、提示使用者，這一場不再試。
+    // 不看使用者的設定與 VR：沒開補幀、VR 場次都不會跟主機要向量，expected() 一定是 false。
+    if (!m_SrvFruc && !m_FRUCInitFailed && FlatMv::expected()) {
+        m_FRUCInitFailed = !initFRUC();
     }
-
-    // VipleStream: Lazy-init FRUC on first frame (avoids CUDA context pollution from probing).
-    // v1.2.56: removed `frameRate <= 180` cap — same rationale as the
-    // matching cap removal in Session::initialize. m_DecoderParams.frameRate
-    // here is the POST-FRUC-halving value (i.e. what server actually sends),
-    // so for user-fps=244 it's 122, which used to slip through; for
-    // user-fps=360 it's 180 (still <=); only user-fps>360 would have
-    // tripped. Removing the gate future-proofs and makes the intent
-    // explicit: if the user enabled FRUC, initialize FRUC regardless of
-    // rate.
-    // §REVIEW-1104（診斷）：CLI 開串流時 D3D11 補幀從沒初始化，印一次這個閘門的每個條件
+    // §REVIEW-1104（診斷）：印一次補幀起不起得來的條件
     {
         static std::atomic<bool> s_FrucGateLogged{false};
-        bool expected = false;
-        if (s_FrucGateLogged.compare_exchange_strong(expected, true)) {
-            // §REVIEW-1119：%p 會把堆積位址寫進一般日誌。這個閘門只需要知道指標在不在。
+        if (!s_FrucGateLogged.exchange(true)) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] D3D11 gate (first frame): enable=%d vrFlags=0x%x fruc=%d generic=%d initFailed=%d hasPrefs=%d",
+                        "[VIPLE-FRUC] D3D11 gate (first frame): enable=%d vrFlags=0x%x planned=%d negotiated=%d ready=%d initFailed=%d paused=%d",
                         (int)StreamingPreferences::get(nullptr)->enableFrameInterpolation, (unsigned)LiGetVrFlags(),
-                        (int)(m_FRUC != nullptr), (int)(m_GenericFRUC != nullptr), (int)m_FRUCInitFailed,
-                        (int)(StreamingPreferences::get(nullptr) != nullptr));
-        }
-    }
-    // §VR：VR session 不做 FRUC（幀與 0x81 pose 一一對應，補幀會破壞配對）
-    // §PERF-R3（2026-11-26）：補幀關閉時這行每幀都會評到；get() 每次拿一次全域讀寫鎖。
-    // 偏好設定物件是行程內唯一、建立後不釋放的單例，指標存一次即可；欄位仍每幀即時讀，行為不變
-    static StreamingPreferences* const s_Prefs = StreamingPreferences::get(nullptr);
-    if (!m_FRUC && !m_GenericFRUC && !m_FRUCInitFailed
-        && s_Prefs->enableFrameInterpolation
-        && !(LiGetVrFlags() & VIPLE_VR_SF_ENABLED)) {
-        // v1.3.40: 1080p hard floor 移除（使用者明確要求）。
-        // 過去把 streamW>=1920 && streamH>=1080 當成「FRUC 至少 1080p」
-        // 的 minimum intent gate，但實務上：
-        //   - 720p 串流 + 90 fps 也想要 client-side interp
-        //   - Generic 後端不依賴 1080p（compute shader
-        //     dispatch 維度跟 stream resolution 一致，dispatch 比 1080p
-        //     小只會更快）
-        //   - 真正會擋的是 GPU watchdog（4K iGPU TDR 已在 initFRUC 內部
-        //     有 cap），不是 720p 太小
-        // 直接呼叫 initFRUC()，讓 backend cascade 自己決定能不能跑。
-        // 如果 initFRUC 失敗才顯示 overlay。
-        if (!initFRUC()) {
-            m_FRUCInitFailed = true;
-            if (Session::get()) {
-                Session::get()->getOverlayManager().updateOverlayText(
-                    Overlay::OverlayStatusUpdate,
-                    "Frame interpolation is not available on this device");
-                Session::get()->getOverlayManager().setOverlayState(
-                    Overlay::OverlayStatusUpdate, true);
-                // Restore server FPS to original (we halved it at start for FRUC)
-                if (Session::get()->getOriginalFps() > 0) {
-                    LiRequestFpsChange(Session::get()->getOriginalFps());
-                }
-            }
+                        (int)FlatMv::planned(), (int)FlatMv::expected(), (int)(m_SrvFruc != nullptr),
+                        (int)m_FRUCInitFailed, (int)m_FRUCPaused.load());
         }
     }
 
+    const uint64_t now = SDL_GetTicks();
+    LARGE_INTEGER nowQpc;
+    QueryPerformanceCounter(&nowQpc);
+    const double gapMs = m_LastRenderQpc.QuadPart != 0 && m_PresentQpcFreq.QuadPart != 0
+        ? 1000.0 * (double)(nowQpc.QuadPart - m_LastRenderQpc.QuadPart) / (double)m_PresentQpcFreq.QuadPart
+        : 0.0;
+    m_LastRenderQpc = nowQpc;
+    m_RenderFrameCount++;
+
+    // §FRUC-SESSION：這一張要不要補。停補、改幀率、恢復都由 FlatMv 的狀態機決定（streaming/frucsession.h），
+    // 這裡只交出上一張的結果並照做；停補也要每張呼叫，才看得出能不能恢復、完整幀率跟不跟得上。
+    {
+        FlatMv::FrameFacts facts;
+        facts.realGapMs = gapMs;
+        facts.warpMs = m_FrucWarpMs;
+        facts.gotVector = m_FrucGotVector;
+        facts.usedVectors = m_FrucUsedVectors;
+        facts.userPaused = m_FRUCPaused.load();
+        facts.resourcesOk = m_SrvFruc != nullptr;
+        facts.playRatio = !m_SrvFruc ? 0 : m_SrvTripleRequested && !m_SrvTripleDowngraded ? 3 : 2;
+        const FlatMv::FrameDecision decision = FlatMv::evaluateFrame(facts);
+        if (Session* session = Session::get()) {
+            session->applyFrucDecision(decision);
+        }
+        setInterpolating(decision.interpolate && m_SrvFruc != nullptr);
+        m_FrucGotVector = false;
+        m_FrucUsedVectors = false;
+        m_FrucWarpMs = 0.0;
+    }
+    const bool interpolate = m_FrucInterpolate.load();
+
     // §FLAT-FRUC-SRV（2026-12-01）：這一張的 server 向量（解碼執行緒從位元流剝出來的，key＝frame->pts）。
-    // 每一張都要取（跳過補幀的那幾張也一樣），連續性才判斷得出來：上一張不是幀號 −1 時向量對不上，改用零向量（＝平均）。
+    // 每一張都要取（跳過補幀、停補時也一樣），連續性才判斷得出來：上一張不是幀號 −1 時向量對不上，改用零向量（＝平均）。
+    // use＝false 只取出來記下幀號，不動 GPU；停補時狀態機也靠它知道向量回來了沒有。
     auto srvFeed = [&](bool use) {
         if (!m_SrvFruc) {
             return;
@@ -1590,6 +1621,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         }
         FlatMv::Field f;
         const bool got = frame->pts != AV_NOPTS_VALUE && FlatMv::take(frame->pts, f);
+        m_FrucGotVector = got && !(f.flags & (flat_mv_wire::k_flag_host_off | flat_mv_wire::k_flag_reset));
         bool ok = false;
         bool lowConf = false;
         if (got) {
@@ -1643,6 +1675,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             }
             else if (ok && got) {
                 st.used++;
+                m_FrucUsedVectors = true;
             }
             else {
                 st.fallbackBlend++;
@@ -1652,8 +1685,6 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             FlatMv::setEffectiveRatio(srvEffTriple ? 3 : 2);
             st.interpFrames += srvEffTriple ? 2u : 1u;
         }
-        m_SrvFramesSeen++;
-        FlatMv::maybeLog();
     };
 
     // VipleStream: Frame gap detection - detect late/dropped frames.
@@ -1667,34 +1698,29 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     // New policy: compare ROLLING-AVERAGE gap against a higher threshold
     // (2.5x expected). This tolerates isolated spikes from vsync waits while
     // still detecting sustained frame famine from a stalled connection.
-    uint64_t now = SDL_GetTicks();
-    uint64_t gap = (m_LastRenderTimeMs > 0) ? (now - m_LastRenderTimeMs) : 0;
-    uint32_t expectedMs = (m_DecoderParams.frameRate > 0) ? (1000 / m_DecoderParams.frameRate) : 33;
-    m_LastRenderTimeMs = now;
-    m_RenderFrameCount++;
-    // §FLAT-FRUC-SRV-AUTO：client 端體驗指標（真實出幀間隔、補幀 GPU 成本）交給共用的停用判斷
-    if (FlatMv::expected()) {
-        FlatMv::noteClientFrame((double)gap, (double)expectedMs, FlatMv::frucGpuMs(), m_SrvFruc != nullptr);
-    }
+    //
+    // §FRUC-SESSION：目標間隔用目前請主機送的幀率（降級、停補後會變），不用開場的。
+    const int hostFps = FlatMv::hostFps();
+    const double expectedMs = 1000.0 / (hostFps > 0 ? hostFps : m_StreamFps);
 
     // Update rolling window of recent gaps (skip bootstrap frames).
     if (m_RenderFrameCount > 2) {
-        m_RecentGapsMs[m_RecentGapsIdx] = gap;
+        m_RecentGapsMs[m_RecentGapsIdx] = gapMs;
         m_RecentGapsIdx = (m_RecentGapsIdx + 1) % FRUC_GAP_WINDOW;
     }
 
     // Average gap over the window (0 entries count as "haven't filled yet"
     // and are ignored, defaulting to expectedMs so we don't mis-flag boot).
-    uint64_t gapSum = 0;
+    double gapSum = 0.0;
     int gapN = 0;
-    for (int i = 0; i < FRUC_GAP_WINDOW; i++) {
-        if (m_RecentGapsMs[i] > 0) { gapSum += m_RecentGapsMs[i]; gapN++; }
+    for (double g : m_RecentGapsMs) {
+        if (g > 0.0) { gapSum += g; gapN++; }
     }
-    uint64_t gapAvg = (gapN > 0) ? (gapSum / gapN) : expectedMs;
+    const double gapAvg = gapN > 0 ? gapSum / gapN : expectedMs;
 
     // `frameLate` latches when the sustained gap exceeds 2.5x expected.
     // 10-frame warm-up stays to avoid tripping during decoder init.
-    bool frameLate = (m_RenderFrameCount > 10) && (gapAvg * 2 > expectedMs * 5);
+    bool frameLate = (m_RenderFrameCount > 10) && (gapAvg > expectedMs * 2.5);
 
     // §B-DUMP-BYPASS 2026-05-07 — when bypass-budget env is set (for ML
     // diagnostic dump comparison), force-disable the late-frame skip so
@@ -1715,61 +1741,9 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         connectionPoor = Session::get()->isConnectionPoor();
     }
 
-    // §FLAT-FRUC-SRV-AV1（2026-12-01）：協商後若超過 2 秒仍未收到任何向量（例如舊 server 遇到 AV1 或不支援），
-    // 自動熱切換為 GenericFRUC 並更新狀態原因，避免一直停在零向量混合。必須在 renderVideo() 之前切換，RTV 才會對。
-    // §FLAT-FRUC-SRV-AUTO（2026-12-02）：主機自己量到太慢、或 client 量到體驗指標超標 → 平順切回 Generic。
-    // 這裡不動串流、不重建解碼器；切換後由 shouldRetryServerAssist() 在 60/180/300 秒後再試。
-    // §REVIEW-1215 R059：fallback 失敗時設定退避時間，避免每幀重建 GenericFRUC；成功切換後清除。
-    const uint64_t autoNow = SDL_GetTicks64();
-    if (m_SrvFruc && FlatMv::autoDisabled() && !m_FRUCPaused &&
-            autoNow >= m_SrvFallbackRetryAtMs) {
-        static uint64_t s_LastAutoLogMs = 0;
-        if (s_LastAutoLogMs == 0 || autoNow - s_LastAutoLogMs > 5000) {
-            s_LastAutoLogMs = autoNow;
-            char detail[256];
-            FlatMv::formatAutoOffDetail(detail, sizeof(detail));
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC-SRV] auto-disabled (%s): %s - falling back to Generic interpolation without interrupting the stream",
-                        FlatMv::autoOffReasonCode(), detail[0] ? detail : "measured thresholds exceeded");
-        }
-        if (fallbackSrvToGeneric()) {
-            m_SrvFallbackRetryAtMs = 0;
-            FlatMv::scheduleRetry(60000);
-        }
-        else {
-            m_SrvFallbackRetryAtMs = autoNow + 60000;
-        }
-    }
-    else if (!m_SrvFruc && FlatMv::expected() && !m_FRUCPaused && FlatMv::shouldRetryServerAssist()) {
-        if (!retrySrvAssist()) {
-            FlatMv::scheduleRetry(60000);
-        }
-    }
-
-    if (m_SrvFruc && !m_SrvGotAnyVector && !m_FRUCPaused) {
-        if (FlatMv::stats().auWith.load(std::memory_order_relaxed) > 0) {
-            m_SrvGotAnyVector = true;
-        }
-        else {
-            const uint64_t elapsedMs = SDL_GetTicks64() - m_SrvInitTimeMs;
-            const bool alreadyUnavailable = FlatMv::unavailableReason() != FlatMv::UnavailableReason::None;
-            if (alreadyUnavailable || (elapsedMs >= 2000 && (m_SrvFramesSeen >= 10 || elapsedMs >= 2500))) {
-                if (!alreadyUnavailable) {
-                    FlatMv::markFallbackToGeneric(FlatMv::UnavailableReason::NoVectorsTimeout);
-                }
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-SRV] no motion vectors received after %llu ms (%d frames, codec=%d, auWithout=%u, reason=%s) - switching to Generic interpolation",
-                            (unsigned long long)elapsedMs, m_SrvFramesSeen, FlatMv::codec(),
-                            FlatMv::stats().auWithout.load(std::memory_order_relaxed),
-                            FlatMv::unavailableReasonCode(FlatMv::unavailableReason()));
-                fallbackSrvToGeneric();
-            }
-        }
-    }
-
     // VipleStream: FRUC skip path — late frame or poor connection
     // Skip interpolation to reduce latency: present real frame ASAP
-    if ((frameLate || connectionPoor) && m_GenericFRUC && m_GenericFRUC->isInitialized() && !m_FRUCPaused) {
+    if ((frameLate || connectionPoor) && m_GenericFRUC && m_GenericFRUC->isInitialized() && interpolate) {
         // Render to FRUC texture (updates internal state for next frame)
         ID3D11RenderTargetView* gfrucRTV = m_GenericFRUC->getRenderRTV();
         m_RenderDeviceContext->OMSetRenderTargets(1, &gfrucRTV, nullptr);
@@ -1803,7 +1777,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         }
     }
     // VipleStream FRUC path (Tier 0: NvOFFRUC — NVIDIA hardware optical flow)
-    else if (m_FRUC && m_FRUC->isInitialized() && !m_FRUCPaused) {
+    else if (m_FRUC && m_FRUC->isInitialized() && interpolate) {
         // Render video directly into FRUC's registered render texture
         ID3D11RenderTargetView* frucRTV = m_FRUC->getCurrentRenderRTV();
         m_RenderDeviceContext->OMSetRenderTargets(1, &frucRTV, nullptr);
@@ -1887,7 +1861,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         }
     }
     // VipleStream FRUC path (Tier 1: GenericFRUC — compute shader, cross-platform)
-    else if (m_GenericFRUC && m_GenericFRUC->isInitialized() && !m_FRUCPaused) {
+    else if (m_GenericFRUC && m_GenericFRUC->isInitialized() && interpolate) {
         // §REVIEW-1224 P6-1：網路停一下之後、或主機送得比螢幕快一點點時，送出佇列會墊高而且自己退不回來，之後每一張
         // 都多等好幾格更新。墊高時這一張少送一張補幀（三倍時少第一張），畫面晚出的時間就少一格。
         if (m_FrucPaceDirty.exchange(false)) {
@@ -1959,8 +1933,13 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         // §FLAT-FRUC-SRV：每幀補幀 GPU 時間給浮層（所有後端同一行，方便跟 server 協力比較）
         FlatMv::noteFrucGpuMs(m_GenericFRUC->getLastMeTimeMs() + m_GenericFRUC->getLastMedianTimeMs() +
                               m_GenericFRUC->getLastWarpTimeMs());
-        // §FRUC-SRV-3X：兩次 srv_warp 的 GPU 時間超過預算時降成 2x，負載回落再升回 3x
-        updateSrvTripleDowngrade();
+        if (m_SrvFruc) {
+            m_FrucWarpMs = m_SrvFruc->getLastWarpTimeMs();
+        }
+        // §FRUC-SRV-3X：兩次 srv_warp 的 GPU 時間超過預算時降成 2x，負載回落再升回 3x。等向量的那 2 秒不判斷
+        if (FlatMv::interpolationState() == FrucSession::State::Running) {
+            updateSrvTripleDowngrade();
+        }
 
         // Periodic telemetry: FRUC engagement ratio (skip vs submit) + gap avg.
         // A rising skip_ratio means connection/GPU is struggling to keep up.
@@ -1978,11 +1957,11 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 double warp_ms   = m_GenericFRUC ? m_GenericFRUC->getLastWarpTimeMs() : 0.0;
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-FRUC-Stats] submit=%u skip=%u skip_ratio=%.1f%% "
-                            "gapAvg=%llums (expected=%ums) "
+                            "gapAvg=%.0fms (expected=%.0fms) "
                             "me_gpu=%.2fms median_gpu=%.2fms warp_gpu=%.2fms (total=%.2fms)",
                             m_FrucSubmitCount, m_FrucSkipCount,
                             100.0 * m_FrucSkipCount / tot,
-                            (unsigned long long)gapAvg, (unsigned)expectedMs,
+                            gapAvg, expectedMs,
                             me_ms, median_ms, warp_ms,
                             me_ms + median_ms + warp_ms);
             }
@@ -2179,12 +2158,15 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         }
     }
     else {
-        // Normal rendering path (no FRUC)
+        // Normal rendering path (no FRUC)。§FRUC-SESSION：停補時也走這裡，跟沒開補幀完全一樣：不經過補幀貼圖、不等更新
         m_RenderDeviceContext->ClearRenderTargetView(m_RenderTargetView.Get(), clearColor);
         m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
         renderVideo(frame);
         for (int i = 0; i < Overlay::OverlayMax; i++) {
             renderOverlay((Overlay::OverlayType)i);
+        }
+        if (m_SrvFruc) {
+            drainLatencyTokens();
         }
         {
             dumpBackbufferIfActive("real");  // §B-DUMP-D3D11
@@ -2195,6 +2177,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             recordPresent(m_PresentReal, pBegin, pEnd);
             m_PresentRealTotal++;
         }
+        srvFeed(false);  // 這一張已經送出，不會因此晚；沒有補幀資源時什麼都不做
     }
 
     if (m_DecodeDevice == m_RenderDevice) {
@@ -3370,7 +3353,7 @@ bool D3D11VARenderer::initFRUC()
 
     // FRUC does 2x Present per input frame. Increase max frame latency from 1 to 2
     // so the second Present doesn't stall waiting for buffer recycle.
-    // §PERF-1113：上面寫「2」但值從第一版（v1.1.65）就是 3，toggleFRUC() 與 v1.2.56 的 4K120 分析
+    // §PERF-1113：上面寫「2」但值從第一版（v1.1.65）就是 3，setInterpolating() 與 v1.2.56 的 4K120 分析
     // 也都以 3 為前提，所以 3 不是筆誤、是這段註解沒跟上。降到 2 可能少排一格（8～17 ms），但要先用
     // PresentMon／[VIPLE-PRESENT-Stats] 量過 4K120 不會回到真實幀率減半，這裡不動值。
     auto boostLatency = [this]() {
@@ -3380,8 +3363,6 @@ bool D3D11VARenderer::initFRUC()
     };
 
     auto prefs = StreamingPreferences::get(nullptr);
-    const bool preferSrv = (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
-                            prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
     bool preferNvidia   = (prefs->frucBackend == StreamingPreferences::FB_NVIDIA_OF);
 
     // VipleStream: Cap FRUC texture resolution to the video stream resolution,
@@ -3423,71 +3404,49 @@ bool D3D11VARenderer::initFRUC()
         fruH = 1080;
     }
 
-    // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀。server 接受了（/launch 回 <VipleStreamFlatFrucSrv>1）才用；
-    // 不接受（舊 server、非 Windows server、設定關掉）就照原本的順序退回 Generic。不依賴 NVIDIA：任何 D3D11 GPU 都能跑。
-    if (preferSrv) {
-        if (FlatMv::expected()) {
-            if (FlatMv::codec() < 0) {
-                FlatMv::markFallbackToGeneric(FlatMv::UnavailableReason::CodecUnsupported);
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-SRV] active stream codec is not supported for server-assisted motion vectors - falling back to Generic");
-            }
-            else {
-                const auto mode = prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL ? SrvAssistFRUC::Mode::Extrap
-                                                                                                  : SrvAssistFRUC::Mode::Interp;
-                auto* srv = new SrvAssistFRUC(mode);
-                // §REVIEW-1224 P6-7：跟 swapchain 用同一個條件（10-bit 串流時 swapchain 是 R10G10B10A2）。
-                // GenericFRUC 仍是 8-bit：一般補幀之後要退場，不另外改
-                srv->setTenBit((m_DecoderParams.videoFormat & VIDEO_FORMAT_MASK_10BIT) != 0);
-                if (srv->initialize(m_RenderDevice.Get(), fruW, fruH)) {
-                    if (!createBlitVB()) {
-                        delete srv;
-                        return false;
-                    }
-                    m_GenericFRUC = srv;
-                    m_SrvFruc = srv;
-                    m_SrvHaveLast = false;
-                    m_SrvFramesSeen = 0;
-                    m_SrvInitTimeMs = SDL_GetTicks64();
-                    m_SrvGotAnyVector = false;
-                    // §FRUC-SRV-3X：倍率與 Vulkan 版一致，用設定＋activeRatioForUiFps 決定 3x／2x
-                    const int desiredRatio = srvDesiredRatio();
-                    m_SrvTripleRequested = (desiredRatio == 3);
-                    // 這一場已經因為 GPU 太慢降過級：從兩倍接著跑，之後照原本的條件升回
-                    m_SrvTripleDowngraded = m_SrvTripleRequested && FlatMv::gpuLimited();
-                    const int srvRatio = m_SrvTripleDowngraded ? 2 : desiredRatio;
-                    resetSrvTripleState();
-                    if (m_SrvTripleDowngraded) {
-                        m_SrvLastDowngradeMs = SDL_GetTicks64();
-                    }
-                    m_EffectiveFrucRatio.store(srvRatio);
-                    FlatMv::setEffectiveRatio(srvRatio);
-                    srv->setEffectiveTriple(srvRatio == 3);
-                    // 恢復主機協力、或補幀中途重建而主機還停在 1/2 時，改回 1/3（主機已經是 1/3 就不送）
-                    if (m_SrvTripleRequested) {
-                        requestSrvFpsForRatio(srvRatio == 3, "server-assisted active");
-                    }
-                    SDL_AtomicLock(&m_FrucPubLock);
-                    m_GenericFRUCPub.store(srv);
-                    SDL_AtomicUnlock(&m_FrucPubLock);
-                    boostLatency();
-                    m_FrucTextureWidth = (int)fruW;
-                    m_FrucTextureHeight = (int)fruH;
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-FRUC-SRV] using server-assisted interpolation (%s, ratio=%dx) %ux%u on adapter vendor 0x%04x",
-                                mode == SrvAssistFRUC::Mode::Extrap ? "extrapolate, no added latency" : "interpolate",
-                                srvRatio, fruW, fruH, adapterDesc.VendorId);
-                    return true;
-                }
-                delete srv;
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] client backend init failed - falling back to Generic");
-            }
+    // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀。server 接受了（/launch 回 <VipleStreamFlatFrucSrv>1）才用。
+    // 不依賴 NVIDIA：任何 D3D11 GPU 都能跑。
+    // §FRUC-SESSION：呼叫端只在主機答應時才進來，所以建不起來就回 false（改收完整幀率），不再退回下面的一般補幀。
+    // 下面的 NVIDIA 光流與 Generic 已經走不到，之後一起刪。
+    if (FlatMv::expected()) {
+        const auto mode = prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL ? SrvAssistFRUC::Mode::Extrap
+                                                                                          : SrvAssistFRUC::Mode::Interp;
+        auto* srv = new SrvAssistFRUC(mode);
+        // §REVIEW-1224 P6-7：跟 swapchain 用同一個條件（10-bit 串流時 swapchain 是 R10G10B10A2）
+        srv->setTenBit((m_DecoderParams.videoFormat & VIDEO_FORMAT_MASK_10BIT) != 0);
+        if (!srv->initialize(m_RenderDevice.Get(), fruW, fruH) || !createBlitVB()) {
+            delete srv;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC-SRV] client backend init failed at %ux%u - asking the host for the full frame rate",
+                        fruW, fruH);
+            return false;
         }
-        else {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC-SRV] server-assisted interpolation unavailable (reason=%s) - falling back to Generic",
-                        FlatMv::unavailableReasonCode(FlatMv::unavailableReason()));
+        m_GenericFRUC = srv;
+        m_SrvFruc = srv;
+        m_SrvHaveLast = false;
+        // §FRUC-SRV-3X：倍率與 Vulkan 版一致，用設定＋activeRatioForUiFps 決定 3x／2x。
+        // 要請主機送幾分之一由下一次 evaluateFrame() 照 playRatio 決定，這裡不送
+        m_SrvTripleRequested = srvDesiredRatio() == 3;
+        // 這一場已經因為 GPU 太慢降過級：從兩倍接著跑，之後照原本的條件升回
+        m_SrvTripleDowngraded = m_SrvTripleRequested && FlatMv::gpuLimited();
+        const int srvRatio = m_SrvTripleRequested && !m_SrvTripleDowngraded ? 3 : 2;
+        resetSrvTripleState();
+        if (m_SrvTripleDowngraded) {
+            m_SrvLastDowngradeMs = SDL_GetTicks64();
         }
+        m_EffectiveFrucRatio.store(srvRatio);
+        FlatMv::setEffectiveRatio(srvRatio);
+        srv->setEffectiveTriple(srvRatio == 3);
+        SDL_AtomicLock(&m_FrucPubLock);
+        m_GenericFRUCPub.store(srv);
+        SDL_AtomicUnlock(&m_FrucPubLock);
+        m_FrucTextureWidth = (int)fruW;
+        m_FrucTextureHeight = (int)fruH;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-SRV] using server-assisted interpolation (%s, ratio=%dx) %ux%u on adapter vendor 0x%04x",
+                    mode == SrvAssistFRUC::Mode::Extrap ? "extrapolate, no added latency" : "interpolate",
+                    srvRatio, fruW, fruH, adapterDesc.VendorId);
+        return true;
     }
 
     // 匿名 log（12-21）：AMD 顯示卡的使用者存著 NVIDIA Optical Flow 的偏好，每場都載入 DLL、註冊資源失敗、
@@ -3562,6 +3521,7 @@ bool D3D11VARenderer::initFRUC()
 }
 
 // §FLAT-FRUC-SRV-AV1（2026-12-01）：協商後沒有收到向量時，熱切換回 GenericFRUC
+// §FRUC-SESSION：這個與下面的 retrySrvAssist() 已經沒有人呼叫（改由狀態機停補與恢復），之後跟 Generic 一起刪
 bool D3D11VARenderer::fallbackSrvToGeneric()
 {
     SrvAssistFRUC* oldSrv = m_SrvFruc;
@@ -3631,23 +3591,14 @@ bool D3D11VARenderer::retrySrvAssist()
     return true;
 }
 
-// §FRUC-SRV-3X：這一場主機協力在三倍設定下原本應向主機要哪個倍率（3 或 2）。
-int D3D11VARenderer::srvDesiredRatio() const
+// §FRUC-SRV-3X：這一場原本應向主機要哪個倍率（3 或 2）。跟 session 開場決定幀率用同一個規則。
+int D3D11VARenderer::srvDesiredRatio()
 {
     auto* prefs = StreamingPreferences::get(nullptr);
-    if (!prefs || !prefs->enableFrameInterpolation) {
-        return 2;
-    }
-    const bool prefSrv = (prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST ||
-                          prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL);
-    if (!prefSrv) {
-        return 2;  // D3D11 一般補幀不支援三倍
-    }
     Session* sess = Session::get();
     const int uiFps = (sess && sess->getOriginalFps() > 0) ? sess->getOriginalFps() : prefs->fps;
-    const bool triplePref = qEnvironmentVariableIntValue("VIPLE_VKFRUC_TRIPLE") != 0 ||
-                            prefs->vkfrucEnableTriple;
-    return FrucSrvTriple::activeRatioForUiFps(uiFps, triplePref);
+    m_SrvTripleBaseFps = FrucSrvTriple::serverFpsForRatio(uiFps, 3);
+    return FrucSrvTriple::activeRatioForUiFps(uiFps, prefs->vkfrucEnableTriple);
 }
 
 // §FRUC-3X-HOSTFPS：倍率換了就請主機改幀率（三倍＝1/3、兩倍＝1/2），輸出才維持在目標幀率。
@@ -3676,6 +3627,8 @@ void D3D11VARenderer::resetSrvTripleState()
 }
 
 // §FRUC-SRV-3X：用兩次 srv_warp 的 GPU 時間（SrvAssistFRUC 的 timestamp query 包住兩次 dispatch）做遲滯降級／升級。
+// 門檻一律以三倍時的主機幀率為準（降級後主機改送 1/2，不能跟著變）。這裡只改要補幾張；請主機改幀率由下一張的
+// evaluateFrame() 做，10 秒窗才會跟著重算。
 void D3D11VARenderer::updateSrvTripleDowngrade()
 {
     if (!m_SrvFruc || !m_SrvTripleRequested) {
@@ -3711,7 +3664,7 @@ void D3D11VARenderer::updateSrvTripleDowngrade()
     const bool inCooldown = sinceDowngradeMs < 30000 && m_SrvFramesBelowIdle < 600;
     constexpr int kUpgradeFrames = 300;
     const FrucSrvTriple::DowngradeAction act = FrucSrvTriple::evaluateDowngrade(
-        meanWarpMs, m_StreamFps, currentlyDowngraded, inCooldown,
+        meanWarpMs, m_SrvTripleBaseFps, currentlyDowngraded, inCooldown,
         kUpgradeFrames, m_SrvAboveThreshold, m_SrvBelowThreshold);
     if (act == FrucSrvTriple::DowngradeAction::DowngradeToDual) {
         m_SrvTripleDowngraded = true;
@@ -3721,10 +3674,9 @@ void D3D11VARenderer::updateSrvTripleDowngrade()
         FlatMv::setEffectiveRatio(2);
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC-SRV] TRIPLE -> DUAL (ratio=2x, srv_warp mean=%.2fms > %.2fms threshold, %d frames)",
-                    meanWarpMs, FrucSrvTriple::downgradeThresholdMs(m_StreamFps),
+                    meanWarpMs, FrucSrvTriple::downgradeThresholdMs(m_SrvTripleBaseFps),
                     FrucSrvTriple::kSrvDowngradeFrames);
         FlatMv::setGpuLimited(true);
-        requestSrvFpsForRatio(false, "GPU fits one interp per frame");
     }
     else if (act == FrucSrvTriple::DowngradeAction::UpgradeToTriple && FlatMv::mayReturnToTriple()) {
         m_SrvTripleDowngraded = false;
@@ -3733,21 +3685,20 @@ void D3D11VARenderer::updateSrvTripleDowngrade()
         FlatMv::setEffectiveRatio(3);
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-FRUC-SRV] DUAL -> TRIPLE (ratio=3x, srv_warp mean=%.2fms < %.2fms threshold, %d frames)",
-                    meanWarpMs, FrucSrvTriple::upgradeThresholdMs(m_StreamFps), kUpgradeFrames);
+                    meanWarpMs, FrucSrvTriple::upgradeThresholdMs(m_SrvTripleBaseFps), kUpgradeFrames);
         FlatMv::setGpuLimited(false);
-        requestSrvFpsForRatio(true, "GPU fits two interps per frame again");
     }
 }
 
 // VipleStream: FRUC stats for overlay
 bool D3D11VARenderer::isFRUCActive() const
 {
-    // §REVIEW-1103：使用者暫停補幀時不算啟用（原本狀態顯示仍說補幀中）
+    // §REVIEW-1103：使用者暫停補幀、停補時不算啟用（原本狀態顯示仍說補幀中）
     // §REVIEW-1119：解碼執行緒也會呼叫，讀原子副本（加自旋鎖避免熱切換 delete 時 UAF）
     SDL_AtomicLock(&m_FrucPubLock);
     auto* nv = m_FRUCPub.load();
     auto* gen = m_GenericFRUCPub.load();
-    const bool active = !m_FRUCPaused.load() &&
+    const bool active = m_FrucInterpolate.load() &&
                         ((nv && nv->isInitialized()) ||
                          (gen && gen->isInitialized()));
     SDL_AtomicUnlock(&m_FrucPubLock);
@@ -3795,14 +3746,11 @@ const char* D3D11VARenderer::getFRUCBackendName() const
 
 void D3D11VARenderer::toggleFRUC()
 {
-    bool paused = !m_FRUCPaused.load();
+    const bool paused = !m_FRUCPaused.load();
     m_FRUCPaused.store(paused);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-FRUC] FRUC %s via hotkey", paused ? "PAUSED" : "RESUMED");
-
-    // Defer swap chain latency update to render thread (DXGI is not thread-safe).
-    // FRUC needs 3 (2x present per frame), normal needs 1.
-    m_PendingSwapChainLatency.store(paused ? 1 : 3);
+    // 其餘（請主機改幀率、交換鏈的排隊深度）由繪製執行緒在下一張畫面做：DXGI 不能在鍵盤執行緒上動
 }
 
 void D3D11VARenderer::lockContext(void *lock_ctx)

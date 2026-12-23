@@ -49,6 +49,8 @@ public:
     // §UPSCALE-2D／§UPSCALE-AUTO：效能浮層顯示目前放大方式與量到的成本。
     virtual const char* getUpscalerName() const override;
     virtual void toggleFRUC() override;
+    // §FRUC-SESSION：會照主機的向量補幀。資源在第一張畫面才建，建不起來時由 renderFrame() 告訴狀態機
+    virtual bool canInterpolate() const override { return true; }
 
     enum PixelShaders {
         GENERIC_YUV_420,
@@ -178,9 +180,17 @@ private:
     double m_SrvWarpMsRing[kSrvWarpRingSize] = {};
     int    m_SrvWarpMsRingIdx = 0;
     int    m_SrvWarpMsRingFilled = 0;
+    int  m_SrvTripleBaseFps = 0;         // 三倍時主機送的幀率（畫面 fps ÷ 3）；降級與升回的門檻都以它為準
     std::atomic<int> m_EffectiveFrucRatio{2};
-    // §REVIEW-1215 R059：server 協力後端退回 Generic 失敗後，到這個時間（SDL_GetTicks64）前不再重試
-    uint64_t m_SrvFallbackRetryAtMs = 0;
+    // §FRUC-SESSION：這一張要不要補（FlatMv::evaluateFrame() 的決定）；false＝直接顯示真實畫面。
+    // 繪製執行緒寫，解碼執行緒的統計浮層也會讀（isFRUCActive）
+    std::atomic<bool> m_FrucInterpolate{false};
+    void setInterpolating(bool on);
+    void drainLatencyTokens();
+    // 上一張的結果，下一張開頭交給 evaluateFrame()。只在繪製執行緒用
+    bool m_FrucGotVector = false;
+    bool m_FrucUsedVectors = false;
+    double m_FrucWarpMs = 0.0;
     // §REVIEW-1119：上面兩個指標只給繪製執行緒用。解碼執行緒的統計浮層（isFRUCActive／getFRUCBackendName）
     // 不拿繪製鎖，改讀這兩份原子副本：初始化完全成功才寫入，解構時先清掉再 delete。
     mutable SDL_SpinLock m_FrucPubLock = 0;
@@ -191,16 +201,13 @@ private:
     int  m_FRUCLastFrameInterpCount = 0;  // §FRUC-SRV-3X：這一幀實際 Present 的補幀張數（三倍=2）
     bool m_FRUCInitFailed = false;
 
-    // Deferred swap chain latency update (set by keyboard thread, applied by render thread)
-    std::atomic<int> m_PendingSwapChainLatency{0};  // 0 = no change pending
-
     // VipleStream: frame gap detection for FRUC drop concealment.
     // We use a rolling-window average of recent gaps rather than the last gap
     // alone so isolated spikes don't latch skipFrame on permanently.
-    uint64_t m_LastRenderTimeMs = 0;
+    LARGE_INTEGER m_LastRenderQpc {};
     int m_RenderFrameCount = 0;
     static constexpr int FRUC_GAP_WINDOW = 8;
-    uint64_t m_RecentGapsMs[FRUC_GAP_WINDOW] = {};
+    double m_RecentGapsMs[FRUC_GAP_WINDOW] = {};
     int m_RecentGapsIdx = 0;
     // Counters to log how often FRUC was skipped vs interpolated
     uint32_t m_FrucSubmitCount = 0;
@@ -215,7 +222,7 @@ private:
     // §FLAT-FRUC-SRV-AUTO：停用後再試（主機恢復或 client 條件解除時重建 SrvAssistFRUC）
     bool retrySrvAssist();
     // §FRUC-SRV-3X：主機協力三倍／退回一般補幀時的主機幀率與動態降級
-    int  srvDesiredRatio() const;
+    int  srvDesiredRatio();
     void requestSrvFpsForRatio(bool tripleActive, const char* why);
     void resetSrvTripleState();
     void updateSrvTripleDowngrade();
@@ -256,7 +263,7 @@ private:
     uint32_t m_FrucQueueKnown = 0;    // 其中交換鏈統計可用的次數
     uint32_t m_FrucFewerTotal = 0;    // 整場少送的補幀張數
     int queuedPresents();
-    std::atomic<bool> m_FrucPaceDirty { true };  // 視窗換了螢幕或尺寸：平常的佇列高度與更新率都可能不同，重新學
+    std::atomic<bool> m_FrucPaceDirty { true };  // 視窗換了螢幕或尺寸、停補後重新開始：平常的佇列高度與更新率都可能不同，重新學
 
     // §REVIEW-1224 P6-2：螢幕更新比補幀後的張數快時，每張多亮幾格（規則在 frucpresentpace.h）
     double m_FrucDisplayHz = 0.0;      // 視窗所在螢幕的實際更新率；0＝不知道
