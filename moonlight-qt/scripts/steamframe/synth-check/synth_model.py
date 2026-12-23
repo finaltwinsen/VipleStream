@@ -353,8 +353,9 @@ def flow_clean(fl):
     return (out / px).astype(F32)
 
 
-def synth(cur_y, fl, k, cap_frac=0.0, occl=False, quiet=False, occl2=False):
-    # kTilesSynthHead 的全視野那一塊：四點挑向量 → 往前推 k 格。cap_frac＞0＝單格的外插距離封頂（每眼高度的比例）。
+def synth(cur_y, fl, k, cap_frac=0.0, occl=False, quiet=False, occl2=False, small_px=12.8):
+    # kTilesSynthHead 的全視野那一塊：四點挑向量 → 往前推 k 格。small_px＝最大的位移不到這麼多像素時不挑最大的（§VR-SYNTH-LINE；
+    # 0＝2.1.187 以前的做法，給對照用）。cap_frac＞0＝單格的外插距離封頂（每眼高度的比例）。
     # occl＝實驗（沒有採用）：取樣來源那一點的位移和這一點採用的位移差太多＝來源不是同一個東西（物體後緣露出來的
     # 背景被拉伸、或配錯）→ 位移縮到 0（顯示這一張原本的內容，不拉伸）
     h, w = cur_y.shape
@@ -379,11 +380,13 @@ def synth(cur_y, fl, k, cap_frac=0.0, occl=False, quiet=False, occl2=False):
         m = d2 > big
         big = np.where(m, d2, big)
         mvmax = np.where(m[..., None], f, mvmax)
-    edge = np.hypot(*(mvmax * tsz).transpose(2, 0, 1)) > 1.5 * np.hypot(*(mv * tsz).transpose(2, 0, 1)) + 1.0
+    lmax = np.hypot(*(mvmax * tsz).transpose(2, 0, 1))
+    edge = (lmax > 1.5 * np.hypot(*(mv * tsz).transpose(2, 0, 1)) + 1.0)
+    small = (lmax <= small_px)[..., None]
     ms = flow_at(u + k * mvmax[..., 0], v + k * mvmax[..., 1])
     mc = flow_at(u, v)
     use_max = ((ms * ms).sum(-1) > 0.25 * big) | ((mc * mc).sum(-1) > 0.25 * big)
-    mv = np.where(edge[..., None], np.where(use_max[..., None], mvmax, 0), mv)
+    mv = np.where(edge[..., None], np.where(use_max[..., None], np.where(small, mv, mvmax), np.where(small, mc, 0)), mv)
     dpx = k * mv * tsz
     if cap_frac > 0:
         ln = np.hypot(dpx[..., 0], dpx[..., 1])
@@ -466,7 +469,7 @@ def scenes(fps=72.0):
 VARIANTS = {
     'repeat': dict(k=0.0),                         # 不補：重複顯示第二張
     'norot': dict(k=0.5, norot=True),              # 對照：不扣頭部轉動（回答「向量要不要因應時間扭曲」）
-    'base': dict(k=0.5),                           # 2.0.430 的做法
+    'base': dict(k=0.5, small_px=0.0),             # 2.0.430 的做法（那時還沒有 §VR-SYNTH-LINE）
     'cap': dict(k=0.5, cap=0.011),                 # 外插距離封頂（不分塊那一支已有）
     'clean': dict(k=0.5, clean=True),              # §VR-SYNTH-CLEAN
     'occl': dict(k=0.5, occl=True),                # §VR-SYNTH-OCCL
@@ -552,7 +555,7 @@ def run(args):
                 cache[key] = fl
             fl = cache[key]
             img, mv = synth(cur, fl, v['k'], cap_frac=v.get('cap', 0.0), occl=bool(v.get('occl')), quiet=bool(v.get('quiet')),
-                            occl2=bool(v.get('occl2')))
+                            occl2=bool(v.get('occl2')), small_px=v.get('small_px', 12.8))
             m = measure(img, truth, cur)
             moving = 100.0 * float((np.hypot(fl[..., 0] * fl.shape[1], fl[..., 1] * fl.shape[0]) > 0.2).mean())
             rows.append((sc.name, name, m, moving))

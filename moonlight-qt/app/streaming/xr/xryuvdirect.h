@@ -301,7 +301,9 @@ inline const char* const kSynthFastSelect = R"GLSL(
             vec2 cq = vec2(clamp(uv.x, fmin, fmax), clamp(uv.y, fpx.y, 1.0 - fpx.y));
             vec2 ms = textureLod(vs_flow, sq, 0.0).xy;
             vec2 mc = textureLod(vs_flow, cq, 0.0).xy;
-            mv = (dot(ms, ms) > 0.25 * maxD2 || dot(mc, mc) > 0.25 * maxD2) ? mvMax : vec2(0.0);
+            bool onObj = dot(ms, ms) > 0.25 * maxD2 || dot(mc, mc) > 0.25 * maxD2;
+            bool small = length(mvMax * tsz) <= 12.8;  // §VR-SYNTH-LINE
+            mv = onObj ? (small ? mv : mvMax) : (small ? mc : vec2(0.0));
         }
         smv = mv;
     }

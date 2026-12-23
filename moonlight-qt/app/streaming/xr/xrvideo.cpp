@@ -4555,6 +4555,11 @@ color = vec4(o * px, code, 1.0);
 //   - M-MV2（區塊比對，或外部 MV 沒有深度，或 --vr-game-mv nodepth）：最大的位移明顯大於平均＝在邊緣上。往回取樣的那一點
 //     在物體上（那裡的位移也大）＝物體會蓋到這裡；或這一點現在就在物體上（後緣）——才用最大的，兩邊都是背景就不動
 //     （第一版直接用最大的，手把旁邊的文字被拉歪）。
+//   - §VR-SYNTH-LINE（2.1.187 起）：最大的位移不到 12.8 像素（1/8 網格的 1.6 格）時不挑最大的，改用平均；兩邊都是背景就用
+//     這一點自己的，不歸 0。比格子細的線（桌面中線）用 3x3 稀疏取樣比不準：真的動 0.5 格時，沿線的格輪流估成 0、1、1.5 格，
+//     在「最大」與 0 之間切換等於把誤差放大成一截一截的斷線。兩邊都是背景時也用平均的話，手旁邊的背景會被帶著走。
+//     同一條規則有四份（這裡、kCombineFastBody、kTilesSynthFastHead、xryuvdirect.h 的 kSynthFastSelect），要一起改；
+//     離線核對：scripts/steamframe/synth-check/thin_line_check.py
 //   - §VR-GAME-MV（M-MV3）：外部 MV 帶逆深度（.z，越大越近；.w＝2.0）時改用深度判斷前景。位移大小判不出的情況：
 //     平滑轉向／走路時背景的剩餘位移比手上的武器大（舊規則選到背景的位移、把武器邊緣拖走）、背景本身在動（舊規則讓背景停住）。
 //     四點的逆深度差夠大（6 bit 平方根量化下至少差 2 階，且遠的那點比近的遠 1.4 倍以上）＝跨過前景／背景的斷層：
@@ -4597,7 +4602,9 @@ if (zext && zmax > 0.0) {
     vec2 ms = VS_FLOW(sq).xy;
     vec2 mc = VS_FLOW(cq).xy;
     float big = dot(mvMax, mvMax);
-    mv = (dot(ms, ms) > 0.25 * big || dot(mc, mc) > 0.25 * big) ? mvMax : vec2(0.0);
+    bool onObj = dot(ms, ms) > 0.25 * big || dot(mc, mc) > 0.25 * big;
+    bool small = length(VS_TOENC(mvMax) * tsz) <= 12.8;  // §VR-SYNTH-LINE
+    mv = onObj ? (small ? mv : mvMax) : (small ? mc : vec2(0.0));
 }
 )GLSL";
 // 上面的 63＝(1 << vrgamemv::kDepthBits) − 1（深度量化成 round(sqrt(逆深度)·63)）
@@ -4681,7 +4688,9 @@ if (!bottom && !(vs_k0 > 0.0)) {
         vec2 cq = vec2(clamp(po.x, fmin, fmax), clamp(po.y, fpx.y, 1.0 - fpx.y));
         vec2 ms = texture(vs_flow, sq).xy;
         vec2 mc = texture(vs_flow, cq).xy;
-        mv = (dot(ms, ms) > 0.25 * maxD2 || dot(mc, mc) > 0.25 * maxD2) ? mvMax : vec2(0.0);
+        bool onObj = dot(ms, ms) > 0.25 * maxD2 || dot(mc, mc) > 0.25 * maxD2;
+        bool small = length(mvMax * tsz) <= 12.8;  // §VR-SYNTH-LINE
+        mv = onObj ? (small ? mv : mvMax) : (small ? mc : vec2(0.0));
     }
     float xmin = (uv.x < 0.5 ? 0.0 : 0.5) + 0.5 / tsz.x;
     float pmin = po.x < 0.5 ? 0.0 : 0.5;
@@ -7293,7 +7302,9 @@ if (maxD2 > 0.0 && length(mvMax * tsz) > 1.5 * length(mv * tsz) + 1.0) {
     vec2 cq = vec2(clamp(uv.x, fmin, fmax), clamp(uv.y, fpx.y, 1.0 - fpx.y));
     vec2 ms = texture(vs_flow, sq).xy;
     vec2 mc = texture(vs_flow, cq).xy;
-    mv = (dot(ms, ms) > 0.25 * maxD2 || dot(mc, mc) > 0.25 * maxD2) ? mvMax : vec2(0.0);
+    bool onObj = dot(ms, ms) > 0.25 * maxD2 || dot(mc, mc) > 0.25 * maxD2;
+    bool small = length(mvMax * tsz) <= 12.8;  // §VR-SYNTH-LINE
+    mv = onObj ? (small ? mv : mvMax) : (small ? mc : vec2(0.0));
 }
 vec2 dpx = vs_k * mv * (gaze ? vec2(2.0 * vs_rsz.x, vs_rsz.y) : tsz);
 vec2 sp = clamp(tp + dpx, vec2(0.5), vs_stile - 0.5);
