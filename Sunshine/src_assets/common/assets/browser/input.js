@@ -266,9 +266,11 @@ export class SurfaceInput {
     on(window, 'keydown', (e) => this.#key(e, true));
     on(window, 'keyup', (e) => this.#key(e, false));
     on(window, 'blur', () => this.releaseAll());
-    on(document, 'visibilitychange', () => {
-      if (document.hidden) this.releaseAll();
+    // §REVIEW-1223 R4 M1：離開時那一則可能沒送到（頁面馬上被系統停住），回來再送一次。用點擊回到視窗的那一下不可以切掉
+    on(window, 'focus', () => {
+      if (this.idle) this.releaseAll();
     });
+    on(document, 'visibilitychange', () => this.releaseAll());
     on(document, 'pointerlockchange', () => {
       this.o.onLock?.();
       if (this.locked) {
@@ -284,6 +286,11 @@ export class SurfaceInput {
       }
       this.unlocking = false;
     });
+  }
+
+  /** 這裡沒有任何按住的東西 */
+  get idle() {
+    return !this.buttons.size && !this.touches.size && !this.keys.down.size && !this.pad.pts.size && !this.pad.held.size;
   }
 
   get locked() {

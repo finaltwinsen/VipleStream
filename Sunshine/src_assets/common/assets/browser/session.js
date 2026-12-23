@@ -7,9 +7,12 @@ import { wsUrl } from './link.js';
 import { Rtc, rtcMode } from './rtc.js';
 import { HD_AREA, autoLimit, directLimit, fitSize, lastRate, rememberRate, settings, streamSize, visits } from './settings.js';
 import { Trace } from './trace.js';
+import { splitText, typingMs } from './typing.js';
 
 /** 文字還沒確認送達時，後面的輸入最多等這麼久；再久就像當掉，寧可接受順序可能顛倒 */
 const FENCE_MS = 1500;
+/** 反過來，剛從 DataChannel 送出的按鍵沒有回音可以等：這段時間內要送文字就先等一下 */
+const DIRECT_MS = 100;
 const RTC_WAIT_MS = 3000;
 const CAPS_WAIT_MS = 5000;
 
@@ -34,9 +37,12 @@ export class Session {
     this.caps = null; // worker 有什麼，見 #rtcMode()
     this.gotCaps = null;
     this.app = 0;
-    this.held = null; // 等文字送達的輸入，見 text()
+    this.held = null; // 等前面的東西送達的輸入，見 text() 與 #direct()
     this.fence = 0;
     this.fenceTimer = 0;
+    this.fenceEnd = 0;
+    this.viaDirect = false; // 可靠的輸入目前走 DataChannel
+    this.directAt = -1e9;
     this.worker = null;
     this.rtcReady = settings.transport === 'rtc';
     this.early = []; // 第一張畫面出來前收到的 offer 與 ice
@@ -65,6 +71,7 @@ export class Session {
       // 沒有 worker 就是正在離開，軌留在原地跟著連線一起關。交不出去時這裡會丟例外，由 rtc.js 處理
       onTrack: (track, id) => this.worker?.postMessage({ k: 'track', track, id }, [track]),
       onTrackEnd: () => this.worker?.postMessage({ k: 'trackEnd' }),
+      onInput: () => this.#direct(),
       onAudio: (b) => this.worker?.postMessage({ k: 'audio', b }, [b]),
       onStats: (s) => {
         this.info.rtc = s;
@@ -169,6 +176,7 @@ export class Session {
     const start = await this.#params(takeover);
     if (!start || this.closed) return;
     this.rtc.close();
+    this.viaDirect = false;
     this.#release();
     this.info.video = null;
     // 畫布一旦用過 2D 就拿不到 WebGL（反過來也是），交給 worker 之後也收不回來：補幀開或關都要換一張新的。
@@ -204,6 +212,8 @@ export class Session {
         // WebSocket 斷了，閘道那邊的 WebRTC 也跟著結束；留著只會讓畫面停在最後一張
         this.linkState = d.state;
         if (d.state === 'waiting') {
+          this.viaDirect = false;
+          this.dropTyping();
           this.rtc.close();
           this.early = [];
           this.#release();
@@ -283,7 +293,7 @@ export class Session {
         if (settings.auto && m.rate && ++this.told % 10 === 0 && this.told >= 30) rememberRate(Math.min(m.rate, this.entry)); // 直連的數字不能拿來當經過入口時的起點
         break;
       case 'pong':
-        if (m.id === this.fence) this.#release();
+        if (m.id === this.fence) this.#passed();
         break;
       case 'rumble': this.on.rumble(m.pad | 0, m.lo | 0, m.hi | 0); break;
       case 'cursor': this.on.cursor(m.s); break;
@@ -318,17 +328,60 @@ export class Session {
    * 輸入文字。文字走 WebSocket、按鍵走 DataChannel，兩條不保證先後：緊接著按的 Enter 會比文字先到，
    * 變成送出空白。所以文字後面跟一個 ping，收到 pong（閘道依序處理完）之前先扣住其他可靠的輸入。
    * 不改成「按鍵也暫時走 WebSocket」，因為換路的那一刻按下與放開可能顛倒，鍵就卡住了。
+   * @param {boolean} more 後面還有：主機打字比網路慢，要照它的速度送
    */
-  text(s) {
+  text(s, more) {
     if (this.held) {
-      this.held.push(s);
+      this.held.push({ s, more });
+      return;
+    }
+    const left = this.directAt + DIRECT_MS - performance.now();
+    if (left > 0) {
+      this.#hold(left);
+      this.held.push({ s, more });
       return;
     }
     this.json({ t: 'text', s });
-    if (!this.rtc.connected) return; // 都走 WebSocket，順序本來就對
+    if (this.rtc.connected || more) this.#hold(more ? typingMs(s) : 0);
+  }
+
+  /** §REVIEW-1223 R4 M7：剪貼簿的文字，多長都分段依序送。傳回 false＝太長，什麼都沒送 */
+  type(s) {
+    const parts = splitText(s);
+    parts?.forEach((p, i) => this.text(p, i < parts.length - 1));
+    return !!parts;
+  }
+
+  /** 還沒送出去的文字不送了 */
+  dropTyping() {
+    if (this.held) this.held = this.held.filter((x) => x.s === undefined);
+  }
+
+  /** 先扣住可靠的輸入，直到閘道處理完前面在 WebSocket 上的東西，而且至少過了 ms */
+  #hold(ms) {
     this.held = [];
+    this.viaDirect = this.rtc.connected; // 放行之後不必再等一次
+    this.fenceEnd = performance.now() + ms;
     this.json({ t: 'ping', id: --this.fence });
-    this.fenceTimer = setTimeout(() => this.#release(), FENCE_MS);
+    clearTimeout(this.fenceTimer);
+    this.fenceTimer = setTimeout(() => this.#release(), Math.max(ms, FENCE_MS));
+  }
+
+  #passed() {
+    const left = this.fenceEnd - performance.now();
+    if (left <= 0) this.#release();
+    else {
+      clearTimeout(this.fenceTimer);
+      this.fenceTimer = setTimeout(() => this.#release(), left);
+    }
+  }
+
+  /**
+   * §REVIEW-1223 R4 L3：輸入改走 DataChannel 的那一刻，前面按下的還在 WebSocket 上，這時放開走直連會先到，閘道沒看過那個鍵就略過，
+   * 晚到的按下便一直按著。所以換路也用同一個辦法等。
+   */
+  #direct() {
+    if (!this.viaDirect && !this.held && this.rtc.connected) this.#hold(0);
   }
 
   #release() {
@@ -337,13 +390,10 @@ export class Session {
     this.held = null;
     while (q?.length) {
       const x = q.shift();
-      if (typeof x !== 'string') {
-        this.input(x, false);
-        continue;
-      }
-      this.text(x);
+      if (x.s === undefined) this.input(x, false);
+      else this.text(x.s, x.more);
       if (this.held) {
-        this.held = q; // 後面的改等這一段文字
+        this.held.push(...q); // 後面的改等這一個
         return;
       }
     }
@@ -351,11 +401,16 @@ export class Session {
 
   /** 輸入：WebRTC 接通就走 DataChannel，否則走 WebSocket */
   input(b, move) {
+    if (!move) this.#direct();
     if (this.held && !move) {
       this.held.push(b);
       return;
     }
-    if (this.rtc.send(b, move)) return;
+    if (this.rtc.send(b, move)) {
+      if (!move) this.directAt = performance.now();
+      return;
+    }
+    if (!move) this.viaDirect = false;
     this.worker?.postMessage({ k: move ? 'move' : 'in', b }, [b]);
   }
 
@@ -372,6 +427,7 @@ export class Session {
     this.closed = true;
     this.trace.end();
     clearTimeout(this.earlyTimer);
+    this.dropTyping();
     this.rtc.close();
     this.#release();
     this.audio.close();

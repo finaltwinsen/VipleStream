@@ -114,6 +114,29 @@ export class Gamepads {
     });
   }
 
+  /** §REVIEW-1223 R4 M1：輸入停過之後恢復：現在還按著的先不算，放開再按才送。搖桿照送，它本來就是一直在動的 */
+  rest() {
+    for (const s of this.slots) if (s && !s.virtual) s.rest = true;
+  }
+
+  /** 還沒放開過的鍵與板機從這一次的狀態拿掉 */
+  #mute(s, st) {
+    if (s.rest) {
+      s.rest = false;
+      s.muted = { buttons: st.buttons, lt: st.lt > DEAD, rt: st.rt > DEAD };
+    }
+    const m = s.muted;
+    if (!m) return st;
+    m.buttons &= st.buttons;
+    m.lt &&= st.lt > DEAD;
+    m.rt &&= st.rt > DEAD;
+    if (!m.buttons && !m.lt && !m.rt) {
+      s.muted = null;
+      return st;
+    }
+    return { ...st, buttons: st.buttons & ~m.buttons, lt: m.lt ? 0 : st.lt, rt: m.rt ? 0 : st.rt };
+  }
+
   /** 送出全部放開之後，下一次輪詢要重送目前狀態 */
   invalidate() {
     for (const s of this.slots) if (s) s.sig = s.virtual ? s.sig : '';
@@ -157,9 +180,11 @@ export class Gamepads {
         if (slot < 0) continue;
       }
       const s = this.slots[slot];
-      if (s.sig === sig) continue;
-      s.sig = sig;
-      this.o.send(packPad(slot, this.mask, st));
+      const out = this.#mute(s, st);
+      const sent = out === st ? sig : signature(out);
+      if (s.sig === sent) continue;
+      s.sig = sent;
+      this.o.send(packPad(slot, this.mask, out));
     }
   }
 

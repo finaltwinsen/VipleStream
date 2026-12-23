@@ -143,7 +143,7 @@ export function buildKeybar(keys, { letters = false, expanded = false } = {}) {
 
 /**
  * 文字輸入列。放在畫面上緣：車機的螢幕鍵盤從下面蓋上來，而且頁面不會知道。
- * 要跟著按 Enter 時把換行併進同一則文字（閘道會轉成 Enter 鍵），分開送的話兩則可能走不同的路而顛倒。
+ * onSend 傳回有沒有送出去，沒有的話字留著。要跟著按 Enter 時把換行併進同一則文字（閘道會轉成 Enter 鍵），分開送的話兩則可能走不同的路而顛倒。
  */
 export function buildTextbar({ t, onSend, onEnter, onClose }) {
   const input = h('input', {
@@ -158,9 +158,8 @@ export function buildTextbar({ t, onSend, onEnter, onClose }) {
     onsubmit: (e) => {
       e.preventDefault();
       const s = input.value;
-      if (s) onSend(enter.getAttribute('aria-pressed') === 'true' ? s + '\n' : s);
-      else onEnter();
-      input.value = '';
+      if (!s) onEnter();
+      else if (onSend(enter.getAttribute('aria-pressed') === 'true' ? s + '\n' : s)) input.value = '';
     },
   }, input, enter, h('button.btn.primary', { type: 'submit' }, t('textSend')),
   h('button.iconbtn', { type: 'button', 'aria-label': t('close'), onclick: onClose }, icon('close')));

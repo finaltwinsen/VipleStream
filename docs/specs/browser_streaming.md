@@ -168,7 +168,7 @@ WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不�
 | 0x15 觸控 | `u8 ev(0 hover 1 down 2 up 3 move 4 cancel 5 cancelAll), u8 id, u16 x, u16 y, u8 pressure` |
 | 0x16 手把 | `u8 pad, u8 mask, u32 buttons, u8 lt, u8 rt, i16 lx, i16 ly, i16 rx, i16 ry`（按鍵位元同 Limelight.h；Y 向上為正） |
 | 0x17 手把接上 | `u8 pad, u8 mask, u8 type(0 未知 1 Xbox 2 PS 3 Nintendo), u8 hasRumble` |
-| 0x18 全部放開 | 無內容（分頁失焦、斷線時） |
+| 0x18 全部放開 | 無內容（分頁失焦、切換背景、停止與恢復輸入時） |
 
 輸入先經過閘道自己的佇列（`input_queue.cpp`）才交給 moonlight-common-c：它那邊只有 150 筆、滿了就丟，文字一段又要先等 50 ms。
 - 平常沒有東西在等，當場交出去。它滿了就留著，每 10 ms 再試。
@@ -223,6 +223,11 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
     看起來還連著的連線先問一次，3 秒沒有回應就重連；被停住的時間不算進「滿 1 分鐘就離開」。
   照影像的間隔一張一張畫：擠在一起到達的分幾格顯示，最多留 3 張，三分之一秒還消不掉就丟一張；線路一直抖時多留一張（多一格延遲），穩定 30 秒後收回。
   解碼佇列超過 3 張且 150 ms 內消不掉，就丟到下一個關鍵幀。
+- 輸入的開關（`gate.js`，2.1.193 起）：線路靜止、重連、換設定、結束時，先送「全部放開」才停送；恢復時再送一次才收新的。中間還按著的鍵、滑鼠鍵、手把鍵與板機不補按，
+  要放開重按；搖桿照送。切到背景與回來、視窗失焦與回來也各送一次。
+- 兩條路的先後：文字走 WebSocket、按鍵走 DataChannel。文字之後、以及按鍵第一次改走 DataChannel 時，用負數的 `ping` 確認前面的都處理完才放行（最多等 1.5 秒）；
+  剛從 DataChannel 送出按鍵後 0.1 秒內的文字也先等一下。
+- 打剪貼簿的文字（`typing.js`）：每段最多 999 個字元、20 行，依序送，照主機打字的速度留間隔，期間其他按鍵排在後面。超過 5000 個字元或 200 行就不送，直接告訴使用者。
 - 聲音：`AudioDecoder` → AudioWorklet 環形緩衝（目標 60 ms、上限 200 ms，用微幅變速調水位）。AudioContext 不是 running 就顯示「點一下開啟聲音」。
   沒有 `AudioDecoder`（Safari 26 以前）、它不收 Opus 或連續失敗時，請閘道改送 ADPCM（`adpcm.js` 解），兩條路都適用（2.1.193 起）。
   不走 WebRTC 音訊軌，因為經過入口時沒有；不在前端放 Opus 解碼器，因為那要 WebAssembly，閘道則本來就能用 server 那份 libopus。

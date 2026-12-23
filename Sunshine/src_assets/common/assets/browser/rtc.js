@@ -43,7 +43,7 @@ export function statsDelta(p, s, rtt) {
 
 export class Rtc {
   /** @param {{send: (m: object) => void, onReadable: (s: ReadableStream) => void,
-   *           onTrack: (t: MediaStreamTrack, id: number) => void, onTrackEnd: () => void, onAudio: (b: ArrayBuffer) => void,
+   *           onTrack: (t: MediaStreamTrack, id: number) => void, onTrackEnd: () => void, onInput: () => void, onAudio: (b: ArrayBuffer) => void,
    *           onStats: (s: object) => void, onEvent: (e: string) => void, onStep: (s: string) => void}} cb */
   constructor(cb) {
     this.cb = cb;
@@ -110,7 +110,10 @@ export class Rtc {
       const ch = e.channel;
       ch.binaryType = 'arraybuffer';
       if (ch.label === 'audio') ch.onmessage = (m) => this.cb.onAudio(m.data);
-      else if (ch.label === 'input') this.input = ch;
+      else if (ch.label === 'input') {
+        this.input = ch;
+        ch.onopen = () => this.cb.onInput();
+      }
       else if (ch.label === 'move') this.move = ch;
     };
     pc.onconnectionstatechange = () => {

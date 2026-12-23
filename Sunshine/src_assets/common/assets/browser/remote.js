@@ -2,6 +2,7 @@
 
 import * as api from './api.js';
 import { Gamepads, neutral } from './gamepad.js';
+import { InputGate } from './gate.js';
 import { errText, t } from './i18n.js';
 import { Trackpad, Keys, mouseButton } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
@@ -14,13 +15,11 @@ const root = document.getElementById('app');
 
 class Remote {
   constructor() {
-    this.online = false;
+    this.gate = new InputGate({ send: (b) => this.link.binary(b), release: () => this.releaseAll() });
     this.ended = false;
     this.tab = 'pad';
     this.wake = null;
-    const send = (b) => {
-      if (this.online) this.link.binary(b);
-    };
+    const send = (b) => this.gate.send(b);
     this.pad = new Trackpad(send);
     this.pad.scale = 1.6; // 手機比螢幕小很多，同樣的手指距離要走遠一點
     this.keys = new Keys(send);
@@ -32,10 +31,8 @@ class Remote {
       onJson: (m) => this.onJson(m),
       onBinary: () => {},
       onState: (s) => {
-        if (s.state === 'open') {
-          this.setOnline(true);
-          this.pads.resync();
-        } else if (s.state === 'waiting') {
+        if (s.state === 'open') this.setOnline(true);
+        else if (s.state === 'waiting') {
           this.setOnline(false);
           if (s.attempt >= 2) api.me().catch((e) => e.status === 401 && location.replace('./?next=remote'));
         }
@@ -45,9 +42,13 @@ class Remote {
     addEventListener('keydown', (e) => this.onKey(e, true));
     addEventListener('keyup', (e) => this.onKey(e, false));
     addEventListener('blur', () => this.releaseAll());
+    addEventListener('focus', () => {
+      if (!this.keys.down.size && !this.pad.pts.size && !this.pad.held.size && !this.state.buttons) this.releaseAll();
+    });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) this.releaseAll();
-      else {
+      this.releaseAll();
+      if (!document.hidden) {
+        this.pads.rest();
         this.lockScreen();
         this.link.retryNow();
       }
@@ -74,7 +75,13 @@ class Remote {
   }
 
   setOnline(on) {
-    this.online = on;
+    if (on !== this.gate.open) {
+      this.gate.set(on);
+      if (on) {
+        this.pads.rest();
+        this.pads.resync();
+      }
+    }
     this.dot.textContent = t(on ? 'rOnline' : 'rConnecting');
     this.dot.classList.toggle('on', on);
   }
@@ -85,7 +92,7 @@ class Remote {
     this.keybar?.clearSticky();
     this.state = neutral();
     this.pads.invalidate();
-    if (this.online) this.link.binary(packReleaseAll());
+    this.gate.send(packReleaseAll());
   }
 
   onKey(e, down) {
@@ -202,7 +209,10 @@ class Remote {
     this.keybar = buildKeybar(this.keys, { letters: true, expanded: innerHeight > 600 });
     const bar = buildTextbar({
       t,
-      onSend: (s) => this.link.json({ t: 'text', s }),
+      onSend: (s) => {
+        if (this.gate.open) this.link.json({ t: 'text', s });
+        return this.gate.open;
+      },
       onEnter: () => this.keys.combo([0x0d]),
       onClose: () => this.showTab('pad'),
     });

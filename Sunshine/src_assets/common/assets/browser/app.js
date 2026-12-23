@@ -4,6 +4,7 @@ import * as api from './api.js';
 import { barVisible, fullPageUrl, linuxTouch, metrics } from './car.js';
 import { CODEC_LABEL, codecName } from './codecs.js';
 import { Gamepads } from './gamepad.js';
+import { InputGate } from './gate.js';
 import { errText, t } from './i18n.js';
 import { APPLE, SurfaceInput } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
@@ -13,6 +14,7 @@ import { lockReason } from './pointer-policy.js';
 import { Session } from './session.js';
 import { openSettings } from './settings-panel.js';
 import { measureHz, save, settings } from './settings.js';
+import { MAX_CHARS, MAX_LINES } from './typing.js';
 import { alertBox, clearToast, dialog, dialogOpen, h, icon, toast } from './ui.js';
 
 measureHz();
@@ -309,7 +311,7 @@ class StreamView {
     this.app = app;
     this.vw = 1280;
     this.vh = 720;
-    this.live = false;
+    this.gate = new InputGate({ send: (b, mv) => this.session.input(b, mv), release: () => this.input.releaseAll() });
     this.hadPicture = false;
     this.stage = 'stLaunching';
     this.panel = null; // 'keys' | 'text'
@@ -342,9 +344,7 @@ class StreamView {
       end: (m) => this.onEnd(m),
     });
     this.input = new SurfaceInput(this.surface, {
-      send: (b, mv) => {
-        if (this.live) this.session.input(b, mv);
-      },
+      send: (b, mv) => this.gate.send(b, mv),
       video: () => ({ w: this.vw, h: this.vh, fill: settings.fill }),
       mode: () => settings.touch,
       onActivity: () => {
@@ -372,11 +372,25 @@ class StreamView {
       },
       blocked: () => dialogOpen() || document.activeElement instanceof HTMLInputElement,
     });
-    this.pads = new Gamepads({ send: (b) => this.live && this.session.input(b), swap: () => settings.padSwap });
+    this.pads = new Gamepads({ send: (b) => this.gate.send(b), swap: () => settings.padSwap });
     this.input.onReset = () => {
       this.keybar?.clearSticky();
       this.pads.invalidate();
     };
+  }
+
+  get live() {
+    return this.gate.open;
+  }
+
+  /** 畫面能不能操作。只有這裡會改，按住的東西才一定會放開（gate.js） */
+  openInput(on) {
+    if (on === this.gate.open) return;
+    if (!on) this.session.dropTyping();
+    this.gate.set(on);
+    if (!on) return;
+    this.pads.rest();
+    this.pads.resync();
   }
 
   /** 跟桌面版用戶端同一組快速鍵（Ctrl+Alt+Shift+字母；Z 在 input.js） */
@@ -400,6 +414,7 @@ class StreamView {
     document.addEventListener('visibilitychange', () => {
       this.session.setHidden(document.hidden);
       if (document.hidden) return;
+      this.pads.rest(); // 在背景時不輪詢手把，全部放開由 input.js 送
       this.lockScreen();
       this.session.retryNow();
     }, s);
@@ -472,14 +487,13 @@ class StreamView {
   }
 
   setLive(on) {
-    this.live = on;
+    this.openInput(on);
     if (on) {
       this.hadPicture = true;
       // 接通得快時那一條只閃一下：同一條再留幾秒
       if (this.tip && performance.now() - this.tipAt < TIP_READ_MS) toast(`${t('tip')} ${this.tip}`, TIP_READ_MS);
       this.tip = null; // 下次轉場換一條
       this.cover.hidden = true;
-      this.pads.resync();
     } else this.setStage('stConnecting');
     this.paintSound();
     this.paintHint(on);
@@ -489,7 +503,7 @@ class StreamView {
   onQuiet(on) {
     if (this.ended) return;
     if (on && this.live) {
-      this.live = false;
+      this.openInput(false);
       this.quiet = true;
       this.input.unlock();
       this.cover.hidden = false;
@@ -535,7 +549,7 @@ class StreamView {
       this.leave(false);
       return;
     }
-    this.live = false;
+    this.openInput(false);
     this.cover.hidden = false;
     this.cover.classList.add('over');
     // 同一塊只改次數：每次都重建的話，手指按下與放開之間按鈕被換掉，那一下就沒有作用
@@ -609,8 +623,8 @@ class StreamView {
     if (this.ended) return;
     this.pads.stop();
     this.input.dispose();
+    this.openInput(false);
     this.ended = true;
-    this.live = false;
     this.abort.abort();
     this.session.close(quit);
     this.wake?.release().catch(() => {});
@@ -666,7 +680,7 @@ class StreamView {
   async paste() {
     try {
       const s = await navigator.clipboard.readText();
-      if (s && this.live) this.session.text(s);
+      if (s && this.live && !this.session.type(s)) toast(t('pasteLong', { n: MAX_CHARS, m: MAX_LINES }), 8000);
     } catch {
       // 使用者不允許讀剪貼簿
     }
@@ -763,7 +777,11 @@ class StreamView {
     this.bottom.replaceChildren(...(this.keybar ? [this.keybar] : []));
     this.textbar = this.panel === 'text' ? buildTextbar({
       t,
-      onSend: (s) => this.session.text(s),
+      onSend: (s) => {
+        // §REVIEW-1223 R4 L2：沒有接通時送不出去，字要留著
+        if (this.live) this.session.text(s);
+        return this.live;
+      },
       onEnter: () => this.input.keys.combo([0x0d]),
       onClose: () => this.togglePanel('text'),
     }) : null;
