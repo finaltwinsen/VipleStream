@@ -56,6 +56,7 @@ extern "C" {
 #include "bcast_session_gate.h"
 #include "cap_verdict.h"
 #include "control_replay_window.h"
+#include "cursor_watch.h"  // §BROWSER-CURSOR
 #include "ctrl_bad_tag.h"
 #include "send_deadline.h"
 #include "relay.h"
@@ -322,6 +323,17 @@ namespace stream {
     std::uint16_t new_fps_x10;  // 新畫面每秒張數 ×10
     std::uint16_t sent_fps_x10;  // 實際編出去的每秒張數 ×10
     std::uint16_t busy_p95_x10;  // convert＋encode p95，毫秒 ×10
+  };
+
+  // §BROWSER-CURSOR：游標有沒有被程式藏起來（server→client，0x5514）。只送給瀏覽器閘道那一場、只在改變時送，不帶座標。
+  // 0x5513 是 client→server 的 BYE（bcast_guard.h）。
+  constexpr std::uint16_t VIPLE_CURSOR_STATE_PTYPE = 0x5514;
+
+  struct control_cursor_state_t {
+    control_header_v2 header;
+    std::uint8_t version;  // 1
+    std::uint8_t state;  // cursor_visibility::state_e
+    std::uint16_t reserved;
   };
 
   // §SC-HID Phase 2C：透明 feature proxy 請求（server→client，0x5505）。
@@ -988,6 +1000,12 @@ namespace stream {
       safe::mail_raw_t::queue_t<int> audio_status_queue;  // §AUD-MON（audio::status_e）
       safe::mail_raw_t::event_t<cap_verdict::status_t> capture_status_event;  // §SRV-LIMIT（只留最新一筆）
       int capture_status_logged = -1;  // §SRV-LIMIT：上一次印 log 的判定（control 執行緒專用）
+      // §BROWSER-CURSOR：只有瀏覽器閘道那一場有。start() 在 session 進控制迴圈之前建好，跟 session 一起結束
+      std::unique_ptr<cursor_visibility::watch_t> cursor_watch;
+      // 下面三個控制執行緒專用
+      std::optional<cursor_visibility::state_e> cursor_sent;
+      std::chrono::steady_clock::time_point cursor_log_at {};
+      unsigned cursor_changes = 0;
       // §LOGFIX-1215 LD-038／LD-007：音訊心跳（0x5512）的送出時刻與 log 節流（control 執行緒專用）
       std::chrono::steady_clock::time_point audio_hb_at {};
       std::chrono::steady_clock::time_point audio_hb_log_at {};
@@ -2354,6 +2372,41 @@ namespace stream {
                       << " busyP95Ms="sv << st.busy_p95_x10 / 10.0 << " eventDriven="sv << ((st.flags & cap_verdict::flag_event_driven) ? 1 : 0);
     }
     return 0;
+  }
+
+  /**
+   * @brief §BROWSER-CURSOR：游標狀態變了就告訴瀏覽器閘道（control 執行緒，RELIABLE，0x5514）。
+   */
+  static void cursor_state_tick(session_t *session, std::chrono::steady_clock::time_point now) {
+    auto &ctl = session->control;
+    if (!ctl.cursor_watch || !session->broadcast_ref || !ctl.peer) {
+      return;
+    }
+    const auto state = ctl.cursor_watch->state();
+    if (!state || state == ctl.cursor_sent) {
+      return;
+    }
+
+    control_cursor_state_t plaintext {};
+    plaintext.header.type = VIPLE_CURSOR_STATE_PTYPE;
+    plaintext.header.payloadLength = sizeof(control_cursor_state_t) - sizeof(control_header_v2);
+    plaintext.version = 1;
+    plaintext.state = static_cast<std::uint8_t>(*state);
+
+    std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+      encrypted_payload;
+
+    auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+    if (session->broadcast_ref->control_server.send(payload, ctl.peer)) {
+      return;  // 下一圈再試
+    }
+    ctl.cursor_sent = state;
+    ++ctl.cursor_changes;
+    // 有的遊戲會一直藏了又放出來，log 不可以跟著洗版
+    if (ctl.cursor_changes == 1 || now - ctl.cursor_log_at >= 10s) {
+      ctl.cursor_log_at = now;
+      BOOST_LOG(info) << "[VIPLE-BROWSER] cursor "sv << cursor_visibility::name(*state) << " (change "sv << ctl.cursor_changes << ')';
+    }
   }
 
   // ── VipleStream 2.0 §VR（M1a）：控制通道（docs/vr_protocol.md §4.3、§4.5）──────
@@ -7591,6 +7644,7 @@ namespace stream {
           // the app terminates before they finish connecting.
           if (!session->control.peer) {
             has_session_awaiting_peer = true;
+            session->control.cursor_sent.reset();  // §BROWSER-CURSOR：重新連上後從頭告訴一次
             // §VR-STATE-RESEND (ultrareview #5 of #7)：peer 斷開：重連後即使 ENet 重用同一個
             // peer 指標，也要重送 STATE。以前寫在下面 peer 非空的分支裡，永遠執行不到。
             if (session->vr) {
@@ -7627,6 +7681,8 @@ namespace stream {
 
             // §LOGFIX-1215 LD-038／LD-007：音訊心跳（0x5512），每 2 秒
             audio_heartbeat_tick(session, now);
+
+            cursor_state_tick(session, now);  // §BROWSER-CURSOR
 
             quic_stall_fallback_tick(session, now);  // §Q-STALL-FALLBACK
 
@@ -10962,6 +11018,13 @@ namespace stream {
       rollback.push([&session]() {
         browser_session_unregister(session);
       });
+      if (is_browser_session(session)) {
+        try {
+          session.control.cursor_watch = std::make_unique<cursor_visibility::watch_t>();
+        } catch (const std::system_error &) {
+          BOOST_LOG(warning) << "[VIPLE-BROWSER] could not watch the cursor; the page will not know when a game hides it"sv;
+        }
+      }
 
       // §STREAM-ID：先寫開始時刻，再放進控制迴圈（mutex 發布給控制執行緒）。第一筆 alive 在 60 秒。
       stage = "stream id timing";

@@ -25,6 +25,7 @@
 #include "misc.h"
 #include "probe_identity.h"
 #include "src/config.h"
+#include "src/cursor_visibility.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -323,6 +324,9 @@ namespace platf {
       BOOST_LOG(error) << "Couldn't get cursor from XFixesGetCursorImage"sv;
       return;
     }
+
+    // §BROWSER-CURSOR：X11 的程式把游標換成全透明的圖來藏
+    cursor_visibility::g_captured.store(!cursor_visibility::blank_argb(overlay->pixels, overlay->width, overlay->height, overlay->width), cursor_visibility::clock_ms());
 
     overlay->x -= overlay->xhot;
     overlay->y -= overlay->yhot;

@@ -18,7 +18,7 @@ const log = (s) => console.info('[VIPLE-BROWSER] ' + s);
 export class Session {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、fatal
+   * @param {object} on 事件：stage、first、link、audio、end、video、size、stats、rumble、cursor、fatal
    */
   constructor(canvas, on) {
     this.canvas = canvas;
@@ -73,6 +73,12 @@ export class Session {
   /** 也寫進主機的 log。只送固定的字與數字，錯誤訊息、網址、名稱都不送 */
   #note(e) {
     this.worker?.postMessage({ k: 'log', e });
+  }
+
+  /** 介面自己的事也記一行。同上，只給固定的字 */
+  note(e) {
+    log(e);
+    this.#note(e);
   }
 
   async #params(takeover) {
@@ -232,6 +238,7 @@ export class Session {
         if (m.id === this.fence) this.#release();
         break;
       case 'rumble': this.on.rumble(m.pad | 0, m.lo | 0, m.hi | 0); break;
+      case 'cursor': this.on.cursor(m.s); break;
       case 'end':
         log('end ' + m.code);
         this.on.end(m);

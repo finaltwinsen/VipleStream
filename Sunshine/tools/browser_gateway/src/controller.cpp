@@ -415,6 +415,7 @@ namespace gw {
 
   void controller_t::begin_session() {
     restart = false;
+    cursor = cursor_e::unknown;
     state = state_e::starting;
     running = want;
     const auto now = now_ms();
@@ -454,6 +455,9 @@ namespace gw {
     });
     ev.rumble = on_main([this](uint8_t slot, uint16_t low, uint16_t high) {
       on_rumble(slot, low, high);
+    });
+    ev.cursor = on_main([this](cursor_e now) {
+      on_cursor(now);
     });
     ev.bitrate = on_main([this](int applied, int max) {
       rate.on_host_rate(applied, max);
@@ -565,6 +569,7 @@ namespace gw {
     if (want.transport != transport_e::ws) {
       rtc_begin(now);
     }
+    send_cursor();  // 重新連上的頁面不知道斷線期間變成怎樣
     ask_key(now);
   }
 
@@ -710,6 +715,17 @@ namespace gw {
     if (const auto owner = inputs.pad_owner(slot)) {
       send(owner->conn, {{"t", "rumble"}, {"pad", owner->pad}, {"lo", low}, {"hi", high}});
     }
+  }
+
+  void controller_t::on_cursor(cursor_e now) {
+    cursor = now;
+    if (viewer != 0 && state == state_e::streaming) {
+      send_cursor();
+    }
+  }
+
+  void controller_t::send_cursor() {
+    send(viewer, {{"t", "cursor"}, {"s", cursor == cursor_e::hidden ? "hidden" : cursor == cursor_e::shown ? "shown" : "unknown"}});
   }
 
   void controller_t::apply_rate() {

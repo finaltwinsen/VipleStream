@@ -134,6 +134,8 @@ namespace gw {
     void on_video(video_frame_t frame);
     void on_audio(shared_bytes_t packet);
     void on_rumble(uint8_t slot, uint16_t low, uint16_t high);
+    void on_cursor(cursor_e now);
+    void send_cursor();
     void on_ended(const stream_end_t &end);
 
     void ask_key(uint64_t now);
@@ -185,6 +187,7 @@ namespace gw {
     std::string codec_text;
     bool info_sent {};
     const char *stage {"launching"};
+    cursor_e cursor {cursor_e::unknown};
 
     bool key_wanted {};
     std::optional<uint64_t> key_asked;

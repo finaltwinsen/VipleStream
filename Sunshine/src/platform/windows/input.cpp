@@ -12,6 +12,7 @@
 
 // standard includes
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <mutex>
@@ -26,6 +27,7 @@
 #include "keylayout.h"
 #include "misc.h"
 #include "src/config.h"
+#include "src/cursor_visibility.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -760,6 +762,46 @@ namespace platf {
       (double) p.x,
       (double) p.y
     };
+  }
+
+  /**
+   * @brief 把這條執行緒掛到目前收輸入的桌面（UAC 提示與鎖定畫面在另一個桌面）。
+   *
+   * 不用 syncThreadDesktop()：那一支每次都換，還在用的 handle 又關不掉，每秒呼叫二十次會一直漏。這裡先問自己是不是
+   * 已經在上面，換了才關掉上一個。執行緒結束時最多留下一個。
+   */
+  static bool follow_input_desktop() {
+    BOOL receiving = FALSE;
+    if (const HDESK mine = GetThreadDesktop(GetCurrentThreadId());
+        mine && GetUserObjectInformationW(mine, UOI_IO, &receiving, sizeof(receiving), nullptr) && receiving) {
+      return true;
+    }
+    thread_local HDESK opened = nullptr;
+    const HDESK desktop = OpenInputDesktop(0, FALSE, GENERIC_ALL);
+    if (!desktop) {
+      return false;
+    }
+    if (!SetThreadDesktop(desktop)) {
+      CloseDesktop(desktop);
+      return false;
+    }
+    if (opened) {
+      CloseDesktop(opened);
+    }
+    opened = desktop;
+    return true;
+  }
+
+  cursor_visibility::sample_e cursor_visibility_sample() {
+    static std::atomic<bool> seen {false};
+    CURSORINFO info {};
+    info.cbSize = sizeof(info);
+    const bool ok = follow_input_desktop() && GetCursorInfo(&info);
+    const auto sample = cursor_visibility::from_windows(ok, info.flags, info.hCursor != nullptr, seen.load(std::memory_order_relaxed));
+    if (sample == cursor_visibility::sample_e::shown) {
+      seen.store(true, std::memory_order_relaxed);
+    }
+    return sample;
   }
 
   void inject_mouse_button(int button, bool release) {

@@ -44,6 +44,13 @@ namespace gw {
     std::string owner;
   };
 
+  /// 主機的游標有沒有被程式藏起來；不知道時頁面照沒有這個訊號的規則決定要不要鎖住滑鼠
+  enum class cursor_e {
+    unknown,
+    shown,
+    hidden
+  };
+
   /// 都可能從任何執行緒呼叫，收的那一方自己轉到主執行緒
   struct stream_events_t {
     std::function<void(const char *)> stage;
@@ -51,6 +58,7 @@ namespace gw {
     std::function<void(video_frame_t)> video;
     std::function<void(shared_bytes_t)> audio;  ///< 已含 §5.2 的聲音標頭
     std::function<void(uint8_t slot, uint16_t low, uint16_t high)> rumble;
+    std::function<void(cursor_e)> cursor;  ///< 改變時才有；舊的主機一直沒有
     std::function<void(int applied_kbps, int max_kbps)> bitrate;  ///< set_bitrate 之後 host 實際怎麼做；0＝沒說
     std::function<void(stream_end_t)> ended;  ///< 一場剛好一次，而且一定是最後一個；之後才可以再 start
   };

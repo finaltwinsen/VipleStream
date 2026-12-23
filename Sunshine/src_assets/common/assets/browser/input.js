@@ -1,5 +1,6 @@
 // 觸控、滑鼠、實體鍵盤 → 線路格式。
 
+import { RETRY_MS, ReleaseTimer, clickLocks } from './pointer-policy.js';
 import {
   MOD, MOUSE, TOUCH, codeToVk, packButton, packKey, packMoveAbs, packMoveRel, packReleaseAll, packTouch, packWheel,
 } from './protocol.js';
@@ -221,8 +222,9 @@ export class SurfaceInput {
   /**
    * @param {HTMLElement} el 接收觸控與滑鼠的元素
    * @param {{send: (b: ArrayBuffer, move?: boolean) => void, video: () => {w: number, h: number, fill: boolean},
-   *          mode: () => string, onActivity?: () => void, blocked: () => boolean, wantLock?: () => boolean, shortcut?: (e: KeyboardEvent) => boolean}} o
-   *          wantLock：點畫面時要不要把滑鼠鎖住（遊戲）
+   *          mode: () => string, onActivity?: () => void, blocked: () => boolean, wantLock?: () => string, full?: () => boolean,
+   *          note?: (s: string) => void, shortcut?: (e: KeyboardEvent) => boolean}} o
+   *          wantLock：點畫面時要不要把滑鼠鎖住，見 lockReason()
    */
   constructor(el, o) {
     this.el = el;
@@ -241,6 +243,11 @@ export class SurfaceInput {
     this.unlocking = false;
     this.relock = false; // 按 Esc 被瀏覽器放開的：下一次按鍵就鎖回去，不必特地點畫面
     this.escAt = -1e9;
+    this.cursor = 'unknown'; // 主機的游標：hidden、shown、unknown
+    this.reason = ''; // 這次為什麼鎖：always、cursor，或 user（快速鍵、工具列）
+    this.release = new ReleaseTimer();
+    this.releaseTimer = 0;
+    this.retryTimer = 0;
     this.abort = new AbortController();
     this.#listen();
   }
@@ -264,6 +271,7 @@ export class SurfaceInput {
     on(document, 'pointerlockchange', () => {
       if (this.locked) {
         this.mouse = null;
+        this.checkRelease(); // 等瀏覽器鎖好的這段時間，游標可能已經出現
         return;
       }
       this.#releaseButtons();
@@ -281,24 +289,63 @@ export class SurfaceInput {
   }
 
   /** 要在使用者手勢裡呼叫。遊戲自己會處理加速，拿得到沒加速過的位移就用 */
-  async lock() {
+  async lock(reason = 'user', again = true) {
     this.free = this.relock = false;
+    clearTimeout(this.retryTimer);
     if (this.locked || !this.el.requestPointerLock) return;
+    this.reason = reason;
     try {
       await this.el.requestPointerLock({ unadjustedMovement: true });
     } catch (e) {
-      if (e?.name !== 'NotSupportedError') return; // 剛按 Esc 放開的一秒內瀏覽器不給鎖，下一次點擊再試
+      if (e?.name !== 'NotSupportedError') { // 剛按 Esc 放開的一秒內瀏覽器不給鎖，下一次點擊再試
+        if (again) this.#refused(reason);
+        return;
+      }
       try {
         await this.el.requestPointerLock();
       } catch {
-        // 同上
+        if (again) this.#refused(reason);
+        return;
       }
     }
+    if (reason === 'cursor' && this.locked) this.o.note?.('mouse locked, the host cursor is hidden');
+  }
+
+  /** 桌面裡的遊戲：剛才那一下點擊已經表示要玩了，等瀏覽器肯給的時候替他再試一次，只試一次 */
+  #refused(reason) {
+    if (reason !== 'cursor') return;
+    this.o.note?.('mouse lock refused');
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => {
+      if (!this.abort.signal.aborted && !this.free && document.hasFocus() && this.o.wantLock?.() === 'cursor') this.lock('cursor', false);
+    }, RETRY_MS);
+  }
+
+  /** 主機說游標變了 */
+  setCursor(state) {
+    this.cursor = state === 'hidden' || state === 'shown' ? state : 'unknown';
+    this.release.cursor(this.cursor, performance.now());
+    this.checkRelease();
+  }
+
+  /** 因為游標藏起來才鎖的，游標出現一陣子就放開。跟這個判斷有關的東西變了就呼叫 */
+  checkRelease() {
+    clearTimeout(this.releaseTimer);
+    // 沒鎖住時也算：按 Esc 放開後等著「下一次按鍵就鎖回去」的，回到桌面打字時不可以真的鎖
+    const wait = this.release.wait({ reason: this.reason, full: !!this.o.full?.(), held: this.buttons.size > 0 }, performance.now());
+    if (wait < 0 || (!this.locked && !this.relock)) return;
+    if (wait > 0) {
+      this.releaseTimer = setTimeout(() => this.checkRelease(), wait);
+      return;
+    }
+    if (this.locked) this.o.note?.('mouse released, the host cursor is back');
+    this.unlock();
   }
 
   /** 程式要放開（畫面上出現要點的東西）；下次點畫面會再鎖回去 */
   unlock() {
     this.relock = false;
+    clearTimeout(this.retryTimer);
     if (!this.locked) return;
     this.unlocking = true;
     document.exitPointerLock();
@@ -308,6 +355,7 @@ export class SurfaceInput {
     this.releaseAll();
     this.abort.abort();
     this.unlock();
+    clearTimeout(this.releaseTimer);
   }
 
   releaseAll() {
@@ -341,7 +389,8 @@ export class SurfaceInput {
     this.o.onActivity?.();
     if (e.pointerType === 'mouse') {
       this.#mouseButtons(e);
-      if (!this.locked && !this.free && this.o.wantLock?.()) this.lock();
+      const why = this.o.wantLock?.() || '';
+      if (!this.locked && clickLocks(why, this.free)) this.lock(why);
       return;
     }
     try {
@@ -488,7 +537,10 @@ export class SurfaceInput {
     // 輸入法組字中的按鍵不是要給主機的
     if (e.isComposing || e.keyCode === 229) return;
     if (down && codeToVk(e.code)) e.preventDefault();
-    if (e.code === 'Escape') this.escAt = performance.now();
+    if (e.code === 'Escape') {
+      this.escAt = performance.now();
+      clearTimeout(this.retryTimer);
+    }
     // 跟桌面版一樣的快速鍵：放開或鎖住滑鼠
     if (down && e.code === 'KeyZ' && e.ctrlKey && e.altKey && e.shiftKey) {
       if (e.repeat) return;
@@ -505,8 +557,9 @@ export class SurfaceInput {
       return;
     }
     // Esc 不算使用者手勢，而且那一下多半就是要關選單
-    if (down && this.relock && e.code !== 'Escape' && this.o.wantLock?.()) {
-      this.lock().then(() => {
+    const why = down && this.relock && e.code !== 'Escape' ? this.o.wantLock?.() : '';
+    if (why) {
+      this.lock(why).then(() => {
         this.relock = !this.locked && !this.free;
       });
     }

@@ -78,6 +78,10 @@ namespace nvenc {
   class nvenc_base;
 }
 
+namespace cursor_visibility {
+  enum class sample_e : std::uint8_t;  // src/cursor_visibility.h
+}
+
 namespace platf {
   // Limited by bits in activeGamepadMask
   constexpr auto MAX_GAMEPADS = 16;
@@ -891,6 +895,14 @@ namespace platf {
   void set_thread_name(const std::string &name);
 
   void enable_mouse_keys();
+
+  /**
+   * @brief §BROWSER-CURSOR：看一次游標現在有沒有被程式藏起來（規則在 src/cursor_visibility.h）。
+   *
+   * 一律從 cursor_watch.h 的專用執行緒呼叫：Windows 會把呼叫的執行緒掛到目前收輸入的桌面。Linux 只有 KMS 與 X11
+   * 擷取看得到游標，KWin、portal 與 wlroots 擷取把它直接畫進畫面，回報不知道；macOS 沒有做。
+   */
+  cursor_visibility::sample_e cursor_visibility_sample();
 
   // Allow OS-specific actions to be taken to prepare for streaming
   void streaming_will_start();

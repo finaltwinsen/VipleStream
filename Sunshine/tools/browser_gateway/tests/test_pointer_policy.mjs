@@ -1,0 +1,294 @@
+// 前端鎖住滑鼠的規則（pointer-policy.js），以及 SurfaceInput 照規則做（瀏覽器用假的）。不需要瀏覽器：
+//   node test_pointer_policy.mjs
+import assert from 'node:assert/strict';
+
+// ── 假的瀏覽器 ──
+let now = 1000;
+const timers = [];
+let timerId = 0;
+globalThis.setTimeout = (f, ms = 0) => {
+  timers.push({ id: ++timerId, at: now + ms, f });
+  return timerId;
+};
+globalThis.clearTimeout = (id) => {
+  const i = timers.findIndex((t) => t.id === id);
+  if (i >= 0) timers.splice(i, 1);
+};
+globalThis.requestAnimationFrame = () => 1;
+globalThis.cancelAnimationFrame = () => {};
+Object.defineProperty(globalThis, 'performance', { value: { now: () => now }, configurable: true });
+const settle = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
+const pass = async (ms) => {
+  const end = now + ms;
+  for (;;) {
+    timers.sort((a, b) => a.at - b.at);
+    if (!timers.length || timers[0].at > end) break;
+    const t = timers.shift();
+    now = t.at;
+    t.f();
+    await settle();
+  }
+  now = end;
+};
+const target = () => {
+  const on = new Map();
+  return {
+    addEventListener: (n, f) => on.set(n, [...(on.get(n) || []), f]),
+    fire: (n, e = {}) => (on.get(n) || []).forEach((f) => f({ preventDefault() {}, ...e })),
+  };
+};
+globalThis.window = target();
+globalThis.document = Object.assign(target(), { pointerLockElement: null, hasFocus: () => true });
+
+const { HELD_MS, RETRY_MS, SHOWN_MS, ReleaseTimer, clickLocks, lockReason } = await import('../../../src_assets/common/assets/browser/pointer-policy.js');
+const { SurfaceInput } = await import('../../../src_assets/common/assets/browser/input.js');
+
+let count = 0;
+const test = async (name, f) => {
+  await f();
+  count++;
+  console.log('ok   ' + name);
+};
+
+function surface({ desktop = true } = {}) {
+  const env = { desktop, full: false, live: true, enabled: true, refuse: false, asked: 0, notes: [], sent: [] };
+  const el = Object.assign(target(), {
+    setPointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }),
+    requestPointerLock: async () => {
+      env.asked++;
+      if (env.refuse) throw Object.assign(new Error(), { name: 'SecurityError' });
+      document.pointerLockElement = el;
+      document.fire('pointerlockchange');
+    },
+  });
+  document.pointerLockElement = null;
+  document.exitPointerLock = () => {
+    document.pointerLockElement = null;
+    document.fire('pointerlockchange');
+  };
+  timers.length = 0;
+  globalThis.document = Object.assign(target(), { pointerLockElement: null, hasFocus: () => true, exitPointerLock: document.exitPointerLock });
+  globalThis.window = target();
+  const input = new SurfaceInput(el, {
+    send: (b) => env.sent.push(new Uint8Array(b)),
+    video: () => ({ w: 100, h: 100, fill: false }),
+    mode: () => 'direct',
+    blocked: () => false,
+    wantLock: () => lockReason({ enabled: env.enabled, live: env.live, desktop: env.desktop, full: env.full, cursor: input.cursor }),
+    full: () => env.full,
+    note: (s) => env.notes.push(s),
+  });
+  env.press = (buttons = 1) => el.fire('pointerdown', { pointerType: 'mouse', button: 0, buttons, clientX: 50, clientY: 50, pointerId: 1 });
+  env.lift = () => el.fire('pointerup', { pointerType: 'mouse', button: 0, buttons: 0, clientX: 50, clientY: 50, pointerId: 1 });
+  env.click = async () => {
+    env.press();
+    env.lift();
+    await settle();
+  };
+  env.key = async (code, more = {}) => {
+    window.fire('keydown', { code, ...more });
+    window.fire('keyup', { code, ...more });
+    await settle();
+  };
+  env.userEsc = () => document.exitPointerLock(); // 瀏覽器自己放開，頁面沒有先說
+  return { input, env };
+}
+
+const base = { enabled: true, live: true, desktop: true, full: false, cursor: 'unknown' };
+
+await test('沒有訊號時跟以前一樣', () => {
+  for (const cursor of ['unknown', 'shown', undefined]) {
+    assert.equal(lockReason({ ...base, cursor }), '');
+    assert.equal(lockReason({ ...base, cursor, full: true }), 'always');
+    assert.equal(lockReason({ ...base, cursor, desktop: false }), 'always');
+  }
+  assert.equal(lockReason({ ...base, cursor: 'hidden' }), 'cursor');
+  assert.equal(lockReason({ ...base, cursor: 'hidden', desktop: false }), 'always');
+  assert.equal(lockReason({ ...base, cursor: 'hidden', enabled: false }), '');
+  assert.equal(lockReason({ ...base, cursor: 'hidden', live: false }), '');
+  assert.equal(clickLocks('', false), false);
+  assert.equal(clickLocks('always', false), true);
+  assert.equal(clickLocks('always', true), false);
+  assert.equal(clickLocks('cursor', true), true);
+});
+
+await test('放開要等游標出現夠久', () => {
+  const r = new ReleaseTimer();
+  const on = { reason: 'cursor', full: false, held: false };
+  assert.equal(r.wait(on, 0), -1);
+  r.cursor('shown', 100);
+  r.cursor('shown', 300); // 重複的不重算
+  assert.equal(r.wait(on, 100), SHOWN_MS);
+  assert.equal(r.wait(on, 100 + SHOWN_MS), 0);
+  assert.equal(r.wait({ ...on, held: true }, 100 + SHOWN_MS), HELD_MS);
+  assert.equal(r.wait({ ...on, full: true }, 9999), -1);
+  assert.equal(r.wait({ ...on, reason: 'always' }, 9999), -1);
+  assert.equal(r.wait({ ...on, reason: 'user' }, 9999), -1);
+  r.cursor('unknown', 400);
+  assert.equal(r.wait(on, 9999), -1);
+});
+
+await test('桌面：游標藏起來後點一下才鎖，出現後放開', async () => {
+  const { input, env } = surface();
+  await env.click();
+  assert.equal(input.locked, false);
+  input.setCursor('hidden');
+  await pass(1000);
+  assert.equal(input.locked, false); // 只有訊號不會自己鎖
+  await env.click();
+  assert.equal(input.locked, true);
+  env.sent.length = 0;
+  input.setCursor('shown');
+  await pass(SHOWN_MS - 1);
+  assert.equal(input.locked, true);
+  await pass(2);
+  assert.equal(input.locked, false);
+  assert.equal(env.sent.length, 0); // 不可以多送一個 Esc
+  await env.key('KeyW');
+  assert.equal(input.locked, false);
+  await env.click();
+  assert.equal(input.locked, false);
+});
+
+await test('游標閃一下不放開', async () => {
+  const { input, env } = surface();
+  input.setCursor('hidden');
+  await env.click();
+  for (let i = 0; i < 5; i++) {
+    input.setCursor('shown');
+    await pass(SHOWN_MS - 50);
+    input.setCursor('hidden');
+    await pass(300);
+  }
+  assert.equal(input.locked, true);
+  input.setCursor('unknown');
+  await pass(5000);
+  assert.equal(input.locked, true);
+});
+
+await test('按著滑鼠鍵時等放開才解除', async () => {
+  const { input, env } = surface();
+  input.setCursor('hidden');
+  await env.click();
+  env.press();
+  input.setCursor('shown');
+  await pass(SHOWN_MS + 500);
+  assert.equal(input.locked, true);
+  env.lift();
+  await pass(HELD_MS + 1);
+  assert.equal(input.locked, false);
+});
+
+await test('遊戲項目與全螢幕不受影響', async () => {
+  const { input, env } = surface({ desktop: false });
+  input.setCursor('shown');
+  await env.click();
+  assert.equal(input.locked, true);
+  input.setCursor('hidden');
+  input.setCursor('shown');
+  await pass(5000);
+  assert.equal(input.locked, true);
+
+  const b = surface();
+  b.input.setCursor('hidden');
+  await b.env.click();
+  b.env.full = true;
+  b.input.setCursor('shown');
+  await pass(5000);
+  assert.equal(b.input.locked, true);
+  b.env.full = false; // 離開全螢幕，游標還在
+  b.input.checkRelease();
+  await pass(1);
+  assert.equal(b.input.locked, false);
+});
+
+await test('使用者自己鎖的不自動放開，自己放開的等再點一次', async () => {
+  const { input, env } = surface();
+  const combo = { ctrlKey: true, altKey: true, shiftKey: true };
+  input.setCursor('shown');
+  await env.key('KeyZ', combo);
+  assert.equal(input.locked, true);
+  input.setCursor('hidden');
+  input.setCursor('shown');
+  await pass(5000);
+  assert.equal(input.locked, true);
+  await env.key('KeyZ', combo);
+  assert.equal(input.locked, false);
+  input.setCursor('hidden');
+  await env.key('KeyW');
+  await pass(5000);
+  assert.equal(input.locked, false);
+  await env.click();
+  assert.equal(input.locked, true);
+
+  const g = surface({ desktop: false }); // 遊戲項目：放開後點畫面不鎖回去，跟以前一樣
+  await g.env.click();
+  await g.env.key('KeyZ', combo);
+  await g.env.click();
+  assert.equal(g.input.locked, false);
+});
+
+await test('Esc 之後瀏覽器不給鎖：替使用者再試一次', async () => {
+  const { input, env } = surface();
+  input.setCursor('hidden');
+  await env.click();
+  env.userEsc();
+  assert.equal(input.relock, true);
+  env.refuse = true;
+  env.asked = 0;
+  await env.click();
+  assert.equal(env.asked, 1);
+  env.refuse = false;
+  await pass(RETRY_MS + 1);
+  assert.equal(env.asked, 2);
+  assert.equal(input.locked, true);
+  // 還是不給：不再一直試
+  env.userEsc();
+  env.refuse = true;
+  env.asked = 0;
+  await env.click();
+  await pass(10000);
+  assert.equal(env.asked, 2);
+  // 等的時候游標出現了，或又按了 Esc：不試
+  for (const cancel of [() => input.setCursor('shown'), () => env.key('Escape')]) {
+    input.setCursor('hidden');
+    env.asked = 0;
+    await env.click();
+    await cancel();
+    await pass(10000);
+    assert.equal(env.asked, 1);
+  }
+});
+
+await test('Esc 放開後回到桌面打字，不可以鎖回去', async () => {
+  const { input, env } = surface();
+  input.setCursor('hidden');
+  await env.click();
+  env.userEsc();
+  input.setCursor('shown');
+  await pass(SHOWN_MS + 1);
+  input.setCursor('hidden'); // 打字時系統把游標藏起來
+  await env.key('KeyA');
+  assert.equal(input.locked, false);
+  // 沒有開選單、游標一直藏著：下一次按鍵就鎖回去
+  await env.click();
+  env.userEsc();
+  await env.key('KeyW');
+  assert.equal(input.locked, true);
+});
+
+await test('拆掉之後不留計時器', async () => {
+  const { input, env } = surface();
+  input.setCursor('hidden');
+  await env.click();
+  input.setCursor('shown');
+  input.dispose();
+  await pass(5000);
+  assert.equal(input.locked, false);
+  assert.equal(timers.length, 0);
+});
+
+console.log(`${count} tests passed`);

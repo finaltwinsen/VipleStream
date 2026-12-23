@@ -4887,6 +4887,9 @@ client（Qt `SDL_Log`／Android logcat）：
 [VIPLE-BROWSER] new pairing code created, valid for 600 s   (info)
 [VIPLE-BROWSER] revoked a paired browser id=<前 4 碼>...   (info)
 [VIPLE-BROWSER] bitrate <舊> -> <新> kbps (max <上限>)   (debug)
+[VIPLE-BROWSER] cursor <shown|hidden|unknown> (change <第幾次>)   （2.1.188 起：告訴閘道游標有沒有被程式藏起來。第一次一定印，之後最多每 10 秒一行，次數是實際送出的）
+[VIPLE-BROWSER] could not watch the cursor; …   (warning；開不了執行緒，這一場頁面照沒有訊號的規則做)
+[VIPLE-BROWSER] gateway: [page] mouse locked, the host cursor is hidden   /   mouse released, the host cursor is back   /   mouse lock refused   （2.1.188 起，只有桌面視窗模式；refused＝瀏覽器不給鎖，多半是剛按過 Esc，1.3 秒後再試一次）
 ```
 - `gateway:` 後面是閘道行程自己印的內容（stdout 與 stderr），控制字元換成空白、每行最多 512 位元組；每秒平均超過 20 行（可一次爆量 200 行）的部分丟掉，丟了幾行最多每 10 秒印一次。
 - `as=`：Windows 的服務應該是 `LocalService`（拿掉所有特權；拿不到這個身分時不會改用 SYSTEM 開）；開發機的可攜執行是 `server-account`。Linux 用同一個使用者，`landlock=` 是核心支援的版本，`unavailable` 表示沒有限制檔案存取。
@@ -4911,4 +4914,5 @@ client（Qt `SDL_Log`／Android logcat）：
 [rate] <舊> -> <新> kbps (queue <排隊> ms, loss <千分比> per mille, delivered <送達> kbps)
 ```
 - 看車上卡不卡：`[rate]` 往下降而且 `queue` 大＝線路窄；`loss` 大＝線路掉包。只有 `[rtc] closed` 而 `[rate]` 沒動＝UDP 那條斷了，畫面改走 WSS。
+- 游標狀態一直是 `unknown`：Linux 用 KWin、portal 或 wlroots 擷取（看不出來），或 Windows 主機沒接滑鼠、開機後還沒出現過游標。完全沒有 `cursor` 行＝server 比 2.1.188 舊。
 - 閘道那一場的碼率由閘道依瀏覽器的回報決定，所以那一場不會有 `[VIPLE-ABR]` 的升降行；編碼器實際套用的行（`NvEnc`／`AVCodec bitrate updated`）照舊。

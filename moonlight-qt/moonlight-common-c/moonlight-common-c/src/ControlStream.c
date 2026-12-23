@@ -167,6 +167,9 @@ static int audioHbLoggedClass = AUDIO_HB_CLASS_NONE;
 // [VIPLE-SRV-CAP]，app 的 log 摘要讀這一行，把 SERVER_LIMITED 分成「新畫面不足」與「主機擷取／編碼慢」。
 #define VIPLE_CAPTURE_STATUS_PTYPE 0x5511
 static int serverCaptureVerdictLogged = -1;
+// §BROWSER-CURSOR：主機的游標有沒有被程式藏起來（0x5514）。-1＝這場還沒收到。控制接收執行緒寫、app 輪詢
+#define VIPLE_CURSOR_STATE_PTYPE 0x5514
+static volatile int serverCursorState = -1;
 // 最新一則的內容，給 LiGetServerCaptureStatus()（控制接收執行緒寫）。判定 4 位元＋新畫面 14 位元＋送出 14 位元擠在
 // 一個 32 位元數裡，不會讀到半新半舊；0＝還沒收到，或主機不下結論
 static volatile uint32_t serverCapturePacked;
@@ -685,6 +688,7 @@ int initializeControlStream(void) {
     decryptionCtx = PltCreateCryptoContext();
     hdrEnabled = false;
     serverCaptureVerdictLogged = -1;
+    serverCursorState = -1;
     serverCaptureRepeatCount = 0;
     serverCapturePacked = 0;
     serverCaptureAtMs = 0;
@@ -3604,6 +3608,12 @@ enet_main_loop:
                 }
             }
 
+            // §BROWSER-CURSOR：p[0]＝版本（目前 1），p[1]＝狀態。只記下最新一則，app 自己輪詢（LiGetServerCursorState）
+            if (IS_SUNSHINE() && ctlHdr->type == VIPLE_CURSOR_STATE_PTYPE && packetLength >= (int)sizeof(*ctlHdr) + 2) {
+                const uint8_t* p = (const uint8_t*)(ctlHdr + 1);
+                serverCursorState = p[1] <= LI_CURSOR_STATE_HIDDEN ? p[1] : LI_CURSOR_STATE_UNKNOWN;
+            }
+
             // §HOTSPOT-ADAPT：HOTSPOT_STATUS 由 common-c 自己認（VR 與平面場次都認），只記下最新一則，
             // app 自己輪詢（LiGetVrHotspotStatus）。VR 場次整則訊息之後仍照常轉給 app
             if (IS_SUNSHINE() && ctlHdr->type == (unsigned short)VIPLE_VR_PTYPE_S2C) {
@@ -5627,6 +5637,11 @@ int LiGetServerCaptureStatus(uint32_t* ageMs, int* newFpsX10, int* sentFpsX10) {
         *sentFpsX10 = (int)(packed >> 18);
     }
     return (int)(packed & 0xF);
+}
+
+// §BROWSER-CURSOR：見 Limelight.h
+int LiGetServerCursorState(void) {
+    return serverCursorState;
 }
 
 int LiGetServerAudioStatus(uint32_t* seq) {

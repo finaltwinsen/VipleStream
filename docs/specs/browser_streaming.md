@@ -113,6 +113,8 @@ HTTP 標頭上限 16 KB、本體 4 KB、握手逾時 10 秒。
 - `{"t":"stats","kbps":n,"rate":n,"fps":n,"via":"ws|rtc","rtt":n,"remotes":n}`：每秒。
 - `{"t":"rtcoff"}`：閘道收掉了 WebRTC 那條，前端跟著關，不要等瀏覽器自己發現（約半分鐘）。
 - `{"t":"rumble","pad":0,"lo":0-65535,"hi":0-65535}`
+- `{"t":"cursor","s":"hidden|shown|unknown"}`：主機的游標有沒有被程式藏起來（2.1.188 起，只送給觀看者）。開始看、重新連上時送一次，之後狀態改變才送；
+  不帶座標，也不說是哪個程式。`unknown`＝主機是舊版，或這種擷取方式看不出來，頁面照沒有這個訊號的規則做。
 - `{"t":"end","code":"quit|host|busy|error|replaced|revoked","msg":"...","owner":"..."}`；`code` 是 `error` 時 `msg` 是代碼：
   `bad_request`、`protocol`、`timeout`、`too_many`、`no_session`、`host_unreachable`、`no_common_codec`、`connection_failed`、`connection_lost`、`no_video`、`protected_content`；
   server 自己的說明文字原樣轉送。
@@ -186,6 +188,17 @@ WebRTC 時影像走 RTP track；聲音走 DataChannel `audio`（不重傳、不�
 - 滑鼠鎖定（`input.js`，預設開）：不是桌面項目、或在全螢幕時，點畫面就鎖住游標、改送位移。Ctrl+Alt+Shift+Z 放開或鎖回，Ctrl+Alt+Shift+X 切換全螢幕。
   全螢幕時鍵盤也鎖住，Esc 直接到遊戲。視窗模式下 Esc 會被瀏覽器拿去放開游標，頁面替使用者補送一次 Esc，下一次按鍵或點擊再鎖回去。
   按住一個滑鼠鍵時再按別的鍵只有 `pointermove`，所以每個事件都對一次 `buttons`。
+- 從桌面項目開的遊戲（2.1.188 起，規則在 `pointer-policy.js`，只用在桌面項目、不是全螢幕時）：主機說游標被藏起來時，點畫面就鎖住；
+  游標出現滿 0.4 秒就自動放開，閃一下不算，按著滑鼠鍵時等放開才解除。放開後要再點一次才會鎖，光是游標又藏起來不會。
+  - 使用者用快速鍵或工具列鎖的不自動放開；用快速鍵放開後，再點一次畫面才鎖回去。遊戲項目與全螢幕完全不看這個訊號，遊戲選單顯示游標時照舊鎖著。
+  - 按 Esc 放開後約一秒內瀏覽器不給鎖：這時點的那一下 1.3 秒後替使用者再試一次，只試一次；等的時候游標出現或又按了 Esc 就取消。
+  - 主機端：server 只在瀏覽器閘道的場次每 50 ms 看一次游標（`cursor_visibility.h`、`cursor_watch.h`），「藏起來」連續 0.3 秒才算、「出現」馬上算，
+    這樣使用者移動滑鼠回到桌面、正要點的那一下不會被鎖。狀態改變才用控制訊息 0x5514（`u8 version=1, u8 state(0 不知道 1 看得到 2 藏起來), u16 0`）告訴閘道；
+    一般 client 收不到，舊的閘道不認得就略過，舊的 server 不會送。
+  - Windows 用 `GetCursorInfo`，跟擷取方式無關；系統因為觸控收起來的不算，沒接滑鼠、從來沒有游標的主機回報不知道。
+    程式換成一張全透明的游標圖來藏的，看起來仍是「看得到」。
+  - Linux：KMS 擷取看游標平面，X11 擷取看游標圖是不是全透明。KWin、portal、wlroots 擷取把游標直接畫進畫面，回報不知道。
+    KMS 只在同一個平面上看過游標之後才會說「藏起來」（compositor 用軟體畫游標時那個平面一直是空的）；中途才改用軟體畫的分不出來。
 - 遙控頁 `remote.html`：手機登入同一個網址後當觸控板、鍵盤、手把。接在手機上的實體鍵盤、滑鼠、手把也能用（頁面要在前景、螢幕亮著）。
   滑鼠能鎖住游標就鎖，不能就用位置的差，碰到螢幕邊緣會停。
 - 車機的網址列：`requestFullscreen` 藏不掉。清單頁在認出這種視窗時（Linux、有觸控、滿寬但比螢幕矮一截）多一顆「全螢幕」，

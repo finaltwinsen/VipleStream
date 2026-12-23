@@ -8,6 +8,7 @@ import { errText, t } from './i18n.js';
 import { SurfaceInput } from './input.js';
 import { buildKeybar, buildTextbar } from './keybar.js';
 import { languageButton } from './lang-picker.js';
+import { lockReason } from './pointer-policy.js';
 import { Session } from './session.js';
 import { openSettings } from './settings-panel.js';
 import { measureHz, save, settings } from './settings.js';
@@ -261,6 +262,7 @@ class StreamView {
       video: () => this.pads.resync(),
       stats: (i) => this.paintStats(i),
       rumble: (p, lo, hi) => this.pads.rumble(p, lo, hi),
+      cursor: (s) => this.input.setCursor(s),
       fatal: (name) => {
         this.setLive(false);
         toast(t('codecFail', { codec: CODEC_LABEL[name] || name }));
@@ -279,8 +281,16 @@ class StreamView {
         // 正在打字時點畫面，鍵盤才會收起來
         if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
       },
-      // 全螢幕時也鎖：碰到螢幕邊緣就沒有位移了。視窗裡的桌面不鎖，滑鼠要能自由進出
-      wantLock: () => settings.lock && this.live && (!DESKTOP.test(this.app.title) || !!document.fullscreenElement),
+      // 全螢幕時也鎖：碰到螢幕邊緣就沒有位移了。視窗裡的桌面不鎖，滑鼠要能自由進出；從桌面開的遊戲把游標藏起來時才鎖
+      wantLock: () => lockReason({
+        enabled: settings.lock,
+        live: this.live,
+        desktop: DESKTOP.test(this.app.title),
+        full: !!document.fullscreenElement,
+        cursor: this.input.cursor,
+      }),
+      full: () => !!document.fullscreenElement,
+      note: (s) => this.session.note(s),
       shortcut: (e) => {
         if (e.code !== 'KeyX' || !e.ctrlKey || !e.altKey || !e.shiftKey || !document.fullscreenEnabled) return false;
         if (!e.repeat) this.toggleFull();
@@ -309,6 +319,7 @@ class StreamView {
     }, s);
     document.addEventListener('fullscreenchange', () => {
       this.paintTools();
+      this.input.checkRelease();
       // 進全螢幕後版面要一下子才定下來。離開時不換：縮在視窗裡看就好，不要打斷遊戲
       if (document.fullscreenElement) setTimeout(() => document.fullscreenElement && this.live && this.session.refit() && this.setLive(false), 500);
     }, s);

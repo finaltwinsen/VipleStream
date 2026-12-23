@@ -43,6 +43,7 @@
 #include "misc.h"
 #include "probe_identity.h"
 #include "src/config.h"
+#include "src/cursor_visibility.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/round_robin.h"
@@ -534,6 +535,7 @@ namespace platf {
     struct cursor_t {
       // Public properties used during blending
       bool visible = false;
+      bool blank = false;  ///< 圖是整張透明的（程式這樣藏游標）
       std::int32_t x;
       std::int32_t y;
       std::uint32_t dst_w;
@@ -1358,6 +1360,7 @@ namespace platf {
           munmap(mapped_data, mapped_size);
 
           captured_cursor.visible = true;
+          captured_cursor.blank = cursor_visibility::blank_argb((const std::uint32_t *) captured_cursor.pixels.data(), src_w, src_h, src_w);
           captured_cursor.src_w = src_w;
           captured_cursor.src_h = src_h;
           captured_cursor.prop_src_x = *prop_src_x;
@@ -1366,6 +1369,23 @@ namespace platf {
           captured_cursor.prop_src_h = *prop_src_h;
           captured_cursor.fb_id = plane->fb_id;
           ++captured_cursor.serial;
+        }
+      }
+
+      /**
+       * @brief §BROWSER-CURSOR：游標平面沒有內容＝compositor 沒在畫游標。
+       * compositor 用軟體畫游標時這個平面永遠是空的，那不是藏起來：在同一個平面上看過游標才算數。
+       */
+      void publish_cursor() const {
+        static std::atomic<int> seen_plane {-1};
+        if (cursor_plane_id < 0) {
+          return;
+        }
+        if (captured_cursor.visible && !captured_cursor.blank) {
+          seen_plane.store(cursor_plane_id, std::memory_order_relaxed);
+          cursor_visibility::g_captured.store(true, cursor_visibility::clock_ms());
+        } else if (seen_plane.load(std::memory_order_relaxed) == cursor_plane_id) {
+          cursor_visibility::g_captured.store(false, cursor_visibility::clock_ms());
         }
       }
 
@@ -1456,6 +1476,7 @@ namespace platf {
         }
 
         update_cursor();
+        publish_cursor();
 
         return capture_e::ok;
       }

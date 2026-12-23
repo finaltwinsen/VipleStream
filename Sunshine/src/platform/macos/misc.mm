@@ -30,6 +30,7 @@
 
 // local includes
 #include "misc.h"
+#include "src/cursor_visibility.h"
 #include "src/entry_handler.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -299,6 +300,10 @@ namespace platf {
 
   void enable_mouse_keys() {
     // Unimplemented
+  }
+
+  cursor_visibility::sample_e cursor_visibility_sample() {
+    return cursor_visibility::sample_e::unknown;
   }
 
   void streaming_will_start() {

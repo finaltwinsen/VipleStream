@@ -50,4 +50,8 @@ failed=0
 for t in test_rate_control test_rate_sim test_input test_http_rules test_auth test_admission test_host_client; do
   "$OUTDIR/$t" "$OUTDIR" || failed=1
 done
+# 前端的規則（鎖住滑鼠）。有 node 才跑
+if command -v node > /dev/null; then
+  node "$HERE/test_pointer_policy.mjs" || failed=1
+fi
 exit $failed

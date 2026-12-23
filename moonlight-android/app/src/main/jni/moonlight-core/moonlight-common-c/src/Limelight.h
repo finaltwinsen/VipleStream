@@ -1137,6 +1137,13 @@ int LiGetAudioHeartbeatClass(void);
 #define LI_CAPTURE_VERDICT_HOST_STALL   5 // 主機的編碼迴圈被卡住
 int LiGetServerCaptureStatus(uint32_t* ageMs, int* newFpsX10, int* sentFpsX10);
 
+// VipleStream §BROWSER-CURSOR：主機的游標現在有沒有被程式（多半是遊戲）藏起來（0x5514，狀態改變時才送）。
+// server 目前只送給瀏覽器閘道的場次；其他場次、舊 server 回 -1。可從任何執行緒呼叫。
+#define LI_CURSOR_STATE_UNKNOWN 0 // 主機看不出來（擷取方式不提供）
+#define LI_CURSOR_STATE_SHOWN   1
+#define LI_CURSOR_STATE_HIDDEN  2
+int LiGetServerCursorState(void);
+
 // VipleStream §HOTSPOT-ADAPT：server 回報的「host 這一端加入頭盔熱點的狀態」（0x5508 的 HOTSPOT_STATUS，VR 與平面場次都收）。
 // 回傳最後一則的 state（VIPLE_VR_HS_*），內容寫進 status（可為 NULL）；這一場還沒收到過（舊 server、或沒送過
 // version 2 的 HOTSPOT_INFO／HOTSPOT_STATE）回 -1。seq（可為 NULL）每收到一則 +1（重送的同一則也算）。

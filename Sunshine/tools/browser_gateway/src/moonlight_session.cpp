@@ -9,6 +9,7 @@
 #include <Limelight.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <utility>
 
@@ -38,6 +39,17 @@ namespace gw {
           return support & SCM_HEVC;
         default:
           return support & SCM_AV1_MAIN8;
+      }
+    }
+
+    cursor_e cursor_from(int li_state) {
+      switch (li_state) {
+        case LI_CURSOR_STATE_SHOWN:
+          return cursor_e::shown;
+        case LI_CURSOR_STATE_HIDDEN:
+          return cursor_e::hidden;
+        default:
+          return cursor_e::unknown;
       }
     }
 
@@ -325,12 +337,21 @@ namespace gw {
     {
       std::unique_lock lock {control};
       bool warned = false;
+      auto cursor = cursor_e::unknown;
       for (;;) {
-        wake.wait(lock, [&] {
+        // common-c 只留最新的游標狀態、不會通知，所以每 50 ms 看一次
+        wake.wait_for(lock, std::chrono::milliseconds {50}, [&] {
           return stop_requested || terminated || wanted_kbps != 0;
         });
         if (stop_requested || terminated) {
           break;
+        }
+        if (const auto now = cursor_from(LiGetServerCursorState()); now != cursor) {
+          cursor = now;
+          events.cursor(now);
+        }
+        if (wanted_kbps == 0) {
+          continue;
         }
         const int kbps = std::exchange(wanted_kbps, 0);
         lock.unlock();
