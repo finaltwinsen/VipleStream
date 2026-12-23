@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <optional>
 #include <string>
@@ -32,6 +33,7 @@
 #include "drm_broker.h"
 #include "flat_mv_gpu_hint.h"
 #include "graphics.h"
+#include "kms_vblank_stats.h"
 #include "misc.h"
 #include "probe_identity.h"
 #include "src/config.h"
@@ -1167,6 +1169,31 @@ namespace platf {
         return other_crtc_cursor;
       }
 
+      /**
+       * @brief 記下這次取樣離最近一次螢幕更新多遠，每 30 秒寫一行 [VIPLE-KMS-CAP]。只統計，不影響取樣的時機。
+       * 問的是「最近一次更新的時刻」，不等待；多一次很短的系統呼叫，驅動不支援就不再問。
+       */
+      void note_vblank(std::chrono::steady_clock::time_point sampled_at, std::uint32_t fb_id) {
+        if (vblank_stats.wanted()) {
+          std::uint64_t seq = 0;
+          std::uint64_t ns = 0;
+          if (drmCrtcGetSequence(card.fd.el, static_cast<std::uint32_t>(crtc_id), &seq, &ns) != 0) {
+            vblank_stats.note_error(errno);
+          } else if (ns == 0) {
+            vblank_stats.note_error(ENODATA);
+          } else {
+            vblank_stats.note(sampled_at, fb_id, {seq, static_cast<std::int64_t>(ns)});
+          }
+        }
+        if (const auto r = vblank_stats.take(sampled_at)) {
+          if (r->error != 0) {
+            BOOST_LOG(info) << "[VIPLE-KMS-CAP] this driver does not report display refresh times: "sv << strerror(r->error);
+          } else {
+            BOOST_LOG(info) << "[VIPLE-KMS-CAP] "sv << std::format("{:.1f}s: samples={} repeated={} refreshHz={:.2f} ageMs avg/p50/p95={:.2f}/{:.2f}/{:.2f}", r->secs, r->samples, r->repeated, r->refresh_hz, r->age_avg_ms, r->age_p50_ms, r->age_p95_ms);
+          }
+        }
+      }
+
       inline capture_e refresh(file_t *file, egl::surface_descriptor_t *sd, std::optional<std::chrono::steady_clock::time_point> &frame_timestamp) {
         // Check for a change in HDR metadata
         if (connector_id) {
@@ -1206,6 +1233,7 @@ namespace platf {
           return capture_e::timeout;
         }
         fb_lost_since.reset();
+        note_vblank(*frame_timestamp, plane->fb_id);
 
         auto fb = card.fb(plane.get());
         if (!fb) {
@@ -1282,6 +1310,8 @@ namespace platf {
 
       /// §VIPLE-WAKE：plane 失去 framebuffer 的起點（螢幕被關掉）
       std::optional<std::chrono::steady_clock::time_point> fb_lost_since;
+
+      kms_vblank::stats_t vblank_stats;  ///< 取樣離最近一次螢幕更新多遠（只有擷取執行緒碰）
 
       int cursor_plane_id;
       std::unordered_map<std::string, std::uint32_t> cursor_prop_ids;
