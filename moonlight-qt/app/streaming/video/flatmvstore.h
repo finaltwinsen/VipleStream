@@ -124,7 +124,7 @@ FrucSession::Reason interpolationReason();
 bool userPaused();
 
 int codec();
-// 解碼器初始化時（知道 codec 之後）設定：0＝H.264、1＝HEVC、2＝AV1、-1＝其他（如 PyroWave）
+// 解碼器初始化時（知道 codec 之後）設定：0＝H.264、1＝HEVC、2＝AV1、-1＝其他（如 PyroWave；這種沒有向量，由解碼器停補）
 void setCodec(int codec);
 
 // 解碼執行緒：data／len 是整張 AU。回傳新的長度（剝掉向量之後）；沒有向量時原樣回傳 len。
@@ -138,7 +138,10 @@ bool take(int64_t pts, Field& out);
 
 Stats& stats();
 
-// 給浮層／log：從 session 開始累計的簡短狀態（繁中）
+// 給浮層（繁中，每行結尾有換行；out 至少 512 bytes）：
+//   formatState    現在的狀態與原因，一定有一行。開場前就放棄的看 dropReason()
+//   formatOverlay  從 session 開始累計的向量統計；停補或沒開補幀時是空字串
+void formatState(char* out, int len);
 void formatOverlay(char* out, int len);
 
 // 繪製執行緒：每 10 秒印一行 [VIPLE-FRUC-SRV] client 10s（同時做體驗優先的自動停用判斷）

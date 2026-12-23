@@ -25,8 +25,7 @@ Stats g_Stats;
 
 // §FLAT-FRUC-SRV-AUTO：自動停用狀態（主機端由 status_t 帶過來、client 端由量到的訊號判斷）
 std::atomic<bool> g_HostAutoOff{false};
-std::atomic<uint32_t> g_HostGpuX100{0}, g_HostCpuX100{0}, g_HostBudgetX100{0};
-std::atomic<int> g_HostLoad{0}, g_HostReason{0};
+std::atomic<int> g_HostReason{0};
 std::atomic<uint64_t> g_HostOffAtMs{0};
 std::atomic<bool> g_ClientAutoOff{false};
 // §FLAT-FRUC-SRV-AUTO-WHY（12-03）：client 端停用的原因。舊版一律標 client_overload，
@@ -140,8 +139,7 @@ void setExpected(bool expected, int codec)
     g_LastVectorMs = 0;
     g_UnavailableReason.store(static_cast<int>(UnavailableReason::None));
     g_HostAutoOff = false;
-    g_HostGpuX100 = g_HostCpuX100 = g_HostBudgetX100 = 0;
-    g_HostLoad = g_HostReason = 0;
+    g_HostReason = 0;
     g_HostOffAtMs = 0;
     g_ClientAutoOff = false;
     g_ClientReason = 0;
@@ -431,11 +429,9 @@ FrameDecision stopInterpolation(FrucSession::Reason reason, bool permanent)
 void setCodec(int codec)
 {
     if (g_Expected.load() && g_Codec.exchange(codec) != codec) {
+        // §FRUC-SESSION：這裡只記錄；沒有向量的編碼要不要停補由解碼器在初始化完成後決定（expected() 整場不改）
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-FRUC-SRV] decoder codec=%s%s", codecLabel(codec),
-                    codec < 0 ? " (no motion vectors for this codec; switching to Generic interpolation)" : "");
-        if (codec < 0) {
-            markFallbackToGeneric(UnavailableReason::CodecUnsupported);
-        }
+                    codec < 0 ? " (no motion vectors for this codec)" : "");
     }
 }
 int codec() { return g_Codec.load(std::memory_order_relaxed); }
@@ -502,10 +498,6 @@ int stripAccessUnit(const uint8_t* data, int len, uint32_t frameNumber, uint32_t
         if (h.flags & flat_mv_wire::k_flag_host_off) {
             flat_mv_wire::status_t st {};
             if (flat_mv_wire::read_status(t_Body.data(), t_Body.size(), st)) {
-                g_HostGpuX100.store(st.gpu_ms_x100);
-                g_HostCpuX100.store(st.cpu_ms_x100);
-                g_HostBudgetX100.store(st.budget_ms_x100);
-                g_HostLoad.store(st.load_pct);
                 g_HostReason.store(st.reason);
             }
             if (!g_HostAutoOff.exchange(true)) {
@@ -520,7 +512,7 @@ int stripAccessUnit(const uint8_t* data, int len, uint32_t frameNumber, uint32_t
                     snprintf(g_AutoDetail, sizeof(g_AutoDetail), "%s", detail);
                 }
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-FRUC-SRV] host disabled server-assisted interpolation (%s, reason=%s, load=%d%%) - switching to Generic smoothly, retry later",
+                            "[VIPLE-FRUC-SRV] host stopped computing motion vectors (%s, reason=%s, load=%d%%)",
                             detail, st.reason == flat_mv_wire::k_host_off_reason_fps ? "fps" : "cost", st.load_pct);
             }
         }
@@ -683,8 +675,86 @@ static double percentile(double* src, int n, double p)
     return v[idx];
 }
 
+// 浮層用：為什麼沒有在補（繁中；提示使用者的文字在 session.cpp 的 interpolationNotice）
+static const char* reasonTextZh(FrucSession::Reason r)
+{
+    using FrucSession::Reason;
+    switch (r) {
+    case Reason::HostUnsupported: return u8"主機不支援";
+    case Reason::HostTooOld:      return u8"主機版本太舊";
+    case Reason::Yuv444:          return u8"4:4:4 不能補幀";
+    case Reason::PyroWave:        return u8"PyroWave 不能補幀";
+    case Reason::HeadsetDesktop:  return u8"頭盔上的桌面串流不補幀";
+    case Reason::ClientPlatform:  return u8"這個平台不支援";
+    case Reason::HostRefused:     return u8"主機沒有接受";
+    case Reason::RendererCannot:  return u8"目前的渲染器不能補幀";
+    case Reason::InitFailed:      return u8"補幀資源建立失敗";
+    case Reason::NoVectors:       return u8"主機沒有送出補幀資料";
+    case Reason::VectorsMissing:  return u8"主機送來的畫面大多沒有補幀資料";
+    case Reason::HostBusy:        return u8"主機太忙";
+    case Reason::WarpTooSlow:     return u8"這台裝置補幀太慢";
+    case Reason::RenderSlow:      return u8"這台裝置來不及補幀";
+    case Reason::CannotKeepUp:    return u8"這台裝置跟不上";
+    case Reason::UserPaused:
+    case Reason::NoReason:        break;
+    }
+    return u8"未啟用";
+}
+
+void formatState(char* out, int len)
+{
+    using FrucSession::State;
+    const State state = interpolationState();
+    const FrucSession::Reason reason = interpolationReason();
+    switch (state) {
+    case State::Waiting:
+    case State::Resuming:
+        snprintf(out, len, u8"狀態: 等待主機資料\n");
+        return;
+    case State::Running:
+        snprintf(out, len, u8"狀態: 已啟用 %dx\n", effectiveRatio());
+        return;
+    case State::Observing:
+        snprintf(out, len, u8"狀態: 暫停中（%s，觀察 10 秒）\n", reasonTextZh(reason));
+        return;
+    case State::UserPaused:
+        snprintf(out, len, u8"狀態: 已暫停 (Ctrl+Alt+Shift+F 恢復)\n");
+        return;
+    case State::StoppedHalf:
+        snprintf(out, len, u8"狀態: 未使用（%s）\n", reasonTextZh(reason));
+        return;
+    case State::StoppedFull: {
+        char detail[256] = {};
+        if (reason == FrucSession::Reason::HostBusy) {
+            formatAutoOffDetail(detail, sizeof(detail));
+        }
+        snprintf(out, len, u8"狀態: 未使用（%s），收完整幀率\n%s%s%s", reasonTextZh(reason),
+                 detail[0] ? "  " : "", detail, detail[0] ? "\n" : "");
+        return;
+    }
+    case State::NotPlanned:
+        break;
+    }
+    // 沒開補幀，或開場前就放棄了
+    if (dropReason() != FrucSession::Reason::NoReason) {
+        snprintf(out, len, u8"狀態: 未使用（%s），收完整幀率\n", reasonTextZh(dropReason()));
+    }
+    else {
+        snprintf(out, len, u8"狀態: 未啟用\n");
+    }
+}
+
 void formatOverlay(char* out, int len)
 {
+    // 停補時主機本來就不送向量，數字沒有意義（原因在 formatState）
+    const FrucSession::State state = interpolationState();
+    if (state != FrucSession::State::Waiting && state != FrucSession::State::Running &&
+            state != FrucSession::State::Observing && state != FrucSession::State::Resuming) {
+        if (len > 0) {
+            out[0] = '\0';
+        }
+        return;
+    }
     const uint32_t with = g_Stats.auWith.load();
     const uint32_t without = g_Stats.auWithout.load();
     const uint32_t used = g_Stats.used.load();
@@ -693,35 +763,12 @@ void formatOverlay(char* out, int len)
     const uint64_t bytes = g_Stats.bytes.load();
     const double gpu = g_Stats.gpuUsX100.load() / 100.0;
     const uint32_t tot = with + without;
-    if (autoDisabled()) {
-        char detail[256];
-        formatAutoOffDetail(detail, sizeof(detail));
-        if (g_HostAutoOff.load()) {
-            snprintf(out, len,
-                     u8"主機協力: 已自動停用（主機太慢，已平順改用一般補幀）\n"
-                     u8"  %s；向量 GPU %.2f ms＋CPU %.2f ms／預算 %.2f ms＝%.0f%%\n"
-                     u8"  主機稍後會再試；恢復後會自動切回\n",
-                     detail[0] ? detail : u8"主機量到向量計算超過每幀預算",
-                     g_HostGpuX100.load() / 100.0, g_HostCpuX100.load() / 100.0,
-                     g_HostBudgetX100.load() / 100.0, (double)g_HostLoad.load());
-        }
-        else {
-            snprintf(out, len,
-                     u8"主機協力: 已自動停用（%s，已平順改用一般補幀）\n"
-                     u8"  %s\n",
-                     autoOffReasonTextZh(),
-                     detail[0] ? detail : u8"本機量到的體驗指標超過門檻");
-        }
-        return;
-    }
     if (with == 0) {
-        snprintf(out, len,
-                 u8"主機協力: 等待向量中 (已收 %u 幀無向量；若無向量將自動改用一般補幀)\n",
-                 without);
+        snprintf(out, len, u8"補幀資料: 還沒收到（已收 %u 幀沒有向量）\n", without);
         return;
     }
     snprintf(out, len,
-             u8"主機協力: 收到向量 %u/%u 幀 (%.0f%%)、向量頻寬 %u kbps (%.1f KB/幀)\n"
+             u8"補幀資料: 收到向量 %u/%u 幀 (%.0f%%)、向量頻寬 %u kbps (%.1f KB/幀)\n"
              u8"  補幀 %u 張用向量、%u 張重複上一張（信心不足）、%u 張退回平均、每幀 GPU %.2f ms\n",
              with, tot, tot ? 100.0 * with / tot : 0.0, g_LastKbps.load(), with ? bytes / 1024.0 / with : 0.0,
              used, lowConf, blend, gpu);

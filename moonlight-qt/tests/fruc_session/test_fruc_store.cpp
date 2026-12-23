@@ -156,6 +156,24 @@ struct Stream {
     }
 };
 
+// 浮層的狀態行，去掉「狀態: 」與換行
+std::string stateLine()
+{
+    char buf[512];
+    FlatMv::formatState(buf, sizeof(buf));
+    std::string s = buf;
+    const std::string head = u8"狀態: ";
+    CHECK(s.compare(0, head.size(), head) == 0 && !s.empty() && s.back() == '\n');
+    return s.substr(head.size(), s.find('\n') - head.size());
+}
+
+std::string dataLines()
+{
+    char buf[512];
+    FlatMv::formatOverlay(buf, sizeof(buf));
+    return buf;
+}
+
 int countLog(const char* needle)
 {
     int n = 0;
@@ -346,6 +364,69 @@ void testStopAtInit()
     }
 }
 
+void testOverlay()
+{
+    // 每種狀態在浮層上要分得出來；停補時不印向量統計
+    FlatMv::setPlanned(true);
+    Stream s(120, 60);
+    s.openFps = 1;  // 先不送向量
+    s.run(1);
+    CHECK(stateLine() == u8"等待主機資料" && dataLines().find(u8"補幀資料: 還沒收到") == 0);
+    s.openFps = 60;
+    s.run(1);
+    CHECK(stateLine() == u8"已啟用 2x" && dataLines().find(u8"補幀資料: 收到向量") == 0);
+    FlatMv::setEffectiveRatio(3);
+    CHECK(stateLine() == u8"已啟用 3x");
+    FlatMv::setEffectiveRatio(2);
+
+    s.paused = true;
+    s.run(1);
+    CHECK(stateLine() == u8"已暫停 (Ctrl+Alt+Shift+F 恢復)" && dataLines().empty());
+    s.paused = false;
+    s.run(1);
+    CHECK(stateLine() == u8"已啟用 2x");
+
+    s.gapScale = 1.8;
+    s.run(21);
+    CHECK(FlatMv::interpolationState() == State::Observing && stateLine() == u8"暫停中（這台裝置來不及補幀，觀察 10 秒）");
+    s.shownFrac = 0.7;
+    s.run(11);
+    CHECK(FlatMv::interpolationState() == State::StoppedHalf && stateLine() == u8"未使用（這台裝置跟不上）" && dataLines().empty());
+
+    Stream t(120, 60);
+    t.run(1);
+    t.hostOff = true;
+    t.run(1);
+    CHECK(stateLine() == u8"未使用（主機太忙），收完整幀率" && dataLines().empty());
+    char buf[512];
+    FlatMv::formatState(buf, sizeof(buf));
+    CHECK(strstr(buf, u8"\n  主機向量計算 ") != nullptr);  // 主機量到的數字在下一行
+
+    // 開場前就放棄；沒開補幀
+    Stream u(120, 120, false);
+    FlatMv::setPlanned(false);
+    FlatMv::setDropReason(Reason::HostTooOld);
+    CHECK(stateLine() == u8"未使用（主機版本太舊），收完整幀率" && dataLines().empty());
+    FlatMv::setDropReason(Reason::NoReason);
+    CHECK(stateLine() == u8"未啟用" && dataLines().empty());
+    // 每個會停補的原因都要有自己的字
+    for (int r = (int)Reason::HostUnsupported; r <= (int)Reason::CannotKeepUp; r++) {
+        FlatMv::setDropReason((Reason)r);
+        CHECK(stateLine().find(u8"未啟用") == std::string::npos);
+    }
+    FlatMv::setDropReason(Reason::NoReason);
+}
+
+void testCodecWithoutVectors()
+{
+    // 沒有向量的編碼：協商結果不改，停補由解碼器呼叫 stopInterpolation()
+    Stream s(120, 60);
+    FlatMv::setCodec(-1);
+    CHECK(FlatMv::expected() && FlatMv::codec() == -1 && FlatMv::interpolationState() == State::Waiting);
+    CHECK(countLog("no motion vectors for this codec") == 1);
+    CHECK(FlatMv::stopInterpolation(Reason::PyroWave, true).requestFps == 120 && FlatMv::expected());
+}
+
 void testOldEntry()
 {
     // 還沒換過來的渲染器用的舊入口：兩倍場次照舊什麼都不送
@@ -369,6 +450,8 @@ int main()
     testWarpTooSlow();
     testTriple();
     testStopAtInit();
+    testOverlay();
+    testCodecWithoutVectors();
     testOldEntry();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
