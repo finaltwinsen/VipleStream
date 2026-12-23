@@ -32,6 +32,7 @@ import com.limelight.nvstream.mdns.MdnsComputer;
 import com.limelight.nvstream.mdns.MdnsDiscoveryListener;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.relay.RelayClient;
+import com.limelight.relay.RelayPollState;
 import com.limelight.utils.CacheHelper;
 import com.limelight.utils.NetHelper;
 import com.limelight.utils.ServerHelper;
@@ -78,6 +79,8 @@ public class ComputerManagerService extends Service {
     private final Lock defaultNetworkLock = new ReentrantLock();
 
     private ConnectivityManager.NetworkCallback networkCallback;
+    // 這台裝置換過幾次網路；換了之後，之前問中繼的答案不算數
+    private final AtomicInteger networkGeneration = new AtomicInteger(0);
 
     private DiscoveryService.DiscoveryBinder discoveryBinder;
     private final ServiceConnection discoveryServiceConnection = new ServiceConnection() {
@@ -111,7 +114,7 @@ public class ComputerManagerService extends Service {
             java.util.Collections.synchronizedSet(new HashSet<String>());
 
     // Returns true if the details object was modified
-    private boolean runPoll(ComputerDetails details, boolean newPc, int offlineCount) throws InterruptedException {
+    private boolean runPoll(ComputerDetails details, RelayPollState relay, boolean newPc, int offlineCount) throws InterruptedException {
         if (!getLocalDatabaseReference()) {
             return false;
         }
@@ -132,89 +135,17 @@ public class ComputerManagerService extends Service {
                     details.certMismatch = false;
                 }
                 else {
-                    if (!newPc && offlineCount < pollTriesBeforeOffline) {
-                        // Return without calling the listener
-                        return false;
-                    }
-
-                    details.state = ComputerDetails.State.OFFLINE;
-                    // §VR-LAUNCH：先清掉 relay 標記；下面 relay 成功會再設回 true。
-                    details.onlineViaRelay = false;
-
-                    // VipleStream: If all direct addresses failed, try relay
+                    // 只能走中繼的主機第一次連不到就問，不等連續幾次失敗。
                     // §REVIEW-1223 U1：加入主機（newPc）時不走 relay：這時 details 裡還有剛才明文查到的欄位，直連沒有通過釘選憑證就不可以存
-                    if (!newPc) {
-                        PreferenceConfiguration prefs = PreferenceConfiguration.readPreferences(ComputerManagerService.this);
-                        if (prefs.relayUrl != null && !prefs.relayUrl.isEmpty() && details.uuid != null) {
-                            LimeLog.info("[VIPLE-NAT] Direct poll failed, trying relay for " + details.name);
-                            RelayClient.LookupResult result = RelayClient.lookup(prefs.relayUrl, prefs.relayPsk, details.uuid, 5000);
-                            if (result != null && result.success) {
-                                // Server is on relay. Get serverinfo via HTTP proxy.
-                                String serverInfoResp = RelayClient.httpProxy(prefs.relayUrl, prefs.relayPsk, details.uuid,
-                                        "/serverinfo?uniqueid=0123456789ABCDEF", 8000,
-                                        PlatformBinding.getCryptoProvider(ComputerManagerService.this));
-                                if (serverInfoResp != null && !serverInfoResp.isEmpty()) {
-                                    // Parse serverinfo but preserve cached pair state
-                                    // (relay proxy can't present client TLS cert, so PairStatus is always 0)
-                                    PairingManager.PairState cachedPairState = details.pairState;
-                                    String cachedAppList = details.rawAppList;
-
-                                    try {
-                                        NvHTTP tempHttp = new NvHTTP(details.activeAddress != null ? details.activeAddress :
-                                                new ComputerDetails.AddressTuple("127.0.0.1", 47989),
-                                                details.httpsPort, idManager.getUniqueId(), details.serverCert,
-                                                PlatformBinding.getCryptoProvider(ComputerManagerService.this));
-                                        ComputerDetails relayDetails = tempHttp.getComputerDetails(serverInfoResp);
-
-                                        if (relayDetails != null && details.uuid.equals(relayDetails.uuid)) {
-                                            // Update fields but preserve security state
-                                            // 名稱會存檔，relay 轉來的內容沒有經過配對憑證驗證，沿用原本的（桌面 §REVIEW-1213 M4 同一條規則）
-                                            if (details.name == null || details.name.isEmpty()) {
-                                                details.name = relayDetails.name;
-                                            }
-                                            details.adoptServerVersion(relayDetails);
-                                            details.state = ComputerDetails.State.ONLINE;
-                                            details.onlineViaRelay = true;
-                                            details.serverCert = details.serverCert; // keep cached
-
-                                            // Preserve pair state: relay shows unpaired, but we trust cache
-                                            if (cachedPairState == PairingManager.PairState.PAIRED) {
-                                                details.pairState = PairingManager.PairState.PAIRED;
-                                            }
-                                            if (cachedAppList != null && !cachedAppList.isEmpty()) {
-                                                details.pairState = PairingManager.PairState.PAIRED;
-                                            }
-                                            // §REVIEW-1104（使用者決策 B）：上面兩個快取只在記憶體，冷啟動後就沒了。
-                                            // 釘選的 serverCert 只在配對成功時寫入、而且存在資料庫，有它就視為已配對
-                                            if (details.serverCert != null) {
-                                                details.pairState = PairingManager.PairState.PAIRED;
-                                            }
-
-                                            // Store STUN info from relay lookup
-                                            if (result.stunIp != null && !result.stunIp.isEmpty()) {
-                                                details.stunAddress = result.stunIp;
-                                                details.stunPunchPort = result.stunPort;  // §REVIEW-1104：打洞用 relay 回報的實際埠
-                                            }
-                                            if (relayDetails.stunAddress != null) {
-                                                details.stunAddress = relayDetails.stunAddress;
-                                            }
-                                            details.stunNatType = result.natType;
-
-                                            LimeLog.info("[VIPLE-NAT] " + details.name + " ONLINE via relay");
-                                        }
-                                    } catch (Exception e) {
-                                        // Parsing failed but server is reachable via relay
-                                        details.state = ComputerDetails.State.ONLINE;
-                                        details.onlineViaRelay = true;
-                                        // §REVIEW-1104（使用者決策 B）：有釘選憑證＝配對過，冷啟動也成立
-                                        if (cachedPairState == PairingManager.PairState.PAIRED || details.serverCert != null) {
-                                            details.pairState = PairingManager.PairState.PAIRED;
-                                        }
-                                        LimeLog.info("[VIPLE-NAT] " + details.name + " online via relay (parse failed: " + e.getMessage() + ")");
-                                    }
-                                }
-                            }
+                    final boolean lastTry = newPc || offlineCount >= pollTriesBeforeOffline;
+                    if (newPc || !pollViaRelay(details, relay, offlineCount, lastTry)) {
+                        if (!lastTry) {
+                            // Return without calling the listener
+                            return false;
                         }
+
+                        details.state = ComputerDetails.State.OFFLINE;
+                        details.onlineViaRelay = false;
                     }
 
                     // §REVIEW-1223 U1：憑證不符時照樣當成離線，但要讓介面說得出原因，不然主機重裝後使用者只看到「離線」
@@ -287,6 +218,100 @@ public class ComputerManagerService extends Service {
         }
     }
 
+    /**
+     * 直接連不到時改問中繼（什麼時候問、答案沿用多久見 RelayPollState）。問到了就把主機標成上線、只能走中繼，回 true；
+     * 沒問到回 false，details 不動——主機可能只是還沒醒，要不要算離線由 runPoll 決定。
+     */
+    private boolean pollViaRelay(ComputerDetails details, RelayPollState relay, int offlineCount, boolean lastTry) throws InterruptedException {
+        final boolean wasOnline = details.state == ComputerDetails.State.ONLINE;
+        if (details.uuid == null || !RelayPollState.shouldAsk(wasOnline && !details.onlineViaRelay, offlineCount)) {
+            return false;
+        }
+        PreferenceConfiguration prefs = PreferenceConfiguration.readPreferences(this);
+        if (prefs.relayUrl == null || prefs.relayUrl.isEmpty()) {
+            return false;
+        }
+
+        final String key = RelayPollState.key(networkGeneration.get(), prefs.relayUrl, prefs.relayPsk);
+        // 要把還沒算離線的主機標成離線之前，一定重問一次：上一次可能是網路剛換好、還沒通的時候問的
+        final boolean goingOffline = lastTry && details.state != ComputerDetails.State.OFFLINE;
+        RelayClient.LookupResult result = relay.cachedLookup(key, SystemClock.elapsedRealtime(), !goingOffline);
+        if (result == null) {
+            throwIfInterrupted();
+            LimeLog.info("[VIPLE-NAT] Direct poll failed, trying relay for " + details.name);
+            result = RelayClient.lookup(prefs.relayUrl, prefs.relayPsk, details.uuid, 5000);
+            relay.lookedUp(key, result, SystemClock.elapsedRealtime());
+        }
+        if (!result.success) {
+            return false;
+        }
+        if (wasOnline && details.onlineViaRelay && relay.proxiedRecently(key, SystemClock.elapsedRealtime())) {
+            return true;
+        }
+
+        // Server is on relay. Get serverinfo via HTTP proxy.
+        throwIfInterrupted();
+        String serverInfoResp = RelayClient.httpProxy(prefs.relayUrl, prefs.relayPsk, details.uuid,
+                "/serverinfo?uniqueid=0123456789ABCDEF", 8000,
+                PlatformBinding.getCryptoProvider(this));
+        ComputerDetails relayDetails = null;
+        if (serverInfoResp != null && !serverInfoResp.isEmpty()) {
+            try {
+                relayDetails = new NvHTTP(details.activeAddress != null ? details.activeAddress :
+                        new ComputerDetails.AddressTuple("127.0.0.1", 47989),
+                        details.httpsPort, idManager.getUniqueId(), details.serverCert,
+                        PlatformBinding.getCryptoProvider(this)).getComputerDetails(serverInfoResp);
+            } catch (Exception e) {
+                // 解析不了＝沒有拿到主機狀態，這一輪當成沒查到（桌面 §REVIEW-1111 同一條規則）
+                LimeLog.warning("[VIPLE-NAT] relay returned an unusable serverinfo for " + details.name + ": " + e.getMessage());
+            }
+        }
+        if (relayDetails == null || !details.uuid.equals(relayDetails.uuid)) {
+            relay.clear();
+            return false;
+        }
+        relay.proxied(SystemClock.elapsedRealtime());
+
+        // Update fields but preserve security state
+        // 名稱會存檔，relay 轉來的內容沒有經過配對憑證驗證，沿用原本的（桌面 §REVIEW-1213 M4 同一條規則）
+        if (details.name == null || details.name.isEmpty()) {
+            details.name = relayDetails.name;
+        }
+        details.adoptServerVersion(relayDetails);
+        details.runningGameId = relayDetails.runningGameId;
+
+        // Relay proxy can't present client TLS cert, so PairStatus is always 0: trust the cache instead
+        // §REVIEW-1104（使用者決策 B）：原本的狀態與遊戲清單只在記憶體，冷啟動後就沒了。
+        // 釘選的 serverCert 只在配對成功時寫入、而且存在資料庫，有它就視為已配對
+        if ((details.rawAppList != null && !details.rawAppList.isEmpty()) || details.serverCert != null) {
+            details.pairState = PairingManager.PairState.PAIRED;
+        }
+
+        // STUN 的位址與埠要用同一個來源的：主機自己報的比較新，沒有才用中繼查到的
+        // §REVIEW-1104：打洞用 relay 回報的實際埠
+        if (relayDetails.stunAddress != null) {
+            details.stunAddress = relayDetails.stunAddress;
+            details.stunPunchPort = relayDetails.stunPunchPort != 0 || !relayDetails.stunAddress.equals(result.stunIp) ?
+                    relayDetails.stunPunchPort : result.stunPort;
+        }
+        else if (result.stunIp != null && !result.stunIp.isEmpty()) {
+            details.stunAddress = result.stunIp;
+            details.stunPunchPort = result.stunPort;
+        }
+        details.stunNatType = result.natType;
+
+        details.onlineViaRelay = true;
+        details.state = ComputerDetails.State.ONLINE;
+        LimeLog.info("[VIPLE-NAT] " + details.name + " ONLINE via relay");
+        return true;
+    }
+
+    private static void throwIfInterrupted() throws InterruptedException {
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException();
+        }
+    }
+
     // ComputerDatabaseManager.updateComputer 會寫的欄位（憑證另外比）串成一個字串，
     // 用來判斷這一輪輪詢有沒有東西要存。AddressTuple 的字串含位址與埠。
     private static String persistedFieldsOf(ComputerDetails d) {
@@ -330,7 +355,7 @@ public class ComputerManagerService extends Service {
                         boolean modified;
                         synchronized (tuple.networkLock) {
                             // Check if this poll has modified the details
-                            modified = runPoll(tuple.computer, false, offlineCount);
+                            modified = runPoll(tuple.computer, tuple.relay, false, offlineCount);
                         }
                         if (!modified) {
                             LimeLog.warning(tuple.computer.name + " is offline (try " + offlineCount + ")");
@@ -470,6 +495,7 @@ public class ComputerManagerService extends Service {
                         // from wiping this change out
                         synchronized (tuple.networkLock) {
                             tuple.computer.state = ComputerDetails.State.UNKNOWN;
+                            tuple.relay.clear();
                         }
                     }
                 }
@@ -704,7 +730,7 @@ public class ComputerManagerService extends Service {
 
             // Poll again, possibly with the pinned cert, to get accurate pairing information.
             // This will insert the host into the database too.
-            boolean polled = runPoll(fakeDetails, true, 0);
+            boolean polled = runPoll(fakeDetails, null, true, 0);
             if (polled && fakeDetails.state == ComputerDetails.State.ONLINE) {
                 // §REVIEW-1215 R038：runPoll 不再回呼 listener，這裡補上（newPc=true 時只在 ONLINE 通知）。
                 ComputerManagerListener l = listener;
@@ -792,7 +818,7 @@ public class ComputerManagerService extends Service {
                 certMismatchLogged.remove(uuid);
                 LimeLog.info("[VIPLE-HTTP] stored certificate removed at the user's request, pairing starts over");
 
-                runPoll(computer, false, INITIAL_POLL_TRIES);
+                runPoll(computer, found.relay, false, INITIAL_POLL_TRIES);
                 return computer;
             }
         } finally {
@@ -842,7 +868,9 @@ public class ComputerManagerService extends Service {
                     PlatformBinding.getCryptoProvider(ComputerManagerService.this));
 
             // If this PC is currently online at this address, extend the timeouts to allow more time for the PC to respond.
-            boolean isLikelyOnline = details.state == ComputerDetails.State.ONLINE && address.equals(details.activeAddress);
+            // 只走中繼的主機，activeAddress 是以前連得到的位址，不必多等
+            boolean isLikelyOnline = details.state == ComputerDetails.State.ONLINE && !details.onlineViaRelay &&
+                    address.equals(details.activeAddress);
 
             ComputerDetails newDetails = http.getComputerDetails(isLikelyOnline);
 
@@ -1171,6 +1199,7 @@ public class ComputerManagerService extends Service {
                 @Override
                 public void onAvailable(Network network) {
                     LimeLog.info("Resetting PC state for new available network");
+                    networkGeneration.incrementAndGet();
                     synchronized (pollingTuples) {
                         for (PollingTuple tuple : pollingTuples) {
                             // §REVIEW-1104：先取得 networkLock 避免與並行輪詢競爭將狀態蓋回，鎖順序與 invalidateStateForComputer 一致
@@ -1197,6 +1226,7 @@ public class ComputerManagerService extends Service {
                 @Override
                 public void onLost(Network network) {
                     LimeLog.info("Offlining PCs due to network loss");
+                    networkGeneration.incrementAndGet();
                     synchronized (pollingTuples) {
                         for (PollingTuple tuple : pollingTuples) {
                             // §REVIEW-1104：先取得 networkLock 避免與並行輪詢競爭將狀態蓋回，鎖順序與 invalidateStateForComputer 一致
@@ -1317,6 +1347,11 @@ public class ComputerManagerService extends Service {
                             continue;
                         }
 
+                        // 只能走中繼時抓不到清單（桌面也不抓）；去連以前的位址只會一直逾時，還佔著 networkLock 拖慢主機狀態
+                        if (computer.onlineViaRelay) {
+                            continue;
+                        }
+
                         PollingTuple tuple = getPollingTuple(computer);
 
                         try {
@@ -1408,6 +1443,7 @@ class PollingTuple {
     public Thread thread;
     public final ComputerDetails computer;
     public final Object networkLock;
+    public final RelayPollState relay = new RelayPollState();
     public long lastSuccessfulPollMs;
 
     public PollingTuple(ComputerDetails computer, Thread thread) {
