@@ -132,6 +132,7 @@ public class ComputerManagerService extends Service {
                 if (pollComputer(details)) {
                     // §VR-LAUNCH：直連成功就不算 relay-only。
                     details.onlineViaRelay = false;
+                    details.activeAddressGuessed = false;
                     details.certMismatch = false;
                 }
                 else {
@@ -300,6 +301,7 @@ public class ComputerManagerService extends Service {
         }
         details.stunNatType = result.natType;
 
+        details.guessActiveAddress();
         details.onlineViaRelay = true;
         details.state = ComputerDetails.State.ONLINE;
         LimeLog.info("[VIPLE-NAT] " + details.name + " ONLINE via relay");
@@ -1121,7 +1123,7 @@ public class ComputerManagerService extends Service {
         }
         ComputerDetails.AddressTuple active = details.activeAddress;
         boolean activeIsVpn = active != null && ComputerDetails.isTailscaleIpv4(active.address);
-        if (active != null && !activeIsVpn) {
+        if (active != null && !activeIsVpn && !details.activeAddressGuessed) {
             return false;
         }
         if (isPollOnMainThread()) {

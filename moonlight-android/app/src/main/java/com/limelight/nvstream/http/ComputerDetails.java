@@ -131,6 +131,9 @@ public class ComputerDetails {
     // VR 串流需要直連，決策用它擋下「只能經 relay」的主機。
     public boolean onlineViaRelay;
 
+    // activeAddress 還沒有真的連通過，是只能走中繼時先拿存過的位址頂著的。直接連到一次就清掉；不存檔、update() 不抄
+    public boolean activeAddressGuessed;
+
     // §REVIEW-1223 U1：連不上（OFFLINE），而且有位址用別的憑證回應（主機重裝過，或位址被別台電腦拿走）。只給介面說明原因用、不存檔
     public boolean certMismatch;
 
@@ -272,6 +275,23 @@ public class ComputerDetails {
         this.lanAddresses = incomingLan == null
                 ? new ArrayList<AddressTuple>()
                 : new ArrayList<AddressTuple>(incomingLan);
+    }
+
+    /**
+     * 只能走中繼、又還沒有連通過的位址（App 剛開）時，拿存過的位址頂著。開始串流要有一個位址，連不到時會自己改走中繼；
+     * 沒有的話主機顯示在線上，點遊戲卻說主機離線。
+     */
+    public void guessActiveAddress() {
+        if (activeAddress != null) {
+            return;
+        }
+        for (AddressTuple known : new AddressTuple[] {localAddress, remoteAddress, manualAddress, ipv6Address}) {
+            if (known != null) {
+                activeAddress = known;
+                activeAddressGuessed = true;
+                return;
+            }
+        }
     }
 
     public boolean hasLanAddress(AddressTuple tuple) {

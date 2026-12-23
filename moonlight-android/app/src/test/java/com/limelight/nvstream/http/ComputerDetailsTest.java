@@ -2,6 +2,7 @@ package com.limelight.nvstream.http;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -40,5 +41,31 @@ public class ComputerDetailsTest {
         ComputerDetails other = new ComputerDetails();
         other.pairState = PairingManager.PairState.NOT_PAIRED;
         assertEquals("2.1.195", ComputerDetails.unpairedStateOnly(known, other).vipleStreamVersion);
+    }
+
+    /** 只能走中繼的主機，App 剛開時還沒有連通過的位址：拿存過的頂著，才開得了遊戲。 */
+    @Test
+    public void relayOnlyHostBorrowsASavedAddress() {
+        ComputerDetails details = new ComputerDetails();
+        details.guessActiveAddress();
+        assertNull(details.activeAddress);
+        assertFalse(details.activeAddressGuessed);
+
+        details.manualAddress = new ComputerDetails.AddressTuple("198.51.100.1", 47989);
+        details.localAddress = new ComputerDetails.AddressTuple("192.0.2.1", 47989);
+        details.guessActiveAddress();
+        assertEquals(details.localAddress, details.activeAddress);
+        assertTrue(details.activeAddressGuessed);
+    }
+
+    /** 連通過的位址不換。 */
+    @Test
+    public void aWorkingAddressIsKept() {
+        ComputerDetails details = new ComputerDetails();
+        details.localAddress = new ComputerDetails.AddressTuple("192.0.2.1", 47989);
+        details.activeAddress = new ComputerDetails.AddressTuple("198.51.100.1", 47989);
+        details.guessActiveAddress();
+        assertEquals("198.51.100.1", details.activeAddress.address);
+        assertFalse(details.activeAddressGuessed);
     }
 }
