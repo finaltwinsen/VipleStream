@@ -51,7 +51,7 @@ namespace {
     std::optional<std::string> value_;
   };
 
-  // 與上游測試相同的清單，獨立寫一份：實作的清單少了任何一項，這裡會抓到
+  // 獨立寫一份（前 12 個與上游測試相同，其餘是 §REVIEW-1224 S4-1 補的）：實作的清單少了任何一項，這裡會抓到
   constexpr std::array unsafe_environment_variables {
     "GDK_PIXBUF_MODULEDIR",
     "GDK_PIXBUF_MODULE_FILE",
@@ -65,6 +65,28 @@ namespace {
     "QML_IMPORT_PATH",
     "QT_PLUGIN_PATH",
     "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "__EGL_VENDOR_LIBRARY_DIRS",
+    "__EGL_VENDOR_LIBRARY_FILENAMES",
+    "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS",
+    "__EGL_EXTERNAL_PLATFORM_CONFIG_FILENAMES",
+    "GBM_BACKEND",
+    "GBM_BACKENDS_PATH",
+    "GBM_DRIVERS_PATH",
+    "LIBGL_DRIVERS_DIR",
+    "LIBGL_DRIVERS_PATH",
+    "MESA_LOADER_DRIVER_OVERRIDE",
+    "LIBVA_DRIVERS_PATH",
+    "VDPAU_DRIVER_PATH",
+    "CUDA_INJECTION64_PATH",
+    "SPA_PLUGIN_DIR",
+    "SPA_SUPPORT_LIB",
+    "PIPEWIRE_MODULE_DIR",
+    "PIPEWIRE_CONFIG_DIR",
+    "PIPEWIRE_CONFIG_NAME",
+    "PIPEWIRE_CONFIG_PREFIX",
+    "ALSA_CONFIG_DIR",
+    "ALSA_CONFIG_PATH",
+    "ALSA_PLUGIN_DIR",
   };
 }  // namespace
 
@@ -88,16 +110,19 @@ TEST(ProcessEnvironmentSecurity, PreservesTraySessionVariables) {
   environment_guard_t wayland_display_guard {"WAYLAND_DISPLAY"};
   environment_guard_t display_guard {"DISPLAY"};
   environment_guard_t runtime_dir_guard {"XDG_RUNTIME_DIR"};
+  environment_guard_t vaapi_name_guard {"LIBVA_DRIVER_NAME"};
   ASSERT_EQ(setenv("QT_QPA_PLATFORMTHEME", "gtk3", 1), 0);
   ASSERT_EQ(setenv("WAYLAND_DISPLAY", "wayland-test", 1), 0);
   ASSERT_EQ(setenv("DISPLAY", ":7", 1), 0);
   ASSERT_EQ(setenv("XDG_RUNTIME_DIR", "/run/user/test", 1), 0);
+  ASSERT_EQ(setenv("LIBVA_DRIVER_NAME", "nvidia", 1), 0);
 
   ASSERT_TRUE(platf::sanitize_process_environment());
   EXPECT_STREQ(std::getenv("QT_QPA_PLATFORMTHEME"), "gtk3");
   EXPECT_STREQ(std::getenv("WAYLAND_DISPLAY"), "wayland-test");
   EXPECT_STREQ(std::getenv("DISPLAY"), ":7");
   EXPECT_STREQ(std::getenv("XDG_RUNTIME_DIR"), "/run/user/test");
+  EXPECT_STREQ(std::getenv("LIBVA_DRIVER_NAME"), "nvidia");
 }
 
 TEST(ProcessEnvironmentSecurity, SucceedsWhenNothingIsSet) {

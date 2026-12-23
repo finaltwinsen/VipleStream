@@ -445,8 +445,8 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
 
 int main(int argc, char *argv[]) {
 #ifdef __linux__
-  // 依上游 Sunshine c553565b：帶 capability（setcap）或 AT_SECURE 執行時，先清掉 GUI 函式庫的模組載入變數，
-  // 清不掉就不啟動。要在任何執行緒建立、任何 GUI 函式庫初始化之前。
+  // 依上游 Sunshine c553565b：帶 capability（setcap）或 AT_SECURE 執行時，先清掉函式庫的模組、驅動與設定檔路徑變數，
+  // 清不掉就不啟動。要在任何執行緒建立、任何這類函式庫初始化之前。
   {
     const bool privileged_execution = getauxval(AT_SECURE) != 0 || platf::has_elevated_privileges(true);
     if (privileged_execution && !platf::sanitize_process_environment()) {
