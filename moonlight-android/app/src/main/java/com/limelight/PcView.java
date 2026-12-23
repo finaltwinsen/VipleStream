@@ -3,6 +3,7 @@ package com.limelight;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.net.UnknownHostException;
+import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 
 import com.limelight.binding.PlatformBinding;
@@ -12,6 +13,7 @@ import com.limelight.glasses.GlassesVrLaunch;
 import com.limelight.grid.PcGridAdapter;
 import com.limelight.grid.assets.DiskAssetLoader;
 import com.limelight.nvstream.http.ComputerDetails;
+import com.limelight.nvstream.http.HostVersion;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.http.PairingManager;
@@ -61,6 +63,7 @@ import android.widget.AdapterView;
 import android.widget.AdapterView.OnItemClickListener;
 import android.widget.ImageButton;
 import android.widget.RelativeLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.AdapterView.AdapterContextMenuInfo;
 
@@ -223,6 +226,10 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
 
         // Set the correct layout for the PC grid
         pcGridAdapter.updateLayoutWithPreferences(this, PreferenceConfiguration.readPreferences(this));
+
+        TextView appVersionText = findViewById(R.id.appVersionText);
+        appVersionText.setText("v" + BuildConfig.VERSION_NAME);
+        appVersionText.setContentDescription(getString(R.string.title_app_version) + " " + BuildConfig.VERSION_NAME);
 
         // Setup the list view
         ImageButton settingsButton = findViewById(R.id.settingsButton);
@@ -931,7 +938,8 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
                 return true;
 
             case VIEW_DETAILS_ID:
-                Dialog.displayDialog(PcView.this, getResources().getString(R.string.title_details), computer.details.toString(), false);
+                Dialog.displayDialog(PcView.this, getResources().getString(R.string.title_details),
+                        computer.details.toString() + "App Version: " + BuildConfig.VERSION_NAME, false);
                 return true;
 
             case TEST_NETWORK_ID:
@@ -1220,6 +1228,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         public String shownName;
         public boolean shownViplePeer;
         public boolean shownCertMismatch;
+        public String shownHostVersion;  // §HOST-OUTDATED：null＝不是 VipleStream 主機，或還沒連上過
 
         public ComputerObject(ComputerDetails details) {
             if (details == null) {
@@ -1236,16 +1245,18 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             String name = details.name;
             boolean viplePeer = details.isVipleStreamPeer;
             boolean certMismatch = details.certMismatch;
+            String hostVersion = viplePeer ? HostVersion.display(details.vipleStreamVersion) : null;
 
             boolean changed = state != shownState || pairState != shownPairState ||
                     viplePeer != shownViplePeer || certMismatch != shownCertMismatch ||
-                    (name == null ? shownName != null : !name.equals(shownName));
+                    !Objects.equals(hostVersion, shownHostVersion) || !Objects.equals(name, shownName);
 
             shownState = state;
             shownPairState = pairState;
             shownName = name;
             shownViplePeer = viplePeer;
             shownCertMismatch = certMismatch;
+            shownHostVersion = hostVersion;
             return changed;
         }
 

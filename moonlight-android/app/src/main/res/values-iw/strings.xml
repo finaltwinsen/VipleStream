@@ -634,4 +634,5 @@
     <string name="stream_tip_glasses_trigger">הלחצן \"%1$s\" בטלפון הוא ההדק של בקר ה-VR</string>
     <string name="stream_tip_quest_dashboard">החזק את לחצן התפריט ואת ההדק בבקר השמאלי שנייה אחת כדי לפתוח את לוח הבקרה של SteamVR במחשב</string>
     <string name="pc_identity_changed">%1$s השיב בזהות שונה מזו שאיתה בוצע הצימוד. אם התקנת אותו מחדש או איפסת את ההגדרות שלו, בצע צימוד מחדש. אם לא, ייתכן שמכשיר אחר מתחזה אליו.</string>
+    <string name="title_app_version">גרסת האפליקציה</string>
 </resources>

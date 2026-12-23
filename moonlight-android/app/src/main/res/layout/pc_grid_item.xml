@@ -125,5 +125,19 @@
             android:gravity="left"
             android:maxLines="2"
             android:ellipsize="end" />
+
+        <!-- 主機版號。沒有值時是 INVISIBLE，不是 GONE：每張卡片要一樣高 -->
+        <TextView
+            android:id="@+id/grid_host_version"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textColor="@color/vs_mute"
+            android:textSize="10sp"
+            android:fontFamily="@font/ibm_plex_mono"
+            android:gravity="left"
+            android:maxLines="1"
+            android:ellipsize="end"
+            android:visibility="invisible" />
     </LinearLayout>
 </RelativeLayout>

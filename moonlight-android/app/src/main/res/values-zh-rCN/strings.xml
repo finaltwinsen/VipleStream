@@ -651,4 +651,5 @@
     <string name="stream_tip_glasses_trigger">手机上的“%1$s”按钮就是 VR 手柄的扳机</string>
     <string name="stream_tip_quest_dashboard">在左手柄上按住菜单键和扳机 1 秒，可打开电脑上的 SteamVR 仪表板</string>
     <string name="pc_identity_changed">%1$s 的身份和当初配对时不同。如果你重装过这台电脑或重置过它的设置，请重新配对；否则可能是别的设备冒充它。</string>
+    <string name="title_app_version">应用版本</string>
 </resources>

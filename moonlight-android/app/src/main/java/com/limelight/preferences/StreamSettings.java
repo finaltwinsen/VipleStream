@@ -36,6 +36,7 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 
+import com.limelight.BuildConfig;
 import com.limelight.LimeLog;
 import com.limelight.PcView;
 import com.limelight.R;
@@ -360,6 +361,7 @@ public class StreamSettings extends Activity {
                     }
                 });
             }
+            findPreference("app_version").setSummary(BuildConfig.VERSION_NAME);
             PreferenceScreen screen = getPreferenceScreen();
 
             // Android TV 沒有這台裝置的螢幕可當觸控板，沒有 USB host 也接不了眼鏡。跟手把 USB 選項一樣直接拿掉。

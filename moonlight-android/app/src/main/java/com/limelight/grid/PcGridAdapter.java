@@ -124,5 +124,10 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
         if (vipleBadge != null) {
             vipleBadge.setVisibility(obj.shownViplePeer ? View.VISIBLE : View.GONE);
         }
+
+        // 沒有版號可以顯示時也要佔著那一行：GridView 同一列的格子高度不同會疊在一起
+        TextView versionText = parentView.findViewById(R.id.grid_host_version);
+        versionText.setText(obj.shownHostVersion != null ? "v" + obj.shownHostVersion : "");
+        versionText.setVisibility(obj.shownHostVersion != null ? View.VISIBLE : View.INVISIBLE);
     }
 }

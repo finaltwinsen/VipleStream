@@ -646,4 +646,5 @@
     <string name="stream_tip_glasses_trigger">Butonul „%1$s” de pe telefon este declanșatorul controlerului VR</string>
     <string name="stream_tip_quest_dashboard">Ține apăsate butonul de meniu și declanșatorul de pe controlerul stâng timp de o secundă pentru a deschide tabloul de bord SteamVR pe PC</string>
     <string name="pc_identity_changed">%1$s a răspuns cu o identitate diferită de cea de la împerechere. Dacă l-ați reinstalat sau i-ați resetat setările, împerecheați-l din nou. Altfel, este posibil ca alt dispozitiv să se dea drept el.</string>
+    <string name="title_app_version">Versiunea aplicației</string>
 </resources>

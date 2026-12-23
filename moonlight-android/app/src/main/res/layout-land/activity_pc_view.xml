@@ -96,4 +96,22 @@
         android:src="@drawable/ic_add"
         style="?android:attr/borderlessButtonStyle"/>
 
+    <!-- App version, filled in by PcView. The column is only as wide as the buttons, so a large
+         system font shrinks to fit instead of running under the host grid. -->
+    <TextView
+        android:id="@+id/appVersionText"
+        android:layout_width="70dp"
+        android:layout_height="18dp"
+        android:layout_alignParentStart="true"
+        android:layout_alignParentLeft="true"
+        android:layout_below="@id/manuallyAddPc"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:textColor="@color/vs_mute"
+        android:fontFamily="@font/ibm_plex_mono"
+        android:autoSizeTextType="uniform"
+        android:autoSizeMinTextSize="4sp"
+        android:autoSizeMaxTextSize="10sp" />
+
 </RelativeLayout>

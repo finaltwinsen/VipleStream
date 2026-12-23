@@ -219,6 +219,12 @@
             android:entries="@array/update_mode_names"
             android:entryValues="@array/update_mode_values"
             android:defaultValue="auto" />
+        <!-- 摘要由 StreamSettings 填版號；只是顯示，不能點 -->
+        <Preference
+            android:key="app_version"
+            android:title="@string/title_app_version"
+            android:persistent="false"
+            android:selectable="false" />
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_input_settings"
         android:key="category_input_settings">

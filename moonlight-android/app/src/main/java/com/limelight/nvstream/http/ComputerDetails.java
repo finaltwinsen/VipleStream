@@ -346,6 +346,9 @@ public class ComputerDetails {
         str.append("Pair State: ").append(pairState).append("\n");
         str.append("Running Game ID: ").append(runningGameId).append("\n");
         str.append("HTTPS Port: ").append(httpsPort).append("\n");
+        if (isVipleStreamPeer) {
+            str.append("VipleStream Server Version: ").append(HostVersion.display(vipleStreamVersion)).append("\n");
+        }
         return str.toString();
     }
 }

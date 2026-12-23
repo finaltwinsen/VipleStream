@@ -10,9 +10,10 @@
         same 65dp strip that previously only held toolbar buttons:
           Left:   settingsButton + helpButton (unchanged)
           Centre: "§ 01 · HOSTS" mono meta + "VipleStream" paper title
+                  + app version
           Right:  manuallyAddPc button (unchanged)
-        Fragment container is still layout_below=@settingsButton so
-        grid positioning is unchanged.
+        Fragment container is below the title block, which is 65dp (the
+        height of the buttons) and only grows with a large system font.
     -->
 
     <RelativeLayout
@@ -20,7 +21,7 @@
         android:layout_width="fill_parent"
         android:layout_height="wrap_content"
         android:gravity="center"
-        android:layout_below="@+id/settingsButton"
+        android:layout_below="@+id/titleBlock"
         android:layout_alignParentLeft="true"
         android:layout_alignParentStart="true"
         android:layout_alignParentRight="true"
@@ -104,8 +105,10 @@
 
     <!-- Editorial centre-of-strip title block -->
     <LinearLayout
+        android:id="@+id/titleBlock"
         android:layout_width="wrap_content"
-        android:layout_height="65dp"
+        android:layout_height="wrap_content"
+        android:minHeight="65dp"
         android:orientation="vertical"
         android:gravity="center"
         android:layout_toRightOf="@+id/reportButton"
@@ -134,6 +137,16 @@
             android:textStyle="bold"
             android:fontFamily="@font/space_grotesk"
             android:letterSpacing="-0.02" />
+
+        <!-- 文字由 PcView 填。不加 vs_* tag：版號在 Safe 版面也要看得到，字級也不變 -->
+        <TextView
+            android:id="@+id/appVersionText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:includeFontPadding="false"
+            android:textColor="@color/vs_mute"
+            android:textSize="10sp"
+            android:fontFamily="@font/ibm_plex_mono" />
     </LinearLayout>
 
     <ImageButton

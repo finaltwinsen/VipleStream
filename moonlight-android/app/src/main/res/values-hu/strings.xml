@@ -634,4 +634,5 @@
     <string name="stream_tip_glasses_trigger">A telefonon a(z) „%1$s” gomb a VR-kontroller ravasza</string>
     <string name="stream_tip_quest_dashboard">Tartsd nyomva egy másodpercig a menügombot és a ravaszt a bal kontrolleren a SteamVR irányítópult megnyitásához a számítógépen</string>
     <string name="pc_identity_changed">A(z) %1$s a párosításkoritól eltérő azonosítóval válaszolt. Ha újratelepítette vagy visszaállította a beállításait, párosítsa újra. Ha nem, lehet, hogy egy másik eszköz adja ki magát ennek a gépnek.</string>
+    <string name="title_app_version">Alkalmazás verziója</string>
 </resources>
