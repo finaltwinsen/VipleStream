@@ -1,4 +1,5 @@
 #include "vrlauncher.h"
+#include "computermanager.h"          // §AUTO-RECONNECT：斷線那台主機的其他位址
 #include "browserallowlist.h"         // §VR-PLAYER-ALLOW
 #include "streaming/vr/vrnetbench.h"  // §VR-NETBENCH
 #include "streaming/framehotspot.h"   // §FRAME-HOTSPOT-PAUSE
@@ -13,6 +14,7 @@
 
 #include <QCoreApplication>
 #include <QPointer>
+#include <QQmlEngine>
 #include <QThreadPool>
 #include <QTimer>
 #include <QFile>
@@ -560,13 +562,14 @@ void VrLauncher::setShellFocused(bool focused)
     }
 }
 
-bool VrLauncher::launchDesktop(const QString& hostAddress, const QString& appName, bool takeover)
+bool VrLauncher::launchDesktop(const QString& hostAddress, const QString& appName, bool takeover, const QString& hostUuid)
 {
     if (!s_ChildHook || running() || m_Reconnecting || hostAddress.isEmpty() || appName.isEmpty()) {
         return false;
     }
     m_LastDesktopAddress = hostAddress;
     m_LastDesktopApp = appName;
+    m_LastDesktopUuid = hostUuid;
     QStringList args{QStringLiteral("stream"), QStringLiteral("--display-target"), QStringLiteral("xr-desktop")};
     if (takeover) {
         args << QStringLiteral("--takeover");
@@ -597,7 +600,22 @@ void VrLauncher::beginReconnect(const autoreconnect::ChildTarget& target, const 
     m_ReconnectError = error;
     pickLaunchTip(false);
     setLaunching(true, m_LastDesktopApp, "network lost - waiting for the host");
-    m_Reconnector->begin(NvAddress(QString::fromStdString(target.address), target.httpPort), target.appId);
+    // §REVIEW-1223 R7M2：子行程只說了它用的那個位址；其他位址與憑證從主機清單拿
+    NvComputer* computer = nullptr;
+    QQmlEngine* engine = qmlEngine(this);
+    auto* manager = engine != nullptr && !m_LastDesktopUuid.isEmpty()
+            ? engine->singletonInstance<ComputerManager*>("ComputerManager", "ComputerManager") : nullptr;
+    if (manager != nullptr) {
+        const QVector<NvComputer*> known = manager->getComputers();
+        for (NvComputer* c : known) {
+            QReadLocker lock(&c->lock);
+            if (c->uuid == m_LastDesktopUuid) {
+                computer = c;
+                break;
+            }
+        }
+    }
+    m_Reconnector->begin(NvAddress(QString::fromStdString(target.address), target.httpPort), target.appId, computer);
 }
 
 void VrLauncher::reconnectFinished(bool hostReady)
@@ -606,7 +624,12 @@ void VrLauncher::reconnectFinished(bool hostReady)
         return;
     }
     m_Reconnecting = false;
-    if (hostReady && launchDesktop(m_LastDesktopAddress, m_LastDesktopApp, false)) {
+    // 用回答的那個位址重開（換了網路時跟原本的不同）。參數是參照，launchDesktop() 會改寫這幾個成員，先各複製一份
+    const NvAddress reached = m_Reconnector->reachedAddress();
+    const QString address = reached.isNull() ? m_LastDesktopAddress : reached.toString();
+    const QString app = m_LastDesktopApp;
+    const QString uuid = m_LastDesktopUuid;
+    if (hostReady && launchDesktop(address, app, false, uuid)) {
         emit launchingChanged();  // 遮罩從「等主機」換回一般的啟動中
         return;
     }

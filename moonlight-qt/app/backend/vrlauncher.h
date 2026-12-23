@@ -206,7 +206,8 @@ public:
     // 回傳 false＝沒有接受（不是 VR 模式、串流正在跑、上一次的檢查還沒有結果、參數不完整）
     // §VR-SHELL：VR 介面裡的桌面模式：另開 `stream --display-target xr-desktop --xr-handback` 子行程（XR 虛擬螢幕、
     // 無平面視窗、和 VR 串流一樣換手）。不做往返時間檢查（桌面串流不像 VR 那麼怕延遲）。回傳 false＝沒有接受
-    Q_INVOKABLE bool launchDesktop(const QString& hostAddress, const QString& appName, bool takeover);
+    // hostUuid＝主機清單裡的哪一台（AppModel.vrLaunchTarget() 的 uuid）：網路斷掉後等主機回來時，用它找其他位址
+    Q_INVOKABLE bool launchDesktop(const QString& hostAddress, const QString& appName, bool takeover, const QString& hostUuid = QString());
     // §AUTO-RECONNECT：不等主機了（遮罩的「取消」、手把的返回鍵）。沒有在等時不做事
     Q_INVOKABLE void cancelReconnect();
     // 頭盔 VR 介面的返回鍵先問這裡（GUI 執行緒）：正在等主機的話取消並回 true
@@ -296,6 +297,7 @@ private:
     // §AUTO-RECONNECT：最近一次桌面串流的主機與 app、子行程印的記號、正在等的那一次
     QString m_LastDesktopAddress;
     QString m_LastDesktopApp;
+    QString m_LastDesktopUuid;
     autoreconnect::ChildTarget m_ChildNetLost;
     SessionReconnector* m_Reconnector = nullptr;
     bool m_Reconnecting = false;

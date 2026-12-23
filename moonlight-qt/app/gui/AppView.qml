@@ -278,7 +278,7 @@ CenteredGridView {
             var desktop = !VrLauncher.vrMode
             return function() {
                 if (desktop) {
-                    launcher.launchDesktop(target.address, appName, takeover)
+                    launcher.launchDesktop(target.address, appName, takeover, target.uuid)
                 }
                 else {
                     launcher.launch(target.address, target.host, target.port, appName, takeover)
@@ -291,7 +291,7 @@ CenteredGridView {
             if (asDesktop) {
                 // 讓 preflightPassed 的 vrMode 檢查跟這一次的選擇一致。已經是 false 時 setVrMode 不做事
                 launcher.setVrMode(false)
-                if (launcher.launchDesktop(target.address, appName, takeover)) {
+                if (launcher.launchDesktop(target.address, appName, takeover, target.uuid)) {
                     appModel.noteRunningMode(notedId, false)
                 }
             }
