@@ -222,7 +222,21 @@ namespace vk {
         return -1;
       }
 
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 32, 100)
+      // §FFMPEG9：FFmpeg 9 在支援 VK_KHR_internally_synchronized_queues 的驅動上用 queue_flags 建佇列。flags 不是 0 的
+      // 佇列只能用 vkGetDeviceQueue2 帶同樣的 flags 取得，vkGetDeviceQueue 會拿到無效的佇列。
+      VkDeviceQueueInfo2 queue_info = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2};
+      queue_info.flags = vk_dev.ctx->queue_flags;
+      queue_info.queueFamilyIndex = (uint32_t) vk_dev.compute_qf;
+      queue_info.queueIndex = 0;
+      vkGetDeviceQueue2(vk_dev.dev, &queue_info, &vk_dev.compute_queue);
+#else
       vkGetDeviceQueue(vk_dev.dev, vk_dev.compute_qf, 0, &vk_dev.compute_queue);
+#endif
+      if (vk_dev.compute_queue == VK_NULL_HANDLE) {
+        BOOST_LOG(error) << "No usable Vulkan compute queue"sv;
+        return -1;
+      }
 
       // Load extension functions
       vk_dev.getMemoryFdProperties = (PFN_vkGetMemoryFdPropertiesKHR)

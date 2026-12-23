@@ -76,7 +76,7 @@ namespace config {
     bool nv_sunshine_high_power_mode;
 
     struct {
-      int preset;
+      std::string preset;  ///< FFmpeg *_nvenc 的 preset 名稱「p1」～「p7」（數字值在 FFmpeg 9 改過，不可用數字）
       int multipass;
       int h264_coder;
       int aq;

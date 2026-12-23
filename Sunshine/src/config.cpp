@@ -1567,7 +1567,9 @@ namespace config {
     bool_f(vars, "nvenc_latency_over_power", video.nv_sunshine_high_power_mode);
 
 #if !defined(__ANDROID__) && !defined(__APPLE__)
-    video.nv_legacy.preset = video.nv.quality_preset + 11;
+    // §FFMPEG9：給 FFmpeg *_nvenc 的 preset 用名稱。FFmpeg 8 的 PRESET_P1 是 12、FFmpeg 9 移除舊 preset 後是 3，
+    // 用數字的話換版後會超出範圍，avcodec_open2 直接失敗。
+    video.nv_legacy.preset = "p" + std::to_string(std::clamp(video.nv.quality_preset, 1, 7));
     video.nv_legacy.multipass = video.nv.two_pass == nvenc::nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
                                 video.nv.two_pass == nvenc::nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
                                                                                                  NV_ENC_MULTI_PASS_DISABLED;
