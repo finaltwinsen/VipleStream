@@ -470,10 +470,10 @@ SOCKET createSocket(int addressFamily, int socketType, int protocol, bool nonBlo
     return s;
 }
 
-SOCKET connectTcpSocket(struct sockaddr_storage* dstaddr, SOCKADDR_LEN addrlen, unsigned short port, int timeoutSec) {
+// §REVIEW-1224 P5-4：只開始連線、不等結果。回傳的 socket 是非阻塞的，之後 poll POLLOUT，有事件就交給 finishTcpConnect()
+SOCKET startTcpConnect(struct sockaddr_storage* dstaddr, SOCKADDR_LEN addrlen, unsigned short port) {
     SOCKET s;
     LC_SOCKADDR addr;
-    struct pollfd pfd;
     int err;
     int val;
 
@@ -532,8 +532,58 @@ SOCKET connectTcpSocket(struct sockaddr_storage* dstaddr, SOCKADDR_LEN addrlen, 
     if (err < 0) {
         err = (int)LastSocketError();
         if (err != EWOULDBLOCK && err != EAGAIN && err != EINPROGRESS) {
-            goto Exit;
+            Limelog("connect() failed: %d\n", err);
+            closeSocket(s);
+            SetLastSocketError(err);
+            return INVALID_SOCKET;
         }
+    }
+
+    return s;
+}
+
+// §REVIEW-1224 P5-4：startTcpConnect() 的 socket 有事件之後呼叫（revents 是 poll 的結果）。連上了就改回阻塞並回 0，
+// 否則回錯誤碼；socket 都由呼叫端關
+int finishTcpConnect(SOCKET s, int revents) {
+    int err;
+
+#ifdef __3DS__ //SO_ERROR is unreliable on 3DS
+    {
+        char test_buffer[1];
+        (void)revents;
+        err = (int)recv(s, test_buffer, 1, MSG_PEEK);
+        if (err < 0 &&
+            (LastSocketError() == EWOULDBLOCK ||
+            LastSocketError() == EAGAIN)) {
+            err = 0;
+        }
+    }
+#else
+    {
+        // The socket was signalled
+        SOCKADDR_LEN len = sizeof(err);
+        getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &len);
+        if (err != 0 || (revents & POLLERR)) {
+            // Get the error code
+            err = (err != 0) ? err : LastSocketFail();
+        }
+    }
+#endif
+
+    // Disable non-blocking I/O now that the connection is established
+    setSocketNonBlocking(s, false);
+
+    return err;
+}
+
+SOCKET connectTcpSocket(struct sockaddr_storage* dstaddr, SOCKADDR_LEN addrlen, unsigned short port, int timeoutSec) {
+    SOCKET s;
+    struct pollfd pfd;
+    int err;
+
+    s = startTcpConnect(dstaddr, addrlen, port);
+    if (s == INVALID_SOCKET) {
+        return INVALID_SOCKET;
     }
 
     // Wait for the connection to complete or the timeout to elapse
@@ -555,32 +605,8 @@ SOCKET connectTcpSocket(struct sockaddr_storage* dstaddr, SOCKADDR_LEN addrlen, 
         SetLastSocketError(ETIMEDOUT);
         return INVALID_SOCKET;
     }
-#ifdef __3DS__ //SO_ERROR is unreliable on 3DS
-    else {
-        char test_buffer[1];
-        err = (int)recv(s, test_buffer, 1, MSG_PEEK);
-        if (err < 0 &&
-            (LastSocketError() == EWOULDBLOCK ||
-            LastSocketError() == EAGAIN)) {
-            err = 0;
-        }
-    }
-#else
-    else {
-        // The socket was signalled
-        SOCKADDR_LEN len = sizeof(err);
-        getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &len);
-        if (err != 0 || (pfd.revents & POLLERR)) {
-            // Get the error code
-            err = (err != 0) ? err : LastSocketFail();
-        }
-    }
-#endif
 
-    // Disable non-blocking I/O now that the connection is established
-    setSocketNonBlocking(s, false);
-
-Exit:
+    err = finishTcpConnect(s, pfd.revents);
     if (err != 0) {
         Limelog("connect() failed: %d\n", err);
         closeSocket(s);

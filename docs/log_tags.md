@@ -3359,6 +3359,10 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - host `RTSP session assigned to incoming connection`：對 VipleStream 的 client 每場從 7 行變 5 行（client 不再送 OPTIONS 與 PLAY，見下一條）；量開場時間不要再以 PLAY 當終點。
 - host 編排器的等待點（等 driver、等 HMD、disarm）除了每 50 ms 輪詢，還會被 bridge 的事件提早叫醒：`ready`、`teardown` 每次都叫醒；`driver-state hmd-presenting|hmd-standby|degraded` 三種合計 20 ms 內最多一次。`[VIPLE-VR-IPC] driver-state … kind=hmd-presenting` 到 `[VIPLE-VR-ORCH] step=launch-app` 通常 < 3 ms。這只讓編排步驟早幾十毫秒，不影響第一張畫面的時間。
 - client `[VIPLE-RTSP] Sunshine host: skipping OPTIONS and PLAY`：每場一行。host 是 Sunshine 系（appversion 第四段為負）時 RTSP 握手不送 OPTIONS 與 PLAY（host 對這兩個只回 200），省兩條 TCP；GFE 不印這一行、照舊送 7 個。握手失敗時的字樣從 `RTSP OPTIONS request failed` 變成 `RTSP DESCRIBE request failed`。
+- client `[VIPLE-RTSP] handshake took <ms> ms (first connection <ms> ms, <n> request(s) on connections opened in advance)`（2.1.196 起）：握手完成時一行。
+  直連 Sunshine 系 host 時五條連線在開頭一次開好，正常 `<n>` 是 5、總時間約為六個往返（以前十個）；`first connection` 約等於一個往返。
+  經中繼隧道與 GFE 照舊一條一條開，`<n>` 是 0、`first connection` 是 -1。`<n>` 小於 5＝有連線掉了封包或被 host 先關掉，那幾個請求是當場重連的；
+  這時 host 的 log 可能多一行 `Couldn't read from tcp socket`（沒用到的那一條），不影響場次。
 - client `[VIPLE-XR] instance attempts: api <major>.<minor> -> OK|API_VERSION_UNSUPPORTED|XrResult(<碼>) in <ms> ms[, api … -> … in <ms> ms]`：每次 XR bring-up 一行，`xrCreateInstance` 依序試過的 API 版本、各自的結果與耗時。SteamVR 只收 1.0，每次都先被拒一次 1.1；用來看那一次佔 `[VIPLE-XR] bring-up stages` 的 `instance=` 多少。只計時，不改嘗試的順序。
 - client `[VIPLE-VR-VIEWS] runtime now reports different per-eye views…` 與 client 的 `[VIPLE-VR-RATE] request div=…`：改由 XrContext 的 log 執行緒（§VR-LOGASYNC）印，和同一時刻其他執行緒的行的先後可能差一點；佇列滿了會算進 `[VIPLE-VR-LOGASYNC] dropped`。`[VIPLE-VR-BUFFER] 10s`：這一張影像發布之後才印。三種行的內容與出現條件都不變。
 - client（Linux）`CJK font found on the system (<路徑>); using it through fontconfig, not registering it again`：系統路徑有 `NotoSansCJK-Regular.ttc` 時取代原本的 `Loaded CJK font: <路徑>`；系統沒有、用 AppImage 內附那一份時仍是 `Loaded CJK font`。

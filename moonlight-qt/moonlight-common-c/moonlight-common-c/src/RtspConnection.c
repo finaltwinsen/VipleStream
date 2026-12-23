@@ -30,6 +30,8 @@ static PPLT_CRYPTO_CONTEXT encryptionCtx;
 static PPLT_CRYPTO_CONTEXT decryptionCtx;
 static uint32_t encryptionSequenceNumber;
 
+extern char* RtspAddrString;  // Connection.c：RTSP 走中繼隧道時的本機位址，NULL＝直接連 RemoteAddr
+
 static SOCKET sock = INVALID_SOCKET;
 static ENetHost* client;
 static ENetPeer* peer;
@@ -392,6 +394,103 @@ Exit:
     return ret;
 }
 
+// §REVIEW-1224 P5-4：host 每回一個請求就關掉連線，所以每個請求都要重新連線，往返多一倍。握手一開始就把要用的連線一次
+// 開好，之後每個請求拿一條現成的：五個請求從 10 個往返變成 6 個。請求還是一個接一個、內容與順序都不變，host 看到的一樣是
+// 五條連線，舊版 host 也一樣。拿不到現成的（還沒連上、host 已經關掉）就照舊當場連一條，行為和以前相同。
+#define RTSP_PRECONNECT_COUNT 5              // DESCRIBE、SETUP×3、ANNOUNCE
+#define RTSP_PRECONNECT_FIRST_WAIT_MS 1000   // 第一個請求最多等這麼久；每一條的第一個 SYN 都掉了時不必空等更久
+
+static struct {
+    SOCKET pending[RTSP_PRECONNECT_COUNT];   // 還沒拿去用的
+    int pendingCount;
+    uint64_t startMs;
+    int firstConnectMs;                      // 第一條連上花多久，-1＝還沒有任何一條連上
+    int used;
+} preconnect;
+
+static void openPreconnects(void) {
+    int i;
+
+    memset(&preconnect, 0, sizeof(preconnect));
+    preconnect.firstConnectMs = -1;
+    preconnect.startMs = PltGetMillis();
+
+    // 中繼隧道（RtspAddrString）照舊一條一條開：那一頭是本機的轉接程式，它再替每條連線各開一條隧道，一次來五條沒有驗過。
+    // GFE 也照舊。
+    if (useEnet || !IS_SUNSHINE() || RtspAddrString != NULL) {
+        return;
+    }
+
+    for (i = 0; i < RTSP_PRECONNECT_COUNT; i++) {
+        SOCKET s = startTcpConnect(&RemoteAddr, AddrLen, RtspPortNumber);
+        if (s == INVALID_SOCKET) {
+            break;
+        }
+        preconnect.pending[preconnect.pendingCount++] = s;
+    }
+}
+
+static void closePreconnects(void) {
+    while (preconnect.pendingCount > 0) {
+        closeSocket(preconnect.pending[--preconnect.pendingCount]);
+    }
+}
+
+// 拿一條已經連上的，沒有就回 INVALID_SOCKET。只有還沒有任何一條連上時才等；之後的請求離開始連線至少過了兩個往返，
+// 還沒連上的就是掉了封包，當場重連比較快。
+static SOCKET takePreconnect(void) {
+    while (preconnect.pendingCount > 0 && !ConnectionInterrupted) {
+        struct pollfd pfds[RTSP_PRECONNECT_COUNT];
+        SOCKET taken = INVALID_SOCKET;
+        int waitMs = 0;
+        int kept = 0;
+        int count = preconnect.pendingCount;
+        int i;
+
+        if (preconnect.firstConnectMs < 0) {
+            uint64_t elapsedMs = PltGetMillis() - preconnect.startMs;
+            if (elapsedMs < RTSP_PRECONNECT_FIRST_WAIT_MS) {
+                waitMs = RTSP_PRECONNECT_FIRST_WAIT_MS - (int)elapsedMs;
+            }
+        }
+
+        for (i = 0; i < count; i++) {
+            pfds[i].fd = preconnect.pending[i];
+            pfds[i].events = POLLOUT;
+            pfds[i].revents = 0;
+        }
+        if (pollSockets(pfds, count, waitMs) <= 0) {
+            return INVALID_SOCKET;
+        }
+
+        for (i = 0; i < count; i++) {
+            SOCKET s = preconnect.pending[i];
+
+            if (pfds[i].revents == 0 || taken != INVALID_SOCKET) {
+                preconnect.pending[kept++] = s;
+            }
+            // 還沒送請求就讀得到東西，代表 host 已經關掉這一條
+            else if (finishTcpConnect(s, pfds[i].revents) != 0 || isSocketReadable(s)) {
+                closeSocket(s);
+            }
+            else {
+                taken = s;
+            }
+        }
+        preconnect.pendingCount = kept;
+
+        if (taken != INVALID_SOCKET) {
+            if (preconnect.firstConnectMs < 0) {
+                preconnect.firstConnectMs = (int)(PltGetMillis() - preconnect.startMs);
+            }
+            preconnect.used++;
+            return taken;
+        }
+    }
+
+    return INVALID_SOCKET;
+}
+
 // Send RTSP message and get response over TCP
 static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response, int* error) {
     SOCK_RET err;
@@ -412,7 +511,6 @@ static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response
     // VipleStream: If RTSP host override exists (tunnel), resolve it instead of RemoteAddr
     struct sockaddr_storage rtspAddr;
     SOCKADDR_LEN rtspAddrLen = AddrLen;
-    extern char* RtspAddrString;
     if (RtspAddrString) {
         if (resolveHostName(RtspAddrString, AF_UNSPEC, RtspPortNumber, &rtspAddr, &rtspAddrLen) != 0) {
             Limelog("Failed to resolve RTSP tunnel host: %s\n", RtspAddrString);
@@ -427,7 +525,11 @@ static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response
 
     // Retry up to 10 seconds if we receive ECONNREFUSED errors from the host PC.
     do {
-        sock = connectTcpSocket(&rtspAddr, rtspAddrLen, RtspPortNumber, RTSP_CONNECT_TIMEOUT_SEC);
+        // §REVIEW-1224 P5-4：先拿預先開好的，沒有才當場連
+        sock = connectRetries == 0 ? takePreconnect() : INVALID_SOCKET;
+        if (sock == INVALID_SOCKET) {
+            sock = connectTcpSocket(&rtspAddr, rtspAddrLen, RtspPortNumber, RTSP_CONNECT_TIMEOUT_SEC);
+        }
         if (sock == INVALID_SOCKET) {
             *error = LastSocketError();
             if (*error == ECONNREFUSED) {
@@ -1108,6 +1210,8 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
         enet_host_flush(client);
     }
 
+    openPreconnects();
+
     // §PERF-1113 A19：每個 RTSP 請求各開一條 TCP（約 2 RTT；relay 更久）。Sunshine 系 host 的
     // OPTIONS 與 PLAY 只回 200、不帶任何狀態（session 在 ANNOUNCE 就啟動），略過這兩個；GFE 照舊。
     if (IS_SUNSHINE()) {
@@ -1539,8 +1643,12 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
 
 
     ret = 0;
+    Limelog("[VIPLE-RTSP] handshake took %d ms (first connection %d ms, %d request(s) on connections opened in advance)\n",
+            (int)(PltGetMillis() - preconnect.startMs), preconnect.firstConnectMs, preconnect.used);
 
 Exit:
+    closePreconnects();
+
     // Cleanup the ENet stuff
     if (useEnet) {
         if (peer != NULL) {
