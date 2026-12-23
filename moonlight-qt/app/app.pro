@@ -476,6 +476,7 @@ HEADERS += \
     streaming/startupsummary.h \
     streaming/launcherrorpolicy.h \
     streaming/frucfpspolicy.h \
+    streaming/frucsession.h \
     streaming/vr/vrlaunchparams.h \
     streaming/vr/vrdevsession.h \
     streaming/vr/vrsynthetic.h \
