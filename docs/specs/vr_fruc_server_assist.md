@@ -178,7 +178,8 @@ R2 針對靜止畫質落差（R1 server 1/16 較本地光流少 0.46 VMAF）對�
 | client | `moonlight-qt/app/streaming/vr/vrgamemv.{h,cpp}` | 解析 `k_flag_server_assist`／`k_flag_host_off`／`k_flag_head_rot_subtracted` |
 | client | `moonlight-qt/app/streaming/xr/xrvideo.{h,cpp}` | `tryFastServerMv()`、RG16F 上傳（含零向量快速路徑）、`kCombineFastBody`／`kTilesSynthFastHead` 無深度 4-tap RG16F 前景選格、ATW 退回 |
 | client | `moonlight-qt/app/streaming/vr/vrlaunchparams.{h,cpp}`、`session.cpp`、`cli/commandlineparser.cpp`、`settings/streamingpreferences.h` | `vrSrvFruc=1`、`--vr-synth-mode auto\|server\|local\|game`、預設唯一化 |
-| server（Linux） | `Sunshine/src/platform/linux/vr_fruc_mv_vk.{h,cpp}`、`src_assets/linux/assets/shaders/vulkan/vr_mv_*`、`display_linux_vr.cpp`、`linux_vr_pose.{h,cpp}`、`tools/linux_vr/runtime/viple_openxr.cpp`、`vr/vr_multilink.cpp`（§VR-LINK-PUNCH） | 見 §10 |
+| server（Linux、Windows 的 runtime 路徑） | `Sunshine/src/platform/linux/display_linux_vr.cpp`（`CudaMotion`）、`nvenc_cuda.{h,cpp}`、`vr_mv_est_core.h`、`vr_bgra_to_nv12.cu`、`vr/vr_mv_dual.h` | CUDA 估計器，見 §11、§12 |
+| server（Linux） | `linux_vr_pose.{h,cpp}`、`tools/linux_vr/runtime/viple_openxr.cpp`（姿態蓋章）、`vr/vr_multilink.cpp`（§VR-LINK-PUNCH） | 見 §10 |
 | 單元測試 | `Sunshine/tests/unit/test_vr_fruc_srv.cpp` | 低信心判定（含 1/8 網格）、冷卻、標頭旗標（含 1/8 codec round-trip） |
 
 ## 9. 已知限制與後續
@@ -192,6 +193,12 @@ R2 針對靜止畫質落差（R1 server 1/16 較本地光流少 0.46 VMAF）對�
   表示，文件與 release notes 會說明主機需 2.0.386 以上才有 server 向量。
 
 ## 10. Linux host（2026-12-03，VRL1 起頭、VRL2 收尾）
+
+> **2.1.196 起 Linux 的單顯卡場次改用 §12 的 CUDA 估計器，本節的 Vulkan 估計器（`vr_fruc_mv_vk`）已移除。**
+> 原因：它在轉換之前同步等 Vulkan 把來源讀完（不與 CUDA 重疊），顯示卡吃滿時每張多等幾毫秒，桌球場次每 10 秒
+> 編碼張數從 696～724 掉到 531（約四分之一），15 秒後又因成本超標自動停用。Linux 的 VR 只在 NVIDIA 上開得起來（擷取、
+> 轉換與編碼都是 CUDA），所以沒有「只能用 Vulkan」的機器。
+> 10.1 的「向量計算」「接到擷取」、10.3 的量測與 10.4 的第一條是當時的做法，留作紀錄；姿態與 10.2 仍然適用。
 
 ### 10.1 做法
 
@@ -209,7 +216,8 @@ R2 針對靜止畫質落差（R1 server 1/16 較本地光流少 0.46 VMAF）對�
   server 寫的整筆追蹤（同一個目錄的 `tracking`：頭與兩手的姿態、速度、按鍵，以及協商到的視角與眼距；版面見
   `tools/linux_vr/runtime/viple_xr_track.h`，不經帕魯的軸轉換）；沒有場次時才用原本的 `yaw_deg` 測試擺動。
 - **協商**：`nvhttp.cpp` 在 Linux 只有 Vulkan compute 建得起來時才回 `srv_fruc`；`stream.cpp` 同條件才在 hubCaps 同意 `F_GAME_MV`。
-  格式、旗標、client 端完全不變，已發佈的 client 直接可用。
+  格式、旗標、client 端完全不變，已發佈的 client 直接可用。（2.1.196 起：走 CUDA 編碼器的 VR 場次就回 `srv_fruc`，
+  `F_GAME_MV` 只在協商同意的場次開。）
 
 ### 10.2 向量送不出去的原因：多連線被 Linux 主機的防火牆擋掉（§VR-LINK-PUNCH）
 
@@ -292,10 +300,10 @@ CPU 把兩眼的格子左右排成一張，之後的線上格式、流量預算�
 
 **還沒量**：兩張卡的 GPU 毫秒數、編碼與出幀有沒有變慢、頭盔的補幀時間、向量的畫質。演算法只在 CPU 上以合成畫面驗過（`tests/unit/test_vr_mv_dual.cpp`）。
 
-## 12. Windows runtime 路徑的單顯卡（§VR-SINGLE-MV，2026-12-20）
+## 12. 單顯卡的 CUDA 估計器（§VR-SINGLE-MV，2026-12-20 Windows runtime 路徑；2.1.196 起也用在 Linux）
 
-不經 SteamVR 的單顯卡場次以前不送向量（§4 的估計器在 D3D11 擷取那條路上）。現在沿用 §11 的 CUDA 估計器與同一份 `CudaMotion`
-（`display_linux_vr.cpp`）：時機、參考、期限、自動停用都相同。差別：
+不經 SteamVR 的單顯卡場次以前不送向量（§4 的估計器在 D3D11 擷取那條路上）；Linux 的單顯卡以前是 §10 的 Vulkan 估計器。
+現在都沿用 §11 的 CUDA 估計器與同一份 `CudaMotion`（`display_linux_vr.cpp`）：時機、參考、期限、自動停用都相同。差別：
 
 - **兩眼在同一張 NV12 上**：分成兩個範圍各估一次（`vr_mv_dual.h` 的 `view_rect`）。不分塊時是左右各半；分塊時是上排兩塊全視野，
   不讀下排的注視點塊。右眼只是把 Y 平面的起點往右移，kernel 不變。
@@ -304,5 +312,5 @@ CPU 把兩眼的格子左右排成一張，之後的線上格式、流量預算�
 - **協商**：線上格式與其他單顯卡場次相同，不需要新的能力位元；要了 `vrSrvFruc`／`vrMvHalf` 又有多連線就給。
 - **停用之後的頭盔**：照單顯卡的規則（§6）只留旋轉重投影，不會改成自己估。
 
-Linux 的單顯卡不走這裡，仍是 §10 的 Vulkan 估計器（讀擷取環，跟分塊無關）；兩者不會同時開。
-**還沒量**：GPU 毫秒數、編碼與出幀有沒有變慢、畫質。
+**還沒量**：GPU 毫秒數、編碼與出幀有沒有變慢、畫質。Linux 上機時看 `server 10s: dual=0 cuda=1` 的 `wait=`（≤4 ms）、
+`LAT10 frames=` 在向量開與關之間的差（以前約四分之一，目標 5% 以內）、以及 15 秒後不再 `auto_off`。

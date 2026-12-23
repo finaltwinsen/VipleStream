@@ -103,9 +103,6 @@ extern "C" {
   #include "platform/windows/palvr_bridge_win.h"
   #include "vr/vr_palvr_hands.h"
 #endif
-#if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
-  #include "platform/linux/vr_fruc_mv_vk.h"
-#endif
 
 #ifdef VIPLE_MPQUIC
 #include "quic_server.h"
@@ -11370,10 +11367,8 @@ namespace stream {
                         (config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled);
 #elif defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
           // §VR-FRUC-SRV（Linux）：Linux 沒有遊戲內 MV 來源，只有協力補幀向量會走 T_MV。
-          // 跟 nvhttp 的 srv_fruc 同一組條件：設定未關閉、這台機器的 Vulkan compute 建得起來；
-          // 協商已經同意送的場次一律開（§VR-DUAL-MV：一幀兩張影像的場次用 CUDA 估，不需要 Vulkan compute）。
-          opt.game_mv = config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled &&
-                        (launch_session.vr->srv_fruc || platf::vr_mv_vk::available());
+          // 協商同意送的場次才開（nvhttp 的 srv_fruc；單、雙顯卡都由 CUDA 編碼器估），其他場次沒有東西可送。
+          opt.game_mv = config::vr.fruc_srv != config::vr_t::fruc_srv_e::disabled && launch_session.vr->srv_fruc;
 #endif
           // §VR-MV-TRUNC（2026-12-05）：動態向量的資料報最多 VIPLE_VR_MV_DGRAM_MAX（1200 B）。2.0.423 以前的 client 影像接收緩衝只有
           // 「影像封包大小＋16（加密時＋32）」，外地連線把封包縮到 1024 時收不下，切掉的向量封包被當成影像（亂數幀號），整場被

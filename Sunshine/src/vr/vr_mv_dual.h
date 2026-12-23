@@ -2,7 +2,7 @@
  * @file src/vr/vr_mv_dual.h
  * @brief §VR-DUAL-MV（HS4，2026-12-20）：雙顯卡（一幀兩張影像）的主機協力向量——協商、格子、合併、配對與預算的純邏輯。
  *
- * 背景：單顯卡場次的向量由擷取那條路（Windows D3D11、Linux Vulkan）從一張並排影像估出來。雙顯卡沒有這張影像——
+ * 背景：SteamVR 那條路（Windows）的向量由 D3D11 擷取從一張並排影像估出來。雙顯卡沒有這張影像——
  * 左右眼各在自己的卡上——所以每張卡在自己剛轉好的 NV12 上估自己那一眼（vr_mv_est_core.h 的 CUDA kernel），這裡再把
  * 兩眼的格子左右排成一張。線上格式、旗標、頭盔端的用法都和單顯卡完全相同（vr_mv_codec.h）。
  *
@@ -11,8 +11,8 @@
  * - 「上一張」永遠是上一張真的編出去的影像，不看 tick 差（半速時相鄰兩張串流影像差好幾個 tick）。
  * - 沒有上一張可比、頭轉太快、信心低：照單顯卡送歸零＋reset 標頭，頭盔那一格不補。
  *
- * §VR-SINGLE-MV（HS14）：Windows 走我們自己的 runtime、單顯卡的場次也用這一套。一個編碼器編兩眼，所以在同一張 NV12 上分兩個範圍
- * （view_rect）各估一次，其餘（配對、合併、預算、停用）完全相同。Linux 的單顯卡不走這裡：它由 vr_fruc_mv_vk.cpp（Vulkan）讀擷取環估。
+ * §VR-SINGLE-MV（HS14；Linux 2.1.196 起）：Linux 主機、與 Windows 走我們自己的 runtime 的單顯卡場次也用這一套。一個編碼器編兩眼，
+ * 所以在同一張 NV12 上分兩個範圍（view_rect）各估一次，其餘（配對、合併、預算、停用）完全相同。
  *
  * 只有純函式與小狀態，不依賴 CUDA 與平台；單元測試 tests/unit/test_vr_mv_dual.cpp。
  */
@@ -37,7 +37,7 @@ namespace vr::mv_dual {
     bool dual = false;  ///< 這一場一幀兩張影像
     bool client_dual_mv = false;  ///< client 宣告 VIPLE_VR_CLIENT_CAP_DUAL_MV
     bool cuda_runtime = false;  ///< 兩眼走 CUDA 編碼器的那條路（Linux 主機，或 Windows 的 runtime 路徑）
-    bool single_path = false;  ///< 單顯卡的估計器能不能用（Windows：D3D11 擷取或 runtime 路徑的 CUDA；Linux：有 Vulkan compute）
+    bool single_path = false;  ///< 單顯卡的估計器能不能用（Windows：D3D11 擷取或 runtime 路徑的 CUDA；Linux：CUDA 編碼器）
   };
 
   /// 這一場主機送不送協力向量。dual＝false 時和原本的條件完全相同；雙顯卡多看 client 的能力位元，
@@ -228,7 +228,7 @@ namespace vr::mv_dual {
   }
 
   /**
-   * §VR-MV-AFTER-SEND：單顯卡路徑（Windows 的 vr_fruc_mv.cpp、Linux 的 vr_fruc_mv_vk.cpp）用的「來不及」窗口。
+   * §VR-MV-AFTER-SEND：SteamVR 那條路（Windows 的 vr_fruc_mv.cpp）用的「來不及」窗口。
    * 向量的收尾在影像送出之後才做，送出端最多等 2 ms：比 k_late_ms 晚好的向量算完也沒人送，頭盔那一格不補，
    * 下一格沒有參考也不補。一秒一個窗口，超過四分之一來不及就把這一秒當成成本超標；呼叫端接在原本
    * 「連續超標 15 秒就停用」的規則上（跟 budget_monitor_t 同一個比例）。時間由呼叫端給（秒，單調遞增）。

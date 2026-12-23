@@ -57,11 +57,8 @@
 #include "src/vr/vr_render_scale.h"  // §VR-RSCALE-RT：算圖比例的取樣
 #include "src/vr/vr_runtime_health.h"  // §VR-RUNTIME-HEALTH：擷取健康
 #include "tools/linux_vr/common/viple_vr_retry_policy.h"
-#if defined(SUNSHINE_BUILD_VULKAN)
-  #include "src/platform/linux/vr_fruc_mv_vk.h"
-  #if !defined(_WIN32)
-    #include <vulkan/vulkan.h>
-  #endif
+#if defined(SUNSHINE_BUILD_VULKAN) && !defined(_WIN32)
+  #include <vulkan/vulkan.h>
 #endif
 
 #include <optional>
@@ -116,7 +113,6 @@ namespace platf::linux_vr {
       uint32_t width = 0;
       uint32_t height = 0;
       uint32_t vk_format = 0;
-      int layout = 0;
       EyeSplit split;  ///< §VR-SINGLE-TILES：左右眼各在這張影像的哪一段
       bool pending = false;
       bool size_ok = false;
@@ -440,8 +436,8 @@ namespace platf::linux_vr {
       }
     }
 
-    /// §VR-DUAL-MV：我們自己的編碼器上的主機協力向量。雙顯卡每眼一個編碼器（兩張卡同時估）；§VR-SINGLE-MV（Windows 的 runtime 路徑、
-    /// 單顯卡）兩眼在同一個編碼器的同一張影像上，一前一後估。全部只在編這一張的那條執行緒上用（雙顯卡的管線開著是 enc_lane），一次一張。
+    /// §VR-DUAL-MV：我們自己的編碼器上的主機協力向量。雙顯卡每眼一個編碼器（兩張卡同時估）；§VR-SINGLE-MV（單顯卡：Linux 主機、
+    /// Windows 的 runtime 路徑）兩眼在同一個編碼器的同一張影像上，一前一後估。全部只在編這一張的那條執行緒上用（雙顯卡的管線開著是 enc_lane），一次一張。
     /// 順序：begin()（決定這一張要不要估、跟上一張能不能比）→ 影像交給 NVENC 之後每眼 launch() → attach()（封包送出之前
     /// 掛上「還沒好」的工作）→ 封包送出 → finish()（等 GPU、合併、壓縮、標成好了）。影像不等向量。
     class CudaMotion {
@@ -766,41 +762,11 @@ namespace platf::linux_vr {
       bool logged_tile_scale = false;
 
       ~linux_vr_encode_device_t() override {
-#if defined(SUNSHINE_BUILD_VULKAN)
-        mv_.shutdown();
-#endif
         enc.close();
         if (g_open_device.load() == device_index) {
           g_open_device.store(-1);
         }
       }
-
-#if defined(SUNSHINE_BUILD_VULKAN)
-      vr_mv_vk::estimator_t mv_;
-      bool mv_prepared_ = false;
-
-      void sync_mv_cfg() {
-        vr_mv_vk::cfg_t cfg;
-        cfg.mode = vr_mv_mode;
-        cfg.fps = vr_mv_live_fps > 0 ? vr_mv_live_fps : vr_mv_fps;  // §VR-RT-PACE：場次中途換過更新率時照現在的值算預算（同 Windows）
-        // §VR-SINGLE-TILES：估計器讀的是擷取環（遊戲交的並排影像，沒有分塊），不是編碼影像，所以不告訴它分塊、整張都拿來估。
-        // 輸出的網格蓋滿兩眼的整個視野、單位是整張並排影像的 UV，跟 Windows 從上排（全視野）估出來的同一個意思，client 不用分。
-        // Windows 的估計器讀的是 driver 排好的分塊影像，那邊才需要 vr_mv_tile_*
-        cfg.tile_w = tile_w > 0 ? 0 : vr_mv_tile_w;
-        cfg.tile_h = tile_w > 0 ? 0 : vr_mv_tile_h;
-        cfg.fovea_pct = vr_mv_fovea_pct;
-        cfg.fovea_inset_u0 = vr_mv_fovea_inset_u0;
-        cfg.tan_w = vr_mv_tan_w;
-        cfg.tan_h = vr_mv_tan_h;
-        cfg.cx_l = vr_mv_cx_l;
-        cfg.cx_r = vr_mv_cx_r;
-        cfg.cy_l = vr_mv_cy_l;
-        cfg.cy_r = vr_mv_cy_r;
-        cfg.test_delay_ms = vr_mv_test_delay_ms;
-        cfg.test_delay_secs = vr_mv_test_delay_secs;
-        mv_.configure(cfg);
-      }
-#endif
 
       bool try_import() {
         SharedRing &ring = shared_ring();
@@ -852,27 +818,6 @@ namespace platf::linux_vr {
           }
         }
         enc.set_source_bgr(bgr);
-#if defined(SUNSHINE_BUILD_VULKAN)
-        if (vr_mv_mode > 0) {
-          int dups[3] = {-1, -1, -1};
-          for (int i = 0; i < 3; ++i) {
-            if (ring.fds[i] >= 0) {
-              dups[i] = ::fcntl(ring.fds[i], F_DUPFD_CLOEXEC, 0);
-            }
-          }
-          uint8_t uuid[16] {};
-          {
-            std::lock_guard wl(wanted_gpu().mu);
-            if (wanted_gpu().have_uuid) {
-              std::memcpy(uuid, wanted_gpu().uuid, 16);
-            }
-          }
-          sync_mv_cfg();
-          if (!mv_.import_ring(dups, ring.sizes, ring.width, ring.height, ring.vk_format, ring.layout, uuid)) {
-            BOOST_LOG(warning) << "[VIPLE-VR-FRUC-SRV] capture import failed; this session will not attach vectors";
-          }
-        }
-#endif
         // §REVIEW-1215 R006：import_ring 會吃掉 fds；改 dup 一份給它，原始的留在 shared_ring 供失敗重試，
         // 成功後才關掉原始 fds。上次已經把失敗的視為已消費清掉 pending，一次暫時性失敗就永久停在等待畫面。
         os_handle_t import_fds[3] = {kNoOsHandle, kNoOsHandle, kNoOsHandle};
@@ -933,32 +878,10 @@ namespace platf::linux_vr {
         const bool live = try_import();
         // §REVIEW-1215 R006：單眼影像也要比對 shared_ring generation；舊環的影像不能拿去讀新環的同一個 slot
         const bool ring_current = vr != nullptr && vr->generation == imported_generation;
-#if defined(SUNSHINE_BUILD_VULKAN)
-        mv_prepared_ = false;
-        if (vr != nullptr && vr->hold && live && imported && ring_current && vr_mv_mode > 0) {
-          sync_mv_cfg();
-          mv_.set_video_kbps(vr_mv_video_kbps);
-          video::vr_frame_meta_t meta = img.vr ? *img.vr : video::vr_frame_meta_t {};
-          if (tile_w > 0) {
-            // §VR-SINGLE-TILES：估計器扣頭部轉動要用光軸的位置，fovea_centre 落在 0.05～0.95 時會被當成它（預設值 0.5＝影像正中，
-            // 左右眼的視角不對稱時不是光軸）。清成 0，改用協商的視角算出來的 vr_mv_cx_*／vr_mv_cy_*——Windows 分塊時這一欄是
-            // 很小的像素座標，走的也是這個值；client 核對向量時用的同樣是光軸
-            meta.foveated = false;
-            meta.fovea_centre[0][0] = meta.fovea_centre[0][1] = meta.fovea_centre[1][0] = meta.fovea_centre[1][1] = 0.0f;
-          }
-          // §VR-MV-HALF：vr_mv_enc_div＝0＝這一張不估、不送（prepare_source 直接回 false，不碰 GPU）
-          mv_prepared_ = mv_.prepare_source(vr->slot, meta, vr_mv_enc_div, meta.game_mv != nullptr, static_cast<int>(enc.params().width), static_cast<int>(enc.params().height));
-        }
-#endif
         if (vr != nullptr && vr->hold && live && imported && ring_current) {
           int org[2][2] = {{0, 0}, {0, 0}};
           const ConvertResult converted = tile_w > 0 ? convert_tiles(*vr, org) : enc.convert_slot(static_cast<int>(vr->slot));
           vr->release_slot();
-#if defined(SUNSHINE_BUILD_VULKAN)
-          if (mv_prepared_) {
-            mv_.dispatch_rest();
-          }
-#endif
           if (converted.ok) {
             pattern = false;
             fresh = true;
@@ -985,9 +908,10 @@ namespace platf::linux_vr {
     public:
       explicit linux_vr_session_t(std::unique_ptr<linux_vr_encode_device_t> device):
           device_(std::move(device)) {
-#if defined(_WIN32)
+#if defined(VIPLE_VR_DUAL_MV)
         // §VR-SINGLE-MV：協商的值（vr_mv_*）在編碼器開好之後才填進 device，所以在這裡開。換卡會 reinit，整個 session 重建。
-        // 只有 Windows：Linux 的單顯卡已經由 mv_（vr_fruc_mv_vk）讀擷取環估，兩邊都開會送兩份
+        // §REVIEW-1224 P9-3：Linux 單顯卡原本另有一份 Vulkan 估計器，在轉換之前同步等它讀完來源，顯示卡吃滿時每張多等幾毫秒、
+        // 幀率掉約四分之一。改成跟 Windows 與雙顯卡同一份：影像送出之後才等，最多 k_wait_max_ms
         if (device_ && device_->vr_mv_mode > 0) {
           const MotionEye left {&device_->enc, MotionView::LeftEye};
           const MotionEye right {&device_->enc, MotionView::RightEye};
@@ -1089,7 +1013,7 @@ namespace platf::linux_vr {
             return -1;
           }
         }
-#if defined(_WIN32)
+#if defined(VIPLE_VR_DUAL_MV)
         // §VR-SINGLE-MV：順序同雙顯卡（run_job）：影像交給 NVENC 之後才排估計，封包送出之後才等結果
         MotionInput mv_in;
         CudaMotion::Picture mv;
@@ -1117,10 +1041,7 @@ namespace platf::linux_vr {
 #endif
         const auto enc_end = std::chrono::steady_clock::now();
         if (!encoded.ok || encoded.bitstream.empty()) {
-#if defined(SUNSHINE_BUILD_VULKAN)
-          device_->mv_.finish_job(nullptr);
-#endif
-#if defined(_WIN32)
+#if defined(VIPLE_VR_DUAL_MV)
           if (motion_) {
             motion_->abandon(mv);
           }
@@ -1168,36 +1089,13 @@ namespace platf::linux_vr {
         if (device_->tile_w > 0) {
           stamp_gaze_tiles(packet->vr_meta, device_->pic_org, device_->pattern);  // §VR-SINGLE-TILES
         }
-#if defined(SUNSHINE_BUILD_VULKAN)
-        // §VR-MV-AFTER-SEND：重複幀不重算、不重送。已有遊戲內 MV 時只有 force_image 才改掛影像向量。
-        // 不拿 packet.valid 當閘：向量是 convert 時用同一份 meta 算出來的，valid 只表示姿態回聲。
-        std::shared_ptr<video::vr_game_mv_job_t> vk_mv_job;
-        {
-          const bool repeated = (packet->vr_meta.flags & VIPLE_VR_FF_REPEATED) != 0;
-          const bool have_game = packet->vr_meta.game_mv != nullptr;
-          const bool force_image = config::vr.fruc_srv == config::vr_t::fruc_srv_e::force_image;
-          if (vr_meta && !repeated && (!have_game || force_image)) {
-            if (auto job = device_->mv_.begin_job()) {
-              vk_mv_job = job;
-              packet->vr_meta.game_mv = std::move(job);
-              packet->vr_meta.game_mv_meta.k_step = 1;
-              packet->vr_meta.game_mv_meta.gain_q10 = 1024;
-              packet->vr_meta.game_mv_meta.repeat_marker = false;
-            }
-          }
-        }
-#endif
-#if defined(_WIN32)
+#if defined(VIPLE_VR_DUAL_MV)
         if (motion_ && vr_meta) {
           motion_->attach(mv, packet->vr_meta);
         }
 #endif
         packets->raise(std::move(packet));
-#if defined(SUNSHINE_BUILD_VULKAN)
-        // 影像已經送出，這裡才等 Vulkan 算完並壓縮（job 為 nullptr 也會收掉 rest_inflight）
-        device_->mv_.finish_job(vk_mv_job);
-#endif
-#if defined(_WIN32)
+#if defined(VIPLE_VR_DUAL_MV)
         if (motion_) {
           motion_->finish(mv, mv_in);  // 影像已經送出，這裡才等 GPU、合併、壓縮（最多 k_wait_max_ms）
         }
@@ -1229,7 +1127,7 @@ namespace platf::linux_vr {
       std::unique_ptr<linux_vr_encode_device_t> device_;
       ::nvenc::cuda_tune::speed_guard_t tune_guard_;  ///< §VR-CUDA-TUNE
 
-#if defined(_WIN32)
+#if defined(VIPLE_VR_DUAL_MV)
       std::optional<CudaMotion> motion_;  ///< §VR-SINGLE-MV：協商了協力向量才有；用到 device_，要排在它後面（先解構）
 #endif
       bool force_idr_ = false;
@@ -2948,7 +2846,6 @@ namespace platf::linux_vr {
             shared_ring().width = ring.msg.width;
             shared_ring().height = ring.msg.height;
             shared_ring().vk_format = ring.msg.vk_format;
-            shared_ring().layout = static_cast<int>(ring.layout);
             shared_ring().split = ring.split;
             shared_ring().pending = true;
             // §VR-HUD：擷取環照遊戲用到的範圍建，就是實際的渲染解析度（單卡是兩眼並排，取一眼）
