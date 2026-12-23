@@ -239,6 +239,7 @@ namespace vr::multilink {
       int up_ms10 = 0;  ///< §VR-UPLINK-DELAY：上行比平常慢多少（0.1 ms），只給 log
       bool held = false;  ///< §VR-LINKCAP-HOLD：政策停送中
       uint64_t tx_pkts = 0;  ///< 累計送出的影像封包（含探測、補包）
+      uint64_t drop_pkts = 0;  ///< 主機自己沒送出去就丟掉的（定義同 video_tx_link_t::drop_pkts）；deliv_pct 看不到這些
       uint32_t rx_pkts = 0;  ///< client 在 PING 回報的累計收到數（低 32 bit）
       bool shared_radio = false;  ///< §VR-ML-ADAPTER-1214：這條在主連線那顆 Wi-Fi 無線電上（和別條互搶空中時間）
     };

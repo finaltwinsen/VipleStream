@@ -31,6 +31,19 @@ TEST(QuicLastResort, SevereNeedsSustainedHeavyLoss) {
   EXPECT_FALSE(lr::severe(-1, -1)) << "沒有量測";
 }
 
+TEST(QuicLastResort, LossIsMeasuredInBytes) {
+  const uint64_t sent[6] = {100'000, 100'000, 100'000, 100'000, 100'000, 100'000};
+  const uint64_t lost[6] = {15'000, 15'000, 15'000, 15'000, 15'000, 15'000};
+  EXPECT_EQ(lr::lost_permille(sent, lost), 150);
+  EXPECT_FALSE(lr::severe(6, lr::lost_permille(sent, lost))) << "掉一成五，小封包再多也不換路";
+  const uint64_t few[2] = {10'000, 10'000};
+  const uint64_t all[2] = {10'000, 10'000};
+  EXPECT_EQ(lr::lost_permille(few, all), -1) << "送的太少，不算數";
+  const uint64_t enough[1] = {200'000};
+  const uint64_t more[1] = {260'000};
+  EXPECT_EQ(lr::lost_permille(enough, more), 1000) << "前一個視窗送的，這個視窗才判定遺失";
+}
+
 TEST(QuicLastResort, PrefersNonOverlayThenRtt) {
   auto p = paths();
   EXPECT_EQ(lr::pick(p, 100 * s), 3) << "VPN 的往返比較短也不選";

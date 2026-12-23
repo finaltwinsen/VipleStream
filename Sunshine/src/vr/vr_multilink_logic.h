@@ -339,6 +339,44 @@ namespace vr::multilink {
   };
 
   /**
+   * @brief §ML-PHANTOM-LOSS：把主機自己丟掉的也算進一條連線的送達率。
+   *
+   * deliv_pct＝client 收到 ÷ 主機真的送出去的；佇列過期或塞滿而沒送出去的不在分母裡。好的那條若是主機網卡送不及，
+   * deliv_pct 還是 100，真的缺包會被當成到達順序。這裡用最近 1～2 秒的送出與丟棄數打折。呼叫者自己上鎖。
+   */
+  struct local_drop_t {
+    static constexpr int64_t k_window_ns = 1'000'000'000;
+
+    /// @return 打折後的送達率；deliv_pct 不知道，或這條剛出現、還沒有比較的起點時回 −1
+    int pct(int id, int deliv_pct, uint64_t tx, uint64_t drop, int64_t now_ns) {
+      if (!valid_ || id != id_ || tx < cur_.tx || drop < cur_.drop) {
+        valid_ = true;
+        id_ = id;
+        prev_ = cur_ = {tx, drop, now_ns};
+        return -1;
+      }
+      if (now_ns - cur_.at >= k_window_ns) {
+        prev_ = cur_;
+        cur_ = {tx, drop, now_ns};
+      }
+      const uint64_t dt = tx - prev_.tx;
+      const uint64_t dd = drop - prev_.drop;
+      return deliv_pct < 0 || dt == 0 ? -1 : (int) ((uint64_t) deliv_pct * dt / (dt + dd));
+    }
+
+  private:
+    struct mark_t {
+      uint64_t tx = 0;
+      uint64_t drop = 0;
+      int64_t at = 0;
+    };
+
+    bool valid_ = false;
+    int id_ = 0;
+    mark_t prev_, cur_;
+  };
+
+  /**
    * @brief 一條連線的實際送達率：client 在 PING 回報的累計收到數 ÷ server 的累計送出數，約每秒結算一次。
    *        經路由器的那條連線，host 的網卡永遠送得出去，丟包發生在後面的 Wi-Fi——只有這個數字看得出來。
    *        pct＝-1 表示還不知道（剛建立、剛恢復，或這一秒幾乎沒送）。只在 hub 的接收執行緒呼叫。

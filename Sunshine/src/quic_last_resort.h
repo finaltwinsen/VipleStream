@@ -6,7 +6,7 @@
  * client 端的 §Q-LOSS-DEMOTE 看的是它自己送出的封包，只有下行壞掉時也看不出來。實測（MP-QUIC、家用 Wi-Fi 下行丟 80%、
  * 熱點那條好好的）：35 秒都留在壞的那條，每 10 秒只剩 17 張完整畫面。
  *
- * 這裡只管「已經糟到換哪條都不會更差」的情況：連續 6 個視窗（3 秒）都有遺失，而且合計遺失 ≥ k_severe_permille。
+ * 這裡只管「已經糟到換哪條都不會更差」的情況：連續 6 個視窗（3 秒）都有遺失，而且合計遺失（位元組）≥ k_severe_permille。
  * 換過去之後如果新的那條也一樣糟，駐留時間（呼叫端的 10 秒）過後再換下一條；剛離開的路徑 k_avoid_us 內不選，不會來回跳。
  *
  * 純邏輯：沒有 I/O、沒有 log。單元測試 tests/unit/test_quic_last_resort.cpp。
@@ -25,6 +25,23 @@ namespace quic_last_resort {
   /// 目前的影像路徑是不是糟到要用最後手段。lossy＝近 6 個視窗裡有遺失的數目；loss_permille＝同一段的合計遺失（−1＝不知道）
   constexpr bool severe(int lossy, int loss_permille) {
     return lossy >= k_windows && loss_permille >= k_severe_permille;
+  }
+
+  /// 幾個視窗合計的遺失率（千分比，照位元組算；送的太少回 −1）。不用封包數：呼叫端的封包數是「位元組 ÷ MTU」估的，
+  /// 影像少、音訊小封包多時分母會少算，實際掉兩成就會被看成四成
+  constexpr int lost_permille(std::span<const uint64_t> sent_bytes, std::span<const uint64_t> lost_bytes) {
+    uint64_t sent = 0;
+    uint64_t lost = 0;
+    for (const auto v : sent_bytes) {
+      sent += v;
+    }
+    for (const auto v : lost_bytes) {
+      lost += v;
+    }
+    if (sent < 100'000) {
+      return -1;
+    }
+    return lost >= sent ? 1000 : (int) (lost * 1000 / sent);
   }
 
   struct path_t {

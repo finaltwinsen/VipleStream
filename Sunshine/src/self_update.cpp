@@ -2296,6 +2296,10 @@ catch {
       bool expected = false;
       if (!g_busy.compare_exchange_strong(expected, true)) return false;
       std::lock_guard<std::mutex> lg(g_worker_mtx);
+      if (g_cancel.load()) {  // §STARTUP-STOP：shutdown() 之後不再開新的一輪（同 start_auto）
+        g_busy.store(false);
+        return false;
+      }
       if (g_worker.joinable()) g_worker.join();
       try {
         g_worker = std::thread([body = std::move(body)]() {
@@ -2710,6 +2714,7 @@ catch {
     std::condition_variable g_auto_cv;
     std::thread g_auto;
     bool g_auto_stop = false;
+    bool g_auto_closed = false;  ///< §STARTUP-STOP：shutdown() 跑過了。停止剛好落在啟動尾聲時，main 之後才呼叫 start_auto()
     std::string g_auto_mode;
     std::string g_auto_announced;  ///< 已經跳過「有新版」通知的版號（每版只跳一次）
     std::string g_auto_tried;  ///< 已經自動安裝過的版號（失敗不重試）
@@ -2834,7 +2839,7 @@ catch {
       return;
     }
     std::lock_guard<std::mutex> lg(g_auto_mtx);
-    if (g_auto.joinable()) return;
+    if (g_auto_closed || g_auto.joinable()) return;  // 已經收尾：再開就沒人 join，全域解構時會 std::terminate
     g_auto_mode = mode == "install" ? "install" : "notify";
     g_auto_stop = false;
     try {
@@ -2848,6 +2853,7 @@ catch {
     {
       std::lock_guard<std::mutex> lg(g_auto_mtx);
       g_auto_stop = true;
+      g_auto_closed = true;
     }
     g_auto_cv.notify_all();
     if (g_auto.joinable()) {

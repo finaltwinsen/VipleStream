@@ -703,6 +703,7 @@ namespace stream {
       std::chrono::steady_clock::time_point lastLossTime;
       int zeroLossStreak{0};
       ::vr::multilink::phantom_loss_t phantomLoss;  // §ML-PHANTOM-LOSS（abrMutex）
+      std::array<::vr::multilink::local_drop_t, ::vr::multilink::kMaxLinks> phantomLocalDrop;
       std::chrono::steady_clock::time_point phantomLossLog;
       std::chrono::steady_clock::time_point lastFecDecayTime{};  // 2D：上一次回降（握 abrMutex；規則見 desktop_fec.h）
 
@@ -6460,17 +6461,18 @@ namespace stream {
     }
     const auto now = std::chrono::steady_clock::now();
     const auto q = session->vrLinks->link_quality();
+    const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
     int sending = 0;
     int best = -1;
     for (int i = 0; i < q.count; ++i) {
       const auto &l = q.links[(size_t) i];
+      const int pct = session->video.phantomLocalDrop[(size_t) i].pct(l.id, l.deliv_pct, l.tx_pkts, l.drop_pkts, now_ns);
       if (l.alive && l.sending) {
         ++sending;
-        best = std::max(best, l.deliv_pct);
+        best = std::max(best, pct);
       }
     }
-    if (!session->video.phantomLoss.update(sending, best, lost, sent,
-                                           std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count())) {
+    if (!session->video.phantomLoss.update(sending, best, lost, sent, now_ns)) {
       return lost;
     }
     if (session->video.phantomLossLog == std::chrono::steady_clock::time_point {} || now - session->video.phantomLossLog >= std::chrono::seconds(10)) {

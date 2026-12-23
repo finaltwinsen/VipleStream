@@ -132,13 +132,9 @@
   差：順暢度與邊緣瑕疵用眼睛看；不支援改幀率的舊主機；Android 退回一般補幀、144 Hz 的平板。
 - **硬體解碼器卡住時乾淨結束（§DEC-ABANDON-EXIT，2.1.106）** — 正常結束回歸過；卡住的情況重現不了。等那台外部電腦更新後看匿名 log：不再有 `previous exit was unclean` 接在 `decoder thread did not stop` 後面。
 - **結束串流後馬上再點同一個 app 會失敗，Qt client 直連（LD-020，§RESUME-STALE）** — 主機回「沒有執行中的 app」時，client 會自動改送一次 `/launch`；這條分支還沒在實機觸發過。驗：開發機 client 從介面（不是命令列）結束串流，3 秒內再點同一個 app，log 應有 `[VIPLE-RESUME] … retrying as /launch` 且正常開場。
-- **主機協力補幀因「收幀偏慢」停用後會重試（§REVIEW-1215）** — 以前停用就永遠不再試，現在隔 60／180／300 秒重試。讓 client 收幀變慢，看停用後有沒有恢復。
-- **主機影像自己停住時會不會誤退回 UDP（§Q-STALL-FALLBACK）** — 用 MP-QUIC 串流時，主機影像停 6 秒以上（換解析度、編碼器重建）會被當成線路停住。驗：MP-QUIC 場次中讓主機換解析度，看實際會不會退回 UDP。
-- **編碼器重建時沿用上一張畫面（§ENC-REBUILD-CARRY）** — Intel 內顯主機丟包後反覆全黑的修正，外網實測 17 分鐘正常。差桌面改幀率（0x5504）觸發重建的那條路。AMD 主機見 E 節。
 - **補幀渲染器修正（R059／R064／R067）** — 差實機：低延遲模式畫面不倒退、有黑邊時向量對齊影片區域、NVIDIA 光流失敗不卡死、swapchain 失效自動重建（`[VIPLE-VKFRUC-SWAPCHAIN]`）。
 - **2D 補幀幀與真實幀放大一致** — 驗：開發機對 Windows 主機開補幀並放大，比兩種幀的畫面。
 - **MP-QUIC 由失敗紀錄重建替代路徑（§Q-RECOVER-DEADIF）** — 同一張網卡往兩個替代位址的路徑輪流斷線時，不應再漏掉其中一條。差：一場讓替代路徑反覆斷線的多網卡場次。
-- **client 審查修正：QUIC 輸入** — 跑一場用 QUIC 送輸入的場次，主機 `[VIPLE-INPUT-*]` 不可遺失或亂序。
 - **12-14 獨立審查修正（§REVIEW-1214）** — 改幀率時編碼器建不起來要退回上一個幀率、TCP／TLS 半開時中繼不可卡死。差：改幀率退回路徑（FPS-FALLBACK）、非 pcvr 的 VR 場次、relay 執行緒自己卡在 send、TLS 半開，都沒跑過；Linux 建置。
 - **經中繼串流（§RELAY-PLAN）** — 對 Windows 主機跑過（UDP，零掉幀）。差：經外網 WebSocket（Cloudflare）加動態畫面、高碼率看丟幀。
 - **檔案分享改用持有的代號開檔（2.1.119）** — 頭盔播放、跳轉與擋下指到外面的連結都在主機上驗過。差：帶「重複資料刪除」的磁碟區上的影片照樣能播（手邊沒有這種磁碟）；網路磁碟當分享資料夾時照樣能列、能播。
@@ -148,7 +144,7 @@
 - **檔案管理跨磁碟區搬移（§MEDIA-XVOL、審查 R047）** — 程式路徑與 Linux 主機端已驗。差：在 client 介面實際操作——第一個檔被別的程式開著的資料夾（要回報「來源未變」、不留兩份）；大檔移動途中取消、含唯讀檔的資料夾、正被播放器開著的影片；`.lnk` 捷徑當一般檔複製；資料夾裡有符號連結或 junction 時事先拒絕並說出是哪一個；Linux client 的 `renameat2` 分支；Windows 主機在兩個磁碟機的分享資料夾之間移動與取消。
 - **client 審查修正：封面與 log 上傳** — 封面抓取（改成先寫暫存檔再改名）、縮圖快取、log 上傳的收尾，要在沒有快取的主機上看一次。
 - **輸入停頓看門狗減少誤報（LD-040）** — 開發機 client 兩場共 6500 個樣本 `[VIPLE-INPUT-WAKE] late=0`（12-21）。剩：從下一批匿名 log 判斷 SDL 有沒有真的漏叫。
-- **音訊狀態回報與自動重建（LD-038／LD-007）** — 頭盔已驗，差 Windows 或 Linux client：QUIC 上 `[VIPLE-AUDIO-HB] class=` 的 `lost` 分類、靜音時 `[VIPLE-AUDIO-RX]` 不再警告、已發佈的 2.1.1 client 連新主機、Linux 主機重啟音訊服務後能恢復。
+- **音訊狀態回報與自動重建（LD-038／LD-007）** — 頭盔已驗，差 Windows 或 Linux client：QUIC 上 `[VIPLE-AUDIO-HB] class=` 的 `lost` 分類、靜音時 `[VIPLE-AUDIO-RX]` 不再警告、已發佈的 2.1.1 client 連新主機。
 - **匿名 log 兩批修正（12-12～13）** — 一般串流正常，逐項的觸發條件沒製造過。驗：串流中拔掉或停用音訊裝置，看重開有退避；用內顯主機開補幀，看選到的 GPU。
 - **螢幕接到另一張顯示卡時改用較慢的畫法（§DXGI-ADAPTER-FALLBACK，2.1.77）** — 已改成自己查螢幕接在哪張卡，查不到就逐張卡試，不再整個放棄 Direct3D 11；接拔螢幕造成的輸入停頓也會標 `displayChange=1`。差：混合顯示卡筆電接上外接螢幕後仍用 D3D11，log 有 `[VIPLE-D3D11] display adapter`；改解析度時輸入停頓的 log 有 `displayChange=1`。
 
@@ -194,7 +190,7 @@
 - **主機端修正（R022／R086／SV-R078）** — 一般場次沒有誤報，但修正的三條路都還沒實際走到：控制訊息被重放時要擋下（要注入重放，看 `[VIPLE-CTRL-REPLAY]`）；VR 單一路徑送出卡住會有期限（`[VIPLE-BCAST-STALL] … vr … frame(s) cut`）；按著鍵時斷線再重連，主機要放開那個鍵（`[VIPLE-INPUT] control reconnect: released`）。
 - **第二意見審查的修正（§REVIEW-1215 SV）** — 還沒驗：Linux 實機的 KMS／portal 擷取與 EGL 設定檢查；媒體庫刪除／搬移遇到 Windows junction 時不會把目標內容刪掉（沒實際操作過）；絕對座標滑鼠快速連點左鍵後右鍵長按仍有效；檔案上傳收尾寫入失敗要回報錯誤。
 - **伺服器審查修正：其他** — 還沒驗：只走 QUIC 的場次控制串流合併；檔案傳輸雙向與超過 30 秒才收完的上傳；PrintScreen 鍵；熱點同名設定檔對不上時沿用；nvprefs 的 0 byte／解析失敗改名 `.bad`，以及未提權執行後再以服務執行；雙卡 layer 的 route A／B 與 `vkGetFenceStatus` 鎖；頭盔場次的 HOLD 重連與定位呼叫的時間基準。
-- **啟動途中被要求停止要快點結束（LD-005，§STARTUP-STOP，2.1.98）** — 啟動每個耗時步驟前後檢查停止要求，探測編碼器途中也會提早跳出、不寫快取。Windows 主機實測探測途中停服務約 1 秒結束（原本 5.6 秒），下次啟動沒有當成異常。差：Linux 主機的 systemd stop、換主控台工作階段與自我更新這兩種情況（應判 `kind=stop-requested … upload=no`）、UPnP 探索進行中才被要求停止（最多再等 2 秒）。
+- **啟動途中被要求停止要快點結束（LD-005，§STARTUP-STOP）** — Windows 停服務與 Linux 的 systemd stop 都不到 1 秒結束。差：換主控台工作階段與自我更新這兩種情況（應判 `kind=stop-requested … upload=no`）、UPnP 探索進行中才被要求停止（最多再等 2 秒）。
 - **停播之後主機要能恢復睡眠（§MEDIA-AWAKE）** — 播放中不睡已驗（Windows 主機）。差：停播 10 分鐘後防睡要求有放掉。
 - **主機自我更新的提權強化** — 驗：`update_e2e.sh pre` 通過；單獨執行時不按 UAC 會在換檔前取消；服務裝在含空白的路徑，更新後仍是 Running。
 - **主機網頁介面** — 驗：新開關能存、詢問卡、手動上傳連按兩次不卡、疑難排解頁、問題回報的彈出視窗被擋時有提示、常駐圖示的回報選單。

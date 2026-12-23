@@ -304,6 +304,11 @@ namespace quic_server {
       uint8_t measuredBits = 0;  // bit0 = 最近視窗樣本數足夠
       uint32_t winPk[6] = {};    // 近 6 視窗送出封包數（估）
       uint32_t winLoss[6] = {};  // 近 6 視窗真實 loss（扣 spurious）
+      // §Q-SEVERE-ESCAPE：同一段的位元組版本。winPk 是「位元組 ÷ MTU」估的，小封包（音訊）多時會少算，
+      // 只適合拿兩條路徑互比；絕對門檻要用這組
+      uint64_t lostBytesSnap = 0;
+      uint64_t winBytes[6] = {};
+      uint64_t winLostBytes[6] = {};
       uint8_t winPos = 0;
       uint64_t availSinceUs = 0;  // §MP-SINGLE-AVAIL 寬限起點
       uint64_t leftBadUs = 0;  // §Q-SEVERE-ESCAPE：上次因為太糟而離開它的時刻
@@ -311,6 +316,10 @@ namespace quic_server {
     /// §Q-SEVERE-ESCAPE：影像路徑爛掉時的備援（索引；−1＝沒有）。IO 執行緒、持 picoquic 鎖
     int pickLastResortPath(uint64_t nowUs) const;
     EscSnap _escSnaps[16] {};
+    uint64_t _severeFromId = 0;  // §Q-SEVERE-ESCAPE：上次從哪條換到哪條（path id）、什麼時候（0＝沒有要追蹤的）
+    uint64_t _severeToId = 0;
+    uint64_t _severeAtUs = 0;
+    uint64_t _severeBouncedUs = 0;  // 換過去的那條其實已經斷了、又被帶回壞的那條的時刻
     uint64_t _lastEscapeEval = 0;      // 上次評估時刻（500ms 節流）
     int _escapeStreak = 0;             // 連續滿足逃生條件的輪數
     uint64_t _escLastCandidateId = 0;  // streak 綁定的候選 path id

@@ -2771,6 +2771,8 @@ namespace vr::multilink {
       q.held = L.qhold.load(std::memory_order_relaxed);
       q.shared_radio = impl_->in_radio_group(L);  // §VR-ML-ADAPTER-1214
       q.tx_pkts = L.tx_pkts.load(std::memory_order_relaxed);
+      q.drop_pkts = L.drop_age.load(std::memory_order_relaxed) + L.drop_block.load(std::memory_order_relaxed) +
+                    L.drop_full.load(std::memory_order_relaxed);
       q.rx_pkts = L.cl_rx_pkts.load(std::memory_order_relaxed);
       q.rtt_ms10 = L.down_rtt_ms10.load(std::memory_order_relaxed);
       q.up_ms10 = L.up_excess_ms10.load(std::memory_order_relaxed);

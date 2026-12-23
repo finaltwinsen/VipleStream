@@ -342,13 +342,24 @@ namespace gw {
         }
         lock.lock();
       }
-      if (stop_requested) {
+      const bool stopped = stop_requested;
+      const int code = terminate_code;
+      lock.unlock();
+      // 被別的裝置接手時主機只是把連線收掉，看起來跟斷線一樣；問一次主機現在是誰在用，才說得出原因
+      const bool taken = !stopped && [&] {
+        const auto now = host.server_info();
+        return now && now->current_app != 0 && now->has_owner && !now->owned;
+      }();
+      if (stopped) {
         end = {"quit", {}, {}};
-      } else if (terminate_code == ML_ERROR_GRACEFUL_TERMINATION) {
+      } else if (taken) {
+        log::print(log::info, "[stream] another device took over (error {})", code);
+        end = {"replaced", {}, {}};
+      } else if (code == ML_ERROR_GRACEFUL_TERMINATION) {
         end = {"host", {}, {}};
       } else {
-        log::print(log::warning, "[stream] terminated with error {}", terminate_code);
-        end = {"error", terminate_code == ML_ERROR_PROTECTED_CONTENT ? "protected_content" : terminate_code == ML_ERROR_NO_VIDEO_TRAFFIC || terminate_code == ML_ERROR_NO_VIDEO_FRAME ? "no_video" : "connection_lost", {}};
+        log::print(log::warning, "[stream] terminated with error {}", code);
+        end = {"error", code == ML_ERROR_PROTECTED_CONTENT ? "protected_content" : code == ML_ERROR_NO_VIDEO_TRAFFIC || code == ML_ERROR_NO_VIDEO_FRAME ? "no_video" : "connection_lost", {}};
       }
     }
     set_live(false);

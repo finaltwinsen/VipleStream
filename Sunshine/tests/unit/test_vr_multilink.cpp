@@ -1490,6 +1490,19 @@ TEST(VrMultilinkPhantomLoss, RealLossStillCounts) {
   EXPECT_FALSE(p.update(2, 99, 19, 0, 1300 * ms));
 }
 
+TEST(VrMultilinkPhantomLoss, PacketsTheHostNeverSentCountAgainstTheLink) {
+  const int64_t ms = 1'000'000;
+  ml::local_drop_t d;
+  EXPECT_EQ(d.pct(1, 100, 1000, 0, 0), -1) << "還沒有比較的起點";
+  EXPECT_EQ(d.pct(1, 100, 2000, 0, 500 * ms), 100);
+  EXPECT_EQ(d.pct(1, 100, 3000, 0, 1000 * ms), 100);
+  EXPECT_EQ(d.pct(1, 100, 3850, 150, 2000 * ms), 85) << "client 收到了全部送出去的，但主機自己丟了一成五";
+  EXPECT_EQ(d.pct(1, 100, 4850, 150, 3000 * ms), 100) << "已經恢復";
+  EXPECT_EQ(d.pct(1, -1, 5850, 150, 3500 * ms), -1);
+  EXPECT_EQ(d.pct(2, 100, 5900, 150, 3600 * ms), -1) << "換成另一條連線";
+  EXPECT_EQ(d.pct(2, 100, 10, 0, 3700 * ms), -1) << "計數器歸零";
+}
+
 TEST(VrMultilinkPhantomLoss, SingleLinkKeepsOldRule) {
   const int64_t ms = 1'000'000;
   ml::phantom_loss_t one;

@@ -3,7 +3,11 @@
  * @brief Definitions for audio control on Linux.
  */
 // standard includes
+#include <algorithm>
 #include <bitset>
+#include <functional>
+#include <mutex>
+#include <optional>
 #include <sstream>
 #include <thread>
 
@@ -208,6 +212,81 @@ namespace platf {
 
       bool loop_running = false;
 
+      // §AUDIO-RECONNECT：音訊服務（PulseAudio／PipeWire）重啟後，這條連線就死了，要重建才能再擷取、還原預設裝置。
+      // 公開的操作會從不同場次的執行緒進來，重建時不可以有別人正在用。
+      std::recursive_mutex api_mutex;
+      bool reconnected = false;  ///< 連線重建過，虛擬 sink 要重新確認
+      std::string captured_sink;  ///< 上一次成功擷取的 sink；重連後先等它回來
+      int fallback_wait = 0;  ///< 重連後預設裝置還不能用，等了幾次
+      static constexpr int k_fallback_tries = 6;  ///< 重試間隔是 5 秒：約半分鐘後不再等原本那個
+      bool had_owned[3] = {};  ///< 重建之前這個虛擬 sink 是不是我們建的（服務沒重啟、只有連線斷掉時它還在）
+
+      bool connection_good() {
+        if (!loop || !ctx || !loop_running) {
+          return false;
+        }
+        pa_threaded_mainloop_lock(loop.get());
+        const auto state = pa_context_get_state(ctx.get());
+        pa_threaded_mainloop_unlock(loop.get());
+        return PA_CONTEXT_IS_GOOD(state);
+      }
+
+      void disconnect() {
+        if (loop && loop_running) {
+          if (ctx) {
+            pa_threaded_mainloop_lock(loop.get());
+            pa_context_set_state_callback(ctx.get(), nullptr, nullptr);
+            pa_context_disconnect(ctx.get());
+            pa_threaded_mainloop_unlock(loop.get());
+          }
+          pa_threaded_mainloop_stop(loop.get());
+          loop_running = false;
+        }
+        ctx.reset();
+        loop.reset();
+      }
+
+      bool ensure_connected() {
+        if (connection_good()) {
+          return true;
+        }
+        for (int i = 0; i < 3; ++i) {
+          had_owned[i] = had_owned[i] || owned[i] != PA_INVALID_INDEX;
+          owned[i] = PA_INVALID_INDEX;  // 索引屬於舊的服務，不可以拿去卸載新服務的模組
+        }
+        disconnect();
+        reconnected = true;
+        if (init()) {
+          BOOST_LOG(warning) << "[VIPLE-AUD-MON] the audio service is not reachable"sv;
+          return false;
+        }
+        BOOST_LOG(info) << "[VIPLE-AUD-MON] reconnected to the audio service"sv;
+        return true;
+      }
+
+      /**
+       * @brief 等一個操作做完。連線中途斷掉時 libpulse 不會呼叫 callback，一直等會卡住場次收尾。
+       * @return 有結果（alarm 有值）才是 true；否則操作已經取消，callback 不會再進來。
+       */
+      template<class Alarm>
+      bool wait_op(op_t &op, Alarm &alarm) {
+        for (int i = 0; i < 40; ++i) {
+          if (alarm->wait_for(250ms)) {
+            return true;
+          }
+          if (!connection_good()) {
+            break;
+          }
+        }
+        pa_threaded_mainloop_lock(loop.get());
+        const bool done = alarm->wait_for(0ms);  // callback 只在這把鎖裡跑，這裡看到的就是最後結果
+        if (!done) {
+          pa_operation_cancel(op.get());
+        }
+        pa_threaded_mainloop_unlock(loop.get());
+        return done;
+      }
+
       int init() {
         events = std::make_unique<safe::event_t<ctx_event_e>>();
         loop.reset(pa_threaded_mainloop_new());
@@ -259,7 +338,7 @@ namespace platf {
           return -1;
         }
 
-        auto event = events->pop();
+        auto event = events->pop(3s);
         if (event != ready) {
           BOOST_LOG(error) << "Pulseaudio context initialization failed (event: "sv << (event ? (int) *event : -1) << ')';
           if (ctx) {
@@ -311,8 +390,7 @@ namespace platf {
           return -1;
         }
 
-        alarm->wait();
-        return *alarm->status();
+        return wait_op(op, alarm) ? *alarm->status() : (int) PA_INVALID_INDEX;
       }
 
       int unload_null(std::uint32_t i) {
@@ -336,9 +414,7 @@ namespace platf {
           return -1;
         }
 
-        alarm->wait();
-
-        if (*alarm->status()) {
+        if (!wait_op(op, alarm) || *alarm->status()) {
           BOOST_LOG(error) << "Couldn't unload null-sink with index ["sv << i << "]: "sv << context_error();
           return -1;
         }
@@ -388,14 +464,17 @@ namespace platf {
           return;
         }
 
-        alarm->wait();
-        if (*alarm->status() || !matches) {
+        if (!wait_op(op, alarm) || *alarm->status() || !matches) {
           return;
         }
         unload_null(idx);
       }
 
       std::optional<sink_t> sink_info() override {
+        std::lock_guard api_lock {api_mutex};
+        if (!ensure_connected()) {
+          return std::nullopt;
+        }
         auto alarm = safe::make_alarm<int>();
 
         // §REVIEW-1215 R006：每次 discovery 先重設，sink 被外部移除時不會留下舊的 owner_module
@@ -453,10 +532,16 @@ namespace platf {
           return std::nullopt;
         }
 
-        alarm->wait();
-
-        if (*alarm->status()) {
+        if (!wait_op(op, alarm) || *alarm->status()) {
           return std::nullopt;
+        }
+
+        const std::uint32_t found[3] = {index.stereo, index.surround51, index.surround71};
+        for (int i = 0; i < 3; ++i) {
+          if (had_owned[i] && found[i] != PA_INVALID_INDEX) {
+            owned[i] = found[i];
+          }
+          had_owned[i] = false;
         }
 
         auto sink_name = get_default_sink_name();
@@ -542,7 +627,7 @@ namespace platf {
           return sink_name;
         }
 
-        alarm->wait();
+        wait_op(server_op, alarm);
         // No need to check status. If it failed just return default name.
         return sink_name;
       }
@@ -587,13 +672,25 @@ namespace platf {
           return monitor_name;
         }
 
-        alarm->wait();
+        wait_op(sink_op, alarm);
         // No need to check status. If it failed just return default name.
         BOOST_LOG(info) << "Found default monitor by name: "sv << monitor_name;
         return monitor_name;
       }
 
       std::unique_ptr<mic_t> microphone(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous_audio, [[maybe_unused]] bool host_audio_enabled) override {
+        std::lock_guard api_lock {api_mutex};
+        if (!ensure_connected()) {
+          return nullptr;
+        }
+        const bool after_reconnect = reconnected;
+        if (after_reconnect) {
+          // 服務重啟後虛擬 sink 不見了、預設裝置也換回實體的：重新建好、切回這一場用的那個
+          const auto sink = requested_sink;
+          if (!sink_info() || (!sink.empty() && set_sink(sink))) {
+            return nullptr;
+          }
+        }
         // Sink choice priority:
         // 1. Config sink
         // 2. Last sink swapped to (Usually virtual in this case)
@@ -607,9 +704,30 @@ namespace platf {
         }
         if (sink_name.empty()) {
           sink_name = get_default_sink_name();
+          // 主機同時播放時擷取的是預設裝置。服務剛起來時實體裝置可能還沒列舉完，預設會是我們自己的虛擬喇叭或假輸出，
+          // 綁上去不會有錯誤、也不會有聲音，而且之後不再重選。先等原本那個回來；它真的不見了才接受別的實體裝置。
+          if (after_reconnect && sink_name != captured_sink) {
+            const bool silent = sink_name.empty() || sink_name == "auto_null" ||
+                                std::find(std::begin(kNullSinkNames), std::end(kNullSinkNames), sink_name) != std::end(kNullSinkNames);
+            if (silent || (!captured_sink.empty() && ++fallback_wait <= k_fallback_tries)) {
+              BOOST_LOG(info) << "[VIPLE-AUD-MON] the sound device is not back yet, trying again"sv;
+              return nullptr;
+            }
+          }
         }
 
-        return ::platf::microphone(mapping, channels, sample_rate, frame_size, get_monitor_name(sink_name));
+        const auto monitor = get_monitor_name(sink_name);
+        if (after_reconnect && monitor.empty()) {
+          // 服務還沒完全起來。退到預設來源可能是真的麥克風，而且之後不會再換回來，所以等下一次重試
+          return nullptr;
+        }
+        auto mic = ::platf::microphone(mapping, channels, sample_rate, frame_size, monitor);
+        if (mic) {
+          reconnected = false;
+          fallback_wait = 0;
+          captured_sink = sink_name;
+        }
+        return mic;
       }
 
       bool is_sink_available(const std::string &sink) override {
@@ -618,6 +736,16 @@ namespace platf {
       }
 
       int set_sink(const std::string &sink) override {
+        std::lock_guard api_lock {api_mutex};
+        if (!ensure_connected()) {
+          return -1;
+        }
+        if (reconnected && std::find(std::begin(kNullSinkNames), std::end(kNullSinkNames), sink) != std::end(kNullSinkNames)) {
+          // 要切到虛擬喇叭，但服務重啟後它還沒重建（開場時就碰到重啟的話，會先走到這裡）
+          if (!sink_info()) {
+            return -1;
+          }
+        }
         auto alarm = safe::make_alarm<int>();
 
         BOOST_LOG(info) << "Setting default sink to: ["sv << sink << "]"sv;
@@ -640,8 +768,7 @@ namespace platf {
           return -1;
         }
 
-        alarm->wait();
-        if (*alarm->status()) {
+        if (!wait_op(op, alarm) || *alarm->status()) {
           BOOST_LOG(error) << "Couldn't set default-sink ["sv << sink << "]: "sv << context_error();
 
           return -1;
@@ -658,15 +785,7 @@ namespace platf {
           unload_owned_null(kNullSinkNames[i], owned[i]);
         }
 
-        if (loop && loop_running) {
-          if (ctx) {
-            pa_threaded_mainloop_lock(loop.get());
-            pa_context_disconnect(ctx.get());
-            pa_threaded_mainloop_unlock(loop.get());
-          }
-          pa_threaded_mainloop_stop(loop.get());
-          loop_running = false;
-        }
+        disconnect();
       }
     };
   }  // namespace pa

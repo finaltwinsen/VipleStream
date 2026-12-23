@@ -33,10 +33,12 @@ std::atomic<bool> g_ClientAutoOff{false};
 // 但匿名 log（FMJH8Q）裡觸發的是「出幀間隔 p95 52 ms／目標 33 ms」，而補幀 GPU 只用了
 // 1.77 ms／預算 16.5 ms，收到的幀率本來就只有約 22 fps＝主機（或網路）送得慢，不是本機。
 // 依量到的訊號分開：
+// §FRUC-SRV-AUTO-SPLIT（2026-12-23，client 端比照主機端 fruc_srv_auto_off.h）：「收到的幀本來就慢」只記錄、不停用。
+// 畫面內容就只有 20～24 fps、或網路送得慢時，改用一般補幀不會讓幀變多，反而從三倍變兩倍，還會跟主機多要幀率。
+// 算向量拖慢主機的情況由主機自己量成本停用。原本的原因 2（host_frames_slow）與 §FLAT-FRUC-SRV-RETRY-GATE 因此拿掉。
 enum ClientOffReason {
     kClientOffNone = 0,
     kClientOffWarpCost = 1,     // 補幀 GPU 成本超過預算＝本機做不完
-    kClientOffSourceSlow = 2,   // 收到的幀間隔本來就超標＝主機出幀或網路送達太慢
     kClientOffRenderSlow = 3,   // 收到的幀準時、但出幀間隔超標＝本機解碼／繪製跟不上
     kClientOffVectorsMissing = 4, // 帶向量的幀不到 60%＝主機沒送向量
 };
@@ -45,12 +47,7 @@ std::mutex g_AutoLock;
 char g_AutoDetail[256] = {};
 std::atomic<uint64_t> g_RetryAtMs{0};
 int g_RetryCount = 0;
-// §FLAT-FRUC-SRV-RETRY-GATE（2026-12-08）：「收到的幀就已經慢」（主機出幀或網路）停用之後，要等收幀恢復準時才再試。
-// 外部 log：Tailscale 路徑丟包 25～50% 的 1 小時 41 分場次，60 秒後「向量又在送了」就重試、20 秒後又因同一個原因停用，
-// 來回四十幾次——重試看的是向量有沒有在送，不是當初停用的原因有沒有消失。收幀間隔在停用期間照樣量（stripAccessUnit）。
-std::atomic<bool> g_SourceSlowNow{false};   // 最近一個 10 秒窗口收幀是否偏慢（和停用時同一個判斷）
-std::atomic<int> g_SourceOkWindows{0};      // 連續幾個 10 秒窗口收幀準時
-bool g_RetryDeferLogged = false;
+bool g_SourceSlowLogged = false;   // 這一段「收到的幀本來就慢」已經記過一行
 bool g_PrevAutoDisabled = false;
 
 // client 端每幀樣本（只在繪製執行緒寫；p95 用）
@@ -136,9 +133,7 @@ void setExpected(bool expected, int codec)
     g_LastArrivalUs = 0;
     g_RetryAtMs = 0;
     g_RetryCount = 0;
-    g_SourceSlowNow = false;
-    g_SourceOkWindows = 0;
-    g_RetryDeferLogged = false;
+    g_SourceSlowLogged = false;
     g_BadWindows = g_GoodWindows = 0;
     g_GapIdx = g_GapN = 0;
     g_WarpIdx = g_WarpN = 0;
@@ -273,7 +268,7 @@ int stripAccessUnit(const uint8_t* data, int len, uint32_t frameNumber, uint32_t
     }
     // §FLAT-FRUC-SRV-AUTO-WHY：記錄收到 AU 的間隔（主機出幀＋網路送達），用來和本機出幀間隔對照。
     // §REVIEW-1203（LOGFIX-H）：用 decode unit 在網路端組好的時間，不用解碼執行緒取出的時間——
-    // 後者在本機解碼跟不上時會跟著變慢，把 client_render_slow 誤標成 host_frames_slow。
+    // 後者在本機解碼跟不上時會跟著變慢，把本機慢誤看成收幀慢。
     {
         const uint64_t nowUs = arrivalUs != 0
             ? arrivalUs
@@ -422,7 +417,6 @@ const char* autoOffReasonCode()
     }
     if (g_ClientAutoOff.load()) {
         switch (g_ClientReason.load()) {
-        case kClientOffSourceSlow:     return "host_frames_slow";
         case kClientOffRenderSlow:     return "client_render_slow";
         case kClientOffVectorsMissing: return "host_vectors_missing";
         default:                       return "client_overload";
@@ -437,7 +431,6 @@ const char* autoOffReasonTextZh()
     }
     if (g_ClientAutoOff.load()) {
         switch (g_ClientReason.load()) {
-        case kClientOffSourceSlow:     return u8"收到的幀率低於目標（主機出幀或網路送達太慢；已自動停用，稍後再試）";
         case kClientOffRenderSlow:     return u8"本機解碼／繪製跟不上目標幀率（已自動停用，稍後再試）";
         case kClientOffVectorsMissing: return u8"主機送來的幀大多沒有向量（已自動停用，稍後再試）";
         default:                       return u8"本機補幀成本過高（已自動停用，稍後再試）";
@@ -471,9 +464,8 @@ void scheduleRetry(int delayMs)
 bool shouldRetryServerAssist()
 {
     // §REVIEW-1215 R069：協力停用後兩個 renderer 都不再走到 maybeLog()（d3d11va 的 srvFeed、vkfruc 的
-    // prepareSrvAssistField 都提前返回），收幀窗口（g_SourceSlowNow／g_SourceOkWindows）就停在停用那一刻，
-    // 「收幀偏慢」停用的永遠等不到重試。這個函式只在協力停用期間由同一條繪製執行緒每幀呼叫，在這裡補叫；
-    // 未滿 10 秒時 maybeLog() 只比一次時間就返回。
+    // prepareSrvAssistField 都提前返回）。這個函式只在協力停用期間由同一條繪製執行緒每幀呼叫，在這裡補叫，
+    // 每 10 秒的紀錄才不會中斷；未滿 10 秒時 maybeLog() 只比一次時間就返回。
     if (g_ClientAutoOff.load()) {
         maybeLog();
     }
@@ -482,16 +474,6 @@ bool shouldRetryServerAssist()
     if (at == 0 || now < at || g_HostAutoOff.load() || !vectorsRecent(2500)) {
         return false;
     }
-    // 因為收幀偏慢而停用的：收幀要連續兩個 10 秒窗口準時才再試；不然重試只會在下一個窗口又停用
-    if (g_ClientReason.load() == kClientOffSourceSlow && (g_SourceSlowNow.load() || g_SourceOkWindows.load() < 2)) {
-        if (!g_RetryDeferLogged) {
-            g_RetryDeferLogged = true;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC-SRV] retry deferred: frames still arrive late from the host/network (waiting for 2 on-time 10s windows)");
-        }
-        return false;
-    }
-    g_RetryDeferLogged = false;
     g_ClientAutoOff.store(false);
     g_ClientReason.store(0);
     g_RetryAtMs.store(0);
@@ -600,7 +582,7 @@ void maybeLog()
     // 兩個連續 10 秒窗口超標才停用（遲滯），停用後 60/180/300 秒再試（由 shouldRetryServerAssist 觸發）。
     // （§REVIEW-1215 SV-R069：下面算出來的序列其實是 60／120／240 秒，而且目前會被 scheduleRetry(60000) 蓋回 60 秒，見 scheduleRetry()）
     // §FLAT-FRUC-SRV-AUTO-WHY：收到 AU 的間隔 p95 與這 10 秒收到的幀率（主機出幀＋網路）。
-    // 每個窗口都算（協力停用期間也算），§FLAT-FRUC-SRV-RETRY-GATE 靠它決定什麼時候再試。
+    // 每個窗口都算（協力停用期間也算）。
     double arrRing[kGapRing];
     const int arrN = std::min(g_ArrGapN.load(std::memory_order_relaxed), kGapRing);
     for (int i = 0; i < arrN; i++) {
@@ -612,14 +594,13 @@ void maybeLog()
     // 收到的就已經慢：間隔 p95 超過目標 1.5 倍（和出幀判斷同一個門檻）或幀率不到目標 80%
     const bool sourceSlow = (arrN >= 30 && arrP95 > g_ExpectedGapMs * 1.5) ||
                             (targetFps > 0.0 && rxFps < targetFps * 0.80);
-    if (g_Expected.load()) {
-        g_SourceSlowNow.store(sourceSlow);
-        if (sourceSlow || arrN < 30) {
-            g_SourceOkWindows.store(0);
-        }
-        else if (g_SourceOkWindows.load() < 1000) {
-            g_SourceOkWindows.fetch_add(1);
-        }
+    if (g_Expected.load() && sourceSlow != g_SourceSlowLogged) {
+        g_SourceSlowLogged = sourceSlow;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    sourceSlow
+                        ? "[VIPLE-FRUC-SRV] frames arrive slower than the target (p95 %.1f ms, %.1f fps, target %.1f ms) - slow content, host or network; keeping server-assisted interpolation"
+                        : "[VIPLE-FRUC-SRV] frames arrive on time again (p95 %.1f ms, %.1f fps, target %.1f ms)",
+                    arrP95, rxFps, g_ExpectedGapMs);
     }
     if (!g_ClientAutoOff.load() && !g_HostAutoOff.load() && g_Expected.load()) {
         const uint32_t active = dUsed + dBlend;
@@ -628,15 +609,9 @@ void maybeLog()
         const double warpBudgetMs = g_ExpectedGapMs;  // 每收到一張要在這段時間內補完（兩倍補一張、三倍補兩張）
         const char* why = nullptr;
         int whyCode = kClientOffNone;
-        if (active >= 30 && gapP95 > g_ExpectedGapMs * 1.5) {
-            if (sourceSlow) {
-                why = "real frame interval p95 over 1.5x target because frames arrive late from the host/network";
-                whyCode = kClientOffSourceSlow;
-            }
-            else {
-                why = "real frame interval p95 over 1.5x target while frames arrive on time (client decode/render too slow)";
-                whyCode = kClientOffRenderSlow;
-            }
+        if (active >= 30 && gapP95 > g_ExpectedGapMs * 1.5 && !sourceSlow) {
+            why = "real frame interval p95 over 1.5x target while frames arrive on time (client decode/render too slow)";
+            whyCode = kClientOffRenderSlow;
         }
         else if (active >= 30 && warpP95 > warpBudgetMs * FrucSrvTriple::autoOffBudgetFrac(tripleNow)) {
             why = tripleNow ? "client warp GPU time over 90% of the host frame interval"

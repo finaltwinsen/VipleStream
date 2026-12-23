@@ -60,6 +60,9 @@ using namespace std::literals;
 // system_tray namespace
 namespace system_tray {
   static std::atomic tray_initialized = false;
+  // §STARTUP-STOP：已經要求結束。停止可能剛好落在圖示建立的那幾毫秒，那時 end_tray 還沒有東西可關
+  static std::atomic tray_exit_requested = false;
+  int end_tray();  // init_tray 會用到，定義在後面
 
   void tray_open_ui_cb([[maybe_unused]] struct tray_menu *item) {
     BOOST_LOG(info) << "Opening UI from system tray"sv;
@@ -468,6 +471,12 @@ namespace system_tray {
 
     BOOST_LOG(info) << "System tray created"sv;
     tray_initialized = true;
+    if (tray_exit_requested) {
+      // 要求結束時圖示還沒建好（end_tray 什麼都沒做）：自己收掉，否則主迴圈會一直等到 10 秒後被強制結束
+      BOOST_LOG(info) << "[VIPLE-STARTUP-STOP] stop requested while the tray icon was being created"sv;
+      end_tray();
+      return 1;
+    }
 
     // §AUTO-UPDATE：自動檢查的通知與選單狀態走常駐圖示
     self_update::set_ui(
@@ -505,8 +514,8 @@ namespace system_tray {
   }
 
   int end_tray() {
-    if (tray_initialized) {
-      tray_initialized = false;
+    tray_exit_requested = true;
+    if (tray_initialized.exchange(false)) {
       // §REVIEW-1213 U057#2：不再接新的常駐圖示更新，也不等套用執行緒。
       tray_worker().detach_on_exit();
       tray_exit();

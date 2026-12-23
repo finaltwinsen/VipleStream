@@ -1,6 +1,6 @@
-// §FLAT-FRUC-SRV-RETRY-GATE 的獨立測試：假時鐘＋真的 flatmvstore.cpp。
-// 驗：(1) 收幀偏慢停用後，到了重試時間但收幀仍偏慢 → 不重試；(2) 收幀恢復準時兩個窗口 → 重試；
-//     (3) 其他原因停用（本機繪製慢）照舊：時間到、向量有在送就重試。
+// 主機協力補幀在 client 端自動停用／重試的獨立測試（§FRUC-SRV-AUTO-SPLIT）：假時鐘＋真的 flatmvstore.cpp。
+// 驗：(1) 收到的幀本來就慢（內容只有這麼多張、主機或網路慢）→ 不停用，只在轉變時各記一行；
+//     (2) 本機繪製慢 → 停用，時間到、向量有在送就重試；(3) 收幀慢、同時補幀 GPU 成本超標 → 照樣停用。
 #include "flatmvstore.h"
 #include "flatmvwire.h"
 #include <SDL.h>
@@ -38,7 +38,7 @@ static std::vector<uint8_t> make_au()
 }
 
 // 模擬 secs 秒：每 gapMs 收一張帶向量的 AU，本機出幀間隔 realGapMs，每 100 ms 叫一次 maybeLog
-static void run(double secs, double gapMs, double realGapMs, uint32_t& frame)
+static void run(double secs, double gapMs, double realGapMs, uint32_t& frame, double warpMs = 0.5)
 {
     const std::vector<uint8_t> au = make_au();
     const uint64_t end = g_FakeMs + (uint64_t)(secs * 1000);
@@ -55,7 +55,7 @@ static void run(double secs, double gapMs, double realGapMs, uint32_t& frame)
                 FlatMv::stats().used++;  // 同 d3d11va／vkfruc：補幀用到這張的向量
             }
             frame++;
-            FlatMv::noteClientFrame(realGapMs, 33.3, 0.5, true);
+            FlatMv::noteClientFrame(realGapMs, 33.3, warpMs, true);
         }
         if (g_FakeMs >= nextLog) {
             nextLog += 100;
@@ -64,14 +64,13 @@ static void run(double secs, double gapMs, double realGapMs, uint32_t& frame)
     }
 }
 
-static bool any_log(const char* needle)
+static int count_log(const char* needle)
 {
+    int n = 0;
     for (auto& l : g_Logs) {
-        if (l.find(needle) != std::string::npos) {
-            return true;
-        }
+        n += l.find(needle) != std::string::npos ? 1 : 0;
     }
-    return false;
+    return n;
 }
 
 int main()
@@ -82,20 +81,12 @@ int main()
     FlatMv::setExpected(true, 1);
     run(12, 33.3, 33.3, frame);  // 先正常 12 秒
     CHECK(!FlatMv::clientAutoDisabled());
-    run(25, 66.7, 66.7, frame);  // 收幀變慢：兩個壞窗口後停用
-    CHECK(FlatMv::clientAutoDisabled());
-    CHECK(std::strcmp(FlatMv::autoOffReasonCode(), "host_frames_slow") == 0);
-    run(70, 66.7, 66.7, frame);  // 過了 60 秒重試時間，收幀仍慢
-    bool retried = FlatMv::shouldRetryServerAssist();
-    CHECK(!retried);
-    CHECK(any_log("retry deferred"));
-    CHECK(FlatMv::clientAutoDisabled());
-    run(10, 33.3, 33.3, frame);  // 收幀恢復，只有一個好窗口
-    CHECK(!FlatMv::shouldRetryServerAssist());
-    run(21, 33.3, 33.3, frame);  // 再兩個窗口（第一個窗口可能跨在慢與準時之間，不算好窗口）
-    retried = FlatMv::shouldRetryServerAssist();
-    CHECK(retried);
+    run(60, 66.7, 66.7, frame);  // 收幀變慢一分鐘：不停用，記一行
     CHECK(!FlatMv::clientAutoDisabled());
+    CHECK(count_log("keeping server-assisted interpolation") == 1);
+    run(30, 33.3, 33.3, frame);  // 恢復準時
+    CHECK(!FlatMv::clientAutoDisabled());
+    CHECK(count_log("frames arrive on time again") == 1);
 
     std::printf("== 情境 B：本機繪製慢（收幀準時，出幀間隔 66 ms）照舊重試\n");
     g_Logs.clear();
@@ -107,7 +98,16 @@ int main()
     CHECK(std::strcmp(FlatMv::autoOffReasonCode(), "client_render_slow") == 0);
     run(62, 33.3, 66.7, frame);
     CHECK(FlatMv::shouldRetryServerAssist());
-    CHECK(!any_log("retry deferred"));
+    CHECK(count_log("keeping server-assisted interpolation") == 0);
+
+    std::printf("== 情境 C：收幀慢，補幀 GPU 成本也超標：照樣停用\n");
+    g_Logs.clear();
+
+    FlatMv::setExpected(true, 1);
+    run(12, 33.3, 33.3, frame);
+    run(25, 66.7, 66.7, frame, 31.0);
+    CHECK(FlatMv::clientAutoDisabled());
+    CHECK(std::strcmp(FlatMv::autoOffReasonCode(), "client_overload") == 0);
 
     std::printf("RESULT %s (fails=%d)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;

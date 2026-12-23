@@ -982,6 +982,7 @@ namespace quic_server {
             _escSnaps[freeK].lossSnap = p->nb_losses_found;  // 首見只建 baseline
             _escSnaps[freeK].bytesSnap = p->bytes_sent;
             _escSnaps[freeK].spurSnap = p->nb_spurious;
+            _escSnaps[freeK].lostBytesSnap = p->total_bytes_lost;
             seen[freeK] = true;
             continue;
           }
@@ -1006,6 +1007,11 @@ namespace quic_server {
               (uint8_t)((_escSnaps[k].measuredBits << 1) | (measured ? 1u : 0u));
           _escSnaps[k].winPk[_escSnaps[k].winPos] = (uint32_t)std::min<uint64_t>(pk, UINT32_MAX);
           _escSnaps[k].winLoss[_escSnaps[k].winPos] = (uint32_t)std::min<uint64_t>(realLoss, UINT32_MAX);
+          // total_bytes_lost 在確認是誤判時會扣回，可能變小
+          _escSnaps[k].winBytes[_escSnaps[k].winPos] = dBytes;
+          _escSnaps[k].winLostBytes[_escSnaps[k].winPos] =
+              p->total_bytes_lost > _escSnaps[k].lostBytesSnap ? p->total_bytes_lost - _escSnaps[k].lostBytesSnap : 0;
+          _escSnaps[k].lostBytesSnap = p->total_bytes_lost;
           _escSnaps[k].winPos = (uint8_t)((_escSnaps[k].winPos + 1) % 6);
           if (_escSnaps[k].samples < 0xFF) _escSnaps[k].samples++;
         }
@@ -1130,6 +1136,26 @@ namespace quic_server {
                 ? _cnx->path[_lastVideoPath] : nullptr;
         int curLossy = cur ? lossyWin(cur->unique_path_id) : -1;
         int curLossPm = cur ? lossPermille(cur->unique_path_id) : -1;
+        // §Q-SEVERE-ESCAPE：位元組遺失率；換過去的備援若早就斷了，選路會自己回到壞的這條，下次改選別條、也不必再等滿 10 秒
+        int curLostBytesPm = -1;
+        if (cur) {
+          for (const auto &snap : _escSnaps) {
+            if (snap.used && snap.pathId == cur->unique_path_id) {
+              curLostBytesPm = quic_last_resort::lost_permille(snap.winBytes, snap.winLostBytes);
+            }
+          }
+          if (_severeAtUs != 0 && nowEsc - _severeAtUs >= quic_last_resort::k_avoid_us) {
+            _severeAtUs = 0;
+          } else if (_severeAtUs != 0 && cur->unique_path_id == _severeFromId && nowEsc - _severeAtUs >= 500000) {
+            for (auto &snap : _escSnaps) {
+              if (snap.used && snap.pathId == _severeToId) snap.leftBadUs = nowEsc;
+            }
+            BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-SEVERE-ESCAPE: back on the bad path id=" << _severeFromId
+                            << " - standby id=" << _severeToId << " did not hold, not picking it again for a minute";
+            _severeAtUs = 0;
+            _severeBouncedUs = nowEsc;
+          }
+        }
         // 一般模式：≥4/6 視窗有 loss；ABR floor-stuck 模式：≥1 即可
         bool distress = (cur != nullptr) && curLossy >= (reeval ? 1 : 4);
         if (distress) {
@@ -1187,17 +1213,20 @@ namespace quic_server {
                   << "‰ vs " << curLossPm << "‰) streak=" << _escapeStreak
                   << (reeval ? " [abr-distress]" : "");
             }
-          } else if (int resort = -1; quic_last_resort::severe(curLossy, curLossPm) &&
+          } else if (int resort = -1; quic_last_resort::severe(curLossy, curLostBytesPm) &&
                                       (_lastPathSwitchTime == 0 || _lastSwitchWasInitial ||
-                                       nowEsc - _lastPathSwitchTime >= 10000000) &&
+                                       nowEsc - _lastPathSwitchTime >= (_severeBouncedUs != 0 && nowEsc - _severeBouncedUs < 10000000 ? 3000000u : 10000000u)) &&
                                       (resort = pickLastResortPath(nowEsc)) >= 0) {
             // §Q-SEVERE-ESCAPE：沒有量得到的好候選，但這條已經爛到不能用——改走備援（規則在 quic_last_resort.h）
             escapeCandidate = resort;
             escapeSevere = true;
+            _severeFromId = cur->unique_path_id;
+            _severeToId = _cnx->path[resort]->unique_path_id;
+            _severeAtUs = nowEsc;
             for (int s = 0; s < 16; s++) {
               if (_escSnaps[s].used && _escSnaps[s].pathId == cur->unique_path_id) _escSnaps[s].leftBadUs = nowEsc;
             }
-            BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SEVERE-ESCAPE: video path " << _lastVideoPath << " lost " << (curLossPm / 10)
+            BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-SEVERE-ESCAPE: video path " << _lastVideoPath << " lost " << (curLostBytesPm / 10)
                                << "% over the last 3 s - moving to standby path " << resort
                                << " (rtt=" << (_cnx->path[resort]->smoothed_rtt / 1000) << "ms, not measured)";
           } else {
