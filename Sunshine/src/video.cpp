@@ -3970,8 +3970,9 @@ namespace video {
       }
       return rebuild("encoder cannot change its frame rate in place");
 #else
-      // VAAPI、Vulkan 與軟體編碼器只在開啟時讀幀率：就地改的話每張仍照舊幀率分配位元，40 改 60 後實際碼率約 1.5 倍
-      if (encoder.name == "vaapi"sv || encoder.name == "vulkan"sv || encoder.name == "software"sv) {
+      // VAAPI、Vulkan 與軟體編碼器只在開啟時讀幀率：就地改的話每張仍照舊幀率分配位元，40 改 60 後實際碼率約 1.5 倍。
+      // FFmpeg 的 *_nvenc 也是（中途只認長寬比、碼率與 VBV，而且 VBV 一變就重來一張關鍵幀）；原生 NVENC 在上面就地改掉了
+      if (encoder.name == "vaapi"sv || encoder.name == "vulkan"sv || encoder.name == "software"sv || encoder.name == "nvenc"sv) {
         return rebuild("this encoder only reads its frame rate when it is opened");
       }
       // AVCodec 改 time_base／VBV；擷取節拍跟著改（§FPS-CHANGE-LINUX；macOS 的擷取沒有覆寫，只改擷取逾時）
