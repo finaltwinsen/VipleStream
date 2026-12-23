@@ -62,7 +62,58 @@ void drawIcon(QPainter& p, const QRect& r, int action, bool paused)
     }
 }
 
+constexpr int kBarW = kW - 2 * kMargin;
+
+QString timeText(const PlayerPanel::State& s)
+{
+    return s.durationSec > 0.0 ? PlayerPanel::formatTime(s.positionSec) + " / " + PlayerPanel::formatTime(s.durationSec)
+                               : PlayerPanel::formatTime(s.positionSec);
+}
+
+QString statusText(const PlayerPanel::State& s)
+{
+    if (s.ended) {
+        return QStringLiteral("  (ended)");
+    }
+    if (s.buffering) {
+        return s.bufferText.isEmpty() ? QStringLiteral("  (buffering…)") : QStringLiteral("  (%1)").arg(s.bufferText);
+    }
+    return QString();
+}
+
+// 音量的百分比（畫面上的數字）
+int volumePercent(const PlayerPanel::State& s)
+{
+    return static_cast<int>(std::lround(s.volume * 100.0f));
+}
+
+// 時間軸填到第幾個像素；片長未知＝沒有時間軸（-1）
+int barPixel(const PlayerPanel::State& s)
+{
+    return s.durationSec > 0.0 ? static_cast<int>(std::lround(kBarW * std::clamp(s.positionSec / s.durationSec, 0.0, 1.0))) : -1;
+}
+
+// 指在時間軸上：畫一條線與那裡的時間
+bool hoverOnBar(const PlayerPanel::State& s)
+{
+    return s.durationSec > 0.0 && s.hoverTimeline >= 0.0f && s.seekable;
+}
+
 }  // namespace
+
+bool PlayerPanel::sameLook(const State& a, const State& b)
+{
+    if (a.title != b.title || a.seekable != b.seekable || a.paused != b.paused || a.hover != b.hover || a.formatLabel != b.formatLabel ||
+        a.screenLabel != b.screenLabel || a.qualityLabel != b.qualityLabel || a.subtitleLabel != b.subtitleLabel ||
+        volumePercent(a) != volumePercent(b) || barPixel(a) != barPixel(b) || hoverOnBar(a) != hoverOnBar(b)) {
+        return false;
+    }
+    if (hoverOnBar(a) && (std::lround(kBarW * a.hoverTimeline) != std::lround(kBarW * b.hoverTimeline) ||
+                          formatTime(a.hoverTimeline * a.durationSec) != formatTime(b.hoverTimeline * b.durationSec))) {
+        return false;
+    }
+    return timeText(a) == timeText(b) && statusText(a) == statusText(b);
+}
 
 QString PlayerPanel::formatTime(double sec)
 {
@@ -94,15 +145,8 @@ QImage PlayerPanel::render(const State& s)
     p.setFont(f);
     p.setPen(QColor(235, 235, 235));
     // 片名（左）與時間（右）
-    const QString time = s.durationSec > 0.0 ? formatTime(s.positionSec) + " / " + formatTime(s.durationSec)
-                                             : formatTime(s.positionSec);
-    QString status;
-    if (s.ended) {
-        status = QStringLiteral("  (ended)");
-    }
-    else if (s.buffering) {
-        status = s.bufferText.isEmpty() ? QStringLiteral("  (buffering…)") : QStringLiteral("  (%1)").arg(s.bufferText);
-    }
+    const QString time = timeText(s);
+    const QString status = statusText(s);
     // 平常留 360；進度的文字翻譯後可能比較長，讓它把片名往左擠
     const int timeW = std::clamp(p.fontMetrics().horizontalAdvance(time + status) + 8, 360, 640);
     const QRect timeRect(kW - kMargin - timeW, 10, timeW, 36);
@@ -112,7 +156,7 @@ QImage PlayerPanel::render(const State& s)
                p.fontMetrics().elidedText(s.title, Qt::ElideMiddle, titleRect.width()));
 
     // 時間軸
-    const QRectF bar(kMargin, kBarY, kW - 2 * kMargin, kBarH);
+    const QRectF bar(kMargin, kBarY, kBarW, kBarH);
     p.setPen(Qt::NoPen);
     p.setBrush(rgba(90, 90, 100, 230));
     p.drawRoundedRect(bar, kBarH / 2.0, kBarH / 2.0);
@@ -122,7 +166,7 @@ QImage PlayerPanel::render(const State& s)
         p.drawRoundedRect(QRectF(bar.x(), bar.y(), bar.width() * frac, bar.height()), kBarH / 2.0, kBarH / 2.0);
         p.setBrush(QColor(250, 250, 250));
         p.drawEllipse(QPointF(bar.x() + bar.width() * frac, bar.center().y()), 9, 9);
-        if (s.hoverTimeline >= 0.0f && s.seekable) {
+        if (hoverOnBar(s)) {
             const double hx = bar.x() + bar.width() * s.hoverTimeline;
             p.setBrush(rgba(255, 255, 255, 140));
             p.drawRect(QRectF(hx - 1.5, bar.y() - 8, 3, bar.height() + 16));
@@ -164,7 +208,7 @@ QImage PlayerPanel::render(const State& s)
             p.setFont(f);
             p.setPen(QColor(180, 180, 180));
             p.drawText(r.adjusted(0, 30, 0, 0), Qt::AlignHCenter | Qt::AlignVCenter,
-                       QString::number(static_cast<int>(std::lround(s.volume * 100.0f))) + QStringLiteral("%"));
+                       QString::number(volumePercent(s)) + QStringLiteral("%"));
             f.setPixelSize(20);
             p.setFont(f);
             continue;

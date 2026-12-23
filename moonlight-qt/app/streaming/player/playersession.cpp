@@ -57,6 +57,8 @@ const ScreenPreset kScreens[] = {{"Screen S", 2.0f, 50.0f}, {"Screen M", 3.0f, 7
 constexpr uint64_t kPanelAutoHideNs = 5000000000ull;
 // 控制列重畫的間隔（時間在走）
 constexpr uint64_t kPanelRedrawNs = 250000000ull;
+// 內容沒變也最多隔這麼久重送一次：上傳連續失敗太多次時 XR 那邊會放棄那一張，要有人再給它
+constexpr uint64_t kPanelResendNs = 5000000000ull;
 // 搖桿：推過這個值才算；按住時每隔多久再觸發一次
 constexpr float kStickOn = 0.7f;
 constexpr uint64_t kStickSeekRepeatNs = 500000000ull;
@@ -1613,6 +1615,13 @@ void PlayerSession::updatePanel(bool force)
     m_PanelState.bufferText = m_Media->bufferStatus().progress >= 0.0 ? bufferLabel(m_Media->bufferStatus()) : QString();
     m_PanelState.hover = hover;
     m_PanelState.hoverTimeline = hoverTl;
+    // §REVIEW-1224 P7-7：暫停或播完時時間不走，每 250 ms 畫出來的是同一張（1024×192，畫完還要轉格式、上傳）。
+    // 畫出來會一樣就不畫；force（使用者操作、指到別的按鈕、顯示／收起）照舊一定畫
+    if (!force && m_PanelSentNs != 0 && now - m_PanelSentNs < kPanelResendNs && PlayerPanel::sameLook(m_PanelState, m_PanelDrawn)) {
+        return;
+    }
+    m_PanelDrawn = m_PanelState;
+    m_PanelSentNs = m_PanelVisible ? now : 0;  // 收起時沒有交出影像：下一次一定要畫
     const QImage img = m_PanelVisible ? PlayerPanel::render(m_PanelState) : QImage();
     if (!img.isNull() && !m_PanelDumped && !m_Config.dumpPanelPath.isEmpty()) {
         m_PanelDumped = true;

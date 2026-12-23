@@ -165,6 +165,8 @@ private:
     uint64_t m_PanelShownNs = 0;     // 最近一次互動（自動收起從這裡算）
     uint64_t m_PanelDrawnNs = 0;
     PlayerPanel::State m_PanelState;
+    PlayerPanel::State m_PanelDrawn;     // 最後一次真的畫出來、交給 XR 的內容（m_PanelSentNs＝那一刻；0＝還沒有）
+    uint64_t m_PanelSentNs = 0;
     bool m_PanelDumped = false;
     bool m_Ended = false;
     std::atomic<int> m_Hover{PlayerPanel::None};

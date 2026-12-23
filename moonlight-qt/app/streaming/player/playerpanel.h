@@ -53,6 +53,8 @@ public:
     };
 
     static QImage render(const State& s);
+    // 兩份狀態畫出來是不是一樣（時間看到秒、時間軸看到 1 像素）：一樣就不必重畫、重新上傳。render() 多畫一項時這裡要跟著加
+    static bool sameLook(const State& a, const State& b);
     // 字幕：透明底、文字置中靠下、後面一塊半透明黑底（最多 3 行，太長的換行、再多的截掉）。w×h＝XrContext::kSubW×kSubH
     static QImage renderSubtitle(const QString& text, int w, int h);
     // §VR-PLAYER-BUF：停下來存的時候蓋在字幕的位置。text＝說明（空＝沒有），label＝進度的文字、progress＝0..1（負的＝沒有進度條）。
