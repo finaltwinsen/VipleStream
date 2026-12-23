@@ -197,8 +197,9 @@ namespace cuda {
 
     float2 uv = (uv_lt + uv_lb + uv_rt + uv_rb) * 0.25f;
 
-    dstUV[0] = uv.x;
-    dstUV[1] = uv.y;
+    // VipleStream §REVIEW-1223 U1 (upstream Sunshine 4b802cff): full-range chroma can reach 256, which does not fit in 8 bits
+    dstUV[0] = fminf(fmaxf(uv.x, 0.0f), 255.0f);
+    dstUV[1] = fminf(fmaxf(uv.y, 0.0f), 255.0f);
     dstY0[0] = calcY(rgb_lt, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
     dstY0[1] = calcY(rgb_rt, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
     dstY1[0] = calcY(rgb_lb, color_matrix) * 245.0f;  // 245.0f is a magic number to ensure slight changes in luminosity are more visible
@@ -215,7 +216,8 @@ namespace cuda {
     tex_t tex;
 
     auto format = cudaCreateChannelDesc<uchar4>();
-    CU_CHECK_OPT(cudaMallocArray(&tex.array, &format, pitch, height, cudaArrayDefault), "Couldn't allocate cuda array");
+    // VipleStream §REVIEW-1223 U1 (upstream Sunshine 62e42f6f): the width is in elements, pitch is in bytes
+    CU_CHECK_OPT(cudaMallocArray(&tex.array, &format, pitch / sizeof(uchar4), height, cudaArrayDefault), "Couldn't allocate cuda array");
 
     cudaResourceDesc res {};
     res.resType = cudaResourceTypeArray;

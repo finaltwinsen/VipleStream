@@ -208,7 +208,18 @@ namespace proc {
     // If the cmd path is not an absolute path, resolve it using our PATH variable
     boost::filesystem::path cmd_path(parts.at(0));
     if (!cmd_path.is_absolute()) {
-      cmd_path = boost::process::v1::search_path(parts.at(0));
+#ifndef _WIN32
+      // §REVIEW-1223 U1（上游 Sunshine d7e5fe00）：預設的搜尋清單會用 std::locale("") 讀環境，LC_* 指到沒安裝的語系時會丟例外；
+      // 改用要交給子行程的 PATH
+      if (const auto path_var = env.find("PATH"); path_var != env.end()) {
+        const auto path_entries = path_var->to_vector();
+        const std::vector<boost::filesystem::path> search_dirs {path_entries.begin(), path_entries.end()};
+        cmd_path = boost::process::v1::search_path(parts.at(0), search_dirs);
+      } else
+#endif
+      {
+        cmd_path = boost::process::v1::search_path(parts.at(0));
+      }
       if (cmd_path.empty()) {
         BOOST_LOG(error) << "Unable to find executable ["sv << parts.at(0) << "]. Is it in your PATH?"sv;
         return boost::filesystem::path();

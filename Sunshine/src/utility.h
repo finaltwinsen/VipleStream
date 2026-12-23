@@ -393,7 +393,8 @@ namespace util {
       return true;
     };
 
-    auto buf_size = std::count_if(std::begin(hex), std::end(hex), is_convertable) / 2;
+    // §REVIEW-1223 U1（上游 Sunshine 127b4948）：奇數個數字當成前面補一個 0，不要丟掉最高位（下面少的那一位會讀成 0）
+    auto buf_size = (std::count_if(std::begin(hex), std::end(hex), is_convertable) + 1) / 2;
     if (buf_size > sizeof(T)) {
       buf_size = sizeof(T);
     }

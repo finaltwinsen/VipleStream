@@ -343,6 +343,7 @@ namespace http {
     platf::apply_portable_ca_info(curl);
 #endif
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);  // §REVIEW-1223 U1（上游 Sunshine 10383ad0）：4xx／5xx 不是下載成功
     // §REVIEW-1127 web_sec #8(c)：confighttp 只有一條 io 執行緒，下載卡住會讓整個網頁介面不回應。
     // 封面圖只有幾百 KB，30 秒足夠；協定限制（只收 https）放在呼叫端，單元測試仍用本機 http。
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);

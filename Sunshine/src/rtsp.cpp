@@ -450,6 +450,7 @@ namespace rtsp_stream {
 
     template<class Stop>
     int bind(net::af_e af, std::uint16_t port, const Stop &stopping, boost::system::error_code &ec) {
+      af = net::get_effective_address_family(af);
       auto bind_addr_str = net::get_bind_address(af);
       const auto bind_addr = boost::asio::ip::make_address(bind_addr_str, ec);
       if (ec) {

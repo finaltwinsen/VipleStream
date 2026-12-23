@@ -133,6 +133,45 @@ TEST_F(BindAddressTest, LinkLocalAddresses) {
 }
 
 /**
+ * @brief §REVIEW-1223 U1：指定 IPv4 的 bind_address 時，address_family=both 也要用 IPv4 的 socket
+ */
+TEST_F(BindAddressTest, EffectiveAddressFamily) {
+  config::sunshine.bind_address = "";
+  ASSERT_EQ(net::get_effective_address_family(net::af_e::BOTH), net::af_e::BOTH);
+  ASSERT_EQ(net::get_effective_address_family(net::af_e::IPV4), net::af_e::IPV4);
+
+  config::sunshine.bind_address = "127.0.0.1";
+  ASSERT_EQ(net::get_effective_address_family(net::af_e::BOTH), net::af_e::IPV4);
+
+  config::sunshine.bind_address = "::1";
+  ASSERT_EQ(net::get_effective_address_family(net::af_e::BOTH), net::af_e::BOTH);
+}
+
+/**
+ * @brief §REVIEW-1223 U1：開網頁介面用的主機名稱
+ */
+TEST_F(BindAddressTest, BindAddressUrlHost) {
+  config::sunshine.bind_address = "";
+  ASSERT_EQ(net::get_bind_address_url_host(), "localhost");
+  config::sunshine.bind_address = "0.0.0.0";
+  ASSERT_EQ(net::get_bind_address_url_host(), "localhost");
+  config::sunshine.bind_address = "127.0.0.1";
+  ASSERT_EQ(net::get_bind_address_url_host(), "127.0.0.1");
+  config::sunshine.bind_address = "::1";
+  ASSERT_EQ(net::get_bind_address_url_host(), "[::1]");
+}
+
+/**
+ * @brief §REVIEW-1223 U1（上游 Sunshine 127b4948）：奇數個十六進位數字，最高位不可以不見
+ */
+TEST(HexTest, OddDigitCount) {
+  ASSERT_EQ(util::from_hex<std::uint32_t>("ABC"), 0xABCu);
+  ASSERT_EQ(util::from_hex<std::uint32_t>("0ABC"), 0xABCu);
+  ASSERT_EQ(util::from_hex<std::uint32_t>(""), 0u);
+  ASSERT_EQ(util::from_hex<std::uint32_t>("123456789"), 0x23456789u);
+}
+
+/**
  * @brief Test that af_to_any_address_string still works correctly
  */
 TEST_F(BindAddressTest, WildcardAddressFunction) {

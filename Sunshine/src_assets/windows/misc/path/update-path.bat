@@ -46,7 +46,8 @@ if /i "%~1"=="add" (
     rem Only update if path was changed
     if "!NEW_PATH!" neq "!CURRENT_PATH!" (
         rem Set the new path in the registry
-        reg add "%KEY_NAME%" /v "%VALUE_NAME%" /t REG_EXPAND_SZ /d "!NEW_PATH!" /f
+        set "PATH_TO_WRITE=!NEW_PATH!"
+        call :write_path
         if !ERRORLEVEL!==0 (
             echo Successfully added Sunshine directories to PATH
         ) else (
@@ -94,9 +95,8 @@ if /i "%~1"=="remove" (
     rem Only update if path was changed
     if "!CHANGES_MADE!"=="1" (
         rem Set the new path in the registry
-        rem Windows systems running Chinese may unexpectedly ignore the /f option at the end of the command.
-        rem This issue only occurs with the remove command.
-        reg add "%KEY_NAME%" /v "%VALUE_NAME%" /t REG_EXPAND_SZ /f /d "!CURRENT_PATH!"
+        set "PATH_TO_WRITE=!CURRENT_PATH!"
+        call :write_path
         if !ERRORLEVEL!==0 (
             echo Successfully removed Sunshine directories from PATH
         ) else (
@@ -111,3 +111,20 @@ if /i "%~1"=="remove" (
 echo Unknown parameter: %~1
 echo Usage: %0 [add^|remove]
 exit /b 1
+
+rem Write PATH_TO_WRITE to the registry (upstream Sunshine 4dadc7d4). A backslash right before the
+rem closing quote escapes the quote, so double every trailing backslash first.
+:write_path
+set "REG_PATH=!PATH_TO_WRITE!"
+set "TRAILING_PATH=!PATH_TO_WRITE!"
+
+:escape_trailing_backslashes
+if "!TRAILING_PATH:~-1!"=="\" (
+    set "REG_PATH=!REG_PATH!\"
+    set "TRAILING_PATH=!TRAILING_PATH:~0,-1!"
+    goto escape_trailing_backslashes
+)
+
+rem Some localized systems ignore /f at the end of the command, so keep it before /d.
+reg add "%KEY_NAME%" /v "%VALUE_NAME%" /t REG_EXPAND_SZ /f /d "!REG_PATH!"
+exit /b !ERRORLEVEL!

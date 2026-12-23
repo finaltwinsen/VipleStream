@@ -73,6 +73,16 @@ namespace net {
   std::string get_bind_address(af_e af);
 
   /**
+   * @brief 實際要用的位址族：設定了 IPv4 的 bind_address 時一律用 IPv4。
+   */
+  af_e get_effective_address_family(af_e af);
+
+  /**
+   * @brief 本機開網頁介面用的主機名稱：沒設定 bind_address 是 localhost，否則是那個位址（IPv6 加方括號）。
+   */
+  std::string get_bind_address_url_host();
+
+  /**
    * @brief Convert an address to a normalized form.
    * @details Normalization converts IPv4-mapped IPv6 addresses into IPv4 addresses.
    * @param address The address to normalize.

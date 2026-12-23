@@ -713,6 +713,8 @@ namespace portal {
         out_width = stream_width;
         out_height = stream_height;
       }
+      // §REVIEW-1223 U1（上游 Sunshine 85253dff）：不修——上游在這裡清掉存檔的授權再重新詢問。主機常常無人在場，桌面暫時沒有螢幕時
+      // 也可能走到這裡，清掉之後要有人到主機前按同意才接得回去；維持失敗後重試，授權真的失效時由使用者重新選一次
       if (!found_stream) {
         BOOST_LOG(error) << session_type << " Start: streams list is empty"sv;
         return -1;

@@ -128,6 +128,31 @@ namespace net {
     return std::string(af_to_any_address_string(af));
   }
 
+  // §REVIEW-1223 U1（上游 Sunshine 9124e77f）：IPv6 的 socket 綁不了 IPv4 位址；address_family=both 又指定 IPv4 的
+  // bind_address 時，串流的埠會全部開不起來
+  af_e get_effective_address_family(const af_e af) {
+    if (af != BOTH || config::sunshine.bind_address.empty()) {
+      return af;
+    }
+
+    boost::system::error_code ec;
+    const auto bind_address = boost::asio::ip::make_address(config::sunshine.bind_address, ec);
+    return !ec && bind_address.is_v4() ? IPV4 : af;
+  }
+
+  std::string get_bind_address_url_host() {
+    if (config::sunshine.bind_address.empty()) {
+      return "localhost";
+    }
+
+    boost::system::error_code ec;
+    const auto bind_address = boost::asio::ip::make_address(config::sunshine.bind_address, ec);
+    if (ec) {
+      return config::sunshine.bind_address;
+    }
+    return bind_address.is_unspecified() ? "localhost" : addr_to_url_escaped_string(bind_address);
+  }
+
   boost::asio::ip::address normalize_address(boost::asio::ip::address address) {
     // Convert IPv6-mapped IPv4 addresses into regular IPv4 addresses
     if (address.is_v6()) {
@@ -170,9 +195,24 @@ namespace net {
       enet_initialize();
     });
 
+    af = get_effective_address_family(af);
     const auto bind_addr = net::get_bind_address(af);
-    enet_address_set_host(&addr, bind_addr.c_str());
-    enet_address_set_port(&addr, port);
+
+    // §REVIEW-1223 U1（上游 Sunshine b7a0b686）：數字位址直接換算。ENet 的名稱解析帶 AI_ADDRCONFIG，主機沒有 IPv6 位址時
+    // 連「::」都會失敗，控制埠就開不起來
+    boost::system::error_code ec;
+    const auto address = boost::asio::ip::make_address(bind_addr, ec);
+    bool resolved = false;
+    if (ec) {
+      resolved = enet_address_set_host(&addr, bind_addr.c_str()) == 0 && enet_address_set_port(&addr, port) == 0;
+    } else {
+      boost::asio::ip::udp::endpoint endpoint {address, port};
+      resolved = enet_address_set_address(&addr, endpoint.data(), static_cast<socklen_t>(endpoint.size())) == 0;
+    }
+    if (!resolved) {
+      BOOST_LOG(error) << "Failed to resolve the control stream bind address"sv;
+      return host_t {};
+    }
 
     // Maximum of 128 clients, which should be enough for anyone
     auto host = host_t {enet_host_create(af == IPV4 ? AF_INET : AF_INET6, &addr, 128, 0, 0, 0)};
