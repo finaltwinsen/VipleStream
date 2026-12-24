@@ -575,63 +575,84 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     @TargetApi(Build.VERSION_CODES.LOLLIPOP)
     private boolean decoderCanMeetPerformancePoint(MediaCodecInfo.VideoCapabilities caps, PreferenceConfiguration prefs) {
+        return DecoderCapabilityGate.meetsPerformancePoint(
+                () -> querySupportedPerformancePoint(caps, prefs),
+                () -> queryAchievableFrameRates(caps, prefs),
+                () -> {
+                    try {
+                        return caps.areSizeAndRateSupported(prefs.width, prefs.height, prefs.fps)
+                                ? DecoderCapabilityGate.Answer.MET : DecoderCapabilityGate.Answer.NOT_MET;
+                    } catch (RuntimeException e) {
+                        LimeLog.warning("Failed to check decoder size and frame rate: " + e.getMessage());
+                        throw e;
+                    }
+                });
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private DecoderCapabilityGate.Answer querySupportedPerformancePoint(MediaCodecInfo.VideoCapabilities caps, PreferenceConfiguration prefs) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return DecoderCapabilityGate.Answer.NO_DATA;
+        }
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                MediaCodecInfo.VideoCapabilities.PerformancePoint targetPerfPoint = new MediaCodecInfo.VideoCapabilities.PerformancePoint(prefs.width, prefs.height, prefs.fps);
-                List<MediaCodecInfo.VideoCapabilities.PerformancePoint> perfPoints = caps.getSupportedPerformancePoints();
-                if (perfPoints != null) {
-                    for (MediaCodecInfo.VideoCapabilities.PerformancePoint perfPoint : perfPoints) {
-                        // If we find a performance point that covers our target, we're good to go
-                        if (perfPoint.covers(targetPerfPoint)) {
-                            return true;
-                        }
+            MediaCodecInfo.VideoCapabilities.PerformancePoint targetPerfPoint = new MediaCodecInfo.VideoCapabilities.PerformancePoint(prefs.width, prefs.height, prefs.fps);
+            List<MediaCodecInfo.VideoCapabilities.PerformancePoint> perfPoints = caps.getSupportedPerformancePoints();
+            if (perfPoints != null) {
+                for (MediaCodecInfo.VideoCapabilities.PerformancePoint perfPoint : perfPoints) {
+                    // If we find a performance point that covers our target, we're good to go
+                    if (perfPoint.covers(targetPerfPoint)) {
+                        return DecoderCapabilityGate.Answer.MET;
                     }
-
-                    // We had performance point data but none met the specified streaming settings
-                    return false;
                 }
 
-                // Fall-through to try the Android M API if there's no performance point data
+                // We had performance point data but none met the specified streaming settings
+                return DecoderCapabilityGate.Answer.NOT_MET;
             }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                try {
-                    // We'll ask the decoder what it can do for us at this resolution and see if our
-                    // requested frame rate falls below or inside the range of achievable frame rates.
-                    Range<Double> fpsRange = caps.getAchievableFrameRatesFor(prefs.width, prefs.height);
-                    if (fpsRange != null) {
-                        return prefs.fps <= fpsRange.getUpper();
-                    }
-
-                    // Fall-through to try the Android L API if there's no performance point data
-                } catch (IllegalArgumentException e) {
-                    // Video size not supported at any frame rate
-                    return false;
-                }
-            }
-
-            // As a last resort, we will use areSizeAndRateSupported() which is explicitly NOT a
-            // performance metric, but it can work at least for the purpose of determining if
-            // the codec is going to die when given a stream with the specified settings.
-            return caps.areSizeAndRateSupported(prefs.width, prefs.height, prefs.fps);
+            return DecoderCapabilityGate.Answer.NO_DATA;
         } catch (RuntimeException e) {
-            // Vendor decoders can throw runtime exceptions from capability queries.
+            // Vendor decoders can throw runtime exceptions from performance point queries; fall through to the M path.
             LimeLog.warning("Failed to check decoder performance point: " + e.getMessage());
-            return false;
+            throw e;
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.M)
+    private DecoderCapabilityGate.Answer queryAchievableFrameRates(MediaCodecInfo.VideoCapabilities caps, PreferenceConfiguration prefs) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return DecoderCapabilityGate.Answer.NO_DATA;
+        }
+        try {
+            // We'll ask the decoder what it can do for us at this resolution and see if our
+            // requested frame rate falls below or inside the range of achievable frame rates.
+            Range<Double> fpsRange = caps.getAchievableFrameRatesFor(prefs.width, prefs.height);
+            if (fpsRange == null) {
+                return DecoderCapabilityGate.Answer.NO_DATA;
+            }
+            return prefs.fps <= fpsRange.getUpper()
+                    ? DecoderCapabilityGate.Answer.MET : DecoderCapabilityGate.Answer.NOT_MET;
+        } catch (IllegalArgumentException e) {
+            // Video size not supported at any frame rate
+            return DecoderCapabilityGate.Answer.NOT_MET;
+        } catch (RuntimeException e) {
+            LimeLog.warning("Failed to check decoder achievable frame rates: " + e.getMessage());
+            throw e;
+        }
+    }
+
+    private boolean queryDecoderMeetsPerformancePoint(MediaCodecInfo decoderInfo, String mimeType, PreferenceConfiguration prefs) {
+        try {
+            return decoderCanMeetPerformancePoint(decoderInfo.getCapabilitiesForType(mimeType).getVideoCapabilities(), prefs);
+        } catch (RuntimeException e) {
+            LimeLog.warning("Failed to query capabilities of " + decoderInfo.getName() + " for " + mimeType + ": " + e.getMessage());
+            throw e;
         }
     }
 
     private boolean decoderCanMeetPerformancePointWithHevcAndNotAvc(MediaCodecInfo hevcDecoderInfo, MediaCodecInfo avcDecoderInfo, PreferenceConfiguration prefs) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            try {
-                MediaCodecInfo.VideoCapabilities avcCaps = avcDecoderInfo.getCapabilitiesForType("video/avc").getVideoCapabilities();
-                MediaCodecInfo.VideoCapabilities hevcCaps = hevcDecoderInfo.getCapabilitiesForType("video/hevc").getVideoCapabilities();
-
-                return !decoderCanMeetPerformancePoint(avcCaps, prefs) && decoderCanMeetPerformancePoint(hevcCaps, prefs);
-            } catch (RuntimeException e) {
-                LimeLog.warning("Failed to compare HEVC and AVC capabilities: " + e.getMessage());
-                return false;
-            }
+            return DecoderCapabilityGate.candidateFallsBack(
+                    () -> queryDecoderMeetsPerformancePoint(hevcDecoderInfo, "video/hevc", prefs),
+                    () -> queryDecoderMeetsPerformancePoint(avcDecoderInfo, "video/avc", prefs));
         }
         else {
             // No performance data
@@ -641,15 +662,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     private boolean decoderCanMeetPerformancePointWithAv1AndNotHevc(MediaCodecInfo av1DecoderInfo, MediaCodecInfo hevcDecoderInfo, PreferenceConfiguration prefs) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            try {
-                MediaCodecInfo.VideoCapabilities av1Caps = av1DecoderInfo.getCapabilitiesForType("video/av01").getVideoCapabilities();
-                MediaCodecInfo.VideoCapabilities hevcCaps = hevcDecoderInfo.getCapabilitiesForType("video/hevc").getVideoCapabilities();
-
-                return !decoderCanMeetPerformancePoint(hevcCaps, prefs) && decoderCanMeetPerformancePoint(av1Caps, prefs);
-            } catch (RuntimeException e) {
-                LimeLog.warning("Failed to compare AV1 and HEVC capabilities: " + e.getMessage());
-                return false;
-            }
+            return DecoderCapabilityGate.candidateFallsBack(
+                    () -> queryDecoderMeetsPerformancePoint(av1DecoderInfo, "video/av01", prefs),
+                    () -> queryDecoderMeetsPerformancePoint(hevcDecoderInfo, "video/hevc", prefs));
         }
         else {
             // No performance data
@@ -659,19 +674,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     private boolean decoderCanMeetPerformancePointWithAv1AndNotAvc(MediaCodecInfo av1DecoderInfo, MediaCodecInfo avcDecoderInfo, PreferenceConfiguration prefs) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            try {
-                MediaCodecInfo.VideoCapabilities av1Caps = av1DecoderInfo.getCapabilitiesForType("video/av01").getVideoCapabilities();
-                // §REVIEW-1111（第二輪）：裝置沒有 H.264 解碼器時 avcDecoderInfo 是 null——當成「H.264 達不到」
-                if (avcDecoderInfo == null) {
-                    return decoderCanMeetPerformancePoint(av1Caps, prefs);
-                }
-                MediaCodecInfo.VideoCapabilities avcCaps = avcDecoderInfo.getCapabilitiesForType("video/avc").getVideoCapabilities();
-
-                return !decoderCanMeetPerformancePoint(avcCaps, prefs) && decoderCanMeetPerformancePoint(av1Caps, prefs);
-            } catch (RuntimeException e) {
-                LimeLog.warning("Failed to compare AV1 and AVC capabilities: " + e.getMessage());
-                return false;
-            }
+            // §REVIEW-1111（第二輪）：裝置沒有 H.264 解碼器時 avcDecoderInfo 是 null——當成「H.264 達不到」
+            return DecoderCapabilityGate.candidateFallsBack(
+                    () -> queryDecoderMeetsPerformancePoint(av1DecoderInfo, "video/av01", prefs),
+                    avcDecoderInfo == null ? null
+                            : () -> queryDecoderMeetsPerformancePoint(avcDecoderInfo, "video/avc", prefs));
         }
         else {
             // No performance data
