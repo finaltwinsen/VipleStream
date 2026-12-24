@@ -16,9 +16,9 @@ VipleStream 與 Steam 內建串流（Steam Link／遠端暢玩，含串流到 St
 | **雙顯卡 VR 加速** | ✓ Windows 與 Linux 主機有兩張 NVIDIA 顯示卡時，每隻眼睛各用一張卡算圖與編碼。兩張卡同型號或速度相近時，[能用兩張卡跑的遊戲](dual_gpu.zh-TW.md)在「自動」都會用；「啟用」不管兩張卡速度差多少都用。兩者都只有偵測到真的有問題才改回一張。2.1.1 起 | — | — |
 | **串流任何程式或整個桌面** | ✓ | ✓ | ✓ |
 | **外網免轉送連接埠、免 VPN** | ✓ 中繼＋UDP 打洞，認得 Tailscale | ✓ 2D（遠端暢玩）；VR 只在家用網路（官方沒有外網 VR） | 要轉送連接埠、UPnP 或 VPN |
-| **同時走多條網路** | ✓ 2D：區域網路內自動每條連線各送一份（Windows 主機、電腦版與 Steam Frame 用戶端），其他情況可開啟「啟用 MP-QUIC 多路徑傳輸」走 MP-QUIC 多路徑（Windows 主機）；VR：每條連線各送一份 | ✓ VR：串流轉接器＋Wi-Fi | — |
+| **同時走多條網路** | ✓ 2D：區域網路內自動每條連線各送一份（Windows 或 Linux 主機、電腦版與 Steam Frame 用戶端；2.1.205 起同網段的雙網卡用戶端也會用主機在那個網段的其他位址），其他情況可開啟「啟用 MP-QUIC 多路徑傳輸」走 MP-QUIC 多路徑（Windows 主機）；VR：每條連線各送一份 | ✓ VR：串流轉接器＋Wi-Fi | — |
 | **自適應碼率** | ✓ 看延遲趨勢與丟包類型 | ✓ 自動選擇碼率 | —（固定碼率） |
-| **補幀** | ✓ 2D，兩倍或三倍：Windows（D3D11／Vulkan）、Linux（Vulkan）、Android<br>✓ VR：半速串流，由頭盔補出中間的畫面 | 2D：—<br>VR：官方資料沒有提到（SteamVR 有 Motion Smoothing，Valve 沒有說明串流到 Frame 時是否生效） | — |
+| **補幀** | ✓ 2D，兩倍或 90 FPS 以上可選三倍：Windows（D3D11／Vulkan）、Linux（Vulkan）、Android<br>✓ VR：半速串流，由頭盔補出中間的畫面 | 2D：—<br>VR：官方資料沒有提到（SteamVR 有 Motion Smoothing，Valve 沒有說明串流到 Frame 時是否生效） | — |
 | **自動匯入 Steam 遊戲、切換 Steam 帳號** | ✓ | （本來就是 Steam） | 手動加入程式 |
 | **不用 VR 手把的 VR 遊戲把 Frame 手把當一般手把** | ✓ 虛擬 Xbox 360 手把，依遊戲的 Steam 商店分類自動判斷，2.0.68 起 | ✓ 通用手把，SteamVR 2.18 起（2026-10）；Valve 沒說明怎麼判斷遊戲 | — |
 | **頭盔影片播放（本機、PC 資料夾、網址、YouTube；2D／3D／180°／360°）** | ✓ 播 PC 資料夾的影片時，連線不夠快會自動降低畫質 | 沒有 Frame 內建播放器的官方資料（SteamVR Media Player 是 PC 端功能）；有第三方 app | — |

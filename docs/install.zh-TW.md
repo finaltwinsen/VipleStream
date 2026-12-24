@@ -50,7 +50,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 
 安裝時會替安裝者啟用 systemd 使用者服務，並開啟 linger；這個服務掛在圖形工作階段上，要等該使用者登入桌面才會啟動。Web UI 在 `https://localhost:47990`；2.1.27 起，第一組帳密只能在主機本機建立，或以執行 server 的使用者身分執行 `viplestream-server --creds <帳號> <密碼>`（之後重新啟動 server）。沒接螢幕的 GNOME／Wayland 主機請設 `capture = kms`。
 
-2.1.1 起，server 只在擷取畫面的執行緒保留擷取需要的額外權限；安裝包安裝時會自動設定，不必另外處理。PC VR 場次期間，server 會關掉這款遊戲的 Steam overlay（它可能讓部分遊戲一開始就凍住，戴頭盔也看不到），結束後再打開。
+2.1.197 起，server 啟動時就丟掉額外的 `CAP_SYS_ADMIN` 權限；KMS 螢幕擷取由另一個獨立的小行程（`viple-drm`）持有它，server 本身只保留 `CAP_SYS_NICE`。安裝包安裝時會自動設定，不必另外處理。PC VR 場次期間，server 會關掉這款遊戲的 Steam overlay（它可能讓部分遊戲一開始就凍住，戴頭盔也看不到），結束後再打開。
 
 ### 忘記 Web UI 的帳號或密碼
 

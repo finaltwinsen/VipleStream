@@ -50,7 +50,7 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 
 The package enables a systemd user service for the installing user, and enables lingering; the unit is tied to the graphical session, so the server starts once that user is logged into a desktop session. The Web UI is at `https://localhost:47990`; from 2.1.27 the first login can only be created on the host itself, or with `viplestream-server --creds <user> <password>`, run as the user the server runs as (restart the server afterwards). On a headless GNOME/Wayland host, set `capture = kms`.
 
-From 2.1.1 the server keeps the extra permission that screen capture needs only on its capture thread; the package sets this up when it installs, so there is nothing to do. During a PC VR session the server turns Steam's overlay off for the game (it can freeze some games right after they start, and it cannot be seen in the headset) and turns it back on afterwards.
+From 2.1.197 the server drops the extra `CAP_SYS_ADMIN` permission at startup; KMS screen capture runs in a separate small helper process (`viple-drm`) that holds it, and the server keeps only `CAP_SYS_NICE`. The package sets this up when it installs, so there is nothing to do. During a PC VR session the server turns Steam's overlay off for the game (it can freeze some games right after they start, and it cannot be seen in the headset) and turns it back on afterwards.
 
 ### Forgot the Web UI user name or password
 
