@@ -724,9 +724,9 @@ XrContext::~XrContext()
     // §REVIEW-1215 R072：frame thread 被放生（§REVIEW-1207）時它回來還可能讀 m_Screen，不刪（洩漏）。
     // 不修——物件本身的成員照樣會解構，這裡擋不住：擁有者要先 shutdown()、frameThreadDetached() 為真就不 delete
     //（session.cpp、xrshell.cpp 已照做；影片播放器還沒有）。bringUp() 失敗時 frame thread 還沒起來，直接 delete 沒有這個問題。
-    if (m_FrameThreadDetached.load(std::memory_order_acquire)) {
+    if (m_FrameThreadDetached.load(std::memory_order_acquire) || m_VideoThreadDetached.load(std::memory_order_acquire)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-XR-WATCHDOG] XR context destroyed while its frame thread is detached - the owner should have kept it alive");
+                    "[VIPLE-XR-WATCHDOG] XR context destroyed while a thread is detached - the owner should have kept it alive");
         return;
     }
     delete m_Screen;
@@ -2415,6 +2415,13 @@ int XrContext::probeQueueIdle(uint64_t timeoutNs, uint64_t* waitedNs)
     }
     if (wr == VK_SUCCESS) {
         s_Vk.DestroyFence(m_VkDevice, idle, nullptr);
+        // 佇列已閒置：先前逾時留下的 idle fence 也確定做完了，一起收掉（§XR-EXIT-ORDER）。
+        for (VkFence f : m_ExitPendingFences) {
+            if (f != VK_NULL_HANDLE) {
+                s_Vk.DestroyFence(m_VkDevice, f, nullptr);
+            }
+        }
+        m_ExitPendingFences.clear();
         // 佇列已經閒下來，先前逾時沒等到的那一批也做完了；不清掉的話下面會因為 pending 跳過 staging 的釋放
         // fence 要一起重設：acquireUploadSlot 靠「pending＝false 時 fence 一定未 signaled」。結束前的收尾之後 frame thread
         // 還可能再上傳一次，帶著已 signaled 的 fence 送出不合法，下一次也會在 GPU 還在讀時就重用 staging
@@ -2428,6 +2435,10 @@ int XrContext::probeQueueIdle(uint64_t timeoutNs, uint64_t* waitedNs)
             u.pending = false;  // §VRDUAL-2B
         }
         return 1;
+    }
+    // 逾時或失敗：idle fence 可能仍被 GPU 參照，先記在成員裡，之後確認完成或裝置銷毀前再收。
+    if (idle != VK_NULL_HANDLE) {
+        m_ExitPendingFences.push_back(idle);
     }
     return wr == VK_TIMEOUT ? 2 : 3;
 }
@@ -8780,6 +8791,17 @@ void XrContext::logExitSummary()
         tr.idleWaitStartNs = m_ExitTrace.idleWaitStartNs;
         tr.idleWaitEndNs = m_ExitTrace.idleWaitEndNs;
         tr.idleWaitResult = m_ExitTrace.idleWaitResult;
+        tr.videoStopDurNs = m_ExitTrace.videoStopDurNs;
+        tr.videoStopTimedOut = m_ExitTrace.videoStopTimedOut;
+        tr.videoDestroyDurNs = m_ExitTrace.videoDestroyDurNs;
+        tr.postIdleWaitRun = m_ExitTrace.postIdleWaitRun;
+        tr.postIdleWaitStartNs = m_ExitTrace.postIdleWaitStartNs;
+        tr.postIdleWaitEndNs = m_ExitTrace.postIdleWaitEndNs;
+        tr.postIdleWaitResult = m_ExitTrace.postIdleWaitResult;
+        tr.objectsDestroyDurNs = m_ExitTrace.objectsDestroyDurNs;
+        tr.sessionDestroyDurNs = m_ExitTrace.sessionDestroyDurNs;
+        tr.vkDestroyDurNs = m_ExitTrace.vkDestroyDurNs;
+        tr.xrInstDestroyDurNs = m_ExitTrace.xrInstDestroyDurNs;
         tr.destroyFlags = m_ExitTrace.destroyFlags;
     }
     const auto deltaMs = [](uint64_t later, uint64_t earlier) -> double {
@@ -8823,7 +8845,28 @@ void XrContext::logExitSummary()
         }
     }
     const double totalMs = deltaMs(steadyNowNs(), tr.shutdownStartNs);
-    const int stReq = detached ? -1 : tr.stateAtReq;
+    // detached 時 frame thread 寫的欄位（前置收尾、request、最後幾格）都不可讀，一律印 unknown，不印成 none。
+    if (detached) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-XR-EXIT] had=%d detached=1 wedged=%d state_at_req=unknown state_end=%s "
+                    "prep_skip=unknown prep_frames=unknown/unknown prep_ms=unknown prep_stopped=unknown prep_idle=unknown/unknown "
+                    "req_rc=unknown req_ms=unknown req_to_stop_ms=unknown req_to_end_ms=unknown end_call_ms=unknown end_forced=unknown "
+                    "last_pic_to_end_ms=unknown last_frame_to_end_ms=unknown last_layers=unknown "
+                    "end_to_thread_ms=unknown wait_thread_ms=%.1f "
+                    "gpu_idle=%s gpu_idle_ms=%.2f gpu_idle2=%s gpu_idle2_ms=%.2f video_stop_ms=%.1f video_ms=%.1f "
+                    "objects_ms=%.1f session_ms=%.1f vk_ms=%.1f xrinst_ms=%.1f destroy_ms=%.1f flags=%u total_ms=%.1f",
+                    tr.hadInstance ? 1 : 0, gpuWedged() ? 1 : 0, sessionStateName(tr.stateAtDestroy),
+                    deltaMs(tr.waitThreadDoneNs, tr.requestIssuedNs),
+                    tr.idleWaitRun ? resultName(tr.idleWaitResult) : "skip", deltaMs(tr.idleWaitEndNs, tr.idleWaitStartNs),
+                    tr.postIdleWaitRun ? resultName(tr.postIdleWaitResult) : "skip",
+                    deltaMs(tr.postIdleWaitEndNs, tr.postIdleWaitStartNs), static_cast<double>(tr.videoStopDurNs) / 1e6,
+                    static_cast<double>(tr.videoDestroyDurNs) / 1e6, static_cast<double>(tr.objectsDestroyDurNs) / 1e6,
+                    static_cast<double>(tr.sessionDestroyDurNs) / 1e6, static_cast<double>(tr.vkDestroyDurNs) / 1e6,
+                    static_cast<double>(tr.xrInstDestroyDurNs) / 1e6, deltaMs(tr.destroyEndNs, tr.destroyStartNs),
+                    tr.destroyFlags, totalMs);
+        return;
+    }
+    const int stReq = tr.stateAtReq;
     char reqRc[24];
     if (tr.reqCallNs != 0) {
         std::snprintf(reqRc, sizeof(reqRc), "%d", tr.reqResult);
@@ -8837,11 +8880,12 @@ void XrContext::logExitSummary()
                 "req_rc=%s req_ms=%.2f req_to_stop_ms=%.1f req_to_end_ms=%.1f end_call_ms=%.2f end_forced=%d "
                 "last_pic_to_end_ms=%.1f last_frame_to_end_ms=%.1f last_layers=%s "
                 "end_to_thread_ms=%.1f wait_thread_ms=%.1f "
-                "gpu_idle=%s gpu_idle_ms=%.2f video_ms=%.1f objects_ms=%.1f session_ms=%.1f vk_ms=%.1f xrinst_ms=%.1f "
+                "gpu_idle=%s gpu_idle_ms=%.2f gpu_idle2=%s gpu_idle2_ms=%.2f video_stop_ms=%.1f video_ms=%.1f "
+                "objects_ms=%.1f session_ms=%.1f vk_ms=%.1f xrinst_ms=%.1f "
                 "destroy_ms=%.1f flags=%u total_ms=%.1f",
                 tr.hadInstance ? 1 : 0, detached ? 1 : 0, gpuWedged() ? 1 : 0,
                 sessionStateName(stReq), sessionStateName(tr.stateAtDestroy),
-                detached ? "detached" : xrexit::skipName(static_cast<xrexit::SkipReason>(tr.prepSkip)),
+                detached ? "unknown" : xrexit::skipName(static_cast<xrexit::SkipReason>(tr.prepSkip)),
                 tr.prepSent, tr.prepTarget, deltaMs(tr.prepEndNs, tr.prepStartNs), tr.prepStopped ? 1 : 0,
                 resultName(tr.prepIdleResult), deltaMs(tr.prepIdleEndNs, tr.prepIdleStartNs),
                 reqRc, deltaMs(tr.reqReturnNs, tr.reqCallNs),
@@ -8851,6 +8895,8 @@ void XrContext::logExitSummary()
                 layers,
                 deltaMs(tr.threadExitNs, tr.endSessionReturnNs), deltaMs(tr.waitThreadDoneNs, tr.requestIssuedNs),
                 tr.idleWaitRun ? resultName(tr.idleWaitResult) : "skip", deltaMs(tr.idleWaitEndNs, tr.idleWaitStartNs),
+                tr.postIdleWaitRun ? resultName(tr.postIdleWaitResult) : "skip",
+                deltaMs(tr.postIdleWaitEndNs, tr.postIdleWaitStartNs), static_cast<double>(tr.videoStopDurNs) / 1e6,
                 static_cast<double>(tr.videoDestroyDurNs) / 1e6, static_cast<double>(tr.objectsDestroyDurNs) / 1e6,
                 static_cast<double>(tr.sessionDestroyDurNs) / 1e6, static_cast<double>(tr.vkDestroyDurNs) / 1e6,
                 static_cast<double>(tr.xrInstDestroyDurNs) / 1e6, deltaMs(tr.destroyEndNs, tr.destroyStartNs),
@@ -9060,48 +9106,91 @@ void XrContext::destroyAll()
         }
         return;
     }
-    // M4a 收尾：原本 vkDeviceWaitIdle 沒有上限——runtime 在串流中死掉、GPU 工作等不到結果時會永遠卡住。
-    // 改成送一個空 batch 帶 fence、最多等 2 s；等不到就標 wedged，下面跳過所有無限期等待並洩漏資源。
-    if (m_VkDevice != VK_NULL_HANDLE && m_Queue != VK_NULL_HANDLE && !gpuWedged() &&
-        s_Vk.CreateFence && s_Vk.QueueSubmit && s_Vk.WaitForFences) {
+    // §XR-EXIT-ORDER：先把影像 render thread 有期限地停掉（不等顯示卡、也不釋放），之後才探顯示卡 queue。
+    // 它若在送出或等 fence 卡住，停不下來就當 GPU 卡住（下面 detach、整個留著），不再用無期限的 join。
+#ifdef HAVE_XR_VIDEO
+    const bool videoPresent = m_Video != nullptr;
+    bool videoStopped = true;
+    if (m_Video != nullptr) {
+        const uint64_t t0 = steadyNowNs();
+        videoStopped = m_Video->stopRenderThread(2000000000ull);
+        m_ExitTrace.videoStopDurNs = steadyNowNs() - t0;
+        m_ExitTrace.videoStopTimedOut = !videoStopped;
+    }
+#else
+    const bool videoPresent = false;
+    const bool videoStopped = true;
+#endif
+    const bool canProbeQueue = m_VkDevice != VK_NULL_HANDLE && m_Queue != VK_NULL_HANDLE && s_Vk.CreateFence &&
+                               s_Vk.QueueSubmit && s_Vk.WaitForFences && s_Vk.DestroyFence;
+    xrexit::TeardownInput tin;
+    tin.renderThreadStopped = videoStopped;
+    tin.videoPresent = videoPresent;
+    tin.gpuWedgedBefore = gpuWedged();
+    tin.canProbeQueue = canProbeQueue;
+    if (xrexit::probeBeforeRelease(tin)) {
         m_ExitTrace.idleWaitRun = true;
         m_ExitTrace.idleWaitStartNs = steadyNowNs();
         uint64_t waitedNs = 0;
-        const int ir = probeQueueIdle(2000000000ull, &waitedNs);
+        tin.queueProbeResult = probeQueueIdle(2000000000ull, &waitedNs);
         m_ExitTrace.idleWaitEndNs = steadyNowNs();
-        m_ExitTrace.idleWaitResult = ir;
-        if (ir == 2) {
+        m_ExitTrace.idleWaitResult = tin.queueProbeResult;
+    }
+    const xrexit::TeardownPlan plan = xrexit::decideTeardown(tin);
+    if (plan.markGpuWedged) {
+        if (!videoStopped) {
+            markGpuWedged("video render thread did not stop within 2 s at teardown");
+        }
+        else if (tin.queueProbeResult == 2) {
             markGpuWedged("queue did not go idle within 2 s at teardown");
         }
-        else if (ir == 3) {
+        else {
             markGpuWedged("queue idle wait failed at teardown");
         }
     }
-    bool destroyedVideo = false;
+    if (plan.abandonRuntime) {
+        // render thread 還在跑：不釋放 m_Video、不碰任何 runtime／Vulkan 物件（同 frame thread 被放生）。
+        m_ExitTrace.destroyFlags |= 2u;
+        m_VideoThreadDetached.store(true, std::memory_order_release);
+        if (!m_XrLeakLogged) {
+            m_XrLeakLogged = true;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-XR-WATCHDOG] leaking the OpenXR instance, Vulkan device and video; the video render thread is still running");
+        }
+        return;
+    }
 #ifdef HAVE_XR_VIDEO
-    // X2：影像 swapchain 與 libplacebo 物件要在 session／VkDevice 之前釋放
-    if (m_Video != nullptr) {
+    bool normalReleased = false;
+    // X2：影像 swapchain 與 libplacebo 物件要在 session／VkDevice 之前釋放。GPU 已卡住時走 releaseResources(true)，
+    // 跳過 pl_gpu_finish／pl_tex_destroy／pl_vulkan_destroy，只清 XR handle 與沒被 GPU 參照的 mailbox 幀。
+    if (m_Video != nullptr && (plan.video == xrexit::VideoTeardown::ReleaseNormal ||
+                               plan.video == xrexit::VideoTeardown::ReleaseWedged)) {
         const uint64_t t0 = steadyNowNs();
-        m_Video->destroy(gpuWedged());
+        const bool wedgedRelease = plan.video == xrexit::VideoTeardown::ReleaseWedged;
+        m_Video->releaseResources(wedgedRelease);
         delete m_Video;
         m_Video = nullptr;
-        destroyedVideo = true;
+        normalReleased = !wedgedRelease;
         m_ExitTrace.videoDestroyDurNs = steadyNowNs() - t0;
     }
+#else
+    const bool normalReleased = false;
 #endif
-    // 影像 render thread 在第一次 idle 探測之後才停；它停掉、pl_gpu_finish 回來之後再確認一次 queue 閒著，
-    // 才拆 XrContext 自己的 swapchain／session／device（XrVideo::destroy 在 GPU 卡住時跳過 pl_gpu_finish，這裡也不等）。
-    if (destroyedVideo && !gpuWedged() && m_VkDevice != VK_NULL_HANDLE && m_Queue != VK_NULL_HANDLE) {
-        m_ExitTrace.idleWaitStartNs = steadyNowNs();
+    // 正常釋放完、render thread 停了之後再確認一次 queue 閒著，才拆 XrContext 自己的 swapchain／session／device。
+    if (plan.runProbeAfter && normalReleased) {
+        m_ExitTrace.postIdleWaitRun = true;
+        m_ExitTrace.postIdleWaitStartNs = steadyNowNs();
         uint64_t waitedNs = 0;
         const int ir = probeQueueIdle(2000000000ull, &waitedNs);
-        m_ExitTrace.idleWaitEndNs = steadyNowNs();
-        m_ExitTrace.idleWaitResult = ir;
-        if (ir == 2) {
-            markGpuWedged("queue did not go idle within 2 s after video destruction");
-        }
-        else if (ir == 3) {
-            markGpuWedged("queue idle wait failed after video destruction");
+        m_ExitTrace.postIdleWaitEndNs = steadyNowNs();
+        m_ExitTrace.postIdleWaitResult = ir;
+        if (xrexit::postReleaseProbeWedged(canProbeQueue, ir)) {
+            if (ir == 2) {
+                markGpuWedged("queue did not go idle within 2 s after video destruction");
+            }
+            else {
+                markGpuWedged("queue idle wait failed after video destruction");
+            }
         }
     }
     const uint64_t objectsStartNs = steadyNowNs();
@@ -9333,6 +9422,12 @@ void XrContext::destroyAll()
     }
     else if (m_VkDevice != VK_NULL_HANDLE) {
         if (s_Vk.DestroyFence) {
+            // §XR-EXIT-ORDER：先前 probe 逾時留下的 idle fence，確定 GPU 完成後在這裡一起收。
+            for (VkFence f : m_ExitPendingFences) {
+                if (f != VK_NULL_HANDLE) {
+                    s_Vk.DestroyFence(m_VkDevice, f, nullptr);
+                }
+            }
             for (UploadSlot& u : m_Upload) {  // §VRDUAL-2B
                 if (u.fence != VK_NULL_HANDLE) {
                     s_Vk.DestroyFence(m_VkDevice, u.fence, nullptr);
@@ -9342,6 +9437,8 @@ void XrContext::destroyAll()
         if (m_CmdPool != VK_NULL_HANDLE && s_Vk.DestroyCommandPool) s_Vk.DestroyCommandPool(m_VkDevice, m_CmdPool, nullptr);
         if (s_Vk.DestroyDevice) s_Vk.DestroyDevice(m_VkDevice, nullptr);
     }
+    // 裝置已卡住時刻意不 DestroyFence（跟 device 一起洩漏）；handle 清掉，下一次 bringUp 不會拿去新 device 收。
+    m_ExitPendingFences.clear();
     for (UploadSlot& u : m_Upload) {
         u.fence = VK_NULL_HANDLE;
         u.cmd = VK_NULL_HANDLE;

@@ -268,8 +268,14 @@ public:
     XrVideo& operator=(const XrVideo&) = delete;
 
     bool init(QString* error);
-    // 可重入；呼叫時 frame thread 必須已停。gpuWedged＝XrContext 判定 GPU 工作等不到結果（runtime 串流中
+    // §XR-EXIT-ORDER：收尾拆兩步。先有期限地停 render thread（不等顯示卡、不釋放資源）；回 false 表示期限內
+    // 停不下來，thread 已 detach，呼叫端必須把這個物件留著（不可 releaseResources／delete）。
+    // 回 true 後才可呼叫 releaseResources()；destroy() 是一次做完的舊入口（init 失敗與解構子用）。
+    bool stopRenderThread(uint64_t timeoutNs);
+    bool renderThreadDetached() const { return m_RenderDetached.load(std::memory_order_acquire); }
+    // 可重入；呼叫時 render thread 必須已停。gpuWedged＝XrContext 判定 GPU 工作等不到結果（runtime 串流中
     // 死掉）：跳過所有會等 GPU 的呼叫（pl_gpu_finish、pl_tex_destroy、pl_vulkan_destroy），刻意洩漏
+    void releaseResources(bool gpuWedged = false);
     void destroy(bool gpuWedged = false);
 
     // 影像路徑是否可用（XrRenderer 的 SW 格式測試 map 失敗時標成不可用，之後的 decoder 嘗試改走平面）
@@ -812,6 +818,9 @@ private:
     uint64_t m_IdleLastTakeUs = 0;         // 閒置時上一次從 mailbox 取出的時刻（只有影像 render thread 用）
     static constexpr uint64_t kIdleTakeIntervalUs = 200000;  // 閒置時每 200 ms 畫一張
     bool m_StopThread = false;
+    bool m_ThreadDone = false;             // m_MailboxMutex 保護：renderThreadMain 離開迴圈時設 true
+    std::atomic<bool> m_RenderDetached{false};  // §XR-EXIT-ORDER：期限內停不下來，thread 已 detach（不可釋放）
+    bool m_ResourcesReleased = false;      // releaseResources 已做過（解構子再呼叫 destroy 不再重做）
     std::thread m_Thread;
     uint64_t m_FirstSubmitUs = 0;          // stall 測試的起點（submit 端）
     // §REVIEW-1119：decoder 執行緒在 submit() 遞增，XR frame thread 在 takeStatsDeferred 讀。一般整數會資料競爭。

@@ -268,9 +268,12 @@ public:
     void shutdown();
 
     bool isRunning() const { return m_FrameThreadRunning.load(std::memory_order_acquire); }
-    // §REVIEW-1207：shutdown 時 frame thread 卡在 XR 呼叫裡被 detach 了。那條執行緒之後可能從 runtime 回來、碰這個物件，
-    // 擁有者不可以 delete（寧可留著）
-    bool frameThreadDetached() const { return m_FrameThreadDetached.load(std::memory_order_acquire); }
+    // §REVIEW-1207：shutdown 時 frame thread 卡在 XR 呼叫裡被 detach 了（或影像 render thread 有期限內停不下來
+    // 被 detach）。那條執行緒之後可能從 runtime／GPU 呼叫回來、碰這個物件，擁有者不可以 delete（寧可留著）
+    bool frameThreadDetached() const
+    {
+        return m_FrameThreadDetached.load(std::memory_order_acquire) || m_VideoThreadDetached.load(std::memory_order_acquire);
+    }
 
     // X3：任何執行緒呼叫；frame thread 下一幀依當下頭部水平朝向把螢幕重擺到正前方
     void requestRecenter();
@@ -821,6 +824,9 @@ private:
     UploadSlot m_Upload[kUploadSlots];
     int m_UploadCursor = 0;   // 下一組優先用這一槽（frame thread）
     int m_ActiveUpload = -1;  // acquireUploadSlot 挑到的槽
+    // §XR-EXIT-ORDER：probeQueueIdle 逾時或等待失敗的 idle fence。當下可能還被 GPU 參照，先記著；下一次
+    // 探測成功（確定佇列做完）或裝置銷毀前一起 DestroyFence；GPU 已卡住就不收（跟 device 一起洩漏）。
+    std::vector<VkFence> m_ExitPendingFences;
     bool m_CmdTimeoutLogged = false;
     std::mutex m_QueueMutex;
     std::vector<const char*> m_DevExts;
@@ -965,13 +971,20 @@ private:
         bool idleWaitRun = false;
         uint64_t idleWaitStartNs = 0;
         uint64_t idleWaitEndNs = 0;
-        int idleWaitResult = 0;             // probeQueueIdle(2 s)
+        int idleWaitResult = 0;             // 第一次 probeQueueIdle(2 s)：停 render thread 之後、釋放影像之前
+        uint64_t videoStopDurNs = 0;        // 有期限停影像 render thread 花的時間
+        bool videoStopTimedOut = false;     // 期限內停不下來（已 detach）
         uint64_t videoDestroyDurNs = 0;
+        bool postIdleWaitRun = false;       // 第二次 probeQueueIdle(2 s)：正常釋放影像之後
+        uint64_t postIdleWaitStartNs = 0;
+        uint64_t postIdleWaitEndNs = 0;
+        int postIdleWaitResult = 0;
         uint64_t objectsDestroyDurNs = 0;   // swapchain／action／space
         uint64_t sessionDestroyDurNs = 0;
         uint64_t vkDestroyDurNs = 0;        // VkDevice／VkInstance
         uint64_t xrInstDestroyDurNs = 0;    // xrDestroyInstance
         uint32_t destroyFlags = 0;          // bit0＝destroyAll 提早返回（frame thread 被放生／API 卡住）
+                                            // bit1＝影像 render thread 被放生（整個 runtime／video 留著）
     };
     ExitTrace m_ExitTrace;
     bool m_ExitLogged = false;
@@ -982,6 +995,7 @@ private:
     friend struct XrPhaseScope;
     std::atomic<bool> m_FrameThreadRunning{false};
     std::atomic<bool> m_FrameThreadDetached{false};  // §REVIEW-1207：見 frameThreadDetached()
+    std::atomic<bool> m_VideoThreadDetached{false};  // §XR-EXIT-ORDER：影像 render thread 停不下來被放生
     std::atomic<bool> m_StopRequested{false};
     std::atomic<bool> m_ExitRequested{false};  // shutdown() 要求 frame thread 走正常退出流程
     std::atomic<bool> m_HandingBack{false};    // §VR-SHELL：shutdown() 正在等 VR 介面接手（runtime 結束 session 不算意外）

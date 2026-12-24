@@ -138,6 +138,87 @@ int main()
         CHECK(!shouldSendAnother(off, Progress{}));
     }
 
+    {
+        // §XR-EXIT-ORDER：停完 render thread、第一次探測閒置 → 正常釋放，釋放後再探一次。
+        TeardownInput in;
+        in.renderThreadStopped = true;
+        in.videoPresent = true;
+        in.canProbeQueue = true;
+        in.queueProbeResult = 1;
+        CHECK(probeBeforeRelease(in));
+        TeardownPlan p = decideTeardown(in);
+        CHECK(p.video == VideoTeardown::ReleaseNormal);
+        CHECK(!p.markGpuWedged);
+        CHECK(p.runProbeBefore == false);  // 呼叫端另外看 probeBeforeRelease()
+        CHECK(p.runProbeAfter);
+        CHECK(!p.abandonRuntime);
+        CHECK(!postReleaseProbeWedged(true, 0));
+        CHECK(!postReleaseProbeWedged(true, 1));
+        CHECK(postReleaseProbeWedged(true, 2));
+        CHECK(postReleaseProbeWedged(true, 3));
+        CHECK(!postReleaseProbeWedged(false, 2));
+    }
+
+    {
+        // 第一次探測逾時／失敗 → 標 GPU 卡住、跳過 GPU 等待、不再探第二次。
+        TeardownInput in;
+        in.videoPresent = true;
+        in.canProbeQueue = true;
+        for (int r = 2; r <= 3; r++) {
+            in.queueProbeResult = r;
+            TeardownPlan p = decideTeardown(in);
+            CHECK(p.video == VideoTeardown::ReleaseWedged);
+            CHECK(p.markGpuWedged);
+            CHECK(!p.runProbeAfter);
+            CHECK(!p.abandonRuntime);
+        }
+        // 進來前已經 wedged：不探測、直接走跳過 GPU 等待的釋放。
+        in.gpuWedgedBefore = true;
+        in.queueProbeResult = 0;
+        CHECK(!probeBeforeRelease(in));
+        TeardownPlan p = decideTeardown(in);
+        CHECK(p.video == VideoTeardown::ReleaseWedged);
+        CHECK(!p.markGpuWedged);
+        CHECK(!p.runProbeAfter);
+        CHECK(!p.abandonRuntime);
+    }
+
+    {
+        // render thread 有期限內停不下來：整個留著（不再碰 video／runtime），標 GPU 卡住。
+        TeardownInput in;
+        in.renderThreadStopped = false;
+        in.videoPresent = true;
+        in.canProbeQueue = true;
+        CHECK(!probeBeforeRelease(in));
+        TeardownPlan p = decideTeardown(in);
+        CHECK(p.video == VideoTeardown::LeakDetached);
+        CHECK(p.markGpuWedged);
+        CHECK(!p.runProbeAfter);
+        CHECK(p.abandonRuntime);
+    }
+
+    {
+        // 沒有影像路徑：可以探測，但沒有 video 要收，也不必探第二次。
+        TeardownInput in;
+        in.videoPresent = false;
+        in.canProbeQueue = true;
+        in.queueProbeResult = 1;
+        CHECK(probeBeforeRelease(in));
+        TeardownPlan p = decideTeardown(in);
+        CHECK(p.video == VideoTeardown::None);
+        CHECK(!p.runProbeAfter);
+        CHECK(!p.markGpuWedged);
+        // 探測函式不存在（0）時不誤判卡住，照正常路徑走。
+        in.videoPresent = true;
+        in.canProbeQueue = false;
+        in.queueProbeResult = 0;
+        CHECK(!probeBeforeRelease(in));
+        p = decideTeardown(in);
+        CHECK(p.video == VideoTeardown::ReleaseNormal);
+        CHECK(!p.runProbeAfter);
+        CHECK(!p.markGpuWedged);
+    }
+
     if (g_Fail != 0) {
         std::printf("FAILED (%d failure(s))\n", g_Fail);
         return 1;

@@ -160,4 +160,68 @@ inline uint64_t gpuIdleWaitLeftUs(const Plan& p, uint64_t elapsedUs)
     return (std::min)(p.gpuIdleWaitUs, p.budgetUs - elapsedUs);
 }
 
+// §XR-EXIT-ORDER：影像 render thread 與顯示卡探測的收尾決策（2026-12-24）。
+// 先有期限地停 render thread（不等顯示卡、不釋放），再依顯示卡探測結果決定：正常釋放、跳過會無限等的
+// GPU 步驟（gpuWedged 洩漏 Vulkan），或 render thread 停不下來時整個留著不碰。純邏輯，測試在 tests/xr_exit。
+enum class VideoTeardown : uint8_t {
+    None = 0,
+    ReleaseNormal = 1,
+    ReleaseWedged = 2,
+    LeakDetached = 3,
+};
+
+struct TeardownInput {
+    bool renderThreadStopped = true;  // 有期限的停止是否完成
+    bool videoPresent = false;
+    bool gpuWedgedBefore = false;     // 進來前已經標過 GPU 卡住
+    bool canProbeQueue = false;       // 有 device／queue 與 Vulkan fence 函式
+    int queueProbeResult = 0;         // probeQueueIdle()：0 沒測、1 閒置、2 逾時、3 失敗
+};
+
+struct TeardownPlan {
+    VideoTeardown video = VideoTeardown::None;
+    bool markGpuWedged = false;       // 這次收尾要標記 GPU 卡住
+    bool runProbeBefore = false;      // 停完 render thread 後先探一次 queue
+    bool runProbeAfter = false;       // 正常釋放影像後再探一次 queue
+    bool abandonRuntime = false;      // render thread 還活著：不碰 runtime、不釋放 m_Video
+};
+
+// 停完 render thread、還沒探測前：要不要跑第一次探測。
+inline bool probeBeforeRelease(const TeardownInput& in)
+{
+    return in.renderThreadStopped && !in.gpuWedgedBefore && in.canProbeQueue;
+}
+
+// 已知第一次探測結果後，決定 XrVideo 要怎麼收、要不要再探一次、要不要標 GPU 卡住。
+inline TeardownPlan decideTeardown(const TeardownInput& in)
+{
+    TeardownPlan p;
+    if (!in.renderThreadStopped) {
+        p.video = VideoTeardown::LeakDetached;
+        p.markGpuWedged = true;
+        p.abandonRuntime = true;
+        return p;
+    }
+    if (in.gpuWedgedBefore) {
+        p.video = in.videoPresent ? VideoTeardown::ReleaseWedged : VideoTeardown::None;
+        return p;
+    }
+    const bool probeFailed = in.canProbeQueue && (in.queueProbeResult == 2 || in.queueProbeResult == 3);
+    if (probeFailed) {
+        p.video = in.videoPresent ? VideoTeardown::ReleaseWedged : VideoTeardown::None;
+        p.markGpuWedged = true;
+        return p;
+    }
+    // 佇列已閒置（或這個裝置沒有可探測的 queue）：正常釋放；有影像時釋放後再確認一次。
+    p.video = in.videoPresent ? VideoTeardown::ReleaseNormal : VideoTeardown::None;
+    p.runProbeAfter = in.videoPresent && in.canProbeQueue;
+    return p;
+}
+
+// 正常釋放之後的第二次探測是否代表 GPU 卡住。
+inline bool postReleaseProbeWedged(bool canProbeQueue, int probeResult)
+{
+    return canProbeQueue && (probeResult == 2 || probeResult == 3);
+}
+
 }  // namespace xrexit

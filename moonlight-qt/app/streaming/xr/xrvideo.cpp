@@ -1673,7 +1673,10 @@ bool XrVideo::init(QString* error)
     {
         std::lock_guard<std::mutex> lk(m_MailboxMutex);
         m_StopThread = false;
+        m_ThreadDone = false;
     }
+    m_RenderDetached.store(false, std::memory_order_release);
+    m_ResourcesReleased = false;
     m_Thread = std::thread(&XrVideo::renderThreadMain, this);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-XR] video: libplacebo imported the XR VkDevice (api %u.%u, %d device exts) upscaler=catmull-rom",
@@ -1771,17 +1774,50 @@ void XrVideo::reapRetired()
     }
 }
 
-void XrVideo::destroy(bool gpuWedged)
+bool XrVideo::stopRenderThread(uint64_t timeoutNs)
 {
+    if (m_RenderDetached.load(std::memory_order_acquire)) {
+        return false;
+    }
     m_Usable.store(false, std::memory_order_release);
     {
         std::lock_guard<std::mutex> lk(m_MailboxMutex);
         m_StopThread = true;
     }
     m_MailboxCv.notify_all();
+    if (!m_Thread.joinable()) {
+        return true;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(timeoutNs);
+    bool done = false;
+    {
+        std::unique_lock<std::mutex> lk(m_MailboxMutex);
+        done = m_MailboxCv.wait_until(lk, deadline, [this] { return m_ThreadDone; });
+    }
+    if (!done) {
+        // 卡在送出或等 fence：不再等，detach。呼叫端留下物件（thread 回來還會碰成員）。
+        m_RenderDetached.store(true, std::memory_order_release);
+        m_Thread.detach();
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-XR-EXIT] video render thread did not stop within %.1f ms - detaching it",
+                    static_cast<double>(timeoutNs) / 1e6);
+        return false;
+    }
     if (m_Thread.joinable()) {
         m_Thread.join();
     }
+    return true;
+}
+
+void XrVideo::releaseResources(bool gpuWedged)
+{
+    if (m_ResourcesReleased) {
+        return;
+    }
+    if (m_RenderDetached.load(std::memory_order_acquire)) {
+        return;  // thread 還活著，不可釋放它會用到的東西
+    }
+    m_ResourcesReleased = true;
     // §REVIEW-1104：補幀幀間隔基準改成成員，拆掉時歸零，下一場才不會沿用上一場的幀率
     m_NominalDelta = 0;
     m_CurIsRepeat = false;
@@ -1930,6 +1966,19 @@ void XrVideo::destroy(bool gpuWedged)
     av_buffer_unref(&m_PwHwDeviceCtx);
     m_Sem = VK_NULL_HANDLE;
     pl_log_destroy(&m_Log);
+}
+
+void XrVideo::destroy(bool gpuWedged)
+{
+    if (m_RenderDetached.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (m_Thread.joinable()) {
+        if (!stopRenderThread(2000000000ull)) {
+            return;  // 已 detach：呼叫端必須留著這個物件
+        }
+    }
+    releaseResources(gpuWedged);
 }
 
 uint64_t XrVideo::waitingAgeUs() const
@@ -4304,6 +4353,12 @@ void XrVideo::renderThreadMain()
             bufferMaybeLog();
         }
     }
+    {
+        // §XR-EXIT-ORDER：離開迴圈時叫醒 stopRenderThread() 的等待者（正常結束或中途停止都走這裡）。
+        std::lock_guard<std::mutex> lk(m_MailboxMutex);
+        m_ThreadDone = true;
+    }
+    m_MailboxCv.notify_all();
 }
 
 bool XrVideo::current(Current* out)
