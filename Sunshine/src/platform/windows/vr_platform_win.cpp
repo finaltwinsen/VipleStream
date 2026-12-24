@@ -48,6 +48,7 @@
 #include "src/vr/vr_bridge.h"
 #include "src/vr/vr_ipc_abi.h"
 #include "src/vr/vr_platform.h"
+#include "src/vr/vr_scan_files.h"
 #include "src/vr/vr_shortcuts.h"
 #include "steam_scanner.h"
 #include "utf_utils.h"
@@ -282,9 +283,8 @@ namespace vr {
         }
       }
 
-      /// 呼叫端決定身分；tail=true 時超過上限只讀尾端 cap 位元組
-      rd_e read_file_checked(const fs::path &p, size_t cap, bool tail_mode, std::string &out) {
-        out.clear();
+      /// 以安全旗標開檔、拒絕 reparse point、比對最終路徑並取得大小（呼叫端決定身分）
+      rd_e open_checked_file(const fs::path &p, handle_t &out, uint64_t &size) {
         handle_t h {CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
         if (!h) {
           const DWORD e = GetLastError();
@@ -296,17 +296,30 @@ namespace vr {
         if (!same_path(final_path(h.h), p)) {
           return rd_e::path;
         }
-        LARGE_INTEGER size {};
-        if (!GetFileSizeEx(h.h, &size) || size.QuadPart < 0) {
+        LARGE_INTEGER sz {};
+        if (!GetFileSizeEx(h.h, &sz) || sz.QuadPart < 0) {
           return rd_e::io;
         }
-        uint64_t want = static_cast<uint64_t>(size.QuadPart);
+        size = static_cast<uint64_t>(sz.QuadPart);
+        out = std::move(h);
+        return rd_e::ok;
+      }
+
+      /// 呼叫端決定身分；tail=true 時超過上限只讀尾端 cap 位元組
+      rd_e read_file_checked(const fs::path &p, size_t cap, bool tail_mode, std::string &out) {
+        out.clear();
+        uint64_t size = 0;
+        handle_t h;
+        if (const rd_e r = open_checked_file(p, h, size); r != rd_e::ok) {
+          return r;
+        }
+        uint64_t want = size;
         if (want > cap) {
           if (!tail_mode) {
             return rd_e::too_big;
           }
           LARGE_INTEGER off;
-          off.QuadPart = size.QuadPart - static_cast<LONGLONG>(cap);
+          off.QuadPart = static_cast<LONGLONG>(size) - static_cast<LONGLONG>(cap);
           if (!SetFilePointerEx(h.h, off, nullptr, FILE_BEGIN)) {
             return rd_e::io;
           }
@@ -333,22 +346,12 @@ namespace vr {
         out.clear();
         file_size = 0;
         restarted = false;
-        handle_t h {CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr)};
-        if (!h) {
-          const DWORD e = GetLastError();
-          return (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? rd_e::missing : rd_e::io;
+        handle_t h;
+        uint64_t size = 0;
+        if (const rd_e r = open_checked_file(p, h, size); r != rd_e::ok) {
+          return r;
         }
-        if (is_reparse(h.h)) {
-          return rd_e::reparse;
-        }
-        if (!same_path(final_path(h.h), p)) {
-          return rd_e::path;
-        }
-        LARGE_INTEGER size {};
-        if (!GetFileSizeEx(h.h, &size) || size.QuadPart < 0) {
-          return rd_e::io;
-        }
-        file_size = static_cast<uint64_t>(size.QuadPart);
+        file_size = size;
         if (offset > file_size) {
           offset = 0;
           restarted = true;
@@ -372,6 +375,29 @@ namespace vr {
         }
         out.resize(got);
         return rd_e::ok;
+      }
+
+      /// §VR-SCAN-BACKGROUND：同一個已檢查過的 handle 邊讀邊餵（不整份留在記憶體）；cap 上限在讀之前檢查
+      rd_e read_file_stream_checked(const fs::path &p, uint64_t cap, size_t chunk, const std::function<bool(std::string_view)> &feed, const std::atomic<bool> *cancel) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+          return rd_e::io;
+        }
+        uint64_t size = 0;
+        handle_t h;
+        if (const rd_e r = open_checked_file(p, h, size); r != rd_e::ok) {
+          return r;
+        }
+        if (size > cap) {
+          return rd_e::too_big;
+        }
+        const bool ok = ::vr::compat::stream_scan_chunks(size, chunk, [&h](char *buf, size_t want) -> long long {
+          DWORD n = 0;
+          if (!ReadFile(h.h, buf, static_cast<DWORD>(std::min<size_t>(want, 1u << 20)), &n, nullptr)) {
+            return -1;
+          }
+          return static_cast<long long>(n);
+        }, feed, cancel);
+        return ok ? rd_e::ok : rd_e::io;
       }
 
       /// 有使用者時在模擬身分下讀，沒有時以 SYSTEM 讀
@@ -2306,6 +2332,20 @@ namespace vr {
 
       read_e read_console_user_file_tail(const fs::path &p, size_t cap, std::string &out) {
         return read_console_user_file_mode(p, cap, true, out);
+      }
+
+      bool read_console_user_file_stream(const fs::path &p, size_t cap, size_t chunk, const std::function<bool(std::string_view)> &feed, const std::atomic<bool> *cancel) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+          return false;
+        }
+        rd_e r = rd_e::io;
+        if (!as_user([&]() {
+              r = read_file_stream_checked(p, cap, chunk, feed, cancel);
+            },
+                     true)) {
+          return false;
+        }
+        return r == rd_e::ok;
       }
 
       read_e read_console_user_file_from(const fs::path &p, uint64_t offset, size_t cap, std::string &out, uint64_t *file_size, bool *restarted) {

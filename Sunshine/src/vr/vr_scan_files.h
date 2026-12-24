@@ -182,6 +182,52 @@ namespace vr::compat {
   using scan_feed_fn = std::function<bool(std::string_view)>;
   using scan_read_fn = std::function<bool(const std::filesystem::path &, uint64_t cap, const scan_feed_fn &, const std::atomic<bool> *)>;
 
+  /// 已檢查過大小的來源邊讀邊餵：一次湊成一塊（最多 chunk 位元組）交給 feed。read_some(buf, want) 回實際讀到的位元組數、
+  /// 0＝檔尾、<0＝讀取錯誤。每塊（含塊內每次讀取）之前檢查取消；feed 回 false 就提前停止。回 false＝取消或讀取錯誤
+  template<typename ReadSome>
+  inline bool stream_scan_chunks(uint64_t size, size_t chunk, ReadSome &&read_some, const scan_feed_fn &feed, const std::atomic<bool> *cancel) {
+    if (chunk == 0) {
+      chunk = 1;
+    }
+    std::string buf;
+    uint64_t left = size;
+    while (left > 0) {
+      if (cancel && cancel->load(std::memory_order_relaxed)) {
+        return false;
+      }
+      const size_t want = static_cast<size_t>(std::min<uint64_t>(left, chunk));
+      buf.resize(want);
+      size_t got = 0;
+      while (got < want) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+          return false;
+        }
+        const long long n = read_some(buf.data() + got, want - got);
+        if (n < 0) {
+          return false;
+        }
+        if (n == 0) {
+          break;
+        }
+        got += static_cast<size_t>(n);
+      }
+      if (got == 0) {
+        break;
+      }
+      if (cancel && cancel->load(std::memory_order_relaxed)) {
+        return false;
+      }
+      if (!feed(std::string_view {buf.data(), got})) {
+        return true;
+      }
+      left -= got;
+      if (got < want) {
+        break;
+      }
+    }
+    return true;
+  }
+
   inline std::string scan_path_str(const std::filesystem::path &p) {
 #if defined(_WIN32)
     const auto u8 = p.u8string();

@@ -8,12 +8,14 @@
 #pragma once
 
 // standard includes
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace vr::platform::win_user {
 
@@ -51,6 +53,12 @@ namespace vr::platform::win_user {
   /// §VR-DXVK：同上的安全檢查，從 offset 起讀最多 cap 位元組（會一直變長的 log 接著讀，不必每次整份讀）。
   /// *file_size＝檔案目前長度；檔案比 offset 短（被重寫）就從頭讀，*restarted＝true
   read_e read_console_user_file_from(const std::filesystem::path &p, uint64_t offset, size_t cap, std::string &out, uint64_t *file_size, bool *restarted);
+
+  /// §VR-SCAN-BACKGROUND：與 read_console_user_file 相同的安全檢查（模擬使用者身分、拒絕 reparse point、最終路徑比對、
+  /// 大小上限），但不在記憶體留整份：在同一個已檢查的 handle 上一塊一塊（最多 chunk 位元組）讀，每塊交給 feed；
+  /// 讀之前檢查 cancel，feed 回 false 提早停止。讀不到、不安全、超過 cap 或被取消回 false
+  bool read_console_user_file_stream(const std::filesystem::path &p, size_t cap, size_t chunk, const std::function<bool(std::string_view)> &feed,
+                                     const std::atomic<bool> *cancel);
 
   /// server 執行檔所在目錄
   std::filesystem::path server_install_dir();

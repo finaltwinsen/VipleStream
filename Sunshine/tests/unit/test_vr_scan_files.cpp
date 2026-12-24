@@ -4,12 +4,15 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <src/vr/vr_scan_files.h>
 
@@ -354,4 +357,191 @@ TEST(VrScanFilesTest, CancelStopsScan) {
   EXPECT_TRUE(stats.cancelled);
   EXPECT_EQ(stats.files, 0);
   EXPECT_EQ(v.verdict, "unknown");
+}
+
+TEST(VrScanFilesTest, StreamScanChunksFeedsChunksAndPartialTail) {
+  const std::string data = "0123456789abcdef";
+  for (const size_t chunk : {size_t(1), size_t(3), size_t(4), size_t(8), size_t(15), size_t(16), size_t(64)}) {
+    size_t pos = 0;
+    std::vector<std::string> fed;
+    const bool ok = vc::stream_scan_chunks(data.size(), chunk, [&](char *buf, size_t want) -> long long {
+      const size_t n = std::min(want, data.size() - pos);
+      if (n > 0) {
+        std::memcpy(buf, data.data() + pos, n);
+        pos += n;
+      }
+      return static_cast<long long>(n);
+    }, [&](std::string_view v) {
+      fed.emplace_back(v);
+      return true;
+    }, nullptr);
+    EXPECT_TRUE(ok) << "chunk=" << chunk;
+    std::string joined;
+    for (const auto &c : fed) {
+      EXPECT_LE(c.size(), chunk);
+      joined += c;
+    }
+    EXPECT_EQ(joined, data);
+    EXPECT_EQ(pos, data.size());
+  }
+}
+
+TEST(VrScanFilesTest, StreamScanChunksChecksCancelBeforeEachReadAndFeed) {
+  // 預先取消：連讀都不讀
+  {
+    std::atomic<bool> cancel {true};
+    int reads = 0;
+    int feeds = 0;
+    const bool ok = vc::stream_scan_chunks(100, 10, [&](char *, size_t want) -> long long {
+      ++reads;
+      return static_cast<long long>(want);
+    }, [&](std::string_view) {
+      ++feeds;
+      return true;
+    }, &cancel);
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(reads, 0);
+    EXPECT_EQ(feeds, 0);
+  }
+  // 讀第一塊途中設取消：這塊不餵、不再讀
+  {
+    std::atomic<bool> cancel {false};
+    int reads = 0;
+    int feeds = 0;
+    const bool ok = vc::stream_scan_chunks(100, 10, [&](char *, size_t want) -> long long {
+      ++reads;
+      cancel.store(true);
+      return static_cast<long long>(std::min<size_t>(want, 4));
+    }, [&](std::string_view) {
+      ++feeds;
+      return true;
+    }, &cancel);
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(feeds, 0);
+  }
+  // 餵完第一塊後取消：不再讀第二塊
+  {
+    std::atomic<bool> cancel {false};
+    int reads = 0;
+    int feeds = 0;
+    const bool ok = vc::stream_scan_chunks(100, 10, [&](char *, size_t want) -> long long {
+      ++reads;
+      return static_cast<long long>(want);
+    }, [&](std::string_view) {
+      ++feeds;
+      cancel.store(true);
+      return true;
+    }, &cancel);
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(feeds, 1);
+  }
+  // 剛讀滿一塊時才被取消：這一塊也不餵
+  {
+    std::atomic<bool> cancel {false};
+    int reads = 0;
+    int feeds = 0;
+    const bool ok = vc::stream_scan_chunks(100, 10, [&](char *, size_t want) -> long long {
+      ++reads;
+      cancel.store(true);
+      return static_cast<long long>(want);
+    }, [&](std::string_view) {
+      ++feeds;
+      return true;
+    }, &cancel);
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(feeds, 0);
+  }
+}
+
+TEST(VrScanFilesTest, StreamScanChunksStopsOnFeedFalseReadErrorAndShortEof) {
+  // feed 回 false：提早停止，但讀取本身成功
+  {
+    int reads = 0;
+    int feeds = 0;
+    const bool ok = vc::stream_scan_chunks(10, 4, [&](char *, size_t want) -> long long {
+      ++reads;
+      return static_cast<long long>(want);
+    }, [&](std::string_view) {
+      ++feeds;
+      return false;
+    }, nullptr);
+    EXPECT_TRUE(ok);
+    EXPECT_EQ(reads, 1);
+    EXPECT_EQ(feeds, 1);
+  }
+  // 讀取錯誤：不算成功，也不餵不完整的塊
+  {
+    int feeds = 0;
+    const bool ok = vc::stream_scan_chunks(10, 4, [&](char *, size_t) -> long long {
+      return -1;
+    }, [&](std::string_view) {
+      ++feeds;
+      return true;
+    }, nullptr);
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(feeds, 0);
+  }
+  // 檔案中途變短（不到快照大小就 EOF）：已讀到的部分照餵，回成功
+  {
+    const std::string data = "abcd";
+    size_t pos = 0;
+    std::string joined;
+    const bool ok = vc::stream_scan_chunks(10, 4, [&](char *buf, size_t want) -> long long {
+      if (pos >= data.size()) {
+        return 0;
+      }
+      const size_t n = std::min(want, data.size() - pos);
+      std::memcpy(buf, data.data() + pos, n);
+      pos += n;
+      return static_cast<long long>(n);
+    }, [&](std::string_view v) {
+      joined.append(v);
+      return true;
+    }, nullptr);
+    EXPECT_TRUE(ok);
+    EXPECT_EQ(joined, data);
+  }
+}
+
+TEST(VrScanFilesTest, StreamChunkReaderMatchesLegacyVerdictAndDetail) {
+  temp_dir_t t;
+  const fs::path shim = t.dir / "shim" / "oc.dll";
+  write_bytes(shim, "IVRSystem_022 IVRCompositor_027 IVRInput_010");
+  const fs::path install = t.dir / "stream";
+  write_bytes(install / "game.exe", std::string(100, '\0') + "IVRSystem_022" + std::string(120000, '\1') + "IVRInput_011");
+  write_bytes(install / "UnityPlayer.dll", std::string(32, '\0') + u16("IVRCompositor_027") + std::string(32, '\0'));
+
+  std::string shim_text = read_all_old(shim);
+  vc::iface_map_t shim_map;
+  vc::extract_ifaces(shim_text, shim_map);
+
+  const auto stream_read = [](const fs::path &p, uint64_t cap, const vc::scan_feed_fn &feed, const std::atomic<bool> *cancel) {
+    std::error_code ec;
+    if (!fs::is_regular_file(fs::symlink_status(p, ec)) || ec) {
+      return false;
+    }
+    std::ifstream f(p, std::ios::binary);
+    if (!f) {
+      return false;
+    }
+    const auto sz = fs::file_size(p, ec);
+    if (ec || sz > cap) {
+      return false;
+    }
+    return vc::stream_scan_chunks(sz, 7, [&](char *buf, size_t want) -> long long {
+      f.read(buf, static_cast<std::streamsize>(want));
+      return static_cast<long long>(f.gcount());
+    }, feed, cancel);
+  };
+
+  std::string old_files;
+  const vc::iface_verdict_t oldv = legacy_scan_game(install, shim, &old_files);
+  std::string new_files;
+  vc::scan_stats_t stats;
+  const vc::iface_verdict_t newv = vc::scan_game_with_reader(install, shim_map, stream_read, &new_files, &stats, nullptr);
+  EXPECT_EQ(newv.verdict, oldv.verdict);
+  EXPECT_EQ(newv.detail, oldv.detail);
 }

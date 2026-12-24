@@ -914,27 +914,15 @@ namespace vr::compat {
       extract_ifaces(bytes, shim);
     }
 
-    /// 遊戲檔的讀取（§VR-SCAN-BACKGROUND）：Windows 走主控台使用者身分＋reparse 檢查，再一次餵一大塊給串流掃描；
-    /// 其餘平台用 std::ifstream 分塊讀（同樣先檢查不是符號連結）。cancel 在區塊之間檢查。
+    /// 遊戲檔的讀取（§VR-SCAN-BACKGROUND）：Windows 走主控台使用者身分＋reparse 檢查，在同一個已檢查的檔案代號上
+    /// 邊讀邊餵（每塊 kScanStreamChunk、每塊之前檢查取消，不整份留在記憶體）；其餘平台用 std::ifstream 分塊讀
+    ///（同樣先檢查不是符號連結）。cancel 在區塊之間檢查。
     bool read_scan_file(const fs::path &p, uint64_t cap, const scan_feed_fn &feed, const std::atomic<bool> *cancel) {
 #if defined(_WIN32)
       if (cancel && cancel->load(std::memory_order_relaxed)) {
         return false;
       }
-      std::string bytes;
-      if (!read_user_bytes(p, static_cast<size_t>(cap), false, bytes)) {
-        return false;
-      }
-      for (size_t off = 0; off < bytes.size(); off += kScanStreamChunk) {
-        if (cancel && cancel->load(std::memory_order_relaxed)) {
-          return false;
-        }
-        const std::string_view view(bytes.data() + off, std::min(kScanStreamChunk, bytes.size() - off));
-        if (!feed(view)) {
-          break;
-        }
-      }
-      return true;
+      return ::vr::platform::win_user::read_console_user_file_stream(p, static_cast<size_t>(cap), kScanStreamChunk, feed, cancel);
 #else
       return default_scan_read_file(p, cap, feed, cancel);
 #endif
