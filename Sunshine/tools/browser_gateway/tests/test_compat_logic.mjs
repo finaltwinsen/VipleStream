@@ -484,4 +484,31 @@ test('全螢幕與 Pointer Lock 有前綴退路，沒有 API 也不丟例外', (
   assert.equal(rules.pointerLockExit({}), null);
 });
 
+test('滑鼠移動第一筆馬上送，之後才用 8 ms 併送', () => {
+  assert.equal(rules.moveDelay(-Infinity, 1000, 8), 0, '第一筆不等');
+  assert.equal(rules.moveDelay(null, 1000, 8), 0);
+  assert.equal(rules.moveDelay(NaN, 1000, 8), 0);
+  assert.equal(rules.moveDelay(1000, 1000, 8), 8, '同一刻再來要等滿 8 ms');
+  assert.equal(rules.moveDelay(1000, 1001.5, 8), 7);
+  assert.equal(rules.moveDelay(1000, 1007, 8), 1);
+  assert.equal(rules.moveDelay(1000, 1008, 8), 0, '滿 8 ms 就馬上送');
+  assert.equal(rules.moveDelay(1000, 1100, 8), 0);
+});
+
+test('手把輪詢：沒有手把每秒保底、有手把才每格，不在串流或背景不排', () => {
+  assert.equal(rules.padPollDelay(true, 0, true), 1000);
+  assert.equal(rules.padPollDelay(true, 0, false), 0, '還沒出畫面或分頁在背景不排');
+  assert.equal(rules.padPollDelay(false, 2, true), 0, '沒有 getGamepads 不排');
+  assert.equal(rules.padPollDelay(true, 1, true), 16);
+  assert.equal(rules.padPollDelay(true, 4, true), 16);
+});
+
+test('追趕與直連檢查只在需要時排計時器', () => {
+  assert.equal(rules.chaseDelay(true), 100);
+  assert.equal(rules.chaseDelay(false), 0, '直連時 MSE 追趕停掉');
+  assert.equal(rules.rtcCheckDelay(true, false), 150);
+  assert.equal(rules.rtcCheckDelay(false, false), 0, '沒有 PeerConnection 不檢查');
+  assert.equal(rules.rtcCheckDelay(true, true), 0, '收場後不檢查');
+});
+
 console.log(`compat logic: ${done} tests passed`);

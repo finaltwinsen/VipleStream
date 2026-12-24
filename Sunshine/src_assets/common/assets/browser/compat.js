@@ -38,6 +38,7 @@
   var HZ_SAMPLES = 90;
   var DROP_MIN_FRAMES = 120; // 開場那幾張常常來不及，至少收這麼多才看比例
   var RTC_WAIT_MS = 3000; // 等第一張畫面出來再處理 offer，避免第一次建立連線卡住解碼器
+  var CHASE_MS = 100; // MSE 追趕計時器；直連時不排
   var RTC_CHECK_MS = 150;
   var RTC_STATS_MS = 1000;
   var RTC_FREEZE_MS = 2000; // 直連畫面停這麼久而閘道還在送就退回 MSE
@@ -58,6 +59,9 @@
   var PAD_CLICK_MS = 350;
   var PAD_WHEEL_GAIN = 3.2;
   var PAD_WHEEL_MIN = 8;
+  var PAD_POLL_MS = 16;
+  var PAD_SLOW_POLL_MS = 1000; // 沒有手把時的保底輪詢（舊瀏覽器不發 gamepadconnected）
+  var MOVE_MERGE_MS = 8; // 滑鼠移動最快這麼久送一次；第一筆馬上送
   var ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
   var MAX_DUR_US = 100000;
   var GOP_MS = 20000; // 這麼久、或收了這麼多還沒有新的關鍵幀就要一張：舊的影片只能從關鍵幀切斷
@@ -389,6 +393,24 @@
     return out;
   }
   function rtcAdvancing(prev, time) { return typeof prev === 'number' && time > prev + 0.001; }
+  /** 滑鼠移動併送的等待毫秒：0＝現在送（第一筆或距上次已滿 waitMs），否則是還要等多久 */
+  function moveDelay(lastAt, at, waitMs) {
+    if (typeof lastAt !== 'number' || !isFinite(lastAt)) return 0;
+    var elapsed = at - lastAt;
+    if (!(elapsed < waitMs) || !isFinite(elapsed)) return 0;
+    var left = waitMs - elapsed;
+    if (!(left > 0)) return 0;
+    return Math.min(waitMs, Math.ceil(left));
+  }
+  /** 手把輪詢間隔：0＝不排計時器；有 API 且正在使用時，有手把每格、沒有就每秒保底 */
+  function padPollDelay(hasApi, pads, active) {
+    if (!hasApi || !active) return 0;
+    return pads > 0 ? PAD_POLL_MS : PAD_SLOW_POLL_MS;
+  }
+  /** MSE 追趕計時器間隔：暫停時回 0 */
+  function chaseDelay(active) { return active ? CHASE_MS : 0; }
+  /** 直連檢查計時器間隔：還有 PeerConnection 且還沒收場才排 */
+  function rtcCheckDelay(hasPc, stopped) { return hasPc && !stopped ? RTC_CHECK_MS : 0; }
 
   // 一開頁面就量，點遊戲時多半已經有結果
   var frameGaps = [];
@@ -789,9 +811,22 @@
     this.keyAskAt = -1e9;
     this.reset();
     var self = this;
-    this.timer = setInterval(function () { self.chase(); }, 100);
+    this.timer = 0;
+    this.setChase(true);
     video.onerror = function () { self.fail('video ' + (video.error ? video.error.code : 0)); };
   }
+  /** 只有走 MSE 才需要追趕；切到 WebRTC 或關掉時不排計時器，退回 WebSocket 再恢復 */
+  Player.prototype.setChase = function (on) {
+    var delay = chaseDelay(on);
+    if (delay) {
+      if (this.timer) return;
+      var self = this;
+      this.timer = setInterval(function () { self.chase(); }, delay);
+    } else if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = 0;
+    }
+  };
   Player.prototype.reset = function () {
     this.ms = null;
     this.sb = null;
@@ -814,9 +849,10 @@
     this.keyAskAt = -1e9;
     this.playAt = 0;
   };
-  /** 停掉並清空 MSE，但保留 timer：WebRTC 接上時用，之後退回 MSE 還可以用同一個 Player */
+  /** 停掉並清空 MSE，追趕計時器也停；退回 WebSocket 時由 toWs 再打開 */
   Player.prototype.unload = function () {
     var v = this.video;
+    this.setChase(false);
     if (this.url) { URL.revokeObjectURL(this.url); this.url = null; }
     this.ack = null;
     this.reset();
@@ -827,7 +863,7 @@
     }
   };
   Player.prototype.close = function () {
-    clearInterval(this.timer);
+    this.setChase(false);
     this.video.onerror = null;
     this.unload();
   };
@@ -846,6 +882,7 @@
     var type = 'video/mp4; codecs="avc1.' + hex(sps[1]) + hex(sps[2]) + hex(sps[3]) + '"';
     this.reset();
     this.ms = ms;
+    this.setChase(true);
     this.queue.push(initSegment(sps, pps, this.config.w, this.config.h));
     ms.addEventListener('sourceopen', function () {
       if (self.ms !== ms || self.sb) return;
@@ -1129,7 +1166,10 @@
     this.at += n / 48000;
   };
   Sound.prototype.close = function () {
-    if (this.ctx && this.ctx.close) this.ctx.close();
+    this.wait = [];
+    if (this.ctx && this.ctx.close) {
+      try { this.ctx.close(); } catch (e) { /* 已經關了 */ }
+    }
     this.ctx = null;
   };
 
@@ -1169,6 +1209,14 @@
     this.send = send;
     this.hooks = hooks || {};
     this.live = false;
+    this.closed = false;
+    this.moveTimer = 0;
+    this.moveNext = null;
+    this.relX = 0;
+    this.relY = 0;
+    this.moveAt = -Infinity;
+    this.padTimer = 0;
+    this.padCount = 0;
     this.off = [];
     this.pads = {};
     this.touches = {};
@@ -1183,26 +1231,39 @@
       el.addEventListener(name, fn, { passive: false });
       self.off.push(function () { el.removeEventListener(name, fn, { passive: false }); });
     };
-    var move = null;
-    var rel = { x: 0, y: 0 };
-    var flushMove = function () {
-      if (move) { send(move); move = null; }
-      if (rel.x || rel.y) {
+    var flushMove = function (at) {
+      if (self.moveTimer) { clearTimeout(self.moveTimer); self.moveTimer = 0; }
+      var sent = false;
+      if (self.moveNext) { send(self.moveNext); self.moveNext = null; sent = true; }
+      if (self.relX || self.relY) {
         var v = msg(5, 0x10);
-        v.setInt16(1, clamp(rel.x, -32768, 32767), true);
-        v.setInt16(3, clamp(rel.y, -32768, 32767), true);
-        rel.x = rel.y = 0;
+        v.setInt16(1, clamp(self.relX, -32768, 32767), true);
+        v.setInt16(3, clamp(self.relY, -32768, 32767), true);
+        self.relX = self.relY = 0;
         send(v.buffer);
+        sent = true;
       }
+      if (sent) self.moveAt = typeof at === 'number' ? at : now();
     };
-    this.moveTimer = setInterval(function () { if (self.live) flushMove(); }, 8);
+    var queueMove = function () {
+      if (!self.live) return;
+      var at = now();
+      var delay = moveDelay(self.moveAt, at, MOVE_MERGE_MS);
+      if (!delay) { flushMove(at); return; }
+      if (self.moveTimer) return;
+      self.moveTimer = setTimeout(function () {
+        self.moveTimer = 0;
+        if (self.live) flushMove();
+      }, delay);
+    };
     var typing = function (e) { return e.target && e.target.tagName === 'INPUT'; };
     on(surface, 'mousemove', function (e) {
       if (self.mouseIgnored(e)) return;
       self.seen('mouse');
       if (!self.live) return;
-      if (pointerLockElement(document) === surface) { rel.x += e.movementX; rel.y += e.movementY; return; }
-      move = self.point(0x11, e.clientX, e.clientY);
+      if (pointerLockElement(document) === surface) { self.relX += e.movementX; self.relY += e.movementY; }
+      else self.moveNext = self.point(0x11, e.clientX, e.clientY);
+      queueMove();
     });
     var press = function (e, down) {
       if (!self.live) return;
@@ -1310,10 +1371,39 @@
       on(surface, 'pointercancel', pointer(4));
     }
     var release = function () { if (self.live) self.release(); };
+    var padEvent = function () { if (!self.closed && self.live) self.padWake(); };
     on(window, 'blur', release);
-    on(document, 'visibilitychange', function () { if (document.hidden) release(); });
-    this.padTimer = setInterval(function () { if (self.live && !document.hidden) self.poll(); }, 16);
+    on(document, 'visibilitychange', function () {
+      if (document.hidden) { release(); self.padStop(); }
+      else if (self.live) self.padWake();
+    });
+    on(window, 'gamepadconnected', padEvent);
+    on(window, 'gamepaddisconnected', padEvent);
   }
+  Input.prototype.padStop = function () {
+    if (this.padTimer) { clearTimeout(this.padTimer); this.padTimer = 0; }
+  };
+  Input.prototype.padSchedule = function () {
+    this.padStop();
+    var delay = padPollDelay(!!navigator.getGamepads, this.padCount, !this.closed && this.live && !document.hidden);
+    if (!delay) return;
+    var self = this;
+    this.padTimer = setTimeout(function () { self.padTimer = 0; self.padWake(); }, delay);
+  };
+  /** 有手把事件或回到前景時馬上輪詢一次，再照有沒有手把決定下一個間隔 */
+  Input.prototype.padWake = function () {
+    if (this.closed || !this.live || document.hidden) { this.padStop(); return; }
+    this.padStop();
+    this.poll();
+    if (this.closed || !this.live) return;
+    this.padSchedule();
+  };
+  Input.prototype.resetMove = function () {
+    if (this.moveTimer) { clearTimeout(this.moveTimer); this.moveTimer = 0; }
+    this.moveNext = null;
+    this.relX = this.relY = 0;
+    this.moveAt = -Infinity;
+  };
   Input.prototype.seen = function (kind) {
     if (kind === 'touch' || kind === 'pointer') this.counts.touch++;
     else if (kind === 'mouse') this.counts.mouse++;
@@ -1514,6 +1604,7 @@
     return v.buffer;
   };
   Input.prototype.release = function () {
+    this.resetMove();
     this.send(msg(1, 0x18).buffer);
     this.touches = {};
     this.padReset();
@@ -1524,16 +1615,24 @@
     if (!on) this.release();
     this.live = on;
     this.pads = {}; // 重新連線之後閘道那邊是空的，要重新登記
-    if (on) this.send(msg(1, 0x18).buffer);
+    if (on) {
+      this.send(msg(1, 0x18).buffer);
+      this.padWake();
+    } else {
+      this.padStop();
+      this.padCount = 0;
+    }
   };
   Input.prototype.poll = function () {
-    if (!navigator.getGamepads) return;
-    var list = navigator.getGamepads();
+    if (!navigator.getGamepads) { this.padCount = 0; return; }
+    var list = navigator.getGamepads() || [];
     var here = {};
     var mask = 0;
     var i;
     var k;
     for (i = 0; i < list.length; i++) if (list[i] && list[i].connected !== false && list[i].index < 4) here[list[i].index] = list[i];
+    this.padCount = 0;
+    for (k in here) this.padCount++;
     for (k in this.pads) if (here[k]) mask |= 1 << k;
     for (k in this.pads) {
       if (here[k]) continue;
@@ -1583,9 +1682,10 @@
     }
   };
   Input.prototype.close = function () {
+    this.closed = true;
     this.setLive(false);
-    clearInterval(this.moveTimer);
-    clearInterval(this.padTimer);
+    this.padStop();
+    this.resetMove();
     this.off.forEach(function (f) { f(); });
   };
 
@@ -1729,6 +1829,17 @@
       stats: {}, statsAt: 0, decMode: '', checkAt: 0,
       good: 0, prevTime: null, progressAt: 0, lastTime: 0,
     };
+    var rtcTimer = 0;
+    /** 有 PeerConnection 才排直連檢查；關掉或換路（closeRtc）就停，重連有新 offer 再開 */
+    function syncRtcTimer() {
+      var delay = rtcCheckDelay(!!rtc.pc, ended);
+      if (delay) {
+        if (!rtcTimer) rtcTimer = setInterval(rtcCheck, delay);
+      } else if (rtcTimer) {
+        clearInterval(rtcTimer);
+        rtcTimer = 0;
+      }
+    }
 
     function setClass(el, name, on) {
       if (on) {
@@ -1837,7 +1948,7 @@
       broken: function () { finish(t('decodeFail')); },
       playBlocked: function () { showBlocked(); },
     });
-    if (!canMse) player.packet = function () {}; // 沒有 MSE：WebSocket 影像不進 Player，不建 MediaSource
+    if (!canMse) { player.packet = function () {}; player.setChase(false); } // 沒有 MSE：WebSocket 影像不進 Player，不建 MediaSource、也不追趕
     var input = new Input(surface, video, function (b) { if (ws && ws.readyState === 1) ws.send(b); }, function () { finish(); }, {
       mode: function () { return settings.touch; },
       onInput: sawInput,
@@ -2011,6 +2122,7 @@
         return;
       }
       rtc.pc = pc;
+      syncRtcTimer();
       var gen = ++rtc.gen;
       rtc.pendingIce = [];
       rtc.attached = false;
@@ -2111,6 +2223,7 @@
       setClass(rtcVideo, 'front', false);
       setClass(rtcVideo, 'live', false);
       setClass(video, 'back', false);
+      syncRtcTimer();
     }
 
     function sendFeedback() {
@@ -2352,6 +2465,7 @@
       stableMs = 0;
       stableAt = 0;
       climbSaved = false;
+      player.setChase(canMse); // 退回 MSE 要恢復追趕；直連專用（沒有 MSE）不排
       if (needKey) askKey();
       if (was && needKey) sendFeedback();
     }
@@ -2616,7 +2730,6 @@
       }
       sendFeedback();
     }, TICK_MS);
-    var rtcTimer = setInterval(rtcCheck, RTC_CHECK_MS);
     var report = setInterval(function () {
       sampleStats();
       var at = now();
@@ -2651,7 +2764,7 @@
       ended = true;
       if (seenPicture) storeFit(via, stableMs >= FIT_CLIMB_MS);
       clearInterval(tick);
-      clearInterval(rtcTimer);
+      if (rtcTimer) { clearInterval(rtcTimer); rtcTimer = 0; }
       clearInterval(report);
       clearTimeout(retry);
       clearTimeout(pictureTimer);
@@ -2690,6 +2803,7 @@
     rtcCanUse: rtcCanUse, rtcVideoCanUse: rtcVideoCanUse, playbackMode: playbackMode, rtcFailureAction: rtcFailureAction, rtcFailText: rtcFailText,
     offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
     rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures, rtcAway: rtcAway,
+    moveDelay: moveDelay, padPollDelay: padPollDelay, chaseDelay: chaseDelay, rtcCheckDelay: rtcCheckDelay,
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,
     isBackKey: isBackKey, playRefused: playRefused, pickText: pickText, tapStartText: tapStartText, parseStrings: parseStrings,
