@@ -937,7 +937,7 @@ namespace rtsp_stream {
       // send /cancel on graceful exit) + existing proc.terminate() /
       // proc.detach() in /cancel + /launch?takeover=1 handlers for normal
       // cleanup.  Abnormal-disconnect coverage TBD via a timeout-based
-      // mechanism (TODO §M.1.f follow-up).
+      // mechanism.
     }
 
     /**

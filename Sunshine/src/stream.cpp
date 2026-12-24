@@ -9047,8 +9047,8 @@ namespace stream {
         // codecs with bigger per-frame packet counts (HEVC 1440p120 = 27-30
         // packets/frame after FEC), this burst rate appears to overrun the
         // client RX path: client sees ~50% UDP drop on that exact session
-        // even with SO_RCVBUF raised to 11 MB (verified — see TODO §J HEVC
-        // 1440p server-cap diagnosis).  Smooth pacing instead at the actual
+        // even with SO_RCVBUF raised to 11 MB (verified).
+        // Smooth pacing instead at the actual
         // stream bitrate × 1.25 (25% headroom for FEC + retransmits) so a
         // frame's packets get spread across the full inter-frame interval.
         // For 57 Mbps stream + 1500 B blocks: 57M × 1.25 / 8 / 1500 / 1000 =

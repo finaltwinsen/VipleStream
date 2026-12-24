@@ -5877,17 +5877,16 @@ namespace video {
   }  // namespace
 
   bool validate_encoder(encoder_t &encoder, bool expect_failure, int capture_source, const vr_probe_shape_t *shape) {
-    // M1b S1-09（§C.6 第 3 點）：VR 探測不碰 output——display_vr_t 只在 adapter 上建 device，
-    // 所以不做 output 對映，也不印 §K.dd.select 的警告（那是桌面顯示器的診斷）。
+    // M1b S1-09：VR 探測不碰 output——display_vr_t 只在 adapter 上建 device，
+    // 所以不做 output 對映，也不印顯示器映射失敗的警告（那是桌面顯示器的診斷）。
     const bool vr_probe = capture_source == 1;
     const auto output_name {vr_probe ? std::string {} : display_device::map_output_name(config::video.output_name)};
     std::shared_ptr<platf::display_t> disp;
 
-    // VipleStream §K.dd.select: 映射失敗時 output_name 會是空字串，而 reset_display 把
+    // VipleStream：映射失敗時 output_name 會是空字串，而 reset_display 把
     // 空字串當成「用預設顯示器」→ 編碼器探測會對著錯的螢幕跑，且上游完全不出聲。
     // 編碼器能力大多是 GPU 層級（與哪台螢幕無關），所以這裡刻意只加診斷、不改行為：
-    // 要不要因此讓探測失敗是行為決策（可能讓本來能串流的主機變成「找不到編碼器」），
-    // 留待 docs/TODO.md 的 §K.dd.select 條目決定。
+    // 要不要因此讓探測失敗是行為決策（可能讓本來能串流的主機變成「找不到編碼器」）。
     // 實測修正：dd_configuration_option 非 disabled 時，Sunshine 會在 /launch 才把目標
     // 顯示器啟用（例如虛擬顯示器平常是 inactive），所以啟動期的探測本來就會
     // 落在預設顯示器 —— 那是設計如此，不是設定錯。若這時也警告，正確設定的

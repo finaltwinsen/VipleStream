@@ -2,7 +2,7 @@
  * @file src/platform/windows/steam_scanner.h
  * @brief Scan a local Steam installation for installed games + login users.
  *
- * Phase 2 of the Steam auto-import feature (see docs/TODO.md §H). Read-only
+ * Phase 2 of the Steam auto-import feature. Read-only
  * scan — never writes to Steam's files or registry. Output is a flat
  * `SteamScanResult` that the caller (process.cpp) converts into
  * `proc::ctx_t` entries to merge into the live apps list.
