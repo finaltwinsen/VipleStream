@@ -15,6 +15,7 @@
 
 #include "Limelight-internal.h"
 #include "VrMultiLink.h"
+#include "VrMultiLinkPair.h"
 
 #ifdef VIPLE_MPQUIC
 
@@ -49,6 +50,8 @@
 #define VRML_HOTADD_ACK_MS        1000
 #define VRML_PEND_PUB_VIDEO       1u  // §REVIEW-1118B：pendPub 的影像 bit。接收執行緒換檔時設上，abort 看到就不得關
 #define VRML_PEND_PUB_AUDIO       2u
+// §ML-PAIR：優先配到不同 server 位址的連線，等這麼久還沒收到 PONG 就退回舊配法（不影響主連線開場）。
+#define VRML_PAIR_FALLBACK_MS     1500
 #define VRML_STATS_INTERVAL_MS    10000
 #define VRML_REPOLL_EVERY         16     // 連續收這麼多個封包就重新看一次其他 socket，免得一條連線的積壓擋住另一條
 #define VRML_RUN_IDLE_US          20000  // 這麼久沒有下一個封包：這一幀在這條連線算結束了（約兩個幀週期，server 也只留這麼久）
@@ -106,6 +109,8 @@ typedef struct _VRML_LINK {
     uint16_t pendingLocalVideoPort;
     uint16_t pendingLocalAudioPort;
     char pendingIfName[LC_NETIF_MAX_NAME]; // §REVIEW-1103：重綁目標網卡名稱，commit 時寫回 ifName
+    uint32_t fallbackServerBe;    // §ML-PAIR：新配對失效時要退回的舊配法 server 位址（網路位元組序；0＝沒有）
+    uint64_t pairAtMs;            // §ML-PAIR：這一場開始送 HELLO／PING 的時刻（退回逾時從這裡算）
     volatile uint32_t pendingGen; // 這次重綁的世代（ping 執行緒寫，control 執行緒讀）
     uint64_t activateAtMs;        // READY OK、activateGen 已設定的時間（ack 的等待從這裡算）
     bool ackWarned;
@@ -650,27 +655,67 @@ int vrmlPrepare(void) {
     }
     VRML_RELEASE_FENCE();
 
-    for (i = 0; i < ifCount; i++) {
-        uint32_t ifBe;
-        if (!ifs[i].up || ifs[i].family != AF_INET || ifs[i].type == LC_NETIF_TYPE_LOOPBACK) {
-            continue;
-        }
+    // §ML-PAIR：其他網卡只配「和這張網卡同子網路」的 server 位址；同一子網路優先挑還沒被其他連線
+    // 用掉的 server 位址（主連線的配對不動）。選到不同位址時記下舊配法，連不到再退回（見 pairFallbackService）。
+    {
+        VRMLP_IFACE pairIfs[VRMLP_MAX_IFACES];
+        int pairIfaceIdx[VRMLP_MAX_IFACES];
+        uint32_t serversHost[VRMLP_MAX_SERVERS];
+        VRMLP_PAIR pairs[VRMLP_MAX_IFACES];
+        int pairIfCount = 0;
+        int serverHostCount = 0;
+        int p;
+
+        for (i = 0; i < ifCount && pairIfCount < VRMLP_MAX_IFACES; i++) {
+            uint32_t ifBe;
+            if (!ifs[i].up || ifs[i].family != AF_INET || ifs[i].type == LC_NETIF_TYPE_LOOPBACK) {
+                continue;
+            }
 #ifdef __linux__
-        // USB 網路 gadget（usb0／rndis0／ncm0）目前一有 UDP 流量就卡死、要實體重插（docs/steam_frame_client.md §8.7），
-        // 觸發條件定位之前不拿來當連線
-        if (strncmp(ifs[i].name, "usb", 3) == 0 || strncmp(ifs[i].name, "rndis", 5) == 0 || strncmp(ifs[i].name, "ncm", 3) == 0) {
-            Limelog("[VIPLE-VR-LINK] skipping '%s' (USB network link is not used for multi-link)\n", ifs[i].name);
-            continue;
-        }
+            // USB 網路 gadget（usb0／rndis0／ncm0）目前一有 UDP 流量就卡死、要實體重插（docs/steam_frame_client.md §8.7），
+            // 觸發條件定位之前不拿來當連線
+            if (strncmp(ifs[i].name, "usb", 3) == 0 || strncmp(ifs[i].name, "rndis", 5) == 0 || strncmp(ifs[i].name, "ncm", 3) == 0) {
+                Limelog("[VIPLE-VR-LINK] skipping '%s' (USB network link is not used for multi-link)\n", ifs[i].name);
+                continue;
+            }
 #endif
-        ifBe = ((struct sockaddr_in*)&ifs[i].addr)->sin_addr.s_addr;
-        if (ifBe == localBe) {
-            continue;
+            ifBe = ((struct sockaddr_in*)&ifs[i].addr)->sin_addr.s_addr;
+            if (ifBe == localBe) {
+                continue;
+            }
+            pairIfaceIdx[pairIfCount] = i;
+            pairIfs[pairIfCount].addr = ntohl(ifBe);
+            pairIfs[pairIfCount].prefix_len = ifs[i].prefixLen;
+            pairIfCount++;
         }
-        for (c = 0; c < candidateCount; c++) {
-            if (sameSubnet4(ifBe, candidates[c], ifs[i].prefixLen)) {
-                addLink(ifBe, candidates[c], ifs[i].name, false);
-                break;
+        for (c = 0; c < candidateCount && serverHostCount < VRMLP_MAX_SERVERS; c++) {
+            serversHost[serverHostCount++] = ntohl(candidates[c]);
+        }
+        vrmlp_plan_pairs(pairIfs, pairIfCount, serversHost, serverHostCount, ntohl(serverBe), pairs);
+        for (p = 0; p < pairIfCount; p++) {
+            uint32_t ifBe;
+            uint32_t chosenBe;
+            if (pairs[p].iface < 0) {
+                continue;
+            }
+            i = pairIfaceIdx[p];
+            ifBe = ((struct sockaddr_in*)&ifs[i].addr)->sin_addr.s_addr;
+            chosenBe = htonl(pairs[p].server);
+            if (!addLink(ifBe, chosenBe, ifs[i].name, false)) {
+                continue;
+            }
+            if (pairs[p].fallback != pairs[p].server) {
+                char chosenStr[INET_ADDRSTRLEN];
+                char fallbackStr[INET_ADDRSTRLEN];
+                struct in_addr chosenAddr;
+                struct in_addr fallbackAddr;
+                links[linkCount - 1].fallbackServerBe = htonl(pairs[p].fallback);
+                chosenAddr.s_addr = chosenBe;
+                fallbackAddr.s_addr = links[linkCount - 1].fallbackServerBe;
+                inet_ntop(AF_INET, &chosenAddr, chosenStr, sizeof(chosenStr));
+                inet_ntop(AF_INET, &fallbackAddr, fallbackStr, sizeof(fallbackStr));
+                Limelog("[VIPLE-VR-LINK] link %d: '%s' paired to a different server address %s (old pairing %s); falls back if unreachable\n",
+                        (int)links[linkCount - 1].id, ifs[i].name, chosenStr, fallbackStr);
             }
         }
     }
@@ -1462,6 +1507,39 @@ static void hotaddHelloRetries(uint64_t nowMs) {
     }
 }
 
+// §ML-PAIR：新配對選了和舊規則不同的 server 位址時，先照新位址直接連。等滿 VRML_PAIR_FALLBACK_MS 還沒收到
+// 任何 PONG（或 server 直接拒絕）就在背景把這條重綁回舊配法；主連線不經過這裡，開場不會多等。
+static void pairFallbackService(uint64_t nowMs) {
+    int i;
+
+    for (i = 0; i < linkCount; i++) {
+        VRML_LINK* L = &links[i];
+        uint32_t fallbackBe;
+        VRML_CAND cand;
+
+        if (!vrmlp_should_fallback(L->fallbackServerBe != 0, L->primary, L->pending, L->ready,
+                                   L->lastPongMs != 0, L->refused, (hubCaps & VIPLE_VR_LINK_F_HOTADD) != 0,
+                                   nowMs, L->pairAtMs, (uint64_t)VRML_PAIR_FALLBACK_MS)) {
+            continue;
+        }
+        fallbackBe = L->fallbackServerBe;
+        L->fallbackServerBe = 0;  // 只試一次舊配法，失敗不反覆送 HELLO
+        memset(&cand, 0, sizeof(cand));
+        cand.valid = true;
+        cand.localBe = L->local.sin_addr.s_addr;
+        cand.serverBe = fallbackBe;
+        snprintf(cand.ifName, sizeof(cand.ifName), "%s", L->ifName);
+        if (hotaddStartRebind(L, &cand, nowMs)) {
+            Limelog("[VIPLE-VR-LINK] link %d: server %08x unreachable, falling back to old pairing %08x\n",
+                    (int)L->id, (unsigned)ntohl(L->serverV.sin_addr.s_addr), (unsigned)ntohl(fallbackBe));
+        }
+        else {
+            Limelog("[VIPLE-VR-LINK] link %d: could not start fallback to old pairing %08x\n",
+                    (int)L->id, (unsigned)ntohl(fallbackBe));
+        }
+    }
+}
+
 static void PingThreadProc(void* context) {
     uint64_t lastStatsMs = PltGetMillis();
     int scanTick = 0;
@@ -1473,6 +1551,7 @@ static void PingThreadProc(void* context) {
 
         hotaddServicePending(nowMs);
         hotaddHelloRetries(nowMs);
+        pairFallbackService(nowMs);
         if ((hubCaps & VIPLE_VR_LINK_F_HOTADD) && ++scanTick >= VRML_HOTADD_SCAN_EVERY) {
             scanTick = 0;
             hotaddScan(nowMs);
@@ -1554,6 +1633,7 @@ void vrmlStart(void) {
         for (i = 0; i < linkCount; i++) {
             links[i].lastHelloMs = nowMs;
             links[i].helloTries = 1;
+            links[i].pairAtMs = nowMs;
         }
     }
     if (PltCreateThread("VrLinkPing", PingThreadProc, NULL, &pingThread) != 0) {
