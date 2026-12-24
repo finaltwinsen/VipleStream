@@ -108,13 +108,13 @@ static inline int vrmlp_plan_pairs(const VRMLP_IFACE *ifs, int n_if,
 
 /**
  * @brief 這條配到不同 server 位址的連線該不該退回舊配法。
- * 只在協商了熱插拔（server 能同 id 重綁）、這條不是主連線、沒有正在重綁、還沒收到任何 PONG 時考慮；
+ * 只在協商了熱插拔（server 能同 id 重綁）、這條不是主連線、沒有正在重綁、介面還在、還沒收到任何 PONG 時考慮；
  * server 已拒絕或等滿 timeout_ms 才算連不到。開場不等待、不探測：先照新配對直接連，逾時才在背景退回。
  */
 static inline bool vrmlp_should_fallback(bool has_fallback, bool primary, bool pending, bool ready,
-                                         bool pong_seen, bool refused, bool hotadd_agreed,
+                                         bool pong_seen, bool refused, bool hotadd_agreed, bool if_gone,
                                          uint64_t now_ms, uint64_t since_ms, uint64_t timeout_ms) {
-    if (!has_fallback || primary || pending || pong_seen || !hotadd_agreed) {
+    if (!has_fallback || primary || pending || if_gone || pong_seen || !hotadd_agreed) {
         return false;
     }
     if (refused) {
@@ -268,4 +268,14 @@ static inline VRMLP_FB_STEP vrmlp_fallback_step(VRMLP_FALLBACK* fb, uint64_t now
 /// 呼叫端收到 LAUNCH 後開 socket／送 HELLO 失敗（例如暫時開不起 socket）：和一次失敗的嘗試一樣處理。
 static inline VRMLP_FB_STEP vrmlp_fallback_launch_failed(VRMLP_FALLBACK* fb, uint64_t now_ms) {
     return vrmlp_fallback_schedule_retry(fb, now_ms);
+}
+
+/// 網卡消失時取消進行中的退回流程，並把目標位址還給 fallbackServerBe：
+/// 停在這裡只會對著不存在的本機位址重試；等網卡回來（同一個本機位址）再從頭計時。
+static inline uint32_t vrmlp_fallback_resume_on_if_gone(uint32_t fallback_be, VRMLP_FALLBACK* fb) {
+    if (fallback_be == 0 && vrmlp_fallback_active(fb)) {
+        fallback_be = fb->target;
+    }
+    vrmlp_fallback_clear(fb);
+    return fallback_be;
 }

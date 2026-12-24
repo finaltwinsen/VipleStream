@@ -1376,7 +1376,10 @@ static void hotaddScan(uint64_t nowMs) {
             if (!L->ifGone) {
                 L->ifGone = true;
                 L->ifGoneAtMs = nowMs;
-                vrmlp_fallback_clear(&L->pairFallback);  // 介面不見了，退回同一個介面沒有意義
+                // 介面不見了：進行中的退回先取消，目標位址留著等介面回來再重新計時。
+                L->fallbackServerBe = vrmlp_fallback_resume_on_if_gone(L->fallbackServerBe, &L->pairFallback);
+                L->pairAtMs = 0;
+                L->lastPingSentMs = 0;
                 Limelog("[VIPLE-VR-LINK] hot-add link %d: interface '%s' is gone; PING paused\n", (int)L->id, L->ifName);
             }
         }
@@ -1551,7 +1554,7 @@ static void pairFallbackService(uint64_t nowMs) {
             }
             if (!vrmlp_should_fallback(L->fallbackServerBe != 0, L->primary, L->pending, L->ready,
                                        L->lastPongMs != 0, L->refused, (hubCaps & VIPLE_VR_LINK_F_HOTADD) != 0,
-                                       nowMs, L->pairAtMs, (uint64_t)VRML_PAIR_FALLBACK_MS)) {
+                                       L->ifGone, nowMs, L->pairAtMs, (uint64_t)VRML_PAIR_FALLBACK_MS)) {
                 continue;
             }
             {

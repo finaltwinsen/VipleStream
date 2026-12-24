@@ -189,7 +189,7 @@ private:
         }
         if (fb_.phase == VRMLP_FB_IDLE) {
             if (fallbackBe_ != 0 &&
-                vrmlp_should_fallback(true, false, pending_, ready_, lastPongMs_ != 0, refused_, cfg_.hotaddAgreed,
+                vrmlp_should_fallback(true, false, pending_, ready_, lastPongMs_ != 0, refused_, cfg_.hotaddAgreed, false,
                                       now, pairAtMs_, kPairFallbackMs)) {
                 const uint32_t target = fallbackBe_;
                 fallbackBe_ = 0;

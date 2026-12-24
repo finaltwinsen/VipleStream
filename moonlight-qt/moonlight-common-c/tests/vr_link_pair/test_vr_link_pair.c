@@ -193,29 +193,32 @@ static void testFallbackTimerStart(void) {
     CHECK(vrmlp_pair_timer_on_ping(t0, true, false, t0 + 250) == t0);
     CHECK(vrmlp_pair_timer_on_ping(t0, false, false, t0 + 250) == t0);
     const uint64_t since = vrmlp_pair_timer_on_ping(0, true, false, t0);
-    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, true, t0 + 1499, since, 1500));
-    CHECK(vrmlp_should_fallback(true, false, false, true, false, false, true, t0 + 1500, since, 1500));
+    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, true, false, t0 + 1499, since, 1500));
+    CHECK(vrmlp_should_fallback(true, false, false, true, false, false, true, false, t0 + 1500, since, 1500));
 }
 
 static void testFallbackDecision(void) {
     const uint64_t t0 = 10000;
     // 沒有 fallback／主連線／重綁中／已收過 PONG／沒協商熱插拔：都不退回
-    CHECK(!vrmlp_should_fallback(false, false, false, true, false, false, true, t0 + 5000, t0, 1500));
-    CHECK(!vrmlp_should_fallback(true, true, false, true, false, false, true, t0 + 5000, t0, 1500));
-    CHECK(!vrmlp_should_fallback(true, false, true, true, false, false, true, t0 + 5000, t0, 1500));
-    CHECK(!vrmlp_should_fallback(true, false, false, true, true, false, true, t0 + 5000, t0, 1500));
-    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, false, t0 + 5000, t0, 1500));
+    CHECK(!vrmlp_should_fallback(false, false, false, true, false, false, true, false, t0 + 5000, t0, 1500));
+    CHECK(!vrmlp_should_fallback(true, true, false, true, false, false, true, false, t0 + 5000, t0, 1500));
+    CHECK(!vrmlp_should_fallback(true, false, true, true, false, false, true, false, t0 + 5000, t0, 1500));
+    CHECK(!vrmlp_should_fallback(true, false, false, true, true, false, true, false, t0 + 5000, t0, 1500));
+    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, false, false, t0 + 5000, t0, 1500));
 
     // 已 Ready、時鐘走滿才退回；邊界剛好等於 timeout 算到
-    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, true, t0 + 1499, t0, 1500));
-    CHECK(vrmlp_should_fallback(true, false, false, true, false, false, true, t0 + 1500, t0, 1500));
+    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, true, false, t0 + 1499, t0, 1500));
+    CHECK(vrmlp_should_fallback(true, false, false, true, false, false, true, false, t0 + 1500, t0, 1500));
     // 還沒 Ready 不因逾時就重綁（等 server 的 LINK_READY，避免和晚到的回覆打架）
-    CHECK(!vrmlp_should_fallback(true, false, false, false, false, false, true, t0 + 5000, t0, 1500));
+    CHECK(!vrmlp_should_fallback(true, false, false, false, false, false, true, false, t0 + 5000, t0, 1500));
     // 被 server 直接拒絕：不用等 timeout，可以立刻換舊配法
-    CHECK(vrmlp_should_fallback(true, false, false, false, false, true, true, t0 + 1, t0, 1500));
+    CHECK(vrmlp_should_fallback(true, false, false, false, false, true, true, false, t0 + 1, t0, 1500));
     // 時鐘倒退／沒起點不亂觸發
-    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, true, t0 + 5000, t0 + 6000, 1500));
-    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, true, t0 + 5000, 0, 1500));
+    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, true, false, t0 + 5000, t0 + 6000, 1500));
+    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, true, false, t0 + 5000, 0, 1500));
+    // 網卡不見了：不管逾時或被拒絕都不退回（等網卡回來再重新計時）
+    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, true, true, t0 + 5000, t0, 1500));
+    CHECK(!vrmlp_should_fallback(true, false, false, false, false, true, true, true, t0 + 1, t0, 1500));
 }
 
 // 亂數比對：fallback 一定要等於舊規則的「第一個同網段候選」；選到的 server 一定同網段；
@@ -359,7 +362,23 @@ static void testFallbackRetrySchedule(void) {
     CHECK(vrmlp_fallback_step(&fb, fb.atMs + 10, false, true) == VRMLP_FB_STEP_NONE);
     CHECK(!vrmlp_fallback_active(&fb));
     // 主連線不進退回流程
-    CHECK(!vrmlp_should_fallback(true, true, false, true, false, false, true, 999999, 1, 1500));
+    CHECK(!vrmlp_should_fallback(true, true, false, true, false, false, true, false, 999999, 1, 1500));
+
+    // 網卡消失：進行中的退回取消，目標位址還給 fallbackServerBe，等網卡回來再退回
+    VRMLP_FALLBACK gone;
+    memset(&gone, 0, sizeof(gone));
+    vrmlp_fallback_begin(&gone, target, 1000, 0);
+    CHECK(vrmlp_fallback_active(&gone));
+    CHECK(vrmlp_fallback_resume_on_if_gone(0, &gone) == target);
+    CHECK(!vrmlp_fallback_active(&gone));
+    CHECK(gone.target == 0 && gone.phase == VRMLP_FB_IDLE);
+    // 已經有舊配法位址時不覆蓋；沒在退回中也不動 target
+    CHECK(vrmlp_fallback_resume_on_if_gone(IP(10, 0, 0, 1), &gone) == IP(10, 0, 0, 1));
+    vrmlp_fallback_begin(&gone, target, 1000, 0);
+    CHECK(vrmlp_fallback_resume_on_if_gone(IP(10, 0, 0, 1), &gone) == IP(10, 0, 0, 1));
+    CHECK(!vrmlp_fallback_active(&gone));
+    // 安全處理 NULL
+    CHECK(vrmlp_fallback_resume_on_if_gone(0, NULL) == 0);
 }
 
 int main(void) {
