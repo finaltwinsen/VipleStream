@@ -134,9 +134,7 @@ public:
 
     enum FrucBackend
     {
-        // 設定檔存的是整數，數值不可位移。載入後只會是 4 或 5（frucbackendmigrate.h），0、1 留給還沒拿掉的舊程式編譯用
-        FB_GENERIC = 0,
-        FB_NVIDIA_OF = 1,
+        // 設定檔存的是整數，數值不可位移。載入後只會是 4 或 5（frucbackendmigrate.h）
         FB_SERVER_ASSIST = 4,     // 補幀：主機算向量，這裡只做位移＋混合（內插，多半格延遲）
         FB_SERVER_ASSIST_LL = 5,  // 補幀（較低延遲）：往前推算，不多加延遲，遮蔽邊緣較差
     };
@@ -169,14 +167,6 @@ public:
     };
     Q_ENUM(RendererSelection);
 
-    enum FrucQuality
-    {
-        FQ_QUALITY,      // Best visual quality, higher GPU load
-        FQ_BALANCED,     // Recommended: quality/performance balance
-        FQ_PERFORMANCE,  // Lowest latency, suitable for iGPU
-    };
-    Q_ENUM(FrucQuality);
-
     // §UPSCALE-2D（2026-12-02）— 串流解析度低於視窗／螢幕時的空間放大方式。
     // 只有真的在放大（來源 < 目標）才會有額外成本；等比或縮小一律走原本的
     // 雙線性快路徑，不受這個設定影響。
@@ -191,19 +181,6 @@ public:
         US_QUALITY = 2,
     };
     Q_ENUM(UpscalingMode);
-
-    // §J.3.e.2.i.11 (v1.4.66) — cross-hardware FRUC auto-tier 分級。
-    // VkFrucRenderer 啟動時保留的 GPU 分級欄位（§NO-RIFE 2026-12-21 移除 RIFE 推論後，
-    // 執行期統一在 T-1..T2 之間依延遲自動升降）。
-    enum VkfrucGpuTier
-    {
-        VGT_UNKNOWN     = 0,
-        VGT_ENTRY       = 1,
-        VGT_PERFORMANCE = 2,
-        VGT_BALANCED    = 3,
-        VGT_QUALITY     = 4,
-    };
-    Q_ENUM(VkfrucGpuTier);
 
     // VipleStream editorial design variant selector.
     // DV_SAFE — quiet editorial grid (thin rules, monospace meta, 8pt-row layouts)
@@ -279,18 +256,10 @@ public:
     Q_PROPERTY(RendererSelection rendererSelection MEMBER rendererSelection NOTIFY rendererSelectionChanged)
     // §F6 — Linux 視訊 frontend（只決定 frontend，不影響 decoder cascade）
     Q_PROPERTY(LinuxVideoFrontend linuxVideoFrontend MEMBER linuxVideoFrontend NOTIFY linuxVideoFrontendChanged)
-    Q_PROPERTY(FrucQuality frucQuality MEMBER frucQuality NOTIFY frucQualityChanged)
     // §UPSCALE-2D — 串流解析度低於顯示時的空間放大品質（見 UpscalingMode）
     Q_PROPERTY(UpscalingMode upscalingMode MEMBER upscalingMode NOTIFY upscalingModeChanged)
-    // vkfrucEnableTriple＝補幀三倍（鍵名沿用舊的）。frucQuality、vkfrucEnableNvOf、vkfrucPassiveMode、vkfrucDetected*、
-    // vkfrucBenchmarkNs、vkfrucEdgeMvThreshold 不再存進設定檔、也沒有介面，一律是預設值；還有舊程式引用，之後一起刪
-    Q_PROPERTY(bool vkfrucEnableNvOf MEMBER vkfrucEnableNvOf NOTIFY vkfrucEnableNvOfChanged)
+    // vkfrucEnableTriple＝補幀三倍（鍵名沿用舊的）
     Q_PROPERTY(bool vkfrucEnableTriple MEMBER vkfrucEnableTriple NOTIFY vkfrucEnableTripleChanged)
-    Q_PROPERTY(bool vkfrucPassiveMode MEMBER vkfrucPassiveMode NOTIFY vkfrucPassiveModeChanged)
-    Q_PROPERTY(VkfrucGpuTier vkfrucDetectedTier MEMBER vkfrucDetectedTier NOTIFY vkfrucDetectedTierChanged)
-    Q_PROPERTY(QString vkfrucDetectedGpuName MEMBER vkfrucDetectedGpuName NOTIFY vkfrucDetectedGpuNameChanged)
-    Q_PROPERTY(qint64 vkfrucBenchmarkNs MEMBER vkfrucBenchmarkNs NOTIFY vkfrucBenchmarkNsChanged)
-    Q_PROPERTY(float vkfrucEdgeMvThreshold MEMBER vkfrucEdgeMvThreshold NOTIFY vkfrucEdgeMvThresholdChanged)
     Q_PROPERTY(DesignVariant designVariant MEMBER designVariant NOTIFY designVariantChanged)
     Q_PROPERTY(AppSortMode appSortMode MEMBER appSortMode NOTIFY appSortModeChanged)
     Q_PROPERTY(QString relayUrl MEMBER relayUrl NOTIFY relayUrlChanged)
@@ -380,16 +349,8 @@ public:
     FrucBackend frucBackend;
     RendererSelection rendererSelection;  // §J.3.e.2.i — D3D11 vs Vulkan renderer
     LinuxVideoFrontend linuxVideoFrontend; // §F6 — Linux frontend（auto/vulkan/egl）
-    FrucQuality frucQuality = FQ_BALANCED;
     UpscalingMode upscalingMode; // §UPSCALE-2D — 低於顯示解析度時的空間放大品質
     bool vkfrucEnableTriple;   // 補幀三倍（一張真實畫面補兩張）；關＝兩倍
-    // 以下不再載入也不再存檔，永遠是這裡的值（見上面 Q_PROPERTY 的說明）
-    bool vkfrucEnableNvOf = true;
-    bool vkfrucPassiveMode = false;
-    VkfrucGpuTier vkfrucDetectedTier = VGT_UNKNOWN;
-    QString       vkfrucDetectedGpuName;
-    qint64        vkfrucBenchmarkNs = 0;
-    float         vkfrucEdgeMvThreshold = 8.0f;
     DesignVariant designVariant;
     AppSortMode appSortMode;
     QString relayUrl;      // VipleStream: signaling relay WebSocket URL
@@ -610,15 +571,8 @@ signals:
     void frucBackendChanged();
     void rendererSelectionChanged();
     void linuxVideoFrontendChanged();
-    void frucQualityChanged();
     void upscalingModeChanged();
-    void vkfrucEnableNvOfChanged();
     void vkfrucEnableTripleChanged();
-    void vkfrucPassiveModeChanged();
-    void vkfrucDetectedTierChanged();
-    void vkfrucDetectedGpuNameChanged();
-    void vkfrucBenchmarkNsChanged();
-    void vkfrucEdgeMvThresholdChanged();
     void designVariantChanged();
     void appSortModeChanged();
     void relayUrlChanged();
