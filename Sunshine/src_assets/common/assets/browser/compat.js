@@ -1895,6 +1895,9 @@
     this.padStop();
     this.resetMove();
     this.off.forEach(function (f) { f(); });
+    this.off = [];
+    this.touches = {};
+    this.pads = {};
   };
 
   // ---- 一場串流 ----
@@ -2347,9 +2350,9 @@
     function handleIce(m) {
       if (rtc.refused || !m || !m.c) return;
       var c = { candidate: m.c, sdpMid: m.mid || '0' };
-      if (!rtc.pc) { rtc.pendingIce.push(c); return; }
+      if (!rtc.pc) { if (rtc.pendingIce.length < 64) rtc.pendingIce.push(c); return; }
       if (rtc.pc.remoteDescription) addCandidate(rtc.pc, rtc.gen, c);
-      else rtc.pendingIce.push(c);
+      else if (rtc.pendingIce.length < 64) rtc.pendingIce.push(c);
     }
 
     function attachRtcTrack(track, pc, gen, fallbackStream) {
@@ -2499,9 +2502,13 @@
       rtc.active = false;
       rtc.attached = false;
       rtc.attachAt = 0;
+      if (rtc.track) rtc.track.onended = null;
       rtc.track = null;
       rtc.stream = null;
       rtc.pendingIce = [];
+      rtc.early = [];
+      clearTimeout(rtc.earlyTimer);
+      rtc.earlyTimer = 0;
       rtc.stats = {};
       rtc.decMode = '';
       rtc.good = 0;
