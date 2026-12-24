@@ -584,6 +584,11 @@ arm64 Flatpak 的 release 一定要，見 §8）。建完核對產物版號和 `
   offscreen 平台而 abort。打包後確認 `usr/plugins/platforms/libqoffscreen.so` 存在。
 - 有裝 `fonts-noto-cjk` 就會把 CJK 字型包進去，沒裝就用系統 fontconfig。
 
+**Client AppImage 舊發行版容器測試**：建好 AppImage 後，用 `bash moonlight-qt/tests/portable_client/run_appimage_containers.sh [--timeout 秒] <AppImage 路徑>`
+在乾淨的 Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora latest、Arch latest 容器同時驗證（七個預設映像，需 podman 或 docker；命令列最後可再指定映像）。
+容器沒有 FUSE，腳本用 `--appimage-extract` 解到容器自己的暫存目錄，只安裝缺少且在白名單內的系統函式庫套件並記錄清單；再以一般使用者把 `--version`／`--help` 各跑兩次、以 `QT_QPA_PLATFORM=offscreen` 開主介面 10 秒，並檢查每個 ELF 的 ldd 沒有 `not found`、GLIBC／GLIBCXX 不超過 22.04 的 2.35／3.4.29、QML 沒有缺模組訊息。
+離線邏輯（表格彙整、逾時、白名單、版號比較、套件對應）可用 `bash moonlight-qt/tests/portable_client/test_run_appimage_containers.sh` 與 `bash moonlight-qt/tests/portable_client/test_appimage_container_logic.sh` 在 Git Bash 跑（假的 podman，不需要容器）。
+
 **Client `.deb`（`scripts/linux/build-client-deb.sh`）**：把上面的 AppImage 解開，裝到 `/opt/viplestream`，`/usr/bin/viplestream` 轉呼叫 AppRun。同一包還有 root 擁有的 `/usr/libexec/viplestream-client/self-update`，以及 `/usr/share/polkit-1/actions/app.viplestream.client.self-update.policy`（action `app.viplestream.client.self-update`，三種情境都是 `auth_admin_keep`，只允許那支 helper）。從 `/opt/viplestream/` 執行時，client 下載 `VipleStream-Client-X.Y.Z-linux-x64.deb`、核對 sha256，再以 `pkexec` 呼叫 helper。helper 再驗檔名、套件名 `viplestream-client`、架構 amd64，而且版號必須比已安裝的新。不把 polkit／pkexec 寫進 Depends（套件名隨發行版不同；機器上要已經有 pkexec）。
 
 **Server（`linux_build.sh`）前置**：
