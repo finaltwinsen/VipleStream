@@ -4259,7 +4259,7 @@ namespace nvhttp {
     });
   }
 
-  void media_xml_reply(resp_https_t &response, pt::ptree &tree) {：影片檔的縮圖（頭盔影片模式「電腦」分頁的格狀檢視）。路徑檢查同 media_file；
+  // §VR-PLAYER-THUMB（2026-10-23）：影片檔的縮圖（頭盔影片模式「電腦」分頁的格狀檢視）。路徑檢查同 media_file；
   // 拿不到縮圖回 404（client 顯示預設圖示）。舊 server 沒有這個端點也是 404，client 一樣處理
   void media_thumb(resp_https_t response, req_https_t request) {
     media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
