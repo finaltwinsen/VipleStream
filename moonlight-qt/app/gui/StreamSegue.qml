@@ -342,6 +342,9 @@ Item {
                     continue
                 }
 
+                // 同一則警告只有第一次值得讓人等它看完；之後照樣顯示，但不擋著開串流
+                var firstTime = session.noteLaunchWarningShown(text)
+
                 // Show the tooltip for 3 seconds
                 var toast = Qt.createQmlObject('import QtQuick.Controls 2.2; ToolTip {}', parent, '')
                 toast.timeout = 3000
@@ -354,7 +357,9 @@ Item {
                     toast.y = firstY + yOffset
                     yOffset += toast.implicitHeight + 6
                     toast.visible = true
-                    startSessionTimer.interval = toast.timeout + 500
+                    if (firstTime) {
+                        startSessionTimer.interval = toast.timeout + 500
+                    }
                     continue
                 }
                 toast.y += yOffset
@@ -364,7 +369,9 @@ Item {
                 yOffset = toast.y + toast.padding + toast.height
 
                 // Allow an extra 500 ms for the tooltip's fade-out animation to finish
-                startSessionTimer.interval = toast.timeout + 500;
+                if (firstTime) {
+                    startSessionTimer.interval = toast.timeout + 500;
+                }
             }
 
             // Start the timer to wait for toasts (or start the session immediately)

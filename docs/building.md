@@ -454,7 +454,8 @@ build_moonlight.cmd                         :: 重 build
 python scripts\i18n\qstr_gap.py --gate
 ```
 
-逐語系檢查三件事，任何一個語系有缺就印 `RESULT=FAIL`、結束碼 1：
+逐語系檢查三件事。**繁體中文（`zh_TW`）有缺**，或任何語系的 `.ts` 讀不出來、`.qm` 檔不見，就印 `RESULT=FAIL`、結束碼 1；
+其他語系缺的句子會顯示英文原文，只印 `[WARN]`、不擋發佈：
 
 | 欄位 | 意思 | 怎麼補 |
 |---|---|---|

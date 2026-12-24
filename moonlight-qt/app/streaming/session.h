@@ -144,6 +144,8 @@ public:
     // 呼叫端可以放掉這個物件；已經開始的場次不受影響、回 false
     Q_INVOKABLE bool cancelStart();
     Q_INVOKABLE void interrupt();
+    // 這則啟動警告是不是第一次顯示；QML 只為第一次的警告多等
+    Q_INVOKABLE bool noteLaunchWarningShown(QString text);
     // §AUTO-RECONNECT：這一場是不是因為網路斷掉而結束、可以等主機回來自動接回（sessionFinished 時由串流頁問；GUI 執行緒）
     Q_INVOKABLE bool canAutoReconnect() const;
     Q_PROPERTY(QStringList launchWarnings MEMBER m_LaunchWarnings NOTIFY launchWarningsChanged);

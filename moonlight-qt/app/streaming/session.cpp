@@ -3894,6 +3894,24 @@ void Session::emitLaunchWarning(QString text)
     }
 }
 
+// 這則警告是不是第一次顯示（QML 只為第一次的警告多等 3.5 秒）。只存雜湊：文字裡有主機名稱。
+// 設定改了之後警告的文字多半跟著變，會再等一次。
+bool Session::noteLaunchWarningShown(QString text)
+{
+    const QString key = QString::fromLatin1(QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+    QSettings settings;
+    QStringList seen = settings.value("seenlaunchwarnings").toStringList();
+    if (seen.contains(key)) {
+        return false;
+    }
+    seen.append(key);
+    while (seen.size() > 64) {
+        seen.removeFirst();
+    }
+    settings.setValue("seenlaunchwarnings", seen);
+    return true;
+}
+
 bool Session::validateLaunch(SDL_Window* testWindow)
 {
     // §REVIEW-1119：name／gfeVersion 是 QString。輪詢執行緒在寫鎖裡整份換掉，鎖外讀會用到已釋放的緩衝。
