@@ -75,7 +75,8 @@
 - **主機分享的影片在外網跑不滿線路** — 每 8 MB 重開一條連線，只跑得到四到八成。下一段已改成先開好連線（C 節 2.1.199）；還不夠時把主機改成邊讀邊送，再把每段上限提到 64 MB。慢在硬碟、線路還是換段看 `[VIPLE-MEDIA-RANGE]`（2.1.202 起）。
   驗：跳轉、換基地台、主機睡醒。
 - **串流中傳檔要不要限速（先看數字）** — 2.1.202 起每場第一次傳檔會記前、中、後各 30 秒的延遲與碼率（`[VIPLE-XFER-IMPACT]`）。要大檔（約 500 MB）兩個方向、區網與外網各一次；延遲增加不到 5 ms 且碼率沒掉就不做。
-- **背景掃描 VR 遊戲的時機（先看數字）** — 2.1.202 起每場 VR 記一行掃描多久、離接上 runtime 多久（`[VIPLE-VR-SCAN]`）。沒有快取時 `scanMs` 只占幾十毫秒就不做。
+- **掃描 VR 遊戲不要擋在開遊戲之前** — 量到了：Linux 主機剛開機第一次 `scanMs=9322`，檔案已在記憶體時 1304，都在送出 Steam 啟動之前；更新主機或遊戲後下一場都要重掃。進行中：以前掃過的先開遊戲、背景補掃，並讓掃描本身少讀檔。
+- **開 VR 遊戲時剛好有更新** — Steam 回 `AppError_19`，我們馬上以失敗結束；更新約 40 秒就好了。進行中：改成通知使用者正在更新、更新完重送一次。
 
 ### 瀏覽器串流（§BROWSER，規格 `docs/specs/browser_streaming.md`）
 
@@ -140,7 +141,6 @@
 - **相容版網頁：沒有 MediaSource 的舊 iPhone** — 改成直接走 WebRTC（Firefox 拿掉 MediaSource 模擬過：每秒 59 張、斷線 1.5 秒接回）。差：真的 iPhone（iOS 13～16）開一場，聲音與觸控都要試。
 - **主頁面跟不上時自動降張數與大小** — 只有單元測試。差：弱的裝置（車機、舊平板）看主機 log 的 `quality down fps=`；強的裝置與收訊差的時候不可以出現。
 - **Android 只能走中繼的主機** — 手機用行動網路：第一輪失敗就找到主機，能開遊戲、從清單結束遊戲；遊戲頁不等帳號清單就出現。
-- **Linux x64 還沒編過 2.1.197 與 2.1.198** — arm64 的 client 編過、啟動正常。差：CachyOS 開機後建 x64 兩件；跑 Linux 才有的測試（`test_misc`、`player_panel`、`cli_exit`），再做上面與下面的 Linux 項目。
 - **主機協力補幀沒驗到的（§FRUC-ONE）** — 中途收不到向量（要 Linux 主機）；串流中切換全螢幕與換螢幕；頭盔的 2D 桌面；桌面與 Android 走中繼開場；Android 的 HDR；
   Linux client 全部（CachyOS、AMD 筆電）；頭盔 VR 半速補幀要跟以前一樣。補不了時一律看 `[VIPLE-FRUC-SRV]` 的 `reason=`，並且收到完整幀率。
 
@@ -292,7 +292,6 @@
 - **client 審查修正：Linux（§REVIEW-1215）** — `vkfruc.cpp` 在 NVIDIA 上硬解、軟解、主機協力三種都正常（2.1.167）。差：DRM 直接輸出、VAAPI（要 AMD／Intel），overlay 重新配置與 submit 失敗的分支。
 - **審查修正批次 E 的 Linux 繪圖路徑（§REVIEW-1213）** — plvk 場次正常、第一幀沒有自鎖（2.1.168）。差：DRM 直出、VAAPI／軟體解碼時第二張 acquire 失敗要能重建（H20）。另：主機協力補幀的預設碼率沒實機比對數字。
 - **伺服器審查修正：Linux 主機（§REVIEW-1215）** — 還沒驗：portal 擷取缺 `size`、Vulkan 編碼選卡與 descriptor 環、PulseAudio 改 threaded mainloop、托盤選檔、螢幕喚醒逾時。
-- **Web UI 首次設定帳密只收主機本機（H1）** — Windows 已驗，差 Linux：走區網位址應回 403、走 loopback 可設定。
 - **Linux 套件安裝腳本降權（§REVIEW-1213 L-ROOT／L-BUILD）** — 容器內已驗。差：真機上用 sudo／pkexec 走一次主機自我更新、RPM 安裝。
 - **Linux 可攜安裝** — 驗：實機用 sudo 完整安裝一次，舊版留下的 root 擁有的 `~/.config` 要還給使用者（容器裡已驗；.deb 的 postinst 沒有這段）；sudo 安裝後的檔案擁有者、換版失敗後可重試；在指定發行版以外的容器各跑安裝、啟動、移除。
 - **Linux 桌機當 client／主機** — 驗：按住左鍵時斷線、螢幕清單是否空白。
