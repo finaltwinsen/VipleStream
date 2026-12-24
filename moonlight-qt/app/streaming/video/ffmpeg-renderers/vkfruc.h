@@ -134,23 +134,8 @@ public:
     // 下一張真實畫面開頭由 beginRealFrame() 帶進狀態機。
     void toggleFRUC() override;
 
-    // v1.4.153 §R2-γ-4 — runtime effective ratio control (passive mode).
-    // ffmpeg.cpp 1s tick 依 recv% 呼叫 setEffectiveRatio(1/2/3).
-    bool isPassiveFrucMode() const override { return m_PassiveMode; }
+    // 這一張實際用的補幀倍率（2 或 3），給浮層與 log 用。
     int  effectiveFrucRatio() const override { return m_EffectiveRatio.load(std::memory_order_acquire); }
-    void setEffectiveFrucRatio(int ratio) override {
-        if (ratio < 1) ratio = 1;
-        if (ratio > 3) ratio = 3;
-        m_EffectiveRatio.store(ratio, std::memory_order_release);
-    }
-    // v1.4.156 §R2-ζ-3 — autotier 當前 tier 查詢 (給 overlay 顯示用).
-    int frucCurrentTier() const override {
-        return m_CurrentTier.load(std::memory_order_relaxed);
-    }
-    // v1.4.168 §R2-η-2 — display refresh rate for ffmpeg.cpp passive-mode
-    // ratio alignment gate.  Resolves via StreamUtils::getDisplayRefreshRate
-    // off m_Window (same path used by Pacer at render time).
-    int getRendererDisplayHz() const override;
 
     // §J.3.e.2.i.8 Phase 3a — VkFrucDecodeClient::DecodePicture needs to gate
     // on codec before reading the CodecSpecific union (hevc / av1 share storage).
@@ -240,11 +225,6 @@ private:
     // m_VAAPISlotImport[kFrucFramesInFlight] declaration further down (gated
     // by HAVE_LIBVA && !Q_OS_WIN32) sees the constant.
     static constexpr uint32_t kFrucFramesInFlight = 2;
-
-    // §J.3.e.2.i.11 (v1.4.66) — cross-hardware FRUC auto-tier 偵測結果。
-    // 在 pickPhysicalDeviceAndQueue 之後由 deviceName + limits heuristic 寫入；
-    // 0 = unknown (尚未偵測).
-    int        m_DetectedGpuTier    = 0;  // matches StreamingPreferences::VkfrucGpuTier
 
     // §B-DUMP — definitions live below kFrucFramesInFlight (line ~600).
     // §J.3.e.2.i.3.a — ffmpeg AVHWDeviceContext bridges our VkDevice
@@ -670,12 +650,6 @@ private:
     int                m_ChainMeanMsRingFilled  = 0;
     int                m_FramesAboveThreshold   = 0;
     int                m_FramesBelowThreshold   = 0;
-    // v1.4.155 §R2-ε-1: latency-driven tier transition counters.
-    // 跟 m_FramesAbove/BelowThreshold 不同來源 (那兩個是 TRIPLE/DUAL 用 chain
-    // mean > 5ms/< 3ms 判斷, 跟 tier 升降階是 orthogonal).
-    int                m_TierLatencyHighFrames  = 0;
-    int                m_TierLatencyLowFrames   = 0;
-
     // §J.3.e.2.i.41 (v1.4.105) — chain_level autotier 二次降階.
     // 純 TRIPLE→DUAL (v1.4.84) 在 1080p60 高動 game content 下不夠救;
     // chain compute 本身要降才能跟上 server rate. 偵測 DUAL 期間 mean
@@ -719,7 +693,6 @@ private:
     double             m_HandoffMsRing[kChainRingSize] = {};  // v1.4.121: stores chainBusy ms
     int                m_HandoffMsRingIdx              = 0;
     int                m_HandoffMsRingFilled           = 0;
-    int                m_FramesAboveHandoffThresh      = 0;
     // §J.3.e.2.i.56 (v1.4.121) — server stream fps for chainBusy threshold.
     // populated at init() from params->frameRate. Default 60 (safe for first
     // frames before init runs, just slightly conservative threshold).
@@ -769,45 +742,8 @@ private:
     // 實際上, 但保險用 atomic).
     bool computeLatencyThrottleDrop();  // 在 renderFrame top 叫. true=skip chain.
 
-    // §J.3.e.2.i.60 (v1.4.127) — unified Vulkan FRUC autotier.
-    // §NO-RIFE（2026-12-21）：移除 RIFE 檔位（T3..T5）後只剩 DISABLED..T2 四階。
-    // Tier 決定 3 個 feature axis: NVOF on/off, chain_lv 1-2, ASYNC/SYNC.
-    // TRIPLE/DUAL 仍是 orthogonal axis (chain_mean 觸發).
-    enum class VkFrucTier : int {
-        DISABLED = -1,  // FRUC off, pass-through decode+present (no chain, no FRUC)
-        T0       =  0,  // last-resort: SYNC chain, chain_lv 1, no NVOF
-        T1       =  1,  // ASYNC, chain_lv 2, no NVOF (for non-NVOF / server-assist fallback)
-        T2       =  2,  // ASYNC, chain_lv 1, NVOF when available (otherwise block-match)
-    };
-    struct VkFrucTierConfig {
-        bool useNvOf;
-        bool useAsync;
-        int  chainLevel;   // 1 or 2; 0 for DISABLED
-    };
-    static VkFrucTierConfig tierConfig(VkFrucTier t);  // pure lookup, no side effect
-
-    // Runtime tier state. Atomic because render thread reads + autotier
-    // transition (also render thread) writes; defensive against future
-    // cross-thread access (e.g., UI changes pause toggle).
-    std::atomic<int>   m_CurrentTier   { (int)VkFrucTier::DISABLED };
-    int                m_TierCap       = (int)VkFrucTier::DISABLED;  // max achievable by GPU
-    int64_t            m_TierEnteredMs = 0;                          // current tier 何時進入
-    int64_t            m_AutotierStartMs = 0;  // §R2-ζ-3b: autotier 首次啟動時刻 (startup grace 基準)
-    // T0 → T-1 trigger: 60s 滾動視窗內進 T0 >= 3 次 → 結構性跑不動 FRUC.
-    int64_t            m_T0EnterTimes[3]       = {0, 0, 0};
-    int                m_T0EnterIdx            = 0;
-    // T-1 hold: 進入 T-1 後 5 分鐘 hold, 之後重試 cap.
-    int64_t            m_TierDisabledEnteredMs = 0;
-
-    // Decide initial tier cap from GPU caps + detected tier + queue family.
-    // Called once at session init, sets m_TierCap. Runtime autotier 從 cap 開始.
-    int  detectInitialTierCap();
     // 寫入 chain ring 與效能資訊
     void recordChainSampleMs(double chainMs, bool reportToOverlay);
-    // Autotier transition decision: 每 frame 末叫 (在 chain measurement block).
-    // 讀 chain_mean / chainBusy / NVOF fails, 比對 thresholds + hysteresis,
-    // update m_CurrentTier. 取代既有 4 條 autotier 分支.
-    void runAutotierTransition();
     // §FRUC-SESSION：這一張不補，直接顯示真實畫面（使用者關掉、補不了改收完整幀率、主機沒答應）。
     // 要不要補一律看這個，不要讀 m_FRUCPaused；beginRealFrame() 決定，一張之內不變。只給繪製執行緒用。
     bool passThrough() const { return !m_Interpolate; }
@@ -826,9 +762,6 @@ private:
     bool     m_SrvGotVector     = false;  // 拿到可用的向量（主機停用、重置的不算）
     bool     m_SrvUsedVectors   = false;  // 照向量補了
     uint32_t m_SrvLastVectorAus = 0;      // 上一張時解碼執行緒收過的帶向量張數
-
-    // PROF accumulator: 60s window tier transition counts.
-    std::atomic<uint64_t> m_TierTransitionCount {0};
 
     // §B-DUMP 2026-05-07 — diagnostic frame dump for visual real-vs-interp
     // comparison.  Triggered by VIPLE_VKFRUC_DUMP_DIR=path; copies real /
@@ -1112,19 +1045,7 @@ private:
     // 1/3 + interp_2 at 2/3 + real) instead of 2-present. Set from the user
     // setting; session.cpp asks the server for fps/3 by the same rule.
     bool             m_TripleMode           = false;
-    // v1.4.153 §R2-γ-4 — passive mode flag (set at ctor from prefs).
-    //   true: passive (server pushes full UI fps, client adjusts ratio runtime)
-    //         → m_TripleMode forced true (swapchain alloc for max).
-    //         → m_EffectiveRatio runtime (1, 2, or 3) decides per-frame.
-    //   false: active (R2-α default, server pushes UI/ratio).
-    //          → m_EffectiveRatio fixed at ctor based on m_TripleMode.
-    bool             m_PassiveMode          = false;
-    // v1.4.153 §R2-γ-4 — runtime effective ratio for passive mode.
-    //   1 = no interp (pass-through)
-    //   2 = dual (1 real + 1 interp)
-    //   3 = triple (1 real + 2 interp)
-    // In ACTIVE mode set once at init from m_DualMode + m_TripleMode.
-    // In PASSIVE mode updated by ffmpeg.cpp 1s tick based on recv_ratio.
+    // 這一張實際要補的倍率（1 不補、2 兩倍、3 三倍）。
     std::atomic<int> m_EffectiveRatio       {2};
     VkShaderModule   m_InterpFragShaderMod  = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_InterpDescSetLayout = VK_NULL_HANDLE;
@@ -1418,21 +1339,6 @@ private:
     double      m_FrucGpuUsAccum                    = 0.0;       // chain total
     double      m_FrucGpuStageUsAccum[kFrucStageCount] = {};     // per-stage
     int         m_FrucGpuUsCount  = 0;
-
-    // §J.3.e.2.i.36 (v1.4.98) — single-cmd HW path (frucChainAsyncActiveHw
-    // gate=OFF) 整 cmd buf GPU 時間量測, 跟 async PROF 對比量化 actual
-    // parallelism gain.  2 ts × kFrucFramesInFlight: ts[0] cmd buf TOP
-    // (BeginCmd 之後), ts[1] cmd buf BOTTOM (EndCmd 之前 含 chain dispatch
-    // + render passes + releaseBar).  Sync total = ts[1]-ts[0].
-    //
-    // User unset VIPLE_VKFRUC_FRUC_ASYNC 跑 sync mode → 拿
-    // [VIPLE-VKFRUC-FRUC-SYNC-PROF] log → 跟 [VIPLE-VKFRUC-FRUC-ASYNC-PROF]
-    // 的 total 對比, 算 async win = sync_total - async_total.
-    VkQueryPool m_FrucChainSyncTimerPool           = VK_NULL_HANDLE;
-    uint32_t    m_FrucChainSyncTimerSlot           = 0;
-    bool        m_FrucChainSyncTimerArmed[kFrucFramesInFlight] = {};
-    double      m_FrucChainSyncGpuTotalUsAccum     = 0.0;
-    int         m_FrucChainSyncGpuCount            = 0;
 
     // Loaded PFNs (we don't have the libplacebo wrapper's lookup; use
     // SDL_Vulkan_GetVkGetInstanceProcAddr + raw vk*ProcAddr chain).

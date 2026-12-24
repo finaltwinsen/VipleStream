@@ -15,7 +15,6 @@
 #include "streaming/session.h"        // §FRUC-SRV-3X — 建構子讀取原始畫面目標 FPS
 #include "vkfruc_shaders_spv.h"  // §NO-RIFE（2026-12-21）：預編 SPIR-V compute shaders
 #include "settings/streamingpreferences.h"
-#include "streaming/streamutils.h"  // v1.4.168 §R2-η-2 — StreamUtils::getDisplayRefreshRate
 #include "../flatmvstore.h"         // §FLAT-FRUC-SRV — server 協力補幀向量 store
 #include "../flatmvwire.h"          // §FLAT-FRUC-SRV-AUTO — 信心旗標
 
@@ -326,19 +325,6 @@ bool VkFrucRenderer::isPixelFormatSupported(int videoFormat, AVPixelFormat pixel
     // §J.3.e.2.i.7 HW path
     (void)videoFormat;
     return pixelFormat == AV_PIX_FMT_VULKAN;
-}
-
-// v1.4.168 §R2-η-2 — return the swapchain target display's refresh rate
-// (Hz).  ffmpeg.cpp's PASSIVE-mode ratio controller reads this so a 2x /
-// 3x bump that would land target_fps above display_Hz (e.g. server
-// 180fps × 2 = 360fps on a 180Hz panel — exactly what trashed perf in
-// the v1.4.167 log, T5→T0 within ~3s) gets refused.
-int VkFrucRenderer::getRendererDisplayHz() const
-{
-    if (!m_Window) {
-        return 0;
-    }
-    return StreamUtils::getDisplayRefreshRate(m_Window);
 }
 
 VkFrucRenderer::~VkFrucRenderer()
@@ -1105,78 +1091,6 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
             break;
         }
     }
-    // §J.3.e.2.i.11 (v1.4.66) — cross-hardware FRUC auto-tier 偵測 (heuristic).
-    // 啟動時根據 GPU 強度自動選 path + inferDim，避免使用者手動 tune setting。
-    // v1.4.66 只做 deviceName / deviceType / limits 的 heuristic 粗判，存到
-    // StreamingPreferences::vkfrucDetectedTier 給 v1.4.68 wire 自動套用用。
-    // v1.4.67 會加 Conv2D micro-benchmark dispatch 細修這個結果。
-    //
-    // 分級邏輯 (粗略，accepts false-positive，benchmark 階段會修正)：
-    //   - INTEGRATED_GPU / CPU type           → ENTRY      (內顯 / 老卡 / 沒 DGPU)
-    //   - DISCRETE_GPU + deviceName 含 "RTX 40" / "RX 78" / "RX 79" / "Arc B"
-    //                                         → QUALITY    (高階卡)
-    //   - DISCRETE_GPU + deviceName 含 "RTX 30" / "RTX 20" / "RX 67" / "RX 6800"
-    //                                         / "RX 6900" / "Arc A7" / "Arc A580"
-    //                                         → BALANCED   (中階卡)
-    //   - DISCRETE_GPU + deviceName 含 "GTX 16" / "GTX 10" / "RX 5" / "RX 6500"
-    //                                         / "RX 6600" / "Arc A3" / "Arc A380"
-    //                                         → PERFORMANCE (入門 dGPU)
-    //   - 其他 DISCRETE_GPU 不識別            → BALANCED   (安全中位數)
-    //   - 任何 fail / unknown                 → ENTRY      (保守 fallback)
-    //
-    // v1.4.67 micro-benchmark 會根據實測 GPU time 重新分級，所以這個 heuristic
-    // 只是 v1.4.67 跑 benchmark 前的 placeholder + 給 v1.4.67 比對 sanity check。
-    auto deduceTierFromDeviceName = [](const VkPhysicalDeviceProperties& p)
-        -> StreamingPreferences::VkfrucGpuTier {
-        if (p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
-            || p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
-            return StreamingPreferences::VGT_ENTRY;
-        }
-        if (p.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
-            return StreamingPreferences::VGT_ENTRY;
-        }
-        const QString name = QString::fromUtf8(p.deviceName);
-        auto contains = [&](const char* s) { return name.contains(QLatin1String(s),
-                                                                   Qt::CaseInsensitive); };
-        // Quality candidates (RTX 40-series / RDNA3 high-end / Arc Battlemage)
-        if (contains("RTX 40") || contains("RTX 50") || contains("RX 7800")
-            || contains("RX 7900") || contains("RX 9070") || contains("RX 9080")
-            || contains("RX 9090") || contains("Arc B")) {
-            return StreamingPreferences::VGT_QUALITY;
-        }
-        // Balanced candidates (RTX 20/30 / RDNA2 high-mid / Arc A7)
-        if (contains("RTX 30") || contains("RTX 20") || contains("RTX 16")
-            || contains("RX 6700") || contains("RX 6800") || contains("RX 6900")
-            || contains("RX 7600") || contains("RX 7700")
-            || contains("Arc A7") || contains("Arc A580") || contains("Arc A770")) {
-            return StreamingPreferences::VGT_BALANCED;
-        }
-        // Performance candidates (GTX 10/16-series / RDNA1 / RDNA2 low / Arc A3)
-        if (contains("GTX 16") || contains("GTX 10") || contains("RX 5")
-            || contains("RX 6500") || contains("RX 6600")
-            || contains("Arc A380") || contains("Arc A3") || contains("Arc A580")) {
-            return StreamingPreferences::VGT_PERFORMANCE;
-        }
-        // Unknown DISCRETE_GPU — assume Balanced (safe middle ground).  v1.4.67
-        // benchmark will refine.
-        return StreamingPreferences::VGT_BALANCED;
-    };
-    const StreamingPreferences::VkfrucGpuTier heuristicTier = deduceTierFromDeviceName(chosen);
-    m_DetectedGpuTier = (int)heuristicTier;
-    const char* tierName =
-        heuristicTier == StreamingPreferences::VGT_ENTRY       ? "ENTRY"       :
-        heuristicTier == StreamingPreferences::VGT_PERFORMANCE ? "PERFORMANCE" :
-        heuristicTier == StreamingPreferences::VGT_BALANCED    ? "BALANCED"    :
-        heuristicTier == StreamingPreferences::VGT_QUALITY     ? "QUALITY"     : "UNKNOWN";
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-TIER] §J.3.e.2.i.11 v1.4.66 heuristic: %s "
-                "(deviceName='%s' deviceType=%d)",
-                tierName, chosen.deviceName, (int)chosen.deviceType);
-
-    // 後面決定起始檔位要讀它。只留在記憶體：這個等級不再存進設定檔（§FRUC-ONE），每次啟動看顯示卡名稱就有
-    if (auto* prefs = StreamingPreferences::get()) {
-        prefs->vkfrucDetectedTier = heuristicTier;
-    }
     // §J.3.e.2.i.8 — VK_KHR_video_decode capability probe.  Query whether
     // this device supports H.264 / H.265 / AV1 decode via raw Vulkan API
     // (跳過 FFmpeg).  Probe only — actual decode session 在 i.8.* sub-phase
@@ -1516,37 +1430,6 @@ bool VkFrucRenderer::createLogicalDevice()
     return true;
 }
 
-// §J.3.e.2.i.60 (v1.4.127) — unified Vulkan FRUC autotier.
-// §NO-RIFE（2026-12-21）：移除 RIFE 檔位（T3..T5），只保留 DISABLED..T2。
-// Tier 決定 3 個 feature axis (NVOF/ASYNC/chainLv). Pure lookup, no side effect.
-// TRIPLE/DUAL 是 orthogonal axis 不在這裡決定 (chain_mean trigger, 既有邏輯).
-VkFrucRenderer::VkFrucTierConfig VkFrucRenderer::tierConfig(VkFrucTier t)
-{
-    switch (t) {
-        case VkFrucTier::T2:       return {true,  true,  1};    // NVOF + chain_lv 1 (no-NVOF GPUs use block-match)
-        case VkFrucTier::T1:       return {false, true,  2};    // no NVOF + chain_lv 2
-        case VkFrucTier::T0:       return {false, false, 1};
-        case VkFrucTier::DISABLED:
-        default:                   return {false, false, 0};
-    }
-}
-
-// §J.3.e.2.i.60 (v1.4.127) — detect initial tier cap from GPU capability.
-// Called once at session init after capability probe done. Sets m_TierCap;
-// runtime autotier 從 cap 開始往下走 (升 / 降 都受 cap 限制).
-//
-// 規則 (per docs/plans/J3e2i60_unified_autotier_v1.4.127.md):
-//   - 沒 dedicated compute QF → 強制 T0 (single-cmd-buf SYNC only)
-//   - vkfrucDetectedTier == QUALITY + 有 OF QF → T5
-//   - vkfrucDetectedTier == QUALITY + 無 OF QF → T2 (no NVOF)
-//   - vkfrucDetectedTier == BALANCED + 有 OF QF → T4
-//   - vkfrucDetectedTier == BALANCED + 無 OF QF → T2
-//   - vkfrucDetectedTier == PERFORMANCE → T2
-//   - vkfrucDetectedTier == ENTRY → T1
-//   - vkfrucDetectedTier == UNKNOWN → T1 (safe fallback)
-//
-// Env var override: VIPLE_VKFRUC_TIER_CAP=N (force cap, 0..5; -1=disable).
-// Dev override 用, 不暴露 UI.
 void VkFrucRenderer::recordChainSampleMs(double chainMs, bool reportToOverlay)
 {
     if (reportToOverlay) {
@@ -1556,267 +1439,6 @@ void VkFrucRenderer::recordChainSampleMs(double chainMs, bool reportToOverlay)
     m_ChainMeanMsRingIdx = (m_ChainMeanMsRingIdx + 1) % kChainRingSize;
     if (m_ChainMeanMsRingFilled < kChainRingSize) {
         m_ChainMeanMsRingFilled++;
-    }
-}
-
-int VkFrucRenderer::detectInitialTierCap()
-{
-    // Cache lookup avoid 每次 init 都讀 env var.
-    static const int s_EnvCapOverride = []() {
-        if (qEnvironmentVariableIsSet("VIPLE_VKFRUC_TIER_CAP")) {
-            return qEnvironmentVariableIntValue("VIPLE_VKFRUC_TIER_CAP");
-        }
-        return -2;  // sentinel: no override
-    }();
-    if (s_EnvCapOverride != -2) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TIER] §J.3.e.2.i.60 cap override via "
-            "VIPLE_VKFRUC_TIER_CAP=%d (range -1..2)", s_EnvCapOverride);
-        // Clamp 範圍以免亂值
-        int v = s_EnvCapOverride;
-        if (v < -1) v = -1;
-        if (v >  2) v =  2;
-        return v;
-    }
-
-    // §NO-RIFE（2026-12-21）：最高非 RIFE 檔位為 T2，runtime autotier 依實測 latency 在 T-1..T2 之間動態升降。
-    const int cap = (int)VkFrucTier::T2;
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-TIER] §J.3.e.2.i.60 initial cap=T%d (latency-driven autotier, "
-        "no hardware heuristic)", cap);
-    return cap;
-}
-
-// §J.3.e.2.i.60 (v1.4.127) — unified autotier transition.
-// 每 frame 在 chain measurement block 末叫一次. 讀 chain_mean / chainBusy /
-// NVOF fails, 比對 thresholds + hysteresis, update m_CurrentTier.
-// 取代之前 4 條獨立 autotier 分支 (DUAL↔TRIPLE 仍是 orthogonal 不在這).
-//
-// Downgrade thresholds (per docs/plans):
-//   T5/T4 → T_{cur-1}: chain_mean > 8ms 持續 30 frame (chain_lv 降階 trigger)
-//   T3 → T2: NVOF 連 fail 30 OR chainBusy mean > 14ms 持續 30 frame
-//   T2 → T1: chain_mean > 8ms 持續 30 frame
-//   T1 → T0: chainBusy mean > frameBudgetMs * 0.72 持續 30 frame
-//   T0 → DISABLED: 60s 滾動視窗內進 T0 >= 3 次
-// Upgrade: chain_mean < 2.5ms 持續 300 frame + 30s cool-down + cur < cap
-// True-idle bypass: chain_mean < 1ms 連 600 frame → 直接跳到 cap
-// DISABLED hold: 進入 5 分鐘後重試 cap
-void VkFrucRenderer::runAutotierTransition()
-{
-    if (m_SrvAssistRequested) {
-        return;  // 檔位是本機運動估計用的
-    }
-    using Clock = std::chrono::steady_clock;
-    const auto now = Clock::now();
-    const int64_t nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-        now.time_since_epoch()).count();
-
-    // Env var override: VIPLE_VKFRUC_TIER=N → 強制 tier, 跳過 autotier 邏輯
-    static const int s_EnvTierForce = []() {
-        if (qEnvironmentVariableIsSet("VIPLE_VKFRUC_TIER")) {
-            return qEnvironmentVariableIntValue("VIPLE_VKFRUC_TIER");
-        }
-        return -2;
-    }();
-    // §REVIEW-1215 R067：不修——VIPLE_VKFRUC_TIER 強制檔位時直接 return，不會跑函式後段對 chain level／async／RIFE 的同步。
-    // 只有開發用環境變數走得到（不是設定項）；把後段抽出來共用會動到檔位狀態機的轉移。
-    if (s_EnvTierForce != -2) {
-        int v = s_EnvTierForce;
-        if (v < -1) v = -1;
-        if (v >  2) v =  2;
-        const int cur = m_CurrentTier.load();
-        if (cur != v) {
-            m_CurrentTier.store(v);
-            m_TierEnteredMs = nowMs;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-TIER] T%d → T%d (env override "
-                "VIPLE_VKFRUC_TIER=%d)", cur, v, s_EnvTierForce);
-        }
-        return;
-    }
-
-    const int cur = m_CurrentTier.load();
-    int target = cur;
-
-    // Compute chain_mean from existing ring (v1.4.84 既有).
-    double chainMean = 0.0;
-    if (m_ChainMeanMsRingFilled >= kChainRingSize) {
-        double sum = 0.0;
-        for (int i = 0; i < kChainRingSize; ++i) sum += m_ChainMeanMsRing[i];
-        chainMean = sum / kChainRingSize;
-    }
-    // Compute chainBusy mean from existing ring (v1.4.121 既有).
-    double chainBusy = 0.0;
-    if (m_HandoffMsRingFilled >= kChainRingSize) {
-        double sum = 0.0;
-        for (int i = 0; i < kChainRingSize; ++i) sum += m_HandoffMsRing[i];
-        chainBusy = sum / kChainRingSize;
-    }
-    const double frameBudgetMs = 1000.0 / (double)m_StreamFps.load(std::memory_order_relaxed);
-
-    // v1.4.155 §R2-ε-1: latency-driven autotier.
-    // latencyMs = max(decodeMs, chainMs): 取兩者最大. decodeMs 反映 HEVC decoder
-    // 壓力 (g_VkFrucDecodeLatencyMs 從 ffmpeg.cpp publish), chainMs 反映 FRUC
-    // compute 壓力. 任一過大都該降階.
-    const double decodeMsForTier = g_VkFrucDecodeLatencyMs.load(std::memory_order_relaxed);
-    const double latencyMs = (decodeMsForTier > chainMean) ? decodeMsForTier : chainMean;
-    const double demoteThreshMs  = frameBudgetMs * 0.40;
-    const double promoteThreshMs = frameBudgetMs * 0.20;
-
-    // DISABLED (T-1) hold: 5 分鐘後 retry cap.
-    if (cur == (int)VkFrucTier::DISABLED) {
-        if (nowMs - m_TierDisabledEnteredMs >= 300000) {
-            target = m_TierCap;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-TIER] T-1 → T%d (5min hold passed, retry cap)",
-                target);
-            m_T0EnterTimes[0] = m_T0EnterTimes[1] = m_T0EnterTimes[2] = 0;
-            m_T0EnterIdx = 0;
-        }
-        if (target != cur) {
-            m_CurrentTier.store(target);
-            m_TierEnteredMs = nowMs;
-            m_TierTransitionCount.fetch_add(1, std::memory_order_relaxed);
-        }
-        return;
-    }
-
-    // v1.4.155 §R2-ε-1: 統一 latency-driven 升降階規則.
-    //   Demote: latency > budget × 0.40 連 20 frame → cur - 1 (即時下降)
-    //   Promote: latency < budget × 0.20 連 60 frame + 自上次 demote 10s 冷卻 → cur + 1
-    //   NVOF SDK 30 連 fail → T0 (即時, capability 缺失非 latency)
-    //   T0 → DISABLED: env var opt-in (R2-α-4 floor 規則)
-    //
-    // 計數器 (per-frame caller 維護):
-    //   m_FramesAboveThreshold: latency > demote thresh
-    //   m_FramesBelowThreshold: latency < promote thresh
-    bool downgraded = false;
-    // env-gated T0 → T-1 (急救)
-    static const int s_AllowT1Demote = qEnvironmentVariableIntValue("VIPLE_VKFRUC_ALLOW_T1_DEMOTE");
-    if (!downgraded && cur == 0 && s_AllowT1Demote != 0) {
-        int hits = 0;
-        for (int i = 0; i < 3; ++i) {
-            if (m_T0EnterTimes[i] > 0 && nowMs - m_T0EnterTimes[i] < 60000) hits++;
-        }
-        if (hits >= 3) {
-            target = (int)VkFrucTier::DISABLED;
-            m_TierDisabledEnteredMs = nowMs;
-            downgraded = true;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-TIER] T0 → T-1 (env-opt-in; 進 T0 三次/60s)");
-        }
-    }
-    // §NO-RIFE（2026-12-21）：已移除 RIFE 過慢退 T2／三倍退兩倍的整段判定。
-    {
-        // 維護 latency-driven counters (per-call increment, 每 frame call 一次).
-        if (latencyMs > demoteThreshMs) {
-            if (m_TierLatencyHighFrames < 1000) m_TierLatencyHighFrames++;
-            m_TierLatencyLowFrames = 0;
-        } else if (latencyMs < promoteThreshMs) {
-            if (m_TierLatencyLowFrames < 1000) m_TierLatencyLowFrames++;
-            m_TierLatencyHighFrames = 0;
-        } else {
-            // 中間地帶 — 兩邊 counter 都不漲, 但也不重置 (保持 hysteresis)
-        }
-
-        // §R2-ζ-3: extreme latency floor.
-        // 正常降階（>budget×0.40 連 20 frame）從 T5 到 T0 最多需要 80×4=320 frame。
-        // 極端過載（>budget×2.0）時等 320 frame 太久，直接 floor T0。
-        // m_TierLatencyHighFrames 在 latency>demoteThreshMs（>0.40）時遞增，
-        // 超過 2.0×budget 一定也超過 0.40×budget，所以可直接複用同一計數器。
-        // §R2-ζ-3b (v1.5.249, startup grace): 啟動前 3s 的 decode-warmup spike
-        // (例如首 IDR ~481ms) 會讓 latencyMs=max(decode,chain) 暴衝觸發 immediate
-        // floor T→T0；但 (a) 那是瞬態、(b) 降 FRUC tier 只減 chain、救不了 decoder
-        // warmup → 白白掉 ~12s 畫質才爬回。grace 內「只」跳過即時 floor；真正過載
-        // 仍由下方 >=20 frame 的漸進 demote 接住 (gentle path 在 grace 內照跑)，故
-        // 弱 GPU 不會失去保護，只是不再被單次啟動尖峰一步打到 T0。
-        const bool inStartupGrace =
-            (m_AutotierStartMs > 0) && (nowMs - m_AutotierStartMs < 3000);
-        if (!downgraded && cur > 0
-            && !inStartupGrace
-            && latencyMs > frameBudgetMs * 2.0
-            && m_TierLatencyHighFrames >= 3) {
-            target = 0;
-            downgraded = true;
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-TIER] §R2-ζ-3 extreme floor T%d → T0 "
-                "(latency=%.2fms > budget×2=%.2fms 連 3 frame; decode=%.2f chain=%.2f budget=%.2f)",
-                cur, latencyMs, frameBudgetMs * 2.0, decodeMsForTier, chainMean, frameBudgetMs);
-            m_TierLatencyHighFrames = 0;
-            m_TierLatencyLowFrames = 0;
-        }
-        // 統一 latency-driven demote (cur > T0, 不降到 disable; T0 floor 由 R2-α-4 保護).
-        // v1.4.156 §R2-ζ-2: 跳過 T1 (config 是 chainLv 2 + no NVOF, 比 T2 chainLv 1 還重,
-        // demote 經過 T1 反向增加負擔). T2 直接 → T0, T1→T0 仍照走.
-        if (!downgraded && cur > 0
-            && latencyMs > demoteThreshMs
-            && m_TierLatencyHighFrames >= 20) {
-            target = (cur == 2) ? 0 : (cur - 1);  // T2 skip T1 直接 T0
-            downgraded = true;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-TIER] T%d → T%d (latency=%.2fms > %.2fms (budget*0.40) "
-                "連 20 frame; decode=%.2f chain=%.2f budget=%.2f)",
-                cur, target, latencyMs, demoteThreshMs,
-                decodeMsForTier, chainMean, frameBudgetMs);
-            m_TierLatencyHighFrames = 0;
-            m_TierLatencyLowFrames = 0;
-        }
-    }
-
-    // 統一 latency-driven promote (cur < cap, 冷卻 10s 自上次 demote).
-    // v1.4.156 §R2-ζ-2: 跳過 T1 (T0 直接 → T2). T1 永遠不會被 active 用到, 但仍
-    // 保留 enum 給 cap 計算正確.
-    if (!downgraded && cur < m_TierCap) {
-        const auto sinceLastDemoteMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            now - m_LastDowngradeTime).count();
-        const bool coolDownOk = (sinceLastDemoteMs >= 10000);
-        if (coolDownOk && latencyMs < promoteThreshMs && m_TierLatencyLowFrames >= 60) {
-            // §REVIEW-1215 R067：不修——上限是 T1 時（入門顯卡、未知顯卡，或主機協力補幀逾時退回），T0 會直接升到 T2、超過上限。
-            // 這是 §R2-ζ-2 刻意的「跳過 T1」與上限之間的衝突：夾到上限就等於讓這些機器停在「永遠不會被用到」的 T1，
-            // 夾回 T0 則永遠升不回去。哪一種對要有入門顯卡實測才能定，屬於檔位狀態機的轉移，不在這裡改。
-            target = (cur == 0) ? 2 : (cur + 1);  // T0 skip T1 直接 T2
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-TIER] T%d → T%d (promote: latency=%.2fms < %.2fms "
-                "(budget*0.20) 連 60 frame; decode=%.2f chain=%.2f budget=%.2f)",
-                cur, target, latencyMs, promoteThreshMs,
-                decodeMsForTier, chainMean, frameBudgetMs);
-            m_TierLatencyHighFrames = 0;
-            m_TierLatencyLowFrames = 0;
-        }
-    }
-
-    // Apply transition
-    if (target != cur) {
-        m_CurrentTier.store(target);
-        m_TierEnteredMs = nowMs;
-        m_TierTransitionCount.fetch_add(1, std::memory_order_relaxed);
-        // 進 T0 → 記錄到 T0 entry ring (給 T0→T-1 trigger 用)
-        if (target == 0) {
-            m_T0EnterTimes[m_T0EnterIdx] = nowMs;
-            m_T0EnterIdx = (m_T0EnterIdx + 1) % 3;
-        }
-        // v1.4.155 §R2-ε-1: 只在 demote (target < cur) 才 stamp 冷卻時間,
-        // promote 不重置 — promote 後若 latency 再升, demote 應立即 fire 不需冷卻.
-        if (target < cur) {
-            m_LastDowngradeTime = now;
-        }
-        // 任何 tier transition 都重置 latency counter (新 tier 換新觀察起點).
-        m_TierLatencyHighFrames = 0;
-        m_TierLatencyLowFrames = 0;
-    }
-
-    // §J.3.e.2.i.60 (v1.4.130) — sync m_EffectiveChainLevel + ASYNC/SYNC from tier
-    // 每 frame. Tier 是 authoritative source; 舊 autotier (chain_lv 3→2→1 +
-    // frucChainAsync→SYNC) 仍會獨立寫這些 state vars 但下幀就被 tier 覆寫.
-    // 確保 render path 讀到的 chain_level + TempDisabled 跟 tier 結果一致.
-    // T_DISABLED 不 sync (FRUC off, render 走 fallback).
-    //
-    const int finalTier = m_CurrentTier.load(std::memory_order_relaxed);
-    if (finalTier != (int)VkFrucTier::DISABLED) {
-        const auto cfgSync = tierConfig((VkFrucTier)finalTier);
-        if (cfgSync.chainLevel >= 1) {
-            m_EffectiveChainLevel.store(cfgSync.chainLevel, std::memory_order_relaxed);
-        }
     }
 }
 
@@ -3248,33 +2870,6 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
                 m_SwMode ? " (SW mode: AV_PIX_FMT_NV12 from CPU memory)"
                          : " (HW mode: AV_PIX_FMT_VULKAN)");
 
-    // §J.3.e.2.i.60 — initial tier = cap (always-on dual present 需要 FRUC ready).
-    // v1.4.151 §R2-α-3: legacy/new 區分拿掉 — R2 永遠 always-on dual, autotier
-    // 永遠從 cap 起跑. T0-floor (R2-α-4) 保證不會 demote 到 T-1.
-    if (m_FrucMode && m_SrvAssistRequested) {
-        m_TierCap = (int)VkFrucTier::T1;
-        m_CurrentTier.store((int)VkFrucTier::T1);
-    } else if (m_FrucMode) {
-        m_TierCap = detectInitialTierCap();
-        // §NO-RIFE（2026-12-21）：起始 tier = min(cap, T2)（無 NVOF 時走 block-match）。
-        int initialTier = m_TierCap;
-        if (initialTier > (int)VkFrucTier::T2) initialTier = (int)VkFrucTier::T2;
-        m_CurrentTier.store(initialTier);
-        using Clock = std::chrono::steady_clock;
-        m_TierEnteredMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-            Clock::now().time_since_epoch()).count();
-        m_AutotierStartMs = m_TierEnteredMs;  // §R2-ζ-3b: startup-grace 基準 (只設一次)
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TIER] §J.3.e.2.i.60 init: cap=T%d current=T%d "
-            "(latency-driven autotier: demote @ latency>budget*0.40 連 20 frame, "
-            "promote @ latency<budget*0.20 連 60 frame + 10s cool-down; T0-floor)",
-            m_TierCap, initialTier);
-    } else {
-        // FRUC 整個關 → tier 直接 DISABLED, autotier 不跑.
-        m_TierCap = (int)VkFrucTier::DISABLED;
-        m_CurrentTier.store((int)VkFrucTier::DISABLED);
-    }
-
     // v1.4.151 §R2-α-3: m_TripleMode 由 ctor 階段拿 env/pref 決定, init 不改.
     // (R1 把這條改成「新模式強制 disable triple」, R2 revert.)
     return true;
@@ -3295,8 +2890,6 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
 #include "vkfruc-shaders/vkfruc_overlay.frag.spv.h"
 #include "vkfruc-shaders/vkfruc_upscale.comp.spv.h"
 #include "vkfruc-shaders/vkfruc_blit.frag.spv.h"
-
-#include "streaming/streamutils.h"  // not strictly needed, but for any utility
 
 bool VkFrucRenderer::createRenderPassAndFramebuffers()
 {
@@ -7048,10 +6641,6 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
 
     beginRealFrame();
 
-    // §K.3 — autotier + latency throttle，mirror renderFrameSw。
-    if (m_FrucMode && m_StreamFps.load(std::memory_order_relaxed) > 0) {
-        runAutotierTransition();
-    }
     if (computeLatencyThrottleDrop()) {
         if (m_SrvAssistActive) {
             prepareSrvAssistField(frame, 0, 0, 0, false);
@@ -7111,7 +6700,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     }
 
     // §UPSCALE-AUTO：VAAPI→Vulkan import 這條 present 路徑（CachyOS 預設）
-    // 有自己的一組 render pass，和 recordFrucPartC_* 不同；量測要一起接上。
+    // 有自己的一組 render pass，和 single-cmd 的 render pass 不同；量測要一起接上。
     pollUpscaleTimer(slot);
     {
         const int usSrcW = (int)W;
@@ -8652,20 +8241,6 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
                             "(period=%.2f ns/tick, %u queries)",
                             m_FrucTimerNsPerTick, qpCi.queryCount);
             }
-            // §J.3.e.2.i.36 (v1.4.98) — fourth pool for sync (single-cmd HW
-            // path) total GPU benchmark: 2 timestamps × kFrucFramesInFlight.
-            // 跟 async PROF 對比量化 parallelism gain.  Non-fatal.
-            VkQueryPoolCreateInfo qpCiFCS = qpCi;
-            qpCiFCS.queryCount = 2 * kFrucFramesInFlight;
-            if (pfnCreateQueryPool(m_Device, &qpCiFCS, nullptr, &m_FrucChainSyncTimerPool) != VK_SUCCESS) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC] §J.3.e.2.i.36 FRUC chain sync timestamp pool create failed (non-fatal)");
-                m_FrucChainSyncTimerPool = VK_NULL_HANDLE;
-            } else {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC] §J.3.e.2.i.36 FRUC chain sync timestamp pool "
-                            "ready (%u queries)", qpCiFCS.queryCount);
-            }
         }
     }
 
@@ -8874,13 +8449,6 @@ void VkFrucRenderer::destroyFrucComputeResources()
         pfnDestroyQueryPool(m_Device, m_FrucTimerPool, nullptr);
         m_FrucTimerPool = VK_NULL_HANDLE;
     }
-    // §J.3.e.2.i.36 (v1.4.98) — sync (single-cmd HW path) timestamp pool
-    if (m_FrucChainSyncTimerPool && pfnDestroyQueryPool) {
-        pfnDestroyQueryPool(m_Device, m_FrucChainSyncTimerPool, nullptr);
-        m_FrucChainSyncTimerPool = VK_NULL_HANDLE;
-    }
-    for (uint32_t i = 0; i < kFrucFramesInFlight; ++i) m_FrucChainSyncTimerArmed[i] = false;
-
     m_FrucReady = false;
 }
 
@@ -9098,15 +8666,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
             //   1 = 自動 (預設)
             //   2 = 強制 DUAL (m_DynamicDualDowngrade 鎖在 true, debug)
             recordChainSampleMs(thisFrameChainMs, !m_SrvAssistActive);
-
-            // §J.3.e.2.i.60 (v1.4.127) — unified Vulkan FRUC autotier transition.
-            // 讀 chain_mean / chainBusy / NVOF fails, decide tier transition.
-            // 跟既有 4 條獨立 autotier 分支並存 (DUAL↔TRIPLE / chain_lv / ASYNC↔SYNC /
-            // NVOF demote) — incremental migration, 兩者目前都會跑.
-            // 之後階段會把舊分支移除, 全部由此單一 state machine 接管.
-            if (!m_SrvAssistActive) {
-                runAutotierTransition();
-            }
 
             static const int s_DynamicTierMode =
                 qEnvironmentVariableIsSet("VIPLE_VKFRUC_DYNAMIC_TIER")
@@ -9953,12 +9512,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         return;
     }
 
-    // v1.4.156 §R2-ζ-1: 每 frame call autotier (本來只在 chain timer 量測 block 內 call,
-    // 對 chain 不持續量的情境 (e.g., 780M no NvOF + idle scene) autotier 永遠不 fire).
-    if (m_FrucMode && m_StreamFps.load(std::memory_order_relaxed) > 0) {
-        runAutotierTransition();
-    }
-
     // §J.3.e.2.i.57 (v1.4.122) — latency-aware adaptive frame drop throttle.
     // 在所有渲染工作之前先決定本 frame 要不要 drop. drop = 不 acquire swapchain
     // image, 不 chain, 不 present → display 自然 hold 上一 frame. decoder 那邊
@@ -10504,24 +10057,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         }
     }
 
-    // ===========================================================
-    // §J.3.e.2.i.29 (v1.4.91) — FRUC chain async compute wiring (HW path).
-    //
-    // Mirror v1.4.90 SW path (renderFrameSw §J.3.e.2.i.28) into renderFrame
-    // (HW path).  Differences vs SW path:
-    //   * NV12 source: vkf->img[0] (DPB image, GENERAL layout) instead of
-    //     m_SwUploadImage (SW upload, SHADER_READ_ONLY).
-    //   * partA acquireBar 對 vkf->img[0] (TOP_OF_PIPE → SHADER_READ +
-    //     TRANSFER_READ, GENERAL layout — see HW path B1a comment for
-    //     NV-driver layout-tracker workaround).
-    //   * partA submit 額外 signal vkf->sem[0]@V+1 給 ffmpeg pool 重用 vkf.
-    //   * partC 結尾 releaseBar (vkf->img[0] GENERAL→GENERAL cache flush)
-    //     給 ffmpeg next decode.
-    //   * AVVkFrame state update (vkf->layout/access/sem_value) + unlock_frame
-    //     在 partA submit 成功後執行.
-    //
-    // 任何 record / submit 失敗 → demote m_FrucChainAsyncAvailable=false +
-    // unlock vkf (如果尚未 unlock) + return.
     // ---- 6. Record cmd buffer ----
     VkCommandBuffer cmd = m_SlotCmdBuf[slot];
     m_RtPfn.ResetCommandBuffer(cmd, 0);
@@ -10530,49 +10065,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     cbbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     m_RtPfn.BeginCommandBuffer(cmd, &cbbi);
-
-    // §J.3.e.2.i.36 (v1.4.98) — single-cmd HW path GPU 量測 (sync mode).
-    // gate=ON 時走 frucChainAsyncActiveHw 三 submit (early return 上方),
-    // 不走這段; gate=OFF 時走這個 single-cmd path, 量整 cmd buf GPU 時間
-    // 跟 async PROF 對比量化 parallelism gain.  共用同 m_FrucTimerNsPerTick.
-    auto getDevPaSct = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
-        m_Instance, "vkGetDeviceProcAddr");
-    auto pfnCmdResetQueryPool_sct  = (PFN_vkCmdResetQueryPool)getDevPaSct(m_Device, "vkCmdResetQueryPool");
-    auto pfnCmdWriteTimestamp_sct  = (PFN_vkCmdWriteTimestamp)getDevPaSct(m_Device, "vkCmdWriteTimestamp");
-    auto pfnGetQueryPoolResults_sct = (PFN_vkGetQueryPoolResults)getDevPaSct(m_Device, "vkGetQueryPoolResults");
-
-    const uint32_t fcsTimerSlot = m_FrucChainSyncTimerSlot;
-    const uint32_t fcsTimerBase = fcsTimerSlot * 2;
-    if (m_FrucChainSyncTimerPool && pfnGetQueryPoolResults_sct
-        && m_FrucChainSyncTimerArmed[fcsTimerSlot]) {
-        uint64_t ts[2] = {};
-        VkResult qrFCS = pfnGetQueryPoolResults_sct(m_Device, m_FrucChainSyncTimerPool,
-            fcsTimerBase, 2, sizeof(ts), ts, sizeof(uint64_t),
-            VK_QUERY_RESULT_64_BIT);
-        if (qrFCS == VK_SUCCESS && ts[1] >= ts[0]) {
-            const double ns2us = m_FrucTimerNsPerTick / 1000.0;
-            m_FrucChainSyncGpuTotalUsAccum += (double)(ts[1] - ts[0]) * ns2us;
-            m_FrucChainSyncGpuCount++;
-            if (m_FrucChainSyncGpuCount >= 60) {
-                const double avgTot = m_FrucChainSyncGpuTotalUsAccum
-                                    / (double)m_FrucChainSyncGpuCount;
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-FRUC-SYNC-PROF] total=%.0fus (n=%d, mean/60f, "
-                    "single-cmd; async win = sync_total - async_total)",
-                    avgTot, m_FrucChainSyncGpuCount);
-                m_FrucChainSyncGpuTotalUsAccum = 0.0;
-                m_FrucChainSyncGpuCount        = 0;
-            }
-        }
-    }
-    m_FrucChainSyncTimerSlot = (m_FrucChainSyncTimerSlot + 1) % kFrucFramesInFlight;
-
-    // §J.3.e.2.i.36 — reset 2 queries + ts[0] = cmd buf TOP_OF_PIPE start.
-    if (m_FrucChainSyncTimerPool && pfnCmdResetQueryPool_sct && pfnCmdWriteTimestamp_sct) {
-        pfnCmdResetQueryPool_sct(cmd, m_FrucChainSyncTimerPool, fcsTimerBase, 2);
-        pfnCmdWriteTimestamp_sct(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                  m_FrucChainSyncTimerPool, fcsTimerBase + 0);
-    }
 
     //  6a. Pipeline barrier — layout transition only.  Use
     //      VK_QUEUE_FAMILY_IGNORED on both sides (PlVkRenderer pattern):
@@ -11019,13 +10511,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                                     "[VIPLE-VKFRUC] frame#0 release barrier issued (to GENERAL)");
     }
 
-    // §J.3.e.2.i.36 (v1.4.98) — ts[1] = cmd buf BOTTOM_OF_PIPE end (含 chain
-    // dispatch + render passes + releaseBar).  partC submit 成功之後 set armed.
-    if (m_FrucChainSyncTimerPool && pfnCmdWriteTimestamp_sct) {
-        pfnCmdWriteTimestamp_sct(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                                  m_FrucChainSyncTimerPool, fcsTimerBase + 1);
-    }
-
     VkResult endVr = m_RtPfn.EndCommandBuffer(cmd);
     if (firstFrame) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-VKFRUC] frame#0 EndCommandBuffer returned %d", (int)endVr);
@@ -11186,16 +10671,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
 
         // ---- 9. Unlock AVVkFrame ----
         if (vkfc->unlock_frame) vkfc->unlock_frame(fc, vkf);
-    }
-
-    // §J.3.e.2.i.36 (v1.4.98) — single-cmd path submit succeeded → mark
-    // sync timer slot armed.  跑到這裡 vrPost / vr 已 success (vrPost 在
-    // line 10688+, vr 在 line 10729+; submit fail 已 early-return).
-    if (m_FrucChainSyncTimerPool) {
-        // §REVIEW-1215 R067：不修——這幾個 TimerArmed 旗標（sync、async、Phase 2B）讀完不會清，timer slot 也和 frame slot
-        // 各自遞增，早退的幀可能讓下一次讀到上一筆或還沒完成的 query。讀到的是餵給自動檔位與節流的 GPU 時間，
-        // 改讀取時機或加 WAIT 會改變量測口徑（WAIT 還會在每幀路徑上多一個等待），要對照 [VIPLE-VKFRUC-Stats] 才知道影響。
-        m_FrucChainSyncTimerArmed[fcsTimerSlot] = true;
     }
 
     // ---- 10. Present ----
@@ -11384,11 +10859,6 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     }
 
     beginRealFrame();
-
-    // v1.4.156 §R2-ζ-1: SW path 也每 frame call autotier (見 renderFrame 同樣處理).
-    if (m_FrucMode && m_StreamFps.load(std::memory_order_relaxed) > 0) {
-        runAutotierTransition();
-    }
 
     // §J.3.e.2.i.57 (v1.4.122) — latency-aware adaptive frame drop (mirror HW path).
     // 同 renderFrame: 偵測 latency 達 threshold 則 skip chain (decoder pull
