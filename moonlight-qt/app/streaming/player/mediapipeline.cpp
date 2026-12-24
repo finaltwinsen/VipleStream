@@ -165,6 +165,198 @@ struct RangeReader {
     int openError = 0;
     int pinUsed = -1;               // §MEDIA-QUALITY：驗過的是第幾組（轉檔的串流沿用同一組）
 
+    // §MEDIA-PARALLEL：目前這段剩不到 kAhead 時，背景先把下一段連線開好（最多一條）。FFmpeg 的 avio 執行緒安全邊界
+    // 是「同一個 AVIOContext 不要同時被兩個執行緒碰」：背景只開自己獨立的 AVIOContext，開好後在 mutex 下交給
+    // 讀取執行緒，之後只有讀取執行緒用它。下面都由 pfMutex 保護；pfCancel／pfStopping 也給背景的 interrupt callback 讀。
+    std::mutex pfMutex;
+    std::condition_variable pfCv;
+    bool pfBusy = false;            // 背景正在開一段
+    bool pfResultReady = false;     // 背景開完了（成功或失敗都在 pfIo／pfError）
+    int64_t pfReqOffset = 0;
+    int64_t pfReqEnd = 0;
+    int64_t pfOffset = 0;
+    int64_t pfEnd = 0;
+    int pfError = 0;
+    AVIOContext* pfIo = nullptr;
+    std::atomic<bool> pfCancel {false};
+    std::atomic<bool> pfStopping {false};
+    std::thread pfThread;           // 最後宣告：上面的欄位都建好才起執行緒
+
+    RangeReader() :
+        pfThread([this]() { prefetchLoop(); }) {}
+
+    static int prefetchInterrupt(void* opaque)
+    {
+        auto* r = static_cast<RangeReader*>(opaque);
+        if (r->pfCancel.load(std::memory_order_acquire) || r->pfStopping.load(std::memory_order_acquire)) {
+            return 1;
+        }
+        return r->interrupted() ? 1 : 0;
+    }
+
+    // 背景執行緒：一次只開一段，開好（或失敗）放進 pfIo／pfError 等讀取執行緒拿；取消時直接關掉不交給別人。
+    void prefetchLoop()
+    {
+        std::unique_lock<std::mutex> lk(pfMutex);
+        for (;;) {
+            pfCv.wait(lk, [this]() { return pfStopping.load(std::memory_order_acquire) || pfBusy; });
+            if (pfStopping.load(std::memory_order_acquire)) {
+                break;
+            }
+            const int64_t off = pfReqOffset;
+            const int64_t end = pfReqEnd;
+            lk.unlock();
+            AVDictionary* o = nullptr;
+            av_dict_copy(&o, base, 0);
+            av_dict_set_int(&o, "offset", off, 0);
+            av_dict_set_int(&o, "end_offset", end, 0);
+            AVIOInterruptCB cb = {};
+            cb.callback = &RangeReader::prefetchInterrupt;
+            cb.opaque = this;
+            AVIOContext* io = nullptr;
+            const int e = avio_open2(&io, url.c_str(), AVIO_FLAG_READ, &cb, &o);
+            av_dict_free(&o);
+            lk.lock();
+            if (pfStopping.load(std::memory_order_acquire) || pfCancel.load(std::memory_order_acquire)) {
+                // 取消或收尾：不交出這條連線，下面解鎖後關掉
+            }
+            else {
+                pfIo = io;
+                pfOffset = off;
+                pfEnd = end;
+                pfError = e;
+                pfResultReady = true;
+                io = nullptr;
+            }
+            pfBusy = false;
+            pfCv.notify_all();
+            lk.unlock();
+            if (io != nullptr) {
+                avio_closep(&io);
+            }
+            lk.lock();
+        }
+    }
+
+    // 丟掉背景正在開的或已經開好但還沒用到的那一段；回來之後背景是閒的
+    void cancelPrefetch()
+    {
+        AVIOContext* io = nullptr;
+        {
+            std::unique_lock<std::mutex> lk(pfMutex);
+            if (!pfBusy && !pfResultReady && pfIo == nullptr) {
+                return;
+            }
+            pfCancel.store(true, std::memory_order_release);
+            pfCv.notify_all();
+            pfCv.wait(lk, [this]() { return !pfBusy; });
+            io = pfIo;
+            pfIo = nullptr;
+            pfResultReady = false;
+            pfError = 0;
+            if (!pfStopping.load(std::memory_order_acquire)) {
+                pfCancel.store(false, std::memory_order_release);
+            }
+        }
+        if (io != nullptr) {
+            avio_closep(&io);
+        }
+    }
+
+    // 關站／解構：等背景執行緒真的結束（含中斷進行中的 avio_open2），再收掉它留下的連線
+    void stopPrefetch()
+    {
+        AVIOContext* io = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(pfMutex);
+            pfStopping.store(true, std::memory_order_release);
+            pfCancel.store(true, std::memory_order_release);
+            pfCv.notify_all();
+        }
+        if (pfThread.joinable()) {
+            pfThread.join();
+        }
+        {
+            std::lock_guard<std::mutex> lk(pfMutex);
+            io = pfIo;
+            pfIo = nullptr;
+            pfResultReady = false;
+        }
+        if (io != nullptr) {
+            avio_closep(&io);
+        }
+    }
+
+    void startPrefetch(int64_t off, int64_t end)
+    {
+        {
+            std::lock_guard<std::mutex> lk(pfMutex);
+            if (pfStopping.load(std::memory_order_acquire) || pfBusy || pfResultReady) {
+                return;
+            }
+            pfReqOffset = off;
+            pfReqEnd = end;
+            pfBusy = true;
+            pfCancel.store(false, std::memory_order_release);
+        }
+        pfCv.notify_all();
+    }
+
+    void maybeStartPrefetch()
+    {
+        if (sub == nullptr || !rangeprefetch::shouldStart(pos, subEnd, size)) {
+            return;
+        }
+        const auto next = rangeprefetch::nextRange(subEnd, size);
+        if (next.valid) {
+            startPrefetch(next.offset, next.end);
+        }
+    }
+
+    enum class PrefetchOutcome {
+        None,
+        Opened,
+        Failed,
+    };
+
+    // 走到目前這段結尾時呼叫：背景還在開就等它（它有自己的 rw_timeout，取消時 interrupt 會叫它回來）；
+    // 偏移對不上（seek 過）就不沿用。成功時關掉舊的 sub、換上預先開好的那一段。
+    PrefetchOutcome takePrefetched(int64_t at, int* error)
+    {
+        std::unique_lock<std::mutex> lk(pfMutex);
+        if (pfBusy && pfReqOffset == at) {
+            pfCv.wait(lk, [this]() { return !pfBusy; });
+        }
+        if (!pfResultReady || !rangeprefetch::matches(pfOffset, at)) {
+            return PrefetchOutcome::None;
+        }
+        AVIOContext* io = pfIo;
+        pfIo = nullptr;
+        const int64_t end = pfEnd;
+        const int e = pfError;
+        pfResultReady = false;
+        pfError = 0;
+        lk.unlock();
+        if (io == nullptr || e < 0) {
+            if (io != nullptr) {
+                avio_closep(&io);
+            }
+            *error = e < 0 ? e : AVERROR(EIO);
+            return PrefetchOutcome::Failed;
+        }
+        avio_closep(&sub);
+        sub = io;
+        openError = 0;
+        if (size < 0) {
+            const int64_t sz = avio_size(sub);
+            if (sz > 0) {
+                size = sz;
+            }
+        }
+        subEnd = size > 0 ? std::min(size, end) : end;
+        return PrefetchOutcome::Opened;
+    }
+
     // host 有回 HTTP 狀態碼＝它醒著，檔案的問題喚醒也沒用
     static bool hostAnswered(int e)
     {
@@ -190,12 +382,14 @@ struct RangeReader {
 
     ~RangeReader()
     {
+        stopPrefetch();
         avio_closep(&sub);
         av_dict_free(&base);
     }
 
     bool openAt(int64_t at)
     {
+        cancelPrefetch();
         avio_closep(&sub);
         AVDictionary* o = nullptr;
         av_dict_copy(&o, base, 0);
@@ -260,6 +454,7 @@ struct RangeReader {
         auto giveUp = std::chrono::steady_clock::now() + kRetryFor;
         for (int attempt = 0;; attempt++) {
             if (r->size > 0 && r->pos >= r->size) {
+                r->cancelPrefetch();
                 return AVERROR_EOF;
             }
             if (attempt > 0) {
@@ -273,7 +468,24 @@ struct RangeReader {
                 }
             }
             if (r->sub == nullptr || r->pos >= r->subEnd) {
-                if (!r->openAt(r->pos)) {
+                bool opened = false;
+                bool prefetchFailed = false;
+                if (r->pos == r->subEnd) {
+                    int prefetchError = 0;
+                    const PrefetchOutcome outcome = r->takePrefetched(r->pos, &prefetchError);
+                    if (outcome == PrefetchOutcome::Opened) {
+                        opened = true;
+                    }
+                    else if (outcome == PrefetchOutcome::Failed) {
+                        prefetchFailed = true;
+                        avio_closep(&r->sub);
+                        r->openError = prefetchError;
+                    }
+                }
+                if (!opened && !prefetchFailed) {
+                    opened = r->openAt(r->pos);
+                }
+                if (!opened) {
                     if (!hostAnswered(r->openError)) {
                         r->askWake(&giveUp);
                     }
@@ -288,19 +500,26 @@ struct RangeReader {
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] reconnected to the PC's shared folder after %d tries", attempt);
                 }
             }
+            r->maybeStartPrefetch();
             const int want = static_cast<int>(std::min<int64_t>(n, r->subEnd - r->pos));
             const auto readStart = std::chrono::steady_clock::now();
             const int got = avio_read_partial(r->sub, buf, want);
             if (got > 0) {
                 r->pos += got;
                 r->wakeAsked = false;
+                r->maybeStartPrefetch();
                 return got;
             }
             if (std::chrono::steady_clock::now() - readStart >= kStallBeforeWake) {
                 r->askWake(&giveUp);
             }
-            avio_closep(&r->sub);  // 這一段斷了或讀完了：下一圈從目前位置再開一段
+            if (r->pos < r->subEnd) {
+                // 這一段還沒讀完就斷了：預先開的是結尾之後的那一段，用不到，丢掉
+                r->cancelPrefetch();
+            }
+            avio_closep(&r->sub);  // 這一段斷了或讀完了：下一圈用預先開好的或從目前位置再開一段
         }
+        r->cancelPrefetch();
         return AVERROR(EIO);
     }
 
@@ -316,6 +535,7 @@ struct RangeReader {
             return AVERROR(EINVAL);
         }
         if (np != r->pos) {
+            r->cancelPrefetch();  // 跳轉後原本預開的那一段用不到（最多只有一條）
             avio_closep(&r->sub);  // 不在目前這一段的讀取位置上：下一次讀的時候開新的一段
             r->pos = np;
         }

@@ -46,6 +46,58 @@ struct Result;
 
 namespace player {
 
+// §MEDIA-PARALLEL：RangeReader 一次 8 MB 的下一段規劃（不依賴 Qt／SDL／網路，單元測試見 player_buffer）。
+// 目前這段至少讀到一點（剩不到一整段）才預先開下一段：一開始就讀資格的檔案開場第一批 metadata 不會多開連線，
+// 順序播放時則在整段還幾乎沒讀時就把下一段 TLS 交握做完。
+namespace rangeprefetch {
+
+constexpr std::int64_t kChunk = 8ll * 1024 * 1024;  // 同 server 的 k_max_chunk
+constexpr std::int64_t kAhead = kChunk - 1;         // 剩下不到一整段＝這一段已經開始讀
+
+struct NextRange {
+    std::int64_t offset = 0;
+    std::int64_t end = 0;  // 不含
+    bool valid = false;
+};
+
+// size <= 0 表示還不知道檔案大小；下一段從 currentEnd 開始，最多 kChunk
+inline NextRange nextRange(std::int64_t currentEnd, std::int64_t size)
+{
+    NextRange r;
+    if (currentEnd < 0 || (size > 0 && currentEnd >= size)) {
+        return r;
+    }
+    const std::int64_t limit = currentEnd + kChunk;
+    const std::int64_t end = size > 0 && size < limit ? size : limit;
+    if (end <= currentEnd) {
+        return r;
+    }
+    r.offset = currentEnd;
+    r.end = end;
+    r.valid = true;
+    return r;
+}
+
+// pos 還在目前這一段（已經讀到資料）、而且後面還有下一段才預先開
+inline bool shouldStart(std::int64_t pos, std::int64_t currentEnd, std::int64_t size)
+{
+    if (pos < 0 || pos >= currentEnd || (size > 0 && pos >= size)) {
+        return false;
+    }
+    if (currentEnd - pos > kAhead) {
+        return false;
+    }
+    return nextRange(currentEnd, size).valid;
+}
+
+// 預先開好的那一段只在位址完全相等時沿用（seek 或換段後不可以用到舊的）
+inline bool matches(std::int64_t prefetchedOffset, std::int64_t wantedOffset)
+{
+    return prefetchedOffset == wantedOffset;
+}
+
+}  // namespace rangeprefetch
+
 struct MediaOptions {
     std::string url;          // 本機路徑或網址
     std::string audioUrl;     // 另一條音訊（空＝影像那一條裡的音軌）
