@@ -11,6 +11,7 @@
 
 #define RTSP_CONNECT_TIMEOUT_SEC 10
 #define RTSP_RECEIVE_TIMEOUT_SEC 15
+#define RTSP_POLL_SLICE_MS 100
 #define RTSP_RETRY_DELAY_MS 500
 // §REVIEW-1127 commonc #1：TCP 回應的總時限與大小上限（寬鬆值，正常回應遠低於此）
 #define RTSP_TOTAL_RECEIVE_TIMEOUT_MS 60000ULL
@@ -268,6 +269,67 @@ static bool unsealRtspMessage(char* rawMessage, int rawMessageLen, PRTSP_MESSAGE
     return success;
 }
 
+// Connect with the same timeout and error handling as connectTcpSocket(), but
+// poll in short slices so a user cancel is noticed instead of waiting out the
+// whole connect timeout.
+static SOCKET connectTcpSocketInterruptible(struct sockaddr_storage* dstaddr, SOCKADDR_LEN addrlen, unsigned short port, int timeoutSec) {
+    SOCKET s;
+    struct pollfd pfd;
+    uint64_t startMs;
+    int err;
+
+    s = startTcpConnect(dstaddr, addrlen, port);
+    if (s == INVALID_SOCKET) {
+        return INVALID_SOCKET;
+    }
+
+    pfd.fd = s;
+    pfd.events = POLLOUT;
+    pfd.revents = 0;
+    startMs = PltGetMillis();
+    for (;;) {
+        uint64_t elapsedMs;
+        int sliceMs;
+
+        if (ConnectionInterrupted) {
+            closeSocket(s);
+            SetLastSocketError(ETIMEDOUT);
+            return INVALID_SOCKET;
+        }
+        elapsedMs = PltGetMillis() - startMs;
+        if (elapsedMs >= (uint64_t)timeoutSec * 1000ull) {
+            Limelog("Connection timed out after %d seconds (TCP port %u)\n", timeoutSec, port);
+            closeSocket(s);
+            SetLastSocketError(ETIMEDOUT);
+            return INVALID_SOCKET;
+        }
+        sliceMs = (int)((uint64_t)timeoutSec * 1000ull - elapsedMs);
+        if (sliceMs > RTSP_POLL_SLICE_MS) {
+            sliceMs = RTSP_POLL_SLICE_MS;
+        }
+        err = pollSockets(&pfd, 1, sliceMs);
+        if (err < 0) {
+            err = LastSocketError();
+            Limelog("pollSockets() failed: %d\n", err);
+            closeSocket(s);
+            SetLastSocketError(err);
+            return INVALID_SOCKET;
+        }
+        if (err > 0) {
+            break;
+        }
+    }
+
+    err = finishTcpConnect(s, pfd.revents);
+    if (err != 0) {
+        Limelog("connect() failed: %d\n", err);
+        closeSocket(s);
+        SetLastSocketError(err);
+        return INVALID_SOCKET;
+    }
+    return s;
+}
+
 // Send RTSP message and get response over ENet
 static bool transactRtspMessageEnet(PRTSP_MESSAGE request, PRTSP_MESSAGE response, bool expectingPayload, int* error) {
     ENetEvent event;
@@ -476,8 +538,28 @@ static SOCKET takePreconnect(void) {
             pfds[i].events = POLLOUT;
             pfds[i].revents = 0;
         }
-        if (pollSockets(pfds, count, waitMs) <= 0) {
-            return INVALID_SOCKET;
+        {
+            uint64_t pollStartMs = PltGetMillis();
+            for (;;) {
+                uint64_t waitedMs;
+                int sliceMs;
+
+                if (ConnectionInterrupted) {
+                    return INVALID_SOCKET;
+                }
+                waitedMs = PltGetMillis() - pollStartMs;
+                sliceMs = (waitedMs >= (uint64_t)waitMs) ? 0 : waitMs - (int)waitedMs;
+                if (sliceMs > RTSP_POLL_SLICE_MS) {
+                    sliceMs = RTSP_POLL_SLICE_MS;
+                }
+                int pollResult = pollSockets(pfds, count, sliceMs);
+                if (pollResult > 0) {
+                    break;
+                }
+                if (pollResult < 0 || waitedMs >= (uint64_t)waitMs) {
+                    return INVALID_SOCKET;
+                }
+            }
         }
 
         for (i = 0; i < count; i++) {
@@ -642,16 +724,38 @@ static bool receiveRtspResponseTcp(SOCKET s, PRTSP_MESSAGE response, int* error)
 
         pfd.fd = s;
         pfd.events = POLLIN;
-        err = pollSockets(&pfd, 1, rtspWaitMs);
-        if (err == 0) {
-            *error = ETIMEDOUT;
-            Limelog("RTSP request timed out\n");
-            goto Exit;
-        }
-        else if (err < 0) {
-            *error = LastSocketError();
-            Limelog("Failed to wait for RTSP response: %d\n", *error);
-            goto Exit;
+        // §取消：pollSockets 本身不會被 ConnectionInterrupted 叫醒，切成短段才不會按了返回還等滿 15 秒
+        {
+            uint64_t pollStartMs = PltGetMillis();
+            for (;;) {
+                uint64_t waitedMs;
+                int sliceMs;
+
+                if (ConnectionInterrupted) {
+                    *error = -1;
+                    Limelog("[VIPLE-RTSP] RTSP read interrupted\n");
+                    goto Exit;
+                }
+                waitedMs = PltGetMillis() - pollStartMs;
+                if (waitedMs >= (uint64_t)rtspWaitMs) {
+                    *error = ETIMEDOUT;
+                    Limelog("RTSP request timed out\n");
+                    goto Exit;
+                }
+                sliceMs = rtspWaitMs - (int)waitedMs;
+                if (sliceMs > RTSP_POLL_SLICE_MS) {
+                    sliceMs = RTSP_POLL_SLICE_MS;
+                }
+                err = pollSockets(&pfd, 1, sliceMs);
+                if (err > 0) {
+                    break;
+                }
+                else if (err < 0) {
+                    *error = LastSocketError();
+                    Limelog("Failed to wait for RTSP response: %d\n", *error);
+                    goto Exit;
+                }
+            }
         }
 
         err = recv(s, &responseBuffer[offset], responseBufferSize - offset, 0);
@@ -717,7 +821,15 @@ static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response
         // §REVIEW-1224 P5-4：先拿預先開好的，沒有才當場連
         sock = connectRetries == 0 ? takePreconnect() : INVALID_SOCKET;
         if (sock == INVALID_SOCKET) {
-            sock = connectTcpSocket(&rtspAddr, rtspAddrLen, RtspPortNumber, RTSP_CONNECT_TIMEOUT_SEC);
+            if (ConnectionInterrupted) {
+                *error = -1;
+                break;
+            }
+            sock = connectTcpSocketInterruptible(&rtspAddr, rtspAddrLen, RtspPortNumber, RTSP_CONNECT_TIMEOUT_SEC);
+        }
+        if (sock == INVALID_SOCKET && ConnectionInterrupted) {
+            *error = -1;
+            break;
         }
         if (sock == INVALID_SOCKET) {
             *error = LastSocketError();

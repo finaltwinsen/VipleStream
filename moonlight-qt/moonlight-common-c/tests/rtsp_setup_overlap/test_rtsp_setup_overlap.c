@@ -31,6 +31,10 @@ static unsigned g_sendFailKind; // bit 0＝video、bit 1＝control send 失敗
 static int g_failSealAt;       // 第 n 個 seal 失敗（0＝不失敗）
 static bool g_advSetupWithoutSession; // DESCRIBE 宣告 x-ss-general.setupWithoutSession:1
 static unsigned g_requireSessionKind; // bit 0＝video、bit 1＝control：沒帶 Session 就回 454
+static bool g_interruptSilent;        // 模擬使用者按返回：等待完全不回的回應時設 ConnectionInterrupted
+static uint64_t g_silentWaitMs;
+static bool g_interruptConnect;       // 模擬使用者按返回：TCP 連線一直沒完成時設 ConnectionInterrupted
+static uint64_t g_connectWaitMs;
 #define NS 64
 #define ENC_HEADER_SIZE 24
 static struct {
@@ -67,6 +71,8 @@ static void netReset(int rtt) {
     g_encrypted = false; g_reverseOrder = false; g_videoStatus = 200; g_controlStatus = 200;
     g_noReplyKind = 0; g_eofKind = 0; g_resetKind = 0; g_sendFailKind = 0; g_failSealAt = 0;
     g_advSetupWithoutSession = false; g_requireSessionKind = 0;
+    g_interruptSilent = false; g_silentWaitMs = 0;
+    g_interruptConnect = false; g_connectWaitMs = 0;
     g_recvCalls = 0; g_overlap = false; g_tripleOverlap = false; g_videoSendRecvCalls = -1;
     g_audioSendRecvCalls = -1;
     g_videoSock = g_controlSock = g_audioSock = INVALID_SOCKET;
@@ -95,9 +101,34 @@ static uint64_t eventAt(int i, short events) {
     if (events & POLLIN) { uint64_t r = S[i].sent ? S[i].replyAt : S[i].eofAt; if (r < t) t = r; }
     return t;
 }
+extern volatile bool ConnectionInterrupted;
 int pollSockets(struct pollfd* p, int n, int timeoutMs) {
     uint64_t first = UINT64_MAX;
     int i, hits = 0;
+    if (g_interruptSilent) {
+        for (i = 0; i < n; i++) {
+            int j = idx(p[i].fd);
+            if (S[j].sent && eventAt(j, p[i].events) == UINT64_MAX) {
+                g_silentWaitMs += (uint64_t)timeoutMs;
+                g_now += (uint64_t)timeoutMs;
+                if (g_silentWaitMs >= 500) ConnectionInterrupted = true;
+                return 0;
+            }
+        }
+    }
+    if (g_interruptConnect) {
+        for (i = 0; i < n; i++) {
+            int j = idx(p[i].fd);
+            if (!S[j].sent && S[j].upAt == UINT64_MAX) {
+                int step = timeoutMs > RTSP_POLL_SLICE_MS ? RTSP_POLL_SLICE_MS : timeoutMs;
+                if (step <= 0) step = 1;
+                g_connectWaitMs += (uint64_t)step;
+                g_now += (uint64_t)step;
+                if (g_connectWaitMs >= 300) ConnectionInterrupted = true;
+                return 0;
+            }
+        }
+    }
     for (i = 0; i < n; i++) { uint64_t t = eventAt(idx(p[i].fd), p[i].events); p[i].revents = 0; if (t < first) first = t; }
     if (first > g_now + (uint64_t)timeoutMs) { g_now += (uint64_t)timeoutMs; return 0; }
     if (first > g_now) g_now = first;
@@ -588,6 +619,35 @@ int main(void) {
     CHECK(strcmp(g_order, "DavcA") == 0);
     CHECK(ms == 10 * g_rtt + 5 * g_hostMs);
     RtspAddrString = NULL;
+
+    // 開場到一半按返回：主機 control 完全不回時，接收等待要在短段內看到取消，不是等滿 15 秒
+    netReset(40); g_advSetupWithoutSession = true; g_noReplyKind = 2; g_interruptSilent = true;
+    r = shake(true, &ms);
+    CHECK(r == -1);
+    CHECK(ms < 5000);
+    CHECK(g_requests == 4 && g_openNow == 0);
+    CHECK(strstr(g_log, "RTSP read interrupted") != NULL);
+    CHECK(strstr(g_log, "RTSP SETUP streamid=control request failed: -1") != NULL);
+    CHECK(strstr(g_log, "RTSP request timed out") == NULL);
+
+    // 主機完全沒回應、連線尚未建立時按返回：預開連線的等待在短段內停下
+    netReset(40); g_dead = true; g_interruptConnect = true;
+    r = shake(true, &ms);
+    CHECK(r == -1);
+    CHECK(ms < 5000);
+    CHECK(g_connects == 5 && g_openNow == 0 && g_requests == 0);
+    CHECK(strstr(g_log, "RTSP DESCRIBE request failed: -1") != NULL);
+    CHECK(strstr(g_log, "RTSP request timed out") == NULL);
+
+    // 沒有預開連線（中繼）時，當場連線的等待同樣在短段內停下
+    netReset(40); g_dead = true; g_interruptConnect = true; RtspAddrString = "127.0.0.1";
+    r = shake(true, &ms);
+    RtspAddrString = NULL;
+    CHECK(r == -1);
+    CHECK(ms < 5000);
+    CHECK(g_connects == 1 && g_openNow == 0 && g_requests == 0);
+    CHECK(strstr(g_log, "RTSP DESCRIBE request failed: -1") != NULL);
+    CHECK(strstr(g_log, "Connection timed out after 10 seconds") == NULL);
 
     printf("%s: %d checks, %d failed (RTSP SETUP overlap)\n", g_fail ? "FAIL" : "PASS", g_checks, g_fail);
     return g_fail != 0;
