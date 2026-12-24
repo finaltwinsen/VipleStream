@@ -333,6 +333,185 @@ inline int compareVersions(const QVector<int>& a, const QVector<int>& b)
     return 0;
 }
 
+// ── §UPDATE-PROBE：Linux AppImage 更新前試跑新檔（updater.cpp 用 shell helper 跑 `--version`）。
+//    這裡只做不碰 Qt 網路、不讀寫設定的判斷；helper 的結束碼與 updater.cpp 內嵌腳本一致：
+//    0 成功、20 程式庫太舊／缺共享函式庫、21 版號不符、22 逾時、23 無法執行、其他＝失敗。
+
+enum class AppImageProbeOutcome {
+    Ok,
+    LibrariesTooOld,
+    VersionMismatch,
+    Timeout,
+    NotExecutable,
+    Failed,
+};
+
+struct AppImageProbeVerdict {
+    AppImageProbeOutcome outcome = AppImageProbeOutcome::Failed;
+    QString detail;             // 輸出重點，放進 log（例如 GLIBC_2.43 not found）
+    QString reportedVersion;    // 新檔 `--version` 印出的版號；沒印就是空的
+    // 記住「這一版在這台機器跑不起來」讓自動更新不再重下載同一版（手動仍可試）。
+    bool rememberAsUnrunnable = false;
+};
+
+inline const char* toString(AppImageProbeOutcome v)
+{
+    switch (v) {
+    case AppImageProbeOutcome::Ok:              return "ok";
+    case AppImageProbeOutcome::LibrariesTooOld: return "libraries-too-old";
+    case AppImageProbeOutcome::VersionMismatch: return "version-mismatch";
+    case AppImageProbeOutcome::Timeout:         return "timeout";
+    case AppImageProbeOutcome::NotExecutable:   return "not-executable";
+    default:                                    return "failed";
+    }
+}
+
+// 新檔 `--version` 的輸出格式是「VipleStream <版號>」（見 cli/commandlineparser.cpp）。
+inline bool parseAppImageVersionOutput(const QString& output, QString* version)
+{
+    if (version) {
+        version->clear();
+    }
+    static const QString prefix = QStringLiteral("VipleStream ");
+    const QStringList lines = output.split(QLatin1Char('\n'));
+    for (QString line : lines) {
+        if (line.endsWith(QLatin1Char('\r'))) {
+            line.chop(1);
+        }
+        line = line.trimmed();
+        if (!line.startsWith(prefix)) {
+            continue;
+        }
+        const QString candidate = line.mid(prefix.size()).trimmed();
+        QVector<int> parts;
+        if (parseVersion(candidate, &parts)) {
+            if (version) {
+                *version = candidate;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+inline int probeDetailPriority(const QString& lower)
+{
+    if (lower.contains(QLatin1String("glibc_")) || lower.contains(QLatin1String("glibcxx_"))) {
+        return 5;
+    }
+    if (lower.contains(QLatin1String("error while loading shared libraries"))
+            || lower.contains(QLatin1String("cannot open shared object file"))
+            || lower.contains(QLatin1String("symbol lookup error"))) {
+        return 4;
+    }
+    if (lower.contains(QLatin1String("permission denied"))
+            || lower.contains(QLatin1String("cannot execute"))
+            || lower.contains(QLatin1String("exec format error"))
+            || lower.contains(QLatin1String("not executable"))) {
+        return 3;
+    }
+    if (lower.contains(QLatin1String("timed out"))
+            || lower.contains(QLatin1String("timeout"))
+            || lower.contains(QLatin1String("version mismatch"))
+            || lower.contains(QLatin1String("failed"))
+            || lower.contains(QLatin1String("error"))
+            || lower.contains(QLatin1String("not found"))) {
+        return 2;
+    }
+    return 1;
+}
+
+// 從 helper 與新檔的合併輸出挑一行重點。優先 GLIBC／GLIBCXX 版本錯誤，其次動態連結、
+// 權限、逾時／其他錯誤；「Redirecting log output to …」是正常啟動的雜訊，跳過。
+inline QString extractAppImageProbeDetail(const QString& output)
+{
+    QString best;
+    int bestPriority = 0;
+    const QStringList lines = output.split(QLatin1Char('\n'));
+    for (QString line : lines) {
+        if (line.endsWith(QLatin1Char('\r'))) {
+            line.chop(1);
+        }
+        line = line.trimmed();
+        if (line.isEmpty() || line.startsWith(QLatin1String("Redirecting log output to "))) {
+            continue;
+        }
+        const int priority = probeDetailPriority(line.toLower());
+        if (priority > bestPriority) {
+            bestPriority = priority;
+            best = line;
+        }
+    }
+    if (best.size() > 300) {
+        best = best.left(297) + QStringLiteral("...");
+    }
+    return best;
+}
+
+inline AppImageProbeVerdict classifyAppImageProbe(int helperExitCode, bool processTimedOut,
+                                                   const QString& output,
+                                                   const QString& expectedVersion)
+{
+    AppImageProbeVerdict verdict;
+    verdict.detail = extractAppImageProbeDetail(output);
+
+    QString reported;
+    const bool hasReported = parseAppImageVersionOutput(output, &reported);
+    verdict.reportedVersion = reported;
+
+    QString expected = expectedVersion.trimmed();
+    if (expected.startsWith(QLatin1Char('v')) || expected.startsWith(QLatin1Char('V'))) {
+        expected = expected.mid(1);
+    }
+
+    if (processTimedOut || helperExitCode == 22) {
+        verdict.outcome = AppImageProbeOutcome::Timeout;
+        return verdict;
+    }
+
+    const QString lowerOutput = output.toLower();
+    const bool looksTooOld = lowerOutput.contains(QLatin1String("glibc_"))
+            || lowerOutput.contains(QLatin1String("glibcxx_"))
+            || lowerOutput.contains(QLatin1String("error while loading shared libraries"));
+    if (helperExitCode == 20 || looksTooOld) {
+        verdict.outcome = AppImageProbeOutcome::LibrariesTooOld;
+        verdict.rememberAsUnrunnable = true;
+        return verdict;
+    }
+    if (helperExitCode == 23) {
+        verdict.outcome = AppImageProbeOutcome::NotExecutable;
+        verdict.rememberAsUnrunnable = true;
+        return verdict;
+    }
+    if (helperExitCode == 21 || (hasReported && reported != expected)
+            || (helperExitCode == 0 && !hasReported)) {
+        verdict.outcome = AppImageProbeOutcome::VersionMismatch;
+        if (hasReported) {
+            verdict.detail = QStringLiteral("reported VipleStream %1, expected %2")
+                    .arg(reported, expected);
+        }
+        else if (verdict.detail.isEmpty()) {
+            verdict.detail = QStringLiteral("no version output (expected %1)").arg(expected);
+        }
+        return verdict;
+    }
+    if (helperExitCode != 0) {
+        verdict.outcome = AppImageProbeOutcome::Failed;
+        return verdict;
+    }
+    verdict.outcome = AppImageProbeOutcome::Ok;
+    verdict.detail.clear();
+    return verdict;
+}
+
+// 自動檢查只在記住的那一版被擋下；使用者手動按更新不查這個，下一版也照常。
+inline bool allowAutoInstallForVersion(const QString& unrunnableVersion, const QString& offeredVersion)
+{
+    const QString blocked = versionFromTag(unrunnableVersion.trimmed());
+    const QString offered = versionFromTag(offeredVersion.trimmed());
+    return blocked.isEmpty() || offered.isEmpty() || blocked != offered;
+}
+
 // ── Quest 更新下載檔的啟動清理（只是純函式，Updater::cleanupStaleDownloads 呼叫）。
 //    下載檔約 85 MB，留在 app 的 files 目錄；啟動時刪掉：
 //    ① 超過 maxAgeSecs（預設 1 天）；② 檔名帶的版號不高於目前版號（已裝過或更舊）。

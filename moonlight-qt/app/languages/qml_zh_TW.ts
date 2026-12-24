@@ -4031,6 +4031,32 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <source>Automatic update not supported on this platform.</source>
         <translation>這個平台不支援自動更新。</translation>
     </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="1076"/>
+        <source>This system&apos;s libraries are too old to run the new version, so the update was not installed. The current version is still in use.</source>
+        <translation>這台系統的程式庫太舊，不能執行新版，因此沒有安裝更新。目前仍在使用舊版。</translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="1079"/>
+        <source>The downloaded update did not report version %1, so it was not installed.</source>
+        <translation>下載的更新未回報版本 %1，因此沒有安裝。</translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="1082"/>
+        <source>The new version did not start in time, so the update was not installed.</source>
+        <translation>新版未在時限內啟動，因此沒有安裝更新。</translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="1015"/>
+        <location filename="../backend/updater.cpp" line="1085"/>
+        <source>The new version could not be executed on this system, so the update was not installed.</source>
+        <translation>這台系統無法執行新版，因此沒有安裝更新。</translation>
+    </message>
+    <message>
+        <location filename="../backend/updater.cpp" line="1088"/>
+        <source>The new version failed to start on this system, so the update was not installed.</source>
+        <translation>新版在這台系統上啟動失敗，因此沒有安裝更新。</translation>
+    </message>
 </context>
 <context>
     <name>VideoBrowser</name>

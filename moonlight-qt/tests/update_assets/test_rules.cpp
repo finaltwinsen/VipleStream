@@ -364,6 +364,106 @@ int main()
                                      + QStringLiteral("  VipleStream-A.zip\n")).toLatin1()).isEmpty());
     }
 
+    // §UPDATE-PROBE：Linux AppImage 更新前試跑的判斷（updater.cpp 的 shell helper 回傳碼＋輸出）
+    {
+        QString ver;
+        beginCase("probe: version line parsing");
+        CHECK(parseAppImageVersionOutput(QStringLiteral("noise\nVipleStream 2.1.204\n"), &ver));
+        CHECK(ver == "2.1.204");
+        CHECK(parseAppImageVersionOutput(QStringLiteral("VipleStream 2.1.204\r\n"), &ver));
+        CHECK(ver == "2.1.204");
+        CHECK(!parseAppImageVersionOutput(QStringLiteral("VipleStream abc\n"), &ver));
+        CHECK(ver.isEmpty());
+        CHECK(!parseAppImageVersionOutput(QStringLiteral("Other 2.1.204\n"), &ver));
+        CHECK(!parseAppImageVersionOutput(QString(), &ver));
+
+        beginCase("probe: detail line priority");
+        {
+            const QString out = QStringLiteral(
+                "Redirecting log output to /tmp/x.log\n"
+                "some noise\n"
+                "/tmp/VipleStream: /lib/x86_64-linux-gnu/libc.so.6: version 'GLIBC_2.43' not found\n");
+            const QString d = extractAppImageProbeDetail(out);
+            CHECK(d.contains("GLIBC_2.43"));
+            CHECK(d.contains("not found"));
+        }
+        CHECK(extractAppImageProbeDetail(QStringLiteral("/app: error while loading shared libraries: libfoo.so: cannot open shared object file"))
+              .contains("error while loading shared libraries"));
+        CHECK(extractAppImageProbeDetail(QStringLiteral("viplestream-update-probe: timed out after 20s"))
+              .contains("timed out"));
+        CHECK(extractAppImageProbeDetail(QStringLiteral("Redirecting log output to /tmp/x.log\n"))
+              .isEmpty());
+
+        beginCase("probe: success");
+        {
+            const AppImageProbeVerdict v = classifyAppImageProbe(
+                0, false, QStringLiteral("Redirecting log output to /tmp/x.log\nVipleStream 2.1.204\n"),
+                QStringLiteral("2.1.204"));
+            CHECK(v.outcome == AppImageProbeOutcome::Ok);
+            CHECK(v.reportedVersion == "2.1.204");
+            CHECK(!v.rememberAsUnrunnable);
+            CHECK(toString(v.outcome) == QLatin1String("ok"));
+        }
+
+        beginCase("probe: libraries too old");
+        {
+            const QString out = QStringLiteral(
+                "/tmp/VipleStream: /lib/x86_64-linux-gnu/libc.so.6: version 'GLIBC_2.43' not found (required by /tmp/VipleStream)\n");
+            const AppImageProbeVerdict v = classifyAppImageProbe(20, false, out, QStringLiteral("2.1.204"));
+            CHECK(v.outcome == AppImageProbeOutcome::LibrariesTooOld);
+            CHECK(v.detail.contains("GLIBC_2.43"));
+            CHECK(v.rememberAsUnrunnable);
+            CHECK(toString(v.outcome) == QLatin1String("libraries-too-old"));
+            // helper 回一般失敗碼，但輸出明確是 GLIBC 也是程式庫太舊
+            const AppImageProbeVerdict v2 = classifyAppImageProbe(24, false, out, QStringLiteral("2.1.204"));
+            CHECK(v2.outcome == AppImageProbeOutcome::LibrariesTooOld);
+            const AppImageProbeVerdict v3 = classifyAppImageProbe(
+                24, false, QStringLiteral("GLIBCXX_3.4.33 not found"), QStringLiteral("2.1.204"));
+            CHECK(v3.outcome == AppImageProbeOutcome::LibrariesTooOld);
+        }
+
+        beginCase("probe: version mismatch");
+        {
+            const QString out = QStringLiteral("VipleStream 2.1.203\n");
+            const AppImageProbeVerdict v = classifyAppImageProbe(21, false, out, QStringLiteral("2.1.204"));
+            CHECK(v.outcome == AppImageProbeOutcome::VersionMismatch);
+            CHECK(v.reportedVersion == "2.1.203");
+            CHECK(v.detail.contains("2.1.203"));
+            CHECK(!v.rememberAsUnrunnable);
+            const AppImageProbeVerdict v2 = classifyAppImageProbe(0, false, out, QStringLiteral("2.1.204"));
+            CHECK(v2.outcome == AppImageProbeOutcome::VersionMismatch);
+            const AppImageProbeVerdict v3 = classifyAppImageProbe(0, false, QStringLiteral("no version here\n"),
+                                                                  QStringLiteral("2.1.204"));
+            CHECK(v3.outcome == AppImageProbeOutcome::VersionMismatch);
+        }
+
+        beginCase("probe: timeout and others");
+        {
+            const AppImageProbeVerdict t = classifyAppImageProbe(22, false, QString(), QStringLiteral("2.1.204"));
+            CHECK(t.outcome == AppImageProbeOutcome::Timeout);
+            const AppImageProbeVerdict t2 = classifyAppImageProbe(0, true, QStringLiteral("VipleStream 2.1.204\n"),
+                                                                  QStringLiteral("2.1.204"));
+            CHECK(t2.outcome == AppImageProbeOutcome::Timeout);
+            const AppImageProbeVerdict n = classifyAppImageProbe(
+                23, false, QStringLiteral("viplestream-update-probe: not executable: /tmp/x\n"),
+                QStringLiteral("2.1.204"));
+            CHECK(n.outcome == AppImageProbeOutcome::NotExecutable);
+            CHECK(n.rememberAsUnrunnable);
+            const AppImageProbeVerdict f = classifyAppImageProbe(
+                24, false, QStringLiteral("some crash\n"), QStringLiteral("2.1.204"));
+            CHECK(f.outcome == AppImageProbeOutcome::Failed);
+            CHECK(!f.rememberAsUnrunnable);
+        }
+
+        beginCase("probe: auto install skips only the remembered version");
+        CHECK(allowAutoInstallForVersion(QString(), QStringLiteral("2.1.204")));
+        CHECK(!allowAutoInstallForVersion(QStringLiteral("2.1.204"), QStringLiteral("2.1.204")));
+        CHECK(!allowAutoInstallForVersion(QStringLiteral("v2.1.204"), QStringLiteral("2.1.204")));
+        CHECK(!allowAutoInstallForVersion(QStringLiteral("2.1.204"), QStringLiteral("V2.1.204")));
+        CHECK(allowAutoInstallForVersion(QStringLiteral("2.1.204"), QStringLiteral("2.1.205")));
+        CHECK(allowAutoInstallForVersion(QStringLiteral("2.1.204"), QString()));
+    }
+
     std::printf("update asset rules: %d checks, %d failure(s)\n", g_Checks, g_Failures);
     std::fflush(stdout);
     std::quick_exit(g_Failures == 0 ? 0 : 1);

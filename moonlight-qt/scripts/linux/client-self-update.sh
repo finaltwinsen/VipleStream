@@ -104,9 +104,12 @@ echo "installing viplestream-client $NEWV (installed: ${OLDV:-none})"
 
 if command -v apt-get >/dev/null 2>&1; then
   # --no-remove：求解相依時不把已經裝好的套件拆掉。鎖逾時避免另一個 apt 佔著時一直空等。
-  apt-get install -y --no-remove -o DPkg::Lock::Timeout=120 "$DEB" && exit 0
-  echo "apt-get install failed; trying dpkg -i"
-  dpkg -i "$DEB" && apt-get -f install -y --no-remove && exit 0
+  # 不在 apt 失敗後改跑 dpkg -i：apt 在拆封前就會依 Depends 拒絕（例如 libc6 太舊），舊版完整保留；
+  # dpkg -i 則會先拆封換掉舊檔才處理相依，失敗會留下半套的新版。
+  if apt-get install -y --no-remove -o DPkg::Lock::Timeout=120 "$DEB"; then
+    exit 0
+  fi
+  echo "apt-get install failed; dependency check or install error left the previous version in place" >&2
   exit 2
 fi
 dpkg -i "$DEB" || exit 2

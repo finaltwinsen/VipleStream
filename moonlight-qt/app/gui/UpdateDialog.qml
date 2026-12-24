@@ -38,6 +38,11 @@ NavigableDialog {
 
     // §AUTO-UPDATE：自動安裝——直接進 downloading，下載驗證完成後照常 Qt.quit() 交給 helper 換檔重啟
     function startAutomatic(version, pageUrl) {
+        // §UPDATE-PROBE：這版先前在這台機器試跑失敗（例如程式庫太舊）就不自動下載，
+        // 右上角更新按鈕留著讓使用者手動再試；下一版照常。
+        if (!Updater.autoInstallAllowed(version)) {
+            return
+        }
         dialog.newVersion     = version
         dialog.releasePageUrl = pageUrl
         dialog.mode           = "downloading"

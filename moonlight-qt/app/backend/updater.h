@@ -51,6 +51,10 @@ public:
     // 抓到後會覆寫 m_Version，helper 腳本檔名跟著用。
     Q_INVOKABLE void startUpdate(const QString& version);
 
+    // §UPDATE-PROBE：自動安裝前問這版是否曾被記為在這台機器跑不起來（QSettings）；
+    // 記住的那一版不自動下載，使用者手動按更新仍會走 startUpdate 重試，下一版不受影響。
+    Q_INVOKABLE bool autoInstallAllowed(const QString& version) const;
+
     // 任何時間呼叫都安全 — 進度未過 readyToRestart 之前都能取消。
     Q_INVOKABLE void cancel();
 
@@ -100,6 +104,11 @@ private:
     // §UPDATE-SUMS：API 失敗時改抓 release 附的 SHA256SUMS。開始了回 true
     bool startSumsFallback(int httpStatus, const QString& apiError);
     bool spawnHelperAndQuit();
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    // §UPDATE-PROBE：Linux AppImage 覆蓋前在暫存位置試跑新檔 `--version`；
+    // 失敗回 false 並把介面文字放進 *errorMessage（暫存清理由呼叫端的 fail() 做）。
+    bool checkAppImageCanRun(QString* errorMessage);
+#endif
 
     QNetworkAccessManager* m_Nam;
     QNetworkReply*         m_CurrentReply;

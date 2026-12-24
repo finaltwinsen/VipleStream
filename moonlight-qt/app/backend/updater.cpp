@@ -14,6 +14,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QSysInfo>
+#include <QSettings>
 #include <QDebug>
 
 #ifdef Q_OS_WIN
@@ -37,6 +38,157 @@ static bool devUpdateActive()
 {
     return !GlobalCommandLineParser::devUpdateUrl().isEmpty();
 }
+
+// §UPDATE-PROBE：記住這台機器跑不起來的那一版（QSettings，沒有新增介面選項）。
+static const char* kUnrunnableVersionKey = "autoupdate/unrunnableVersion";
+
+// §UPDATE-PROBE：Linux AppImage 換檔前在暫存位置試跑新檔的 shell helper。
+// 用新的暫存 HOME/XDG（不讀寫使用者設定與快取）、offscreen QPA（不開視窗）、逾時，
+// 沒有 FUSE 時退回 APPIMAGE_EXTRACT_AND_RUN；失敗判斷在 updateassetrules.h 的純函式。
+// 測試會直接從這裡抽出腳本在 Git Bash 跑假 AppImage（tests/update_assets/test_appimage_probe.sh），
+// 所以抽出的內容必須是完整可執行的 bash，不能依賴 C++ 端先展開。
+// 不放進 #if 裡：MSVC 對未啟用區塊裡的 raw string 會把腳本的 /* 當成註解開頭而編不過。
+[[maybe_unused]] static const char kAppImageProbeScript[] = R"VIPLEPROBE(#!/bin/bash
+# VipleStream Linux AppImage update probe.
+# Usage: probe.sh <new-appimage> <expected-version> [timeout-seconds]
+# Exit: 0 version matches; 20 libraries too old; 21 version mismatch;
+#       22 timeout; 23 cannot execute; 24 other failure; 64 bad arguments.
+set -u
+
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+    echo "viplestream-update-probe: usage: $0 <new-appimage> <expected-version> [timeout-seconds]" >&2
+    exit 64
+fi
+NEW=$1
+EXPECTED=$2
+TIMEOUT=${3:-20}
+
+case "$TIMEOUT" in
+    ''|*[!0-9]*) echo "viplestream-update-probe: invalid timeout: $TIMEOUT" >&2; exit 64 ;;
+esac
+[ "$TIMEOUT" -gt 0 ] || { echo "viplestream-update-probe: invalid timeout: $TIMEOUT" >&2; exit 64; }
+case "$EXPECTED" in
+    ''|*[!0-9A-Za-z._-]*) echo "viplestream-update-probe: invalid expected version: $EXPECTED" >&2; exit 64 ;;
+esac
+
+if [ -L "$NEW" ] || [ ! -f "$NEW" ]; then
+    echo "viplestream-update-probe: not a regular file: $NEW" >&2
+    exit 24
+fi
+if [ ! -x "$NEW" ]; then
+    echo "viplestream-update-probe: not executable: $NEW" >&2
+    exit 23
+fi
+case "$NEW" in
+    /*) ;;
+    *) NEW="$PWD/$NEW" ;;
+esac
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/viplestream-probe.XXXXXX") || {
+    echo "viplestream-update-probe: cannot create a temporary directory" >&2
+    exit 24
+}
+cleanup() { rm -rf -- "$WORK"; }
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+
+mkdir -p "$WORK/home" "$WORK/config" "$WORK/data" "$WORK/cache" "$WORK/state" "$WORK/runtime" "$WORK/tmp" || exit 24
+chmod 700 "$WORK/home" "$WORK/runtime" 2>/dev/null || true
+OUT="$WORK/output"
+
+run_once() {
+    local extract=$1
+    (
+        cd "$WORK/tmp" || exit 24
+        unset APPIMAGE APPDIR ARGV0 OWD APPIMAGE_EXTRACT_AND_RUN
+        unset LD_LIBRARY_PATH LD_PRELOAD QT_PLUGIN_PATH QML2_IMPORT_PATH QT_QML_IMPORT_PATH QT_QPA_PLATFORMTHEME
+        unset QML_DISK_CACHE_PATH BASH_ENV ENV DBUS_SESSION_BUS_ADDRESS
+        unset DISPLAY WAYLAND_DISPLAY XDG_CONFIG_DIRS XDG_DATA_DIRS
+        export HOME="$WORK/home"
+        export XDG_CONFIG_HOME="$WORK/config"
+        export XDG_DATA_HOME="$WORK/data"
+        export XDG_CACHE_HOME="$WORK/cache"
+        export XDG_STATE_HOME="$WORK/state"
+        export XDG_RUNTIME_DIR="$WORK/runtime"
+        export TMPDIR="$WORK/tmp" TMP="$WORK/tmp" TEMP="$WORK/tmp"
+        export QT_QPA_PLATFORM=offscreen
+        export SDL_VIDEODRIVER=dummy
+        export LC_ALL=C LANG=C LANGUAGE=C
+        if [ "$extract" = "1" ]; then
+            export APPIMAGE_EXTRACT_AND_RUN=1
+        fi
+        if command -v timeout >/dev/null 2>&1; then
+            timeout --kill-after=2 "$TIMEOUT" "$NEW" --version
+        else
+            "$NEW" --version &
+            child=$!
+            (
+                i=0
+                while [ "$i" -lt "$((TIMEOUT * 10))" ]; do
+                    kill -0 "$child" 2>/dev/null || exit 0
+                    sleep 0.1
+                    i=$((i + 1))
+                done
+                kill -TERM "$child" 2>/dev/null
+                sleep 0.2
+                kill -KILL "$child" 2>/dev/null
+                exit 124
+            ) &
+            watchdog=$!
+            wait "$child"
+            rc=$?
+            wait "$watchdog"
+            wrc=$?
+            [ "$wrc" -eq 124 ] && exit 124
+            exit "$rc"
+        fi
+    )
+}
+
+run_once 0 >"$OUT" 2>&1
+rc=$?
+if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ] && [ "$rc" -ne 137 ] && grep -Eqi 'fuse|libfuse' "$OUT"; then
+    echo "viplestream-update-probe: FUSE unavailable, retrying with --appimage-extract-and-run" >&2
+    : >"$OUT"
+    run_once 1 >>"$OUT" 2>&1
+    rc=$?
+fi
+
+tr -d '\r' <"$OUT" >"$OUT.clean"
+if [ -s "$OUT.clean" ]; then
+    cat "$OUT.clean"
+fi
+
+if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+    echo "viplestream-update-probe: timed out after ${TIMEOUT}s" >&2
+    exit 22
+fi
+if grep -Eq 'GLIBC_[0-9]|GLIBCXX_[0-9]|error while loading shared libraries' "$OUT.clean"; then
+    exit 20
+fi
+if grep -Fxq "VipleStream $EXPECTED" "$OUT.clean"; then
+    if [ "$rc" -eq 0 ]; then
+        exit 0
+    fi
+    echo "viplestream-update-probe: version matched but the command exited $rc" >&2
+    exit 24
+fi
+got=$(grep -m1 -E '^VipleStream[[:space:]]+' "$OUT.clean" || true)
+if [ -n "$got" ]; then
+    echo "viplestream-update-probe: version mismatch: got '$got', expected 'VipleStream $EXPECTED'" >&2
+    exit 21
+fi
+if [ "$rc" -eq 126 ] || [ "$rc" -eq 127 ]; then
+    echo "viplestream-update-probe: could not execute the new AppImage (exit $rc)" >&2
+    exit 23
+fi
+if [ "$rc" -eq 0 ]; then
+    echo "viplestream-update-probe: no version line in output (expected 'VipleStream $EXPECTED')" >&2
+    exit 21
+fi
+echo "viplestream-update-probe: new AppImage failed with exit $rc" >&2
+exit 24
+)VIPLEPROBE";
 
 Updater::Updater(QObject *parent)
     : QObject(parent),
@@ -286,6 +438,19 @@ void Updater::startUpdate(const QString& version)
     });
     connect(m_CurrentReply, &QNetworkReply::finished,
             this, &Updater::handleAssetListFinished);
+}
+
+bool Updater::autoInstallAllowed(const QString& version) const
+{
+    // §UPDATE-PROBE：只擋自動更新；手動（UpdateDialog confirm）不呼叫這個，直接 startUpdate 重試。
+    QSettings settings;
+    const QString blocked = settings.value(QLatin1String(kUnrunnableVersionKey)).toString();
+    if (!UpdateAssetRules::allowAutoInstallForVersion(blocked, version)) {
+        qInfo() << "[VIPLE-UPDATE] auto install skipped for" << version
+                << "— this version was already found unable to run on this system (manual retry still allowed)";
+        return false;
+    }
+    return true;
 }
 
 void Updater::fetchReleaseNotes(const QString& version)
@@ -754,6 +919,17 @@ void Updater::handleDownloadFinished()
     }
 
     setStatus(tr("Preparing installer…"));
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    // §UPDATE-PROBE：AppImage 覆蓋前先在暫存位置試跑新檔；失敗保留舊檔（還沒動過），
+    // fail() 清掉整個 staging 並把訊息交給更新對話框。
+    if (m_Platform.packaging == UpdateAssetRules::Packaging::AppImage) {
+        QString probeError;
+        if (!checkAppImageCanRun(&probeError)) {
+            fail(probeError);
+            return;
+        }
+    }
+#endif
     if (!spawnHelperAndQuit()) {
         // spawnHelperAndQuit() 內已呼叫 fail()
         return;
@@ -804,6 +980,115 @@ static bool shellExecuteRunas(const QString& exe, const QString& args, bool elev
         CloseHandle(sei.hProcess);
     }
     return true;
+}
+#endif
+
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+bool Updater::checkAppImageCanRun(QString* errorMessage)
+{
+    const QString probePath = QDir(m_StageDir).filePath(QStringLiteral("viplestream_probe.sh"));
+    QFile sf(probePath);
+    if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        *errorMessage = tr("Cannot write helper script: %1").arg(sf.errorString());
+        return false;
+    }
+    const QByteArray scriptBytes = QByteArray(kAppImageProbeScript);
+    if (sf.write(scriptBytes) != scriptBytes.size() || !sf.flush()) {
+        const QString err = sf.errorString();
+        sf.close();
+        QFile::remove(probePath);
+        *errorMessage = tr("Cannot write helper script: %1").arg(err);
+        return false;
+    }
+    sf.close();
+    QFile::setPermissions(probePath,
+        QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+    // 下載檔由 QFile 建立，沒有執行位元；和後面換檔 helper 一樣先加執行權限。
+    if (!QFile::setPermissions(m_DownloadPath,
+            QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
+            QFileDevice::ReadGroup | QFileDevice::ExeGroup |
+            QFileDevice::ReadOther | QFileDevice::ExeOther)
+            || !QFileInfo(m_DownloadPath).isExecutable()) {
+        QFile::remove(probePath);
+        qWarning() << "[VIPLE-UPDATE] cannot make the new AppImage executable";
+        *errorMessage = tr("The new version could not be executed on this system, so the update was not installed.");
+        return false;
+    }
+
+    QProcess proc;
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+    proc.start(QStringLiteral("/bin/bash"),
+               QStringList{ probePath, m_DownloadPath, m_Version, QStringLiteral("20") });
+    bool started = proc.waitForStarted(5000);
+    bool finished = false;
+    bool processTimedOut = false;
+    if (started) {
+        // 腳本自己有 20 秒逾時（另加 2 秒 kill-after）；外層多等一點防 helper 本身卡住。
+        finished = proc.waitForFinished(30000);
+        if (!finished) {
+            processTimedOut = true;
+            proc.kill();
+            proc.waitForFinished(2000);
+        }
+    }
+    else {
+        qWarning() << "[VIPLE-UPDATE] could not start the AppImage probe helper:" << proc.errorString();
+    }
+    const int exitCode = !started ? 24
+                        : processTimedOut ? 22
+                        : proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : 24;
+    const QString output = QString::fromLocal8Bit(proc.readAll());
+    QFile::remove(probePath);
+
+    const UpdateAssetRules::AppImageProbeVerdict verdict =
+        UpdateAssetRules::classifyAppImageProbe(exitCode, processTimedOut, output, m_Version);
+    qDebug() << "[VIPLE-UPDATE] AppImage probe" << UpdateAssetRules::toString(verdict.outcome)
+             << "exit" << exitCode << "reported" << verdict.reportedVersion;
+
+    if (verdict.outcome == UpdateAssetRules::AppImageProbeOutcome::Ok) {
+        QSettings settings;
+        if (!settings.value(QLatin1String(kUnrunnableVersionKey)).toString().isEmpty()) {
+            settings.remove(QLatin1String(kUnrunnableVersionKey));
+            settings.sync();
+        }
+        return true;
+    }
+
+    const QString detail = verdict.detail.isEmpty() ? QStringLiteral("(no output)") : verdict.detail;
+    qWarning() << "[VIPLE-UPDATE] new AppImage" << m_Version << "failed the trial run:"
+               << UpdateAssetRules::toString(verdict.outcome) << "—" << redactHomePath(detail);
+    if (!output.trimmed().isEmpty()) {
+        // 除了重點行，留一小段完整輸出方便判斷（路徑可能落在家目錄就遮掉）。
+        qWarning().noquote() << "[VIPLE-UPDATE] probe output:"
+                             << redactHomePath(output.trimmed().left(600));
+    }
+    if (verdict.rememberAsUnrunnable) {
+        QSettings settings;
+        settings.setValue(QLatin1String(kUnrunnableVersionKey), m_Version);
+        settings.sync();
+        qInfo() << "[VIPLE-UPDATE] remembered version" << m_Version
+                << "as unable to run on this system; automatic updates will skip it";
+    }
+
+    switch (verdict.outcome) {
+    case UpdateAssetRules::AppImageProbeOutcome::LibrariesTooOld:
+        *errorMessage = tr("This system's libraries are too old to run the new version, so the update was not installed. The current version is still in use.");
+        break;
+    case UpdateAssetRules::AppImageProbeOutcome::VersionMismatch:
+        *errorMessage = tr("The downloaded update did not report version %1, so it was not installed.").arg(m_Version);
+        break;
+    case UpdateAssetRules::AppImageProbeOutcome::Timeout:
+        *errorMessage = tr("The new version did not start in time, so the update was not installed.");
+        break;
+    case UpdateAssetRules::AppImageProbeOutcome::NotExecutable:
+        *errorMessage = tr("The new version could not be executed on this system, so the update was not installed.");
+        break;
+    default:
+        *errorMessage = tr("The new version failed to start on this system, so the update was not installed.");
+        break;
+    }
+    return false;
 }
 #endif
 
@@ -943,7 +1228,7 @@ bool Updater::spawnHelperAndQuit()
             "pkexec \"$HELPER\" \"$DEB\" >> \"$LOG\" 2>&1\n"
             "rc=$?\n"
             "if [ \"$rc\" -ne 0 ]; then\n"
-            "  note \"deb install failed (rc $rc); the update notification returns the next time VipleStream starts\"\n"
+            "  note \"deb install failed (rc $rc); the previous version is still installed and the update notification returns when VipleStream next starts\"\n"
             "  cleanup_download\n"
             "  exit 1\n"
             "fi\n"
