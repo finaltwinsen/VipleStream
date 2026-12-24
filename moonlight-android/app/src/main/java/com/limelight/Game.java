@@ -5201,6 +5201,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // §REVIEW-1223 R8 L1：選檔畫面開著時不自動接回：新的串流會蓋住它，選好的檔案也沒有人收；
                 // 這時我們也不在前景，系統可能不讓我們開新畫面。照舊顯示斷線對話框。
                 && xferPickToken == null && !xferPickParked && !xferPickStopped
+                // §XFER-STORAGE：儲存權限框開著時也一樣，新串流不能蓋住權限框
+                && !xferStoragePermissionPending && !xferStoragePermissionStopped
                 && xferHost != null && xferServerCert != null;
         return AutoReconnect.shouldTry(errorCode, vipleStreamElapsedSec(), plain);
     }
