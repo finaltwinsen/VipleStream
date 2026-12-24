@@ -3318,6 +3318,7 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 [VIPLE-TS-PATH] restun (relay <N> s) -> <結果>                                    ← client
 [VIPLE-TS-PATH] disco ping <ip> (relay <N> s) -> <結果>                           ← client
 [VIPLE-TS-PATH] status unreadable for 2 polls; no longer reporting DERP relay until it reads again   ← client（新）
+[VIPLE-TS-PATH] tailscale.exe not found at <路徑>; path recovery off this stream   ← client（Windows；找不到 CLI 時只有這一行）
 ```
 
 - host：開場就是中繼時，`on relay` 之後同一輪緊接 `restun` 與 `ping`（原本是 +25 s 與 +10 s）；之後 +25 s restun＋ping、+45 s rebind＋ping、
@@ -3331,6 +3332,9 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - `status unreadable for 2 polls`：走 DERP 中繼時連續兩輪讀不到 tailscaled 的狀態（`tailscale status --json` 逾時或輸出不是 JSON；Linux 是 local API
   回非 200、逾時或解析失敗）。從這時起姿態上行不再降頻，直到下一次讀得到狀態；只在原本回報「DERP 中繼」時印，前一輪會先有
   `status read failed (…)` 或 `status JSON parse failed`。升級階梯的進度不受影響。
+- Windows 找 `tailscale.exe`：先看 `%ProgramFiles%\Tailscale\tailscale.exe`，不在才讀 `HKLM\SYSTEM\CurrentControlSet\Services\Tailscale` 的 `ImagePath`
+  （`REG_SZ` 或含環境變數的 `REG_EXPAND_SZ`，展開後取同一個資料夾的 `tailscale.exe`；規則在 host 的 `tailscale_cli.h` 與 client 的 `tailscalecli.h`，兩份內容相同）。
+  不搜尋 PATH、目前目錄或一般使用者可寫的登錄位置。兩邊都找不到時 client 只印上面 `tailscale.exe not found at <路徑>; path recovery off this stream` 一行。
 - 驗「誰打通的」要兩端對時：Tailscale 自己每 5 s 打洞、20～26 s re-STUN，`relay -> direct after Ns` 的 N 落在這兩個節奏上不能算是我們的動作打通的。
 - 更正舊說法：rebind 不是「只重建 UDP socket、DERP 不受影響」。tailscaled 會清掉所有 peer 已打通的直連位址，並 ping DERP、3 秒沒回就關掉重連；
   rebind 的時間點與間隔不可為了早點打通而提早或縮短。

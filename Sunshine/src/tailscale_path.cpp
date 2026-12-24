@@ -299,9 +299,10 @@ namespace tailscale_path {
         }
       }
       // §REVIEW-1224 S4-5：裝在別的位置時看 Tailscale 服務登記的執行檔。系統工具一律用完整路徑，跟安裝程式同一個規則
+      // ImagePath 可能是 REG_SZ 或 REG_EXPAND_SZ；兩種型別都列，沒有 RRF_NOEXPAND 時會自動展開環境變數
       wchar_t image[1024] = {};
       DWORD bytes = sizeof(image);
-      if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tailscale", L"ImagePath", RRF_RT_REG_SZ, nullptr, image, &bytes) == ERROR_SUCCESS) {
+      if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tailscale", L"ImagePath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, image, &bytes) == ERROR_SUCCESS) {
         const std::filesystem::path candidate = tailscale_cli::beside_service(image);
         std::error_code ec;
         if (!candidate.empty() && std::filesystem::is_regular_file(candidate, ec)) {

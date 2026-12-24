@@ -24,13 +24,14 @@
 // 行程結束時才 join：每個請求自己有逾時，socket 被 shutdown 會立刻從 recv 回來。
 
 #include "tailscalepath.h"
+#include "tailscalecli.h"
 #include "tailscaleretry.h"
 
 #include "SDL_compat.h"
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -942,7 +943,26 @@ QString tailscaleExePath()
     if (pf.isEmpty()) {
         pf = QStringLiteral("C:\\Program Files");
     }
-    return QDir(pf).filePath(QStringLiteral("Tailscale/tailscale.exe"));
+    const QString installed = QDir(pf).filePath(QStringLiteral("Tailscale/tailscale.exe"));
+    if (QFileInfo(installed).isFile()) {
+        return installed;
+    }
+    // 裝在別的位置時，跟 host 用同一條規則（tailscalecli.h）：只看 Tailscale 服務登記的執行檔，
+    // 不搜尋 PATH、目前目錄或一般使用者寫得進去的登錄位置。ImagePath 可能是 REG_SZ 或 REG_EXPAND_SZ；
+    // 沒有 RRF_NOEXPAND 時 REG_EXPAND_SZ 會先展開環境變數。
+    wchar_t image[1024] = {};
+    DWORD bytes = sizeof(image);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\Tailscale", L"ImagePath",
+                     RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, nullptr, image, &bytes) == ERROR_SUCCESS) {
+        const std::wstring candidate = tailscale_cli::beside_service(image);
+        if (!candidate.empty()) {
+            const QString path = QString::fromStdWString(candidate);
+            if (QFileInfo(path).isFile()) {
+                return path;
+            }
+        }
+    }
+    return installed;
 }
 
 bool outputDenied(const QByteArray& all)
@@ -1373,7 +1393,7 @@ bool Monitor::watch(const QString& hostAddress, quint64 gen)
     Endpoint ep;
 #if defined(Q_OS_WIN)
     ep.exe = tailscaleExePath();
-    if (!QFile::exists(ep.exe)) {
+    if (!QFileInfo(ep.exe).isFile()) {
         tsLog(QStringLiteral("tailscale.exe not found at %1; path recovery off this stream").arg(ep.exe));
         return true;
     }

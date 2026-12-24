@@ -504,6 +504,7 @@ HEADERS += \
     backend/xrappkeyenv.h \
     backend/vrnetbenchrunner.h \
     backend/tailscalepath.h \
+    backend/tailscalecli.h \
     backend/tailscaleretry.h \
     backend/tailscalehostpunch.h \
     backend/vrhosthold.h \
