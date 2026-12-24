@@ -45,15 +45,22 @@ final class DownloadStoragePolicy {
         return outcome == PermissionOutcome.DENIED;
     }
 
-    /** 同名檔已存在時的第 n 個名字：n=0 是原名，之後是「名稱 (n).副檔名」。 */
+    /** 檔案系統的檔名上限是 255 位元組（中文一個字 3 位元組），留一點餘裕。 */
+    static final int MAX_NAME_BYTES = 240;
+
+    /** 同名檔已存在時的第 n 個名字：n=0 是原名，之後是「名稱 (n).副檔名」；太長時截短主檔名、保留副檔名。 */
     static String numberedName(String name, int n) {
-        if (n <= 0) {
-            return name;
-        }
         int dot = name.lastIndexOf('.');
-        if (dot <= 0) {
-            return name + " (" + n + ")";
+        String stem = dot <= 0 ? name : name.substring(0, dot);
+        String tail = (n <= 0 ? "" : " (" + n + ")") + (dot <= 0 ? "" : name.substring(dot));
+        int end = stem.length();
+        while (end > 1 && utf8Bytes(stem.substring(0, end) + tail) > MAX_NAME_BYTES) {
+            end = stem.offsetByCodePoints(end, -1);
         }
-        return name.substring(0, dot) + " (" + n + ")" + name.substring(dot);
+        return stem.substring(0, end) + tail;
+    }
+
+    private static int utf8Bytes(String s) {
+        return s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
     }
 }

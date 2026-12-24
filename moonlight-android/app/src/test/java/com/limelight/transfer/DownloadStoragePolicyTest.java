@@ -64,4 +64,14 @@ public class DownloadStoragePolicyTest {
         assertEquals("README (1)", DownloadStoragePolicy.numberedName("README", 1));
         assertEquals(".env (1)", DownloadStoragePolicy.numberedName(".env", 1));
     }
+
+    @Test
+    public void longNamesAreTrimmedButKeepTheExtension() {
+        StringBuilder zh = new StringBuilder();
+        for (int i = 0; i < 120; i++) zh.append('\u5f71');
+        String name = DownloadStoragePolicy.numberedName(zh + ".mp4", 12);
+        assertTrue(name.endsWith(" (12).mp4"));
+        assertTrue(name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= DownloadStoragePolicy.MAX_NAME_BYTES);
+        assertTrue(DownloadStoragePolicy.numberedName(zh + ".mp4", 0).endsWith(".mp4"));
+    }
 }
