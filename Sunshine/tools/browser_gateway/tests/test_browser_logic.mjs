@@ -1278,6 +1278,101 @@ await test('WebRTC 解碼統計：重新連線或計數器倒退的那一秒不�
   assert.equal(t.take(), 0);
 });
 
+await test('WebRTC 解碼統計：重傳讓掉包數下降又回升不算新掉包，整秒只看淨變化', () => {
+  // 10 → 8 → 9：整秒淨變化是 -1，不是新的掉包
+  const w = new FrameWatch();
+  let st = rtcStat({ timestamp: 1000, framesReceived: 100, framesDecoded: 100, packetsLost: 10 });
+  for (const lost of [8, 8, 8, 9]) st = frameAdd(w, st, { received: 15, decoded: 7, lost: lost - st.packetsLost });
+  assert.equal(w.take(), 32);
+  // 整秒淨增加才算掉包：10 → 8 → 12，淨 +2，這一秒跳過並等關鍵幀
+  const g = new FrameWatch();
+  let gs = rtcStat({ timestamp: 1000, framesReceived: 100, framesDecoded: 100, packetsLost: 10 });
+  for (const lost of [8, 8, 12, 12]) gs = frameAdd(g, gs, { received: 15, decoded: 7, lost: lost - gs.packetsLost });
+  assert.equal(g.take(), 0);
+  gs = frameSec(g, gs, 60, 0); // 掉包後還沒等到關鍵幀
+  assert.equal(g.take(), 0);
+  gs = frameSec(g, gs, 60, 60); // 關鍵幀回來，先算恢復
+  assert.equal(g.take(), 0);
+  gs = frameSec(g, gs, 60, 28);
+  assert.equal(g.take(), 32);
+});
+
+await test('WebRTC 解碼統計：切換直連、換 receiver、計數歸零都重新算掉包淨變化', () => {
+  // 切換直連（reset）把半秒的起點 20 丟掉：新一秒 5→7 的淨增加要看得到
+  const w = new FrameWatch();
+  let st = rtcStat({ timestamp: 1000, framesReceived: 100, framesDecoded: 100, packetsLost: 20 });
+  st = frameAdd(w, st, { received: 15, decoded: 7, lost: 0 });
+  w.reset();
+  st = rtcStat({ ...st, timestamp: st.timestamp + 250, framesReceived: st.framesReceived, framesDecoded: st.framesDecoded, packetsLost: 5 });
+  st = frameSec(w, st, 60, 28, { lost: 2 });
+  assert.equal(w.take(), 0);
+  // 換 receiver：舊 receiver 的 20 不可以帶到新的
+  const r = new FrameWatch();
+  let rs = rtcStat({ id: 'v', timestamp: 1000, framesReceived: 100, framesDecoded: 100, packetsLost: 20 });
+  rs = frameAdd(r, rs, { received: 15, decoded: 7, lost: 0 });
+  const other = rtcStat({ ...rs, id: 'v2', timestamp: rs.timestamp + 250, framesReceived: rs.framesReceived + 15, framesDecoded: rs.framesDecoded + 7, packetsLost: 5 });
+  r.add(rs, other);
+  assert.equal(r.take(), 0);
+  rs = frameSec(r, other, 60, 28, { lost: 2 });
+  assert.equal(r.take(), 0);
+  rs = frameSec(r, rs, 60, 28); // 掉包後等關鍵幀恢復的那一秒不算
+  assert.equal(r.take(), 0);
+  rs = frameSec(r, rs, 60, 28);
+  assert.equal(r.take(), 32);
+  // packetsLost 自己歸零而畫面照常增加：整秒淨變化是負的，不算掉包
+  const z = new FrameWatch();
+  let zs = rtcStat({ timestamp: 1000, framesReceived: 100, framesDecoded: 100, packetsLost: 20 });
+  zs = frameAdd(z, zs, { received: 15, decoded: 7, lost: 0 });
+  zs = frameAdd(z, zs, { received: 15, decoded: 7, lost: -20 });
+  zs = frameAdd(z, zs, { received: 15, decoded: 7, lost: 0 });
+  zs = frameAdd(z, zs, { received: 15, decoded: 7, lost: 0 });
+  assert.equal(z.take(), 32);
+  zs = frameSec(z, zs, 60, 28, { lost: 3 });
+  assert.equal(z.take(), 0);
+});
+
+await test('WebRTC 弱裝置連續 6 秒慢仍會降', () => {
+  const q = new QualityWatch();
+  for (let i = 0; i < 8; i++) assert.equal(q.feed(qStat(28, 32)), false); // 暖機
+  const w = new FrameWatch();
+  let st = rtcStat();
+  for (let sec = 0; sec < 6; sec++) {
+    st = frameSec(w, st, 60, 28);
+    assert.equal(w.take(), 32);
+    assert.equal(q.feed(qStat(28, 32)), sec === 5, `第 ${sec + 1} 秒`);
+  }
+});
+
+await test('WebRTC 弱裝置同時有零星重傳波動仍會降；真的有掉包的那一秒跳過', () => {
+  const q = new QualityWatch();
+  for (let i = 0; i < 8; i++) assert.equal(q.feed(qStat(28, 32)), false); // 暖機
+  const w = new FrameWatch();
+  let st = rtcStat({ timestamp: 0, framesReceived: 0, framesDecoded: 0, packetsLost: 10 });
+  for (let sec = 0; sec < 6; sec++) {
+    // 每秒 10→8→8→9：淨變化不為正，重傳補到的波動不是新的掉包
+    for (const lost of [10, 8, 8, 9]) st = frameAdd(w, st, { received: 15, decoded: 7, lost: lost - st.packetsLost });
+    assert.equal(w.take(), 32, `第 ${sec + 1} 秒`);
+    assert.equal(q.feed(qStat(28, 32)), sec === 5, `第 ${sec + 1} 秒降階`);
+  }
+  // 真的有掉包：那一秒跳過，等關鍵幀恢復後連續 6 秒慢還是會降
+  const q2 = new QualityWatch();
+  const w2 = new FrameWatch();
+  let s2 = rtcStat();
+  for (let i = 0; i < 8; i++) assert.equal(q2.feed(qStat(28, 32)), false);
+  s2 = frameSec(w2, s2, 60, 20, { lost: 2 });
+  assert.equal(w2.take(), 0);
+  assert.equal(q2.feed(qStat(20, 0)), false);
+  s2 = frameSec(w2, s2, 60, 0);
+  assert.equal(w2.take(), 0);
+  s2 = frameSec(w2, s2, 60, 60);
+  assert.equal(w2.take(), 0);
+  for (let sec = 0; sec < 6; sec++) {
+    s2 = frameSec(w2, s2, 60, 28);
+    assert.equal(w2.take(), 32);
+    assert.equal(q2.feed(qStat(28, 32)), sec === 5, `恢復後第 ${sec + 1} 秒`);
+  }
+});
+
 await test('主頁面 RTC：session 把 receiver 算到的解不出張數加進 behind，降一階後重新算', async () => {
   const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, saver: settings.saver, auto: settings.auto };
   const oldVD = globalThis.VideoDecoder;
@@ -1395,6 +1490,52 @@ await test('一次到貨超過 HARD_QUEUE：解碼快的裝置仍不算 behind',
   assert.equal(slowBacklog(0, 0, 5, 60), false);
   assert.equal(slowBacklog(0, 0, 0, 60), false); // 還沒量到之前不當慢
   assert.equal(slowBacklog(0, 0, 50, 0), false);
+});
+
+await test('佇列排空後不留舊的解碼間隔：之後一次補來一批，快的解碼器不算慢', () => {
+  const was = [globalThis.VideoDecoder, performance.now, globalThis.EncodedVideoChunk];
+  let clock = 1000;
+  performance.now = () => clock;
+  globalThis.EncodedVideoChunk = class { constructor(o) { Object.assign(this, o); } };
+  let dec = null;
+  globalThis.VideoDecoder = class {
+    constructor(cb) { this.cb = cb; this.state = 'configured'; this.list = []; dec = this; }
+    get decodeQueueSize() { return this.list.length; }
+    configure() {}
+    decode(c) { this.list.push(c.timestamp); }
+    close() { this.state = 'closed'; }
+    out() { if (this.list.length) this.cb.output({ timestamp: this.list.shift(), displayWidth: 1280, displayHeight: 720, metadata: () => ({}), close() {} }); }
+  };
+  try {
+    const v = new VideoPipe(new Proxy({}, { get: () => () => {} }));
+    v.configure({ via: 'ws', fps: 60, codec: 'avc1', w: 1280, h: 720 });
+    let k = 0;
+    const send = (key = false) => {
+      const b = new DataView(new ArrayBuffer(18));
+      b.setUint8(0, 1);
+      b.setUint8(1, key ? 1 : 0);
+      b.setUint32(4, k, true);
+      b.setUint32(8, k * 16667, true);
+      b.setUint16(16, k, true);
+      v.packet(b.buffer);
+      k++;
+    };
+    // 第一批積壓：一次進來 5 張，解碼間隔 60 毫秒，之後排空
+    for (let i = 0; i < 5; i++) send(i === 0);
+    for (let i = 0; i < 5; i++) {
+      clock += 60;
+      dec.out();
+    }
+    // 過了一陣子線路一次補來一批，解碼器本身很快：沒有可信的間隔就不算慢
+    clock += 1000;
+    for (let i = 0; i < 35; i++) send();
+    assert.equal(v.slowDecode, false);
+    assert.equal(v.count.behind, 0);
+    assert.deepEqual(v.gaps, []);
+    v.dispose();
+  } finally {
+    [globalThis.VideoDecoder, performance.now, globalThis.EncodedVideoChunk] = was;
+  }
 });
 
 // ── 補幀停用（M5、L1） ──

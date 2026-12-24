@@ -447,15 +447,22 @@ export class VideoPipe {
           return;
         }
         const now = performance.now();
-        if (this.decodeAt > -1e8) {
-          const gap = now - this.decodeAt;
-          if (gap > 0 && gap < 250) {
-            this.gaps.push(gap);
-            if (this.gaps.length > 8) this.gaps.shift();
+        const queued = d.decodeQueueSize;
+        if (queued > 0) {
+          if (this.decodeAt > -1e8) {
+            const gap = now - this.decodeAt;
+            if (gap > 0 && gap < 250) {
+              this.gaps.push(gap);
+              if (this.gaps.length > 8) this.gaps.shift();
+            }
           }
+          // 後面還有排著的才量下一張的間隔：沒東西可解時，間隔是主機送得少，不是解得慢
+          this.decodeAt = now;
+        } else {
+          // 佇列排空、這次積壓結束：舊的間隔不留給下一次積壓用
+          this.gaps.length = 0;
+          this.decodeAt = -1e9;
         }
-        // 後面還有排著的才量下一張的間隔：沒東西可解時，間隔是主機送得少，不是解得慢
-        this.decodeAt = d.decodeQueueSize > 0 ? now : -1e9;
         const t = this.arrival.get(f.timestamp);
         if (t !== undefined) {
           this.arrival.delete(f.timestamp);
