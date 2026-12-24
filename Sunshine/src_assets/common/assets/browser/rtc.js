@@ -257,10 +257,17 @@ export class Rtc {
     try {
       this.cb.onStep('rtc-offer');
       await pc.setRemoteDescription({ type: 'offer', sdp });
+      if (pc !== this.pc) return; // 已經被新的 offer 換掉：不可以碰新連線的候選或送 answer
       // ontrack 可能是下一個事件才到：這裡先從 receiver 清單掛好，answer 才不會漏了宣告
       this.#attachMotion(pc.getReceivers?.().find((r) => r.track?.kind === 'video'));
-      for (const c of this.pending.splice(0)) await pc.addIceCandidate(c).catch(() => {});
+      const pending = this.pending.splice(0);
+      for (const c of pending) {
+        if (pc !== this.pc) return;
+        await pc.addIceCandidate(c).catch(() => {});
+      }
+      if (pc !== this.pc) return;
       const answer = await pc.createAnswer();
+      if (pc !== this.pc) return;
       await pc.setLocalDescription(answer);
       if (pc !== this.pc) return;
       this.cb.send({ t: 'answer', sdp: pc.localDescription.sdp, ...(this.videoMotion ? { motionRtp: true } : {}) });

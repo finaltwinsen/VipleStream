@@ -167,6 +167,57 @@ await test('ICE candidates received before the offer are added to the new connec
   assert.deepEqual(lastPc.added, []);
 });
 
+await test('a late old offer does not take the new connection candidates', async () => {
+  const Real = globalThis.RTCPeerConnection;
+  const pcs = [];
+  const waits = [];
+  globalThis.RTCPeerConnection = class {
+    constructor() {
+      this.added = [];
+      this.closed = false;
+      this.connectionState = 'new';
+      pcs.push(this);
+    }
+    setRemoteDescription() {
+      return new Promise((resolve) => waits.push(resolve));
+    }
+    async createAnswer() {
+      return {};
+    }
+    async setLocalDescription() {
+      this.localDescription = { sdp: 'local' + pcs.indexOf(this) };
+    }
+    async addIceCandidate(c) {
+      this.added.push(c);
+    }
+    getReceivers() {
+      return [];
+    }
+    close() {
+      this.closed = true;
+    }
+  };
+  try {
+    const { rtc, got } = rtcWith('worker');
+    const first = rtc.offer('v=0');
+    const second = rtc.offer('v=0');
+    const ice = { c: 'candidate:3 1 udp 2122260223 192.0.2.9 40000 typ host', mid: '0' };
+    rtc.ice(ice);
+    assert.equal(pcs.length, 2);
+    assert.equal(waits.length, 2);
+    waits[0](); // 舊 offer 先回來
+    await first;
+    waits[1]();
+    await second;
+    assert.deepEqual(got.sent, [{ t: 'answer', sdp: 'local1' }]);
+    assert.deepEqual(pcs[1].added, [{ candidate: ice.c, sdpMid: '0' }], '候選要留給新的連線');
+    assert.equal(pcs[0].added.length, 0, '舊的連線不可以拿走');
+    rtc.close();
+  } finally {
+    globalThis.RTCPeerConnection = Real;
+  }
+});
+
 await test('Chrome keeps reading on the page', async () => {
   let buffer = 0;
   globalThis.MediaStreamTrackProcessor = class {
