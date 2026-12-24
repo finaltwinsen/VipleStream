@@ -355,7 +355,7 @@ bool isControlGraceAvailable(void) {
 
 // §M01-C：LiGetEstimatedRttInfo() 的無鎖快照。上游「peer 永不消失」的
 // 假設已被 §Q-ENET-RECONNECT 打破（重連會 enet_host_destroy 舊 client），
-// 無鎖讀 peer 是 use-after-free 窗口（TODO Q.r16 ③）；但也不能改成加
+// 無鎖讀 peer 是 use-after-free 窗口；但也不能改成加
 // enetMutex——呼叫端在 submitDecodeUnit 路徑（ffmpeg.cpp addVideoStats
 // 每秒一次），而 controlReceiveThread 的 disconnectPending 分支會持鎖
 // service 最長約 1.1 s（Windows SRWLock 不保證公平），等於拿視訊送解碼
@@ -3809,7 +3809,7 @@ enet_reconnect_wait:
     //    會留下畫面凍結、沒有對話框的殭屍 session。
     //  - CONNECT 之後在未發布狀態下多聽一段 probation，擋掉 host 還掛著
     //    stale peer 時的「連上又被踢」抖動。
-    //  - 已知限制（follow-up，見 docs/TODO.md）：沒有 re-home——ENet 經 Wi-Fi
+    //  - 已知限制：沒有 re-home——ENet 經 Wi-Fi
     //    重連後，有線回來也留在 Wi-Fi，直到下次失效；server 重連時不補送任何
     //    東西（斷線期間切過 HDR，client 的 HDR 狀態會是舊的）；偵測窗口（10 s）
     //    送進 zombie peer 的 reliable 輸入（含 key-up）會遺失。

@@ -259,7 +259,7 @@ typedef struct _QUIC_TRANSPORT_CTX {
     // state 凍結在 ready → quicIsConnected() 仍回 true → ControlStream
     // 的 quicControlFallbackAvailable 永遠判 QUIC 可用，control/input
     // 走一條沒有 IO thread 在送收的死管道，recovery thread 也照常 probe
-    // 但封包永遠送不出 → 不可自癒殭屍態（TODO Q.r14）。bail 時設此旗標，
+    // 但封包永遠送不出 → 不可自癒殭屍態。bail 時設此旗標，
     // 讓 quicIsConnected() 立即回 false、recovery thread 退出。
     volatile int ioDead;
 

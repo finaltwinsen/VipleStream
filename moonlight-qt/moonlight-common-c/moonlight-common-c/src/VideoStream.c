@@ -324,7 +324,7 @@ static bool receivedFullFrame;
 // much kernel memory with larger packet sizes. It also
 // can smooth over transient pauses in network traffic
 // and subsequent packet/frame bursts that follow.
-// VipleStream §J HEVC 1440p120 server-cap diagnosis (TODO §J): client RX side
+// VipleStream HEVC 1440p120 server-cap diagnosis: client RX side
 // was dropping ~50% of frames at high-bitrate-burst codecs (HEVC 1440p120 has
 // ~38 KB / 27 packets per frame in 0.4 ms server-side bursts).  Bumping from
 // 2048 → 8192 packets requested bumps the SO_RCVBUF target to ~12 MB at
@@ -1361,7 +1361,7 @@ void stopVideoStream(void) {
     // §Q-VIDEO-RING: session 結束後取消 QUIC video callback + 清空 ring。
     // §M01-A 已知（良性）：取消 callback 不是同步的，QuicIO 執行緒可能此刻
     // 仍在 quicVideoRecvCallback 裡，在下面 reset 之後又把 head 寫回 next；
-    // 由下一場 initializeVideoStream() 的 flush 清掉。另案見 docs/TODO.md。
+    // 由下一場 initializeVideoStream() 的 flush 清掉。
     if (useQuicVideo) {
         quicSetRecvCallbackForFlow(QUIC_FLOW_VIDEO, NULL, NULL);
     }

@@ -655,7 +655,7 @@ void stopAudioStream(void) {
     //
     // §M01-A 已知（良性）：取消 callback 不是同步的，QuicIO 執行緒可能此刻
     // 仍在 quicAudioRecvCallback 裡，在下面 reset 之後又把 head 寫回 next。
-    // 下一場 initializeAudioStream() 的 flush 會把它清掉；另案見 docs/TODO.md。
+    // 下一場 initializeAudioStream() 的 flush 會把它清掉。
     if (useQuicAudio) {
         quicSetRecvCallbackForFlow(QUIC_FLOW_AUDIO, NULL, NULL);
     }
