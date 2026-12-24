@@ -31,6 +31,7 @@
 #pragma once
 
 #include "xrsynthguard.h"  // §VR-SWAP-REUSE：SwapchainSet 裡的 SwapReuse（header-only，只用標準函式庫）
+#include "xrswapring.h"    // §VR-SYNTH-SHARED：四條共用 swapchain 的 slot／切換判斷（header-only）
 #include "xrcontext.h"
 #include "xrflight.h"      // §VR-LATCH-FLIGHT：xrflight::GpuTyp（GPU 時間的典型值；header-only）
 #include "xrlatchstats.h"  // §VR-LDIAG：xrlatch::Jitter（dev 的到達抖動注入）
@@ -166,6 +167,12 @@ public:
         XrRect2Di synthRect = {};
         VIPLE_VR_FRAME_META synthMeta = {};
         bool synthShown = false;  // current() 這次回傳的是合成那一格
+        // §VR-SYNTH-SHARED：補出來的那一格在另一條 swapchain（普通高度，和真的同一組四條輪流）。
+        // synthRect 是那條上的一格範圍（offset 0）；下面三個是 current() 回傳合成格時要換成的身分。
+        XrSwapchain synthSwapchain = XR_NULL_HANDLE;
+        uint64_t synthGeneration = 0;
+        uint64_t synthReleaseNo = 0;
+        int synthSlot = -1;
         // §VR-MODES：這一張已經顯示過、這次卻沒有合成的那一格可以回傳時，原因（xrsynth::NoSynth；其他情況＝0）
         uint8_t noSynthWhy = 0;
         int slot = -1;            // §VR-BUFFER／§VR-SYNTH-RING：畫在第幾條 swapchain（-1＝沒有輪流）
@@ -425,6 +432,11 @@ private:
     };
 
     bool ensureSwapchain(XrSession session, int width, int height);
+    // §VR-SYNTH-SHARED：暫時把 m_Sw 換成 m_RingSets[slot] 再呼叫 ensureSwapchain，確保補幀那條也建好／換對尺寸
+    bool ensureRingSlot(XrSession session, int slot, int width, int height);
+    // §VR-SYNTH-SHARED：全速 ↔ 半速補幀時，真的高度會不會因注視點圖層而不同（不同就維持舊的重建路徑）
+    bool synthGeometryStable() const;
+    void noteSwitchDropped();  // 切換視窗內丟掉一張影格（m_SwitchStats，m_StatsMutex）
     void destroySwapchainSet(SwapchainSet& s);
     void destroyAllSwapchains();
     // §VR-SYNTH-AUTO：把 m_Config 換成補幀開／關的那一組（synth 與它互斥的幾欄）。建構子與 init 直接呼叫（還沒有別的
@@ -443,7 +455,7 @@ private:
     bool drawVideo(const pl_frame* mapped, const pl_frame* target);
     bool renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int fw, int fh,
                      bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool* synthOk,
-                     VIPLE_VR_FRAME_META* synthMeta, int holdN = 0);
+                     VIPLE_VR_FRAME_META* synthMeta, int holdN = 0, pl_tex realTarget = nullptr);
     // mboxUs＝這一幀在 mailbox 裡等了多久（只進統計）
     bool renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive);
     void bufferMaybeLog();  // §VR-BUFFER
@@ -735,22 +747,31 @@ private:
     // 第 buffer+2 新的那一條，frame thread 只會選最新的 buffer+1 張之一，所以不會撞到正要顯示的那一條。
     // 11-04：緩衝最多 2 格（遠端抖動大時的手動試驗），所以配 4 條
     static constexpr int kRing = 4;
-    // §VR-SYNTH-RING（2026-12-06）：補幀時也輪流用這幾條（每張串流影像一條，真的與補出的兩半在同一條；理由見
-    // xrsynthguard.h 的 SubmitLog 上方）。只借輪流與「每條各自的 release 序號」，不走緩衝的挑選——current() 的緩衝分支
-    // 只看 m_Config.buffer（補幀時恆為 0），顯示的照舊是最新的一張。兩條：一條兩倍高的 swapchain 多一份（tiles
-    // 2880x5760 RGBA8、3 張影像＝約 200 MB）。改成 3 條三張擠在一起時也不必放掉補幀那一半，但再多約 200 MB
-    static constexpr int kSynthRing = 2;
-    bool ringOn() const { return m_Config.buffer > 0 || m_Config.synth; }
+    // §VR-SYNTH-RING（2026-12-06）：補幀時也輪流用這幾條（理由見 xrsynthguard.h 的 SubmitLog 上方）。
+    // §VR-SYNTH-SHARED（2026-12-24）：補幀改成和全速共用四條普通高度 swapchain——每張串流影像真的寫一條、
+    // 補出的那一格寫下一條（規則在 xrswapring.h）；全速↔半速只是要不要寫第二條，不重建、也不必把上半複製到
+    // 下半。兩眼並排在同一條，四條共一份 pixel 記憶體和以前兩條兩倍高相同。
+    static constexpr int kSynthRing = 2;  // 舊版兩倍高兩條；只留給 log/註解比對，不再配置
+    bool synthCapable() const { return m_SynthCapable; }
+    bool ringOn() const { return m_Config.buffer > 0 || m_Config.synth || m_SynthCapable; }
     int ringSize() const
     {
-        return m_Config.buffer > 0 ? std::min(kRing, m_Config.buffer + 2) : (m_Config.synth ? kSynthRing : 1);
+        if (m_SynthCapable) {
+            return kRing;  // 共用四條：真的與補出的各佔一條，剩下兩條輪替才不會蓋到合成器手上的那條
+        }
+        return m_Config.buffer > 0 ? std::min(kRing, m_Config.buffer + 2) : 1;
     }
     SwapchainSet m_RingSets[kRing];
     int m_RingNext = 0;                    // 影像 render thread：下一張寫進哪一條
+    int m_RingLastWriteSlot = 0;           // 影像 render thread：這一張最後一次 release 的 slot（真的或補出的）
     int m_CurSlot = -1;                    // 影像 render thread：正在畫的那一條（-1＝沒開緩衝）
-    Current m_RingPub[kRing];              // 每一條最後發布的那張（m_SwMutex）
+    Current m_RingPub[kRing];              // 每一條最後顯示的那張（m_SwMutex）
     std::atomic<uint64_t> m_RingRel[kRing] = {};  // 每一條最後 release 的序號（queueMutex 內寫）
     uint64_t m_BufLastShown = 0;           // frame thread（m_SwMutex）：current() 上次回傳的 seq
+    bool m_SynthCapable = false;           // §VR-SYNTH-SHARED：這一場建構時有補幀／自動補幀，四條共用
+    xrswap::SwitchTracker m_SwitchStats;   // m_StatsMutex：切換次數與切換視窗內丟掉的影格
+    uint32_t m_StatSwitchLast = 0;         // m_StatsMutex：上次 10 秒行印到哪（算視窗差）
+    uint32_t m_StatMissedLast = 0;
     // §VR-BUFFER-AUTO（frame thread，m_SwMutex）：目前深度與切換判斷（邏輯在 xrbufferauto.h，離線模擬共用）
     int m_BufDepth = 0;                    // 0＝還沒初始化
     xrbuf::AutoDepth m_BufAuto;

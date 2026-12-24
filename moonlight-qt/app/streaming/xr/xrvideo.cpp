@@ -1375,6 +1375,8 @@ XrVideo::XrVideo(XrContext* ctx, const Config& config) : m_Ctx(ctx), m_Config(co
     if (m_Config.buffer < 0 || m_Config.buffer > kRing - 2) {
         m_Config.buffer = m_Config.buffer < 0 ? 0 : kRing - 2;
     }
+    // §VR-SYNTH-SHARED：這一場有補幀（整場或自動）就用四條普通高度 swapchain 共用，全速↔半速不重建
+    m_SynthCapable = m_Config.synth || m_Config.synthAuto;
     // §VR-SYNTH-AUTO：補幀關著時這幾欄用的值先記下來（補幀可以在場次中途開關，見 applySynthMode）
     m_BaseAtomicPublish = m_Config.atomicPublish;
     m_BaseNotifyPublish = m_Config.notifyPublish;
@@ -1416,6 +1418,17 @@ void XrVideo::retireSetLocked(SwapchainSet& s)
     s = SwapchainSet();
 }
 
+bool XrVideo::synthGeometryStable() const
+{
+    // 補幀時 insetSize() 不開中央區圖層；如果現在或等一下的 fovea 參數會讓那個圖層成立，
+    // 全速與補幀的 swapchain 高度就不一樣，不能共用（維持原本退休重建）
+    const float a = m_FvA.load(std::memory_order_relaxed);
+    const float u0 = m_FvU0.load(std::memory_order_relaxed);
+    const bool insetMayActivate = m_Config.fovLayers && !m_InsetFailed && m_Config.unwarpYuv && !m_UnwarpYuvFailed &&
+                                  !m_UnwarpFailed && a >= 0.4f && a < 0.999f && u0 > 0.05f && u0 < 0.95f;
+    return !insetMayActivate;
+}
+
 void XrVideo::applySynthMode()
 {
     const bool want = m_SynthWant.load(std::memory_order_acquire);
@@ -1443,27 +1456,46 @@ void XrVideo::applySynthMode()
             return;
         }
     }
+    // §VR-SYNTH-SHARED：四條普通高度 swapchain 共用時，只要高度不因注視點圖層改變就原地切換；
+    // 尺寸不同（不能共用）才走原來全部退休重建的路。
+    const xrswap::SwitchAction act =
+        xrswap::switchAction(m_Config.synth, want, m_SynthCapable, synthGeometryStable());
+    const bool inPlace = act == xrswap::SwitchAction::InPlace;
     int retired = 0;
     {
         // 鎖的順序同 ensureSwapchain：先統計鎖再 m_SwMutex（current() 與 10 秒統計都讀這幾欄）
         std::lock_guard<std::mutex> stats(m_StatsMutex);
         std::lock_guard<std::mutex> lk(m_SwMutex);
-        // 兩種配置的 swapchain 不通用（補幀：一條、兩倍高；不補：原本的高度、開緩衝時 buffer＋2 條輪流）。全部退休：
-        // 不退休的話，換回緩衝時兩倍高的那一條會被換進 m_RingSets、再也沒有人銷毀
-        retired += m_Sw.swapchain != XR_NULL_HANDLE ? 1 : 0;
-        retireSetLocked(m_Sw);
-        for (int i = 0; i < kRing; i++) {
-            retired += m_RingSets[i].swapchain != XR_NULL_HANDLE ? 1 : 0;
-            retireSetLocked(m_RingSets[i]);
+        m_SwitchStats.beginSwitch();
+        if (inPlace) {
+            // 四條 swapchain 原樣留著（同尺寸、同格式）。只把發布狀態收乾淨：舊的補出來那一半不再指、
+            // 緩衝挑選從頭來；m_RingNext 不動，下一張接著輪才不會蓋到剛顯示的那條
+            m_Published.hasSynth = false;
+            m_Published.synthSwapchain = XR_NULL_HANDLE;
+            m_Published.synthReleaseNo = 0;
+            m_Published.synthSlot = -1;
+            m_Published.synthGeneration = 0;
+        }
+        else {
+            // 兩種配置的 swapchain 不通用（例如注視點圖層讓高度不同，或是舊版兩倍高的配置）。全部退休：
+            // 不退休的話，換回緩衝時舊的那一條會被換進 m_RingSets、再也沒有人銷毀
+            retired += m_Sw.swapchain != XR_NULL_HANDLE ? 1 : 0;
+            retireSetLocked(m_Sw);
+            for (int i = 0; i < kRing; i++) {
+                retired += m_RingSets[i].swapchain != XR_NULL_HANDLE ? 1 : 0;
+                retireSetLocked(m_RingSets[i]);
+            }
+            m_RingNext = 0;
         }
         for (Current& c : m_RingPub) {
-            c = Current();  // 那幾條退休了，current() 不可以再挑到
+            c = Current();  // 那幾條退休了（或換配置），current() 不可以再挑到舊的
         }
-        // m_Published 留著：它指的那一條還沒銷毀，frame thread 繼續顯示它直到新配置的第一張發布（中間不會沒有畫面）。
-        // 它的下半（若有）是舊配置的合成畫面，不再用
         m_Published.hasSynth = false;
+        m_Published.synthSwapchain = XR_NULL_HANDLE;
+        m_Published.synthReleaseNo = 0;
+        m_Published.synthSlot = -1;
+        m_Published.synthGeneration = 0;
         m_FirstShownSeq = 0;
-        m_RingNext = 0;
         m_BufLastShown = 0;
         m_BufShownCount = 0;
         m_BufDepth = 0;  // §VR-BUFFER-AUTO：換回緩衝時從 1 格重新開始
@@ -1491,7 +1523,9 @@ void XrVideo::applySynthMode()
                 "[VIPLE-VR-SYNTH] layout: frame synthesis %s (%d video swapchain(s) retired; next frame builds %s; "
                 "buffer=%d%s atomicPublish=%d notifyPublish=%d externalMv=%d)",
                 want ? "on" : "off", retired,
-                want ? "two double-height swapchains used in turn" : "the full-rate layout", m_Config.buffer, m_Config.bufferAuto ? " auto" : "",
+                inPlace ? "the shared four-swapchain ring in place"
+                        : (want ? "the synth layout after rebuilding" : "the full-rate layout"),
+                m_Config.buffer, m_Config.bufferAuto ? " auto" : "",
                 m_Config.atomicPublish ? 1 : 0, m_Config.notifyPublish ? 1 : 0, m_Config.gameMv ? 1 : 0);
 }
 
@@ -1755,6 +1789,10 @@ void XrVideo::destroy(bool gpuWedged)
     m_LastExtMvGain = 0.0f;
     m_ExtMvHoldCount = 0;
     m_LoggedExtMvHold = false;
+    {
+        std::lock_guard<std::mutex> lk(m_StatsMutex);
+        m_SwitchStats.finish();  // §VR-SYNTH-SHARED：場次結束時還沒關的切換視窗要結算
+    }
     if (gpuWedged) {
         // 所有 libplacebo 釋放都會等 GPU：只收掉 XR swapchain handle 與沒被 GPU 參照的 mailbox 幀，其餘洩漏
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -2035,7 +2073,7 @@ void XrVideo::yuvPick(const pl_frame* mapped, const pl_frame* targetProto, bool 
     }
     const int mode = xrdev::yuvDirect.load(std::memory_order_relaxed);
     const int n = m_DualRight != nullptr ? 2 : 1;
-    const int w = m_Sw.width / n, h = m_Sw.height / (m_Config.synth ? 2 : 1);
+    const int w = m_Sw.width / n, h = m_Sw.height;
     const char* why = nullptr;
     if (mode == xrdev::YuvDirectOff) {
         why = "off by --vr-yuv-direct";
@@ -2118,7 +2156,7 @@ bool XrVideo::yuvReal(const pl_frame* mapped, const pl_frame* targetProto, pl_te
 {
     const pl_frame* const eyes[2] = {mapped, m_DualRight};
     const int n = m_DualRight != nullptr ? 2 : 1;
-    const int w = m_Sw.width / n, h = m_Sw.height / (m_Config.synth ? 2 : 1);
+    const int w = m_Sw.width / n, h = m_Sw.height;
     xryuv::Pass p;
     p.dp = m_Dp;
     p.target = target;
@@ -2139,7 +2177,7 @@ void XrVideo::yuvCheck(const pl_frame* mapped, const pl_frame* targetProto)
     const pl_gpu g = m_Vulkan->gpu;
     pl_tex_params tp = {};
     tp.w = m_Sw.width;
-    tp.h = m_Sw.height / (m_Config.synth ? 2 : 1);
+    tp.h = m_Sw.height;
     tp.format = pl_find_fmt(g, PL_FMT_UNORM, 4, 8, 8, static_cast<pl_fmt_caps>(PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_HOST_READABLE));
     tp.renderable = tp.host_readable = true;
     pl_tex t[2] = {tp.format != nullptr ? pl_tex_create(g, &tp) : nullptr, tp.format != nullptr ? pl_tex_create(g, &tp) : nullptr};
@@ -2516,6 +2554,33 @@ bool XrVideo::ensureSwapchain(XrSession session, int width, int height)
     return false;
 }
 
+bool XrVideo::ensureRingSlot(XrSession session, int slot, int width, int height)
+{
+    if (slot < 0 || slot >= ringSize()) {
+        return false;
+    }
+    const int savedCur = m_CurSlot;
+    {
+        // 同 renderThreadMain 的換進／換出：m_Sw 只在 render thread 拿著時有效，統計鎖保護尺寸讀取
+        std::lock_guard<std::mutex> lk(m_StatsMutex);
+        std::swap(m_Sw, m_RingSets[slot]);
+        m_CurSlot = slot;
+    }
+    const bool ok = ensureSwapchain(session, width, height);
+    {
+        std::lock_guard<std::mutex> lk(m_StatsMutex);
+        std::swap(m_Sw, m_RingSets[slot]);
+        m_CurSlot = savedCur;
+    }
+    return ok;
+}
+
+void XrVideo::noteSwitchDropped()
+{
+    std::lock_guard<std::mutex> lk(m_StatsMutex);
+    m_SwitchStats.noteDropped();
+}
+
 QImage XrVideo::readbackTexture(pl_tex tex, bool forceRgba, int maxEdge)
 {
     // §REVIEW-1119：沉浸模式的 dump 材質是另外建的 UNORM8。沿用平面 swapchain 的 m_Mode／m_ViewFormat 會整張跳過，或把 RGBA 當成 BGRA。
@@ -2853,6 +2918,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     }
     if (m_Config.requireMeta && !hasMeta) {
         av_frame_free(&frame);
+        noteSwitchDropped();
         std::lock_guard<std::mutex> lk(m_StatsMutex);
         m_NoMetaDropped++;
         return false;
@@ -3073,6 +3139,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         swm.relMaxUs = std::max(swm.relMaxUs, sat32(nowUs() - tr0));
         const uint64_t no = m_ReleaseNo.fetch_add(1, std::memory_order_relaxed) + 1;
         reuseReleased(lowerValid, no);  // §VR-SWAP-REUSE（§VR-SYNTH-RING：連 release 序號一起記）
+        m_RingLastWriteSlot = m_CurSlot;
         if (m_CurSlot >= 0) {
             m_RingRel[m_CurSlot].store(no, std::memory_order_relaxed);  // §VR-BUFFER
         }
@@ -3107,6 +3174,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         m_WedgedFrames.push_back(frame);  // 仍被 GPU 參照：不 unmap、不 free
         m_Ctx->markGpuWedged(why);
         markUnusable("GPU wedged");
+        noteSwitchDropped();
         std::lock_guard<std::mutex> lk(m_StatsMutex);
         m_RenderErrors++;
         flushSwLocked();
@@ -3146,6 +3214,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             m_LoggedFormat = true;
         }
         av_frame_free(&frame);
+        noteSwitchDropped();
         std::lock_guard<std::mutex> lk(m_StatsMutex);
         m_RenderErrors++;
         return false;
@@ -3174,17 +3243,16 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     // §VR-FOVEA-TILES：解碼出來的是分塊的畫面（上排全視野、下排注視點）。swapchain 用同樣的排法、同樣的尺寸
     // （outputSize 這時不放大）；尺寸對不上（swapchain 還是舊的）就這張當一般影像畫，下一張就對了
     int tileW = 0, tileH = 0, tileRW = 0, tileRH = 0;
-    // 開著補幀時 swapchain 是兩倍高：上半是這一張、下半是合成的那一張，兩半各自是同樣的分塊排法
+    // 開著補幀時 swapchain 還是普通高度（真的與補出的各用一條，見 xrswapring.h）
     // §VR-DUAL-TILES：一卡一眼時每隻眼那段是 packed 的一欄（tileW x 2·tileH），兩眼各畫一半就拼回分塊的 packed
     const bool tiles = tilesFor(fw, frame->height, &tileW, &tileH, &tileRW, &tileRH) &&
-                       m_Sw.width == fw && m_Sw.height == frame->height * (m_Config.synth ? 2 : 1) &&
+                       m_Sw.width == fw && m_Sw.height == frame->height &&
                        (rightFrame == nullptr ||
                         VrDualEye::eyesFormTiles(frame->width, frame->height, rightFrame->width, rightFrame->height, tileW, tileH));
-    // 合成的那一張在 swapchain 裡從哪一列開始（分塊時一張影像＝兩列塊）
-    const int synthTop = tiles ? 2 * tileH : (m_Config.synth ? m_Sw.height / 2 : 0);
+    // §VR-SYNTH-SHARED：補幀與真的同一尺寸（普通高度），分塊的兩列還是各佔上半一半高度
     float tileOrg[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 兩眼注視點那塊左上角的算圖像素（補幀要用）
-    // swapchain 裡一張影像的高度（分塊時＝上排全視野那一列）
-    const int frameH = tiles ? tileH : (m_Config.synth ? m_Sw.height / 2 : (wantInset ? m_Sw.height - insetH : m_Sw.height));
+    // swapchain 裡一張影像的顯示高度（分塊時投影只取上排全視野那一列；注視點那塊由 quad 圖層疊）
+    const int frameH = tiles ? tileH : (wantInset ? m_Sw.height - insetH : m_Sw.height);
     m_PendInset = false;
     const bool fovea = m_FvA.load(std::memory_order_relaxed) < 0.999f && rightFrame == nullptr;  // 協商到雙眼時本來就沒有注視點
     pl_frame target;
@@ -3227,9 +3295,13 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         m_Published.subImage.imageArrayIndex = 0;
         m_Published.aspect = static_cast<float>(m_Sw.width) / static_cast<float>(frameH);
         m_Published.hasSynth = false;
-        m_Published.synthRect.offset = {0, synthTop};
+        m_Published.synthRect.offset = {0, 0};
         m_Published.synthRect.extent = {m_Sw.width, frameH};
         m_Published.synthMeta = {};
+        m_Published.synthSwapchain = XR_NULL_HANDLE;
+        m_Published.synthGeneration = 0;
+        m_Published.synthReleaseNo = 0;
+        m_Published.synthSlot = -1;
         m_Published.hasInset = m_PendInset;  // §VR-FOVEA-LAYERS
         for (int e = 0; e < 2; e++) {
             m_Published.insetRect[e] = m_PendInsetRect[e];
@@ -3253,6 +3325,43 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         if (m_CurSlot >= 0) {
             m_RingPub[m_CurSlot] = m_Published;  // §VR-BUFFER
         }
+    };
+
+    // §VR-SYNTH-SHARED：暫時把 m_Sw 換到另一條 RingSet（補幀那一條），離開時一定換回真的那一條。
+    // m_Sw 只在 render thread 拿著時有效，m_StatsMutex 保護 takeStatsDeferred 讀到的尺寸。
+    struct SlotSwap {
+        XrVideo* v;
+        int slot = -1;
+        int savedCur = -1;
+        void enter(int s)
+        {
+            std::lock_guard<std::mutex> lk(v->m_StatsMutex);
+            savedCur = v->m_CurSlot;
+            std::swap(v->m_Sw, v->m_RingSets[s]);
+            v->m_CurSlot = s;
+            slot = s;
+        }
+        void leave()
+        {
+            if (slot < 0) {
+                return;
+            }
+            std::lock_guard<std::mutex> lk(v->m_StatsMutex);
+            std::swap(v->m_Sw, v->m_RingSets[slot]);
+            v->m_CurSlot = savedCur;
+            slot = -1;
+        }
+        ~SlotSwap() { leave(); }
+    };
+    auto ensureSynthRing = [&](int slot, int w, int h) -> bool {
+        if (slot < 0 || slot >= ringSize()) {
+            return false;
+        }
+        // ensureSwapchain 自己會拿 m_PlSubmitMutex 包新材質；這裡放掉送出鎖再叫
+        submitLock.unlock();
+        const bool ok = ensureRingSlot(m_Session, slot, w, h);
+        submitLock.lock();
+        return ok;
     };
 
     // §VR-GAMEMV-HOLD：判定這一張重送幀是否沿用上一筆外部遊戲 MV 續推（方案 A：不畫第一張，只畫並發布一次續推影像）。
@@ -3279,23 +3388,45 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         m_ExtMvHoldCount = 0;
     }
     if (holdN > 0) {
-        pl_tex tex2 = nullptr;
-        if (!acquire(&tex2, true)) {
+        // §VR-SYNTH-SHARED：續推幀真的那一張（k0 外插）與補出來的那一張分寫兩條普通高度 swapchain
+        const int holdRealSlot = m_CurSlot;
+        const int holdSynthSlot = xrswap::synthSlotFor(holdRealSlot, ringSize());
+        pl_tex tex = nullptr;
+        if (!acquire(&tex)) {
             m_LastExtMvValid = false;
             m_ExtMvHoldCount = 0;
             pl_unmap_avframe(g, &mapped);
             av_frame_free(&frame);
+            noteSwitchDropped();
             std::lock_guard<std::mutex> lk(m_StatsMutex);
             m_RenderErrors++;
             flushSwLocked();
             return false;
         }
+        const int holdW = m_Sw.width, holdH = m_Sw.height;
+        pl_tex tex2 = nullptr;
+        SlotSwap synthSwap{this};
+        if (holdSynthSlot >= 0 && ensureSynthRing(holdSynthSlot, holdW, holdH)) {
+            synthSwap.enter(holdSynthSlot);
+            if (!acquire(&tex2, true)) {
+                synthSwap.leave();
+                tex2 = nullptr;
+            }
+        }
+        XrSwapchain synthSc = XR_NULL_HANDLE;
+        uint64_t synthGen = 0;
+        int synthW = 0;
+        if (tex2 != nullptr) {
+            synthSc = m_Sw.swapchain;
+            synthGen = m_Sw.generation;
+            synthW = m_Sw.width;
+        }
         pl_frame t2 = target;
-        t2.planes[0].texture = tex2;
+        t2.planes[0].texture = tex2 != nullptr ? tex2 : tex;
         bool synthOk = false;
         VIPLE_VR_FRAME_META synthMeta = {};
         const bool r2 = renderSynth(&mapped, &t2, tex2, fw, frame->height, hasMeta, meta, frame->pts,
-                                    &synthOk, &synthMeta, holdN);
+                                    &synthOk, &synthMeta, holdN, tex);
         if (r2 && synthOk) {
             vrgamemv::Ring::instance().noteHold();
             if (!m_LoggedExtMvHold) {
@@ -3309,24 +3440,40 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         shotCheckFlag();
         burstCheckFlag(m_Config.synth && !tiles);
         if (r2) {
-            shotSaveIfPending(tex2, frameH);  // 必須在 finishGpu／release 之前
+            shotSaveIfPending(tex, frameH);  // 必須在 finishGpu／release 之前
         }
         if (r2 && synthOk && m_BurstLeft > 0) {
-            burstWrite(tex2, true, frame->pts, false, false, true);  // 種類 5：重送幀續推（必須在 finishGpu／release 之前）
+            burstWrite(tex, true, frame->pts, false, false, true);  // 種類 5：重送幀續推（必須在 finishGpu／release 之前）
         }
         m_BurstAbReady = false;
         const uint64_t tCpuEnd = nowUs();
         uint64_t tSubmit = 0;
-        const int fin2 = finishGpu(tex2, tSubmit, m_Config.flightNotify && r2);
+        const int fin2 = finishGpu(tex, tSubmit, m_Config.flightNotify && r2);
         if (fin2 < 0) {
             wedged("synthesized hold frame did not finish within 1 s");
             return false;
+        }
+        if (tex2 != nullptr) {
+            uint64_t tSynthSubmit = 0;
+            const int finSynth = finishGpu(tex2, tSynthSubmit, false);
+            if (finSynth < 0) {
+                wedged("synthesized hold frame (second half) did not finish within 1 s");
+                return false;
+            }
         }
         const bool held = fin2 > 0;
         const uint64_t tGpuEnd = nowUs();
         pl_unmap_avframe(g, &mapped);
         av_frame_free(&frame);
-        const uint64_t releaseNo = releaseImage(r2 && synthOk);
+        uint64_t releaseNo2 = 0;
+        if (tex2 != nullptr) {
+            releaseNo2 = releaseImage(r2 && synthOk);  // 還是 synth slot
+        }
+        synthSwap.leave();
+        const uint64_t releaseNo = releaseImage(false);
+        if (tex2 != nullptr) {
+            m_RingLastWriteSlot = holdSynthSlot;  // 下一張從補幀那條的下一條開始，不蓋剛 release 的合成幀
+        }
         const uint64_t tPub = nowUs();
         m_NoSynthWhy.store(static_cast<uint8_t>(r2 && synthOk ? xrsynth::NoSynth::None : xrsynth::NoSynth::Other),
                            std::memory_order_relaxed);
@@ -3334,10 +3481,29 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
             std::lock_guard<std::mutex> lk(m_SwMutex);
             if (r2) {
                 publishLocked(releaseNo, tPub, tGpuEnd, tSubmit);
-                m_Published.hasSynth = synthOk;
                 m_Published.synthMeta = synthMeta;
-                if (m_CurSlot >= 0) {
-                    m_RingPub[m_CurSlot] = m_Published;
+                m_Published.hasSynth = tex2 != nullptr && synthOk;
+                if (tex2 != nullptr && synthOk) {
+                    m_Published.synthSwapchain = synthSc;
+                    m_Published.synthGeneration = synthGen;
+                    m_Published.synthReleaseNo = releaseNo2;
+                    m_Published.synthSlot = holdSynthSlot;
+                    m_Published.synthRect = {{0, 0}, {synthW, frameH}};
+                    if (m_Published.slot >= 0) {
+                        m_RingPub[m_Published.slot] = m_Published;
+                    }
+                    Current disp = m_Published;
+                    disp.subImage.swapchain = synthSc;
+                    disp.subImage.imageRect = m_Published.synthRect;
+                    disp.meta = synthMeta;
+                    disp.releaseNo = releaseNo2;
+                    disp.generation = synthGen;
+                    disp.slot = holdSynthSlot;
+                    disp.synthShown = true;
+                    disp.hasSynth = false;
+                    if (holdSynthSlot >= 0) {
+                        m_RingPub[holdSynthSlot] = disp;
+                    }
                 }
             }
             else if (m_HavePublished) {
@@ -3390,9 +3556,11 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
                     m_Diag.handoffPreempt += handoff == xrphase::Handoff::Preempt ? 1u : 0u;
                     m_Diag.handoffQueued += handoff == xrphase::Handoff::Queued ? 1u : 0u;
                 }
+                m_SwitchStats.notePublished();
             }
             else {
                 m_RenderErrors++;
+                m_SwitchStats.noteDropped();
             }
             flushSwLocked();
         }
@@ -3403,6 +3571,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     if (!acquire(&tex)) {
         pl_unmap_avframe(g, &mapped);
         av_frame_free(&frame);
+        noteSwitchDropped();
         std::lock_guard<std::mutex> lk(m_StatsMutex);
         m_RenderErrors++;
         // §REVIEW-1119：不是 XR_SUCCESS 才會從 acquire 回來。漏掉 flush 的話 swNotOk 永遠是 0，逾時的等待也不進統計。
@@ -3412,8 +3581,8 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     bool rendered = false;
     if (mappedOk) {
         target.planes[0].texture = tex;
-        // 第一張：只畫真的那一張（開著合成時 swapchain 是兩倍高，畫在上半）。和沒開合成時一樣的工作量，
-        // 所以真的那一張不會被合成的運算拖慢。
+        // 第一張：只畫真的那一張（§VR-SYNTH-SHARED 之後 swapchain 是普通高度，和沒開合成時一樣的工作量；
+        // 補出的那一張之後寫另一條 swapchain）。真的那一張不會被合成的運算拖慢。
         pl_frame t1 = target;
         if (m_Config.synth || wantInset) {
             t1.crop.x0 = 0.0f;
@@ -3718,9 +3887,11 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
                 m_Diag.handoffPreempt += handoff == xrphase::Handoff::Preempt ? 1u : 0u;
                 m_Diag.handoffQueued += handoff == xrphase::Handoff::Queued ? 1u : 0u;
             }
+            m_SwitchStats.notePublished();
         }
         else {
             m_RenderErrors++;
+            m_SwitchStats.noteDropped();
         }
         flushSwLocked();
     }
@@ -3735,38 +3906,47 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     // 真的），卻要讓這條執行緒再忙 3～7 ms，期間再到的影像會把等著的那張蓋掉（12-05 外地半速場次：不補幀時
     // overwritten＝0，補幀後每 10 秒 36～89 張；被蓋掉一張＝畫面停一格再跳兩格，下一張又因為「不連續」不補）。
     // 這一張就只留真的那一半；下一張和上一次估過的那一張差兩個週期，照 §VR-SYNTH-GAP 補。
+    // §VR-SYNTH-SHARED：補出的那一張寫下一條 swapchain（普通高度，真的已經發布在上面）；這一格是那一條。
+    const int synthSlot = xrswap::synthSlotFor(m_CurSlot, ringSize());
+    bool newerPending = false;
     {
-        bool newerPending = false;
-        {
-            std::lock_guard<std::mutex> lk(m_MailboxMutex);
-            newerPending = m_Pending != nullptr;
-        }
-        // dev：要傾印的這一張剛讀回過第一次發布的影像（約 60 ms），下一張一定已經在等；照規則略過的話永遠存不到
-        if (!dumpCandidate && xrsynth::skipSynthHalf(newerPending, false)) {
-            pl_unmap_avframe(g, &mapped);
-            av_frame_free(&frame);
-            m_SynthBusySkip.fetch_add(1, std::memory_order_relaxed);
-            m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Skipped), std::memory_order_relaxed);
-            return true;
-        }
-        // §VR-SWAP-REUSE：補幀那一半要用的下一張 swapchain 影像，剛剛才可能被送出去（兩張串流影像擠在一起到）→ 這一張
-        // 不補，那一格重複顯示真的。不可以拿了再等：這條執行緒被佔住，下一張真的影像會跟著晚。下一張照 §VR-SYNTH-GAP 補
-        const int nextIdx = m_Sw.reuse.predictNext();
-        const uint64_t tNow = nowUs();
-        if (nextIdx >= 0 && m_Sw.reuse.waitUs(nextIdx, tNow, reusePeriodUs(), true) > 0) {
-            reuseNoteGap(m_Sw.reuse.goneUs(nextIdx, tNow, reusePeriodUs(), true), reusePeriodUs());
-            pl_unmap_avframe(g, &mapped);
-            av_frame_free(&frame);
-            m_ReuseSkip.fetch_add(1, std::memory_order_relaxed);
-            // 和 §VR-SYNTH-BUSY 分開記：這一格不算進模式表的判斷（xrsynth::bareJudged）
-            m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Reuse), std::memory_order_relaxed);
-            return true;
+        std::lock_guard<std::mutex> lk(m_MailboxMutex);
+        newerPending = m_Pending != nullptr;
+    }
+    // §VR-SWAP-REUSE：目標 swapchain 的下一張影像剛剛才可能被送出去時，這一張不補，那一格重複顯示真的
+    xrsynth::SwapReuse* const targetReuse =
+        (synthSlot >= 0 && synthSlot < kRing) ? &m_RingSets[synthSlot].reuse : nullptr;
+    int nextIdx = -1;
+    uint32_t waitTarget = 0;
+    const uint64_t reuseNow = nowUs();
+    if (targetReuse != nullptr && !targetReuse->img.empty()) {
+        nextIdx = targetReuse->predictNext();
+        if (nextIdx >= 0) {
+            waitTarget = targetReuse->waitUs(nextIdx, reuseNow, reusePeriodUs(), true);
         }
     }
-
-    if (rightFrame != nullptr && m_DualRight == nullptr) {
+    const bool synthRightMissing = rightFrame != nullptr && m_DualRight == nullptr;
+    const xrswap::SynthDecision synthDec =
+        xrswap::synthDecision(newerPending && !dumpCandidate, false, waitTarget > 0, synthRightMissing);
+    if (synthDec == xrswap::SynthDecision::SkipBusy) {
+        pl_unmap_avframe(g, &mapped);
+        av_frame_free(&frame);
+        m_SynthBusySkip.fetch_add(1, std::memory_order_relaxed);
+        m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Skipped), std::memory_order_relaxed);
+        return true;
+    }
+    if (synthDec == xrswap::SynthDecision::SkipReuse) {
+        reuseNoteGap(targetReuse->goneUs(nextIdx, reuseNow, reusePeriodUs(), true), reusePeriodUs());
+        pl_unmap_avframe(g, &mapped);
+        av_frame_free(&frame);
+        m_ReuseSkip.fetch_add(1, std::memory_order_relaxed);
+        // 和 §VR-SYNTH-BUSY 分開記：這一格不算進模式表的判斷（xrsynth::bareJudged）
+        m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Reuse), std::memory_order_relaxed);
+        return true;
+    }
+    if (synthDec == xrswap::SynthDecision::SkipRightMissing) {
         // §VR-SYNTH-DUAL：右眼的 mapping 中途不在了（目前只有 GPU 卡死會，那條路已經先返回）。整張不補——只補左眼，
-        // 兩隻眼看到的就不是同一個時刻
+        // 兩隻眼睛看到的就不是同一個時刻
         pl_unmap_avframe(g, &mapped);
         av_frame_free(&frame);
         m_SynthRightMissing.fetch_add(1, std::memory_order_relaxed);
@@ -3774,15 +3954,27 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         return true;
     }
 
-    // 第二張（§VR-SYNTH）：上半再畫一次真的、下半是合成的。做完後以同一個 seq 再發布一次——frame thread 在這張
-    // 影像第二次被顯示時（半速串流的另一格）改用下半；來不及的話那一格照舊重送真的。
-    // §REVIEW-1215 R075：不修——flowOk 為假時這一張仍會 acquire／combine／release 一次（多一次整張 pass）。要省就得把 acquire
-    // 移到 renderSynth 判定之後，會改 swapchain acquire／release 的次數與第二次發布的時機，沒有頭盔驗不了補幀節拍有沒有變。
+    // 第二張（§VR-SYNTH-SHARED）：補出來的那一張寫下一條 RingSet（普通高度）。做完以同一個 seq 更新
+    // m_Published 的 synth 欄位——frame thread 第一次顯示這一張用真的那一條，第二次用補出的那一條；
+    // 來不及（下一張已在等、目標太早、右眼不在、acquire/ensure 失敗）就重複顯示真的，不會送出沒寫完的影像。
     pl_tex tex2 = nullptr;
     bool synthOk = false;
     VIPLE_VR_FRAME_META synthMeta = {};
-    if (!acquire(&tex2, true)) {
-        pl_unmap_avframe(g, &mapped);
+    SlotSwap synthSwap{this};
+    const int synthW0 = m_Sw.width, synthH0 = m_Sw.height;
+    bool synthReady = synthSlot >= 0 && synthSlot < ringSize() && ensureSynthRing(synthSlot, synthW0, synthH0);
+    if (synthReady) {
+        synthSwap.enter(synthSlot);
+        if (!acquire(&tex2, true)) {
+            synthSwap.leave();
+            tex2 = nullptr;
+            synthReady = false;
+        }
+    }
+    if (!synthReady) {
+        if (mappedOk) {
+            pl_unmap_avframe(g, &mapped);
+        }
         av_frame_free(&frame);
         m_NoSynthWhy.store(static_cast<uint8_t>(xrsynth::NoSynth::Other), std::memory_order_relaxed);
         std::lock_guard<std::mutex> lk(m_StatsMutex);
@@ -3790,15 +3982,18 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         flushSwLocked();
         return true;
     }
+    const int synthSlotNow = m_CurSlot;
+    const XrSwapchain synthSc = m_Sw.swapchain;
+    const uint64_t synthGen = m_Sw.generation;
+    const int synthW = m_Sw.width;
     pl_frame t2 = target;
     t2.planes[0].texture = tex2;
     bool r2 = tiles ? renderTilesSynth(&mapped, &t2, tex2, tileW, tileH, tileRW, tileRH, tileOrg, hasMeta, meta, frame->pts,
                                        &synthOk, &synthMeta)
                     : renderSynth(&mapped, &t2, tex2, fw, frame->height, hasMeta, meta, frame->pts, &synthOk, &synthMeta);
     if (!r2 && tiles) {
-        // §REVIEW-1119：renderTilesSynth 在 renderTiles 失敗時直接回 false，沒把真幀畫進已經 acquire 的 tex2。
-        // 下面仍會 release，合成器就改顯示這張沒畫過的影像，蓋掉上一張已經畫好的真幀。比照 renderSynth 的失敗退回先畫上半。
-        // 不標記失敗的話，下一幀仍會再走這條，而且退回的畫面沒有注視塊漸層。這條只在補幀失敗時跑。
+        // renderTilesSynth 合成失敗（或沒有位移場以外的最後一步）時退回把真的畫進這條 tex2，
+        // 下面仍會 release 才不會讓合成器顯示沒寫完的影像；真的那一張已經在另一條發布。
         {
             std::lock_guard<std::mutex> lk(m_StatsMutex);
             if (!m_SynthFailed) {
@@ -3858,20 +4053,50 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
                            r2 && synthOk, m_Config.gameMv && serverMvOnly(), m_CurExtMv != nullptr && !m_CurExtMv->hostOffMarker,
                            m_CurIsRepeat, m_SrvNoRef.load(std::memory_order_relaxed) != srvNoRefBefore)),
                        std::memory_order_relaxed);
-    const uint64_t releaseNo2 = releaseImage(r2 && synthOk);
-    // §REVIEW-1119：fin2==0 是 hold 失敗但 pl_gpu_finish 已等完，影像畫好了。只在 fin2>0 才更新的話，
-    // releaseNo 停在上一張，和 m_ReleaseNo 差 1。fin2<0 已在上面 wedged 返回。
-    // r2 為假時 release 已經做了，合成器顯示的是這張；releaseNo 不跟著走，每一格都會被算成姿態錯配。
+    const uint64_t releaseNo2 = releaseImage(r2 && synthOk);  // 還是補幀那一條
+    synthSwap.leave();  // 換回真的那一條（m_Published 的真的欄位保持不動）
+    // §REVIEW-1119：fin2==0 是 hold 失敗但 pl_gpu_finish 已等完，影像畫好了；release 已經做了才更新。
+    // 真的那一張的 releaseNo 留在 m_Published（first show 用）；補出的那一張記在 synth 欄位（second show 用）。
     if (fin2 >= 0) {
         std::lock_guard<std::mutex> lk(m_SwMutex);
-        m_Published.releaseNo = releaseNo2;
-        if (r2) {
-            m_Published.hasSynth = synthOk;
+        if (r2 && synthOk) {
+            m_Published.hasSynth = true;
             m_Published.synthMeta = synthMeta;
+            m_Published.synthSwapchain = synthSc;
+            m_Published.synthGeneration = synthGen;
+            m_Published.synthReleaseNo = releaseNo2;
+            m_Published.synthSlot = synthSlotNow;
+            m_Published.synthRect = {{0, 0}, {synthW, frameH}};
+            if (m_Published.slot >= 0) {
+                m_RingPub[m_Published.slot] = m_Published;  // 真的那一條的快照（含 hasSynth）
+            }
+            if (synthSlotNow >= 0) {
+                // 補出的那一條自己的顯示快照：peekSettled(slot) 與 releaseNoFor 對的是 xrEndFrame 會用的那條
+                Current disp = m_Published;
+                disp.subImage.swapchain = synthSc;
+                disp.subImage.imageRect = m_Published.synthRect;
+                disp.meta = synthMeta;
+                disp.releaseNo = releaseNo2;
+                disp.generation = synthGen;
+                disp.slot = synthSlotNow;
+                disp.synthShown = true;
+                disp.hasSynth = false;
+                m_RingPub[synthSlotNow] = disp;
+            }
         }
-        if (m_CurSlot >= 0) {
-            // §VR-SYNTH-RING：這一條最後發布的那張也要跟著（peekSettled 的 slot 版讀它；緩衝的挑選在補幀時不跑）
-            m_RingPub[m_CurSlot] = m_Published;
+        else {
+            m_Published.hasSynth = false;
+            m_Published.synthMeta = {};
+            m_Published.synthSwapchain = XR_NULL_HANDLE;
+            m_Published.synthGeneration = 0;
+            m_Published.synthReleaseNo = 0;
+            m_Published.synthSlot = -1;
+            if (m_Published.slot >= 0) {
+                m_RingPub[m_Published.slot] = m_Published;
+            }
+            if (synthSlotNow >= 0) {
+                m_RingPub[synthSlotNow] = Current();
+            }
         }
     }
     // §VR-XRLOOP：補幀那一批的兩個相位（格點沿用這一張第一批讀到的那一組；hold 失敗就沒有送出的時刻，不記）
@@ -3989,6 +4214,7 @@ void XrVideo::renderThreadMain()
         if (m_Ctx->gpuWedged()) {
             // M4a 收尾：已判定 GPU 卡住——不再送新工作（新工作只會跟著卡住）
             av_frame_free(&f);
+            noteSwitchDropped();
             continue;
         }
         // dev（--vr-test-jitter）：先睡一下再畫，等同這一張晚到（到達時刻在 renderNewFrame 才取）。不持任何鎖；
@@ -4003,13 +4229,13 @@ void XrVideo::renderThreadMain()
         int outW = packedW, outH = f->height;
         outputSize(packedW, f->height, &outW, &outH);
         // §VR-BUFFER：這一張寫進下一條 swapchain（換進 m_Sw，畫完換回去；見 xrvideo.h 的 m_RingSets）
-        // §VR-SYNTH-RING：補幀時也輪流（兩條，見 xrvideo.h 的 kSynthRing）；挑選照舊顯示最新的一張
-        int slot = ringOn() ? m_RingNext : -1;
+        // §VR-SYNTH-SHARED：補幀會話有四條普通高度的 swapchain 共用；真的寫下一條，補出的再寫下一條；全速時照樣四條輪流
+        int slot = ringOn() ? xrswap::realSlotFor(m_RingNext, ringSize()) : -1;
         if (slot >= 0 && m_RingSets[slot].swapchain == XR_NULL_HANDLE) {
             // 換配置（全速↔補幀）之後舊的那幾條要等新的一張送出才會銷毀，這時再建第二條會撞到 runtime 的數量上限
             //（頭盔上是 5 條，XR_ERROR_LIMIT_REACHED），連著掉好幾張。舊的還在就先沿用剛建好的那一條，下一張再建。
             const int prev = (slot + ringSize() - 1) % ringSize();
-            const int wantH = m_Config.synth ? outH * 2 : outH;
+            const int wantH = outH;
             std::lock_guard<std::mutex> lk(m_SwMutex);
             if (!m_Retired.empty() && m_RingSets[prev].swapchain != XR_NULL_HANDLE && m_RingSets[prev].width == outW &&
                 m_RingSets[prev].height == wantH) {
@@ -4022,7 +4248,9 @@ void XrVideo::renderThreadMain()
             m_CurSlot = slot;
         }
         // 只有真的發布了才換下一條：沒畫成功時下一張還是寫這一條（它仍是第三新的），不會輪到正要顯示的那一條。
-        // m_Published.seq 只有這條執行緒會寫，不必拿鎖讀
+        // m_Published.seq 只有這條執行緒會寫，不必拿鎖讀。§VR-SYNTH-SHARED：這一張最後 release 的是補出的那一條時，
+        // 下一張從那條的下一條開始（真的與補出的各佔一條；補幀遲到只有真的發布就往後一條）。
+        m_RingLastWriteSlot = slot;
         struct RingRestore {
             XrVideo* v;
             int slot;
@@ -4034,7 +4262,8 @@ void XrVideo::renderThreadMain()
                     std::swap(v->m_Sw, v->m_RingSets[slot]);
                     v->m_CurSlot = -1;
                     if (v->m_Published.seq != seqBefore) {
-                        v->m_RingNext = (slot + 1) % v->ringSize();
+                        const int from = v->m_RingLastWriteSlot >= 0 ? v->m_RingLastWriteSlot : slot;
+                        v->m_RingNext = xrswap::nextSlotAfter(from, false, v->ringSize());
                     }
                 }
             }
@@ -4042,7 +4271,7 @@ void XrVideo::renderThreadMain()
         // §REVIEW-1119：沉浸模式走 renderEquiFrame，不用平面 swapchain。先建它失敗會 markUnusable，全景也跟著停。
         const bool immersiveNow = m_Immersive.load(std::memory_order_acquire);
         if (session != XR_NULL_HANDLE && usable() &&
-            (immersiveNow || ensureSwapchain(session, outW, m_Config.synth ? outH * 2 : outH))) {
+            (immersiveNow || ensureSwapchain(session, outW, outH))) {
             m_SwFailStreak = 0;
             renderNewFrame(f, mboxUs, immersiveNow);
             if (m_Config.passTimers) {
@@ -4055,6 +4284,7 @@ void XrVideo::renderThreadMain()
         }
         else {
             av_frame_free(&f);
+            noteSwitchDropped();
             // §REVIEW-1207：ensureSwapchain 對暫時性失敗（runtime 一時查不到格式清單、這張算出的尺寸是 0）也回 false，
             // 它自己的註解是「下一張再試」。原本一次失敗就永久停用影像；改成連續失敗約 1 秒才放棄。
             if (!immersiveNow && session != XR_NULL_HANDLE && usable() && m_Sw.swapchain == XR_NULL_HANDLE &&
@@ -4193,16 +4423,16 @@ bool XrVideo::current(Current* out)
         if (m_Published.seq != m_FirstShownSeq) {
             m_FirstShownSeq = m_Published.seq;
         }
-        else if (m_Published.hasSynth) {
+        else if (m_Published.hasSynth && m_Published.synthSwapchain != XR_NULL_HANDLE) {
+            // §VR-SYNTH-SHARED：補出來的那一格在另一條 swapchain（普通高度，同一組四條輪流）。
+            // 這裡把顯示身分換成那條的 release 序號與世代，releaseNoFor(vcur) 才會對到 xrEndFrame 用的那條。
+            out->subImage.swapchain = m_Published.synthSwapchain;
             out->subImage.imageRect = m_Published.synthRect;
             out->meta = m_Published.synthMeta;
+            out->releaseNo = m_Published.synthReleaseNo;
+            out->generation = m_Published.synthGeneration;
+            out->slot = m_Published.synthSlot;
             out->synthShown = true;
-            if (out->hasInset) {
-                // §VR-FOVEA-TILES：注視點那兩塊在合成的那一半裡的位置＝真的那一半往下移同樣的列數
-                for (int e = 0; e < 2; e++) {
-                    out->insetRect[e].offset.y += m_Published.synthRect.offset.y;
-                }
-            }
             m_SynthShown.fetch_add(1, std::memory_order_relaxed);
         }
         else {
@@ -4622,8 +4852,9 @@ static_assert(vrgamemv::kDepthBits == 6, "kSynthMvSelect hard-codes the 6-bit de
 static const std::string kCombineBody = std::string(R"GLSL(
 vec2 tsz = vec2(textureSize(vs_full, 0));
 vec2 fc = gl_FragCoord.xy;
-bool bottom = fc.y >= vs_osz.y;
-vec2 po = vec2(fc.x, bottom ? fc.y - vs_osz.y : fc.y) / vs_osz;
+// §VR-SYNTH-SHARED：合成的這張 swapchain 是普通高度，一次只寫一種（vs_side：0＝真的那張、1＝補出來那張）
+bool bottom = vs_side > 0.5;
+vec2 po = fc / vs_osz;
 vec2 fsl;
 vec2 uv = vs_unwarps(po, vs_fv, vs_cyr, vs_fu, fsl);
 float k = bottom ? vs_k : vs_k0;
@@ -4658,8 +4889,9 @@ if (!bottom && !(vs_k0 > 0.0)) {
 static const std::string kCombineFastBody = R"GLSL(
 vec2 tsz = vec2(textureSize(vs_full, 0));
 vec2 fc = gl_FragCoord.xy;
-bool bottom = fc.y >= vs_osz.y;
-vec2 po = vec2(fc.x, bottom ? fc.y - vs_osz.y : fc.y) / vs_osz;
+// §VR-SYNTH-SHARED：一次只寫一種（vs_side 0＝真的、1＝補出來那張），swapchain 是普通高度
+bool bottom = vs_side > 0.5;
+vec2 po = fc / vs_osz;
 vec2 uv = vs_unwarp(po, vs_fv, vs_cyr, vs_fu);
 float k = bottom ? vs_k : vs_k0;
 if (!bottom && !(vs_k0 > 0.0)) {
@@ -5806,16 +6038,17 @@ bool XrVideo::extFlowToTexture(const float d[4], const float fv[4], float fvCyR,
 }
 
 // §VR-SYNTH：mapped → m_Full／m_Small；有上一張就估位移；最後一個 pass 把上半（複製）與下半（合成）寫進 swapchain。
-// 回傳 false＝真的那一張也沒畫成功。*synthOk＝下半是合成影像（否則下半只是這一張的複製，不拿來顯示）。
+// 回傳 false＝真的那一張也沒畫成功。*synthOk＝補出的那一張可以拿來顯示（沒補、flowOk 為假或寫入失敗為 false）。
+// realTarget＝續推（holdN>0）時真的那一張要外插寫進去的另一條 swapchain；平常是 nullptr（真的已由 caller 畫好）。
 bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int fw, int fh,
                           bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool* synthOk,
-                          VIPLE_VR_FRAME_META* synthMeta, int holdN)
+                          VIPLE_VR_FRAME_META* synthMeta, int holdN, pl_tex realTarget)
 {
     pl_gpu g = m_Vulkan->gpu;
     *synthOk = false;
     const auto caps = static_cast<pl_fmt_caps>(PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_SAMPLEABLE | PL_FMT_CAP_LINEAR);
     const bool wantFloat = m_Mode == TargetMode::Float16Linear;
-    const float ow = static_cast<float>(m_Sw.width), oh = static_cast<float>(m_Sw.height / 2);  // swapchain 裡一張影像的尺寸
+    const float ow = static_cast<float>(m_Sw.width), oh = static_cast<float>(m_Sw.height);  // swapchain 裡一張影像的尺寸
     float fv[4];
     float fvCyR;
     float fvU0;
@@ -5857,7 +6090,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     (void) wantFloat;
     const int mw = std::max(8, sw / 2), mh = std::max(8, sh / 2);
     // §VR-YUV-DIRECT：不經過 m_Full。dev 的連續傾印要從 m_Full 再合成幾張別種的，那幾張走原路
-    bool direct = m_YuvUse && !(fv[0] < 0.999f) && m_Sw.width == fw && m_Sw.height / 2 == fh && m_BurstLeft <= 0 && m_BurstCapLeft <= 0;
+    bool direct = m_YuvUse && !(fv[0] < 0.999f) && m_Sw.width == fw && m_Sw.height == fh && m_BurstLeft <= 0 && m_BurstCapLeft <= 0;
     if (fmtSmall == nullptr || fmtFlow == nullptr || (!direct && !ensureFull(fw, fh)) ||
         !mk(&m_Mid[0], mw, mh, fmtSmall, true) || !mk(&m_Mid[1], mw, mh, fmtSmall, true) || !mk(&m_FlowC, mw, mh, fmtFlow) ||
         !mk(&m_Small[0], sw, sh, fmtSmall, true) || !mk(&m_Small[1], sw, sh, fmtSmall, true) || !mk(&m_Flow, sw, sh, fmtFlow, true) ||
@@ -5868,6 +6101,15 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         {
             std::lock_guard<std::mutex> lk(m_StatsMutex);
             m_SynthFailed = true;  // §REVIEW-1119：見 synthFlow，寫入要跟統計讀取同一把鎖
+        }
+        if (realTarget != nullptr && swTex != nullptr) {
+            pl_frame tr = *targetProto;
+            tr.planes[0].texture = realTarget;
+            tr.crop.x0 = 0.0f;
+            tr.crop.y0 = 0.0f;
+            tr.crop.x1 = ow;
+            tr.crop.y1 = oh;
+            drawVideo(mapped, &tr);
         }
         pl_frame t = *targetProto;
         t.crop.x0 = 0.0f;
@@ -5927,6 +6169,15 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         {
             std::lock_guard<std::mutex> lk(m_StatsMutex);
             m_SynthFailed = true;
+        }
+        if (realTarget != nullptr && swTex != nullptr) {
+            pl_frame tr = *targetProto;
+            tr.planes[0].texture = realTarget;
+            tr.crop.x0 = 0.0f;
+            tr.crop.y0 = 0.0f;
+            tr.crop.x1 = ow;
+            tr.crop.y1 = oh;
+            drawVideo(mapped, &tr);
         }
         pl_frame t = *targetProto;
         t.crop.x0 = 0.0f;
@@ -6030,7 +6281,9 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     if (holdN == 0 && flowOk && m_PairSpan > 1.0f) {
         m_SynthGap.fetch_add(1, std::memory_order_relaxed);
     }
-    auto combine = [&](pl_tex target, bool depthOn, float* oszOverride = nullptr) {
+    // bottomSide＝false 畫真的那一張（hold 續推時 k0 外插；平常不經過這裡）、true 畫補出來的那一張。
+    // 兩者都寫滿普通高度的那一條 swapchain（§VR-SYNTH-SHARED），不再上下半放同一張。
+    auto combine = [&](pl_tex target, bool depthOn, bool bottomSide = true, float* oszOverride = nullptr) {
         // §SYNTH-FOV-FOLD：m_Flow（壓縮空間）逐格換成均勻空間的量寫進 m_FlowU；fastSrvMv 已在 server 轉成均勻空間 RG16F
         if (!fastSrvMv)
         {
@@ -6073,7 +6326,8 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         pl_shader shc = pl_dispatch_begin(m_Dp);
         pl_shader_desc cd[2] = {sampledTex("vs_full", m_Full), sampledTex("vs_flow", fastSrvMv ? m_SrvMvTex : m_FlowU)};
         float zedge = depthOn ? 1.0f : 0.0f;  // §VR-GAME-MV（M-MV3）：m_Flow 是區塊比對（.w＝1）時 shader 自己不走深度
-        pl_shader_var kv[7] = {};
+        float side = bottomSide ? 1.0f : 0.0f;
+        pl_shader_var kv[8] = {};
         kv[0].var = pl_var_float("vs_k");
         kv[0].data = &k;
         kv[0].dynamic = true;
@@ -6095,6 +6349,9 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         kv[6].var = pl_var_float("vs_k0");  // §VR-GAMEMV-HOLD：上半的外插量（平常 0）
         kv[6].data = &k0;
         kv[6].dynamic = true;
+        kv[7].var = pl_var_float("vs_side");  // §VR-SYNTH-SHARED：0＝真的、1＝補出來的那張
+        kv[7].data = &side;
+        kv[7].dynamic = true;
         pl_custom_shader cs = {};
         cs.description = "viple vr synth combine";
         static const std::string s_CombineHeader = std::string(kFovHeader) + kFovSlopeHeader;  // §SYNTH-FOV-FOLD 要斜率
@@ -6105,7 +6362,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         cs.descriptors = cd;
         cs.num_descriptors = 2;
         cs.variables = kv;
-        cs.num_variables = 7;
+        cs.num_variables = 8;
         if (pl_shader_custom(shc, &cs)) {
             pl_dispatch_params dpar = {};
             dpar.shader = &shc;
@@ -6115,8 +6372,9 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         pl_dispatch_abort(m_Dp, &shc);
         return false;
     };
-    // §VR-YUV-DIRECT：上半＝真幀（續推時照 k0 外插），下半＝合成。沒有位移場時下半不會拿來顯示（*synthOk 為假），不畫
-    const auto combineDirect = [&]() -> const char* {
+    // §VR-YUV-DIRECT：realSide＝true 畫真的那一張（續推時照 k0 外插）、false 畫補出來的那一張。
+    // 一次只寫滿一條普通高度的 swapchain；沒有位移場時 *synthOk 為假（那一張不會被顯示）。
+    const auto combineDirect = [&](pl_tex target, bool realSide) -> const char* {
         xryuv::Synth y;
         y.fast = fastSrvMv;
         y.flow = fastSrvMv ? m_SrvMvTex : m_FlowU;
@@ -6127,27 +6385,56 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
             yp.target = m_FlowU;
             why = xryuv::drawFlowFlags(yp, m_Flow);
         }
-        yp.target = swTex;
+        yp.target = target;
         for (int e = 0; e < eyeN && why == nullptr; e++) {
-            y.k = k0;
-            why = k0 > 0.0f ? xryuv::drawSynth(yp, ysrc[e], e, eyeN, 0, y) : xryuv::drawReal(yp, ysrc[e], e, 0);
-        }
-        for (int e = 0; e < eyeN && why == nullptr && flowOk; e++) {
-            y.k = k;
-            why = xryuv::drawSynth(yp, ysrc[e], e, eyeN, fh, y);
+            const float kk = realSide ? k0 : k;
+            y.k = kk;
+            why = (realSide && !(kk > 0.0f)) ? xryuv::drawReal(yp, ysrc[e], e, 0)
+                                              : xryuv::drawSynth(yp, ysrc[e], e, eyeN, 0, y);
         }
         return why;
     };
-    bool combined = false;
-    if (direct) {
-        const char* const why = combineDirect();
-        combined = why == nullptr;
-        if (why != nullptr) {
-            fullOk = backToFull("combine", why);
+    const auto fallbackTarget = [&](pl_tex target) {
+        pl_frame t = *targetProto;
+        t.planes[0].texture = target;
+        t.crop.x0 = 0.0f;
+        t.crop.y0 = 0.0f;
+        t.crop.x1 = ow;
+        t.crop.y1 = oh;
+        return drawVideo(mapped, &t);
+    };
+    // 畫一張（真的或補出的）；direct 這條失敗時退回 m_Full 那條再畫一次
+    const auto drawSide = [&](pl_tex target, bool realSide) -> bool {
+        bool ok = false;
+        if (direct && fullOk) {
+            const char* const why = combineDirect(target, realSide);
+            ok = why == nullptr;
+            if (why != nullptr) {
+                fullOk = backToFull("combine", why);
+            }
+        }
+        if (!ok && !direct && fullOk) {
+            ok = combine(target, m_Config.gameMvDepth, !realSide);
+        }
+        return ok;
+    };
+    // 續推（holdN>0）的真的那一張要先畫進 realTarget（外插），再畫補出的那一張進 swTex
+    bool realDrawn = true;
+    if (realTarget != nullptr) {
+        realDrawn = drawSide(realTarget, true);
+        if (!realDrawn) {
+            realDrawn = fullOk && fallbackTarget(realTarget);
         }
     }
-    if (!direct && fullOk) {
-        combined = combine(swTex, m_Config.gameMvDepth);
+    bool combined = swTex != nullptr ? drawSide(swTex, false) : true;
+    if (!combined) {
+        // 這一條是補出的那張 swapchain：失敗時仍畫真的內容進去（caller 會 release，但不會標 hasSynth）
+        if (swTex != nullptr) {
+            (void)fallbackTarget(swTex);
+        }
+        if (realTarget != nullptr && !realDrawn) {
+            (void)fallbackTarget(realTarget);
+        }
     }
     // dev 連續傾印的同幀 A/B：同一張真幀、同一份遊戲 MV，再合成一張「不看深度」的（M-MV2）到 m_BurstAbTex，
     // 之後把 m_Flow 照設定重寫回來。只在連續傾印進行中、這一張用的是帶深度的外部 MV 時做（續推時不跑）
@@ -6167,12 +6454,12 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
     }
     // dev 快速連續傾印（見 burstFlush）：同一支 shader 再畫一張左眼小圖留在 GPU。目標寬 320、vs_osz.x＝640 → 只算到左眼；
     // 帶深度的外部 MV 那幾張先多畫一張不看深度的（種類 3，同幀 A/B），再畫主畫面
-    if (combined && flowOk && m_BurstCapLeft > 0) {
+    if (combined && flowOk && m_BurstCapLeft > 0 && swTex != nullptr) {
         float bosz[2] = {640.0f, 320.0f};
         auto cap = [&](int kind, bool depthOn) {
             pl_tex_params bp = {};
             bp.w = 320;
-            bp.h = 640;
+            bp.h = 320;
             bp.format = swTex->params.format;
             bp.renderable = true;
             bp.host_readable = (bp.format->caps & PL_FMT_CAP_HOST_READABLE) != 0;
@@ -6180,7 +6467,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
             if (t == nullptr) {
                 return false;
             }
-            if (!combine(t, depthOn, bosz)) {
+            if (!combine(t, depthOn, true, bosz)) {
                 pl_tex_destroy(g, &t);
                 return false;
             }
@@ -6233,7 +6520,7 @@ bool XrVideo::renderSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex 
         return drawVideo(mapped, &t);
     }
 
-    if (flowOk) {
+    if (flowOk && swTex != nullptr) {
         // 合成那一格沿用這一張的算圖姿態：頭部的轉動交給頭盔的重投影（位移場已經扣掉那一部分），
         // 這裡只外插場景裡在動的東西
         *synthMeta = meta;
@@ -6420,7 +6707,7 @@ bool XrVideo::renderUnwarpYuv(pl_frame* mapped, const pl_frame* targetProto, pl_
     }
     // §VR-FOVEA-LAYERS：targetProto 有 crop（下方留給中央區）時只畫上面那一塊
     const int outH = targetProto->crop.y1 > 0.0f ? static_cast<int>(targetProto->crop.y1 + 0.5f)
-                                                 : (m_Config.synth ? m_Sw.height / 2 : m_Sw.height);
+                                                 : m_Sw.height;
     float osz[2] = {static_cast<float>(m_Sw.width), static_cast<float>(outH)};
     if (!m_LoggedUnwarpYuvGeom) {
         m_LoggedUnwarpYuvGeom = true;
@@ -7315,17 +7602,15 @@ static const std::string kTilesSynthFastBody[2] = {
     kTilesSynthFastHead + kTilesLumaOffset + "float yk = gaze ? vs_cwg : vs_cww;\n" + kTilesCasCore + kTilesTail,
     kTilesSynthFastHead + kTilesLumaPlain + kTilesTail};
 
-// swapchain 是兩倍高：上半再畫一次真的（renderTiles），下半畫合成的。org＝兩眼注視點那塊左上角的算圖像素
-// （Lx, Ly, Rx, Ry）。回傳 false＝真的那一半也沒畫成功；*synthOk＝下半可以拿來顯示（一卡一眼時＝兩隻眼都畫好了）。
+// §VR-SYNTH-SHARED：合成那一張寫在自己的普通高度 swapchain（排法和真的同一張：上排全視野、下排注視點）。
+// 真的那一張已經由 caller 畫在另一條，這裡不再先畫一次真的。傳回 false＝這一條需要 caller 退回畫真的（合成關掉）。
+// org＝兩眼注視點那塊左上角的算圖像素（Lx, Ly, Rx, Ry）；*synthOk＝這一條可以拿來顯示。
 bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl_tex swTex, int tw, int th, int rw, int rh,
                                const float org[4], bool hasMeta, const VIPLE_VR_FRAME_META& meta, int64_t pts, bool* synthOk,
                                VIPLE_VR_FRAME_META* synthMeta)
 {
     *synthOk = false;
     const char* why = nullptr;
-    if (!renderTiles(mapped, targetProto, swTex, tw, th, &why)) {
-        return false;
-    }
     pl_gpu g = m_Vulkan->gpu;
     const auto fail = [this](const char* what) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-SYNTH] tiles: %s - frame synthesis off for this session", what);
@@ -7333,7 +7618,7 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
             std::lock_guard<std::mutex> lk(m_StatsMutex);
             m_SynthFailed = true;  // §REVIEW-1119：見 synthFlow
         }
-        return true;  // 上半已經畫好，這張照常顯示
+        return false;  // caller 會把真的畫進這一條再 release，不會顯示寫一半的影像
     };
     const auto caps = static_cast<pl_fmt_caps>(PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_SAMPLEABLE | PL_FMT_CAP_LINEAR);
     pl_fmt fmtSmall = pl_find_fmt(g, PL_FMT_UNORM, 4, 8, 8, caps);
@@ -7463,11 +7748,14 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     // 縮圖是 kTilesDownBody 從亮度平面縮的（再縮一半那一張也是）：灰階。§VR-GAME-MV 也接在同一個入口
     const bool flowOk = fastSrvMv ? true : (skipLocal ? false : synthFlowForFrame(smallOk, hasMeta, meta, pts, fv, fvCyR, fvU0, true));
     if (m_SynthFailed) {
+        // 這一條仍然要 release，畫乾淨的真的進去（不會標 synthOk）
+        renderTiles(mapped, targetProto, swTex, tw, th, &why);
         return true;
     }
     if (!flowOk) {
-        // §REVIEW-1119：上半真幀已經畫好。下半在 !flowOk 時 k＝0 只是複製，hasSynth 為假，不會被顯示。
+        // §REVIEW-1119：沒有位移場時這一張不拿來顯示（*synthOk 為假）。這一條仍然要 release，畫真的進去；
         // 快速轉頭時每一幀都白跑一整張合成。縮圖狀態仍要更新，下一幀才比得了。
+        renderTiles(mapped, targetProto, swTex, tw, th, &why);
         m_HavePrevSmall = smallOk;
         m_HavePrevMeta = hasMeta;
         m_PrevMeta = meta;
@@ -7482,7 +7770,7 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
     if (m_PairSpan > 1.0f) {
         m_SynthGap.fetch_add(1, std::memory_order_relaxed);
     }
-    float ttop = 2.0f * tile[1];
+    float ttop = 0.0f;  // 目標就是這一張自己的頂端（不再從兩倍高的下半算起）
     float rsz[2] = {static_cast<float>(rw), static_cast<float>(rh)};
     float orgv[4] = {org[0], org[1], org[2], org[3]};
     float enc = m_Mode == TargetMode::SrgbMutable ? 1.0f : 0.0f;
@@ -7567,7 +7855,7 @@ bool XrVideo::renderTilesSynth(pl_frame* mapped, const pl_frame* targetProto, pl
         pl_dispatch_params dpar = {};
         dpar.shader = &shs;
         dpar.target = swTex;
-        dpar.rect = {it.g.synth.x0, it.g.synth.y0, it.g.synth.x1, it.g.synth.y1};
+        dpar.rect = {it.g.real.x0, it.g.real.y0, it.g.real.x1, it.g.real.y1};
         if (!pl_dispatch_finish(m_Dp, &dpar)) {
             return fail("synth pass failed");
         }
@@ -7638,7 +7926,7 @@ bool XrVideo::renderUnwarp(pl_frame* mapped, const pl_frame* targetProto, pl_tex
         // §REVIEW-1119：和 renderUnwarpYuv 一樣。crop.y1 是這一張真正要畫的高度（補幀的上半，或中央區上面的周邊）。
         // 不看 crop、又不設 rect 時會畫滿整張 swapchain：補幀多畫一倍用不到的下半；中央區退回這一幀則把畫面拉高、底下被裁掉。
         const int outH = targetProto->crop.y1 > 0.0f ? static_cast<int>(targetProto->crop.y1 + 0.5f)
-                                                     : (m_Config.synth ? m_Sw.height / 2 : m_Sw.height);
+                                                     : m_Sw.height;
         float osz[2] = {static_cast<float>(m_Sw.width), static_cast<float>(outH)};
         pl_shader sh = pl_dispatch_begin(m_Dp);
         pl_shader_desc dd[1] = {sampledTex("vs_full", m_Full)};
@@ -8274,8 +8562,9 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
         uint32_t srvNoRef = 0, srvRingRef = 0;  // §VR-SYNTH-SRVREF
         uint32_t reuseEarly = 0, reuseEarlyMaxUs = 0, reuseSkip = 0, reuseGap[4] = {};  // §VR-SWAP-REUSE
         uint32_t reuseReal[3] = {};  // §VR-SYNTH-RING
+        uint32_t swapSwitch = 0, switchMissed = 0;  // §VR-SYNTH-SHARED：10 秒視窗的切換次數與切換時漏掉的影格
         int ring = 0;
-        bool synth = false, synthFailed = false, jitter = false;
+        bool synth = false, synthFailed = false, jitter = false, swapRing = false;
         const char* mode = "";
         uint32_t w = 0, h = 0;
         std::vector<uint32_t> cpu, gpu, synthGpu, jit;
@@ -8314,6 +8603,15 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
         }
         snap->synth = m_Config.synth;
         snap->jitter = m_Jitter.enabled();
+        snap->swapRing = m_SynthCapable;
+        if (m_SynthCapable) {
+            const uint32_t sw = m_SwitchStats.switches();
+            const uint32_t ms = m_SwitchStats.missed() + m_SwitchStats.windowMissed();
+            snap->swapSwitch = sw - m_StatSwitchLast;
+            snap->switchMissed = ms - m_StatMissedLast;
+            m_StatSwitchLast = sw;
+            m_StatMissedLast = ms;
+        }
         snap->cpu.swap(m_CpuUs);
         snap->gpu.swap(m_GpuUs);
         if (snap->synth) {
@@ -8403,6 +8701,11 @@ std::function<std::string()> XrVideo::takeStatsDeferred()
             // 真的被 xrEndFrame 送出過、離最後一次送出不到 0.5／0.75／1 個顯示週期的次數（frame thread 的送出紀錄，不是上界）
             out += QStringLiteral(" ring=%1 reuseReal=%2,%3,%4").arg(d.ring).arg(d.reuseReal[0]).arg(d.reuseReal[1]).arg(d.reuseReal[2])
                        .toStdString();
+        }
+        if (d.swapRing) {
+            // §VR-SYNTH-SHARED：四條共用 swapchain 的會話，行尾多這兩個（全速與補幀的視窗都印）：
+            // swapSwitch＝這 10 秒內全速↔半速補幀的切換次數、switchMissed＝切換視窗內丟掉的影格數
+            out += QStringLiteral(" swapSwitch=%1 switchMissed=%2").arg(d.swapSwitch).arg(d.switchMissed).toStdString();
         }
         return out;
     };

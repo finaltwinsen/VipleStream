@@ -3573,12 +3573,14 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
 ### 2026-12-06 補幀兩條 swapchain（§VR-SYNTH-RING，client）
 半速＋補幀時影像改畫進兩條輪流的 swapchain（每張串流影像一條，真的與補出的兩半在同一條；沿用 §VR-BUFFER 的輪流，但不走緩衝的挑選，
 顯示的照舊是最新的一張）。規則與時序模型在 `xrsynthguard.h`（`SubmitLog` 上方）與 `tests/xr_synth_auto/swap_reuse_test.cpp`。
-- `[VIPLE-XR] video swapchain gen=N WxH … images=N slot=S`：行尾多 `slot=`（-1＝沒有輪流；補幀時兩條分別是 0、1，開場各印一次）。
-- `[VIPLE-VR-SYNTH] layout: frame synthesis on (… next frame builds two double-height swapchains used in turn; …)`：中途開補幀時的說法跟著改。
-- `[VIPLE-XR] 10s video … reuseGap=a,b,c,d ring=N reuseReal=a,b,c`（行尾再新增，前面的欄位不動）：
-  `ring`＝補幀輪流用幾條 swapchain（1＝2.0.438 以前的單一條）；`reuseReal`＝改寫的那一塊**真的被 xrEndFrame 送出過**、離最後一次送出
+2026-12-24 起補幀會話和全速共用四條普通高度 swapchain（§VR-SYNTH-SHARED，規則在 `xrswapring.h`）：每張串流影像真的寫一條、
+補出的寫下一條，四條輪流，全速↔半速不重建；下面 `slot` 變成 0～3，`ring=4`。
+- `[VIPLE-XR] video swapchain gen=N WxH … images=N slot=S`：行尾多 `slot=`（-1＝沒有輪流；共用四條時是 0～3，開場各印一次；每個都是普通高度，沒有兩倍高）。
+- `[VIPLE-VR-SYNTH] layout: frame synthesis on/off (N video swapchain(s) retired; next frame builds …; …)`：共用四條可原地切換時 retired=0、next frame builds the shared four-swapchain ring in place；只有尺寸不同（例如注視點圖層）才走原本全部退休重建的字樣。
+- `[VIPLE-XR] 10s video … reuseGap=a,b,c,d ring=N reuseReal=a,b,c`（行尾再新增，前面的欄位不動；共用四條的會話全速與補幀兩個視窗都印 `swapSwitch=A switchMissed=B`）：
+  `ring`＝補幀輪流用幾條 swapchain（共用四條時 4；非共用 1＝2.0.438 以前的單一條）；`reuseReal`＝改寫的那一塊**真的被 xrEndFrame 送出過**、離最後一次送出
   不到 0.5／0.75／1 個顯示週期的次數（frame thread 的送出紀錄，不是 `reuseGap`／`reuseEarly` 那種「可能被送出」的上界；送出紀錄在
-  xrEndFrame 返回之後才寫，中間幾微秒的改寫會漏記，只會少算）。
+  xrEndFrame 返回之後才寫，中間幾微秒的改寫會漏記，只會少算）；`swapSwitch`＝這 10 秒內全速↔半速補幀的切換次數、`switchMissed`＝切換視窗內（切換後到下一張真的成功發布前）丟掉的影格數（原地共用時應該是 0）。
 - `[VIPLE-VR-MTP10] … synthGuard=N guardStale=T/U`（手動補幀）、`… synthAuto=… raceFix=N guardStale=T/U`（自動）：§VR-SYNTH-RACE 錯配時
   T＝等 150 µs 快照沒跟上這次 release 的次數、U＝跟上了卻是別的世代或沒有姿態的那張、用不了的次數。兩種都是「那一格 runtime 顯示新內容、
   姿態與注視點位置卻是舊的」；T 含少數其實是同一張第二次 release 的無害情況（上界）。
@@ -3587,10 +3589,10 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
   （`sinceSubmit=-1`＝這一張上一次 release 之後沒有被送出過）。`frame`＝要寫進去的那一張串流影像的發布序號；K＝這一秒內沒印出來的次數。
 - `[VIPLE-VR-GUARD-EV] t=<steady µs> kind=timeout|unusable shownSeq=N newSeq=M lower=0|1 slot=S (+K not printed)`（XR frame thread）：
   同上，`guardStale` 的逐次事件。`t` 和 `[VIPLE-VR-REUSE-EV]`、`--dump-bitstream` 的顯示紀錄是同一個 steady 時鐘。
-- 判讀（半速＋補幀場次，穩定段）：`ring=2`；兩張擠在一起的情況落在不同條，`reuseEarly`、`reuseGap` 前三級、`reuseReal` 應該接近 0；
+- 判讀（半速＋補幀場次，穩定段）：`ring=4`（共用四條；舊版兩條時是 `ring=2`）；兩張擠在一起的情況落在不同條，`reuseEarly`、`reuseGap` 前三級、`reuseReal` 應該接近 0；
   `reuseSkip` 只剩三張擠在一起的那幾次（12-06 配戴是每 10 秒 51～84）；`synthGuard` 應該接近 0（競態本身不再發生；只剩三張擠在一起時），`mismatch` 只剩同一張第二次 release 的無害情況
 （12-06 那一場 `mismatch`−`synthGuard`＝每 10 秒 0～5），
-  `guardStale` 應該是 0。`synth drawn` 應該比 12-06 那一場（602～654）多。
+  `guardStale` 應該是 0。`synth drawn` 應該比 12-06 那一場（602～654）多。`swapSwitch` 有切換時應出現、`switchMissed` 應該是 0（不是 0 就看重建失敗或 ensureSwapchain 失敗的那幾行）。
 
 ### 2026-12-06 午新增：§VR-ABR-WAN-CEIL2、§VR-ABR-RESTORE-DEFER（外地場：上界擋得住、斷訊後拉得回來）
 依據：同日早上外地 56 分鐘 Arizona（2.0.437）。上界記成 17.2 Mbps 後不到 3 分鐘爬到 26.4 Mbps 又出事；20 Mbps 以上 16.7 分鐘出事 5 次、

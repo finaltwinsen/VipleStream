@@ -17,3 +17,7 @@ g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/synth_gua
 OUT3="$(dirname "$OUT")/swap_reuse_test.exe"
 g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/swap_reuse_test.cpp" -o "$OUT3"
 "$OUT3"
+# §VR-SYNTH-SHARED：真幀與補幀共用四條 swapchain 的 slot／切換判斷（xrswapring.h）
+OUT4="$(dirname "$OUT")/swap_ring_test.exe"
+g++ -std=c++17 -O1 -Wall -Wextra -I"${APPDIR:-$HERE/../../app}" "$HERE/swap_ring_test.cpp" -o "$OUT4"
+"$OUT4"

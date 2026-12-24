@@ -299,6 +299,8 @@ namespace xrsynth {
     // m_RingSets）：同一條要隔兩張串流影像才再寫，兩張擠在一起到時落在不同條；顯示第 N 張補出的那一半時第 N+1 張 release
     // 在另一條，runtime 對第 N 張那一條「最後 release 的那一張」不變——§VR-SYNTH-RACE 的情況 A／B 本身不會發生。
     // SwapReuse 每條各一份（跟著 SwapchainSet 換進換出），規則與量測照舊。
+    // 2026-12-24 起（§VR-SYNTH-SHARED）：改成四條普通高度 swapchain 共用，真的與補出的各寫一條（見 xrswapring.h），
+    // 每條的 SwapReuse 與 SubmitLog 規則照舊。
     //
     // SubmitLog：reuseEarly 是「可能被送出」的上界。這一份是 frame thread 實際送出的紀錄——每次 xrEndFrame 記
     //（swapchain 的世代、runtime 會用的那張的 release 序號、顯示的是不是下半、時刻）。影像 render thread 改寫一張影像之前，
