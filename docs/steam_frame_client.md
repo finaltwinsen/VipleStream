@@ -1059,6 +1059,9 @@ host `<DisplayModeSwitchable>` 回報的最高 Hz 取小。FRUC 開著時不改 
 - `stream <host> <app> --display-target pcvr`（不帶 `--vr-emulate`）：XrContext 以 PCVR 模式 bring-up（參考空間
   STAGE→LOCAL_FLOOR→LOCAL，不建射線滑鼠／鍵盤），量每眼 FOV／eyeToHead／Hz 填 `/launch`；HMD 樣本經 0x5506 送出，
   server 回聲的 render pose（0x81）決定 projection layer 的每眼 pose；stale >500 ms 疊半透明黑、>2000 ms 顯示 loading（§VR-STALE；2026-10-03 前是 100／250 ms）。
+- 沒有 root、也沒有 `/dev/dri` 權限的機器（例如用 SSH 連的樹莓派）：`xr-s1-monado.sh --fetch-monado <資料夾> --branch stable`
+  會把 Monado 下載、解開到那個資料夾，並改用 Flatpak 內附的軟體繪圖（`--renderer auto`）。只跑得到 `xr-probe` 的流程，
+  畫面更新率約 20 Hz，不能拿來量效能。
 - S1 驗證：`bash moonlight-qt/scripts/xr-s1-monado.sh --arch x86_64 --rotate --display-target pcvr --stream <host>
   --stream-args '--no-quic --vr-eye 1024x1024'`（`--rotate` 讓 Monado 模擬 HMD 旋轉；server 需 `vr_pcvr = stub` 或
   `enabled`）。2026-09-30 對本機 service（stub）60 s：projection 每 10 s 約 200 幀（20 Hz 每幀）、noMeta 0～1、回聲
