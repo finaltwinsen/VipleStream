@@ -28,6 +28,7 @@
   #ifndef NOMINMAX
     #define NOMINMAX
   #endif
+  #include <winsock2.h>  // 要在 Windows.h 之前：這個標頭也會被用到 asio 的檔案引入
   #include <Windows.h>
 #else
   #include <sys/stat.h>
@@ -943,7 +944,8 @@ namespace vr::host_action {
   /// 拿不到時回 0（只靠「檔案變小」判斷輪替）
   inline uint64_t file_identity(const std::filesystem::path &p) {
 #ifdef _WIN32
-    HANDLE h = CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // 不跟著連結走：只拿來比「是不是同一個檔案」
+    HANDLE h = CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
       return 0;
     }
