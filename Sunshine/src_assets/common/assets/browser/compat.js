@@ -27,6 +27,8 @@
   var STALL_KEY_LIMIT = 3; // 連續要這麼多次還是卡住就降一階
   var STALL_CLEAR_MS = 5000; // 恢復這麼久才把連續次數清掉
   var DROP_RATIO = 0.2;
+  var HZ_MIN_SAMPLES = 20;
+  var HZ_SAMPLES = 90;
   var PAINT_BROKEN_FRAMES = 60;
   var DROP_MIN_FRAMES = 120; // 開場那幾張常常來不及，至少收這麼多才看比例
   var RTC_WAIT_MS = 3000; // 等第一張畫面出來再處理 offer，避免第一次建立連線卡住解碼器
@@ -67,6 +69,17 @@
     if (jumps.length >= JUMP_LIMIT) return 'jumps';
     if (frames >= DROP_MIN_FRAMES && dropped > frames * DROP_RATIO) return 'drops';
     return '';
+  }
+  /** 螢幕一秒更新幾次；樣本不夠回 0。取較快的那一群：慢的電視偶爾畫不及，間隔會變成兩三倍，不可以當成更新率低 */
+  function screenHz(gaps) {
+    if (gaps.length < HZ_MIN_SAMPLES) return 0;
+    var d = gaps.slice().sort(function (a, b) { return a - b; });
+    return Math.round(1000 / Math.max(1, d[Math.floor(d.length / 5)]));
+  }
+  /** 螢幕顯示不出來的張數不要跟主機要：只會白費解碼。50 Hz 的電視照舊 */
+  function fpsForScreen(want, hz) {
+    if (!hz || hz >= 45) return want;
+    return Math.min(want, hz >= 27 ? 30 : 24);
   }
   function nextFps(fps) { return fps > 30 ? 30 : fps > 20 ? 20 : 0; }
   function nextHeight(h) { return h > 720 ? 720 : h > 480 ? 480 : 0; }
@@ -180,6 +193,19 @@
     return out;
   }
   function rtcAdvancing(prev, time) { return typeof prev === 'number' && time > prev + 0.001; }
+
+  // 一開頁面就量，點遊戲時多半已經有結果
+  var frameGaps = [];
+  (function () {
+    if (!window.requestAnimationFrame) return;
+    var was = 0;
+    var step = function (at) {
+      if (was && at > was) frameGaps.push(at - was);
+      was = at;
+      if (frameGaps.length < HZ_SAMPLES) raf(step);
+    };
+    raf(step);
+  })();
 
   // ---- 文字：直接讀一般頁面的字串檔（每行一個 key: '…'），翻譯只有一份 ----
 
@@ -1353,7 +1379,8 @@
     var last = { dec: 0, drop: 0 };
     var notes = [];
     var toolsTimer = 0;
-    var streamFps = settings.fps; // 這次串流實際要的張數；自動降張數時只改這裡，不寫回設定
+    var hz = screenHz(frameGaps);
+    var streamFps = fpsForScreen(settings.fps, hz); // 這次串流實際要的張數；自動降張數時只改這裡，不寫回設定
     var streamH = settings.h; // 同理，自動降成較小畫面時只改這裡
     var streamW = Math.round(streamH * 16 / 9);
     var mseFrames = 0;
@@ -2080,12 +2107,12 @@
     stream = { finish: finish, player: player, sound: sound, via: via, video: shown, rtc: rtc };
     window.vipleCompat = stream; // 只給測試看狀態
     var major = /(Firefox|Chrome|Version)\/(\d+)/.exec(navigator.userAgent) || ['', 'other', '0'];
-    note('compat ' + major[1] + ' ' + major[2] + ' view=' + window.innerWidth + 'x' + window.innerHeight + ' ' + settings.h + 'p' + settings.fps);
+    note('compat ' + major[1] + ' ' + major[2] + ' view=' + window.innerWidth + 'x' + window.innerHeight + ' ' + settings.h + 'p' + settings.fps + ' hz=' + hz + ' ask=' + streamFps);
     connect();
   }
 
   window.vipleCompatRules = {
-    shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, nextFps: nextFps, nextHeight: nextHeight,
+    shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, nextFps: nextFps, screenHz: screenHz, fpsForScreen: fpsForScreen, nextHeight: nextHeight,
     stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
     rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures,

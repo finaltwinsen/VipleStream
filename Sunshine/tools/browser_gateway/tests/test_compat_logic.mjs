@@ -68,6 +68,15 @@ test('十秒內跳三次以上或掉張超過兩成就降一階（60→30→20�
   assert.equal(rules.nextFps(60), 30);
   assert.equal(rules.nextFps(30), 20);
   assert.equal(rules.nextFps(20), 0);
+  assert.equal(rules.nextFps(24), 20);
+  const gaps = (ms, n = 40) => Array.from({ length: n }, () => ms);
+  assert.equal(rules.screenHz(gaps(16.67)), 60);
+  assert.equal(rules.screenHz(gaps(41.7)), 24);
+  assert.equal(rules.screenHz(gaps(41.7, 19)), 0, '樣本不夠不下結論');
+  assert.equal(rules.screenHz([...gaps(16.67, 15), ...gaps(50, 25)]), 60, '六成畫不及的 60 Hz 電視仍是 60');
+  assert.deepEqual([60, 50, 30, 24].map((hz) => rules.fpsForScreen(60, hz)), [60, 60, 30, 24]);
+  assert.equal(rules.fpsForScreen(30, 60), 30, '使用者選 30 就是 30');
+  assert.equal(rules.fpsForScreen(60, 0), 60, '量不到就照舊');
   assert.equal(rules.nextHeight(1080), 720);
   assert.equal(rules.nextHeight(720), 480);
   assert.equal(rules.nextHeight(480), 0);
