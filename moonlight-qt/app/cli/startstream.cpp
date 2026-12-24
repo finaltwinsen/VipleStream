@@ -6,6 +6,7 @@
 #include "settings/streamingpreferences.h"
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QReadWriteLock>
 #include <QTimer>
 
@@ -98,12 +99,7 @@ public:
                     // 補抓一次 vr=1。不要在這則 signal 裡直接打（巢狀 QEventLoop 會得到 UnknownNetworkError），
                     // 等這輪事件結束再做。非 PCVR 目標完全照舊，只等 ComputerUpdated。
                     if (isPcvrTarget()) {
-                        QTimer::singleShot(0, q, [this]() {
-                            if (m_State == StateSeekApp) {
-                                refreshVrAppList();
-                                tryStartSession();
-                            }
-                        });
+                        QTimer::singleShot(0, q, [this]() { seekVrApp(); });
                     }
                 } else {
                     m_State = StateFailure;
@@ -145,6 +141,7 @@ public:
             }
             if (m_State == StateSeekApp) {
                 m_State = StateFailure;
+                qWarning() << "[VIPLE-APP-SEEK] gave up looking for the application";
                 emit q->failed(QObject::tr("Failed to find application %1").arg(m_AppName));
             }
             break;
@@ -157,11 +154,11 @@ public:
     }
 
     // 抓 /applist?vr=1 覆寫這台主機的 app 清單（updateAppList 是 private，這裡只寫公開的 appList）。
-    // 抓不到或是空清單就不動快取，照舊等輪詢。
-    void refreshVrAppList()
+    // 抓不到或是空清單就不動快取，回傳 false。
+    bool refreshVrAppList()
     {
         if (m_Computer == nullptr) {
-            return;
+            return false;
         }
         NvAddress addr;
         uint16_t httpsPort = 0;
@@ -176,7 +173,7 @@ public:
             NvHTTP http(addr, httpsPort, cert);
             QVector<NvApp> list = http.getAppList(true);
             if (list.isEmpty()) {
-                return;
+                return false;
             }
             QWriteLocker lock(&m_Computer->lock);
             // §REVIEW-1215 SV-R050：/applist 回來的 hidden／directLaunch 都是預設 false，直接蓋掉的話之後 saveHost 會把
@@ -193,8 +190,24 @@ public:
                 }
             }
             m_Computer->appList = list;
+            return true;
         } catch (...) {
-            // 抓不到就算了：之後的輪詢還會送 ComputerUpdated，逾時前仍有機會找到
+            return false;
+        }
+    }
+
+    // §VR-APPLIST-RETRY：連線斷一次就抓不到清單，而輪詢要隔好幾輪才會重抓，結果一直等到逾時、說找不到 app
+    // （2026-12-25 頭盔經中繼連線時遇到）。所以逾時之前每秒再試；抓到了但裡面沒有這個 app 就不再試。
+    void seekVrApp()
+    {
+        Q_Q(Launcher);
+        if (m_State != StateSeekApp) {
+            return;
+        }
+        const bool fetched = refreshVrAppList();
+        if (!tryStartSession() && !fetched && m_State == StateSeekApp) {
+            qWarning() << "[VIPLE-APP-SEEK] could not get the VR application list, trying again in 1 s";
+            QTimer::singleShot(1000, q, [this]() { seekVrApp(); });
         }
     }
 
