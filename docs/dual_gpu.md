@@ -36,7 +36,7 @@ On the host, the VR page of the web settings has:
 
 ## How it differs from a one-card session
 
-What a one-card session can do, a two-card session can do as well (2.1.63+): half rate with synthesized in-between frames, motion vectors computed by the host for them, automatic render scale and foveated streaming; flat layers such as a game's menus and logos are drawn for both eyes too. What is different:
+What a one-card session can do, a two-card session can do as well (2.1.63+): half rate with frame interpolation (the host computes the motion vectors), automatic render scale and foveated streaming; flat layers such as a game's menus and logos are drawn for both eyes too. What is different:
 
 - **No DLSS.** While each eye is rendered on its own card, the game does not see the driver features DLSS needs, so the option is missing from its menu and only the game's own anti-aliasing is left. For a game you want to play with DLSS, choose "Off".
 - **The smaller card's video memory counts.** Both cards hold a copy of the game's textures and models, so the game sees the size of the smaller one, minus up to 512 MB kept for capturing and encoding.

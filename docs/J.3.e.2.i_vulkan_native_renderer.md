@@ -1,5 +1,7 @@
 # §J.3.e.2.i — VkFrucRenderer (Android architecture port)
 
+> 已移除（2.1.198），僅供參考
+
 ## 緣由
 
 §J.3.e.2.e1b ~ §J.3.e.2.h 的 PC 路線一直撞 libplacebo 對 wrapped pl_tex

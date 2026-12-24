@@ -1,138 +1,27 @@
-# VipleStream Moonlight — FRUC backend 備註
+# VipleStream Moonlight — 補幀（frame interpolation）
 
-FRUC = Frame Rate Up-Conversion，client 端對收到的 decoded 畫面做補幀，
-視覺 fps 是 server 實際輸出的 2 倍。這裡記 D3D11 上 client 自己算的兩個路徑（另有主機協力、Vulkan 內建補幀，見 `rendering_paths.md`）：
+平面串流的補幀只有一種：**主機協力**。主機用原始畫面算出動態向量，隨影像送給用戶端；用戶端只照向量位移與混合，不自己搜尋或估光流。任何能跑 Direct3D 11 或 Vulkan 的 GPU 都能用。
 
-| Backend | 實作 | 補幀品質 | 效能成本 |
-|---|---|---|---|
-| **Generic compute shader** | D3D11 compute shader（block-match ME + bilinear warp） | 輕量 motion-compensated | GPU 最輕，~0.5 ms/frame @ 1080p |
-| **NVIDIA Optical Flow (NvOF)** | NvOFFRUC SDK + CUDA（硬體 optical flow unit） | 高品質 motion | 吃 NVOFA 硬體時間，A1000 @ 1080p ~15-35 ms/frame |
+## 怎麼運作
 
-## 三條路上的共通改動
+- **主機**（Windows `Sunshine/src/platform/windows/flat_fruc_mv.cpp`；Linux `Sunshine/src/platform/linux/flat_fruc_mv_vk.cpp`）在編碼前用區塊比對算動態向量；H.264／HEVC 包成 SEI，AV1 包成 `OBU_PADDING`，接在每張影像位元流尾端。能力協商用 `/launch` 的 `flatFrucSrv`，未協商的場次不做工。
+- **用戶端**解碼前由 `flatmvstore.cpp`（Android `FlatMvStore.java`）剝掉向量單位並解碼，繪製時只做位移與混合：
+  - Windows Direct3D 11：`ffmpeg-renderers/srvfruc.cpp`、`d3d11_srvfruc_warp.hlsl`（預編為 `d3d11_srvfruc_warp.fxc`）。
+  - Windows（選 Vulkan 渲染器）與 Linux：`ffmpeg-renderers/vkfruc.cpp`，`app/shaders/vkfruc/nv12_to_rgb.comp` 與 `srv_warp.comp` 預編進 `vkfruc_shaders_spv.h`。
+  - Android：GLES `FrucRenderer.java`、`assets/shaders/fruc_srv_warp.comp`。
+- 兩倍是預設：主機送設定幀率的一半，用戶端每張真實畫面補一張。三倍（選項，目標 90 FPS 以上）主機送 1/3，每張真實畫面補兩張；GPU 太慢時自動降回兩倍。**較低延遲**（`frucBackend=5`）往後推算一張，不加延遲，但遮擋邊緣可能較差。
+- 主機端自動停用：向量成本超過每幀預算 40% 連續 15 秒，或超過 100% 連續 3 秒，就停止算向量並在影像帶停用旗標；主機 60／180／300 秒（嚴重時 300／900／1,800 秒）後再試。用戶端收到後這一場不再補，改收完整幀率；重試要使用者按 `Ctrl+Alt+Shift+F` 關掉再開。
+- 用戶端狀態機（桌面 `streaming/frucsession.h`、Android `FrucSession.java`）：開場等向量最多 2 秒（至少 10 張或 2.5 秒）沒收到就停補；連續兩個 10 秒窗向量可用率低於六成、主機太忙、或這台裝置補幀太慢，停補並改收完整幀率；改收完整幀率後仍跟不上就維持半幀、只顯示真實畫面，不再改回去。停補後同一場不自動恢復。
+- 補不了的場次一律收完整幀率，不留在半幀又沒有補：主機不支援或關掉 `flat_fruc_srv`、主機版本太舊（VipleStream 早於 2.1.27 或沒有回報版本）、主機拒絕、4:4:4、PyroWave、頭盔 2D 虛擬螢幕、渲染器不支援（例如純 VAAPI、VDPAU、DRM、SDL）、補幀資源建不起來。畫面會提示原因一次（主機不支援類每次啟動同一台主機一次）。
 
-- **180fps runtime cap 已拿掉**（session.cpp + d3d11va.cpp）— 使用者設 > 180 fps
-  時 FRUC 不再被靜默停用
-- `SetMaximumFrameLatency(3)` 搭配 two-Present per real frame，vsync
-  pacing；移掉了 interp → real Present 之間的 `WaitForSingleObjectEx`
-  stall（那個 stall 在 244Hz display 上每幀吃 ~4 ms，會把 real fps 砍半）
+## 設定與命令列
 
-## 各 backend 專屬細節
+- 桌面設定鍵 `frameInterpolation`、`frucBackend`（4 內插、5 較低延遲）、`vkfrucEnableTriple`；設定版本 4，舊值在載入時轉成主機協力。舊捷徑的引擎名稱仍接受（警告後當成主機協力）。
+- Android 設定鍵 `checkbox_enable_fruc`（補幀）與 `checkbox_fruc_server_triple`（三倍補幀），預設都關。
+- 主機設定 `flat_fruc_srv = enabled|disabled`（預設 enabled），細節見 `Sunshine/docs/configuration.md`。
 
-### Generic compute shader
-- shader 檔案：`moonlight-qt/app/d3d11_motionest_compute.hlsl` /
-  `d3d11_warp_compute.hlsl`，編譯出三套（Quality / Balanced / Performance）
-- Quality = 無 MV median filter，Balanced = 3×3 median，Performance =
-  5×5 median + 大 block size
-- iGPU（Intel UHD / Microsoft Basic Render）自動 cap 到 1080p，
-  否則 4K TDR
+## 量測與驗證
 
-### NVIDIA Optical Flow (NvOF)
-- **需要 bundle**：`NvOFFRUC.dll` + `cudart64_110.dll` 跟 Moonlight.exe 同
-  目錄（build script 已設好）
-- `NvOFFRUC.dll` 來自 NVIDIA Optical Flow SDK，import `cudart64_110.dll`
-  (CUDA 11.0 runtime) + `nvcuda.dll` + `nvofapi64.dll`；driver 帶 nvcuda
-  + nvofapi，cudart 要另外附（NVIDIA CUDA Toolkit 11.8 redistributable
-  取得，EULA 允許 redistribute）
-- timestamp 單位是 **秒**（不是毫秒）— v1.2.56 把 `SDL_GetTicks()/1000.0`
-  改過去；之前傳 ms 造成 NvOFFRUC 把每兩幀間距看成 17 秒，
-  觸發 `bRepeat=true` 放棄補幀
-- `processUs` 每幀真實耗時 log 每 60 幀印一次（`[VIPLE-FRUC-NvOF]`）
-- debug 環境變數：`VIPLE_NVOF_FORCE_USE=1` 強制吃 output 即便
-  `bRepeat=true`
-- A1000 實測：1080p @ 122fps 目標下 processUs 15-35 ms，吃不到 target
-
-### DirectML（2026-12-14 已移除）
-- DirectML（ONNX RIFE）後端、ModelFetcher 的三個 `.onnx`、`onnxruntime.dll` 與 DML 專用 shader 都拿掉了：
-  模型下載點 `assets-onnx-v2` 在 GitHub 不存在（404），使用者 12-12 決定不補傳、整個移除。
-- 設定裡舊的 DirectML（`frucBackend=2`）在讀設定時轉成主機協力（Vulkan 渲染器轉 Generic），log 是 `[VIPLE-FRUC-MIGRATE]`；
-  2 保留空號不再使用。命令列 `--fruc-backend directml` 也拿掉了。
-
-### RIFE／NCNN（2026-12-21 已移除，§NO-RIFE）
-- NCNN-Vulkan RIFE 後端（`ncnnfruc`、`rife_native_vk`、`ncnn_rife_warp`、`rifetierpolicy.h`、`modelfetcher`）、`ncnn.dll`／`libncnn.so` 與 `rife_models` 安裝規則都拿掉了；
-  `VkFrucRenderer` 的 compute shader 改為預編 SPIR-V（`vkfruc_shaders_spv.h`），`stb_image_write.h` 內建於 `ffmpeg-renderers/`。
-- `moonlight-qt/app/rife_models/rife-v4.25-lite/flownet.{bin,param}` 仍留在 repo 原位，專供已發佈的舊版 client 下載並驗 sha256，新版不再安裝或下載。
-- 設定裡舊的 NCNN（`frucBackend=3`）在讀設定時比照 2 轉成主機協力（Vulkan 渲染器轉 Generic），log 是 `[VIPLE-FRUC-MIGRATE]`；3 保留空號不再使用。
-- 命令列 `--fruc-backend ncnn`／`rife` 會印警告並改用一般補幀，不會報錯結束（相容舊捷徑）。
-
-- `SetMaximumFrameLatency(3)` 搭配 two-Present per real frame，vsync
-  pacing；移掉了 interp → real Present 之間的 `WaitForSingleObjectEx`
-  stall（那個 stall 在 244Hz display 上每幀吃 ~4 ms，會把 real fps 砍半）
-
-## 各 backend 專屬細節
-
-### Generic compute shader
-- shader 檔案：`moonlight-qt/app/d3d11_motionest_compute.hlsl` /
-  `d3d11_warp_compute.hlsl`，編譯出三套（Quality / Balanced / Performance）
-- Quality = 無 MV median filter，Balanced = 3×3 median，Performance =
-  5×5 median + 大 block size
-- iGPU（Intel UHD / Microsoft Basic Render）自動 cap 到 1080p，
-  否則 4K TDR
-
-### NVIDIA Optical Flow (NvOF)
-- **需要 bundle**：`NvOFFRUC.dll` + `cudart64_110.dll` 跟 Moonlight.exe 同
-  目錄（build script 已設好）
-- `NvOFFRUC.dll` 來自 NVIDIA Optical Flow SDK，import `cudart64_110.dll`
-  (CUDA 11.0 runtime) + `nvcuda.dll` + `nvofapi64.dll`；driver 帶 nvcuda
-  + nvofapi，cudart 要另外附（NVIDIA CUDA Toolkit 11.8 redistributable
-  取得，EULA 允許 redistribute）
-- timestamp 單位是 **秒**（不是毫秒）— v1.2.56 把 `SDL_GetTicks()/1000.0`
-  改過去；之前傳 ms 造成 NvOFFRUC 把每兩幀間距看成 17 秒，
-  觸發 `bRepeat=true` 放棄補幀
-- `processUs` 每幀真實耗時 log 每 60 幀印一次（`[VIPLE-FRUC-NvOF]`）
-- debug 環境變數：`VIPLE_NVOF_FORCE_USE=1` 強制吃 output 即便
-  `bRepeat=true`
-- A1000 實測：1080p @ 122fps 目標下 processUs 15-35 ms，吃不到 target
-
-### DirectML
-- v1.2.59 之前的 `BindingTable->Reset(exec)` 路徑在 RTX A1000 DML validator
-  被拒（`0x887a0005` + `GetDeviceRemovedReason = S_OK`）。拆成兩張獨立
-  `IDMLBindingTable`、同 heap 不同 descriptor slice 解掉。
-- ONNX model lookup 順序（`Path::getDataFilePath`）：
-  1. `%LOCALAPPDATA%\Moonlight Game Streaming Project\VipleStream\data\` （cache）
-  2. current working directory
-  3. `AppDataLocation`
-  4. **Moonlight.exe 同目錄**（build script 把 `tools/fruc.onnx` copy 來這）
-  5. QRC embedded（目前沒塞）
-- ONNX 支援的 input layout：
-  - 1-input concat C ∈ {6, 7, 8, 9}：prev(RGB/RGBA) + curr(RGB/RGBA) + optional timestep plane
-  - 2-input：separate prev + curr tensors
-  - 3-input：separate prev + curr + scalar timestep
-- 預設 bundle model：**RIFE v4.25 lite v2**（來自
-  `https://github.com/AmusementClub/vs-mlrt/releases/tag/external-models`
-  的 `rife_v4.25_lite.7z` → `rife_v2/` 資料夾，7-channel concat 輸入）
-- **DirectML tensor 解析度 cap**（v1.2.60 加）：
-  - 預設 **720p** — ONNX model 還是 shared weights 跑 native 但 D3D12
-    tensor buffer cap 在 1280x720，最後 blit 時 bilinear upscale 到
-    display 解析度
-  - 環境變數 `VIPLE_DML_RES=540|720|1080|native` 可 override
-  - A1000 實測 FP32 RIFE lite v2：1080p ~44fps → 720p ~45fps →
-    540p ~51fps（kernel-launch overhead 佔比大，降解析度 gain 有限）
-- inline crossfade graph（fallback）：`idA(0.5·prev) + idB(0.5·curr) →
-  ADD1 → CLIP`；視覺上跟 pure blend compute shader 等價，不是 motion
-  compensated。ONNX load / compile 任何一步失敗都自動 fallback
-- debug 環境變數：`VIPLE_DIRECTML_DEBUG=1` 開 D3D12 debug layer +
-  DML_CREATE_DEVICE_FLAG_DEBUG；Graphics Tools 沒裝會自動 fallback
-  非 debug 路徑（ORT 回 0x887a002d = SDK_COMPONENT_MISSING 的時候）
-
-## 如何自製 / 替換 fruc.onnx
-
-RIFE-compatible ONNX model 放到下列任一處會被拾起：
-- `%EXEDIR%\fruc.onnx`（正式 release 的位置）
-- `%LOCALAPPDATA%\Moonlight Game Streaming Project\VipleStream\data\fruc.onnx`
-- CWD
-
-input shape 必須是：
-- `[N, 7, H, W]` 或 `[N, 6, H, W]` concat 佈局（timestep 塞在 channel 7）
-- 或 2-3 個 separate input tensor（`img0`, `img1`, `timestep`）
-
-output shape：`[N, 3, H, W]`（RGB）或 `[N, 4, H, W]`（RGBA）
-
-FP32 / FP16 都行，但 FP16 model 在某些 converter tool 會產生
-type mismatch（Cast / Mul inputs），建議 FP32。
-
-### 從 vs-mlrt 取其他 RIFE variant
-```
-https://github.com/AmusementClub/vs-mlrt/releases/tag/external-models
-- rife_v4.0 ~ v4.26 (heavy / lite / ensemble)
-- 解壓後優先用 rife_v2/ 裡面那個（7-channel, self-contained，支援 dynamic H/W）
-```
+- 演算法、離線量測與比較表：`docs/specs/flat_fruc_server_assist.md`。
+- 離線工具：`VipleStream.exe fruc-offline d3d11 <seq> <out> <backend> <adapter> [shader_dir] [cell_log2]`，backend 只收 `srv`（內插）、`srvll`（外推）、`srvconf`（低信心重複）、`blend`（前後平均）。
+- 執行路徑與渲染器：`docs/rendering_paths.md`。

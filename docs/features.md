@@ -20,7 +20,7 @@ Part of the [VipleStream README](../README.md). What VipleStream adds on top of 
 - Adaptive bitrate driven by delay trend and loss classification; Tailscale relay-to-direct recovery.
 
 **Image**
-- Frame interpolation for 2D streams (FRUC): "Server-assisted" (the host computes motion before encoding, light on any client GPU; the default interpolation method on Windows and Linux clients, an option on Android; on Windows with either the Direct3D 11 or the Vulkan renderer), plus the client's own engines on Windows (D3D11: generic compute, NVIDIA Optical Flow; Vulkan renderer), Linux (Vulkan) and Android (OpenGL ES; Vulkan is experimental). 2x by default, 3x as an option for 90 FPS and more ("Interpolation ratio" on the desktop, "Triple frame interpolation" on Android).
+- Frame interpolation for 2D streams: the host works out the motion from the original frames and sends it with the video; the device adds frames between the real ones. 2x by default, 3x at 90 FPS and above, and a lower latency option. Works on Windows and Linux desktops with either the Direct3D 11 or Vulkan renderer, and on Android. If the host cannot do it (an older or different host, a busy host, 4:4:4 colour or PyroWave), the stream receives the full frame rate instead.
 - HDR; 4:4:4 colour, also from Linux hosts with an NVIDIA card (HEVC and H.264); PyroWave wavelet codec for very low latency on a local network (chosen by hand, never picked automatically; Windows, Linux and Steam Frame clients).
 
 **Steam & host**

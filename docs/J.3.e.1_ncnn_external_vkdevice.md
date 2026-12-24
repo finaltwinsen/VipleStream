@@ -2,6 +2,8 @@
 
 # §J.3.e.1 — ncnn fork patch：support external VkInstance/VkDevice
 
+> 已移除（2.1.198），僅供參考
+
 **Workstream:** §J 桌面 Vulkan-native client → §J.3.e NCNN-Vulkan 整合進 PlVkRenderer
 **Status:** v1.3.64 §J.3.e.1.a header sync ship → 後續 b/c/d sub-commit
 **Predecessors:** v1.3.63 (36e046f) §J.3.e.0 AVVkFrame access probe ship

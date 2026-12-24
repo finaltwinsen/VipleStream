@@ -18,7 +18,8 @@ Windows 端的建置工具**全部不在 git 裡**，是每位開發者自己維
 | `build-tools\` | 否 | `version.ps1`、`bump_version.cmd`、`propagate_version.cmd`、`build_moonlight_package.cmd`、`build_picoquic_client.cmd` 等。部分檔頭還寫著「VCS-tracked」，那是整個目錄移出 git 之前的舊說法 |
 | `scripts\`（repo 根目錄） | 否 | 部署、benchmark、診斷、`wsl_*.sh` 等本機工具 |
 | `moonlight-qt/scripts/`、`Sunshine/scripts/` | **是** | 子專案內的 script，包含 Linux 建置腳本（`.gitignore` 的 `/scripts/` 錨定在根目錄，不影響這兩處） |
-| `moonlight-qt/app/shaders/*.fxc` | **是** | 預編譯的 D3D11 shader bytecode |
+| `moonlight-qt/app/shaders/*.fxc` | **是** | 預編譯的 D3D11 shader bytecode（原始碼 `.hlsl`；補幀用 `d3d11_srvfruc_warp.*`） |
+| `moonlight-qt/app/shaders/vkfruc/*.comp` | **是** | Vulkan 補幀 compute shader 原始碼；`compile.sh` 預編進 `ffmpeg-renderers/vkfruc_shaders_spv.h` |
 
 **公開 repo 的 clone 不附 Windows／Android 建置腳本**：`build_*.cmd`、`build-tools\`、
 `build-config.template.cmd` 都不會隨 repo 發佈。目前不支援外部 Windows 建置，需要的話請向
@@ -37,7 +38,7 @@ Linux 腳本。
 | **Vulkan SDK** | `1.4.341.1`（`VULKAN_SDK`）：編譯 Windows OpenXR runtime、一卡一眼 Vulkan layer（依 `vk.xml` 產生包裝）與 OpenComposite | `%VULKAN_SDK%\Include\vulkan\vulkan.h`、`%VULKAN_SDK%\Lib\vulkan-1.lib`、`%VULKAN_SDK%\Bin\glslc.exe` 存在 |
 | **Git** | 建置 SteamVR／VR build id，以及首次建置 OpenComposite 時 clone 上游並套用 patch | `git --version` 可執行 |
 | **7-Zip** | 打包 release zip | `C:\Program Files\7-Zip\7z.exe` 存在 |
-| **Windows SDK** | `compile_d3d11_shaders.ps1` 用裡面的 `fxc.exe` 把 `.hlsl` 重編成 `.fxc`（找不到只警告，沿用 repo 裡現有的 `.fxc`）。§SLIM 起已不再打包 `dxcompiler.dll` / `dxil.dll` | `C:\Program Files (x86)\Windows Kits\10\bin\<ver>\x64\fxc.exe` 存在 |
+| **Windows SDK** | `compile_d3d11_shaders.ps1` 用裡面的 `fxc.exe` 把 `.hlsl` 重編成 `.fxc`（找不到只警告，沿用 repo 裡現有的 `.fxc`，例如 `d3d11_srvfruc_warp.fxc`）。§SLIM 起已不再打包 `dxcompiler.dll` / `dxil.dll` | `C:\Program Files (x86)\Windows Kits\10\bin\<ver>\x64\fxc.exe` 存在 |
 | **Android SDK + NDK** | moonlight-android | `ANDROID_HOME` 指向 SDK；NDK 在 `%ANDROID_HOME%\ndk\<ver>` |
 | **JDK 17 或 21** | Gradle wrapper 需要 | Eclipse Adoptium / Microsoft OpenJDK 都可，build_android.cmd 會自動偵測 |
 
@@ -515,7 +516,7 @@ exe 旁邊的執行元件優先於 System32 的。包內的第三方 DLL 若是�
 |---|---|
 | 新的 `.fxc` shader | `build-tools\build_moonlight_package.cmd`：`[pkg 2/5]` 區段的 `for %%F in (d3d11_vertex.fxc …)`。`.hlsl` → `.fxc` 由同一段呼叫的 `compile_d3d11_shaders.ps1` 自動重編 |
 | 新的 DLL（放在 `moonlight-qt\libs\windows\lib\x64\`） | 同檔 `[pkg 1/5]` 區段的 `for %%F in (SDL2.dll …)` |
-| 新的 DLL（其他來源，例如 NvOFFRUC、Aftermath） | 同檔 windeployqt（`[pkg 3/5]`）之後，比照既有的 `set "XXX_DLL=…"` 加一個獨立區塊 |
+| 新的 DLL（其他來源，例如 Aftermath） | 同檔 windeployqt（`[pkg 3/5]`）之後，比照既有的 `set "XXX_DLL=…"` 加一個獨立區塊 |
 | 新的 Sunshine 輸出檔 | `build_sunshine.cmd` 的 `[3/4]` 收集區段：`tools\` 下的 exe 加進 `for %%F in (viplestream-svc.exe …)`；主目錄的 exe 比照 `viple-splash.exe` 加 `if exist` 區塊；SC-HID driver 檔在 `for %%F in (VipleSCHid_Driver.dll …)` |
 | VC 執行元件（`vcruntime140*.dll`、`msvcp140*.dll`、`vcomp140.dll` 等） | **不用手動加**。同檔 `[pkg 4c/5]` 的 `stage_vc_runtime.ps1` 依匯入表自動複製（§4 情境 F）。新增 DLL 的區塊要放在 `[pkg 4c/5]` **之前**，它才掃得到 |
 | 新的、我們自己產出、要進 Windows 發行包的 exe／dll | 打包清單加完之後，把**檔名**加進 `build-tools\sign_artifacts.cmd` 的白名單。第三方（含 DXVK `d3d11.dll`／`dxgi.dll`、OpenComposite `vrclient_x64.dll`）、`vigembus_installer.exe`、`VipleSCHid_Driver.dll` 不要加。見 §10 |
@@ -568,7 +569,7 @@ arm64 Flatpak 的 release 一定要，見 §8）。建完核對產物版號和 `
 
 **Client（`build-appimage-native.sh`）前置**：
 - `qmake6`、`linuxdeploy`（含 Qt plugin）要在 `PATH` 上。
-- `ncnn` 已於 2026-12-21 移除（§NO-RIFE）：不再需要 `NCNN_PREFIX`、`libncnn.so` 或 `libstb-dev`（`stb_image_write.h` 已內建於 `ffmpeg-renderers/`，`VkFrucRenderer` 的 compute shader 已預編進 `vkfruc_shaders_spv.h`）。
+- `ncnn` 與 `stb_image_write.h` 已移除（§NO-RIFE、2.1.198）：不再需要 `NCNN_PREFIX`、`libncnn.so` 或 `libstb-dev`；`VkFrucRenderer` 的補幀 compute shader 已預編進 `vkfruc_shaders_spv.h`。
 - 連結的是真正的 SDL2（不是 sdl2-compat），腳本會把它打包進 AppImage。
 - 以 `DEFINES+=VIPLE_MPQUIC` 建置，所以 `Sunshine/third-party/picoquic`（submodule）要先初始化，
   而且 `Sunshine/third-party/picoquic/build/` 裡要有 picoquic／picotls 靜態庫（`app.pro` 的 `PICOQUIC_BUILD`，
@@ -671,7 +672,7 @@ bash moonlight-qt/scripts/build-steamframe.sh --arch aarch64 --flavor release   
 歷史教訓（別問為什麼這些都發生過）：
 - 手動 `nmake` 過 → 版號 drift，release zip 裡是 1.2.5 但 Settings 顯示 1.2.3
 - 忘了 windeployqt → exe 跑起來噴 `qt6core.dll not found`
-- 新 shader 沒加到打包清單 → 使用者裝了新版但 FRUC 靜默失效
+- 新 shader 沒加到打包清單 → 使用者裝了新版但補幀靜默失效
 - Android 版號沒 bump → Play Store 拒絕 upload（versionCode 重複）
 - 手動改 CMakeLists.txt 版號 → 忘了同步 moonlight-qt/version.txt，兩邊對不上
 

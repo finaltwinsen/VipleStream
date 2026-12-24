@@ -20,7 +20,7 @@
 - 依延遲趨勢與丟包分類的自適應碼率；Tailscale 中繼自動恢復直連。
 
 **畫面**
-- 2D 串流的補幀：「主機協力」（主機在編碼前算動態向量，對任何用戶端 GPU 都很輕；Windows 與 Linux 用戶端預設的補幀方式，Android 可另外勾「主機協力補幀」；在 Windows 上，Direct3D 11 與 Vulkan 渲染器都能用），以及用戶端自己算的引擎：Windows（D3D11：通用運算、NVIDIA Optical Flow；Vulkan 繪製器）、Linux（Vulkan）與 Android（OpenGL ES；Vulkan 是實驗性選項）。預設兩倍，90 FPS 以上可選三倍（桌面用戶端的「補幀倍率」、Android 的「三倍補幀」）。
+- 2D 串流的補幀：主機用原始畫面算出動態，隨影像送過來；這台裝置在真實畫面之間補上畫面。預設兩倍，90 FPS 以上可選三倍，另有較低延遲選項。Windows 與 Linux 桌面用戶端的 Direct3D 11 或 Vulkan 渲染器都能用，Android 也能用。主機做不到時（較舊或不同的主機、主機太忙、4:4:4、PyroWave），改收完整幀率。
 - HDR；4:4:4 色彩，有 NVIDIA 顯示卡的 Linux 主機也支援（HEVC 與 H.264）；PyroWave 小波編碼，給區域網路的超低延遲用（只能手動選，「自動」不會選它；Windows、Linux 與 Steam Frame 用戶端）。
 
 **Steam 與主機**

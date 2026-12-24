@@ -1,5 +1,7 @@
 # §B-DUMP — In-Renderer Frame Dump 診斷工具
 
+> 已移除（2.1.198），僅供參考
+
 從 streaming swapchain backbuffer / FRUC compute buffer 直接抓 BMP，繞過
 gdigrab 在 fullscreen exclusive / DWM 雙端 sync 的問題。用來：
 

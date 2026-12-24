@@ -1,5 +1,7 @@
 # §I.C — GLES FRUC → Vulkan SPIR-V port spec
 
+> 已移除（2.1.198），僅供參考
+
 **Status：** §I.C.1 recon (此份文件)。實作從 §I.C.2 起。
 
 **目的：** 把 `moonlight-android/app/src/main/assets/shaders/` 下的 GLES 3.1

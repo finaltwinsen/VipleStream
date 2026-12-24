@@ -2,6 +2,8 @@
 
 # §J.3.e.2 — NCNN-Vulkan 整合進 PlVkRenderer renderFrame
 
+> 已移除（2.1.198），僅供參考
+
 **Workstream:** §J 桌面 Vulkan-native client → §J.3.e NCNN-Vulkan 整合進 PlVkRenderer
 **Status:** Design 階段（v1.3.72+）
 **Predecessors:**

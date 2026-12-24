@@ -2,6 +2,8 @@
 
 # §J.3.e.X Path β — Native RIFE Vulkan 補幀
 
+> 已移除（2.1.198），僅供參考
+
 ## 是什麼
 
 Path β 是 VipleStream 的 Vulkan 補幀 backend 新路線（**beta opt-in**）：在

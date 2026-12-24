@@ -1,7 +1,7 @@
 # VipleStream — Setup Guide
 
 This is the user-facing setup guide for VipleStream — a Sunshine + Moonlight
-fork for low-latency game streaming with built-in FRUC frame interpolation.
+fork for low-latency game streaming with built-in frame interpolation.
 
 If something doesn't work, see [`troubleshooting.md`](./troubleshooting.md).
 
@@ -12,7 +12,7 @@ If something doesn't work, see [`troubleshooting.md`](./troubleshooting.md).
 | Side | Hardware / OS | Software |
 |---|---|---|
 | **Streaming host** (the gaming PC) | Windows 11 + NVIDIA GTX 10-series or newer (RTX recommended), AMD RX 5000 or newer, or Intel Arc (NVENC / AMF / QuickSync video encoder must be present) | VipleStream-Server (`viplestream-server.exe`) |
-| **Client** (the device you watch on) | Windows / Linux / macOS desktop, or Android 9+ phone / tablet, or LTPO / 90Hz+ panel for FRUC dual-mode | VipleStream Client (Windows: `VipleStream.exe`; Android: VipleStream APK) |
+| **Client** (the device you watch on) | Windows / Linux / macOS desktop, or Android 9+ phone / tablet | VipleStream Client (Windows: `VipleStream.exe`; Android: VipleStream APK) |
 | **Network** | Both endpoints reachable to each other on LAN, or via Tailscale / VPN. WAN streaming via `relay_url` is supported but adds 30-60ms latency. | — |
 
 The server runs on Windows, or on Linux x64 (Ubuntu 26.04 package). There is no
@@ -97,33 +97,31 @@ GPU. Notable picks:
 
 - **1920×1080 @ 120 fps** — recommended for desktop client, all 3 codecs
   (H.264 / HEVC / AV1) PASS the SW + HW decode bench at this res.
-- **2560×1440 @ 120 fps** — works on the default D3D11 renderer (HW
-  decode). On Vulkan + FRUC + HEVC specifically the SW decoder caps at
-  ~50 fps because FRUC bypasses HW decode for CPU-side frame access; if
-  you need FRUC at 1440p120, use H.264 or AV1 (both pass), or stay on
-  D3D11. See [`troubleshooting.md`](./troubleshooting.md) "HEVC 1440p120
-  only delivers ~50 fps when using Vulkan + FRUC".
+- **2560×1440 @ 120 fps** — works with hardware decoding on supported GPUs;
+  if the decoder cannot keep up, use H.264 or AV1 or lower the frame rate.
 - **3840×2160 @ 120 fps** — decoder-bound on i7-11800H-class CPUs even
   in HW decode; consider 60 fps at 4K instead.
 
-### FRUC (frame interpolation)
+### Frame interpolation
 
-VipleStream ships built-in frame interpolation. The default on Windows and
-Linux is "Server-assisted" (the host computes motion before encoding);
-the client can also run its own engines (generic compute, NVIDIA Optical
-Flow). Android uses ME/warp on the GPU. Enable in client Settings →
-"Frame interpolation". (The DirectML / ONNX and RIFE / NCNN engines were
-removed in December 2026.)
+Frame interpolation is computed with the host: the host works out the motion
+from the original frames and sends it with the video, so any supported client
+GPU can fill in the extra frames. Enable it in client Settings →
+**Frame interpolation**. It receives half of the set frame rate by default
+(2x); **3x** is available for 90 FPS and above. **Lower latency** predicts the
+next frame instead of waiting for it, so it adds no delay, but fast motion can
+look less clean.
 
-- **Windows desktop client**: server-assisted and generic compute run on
-  any D3D11 GPU, including integrated ones. Server-assisted also works with the
-  Vulkan renderer, and can do 3x at 90 FPS and more.
-- **Android client**: works on Pixel 5 / Adreno 620 and equivalent
-  Vulkan-capable devices. Best with 90Hz+ panels (60 fps source on 90Hz
-  panel produces visible smoothness gain). On 60Hz panels the dual-mode
-  threshold (1.40× display × 2 input ≤ display × 1.40) doesn't trigger
-  for 60 fps source — single mode is used and FRUC is effectively
-  off.
+- **Windows and Linux desktop clients**: works with both the Direct3D 11 and
+  Vulkan renderers.
+- **Android client**: uses OpenGL ES. Set FPS to your screen's refresh rate (for
+  example 120 on a 120 Hz screen); the host sends half and the device displays
+  the full rate. 3x is available on 90 FPS and above.
+- **When the host cannot do it**: with an older or different host (for example
+  official Sunshine, GeForce Experience or VipleStream before 2.1.27), a busy
+  or slow host, 4:4:4 colour, PyroWave, or a renderer that cannot interpolate,
+  the stream receives the full frame rate instead and a notice explains why.
+  If interpolation stops during a stream, turn it off and on again to retry.
 
 ### Bitrate
 
@@ -330,18 +328,15 @@ client 本機的 Steam 再試。
   monochrome silhouette when "Themed icons" is enabled in Pixel
   Launcher / system Settings. Default style (off) shows the full-color
   adaptive icon.
-- Minimum supported: Android 9. Vulkan FRUC backend requires
-  Android 9+ with Vulkan 1.1 (driver-dependent).
-- `debug.viplestream.vkprobe=1` system property opts into the Vulkan
-  FRUC backend (default GLES). Set via `adb shell setprop`.
+- Minimum supported: Android 9.
 
 ### Desktop client (Windows / Linux / macOS)
 
 - Settings stored in `HKCU\Software\VipleStream\VipleStream` (Windows),
   `~/.config/VipleStream/VipleStream.conf` (Linux), `~/Library/Preferences/com.viplestream.VipleStream.plist` (macOS).
-- Default renderer is `RS_D3D11` on Windows. RS_VULKAN is opt-in via
-  Settings dropdown (currently labeled "experimental"; production
-  default flips to Vulkan in TODO §J.5).
+- Default renderer is "Auto (recommended)" (`RS_AUTO`) on Windows. Direct3D 11
+  and Vulkan can be picked under Settings → **Renderer** (shown when
+  "Show advanced and experimental options" is on).
 
 #### Steam Controller passthrough on Linux (§SC-HID)
 
@@ -411,7 +406,7 @@ GitHub Issues at `https://github.com/finaltwinsen/VipleStream`. Include:
 Logs:
 - Windows server: `C:\Program Files\VipleStream-Server\config\sunshine.log` (the previous run is `sunshine.log.1`, the one before `.2`; very short runs are appended to `sunshine.log.0` — attach those too when the problem happened before the last restart)
 - Windows client: `%TEMP%\VipleStream-*.log` (latest by mtime)
-- Android client: `adb logcat -d | grep -E 'com.piinsta|VKBE|VIPLE-'` from
+- Android client: `adb logcat -d | grep -E 'com.piinsta|VIPLE-'` from
   a connected device
 
 ---
@@ -420,5 +415,5 @@ Logs:
 
 - [`docs/building.md`](./building.md) — building from source (server + client + android)
 - [`docs/versioning.md`](./versioning.md) — version number policy
-- [`docs/fruc_backends.md`](./fruc_backends.md) — FRUC backend internals
+- [`docs/fruc_backends.md`](./fruc_backends.md) — frame interpolation internals
 - [`docs/TODO.md`](./TODO.md) — open items + technical debt + won't-fix list

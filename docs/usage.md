@@ -14,7 +14,7 @@ If the host's identity changes (its certificate was recreated, for example after
 
 ## Stream
 
-Pick the host, then an app (**Desktop** streams the whole screen). If the host has gone to sleep, the desktop and Steam Frame clients say so and offer **Wake PC** (2.1.27+; Wake-on-LAN has to be enabled on the host). With **Auto Wake-on-LAN: ON** in the host's menu, opening the host list wakes it by itself. Resolution, frame rate, bitrate, codec and frame interpolation are in **Settings**; the defaults are a good start. 3x interpolation and 4:4:4 colour are among the options behind **Show advanced and experimental options**.
+Pick the host, then an app (**Desktop** streams the whole screen). If the host has gone to sleep, the desktop and Steam Frame clients say so and offer **Wake PC** (2.1.27+; Wake-on-LAN has to be enabled on the host). With **Auto Wake-on-LAN: ON** in the host's menu, opening the host list wakes it by itself. Resolution, frame rate, bitrate, codec and frame interpolation are in **Settings**; the defaults are a good start. 4:4:4 colour is behind **Show advanced and experimental options**.
 
 | Input | End the stream |
 |---|---|
@@ -62,8 +62,8 @@ Devices that cannot install a client can stream in their web browser. This is of
 
 **The address bar in a car:** from 2.1.181 the application list shows a **Full screen** button in a car's browser. It opens YouTube's redirect page, which leads back here, and the car then hides the address bar. YouTube first asks whether you want to leave; choose to go to the site. Your address passes through YouTube, without pairing codes or sign-in data. This full-screen window does not share the sign-in of the normal window, so pair once more the first time.
 
-**Bitrate and frame generation:** from 2.1.182 the bitrate is fully automatic and needs no limit. **Frame generation** (off by default) has the host send half of the frames while this device fills in the rest: clearer on slow networks, with about 0.02 s more delay. It turns itself off on a device that is too slow.
-From 2.1.186 the bitrate limit is higher when connected directly to the host than through a domain (about 31 Mbps at 1080p60); it climbs there within about a minute. On a screen with a high enough refresh rate, 90 and 120 frames per second can be chosen. Frame generation asks the host for half of the chosen number: 60 means 30 filled in to 60, 120 means 60 filled in to 120.
+**Bitrate and frame interpolation:** from 2.1.182 the bitrate is fully automatic and needs no limit. **Frame interpolation** (off by default) has the host send half of the frames while this device fills in the rest: clearer on slow networks, with about 0.02 s more delay. It turns itself off on a device that is too slow.
+From 2.1.186 the bitrate limit is higher when connected directly to the host than through a domain (about 31 Mbps at 1080p60); it climbs there within about a minute. On a screen with a high enough refresh rate, 90 and 120 frames per second can be chosen. Frame interpolation asks the host for half of the chosen number: 60 means 30 filled in to 60, 120 means 60 filled in to 120.
 
 **Resolution:** with **Match screen**, a computer uses the resolution of the whole screen from 2.1.187 (up to 3440x1440; a 4K screen uses 2560x1440). Starting in a window and switching to full screen later fills the screen without reconnecting. Phones, tablets and cars stay at about 1080p, and so does a computer whose graphics card cannot decode more.
 

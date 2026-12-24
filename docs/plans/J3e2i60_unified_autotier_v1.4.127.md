@@ -1,5 +1,7 @@
 # §J.3.e.2.i.60 / v1.4.127 — Unified Vulkan FRUC Autotier
 
+> 已移除（2.1.198），僅供參考
+
 ## Context
 
 **Why this change is being made:**

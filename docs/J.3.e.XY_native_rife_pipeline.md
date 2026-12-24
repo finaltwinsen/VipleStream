@@ -2,6 +2,8 @@
 
 # §J.3.e.X / §J.3.e.Y — 手刻 RIFE Vulkan inference pipeline
 
+> 已移除（2.1.198），僅供參考
+
 `moonlight-qt/app/streaming/video/ffmpeg-renderers/rife_native_vk.{h,cpp}`
 
 獨立於 ncnn 的 RIFE-v4.25-lite 推論實作。動機：把 ~10 MB ncnn DLL

@@ -59,33 +59,6 @@ Symptoms: Client overlay shows non-zero `pacerDroppedFrames` or
         - Windows: `HKLM\System\CurrentControlSet\Services\AFD\Parameters\DefaultReceiveWindow` DWORD = `8388608` (8 MB), reboot
         - Linux: `sudo sysctl -w net.core.rmem_max=33554432`
 
-### HEVC 1440p120 only delivers ~50 fps when using Vulkan + FRUC
-
-This is **not** packet loss or a server-side encoder problem — verified
-via pktmon on both ends (server NIC TX 0 loss, client NIC RX 0 loss,
-2026-05-03 measurement). It's a client-side **SW HEVC decoder
-throughput cap** in the VkFrucRenderer SW upload path.
-
-- **Cause**: When you select Renderer = Vulkan + FRUC enabled, the FRUC
-  ME/warp shaders need CPU-side frame access for staging upload, so HW
-  decode (NVDEC/DXVA) is bypassed and libavcodec SW HEVC runs instead.
-  At 1440p HEVC the SW decoder tops out at ~50 fps on most mobile CPUs.
-  H.264 / AV1 SW decoders are faster and pass 1440p120; HW decode (the
-  default D3D11 renderer's path) handles 1440p120 HEVC easily.
-- **Self-diagnose**: Look for `[VIPLE-NET-WARN]` in the log — it fires
-  at startup for the verified cap combo (SW HEVC + ≥1440p + ≥90fps),
-  and again at runtime if `received fps < 75% × target` for 5s.
-- **Fix (pick one)**:
-    - Switch to default D3D11 renderer (Settings → Renderer). Uses
-      NVDEC/DXVA HW decode, full 120fps.
-    - Stay on Vulkan + FRUC, drop to 1080p120 (passes on all 3 codecs).
-    - Stay on Vulkan + FRUC, switch codec to H.264 or AV1 (both pass
-      1440p120 in SW decode).
-    - Stay on Vulkan + FRUC + HEVC + 1440p, drop frame rate to 60fps.
-
-See [`TODO.md`](./TODO.md) §J HEVC 1440p120 decoder-throughput cap for
-the full diagnosis trail.
-
 ### Stream black-screens / freezes after 10-30 seconds
 
 - **Cause**: Server-side display device manipulation (`dd_*` config) is
@@ -104,36 +77,40 @@ the full diagnosis trail.
 
 ---
 
-## Vulkan / FRUC
+## Frame interpolation
 
-### `[VKBE-VK_ERROR_DEVICE_LOST]` in Android log
+Frame interpolation uses motion vectors computed by the host. When the host
+cannot provide it, the stream receives the full frame rate instead and a
+notice on the picture explains why.
 
-- **Cause**: Adreno / Mali driver bug interacting with VK_KHR_video_decode
-  or per-slot resource pattern. Usually NVIDIA 596.36 or older Adreno
-  6xx drivers.
-- **Fix**: Update GPU driver. If the device-lost recurs at the same
-  frame number after driver update, file an issue with the
-  `%TEMP%\VipleStream-aftermath-*.nv-gpudmp` dump attached.
+### Frame interpolation is off for this stream
 
-### Android FRUC dual mode never engages on 60 fps stream
+- **Cause**: the host does not support it (official Sunshine, GeForce
+  Experience, VipleStream before 2.1.27, or `flat_fruc_srv = disabled`), the
+  host stopped computing vectors because it was too busy, the stream uses
+  4:4:4 colour or PyroWave, the selected renderer cannot interpolate (for
+  example a pure VAAPI, VDPAU, DRM or SDL renderer on Linux), or the
+  interpolation resources could not be created. The client asks the host for
+  every frame; it does not stay at half the frame rate.
+- **Fix**: Use a current VipleStream host with `flat_fruc_srv = enabled`
+  (the default), and turn off 4:4:4 colour and PyroWave to use interpolation.
+  If interpolation stopped during the stream because the host was busy or
+  this device was too slow, turn **Frame interpolation** off and on again to
+  retry in the same session.
+- **Android**: the setting is **Frame interpolation**. **Triple frame
+  interpolation** sends one third of the frame rate and inserts two frames
+  per real frame; below 90 FPS it falls back to 2x automatically.
 
-- **Cause**: The dual-mode entry threshold is `2 × input ≤ display ×
-  1.40`. At 60 fps source on 60 Hz display, `120 > 84` — single mode is
-  selected (FRUC effectively off). At 60 fps on 90 Hz display, `120 ≤
-  126` — dual mode engages and you see interp frames.
-- **Fix**: For dual-mode FRUC value, you need a panel with `display >
-  input × 2 / 1.40`. Pixel 5 (90 Hz) qualifies; most laptops + budget
-  Android phones don't. See [`TODO.md`](./TODO.md) §I.D for hardware
-  table.
+### The picture keeps stuttering after interpolation stops
 
-### `[VKBE-D21] init clear: cross-queue handoff OK ...` not appearing
-
-- **Cause**: You're not on a Vulkan FRUC backend — using GLES backend or
-  D3D11 fallback.
-- **Fix**:
-    - Android: `adb shell setprop debug.viplestream.vkprobe 1`, then
-      restart the stream.
-    - Desktop: Settings → "Renderer" → choose "RS_VULKAN".
+- **Cause**: the host or this device could not keep up, so interpolation
+  stopped and the client receives the full frame rate. If this device still
+  cannot keep up at the full frame rate, the client falls back to half rate
+  and displays only the real frames for the rest of the session.
+- **Fix**: Lower the resolution, frame rate, codec (try H.264) or bitrate,
+  close other GPU-heavy apps, or update the host. Turn **Frame
+  interpolation** off and on again only after the connection or host load
+  has improved.
 
 ---
 
@@ -232,7 +209,7 @@ the full diagnosis trail.
 |---|---|
 | Server (Sunshine) | `C:\Program Files\VipleStream-Server\config\sunshine.log` — the current run. A new file starts on every server start and when it reaches 32 MB: the previous run is `sunshine.log.1`, the one before `sunshine.log.2`; runs shorter than 64 KB are appended to `sunshine.log.0`. In service mode `viplestream-svc.log` no longer repeats every line. |
 | Windows client | `%TEMP%\VipleStream-*.log` (one per session, latest by mtime) |
-| Android client | Available via `adb logcat -d`, filter on `com.piinsta`, `VKBE`, or `VIPLE-` tags |
+| Android client | Available via `adb logcat -d`, filter on `com.piinsta` or `VIPLE-` tags |
 
 For server-side packet flow tracing, the [VIPLE-NVENC-RATE] /
 [VIPLE-BCAST-RATE] log lines show end-to-end fps + Mbps every 5 sec.

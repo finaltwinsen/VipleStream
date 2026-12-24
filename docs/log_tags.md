@@ -74,8 +74,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 - `[VIPLE-NAT] Skipping hole punch: direct private address ...` ＝ LAN 直連；
   `Attempting hole punch to ...` ＝ 遠端（`session.cpp:2304` 一帶）
 - `[VIPLE-FRUC] FRUC disabled — requesting N FPS from server (pass-through)`
-  → **這行才是 FRUC 開關的真相**。v1.5.267（含）以前 `[VIPLE-RATIO]` 在 FRUC
-  全關時會誤印 `ACTIVE/2x`（§LOGHYG-A3 於 v1.5.268 修正），不可採信。
+  → FRUC 關掉時請主機直接送 N FPS。
 
 ### 非 tag 但關鍵的啟動行
 - `Interface MTU: N` —— `nvcomputer.cpp:563`。**只在 NIC 簽章變動時印一次**
@@ -138,19 +137,15 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 所以健康串流兩行相距 ~10 秒。超出的部分就是停擺：
 `stall = (t_n − t_{n−1}) − secs_n`（`failover_flap_test.ps1` 用的就是這個）。
 
-### `[VIPLE-RATIO10]` / `[VIPLE-RATIO]` —— FRUC ratio
-`ffmpeg.cpp:3181` / `:3297`
+### `[VIPLE-RATIO10]` —— FRUC 狀態與倍率
+`ffmpeg.cpp`（`[VIPLE-NET10]` 之後）
 
 ```
-[VIPLE-RATIO10] mode=OFF|PASSIVE|ACTIVE ratio=%dx server_fps=%d recvPct min=%.0f avg=%.0f
-[VIPLE-RATIO] PASSIVE switch %dx → %dx (recv_of_display=..., below40s=.., below70s=.., above95s=.., display_Hz=.., ...)
+[VIPLE-RATIO10] mode=OFF|ACTIVE ratio=%dx server_fps=%d recvPct min=%.0f avg=%.0f
 ```
 
 `RATIO10` 在模式、倍率或主機幀率改變時印，沒變每 60 秒一次（§LOGHYG-RATIO10，2.1.187 起；之前每 10 秒）；每 10 秒的
-`recvPct` 看同一時刻的 `NET10`，是同一個數。
-
-⚠ `[VIPLE-RATIO] PASSIVE switch` 的格式字串寫 `above95s`，實際印的是
-`m_RecvAbove80Seconds`（`ffmpeg.cpp:3305`）—— 命名不一致，別被誤導。
+`recvPct` 看同一時刻的 `NET10`，是同一個數。`mode=OFF` 包含停補與暫停，此時 `ratio=1x`；`server_fps` 是主機現在應該送的幀率。
 
 ### `[VIPLE-RATIO-WARN]` —— ACTIVE 低收警告
 `ffmpeg.cpp:3374`。60 秒滑動視窗內 `recv<80%` 達 42/60 秒才觸發，冷卻 300 秒。
@@ -158,7 +153,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 - `cause=SERVER_LIMITED` —— 丟包 < 0.5%，代表 **server 根本沒產那麼多幀**
   （不等於主機跟不上：事件驅動擷取在畫面不動時本來就只送很少張。看同一段時間 host 的 `[VIPLE-CAP] … eventDriven= verdict=`，
   `content_slow`／`ok_dup` 是畫面更新慢，`encode_slow`／`host_stall` 才是主機的問題。）
-  （遊戲效能不足、靜態畫面省流，或擷取／編碼跟不上），切被動補幀救不了。
+  （遊戲效能不足、靜態畫面省流，或擷取／編碼跟不上），靠補幀也救不了。
   2026-11-27 起（§LOGHYG-NET10）用同一份 60 秒視窗裡的 `hostRepeatFrames` 分辨：
   多數（≥50%）是 host 重送的幀就當成**靜態畫面省流**，文案明講、也不跳畫面通知；
   這個 host 不報延遲（`dups=n/a` 的情況）則不下結論，文案保持中性。
@@ -256,7 +251,7 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 | `call_mean` / 末尾 `p95` | `Present()` 呼叫本身阻塞的時間。⚠ 末尾那個 `p95` 是 **callLat 的 p95**，與前面 interval 的 p95 同名不同義 |
 
 **判讀**：p99 幀間隔 > 33.3ms ＝ 60Hz 下連掉兩幀，是常用的「看得出來卡」門檻。
-Vulkan 對應版是 `[VIPLE-VKFRUC-Stats]`（`vkfruc.cpp:15958`，格式刻意鏡像）。
+Vulkan 對應版是 `[VIPLE-VKFRUC-Stats]`（client `vkfruc.cpp`，格式刻意鏡像）。
 
 ---
 
@@ -3193,7 +3188,6 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - host `[VIPLE-STEAM-ACL] /steamswitch denied caller=<uuid> admin=<0|1>: <原因>`：切換 Steam 帳號的要求被擋（設定不允許、別的裝置的 app 或 VR session 進行中、已有切換在跑；2.0.160）。
 - client `[VIPLE-XR-INPUT] dev mouse button <0|1> down|up`：只有 dev `--xr-test-keyboard` 才印（2.0.163）。測試文字結尾加 `{close}`＝打完字後點鍵盤的關閉鍵、扳機按住不放、射線移到螢幕中央；鍵盤關掉之後不應該出現 `button 0 down`。
 - client `[VIPLE-XR] bring-up stages (ms since start): instance=… vulkan=… video=… session=… swapchain+actions=… ready=…`：XR 啟動各段做完的時間點（2.0.164）。
-- client `[VIPLE-FRUC] YUV 4:4:4 is on and this host offers it: … the host is asked for the full <fps> fps instead of half`：4:4:4 沒有補幀可用，不把 host 幀率砍半（§FRUC-444-FULLFPS，2.0.165）。
 - host `[VIPLE-MPQUIC] §Q-SOCK-SNDBUF: send buffer <n> bytes (asked for <n>)`：QUIC socket 的送出緩衝（2.0.167）；`§Q-SOCK-NONBLOCK … dropped <n> packet(s) so far (waited for the buffer <n> times)` 是緩衝滿了、等過還是送不出去而丟掉的封包數。
 - client `[VIPLE-XR-IDLE] shouldRender=false for 1 s … one frame per 200 ms`／`display visible again …`：頭盔畫面沒在顯示時影像路徑降到每 200 ms 畫一張、恢復時立刻回到每張（§PERF-1113，2.0.176）。配戴中出現就是誤判，要查。
 - client `[VIPLE-VR-INPUT] 10s` 行尾 `sync2snap avg/max`：`xrSyncActions` 到按鍵快照發布的時間；`[VIPLE-VR-XRLOOP] 10s` 行尾 `latch2end p50/p95/max`：挑影像到 `xrEndFrame`（2.0.176）。
@@ -3395,7 +3389,6 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - client `Loaded N new gamepad mappings` 的行數：GUI 啟動 1 行（原 2 行）、平面 CLI 串流 3 行（原 4 行）、頭盔 VR 子行程 2 行（原 4 行）、VR 介面 1 行（原 2 行）。命令列的 `stream`／`quit` 不檢查更新、不另外輪詢已知主機（每台主機只會有一次 `is now online`）。
 - Android `[VIPLE-PCLIST] shortcut confirmed for <主機名稱>`：主機清單輪詢確認這台主機的啟動器捷徑存在、名稱正確，並記進行程內的表；之後同名同主機的輪詢不再呼叫 ShortcutManager。每台主機每個行程正常只出現一次（改名、刪除後重加、重新配對、捷徑被擠掉後補回時會再出現）；每輪都出現＝有東西一直在清表。`[VIPLE-PCLIST] saved <主機名稱> (persisted fields changed)`：輪詢結果讓要存進資料庫的欄位（名稱、各位址與埠、MAC、釘選的憑證）有變才寫一次資料庫；靜置時不該出現，一直出現＝某個欄位每輪在變。
 - Android `[VIPLE-HOST-OUTDATED] server=<主機版號> client=<app 版號>`（2.1.196 起）：主機清單看到一台比這個 app 舊、正在線上的 VipleStream 主機，卡片會標「更新主機以使用新功能」。每台主機每次執行一行，不寫主機名稱；`server=?` 是還不會回報版號的很舊的主機。
-- Android `[VIPLE-VK-PROBE]`：app 啟動時不再出現（原本每次開 app 約 90～160 行）；只在 Vulkan 補幀後端初始化（`VkBackend.initialize()`）時出現。
 
 ### `[VIPLE-REFRESH]` —— Android：串流時螢幕實際會用的更新率（client，§FRUC-RATE，2026-12-04）
 
@@ -4351,6 +4344,7 @@ client：
 - `[VIPLE-FRUC] renderer '<名稱>' cannot interpolate this stream (format 0x…, reason=<原因>)`：選到的渲染器沒有補幀那一段。
 - `[VIPLE-FRUC-SRV] 10s window over the limit (reason=… state=…): shown=S/T arrived=A gap_p95= expected_ms= arrival_p95= warp_p95= vectors=`：這 10 秒超標；連續兩窗才會停。
 - `[VIPLE-FRUC-SRV] host stopped computing motion vectors (<說明>, reason=fps|cost, load=N%)`：主機自己停算。
+- `[VIPLE-FRUC-SRV] host resumed server-assisted interpolation after N ms - motion vectors are flowing again`：主機的停用旗標消失；這一場 client 不會自動恢復，只是主機又開始送向量。
 - `[VIPLE-FRUC-SRV] still receiving well below N fps after asking for it: asking again (k/3)`：請主機改送完整幀率之後，連續 3 秒實收不到七成，再請一次。
 - `[VIPLE-FRUC] interpolation on|off: SwapChain max frame latency set to 3|1`（D3D11）、`[VIPLE-FRUC-QUEUE] showing the host's frames directly: skipped N to drain a full present queue (M swapchain images)`（Vulkan）：
   停補後每張只排一次，把多出來的排隊拿掉。
@@ -4362,19 +4356,17 @@ client：
 - host `server motion field …, from a half-size picture`：內顯，或獨顯大於 2560×1440 時，縮一半再估。
 - `[VIPLE-RATIO10] mode=OFF` 也包含停補與暫停；`server_fps` 是主機現在應該送的幀率。
 
-### 補幀 renderer（§SWAPCHAIN-WATCH、§NVOF-TIMELINE、§FRUC-VIDEO-RECT）
+### 補幀 renderer（§SWAPCHAIN-WATCH、§FRUC-VIDEO-RECT）
 
 | `[VIPLE-VKFRUC-SWAPCHAIN] <位置> returned N: swapchain (WxH) no longer matches the window; …`、`… window is minimized (surface 0x0), waiting until it is visible`、`… unusable for N ms (K attempts), recreating the renderer (recent recreations: R)`、`swapchain works again, no recreation needed` | client `vkfruc.cpp`、`swapchain_watch.h` | §SWAPCHAIN-WATCH：acquire 或 present 回報 swapchain／surface 已失效。持續 500 ms 才請 session 重建 renderer（短時間內重複時拉長為 1／3／10 秒），最小化時等看得到再算。縮放視窗時出現第一種後面接 `works again` 或 session 自己的重建是正常的；一直重複 `recreating` 才是問題 |
-| `[VIPLE-VKFRUC-NVOF] nvOFExecuteVk failed (status=N, V_in=… V_out=…): timeline signaled from the host\|already signaled by the SDK\|stopping\|could not signal, using the previous flow` | client `vkfruc.cpp`、`nvof_timeline.h` | §NVOF-TIMELINE：NVIDIA 光流執行失敗（連續失敗的前 3 次才寫），`timeline` 後面是下一幀要等的值由誰補上。`could not signal` 通常是裝置遺失，之後停用光流。正常串流不該出現 |
-| `[VIPLE-VKFRUC-NVOF] timeline semaphore host functions missing - NVOF disabled` | client `vkfruc.cpp` | §NVOF-TIMELINE：驅動沒有 `vkWaitSemaphores`／`vkSignalSemaphore`，光流失敗時補不了 signal，所以不啟用光流 |
 | `[VIPLE-FRUC-SRV] low-confidence vectors: repeating the current\|previous frame (Vulkan\|D3D11, extrapolate\|interpolate)` | client `vkfruc.cpp`、`d3d11va.cpp` | 主機協力補幀第一次遇到信心不足的向量（快速轉視角、轉場），這一張改成重複真幀；每次執行只寫一次。低延遲模式（extrapolate）要是 `current`，內插要是 `previous` |
 | `[VIPLE-FRUC-SRV] using server-assisted interpolation (interpolate\|extrapolate, no added latency, ratio=2x\|3x) WxH on Vulkan device '...' (vendor 0x....)` | client `vkfruc.cpp` | §FRUC-SRV-3X：Vulkan 主機協力啟動時的模式與倍率（`ratio=2x` 或 `3x`；畫面目標低於 90 fps 時退回 `2x`） |
 | `[VIPLE-FRUC-SRV] client 10s: vectors=… kbps=… interp_used=… interp_lowconf=… interp_blend_fallback=… ratio=2x\|3x interp_per_frame=… gpu_ms=… gap_p95=… expected_ms=… decode_err=… static=…` | client `flatmvstore.cpp`、Android `FlatMvStore.java` | §FRUC-SRV-3X：每 10 秒一行統計。`ratio` 是目前有效倍率，`interp_per_frame` 是該 10 秒內平均每張真實畫面補了幾張（2x 約 `1.00`、3x 約 `2.00`）。Android 這行沒有 `interp_per_frame`／`gap_p95`／`expected_ms`，但有 `ratio=2x\|3x`（實際呈現倍率）；每輸出幀預算跟著倍率走（三倍 1/3、兩倍或降級後 1/2）。§REVIEW-1224 P8-3：Android 另有 `vec_ms=中位數/p95`（每張解向量花的毫秒；畫面先交給解碼器才解，這段時間不再算進畫面的延遲）、`vec_wait`（影像到了向量還沒解完、等了一下的張數）、`vec_late`（等 2 ms 還沒好、當作沒有向量改用平均的張數；正常兩個都是 0）。§REVIEW-1224 P8-1：Android 的 `still_skip` 是畫面沒有變（或信心不足）連續四張以上、補幀沒有算也沒有送的真實畫面張數，這些也算在 `interp_used`／`interp_lowconf` 裡；停在桌面或選單時應該接近 `vectors`，遊戲跑滿串流幀率時是 0 |
-| `[VIPLE-FRUC-SRV] frames arrive slower than the target (…) - slow content, host or network; keeping server-assisted interpolation`／`frames arrive on time again` | client `flatmvstore.cpp` | §FRUC-SRV-AUTO-SPLIT（2.1.164）：收到的幀本來就比目標慢，只在轉變時各記一行、不停用協力補幀。以前會印 `reason=host_frames_slow` 停用，還有 `retry deferred`，兩個都不再出現 |
+| `[VIPLE-FRUC-SRV] frames arrive slower than the target (p95 … ms, mean … ms, target … ms, decoder took … fps, state=…)`／`frames arrive on time again (…)` | client `flatmvstore.cpp` | §FRUC-SRV-AUTO-SPLIT（2.1.164）：收到的幀本來就比目標慢，只在轉變時各記一行、不停用協力補幀。以前會印 `reason=host_frames_slow` 停用，還有 `retry deferred`，兩個都不再出現 |
 | `[VIPLE-FRUC-SRV] TRIPLE -> DUAL (ratio=2x, srv_warp mean=…ms > …ms threshold, 30 frames)`／`DUAL -> TRIPLE (ratio=3x, srv_warp mean=…ms < …ms threshold, N frames)` | client `vkfruc.cpp`、Android `FrucRenderer.java` | §FRUC-SRV-3X：主機協力三倍下兩次 `srv_warp` 的時間連續 30 幀超過預算（主機每張間隔的 75%、Android 100%；2.1.133 前是輸出幀間隔的 50%）時降成兩倍（補一張於 t=1/2，主機改送 1/2 幀率；2.1.133 前主機仍送 1/3）；負載回落並過冷卻時間後升回三倍。Android 用同一個 `[VIPLE-FRUC-SRV]` 前綴（logcat tag `FRUC`），量測是 60 幀 ring 的 timer query（沒有 timer query 時用 glFinish 取樣：先每幀、平均視窗滿了之後每 8 幀；只量第一張再乘張數），升回要 300 幀（glFinish 取樣時 40 筆）且不在 30 秒冷卻內 |
 | `[VIPLE-FRUC-SRV] triple session configured (ratio=3x, output N fps)` | Android `FrucRenderer.java` | §FRUC-SRV-3X：Android 這一場以三倍起算（主機送 1/3 幀率、畫面目標輸出 N fps）；只會在勾了三倍且設定幀率 ≥ 90 的場次出現一次 |
-| `[VIPLE-FRUC-SRV] request host fps N (ratio=2x\|3x, Generic fallback needs one interp per frame\|server-assisted restored)` | Android `FrucRenderer.java` | §FRUC-SRV-3X：Android 主機協力被自動停用／逾時退回一般補幀時，用 `MoonBridge.requestFpsChange` 請主機改送畫面目標的 1/2（`ratio=2x`）；主機恢復時改回 1/3（`ratio=3x`, `server-assisted restored`）。只有原本以三倍起算的場次才會印；動態降級 TRIPLE→DUAL 不會改主機幀率 |
-| 同一行的其他原因：`GPU fits one interp per frame`、`GPU fits two interps per frame again`、`server-assisted active`、`server-assisted restored`、`renderer starts`、`Generic interpolation takes over`、`forced by VIPLE_VKFRUC_DYNAMIC_TIER=2` | client `d3d11va.cpp`、`vkfruc.cpp`、Android `FrucRenderer.java` | §FRUC-3X-HOSTFPS（2.1.133 起）：三倍場次降成兩倍時請主機改送 1/2、升回時改回 1/3，輸出維持目標幀率。一場最多升回 3 次。沒有這一行的 `TRIPLE -> DUAL` 表示是舊版，輸出只剩三分之二。`TRIPLE -> DUAL` 的門檻 2.1.135 起是主機每張間隔的 75%（40 fps＝18.75 ms）、Android 90%（22.5 ms；2.1.133～134 是 50%），Android 開場 8 秒內不判斷（結束時印 `warm-up over: srv_warp mean=…`），之前是輸出一張間隔的 50% |
+| `[VIPLE-FRUC-SRV] request host fps N (1/R of the output, <原因>, change #K)` | Android `FrucRenderer.java` | 狀態機要求主機改送幀率時一行（停補改完整幀率、三倍降級改回 1/2、恢復改回 1/3 都走這裡）。`ratio` 與 `R` 是請主機送輸出幀率的分之一；`change #K` 是這一場第幾次改。`request host fps N failed: …` 是改幀率訊息送不出去 |
+| 同一行的 `change #K` | client `d3d11va.cpp`、`vkfruc.cpp`、`flatmvstore.cpp`、Android `FrucRenderer.java` | §FRUC-3X-HOSTFPS（2.1.133 起）與 §FRUC-SESSION：三倍場次降成兩倍時請主機改送 1/2、升回時改回 1/3；停補時改送完整幀率，恢復時改回原本的倍率。三倍降回最多 3 次；輸出維持目標幀率。`TRIPLE -> DUAL` 的門檻 2.1.135 起是主機每張間隔的 75%（40 fps＝18.75 ms）、Android 90%（22.5 ms；2.1.133～134 是 50%），Android 開場 8 秒內不判斷（結束時印 `warm-up over: srv_warp mean=…`），之前是輸出一張間隔的 50% |
 | `[VIPLE-FRUC-SRV] video area in the WxH interpolation texture: x,y - x,y (window WxH, stream WxH)` | client `d3d11va.cpp` | §FRUC-VIDEO-RECT：影片在補幀貼圖上的範圍（視窗比例跟串流不同時四周是黑邊），向量以這個範圍換算；範圍改變時才寫 |
 | `[VIPLE-FRUC-SRV] interpolation texture resized AxB -> CxD (window WxH) in N ms`／`interpolation texture resize AxB -> CxD failed (N ms) - keeping the old one` | client `d3d11va.cpp` | §REVIEW-1224 P6-8：串流中把視窗放大，補幀貼圖跟著放大一次（尺寸 250 ms 沒有再變才做；縮小不做）。`N ms` 是繪製執行緒停在這裡的時間。失敗時這一場不再試同樣大或更大的尺寸 |
 | `[VIPLE-FRUC-SRV] could not create the second interpolation texture at start\|when returning to three times - staying at two times` | client `d3d11va.cpp` | §REVIEW-1224 P6-9：三倍補幀的第二張輸出配不到顯示記憶體，這一場改補兩倍（主機改送 1/2 幀率） |
@@ -4953,15 +4945,6 @@ client：
 - Windows 以 LocalSystem 服務執行時，登記 `to_client` 送檔會取得登入使用者權杖並於該身分下檢查存在／大小與開檔；取不到權杖或模擬失敗時不退回服務身分。
 - §REVIEW-1224（2.1.196 起）：傳檔的 log（主機收檔與送檔、Android client）info 以上不印檔名與路徑，只有 `ext=`（1～5 個英數字，其他印
   `other`）與 `name_len=`（UTF-8 位元組數）；完整路徑在主機的 debug 等級（`token=<前 8 碼>... source=|target=<路徑>`）。token 一律只印前 8 碼。
-
-### `[VIPLE-FRUC-VKPACE]` —— Android Vulkan 補幀後端的顯示時間（Android `vk_backend.c`，§FRUC-VK-PACE，2.1.154 起）
-
-```
-[VIPLE-FRUC-VKPACE] shown vs asked: avg <ms> ms min <ms> max <ms> over <張數> presents, late <張數>, lead <ms> ms
-```
-
-每 600 張來源一行（tag `VKBE-NAT`）。`shown vs asked`＝系統回報的實際顯示時間減去排定時間，準時時介於 0 與一個更新週期；`late`＝補的那張超過一個更新週期的次數；
-`lead`＝補的那張排在送出之後多久，晚了加 2 ms、準時每張減 0.01 ms，上限 50 ms。一直貼著上限表示 GPU 來不及。
 
 ### `[VIPLE-FRUC-PACE]` —— Android 補幀呈現節拍與到達間隔（Android `FrucRenderer.java`／`FrucPresentPacer.java`，§D3，2026-12-22 起）
 
