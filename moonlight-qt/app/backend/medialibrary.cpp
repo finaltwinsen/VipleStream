@@ -394,6 +394,7 @@ void MediaLibrary::hostBrowse(ComputerManager* cm, const QString& host, int root
                 rememberCertEndpoint(http.httpsBaseUrl(), http.serverCert());
                 QXmlStreamReader r(xml);
                 QVariantMap cur;
+                QString transcode;
                 while (!r.atEnd()) {
                     r.readNext();
                     if (r.isStartElement() && r.name() == QLatin1String("Index")) {
@@ -409,6 +410,10 @@ void MediaLibrary::hostBrowse(ComputerManager* cm, const QString& host, int root
                     else if (r.isStartElement() && r.name() == QLatin1String("Writable")) {
                         cur[QStringLiteral("writable")] = r.readElementText().trimmed() == QLatin1String("1");
                     }
+                    // §MEDIA-QUALITY：舊 server 沒有 <Transcode>；照常記成空（不能轉檔），播放器就不用再同步問一次
+                    else if (r.isStartElement() && r.name() == QLatin1String("Transcode")) {
+                        transcode = r.readElementText();
+                    }
                     else if (r.isEndElement() && r.name() == QLatin1String("Folder")) {
                         if (!cur.contains(QStringLiteral("writable"))) {
                             cur[QStringLiteral("writable")] = false;
@@ -416,6 +421,9 @@ void MediaLibrary::hostBrowse(ComputerManager* cm, const QString& host, int root
                         entries.append(cur);
                         cur.clear();
                     }
+                }
+                if (!r.hasError()) {
+                    rememberHostTranscode(http.httpsBaseUrl(), transcode);
                 }
                 if (entries.isEmpty()) {
                     // 新版 server 沒設 media_dirs 時是整台 PC；空的＝關掉了分享（media_share = disabled）或 server 太舊
@@ -494,6 +502,55 @@ QString certEndpointOf(const QUrl& url)
     }
     return url.host().toLower() + QLatin1Char(':') + QString::number(url.port(443));
 }
+
+// §MEDIA-QUALITY：轉檔能力跟憑證一樣照端點取雜湊當鍵；端點字串另外存一份比對，雜湊碰撞或換主機都不會沿用到別台的答案
+const QString kHostTranscodePrefix = QStringLiteral("player/hosttranscode/");
+QString hostTranscodeKey(const QString& endpoint)
+{
+    return kHostTranscodePrefix +
+           QString::fromLatin1(QCryptographicHash::hash(endpoint.toUtf8(), QCryptographicHash::Sha1).toHex());
+}
+
+std::mutex& hostTranscodeMutex()
+{
+    static std::mutex lock;
+    return lock;
+}
+}
+
+void MediaLibrary::rememberHostTranscode(const QUrl& httpsBase, const QString& offered)
+{
+    const QString ep = certEndpointOf(httpsBase);
+    if (ep.isEmpty()) {
+        return;
+    }
+    const QString key = hostTranscodeKey(ep);
+    std::lock_guard<std::mutex> lk(hostTranscodeMutex());
+    QSettings settings;
+    settings.setValue(key + QStringLiteral("/endpoint"), ep);
+    settings.setValue(key + QStringLiteral("/codecs"), offered);
+    settings.sync();
+}
+
+bool MediaLibrary::cachedHostTranscode(const QUrl& url, QString* offered)
+{
+    const QString ep = certEndpointOf(url);
+    if (ep.isEmpty()) {
+        return false;
+    }
+    const QString key = hostTranscodeKey(ep);
+    std::lock_guard<std::mutex> lk(hostTranscodeMutex());
+    QSettings settings;
+    settings.sync();
+    if (settings.value(key + QStringLiteral("/endpoint")).toString() != ep) {
+        return false;
+    }
+    const QString codecsKey = key + QStringLiteral("/codecs");
+    if (!settings.contains(codecsKey)) {
+        return false;
+    }
+    *offered = settings.value(codecsKey).toString();
+    return true;
 }
 
 void MediaLibrary::rememberCertEndpoint(const QUrl& httpsBase, const QSslCertificate& serverCert)

@@ -18,6 +18,8 @@ g++ -std=c++17 -O1 -Wall -Wextra -Werror -I"$APP" "$HERE/drain_test.cpp" -o "$OU
 "$OUT/drain_test.exe"
 g++ -std=c++17 -O1 -Wall -Wextra -Werror -I"$APP" "$HERE/range_prefetch_test.cpp" -o "$OUT/range_prefetch_test.exe"
 "$OUT/range_prefetch_test.exe"
+g++ -std=c++17 -O1 -Wall -Wextra -Werror -I"$APP" "$HERE/transcode_caps_test.cpp" -o "$OUT/transcode_caps_test.exe"
+"$OUT/transcode_caps_test.exe"
 [ "${1:-}" = clips ] || exit 0
 
 g++ -std=c++17 -O2 -Wall -Wextra -pthread -I"$APP" $(pkg-config --cflags sdl2) "$HERE/pipeline_probe.cpp" \

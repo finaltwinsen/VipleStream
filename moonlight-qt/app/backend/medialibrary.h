@@ -60,6 +60,10 @@ public:
     static bool isCertEndpoint(const QUrl& url);
     // §VR-PLAYER-PIN：播放器拿來驗這個端點的主機憑證，最可靠的排前面。空＝這台電腦不在清單裡、也沒有記錄（不可以連）
     static QList<QSslCertificate> hostCertificates(const QUrl& url);
+    // §MEDIA-QUALITY：/viple/media/roots 的 <Transcode> 能力，瀏覽（GUI 行程）記下來給播放子行程沿用，
+    // 照 https 端點（主機:埠）分開存；換主機不會拿到別台的答案。沒有記錄回 false
+    static void rememberHostTranscode(const QUrl& httpsBase, const QString& offered);
+    static bool cachedHostTranscode(const QUrl& url, QString* offered);
     // §VR-PLAYER-THUMB：主機分享檔案的縮圖 id（image://vthumb/<這個>，見 videothumbs.h）；主機找不到回空字串
     // stamp＝清單給的「大小_修改時間」（主機上同名檔案換掉之後換新縮圖）
     Q_INVOKABLE QString hostThumbId(ComputerManager* cm, const QString& host, int root, const QString& path, const QString& stamp) const;

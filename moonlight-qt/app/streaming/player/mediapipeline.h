@@ -98,6 +98,33 @@ inline bool matches(std::int64_t prefetchedOffset, std::int64_t wantedOffset)
 
 }  // namespace rangeprefetch
 
+// §MEDIA-QUALITY：/viple/media/roots 的 XML 裡 <Transcode> 的內容；沒有這個元素、或空元素都回空字串
+namespace transcodecaps {
+
+inline std::string parseOffered(const std::string& body)
+{
+    static const std::string open = "<Transcode>";
+    static const std::string close = "</Transcode>";
+    const size_t a = body.find(open);
+    if (a == std::string::npos) {
+        return {};
+    }
+    const size_t begin = a + open.size();
+    const size_t b = body.find(close, begin);
+    if (b == std::string::npos) {
+        return {};
+    }
+    return body.substr(begin, b - begin);
+}
+
+// 快取只認同一個端點（存下來的 endpoint 字串與這次來源算出的要完全相同）
+inline bool sameEndpoint(const std::string& storedEndpoint, const std::string& wantedEndpoint)
+{
+    return !storedEndpoint.empty() && storedEndpoint == wantedEndpoint;
+}
+
+}  // namespace transcodecaps
+
 struct MediaOptions {
     std::string url;          // 本機路徑或網址
     std::string audioUrl;     // 另一條音訊（空＝影像那一條裡的音軌）

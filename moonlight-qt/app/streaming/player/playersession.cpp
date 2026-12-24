@@ -1767,30 +1767,42 @@ bool transcodeGone(int avErr)
 
 void PlayerSession::fetchTranscodeCaps()
 {
-    // 主機能轉什麼寫在 /viple/media/roots 的 <Transcode>（逗號分隔）；沒有這個元素＝舊主機或沒附轉檔器，只有原始畫質
+    // 主機能轉什麼寫在 /viple/media/roots 的 <Transcode>（逗號分隔）；沒有這個元素＝舊主機或沒附轉檔器，只有原始畫質。
+    // §MEDIA-QUALITY：進入這台主機的分享清單時已經同步抓過同一個 /roots（MediaLibrary::hostBrowse）並記下這個端點的能力，
+    // 這裡沿用那一次，不必在開播前再同步問一次；換主機時端點不同，不會拿到別台的答案，沒有記錄才自己問。
     QUrl u(m_Config.source);
     u.setPath(QStringLiteral("/viple/media/roots"));
     u.setQuery(QString());
-    std::string body;
-    int avErr = 0;
-    const uint64_t t0 = steadyNowNs();
-    if (!fetchHostText(m_BaseOpts, u.toString(QUrl::FullyEncoded).toStdString(), m_BaseOpts.tlsPins.empty() ? -1 : 0, 256 * 1024,
-                       &m_Stop, &body, &avErr)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] cannot ask the PC what it can transcode (%d): original quality only",
-                    avErr);
-        return;
-    }
     std::string offered;
-    const size_t a = body.find("<Transcode>");
-    const size_t b = body.find("</Transcode>");
-    if (a != std::string::npos && b != std::string::npos && b > a) {
-        offered = body.substr(a + 11, b - a - 11);
+    bool reused = false;
+    const uint64_t t0 = steadyNowNs();
+    QString cached;
+    if (MediaLibrary::cachedHostTranscode(QUrl(m_Config.source), &cached)) {
+        offered = cached.toStdString();
+        reused = true;
+    }
+    else {
+        std::string body;
+        int avErr = 0;
+        if (!fetchHostText(m_BaseOpts, u.toString(QUrl::FullyEncoded).toStdString(), m_BaseOpts.tlsPins.empty() ? -1 : 0, 256 * 1024,
+                           &m_Stop, &body, &avErr)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] cannot ask the PC what it can transcode (%d): original quality only",
+                        avErr);
+            return;
+        }
+        offered = transcodecaps::parseOffered(body);
     }
     m_TranscodeCodec = playerquality::pickCodec(offered);
     m_Quality.setTranscodeOk(!m_TranscodeCodec.empty());
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] the PC transcodes '%s' -> using %s (asked in %llu ms)", offered.c_str(),
-                m_TranscodeCodec.empty() ? "none" : m_TranscodeCodec.c_str(),
-                static_cast<unsigned long long>((steadyNowNs() - t0) / 1000000ull));
+    if (reused) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] the PC transcodes '%s' -> using %s (reused the answer from browsing, 0 ms)",
+                    offered.c_str(), m_TranscodeCodec.empty() ? "none" : m_TranscodeCodec.c_str());
+    }
+    else {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] the PC transcodes '%s' -> using %s (asked in %llu ms)",
+                    offered.c_str(), m_TranscodeCodec.empty() ? "none" : m_TranscodeCodec.c_str(),
+                    static_cast<unsigned long long>((steadyNowNs() - t0) / 1000000ull));
+    }
 }
 
 std::string PlayerSession::transcodeUrl(const SourceChoice& c, double startSec) const
