@@ -436,7 +436,7 @@ namespace gw {
         break;
     }
     packetizer->addToChain(std::make_shared<rtc::RtcpSrReporter>(impl->rtp));
-    packetizer->addToChain(std::make_shared<nack_counter_t>(1024, impl->counters));
+    packetizer->addToChain(std::make_shared<nack_counter_t>(rtc_nack_history_packets, impl->counters));
     packetizer->addToChain(std::make_shared<rtc::PliHandler>([ev] {
       ev->key_request();
     }));

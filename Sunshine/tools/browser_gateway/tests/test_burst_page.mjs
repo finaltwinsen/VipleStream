@@ -753,6 +753,11 @@ await test('大變動模擬：正式前端模組跑完 RTC 48 與 WSS 24 種情�
     if (r.bursts !== 8) throw new Error(`expected 8 bursts, got ${r.bursts} (ws ${r.line}/${r.rtt}/${r.decode})`);
     if (Math.abs(r.sent + r.gateway - r.offered) > 0.2) throw new Error(`ws sent mismatch ${r.line}/${r.rtt}/${r.decode}`);
   }
+  // 補包緩衝夠大：300 Mbps、0.5% 掉包時大張不能再因為 NACK 晚到被擠掉
+  for (const r of rows.filter((x) => x.line === 300 && x.loss === 5)) {
+    if (r.evicted > 0.5) throw new Error(`NACK evicted ${r.evicted}/burst at 300/${r.rtt}/${r.decode}`);
+    if (r.displayed < 50) throw new Error(`only ${r.displayed} displayed at 300/${r.rtt}/${r.decode}`);
+  }
 });
 
 console.log(`burst_page: ${done} checks passed`);

@@ -46,7 +46,7 @@ namespace {
   constexpr uint64_t kNackGapUs = 10000;  ///< 接收端發現缺包到送 NACK 的間隔
   constexpr uint64_t kNackRetryUs = 20000;
   constexpr int kMaxNackTries = 2;
-  constexpr uint64_t kNackHistoryPackets = 1024;
+  constexpr uint64_t kNackHistoryPackets = rtc_nack_history_packets;
 
   enum class ev_e {
     frame,

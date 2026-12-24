@@ -490,6 +490,15 @@ namespace gw {
     uint64_t unsettled_at {};  ///< 最後一次降碼或接上直連
   };
 
+  /**
+   * @brief WebRTC 補包緩衝的大小（封包數）。見 rtc_peer.cpp 的 RtcpNackResponder。
+   *
+   * 補包緩衝在封包編號產生時就存（送出節拍器還沒真正送出的也算），大變動時 60 fps
+   * 三百 KB 的畫面約 16k 封包/秒，來回 80 ms 加上節拍佇列就會超過 1024。太晚到的
+   * NACK 找不到原封包，只能等關鍵幀。4096 個約 5 MB，涵蓋 250 ms 左右。
+   */
+  inline constexpr size_t rtc_nack_history_packets = 4096;
+
   /// 系統送出緩衝裡最多先排多少影像位元組的下限。低延遲、低碼率時仍要留得下至少一兩張畫面，不讓影格一進來就卡住
   inline constexpr size_t ws_video_window_floor = 32 * 1024;
   /// 還不知道來回時間時用的大小：先給寬一點，來回時間長的線路開場才不會卡住
