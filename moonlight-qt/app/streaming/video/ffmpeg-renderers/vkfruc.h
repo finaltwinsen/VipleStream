@@ -21,10 +21,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -33,6 +36,7 @@
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 #include "pacer/present_skip.h"  // §FRUC-SESSION：最小化時跳過補幀與呈現
 #include "pacer/queue_pace.h"  // §FRUC-VK-QUEUE：FIFO 佇列墊高時少送一張補幀
+#include "present_hold.h"  // §PRESENT-HOLD：量真幀與補幀在螢幕上的停留時間
 #include "fruc_rgb_swap.h"  // §FRUC-RGB-SWAP：兩張 RGB 暫存輪替的角色與 stale 規則
 
 // §B Phase B 重啟 — composite D3D11VA-decode + Vulkan-render bridge.
@@ -751,11 +755,36 @@ private:
     void     logQueuePaceIfDue();
     // §FRUC-VK-QUEUE：有 VK_KHR_present_wait 時記錄每張送出畫面的 present id，未亮的張數就是佇列深度。
     // 沒有時用 acquire 被擋的時間推估（見 estimateQueuedFromAcquire）。
-    VkResult queuePresentTracked(VkPresentInfoKHR* pi);
+    VkResult acquireNextImage(uint64_t timeout, VkSemaphore semaphore, uint32_t* pImageIndex);
+    VkResult queuePresentTracked(VkPresentInfoKHR* pi, bool interp = false);
     void     reapPresentedIds();
     int      queuedPresentCount() const;
     uint64_t m_NextPresentId = 1;
     std::vector<uint64_t> m_PendingPresentIds;
+
+    // §PRESENT-HOLD：真幀／補幀螢幕停留時間量測（開發開關 VIPLE_VKFRUC_PRESENT_HOLD，預設關）。
+    // 開著才建 waiter 執行緒、才在 swapchain 操作加鎖；關著時不建執行緒、不啟用額外裝置功能、不增加鎖。
+    bool       m_PresentHoldRequested = false;
+    bool       m_PresentHoldSupported = false;
+    std::mutex m_SwapchainOpLock;
+    void startPresentHold();
+    void stopPresentHold();
+    void logPresentHoldIfDue();
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    struct PresentHoldItem {
+        uint64_t id;
+        presenthold::Kind kind;
+    };
+    void presentHoldWaiterMain();
+    std::thread m_PresentHoldThread;
+    std::mutex m_PresentHoldMutex;
+    std::condition_variable m_PresentHoldCv;
+    std::deque<PresentHoldItem> m_PresentHoldQueue;
+    std::atomic<bool> m_PresentHoldStop{false};
+    std::atomic<bool> m_PresentHoldOn{false};
+    presenthold::Tracker m_PresentHoldTracker;
+    uint64_t m_PresentHoldWindowStartUs = 0;
+#endif
     uint32_t m_PassSkip         = 0;
     uint32_t m_PassSkipped      = 0;      // 這一分鐘少畫幾張
     uint64_t m_PassSkipLogUs    = 0;

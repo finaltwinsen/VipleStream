@@ -151,6 +151,12 @@ VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpl
     auto* prefs = StreamingPreferences::get(nullptr);
     m_SwMode = swUpload || qEnvironmentVariableIntValue("VIPLE_VKFRUC_SW") != 0;
 
+    // §PRESENT-HOLD：量真幀與補幀各停螢幕多久是開發量測，平常完全不啟動；沿用本檔 VIPLE_VKFRUC_*
+    // 的開發開關方式（不是使用者設定）。沒開時不建執行緒、不啟用額外裝置功能、不在呈現路徑加鎖。
+    static const bool s_presentHoldRequested =
+        qEnvironmentVariableIntValue("VIPLE_VKFRUC_PRESENT_HOLD") != 0;
+    m_PresentHoldRequested = s_presentHoldRequested;
+
     // §FRUC-SESSION：平面串流只有主機協力補幀。主機答應送向量（expected）才準備補幀資源；探測解碼器在 /launch 之前，
     // 那時還不知道主機答不答應，看打算不打算補（planned）。只看 expected 的話，VAAPI_VK 在探測時會因為缺資源被判成
     // 不能用，跟開場之後真的要用的渲染器不一樣。這兩個以外的場次只顯示真實畫面。
@@ -517,11 +523,14 @@ bool VkFrucRenderer::skipHiddenFrame(const AVFrame* frame)
         if (visibility == PresentSkip::Change::Visible) {
             m_PassSkip = 0;
             resetQueuePace();  // §FRUC-VK-QUEUE：還原後重新學平常的佇列高度
+            startPresentHold();  // §PRESENT-HOLD：還原後重新開始量
         }
         return false;
     }
 
     if (visibility == PresentSkip::Change::Hidden) {
+        // §PRESENT-HOLD：最小化沒有呈現，先停 waiter 並 join，不留執行緒等舊的 present id。
+        stopPresentHold();
         m_PassSkip = 0;
         resetQueuePace();
         m_FrucRgbSwap.hidden();  // §FRUC-RGB-SWAP：還原後第一張不拿最小化前的舊畫面當補幀來源
@@ -734,7 +743,16 @@ void VkFrucRenderer::reapPresentedIds()
     }
     while (!m_PendingPresentIds.empty()) {
         const uint64_t id = m_PendingPresentIds.front();
-        const VkResult vr = m_pfnWaitForPresent(m_Device, m_Swapchain, id, 0);
+        VkResult vr;
+        if (m_PresentHoldSupported) {
+            // §PRESENT-HOLD：量測開著時 waiter 也會用同一個 swapchain 呼叫 vkWaitForPresentKHR，
+            // swapchain 外部同步要求這裡也拿同一把鎖；關著時不多鎖。
+            std::lock_guard<std::mutex> lk(m_SwapchainOpLock);
+            vr = m_pfnWaitForPresent(m_Device, m_Swapchain, id, 0);
+        }
+        else {
+            vr = m_pfnWaitForPresent(m_Device, m_Swapchain, id, 0);
+        }
         if (vr == VK_SUCCESS) {
             m_PendingPresentIds.erase(m_PendingPresentIds.begin());
             continue;
@@ -756,8 +774,22 @@ void VkFrucRenderer::reapPresentedIds()
 #endif
 }
 
-VkResult VkFrucRenderer::queuePresentTracked(VkPresentInfoKHR* pi)
+VkResult VkFrucRenderer::acquireNextImage(uint64_t timeout, VkSemaphore semaphore, uint32_t* pImageIndex)
 {
+    // §PRESENT-HOLD：量測開著時 waiter 執行緒會用同一個 swapchain 呼叫 vkWaitForPresentKHR；
+    // 規格要求 swapchain 外部同步，所以 acquire 也拿同一把鎖。關著時（m_PresentHoldSupported=false）不多鎖。
+    if (m_PresentHoldSupported) {
+        std::lock_guard<std::mutex> lk(m_SwapchainOpLock);
+        return m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, timeout, semaphore,
+                                           VK_NULL_HANDLE, pImageIndex);
+    }
+    return m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, timeout, semaphore,
+                                       VK_NULL_HANDLE, pImageIndex);
+}
+
+VkResult VkFrucRenderer::queuePresentTracked(VkPresentInfoKHR* pi, bool interp)
+{
+    (void)interp;
     std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
     uint64_t id = 0;
 #if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
@@ -771,14 +803,185 @@ VkResult VkFrucRenderer::queuePresentTracked(VkPresentInfoKHR* pi)
         pi->pNext = &presentIdInfo;
     }
 #endif
-    const VkResult vr = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, pi);
+    VkResult vr;
+    if (m_PresentHoldSupported) {
+        // §PRESENT-HOLD：waiter 的 vkWaitForPresentKHR 和 present 對同一個 swapchain 也要外部同步；
+        // 這把鎖只在開發量測開著時才拿。
+        std::lock_guard<std::mutex> slk(m_SwapchainOpLock);
+        vr = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, pi);
+    }
+    else {
+        vr = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, pi);
+    }
 #if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
     if (id != 0 && (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR)) {
         m_PendingPresentIds.push_back(id);
     }
+    if (m_PresentHoldOn.load(std::memory_order_acquire)) {
+        const presenthold::Kind kind = interp ? presenthold::Kind::Interp : presenthold::Kind::Real;
+        if (id != 0 && (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR)) {
+            {
+                std::lock_guard<std::mutex> qlk(m_PresentHoldMutex);
+                m_PresentHoldQueue.push_back(PresentHoldItem{id, kind});
+            }
+            m_PresentHoldCv.notify_one();
+        }
+        else {
+            // 這張有送 present 但沒有 present id 或送出失敗，停留時間量不到。
+            m_PresentHoldTracker.noteUnmeasured(kind);
+        }
+    }
 #endif
     return vr;
 }
+
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+// §PRESENT-HOLD 規範重點：
+//   vk.xml 把 vkWaitForPresentKHR 的 swapchain 標成 externsync="true"，vkAcquireNextImageKHR 的
+//   swapchain 與 vkDestroySwapchainKHR 的 swapchain 也一樣；因此本檔只要量測開著，waiter 的
+//   vkWaitForPresentKHR、繪製執行緒的 acquire／present 與 destroySwapchain 都走 m_SwapchainOpLock
+//   或先 join waiter，不能有兩個執行緒同時碰同一個 VkSwapchainKHR。
+//   waiter 只在暫存佇列有 id 時，拿鎖呼叫 timeout=0 的 vkWaitForPresentKHR（不阻塞），沒完成就放鎖
+//   睡 0.5ms 再試；所以繪製執行緒不會被卡的顯示週期擋住，也不會在 swapchain 銷毀後還在等。
+//   本檔沒有用 VK_GOOGLE_display_timing 或 VK_EXT_present_timing；present id／wait 是既有
+//   createLogicalDevice 依裝置有這兩個擴充且功能回 VK_TRUE 才啟用（m_PresentWaitUsable）。
+void VkFrucRenderer::startPresentHold()
+{
+    if (!m_PresentHoldSupported || m_Device == VK_NULL_HANDLE ||
+            m_Swapchain == VK_NULL_HANDLE || m_pfnWaitForPresent == nullptr) {
+        return;
+    }
+    if (m_PresentHoldThread.joinable()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> qlk(m_PresentHoldMutex);
+        m_PresentHoldQueue.clear();
+    }
+    m_PresentHoldTracker.reset();
+    m_PresentHoldWindowStartUs = 0;
+    m_PresentHoldStop.store(false, std::memory_order_release);
+    m_PresentHoldOn.store(true, std::memory_order_release);
+    try {
+        m_PresentHoldThread = std::thread(&VkFrucRenderer::presentHoldWaiterMain, this);
+    }
+    catch (...) {
+        m_PresentHoldOn.store(false, std::memory_order_release);
+        m_PresentHoldStop.store(false, std::memory_order_release);
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC] present hold waiter thread could not start; measurement disabled");
+    }
+}
+
+void VkFrucRenderer::stopPresentHold()
+{
+    if (!m_PresentHoldSupported && !m_PresentHoldThread.joinable()) {
+        return;  // 平常沒開量測：連鎖都不拿
+    }
+    // 先叫 waiter 停再 join；join 回來才代表沒有人還在 vkWaitForPresentKHR，之後才能銷毀 swapchain／裝置。
+    m_PresentHoldOn.store(false, std::memory_order_release);
+    m_PresentHoldStop.store(true, std::memory_order_release);
+    m_PresentHoldCv.notify_all();
+    if (m_PresentHoldThread.joinable()) {
+        m_PresentHoldThread.join();
+    }
+    {
+        std::lock_guard<std::mutex> qlk(m_PresentHoldMutex);
+        m_PresentHoldQueue.clear();
+    }
+    m_PresentHoldStop.store(false, std::memory_order_release);
+    m_PresentHoldTracker.reset();
+    m_PresentHoldWindowStartUs = 0;
+}
+
+void VkFrucRenderer::presentHoldWaiterMain()
+{
+    auto abandonQueued = [this]() {
+        std::lock_guard<std::mutex> qlk(m_PresentHoldMutex);
+        for (const PresentHoldItem& it : m_PresentHoldQueue) {
+            m_PresentHoldTracker.noteUnmeasured(it.kind);
+        }
+        m_PresentHoldQueue.clear();
+    };
+    while (true) {
+        PresentHoldItem item = {};
+        {
+            std::unique_lock<std::mutex> qlk(m_PresentHoldMutex);
+            m_PresentHoldCv.wait(qlk, [this] {
+                return m_PresentHoldStop.load(std::memory_order_acquire) ||
+                       !m_PresentHoldQueue.empty();
+            });
+            if (m_PresentHoldStop.load(std::memory_order_acquire)) {
+                break;
+            }
+            item = m_PresentHoldQueue.front();
+            m_PresentHoldQueue.pop_front();
+        }
+        bool completed = false;
+        while (!m_PresentHoldStop.load(std::memory_order_acquire)) {
+            VkResult vr;
+            uint64_t doneUs = 0;
+            {
+                std::lock_guard<std::mutex> slk(m_SwapchainOpLock);
+                vr = m_pfnWaitForPresent(m_Device, m_Swapchain, item.id, 0);
+                if (vr == VK_SUCCESS) {
+                    doneUs = LiGetMicroseconds();
+                }
+            }
+            if (vr == VK_SUCCESS) {
+                m_PresentHoldTracker.notePresented(doneUs, item.kind);
+                completed = true;
+                break;
+            }
+            if (vr == VK_TIMEOUT) {
+                std::this_thread::sleep_for(std::chrono::microseconds(500));
+                continue;
+            }
+            if (vr == VK_ERROR_DEVICE_LOST) {
+                m_DeviceLost.store(true, std::memory_order_release);
+            }
+            // wait 失敗：這張與佇列裡還沒等的都量不到；停掉量測，不影響既有 queue pace 的 acquire fallback。
+            m_PresentHoldTracker.noteUnmeasured(item.kind);
+            abandonQueued();
+            m_PresentHoldOn.store(false, std::memory_order_release);
+            return;
+        }
+        if (!completed && m_PresentHoldStop.load(std::memory_order_acquire)) {
+            break;
+        }
+    }
+}
+
+void VkFrucRenderer::logPresentHoldIfDue()
+{
+    if (!m_PresentHoldOn.load(std::memory_order_acquire)) {
+        return;
+    }
+    const uint64_t nowUs = LiGetMicroseconds();
+    if (m_PresentHoldWindowStartUs == 0) {
+        m_PresentHoldWindowStartUs = nowUs;
+        return;
+    }
+    if (nowUs >= m_PresentHoldWindowStartUs &&
+            nowUs - m_PresentHoldWindowStartUs < 10000000ull) {
+        return;
+    }
+    const presenthold::Summary s = m_PresentHoldTracker.takeWindow();
+    m_PresentHoldWindowStartUs = nowUs;
+    const std::string line = presenthold::formatLine(s);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", line.c_str());
+}
+#else
+void VkFrucRenderer::startPresentHold()
+{
+}
+void VkFrucRenderer::stopPresentHold()
+{
+}
+void VkFrucRenderer::logPresentHoldIfDue()
+{
+}
+#endif
 
 void VkFrucRenderer::logQueuePaceIfDue()
 {
@@ -878,6 +1081,8 @@ void VkFrucRenderer::teardown()
     using TdClock = std::chrono::steady_clock;
     auto tdStart = TdClock::now();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] enter");
+    // §PRESENT-HOLD：離開前先叫 waiter 停並 join，之後才能安全 wait idle／銷毀 swapchain 與 device。
+    stopPresentHold();
     auto tdMs = [&]() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             TdClock::now() - tdStart).count();
@@ -2239,6 +2444,10 @@ void VkFrucRenderer::abandonSwapchainAfterPartialAcquire(const char* where, int 
 
 void VkFrucRenderer::destroySwapchain()
 {
+    // §PRESENT-HOLD：vkDestroySwapchainKHR 的 swapchain 要求外部同步，而且 waiter 還可能拿舊 handle
+    // 呼叫 vkWaitForPresentKHR；先停並 join waiter，才銷毀 swapchain。
+    stopPresentHold();
+    m_PresentHoldSupported = false;
     if (m_Device == VK_NULL_HANDLE) return;
     auto pfnGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
         m_Instance, "vkGetDeviceProcAddr");
@@ -2641,6 +2850,24 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
         teardown();
         return false;
     }
+
+    // §PRESENT-HOLD：開發量測。只有開關開著、補幀場次、驅動有 VK_KHR_present_id／present_wait 且
+    // 拿到 vkWaitForPresentKHR 才啟用；沒開時這裡不做事，也不新增任何裝置功能或執行緒。
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    const bool presentHoldPath = m_CompositeMode == CompositeMode::None ||
+                                 m_CompositeMode == CompositeMode::VAAPI_VK;
+    m_PresentHoldSupported = m_PresentHoldRequested && presentHoldPath && m_FrucMode &&
+                             m_PresentWaitUsable && m_pfnWaitForPresent != nullptr;
+#else
+    m_PresentHoldSupported = false;
+#endif
+    if (m_PresentHoldRequested) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC] present hold measurement %s (dev switch, fruc=%d presentWait=%d)",
+                    m_PresentHoldSupported ? "enabled" : "unavailable",
+                    m_FrucMode ? 1 : 0, m_PresentWaitUsable ? 1 : 0);
+    }
+    startPresentHold();
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC] §J.3.e.2.i.3.e initialize SUCCESS: instance/PD/device/"
@@ -6801,17 +7028,13 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     }
     const uint64_t acquireUs = LiGetMicroseconds();
     if (interpPresentThisFrame) {
-        VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                    m_SlotAcquireSem[slot][0],
-                                                    VK_NULL_HANDLE, &imgIdxA);
+        VkResult vrA = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][0], &imgIdxA);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) {
             m_RtPfn.EndCommandBuffer(cmd);
             noteAcquireFailure("VAAPI dual imgA", vrA);
             return;
         }
-        VkResult vrB = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                    m_SlotAcquireSem[slot][1],
-                                                    VK_NULL_HANDLE, &imgIdxB);
+        VkResult vrB = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][1], &imgIdxB);
         if (vrB != VK_SUCCESS && vrB != VK_SUBOPTIMAL_KHR) {
             m_RtPfn.EndCommandBuffer(cmd);
             if (log) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
@@ -6820,9 +7043,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
             return;
         }
         if (triplePresentThisFrame) {
-            VkResult vrC = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                        m_SlotAcquireSem[slot][2],
-                                                        VK_NULL_HANDLE, &imgIdxC);
+            VkResult vrC = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][2], &imgIdxC);
             if (vrC != VK_SUCCESS && vrC != VK_SUBOPTIMAL_KHR) {
                 m_RtPfn.EndCommandBuffer(cmd);
                 if (log) SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
@@ -6833,9 +7054,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         }
         imgIdx = imgIdxB;
     } else {
-        VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                    m_SlotAcquireSem[slot][0],
-                                                    VK_NULL_HANDLE, &imgIdx);
+        VkResult vrA = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][0], &imgIdx);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) {
             m_RtPfn.EndCommandBuffer(cmd);
             noteAcquireFailure("VAAPI single", vrA);
@@ -7073,9 +7292,10 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
             true, triplePresentThisFrame, vaapiExtrapOrder);
         VkResult vrLast = VK_SUCCESS;
         for (int i = 0; i < pOrd.count; ++i) {
+            const bool isInterp = pOrd.order[i] != FrucSrvTriple::PresentSlot::Real;
             VkPresentInfoKHR* pi = (pOrd.order[i] == FrucSrvTriple::PresentSlot::Real) ? &piB
                                  : (pOrd.order[i] == FrucSrvTriple::PresentSlot::Interp1) ? &piA : &piC;
-            vrLast = queuePresentTracked(pi);
+            vrLast = queuePresentTracked(pi, isInterp);
             if (vrLast != VK_SUCCESS && vrLast != VK_SUBOPTIMAL_KHR) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VAAPI-VK] K.3 %s present(step %d) returned %d",
@@ -8506,6 +8726,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
 {
     reapPresentedIds();     // §FRUC-VK-QUEUE：先收掉已經亮完的 present id
     logQueuePaceIfDue();    // 每 10 秒一行：少送幾張與估計的佇列深度
+    logPresentHoldIfDue();  // §PRESENT-HOLD：量測開著時每 10 秒一行真幀／補幀停留時間
 
     // §B Phase B 重啟 — composite path dispatch.  B7 stage runs export
     // + import + fence sync only (no blit / present) so we can verify
@@ -8615,9 +8836,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
 
         uint32_t imgIdx = 0;
         if (swapchainUnusable()) return;  // §REVIEW-1213 H20：等 SDL_RENDER_DEVICE_RESET 重建，不再碰 acquire semaphore
-        VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                    m_SlotAcquireSem[slot][0],
-                                                    VK_NULL_HANDLE, &imgIdx);
+        VkResult vrA = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][0], &imgIdx);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) return;
 
         VkCommandBuffer cmd = m_SlotCmdBuf[slot];
@@ -8808,17 +9027,13 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     }
     const uint64_t acquireUs = LiGetMicroseconds();
     if (interpPresentThisFrame) {
-        VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                    m_SlotAcquireSem[slot][0],
-                                                    VK_NULL_HANDLE, &imgIdxA);
+        VkResult vrA = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][0], &imgIdxA);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) {
             noteAcquireFailure("HW dual imgA", vrA);
             m_RtPfn.ResetCommandBuffer(m_SlotCmdBuf[slot], 0);
             return;
         }
-        VkResult vrB = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                    m_SlotAcquireSem[slot][1],
-                                                    VK_NULL_HANDLE, &imgIdxB);
+        VkResult vrB = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][1], &imgIdxB);
         if (vrB != VK_SUCCESS && vrB != VK_SUBOPTIMAL_KHR) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-VKFRUC] dual: acquire real imgB failed (%d)", (int)vrB);
@@ -8827,9 +9042,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             return;
         }
         if (triplePresentThisFrame) {
-            VkResult vrC = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                        m_SlotAcquireSem[slot][2],
-                                                        VK_NULL_HANDLE, &imgIdxC);
+            VkResult vrC = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][2], &imgIdxC);
             if (vrC != VK_SUCCESS && vrC != VK_SUBOPTIMAL_KHR) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                              "[VIPLE-VKFRUC] triple: acquire interp2 imgC failed (%d)", (int)vrC);
@@ -8839,9 +9052,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             }
         }
     } else {
-        vr = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                          m_SlotAcquireSem[slot][0],
-                                          VK_NULL_HANDLE, &imgIdxB);
+        vr = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][0], &imgIdxB);
         if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) {
             noteAcquireFailure("HW single", vr);
             m_RtPfn.ResetCommandBuffer(m_SlotCmdBuf[slot], 0);
@@ -9770,9 +9981,10 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         const FrucSrvTriple::PresentOrder pOrd = FrucSrvTriple::buildPresentOrder(
             true, triplePresentThisFrame, hwExtrapOrder);
         for (int i = 0; i < pOrd.count; ++i) {
+            const bool isInterp = pOrd.order[i] != FrucSrvTriple::PresentSlot::Real;
             VkPresentInfoKHR* pi = (pOrd.order[i] == FrucSrvTriple::PresentSlot::Real) ? &piB
                                  : (pOrd.order[i] == FrucSrvTriple::PresentSlot::Interp1) ? &piA : &piC;
-            vr = queuePresentTracked(pi);
+            vr = queuePresentTracked(pi, isInterp);
             if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VKFRUC] %s: present(step %d) returned %d",
@@ -10178,16 +10390,12 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     }
     const uint64_t acquireUs = LiGetMicroseconds();
     if (interpPresentThisFrame) {
-        VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                    m_SlotAcquireSem[slot][0],
-                                                    VK_NULL_HANDLE, &imgIdxA);
+        VkResult vrA = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][0], &imgIdxA);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) {
             noteAcquireFailure("SW dual imgA", vrA);
             return;
         }
-        VkResult vrB = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                    m_SlotAcquireSem[slot][1],
-                                                    VK_NULL_HANDLE, &imgIdxB);
+        VkResult vrB = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][1], &imgIdxB);
         if (vrB != VK_SUCCESS && vrB != VK_SUBOPTIMAL_KHR) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-VKFRUC-SW] dual: acquire real imgB failed (%d)", (int)vrB);
@@ -10195,9 +10403,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
             return;
         }
         if (triplePresentThisFrame) {
-            VkResult vrC = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                        m_SlotAcquireSem[slot][2],
-                                                        VK_NULL_HANDLE, &imgIdxC);
+            VkResult vrC = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][2], &imgIdxC);
             if (vrC != VK_SUCCESS && vrC != VK_SUBOPTIMAL_KHR) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                              "[VIPLE-VKFRUC-SW] triple: acquire interp2 imgC failed (%d)", (int)vrC);
@@ -10206,9 +10412,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
             }
         }
     } else {
-        VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
-                                                    m_SlotAcquireSem[slot][0],
-                                                    VK_NULL_HANDLE, &imgIdxB);
+        VkResult vrA = acquireNextImage(UINT64_MAX, m_SlotAcquireSem[slot][0], &imgIdxB);
         if (vrA != VK_SUCCESS && vrA != VK_SUBOPTIMAL_KHR) {
             noteAcquireFailure("SW single", vrA);
             return;
@@ -10769,9 +10973,10 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         const FrucSrvTriple::PresentOrder pOrd = FrucSrvTriple::buildPresentOrder(
             true, triplePresentThisFrame, swExtrapOrder);
         for (int i = 0; i < pOrd.count; ++i) {
+            const bool isInterp = pOrd.order[i] != FrucSrvTriple::PresentSlot::Real;
             VkPresentInfoKHR* pi = (pOrd.order[i] == FrucSrvTriple::PresentSlot::Real) ? &piB
                                  : (pOrd.order[i] == FrucSrvTriple::PresentSlot::Interp1) ? &piA : &piC;
-            vr = queuePresentTracked(pi);
+            vr = queuePresentTracked(pi, isInterp);
             if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VKFRUC-SW] %s: present(step %d) returned %d",
