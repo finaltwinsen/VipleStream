@@ -57,6 +57,9 @@ static_assert(::vr::game_exit::k_state_code_stuck > VIPLE_VR_STATE_CODE_COMPAT_U
 #if defined(__linux__)
   #include <cstdlib>
   #include <filesystem>
+  #include <linux/ioprio.h>
+  #include <sys/syscall.h>
+  #include <unistd.h>
 
   #include "src/platform/linux/display_linux_vr.h"  // dual_test_layer_extra
   #include "src/platform/linux/linux_vr_pose.h"
@@ -436,6 +439,23 @@ namespace vr::orchestrator {
     void bg_scan_worker(std::shared_ptr<bg_scan_task_t> task) {
       platf::set_thread_name("vr_iface_scan");
       platf::adjust_thread_priority(platf::thread_priority_e::low);
+#if defined(_WIN32)
+      // §VR-SCAN-IO：背景掃描跟遊戲載入同時讀同一顆磁碟時，把這條執行緒降到背景模式（I/O 優先權最低）。
+      // 要在 adjust_thread_priority 之後才呼叫（背景模式中再設其他優先權會離開背景模式）；失敗就照舊。
+      struct background_io_t {
+        bool active = false;
+        explicit background_io_t(bool ok): active(ok) {
+        }
+        ~background_io_t() {
+          if (active) {
+            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+          }
+        }
+      } background_io {SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != 0};
+#elif defined(__linux__)
+      // §VR-SCAN-IO：Linux 把這條執行緒的 I/O 優先權設成 idle；不支援或沒權限就照舊（CPU 已是 low）。
+      (void) ::syscall(SYS_ioprio_set, IOPRIO_WHO_PROCESS, 0, IOPRIO_PRIO_VALUE(IOPRIO_CLASS_IDLE, 0));
+#endif
       const auto t0 = steady::now();
       std::string files;
       ::vr::compat::scan_stats_t stats;
