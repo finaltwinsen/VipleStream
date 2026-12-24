@@ -142,7 +142,7 @@ private:
         m_Resolver = new QMdnsEngine::Resolver(m_Server.data(), m_Hostname);
         connect(m_Resolver, &QMdnsEngine::Resolver::resolved,
                 this, &MdnsPendingComputer::handleResolvedAddress);
-        scheduleSettle();
+        // 計時從收到第一個位址才開始：這裡就先排的話，第一次詢問掉了、重問才答的主機會少掉晚到的那個位址
     }
 
     QByteArray m_Hostname;
