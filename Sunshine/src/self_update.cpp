@@ -169,16 +169,23 @@ namespace self_update {
       out << version << ' ' << epoch_now() << '\n';
     }
 
-    /// §REVIEW-1223 R9-M1：在這台起不來而被換回舊版的那一版（更新腳本寫的，一行：版號 epoch 秒）
-    std::string bad_version() {
+    /// §REVIEW-1223 R9-M1：在這台裝不了或起不來而被換回舊版的那一版（更新腳本寫的，一行：版號 epoch 秒 [start|install]）
+    self_update_policy::bad_version_record_t bad_record() {
       std::ifstream in(platf::appdata() / "self_update.bad");
-      std::string bad;
-      in >> bad;
-      return bad;
+      std::string line;
+      std::getline(in, line);
+      return self_update_policy::parse_bad_version_record(line);
     }
 
-    [[maybe_unused]] void write_bad_version(const std::string &version) {
-      std::ofstream(platf::appdata() / "self_update.bad", std::ios::trunc) << version << ' ' << epoch_now() << '\n';
+    std::string bad_version() {
+      return bad_record().version;
+    }
+
+    [[maybe_unused]] void write_bad_version(const std::string &version,
+                                            self_update_policy::bad_reason_e reason = self_update_policy::bad_reason_e::start) {
+      const std::string line = self_update_policy::format_bad_version_record(version, reason, epoch_now());
+      if (line.empty()) return;
+      std::ofstream(platf::appdata() / "self_update.bad", std::ios::trunc) << line << '\n';
     }
 
     bool auto_install_allowed(const std::string &version) {
@@ -850,6 +857,13 @@ namespace self_update {
       std::filesystem::create_directories(platf::appdata(), ec);
       std::ofstream out(result_path(), std::ios::trunc);
       out << text << "\n";
+    }
+
+    /// Linux 更新失敗：把原因的第一行寫進 <config>/self_update.result（FAILED …），
+    /// 既有的圖示／網頁失敗顯示下次啟動讀得到（system_tray 的 take_last_result）。
+    [[maybe_unused]] void write_failed_result(const std::string &reason) {
+      const std::string line = self_update_policy::last_nonempty_line(reason);
+      write_result(line.empty() ? std::string("FAILED update failed") : ("FAILED " + line));
     }
 
 #ifdef _WIN32
@@ -3006,7 +3020,7 @@ finally {
       return {};
     }
 
-    bool apply_linux(const std::filesystem::path &package, const release_info &rel, bool tray_mode, std::string *error) {
+    bool apply_linux_impl(const std::filesystem::path &package, const release_info &rel, bool tray_mode, std::string *error) {
       const auto dir = update_dir();
       if (dir.empty()) {
         if (error) *error = "update directory is not private (refusing to run installer)";
@@ -3177,16 +3191,32 @@ finally {
           return false;
         }
       }
-      if (rc == 5 && !portable) {
+      const auto outcome = self_update_policy::linux_helper_exit(rc);
+      if (outcome == self_update_policy::linux_helper_exit_e::installed_not_starting && !portable) {
         // §REVIEW-1223 R9-M1：套件裝上去了，但新程式試跑失敗。這個行程還是舊版、還在服務，所以不重啟；也不再自動裝這一版。
-        write_bad_version(rel.version);
+        write_bad_version(rel.version, self_update_policy::bad_reason_e::start);
         if (error) *error = "version " + rel.version + " was installed but does not start on this PC. The server keeps running the previous version until it is restarted.";
         return false;
       }
+      if (outcome == self_update_policy::linux_helper_exit_e::cannot_install && !portable) {
+        // helper 在安裝前確認這台裝不了（相依不滿足等），舊檔完整保留。記成安裝失敗的壞版，
+        // 自動更新不再每天重下載／重試，手動仍可重試，下一版照常。
+        write_bad_version(rel.version, self_update_policy::bad_reason_e::install);
+        std::string msg = self_update_policy::last_nonempty_line(log_tail(log, 8));
+        if (msg.empty()) {
+          msg = "version " + rel.version + " cannot be installed on this PC; the previous version was left untouched";
+        }
+        if (error) *error = msg + " (installer exit 7)";
+        return false;
+      }
       // 可攜版的 2 只有「試跑失敗」與「重啟失敗」兩種，都已經換回舊版。6＝也換回去了，但舊版本來就活不穩，不記成壞的
-      if (rc == 2 && portable) write_bad_version(rel.version);
-      if (rc != 0) {
-        if (error) *error = "package install failed (rc " + std::to_string(rc) + ")\n" + log_tail(log, 4);
+      if (outcome == self_update_policy::linux_helper_exit_e::failed && portable) write_bad_version(rel.version, self_update_policy::bad_reason_e::start);
+      if (outcome != self_update_policy::linux_helper_exit_e::ok) {
+        const std::string detail = self_update_policy::last_nonempty_line(log_tail(log, 8));
+        if (error) {
+          *error = detail.empty() ? ("package install failed (rc " + std::to_string(rc) + ")")
+                                  : (detail + " (installer exit " + std::to_string(rc) + ")");
+        }
         return false;
       }
       // 只刪自己下載到 update 目錄的套件；使用者指定的路徑不能動
@@ -3194,6 +3224,18 @@ finally {
         std::filesystem::remove(package, ec);
       }
       return true;
+    }
+
+    // 所有 Linux 更新路徑（.deb、可攜版、權限不足、驗證失敗）失敗都寫 FAILED 狀態檔，
+    // 呼叫端（背景執行緒）另外把 error 寫進主機 log 並通知；CLI 也在下方寫 log。
+    bool apply_linux(const std::filesystem::path &package, const release_info &rel, bool tray_mode, std::string *error) {
+      std::string local_err;
+      const bool ok = apply_linux_impl(package, rel, tray_mode, &local_err);
+      if (error) *error = local_err;
+      if (!ok && !local_err.empty()) {
+        write_failed_result(local_err);
+      }
+      return ok;
     }
 #endif
 
@@ -3690,7 +3732,16 @@ finally {
         g_auto_announced = pend->version;
         mode = g_auto_mode;
       }
-      if (mode == "install" && self_update_policy::is_bad_version(bad_version(), pend->version)) {
+      const auto bad = bad_record();
+      if (mode == "install" && self_update_policy::is_bad_version(bad.version, pend->version)) {
+        if (bad.reason == self_update_policy::bad_reason_e::install) {
+          // helper 在安裝前就確認這台裝不了：舊版完整保留，自動更新不再重下載同一版。
+          BOOST_LOG(info) << "[VIPLE-UPDATE] v" << pend->version << " cannot be installed on this PC; it will not be installed automatically";
+          ui_notify()(title, with_summary("Version " + pend->version + " is available, but it cannot be installed on this PC. "
+                                          "The previous version was kept and the update will not be installed automatically. "
+                                          "You can try it again from the tray menu.", pend->summary));
+          return;
+        }
         // §REVIEW-1223 R9-M1：這一版在這台起不來、已經換回舊版。不再自動裝，也不說「會自動安裝」。
         BOOST_LOG(info) << "[VIPLE-UPDATE] v" << pend->version << " did not start on this PC before; it will not be installed automatically";
         ui_notify()(title, with_summary("Version " + pend->version + " is available, but it did not start on this PC and the previous version was restored. "
@@ -3781,10 +3832,17 @@ finally {
             if (g_auto_tried == pend->version) continue;
           }
           if (!auto_install_allowed(pend->version)) {
-            const bool bad = self_update_policy::is_bad_version(bad_version(), pend->version);
-            BOOST_LOG(info) << "[VIPLE-UPDATE] auto install v" << pend->version
-                            << (bad ? " skipped: it did not start on this PC and was rolled back (the tray menu can still install it)" :
-                                      " was already tried within 24 h and did not complete; waiting (the tray menu can still install it)");
+            const auto bad = bad_record();
+            std::string why;
+            if (self_update_policy::is_bad_version(bad.version, pend->version)) {
+              why = bad.reason == self_update_policy::bad_reason_e::install
+                      ? " skipped: it cannot be installed on this PC (the previous version was kept; the tray menu can still install it)"
+                      : " skipped: it did not start on this PC and was rolled back (the tray menu can still install it)";
+            }
+            else {
+              why = " was already tried within 24 h and did not complete; waiting (the tray menu can still install it)";
+            }
+            BOOST_LOG(info) << "[VIPLE-UPDATE] auto install v" << pend->version << why;
             std::lock_guard<std::mutex> lg(g_auto_mtx);
             g_auto_tried = pend->version;
             continue;
@@ -3990,6 +4048,7 @@ finally {
     }
     std::cout << "applying " << package.string() << " (version " << (target.version.empty() ? "unknown" : target.version) << ")" << std::endl;
     if (!apply_package(package, target, false, &err)) {
+      BOOST_LOG(warning) << "[VIPLE-UPDATE] " << err;
       std::cout << "apply failed: " << err << std::endl;
       return 1;
     }

@@ -108,9 +108,141 @@ namespace self_update_policy {
     return tab != std::string_view::npos && line.substr(tab + 1) == running;
   }
 
-  /// 這一版是不是「在這台起不來、已經換回舊版」的那一版
+  /// 這一版是不是「在這台裝不了或起不來」的那一版（紀錄第一欄）
   constexpr bool is_bad_version(std::string_view bad_version, std::string_view target) {
     return !bad_version.empty() && bad_version == target;
+  }
+
+  /// self_update.bad 第三欄的原因：start＝裝好但新版起不來（舊格式兩欄也當這個）、
+  /// install＝這台裝不了（相依不滿足等，安裝前就被擋下、舊版保留）。舊版只讀第一欄，照樣相容。
+  enum class bad_reason_e {
+    start,
+    install,
+  };
+
+  struct bad_version_record_t {
+    std::string version;  ///< 空字串＝沒有紀錄
+    bad_reason_e reason = bad_reason_e::start;
+  };
+
+  inline const char *bad_reason_text(bad_reason_e reason) {
+    return reason == bad_reason_e::install ? "install" : "start";
+  }
+
+  /// 解析 `self_update.bad` 的一行：`<版號> <epoch 秒> [start|install]`。只認第一欄版號；第三欄不認得就當 start。
+  inline bad_version_record_t parse_bad_version_record(std::string_view line) {
+    auto next_token = [](std::string_view &rest) -> std::string_view {
+      while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t' || rest.front() == '\r' || rest.front() == '\n')) {
+        rest.remove_prefix(1);
+      }
+      std::size_t n = 0;
+      while (n < rest.size() && rest[n] != ' ' && rest[n] != '\t' && rest[n] != '\r' && rest[n] != '\n') {
+        ++n;
+      }
+      const std::string_view tok = rest.substr(0, n);
+      rest.remove_prefix(n);
+      return tok;
+    };
+    bad_version_record_t out;
+    std::string_view rest(line);
+    const std::string_view version = next_token(rest);
+    if (version.empty()) {
+      return out;
+    }
+    out.version.assign(version.data(), version.size());
+    (void) next_token(rest);  // epoch
+    const std::string_view reason = next_token(rest);
+    if (reason == "install") {
+      out.reason = bad_reason_e::install;
+    }
+    return out;
+  }
+
+  /// 寫回 `self_update.bad` 的一行（不含換行）。版號含空白時只取到第一個空白，避免多出欄位。
+  inline std::string format_bad_version_record(std::string_view version, bad_reason_e reason, std::int64_t epoch) {
+    std::size_t n = 0;
+    while (n < version.size() && version[n] != ' ' && version[n] != '\t' && version[n] != '\r' && version[n] != '\n') {
+      ++n;
+    }
+    if (n == 0) {
+      return {};
+    }
+    std::string out;
+    out.reserve(n + 32);
+    out.append(version.data(), n);
+    out.push_back(' ');
+    out += std::to_string(epoch);
+    out.push_back(' ');
+    out += bad_reason_text(reason);
+    return out;
+  }
+
+  /// 更新 helper 的結束碼分類（self_update-helper.sh 檔頭）。7 是安裝前確認這台裝不了、
+  /// 沒動到舊檔；2 是安裝失敗（可能暫時性）；5 是 .deb 裝好但新版起不來。
+  enum class linux_helper_exit_e {
+    ok,
+    failed,
+    interrupted,
+    rejected,
+    installed_not_starting,
+    rolled_back,
+    rolled_back_not_stable,
+    cannot_install,
+    unknown,
+  };
+
+  constexpr linux_helper_exit_e linux_helper_exit(int code) {
+    switch (code) {
+      case 0:
+        return linux_helper_exit_e::ok;
+      case 2:
+        return linux_helper_exit_e::failed;
+      case 3:
+        return linux_helper_exit_e::interrupted;
+      case 4:
+        return linux_helper_exit_e::rejected;
+      case 5:
+        return linux_helper_exit_e::installed_not_starting;
+      case 6:
+        return linux_helper_exit_e::rolled_back_not_stable;
+      case 7:
+        return linux_helper_exit_e::cannot_install;
+      default:
+        return linux_helper_exit_e::unknown;
+    }
+  }
+
+  /// 從 helper 的 log 尾巴挑最後一個非空行（helper 把失敗原因寫在最後一行），去掉 CR 與前後空白，
+  /// 太長就截斷（max_len 含 "..."）。給失敗通知、主機 log 與 self_update.result 的第一行用。
+  inline std::string last_nonempty_line(std::string_view text, std::size_t max_len = 300) {
+    std::string out;
+    while (!text.empty()) {
+      const std::size_t eol = text.find('\n');
+      std::string_view line = eol == std::string_view::npos ? text : text.substr(0, eol);
+      text = eol == std::string_view::npos ? std::string_view {} : text.substr(eol + 1);
+      while (!line.empty() && (line.front() == ' ' || line.front() == '\t' || line.front() == '\r')) {
+        line.remove_prefix(1);
+      }
+      while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == '\r')) {
+        line.remove_suffix(1);
+      }
+      if (!line.empty()) {
+        out.assign(line.data(), line.size());
+      }
+    }
+    if (max_len == 0) {
+      return {};
+    }
+    if (out.size() > max_len) {
+      if (max_len <= 3) {
+        out.resize(max_len);
+      }
+      else {
+        out.resize(max_len - 3);
+        out += "...";
+      }
+    }
+    return out;
   }
 
   /**
@@ -149,7 +281,7 @@ namespace self_update_policy {
    *
    * 換版要先停服務，失敗後是新的行程起來，只記在記憶體會忘掉，變成每十幾分鐘停一次服務。
    * 時鐘被調回去（紀錄在未來）當成沒有紀錄，不可以因此永遠不更新。
-   * §REVIEW-1223 R9-M1：bad_version 是「裝了起不來、已經換回舊版」的那一版，不論過多久都不再自動裝，等下一版或使用者自己按。
+   * §REVIEW-1223 R9-M1：bad_version 是「在這台裝不了或起不來、已經換回舊版」的那一版，不論過多久都不再自動裝，等下一版或使用者自己按。
    */
   constexpr bool auto_install_allowed(std::string_view tried_version, std::int64_t tried_at, std::string_view target, std::int64_t now,
                                       std::string_view bad_version = {}) {

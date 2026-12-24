@@ -409,3 +409,82 @@ TEST(SelfUpdatePolicy, SwapRecordConfirmedOnlyByTheVersionItStarted) {
   EXPECT_FALSE(p::swap_record_confirmed_by(started + "S\t\t\n", "2.1.200"));
   EXPECT_FALSE(p::swap_record_confirmed_by("", "2.1.200"));
 }
+
+TEST(SelfUpdatePolicyLinuxHelperExit, ClassifiesEveryDocumentedCode) {
+  EXPECT_EQ(p::linux_helper_exit(0), p::linux_helper_exit_e::ok);
+  EXPECT_EQ(p::linux_helper_exit(2), p::linux_helper_exit_e::failed);
+  EXPECT_EQ(p::linux_helper_exit(3), p::linux_helper_exit_e::interrupted);
+  EXPECT_EQ(p::linux_helper_exit(4), p::linux_helper_exit_e::rejected);
+  EXPECT_EQ(p::linux_helper_exit(5), p::linux_helper_exit_e::installed_not_starting);
+  EXPECT_EQ(p::linux_helper_exit(6), p::linux_helper_exit_e::rolled_back_not_stable);
+  EXPECT_EQ(p::linux_helper_exit(7), p::linux_helper_exit_e::cannot_install);
+  for (const int code : {1, -1, 8, 126, 127, 137}) {
+    EXPECT_EQ(p::linux_helper_exit(code), p::linux_helper_exit_e::unknown) << code;
+  }
+}
+
+TEST(SelfUpdatePolicyBadVersion, ParsesOldAndNewRecords) {
+  // 舊格式兩欄：沒有原因，當成 start（裝了起不來）
+  {
+    const auto r = p::parse_bad_version_record("2.1.200 1800000000");
+    EXPECT_EQ(r.version, "2.1.200");
+    EXPECT_EQ(r.reason, p::bad_reason_e::start);
+  }
+  {
+    const auto r = p::parse_bad_version_record("  2.1.200\t1800000000\r\n");
+    EXPECT_EQ(r.version, "2.1.200");
+    EXPECT_EQ(r.reason, p::bad_reason_e::start);
+  }
+  {
+    const auto r = p::parse_bad_version_record("2.1.201 1800000001 install\n");
+    EXPECT_EQ(r.version, "2.1.201");
+    EXPECT_EQ(r.reason, p::bad_reason_e::install);
+  }
+  {
+    const auto r = p::parse_bad_version_record("2.1.202 1800000002 start");
+    EXPECT_EQ(r.version, "2.1.202");
+    EXPECT_EQ(r.reason, p::bad_reason_e::start);
+  }
+  {
+    // 不認得的原因退回 start；只讀第一欄版號
+    const auto r = p::parse_bad_version_record("2.1.203 1800000003 future-reason");
+    EXPECT_EQ(r.version, "2.1.203");
+    EXPECT_EQ(r.reason, p::bad_reason_e::start);
+  }
+  EXPECT_TRUE(p::parse_bad_version_record("").version.empty());
+  EXPECT_TRUE(p::parse_bad_version_record("   \n").version.empty());
+  EXPECT_EQ(p::parse_bad_version_record("").reason, p::bad_reason_e::start);
+}
+
+TEST(SelfUpdatePolicyBadVersion, FormatsAndRoundTrips) {
+  const std::string start_line = p::format_bad_version_record("2.1.200", p::bad_reason_e::start, 1800000000);
+  EXPECT_EQ(start_line, "2.1.200 1800000000 start");
+  const auto start = p::parse_bad_version_record(start_line);
+  EXPECT_EQ(start.version, "2.1.200");
+  EXPECT_EQ(start.reason, p::bad_reason_e::start);
+
+  const std::string install_line = p::format_bad_version_record("2.1.201", p::bad_reason_e::install, 1800000001);
+  EXPECT_EQ(install_line, "2.1.201 1800000001 install");
+  const auto install = p::parse_bad_version_record(install_line);
+  EXPECT_EQ(install.version, "2.1.201");
+  EXPECT_EQ(install.reason, p::bad_reason_e::install);
+
+  // 版號含空白只取第一段，避免多欄；空版號不輸出
+  EXPECT_EQ(p::format_bad_version_record("2.1.202 extra", p::bad_reason_e::install, 5), "2.1.202 5 install");
+  EXPECT_TRUE(p::format_bad_version_record("", p::bad_reason_e::start, 5).empty());
+  EXPECT_TRUE(p::format_bad_version_record(" \t", p::bad_reason_e::start, 5).empty());
+}
+
+TEST(SelfUpdatePolicy, LastNonemptyLineKeepsFailureReason) {
+  EXPECT_EQ(p::last_nonempty_line("first\nsecond\n"), "second");
+  EXPECT_EQ(p::last_nonempty_line("only"), "only");
+  EXPECT_EQ(p::last_nonempty_line("a\r\n  b with spaces  \r\n\r\n\n"), "b with spaces");
+  EXPECT_EQ(p::last_nonempty_line("   \n\t\n"), "");
+  EXPECT_EQ(p::last_nonempty_line(""), "");
+
+  const std::string long_line = std::string(40, 'x');
+  EXPECT_EQ(p::last_nonempty_line("x\n" + long_line + "\n", 10), "xxxxxxx...");
+  EXPECT_EQ(p::last_nonempty_line(long_line, 3), "xxx");
+  EXPECT_EQ(p::last_nonempty_line("line", 0), "");
+  EXPECT_EQ(p::last_nonempty_line("x\n" + long_line, 40), long_line);
+}
