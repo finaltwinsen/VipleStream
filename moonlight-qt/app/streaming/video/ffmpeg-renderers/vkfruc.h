@@ -897,7 +897,6 @@ private:
     //     ts[5]-ts[4] 同公式, 三 path 通用
     // 共用 m_LastDowngradeTime cool-down (v1.4.106): demote 後等 30s 才試
     // re-enable. Member 名稱 m_HandoffMsRing 保留以減少 churn, 但語意是 chainBusy.
-    std::atomic<bool>  m_FrucChainAsyncTempDisabled{false};
     double             m_HandoffMsRing[kChainRingSize] = {};  // v1.4.121: stores chainBusy ms
     int                m_HandoffMsRingIdx              = 0;
     int                m_HandoffMsRingFilled           = 0;
@@ -1124,34 +1123,6 @@ private:
     VAAPISlotImport m_VAAPISlotImport[kFrucFramesInFlight] = {};
 #endif
     uint32_t        m_CurrentSlot            = 0;
-
-    // §J.3.e.2.i.10 (2026-05-09) Phase 2A — async-compute queue per-slot
-    // resources.  See header-top comment near m_ComputeQueueFamily.
-    // Empty / VK_NULL_HANDLE when no dedicated compute QF is available
-    // on the picked physical device (caller falls back to graphics queue).
-    VkCommandPool   m_ComputeCmdPool                              = VK_NULL_HANDLE;
-    VkCommandBuffer m_ComputeCmdBuf[kFrucFramesInFlight]          = {};
-    VkSemaphore     m_ComputeTimelineSem                          = VK_NULL_HANDLE;
-    uint64_t        m_ComputeTimelineValue                        = 0;
-
-    // §J.3.e.2.i.25 (v1.4.87) — FRUC chain async compute gate (ME/median/warp on compute queue).
-    // VIPLE_VKFRUC_FRUC_ASYNC=1 啟用 (v1.4.101 起預設 ON); =0 退回 single-cmd.
-    bool            m_FrucChainAsyncRequested                     = false;
-    bool            m_FrucChainAsyncAvailable                     = false;
-
-    // per-slot pre/post graphics cmd buffers + timeline-sem counter for the
-    // 3-submit async FRUC compute chain.
-    // Allocated from m_CmdPool (graphics QF) so they share lifecycle with
-    // m_SlotCmdBuf.  VK_NULL_HANDLE when async-compute infra unavailable
-    // (single-QF GPUs, alloc failure, etc.) — async path falls back to
-    // single-submit on graphics queue at the gate.
-    VkCommandBuffer m_SlotPreCmdBuf[kFrucFramesInFlight]          = {};
-    VkCommandBuffer m_SlotPostCmdBuf[kFrucFramesInFlight]         = {};
-
-    // monotonic counter for the m_ComputeTimelineSem chain.  Each DUAL frame
-    // consumes 2 values (V → V+1).  atomic so kFrucFramesInFlight=2 slots
-    // don't race incrementing under back-to-back renderFrame calls.
-    std::atomic<uint64_t> m_AsyncComputeNext                      {1};
 
     // §J.3.e.2.i.10f (2026-05-09) Path D — early AVFrame release.
     // Splits renderFrame into two submits on the graphics queue:
@@ -1415,42 +1386,6 @@ private:
     bool runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, uint32_t height,
                              bool useNativeSrc, uint32_t slotIdx = 0);
 
-    // §J.3.e.2.i.26 (v1.4.88) — Cross-QF ownership transfer helpers (stub).
-    // v1.4.89 接到 runFrucComputeChain 拆 cmd buf 路徑.
-    void releaseBufferOwnership(VkCommandBuffer cmd, VkBuffer buf,
-                                  uint32_t srcQueueFamily, uint32_t dstQueueFamily,
-                                  VkAccessFlags srcAccess,
-                                  VkPipelineStageFlags srcStage,
-                                  VkPipelineStageFlags dstStage);
-    void acquireBufferOwnership(VkCommandBuffer cmd, VkBuffer buf,
-                                  uint32_t srcQueueFamily, uint32_t dstQueueFamily,
-                                  VkAccessFlags dstAccess,
-                                  VkPipelineStageFlags srcStage,
-                                  VkPipelineStageFlags dstStage);
-    bool recordFrucChainOnCompute(VkCommandBuffer cmpCmd, uint32_t width, uint32_t height,
-                                    uint32_t slot,
-                                    VkQueryPool timerPool = VK_NULL_HANDLE,
-                                    uint32_t    timerBase = 0);
-
-    // §J.3.e.2.i.37 (v1.4.99) — partC helpers shared SW + HW frucChainAsync paths.
-    // 抽 ~150 lines duplicate from renderFrameSw v1.4.90 / renderFrame v1.4.91+
-    // 兩 caller 共用同一份邏輯, future feature (例 v1.4.93 triple, v1.4.96
-    // PROF) 改 helper 一次兩 path 同時 benefit.
-    void recordFrucPartC_AcquireOutputs(VkCommandBuffer postCmd);
-    // §VKFIX：allowFast 由呼叫端每個 present 週期算一次（fastUpscaleUsable），
-    // 回傳這張實際有沒有走 compute 放大。
-    bool recordFrucPartC_InterpRenderPass(VkCommandBuffer postCmd,
-                                            uint32_t imgIdx,
-                                            VkDescriptorSet descSet,
-                                            int srcW, int srcH,
-                                            bool allowFast);
-    bool recordFrucPartC_RealFrameRenderPass(VkCommandBuffer postCmd,
-                                               uint32_t imgIdx,
-                                               int srcW, int srcH,
-                                               bool useCrgbForReal,
-                                               uint32_t slot,
-                                               bool allowFast);
-
     bool     m_FrucMode      = false;
     bool     m_FrucReady     = false;
     bool     m_FrucDisabled  = false;
@@ -1679,37 +1614,6 @@ private:
     double      m_FrucGpuStageUsAccum[kFrucStageCount] = {};     // per-stage
     int         m_FrucGpuUsCount  = 0;
 
-    // §J.3.e.2.i.33 (v1.4.95) — HW path frucChainAsyncActiveHw GPU
-    // timestamp benchmark.
-    // §J.3.e.2.i.34 (v1.4.96) — 加 cmpCmd internal timestamps (compute QF):
-    //   ts[0] partA  TOP_OF_PIPE   start (graphics)
-    //   ts[1] partA  BOTTOM_OF_PIPE end   (graphics)
-    //   ts[2] cmpCmd TOP_OF_PIPE   start (compute)
-    //   ts[3] cmpCmd BOTTOM_OF_PIPE end   (compute)
-    //   ts[4] partC  TOP_OF_PIPE   start (graphics)
-    //   ts[5] partC  BOTTOM_OF_PIPE end   (graphics)
-    // 6 timestamps × kFrucFramesInFlight slots.  cmpCmd 在 compute QF, 跟
-    // graphics QF partA/partC 的 timestamp 跨 QF 比較依賴 driver clock sync
-    // (typically OK on same physical GPU, NV driver 經驗驗證).
-    //   partA gpu      = ts[1]-ts[0]
-    //   handoff_in     = ts[2]-ts[1] (cross-QF, may be negative if clock skew)
-    //   cmpCmd gpu     = ts[3]-ts[2]
-    //   handoff_out    = ts[4]-ts[3] (cross-QF)
-    //   partC gpu      = ts[5]-ts[4]
-    //   cmpWait (gfx)  = ts[4]-ts[1] (graphics 視角 effective wait,
-    //                                  = handoff_in + cmpCmd + handoff_out)
-    //   total          = ts[5]-ts[0]
-    // 每 60 frame 印 mean.
-    VkQueryPool m_FrucChainAsyncTimerPool          = VK_NULL_HANDLE;
-    uint32_t    m_FrucChainAsyncTimerSlot          = 0;
-    bool        m_FrucChainAsyncTimerArmed[kFrucFramesInFlight] = {};
-    double      m_FrucChainAsyncGpuPartAUsAccum    = 0.0;
-    double      m_FrucChainAsyncGpuCmpDurUsAccum   = 0.0;
-    double      m_FrucChainAsyncGpuCmpWaitUsAccum  = 0.0;
-    double      m_FrucChainAsyncGpuPartCUsAccum    = 0.0;
-    double      m_FrucChainAsyncGpuTotalUsAccum    = 0.0;
-    int         m_FrucChainAsyncGpuCount           = 0;
-
     // §J.3.e.2.i.36 (v1.4.98) — single-cmd HW path (frucChainAsyncActiveHw
     // gate=OFF) 整 cmd buf GPU 時間量測, 跟 async PROF 對比量化 actual
     // parallelism gain.  2 ts × kFrucFramesInFlight: ts[0] cmd buf TOP
@@ -1784,7 +1688,6 @@ private:
     int                   m_SrvCurGridH        = 1;
     float                 m_SrvCurCellPx       = 16.0f;
     float                 m_SrvCurCellPxY      = 16.0f;   // §REVIEW-1203 #4：格寬兩軸分開
-    bool                  m_FrucChainRecordingOnCompute = false;  // §REVIEW-1203：runFrucComputeChain 正錄在 compute queue 的 cmpCmd
     bool                  m_SrvCurHadVectors   = false;
     double                m_SrvLastWarpMs      = 0.0;
     double                m_SrvLastChainMs     = 0.0;
