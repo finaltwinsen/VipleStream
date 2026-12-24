@@ -125,3 +125,12 @@ static inline bool vrmlp_should_fallback(bool has_fallback, bool primary, bool p
     }
     return now_ms - since_ms >= timeout_ms;
 }
+
+/// §ML-PAIR：舊配法退回資訊什麼時候作廢。收到有效 PONG 已確認這條可用、或開始重綁／提交重綁時清掉，
+/// 免得之後重綁把 lastPongMs 歸零又拿同一個舊位址再退一次。
+static inline uint32_t vrmlp_fallback_kept(uint32_t fallback, bool valid_pong, bool rebind_start, bool rebind_commit) {
+    if (valid_pong || rebind_start || rebind_commit) {
+        return 0;
+    }
+    return fallback;
+}

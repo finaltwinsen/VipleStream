@@ -109,7 +109,7 @@ typedef struct _VRML_LINK {
     uint16_t pendingLocalVideoPort;
     uint16_t pendingLocalAudioPort;
     char pendingIfName[LC_NETIF_MAX_NAME]; // §REVIEW-1103：重綁目標網卡名稱，commit 時寫回 ifName
-    uint32_t fallbackServerBe;    // §ML-PAIR：新配對失效時要退回的舊配法 server 位址（網路位元組序；0＝沒有）
+    volatile uint32_t fallbackServerBe;    // §ML-PAIR：新配對失效時要退回的舊配法 server 位址（網路位元組序；0＝沒有）
     uint64_t pairAtMs;            // §ML-PAIR：這一場開始送 HELLO／PING 的時刻（退回逾時從這裡算）
     volatile uint32_t pendingGen; // 這次重綁的世代（ping 執行緒寫，control 執行緒讀）
     uint64_t activateAtMs;        // READY OK、activateGen 已設定的時間（ack 的等待從這裡算）
@@ -1156,6 +1156,7 @@ static void hotaddCommitPending(VRML_LINK* L, uint64_t nowMs) {
     L->activateAtMs = 0;
     L->ackWarned = false;
     L->pendPub = 0;
+    L->fallbackServerBe = vrmlp_fallback_kept(L->fallbackServerBe, false, false, true);
     L->ready = true;
     L->refused = false;
     L->ifGone = false;
@@ -1180,6 +1181,7 @@ static bool hotaddStartRebind(VRML_LINK* L, const VRML_CAND* cand, uint64_t nowM
     if (L->pending) {
         return false;
     }
+    L->fallbackServerBe = vrmlp_fallback_kept(L->fallbackServerBe, false, true, false);
     vs = openLinkSocket(cand->localBe, cand->ifName, false,
                         VRML_RECV_PACKETS_BUFFERED * (StreamConfig.packetSize + MAX_RTP_HEADER_SIZE), SOCK_QOS_TYPE_VIDEO);
     as = openLinkSocket(cand->localBe, cand->ifName, false, 0, SOCK_QOS_TYPE_AUDIO);
@@ -2622,6 +2624,7 @@ static void onVideoCtrl(VRML_LINK* L, const char* buffer, int len) {
         if (!pongFromHost(L)) {
             return;
         }
+        L->fallbackServerBe = vrmlp_fallback_kept(L->fallbackServerBe, true, false, false);
         rttUs = (uint32_t)PltGetMicroseconds() - LE32(hdr.arg);
         const uint64_t nowMs = PltGetMillis();
         if (rttUs < 2000000) {

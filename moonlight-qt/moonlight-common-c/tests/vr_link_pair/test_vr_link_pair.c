@@ -173,6 +173,17 @@ static void testCandidateOrderAndDuplicates(void) {
     CHECK(out[0].fallback == IP(192, 168, 1, 20));
 }
 
+static void testFallbackClearing(void) {
+    // §ML-PAIR：有效 PONG、重綁開始、重綁提交都會清掉舊配法退回位址；其他時候保留。
+    const uint32_t fb = IP(192, 168, 1, 10);
+    CHECK(vrmlp_fallback_kept(fb, false, false, false) == fb);
+    CHECK(vrmlp_fallback_kept(fb, true, false, false) == 0);
+    CHECK(vrmlp_fallback_kept(fb, false, true, false) == 0);
+    CHECK(vrmlp_fallback_kept(fb, false, false, true) == 0);
+    CHECK(vrmlp_fallback_kept(fb, true, true, true) == 0);
+    CHECK(vrmlp_fallback_kept(0, false, false, false) == 0);
+}
+
 static void testFallbackDecision(void) {
     const uint64_t t0 = 10000;
     // 沒有 fallback／主連線／重綁中／已收過 PONG／沒協商熱插拔：都不退回
@@ -267,6 +278,7 @@ int main(void) {
     testIPv4OnlyPrefixHandling();
     testMoreCardsThanServerAddresses();
     testCandidateOrderAndDuplicates();
+    testFallbackClearing();
     testFallbackDecision();
     testRandomizedAgainstOldRule();
     if (g_fail != 0) {
