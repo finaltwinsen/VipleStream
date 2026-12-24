@@ -3449,6 +3449,7 @@ void XrContext::frameThreadMain()
     }
 
     bool exitRequested = false;
+    bool exitBlank = false;  // §XR-EXIT-PREP：已經送過空畫面，要求結束到 STOPPING 之間也不再送有內容的
     uint64_t lastViewLocateNs = 0;
     // §VRDUAL-11A：這條執行緒所屬的世代。bringUp 重入會加一，舊的（已 detach）執行緒返回後只准離開。
     const uint32_t epoch = m_FrameEpoch.load(std::memory_order_acquire);
@@ -3644,6 +3645,7 @@ void XrContext::frameThreadMain()
                                          m_SessionBegun.load(std::memory_order_acquire) && stAfterLoop != XR_SESSION_STATE_STOPPING &&
                                          stAfterLoop != XR_SESSION_STATE_EXITING && stAfterLoop != XR_SESSION_STATE_LOSS_PENDING &&
                                          stAfterLoop != XR_SESSION_STATE_IDLE && stAfterLoop != XR_SESSION_STATE_READY;
+                exitBlank = sent > 0;
                 if (!stopPrep && sent > 0 && stillActive) {
                     const uint64_t nowPrepNs = steadyNowNs();
                     const uint64_t elapsedUs = nowPrepNs > prepStart ? (nowPrepNs - prepStart) / 1000ull : 0;
@@ -5532,8 +5534,8 @@ void XrContext::frameThreadMain()
         XrFrameEndInfo ei = xrStruct<XrFrameEndInfo>(XR_TYPE_FRAME_END_INFO);
         ei.displayTime = fs.predictedDisplayTime;
         ei.environmentBlendMode = blend;
-        if (m_Blank.load(std::memory_order_acquire)) {
-            layerCount = 0;  // §VR-SHELL：結束前清空畫面
+        if (m_Blank.load(std::memory_order_acquire) || exitBlank) {
+            layerCount = 0;  // §VR-SHELL、§XR-EXIT-PREP：結束前清空畫面
         }
         ei.layerCount = layerCount;
         ei.layers = layerCount ? layers : nullptr;
