@@ -43,6 +43,7 @@ import com.limelight.nvstream.http.LimelightCryptoProvider;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.http.PairingManager;
+import com.limelight.nvstream.http.ServerVersionLog;
 import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.vr.VrSessionInfo;
@@ -585,6 +586,12 @@ public class NvConnection {
 
         // May be missing for older servers
         context.serverGfeVersion = h.getGfeVersion(serverInfo);
+
+        // §VIPLE-SRV-VER：開場取得 /serverinfo（直連或中繼、/launch 或 /resume）後印一行主機版本，
+        // 格式同桌面 session.cpp；每次連線一次，不含位址與主機名稱，舊主機沒版號時 viplestream=none。
+        LimeLog.info(ServerVersionLog.format(details.vipleStreamVersion, context.serverGfeVersion,
+                details.vipleStreamPlatform, details.vipleStreamVr,
+                details.displayModeSwitchable, details.isVipleStreamPeer));
 
         // VipleStream: skip pair-state check when serverinfo came from relay proxy —
         // proxy can't send our client cert, so PairStatus in the response is always 0

@@ -113,6 +113,10 @@ public class ComputerDetails {
     public boolean isVipleStreamPeer;
     public String vipleStreamProtocol;
     public String vipleStreamVersion;
+    // §VIPLE-SRV-VER：/serverinfo 的 <VipleStreamPlatform>（windows／linux／macos）與 <DisplayModeSwitchable>1。
+    // 舊主機沒有這兩個元素時是 null／false；開場 log 用，不存檔。
+    public String vipleStreamPlatform;
+    public boolean displayModeSwitchable;
 
     // VipleStream §M.parity Wire-W1/W2 (2026-05-20). Surface host
     // codec capability bit field (SCM_*) + advertised primary display
@@ -181,6 +185,8 @@ public class ComputerDetails {
             return;
         }
         this.vipleStreamVersion = answer.vipleStreamVersion;  // 先寫版號，理由同 update()
+        this.vipleStreamPlatform = answer.vipleStreamPlatform;
+        this.displayModeSwitchable = answer.displayModeSwitchable;
         this.vipleStreamProtocol = answer.vipleStreamProtocol;
         this.isVipleStreamPeer = true;
     }
@@ -259,6 +265,10 @@ public class ComputerDetails {
         if (details.vipleStreamVersion != null) {
             this.vipleStreamVersion = details.vipleStreamVersion;
         }
+        if (details.vipleStreamPlatform != null) {
+            this.vipleStreamPlatform = details.vipleStreamPlatform;
+        }
+        this.displayModeSwitchable = details.displayModeSwitchable;
         this.isVipleStreamPeer = details.isVipleStreamPeer;
         this.vipleStreamProtocol = details.vipleStreamProtocol;
         this.serverCodecModeSupport = details.serverCodecModeSupport;

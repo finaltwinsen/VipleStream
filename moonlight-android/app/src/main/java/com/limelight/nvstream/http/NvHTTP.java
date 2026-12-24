@@ -660,6 +660,9 @@ public class NvHTTP {
         // false; we still talk to those hosts normally.
         details.vipleStreamProtocol = getXmlString(serverInfo, "VipleStreamProtocol", false);
         details.vipleStreamVersion = getXmlString(serverInfo, "VipleStreamVersion", false);
+        // §VIPLE-SRV-VER：開場 log 的 platform 與舊主機的平台推測；舊主機沒有這兩個元素
+        details.vipleStreamPlatform = getXmlString(serverInfo, "VipleStreamPlatform", false);
+        details.displayModeSwitchable = "1".equals(getXmlString(serverInfo, "DisplayModeSwitchable", false));
         details.isVipleStreamPeer = details.vipleStreamProtocol != null
                                     && !details.vipleStreamProtocol.isEmpty();
 
