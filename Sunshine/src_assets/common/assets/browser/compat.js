@@ -382,6 +382,12 @@
   }
   /** 有 MSE 照舊先用 WebSocket＋MSE；沒有 MSE 才只能直接走 WebRTC，兩者都沒有不能播 */
   function playbackMode(mse, rtc) { return mse ? 'mse' : rtc ? 'rtc' : ''; }
+  /** 探測結果分舊型別與放寬後新增型別：只有新增型別能用且有 WebRTC 時優先 WebRTC，其他有 MSE 先用 MSE */
+  function playbackChoice(probe, rtc) {
+    if (probe === 'old') return 'mse';
+    if (probe === 'new') return rtc ? 'rtc' : 'mse';
+    return rtc ? 'rtc' : '';
+  }
   /** 直連出問題：有 MSE 才退回 WebSocket；沒有 MSE 只能結束並說明，不能一直等 */
   function rtcFailureAction(canMse, active) { return canMse ? (active ? 'ws' : 'close') : 'fail'; }
   /** 沒有 MSE 時直連失敗要顯示的原因（沿用一般頁面的字串） */
@@ -555,15 +561,11 @@
     show(h('main.center', null, [h('p', { role: 'alert' }, text), button(t('retry'), 'primary', retry || boot)]));
   }
 
-  var MSE_CODECS = ['avc1.4D402A', 'avc1.64002A', 'avc1.42E02A', 'avc1.4D401F', 'avc1.42E01F', 'avc1.42E01E', 'avc1.4D4034', 'avc1.640034', 'avc1.42E034'];
-  /**
-   * 用功能偵測確認 MSE 收不收 H.264。各瀏覽器對 codec 字串大小寫與 profile 的接受度不同，
-   * 每種寫法都試；isTypeSupported 自己丟例外時當作不支援，不要讓清單頁整個掛掉。
-   */
-  function mseSupported(check) {
-    if (typeof check !== 'function') return false;
-    for (var i = 0; i < MSE_CODECS.length; i++) {
-      var codec = MSE_CODECS[i];
+  var MSE_OLD_CODECS = ['avc1.4D402A', 'avc1.64002A'];
+  var MSE_NEW_CODECS = ['avc1.42E02A', 'avc1.4D401F', 'avc1.42E01F', 'avc1.42E01E', 'avc1.4D4034', 'avc1.640034', 'avc1.42E034'];
+  function codecsSupported(check, codecs) {
+    for (var i = 0; i < codecs.length; i++) {
+      var codec = codecs[i];
       var types = ['video/mp4; codecs="' + codec + '"', 'video/mp4; codecs="' + codec.toLowerCase() + '"'];
       for (var j = 0; j < types.length; j++) {
         try { if (check(types[j])) return true; } catch (e) { /* 這個寫法不支援 */ }
@@ -571,10 +573,42 @@
     }
     return false;
   }
-  function mseType() {
+  /**
+   * 用功能偵測確認 MSE 收不收 H.264。各瀏覽器對 codec 字串大小寫與 profile 的接受度不同，
+   * 每種寫法都試；isTypeSupported 自己丟例外時當作不支援，不要讓清單頁整個掛掉。
+   */
+  function mseSupported(check) {
+    if (typeof check !== 'function') return false;
+    return codecsSupported(check, MSE_OLD_CODECS) || codecsSupported(check, MSE_NEW_CODECS);
+  }
+  /** 回 'old'（原本兩個型別之一）、'new'（只有放寬後新增的型別）或 ''（都不支援） */
+  function mseProbe(check) {
+    if (typeof check !== 'function') return '';
+    if (codecsSupported(check, MSE_OLD_CODECS)) return 'old';
+    if (codecsSupported(check, MSE_NEW_CODECS)) return 'new';
+    return '';
+  }
+  function mseProbeWindow() {
     var MS = window.MediaSource;
-    if (!MS || typeof MS.isTypeSupported !== 'function') return false;
-    return mseSupported(function (type) { return MS.isTypeSupported(type); });
+    if (!MS || typeof MS.isTypeSupported !== 'function') return '';
+    return mseProbe(function (type) { return MS.isTypeSupported(type); });
+  }
+  function mseType() {
+    return mseProbeWindow() !== '';
+  }
+  function avcCodecType(sps, upper) {
+    var hex = function (v) { return (v < 16 ? '0' : '') + v.toString(16); };
+    var codec = hex(sps[1]) + hex(sps[2]) + hex(sps[3]);
+    return 'video/mp4; codecs="avc1.' + (upper ? codec.toUpperCase() : codec) + '"';
+  }
+  /** 探測看的是常見型別；實際 SPS 的型別也要確認，大小寫都試，函式丟例外算不支援 */
+  function mseSpsSupported(sps, check) {
+    if (!sps || sps.length < 4 || typeof check !== 'function') return false;
+    var lower = avcCodecType(sps, false);
+    var upper = avcCodecType(sps, true);
+    try { if (check(lower)) return true; } catch (e) { /* 不支援 */ }
+    try { if (check(upper)) return true; } catch (e2) { /* 不支援 */ }
+    return false;
   }
 
   function guessName() {
@@ -922,6 +956,7 @@
   };
   Player.prototype.fail = function (why) {
     if (!this.ms) return;
+    if (this.cb.mseUnsupported && this.cb.mseUnsupported(why)) return;
     this.cb.note('compat ' + why);
     this.reset();
     // 連續失敗才算這個瀏覽器解不動；中間有放出畫面就重算
@@ -930,14 +965,17 @@
   };
   Player.prototype.open = function (sps, pps) {
     var self = this;
-    var hex = function (v) { return (v < 16 ? '0' : '') + v.toString(16); };
-    var codec = hex(sps[1]) + hex(sps[2]) + hex(sps[3]);
-    var type = 'video/mp4; codecs="avc1.' + codec + '"';
-    var altType = 'video/mp4; codecs="avc1.' + codec.toUpperCase() + '"';
+    var type = avcCodecType(sps, false);
+    var altType = avcCodecType(sps, true);
+    var MS = window.MediaSource;
+    if (MS && typeof MS.isTypeSupported === 'function' && !mseSpsSupported(sps, function (t) { return MS.isTypeSupported(t); })) {
+      if (this.cb.mseUnsupported && this.cb.mseUnsupported('type')) return;
+    }
     var ms;
     try {
       ms = new MediaSource();
     } catch (e) {
+      if (this.cb.mseUnsupported && this.cb.mseUnsupported('ms')) return;
       this.cb.note('compat ms ' + (e && e.name || ''));
       this.cb.broken();
       return;
@@ -956,6 +994,7 @@
         try {
           self.sb = ms.addSourceBuffer(altType);
         } catch (e2) {
+          if (self.cb.mseUnsupported && self.cb.mseUnsupported('type')) return;
           self.fail('type ' + (e2 && e2.name || e && e.name || ''));
           return;
         }
@@ -1778,7 +1817,7 @@
     var videoAt = 0;
     var keyAt = 0;
     var firstLogged = false;
-    var canMse = mseType();
+    var mseKind = mseProbeWindow();
     var video = h('video', { muted: '', playsinline: '', autoplay: '' });
     video.muted = true;
     video.disableRemotePlayback = true;
@@ -1786,7 +1825,9 @@
     rtcVideo.muted = true;
     rtcVideo.disableRemotePlayback = true;
     var canRtc = rtcCanUse(window) && videoStreamMode(rtcVideo) !== '';
-    if (!playbackMode(canMse, canRtc)) { window.alert(t('compatNoDecoder')); return; }
+    var playHow = playbackChoice(mseKind, canRtc);
+    if (!playHow) { window.alert(t('compatNoDecoder')); return; }
+    var canMse = playHow === 'mse';
     var surface = h('div.surface', { tabindex: '0' }, [video, rtcVideo]);
     var stage = h('p', null, t('stLaunching'));
     var cover = h('div.cover', { role: 'status' }, [h('div.spinner'), h('h2', null, app.title), stage, button(t('cancel'), '', function () { finish(); })]);
@@ -2029,6 +2070,16 @@
         wake();
         logFirst('mse');
         startRtc();
+      },
+      /** MSE 實際型別不支援或 addSourceBuffer 全失敗：有 WebRTC 就馬上改走直連，沒有才照舊報錯 */
+      mseUnsupported: function (why) {
+        if (ended || !canRtc || !canMse) return false;
+        note('compat mse unsupported ' + why);
+        canMse = false;
+        player.packet = function () {};
+        player.unload();
+        startRtc();
+        return true;
       },
       broken: function () { finish(t('decodeFail')); },
       playBlocked: function () { showBlocked(); },
@@ -2902,10 +2953,10 @@
     fitReset: fitReset, nextFps: nextFps, nextFpsUp: nextFpsUp, nextHeightUp: nextHeightUp, climbLevel: climbLevel,
     fitKey: fitKey, fitValid: fitValid, parseFit: parseFit, pickFit: pickFit, makeFit: makeFit, fitFailed: fitFailed, planStart: planStart,
     screenHz: screenHz, fpsForScreen: fpsForScreen, nextHeight: nextHeight,
-    mseSupported: mseSupported,
+    mseSupported: mseSupported, mseProbe: mseProbe, mseSpsSupported: mseSpsSupported,
     firstPicture: firstPicture, stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, rtcVideoCanUse: rtcVideoCanUse, videoStreamMode: videoStreamMode, setVideoStream: setVideoStream,
-    playbackMode: playbackMode, rtcFailureAction: rtcFailureAction, rtcFailText: rtcFailText,
+    playbackMode: playbackMode, playbackChoice: playbackChoice, rtcFailureAction: rtcFailureAction, rtcFailText: rtcFailText,
     offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
     rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures, rtcAway: rtcAway,
     moveDelay: moveDelay, padPollDelay: padPollDelay, chaseDelay: chaseDelay, rtcCheckDelay: rtcCheckDelay,

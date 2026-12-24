@@ -815,9 +815,11 @@ function makeCompatEnv(opts = {}) {
   const sockets = [];
   const mediaSources = [];
   const sourceBuffers = [];
+  const rtcPeers = [];
+  const rtcCalls = [];
   const timers = new Map();
   let timerId = 1;
-  const env = { alerts, sockets, mediaSources, sourceBuffers };
+  const env = { alerts, sockets, mediaSources, sourceBuffers, rtcPeers, rtcCalls };
   const classListCache = new WeakMap();
   const queryAll = (rootEl, selector) => {
     const matches = (el, sel) => {
@@ -1037,12 +1039,12 @@ function makeCompatEnv(opts = {}) {
   }
   if (opts.pointer) sandbox.PointerEvent = function PointerEvent() {};
   if (opts.rtc) {
-    sandbox.RTCPeerConnection = function RTCPeerConnection() {};
+    sandbox.RTCPeerConnection = function RTCPeerConnection() { rtcPeers.push(this); };
     sandbox.RTCPeerConnection.prototype = {
       ontrack: null,
-      createAnswer() {},
-      setRemoteDescription() {},
-      setLocalDescription() {},
+      createAnswer() { rtcCalls.push('createAnswer'); return opts.rtcAnswer ? opts.rtcAnswer(this) : undefined; },
+      setRemoteDescription(s) { rtcCalls.push('setRemoteDescription'); return opts.rtcRemote ? opts.rtcRemote(this, s) : undefined; },
+      setLocalDescription(s) { rtcCalls.push('setLocalDescription'); return opts.rtcLocal ? opts.rtcLocal(this, s) : undefined; },
     };
     sandbox.MediaStream = function MediaStream() {};
   }
@@ -1054,6 +1056,7 @@ function makeCompatEnv(opts = {}) {
     };
     FakeMediaSource.isTypeSupported = function (type) {
       if (opts.mseThrow) throw new Error('boom');
+      if (opts.mseAccept) return !!opts.mseAccept(type);
       if (opts.mseAcceptLower) return /avc1\.[0-9a-f]{6}/.test(type) && !/avc1\.[0-9A-F]{6}/.test(type);
       return /avc1\.(4D402A|64002A|4D401F|42E01F|42E01E)/i.test(type);
     };
@@ -1067,6 +1070,11 @@ function makeCompatEnv(opts = {}) {
     FakeMediaSource.prototype.addSourceBuffer = function (type) {
       this.addedTypes = this.addedTypes || [];
       this.addedTypes.push(type);
+      if (opts.addFail) {
+        const err = new Error('NotSupported');
+        err.name = 'NotSupportedError';
+        throw err;
+      }
       const lower = /avc1\.[0-9a-f]{6}/.test(type) && !/avc1\.[0-9A-F]{6}/.test(type);
       if ((opts.addCodecCase === 'upper' && lower) || (opts.addCodecCase !== 'upper' && !lower)) {
         const err = new Error('NotSupported');
@@ -1098,9 +1106,10 @@ function makeCompatEnv(opts = {}) {
   return env;
 }
 
-function makeKeyPacket() {
+function makeKeyPacket(sps) {
+  const s = sps || [0x67, 0x4d, 0x40, 0x2a, 0xab, 0xcd];
   const annex = new Uint8Array([
-    0, 0, 0, 1, 0x67, 0x4d, 0x40, 0x2a, 0xab, 0xcd,
+    0, 0, 0, 1, ...s,
     0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80,
     0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0x00, 0x01,
   ]);
@@ -1235,6 +1244,99 @@ test('MediaSource.isTypeSupported 丟例外時不吃掉載入流程', () => {
   const banner = env.byClass('banner')[0];
   assert.equal(banner.textContent, env.text.compatNoDecoder);
   assert.ok(banner.classList.contains('bad'));
+});
+
+test('MSE 探測分舊型別與放寬新增型別：只有新增型別且能 WebRTC 時優先 WebRTC', () => {
+  const acceptOld = (t) => /avc1\.(4D402A|64002A)/i.test(t);
+  const acceptNew = (t) => /avc1\.(42E02A|42E01F)/i.test(t);
+  assert.equal(rules.mseProbe(acceptOld), 'old');
+  assert.equal(rules.mseProbe(acceptNew), 'new');
+  assert.equal(rules.mseProbe(() => false), '');
+  assert.equal(rules.mseProbe(null), '');
+  assert.equal(rules.playbackChoice('old', true), 'mse');
+  assert.equal(rules.playbackChoice('old', false), 'mse');
+  assert.equal(rules.playbackChoice('new', true), 'rtc');
+  assert.equal(rules.playbackChoice('new', false), 'mse');
+  assert.equal(rules.playbackChoice('', true), 'rtc');
+  assert.equal(rules.playbackChoice('', false), '');
+  const high = [0x67, 0x64, 0x00, 0x33, 0xab, 0xcd];
+  const base = [0x67, 0x42, 0xe0, 0x1f, 0xab, 0xcd];
+  assert.equal(rules.mseSpsSupported(high, acceptOld), false);
+  assert.equal(rules.mseSpsSupported(high, () => true), true);
+  assert.equal(rules.mseSpsSupported(base, acceptNew), true);
+  assert.equal(rules.mseSpsSupported(high, () => { throw new Error('old'); }), false);
+  assert.equal(rules.mseSpsSupported(null, () => true), false);
+});
+
+test('只有新增 MSE 型別且有 WebRTC 時優先走 WebRTC，不建立 MediaSource', () => {
+  const onlyNew = (t) => /avc1\.42e01f/.test(t);
+  const env = makeCompatEnv({ mse: true, mseAccept: onlyNew, rtc: true, videoStreamProp: 'srcObject', touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  const start = ws.sent.map((s) => JSON.parse(s)).find((m) => m.t === 'start');
+  assert.equal(start.transport, 'auto');
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeKeyPacket() });
+  assert.equal(env.mediaSources.length, 0, '不先走 MSE');
+  assert.equal(env.sandbox.vipleCompat.rtc.ready, true);
+  assert.equal(env.alerts.length, 0);
+  assert.ok(env.document.body.classList.contains('streaming'));
+});
+
+test('實際 SPS 型別不支援且有 WebRTC 時立刻改走 WebRTC，不建立 MediaSource', () => {
+  const oldOnly = (t) => /avc1\.4D402A/i.test(t);
+  const env = makeCompatEnv({ mse: true, mseAccept: oldOnly, rtc: true, videoStreamProp: 'srcObject', touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.64002a' }) });
+  ws.onmessage({ data: makeKeyPacket([0x67, 0x64, 0x00, 0x2a, 0xab, 0xcd]) });
+  assert.equal(env.mediaSources.length, 0);
+  assert.equal(env.sandbox.vipleCompat.rtc.ready, true, '馬上接受直連 offer');
+  assert.equal(env.sandbox.vipleCompat.player.failures, 0);
+  assert.equal(env.alerts.length, 0);
+  assert.ok(env.document.body.classList.contains('streaming'));
+  const offer = 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n';
+  ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: offer }) });
+  assert.ok(env.rtcCalls.includes('setRemoteDescription'));
+});
+
+test('addSourceBuffer 都失敗且有 WebRTC 時立刻改走 WebRTC，不進解碼失敗', () => {
+  const env = makeCompatEnv({ mse: true, addFail: true, rtc: true, videoStreamProp: 'srcObject', touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeKeyPacket() });
+  assert.equal(env.mediaSources.length, 1);
+  assert.equal(env.sourceBuffers.length, 0);
+  assert.equal(env.sandbox.vipleCompat.rtc.ready, true);
+  assert.equal(env.sandbox.vipleCompat.player.ms, null);
+  assert.equal(env.sandbox.vipleCompat.player.failures, 0);
+  assert.equal(env.alerts.length, 0);
+  assert.ok(env.document.body.classList.contains('streaming'));
+});
+
+test('addSourceBuffer 都失敗且沒有 WebRTC 時照舊報解碼失敗', () => {
+  const env = makeCompatEnv({ mse: true, addFail: true, touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  for (let i = 0; i < 4; i++) ws.onmessage({ data: makeKeyPacket() });
+  assert.equal(env.sandbox.vipleCompat.player.failures, 4);
+  assert.equal(env.sandbox.vipleCompat.rtc.ready, false);
+  assert.ok(!env.document.body.classList.contains('streaming'));
+  assert.ok(env.byClass('banner').some((b) => b.textContent === env.text.decodeFail));
 });
 
 console.log(`compat logic: ${done} tests passed`);
