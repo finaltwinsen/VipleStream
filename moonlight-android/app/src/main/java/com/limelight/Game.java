@@ -216,6 +216,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean xferPickStopped;        // 選檔期間 onStop 被跳過（回到前景前都算）
     private Surface xferHoldSurface;
     private SurfaceTexture xferHoldTexture;
+    private String xferHoldReason = "the document picker";
     private final Runnable xferPickBackgroundLimit = this::onXferPickBackgroundLimit;
     // §XFER-STORAGE：API 28 以下第一次下載前要求 WRITE_EXTERNAL_STORAGE；權限框期間 onStop 不結束串流
     private boolean xferStoragePermissionPending;
@@ -4504,6 +4505,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private boolean parkDecoderForXferPick() {
+        return parkDecoderOnHoldSurface("the document picker");
+    }
+
+    private boolean parkDecoderOnHoldSurface(String reason) {
         if (decoderRenderer == null) {
             return false;
         }
@@ -4523,8 +4528,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         xferHoldTexture = texture;
         xferHoldSurface = surface;
+        xferHoldReason = reason;
         xferPickParked = true;
-        LimeLog.info("[VIPLE-XFER] decoder parked on hold surface " + width + "x" + height + " for the document picker");
+        LimeLog.info("[VIPLE-XFER] decoder parked on hold surface " + width + "x" + height + " for " + reason);
         return true;
     }
 
@@ -4538,7 +4544,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;  // 等 surfaceCreated
         }
         if (decoderRenderer == null || !decoderRenderer.setOutputSurface(surface, holder)) {
-            LimeLog.warning("[VIPLE-XFER] could not move the decoder back after the document picker; ending stream");
+            LimeLog.warning("[VIPLE-XFER] could not move the decoder back after " + xferHoldReason + "; ending stream");
             xferPickParked = false;
             stopStreamAndFinish();
             return;
@@ -4546,7 +4552,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         xferPickParked = false;
         releaseXferHoldSurface();
         MoonBridge.requestIdrFrame();
-        LimeLog.info("[VIPLE-XFER] decoder back on the stream surface after the document picker");
+        LimeLog.info("[VIPLE-XFER] decoder back on the stream surface after " + xferHoldReason);
     }
 
     private void releaseXferHoldSurface() {
@@ -6072,6 +6078,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (xferPickParked && attemptedConnection) {
             // §XFER-PICK：選檔畫面蓋住串流，解碼器已停在暫存 Surface，連線留著
             LimeLog.info("[VIPLE-XFER] stream surface destroyed while the document picker is open; stream stays up");
+            return;
+        }
+        if (xferStoragePermissionPending && attemptedConnection
+                && videoView != null && holder == videoView.getHolder()
+                && !externalDisplayActive && !externalDisplayAwaiting && !vrEmulate && !glassesVr
+                && qxrVideoTestHandle == 0
+                && parkDecoderOnHoldSurface("the storage permission dialog")) {
+            // §XFER-STORAGE：部分廠商開權限框會走 onStop 並拆掉 Surface；先停到暫存 Surface，回來再換回去
+            LimeLog.info("[VIPLE-XFER] stream surface destroyed while the storage permission dialog is open; stream stays up");
             return;
         }
         if (!surfaceCreated) {
