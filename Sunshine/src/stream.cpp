@@ -9382,6 +9382,8 @@ namespace stream {
         // Alias the pre-allocated scratch buffer (lives outside the
         // per-frame loop to reuse capacity across frames).
         auto &scratch = videoScratch;
+        // §HOST-STALL：重複幀的時間戳會在下面送出時補上，先記下原本有沒有
+        const bool hostPacketHadTimestamp = packet->frame_timestamp.has_value();
 
         // §VIPLE-VR-LAT10：取得各階段時間戳（server steady µs）
         int64_t present_us = 0;
@@ -9890,7 +9892,8 @@ namespace stream {
             }
           } else {
             // 其他編碼器（pyrowave／Linux CUDA）在 encode() 返回前就 raise 封包時，退回封包自帶的舊時間戳
-            cur.new_image = packet->frame_timestamp.has_value();
+            // §HOST-STALL：重複幀的時間戳在送出時已補成 ratecontrol_next_frame_start，要用補之前是否帶時間戳判斷新影像
+            cur.new_image = host_stall::new_image_from_packet_timestamp(hostPacketHadTimestamp);
             if (packet->frame_timestamp) {
               cur.present_ns = host_stall::to_ns(*packet->frame_timestamp);
             }

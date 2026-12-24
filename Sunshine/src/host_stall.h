@@ -36,6 +36,11 @@ namespace host_stall {
   constexpr std::uint32_t k_flag_bitrate_changed = 1u << 1;  ///< 這一張編碼前成功套用了碼率調整
   constexpr std::uint32_t k_flag_pose_fallback = 1u << 2;  ///< VR 這一張沒有有效 pose（走 fallback）
 
+  /// 廣播端送出前會把重複幀的 frame_timestamp 補成 ratecontrol_next_frame_start；是不是新影像要看補之前有沒有時間戳
+  inline bool new_image_from_packet_timestamp(bool had_timestamp_before_fill) {
+    return had_timestamp_before_fill;
+  }
+
   /// 停在哪一段（依 pipeline 順序）
   enum class stage_e: std::uint8_t {
     none,
