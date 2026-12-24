@@ -3020,7 +3020,7 @@ finally {
       return {};
     }
 
-    bool apply_linux_impl(const std::filesystem::path &package, const release_info &rel, bool tray_mode, std::string *error) {
+    bool apply_linux_impl(const std::filesystem::path &package, const release_info &rel, bool tray_mode, bool &installer_failed, std::string *error) {
       const auto dir = update_dir();
       if (dir.empty()) {
         if (error) *error = "update directory is not private (refusing to run installer)";
@@ -3192,6 +3192,9 @@ finally {
         }
       }
       const auto outcome = self_update_policy::linux_helper_exit(rc);
+      installer_failed = outcome == self_update_policy::linux_helper_exit_e::failed ||
+                         outcome == self_update_policy::linux_helper_exit_e::installed_not_starting ||
+                         outcome == self_update_policy::linux_helper_exit_e::cannot_install;
       if (outcome == self_update_policy::linux_helper_exit_e::installed_not_starting && !portable) {
         // §REVIEW-1223 R9-M1：套件裝上去了，但新程式試跑失敗。這個行程還是舊版、還在服務，所以不重啟；也不再自動裝這一版。
         write_bad_version(rel.version, self_update_policy::bad_reason_e::start);
@@ -3226,13 +3229,14 @@ finally {
       return true;
     }
 
-    // 所有 Linux 更新路徑（.deb、可攜版、權限不足、驗證失敗）失敗都寫 FAILED 狀態檔，
-    // 呼叫端（背景執行緒）另外把 error 寫進主機 log 並通知；CLI 也在下方寫 log。
+    // 安裝程式真的跑了而且失敗，才寫 FAILED 狀態檔（下次啟動還會提醒一次）。按了取消授權、沒有權限這些
+    // 沒動到系統，當下已經通知過，不留到下次。error 由呼叫端寫進主機 log 並通知。
     bool apply_linux(const std::filesystem::path &package, const release_info &rel, bool tray_mode, std::string *error) {
       std::string local_err;
-      const bool ok = apply_linux_impl(package, rel, tray_mode, &local_err);
+      bool installer_failed = false;
+      const bool ok = apply_linux_impl(package, rel, tray_mode, installer_failed, &local_err);
       if (error) *error = local_err;
-      if (!ok && !local_err.empty()) {
+      if (!ok && installer_failed && !local_err.empty()) {
         write_failed_result(local_err);
       }
       return ok;

@@ -29,7 +29,7 @@
 #     不停服務、不動舊檔，也不改跑 dpkg -i（dpkg -i 會先拆封新版才發現相依不符，留下半套）。
 #     沒有 apt-get 的系統才直接用 dpkg，且先用 dpkg --dry-run（舊 dpkg 退回 --no-act）與比對
 #     Depends 確認相依都滿足；模擬被鎖住／暫時失敗回 2，套件本身裝不了回 7。
-#   - dpkg 狀態是半套（iU、iF、iH、iW、it、reinst-required 等）時強制 --reinstall／重裝，下一次更新要能修復。
+#   - dpkg 狀態是半套（iU、iF、iH、iW、it、reinst-required 等）時重新拆封同一版或裝上新版，下一次更新要能修復。
 #
 # Usage:
 #   self-update <package.deb> <sha256 hex> <reinstall: 0 | 1>
@@ -187,7 +187,7 @@ viple_trim_text() {
 }
 
 # apt／dpkg 的失敗是暫時性的（鎖、磁碟、唯讀檔系統、I/O、網路）還是套件本身裝不了。
-# 設定 vf_kind=lock|space|io|network|other，讓最後一行能寫出看得懂的原因。
+# 設定 vf_kind=lock|space|io|network|broken|other，讓最後一行能寫出看得懂的原因。
 viple_failure_kind() {
   vf_kind=other
   [ -n "$1" ] || return 0
@@ -199,6 +199,9 @@ viple_failure_kind() {
     vf_kind=io
   elif printf '%s\n' "$1" | grep -Eqi 'temporary failure|connection failed'; then
     vf_kind=network
+  elif printf '%s\n' "$1" | grep -Eqi 'fix-broken install|dpkg was interrupted'; then
+    # 系統裡別的套件是壞的：修好就裝得了，不算這一版裝不了
+    vf_kind=broken
   fi
   return 0
 }
@@ -371,6 +374,10 @@ viple_apt_simulate() {
       echo "install postponed: apt-get simulation failed: network error; nothing was changed" >&2
       return 2
       ;;
+    broken)
+      echo "install postponed: other packages on this system are broken (run: sudo apt --fix-broken install); nothing was changed" >&2
+      return 2
+      ;;
   esac
   echo "cannot install viplestream-server $NEWV on this PC: apt-get -s install rejected it (dependencies are not satisfied); previous version untouched" >&2
   return 7
@@ -430,10 +437,22 @@ echo "installing viplestream-server $NEWV (installed: ${OLDV:-none})"
 
 # --- 安裝（只用副本）---
 # 有 apt：先 apt-get -s install 模擬，不行就不執行真正的安裝（舊檔、舊行程都不動），也不再用
-# dpkg -i 硬裝。dpkg 狀態半套時加 --reinstall，下一版或同版手動重試都能修復。
+# dpkg -i 硬裝。同一版裝到一半時不能用 --reinstall（apt 會報「Internal Error, No file name」，實測 Ubuntu 26.04
+# 與 Debian 12），改成先重新拆封同一版，再由 apt 補相依並完成設定。
 if command -v apt-get >/dev/null 2>&1; then
   set -- -y --no-remove -o DPkg::Lock::Timeout=120
-  if { [ "$SAME" = 1 ] && [ "$REINSTALL" = 1 ]; } || [ "$PARTIAL" = 1 ]; then
+  if [ "$PARTIAL" = 1 ]; then
+    # 舊檔本來就已經不完整，這裡不是「蓋掉好的版本」；裝不了的版本（Depends 不符）仍先擋下
+    if [ "$SAME" = 1 ]; then
+      up_out=$(LC_ALL=C dpkg --unpack "$DEB" 2>&1)
+      up_rc=$?
+      [ -n "$up_out" ] && printf '%s\n' "$up_out" >&2
+      if [ "$up_rc" != 0 ]; then
+        echo "install failed: cannot unpack viplestream-server $NEWV again (see messages above)" >&2
+        exit 2
+      fi
+    fi
+  elif [ "$SAME" = 1 ] && [ "$REINSTALL" = 1 ]; then
     set -- "$@" --reinstall
   fi
   viple_apt_simulate "$@"

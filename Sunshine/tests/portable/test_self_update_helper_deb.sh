@@ -170,6 +170,10 @@ if [ "${1:-}" = "--dry-run" ] || [ "${1:-}" = "--no-act" ]; then
   [ "$rc" = 0 ] && printf 'Preparing to unpack %s ...\n' "${3:-package}"
   exit "$rc"
 fi
+if [ "${1:-}" = "--unpack" ] && [ "$#" -eq 2 ]; then
+  fake_state_set viplestream-server iU "$(fake_deb_field "$2" Version)"
+  exit 0
+fi
 if [ "${1:-}" = "-i" ] && [ "$#" -ge 2 ]; then
   deb=$2
   rc=${FAKE_DPKG_INSTALL_RC:-0}
@@ -218,12 +222,16 @@ if [ "$rc" = 0 ]; then
   newv=$(fake_deb_field "$deb" Version)
   have=0
   if fake_state_get viplestream-server; then have=1; fi
-  if [ "$have" = 1 ] && [ "$fg_version" = "$newv" ] && [ "$reinstall" != 1 ]; then
-    echo "viplestream-server is already the newest version ($newv)."
-    if [ "$fg_status" = ii ]; then
+  if [ "$have" = 1 ] && [ "$fg_version" = "$newv" ]; then
+    # 跟真的 apt 一樣：同一版裝到一半時 --reinstall 會失敗，不加才會把設定做完
+    if [ "$fg_status" != ii ] && [ "$reinstall" = 1 ]; then
+      echo "E: Internal Error, No file name for viplestream-server:amd64" >&2
+      exit 100
+    fi
+    if [ "$fg_status" = ii ] && [ "$reinstall" != 1 ]; then
+      echo "viplestream-server is already the newest version ($newv)."
       exit 0
     fi
-    exit 0
   fi
   fake_state_set viplestream-server ii "$newv"
   echo "Setting up viplestream-server ($newv) ..."
@@ -462,7 +470,7 @@ reject_log "apt actual failure did not fall back to apt-get -f" "apt-get -f"
 expect_state "apt actual failure may leave partial state" iU 2.1.205
 expect_not_probed "apt actual failure did not probe"
 
-# 4) 同一個半套狀態，下一次更新（相依已滿足）用 --reinstall 修復
+# 4) 同一個半套狀態，下一次更新（相依已滿足）重新拆封再補完設定
 reset_scenario
 make_deb 2.1.205 "libc6 (>= 2.35), libssl3 | openssl"
 write_state <<EOF
@@ -473,12 +481,13 @@ EOF
 run_helper 0
 expect_rc "partial iU same version repaired" 0
 expect_out "partial state logged" "viplestream-server is in a partial dpkg state (2.1.205); will reinstall/configure it"
-expect_log "partial state simulation used --reinstall" "apt-get -s install -y --no-remove -o DPkg::Lock::Timeout=120 --reinstall"
-expect_log "partial state actual install used --reinstall" "apt-get install -y --no-remove -o DPkg::Lock::Timeout=120 --reinstall"
+expect_log "partial state unpacked the same version again" "dpkg --unpack"
+reject_log "partial state did not use --reinstall" "--reinstall"
+expect_log "partial state configured by apt" "apt-get install -y --no-remove"
 expect_state "partial iU state became installed" ii 2.1.205
 expect_probed "partial repair probed new binary"
 
-# 5) iF 與 reinst-required（第三欄 R）也強制重裝
+# 5) iF 與 reinst-required（第三欄 R）也重新拆封
 for st in iF iiR; do
   reset_scenario
   make_deb 2.1.205 "libc6 (>= 2.35), libssl3 | openssl"
@@ -489,7 +498,8 @@ openssl|ii|3.0.13
 EOF
   run_helper 0
   expect_rc "partial $st same version repaired" 0
-  expect_log "partial $st used --reinstall" "apt-get install -y --no-remove -o DPkg::Lock::Timeout=120 --reinstall"
+  expect_log "partial $st unpacked again" "dpkg --unpack"
+  reject_log "partial $st did not use --reinstall" "--reinstall"
   expect_state "partial $st became installed" ii 2.1.205
 done
 
@@ -510,7 +520,7 @@ reject_log "partial unsatisfied deps did not run actual install" "apt-get instal
 reset_scenario
 run_helper 0
 expect_rc "next update repairs partial state" 0
-expect_log "next update repairs with --reinstall" "apt-get install -y --no-remove -o DPkg::Lock::Timeout=120 --reinstall"
+reject_log "next update did not unpack by hand" "dpkg --unpack"
 expect_state "repaired partial state became installed" ii 2.1.205
 
 # ---------------------------------------------------------------------------
