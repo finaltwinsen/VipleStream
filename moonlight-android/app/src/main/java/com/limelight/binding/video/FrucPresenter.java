@@ -233,6 +233,7 @@ final class FrucPresenter {
             }
             if (stopping) {
                 GLES30.glDeleteSync(it.fence);
+                pool.release(it.tex);
                 recycleItem(it);
                 continue;
             }
