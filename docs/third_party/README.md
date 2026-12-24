@@ -329,7 +329,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 2 | `win-client-nvofa` | prebuilt | Optical Flow SDK 5.0 | C-W | none | **2026-12-24 已移除**（一般補幀拿掉） |
 | 2 | `win-client-onnxruntime` | prebuilt | 1.24.4 @2d92497 | C-W | none | **2026-12-14 已移除**（DirectML 補幀拿掉） |
 | 2 | `win-client-openxr-loader` | system | openxr-loader 1.1.59；jsoncpp 1.9.6 @e5df31d | C-W | vcpkg | 載入本機 OpenXR runtime 與其 JSON 設定 |
-| 2 | `win-client-sdl` | prebuilt | SDL3 3.4.2；sdl2-compat 2.32.62；SDL2_ttf 2.2… | C-W | blob-match 上游 prebuilts | 視窗、本機輸入與手把 HID；SDL2_ttf 只渲染本地字串 |
+| 2 | `win-client-sdl` | prebuilt | SDL3 3.4.22；sdl2-compat 2.32.76；SDL2_ttf 2.22.0 | C-W | blob-match 上游 prebuilts | 視窗、本機輸入與手把 HID；SDL2_ttf 只渲染本地字串 |
 | 2 | `win-server-libvpl` | system | 2.16.0-1 @778a66d | S-W | MSYS2 套件 | QSV 編碼的 dispatcher |
 | 2 | `win-server-opus` | system | 1.6.1-1 @22244de | S-W | MSYS2 套件 | 只編碼本機音訊 |
 | 2 | `wlr-protocols` | clone | a741f0a | build | git commit pin | XML 協定定義 |

@@ -3993,26 +3993,26 @@
       "upstream": {
         "url": "https://github.com/libsdl-org/SDL"
       },
-      "version": "SDL3 3.4.2；sdl2-compat 2.32.62；SDL2_ttf 2.22.0",
-      "base_commit": "683181b47cfabd293e3ea409f838915b8297a4fd",
+      "version": "SDL3 3.4.22；sdl2-compat 2.32.76；SDL2_ttf 2.22.0",
+      "base_commit": "4efb4a0d95e8187a77f2574d197e6843e483c5bf",
       "match": {
-        "status": "blob-match 上游 prebuilts（6a5f603、e770a9e）"
+        "status": "SDL3 與 sdl2-compat 是官方 release 的 VC 套件，核對 GitHub 的 SHA256；SDL2_ttf blob-match 上游 prebuilts"
       },
-      "provenance": "blob-match 上游 prebuilts",
+      "provenance": "2026-12-25 從官方 release 取得（SDL2_ttf 仍是上游 prebuilts）",
       "license": "Zlib",
       "runs_on": [
         "client-win"
       ],
       "tier": 2,
       "tier_reason": "視窗、本機輸入與手把 HID；SDL2_ttf 只渲染本地字串",
-      "notes": "上游 SDL 已有 3.4.22、sdl2-compat 2.32.74。",
+      "notes": "跟頭盔版同一版。",
       "osv": {
         "queries": [
           {
-            "commit": "683181b47cfabd293e3ea409f838915b8297a4fd"
+            "commit": "4efb4a0d95e8187a77f2574d197e6843e483c5bf"
           },
           {
-            "commit": "0846ba29413339352e2384b9a56ea04130039a18"
+            "commit": "64c6be886c50a7ff5ba309464902ba1f8b6ac8e8"
           },
           {
             "commit": "4a318f8dfaa1bb6f10e0c5e54052e25d3c7f3440"
