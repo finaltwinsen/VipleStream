@@ -116,8 +116,10 @@ namespace host_stall {
    * 規則：
    *   1. 兩張都必須是真的新影像（重複幀 break，靜止桌面／載入中的重送不算），而且幀號連續。
    *   2. 兩張都有完整送完時間；間隔 > max(30 ms, 3 × 影格週期)。
-   *   3. Present 時間本身的間隔若也超過門檻，代表畫面本來就沒有更新（遊戲載入、內容停頓），不算主機管線停頓。
-   *   4. 由前到後找第一個跨幀間隔超過門檻的階段邊界，回報該階段（例如 encode_end 突然變晚＝encode 段停住）。
+   *   3. 每個階段邊界相對於 Present 多延遲的量才算主機管線停頓：邊界跨幀間隔 > 門檻，而且扣掉 present 間隔
+   *      後仍超過 (門檻 − 一個影格週期)；畫面本身停超過門檻時，要多延遲完整一個門檻才報。
+   *      因此靜止桌面、遊戲載入、內容停頓（present 自己晚到）不會誤報。
+   *   4. 由前到後找第一個符合的階段邊界，回報該階段（例如 encode_end 突然變晚＝encode 段停住）。
    */
   inline verdict_t classify(const frame_record_t &prev, const frame_record_t &cur) {
     verdict_t out;
