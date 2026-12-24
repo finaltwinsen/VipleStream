@@ -43,9 +43,10 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 
 1. **Android 的 OpenSSL 是 1.1.1q（2022-07）**（`android-openssl`，tier 0）。1.1.1 系列 2023-09 已停止公開維護，之後的安全修正
    （1.1.1r～1.1.1w 與 EOL 後的問題）都沒有。檔案與上游 moonlight-android 完全相同，上游也還沒換。
-2. **Windows server 靜態連結的 OpenSSL 3.6.1、curl 8.19.0、miniupnpc 2.3.3、zlib 1.3.2 來自開發機上的 MSYS2**（`win-server-*`，tier 0，SYSTEM）。
-   MSYS2 是滾動更新，沒有鎖版、也沒有每個 release 實際用了哪個版本的紀錄。OSV：OpenSSL 3.6.1 有 4 個 CRITICAL、27 個 HIGH
-   （上游 3.6 已到 3.6.5）；curl 8.19.0 有 10 個 CRITICAL、19 個 HIGH（不少在我們沒用到的協定與功能）。Windows client 帶的也是同一版 OpenSSL 3.6.1。
+2. **Windows server 靜態連結的 OpenSSL、curl、miniupnpc**（`win-server-*`，tier 0，SYSTEM）：2026-12-25 起由
+   `Sunshine/scripts/windows/build-server-libs.sh` 從固定版本的官方原始碼建置並核對 SHA256（OpenSSL 3.5.10 LTS、curl 8.24.0、
+   miniupnpc 2.3.5），不再用 MSYS2 滾動更新的套件；Windows client 的 OpenSSL 也換成同一版（`moonlight-qt/scripts/windows/build-openssl-dlls.cmd`）。
+   server 的 zlib 1.3.2 仍來自 MSYS2。以前的 OpenSSL 3.6.1 有 4 個 CRITICAL、27 個 HIGH，curl 8.19.0 有 10 個 CRITICAL、19 個 HIGH。
 3. **三份 moonlight-common-c 的基底比上游舊 82～85 個 commit，而且本地修改很大**（約 1 萬行修改＋1 萬行新增，tier 0）。之後上游有
    RTSP 回應大小上限（`7b026e7`）、RTSP 解析器重寫、重送偵測、frame reassembly 界限、2026-11 一批競態修正。抽查四個 commit 的特徵行，
    三份副本都沒有（另一個 `dc09c9f` 的修正在 moonlight-qt 副本已經有相同寫法）；其餘沒有逐一核對是否另行移植。
@@ -68,7 +69,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
    verification 檔、MSYS2 與 vcpkg 沒有鎖版。另外容器腳本只在第一次建容器時 `apt-get install`，之後不會升級，AppImage 內附的 Ubuntu
    函式庫可能比下表列的 Security 版本舊。
 9. **ViGEmBus 1.21.442 核心驅動**（tier 0，核心模式）：上游已宣布停止維護，最新 tag 是 v1.22.0。
-10. **Android 的 Maven 相依**：BouncyCastle 1.77 在 OSV 有 2 個 CRITICAL、2 個 HIGH；okhttp 4.12.0 與 jmdns 3.5.9 是 tier 0
+10. **Android 的 Maven 相依**：BouncyCastle 1.87、okhttp 4.12.0、jmdns 3.6.5（2026-12-25 查 OSV 都沒有已知弱點）；後兩個是 tier 0
     （未驗證 HTTP 與 mDNS）；jcodec 0.2.5 解析 server 的 SPS，上游很久沒有更新。
 
 其他值得記下的：
@@ -95,9 +96,9 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 | `win-client-aftermath` | `GFSDK_Aftermath_Lib.x64.dll` | 2.26；目錄被 gitignore，建置機上有才會打包（2.0.520 的 client zip 裡有），release 不可重現 |
 | `win-client-msvc-runtime` | `msvcp140*.dll`、`vcruntime140*.dll`、`vcomp140.dll` | 14.44.35211.0，Microsoft 簽章；repo 沒有記錄來源 |
 | `server-ffmpeg-build-deps` | server 靜態連結的 FFmpeg | 上游 release 固定 tag 並核對 SHA256；兩個平台都是 n8.1.2 |
-| `win-server-*` | MSYS2 靜態庫 | 有版本（2026-12-09 在開發機觀察），沒有每個 release 的紀錄 |
+| `win-server-*`（OpenSSL、curl、miniupnpc 以外） | MSYS2 靜態庫 | 有版本（2026-12-09 在開發機觀察），沒有每個 release 的紀錄 |
 
-有來源紀錄的預建檔：`libplacebo-360.dll`、`SDL2.dll`（sdl2-compat 2.32.62）、`SDL3.dll`、`SDL2_ttf.dll`、OpenSSL 3.6.1 DLL、`opus.dll`、
+有來源紀錄的預建檔：`libplacebo-360.dll`、`SDL2.dll`（sdl2-compat 2.32.62）、`SDL3.dll`、`SDL2_ttf.dll`、`opus.dll`、
 `discord-rpc.dll`、`detours.lib` 都與上游 moonlight-qt-prebuilts 某個版本的 blob 相同；Android 的 OpenSSL、libopus `.a` 與上游
 moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀錄；ViGEmBus、xrizer、ncnn 原始碼、yt-dlp 有 SHA256。
 
@@ -126,6 +127,9 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
   `LICENSE-OpenVR.txt` 與 `THIRD_PARTY_NOTICES.md`，要再核對 release 裡是否真的有。
 
 ## OSV 查詢結果（2026-12-09 第一次執行）
+
+> 下表是當時的版本。2026-12-25 已換掉 `win-server-openssl`、`win-client-openssl`、`win-server-curl`、`win-server-miniupnpc`、
+> `android-bouncycastle-*`，現在的版本看 `inventory.json`。
 
 指令：`python3 tools/third_party/osv_check.py`。送出的只有公開的套件名稱與版本、上游 repo 網址、commit SHA、弱點 ID。
 
@@ -217,7 +221,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 
 | tier | id | 種類 | 版本／基底 | 執行於 | 來源 | 分級理由 |
 |---|---|---|---|---|---|---|
-| 0 | `android-jmdns` | maven | 3.5.9 | And | Gradle 解析 | 解析區網 mDNS 封包 |
+| 0 | `android-jmdns` | maven | 3.6.5 | And | Gradle 解析 | 解析區網 mDNS 封包 |
 | 0 | `android-moonlight-common-c` | vendored | src／enet 與 moonlight-qt 副本相同 @b187204 | And | blob-match | 同 qt-moonlight-common-c |
 | 0 | `android-okhttp` | maven | 4.12.0 | And | Gradle 解析 | 解析主機未驗證的 HTTP 回應（/serverinfo） |
 | 0 | `android-openssl` | prebuilt | 1.1.1q（2022-07-05） @29708a5 | And | blob-match 上游 moonlight-a… | 配對與 HTTPS／TLS，解析對方憑證 |
@@ -240,15 +244,15 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `ubuntu-qt6-base` | system | 6.10.2+dfsg-7 | C-L | Ubuntu 26.04 官方套件 | QtNetwork／XML 解析區網主機未驗證的 HTTP 回應 |
 | 0 | `ubuntu-zlib` | system | 1:1.3.dfsg+really1.3.1-1ubuntu3.2 | C-L S-L | Ubuntu 26.04 官方套件 | curl／Qt 解壓外部 HTTP 回應 |
 | 0 | `vigembus` | runtime | v1.21.442.0 @d2ba109 | KRN S-W | GitHub release 下載＋SHA256 | 核心模式驅動，接收來自 server（即遠端 client 輸入）的 IOCTL |
-| 0 | `win-client-openssl` | prebuilt | 3.6.1 @c9a9e5b | C-W | blob-match 上游 prebuilts | 配對與 HTTPS／TLS（含 Qt 的 TLS 後端），交握時解析對方憑證 |
+| 0 | `win-client-openssl` | prebuilt | 3.5.10 @938b2b4 | C-W | 官方原始碼自建（MSVC） | 配對與 HTTPS／TLS（含 Qt 的 TLS 後端），交握時解析對方憑證 |
 | 0 | `win-client-qt` | system | 6.10.3 msvc2022_64 @7ddbc87 | C-W | Qt 官方安裝程式 | QtNetwork／XML 解析區網主機未驗證的 HTTP 回應（/serverinfo、配對… |
-| 0 | `win-server-curl` | system | 8.19.0-1 @8c908d2 | S-W | MSYS2 套件 | 以 SYSTEM 向 GitHub 查更新、下載安裝包，解析外部 HTTP 回應 |
-| 0 | `win-server-miniupnpc` | system | 2.3.3-4 @bf4215a | S-W | MSYS2 套件 | 以 SYSTEM 解析區網上任何裝置回的 SSDP／UPnP XML |
-| 0 | `win-server-openssl` | system | 3.6.1-3 @c9a9e5b | S-W | MSYS2 套件 | 47984／47990 的 TLS 與配對憑證解析，以 SYSTEM 處理未驗證連線 |
+| 0 | `win-server-curl` | fetch | 8.24.0 | S-W | 官方原始碼自建 | 以 SYSTEM 向 GitHub 查更新、下載安裝包，解析外部 HTTP 回應 |
+| 0 | `win-server-miniupnpc` | fetch | 2.3.5 @e1db7c4 | S-W | 官方原始碼自建 | 以 SYSTEM 解析區網上任何裝置回的 SSDP／UPnP XML |
+| 0 | `win-server-openssl` | fetch | 3.5.10 @938b2b4 | S-W | 官方原始碼自建 | 47984／47990 的 TLS 與配對憑證解析，以 SYSTEM 處理未驗證連線 |
 | 0 | `win-server-zlib` | system | 1.3.2-2 @da607da | S-W | MSYS2 套件 | curl 解壓外部 HTTP 回應（SYSTEM） |
 | 0 | `yt-dlp` | runtime | 2026.12.12 @86991df | HS | GitHub release＋SHA256；使用者… | 解析網際網路上任意網站的內容（影片模式） |
-| 1 | `android-bouncycastle-pkix` | maven | 1.77 | And | Gradle 解析 | 產生與解析 X.509 |
-| 1 | `android-bouncycastle-prov` | maven | 1.77 | And | Gradle 解析 | 配對用的金鑰與憑證運算，解析 server 憑證 |
+| 1 | `android-bouncycastle-pkix` | maven | 1.87 | And | Gradle 解析 | 產生與解析 X.509 |
+| 1 | `android-bouncycastle-prov` | maven | 1.87 | And | Gradle 解析 | 配對用的金鑰與憑證運算，解析 server 憑證 |
 | 1 | `android-jcodec` | maven | 0.2.5 | And | Gradle 解析 | 解析與改寫 server 影像的 SPS |
 | 1 | `android-libopus` | prebuilt | 1.5.2 @ddbe483 | And | blob-match 上游 moonlight-a… | 解碼 server 音訊 |
 | 1 | `android-pyrowave` | vendored | 819ba83 | And | blob-match | 解碼 server 送來的 PyroWave 影像 |

@@ -1057,33 +1057,33 @@
       "upstream": {
         "url": "https://github.com/openssl/openssl"
       },
-      "version": "3.6.1",
-      "base_commit": "c9a9e5b10105ad850b6e4d1122c645c67767c341",
+      "version": "3.5.10（LTS，支援到 2030-04-08）",
+      "base_commit": "938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
       "match": {
-        "status": "blob-match 上游 prebuilts（1f1ac2e）"
+        "status": "官方 release 原始碼，核對 SHA256，未修改"
       },
-      "provenance": "blob-match 上游 prebuilts",
+      "provenance": "moonlight-qt/scripts/windows/build-openssl-dlls.cmd 用 MSVC 從官方原始碼建置（2026-12-25 起；以前是上游 prebuilts 的 3.6.1）",
       "license": "Apache-2.0",
       "runs_on": [
         "client-win"
       ],
       "tier": 0,
       "tier_reason": "配對與 HTTPS／TLS（含 Qt 的 TLS 後端），交握時解析對方憑證",
-      "notes": "上游 3.6 系列已到 3.6.5。",
+      "notes": "用 LTS 系列；匯出的函式比 3.6 少，換系列前先核對 client 的匯入表。",
       "osv": {
         "queries": [
           {
-            "commit": "c9a9e5b10105ad850b6e4d1122c645c67767c341"
+            "commit": "938b2b47eb2a7c2d12fd0f23aa14b560249883ca"
           },
           {
             "git": {
               "repo": "https://github.com/openssl/openssl",
-              "tag": "openssl-3.6.1"
+              "tag": "openssl-3.5.10"
             }
           }
         ]
       },
-      "purl": "pkg:github/openssl/openssl@openssl-3.6.1"
+      "purl": "pkg:github/openssl/openssl@openssl-3.5.10"
     },
     {
       "id": "win-client-qt",
