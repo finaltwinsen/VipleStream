@@ -395,6 +395,9 @@ struct TrackPhaseLockState {
 
 inline int64_t trackWrapNs(int64_t p, int64_t T)
 {
+    if (T <= 0) {
+        return 0;
+    }
     p %= T;
     return p < 0 ? p + T : p;
 }
@@ -437,6 +440,7 @@ inline uint32_t trackPctUs(std::vector<uint32_t> v, double p)
     if (v.empty()) {
         return 0;
     }
+    p = p < 0.0 ? 0.0 : (p > 1.0 ? 1.0 : p);
     const size_t idx = (std::min)(v.size() - 1, static_cast<size_t>(p * static_cast<double>(v.size() - 1) + 0.5));
     std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(idx), v.end());
     return v[idx];
@@ -447,7 +451,13 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
                                               int trackMul, bool relock)
 {
     TrackLockStepResult out;
+    if (mtpUs.empty() || periodNs == 0 || trackMul <= 0) {
+        return out;  // 沒有樣本或週期不合法：不推進狀態、不改相位，也不做 lateN／size 的除法
+    }
     const int64_t T = static_cast<int64_t>(periodNs) / trackMul;
+    if (T <= 0) {
+        return out;
+    }
     const uint32_t jumpUs = static_cast<uint32_t>(T / 2000);  // 半個樣本間隔（µs）
     const int64_t kStepNs = 250000;
     const uint32_t p50 = trackPctUs(mtpUs, 0.50);

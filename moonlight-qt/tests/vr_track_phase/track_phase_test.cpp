@@ -252,6 +252,35 @@ std::vector<uint32_t> flatMtp(uint32_t us, size_t n = 144)
     return std::vector<uint32_t>(n, us);
 }
 
+void testEmptyAndInvalidInput()
+{
+    // 空視窗、週期 0、trackMul 0 都不可以推進狀態或除 0；原本 lateN／mtpUs.size() 會變 NaN 並把基準清成 0。
+    TrackPhaseLockState st;
+    st.warm = 20;
+    st.mode = 0;
+    st.phaseNs = 1234;
+    st.lastGoodNs = 1000;
+    st.prevMtpUs = 47300;
+    st.lateSum = 1.5;
+    st.lateN = 7;
+    st.bigRun = 0;
+    auto r = trackPhaseLockStep(st, {}, 6944444, 4, true);
+    CHECK(!r.applyPhase && r.event.kind == TrackLockEventKind::None, "empty window does nothing");
+    CHECK(st.mode == 0 && st.phaseNs == 1234 && st.lastGoodNs == 1000 && st.prevMtpUs == 47300,
+          "empty window keeps phase state");
+    CHECK(st.lateN == 7 && st.lateSum == 1.5 && st.warm == 20, "empty window keeps counters");
+    r = trackPhaseLockStep(st, flatMtp(47300), 0, 4, false);
+    CHECK(!r.applyPhase && st.phaseNs == 1234 && st.prevMtpUs == 47300 && st.lateN == 7, "zero period does nothing");
+    r = trackPhaseLockStep(st, flatMtp(47300), 6944444, 0, false);
+    CHECK(!r.applyPhase && st.phaseNs == 1234 && st.prevMtpUs == 47300 && st.lateN == 7, "zero trackMul does nothing");
+    r = trackPhaseLockStep(st, flatMtp(47300), 2, 4, false);
+    CHECK(!r.applyPhase && st.phaseNs == 1234 && st.prevMtpUs == 47300 && st.lateN == 7, "sub-sample period does nothing");
+    CHECK(trackWrapNs(5, 0) == 0 && trackWrapNs(-5, 0) == 0, "wrap with zero period returns zero");
+    const std::vector<uint32_t> one = {41000};
+    CHECK(trackPctUs(one, 0.5) == 41000 && trackPctUs(one, -1.0) == 41000 && trackPctUs(one, 2.0) == 41000,
+          "pct clamps p and handles one sample");
+}
+
 void testStateMachine()
 {
     const uint64_t periodNs = 6944444;
@@ -559,6 +588,7 @@ void testSimulation()
 int main()
 {
     testPureDecisions();
+    testEmptyAndInvalidInput();
     testStateMachine();
     testSimulation();
     if (g_Fail == 0) {
