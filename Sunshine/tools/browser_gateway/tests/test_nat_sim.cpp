@@ -72,7 +72,7 @@ namespace {
   struct policy_t {
     bool keep_early {false};       ///< 修正前：offer 之前收到的閘道候選會被清掉
     bool candidate_grace {false};  ///< 修正前：answer 後固定 5 秒，候選晚到也不等
-    bool gateway_prflx {false};    ///< 修正前：閘道不從對方送來的封包學 prflx 候選
+    bool gateway_prflx {true};     ///< 閘道從驗證過的 STUN 請求學對方位址（libjuice agent_dispatch_stun；固定埠時用 ufrag 認人）
     std::array<uint64_t, 2> host_stun_ms {60, 60};  ///< 主機每次重試輪替一家 STUN（第 0/1 家）
     uint64_t browser_stun_ms {60};  ///< 瀏覽器同時問兩家 STUN
     bool unlimited_deadline {false};
@@ -767,7 +767,7 @@ namespace {
     policy_t p;
     p.keep_early = true;
     p.candidate_grace = true;
-    p.gateway_prflx = false;
+    p.gateway_prflx = true;
     return p;
   }
 
@@ -875,7 +875,12 @@ int main(int argc, char **argv) {
   CHECK(!at(profile_e::sym_inc, profile_e::sym_rand).theory);
   CHECK(at(profile_e::v6fw, profile_e::v6fw).theory);
   CHECK(at(profile_e::v6fw, profile_e::v6fw).ok_direct);  // 先到的閘道候選要留著，瀏覽器才送得出 IPv6 探測
-  CHECK(!at(profile_e::none, profile_e::sym_inc).ok_direct);  // 閘道沒有 peer-reflexive
+  CHECK(at(profile_e::none, profile_e::sym_inc).ok_direct);  // 來源埠跟 srflx 不同，靠閘道從封包學到的位址回應
+  CHECK(at(profile_e::none, profile_e::sym_rand).ok_direct);
+  CHECK(at(profile_e::hairpin, profile_e::mdns).ok_tunnel);  // 只有 .local 名稱也一樣
+  for (const auto &[key, r] : results) {
+    CHECK(!r.theory || (r.ok_direct && r.ok_tunnel));  // 理論可通的都要打得通
+  }
   CHECK(!at(profile_e::v6fw, profile_e::home).theory);
   CHECK(!at(profile_e::home, profile_e::v6fw).theory);
 
