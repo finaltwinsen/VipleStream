@@ -119,6 +119,29 @@ test('WebRTC 接上三秒沒有畫面就退回', () => {
   assert.equal(rules.rtcPictureMissing(true, 3000, null, 2, 3000), false);
 });
 
+test('觸控板：一指移動、輕點左鍵、兩指輕點右鍵、拖曳與門檻', () => {
+  assert.equal(rules.padClickButton(1), 1);
+  assert.equal(rules.padClickButton(2), 3);
+  assert.equal(rules.padClickButton(3), 2);
+  assert.equal(rules.padClickButton(4), 0);
+  assert.equal(rules.padClickOk(false, 14, 350), true);
+  assert.equal(rules.padClickOk(false, 15, 350), false);
+  assert.equal(rules.padClickOk(false, 14, 351), false);
+  assert.equal(rules.padClickOk(true, 0, 10), false);
+  assert.equal(rules.padSlopSkip(5.9, 199), true);
+  assert.equal(rules.padSlopSkip(6, 100), false);
+  assert.equal(rules.padSlopSkip(1, 200), false);
+  assert.equal(rules.padDragStart({ t: 100, x: 0, y: 0 }, 30, 40, 200), true, '280ms、60px 內');
+  assert.equal(rules.padDragStart({ t: 100, x: 0, y: 0 }, 30, 40, 381), false);
+  assert.equal(rules.padDragStart({ t: 100, x: 0, y: 0 }, 60, 0, 200), false);
+  assert.equal(rules.padDragStart(null, 0, 0, 0), false);
+  assert.equal(rules.padGain(0, 0), 1);
+  assert.ok(Math.abs(rules.padGain(13, 0) - 1.9) < 1e-9);
+  assert.ok(Math.abs(rules.padGain(100, 0) - 2.8) < 1e-9, '加速有上限');
+  assert.equal(rules.padWheelStep(7.9), 0);
+  assert.equal(rules.padWheelStep(-8.2), -8);
+});
+
 test('RTCPeerConnection 能力要功能偵測，不收就退回 MSE', () => {
   const old = { RTCPeerConnection: { prototype: { setRemoteDescription() {}, createAnswer() {}, setLocalDescription() {} } }, MediaStream: function () {} };
   assert.equal(rules.rtcCanUse(old), false, '沒有 ontrack');

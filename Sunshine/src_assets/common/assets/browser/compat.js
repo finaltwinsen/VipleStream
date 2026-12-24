@@ -34,11 +34,23 @@
   var RTC_NO_PICTURE_MS = 3000; // 接上這麼久還沒有任何一張畫面就退回 MSE
   var RTC_PROMOTE_TICKS = 2;
   var TICK_MS = 250;
+  var TOUCH_DOT_MS = 200;
+  var MOUSE_AFTER_TOUCH_MS = 800; // 觸控後瀏覽器補送的模擬滑鼠事件忽略這麼久
+  var PAD_TAP_MS = 280;
+  var PAD_TAP_DIST = 60;
+  var PAD_SLOP = 6;
+  var PAD_SLOP_MS = 200;
+  var PAD_CLICK_TRAVEL = 14;
+  var PAD_CLICK_MS = 350;
+  var PAD_WHEEL_GAIN = 3.2;
+  var PAD_WHEEL_MIN = 8;
   var ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
   var MAX_DUR_US = 100000;
   var GOP_MS = 20000; // 這麼久、或收了這麼多還沒有新的關鍵幀就要一張：舊的影片只能從關鍵幀切斷
   var GOP_BYTES = 12e6;
   var now = function () { return performance.now(); };
+  var raf = window.requestAnimationFrame ? function (f) { return window.requestAnimationFrame(f); } : function (f) { return setTimeout(f, 16); };
+  var caf = window.cancelAnimationFrame ? function (id) { window.cancelAnimationFrame(id); } : function (id) { clearTimeout(id); };
   var clamp = function (v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; };
 
   // 不依賴瀏覽器的小判斷，給單元測試直接呼叫（window.vipleCompatRules）
@@ -87,6 +99,20 @@
     if (typeof painted === 'number') return painted <= 0;
     return !(good > 0);
   }
+  function padDragStart(last, x, y, t) {
+    if (!last) return false;
+    var dx = x - last.x;
+    var dy = y - last.y;
+    return t - last.t < PAD_TAP_MS && dx * dx + dy * dy < PAD_TAP_DIST * PAD_TAP_DIST;
+  }
+  function padClickButton(fingers) { return fingers === 1 ? 1 : fingers === 2 ? 3 : fingers === 3 ? 2 : 0; }
+  function padClickOk(cancelled, travel, elapsed) { return !cancelled && travel <= PAD_CLICK_TRAVEL && elapsed <= PAD_CLICK_MS; }
+  function padSlopSkip(travel, elapsed) { return travel < PAD_SLOP && elapsed < PAD_SLOP_MS; }
+  function padGain(dx, dy) {
+    var speed = Math.sqrt(dx * dx + dy * dy);
+    return 1 + Math.min(1.8, Math.max(0, speed - 3) * 0.09);
+  }
+  function padWheelStep(v) { return Math.abs(v) >= PAD_WHEEL_MIN ? Math.trunc(v) : 0; }
   /** 真的畫到螢幕上的張數；mozPaintedFrames 最準，沒有才退回 getVideoPlaybackQuality */
   function displayedFrames(v) {
     if (!v) return null;
@@ -274,11 +300,12 @@
     code.focus();
   }
 
-  var settings = { h: 720, fps: 60 };
+  var settings = { h: 720, fps: 60, touch: 'direct' };
   try {
     var kept = JSON.parse(localStorage.getItem('viple.compat')) || {};
     if (kept.h === 1080) settings.h = 1080;
     if (kept.fps === 30) settings.fps = 30;
+    if (kept.touch === 'pad' || kept.touch === 'direct') settings.touch = kept.touch;
   } catch (e) { /* 用預設值 */ }
 
   function choice(label, key, options) {
@@ -328,6 +355,7 @@
           h('div.sets', null, [
             choice(t('sRes'), 'h', [[720, '720p'], [1080, '1080p']]),
             choice(t('sFps'), 'fps', [[30, '30'], [60, '60']]),
+            choice(t('sTouch'), 'touch', [['direct', t('sTouchDirect')], ['pad', t('sTouchPad')]]),
           ]),
           apps.length ? h('div.grid', null, apps) : h('p', null, t('noApps')),
         ]));
@@ -807,15 +835,23 @@
   var STANDARD = [0x1000, 0x2000, 0x4000, 0x8000, 0x100, 0x200, 0, 0, 0x20, 0x10, 0x40, 0x80, 1, 2, 4, 8, 0x400];
   var RAW = [0x1000, 0x2000, 0x4000, 0x8000, 0x100, 0x200, 0x20, 0x10, 0x400, 0x40, 0x80];
 
-  function Input(surface, video, send, leave) {
+  function Input(surface, video, send, leave, hooks) {
     var self = this;
     this.surface = surface;
     this.video = video;
     this.send = send;
+    this.hooks = hooks || {};
     this.live = false;
     this.off = [];
     this.pads = {};
     this.touches = {};
+    this.counts = { touch: 0, mouse: 0, key: 0 };
+    this.lastTouchAt = -1e9;
+    this.source = ''; // 實際收到的是 touch 還是 pointer 事件；兩種都送時只用先到的那種
+    this.pad = {
+      pts: {}, count: 0, fingers: 0, travel: 0, downAt: 0, lastTap: null, dragging: false,
+      dx: 0, dy: 0, sx: 0, sy: 0, scale: 1, held: {}, clickTimers: [], raf: 0,
+    };
     var on = function (el, name, fn) {
       el.addEventListener(name, fn, { passive: false });
       self.off.push(function () { el.removeEventListener(name, fn, { passive: false }); });
@@ -835,6 +871,8 @@
     this.moveTimer = setInterval(function () { if (self.live) flushMove(); }, 8);
     var typing = function (e) { return e.target && e.target.tagName === 'INPUT'; };
     on(surface, 'mousemove', function (e) {
+      if (self.mouseIgnored(e)) return;
+      self.seen('mouse');
       if (!self.live) return;
       if (document.pointerLockElement === surface) { rel.x += e.movementX; rel.y += e.movementY; return; }
       move = self.point(0x11, e.clientX, e.clientY);
@@ -850,10 +888,21 @@
       v.setUint8(2, down ? 1 : 0);
       send(v.buffer);
     };
-    on(surface, 'mousedown', function (e) { press(e, true); });
-    on(window, 'mouseup', function (e) { if (e.target === surface || e.target === self.video || document.pointerLockElement === surface) press(e, false); });
+    on(surface, 'mousedown', function (e) {
+      if (self.mouseIgnored(e)) return;
+      self.seen('mouse');
+      press(e, true);
+    });
+    on(window, 'mouseup', function (e) {
+      if (e.target !== surface && e.target !== self.video && document.pointerLockElement !== surface) return;
+      if (self.mouseIgnored(e)) return;
+      self.seen('mouse');
+      press(e, false);
+    });
     on(surface, 'contextmenu', function (e) { e.preventDefault(); });
     on(surface, 'wheel', function (e) {
+      if (self.mouseIgnored(e)) return;
+      self.seen('mouse');
       if (!self.live) return;
       e.preventDefault();
       var unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 120 : 1.2;
@@ -864,6 +913,7 @@
     });
     var key = function (e, down) {
       if (typing(e)) return;
+      self.seen('key');
       if (down && e.ctrlKey && e.altKey && e.shiftKey && (e.code === 'KeyQ' || e.keyCode === 81)) { e.preventDefault(); leave(); return; }
       if (e.keyCode === 461 || e.keyCode === 10009) { if (down) leave(); return; } // 電視遙控器的「返回」
       var vk = keyVk(e);
@@ -879,41 +929,248 @@
     };
     on(document, 'keydown', function (e) { key(e, true); });
     on(document, 'keyup', function (e) { key(e, false); });
-    var touch = function (ev) {
-      return function (e) {
-        if (!self.live) return;
-        e.preventDefault();
-        [].forEach.call(e.changedTouches, function (p) {
-          var id = self.touches[p.identifier];
-          if (ev === 1) {
-            for (id = 0; ; id++) {
-              var used = false;
-              for (var k in self.touches) if (self.touches[k] === id) used = true;
-              if (!used) break;
-            }
-            self.touches[p.identifier] = id;
+    if ('ontouchstart' in window || typeof window.TouchEvent === 'function') {
+      var touch = function (ev) {
+        return function (e) {
+          self.lastTouchAt = now();
+          if (self.source === 'pointer') { e.preventDefault(); return; }
+          self.source = 'touch';
+          self.seen('touch');
+          if (!self.live) return;
+          e.preventDefault();
+          var t = now();
+          var list = e.changedTouches || [];
+          for (var i = 0; i < list.length; i++) {
+            var p = list[i];
+            if (ev === 1) self.touchDown(p.identifier, p.clientX, p.clientY, t);
+            else if (ev === 3) self.touchMove(p.identifier, p.clientX, p.clientY, t);
+            else if (ev === 2) self.touchUp(p.identifier, p.clientX, p.clientY, t, false);
+            else self.touchUp(p.identifier, p.clientX, p.clientY, t, true);
           }
-          if (id === undefined) return;
-          var at = self.point(0x11, p.clientX, p.clientY);
-          var v = msg(8, 0x15);
-          v.setUint8(1, ev);
-          v.setUint8(2, id);
-          v.setUint32(3, new DataView(at).getUint32(1, true), true);
-          v.setUint8(7, ev === 2 || ev === 4 ? 0 : 255);
-          send(v.buffer);
-          if (ev === 2 || ev === 4) delete self.touches[p.identifier];
-        });
+        };
       };
-    };
-    on(surface, 'touchstart', touch(1));
-    on(surface, 'touchmove', touch(3));
-    on(surface, 'touchend', touch(2));
-    on(surface, 'touchcancel', touch(4));
+      on(surface, 'touchstart', touch(1));
+      on(surface, 'touchmove', touch(3));
+      on(surface, 'touchend', touch(2));
+      on(surface, 'touchcancel', touch(4));
+    }
+    if (window.PointerEvent) {
+      var pointer = function (ev) {
+        return function (e) {
+          if (e.pointerType === 'mouse') return;
+          self.lastTouchAt = now();
+          if (self.source === 'touch') { e.preventDefault(); return; }
+          self.source = 'pointer';
+          self.seen('pointer');
+          if (!self.live) return;
+          e.preventDefault();
+          var t = now();
+          if (ev === 1) {
+            try { surface.setPointerCapture(e.pointerId); } catch (x) { /* 不支援 */ }
+            self.touchDown(e.pointerId, e.clientX, e.clientY, t);
+          } else if (ev === 3) self.touchMove(e.pointerId, e.clientX, e.clientY, t);
+          else if (ev === 2) self.touchUp(e.pointerId, e.clientX, e.clientY, t, false);
+          else self.touchUp(e.pointerId, e.clientX, e.clientY, t, true);
+        };
+      };
+      on(surface, 'pointerdown', pointer(1));
+      on(surface, 'pointermove', pointer(3));
+      on(surface, 'pointerup', pointer(2));
+      on(surface, 'pointercancel', pointer(4));
+    }
     var release = function () { if (self.live) self.release(); };
     on(window, 'blur', release);
     on(document, 'visibilitychange', function () { if (document.hidden) release(); });
     this.padTimer = setInterval(function () { if (self.live && !document.hidden) self.poll(); }, 16);
   }
+  Input.prototype.seen = function (kind) {
+    if (kind === 'touch' || kind === 'pointer') this.counts.touch++;
+    else if (kind === 'mouse') this.counts.mouse++;
+    else if (kind === 'key') this.counts.key++;
+    if (this.hooks.onInput) this.hooks.onInput(kind, this.live ? 1 : 0);
+  };
+  Input.prototype.mouseIgnored = function (e) {
+    if (e && e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents) return true;
+    return now() - this.lastTouchAt < MOUSE_AFTER_TOUCH_MS;
+  };
+  Input.prototype.mode = function () { return this.hooks.mode ? this.hooks.mode() : 'direct'; };
+  Input.prototype.dot = function (x, y) {
+    var d = document.createElement('div');
+    d.className = 'tap';
+    d.style.left = x + 'px';
+    d.style.top = y + 'px';
+    this.surface.appendChild(d);
+    setTimeout(function () { if (d.parentNode) d.parentNode.removeChild(d); }, TOUCH_DOT_MS);
+  };
+  Input.prototype.touchDown = function (id, x, y, t) {
+    if (this.mode() === 'pad') {
+      this.pad.scale = this.padScale();
+      this.padDown(id, x, y, t);
+      return;
+    }
+    if (this.touches[id] !== undefined) return;
+    var nid = 0;
+    for (;; nid++) {
+      var used = false;
+      for (var k in this.touches) if (this.touches[k] === nid) used = true;
+      if (!used) break;
+    }
+    this.touches[id] = nid;
+    this.sendTouch(1, nid, x, y, 255);
+    this.dot(x, y);
+  };
+  Input.prototype.touchMove = function (id, x, y, t) {
+    if (this.mode() === 'pad') { this.padMove(id, x, y, t); return; }
+    if (this.touches[id] === undefined) return;
+    this.sendTouch(3, this.touches[id], x, y, 255);
+  };
+  Input.prototype.touchUp = function (id, x, y, t, cancelled) {
+    if (this.mode() === 'pad') { this.padUp(id, x, y, t, cancelled); return; }
+    var nid = this.touches[id];
+    if (nid === undefined) return;
+    this.sendTouch(cancelled ? 4 : 2, nid, x, y, 0);
+    delete this.touches[id];
+  };
+  Input.prototype.sendTouch = function (ev, id, x, y, pressure) {
+    var at = this.point(0x11, x, y);
+    var v = msg(8, 0x15);
+    v.setUint8(1, ev);
+    v.setUint8(2, id);
+    v.setUint32(3, new DataView(at).getUint32(1, true), true);
+    v.setUint8(7, pressure);
+    this.send(v.buffer);
+  };
+  Input.prototype.padScale = function () {
+    var r = this.video.getBoundingClientRect();
+    var vw = this.video.videoWidth || 16;
+    var vh = this.video.videoHeight || 9;
+    var s = Math.min(r.width / vw, r.height / vh);
+    var cw = vw * s;
+    return cw > 0 ? Math.max(1, vw / cw) : 1;
+  };
+  Input.prototype.padFlushLater = function () {
+    var self = this;
+    var p = this.pad;
+    if (p.raf) return;
+    p.raf = raf(function () { p.raf = 0; self.padFlush(); });
+  };
+  Input.prototype.padFlush = function () {
+    var p = this.pad;
+    if (p.raf) { caf(p.raf); p.raf = 0; }
+    var dx = Math.trunc(p.dx);
+    var dy = Math.trunc(p.dy);
+    if (dx || dy) {
+      p.dx -= dx;
+      p.dy -= dy;
+      var v = msg(5, 0x10);
+      v.setInt16(1, clamp(dx, -32768, 32767), true);
+      v.setInt16(3, clamp(dy, -32768, 32767), true);
+      this.send(v.buffer);
+    }
+    var sy = padWheelStep(p.sy);
+    var sx = padWheelStep(p.sx);
+    if (sy || sx) {
+      p.sy -= sy;
+      p.sx -= sx;
+      var w = msg(5, 0x13);
+      w.setInt16(1, clamp(sy, -32768, 32767), true);
+      w.setInt16(3, clamp(sx, -32768, 32767), true);
+      this.send(w.buffer);
+    }
+  };
+  Input.prototype.padButton = function (b, down) {
+    var p = this.pad;
+    if (!b || down === !!p.held[b]) return;
+    this.padFlush();
+    if (down) p.held[b] = true;
+    else delete p.held[b];
+    var v = msg(3, 0x12);
+    v.setUint8(1, b);
+    v.setUint8(2, down ? 1 : 0);
+    this.send(v.buffer);
+  };
+  Input.prototype.padClick = function (b) {
+    var self = this;
+    this.padButton(b, true);
+    var timer = setTimeout(function () {
+      var list = self.pad.clickTimers;
+      var i = list.indexOf(timer);
+      if (i >= 0) list.splice(i, 1);
+      if (self.live) self.padButton(b, false);
+    }, 40);
+    this.pad.clickTimers.push(timer);
+  };
+  Input.prototype.padDown = function (id, x, y, t) {
+    var p = this.pad;
+    if (p.pts[id]) return;
+    if (p.count === 0) {
+      p.fingers = 0;
+      p.travel = 0;
+      p.downAt = t;
+      var last = p.lastTap;
+      if (padDragStart(last, x, y, t)) {
+        p.dragging = true;
+        this.padButton(1, true);
+      }
+      p.lastTap = null;
+    }
+    p.pts[id] = { x: x, y: y };
+    p.count++;
+    if (p.count > p.fingers) p.fingers = p.count;
+  };
+  Input.prototype.padMove = function (id, x, y, t) {
+    var p = this.pad;
+    var pt = p.pts[id];
+    if (!pt) return;
+    var dx = x - pt.x;
+    var dy = y - pt.y;
+    pt.x = x;
+    pt.y = y;
+    p.travel += Math.sqrt(dx * dx + dy * dy);
+    if (padSlopSkip(p.travel, t - p.downAt)) return;
+    if (p.count === 1 && p.fingers === 1) {
+      var gain = padGain(dx, dy);
+      p.dx += dx * gain * p.scale;
+      p.dy += dy * gain * p.scale;
+    } else if (p.count >= 2) {
+      p.sy += (dy * PAD_WHEEL_GAIN) / p.count;
+      p.sx -= (dx * PAD_WHEEL_GAIN) / p.count;
+    }
+    this.padFlushLater();
+  };
+  Input.prototype.padUp = function (id, x, y, t, cancelled) {
+    var p = this.pad;
+    if (!p.pts[id]) return;
+    delete p.pts[id];
+    p.count--;
+    if (p.count) return;
+    this.padFlush();
+    if (p.dragging) {
+      p.dragging = false;
+      this.padButton(1, false);
+      return;
+    }
+    if (!padClickOk(cancelled, p.travel, t - p.downAt)) return;
+    var b = padClickButton(p.fingers);
+    if (!b) return;
+    this.padClick(b);
+    if (b === 1) p.lastTap = { t: t, x: x, y: y };
+  };
+  Input.prototype.padReset = function () {
+    var p = this.pad;
+    if (p.raf) { caf(p.raf); p.raf = 0; }
+    for (var i = 0; i < p.clickTimers.length; i++) clearTimeout(p.clickTimers[i]);
+    p.clickTimers = [];
+    p.pts = {};
+    p.count = 0;
+    p.fingers = 0;
+    p.travel = 0;
+    p.downAt = 0;
+    p.lastTap = null;
+    p.dragging = false;
+    p.dx = p.dy = p.sx = p.sy = 0;
+    p.held = {};
+  };
   /** 視窗座標 → 畫面內容裡的位置（不含黑邊） */
   Input.prototype.point = function (type, x, y) {
     var r = this.video.getBoundingClientRect();
@@ -928,6 +1185,7 @@
   Input.prototype.release = function () {
     this.send(msg(1, 0x18).buffer);
     this.touches = {};
+    this.padReset();
     for (var k in this.pads) this.pads[k].sig = '';
   };
   Input.prototype.setLive = function (on) {
@@ -982,6 +1240,7 @@
       }
       if (this.pads[k].sig === sig) continue;
       this.pads[k].sig = sig;
+      this.seen('pad');
       var v = msg(17, 0x16);
       v.setUint8(1, Number(k));
       v.setUint8(2, mask);
@@ -1033,6 +1292,21 @@
     field.onkeydown = function (e) { if (e.keyCode === 13) sendText(); };
     var textbar = h('div.textbar', null, [field, button(t('textSend'), 'primary', sendText)]);
     textbar.hidden = true;
+    var touchBtn = button('', '', function () {
+      var next = settings.touch === 'pad' ? 'direct' : 'pad';
+      if (input) input.release();
+      settings.touch = next;
+      try { localStorage.setItem('viple.compat', JSON.stringify(settings)); } catch (e) { /* 只在這次有效 */ }
+      paintTouch();
+      surface.focus();
+    });
+    var paintTouch = function () {
+      var pad = settings.touch === 'pad';
+      touchBtn.textContent = t(pad ? 'sTouchPad' : 'sTouchDirect');
+      touchBtn.setAttribute('aria-label', t('sTouch'));
+      touchBtn.setAttribute('aria-pressed', String(pad));
+    };
+    paintTouch();
     var tools = h('nav.tools', null, [
       button(t('tbLeave'), 'danger', function () { finish(); }),
       button(t('leaveQuit'), '', function () { finish('', true); }),
@@ -1040,6 +1314,7 @@
         textbar.hidden = !textbar.hidden;
         if (textbar.hidden) surface.focus(); else field.focus();
       }),
+      touchBtn,
       surface.requestPointerLock ? button(t('tbMouse'), '', function () { surface.focus(); surface.requestPointerLock(); }) : null,
       button(t('tbFull'), '', function () { toggleFull(); surface.focus(); }),
     ]);
@@ -1065,16 +1340,22 @@
     var mseFrames = 0;
     var mseDropped = 0;
     var keyAsks = 0;
+    var firstInput = '';
     var via = 'ws';
     var shown = video;
     var fbActive = false;
     var lastStats = null;
     var lastStatsAt = 0;
     var rtcOnGateway = false; // 閘道目前把畫面算在 WebRTC 這條上（收到 rtcoff 才清掉）
+    var lastTickAt = 0;
+    var busyMax = 0;
     var reportAt = now();
     var reportDisp = 0;
     var reportRecv = 0;
     var reportKeys = 0;
+    var reportTouch = 0;
+    var reportMouse = 0;
+    var reportKey = 0;
     var sampleDisp = null;
     var sampleShown = null;
     var sampleRecv = 0;
@@ -1095,6 +1376,11 @@
       if (!ws || ws.readyState !== 1) return;
       keyAsks++;
       json({ t: 'idr' });
+    }
+    function sawInput(kind, live) {
+      if (firstInput) return;
+      firstInput = kind;
+      note('compat input first=' + kind + ' live=' + live);
     }
     function wake() {
       sound.resume();
@@ -1128,9 +1414,16 @@
       },
       broken: function () { finish(t('decodeFail')); },
     });
-    var input = new Input(surface, video, function (b) { if (ws && ws.readyState === 1) ws.send(b); }, function () { finish(); });
+    var input = new Input(surface, video, function (b) { if (ws && ws.readyState === 1) ws.send(b); }, function () { finish(); }, {
+      mode: function () { return settings.touch; },
+      onInput: sawInput,
+    });
     surface.addEventListener('mousemove', wake);
+    surface.addEventListener('mousedown', wake);
     surface.addEventListener('touchstart', wake);
+    if (window.PointerEvent) {
+      surface.addEventListener('pointerdown', function (e) { if (e.pointerType !== 'mouse') wake(); });
+    }
     var onVisible = function () { if (!document.hidden) askKey(); };
     document.addEventListener('visibilitychange', onVisible);
 
@@ -1690,9 +1983,14 @@
       sampleVia = via;
     }
     var tick = setInterval(function () {
+      var n = now();
+      if (lastTickAt && !document.hidden) {
+        var stall = n - lastTickAt - TICK_MS;
+        if (stall > busyMax) busyMax = stall;
+      }
+      lastTickAt = n;
       sampleStats();
       if (!ws) return;
-      var n = now();
       if (ws.readyState !== 1) {
         if (n - lastRx > CONNECT_MS) lost('timeout');
         return;
@@ -1710,11 +2008,14 @@
       sampleStats();
       var at = now();
       var secs = Math.max(0.001, (at - reportAt) / 1000);
+      var counts = input ? input.counts : { touch: 0, mouse: 0, key: 0 };
       var line = 'compat shown=' + shown.videoWidth + 'x' + shown.videoHeight + ' frames=' + last.dec + ' dropped=' + last.drop
         + ' lag=' + Math.round((player.lag || 0) * 1000) + ' keep=' + Math.round(player.keep * 1000)
         + ' via=' + (via === 'rtc' ? 'rtc' : 'mse')
         + ' fps=' + Math.round(reportDisp / secs) + ' recv=' + reportRecv + ' keys=' + (keyAsks - reportKeys)
-        + ' q=' + player.queue.length + ' rtt=' + Math.round(rtt);
+        + ' q=' + player.queue.length + ' rtt=' + Math.round(rtt)
+        + ' touch=' + (counts.touch - reportTouch) + ' mouse=' + (counts.mouse - reportMouse) + ' key=' + (counts.key - reportKey)
+        + ' busy=' + Math.round(busyMax);
       if (via === 'rtc') {
         if (typeof rtc.stats.jb === 'number') line += ' jb=' + rtc.stats.jb;
         if (typeof rtc.stats.framesDropped === 'number') line += ' framesDropped=' + rtc.stats.framesDropped;
@@ -1724,6 +2025,10 @@
       reportDisp = 0;
       reportRecv = 0;
       reportKeys = keyAsks;
+      reportTouch = counts.touch;
+      reportMouse = counts.mouse;
+      reportKey = counts.key;
+      busyMax = 0;
     }, 30000);
 
     /** text＝要告訴使用者的原因；quiet＝呼叫的人自己接著換畫面 */
@@ -1767,6 +2072,8 @@
     stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
     rtcPictureMissing: rtcPictureMissing,
+    padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
+    padGain: padGain, padWheelStep: padWheelStep,
   };
   loading();
   loadText(boot);
