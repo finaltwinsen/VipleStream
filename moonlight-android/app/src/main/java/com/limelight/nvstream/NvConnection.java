@@ -38,6 +38,7 @@ import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.FlatFrucLaunch;
 import com.limelight.nvstream.http.HostHttpResponseException;
+import com.limelight.nvstream.http.HostPunchRunner;
 import com.limelight.utils.LaunchFailure;
 import com.limelight.nvstream.http.LimelightCryptoProvider;
 import com.limelight.nvstream.http.NvApp;
@@ -77,6 +78,8 @@ public class NvConnection {
     private volatile boolean usedRelay = false;
     // §REVIEW-1223 R8 M1：這一場的 /launch（不是 /resume）主機回成功的時刻（elapsedRealtime）；0＝沒有
     private volatile long freshLaunchElapsed = 0;
+    // §TS-PUNCH：Tailscale 主機位址開場時在背景請主機打洞；不持有 Activity，stop() 立刻取消。
+    private final HostPunchRunner hostPunch;
 
     public NvConnection(Context appContext, ComputerDetails.AddressTuple host, int httpsPort, String uniqueId, StreamConfiguration config, LimelightCryptoProvider cryptoProvider, X509Certificate serverCert)
     {
@@ -89,6 +92,8 @@ public class NvConnection {
         this.context.httpsPort = httpsPort;
         this.context.streamConfig = config;
         this.context.serverCert = serverCert;
+        this.hostPunch = new HostPunchRunner(context.serverAddress.address,
+                context.serverAddress.port, context.httpsPort, uniqueId, serverCert, cryptoProvider);
 
         // This is unique per connection
         this.context.riKey = generateRiAesKey();
@@ -296,6 +301,7 @@ public class NvConnection {
 
     public void stop() {
         stopRequested = true;  // §REVIEW-1104：start 執行緒拿到 permit 後會看這個旗標
+        hostPunch.stop();  // §TS-PUNCH：使用者取消或離開時立刻停掉背景打洞請求
         synchronized (releaseLock) {
             if (startThreadActive && lateCancelTicket == null) {
                 lateCancelTicket = SessionReleaseGate.SHARED.open(context.serverCert,
@@ -1156,6 +1162,7 @@ public class NvConnection {
                 try {
                     runStart();
                 } finally {
+                    hostPunch.stop();  // §TS-PUNCH：場次建立、開場失敗或離開，都不再叫
                     finishStartThread();
                 }
             }
@@ -1172,6 +1179,10 @@ public class NvConnection {
                 if (!waitForPreviousRelease()) {
                     return;
                 }
+
+                // §TS-PUNCH：主機位址是 Tailscale（100.64.0.0/10 或 fd7a:115c:a1e0::/48）時，
+                // 開場（/serverinfo、/launch）的同時在背景請主機先打一輪洞；不等結果、不影響開場。
+                hostPunch.start();
 
                 try {
                     if (!startApp()) {

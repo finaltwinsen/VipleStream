@@ -56,6 +56,7 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.vr.VrLaunchConfig;
 import com.limelight.nvstream.vr.VrSessionInfo;
 
+import okhttp3.Call;
 import okhttp3.ConnectionPool;
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -851,6 +852,72 @@ public class NvHTTP {
             }
             
             throw e;
+        }
+    }
+
+    /**
+     * §TS-PUNCH：開場前請主機立刻對這條連線的來源位址打一輪洞（GET /viple/tspunch，不帶參數）。
+     * 用跟 /launch 同一套釘選憑證與 client cert 的 HTTPS，但自己一顆短逾時 OkHttpClient；
+     * 每次呼叫端都建獨立的 NvHTTP，不會跟 /launch 共用被鎖住的物件。gate 讓呼叫端在送出前後登記
+     * 正在跑的 Call，取消時可以直接 cancel()。不印 URL／位址。
+     */
+    public interface HostPunchCallGate {
+        /** 回 false＝已經停止，不要送出這個請求。 */
+        boolean beforeExecute(Call call);
+
+        /** 請求已結束（或沒送出），之後不必再取消這個 Call。 */
+        void afterExecute(Call call);
+    }
+
+    String requestHostPunch(int connectTimeoutMs, int readTimeoutMs, int callTimeoutMs,
+                            HostPunchCallGate gate) throws IOException {
+        if (httpsPort <= 0) {
+            throw new IOException("HTTPS port unknown");
+        }
+        HttpUrl httpsUrl = new HttpUrl.Builder()
+                .scheme("https")
+                .host(baseUrlHttp.host())
+                .port(httpsPort)
+                .build();
+        OkHttpClient shortClient = httpClientLongConnectTimeout.newBuilder()
+                .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
+                .build();
+        Request request = new Request.Builder()
+                .url(httpsUrl.newBuilder().addPathSegments("viple/tspunch").build())
+                .get()
+                .build();
+        Call call = performAndroidTlsHack(shortClient).newCall(request);
+        if (gate != null && !gate.beforeExecute(call)) {
+            throw new IOException("Host punch cancelled");
+        }
+        try {
+            Response response = call.execute();
+            try {
+                X509Certificate renewed = trustManager.takeReissued();
+                if (renewed != null && PinnedCert.matches(serverCert, renewed)) {
+                    serverCert = renewed;
+                }
+                ResponseBody body = response.body();
+                if (response.isSuccessful()) {
+                    if (body == null) {
+                        return "";
+                    }
+                    return readLimited(body, MAX_RESPONSE_BYTES);
+                }
+                int code = response.code();
+                if (code == 404) {
+                    throw new FileNotFoundException("viple/tspunch");
+                }
+                throw new HostHttpResponseException(code, response.message());
+            } finally {
+                response.close();
+            }
+        } finally {
+            if (gate != null) {
+                gate.afterExecute(call);
+            }
         }
     }
 

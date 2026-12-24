@@ -3339,6 +3339,24 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - 更正舊說法：rebind 不是「只重建 UDP socket、DERP 不受影響」。tailscaled 會清掉所有 peer 已打通的直連位址，並 ping DERP、3 秒沒回就關掉重連；
   rebind 的時間點與間隔不可為了早點打通而提早或縮短。
 
+### `[VIPLE-TS-PATH]`（Android 開場前打洞，§TS-PUNCH，2026-12-24）
+`moonlight-android/app/src/main/java/com/limelight/nvstream/http/HostPunchRunner.java`、`NvConnection.java`
+
+```
+[VIPLE-TS-PATH] host punch -> Result=<started|watching|not_tailscale|rate_limited|busy|unavailable> Path=<direct|relay|unknown>
+[VIPLE-TS-PATH] host punch: this host has no /viple/tspunch (older server) - not retrying
+[VIPLE-TS-PATH] host punch failed: <例外類別|HTTP 狀態碼>
+[VIPLE-TS-PATH] host punch thread could not start: <例外類別>
+```
+
+- 只有主機位址是 Tailscale（IPv4 100.64.0.0/10、IPv6 fd7a:115c:a1e0::/48）時，在開場（`/serverinfo`、`/launch`）的同時
+  於背景叫一次 `GET /viple/tspunch`（釘選憑證的 HTTPS，2 秒連線／3 秒讀取；不等待結果、不影響開場成敗）。
+- `Path=relay` 或第一次還沒紀錄（`Path=unknown`）就每 3 秒再叫一次，直到 `Path=direct`、`Result=not_tailscale|watching|unavailable`、
+  HTTP 404、請求失敗、場次建立完成（主機自己接手）、使用者取消或開始後 30 秒。整段最多 30 秒。
+- 404 只叫這一次（舊主機沒有端點）。連線／憑證／逾時失敗也只記一行，不再重試。
+- 主機端目前只處理 IPv4：IPv6 `fd7a:` 來源會回 `Result=not_tailscale Path=unknown`，叫一次就停。
+- 這些行都不含主機位址；每場最多 30 秒。
+
 ### host log 檔與 `[VIPLE-LOG]`（2026-11-14）
 `Sunshine/src/logging.cpp`、`main.cpp`
 
