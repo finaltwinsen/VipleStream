@@ -18,14 +18,6 @@ trap 'rm -rf "$TMPDIR"' EXIT
 
 ITEMS=(
     "nv12_to_rgb.comp:kVkFrucNv12RgbSpv"
-    "motion_est.comp:kVkFrucMotionEstSpv"
-    "mv_median.comp:kVkFrucMvMedianSpv"
-    "motion_est_backward.comp:kVkFrucMotionEstBackwardSpv"
-    "rgb_downscale_half.comp:kVkFrucRgbDownscaleHalfSpv"
-    "motion_est_half_res.comp:kVkFrucMotionEstHalfResSpv"
-    "mv_uncertainty_flag.comp:kVkFrucMvUncertaintyFlagSpv"
-    "motion_est_fine4x4.comp:kVkFrucMotionEstFine4x4Spv"
-    "warp.comp:kVkFrucWarpSpv"
     "srv_warp.comp:kVkFrucSrvWarpSpv"
 )
 

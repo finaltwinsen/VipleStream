@@ -645,23 +645,8 @@ private:
     // hysteresis 避免抖動.  Env VIPLE_VKFRUC_DYNAMIC_TIER=0 完全關閉自動降階.
     std::atomic<bool> m_DynamicDualDowngrade{false};
     static constexpr int kChainRingSize = 60;
-    double             m_ChainMeanMsRing[kChainRingSize] = {};
-    int                m_ChainMeanMsRingIdx     = 0;
-    int                m_ChainMeanMsRingFilled  = 0;
     int                m_FramesAboveThreshold   = 0;
     int                m_FramesBelowThreshold   = 0;
-    // §J.3.e.2.i.41 (v1.4.105) — chain_level autotier 二次降階.
-    // 純 TRIPLE→DUAL (v1.4.84) 在 1080p60 高動 game content 下不夠救;
-    // chain compute 本身要降才能跟上 server rate. 偵測 DUAL 期間 mean
-    // > 8ms 連 30 幀 → effective level 由 s_FrucLevel 上限往下掉
-    // (3→2→1, 卸 Phase B 4×4 ME / bidirectional ME). 反向: mean
-    // < 2.5ms 連 60 幀升回, 直到回到 s_FrucLevel.
-    // sentinel -1: 第一個 chain frame 時從 env var s_FrucLevel 初始化.
-    std::atomic<int>   m_EffectiveChainLevel{-1};
-    int                m_InitialChainLevel              = -1;
-    int                m_FramesAboveChainLevelThresh    = 0;
-    int                m_FramesBelowChainLevelThresh    = 0;
-
     // §J.3.e.2.i.42 (v1.4.106) — anti-thrashing cool-down (shared 跨
     // TRIPLE↔DUAL 與 chain_level 兩 loop). 任何 downgrade 後 stamp
     // m_LastDowngradeTime; 所有 upgrade 加 (now - stamp) >= cooldownMs
@@ -742,8 +727,6 @@ private:
     // 實際上, 但保險用 atomic).
     bool computeLatencyThrottleDrop();  // 在 renderFrame top 叫. true=skip chain.
 
-    // 寫入 chain ring 與效能資訊
-    void recordChainSampleMs(double chainMs, bool reportToOverlay);
     // §FRUC-SESSION：這一張不補，直接顯示真實畫面（使用者關掉、補不了改收完整幀率、主機沒答應）。
     // 要不要補一律看這個，不要讀 m_FRUCPaused；beginRealFrame() 決定，一張之內不變。只給繪製執行緒用。
     bool passThrough() const { return !m_Interpolate; }
@@ -1148,109 +1131,17 @@ private:
     // (Reverted from per-slot in v1.3.278 — see m_SwFrucNv12Buf comment.)
     VkDescriptorSet       m_FrucNv12RgbDescSetNative = VK_NULL_HANDLE;
 
-    // 3 compute pipelines (ME / Median / Warp).  Each has own DSL because
-    // binding counts differ (ME=4, Median=2, Warp=4).
-    VkShaderModule        m_FrucMeShaderMod  = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_FrucMeDsl        = VK_NULL_HANDLE;
-    VkPipelineLayout      m_FrucMePipeLay    = VK_NULL_HANDLE;
-    VkPipeline            m_FrucMePipeline   = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucMeDescSet    = VK_NULL_HANDLE;
-
-    VkShaderModule        m_FrucMedianShaderMod = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_FrucMedianDsl       = VK_NULL_HANDLE;
-    VkPipelineLayout      m_FrucMedianPipeLay   = VK_NULL_HANDLE;
-    VkPipeline            m_FrucMedianPipeline  = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucMedianDescSet   = VK_NULL_HANDLE;
-
-    VkShaderModule        m_FrucWarpShaderMod = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_FrucWarpDsl       = VK_NULL_HANDLE;
-    VkPipelineLayout      m_FrucWarpPipeLay   = VK_NULL_HANDLE;
-    VkPipeline            m_FrucWarpPipeline  = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucWarpDescSet   = VK_NULL_HANDLE;
-
-    // §J.3.e.2.i.17 (v1.4.82) — Backward ME pipeline + buffers + descsets for
-    // bidirectional Phase A. Reuses median pipeline for bwd MV smoothing.
-    VkShaderModule        m_FrucMeBackwardShaderMod   = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_FrucMeBackwardDsl         = VK_NULL_HANDLE;
-    VkPipelineLayout      m_FrucMeBackwardPipeLay     = VK_NULL_HANDLE;
-    VkPipeline            m_FrucMeBackwardPipeline    = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucMeBackwardDescSet     = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucMedianBackwardDescSet = VK_NULL_HANDLE;
-
-    // §J.3.e.2.i.23 (v1.4.85) Pyramid — RGB ½ downscale + ½ res forward ME pipelines.
-    VkShaderModule        m_FrucDownscaleHalfShaderMod = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_FrucDownscaleHalfDsl       = VK_NULL_HANDLE;
-    VkPipelineLayout      m_FrucDownscaleHalfPipeLay   = VK_NULL_HANDLE;
-    VkPipeline            m_FrucDownscaleHalfPipeline  = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucDownscaleHalfPrevDescSet = VK_NULL_HANDLE;  // prev → halfPrev
-    VkDescriptorSet       m_FrucDownscaleHalfCurrDescSet = VK_NULL_HANDLE;  // curr → halfCurr
-    VkShaderModule        m_FrucMeHalfShaderMod = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_FrucMeHalfDsl       = VK_NULL_HANDLE;
-    VkPipelineLayout      m_FrucMeHalfPipeLay   = VK_NULL_HANDLE;
-    VkPipeline            m_FrucMeHalfPipeline  = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucMeHalfDescSet   = VK_NULL_HANDLE;
-    // §J.3.e.2.i.24 (v1.4.86) 3-stage Pyramid — ¼ res descsets (reuse same pipelines)
-    VkDescriptorSet       m_FrucDownscaleHalfPrevQuarterDescSet = VK_NULL_HANDLE;  // halfPrev → quarterPrev
-    VkDescriptorSet       m_FrucDownscaleHalfCurrQuarterDescSet = VK_NULL_HANDLE;  // halfCurr → quarterCurr
-    VkDescriptorSet       m_FrucMeQuarterDescSet                = VK_NULL_HANDLE;  // ¼ res ME
-
-    // §J.3.e.2.i.19 (v1.4.83) Phase B — uncertainty flag + 4×4 fine ME pipelines.
-    VkShaderModule        m_FrucFlagShaderMod    = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_FrucFlagDsl          = VK_NULL_HANDLE;
-    VkPipelineLayout      m_FrucFlagPipeLay      = VK_NULL_HANDLE;
-    VkPipeline            m_FrucFlagPipeline     = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucFlagDescSet      = VK_NULL_HANDLE;
-    VkShaderModule        m_FrucFine4x4ShaderMod = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_FrucFine4x4Dsl       = VK_NULL_HANDLE;
-    VkPipelineLayout      m_FrucFine4x4PipeLay   = VK_NULL_HANDLE;
-    VkPipeline            m_FrucFine4x4Pipeline  = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucFine4x4DescSet   = VK_NULL_HANDLE;
-
     // Storage buffers (DEVICE_LOCAL).  All planar fp32 R/G/B.
     VkBuffer       m_FrucPrevRgbBuf    = VK_NULL_HANDLE;
     VkDeviceMemory m_FrucPrevRgbBufMem = VK_NULL_HANDLE;
     VkBuffer       m_FrucCurrRgbBuf    = VK_NULL_HANDLE;
     VkDeviceMemory m_FrucCurrRgbBufMem = VK_NULL_HANDLE;
-    VkBuffer       m_FrucMvBuf         = VK_NULL_HANDLE;  // mvW*mvH*2 int
-    VkDeviceMemory m_FrucMvBufMem      = VK_NULL_HANDLE;
-    VkBuffer       m_FrucMvFilteredBuf = VK_NULL_HANDLE;
-    VkDeviceMemory m_FrucMvFilteredMem = VK_NULL_HANDLE;
-    VkBuffer       m_FrucPrevMvBuf     = VK_NULL_HANDLE;
-    VkDeviceMemory m_FrucPrevMvMem     = VK_NULL_HANDLE;
-    // §J.3.e.2.i.17 (v1.4.82) — Backward MV buffers.
-    VkBuffer       m_FrucMvBackwardBuf         = VK_NULL_HANDLE;
-    VkDeviceMemory m_FrucMvBackwardBufMem      = VK_NULL_HANDLE;
-    VkBuffer       m_FrucMvBackwardFilteredBuf = VK_NULL_HANDLE;
-    VkDeviceMemory m_FrucMvBackwardFilteredMem = VK_NULL_HANDLE;
-    // §J.3.e.2.i.19 (v1.4.83) Phase B — uncertainty flag buffer + fine MV buffer.
-    VkBuffer       m_FrucRefineFlagBuf         = VK_NULL_HANDLE;  // mvW*mvH uint
-    VkDeviceMemory m_FrucRefineFlagBufMem      = VK_NULL_HANDLE;
-    VkBuffer       m_FrucMvFineBuf             = VK_NULL_HANDLE;  // (mvW*2)*(mvH*2)*2 int
-    VkDeviceMemory m_FrucMvFineBufMem          = VK_NULL_HANDLE;
-
-    // §J.3.e.2.i.23 (v1.4.85) Pyramid — ½ res RGB + MV buffers.
-    VkBuffer       m_FrucPrevRgbHalfBuf        = VK_NULL_HANDLE;  // (W/2)*(H/2)*3*fp32
-    VkDeviceMemory m_FrucPrevRgbHalfBufMem     = VK_NULL_HANDLE;
-    VkBuffer       m_FrucCurrRgbHalfBuf        = VK_NULL_HANDLE;
-    VkDeviceMemory m_FrucCurrRgbHalfBufMem     = VK_NULL_HANDLE;
-    VkBuffer       m_FrucMvHalfBuf             = VK_NULL_HANDLE;  // (mvW/2)*(mvH/2)*2*int
-    VkDeviceMemory m_FrucMvHalfBufMem          = VK_NULL_HANDLE;
-    // §J.3.e.2.i.24 (v1.4.86) 3-stage Pyramid — ¼ res RGB + MV buffers.
-    VkBuffer       m_FrucPrevRgbQuarterBuf     = VK_NULL_HANDLE;  // (W/4)*(H/4)*3*fp32
-    VkDeviceMemory m_FrucPrevRgbQuarterBufMem  = VK_NULL_HANDLE;
-    VkBuffer       m_FrucCurrRgbQuarterBuf     = VK_NULL_HANDLE;
-    VkDeviceMemory m_FrucCurrRgbQuarterBufMem  = VK_NULL_HANDLE;
-    VkBuffer       m_FrucMvQuarterBuf          = VK_NULL_HANDLE;  // (mvW/4)*(mvH/4)*2*int
-    VkDeviceMemory m_FrucMvQuarterBufMem       = VK_NULL_HANDLE;
     VkBuffer       m_FrucInterpRgbBuf  = VK_NULL_HANDLE;
     VkDeviceMemory m_FrucInterpRgbMem  = VK_NULL_HANDLE;
     // §B2 2026-05-06 — TRIPLE 60→180 路徑用第二個 interp buffer (1/3, 2/3 點).
     // alloc 條件：m_TripleMode 開啟. dual mode 時是 m_FrucInterpRgbBuf 的別名、Mem 是 NULL（§REVIEW-1224 P6-9）.
     VkBuffer       m_FrucInterpRgbBuf2 = VK_NULL_HANDLE;
     VkDeviceMemory m_FrucInterpRgbBuf2Mem = VK_NULL_HANDLE;
-    // 第二份 warp desc set，binding 3 (output) → m_FrucInterpRgbBuf2.
-    // 其餘 binding 跟 m_FrucWarpDescSet 共用 (prev/curr/mv_filtered).
-    VkDescriptorSet m_FrucWarpDescSet2 = VK_NULL_HANDLE;
 
     VkDescriptorPool m_FrucDescPool = VK_NULL_HANDLE;
 
@@ -1402,7 +1293,7 @@ private:
     bool                  m_SrvCurHadVectors   = false;
     double                m_SrvLastWarpMs      = 0.0;
     double                m_SrvLastChainMs     = 0.0;
-    // §FRUC-SRV-3X：主機協力 srv_warp GPU 時間 ring，與一般補幀的 m_ChainMeanMsRing 分開
+    // §FRUC-SRV-3X：主機協力 srv_warp GPU 時間 ring
     double                m_SrvWarpMsRing[kChainRingSize] = {};
     int                   m_SrvWarpMsRingIdx    = 0;
     int                   m_SrvWarpMsRingFilled = 0;

@@ -1430,18 +1430,6 @@ bool VkFrucRenderer::createLogicalDevice()
     return true;
 }
 
-void VkFrucRenderer::recordChainSampleMs(double chainMs, bool reportToOverlay)
-{
-    if (reportToOverlay) {
-        FlatMv::noteFrucGpuMs(chainMs);
-    }
-    m_ChainMeanMsRing[m_ChainMeanMsRingIdx] = chainMs;
-    m_ChainMeanMsRingIdx = (m_ChainMeanMsRingIdx + 1) % kChainRingSize;
-    if (m_ChainMeanMsRingFilled < kChainRingSize) {
-        m_ChainMeanMsRingFilled++;
-    }
-}
-
 // §J.3.e.2.i.57 (v1.4.122) — adaptive latency-aware frame drop throttle.
 // 偵測 latency 過某 threshold → 每 N frame 主動 skip chain (return true =
 // renderFrame 立刻 early-return, decoder pull + display 不變).
@@ -7769,7 +7757,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
 {
     if (m_FrucReady || m_FrucDisabled) return m_FrucReady;
 
-    const uint32_t BLOCK_SIZE = 8;  // §B-quality (b) reverted — block 16 在純水平 motion 引入強烈 Y 軸抖動
+    const uint32_t BLOCK_SIZE = 8;
     const uint32_t mvW = ((uint32_t)width  + BLOCK_SIZE - 1) / BLOCK_SIZE;
     const uint32_t mvH = ((uint32_t)height + BLOCK_SIZE - 1) / BLOCK_SIZE;
     m_FrucMvWidth  = mvW;
@@ -7864,56 +7852,6 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         m_FrucDisabled = true; return false;
     }
 
-    // §J.3.e.2.i.23 (v1.4.85) Pyramid — ME bumped 4→5 bindings (binding 4 =
-    // half-res MV), push const 24→28 byte (added uint hasHalfMvPredictor).
-    if (!buildPipeline("ME", kVkFrucMotionEstSpv, sizeof(kVkFrucMotionEstSpv), 5, 28,
-                        m_FrucMeShaderMod, m_FrucMeDsl, m_FrucMePipeLay, m_FrucMePipeline)) {
-        m_FrucDisabled = true; return false;
-    }
-    if (!buildPipeline("Median", kVkFrucMvMedianSpv, sizeof(kVkFrucMvMedianSpv), 2, 16,
-                        m_FrucMedianShaderMod, m_FrucMedianDsl, m_FrucMedianPipeLay, m_FrucMedianPipeline)) {
-        m_FrucDisabled = true; return false;
-    }
-    // §J.3.e.2.i.17 (v1.4.82) — Backward ME pipeline (bidirectional Phase A).
-    // 4 bindings: prevRGB, currRGB, fwdMV (predictor), outBwdMV. Push const
-    // 24 byte (same struct as forward ME).
-    if (!buildPipeline("MEBackward", kVkFrucMotionEstBackwardSpv, sizeof(kVkFrucMotionEstBackwardSpv), 4, 24,
-                        m_FrucMeBackwardShaderMod, m_FrucMeBackwardDsl,
-                        m_FrucMeBackwardPipeLay, m_FrucMeBackwardPipeline)) {
-        m_FrucDisabled = true; return false;
-    }
-    // §J.3.e.2.i.23 (v1.4.85) Pyramid — RGB ½ downscale (2 bind, 16 byte pc).
-    if (!buildPipeline("DownscaleHalf", kVkFrucRgbDownscaleHalfSpv, sizeof(kVkFrucRgbDownscaleHalfSpv), 2, 16,
-                        m_FrucDownscaleHalfShaderMod, m_FrucDownscaleHalfDsl,
-                        m_FrucDownscaleHalfPipeLay, m_FrucDownscaleHalfPipeline)) {
-        m_FrucDisabled = true; return false;
-    }
-    // §J.3.e.2.i.24 (v1.4.86) 3-stage Pyramid — ½/¼ ME 共用同 pipeline
-    // (4 bind: prevRGB, currRGB, coarserMV, outMV; 28 byte pc with hasCoarserMvPredictor).
-    if (!buildPipeline("MEHalf", kVkFrucMotionEstHalfResSpv, sizeof(kVkFrucMotionEstHalfResSpv), 4, 28,
-                        m_FrucMeHalfShaderMod, m_FrucMeHalfDsl,
-                        m_FrucMeHalfPipeLay, m_FrucMeHalfPipeline)) {
-        m_FrucDisabled = true; return false;
-    }
-    // §J.3.e.2.i.19 (v1.4.83) Phase B — Uncertainty flag pre-pass (3 bind, 16 byte pc).
-    if (!buildPipeline("Flag", kVkFrucMvUncertaintyFlagSpv, sizeof(kVkFrucMvUncertaintyFlagSpv), 3, 16,
-                        m_FrucFlagShaderMod, m_FrucFlagDsl,
-                        m_FrucFlagPipeLay, m_FrucFlagPipeline)) {
-        m_FrucDisabled = true; return false;
-    }
-    // §J.3.e.2.i.19 (v1.4.83) Phase B — 4×4 fine ME (5 bind, 24 byte pc).
-    if (!buildPipeline("Fine4x4", kVkFrucMotionEstFine4x4Spv, sizeof(kVkFrucMotionEstFine4x4Spv), 5, 24,
-                        m_FrucFine4x4ShaderMod, m_FrucFine4x4Dsl,
-                        m_FrucFine4x4PipeLay, m_FrucFine4x4Pipeline)) {
-        m_FrucDisabled = true; return false;
-    }
-    // §J.3.e.2.i.19 (v1.4.83) Phase B — Warp bumped 6→8 bindings (binding 6 =
-    // fineMV, binding 7 = flag buf). Push const 36→40 byte (added uint hasFineMv).
-    // §β.11.b — Push const 40→44 byte (added float edgeMvThreshold).
-    if (!buildPipeline("Warp", kVkFrucWarpSpv, sizeof(kVkFrucWarpSpv), 8, 44,
-                        m_FrucWarpShaderMod, m_FrucWarpDsl, m_FrucWarpPipeLay, m_FrucWarpPipeline)) {
-        m_FrucDisabled = true; return false;
-    }
     // === Allocate buffers (DEVICE_LOCAL) ===
     VkPhysicalDeviceMemoryProperties memProps = {};
     pfnGetPdMemProps(m_PhysicalDevice, &memProps);
@@ -7924,18 +7862,6 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         }
         return -1;
     };
-    // §REVIEW-1215 R067：不修——async 鏈的 queue family 所有權 barrier 不對稱（m_SwFrucNv12Buf、m_FrucCurrRgbBuf 只轉移
-    // 單向），而且對下面建成 CONCURRENT 的 interp buffer 用了明確的 family index（規格要求 IGNORED）。都是規格層面的違規，
-    // 目前的驅動上沒有出過可見問題；修正要改每幀 compute／graphics 兩邊的 barrier，改錯會 device lost，
-    // 要開 validation layer 在 NVIDIA、AMD、Intel 各跑一次才驗得了。
-    // §J.3.e.2.i.10 Phase 2B step 4 (v1.4.55) — same CONCURRENT-sharing
-    // gate as createRifeNativeResources::allocBuf: cross-queue buffers
-    // span {graphics QF, compute QF} when async-compute infra is live.
-    // m_FrucInterpRgbBuf / m_FrucInterpRgbBuf2 are written by compute-
-    // queue warp dispatches and read by graphics-queue render-passes,
-    // so they need CONCURRENT just like the RIFE down/flow/mask
-    // buffers.  m_FrucPrevRgbBuf / m_FrucCurrRgbBuf / m_FrucMvBuf* stay
-    // single-queue (graphics-only nv12rgb + ME + median chain).
     auto allocBuf = [&](VkDeviceSize size, VkBufferUsageFlags usage,
                          VkBuffer& outBuf, VkDeviceMemory& outMem) -> bool {
         VkBufferCreateInfo bci = {};
@@ -7956,7 +7882,6 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         return pfnBindBufMem(m_Device, outBuf, outMem, 0) == VK_SUCCESS;
     };
     const VkDeviceSize sizeRGB  = (VkDeviceSize)width * height * 3 * sizeof(float);
-    const VkDeviceSize sizeMV   = (VkDeviceSize)mvW * mvH * 2 * sizeof(int);
     // §B1a 2026-05-06 — NV12 mirror buffer (was created in
     // createSwUploadResources / m_SwStagingSize).  Same size formula —
     // width*height*1.5 (Y plane W*H + UV plane W*H/2) × kFrucFramesInFlight
@@ -7968,76 +7893,17 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
     const VkDeviceSize sizeNV12 = (VkDeviceSize)width * height * 3 / 2
                                   * kFrucFramesInFlight;
 
-    // §J.3.e.2.i.8 Phase 1.5c — TRANSFER_SRC_BIT added because runFrucComputeChain
-    // ends with vkCmdCopyBuffer m_FrucCurrRgbBuf → m_FrucPrevRgbBuf for next-
-    // frame ME ping-pong.  Validation VUID-vkCmdCopyBuffer-srcBuffer-00118 fires
-    // without it (caught in v1.3.287 PARALLEL mode test with VK_LAYER_KHRONOS_validation).
     if (!allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
                          | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                   m_FrucPrevRgbBuf, m_FrucPrevRgbBufMem)
         || !allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
                             | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      m_FrucCurrRgbBuf, m_FrucCurrRgbBufMem)
-        // §J.3.e.2.i.8 Phase 1.5c — TRANSFER_SRC on m_FrucMvBuf because the
-        // median pass cmdCopyBuffer's it into m_FrucMvFilteredBuf.
-        || !allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                            | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     m_FrucMvBuf, m_FrucMvBufMem)
-        // §J.3.e.2.i.15 (v1.4.80) — TRANSFER_SRC added: post-frame copy 此
-        // buffer 到 m_FrucPrevMvBuf 給下一幀 temporal coherence proxy 用.
-        || !allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                            | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     m_FrucMvFilteredBuf, m_FrucMvFilteredMem)
-        // §J.3.e.2.i.17 (v1.4.82) — Backward MV buffers (bidirectional Phase A).
-        || !allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucMvBackwardBuf, m_FrucMvBackwardBufMem)
-        || !allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucMvBackwardFilteredBuf, m_FrucMvBackwardFilteredMem)
-        // §J.3.e.2.i.19 (v1.4.83) Phase B — uncertainty flag buf (1 uint per
-        // 8×8 block) + fine MV buf (4× sizeMV at fine 4×4 resolution).
-        || !allocBuf((VkDeviceSize)mvW * mvH * sizeof(uint32_t),
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucRefineFlagBuf, m_FrucRefineFlagBufMem)
-        || !allocBuf((VkDeviceSize)mvW * 2 * mvH * 2 * 2 * sizeof(int),
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucMvFineBuf, m_FrucMvFineBufMem)
-        // §J.3.e.2.i.23 (v1.4.85) Pyramid — ½ res RGB buffers (¼ size of full
-        // res RGB each) + ½ res MV buffer (¼ size of full res MV).
-        || !allocBuf((VkDeviceSize)(width / 2) * (height / 2) * 3 * sizeof(float),
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucPrevRgbHalfBuf, m_FrucPrevRgbHalfBufMem)
-        || !allocBuf((VkDeviceSize)(width / 2) * (height / 2) * 3 * sizeof(float),
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucCurrRgbHalfBuf, m_FrucCurrRgbHalfBufMem)
-        || !allocBuf((VkDeviceSize)(mvW / 2) * (mvH / 2) * 2 * sizeof(int),
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucMvHalfBuf, m_FrucMvHalfBufMem)
-        // §J.3.e.2.i.24 (v1.4.86) 3-stage Pyramid — ¼ res RGB + MV (1/16 size).
-        || !allocBuf((VkDeviceSize)(width / 4) * (height / 4) * 3 * sizeof(float),
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucPrevRgbQuarterBuf, m_FrucPrevRgbQuarterBufMem)
-        || !allocBuf((VkDeviceSize)(width / 4) * (height / 4) * 3 * sizeof(float),
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucCurrRgbQuarterBuf, m_FrucCurrRgbQuarterBufMem)
-        || !allocBuf((VkDeviceSize)(mvW / 4) * (mvH / 4) * 2 * sizeof(int),
-                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucMvQuarterBuf, m_FrucMvQuarterBufMem)
-        || !allocBuf(sizeMV, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                     m_FrucPrevMvBuf, m_FrucPrevMvMem)
-        // §B-DUMP needs TRANSFER_SRC for vkCmdCopyBuffer interp → staging.
-        // §J.3.e.X Path β.2 需要 TRANSFER_DST 因為 RifeNativeExecutor.
-        // runInferenceGpu 內部 vkCmdCopyBuffer(out0_blob → m_FrucInterpRgbBuf)
-        // 把 RIFE 推論結果搬進來；warp shader 寫的時候是 STORAGE，但 RIFE
-        // 路徑改成 transfer write — 兩個 path 共用一個 buffer 都需要支援.
-        // §J.3.e.2.i.10 Phase 2B step 4 (v1.4.55) — cross-queue: compute
-        // queue writes (warp dispatch from RIFE chain) → graphics queue
-        // reads (interp fragment-sample in render pass).
         || !allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                             | VK_BUFFER_USAGE_TRANSFER_DST_BIT
                             | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      m_FrucInterpRgbBuf, m_FrucInterpRgbMem)
         // §B2 2026-05-06 — TRIPLE 第二份 interp output buffer.
-        // (TRANSFER_SRC/DST 同上 reasons — §B-DUMP 會 copy 它）.
         // §REVIEW-1224 P6-9：只有三倍的場次才配（4K 約 99.5 MB）。這一場是不是三倍在建構時就定了，中途不會從兩倍變三倍；
         // 三倍中途降成兩倍時留著，因為負載一低就要升回，而且釋放前要先等還在畫的那幾張做完。
         || (m_TripleMode && !allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
@@ -8061,37 +7927,14 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         m_FrucInterpRgbBuf2 = m_FrucInterpRgbBuf;
     }
 
-    // === Descriptor pool: 7 sets × (2+2+4+2+4+4+2) = 20 storage-buffer descriptors ===
-    // (§B-NVOF Phase 5 added NvOFConvert desc set: 2 bindings (flow staging + mv filtered),
-    //  allocated lazily in createOpticalFlowSession after m_NvOfFlowStaging exists.)
-    // (i.4.1 added NV12→RGB with 2 bindings → 1 more set, 2 more descriptors)
-    // (Phase 2.5 added 2nd NV12→RGB descriptor set whose binding 0 points at
-    //  m_SwFrucNv12Buf for native-decode source → +1 set, +2 descriptors)
-    // (v1.3.278 reverted Phase 2.5h per-slot variant — single descset only.)
-    // (§B2 2026-05-06 added 2nd warp desc set for TRIPLE → +1 set, +4 descriptors.)
+    // === Descriptor pool: 6 sets × ... = 20 storage-buffer descriptors ===
+    // 兩組 NV12→RGB（4 個）＋每個 slot 兩組 SrvWarp（4 組 × 4 個 = 16 個）。
     VkDescriptorPoolSize pSize = {};
     pSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    // §J.3.e.X Path β.4 — 3 extra desc sets for bilinear down/up pipeline
-    // (DownPrev / DownCurr / UpInterp), each with 2 storage bindings → +6.
-    // Bumped maxSets 7 → 10, descriptorCount 20 → 26.
-    // §J.3.e.X Path β.5 — 3 more sets: UpFlow (2 bindings), UpMask (2 bindings),
-    // NativeWarp (5 bindings).  +9 storage descriptors.  Bumped 10→13, 26→35.
-    // §J.3.e.2.i.15 (v1.4.80) — warp 2 sets each bumped 4→5 bindings = +2 desc.
-    // §J.3.e.2.i.17 (v1.4.82) — +2 sets (MeBackward 4 bind + MedianBackward 2
-    // bind = 6 desc) + warp sets each bumped 5→6 bindings (+2 desc) = +8 desc.
-    // §J.3.e.2.i.19 (v1.4.83) Phase B — +2 sets (Flag 3 bind + Fine4x4 5 bind
-    // = 8 desc) + warp sets each bumped 6→8 bindings (+4 desc) = +12 desc.
-    // §J.3.e.2.i.23 (v1.4.85) Pyramid — +3 sets (DownscaleHalfPrev 2 +
-    // DownscaleHalfCurr 2 + MEHalf 3 = 7 desc) + ME 4→5 bindings (+1 desc) = +8.
-    // §J.3.e.2.i.24 (v1.4.86) 3-stage Pyramid — ½ ME bumped 3→4 bind (+1 desc
-    // ×1 set) + 3 new sets (DownscaleHalfPrevQuarter 2 + DownscaleHalfCurrQuarter 2
-    // + MEQuarter 4 = 8 desc) = +9 desc.  Total 65→74, sets 20→23.
-    // §FLAT-FRUC-SRV（2026-12-01）：+2 sets (m_SrvWarpDescSet[0..1], 4 bind each) → 82 / 25。
-    // §FRUC-SRV-3X：+2 sets (m_SrvWarpDescSet2[0..1], 4 bind each) → 90 / 27。
-    pSize.descriptorCount = 90;
+    pSize.descriptorCount = 20;
     VkDescriptorPoolCreateInfo dpCi = {};
     dpCi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dpCi.maxSets = 27;
+    dpCi.maxSets = 6;
     dpCi.poolSizeCount = 1;
     dpCi.pPoolSizes = &pSize;
     if (pfnCreateDescPool(m_Device, &dpCi, nullptr, &m_FrucDescPool) != VK_SUCCESS) {
@@ -8140,75 +7983,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
                            m_FrucNv12RgbDescSet)
         || !allocAndUpdateSet(m_FrucNv12RgbDsl,
                               { m_SwFrucNv12Buf, m_FrucCurrRgbBuf },
-                              m_FrucNv12RgbDescSetNative)
-        // §J.3.e.2.i.23 (v1.4.85) Pyramid — ME 加 binding 4 = m_FrucMvHalfBuf
-        // (½ res MV from pyramid coarse pass).  hasHalfMvPredictor=1 啟用.
-        || !allocAndUpdateSet(m_FrucMeDsl,
-                              { m_FrucPrevRgbBuf, m_FrucCurrRgbBuf, m_FrucPrevMvBuf, m_FrucMvBuf, m_FrucMvHalfBuf },
-                              m_FrucMeDescSet)
-        // §J.3.e.2.i.23 (v1.4.85) Pyramid — RGB ½ downscale prev: in=prevRgb, out=prevRgbHalf
-        || !allocAndUpdateSet(m_FrucDownscaleHalfDsl,
-                              { m_FrucPrevRgbBuf, m_FrucPrevRgbHalfBuf },
-                              m_FrucDownscaleHalfPrevDescSet)
-        // §J.3.e.2.i.23 (v1.4.85) Pyramid — RGB ½ downscale curr: in=currRgb, out=currRgbHalf
-        || !allocAndUpdateSet(m_FrucDownscaleHalfDsl,
-                              { m_FrucCurrRgbBuf, m_FrucCurrRgbHalfBuf },
-                              m_FrucDownscaleHalfCurrDescSet)
-        // §J.3.e.2.i.23 (v1.4.85) Pyramid — ½ res ME desc set (4 bind incl. ¼ MV)
-        || !allocAndUpdateSet(m_FrucMeHalfDsl,
-                              { m_FrucPrevRgbHalfBuf, m_FrucCurrRgbHalfBuf, m_FrucMvQuarterBuf, m_FrucMvHalfBuf },
-                              m_FrucMeHalfDescSet)
-        // §J.3.e.2.i.24 (v1.4.86) 3-stage Pyramid — downscale ½→¼ prev
-        || !allocAndUpdateSet(m_FrucDownscaleHalfDsl,
-                              { m_FrucPrevRgbHalfBuf, m_FrucPrevRgbQuarterBuf },
-                              m_FrucDownscaleHalfPrevQuarterDescSet)
-        // §J.3.e.2.i.24 — downscale ½→¼ curr
-        || !allocAndUpdateSet(m_FrucDownscaleHalfDsl,
-                              { m_FrucCurrRgbHalfBuf, m_FrucCurrRgbQuarterBuf },
-                              m_FrucDownscaleHalfCurrQuarterDescSet)
-        // §J.3.e.2.i.24 — ¼ res ME (reuse ½ ME pipeline, stub binding 2 ¼ MV)
-        // hasCoarserMvPredictor=0 so binding 2 not read; bind quarter MV self as stub.
-        || !allocAndUpdateSet(m_FrucMeHalfDsl,
-                              { m_FrucPrevRgbQuarterBuf, m_FrucCurrRgbQuarterBuf, m_FrucMvQuarterBuf, m_FrucMvQuarterBuf },
-                              m_FrucMeQuarterDescSet)
-        || !allocAndUpdateSet(m_FrucMedianDsl,
-                              { m_FrucMvBuf, m_FrucMvFilteredBuf },
-                              m_FrucMedianDescSet)
-        // §J.3.e.2.i.17 (v1.4.82) — Backward ME desc set. binding 0/1 = RGB,
-        // 2 = fwd MV (m_FrucMvBuf, raw forward) as predictor, 3 = output bwd MV.
-        || !allocAndUpdateSet(m_FrucMeBackwardDsl,
-                              { m_FrucPrevRgbBuf, m_FrucCurrRgbBuf, m_FrucMvBuf, m_FrucMvBackwardBuf },
-                              m_FrucMeBackwardDescSet)
-        // §J.3.e.2.i.17 (v1.4.82) — Backward median desc set: reuses median
-        // pipeline + DSL, just different I/O buffers.
-        || !allocAndUpdateSet(m_FrucMedianDsl,
-                              { m_FrucMvBackwardBuf, m_FrucMvBackwardFilteredBuf },
-                              m_FrucMedianBackwardDescSet)
-        // §J.3.e.2.i.19 (v1.4.83) Phase B — Flag pre-pass desc set:
-        //   0 = fwdMV (filtered), 1 = bwdMV (filtered), 2 = flag buf out
-        || !allocAndUpdateSet(m_FrucFlagDsl,
-                              { m_FrucMvFilteredBuf, m_FrucMvBackwardFilteredBuf, m_FrucRefineFlagBuf },
-                              m_FrucFlagDescSet)
-        // §J.3.e.2.i.19 (v1.4.83) Phase B — Fine 4×4 ME desc set:
-        //   0 = prevRGB, 1 = currRGB, 2 = fwdMV (filtered, parent),
-        //   3 = flag buf, 4 = fine MV out
-        || !allocAndUpdateSet(m_FrucFine4x4Dsl,
-                              { m_FrucPrevRgbBuf, m_FrucCurrRgbBuf, m_FrucMvFilteredBuf,
-                                m_FrucRefineFlagBuf, m_FrucMvFineBuf },
-                              m_FrucFine4x4DescSet)
-        // §J.3.e.2.i.19 (v1.4.83) Phase B — Warp now has 8 bindings:
-        //   4 = prevMv (temporal), 5 = bwdMv (occlusion),
-        //   6 = fineMv (4×4 refined), 7 = refineFlag (parent gate)
-        || !allocAndUpdateSet(m_FrucWarpDsl,
-                              { m_FrucPrevRgbBuf, m_FrucCurrRgbBuf, m_FrucMvFilteredBuf,
-                                m_FrucInterpRgbBuf, m_FrucPrevMvBuf, m_FrucMvBackwardFilteredBuf,
-                                m_FrucMvFineBuf, m_FrucRefineFlagBuf },
-                              m_FrucWarpDescSet)
-        || !allocAndUpdateSet(m_FrucWarpDsl,
-                              { m_FrucPrevRgbBuf, m_FrucCurrRgbBuf, m_FrucMvFilteredBuf,
-                                m_FrucInterpRgbBuf2, m_FrucPrevMvBuf, m_FrucMvBackwardFilteredBuf,
-                                m_FrucMvFineBuf, m_FrucRefineFlagBuf },
-                              m_FrucWarpDescSet2)) {
+                              m_FrucNv12RgbDescSetNative)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC] §J.3.e.2.i.4 init: descriptor set alloc/update failed");
         m_FrucDisabled = true; return false;
@@ -8246,9 +8021,9 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
 
     m_FrucReady = true;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC] §J.3.e.2.i.4 init: PASS — 3 pipelines + 6 buffers + 3 descSets ready "
-                "(sizeRGB=%llu, sizeMV=%llu)",
-                (unsigned long long)sizeRGB, (unsigned long long)sizeMV);
+                "[VIPLE-VKFRUC] §J.3.e.2.i.4 init: PASS — NV12->RGB pipeline + resources ready "
+                "(sizeRGB=%llu, sizeNV12=%llu)",
+                (unsigned long long)sizeRGB, (unsigned long long)sizeNV12);
 
     // §FLAT-FRUC-SRV（2026-12-01）：建立 server 協力補幀的 Vulkan compute 管線與向量緩衝。
     // 失敗時保持 m_SrvAssistActive=false，canInterpolate() 就是 false，這一場只顯示真實畫面。
@@ -8339,11 +8114,10 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
 
 void VkFrucRenderer::destroyFrucComputeResources()
 {
-    // §REVIEW-1215 R067：createFrucComputeResources 在 NV12->RGB 或 ME pipeline 建到一半失敗時，m_FrucMePipeline 還是空的，
-    // 原本的條件會直接 return，漏掉 ncnn 的 refcount（最後一個沒還就不會 destroy_gpu_instance）與已建好的 shader module／layout。
-    // 完全沒嘗試建補幀（下面四個也都是空的）時照舊提前 return。
-    if (!m_FrucReady && !m_FrucMePipeline
-        && !m_FrucNv12RgbShaderMod && !m_FrucMeShaderMod) return;
+    // §REVIEW-1215 R067：createFrucComputeResources 建到一半失敗時，已建好的 shader module／layout 也要釋放；
+    // 完全沒嘗試建補幀（下面是空的）時才提前 return。
+    if (!m_FrucReady && !m_SrvWarpPipeline
+        && !m_FrucNv12RgbShaderMod) return;
     if (m_Device == VK_NULL_HANDLE) return;
 
     // §B-DUMP — tear down dump first (joins writer thread, frees staging).
@@ -8366,24 +8140,7 @@ void VkFrucRenderer::destroyFrucComputeResources()
     if (d && pfnDestroyDsl)    { pfnDestroyDsl(m_Device,    d, nullptr); d = VK_NULL_HANDLE; } \
     if (s && pfnDestroyShader) { pfnDestroyShader(m_Device, s, nullptr); s = VK_NULL_HANDLE; }
     DESTROY_PIPE(m_FrucNv12RgbPipeline, m_FrucNv12RgbPipeLay, m_FrucNv12RgbDsl, m_FrucNv12RgbShaderMod)
-    DESTROY_PIPE(m_FrucMePipeline,      m_FrucMePipeLay,      m_FrucMeDsl,      m_FrucMeShaderMod)
-    DESTROY_PIPE(m_FrucMedianPipeline,  m_FrucMedianPipeLay,  m_FrucMedianDsl,  m_FrucMedianShaderMod)
-    DESTROY_PIPE(m_FrucWarpPipeline,    m_FrucWarpPipeLay,    m_FrucWarpDsl,    m_FrucWarpShaderMod)
-    // §J.3.e.2.i.17 (v1.4.82) — Backward ME pipeline
-    DESTROY_PIPE(m_FrucMeBackwardPipeline, m_FrucMeBackwardPipeLay,
-                 m_FrucMeBackwardDsl,      m_FrucMeBackwardShaderMod)
-    // §J.3.e.2.i.19 (v1.4.83) Phase B — flag + fine4x4 pipelines
-    DESTROY_PIPE(m_FrucFlagPipeline,    m_FrucFlagPipeLay,
-                 m_FrucFlagDsl,         m_FrucFlagShaderMod)
-    DESTROY_PIPE(m_FrucFine4x4Pipeline, m_FrucFine4x4PipeLay,
-                 m_FrucFine4x4Dsl,      m_FrucFine4x4ShaderMod)
-    // §J.3.e.2.i.23 (v1.4.85) Pyramid — downscale half + ½ res ME pipelines
-    DESTROY_PIPE(m_FrucDownscaleHalfPipeline, m_FrucDownscaleHalfPipeLay,
-                 m_FrucDownscaleHalfDsl,      m_FrucDownscaleHalfShaderMod)
-    DESTROY_PIPE(m_FrucMeHalfPipeline,        m_FrucMeHalfPipeLay,
-                 m_FrucMeHalfDsl,             m_FrucMeHalfShaderMod)
-    DESTROY_PIPE(m_SrvWarpPipeline,          m_SrvWarpPipeLay,
-                 m_SrvWarpDsl,               m_SrvWarpShaderMod)
+    DESTROY_PIPE(m_SrvWarpPipeline,     m_SrvWarpPipeLay,     m_SrvWarpDsl,     m_SrvWarpShaderMod)
 #undef DESTROY_PIPE
 
     for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) {
@@ -8410,23 +8167,6 @@ void VkFrucRenderer::destroyFrucComputeResources()
     if (m && pfnFreeMem)    { pfnFreeMem(m_Device,    m, nullptr); m = VK_NULL_HANDLE; }
     DESTROY_BUF(m_FrucPrevRgbBuf,    m_FrucPrevRgbBufMem)
     DESTROY_BUF(m_FrucCurrRgbBuf,    m_FrucCurrRgbBufMem)
-    DESTROY_BUF(m_FrucMvBuf,         m_FrucMvBufMem)
-    DESTROY_BUF(m_FrucMvFilteredBuf, m_FrucMvFilteredMem)
-    DESTROY_BUF(m_FrucPrevMvBuf,     m_FrucPrevMvMem)
-    // §J.3.e.2.i.17 (v1.4.82)
-    DESTROY_BUF(m_FrucMvBackwardBuf,         m_FrucMvBackwardBufMem)
-    DESTROY_BUF(m_FrucMvBackwardFilteredBuf, m_FrucMvBackwardFilteredMem)
-    // §J.3.e.2.i.19 (v1.4.83) Phase B
-    DESTROY_BUF(m_FrucRefineFlagBuf, m_FrucRefineFlagBufMem)
-    DESTROY_BUF(m_FrucMvFineBuf,     m_FrucMvFineBufMem)
-    // §J.3.e.2.i.23 (v1.4.85) Pyramid
-    DESTROY_BUF(m_FrucPrevRgbHalfBuf, m_FrucPrevRgbHalfBufMem)
-    DESTROY_BUF(m_FrucCurrRgbHalfBuf, m_FrucCurrRgbHalfBufMem)
-    DESTROY_BUF(m_FrucMvHalfBuf,      m_FrucMvHalfBufMem)
-    // §J.3.e.2.i.24 (v1.4.86) 3-stage Pyramid
-    DESTROY_BUF(m_FrucPrevRgbQuarterBuf, m_FrucPrevRgbQuarterBufMem)
-    DESTROY_BUF(m_FrucCurrRgbQuarterBuf, m_FrucCurrRgbQuarterBufMem)
-    DESTROY_BUF(m_FrucMvQuarterBuf,      m_FrucMvQuarterBufMem)
     // §B2 2026-05-06 — TRIPLE 第二份 interp output buffer.
     if (m_FrucInterpRgbBuf2 == m_FrucInterpRgbBuf) {
         m_FrucInterpRgbBuf2 = VK_NULL_HANDLE;  // §REVIEW-1224 P6-9：兩倍時是第一塊的別名，不可以銷毀兩次
@@ -8449,6 +8189,7 @@ void VkFrucRenderer::destroyFrucComputeResources()
         pfnDestroyQueryPool(m_Device, m_FrucTimerPool, nullptr);
         m_FrucTimerPool = VK_NULL_HANDLE;
     }
+
     m_FrucReady = false;
 }
 
@@ -8569,13 +8310,7 @@ void VkFrucRenderer::prepareSrvAssistField(const AVFrame* frame, uint32_t width,
 // §J.3.e.2.i.4 — record FRUC compute chain into the existing renderFrame
 // command buffer (we don't use a separate compute queue/cmdpool — runs on
 // our universal graphics queue with explicit pipeline barriers).
-//
-// Push constant layouts (must match the GLSL shader expectations from
-// PlVkRenderer):
-//   ME     (24 bytes): vec2 invSize / int mvW / int mvH / int blockSize
-//                       — but actually: int srcW,srcH,mvW,mvH,blockSize,frameNum
-//   Median (16 bytes): int mvW,mvH,radius,reserved
-//   Warp   (24 bytes): int srcW,srcH,mvW,mvH,blockSize,frameNum
+// 主機協力補幀：NV12→RGB，接著用主機送來的向量執行 srv_warp，最後把 curr 複製成下一張的 prev。
 bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, uint32_t height,
                                           bool useNativeSrc, uint32_t slotIdx)
 {
@@ -8593,29 +8328,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
     auto pfnGetQueryPoolResults = m_FrameFns.GetQueryPoolResults;
     if (!pfnCmdBindPipeline || !pfnCmdBindDescSets || !pfnCmdPushConst
         || !pfnCmdDispatch || !pfnCmdPipelineBarrier || !pfnCmdCopyBuffer) return false;
-
-    // §J.3.e.2.i.21 (v1.4.83) — Env gate VIPLE_VKFRUC_FRUC_LEVEL 控制補幀層級.
-    // 解碼延遲 vs 視覺品質 trade-off knob.
-    //   0: v1.4.74 行為 (只 spatial gradient fade)
-    //   1: v1.4.76 行為 (+ temporal coherence)
-    //   2: v1.4.80 行為 (+ bidirectional ME + occlusion mask)
-    //   3: v1.4.81 行為 (+ 4×4 adaptive ME) — v1.4.83 預設
-    //   4: v1.4.82 行為 (+ 半像素 subpix; v1.4.83 已撤, 預留 enum)
-    static const int s_FrucLevel =
-        qEnvironmentVariableIsSet("VIPLE_VKFRUC_FRUC_LEVEL")
-            ? qEnvironmentVariableIntValue("VIPLE_VKFRUC_FRUC_LEVEL") : 3;
-    // §J.3.e.2.i.41 (v1.4.105) — chain_level autotier 二次降階.
-    // s_FrucLevel 是 env-var 上限; m_EffectiveChainLevel 是 runtime-dynamic
-    // 值 (autotier 會在 chain mean 持續過高時往下降, 反向 recover).
-    // First-frame init: sentinel <0 → 從 s_FrucLevel 套.
-    if (m_EffectiveChainLevel.load(std::memory_order_relaxed) < 0) {
-        m_InitialChainLevel = s_FrucLevel;
-        m_EffectiveChainLevel.store(s_FrucLevel, std::memory_order_relaxed);
-    }
-    const int currentChainLevel = m_EffectiveChainLevel.load(std::memory_order_relaxed);
-    const bool levelHasTemporal = (currentChainLevel >= 1);
-    const bool levelHasBackward = (currentChainLevel >= 2);
-    const bool levelHasFine4x4  = (currentChainLevel >= 3);
 
     // §J.3.e.2.i.6 / §J.3.g v2 — read PREVIOUS pass's 6 timestamps for THIS
     // slot (fence wait at start of renderFrameSw guarantees GPU finished),
@@ -8658,14 +8370,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                     m_SrvWarpMsRingFilled++;
                 }
             }
-
-            // §J.3.e.2.i.22 (v1.4.84) — 動態 TRIPLE/DUAL 降階偵測.
-            // 把這幀 chain time 寫進 60-frame ring, 算 mean.
-            // env VIPLE_VKFRUC_DYNAMIC_TIER:
-            //   0 = 完全關閉 (m_DynamicDualDowngrade 鎖在 false)
-            //   1 = 自動 (預設)
-            //   2 = 強制 DUAL (m_DynamicDualDowngrade 鎖在 true, debug)
-            recordChainSampleMs(thisFrameChainMs, !m_SrvAssistActive);
 
             static const int s_DynamicTierMode =
                 qEnvironmentVariableIsSet("VIPLE_VKFRUC_DYNAMIC_TIER")
@@ -8731,70 +8435,7 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                         FlatMv::setGpuLimited(false);
                     }
                 }
-            } else if (s_DynamicTierMode == 2) {
-                // 強制 DUAL (debug). 不 stamp m_LastDowngradeTime — 避免
-                // debug 強制污染 cool-down 狀態.
-                m_DynamicDualDowngrade.store(true);
-            } else if (s_DynamicTierMode == 1 && m_ChainMeanMsRingFilled >= kChainRingSize) {
-                double sum = 0.0;
-                for (int i = 0; i < kChainRingSize; ++i) sum += m_ChainMeanMsRing[i];
-                double meanMs = sum / kChainRingSize;
-                const bool currentlyDowngraded = m_DynamicDualDowngrade.load();
-
-                // §J.3.e.2.i.42 (v1.4.106) — shared cool-down 計算.
-                // True-idle bypass: mean<1ms 連 600 frame (10s 真實 desktop
-                // idle) 視為 alt-tab 場景, 跳 cool-down 直接升回 (level 1 vs 3
-                // 視覺無差但避免 user「卡住低品質」不適感).
-                const auto now = std::chrono::steady_clock::now();
-                const auto sinceDowngradeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                    now - m_LastDowngradeTime).count();
-                if (meanMs < 1.0) {
-                    if (m_FramesBelowIdleThreshold < 600) m_FramesBelowIdleThreshold++;
-                } else {
-                    m_FramesBelowIdleThreshold = 0;
-                }
-                const bool inCooldown = sinceDowngradeMs < s_CooldownMs
-                                        && m_FramesBelowIdleThreshold < 600;
-
-                if (meanMs > 5.0 && !currentlyDowngraded) {
-                    if (++m_FramesAboveThreshold >= 30) {
-                        m_DynamicDualDowngrade.store(true);
-                        m_LastDowngradeTime = now;   // shared cool-down stamp
-                        m_FramesAboveThreshold = 0;
-                        m_FramesBelowThreshold = 0;
-                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC-AUTOTIER] TRIPLE → DUAL (chain mean=%.2fms > 5ms 連續 30 幀)",
-                            meanMs);
-                        FlatMv::setGpuLimited(true);
-                    }
-                } else if (meanMs < 3.0 && currentlyDowngraded
-                           && !inCooldown && FlatMv::mayReturnToTriple()) {
-                    // §NO-RIFE（2.1.95）：原本還要求 chain level 回到上限（3），但 chain level 現在每幀由檔位決定
-                    // （T2＝1、T1＝2），那個條件永遠不成立，降成兩倍後整場升不回三倍
-                    // 升回 TRIPLE 條件: chain level 已經回到 env-var 上限 (代表
-                    // chain compute 不是負擔), mean < 3ms 連 s_UpgradeFrames
-                    // 幀 (v1.4.106: 300 ≈ 5s), 且 cool-down 已過.
-                    if (++m_FramesBelowThreshold >= s_UpgradeFrames) {
-                        m_DynamicDualDowngrade.store(false);
-                        m_FramesAboveThreshold = 0;
-                        m_FramesBelowThreshold = 0;
-                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC-AUTOTIER] DUAL → TRIPLE (chain mean=%.2fms < 3ms 連續 %d 幀)",
-                            meanMs, s_UpgradeFrames);
-                        FlatMv::setGpuLimited(false);
-                    }
-                } else {
-                    // 反向計數 reset (避免遠端 spike 累積太久觸發誤切)
-                    if (meanMs <= 5.0) m_FramesAboveThreshold = 0;
-                    if (meanMs >= 3.0) m_FramesBelowThreshold = 0;
-                }
-
-                // §NO-RIFE（2.1.95）：原本這裡在兩倍期間另外升降 chain level；chain level 現在每幀由檔位決定
-                // （runAutotierTransition），這段的結果下一幀就被蓋掉、只會每幾秒印一行 log，已移除。
-            } else if (s_DynamicTierMode == 0) {
-                m_DynamicDualDowngrade.store(false);
             }
-
         }
     }
     // Reset 6 queries for this slot before re-using.
@@ -8803,10 +8444,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
     }
     m_FrucTimerSlot = (m_FrucTimerSlot + 1) % kFrucFramesInFlight;
 
-    const uint32_t mvW = m_FrucMvWidth;
-    const uint32_t mvH = m_FrucMvHeight;
-    const uint32_t BLOCK_SIZE = 8;  // §B-quality (b) reverted — block 16 在純水平 motion 引入強烈 Y 軸抖動
-    const uint32_t MEDIAN_RADIUS = 1;
     const uint32_t frameNum = (uint32_t)(m_FrucFrameCount++);
 
     auto bufBarrier = [&](VkBuffer b,
@@ -8893,7 +8530,7 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                              m_FrucTimerPool, timerBase + 1);
     }
 
-    // 這一張複製成下一張的「上一張」（內插與一般補幀的比對要讀；見下面 Stage 4）
+    // 這一張複製成下一張的「上一張」（內插要讀；見下面 Stage 4）
     auto copyCurrToPrev = [&]() {
         bufBarrier(m_FrucCurrRgbBuf,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -8908,8 +8545,7 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
         // §REVIEW-1215 R067：不修——（效能）每幀整張 fp32 RGB（與下面的 MV）實體複製，1080p 約 25 MB、4K 約 100 MB。
         // 改成兩個 buffer 輪替要重綁補幀鏈所有 descriptor 並改每幀的讀寫順序，屬於補幀推論路徑的結構改動，要整輪量測與畫面驗證。
         pfnCmdCopyBuffer(cmd, m_FrucCurrRgbBuf, m_FrucPrevRgbBuf, 1, &cpyRegion);
-        // Make prev visible to next frame's compute reads (via implicit chain
-        // — next frame's NV12→RGB writes currRGB, ME reads both).
+        // Make prev visible to next frame's compute reads.
         bufBarrier(m_FrucPrevRgbBuf,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
@@ -8929,7 +8565,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
     // 直接以 server 送來的動態向量做位移＋混合。
     // §FRUC-SRV-3X：三倍且未動態降級時跑兩次 srv_warp（1/3 → InterpRgbBuf, 2/3 → InterpRgbBuf2）；
     // 兩倍或降級成兩倍時跑一次（1/2 → InterpRgbBuf）。信心不足時 m_SrvRepeat 套用到兩張。
-    bool srvHandled = false;
     if (m_SrvAssistActive && m_SrvWarpPipeline != VK_NULL_HANDLE &&
         slotIdx < kFrucFramesInFlight && m_SrvWarpDescSet[slotIdx] != VK_NULL_HANDLE) {
         if (m_FrucTimerPool && pfnCmdWriteTimestamp) {
@@ -8977,337 +8612,11 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
             pfnCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                                  m_FrucTimerPool, timerBase + 4);
         }
-        srvHandled = true;
     }
 
-    if (!srvHandled) {
-    // ---- Stage 0b: Pyramid ½ downscale + ½ res ME (§J.3.e.2.i.23, v1.4.85) ----
-    // §J.3.e.2.i.43 (v1.4.107) — Pyramid 改 gate 在「有 ME 工作」(level>=1),
-    // 不再只綁 levelHasFine4x4. 原 v1.4.83 假設「低 level chain 也輕」在
-    // PixArk 等開放世界 game content 證偽 — 沒 pyramid 時 ME 做 1× res
-    // full search (9×9 → 33×33 candidates/block) chain 30-50ms; 加 pyramid
-    // 後降回 ~3-5ms. v1.4.106 autotier cool-down 把 chain stick 在 level 1
-    // 30s+ 暴露此 bug → 大量 networkDropped. Pyramid 對 forward ME 的
-    // chain-saving 在所有有 ME 的 level 都有效.
-    // env VIPLE_VKFRUC_PYRAMID=0 完全關閉 pyramid (debug).
-    static const int s_PyramidEnabled =
-        qEnvironmentVariableIsSet("VIPLE_VKFRUC_PYRAMID")
-            ? qEnvironmentVariableIntValue("VIPLE_VKFRUC_PYRAMID") : 1;
-    const bool usePyramid = (s_PyramidEnabled != 0) && (currentChainLevel >= 1);
-    if (usePyramid) {
-        // §J.3.e.2.i.23 Stage 0b.1: downscale prev RGB → halfPrev
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucDownscaleHalfPipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucDownscaleHalfPipeLay,
-                           0, 1, &m_FrucDownscaleHalfPrevDescSet, 0, nullptr);
-        {
-            struct {
-                uint32_t inWidth, inHeight, outWidth, outHeight;
-            } pcDs = { (uint32_t)width, (uint32_t)height, (uint32_t)(width / 2), (uint32_t)(height / 2) };
-            pfnCmdPushConst(cmd, m_FrucDownscaleHalfPipeLay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pcDs), &pcDs);
-        }
-        pfnCmdDispatch(cmd, (width / 2 + 7) / 8, (height / 2 + 7) / 8, 1);
-        computeBufBarrier(m_FrucPrevRgbHalfBuf);
 
-        // §J.3.e.2.i.23 Stage 0b.2: downscale curr RGB → halfCurr (reuse same pipeline)
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucDownscaleHalfPipeLay,
-                           0, 1, &m_FrucDownscaleHalfCurrDescSet, 0, nullptr);
-        {
-            struct {
-                uint32_t inWidth, inHeight, outWidth, outHeight;
-            } pcDs = { (uint32_t)width, (uint32_t)height, (uint32_t)(width / 2), (uint32_t)(height / 2) };
-            pfnCmdPushConst(cmd, m_FrucDownscaleHalfPipeLay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pcDs), &pcDs);
-        }
-        pfnCmdDispatch(cmd, (width / 2 + 7) / 8, (height / 2 + 7) / 8, 1);
-        computeBufBarrier(m_FrucCurrRgbHalfBuf);
-
-        // §J.3.e.2.i.24 (v1.4.86) 3-stage Pyramid Stage 0b.3: ½→¼ downscale prev/curr
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucDownscaleHalfPipeLay,
-                           0, 1, &m_FrucDownscaleHalfPrevQuarterDescSet, 0, nullptr);
-        {
-            struct {
-                uint32_t inWidth, inHeight, outWidth, outHeight;
-            } pcDs = { (uint32_t)(width / 2), (uint32_t)(height / 2),
-                       (uint32_t)(width / 4), (uint32_t)(height / 4) };
-            pfnCmdPushConst(cmd, m_FrucDownscaleHalfPipeLay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pcDs), &pcDs);
-        }
-        pfnCmdDispatch(cmd, (width / 4 + 7) / 8, (height / 4 + 7) / 8, 1);
-        computeBufBarrier(m_FrucPrevRgbQuarterBuf);
-
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucDownscaleHalfPipeLay,
-                           0, 1, &m_FrucDownscaleHalfCurrQuarterDescSet, 0, nullptr);
-        {
-            struct {
-                uint32_t inWidth, inHeight, outWidth, outHeight;
-            } pcDs = { (uint32_t)(width / 2), (uint32_t)(height / 2),
-                       (uint32_t)(width / 4), (uint32_t)(height / 4) };
-            pfnCmdPushConst(cmd, m_FrucDownscaleHalfPipeLay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pcDs), &pcDs);
-        }
-        pfnCmdDispatch(cmd, (width / 4 + 7) / 8, (height / 4 + 7) / 8, 1);
-        computeBufBarrier(m_FrucCurrRgbQuarterBuf);
-
-        // §J.3.e.2.i.24 Stage 0b.4: ¼ res forward ME → mvQuarter
-        // (reuse MEHalf pipeline; hasCoarserMvPredictor=0 全範圍 [16,8,4,2,1])
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMeHalfPipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMeHalfPipeLay,
-                           0, 1, &m_FrucMeQuarterDescSet, 0, nullptr);
-        {
-            struct {
-                uint32_t halfFrameWidth, halfFrameHeight, blockSize, halfMvWidth, halfMvHeight, hasCoarserMvPredictor;
-            } pcMeQ = {
-                (uint32_t)(width / 4), (uint32_t)(height / 4), (uint32_t)BLOCK_SIZE,
-                (uint32_t)(mvW / 4), (uint32_t)(mvH / 4), 0u  // ¼ res 沒有 coarser predictor
-            };
-            pfnCmdPushConst(cmd, m_FrucMeHalfPipeLay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pcMeQ), &pcMeQ);
-        }
-        pfnCmdDispatch(cmd, (mvW / 4 + 7) / 8, (mvH / 4 + 7) / 8, 1);
-        computeBufBarrier(m_FrucMvQuarterBuf);
-
-        // §J.3.e.2.i.23 Stage 0b.5: ½ res forward ME → mvHalf (用 ¼ MV 當 predictor)
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMeHalfPipeLay,
-                           0, 1, &m_FrucMeHalfDescSet, 0, nullptr);
-        {
-            struct {
-                uint32_t halfFrameWidth, halfFrameHeight, blockSize, halfMvWidth, halfMvHeight, hasCoarserMvPredictor;
-            } pcMeHalf = {
-                (uint32_t)(width / 2), (uint32_t)(height / 2), (uint32_t)BLOCK_SIZE,
-                (uint32_t)(mvW / 2), (uint32_t)(mvH / 2), 1u  // ½ res 用 ¼ MV 當 predictor
-            };
-            pfnCmdPushConst(cmd, m_FrucMeHalfPipeLay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pcMeHalf), &pcMeHalf);
-        }
-        pfnCmdDispatch(cmd, (mvW / 2 + 7) / 8, (mvH / 2 + 7) / 8, 1);
-        computeBufBarrier(m_FrucMvHalfBuf);
-    }
-
-    // ---- Stage 1: motion estimation ----
-    // Push constant layout MUST match shader's struct order exactly:
-    //   ME shader (plvk.cpp:1275-1282): frameWidth, frameHeight, blockSize,
-    //   mvWidth, mvHeight, hasHalfMvPredictor  — 28 bytes total
-    pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMePipeline);
-    pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMePipeLay,
-                       0, 1, &m_FrucMeDescSet, 0, nullptr);
-    {
-        struct {
-            uint32_t frameWidth, frameHeight, blockSize, mvWidth, mvHeight, hasHalfMvPredictor;
-        } pcME = {
-            (uint32_t)width, (uint32_t)height, (uint32_t)BLOCK_SIZE,
-            (uint32_t)mvW, (uint32_t)mvH, (uint32_t)(usePyramid ? 1u : 0u)
-        };
-        pfnCmdPushConst(cmd, m_FrucMePipeLay, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pcME), &pcME);
-    }
-    pfnCmdDispatch(cmd, (mvW + 7) / 8, (mvH + 7) / 8, 1);
-    computeBufBarrier(m_FrucMvBuf);
-    // §J.3.g v2 ts[2] — after ME barrier
-    if (m_FrucTimerPool && pfnCmdWriteTimestamp) {
-        pfnCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                             m_FrucTimerPool, timerBase + 2);
-    }
-
-    // ---- Stage 1b: Backward motion estimation (§J.3.e.2.i.17, v1.4.82) ----
-    // 用 raw forward MV (m_FrucMvBuf) 當 predictor 跑 curr→prev backward ME.
-    // §J.3.e.2.i.21 (v1.4.83) — 受 levelHasBackward 控制; level <= 1 跳過.
-    if (levelHasBackward) {
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMeBackwardPipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMeBackwardPipeLay,
-                           0, 1, &m_FrucMeBackwardDescSet, 0, nullptr);
-        {
-            struct {
-                uint32_t frameWidth, frameHeight, blockSize, mvWidth, mvHeight, _pad0;
-            } pcMeBwd = {
-                (uint32_t)width, (uint32_t)height, (uint32_t)BLOCK_SIZE,
-                (uint32_t)mvW, (uint32_t)mvH, 0
-            };
-            pfnCmdPushConst(cmd, m_FrucMeBackwardPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                            0, sizeof(pcMeBwd), &pcMeBwd);
-        }
-        pfnCmdDispatch(cmd, (mvW + 7) / 8, (mvH + 7) / 8, 1);
-        computeBufBarrier(m_FrucMvBackwardBuf);
-    }
-
-    // ---- Stage 2: MV median filter ----
-    // §J.3.e.2.i.7 R5 had this as a noop cmdCopyBuffer experiment,
-    // §B-quality (a) 2026-05-06 — re-enabled real 3×3 median dispatch.
-    // baseline_b1b_video showed OF 30Hz alternation = 5.95% (threshold
-    // 3% = "strong"), SSIM 30Hz = 5.40%; main suspect is ME's outlier
-    // MVs (block matching produces noisy MVs at low-texture / occluded
-    // regions).  Median smoothes those out before warp consumes them,
-    // making interp frame visually closer to the real frame in motion
-    // pattern.  GPU cost ≈ 0.2-0.3 ms (negligible vs 1.0 ms total
-    // chain).  See plvk.cpp:1482 kFrucMvMedianShaderGlsl for shader
-    // (3×3 9-element sorting network, local_size 8×8, edge-clamp
-    // sampling, fast-path for uniform / near-uniform neighbourhoods).
-    pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMedianPipeline);
-    pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMedianPipeLay,
-                       0, 1, &m_FrucMedianDescSet, 0, nullptr);
-    {
-        struct {
-            uint32_t mvWidth, mvHeight, _pad0, _pad1;
-        } pcMed = { mvW, mvH, 0, 0 };
-        pfnCmdPushConst(cmd, m_FrucMedianPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                        0, sizeof(pcMed), &pcMed);
-    }
-    pfnCmdDispatch(cmd, (mvW + 7) / 8, (mvH + 7) / 8, 1);
-    computeBufBarrier(m_FrucMvFilteredBuf);
-
-    // ---- Stage 2b: Backward MV median (§J.3.e.2.i.17, v1.4.82) ----
-    // §J.3.e.2.i.21 (v1.4.83) — 受 levelHasBackward 控制 (跟 bwdME 配對).
-    if (levelHasBackward) {
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMedianPipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucMedianPipeLay,
-                           0, 1, &m_FrucMedianBackwardDescSet, 0, nullptr);
-        {
-            struct {
-                uint32_t mvWidth, mvHeight, _pad0, _pad1;
-            } pcMedBwd = { mvW, mvH, 0, 0 };
-            pfnCmdPushConst(cmd, m_FrucMedianPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                            0, sizeof(pcMedBwd), &pcMedBwd);
-        }
-        pfnCmdDispatch(cmd, (mvW + 7) / 8, (mvH + 7) / 8, 1);
-        computeBufBarrier(m_FrucMvBackwardFilteredBuf);
-    }
-
-    // ---- Stage 2c+d: Phase B flag pre-pass + 4×4 fine ME (§J.3.e.2.i.19) ----
-    // §J.3.e.2.i.21 (v1.4.83) — 兩個都受 levelHasFine4x4 控制; level <= 2 跳過.
-    // 需要 bwdMV 才能算 flag (consistency error) — 兩個 stage 同 gate.
-    if (levelHasFine4x4 && levelHasBackward) {
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucFlagPipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucFlagPipeLay,
-                           0, 1, &m_FrucFlagDescSet, 0, nullptr);
-        {
-            struct {
-                uint32_t mvWidth, mvHeight, _pad0, _pad1;
-            } pcFlag = { mvW, mvH, 0, 0 };
-            pfnCmdPushConst(cmd, m_FrucFlagPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                            0, sizeof(pcFlag), &pcFlag);
-        }
-        pfnCmdDispatch(cmd, (mvW + 7) / 8, (mvH + 7) / 8, 1);
-        computeBufBarrier(m_FrucRefineFlagBuf);
-
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucFine4x4Pipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucFine4x4PipeLay,
-                           0, 1, &m_FrucFine4x4DescSet, 0, nullptr);
-        {
-            struct {
-                uint32_t frameWidth, frameHeight, coarseBlockSize, coarseMvWidth, coarseMvHeight, _pad0;
-            } pcFine = {
-                (uint32_t)width, (uint32_t)height, (uint32_t)BLOCK_SIZE,
-                (uint32_t)mvW, (uint32_t)mvH, 0
-            };
-            pfnCmdPushConst(cmd, m_FrucFine4x4PipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                            0, sizeof(pcFine), &pcFine);
-        }
-        pfnCmdDispatch(cmd, (mvW * 2 + 7) / 8, (mvH * 2 + 7) / 8, 1);
-        computeBufBarrier(m_FrucMvFineBuf);
-    }
-
-    // §J.3.g v2 ts[3] — after all Stage-2 work (median fwd + median bwd + flag + fine4x4)
-    if (m_FrucTimerPool && pfnCmdWriteTimestamp) {
-        pfnCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                             m_FrucTimerPool, timerBase + 3);
-    }
-
-    // ---- Stage 3: warp ----
-    // Push constant layout MUST match shader's struct order exactly:
-    //   Warp shader (plvk.cpp:1574-1593): frameWidth, frameHeight,
-    //   mvBlockSize, mvWidth, mvHeight, blendFactor, tFraction, _pcPad0
-    //   — 32 bytes total.
-    //   tFraction=0.5 = DUAL midpoint, 1/3 + 2/3 = TRIPLE 兩張 interp.
-    //
-    // §B-quality 2026-05-06 — blendFactor 分支：
-    //   > 1.5   → c2 no-MV cross-fade
-    //   < -1.5  → c1 Quality adaptive
-    //   < 0     → Balanced cheap-adaptive (default)
-    //   >= 0    → c0 fixed blend (用該值當 mix weight)
-    // Env var: NO_MV > QUALITY > PURE50 > default.
-    // §SLIM 2026-05-23 — 給 struct 命名 (WarpModeT)。原本兩個 anonymous
-    // struct (lambda 內 local `r` vs outer `s_WarpMode`) 在 MSVC 14.44+ 嚴格
-    // 規則下被視為不同 type，無法 return r 給 outer s_WarpMode (C2440)。
-    struct WarpModeT { float factor; const char* name; };
-    static const WarpModeT s_WarpMode = []() -> WarpModeT {
-        if (qEnvironmentVariableIntValue("VIPLE_VKFRUC_WARP_NO_MV") != 0) {
-            return { 2.0f, "c2 no-MV (DIAG)" };
-        } else if (qEnvironmentVariableIntValue("VIPLE_VKFRUC_WARP_QUALITY") != 0) {
-            return { -2.0f, "c1 Quality adaptive" };
-        } else if (qEnvironmentVariableIntValue("VIPLE_VKFRUC_WARP_PURE50") != 0) {
-            return { 0.5f, "c0 fixed 50/50" };
-        } else {
-            return { -1.0f, "Balanced cheap-adaptive" };
-        }
-    }();
-    float blendFactor = s_WarpMode.factor;
-    const char* modeName = s_WarpMode.name;
-    static std::atomic<bool> s_warpModeLogged{false};
-    bool warpExpected = false;
-    if (s_warpModeLogged.compare_exchange_strong(warpExpected, true)) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-WARP-MODE] blendFactor=%.1f mode='%s' triple=%d",
-                    blendFactor, modeName, m_TripleMode ? 1 : 0);
-    }
-
-    auto dispatchWarp = [&](VkDescriptorSet descSet, VkBuffer outputBuf, float tFrac) {
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucWarpPipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucWarpPipeLay,
-                           0, 1, &descSet, 0, nullptr);
-        // §J.3.e.2.i.21 (v1.4.83) — push const flags 跟著 s_FrucLevel 走.
-        // level 0: all 0u (純 v1.4.74 spatial gradient fade)
-        // level 1: temporal=1, backward=0, fine=0
-        // level 2: temporal=1, backward=1, fine=0
-        // level 3+: 全 1 (預設)
-        // §REVIEW-1215 R067：不修——（效能）每次 warp dispatch 都呼叫 StreamingPreferences::get()；prepareSrvAssistField 每幀
-        // 也會把向量的 std::vector 搬出來再釋放。都是每幀一兩次的小成本，快取設定值會讓設定頁改了之後串流中不生效，
-        // 重用緩衝要改 FlatMv 的介面（不在這個檔）。沒有量到是瓶頸。
-        // §β.11.b — 從 StreamingPreferences 讀 edge-aware MV 閾值（Settings UI 控制）。
-        const float edgeMvThreshold = [&]() -> float {
-            auto* p = StreamingPreferences::get();
-            return (p && p->vkfrucEdgeMvThreshold > 0.0f) ? p->vkfrucEdgeMvThreshold : 8.0f;
-        }();
-        struct {
-            uint32_t frameWidth, frameHeight, mvBlockSize, mvWidth, mvHeight;
-            float    blendFactor;
-            float    tFraction;
-            uint32_t hasTemporalMv;
-            uint32_t hasBackwardMv;
-            uint32_t hasFineMv;
-            float    edgeMvThreshold;
-        } pcWarp = {
-            (uint32_t)width, (uint32_t)height, (uint32_t)BLOCK_SIZE,
-            (uint32_t)mvW, (uint32_t)mvH, blendFactor, tFrac,
-            (uint32_t)(levelHasTemporal ? 1u : 0u),
-            (uint32_t)(levelHasBackward ? 1u : 0u),
-            (uint32_t)(levelHasFine4x4  ? 1u : 0u),
-            edgeMvThreshold
-        };
-        pfnCmdPushConst(cmd, m_FrucWarpPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                        0, sizeof(pcWarp), &pcWarp);
-        // Warp shader local_size = 8x8, one thread per pixel.
-        pfnCmdDispatch(cmd, (width + 7) / 8, (height + 7) / 8, 1);
-        computeBufBarrier(outputBuf);
-    };
-
-    // §J.3.e.2.i.22 (v1.4.84) — effective TRIPLE 受動態降階旁路.
-    // 若 m_DynamicDualDowngrade=true (chain 過重觸發)，這幀降回 DUAL 模式:
-    // 只 dispatch 1 個 warp (中點 t=0.5)，省 1 個 warp time + 1 個 swapchain
-    // image acquire/present cycle (present logic 那邊也判同 flag).
-    const bool effectiveTriple = m_TripleMode && !m_DynamicDualDowngrade.load();
-    if (effectiveTriple) {
-        // §B2 — TRIPLE 兩個 interp 點: 1/3 → InterpRgbBuf, 2/3 → InterpRgbBuf2.
-        dispatchWarp(m_FrucWarpDescSet,  m_FrucInterpRgbBuf,  1.0f / 3.0f);
-        dispatchWarp(m_FrucWarpDescSet2, m_FrucInterpRgbBuf2, 2.0f / 3.0f);
-    } else {
-        // DUAL midpoint.
-        dispatchWarp(m_FrucWarpDescSet,  m_FrucInterpRgbBuf,  0.5f);
-    }
-    // §J.3.g v2 ts[4] — after Warp barrier (TRIPLE 是兩次 dispatch 後的 barrier).
-    if (m_FrucTimerPool && pfnCmdWriteTimestamp) {
-        pfnCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                             m_FrucTimerPool, timerBase + 4);
-    }
-    }  // end if (!srvHandled) — §FLAT-FRUC-SRV branch
-
-    // ---- Stage 4 (i.4.1): currRGB → prevRGB for next frame's ME ----
-    // ME shader reads (prevRGB, currRGB) — we want prevRGB to be the
-    // PREVIOUS frame's RGB on next call.  Copy curr→prev at end of chain.
-    // (Alternative: ping-pong descriptors, but cmdCopyBuffer is simpler.)
-    if (srvHandled && prevUnused) {
+    // ---- Stage 4: currRGB → prevRGB for the next frame ----
+    if (prevUnused) {
         m_FrucPrevStale = true;
         // 複製少了，順帶的那道 barrier 也少了：明確讓後面的 compute 放大與 fragment 讀得到這一張與補出來的
         VkBufferMemoryBarrier toDraw[3] = {};
@@ -9331,27 +8640,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
     }
     else {
         copyCurrToPrev();
-    }
-
-    // §J.3.e.2.i.15 (v1.4.80) — mvFiltered → prevMv for next frame's
-    // temporal-coherence fade in warp shader (binding 4).  Also wakes up the
-    // forward ME shader's temporal predictor which already reads prevMv.
-    // Cost ~5-10us (256KB transfer at sizeMV=240*135*2*4=259KB).
-    if (!m_SrvAssistActive) {
-        bufBarrier(m_FrucMvFilteredBuf,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-        bufBarrier(m_FrucPrevMvBuf,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-        VkBufferCopy mvCpyRegion = {};
-        mvCpyRegion.srcOffset = 0;
-        mvCpyRegion.dstOffset = 0;
-        mvCpyRegion.size      = (VkDeviceSize)mvW * mvH * 2 * sizeof(int);
-        pfnCmdCopyBuffer(cmd, m_FrucMvFilteredBuf, m_FrucPrevMvBuf, 1, &mvCpyRegion);
-        bufBarrier(m_FrucPrevMvBuf,
-            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
     }
 
     // §J.3.e.2.i.6 / §J.3.g v2 ts[5] — chain_end timestamp AFTER curr→prev
@@ -9416,17 +8704,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                 pfnCmdCopyBuffer(cmd, m_FrucInterpRgbBuf2,
                                  m_DumpStagingInterp2[slotIdx], 1, &dumpRegion);
             }
-            // §B-DUMP MV — also copy m_FrucMvFilteredBuf for diagnostic.
-            // It's in COMPUTE_SHADER_READ state from warp; we need TRANSFER_READ.
-            bufBarrier(m_FrucMvFilteredBuf,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_ACCESS_SHADER_READ_BIT,
-                VK_ACCESS_TRANSFER_READ_BIT);
-            VkBufferCopy mvRegion = {};
-            mvRegion.size = m_DumpStagingMvSize;
-            pfnCmdCopyBuffer(cmd, m_FrucMvFilteredBuf,
-                             m_DumpStagingMv[slotIdx], 1, &mvRegion);
             // Record what's pending in this slot for memcpy at next reuse.
             m_DumpSlotRec[slotIdx] = {
                 (int)m_DumpFramesQueued, m_TripleMode
