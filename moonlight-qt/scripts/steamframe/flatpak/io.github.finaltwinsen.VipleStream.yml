@@ -159,7 +159,7 @@ modules:
         # tag: release-1.1.65
         commit: '24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8'
 
-  # FFmpeg n9.0.3 加上 cgutman fork 的 V4L2 Request API（stateless）與 v4l2m2m DRM_PRIME 補丁。
+  # FFmpeg n9.1 加上 cgutman fork 的 v4l2m2m DRM_PRIME（零複製）補丁。
   # 旗標＝Flathub 清單去掉 --enable-lto，再加三個 parser（理由見檔頭）。
   # v4l2m2m 不必寫 --enable-v4l2-m2m：它在 autodetect 清單內，明寫的 *_v4l2m2m decoder
   # 依賴不滿足時會觸發 --fatal-warnings 讓 configure 直接失敗，所以建得出來就代表有編進去。
@@ -208,18 +208,14 @@ modules:
       - --enable-decoder=av1_v4l2m2m
       - --enable-libdav1d
       - --enable-decoder=libdav1d
-      - --enable-v4l2-request
-      - --enable-hwaccel=h264_v4l2request
-      - --enable-hwaccel=hevc_v4l2request
-      - --enable-hwaccel=av1_v4l2request
     sources:
       - type: git
         url: https://github.com/FFmpeg/FFmpeg.git
-        # tag: n9.0.3（annotated tag a700dd0f → commit 76c070aa）。2026-12-22 以前直接用 cgutman fork 的 commit；
-        # fork 最新只到 9.0.2，9.0.3 又修了一批解碼器與網路的弱點，所以改成官方版本＋fork 的 24 個 commit 當補丁。
-        commit: '76c070aa057b590b75343e848f8b98b03c496572'
+        # tag: n9.1（跟主機、Windows client 同一版）。官方版本加上 fork 裡用得到的那一半；fork 的 Request API
+        # （stateless 解碼）頭盔用不到，2026-12-25 起不帶。
+        commit: '74e4393595cf2b5857f0da925c4e0dd74ea306e5'
       - type: patch
-        path: ffmpeg-moonlight-fork.patch
+        path: ffmpeg-v4l2m2m-drm.patch
       # §DEC-STUCK-RESET（2026-11-11）：v4l2m2m 在「不是收尾」時拿到標記 LAST 的 capture 緩衝區，要在那裡送
       # V4L2_DEC_CMD_START 才接得上（來源變更事件當下送的那一次可能太早、被驅動丟掉），空的緩衝區還給驅動不當影格。
       # 頭盔 iris 偶發整場沒畫面時的現象（開場多一張 pts=0 的空影格、之後驅動不再吃輸入）對得上這個順序問題。
