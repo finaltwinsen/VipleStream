@@ -2577,7 +2577,12 @@ int XrContext::acquireUploadSlot(uint64_t timeoutNs)
                 last = r;
                 continue;
             }
-            s_Vk.ResetFences(m_VkDevice, 1, &u.fence);
+            // 重設失敗時 fence 還是 signaled，拿去送出會違反規定：這一槽留著 pending，下次再試
+            const VkResult reset = s_Vk.ResetFences(m_VkDevice, 1, &u.fence);
+            if (reset != VK_SUCCESS) {
+                last = reset;
+                continue;
+            }
             u.pending = false;
             if (m_CmdTimeoutLogged) {
                 m_CmdTimeoutLogged = false;
