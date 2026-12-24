@@ -141,6 +141,20 @@ export function blendVerdict(trials, fps) {
   return { slow: m.ms > limit, ...m };
 }
 
+/**
+ * 積壓時解碼器是不是太慢。積壓夠久（BACKLOG_MS）就看這段期間實際解出幾張；
+ * 一次到一大批、當下還沒有時間可量時，看上一批實際輸出的間隔，沒有量過就當不慢。
+ * @param {number} elapsedMs 從開始積壓到現在
+ * @param {number} decoded 這段期間解出幾張
+ * @param {number} gapMs 最近解出畫面的間隔中位數（毫秒），0＝還沒量到
+ * @param {number} fps 主機送的張數
+ */
+export function slowBacklog(elapsedMs, decoded, gapMs, fps) {
+  if (!(fps > 0)) return false;
+  if (elapsedMs >= BACKLOG_MS) return decoded * 1000 < 0.8 * fps * elapsedMs;
+  return gapMs > 0 && gapMs > 1250 / fps;
+}
+
 export class VideoPipe {
   /** @param {{requestKey: () => void, onFirst: (via: string) => void, onSize: (w: number, h: number) => void, onCanvasLost: () => void,
    *           onBlendOff: (why: 'gl' | 'slow' | 'data') => void, onNoRtpTime: () => void, onFatal: (codec: string) => void, onEvent: (e: string) => void}} cb */
@@ -186,6 +200,8 @@ export class VideoPipe {
     this.backlogSince = 0;
     this.backlogFrom = 0; // 開始積著時已經解出幾張
     this.slowDecode = false; // 現在等關鍵幀是因為解不完
+    this.decodeAt = -1e9; // 上一張解出來的時間
+    this.gaps = []; // 最近幾次解出畫面的間隔（毫秒），看上一批實際解得多快
     this.warm = false;
     this.generation = 0;
     this.first = false;
@@ -396,8 +412,9 @@ export class VideoPipe {
     // 剛建立的硬體解碼器要一兩百毫秒暖機，這段期間的排隊不算積壓
     const stuck = this.warm && queued > MAX_QUEUE && now - this.backlogSince > BACKLOG_MS;
     if ((stuck || queued > HARD_QUEUE) && !p.key) {
-      // 線路頓一下再一次補來一大批也會積著。這段期間解出來的速度跟得上，就不是裝置太慢
-      this.slowDecode = stuck && (this.count.decoded - this.backlogFrom) * 1000 < 0.8 * this.fps * (now - this.backlogSince);
+      // 線路頓一下再一次補來一大批也會積著超過 HARD_QUEUE。積壓期間解出的速度跟得上，
+      // 或上一批實際解出的間隔很短，就不是裝置太慢
+      this.slowDecode = this.warm && slowBacklog(now - this.backlogSince, this.count.decoded - this.backlogFrom, this.#gapMs(), this.fps);
       this.count.dropped++;
       if (this.slowDecode) this.count.behind++;
       this.needKey = true;
@@ -430,6 +447,14 @@ export class VideoPipe {
           return;
         }
         const now = performance.now();
+        if (this.decodeAt > -1e8) {
+          const gap = now - this.decodeAt;
+          if (gap > 0 && gap < 250) {
+            this.gaps.push(gap);
+            if (this.gaps.length > 8) this.gaps.shift();
+          }
+        }
+        this.decodeAt = now;
         const t = this.arrival.get(f.timestamp);
         if (t !== undefined) {
           this.arrival.delete(f.timestamp);
@@ -490,11 +515,20 @@ export class VideoPipe {
     this.#askKey(now);
   }
 
+  /** 最近幾次解出畫面的間隔中位數；還沒有資料回 0 */
+  #gapMs() {
+    if (!this.gaps.length) return 0;
+    const sorted = this.gaps.slice().sort((a, b) => a - b);
+    return sorted[sorted.length >> 1];
+  }
+
   #closeDecoder() {
     const d = this.decoder;
     this.decoder = null;
     this.arrival.clear();
     this.backlogSince = 0;
+    this.decodeAt = -1e9;
+    this.gaps = [];
     if (d && d.state !== 'closed') {
       try {
         d.close();

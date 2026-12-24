@@ -517,12 +517,16 @@ export class Session {
         this.info.h = d.h;
         this.on.size(d.w, d.h);
         break;
-      case 'stats':
+      case 'stats': {
         this.info.local = d;
         this.heardAt = performance.now();
         this.on.stats(this.info);
-        this.#quality(d);
+        // WebRTC 由瀏覽器解碼，來不及解的張數只有 receiver 統計看得到；每秒取一次加進 behind
+        const rtcBehind = this.rtc.takeBehind();
+        const s = d.source === 'rtc' && !this.hidden ? { ...d, behind: Math.max(0, d.behind || 0) + rtcBehind } : d;
+        this.#quality(s);
         break;
+      }
       case 'fatal':
         if (this.info.video) this.#failed(codecName(d.codec)); // 沒有的話是重新連線之前的那一個說的
         break;
@@ -721,6 +725,7 @@ export class Session {
   setHidden(on) {
     this.hidden = on;
     this.quality.reset();
+    this.rtc.resetBehind();
     this.worker?.postMessage({ k: 'hidden', on });
   }
 

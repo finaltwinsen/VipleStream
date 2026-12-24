@@ -49,6 +49,101 @@ export function statsDelta(p, s, rtt) {
   };
 }
 
+const FRAME_GAP_MS = 2000; // 分頁被暫停或計時器停了太久，中間的差不可以算進這一秒
+
+/**
+ * 每秒（由 session 的每秒統計呼叫 take）算出 WebRTC 影像「完整收到、卻沒解出來」的張數。
+ * 每 250 毫秒的 getStats 只累計差，整秒一起算，停一下再一次補來的批次才不會被當成解碼慢。
+ * 需要 framesReceived 與 framesDecoded；有的瀏覽器沒有就回 0，維持原本看不出 behind 的行為。
+ * 掉包或 freeze 的那一秒不算，等解碼恢復後再重新算：封包遺失是線路的問題，不是裝置太慢。
+ */
+export class FrameWatch {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.recv = this.dec = this.lost = this.freeze = 0;
+    this.samples = 0;
+    this.bad = false;
+    this.hold = false;
+  }
+
+  /** @param {object} p 上一次 getStats 的 inbound-rtp @param {object} s 這一次的 */
+  add(p, s) {
+    const num = (o, k) => (o && typeof o[k] === 'number' && Number.isFinite(o[k]) ? o[k] : null);
+    if (!p || !s) {
+      this.bad = true;
+      return;
+    }
+    if (p.id !== undefined && s.id !== undefined && p.id !== s.id) {
+      this.#restart();
+      return;
+    }
+    const recv = num(s, 'framesReceived');
+    const dec = num(s, 'framesDecoded');
+    const prevRecv = num(p, 'framesReceived');
+    const prevDec = num(p, 'framesDecoded');
+    if (recv === null || dec === null || prevRecv === null || prevDec === null) {
+      this.bad = true; // 缺欄位：這一秒維持 0
+      return;
+    }
+    const at = num(s, 'timestamp');
+    const prevAt = num(p, 'timestamp');
+    if (at !== null && prevAt !== null && (at <= prevAt || at - prevAt > FRAME_GAP_MS)) {
+      this.#restart();
+      return;
+    }
+    const lost = num(s, 'packetsLost');
+    const prevLost = num(p, 'packetsLost');
+    const freeze = num(s, 'freezeCount');
+    const prevFreeze = num(p, 'freezeCount');
+    const dropped = num(s, 'framesDropped');
+    const prevDropped = num(p, 'framesDropped');
+    const dRecv = recv - prevRecv;
+    const dDec = dec - prevDec;
+    const dLost = lost !== null && prevLost !== null ? lost - prevLost : 0;
+    const dFreeze = freeze !== null && prevFreeze !== null ? freeze - prevFreeze : 0;
+    const dDropped = dropped !== null && prevDropped !== null ? dropped - prevDropped : 0;
+    if (dRecv < 0 || dDec < 0 || dLost < 0 || dFreeze < 0 || dDropped < 0) {
+      // 重新連線或計數器倒退：這一秒不算，下一筆重新當起點
+      this.#restart();
+      return;
+    }
+    this.samples++;
+    this.recv += dRecv;
+    this.dec += dDec;
+    this.lost += dLost;
+    this.freeze += dFreeze;
+  }
+
+  #restart() {
+    this.recv = this.dec = this.lost = this.freeze = 0;
+    this.samples = 0;
+    this.bad = true;
+    this.hold = false;
+  }
+
+  /** 取出這一秒的張數並清空累計；沒有完整收到的欄位或剛重設就回 0 */
+  take() {
+    const { recv, dec, lost, freeze, samples, bad } = this;
+    this.recv = this.dec = this.lost = this.freeze = 0;
+    this.samples = 0;
+    this.bad = false;
+    if (bad || !samples) return 0;
+    if (lost > 0 || freeze > 0) {
+      this.hold = true; // 掉包後等關鍵幀或畫面凍住：這段不算裝置慢，等解出畫面再說
+      return 0;
+    }
+    if (this.hold) {
+      if (dec > 0) this.hold = false;
+      return 0;
+    }
+    const behind = recv - dec;
+    return behind > 0 ? Math.round(behind) : 0;
+  }
+}
+
 export class Rtc {
   /** @param {{send: (m: object) => void, onReadable: (s: ReadableStream) => void,
    *           onTrack: (t: MediaStreamTrack, id: number) => void, onTrackEnd: () => void, onInput: () => void, onAudio: (b: ArrayBuffer) => void,
@@ -70,6 +165,7 @@ export class Rtc {
     this.pending = [];
     this.prev = null;
     this.kinds = { me: {}, host: {} };
+    this.frameWatch = new FrameWatch();
   }
 
   /** 接不通時兩邊各有哪幾種候選，只有種類與數量、沒有位址 */
@@ -205,9 +301,20 @@ export class Rtc {
     return true;
   }
 
+  /** 這一秒 receiver 完整收到卻沒解出來的張數，由 session.js 交給 QualityWatch 當 behind */
+  takeBehind() {
+    return this.frameWatch.take();
+  }
+
+  /** 換路、重新連線或分頁切到背景時把這一秒的累計丟掉 */
+  resetBehind() {
+    this.frameWatch.reset();
+  }
+
   #watch(pc, receiver) {
     clearInterval(this.timer);
     this.prev = null;
+    this.frameWatch.reset();
     this.timer = setInterval(async () => {
       const report = await receiver.getStats().catch(() => null);
       if (!report || pc !== this.pc) return;
@@ -220,13 +327,18 @@ export class Rtc {
       if (!inb) return;
       const p = this.prev;
       this.prev = inb;
-      if (!p || p.id !== inb.id) return;
+      if (!p || p.id !== inb.id) {
+        this.frameWatch.reset();
+        return;
+      }
+      this.frameWatch.add(p, inb);
       this.cb.onStats(statsDelta(p, inb, rtt));
     }, 250);
   }
 
   close() {
     clearInterval(this.timer);
+    this.frameWatch.reset();
     const pc = this.pc;
     this.pc = this.input = this.move = null;
     this.videoMotion = false;
