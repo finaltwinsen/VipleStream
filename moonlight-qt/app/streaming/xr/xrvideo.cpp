@@ -4154,10 +4154,10 @@ void XrVideo::bufferMaybeLog()
     const uint32_t lag1 = m_BufLag1.exchange(0), lag0 = m_BufLag0.exchange(0);
     const uint32_t rep = m_BufRepeat.exchange(0), skip = m_BufSkipped.exchange(0);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VR-BUFFER] 10s buffer=%d%s depth=%d up=%u down=%u shown lag1=%u lag0=%u repeat=%u skipped=%u shed=%u cap=%d",
+                "[VIPLE-VR-BUFFER] 10s buffer=%d%s depth=%d up=%u down=%u shown lag1=%u lag0=%u repeat=%u skipped=%u shed=%u cap=%d lag2=%u",
                 m_Config.buffer, m_Config.bufferAuto ? " auto" : "", m_BufDepthLog.load(std::memory_order_relaxed),
                 m_BufUp.exchange(0), m_BufDown.exchange(0), lag1, lag0, rep, skip, m_BufShed.exchange(0),
-                m_BufCap.load(std::memory_order_relaxed));
+                m_BufCap.load(std::memory_order_relaxed), m_BufLag2.exchange(0));
 }
 
 void XrVideo::renderThreadMain()
@@ -4346,7 +4346,7 @@ bool XrVideo::current(Current* out)
                     m_BufAuto.depth = maxD;
                     m_BufAuto.winUs = 0;
                     m_BufAuto.starve = 0;
-                    m_BufAuto.lag2SinceUs = 0;
+                    m_BufAuto.resetShed();
                     m_BufDepth = maxD;
                     m_BufDepthLog.store(m_BufDepth, std::memory_order_relaxed);
                     m_BufDown.fetch_add(1, std::memory_order_relaxed);
@@ -4400,6 +4400,9 @@ bool XrVideo::current(Current* out)
         else {
             (shown == newest ? m_BufLag0 : m_BufLag1).fetch_add(1, std::memory_order_relaxed);
             (shown == newest ? m_BufLag0Total : m_BufLag1Total).fetch_add(1, std::memory_order_relaxed);
+            if (newest >= shown + 2) {
+                m_BufLag2.fetch_add(1, std::memory_order_relaxed);
+            }
             if (m_BufLastShown != 0 && shown > m_BufLastShown + 1) {
                 m_BufSkipped.fetch_add(static_cast<uint32_t>(shown - m_BufLastShown - 1), std::memory_order_relaxed);
             }

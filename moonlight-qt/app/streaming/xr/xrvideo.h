@@ -785,6 +785,7 @@ private:
     std::atomic<uint32_t> m_HostFnPairs {0}, m_HostFnBreaks {0};
     uint32_t m_BufShownCount = 0;          // §VR-RATE-AUTO：m_BufLastShown 那一張已經顯示了幾格（m_SwMutex）
     std::atomic<int> m_BufDepthLog{0};     // 給 10 s log 讀
+    std::atomic<uint32_t> m_BufLag2{0};  // 顯示的比最新的舊 2 張以上（m_BufLag1 是 1 張以上，含這些）
     std::atomic<uint32_t> m_BufUp{0}, m_BufDown{0}, m_BufShed{0};  // m_BufShed：§VR-BUFFER-SHED 讓掉的次數
     // §VR-BUFFER 量測（frame thread 寫、影像 render thread 每 10 s 印）：顯示「最新的前一張」／最新的一張（新的）／
     // 重複上一張／跳過的張數

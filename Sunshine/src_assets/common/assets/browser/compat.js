@@ -956,12 +956,13 @@
   };
   Player.prototype.fail = function (why) {
     if (!this.ms) return;
-    if (this.cb.mseUnsupported && this.cb.mseUnsupported(why)) return;
     this.cb.note('compat ' + why);
     this.reset();
     // 連續失敗才算這個瀏覽器解不動；中間有放出畫面就重算
-    if (++this.failures > 3) this.cb.broken();
-    else this.cb.key();
+    // 一次暫時的錯誤不可以就放棄 MSE：直連打不通的網路（只有網頁通道）會變成整場結束
+    if (++this.failures <= 3) { this.cb.key(); return; }
+    if (this.cb.mseUnsupported && this.cb.mseUnsupported(why)) return;
+    this.cb.broken();
   };
   Player.prototype.open = function (sps, pps) {
     var self = this;
@@ -2071,7 +2072,7 @@
         logFirst('mse');
         startRtc();
       },
-      /** MSE 實際型別不支援或 addSourceBuffer 全失敗：有 WebRTC 就馬上改走直連，沒有才照舊報錯 */
+      /** MSE 實際型別不支援、addSourceBuffer 全失敗或連續解不動：有 WebRTC 就改走直連，沒有才照舊報錯 */
       mseUnsupported: function (why) {
         if (ended || !canRtc || !canMse) return false;
         note('compat mse unsupported ' + why);

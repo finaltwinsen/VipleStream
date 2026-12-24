@@ -1569,6 +1569,8 @@ driver viplestream implements interfaces … IVRDriverDirectModeComponent_009 �
                                                                                  回報過、隔了一個往返才到的（當成補包）；序號跳號之後才到的（中間掉了一段，那段間隔是
                                                                                  掉的那幾個封包佔的時間，不是鏈路自己的停頓）。
                                                                                  **救回率的分母用 lost＋used**（補包救回來的＋沒救回來的），不要用 repaired：它含自己晚到湊齊的
+[VIPLE-VR-MTP10] … | seg p50 s2d/d2r/r2g/g2l/l2p=a/b/c/d/e ms | buf lag1=N lag0=N   ← 行尾新增（2.1.205，§VR-MTP-SPLIT）。同一批影像的五段中位數：頭部取樣→解碼完成、→開始轉色、→GPU 做完、→這一格挑到它、→預計顯示。
+                                                                                 MTP 高低兩群比這五段：差 6.94 ms 的那一段就是多的一格（緩衝多排一張會在 g2l）。buf＝同一段時間顯示的不是最新／是最新的張數
 [VIPLE-VR-MTP10] … | repRun max=N ge3=N ge5=N latchSkip=N rr=0|1|m          ← 行尾新增。repRun＝同一張影像連續重複顯示幾格：這 10 秒的最大值（還沒結束的那一段也算）、
                                                                                  長度達到 3 格與 5 格的段數（一段在下一張新影像出現時結算）。半速＋補幀時每張真的影像平常就
                                                                                  重複 1 格，判讀時扣掉。latchSkip＝被補包拖晚的幀剛放行（60 ms 內）、沒有拿來更新 LATCH 樣本的
@@ -3101,6 +3103,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 不是 Frame（沒有 `/run/softapmanager.streaming.socket`）時完全不印。頭盔上確認：`cat /sys/module/cfg80211/parameters/cfg80211_block_scans`（串流中 1 或 6、結束 0）。
 
 `[VIPLE-VR-BUFFER] 10s ... shed=<n>`：§VR-BUFFER-SHED（2026-11-09）——自動緩衝在深度 2、連續 3 秒都落後最新 2 張以上（斷線後一口氣補進來）時跳一張、回到落後 1 張的次數（2.0.115 起；2.0.113／114 是落後 ≥1 就跳到最新，太常觸發）。
+2.1.205 起改成看比例：3 秒內至少八成落後 2 張以上，而且從來沒有用到最新那張、沒有重複、沒有跳張（以前要每一格都落後 2 張，偶爾一張稍晚到就重新數，整場都跳不掉）。行尾新增 `lag2=<張>`：落後最新 2 張以上的張數（`lag1` 是 1 張以上，含這些）；`lag2` 接近 1440 又一直不降＝整場多排一張。
 
 ### `[VIPLE-VR-FOVEA]` 直接讀 YUV 的還原（§VR-UNWARP-YUV，2.0.117）
 - `YUV unwarp: luma WxH chroma WxH crop … chroma shift sx,sy sys=… levels=… -> 輸出WxH`：第一張用這條路時印一次幾何與色彩表示。

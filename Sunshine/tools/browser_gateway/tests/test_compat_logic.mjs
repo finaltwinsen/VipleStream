@@ -1339,4 +1339,26 @@ test('addSourceBuffer 都失敗且沒有 WebRTC 時照舊報解碼失敗', () =>
   assert.ok(env.byClass('banner').some((b) => b.textContent === env.text.decodeFail));
 });
 
+test('MSE 暫時出錯先照舊重試，連續第四次才改走 WebRTC', () => {
+  const env = makeCompatEnv({ mse: true, rtc: true, videoStreamProp: 'srcObject', touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  const player = env.sandbox.vipleCompat.player;
+  for (let i = 1; i <= 3; i++) {
+    ws.onmessage({ data: makeKeyPacket() });
+    player.fail('append test');
+    assert.equal(player.failures, i);
+    assert.equal(env.sandbox.vipleCompat.rtc.ready, false, '還在重試，不可以換路');
+    assert.ok(env.document.body.classList.contains('streaming'));
+  }
+  ws.onmessage({ data: makeKeyPacket() });
+  player.fail('append test');
+  assert.equal(env.sandbox.vipleCompat.rtc.ready, true);
+  assert.ok(env.document.body.classList.contains('streaming'));
+});
+
 console.log(`compat logic: ${done} tests passed`);

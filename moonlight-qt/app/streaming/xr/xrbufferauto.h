@@ -9,6 +9,10 @@
 //    回到落後 1 張。11-09 無人十場：家用 Wi-Fi 斷 ~175 ms 後一口氣補進來，之後整整 60 秒都排兩張（MTP 48→56 ms），
 //    要等退回深度 1 才消掉。2.0.113 第一版用「落後 ≥1 張」當條件：正常狀態本來就大多落後 1 張，結果每 5～10 秒
 //    就跳一張（shed_1109b），改成 ≥2。
+//    2.1.205：原本要「每一格」都落後 2 張，中間只要有一張稍微晚到（落後 1 張）就重新數，實際上幾乎不觸發，
+//    有些場次從頭到尾多排一張（MTP 55 而不是 48 ms；12-24 四場：解碼完成以前兩群一樣，差的一格全在解碼之後）。
+//    改成看比例：kShedUs 內至少八成落後 2 張以上，而且從來沒有用到最新那張、沒有重複、沒有跳張——
+//    表示多排的那一張整段時間都沒派上用場，跳掉之後最差也還有最新那張可以顯示，不會重複。
 //  - §REVIEW-1224 P7-4：不修——不加「深度 0」（穩定時少等一格 6.94 ms）。
 //    ．夠穩才降的門檻（30 秒內 99.9% 以上少一格也趕得上）幾乎不會成立：實測 280 個視窗只有 17 個合格。
 //    ．主機把相位再提前也補不回來：55% → 上限 65% 只有 0.69 ms，每 10 秒仍約 5 格晚到。
@@ -28,6 +32,7 @@ namespace xrbuf {
         static constexpr uint32_t kDownStarve = 15;
         static constexpr uint64_t kMinDwellUs = 60000000ull;
         static constexpr uint64_t kShedUs = 3000000ull;
+        static constexpr uint32_t kShedPct = 80;
 
         int maxDepth = 2;
         int depth = 1;
@@ -36,7 +41,8 @@ namespace xrbuf {
         uint32_t starve = 0;     // 視窗內的缺貨格數
         uint32_t ups = 0, downs = 0;
         uint32_t sameRun = 0;    // §VR-RATE-AUTO：這一張已經連續重複幾格
-        uint64_t lag2SinceUs = 0;  // §VR-BUFFER-SHED：連續落後最新 2 張以上的起點（0＝沒有在連續）
+        uint64_t shedWinUs = 0;    // §VR-BUFFER-SHED：這段「緩衝都沒用到底」的起點（0＝沒有在數）
+        uint32_t shedN = 0, shedLag2 = 0;  // 這段的格數、其中落後最新 2 張以上的
         uint32_t sheds = 0;
 
         void reset(int maxD)
@@ -46,16 +52,23 @@ namespace xrbuf {
             winUs = sinceUs = 0;
             starve = 0;
             sameRun = 0;
-            lag2SinceUs = 0;
+            resetShed();
+        }
+
+        void resetShed()
+        {
+            shedWinUs = 0;
+            shedN = shedLag2 = 0;
         }
 
         // §VR-BUFFER-SHED：挑選之前問一次；true＝這一格改挑「最新的前一張」（跳過一張）。要真的跳得過去（落後 ≥2）才算
         bool wantShed(uint64_t lastShown, uint64_t newest, uint64_t now, int div = 1)
         {
-            if (depth < 2 || div > 1 || lag2SinceUs == 0 || now - lag2SinceUs < kShedUs || newest < lastShown + 3) {
+            if (depth < 2 || div > 1 || shedWinUs == 0 || now - shedWinUs < kShedUs || shedLag2 * 100ull < shedN * static_cast<uint64_t>(kShedPct) ||
+                newest < lastShown + 3) {
                 return false;
             }
-            lag2SinceUs = 0;
+            resetShed();
             sheds++;
             return true;
         }
@@ -70,13 +83,17 @@ namespace xrbuf {
                 sinceUs = now;
             }
             sameRun = shown == lastShown ? sameRun + 1 : 0;
-            if (depth >= 2 && div <= 1 && lastShown != 0 && shown == lastShown + 1 && newest >= shown + 2) {
-                if (lag2SinceUs == 0) {
-                    lag2SinceUs = now;
+            if (depth >= 2 && div <= 1 && lastShown != 0 && shown == lastShown + 1 && newest > shown) {
+                // 滿一段還不到八成就從這一格重新數；夠了但這一格剛好跳不過去（這張晚到）就等下一格
+                if (shedWinUs == 0 || (now - shedWinUs >= kShedUs && shedLag2 * 100ull < shedN * static_cast<uint64_t>(kShedPct))) {
+                    shedWinUs = now;
+                    shedN = shedLag2 = 0;
                 }
+                shedN++;
+                shedLag2 += newest >= shown + 2 ? 1 : 0;
             }
             else {
-                lag2SinceUs = 0;
+                resetShed();
             }
             if ((shown == lastShown && sameRun >= static_cast<uint32_t>(div < 1 ? 1 : div)) || (div <= 1 && depth >= 2 && shown == newest)) {
                 starve++;
