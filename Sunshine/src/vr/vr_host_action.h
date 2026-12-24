@@ -15,6 +15,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -992,10 +993,22 @@ namespace vr::host_action {
 #endif
   }
 
+  namespace detail {
+    /// 这一次查不到身分（0）時保留已知值；否則一次暫時失敗會把身分洗掉、之後就偵測不到換檔
+    inline uint64_t keep_known_identity(uint64_t known, uint64_t observed) {
+      return observed != 0 ? observed : known;
+    }
+#ifdef _WIN32
+    inline bool win_open_error_is_missing(DWORD err) {
+      return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND || err == ERROR_INVALID_NAME;
+    }
+#endif
+  }  // namespace detail
+
   /**
    * @brief 從 open_at_end() 那一刻的結尾開始，每次 poll() 回新寫入的完整行（沒有換行的尾巴留到下一次）。
    *        檔案變小、或身分變了（Steam 啟動時把舊檔改名、開新檔）→ 從新檔開頭讀。檔案不存在時什麼都不回，
-   *        先前看過的檔短暫不見再出現算一次輪替，從頭讀。
+   *        先前看過的檔短暫不見再出現算一次輪替，從頭讀。大小、身分與讀取都在同一個已開啟的 handle 上做。
    */
   class tail_reader_t {
   public:
@@ -1017,40 +1030,59 @@ namespace vr::host_action {
       opened_ = true;
       seen_ = false;
       missing_ = false;
+      skip_to_end_ = false;
 #ifdef _WIN32
       HANDLE h = CreateFileW(path_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
       if (h == INVALID_HANDLE_VALUE) {
-        missing_ = true;
+        if (detail::win_open_error_is_missing(GetLastError())) {
+          missing_ = true;
+        } else {
+          // 檔案存在但暫時開不了（分享衝突、權限）：之後能開時要從當時的檔尾開始，不可以重讀舊 log
+          seen_ = true;
+          skip_to_end_ = true;
+        }
         return;
       }
-      LARGE_INTEGER zero {};
-      LARGE_INTEGER end {};
       BY_HANDLE_FILE_INFORMATION info {};
-      const BOOL seek_ok = SetFilePointerEx(h, zero, &end, FILE_END);
-      const BOOL info_ok = seek_ok ? GetFileInformationByHandle(h, &info) : FALSE;
+      const BOOL info_ok = GetFileInformationByHandle(h, &info);
       CloseHandle(h);
-      if (!info_ok || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+      if (!info_ok) {
+        seen_ = true;
+        skip_to_end_ = true;
+        return;
+      }
+      if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         missing_ = true;
         return;
       }
-      offset_ = static_cast<uint64_t>(end.QuadPart);
+      offset_ = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | static_cast<uint64_t>(info.nFileSizeLow);
       ident_ = file_identity_from_info(info);
       seen_ = true;
 #else
       const int fd = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
       if (fd < 0) {
-        missing_ = true;
+        if (errno == ENOENT || errno == ENOTDIR) {
+          missing_ = true;
+        } else {
+          // 檔案存在但暫時開不了（權限、忙線）：之後能開時要從當時的檔尾開始，不可以重讀舊 log
+          seen_ = true;
+          skip_to_end_ = true;
+        }
         return;
       }
       struct stat st {};
-      const off_t end = ::lseek(fd, 0, SEEK_END);
-      const bool ok = end >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+      const int frc = ::fstat(fd, &st);
       ::close(fd);
-      if (!ok) {
+      if (frc != 0) {
+        seen_ = true;
+        skip_to_end_ = true;
+        return;
+      }
+      if (!S_ISREG(st.st_mode)) {
         missing_ = true;
         return;
       }
-      offset_ = static_cast<uint64_t>(end);
+      offset_ = static_cast<uint64_t>(st.st_size);
       ident_ = file_identity_from_stat(st);
       seen_ = true;
 #endif
@@ -1062,18 +1094,45 @@ namespace vr::host_action {
       if (!opened_) {
         return lines;
       }
-      std::error_code ec;
-      const auto sz_raw = std::filesystem::file_size(path_, ec);
-      if (ec) {
-        // 不見了（輪替的瞬間）：等它再出現，從頭讀
+#ifdef _WIN32
+      HANDLE h = CreateFileW(path_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        if (detail::win_open_error_is_missing(GetLastError())) {
+          missing_ = true;
+          offset_ = 0;
+          ident_ = 0;
+          partial_.clear();
+          skip_to_end_ = false;
+        }
+        // 存在但暫時開不了：保留目前位置與身分，等下一次
+        return lines;
+      }
+      BY_HANDLE_FILE_INFORMATION info {};
+      if (!GetFileInformationByHandle(h, &info)) {
+        CloseHandle(h);
+        return lines;
+      }
+      if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        CloseHandle(h);
         missing_ = true;
         offset_ = 0;
         ident_ = 0;
         partial_.clear();
+        skip_to_end_ = false;
         return lines;
       }
-      const uint64_t sz = static_cast<uint64_t>(sz_raw);
-      const uint64_t id = file_identity(path_);
+      const uint64_t sz = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | static_cast<uint64_t>(info.nFileSizeLow);
+      const uint64_t id = file_identity_from_info(info);
+      if (skip_to_end_) {
+        offset_ = sz;
+        ident_ = detail::keep_known_identity(ident_, id);
+        partial_.clear();
+        missing_ = false;
+        seen_ = true;
+        skip_to_end_ = false;
+        CloseHandle(h);
+        return lines;
+      }
       const bool reappeared = missing_ && seen_;
       missing_ = false;
       seen_ = true;
@@ -1082,20 +1141,98 @@ namespace vr::host_action {
         offset_ = 0;
         partial_.clear();
       }
-      ident_ = id;
-      if (sz == offset_) {
+      ident_ = detail::keep_known_identity(ident_, id);
+      if (sz <= offset_) {
+        CloseHandle(h);
         return lines;
       }
       const uint64_t want = std::min<uint64_t>(sz - offset_, cap);
-      std::ifstream in(path_, std::ios::binary);
-      if (!in) {
+      LARGE_INTEGER pos {};
+      pos.QuadPart = static_cast<LONGLONG>(offset_);
+      if (!SetFilePointerEx(h, pos, nullptr, FILE_BEGIN)) {
+        CloseHandle(h);
         return lines;
       }
-      in.seekg(static_cast<std::streamoff>(offset_));
       std::string buf(static_cast<size_t>(want), '\0');
-      in.read(buf.data(), static_cast<std::streamsize>(want));
-      const auto got = static_cast<size_t>(in.gcount());
+      size_t got = 0;
+      while (got < buf.size()) {
+        DWORD n = 0;
+        const DWORD ask = static_cast<DWORD>(std::min<size_t>(buf.size() - got, 1u << 30));
+        if (!ReadFile(h, buf.data() + got, ask, &n, nullptr) || n == 0) {
+          break;
+        }
+        got += n;
+      }
+      CloseHandle(h);
       buf.resize(got);
+#else
+      const int fd = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+      if (fd < 0) {
+        if (errno == ENOENT || errno == ENOTDIR) {
+          missing_ = true;
+          offset_ = 0;
+          ident_ = 0;
+          partial_.clear();
+          skip_to_end_ = false;
+        }
+        // 存在但暫時開不了：保留目前位置與身分，等下一次
+        return lines;
+      }
+      struct stat st {};
+      if (::fstat(fd, &st) != 0) {
+        ::close(fd);
+        return lines;
+      }
+      if (!S_ISREG(st.st_mode)) {
+        ::close(fd);
+        missing_ = true;
+        offset_ = 0;
+        ident_ = 0;
+        partial_.clear();
+        skip_to_end_ = false;
+        return lines;
+      }
+      const uint64_t sz = static_cast<uint64_t>(st.st_size);
+      const uint64_t id = file_identity_from_stat(st);
+      if (skip_to_end_) {
+        offset_ = sz;
+        ident_ = detail::keep_known_identity(ident_, id);
+        partial_.clear();
+        missing_ = false;
+        seen_ = true;
+        skip_to_end_ = false;
+        ::close(fd);
+        return lines;
+      }
+      const bool reappeared = missing_ && seen_;
+      missing_ = false;
+      seen_ = true;
+      if (reappeared || sz < offset_ || (ident_ != 0 && id != 0 && id != ident_)) {
+        ++rotations_;
+        offset_ = 0;
+        partial_.clear();
+      }
+      ident_ = detail::keep_known_identity(ident_, id);
+      if (sz <= offset_) {
+        ::close(fd);
+        return lines;
+      }
+      const uint64_t want = std::min<uint64_t>(sz - offset_, cap);
+      std::string buf(static_cast<size_t>(want), '\0');
+      size_t got = 0;
+      while (got < buf.size()) {
+        const ssize_t n = ::pread(fd, buf.data() + got, buf.size() - got, static_cast<off_t>(offset_ + got));
+        if (n > 0) {
+          got += static_cast<size_t>(n);
+        } else if (n < 0 && errno == EINTR) {
+          continue;
+        } else {
+          break;
+        }
+      }
+      ::close(fd);
+      buf.resize(got);
+#endif
       offset_ += got;
       partial_ += buf;
       size_t start = 0;
@@ -1131,5 +1268,6 @@ namespace vr::host_action {
     bool opened_ = false;
     bool seen_ = false;  ///< 看過檔案存在（用來分辨初次出現與短暫不見後再出現）
     bool missing_ = false;  ///< 上一次 poll／open 時檔案不存在
+    bool skip_to_end_ = false;  ///< open_at_end() 時檔案存在但開不了：第一次開成功要從當時的檔尾起算，不重讀舊內容
   };
 }  // namespace vr::host_action

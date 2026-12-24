@@ -73,6 +73,15 @@ TEST(HostActionTail, FileIdentityIsNonZeroStableAndChangesOnReplace) {
   EXPECT_EQ(file_identity(f.p.string() + ".missing"), 0u);
 }
 
+// 拿不到身分（回 0）時不可以蓋掉已知身分，否則之後換檔再也比不出來
+TEST(HostActionTail, MissingIdentityKeepsKnownValue) {
+  const uint64_t known = 0x123456789abcdefull;
+  EXPECT_EQ(detail::keep_known_identity(known, 0), known);
+  EXPECT_EQ(detail::keep_known_identity(known, 0x42), 0x42u);
+  EXPECT_EQ(detail::keep_known_identity(0, 0), 0u);
+  EXPECT_EQ(detail::keep_known_identity(0, 0x42), 0x42u);
+}
+
 TEST(HostActionTail, TruncateSameFileRotates) {
   tmp_file_t f;
   f.write(std::string(k_lines[0]) + "\n" + k_lines[1] + "\n");
