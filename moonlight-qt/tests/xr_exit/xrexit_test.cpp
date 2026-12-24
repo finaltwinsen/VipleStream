@@ -219,6 +219,85 @@ int main()
         CHECK(!p.markGpuWedged);
     }
 
+    {
+        // §XR-OWNER：擁有者處置。共用別人的 XrContext 不刪；正常收尾與一般 bringUp 失敗可刪；
+        // 有執行緒被放生（含 bringUp 失敗前影像 render thread 已起跑）只能洩漏、不可重用、要提示。
+        {
+            OwnerInput in;
+            in.ownsContext = false;
+            in.threadDetached = false;
+            const OwnerPlan p = planOwner(in);
+            CHECK(p.action == OwnerAction::LeaveAlone);
+            CHECK(!p.deleteContext);
+            CHECK(!p.keepLeaked);
+            CHECK(!p.reportUser);
+            CHECK(p.allowNewXr);
+            in.threadDetached = true;  // 共用者不因別人的 detached 自行決定
+            const OwnerPlan q = planOwner(in);
+            CHECK(q.action == OwnerAction::LeaveAlone);
+            CHECK(!q.deleteContext);
+            CHECK(!q.keepLeaked);
+        }
+        {
+            OwnerInput in;  // 正常 shutdown 完
+            const OwnerPlan p = planOwner(in);
+            CHECK(p.action == OwnerAction::Delete);
+            CHECK(p.deleteContext);
+            CHECK(!p.keepLeaked);
+            CHECK(p.allowNewXr);
+            CHECK(!p.reportUser);
+        }
+        {
+            OwnerInput in;  // bringUp 失敗，執行緒都已收好（例如 frame thread 還沒起跑）
+            in.bringUpSucceeded = false;
+            const OwnerPlan p = planOwner(in);
+            CHECK(p.action == OwnerAction::Delete);
+            CHECK(p.deleteContext);
+            CHECK(!p.keepLeaked);
+            CHECK(p.allowNewXr);
+        }
+        {
+            OwnerInput in;  // bringUp 成功但呼叫端忘了 shutdown：先收尾，不可直接刪
+            in.shutdownDone = false;
+            const OwnerPlan p = planOwner(in);
+            CHECK(p.action == OwnerAction::ShutdownFirst);
+            CHECK(!p.deleteContext);
+            CHECK(!p.keepLeaked);
+            CHECK(!p.allowNewXr);
+            CHECK(!p.reportUser);
+        }
+        {
+            OwnerInput in;  // frame thread 或影像 render thread 被放生
+            in.threadDetached = true;
+            const OwnerPlan p = planOwner(in);
+            CHECK(p.action == OwnerAction::KeepLeaked);
+            CHECK(!p.deleteContext);
+            CHECK(p.keepLeaked);
+            CHECK(!p.allowNewXr);
+            CHECK(p.reportUser);
+        }
+        {
+            OwnerInput in;  // bringUp 失敗，但影像 render thread 在破壞性收尾時被放生
+            in.bringUpSucceeded = false;
+            in.threadDetached = true;
+            const OwnerPlan p = planOwner(in);
+            CHECK(p.action == OwnerAction::KeepLeaked);
+            CHECK(!p.deleteContext);
+            CHECK(p.keepLeaked);
+            CHECK(!p.allowNewXr);
+            CHECK(p.reportUser);
+        }
+        {
+            OwnerInput in;  // 已經 detached 時即使 shutdownDone 標錯也不可刪
+            in.shutdownDone = false;
+            in.threadDetached = true;
+            const OwnerPlan p = planOwner(in);
+            CHECK(p.action == OwnerAction::KeepLeaked);
+            CHECK(!p.deleteContext);
+            CHECK(p.keepLeaked);
+        }
+    }
+
     if (g_Fail != 0) {
         std::printf("FAILED (%d failure(s))\n", g_Fail);
         return 1;

@@ -224,4 +224,56 @@ inline bool postReleaseProbeWedged(bool canProbeQueue, int probeResult)
     return canProbeQueue && (probeResult == 2 || probeResult == 3);
 }
 
+// §XR-OWNER：XrContext 擁有者在 bringUp()／shutdown() 之後的處置（2026-12-24）。
+// frameThreadDetached() 為真時，放生的 frame thread 或影像 render thread 回來還會碰 XrContext
+// （與它持有的 XrVideo），擁有者不可 delete，也不可再開下一場 XR（runtime／GPU 已經卡住），
+// 只能把物件留著並清楚結束行程。純邏輯，不依賴 OpenXR／Qt／SDL，測試在 tests/xr_exit。
+enum class OwnerAction : uint8_t {
+    LeaveAlone = 0,    // 不擁有（共用別人的 XrContext）：不刪、不判斷重用
+    ShutdownFirst = 1, // bringUp 成功但還沒呼叫 shutdown()：先收尾再決定
+    Delete = 2,        // 執行緒都已停：可以 delete，之後可再開下一場
+    KeepLeaked = 3,    // 有執行緒被放生：不可 delete、不可重用，只能洩漏
+};
+
+struct OwnerInput {
+    bool ownsContext = true;       // false＝共用別人的 XrContext（例如 VR 介面裡的影片播放器）
+    bool bringUpSucceeded = true;  // false＝bringUp() 失敗（影像 render thread 可能已起跑後才失敗）
+    bool shutdownDone = true;      // shutdown() 已呼叫（bringUp() 失敗時內部 destroyAll() 已做完）
+    bool threadDetached = false;   // XrContext::frameThreadDetached()
+};
+
+struct OwnerPlan {
+    OwnerAction action = OwnerAction::LeaveAlone;
+    bool deleteContext = false;  // 可以 delete
+    bool keepLeaked = false;     // 不可以 delete；留著（洩漏）
+    bool allowNewXr = false;     // 這個行程還能再開下一場 XR
+    bool reportUser = false;     // 要讓使用者清楚知道（log 與提示／結束行程）
+};
+
+inline OwnerPlan planOwner(const OwnerInput& in)
+{
+    OwnerPlan p;
+    if (!in.ownsContext) {
+        p.action = OwnerAction::LeaveAlone;
+        p.allowNewXr = true;  // 由真正擁有者決定
+        return p;
+    }
+    if (in.threadDetached) {
+        p.action = OwnerAction::KeepLeaked;
+        p.keepLeaked = true;
+        p.allowNewXr = false;
+        p.reportUser = true;
+        return p;
+    }
+    if (in.bringUpSucceeded && !in.shutdownDone) {
+        p.action = OwnerAction::ShutdownFirst;
+        p.allowNewXr = false;
+        return p;
+    }
+    p.action = OwnerAction::Delete;
+    p.deleteContext = true;
+    p.allowNewXr = true;
+    return p;
+}
+
 }  // namespace xrexit
