@@ -158,3 +158,16 @@ TEST(VrSteamRelaunchDiag, FormatsStableSafeLine) {
   EXPECT_NE(empty.find(" task=- steamRestarted=0 dialogSeen=0 dialog=-"), std::string::npos) << empty;
   EXPECT_EQ(empty.find('\n'), std::string::npos);
 }
+
+// 兩台主機的真實行：開著、結束、以及 Steam 當掉後重新啟動
+TEST(VrSteamRelaunch, RealLinesClearOnExitAndOnSteamStart) {
+  vr::steam_update::tracker_t t(488310);
+  t.feed("[2026-12-24 19:30:55] AppID 488310 state changed : Fully Installed,App Running,");
+  EXPECT_TRUE(t.app_running());
+  t.feed("[2026-12-24 19:31:40] AppID 488310 state changed : Fully Installed,");
+  EXPECT_FALSE(t.app_running());
+  t.feed("[2026-12-24 19:32:36] AppID 488310 state changed : Fully Installed,App Running,");
+  t.feed("[2026-12-24 19:40:00] Client version: 1797911173");
+  EXPECT_FALSE(t.app_running());
+  EXPECT_TRUE(t.installed());
+}

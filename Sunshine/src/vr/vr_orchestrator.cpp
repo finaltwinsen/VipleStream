@@ -1357,7 +1357,6 @@ namespace vr::orchestrator {
     enum class previous_run_outcome_e : uint8_t {
       ready,
       stopped,
-      timed_out,
     };
 
     struct previous_run_gate_t {
@@ -1418,8 +1417,7 @@ namespace vr::orchestrator {
         }
         if (action == steam_relaunch::previous_action_e::give_up) {
           BOOST_LOG(warning) << "[VIPLE-VR-RELAUNCH] appid=" << appid << ": Steam content_log still marks the previous run App Running after "
-                             << waited << " ms - not sending the launch";
-          r.outcome = previous_run_outcome_e::timed_out;
+                             << waited << " ms - sending the launch anyway";
           return r;
         }
         std::unique_lock lk(g_mtx);
@@ -3017,11 +3015,6 @@ namespace vr::orchestrator {
           finish("stopped while waiting for the previous run");
           return {};
         }
-        if (prev.outcome == previous_run_outcome_e::timed_out) {
-          step("launch-app", false, "not sent: previous run still marked App Running in Steam content_log after 30 s", t0);
-          finish("previous run did not end");
-          return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "the previous run of appid " + std::to_string(appid) + " is still marked running by Steam");
-        }
         t0 = steady::now();
         watch.begin(steam_console_log, appid);
       }
@@ -3999,11 +3992,6 @@ namespace vr::orchestrator {
             finish("stopped while waiting for the previous run");
             return {};
           }
-          if (prev.outcome == previous_run_outcome_e::timed_out) {
-            step("launch-app", false, "not sent: previous run still marked App Running in Steam content_log after 30 s", t0);
-            finish("previous run did not end");
-            return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "the previous run of appid " + std::to_string(appid) + " is still marked running by Steam");
-          }
           t0 = steady::now();
           watch.begin(logs_dir / "console_log.txt", appid);
         } else {
@@ -4945,7 +4933,7 @@ namespace vr::orchestrator {
       bool app_launch_sent = false;
       bool app_launch_ok = false;
 #ifdef _WIN32
-      bool steamvr_launch_blocked = false;  // §VR-RELAUNCH-DIAG：送出前等上一場結束時被停止或逾時
+      bool steamvr_launch_blocked = false;  // §VR-RELAUNCH-DIAG：送出前等上一場結束時被停止
 #endif
       steady::time_point app_launch_at {};
       steady::time_point t_steamvr_up {};  // [VIPLE-VR-LAUNCHT] 各段的時刻（沒經過那一段就是預設值）
@@ -5215,11 +5203,7 @@ namespace vr::orchestrator {
         const bool ok = send_app_launch();
 #ifdef _WIN32
         if (steamvr_launch_blocked) {
-          if (stop_requested()) {
-            return;
-          }
-          step("launch-app", false, "not sent: previous run still marked App Running in Steam content_log after 30 s", t0);
-          return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "the previous run is still marked running by Steam");
+          return;  // 使用者在等上一場結束時按了停止
         }
 #endif
         step("launch-app", ok, ok ? ""s : "open_url"s, t0);  // 不致命

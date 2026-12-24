@@ -3,9 +3,9 @@
  * @brief §VR-RELAUNCH-DIAG（2026-12-24）：上一場 VR 遊戲收掉後很快再開，Steam 收了網址卻沒開遊戲。
  *        純邏輯，只用標準函式庫（單元測試 tests/unit/test_vr_steam_relaunch.cpp）。
  *
- * repo 裡有真實的 content_log state changed 更新行，但「上一場跑完、關閉、再開」的 App Running 行只有既有
- * 測試裡的合成行，沒有真實樣本。所以只有 content_log 還標著 App Running、而且安裝目錄底下沒有遊戲行程時，
- * 才在送出前等它清掉（最多 30 秒、使用者停止立刻放棄、不重送避免開兩份）；其他情況完全照舊直接送出，
+ * 兩台主機的真實 content_log：遊戲開著時是 `Fully Installed,App Running,`，結束後變回 `Fully Installed,`。
+ * 只有 content_log 還標著 App Running、而且安裝目錄底下沒有遊戲行程時，
+ * 才在送出前等它清掉（最多 10 秒，等不到照舊送出；使用者停止立刻放棄）；其他情況完全照舊直接送出，
  * 並在送出後沒接上時印一行 [VIPLE-VR-LAUNCH-DIAG] 讓下一次看得出是哪一種。
  */
 #pragma once
@@ -16,12 +16,12 @@
 
 namespace vr::steam_relaunch {
   /// 送出啟動前，content_log 還標著上一場 App Running 時最多等這麼久
-  constexpr int64_t k_previous_exit_wait_ms = 30 * 1000;
+  constexpr int64_t k_previous_exit_wait_ms = 10 * 1000;
 
   enum class previous_action_e : uint8_t {
     send,     ///< 沒有上一場仍標成執行中的證據：照舊送出
     wait,     ///< content_log 還標著 App Running：等它清掉
-    give_up,  ///< 等滿上限還在：不送，避免被忽略或開兩份
+    give_up,  ///< 等滿上限還在：不再等，照舊送出（紀錄可能是當掉的 Steam 留下的，不可以因此開不了遊戲）
     stopped,  ///< 使用者要求停止：立刻結束等待
   };
 

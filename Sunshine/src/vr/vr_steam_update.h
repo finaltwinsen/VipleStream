@@ -98,6 +98,9 @@ namespace vr::steam_update {
       if (const auto s = parse_state(line, appid_)) {
         state_ = *s;
         seen_ = true;
+      } else if (line.find("] Client version: ") != std::string_view::npos) {
+        // Steam 剛啟動：之前那個 Steam 沒寫到遊戲結束（當掉、被強制關閉）的話，App Running 會一直留在紀錄裡，不能再算數
+        state_.app_running = false;
       }
     }
 
