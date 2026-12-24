@@ -68,6 +68,7 @@ add test_ws ws_transport rate_control util
 add test_pairing http_server http_rules admission auth host_client ws_transport input rate_control codec_info util log audio_convert
 add test_audio_convert audio_convert
 add test_nat_sim rate_control admission
+add test_rtc_timing
 
 running=0
 reap() {  # 等到剩下不到 $1 個，任何一個失敗就停

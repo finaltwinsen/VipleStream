@@ -124,6 +124,7 @@ namespace gw {
       rtc_retry_t retry;
       bool gave_up {};
       std::optional<uint64_t> answered_at;  ///< 瀏覽器回了 answer，打洞從這時候開始
+      uint64_t candidate_at {};  ///< 最後一個送達的候選（本機或瀏覽器的）時間；晚到時多等一小段
       bool path {};  ///< 找到通的路了
       std::map<std::string, int> own_kinds;  ///< 兩邊各有哪幾種候選（candidate_kind），接不通時寫進 log
       std::map<std::string, int> their_kinds;

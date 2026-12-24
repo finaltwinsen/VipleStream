@@ -5,6 +5,7 @@
 
 #include "admission.h"
 #include "log.h"
+#include "rtc_timing.h"
 #include "timer_resolution.h"
 
 #include <algorithm>
@@ -25,8 +26,6 @@ namespace gw {
     constexpr uint64_t input_silence_ms = 5000;
     constexpr uint64_t key_interval_ms = 500;
     constexpr uint64_t rtc_connect_ms = 20000;
-    /// 打洞成功都在一秒內（實車 0.25～0.7 秒）。這麼久還沒有通，多等也不會通，換一組新的連線才有機會；瀏覽器自己要 15 秒才放棄
-    constexpr uint64_t rtc_path_ms = 5000;
     constexpr uint64_t rtc_only_ms = 10000;  ///< 指定 WebRTC 卻接不通：不能一直黑畫面
     constexpr uint64_t rtc_probe_ms = 2500;
     constexpr uint64_t rtc_summary_ms = 30000;
@@ -298,7 +297,11 @@ namespace gw {
       if (type == "ice") {
         if (rtc.peer) {
           count_kind(rtc.their_kinds, text(m, "c"));
-          rtc.peer->candidate(localize_candidate(text(m, "c"), find(id)->address), text(m, "mid"));
+          const auto c = localize_candidate(text(m, "c"), find(id)->address);
+          if (!c.empty()) {
+            rtc.candidate_at = now_ms();
+          }
+          rtc.peer->candidate(c, text(m, "mid"));
         }
         return;
       }
@@ -1034,6 +1037,9 @@ namespace gw {
     });
     ev.candidate = on_main([this](std::string c, std::string mid) {
       count_kind(rtc.own_kinds, c);
+      if (!c.empty()) {
+        rtc.candidate_at = now_ms();
+      }
       send(viewer, {{"t", "ice"}, {"c", c}, {"mid", mid}});
     });
     ev.path = on_main([this] {
@@ -1167,7 +1173,7 @@ namespace gw {
           gate.require_key();
           ask_key(now);
         }
-        if (rtc.answered_at && !rtc.path && now - *rtc.answered_at > rtc_path_ms) {
+        if (rtc.answered_at && !rtc.path && rtc_path_expired(now, *rtc.answered_at, rtc.candidate_at)) {
           rtc_drop(now, "no way through to the browser", true);
         } else if (now - rtc.since > rtc_connect_ms) {
           rtc_drop(now, "connection timed out", true);

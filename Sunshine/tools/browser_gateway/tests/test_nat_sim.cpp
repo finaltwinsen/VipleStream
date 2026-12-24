@@ -10,6 +10,7 @@
 #include "admission.h"
 #include "check.h"
 #include "rate_control.h"
+#include "rtc_timing.h"
 
 #include <algorithm>
 #include <array>
@@ -32,8 +33,6 @@ namespace {
   constexpr uint64_t ws_ms = 20;
   constexpr uint64_t probe_ms = 50;
   constexpr uint64_t transit_ms = 20;  ///< 單程；來回 40 ms 的一般線路
-  constexpr uint64_t base_path_ms = 5000;  ///< 產品 rtc_path_ms
-  constexpr uint64_t candidate_grace_ms = 2000;  ///< 晚到候選最多再等這麼久
   constexpr uint64_t connect_timeout_ms = 20000;  ///< 產品 rtc_connect_ms
 
   enum class profile_e {
@@ -597,11 +596,7 @@ namespace {
       if (!answer_local) return false;
       if (abs_now - global_start > connect_timeout_ms) return true;
       const uint64_t answered_abs = global_start + answer_local;
-      uint64_t deadline = answered_abs + base_path_ms;
-      if (policy.candidate_grace && candidate_at_abs > answered_abs) {
-        deadline = std::max(deadline, candidate_at_abs + candidate_grace_ms);
-      }
-      deadline = std::min(deadline, global_start + connect_timeout_ms);
+      const uint64_t deadline = policy.candidate_grace ? rtc_path_deadline(answered_abs, candidate_at_abs) : answered_abs + rtc_path_ms;
       return abs_now > deadline && (abs_now % 250 == 0);
     }
 
@@ -747,7 +742,7 @@ namespace {
         auto r = run_attempt(start, attempt);
         if (r.success) return r;
         if (!policy.retry_after_drop) break;
-        uint64_t drop = r.drop_at ? r.drop_at : start + base_path_ms;
+        uint64_t drop = r.drop_at ? r.drop_at : start + rtc_path_ms;
         const uint64_t wait = retry.on_dropped(drop, true);
         uint64_t next = drop + wait;
         // 主控 tick 每 250 ms 一次，retry_at 到了下一個 tick 才開始
@@ -771,7 +766,7 @@ namespace {
   policy_t current_policy() {
     policy_t p;
     p.keep_early = true;
-    p.candidate_grace = false;
+    p.candidate_grace = true;
     p.gateway_prflx = false;
     return p;
   }
