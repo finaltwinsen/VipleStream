@@ -31,7 +31,7 @@ INSTALL_ROOT=/opt/viplestream-server
 # 與 check-portable-deps.sh 的允許清單對應的系統函式庫；靜態連結的 boost、curl、
 # openssl、miniupnpc、opus、libevdev、numa、libcap 不列進來。t64 過渡期的套件名稱
 # 用「新名 | 舊名」涵蓋較舊與較新的 Debian／Ubuntu。
-DEPENDS_LIST="libc6 (>= 2.35), libasound2t64 | libasound2, libdbus-1-3, libdrm2, libegl1, libgbm1, libgl1, libglib2.0-0t64 | libglib2.0-0, libopengl0, libpipewire-0.3-0, libpulse0, libudev1, libva-drm2, libva2, libvulkan1, libwayland-client0, libx11-6, libx11-xcb1, libxcb1, libxfixes3, libxrandr2, libxtst6"
+DEPENDS_LIST="libc6 (>= 2.35), libasound2t64 | libasound2, libdbus-1-3, libdrm2, libegl1, libgbm1, libgl1, libglib2.0-0t64 | libglib2.0-0, libopengl0, libpipewire-0.3-0, libpulse0, libudev1, libva-drm2, libva-x11-2, libva2, libvulkan1, libwayland-client0, libx11-6, libx11-xcb1, libxcb-shm0, libxcb1, libxfixes3, libxrandr2, libxtst6"
 
 die() {
   printf 'error: %s\n' "$*" >&2

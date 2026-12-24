@@ -249,6 +249,10 @@ check_common_package() {
     bash -c 'case "$(grep -m1 "^Conflicts: " "$1")" in *viplestream-server*) exit 0;; *) exit 1;; esac' _ "$control"
   check "$label: Conflicts is not an empty field" has "$control" "Conflicts: viplestream-server"
   check "$label: Depends requires libc6 >= 2.35" has "$control" "libc6 (>= 2.35)"
+  check "$label: Depends has the t64 alternatives" \
+    bash -c 'grep -E "^Depends: " "$1" | grep -q "libasound2t64 | libasound2" && grep -E "^Depends: " "$1" | grep -q "libglib2.0-0t64 | libglib2.0-0"' _ "$control"
+  check "$label: Depends includes the libva X11 and xcb-shm libraries" \
+    bash -c 'grep -E "^Depends: " "$1" | grep -q "libva-x11-2" && grep -E "^Depends: " "$1" | grep -q "libxcb-shm0"' _ "$control"
   check "$label: Depends has no build-only/static libraries" \
     bash -c 'if grep -E "^Depends: " "$1" | grep -E -q "libboost|libicu|libcurl|miniupnpc|libayatana|libnotify|libevdev|libnuma|libopus|libcap2"; then exit 1; fi' _ "$control"
   check "$label: Installed-Size is numeric" \
