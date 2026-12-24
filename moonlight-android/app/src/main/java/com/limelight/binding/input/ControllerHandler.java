@@ -45,6 +45,7 @@ import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.GameGestures;
+import com.limelight.utils.TouchCancelPolicy;
 import com.limelight.utils.Vector2d;
 
 import org.cgutman.shieldcontrollerextensions.SceChargingState;
@@ -1798,7 +1799,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
-                if ((event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
+                if (TouchCancelPolicy.isCanceled(Build.VERSION.SDK_INT, event.getFlags())) {
                     touchType = MoonBridge.LI_TOUCH_EVENT_CANCEL;
                 }
                 else {

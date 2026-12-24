@@ -66,6 +66,7 @@ import com.limelight.utils.ShortcutHelper;
 import com.limelight.utils.SpinnerDialog;
 import com.limelight.utils.StreamRefreshRate;
 import com.limelight.utils.StreamTipText;
+import com.limelight.utils.TouchCancelPolicy;
 import com.limelight.utils.UiHelper;
 import com.limelight.vr.QxrNative;
 import com.limelight.vr.QxrVideoTest;
@@ -3468,7 +3469,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
-                if ((event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
+                if (TouchCancelPolicy.isCanceled(Build.VERSION.SDK_INT, event.getFlags())) {
                     return MoonBridge.LI_TOUCH_EVENT_CANCEL;
                 }
                 else {
