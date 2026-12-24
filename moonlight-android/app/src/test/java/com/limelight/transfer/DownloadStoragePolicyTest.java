@@ -74,4 +74,16 @@ public class DownloadStoragePolicyTest {
         assertTrue(name.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= DownloadStoragePolicy.MAX_NAME_BYTES);
         assertTrue(DownloadStoragePolicy.numberedName(zh + ".mp4", 0).endsWith(".mp4"));
     }
+
+    @Test
+    public void overlongExtensionIsStillTrimmedToTheByteLimit() {
+        StringBuilder ext = new StringBuilder("a.");
+        for (int i = 0; i < 250; i++) ext.append('x');
+        String original = DownloadStoragePolicy.numberedName(ext.toString(), 0);
+        String numbered = DownloadStoragePolicy.numberedName(ext.toString(), 1);
+        assertTrue(original.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= DownloadStoragePolicy.MAX_NAME_BYTES);
+        assertTrue(numbered.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= DownloadStoragePolicy.MAX_NAME_BYTES);
+        assertTrue(numbered.endsWith(" (1)"));
+        assertFalse(numbered.equals(original));
+    }
 }

@@ -48,13 +48,23 @@ final class DownloadStoragePolicy {
     /** 檔案系統的檔名上限是 255 位元組（中文一個字 3 位元組），留一點餘裕。 */
     static final int MAX_NAME_BYTES = 240;
 
-    /** 同名檔已存在時的第 n 個名字：n=0 是原名，之後是「名稱 (n).副檔名」；太長時截短主檔名、保留副檔名。 */
+    /** 同名檔已存在時的第 n 個名字：n=0 是原名，之後是「名稱 (n).副檔名」；太長時截短主檔名、盡量保留副檔名。 */
     static String numberedName(String name, int n) {
+        String suffix = n <= 0 ? "" : " (" + n + ")";
+        String stem = name;
+        String tail = suffix;
         int dot = name.lastIndexOf('.');
-        String stem = dot <= 0 ? name : name.substring(0, dot);
-        String tail = (n <= 0 ? "" : " (" + n + ")") + (dot <= 0 ? "" : name.substring(dot));
+        if (dot > 0) {
+            String ext = name.substring(dot);
+            String prefix = name.substring(0, dot);
+            int firstCharBytes = utf8Bytes(prefix.substring(0, prefix.offsetByCodePoints(0, 1)));
+            if (utf8Bytes(suffix) + utf8Bytes(ext) + firstCharBytes <= MAX_NAME_BYTES) {
+                stem = prefix;
+                tail = suffix + ext;
+            }
+        }
         int end = stem.length();
-        while (end > 1 && utf8Bytes(stem.substring(0, end) + tail) > MAX_NAME_BYTES) {
+        while (end > 0 && utf8Bytes(stem.substring(0, end) + tail) > MAX_NAME_BYTES) {
             end = stem.offsetByCodePoints(end, -1);
         }
         return stem.substring(0, end) + tail;
