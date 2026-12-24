@@ -3653,7 +3653,7 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
   或 `path upgraded (relay -> direct) at N kbps (LAN bitrate rules: nothing to clear)`（區網規則）。
 - host 啟動時 `config: 'vr_abr_experimental' was removed and is ignored; the VR bitrate rules it enabled no longer exist`（Warning）：
   設定檔還留著這個鍵、而且設成開才印一次；設成關或沒有這個鍵都不印，也不會落到「不認得的選項」。
-- `vr_av1_recovery` 可用的值：`idr_wait`、`idr_feed`、`idr_hold`、`rfi_hold`（§VR-AV1-RFI，2.1.188 起）、`wave`。預設是 `rfi_hold`（2.1.206 起；之前是 `idr_hold`），值寫錯時也退回它：`[VIPLE-VR-SESSION] av1 policy=` 在沒有設定這個鍵時印 `rfi_hold`。
+- `vr_av1_recovery` 可用的值：`idr_wait`、`idr_feed`、`idr_hold`、`rfi_hold`（§VR-AV1-RFI，2.1.188 起）、`wave`。預設是 `rfi_hold`（2.1.207 起；之前是 `idr_hold`），值寫錯時也退回它：`[VIPLE-VR-SESSION] av1 policy=` 在沒有設定這個鍵時印 `rfi_hold`。
 
 ### 2026-12-06 補幀兩條 swapchain（§VR-SYNTH-RING，client）
 半速＋補幀時影像改畫進兩條輪流的 swapchain（每張串流影像一條，真的與補出的兩半在同一條；沿用 §VR-BUFFER 的輪流，但不走緩衝的挑選，
@@ -3945,7 +3945,7 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 ```
 - 第一組三行在 `/launch` 協商時印：這一場給 client 的波長是 1（client 的 `[VIPLE-VR-SESSION] negotiated … irFrames=1`、`[VIPLE-VR-LOSSHOLD] on … waveFrames=1`）。
 - Windows SteamVR 路徑（D3D11 NVENC）只在 `vr_pcvr=enabled`（不含 stub 桌面擷取測試）、`recovery_intra`、HEVC、NVENC 且探測支援 RFI 時開啟；AMD／Intel 編碼器照舊。
-- **AV1（§VR-AV1-RFI，2.1.188 起）**：2.1.206 起是預設。host 的 `vr_av1_recovery` 是 `rfi_hold`、而且 client 宣告 `VIPLE_VR_CLIENT_CAP_HOLD_RFI`（0x1000）時，AV1 的停送場次走同一條路，協商回應多 `holdRfi=1`、`irFrames=1`。
+- **AV1（§VR-AV1-RFI，2.1.188 起）**：2.1.207 起是預設。host 的 `vr_av1_recovery` 是 `rfi_hold`、而且 client 宣告 `VIPLE_VR_CLIENT_CAP_HOLD_RFI`（0x1000）時，AV1 的停送場次走同一條路，協商回應多 `holdRfi=1`、`irFrames=1`。
   政策是 `rfi_hold` 的 AV1 場次協商時多印一行 `[VIPLE-VR-RFI] av1 rfi_hold: holdRfi=1 (…)`｜`not used, the client does not announce it or cannot hold frames - IDR recovery`｜`not used, this path or encoder cannot invalidate references - IDR recovery`。
   client 的解碼器自己回報錯誤（LOSS 的 `reason=DECODE_ERROR`）時不做作廢參考，直接 `idr reason=refresh-fallback`。
   **AV1 印 `references invalidated` 不代表省下了 IDR**：NVENC 的 AV1 只留最近約 4 張參考，`span` ≥ 4 時它自己交出 IDR，client 印 `hold end: IDR`；`span` ≤ 3（區網）才是 `hold end: RFI`。

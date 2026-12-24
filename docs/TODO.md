@@ -24,7 +24,7 @@
 
 - **第二張卡偶爾停 5～17 ms（§VR-GPU-PRIO）** — 懷疑跟開機後出過顯示驅動錯誤有關，log 已會記（`[VIPLE-VR-GPU-STATE]`）。差：遇到一次後重開機再跑同一款；有效就把「建議重開機」放到常駐圖示通知。
 - **顯示卡吃滿時少排一幀（§VR-CAP-WAIT）** — 頭盔開、關各一場比 `echoAge p50`；有效才預設開並接到雙顯卡。
-- **第三方套件升到最新穩定版** — 一次一組，每組實際串流驗過才合併；beta 與剛改版幾天的不用。順序：主機的 MSYS2 套件（OpenSSL、curl、miniupnpc、zlib）、Windows client 的 OpenSSL 與 Qt、Linux client 的 FFmpeg、頭盔的 KDE 執行環境、小型相依；最後才是 picoquic（取 2026-12-22 改寫 BBR 之前的版本，要重套我們的 12 個修改，7 個檔會衝突）。
+- **第三方套件升到最新穩定版** — 一次一組，每組實際串流驗過才合併；beta 與剛改版幾天的不用。已換：主機與 Windows client 的 OpenSSL／curl／miniupnpc、Android 的 Bouncy Castle 與 JmDNS（JmDNS 只有舊版 Android 會用，還沒驗探索）、頭盔的 SDL3／dav1d／OpenXR（還沒建）。剩：picoquic（已移植到分支，換掉後各平台重建驗測）與 Android 的 OpenSSL 1.1.1q、管理網頁的 npm 套件、Windows client 的 Qt、Linux client 的 FFmpeg、主機的 zlib。
 - **主機升到 FFmpeg 9** — 程式已相容。差：合併切換預編套件的 commit（`2e949f1b`）、兩個平台重建、驗各家編碼器與 570～609 舊驅動，再改 `CLAUDE.md` 的固定版本。
 - **整批送出影像封包（`vr_multilink_uso`）** — VR 開關沒差別、都零遺失。差：2D 多連線各一場；一樣就預設開。
 - **瀏覽器相容版：Firefox 57 直連不通時掉一半張數** — 試過三種做法沒用，還沒試關硬體解碼。
@@ -69,7 +69,7 @@
 
 無人場次先跑，要戴的集中一次做完。
 
-- **無人：外網長場** — 30 分鐘以上延遲不越拖越長、碼率與半速不來回震盪；播 12 Mbps 以上影片 `hold` 最長 30 秒；Tailscale 掉到中繼會拉回直連。
+- **無人：外網場次** — 播 12 Mbps 以上影片 `hold` 最長 30 秒；Tailscale 掉到中繼會拉回直連。
 - **無人：CachyOS 主機** — 平面串流 H.264、HEVC、10-bit 走 `[VIPLE-FLAT-NVENC] path=native`；反作弊遊戲自動只用一張卡。
 - **戴：雙顯卡桌球 15 分鐘** — 半速順不順、手把跟不跟手、細線與球網不斷續、面板與鍵盤位置、拿下再戴回；`shed` 不一直增加。
 - **戴：退回單顯卡再打一場** — 細線不中斷；90% 與 100% 算圖看不看得出差別。

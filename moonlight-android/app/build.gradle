@@ -145,6 +145,14 @@ android {
             path "src/main/jni/Android.mk"
         }
     }
+
+    packaging {
+        resources {
+            // Bouncy Castle 新版的三個 jar 帶同名檔，合併會失敗：OSGi 說明檔 Android 用不到，授權文字三份相同、留一份
+            excludes += 'META-INF/versions/9/OSGI-INF/MANIFEST.MF'
+            pickFirsts += 'META-INF/LICENSE.md'
+        }
+    }
 }
 
 dependencies {
