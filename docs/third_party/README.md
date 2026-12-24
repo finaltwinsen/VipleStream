@@ -52,8 +52,8 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
    三份副本都沒有（另一個 `dc09c9f` 的修正在 moonlight-qt 副本已經有相同寫法）；其餘沒有逐一核對是否另行移植。
    修改量讓同步成本很高。2026-12-09 已在兩份 client 副本回移 frame reassembly 界限（`bf71226`）與斷線封包的對象檢查（`41cedb8`、`e80a786`）。
    細節見 [`patches/moonlight-common-c.md`](patches/moonlight-common-c.md)。
-4. **picoquic 是我們的 fork，與上游的 merge-base 在 2026-05-20，上游之後又前進 986 個 commit**；picotls 鎖在 2026-04-20，
-   之後 223 個 commit（tier 0，每個產品都有）。OSV 對這兩個 repo 幾乎沒有資料，所以「查無弱點」沒有參考價值。
+4. **picoquic 是我們的 fork**：2026-12-25 換到上游 2026-12-22 的 `55c35533`，11 個本地修改重新套上（刻意停在上游改寫 BBR 之前）；
+   picotls 用 picoquic 固定的 `e446233`（2026-10-27），各平台同一個 commit。
 5. **qmdnsengine 的內容停在 2020-09**（`qt-qmdnsengine`，tier 0，解析區網上任何人都能送的 mDNS）。上游 2025-09 修了 use-after-free
    （`0bbe56e`），2026-12 已回移；另外本地加上解析器的位移與名稱長度界限（上游沒有）。上游 moonlight-qt 已經更新到 `920c097`，其餘 commit 沒有同步。
 6. **FFmpeg 有三個來源**（2026-12-22 整理過，當初盤點時都落後或沒有來源紀錄）：Windows client 是自己從上游 n8.1.4 建的 DLL
@@ -184,7 +184,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | qmdnsengine | `b7a5a9f` | 8 檔修改 | [patch](patches/qt-qmdnsengine.patch)：計時器；解析器的位移與名稱長度界限；快取的過濾與筆數上限、查詢頻率上限；回移上游 `0bbe56e` |
 | h264bitstream | `34f3c58` | 1 檔修改（另 5 檔只差換行） | [patch](patches/qt-h264bitstream.patch)：越界寫入 |
 | NvVideoParser | vk_video_samples `71bcdee` | 目錄重排；23／32 檔相同、7 檔修改 | [patch](patches/qt-nvvideoparser.patch) |
-| picoquic（gitlink） | merge-base `d9c705a` | fork 多 11 個 commit | [patch](patches/picoquic.patch) |
+| picoquic（gitlink） | merge-base `55c3553` | fork 多 11 個 commit | [patch](patches/picoquic.patch) |
 | flatpak-builder-tools、kde-protocols、Vulkan 標頭（libs 內） | 見 inventory | 子集，完全相同 | 無 |
 
 **對不上單一上游基底的**：
@@ -230,8 +230,8 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `headset-kde-runtime` | system | runtime-version 6.11 | HS | Flathub runtime | QtWebEngine（Chromium）載入任意網站，且 manifest 設了 QTWEB… |
 | 0 | `headset-libplacebo` | fetch | v7.360.1＋libplacebo-no-map-imported-dmabuf-… | HS | Flatpak manifest 以完整 comm… | 處理解碼後的影像，影片模式的來源是網際網路上的任意影片 |
 | 0 | `nlohmann-json` | fetch | v3.11.3 @9cca280 | S-W S-L | URL＋MD5 | self_update.cpp 以 SYSTEM 解析 GitHub API 的回應；也解析 … |
-| 0 | `picoquic` | gitlink | fork dda8177c；與上游的 merge-base d9c705a | S-W S-L C-W C-L And HS | gitlink | QUIC 封包在交握完成前就要解析（MP-QUIC 傳輸） |
-| 0 | `picotls` | fetch | bfa6787 | S-W S-L C-W C-L And HS | git commit pin | TLS 1.3 交握訊息解析（QUIC 的加密層），交握完成前處理對方輸入 |
+| 0 | `picoquic` | gitlink | fork 1f2c11e2；與上游的 merge-base 55c3553 | S-W S-L C-W C-L And HS | gitlink | QUIC 封包在交握完成前就要解析（MP-QUIC 傳輸） |
+| 0 | `picotls` | fetch | e446233 | S-W S-L C-W C-L And HS | git commit pin | TLS 1.3 交握訊息解析（QUIC 的加密層），交握完成前處理對方輸入 |
 | 0 | `qt-moonlight-common-c` | vendored | b187204 | C-W C-L HS | blob-match | client 端解析 RTSP 回應、ENet 控制封包、RTP 影音與 FEC；未加密時 U… |
 | 0 | `qt-qmdnsengine` | vendored | 0.1.0-23-gb7a5a9f（2020-09-04 的內容） | C-W C-L HS | blob-match | 解析區網上任何人都能送的 mDNS 多播封包 |
 | 0 | `sunshine-moonlight-common-c` | vendored | 7022b33 | S-W S-L | blob-match | server 編譯 RtspParser.c（解析任何人送來的 RTSP）與 ENet（未驗證… |

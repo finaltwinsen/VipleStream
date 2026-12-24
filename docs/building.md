@@ -616,7 +616,7 @@ arm64 Flatpak 的 release 一定要，見 §8）。建完核對產物版號和 `
 |---|---|---|
 | `NCNN_PREFIX` | （已移除） | §NO-RIFE（2026-12-21）起不再使用 |
 | `PICOQUIC_BUILD` | `Sunshine/third-party/picoquic/build` | `libpicoquic-core` 所在的 picoquic build 目錄（`DEFINES+=VIPLE_MPQUIC` 時才用）。Flatpak 傳沙箱內自建的目錄 |
-| `PICOTLS_LIBDIR` | `$$PICOQUIC_BUILD/_deps/picotls-build` | picotls 靜態庫目錄。`picotls-fusion` 只在這裡有 `libpicotls-fusion.a` 或 `picotls-fusion.lib` 時才連（aarch64 沒有），連結順序維持 openssl → core → fusion → minicrypto |
+| `PICOTLS_LIBDIR` | `$$PICOQUIC_BUILD/_deps/picotls-build` | picotls 靜態庫目錄。連結順序維持 openssl → core → minicrypto |
 | `PICOQUIC_DIR` | `Sunshine/third-party/picoquic/picoquic` | picoquic 原始碼目錄，`moonlight-common-c.pro` 讀（include 路徑與 Windows 的 `wintimeofday.c`） |
 | `VIPLE_DESKTOP_ID` | `viplestream` | desktop id。經 `QMAKE_SUBSTITUTES` 產生 `app/desktop_id.h`（gitignored，同 `version_string.h` 的做法），給 `setDesktopFileName` 與 SDL 的 Wayland app id。只允許單一個 `[A-Za-z0-9._-]+`，否則 `error()`。Flatpak 傳 app-id |
 | `CONFIG+=openxr` | 不帶 | 連 OpenXR loader（pkg-config `openxr`）、定義 `HAVE_OPENXR`、編 `xr-probe` 的 A 段（`streaming/xr/xrprobe_instance.cpp`）。刻意 opt-in、不自動偵測，只有 `build-steamframe.sh` 帶；僅限 Linux（Windows 的 `--openxr` 留到 M3a） |

@@ -55,9 +55,16 @@ if [ ! -f "$TOOLCHAIN" ]; then
 fi
 
 # ── Clone picotls if needed ──────────────────────────────────
-if [ ! -d "$PICOTLS_SRC" ]; then
-    echo "Cloning picotls..."
-    git clone --depth 1 https://github.com/h2o/picotls.git "$PICOTLS_SRC"
+# 用 picoquic 自己固定的那個 commit，跟其他平台同一份；以前抓的是當天的最新版
+PICOTLS_PIN=$(sed -n 's/^set(PICOQUIC_FETCH_PTLS_DEFAULT_TAG "\([0-9a-f]*\)")/\1/p' "$PICOQUIC_SRC/CMakeLists.txt")
+[ "${#PICOTLS_PIN}" = 40 ] || { echo "ERROR: picotls commit not found in picoquic's CMakeLists.txt"; exit 1; }
+if [ "$(git -C "$PICOTLS_SRC" rev-parse HEAD 2>/dev/null || true)" != "$PICOTLS_PIN" ]; then
+    echo "Fetching picotls $PICOTLS_PIN..."
+    rm -rf "$PICOTLS_SRC"
+    git init -q "$PICOTLS_SRC"
+    git -C "$PICOTLS_SRC" fetch -q --depth 1 https://github.com/h2o/picotls.git "$PICOTLS_PIN"
+    git -C "$PICOTLS_SRC" -c core.autocrlf=false checkout -q FETCH_HEAD
+    git -C "$PICOTLS_SRC" submodule update -q --init --depth 1 deps/micro-ecc deps/cifra
 fi
 
 # ── Verify picoquic source ───────────────────────────────────
@@ -102,6 +109,7 @@ build_abi() {
         -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_INCLUDE/../$ABI/libcrypto.a" \
         -DOPENSSL_SSL_LIBRARY="$OPENSSL_INCLUDE/../$ABI/libssl.a" \
         -DWITH_AEGIS=OFF \
+        -DWITH_BROTLI=OFF \
         -DWITH_FUSION=OFF \
         -DWITH_MBEDTLS=OFF \
         -DBUILD_TESTING=OFF \

@@ -1,40 +1,40 @@
 diff --git a/picoquic/bbr.c b/picoquic/bbr.c
-index cc311156..7dcd3540 100644
+index ca759628..d2062ccd 100644
 --- a/picoquic/bbr.c
 +++ b/picoquic/bbr.c
-@@ -104,11 +104,22 @@ typedef enum {
+@@ -96,11 +96,23 @@ typedef enum {
  /* Constants in BBRv3 */
  #define BBRPacingMarginPercent 1 /* discount factor of 1% used to scale BBR.bw to produce BBR.pacing_rate */
  
 -#define BBRLossThresh 0.02 /* maximum tolerated packet loss (default: 2%) */
-+/* VipleStream §K.16: LAN video streaming 調整。
-+ * 原始 BBRv3 常數針對 Internet 流量設計，在 LAN 環境下：
-+ * - RACK 計時器精度不足，RTT < 1ms 時產生 ~3% 假陽性遺失
-+ * - 2% 門檻被假陽性觸發，導致 cwnd 螺旋式崩塌
-+ * - LAN BDP 很小（1Gbps × 0.3ms ≈ 37KB），但 IDR frame 可達 85KB，
-+ *   BBR 正常計算的 cwnd（~75KB）不夠一次送完 IDR frame
-+ *
-+ * 提高 BBRLossThresh 到 10%：LAN 上 <10% 的遺失都是假陽性。
-+ * 提高 BBRMinPipeCwnd 到 48：地板 ~69KB，足以容納 1 個 IDR frame
-+ * 的 burst delivery。128 已測試造成 client 接收率下降（v1.5.93 回歸）。 */
-+#define BBRLossThresh 0.10 /* VipleStream: 0.02 → 0.10 for LAN false-positive tolerance */
++/* §K.16: LAN video streaming raises the tolerated loss threshold.
++ * BBRv3 defaults target Internet traffic; on a low-RTT LAN, RACK timer
++ * imprecision yields spurious loss reports around 3% that would otherwise
++ * trigger a cwnd collapse. 10% keeps those false positives from being
++ * treated as congestion while real loss still reacts. */
++#define BBRLossThresh 0.10
  #define BBRStartupFullLossCnt 6 /* discontiguous lost ranges required for startup high-loss exit */
  #define BBRBeta 0.7 /* Multiplicative decrease on packet loss (default: 0.7) */
  #define BBRHeadroom 0.15 /* Realive amount of headroom left for other flows. (default: 0.15). (Erroneously set to 0.85 in draft-bbr-02) */
 -#define BBRMinPipeCwnd 4 /* Default to 4*SMSS, i.e, 4*PMTU */
-+#define BBRMinPipeCwnd 48 /* VipleStream: 4 → 48 for IDR burst floor (~69KB) */
-+#define BBRMinPacingRate 25000000 /* VipleStream §K.18: 200 Mbps in bytes/sec — pacing floor for LAN video */
++/* §K.12/§K.16: raise the cwnd floor so an IDR burst (~85 KB) fits even
++ * when BBR is in recovery. 48 * MTU is about 69 KB at the initial MTU. */
++#define BBRMinPipeCwnd 48
++/* §K.18: 25 MB/s (200 Mbps) pacing floor for LAN video streaming.
++ * Static scenes lower the bandwidth estimate, and pacing a large frame
++ * at that low rate spreads it past the frame interval. The floor keeps
++ * an 85 KB IDR within 3.4 ms while using only 20% of a gigabit link. */
++#define BBRMinPacingRate 25000000
  
  #define BBRMaxBwFilterLen 2 /* record bw_max for previous cycle and for this one */
  #define BBRExtraAckedFilterLen 10 /* to compute the extra acked parameter */
-@@ -662,11 +673,15 @@ static void picoquic_bbr_delete(picoquic_path_t* path_x)
+@@ -699,11 +711,14 @@ static void picoquic_bbr_delete(picoquic_path_t* path_x)
  static void BBRModulateCwndForRecovery(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t * rs)
  {
      if (rs->newly_lost > 0) {
 -        if (path_x->cwin > rs->newly_lost + path_x->send_mtu) {
-+        /* VipleStream §K.12/§K.16: cwnd 地板 = BBRMinPipeCwnd*MTU。
-+         * §K.16 把 BBRMinPipeCwnd 提高到 128（地板 ~185KB），
-+         * 確保即使 cwnd 觸底也能 burst 送出 IDR frame (85KB)。 */
++        /* §K.12/§K.16: keep the same BBRMinPipeCwnd*MTU floor here as in
++         * the other recovery paths so a burst can still be sent. */
 +        uint64_t cwnd_floor = BBRMinPipeCwnd * path_x->send_mtu;
 +        if (path_x->cwin > rs->newly_lost + cwnd_floor) {
              path_x->cwin = path_x->cwin - rs->newly_lost;
@@ -45,11 +45,11 @@ index cc311156..7dcd3540 100644
          }
      }
      if (bbr_state->packet_conservation && path_x->cwin < (path_x->bytes_in_transit + rs->newly_acked)) {
-@@ -785,6 +800,13 @@ static void BBROnEnterFastRecovery(picoquic_bbr_state_t* bbr_state, picoquic_pat
+@@ -822,6 +837,13 @@ static void BBROnEnterFastRecovery(picoquic_bbr_state_t* bbr_state, picoquic_pat
          additional_cwnd = rs->newly_acked;
      }
      path_x->cwin = path_x->bytes_in_transit + additional_cwnd;
-+    /* VipleStream §K.12/§K.16: fast recovery 也保底 BBRMinPipeCwnd*MTU */
++    /* §K.12/§K.16: fast recovery also keeps the BBRMinPipeCwnd*MTU floor */
 +    {
 +        uint64_t cwnd_floor = BBRMinPipeCwnd * path_x->send_mtu;
 +        if (path_x->cwin < cwnd_floor) {
@@ -59,11 +59,11 @@ index cc311156..7dcd3540 100644
      bbr_state->recovery_packet_number = picoquic_cc_get_sequence_number(path_x->cnx, path_x);
      bbr_state->packet_conservation = 1;
      bbr_state->is_in_recovery = 1;
-@@ -805,6 +827,13 @@ static void BBREnterLostFeedback(picoquic_bbr_state_t* bbr_state, picoquic_path_
+@@ -842,6 +864,13 @@ static void BBREnterLostFeedback(picoquic_bbr_state_t* bbr_state, picoquic_path_
          /* setting the congestion window to exactly the bytes in transit, thus
           * preventing any further transmission until the condition is lifted */
          path_x->cwin = path_x->bytes_in_transit;
-+        /* VipleStream §K.12/§K.16: lost feedback 也保底 BBRMinPipeCwnd*MTU */
++        /* §K.12/§K.16: lost feedback keeps the BBRMinPipeCwnd*MTU floor */
 +        {
 +            uint64_t cwnd_floor = BBRMinPipeCwnd * path_x->send_mtu;
 +            if (path_x->cwin < cwnd_floor) {
@@ -73,13 +73,13 @@ index cc311156..7dcd3540 100644
          bbr_state->is_handling_lost_feedback = 1;
      }
  }
-@@ -838,6 +867,15 @@ static void BBROnEnterRTO(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path
+@@ -875,6 +904,15 @@ static void BBROnEnterRTO(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path
              }
          }
          path_x->cwin = path_x->bytes_in_transit + path_x->send_mtu;
-+        /* VipleStream §K.12/§K.16: PTO recovery cwnd 保底 BBRMinPipeCwnd*MTU。
-+         * 原邏輯 cwnd = bytes_in_transit + send_mtu，若 bytes_in_transit
-+         * 接近 0 則 cwnd ≈ 1*MTU，可能造成 negative headroom 死鎖。 */
++        /* §K.12/§K.16: PTO recovery keeps the BBRMinPipeCwnd*MTU floor.
++         * Otherwise a near-zero bytes_in_transit leaves cwnd around one
++         * MTU and can deadlock on negative headroom. */
 +        {
 +            uint64_t cwnd_floor = BBRMinPipeCwnd * path_x->send_mtu;
 +            if (path_x->cwin < cwnd_floor) {
@@ -89,66 +89,59 @@ index cc311156..7dcd3540 100644
          bbr_state->recovery_packet_number = lost_packet_number;
          bbr_state->is_pto_recovery = 1;
          bbr_state->recovery_delivered = path_x->delivered;
-@@ -992,6 +1030,23 @@ static void BBRSetPacingRateWithGain(picoquic_bbr_state_t* bbr_state, double pac
+@@ -1026,6 +1064,15 @@ static void BBRSetPacingRateWithGain(picoquic_bbr_state_t* bbr_state, double pac
      if (bbr_state->filled_pipe || rate > bbr_state->pacing_rate) {
          bbr_state->pacing_rate = rate;
      }
 +
-+    /* VipleStream §K.18: Minimum pacing rate floor for LAN video streaming.
-+     * During static scenes, the actual data rate drops to ~2 Mbps because
-+     * NVENC produces tiny "no change" P-frames. BBR's bandwidth estimate
-+     * decays to match, pacing rate drops to ~2 Mbps, and when a larger
-+     * frame (IDR or motion P-frame) arrives, pacing spreads the shards
-+     * across 50-100ms — far exceeding the 5.55ms frame interval at 180fps.
-+     * This triggers an IDR cascade: frame loss → IDR request → IDR also
-+     * paced too slowly → IDR incomplete → another IDR request → recv drops
-+     * to 3%.
-+     *
-+     * Floor of 200 Mbps (25 MB/s) ensures any frame (including 85KB IDR)
-+     * can be fully paced within one frame interval (85KB / 25MB/s = 3.4ms
-+     * < 5.55ms). On Gigabit LAN this is only 20% of link capacity. */
++    /* §K.18: floor the pacing rate at BBRMinPacingRate for LAN video.
++     * A static scene lets BBR's bandwidth estimate decay to a few Mbps;
++     * when a larger frame arrives, pacing at that rate spreads it over
++     * several frame intervals and causes an IDR cascade. Once the pipe is
++     * filled, 200 Mbps keeps an 85 KB IDR within one frame interval. */
 +    if (bbr_state->filled_pipe && bbr_state->pacing_rate < BBRMinPacingRate) {
 +        bbr_state->pacing_rate = BBRMinPacingRate;
 +    }
  }
  
  static void  BBRSetPacingRate(picoquic_bbr_state_t* bbr_state)
-@@ -1102,7 +1157,11 @@ static void BBRAdaptLowerBoundsFromCongestion(picoquic_bbr_state_t* bbr_state, p
+@@ -1136,7 +1183,11 @@ static void BBRAdaptLowerBoundsFromCongestion(picoquic_bbr_state_t* bbr_state, p
  static void  BBRUpdateCongestionSignals(picoquic_bbr_state_t* bbr_state, picoquic_path_t* path_x, bbr_per_ack_state_t * rs)
  {
      BBRUpdateMaxBw(bbr_state, path_x, rs);
--    if (rs->newly_lost > 0) {
-+    /* VipleStream §K.16: 在 LAN 環境中 RACK 的低精度會對單一封包產生
-+     * 假陽性遺失通報（RTT < 1ms 時計時器 jitter 超過 RTT 本身）。
-+     * 要求至少 1 個完整 MTU 以上的遺失量才標記 loss_in_round，
-+     * 避免單一封包假陽性觸發 inflight_lo *= 0.7 的連鎖降級。 */
-+    if (rs->newly_lost > path_x->send_mtu) {
+-    if (rs->newly_lost > 0 || rs->newly_ce > 0) {
++    /* §K.16: ignore a single-packet spurious loss on a low-RTT LAN, but
++     * keep upstream's ECN handling: any newly reported CE mark still
++     * marks loss_in_round. Only a full MTU or more of newly lost data
++     * is treated as loss for the inflight_lo model. */
++    if (rs->newly_lost > path_x->send_mtu || rs->newly_ce > 0) {
          bbr_state->loss_in_round = 1;
      }
  #ifdef RTTJitterBufferAdapt
-@@ -1125,6 +1184,29 @@ static void BBRResetLowerBounds(picoquic_bbr_state_t* bbr_state)
+@@ -1159,6 +1210,30 @@ static void BBRResetLowerBounds(picoquic_bbr_state_t* bbr_state)
      bbr_state->bw_lo = UINT64_MAX;
      bbr_state->inflight_lo = UINT64_MAX;
  }
 +
-+/* VipleStream §K.14: 供外部在握手完成後重設 BBR lower bounds。
-+ * 握手期間 CRYPTO frame 遺失（LAN 上常是 RACK 假陽性）會使
-+ * BBR 的 inflight_lo 崩塌到極低值，進而壓制 cwnd。呼叫此
-+ * 函式重設 inflight_lo / bw_lo 到 UINT64_MAX，讓 slow-start
-+ * 從乾淨狀態重新爬升。同時恢復 cwnd 到 PICOQUIC_CWIN_INITIAL。 */
++/* §K.14: reset BBR lower bounds and cwnd after the handshake.
++ * Handshake losses can drive inflight_lo and bw_lo to very small values
++ * and leave the first video IDR frame unable to leave. Applications call
++ * this once the connection reaches the ready state. */
 +void picoquic_bbr_reset_after_handshake(picoquic_cnx_t* cnx)
 +{
-+    if (cnx == NULL || cnx->nb_paths == 0 || cnx->path[0] == NULL)
++    if (cnx == NULL || cnx->nb_paths == 0 || cnx->path[0] == NULL) {
 +        return;
++    }
 +
 +    picoquic_path_t* path_x = cnx->path[0];
-+    if (path_x->congestion_alg_state == NULL)
++    if (path_x->congestion_alg_state == NULL) {
 +        return;
++    }
 +
 +    picoquic_bbr_state_t* bbr_state = (picoquic_bbr_state_t*)path_x->congestion_alg_state;
 +    BBRResetLowerBounds(bbr_state);
 +
-+    /* 恢復 cwnd — 握手損失不應永久壓低初始視窗 */
++    /* Handshake losses must not permanently cap the initial window. */
 +    if (path_x->cwin < PICOQUIC_CWIN_INITIAL) {
 +        path_x->cwin = PICOQUIC_CWIN_INITIAL;
 +    }
@@ -156,13 +149,13 @@ index cc311156..7dcd3540 100644
          
  static void  BBRBoundBWForModel(picoquic_bbr_state_t* bbr_state) {
      /* set bw = min(max_bw, bw_lo)  */
-@@ -2215,8 +2297,10 @@ static void BBRUpdatePtoRecoveryOnRepeatLoss(picoquic_bbr_state_t* bbr_state, pi
+@@ -2264,8 +2339,10 @@ static void BBRUpdatePtoRecoveryOnRepeatLoss(picoquic_bbr_state_t* bbr_state, pi
      if (path_x->nb_retransmit >= 1 && bbr_state->is_in_recovery && bbr_state->is_pto_recovery) {
          if (path_x->cwin > newly_lost) {
              path_x->cwin -= newly_lost;
 -            if (path_x->cwin < 2 * path_x->send_mtu) {
 -                path_x->cwin = 2 * path_x->send_mtu;
-+            /* VipleStream §K.12/§K.16: 地板統一為 BBRMinPipeCwnd*MTU。 */
++            /* §K.12/§K.16: use the unified BBRMinPipeCwnd*MTU floor */
 +            uint64_t cwnd_floor = BBRMinPipeCwnd * path_x->send_mtu;
 +            if (path_x->cwin < cwnd_floor) {
 +                path_x->cwin = cwnd_floor;
@@ -170,26 +163,32 @@ index cc311156..7dcd3540 100644
          }
      }
 diff --git a/picoquic/frames.c b/picoquic/frames.c
-index 4d2fa269..88ee3b15 100644
+index 6d35ca8e..980c1230 100644
 --- a/picoquic/frames.c
 +++ b/picoquic/frames.c
-@@ -3883,6 +3883,11 @@ static int picoquic_process_ack_range(
-                     }
+@@ -4003,6 +4003,14 @@ static int picoquic_process_ack_range(
+                     break;
+                 }
  
-                     picoquic_record_ack_packet_data(packet_data, p);
-+                    /* VipleStream §K.9-PAROLE: track largest acked packet size.
-+                     * MTU boost 假釋制的正向確認訊號（見 quic_server.cpp）。 */
-+                    if ((p->length + p->checksum_overhead) > old_path->max_acked_packet_size) {
-+                        old_path->max_acked_packet_size = p->length + p->checksum_overhead;
-+                    }
-                     /* If packet is larger than the current MTU, update the MTU */
-                     if ((p->length + p->checksum_overhead) == old_path->send_mtu) {
-                         old_path->nb_mtu_losses = 0;
-@@ -5351,25 +5356,116 @@ int picoquic_queue_datagram_frame(picoquic_cnx_t * cnx, size_t length, const uin
++                /* §K.9-PAROLE VipleStream: track the largest packet ever ACKed
++                 * on this path. This is the positive confirmation signal for
++                 * the application's MTU boost/parole logic. */
++                if (old_path != NULL &&
++                    (p->length + p->checksum_overhead) > old_path->max_acked_packet_size) {
++                    old_path->max_acked_packet_size = p->length + p->checksum_overhead;
++                }
++
+                 if (picoquic_is_packet_after_cc_reset(p)) {
+                     old_path->delivered += p->length;
+                     /* Track timer for the packet */
+@@ -5625,25 +5633,123 @@ int picoquic_queue_datagram_frame(picoquic_cnx_t * cnx, size_t length, const uin
      return ret;
  }
  
-+/* §5d VipleStream: queue a datagram on a specific path's per-path queue. */
++/* §5d VipleStream: queue a datagram on a specific path's per-path queue.
++ * Applies the same length checks as picoquic_queue_datagram_frame, using
++ * the target path's MTU. The sender drains this queue when it prepares
++ * a packet for that path. */
 +int picoquic_queue_datagram_frame_on_path(picoquic_cnx_t * cnx, int path_index,
 +    size_t length, const uint8_t * src)
 +{
@@ -200,9 +199,10 @@ index 4d2fa269..88ee3b15 100644
 +        ret = PICOQUIC_ERROR_PATH_ID_INVALID;
 +    }
 +    if (ret == 0 && length > PICOQUIC_DATAGRAM_QUEUE_CAUTIOUS_LENGTH) {
-+        if (length > cnx->local_parameters.max_datagram_frame_size ||
-+            length > cnx->remote_parameters.max_datagram_frame_size ||
-+            length + 21 + cnx->quic->local_cnxid_length > cnx->path[path_index]->send_mtu) {
++        picoquic_path_t* path_x = cnx->path[path_index];
++        if (length >= cnx->local_parameters.max_datagram_frame_size ||
++            length >= cnx->remote_parameters.max_datagram_frame_size ||
++            length + 21 + cnx->quic->local_cnxid_length > path_x->send_mtu) {
 +            ret = PICOQUIC_ERROR_DATAGRAM_TOO_LONG;
 +        }
 +    }
@@ -226,11 +226,9 @@ index 4d2fa269..88ee3b15 100644
 +    return ret;
 +}
 +
-+/* VipleStream §AUD-Q-TRIM 2026-07-17: audio datagram 佇列 stale 淘汰。
-+ * 07-17 事故：audio 豁免 §Q-STALE 丟棄，在 cnx-level FIFO 無上限積壓
-+ * 數秒後以 2.4× 實時排空（93→715 dgram/s），吃滿 DERP 窄路徑並把
-+ * video 擠到餓死。audio 是即時媒體，遲到數百 ms 的封包毫無價值——
-+ * 這裡提供從最舊端修剪指定 flow 的工具，由 server drain 迴圈呼叫。 */
++/* §AUD-Q-TRIM VipleStream: extract the flow id byte from a queued datagram
++ * frame so that a real-time media flow can be trimmed without touching other
++ * frames (for example handshake done) sharing the same queue. */
 +int picoquic_queued_datagram_flow(const picoquic_misc_frame_header_t* frame)
 +{
 +    const uint8_t* bytes = ((const uint8_t*)frame) + sizeof(picoquic_misc_frame_header_t);
@@ -253,6 +251,10 @@ index 4d2fa269..88ee3b15 100644
 +    return bytes[0];
 +}
 +
++/* §AUD-Q-TRIM VipleStream: keep at most max_keep cnx-level datagram frames
++ * of one flow, dropping the oldest first. Audio is exempt from stale drop
++ * and has no TTL, so it can build a multi-second backlog on a narrow path
++ * and then drain at several times real time, starving video. */
 +int picoquic_trim_datagram_flow(picoquic_cnx_t* cnx, uint8_t flow_id, size_t max_keep)
 +{
 +    size_t flow_count = 0;
@@ -302,35 +304,42 @@ index 4d2fa269..88ee3b15 100644
 +        uint8_t* frame_content = ((uint8_t*)(*first_dg)) + sizeof(picoquic_misc_frame_header_t);
  
          if (frame_content[0] == picoquic_frame_type_datagram_l) {
--            /* It might be possible to squeeze the size by removing the length */
+             /* It might be possible to squeeze the size by removing the length */
              size_t header_length = 1 + picoquic_varint_skip(frame_content + 1);
 -            size_t data_length = cnx->first_datagram->length - header_length;
 +            size_t data_length = (*first_dg)->length - header_length;
              size_t min_length = data_length + 1;
  
              if (bytes + min_length <= bytes_max) {
-@@ -5379,17 +5475,25 @@ uint8_t * picoquic_format_first_datagram_frame(picoquic_cnx_t* cnx, uint8_t* byt
+@@ -5652,18 +5758,32 @@ uint8_t * picoquic_format_first_datagram_frame(picoquic_cnx_t* cnx, uint8_t* byt
+                 }
                  *bytes++ = picoquic_frame_type_datagram;
-                 memcpy(bytes, frame_content + header_length, data_length);
-                 bytes += data_length;
--                picoquic_delete_misc_or_dg(&cnx->first_datagram, &cnx->last_datagram, cnx->first_datagram);
-+                picoquic_delete_misc_or_dg(first_dg, last_dg, *first_dg);
-                 is_sent= 1;
+                 if ((bytes = picoquic_frames_fixed_copy(bytes, bytes_max, frame_content + header_length, data_length)) != NULL) {
+-                    picoquic_delete_misc_or_dg(&cnx->first_datagram, &cnx->last_datagram, cnx->first_datagram);
++                    picoquic_delete_misc_or_dg(first_dg, last_dg, *first_dg);
+                     is_sent = 1;
+                 }
              }
          }
          if (!is_sent && is_first_in_packet) {
 -            picoquic_log_app_message(cnx, "Deleting datagram length %zu, larger than %zu, MTU %zu",
 -                cnx->first_datagram->length, bytes_max - bytes, cnx->path[0]->send_mtu);
 -            picoquic_delete_misc_or_dg(&cnx->first_datagram, &cnx->last_datagram, cnx->first_datagram);
-+            /* §K.11 VipleStream fix */
++            /* §K.11 VipleStream fix: deleting the head datagram whenever it
++             * does not fit assumes the datagram is too large. It may instead
++             * only be blocked by a temporarily small congestion window, as
++             * happens during BBR PROBE_BW drain cycles. Keep datagrams that
++             * fit within the MTU so they can be sent once cwin recovers; only
++             * delete datagrams that can never fit. */
 +            size_t mtu = cnx->path[0]->send_mtu;
 +            size_t dgram_len = (*first_dg)->length;
 +            if (dgram_len > mtu) {
 +                picoquic_log_app_message(cnx,
-+                    "§K.11 Deleting datagram length %zu truly exceeds MTU %zu",
++                    "§K.11 Deleting datagram length %zu, truly larger than MTU %zu",
 +                    dgram_len, mtu);
 +                picoquic_delete_misc_or_dg(first_dg, last_dg, *first_dg);
-+            } else {
++            }
++            else {
 +                (void)(bytes_max - bytes);
 +            }
          }
@@ -341,44 +350,36 @@ index 4d2fa269..88ee3b15 100644
  
      return bytes;
 diff --git a/picoquic/loss_recovery.c b/picoquic/loss_recovery.c
-index 42c27cc4..fb8b02c2 100644
+index 085ff0f4..89d740df 100644
 --- a/picoquic/loss_recovery.c
 +++ b/picoquic/loss_recovery.c
-@@ -877,7 +877,8 @@ static void picoquic_check_path_mtu_on_losses(
+@@ -879,7 +879,8 @@ static void picoquic_check_path_mtu_on_losses(
          ((old_p->length + old_p->checksum_overhead) == old_p->send_path->send_mtu || timer_based_retransmit) &&
          cnx->cnx_state >= picoquic_state_ready) {
          old_p->send_path->nb_mtu_losses++;
 -        if (old_p->send_path->nb_mtu_losses > PICOQUIC_MTU_LOSS_THRESHOLD || timer_based_retransmit) {
 +        if ((old_p->send_path->nb_mtu_losses > PICOQUIC_MTU_LOSS_THRESHOLD || timer_based_retransmit) &&
-+            !old_p->send_path->viple_mtu_pinned /* VipleStream §Q-MTU-PIN */) {
++            !old_p->send_path->viple_mtu_pinned) { /* §Q-MTU-PIN */
              size_t old_mtu = old_p->send_path->send_mtu;
              picoquic_reset_path_mtu(old_p->send_path);
              if (old_mtu != old_p->send_path->send_mtu) {
-@@ -892,6 +893,69 @@ static void picoquic_check_path_mtu_on_losses(
+@@ -894,6 +895,46 @@ static void picoquic_check_path_mtu_on_losses(
      }
  }
  
-+/* VipleStream §K.13: 判斷封包遺失是否不應觸發壅塞通知。
-+ *
-+ * 白名單模式——只有以下 frame 的遺失觸發壅塞通知：
-+ *   - STREAM frame（可靠控制通道，遺失 = 真正的壅塞訊號）
-+ *   - CRYPTO frame（TLS 握手，遺失 = 真正的壅塞訊號）
-+ *
-+ * 跳過所有其他 frame 類型的遺失壅塞通知：
-+ *   - Datagram（不可靠 video，RFC 9221）
-+ *   - PING（PTO probe，低 cwnd 時遺失是自我造成的假陽性）
-+ *   - MAX_DATA、NEW_CONNECTION_ID 等控制 frame
-+ *     （LAN 上通常是 RACK 假陽性，picoquic 會自動重傳）
-+ *   - ACK、PADDING（純確認，不攜帶資料）
-+ *
-+ * 配合 §K.12/§K.16 的 BBRMinPipeCwnd*MTU cwnd 地板作為安全網。*/
++/* §K.13: decide whether a lost packet should be reported to congestion control.
++ * Only STREAM and CRYPTO losses are congestion signals for VipleStream video:
++ * datagram, PING, control and pure ACK frames are either unreliable or
++ * retransmitted by the stack, and on a low-latency LAN their loss is often
++ * a RACK false positive. Statistics are still updated for every loss; this
++ * helper only gates the congestion notification (and is_loss_notified). */
 +static int picoquic_loss_is_non_congestion(picoquic_packet_t* old_p)
 +{
 +    size_t byte_index = old_p->offset;
 +
-+    /* 特殊封包類型：MTU probe / ack trap / preemptive repeat
-+     * 已在 picoquic_copy_before_retransmit 中標記為 pure_ack，
-+     * 不會進入 loss detection。但如果進來了，保守處理。*/
++    /* MTU probes, ACK traps and preemptive repeats are not real congestion
++     * signals. They normally never reach loss detection, but treat them
++     * conservatively if they do. */
 +    if (old_p->is_mtu_probe || old_p->is_ack_trap || old_p->was_preemptively_repeated) {
 +        return 1;
 +    }
@@ -389,178 +390,124 @@ index 42c27cc4..fb8b02c2 100644
 +
 +        if (picoquic_skip_frame(&old_p->bytes[byte_index],
 +            old_p->length - byte_index, &frame_length, &frame_is_pure_ack) != 0) {
-+            return 0; /* 格式錯誤，保守處理：通知壅塞 */
++            return 0; /* malformed frame: stay conservative and notify */
 +        }
 +
-+        /* 只有 STREAM 和 CRYPTO frame 的遺失代表真正的壅塞訊號。
-+         * 在 video streaming 場景下：
-+         *  - STREAM 承載可靠控制通道（stream #0），遺失必須回應
-+         *  - CRYPTO 承載握手資料，遺失必須回應
-+         *  - Datagram（不可靠 video）、PING（PTO probe）、
-+         *    MAX_DATA、NEW_CONNECTION_ID 等控制 frame 的遺失
-+         *    在 LAN 上通常是 RACK 假陽性，不代表壅塞。
-+         *    這些 frame 會由 picoquic 自動重傳，不影響連線品質。
-+         *
-+         * §K.12/§K.16 地板（BBRMinPipeCwnd*MTU ≈ 69KB）仍作為安全網，
-+         * 即使真有壅塞也不會讓 cwnd 降到無法傳送的地步。*/
 +        if (PICOQUIC_IN_RANGE(old_p->bytes[byte_index],
 +            picoquic_frame_type_stream_range_min,
 +            picoquic_frame_type_stream_range_max)) {
-+            return 0; /* STREAM 遺失 → 通知壅塞 */
++            return 0; /* STREAM loss is a congestion signal */
 +        }
 +        if (old_p->bytes[byte_index] == picoquic_frame_type_crypto_hs) {
-+            return 0; /* CRYPTO 遺失 → 通知壅塞 */
++            return 0; /* CRYPTO loss is a congestion signal */
 +        }
-+
-+        /* 其他所有 frame 類型（datagram、PING、MAX_DATA、
-+         * NEW_CONNECTION_ID、ACK、PADDING 等）→ 跳過壅塞通知 */
 +        byte_index += frame_length;
 +    }
 +
-+    /* 封包只含 datagram 和/或 pure-ack frame，不需壅塞通知 */
 +    return 1;
 +}
 +
  static void picoquic_count_and_notify_loss(
      picoquic_cnx_t* cnx, picoquic_packet_t * old_p, int timer_based_retransmit, uint64_t current_time)
  {
-@@ -927,22 +991,28 @@ static void picoquic_count_and_notify_loss(
+@@ -928,7 +969,8 @@ static void picoquic_count_and_notify_loss(
+             old_p->is_loss_bytes_counted = 1;
          }
  
-         if (cnx->congestion_alg != NULL && cnx->cnx_state >= picoquic_state_ready && old_p->send_path != NULL) {
--            picoquic_per_ack_state_t ack_state = { 0 };
--            ack_state.pc = old_p->pc;
--            ack_state.rtt_measurement = old_p->send_path->rtt_sample;
--            ack_state.lost_packet_number = old_p->sequence_number;
--            ack_state.lost_packet_sent_time = old_p->send_time;
--            ack_state.nb_bytes_newly_lost = old_p->length;
--            ack_state.nb_bytes_lost_since_packet_sent = (old_p->send_path->total_bytes_lost > old_p->lost_prior) ?
--                old_p->send_path->total_bytes_lost - old_p->lost_prior : old_p->length;
--            ack_state.nb_bytes_delivered_since_packet_sent = (old_p->send_path->delivered > old_p->delivered_prior) ?
--                old_p->send_path->delivered - old_p->delivered_prior : 0;
--            ack_state.inflight_prior = old_p->inflight_prior;
--            ack_state.is_app_limited = old_p->delivered_app_limited;
--            ack_state.is_cwnd_limited = old_p->sent_cwin_limited;
--            cnx->congestion_alg->alg_notify(cnx, old_p->send_path,
--                (timer_based_retransmit == 0) ? picoquic_congestion_notification_repeat : picoquic_congestion_notification_timeout,
--                &ack_state, current_time);
-+            /* VipleStream §K.13: 跳過不含可重傳內容的封包遺失壅塞通知。
-+             * Datagram + pure-ack frame 的遺失不是壅塞訊號。
-+             * 統計計數（nb_losses_found、total_bytes_lost）仍保留，
-+             * 以便診斷時觀察實際丟包率。*/
-+            if (!picoquic_loss_is_non_congestion(old_p)) {
-+                picoquic_per_ack_state_t ack_state = { 0 };
-+                ack_state.pc = old_p->pc;
-+                ack_state.rtt_measurement = old_p->send_path->rtt_sample;
-+                ack_state.lost_packet_number = old_p->sequence_number;
-+                ack_state.lost_packet_sent_time = old_p->send_time;
-+                ack_state.nb_bytes_newly_lost = old_p->length;
-+                ack_state.nb_bytes_lost_since_packet_sent = (old_p->send_path->total_bytes_lost > old_p->lost_prior) ?
-+                    old_p->send_path->total_bytes_lost - old_p->lost_prior : old_p->length;
-+                ack_state.nb_bytes_delivered_since_packet_sent = (old_p->send_path->delivered > old_p->delivered_prior) ?
-+                    old_p->send_path->delivered - old_p->delivered_prior : 0;
-+                ack_state.inflight_prior = old_p->inflight_prior;
-+                ack_state.is_app_limited = old_p->delivered_app_limited;
-+                ack_state.is_cwnd_limited = old_p->sent_cwin_limited;
-+                cnx->congestion_alg->alg_notify(cnx, old_p->send_path,
-+                    (timer_based_retransmit == 0) ? picoquic_congestion_notification_repeat : picoquic_congestion_notification_timeout,
-+                    &ack_state, current_time);
-+            }
-         }
-     }
- }
+-        if (cnx->congestion_alg != NULL && cnx->cnx_state >= picoquic_state_ready && old_p->send_path != NULL) {
++        if (cnx->congestion_alg != NULL && cnx->cnx_state >= picoquic_state_ready &&
++            old_p->send_path != NULL && !picoquic_loss_is_non_congestion(old_p)) {
+             picoquic_per_ack_state_t ack_state = { 0 };
+             ack_state.pc = old_p->pc;
+             ack_state.rtt_measurement = old_p->send_path->rtt_sample;
 diff --git a/picoquic/paths.c b/picoquic/paths.c
-index bf17903e..6dba4513 100644
+index e3b97cea..01c77fc1 100644
 --- a/picoquic/paths.c
 +++ b/picoquic/paths.c
-@@ -342,7 +342,11 @@ int picoquic_verify_path_available(picoquic_cnx_t* cnx, picoquic_path_t** next_p
+@@ -496,10 +496,15 @@ int picoquic_verify_path_available(picoquic_cnx_t* cnx, picoquic_path_t** next_p
+             if (cnx->congestion_alg != NULL && path_x->congestion_alg_state == NULL) {
+                 cnx->congestion_alg->alg_init(path_x, cnx->congestion_alg_option_string, current_time);
              }
-             /* track the available paths */
+-            /* Every backup path is a promotion candidate. A backup path with pinned data
+-             * (picoquic_set_stream_path_affinity) is also available, so that the pinned data does not wait. */
++            /* Every backup path is a promotion candidate, except backup paths
++             * explicitly locked by the application (§MP-PRIMARY): those must
++             * stay backup until the application changes their status or a
++             * real failover promotes them. A backup path with pinned data
++             * (picoquic_set_stream_path_affinity) is also available, so that
++             * the pinned data does not wait. */
              if (path_x->path_is_backup) {
 -                if (backup_index < 0 || path_x->nb_retransmit < best_backup_retransmit) {
-+                /* Skip locked-backup paths — application explicitly wants
-+                 * them to stay as backup (e.g. VipleStream primary-path mode).
-+                 * Only consider unlocked backup paths for auto-promotion. */
 +                if (!path_x->path_is_backup_locked &&
 +                    (backup_index < 0 || path_x->nb_retransmit < best_backup_retransmit)) {
                      best_backup_retransmit = path_x->nb_retransmit;
                      backup_index = path_index;
                  }
-@@ -386,6 +390,10 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
-     uint64_t last_sent_cwin = UINT64_MAX;
-     int i_min_rtt = -1;
-     int is_min_rtt_pacing_ok = 0;
-+    /* VipleStream §MP-PERPATH-DG: path whose own per-path datagram queue is non-empty
-+     * and that pacing and cwin allow to send now (oldest last_sent wins). */
-+    int data_path_dg = -1;
-+    uint64_t last_sent_dg = UINT64_MAX;
-     int is_ack_needed = 0;
+@@ -602,7 +607,8 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
+     int fallback_pacing = -1;
+     uint64_t pacing_time_next = UINT64_MAX;
      picoquic_stream_head_t* next_stream = picoquic_find_ready_stream(cnx);
-     int affinity_path_id = -1;
-@@ -426,6 +434,10 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
-                     last_sent_cwin = path_x->last_sent_time;
-                     data_path_cwin = path_index;
-                 }
-+                if (path_x->first_datagram != NULL && path_x->last_sent_time < last_sent_dg) {
-+                    last_sent_dg = path_x->last_sent_time;
-+                    data_path_dg = path_index;
-+                }
-                 if (affinity_path_id < 0) {
-                     /* we select here the first path that is either ready to send on
-                         * the highest priority stream with affinity on this path, or
-@@ -456,7 +468,11 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
-         cnx->path[i_min_rtt]->is_nominal_ack_path = 1;
-     }
+-    int is_cnx_data_ready = (cnx->is_datagram_ready || cnx->first_misc_frame != NULL);
++    int is_cnx_data_ready = (cnx->is_datagram_ready || cnx->first_datagram != NULL ||
++        cnx->first_misc_frame != NULL);
+     int i_nominal = picoquic_update_nominal_ack_path(cnx, current_time, min_retransmit, next_stream);
+     int is_ack_needed = (i_nominal >= 0) ? picoquic_is_ack_needed(cnx, current_time, next_wake_time, 0, 0) : 0;
  
--    if (is_ack_needed && is_min_rtt_pacing_ok) {
-+    if (data_path_dg >= 0 && data_path_dg != i_min_rtt) {
-+        /* VipleStream §MP-PERPATH-DG: per-path datagrams can only leave on their path. */
-+        *next_path = cnx->path[data_path_dg];
-+    }
-+    else if (is_ack_needed && is_min_rtt_pacing_ok) {
-         *next_path = cnx->path[i_min_rtt];
-     }
-     else if (data_path_cwin >= 0) {
+@@ -616,6 +622,15 @@ void picoquic_sort_available_paths(picoquic_cnx_t* cnx, uint64_t current_time, u
+             if (!picoquic_is_sending_authorized_by_pacing(cnx, path_x, current_time, &pacing_time_next)) {
+                 path_x->paced++;
+             }
++            else if (path_x->first_datagram != NULL &&
++                path_x->bytes_in_transit < path_x->cwin &&
++                path_x->bytes_in_transit < cnx->quic->cwin_max) {
++                /* §MP-PERPATH-DG: per-path datagrams can only leave on their
++                 * path. When pacing and cwin allow sending now, select this
++                 * path ahead of the ACK / nominal-path rule; ACKs can ride
++                 * along on whichever path is prepared. */
++                selected = path_index;
++            }
+             else if (path_index == i_nominal && is_ack_needed) {
+                 selected = path_index;
+             }
 diff --git a/picoquic/picoquic.h b/picoquic/picoquic.h
-index 4f4cded5..17bdd6a8 100644
+index e2986d10..3a1a6c27 100644
 --- a/picoquic/picoquic.h
 +++ b/picoquic/picoquic.h
-@@ -1272,7 +1272,13 @@ int picoquic_queue_misc_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, size_t
+@@ -1398,6 +1398,12 @@ int picoquic_queue_misc_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, size_t
  #define PICOQUIC_DATAGRAM_QUEUE_CAUTIOUS_LENGTH PICOQUIC_ENFORCED_INITIAL_MTU
  int picoquic_queue_datagram_frame(picoquic_cnx_t* cnx, size_t length, const uint8_t* bytes);
  
--/* The incoming packet API is used to pass incoming packets to a 
 +/* §5d VipleStream: queue a datagram on a specific path's queue.
 + * When the sender prepares packets for that path it will drain
 + * the per-path queue before the connection-level one. */
 +int picoquic_queue_datagram_frame_on_path(picoquic_cnx_t* cnx, int path_index,
 +    size_t length, const uint8_t* bytes);
 +
-+/* The incoming packet API is used to pass incoming packets to a
+ /* The incoming packet API is used to pass incoming packets to a 
   * Quic context. The API handles the decryption of the packets
   * and their processing in the context of connections.
-  * 
 diff --git a/picoquic/picoquic_bbr.h b/picoquic/picoquic_bbr.h
-index 508e8b6e..3524c64a 100644
+index 508e8b6e..fc47b125 100644
 --- a/picoquic/picoquic_bbr.h
 +++ b/picoquic/picoquic_bbr.h
-@@ -30,6 +30,11 @@ extern "C" {
+@@ -30,6 +30,12 @@ extern "C" {
  
  extern picoquic_congestion_algorithm_t* picoquic_bbr_algorithm;
  
-+/* VipleStream §K.14: 握手完成後重設 BBR lower bounds 和 cwnd。
-+ * 握手期間的封包遺失可能使 cwnd 崩塌，導致第一個 video IDR
-+ * frame 無法完整送出。呼叫此函式恢復初始狀態。 */
++/* §K.14 VipleStream: reset BBR lower bounds and cwnd after the handshake.
++ * Handshake packet loss can collapse cwnd and prevent the first video
++ * IDR frame from being sent completely. Call this when the connection
++ * reaches picoquic_state_ready to restore the initial state. */
 +void picoquic_bbr_reset_after_handshake(picoquic_cnx_t* cnx);
 +
  #ifdef __cplusplus
  }
  #endif
 diff --git a/picoquic/picoquic_internal.h b/picoquic/picoquic_internal.h
-index 448526e5..717bffa6 100644
+index 3f718e9a..98b681c0 100644
 --- a/picoquic/picoquic_internal.h
 +++ b/picoquic/picoquic_internal.h
-@@ -1104,6 +1104,7 @@ typedef struct st_picoquic_path_t {
+@@ -1116,6 +1116,7 @@ typedef struct st_picoquic_path_t {
      unsigned int mtu_probe_sent : 1;
      unsigned int path_is_published : 1;
      unsigned int path_is_backup : 1;
@@ -568,55 +515,56 @@ index 448526e5..717bffa6 100644
      unsigned int path_is_demoted : 1;
      unsigned int path_abandon_received : 1;
      unsigned int path_abandon_sent : 1;
-@@ -1204,6 +1205,11 @@ typedef struct st_picoquic_path_t {
+@@ -1221,6 +1222,12 @@ typedef struct st_picoquic_path_t {
  
      /* MTU safety tracking */
      uint64_t nb_mtu_losses;
-+    /* VipleStream §K.9-PAROLE: largest (length + checksum_overhead) ever ACKed
-+     * on this path. MTU boost 的正向確認訊號：boost 後一段時間內沒有任何
-+     * 大包被 ACK，代表大包在路上被黑洞（Tailscale/DERP MTU 1280），撤銷
-+     * boost 交還 PMTUD。path 建立時 memset 歸零。 */
++    /* §K.9-PAROLE VipleStream: largest (length + checksum_overhead) ever ACKed
++     * on this path. Positive confirmation signal for MTU boost: if no large
++     * packet is ACKed for a while after a boost, the boosted size is likely
++     * black-holed and the application can withdraw the boost. Zeroed when
++     * the path is allocated. */
 +    size_t max_acked_packet_size;
  
-     /* Debug MP */
-     int lost_after_delivered;
-@@ -1232,7 +1238,24 @@ typedef struct st_picoquic_path_t {
+     /* Support for scone */
+     uint64_t scone_next_send_time;
+@@ -1253,7 +1260,25 @@ typedef struct st_picoquic_path_t {
      uint64_t cwin_remote;
      uint8_t ip_client_remote[16];
      uint8_t ip_client_remote_length;
 -    
 +
 +    /* §5d VipleStream: per-path datagram queue.
-+     * Datagrams queued here only leave on this path. When this queue and
-+     * the cnx-level queue both hold datagrams they take turns (§DG-FAIR). */
++     * When non-NULL the sender drains this queue before the cnx-level
++     * queue, keeping datagrams pinned to their intended path. */
 +    picoquic_misc_frame_header_t* first_datagram;
 +    picoquic_misc_frame_header_t* last_datagram;
 +
-+    /* VipleStream §Q-MTU-PIN: the application boosted send_mtu to 1500 and vouches for it.
-+     * Loss-triggered MTU resets are skipped (nb_mtu_losses still counts, so the app can
-+     * detect a real black hole and clear this flag). Without it a spurious PTO drops
-+     * send_mtu to 1232 until the app re-boosts, and datagrams larger than that at the
-+     * head of the queue are deleted in picoquic_format_first_datagram_frame.
-+     * Kept last so every earlier member keeps its offset. */
++    /* §Q-MTU-PIN VipleStream: application boosted send_mtu and vouches for it.
++     * Skip loss-triggered MTU resets while set (nb_mtu_losses still counts so
++     * the application can detect a real black hole and clear this flag).
++     * Without it a spurious PTO drops send_mtu to 1232 and datagrams larger
++     * than that at the head of the queue are deleted. Kept last so earlier
++     * members keep their offset. */
 +    uint8_t viple_mtu_pinned;
-+    /* VipleStream §DG-FAIR: 1 = the cnx-level datagram queue goes first the next time both
-+     * it and this path's queue hold datagrams (viple_dg_sched.h). Kept last as above. */
++    /* §DG-FAIR VipleStream: 1 = the cnx-level datagram queue goes first the
++     * next time both it and this path's queue hold datagrams
++     * (viple_dg_sched.h). Kept last as above. */
 +    uint8_t viple_dg_cnx_turn;
 +
  } picoquic_path_t;
  
  /* Crypto context. There are four such contexts:
-@@ -2133,10 +2156,20 @@ uint8_t* picoquic_format_misc_frames_in_context(picoquic_cnx_t* cnx, uint8_t* by
+@@ -2275,10 +2300,19 @@ uint8_t* picoquic_format_misc_frames_in_context(picoquic_cnx_t* cnx, uint8_t* by
  int picoquic_queue_misc_or_dg_frame(picoquic_cnx_t* cnx, picoquic_misc_frame_header_t** first, picoquic_misc_frame_header_t** last, const uint8_t* bytes, size_t length, int is_pure_ack, picoquic_packet_context_enum pc);
  void picoquic_purge_misc_frames_after_ready(picoquic_cnx_t* cnx);
  void picoquic_delete_misc_or_dg(picoquic_misc_frame_header_t** first, picoquic_misc_frame_header_t** last, picoquic_misc_frame_header_t* frame);
-+/* VipleStream §AUD-Q-TRIM: 解出佇列中 datagram frame 的 payload 首位元組
-+ * （VipleStream flow id），非 datagram frame（如被塞進同一佇列的
-+ * handshake done）回傳 -1。 */
++/* §AUD-Q-TRIM VipleStream: return the first payload byte (flow id) of a
++ * queued datagram frame, or -1 for a non-datagram frame such as handshake done. */
 +int picoquic_queued_datagram_flow(const picoquic_misc_frame_header_t* frame);
-+/* VipleStream §AUD-Q-TRIM: 把 cnx-level datagram 佇列中指定 flow 的
-+ * frame 數修剪到 max_keep（從最舊端淘汰），回傳淘汰數。
-+ * 只能在擁有 quic ctx 的執行緒呼叫。 */
++/* §AUD-Q-TRIM VipleStream: trim the cnx-level datagram queue to at most
++ * max_keep frames of flow_id, evicting the oldest ones. Returns the number
++ * evicted. Must be called from the thread owning the QUIC context. */
 +int picoquic_trim_datagram_flow(picoquic_cnx_t* cnx, uint8_t flow_id, size_t max_keep);
  void picoquic_clear_ack_ctx(picoquic_ack_context_t* ack_ctx);
  void picoquic_reset_ack_context(picoquic_ack_context_t* ack_ctx);
@@ -629,10 +577,10 @@ index 448526e5..717bffa6 100644
  uint8_t* picoquic_decode_datagram_frame_header(uint8_t* bytes, const uint8_t* bytes_max,
      uint8_t* frame_id, uint64_t* length);
 diff --git a/picoquic/quicctx.c b/picoquic/quicctx.c
-index 3eb7f060..fbf7a929 100644
+index 9dce8038..2462aea9 100644
 --- a/picoquic/quicctx.c
 +++ b/picoquic/quicctx.c
-@@ -1975,6 +1975,12 @@ static void picoquic_clear_path_data(picoquic_cnx_t* cnx, picoquic_path_t * path
+@@ -2013,6 +2013,12 @@ static void picoquic_clear_path_data(picoquic_cnx_t* cnx, picoquic_path_t * path
          picoquic_delete_tuple(path_x, path_x->first_tuple, 1);
      }
  
@@ -645,63 +593,103 @@ index 3eb7f060..fbf7a929 100644
      /* Free the record */
      free(path_x);
  }
-@@ -2059,8 +2065,23 @@ void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time,
+@@ -2112,8 +2118,17 @@ void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time,
      while (path_index_current < cnx->nb_paths) {
          /* Demote the path if marked for demotion */
          if (!cnx->path[path_index_current]->path_is_demoted){
-+            /* §Q-MP-BACKUP-KEEP: 應用層管理的路徑不受 idle_timeout 清理：
-+             *
-+             *   1. backup_locked 路徑（failover 備用）——故意不送資料
-+             *      （latest_sent_time 不更新），但需要保持存活。
-+             *
-+             *   2. available 路徑（path_is_backup=0）——正在被排程器
-+             *      使用或剛被 failover 升級。latest_sent_time 可能因為
-+             *      升級前是 backup 而尚未更新，但不應被 idle timeout
-+             *      殺死——應用層 health check 會另行判斷。
-+             *
-+             * 只有 challenge_failed 和「未鎖定的 idle backup 路徑」
-+             * 才進入 demote 流程。 */
++            /* §MP-PRIMARY §Q-MP-BACKUP-KEEP: do not idle-out paths managed
++             * by the application. A backup-locked path is deliberately kept
++             * alive without sending data, and an available path must stay
++             * available even if it was only recently promoted by failover.
++             * Only challenge failure and unlocked idle backup paths reach
++             * demotion here. */
 +            int is_locked_backup = cnx->path[path_index_current]->path_is_backup_locked;
 +            int is_available = !cnx->path[path_index_current]->path_is_backup;
              if (cnx->path[path_index_current]->first_tuple->challenge_failed ||
 -                (path_index_current > 0 && cnx->path[path_index_current]->first_tuple->challenge_verified &&
 +                (!is_locked_backup && !is_available &&
-+                 path_index_current > 0 && cnx->path[path_index_current]->first_tuple->challenge_verified &&
-                     current_time - cnx->path[path_index_current]->latest_sent_time >= cnx->idle_timeout)) {
++                    path_index_current > 0 && cnx->path[path_index_current]->first_tuple->challenge_verified &&
+                     current_time - cnx->path[path_index_current]->latest_sent_time >= cnx->idle_timeout &&
+                     current_time - cnx->path[path_index_current]->last_packet_received_at >= cnx->idle_timeout)) {
                  picoquic_demote_path(cnx, path_index_current, current_time, 0);
-             }
-@@ -2125,6 +2146,7 @@ void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time,
+@@ -2180,6 +2195,7 @@ void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time,
          }
          if (path_left < 0 && path_backup >= 0) {
              cnx->path[path_backup]->path_is_backup = 0;
-+            cnx->path[path_backup]->path_is_backup_locked = 0; /* Clear lock on real failover */
++            cnx->path[path_backup]->path_is_backup_locked = 0; /* Real failover clears the lock */
              (void)picoquic_queue_path_available_or_backup_frame(cnx, cnx->path[path_backup], picoquic_path_status_available);
          }
      }
-@@ -2896,6 +2918,10 @@ int picoquic_set_path_status(picoquic_cnx_t* cnx, uint64_t unique_path_id, picoq
+@@ -3099,6 +3115,9 @@ int picoquic_set_path_status(picoquic_cnx_t* cnx, uint64_t unique_path_id, picoq
      int path_id = picoquic_get_path_id_from_unique(cnx, unique_path_id);
      if (path_id >= 0) {
          cnx->path[path_id]->path_is_backup = (status != picoquic_path_status_available);
-+        /* When application explicitly sets backup, lock it to prevent
-+         * auto-promotion in picoquic_verify_path_available().
-+         * When application explicitly sets available, unlock it. */
++        /* An explicit application backup status locks the path against
++         * automatic promotion; an explicit available status unlocks it. */
 +        cnx->path[path_id]->path_is_backup_locked = (status != picoquic_path_status_available);
          ret = picoquic_queue_path_available_or_backup_frame(cnx, cnx->path[path_id], status);
      }
      return ret;
 diff --git a/picoquic/sender.c b/picoquic/sender.c
-index 62db474d..cb59d032 100644
+index f7803bed..09888978 100644
 --- a/picoquic/sender.c
 +++ b/picoquic/sender.c
-@@ -23,6 +23,7 @@
- #include "picoquic_internal.h"
+@@ -2917,9 +2917,10 @@ static int picoquic_is_ack_copy_allowed(picoquic_cnx_t* cnx, picoquic_path_t* pa
+ {
+     int allowed = 1;
+ 
+-    /* Cheap test: an empty output stream list means no stream data will ride with the ACK. */
++    /* Cheap test: an empty output stream list means no stream data will ride with the ACK.
++     * A queued per-path datagram also rides with the ACK on this path. */
+     if (cnx->output_streams.first_output_stream == NULL && !cnx->is_datagram_ready && !path_x->is_datagram_ready &&
+-        cnx->first_misc_frame == NULL) {
++        path_x->first_datagram == NULL && cnx->first_misc_frame == NULL) {
+         picoquic_path_t* nominal = NULL;
+         for (int i = 0; nominal == NULL && i < cnx->nb_paths; i++) {
+             if (cnx->path[i]->is_nominal_ack_path) {
+@@ -3873,6 +3874,29 @@ int picoquic_prepare_packet_ex(picoquic_cnx_t* cnx,
+         }
+     }
+ 
++    /* §MP-PERPATH-WAKE: datagrams queued on a specific path only leave when
++     * that path is prepared. If the scheduler picked another path and found
++     * nothing to send, the wake time came from that path's timers only, so
++     * the connection could sleep with a full per-path queue. Wake as soon as
++     * pacing allows an available, verified, non-congested path with queued
++     * per-path datagrams to send; paths.c §MP-PERPATH-DG then selects it. */
++    if (ret == 0 && cnx->is_multipath_enabled && cnx->nb_paths > 1 &&
++        next_wake_time > current_time && cnx->cnx_state == picoquic_state_ready) {
++        for (int i = 0; i < cnx->nb_paths; i++) {
++            picoquic_path_t* p = cnx->path[i];
++            if (p == NULL || p->first_datagram == NULL || p->path_is_backup || p->path_is_demoted ||
++                !p->first_tuple->challenge_verified || p->bytes_in_transit >= p->cwin ||
++                p->bytes_in_transit >= cnx->quic->cwin_max) {
++                continue;
++            }
++            if (picoquic_is_sending_authorized_by_pacing(cnx, p, current_time, &next_wake_time)) {
++                next_wake_time = current_time;
++                SET_LAST_WAKE(cnx->quic, PICOQUIC_SENDER);
++                break;
++            }
++        }
++    }
++
+     if (ret == 0) {
+         ret = picoquic_program_app_wake_time(cnx, &next_wake_time);
+     }
+diff --git a/picoquic/streams.c b/picoquic/streams.c
+index 6efc26f0..aaf4fdb8 100644
+--- a/picoquic/streams.c
++++ b/picoquic/streams.c
+@@ -26,6 +26,7 @@
  #include "picoquic_unified_log.h"
  #include "tls_api.h"
+ #include "picosplay.h"
 +#include "viple_dg_sched.h"
- #include <stdlib.h>
- #include <string.h>
  
-@@ -2809,9 +2810,29 @@ static uint8_t* picoquic_prepare_datagram_ready(picoquic_cnx_t* cnx, picoquic_pa
+ /* stream data splay management */
+ int64_t picoquic_stream_data_node_compare(void* l, void* r)
+@@ -1260,9 +1261,30 @@ static uint8_t* picoquic_prepare_datagram_ready(picoquic_cnx_t* cnx, picoquic_pa
  {
      uint8_t* bytes0 = bytes_next;
  
@@ -709,12 +697,13 @@ index 62db474d..cb59d032 100644
 -        bytes_next = picoquic_format_first_datagram_frame(cnx, bytes_next, bytes_max, is_first_in_packet, more_data, is_pure_ack);
 -        *more_data |= (cnx->first_datagram != NULL);
 +    /* §5d VipleStream: per-path queue + cnx-level queue.
-+     * §DG-FAIR 2026-12-06: the two queues take turns while both hold datagrams (see
-+     * viple_dg_sched.h). Strict per-path priority starved the cnx-level queue (audio) for
-+     * as long as a congested path kept its per-path video queue non-empty. If the first
-+     * choice cannot go into this packet, the other queue is tried, so a head datagram
-+     * that does not fit no longer blocks the other queue either. With an empty per-path
-+     * queue (single path, client) this is the same as before: cnx-level queue only. */
++     * §DG-FAIR: the two queues take turns while both hold datagrams (see
++     * viple_dg_sched.h). Strict per-path priority starved the cnx-level queue
++     * (audio) for as long as a congested path kept its per-path video queue
++     * non-empty. If the first choice cannot go into this packet, the other
++     * queue is tried, so a head datagram that does not fit no longer blocks
++     * the other queue either. With an empty per-path queue (single path,
++     * client) this is the same as before: cnx-level queue only. */
 +    if (path_x->first_datagram != NULL || cnx->first_datagram != NULL) {
 +        int cnx_first = picoquic_viple_dg_cnx_first(path_x->first_datagram != NULL,
 +            cnx->first_datagram != NULL, path_x->viple_dg_cnx_turn);
@@ -734,7 +723,7 @@ index 62db474d..cb59d032 100644
      }
      else {
          while (cnx->is_datagram_ready || path_x->is_datagram_ready) {
-@@ -2888,7 +2909,8 @@ uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_pat
+@@ -1340,7 +1362,8 @@ uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_pat
          /* Find the highest priority level for which there is something to send, then
          * format the frames to send at that level. Repeat in a loop until the
          * packet is full or there is nothing more to send. */
@@ -743,36 +732,7 @@ index 62db474d..cb59d032 100644
 +            path_x->is_datagram_ready || path_x->first_datagram != NULL;
          picoquic_stream_head_t* first_stream = picoquic_find_ready_stream_path(cnx,
              (cnx->is_multipath_enabled) ? path_x : NULL, 0);
-         picoquic_packet_t* first_repeat = picoquic_first_data_repeat_packet(cnx);
-@@ -4200,6 +4222,28 @@ int picoquic_prepare_packet_ex(picoquic_cnx_t* cnx,
-         }
-     }
- 
-+    /* VipleStream §MP-PERPATH-WAKE: datagrams queued on a specific path only leave when
-+     * that path is prepared. When the scheduler picked another path (ACK / min RTT) and
-+     * found nothing to send, the wake time came from that path's timers only, so the
-+     * connection slept with a full per-path queue (~70 prepares/s, server video starved,
-+     * client gave up after 16 s). Wake again as soon as pacing allows such a path to send;
-+     * paths.c §MP-PERPATH-DG then selects it. */
-+    if (ret == 0 && cnx->is_multipath_enabled && cnx->nb_paths > 1 &&
-+        next_wake_time > current_time && cnx->cnx_state == picoquic_state_ready) {
-+        for (int i = 0; i < cnx->nb_paths; i++) {
-+            picoquic_path_t* p = cnx->path[i];
-+            if (p == NULL || p->first_datagram == NULL || p->path_is_backup || p->path_is_demoted ||
-+                !p->first_tuple->challenge_verified || p->bytes_in_transit >= p->cwin) {
-+                continue;
-+            }
-+            if (picoquic_is_sending_authorized_by_pacing(cnx, p, current_time, &next_wake_time)) {
-+                next_wake_time = current_time;
-+                SET_LAST_WAKE(cnx->quic, PICOQUIC_SENDER);
-+                break;
-+            }
-+        }
-+    }
-+
-     if (ret == 0) {
-         ret = picoquic_program_app_wake_time(cnx, &next_wake_time);
-     }
+         picoquic_packet_t* first_repeat = picoquic_first_data_repeat_packet(cnx, path_x);
 diff --git a/picoquic/viple_dg_sched.h b/picoquic/viple_dg_sched.h
 new file mode 100644
 index 00000000..99e3f771
@@ -858,7 +818,7 @@ index e24e3c39..7d36ff56 100644
 \ No newline at end of file
 diff --git a/picoquic/wintimeofday.c b/picoquic/wintimeofday.c
 new file mode 100644
-index 00000000..7dfaeac5
+index 00000000..41946eee
 --- /dev/null
 +++ b/picoquic/wintimeofday.c
 @@ -0,0 +1,73 @@
@@ -882,8 +842,8 @@ index 00000000..7dfaeac5
 +#include "wincompat.h"
 +
 + /*
-+  * This is a simple replacement for the "gettimeofday" finction,
-+  * which is not available on Windows
++  * This is a simple replacement for the "gettimeofday" function,
++  * which is not available on Windows.
 +  */
 +
 +int wintimeofday(struct timeval* tv, struct timezone* tz)
@@ -925,14 +885,13 @@ index 00000000..7dfaeac5
 +
 +	if (tz != NULL)
 +	{
-+	    /*
-+		 * TODO: implement a timezone retrieval function.
-+		 * Not urgent, since the GetDNS code always set this parameter to NULL.
-+		 */ 
++		/*
++		 * TODO: implement timezone retrieval.
++		 * Not urgent, since the code always passes NULL here.
++		 */
 +		return -1;
 +	}
 +
 +	return 0;
 +}
-+#endif /* WIN32 */
-\ No newline at end of file
++#endif /* _WINDOWS */

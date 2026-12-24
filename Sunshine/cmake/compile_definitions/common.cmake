@@ -79,10 +79,10 @@ if(VIPLE_MPQUIC)
     # picoquic submodule
     if(EXISTS "${CMAKE_SOURCE_DIR}/third-party/picoquic/CMakeLists.txt")
         set(PICOQUIC_FETCH_PTLS ON CACHE BOOL "" FORCE)
-        # MinGW compat: picotls' fusion engine uses aligned_alloc
-        # (C11 but missing from MinGW CRT) and poll() doesn't exist.
+        # picoquic 自己固定 picotls 的 commit；舊的建置目錄會把上一個 commit 留在快取裡，每次都清掉
+        unset(PICOQUIC_FETCH_PTLS_TAG CACHE)
+        # MinGW compat: poll() doesn't exist.
         if(WIN32 AND NOT MSVC)
-            set(WITH_FUSION OFF CACHE BOOL "" FORCE)
             set(WITH_SELECT ON CACHE BOOL "" FORCE)
         endif()
         add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/picoquic" EXCLUDE_FROM_ALL)

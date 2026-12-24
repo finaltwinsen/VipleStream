@@ -520,11 +520,11 @@
         "fork_note": "我們的 fork（網址見 repo 根目錄 .gitmodules）",
         "fork_branch": "viplestream-main"
       },
-      "version": "fork dda8177c；與上游的 merge-base d9c705a（2026-05-20）",
-      "base_commit": "d9c705a451837a5f05e116726ccc34e93b530cb3",
-      "fork_commit": "dda8177cc62a07f64f031c6c6ec44a6f095c2d9d",
+      "version": "fork 1f2c11e2；與上游的 merge-base 55c3553（2026-12-22）",
+      "base_commit": "55c3553324cec2a93c5910957b9fd1bc03e49f60",
+      "fork_commit": "1f2c11e20b223aca76a2d69b87ce038ef5d7e518",
       "match": {
-        "status": "fork：merge-base 之後 11 個本地 commit；上游已再前進 986 個 commit（到 2026-12-07）"
+        "status": "fork：merge-base 之後 11 個本地 commit"
       },
       "provenance": "gitlink（Android 是由 build_picoquic_android.sh 從同一 fork 建出、提交進 repo 的 .a）",
       "license": "MIT",
@@ -545,11 +545,11 @@
       "osv": {
         "queries": [
           {
-            "commit": "d9c705a451837a5f05e116726ccc34e93b530cb3"
+            "commit": "55c3553324cec2a93c5910957b9fd1bc03e49f60"
           }
         ]
       },
-      "purl": "pkg:github/private-octopus/picoquic@d9c705a451837a5f05e116726ccc34e93b530cb3"
+      "purl": "pkg:github/private-octopus/picoquic@55c3553324cec2a93c5910957b9fd1bc03e49f60"
     },
     {
       "id": "picotls",
@@ -561,8 +561,8 @@
       "upstream": {
         "url": "https://github.com/h2o/picotls"
       },
-      "version": "bfa6787（2026-04-20）；啟用 AEGIS 時改用 7c32032（2026-05-08）",
-      "base_commit": "bfa67875982afc4c24f21e146cef4747fa189c2f",
+      "version": "e446233（2026-10-27，picoquic 固定的 commit）",
+      "base_commit": "e446233b4100ebcdec60901c05bfb7f4cd369c5d",
       "match": {
         "status": "pinned commit"
       },
@@ -578,18 +578,14 @@
       ],
       "tier": 0,
       "tier_reason": "TLS 1.3 交握訊息解析（QUIC 的加密層），交握完成前處理對方輸入",
-      "notes": "pin 之後上游再 223 個 commit。",
       "osv": {
         "queries": [
           {
-            "commit": "bfa67875982afc4c24f21e146cef4747fa189c2f"
-          },
-          {
-            "commit": "7c32032f91449d695b24b82955f20d04d47e6cff"
+            "commit": "e446233b4100ebcdec60901c05bfb7f4cd369c5d"
           }
         ]
       },
-      "purl": "pkg:github/h2o/picotls@bfa67875982afc4c24f21e146cef4747fa189c2f"
+      "purl": "pkg:github/h2o/picotls@e446233b4100ebcdec60901c05bfb7f4cd369c5d"
     },
     {
       "id": "qt-moonlight-common-c",

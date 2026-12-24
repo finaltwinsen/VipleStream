@@ -291,7 +291,7 @@ manifest：`moonlight-qt/scripts/steamframe/flatpak/io.github.finaltwinsen.Viple
 | 7 | ffmpeg | 官方 `n9.0.3`（`76c070aa`）＋cgutman fork 補丁 | Flathub 旗標去掉 `--enable-lto`，**另開 h264／hevc／av1 parser**（decode-bench 用 `av_parser_parse2`；`--disable-all` 會把 parser 全關）。v4l2m2m 靠 autodetect＋`--fatal-warnings` 保證編進去；v4l2-request 一併開；本地補丁另含 `ffmpeg-http-chunked-eof.patch`（修正 chunked 串流片尾誤回 EIO，§MEDIA-CHUNK-EOF） |
 | 8 | libplacebo | `v7.360.1`（`cee9b076`） | 選 B：API 360，和 Windows prebuilt 相同，不需要 Flathub 的 gamescope 補丁。和 FFmpeg 9 編不過就退回 A（`4d82c689`＋補丁） |
 | 9 | gamescope-wsi-x86_64／-aarch64 | 本地 JSON（`only-arches`） | implicit layer，`library_path` 指向 host 的 `.so`；aarch64 版 UNVERIFIED |
-| 10 | viplestream | `viplestream-source.json`（腳本產生）＋ picotls（`bfa67875`，`dest: picotls-src`） | `buildsystem: simple`，執行 `steamframe/flatpak/build-viplestream.sh` |
+| 10 | viplestream | `viplestream-source.json`（腳本產生）＋ picotls（`e446233b`，`dest: picotls-src`） | `buildsystem: simple`，執行 `steamframe/flatpak/build-viplestream.sh` |
 
 - **順序**：最常改的放後面。flatpak-builder 的快取逐模組串接，前面任何一個模組變動，後面全部重建（qemu 下光 ncnn
   就要好幾個小時）。
@@ -300,7 +300,7 @@ manifest：`moonlight-qt/scripts/steamframe/flatpak/io.github.finaltwinsen.Viple
 - **所有 git 來源都 pin commit**，tag／分支只寫在註解。picotls 的 pin 只寫一次（YAML anchor），`build-viplestream.sh`
   會和 picoquic `CMakeLists.txt` 非 AEGIS 分支的預設 tag 比對，不一致就失敗（`FETCHCONTENT_SOURCE_DIR` 會忽略
   `GIT_TAG`，不比對會靜默漂移）。
-- **`build-viplestream.sh`**（沙箱內）：離線建 picoquic＋picotls 靜態庫（picotls-fusion 只在 x86_64 有）→ qmake shadow build
+- **`build-viplestream.sh`**（沙箱內）：離線建 picoquic＋picotls 靜態庫→ qmake shadow build
   （`PREFIX=/app PICOQUIC_BUILD=… PICOQUIC_DIR=… VIPLE_DESKTOP_ID=$FLATPAK_ID CONFIG+=openxr
   DEFINES+=VIPLE_MPQUIC`，dev 另帶 `CONFIG+=disable-lto`；明確傳入 SDK 的 `CFLAGS`／`CXXFLAGS`／`LDFLAGS`）→
   `make release` → `make install` → 補 moonlight-qt／picoquic／picotls 授權、寫 `SOURCE_INFO` → 自檢（`ldd`

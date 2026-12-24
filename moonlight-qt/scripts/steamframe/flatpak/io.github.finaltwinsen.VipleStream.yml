@@ -316,7 +316,7 @@ modules:
         # build-viplestream.sh 會拿它和 picoquic CMakeLists.txt 的
         # PICOQUIC_FETCH_PTLS_DEFAULT_TAG（非 AEGIS 分支）比對，不一致就失敗
         # （FETCHCONTENT_SOURCE_DIR 會忽略 GIT_TAG，不比對會靜默漂移）。
-        VIPLE_PICOTLS_PIN: &picotls-pin 'bfa67875982afc4c24f21e146cef4747fa189c2f'
+        VIPLE_PICOTLS_PIN: &picotls-pin 'e446233b4100ebcdec60901c05bfb7f4cd369c5d'
         # base（io.qt.qtwebengine.BaseApp）的 Qt 模組裝在 /app：qmake 照 QMAKEPATH 找 /app/mkspecs/modules，
         # app.pro 的 qtHaveModule(webenginequick) 才看得到
         QMAKEPATH: /app

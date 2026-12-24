@@ -67,6 +67,15 @@ include(${CMAKE_MODULE_PATH}/prep/constants.cmake)
 # load macros
 include(${CMAKE_MODULE_PATH}/macros/common.cmake)
 
+# __FILE__（錯誤訊息、assert）不要帶建置機的絕對路徑，第三方原始碼也算；除錯資訊不受影響
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    foreach(_viple_lang C CXX)
+        foreach(_viple_dir "${CMAKE_BINARY_DIR}" "${CMAKE_SOURCE_DIR}")
+            add_compile_options("$<$<COMPILE_LANGUAGE:${_viple_lang}>:-fmacro-prefix-map=${_viple_dir}/=>")
+        endforeach()
+    endforeach()
+endif()
+
 # load dependencies
 include(${CMAKE_MODULE_PATH}/dependencies/common.cmake)
 

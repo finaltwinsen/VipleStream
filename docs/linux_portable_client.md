@@ -102,6 +102,6 @@ bash moonlight-qt/tests/portable_client/run.sh
    第一版建 Qt 時關掉 DBus，少了中文輸入法（ibus）與系統檔案對話框；已改成執行時載入，重建後確認兩個外掛都在包裡，也沒有把 libdbus、libsystemd、libgcrypt 包進去。
    在 CachyOS（NVIDIA）的虛擬桌面實際串流過：1080p 每秒 60 張、沒有掉幀。**還沒驗**：真機的舊系統上實際串流（硬體解碼、聲音、手把、Wayland 桌面）。
 2. **picoquic 子模組**：乾淨容器裡要先初始化 `Sunshine/third-party/picoquic`（目前 gitlink `5eaf7a3d9bc2768bdf1de5e270a08251114a318f`）；腳本只檢查目錄存在，不會替你初始化子模組。picotls 以固定 commit 下載後供 picoquic 建置使用，配合 `app.pro` 的 `PICOTLS_INCDIR` 預設值。
-3. **下載來源固定方式**：Qt 6.8.3、linuxdeploy／plugin-qt、meson 1.7.2 用官方 sha256；其餘原始碼用完整 git commit（dav1d 1.5.5 `54706fc6bc0cdecab7e9593974a4039cc038fca7`、FFmpeg n8.1.4 `b591b1fc0f69af869a2462963b96ef8aeeb456b6`、libplacebo v7.360.1 `cee9b076f2c63104ccfd497fa79c39a867293ec4`、SDL2 2.32.10 `5d249570393f7a37e037abf22cd6012a4cc56a71`、picotls `bfa67875982afc4c24f21e146cef4747fa189c2f`）。若上游刪掉 commit 或 release 資產，要更新腳本再驗。
+3. **下載來源固定方式**：Qt 6.8.3、linuxdeploy／plugin-qt、meson 1.7.2 用官方 sha256；其餘原始碼用完整 git commit（dav1d 1.5.5 `54706fc6bc0cdecab7e9593974a4039cc038fca7`、FFmpeg n8.1.4 `b591b1fc0f69af869a2462963b96ef8aeeb456b6`、libplacebo v7.360.1 `cee9b076f2c63104ccfd497fa79c39a867293ec4`、SDL2 2.32.10 `5d249570393f7a37e037abf22cd6012a4cc56a71`、picotls `e446233b4100ebcdec60901c05bfb7f4cd369c5d`）。若上游刪掉 commit 或 release 資產，要更新腳本再驗。
 4. **尚未發佈**：這個可攜 AppImage 還沒有發佈、不可下載；目前的發佈流程與 `build-appimage-native.sh` 預設行為不變。
 5. **未改動**：`moonlight-qt/scripts/build-appimage-native.sh`、產品程式、版號檔與 `docs/TODO.md` 都沒有改；這次只改建置／檢查腳本、測試與本文件。

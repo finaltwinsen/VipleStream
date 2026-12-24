@@ -60,7 +60,7 @@ declare -A GIT_COMMIT=(
 	[ffmpeg]="b591b1fc0f69af869a2462963b96ef8aeeb456b6"      # n8.1.4（同 Windows client）
 	[libplacebo]="cee9b076f2c63104ccfd497fa79c39a867293ec4"  # v7.360.1（同 Flatpak）
 	[sdl2]="5d249570393f7a37e037abf22cd6012a4cc56a71"        # release-2.32.10
-	[picotls]="bfa67875982afc4c24f21e146cef4747fa189c2f"     # 同 Flatpak 的 VIPLE_PICOTLS_PIN
+	[picotls]="e446233b4100ebcdec60901c05bfb7f4cd369c5d"     # 同 Flatpak 的 VIPLE_PICOTLS_PIN
 )
 
 # linuxdeploy 用有日期的 release，不用會變動的 continuous
@@ -407,11 +407,6 @@ build_picoquic()
 		-DBUILD_DEMO=OFF -DBUILD_LOGREADER=OFF -DBUILD_TESTING=OFF \
 		|| die "picoquic configure failed"
 	local pq_targets=(picoquic-core picotls-core picotls-openssl picotls-minicrypto)
-	local all_targets
-	all_targets=$(ninja -C "$picoquic_src/build" -t targets all 2>/dev/null || true)
-	if grep -q '^picotls-fusion:' <<< "$all_targets"; then
-		pq_targets+=(picotls-fusion)
-	fi
 	run_limited ninja -C "$picoquic_src/build" -j "$JOBS" "${pq_targets[@]}" || die "picoquic build failed"
 	local ptls_libdir="$picoquic_src/build/_deps/picotls-build"
 	for lib in "$picoquic_src/build/libpicoquic-core.a" \

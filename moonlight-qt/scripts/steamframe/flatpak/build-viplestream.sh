@@ -14,7 +14,7 @@
 #
 # 步驟：
 #   1. picoquic＋picotls：離線 FetchContent（FETCHCONTENT_SOURCE_DIR_PICOTLS＋FULLY_DISCONNECTED），
-#      只建 client 需要的靜態庫；picotls-fusion 只在 target 存在時建（x86_64 才有）。
+#      只建 client 需要的靜態庫。
 #   2. qmake shadow build（PREFIX=/app，CONFIG+=openxr，VIPLE_MPQUIC，desktop id＝app-id）。
 #   3. make qmake_all → moc 預先產生（qmake6 路徑 bug 的繞法，同 build-appimage-native.sh）
 #      → make release → make install。
@@ -135,13 +135,6 @@ cmake -S "$PQ_SRC" -B "$PQ_BUILD" -G Ninja \
 	|| die "picoquic cmake configure 失敗"
 
 PQ_TARGETS=(picoquic-core picotls-core picotls-openssl picotls-minicrypto)
-# fusion 需要 AVX2/AES-NI，只有 x86_64 會產生這個 target；aarch64 上 picoquic 會自動定義
-# PTLS_WITHOUT_FUSION，app.pro 也只在 libpicotls-fusion.a 存在時才連結。
-# （先存成變數再 grep：pipefail 下 `ninja … | grep -q` 可能因 SIGPIPE 誤判成沒找到。）
-PQ_ALL_TARGETS=$(ninja -C "$PQ_BUILD" -t targets all 2>/dev/null || true)
-if grep -q '^picotls-fusion:' <<< "$PQ_ALL_TARGETS"; then
-	PQ_TARGETS+=(picotls-fusion)
-fi
 log "picoquic targets: ${PQ_TARGETS[*]}"
 ninja -C "$PQ_BUILD" -j "$JOBS" "${PQ_TARGETS[@]}" || die "picoquic/picotls 建置失敗"
 
@@ -267,7 +260,6 @@ mkdir -p "$(dirname "$INFO_OUT")" || die "無法建立 $(dirname "$INFO_OUT")"
 	echo "build_app_id=$APP_ID"
 	echo "picotls_pin=$PIN"
 	echo "picotls_head=${PTLS_HEAD:-unknown}"
-	echo "picoquic_fusion=$([ -f "$PTLS_LIBDIR/libpicotls-fusion.a" ] && echo 1 || echo 0)"
 	echo "build_time_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$INFO_OUT" || die "寫入 $INFO_OUT 失敗"
 chmod 644 "$INFO_OUT"

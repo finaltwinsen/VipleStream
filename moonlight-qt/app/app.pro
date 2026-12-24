@@ -890,17 +890,12 @@ DEPENDPATH += $$PWD/../moonlight-common-c/moonlight-common-c/src
 #
 # §M2a（F8）：兩個目錄都可從 qmake 命令列覆寫（PICOQUIC_BUILD=… PICOTLS_LIBDIR=…），
 # 預設值與舊版相同 → Windows／AppImage 行為不變。Flatpak 在 sandbox 內另建 picoquic
-# （build-viplestream.sh 傳自己的 build 目錄）。picotls-fusion 只在 x86_64 且編譯器支援
-# AES-NI 時才會產生（aarch64 沒有，picoquic 會自動定義 PTLS_WITHOUT_FUSION），所以依
-# 實際檔案存在與否決定要不要連；前後順序維持 openssl → core → fusion → minicrypto。
+# （build-viplestream.sh 傳自己的 build 目錄）。前後順序維持 openssl → core → minicrypto。
 contains(DEFINES, VIPLE_MPQUIC) {
     isEmpty(PICOQUIC_BUILD): PICOQUIC_BUILD = $$PWD/../../Sunshine/third-party/picoquic/build
     isEmpty(PICOTLS_LIBDIR): PICOTLS_LIBDIR = $$PICOQUIC_BUILD/_deps/picotls-build
     LIBS += -L$$PICOQUIC_BUILD -lpicoquic-core
     LIBS += -L$$PICOTLS_LIBDIR -lpicotls-openssl -lpicotls-core
-    exists($$PICOTLS_LIBDIR/libpicotls-fusion.a)|exists($$PICOTLS_LIBDIR/picotls-fusion.lib) {
-        LIBS += -lpicotls-fusion
-    }
     LIBS += -lpicotls-minicrypto
     unix:!macx:!android: LIBS += -lssl -lcrypto
     win32 {
