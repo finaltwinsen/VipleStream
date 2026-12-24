@@ -11,6 +11,12 @@
 
 #include <src/vr/vr_host_action.h>
 
+#ifndef _WIN32
+  #include <fcntl.h>
+  #include <sys/stat.h>
+  #include <unistd.h>
+#endif
+
 using namespace vr::host_action;
 namespace fs = std::filesystem;
 
@@ -119,6 +125,39 @@ TEST(HostActionTail, ReplaceWithLargerFileRotates) {
   EXPECT_EQ(lines[0], k_lines[0]);
   EXPECT_EQ(lines[1], k_lines[1]);
   EXPECT_EQ(t.rotations(), 1u);
+}
+
+// 開啟時檔案存在但暫時開不了：之後能開時要從當時的檔尾開始，不能把舊 log 當成新事件重讀
+TEST(HostActionTail, ExistingButLockedAtOpenStartsAtEndLater) {
+  tmp_file_t f;
+  f.write(std::string(k_lines[0]) + "\n");
+#ifdef _WIN32
+  HANDLE lock = CreateFileW(f.p.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  ASSERT_NE(lock, INVALID_HANDLE_VALUE);
+#else
+  ASSERT_EQ(::chmod(f.p.c_str(), 0), 0);
+  const int probe = ::open(f.p.c_str(), O_RDONLY);
+  if (probe >= 0) {
+    ::close(probe);
+    ::chmod(f.p.c_str(), 0644);
+    GTEST_SKIP() << "cannot make the file unreadable for this user";
+  }
+#endif
+  tail_reader_t t(f.p);
+  t.open_at_end();
+  EXPECT_TRUE(t.poll().empty());
+#ifdef _WIN32
+  CloseHandle(lock);
+#else
+  ASSERT_EQ(::chmod(f.p.c_str(), 0644), 0);
+#endif
+  // 能開之前已寫入的舊內容不可以算成新事件
+  f.append(std::string(k_lines[1]) + "\n");
+  EXPECT_TRUE(t.poll().empty());
+  f.append(std::string(k_lines[2]) + "\n");
+  const auto lines = t.poll();
+  ASSERT_EQ(lines.size(), 1u);
+  EXPECT_EQ(lines[0], k_lines[2]);
 }
 
 TEST(HostActionTail, MissingThenReappearsCountsOneRotation) {
