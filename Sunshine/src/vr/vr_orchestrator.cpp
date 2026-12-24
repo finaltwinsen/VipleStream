@@ -105,6 +105,13 @@ static_assert(::vr::game_exit::k_state_code_stuck > VIPLE_VR_STATE_CODE_COMPAT_U
 
 using namespace std::literals;
 
+#ifdef _WIN32
+namespace vr::platform {
+  // vr_platform_win.cpp：Steam 用戶端是否在執行（含 steamwebhelper.exe）；nullopt＝查詢失敗
+  std::optional<bool> steam_client_running();
+}  // namespace vr::platform
+#endif
+
 namespace vr::orchestrator {
   /// §XID-ATTRIB：把 Xid 事件歸給「第二張卡（右眼編碼器那張卡）」才回傳失敗字串；第一張卡的 Xid 只記 log、回空字串，
   /// 不記成這款遊戲在一卡一眼上的失敗。PCI 查不到時沿用舊行為（保守地當成第二張卡），避免第二張卡的 Xid 完全抓不到。
@@ -1390,11 +1397,16 @@ namespace vr::orchestrator {
       unknown,
     };
 
-    /// §VR-RELAUNCH-DIAG：Steam 用戶端在不在跑。Windows 用現有的 platform::steam_running()；
+    /// §VR-RELAUNCH-DIAG：Steam 用戶端在不在跑。Windows 由 platform::steam_client_running() 判斷：
+    /// 只剩 steamwebhelper.exe 也算在跑，行程清單查詢失敗回 unknown（照舊等待）。
     /// 其他平台的 vr_stub 恆回 false，分不出「沒在跑」與「查不到」，不在每次開場新增行程列舉，照舊等待。
     steam_client_state_e steam_client_state() {
 #ifdef _WIN32
-      return platform::steam_running() ? steam_client_state_e::running : steam_client_state_e::not_running;
+      const auto running = platform::steam_client_running();
+      if (!running) {
+        return steam_client_state_e::unknown;
+      }
+      return *running ? steam_client_state_e::running : steam_client_state_e::not_running;
 #else
       return steam_client_state_e::unknown;
 #endif

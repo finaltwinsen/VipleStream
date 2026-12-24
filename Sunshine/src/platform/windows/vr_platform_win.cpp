@@ -509,31 +509,37 @@ namespace vr {
       /**
        * @brief 走訪全部行程，f(編號, 執行檔名稱)。§REVIEW-1224 P11-8：先用便宜的查詢，不行才用 Toolhelp（proc_list_win.h）。
        * @details 順序和 Toolhelp 相同。列不出來時一筆都不會呼叫，和原本的快照失敗一樣。
+       * @return true＝列舉成功（沒有符合的行程也算）；false＝查詢與快照都失敗，呼叫端分不出沒有與查不到。
        */
       template<class F>
-      void for_each_process(F &&f) {
+      bool for_each_process(F &&f) {
         platf::proclist::source_t::list_t list;
         if (query_process_list(list)) {
           list.for_each(f);
-          return;
+          return true;
         }
 
         handle_t snap {CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)};
         if (!snap) {
-          return;
+          return false;
         }
         PROCESSENTRY32W pe {};
         pe.dwSize = sizeof(pe);
-        for (BOOL ok = Process32FirstW(snap.h, &pe); ok; ok = Process32NextW(snap.h, &pe)) {
+        BOOL ok = Process32FirstW(snap.h, &pe);
+        if (!ok) {
+          return false;
+        }
+        for (; ok; ok = Process32NextW(snap.h, &pe)) {
           f(static_cast<std::uint32_t>(pe.th32ProcessID), std::wstring_view {pe.szExeFile});
         }
+        return GetLastError() == ERROR_NO_MORE_FILES;
       }
 
-      /// 主控台 session 內映像名稱為 exe 的行程（附完整映像路徑）
-      std::vector<proc_t> console_procs(const wchar_t *exe) {
-        std::vector<proc_t> out;
+      /// 主控台 session 內映像名稱為 exe 的行程（附完整映像路徑）；false＝列舉失敗
+      bool console_procs_checked(const wchar_t *exe, std::vector<proc_t> &out) {
+        out.clear();
         const DWORD console = WTSGetActiveConsoleSessionId();
-        for_each_process([&](DWORD pid, std::wstring_view name) {
+        return for_each_process([&](DWORD pid, std::wstring_view name) {
           if (!same_exe(name, exe)) {
             return;
           }
@@ -554,6 +560,11 @@ namespace vr {
           }
           out.push_back(std::move(p));
         });
+      }
+
+      std::vector<proc_t> console_procs(const wchar_t *exe) {
+        std::vector<proc_t> out;
+        console_procs_checked(exe, out);
         return out;
       }
 
@@ -1364,6 +1375,36 @@ namespace vr {
 
     bool steam_running() {
       return !console_procs(L"steam.exe").empty();
+    }
+
+    /// §VR-RELAUNCH-DIAG：Steam 用戶端是否在執行，包括自我更新空窗只剩 steamwebhelper.exe 的狀態。
+    /// 回 nullopt＝行程清單列舉失敗（分不出沒有與查不到）；其他呼叫端仍用只看 steam.exe 的 steam_running()。
+    std::optional<bool> steam_client_running() {
+      const DWORD console = WTSGetActiveConsoleSessionId();
+      bool steam = false;
+      bool helper = false;
+      const bool listed = for_each_process([&](DWORD pid, std::wstring_view name) {
+        const bool is_steam = same_exe(name, L"steam.exe");
+        if (!is_steam && !same_exe(name, L"steamwebhelper.exe")) {
+          return;
+        }
+        DWORD sess = 0;
+        if (!ProcessIdToSessionId(pid, &sess) || sess != console) {
+          return;
+        }
+        if (is_steam) {
+          steam = true;
+        } else {
+          helper = true;
+        }
+      });
+      if (!listed) {
+        return std::nullopt;
+      }
+      if (steam || helper) {
+        return true;
+      }
+      return false;
     }
 
     namespace {
