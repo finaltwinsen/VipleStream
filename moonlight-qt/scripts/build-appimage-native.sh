@@ -170,6 +170,17 @@ linuxdeploy --appdir $DEPLOY_FOLDER \
     --library "$SDL2_LIB" \
     --plugin qt \
     || fail "linuxdeploy failed!"
+# linuxdeploy-plugin-qt 複製 platformthemes 的外掛時沒寫 RUNPATH，它就不知道 Qt 程式庫在包裡的哪裡
+# （現在能載入是因為主程式已經先載入同名的程式庫）。沒寫的補上，跟其他外掛一致。
+if command -v patchelf >/dev/null 2>&1; then
+    find "$DEPLOY_FOLDER/usr/plugins" -name '*.so' -type f | while IFS= read -r plugin; do
+        if [ -z "$(patchelf --print-rpath "$plugin")" ]; then
+            patchelf --set-rpath '$ORIGIN/../../lib:$ORIGIN' "$plugin" && echo "  RUNPATH added: ${plugin#"$DEPLOY_FOLDER"/}"
+        fi
+    done
+else
+    echo "  patchelf not found - plugins without a RUNPATH are left as they are"
+fi
 # Patch 6（2026-11-03，CachyOS Qt 6.12 實測）：AppImage 從 AppRun（→ usr/bin/viplestream 的
 # symlink）啟動時，Qt 6.12 以 argv[0] 的目錄（AppImage 根目錄）當 applicationDirPath，
 # 讀不到 linuxdeploy-plugin-qt 放在 usr/bin/qt.conf 的路徑，改到根目錄的 platforms/ 找外掛

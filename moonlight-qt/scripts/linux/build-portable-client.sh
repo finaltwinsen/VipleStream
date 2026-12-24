@@ -252,7 +252,7 @@ ensure_apt_deps()
 	apt-get update
 	apt-get install -y --no-install-recommends \
 		build-essential pkg-config cmake ninja-build nasm git curl ca-certificates python3-pip \
-		xz-utils bzip2 file patch python3 \
+		xz-utils bzip2 file patch patchelf python3 \
 		libglib2.0-dev libpcre2-dev zlib1g-dev libfreetype6-dev libfontconfig1-dev \
 		libx11-dev libx11-xcb-dev libxext-dev libxfixes-dev libxi-dev libxrender-dev libxrandr-dev \
 		libxkbcommon-dev libxkbcommon-x11-dev \
