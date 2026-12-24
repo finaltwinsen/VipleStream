@@ -1158,6 +1158,9 @@ namespace rtsp_stream {
     // Tell the client about our supported features
     ss << "a=x-ss-general.featureFlags:" << (uint32_t) platf::get_capabilities() << std::endl;
 
+    // cmd_setup 不看 Session 標頭，音訊、影像與控制的 SETUP 可以同時送；舊 client 忽略這一行，照原本順序送。
+    ss << "a=x-ss-general.setupWithoutSession:1" << std::endl;
+
     // Always request new control stream encryption if the client supports it
     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
     uint32_t encryption_flags_requested = SS_ENC_CONTROL_V2;

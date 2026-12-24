@@ -29,6 +29,8 @@ static unsigned g_eofKind;     // bit 0＝video、bit 1＝control 直接關掉�
 static unsigned g_resetKind;   // bit 0＝video、bit 1＝control recv 回 ECONNRESET
 static unsigned g_sendFailKind; // bit 0＝video、bit 1＝control send 失敗
 static int g_failSealAt;       // 第 n 個 seal 失敗（0＝不失敗）
+static bool g_advSetupWithoutSession; // DESCRIBE 宣告 x-ss-general.setupWithoutSession:1
+static unsigned g_requireSessionKind; // bit 0＝video、bit 1＝control：沒帶 Session 就回 454
 #define NS 64
 #define ENC_HEADER_SIZE 24
 static struct {
@@ -48,9 +50,11 @@ static char g_order[256];
 static int g_recvCalls;
 static bool g_overlap;
 static int g_videoSendRecvCalls;
-static SOCKET g_videoSock, g_controlSock;
-static uint64_t g_videoReqSeq, g_controlReqSeq;
-static uint64_t g_videoRespSeq, g_controlRespSeq;
+static SOCKET g_videoSock, g_controlSock, g_audioSock;
+static int g_audioSendRecvCalls;
+static bool g_tripleOverlap;
+static uint64_t g_videoReqSeq, g_controlReqSeq, g_audioReqSeq;
+static uint64_t g_videoRespSeq, g_controlRespSeq, g_audioRespSeq;
 static uint64_t g_videoReplyAt, g_controlReplyAt;
 static int g_videoReads, g_controlReads;
 static uint32_t g_hostSeq;
@@ -62,10 +66,12 @@ static void netReset(int rtt) {
     g_rtt = rtt; g_hostMs = 1; g_dropSyn = 0; g_hostCloses = 0; g_refuse = 0; g_dead = false;
     g_encrypted = false; g_reverseOrder = false; g_videoStatus = 200; g_controlStatus = 200;
     g_noReplyKind = 0; g_eofKind = 0; g_resetKind = 0; g_sendFailKind = 0; g_failSealAt = 0;
-    g_recvCalls = 0; g_overlap = false; g_videoSendRecvCalls = -1;
-    g_videoSock = g_controlSock = INVALID_SOCKET;
-    g_videoReqSeq = g_controlReqSeq = 0;
-    g_videoRespSeq = g_controlRespSeq = 0;
+    g_advSetupWithoutSession = false; g_requireSessionKind = 0;
+    g_recvCalls = 0; g_overlap = false; g_tripleOverlap = false; g_videoSendRecvCalls = -1;
+    g_audioSendRecvCalls = -1;
+    g_videoSock = g_controlSock = g_audioSock = INVALID_SOCKET;
+    g_videoReqSeq = g_controlReqSeq = g_audioReqSeq = 0;
+    g_videoRespSeq = g_controlRespSeq = g_audioRespSeq = 0;
     g_videoReplyAt = g_controlReplyAt = UINT64_MAX;
     g_videoReads = g_controlReads = 0;
     g_hostSeq = 0; g_pairControlSeq = 0;
@@ -167,6 +173,7 @@ int sendMtuSafe(SOCKET s, char* buffer, int size) {
     const char* payload = "";
     char plainReply[4096];
     int plainLen;
+    bool hasSession;
 
     if (S[i].sent || g_now < S[i].upAt) { printf("FAIL: request on a used or unconnected socket\n"); exit(1); }
 
@@ -196,6 +203,7 @@ int sendMtuSafe(SOCKET s, char* buffer, int size) {
     cseqp = strstr(req, "CSeq: ");
     if (cseqp == NULL) { printf("FAIL: request without CSeq\n"); exit(1); }
     cseq = strtoul(cseqp + 6, NULL, 10);
+    hasSession = strstr(req, "Session:") != NULL;
 
     if (strcmp(method, "OPTIONS") == 0) kind = 'O';
     else if (strcmp(method, "DESCRIBE") == 0) kind = 'D';
@@ -213,10 +221,17 @@ int sendMtuSafe(SOCKET s, char* buffer, int size) {
     S[i].sentAt = g_now;
     g_requests++;
 
-    if (kind == 'v') {
+    if (kind == 'a') {
+        g_audioSock = s;
+        g_audioSendRecvCalls = g_recvCalls;
+        g_audioReqSeq = reqSeq;
+    } else if (kind == 'v') {
         g_videoSock = s;
         g_videoSendRecvCalls = g_recvCalls;
         g_videoReqSeq = reqSeq;
+        if (g_audioSock != INVALID_SOCKET && g_recvCalls == g_audioSendRecvCalls) {
+            g_tripleOverlap = true;
+        }
     } else if (kind == 'c') {
         g_controlSock = s;
         g_controlReqSeq = reqSeq;
@@ -233,6 +248,8 @@ int sendMtuSafe(SOCKET s, char* buffer, int size) {
     }
     if (kind == 'v' && g_videoStatus != 200) status = g_videoStatus;
     if (kind == 'c' && g_controlStatus != 200) status = g_controlStatus;
+    if (kind == 'v' && (g_requireSessionKind & 1) && !hasSession) status = 454;
+    if (kind == 'c' && (g_requireSessionKind & 2) && !hasSession) status = 454;
 
     if (g_reverseOrder && kind == 'v') {
         uint32_t controlSeq = g_hostSeq + 1;
@@ -250,7 +267,11 @@ int sendMtuSafe(SOCKET s, char* buffer, int size) {
     if (kind == 'a') extra = "Session: DEADBEEFCAFE;timeout = 90\r\nTransport: server_port=48000\r\n";
     else if (kind == 'v') extra = "Session: DEADBEEFCAFE;timeout = 90\r\nTransport: server_port=47998\r\n";
     else if (kind == 'c') extra = "Session: DEADBEEFCAFE;timeout = 90\r\nTransport: server_port=47999\r\nX-SS-Connect-Data: 305419896\r\n";
-    else if (kind == 'D') payload = "a=x-ss-general.featureFlags:3\r\na=fmtp:97 surround-params=21101\r\n";
+    else if (kind == 'D') {
+        payload = g_advSetupWithoutSession
+            ? "a=x-ss-general.featureFlags:3\r\na=x-ss-general.setupWithoutSession:1\r\na=fmtp:97 surround-params=21101\r\n"
+            : "a=x-ss-general.featureFlags:3\r\na=fmtp:97 surround-params=21101\r\n";
+    }
 
     plainLen = snprintf(plainReply, sizeof(plainReply), "RTSP/1.0 %d %s\r\nCSeq: %lu\r\n%s\r\n%s",
                         status, status == 200 ? "OK" : "ERROR", cseq, extra, payload);
@@ -289,6 +310,7 @@ int sendMtuSafe(SOCKET s, char* buffer, int size) {
     S[i].sent = true;
     if (kind == 'v') { g_videoRespSeq = respSeq; g_videoReplyAt = replyAt; }
     if (kind == 'c') { g_controlRespSeq = respSeq; g_controlReplyAt = replyAt; }
+    if (kind == 'a') { g_audioRespSeq = respSeq; }
     return size;
 }
 
@@ -373,7 +395,7 @@ int main(void) {
     CHECK(shake(true, &ms) == 0);
     CHECK(ms == 5 * g_rtt + 4 * g_hostMs);
     CHECK(g_connects == 5 && g_requests == 5 && strcmp(g_order, "DavcA") == 0);
-    CHECK(g_overlap && g_videoSock != g_controlSock && g_videoReads > 0 && g_controlReads > 0);
+    CHECK(g_overlap && !g_tripleOverlap && g_videoSock != g_controlSock && g_videoReads > 0 && g_controlReads > 0);
     CHECK(g_openNow == 0 && VideoPortNumber == 47998 && ControlPortNumber == 47999 && ControlConnectData == 305419896u);
     CHECK(strstr(g_log, "5 request(s) on connections opened in advance") != NULL);
 
@@ -492,6 +514,78 @@ int main(void) {
     CHECK(!g_overlap && g_requests == 5 && g_connects == 7 && g_openNow == 0);
     CHECK(strcmp(g_order, "DavcA") == 0);
     CHECK(strstr(g_log, "3 request(s) on connections opened in advance") != NULL);
+
+    // 判斷主機宣告的小函式：只有值非 0 才算，舊主機的 SDP 沒有這一行
+    CHECK(hostAdvertisesSetupsWithoutSession("a=x-ss-general.setupWithoutSession:1\r\n"));
+    CHECK(!hostAdvertisesSetupsWithoutSession("a=x-ss-general.featureFlags:3\r\n"));
+    CHECK(!hostAdvertisesSetupsWithoutSession("a=x-ss-general.setupWithoutSession:0\r\n"));
+    CHECK(!hostAdvertisesSetupsWithoutSession("v=0\r\n"));
+
+    // 主機宣告可省 Session：音訊、影像、控制三則 SETUP 同時送出，再少一個往返
+    netReset(40); g_advSetupWithoutSession = true;
+    CHECK(shake(true, &ms) == 0);
+    CHECK(ms == 4 * g_rtt + 3 * g_hostMs);
+    CHECK(g_connects == 5 && g_requests == 5 && strcmp(g_order, "DavcA") == 0);
+    CHECK(g_tripleOverlap && g_overlap);
+    CHECK(g_audioSock != INVALID_SOCKET && g_audioSock != g_videoSock && g_videoSock != g_controlSock);
+    CHECK(g_openNow == 0 && AudioPortNumber == 48000 && VideoPortNumber == 47998 && ControlPortNumber == 47999);
+    CHECK(ControlConnectData == 305419896u);
+    CHECK(strstr(g_log, "5 request(s) on connections opened in advance") != NULL);
+
+    // 宣告後加密：三則請求序號連續，回應依主機處理順序編號，IV 各自組對才解得開
+    netReset(40); g_advSetupWithoutSession = true; g_encrypted = true;
+    r = shakeUrl("rtspenc://host:48010", true, &ms);
+    CHECK(r == 0 && g_tripleOverlap && g_requests == 5 && g_openNow == 0);
+    CHECK(g_audioReqSeq != 0 && g_videoReqSeq == g_audioReqSeq + 1 && g_controlReqSeq == g_videoReqSeq + 1);
+    CHECK(g_audioRespSeq != 0 && g_videoRespSeq == g_audioRespSeq + 1 && g_controlRespSeq == g_videoRespSeq + 1);
+    CHECK(AudioPortNumber == 48000 && VideoPortNumber == 47998 && ControlPortNumber == 47999);
+
+    // 宣告後加密且主機處理順序顛倒：client 仍先音訊再影像、控制，各自解密
+    netReset(40); g_advSetupWithoutSession = true; g_encrypted = true; g_reverseOrder = true;
+    r = shakeUrl("rtspenc://host:48010", true, &ms);
+    CHECK(r == 0 && g_tripleOverlap && g_requests == 5 && g_openNow == 0);
+    CHECK(g_audioRespSeq + 1 == g_controlRespSeq && g_controlRespSeq + 1 == g_videoRespSeq);
+    CHECK(g_controlReplyAt < g_videoReplyAt);
+    CHECK(AudioPortNumber == 48000 && VideoPortNumber == 47998 && ControlPortNumber == 47999);
+
+    // 主機宣告了卻仍要求 Session：video 先被 454 拒絕，退回帶 Session 重送，開場照樣成功
+    netReset(40); g_advSetupWithoutSession = true; g_requireSessionKind = 3;
+    r = shake(true, &ms);
+    CHECK(r == 0);
+    CHECK(g_tripleOverlap && g_requests == 7 && g_connects == 7 && g_openNow == 0);
+    CHECK(strcmp(g_order, "DavcvcA") == 0);
+    CHECK(AudioPortNumber == 48000 && VideoPortNumber == 47998 && ControlPortNumber == 47999);
+    CHECK(ControlConnectData == 305419896u);
+    CHECK(strstr(g_log, "RTSP SETUP streamid=video rejected without Session (454); retrying with Session") != NULL);
+    CHECK(strstr(g_log, "RTSP SETUP streamid=video request failed") == NULL);
+    CHECK(strstr(g_log, "RTSP SETUP streamid=control request failed") == NULL);
+
+    // 只有控制被 454 拒絕：影像已套用，只退回重送控制，不重送影像、不重複套用影像埠
+    netReset(40); g_advSetupWithoutSession = true; g_requireSessionKind = 2;
+    r = shake(true, &ms);
+    CHECK(r == 0);
+    CHECK(g_tripleOverlap && g_requests == 6 && g_connects == 6 && g_openNow == 0);
+    CHECK(strcmp(g_order, "DavccA") == 0);
+    CHECK(AudioPortNumber == 48000 && VideoPortNumber == 47998 && ControlPortNumber == 47999);
+    CHECK(ControlConnectData == 305419896u);
+    CHECK(strstr(g_log, "RTSP SETUP streamid=control rejected without Session (454); retrying with Session") != NULL);
+    CHECK(strstr(g_log, "RTSP SETUP streamid=control request failed") == NULL);
+
+    // 真的被拒（403）：退回重送後仍回原本的錯誤碼，socket 與請求全部釋放
+    netReset(40); g_advSetupWithoutSession = true; g_videoStatus = 403;
+    r = shake(true, &ms);
+    CHECK(r == 403);
+    CHECK(g_tripleOverlap && g_requests == 5 && g_openNow == 0);
+    CHECK(AudioPortNumber == 48000 && VideoPortNumber == 0 && ControlPortNumber == 0);
+    CHECK(strstr(g_log, "RTSP SETUP streamid=video request failed: 403") != NULL);
+
+    // 中繼（不預開連線）即使主機宣告也維持逐則送出，不重疊
+    netReset(40); g_advSetupWithoutSession = true; RtspAddrString = "127.0.0.1";
+    CHECK(shake(true, &ms) == 0);
+    CHECK(!g_tripleOverlap && !g_overlap && g_requests == 5 && g_connects == 5 && g_openNow == 0);
+    CHECK(strcmp(g_order, "DavcA") == 0);
+    CHECK(ms == 10 * g_rtt + 5 * g_hostMs);
+    RtspAddrString = NULL;
 
     printf("%s: %d checks, %d failed (RTSP SETUP overlap)\n", g_fail ? "FAIL" : "PASS", g_checks, g_fail);
     return g_fail != 0;

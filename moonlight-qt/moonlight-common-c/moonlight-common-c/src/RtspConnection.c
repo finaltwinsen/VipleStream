@@ -20,6 +20,7 @@ static int currentSeqNumber;
 static char rtspTargetUrl[256];
 static char* sessionIdString;
 static bool hasSessionId;
+static bool setupsWithoutSessionSupported;
 static int rtspClientVersion;
 static char urlAddr[URLSAFESTRING_LEN];
 static bool useEnet;
@@ -535,6 +536,33 @@ static bool takePreconnectPair(SOCKET* first, SOCKET* second) {
     if (*second == INVALID_SOCKET) {
         returnPreconnect(*first);
         *first = INVALID_SOCKET;
+        return false;
+    }
+
+    return true;
+}
+
+// Take three ready preconnected sockets for the overlapping audio/video/control
+// SETUPs. If fewer are available, put them back for the original path.
+static bool takePreconnectTriple(SOCKET* first, SOCKET* second, SOCKET* third) {
+    *first = takePreconnect();
+    if (*first == INVALID_SOCKET) {
+        return false;
+    }
+
+    *second = takePreconnect();
+    if (*second == INVALID_SOCKET) {
+        returnPreconnect(*first);
+        *first = INVALID_SOCKET;
+        return false;
+    }
+
+    *third = takePreconnect();
+    if (*third == INVALID_SOCKET) {
+        returnPreconnect(*first);
+        returnPreconnect(*second);
+        *first = INVALID_SOCKET;
+        *second = INVALID_SOCKET;
         return false;
     }
 
@@ -1184,6 +1212,11 @@ bool parseSdpAttributeToInt(const char* payload, const char* name, int* val) {
     return true;
 }
 
+static bool hostAdvertisesSetupsWithoutSession(const char* sdp) {
+    unsigned int value = 0;
+    return parseSdpAttributeToUInt(sdp, "x-ss-general.setupWithoutSession", &value) && value != 0;
+}
+
 static int processVideoSetupResponse(PRTSP_MESSAGE response) {
     char* pingPayload;
 
@@ -1255,6 +1288,72 @@ static int processControlSetupResponse(PRTSP_MESSAGE response) {
         ControlPortNumber = OverrideControlPort;
     }
 
+    return 0;
+}
+
+static int processAudioSetupResponse(PRTSP_MESSAGE response) {
+    char* sessionId;
+    char* pingPayload;
+    char* strtokCtx = NULL;
+
+    if (response->message.response.statusCode != 200) {
+        Limelog("RTSP SETUP streamid=audio request failed: %d\n",
+            response->message.response.statusCode);
+        return response->message.response.statusCode;
+    }
+
+    // Parse the audio port out of the RTSP SETUP response
+    LC_ASSERT(AudioPortNumber == 0);
+    if (!parseServerPortFromTransport(response, &AudioPortNumber)) {
+        // Use the well known port if parsing fails
+        AudioPortNumber = 48000;
+
+        Limelog("Audio port: %u (RTSP parsing failed)\n", AudioPortNumber);
+    }
+    else {
+        Limelog("Audio port: %u\n", AudioPortNumber);
+    }
+    // VipleStream: caller-supplied override for local UDP proxies.
+    if (OverrideAudioPort != 0) {
+        Limelog("Audio port override: %u -> %u\n", AudioPortNumber, OverrideAudioPort);
+        AudioPortNumber = OverrideAudioPort;
+    }
+
+    // Parse the Sunshine ping payload protocol extension if present
+    memset(&AudioPingPayload, 0, sizeof(AudioPingPayload));
+    pingPayload = getOptionContent(response->options, "X-SS-Ping-Payload");
+    if (pingPayload != NULL && strlen(pingPayload) == sizeof(AudioPingPayload.payload)) {
+        memcpy(AudioPingPayload.payload, pingPayload, sizeof(AudioPingPayload.payload));
+    }
+
+    // Let the audio stream know the port number is now finalized.
+    // NB: This is needed because audio stream init happens before RTSP,
+    // which is not the case for the video stream.
+    notifyAudioPortNegotiationComplete();
+
+    sessionId = getOptionContent(response->options, "Session");
+    if (sessionId == NULL) {
+        Limelog("RTSP SETUP streamid=audio is missing session attribute\n");
+        return -1;
+    }
+
+    // Given there is a non-null session id, get the
+    // first token of the session until ";", which
+    // resolves any 454 session not found errors on
+    // standard RTSP server implementations.
+    // (i.e - sessionId = "DEADBEEFCAFE;timeout = 90")
+    char* sessionToken = strtok_r(sessionId, ";", &strtokCtx);
+    if (sessionToken == NULL) {
+        Limelog("RTSP SETUP streamid=audio session attribute is empty\n");
+        return -1;
+    }
+    sessionIdString = strdup(sessionToken);
+    if (sessionIdString == NULL) {
+        Limelog("Failed to duplicate session ID string\n");
+        return -1;
+    }
+
+    hasSessionId = true;
     return 0;
 }
 
@@ -1393,9 +1492,186 @@ static int performVideoAndControlSetups(void) {
     return 0;
 }
 
+// Send audio, video and control SETUPs together when the host advertised that
+// SETUP does not need the Session header returned by the audio SETUP. If the
+// host still rejects video or control, retry those streams with the Session.
+// *attempted is false when fewer than three preconnected sockets are ready.
+static int performSetupsWithoutSession(bool* attempted) {
+    SOCKET audioSock = INVALID_SOCKET;
+    SOCKET videoSock = INVALID_SOCKET;
+    SOCKET controlSock = INVALID_SOCKET;
+    RTSP_MESSAGE audioRequest;
+    RTSP_MESSAGE videoRequest;
+    RTSP_MESSAGE controlRequest;
+    RTSP_MESSAGE audioResponse;
+    RTSP_MESSAGE videoResponse;
+    RTSP_MESSAGE controlResponse;
+    int audioError = -1;
+    int videoError = -1;
+    int controlError = -1;
+    int audioSend;
+    int videoSend = 0;
+    int controlSend = 0;
+    int status = -1;
+    int retryMode = 0;
+
+    *attempted = false;
+
+    if (!takePreconnectTriple(&audioSock, &videoSock, &controlSock)) {
+        return 0;
+    }
+    *attempted = true;
+
+    if (!createSetupRequest(&audioRequest, "streamid=audio/0/0")) {
+        closeSocket(audioSock);
+        closeSocket(videoSock);
+        closeSocket(controlSock);
+        Limelog("RTSP SETUP streamid=audio request failed: -1\n");
+        return -1;
+    }
+    if (!createSetupRequest(&videoRequest, "streamid=video/0/0")) {
+        freeMessage(&audioRequest);
+        closeSocket(audioSock);
+        closeSocket(videoSock);
+        closeSocket(controlSock);
+        Limelog("RTSP SETUP streamid=video request failed: -1\n");
+        return -1;
+    }
+    if (!createSetupRequest(&controlRequest, controlStreamId)) {
+        freeMessage(&audioRequest);
+        freeMessage(&videoRequest);
+        closeSocket(audioSock);
+        closeSocket(videoSock);
+        closeSocket(controlSock);
+        Limelog("RTSP SETUP streamid=control request failed: -1\n");
+        return -1;
+    }
+
+    audioSend = sendRtspRequestTcp(audioSock, &audioRequest, &audioError);
+    if (audioSend > 0) {
+        videoSend = sendRtspRequestTcp(videoSock, &videoRequest, &videoError);
+        if (videoSend > 0) {
+            controlSend = sendRtspRequestTcp(controlSock, &controlRequest, &controlError);
+        }
+    }
+
+    if (audioSend == 0) {
+        Limelog("Failed to send RTSP message: %d\n", audioError);
+    }
+    if (audioSend <= 0) {
+        Limelog("RTSP SETUP streamid=audio request failed: %d\n", audioError);
+        status = audioError;
+        goto Cleanup;
+    }
+
+    if (!receiveRtspResponseTcp(audioSock, &audioResponse, &audioError)) {
+        Limelog("RTSP SETUP streamid=audio request failed: %d\n", audioError);
+        status = audioError;
+        goto Cleanup;
+    }
+    closeSocket(audioSock);
+    audioSock = INVALID_SOCKET;
+
+    status = processAudioSetupResponse(&audioResponse);
+    freeMessage(&audioResponse);
+    if (status != 0) {
+        goto Cleanup;
+    }
+
+    if (videoSend == 0) {
+        Limelog("Failed to send RTSP message: %d\n", videoError);
+    }
+    if (videoSend <= 0) {
+        Limelog("RTSP SETUP streamid=video request failed: %d\n", videoError);
+        status = videoError;
+        goto Cleanup;
+    }
+
+    if (!receiveRtspResponseTcp(videoSock, &videoResponse, &videoError)) {
+        Limelog("RTSP SETUP streamid=video request failed: %d\n", videoError);
+        status = videoError;
+        goto Cleanup;
+    }
+    closeSocket(videoSock);
+    videoSock = INVALID_SOCKET;
+
+    if (videoResponse.message.response.statusCode != 200) {
+        status = videoResponse.message.response.statusCode;
+        freeMessage(&videoResponse);
+        Limelog("RTSP SETUP streamid=video rejected without Session (%d); retrying with Session\n", status);
+        retryMode = 1;
+        goto Cleanup;
+    }
+    status = processVideoSetupResponse(&videoResponse);
+    freeMessage(&videoResponse);
+    if (status != 0) {
+        goto Cleanup;
+    }
+
+    if (controlSend == 0) {
+        Limelog("Failed to send RTSP message: %d\n", controlError);
+    }
+    if (controlSend <= 0) {
+        Limelog("RTSP SETUP streamid=control request failed: %d\n", controlError);
+        status = controlError;
+        goto Cleanup;
+    }
+
+    if (!receiveRtspResponseTcp(controlSock, &controlResponse, &controlError)) {
+        Limelog("RTSP SETUP streamid=control request failed: %d\n", controlError);
+        status = controlError;
+        goto Cleanup;
+    }
+    closeSocket(controlSock);
+    controlSock = INVALID_SOCKET;
+
+    if (controlResponse.message.response.statusCode != 200) {
+        status = controlResponse.message.response.statusCode;
+        freeMessage(&controlResponse);
+        Limelog("RTSP SETUP streamid=control rejected without Session (%d); retrying with Session\n", status);
+        retryMode = 2;
+        goto Cleanup;
+    }
+    status = processControlSetupResponse(&controlResponse);
+    freeMessage(&controlResponse);
+
+Cleanup:
+    if (audioSock != INVALID_SOCKET) {
+        closeSocket(audioSock);
+    }
+    if (videoSock != INVALID_SOCKET) {
+        closeSocket(videoSock);
+    }
+    if (controlSock != INVALID_SOCKET) {
+        closeSocket(controlSock);
+    }
+    freeMessage(&audioRequest);
+    freeMessage(&videoRequest);
+    freeMessage(&controlRequest);
+
+    if (retryMode == 1) {
+        return performVideoAndControlSetups();
+    }
+    if (retryMode == 2) {
+        RTSP_MESSAGE retryResponse;
+        int retryError = -1;
+
+        if (!setupStream(&retryResponse, controlStreamId, &retryError)) {
+            Limelog("RTSP SETUP streamid=control request failed: %d\n", retryError);
+            return retryError;
+        }
+        status = processControlSetupResponse(&retryResponse);
+        freeMessage(&retryResponse);
+        return status;
+    }
+
+    return status;
+}
+
 // Perform RTSP Handshake with the streaming server machine as part of the connection process
 int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
     int ret;
+    bool overlappedSetups;
 
     LC_ASSERT(RtspPortNumber != 0);
 
@@ -1403,6 +1679,7 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
     useEnet = (AppVersionQuad[0] >= 5) && (AppVersionQuad[0] <= 7) && (AppVersionQuad[2] < 404);
     currentSeqNumber = 1;
     hasSessionId = false;
+    setupsWithoutSessionSupported = false;
     controlStreamId = APP_VERSION_AT_LEAST(7, 1, 431) ? "streamid=control/13/0" : "streamid=control/1/0";
     AudioEncryptionEnabled = false;
     encryptedRtspEnabled = serverInfo->rtspSessionUrl && strstr(serverInfo->rtspSessionUrl, "rtspenc://");
@@ -1626,6 +1903,10 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
             SunshineFeatureFlags = 0;
         }
 
+        // Sunshine hosts that accept SETUP before the Session header is known
+        // advertise it in DESCRIBE; old hosts keep the original SETUP order.
+        setupsWithoutSessionSupported = hostAdvertisesSetupsWithoutSession(response.payload);
+
         // Look for the Sunshine encryption flags in the SDP attributes
         if (!parseSdpAttributeToUInt(response.payload, "x-ss-general.encryptionSupported", &EncryptionFeaturesSupported)) {
             EncryptionFeaturesSupported = 0;
@@ -1658,95 +1939,38 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
         freeMessage(&response);
     }
 
-    {
-        RTSP_MESSAGE response;
-        char* sessionId;
-        char* pingPayload;
-        int error = -1;
-        char* strtokCtx = NULL;
-
-        if (!setupStream(&response,
-                         AppVersionQuad[0] >= 5 ? "streamid=audio/0/0" : "streamid=audio",
-                         &error)) {
-            Limelog("RTSP SETUP streamid=audio request failed: %d\n", error);
-            ret = error;
+    overlappedSetups = false;
+    if (setupsWithoutSessionSupported && AppVersionQuad[0] >= 5) {
+        ret = performSetupsWithoutSession(&overlappedSetups);
+        if (overlappedSetups && ret != 0) {
             goto Exit;
         }
-
-        if (response.message.response.statusCode != 200) {
-            Limelog("RTSP SETUP streamid=audio request failed: %d\n",
-                response.message.response.statusCode);
-            ret = response.message.response.statusCode;
-            freeMessage(&response); // §REVIEW-1103：已解析的回應在錯誤路徑也要釋放
-            goto Exit;
-        }
-
-        // Parse the audio port out of the RTSP SETUP response
-        LC_ASSERT(AudioPortNumber == 0);
-        if (!parseServerPortFromTransport(&response, &AudioPortNumber)) {
-            // Use the well known port if parsing fails
-            AudioPortNumber = 48000;
-
-            Limelog("Audio port: %u (RTSP parsing failed)\n", AudioPortNumber);
-        }
-        else {
-            Limelog("Audio port: %u\n", AudioPortNumber);
-        }
-        // VipleStream: caller-supplied override for local UDP proxies.
-        if (OverrideAudioPort != 0) {
-            Limelog("Audio port override: %u -> %u\n", AudioPortNumber, OverrideAudioPort);
-            AudioPortNumber = OverrideAudioPort;
-        }
-
-        // Parse the Sunshine ping payload protocol extension if present
-        memset(&AudioPingPayload, 0, sizeof(AudioPingPayload));
-        pingPayload = getOptionContent(response.options, "X-SS-Ping-Payload");
-        if (pingPayload != NULL && strlen(pingPayload) == sizeof(AudioPingPayload.payload)) {
-            memcpy(AudioPingPayload.payload, pingPayload, sizeof(AudioPingPayload.payload));
-        }
-
-        // Let the audio stream know the port number is now finalized.
-        // NB: This is needed because audio stream init happens before RTSP,
-        // which is not the case for the video stream.
-        notifyAudioPortNegotiationComplete();
-
-        sessionId = getOptionContent(response.options, "Session");
-
-        if (sessionId == NULL) {
-            Limelog("RTSP SETUP streamid=audio is missing session attribute\n");
-            ret = -1;
-            freeMessage(&response); // §REVIEW-1103：已解析的回應在錯誤路徑也要釋放
-            goto Exit;
-        }
-
-        // Given there is a non-null session id, get the
-        // first token of the session until ";", which
-        // resolves any 454 session not found errors on
-        // standard RTSP server implementations.
-        // (i.e - sessionId = "DEADBEEFCAFE;timeout = 90")
-        char* sessionToken = strtok_r(sessionId, ";", &strtokCtx);
-        if (sessionToken == NULL) {
-            Limelog("RTSP SETUP streamid=audio session attribute is empty\n");
-            ret = -1;
-            freeMessage(&response); // §REVIEW-1103：已解析的回應在錯誤路徑也要釋放
-            goto Exit;
-        }
-        sessionIdString = strdup(sessionToken);
-        if (sessionIdString == NULL) {
-            Limelog("Failed to duplicate session ID string\n");
-            ret = -1;
-            freeMessage(&response); // §REVIEW-1103：已解析的回應在錯誤路徑也要釋放
-            goto Exit;
-        }
-
-        hasSessionId = true;
-
-        freeMessage(&response);
     }
 
-    ret = performVideoAndControlSetups();
-    if (ret != 0) {
-        goto Exit;
+    if (!overlappedSetups) {
+        {
+            RTSP_MESSAGE response;
+            int error = -1;
+
+            if (!setupStream(&response,
+                             AppVersionQuad[0] >= 5 ? "streamid=audio/0/0" : "streamid=audio",
+                             &error)) {
+                Limelog("RTSP SETUP streamid=audio request failed: %d\n", error);
+                ret = error;
+                goto Exit;
+            }
+
+            ret = processAudioSetupResponse(&response);
+            freeMessage(&response);
+            if (ret != 0) {
+                goto Exit;
+            }
+        }
+
+        ret = performVideoAndControlSetups();
+        if (ret != 0) {
+            goto Exit;
+        }
     }
 
     {
