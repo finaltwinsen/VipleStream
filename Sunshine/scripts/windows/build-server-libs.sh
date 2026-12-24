@@ -65,13 +65,18 @@ fi
 echo "[server-libs] curl $CURL_VER"
 fetch "https://github.com/curl/curl/releases/download/curl-${CURL_VER//./_}/curl-$CURL_VER.tar.xz" "curl-$CURL_VER.tar.xz" "$CURL_SHA"
 rm -rf "$WORK/curl-$CURL_VER" "$WORK/curl-build"; tar -xJf "$WORK/curl-$CURL_VER.tar.xz" -C "$WORK"
-# 主機只用 HTTP／HTTPS（憑證用 Windows 的存放區，見 CURLSSLOPT_NATIVE_CA）；其他協定與壓縮都不編進來
+# 主機只用 HTTP／HTTPS（憑證用 Windows 的存放區，見 CURLSSLOPT_NATIVE_CA）；其他協定與壓縮都不編進來。
+# curl 8.24 沒有 HTTP_ONLY 總開關，要逐項關；下面會核對結果，換版多了新協定就會停下來
+CURL_OFF=(); for x in DICT FILE FTP GOPHER IMAP IPFS LDAP LDAPS MQTT POP3 RTSP SMTP TELNET TFTP WEBSOCKETS; do CURL_OFF+=("-DCURL_DISABLE_$x=ON"); done
 ( cmake -S "$WORK/curl-$CURL_VER" -B "$WORK/curl-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF -DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF \
-    -DENABLE_CURL_MANUAL=OFF -DHTTP_ONLY=ON -DCURL_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR="$PREFIX" -DOPENSSL_USE_STATIC_LIBS=ON \
+    -DENABLE_CURL_MANUAL=OFF "${CURL_OFF[@]}" -DCURL_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR="$PREFIX" -DOPENSSL_USE_STATIC_LIBS=ON \
     -DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF -DUSE_NGHTTP2=OFF -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=OFF \
     -DCURL_USE_LIBSSH2=OFF -DCURL_CA_BUNDLE=none -DCURL_CA_PATH=none &&
   cmake --build "$WORK/curl-build" --parallel "$JOBS" --target install ) > "$WORK/curl.log" 2>&1 || { tail -30 "$WORK/curl.log" >&2; exit 1; }
+
+CURL_PROTO=$(sed -n 's/^-- Protocols: *//p' "$WORK/curl.log" | tr -d '\r')
+[ "$CURL_PROTO" = "http https" ] || { echo "[server-libs] unexpected curl protocols: $CURL_PROTO" >&2; exit 1; }
 
 echo "[server-libs] $MINIUPNPC_TAG"
 if [ "$(git -C "$WORK/miniupnp" rev-parse HEAD 2>/dev/null || true)" != "$MINIUPNPC_COMMIT" ]; then
