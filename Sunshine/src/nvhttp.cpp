@@ -4157,13 +4157,21 @@ namespace nvhttp {
       media_range_stats::segment_t sample;
     };
 
+    /// 不開計時執行緒：中途停播的那一場，等下一次有人播放或 server 關站時才補印。
     class media_range_tracker_t {
     public:
       /// Range 要求一進來就更新活動時間，避免讀檔／送出很久時被當成中途停止。
       void note_request(const std::string &key, std::int64_t now_ms) {
-        std::lock_guard lk(mutex_);
-        if (auto it = plays_.find(key); it != plays_.end()) {
-          it->second.last_activity_ms = std::max(it->second.last_activity_ms, now_ms);
+        std::vector<std::string> lines;
+        {
+          std::lock_guard lk(mutex_);
+          housekeep_locked(now_ms, lines);  // 先收掉停太久的那一場，暫停的時間才不會算成段間隔
+          if (auto it = plays_.find(key); it != plays_.end()) {
+            it->second.last_activity_ms = std::max(it->second.last_activity_ms, now_ms);
+          }
+        }
+        for (const auto &line : lines) {
+          BOOST_LOG(info) << line;
         }
       }
 
@@ -4204,7 +4212,6 @@ namespace nvhttp {
           pending.sample.bytes = bytes;
           pending.sample.ok = true;
           pending_.emplace(token, std::move(pending));
-          ensure_thread_locked();
         }
         for (const auto &line : lines) {
           BOOST_LOG(info) << line;
@@ -4245,25 +4252,16 @@ namespace nvhttp {
         }
       }
 
-      /// server 關站前呼叫：把還沒印的場次收尾、join 計時執行緒。
+      /// server 關站前呼叫：把還沒印的場次收尾。
       void stop() {
-        std::thread to_join;
         std::vector<std::string> lines;
         {
           std::lock_guard lk(mutex_);
-          stop_requested_ = true;
           for (auto &kv : plays_) {
             emit_window_locked(kv.second, "server-stop", false, lines);
           }
           plays_.clear();
           pending_.clear();
-          if (thread_.joinable()) {
-            to_join = std::move(thread_);
-          }
-          cv_.notify_all();
-        }
-        if (to_join.joinable()) {
-          to_join.join();
         }
         for (const auto &line : lines) {
           BOOST_LOG(info) << line;
@@ -4310,47 +4308,7 @@ namespace nvhttp {
         }
       }
 
-      void ensure_thread_locked() {
-        if (thread_started_) {
-          return;
-        }
-        thread_started_ = true;
-        try {
-          thread_ = std::thread([this] {
-            thread_main();
-          });
-        } catch (const std::exception &e) {
-          BOOST_LOG(warning) << "[VIPLE-MEDIA-RANGE] housekeeping thread not started: "sv << e.what();
-        }
-      }
-
-      void thread_main() {
-        for (;;) {
-          std::vector<std::string> lines;
-          {
-            std::unique_lock lk(mutex_);
-            if (stop_requested_) {
-              return;
-            }
-            cv_.wait_for(lk, std::chrono::milliseconds(500), [this] {
-              return stop_requested_;
-            });
-            if (stop_requested_) {
-              return;
-            }
-            housekeep_locked(media_range_now_ms(), lines);
-          }
-          for (const auto &line : lines) {
-            BOOST_LOG(info) << line;
-          }
-        }
-      }
-
       std::mutex mutex_;
-      std::condition_variable cv_;
-      std::thread thread_;
-      bool thread_started_ = false;
-      bool stop_requested_ = false;
       std::uint64_t next_play_id_ = 1;
       std::uint64_t next_token_ = 1;
       std::unordered_map<std::string, media_range_play_t> plays_;
@@ -7085,7 +7043,7 @@ namespace nvhttp {
     // §REVIEW-1215 R005：在 HTTPS server 解構之前等所有縮圖 worker 結束，確保 response 的 deleter 不會用到已銷毀的 server
     BOOST_LOG(info) << "[VIPLE-SHUTDOWN] nvhttp: reaping workers"sv;
     reap_thumb_workers(true);
-    media_range_tracker().stop();  // §MEDIA-RANGE-TIMING：收掉未印的播放摘要並 join 計時執行緒
+    media_range_tracker().stop();  // §MEDIA-RANGE-TIMING：印出還沒印的播放摘要
     media_xcode::shutdown();  // §MEDIA-XCODE：轉檔執行緒持有的回應物件同理
     // 這一行之後只剩兩個 server 物件的解構（handler_runner->stop() 會等執行中的處理常式）
     BOOST_LOG(info) << "[VIPLE-SHUTDOWN] nvhttp: threads joined"sv;
