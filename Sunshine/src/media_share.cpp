@@ -25,6 +25,7 @@
 #include "config.h"
 #include "logging.h"
 #include "media_move_policy.h"
+#include "media_range_send.h"
 #include "media_share_at.h"
 #include "media_share_ext.h"
 #include "media_share_list_cache.h"
@@ -66,8 +67,14 @@ namespace media_share {
       return std::string(u8.begin(), u8.end());
     }
 
-    fs::path from_utf8(const std::string &s) {
-      return fs::path(std::u8string(s.begin(), s.end()));
+    // 合法 UTF-8 才轉成檔案系統路徑。Windows 的 fs::path 遇到不合法的 UTF-8 會丟例外，
+    // 呼叫端一律先檢查（來源可能是設定檔或內部呼叫，不只 HTTP 入口）。
+    bool try_from_utf8(const std::string &s, fs::path *out) {
+      if (!media_range_send::valid_utf8_path(s)) {
+        return false;
+      }
+      *out = fs::path(std::u8string(s.begin(), s.end()));
+      return true;
     }
 
     // p 是不是 root 本身或在它底下（兩者都已正規化）
@@ -210,8 +217,13 @@ namespace media_share {
     }
     int i = 0;
     for (const auto &dir : config::nvhttp.media_dirs) {
+      fs::path configured;
+      if (!try_from_utf8(dir, &configured)) {
+        i++;  // 不合法的 UTF-8 設定項目略過，編號照樣佔位
+        continue;
+      }
       std::error_code ec;
-      const auto p = fs::canonical(from_utf8(dir), ec);
+      const auto p = fs::canonical(configured, ec);
       if (!ec && fs::is_directory(p, ec) && root_in_place(i, p)) {
         auto name = to_utf8(p.filename());
         if (name.empty()) {
@@ -325,7 +337,8 @@ namespace media_share {
 #endif
 
   bool resolve(int root, const std::string &relative, fs::path *out, std::string *error) {
-    if (!safe_relative(relative)) {
+    fs::path rel_path;
+    if (!safe_relative(relative) || !try_from_utf8(relative, &rel_path)) {
       *error = "bad path";
       return false;
     }
@@ -334,7 +347,7 @@ namespace media_share {
         continue;
       }
       std::error_code ec;
-      const auto p = fs::weakly_canonical(r.path / from_utf8(relative), ec);
+      const auto p = fs::weakly_canonical(r.path / rel_path, ec);
       if (ec || !within(r.path, p)) {
         *error = "path outside the shared folder";
         return false;
@@ -1194,7 +1207,12 @@ namespace media_share {
       *out = file_t {};
       // §REVIEW-1224 S2-3：清單只列影片，讀檔也只給影片。和清單一樣看「請求的檔名」：分享裡指到別的檔的連結是用連結自己的
       // 名字列出來的，看解析後的檔名會變成列得出來卻打不開。
-      if (!is_video(from_utf8(relative).filename())) {
+      fs::path relative_path;
+      if (!try_from_utf8(relative, &relative_path)) {
+        *error = "bad path";
+        return false;
+      }
+      if (!is_video(relative_path.filename())) {
         *error = "not a file";
         return false;
       }
@@ -1771,7 +1789,12 @@ namespace media_share {
           out.err = result_of(404, "not found");
           return out;
         }
-        direct /= from_utf8(parts[i]);
+        fs::path part_path;
+        if (!try_from_utf8(parts[i], &part_path)) {
+          out.err = result_of(404, "not found");
+          return out;
+        }
+        direct /= part_path;
         if (!within(root.path, direct)) {
           out.err = result_of(404, "not found");
           return out;
@@ -1919,7 +1942,11 @@ op_result_t make_directory(int root, const std::string &parent, const std::strin
   if (!locate_dir(root, parent, &dir, &err)) {
     return logged("mkdir", root, false, 0, err);
   }
-  const fs::path dest = dir / from_utf8(name);
+  fs::path name_path;
+  if (!try_from_utf8(name, &name_path)) {
+    return logged("mkdir", root, false, 0, result_of(400, "bad name"));
+  }
+  const fs::path dest = dir / name_path;
   if (!within(folder.path, dest)) {
     return logged("mkdir", root, false, 0, result_of(404, "not found"));
   }
@@ -1935,7 +1962,7 @@ op_result_t make_directory(int root, const std::string &parent, const std::strin
     const int code = e == "not found" ? 404 : 500;
     return logged("mkdir", root, false, 0, result_of(code, e));
   }
-  at::name_t native_name = from_utf8(name).native();
+  at::name_t native_name = name_path.native();
   at::handle_t made;
   const auto me = at::make_dir(*parent_handle, native_name, &made, "failed: path changed during mkdir", env);
   if (!me.empty()) {

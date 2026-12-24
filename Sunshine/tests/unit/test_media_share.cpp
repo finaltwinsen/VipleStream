@@ -427,6 +427,57 @@ TEST_F(MediaShareReadTest, OnlyVideoFilesAreServed) {
   }
 }
 
+TEST_F(MediaShareReadTest, InvalidUtf8PathsFailWithoutThrowing) {
+  // 設定檔或內部呼叫也可能帶進不合法的 UTF-8；Windows 的 fs::path 轉換會丟例外，所有入口都要先檢查並回失敗。
+  put(share / "video.mp4", "VIDEO");
+  std::string bad_rel = "sub/";
+  bad_rel.push_back('\xff');
+  bad_rel += ".mp4";
+  std::string bad_name = "bad";
+  bad_name.push_back('\xff');
+
+  fs::path resolved;
+  std::string err;
+  EXPECT_FALSE(media_share::resolve(0, bad_rel, &resolved, &err));
+  EXPECT_EQ(err, "bad path");
+
+  media_share::file_t file;
+  EXPECT_FALSE(media_share::open_file(0, bad_rel, &file, &err));
+  EXPECT_EQ(err, "bad path");
+  EXPECT_FALSE(file.valid());
+  EXPECT_FALSE(media_share::open_external_file(0, bad_rel, &file, &err));
+  EXPECT_EQ(err, "bad path");
+  EXPECT_FALSE(file.valid());
+
+  std::vector<media_share::entry_t> entries;
+  EXPECT_FALSE(media_share::list(0, bad_rel, &entries, &err));
+  EXPECT_EQ(err, "bad path");
+
+  EXPECT_FALSE(media_share::valid_name(bad_name));
+  const auto mkdir = media_share::make_directory(0, "", bad_name);
+  EXPECT_EQ(mkdir.status, 400);
+  EXPECT_EQ(mkdir.message, "bad name");
+
+  const auto del = media_share::start_background("delete", 0, bad_rel, 0, "", false);
+  EXPECT_NE(del.status, 200);
+  EXPECT_EQ(del.job, 0u);
+}
+
+TEST_F(MediaShareReadTest, InvalidUtf8ConfigRootIsSkippedAndOthersStay) {
+  // media_dirs 裡有不合法的 UTF-8 項目時只略過那一項，後面的根照原本編號列出來
+  put(share / "video.mp4", "VIDEO");
+  std::string bad_dir = "bad";
+  bad_dir.push_back('\xff');
+  config::nvhttp.media_dirs = {bad_dir, u8(share)};
+  const auto roots = media_share::roots();
+  ASSERT_EQ(roots.size(), 1u);
+  EXPECT_EQ(roots[0].index, 1);
+  EXPECT_EQ(roots[0].name, "share");
+  media_share::file_t file;
+  std::string err;
+  EXPECT_TRUE(media_share::open_file(1, "video.mp4", &file, &err)) << err;
+}
+
 #ifdef _WIN32
 TEST_F(MediaShareReadTest, SharedFolderMustBeTheConfiguredFolderItself) {
   // §REVIEW-1224 S2-4：設定的資料夾（或它上面任何一層）變成連結時，整個分享根都不可以用
