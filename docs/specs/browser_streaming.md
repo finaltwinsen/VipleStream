@@ -365,13 +365,16 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
 
 ### 7.1 相容版頁面（§BROWSER-COMPAT，2.1.198 起）
 
-`boot.js` 看到沒有 `VideoDecoder` 就轉到 `compat.html`＋`compat.js`＋`compat.css`。協定不變，只走 WebSocket、只要 H.264、聲音一律要 ADPCM。
+`boot.js` 看到沒有 `VideoDecoder` 就轉到 `compat.html`＋`compat.js`＋`compat.css`。協定不變，只要 H.264、聲音一律要 ADPCM；有可用的 `RTCPeerConnection` 時畫面可改走 WebRTC，接不通就留在 WebSocket＋MSE。
 
 - 語法限 2017 年的瀏覽器：沒有模組、`?.`、`??`、`||=`、async。線路格式在 `compat.js` 自己寫一份，改 `protocol.js` 時要一起改。文字直接用 XHR 讀 `i18n.js` 與 `lang/*.js`，所以那些檔要維持一行一個 `key: '…',`。
+- 傳輸：功能偵測要有 `RTCPeerConnection` 的 `ontrack`、`createAnswer`、`setRemoteDescription`、`setLocalDescription`、`MediaStream` 與 `<video>` 的 `srcObject`；有才在 `start` 送 `transport:'auto'`，沒有就送 `'ws'` 留在 MSE。`auto` 先等 WebSocket 的第一張 MSE 畫面出來才處理閘道的 `offer`／`ice`（之前先存著，最多等 3 秒），回 `answer`／`ice`。影像軌直接放進第二個 `<video>` 的 `srcObject`（muted、playsinline、autoplay），不經過 MediaStreamTrackProcessor。沒有 `RTCRtpScriptTransform` 就不做 RTP 聲音轉換，不送 `{"t":"audio","f":"rtp"}`；聲音一直走 `audio` DataChannel 的同一個 ADPCM `Sound`，向量不送（`motion:false`）。輸入留在 WebSocket：閘道接受 WebSocket 輸入，只有在收過 DataChannel 輸入之後才把晚到的 WebSocket 輸入當舊的，所以整場走 WebSocket 沒有換路順序問題。`offer` 沒有 H.264、瀏覽器產生的 answer 影像不是 active 的 H.264、或 answer 流程失敗，就回空的 `answer`，這一場不再試。
+- 換到直連：第二個 `<video>` 的 `videoWidth > 0` 且 `currentTime` 連續兩次 150 ms 檢查都前進，才把它換到前面，並停掉、清空 MSE 的 `<video>`（MSE 的錄影與時間軸都丟掉）。換過去之前與接不通時一直用 WebSocket＋MSE，不中斷畫面。`fb` 的 `via` 只有換過去之後才寫 `rtc`，讓閘道在 2.5 秒 probe 逾時前收到；走 rtc 不帶 `frame`／`at`，`dec`／`drop` 看第二個 `<video>` 的播放品質，沒有就用 `getStats` 的 `framesDecoded`／`framesDropped`。每 30 秒的 `[page] compat` 紀錄有 `via=`，走 rtc 時有 `getStats` 的 jitter buffer 平均（`jb=`，毫秒）與 `framesDropped=` 才印，舊瀏覽器缺欄位就不印。
+- 退回 MSE：`connectionState`／`iceConnectionState` 變成 `failed`／`closed`、影像軌結束、收到 `rtcoff`，或畫面停住 2 秒以上而閘道還在送（最近 3.5 秒的 `stats.via` 是 `rtc`），就關掉直連、把顯示換回 MSE 的 `<video>`、重新要關鍵幀並重建 MediaSource。閘道還以為直連在用的那段時間 `fb` 回報 `dec:0`，讓它儘快退回 WebSocket。`getBoundingClientRect`／`videoWidth` 用到目前 `<video>` 的地方（輸入座標、統計）都跟著換；`window.vipleCompat` 有 `via`（`'ws'`／`'rtc'`）與目前的 `video`，另有 `rtc` 給測試關 pc。
 - 影像：Annex-B 包成一張一段的 MP4 交給 MSE。每張的長度用「跟上一張差多久」，時間軸首尾相接，不必多等一張。
-- 播放位置跟在最新的後面 0.12 秒，停住一次就多留 0.05 秒、最多 0.4；落後太多時放快到 1.1 倍，再多就直接跳。畫面靜止時主機隔 0.3～0.5 秒才送一張，那種停住不算。
+- 播放位置跟在最新的後面 0.12 秒，停住一次就多留 0.05 秒、最多 0.4；最新影像比播放位置多出 `keep + 0.25` 秒以上就直接跳過去，落後太多時放快到 1.1 倍。畫面靜止時主機隔 0.3～0.5 秒才送一張，那種停住不算。10 秒內跳了 3 次以上、或掉張超過 20%，自動把每秒張數改成 30（只降一次，log 寫 `compat fps 30 …`，不改使用者存的設定；場次中沒有前端改張數的協定，所以在同一條 WebSocket 重新送 `start`）。
 - 清掉播過的影片只能切在關鍵幀：`SourceBuffer.remove()` 會一路清到下一張關鍵幀，而主機平常整場只有開頭一張，切錯就整段清光、畫面凍住。所以記住關鍵幀的位置，20 秒或 12 MB 沒有新的就送 `idr` 要一張。
-- 實測（Windows、測試閘道）：Firefox 98 播 720p 與 NVENC 的 1080p60 都是每秒 60 張、沒有掉張，緩衝約 0.12～0.14 秒；Firefox 128 相同。Firefox 57 能看能操作，但掉張很多，還沒調好。
+- 實測（Windows、測試閘道）：沒有 WebRTC（或刪掉 `RTCPeerConnection`）時 Firefox 98 與 128 播 720p60 每秒約 60 張、跟得上即時；WebRTC 的 H.264 需要瀏覽器有 H.264 解碼器（Firefox 要 OpenH264），沒有的話 answer 會是 inactive VP8，頁面回空的 answer 留在 MSE。Firefox 57 能看能操作，但掉張很多，還沒調好。
 
 ## 8. 使用者要做的事
 

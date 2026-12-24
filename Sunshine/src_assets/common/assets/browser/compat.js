@@ -15,12 +15,69 @@
   var LAG_MIN = 0.12; // 播放位置跟最新的差幾秒：先抓這麼多，放到見底就每次多留一點
   var LAG_MAX = 0.4;
   var LAG_FAST = 0.13; // 比上面多出這麼多就放快一點追上
-  var LAG_JUMP = 0.5; // 多出這麼多就直接跳過去（會掉幾張，所以門檻要高）
+  var JUMP_EXTRA = 0.25; // 最新影像比播放位置多出 keep + 這麼多秒就跳過去
+  var JUMP_WINDOW_MS = 10000;
+  var JUMP_LIMIT = 3;
+  var DROP_RATIO = 0.2;
+  var RTC_WAIT_MS = 3000; // 等第一張畫面出來再處理 offer，避免第一次建立連線卡住解碼器
+  var RTC_CHECK_MS = 150;
+  var RTC_STATS_MS = 1000;
+  var RTC_FREEZE_MS = 2000; // 直連畫面停這麼久而閘道還在送就退回 MSE
+  var RTC_PROMOTE_TICKS = 2;
+  var ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
   var MAX_DUR_US = 100000;
   var GOP_MS = 20000; // 這麼久、或收了這麼多還沒有新的關鍵幀就要一張：舊的影片只能從關鍵幀切斷
   var GOP_BYTES = 12e6;
   var now = function () { return performance.now(); };
   var clamp = function (v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; };
+
+  // 不依賴瀏覽器的小判斷，給單元測試直接呼叫（window.vipleCompatRules）
+  function shouldJump(lag, keep) { return lag > keep + JUMP_EXTRA; }
+  function trimJumps(list, at) {
+    while (list.length && at - list[0] > JUMP_WINDOW_MS) list.shift();
+    return list;
+  }
+  function fpsLowerReason(fps, jumps, at, frames, dropped) {
+    if (fps <= 30) return '';
+    trimJumps(jumps, at);
+    if (jumps.length >= JUMP_LIMIT) return 'jumps';
+    if (frames > 0 && dropped > frames * DROP_RATIO) return 'drops';
+    return '';
+  }
+  function rtcCanUse(env) {
+    var P = env && env.RTCPeerConnection;
+    if (!P || !env.MediaStream) return false;
+    var proto = P.prototype;
+    return !!(proto && 'ontrack' in proto && typeof proto.createAnswer === 'function'
+      && typeof proto.setRemoteDescription === 'function' && typeof proto.setLocalDescription === 'function');
+  }
+  function offerHasH264(sdp) {
+    return typeof sdp === 'string' && /^m=video /m.test(sdp) && /a=rtpmap:\d+ h264\//i.test(sdp);
+  }
+  /** 瀏覽器產生的 answer 真的收得到 H.264（影像不是 inactive、埠不是 0、有 H.264） */
+  function answerHasH264(sdp) {
+    if (typeof sdp !== 'string') return false;
+    var parts = sdp.split(/^m=/m);
+    for (var i = 1; i < parts.length; i++) {
+      var sec = 'm=' + parts[i];
+      var m = /^m=video\s+(\d+)\s/.exec(sec);
+      if (!m || m[1] === '0') continue;
+      if (/^a=inactive\s*$/m.test(sec)) continue;
+      if (/^a=rtpmap:\d+ h264\//im.test(sec)) return true;
+    }
+    return false;
+  }
+  function rtcStatFields(inb) {
+    var out = {};
+    if (!inb) return out;
+    if (typeof inb.framesDecoded === 'number') out.framesDecoded = inb.framesDecoded;
+    if (typeof inb.framesDropped === 'number') out.framesDropped = inb.framesDropped;
+    if (typeof inb.jitterBufferDelay === 'number' && typeof inb.jitterBufferEmittedCount === 'number' && inb.jitterBufferEmittedCount > 0) {
+      out.jb = Math.round(inb.jitterBufferDelay * 1000 / inb.jitterBufferEmittedCount);
+    }
+    return out;
+  }
+  function rtcAdvancing(prev, time) { return typeof prev === 'number' && time > prev + 0.001; }
 
   // ---- 文字：直接讀一般頁面的字串檔（每行一個 key: '…'），翻譯只有一份 ----
 
@@ -350,16 +407,26 @@
     this.lastPts = null;
     this.seq = 0;
     this.keys = []; // 關鍵幀在時間軸上的位置（秒）
+    this.jumps = []; // 最近跳過的時間，看是否連續落後
     this.gopAt = now();
     this.gopBytes = 0;
+  };
+  /** 停掉並清空 MSE，但保留 timer：WebRTC 接上時用，之後退回 MSE 還可以用同一個 Player */
+  Player.prototype.unload = function () {
+    var v = this.video;
+    if (this.url) { URL.revokeObjectURL(this.url); this.url = null; }
+    this.ack = null;
+    this.reset();
+    if (v) {
+      try { v.pause(); } catch (e) { /* 還沒開始 */ }
+      v.removeAttribute('src');
+      try { v.load(); } catch (e) { /* 舊瀏覽器 */ }
+    }
   };
   Player.prototype.close = function () {
     clearInterval(this.timer);
     this.video.onerror = null;
-    this.video.removeAttribute('src');
-    this.video.load();
-    if (this.url) URL.revokeObjectURL(this.url);
-    this.reset();
+    this.unload();
   };
   Player.prototype.fail = function (why) {
     if (!this.ms) return;
@@ -477,7 +544,12 @@
       this.dry = true;
     }
     this.was = v.currentTime;
-    if (v.currentTime < from || lag > this.keep + LAG_JUMP) {
+    var far = shouldJump(lag, this.keep);
+    if (far) {
+      this.jumps.push(now());
+      trimJumps(this.jumps, now());
+    }
+    if (v.currentTime < from || far) {
       this.dryAt = now(); // 跳過去本身也會停一下，不算見底
       v.currentTime = Math.max(from, end - this.keep);
     }
@@ -646,7 +718,7 @@
       send(v.buffer);
     };
     on(surface, 'mousedown', function (e) { press(e, true); });
-    on(window, 'mouseup', function (e) { if (e.target === surface || e.target === video || document.pointerLockElement === surface) press(e, false); });
+    on(window, 'mouseup', function (e) { if (e.target === surface || e.target === self.video || document.pointerLockElement === surface) press(e, false); });
     on(surface, 'contextmenu', function (e) { e.preventDefault(); });
     on(surface, 'wheel', function (e) {
       if (!self.live) return;
@@ -711,7 +783,7 @@
   }
   /** 視窗座標 → 畫面內容裡的位置（不含黑邊） */
   Input.prototype.point = function (type, x, y) {
-    var r = this.surface.getBoundingClientRect();
+    var r = this.video.getBoundingClientRect();
     var vw = this.video.videoWidth || 16;
     var vh = this.video.videoHeight || 9;
     var s = Math.min(r.width / vw, r.height / vh);
@@ -813,7 +885,11 @@
     var video = h('video', { muted: '', playsinline: '', autoplay: '' });
     video.muted = true;
     video.disableRemotePlayback = true;
-    var surface = h('div.surface', { tabindex: '0' }, video);
+    var rtcVideo = h('video.rtc', { muted: '', playsinline: '', autoplay: '' });
+    rtcVideo.muted = true;
+    rtcVideo.disableRemotePlayback = true;
+    var canRtc = rtcCanUse(window) && ('srcObject' in rtcVideo || 'mozSrcObject' in rtcVideo);
+    var surface = h('div.surface', { tabindex: '0' }, [video, rtcVideo]);
     var stage = h('p', null, t('stLaunching'));
     var cover = h('div.cover', { role: 'status' }, [h('div.spinner'), h('h2', null, app.title), stage, button(t('cancel'), '', function () { finish(); })]);
     var field = h('input', { type: 'text', placeholder: t('textHint'), maxlength: '1000' });
@@ -850,6 +926,22 @@
     var last = { dec: 0, drop: 0 };
     var notes = [];
     var toolsTimer = 0;
+    var streamFps = settings.fps; // 這次串流實際要的張數；自動降成 30 時只改這裡，不寫回設定
+    var fpsLowered = false;
+    var mseFrames = 0;
+    var mseDropped = 0;
+    var via = 'ws';
+    var shown = video;
+    var fbActive = false;
+    var lastStats = null;
+    var lastStatsAt = 0;
+    var rtcOnGateway = false; // 閘道目前把畫面算在 WebRTC 這條上（收到 rtcoff 才清掉）
+    var rtc = {
+      pc: null, gen: 0, stream: null, track: null, attached: false,
+      refused: !canRtc, ready: false, early: [], earlyTimer: 0, pendingIce: [],
+      stats: {}, statsAt: 0, decMode: '',
+      good: 0, prevTime: null, progressAt: 0, lastTime: 0,
+    };
 
     function json(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
     function note(e) {
@@ -883,6 +975,7 @@
         input.setLive(true);
         surface.focus();
         wake();
+        startRtc();
       },
       broken: function () { finish(t('decodeFail')); },
     });
@@ -891,6 +984,396 @@
     surface.addEventListener('touchstart', wake);
     var onVisible = function () { if (!document.hidden) json({ t: 'idr' }); };
     document.addEventListener('visibilitychange', onVisible);
+
+    // ---- WebRTC 直連：只把影像軌交給第二個 <video>；輸入留在 WebSocket，聲音走 audio DataChannel ----
+
+    function videoCounts(v) {
+      if (v.getVideoPlaybackQuality) {
+        var q = v.getVideoPlaybackQuality();
+        return { dec: q.totalVideoFrames || 0, drop: q.droppedVideoFrames || 0 };
+      }
+      return { dec: v.webkitDecodedFrameCount || v.mozDecodedFrames || 0, drop: v.webkitDroppedFrameCount || v.mozDroppedFrames || 0 };
+    }
+    function rtcCounts() {
+      var q = videoCounts(rtcVideo);
+      if (q.dec > 0 || q.drop > 0) { rtc.decMode = 'video'; return q; }
+      if (rtc.decMode !== 'video' && typeof rtc.stats.framesDecoded === 'number') {
+        rtc.decMode = 'stats';
+        return { dec: rtc.stats.framesDecoded, drop: typeof rtc.stats.framesDropped === 'number' ? rtc.stats.framesDropped : 0 };
+      }
+      return q;
+    }
+    function currentCounts() { return via === 'rtc' ? rtcCounts() : player.counts(); }
+
+    function eachStat(report, fn) {
+      if (!report) return;
+      if (typeof report.forEach === 'function') { report.forEach(function (v, k) { fn(v, k); }); return; }
+      for (var k in report) if (Object.prototype.hasOwnProperty.call(report, k)) fn(report[k], k);
+    }
+
+    function pollRtcStats(pc) {
+      var done = false;
+      var handle = function (report) {
+        if (done || rtc.pc !== pc) return;
+        done = true;
+        var inb = null;
+        eachStat(report, function (s) {
+          if (!s || s.type !== 'inbound-rtp') return;
+          var kind = s.kind || s.mediaType;
+          if (kind === 'video' && !s.isRemote) inb = s;
+        });
+        if (inb) rtc.stats = rtcStatFields(inb);
+      };
+      try {
+        var p = pc.getStats();
+        if (p && typeof p.then === 'function') p.then(handle, function () {});
+        else if (p && typeof p === 'object') handle(p);
+        else if (p === undefined) {
+          try { pc.getStats(function (r) { handle(r); }); } catch (e2) { /* 不支援 */ }
+        }
+      } catch (e) {
+        try {
+          var q = pc.getStats(function (r) { handle(r); });
+          if (q && typeof q.then === 'function') q.then(handle, function () {});
+        } catch (e2) { /* 不支援 */ }
+      }
+    }
+
+    function sendEmptyAnswer(why) {
+      rtc.refused = true;
+      json({ t: 'answer', sdp: '' });
+      if (why) note('compat rtc refuse ' + why);
+    }
+
+    function addCandidate(pc, gen, c) {
+      if (rtc.pc !== pc || gen !== rtc.gen) return;
+      try {
+        var init = c;
+        if (window.RTCIceCandidate) {
+          try { init = new window.RTCIceCandidate(c); } catch (x) { init = c; }
+        }
+        var p = pc.addIceCandidate(init);
+        if (p && p.catch) p.catch(function () {});
+      } catch (e) { /* 候選不合就略過，再等其他候選 */ }
+    }
+
+    function handleIce(m) {
+      if (rtc.refused || !m || !m.c) return;
+      var c = { candidate: m.c, sdpMid: m.mid || '0' };
+      if (!rtc.pc) { rtc.pendingIce.push(c); return; }
+      if (rtc.pc.remoteDescription) addCandidate(rtc.pc, rtc.gen, c);
+      else rtc.pendingIce.push(c);
+    }
+
+    function attachRtcTrack(track, pc, gen) {
+      if (rtc.pc !== pc || gen !== rtc.gen) return;
+      var ms;
+      try {
+        ms = new window.MediaStream();
+        ms.addTrack(track);
+      } catch (e) {
+        ms = track;
+      }
+      rtc.stream = ms;
+      rtc.track = track;
+      try {
+        if ('srcObject' in rtcVideo) rtcVideo.srcObject = ms;
+        else rtcVideo.mozSrcObject = ms;
+      } catch (e2) {
+        closeRtc('srcObject');
+        sendEmptyAnswer('srcObject');
+        return;
+      }
+      rtc.attached = true;
+      rtc.good = 0;
+      rtc.prevTime = null;
+      rtc.statsAt = 0;
+      rtc.lastTime = rtcVideo.currentTime || 0;
+      rtc.progressAt = now();
+      var p = rtcVideo.play();
+      if (p && p.catch) p.catch(function () {});
+      track.onended = function () { if (rtc.track === track) onRtcDead('track ended'); };
+    }
+
+    function handleOffer(sdp) {
+      if (rtc.active) toWs('new offer', false);
+      else closeRtc('new offer');
+      rtcOnGateway = false;
+      if (rtc.refused) { json({ t: 'answer', sdp: '' }); return; }
+      if (!canRtc) { sendEmptyAnswer('no rtc'); return; }
+      if (!offerHasH264(sdp)) { sendEmptyAnswer('no h264'); return; }
+      var pc;
+      try {
+        pc = new window.RTCPeerConnection({ iceServers: ICE_SERVERS, bundlePolicy: 'max-bundle' });
+      } catch (e) {
+        sendEmptyAnswer('create');
+        return;
+      }
+      rtc.pc = pc;
+      var gen = ++rtc.gen;
+      rtc.pendingIce = [];
+      rtc.attached = false;
+      rtc.good = 0;
+      rtc.prevTime = null;
+      rtc.stats = {};
+      rtc.decMode = '';
+      pc.onicecandidate = function (e) {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        if (e.candidate && e.candidate.candidate) json({ t: 'ice', c: e.candidate.candidate, mid: e.candidate.sdpMid || '0' });
+      };
+      pc.ontrack = function (e) {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        if (!e.track || e.track.kind !== 'video') return;
+        attachRtcTrack(e.track, pc, gen);
+      };
+      pc.ondatachannel = function (e) {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        var ch = e.channel;
+        if (!ch) return;
+        try { ch.binaryType = 'arraybuffer'; } catch (x) { /* 舊瀏覽器 */ }
+        if (ch.label === 'audio') {
+          ch.onmessage = function (ev) {
+            if (rtc.pc === pc && gen === rtc.gen && ev && ev.data) sound.packet(ev.data);
+          };
+        }
+      };
+      var onState = function () {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        checkPcState(pc, 'state');
+      };
+      pc.onconnectionstatechange = onState;
+      pc.oniceconnectionstatechange = onState;
+      var fail = function (why) {
+        if (rtc.pc !== pc || gen !== rtc.gen) return;
+        note('compat rtc answer failed ' + why);
+        closeRtc('answer failed');
+        rtc.refused = true;
+        json({ t: 'answer', sdp: '' });
+      };
+      var makeDesc = function (type, s) {
+        if (window.RTCSessionDescription) return new window.RTCSessionDescription({ type: type, sdp: s });
+        return { type: type, sdp: s };
+      };
+      try {
+        var p = pc.setRemoteDescription(makeDesc('offer', sdp));
+        if (!p || typeof p.then !== 'function') { fail('no promise'); return; }
+        p.then(function () {
+          if (rtc.pc !== pc || gen !== rtc.gen) return null;
+          var pending = rtc.pendingIce.splice(0);
+          for (var i = 0; i < pending.length; i++) addCandidate(pc, gen, pending[i]);
+          return pc.createAnswer();
+        }).then(function (answer) {
+          if (rtc.pc !== pc || gen !== rtc.gen || !answer) return null;
+          return pc.setLocalDescription(answer);
+        }).then(function () {
+          if (rtc.pc !== pc || gen !== rtc.gen) return;
+          try {
+            var local = pc.localDescription && pc.localDescription.sdp;
+            if (!answerHasH264(local)) { fail('no h264 answer'); return; }
+            json({ t: 'answer', sdp: local });
+          } catch (e) { fail('no local'); }
+        }, function (e) { fail(e && e.name || 'error'); });
+      } catch (e) {
+        fail(e && e.name || 'throw');
+      }
+    }
+
+    function closeRtc() {
+      var pc = rtc.pc;
+      if (pc) {
+        rtc.gen++;
+        rtc.pc = null;
+        try {
+          pc.onicecandidate = pc.ontrack = pc.ondatachannel = pc.onconnectionstatechange = pc.oniceconnectionstatechange = null;
+        } catch (e) { /* 舊瀏覽器 */ }
+        try { pc.close(); } catch (e) { /* 已經關了 */ }
+      }
+      rtc.active = false;
+      rtc.attached = false;
+      rtc.track = null;
+      rtc.stream = null;
+      rtc.pendingIce = [];
+      rtc.stats = {};
+      rtc.decMode = '';
+      rtc.good = 0;
+      rtc.prevTime = null;
+      try {
+        rtcVideo.pause();
+        if ('srcObject' in rtcVideo) rtcVideo.srcObject = null;
+        else if (rtcVideo.mozSrcObject) rtcVideo.mozSrcObject = null;
+        rtcVideo.removeAttribute('src');
+        rtcVideo.load();
+      } catch (e) { /* 還沒開始 */ }
+      rtcVideo.classList.remove('front');
+    }
+
+    function sendFeedback() {
+      if (!ws || ws.readyState !== 1) return;
+      if (!fbActive && !player.ack && via !== 'rtc') return;
+      fbActive = true;
+      var c;
+      if (rtcOnGateway && via !== 'rtc') c = { dec: 0, drop: 0 }; // 閘道還以為直連在送：回報沒解出東西，讓它儘快退回來
+      else c = currentCounts();
+      var dDec = c.dec >= last.dec ? c.dec - last.dec : 0;
+      var dDrop = c.drop >= last.drop ? c.drop - last.drop : 0;
+      if (via === 'ws' && !rtcOnGateway) {
+        mseFrames += dDec;
+        mseDropped += dDrop;
+      }
+      var msg = { t: 'fb', via: via };
+      if (via === 'ws' && player.ack) { msg.frame = player.ack.frame; msg.at = player.ack.at; }
+      msg.dec = dDec;
+      msg.drop = dDrop;
+      msg.q = via === 'ws' ? player.queue.length : 0;
+      msg.loss = 0;
+      msg.rtt = Math.round(rtt);
+      msg.jb = via === 'rtc' && typeof rtc.stats.jb === 'number' ? rtc.stats.jb : 0;
+      if (document.hidden) msg.hid = true;
+      json(msg);
+      last = c;
+      if (via === 'ws' && !rtcOnGateway) checkFpsLower(now());
+    }
+
+    function checkFpsLower(at) {
+      if (fpsLowered || via !== 'ws' || rtcOnGateway) return;
+      var why = fpsLowerReason(streamFps, player.jumps, at, mseFrames, mseDropped);
+      if (why) lowerFps(why);
+    }
+
+    function lowerFps(why) {
+      if (fpsLowered || streamFps <= 30) return;
+      fpsLowered = true;
+      streamFps = 30;
+      note('compat fps 30 ' + why);
+      closeRtc();
+      rtcOnGateway = false;
+      player.waitKey = true;
+      player.renew = true;
+      player.started = false;
+      player.frame = undefined;
+      player.ack = null;
+      player.jumps = [];
+      last = { dec: 0, drop: 0 };
+      mseFrames = 0;
+      mseDropped = 0;
+      if (player.config) player.config.fps = 30;
+      sendStart();
+    }
+
+    function promoteRtc() {
+      if (rtc.active || !rtc.attached) return;
+      rtc.active = true;
+      rtcOnGateway = true;
+      via = 'rtc';
+      shown = rtcVideo;
+      input.video = rtcVideo;
+      rtcVideo.classList.add('front');
+      video.classList.add('back');
+      if (stream) { stream.via = 'rtc'; stream.video = rtcVideo; }
+      rtc.lastTime = rtcVideo.currentTime || 0;
+      rtc.progressAt = now();
+      player.unload();
+      last = rtcCounts();
+      note('compat via rtc');
+      sendFeedback();
+    }
+
+    function toWs(why, askKey) {
+      var was = rtc.active;
+      var keepGateway = !!askKey && rtcOnGateway;
+      closeRtc();
+      rtcOnGateway = keepGateway;
+      rtcVideo.classList.remove('front');
+      video.classList.remove('back');
+      via = 'ws';
+      shown = video;
+      input.video = video;
+      if (stream) { stream.via = 'ws'; stream.video = video; }
+      if (was) {
+        player.unload();
+        note('compat back to ws ' + why);
+      }
+      player.waitKey = true;
+      player.renew = true;
+      player.started = false;
+      player.frame = undefined;
+      player.ack = null;
+      last = { dec: 0, drop: 0 };
+      if (askKey && ws && ws.readyState === 1) json({ t: 'idr' });
+      if (was && askKey) sendFeedback();
+    }
+
+    function gatewayStillSending(at) {
+      return !!(ws && ws.readyState === 1 && lastStats && lastStats.via === 'rtc' && at - lastStatsAt < 3500);
+    }
+
+    function checkPcState(pc, where) {
+      if (rtc.pc !== pc) return;
+      var cs = pc.connectionState;
+      var ics = pc.iceConnectionState;
+      var bad = cs === 'failed' || cs === 'closed' ? cs : ics === 'failed' || ics === 'closed' ? ics : '';
+      if (bad) onRtcDead(where + ' ' + bad);
+    }
+
+    function onRtcDead(why) {
+      if (!rtc.pc) return;
+      if (rtc.active) toWs(why, true);
+      else closeRtc();
+    }
+
+    function rtcCheck() {
+      var at = now();
+      var pc = rtc.pc;
+      if (!pc) return;
+      checkPcState(pc, 'poll');
+      pc = rtc.pc;
+      if (!pc) return;
+      if (at - rtc.statsAt >= RTC_STATS_MS) {
+        rtc.statsAt = at;
+        pollRtcStats(pc);
+      }
+      if (rtc.attached && rtcVideo.paused) {
+        var pr = rtcVideo.play();
+        if (pr && pr.catch) pr.catch(function () {});
+      }
+      if (rtc.attached && !rtc.active) {
+        var t = rtcVideo.currentTime;
+        if (!document.hidden && rtcVideo.videoWidth > 0 && rtcVideo.readyState >= 2 && rtcAdvancing(rtc.prevTime, t)) rtc.good++;
+        else rtc.good = 0;
+        rtc.prevTime = t;
+        if (rtc.good >= RTC_PROMOTE_TICKS) promoteRtc();
+      } else if (rtc.active && rtc.pc) {
+        var nt = rtcVideo.currentTime;
+        if (Math.abs(nt - rtc.lastTime) > 0.001) {
+          rtc.lastTime = nt;
+          rtc.progressAt = at;
+        }
+        if (!document.hidden && at - rtc.progressAt >= RTC_FREEZE_MS && gatewayStillSending(at)) toWs('stalled', true);
+      }
+    }
+
+    function startRtc() {
+      if (rtc.ready || ended) return;
+      rtc.ready = true;
+      clearTimeout(rtc.earlyTimer);
+      rtc.earlyTimer = 0;
+      var list = rtc.early.splice(0);
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].t === 'offer') handleOffer(list[i].sdp);
+        else if (list[i].t === 'ice') handleIce(list[i]);
+      }
+    }
+
+    function sendStart() {
+      if (!ws || ws.readyState !== 1) return;
+      var w = settings.h * 16 / 9;
+      var fps = streamFps;
+      var kbps = Math.round(clamp((w * settings.h * Math.min(60, fps * 1.3) * 0.1) / 1000, 6000, 20000)); // 同 settings.js 的 autoLimit
+      ws.send(JSON.stringify({ t: 'start', app: app.id, w: w, h: settings.h, fps: fps, kbps: kbps, direct: kbps, auto: true, from: 0, fromDirect: 0, motion: false,
+        codecs: ['h264'], transport: canRtc ? 'auto' : 'ws', takeover: !!takeover, role: 'view' }));
+      takeover = false; // 按一次只算一次，自動重連不可以搶走後來才開始用的人
+      ws.send(JSON.stringify({ t: 'audio', f: 'adpcm' }));
+    }
 
     function connect() {
       clearTimeout(retry);
@@ -908,13 +1391,7 @@
       s.onopen = function () {
         if (s !== ws) return;
         lastRx = now();
-        var w = settings.h * 16 / 9;
-        var fps = settings.fps;
-        var kbps = Math.round(clamp((w * settings.h * Math.min(60, fps * 1.3) * 0.1) / 1000, 6000, 20000)); // 同 settings.js 的 autoLimit
-        s.send(JSON.stringify({ t: 'start', app: app.id, w: w, h: settings.h, fps: fps, kbps: kbps, direct: kbps, auto: true, from: 0, fromDirect: 0, motion: false,
-          codecs: ['h264'], transport: 'ws', takeover: !!takeover, role: 'view' }));
-        takeover = false; // 按一次只算一次，自動重連不可以搶走後來才開始用的人
-        s.send(JSON.stringify({ t: 'audio', f: 'adpcm' }));
+        sendStart();
         attempt = 0;
         lostAt = 0;
         notes.splice(0).forEach(function (e) { json({ t: 'log', e: e }); });
@@ -925,7 +1402,7 @@
         lastRx = now();
         if (typeof e.data === 'string') { message(JSON.parse(e.data)); return; }
         var type = e.data.byteLength ? new Uint8Array(e.data, 0, 1)[0] : 0;
-        if (type === 1) player.packet(e.data);
+        if (type === 1) { if (via === 'ws') player.packet(e.data); }
         else if (type === 4) sound.packet(e.data);
       };
       s.onclose = function (e) { if (s === ws) lost('closed ' + e.code); };
@@ -938,10 +1415,11 @@
       lostAt = lostAt || now();
       if (now() - lostAt > LOST_MS) { finish(t('netError')); return; }
       clearTimeout(pictureTimer);
-      player.waitKey = true;
-      player.renew = true; // 接回來的時間軸不連續：重新建一個
-      player.started = false;
-      player.frame = undefined;
+      toWs('link lost', false);
+      rtc.ready = false;
+      rtc.early = [];
+      clearTimeout(rtc.earlyTimer);
+      rtc.earlyTimer = 0;
       covered(t('reconnecting'));
       retry = setTimeout(connect, BACKOFF[Math.min(attempt, BACKOFF.length - 1)]);
       attempt++;
@@ -967,6 +1445,33 @@
           break;
         case 'video': player.setConfig(m); break;
         case 'fps': if (player.config) player.config.fps = m.v; break;
+        case 'offer':
+          if (!rtc.ready) {
+            rtc.early = [m];
+            if (!rtc.earlyTimer) rtc.earlyTimer = setTimeout(function () { rtc.earlyTimer = 0; startRtc(); }, RTC_WAIT_MS);
+          } else {
+            handleOffer(m.sdp);
+          }
+          break;
+        case 'ice':
+          if (!rtc.ready) {
+            if (rtc.early.length) rtc.early.push(m);
+          } else {
+            handleIce(m);
+          }
+          break;
+        case 'rtcoff':
+          rtcOnGateway = false;
+          rtc.early = [];
+          clearTimeout(rtc.earlyTimer);
+          rtc.earlyTimer = 0;
+          if (rtc.active) toWs('rtcoff', true);
+          else closeRtc();
+          break;
+        case 'stats':
+          lastStats = m;
+          lastStatsAt = now();
+          break;
         case 'end':
           if (m.code === 'busy') {
             ended = true;
@@ -997,14 +1502,16 @@
         ping.at = ping.last = n;
         json({ t: 'ping', id: ping.id });
       }
-      if (!player.ack) return;
-      var c = player.counts();
-      json({ t: 'fb', via: 'ws', frame: player.ack.frame, at: player.ack.at, dec: Math.max(0, c.dec - last.dec), drop: Math.max(0, c.drop - last.drop),
-        q: player.queue.length, loss: 0, rtt: Math.round(rtt), jb: 0, hid: document.hidden || undefined });
-      last = c;
+      sendFeedback();
     }, 250);
+    var rtcTimer = setInterval(rtcCheck, RTC_CHECK_MS);
     var report = setInterval(function () {
-      note('compat shown=' + video.videoWidth + 'x' + video.videoHeight + ' frames=' + last.dec + ' dropped=' + last.drop + ' lag=' + Math.round((player.lag || 0) * 1000) + ' keep=' + Math.round(player.keep * 1000));
+      var line = 'compat shown=' + shown.videoWidth + 'x' + shown.videoHeight + ' frames=' + last.dec + ' dropped=' + last.drop + ' lag=' + Math.round((player.lag || 0) * 1000) + ' keep=' + Math.round(player.keep * 1000) + ' via=' + via;
+      if (via === 'rtc') {
+        if (typeof rtc.stats.jb === 'number') line += ' jb=' + rtc.stats.jb;
+        if (typeof rtc.stats.framesDropped === 'number') line += ' framesDropped=' + rtc.stats.framesDropped;
+      }
+      note(line);
     }, 30000);
 
     /** text＝要告訴使用者的原因；quiet＝呼叫的人自己接著換畫面 */
@@ -1013,15 +1520,18 @@
       stream = null;
       ended = true;
       clearInterval(tick);
+      clearInterval(rtcTimer);
       clearInterval(report);
       clearTimeout(retry);
       clearTimeout(pictureTimer);
       clearTimeout(toolsTimer);
+      clearTimeout(rtc.earlyTimer);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('popstate', onBack);
       input.close();
       json({ t: 'stop', quit: !!quit });
       drop();
+      closeRtc();
       player.close();
       sound.close();
       if (document.exitPointerLock) document.exitPointerLock();
@@ -1033,13 +1543,17 @@
     history.pushState({ stream: true }, '');
     window.addEventListener('popstate', onBack);
 
-    stream = { finish: finish, player: player, sound: sound };
+    stream = { finish: finish, player: player, sound: sound, via: via, video: shown, rtc: rtc };
     window.vipleCompat = stream; // 只給測試看狀態
     var major = /(Firefox|Chrome|Version)\/(\d+)/.exec(navigator.userAgent) || ['', 'other', '0'];
     note('compat ' + major[1] + ' ' + major[2] + ' view=' + window.innerWidth + 'x' + window.innerHeight + ' ' + settings.h + 'p' + settings.fps);
     connect();
   }
 
+  window.vipleCompatRules = {
+    shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason,
+    rtcCanUse: rtcCanUse, offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
+  };
   loading();
   loadText(boot);
 })();
