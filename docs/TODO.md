@@ -98,9 +98,9 @@
 - **`/launch` 太早失敗自動重試（LD-020，§LAUNCH-CONNECT-RETRY）** — 看匿名 log 出現 `[VIPLE-HTTP] … retry 1 of 2` 之後有沒有開成。
 - **音訊開頭與 UDP 的遺失判定** — 安靜 10 秒後第一聲聽得到（`Initial audio resync period: 0`）；`--no-quic` 時有 `[VIPLE-AUDIO-HB] clientRecv`。
 - **Windows 解碼卡死時記下卡在哪（LD-006，`[VIPLE-FREEZE]`）** — 正常場次不可以出現；等匿名 log 帶回真的卡住的一次。
-- **內容更新慢不再當成主機供幀不足** — 靜止桌面連 Linux 主機 2 分鐘：`cause=CONTENT_SLOW`、不跳提示；主機編碼真的跟不上時仍是 `SERVER_LIMITED`。
+- **內容更新慢不再當成主機供幀不足** — 判斷規則有離線測試（`low_recv_two_min`）。差實機：靜止桌面連 Linux 主機 2 分鐘是 `cause=CONTENT_SLOW`、不跳提示；主機編碼真的跟不上時仍是 `SERVER_LIMITED`。
 - **主機關閉每一步都有期限（LD-018）** — 常駐圖示結束、服務停止、串流中停止：`[VIPLE-SHUTDOWN] step=` 走到 `locals-teardown`，結束後不會自己再起來。
-- **要求的解析度沒有時改用同比例的較大模式** — 要 1280x720 時主機改成 1600x900 或 1920x1080，不再是 1366x768（`[VIPLE-RES]`）。
+- **要求的解析度沒有時改用同比例的較大模式** — 選擇規則有離線測試（`display_mode_pick_extra`）。差實機：要 1280x720 時主機真的改成 1600x900 或 1920x1080（`[VIPLE-RES]`）。
 - **VR 介面與桌面串流的鍵盤可以拖（§XR-KBD-DRAG）** — 配戴時抓鍵盤下方白條拖動，關掉再開還在原位，重置視角才回來。
 - **頭盔沿用上次的解碼器探測（§DEC-PROBE-STORE）** — 第二場起有 `HARDWARE from a previous session, not probed`，開場時間變短；更新系統映像後會重新探測。
 - **先畫進中間貼圖的遊戲分給一張卡（§EYE-INTER，2.1.196 起預設開）** — Linux 主機 19 款各一場零猜錯，保齡球分工 85～95%。差：遊玩中的畫面、VR 中進出選單、Windows 主機的雙顯卡跑幾款
@@ -124,7 +124,7 @@
 - **主機分享的影片** — 外網順序播放跑得到線路的幾成、換段不停頓；跳轉、換基地台、主機硬碟睡醒時主機不會被當成離線；開播 log 有 `reused the answer from browsing`。
 - **RTSP 影像與控制同時送** — 桌面與 Android 連新主機與 2.1.139 都開得起來，`[VIPLE-RTSP] handshake took` 比 2.1.198 少約一個往返；一般與加密各一場。
 - **最小化時不補幀** — 桌面開補幀，最小化 30 秒：顯示卡使用率下降、聲音不停；還原後馬上有畫面、補幀繼續，沒有誤報停補。Linux 的 Vulkan 也要看。
-- **中途改幀率保留精確更新率** — 59.94／119.88 Hz 螢幕開補幀後停補：`[VIPLE-FPS-CHANGE]` 的 x100 是 11988 而不是 0，Pacer 丟張接近 0。
+- **中途改幀率保留精確更新率** — 換算規則有離線測試（`session_rules_fps`）。差實機：59.94／119.88 Hz 螢幕開補幀後停補，`[VIPLE-FPS-CHANGE]` 的 x100 是 11988、Pacer 丟張接近 0。
 - **走 VPN 開場第一張不掉** — 外地或 Tailscale 連線開 5 場：主機有 `[VIPLE-PACE-2D] opening: first frame`，client 沒有 `Unrecoverable frame 1`、`§IDR-RETRY`；區網開場沒有這一行、時間不變。
 - **QUIC 送不進去的封包重排** — 切換網路或斷一條線路時，`§K.10` 的 `REQ=` 增加、`DROP=` 不跟著增加，畫面沒有多停。
 - **桌面 Vulkan 補幀改用整數緩衝** — 顏色與以前一樣、沒有新的色帶；補幀著色器時間下降（RTX 3060 原本 1.10 ms）；品質與平衡兩種放大都正常。
@@ -258,7 +258,7 @@
 - **Steam 更新遊戲時繼續等（§VR-STEAM-BUSY）** — 驗：挑一款有待更新的遊戲從頭盔開，超過 180 秒不放棄、頭盔顯示「Steam 正在更新這款遊戲」（上限 20 分鐘）。
 - **場次結束後才開起來的遊戲：Windows（§VR-LAUNCH-LEFTOVER）** — 驗：SteamVR 沒開時開一款要更新或要處理著色器的遊戲，準備途中結束；遊戲起來後被關掉，log 依序有
   `leftover launch: … watching for up to 20 min`、`started after the session ended - stopped it`、`quit the SteamVR it started`；等待期間開新場次時 SteamVR 不被關（`quit-settle … aborted`）。
-- **主機自己加黑邊時協力補幀的向量對不齊（§FLAT-MV-LAYOUT，2.1.77）** — 主機端已補零格並轉正，client 不用改。長寬比不同時主機算出的補格數正確（Windows，1920x1200 送成 1600x1500）。差：肉眼看補幀畫面的上下（或左右）邊緣不會扯開；螢幕有旋轉的情況。
+- **主機自己加黑邊時協力補幀的向量對不齊（§FLAT-MV-LAYOUT，2.1.77）** — 補格與轉正有離線測試（`flat_mv_layout_todo`，含 1920x1200 送成 1600x1500）。差：肉眼看補幀畫面的上下（或左右）邊緣不會扯開；螢幕有旋轉的情況。
 
 ### 頭盔＋CachyOS 主機
 
@@ -287,12 +287,11 @@
 - **檔案分享改用持有的代號開檔（2.1.119）** — 頭盔播放、跳轉與擋下指到外面的連結都在主機上驗過。差：帶「重複資料刪除」的磁碟區上的影片照樣能播（手邊沒有這種磁碟）；網路磁碟當分享資料夾時照樣能列、能播。
 - **經中繼結束遊戲與核對 QUIC 憑證（2.1.118）** — `/launch`、`/resume`、`/cancel` 改在背景等 30 秒；中繼有 TLS 時照樣核對指紋。只有單元測試。驗：經中繼結束一款收很慢的 VR 遊戲不可報失敗，期間另一台查主機狀態要有回應；`wss` 中繼開場 log 有 `using the fingerprint from the relay response`。
 - **2D 游標與鍵盤** — 驗：游標的 I 形、在螢幕邊緣、HDR 下的樣子；頭盔鍵盤中英切換。
-- **介面翻譯補齊** — Android 的日、韓、德設定頁已在實機看過；兩輪稽核的譯文 2.1.72 已併入。差：Qt 其他語系的 VR 卡住提示與 `vr_launch_*` 對話框。
 - **檔案管理跨磁碟區搬移（§MEDIA-XVOL、審查 R047）** — 程式路徑與 Linux 主機端已驗。差：在 client 介面實際操作——第一個檔被別的程式開著的資料夾（要回報「來源未變」、不留兩份）；大檔移動途中取消、含唯讀檔的資料夾、正被播放器開著的影片；`.lnk` 捷徑當一般檔複製；資料夾裡有符號連結或 junction 時事先拒絕並說出是哪一個；Linux client 的 `renameat2` 分支；Windows 主機在兩個磁碟機的分享資料夾之間移動與取消。
 - **client 審查修正：封面與 log 上傳** — 封面抓取（改成先寫暫存檔再改名）、縮圖快取、log 上傳的收尾，要在沒有快取的主機上看一次。
 - **輸入停頓看門狗減少誤報（LD-040）** — 開發機 client 兩場共 6500 個樣本 `[VIPLE-INPUT-WAKE] late=0`（12-21）。剩：從下一批匿名 log 判斷 SDL 有沒有真的漏叫。
 - **音訊狀態回報與自動重建（LD-038／LD-007）** — 頭盔與 Windows client（靜音、有聲、QUIC）已驗。差：QUIC 上音訊真的掉包時分類成 `lost`、已發佈的 2.1.1 client 連新主機。
-- **匿名 log 兩批修正（12-12～13）** — 一般串流正常，逐項的觸發條件沒製造過。驗：串流中拔掉或停用音訊裝置，看重開有退避；用內顯主機開補幀，看選到的 GPU。
+- **匿名 log 兩批修正（12-12～13）** — 重開的退避（1、5、30 秒）與選 GPU 的規則有離線測試（`audio_retry_policy`）。差實機：串流中拔掉或停用音訊裝置，看真的會重開；用內顯主機開補幀，看選到的 GPU。
 - **螢幕接到另一張顯示卡時改用較慢的畫法（§DXGI-ADAPTER-FALLBACK，2.1.77）** — 已改成自己查螢幕接在哪張卡，查不到就逐張卡試，不再整個放棄 Direct3D 11；接拔螢幕造成的輸入停頓也會標 `displayChange=1`。差：混合顯示卡筆電接上外接螢幕後仍用 D3D11，log 有 `[VIPLE-D3D11] display adapter`；改解析度時輸入停頓的 log 有 `displayChange=1`。
 
 ### Linux client 或主機
