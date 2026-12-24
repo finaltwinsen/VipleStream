@@ -649,8 +649,7 @@ libplacebo {
             streaming/video/ffmpeg-renderers/vkfruc.h \
             streaming/video/ffmpeg-renderers/vkfruc-decode.h \
             streaming/video/ffmpeg-renderers/vkfruc-aftermath.h \
-            streaming/video/ffmpeg-renderers/vkfruc_shaders_spv.h \
-            streaming/video/ffmpeg-renderers/stb_image_write.h
+            streaming/video/ffmpeg-renderers/vkfruc_shaders_spv.h
     }
 
 }
