@@ -3955,31 +3955,6 @@
       }
     },
     {
-      "id": "win-client-nvofa",
-      "name": "NVIDIA Optical Flow SDK FRUC（NvOFFRUC.dll＋cudart64_110.dll）",
-      "kind": "prebuilt-binary",
-      "paths": [
-        "moonlight-qt/libs/windows/nvofa"
-      ],
-      "upstream": {
-        "url": "https://developer.nvidia.com/optical-flow-sdk"
-      },
-      "version": "Optical Flow SDK 5.0（DLL 內路徑 rel_5_0）；CUDA runtime 11.8.89",
-      "match": {
-        "status": "不在上游 prebuilts"
-      },
-      "provenance": "none（NVIDIA SDK 下載，repo 沒有記錄 hash）",
-      "license": "NVIDIA 專有授權（SDK 授權條款）",
-      "runs_on": [
-        "client-win"
-      ],
-      "tier": 2,
-      "tier_reason": "對解碼後畫面做光流補幀",
-      "osv": {
-        "queries": []
-      }
-    },
-    {
       "id": "win-client-openxr-loader",
       "name": "OpenXR loader＋jsoncpp（vcpkg，只有 --openxr 建置）",
       "kind": "system-lib",

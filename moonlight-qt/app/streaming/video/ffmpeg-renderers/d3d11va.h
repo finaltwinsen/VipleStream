@@ -4,11 +4,7 @@
 
 #include <atomic>
 #include <vector>
-#include <queue>
-#include <mutex>
-#include <condition_variable>
-#include <thread>
-#include <string>
+
 #include <d3d11_4.h>
 #include <dxgi1_6.h>
 
@@ -159,21 +155,10 @@ private:
     // Only index 0 is valid if !m_BindDecoderOutputTextures
     std::vector<std::array<Microsoft::WRL::ComPtr<ID3D11ShaderResourceView>, 2>> m_VideoTextureResourceViews;
 
-    // VipleStream: Frame interpolation (lazy-init in renderFrame)
-    // Tier 0: NvOFFRUC (NVIDIA hardware optical flow)
-    class NvOFRUCWrapper* m_FRUC = nullptr;
-    // Tier 1: any IFRUCBackend implementation (Generic compute shader,
-    // or server-assisted). Name kept as m_GenericFRUC for minimal diff — the
-    // backend concrete type is chosen at initFRUC() time per
-    // prefs->frucBackend.
-    class IFRUCBackend* m_GenericFRUC = nullptr;
-    // §FLAT-FRUC-SRV：m_GenericFRUC 是 server 協力補幀時，同一顆物件的具體型別（不擁有；跟 m_GenericFRUC 一起清掉）
+    // VipleStream: server-assisted frame interpolation (lazy-init in renderFrame)
     class SrvAssistFRUC* m_SrvFruc = nullptr;
     uint32_t m_SrvLastFrameNumber = 0;
     bool m_SrvHaveLast = false;
-    int m_SrvFramesSeen = 0;
-    uint64_t m_SrvInitTimeMs = 0;
-    bool m_SrvGotAnyVector = false;
     SrvWarp::Rect m_SrvLoggedRect;  // §FRUC-VIDEO-RECT：上次寫進 log 的影片範圍（變了才寫）
     // §FRUC-SRV-3X：D3D11 主機協力三倍狀態
     bool m_SrvTripleRequested = false;   // 這一場的畫面 fps 與設定原本決定用 3x
@@ -197,11 +182,10 @@ private:
     bool m_FrucGotVector = false;
     bool m_FrucUsedVectors = false;
     double m_FrucWarpMs = 0.0;
-    // §REVIEW-1119：上面兩個指標只給繪製執行緒用。解碼執行緒的統計浮層（isFRUCActive／getFRUCBackendName）
-    // 不拿繪製鎖，改讀這兩份原子副本：初始化完全成功才寫入，解構時先清掉再 delete。
+    // §REVIEW-1119：m_SrvFruc 只給繪製執行緒用。解碼執行緒的統計浮層（isFRUCActive／getFRUCBackendName）
+    // 不拿繪製鎖，改讀這份原子副本：初始化完全成功才寫入，解構時先清掉再 delete。
     mutable SDL_SpinLock m_FrucPubLock = 0;
-    std::atomic<class NvOFRUCWrapper*> m_FRUCPub{nullptr};
-    std::atomic<class IFRUCBackend*> m_GenericFRUCPub{nullptr};
+    std::atomic<class SrvAssistFRUC*> m_SrvFrucPub{nullptr};
 
     bool m_FRUCLastFrameInterpolated = false;
     int  m_FRUCLastFrameInterpCount = 0;  // §FRUC-SRV-3X：這一幀實際 Present 的補幀張數（三倍=2）
@@ -224,13 +208,9 @@ private:
     uint32_t m_FrucStatLogCount = 0;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_FRUCBlitVertexBuffer;
     void blitFRUCTexture(ID3D11ShaderResourceView* srv);
-    bool initFRUC(); // Lazy-init: try NvOFFRUC, fall back to GenericFRUC
-    bool fallbackSrvToGeneric();
-    // §FLAT-FRUC-SRV-AUTO：停用後再試（主機恢復或 client 條件解除時重建 SrvAssistFRUC）
-    bool retrySrvAssist();
-    // §FRUC-SRV-3X：主機協力三倍／退回一般補幀時的主機幀率與動態降級
+    bool initFRUC();  // Lazy-init: server-assisted interpolation
+    // §FRUC-SRV-3X：三倍與兩倍之間切換時的主機幀率基準與動態降級
     int  srvDesiredRatio();
-    void requestSrvFpsForRatio(bool tripleActive, const char* why);
     void resetSrvTripleState();
     void restartSrvTripleStats();
     void dropSrvTriple(const char* when);
@@ -316,44 +296,5 @@ private:
     void pollUpscaleTimer();
 
     AVBufferRef* m_HwDeviceContext;
-
-    // §B-DUMP-D3D11 2026-05-07 — diagnostic frame dump that reads the
-    // actual swapchain backbuffer (post-FRUC composite, immediately
-    // before Present()) and saves to BMP via writer thread.  This gives
-    // the EXACT same pixels the user sees on screen, unlike gdigrab
-    // which has compositor / fullscreen / sync issues.
-    //
-    // Triggered by env VIPLE_RENDERER_DUMP_DIR.  Same suffix-naming as
-    // VkFruc §B-DUMP — frame_NNNN.bmp sequential, directory pre-created.
-    bool           m_FrameDumpEnabled       = false;
-    std::string    m_FrameDumpDir;
-    int            m_FrameDumpFramesTotal   = 30;
-    int64_t        m_FrameDumpDelayMs       = 8000;
-    int64_t        m_FrameDumpSessionStartMs = 0;
-    int            m_FrameDumpFramesQueued  = 0;
-    int            m_FrameDumpFramesWritten = 0;
-    bool           m_FrameDumpStarted       = false;
-    bool           m_FrameDumpDoneLogged    = false;
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_FrameDumpStaging;
-    DXGI_FORMAT    m_FrameDumpStagingFormat = DXGI_FORMAT_UNKNOWN;
-    bool           m_FrameDumpSwizzleBR     = false;  // true if format is BGRA → swap R/B for stbi
-    struct FrameDumpJob {
-        std::vector<uint8_t> rgba;  // pre-swizzled BGRA->RGBA, ready for stbi
-        uint32_t width = 0, height = 0;
-        std::string path;
-    };
-    std::thread                    m_FrameDumpWriterThread;
-    std::mutex                     m_FrameDumpQueueMutex;
-    std::condition_variable        m_FrameDumpQueueCv;
-    std::queue<FrameDumpJob>       m_FrameDumpQueue;
-    std::atomic<bool>              m_FrameDumpStop{false};
-    static constexpr size_t        kFrameDumpQueueCap = 30;
-    void initFrameDump();
-    void teardownFrameDump();
-    // Reads backbuffer pixels (BGRA8) → swizzles → pushes to writer queue.
-    // Called BEFORE each m_SwapChain->Present() so the staging copy
-    // happens while command buffer's writes are visible.  No-op when
-    // dump disabled or warmup not elapsed or quota reached.
-    void dumpBackbufferIfActive(const char* slotLabel);
 };
 

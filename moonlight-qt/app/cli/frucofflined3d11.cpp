@@ -3,8 +3,7 @@
 //   VipleStream.exe fruc-offline d3d11 <seq_dir> <out_dir> <backend> <adapter> [shader_dir] [cell_log2]
 //     seq_dir ：120 fps 真值序列（PNG，依檔名排序）。只把偶數張當「串流收到的 60 fps」餵進後端，
 //               補出來的那張跟奇數張（真值）比——drop-and-reconstruct（指標在 scripts/benchmark 算）。
-//     backend ：generic_q／generic_b／generic_p（Generic 三種品質）、nvof、
-//               srv（server 協力、內插）、srvll（server 協力、外推）、
+//     backend ：srv（server 協力、內插）、srvll（server 協力、外推）、
 //               srvconf（同上，但依殘差／向量信心在單幀層級改用「重複上一張」）、blend（零向量的 srv＝平均，當對照組）
 //     adapter ：intel／nvidia／amd／default（決定在哪張 GPU 上量 client 的 GPU 時間）
 //     shader_dir：srv／srvll 用的 server shader（flat_mv_cs.hlsl）所在目錄。向量在同一張 GPU 上用 server 的同一份 shader
@@ -36,9 +35,6 @@
 #include <cstdio>
 #include <vector>
 
-#include "settings/streamingpreferences.h"
-#include "streaming/video/ffmpeg-renderers/genericfruc.h"
-#include "streaming/video/ffmpeg-renderers/nvofruc.h"
 #include "streaming/video/ffmpeg-renderers/srvfruc.h"
 #include "streaming/video/flatmvwire.h"
 
@@ -288,30 +284,16 @@ int runFrucOfflineD3D11(const QStringList& a)
     if (!makeDevice(adapter, g)) { fprintf(stderr, "[fruc-d3d11] no adapter '%s'\n", qPrintable(adapter)); return 4; }
     fprintf(stderr, "[fruc-d3d11] adapter: %s (vendor 0x%04x) %dx%d backend=%s frames=%d\n", g.name.c_str(), g.vendor, W, H, qPrintable(backend), (int)files.size());
 
-    IFRUCBackend* fb = nullptr;
-    NvOFRUCWrapper* nv = nullptr;
-    SrvAssistFRUC* srv = nullptr;
-    bool extrap = false;
-    if (backend.startsWith("generic")) {
-        auto* gen = new GenericFRUC();
-        gen->setQualityLevel(backend == "generic_q" ? 0 : backend == "generic_p" ? 2 : 1);
-        if (!gen->initialize(g.dev.Get(), W, H)) { fprintf(stderr, "init failed\n"); return 5; }
-        fb = gen;
-    } else if (backend == "nvof") {
-        nv = new NvOFRUCWrapper();
-        if (!nv->initialize(g.dev.Get(), W, H)) { fprintf(stderr, "init failed\n"); return 5; }
-    } else if (backend == "srv" || backend == "srvll" || backend == "srvconf" || backend == "blend") {
-        extrap = backend == "srvll";
-        srv = new SrvAssistFRUC(extrap ? SrvAssistFRUC::Mode::Extrap : SrvAssistFRUC::Mode::Interp);
-        if (!srv->initialize(g.dev.Get(), W, H)) { fprintf(stderr, "init failed\n"); return 5; }
-        fb = srv;
-    } else {
-        fprintf(stderr, "unknown backend\n");
+    if (backend != "srv" && backend != "srvll" && backend != "srvconf" && backend != "blend") {
+        fprintf(stderr, "unknown backend '%s' (srv, srvll, srvconf, blend)\n", qPrintable(backend));
         return 6;
     }
+    const bool extrap = backend == "srvll";
+    SrvAssistFRUC fruc(extrap ? SrvAssistFRUC::Mode::Extrap : SrvAssistFRUC::Mode::Interp);
+    if (!fruc.initialize(g.dev.Get(), W, H)) { fprintf(stderr, "init failed\n"); return 5; }
 
     ServerMv smv;
-    const bool needMv = (backend == "srv" || backend == "srvll" || backend == "srvconf");
+    const bool needMv = backend != "blend";
     const int cellLog2 = a.size() > 8 ? (std::clamp)(a[8].toInt(), 3, 5) : 4;  // 第 9 個參數：網格（3＝8 px、4＝16 px、5＝32 px）
     if (needMv && (shaderDir.isEmpty() || !smv.init(g.dev.Get(), g.ctx.Get(), shaderDir, W, H, cellLog2))) {
         fprintf(stderr, "[fruc-d3d11] server shader init failed (shader_dir=%s)\n", qPrintable(shaderDir));
@@ -421,28 +403,19 @@ int runFrucOfflineD3D11(const QStringList& a)
             }
         }
         // client：畫進後端的貼圖
-        ComPtr<ID3D11Resource> rt;
-        if (nv) nv->getCurrentRenderRTV()->GetResource(&rt); else fb->getRenderRTV()->GetResource(&rt);
-        ComPtr<ID3D11Texture2D> rt2;
-        rt.As(&rt2);
-        upload(g, img, rt2.Get());
-        if (srv) {
-            srv->setRepeatMode(backend == "srvconf" && r_lowconf ? 2 : 0);
-            srv->setField(haveVec ? xy.data() : nullptr, smv.gw, smv.gh, (float)(1 << smv.cellLog2));
-        }
+        upload(g, img, fruc.getRenderTexture());
+        fruc.setRepeatMode(backend == "srvconf" && r_lowconf ? 2 : 0);
+        fruc.setField(haveVec ? xy.data() : nullptr, smv.gw, smv.gh, (float)(1 << smv.cellLog2));
         const auto c0 = std::chrono::steady_clock::now();
         tClient.begin(g.ctx.Get());
-        const bool has = nv ? nv->submitFrame(g.ctx.Get(), i / 60.0) : fb->submitFrame(g.ctx.Get(), i * 1000.0 / 60.0);
+        const bool has = fruc.submitFrame(g.ctx.Get(), i * 1000.0 / 60.0);
         const double clientMs = tClient.end(g.ctx.Get());
         const double cpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
         if (has) {
             // 內插：補的是 i−1（上一張 i−2 與這一張 i 之間）；外推：補的是 i+1
             const int gtIdx = extrap ? i + 1 : i - 1;
             if (gtIdx >= 0 && gtIdx < files.size()) {
-                ID3D11Texture2D* out = nv ? nv->getOutputTexture() : fb->getOutputTexture();
-                if (nv) nv->acquireOutputMutex();
-                saveTex(g, out, W, H, QDir(outDir).filePath(QString("f%1.png").arg(gtIdx, 5, 10, QChar('0'))));
-                if (nv) nv->releaseOutputMutex();
+                saveTex(g, fruc.getOutputTexture(), W, H, QDir(outDir).filePath(QString("f%1.png").arg(gtIdx, 5, 10, QChar('0'))));
                 QJsonObject r;
                 r["gt"] = gtIdx;
                 r["client_gpu_ms"] = clientMs;

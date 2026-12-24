@@ -13,18 +13,12 @@
 #include <SDL_syswm.h>
 
 #include <dwmapi.h>
-#include <direct.h>  // §B-DUMP-D3D11: _mkdir for dump directory tree
-#include <chrono>
 #include <cstring>          // §FRUC-SRV-3X：resetSrvTripleState 的 memset
 #include <algorithm>         // §PERF-R3（2026-11-26）：std::nth_element
 #include <initializer_list>
+#include <mutex>
+#include <string>
 
-// §B-DUMP-D3D11: stb_image_write for BMP output (matching VkFruc §B-DUMP).
-// IMPLEMENTATION already defined by vkfruc.cpp's TU; here we just use the
-// declarations.  Link path satisfied at app scope.
-#include "stb_image_write.h"
-#include "nvofruc.h"
-#include "genericfruc.h"
 #include "srvfruc.h"
 #include "../flatmvstore.h"
 #include "../flatmvwire.h"
@@ -217,290 +211,16 @@ void D3D11VARenderer::drainLatencyTokens()
     }
 }
 
-// §B-DUMP-D3D11 2026-05-07 — in-renderer dump of swapchain backbuffer.
-// Triggered by VIPLE_RENDERER_DUMP_DIR env var.  Writes BMP captured
-// from the EXACT pixels that go to the screen (post-FRUC composite,
-// before Present()), avoiding gdigrab's compositor / fullscreen / sync
-// issues that produced duplicate captured frames.
-void D3D11VARenderer::initFrameDump()
-{
-    QByteArray dirEnv = qgetenv("VIPLE_RENDERER_DUMP_DIR");
-    if (dirEnv.isEmpty()) {
-        m_FrameDumpEnabled = false;
-        return;
-    }
-    m_FrameDumpDir = dirEnv.constData();
-    int n = qEnvironmentVariableIntValue("VIPLE_RENDERER_DUMP_FRAMES");
-    if (n > 0) m_FrameDumpFramesTotal = n;
-    // §REVIEW-1215 R059：qEnvironmentVariableIntValue() 未設定時也回 0，要用 ok 區分，否則會把 8000ms 暖機延遲蓋成 0。
-    bool delayOk = false;
-    int delay = qEnvironmentVariableIntValue("VIPLE_RENDERER_DUMP_DELAY_MS", &delayOk);
-    if (delayOk && delay >= 0) m_FrameDumpDelayMs = delay;
-    using namespace std::chrono;
-    m_FrameDumpSessionStartMs = duration_cast<milliseconds>(
-        steady_clock::now().time_since_epoch()).count();
-
-    // mkdir tolerating existence
-    _mkdir(m_FrameDumpDir.c_str());
-
-    // Query actual backbuffer format/dimensions so staging matches.
-    // Swapchain may be R8G8B8A8 (typical 8bit) or R10G10B10A2 (HDR 10bit);
-    // CopyResource requires matching format.
-    DXGI_SWAP_CHAIN_DESC1 sc = {};
-    if (m_SwapChain) {
-        m_SwapChain->GetDesc1(&sc);
-    }
-    DXGI_FORMAT bbFormat = sc.Format;
-    UINT bbWidth  = sc.Width  ? sc.Width  : (UINT)m_DisplayWidth;
-    UINT bbHeight = sc.Height ? sc.Height : (UINT)m_DisplayHeight;
-
-    // For BMP output we need 8-bit BGRA or RGBA.  R10G10B10A2 isn't
-    // directly representable; downgrade to R8G8B8A8 staging and let
-    // CopyResource fail if mismatch (we'll skip dump for 10-bit).
-    bool fmtIs10Bit = (bbFormat == DXGI_FORMAT_R10G10B10A2_UNORM ||
-                       bbFormat == DXGI_FORMAT_R10G10B10A2_TYPELESS);
-    if (fmtIs10Bit) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-D3D11-DUMP] swapchain is 10-bit (format=%d) — dump not supported, disabling",
-                    (int)bbFormat);
-        return;
-    }
-    m_FrameDumpStagingFormat = bbFormat;
-    // R8G8B8A8 = bytes [R G B A], no swizzle for stbi.
-    // B8G8R8A8 = bytes [B G R A], need swap.
-    m_FrameDumpSwizzleBR = (bbFormat == DXGI_FORMAT_B8G8R8A8_UNORM ||
-                            bbFormat == DXGI_FORMAT_B8G8R8A8_TYPELESS ||
-                            bbFormat == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
-
-    // Allocate staging texture matching backbuffer.
-    D3D11_TEXTURE2D_DESC desc = {};
-    desc.Width            = bbWidth;
-    desc.Height           = bbHeight;
-    desc.MipLevels        = 1;
-    desc.ArraySize        = 1;
-    desc.Format           = bbFormat;
-    desc.SampleDesc.Count = 1;
-    desc.Usage            = D3D11_USAGE_STAGING;
-    desc.CPUAccessFlags   = D3D11_CPU_ACCESS_READ;
-    HRESULT hr = m_RenderDevice->CreateTexture2D(&desc, nullptr, m_FrameDumpStaging.ReleaseAndGetAddressOf());
-    if (FAILED(hr)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-D3D11-DUMP] CreateTexture2D staging (format=%d %ux%u) failed hr=0x%x — disabling dump",
-                    (int)bbFormat, bbWidth, bbHeight, hr);
-        return;
-    }
-
-    // Spawn writer thread
-    m_FrameDumpStop.store(false, std::memory_order_release);
-    m_FrameDumpWriterThread = std::thread([this]() {
-        for (;;) {
-            FrameDumpJob job;
-            {
-                std::unique_lock<std::mutex> lk(m_FrameDumpQueueMutex);
-                m_FrameDumpQueueCv.wait(lk, [&] {
-                    return !m_FrameDumpQueue.empty()
-                        || m_FrameDumpStop.load(std::memory_order_acquire);
-                });
-                if (m_FrameDumpQueue.empty()) break;
-                job = std::move(m_FrameDumpQueue.front());
-                m_FrameDumpQueue.pop();
-            }
-            int rc = stbi_write_bmp(job.path.c_str(),
-                                    (int)job.width, (int)job.height, 4,
-                                    job.rgba.data());
-            if (rc == 0) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-D3D11-DUMP] stbi_write_bmp failed for %s",
-                            job.path.c_str());
-            } else {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-D3D11-DUMP] wrote %s",
-                            job.path.c_str());
-            }
-            ++m_FrameDumpFramesWritten;
-        }
-    });
-
-    m_FrameDumpEnabled = true;
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-D3D11-DUMP] enabled — dir='%s' frames=%d delay=%lldms format=BMP "
-                "(staging %dx%d BGRA8 = %d MB)",
-                m_FrameDumpDir.c_str(), m_FrameDumpFramesTotal,
-                (long long)m_FrameDumpDelayMs,
-                m_DisplayWidth, m_DisplayHeight,
-                (m_DisplayWidth * m_DisplayHeight * 4) / (1024 * 1024));
-}
-
-void D3D11VARenderer::teardownFrameDump()
-{
-    if (m_FrameDumpWriterThread.joinable()) {
-        {
-            // §REVIEW-1119：wait 的條件要在同一把 mutex 底下改。沒鎖就 notify，寫檔執行緒可能已經看過停止旗標是 false、還沒睡進 wait，喚醒會漏掉，join 就停住。
-            std::lock_guard<std::mutex> lk(m_FrameDumpQueueMutex);
-            m_FrameDumpStop.store(true, std::memory_order_release);
-        }
-        m_FrameDumpQueueCv.notify_all();
-        m_FrameDumpWriterThread.join();
-    }
-    m_FrameDumpStaging.Reset();
-    m_FrameDumpEnabled = false;
-}
-
-void D3D11VARenderer::dumpBackbufferIfActive(const char* slotLabel)
-{
-    if (!m_FrameDumpEnabled) return;
-    if (m_FrameDumpFramesQueued >= m_FrameDumpFramesTotal) return;
-
-    using namespace std::chrono;
-    int64_t nowMs = duration_cast<milliseconds>(
-        steady_clock::now().time_since_epoch()).count();
-    if (nowMs - m_FrameDumpSessionStartMs < m_FrameDumpDelayMs) return;
-
-    // Get backbuffer (texture index 0 of swapchain).
-    ComPtr<ID3D11Texture2D> backbuffer;
-    HRESULT hr = m_SwapChain->GetBuffer(0, IID_PPV_ARGS(&backbuffer));
-    if (FAILED(hr)) return;
-
-    // §REVIEW-1119：縮放後 staging 還是舊尺寸。CopyResource 對不上是靜默無效，接著 Map 會把沒寫過的內容存成 BMP。
-    // 只在尺寸或格式變了才重建；正常傾印不多配置。10-bit 本來就不支援。
-    if (!m_FrameDumpStaging) {
-        return;
-    }
-    D3D11_TEXTURE2D_DESC bbDesc = {};
-    backbuffer->GetDesc(&bbDesc);
-    if (bbDesc.Format == DXGI_FORMAT_R10G10B10A2_UNORM ||
-            bbDesc.Format == DXGI_FORMAT_R10G10B10A2_TYPELESS ||
-            bbDesc.Width == 0 || bbDesc.Height == 0) {
-        return;
-    }
-    D3D11_TEXTURE2D_DESC stDesc = {};
-    m_FrameDumpStaging->GetDesc(&stDesc);
-    if (bbDesc.Width != stDesc.Width || bbDesc.Height != stDesc.Height || bbDesc.Format != stDesc.Format) {
-        D3D11_TEXTURE2D_DESC desc = {};
-        desc.Width = bbDesc.Width;
-        desc.Height = bbDesc.Height;
-        desc.MipLevels = 1;
-        desc.ArraySize = 1;
-        desc.Format = bbDesc.Format;
-        desc.SampleDesc.Count = 1;
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        ComPtr<ID3D11Texture2D> staging;
-        hr = m_RenderDevice->CreateTexture2D(&desc, nullptr, &staging);
-        if (FAILED(hr)) {
-            return;
-        }
-        m_FrameDumpStaging = std::move(staging);
-        m_FrameDumpStagingFormat = bbDesc.Format;
-        m_FrameDumpSwizzleBR = (bbDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
-                                bbDesc.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS ||
-                                bbDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
-    }
-
-    // Copy backbuffer → staging.  CopyResource is on the render device
-    // context (graphics queue).  m_FrameDumpStaging is sized to display.
-    m_RenderDeviceContext->CopyResource(m_FrameDumpStaging.Get(), backbuffer.Get());
-
-    // Map staging
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    hr = m_RenderDeviceContext->Map(m_FrameDumpStaging.Get(), 0,
-                                    D3D11_MAP_READ, 0, &mapped);
-    if (FAILED(hr)) return;
-
-    // Backpressure: skip if writer queue full.
-    {
-        std::lock_guard<std::mutex> lk(m_FrameDumpQueueMutex);
-        if (m_FrameDumpQueue.size() >= kFrameDumpQueueCap) {
-            m_RenderDeviceContext->Unmap(m_FrameDumpStaging.Get(), 0);
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-D3D11-DUMP] queue full (%zu) — dropping frame",
-                m_FrameDumpQueue.size());
-            return;
-        }
-    }
-
-    // Build job from mapped pixels.  Use staging dimensions (== swapchain
-    // size, may differ from m_DisplayWidth in resized window cases).
-    m_FrameDumpStaging->GetDesc(&stDesc);
-    FrameDumpJob job;
-    job.width  = stDesc.Width;
-    job.height = stDesc.Height;
-    job.rgba.resize((size_t)job.width * job.height * 4);
-    const uint8_t* src = (const uint8_t*)mapped.pData;
-    uint8_t* dst = job.rgba.data();
-    if (m_FrameDumpSwizzleBR) {
-        // BGRA backbuffer → swap R/B to RGBA for stbi_write_bmp.
-        for (uint32_t y = 0; y < job.height; ++y) {
-            const uint8_t* srcRow = src + y * mapped.RowPitch;
-            uint8_t* dstRow = dst + y * job.width * 4;
-            for (uint32_t x = 0; x < job.width; ++x) {
-                dstRow[x*4 + 0] = srcRow[x*4 + 2];  // R <- B
-                dstRow[x*4 + 1] = srcRow[x*4 + 1];  // G
-                dstRow[x*4 + 2] = srcRow[x*4 + 0];  // B <- R
-                dstRow[x*4 + 3] = 0xFF;
-            }
-        }
-    } else {
-        // RGBA backbuffer → straight copy (stbi expects RGBA).
-        for (uint32_t y = 0; y < job.height; ++y) {
-            memcpy(dst + y * job.width * 4,
-                   src + y * mapped.RowPitch,
-                   (size_t)job.width * 4);
-        }
-    }
-    m_RenderDeviceContext->Unmap(m_FrameDumpStaging.Get(), 0);
-
-    // Path
-    char nbuf[512];
-    snprintf(nbuf, sizeof(nbuf), "%s/frame_%04d_%s.bmp",
-             m_FrameDumpDir.c_str(), m_FrameDumpFramesQueued,
-             slotLabel ? slotLabel : "any");
-    job.path = nbuf;
-
-    // Push to writer queue
-    {
-        std::lock_guard<std::mutex> lk(m_FrameDumpQueueMutex);
-        m_FrameDumpQueue.push(std::move(job));
-    }
-    m_FrameDumpQueueCv.notify_one();
-
-    if (!m_FrameDumpStarted) {
-        m_FrameDumpStarted = true;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-D3D11-DUMP] capture started (elapsed %lldms ≥ delay %lldms)",
-            (long long)(nowMs - m_FrameDumpSessionStartMs),
-            (long long)m_FrameDumpDelayMs);
-    }
-
-    ++m_FrameDumpFramesQueued;
-
-    if (m_FrameDumpFramesQueued == m_FrameDumpFramesTotal && !m_FrameDumpDoneLogged) {
-        m_FrameDumpDoneLogged = true;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-D3D11-DUMP] capture complete — %d frames queued",
-            m_FrameDumpFramesQueued);
-    }
-}
-
 D3D11VARenderer::~D3D11VARenderer()
 {
-    // §B-DUMP-D3D11: tear down dump first (joins writer thread, frees staging).
-    teardownFrameDump();
-
     // VipleStream: Cleanup FRUC
     SDL_AtomicLock(&m_FrucPubLock);
-    m_FRUCPub.store(nullptr);         // §REVIEW-1119：先收回給其他執行緒看的副本
-    m_GenericFRUCPub.store(nullptr);
+    m_SrvFrucPub.store(nullptr);         // §REVIEW-1119：先收回給其他執行緒看的副本
     SDL_AtomicUnlock(&m_FrucPubLock);
-    if (m_FRUC) {
-        delete m_FRUC;
-        m_FRUC = nullptr;
+    if (m_SrvFruc) {
+        delete m_SrvFruc;
+        m_SrvFruc = nullptr;
     }
-    if (m_GenericFRUC) {
-        delete m_GenericFRUC;
-        m_GenericFRUC = nullptr;
-    }
-    m_SrvFruc = nullptr;
 
     if (m_FrameLatencyWaitableObject) {
         CloseHandle(m_FrameLatencyWaitableObject);
@@ -1372,11 +1092,6 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
         return false;
     }
 
-    // §B-DUMP-D3D11: best-effort init.  No-op if VIPLE_RENDERER_DUMP_DIR
-    // env var unset.  Must be after m_DisplayWidth/Height are set + render
-    // device + swapchain are created.
-    initFrameDump();
-
     return true;
 }
 
@@ -1718,20 +1433,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
 
     // `frameLate` latches when the sustained gap exceeds 2.5x expected.
     // 10-frame warm-up stays to avoid tripping during decoder init.
-    bool frameLate = (m_RenderFrameCount > 10) && (gapAvg > expectedMs * 2.5);
-
-    // §B-DUMP-BYPASS 2026-05-07 — when bypass-budget env is set (for ML
-    // diagnostic dump comparison), force-disable the late-frame skip so
-    // interp Present ALWAYS happens.  Without this, slow ML inference
-    // (e.g. an ML backend at 87ms) keeps gapAvg > 2.5× expected → continuous
-    // skip → BMP dump shows fewer interp frames than real frames, which
-    // defeats the diagnostic purpose.  Trade: visual stutter is worse,
-    // but user gets to SEE what each ML backend actually produces.
-    static const bool s_bypassBudget =
-        qEnvironmentVariableIntValue("VIPLE_FRUC_BYPASS_BUDGET") != 0;
-    if (s_bypassBudget) {
-        frameLate = false;
-    }
+    const bool frameLate = (m_RenderFrameCount > 10) && (gapAvg > expectedMs * 2.5);
 
     // VipleStream: Check connection quality (3C — pause FRUC on poor connection)
     bool connectionPoor = false;
@@ -1741,9 +1443,9 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
 
     // VipleStream: FRUC skip path — late frame or poor connection
     // Skip interpolation to reduce latency: present real frame ASAP
-    if ((frameLate || connectionPoor) && m_GenericFRUC && m_GenericFRUC->isInitialized() && interpolate) {
+    if ((frameLate || connectionPoor) && m_SrvFruc && m_SrvFruc->isInitialized() && interpolate) {
         // Render to FRUC texture (updates internal state for next frame)
-        ID3D11RenderTargetView* gfrucRTV = m_GenericFRUC->getRenderRTV();
+        ID3D11RenderTargetView* gfrucRTV = m_SrvFruc->getRenderRTV();
         m_RenderDeviceContext->OMSetRenderTargets(1, &gfrucRTV, nullptr);
         m_RenderDeviceContext->ClearRenderTargetView(gfrucRTV, clearColor);
         setViewport(m_FrucTextureWidth, m_FrucTextureHeight);
@@ -1751,21 +1453,20 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
 
         m_FrucQueueGuard.clearWindow();  // §REVIEW-1224 P6-1：這張只送一張、不等更新，不能拿來看平常值
 
-        // Skip ME/warp, just update prev frame
+        // Skip warp, just update prev frame
         srvFeed(false);  // §FLAT-FRUC-SRV：記下幀號（連續性）
-        m_GenericFRUC->skipFrame(m_RenderDeviceContext.Get());
+        m_SrvFruc->skipFrame(m_RenderDeviceContext.Get());
         m_FRUCLastFrameInterpolated = false;
         m_FrucSkipCount++;
 
         // Blit real frame directly to swapchain, present immediately (no V-sync)
         m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
         setViewport(m_DisplayWidth, m_DisplayHeight);
-        blitFRUCTexture(m_GenericFRUC->getLastRenderSRV());
+        blitFRUCTexture(m_SrvFruc->getLastRenderSRV());
         for (int i = 0; i < Overlay::OverlayMax; i++) {
             renderOverlay((Overlay::OverlayType)i);
         }
         {
-            dumpBackbufferIfActive("real");  // §B-DUMP-D3D11
             LARGE_INTEGER pBegin, pEnd;
             QueryPerformanceCounter(&pBegin);
             hr = m_SwapChain->Present(0, m_AllowTearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
@@ -1774,92 +1475,8 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             m_PresentRealTotal++;
         }
     }
-    // VipleStream FRUC path (Tier 0: NvOFFRUC — NVIDIA hardware optical flow)
-    else if (m_FRUC && m_FRUC->isInitialized() && interpolate) {
-        // Render video directly into FRUC's registered render texture
-        ID3D11RenderTargetView* frucRTV = m_FRUC->getCurrentRenderRTV();
-        m_RenderDeviceContext->OMSetRenderTargets(1, &frucRTV, nullptr);
-        m_RenderDeviceContext->ClearRenderTargetView(frucRTV, clearColor);
-        setViewport(m_FrucTextureWidth, m_FrucTextureHeight);
-        renderVideo(frame);
-
-        // VipleStream v1.2.56: pass timestamp in SECONDS to NvOFRUCWrapper.
-        // NvOFFRUC SDK samples use seconds as the `nTimeStamp` unit; our
-        // previous ms value (SDL_GetTicks) gave NvOF inputs like 12345.0
-        // and 12362.0 — delta interpreted as 17 seconds, which likely
-        // triggered NvOFFRUC's "too much time between frames, repeat
-        // instead of interpolate" safeguard and explained the observed
-        // bRepeat=1 on every non-initial frame at 4K on RTX A1000.
-        double frameTimestampSec = static_cast<double>(SDL_GetTicks()) / 1000.0;
-        bool hasInterp = m_FRUC->submitFrame(m_RenderDeviceContext.Get(), frameTimestampSec);
-        // §REVIEW-1103：晚到／連線差時原本只有 GenericFRUC 會跳過補幀，NvOFFRUC 照樣多 Present 一張補幀
-        //（而且是 V-sync），反而加延遲。NvOF 仍照常 submit（保持它的參考幀連續），只是不顯示補幀、
-        // 真實幀改成立即 Present，與 GenericFRUC 的跳過路徑一致。
-        const bool nvofSkipInterp = frameLate || connectionPoor;
-        if (nvofSkipInterp) {
-            m_FrucSkipCount++;
-        }
-        hasInterp = hasInterp && !nvofSkipInterp;
-
-        // Present interpolated frame first (if available)
-        // VipleStream v1.2.56: removed WaitForSingleObjectEx(latency) stall
-        // between interp/real Presents — see Generic path below for
-        // rationale. Same regression: the wait was eating a full refresh
-        // interval per real frame, halving achievable real fps at 4K120.
-        if (hasInterp) {
-            m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
-            setViewport(m_DisplayWidth, m_DisplayHeight);
-            m_FRUC->acquireOutputMutex();
-            blitFRUCTexture(m_FRUC->getOutputSRV());
-            m_FRUC->releaseOutputMutex();
-            for (int i = 0; i < Overlay::OverlayMax; i++) {
-                renderOverlay((Overlay::OverlayType)i);
-            }
-            // FRUC: Present interpolated frame with V-sync
-            {
-                dumpBackbufferIfActive("interp");  // §B-DUMP-D3D11
-                LARGE_INTEGER pBegin, pEnd;
-                QueryPerformanceCounter(&pBegin);
-                hr = m_SwapChain->Present(1, 0);
-                QueryPerformanceCounter(&pEnd);
-                recordPresent(m_PresentInterp, pBegin, pEnd);
-                m_PresentInterpTotal++;
-            }
-            if (FAILED(hr)) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                             "[VIPLE-FRUC] Present(interp) failed: %x", hr);
-                if (m_DecodeDevice == m_RenderDevice) unlockContext(this);
-                SDL_Event event;
-                event.type = SDL_RENDER_DEVICE_RESET;
-                SDL_PushEvent(&event);
-                return;
-            }
-            m_FRUCLastFrameInterpolated = true;  // §REVIEW-1215 R059：補幀確定 Present 成功才計數
-            // NO WaitForSingleObjectEx stall here (see Generic path rationale).
-        }
-
-        // Present the real frame - blit from FRUC render texture (no re-render needed)
-        m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
-        setViewport(m_DisplayWidth, m_DisplayHeight);
-        blitFRUCTexture(m_FRUC->getLastRenderSRV());
-        for (int i = 0; i < Overlay::OverlayMax; i++) {
-            renderOverlay((Overlay::OverlayType)i);
-        }
-        // FRUC requires V-sync to pace 2x presents across separate refresh intervals
-        // §REVIEW-1103：跳過補幀時只有一張，照 GenericFRUC 跳過路徑立即 Present（不等 V-sync）
-        {
-            dumpBackbufferIfActive("real");  // §B-DUMP-D3D11
-            LARGE_INTEGER pBegin, pEnd;
-            QueryPerformanceCounter(&pBegin);
-            hr = nvofSkipInterp ? m_SwapChain->Present(0, m_AllowTearing ? DXGI_PRESENT_ALLOW_TEARING : 0)
-                                : m_SwapChain->Present(1, 0);
-            QueryPerformanceCounter(&pEnd);
-            recordPresent(m_PresentReal, pBegin, pEnd);
-            m_PresentRealTotal++;
-        }
-    }
-    // VipleStream FRUC path (Tier 1: GenericFRUC — compute shader, cross-platform)
-    else if (m_GenericFRUC && m_GenericFRUC->isInitialized() && interpolate) {
+    // VipleStream FRUC path (server-assisted interpolation)
+    else if (m_SrvFruc && m_SrvFruc->isInitialized() && interpolate) {
         // §REVIEW-1224 P6-1：網路停一下之後、或主機送得比螢幕快一點點時，送出佇列會墊高而且自己退不回來，之後每一張
         // 都多等好幾格更新。墊高時這一張少送一張補幀（三倍時少第一張），畫面晚出的時間就少一格。
         if (m_FrucPaceDirty.exchange(false)) {
@@ -1873,15 +1490,15 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         const bool wantFewer = m_FrucQueueGuard.observe(queued, static_cast<double>(SDL_GetTicks64()));
         if (wantFewer && m_FrucHold > 1) m_FrucHoldTrips++;  // §REVIEW-1224 P6-2：見 frucHoldRefreshes()
 
-        // Render video into GenericFRUC's render texture (same pattern as NvOFFRUC)
-        ID3D11RenderTargetView* gfrucRTV = m_GenericFRUC->getRenderRTV();
+        // Render video into the server-assisted backend's render texture
+        ID3D11RenderTargetView* gfrucRTV = m_SrvFruc->getRenderRTV();
         m_RenderDeviceContext->OMSetRenderTargets(1, &gfrucRTV, nullptr);
         m_RenderDeviceContext->ClearRenderTargetView(gfrucRTV, clearColor);
         setViewport(m_FrucTextureWidth, m_FrucTextureHeight);
         renderVideo(frame);
 
         // §FLAT-FRUC-SRV：外推模式先顯示真幀、再顯示往前推半格的那張（不多加延遲）
-        const bool srvExtrapOrder = m_SrvFruc && m_SrvFruc->mode() == SrvAssistFRUC::Mode::Extrap;
+        const bool srvExtrapOrder = m_SrvFruc->mode() == SrvAssistFRUC::Mode::Extrap;
         // 真幀（補幀貼圖裡那張）畫到 back buffer 並送出。補幀需要 V-sync，一次更新各亮一張
         LARGE_INTEGER realBlit0 = {}, realBlit1 = {}, realPres1 = {};
         auto presentReal = [&](ID3D11ShaderResourceView* srv, UINT refreshes) {
@@ -1893,7 +1510,6 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 renderOverlay((Overlay::OverlayType)i);
             }
             QueryPerformanceCounter(&realBlit1);
-            dumpBackbufferIfActive("real");  // §B-DUMP-D3D11
             LARGE_INTEGER pBegin;
             QueryPerformanceCounter(&pBegin);
             hr = m_SwapChain->Present(refreshes, 0);
@@ -1903,7 +1519,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         };
         // §REVIEW-1224 P6-2：240 Hz 螢幕、60 張補成 120 時，每張各亮兩格。原本每張都是 Present(1)，後面那張一來前面那張
         // 就下去：補幀亮一格、真幀亮三格，看起來仍像 60 張。最後一張照舊 Present(1)，網路抖動有餘裕可以吸收。
-        const int plannedPresents = (m_SrvFruc && m_SrvTripleRequested && !m_SrvTripleDowngraded) ? 3 : 2;
+        const int plannedPresents = (m_SrvTripleRequested && !m_SrvTripleDowngraded) ? 3 : 2;
         const UINT hold = m_FrucHold = frucHoldRefreshes(plannedPresents, srvExtrapOrder);
         // §REVIEW-1224 P6-5：外推時真幀先送出、再做位移。原本先派位移再畫真幀，顯示卡依序執行，真幀要等位移做完
         // 才畫得到（Intel 內顯約 1.1～1.6 ms，三倍時兩次），而外推本來就不需要等。
@@ -1922,18 +1538,16 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
 
         srvFeed(true);  // §FLAT-FRUC-SRV
         double frameTimestampMs = static_cast<double>(SDL_GetTicks());
-        bool hasInterp = m_GenericFRUC->submitFrame(m_RenderDeviceContext.Get(), frameTimestampMs);
+        bool hasInterp = m_SrvFruc->submitFrame(m_RenderDeviceContext.Get(), frameTimestampMs);
         // §FRUC-SRV-3X：三倍這一幀實際補兩張（Interp1、Interp2）
-        const bool srvTripleFrame = m_SrvFruc && hasInterp && m_SrvFruc->lastInterpCount() >= 2;
+        const bool srvTripleFrame = hasInterp && m_SrvFruc->lastInterpCount() >= 2;
         const bool oneFewer = wantFewer && hasInterp;  // 補幀照算（狀態要連續），只是不送出
         if (oneFewer) m_FrucFewerTotal++;
         m_FrucSubmitCount++;
         // §FLAT-FRUC-SRV：每幀補幀 GPU 時間給浮層（所有後端同一行，方便跟 server 協力比較）
-        FlatMv::noteFrucGpuMs(m_GenericFRUC->getLastMeTimeMs() + m_GenericFRUC->getLastMedianTimeMs() +
-                              m_GenericFRUC->getLastWarpTimeMs());
-        if (m_SrvFruc) {
-            m_FrucWarpMs = m_SrvFruc->getLastWarpTimeMs();
-        }
+        FlatMv::noteFrucGpuMs(m_SrvFruc->getLastMeTimeMs() + m_SrvFruc->getLastMedianTimeMs() +
+                              m_SrvFruc->getLastWarpTimeMs());
+        m_FrucWarpMs = m_SrvFruc->getLastWarpTimeMs();
         // §FRUC-SRV-3X：兩次 srv_warp 的 GPU 時間超過預算時降成 2x，負載回落再升回 3x。等向量的那 2 秒不判斷
         if (FlatMv::interpolationState() == FrucSession::State::Running) {
             updateSrvTripleDowngrade();
@@ -1941,18 +1555,16 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
 
         // Periodic telemetry: FRUC engagement ratio (skip vs submit) + gap avg.
         // A rising skip_ratio means connection/GPU is struggling to keep up.
-        // Per-stage GPU time comes from D3D11 timestamp queries inside
-        // GenericFRUC (EMA of the ME and warp dispatches). Reports in
-        // ms so we can tell at a glance whether additions to either
-        // stage are still in budget.
+        // The warp dispatch time comes from D3D11 timestamp queries inside
+        // SrvAssistFRUC, reported here in ms.
         // §LOGHYG-FRUC-STATS：前一分鐘照舊每 5 秒；之後一切正常（沒有新的 skip）就 30 秒一行，有 skip 立刻回到 5 秒
         if (now - m_FrucLastStatLogMs > 5000 &&
                 (m_FrucStatLogCount < 12 || m_FrucSkipCount != m_FrucLastStatSkip || now - m_FrucLastStatLogMs > 30000)) {
             uint32_t tot = m_FrucSubmitCount + m_FrucSkipCount;
             if (tot > 0) {
-                double me_ms     = m_GenericFRUC ? m_GenericFRUC->getLastMeTimeMs() : 0.0;
-                double median_ms = m_GenericFRUC ? m_GenericFRUC->getLastMedianTimeMs() : 0.0;
-                double warp_ms   = m_GenericFRUC ? m_GenericFRUC->getLastWarpTimeMs() : 0.0;
+                double me_ms     = m_SrvFruc->getLastMeTimeMs();
+                double median_ms = m_SrvFruc->getLastMedianTimeMs();
+                double warp_ms   = m_SrvFruc->getLastWarpTimeMs();
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-FRUC-Stats] submit=%u skip=%u skip_ratio=%.1f%% "
                             "gapAvg=%.0fms (expected=%.0fms) "
@@ -2004,21 +1616,17 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                     continue;
                 }
                 ID3D11ShaderResourceView* srv = nullptr;
-                const char* dumpLabel = "interp";
                 const char* slotName = "interp";
                 if (slot == FrucSrvTriple::PresentSlot::Real) {
-                    srv = m_GenericFRUC->getLastRenderSRV();
-                    dumpLabel = "real";
+                    srv = m_SrvFruc->getLastRenderSRV();
                     slotName = "real";
                 }
                 else if (slot == FrucSrvTriple::PresentSlot::Interp1) {
-                    srv = m_GenericFRUC->getOutputSRV();
-                    dumpLabel = "interp";
+                    srv = m_SrvFruc->getOutputSRV();
                     slotName = "interp1";
                 }
                 else {
                     srv = m_SrvFruc->getOutputSRV2();
-                    dumpLabel = "interp2";
                     slotName = "interp2";
                 }
                 m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
@@ -2030,7 +1638,6 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 for (int o = 0; o < Overlay::OverlayMax; o++) {
                     renderOverlay((Overlay::OverlayType)o);
                 }
-                dumpBackbufferIfActive(dumpLabel);  // §B-DUMP-D3D11
                 LARGE_INTEGER pBegin, pEnd;
                 QueryPerformanceCounter(&pBegin);
                 hr = m_SwapChain->Present(i < pOrd.count - 1 ? hold : 1, 0);
@@ -2077,14 +1684,13 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
             setViewport(m_DisplayWidth, m_DisplayHeight);
             QueryPerformanceCounter(&interpBlit0);
-            blitFRUCTexture(m_GenericFRUC->getOutputSRV());
+            blitFRUCTexture(m_SrvFruc->getOutputSRV());
             for (int i = 0; i < Overlay::OverlayMax; i++) {
                 renderOverlay((Overlay::OverlayType)i);
             }
             QueryPerformanceCounter(&interpBlit1);
             // FRUC: Present interpolated frame with V-sync
             {
-                dumpBackbufferIfActive("interp");  // §B-DUMP-D3D11
                 LARGE_INTEGER pBegin, pEnd;
                 QueryPerformanceCounter(&pBegin);
                 hr = m_SwapChain->Present(hold, 0);
@@ -2108,21 +1714,20 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             // paces correctly and the waitable wait was double-counting.
         }
 
-        // Present the real frame - blit from GenericFRUC's render texture
+        // Present the real frame from the server-assisted backend's render texture
         if (!srvExtrapOrder) {
-            presentReal(m_GenericFRUC->getLastRenderSRV(), 1);
+            presentReal(m_SrvFruc->getLastRenderSRV(), 1);
         }
         // §FLAT-FRUC-SRV：外推模式——真幀之後才顯示外推的那張
         if (hasInterp && srvExtrapOrder && !oneFewer) {
             m_RenderDeviceContext->OMSetRenderTargets(1, m_RenderTargetView.GetAddressOf(), nullptr);
             setViewport(m_DisplayWidth, m_DisplayHeight);
             QueryPerformanceCounter(&interpBlit0);
-            blitFRUCTexture(m_GenericFRUC->getOutputSRV());
+            blitFRUCTexture(m_SrvFruc->getOutputSRV());
             for (int i = 0; i < Overlay::OverlayMax; i++) {
                 renderOverlay((Overlay::OverlayType)i);
             }
             QueryPerformanceCounter(&interpBlit1);
-            dumpBackbufferIfActive("interp");  // §B-DUMP-D3D11
             LARGE_INTEGER pBegin, pEnd;
             QueryPerformanceCounter(&pBegin);
             hr = m_SwapChain->Present(1, 0);
@@ -2167,7 +1772,6 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             drainLatencyTokens();
         }
         {
-            dumpBackbufferIfActive("real");  // §B-DUMP-D3D11
             LARGE_INTEGER pBegin, pEnd;
             QueryPerformanceCounter(&pBegin);
             hr = m_SwapChain->Present(0, flags);
@@ -2185,7 +1789,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     // VipleStream: 5-second periodic Present-rate stats. Independent
     // from [VIPLE-FRUC-Stats] because this code path must also run
     // for non-FRUC ("off") configs and the FRUC skip path — FRUC-Stats
-    // only fires inside the GenericFRUC branch. Buckets are sorted
+    // only fires inside the server-assisted FRUC branch. Buckets are sorted
     // and flushed in-place; cumulative totals persist.
     if (now - m_PresentLastLogMs > 5000) {
         auto flushBucket = [&](PresentBucket& b, const char* label) {
@@ -3371,10 +2975,9 @@ void D3D11VARenderer::growFrucTextures()
     restartSrvTripleStats();  // 補一張要花的時間跟著貼圖大小變，換大小之前量的不能拿來判斷要不要降級
 }
 
-// VipleStream: FRUC init with NvOFFRUC → GenericFRUC fallback chain
+// VipleStream: server-assisted interpolation init
 bool D3D11VARenderer::initFRUC()
 {
-    // Helper: create blit vertex buffer (shared by both backends)
     // §REVIEW-1119：CreateBuffer 失敗仍回傳 true 的話，後面每幀 blit 會綁到空的頂點緩衝。
     auto createBlitVB = [this]() -> bool {
         VERTEX blitVerts[] = {
@@ -3400,19 +3003,7 @@ bool D3D11VARenderer::initFRUC()
         return true;
     };
 
-    // FRUC does 2x Present per input frame. Increase max frame latency from 1 to 2
-    // so the second Present doesn't stall waiting for buffer recycle.
-    // §PERF-1113：上面寫「2」但值從第一版（v1.1.65）就是 3，setInterpolating() 與 v1.2.56 的 4K120 分析
-    // 也都以 3 為前提，所以 3 不是筆誤、是這段註解沒跟上。降到 2 可能少排一格（8～17 ms），但要先用
-    // PresentMon／[VIPLE-PRESENT-Stats] 量過 4K120 不會回到真實幀率減半，這裡不動值。
-    auto boostLatency = [this]() {
-        m_SwapChain->SetMaximumFrameLatency(3);
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] SwapChain max frame latency raised to 3 for 2x Present");
-    };
-
     auto prefs = StreamingPreferences::get(nullptr);
-    bool preferNvidia   = (prefs->frucBackend == StreamingPreferences::FB_NVIDIA_OF);
 
     // Known to TDR-crash at 4K on Intel UHD 630 and similar integrated GPUs: frucTextureSize() caps them at 1080p.
     DXGI_ADAPTER_DESC adapterDesc = {};
@@ -3440,9 +3031,11 @@ bool D3D11VARenderer::initFRUC()
 
     // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀。server 接受了（/launch 回 <VipleStreamFlatFrucSrv>1）才用。
     // 不依賴 NVIDIA：任何 D3D11 GPU 都能跑。
-    // §FRUC-SESSION：呼叫端只在主機答應時才進來，所以建不起來就回 false（改收完整幀率），不再退回下面的一般補幀。
-    // 下面的 NVIDIA 光流與 Generic 已經走不到，之後一起刪。
-    if (FlatMv::expected()) {
+    // §FRUC-SESSION：呼叫端只在主機答應時才進來，所以建不起來就回 false（改收完整幀率）。
+    if (!FlatMv::expected()) {
+        return false;
+    }
+    {
         const auto mode = prefs->frucBackend == StreamingPreferences::FB_SERVER_ASSIST_LL ? SrvAssistFRUC::Mode::Extrap
                                                                                           : SrvAssistFRUC::Mode::Interp;
         auto* srv = new SrvAssistFRUC(mode);
@@ -3455,7 +3048,6 @@ bool D3D11VARenderer::initFRUC()
                         fruW, fruH);
             return false;
         }
-        m_GenericFRUC = srv;
         m_SrvFruc = srv;
         m_SrvHaveLast = false;
         // §FRUC-SRV-3X：倍率與 Vulkan 版一致，用設定＋activeRatioForUiFps 決定 3x／2x。
@@ -3474,7 +3066,7 @@ bool D3D11VARenderer::initFRUC()
         m_EffectiveFrucRatio.store(srvRatio);
         FlatMv::setEffectiveRatio(srvRatio);
         SDL_AtomicLock(&m_FrucPubLock);
-        m_GenericFRUCPub.store(srv);
+        m_SrvFrucPub.store(srv);
         SDL_AtomicUnlock(&m_FrucPubLock);
         m_FrucTextureWidth = (int)fruW;
         m_FrucTextureHeight = (int)fruH;
@@ -3484,147 +3076,6 @@ bool D3D11VARenderer::initFRUC()
                     srvRatio, fruW, fruH, adapterDesc.VendorId);
         return true;
     }
-
-    // 匿名 log（12-21）：AMD 顯示卡的使用者存著 NVIDIA Optical Flow 的偏好，每場都載入 DLL、註冊資源失敗、
-    // 印一行 Error 才退回。不是 NVIDIA 的卡直接跳過（VendorId 讀不到時是 0，照舊去試）。
-    if (preferNvidia && adapterDesc.VendorId != 0 && adapterDesc.VendorId != 0x10de) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] NVIDIA Optical Flow skipped: adapter vendor 0x%04x is not NVIDIA - using Generic",
-                    adapterDesc.VendorId);
-        preferNvidia = false;
-    }
-
-    if (preferNvidia) {
-        // User explicitly requested NVIDIA Optical Flow — try it first
-        // §REVIEW-1119：解碼執行緒的統計浮層不拿繪製鎖就讀 m_FRUC。初始化或頂點緩衝失敗時若成員已指向這顆物件，delete 會釋放後使用。成功後才發布。
-        auto* nv = new NvOFRUCWrapper();
-        if (nv->initialize(m_RenderDevice.Get(), fruW, fruH)) {
-            if (!createBlitVB()) {
-                delete nv;
-                return false;
-            }
-            m_FRUC = nv;
-            m_FRUCPub.store(nv);
-            boostLatency();
-            m_FrucTextureWidth  = (int)fruW;
-            m_FrucTextureHeight = (int)fruH;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] NVIDIA Optical Flow ready: %ux%u (display %dx%d)",
-                        fruW, fruH, m_DisplayWidth, m_DisplayHeight);
-            return true;
-        }
-        delete nv;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] NVIDIA Optical Flow unavailable, falling back to Generic");
-    }
-
-    // §NO-DML（2026-12-14）：DirectML（ONNX RIFE）後端已移除：模型下載點不存在、使用者 12-12 決定整個拿掉。
-    // §NO-RIFE（2026-12-21）：NCNN-Vulkan RIFE 後端已移除：使用者 12-21 決定退場。
-    // 舊設定的 DirectML（2）與 NCNN（3）由 settings/frucbackendmigrate.h 轉成其他方式。
-
-    // Default: GenericFRUC (D3D11 compute shader — low latency, cross-platform)
-    auto* gen = new GenericFRUC();
-    gen->setQualityLevel(static_cast<int>(prefs->frucQuality));
-    if (gen->initialize(m_RenderDevice.Get(), fruW, fruH)) {
-        // §REVIEW-1119：同上，頂點緩衝失敗時不要先發布再 delete。
-        if (!createBlitVB()) {
-            delete gen;
-            return false;
-        }
-        m_GenericFRUC = gen;
-        m_GenericFRUCPub.store(gen);
-        boostLatency();
-        m_FrucTextureWidth  = (int)fruW;
-        m_FrucTextureHeight = (int)fruH;
-        // §FRUC-SRV-3X：主機協力沒有成立／初始化失敗而用 D3D11 一般補幀時只補一張，
-        // 若這一場原本以 3x 向主機要了 1/3 幀率，請主機改送 1/2 幀率。
-        m_SrvTripleRequested = false;
-        m_SrvTripleDowngraded = false;
-        resetSrvTripleState();
-        m_EffectiveFrucRatio.store(2);
-        FlatMv::setEffectiveRatio(2);
-        requestSrvFpsForRatio(false, "Generic fallback needs one interp per frame");
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] Generic compute shader ready: %ux%u (display %dx%d)",
-                    fruW, fruH, m_DisplayWidth, m_DisplayHeight);
-        return true;
-    }
-    delete gen;
-
-    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-FRUC] No FRUC backend available");
-    return false;
-}
-
-// §FLAT-FRUC-SRV-AV1（2026-12-01）：協商後沒有收到向量時，熱切換回 GenericFRUC
-// §FRUC-SESSION：這個與下面的 retrySrvAssist() 已經沒有人呼叫（改由狀態機停補與恢復），之後跟 Generic 一起刪
-bool D3D11VARenderer::fallbackSrvToGeneric()
-{
-    SrvAssistFRUC* oldSrv = m_SrvFruc;
-    if (!oldSrv) {
-        return false;
-    }
-    auto* prefs = StreamingPreferences::get(nullptr);
-    auto* gen = new GenericFRUC();
-    gen->setQualityLevel(static_cast<int>(prefs->frucQuality));
-    if (!gen->initialize(m_RenderDevice.Get(), (uint32_t)m_FrucTextureWidth, (uint32_t)m_FrucTextureHeight)) {
-        delete gen;
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC-SRV] GenericFRUC init failed during fallback; keeping SrvAssistFRUC");
-        m_SrvGotAnyVector = true;
-        return false;
-    }
-    SDL_AtomicLock(&m_FrucPubLock);
-    m_GenericFRUCPub.store(gen);
-    SDL_AtomicUnlock(&m_FrucPubLock);
-    m_GenericFRUC = gen;
-    m_SrvFruc = nullptr;
-    delete oldSrv;
-    // §FRUC-SRV-3X：一般補幀只補一張，若原本主機送 1/3 幀率，改成請主機送 1/2
-    m_SrvTripleRequested = false;
-    m_SrvTripleDowngraded = false;
-    resetSrvTripleState();
-    m_EffectiveFrucRatio.store(2);
-    FlatMv::setEffectiveRatio(2);
-    requestSrvFpsForRatio(false, "Generic fallback needs one interp per frame");
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-FRUC-SRV] switched to GenericFRUC (%dx%d)",
-                m_FrucTextureWidth, m_FrucTextureHeight);
-    return true;
-}
-
-// §FLAT-FRUC-SRV-AUTO：再試——把目前的 Generic 後端收掉，重新走一次帶 server 協力的初始化。
-// 串流不用中斷：只有 FRUC 後端在這一個繪製執行緒內換掉，下一個 Present 就生效。
-bool D3D11VARenderer::retrySrvAssist()
-{
-    if (m_SrvFruc || m_FRUC || !FlatMv::expected()) {
-        return false;
-    }
-    if (FlatMv::hostAutoDisabled() || FlatMv::codec() < 0) {
-        return false;
-    }
-    auto* oldGen = m_GenericFRUC;
-    {
-        SDL_AtomicLock(&m_FrucPubLock);
-        m_GenericFRUCPub.store(nullptr);
-        SDL_AtomicUnlock(&m_FrucPubLock);
-    }
-    m_GenericFRUC = nullptr;
-    delete oldGen;
-    m_FRUCInitFailed = false;
-    if (!initFRUC() || !m_SrvFruc) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC-SRV] retry of server-assisted interpolation failed; keeping Generic");
-        return false;
-    }
-    m_SrvHaveLast = false;
-    m_SrvFramesSeen = 0;
-    m_SrvInitTimeMs = SDL_GetTicks64();
-    m_SrvGotAnyVector = false;
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-FRUC-SRV] re-enabled server-assisted interpolation (%dx%d, ratio=%dx) after auto-disable",
-                m_FrucTextureWidth, m_FrucTextureHeight, (m_SrvTripleRequested && !m_SrvTripleDowngraded) ? 3 : 2);
-    return true;
 }
 
 // §FRUC-SRV-3X：這一場原本應向主機要哪個倍率（3 或 2）。跟 session 開場決定幀率用同一個規則。
@@ -3635,20 +3086,6 @@ int D3D11VARenderer::srvDesiredRatio()
     const int uiFps = (sess && sess->getOriginalFps() > 0) ? sess->getOriginalFps() : prefs->fps;
     m_SrvTripleBaseFps = FrucSrvTriple::serverFpsForRatio(uiFps, 3);
     return FrucSrvTriple::activeRatioForUiFps(uiFps, prefs->vkfrucEnableTriple);
-}
-
-// §FRUC-3X-HOSTFPS：倍率換了就請主機改幀率（三倍＝1/3、兩倍＝1/2），輸出才維持在目標幀率。
-// 不是三倍起算的場次、或主機已經是那個幀率時不送。
-void D3D11VARenderer::requestSrvFpsForRatio(bool tripleActive, const char* why)
-{
-    const int target = FlatMv::changeHostRatio(tripleActive ? 3 : 2);
-    if (target <= 0) {
-        return;
-    }
-    LiRequestFpsChange(target);
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-FRUC-SRV] request host fps %d (ratio=%dx, %s)",
-                target, tripleActive ? 3 : 2, why);
 }
 
 void D3D11VARenderer::resetSrvTripleState()
@@ -3755,11 +3192,8 @@ bool D3D11VARenderer::isFRUCActive() const
     // §REVIEW-1103：使用者暫停補幀、停補時不算啟用（原本狀態顯示仍說補幀中）
     // §REVIEW-1119：解碼執行緒也會呼叫，讀原子副本（加自旋鎖避免熱切換 delete 時 UAF）
     SDL_AtomicLock(&m_FrucPubLock);
-    auto* nv = m_FRUCPub.load();
-    auto* gen = m_GenericFRUCPub.load();
-    const bool active = m_FrucInterpolate.load() &&
-                        ((nv && nv->isInitialized()) ||
-                         (gen && gen->isInitialized()));
+    auto* srv = m_SrvFrucPub.load();
+    const bool active = m_FrucInterpolate.load() && srv && srv->isInitialized();
     SDL_AtomicUnlock(&m_FrucPubLock);
     return active;
 }
@@ -3790,14 +3224,10 @@ void D3D11VARenderer::setEffectiveFrucRatio(int ratio)
 const char* D3D11VARenderer::getFRUCBackendName() const
 {
     SDL_AtomicLock(&m_FrucPubLock);
-    auto* nv = m_FRUCPub.load();   // §REVIEW-1119：同 isFRUCActive
-    auto* gen = m_GenericFRUCPub.load();
+    auto* srv = m_SrvFrucPub.load();   // §REVIEW-1119：同 isFRUCActive
     const char* name = "None";
-    if (nv && nv->isInitialized()) {
-        name = "NVIDIA Optical Flow";
-    }
-    else if (gen && gen->isInitialized()) {
-        name = gen->backendName();
+    if (srv && srv->isInitialized()) {
+        name = srv->backendName();
     }
     SDL_AtomicUnlock(&m_FrucPubLock);
     return name;
@@ -4051,9 +3481,8 @@ bool D3D11VARenderer::setupRenderingResources()
         return false;
     }
 
-    // VipleStream: FRUC init is deferred to first renderFrame() call.
-    // Multiple init/destroy cycles during renderer probing poison the CUDA context,
-    // causing NvOFFRUCProcess to return ERR_GENERIC on subsequent inits.
+    // VipleStream: FRUC init is deferred to the first renderFrame() call so resources are only
+    // created for sessions that negotiated server-assisted interpolation.
 
     return true;
 }

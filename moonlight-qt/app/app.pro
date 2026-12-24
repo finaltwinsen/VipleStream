@@ -651,7 +651,6 @@ libplacebo {
             streaming/video/ffmpeg-renderers/vkfruc-aftermath.h \
             streaming/video/ffmpeg-renderers/vkfruc_shaders_spv.h
     }
-
 }
 config_EGL {
     message(EGL renderer selected)
@@ -698,8 +697,6 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/dxva2.cpp \
         streaming/video/ffmpeg-renderers/d3d11va.cpp \
         streaming/video/ffmpeg-renderers/d3d11_vk_bridge.cpp \
-        streaming/video/ffmpeg-renderers/nvofruc.cpp \
-        streaming/video/ffmpeg-renderers/genericfruc.cpp \
         streaming/video/ffmpeg-renderers/srvfruc.cpp \
         streaming/video/ffmpeg-renderers/vulkanvideo.cpp \
         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.cpp
@@ -708,11 +705,8 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/dxva2.h \
         streaming/video/ffmpeg-renderers/d3d11va.h \
         streaming/video/ffmpeg-renderers/d3d11_vk_bridge.h \
-        streaming/video/ffmpeg-renderers/nvofruc.h \
-        streaming/video/ffmpeg-renderers/genericfruc.h \
         streaming/video/ffmpeg-renderers/srvfruc.h \
         streaming/video/ffmpeg-renderers/vulkanvideo.h \
-        streaming/video/ffmpeg-renderers/ifrucbackend.h \
         streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.h
 }
 macx {

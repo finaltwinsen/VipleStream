@@ -91,7 +91,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 | `win-client-msys2-runtime` | `libva.dll`、`libva_win32.dll`、`libiconv-2.dll`、`zlib1.dll`、`libwinpthread-1.dll` | 從 MSYS2 複製 |
 | `win-client-onnxruntime` | `onnxruntime.dll` 等 | **2026-12-14 已移除**（隨 DirectML 補幀一起拿掉，inventory.json 已刪這一筆）。原為 1.24.4，看起來來自 NuGet，沒有記錄 |
 | `win-client-ncnn` | `ncnn.dll` | **2026-12-21 已移除**（隨 RIFE／NCNN 補幀一起拿掉，inventory.json 已刪這一筆）。原為 `1.0.20260428`，對不到任何上游 release tag |
-| `win-client-nvofa` | `NvOFFRUC.dll`、`cudart64_110.dll` | Optical Flow SDK 5.0、CUDA 11.8.89；NVIDIA 專有 |
+| `win-client-nvofa` | `NvOFFRUC.dll`、`cudart64_110.dll` | **2026-12-24 已移除**（隨一般補幀一起拿掉，inventory.json 已刪這一筆）。原為 Optical Flow SDK 5.0、CUDA 11.8.89；NVIDIA 專有 |
 | `win-client-aftermath` | `GFSDK_Aftermath_Lib.x64.dll` | 2.26；目錄被 gitignore，建置機上有才會打包（2.0.520 的 client zip 裡有），release 不可重現 |
 | `win-client-msvc-runtime` | `msvcp140*.dll`、`vcruntime140*.dll`、`vcomp140.dll` | 14.44.35211.0，Microsoft 簽章；repo 沒有記錄來源 |
 | `server-ffmpeg-build-deps` | server 靜態連結的 FFmpeg | 上游 release 固定 tag 並核對 SHA256；兩個平台都是 n8.1.2 |
@@ -118,7 +118,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
   release 網址、SHA256、configure 參數），建置腳本 `Sunshine/tools/media_ffmpeg/` 入 git，使用者可以換成自己建的 FFmpeg。
 - **LGPL**：Qt（LGPL-3.0，動態連結；要讓使用者能替換、附授權與原始碼取得方式）、libplacebo、FFmpeg client DLL（LGPL 或 GPL，
   要看建置選項，目前不知道）、h264bitstream（LGPL-2.1，靜態連結進 GPL 程式沒有問題）、libiconv。
-- **與 GPL 程式一起散布的專有元件**：NVIDIA Optical Flow SDK（NvOFFRUC、cudart）、Nsight Aftermath、NvFBC／NVAPI 標頭（MIT 風格，沒問題）。
+- **與 GPL 程式一起散布的專有元件**：Nsight Aftermath、NvFBC／NVAPI 標頭（MIT 風格，沒問題）。
   GPL 程式在執行期載入非系統的專有函式庫，是否相容需要另外確認，也要核對各 SDK 的再散布條款。
 - **OpenSSL 1.1.1（OpenSSL／SSLeay 授權）靜態連結進 GPL-3.0 的 Android app**：這兩個授權一般認為不相容，`moonlight-android/LICENSE.txt`
   沒有 OpenSSL 例外。上游 moonlight-android 情況相同。換成 OpenSSL 3（Apache-2.0）可以同時解決風險 1。
@@ -327,7 +327,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 2 | `win-client-discord-rpc` | prebuilt | v3.4.0 @e6390c8 | C-W | blob-match 上游 prebuilts | 與本機 Discord 程式走 named pipe |
 | 2 | `win-client-msvc-runtime` | prebuilt | 14.44.35211.0 | C-W | Microsoft 簽章的再散布 DLL | C／C++ 執行期函式庫 |
 | 2 | `win-client-ncnn` | prebuilt | 1.0.20260428 | C-W | none | **2026-12-21 已移除**（§NO-RIFE） |
-| 2 | `win-client-nvofa` | prebuilt | Optical Flow SDK 5.0 | C-W | none | 對解碼後畫面做光流補幀 |
+| 2 | `win-client-nvofa` | prebuilt | Optical Flow SDK 5.0 | C-W | none | **2026-12-24 已移除**（一般補幀拿掉） |
 | 2 | `win-client-onnxruntime` | prebuilt | 1.24.4 @2d92497 | C-W | none | **2026-12-14 已移除**（DirectML 補幀拿掉） |
 | 2 | `win-client-openxr-loader` | system | openxr-loader 1.1.59；jsoncpp 1.9.6 @e5df31d | C-W | vcpkg | 載入本機 OpenXR runtime 與其 JSON 設定 |
 | 2 | `win-client-sdl` | prebuilt | SDL3 3.4.2；sdl2-compat 2.32.62；SDL2_ttf 2.2… | C-W | blob-match 上游 prebuilts | 視窗、本機輸入與手把 HID；SDL2_ttf 只渲染本地字串 |

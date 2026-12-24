@@ -14,18 +14,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <vector>
-#include "ifrucbackend.h"
 #include "srvwarp_layout.h"
 
-class SrvAssistFRUC : public IFRUCBackend {
+class SrvAssistFRUC {
 public:
     enum class Mode { Interp = 0, Extrap = 1 };
 
     explicit SrvAssistFRUC(Mode mode) : m_Mode(mode) {}
-    ~SrvAssistFRUC() override { destroy(); }
+    ~SrvAssistFRUC() { destroy(); }
 
-    bool initialize(ID3D11Device* device, uint32_t width, uint32_t height) override;
-    void destroy() override;
+    bool initialize(ID3D11Device* device, uint32_t width, uint32_t height);
+    void destroy();
     // §REVIEW-1224 P6-8：換成另一個大小的貼圖。先全部建好才換，任何一張建不起來就維持原樣（舊的繼續用）並回 false。
     // 成功時等同 restart()：上一張畫面不在新貼圖裡，下一張當成第一張。
     bool resize(uint32_t width, uint32_t height);
@@ -52,34 +51,34 @@ public:
     bool setEffectiveTriple(bool triple);
     bool effectiveTriple() const { return m_EffectiveTriple; }
 
-    bool submitFrame(ID3D11DeviceContext* ctx, double timestamp) override;
-    void skipFrame(ID3D11DeviceContext* ctx) override;
+    bool submitFrame(ID3D11DeviceContext* ctx, double timestamp);
+    void skipFrame(ID3D11DeviceContext* ctx);
     // §FRUC-SESSION：停補一段時間後重新開始補。停補期間的畫面沒有經過這裡，手上的「上一張」是停補之前的，拿來內插會閃一張
     // 舊畫面；所以下一張當成第一張（內插那一張不補，外推本來就不看上一張）。GPU 計時也不留停補前的值。
     void restart();
 
-    ID3D11RenderTargetView*   getRenderRTV()     const override { return m_Img.frame[m_RenderIdx].rtv.Get(); }
-    ID3D11ShaderResourceView* getLastRenderSRV() const override { return m_Img.frame[m_LastIdx].srv.Get(); }
+    ID3D11RenderTargetView*   getRenderRTV()     const { return m_Img.frame[m_RenderIdx].rtv.Get(); }
+    ID3D11ShaderResourceView* getLastRenderSRV() const { return m_Img.frame[m_LastIdx].srv.Get(); }
     // §REVIEW-1224 P6-5：getRenderRTV() 剛畫好的這一張。只在 submitFrame()／skipFrame() 之前有效（之後要用 getLastRenderSRV()）
     ID3D11ShaderResourceView* getRenderSRV() const { return m_Img.frame[m_RenderIdx].srv.Get(); }
-    ID3D11ShaderResourceView* getOutputSRV()     const override { return m_Img.out[0].srv.Get(); }
+    ID3D11ShaderResourceView* getOutputSRV()     const { return m_Img.out[0].srv.Get(); }
     // §FRUC-SRV-3X：三倍第二張補幀輸出（Interp2）。兩倍時是 nullptr
     ID3D11ShaderResourceView* getOutputSRV2()    const { return m_Img.out[1].srv.Get(); }
-    ID3D11Texture2D*          getOutputTexture() const override { return m_Img.out[0].tex.Get(); }
+    ID3D11Texture2D*          getOutputTexture() const { return m_Img.out[0].tex.Get(); }
     int  lastInterpCount() const { return m_LastInterpCount; }
     // harness 用：直接拿到這一張要畫進去的貼圖
     ID3D11Texture2D*          getRenderTexture() const { return m_Img.frame[m_RenderIdx].tex.Get(); }
     // 測試用：向量貼圖（一張有向量之後才建立）
     ID3D11Texture2D*          fieldTexture() const { return m_FieldTex.Get(); }
 
-    bool isInitialized() const override { return m_CS != nullptr; }
-    void setQualityLevel(int) override {}
+    bool isInitialized() const { return m_CS != nullptr; }
+    void setQualityLevel(int) {}
 
-    double getLastMeTimeMs()     const override { return 0.0; }
-    double getLastMedianTimeMs() const override { return 0.0; }
-    double getLastWarpTimeMs()   const override { return m_LastWarpMs; }
+    double getLastMeTimeMs()     const { return 0.0; }
+    double getLastMedianTimeMs() const { return 0.0; }
+    double getLastWarpTimeMs()   const { return m_LastWarpMs; }
 
-    const char* backendName() const override {
+    const char* backendName() const {
         return m_Mode == Mode::Extrap ? "Server-assisted (extrapolate)" : "Server-assisted (interpolate)";
     }
 
