@@ -418,6 +418,121 @@ static int shakeUrl(const char* url, bool sunshine, int* ms) {
 }
 static int shake(bool sunshine, int* ms) { return shakeUrl("rtsp://host:48010", sunshine, ms); }
 
+// ── 固定種子的解析器亂數測試：從合法 RTSP／SDP 樣本做位元組變異 ─────────────
+static uint32_t g_fuzz_state = 0x52545350u;
+static uint32_t fuzz_rand(void) {
+    g_fuzz_state = g_fuzz_state * 1664525u + 1013904223u;
+    return g_fuzz_state;
+}
+static size_t fuzz_mutate(char* dst, size_t cap, const char* seed, int edits) {
+    size_t n = strlen(seed);
+    if (n >= cap) n = cap - 1;
+    memcpy(dst, seed, n);
+    dst[n] = 0;
+    for (int i = 0; i < edits; i++) {
+        const uint32_t pick = fuzz_rand();
+        if ((pick & 3u) == 0u && n > 0) {
+            const size_t at = fuzz_rand() % n;
+            memmove(dst + at, dst + at + 1, n - at);
+            n--;
+        } else if ((pick & 3u) == 1u && n + 1 < cap) {
+            const size_t at = fuzz_rand() % (n + 1);
+            memmove(dst + at + 1, dst + at, n - at + 1);
+            dst[at] = (char)(fuzz_rand() % 256u);
+            n++;
+        } else if ((pick & 3u) == 2u && n > 0) {
+            dst[fuzz_rand() % n] = (char)(fuzz_rand() % 256u);
+        } else if (n + 1 < cap) {
+            dst[n++] = (char)(fuzz_rand() % 256u);
+            dst[n] = 0;
+        }
+    }
+    return n;
+}
+static void fuzz_rtsp_parsers(void) {
+    static const char* const kSdpSeed = "v=0\r\na=x-ss-general.featureFlags:3\r\na=x-ss-general.setupWithoutSession:1\r\n"
+        "a=x-viple-multilink-rebind:1\r\na=fmtp:97 surround-params=21101\r\n";
+    static const char* const kAudioSeed = "RTSP/1.0 200 OK\r\nCSeq: 1\r\nSession: DEADBEEFCAFE;timeout = 90\r\n"
+        "Transport: unicast;server_port=48000-48001;source=192.168.1.1\r\n"
+        "X-SS-Ping-Payload: 0123456789abcdef0123456789abcdef\r\n\r\n";
+    static const char* const kDescribeSeed = "RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-type: application/sdp\r\n\r\n"
+        "v=0\r\na=x-ss-general.featureFlags:3\r\na=x-ss-general.setupWithoutSession:1\r\n"
+        "a=x-viple-multilink-rebind:1\r\na=fmtp:97 surround-params=21101\r\n";
+    static const char* const kUrlSeed = "rtsp://192.168.1.10:48010/session";
+    unsigned int uval = 0;
+    int ival = 0;
+    char sdp[512], msgtext[1024], url[256];
+
+    // SDP 屬性解析：合法樣本與變異都不可以越界；值只接受完整數字
+    StreamConfig.audioConfiguration = AUDIO_CONFIGURATION_51_SURROUND;
+    for (int iter = 0; iter < 2500; iter++) {
+        const size_t n = fuzz_mutate(sdp, sizeof(sdp), (iter & 1) ? kSdpSeed : "a=x-viple-multilink-rebind:1\r\n", (int)(fuzz_rand() % 7));
+        (void)n;
+        (void)parseSdpAttributeToUInt(sdp, "x-viple-multilink-rebind", &uval);
+        (void)parseSdpAttributeToUInt(sdp, "x-ss-general.setupWithoutSession", &uval);
+        (void)parseSdpAttributeToInt(sdp, "x-ss-general.featureFlags", &ival);
+        (void)hostAdvertisesMultilinkRebind(sdp);
+        (void)hostAdvertisesSetupsWithoutSession(sdp);
+        (void)parseOpusConfigurations(&(RTSP_MESSAGE) { .payload = sdp });
+    }
+    // 合法值仍要照原規則接受／拒絕
+    CHECK(parseSdpAttributeToUInt("a=x-viple-multilink-rebind:1\r\n", "x-viple-multilink-rebind", &uval) && uval == 1);
+    CHECK(parseSdpAttributeToInt("a=x-ss-general.featureFlags:3\r\n", "x-ss-general.featureFlags", &ival) && ival == 3);
+    CHECK(!parseSdpAttributeToUInt("a=x-viple-multilink-rebind:-1\r\n", "x-viple-multilink-rebind", &uval));
+    CHECK(!parseSdpAttributeToInt("a=x-ss-general.featureFlags:2147483648\r\n", "x-ss-general.featureFlags", &ival));
+
+    // RTSP 回應解析＋音訊 SETUP 選項解析：任意變異都不能洩漏 session 字串或崩潰
+    for (int iter = 0; iter < 2500; iter++) {
+        const int mode = (int)(fuzz_rand() % 3u);
+        const char* seed = mode == 0 ? kAudioSeed : kDescribeSeed;
+        const size_t n = fuzz_mutate(msgtext, sizeof(msgtext), seed, 1 + (int)(fuzz_rand() % 8u));
+        RTSP_MESSAGE m;
+        memset(&m, 0, sizeof(m));
+        const int rc = parseRtspMessage(&m, msgtext, (int)n);
+        if (rc == RTSP_ERROR_SUCCESS) {
+            if (m.type == TYPE_RESPONSE) {
+                AudioPortNumber = 0;
+                ControlPortNumber = 0;
+                sessionIdString = NULL;
+                hasSessionId = false;
+                (void)parseServerPortFromTransport(&m, &AudioPortNumber);
+                (void)processAudioSetupResponse(&m);
+                if (sessionIdString != NULL) {
+                    free(sessionIdString);
+                    sessionIdString = NULL;
+                }
+                if (m.payload != NULL) {
+                    StreamConfig.audioConfiguration = AUDIO_CONFIGURATION_51_SURROUND;
+                    (void)parseOpusConfigurations(&m);
+                    (void)hostAdvertisesSetupsWithoutSession(m.payload);
+                    (void)hostAdvertisesMultilinkRebind(m.payload);
+                }
+            }
+            freeMessage(&m);
+        }
+    }
+
+    // URL 解析：目的地前後有哨兵，函式回 true 時結果一定在緩衝內並以 NUL 結尾
+    for (int iter = 0; iter < 2000; iter++) {
+        const size_t n = fuzz_mutate(url, sizeof(url), kUrlSeed, (int)(fuzz_rand() % 6u));
+        (void)n;
+        unsigned char guard[96];
+        memset(guard, 0x5a, sizeof(guard));
+        char* dst = (char*)guard + 16;
+        const bool ok = parseUrlAddrFromRtspUrlString(url, dst, 64);
+        bool intact = true;
+        for (int i = 0; i < 16; i++) {
+            if (guard[i] != 0x5a || guard[16 + 64 + i] != 0x5a) intact = false;
+        }
+        bool terminated = false;
+        for (int i = 0; i < 64; i++) {
+            if (dst[i] == 0) { terminated = true; break; }
+        }
+        CHECK(intact);
+        if (ok) CHECK(terminated);
+    }
+}
+
 int main(void) {
     int ms, r;
 
@@ -648,6 +763,8 @@ int main(void) {
     CHECK(g_connects == 1 && g_openNow == 0 && g_requests == 0);
     CHECK(strstr(g_log, "RTSP DESCRIBE request failed: -1") != NULL);
     CHECK(strstr(g_log, "Connection timed out after 10 seconds") == NULL);
+
+    fuzz_rtsp_parsers();
 
     printf("%s: %d checks, %d failed (RTSP SETUP overlap)\n", g_fail ? "FAIL" : "PASS", g_checks, g_fail);
     return g_fail != 0;
