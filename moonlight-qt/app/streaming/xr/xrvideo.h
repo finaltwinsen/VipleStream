@@ -293,6 +293,9 @@ public:
     // mailbox 裡永遠是最新的一張；設回 false 時馬上叫醒 render thread 把它畫出來。保留低頻率的更新是為了恢復
     // 顯示的那一格手上的影像還夠新（PCVR 超過 500 ms 會變暗、2 s 會換成載入畫面）
     void setDisplayIdle(bool idle);
+    // §VR-BUFFER-SHED（XR frame thread）：暫停送畫面（shouldRender＝false、殼層顯示等）時 current() 不會跑，
+    // 把數到一半的「多排一張」視窗清掉；恢復後第一格才不會拿暫停前累積的比例觸發跳張
+    void resetBufferShed();
 
     // decoder／render thread
     void submit(const AVFrame* frame);

@@ -125,6 +125,26 @@ void testIdleGap()
     check(stale.wantShed(lastShown, newestAfterIdle, idleEnd, 1), "without a reset the pre-idle window would fire on resume");
     a.resetShed();  // XrVideo::setDisplayIdle(false) 恢復顯示時呼叫
     check(!a.wantShed(lastShown, newestAfterIdle, idleEnd, 1), "resume starts counting from zero");
+
+    // 短於 1 秒的畫面隱藏（還不會觸發 setDisplayIdle）：恢復時若沒清，2.9 秒的視窗加上 0.2 秒休息就會立刻跳張。
+    // XrVideo::resetBufferShed() 在第一格沒有呼叫 current() 時就清掉。
+    xrbuf::AutoDepth b;
+    b.reset(2);
+    b.depth = 2;
+    uint64_t bt = 40000000ull;
+    uint64_t bl = 400;
+    for (int i = 0; i < 418; ++i) {  // 約 2.9 秒
+        b.step(bl + 1, bl, bl + 3, bt, 1);
+        bl++;
+        bt += kP;
+    }
+    check(b.shedWinUs != 0, "short hide: window accumulated before hiding");
+    const uint64_t shortResume = bt + 200000ull;
+    xrbuf::AutoDepth noReset = b;
+    check(noReset.wantShed(bl, bl + 3, shortResume, 1),
+          "short hide without reset would fire on the first frame back");
+    b.resetShed();  // XrVideo::resetBufferShed() 在第一次沒有 current() 的那一格呼叫
+    check(!b.wantShed(bl, bl + 3, shortResume, 1), "short hide: reset clears the half-counted window");
 }
 
 // 跳完很快又要跳：等待時間加倍；隔夠久就還原

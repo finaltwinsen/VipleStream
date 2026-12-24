@@ -3506,6 +3506,7 @@ void XrContext::frameThreadMain()
     // §PERF-1113：畫面沒在顯示的偵測（見迴圈裡 xrWaitFrame 之後）。idleSinceNs＝第一個 shouldRender＝false 的時刻（0＝沒有）
     uint64_t idleSinceNs = 0;
     bool displayIdle = false;
+    bool videoHidden = false;  // 這一格沒有呼叫 current()（shouldRender＝false、殼層等）：第一次清掉多排一張視窗
 #endif
     while (true) {
         m_LoopDiag.loopNo++;  // §VR-XRLOOP（量測）：第幾圈——[VIPLE-VR-XRLOOP] 的 tail 只算緊鄰的兩圈，見 pcvrLoopDiag
@@ -4150,6 +4151,17 @@ void XrContext::frameThreadMain()
             haveVideo = false;
         }
 #endif
+        if (m_Video != nullptr && !haveVideo) {
+            // §VR-BUFFER-SHED：沒有呼叫 current() 的格（短暫拿下頭盔、殼層蓋住畫面等）也要從第一次就清掉
+            // 數到一半的視窗；只靠 display idle 要等 1 秒，短於 1 秒的暫停不會觸發
+            if (!videoHidden) {
+                videoHidden = true;
+                m_Video->resetBufferShed();
+            }
+        }
+        else {
+            videoHidden = false;
+        }
         int stale = 0;
         if (haveVideo) {
             const uint64_t nowUs = cpuT0 / 1000ull;

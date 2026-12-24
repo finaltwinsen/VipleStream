@@ -1991,6 +1991,12 @@ uint64_t XrVideo::waitingAgeUs() const
     return now > since ? now - since : 0;
 }
 
+void XrVideo::resetBufferShed()
+{
+    std::lock_guard<std::mutex> lk(m_SwMutex);
+    m_BufAuto.resetShed();
+}
+
 void XrVideo::setDisplayIdle(bool idle)
 {
     if (m_DisplayIdle.exchange(idle, std::memory_order_acq_rel) == idle) {
@@ -2003,11 +2009,8 @@ void XrVideo::setDisplayIdle(bool idle)
         // 複核（11-13）：記下恢復的時刻——緩衝（§VR-BUFFER）挑到閒置期間畫的那一張時改用最新的（見 current()）
         const uint64_t now = nowUs();
         m_IdleEndUs.store(now, std::memory_order_relaxed);
-        {
-            // 閒置期間 current() 沒有跑：閒置前數到一半的「多排一張」不可以接著算，否則恢復後第一格就會跳張
-            std::lock_guard<std::mutex> lk(m_SwMutex);
-            m_BufAuto.resetShed();
-        }
+        // 閒置期間 current() 沒有跑：閒置前數到一半的「多排一張」不可以接著算，否則恢復後第一格就會跳張
+        resetBufferShed();
         {
             std::lock_guard<std::mutex> lk(m_MailboxMutex);
             // 有在等的（mailbox 裡，或剛被取走正在畫）都從現在算，不然 §VR-RATE-CAUSE 會多記一次「頭盔端跟不上」
