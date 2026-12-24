@@ -1,0 +1,152 @@
+#!/bin/bash
+# 測試用假 flatpak：只支援 xr-s1-monado.sh 會呼叫的 info／run 子命令，
+# 由 FAKE_* 環境變數控制回傳的 runtime、log 路徑與串流行為。
+set -u
+
+if [ -n "${FAKE_FLATPAK_CALLS:-}" ]; then
+	printf '%s\n' "$*" >> "$FAKE_FLATPAK_CALLS"
+fi
+
+app_id="${FAKE_APP_ID:-io.github.finaltwinsen.VipleStream}"
+kde_branch="${FAKE_KDE_BRANCH:-6.11}"
+fd_branch="${FAKE_FREEDESKTOP_BRANCH:-25.08}"
+gl_branch="${FAKE_GL_BRANCH:-$fd_branch}"
+
+case "${1:-}" in
+	info)
+		shift
+		arch="${FAKE_ARCH:-$(uname -m)}"
+		show_runtime=0
+		show_location=0
+		show_metadata=0
+		ref=""
+		for a in "$@"; do
+			case "$a" in
+				--arch=*) arch=${a#--arch=} ;;
+				--show-runtime) show_runtime=1 ;;
+				--show-location) show_location=1 ;;
+				--show-metadata) show_metadata=1 ;;
+				-*) ;;
+				*) ref="$a" ;;
+			esac
+		done
+		id="${ref%%//*}"
+		branch="${ref#*//}"
+		if [ "$show_runtime" -eq 1 ]; then
+			case "$id" in
+				org.freedesktop.Platform) exit 1 ;;
+				org.kde.Platform) printf 'org.freedesktop.Platform/%s/%s\n' "$arch" "$fd_branch"; exit 0 ;;
+				*) printf 'org.kde.Platform/%s/%s\n' "$arch" "$kde_branch"; exit 0 ;;
+			esac
+		fi
+		if [ "$show_location" -eq 1 ]; then
+			if [ "$id" = "org.freedesktop.Platform.GL.default" ] && [ "$branch" = "$gl_branch" ] && [ -n "${FAKE_GL_LOCATION:-}" ]; then
+				printf '%s\n' "$FAKE_GL_LOCATION"
+				exit 0
+			fi
+			exit 1
+		fi
+		if [ "$show_metadata" -eq 1 ]; then
+			case "$id" in
+				org.kde.Platform)
+					printf '[Runtime]\nruntime=org.freedesktop.Platform/%s/%s\n' "$arch" "$fd_branch"
+					exit 0 ;;
+				*)
+					printf '[Application]\nruntime=org.kde.Platform/%s/%s\n' "$arch" "$kde_branch"
+					exit 0 ;;
+			esac
+		fi
+		case "$id" in
+			org.freedesktop.Platform.GL.default)
+				[ "$branch" = "$gl_branch" ] && [ -n "${FAKE_GL_LOCATION:-}" ] && [ -d "$FAKE_GL_LOCATION" ] && exit 0
+				exit 1 ;;
+			org.kde.Platform|org.freedesktop.Platform) exit 0 ;;
+			"$app_id")
+				case " ${FAKE_INSTALLED_BRANCHES:-dev stable} " in
+					*" $branch "*) exit 0 ;;
+				esac
+				exit 1 ;;
+			*) exit 1 ;;
+		esac
+		;;
+	run)
+		shift
+		ref=""
+		while [ $# -gt 0 ]; do
+			case "$1" in
+				--*) shift ;;
+				*) ref="$1"; shift; break ;;
+			esac
+		done
+		id="${ref%%//*}"
+		cmd="${1:-}"
+		[ $# -gt 0 ] && shift
+		case "$cmd" in
+			xr-probe)
+				printf 'session: FOCUSED frames=10 miss=0 refresh=90\n'
+				exit "${FAKE_PROBE_RC:-0}" ;;
+			quit)
+				exit "${FAKE_QUIT_RC:-0}" ;;
+			play)
+				exit "${FAKE_PLAY_RC:-0}" ;;
+			stream)
+				mode="${FAKE_STREAM_SCENARIO:-ok}"
+				log_dir="$HOME/.var/app/$id/cache/VipleStream/VipleStream/logs"
+				log_path="$log_dir/VipleStream-fake-$$.log"
+				case "$mode" in
+					log_outside)
+						log_path="${FAKE_OUTSIDE_LOG:-/tmp/fake-outside-$$.log}" ;;
+					log_dir)
+						log_path="$log_dir" ;;
+					log_traversal)
+						log_path="$log_dir/../fake-outside-$$.log" ;;
+				esac
+				if [ "$mode" = "log_outside" ] || [ "$mode" = "log_traversal" ]; then
+					mkdir -p "$(dirname "$log_path")"
+					printf 'TOP-SECRET-OUTSIDE\n' > "$log_path"
+				elif [ "$mode" = "log_dir" ]; then
+					mkdir -p "$log_dir"
+				else
+					mkdir -p "$log_dir"
+					if [ -n "${FAKE_STREAM_LOG_FILE:-}" ] && [ -f "$FAKE_STREAM_LOG_FILE" ]; then
+						cp -f "$FAKE_STREAM_LOG_FILE" "$log_path"
+					else
+						cat > "$log_path" <<'EOF'
+[VIPLE-LOGFILE] state=Open keep=10
+[VIPLE-XR] bring-up OK in 120 ms
+[VIPLE-XR-EXIT] had=1 detached=0 wedged=0 state_at_req=FOCUSED state_end=STOPPING total_ms=12.3
+[VIPLE-XR] frame thread exit: frames=120 missed=0 (0.00%) warmupMissed=0 highest=FOCUSED state=STOPPING lost=0
+EOF
+					fi
+				fi
+				printf 'Redirecting log output to %s\n' "$log_path" >&2
+				printf 'Establishing connection to PC...\n' >&2
+				case "$mode" in
+					unpaired)
+						printf 'Stream failed: Computer FakeHost has not been paired. Please open Moonlight to pair before streaming.\n' >&2
+						trap 'exit 143' TERM
+						while :; do "${SLEEP_REAL:-/usr/bin/sleep}" 0.01; done ;;
+					no_connect)
+						trap 'exit 143' TERM
+						while :; do "${SLEEP_REAL:-/usr/bin/sleep}" 0.01; done ;;
+				esac
+				printf 'Loading app list...\n' >&2
+				printf "Session created for 'Desktop'; loading renderer.\n" >&2
+				printf 'VIPLE-XR-STATE VISIBLE\n' >&2
+				printf 'VIPLE-XR-STATE FOCUSED\n' >&2
+				if [ "$mode" = "crash" ]; then
+					exit 139
+				fi
+				if [ "$mode" = "long" ]; then
+					trap 'exit 143' TERM
+					"${SLEEP_REAL:-/usr/bin/sleep}" "${FAKE_STREAM_SLEEP:-2}"
+					exit 0
+				fi
+				exit "${FAKE_STREAM_RC:-0}" ;;
+			*)
+				exit 0 ;;
+		esac
+		;;
+	*)
+		exit 1 ;;
+esac

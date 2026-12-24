@@ -1,0 +1,35 @@
+#!/bin/bash
+# 測試用假 dpkg -x：依假 .deb 裡寫的套件名稱在目的目錄產生對應檔案。
+set -u
+
+if [ -n "${FAKE_DPKG_CALLS:-}" ]; then
+	printf '%s\n' "$*" >> "$FAKE_DPKG_CALLS"
+fi
+
+[ "${1:-}" = "-x" ] || exit 1
+if [ "${FAKE_DPKG_FAIL:-0}" = "1" ]; then
+	echo "dpkg: fake dpkg -x failure" >&2
+	exit 2
+fi
+deb="${2:?}"
+dest="${3:?}"
+pkg=$(cat "$deb" 2>/dev/null) || exit 1
+trip="${FAKE_TRIPLET:-x86_64-linux-gnu}"
+mkdir -p "$dest" || exit 1
+case "$pkg" in
+	monado-service)
+		mkdir -p "$dest/usr/bin" || exit 1
+		cp -f "${FAKE_FAKEBIN:?}/monado-service" "$dest/usr/bin/monado-service" || exit 1
+		chmod +x "$dest/usr/bin/monado-service" ;;
+	libopenxr1-monado)
+		mkdir -p "$dest/usr/lib/$trip" || exit 1
+		printf 'fake monado openxr client library\n' > "$dest/usr/lib/$trip/libopenxr_monado.so"
+		printf 'fake cjson library\n' > "$dest/usr/lib/$trip/libcjson.so.1" ;;
+	libcjson1)
+		mkdir -p "$dest/usr/lib/$trip" || exit 1
+		printf 'fake cjson library\n' > "$dest/usr/lib/$trip/libcjson.so.1" ;;
+	*)
+		mkdir -p "$dest/usr/lib/$trip" || exit 1
+		printf '%s\n' "$pkg" > "$dest/usr/lib/$trip/$pkg.txt" ;;
+esac
+exit 0

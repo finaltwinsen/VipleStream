@@ -1,0 +1,41 @@
+#!/bin/bash
+# 測試用假 apt-get：只實作 install -s 與 download，輸出固定相依清單並產生假 .deb。
+set -u
+
+if [ -n "${FAKE_APT_CALLS:-}" ]; then
+	printf '%s\n' "$*" >> "$FAKE_APT_CALLS"
+fi
+
+sub="${1:-}"
+shift || true
+case "$sub" in
+	install)
+		if [ "${FAKE_APT_FAIL:-0}" = "1" ]; then
+			echo "E: fake apt-get install -s failure" >&2
+			exit 100
+		fi
+		printf 'Reading package lists...\n'
+		printf 'Inst monado-service (1.0 arm64 [arm64])\n'
+		printf 'Inst libopenxr1-monado (1.0 arm64 [arm64])\n'
+		printf 'Inst libcjson1 (1.7.17-1 arm64 [arm64])\n'
+		printf 'Conf monado-service (1.0 arm64 [arm64])\n'
+		exit 0 ;;
+	download)
+		if [ "${FAKE_APT_FAIL:-0}" = "1" ]; then
+			echo "E: fake apt-get download failure" >&2
+			exit 100
+		fi
+		count=0
+		for pkg in "$@"; do
+			case "$pkg" in
+				-*) continue ;;
+			esac
+			file="${pkg//:/_}.deb"
+			printf '%s\n' "$pkg" > "$file" || exit 1
+			count=$((count + 1))
+		done
+		[ "$count" -gt 0 ] && exit 0
+		exit 1 ;;
+	*)
+		exit 1 ;;
+esac

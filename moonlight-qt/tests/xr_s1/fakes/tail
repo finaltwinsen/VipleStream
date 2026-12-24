@@ -1,0 +1,8 @@
+#!/bin/bash
+# 測試用 tail：腳本給 monado-service 的 `tail -f /dev/null` 立刻結束，避免留背景行程；
+# 其他 tail 呼叫交給真正的 tail。
+set -u
+if [ "${1:-}" = "-f" ] && [ "${2:-}" = "/dev/null" ]; then
+	exit 0
+fi
+exec "${TAIL_REAL:-/usr/bin/tail}" "$@"

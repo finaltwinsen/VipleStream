@@ -1,0 +1,26 @@
+#!/bin/bash
+# 測試用假 monado-service：印出啟動行與可設定的 ERROR 行、記錄環境，然後長睡。
+set -u
+
+echo "The Monado service has started"
+if [ -n "${FAKE_MONADO_LOG_LINES:-}" ]; then
+	printf '%s\n' "$FAKE_MONADO_LOG_LINES"
+fi
+if [ -n "${FAKE_MONADO_RECORD:-}" ]; then
+	{
+		printf 'argv0=%s\n' "$0"
+		printf 'LD_LIBRARY_PATH=%s\n' "${LD_LIBRARY_PATH:-}"
+		printf 'VK_DRIVER_FILES=%s\n' "${VK_DRIVER_FILES:-}"
+		printf 'XRT_COMPOSITOR_NULL=%s\n' "${XRT_COMPOSITOR_NULL:-}"
+		printf 'XRT_COMPOSITOR_DEFAULT_FRAMERATE=%s\n' "${XRT_COMPOSITOR_DEFAULT_FRAMERATE:-}"
+		printf 'SIMULATED_ENABLE=%s\n' "${SIMULATED_ENABLE:-}"
+		printf 'SIMULATED_ROTATE=%s\n' "${SIMULATED_ROTATE:-}"
+	} > "$FAKE_MONADO_RECORD"
+fi
+if [ -n "${FAKE_MONADO_PID_OUT:-}" ]; then
+	printf '%s\n' "$$" > "$FAKE_MONADO_PID_OUT"
+fi
+if [ -n "${FAKE_MONADO_READY_FILE:-}" ]; then
+	: > "$FAKE_MONADO_READY_FILE"
+fi
+exec "${SLEEP_REAL:-/usr/bin/sleep}" 120

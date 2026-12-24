@@ -1,0 +1,8 @@
+#!/bin/bash
+# 測試用 sleep：把腳本輪詢用的 0.5 秒換成很短的真實睡眠，其餘照真實 sleep。
+set -u
+real="${SLEEP_REAL:-/usr/bin/sleep}"
+if [ "${1:-}" = "0.5" ]; then
+	exec "$real" "${FAKE_SLEEP_HALF:-0.01}"
+fi
+exec "$real" "$@"

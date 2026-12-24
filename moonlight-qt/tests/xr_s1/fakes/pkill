@@ -1,0 +1,6 @@
+#!/bin/bash
+# 測試用 pkill：腳本不應再用全域 pkill；有呼叫就記錄下來給測試檢查。
+if [ -n "${FAKE_PKILL_CALLS:-}" ]; then
+	printf '%s\n' "$*" >> "$FAKE_PKILL_CALLS"
+fi
+exit 1

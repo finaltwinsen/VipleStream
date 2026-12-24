@@ -1,0 +1,3 @@
+#!/bin/bash
+# 測試用 setsid：測試環境沒有真正的 session／process group，直接 exec。
+exec "$@"

@@ -1,0 +1,53 @@
+#!/bin/bash
+# 測試用 pgrep：-x monado-service 看 FAKE_MONADO_PIDFILE；-f 看 FAKE_CLIENT_PIDS_FILE。
+set -u
+
+if [ -n "${FAKE_PGREP_CALLS:-}" ]; then
+	printf '%s\n' "$*" >> "$FAKE_PGREP_CALLS"
+fi
+
+mode=""
+pattern=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-x|-f)
+			mode=${1#-}
+			pattern="${2:-}"
+			shift 2 ;;
+		*)
+			pattern="$1"
+			shift ;;
+	esac
+done
+
+case "$mode" in
+	x)
+		if [ "$pattern" = "monado-service" ] && [ -n "${FAKE_MONADO_PIDFILE:-}" ] && [ -s "$FAKE_MONADO_PIDFILE" ]; then
+			pid=$(cat "$FAKE_MONADO_PIDFILE" 2>/dev/null)
+			case "$pid" in
+				''|*[!0-9]*) exit 1 ;;
+			esac
+			if kill -0 "$pid" 2>/dev/null; then
+				printf '%s\n' "$pid"
+				exit 0
+			fi
+		fi
+		exit 1 ;;
+	f)
+		if [ -n "${FAKE_CLIENT_PIDS_FILE:-}" ] && [ -f "$FAKE_CLIENT_PIDS_FILE" ]; then
+			found=0
+			while IFS= read -r pid; do
+				[ -n "$pid" ] || continue
+				case "$pid" in
+					*[!0-9]*) continue ;;
+				esac
+				if kill -0 "$pid" 2>/dev/null; then
+					printf '%s\n' "$pid"
+					found=1
+				fi
+			done < "$FAKE_CLIENT_PIDS_FILE"
+			[ "$found" -eq 1 ] && exit 0
+		fi
+		exit 1 ;;
+esac
+exit 1
