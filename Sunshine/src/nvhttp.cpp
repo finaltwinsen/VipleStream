@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -52,6 +53,7 @@
 #include "file_transfer.h"
 #include "media_share.h"  // §VR-PLAYER（V3）
 #include "media_xcode.h"  // §MEDIA-XCODE
+#include "media_range_stats.h"  // §MEDIA-RANGE-TIMING
 #include "globals.h"
 #include "http_busy.h"  // §SHUTDOWN-BUSY
 #include "http_gate.h"
@@ -4131,6 +4133,234 @@ namespace nvhttp {
       }
       return true;
     }
+
+    // §MEDIA-RANGE-TIMING：每個播放（同一台裝置的 root＋相對路徑）在記憶體裡累積每一段 Range 的量測。
+    // 鍵只在內部使用，log 只印流水號，不含檔名、路徑或位址。
+    std::int64_t media_range_now_ms() {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    struct media_range_play_t {
+      std::uint64_t id = 0;
+      std::int64_t window_start_ms = 0;
+      std::int64_t last_activity_ms = 0;
+      int pending = 0;
+      bool eof_ok = false;
+      std::vector<media_range_stats::segment_t> window;
+      std::optional<media_range_stats::segment_t> prev;
+    };
+
+    struct media_range_pending_t {
+      std::string key;
+      std::uint64_t play_id = 0;
+      bool last = false;
+      media_range_stats::segment_t sample;
+    };
+
+    class media_range_tracker_t {
+    public:
+      /// Range 要求一進來就更新活動時間，避免讀檔／送出很久時被當成中途停止。
+      void note_request(const std::string &key, std::int64_t now_ms) {
+        std::lock_guard lk(mutex_);
+        if (auto it = plays_.find(key); it != plays_.end()) {
+          it->second.last_activity_ms = std::max(it->second.last_activity_ms, now_ms);
+        }
+      }
+
+      std::uint64_t segment_ready(const std::string &key, std::int64_t req_ms, bool offset_zero, bool last, std::uint64_t bytes,
+                                  std::int64_t open_ms, std::int64_t read_ms) {
+        std::vector<std::string> lines;
+        std::uint64_t token = 0;
+        {
+          std::lock_guard lk(mutex_);
+          const std::int64_t now = media_range_now_ms();
+          housekeep_locked(now, lines);
+          auto it = plays_.find(key);
+          if (it != plays_.end() && offset_zero) {
+            // 同一個檔重新從頭播放（或使用者拉回開頭）：上一場先收掉，這次算新的一場播放。
+            emit_window_locked(it->second, "restart", false, lines);
+            plays_.erase(it);
+            it = plays_.end();
+          }
+          if (it == plays_.end()) {
+            media_range_play_t play;
+            play.id = next_play_id_++;
+            play.window_start_ms = req_ms;
+            play.last_activity_ms = std::max(req_ms, now);
+            it = plays_.emplace(key, std::move(play)).first;
+          }
+          auto &play = it->second;
+          play.last_activity_ms = std::max(play.last_activity_ms, std::max(req_ms, now));
+          ++play.pending;
+
+          token = next_token_++;
+          media_range_pending_t pending;
+          pending.key = key;
+          pending.play_id = play.id;
+          pending.last = last;
+          pending.sample.req_ms = req_ms;
+          pending.sample.open_ms = std::max<std::int64_t>(0, open_ms);
+          pending.sample.read_ms = std::max<std::int64_t>(0, read_ms);
+          pending.sample.bytes = bytes;
+          pending.sample.ok = true;
+          pending_.emplace(token, std::move(pending));
+          ensure_thread_locked();
+        }
+        for (const auto &line : lines) {
+          BOOST_LOG(info) << line;
+        }
+        return token;
+      }
+
+      void segment_sent(std::uint64_t token, std::int64_t send_ms, bool ok) {
+        std::vector<std::string> lines;
+        {
+          std::lock_guard lk(mutex_);
+          auto pit = pending_.find(token);
+          if (pit == pending_.end()) {
+            return;
+          }
+          media_range_pending_t pending = std::move(pit->second);
+          pending_.erase(pit);
+          const std::int64_t now = media_range_now_ms();
+          auto it = plays_.find(pending.key);
+          if (it == plays_.end() || it->second.id != pending.play_id) {
+            return;
+          }
+          auto &play = it->second;
+          play.pending = std::max(0, play.pending - 1);
+          media_range_stats::segment_t sample = pending.sample;
+          sample.send_ms = std::max<std::int64_t>(0, send_ms);
+          sample.send_done_ms = now;
+          sample.ok = ok;
+          play.window.push_back(sample);
+          play.last_activity_ms = std::max(play.last_activity_ms, now);
+          if (pending.last && ok) {
+            play.eof_ok = true;
+          }
+          housekeep_locked(now, lines);
+        }
+        for (const auto &line : lines) {
+          BOOST_LOG(info) << line;
+        }
+      }
+
+      /// server 關站前呼叫：把還沒印的場次收尾、join 計時執行緒。
+      void stop() {
+        std::thread to_join;
+        std::vector<std::string> lines;
+        {
+          std::lock_guard lk(mutex_);
+          stop_requested_ = true;
+          for (auto &kv : plays_) {
+            emit_window_locked(kv.second, "server-stop", false, lines);
+          }
+          plays_.clear();
+          pending_.clear();
+          if (thread_.joinable()) {
+            to_join = std::move(thread_);
+          }
+          cv_.notify_all();
+        }
+        if (to_join.joinable()) {
+          to_join.join();
+        }
+        for (const auto &line : lines) {
+          BOOST_LOG(info) << line;
+        }
+      }
+
+    private:
+      void emit_window_locked(media_range_play_t &play, const char *reason, bool keep, std::vector<std::string> &lines) {
+        if (play.window.empty()) {
+          return;
+        }
+        const auto last = *std::max_element(play.window.begin(), play.window.end(), [](const auto &a, const auto &b) {
+          if (a.req_ms != b.req_ms) {
+            return a.req_ms < b.req_ms;
+          }
+          return a.send_done_ms < b.send_done_ms;
+        });
+        const auto summary = media_range_stats::summarize(std::move(play.window), play.prev);
+        play.window.clear();
+        lines.push_back(media_range_stats::format_line(play.id, reason, summary));
+        if (keep) {
+          play.prev = last;
+        }
+      }
+
+      void housekeep_locked(std::int64_t now, std::vector<std::string> &lines) {
+        for (auto it = plays_.begin(); it != plays_.end();) {
+          auto &play = it->second;
+          if (play.pending == 0 && play.eof_ok) {
+            emit_window_locked(play, "eof", false, lines);
+            it = plays_.erase(it);
+            continue;
+          }
+          if (play.pending == 0 && now - play.last_activity_ms >= media_range_stats::k_window_ms) {
+            emit_window_locked(play, "idle", false, lines);
+            it = plays_.erase(it);
+            continue;
+          }
+          if (now - play.window_start_ms >= media_range_stats::k_window_ms) {
+            emit_window_locked(play, "60s", true, lines);
+            play.window_start_ms = now;
+          }
+          ++it;
+        }
+      }
+
+      void ensure_thread_locked() {
+        if (thread_started_) {
+          return;
+        }
+        thread_started_ = true;
+        try {
+          thread_ = std::thread([this] {
+            thread_main();
+          });
+        } catch (const std::exception &e) {
+          BOOST_LOG(warning) << "[VIPLE-MEDIA-RANGE] housekeeping thread not started: "sv << e.what();
+        }
+      }
+
+      void thread_main() {
+        for (;;) {
+          std::vector<std::string> lines;
+          {
+            std::unique_lock lk(mutex_);
+            if (stop_requested_) {
+              return;
+            }
+            cv_.wait_for(lk, std::chrono::milliseconds(500), [this] {
+              return stop_requested_;
+            });
+            if (stop_requested_) {
+              return;
+            }
+            housekeep_locked(media_range_now_ms(), lines);
+          }
+          for (const auto &line : lines) {
+            BOOST_LOG(info) << line;
+          }
+        }
+      }
+
+      std::mutex mutex_;
+      std::condition_variable cv_;
+      std::thread thread_;
+      bool thread_started_ = false;
+      bool stop_requested_ = false;
+      std::uint64_t next_play_id_ = 1;
+      std::uint64_t next_token_ = 1;
+      std::unordered_map<std::string, media_range_play_t> plays_;
+      std::unordered_map<std::uint64_t, media_range_pending_t> pending_;
+    };
+
+    media_range_tracker_t &media_range_tracker() {
+      static media_range_tracker_t tracker;
+      return tracker;
+    }
   }  // namespace
 
   void media_xml_reply(resp_https_t &response, pt::ptree &tree) {
@@ -4210,6 +4440,7 @@ namespace nvhttp {
     //   - 2026-10-19 試過用 Response::send() 一塊一塊接著送（不設上限），client seek 換連線之後整個 HTTPS 伺服器
     //     不再回應任何連線（連 /serverinfo 都不回，要重啟服務），原因沒有查清楚——所以不用那種寫法。
     constexpr std::uint64_t k_max_chunk = 8ull * 1024 * 1024;
+    const std::int64_t range_req_ms = media_range_now_ms();  // §MEDIA-RANGE-TIMING：段間隔用要求到達時間
     auto args = request->parse_query_string();
     int root = -1;
     try {
@@ -4222,17 +4453,22 @@ namespace nvhttp {
     if (auto it = request->header.find("Range"); it != request->header.end()) {
       range = it->second;
     }
+    // 播放分組鍵只在記憶體使用（裝置 UUID＋root＋路徑），不寫進 log。
+    std::string range_play_key = std::to_string(root) + '\x1f' + rel + '\x1f' + caller_uuid_for(request);
+    media_range_tracker().note_request(range_play_key, range_req_ms);
     // §MEDIA-PARALLEL：開檔、Range 讀取都在 worker 做，HTTPS 執行緒不等磁碟；檢查與錯誤碼同原本
-    run_media_worker(response, [root, rel, range = std::move(range)](resp_https_t &response) {
+    run_media_worker(response, [root, rel, range = std::move(range), play_key = std::move(range_play_key), range_req_ms](resp_https_t &response) {
       // §REVIEW-1213 H6/T60：以持有的目錄 handle 相對開檔一次，之後的 Range 讀取都用同一個 handle，
       // 不再拿 resolve 的路徑重開（檢查後被換成連結也讀不到分享根以外；改名／刪除也不影響已開的 handle）。
       media_share::file_t file;
       std::string err;
+      const auto open_t0 = std::chrono::steady_clock::now();
       if (!media_share::open_file(root, rel, &file, &err)) {
         BOOST_LOG(info) << "[VIPLE-MEDIA] file denied root="sv << root << " ("sv << (err.empty() ? "not a file"s : err) << ')';
         response->write(SimpleWeb::StatusCode::client_error_not_found);
         return;
       }
+      const auto open_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - open_t0).count();
       const std::uint64_t size = file.size;
       std::uint64_t b = 0, e = 0;
       if (!media_share::parse_range(range, size, k_max_chunk, &b, &e)) {
@@ -4243,19 +4479,31 @@ namespace nvhttp {
       }
       std::string buf(e - b + 1, '\0');
       std::size_t got = 0;
+      const auto read_t0 = std::chrono::steady_clock::now();
       if (!media_share::read_file(file, b, buf.data(), buf.size(), &got) || got != buf.size()) {
         response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
         return;
       }
+      const auto read_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - read_t0).count();
       if (b == 0) {
         BOOST_LOG(info) << "[VIPLE-MEDIA] serving root="sv << root << " size="sv << size;
       }
+      // §MEDIA-RANGE-TIMING：記錄這一段的讀檔與（送出完成時）送出時間；最後一段送到檔尾就是播放結束。
+      const bool last_range = (size > 0 && e + 1 == size);
+      const std::uint64_t range_token = media_range_tracker().segment_ready(play_key, range_req_ms, b == 0, last_range, buf.size(), open_ms, read_ms);
       SimpleWeb::CaseInsensitiveMultimap h;
       h.emplace("Content-Type", media_share::content_type(file.path));
       h.emplace("Accept-Ranges", "bytes");
       h.emplace("Content-Range", "bytes " + std::to_string(b) + "-" + std::to_string(e) + "/" + std::to_string(size));
       response->write(SimpleWeb::StatusCode::success_partial_content, buf, h);
       response->close_connection_after_response = true;
+      // §MEDIA-RANGE-TIMING：還是整段寫進緩衝再一次送出（不像 2026-10-19 那樣一塊一塊接著送）。
+      // 用 send() 的完成回呼量「送出花多久」；Buffer 只送一次，Response 仍由 SimpleWeb 的 self 持有到送完。
+      const auto send_t0 = std::chrono::steady_clock::now();
+      response->send([range_token, send_t0](const SimpleWeb::error_code &ec) {
+        const auto send_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - send_t0).count();
+        media_range_tracker().segment_sent(range_token, send_ms, !ec);
+      });
     });
   }
 
@@ -6837,6 +7085,7 @@ namespace nvhttp {
     // §REVIEW-1215 R005：在 HTTPS server 解構之前等所有縮圖 worker 結束，確保 response 的 deleter 不會用到已銷毀的 server
     BOOST_LOG(info) << "[VIPLE-SHUTDOWN] nvhttp: reaping workers"sv;
     reap_thumb_workers(true);
+    media_range_tracker().stop();  // §MEDIA-RANGE-TIMING：收掉未印的播放摘要並 join 計時執行緒
     media_xcode::shutdown();  // §MEDIA-XCODE：轉檔執行緒持有的回應物件同理
     // 這一行之後只剩兩個 server 物件的解構（handler_runner->stop() 會等執行中的處理常式）
     BOOST_LOG(info) << "[VIPLE-SHUTDOWN] nvhttp: threads joined"sv;

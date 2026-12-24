@@ -5357,3 +5357,15 @@ client（Qt `SDL_Log`／Android logcat）：
 - `when=before`＝開場前在編排執行緒同步掃完才繼續（目前唯一會出現的值）；`background` 是預留給未來背景掃描。`cache=hit`＝沿用同 build、同 server 版號的介面掃描結果（`scans` 有值但沒有讀遊戲檔案，`scanMs` 接近 0）；`cache=miss`＝至少一次真的讀了遊戲檔案；`none`＝這場沒有呼叫介面掃描（例：原生 OpenXR、SteamVR 路徑）。
 - 正常在接上 runtime（第一次 `ACTIVE`）時印出；接上之前就失敗的場次在收場時補印（`attachMs=n/a`、`scanToAttachMs=n/a`）。同一場的多次嘗試（退階重開）會累計在同一個 `scans`／`hits`／`misses`，`startMs` 是第一次掃描開始、`endMs` 是最近一次掃描結束。
 - 既有的逐次明細 `[VIPLE-VR-COMPAT] interface scan appid=… verdict=… files=[…] ms=…` 只在實際掃描（cache miss）時印，不帶場次開始與接上 runtime 的時間；這一行用來比「先掃」與「背景掃」到接上 runtime 的總時間。
+
+### `[VIPLE-MEDIA-RANGE]`：主機分享影片的 Range 讀檔、送出與段間隔（host `Sunshine/src/nvhttp.cpp`、`media_range_stats.h`，§MEDIA-RANGE-TIMING，2.1.201 起）
+
+```
+[VIPLE-MEDIA-RANGE] play=#<流水號> end=eof|idle|60s|restart|server-stop segs=<N> bytes=<N> spanMs=<N> openMs avg=<ms> max=<ms> readMs avg=<ms> max=<ms> sendMs avg=<ms> max=<ms> gapMs avg=<ms> max=<ms> gaps=<N> overlap=<N> errors=<N>
+```
+
+- 頭盔影片模式播放主機分享的檔案（`/viple/media/file` 的每個 Range 要求，一次最多 8 MB）時，依播放場次累計；每個檔案播放結束或每 60 秒一行（該區間內已送完的段），不記檔名、路徑或位址，`play` 只是這個行程內的流水號。
+- `openMs`＝`media_share::open_file` 耗時、`readMs`＝`read_file` 耗時（硬碟慢看這兩個）、`sendMs`＝把整段回應交給 async 送出到送完的耗時（線路／TLS 慢看這裡）、`gapMs`＝上一段送完到這一段要求到達的間隔（client 等待與重新開連線的時間；`gaps` 是實際量到的相鄰段數）。
+- `overlap`＝下一段要求比上一段送完還早到的次數（新版 client 會先開好下一段連線，這些間隔算 0 且不進 `gapMs` 平均）；`bytes` 是各段資料位元組合計；`spanMs` 是這段區間第一個要求到最後一段送完。
+- `end=eof`＝檔案最後一段送完；`idle`＝沒有在途段且 60 秒沒有新要求（中途停止或關掉播放器）；`60s`＝播放超過 60 秒的定期摘要（後續段另起一行，`prev` 保留上一段送完時間以算跨區間間隔）；`restart`＝同一個檔又從 offset 0 開始要求；`server-stop`＝伺服器關閉時還沒印的場次。`errors`＝送出回呼帶錯誤的段數。
+- 送出失敗或開檔／讀檔失敗（404、416、500）不計入成功摘要；舊 client 沒有預先開連線時 `overlap=0`，`gapMs` 會包含新連線的 TLS 交握與 client 等待。既有 `[VIPLE-MEDIA] serving root=… size=…` 只在第一次從頭讀時印，沒有時間量測。
