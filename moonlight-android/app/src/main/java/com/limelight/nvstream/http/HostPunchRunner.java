@@ -108,12 +108,7 @@ public final class HostPunchRunner {
             }
         }
         if (thread != null && thread != Thread.currentThread()) {
-            thread.interrupt();
-            try {
-                thread.join(200);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
+            thread.interrupt();  // 不等它結束：這裡可能是 UI 執行緒，離開畫面不可以頓一下
         }
     }
 
