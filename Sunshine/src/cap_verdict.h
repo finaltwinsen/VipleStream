@@ -24,7 +24,10 @@
  */
 #pragma once
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace cap_verdict {
 
@@ -98,6 +101,36 @@ namespace cap_verdict {
       return true;
     }
     return accumulated_s >= log_merge_s;
+  }
+
+  constexpr double stall_ms = 4.0;  ///< 單張多花超過這麼久算停頓（跟 vr/vr_gpu_prio_auto.h 同一個數）
+
+  struct stall_t {
+    std::uint32_t count = 0;
+    double max_ms = 0;  ///< 沒有停頓時是 0
+  };
+
+  /**
+   * §REVIEW-1224 P4v-1：偶發的停頓。p95 看不出每一兩百張才來一次的 5～20 ms，那正是 NVIDIA 的 REALTIME 排程等級造成的樣子。
+   * @param sorted 這段時間每一張的毫秒數，由小到大。
+   * @param over_ms 超過這個才算。
+   * @param skip 裡面不算的那幾張（關鍵幀本來就比較久），由小到大，值要跟 sorted 裡的一樣。
+   */
+  constexpr stall_t stalls(std::span<const double> sorted, double over_ms, std::span<const double> skip = {}) {
+    stall_t out;
+    std::size_t k = skip.size();
+    for (std::size_t i = sorted.size(); i > 0 && sorted[i - 1] > over_ms; --i) {
+      while (k > 0 && skip[k - 1] > sorted[i - 1]) {
+        --k;
+      }
+      if (k > 0 && skip[k - 1] == sorted[i - 1]) {
+        --k;
+        continue;
+      }
+      out.max_ms = std::max(out.max_ms, sorted[i - 1]);
+      ++out.count;
+    }
+    return out;
   }
 
   constexpr const char *name(verdict_e v) {

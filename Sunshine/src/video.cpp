@@ -2660,6 +2660,7 @@ namespace video {
       const auto enc_end = std::chrono::steady_clock::now();
 
       if (av_packet->flags & AV_PKT_FLAG_KEY) {
+        session.last_encode.key_frame = true;
         session.own_key_frame = !(frame->flags & AV_FRAME_FLAG_KEY);
         BOOST_LOG(debug) << "Frame "sv << frame_nr << ": IDR Keyframe (AV_FRAME_FLAG_KEY)"sv;
       }
@@ -2788,6 +2789,8 @@ namespace video {
     if (frame_nr != encoded_frame.frame_index) {
       BOOST_LOG(error) << "NvENC frame index mismatch " << frame_nr << " " << encoded_frame.frame_index;
     }
+
+    session.last_encode.key_frame = encoded_frame.idr;
 
     // VipleStream §QLOG: IDR 診斷 log（v1.5.218 §Q-IDR-INIT-FIX 的驗證手段，
     // 保留供日後診斷 IDR 風暴/畫質震盪）。只記 IDR frame：頻率異常
@@ -4350,6 +4353,7 @@ namespace video {
     uint32_t cap_encoded = 0;  // 這 10 秒實際編出去的張數（算 fps）
     std::vector<double> cap_convert_ms;
     std::vector<double> cap_encode_ms;
+    std::vector<double> cap_key_ms;  // cap_encode_ms 裡的關鍵幀（§REVIEW-1224 P4v-1：停頓不算它）
     auto cap_log_at = std::chrono::steady_clock::now();
     const auto cap_pct = [](std::vector<double> &v, double q) {
       if (v.empty()) {
@@ -4365,21 +4369,29 @@ namespace video {
       uint32_t copied = 0, dup = 0, pop_timeout = 0, encoded = 0;
       int target = 0;
       bool event_driven = false;
-      std::vector<double> convert_ms, encode_ms;
+      std::vector<double> convert_ms, encode_ms, key_ms;
     } cap_log;
     auto cap_log_last_printed = cap_verdict::verdict_e::unknown;
     const auto cap_log_flush = [&]() {
       if (cap_log.secs <= 0) {
         return;
       }
+      // §REVIEW-1224 P4v-1：停頓的次數與最長的一次。轉色看絕對值；編碼看比這一行自己的中位數多多少（單張要多久跟尺寸、格式有關）。
+      // cap_pct 會排序，stalls 要排過的
+      const double convert_p50 = cap_pct(cap_log.convert_ms, 0.50), encode_p50 = cap_pct(cap_log.encode_ms, 0.50);
+      std::sort(cap_log.key_ms.begin(), cap_log.key_ms.end());
+      const auto convert_stalls = cap_verdict::stalls(cap_log.convert_ms, cap_verdict::stall_ms);
+      const auto encode_stalls = cap_verdict::stalls(cap_log.encode_ms, encode_p50 + cap_verdict::stall_ms, cap_log.key_ms);
       BOOST_LOG(info) << "[VIPLE-CAP] " << std::lround(cap_log.secs) << "s: copied=" << cap_log.copied
                       << " dup=" << cap_log.dup
                       << " popTimeout=" << cap_log.pop_timeout
-                      << " convertMs p50/p95=" << std::format("{:.2f}", cap_pct(cap_log.convert_ms, 0.50)) << '/' << std::format("{:.2f}", cap_pct(cap_log.convert_ms, 0.95))
-                      << " encodeMs p50/p95=" << std::format("{:.2f}", cap_pct(cap_log.encode_ms, 0.50)) << '/' << std::format("{:.2f}", cap_pct(cap_log.encode_ms, 0.95))
+                      << " convertMs p50/p95=" << std::format("{:.2f}", convert_p50) << '/' << std::format("{:.2f}", cap_pct(cap_log.convert_ms, 0.95))
+                      << " encodeMs p50/p95=" << std::format("{:.2f}", encode_p50) << '/' << std::format("{:.2f}", cap_pct(cap_log.encode_ms, 0.95))
                       << " fps=" << std::format("{:.1f}", cap_log.encoded / cap_log.secs)
                       << " target=" << cap_log.target << " eventDriven=" << (cap_log.event_driven ? 1 : 0)
-                      << " verdict=" << cap_verdict::name(cap_log.verdict);
+                      << " verdict=" << cap_verdict::name(cap_log.verdict)
+                      << " stalls convert=" << convert_stalls.count << '/' << std::format("{:.1f}", convert_stalls.max_ms)
+                      << "ms encode=" << encode_stalls.count << '/' << std::format("{:.1f}", encode_stalls.max_ms) << "ms";
       cap_log_last_printed = cap_log.verdict;
       cap_log = {};
     };
@@ -4946,6 +4958,7 @@ namespace video {
       }
 
       const auto encode_t0 = std::chrono::steady_clock::now();
+      session->last_encode = {};
       bool encoded_ok = encode(frame_nr, *session, packets, channel_data, frame_timestamp, vr_state ? &vr_meta : nullptr) == 0;
 #if defined(__linux__) && !defined(__FreeBSD__)
       if (!encoded_ok && opening_frame) {
@@ -4983,6 +4996,9 @@ namespace video {
       active_img.reset();
       if (cap_track) {
         cap_encode_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - encode_t0).count());
+        if (session->last_encode.key_frame) {
+          cap_key_ms.push_back(cap_encode_ms.back());
+        }
         ++cap_encoded;
       }
 
@@ -5052,12 +5068,14 @@ namespace video {
           cap_log.event_driven = cap_event_driven;
           cap_log.convert_ms.insert(cap_log.convert_ms.end(), cap_convert_ms.begin(), cap_convert_ms.end());
           cap_log.encode_ms.insert(cap_log.encode_ms.end(), cap_encode_ms.begin(), cap_encode_ms.end());
+          cap_log.key_ms.insert(cap_log.key_ms.end(), cap_key_ms.begin(), cap_key_ms.end());
           if (cap_verdict::log_now(cap_log_last_printed, cap_v, cap_log.secs)) {
             cap_log_flush();
           }
           cap_copied = cap_dup = cap_pop_timeout = cap_encoded = 0;
           cap_convert_ms.clear();
           cap_encode_ms.clear();
+          cap_key_ms.clear();
           cap_log_at = cap_now;
         }
       }

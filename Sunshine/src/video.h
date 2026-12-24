@@ -278,6 +278,11 @@ namespace video {
 
     virtual int convert(platf::img_t &img) = 0;
 
+    /// §REVIEW-1224 P4v-1：最近一次 encode() 編出來的那一張，給 [VIPLE-CAP] 分類用（只有編碼執行緒讀寫）
+    struct last_encode_t {
+      bool key_frame = false;
+    } last_encode;
+
     /// §VR-FRUC-SRV：更新 VR 半速分頻數（供計算預算）及取回本幀計算之殘差 MV
     virtual void set_vr_mv_enc_div(int /*enc_div*/) {
     }

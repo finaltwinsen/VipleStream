@@ -106,6 +106,33 @@ TEST(CapVerdict, WireScaling) {
   EXPECT_EQ(ms_x10(1e9), 65535);
 }
 
+// §REVIEW-1224 P4v-1：30 秒 60 fps 裡停 6 次 9～17 ms，p95 完全看不出來
+TEST(CapVerdict, StallsShowWhatP95Hides) {
+  std::vector<double> ms(1800, 2.4);
+  for (int i = 0; i < 6; ++i) {
+    ms[100 + i * 250] = 9.0 + i * 1.6;
+  }
+  std::sort(ms.begin(), ms.end());
+  EXPECT_DOUBLE_EQ(ms[static_cast<std::size_t>(0.95 * 1799 + 0.5)], 2.4);
+  const auto s = stalls(ms, 2.4 + stall_ms);
+  EXPECT_EQ(s.count, 6u);
+  EXPECT_DOUBLE_EQ(s.max_ms, 17.0);
+}
+
+// 關鍵幀不算；剛好在門檻上不算；同樣的值有好幾張時只扣掉關鍵幀那幾張
+TEST(CapVerdict, StallsSkipKeyFrames) {
+  const std::vector<double> ms {2.0, 2.1, 6.0, 8.0, 8.0, 12.0, 30.0};
+  EXPECT_EQ(stalls(ms, 6.0).count, 4u);
+  const std::vector<double> keys {2.0, 8.0, 30.0};
+  const auto s = stalls(ms, 6.0, keys);
+  EXPECT_EQ(s.count, 2u);
+  EXPECT_DOUBLE_EQ(s.max_ms, 12.0);
+  EXPECT_EQ(stalls(ms, 6.0, ms).count, 0u);
+  EXPECT_DOUBLE_EQ(stalls(ms, 6.0, ms).max_ms, 0.0);
+  EXPECT_EQ(stalls(ms, 40.0).count, 0u);
+  EXPECT_EQ(stalls({}, 4.0).count, 0u);
+}
+
 TEST(CapVerdict, LogMerging) {
   using enum verdict_e;
   EXPECT_TRUE(log_now(unknown, ok, 10.0));  // 第一個視窗
