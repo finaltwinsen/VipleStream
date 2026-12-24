@@ -13,19 +13,6 @@
 
 namespace FlatMv {
 
-enum class UnavailableReason : int {
-    None = 0,
-    ClientPlatform,
-    ServerUnsupported,
-    ServerDisabled,
-    ServerRefused,
-    CodecUnsupported,
-    CaptureUnsupported,
-    NoVectorsTimeout,
-    HostTooSlow,      // §FLAT-FRUC-SRV-AUTO：主機量到自己太慢，主動停用
-    ClientOverload,   // §FLAT-FRUC-SRV-AUTO：client 量到補幀成本／出幀間隔超標
-};
-
 struct Field {
     uint32_t frameNumber = 0;
     uint8_t flags = 0;        // flat_mv_wire::k_flag_*
@@ -54,32 +41,20 @@ struct Stats {
 // session 開始／結束
 void setExpected(bool expected, int codec);
 bool expected();
-// 使用者選了「server 協力」但這一場沒有成立（server 沒宣告、沒接受、或逾時退回）：浮層照實顯示原因與退回一般補幀
-void setRequestedButUnavailable(bool v);
-bool requestedButUnavailable();
-void setUnavailableReason(UnavailableReason reason);
-UnavailableReason unavailableReason();
-void markFallbackToGeneric(UnavailableReason reason);
-const char* unavailableReasonCode(UnavailableReason reason);
-const char* unavailableReasonTextZh(UnavailableReason reason);
 
-// 所有 D3D11 補幀後端共用：最近的每幀補幀 GPU 時間（ms，繪製執行緒寫、浮層讀）。給浮層並排比較各方案的成本
+// 最近的每幀補幀 GPU 時間（ms，繪製執行緒寫、浮層讀）
 void noteFrucGpuMs(double ms);
 double frucGpuMs();
 // §FRUC-SRV-3X：目前有效補幀倍率（2 或 3，供 client 10s 統計與 warp GPU 預算使用）
 void setEffectiveRatio(int ratio);
 int effectiveRatio();
-// §FRUC-3X-HOSTFPS：三倍場次請主機送的幀率（規則見 frucsrvtriple.h 的 HostRatioTracker）。放在這裡是因為解碼器與渲染器
+// §FRUC-3X-HOSTFPS：這一場請主機送的幀率（規則見 frucsrvtriple.h 的 HostRatioTracker）。放在這裡是因為解碼器與渲染器
 // 中途可能重建，新的那個要接著用主機目前的幀率。
 void beginHostRatio(int uiFps, int launchFps, bool frucOn);
-// 回傳要用 LiRequestFpsChange 送出的幀率；0＝不用送
-int changeHostRatio(int ratio);
 bool mayReturnToTriple();
 // 因為 GPU 太慢而停在兩倍（降級時設、升回時清）；補幀重新起算時看它決定從三倍或兩倍開始
 void setGpuLimited(bool limited);
 bool gpuLimited();
-// 三倍場次目前請主機送的幀率；不是三倍場次回 0
-int tripleHostFps();
 
 // ---- §FRUC-SESSION：補不了就收完整幀率 ----
 // 三件事分開，不要混用：
@@ -92,7 +67,7 @@ bool planned();
 // 開場前就放棄補幀的原因（浮層與提示用）；沒有就是 NoReason。每場開始時由 session 設回 NoReason
 void setDropReason(FrucSession::Reason reason);
 FrucSession::Reason dropReason();
-// 目前請主機送的幀率（開場要的、或中途改過的）；沒有 beginHostRatio 過回 0。之後取代 tripleHostFps
+// 目前請主機送的幀率（開場要的、或中途改過的）；沒有 beginHostRatio 過回 0
 int hostFps();
 
 struct FrameFacts {
@@ -111,9 +86,9 @@ struct FrameDecision {
     bool changed = false;      // 狀態變了
     FrucSession::Reason notify = FrucSession::Reason::NoReason;  // 要提示使用者的原因
 };
-// 繪製執行緒，每張真實畫面開頭無條件呼叫一次（沒有在補也要）。facts 是上一張的結果。內含 maybeLog()。
+// 繪製執行緒，每張真實畫面開頭無條件呼叫一次（沒有在補也要）。facts 是上一張的結果。
+// 每 10 秒印一行 [VIPLE-FRUC-SRV] client 10s，同時算這一窗哪裡超標。
 // 回傳值交給 Session::applyFrucDecision() 送出改幀率與提示。狀態放在這裡，解碼器與渲染器中途重建時接得上。
-// 開始用它之後，這一場就由狀態機決定停不停，autoDisabled()／shouldRetryServerAssist() 那一套不再由 client 端觸發
 FrameDecision evaluateFrame(const FrameFacts& facts);
 // 解碼器初始化時（渲染器不會補幀、資源建不起來）呼叫；還沒開始畫、不在繪製執行緒也可以
 FrameDecision stopInterpolation(FrucSession::Reason reason, bool permanent);
@@ -143,23 +118,5 @@ Stats& stats();
 //   formatOverlay  從 session 開始累計的向量統計；停補或沒開補幀時是空字串
 void formatState(char* out, int len);
 void formatOverlay(char* out, int len);
-
-// 繪製執行緒：每 10 秒印一行 [VIPLE-FRUC-SRV] client 10s（同時做體驗優先的自動停用判斷）
-void maybeLog();
-
-// §FLAT-FRUC-SRV-AUTO（2026-12-02）：體驗優先的自動停用
-//   host 端：server 量到向量計算太慢 → 在每張影像帶 host_off 狀態（含量到的 ms 與預算），client 立刻平順退回一般補幀。
-//   client 端：向量可用率、補幀 GPU 成本、真實出幀間隔（p95）連續兩個 10 秒窗口超標 → 退回一般補幀。
-//   兩端都有遲滯與再試：主機 60／180／300 秒後再試；client 60／180／300 秒後再試。
-void noteClientFrame(double realGapMs, double expectedGapMs, double warpMs, bool usedVectors);
-bool autoDisabled();                 // 主機或 client 任一邊已判定停用
-bool hostAutoDisabled();
-bool clientAutoDisabled();
-const char* autoOffReasonCode();
-const char* autoOffReasonTextZh();
-void formatAutoOffDetail(char* out, int len);  // 量到的數字（給資訊頁與 log）
-bool shouldRetryServerAssist();      // 再試時間到：回 true 一次（renderer 據此重建 server 協力後端）
-void scheduleRetry(int delayMs);     // 退回 Generic 時由 renderer 呼叫（主機停用與 client 停用共用）
-bool vectorsRecent(int withinMs = 2000);
 
 } // namespace FlatMv

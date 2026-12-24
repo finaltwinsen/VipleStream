@@ -205,10 +205,8 @@ void testNormalAndHostBusy()
     s.run(36.5);
     CHECK(countLog("client 10s:") == 7);
     CHECK(s.requests.size() == 1 && !s.last.interpolate && countLog("over the limit") == 0);
-    CHECK(!FlatMv::clientAutoDisabled());
 
     // 關再開：關的時候已經是完整幀率；開了改回半幀，留下來的「主機已停用」不能擋住恢復
-    CHECK(FlatMv::hostAutoDisabled());
     s.paused = true;
     s.run(1);
     CHECK(FlatMv::interpolationState() == State::UserPaused && FlatMv::userPaused() && s.requests.size() == 1);
@@ -300,13 +298,13 @@ void testWarpTooSlow()
     s.warpMs = 12;           // 預算 16.7 的七成
     s.run(20);
     CHECK(FlatMv::interpolationState() == State::StoppedFull && FlatMv::interpolationReason() == Reason::WarpTooSlow);
-    CHECK((s.requests == std::vector<int>{120}) && !FlatMv::clientAutoDisabled());
+    CHECK((s.requests == std::vector<int>{120}));
 }
 
 void testTriple()
 {
     Stream s(120, 40);
-    CHECK(FlatMv::hostFps() == 40 && FlatMv::tripleHostFps() == 40);
+    CHECK(FlatMv::hostFps() == 40);
     s.run(2);                // playRatio 0＝不知道：照談好的三倍，不可以多要一次
     CHECK(s.requests.empty() && FlatMv::interpolationState() == State::Running);
     s.playRatio = 3;
@@ -427,12 +425,8 @@ void testCodecWithoutVectors()
     CHECK(FlatMv::stopInterpolation(Reason::PyroWave, true).requestFps == 120 && FlatMv::expected());
 }
 
-void testOldEntry()
+void testPlannedFlags()
 {
-    // 還沒換過來的渲染器用的舊入口：兩倍場次照舊什麼都不送
-    Stream s(120, 60);
-    CHECK(FlatMv::changeHostRatio(1) == 0 && FlatMv::changeHostRatio(3) == 0 && FlatMv::changeHostRatio(2) == 0);
-    CHECK(FlatMv::tripleHostFps() == 0 && FlatMv::hostFps() == 60);
     FlatMv::setPlanned(true);
     FlatMv::setDropReason(Reason::PyroWave);
     CHECK(FlatMv::planned() && FlatMv::dropReason() == Reason::PyroWave);
@@ -452,7 +446,7 @@ int main()
     testStopAtInit();
     testOverlay();
     testCodecWithoutVectors();
-    testOldEntry();
+    testPlannedFlags();
     printf("%d checks, %d failures\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

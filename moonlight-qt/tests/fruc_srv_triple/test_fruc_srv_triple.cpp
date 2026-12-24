@@ -23,17 +23,7 @@ int main()
 {
     using namespace FrucSrvTriple;
 
-    // 1. tripleAllowed：Vulkan 或主機協力（含 D3D11／Auto）；D3D11 一般補幀不行
-    CHECK(!tripleAllowed(false, false, false));  // D3D11／Auto 一般補幀
-    CHECK(!tripleAllowed(false, false, true));
-    CHECK(tripleAllowed(false, true, false));    // D3D11／Auto 主機協力
-    CHECK(tripleAllowed(false, true, true));     // 主機協力忽略被動偏好
-    CHECK(!tripleAllowed(true, false, true));    // Vulkan 一般被動模式不由主動 3x 控制
-    CHECK(tripleAllowed(true, false, false));    // Vulkan 主動一般補幀
-    CHECK(tripleAllowed(true, true, false));     // Vulkan 主機協力
-    CHECK(tripleAllowed(true, true, true));      // 主機協力忽略被動偏好
-
-    // 2. activeRatioForUiFps
+    // 1. activeRatioForUiFps
     CHECK(activeRatioForUiFps(120, false) == 2);
     CHECK(activeRatioForUiFps(89, true) == 2);
     CHECK(activeRatioForUiFps(90, true) == 3);
@@ -41,75 +31,42 @@ int main()
     CHECK(activeRatioForUiFps(60, true) == 2);
     CHECK(activeRatioForUiFps(0, true) == 3);   // 未知 FPS 時保留 tripleWanted
 
-    // 3. planSessionFps + effectiveBitrateFps 對齊
+    // 2. planSessionFps 與 effectiveBitrateFps 對齊
     {
-        // Vulkan 主機協力 3x @ 120 -> 40 fps
-        const auto p = planSessionFps(120, 120, true, true, false, true);
-        CHECK(!p.passive && p.tripleActive && p.ratio == 3 && p.serverFps == 40);
+        const auto p = planSessionFps(120, 120, true);
+        CHECK(p.tripleActive && p.ratio == 3 && p.serverFps == 40);
         CHECK(p.reason == FrucFpsPolicy::Reason::TripleRequested);
-        bool passiveFull = true;
-        CHECK(effectiveBitrateFps(120, true, true, false, true, passiveFull) == 40);
-        CHECK(!passiveFull);
+        CHECK(effectiveBitrateFps(120, true) == 40);
 
-        // Vulkan 主機協力即使勾了 passivePref 仍走主動 3x
-        const auto p2 = planSessionFps(180, 180, true, true, true, true);
-        CHECK(!p2.passive && p2.tripleActive && p2.ratio == 3 && p2.serverFps == 60);
-        CHECK(effectiveBitrateFps(180, true, true, true, true, passiveFull) == 60);
-        CHECK(!passiveFull);
+        const auto p180 = planSessionFps(180, 180, true);
+        CHECK(p180.tripleActive && p180.ratio == 3 && p180.serverFps == 60);
+        CHECK(effectiveBitrateFps(180, true) == 60);
 
-        // Vulkan 主機協力 3x @ 90 -> 30 fps（邊界）
-        const auto p90 = planSessionFps(90, 90, true, true, false, true);
-        CHECK(!p90.passive && p90.tripleActive && p90.ratio == 3 && p90.serverFps == 30);
-        CHECK(effectiveBitrateFps(90, true, true, false, true, passiveFull) == 30);
-
-        // Vulkan 主機協力 3x @ 89 -> 退回 2x（TripleFloor）
-        const auto p89 = planSessionFps(89, 120, true, true, false, true);
-        CHECK(!p89.passive && !p89.tripleActive && p89.ratio == 2 && p89.serverFps == 44);
+        // 90 fps＝三倍的下限（主機 30 fps），89 就退回兩倍
+        const auto p90 = planSessionFps(90, 90, true);
+        CHECK(p90.tripleActive && p90.ratio == 3 && p90.serverFps == 30);
+        CHECK(effectiveBitrateFps(90, true) == 30);
+        const auto p89 = planSessionFps(89, 120, true);
+        CHECK(!p89.tripleActive && p89.ratio == 2 && p89.serverFps == 44);
         CHECK(p89.reason == FrucFpsPolicy::Reason::TripleFloor);
-        CHECK(effectiveBitrateFps(89, true, true, false, true, passiveFull) == 44);
+        CHECK(effectiveBitrateFps(89, true) == 44);
 
-        // Vulkan 主機協力 3x @ 240 -> 80 fps
-        const auto p240 = planSessionFps(240, 240, true, true, false, true);
-        CHECK(!p240.passive && p240.tripleActive && p240.ratio == 3 && p240.serverFps == 80);
-        CHECK(effectiveBitrateFps(240, true, true, false, true, passiveFull) == 80);
+        const auto p240 = planSessionFps(240, 240, true);
+        CHECK(p240.tripleActive && p240.ratio == 3 && p240.serverFps == 80);
+        CHECK(effectiveBitrateFps(240, true) == 80);
+        CHECK(planSessionFps(120, 144, true).serverFps == 40);
 
-        // Vulkan 一般補幀被動模式
-        const auto pp = planSessionFps(120, 120, true, false, true, true);
-        CHECK(pp.passive && !pp.tripleActive && pp.ratio == 1 && pp.serverFps == 120);
-        CHECK(effectiveBitrateFps(120, true, false, true, true, passiveFull) == 120);
-        CHECK(passiveFull);
-
-        // D3D11／Auto 主機協力 3x @ 120 -> 40 fps（§FRUC-SRV-3X）
-        const auto pds = planSessionFps(120, 120, false, true, false, true);
-        CHECK(!pds.passive && pds.tripleActive && pds.ratio == 3 && pds.serverFps == 40);
-        CHECK(pds.reason == FrucFpsPolicy::Reason::TripleRequested);
-        CHECK(effectiveBitrateFps(120, false, true, false, true, passiveFull) == 40);
-        CHECK(!passiveFull);
-
-        // D3D11／Auto 主機協力即使勾了 passivePref 仍走主動 3x
-        const auto pds2 = planSessionFps(120, 120, false, true, true, true);
-        CHECK(!pds2.passive && pds2.tripleActive && pds2.ratio == 3 && pds2.serverFps == 40);
-        CHECK(effectiveBitrateFps(120, false, true, true, true, passiveFull) == 40);
-        CHECK(!passiveFull);
-
-        // D3D11／Auto 主機協力 3x @ 89 -> 退回 2x
-        const auto pds89 = planSessionFps(89, 120, false, true, false, true);
-        CHECK(!pds89.passive && !pds89.tripleActive && pds89.ratio == 2 && pds89.serverFps == 44);
-        CHECK(pds89.reason == FrucFpsPolicy::Reason::TripleFloor);
-        CHECK(effectiveBitrateFps(89, false, true, false, true, passiveFull) == 44);
-
-        // D3D11／Auto 一般補幀（非主機協力）強制 2x（即使 triplePref=true）
-        const auto pd = planSessionFps(120, 120, false, false, false, true);
-        CHECK(!pd.passive && !pd.tripleActive && pd.ratio == 2 && pd.serverFps == 60);
-        CHECK(effectiveBitrateFps(120, false, false, false, true, passiveFull) == 60);
-        CHECK(!passiveFull);
+        const auto pd = planSessionFps(120, 120, false);
+        CHECK(!pd.tripleActive && pd.ratio == 2 && pd.serverFps == 60);
+        CHECK(effectiveBitrateFps(120, false) == 60);
 
         // DualFloorFullRate（例如 30 fps、螢幕 60 Hz）
-        const auto pf = planSessionFps(30, 60, true, true, false, true);
-        CHECK(!pf.passive && !pf.tripleActive && pf.ratio == 1 && pf.serverFps == 30);
+        const auto pf = planSessionFps(30, 60, true);
+        CHECK(!pf.tripleActive && pf.ratio == 1 && pf.serverFps == 30);
         CHECK(pf.reason == FrucFpsPolicy::Reason::DualFloorFullRate);
+        CHECK(planSessionFps(30, 60, false).serverFps == 30);
 
-        // 退回一般補幀／恢復主機協力時 LiRequestFpsChange 的目標幀率
+        // 降級、停補、恢復時 LiRequestFpsChange 的目標幀率
         CHECK(serverFpsForRatio(120, 2) == 60);
         CHECK(serverFpsForRatio(120, 3) == 40);
         CHECK(serverFpsForRatio(120, 1) == 120);   // 停補：完整幀率
@@ -120,7 +77,7 @@ int main()
         CHECK(serverFpsForRatio(-1, 3) == 0);
     }
 
-    // 4. buildWarpPlan
+    // 3. buildWarpPlan
     {
         // 內插 2x
         const auto w2i = buildWarpPlan(false, false, false, 0);
@@ -182,7 +139,7 @@ int main()
         CHECK_NEAR(wd.pass[0].t, 0.5f, 1e-6);
     }
 
-    // 5. buildPresentOrder
+    // 4. buildPresentOrder
     {
         const auto o1 = buildPresentOrder(false, false, false);
         CHECK(o1.count == 1 && o1.order[0] == PresentSlot::Real);
@@ -206,7 +163,7 @@ int main()
               && o3e.order[2] == PresentSlot::Interp2);
     }
 
-    // 6. evaluateDowngrade
+    // 5. evaluateDowngrade
     {
         const int streamFps = 40; // 120 Hz / 3
         const double downTh = downgradeThresholdMs(streamFps);
@@ -271,7 +228,7 @@ int main()
         CHECK(autoOffBudgetFrac(false) < autoOffBudgetFrac(true));
     }
 
-    // 7. HostRatioTracker：降成兩倍請主機送 1/2、升回送 1/3，升回有上限
+    // 6. HostRatioTracker：降成兩倍請主機送 1/2、升回送 1/3，升回有上限
     {
         HostRatioTracker t;
         t.begin(120, 40, true);
@@ -299,7 +256,7 @@ int main()
         CHECK(!t.triple && t.change(2) == 0);
     }
 
-    // 8. HostRatioTracker：停補（ratio 1）改要完整幀率，兩倍起算的場次也要（§FRUC-SESSION）
+    // 7. HostRatioTracker：停補（ratio 1）改要完整幀率，兩倍起算的場次也要（§FRUC-SESSION）
     {
         HostRatioTracker t;
         t.begin(120, 60, true);
@@ -328,23 +285,8 @@ int main()
         CHECK(!t.active && t.change(1) == 0);
     }
 
-    // 9. 不分渲染器的兩個多載，和「主機協力」那一組結果一樣
+    // 8. launchRatio
     {
-        bool passiveFull = false;
-        for (int ui : { 0, 30, 45, 60, 89, 90, 120, 144, 240 }) {
-            for (int hz : { 0, 60, 120 }) {
-                for (bool triple : { false, true }) {
-                    const auto a = planSessionFps(ui, hz, triple);
-                    const auto b = planSessionFps(ui, hz, false, true, false, triple);
-                    CHECK(a.serverFps == b.serverFps && a.ratio == b.ratio && a.tripleActive == b.tripleActive &&
-                          a.reason == b.reason && !a.passive);
-                    CHECK(effectiveBitrateFps(ui, triple) == effectiveBitrateFps(ui, false, true, false, triple, passiveFull));
-                }
-            }
-        }
-        CHECK(planSessionFps(120, 144, true).serverFps == 40);
-        CHECK(planSessionFps(30, 60, false).serverFps == 30);
-
         // /launch 帶的倍率要和實際要的幀率一致（除不盡的也是）
         for (int ui : { 30, 45, 60, 61, 75, 89, 90, 100, 119, 120, 144, 165, 240 }) {
             for (bool triple : { false, true }) {

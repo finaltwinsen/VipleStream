@@ -1,4 +1,4 @@
-// VipleStream §FRUC-SRV-3X：主機協力補幀支援三倍的純邏輯（Vulkan 渲染器）。
+// VipleStream §FRUC-SRV-3X：補幀倍率（兩倍、三倍）與請主機送幾分之一的純邏輯，兩種渲染器共用。
 // 不依賴 Qt／SDL／Vulkan，單元測試在 moonlight-qt/tests/fruc_srv_triple。
 #pragma once
 
@@ -9,20 +9,7 @@
 
 namespace FrucSrvTriple {
 
-// §FRUC-SRV-3X：Vulkan 渲染器（一般主動與主機協力）與主機協力（含 D3D11／Auto）支援三倍；
-// D3D11 的一般補幀（Generic）不支援三倍；Vulkan 非主機協力的被動模式由接收比例動態決定 1x/2x/3x，不吃主動三倍。
-inline bool tripleAllowed(bool isVulkanRenderer, bool isServerAssist, bool passivePref)
-{
-    if (!isVulkanRenderer && !isServerAssist) {
-        return false;
-    }
-    if (!isServerAssist && passivePref) {
-        return false;
-    }
-    return true;
-}
-
-// 依畫面目標幀率決定主動倍率：要求三倍但 uiFps / 3 < 30（即低於 90 fps）時退回兩倍。
+// 依畫面目標幀率決定倍率：要求三倍但 uiFps / 3 < 30（即低於 90 fps）時退回兩倍。
 // uiFps <= 0（未知或測試／dump）時尊重 tripleWanted 回 3。
 inline int activeRatioForUiFps(int uiFps, bool tripleWanted)
 {
@@ -38,38 +25,11 @@ inline int activeRatioForUiFps(int uiFps, bool tripleWanted)
 struct SessionFpsPlan {
     int serverFps = 0;
     int ratio = 2;
-    bool passive = false;
     bool tripleActive = false;
     FrucFpsPolicy::Reason reason = FrucFpsPolicy::Reason::DefaultDual;
 };
 
-// session.cpp 與預設碼率共用的幀率決策：Vulkan 或主機協力可三倍；D3D11／Auto 的一般補幀維持兩倍，
-// 主機協力忽略被動模式。
-inline SessionFpsPlan planSessionFps(int uiFps, int displayHz,
-                                     bool isVulkanRenderer, bool isServerAssist,
-                                     bool passivePref, bool triplePref)
-{
-    SessionFpsPlan out;
-    if (isVulkanRenderer && !isServerAssist && passivePref) {
-        out.serverFps = uiFps;
-        out.ratio = 1;
-        out.passive = true;
-        out.tripleActive = false;
-        out.reason = FrucFpsPolicy::Reason::DefaultDual;
-        return out;
-    }
-
-    const bool tripleWanted = triplePref && tripleAllowed(isVulkanRenderer, isServerAssist, passivePref);
-    const FrucFpsPolicy::Plan p = FrucFpsPolicy::activePlan(uiFps, displayHz, tripleWanted);
-    out.serverFps = p.serverFps;
-    out.ratio = p.ratio;
-    out.passive = false;
-    out.tripleActive = (p.ratio == 3);
-    out.reason = p.reason;
-    return out;
-}
-
-// §FRUC-SESSION：只剩主機協力時用這兩個（上面與下面那兩個多參數的之後會刪）。不分渲染器，也沒有被動模式
+// session.cpp 開場決定向主機要多少幀率。不分渲染器
 inline SessionFpsPlan planSessionFps(int uiFps, int displayHz, bool triplePref)
 {
     const FrucFpsPolicy::Plan p = FrucFpsPolicy::activePlan(uiFps, displayHz, triplePref);
@@ -81,25 +41,10 @@ inline SessionFpsPlan planSessionFps(int uiFps, int displayHz, bool triplePref)
     return out;
 }
 
+// 預設碼率用的主機幀率（對齊 planSessionFps，不然開三倍會照 fps/2 估碼率）
 inline int effectiveBitrateFps(int uiFps, bool triplePref)
 {
     return triplePref && uiFps / 3 >= FrucFpsPolicy::kMinServerFps ? uiFps / 3 : uiFps / 2;
-}
-
-// 預設碼率用的有效主機幀率（對齊 planSessionFps，避免主機協力開三倍卻照 fps/2 估碼率）。
-inline int effectiveBitrateFps(int uiFps, bool isVulkanRenderer, bool isServerAssist,
-                               bool passivePref, bool triplePref, bool& outPassiveFullFps)
-{
-    if (isVulkanRenderer && !isServerAssist && passivePref) {
-        outPassiveFullFps = true;
-        return uiFps;
-    }
-    outPassiveFullFps = false;
-    if (triplePref && tripleAllowed(isVulkanRenderer, isServerAssist, passivePref) &&
-        uiFps / 3 >= FrucFpsPolicy::kMinServerFps) {
-        return uiFps / 3;
-    }
-    return uiFps / 2;
 }
 
 // /launch、/resume 的 flatFrucSrvRatio：讓主機挑得出 1/3 與 1/2 都整除的顯示器更新率（舊主機忽略）。
@@ -137,7 +82,7 @@ struct HostRatioTracker {
     int returns = 0;     // 改回 1/3 的次數
     bool active = false; // 這一場開場向主機要的是 1/2 或 1/3，中途可以改
     bool triple = false; // 這一場開場向主機要的是 1/3
-    bool gpuLimited = false; // 目前因為 GPU 太慢停在兩倍；協力停用再恢復、渲染器重建時從兩倍接著跑
+    bool gpuLimited = false; // 目前因為 GPU 太慢停在兩倍；停補再恢復、渲染器重建時從兩倍接著跑
 
     void begin(int ui, int launchFps, bool frucOn)
     {
@@ -263,7 +208,7 @@ inline PresentOrder buildPresentOrder(bool dualPresent, bool triplePresent, bool
 // 會因為省電降頻被判成太慢（小米平板 2.1.134 用 50%，開場 3 秒就降級）。
 constexpr double kSrvDowngradeBudgetFrac = 0.75;
 constexpr double kSrvUpgradeBudgetFrac = 0.28;
-// 協力補幀整個停用（退回一般補幀）的門檻，同一個分母。三倍要比降級的寬，太慢時才會先降成兩倍，而不是整個停用
+// 整個停補（改收完整幀率）的門檻，同一個分母。三倍要比降級的寬，太慢時才會先降成兩倍，而不是整個停用
 constexpr double kSrvAutoOffBudgetFrac = 0.60;
 constexpr double kSrvAutoOffBudgetFracTriple = 0.90;
 inline double autoOffBudgetFrac(bool triple)
