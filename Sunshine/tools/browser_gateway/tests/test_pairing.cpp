@@ -21,13 +21,14 @@
 
 namespace gw {
   // 配對用不到場次主控：空的就好，不必連結 WebRTC
-  controller_t::controller_t(boost::asio::io_context &c, stream_backend_t &b, auth_t &a, rtc_config_t r):
+  controller_t::controller_t(boost::asio::io_context &c, stream_backend_t &b, auth_t &a, rtc_config_t r, timer_resolution_t *t):
       io {c},
       backend {b},
       auth {a},
       rtc_config {std::move(r)},
       timer {c},
-      inputs {b} {
+      inputs {b},
+      timer_resolution {t} {
   }
 
   controller_t::~controller_t() = default;
