@@ -85,6 +85,15 @@ TEST(FlatPace, SpreadFollowsPacketCountIntervalAndCap) {
   EXPECT_EQ(fp::spread_us(100, 0), 8000);
 }
 
+TEST(FlatPace, SpreadFollowsTheRateTheClientAskedForLater) {
+  fp::shared_t tx;
+  EXPECT_EQ(fp::spread_us(100, tx.fps_or(40)), 8000);  // 沒改過：照開場的
+  tx.fps = 120;  // 停補，主機改送完整幀率：一張不可以攤掉將近整個間隔（8.3 ms）
+  EXPECT_EQ(fp::spread_us(100, tx.fps_or(40)), 1000000 / 120 / 3);
+  tx.fps = 40;  // 恢復補幀
+  EXPECT_EQ(fp::spread_us(100, tx.fps_or(40)), 8000);
+}
+
 TEST(FlatPace, RateIsNeverFasterThanTheLineRate) {
   EXPECT_EQ(fp::packets_per_ms(100, 8000, 96), 13u);
   EXPECT_EQ(fp::packets_per_ms(400, 8000, 96), 50u);

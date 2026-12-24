@@ -5292,6 +5292,7 @@ namespace stream {
       // 跟 0x5504 同一條路，但不要關鍵幀：NVENC 就地改幀率，參考影格照用；要重建的編碼器自己會從關鍵幀開始
       v.browserFps = out.fps = fps;
       v.fps_events->raise(fps);
+      v.flatPaceTx.fps.store(fps, std::memory_order_relaxed);  // §PACE-2D
     }
     const int adaptive = v.adaptiveBitrateKbps.load();
     const int applied = adaptive > 0 ? adaptive : cap;
@@ -6672,7 +6673,7 @@ namespace stream {
                       << ::flat_pace::auto_t::k_on_window.count() << " s (before: " << std::format("{:.1f}", pace.before_per_min())
                       << " frames/min, seen for " << pace.before_s() << " s) - spreading frames of more than " << ::flat_pace::k_free_packets
                       << " packets over up to "
-                      << std::format("{:.1f}", (double) ::flat_pace::spread_us(1000, session->config.monitor.framerate) / 1000.0)
+                      << std::format("{:.1f}", (double) ::flat_pace::spread_us(1000, tx.fps_or(session->config.monitor.framerate)) / 1000.0)
                       << " ms, for at least " << pace.hold().count() << " s";
       return;
     }
@@ -7084,6 +7085,7 @@ namespace stream {
 
       // §FPS-CHANGE：用場次持有的 event，編碼執行緒還沒起來也留得住（最後一個值為準）
       session->video.fps_events->raise(static_cast<int>(newFps));
+      session->video.flatPaceTx.fps.store(static_cast<int>(newFps), std::memory_order_relaxed);  // §PACE-2D
 
       // Request IDR frame for clean transition at new framerate
       session->video.idr_events->raise(true);
@@ -9266,7 +9268,7 @@ namespace stream {
             pace.frames.fetch_add(1, std::memory_order_relaxed);
             const auto dataPackets = blocksize > 0 ? (payload.size() + blocksize - 1) / blocksize : 0;
             const auto framePackets = (int) (dataPackets + (dataPackets * fecPercentage + 99) / 100);
-            const auto rate = ::flat_pace::packets_per_ms(framePackets, ::flat_pace::spread_us(framePackets, session->config.monitor.framerate), lineRate);
+            const auto rate = ::flat_pace::packets_per_ms(framePackets, ::flat_pace::spread_us(framePackets, pace.fps_or(session->config.monitor.framerate)), lineRate);
             if (rate < lineRate) {
               if (frameWaiting()) {
                 pace.yielded.fetch_add(1, std::memory_order_relaxed);

@@ -399,6 +399,13 @@ namespace flat_pace {
     std::atomic<std::uint32_t> yielded {0};  ///< 佇列裡有別的畫面在等，改回原本速度送完的
     std::atomic<std::uint32_t> sum_us {0};  ///< paced 那幾張從第一包到最後一包的時間
     std::atomic<std::uint32_t> max_us {0};
+    std::atomic<int> fps {0};  ///< client 中途要求的每秒張數（例如停補之後改收完整幀率）；0＝沒改過
+
+    /// 現在的每秒張數。用開場的幀率算的話，40 改成 120 之後一張會攤掉將近整個間隔
+    int fps_or(int opening) const {
+      const int now = fps.load(std::memory_order_relaxed);
+      return now > 0 ? now : opening;
+    }
 
     void note_paced(std::int64_t us) {
       const auto v = (std::uint32_t) std::clamp<std::int64_t>(us, 0, 1000000);
