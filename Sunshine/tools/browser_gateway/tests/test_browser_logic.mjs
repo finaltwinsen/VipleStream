@@ -579,7 +579,7 @@ await test('入口與直連的碼率分開記；剛換過去的前半分鐘不�
 });
 
 // ── 輸入的開關（M1） ──
-function surface() {
+function surface(mode = 'direct') {
   const sent = [];
   const el = target({ setPointerCapture() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 100 }) });
   globalThis.window = target();
@@ -587,7 +587,7 @@ function surface() {
   let input = null;
   const gate = new InputGate({ send: (b) => sent.push(b), release: () => input.releaseAll() });
   input = new SurfaceInput(el, {
-    send: (b, mv) => gate.send(b, mv), video: () => ({ w: 100, h: 100, fill: false }), mode: () => 'direct', blocked: () => false,
+    send: (b, mv) => gate.send(b, mv), video: () => ({ w: 100, h: 100, fill: false }), mode: () => mode, blocked: () => false,
   });
   return { sent, el, gate, input };
 }
@@ -1097,6 +1097,109 @@ await test('手把：沒接時每秒保底、事件叫醒，接上照舊每格�
     globalThis.cancelAnimationFrame = oldCancel;
     pads = [];
     document.hidden = false;
+  }
+});
+
+// ── 觸控板移動不跟螢幕更新排隊 ──
+const { Trackpad } = await load('input.js');
+
+await test('觸控板移動馬上送、最密 4 ms 併一則，按鍵與捲動順序不變', async () => {
+  const sent = [];
+  const pad = new Trackpad((b, move) => sent.push({ at: now, b: new Uint8Array(b), move }));
+  let frameCalls = 0;
+  const oldRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => ++frameCalls;
+  try {
+    pad.down(1, 0, 0, 0);
+    pad.move(1, 20, 0, 1000);
+    assert.equal(sent.length, 1, '夠久就馬上送');
+    assert.equal(sent[0].at, now, '不等下一次螢幕更新');
+    assert.equal(sent[0].b[0], 0x10);
+    assert.equal(new DataView(sent[0].b.buffer).getInt16(1, true), 50); // 20 * gain(20) = 50.6
+    assert.equal(frameCalls, 0, '觸控板不該再排 rAF');
+
+    pad.move(1, 25, 0, 1000);
+    assert.equal(sent.length, 1, '間隔還沒到，先等著');
+    await pass(3);
+    assert.equal(sent.length, 1);
+    pad.move(1, 28, 0, 1003);
+    await pass(1);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].at - sent[0].at, 4);
+    assert.equal(new DataView(sent[1].b.buffer).getInt16(1, true), 9); // (0.6+5.9+3)=9.5
+    assert.equal(frameCalls, 0);
+
+    // 實體滑鼠：1:1 位移，按鍵前先把等著的移動送完
+    sent.length = 0;
+    const p2 = new Trackpad((b) => sent.push({ at: now, b: new Uint8Array(b) }));
+    p2.nudge(1, 2);
+    assert.equal(sent.length, 1);
+    p2.nudge(2, 3);
+    p2.nudge(3, 4);
+    await pass(4);
+    assert.equal(sent.length, 2);
+    assert.equal(new DataView(sent[1].b.buffer).getInt16(1, true), 5);
+    assert.equal(new DataView(sent[1].b.buffer).getInt16(3, true), 7);
+
+    sent.length = 0;
+    p2.nudge(4, 0);
+    assert.equal(sent.length, 0, '還在間隔內先等著');
+    p2.button(1, true);
+    assert.deepEqual(sent.map((x) => x.b[0]), [0x10, 0x12]);
+    assert.equal(new DataView(sent[0].b.buffer).getInt16(1, true), 4);
+    await pass(20);
+
+    // 兩指捲動：門檻 8、不夠就先留著，捲動事件照舊馬上送
+    sent.length = 0;
+    const p3 = new Trackpad((b) => sent.push({ at: now, b: new Uint8Array(b) }));
+    p3.down(1, 0, 0, 0);
+    p3.down(2, 100, 0, 0);
+    p3.move(1, 0, 2, 1000);
+    p3.move(2, 100, 2, 1000);
+    assert.equal(sent.length, 0, '不滿 8 先不送');
+    p3.move(1, 0, 4, 1000);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].b[0], 0x13);
+    assert.equal(new DataView(sent[0].b.buffer).getInt16(1, true), 9);
+    sent.length = 0;
+    p3.scroll({ deltaMode: 0, deltaY: -10, deltaX: 0 });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].b[0], 0x13);
+    assert.equal(new DataView(sent[0].b.buffer).getInt16(1, true), 12);
+    await pass(50);
+  } finally {
+    globalThis.requestAnimationFrame = oldRaf;
+  }
+});
+
+await test('串流頁的觸控板模式共用同一條路：移動不等 rAF，點一下前先送完移動', async () => {
+  const { sent, el, gate, input } = surface('pad');
+  gate.set(true);
+  sent.length = 0;
+  let frames = 0;
+  const oldRaf = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = () => ++frames;
+  try {
+    el.fire('pointerdown', { pointerType: 'touch', pointerId: 7, clientX: 50, clientY: 50, timeStamp: 1000 });
+    el.fire('pointermove', { pointerType: 'touch', pointerId: 7, clientX: 53, clientY: 50, timeStamp: 1100 }); // 微動先不算
+    assert.equal(sent.length, 0);
+    el.fire('pointermove', { pointerType: 'touch', pointerId: 7, clientX: 56, clientY: 50, timeStamp: 1100 });
+    assert.equal(sent.length, 1, '夠了馬上送，不等 rAF');
+    assert.equal(new Uint8Array(sent[0])[0], 0x10);
+    assert.equal(new DataView(sent[0]).getInt16(1, true), 3);
+    assert.equal(frames, 0);
+    el.fire('pointermove', { pointerType: 'touch', pointerId: 7, clientX: 59, clientY: 50, timeStamp: 1100 });
+    assert.equal(sent.length, 1, '4 ms 內先等著');
+    el.fire('pointerup', { pointerType: 'touch', pointerId: 7, clientX: 59, clientY: 50, timeStamp: 1150 });
+    assert.deepEqual(sent.slice(0, 3).map((b) => new Uint8Array(b)[0]), [0x10, 0x10, 0x12], '點一下之前先送完移動再按');
+    assert.equal(new DataView(sent[1]).getInt16(1, true), 3);
+    await pass(40);
+    assert.equal(sent.length, 4);
+    assert.deepEqual(sent.slice(3).map((b) => new Uint8Array(b)[0]), [0x12]);
+    assert.equal(new Uint8Array(sent[3])[2], 0, '按一下要放開');
+    input.dispose();
+  } finally {
+    globalThis.requestAnimationFrame = oldRaf;
   }
 });
 

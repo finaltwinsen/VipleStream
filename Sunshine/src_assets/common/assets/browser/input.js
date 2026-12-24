@@ -22,6 +22,8 @@ const ESC = 0x1b;
 
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
+const MOVE_GAP_MS = 4; // 滑鼠與觸控板移動最密多久送一則；1000 Hz 的滑鼠也只送這麼多
+
 /** 觸控板手勢：一指移動、點一下左鍵、點兩下按住拖曳、兩指捲動／右鍵、三指中鍵 */
 export class Trackpad {
   constructor(send) {
@@ -33,7 +35,8 @@ export class Trackpad {
     this.downAt = 0;
     this.lastTap = null;
     this.dragging = false;
-    this.raf = 0;
+    this.soon = 0; // 等著送移動的計時器
+    this.sentAt = -1e9; // 上一則移動送出的時間
     this.scale = 1;
     this.held = new Set();
   }
@@ -74,7 +77,7 @@ export class Trackpad {
       this.sy += (dy * 3.2) / this.pts.size;
       this.sx -= (dx * 3.2) / this.pts.size;
     }
-    if (!this.raf) this.raf = requestAnimationFrame(() => this.flush());
+    if (!this.soon) this.#schedule();
   }
 
   up(id, x, y, t, cancelled) {
@@ -92,14 +95,15 @@ export class Trackpad {
   }
 
   flush() {
-    cancelAnimationFrame(this.raf);
-    this.raf = 0;
+    clearTimeout(this.soon);
+    this.soon = 0;
     const dx = Math.trunc(this.dx);
     const dy = Math.trunc(this.dy);
     if (dx || dy) {
       this.dx -= dx;
       this.dy -= dy;
       this.send(packMoveRel(dx, dy), true);
+      this.sentAt = performance.now();
     }
     // 小於半格的先存著，免得一直送碎片
     const sy = Math.abs(this.sy) >= 8 ? Math.trunc(this.sy) : 0;
@@ -115,7 +119,14 @@ export class Trackpad {
   nudge(dx, dy) {
     this.dx += dx;
     this.dy += dy;
-    if (!this.raf) this.raf = requestAnimationFrame(() => this.flush());
+    if (!this.soon) this.#schedule();
+  }
+
+  /** 跟滑鼠一樣：距離上一則夠久就馬上送，不然等到間隔滿，不跟螢幕更新排隊 */
+  #schedule() {
+    const wait = this.sentAt + MOVE_GAP_MS - performance.now();
+    if (wait <= 0) this.flush();
+    else this.soon = setTimeout(() => this.flush(), wait);
   }
 
   /** 實體滑鼠的滾輪 */
@@ -141,10 +152,13 @@ export class Trackpad {
   }
 
   reset() {
+    clearTimeout(this.soon);
+    this.soon = 0;
     this.pts.clear();
     this.held.clear();
     this.dragging = false;
     this.dx = this.dy = this.sx = this.sy = 0;
+    this.sentAt = -1e9;
   }
 }
 
@@ -217,8 +231,6 @@ export class Keys {
     this.sticky = 0;
   }
 }
-
-const MOVE_GAP_MS = 4; // 滑鼠移動最密多久送一則；1000 Hz 的滑鼠也只送這麼多
 
 export class SurfaceInput {
   /**
