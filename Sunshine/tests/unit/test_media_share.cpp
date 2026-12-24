@@ -6,6 +6,7 @@
 
 #include <src/config.h>
 #include <src/media_share.h>
+#include <src/media_share_at.h>
 
 #include <chrono>
 #include <cstdint>
