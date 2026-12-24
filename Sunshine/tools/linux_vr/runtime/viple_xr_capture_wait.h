@@ -55,6 +55,19 @@ namespace viple_xr {
     bool disabled = false;  // 這一場是否已自動停用
   };
 
+  /// §VR-CAP-WAIT：runtime 的 xrWaitFrame 序號與一卡一眼 layer 的 tick 怎麼對齊。
+  /// layer 的 tick 是 eye_state.frame_tick：xrBeginFrame 沒被丟棄時 +1（見 runtime/viple_openxr.cpp）。
+  /// 正常一幀一次 xrWaitFrame→xrBeginFrame→xrEndFrame，所以在第 k 次 xrWaitFrame 時，上一格 BeginFrame 的
+  /// frame_seq 一定等於 k−1；只有成立時第 k−2 幀的 layer tick 才剛好是 k−2 並回傳。被丟掉的 BeginFrame、
+  /// 跳過的 WaitFrame／BeginFrame 或開場前後對不上（frame_seq + 1 != frame_k）一律不等。
+  inline bool layer_capture_wait_target(uint64_t frame_k, uint64_t frame_seq, uint64_t *tick) {
+    if (frame_k <= static_cast<uint64_t>(kCaptureWaitLookback) || frame_seq == std::numeric_limits<uint64_t>::max() || frame_seq + 1 != frame_k) {
+      return false;
+    }
+    if (tick) *tick = frame_k - static_cast<uint64_t>(kCaptureWaitLookback);
+    return true;
+  }
+
   /// §VR-RSCALE-RT：server 用 FrameMsg 的 t_ready_ns − t_submit_ns 當這一幀的顯示卡時間。
   /// 等待發生在 xrWaitFrame、不在複製裡，但佇列變淺會讓這個差變短，自動算圖比例會誤以為顯示卡變閒而升階。
   /// 回報前把這一幀的等待時間從 t_submit 往前扣掉（等待時間仍然分開記在 CaptureWaitWindow），server 看到的

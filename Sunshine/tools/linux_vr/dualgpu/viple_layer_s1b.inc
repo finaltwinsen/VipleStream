@@ -48,6 +48,7 @@ void s1b_env() {
   if (mp_mode() == 2 && !g.split_off) {
     g.split_off = true;
     g.split_off_why = "VIPLE_MIRROR_MP=probe";
+    cap_status_deactivate();  // §VR-CAP-WAIT：單卡直通，不等
     logf("多 pass 立體只記錄：這個裝置單卡直通（所有 draw 只在第一張卡），不擷取");
   }
   const char *ce = vcfg("VIPLE_MIRROR_CSEYE");
@@ -829,8 +830,10 @@ void s1b_cap_finish(uint64_t tick, int e, VkResult r, uint64_t t) {
   if (r != VK_SUCCESS) {
     logfmt("擷取等 fence 失敗 eye=%d %d", e, (int) r);
     cf->t_sub[e] = -1;
+    if (cap_status_enabled()) cap_status_note_drop(tick);  // §VR-CAP-WAIT：等 fence 出錯，立刻讓 runtime 的等待取消
   } else {
     cf->t_sub[e] = (int64_t) t;
+    if (cap_status_enabled()) cap_status_note_done(tick, e);  // §VR-CAP-WAIT：這一張卡的擷取完成
     if (e == 0) cf->diag_done_a = t;
     else {
       cf->diag_done_b = t;

@@ -69,8 +69,10 @@
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
-#include "../runtime/viple_xr_proto.h"
+#include "../common/viple_vr_capture_status.h"  // §VR-CAP-WAIT：一卡一眼完成狀態（和 runtime 共用）
 #include "../common/viple_vr_ipc.h"
+#include "../runtime/viple_xr_capture_wait.h"  // §VR-CAP-WAIT：capture_wait_adjusted_submit_ns
+#include "../runtime/viple_xr_proto.h"
 
 // §VR-DUALGPU-WIN：作業系統相關的部分（/proc、mmap、AF_UNIX、SCM_RIGHTS、futex、訊號、dladdr）都在 namespace vos
 #if defined(_WIN32)
@@ -1637,6 +1639,7 @@ namespace {
     uint32_t pv_win_frames = 0;  // 這個 MP-STAT 視窗裡有幾幀在核對
   };
   MpGlobal g_mp;
+#include "viple_layer_capture_status.inc"  // §VR-CAP-WAIT：第 N 幀左右兩張卡的擷取完成狀態
   // §DUAL-TAINT（2026-12-14）：B 這一幀讀到沒有內容的影像（延後配置、旁觀鏡頭改回、clear 沒補到…）。
   // command buffer 帶著原因位元，送出時（s1b_submit2）收進 g_vs_taint_sub，擷取（mp_present）時取走；
   // 不知道是哪條 command buffer 的放 g_vs_taint_glob（這一次與下一次擷取都算）。
@@ -2128,6 +2131,7 @@ namespace {
     if (g.cap_drop_first == 0) g.cap_drop_first = tick;
     g.cap_drop_last = tick;
     g.cap_drops++;
+    if (cap_status_enabled()) cap_status_note_drop(tick);  // §VR-CAP-WAIT：被丟掉的幀沒有 fence，runtime 不可以等
   }
 
   // 右眼的拷貝比左眼晚一幀才在 GPU 上執行。CapFrame 只在「還沒送出」時佔名額；
@@ -2208,6 +2212,9 @@ namespace {
       note_cap_drop(f->tick);
       return;
     }
+    // §VR-CAP-WAIT：runtime 在 xrWaitFrame 等這格的時間（依 tick 寫在共用狀態）；送 FrameMsg 時從 t_submit 扣回，
+    // 讓 server 的自動算圖比例看到「等待＋複製」的成本，不會因為佇列變淺誤以為顯示卡變閒而升階。
+    const int64_t cap_wait_ns = cap_status_enabled() ? cap_status_wait_ns(f->tick) : 0;
     if (g.proto_x2) {
       g.ack_mask[f->slot] = 0;
       for (int e = 0; e < 2; e++) {
@@ -2215,7 +2222,7 @@ namespace {
         xm.tick = f->tick;
         xm.epoch = g.cap_epoch;
         xm.slot = f->slot;
-        xm.t_submit_ns = f->t_claim ? f->t_claim : f->t_sub[e];
+        xm.t_submit_ns = viple_xr::capture_wait_adjusted_submit_ns(f->t_claim ? f->t_claim : f->t_sub[e], cap_wait_ns);
         xm.t_ready_ns = f->t_sub[e];  // OUT=local：t_sub 記的是這一眼的 fence 第一次看到完成的時刻
         int fd = e == 0 ? g.cap_sock : g.cap_sock2;
         if (vos::conn_send(fd, &xm, sizeof xm) != (ssize_t) sizeof xm) {
@@ -2241,8 +2248,8 @@ namespace {
     fm.tick = f->tick;
     fm.epoch = g.cap_epoch;
     fm.slot = f->slot;
-    fm.t_submit_ns[0] = f->t_sub[0];
-    fm.t_submit_ns[1] = f->t_sub[1];
+    fm.t_submit_ns[0] = viple_xr::capture_wait_adjusted_submit_ns(f->t_sub[0], cap_wait_ns);
+    fm.t_submit_ns[1] = viple_xr::capture_wait_adjusted_submit_ns(f->t_sub[1], cap_wait_ns);
     int64_t ready = (int64_t) now_ns();
     fm.t_ready_ns[0] = fm.t_ready_ns[1] = ready;
     if (vos::conn_send(g.cap_sock, &fm, sizeof fm) != (ssize_t) sizeof fm) {
@@ -6571,6 +6578,7 @@ namespace {
       static int n_log = 0;
       if (n_log++ < 8) logfmt("[VIPLE-DUAL-BFAIL] %s：GPU B 回 %d，這批改送 GPU A、停用分眼", where, (int) why);
       g.split_off = true;
+      cap_status_deactivate();  // §VR-CAP-WAIT：停分眼，正在等 layer 擷取 fence 的 xrWaitFrame 立刻放行
       if (route == 1 && shadow_cb && shadow) {
         // 這批的影子 CB 沒送出去：槽放回可重用（只動錄製中／已封存的，3／4 是別批的）
         for (int i = 0; i < shadow_cb->ring_n; i++)
@@ -7523,6 +7531,12 @@ extern "C" {
   // §DUAL-ABANDON：宣告過 DualReady、但沒有任何裝置建第二張卡時，在這裡改回 DualDeclined（見 viple_layer_cfg.inc）
   VIPLE_LAYER_EXPORT uint32_t viple_dualgpu_layer_state(void) {
     return dual_state_for_runtime();
+  }
+
+  // §VR-CAP-WAIT（2026-12-24）：runtime 開場次時向 layer 要每一幀左右兩張卡的擷取完成狀態（見 ../common/viple_vr_capture_status.h）。
+  // caller_size／caller_version 不合回 nullptr（舊 runtime 不呼叫、舊 layer 沒這個匯出，兩邊都照常跑）。
+  VIPLE_LAYER_EXPORT viple_vr_capture::Status *viple_dualgpu_capture_status(uint32_t caller_size, uint32_t caller_version, uint32_t enable) {
+    return cap_status_export(caller_size, caller_version, enable);
   }
 
   // §DUAL-QUAD：OpenXR runtime 在 xrEndFrame 把這一幀的平面層交過來（介面與回傳值在 ../common/viple_xr_quads.h）。

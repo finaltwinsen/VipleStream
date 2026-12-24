@@ -727,17 +727,31 @@ memfd 封印與跨行程同一塊記憶體、abstract 擷取、擷取轉接、ru
   被丟掉的幀（沒有送出複製、沒有 fence）與沒有紀錄的幀都不等，也不拿別的幀頂替。
 - **單卡／雙卡**：單卡（runtime 擷取）一個 fence；只有「複製中＋等送出」超過一份時才等，等完最多剩一份。
   純邏輯 `tools/linux_vr/runtime/viple_xr_capture_wait.h` 也支援兩張卡每幀兩個 fence（左、右各一，兩張都要完成；只有一眼的殘幀當成被丟掉）。
-  但一卡一眼由 `libVkLayer_viple_dualgpu.so` 自己擷取時，它的 fence 在 layer 內、沒有對 runtime 的查詢介面，因此
-  `layer_capture=1` 的場次這一版不啟用等待（log 會寫 `wait inactive this session`）；要等兩張卡需 layer 另外提供每幀完成資訊。
-- **什麼時候不等**：場次結束、`xrRequestExitSession`、swapchain 銷毀／擷取環重建、`vkWaitForFences` 錯誤都會取消正在等的
-  `xrWaitFrame`（不算逾時）；連續逾時 3 次就自動停用這一場的等待，下一場才重新啟用。等待期間仍受一個週期上限保護，不會卡住遊戲。
+- **一卡一眼（layer 擷取）**：`libVkLayer_viple_dualgpu` 另外匯出 `viple_dualgpu_capture_status(size, version, enable)`（共用結構在
+  `tools/linux_vr/common/viple_vr_capture_status.h`，有 magic／`struct_size`／`version`）。runtime 開場次時有開啟 `wait_capture_fence`
+  且這一場交給 layer 擷取才找這個匯出並 `enable=1`；舊 layer 沒有匯出或回 nullptr（版面／版本不合）就不等（log 會寫
+  `wait inactive`）。新 layer 配舊 runtime 時沒人呼叫，狀態保持關閉，layer 不多寫任何東西。layer 在多 pass 分眼擷取（`mp_present`）
+  把兩張卡的拷貝都送出、兩個 fence 都掛好之後，以 `eye_state.frame_tick` 為 tick 公布 `Submitted`，兩條背景執行緒各自看到自己
+  那張卡的 fence 完成就加上 `LeftDone`／`RightDone`；佔不到槽、提交或等待失敗、連線斷、送出失敗都標 `Dropped`。只有這兩個位元
+  都在才算這一幀完成。
+- **幀序號對齊**：layer 的 tick 是 `eye_state.frame_tick`，runtime 只在 `xrBeginFrame` 沒被丟棄時 +1。runtime 在第 k 次
+  `xrWaitFrame` 時要求上一格 `frame_seq` 剛好是 k−1（`frame_seq + 1 == k`），目標才是第 k−2 幀、tick 也是 k−2；
+  被丟棄的 BeginFrame、跳過的 WaitFrame／BeginFrame 或還沒滿兩幀一律對不上就不等（不拿別的幀頂替）。
+  舊的 viewport 擷取路徑 tick 用 present 次數而不是 `frame_tick`，不公布 active，因此也不等。
+- **什麼時候不等／取消**：場次結束、`xrRequestExitSession`、swapchain 銷毀／重建、layer 停分眼（`split_off`）、第二張卡故障
+  （含裝置遺失）、擷取環重建／斷線、等 fence 出錯、這一幀被丟掉，都會立刻讓正在等的 `xrWaitFrame` 放行（不算逾時）；
+  連續逾時 3 次就自動停用這一場的等待，下一場才重新啟用。等待期間仍受一個週期上限保護，不會卡住遊戲。
+  runtime 不拿 layer 的鎖（layer 狀態以原子欄位讀取，輪詢間隔 0.25 ms）；等自己的條件變數時也放掉 Capture 的 `m_`，
+  取消時立刻叫醒。關閉時 runtime 不找、不讀寫共享狀態，layer 的擷取路徑只多讀一次 enabled（0），不加鎖、不改 Vulkan 指令或 FrameMsg。
 - **自動算圖比例**：server 的 §VR-RSCALE-RT 用 `FrameMsg.t_ready_ns − t_submit_ns` 當顯示卡時間；等待讓佇列變淺會使這個差變小、
-  被誤判成顯示卡變閒而升階。runtime 把這一幀的等待時間分開記著，回報時從 `t_submit_ns` 往前扣（不改欄位、仍是實際時刻），
+  被誤判成顯示卡變閒而升階。runtime 把這一幀的等待時間分開記著，單卡回報時從 `t_submit_ns` 往前扣（不改欄位、仍是實際時刻）；
+  一卡一眼的 FrameMsg 由 layer 送，所以 runtime 在 `xrBeginFrame` 把上一格 `xrWaitFrame` 的等待時間依 tick 寫進共用狀態的
+  `waits[]`，layer 的 `send_cap` 送出該 tick 的 FrameMsg 時用同一個 `capture_wait_adjusted_submit_ns` 往前提；
   server 看到的是「等待＋複製」的完整成本。
 - **統計**：既有的週期統計行（目前每 5 秒一行，server 端另有 10 秒一行）在 `period=…ms` 後加上
   `wait=<次數> p50=<毫秒>ms p95=<毫秒>ms timeout=<次數> wait_off=<0|1>`；p50／p95 是這個視窗內每次等待實際經過的時間（最近秩）。
 - **單元測試**：`Sunshine/tests/unit/test_vr_xr_capture_wait.cpp`（正常、掉幀、期限與逾時、連續逾時停用與新場次恢復、
-  單卡與雙卡、統計百分位、`t_submit` 調整）。
+  單卡與雙卡、統計百分位、`t_submit` 調整、layer tick 對齊、共用狀態的版本／大小檢查、幀完成位元與等待時間環）。
 
 ---
 

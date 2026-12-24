@@ -458,6 +458,7 @@ void mp_record_eye(bool on_b, VkCommandBuffer cb, VkImage src, uint32_t layer, V
 
 // 連線斷了或計畫內重建：等還在路上的拷貝做完，關掉 socket、放掉所有槽、換一個 epoch，並依原因決定重連延遲
 void mp_cap_reset(std::unique_lock<DevMu> &lk, MpCapResetKind kind = MpCapResetKind::Disconnect) {
+  cap_status_deactivate();  // §VR-CAP-WAIT：擷取環重建／斷線，舊幀的完成狀態作廢，正在等的人立刻放行
   s1b_cap_drain(&lk);
   if (g.cap_sock >= 0) vos::conn_close(g.cap_sock);
   if (g.cap_sock2 >= 0) vos::conn_close(g.cap_sock2);
@@ -1093,7 +1094,10 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
     if (g_nvk_stop.load(std::memory_order_acquire)) return;  // runtime 要接手擷取，這邊不可以再連
   }
   // 第二張卡壞掉之後已經停分眼的，照樣由第一張卡送兩眼
-  if (g_mp.mode != 1 || !g.out_local || !g.dev_b || (g.b_failed && !g.split_off)) return;
+  if (g_mp.mode != 1 || !g.out_local || !g.dev_b || (g.b_failed && !g.split_off)) {
+    cap_status_deactivate();  // §VR-CAP-WAIT：不是一卡一眼的兩張卡擷取，不讓 runtime 等
+    return;
+  }
   if (mp_dev_fault(true)) return;
   pv_frame();  // §DUAL-VERIFY：收結果、決定要不要核對（可能在這裡停分眼，所以排在決定右眼從哪張卡送之前）
   // §DUAL-BFAIL：等 B 追上的時候最容易發現它壞了，所以排在決定「要不要把右眼搬過來」之前；已經壞了就不可以照分眼的樣子往下送半對
@@ -1153,6 +1157,13 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
   const VkFormat ring_fmt = bgra ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R8G8B8A8_UNORM;
   map_eye();
   const uint64_t tick = (g.eye && g.eye->frame_tick) ? g.eye->frame_tick : g.present_calls;
+  if (cap_status_enabled()) {
+    // §VR-CAP-WAIT：只有 tick 真的是 eye_state.frame_tick（runtime 的 xrBeginFrame 序號）才對得到 xrWaitFrame；
+    // 停分眼、第二張卡故障中或還沒畫完的這段不公布 active（正在等的人立刻放行）。
+    const bool tick_is_eye = g.eye && g.eye->pid == (uint32_t) getpid() && __atomic_load_n(&g.eye->frame_tick, __ATOMIC_ACQUIRE) != 0;
+    const bool can_wait = tick_is_eye && g_mp.mode == 1 && g.out_local && g.dev_b && !g.split_off && !g.b_failed && b_fault_now() == BFault::None;
+    cap_status_publish_tick(can_wait);
+  }
   if (tick == g_mp.last_tick) {  // 同一幀又複製了一次
     if (g.nvk_log) nvk_stat(kNvkDup, 1);  // 不是 0：擷取到的可能是畫到一半的畫面
     return;
@@ -1346,6 +1357,7 @@ void mp_present(std::unique_lock<DevMu> &lk, VkQueue queue, uint64_t sc, const u
     }
     g.cap_layout[e][s] = VK_IMAGE_LAYOUT_GENERAL;
   }
+  if (cap_status_enabled()) cap_status_note_submitted(tick);  // §VR-CAP-WAIT：兩個 fence 都送出了，才讓 runtime 等這一幀
   cf->left_copied = cf->right_copied = true;
   g_mp.caps++;
   if (g.nvk) g_nvk_caps.fetch_add(1, std::memory_order_relaxed);

@@ -696,6 +696,10 @@ namespace {
     uint32_t swapchain_count = 0;
     uint32_t color_swapchain_count = 0;
     uint64_t frame_seq = 0;  // 寫進 eye_state.frame_tick，與合成程式的 tick 對齊
+    // §VR-CAP-WAIT：一卡一眼時 layer 透過 viple_dualgpu_capture_status 公布的每幀完成狀態（關閉或舊 layer 時是 nullptr／nullptr）
+    viple_vr_capture::StatusFn layer_status_fn = nullptr;
+    viple_vr_capture::Status *layer_status = nullptr;
+    int64_t pending_layer_wait_ns = 0;  // 最近一次 xrWaitFrame 等的時間，xrBeginFrame 時寫進 layer_status 的 waits[]（給 layer 調整 FrameMsg 的 t_submit）
     uint64_t layer_requery_from = 0;  // §DUAL-ABANDON：第一個顏色 swapchain 建立時的 frame_seq（§VR-DUAL-LATEDECLINE 的重問從這裡起算）；投影層第一次出現時往後移一次
     bool proj_seen = false;  // 投影層引用過顏色 swapchain（layer_requery_from 已經往後移過）
     // 動作系統
@@ -1668,9 +1672,27 @@ namespace {
       publish_layer_info(inst->cfg, g_eye);
     }
     s->capture.init(s->vk_instance, s->phys, s->dev, s->queue_family, s->queue);
-    s->capture.set_wait_enabled(inst->cfg.wait_capture_fence && !inst->cfg.layer_capture);
+    if (inst->cfg.wait_capture_fence && inst->cfg.layer_capture) {
+      // §VR-CAP-WAIT：一卡一眼時 runtime 沒有 layer 的擷取 fence，向同一個行程裡的 layer 拿共用狀態（有版本／大小檢查）。
+      // 舊 layer 沒有這個匯出＝查不到就不等；關閉時完全不找、不讀寫共享狀態。
+      s->layer_status_fn = (viple_vr_capture::StatusFn) viple_vr_ipc::find_dual_layer_export(viple_vr_capture::kExportName);
+      if (s->layer_status_fn) {
+        s->layer_status = s->layer_status_fn(sizeof(viple_vr_capture::Status), viple_vr_capture::kVersion, 1);
+        if (s->layer_status && !viple_vr_capture::status_header_ok(s->layer_status)) {
+          s->layer_status = nullptr;
+        }
+      }
+    }
+    const bool layer_wait_ready = inst->cfg.layer_capture && s->layer_status != nullptr;
+    s->capture.set_wait_enabled(inst->cfg.wait_capture_fence && (!inst->cfg.layer_capture || layer_wait_ready));
     if (inst->cfg.wait_capture_fence) {
-      logf("wait_capture_fence=1 (%s)", inst->cfg.layer_capture ? "layer captures on its own GPUs; wait inactive this session" : "xrWaitFrame waits for capture fence of frame k-2");
+      if (!inst->cfg.layer_capture) {
+        logf("wait_capture_fence=1 (xrWaitFrame waits for capture fence of frame k-2)");
+      } else if (layer_wait_ready) {
+        logf("wait_capture_fence=1 (xrWaitFrame waits for both eyes' capture fences of frame k-2 through the dual-GPU layer status)");
+      } else {
+        logf("wait_capture_fence=1 (dual layer has no compatible capture status export; wait inactive this session)");
+      }
     }
     push_state(inst, s, XR_SESSION_STATE_IDLE);
     push_state(inst, s, XR_SESSION_STATE_READY);
@@ -1708,6 +1730,14 @@ namespace {
   XRAPI_ATTR XrResult XRAPI_CALL rt_xrDestroySession(XrSession session) {
     CHECK_SESSION(session);
     std::lock_guard lk(inst->m);
+    if (inst->cfg.wait_capture_fence) {
+      s->capture.set_wait_enabled(false);  // §VR-CAP-WAIT：先叫醒還在等的 xrWaitFrame
+      if (s->layer_status_fn) {
+        s->layer_status_fn(sizeof(viple_vr_capture::Status), viple_vr_capture::kVersion, 0);  // 關閉 layer 的追蹤（舊 layer 沒找到就不會有 fn）
+        s->layer_status_fn = nullptr;
+        s->layer_status = nullptr;
+      }
+    }
     s->capture.shutdown();
     while (!s->swapchains.empty()) destroy_swapchain_locked(s->swapchains.back());
     for (Space *sp : s->spaces) delete sp;  // §REVIEW-1215 R032：session 結束時清掉還留著的 Space，避免 handle 指向已釋放的 session
@@ -2278,7 +2308,9 @@ namespace {
     int64_t display;
     int64_t period = 0;
     bool wait_capture = false;
+    bool wait_layer = false;
     uint64_t wait_frame_k = 0;
+    uint64_t wait_frame_seq = 0;
     {
       std::lock_guard lk(inst->m);
       const int64_t now = mono_ns();
@@ -2294,8 +2326,10 @@ namespace {
       s->period_ns = period;
       s->frames_waited++;
       wait_frame_k = s->frames_waited;
-      // §VR-CAP-WAIT：只在 runtime 自己擷取時有用（一卡一眼由 layer 擷取，runtime 沒有它的 fence）。
+      wait_frame_seq = s->frame_seq;  // §VR-CAP-WAIT：上一格 xrBeginFrame 的 tick（用來和一卡一眼 layer 的 tick 對齊）
+      // §VR-CAP-WAIT：runtime 自己擷取等自己的 fence；一卡一眼由 layer 擷取時等 layer 公布的兩個 fence。
       wait_capture = inst->cfg.wait_capture_fence && !inst->cfg.layer_capture;
+      wait_layer = inst->cfg.wait_capture_fence && inst->cfg.layer_capture && s->layer_status != nullptr;
       const viple_xr::PaceCmd use = cmd ? *cmd : viple_xr::PaceCmd {};
       if ((cmd != nullptr) != s->pace_on || use.epoch != s->pace_cmd.epoch) {
         logf("[VIPLE-VR-RT-PACE] %s (configured %.1f Hz)", cmd ? "following the server: refresh rate and phase" : "no usable server commands: running at the configured rate",
@@ -2318,6 +2352,9 @@ namespace {
     if (wait_capture) {
       // 不可以拿著 inst->m 等：Capture 自己鎖 m_、等待時放掉；最多一個週期，逾時太多次自己停用這一場。
       waited_ns = s->capture.wait_frame_fence(wait_frame_k, period);
+    } else if (wait_layer) {
+      // 一卡一眼：等第 k−2 幀左右兩張卡的擷取 fence（layer 公布的共享狀態）；對不到層的 tick 或沒有紀錄就不等。
+      waited_ns = s->capture.wait_layer_frame_fence(wait_frame_k, wait_frame_seq, period, s->layer_status);
     }
     {
       std::lock_guard lk(inst->m);
@@ -2329,6 +2366,7 @@ namespace {
           }
         }
       }
+      s->pending_layer_wait_ns = (wait_layer && waited_ns > 0) ? waited_ns : 0;  // xrBeginFrame 寫給 layer 調整 FrameMsg 的 t_submit
       s->ft_wait_out = mono_ns();
       fs->predictedDisplayTime = display;
       s->waited_times.push_back(fs->predictedDisplayTime);  // §VR-STAMP-EARLY（與 xrReleaseSwapchainImage 共用 inst->m）
@@ -2353,8 +2391,12 @@ namespace {
     }
     s->ft_begin = mono_ns();
     s->capture.on_begin_frame();
+    const int64_t layer_wait_ns = s->pending_layer_wait_ns;
+    s->pending_layer_wait_ns = 0;
     if (!discarded) {
       s->frame_seq++;
+      // §VR-CAP-WAIT：把這一格 xrWaitFrame 等的時間告訴 layer（依這一幀的 tick），它送 FrameMsg 時從 t_submit 扣回。
+      if (s->layer_status && layer_wait_ns > 0) viple_vr_capture::publish_wait(s->layer_status, s->frame_seq, layer_wait_ns);
       if (g_eye) __atomic_store_n(&g_eye->frame_tick, s->frame_seq, __ATOMIC_RELEASE);
     }
     eye_set(0);  // 新的一幀從左眼開始。tick 先寫好，layer 在第一筆繪圖就讀得到
@@ -2586,6 +2628,13 @@ namespace {
         inst->cfg.layer_capture = false;
         if (g_eye) __atomic_fetch_and(&g_eye->flags, ~kVipleEyeFlagLayerCapture, __ATOMIC_RELEASE);
         publish_layer_info(inst->cfg, g_eye);
+        if (s->layer_status_fn) {
+          s->layer_status_fn(sizeof(viple_vr_capture::Status), viple_vr_capture::kVersion, 0);  // §VR-CAP-WAIT：不再由 layer 擷取，停掉它的追蹤
+          s->layer_status_fn = nullptr;
+          s->layer_status = nullptr;
+        }
+        s->pending_layer_wait_ns = 0;
+        if (inst->cfg.wait_capture_fence) s->capture.reset_wait();  // 換成 runtime 自己的單卡 fence，舊的雙卡紀錄不可以接著用
         s->capture.set_wait_enabled(inst->cfg.wait_capture_fence);  // §VR-CAP-WAIT：改回自己擷取，之後才等得到 fence
         if (inst->cfg.wait_capture_fence) logf("wait_capture_fence=1：layer 不分眼，改由 runtime 擷取後開始等第 k−2 幀的 fence");
         logf("layer_capture=0：layer 在 session 開始後回報不分眼（state=%u，frame=%llu），改由 runtime 自己擷取並排", ls,

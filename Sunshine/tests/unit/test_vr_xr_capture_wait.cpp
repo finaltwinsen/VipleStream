@@ -4,16 +4,20 @@
  *        （tools/linux_vr/runtime/viple_xr_capture_wait.h）。
  *
  * 驗：單卡／兩張卡正常等待、掉幀不等、期限一格、連續逾時停用、停用後這一場不再等且新場次恢復、
- * 自動算圖比例用的等待時間調整、p50／p95 統計。純標頭，不碰 Vulkan。
+ * 自動算圖比例用的等待時間調整、p50／p95 統計，以及一卡一眼 layer 共用狀態的版本檢查、幀紀錄與等待時間環。
+ * 純標頭，不碰 Vulkan。
  */
 #include "../tests_common.h"
 
+#include <tools/linux_vr/common/viple_vr_capture_status.h>
 #include <tools/linux_vr/runtime/viple_xr_capture_wait.h>
 
 #include <cstdint>
+#include <cstring>
 
 namespace {
   using namespace viple_xr;
+  namespace vc = viple_vr_capture;
 
   constexpr int64_t kMs = 1000000;
   constexpr int64_t kPeriod = 8 * kMs;  // 125 Hz
@@ -223,4 +227,149 @@ TEST(VrXrCaptureWait, AdjustedSubmitAccountsWaitSeparately) {
   EXPECT_EQ(capture_wait_adjusted_submit_ns(1000000, 250000), 750000);
   EXPECT_EQ(capture_wait_adjusted_submit_ns(1000000, 5000000), 1);  // 不會變成非正數
   EXPECT_EQ(capture_wait_adjusted_submit_ns(0, 250000), 0);
+}
+
+TEST(VrXrCaptureWait, LayerWaitTargetNeedsExactWaitAndBeginAlignment) {
+  uint64_t tick = 0;
+  // 正常：第 k 次 xrWaitFrame 時上一格 xrBeginFrame 的 frame_seq＝k−1，目標是第 k−2 幀
+  EXPECT_TRUE(layer_capture_wait_target(3, 2, &tick));
+  EXPECT_EQ(tick, 1u);
+  EXPECT_TRUE(layer_capture_wait_target(100, 99, &tick));
+  EXPECT_EQ(tick, 98u);
+  // 前面還沒有兩幀、被丟掉的 BeginFrame、跳過的 WaitFrame／BeginFrame 造成對不上：都不等
+  EXPECT_FALSE(layer_capture_wait_target(2, 1, &tick));
+  EXPECT_FALSE(layer_capture_wait_target(3, 1, &tick));
+  EXPECT_FALSE(layer_capture_wait_target(3, 3, &tick));
+  EXPECT_FALSE(layer_capture_wait_target(4, 2, &tick));
+  EXPECT_FALSE(layer_capture_wait_target(0, UINT64_MAX, &tick));
+}
+
+TEST(VrXrCaptureWait, LayerStatusHeaderRejectsOldOrWrongLayout) {
+  vc::Status s {};
+  EXPECT_FALSE(vc::status_header_ok(&s));
+  EXPECT_FALSE(vc::read_header(&s).ok);
+  s.struct_size = (uint32_t) sizeof(vc::Status);
+  s.version = vc::kVersion;
+  s.magic = vc::kMagic;
+  s.enabled = 1;
+  s.active = 1;
+  s.epoch = 7;
+  s.tick_source = vc::kTickSourceFrameTick;
+  EXPECT_TRUE(vc::status_header_ok(&s));
+  const vc::HeaderView h = vc::read_header(&s);
+  EXPECT_TRUE(h.ok);
+  EXPECT_EQ(h.epoch, 7u);
+  EXPECT_EQ(h.tick_source, vc::kTickSourceFrameTick);
+
+  // 舊／新版的一邊不可以讀錯：大小、版本、magic 不合都當成沒有介面
+  s.version = vc::kVersion + 1;
+  EXPECT_FALSE(vc::status_header_ok(&s));
+  s.version = vc::kVersion;
+  s.struct_size = (uint32_t) sizeof(vc::Status) - 8;
+  EXPECT_FALSE(vc::status_header_ok(&s));
+  s.struct_size = (uint32_t) sizeof(vc::Status);
+  s.magic ^= 1u;
+  EXPECT_FALSE(vc::status_header_ok(&s));
+  s.magic = vc::kMagic;
+  s.enabled = 0;
+  EXPECT_FALSE(vc::status_header_ok(&s));
+  s.enabled = 1;
+  s.active = 0;
+  EXPECT_FALSE(vc::read_header(&s).ok);
+}
+
+TEST(VrXrCaptureWait, LayerStatusFrameLifecycleAndDrops) {
+  vc::Status s {};
+  std::memset(&s, 0, sizeof(s));
+  s.struct_size = (uint32_t) sizeof(vc::Status);
+  s.version = vc::kVersion;
+  s.magic = vc::kMagic;
+  s.enabled = 1;
+  s.active = 1;
+  s.epoch = 7;
+  s.tick_source = vc::kTickSourceFrameTick;
+
+  vc::publish_frame(&s, 7, 42, vc::kFrameSubmitted);
+  vc::FrameView v = vc::read_frame(&s, 42, 7);
+  EXPECT_TRUE(v.valid);
+  EXPECT_TRUE(v.submitted);
+  EXPECT_FALSE(v.dropped);
+  EXPECT_EQ(v.done_mask, 0u);
+  EXPECT_FALSE(v.complete());
+  // 別的 epoch 或別的 tick 對不到（舊場次的紀錄不會被新場次拿來等）
+  EXPECT_FALSE(vc::read_frame(&s, 42, 8).valid);
+  EXPECT_FALSE(vc::read_frame(&s, 41, 7).valid);
+
+  // 只完成左卡還不算完成；右卡也完成才 complete
+  EXPECT_TRUE(vc::update_frame_state(&s, 7, 42, vc::kFrameLeftDone));
+  v = vc::read_frame(&s, 42, 7);
+  EXPECT_EQ(v.done_mask, 1u);
+  EXPECT_FALSE(v.complete());
+  EXPECT_TRUE(vc::update_frame_state(&s, 7, 42, vc::kFrameRightDone));
+  v = vc::read_frame(&s, 42, 7);
+  EXPECT_EQ(v.done_mask, 3u);
+  EXPECT_TRUE(v.complete());
+
+  // 送出後才失敗（例如 socket 斷）標成 dropped：不可再當成可等
+  vc::mark_frame_dropped(&s, 7, 42);
+  v = vc::read_frame(&s, 42, 7);
+  EXPECT_TRUE(v.dropped);
+  EXPECT_FALSE(v.complete());
+
+  // 沒有送出 fence 就被丟掉的幀也有紀錄，但不帶 submitted
+  vc::mark_frame_dropped(&s, 7, 43);
+  v = vc::read_frame(&s, 43, 7);
+  EXPECT_TRUE(v.valid);
+  EXPECT_TRUE(v.dropped);
+  EXPECT_FALSE(v.submitted);
+
+  // 同一個環槽被後來的 tick（+kRing）蓋掉：舊 tick 查不到
+  vc::publish_frame(&s, 7, 43 + vc::kRing, vc::kFrameSubmitted);
+  EXPECT_FALSE(vc::read_frame(&s, 43, 7).valid);
+  EXPECT_TRUE(vc::read_frame(&s, 43 + vc::kRing, 7).valid);
+}
+
+TEST(VrXrCaptureWait, LayerStatusWaitTimeRing) {
+  vc::Status s {};
+  vc::publish_wait(&s, 5, 12345);
+  EXPECT_EQ(vc::read_wait(&s, 5), 12345);
+  EXPECT_EQ(vc::read_wait(&s, 6), 0);
+  EXPECT_EQ(vc::read_wait(&s, 0), 0);
+
+  // 環槽被新 tick 蓋掉後舊 tick 讀不到舊值，新 tick 讀到新值
+  vc::publish_wait(&s, 5 + vc::kRing, 777);
+  EXPECT_EQ(vc::read_wait(&s, 5), 0);
+  EXPECT_EQ(vc::read_wait(&s, 5 + vc::kRing), 777);
+  // 負值或 0 都當成沒有等待
+  vc::publish_wait(&s, 9, -5);
+  EXPECT_EQ(vc::read_wait(&s, 9), 0);
+}
+
+TEST(VrXrCaptureWait, LayerStatusFeedsDualWaitPolicy) {
+  vc::Status s {};
+  s.struct_size = (uint32_t) sizeof(vc::Status);
+  s.version = vc::kVersion;
+  s.magic = vc::kMagic;
+  s.enabled = 1;
+  s.active = 1;
+  s.epoch = 3;
+  s.tick_source = vc::kTickSourceFrameTick;
+  vc::publish_frame(&s, 3, 1, vc::kFrameSubmitted);
+  vc::update_frame_state(&s, 3, 1, vc::kFrameLeftDone);
+
+  // runtime 的做法：把 layer 的紀錄餵進既有的雙卡等待規則，只到一張不可以放行
+  CaptureWaitPolicy p;
+  vc::FrameView v = vc::read_frame(&s, 1, 3);
+  ASSERT_TRUE(v.valid && v.submitted && !v.dropped);
+  p.note_submitted(1, 2);
+  p.note_fence_done(1, v.done_mask);
+  ASSERT_TRUE(p.decide(3, CaptureWaitMode::Dual, 1000, kPeriod).wait);
+  EXPECT_FALSE(p.frame_done(1));
+
+  vc::update_frame_state(&s, 3, 1, vc::kFrameRightDone);
+  v = vc::read_frame(&s, 1, 3);
+  EXPECT_TRUE(v.complete());
+  p.note_fence_done(1, v.done_mask);
+  EXPECT_TRUE(p.frame_done(1));
+  EXPECT_FALSE(p.decide(3, CaptureWaitMode::Dual, 2000, kPeriod).wait);
 }

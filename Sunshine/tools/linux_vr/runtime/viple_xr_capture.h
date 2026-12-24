@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "../common/viple_vr_capture_status.h"
 #include "../common/viple_vr_ipc.h"
 #include "../common/viple_xr_quads.h"
 #include "viple_xr_capture_link.h"
@@ -511,6 +512,13 @@ namespace viple_xr {
       cv_.notify_all();
     }
 
+    /// 換等待對象（runtime 自己擷取 ↔ 一卡一眼 layer 擷取）時把等待狀態與統計重新起算，免得舊紀錄對到新的幀號。
+    void reset_wait() {
+      std::lock_guard lk(m_);
+      wait_.reset();
+      cv_.notify_all();
+    }
+
     /// §VR-CAP-WAIT：等 frame_k−2 幀的擷取 fence（單卡一個 fence），最多 period_ns。
     /// 呼叫端不可持有 inst->m；這裡只在 m_ 下查狀態，等待時放掉 m_ 睡在 cv_ 上。
     /// 回傳實際等了幾 ns（0＝不用等）。期限到、被取消、場次結束或錯誤都不會卡住遊戲。
@@ -542,6 +550,78 @@ namespace viple_xr {
           return now - start;
         }
         cv_.wait_for(lk, std::chrono::nanoseconds(d.deadline_ns - now));
+      }
+    }
+
+    /// §VR-CAP-WAIT：一卡一眼時，雙卡 layer 在兩張卡各擷取一眼。等第 k−2 幀的兩個 fence 都完成，最多 period_ns。
+    /// frame_k＝xrWaitFrame 序號（1 起）；frame_seq＝呼叫當下 eye_state.frame_tick（上一格 BeginFrame 的 tick）。
+    /// 只有 frame_seq+1==frame_k（WaitFrame 與 layer tick 一一對齊）才對得到 layer 的 tick；對不上、layer 目前沒有
+    /// 有效的兩張卡分眼擷取、或這一幀沒有送出兩個 fence（被丟掉、沒有紀錄）都不等。不拿 layer 的鎖；只在 m_ 下
+    /// 讀共享狀態的快照，等待時放掉 m_ 睡在 cv_ 上（cancel_wait 立刻叫醒），每 250 µs 再看一次共享狀態。
+    /// 回傳實際等了幾 ns（0＝不用等）。期限到、被取消、layer 停分眼或裝置錯誤都不會卡住遊戲。
+    int64_t wait_layer_frame_fence(uint64_t frame_k, uint64_t frame_seq, int64_t period_ns, const viple_vr_capture::Status *status) {
+      uint64_t target = 0;
+      if (!status || !viple_vr_capture::status_header_ok(status) || !layer_capture_wait_target(frame_k, frame_seq, &target)) {
+        return 0;
+      }
+      const viple_vr_capture::HeaderView h0 = viple_vr_capture::read_header(status);
+      if (!h0.ok || h0.tick_source != viple_vr_capture::kTickSourceFrameTick) {
+        return 0;
+      }
+      const uint32_t epoch = h0.epoch;
+      const viple_vr_capture::FrameView snap0 = viple_vr_capture::read_frame(status, target, epoch);
+      if (!snap0.valid || snap0.dropped || !snap0.submitted) {
+        return 0;  // 沒有紀錄或被丟掉：不等，也不拿別的幀頂替
+      }
+      std::unique_lock lk(m_);
+      const int64_t start = mono();
+      if (stop_) {
+        return 0;
+      }
+      // 進了 m_ 再確認一次，避免剛才的無鎖快照已經過期
+      const viple_vr_capture::HeaderView h1 = viple_vr_capture::read_header(status);
+      const viple_vr_capture::FrameView snap1 = viple_vr_capture::read_frame(status, target, epoch);
+      if (!h1.ok || h1.epoch != epoch || h1.tick_source != viple_vr_capture::kTickSourceFrameTick || !snap1.valid || snap1.dropped || !snap1.submitted) {
+        return 0;
+      }
+      wait_.note_submitted(target, 2);
+      if (snap1.done_mask & 1) wait_.note_fence_done(target, 1);
+      if (snap1.done_mask & 2) wait_.note_fence_done(target, 2);
+      const CaptureWaitDecision d = wait_.decide(frame_k, CaptureWaitMode::Dual, start, period_ns);
+      if (!d.wait) {
+        return 0;
+      }
+      const bool was_disabled = wait_.session_disabled();
+      constexpr int64_t kPollNs = 250000;  // layer 沒有跨模組的通知；0.25 ms 看一次共享狀態
+      for (;;) {
+        const int64_t now = mono();
+        const viple_vr_capture::HeaderView hh = viple_vr_capture::read_header(status);
+        const viple_vr_capture::FrameView fv = viple_vr_capture::read_frame(status, target, epoch);
+        if (!hh.ok || hh.epoch != epoch || hh.tick_source != viple_vr_capture::kTickSourceFrameTick || !fv.valid || fv.dropped || !fv.submitted) {
+          wait_.note_result(d.frame, CaptureWaitResult::Cancelled, now - start);
+          return now - start;  // 場次結束、重建、layer 停分眼／裝置錯誤、掉幀：不是逾時
+        }
+        if (fv.done_mask & 1) wait_.note_fence_done(d.frame, 1);
+        if (fv.done_mask & 2) wait_.note_fence_done(d.frame, 2);
+        if (wait_.frame_done(d.frame)) {
+          wait_.note_result(d.frame, CaptureWaitResult::Done, now - start);
+          return now - start;
+        }
+        if (stop_ || !wait_.frame_waitable(d.frame)) {
+          wait_.note_result(d.frame, CaptureWaitResult::Cancelled, now - start);
+          return now - start;
+        }
+        if (now >= d.deadline_ns) {
+          wait_.note_result(d.frame, CaptureWaitResult::Timeout, now - start);
+          if (!was_disabled && wait_.session_disabled()) {
+            char buf[160];
+            snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 擷取等待連續逾時 %d 次，這一場停用等待", kCaptureWaitMaxTimeouts);
+            note(buf);
+          }
+          return now - start;
+        }
+        const int64_t left = d.deadline_ns - now;
+        cv_.wait_for(lk, std::chrono::nanoseconds(left < kPollNs ? left : kPollNs));
       }
     }
 

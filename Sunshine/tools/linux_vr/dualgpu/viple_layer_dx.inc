@@ -138,6 +138,7 @@ void split_disable(const char *why, uint32_t reason, bool report) {
       if (seg.second.o == OWN_A || seg.second.o == OWN_B) seg.second.o = OWN_BOTH;
   g.split_off = true;
   g.split_off_why = why;
+  cap_status_deactivate();  // §VR-CAP-WAIT：layer 中途改成不分眼，正在等 xrWaitFrame 立刻放行
   own_hold_release("split disabled");
   pre_ring_drop(1, "split disabled");  // §DUAL-RING-EARLY
   g_mp.frame_old = true;  // §DUAL-BFAIL：正在組的這一幀，前面可能已經送出過只有左眼的 command buffer

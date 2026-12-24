@@ -55,6 +55,7 @@ void b_fault_raise(BFault k, const char *where, int vr) {
     g.b_fault_rsn = (uint32_t) b_fault_reason(k, inj);
     g.b_fault.store((int) k, std::memory_order_release);
   }
+  cap_status_deactivate();  // §VR-CAP-WAIT：第二張卡故障（含裝置遺失），正在等的 xrWaitFrame 立刻放行
   logfmt("[VIPLE-DUAL-BFAIL] %s → 第一張卡接手兩眼%s", g.b_fault_why, b_fault_dead(k) ? "（不等第二張卡）" : "");
 }
 void b_fault_raise_result(const char *where, VkResult r) {
@@ -146,6 +147,7 @@ void b_cut() {
   if (g.b_gone) return;
   g.b_gone = true;
   g.b_failed = true;  // 熱路徑（draw、query、compute 分眼…）本來就看這個旗標走單卡直通
+  cap_status_deactivate();  // §VR-CAP-WAIT：第二張卡壞掉，立刻放行
   for (Disp *d : {&g.B, &g.Br}) {
 #define NOP(x) \
   if (d->x) d->x = BNop<decltype(d->x)>::f

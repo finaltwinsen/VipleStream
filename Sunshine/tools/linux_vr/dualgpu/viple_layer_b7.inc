@@ -855,6 +855,7 @@ VkResult split_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, c
     g.b_lost_n++;
     if (g.b_lost_n <= 4) logfmt("viewport 分眼等 B 失敗 %d（停用 GPU B，遊戲照跑）", (int) wb);
     g.b_failed = true;
+    cap_status_deactivate();  // §VR-CAP-WAIT：第二張卡失敗，立刻放行
   }
   if (wa != VK_SUCCESS) {
     // 沒等到 A 就不能貼回（B 的右半還沒好），直接信號應用程式的 fence。
