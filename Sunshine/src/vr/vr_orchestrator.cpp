@@ -105,13 +105,6 @@ static_assert(::vr::game_exit::k_state_code_stuck > VIPLE_VR_STATE_CODE_COMPAT_U
 
 using namespace std::literals;
 
-#ifdef _WIN32
-namespace vr::platform {
-  // vr_platform_win.cpp：Steam 用戶端是否在執行（含 steamwebhelper.exe）；nullopt＝查詢失敗
-  std::optional<bool> steam_client_running();
-}  // namespace vr::platform
-#endif
-
 namespace vr::orchestrator {
   /// §XID-ATTRIB：把 Xid 事件歸給「第二張卡（右眼編碼器那張卡）」才回傳失敗字串；第一張卡的 Xid 只記 log、回空字串，
   /// 不記成這款遊戲在一卡一眼上的失敗。PCI 查不到時沿用舊行為（保守地當成第二張卡），避免第二張卡的 Xid 完全抓不到。

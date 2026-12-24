@@ -142,6 +142,9 @@ namespace vr {
     /// 主控台 session 裡有 steam.exe 在跑
     bool steam_running();
 
+    /// Steam 用戶端在不在：自我更新的空窗只剩 steamwebhelper.exe 也算在。行程清單查不到時回 nullopt（只有 Windows 實作）
+    std::optional<bool> steam_client_running();
+
     /// 以使用者身分啟動 Steam（`-silent`：不開主視窗；有記住帳號就會自己登入）
     bool start_steam_silent();
 

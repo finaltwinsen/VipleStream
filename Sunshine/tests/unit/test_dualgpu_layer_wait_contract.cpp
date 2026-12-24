@@ -17,7 +17,7 @@ namespace {
 #ifdef SUNSHINE_SOURCE_DIR
     bases.emplace_back(SUNSHINE_SOURCE_DIR);
 #endif
-    bases.push_back(fs::path(__FILE__).parent_path() / "../../..");
+    bases.push_back(fs::path(__FILE__).parent_path() / "../..");
     bases.emplace_back("Sunshine");
     for (const auto &b : bases) {
       std::ifstream in(b / rel, std::ios::binary);
