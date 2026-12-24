@@ -389,7 +389,8 @@ build_static_curl() {
 # 影片轉檔用的 viple-ffmpeg；cmake 從 <build>/media_ffmpeg 裝進包裡
 build_media_ffmpeg() {
   info "building viple-ffmpeg"
-  run_limited bash "$SOURCE/tools/media_ffmpeg/build_viple_ffmpeg.sh" --out "$BUILD_DIR/media_ffmpeg" --work /root/media_ffmpeg_cache --jobs "$JOBS"
+  # 整個用系統的 gcc：外面的 CC=gcc-14 只有一部分相依會吃到，跟 FFmpeg 的 gcc 混用時 LTO 物件連不起來
+  run_limited env -u CC -u CXX bash "$SOURCE/tools/media_ffmpeg/build_viple_ffmpeg.sh" --out "$BUILD_DIR/media_ffmpeg" --work /root/media_ffmpeg_cache --jobs "$JOBS"
 }
 
 # VR 元件要的新標頭：Vulkan 用 build-deps 子模組那份，OpenXR 照固定的 commit 抓
