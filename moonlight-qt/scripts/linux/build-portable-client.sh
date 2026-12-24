@@ -349,9 +349,10 @@ build_qt_module()
 	rm -rf -- "$build"
 	mkdir -p -- "$build"
 	if [[ $module == qtbase ]]; then
-		# client 只用 X11（xcb）與 offscreen
+		# client 只用 X11（xcb）與 offscreen。DBus 執行時才載入：中文輸入法（ibus）與系統檔案對話框要用，
+		# 沒有 libdbus 的系統照樣能開。
 		( cd "$build" && "$src/configure" -prefix "$DEPS_PREFIX" -release -opensource -confirm-license \
-			-nomake examples -nomake tests -no-dbus -xcb -openssl-runtime ) || die "Qt $module configure failed"
+			-nomake examples -nomake tests -dbus-runtime -xcb -openssl-runtime ) || die "Qt $module configure failed"
 	else
 		( cd "$build" && "$DEPS_PREFIX/bin/qt-configure-module" "$src" ) || die "Qt $module configure failed"
 	fi

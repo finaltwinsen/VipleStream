@@ -477,7 +477,7 @@
 ## F. 值得做、還沒排
 
 - **場次中自動降算圖比例時，注視點曲線跟著變** — 只有 Windows 的 SteamVR 路徑、而且算圖是串流 1～1.25 倍（不分塊）時才用曲線；算圖中途降到跟串流一樣大，中央就沒有多的細節、周邊卻仍變模糊。要多一條通道讓兩端同時換參數，影響小。
-- **可攜目錄的薄殼 .deb** — 打包腳本已在（`build-portable-deb.sh`，2.1.205），Ubuntu 22.04／24.04／26.04、Debian 12 的容器實際安裝、升級、移除各 90 項全過。差：在真的舊系統上裝一次並串流（容器沒有 systemd 與顯示卡）；改用它當正式 `.deb` 要你決定。舊系統用的 AppImage 建置腳本也在（`build-portable-client.sh`），還在試建。設計在 `docs/linux_portable_server.md`。
+- **可攜目錄的薄殼 .deb** — 打包腳本已在（`build-portable-deb.sh`，2.1.205），Ubuntu 22.04／24.04／26.04、Debian 12 的容器實際安裝、升級、移除各 90 項全過。差：在真的舊系統上裝一次並串流（容器沒有 systemd 與顯示卡）；改用它當正式 `.deb` 要你決定。舊系統用的 AppImage（`build-portable-client.sh`）建得出來，七個發行版的容器都啟動得起來（`docs/linux_portable_client.md` §4），差真機串流。設計在 `docs/linux_portable_server.md`。
 - **Linux 主機的多連線** — server 端已做（§ML-LINUX）：CachyOS 常駐 server 宣告 2 個位址、單網卡 client 回歸通過。剩：兩條連線的場次（平面與 VR 各一場，`vr_multilink_fault` 斷一條不中斷），
   要有兩張網卡的 client（頭盔，或接上 Wi-Fi 的筆電）；client（Qt、頭盔、Android）的「多連線」開關。2.1.205 起同網段的雙網卡 client 會把第二條配到主機的另一個位址（連不到就退回）。
 - **Linux client 的 `-O3 -flto` 從未生效** — qmake 的 `force_debug_info` 讓 release 實際是 `-O2 -g`；改了會動到已出貨 AppImage 的程式碼產生，要先量效益。背景在 `docs/steam_frame_client.md` §4。

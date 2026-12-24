@@ -1,6 +1,6 @@
 # Linux client 可攜 AppImage 舊發行版相容（設計與第一版建置）
 
-2026-12-24 起草，同日更新。狀態：**設計、檢查腳本與建置腳本的固定來源版完成；尚未在 22.04 容器實際建置，也還沒有發佈、不可下載**（見 §4）。基準 commit：`d68f680b`。這個題目只改建置與檢查腳本，不動產品程式、版號檔，也不改現有 `build-appimage-native.sh` 的預設行為；新舊 client／server 的連線行為不變。
+2026-12-24 起草，同日更新。狀態：**設計、檢查腳本與建置腳本的固定來源版完成；已在 22.04 容器建出 AppImage，七個發行版的乾淨容器都啟動得起來；還沒在真機的舊系統串流過，也還沒有發佈、不可下載**（見 §4）。基準 commit：`d68f680b`。這個題目只改建置與檢查腳本，不動產品程式、版號檔，也不改現有 `build-appimage-native.sh` 的預設行為；新舊 client／server 的連線行為不變。
 
 ## 0. 背景與目標
 
@@ -49,7 +49,7 @@
 | **B. AppImage 自帶 glibc 與 ld-linux** | 多 15–30 MB（glibc、libpthread／libdl 相容層、locale／NSS 檔） | **最差**：主機的 NVIDIA／Mesa／VAAPI／Vulkan 驅動是對主機 glibc 編的，卻要在 bundled loader／glibc 下載入；NSS、dlopen、`/etc/ld.so.cache`、AT_SECURE 與驅動的內部 glibc 假設都容易出問題；glibc CVE 要隨 AppImage 更新，不能靠發行版 | 理論上可，但驅動載入失敗時整個硬體解碼或視窗都起不來，除錯成本高 | **最高**：要維護 glibc／loader 封裝與每個驅動的相容測試；不是 AppImage 慣例 | 不建議；只有在 A 的相依真的湊不齊時才考慮 |
 | **C. 只提供 Flatpak x64** | App 本身約 150–250 MB，另加 runtime／BaseApp 數 GB（已裝其他 KDE Flatpak 可共用） | 好，但依賴 Flathub 的 Mesa／NVIDIA 擴充與驅動分支對應；沙箱要 `--device=all` 才能 VAAPI／Vulkan／VDPAU | 可以（現有 arm64 Flatpak manifest 已開 VAAPI／Vulkan／VDPAU／dav1d；x64 要用 NVIDIA 擴充時需安裝對應分支） | 執行期 Qt 由 runtime 更新，長期較省；但目前 `build-steamframe.sh` 拒絕 `--arch x86_64 --flavor release`（`docs/vr_architecture.md:264`），client 更新器只有 `arm64 Flatpak`／`.run` 資產規則，x64 要另外做發佈與更新，且使用者要先有 Flatpak | 可作為未來 Steam Frame／Flatpak 使用者的選項，但**這次不選**；AppImage 使用者沒有 Flatpak 也能直接跑 |
 
-**建議：路線 A。** 腳本已補到固定來源並能核對 sha256／commit；先在 22.04 容器把 A 實際建置驗通（仍未做，見 §4），並讓檢查腳本守住 glibc 2.35／GLIBCXX 3.4.30、缺函式庫與驅動函式庫；Flatpak x64 等有明確需求再另案處理。
+**建議：路線 A。** 腳本已補到固定來源並能核對 sha256／commit；22.04 容器已實際建置驗通（見 §4），並讓檢查腳本守住 glibc 2.35／GLIBCXX 3.4.30、缺函式庫與驅動函式庫；Flatpak x64 等有明確需求再另案處理。
 
 ## 3. 第一版建置腳本與檢查腳本
 
@@ -98,7 +98,8 @@ bash moonlight-qt/tests/portable_client/run.sh
 
 ## 4. 尚未完成與驗證缺口（不可編造的部分）
 
-1. **實際建置與實機**：還沒有在 22.04 容器實際建置，也沒有在 24.04／Debian 12 或實機跑過產出的 AppImage。Qt 6.8.3 的 configure 選項、FFmpeg 8.1 用 vendored 1.4.363 Vulkan 標頭與 22.04 libva 2.14／Vulkan loader 1.3.204 的搭配、libplacebo 的 meson／glslang 相依，都要等容器建置時驗證。
+1. **實際建置與實機**：2026-12-24 在 22.04 容器建成（57 MB，現行版 119 MB），包內 128 個 ELF 都在 glibc 2.35／GLIBCXX 3.4.30 以內。`run_appimage_containers.sh` 在 Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora、Arch 各 684 項全過（每個都跑 `--version`、`--help`，主介面離屏開滿 10 秒）。**還沒驗**：真機的舊系統上實際串流（硬體解碼、聲音、手把、Wayland 桌面）。
+   第一版建 Qt 時關掉 DBus，少了中文輸入法（ibus）與系統檔案對話框，已改成執行時載入，重建後要確認兩個外掛都在包裡。
 2. **picoquic 子模組**：乾淨容器裡要先初始化 `Sunshine/third-party/picoquic`（目前 gitlink `5eaf7a3d9bc2768bdf1de5e270a08251114a318f`）；腳本只檢查目錄存在，不會替你初始化子模組。picotls 以固定 commit 下載後供 picoquic 建置使用，配合 `app.pro` 的 `PICOTLS_INCDIR` 預設值。
 3. **下載來源固定方式**：Qt 6.8.3、linuxdeploy／plugin-qt、meson 1.7.2 用官方 sha256；其餘原始碼用完整 git commit（dav1d 1.5.4 `54706fc6bc0cdecab7e9593974a4039cc038fca7`、FFmpeg n8.1.4 `b591b1fc0f69af869a2462963b96ef8aeeb456b6`、libplacebo v7.360.1 `cee9b076f2c63104ccfd497fa79c39a867293ec4`、SDL2 2.32.10 `5d249570393f7a37e037abf22cd6012a4cc56a71`、picotls `bfa67875982afc4c24f21e146cef4747fa189c2f`）。若上游刪掉 commit 或 release 資產，要更新腳本再驗。
 4. **尚未發佈**：這個可攜 AppImage 還沒有發佈、不可下載；目前的發佈流程與 `build-appimage-native.sh` 預設行為不變。
