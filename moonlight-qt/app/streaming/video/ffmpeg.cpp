@@ -4157,10 +4157,10 @@ bool FFmpegVideoDecoder::initializeInternal(PDECODER_PARAMETERS params)
     }
     if ((!prefsForceD3D11_2 || envDumpDir_2) && !envWantVkDecoder && (prefsWantVulkan_2 || envForceVulkan_2)) {
         // §J.3.e.2.i.8 Phase 3 — for AV1 the FFmpeg-internal `av1` decoder in
-        // our avcodec-62 build is a HW-only stub ("Your platform doesn't
+        // our avcodec build is a HW-only stub ("Your platform doesn't
         // support hardware accelerated AV1 decoding" / "Failed to get pixel
         // format" → test decode aborts).  Prefer `libdav1d` first (the
-        // dav1d.dll-backed SW decoder is registered in our build); fall back
+        // dav1d-backed SW decoder is registered in our build); fall back
         // to `av1` only if libdav1d isn't available at runtime.
         const char* candidateNames[3] = { nullptr, nullptr, nullptr };
         if (params->videoFormat & VIDEO_FORMAT_MASK_H264) {

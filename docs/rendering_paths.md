@@ -150,9 +150,9 @@ DRM／KMS 路徑與上述 Wayland 專屬路徑，只適用於從原始碼或 dis
 
 | 元件 | Windows ship | Linux AppImage ship |
 |---|---|---|
-| FFmpeg 8.1 vulkan hwaccel | `avcodec-62.dll` 5.2 MB（client zip 內） | `libavcodec.so.62` source-build（AppImage 內） |
+| FFmpeg vulkan hwaccel（Windows 9.1、Linux 8.1） | `avcodec-63.dll` 8.2 MB（client zip 內） | `libavcodec.so.62` source-build（AppImage 內） |
 | libplacebo | `libplacebo-360.dll` | `libplacebo.so.360`（haasn/libplacebo v7.360.0 source build） |
-| dav1d | `libdav1d-7.dll` | `libdav1d.so.7` |
+| dav1d | 靜態編進 `avcodec-63.dll` | `libdav1d.so.7` |
 | SDL | `SDL2.dll` + `SDL3.dll`（`build_moonlight_package.cmd` 的 `[pkg 1/5]` 清單） | `libSDL2-2.0.so.0`：x64 AppImage 連結真正的 SDL2（不是 sdl2-compat），見 `build-appimage-native.sh` 檔頭 |
 | ncnn (Vulkan EP) | （2026-12-21 已移除，§NO-RIFE） | （2026-12-21 已移除，§NO-RIFE） |
 | Aftermath SDK | `GFSDK_Aftermath_Lib.x64.dll` | — Windows-only |

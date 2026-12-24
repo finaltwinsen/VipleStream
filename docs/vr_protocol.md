@@ -428,7 +428,7 @@ stream #0 送一個 `'P'`，靠它的 ACK 讓路徑保持活躍；server 端只�
   `reason=DECODE_ERROR` 再報一次 LOSS（host 再給一個恢復點）；同一個恢復點只報一次，連續 3 個恢復點都沒用就直接要 IDR。
   丟幀之後、恢復點之前被吞的幀是預期內的（HEVC 每次丟幀 1 張），不算。協定沒有新增訊息。
 - **§VR-AV1-LOSS：`lossHold=1`（2026-12-04；2.1.28 起一張卡的 VR 預設用 AV1，所以是常態）**：協商成 AV1、
-  `recovery=intra`，而且 host 的 `vr_av1_recovery` 是 `rfi_hold`（2.1.208 起的預設）或 `idr_hold` 的場次出現。`<VipleStreamVRSession>` 多一項 `lossHold=1`，client 據此設 `VIPLE_VR_SF_LOSS_HOLD`（0x20，只在本機用）。
+  `recovery=intra`，而且 host 的 `vr_av1_recovery` 是 `rfi_hold`（2.1.209 起的預設）或 `idr_hold` 的場次出現。`<VipleStreamVRSession>` 多一項 `lossHold=1`，client 據此設 `VIPLE_VR_SF_LOSS_HOLD`（0x20，只在本機用）。
   LOSS 的回報、重送、逾時完全照上面的協定（每條連線各送一份、host 丟幀時調高 FEC 都保留），差別只在 depacketizer：
   第一張 IDR 之後只要丟幀（網路掉幀、傳輸層通知救不回來、`LiReportVrLoss` 回報的解碼錯誤），之後收齊的幀一律扣下、
   不送進 decoder，直到一張 IDR 到達；停送期間又丟幀（丟的可能就是那張 IDR）再回報一次 LOSS。host 對 AV1 場次的 LOSS
@@ -436,7 +436,7 @@ stream #0 送一個 `'P'`，靠它的 ACK 讓路徑保持活躍；server 端只�
   client 以「晚於 lastLost 的 IDR」結束 degraded。背景：2026-12-03 配戴時，AV1 的 VR 場次丟一張之後畫面一路花到場次結束，
   之後幾輪 intra refresh 波都洗不掉。不認得這個 key 的 client 照常送幀（等同 `vr_av1_recovery = idr_feed`）。
   log：`[VIPLE-VR-LOSS] hold begin f=…`、`hold end: IDR f=… after … ms, … frames withheld`、`(final) hold events=…`。
-- **§VR-AV1-RFI：`holdRfi=1`（2.1.187 起；2.1.208 起是 host 的預設）**：停送不等 IDR，改由作廢參考（NVENC reference frame invalidation）
+- **§VR-AV1-RFI：`holdRfi=1`（2.1.187 起；2.1.209 起是 host 的預設）**：停送不等 IDR，改由作廢參考（NVENC reference frame invalidation）
   的那一張結束。條件：host 的 `vr_av1_recovery = rfi_hold`、client 在 `vrCaps` 帶 `0x1000`（`VIPLE_VR_CLIENT_CAP_HOLD_RFI`）、
   `lossHold` 成立，而且這條路徑的編碼器做得到（條件同 HEVC 的 §VR-RFI）。`<VipleStreamVRSession>` 在 `lossHold=1` 後面多
   `holdRfi=1`、`irFrames=1`，client 據此設 `VIPLE_VR_SF_HOLD_RFI`（0x40，只在本機用）。丟幀後 host 從 LOSS 的第一張起把編碼過的

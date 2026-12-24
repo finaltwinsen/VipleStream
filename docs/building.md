@@ -562,7 +562,7 @@ illegal instruction），`.deb` 的 Depends 也必須是 Ubuntu 的套件名。�
 清掉重抓並核對寫在 `ffmpeg.cmake` 的 SHA256。跨大版本換版時仍建議先清整個建置目錄，確定沒有舊的目的檔。
 可用 `-DVIPLE_FFMPEG_BUILD_DEPS_TAG=<tag>` 覆寫；更早、沒有 `-ffmpeg-encode` 的 release 要再加 `-DVIPLE_FFMPEG_ASSET=ffmpeg`。
 
-**Windows client 的 FFmpeg DLL**（`moonlight-qt/libs/windows/lib/x64/` 的 avcodec-62、avutil-60、swscale-9）是自己從上游原始碼建的，
+**Windows client 的 FFmpeg DLL**（`moonlight-qt/libs/windows/lib/x64/` 的 avcodec-63、avutil-61、swscale-10，dav1d 靜態編在裡面）是自己從上游原始碼建的，
 換版用 `moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh`（MSYS2 UCRT64）。
 
 **版號**：兩支腳本讀的是已經 propagate 進 repo 的版號檔（`moonlight-qt/app/version.txt`、

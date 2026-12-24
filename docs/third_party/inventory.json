@@ -374,7 +374,7 @@
     },
     {
       "id": "headset-ffmpeg",
-      "name": "FFmpeg（官方 n9.0.3，＋cgutman fork 補丁與兩個本地 patch）",
+      "name": "FFmpeg（官方 n9.1，＋三個本地 patch）",
       "kind": "fetchcontent",
       "paths": [
         "moonlight-qt/scripts/steamframe/flatpak/（Flatpak manifest）"
@@ -384,11 +384,11 @@
         "fork": "https://github.com/cgutman/FFmpeg",
         "fork_branch": "moonlight_9.0.2_r1"
       },
-      "version": "n9.0.3＋ffmpeg-moonlight-fork.patch（cgutman moonlight_9.0.2_r1 的 24 個 commit）、ffmpeg-v4l2m2m-last-buffer.patch、ffmpeg-v4l2m2m-av1.patch",
-      "base_commit": "76c070aa057b590b75343e848f8b98b03c496572",
+      "version": "n9.1＋ffmpeg-v4l2m2m-drm.patch（取自 cgutman moonlight_9.0.2_r1）、ffmpeg-v4l2m2m-last-buffer.patch、ffmpeg-v4l2m2m-av1.patch",
+      "base_commit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5",
       "fork_commit": "00899bea7fbfd93bca9eea399dcb9c7f2b78f938",
       "match": {
-        "status": "上游 n9.0.3 原始碼加三個補丁"
+        "status": "上游 n9.1 原始碼加三個補丁"
       },
       "provenance": "Flatpak manifest 以完整 commit 鎖定",
       "license": "LGPL-2.1-or-later",
@@ -397,16 +397,16 @@
       ],
       "tier": 0,
       "tier_reason": "影片模式（§VR-PLAYER）用 libavformat 直接開 yt-dlp 解出的網際網路網址，demuxer 與解碼器處理未驗證的外部內容；平常也解碼 server 影像",
-      "notes": "2026-12-22 由 cgutman fork 的 n9.0 改成官方 n9.0.3＋fork 補丁。補丁放在 moonlight-qt/scripts/steamframe/flatpak/。",
+      "notes": "2026-12-25 換到官方 n9.1；fork 只留 v4l2m2m 零複製輸出，Request API 用不到、不帶。補丁放在 moonlight-qt/scripts/steamframe/flatpak/。",
       "osv": {
         "queries": [
           {
-            "commit": "76c070aa057b590b75343e848f8b98b03c496572"
+            "commit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5"
           },
           {
             "git": {
               "repo": "https://github.com/FFmpeg/FFmpeg",
-              "tag": "n9.0.3"
+              "tag": "n9.1"
             }
           }
         ]
@@ -1974,18 +1974,17 @@
       "name": "dav1d",
       "kind": "prebuilt-binary",
       "paths": [
-        "moonlight-qt/libs/windows/lib/x64/libdav1d-7.dll",
-        "moonlight-qt/libs/windows/lib/x64/dav1d.dll"
+        "moonlight-qt/libs/windows/lib/x64/avcodec-63.dll"
       ],
       "upstream": {
         "url": "https://code.videolan.org/videolan/dav1d"
       },
-      "version": "出貨的 libdav1d-7.dll＝1.5.3；未出貨的 dav1d.dll＝1.5.1",
-      "base_commit": "b546257f770768b2c88258c533da38b91a06f737",
+      "version": "1.5.5（靜態編進 avcodec-63.dll）",
+      "base_commit": "6c7bee685677fd997a431302be4fea8ea4017606",
       "match": {
-        "status": "libdav1d-7.dll 不在上游 prebuilts；dav1d.dll 在（a3c9d71）"
+        "status": "自己從上游 1.5.5 原始碼建置"
       },
-      "provenance": "libdav1d-7.dll：none（MSYS2 自建）；dav1d.dll：blob-match 上游 prebuilts",
+      "provenance": "moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh 核對 commit 後建置",
       "license": "BSD-2-Clause",
       "runs_on": [
         "client-win"
@@ -1995,12 +1994,12 @@
       "osv": {
         "queries": [
           {
-            "commit": "b546257f770768b2c88258c533da38b91a06f737"
+            "commit": "6c7bee685677fd997a431302be4fea8ea4017606"
           },
           {
             "git": {
               "repo": "https://code.videolan.org/videolan/dav1d",
-              "tag": "1.5.3"
+              "tag": "1.5.5"
             }
           }
         ]
@@ -2008,38 +2007,38 @@
     },
     {
       "id": "win-client-ffmpeg",
-      "name": "FFmpeg DLL（avcodec-62、avutil-60、swscale-9）",
+      "name": "FFmpeg DLL（avcodec-63、avutil-61、swscale-10）",
       "kind": "prebuilt-binary",
       "paths": [
-        "moonlight-qt/libs/windows/lib/x64/avcodec-62.dll",
-        "moonlight-qt/libs/windows/lib/x64/avutil-60.dll",
-        "moonlight-qt/libs/windows/lib/x64/swscale-9.dll"
+        "moonlight-qt/libs/windows/lib/x64/avcodec-63.dll",
+        "moonlight-qt/libs/windows/lib/x64/avutil-61.dll",
+        "moonlight-qt/libs/windows/lib/x64/swscale-10.dll"
       ],
       "upstream": {
         "url": "https://github.com/FFmpeg/FFmpeg"
       },
-      "version": "n8.1.4（DLL 版本資源）",
-      "base_commit": "b591b1fc0f69af869a2462963b96ef8aeeb456b6",
+      "version": "n9.1",
+      "base_commit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5",
       "match": {
-        "status": "自己從上游 n8.1.4 原始碼建置，沒有修改原始碼"
+        "status": "自己從上游 n9.1 原始碼建置，沒有修改原始碼"
       },
-      "provenance": "2026-12-22 在 MSYS2 ucrt64（GCC 15.2.0、dav1d 1.5.3）自建；configure 參數見 moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh",
+      "provenance": "2026-12-25 在 MSYS2 ucrt64（GCC 15.2.0、dav1d 1.5.5 靜態連結）自建；configure 參數見 moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh",
       "license": "LGPL-2.1-or-later（沒有 --enable-gpl／--enable-nonfree）",
       "runs_on": [
         "client-win"
       ],
       "tier": 1,
       "tier_reason": "解碼 server 送來的影像（含 Vulkan hwaccel）",
-      "notes": "上游 FFmpeg 已有 n9.0.3。",
+      "notes": "跟主機同一個大版本；除了系統 DLL 不依賴別的檔案。",
       "osv": {
         "queries": [
           {
-            "commit": "b591b1fc0f69af869a2462963b96ef8aeeb456b6"
+            "commit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5"
           },
           {
             "git": {
               "repo": "https://github.com/FFmpeg/FFmpeg",
-              "tag": "n8.1.4"
+              "tag": "n9.1"
             }
           }
         ]
@@ -2077,54 +2076,6 @@
               "repo": "https://github.com/haasn/libplacebo",
               "tag": "v7.360.0"
             }
-          }
-        ]
-      }
-    },
-    {
-      "id": "win-client-msys2-runtime",
-      "name": "MSYS2 執行期 DLL（libva、libva_win32、libiconv-2、zlib1、libwinpthread-1）",
-      "kind": "prebuilt-binary",
-      "paths": [
-        "moonlight-qt/libs/windows/lib/x64/libva.dll",
-        "moonlight-qt/libs/windows/lib/x64/libva_win32.dll",
-        "moonlight-qt/libs/windows/lib/x64/libiconv-2.dll",
-        "moonlight-qt/libs/windows/lib/x64/zlib1.dll",
-        "moonlight-qt/libs/windows/lib/x64/libwinpthread-1.dll"
-      ],
-      "upstream": {
-        "url": "https://github.com/msys2/MINGW-packages"
-      },
-      "version": "libva 2.23.0；libiconv 1.19；zlib 1.3.2；winpthread 不明",
-      "match": {
-        "status": "不在上游 prebuilts"
-      },
-      "provenance": "none（MSYS2 ucrt64 套件複製，repo 沒有紀錄）",
-      "license": "MIT（libva）、LGPL-2.1-or-later（libiconv）、Zlib、MIT／ZPL（winpthread）",
-      "runs_on": [
-        "client-win"
-      ],
-      "tier": 1,
-      "tier_reason": "FFmpeg 解碼路徑的相依（libva），zlib 解壓資料",
-      "osv": {
-        "queries": [
-          {
-            "git": {
-              "repo": "https://github.com/intel/libva",
-              "tag": "2.23.0"
-            }
-          },
-          {
-            "commit": "dbf83dc3b1ce6bad46e1628aaf2da5ef731157b8"
-          },
-          {
-            "git": {
-              "repo": "https://github.com/madler/zlib",
-              "tag": "v1.3.2"
-            }
-          },
-          {
-            "commit": "da607da739fa6047df13e66a2af6b8bec7c2a498"
           }
         ]
       }

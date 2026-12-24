@@ -57,9 +57,6 @@
     "ubuntu-sdl2-ttf": [
       "UBUNTU-CVE-2022-27470"
     ],
-    "win-client-msys2-runtime": [
-      "CVE-2026-85091"
-    ],
     "win-client-openssl": [
       "CVE-2026-14456",
       "CVE-2026-14457",

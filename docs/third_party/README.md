@@ -56,8 +56,8 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
    picotls 用 picoquic 固定的 `e446233`（2026-10-27），各平台同一個 commit。
 5. **qmdnsengine 的內容停在 2020-09**（`qt-qmdnsengine`，tier 0，解析區網上任何人都能送的 mDNS）。上游 2025-09 修了 use-after-free
    （`0bbe56e`），2026-12 已回移；另外本地加上解析器的位移與名稱長度界限（上游沒有）。上游 moonlight-qt 已經更新到 `920c097`，其餘 commit 沒有同步。
-6. **FFmpeg 有三個來源**（2026-12-22 整理過，當初盤點時都落後或沒有來源紀錄）：Windows client 是自己從上游 n8.1.4 建的 DLL
-   （`moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh`）；頭盔是官方 n9.0.3 加上 cgutman fork 的補丁；server 用 LizardByte build-deps 的預建包，
+6. **FFmpeg 有三個來源**（2026-12-22 整理過，當初盤點時都落後或沒有來源紀錄）：Windows client 是自己從上游 n9.1 建的 DLL
+   （`moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh`）；頭盔是官方 n9.1 加上三個 v4l2m2m 補丁；server 用 LizardByte build-deps 的預建包，
    兩個平台固定同一個 tag（n9.1，2026-12-23 起）並核對 SHA256。server 那份用只有編碼器的套件，demuxer、muxer 與解碼器的弱點不在裡面。
 7. **頭盔的影片模式直接處理網際網路內容**：QtWebEngine 關掉了 sandbox（manifest 設 `QTWEBENGINE_DISABLE_SANDBOX=1`）又會載入任意網站；
    yt-dlp 解析任意網站，「更新」按鈕會下載最新版、不驗 hash；解出的網址交給 FFmpeg 的 libavformat 開啟（`mediapipeline.cpp`），
@@ -85,9 +85,8 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 
 | 元件 | 檔案 | 已知資訊 |
 |---|---|---|
-| `win-client-ffmpeg` | `avcodec-62.dll`、`avutil-60.dll`、`swscale-9.dll` | n8.1.4；自己從上游原始碼建置（`moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh`） |
-| `win-client-dav1d` | `libdav1d-7.dll`（出貨的那個） | 1.5.3；同上。另一個 `dav1d.dll`（1.5.1）來自上游 prebuilts 但沒有出貨 |
-| `win-client-msys2-runtime` | `libva.dll`、`libva_win32.dll`、`libiconv-2.dll`、`zlib1.dll`、`libwinpthread-1.dll` | 從 MSYS2 複製 |
+| `win-client-ffmpeg` | `avcodec-63.dll`、`avutil-61.dll`、`swscale-10.dll` | n9.1；自己從上游原始碼建置（`moonlight-qt/scripts/windows/build-ffmpeg-dlls.sh`） |
+| `win-client-dav1d` | 靜態編進 `avcodec-63.dll` | 1.5.5；同一支腳本從上游原始碼建置 |
 | `win-client-onnxruntime` | `onnxruntime.dll` 等 | **2026-12-14 已移除**（隨 DirectML 補幀一起拿掉，inventory.json 已刪這一筆）。原為 1.24.4，看起來來自 NuGet，沒有記錄 |
 | `win-client-ncnn` | `ncnn.dll` | **2026-12-21 已移除**（隨 RIFE／NCNN 補幀一起拿掉，inventory.json 已刪這一筆）。原為 `1.0.20260428`，對不到任何上游 release tag |
 | `win-client-nvofa` | `NvOFFRUC.dll`、`cudart64_110.dll` | **2026-12-24 已移除**（隨一般補幀一起拿掉，inventory.json 已刪這一筆）。原為 Optical Flow SDK 5.0、CUDA 11.8.89；NVIDIA 專有 |
@@ -115,8 +114,8 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
   （不開 GPL／nonfree／version3，建置腳本會檢查），獨立子行程、不連結進 server；靜態連結 SVT-AV1（BSD-3-Clause-Clear＋AOM 專利授權）、
   dav1d（BSD-2）、Windows 另有 libvpl（MIT）。安裝資料夾附 `LICENSE.txt`（LGPL 全文與各相依授權）與 `SOURCE.txt`（未修改的上游
   release 網址、SHA256、configure 參數），建置腳本 `Sunshine/tools/media_ffmpeg/` 入 git，使用者可以換成自己建的 FFmpeg。
-- **LGPL**：Qt（LGPL-3.0，動態連結；要讓使用者能替換、附授權與原始碼取得方式）、libplacebo、FFmpeg client DLL（LGPL 或 GPL，
-  要看建置選項，目前不知道）、h264bitstream（LGPL-2.1，靜態連結進 GPL 程式沒有問題）、libiconv。
+- **LGPL**：Qt（LGPL-3.0，動態連結；要讓使用者能替換、附授權與原始碼取得方式）、libplacebo、FFmpeg client DLL（LGPL，configure 沒有
+  `--enable-gpl`／`--enable-nonfree`）、h264bitstream（LGPL-2.1，靜態連結進 GPL 程式沒有問題）。
 - **與 GPL 程式一起散布的專有元件**：Nsight Aftermath、NvFBC／NVAPI 標頭（MIT 風格，沒問題）。
   GPL 程式在執行期載入非系統的專有函式庫，是否相容需要另外確認，也要核對各 SDK 的再散布條款。
 - 打包流程裡沒找到彙整第三方授權聲明的步驟（例如 `THIRD_PARTY_NOTICES`）；OpenVR 目錄的說明檔要求 driver 套件附
@@ -222,7 +221,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `boost` | system | Windows：MSYS2 1.90.0-3 | S-W S-L | MSYS2／Ubuntu 套件 | Boost.Asio 承載 Simple-Web-Server 與 RTSP 的網路 I/O，… |
 | 0 | `enet` | vendored | Sunshine：c7353c0 @78cc9b4 | S-W S-L C-W C-L And HS | blob-match | 控制連線的 ENet 協定解析，收未驗證的 UDP 封包 |
 | 0 | `headset-dav1d` | fetch | 1.5.5 @6c7bee6 | HS | Flatpak manifest 以完整 comm… | 解碼 server 影像；影片模式也解碼網際網路上任意來源的 AV1 |
-| 0 | `headset-ffmpeg` | fetch | n9.0.3＋fork 補丁 @76c070a | HS | Flatpak manifest 以完整 comm… | 影片模式（§VR-PLAYER）用 libavformat 直接開 yt-dlp 解出的網際網… |
+| 0 | `headset-ffmpeg` | fetch | n9.1＋三個補丁 @74e4393 | HS | Flatpak manifest 以完整 comm… | 影片模式（§VR-PLAYER）用 libavformat 直接開 yt-dlp 解出的網際網… |
 | 0 | `headset-kde-runtime` | system | runtime-version 6.11 | HS | Flathub runtime | QtWebEngine（Chromium）載入任意網站，且 manifest 設了 QTWEB… |
 | 0 | `headset-libplacebo` | fetch | v7.360.1＋libplacebo-no-map-imported-dmabuf-… | HS | Flatpak manifest 以完整 comm… | 處理解碼後的影像，影片模式的來源是網際網路上的任意影片 |
 | 0 | `nlohmann-json` | fetch | v3.11.3 @9cca280 | S-W S-L | URL＋MD5 | self_update.cpp 以 SYSTEM 解析 GitHub API 的回應；也解析 … |
@@ -267,10 +266,9 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 1 | `ubuntu-libplacebo` | system | 7.360.0-3 | C-L | Ubuntu 26.04 官方套件 | 處理解碼後的 server 影像 |
 | 1 | `ubuntu-libva` | system | 2.23.0-1ubuntu1 | C-L S-L | Ubuntu 26.04 官方套件 | VA-API 解碼／編碼路徑 |
 | 1 | `ubuntu-opus` | system | 1.6.1-1 | C-L S-L | Ubuntu 26.04 官方套件 | client 解碼 server 音訊（server 只編碼） |
-| 1 | `win-client-dav1d` | prebuilt | 出貨的 libdav1d-7.dll＝1.5.3；未出貨的 dav1d.dll＝1.5… | C-W | libdav1d-7.dll：none | 解碼 server 送來的 AV1 影像 |
-| 1 | `win-client-ffmpeg` | prebuilt | n8.1.4（DLL 版本資源） @b591b1f | C-W | 自建腳本 | 解碼 server 送來的影像（含 Vulkan hwaccel） |
+| 1 | `win-client-dav1d` | prebuilt | 1.5.5（靜態編進 avcodec-63.dll） @6c7bee6 | C-W | 自建腳本 | 解碼 server 送來的 AV1 影像 |
+| 1 | `win-client-ffmpeg` | prebuilt | n9.1 @74e4393 | C-W | 自建腳本 | 解碼 server 送來的影像（含 Vulkan hwaccel） |
 | 1 | `win-client-libplacebo` | prebuilt | v7.360.0 @b2ea27d | C-W | blob-match 上游 prebuilts | 處理解碼後的 server 影像（渲染、色彩、shader） |
-| 1 | `win-client-msys2-runtime` | prebuilt | libva 2.23.0；libiconv 1.19；zlib 1.3.2；winpt… | C-W | none | FFmpeg 解碼路徑的相依（libva），zlib 解壓資料 |
 | 1 | `win-client-opus` | prebuilt | 不明（DLL 內版本字串是「libopus unknown」） | C-W | blob-match 上游 prebuilts | 解碼 server 送來的音訊 |
 | 2 | `android-gradle-wrapper` | tool | Gradle 8.7；Android Gradle Plugin 8.5.1 | build | gradle-wrapper.properties… | 建置工具 |
 | 2 | `android-openxr-loader` | maven | 1.1.36 | And | Gradle 解析 | 載入頭顯的 OpenXR runtime |
