@@ -2376,5 +2376,22 @@ if (vectors) {
   });
 }
 
+await test('斷線或閘道收掉直連時，等第一張畫面的 offer 計時器要一起取消', async () => {
+  for (const m of [{ k: 'link', state: 'waiting', attempt: 1 }, { k: 'msg', m: { t: 'rtcoff' } }]) {
+    const { s, sent } = session();
+    s.rtcReady = false;
+    s.fromWorker({ k: 'msg', m: { t: 'offer', sdp: 'v=0' } });
+    assert.equal(s.early.length, 1);
+    assert.ok(s.earlyTimer);
+    s.fromWorker(m);
+    assert.equal(s.early.length, 0);
+    assert.equal(s.earlyTimer, 0, 'earlyTimer 要清掉');
+    await pass(3100);
+    assert.equal(s.rtcReady, false, '等待中的 offer 不可以自己變成可處理');
+    assert.equal(s.rtc.pc, null, '不可以建立舊連線');
+    assert.equal(sent.length, 0);
+  }
+});
+
 console.log(`browser logic: ${done} tests passed`);
 process.exit(0);

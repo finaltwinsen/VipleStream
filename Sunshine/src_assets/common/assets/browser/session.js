@@ -507,6 +507,8 @@ export class Session {
           this.dropTyping();
           this.rtc.close();
           this.early = [];
+          clearTimeout(this.earlyTimer);
+          this.earlyTimer = 0;
           this.#release();
         }
         this.on.link(d.state, d.attempt);
@@ -592,6 +594,8 @@ export class Session {
       case 'rtcoff':
         // 閘道已經收掉那條。等瀏覽器自己發現要半分鐘，這段時間兩個解碼器會同時佔著顯示卡
         this.early = [];
+        clearTimeout(this.earlyTimer);
+        this.earlyTimer = 0;
         if (this.rtc.pc && this.rtc.pc.connectionState !== 'connected') this.#note(`rtc not connected ${this.rtc.candidates}`);
         this.rtc.close();
         break;
@@ -624,6 +628,7 @@ export class Session {
    */
   #startRtc() {
     clearTimeout(this.earlyTimer);
+    this.earlyTimer = 0;
     if (this.closed || this.rtcReady) return;
     this.rtcReady = true;
     for (const m of this.early.splice(0)) this.#rtcMessage(m);
@@ -748,6 +753,7 @@ export class Session {
     clearTimeout(this.capsTimer);
     clearTimeout(this.pictureTimer);
     this.capsTimer = 0;
+    this.earlyTimer = 0;
     this.early.length = 0;
     this.dropTyping();
     this.rtc.close();
