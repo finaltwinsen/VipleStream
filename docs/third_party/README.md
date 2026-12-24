@@ -240,7 +240,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `ubuntu-zlib` | system | 1:1.3.dfsg+really1.3.1-1ubuntu3.2 | C-L S-L | Ubuntu 26.04 官方套件 | curl／Qt 解壓外部 HTTP 回應 |
 | 0 | `vigembus` | runtime | v1.21.442.0 @d2ba109 | KRN S-W | GitHub release 下載＋SHA256 | 核心模式驅動，接收來自 server（即遠端 client 輸入）的 IOCTL |
 | 0 | `win-client-openssl` | prebuilt | 3.5.10 @938b2b4 | C-W | 官方原始碼自建（MSVC） | 配對與 HTTPS／TLS（含 Qt 的 TLS 後端），交握時解析對方憑證 |
-| 0 | `win-client-qt` | system | 6.10.3 msvc2022_64 @7ddbc87 | C-W | Qt 官方安裝程式 | QtNetwork／XML 解析區網主機未驗證的 HTTP 回應（/serverinfo、配對… |
+| 0 | `win-client-qt` | system | 6.11.3 msvc2022_64 @138f955 | C-W | Qt 官方安裝程式 | QtNetwork／XML 解析區網主機未驗證的 HTTP 回應（/serverinfo、配對… |
 | 0 | `win-server-curl` | fetch | 8.24.0 | S-W | 官方原始碼自建 | 以 SYSTEM 向 GitHub 查更新、下載安裝包，解析外部 HTTP 回應 |
 | 0 | `win-server-miniupnpc` | fetch | 2.3.5 @e1db7c4 | S-W | 官方原始碼自建 | 以 SYSTEM 解析區網上任何裝置回的 SSDP／UPnP XML |
 | 0 | `win-server-openssl` | fetch | 3.5.10 @938b2b4 | S-W | 官方原始碼自建 | 47984／47990 的 TLS 與配對憑證解析，以 SYSTEM 處理未驗證連線 |

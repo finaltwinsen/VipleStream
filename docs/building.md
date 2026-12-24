@@ -33,7 +33,7 @@ Linux 腳本。
 | 元件 | 用途 | 下載 / 驗證 |
 |---|---|---|
 | **Visual Studio 2022 Build Tools** | MSVC 編譯 moonlight-qt + Sunshine 某些目標 | 勾選「Desktop development with C++」|
-| **Qt 6.10+ msvc2022_64** | moonlight-qt 的 Qt6 SDK | `C:\Qt\6.10.3\msvc2022_64\bin\qmake.exe` 存在 |
+| **Qt 6.11+ msvc2022_64** | moonlight-qt 的 Qt6 SDK | `C:\Qt\6.11.3\msvc2022_64\bin\qmake.exe` 存在 |
 | **MSYS2 / UCRT64** | Sunshine 用 GCC 交叉工具鏈編譯，以及 `mingw-w64-ucrt-x86_64-clang`（具 `nvptx64`）產生 VR PTX | `C:\msys64\usr\bin\bash.exe` 與 `C:\msys64\ucrt64\bin\clang.exe` 存在 |
 | **Vulkan SDK** | `1.4.341.1`（`VULKAN_SDK`）：編譯 Windows OpenXR runtime、一卡一眼 Vulkan layer（依 `vk.xml` 產生包裝）與 OpenComposite | `%VULKAN_SDK%\Include\vulkan\vulkan.h`、`%VULKAN_SDK%\Lib\vulkan-1.lib`、`%VULKAN_SDK%\Bin\glslc.exe` 存在 |
 | **Git** | 建置 SteamVR／VR build id，以及首次建置 OpenComposite 時 clone 上游並套用 patch | `git --version` 可執行 |
@@ -61,7 +61,7 @@ set "ROOT=%ROOT:~0,-1%"
 
 set "MSYS2=C:\msys64\usr\bin\bash.exe"
 set "SEVENZIP=C:\Program Files\7-Zip\7z.exe"
-set "QT_DIR=C:\Qt\6.10.3\msvc2022_64"
+set "QT_DIR=C:\Qt\6.11.3\msvc2022_64"
 set "WINDEPLOYQT=%QT_DIR%\bin\windeployqt.exe"
 set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 set "WINSDK_D3D=C:\Program Files (x86)\Windows Kits\10\Redist\D3D\x64"

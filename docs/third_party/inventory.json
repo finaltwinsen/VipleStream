@@ -1090,12 +1090,12 @@
       "upstream": {
         "url": "https://github.com/qt/qtbase"
       },
-      "version": "6.10.3 msvc2022_64（2026-12-09 在開發機觀察）",
-      "base_commit": "7ddbc87d8e14ce51d2957ea72d0a6077593d5ff4",
+      "version": "6.11.3 msvc2022_64",
+      "base_commit": "138f955f0b5e50e4a6c2ee1e78a2279db52ae9e3",
       "match": {
         "status": "local install"
       },
-      "provenance": "Qt 官方安裝程式（沒有鎖版紀錄）",
+      "provenance": "Qt 官方線上套件庫，核對 SHA256（2026-12-25）",
       "license": "LGPL-3.0-only（Qt 開源授權）",
       "runs_on": [
         "client-win"
@@ -1106,12 +1106,12 @@
       "osv": {
         "queries": [
           {
-            "commit": "7ddbc87d8e14ce51d2957ea72d0a6077593d5ff4"
+            "commit": "138f955f0b5e50e4a6c2ee1e78a2279db52ae9e3"
           },
           {
             "git": {
               "repo": "https://github.com/qt/qtbase",
-              "tag": "v6.10.3"
+              "tag": "v6.11.3"
             }
           }
         ]
