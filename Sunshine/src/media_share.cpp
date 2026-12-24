@@ -27,6 +27,7 @@
 #include "media_move_policy.h"
 #include "media_share_at.h"
 #include "media_share_ext.h"
+#include "media_share_list_cache.h"
 #include "src/utf_utils.h"
 
 #ifdef _WIN32
@@ -398,6 +399,59 @@ namespace media_share {
     }
   }  // namespace
 
+  namespace {
+    struct dir_stamp_t {
+      std::uint64_t id_a = 0;
+      std::uint64_t id_b = 0;
+      std::int64_t time_a = 0;
+      std::int64_t time_b = 0;
+      bool ok = false;
+    };
+
+    // 從已開好的目錄 handle 取身分與修改時間；拿不到就沿路徑檢查、不快取。
+    dir_stamp_t dir_stamp(const at::handle_t &h) {
+      dir_stamp_t s;
+#ifdef _WIN32
+      BY_HANDLE_FILE_INFORMATION info {};
+      FILE_BASIC_INFO basic {};
+      if (!GetFileInformationByHandle(h.h, &info) || !GetFileInformationByHandleEx(h.h, FileBasicInfo, &basic, sizeof(basic))) {
+        return s;
+      }
+      s.id_a = info.dwVolumeSerialNumber;
+      s.id_b = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+      s.time_a = basic.LastWriteTime.QuadPart;
+      s.time_b = basic.ChangeTime.QuadPart;
+#else
+      struct stat st {};
+      if (::fstat(h.fd, &st) != 0) {
+        return s;
+      }
+      auto ns = [](const struct timespec &t) -> std::int64_t {
+        return static_cast<std::int64_t>(t.tv_sec) * 1000000000LL + static_cast<std::int64_t>(t.tv_nsec);
+      };
+      s.id_a = static_cast<std::uint64_t>(st.st_dev);
+      s.id_b = static_cast<std::uint64_t>(st.st_ino);
+  #if defined(__APPLE__)
+      s.time_a = ns(st.st_mtimespec);
+      s.time_b = ns(st.st_ctimespec);
+  #else
+      s.time_a = ns(st.st_mtim);
+      s.time_b = ns(st.st_ctim);
+  #endif
+#endif
+      s.ok = true;
+      return s;
+    }
+
+    constexpr std::size_t k_list_cache_dirs = 16;
+    constexpr std::size_t k_list_cache_entries = 65536;
+
+    list_cache::cache_t<entry_t> &list_cache() {
+      static list_cache::cache_t<entry_t> cache {k_list_cache_dirs, k_list_cache_entries};
+      return cache;
+    }
+  }  // namespace
+
   bool list(int root, const std::string &relative, std::vector<entry_t> *out, std::string *error) {
     fs::path dir;
     if (!resolve(root, relative, &dir, error)) {
@@ -413,6 +467,21 @@ namespace media_share {
     at::dir_ptr dh;
     if (!open_dir_at(r.path, dir, &dh, error, env)) {
       return false;
+    }
+    // 目錄很大時逐項 stat 很貴；快取只省掉列舉、stat 與排序，resolve／open_dir_at／分享根檢查每次照做。
+    // key 帶目錄身分與修改時間，目錄被改動或換掉就失效；數量與項目數有上限。
+    list_cache::key_t cache_key;
+    const auto stamp = dir_stamp(*dh);
+    if (stamp.ok) {
+      cache_key.path = to_utf8(dir);
+      cache_key.id_a = stamp.id_a;
+      cache_key.id_b = stamp.id_b;
+      cache_key.time_a = stamp.time_a;
+      cache_key.time_b = stamp.time_b;
+      if (auto cached = list_cache().get(cache_key)) {
+        *out = **cached;
+        return true;
+      }
     }
     std::vector<at::name_t> names;
     if (auto e = at::list(*dh, &names, env); !e.empty()) {
@@ -480,6 +549,9 @@ namespace media_share {
     out->clear();
     out->insert(out->end(), dirs.begin(), dirs.end());
     out->insert(out->end(), files.begin(), files.end());
+    if (stamp.ok) {
+      list_cache().put(cache_key, *out);
+    }
     return true;
   }
 
