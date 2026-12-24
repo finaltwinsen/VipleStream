@@ -964,6 +964,20 @@ async function runChecks(args, tempDir, state) {
         `fps=${Number.isFinite(rtcRate.fps) ? rtcRate.fps.toFixed(1) : 'n/a'} speed=${Number.isFinite(rtcRate.speed) ? rtcRate.speed.toFixed(2) : 'n/a'}`,
       );
 
+      // 切到別的分頁再回來：背景那段時間不能當成直連沒有畫面
+      const page = await marionette.command('WebDriver:GetWindowHandle', {}, 3000);
+      const tab = await marionette.command('WebDriver:NewWindow', { type: 'tab', focus: true }, 5000);
+      await marionette.command('WebDriver:SwitchToWindow', { handle: tab.handle, name: tab.handle, focus: true }, 5000);
+      await sleep(3500);
+      await marionette.command('WebDriver:CloseWindow', {}, 5000);
+      const handle = page?.value ?? page;
+      await marionette.command('WebDriver:SwitchToWindow', { handle, name: handle, focus: true }, 5000);
+      await evaluate(marionette, TOUCH_INSTALL);
+      const hiddenSeen = harness.lines.length;
+      await sleep(1500);
+      const returned = await evaluate(marionette, STREAM_STATE);
+      check('still on WebRTC after 3.5 s in another tab', returned.via === 'rtc' && !returned.paused, `${streamDetail(returned)} ${harness.lines.slice(hiddenSeen).filter((l) => l.includes('compat')).join(' ')}`);
+
       const closed = await evaluate(
         marionette,
         `var c = window.vipleCompat; if (!c || !c.rtc || !c.rtc.pc) return false; c.rtc.pc.close(); return true;`,

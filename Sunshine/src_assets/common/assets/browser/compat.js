@@ -29,7 +29,6 @@
   var DROP_RATIO = 0.2;
   var HZ_MIN_SAMPLES = 20;
   var HZ_SAMPLES = 90;
-  var PAINT_BROKEN_FRAMES = 60;
   var DROP_MIN_FRAMES = 120; // 開場那幾張常常來不及，至少收這麼多才看比例
   var RTC_WAIT_MS = 3000; // 等第一張畫面出來再處理 offer，避免第一次建立連線卡住解碼器
   var RTC_CHECK_MS = 150;
@@ -37,6 +36,7 @@
   var RTC_FREEZE_MS = 2000; // 直連畫面停這麼久而閘道還在送就退回 MSE
   var RTC_NO_PICTURE_MS = 3000; // 接上這麼久還沒有任何一張畫面就退回 MSE
   var RTC_PROMOTE_TICKS = 2;
+  var RTC_AWAY_MS = 1500; // 檢查隔了這麼久才跑一次＝剛才被瀏覽器暫停（切走分頁、關螢幕）
   var TICK_MS = 250;
   var TOUCH_DOT_MS = 200;
   var MOUSE_AFTER_TOUCH_MS = 800; // 觸控後瀏覽器補送的模擬滑鼠事件忽略這麼久
@@ -122,6 +122,8 @@
     if (typeof painted === 'number') return painted <= 0;
     return !(good > 0);
   }
+  /** 分頁看不到或剛回來時，直連的等待時間要重新算：瀏覽器在背景不解碼，那段時間不能當成沒有畫面 */
+  function rtcAway(hidden, gapMs) { return !!hidden || gapMs > RTC_AWAY_MS; }
   function padDragStart(last, x, y, t) {
     if (!last) return false;
     var dx = x - last.x;
@@ -138,7 +140,7 @@
   function padWheelStep(v) { return Math.abs(v) >= PAD_WHEEL_MIN ? Math.trunc(v) : 0; }
   /**
    * 真的畫到螢幕上的張數；mozPaintedFrames 最準，沒有才退回 getVideoPlaybackQuality。
-   * 有的電視把影片放在硬體圖層，mozPaintedFrames 一直是 0：已經解出一秒以上還是 0 就當它沒在算，改看解出來沒丟掉的張數，
+   * 有的電視把影片放在硬體圖層，mozPaintedFrames 一直是 0：解得出來就改看沒丟掉的張數，
    * 不然好好的畫面會被當成卡住，一路降到最低畫質
    */
   function displayedFrames(v) {
@@ -150,7 +152,7 @@
         var q = v.getVideoPlaybackQuality();
         if (q && typeof q.totalVideoFrames === 'number') {
           var good = q.totalVideoFrames - (q.droppedVideoFrames || 0);
-          if (painted === null || good > PAINT_BROKEN_FRAMES) return good;
+          if (painted === null || good > 0) return good;
         }
       } catch (e) { /* 舊瀏覽器 */ }
     }
@@ -689,7 +691,8 @@
   };
   /** 有包在到、畫面卻很久沒換：先要關鍵幀；連續幾次還是不行就交給外面降一階 */
   Player.prototype.checkStall = function (at) {
-    if (!this.started || document.hidden) return false;
+    if (!this.started) return false;
+    if (document.hidden) { this.lastDisp = null; return false; } // 回來後重新開始算，背景那段不是卡住
     var d = displayedFrames(this.video);
     if (d === null) return false;
     if (this.lastDisp === null) {
@@ -1409,7 +1412,7 @@
     var rtc = {
       pc: null, gen: 0, stream: null, track: null, attached: false, attachAt: 0,
       refused: !canRtc, ready: false, early: [], earlyTimer: 0, pendingIce: [],
-      stats: {}, statsAt: 0, decMode: '',
+      stats: {}, statsAt: 0, decMode: '', checkAt: 0,
       good: 0, prevTime: null, progressAt: 0, lastTime: 0,
     };
 
@@ -1840,6 +1843,13 @@
       checkPcState(pc, 'poll');
       pc = rtc.pc;
       if (!pc) return;
+      var away = rtcAway(document.hidden, rtc.checkAt ? at - rtc.checkAt : 0);
+      rtc.checkAt = at;
+      if (away) {
+        rtc.attachAt = rtc.progressAt = at;
+        rtc.good = 0;
+        rtc.prevTime = null;
+      }
       if (at - rtc.statsAt >= RTC_STATS_MS) {
         rtc.statsAt = at;
         pollRtcStats(pc);
@@ -2115,7 +2125,7 @@
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, nextFps: nextFps, screenHz: screenHz, fpsForScreen: fpsForScreen, nextHeight: nextHeight,
     stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
-    rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures,
+    rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures, rtcAway: rtcAway,
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,
   };

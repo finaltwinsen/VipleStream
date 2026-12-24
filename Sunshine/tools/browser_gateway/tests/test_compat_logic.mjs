@@ -117,7 +117,8 @@ test('畫面張數看 mozPaintedFrames，沒有才看 getVideoPlaybackQuality', 
   assert.equal(rules.displayedFrames({ mozPaintedFrames: 12, getVideoPlaybackQuality: () => ({ totalVideoFrames: 99 }) }), 12);
   assert.equal(rules.displayedFrames({ getVideoPlaybackQuality: () => ({ totalVideoFrames: 99 }) }), 99);
   const quality = (total, dropped) => ({ mozPaintedFrames: 0, getVideoPlaybackQuality: () => ({ totalVideoFrames: total, droppedVideoFrames: dropped }) });
-  assert.equal(rules.displayedFrames(quality(20, 0)), 0, '才剛開始，還沒畫出來就是 0');
+  assert.equal(rules.displayedFrames(quality(20, 0)), 20, '桌面不動時一秒只有 5 張，剛開場也不能當成卡住');
+  assert.equal(rules.displayedFrames(quality(0, 0)), 0, '一張都還沒解出來');
   assert.equal(rules.displayedFrames(quality(200, 20)), 180, '一直是 0 代表這個計數沒在算');
   assert.equal(rules.displayedFrames(quality(200, 200)), 0, '解出來全丟掉還是沒有畫面');
   assert.equal(rules.displayedFrames({ mozDecodedFrames: 7 }), 7);
@@ -135,6 +136,12 @@ test('WebRTC 接上三秒沒有畫面就退回', () => {
   assert.equal(rules.rtcPictures({ mozPaintedFrames: 0 }, {}), null);
   assert.equal(rules.rtcPictures({ mozPaintedFrames: 0 }, { framesDecoded: 90 }), 90);
   assert.equal(rules.rtcPictures({ mozPaintedFrames: 0 }, { framesDecoded: 0 }), 0, '真的一張都沒解出來');
+});
+
+test('分頁切走再回來，直連的等待時間重新算', () => {
+  assert.equal(rules.rtcAway(true, 0), true);
+  assert.equal(rules.rtcAway(false, 150), false);
+  assert.equal(rules.rtcAway(false, 4000), true, '手機切走時計時器整個停住，回來才看得到間隔');
 });
 
 test('觸控板：一指移動、輕點左鍵、兩指輕點右鍵、拖曳與門檻', () => {
