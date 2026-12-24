@@ -46,6 +46,7 @@
 #include "vr_scan_timing.h"  // §VR-SCAN-TIMING：/launch 的介面掃描與接上 runtime 時間線
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
 #include "vr_steam_update.h"  // §VR-UPDATE-WAIT：Steam 回報啟動失敗時剛好在更新，等更新完再重送一次
+#include "vr_steam_relaunch.h"  // §VR-RELAUNCH-DIAG：上一場還沒真正結束時等它、送出後沒接上的診斷
 #include "vr_xid_attrib.h"  // §XID-ATTRIB：Xid 是哪一張卡（右眼編碼器那張才算第二張卡）
 
 // §VR-GAME-STUCK-NOTIFY：VipleVr.h 補上正式編號之後，兩邊必須一致（撞號的話舊 client 會顯示錯的原因）
@@ -924,6 +925,26 @@ namespace vr::orchestrator {
       void stop_update_wait() {
         update_wait.reset();
       }
+
+      bool content_seen() const {
+        return update_tracker && update_tracker->seen();
+      }
+
+      bool content_app_running() const {
+        return update_tracker && update_tracker->app_running();
+      }
+
+      bool content_update_pending() const {
+        return update_tracker && update_tracker->pending();
+      }
+
+      bool content_update_running() const {
+        return update_tracker && update_tracker->running();
+      }
+
+      bool content_installed() const {
+        return update_tracker && update_tracker->installed();
+      }
     };
 
     // ── §VR-LAUNCH-LEFTOVER ─────────────────────────────────────────────────────
@@ -1331,6 +1352,79 @@ namespace vr::orchestrator {
         g_cv.wait_for(lk, 50ms);
       }
       return cond();
+    }
+
+    enum class previous_run_outcome_e : uint8_t {
+      ready,
+      stopped,
+      timed_out,
+    };
+
+    struct previous_run_gate_t {
+      bool was_running = false;
+      previous_run_outcome_e outcome = previous_run_outcome_e::ready;
+    };
+
+    /// §VR-RELAUNCH-DIAG：送出啟動之前看 content_log 是否還標著這款上一場 App Running。
+    /// 只有看得到這個旗標、而且現在沒有遊戲行程時才等（最多 k_previous_exit_wait_ms；使用者停止立刻回報）。
+    /// 沒看到旗標或已有行程時立刻回 ready，行為跟以前一樣直接送出。
+    previous_run_gate_t wait_for_previous_steam_run(const std::filesystem::path &content_log, uint32_t appid, bool game_process_running) {
+      previous_run_gate_t r;
+      if (content_log.empty() || appid == 0) {
+        return r;
+      }
+      steam_update::tracker_t tracker(appid);
+      tracker.seed(content_log);
+      r.was_running = tracker.app_running();
+      if (!r.was_running) {
+        return r;
+      }
+      if (game_process_running) {
+        BOOST_LOG(info) << "[VIPLE-VR-RELAUNCH] appid=" << appid
+                        << ": Steam content_log still marks the previous run App Running, but a game process is present - not waiting (same as before)";
+        return r;
+      }
+      BOOST_LOG(info) << "[VIPLE-VR-RELAUNCH] appid=" << appid << ": Steam content_log still marks the previous run App Running - waiting up to "
+                      << (steam_relaunch::k_previous_exit_wait_ms / 1000) << " s before sending the launch";
+      host_action::tail_reader_t tail(content_log);
+      tail.open_at_end();
+      uint64_t rotations = tail.rotations();
+      const auto t0 = steady::now();
+      for (;;) {
+        for (const auto &line : tail.poll()) {
+          tracker.feed(line);
+        }
+        if (tail.rotations() != rotations) {
+          // Steam 重開或輪替 content_log：舊檔的狀態跟著舊 Steam 一起不算，重新從新檔最後一行起算
+          rotations = tail.rotations();
+          tracker = steam_update::tracker_t(appid);
+          tracker.seed(content_log);
+          BOOST_LOG(info) << "[VIPLE-VR-RELAUNCH] appid=" << appid << ": Steam content log rotated while waiting - re-read appRunning="
+                          << (tracker.app_running() ? 1 : 0);
+        }
+        const int64_t waited = (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
+        const auto action = steam_relaunch::previous_action(tracker.app_running(), game_process_running, stop_requested(), waited);
+        if (action == steam_relaunch::previous_action_e::send) {
+          BOOST_LOG(info) << "[VIPLE-VR-RELAUNCH] appid=" << appid << ": the previous run cleared in Steam content_log after " << waited
+                          << " ms - sending the launch";
+          r.outcome = previous_run_outcome_e::ready;
+          return r;
+        }
+        if (action == steam_relaunch::previous_action_e::stopped) {
+          BOOST_LOG(info) << "[VIPLE-VR-RELAUNCH] appid=" << appid << ": stopped while waiting for the previous run to end after " << waited
+                          << " ms";
+          r.outcome = previous_run_outcome_e::stopped;
+          return r;
+        }
+        if (action == steam_relaunch::previous_action_e::give_up) {
+          BOOST_LOG(warning) << "[VIPLE-VR-RELAUNCH] appid=" << appid << ": Steam content_log still marks the previous run App Running after "
+                             << waited << " ms - not sending the launch";
+          r.outcome = previous_run_outcome_e::timed_out;
+          return r;
+        }
+        std::unique_lock lk(g_mtx);
+        g_cv.wait_for(lk, 100ms);
+      }
     }
 
     /**
@@ -2850,6 +2944,7 @@ namespace vr::orchestrator {
       uint64_t leftover_seq = 0;  // §VR-LAUNCH-LEFTOVER：送出啟動時這款遊戲的啟動序號（收場時變了就不登記）
       int launches_sent = 0;  // 這一場自己送出幾次啟動
       bool game_connected = false;
+      bool prev_running_at_launch = false;  // §VR-RELAUNCH-DIAG：送出前 content_log 還標著上一場 App Running
       // 收場：先結束遊戲（還載著我們的 runtime／OpenComposite／DXVK），再 disarm，遊戲都走了才還原守護
       auto finish = [&](const char *why) {
         const int64_t streamed_ms = lvr::capture_any_streamed_ms();
@@ -2913,7 +3008,21 @@ namespace vr::orchestrator {
       // 監看 Steam console_log：遇到 AppError／Failed 就早點結束並回報正確原因，不必等滿 90 秒
       std::filesystem::path steam_console_log;
       if (const std::string &steam_root = platform::cached_environment().steam_root; !steam_root.empty()) {
-        steam_console_log = std::filesystem::path(utf_utils::from_utf8(steam_root)) / L"logs" / L"console_log.txt";
+        const std::filesystem::path logs_dir = std::filesystem::path(utf_utils::from_utf8(steam_root)) / L"logs";
+        steam_console_log = logs_dir / L"console_log.txt";
+        // §VR-RELAUNCH-DIAG：上一場若還被 content_log 標成 App Running，先等它真正結束再送，避免 Steam 略過新的啟動
+        const auto prev = wait_for_previous_steam_run(logs_dir / L"content_log.txt", appid, !wvr::find_game_processes(install_dir).empty());
+        prev_running_at_launch = prev.was_running;
+        if (prev.outcome == previous_run_outcome_e::stopped) {
+          finish("stopped while waiting for the previous run");
+          return {};
+        }
+        if (prev.outcome == previous_run_outcome_e::timed_out) {
+          step("launch-app", false, "not sent: previous run still marked App Running in Steam content_log after 30 s", t0);
+          finish("previous run did not end");
+          return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "the previous run of appid " + std::to_string(appid) + " is still marked running by Steam");
+        }
+        t0 = steady::now();
         watch.begin(steam_console_log, appid);
       }
       // steam://launch/<appid>/<VR|openxr>：照 steamapps.vrmanifest 登記的啟動選項，查不到才退回 /VR
@@ -2965,6 +3074,38 @@ namespace vr::orchestrator {
       bool encoder_fail_noted = false;
       bool steam_restarted = false;  // §VR-HOLD-STALE：單次嘗試最多重啟 Steam 一次
       bool stale_other_game_blocked = false;  // §VR-HOLD-STALE：單次嘗試已因主機有別的遊戲在跑而略過重啟
+      auto log_launch_diag = [&]() {
+        if (!launch_sent || game_connected) {
+          return;
+        }
+        watch.refresh_content();
+        steam_relaunch::diag_input_t d;
+        d.appid = appid;
+        d.elapsed_ms = (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
+        d.stopped = stop_requested();
+        d.connected = connected;
+        d.game_seen = game_seen;
+        d.running_now = running_now;
+        d.app_seen = watch.app_seen;
+        d.app_lines = (int) std::min<uint64_t>(watch.app_lines, 0x7FFFFFFFull);
+        d.actions_seen = watch.track.actions_seen();
+        d.track_state = (int) watch.track.state();
+        d.track_task = watch.track.task();
+        d.steam_restarted = watch.track.steam_restarted() || steam_restarted;
+        d.dialog_seen = !seen_dialog.empty();
+        d.dialog = seen_dialog;
+        d.steam_busy = watch.det && watch.det->steam_busy();
+        d.busy = watch.busy_task;
+        d.update_waiting = watch.update_waiting();
+        d.update_in_progress = watch.update_in_progress();
+        d.prev_running_at_launch = prev_running_at_launch;
+        d.content_seen = watch.content_seen();
+        d.content_app_running = watch.content_app_running();
+        d.content_update_pending = watch.content_update_pending();
+        d.content_update_running = watch.content_update_running();
+        d.content_installed = watch.content_installed();
+        BOOST_LOG(info) << steam_relaunch::format_diag(d);
+      };
       while (!stop_requested()) {
         if (lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
           connected = true;
@@ -3240,6 +3381,7 @@ namespace vr::orchestrator {
         std::unique_lock lk(g_mtx);
         g_cv.wait_for(lk, 200ms);
       }
+      log_launch_diag();
       if (shim_fail) {
         g_abandoned_dialog.reset();
         // §VR-COMPAT：OpenComposite 自己放棄（對話框卡住遊戲）或遊戲要它沒有的核心介面：單卡也一樣，記在 runtime
@@ -3769,6 +3911,7 @@ namespace vr::orchestrator {
       uint64_t leftover_seq = 0;  // §VR-LAUNCH-LEFTOVER：送出啟動時這款遊戲的啟動序號（收場時變了就不登記）
       int launches_sent = 0;  // 這一場自己送出幾次啟動（含補送與接受授權後的重送）
       bool game_connected = false;
+      bool prev_running_at_launch = false;  // §VR-RELAUNCH-DIAG：送出前 content_log 還標著上一場 App Running
       // 收場：先結束遊戲行程（Proton 只在啟動時讀設定檔，但下一個從 Steam 開的遊戲會讀；遊戲都走了才還原），再 disarm、還原
       auto finish = [&](const char *why) {
         if (launch) {
@@ -3848,7 +3991,21 @@ namespace vr::orchestrator {
         }
         // §VR-HOST-ACTION：送出啟動之前記下 console_log 的結尾，之後只讀這一次啟動寫的行
         if (const auto root = lvr::find_steam_root_from_env(); !root.empty()) {
-          watch.begin(root / "logs" / "console_log.txt", appid);
+          const auto logs_dir = root / "logs";
+          // §VR-RELAUNCH-DIAG：上一場若還被 content_log 標成 App Running，先等它真正結束再送，避免 Steam 略過新的啟動
+          const auto prev = wait_for_previous_steam_run(logs_dir / "content_log.txt", appid, pre_running);
+          prev_running_at_launch = prev.was_running;
+          if (prev.outcome == previous_run_outcome_e::stopped) {
+            finish("stopped while waiting for the previous run");
+            return {};
+          }
+          if (prev.outcome == previous_run_outcome_e::timed_out) {
+            step("launch-app", false, "not sent: previous run still marked App Running in Steam content_log after 30 s", t0);
+            finish("previous run did not end");
+            return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "the previous run of appid " + std::to_string(appid) + " is still marked running by Steam");
+          }
+          t0 = steady::now();
+          watch.begin(logs_dir / "console_log.txt", appid);
         } else {
           BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam root not found - dialogs on the host desktop are not detected";
         }
@@ -3910,6 +4067,39 @@ namespace vr::orchestrator {
         bool encoder_fail_noted = false;
         std::string steam_launch_err;
         bool update_relaunch_used = false;  // §VR-UPDATE-WAIT：更新完後只重送一次啟動
+        std::string seen_dialog;  // §VR-RELAUNCH-DIAG：只給診斷用，不影響 HOLD 判斷
+        auto log_launch_diag = [&]() {
+          if (!launch_sent || game_connected) {
+            return;
+          }
+          watch.refresh_content();
+          steam_relaunch::diag_input_t d;
+          d.appid = appid;
+          d.elapsed_ms = (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
+          d.stopped = stop_requested();
+          d.connected = connected;
+          d.game_seen = game_seen;
+          d.running_now = running_now;
+          d.app_seen = watch.app_seen;
+          d.app_lines = (int) std::min<uint64_t>(watch.app_lines, 0x7FFFFFFFull);
+          d.actions_seen = watch.track.actions_seen();
+          d.track_state = (int) watch.track.state();
+          d.track_task = watch.track.task();
+          d.steam_restarted = watch.track.steam_restarted();
+          d.dialog_seen = !seen_dialog.empty();
+          d.dialog = seen_dialog;
+          d.steam_busy = watch.det && watch.det->steam_busy();
+          d.busy = watch.busy_task;
+          d.update_waiting = watch.update_waiting();
+          d.update_in_progress = watch.update_in_progress();
+          d.prev_running_at_launch = prev_running_at_launch;
+          d.content_seen = watch.content_seen();
+          d.content_app_running = watch.content_app_running();
+          d.content_update_pending = watch.content_update_pending();
+          d.content_update_running = watch.content_update_running();
+          d.content_installed = watch.content_installed();
+          BOOST_LOG(info) << steam_relaunch::format_diag(d);
+        };
         for (;;) {
           if ((!connected || (holding && !hold_ready)) && lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
             connected = true;
@@ -3980,11 +4170,13 @@ namespace vr::orchestrator {
                               << std::chrono::duration_cast<std::chrono::minutes>(k_steam_busy_max).count() << " min)";
             } else if (ev.kind == host_action::event_t::kind_e::needs_user) {
               holding = hold_enter(job, ev.task) || holding;
+              seen_dialog = ev.task;
               // §VR-HOLD-EARLY：又一個對話框：之前的「回答完了」不算，提早標的 ready 也已經被 hold_enter 改回 waiting
               answered_at.reset();
               hold_ready = false;
             } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] continues: the user answered " << ev.task << " on the host";
+              seen_dialog.clear();
               if (holding && !hold_ready) {
                 answered_at = steady::now();
               }
@@ -4116,6 +4308,7 @@ namespace vr::orchestrator {
           std::unique_lock lk(g_mtx);
           g_cv.wait_for(lk, 200ms);
         }
+        log_launch_diag();
         if (shim_fail) {
           // §VR-COMPAT：xrizer 放棄了、或遊戲要它沒有的核心介面：單卡也一樣（記在 runtime；Linux 沒有別的路可退）
           step("wait-runtime", false, "xrizer: " + shim_fail->reason, t0);
@@ -4751,6 +4944,9 @@ namespace vr::orchestrator {
       host_watch_t watch;
       bool app_launch_sent = false;
       bool app_launch_ok = false;
+#ifdef _WIN32
+      bool steamvr_launch_blocked = false;  // §VR-RELAUNCH-DIAG：送出前等上一場結束時被停止或逾時
+#endif
       steady::time_point app_launch_at {};
       steady::time_point t_steamvr_up {};  // [VIPLE-VR-LAUNCHT] 各段的時刻（沒經過那一段就是預設值）
       steady::time_point t_driver_ready {};
@@ -4799,7 +4995,16 @@ namespace vr::orchestrator {
             steamvr_pre_running = !platf::win_vr::find_game_processes(steamvr_install_dir).empty();
           }
           if (!env.steam_root.empty()) {
-            watch.begin(std::filesystem::path(utf_utils::from_utf8(env.steam_root)) / L"logs" / L"console_log.txt", sid);
+            const std::filesystem::path logs_dir = std::filesystem::path(utf_utils::from_utf8(env.steam_root)) / L"logs";
+            const bool game_proc_running = steamvr_pre_running ||
+                                           (!steamvr_install_dir.empty() && !platf::win_vr::find_game_processes(steamvr_install_dir).empty());
+            // §VR-RELAUNCH-DIAG：上一場若還被 content_log 標成 App Running，先等它真正結束再送，避免 Steam 略過新的啟動
+            const auto prev = wait_for_previous_steam_run(logs_dir / L"content_log.txt", sid, game_proc_running);
+            if (prev.outcome != previous_run_outcome_e::ready) {
+              steamvr_launch_blocked = true;
+              return false;
+            }
+            watch.begin(logs_dir / L"console_log.txt", sid);
           }
         }
         steamvr_leftover_seq = cancel_leftover_launch(job.app.steam_app_id);
@@ -5008,6 +5213,15 @@ namespace vr::orchestrator {
         step("launch-app", true, "hold attach: the game is already running - not launching it again", t0);
       } else if (!job.app.vr_class && !job.app.vr_launch_url.empty()) {
         const bool ok = send_app_launch();
+#ifdef _WIN32
+        if (steamvr_launch_blocked) {
+          if (stop_requested()) {
+            return;
+          }
+          step("launch-app", false, "not sent: previous run still marked App Running in Steam content_log after 30 s", t0);
+          return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "the previous run is still marked running by Steam");
+        }
+#endif
         step("launch-app", ok, ok ? ""s : "open_url"s, t0);  // 不致命
         // §VR-LAUNCH-HOOK：這款遊戲設定了「啟動後指令」（例：UEVR 注入器）→ 記下到期時間，在下面的 ACTIVE 迴圈裡執行。
         // 放在迴圈裡而不是另開執行緒：場次在延遲期間結束就自然不會執行。
