@@ -31,6 +31,7 @@
 #include "swapchain_watch.h"  // §SWAPCHAIN-WATCH：swapchain 失效時何時請 session 重建
 // §NO-RIFE（2026-12-21）：已移除 rifetierpolicy.h 與 rife_native_vk.h。
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
+#include "pacer/present_skip.h"  // §FRUC-SESSION：最小化時跳過補幀與呈現
 
 // §B Phase B 重啟 — composite D3D11VA-decode + Vulkan-render bridge.
 // Forward-declared so vkfruc.h doesn't pull in d3d11_4.h / dxgi for
@@ -708,6 +709,10 @@ private:
     // 要不要補一律看這個，不要讀 m_FRUCPaused；beginRealFrame() 決定，一張之內不變。只給繪製執行緒用。
     bool passThrough() const { return !m_Interpolate; }
     void beginRealFrame();
+    // §FRUC-SESSION：最小化時跳過這一張的 GPU 工作（回 true＝已處理，呼叫端直接 return）；
+    // 仍更新時間與下一張的向量連續性，讓 FlatMv 狀態機與統計不因看不到畫面而誤判。
+    bool skipHiddenFrame(const AVFrame* frame);
+    PresentSkip::Gate m_PresentSkip;
     bool     m_Interpolate      = false;
     // §FRUC-SESSION：打算補幀的場次 swapchain 固定用 FIFO（張數也多），停補後照樣是。那時主機送完整幀率的整數值，螢幕實際
     // 更新率略低時（119.88 對 120）每秒多一點點，佇列會慢慢填滿、每張多等好幾格。取影像等了超過 1 ms 就是滿了，接下來少畫

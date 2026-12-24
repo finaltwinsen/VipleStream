@@ -1,4 +1,5 @@
 #include "pacer.h"
+#include "present_skip.h"
 #include "streaming/streamutils.h"
 
 #ifdef Q_OS_WIN32
@@ -380,6 +381,7 @@ void Pacer::setMaxVideoFps(int maxVideoFps)
 bool Pacer::initialize(SDL_Window* window, int maxVideoFps, bool enablePacing)
 {
     m_MaxVideoFps = maxVideoFps;
+    m_Window = window;
     m_DisplayFps = StreamUtils::getDisplayRefreshRate(window);
     m_RendererAttributes = m_VsyncRenderer->getRendererAttributes();
 
@@ -455,9 +457,16 @@ void Pacer::signalVsync()
 
 void Pacer::renderFrame(AVFrame* frame)
 {
+    // §FRUC-SESSION：D3D11／Vulkan 最小化時不呈現；這段時間的畫面不能算成已呈現或產生 recv→present 樣本。
+    const bool minimized = m_Window != nullptr && (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MINIMIZED) != 0;
+    const IFFmpegRenderer::RendererType rendererType = m_VsyncRenderer->getRendererType();
+    const bool rendererSkipsHidden = rendererType == IFFmpegRenderer::RendererType::D3D11VA ||
+                                     rendererType == IFFmpegRenderer::RendererType::Vulkan;
+    const bool presented = PresentSkip::countsAsPresented(minimized, rendererSkipsHidden);
+
     // Count time spent in Pacer's queues
     uint64_t beforeRender = LiGetMicroseconds();
-    {
+    if (presented) {
         QMutexLocker ownerLock(&m_OwnerLock);
         if (m_VideoStats != nullptr) {
             m_VideoStats->totalPacerTimeUs += (beforeRender - (uint64_t)frame->pkt_dts);
@@ -466,7 +475,7 @@ void Pacer::renderFrame(AVFrame* frame)
 
     // §PACER-DIAG（2026-11-11）：把「佇列」拆成兩段——等垂直同步交接（pace）、交接後等繪製執行緒（rend）——
     // 並記交接當下 pacing 佇列裡還剩幾張、這一張是不是「垂直同步到了才來」的（late＝佇列是空的、等到它才交）。
-    {
+    if (presented) {
         const uint64_t handoff = (uint64_t)frame->duration;
         if (handoff >= (uint64_t)frame->pkt_dts && beforeRender >= handoff && m_DiagN < kDiagMax) {
             m_DiagPaceUs[m_DiagN] = (uint32_t)(handoff - (uint64_t)frame->pkt_dts);
@@ -476,6 +485,11 @@ void Pacer::renderFrame(AVFrame* frame)
         if (m_DiagStartUs == 0) {
             m_DiagStartUs = beforeRender;
         }
+    }
+    else {
+        // 最小化不是節拍變差：這兩段不留樣本，還原後從乾淨的窗重新量
+        m_DiagN = 0;
+        m_DiagStartUs = beforeRender;
     }
 
     // Render it
@@ -488,7 +502,7 @@ void Pacer::renderFrame(AVFrame* frame)
     }
 
     uint32_t droppedSnapshot = 0;
-    {
+    if (presented) {
         QMutexLocker ownerLock(&m_OwnerLock);
         if (m_VideoStats != nullptr) {
             m_VideoStats->totalRenderTimeUs += (afterRender - beforeRender);

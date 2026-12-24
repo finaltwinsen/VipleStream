@@ -116,6 +116,7 @@ private:
 
     IVsyncSource* m_VsyncSource;
     IFFmpegRenderer* m_VsyncRenderer;
+    SDL_Window* m_Window = nullptr;  // §FRUC-SESSION：最小化時渲染器跳過呈現，Pacer 也不記呈現統計
     std::atomic<int> m_MaxVideoFps;
     int m_DisplayFps;
     PVIDEO_STATS m_VideoStats;

@@ -509,6 +509,33 @@ bool VkFrucRenderer::canInterpolate() const
 // §FRUC-SESSION：每張真實畫面開頭呼叫一次（三條繪製路徑各自的第一件事，排在節流與任何提早離開之前），
 // 把上一張的結果交給狀態機，換回這一張要不要補。這一張之內一律看 m_Interpolate，不要直接讀 m_FRUCPaused：
 // 快速鍵在別的執行緒，中途變了會有一半照補幀、一半照直接顯示（多 acquire 的那張 swapchain image 就沒有人還）。
+bool VkFrucRenderer::skipHiddenFrame(const AVFrame* frame)
+{
+    const bool minimized = m_Window != nullptr && (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MINIMIZED) != 0;
+    const PresentSkip::Change visibility = m_PresentSkip.observe(minimized);
+    if (!m_PresentSkip.hidden()) {
+        if (visibility == PresentSkip::Change::Visible) {
+            m_PassSkip = 0;
+        }
+        return false;
+    }
+
+    if (visibility == PresentSkip::Change::Hidden) {
+        m_PassSkip = 0;
+        m_FrucPrevStale = true;  // 還原後第一張不拿最小化前的舊畫面當補幀來源
+        m_SrvLastWarpMs = 0.0;
+    }
+    // 最小化：沒有呈現，不做任何 GPU 工作。只更新時間戳，並從向量環取走這一張的向量（use=false 不動 GPU），
+    // 保持連續性；不呼叫 beginRealFrame()，FlatMv 的等待、10 秒窗與暫停判斷都不會被這段時間影響。
+    m_LastRealFrameUs = LiGetMicroseconds();
+    if (m_SrvAssistActive) {
+        prepareSrvAssistField(frame, 0, 0, 0, false);
+    }
+    m_SrvUsedVectors = false;
+    m_Interpolate = false;  // 不是補幀呈現，lastFrameInterpolatedCount() 在最小化期間回 0
+    return true;
+}
+
 void VkFrucRenderer::beginRealFrame()
 {
     const uint64_t nowUs = LiGetMicroseconds();
@@ -5922,6 +5949,9 @@ void VkFrucRenderer::renderFrameD3D11Import(AVFrame* frame)
                  "[VIPLE-VKFRUC-COMPOSITE] renderFrameD3D11Import called off-Windows");
     return;
 #else
+    if (skipHiddenFrame(frame)) {
+        return;
+    }
     static std::atomic<uint64_t> s_FrameCount{0};
     uint64_t fnum = s_FrameCount.fetch_add(1, std::memory_order_relaxed);
     const bool logThisFrame = (fnum < 3) || (fnum % 60 == 0);  // 3 + per-second
@@ -6135,6 +6165,9 @@ void VkFrucRenderer::teardownCompositeVAAPI()
 
 void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
 {
+    if (skipHiddenFrame(frame)) {
+        return;
+    }
     static std::atomic<uint64_t> s_VFrameCount{0};
     uint64_t fnum = s_VFrameCount.fetch_add(1, std::memory_order_relaxed);
     const bool log = (fnum < 5) || (fnum % 60 == 0);
@@ -8201,6 +8234,9 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         return;
     }
 
+    if (skipHiddenFrame(frame)) {
+        return;
+    }
     beginRealFrame();
 
     // §REVIEW-1215 H5：補幀緩衝區是開場依協商尺寸一次配好的（createFrucComputeResources），這條路徑卻直接拿解碼幀的寬高
@@ -9558,6 +9594,9 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         return;
     }
 
+    if (skipHiddenFrame(frame)) {
+        return;
+    }
     beginRealFrame();
 
     // §J.3.e.2.i.57 (v1.4.122) — latency-aware adaptive frame drop (mirror HW path).

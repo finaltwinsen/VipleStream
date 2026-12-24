@@ -1177,8 +1177,18 @@ bool D3D11VARenderer::prepareDecoderContextInGetFormat(AVCodecContext *context, 
     return true;
 }
 
+bool D3D11VARenderer::isWindowMinimized() const
+{
+    return m_DecoderParams.window != nullptr &&
+           (SDL_GetWindowFlags(m_DecoderParams.window) & SDL_WINDOW_MINIMIZED) != 0;
+}
+
 void D3D11VARenderer::waitToRender()
 {
+    // §FRUC-SESSION：最小化時不呈現，不該等上一張 Present 才會釋放的等待物件，否則每張都要等逾時
+    if (isWindowMinimized()) {
+        return;
+    }
     // Wait for the GPU to be ready to accept a new frame.
     // The waitable swap chain object is signaled when the present queue
     // has room, ensuring we don't start rendering too early and pile up
@@ -1219,59 +1229,6 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         return;
     }
 
-    const float clearColor[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-
-    UINT flags;
-    if (m_AllowTearing) {
-        SDL_assert(!m_DecoderParams.enableVsync);
-        flags = DXGI_PRESENT_ALLOW_TEARING;
-    }
-    else {
-        flags = 0;
-    }
-
-    HRESULT hr = S_OK;
-
-    // Colorspace update (rare; only when HDR metadata changes)
-    if (frame->color_trc != m_LastColorTrc) {
-        if (frame->color_trc == AVCOL_TRC_SMPTE2084) {
-            hr = m_SwapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
-            if (FAILED(hr)) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                             "IDXGISwapChain::SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) failed: %x",
-                             hr);
-            }
-        }
-        else {
-            hr = m_SwapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
-            if (FAILED(hr)) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                             "IDXGISwapChain::SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) failed: %x",
-                             hr);
-            }
-        }
-        m_LastColorTrc = frame->color_trc;
-    }
-
-    // §FRUC-SESSION：主機答應送向量才建補幀資源，在第一張畫面建。建不起來時下面的 resourcesOk 是 false，
-    // 狀態機會請主機改送完整幀率、提示使用者，這一場不再試。
-    // 不看使用者的設定與 VR：沒開補幀、VR 場次都不會跟主機要向量，expected() 一定是 false。
-    if (!m_SrvFruc && !m_FRUCInitFailed && FlatMv::expected()) {
-        m_FRUCInitFailed = !initFRUC();
-    }
-    growFrucTextures();
-    // §REVIEW-1104（診斷）：每次建好渲染器印一次補幀起不起得來的條件
-    {
-        if (!m_FrucGateLogged) {
-            m_FrucGateLogged = true;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-FRUC] D3D11 gate (first frame): enable=%d vrFlags=0x%x planned=%d negotiated=%d ready=%d initFailed=%d paused=%d",
-                        (int)StreamingPreferences::get(nullptr)->enableFrameInterpolation, (unsigned)LiGetVrFlags(),
-                        (int)FlatMv::planned(), (int)FlatMv::expected(), (int)(m_SrvFruc != nullptr),
-                        (int)m_FRUCInitFailed, (int)m_FRUCPaused.load());
-        }
-    }
-
     const uint64_t now = SDL_GetTicks();
     LARGE_INTEGER nowQpc;
     QueryPerformanceCounter(&nowQpc);
@@ -1280,28 +1237,6 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         : 0.0;
     m_LastRenderQpc = nowQpc;
     m_RenderFrameCount++;
-
-    // §FRUC-SESSION：這一張要不要補。停補、改幀率、恢復都由 FlatMv 的狀態機決定（streaming/frucsession.h），
-    // 這裡只交出上一張的結果並照做；停補也要每張呼叫，才看得出能不能恢復、完整幀率跟不跟得上。
-    {
-        FlatMv::FrameFacts facts;
-        facts.realGapMs = gapMs;
-        facts.warpMs = m_FrucWarpMs;
-        facts.gotVector = m_FrucGotVector;
-        facts.usedVectors = m_FrucUsedVectors;
-        facts.userPaused = m_FRUCPaused.load();
-        facts.resourcesOk = m_SrvFruc != nullptr;
-        facts.playRatio = !m_SrvFruc ? 0 : m_SrvTripleRequested && !m_SrvTripleDowngraded ? 3 : 2;
-        const FlatMv::FrameDecision decision = FlatMv::evaluateFrame(facts);
-        if (Session* session = Session::get()) {
-            session->applyFrucDecision(decision);
-        }
-        setInterpolating(decision.interpolate && m_SrvFruc != nullptr);
-        m_FrucGotVector = false;
-        m_FrucUsedVectors = false;
-        m_FrucWarpMs = 0.0;
-    }
-    const bool interpolate = m_FrucInterpolate.load();
 
     // §FLAT-FRUC-SRV（2026-12-01）：這一張的 server 向量（解碼執行緒從位元流剝出來的，key＝frame->pts）。
     // 每一張都要取（跳過補幀、停補時也一樣），連續性才判斷得出來：上一張不是幀號 −1 時向量對不上，改用零向量（＝平均）。
@@ -1399,6 +1334,110 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             st.interpFrames += srvEffTriple ? 2u : 1u;
         }
     };
+
+    // §FRUC-SESSION：最小化期間不做補幀與呈現的 GPU 工作（解碼照常）。只更新時間與下一張要接的向量連續性；
+    // 不呼叫 FlatMv 狀態機（避免把看不到的畫面算成晚到／沒有向量而停補或改要完整幀率），也不記呈現統計。
+    const PresentSkip::Change visibility = m_PresentSkip.observe(isWindowMinimized());
+    if (m_PresentSkip.hidden()) {
+        if (visibility == PresentSkip::Change::Hidden) {
+            if (m_SrvFruc) {
+                m_SrvFruc->restart();  // 還原後第一張不拿最小化前的舊畫面當補幀來源
+            }
+            m_FrucPaceDirty = true;
+            m_FrucQueueGuard.clearWindow();
+            m_FrucHoldTrips = 0;
+            m_FrucDisplayHzMs = 0;
+        }
+        m_FrucGotVector = false;
+        m_FrucUsedVectors = false;
+        m_FrucWarpMs = 0.0;
+        srvFeed(false);
+        if (m_DecodeDevice == m_RenderDevice) {
+            unlockContext(this);
+        }
+        return;
+    }
+    if (visibility == PresentSkip::Change::Visible) {
+        // 恢復呈現：重新量佇列高度與更新率，不要沿用最小化前的送出佇列統計
+        m_FrucPaceDirty = true;
+        m_FrucHoldTrips = 0;
+        m_FrucDisplayHzMs = 0;
+    }
+
+    const float clearColor[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+
+    UINT flags;
+    if (m_AllowTearing) {
+        SDL_assert(!m_DecoderParams.enableVsync);
+        flags = DXGI_PRESENT_ALLOW_TEARING;
+    }
+    else {
+        flags = 0;
+    }
+
+    HRESULT hr = S_OK;
+
+    // Colorspace update (rare; only when HDR metadata changes)
+    if (frame->color_trc != m_LastColorTrc) {
+        if (frame->color_trc == AVCOL_TRC_SMPTE2084) {
+            hr = m_SwapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+            if (FAILED(hr)) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "IDXGISwapChain::SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020) failed: %x",
+                             hr);
+            }
+        }
+        else {
+            hr = m_SwapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+            if (FAILED(hr)) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "IDXGISwapChain::SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) failed: %x",
+                             hr);
+            }
+        }
+        m_LastColorTrc = frame->color_trc;
+    }
+
+    // §FRUC-SESSION：主機答應送向量才建補幀資源，在第一張畫面建。建不起來時下面的 resourcesOk 是 false，
+    // 狀態機會請主機改送完整幀率、提示使用者，這一場不再試。
+    // 不看使用者的設定與 VR：沒開補幀、VR 場次都不會跟主機要向量，expected() 一定是 false。
+    if (!m_SrvFruc && !m_FRUCInitFailed && FlatMv::expected()) {
+        m_FRUCInitFailed = !initFRUC();
+    }
+    growFrucTextures();
+    // §REVIEW-1104（診斷）：每次建好渲染器印一次補幀起不起得來的條件
+    {
+        if (!m_FrucGateLogged) {
+            m_FrucGateLogged = true;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-FRUC] D3D11 gate (first frame): enable=%d vrFlags=0x%x planned=%d negotiated=%d ready=%d initFailed=%d paused=%d",
+                        (int)StreamingPreferences::get(nullptr)->enableFrameInterpolation, (unsigned)LiGetVrFlags(),
+                        (int)FlatMv::planned(), (int)FlatMv::expected(), (int)(m_SrvFruc != nullptr),
+                        (int)m_FRUCInitFailed, (int)m_FRUCPaused.load());
+        }
+    }
+
+    // §FRUC-SESSION：這一張要不要補。停補、改幀率、恢復都由 FlatMv 的狀態機決定（streaming/frucsession.h），
+    // 這裡只交出上一張的結果並照做；停補也要每張呼叫，才看得出能不能恢復、完整幀率跟不跟得上。
+    {
+        FlatMv::FrameFacts facts;
+        facts.realGapMs = gapMs;
+        facts.warpMs = m_FrucWarpMs;
+        facts.gotVector = m_FrucGotVector;
+        facts.usedVectors = m_FrucUsedVectors;
+        facts.userPaused = m_FRUCPaused.load();
+        facts.resourcesOk = m_SrvFruc != nullptr;
+        facts.playRatio = !m_SrvFruc ? 0 : m_SrvTripleRequested && !m_SrvTripleDowngraded ? 3 : 2;
+        const FlatMv::FrameDecision decision = FlatMv::evaluateFrame(facts);
+        if (Session* session = Session::get()) {
+            session->applyFrucDecision(decision);
+        }
+        setInterpolating(decision.interpolate && m_SrvFruc != nullptr);
+        m_FrucGotVector = false;
+        m_FrucUsedVectors = false;
+        m_FrucWarpMs = 0.0;
+    }
+    const bool interpolate = m_FrucInterpolate.load();
 
     // VipleStream: Frame gap detection - detect late/dropped frames.
     //

@@ -18,6 +18,7 @@ extern "C" {
 #include "srvwarp_layout.h"  // §FRUC-VIDEO-RECT：影片在補幀貼圖上的範圍
 #include "../../frucresize.h"  // §REVIEW-1224 P6-8：補幀貼圖的大小
 #include "../../frucpresentpace.h"  // §REVIEW-1224 P6-1／P6-2：補幀的送出節拍
+#include "pacer/present_skip.h"  // §FRUC-SESSION：最小化時跳過補幀與呈現
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 
 class D3D11VARenderer : public IFFmpegRenderer
@@ -295,5 +296,9 @@ private:
     void pollUpscaleTimer();
 
     AVBufferRef* m_HwDeviceContext;
+
+    // §FRUC-SESSION：最小化期間跳過 GPU 工作，記下進出最小化的狀態轉換（只有繪製執行緒用）
+    bool isWindowMinimized() const;
+    PresentSkip::Gate m_PresentSkip;
 };
 
