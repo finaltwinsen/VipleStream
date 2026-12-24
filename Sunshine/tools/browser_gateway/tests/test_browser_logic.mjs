@@ -40,9 +40,15 @@ const pass = async (ms) => {
 };
 const target = (more = {}) => {
   const on = new Map();
+  const add = (n, f) => on.set(n, [...(on.get(n) || []), f]);
+  const remove = (n, f) => on.set(n, (on.get(n) || []).filter((x) => x !== f));
   return Object.assign({
-    addEventListener: (n, f) => on.set(n, [...(on.get(n) || []), f]),
-    fire: (n, e = {}) => (on.get(n) || []).forEach((f) => f({ preventDefault() {}, ...e })),
+    addEventListener: (n, f, opt) => {
+      add(n, f);
+      opt?.signal?.addEventListener?.('abort', () => remove(n, f), { once: true });
+    },
+    removeEventListener: remove,
+    fire: (n, e = {}) => [...(on.get(n) || [])].forEach((f) => f({ preventDefault() {}, ...e })),
   }, more);
 };
 globalThis.self = globalThis;
@@ -984,6 +990,114 @@ await test('開場的等待都有期限：瀏覽器一直不回答也會往下�
   await pass(5100);
   assert.deepEqual(list, []);
   delete globalThis.VideoDecoder;
+});
+
+// ── 手把輪詢的省電模式 ──
+await test('手把：沒接時每秒保底、事件叫醒，接上照舊每格，拔掉回慢的，stop 拿掉監聽', async () => {
+  globalThis.window = target();
+  globalThis.document = Object.assign(target(), { hidden: false, hasFocus: () => true });
+  pads = [];
+  const origGet = navigator.getGamepads;
+  let polls = 0;
+  navigator.getGamepads = () => {
+    polls++;
+    return pads;
+  };
+  let frames = [];
+  let nextFrame = 0;
+  const oldRaf = globalThis.requestAnimationFrame;
+  const oldCancel = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (f) => {
+    const id = ++nextFrame;
+    frames.push({ id, f });
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => {
+    frames = frames.filter((x) => x.id !== id);
+  };
+  const frame = () => {
+    const due = frames;
+    frames = [];
+    for (const x of due) x.f();
+  };
+  const pad = {
+    index: 0, id: 'xbox', mapping: 'standard', connected: true, axes: [0, 0, 0, 0],
+    buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+  };
+  const g = new Gamepads({ send: () => {}, swap: () => false });
+  try {
+    g.start();
+    assert.equal(polls, 1);
+    assert.equal(frames.length, 0, '沒手把不可以排 rAF');
+    await pass(999);
+    assert.equal(polls, 1);
+    await pass(1);
+    assert.equal(polls, 2, '約一秒保底輪詢一次');
+    assert.equal(frames.length, 0);
+    await pass(1000);
+    assert.equal(polls, 3);
+
+    pads = [pad];
+    window.fire('gamepadconnected');
+    assert.equal(polls, 4, 'gamepadconnected 馬上叫醒輪詢');
+    assert.equal(frames.length, 1, '有手把時照舊每格');
+    frame();
+    frame();
+    frame();
+    assert.equal(polls, 7);
+    assert.equal(frames.length, 1);
+
+    document.hidden = true;
+    frame();
+    assert.equal(polls, 7, '在背景不輪詢');
+    assert.equal(frames.length, 1);
+    document.hidden = false;
+
+    pads = [];
+    window.fire('gamepaddisconnected');
+    assert.equal(frames.length, 0, '拔掉最後一支要回到慢的');
+    const n = polls;
+    await pass(1000);
+    assert.equal(polls, n + 1);
+    assert.equal(frames.length, 0);
+
+    // 不發事件的瀏覽器：手把在慢的模式下接上，保底輪詢照樣看得到
+    pads = [pad];
+    await pass(1000);
+    assert.equal(frames.length, 1);
+    frame();
+    assert.ok(polls > n + 1);
+
+    // 虛擬手把也算有手把
+    pads = [];
+    document.hidden = false;
+    g.stop();
+    const before = polls;
+    window.fire('gamepadconnected');
+    await pass(2000);
+    assert.equal(polls, before, 'stop 要拿掉事件監聽與計時器');
+    assert.equal(frames.length, 0);
+
+    const gv = new Gamepads({ send: () => {}, swap: () => false });
+    gv.start();
+    const slow = polls;
+    const slot = gv.addVirtual();
+    assert.ok(slot >= 0);
+    await pass(1000);
+    assert.equal(polls, slow + 1);
+    assert.equal(frames.length, 1, '有虛擬手把時照舊每格');
+    gv.removeVirtual(slot);
+    frame();
+    assert.equal(frames.length, 0, '沒有虛擬手把就回慢的');
+    gv.stop();
+  } finally {
+    g.stop();
+    navigator.getGamepads = origGet;
+    globalThis.requestAnimationFrame = oldRaf;
+    globalThis.cancelAnimationFrame = oldCancel;
+    pads = [];
+    document.hidden = false;
+  }
 });
 
 const vectors = process.argv[2];

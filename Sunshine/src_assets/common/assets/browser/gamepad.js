@@ -4,6 +4,7 @@ import { PAD, packPad, packPadArrival } from './protocol.js';
 
 const DEAD = 0.05;
 const MAX_PADS = 4;
+const SLOW_POLL_MS = 1000; // 沒有手把時的保底輪詢間隔（有的瀏覽器不發 gamepadconnected）
 
 // 標準對應（W3C Standard Gamepad）的按鍵順序；6、7 是板機，另外處理
 const STANDARD = [
@@ -81,24 +82,50 @@ export class Gamepads {
     this.pending = new Map(); // 還沒分到編號的虛擬手把 → 已經看到幾次輸入
     this.mirrors = new Set();
     this.raf = 0;
+    this.timer = 0;
+    this.abort = null;
+    this.connected = 0;
     this.running = false;
   }
 
   start() {
     if (this.running || !navigator.getGamepads) return;
     this.running = true;
-    const loop = () => {
-      if (!this.running) return;
-      this.poll();
-      this.raf = requestAnimationFrame(loop);
-    };
-    this.raf = requestAnimationFrame(loop);
+    this.abort = new AbortController();
+    const on = (n, f) => window.addEventListener(n, f, { signal: this.abort.signal });
+    on('gamepadconnected', () => this.#wake());
+    on('gamepaddisconnected', () => this.#wake());
+    this.#wake();
   }
 
   stop() {
     this.running = false;
     cancelAnimationFrame(this.raf);
+    clearTimeout(this.timer);
+    this.raf = this.timer = 0;
+    this.abort?.abort();
+    this.abort = null;
+    this.connected = 0;
     for (let i = 0; i < MAX_PADS; i++) if (this.slots[i]) this.#remove(i);
+  }
+
+  /** 有手把接上或拔掉時馬上輪詢一次，照現在有沒有手把決定快慢 */
+  #wake() {
+    if (!this.running) return;
+    cancelAnimationFrame(this.raf);
+    clearTimeout(this.timer);
+    this.raf = this.timer = 0;
+    this.#step();
+  }
+
+  #step() {
+    if (!this.running) return;
+    this.raf = this.timer = 0;
+    this.poll();
+    if (!this.running) return;
+    // 有實體手把或虛擬手把時照舊每格；沒有的話靠事件叫醒，再加很慢的保底輪詢
+    if (this.connected || this.slots.some(Boolean)) this.raf = requestAnimationFrame(() => this.#step());
+    else this.timer = setTimeout(() => this.#step(), SLOW_POLL_MS);
   }
 
   get mask() {
@@ -145,6 +172,7 @@ export class Gamepads {
   poll() {
     if (document.hidden) return;
     const all = [...navigator.getGamepads()].filter((g) => g && g.connected);
+    this.connected = all.length;
     const seen = new Set(all.map((g) => g.index));
     for (let i = 0; i < MAX_PADS; i++) {
       const s = this.slots[i];
