@@ -2416,7 +2416,15 @@ int XrContext::probeQueueIdle(uint64_t timeoutNs, uint64_t* waitedNs)
     if (wr == VK_SUCCESS) {
         s_Vk.DestroyFence(m_VkDevice, idle, nullptr);
         // 佇列已經閒下來，先前逾時沒等到的那一批也做完了；不清掉的話下面會因為 pending 跳過 staging 的釋放
+        // fence 要一起重設：acquireUploadSlot 靠「pending＝false 時 fence 一定未 signaled」。結束前的收尾之後 frame thread
+        // 還可能再上傳一次，帶著已 signaled 的 fence 送出不合法，下一次也會在 GPU 還在讀時就重用 staging
         for (UploadSlot& u : m_Upload) {
+            if (!u.pending) {
+                continue;
+            }
+            if (u.fence != VK_NULL_HANDLE && (s_Vk.ResetFences == nullptr || s_Vk.ResetFences(m_VkDevice, 1, &u.fence) != VK_SUCCESS)) {
+                continue;  // 重設不了就留著 pending：之後的等待會立刻成功，照原本的路徑處理
+            }
             u.pending = false;  // §VRDUAL-2B
         }
         return 1;

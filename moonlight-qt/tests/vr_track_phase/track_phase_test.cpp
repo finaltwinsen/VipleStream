@@ -101,26 +101,21 @@ std::vector<uint32_t> simWindow(const SimConfig& c, int64_t phaseNs, double secS
     const int n1 = static_cast<int>(std::ceil((t1 - c.hostOffsetMs) / Ph));
     std::vector<uint32_t> mtp;
     mtp.reserve(static_cast<size_t>(n1 - n0 + 1));
-    int late = 0;
-    int total = 0;
+    std::vector<double> ages;
     for (int n = n0; n < n1; n++) {
         const double tick = c.hostOffsetMs + static_cast<double>(n) * Ph;
         if (tick < t0 - 1e-9 || tick >= t1 - 1e-9) {
             continue;
         }
         int idx = static_cast<int>(std::upper_bound(sendTimes.begin(), sendTimes.end(), tick) - sendTimes.begin()) - 1;
-        const int idx0 = idx;
         while (idx >= 0 && sends[static_cast<size_t>(idx)].arrive > tick) {
             idx--;
         }
         if (idx < 0) {
             continue;
         }
-        if (idx < idx0) {
-            late++;
-        }
-        total++;
         double age = tick - sends[static_cast<size_t>(idx)].send;
+        ages.push_back(age);
         double mtpMs = c.baseMs + age;
         if (c.frameLatch && rng.range(0.2, 1.5) > c.frameSlackMs) {
             mtpMs += P;  // 影片趕不上顯示格點：晚一格顯示
@@ -129,7 +124,18 @@ std::vector<uint32_t> simWindow(const SimConfig& c, int64_t phaseNs, double secS
         mtp.push_back(static_cast<uint32_t>(us < 0 ? 0 : us));
     }
     if (lateFracOut != nullptr) {
-        *lateFracOut = total > 0 ? static_cast<double>(late) / total : 0.0;
+        // 用到的樣本和多數格不是同一筆（差半個 T 以上）的比例＝姿態在兩筆之間跳。不可以數「最新送出的那筆還沒到」：
+        // 離邊界夠遠時最新那筆本來就每一格都到不了，用的一直是同一筆，並沒有跳（90 Hz 會被誤算成九成多）
+        int off = 0;
+        if (!ages.empty()) {
+            std::vector<double> sorted = ages;
+            std::nth_element(sorted.begin(), sorted.begin() + static_cast<long>(sorted.size() / 2), sorted.end());
+            const double mid = sorted[sorted.size() / 2];
+            for (const double a : ages) {
+                off += std::fabs(a - mid) > T * 0.5 ? 1 : 0;
+            }
+        }
+        *lateFracOut = ages.empty() ? 0.0 : static_cast<double>(off) / static_cast<double>(ages.size());
     }
     return mtp;
 }
@@ -543,6 +549,7 @@ void testSimulation()
         if (newRate.low && oldRate.low) {
             CHECK(newRate.avgLate / newRate.low <= oldRate.avgLate / oldRate.low + 0.005,
                   "new rule does not increase late-sample rate at %.0f Hz", hz);
+            CHECK(newRate.avgLate / newRate.low <= 0.25, "locked phase rarely jumps between two samples at %.0f Hz", hz);
         }
     }
 }
