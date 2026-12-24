@@ -513,6 +513,7 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
     m_DownloadGuard = DownloadLimits::Guard(cmd.size);
     if (const char *why = m_DownloadGuard.next(0, freeSpace)) {
         qCWarning(lcXfer) << "[VIPLE-XFER] download refused:" << why << "size=" << cmd.size << "free=" << freeSpace();
+        showDownloadFailed(safeName, QString::fromLatin1(why));
         postFailed(cmd.token, QString::fromLatin1(why));
         return;
     }
@@ -556,6 +557,7 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
     }
     if (file == nullptr) {
         qCWarning(lcXfer) << "[VIPLE-XFER] open write failed";
+        showDownloadFailed(safeName, QStringLiteral("open_write_failed"));
         // 回報失敗，server 不必等到逾時（opt B049）
         QJsonObject obj;
         obj["kind"] = QStringLiteral("failed");
@@ -661,6 +663,9 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
             self->m_ActiveFile = nullptr;
             if (!ok) {
                 QFile::remove(finalPath);
+                // 使用者取消、串流結束不會走到這裡（那兩條先把 reply 拿走了）。網路層的錯誤說明帶著網址，不顯示
+                const bool ownReason = r->error() == QNetworkReply::NoError || !self->m_DownloadFailure.isEmpty();
+                self->showDownloadFailed(filenameCopy, ownReason ? errText : QString());
             } else {
                 webMarked = WebMark::apply(finalPath);  // §REVIEW-1224 S3-5
                 emit self->statusChanged(tr("Received: %1 → Downloads").arg(filenameCopy));
@@ -684,6 +689,13 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
         // 請求建新 TCP / TLS handshake，避免重用半關閉的連線。
         if (self->m_Nam) self->m_Nam->clearAccessCache();
     });
+}
+
+// 跟 Android 一樣，收檔失敗時畫面上要說一聲（原本停在最後的百分比）。沿用更新對話框那一句，30 種語言都已經有翻譯
+void FileTransferClient::showDownloadFailed(const QString &name, const QString &reason)
+{
+    emit statusChanged(QCoreApplication::translate("Updater", "Download failed: %1")
+                           .arg(reason.isEmpty() ? name : name + QStringLiteral(" (") + reason + QStringLiteral(")")));
 }
 
 void FileTransferClient::postFailed(const QString &token, const QString &error)

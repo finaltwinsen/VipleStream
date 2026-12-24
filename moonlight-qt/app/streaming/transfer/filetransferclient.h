@@ -163,6 +163,8 @@ private:
     void startUpload(const QString &token, const QString &uploadPath, const QString &displayName);
     /// 回報 kind=failed
     void postFailed(const QString &token, const QString &error);
+    /// 收檔失敗：畫面上顯示一行。reason 是固定的短代碼（no_space 等），沒有就只顯示檔名
+    void showDownloadFailed(const QString &name, const QString &reason);
 
     // ── §XFER-CHUNK：分段上傳（server 在 pick_upload 帶 chunk_size 時才用；規則在 chunkuploadplan.h）──
     void startChunkedUpload(const QString &token, const QString &uploadPath, const QString &displayName, quint64 segment);
