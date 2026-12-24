@@ -155,6 +155,18 @@ locate_tree_root() {
   return 1
 }
 
+# 目錄輸入也要拒絕一般檔與目錄以外的東西（symlink 由 verify_manifest 拒絕；這裡擋 FIFO、socket、device 等）
+validate_tree_types() {
+  local tree=$1 report=$WORK/tree-types.txt first
+  : > "$report" || die "cannot create temporary file for tree type check"
+  find "$tree" -mindepth 1 \( ! -type f ! -type d ! -type l \) -print > "$report" 2>/dev/null \
+    || die "cannot inspect portable tree: $tree"
+  if [[ -s "$report" ]]; then
+    IFS= read -r first < "$report" || first=
+    die "refusing special file in portable tree (not a regular file or directory): ${first:-$tree}"
+  fi
+}
+
 # 單一成員名稱不得是絕對路徑、含反斜線、空元件、.、..，或以 - 開頭的元件
 #（與 layout-common.sh 的 viple_member_name_ok 相同規則）。
 archive_member_name_ok() {
@@ -383,6 +395,7 @@ elif [[ -f "$INPUT" ]]; then
 else
   die "input is neither a directory nor a regular file: $INPUT"
 fi
+validate_tree_types "$TREE_DIR"
 
 if ! verify_manifest "$TREE_DIR"; then
   die "portable tree failed MANIFEST.sha256 verification: $TREE_DIR"
@@ -450,8 +463,8 @@ fi
 
 [[ -s "$TMP_DEB" ]] || die "package output is empty"
 # 先放到輸出目錄裡的暫存檔再改名，跨檔案系統時不會留下寫到一半的 .deb。
-TMP_FINAL="$OUTDIR/.$OUT_BASENAME.new.$$"
-rm -f -- "$TMP_FINAL"
+# 用 mktemp 在輸出目錄建立，不跟固定檔名搶先或撞名。
+TMP_FINAL=$(mktemp "$OUTDIR/.$OUT_BASENAME.new.XXXXXX") || die "cannot create temporary file in output directory: $OUTDIR"
 cp -- "$TMP_DEB" "$TMP_FINAL" || die "cannot copy package into $OUTDIR"
 chmod 0644 -- "$TMP_FINAL" || die "cannot set permissions on $TMP_FINAL"
 mv -f -- "$TMP_FINAL" "$OUT" || die "cannot move package into place"

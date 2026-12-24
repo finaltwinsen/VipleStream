@@ -351,6 +351,28 @@ else
   skip "dpkg-deb --info/--contents (dpkg-deb not installed on this machine)"
 fi
 
+# 輸出目錄的暫存檔要用 mktemp 建立（不是可預測的固定名稱）
+if command -v mktemp >/dev/null 2>&1; then
+  REAL_MKTEMP=$(command -v mktemp)
+  SHIM=$WORK/mktemp-shim
+  mkdir -p "$SHIM"
+  cat > "$SHIM/mktemp" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$WORK/mktemp.log"
+exec "$REAL_MKTEMP" "\$@"
+EOF
+  chmod +x "$SHIM/mktemp"
+  : > "$WORK/mktemp.log"
+  PATH="$SHIM:$PATH" bash "$BUILD" "$WORK/portable-1.2.3" -o "$WORK/out-mktemp" > "$WORK/build-mktemp.out" 2> "$WORK/build-mktemp.err"
+  expect_rc "build with mktemp shim exits 0" 0 $?
+  check "output-dir temporary file is created with mktemp" \
+    grep -F -q -- "$WORK/out-mktemp/.VipleStream-Server-1.2.3-linux-x64-portable.deb.new." "$WORK/mktemp.log"
+  check "no temporary file left in output directory" \
+    test -z "$(find "$WORK/out-mktemp" -name '.*new.*' -print 2>/dev/null)"
+else
+  skip "output-dir temporary file uses mktemp (mktemp not installed)"
+fi
+
 echo "== 3. build from a compressed archive with a viplestream-server/ wrapper"
 STAGE=$WORK/stage
 rm -rf -- "$STAGE"
@@ -434,6 +456,22 @@ printf 'extra\n' > "$STAGE_BAD/extra.txt"
 tar -C "$STAGE_BAD" -czf "$WORK/bad-extra-top.tar.gz" viplestream-server extra.txt
 bash "$BUILD" "$WORK/bad-extra-top.tar.gz" -o "$WORK/out-extra-top" > "$WORK/neg.out" 2> "$WORK/neg.err"
 expect_rc "archive with extra top-level entry fails" 1 $?
+
+# 目錄輸入也要拒絕一般檔與目錄以外的東西（FIFO）
+if command -v mkfifo >/dev/null 2>&1; then
+  make_portable "$WORK/bad-special" 1.2.3
+  if mkfifo "$WORK/bad-special/share/viplestream-server/pipe" 2>/dev/null; then
+    bash "$BUILD" "$WORK/bad-special" -o "$WORK/out-special" > "$WORK/neg.out" 2> "$WORK/neg.err"
+    expect_rc "directory input with FIFO fails" 1 $?
+    check "non-regular directory entry is reported" has "$WORK/neg.err" "not a regular file or directory"
+    check "no output on FIFO directory input" \
+      test -z "$(find "$WORK/out-special" -name '*.deb' -print 2>/dev/null)"
+  else
+    skip "directory input with FIFO (mkfifo failed on this filesystem)"
+  fi
+else
+  skip "directory input with FIFO (mkfifo not installed)"
+fi
 
 # 符號連結（Windows Git Bash 可能無法建立）
 if make_symlink /etc/passwd "$WORK/portable-1.2.3/share/viplestream-server/link" 2>/dev/null; then
