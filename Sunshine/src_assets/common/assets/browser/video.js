@@ -184,6 +184,8 @@ export class VideoPipe {
     this.sinceOut = 0;
     this.stuckSince = 0;
     this.backlogSince = 0;
+    this.backlogFrom = 0; // 開始積著時已經解出幾張
+    this.slowDecode = false; // 現在等關鍵幀是因為解不完
     this.warm = false;
     this.generation = 0;
     this.first = false;
@@ -362,10 +364,14 @@ export class VideoPipe {
 
     const gap = this.lastFrameNo >= 0 && p.frame !== ((this.lastFrameNo + 1) >>> 0);
     this.lastFrameNo = p.frame;
-    if (gap && !p.key) this.needKey = true;
+    if (gap && !p.key) {
+      this.needKey = true;
+      this.slowDecode = false; // 又掉了包：接下來等關鍵幀是線路的關係
+    }
 
     if (!p.key && this.needKey) {
       this.count.dropped++;
+      if (this.slowDecode) this.count.behind++; // 因為解不完才在等關鍵幀，這些也是來不及的
       this.#askKey(now);
       return;
     }
@@ -383,12 +389,17 @@ export class VideoPipe {
 
     const queued = dec.decodeQueueSize;
     if (queued <= MAX_QUEUE) this.backlogSince = 0;
-    else if (!this.backlogSince) this.backlogSince = now;
+    else if (!this.backlogSince) {
+      this.backlogSince = now;
+      this.backlogFrom = this.count.decoded;
+    }
     // 剛建立的硬體解碼器要一兩百毫秒暖機，這段期間的排隊不算積壓
     const stuck = this.warm && queued > MAX_QUEUE && now - this.backlogSince > BACKLOG_MS;
     if ((stuck || queued > HARD_QUEUE) && !p.key) {
+      // 線路頓一下再一次補來一大批也會積著。這段期間解出來的速度跟得上，就不是裝置太慢
+      this.slowDecode = stuck && (this.count.decoded - this.backlogFrom) * 1000 < 0.8 * this.fps * (now - this.backlogSince);
       this.count.dropped++;
-      this.count.behind++;
+      if (this.slowDecode) this.count.behind++;
       this.needKey = true;
       this.backlogSince = 0;
       this.cb.onEvent('video-backlog');
@@ -396,7 +407,7 @@ export class VideoPipe {
       return;
     }
 
-    if (p.key) this.needKey = false;
+    if (p.key) this.needKey = this.slowDecode = false;
     // 從「累積到這麼多張還沒吐」起算，不看上次輸出的時間：串流停頓後一次補來十幾張時，
     // 上次輸出必然是很久以前，那樣算會把好好的解碼器當成卡住而重建
     if (++this.sinceOut === STUCK_CHUNKS) this.stuckSince = now;
@@ -692,7 +703,8 @@ export class VideoPipe {
     if (e.mid) return;
     e.f.close();
     this.count.dropped++;
-    this.count.behind++; // 到了卻來不及畫；網路掉包後等關鍵幀丟掉的不算在這裡
+    // 到了卻來不及畫。螢幕更新得夠快時，擠在一起是因為線路一次送來一批，不算裝置太慢
+    if (this.refresh > 1.1 * this.full) this.count.behind++;
   }
 
   #schedule() {

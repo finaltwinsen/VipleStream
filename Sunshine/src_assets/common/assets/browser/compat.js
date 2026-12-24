@@ -45,6 +45,8 @@
   var RTC_NO_PICTURE_MS = 3000; // 接上這麼久還沒有任何一張畫面就退回 MSE
   var RTC_ONLY_PICTURE_MS = 15000; // 沒有 MSE 可退時等久一點：從接上影像軌起算，外網的連線可能還沒通
   var RTC_ONLY_FREEZE_MS = 5000; // 沒有 MSE 時停住這麼久就重新連線
+  var RTC_ONLY_GOOD_MS = 10000; // 沒有 MSE 時要連續動這麼久，才算真的接回來（重連的期限重新算）
+  var FIT_STILL_MS = 2000; // 這麼久沒有新的一張就當作靜止；直連的統計一秒才更新一次，不可以更短
   var RTC_PROMOTE_TICKS = 2;
   var RTC_AWAY_MS = 1500; // 檢查隔了這麼久才跑一次＝剛才被瀏覽器暫停（切走分頁、關螢幕）
   var TICK_MS = 250;
@@ -113,12 +115,12 @@
     }
     if (dr === 0) {
       if (ds > 0) return { state: { at: at, recv: recv, shown: shown, ms: 0, wRecv: 0, wShown: 0 }, lower: null, rate: null };
-      return { state: state, lower: null, rate: null };
+      return { state: state, lower: null, rate: dt < FIT_STILL_MS ? null : 0 }; // 靜止的時間不算穩定
     }
     var next = { at: at, recv: recv, shown: shown, ms: state.ms, wRecv: state.wRecv, wShown: state.wShown };
     var rate = Math.round(ds * 1000 / dt);
     if (ds < dr * (1 - DROP_RATIO)) {
-      next.ms += dt;
+      next.ms += Math.min(dt, FIT_STILL_MS); // 靜止了很久才恢復，不可以整段算成跟不上
       next.wRecv += dr;
       next.wShown += ds;
     } else {
@@ -170,7 +172,8 @@
     if (now - rec.at < 0 || now - rec.at >= FIT_DAYS * FIT_DAY_MS) return null;
     if (rec.h !== 480 && rec.h !== 720 && rec.h !== 1080) return null;
     if (rec.fps !== 20 && rec.fps !== 24 && rec.fps !== 30 && rec.fps !== 60) return null;
-    return { h: rec.h, fps: rec.fps, at: rec.at, climb: rec.climb === true,
+    var since = typeof rec.since === 'number' && isFinite(rec.since) && rec.since <= rec.at ? rec.since : rec.at;
+    return { h: rec.h, fps: rec.fps, at: rec.at, since: since, climb: rec.climb === true,
       fails: rec.fails > 0 ? Math.min(FIT_RETRY_DAYS.length, Math.floor(rec.fails)) : 0,
       retryAt: typeof rec.retryAt === 'number' && isFinite(rec.retryAt) ? rec.retryAt : 0 };
   }
@@ -186,8 +189,10 @@
     if (!b) return a;
     return b.at > a.at ? b : a;
   }
-  function makeFit(h, fps, at, stableMs, tries) {
-    return { h: h, fps: fps, at: at, climb: stableMs >= FIT_CLIMB_MS, fails: tries ? tries.fails : 0, retryAt: tries ? tries.retryAt : 0 };
+  /** prev＝上一筆記錄：等級沒變就沿用開始的時間與「可以往上試」，每場都玩很短的人才不會一直停在低的 */
+  function makeFit(h, fps, at, stableMs, tries, prev) {
+    var same = !!prev && prev.h === h && prev.fps === fps;
+    return { h: h, fps: fps, at: at, since: same ? prev.since : at, climb: stableMs >= FIT_CLIMB_MS || (same && prev.climb), fails: tries ? tries.fails : 0, retryAt: tries ? tries.retryAt : 0 };
   }
   /** 又降了一次：之後要隔多久才再往上試 */
   function fitFailed(tries, now) {
@@ -199,7 +204,8 @@
     var maxFps = fpsForScreen(fps, hz);
     var r = fitValid(rec, now);
     if (!r || r.h > maxH || r.fps > maxFps) return { h: maxH, fps: maxFps };
-    if (r.climb && now >= r.retryAt) return climbLevel(r.h, r.fps, maxH, maxFps);
+    // 同一個等級停了 7 天也往上試一次，不必等到有一場玩滿 60 秒
+    if ((r.climb || now - r.since >= FIT_DAYS * FIT_DAY_MS) && now >= r.retryAt) return climbLevel(r.h, r.fps, maxH, maxFps);
     return { h: r.h, fps: r.fps };
   }
   /** 螢幕一秒更新幾次；樣本不夠回 0。取較快的那一群：慢的電視偶爾畫不及，間隔會變成兩三倍，不可以當成更新率低 */
@@ -1850,7 +1856,7 @@
       pc: null, gen: 0, stream: null, track: null, attached: false, attachAt: 0,
       refused: !canRtc, ready: !canMse, early: [], earlyTimer: 0, pendingIce: [],
       stats: {}, statsAt: 0, decMode: '', checkAt: 0,
-      good: 0, prevTime: null, progressAt: 0, lastTime: 0,
+      good: 0, prevTime: null, progressAt: 0, activeAt: 0, lastTime: 0,
     };
     var rtcTimer = 0;
     /** 有 PeerConnection 才排直連檢查；關掉或換路（closeRtc）就停，重連有新 offer 再開 */
@@ -1981,6 +1987,7 @@
       broken: function () { finish(t('decodeFail')); },
       playBlocked: function () { showBlocked(); },
     });
+    syncStallBottom(); // 上一場記住的就已經是最低的時候，一開場就不要因為卡住一直要關鍵幀
     if (!canMse) { player.packet = function () {}; player.setChase(false); } // 沒有 MSE：WebSocket 影像不進 Player，不建 MediaSource、也不追趕
     var input = new Input(surface, video, function (b) { if (ws && ws.readyState === 1) ws.send(b); }, function () { finish(); }, {
       mode: function () { return settings.touch; },
@@ -2300,11 +2307,15 @@
     function noteLowered() {
       if (!fitLowered) fitTries = fitFailed(fitTries, Date.now());
       fitLowered = true;
-      storeFit(via, false);
+      storeFit(via, false, true);
     }
     function streamBottom() { return streamFps <= 20 && !nextHeight(streamH); }
-    function storeFit(viaName, climb) {
-      var rec = makeFit(streamH, streamFps, Date.now(), climb ? FIT_CLIMB_MS : 0, fitTries);
+    /** fresh＝剛降下來，重新算；否則等級沒變就沿用上一筆 */
+    function storeFit(viaName, climb, fresh) {
+      var at = Date.now();
+      var prev = null;
+      if (!fresh) { try { prev = parseFit(localStorage.getItem(fitKey(viaName)), at); } catch (e) { /* 讀不到就重新算 */ } }
+      var rec = makeFit(streamH, streamFps, at, climb ? FIT_CLIMB_MS : 0, fitTries, prev);
       try { localStorage.setItem(fitKey(viaName), JSON.stringify(rec)); } catch (e) { /* 不能存就每次重來 */ }
     }
     function lowerSampleText(sample, from, kind) {
@@ -2467,7 +2478,7 @@
         wake();
       }
       rtc.lastTime = rtcVideo.currentTime || 0;
-      rtc.progressAt = now();
+      rtc.progressAt = rtc.activeAt = now();
       player.unload();
       last = rtcCounts();
       resetFitWindow();
@@ -2576,6 +2587,7 @@
         if (Math.abs(nt - rtc.lastTime) > 0.001) {
           rtc.lastTime = nt;
           rtc.progressAt = at;
+          if (lostAt && !canMse && at - rtc.activeAt >= RTC_ONLY_GOOD_MS) { attempt = 0; lostAt = 0; }
         }
         if (!document.hidden && at - rtc.progressAt >= (canMse ? RTC_FREEZE_MS : RTC_ONLY_FREEZE_MS) && gatewayStillSending(at)) {
           if (!canMse) { directFailed('lost', 'stalled'); return; }
@@ -2626,8 +2638,8 @@
         if (s !== ws) return;
         lastRx = now();
         sendStart();
-        attempt = 0;
-        lostAt = 0;
+        // 沒有 MSE 時 WebSocket 通了不代表有畫面：要等直連真的動了一陣子才重新算，否則會一直重連、永遠不結束
+        if (canMse) { attempt = 0; lostAt = 0; }
         notes.splice(0).forEach(function (e) { json({ t: 'log', e: e }); });
         awaitPicture();
       };

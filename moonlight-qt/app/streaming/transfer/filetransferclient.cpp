@@ -165,6 +165,7 @@ void FileTransferClient::onWorkerStopping()
     }
     m_ActiveToken.clear();
     setActiveTransfer(false);
+    m_TransferStateHook = nullptr;  // 收場後 Session 可能先不在了，之後不可以再回呼
     m_ChunkMode = false;  // §XFER-CHUNK：server 端由串流結束的 abort_all 刪暫存檔
     m_Chunk.reset();
     if (m_Nam) {

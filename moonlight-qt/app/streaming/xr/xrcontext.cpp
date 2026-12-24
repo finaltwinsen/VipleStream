@@ -813,7 +813,6 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         if (error) *error = err;
         return false;
     }
-    m_OffTracker = xroff::Tracker();  // §XR-OFF-TIME：這一場重新算
     shutdown();  // 重入：清掉前一次
     // §REVIEW-1119：上一場留下的中斷／GPU 卡住旗標要在這裡清（shutdown 已經照舊旗標收完舊資源）。原本等到 READY 之後才清：
     // waitForReadyAndBegin 第一圈的 pollEvents 就會因為 m_Lost 還是 true 而失敗，同一個物件永遠起不來；這一次建立失敗時
@@ -822,6 +821,7 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
     // shutdown 才不會去銷毀還卡在 xrWaitFrame 裡的 runtime。新的這場要能正常銷毀。
     // 先把世代加一，已 detach 的舊 frame thread 一返回就離開，不會清掉新執行緒的 m_FrameThreadRunning，也不會呼叫新的 session。
     m_FrameEpoch.fetch_add(1, std::memory_order_acq_rel);
+    m_OffTracker = xroff::Tracker();  // §XR-OFF-TIME：這一場重新算。要在舊 frame thread 停下之後，它還會寫這個
     m_Lost.store(false);
     m_LostByGpu.store(false, std::memory_order_release);
     m_GpuWedged.store(false, std::memory_order_release);

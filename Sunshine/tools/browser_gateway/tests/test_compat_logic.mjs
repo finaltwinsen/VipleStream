@@ -213,7 +213,56 @@ test('往上試失敗就隔久一點再試，不要每一場開頭都卡一次',
   tries = rules.fitFailed(rules.fitFailed(tries, now), now);
   assert.deepEqual(plain(tries), { fails: 3, retryAt: now + 7 * day }, '最久 7 天');
   assert.deepEqual(plain(rules.parseFit('{"h":720,"fps":20,"at":1700000000000,"climb":true}', now)),
-    { h: 720, fps: 20, at: now, climb: true, fails: 0, retryAt: 0 }, '沒有這兩欄也讀得懂');
+    { h: 720, fps: 20, at: now, since: now, climb: true, fails: 0, retryAt: 0 }, '沒有這幾欄也讀得懂');
+});
+
+test('每場都玩很短也不會一直停在低的：記得這個等級從什麼時候開始', () => {
+  const day = 86400000;
+  const now = 1700000000000;
+  const read = (rec, at) => rules.parseFit(JSON.stringify(rec), at);
+  let tries = rules.fitFailed(rules.fitFailed(null, now), now); // 明天才能再試
+  let rec = rules.makeFit(720, 20, now, 0, tries, null);
+  for (let d = 1; d <= 6; d++) rec = rules.makeFit(720, 20, now + d * day, 5000, tries, read(rec, now + d * day)); // 每天玩 5 秒
+  assert.equal(rec.since, now);
+  assert.equal(rec.climb, false);
+  assert.deepEqual(plain(rules.planStart(720, 60, 60, rec, now + 7 * day - 1)), { h: 720, fps: 20 });
+  assert.deepEqual(plain(rules.planStart(720, 60, 60, rec, now + 7 * day)), { h: 720, fps: 30 }, '滿 7 天試一次');
+  // 證明過穩定，但還沒到再試的時間：中間玩一場短的不可以把它忘掉
+  const good = rules.makeFit(720, 20, now, 60000, tries, null);
+  const after = rules.makeFit(720, 20, now + 1000, 0, tries, read(good, now + 1000));
+  assert.equal(after.climb, true);
+  assert.deepEqual(plain(rules.planStart(720, 60, 60, after, now + day)), { h: 720, fps: 30 });
+  // 換了等級就重新算
+  const other = rules.makeFit(720, 30, now + day, 0, tries, read(good, now + day));
+  assert.equal(other.since, now + day);
+  assert.equal(other.climb, false);
+});
+
+test('畫面靜止：不算穩定，恢復時也不可以把靜止的時間算成跟不上', () => {
+  let state = null;
+  let rate = null;
+  const step = (at, recv, shown) => {
+    const r = rules.fitStep(state, at, recv, shown);
+    state = r.state;
+    if (r.rate !== null) rate = r.rate;
+    return r.lower;
+  };
+  for (let i = 0; i <= 8; i++) step(i * 250, i * 15, i * 15);
+  assert.equal(rate, 60);
+  for (let i = 9; i <= 80; i++) assert.equal(step(i * 250, 120, 120), null); // 靜止 18 秒
+  assert.equal(rate, 0, '張數要歸零，外面才不會繼續累積穩定時間');
+  assert.equal(step(81 * 250, 190, 130), null, '恢復時擠了一批、掉了一些');
+  assert.ok(state.ms <= 2250, `${state.ms}`);
+  // 直連的統計一秒（忙的裝置兩秒多）才更新一次：照樣判斷得出跟不上
+  for (const every of [4, 9]) {
+    state = null;
+    let lower = null;
+    for (let i = 0; i <= 60 && !lower; i++) {
+      const n = Math.floor(i / every) * every;
+      lower = step(i * 250, n * 15, n * 3);
+    }
+    assert.ok(lower, `every ${every}`);
+  }
 });
 
 test('穩定記錄分開 via、7 天過期、穩定夠久下一場才往上一階', () => {

@@ -97,8 +97,8 @@ namespace media_range_stats {
     s.open_avg_ms = static_cast<double>(open_sum) / n;
     s.read_avg_ms = static_cast<double>(read_sum) / n;
     s.send_avg_ms = static_cast<double>(send_sum) / n;
-    if (s.gaps > 0) {
-      s.gap_avg_ms = static_cast<double>(gap_sum) / static_cast<double>(s.gaps);
+    if (s.gaps > s.overlap) {  // 重疊的沒有等待，不進平均
+      s.gap_avg_ms = static_cast<double>(gap_sum) / static_cast<double>(s.gaps - s.overlap);
     }
     return s;
   }

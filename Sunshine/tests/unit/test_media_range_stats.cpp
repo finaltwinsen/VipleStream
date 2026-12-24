@@ -37,7 +37,7 @@ TEST(MediaRangeStatsTest, SortsByRequestOrderAndAggregates) {
   // 間隔：seg1(100)->seg2(900, prev done 1000)=overlap；seg2->seg3(1500 - 1200)=300
   EXPECT_EQ(s.gaps, 2u);
   EXPECT_EQ(s.overlap, 1u);
-  EXPECT_DOUBLE_EQ(s.gap_avg_ms, 150.0);
+  EXPECT_DOUBLE_EQ(s.gap_avg_ms, 300.0);
   EXPECT_EQ(s.gap_max_ms, 300);
 }
 

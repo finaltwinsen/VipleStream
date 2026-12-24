@@ -254,7 +254,7 @@ async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () 
     wait: waits.reduce((a, b) => a + b, 0) / waits.length, // 主機畫好到上螢幕
     longest: waits.at(-1),
     uneven: steps.filter((d) => Math.abs(d) > 6).length / steps.length, // 上螢幕的間隔跟內容的間隔差多少
-    dropped: v.count.dropped, empty: v.count.empty, ticks: ticks / (times.at(-1) / 1000), deep: deep / (next / (1000 / hz)), hz: 1000 / v.refresh,
+    dropped: v.count.dropped, behind: v.count.behind, empty: v.count.empty, ticks: ticks / (times.at(-1) / 1000), deep: deep / (next / (1000 / hz)), hz: 1000 / v.refresh,
     blended: v.count.blended, lost: v.count.lost,
   };
   Object.defineProperty(r, 'shown', { value: shown }); // 不印出來
@@ -522,6 +522,65 @@ await test('真的一直晚到時，照樣算得出來、多等一點', async ()
   const roll = dice();
   const r = await pace({ fps: 60, hz: 144, secs: 40, late: () => (roll() < 0.25 ? roll() * 50 : 0) });
   assert.ok(r.deep > 0.9 && r.fps > 59.5 && r.uneven < 0.05, JSON.stringify(r));
+});
+
+await test('線路一次送來一大批不算裝置太慢；螢幕真的畫不完才算', async () => {
+  for (const ms of [100, 300]) {
+    const r = await pace({ fps: 60, line: batches(ms) });
+    assert.equal(r.behind, 0, `${ms}: ${JSON.stringify(r)}`);
+  }
+  const slow = await pace({ fps: 60, hz: 20 });
+  assert.ok(slow.behind > slow.dropped * 0.8 && slow.dropped > 100, JSON.stringify(slow));
+});
+
+await test('解碼積壓：解不完的連同等關鍵幀那幾張都算來不及，線路補來一大批的不算', async () => {
+  const was = [globalThis.VideoDecoder, performance.now, globalThis.EncodedVideoChunk];
+  let now = 1000;
+  performance.now = () => now;
+  globalThis.EncodedVideoChunk = class { constructor(o) { Object.assign(this, o); } };
+  let dec = null;
+  globalThis.VideoDecoder = class {
+    constructor(cb) { this.cb = cb; this.state = 'configured'; this.list = []; dec = this; }
+    get decodeQueueSize() { return this.list.length; }
+    configure() {}
+    decode(c) { this.list.push(c.timestamp); }
+    close() { this.state = 'closed'; }
+    out() { if (this.list.length) this.cb.output({ timestamp: this.list.shift(), displayWidth: 1280, displayHeight: 720, metadata: () => ({}), close() {} }); }
+  };
+  const run = (decodeMs, arrival) => {
+    let asked = Infinity; // 要了關鍵幀，60 ms 後那一張就是
+    const v = new VideoPipe(new Proxy({}, { get: (_, n) => () => void (n === 'requestKey' && (asked = now + 60)) }));
+    v.configure({ via: 'ws', fps: 60, codec: 'avc1', w: 1280, h: 720 });
+    const from = now;
+    let k = 0;
+    let done = 0;
+    for (let t = 0; t < 6000; t++) {
+      now = from + t;
+      while (k < 360 && arrival(k) <= t) {
+        const key = !k || now >= asked;
+        if (key) asked = Infinity;
+        const b = new DataView(new ArrayBuffer(18));
+        [1, key ? 1 : 0].forEach((x, i) => b.setUint8(i, x));
+        b.setUint32(4, k, true);
+        b.setUint32(8, k * 16667, true);
+        v.packet(b.buffer);
+        k++;
+      }
+      if (dec && dec.list.length && t - done >= decodeMs) { done = t; dec.out(); }
+    }
+    const { behind, dropped } = v.count;
+    v.dispose();
+    return { behind, dropped };
+  };
+  const smooth = (k) => k * 16.7;
+  const burst = (k) => Math.ceil((k * 16.7) / 700) * 700; // 每 0.7 秒才來一批
+  const slow = run(50, smooth);
+  const fast = run(4, smooth);
+  const bursty = run(5, burst);
+  [globalThis.VideoDecoder, performance.now, globalThis.EncodedVideoChunk] = was;
+  assert.ok(slow.behind > 200, JSON.stringify(slow)); // 這裡沒有螢幕更新，解出來排不下而丟的那些不在內
+  assert.equal(fast.behind, 0, JSON.stringify(fast));
+  assert.equal(bursty.behind, 0, JSON.stringify(bursty));
 });
 
 // 以下都是這次加的模組，舊版沒有
