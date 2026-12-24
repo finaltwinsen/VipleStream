@@ -16,7 +16,7 @@ Part of the [VipleStream README](../README.md). What VipleStream adds on top of 
 
 **Networking**
 - NAT traversal without port forwarding (STUN, relay signalling, RTSP-over-WebSocket, UDP hole punching, PSK).
-- 2D streams on the local network use the same multi-link automatically (Windows or Linux hosts, PC and Steam Frame clients). From 2.1.205 a client with two network adapters on the same subnet pairs its extra connections with the host's other address on that subnet first, so the host's second adapter is used too; if that address does not answer within 1.5 seconds or the host refuses it, it goes back to the previous pairing in the background. MP-QUIC multi-path with failover and path regain is an option for the other cases (Windows hosts, off by default); it falls back to ENet against upstream peers, and when a stream stalls for about 6 seconds.
+- 2D streams on the local network use the same multi-link automatically (Windows or Linux hosts, PC and Steam Frame clients). From 2.1.205 (client and host) a client with two network adapters on the same subnet pairs its extra connections with the host's other address on that subnet first, so the host's second adapter is used too; if that address does not answer within 1.5 seconds or the host refuses it, it goes back to the previous pairing in the background. MP-QUIC multi-path with failover and path regain is an option for the other cases (Windows hosts, off by default); it falls back to ENet against upstream peers, and when a stream stalls for about 6 seconds.
 - Adaptive bitrate driven by delay trend and loss classification; from 2.1.205 random packet loss on a link does not keep lowering the bitrate; Tailscale relay-to-direct recovery.
 
 **Image**
@@ -26,7 +26,7 @@ Part of the [VipleStream README](../README.md). What VipleStream adds on top of 
 **Steam & host**
 - Steam library auto-import with playtime and last-played sorting; switch the host's Steam account from the client.
 - Ending an app closes the Steam game gracefully; Steam Controller native HID passthrough; automatic updates on every platform (host, PC, Android, Steam Frame); file transfer during a stream.
-- [Streaming in a web browser](usage.md#streaming-in-a-web-browser-cars-tvs-someone-elses-computer), for devices that cannot install a client (a car's browser, a TV): off by default; pairing with an 8-digit code, touch, keyboard and gamepads, a phone as the remote; video goes over HTTPS and moves to WebRTC when a direct path exists. From 2.1.205 the compatibility page for older browsers also handles Chrome 60 and Safari 11.
+- [Streaming in a web browser](usage.md#streaming-in-a-web-browser-cars-tvs-someone-elses-computer), for devices that cannot install a client (a car's browser, a TV): off by default; pairing with an 8-digit code, touch, keyboard and gamepads, a phone as the remote; video goes over HTTPS and moves to WebRTC when a direct path exists. From 2.1.205 the compatibility page also avoids features that Chrome 60 and Safari 11 lack (not yet tried on those browsers).
 - A random shortcut or gesture tip while a stream starts or reconnects, chosen for the device in use (keyboard, gamepad, touch, glasses, headset controllers); in the headset it stays up on the loading screen (from 2.1.188).
 - 30 UI languages, including Traditional Chinese.
 

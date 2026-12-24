@@ -539,7 +539,7 @@
     "vr_hotspot_borrow_wifi_disabled": "關閉",
     "vr_hotspot_borrow_wifi_desc": "只有 Linux 使用。Steam Frame 在 VR 場次開熱點、而這台主機沒有閒著的 Wi-Fi 網卡時，借用連著別的網路的那張當專用的第二條連線；前提是用戶端經另一條連線（例如有線）連到這台主機。串流結束後把網卡接回原本的網路。關閉時只用閒著的網卡。",
     "vr_shortcuts": "VR 捷徑",
-    "vr_shortcuts_desc": "不在 Steam VR 清單裡、仍要當成 VR 遊戲的 Steam 遊戲。用分號分隔，每項是 <app id>[,auto|vr|xbox|touch] [參數]。auto（預設）照既有的手把判斷；vr 一律用 VR 手把；xbox 一律用虛擬 Xbox 手把；touch 把 VR 手把以 Oculus Touch 的型別交給遊戲（給沒有 Steam Frame 手把綁定的注入器，例如 UEVR）。例如：593600,vr -pixarkvr。參數只在 VR 開遊戲、經 Steam（steam.exe -applaunch）啟動時帶上。這個遊戲的一般 2D 啟動不受影響。",
+    "vr_shortcuts_desc": "不在 Steam VR 清單裡、仍要當成 VR 遊戲的 Steam 遊戲。用分號分隔，每項是 <app id>[,auto|vr|xbox|touch][,direct] [參數]。auto（預設）照既有的手把判斷；vr 一律用 VR 手把；xbox 一律用虛擬 Xbox 手把；touch 把 VR 手把以 Oculus Touch 的型別交給遊戲（給沒有 Steam Frame 手把綁定的注入器，例如 UEVR）；direct（Windows 主機）不啟動 SteamVR，給靠注入器變成 VR 的平面遊戲用。例如：593600,vr -pixarkvr。參數只在 VR 開遊戲、經 Steam（steam.exe -applaunch）啟動時帶上。這個遊戲的一般 2D 啟動不受影響。",
     "vt_coder": "VideoToolbox 編碼器",
     "vt_realtime": "VideoToolbox 即時編碼",
     "vt_software": "VideoToolbox 軟體編碼",
