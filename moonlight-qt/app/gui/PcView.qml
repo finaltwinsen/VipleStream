@@ -402,7 +402,8 @@ CenteredGridView {
         Rectangle {
             id: heroBanner
             visible: pcGrid.bold && pcGrid.count > 0
-            width: pcGrid.width
+            // §HERO-FIT：頁首從左邊距之後開始排，寬度要扣掉兩側邊距，不然右緣會超出畫面
+            width: pcGrid.width - pcGrid.leftMargin - pcGrid.rightMargin
             // Tucks flush against the grid when Bold, invisible + 0-height
             // on Safe so the existing grid layout is completely undisturbed.
             height: visible ? 260 : 0
@@ -534,15 +535,16 @@ CenteredGridView {
                 visible: heroBanner.wide
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.rightMargin: -24
+                anchors.rightMargin: -6
                 anchors.topMargin: 64
-                width: 260
+                width: Math.max(260, heroTapeText.implicitWidth + 40)
                 height: 36
                 color: "#F2F5E1"
                 rotation: -3
                 transformOrigin: Item.Center
 
                 Text {
+                    id: heroTapeText
                     anchors.centerIn: parent
                     text: qsTr("STREAM · PATCH · 2026")
                     font.family: "IBM Plex Mono"

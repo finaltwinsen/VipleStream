@@ -34,6 +34,11 @@ CenteredGridView {
     // Steam profile bar (52px) when it's visible.  Without this the
     // first row of app tiles renders directly under the bar.
     topMargin: 20 + (pinnedSteamBar.visible ? 52 : 0)
+    // 帳號列是查到帳號之後才出現；還停在最上面時跟著往下移，不然橫幅標題會被它蓋住
+    onTopMarginChanged: Qt.callLater(function() {
+        if (!appGrid.moving && appGrid.contentY <= appGrid.originY + 1)
+            appGrid.contentY = appGrid.originY - appGrid.topMargin
+    })
     bottomMargin: 5
     cellWidth: bold ? 310 : 230
     cellHeight: bold ? 410 : 297
@@ -462,7 +467,8 @@ CenteredGridView {
         Rectangle {
             id: libraryBanner
             visible: appGrid.bold && appGrid.count > 0
-            width: appGrid.width
+            // §HERO-FIT：頁首從左邊距之後開始排，寬度要扣掉兩側邊距，不然右緣會超出畫面
+            width: appGrid.width - appGrid.leftMargin - appGrid.rightMargin
             height: visible ? 260 : 0
             color: "#0D0F0B"   // ink
 
@@ -586,15 +592,16 @@ CenteredGridView {
                 visible: libraryBanner.wide
                 anchors.right: parent.right
                 anchors.top: parent.top
-                anchors.rightMargin: -24
+                anchors.rightMargin: -6
                 anchors.topMargin: 64
-                width: 260
+                width: Math.max(260, libraryTapeText.implicitWidth + 40)
                 height: 36
                 color: "#F2F5E1"
                 rotation: -3
                 transformOrigin: Item.Center
 
                 Text {
+                    id: libraryTapeText
                     anchors.centerIn: parent
                     text: qsTr("LAUNCH · TO · STREAM")
                     font.family: "IBM Plex Mono"
