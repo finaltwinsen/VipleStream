@@ -8,6 +8,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,7 @@
 
 namespace platf::kms_vblank {
   constexpr std::chrono::seconds k_window {30};  ///< 多久寫一行
+  constexpr int k_max_misses = 30;  ///< 連續這麼多次問不到才放棄（換模式、螢幕關閉的那一下會暫時失敗）
 
   struct vblank_t {
     std::uint64_t seq = 0;  ///< 第幾次更新
@@ -39,18 +41,23 @@ namespace platf::kms_vblank {
   public:
     using clock = std::chrono::steady_clock;
 
-    /// 還要不要向驅動問更新時刻。失敗過一次就不再問：每個驅動不是都支援，問一次失敗，之後也不會成功
+    /// 還要不要向驅動問更新時刻。驅動明說不支援、或連續好幾次都問不到，就不再問
     bool wanted() const {
       return error_ == 0;
     }
 
     void note_error(int err) {
+      const bool unsupported = err == EOPNOTSUPP || err == ENOTTY || err == ENOSYS;
+      if (!unsupported && ++misses_ < k_max_misses) {
+        return;
+      }
       error_ = err != 0 ? err : -1;
       ages_.clear();
     }
 
     /// 取到一張。at＝取樣的時刻；vblank＝取樣之後才問的，更新剛好落在兩者之間時會比 at 晚，當成 0
     void note(clock::time_point at, std::uint32_t fb_id, vblank_t vblank) {
+      misses_ = 0;
       if (samples_ == 0) {
         started_ = at;
         first_ = vblank;
@@ -114,6 +121,7 @@ namespace platf::kms_vblank {
     std::uint32_t samples_ = 0;
     std::uint32_t repeated_ = 0;
     std::vector<float> ages_;
+    int misses_ = 0;
     int error_ = 0;
     bool error_reported_ = false;
     std::optional<clock::time_point> error_since_;

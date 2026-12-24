@@ -95,6 +95,30 @@ TEST(KmsVblankStatsTest, AnUnsupportedDriverIsAskedOnceAndReportedOnce) {
   EXPECT_EQ(reports, 1);
 }
 
+TEST(KmsVblankStatsTest, AShortFailureDoesNotEndTheStatistics) {
+  // 換模式的那一下會暫時回 EINVAL：照樣有報告，不可以說成驅動不支援
+  stats_t s;
+  std::optional<report_t> r;
+  for (int i = 0; i <= 3100 && !r; ++i) {
+    if (i == 1500) {
+      s.note_error(EINVAL);
+    } else {
+      s.note(at_ms(1000 + i * 10.0), 1, {static_cast<std::uint64_t>(i), static_cast<std::int64_t>((1000 + i * 10.0) * 1e6)});
+    }
+    r = s.take(at_ms(1000 + i * 10.0));
+  }
+  ASSERT_TRUE(r);
+  EXPECT_EQ(r->error, 0);
+  EXPECT_EQ(r->samples, 3000u);
+  // 一直問不到才放棄
+  for (int i = 1; i < k_max_misses; ++i) {
+    s.note_error(EINVAL);
+    EXPECT_TRUE(s.wanted());
+  }
+  s.note_error(EINVAL);
+  EXPECT_FALSE(s.wanted());
+}
+
 TEST(KmsVblankStatsTest, StartsOverAfterAReport) {
   stats_t s;
   for (int i = 0; i <= 3000; ++i) {
