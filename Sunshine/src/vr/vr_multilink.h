@@ -19,10 +19,12 @@
 #pragma once
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -37,6 +39,31 @@
 #include "vr_multilink_logic.h"
 
 namespace vr::multilink {
+  /// §PERF-1113：Windows USO 整批送出的系統上限（位元組與最多段數）。
+  constexpr std::size_t k_uso_max_bytes = 65535;
+  constexpr std::size_t k_uso_max_segments = 64;
+
+  /**
+   * @brief §PERF-1113：每批最多幾個等長封包（不依賴 Qt／SDL／網路，單元測試直接 include）。
+   * @param payload_bytes 每包酬載位元組
+   * @param extra_bytes 每包在酬載之外多出的位元組（連線前綴、加密標頭等；沒有就 0）
+   * @param max_bytes 整批位元組上限
+   * @param max_segments 整批最多段數
+   * @return 每批包數（≥ 1）；封包大小為 0、單包就超過上限或相加溢位時回 0（不能用 USO 整批送）
+   */
+  constexpr std::size_t uso_batch_packets(std::size_t payload_bytes, std::size_t extra_bytes,
+                                          std::size_t max_bytes = k_uso_max_bytes,
+                                          std::size_t max_segments = k_uso_max_segments) {
+    if (payload_bytes == 0 || max_bytes == 0 || max_segments == 0) {
+      return 0;
+    }
+    if (extra_bytes > max_bytes || payload_bytes > max_bytes - extra_bytes) {
+      return 0;
+    }
+    const auto packet_bytes = payload_bytes + extra_bytes;
+    return std::min(max_segments, max_bytes / packet_bytes);
+  }
+
   struct options_t {
     /// all＝每條可用的連線都送影像（送不動的暫停一段時間後直接再試）；
     /// primary＝只有 session 本身那條送影像，其餘待命（追蹤、音訊、ping 照送）；

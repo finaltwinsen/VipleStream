@@ -9077,15 +9077,14 @@ namespace stream {
           }
         }
 
-        // Send less than 64K in a single batch.
-        // On Windows, batches above 64K seem to bypass SO_SNDBUF regardless of its size,
-        // appear in "Other I/O" and begin waiting for interrupts.
-        // This gives inconsistent performance so we'd rather avoid it.
-        size_t send_batch_size = 64 * 1024 / blocksize;
-        // Also don't exceed 64 packets, which can happen when Moonlight requests
-        // unusually small packet size.
-        // Generic Segmentation Offload on Linux can't do more than 64.
-        send_batch_size = std::min<size_t>(64, send_batch_size);
+        // §PERF-1113：每包實際大小是 blocksize 加上加密前綴（video_packet_enc_prefix_t）；整批上限 65535 位元組、最多 64 段。
+        // 原本只拿 blocksize 算，加密時整批可能超過 65535，Windows USO 就只能整批跳過改逐包送。
+        // （Windows 上超過 64K 的批次也會繞過 SO_SNDBUF；Linux GSO 同樣不超過 64 段。）
+        const size_t extra_per_packet = session->video.cipher ? sizeof(video_packet_enc_prefix_t) : 0;
+        size_t send_batch_size = ::vr::multilink::uso_batch_packets(blocksize, extra_per_packet);
+        if (send_batch_size == 0) {
+          send_batch_size = 1;  // 單包就超過上限：照舊一次送一包，讓系統回報錯誤
+        }
 
         // Don't ignore the last ratecontrol group of the previous frame
         auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());

@@ -236,6 +236,8 @@ namespace vr::multilink {
 
     // 累計統計
     std::atomic<uint64_t> tx_pkts {0}, tx_bytes {0}, drop_age {0}, drop_block {0}, drop_full {0}, drop_muted {0}, drop_policy {0}, drop_fault {0}, tx_err {0};
+    // §PERF-1113：USO 整批成功／退回逐包的批次數（累計；10 秒行印差值）
+    std::atomic<uint64_t> uso_tx {0}, uso_fallback {0};
     std::atomic<uint64_t> audio_pkts {0}, audio_drop {0};
     // §AUDIO-TX-GUARD（2026-12-06）：音訊送出失敗的追蹤（只在音訊執行緒存取）與只重建音訊 socket 的自救
     audio_tx_guard::link_fail_t audio_fail;
@@ -262,6 +264,7 @@ namespace vr::multilink {
 
     struct prev_t {
       uint64_t tx_pkts = 0, tx_bytes = 0, drop_age = 0, drop_block = 0, drop_full = 0, drop_muted = 0, drop_policy = 0, drop_fault = 0, tx_err = 0;
+      uint64_t uso_tx = 0, uso_fallback = 0;
       uint64_t audio_pkts = 0, audio_drop = 0, rx_ping = 0, rx_data = 0, rx_dup = 0, rx_bad = 0, trk_first = 0;
       uint64_t rx_ctl = 0, s2c_tx = 0, s2c_drop = 0, mv_tx = 0, mv_drop = 0;
       uint32_t cl_rx_pkts = 0, cl_rx_used = 0;
@@ -1225,19 +1228,20 @@ namespace vr::multilink {
 
 #ifdef _WIN32
     /**
-     * §PERF-1113（審查 05 第 1 項）：整批用一次 WSASendMsg＋UDP_SEND_MSG_SIZE 交給系統（批次裡的封包本來就連續、等長；
-     * 系統照 pkt_size 切回一個個資料報，線上的位元組和逐包送完全相同）。socket 仍是非阻塞：would_block 時整批都沒送，
-     * 和 send_one 一樣重試到期限。sock_mtx 只包住那一次系統呼叫。
-     * 回傳 1＝整批送出、-1＝期限到了（一個都沒送）、0＝其他錯誤（一個都沒送；呼叫端退回逐包）
+     * §PERF-1113（審查 05 第 1 項）：批次裡從 first 開始的 count 個封包用一次 WSASendMsg＋UDP_SEND_MSG_SIZE 交給系統
+     * （封包本來就連續、等長；系統照 pkt_size 切回一個個資料報，線上的位元組和逐包送完全相同）。socket 仍是非阻塞：
+     * would_block 時這一段都沒送，和 send_one 一樣重試到期限。sock_mtx 只包住那一次系統呼叫。
+     * 回傳 1＝這一段整批送出、-1＝期限到了（這一段一個都沒送；呼叫端保留前面已送出的段）、0＝其他錯誤（這一段一個都沒送；呼叫端從 first 退回逐包）
      */
-    int send_batch_uso(link_t &L, const batch_t &b, clock::time_point deadline, int &err) {
+    int send_batch_uso(link_t &L, const batch_t &b, uint32_t first, uint32_t count, clock::time_point deadline, int &err) {
+      const char *const data = (const char *) b.data.data() + (size_t) first * b.pkt_size;
       for (;;) {
         int r;
         {
           std::lock_guard sk {L.sock_mtx};
           const boost::asio::ip::address target = L.client_video.address();
           r = platf::send_uso_nonblocking((uintptr_t) L.video_sock.native_handle(), target, L.client_video.port(),
-                                          (const char *) b.data.data(), b.pkt_size, b.count, &err);
+                                          data, b.pkt_size, count, &err);
         }
         if (r > 0) {
           return 1;
@@ -1436,21 +1440,48 @@ namespace vr::multilink {
           // 故障注入的成串掉包與限速是逐包的規則，開著時維持逐包。補包插隊改成在整批之前檢查一次（一批不到 0.1 ms）。
           // 整批失敗（不是 would_block）就退回逐包把這一批送完；逐包送得出去才認定是這條連線不支援，之後不再試
           bool uso_failed = false;
+          bool uso_sent_all = false;
+          uint32_t fallback_from = 0;
           int uso_err = 0;
-          // 複核（11-13）：一批總長超過 64 KB 的不走整批（每包多了連線前綴，批次大小是照不含前綴的長度算的）
-          if (opt.video_uso && !L.uso_off && b.count > 1 && (uint64_t) b.count * b.pkt_size <= 65535 && burst.pkts <= 0 && opt.fault.rate_cap(L.id) <= 0 &&
+          if (opt.video_uso && !L.uso_off && b.count > 1 && burst.pkts <= 0 && opt.fault.rate_cap(L.id) <= 0 &&
               pace_gap_ns == 0) {  // §VR-PACE：要攤開送的幀不可以整批交給系統
-            if (L.rq_pending.load(std::memory_order_relaxed) && fault_delay.count() == 0) {
-              flush_repairs(L);
-            }
-            const int r = send_batch_uso(L, b, deadline, uso_err);
-            if (r > 0) {
-              sent = b.count;
-              k_begin = b.count;
-            } else if (r < 0) {
-              k_begin = b.count;  // 期限到了：和逐包時第一包就 would_block 到期限相同，這一批不送
+            const size_t per_call = ::vr::multilink::uso_batch_packets(b.pkt_size, 0);
+            if (per_call == 0) {
+              // 單包就超過系統上限：這一整批只能逐包送
+              L.uso_fallback.fetch_add(1, std::memory_order_relaxed);
             } else {
-              uso_failed = true;
+              if (L.rq_pending.load(std::memory_order_relaxed) && fault_delay.count() == 0) {
+                flush_repairs(L);
+              }
+              uint32_t done = 0;
+              bool stopped = false;
+              while (done < b.count) {
+                const uint32_t n = (uint32_t) std::min<size_t>(per_call, b.count - done);
+                const int r = send_batch_uso(L, b, done, n, deadline, uso_err);
+                if (r > 0) {
+                  done += n;
+                  continue;
+                }
+                if (r < 0) {
+                  // 期限到了：前面的段已送出，這一段和剩下的不送（不重送已送出的）
+                  sent = done;
+                  k_begin = b.count;
+                  stopped = true;
+                  break;
+                }
+                // 非 would_block 錯誤：這一段一個都沒送；前面的段照算，從這裡退回逐包
+                uso_failed = true;
+                fallback_from = done;
+                sent = done;
+                k_begin = done;
+                stopped = true;
+                break;
+              }
+              if (!stopped) {
+                sent = b.count;
+                k_begin = b.count;
+                uso_sent_all = true;
+              }
             }
           }
 #endif
@@ -1512,10 +1543,16 @@ namespace vr::multilink {
             sent += r > 0 ? 1 : 0;
           }
 #ifdef _WIN32
-          if (uso_failed && sent > 0) {
-            L.uso_off = true;
-            BOOST_LOG(warning) << "[VIPLE-VR-LINK] link " << (int) L.id << " batched (USO) send failed (err=" << uso_err
-                               << ") while per-packet sends work - per-packet from now on";
+          if (uso_sent_all) {
+            L.uso_tx.fetch_add(1, std::memory_order_relaxed);
+          }
+          if (uso_failed) {
+            L.uso_fallback.fetch_add(1, std::memory_order_relaxed);
+            if (sent > fallback_from) {
+              L.uso_off = true;
+              BOOST_LOG(warning) << "[VIPLE-VR-LINK] link " << (int) L.id << " batched (USO) send failed (err=" << uso_err
+                                 << ") while per-packet sends work - per-packet from now on";
+            }
           }
 #endif
           if (sent < b.count) {
@@ -2875,6 +2912,8 @@ namespace vr::multilink {
       c.drop_policy = L.drop_policy.load();
       c.drop_fault = L.drop_fault.load();
       c.tx_err = L.tx_err.load();
+      c.uso_tx = L.uso_tx.load(std::memory_order_relaxed);
+      c.uso_fallback = L.uso_fallback.load(std::memory_order_relaxed);
       c.audio_pkts = L.audio_pkts.load();
       c.audio_drop = L.audio_drop.load();
       c.rx_ping = L.rx_ping.load();
@@ -2892,7 +2931,7 @@ namespace vr::multilink {
       const int64_t muted_ns = L.muted_until_ns.load() - now_ns;
       s += std::format(
         " | L{} {}{}{}{} tx={} ({:.1f} Mbps) dropAge={} dropBlock={} dropFull={} paused={} standby={} fault={} err={} sendMaxMs={:.1f} audio={}/{} mutes={}"
-        " probes={} starts={} forced={} deliv={} rx ping={} trk={} dup={} bad={} trkFirst={} ctl={} s2c={}/{} client rx={} used={} rttMs={} gapMaxMs={} burstMbps={} epoch={} rebinds={} paceGapUs={} paceLate={} paceFrames={}",
+        " probes={} starts={} forced={} deliv={} rx ping={} trk={} dup={} bad={} trkFirst={} ctl={} s2c={}/{} client rx={} used={} rttMs={} gapMaxMs={} burstMbps={} epoch={} rebinds={} paceGapUs={} paceLate={} paceFrames={} usoTx={} usoFallback={}",
         (int) L.id,
         m.alive(L, now_ns) ? "up" : "down",
         L.probing.load() ? (L.qhold.load() ? "(held)" : "(probing)") : "",
@@ -2932,7 +2971,9 @@ namespace vr::multilink {
         L.rebinds,
         L.pace_gap_us.exchange(0),
         L.pace_late.exchange(0),
-        L.pace_frames.exchange(0)
+        L.pace_frames.exchange(0),
+        c.uso_tx - p.uso_tx,
+        c.uso_fallback - p.uso_fallback
       );
       // §LOGDROP-1127：短摘要（預設每 10 秒印這一行；完整行每 60 秒才印一次）
       if (summary) {
@@ -2940,7 +2981,7 @@ namespace vr::multilink {
           *summary += " | ";
         }
         *summary += std::format(
-          "L{} {}{}{} {:.1f}Mbps deliv={} rtt={}ms",
+          "L{} {}{}{} {:.1f}Mbps deliv={} rtt={}ms usoTx={} usoFallback={}",
           (int) L.id,
           m.alive(L, now_ns) ? "up" : "down",
           L.dedicated.load() ? "(adapter)" : "",
@@ -2948,7 +2989,9 @@ namespace vr::multilink {
           !m.in_radio_group(L) ? "" : !m.radio_mode() ? "(radio:both)" : m.chosen(L) ? "(radio:video)" : "(radio:standby)",
           (c.tx_bytes - p.tx_bytes) * 8 / secs / 1e6,
           L.deliv_pct.load() < 0 ? std::string {"-"} : std::format("{}%", L.deliv_pct.load()),
-          rtt == VIPLE_VR_LINK_RTT_UNKNOWN ? std::string {"-"} : std::format("{:.1f}", rtt / 10.0)
+          rtt == VIPLE_VR_LINK_RTT_UNKNOWN ? std::string {"-"} : std::format("{:.1f}", rtt / 10.0),
+          c.uso_tx - p.uso_tx,
+          c.uso_fallback - p.uso_fallback
         );
       }
       L.prev = c;

@@ -1971,6 +1971,13 @@ namespace platf {
       }
       return -1;
     }
+    // §PERF-1113：USO 整批上限（65535 位元組、最多 64 段）；同時避免下面 packet_size * packet_count 或轉成 ULONG 時溢位。
+    if (packet_count > 64 || packet_size > 65535 / packet_count) {
+      if (err) {
+        *err = WSAEINVAL;
+      }
+      return -1;
+    }
 
     WSAMSG msg = {};
     SOCKADDR_IN taddr_v4;
@@ -2007,6 +2014,7 @@ namespace platf {
       cm->cmsg_type = UDP_SEND_MSG_SIZE;
       cm->cmsg_len = WSA_CMSG_LEN(sizeof(DWORD));
       *((DWORD *) WSA_CMSG_DATA(cm)) = (DWORD) packet_size;
+      msg.Control.len = WSA_CMSG_SPACE(sizeof(DWORD));
     } else {
       msg.Control.buf = nullptr;
       msg.Control.len = 0;
