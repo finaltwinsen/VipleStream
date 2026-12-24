@@ -3157,6 +3157,10 @@ namespace vr::orchestrator {
           if (uw.action == steam_update::wait_action_e::resend) {
             watch.stop_update_wait();
             update_relaunch_used = true;
+            // 送出之前先記下 log 結尾：送出後才記的話，Steam 馬上拒絕的那幾行會被跳過，只能等到逾時
+            if (!steam_console_log.empty()) {
+              watch.begin(steam_console_log, appid);
+            }
             const bool relaunched = platform::launch_vr_app(url);
             launch_sent = relaunched;
             launches_sent += relaunched ? 1 : 0;
@@ -3164,9 +3168,6 @@ namespace vr::orchestrator {
             if (!relaunched) {
               steam_launch_err = "launch " + url + " failed after the update";
               break;
-            }
-            if (!steam_console_log.empty()) {
-              watch.begin(steam_console_log, appid);
             }
             t0 = steady::now();
             wait_t0 = t0;
@@ -4183,6 +4184,10 @@ namespace vr::orchestrator {
             if (uw.action == steam_update::wait_action_e::resend) {
               watch.stop_update_wait();
               update_relaunch_used = true;
+              // 送出之前先記下 log 結尾（launch_steam_url 可能等好幾秒，那段時間寫的行不可以漏）
+              if (const auto root = lvr::find_steam_root_from_env(); !root.empty()) {
+                watch.begin(root / "logs" / "console_log.txt", appid);
+              }
               const auto lru = lvr::launch_steam_url(steam_exe, url);
               launch_sent = lru.ok;
               launches_sent += lru.ok ? 1 : 0;
@@ -4191,9 +4196,6 @@ namespace vr::orchestrator {
               if (!lru.ok) {
                 steam_launch_err = "launch " + url + " failed after the update";
                 break;
-              }
-              if (const auto root = lvr::find_steam_root_from_env(); !root.empty()) {
-                watch.begin(root / "logs" / "console_log.txt", appid);
               }
               t0 = steady::now();
               wait_t0 = t0;

@@ -99,8 +99,10 @@ namespace vr::steam_update {
         state_ = *s;
         seen_ = true;
       } else if (line.find("] Client version: ") != std::string_view::npos) {
-        // Steam 剛啟動：之前那個 Steam 沒寫到遊戲結束（當掉、被強制關閉）的話，App Running 會一直留在紀錄裡，不能再算數
+        // Steam 剛啟動：之前那個 Steam 沒寫到結束（當掉、被強制關閉）的話，App Running 與 Update Running 會一直留在
+        // 紀錄裡，不能再算數。還沒更新完（pending）照留，新的 Steam 接著更新時會再寫一行
         state_.app_running = false;
+        state_.running = false;
       }
     }
 

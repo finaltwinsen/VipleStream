@@ -171,3 +171,14 @@ TEST(VrSteamRelaunch, RealLinesClearOnExitAndOnSteamStart) {
   EXPECT_FALSE(t.app_running());
   EXPECT_TRUE(t.installed());
 }
+
+// 等更新時 Steam 重新啟動又不再碰這款：不可以被舊的 Update Running 拖到總上限
+TEST(VrSteamRelaunch, SteamRestartStopsCountingTheOldUpdateAsRunning) {
+  vr::steam_update::tracker_t t(488310);
+  t.feed("[2026-12-24 18:46:14] AppID 488310 state changed : Update Required,Fully Installed,Update Queued,Update Running,Update Started,");
+  ASSERT_TRUE(t.running());
+  t.feed("[2026-12-24 18:47:00] Client version: 1797911173");
+  EXPECT_FALSE(t.running());
+  EXPECT_TRUE(t.pending());
+  EXPECT_FALSE(t.done());
+}
