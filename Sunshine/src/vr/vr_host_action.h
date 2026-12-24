@@ -24,7 +24,12 @@
 #include <system_error>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef _WIN32
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
+  #include <Windows.h>
+#else
   #include <sys/stat.h>
 #endif
 
@@ -934,17 +939,41 @@ namespace vr::host_action {
 
   // ── log 讀取 ──────────────────────────────────────────────────────────────────
 
-  /// 檔案的身分（換了一個檔案＝輪替）。POSIX 用 st_dev／st_ino；Windows 回 0（只靠「檔案變小」判斷輪替）
+  /// 檔案的身分（換了一個檔案＝輪替）。POSIX 用 st_dev／st_ino；Windows 用 volume serial＋file index，
+  /// 拿不到時回 0（只靠「檔案變小」判斷輪替）
   inline uint64_t file_identity(const std::filesystem::path &p) {
-#ifndef _WIN32
+#ifdef _WIN32
+    HANDLE h = CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+      return 0;
+    }
+    BY_HANDLE_FILE_INFORMATION info {};
+    const BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok) {
+      return 0;
+    }
+    const uint64_t index = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | static_cast<uint64_t>(info.nFileIndexLow);
+    if (index == 0) {
+      return 0;  // 這個檔案系統不提供檔案索引：照舊只靠大小判斷
+    }
+    // volume serial（32 位）＋ file index（64 位）放不進 64 位：FNV-1a 混合所有位元，只拿來比相等
+    uint64_t id = 14695981039346656037ull;
+    const auto mix = [&id](uint64_t v) {
+      for (int i = 0; i < 8; ++i) {
+        id ^= (v >> (i * 8)) & 0xffu;
+        id *= 1099511628211ull;
+      }
+    };
+    mix(info.dwVolumeSerialNumber);
+    mix(index);
+    return id == 0 ? 1 : id;
+#else
     struct stat st {};
     if (::stat(p.c_str(), &st) != 0) {
       return 0;
     }
     return (static_cast<uint64_t>(st.st_dev) << 40) ^ static_cast<uint64_t>(st.st_ino);
-#else
-    (void) p;
-    return 0;
 #endif
   }
 
