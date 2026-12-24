@@ -347,7 +347,9 @@ package_for_key()
         libgcc) echo libgcc ;;
         libgl) echo mesa-libGL ;;
         libegl) echo mesa-libEGL ;;
-        libglx|libgldispatch|libopengl) echo libglvnd ;;
+        libglx) echo libglvnd-glx ;;
+        libopengl) echo libglvnd-opengl ;;
+        libgldispatch) echo libglvnd ;;
         libgles) echo mesa-libGLES ;;
         libdrm) echo libdrm ;;
         libgbm) echo mesa-libgbm ;;

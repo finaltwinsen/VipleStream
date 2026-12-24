@@ -221,7 +221,8 @@ pkg_is apt debian 13 libssl.so.3 libssl3t64
 pkg_is apt debian 13 libvulkan.so.1 libvulkan1
 pkg_is dnf fedora 43 libGL.so.1 mesa-libGL
 pkg_is dnf fedora 43 libEGL.so.1 mesa-libEGL
-pkg_is dnf fedora 43 libGLX.so.0 libglvnd
+pkg_is dnf fedora 43 libGLX.so.0 libglvnd-glx
+pkg_is dnf fedora 43 libOpenGL.so.0 libglvnd-opengl
 pkg_is dnf fedora 43 libdrm.so.2 libdrm
 pkg_is dnf fedora 43 libgbm.so.1 mesa-libgbm
 pkg_is dnf fedora 43 libva.so.2 libva
