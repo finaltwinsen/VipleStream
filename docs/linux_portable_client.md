@@ -98,8 +98,9 @@ bash moonlight-qt/tests/portable_client/run.sh
 
 ## 4. 尚未完成與驗證缺口（不可編造的部分）
 
-1. **實際建置與實機**：2026-12-24 在 22.04 容器建成（57 MB，現行版 119 MB），包內 128 個 ELF 都在 glibc 2.35／GLIBCXX 3.4.30 以內。`run_appimage_containers.sh` 在 Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora、Arch 各 684 項全過（每個都跑 `--version`、`--help`，主介面離屏開滿 10 秒）。**還沒驗**：真機的舊系統上實際串流（硬體解碼、聲音、手把、Wayland 桌面）。
-   第一版建 Qt 時關掉 DBus，少了中文輸入法（ibus）與系統檔案對話框，已改成執行時載入，重建後要確認兩個外掛都在包裡。
+1. **實際建置與實機**：2026-12-24 在 22.04 容器建成，包內 131 個 ELF 都在 glibc 2.35／GLIBCXX 3.4.30 以內。`run_appimage_containers.sh` 在 Ubuntu 22.04／24.04／26.04、Debian 12／13、Fedora、Arch 各 702 項全過（每個都跑 `--version`、`--help`，主介面離屏開滿 10 秒）。
+   第一版建 Qt 時關掉 DBus，少了中文輸入法（ibus）與系統檔案對話框；已改成執行時載入，重建後確認兩個外掛都在包裡，也沒有把 libdbus、libsystemd、libgcrypt 包進去。
+   在 CachyOS（NVIDIA）的虛擬桌面實際串流過：1080p 每秒 60 張、沒有掉幀。**還沒驗**：真機的舊系統上實際串流（硬體解碼、聲音、手把、Wayland 桌面）。
 2. **picoquic 子模組**：乾淨容器裡要先初始化 `Sunshine/third-party/picoquic`（目前 gitlink `5eaf7a3d9bc2768bdf1de5e270a08251114a318f`）；腳本只檢查目錄存在，不會替你初始化子模組。picotls 以固定 commit 下載後供 picoquic 建置使用，配合 `app.pro` 的 `PICOTLS_INCDIR` 預設值。
 3. **下載來源固定方式**：Qt 6.8.3、linuxdeploy／plugin-qt、meson 1.7.2 用官方 sha256；其餘原始碼用完整 git commit（dav1d 1.5.4 `54706fc6bc0cdecab7e9593974a4039cc038fca7`、FFmpeg n8.1.4 `b591b1fc0f69af869a2462963b96ef8aeeb456b6`、libplacebo v7.360.1 `cee9b076f2c63104ccfd497fa79c39a867293ec4`、SDL2 2.32.10 `5d249570393f7a37e037abf22cd6012a4cc56a71`、picotls `bfa67875982afc4c24f21e146cef4747fa189c2f`）。若上游刪掉 commit 或 release 資產，要更新腳本再驗。
 4. **尚未發佈**：這個可攜 AppImage 還沒有發佈、不可下載；目前的發佈流程與 `build-appimage-native.sh` 預設行為不變。
