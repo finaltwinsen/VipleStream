@@ -172,9 +172,9 @@ namespace gw {
     pump();
   }
 
-  void ws_link_t::send_video(shared_bytes_t packet, bool key) {
+  bool ws_link_t::send_video(shared_bytes_t packet, bool key) {
     if (closing) {
-      return;
+      return false;
     }
     if (key) {
       video.clear();
@@ -183,11 +183,14 @@ namespace gw {
     video_bytes += packet->size();
     video.push_back({{}, std::move(packet), now_ms()});
     // 寫入卡住時最舊的畫面已經過期，留著只會讓佇列長到吃光記憶體；丟最舊的，客戶端看到缺口會再要關鍵幀
+    bool dropped = false;
     while (video.size() > 1 && video_bytes > max_video_bytes) {
       video_bytes -= video.front().binary->size();
       video.pop_front();
+      dropped = true;
     }
     pump();
+    return dropped;
   }
 
   void ws_link_t::send_audio(shared_bytes_t packet) {

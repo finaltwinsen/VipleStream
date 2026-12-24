@@ -755,7 +755,11 @@ namespace gw {
         put_u32(p + 8, static_cast<uint32_t>(f.pts_us));
         put_u32(p + 12, stamp);
         clock.on_sent(stamp, now, f.packet->size());
-        c->link->send_video(f.packet, f.key);
+        if (c->link->send_video(f.packet, f.key)) {
+          // 佇列上限丟掉的畫面讓後面接不上，主動要關鍵幀並擋到它來，不等客戶端自己發現
+          gate.require_key();
+          ask_key(now);
+        }
         sent = true;
       }
     }

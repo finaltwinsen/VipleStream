@@ -116,12 +116,20 @@ int main() {
     CHECK(old.expired());
     CHECK(link.next_item(now_ms()).has_value() && !link.next_item(now_ms()).has_value());
   }
-  {  // 寫入卡住：影像佇列有位元組上限，留下最新的
+  {  // 寫入卡住：影像佇列有位元組上限，留下最新的，超過時要回報有丟畫面
     stuck_link_t link;
     constexpr size_t each = 256 * 1024;
+    bool reported = false;
     for (int i = 0; i < 64; ++i) {
-      link.send_video(packet(each), false);
+      const bool dropped = link.send_video(packet(each), false);
+      if (i < 16) {
+        CHECK(!dropped);
+      } else {
+        CHECK(dropped);
+        reported = true;
+      }
     }
+    CHECK(reported);
     size_t total = 0;
     int count = 0;
     for (auto item = link.next_item(now_ms()); item; item = link.next_item(now_ms())) {
@@ -131,6 +139,11 @@ int main() {
     CHECK(total <= ws_link_t::max_video_bytes);
     CHECK(total >= ws_link_t::max_video_bytes - each);
     CHECK(count > 0);
+    // 關鍵幀清掉舊佇列是正常覆蓋，不算因上限掉畫面
+    stuck_link_t keyed;
+    for (int i = 0; i < 20; ++i) keyed.send_video(packet(each), false);
+    CHECK(!keyed.send_video(packet(each), true));
+    CHECK(!keyed.send_video(packet(each), false));
   }
   {  // 讀的那邊先結束、還有寫入沒完成：連線與名額照樣要還
     pair_t p;

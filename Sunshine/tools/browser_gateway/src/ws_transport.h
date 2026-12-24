@@ -39,8 +39,8 @@ namespace gw {
 
     /// latest 不是 0 時，還沒送出的同一種只留最新的
     void send_text(std::string message, control_e kind = control_e::normal, int latest = 0);
-    /// 關鍵幀會把還沒送出去的舊影像清掉：之後的畫面不靠它們，送了只是更慢
-    void send_video(shared_bytes_t packet, bool key);
+    /// 關鍵幀會把還沒送出去的舊影像清掉：之後的畫面不靠它們，送了只是更慢。回傳這次有沒有因上限丟掉佇列裡的畫面
+    bool send_video(shared_bytes_t packet, bool key);
     void send_audio(shared_bytes_t packet);
     /// 還沒交給系統的影像裡最舊的一筆有多老
     int64_t video_backlog_ms(uint64_t now) const;
