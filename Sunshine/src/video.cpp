@@ -2619,8 +2619,8 @@ namespace video {
   }
 
   int encode_avcodec(int64_t frame_nr, avcodec_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp, const vr_frame_meta_t *vr_meta) {
-    // §HOST-STALL：這條路徑自己負責發布（只有輸出封包對到 frame_nr 才發），不讓 encode_run 事後補蓋
-    host_stall::current_encode.published = true;
+    // §HOST-STALL：只有真的收到對應 frame_nr 的封包才透過 publish_encode 標記已發布；
+    // EAGAIN 或輸出幀號不合而提早返回時要留給 encode_run 補發布（不能一開始就先標已發布）。
     auto &frame = session.device->frame;
     frame->pts = frame_nr;
 
@@ -2800,8 +2800,7 @@ namespace video {
   }
 
   int encode_nvenc(int64_t frame_nr, nvenc_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp, const vr_frame_meta_t *vr_meta) {
-    // §HOST-STALL：這條路徑自己負責發布，不讓 encode_run 事後補蓋
-    host_stall::current_encode.published = true;
+    // §HOST-STALL：輸出幀號對得上才發布；對不上時留給 encode_run 補發布
     const auto enc_start = std::chrono::steady_clock::now();
     auto encoded_frame = session.encode_frame(frame_nr);
     const auto enc_end = std::chrono::steady_clock::now();
@@ -5432,6 +5431,12 @@ namespace video {
     std::vector<std::string> &display_names,
     int &display_p
   ) {
+    // §HOST-STALL：和 encode_run 一樣，離開這條編碼執行緒的工作時清掉這執行緒的 pending，不留下指向場次的記錄器
+    auto &t_encode_stall = host_stall::current_encode;
+    t_encode_stall = {};
+    const auto host_stall_guard = util::fail_guard([&]() {
+      t_encode_stall = {};
+    });
     std::shared_ptr<platf::display_t> disp;
 
     auto switch_display_event = mail::man->event<int>(mail::switch_display);

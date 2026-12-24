@@ -805,7 +805,7 @@ namespace pyrowave {
       packet->vr_meta = *vr_meta;
     }
     auto &stall = host_stall::current_encode;
-    stall.published = true;  // 這條路徑自己處理發布，encode_run 不必事後補蓋
+    // 只有輸出幀號對得上才發布；對不上時 published 保持 false，由 encode_run 補發布
     if (encoded_frame.frame_index == frame_nr) {
       stall.log = host_stall::for_channel(channel_data);
       host_stall::fill_packet_stage_times(*packet, stall);
