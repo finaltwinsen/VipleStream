@@ -35,8 +35,7 @@
   12-24 離線重測發現主機狀態影響更大：重開機前（當晚驅動剛記過錯誤），遊戲吃滿時每張要多等 8～37 ms、REALTIME 偶爾停 0.1～0.7 秒；重開機後同樣參數不停頓、只等 0.3～0.6 ms，跑過十多場串流後再量也一樣。
   轉色改走 Vulkan 非同步佇列在 HIGH 下仍只等 0.4～0.7 ms，CUDA 在 HIGH 下 5060 要等 12.7 ms；但 REALTIME 的 CUDA 正常時已經夠快，先不改寫。
   2.1.199 起停頓降級時會自動記下開機多久與開機以來的顯示驅動錯誤（`[VIPLE-VR-GPU-STATE]`），一天內有錯誤就在 log 建議重開機。差：遇到一次後重開機、同一款再跑一場；確定有效再把提示放到主機的常駐圖示通知（`system_tray.cpp` 已有 `show_tray_balloon_owned`）。
-- **顯示卡吃滿時少排一幀** — 吃滿時從畫好到送出要排約 2 幀。單顯卡（runtime 自己擷取）的程式已在：host 的 `runtime.conf` 設 `wait_capture_fence=1`，`xrWaitFrame` 會等第 k−2 幀的擷取 fence，
-  最多一個週期、連續逾時 3 次就停用，預設關（規則在 `viple_xr_capture_wait.h`）。差：上頭盔開、關各一場，client `echoAge p50` 34～37 → 約 27 ms、幀率不降、算圖比例沒有因此升階，才改成預設開。
+- **顯示卡吃滿時少排一幀（§VR-CAP-WAIT）** — 見 C 節場次清單場次 2；上頭盔開、關各一場再決定要不要預設開。
   雙顯卡：layer 已經匯出兩張卡的 fence 完成狀態（2.1.200）。差：runtime 讀它來等，單顯卡那邊確定有效再接。
 - **layer 等格子的迴圈在 Windows 會空轉** — 12-24 查清楚：Windows 的 `usleep(20)` 其實是 `Sleep(0)`，所以等多久就忙多久；反過來高解析度計時器最短也要約 0.5 ms，換過去會更慢，不能換。
   每場結束時 layer log 的 `brec … drain_ms= submit_wait_ms=` 就是總等待時間，除以幀數超過 0.1 ms 才值得改成事件喚醒。計算差異區域不用再試外接矩形（離線量過省不到）。
@@ -47,7 +46,7 @@
   驗 AMF、QSV、VAAPI、Vulkan、軟體編碼、中途調碼率、VR 的 CUDA 編碼與 570～609 的舊驅動；切換後 `CLAUDE.md` 的固定版本要改。
 
 - **整批送出影像封包（`vr_multilink_uso`）** — 每張省約 0.4 ms CPU。12-24 頭盔兩條連線 VR：開 3 場、關 2 場都零遺失、`usoFallback=0`，畫面年齡（`echoAge p50`）都是約 15 ms，看不出差別。預設先維持關。差：2D 多連線開、關各一場；都一樣就改成預設開。
-- **有些頭盔場次從頭到尾動作到畫面多一格（待頭盔實測）** — 同樣設定，MTP 有時約 48 ms、有時約 55 ms（差一格 6.94 ms）。12-24 對照四場：到解碼完成為止兩群一樣，差的一格在解碼之後；最可能是頭盔端的緩衝多排了一張，舊的「跳掉一張」規則只要偶爾一張稍晚到就重新數，整場都跳不掉。2.1.205 改成看比例（離線模擬：同樣的抖動，舊規則整場不跳、新規則 3 秒後跳一張且沒有重複）。舊 log 分不出落後一張還是兩張，所以還沒有直接證實；頭盔回來後看 `[VIPLE-VR-BUFFER]` 的 `lag2`、`shed`，以及 `[VIPLE-VR-MTP10]` 行尾的五段（`g2l` 高的那群是否多一格）。
+- **有些頭盔場次從頭到尾動作到畫面多一格（待頭盔實測）** — 見 C 節場次清單場次 1。
 - **CUDA 編碼等待時忙等（VR）** — 改成讓出 CPU 每次多約 0.07 ms；要頭盔場次比過再決定。
 - **瀏覽器閘道的短等待 1500 → 700 微秒** — 離線量過：實際間隔 1.99 → 1.14 ms，連續等待時 CPU 0.6% → 1.1%。要實機在來回 5 ms 內、沒有掉包時看得出畫面更順才改。
 - **瀏覽器相容版：Firefox 57 沒走直連時掉張** — 走 WebRTC 很順（開發機 720p：2.5 秒換過去、每秒 59 張、0 掉張）。直連打不通、退回 MSE 時仍有一半以上的張數來不及顯示，程式會自動降到 30、20 張。
@@ -69,7 +68,7 @@
 
 - **頭盔 SteamVR 合成器偶爾被看門狗中止** — 12-20～12-21 共 7 次，12-22、12-23、12-24 各一次有完整訊息，三次都在我們的程式結束後約 5～6 秒（12-24 是當晚連跑 8 場無人場次的最後一場）。時間線：我們的場次結束、從 Scene 轉成 Instance 的同一刻，合成器進 `InitCVPOpticalFlow` 等光流硬體，5.07 秒沒回應就中止；面板一直是 144 Hz，我們沒有改更新率。
   這次更嚴重：SteamVR 重啟後 gamescope 每秒當掉一次（`rendervulkan.cpp:2238` 建貼圖的斷言），手動重啟服務沒有用；約 8 分鐘後合成器又被中止（SIGXCPU）、SteamVR 再重啟一次才恢復，不必重開機。每場結束都走同一步而多半正常，所以是頭盔系統的偶發問題。2.1.205 起結束前先送 3 張空畫面、確認顯示卡做完才要求結束（最多 150 ms），並先收 OpenXR 再收 Vulkan；每場一行 `[VIPLE-XR-EXIT]`。平常使用就會累積場次，再發生時拿那一行跟正常的比；已回報 Valve：https://github.com/ValveSoftware/SteamVR-for-Linux/issues/1141，等回覆。
-- **單顯卡補幀：細線斷續** — 桌面中線已改（2.1.188）；球網上緣這種淡色細線 2.1.205 改用 1/4 格重找（離線：向量正確率 23% → 41%、斷裂 66% → 53%，還沒有完全好）。驗：配戴時看球網上緣與桌面中線；主機向量的 GPU 時間增加要小於 0.15 ms。
+- **單顯卡補幀：細線斷續** — 見 C 節場次清單場次 1。
 - **VR 啟動時間剩下能省的** — 點遊戲到能玩約 10 秒，主要是主機起遊戲 6.4～7 秒（Steam 步驟與遊戲自己載入，改不了）。介面與串流改成同一行程還能省約 1 秒，
   但要拿掉子行程隔離，風險高、排後面。
 
@@ -90,7 +89,7 @@
 ### 2.1.204 這一批
 
 - **掃描 VR 遊戲不擋開場** — 換版後先開遊戲、背景再掃，下一場沿用，已在 CachyOS 驗過。差：從沒掃過的遊戲第一次仍會先掃，看 `bytes=` 與 `scanMs`；Windows 主機要換一款需要轉換層的遊戲。
-- **遊戲剛好在更新就等它** — Steam 拒絕啟動時，還有更新沒完就通知頭盔並等，完成後重送一次。驗：Steam 有待更新的 VR 遊戲時從頭盔開，log 有 `while it is updating` 與 `finished updating the game`；等的時候按停止要馬上結束。
+- **遊戲剛好在更新就等它** — 見 C 節場次清單場次 4。
 - **瀏覽器走直連時弱的裝置會自動降** — 驗：弱的裝置看主機 log 的 `quality down`；強的裝置與掉包時不可以出現。
 - **Android 請主機打回直連會照規則重試** — 驗：Android 走 Tailscale 中繼開場，logcat 的 `host punch` 每 3 秒一次、直連後停。
 
@@ -101,10 +100,9 @@
 - **內容更新慢不再當成主機供幀不足** — 判斷規則有離線測試（`low_recv_two_min`）。差實機：靜止桌面連 Linux 主機 2 分鐘是 `cause=CONTENT_SLOW`、不跳提示；主機編碼真的跟不上時仍是 `SERVER_LIMITED`。
 - **主機關閉每一步都有期限（LD-018）** — 常駐圖示結束、服務停止、串流中停止：`[VIPLE-SHUTDOWN] step=` 走到 `locals-teardown`，結束後不會自己再起來。
 - **要求的解析度沒有時改用同比例的較大模式** — 選擇規則有離線測試（`display_mode_pick_extra`）。差實機：要 1280x720 時主機真的改成 1600x900 或 1920x1080（`[VIPLE-RES]`）。
-- **VR 介面與桌面串流的鍵盤可以拖（§XR-KBD-DRAG）** — 配戴時抓鍵盤下方白條拖動，關掉再開還在原位，重置視角才回來。
-- **頭盔沿用上次的解碼器探測（§DEC-PROBE-STORE）** — 第二場起有 `HARDWARE from a previous session, not probed`，開場時間變短；更新系統映像後會重新探測。
-- **先畫進中間貼圖的遊戲分給一張卡（§EYE-INTER，2.1.196 起預設開）** — Linux 主機 19 款各一場零猜錯，保齡球分工 85～95%。差：遊玩中的畫面、VR 中進出選單、Windows 主機的雙顯卡跑幾款
-  （`wrong`、`not-covered` 都是 0、fps 不降）；Moss 標題畫面分工只有 0.6%（開與關都一樣），進關卡再量一次。Tilt Brush 沒裝、沒量。
+- **VR 介面與桌面串流的鍵盤可以拖（§XR-KBD-DRAG）** — 見 C 節場次清單場次 1。
+- **頭盔沿用上次的解碼器探測（§DEC-PROBE-STORE）** — 見 C 節場次清單場次 1。
+- **先畫進中間貼圖的遊戲分給一張卡（§EYE-INTER，2.1.196 起預設開）** — 見 C 節場次清單場次 2、3。
 
 ### 2.1.200 這一批
 
@@ -116,7 +114,7 @@
 - **主機閒置省電與清單快取** — 沒有場次時主機 CPU 接近 0；分享資料夾新增、刪除、改名後重新整理馬上看得到，正在寫的檔大小會更新；.vob 與 .mpg 播得出來。
 - **主機影片縮圖留在記憶體** — 同一部片第二次要縮圖不到 5 ms；換掉檔案後縮圖會更新。
 - **Android 省電與少配置記憶體** — 開補幀 5 分鐘沒有錯亂的畫面；接藍牙與 USB 手把閒置 1 分鐘後第一下就有反應。
-- **頭盔四條 swapchain 與主迴圈等待** — 補幀來回切換 10 次不漏格、不閃；介面與控制器反應跟以前一樣，接 SDL 手把時也一樣；待機 CPU 下降。
+- **頭盔四條 swapchain 與主迴圈等待** — 見 C 節場次清單場次 1。
 - **影片模式的主機憑證（OpenSSL 4 也能用）** — 配對過的主機播得出來；換過憑證的主機要被拒絕。
 
 ### 2.1.199 這一批
@@ -149,8 +147,8 @@
 - **相容版網頁：沒有 MediaSource 的舊 iPhone** — 改成直接走 WebRTC（Firefox 拿掉 MediaSource 模擬過：每秒 59 張、斷線 1.5 秒接回）。差：真的 iPhone（iOS 13～16）開一場，聲音與觸控都要試。
 - **主頁面跟不上時自動降張數與大小** — 只有單元測試。差：弱的裝置（車機、舊平板）看主機 log 的 `quality down fps=`；強的裝置與收訊差的時候不可以出現。
 - **Android 只能走中繼的主機** — 手機用行動網路：第一輪失敗就找到主機，能開遊戲、從清單結束遊戲；遊戲頁不等帳號清單就出現。
-- **主機協力補幀沒驗到的（§FRUC-ONE）** — 中途收不到向量（要 Linux 主機）；串流中切換全螢幕與換螢幕；頭盔的 2D 桌面；桌面與 Android 走中繼開場；Android 的 HDR；
-  Linux client 全部（CachyOS、AMD 筆電）；頭盔 VR 半速補幀要跟以前一樣。補不了時一律看 `[VIPLE-FRUC-SRV]` 的 `reason=`，並且收到完整幀率。
+- **主機協力補幀沒驗到的（§FRUC-ONE）** — 中途收不到向量（要 Linux 主機）；串流中切換全螢幕與換螢幕；桌面與 Android 走中繼開場；Android 的 HDR；
+  Linux client 全部（CachyOS、AMD 筆電）。頭盔的 2D 桌面與 VR 半速補幀見 C 節場次清單場次 1、3。補不了時一律看 `[VIPLE-FRUC-SRV]` 的 `reason=`，並且收到完整幀率。
 
 ### 2.1.196 這一批（第二輪全程式審查的修正）
 
@@ -158,7 +156,7 @@
   `[rtc] sound goes over RTP`、`[page] shown=` 57 以上、`missed=` 接近 0、`alost=` 與 `underruns=` 不一直增加；卡過一下之後 `target=` 要跟著 `late=` 降回來；停車、訊號好時操作延遲不可以比以前長；連續 10 分鐘解碼不停住。
 - **瀏覽器：線路太窄時張數減半、直連自動重試** — 弱訊號時 `[rate] 60 -> 30 fps` 且主機 `reconfigured in place`，恢復後升回來；線路好的 90／120 張不可以出現減半。換基地台後約 1 秒重試直連。
 - **瀏覽器：顯示節拍與直連記憶** — 90、120、165 Hz 螢幕與 50 Hz＋補幀的 `shown=`、`hz=`；補幀停在桌面 5 分鐘 `empty<5`；直連重接後幾秒內回到原本的碼率；`key frame … ms after asking` 沒有刻意延後時 <100 ms。
-- **主機比 client 舊的提醒與 Android 版號** — 桌面與 Android 驗過。差：頭盔主機清單的標記與說明。
+- **主機比 client 舊的提醒與 Android 版號** — 桌面與 Android 已驗；頭盔主機清單的標記與說明見 C 節場次清單場次 5。
 - **取消配對會結束那台裝置的串流** — 裝置約 1 秒內結束、它開的 Steam 遊戲會關（別人在用的不關）；開場途中停用後，別台馬上能連。
 - **輕微掉包不再大幅降碼、ENet 不再節流** — `Control message took over 10 ms` 變 0、`[VIPLE-INPUT10] over20ms=0`；`[VIPLE-FEC]` 在輕微掉包時停在幾 %（節流關掉後保護比例會升得更高更久，流量約多 16%）。
 - **經中繼開場與馬上再開** — 交握 1 秒內、10 秒後退出再開連得上（wss、ws、舊版 client）。
@@ -190,7 +188,7 @@
 - **驗證器 App 配對瀏覽器（規格第 3 節）** — 設定、用 6 位數配對、檔案權限（只有 SYSTEM 與管理員）、重啟服務後檔案還在都驗過（Windows 主機）。
   差：重啟後再用 6 位數配對一次；同一組數字用第二次要被拒；手機與車機跳數字鍵盤；相容版頁面用 6 位數配對。
 - **自動接回改試主機的所有已知位址（頭盔平面串流、Android）** — 桌面 client 驗過（區網被擋 5.5 秒後改走 Tailscale 位址接回）。Android：串流 30 秒以上後從家用 Wi-Fi 換到手機熱點（Tailscale 開著）；
-  經中繼的場次、螢幕逾時設 15 秒、選檔畫面開著時斷線。頭盔的平面串流做一次。
+  經中繼的場次、螢幕逾時設 15 秒、選檔畫面開著時斷線。頭盔的平面串流見 C 節場次清單場次 3。
 - **Android 音訊重建失敗後會再試** — 串流中重啟 audioserver，聲音要恢復。
 - **KMS 游標、portal 換格式** — 接兩台螢幕時游標移到另一台，client 不會誤鎖滑鼠。
 
@@ -206,10 +204,9 @@
   切到別的 App 10 秒與 2 分鐘再回來要自動接回、不黑畫面。
 
 ### 2.1.188 這一批
-- **轉場時隨機顯示操作說明（§TIPS）** — 頭盔從「啟動中」遮罩到載入畫面同一條驗過。差：讀得完、遊戲出現後會收掉；雙顯卡過場右下角的字不擋畫面；
-  手機接鍵盤、接手把時列的內容對；Quest 沉浸式畫面看不看得到 Toast。
+- **轉場時隨機顯示操作說明（§TIPS）** — 頭盔的啟動畫面說明見 C 節場次清單場次 1。差：手機接鍵盤、接手把時列的內容對；Quest 沉浸式畫面看不看得到 Toast。
 - **補幀細線（§VR-SYNTH-LINE）** — 桌球左右移動頭看桌面中線與球網；揮拍時看手旁的背景有沒有被帶著走。
-- **AV1 掉包後不送關鍵幀就恢復（§VR-AV1-RFI，預設關）** — `vr_av1_recovery = rfi_hold` 跑真頭盔加注入丟包，跟預設比凍結長度與畫質。
+- **AV1 掉包後不送關鍵幀就恢復（§VR-AV1-RFI，預設關）** — 見 C 節場次清單場次 1。
 
 ### 瀏覽器串流（§BROWSER）
 - **桌面項目裡的遊戲自動鎖滑鼠（2.1.188，§BROWSER-CURSOR）** — Windows 主機開 Desktop、瀏覽器用視窗模式，自己開一款視窗遊戲：點畫面會鎖，
@@ -221,57 +218,89 @@
   （換幾種混合方式離線比過，沒有比現在好的，所以沒改混合本身）。
 - **車上還沒看的** — 自動碼率、補幀（`[page] blend ok|off`）、斷網後退出、手把直接接車。
 
-### 頭盔＋Windows 主機
-- **Linux 平面串流的原生 NVENC（2.1.123）** — H.264、HEVC、10-bit、HDR（BT.2020／PQ）的畫面都對，向量在編碼期間取好。差：AV1（測試機的卡不支援）；差網路下中途調碼率不送關鍵幀；開不起來時退回 FFmpeg。
-- **縮圖與轉檔只讀驗證過的檔案（2.1.123）** — Windows 主機的縮圖、轉檔、跳轉與換回原檔都正常，指到外面的連結擋下。Linux 主機也驗過。差：分享資料夾在網路磁碟時的縮圖與轉檔。
-- **上一場晚開的遊戲帶起 SteamVR，下一場不再退成單顯卡（2.1.114）** — 開場前先收掉它；使用者自己開的 SteamVR 不動。要 Steam 正在更新遊戲時退出才碰得到，兩次刻意提早結束都沒重現。驗：log 有 `steamvr left over from an earlier launch: stopped` 且維持雙顯卡。
-- **Android 眼鏡 VR 場次顯示主機的提示（2.1.118）** — 只有 `vr_emulate` 與眼鏡場次收得到（平面場次主機不送）。驗：讓主機送一則提示，畫面跳出文字；結束時不當掉。
-- **頭盔狀態面板說出不順的原因（§VR-HUD，2.1.117）** — 正常、丟包、主機變慢、頭盔處理不及都在頭盔上判對。差：配戴時看得懂、不擋視線。
-- **Steam 卡在沒人回應的對話框之後自己恢復（§VR-HOLD-STALE，2.1.81）** — 帳號被別台機器佔用的對話框留著，Steam 之後就不處理新的啟動；下一次啟動 20 秒沒反應時會把 Steam 重開一次再送（只做 Windows）。
-  差：真的卡住時的恢復（要另一台用同一個帳號開著遊戲）；重開途中從頭盔取消。
-- **Steam 載入著 VR runtime 檔時的自我更新（2.1.107／2.1.112）** — 只有 Steam 用戶端佔用時改成就地替換，其他行程佔用就中止並回滾（兩種都在主機上跑過）。差：2.1.112 改用 Restart Manager 查佔用者之後，「真的是 Steam 佔用」還沒遇到；NSIS 安裝程式遇到同樣情況。
-- **重啟遊戲的空檔不再觸發半速（§VR-RATE-AUTO，2.1.102）** — 真頭盔注入重現過：退回單顯卡後維持 144 Hz。重啟期間頭盔不提出降速、重啟完成後主機改回全速也都驗了。差：配戴確認。
-- **頭盔效能資訊常駐、固定在視野中下方（§VR-HUD，2.1.102）** — 設定開著就一直顯示（資料舊了保留最後一筆並標示、系統提示短暫出現不消失、貼圖上傳失敗會持續重試），位置改成頭部鎖定、水平正中、往下約 13.5 度、距離 1.8 m。差配戴確認：位置與字的大小是否合適、是否擋到球桌。
-- **相位鎖定的估相位方法（§VR-LATCH-CENTER，2.1.79）** — 兩台主機、單雙顯卡、全速與半速都量過，晚到大幅減少（雙顯卡全速持平）。差：配戴感受。
+### 戴上頭盔的場次清單
 
-- **Windows 雙顯卡時遊戲裡的影片不見（§VR-DXVK-SHARE）** — 自建 DXVK 2.1.69 起隨主機出貨；Pixel Dungeon VR 的影片兩眼都看得到了。差：PowerBeatsVR 進到有影片的畫面；CarX 的影片（要使用者自己開）。
-  兩款都正常後，把它們的自動分眼從「只有 Linux」改成兩個平台。
-- **執行中核對第二張卡有沒有畫錯（§DUAL-VERIFY）** — 只記 log 並提示。跑過的遊戲都沒有誤判，注入的錯誤都判對哪張卡。差：各款遊戲多收資料（要是 `same`／`converged`），再調 `viple_layer_verify.h` 的門檻。
-- **單顯卡 VR 預設用 AV1（§VR-AV1-DEFAULT）** — 差兩種退回：2.0.417 的舊頭盔 client 應照舊用 HEVC；AV1 臨時不能用時應退 HEVC 而不是回 400。看 log 的 `av1 mode=auto` 與 `codec=`。（10-bit 走 HEVC Main10 那條在頭盔上驗不到：它的解碼器只輸出 8-bit，會改用 8-bit 並在 log 說明。）
-- **一卡一眼開擷取失敗時重試** — 重試成功、重試用完放棄都已驗（12-22 真頭盔＋2.1.107 再跑一次重試成功）；畫面尺寸一直變的場次也沒有卡住（最長一幀 14 ms）。差：重試中途收場要能打斷、socket 重試。
-- **runtime 單卡路徑的擷取環重建上限（§VR-XR-RING）** — 驗：開一款動態解析度的 VR 遊戲，log 裡重建次數有上限（前 2 次立即，之後每 10 秒最多一次）、沒有連續黑畫面。
-- **遊戲離開 VR 後卡住的通知（§VR-GAME-STUCK-NOTIFY）** — 主機強制關掉卡住的遊戲時，client 要顯示「遊戲沒有正常關閉，已幫你關掉」。差：Steam Frame 頭盔上實際顯示；桌球從選單正常離開時不可觸發（只驗過強制結束）。
-- **頭盔熱點頻道固定（§VR-HOTSPOT-CH-STABLE-1214）** — 頭盔腳本改寫穩定的熱點頻道；頭盔版本建好後，看熱點頻道在 Windows 與 Linux 主機上的行為。
-- **主機過載時的擷取健康判斷（§VR-RUNTIME-HEALTH）** — Windows 主機的 SteamVR 路徑會記錄擷取過載；一般場次 5 分鐘沒有誤觸。差：真的過載時有沒有觸發。
-- **client 審查修正：頭盔（§REVIEW-1215）** — 正常場次沒有出現 `[VIPLE-XR-WATCHDOG]`（106 場）。差：更新率還原標記讀到一半出錯不誤刪、影片模式換畫質途中結束時的續播位置。
-- **遊戲選單捲動的抖動（§VR-SHELL-SMOOTH，2.1.158）** — 搖桿捲動、按住扳機拖動、放開後滑行，頭盔上量到的重複格都是 0%、每格位移一致。差：實際戴著捲遊戲頁與設定頁；還覺得抖就看 `[VIPLE-SHELL-SCROLL]` 的 `repeat` 與 `jerk`。
-- **VR 介面看不到時停止重畫（§VR-SHELL-VIS）** — 介面在視野外或系統不要畫持續 1 秒就停，看得到立刻恢復並補最新一張。驗：真頭盔開 VR 介面（PCVR 場次不經過這個介面，模擬也看不到），看 `[VIPLE-SHELL-VIS]`。
-- **VR 虛擬鍵盤的 Caps 與數字頁** — 頭盔上實際按一次。「連線太慢」對話框（取消、變快後自動開始）與只上傳變動的部分都已驗。
-- **頭盔桌面串流與影片模式** — 驗：桌面串流「自動」解析度；用主機名稱連線時會用 VPN 位址。
-- **頭盔安裝程式只動自己建的 Steam 捷徑（§SHORTCUT-OWN）** — 驗：頭盔上另放一個指向同一啟動器的捷徑，更新一次，那個捷徑不可改變。
-- **雙顯卡的主機向量（§VR-DUAL-MV）** — 與頭盔自己估的比畫質（含分塊、左右眼交界），並和 `vr_fruc_srv = disabled` 同場對照編碼時間。
-- **雙顯卡的平面層：Vulkan 遊戲（§DUAL-QUAD）** — 跑一款 Vulkan 遊戲看 `[VIPLE-XR-QUAD]` 的 `other layers`，再決定要不要畫圓柱與天空盒。
-- **擷取影像開場先建好（§DUAL-RING-EARLY）與留給驅動層的顯示記憶體（§DUAL-VRAM-RESERVE）** — Windows 主機六款遊戲都驗過。差：遊戲用的尺寸跟主機給的不同時退回縮放（`ones made ahead and scaling`）；換尺寸時沿用舊的（All-In-One Sports VR 進到比賽場景）；Linux 主機。
-- **VR 遊戲卡在主機桌面時提示（§VR-GAME-NOT-IN-VR）** — 已驗（2.1.73，PixARK 走 SteamVR 路徑、200 秒內沒進 VR）：server 在 90 與 151 秒各送一次、頭盔兩次都顯示提示。
-  還沒驗：第三次（約 210 秒）之後不再提示；照提示結束串流後遊戲約 10 秒內關掉；主機開著 SteamVR Home 時照樣提示；VR 中結束後 5 秒內重開同一款，之後停在桌面仍會提示。
-  PixARK 這一場為什麼沒進 VR 還沒看（以前是先顯示標題畫面再進）；Rise of the Tomb Raider 同樣設定下 55 秒就進了 VR、沒有提示，符合預期。
-- **Steam 更新遊戲時繼續等（§VR-STEAM-BUSY）** — 驗：挑一款有待更新的遊戲從頭盔開，超過 180 秒不放棄、頭盔顯示「Steam 正在更新這款遊戲」（上限 20 分鐘）。
-- **場次結束後才開起來的遊戲：Windows（§VR-LAUNCH-LEFTOVER）** — 驗：SteamVR 沒開時開一款要更新或要處理著色器的遊戲，準備途中結束；遊戲起來後被關掉，log 依序有
-  `leftover launch: … watching for up to 20 min`、`started after the session ended - stopped it`、`quit the SteamVR it started`；等待期間開新場次時 SteamVR 不被關（`quit-settle … aborted`）。
-- **主機自己加黑邊時協力補幀的向量對不齊（§FLAT-MV-LAYOUT，2.1.77）** — 補格與轉正有離線測試（`flat_mv_layout_todo`，含 1920x1200 送成 1600x1500）。差：肉眼看補幀畫面的上下（或左右）邊緣不會扯開；螢幕有旋轉的情況。
+同一場能一起做完的放一起；每項寫做什麼、看哪行 log、什麼數字算過。有準備條件的先準備。
 
-### 頭盔＋CachyOS 主機
+#### 場次 1：頭盔＋Windows 主機，雙顯卡桌球（正常一場，再做退回單顯卡一場；先準備 `vr_fruc_srv` 開／關各一場，並把桌球與 SteamVR 開好）
+- 先打一場正常桌球：`[VIPLE-VR-BUFFER]` 10s 的 `lag2`、`shed` 與 `[VIPLE-VR-MTP10]` 行尾 `seg p50 … g2l` 要對得上，`shed` 不會一直增加、`g2l` 偏高的那幾段不是每張都多一格，動作不再一直多一格（2.1.205）。
+- 退回單顯卡後看球網上緣與桌面中線：`[VIPLE-FRUC-SRV]` server 10s 的 `gpu_ms` 增加小於 0.15 ms，淡色細線不中斷（2.1.205；CachyOS 的單顯卡場次也同看一次）。
+- 戴著打 15 分鐘桌球：半速補幀順不順、手把與球拍跟不跟手、拋球、開場物件不閃；中途拿下頭盔 20 秒再戴回；卡死看 `[VIPLE-WD]`，兩眼錯位看 `one_eye_jumps` 與 `[VIPLE-DUAL-TAINT]`。
+- 遊戲中刻意讓畫面卡一下：頭盔狀態面板的原因列與 `[VIPLE-VR-HUD]` 的 `cause=` 要判對 `normal`、`host-slow`、`link-bad`、`headset-slow`，且不擋視線。
+- 低頭看下方狀態面板與 Steam 主畫面：位置在水平正中、俯角約 13.5°、距離 1.8 m，`[VIPLE-VR-HUD]` 欄位正常，字看得清楚、不擋球桌。
+- 同一場讓遊戲退回單顯卡重啟：重啟期間 `[VIPLE-VR-RATE]` 不出現自動降半速（沒有 `request div=2`），完成後維持 144 Hz，配戴不覺得頓。
+- 打完整場看 `[VIPLE-VR-LATCH]` 的 `controller mode=v2 targetPct=55 est=median` 與 `[VIPLE-VR-MTP10]`：晚到比例比 2.1.79 低（2.1.81 量到單卡全速 0.2～1.7%、雙卡半速 10～14%），配戴平順。
+- 捲遊戲頁與設定頁：每段捲動結束的 `[VIPLE-SHELL-SCROLL]` 要 `repeat` 接近 0%、`jerk` 小，沒有跳格感。
+- 看介面時把頭轉開或離開前景 1 秒：`[VIPLE-SHELL-VIS]` 印出 `UI panel not visible - UI redraw paused`，看回來立刻有畫面並補最新一張。
+- 用控制器開虛擬鍵盤，按 Caps 和 123 頁，各按一個字母與數字：主機收到的大小寫與 `VK_NUMPAD0`～`VK_NUMPAD9` 正確，關掉重開回到小寫 QWERTY（畫面與主機輸入為準，無專用 log）。
+- 串流中開虛擬鍵盤拖到別處、關掉再開，正常結束後再開一場：log 依序有 `[VIPLE-VR-KBD]` 的 `keyboard placed at the remembered spot` 與 `keyboard position saved`。
+- 正常結束再開第二場：第二場起 `[VIPLE-DEC-PROBE]` 要印 `HARDWARE from a previous session, not probed`，開場比第一場短。
+- 補幀來回切換 10 次：畫面不漏格、不閃，介面與控制器（含 SDL 手把）反應正常，接 SDL 手把待機 CPU 下降（無專用 log）。
+- 和 `vr_fruc_srv = disabled` 各打一場同款桌球：畫面分塊與左右眼交界不比舊版差，`[VIPLE-FRUC-SRV]` server 10s 的 `gpu_ms`／`cpu_ms` 沒有增加。
+- 第一次開同一款桌球約 80 秒量完注視點分塊，下一次再開同一款才會啟用：`[VIPLE-VR-RSCALE]` launch 行有 `foveation needs a larger render; it is raised at the next launch`，下一場 `[VIPLE-VR-FOVEA] tiles:` 出現；一卡一眼與單顯卡各看一次，接縫與跟隨正常。
+- 單顯卡桌球用 AV1 丟包：`[VIPLE-VR-LOSS] hold end: IDR … after N ms` 最長小於 80 ms，算圖不大於串流時 `[VIPLE-VR-FOVEA] foveation off` 有出現，關鍵幀加大後定格沒有變多（變差就把 VBV 改回 1.5 幀）。
+- 把 `vr_av1_recovery` 設成 `rfi_hold` 再跑真頭盔並注入丟包：跟預設比，`[VIPLE-VR-LOSS] hold end` 的凍結時間與畫質不變差。
+- 半速補幀開著玩 VR 場次：`[VIPLE-FRUC-SRV]` 有送向量、收到完整幀率，補不了時看 `reason=` 且不卡住。
+- 啟動時的 `[VIPLE-TIP] headset loading screen: tip=…` 說明讀得完、遊戲出現後收掉；雙顯卡過場右下角的字不擋畫面。
+- 正常場次不可出現 `[VIPLE-XR-WATCHDOG]`；更新率還原標記讀到一半出錯不可誤刪（正常配戴無法重現，只在頭盔儲存讀取出錯時看）。
 
-- **有反作弊的遊戲在 Linux 上「自動」要用一張卡（§AUTO-ALL）** — 沒有反作弊的清單外遊戲已驗會選兩張。
-- **雙顯卡的平面層（§DUAL-QUAD）** — Linux 主機跑一款有遊戲內選單面板的遊戲，兩眼都要看得到。
-- **場次結束後才開起來的遊戲、閒置的 SteamVR：Linux（§VR-LAUNCH-LEFTOVER／§VR-GUARD-IDLE-STEAMVR）** — 驗：①在 Steam 處理著色器快取時結束場次，遊戲起來後被關掉（`stopped it`）、下一場正常；
-  ②先關掉 Steam 再從頭盔開（Steam 被這次啟動帶起來）也要登記監看，不可印 `Steam was restarted during the session`；③跳授權的遊戲在主機按接受、頭盔接回、遊戲接上前結束，也要登記；
-  ④收場途中另一台裝置開同一款，舊場次印 `the same title was launched again … not watching`，新的遊戲不被關；⑤桌面開著 SteamVR、沒接頭盔時開場，約 3 秒後 `closed it` 並正常開始；
-  別的頭盔真的在用（行程名 `vrcompositor.re`）時立刻回報、SteamVR 不被關。
-- **外網 VR 碼率爬回來（§VR-ABR-WAN-CLIMB）** — 持續丟包時會自己往上爬。差：補包次數擋住回升時往上試的那一段，主機 log 要有 `ramp reason=hitch-try`、`hitch try passed`（要丟包少但補包頻繁的線路）。
-- **影片播放器緩衝與說明（§VR-PLAYER-BUF）** — 連線比影片慢時存夠再播，音軌缺口補靜音。頭盔經外網播 12 Mbps 以上的片（含 180°／360°），看畫面下緣的說明、跳轉照舊快、音軌有缺口的檔影音一致。
-- **各平台掉到 Tailscale 中繼時打回直連（2.1.203）** — 瀏覽器連著時由主機替它打洞；Android 開場前請主機先打（`[VIPLE-TS-PATH] host punch ->`）；Windows 版找得到裝在別處的 Tailscale。差：在外面的網路真的掉到中繼一次，看主機 log 有 `relay -> direct`。
-- **外網走 Tailscale 中繼時自動打洞回直連（§TS-ALWAYS）** — 沒有串流、只開著主機清單或看影片時掉到中繼，看會不會自己回到直連。打不通的線路本來就只能走中繼。
+#### 場次 2：頭盔＋CachyOS 主機，VR 與平面各一場（先準備 `wait_capture_fence=1` 與 `=0` 各一場、桌球、一卡一眼與反作弊遊戲、一款有選單面板的 Vulkan 遊戲）
+- 主機 runtime 開 `wait_capture_fence=1` 與關各開一場單顯卡桌球：開著時 client `[VIPLE-VR-FRAME]` 10s 的 `echoAge p50` 由 34～37 降到約 27 ms、幀率不降、算圖比例沒有因此升階，連續逾時 3 次會自動停用（runtime 統計行 `wait_off=` 看得出來）。
+- 平面串流用 NVIDIA 卡跑 H.264、HEVC、10-bit、HDR：`[VIPLE-FLAT-NVENC] path=native reason=ok`，向量有送；AV1 不支援時照規則退回、差網路中途調碼率不送關鍵幀、開不起來時退回 `path=ffmpeg`。
+- 一卡一眼場次讓擷取 socket／NVENC 第一次失敗或中途收場：`[VIPLE-VR-LINUX] capture socket failed … retrying in … ms` 與 `[VIPLE-VR-DUAL] opening the two encoders failed … retrying in … ms` 的退避次數有限（socket 最多再試 5 次、NVENC 最多再試 3 次），中途停止 50 ms 內結束且不再重試。
+- 有反作弊的遊戲用「自動」開場：`[VIPLE-VR-COMPAT] anti-cheat scan … result=found` 與 `[VIPLE-VR-DUAL] decision single … reason=the game ships anti-cheat; automatic does not load the dual-GPU layer into it`，只選一張卡、沒有雙卡。
+- 雙顯卡跑一款有遊戲內選單面板的 Vulkan 遊戲：兩眼都看得到面板，`[VIPLE-XR-QUAD]` 的 `other layers` 有列到那層，layer 的 `[VIPLE-DUAL-QUAD] quad layers drawn into both eyes` 有出現。
+- 在 Steam 處理著色器快取時結束場次：遊戲起來後被關掉，log 有 `[VIPLE-VR-ORCH] leftover launch: … started after the session ended - stopped it`，下一場正常。
+- 先關掉 Steam 再從頭盔開（Steam 被這次啟動帶起來）：要登記監看，不可印 `Steam was restarted during the session`。
+- 跳授權的遊戲在主機按接受、頭盔接回、遊戲接上前結束：也要登記監看。
+- 收場途中另一台裝置開同一款：舊場次印 `the same title was launched again … not watching`，新的遊戲不被關。
+- 桌面開著 SteamVR、沒接頭盔時開場：約 3 秒後印 `[VIPLE-VR-GUARD] SteamVR was open on this computer without a headset - closed it to start this session` 並正常開始；真有別的頭盔（行程名 `vrcompositor.re`）在用時要印 `another headset is using SteamVR` 且不關 SteamVR。
+- 同一台 CachyOS 主機也跑尺寸沿用與預建環：`[VIPLE-DUAL-RING] … ones made ahead and scaling` 或 `keeping the … ones and scaling` 出現，沒有配置失敗。
+- Linux 主機 19 款先畫進中間貼圖的遊戲已零猜錯、保齡球分工 85～95%；戴著玩幾款並進出 VR 選單：`[VIPLE-DUAL-INTER]` 的 `wrong=0`、`cut` 行的 `not-covered=0`、fps 不降；Moss 進關卡再量分工（標題畫面只有 0.6%），Tilt Brush 裝好也同看。
+- CachyOS 白名單 16 款各戴一次：看進到關卡後的幀率與配戴感受（之前 5 分鐘多半停在開場或選單）。
+
+#### 場次 3：頭盔＋Windows 主機，其他遊戲、桌面串流與影片（先準備雙顯卡、PowerBeatsVR／CarX／一款動態解析度遊戲／一款 Vulkan 遊戲／All-In-One Sports VR／PixARK、網路磁碟分享資料夾、家裡轉接器兩條連線）
+- PowerBeatsVR 進有影片的畫面、CarX 開影片各一次：兩眼都看得到影片，`[VIPLE-VR-DXVK] shared textures` 的 `open failed=0`、遊戲的 `d3d11.log` 沒有 `OpenSharedResource` 失敗。
+- 多跑幾款遊戲收 `[VIPLE-DUAL-VERIFY]`：`result=` 以 `same`、`converged` 為主；注入 `badeye` 仍要得到 `result=second GPU wrong`，再依數字調第二張卡核對的門檻。
+- 用 2.0.417 舊頭盔 client 開一場：`[VIPLE-VR-SESSION]` 得到 `codec=hevc`；把 AV1 關掉或換不能用 AV1 的卡再開一場，也要得到 HEVC 而不是 400，log 有 `av1 mode=auto` 與 `codec=`。
+- 開一款動態解析度的 VR 遊戲：`[VIPLE-XR-CAP] 擷取環重建（第 N 次…）` 有上限（前 2 次立即、之後每 10 秒最多一次），沒有連續黑畫面。
+- 用吃滿顯示卡的遊戲讓擷取變慢：`[VIPLE-VR-CAP] overload on`（SteamVR 路徑）或 `[VIPLE-VR-CAP] runtime 10s: … overload=1`（runtime 路徑）要設起來，結束負載後幾秒內變回 `overload off`／`overload=0`；一般場次 5 分鐘不可誤觸。
+- 跑一款 Vulkan 遊戲：兩眼看得到遊戲內選單面板，`[VIPLE-XR-QUAD]` 的 `other layers` 列出實際層；再決定要不要畫圓柱與天空盒。
+- 跑尺寸與主機給不同的遊戲與 All-In-One Sports VR 進比賽場景：log 有 `[VIPLE-DUAL-RING] … ones made ahead and scaling` 或 `keeping the … ones and scaling`，換尺寸沿用舊環且沒有配置失敗。
+- 用 PixARK 這類會停在桌面的遊戲跑滿 210 秒：`[VIPLE-VR-FOCUS] launched game pid=… has been open for … s without entering VR - telling the headset (k/3)` 只在約 90、151、211 秒各一次、最多 3 次，之後不再提示；照提示結束串流後遊戲約 10 秒內關掉；主機開著 SteamVR Home 也要提示；VR 中結束後 5 秒內重開同款、停在桌面仍要提示；client 顯示 `[VIPLE-VR-FOCUS] host: the game is open but has not entered VR`。
+- 用非 16:9 輸出或旋轉螢幕開補幀：`[VIPLE-FRUC-SRV] vector layout: capture … -> encoded … pad … rotation …` 尺寸與補格正確，肉眼看補幀上下／左右邊緣沒有被扯開。
+- 白名單 16 款（Windows）各戴一次：看進到關卡後的幀率與配戴感受（之前 5 分鐘多半停在開場或選單）。
+- Windows 主機雙顯卡跑幾款先畫進中間貼圖的遊戲並進出 VR 選單：`[VIPLE-DUAL-INTER]` 的 `wrong=0`、`cut` 行 `not-covered=0`、fps 不降。
+- 頭盔的 2D 桌面開主機協力補幀：補不了時看 `[VIPLE-FRUC-SRV]` 的 `reason=`，正常要收到完整幀率。
+- 遇到第二張卡記憶體不足、錯誤或無回應（或注入故障）：頭盔的提示文字要對上 `[VIPLE-VR-DUAL] NOTICE dual-degraded reason=…` 與 NOTICE 6 原因 7～9；設定「啟用」卻被主機協商成單卡時，看 `[VIPLE-VR-DUAL] NOTICE dual-unavailable reason=…` 與 `[VIPLE-VR-DUAL] host chose single GPU despite Dual-GPU VR=On (reason=…)`，文字要說「用一張卡」而不是相反。
+- 家裡有轉接器、兩條都送且上行有負載：`[VIPLE-VR-LINK] 10s` 兩條都有流量，`[VIPLE-VR-ABR-FAST] 10s` 的 `cap` 高於 75000、沒有頻繁 `shared radio fallback`；`[VIPLE-VR-RADIO-BUDGET]` 的降／退回／保留事件合理，`[VIPLE-VR-LINKCAP]` 有 `blip tolerated`（不是馬上停送）；有線單連線有負載時逐級放寬、很差的 Wi-Fi 會停送、恢復時乾淨（已知有線加很差的 Wi-Fi 開場會先衝高約 10 秒）。
+- 把分享資料夾放在網路磁碟，開影片模式看縮圖、轉檔與跳轉：縮圖出現、轉檔有第一段、跳轉可用、指到外面的連結被擋；主機 log 有 `[VIPLE-MEDIA-XCODE] start`／`end … reason=done`，外面的連結出現 `[VIPLE-MEDIA] file denied` 或 `[VIPLE-MEDIA-XCODE] denied`，沒有一直 `thumb unavailable`。
+- 用「自動」解析度開桌面串流、用主機名稱連線：在家看 `[VIPLE-LAN-PREF] … reachable on the LAN - using it instead of the VPN address` 走區網，切到外網再看走 VPN 位址；影片模式能播分享檔，串流中自動接回要看到 `[VIPLE-VR-LAUNCHER] child: the stream ended because the network was lost` 與 `host is back`（含 `another address: LAN`／`VPN`），換網路後接得回來。
+- 影片模式切換畫質途中按結束，再開同一部片：要從關閉前的位置續播（log 有 `[VIPLE-PLAYER] quality -> … at N s`，續播位置不是 0）。
+
+#### 場次 4：頭盔＋Windows 主機，Steam 更新、自我更新與殘留啟動（先準備：有待更新內容的遊戲、另一台電腦佔用同款遊戲 Steam 授權、更新檔）
+- 讓 Steam 正在更新遊戲時開場再提前結束，下一場開桌球：log 有 `[VIPLE-VR-ORCH] steamvr left over from an earlier launch: stopped`，且 `[VIPLE-VR-DUAL]` 仍維持雙顯卡。
+- 用另一台電腦佔用同款遊戲的 Steam 授權留下「被佔用」對話框，下一次從頭盔開：20 秒沒反應後 log 有 `[VIPLE-VR-HOLD] Steam is not reacting to the launch and an earlier dialog … was never answered - restarting the Steam client`、`restarted Steam client (started=…)`、`resent … after restarting Steam (ok=…)`，只重開一次；重開途中從頭盔取消要馬上結束。
+- Steam 用戶端開著並佔用主機 `vr` 資料夾內的 runtime 檔時更新一次：更新 log 有 `vr files held by the Steam client` 與 `- will replace vr\ in place`，更新後檔案完整；再用 NSIS 安裝程式重測同一情境。
+- 挑一款 Steam 有待更新內容的遊戲從頭盔開：超過 180 秒仍不放棄（上限 20 分鐘），頭盔顯示「Steam 正在更新這款遊戲」；log 有 `[VIPLE-VR-HOLD] Steam is busy with … before it starts the game - … waiting (up to 20 min)` 或 `Steam failed to launch the game while it is updating`，更新完自動重送一次並印 `Steam finished updating the game`（`resent` 或 `sent … again`）；等待時按停止馬上結束。
+- SteamVR 沒開時開一款要更新或處理著色器的遊戲，準備途中結束：log 依序有 `[VIPLE-VR-ORCH] leftover launch: … watching for up to 20 min`、`started after the session ended - stopped it`、`quit the SteamVR it started`；等待期間開新場次時 SteamVR 不被關（`step=quit-settle … aborted (stop or new session)`）。
+
+#### 場次 5：Steam Frame 頭盔與 Android 眼鏡（提示、安裝、熱點；先準備 Android 眼鏡、Steam Frame、Windows 與 CachyOS 主機各一台）
+- Android 眼鏡 VR 場次請主機送一則提示：畫面跳出文字，結束場次不當掉；Android log 不可出現 `[VIPLE-VR-NOTICE] unknown code=`。
+- Steam Frame 上用主機強制關掉離開 VR 後卡住的遊戲：頭盔顯示「遊戲沒有正常關閉，已幫你關掉」，host log 有 `[VIPLE-VR-GAME-STUCK] the game did not close after leaving VR`；桌球從選單正常離開不可出現。
+- 頭盔版本建好後在 Windows 與 Linux（CachyOS）主機各開一場：`[VIPLE-VR-HOTSPOT] sent hotspot info … channel=` 進場後定住不再反覆變（最多開場由 0 變一次），client 不重開加入流程；主機 log 的 `[VIPLE-VR-HOTSPOT]` 不可在場次中一直 `hotspot moved`。
+- 頭盔上另放一個指向同一啟動器的非安裝程式捷徑，更新一次：安裝輸出要有 `Steam shortcut already present (ours; other VipleStream shortcuts are left alone)`，另放的捷徑 exe 與名稱都不變。
+- 用比主機新的頭盔 client 看主機清單：較舊的主機要有標記與說明（沒有專用 log，看畫面）。
+- Linux 主機用 Intel 網卡加入頭盔 6 GHz 熱點：目前會回 `[VIPLE-VR-HOTSPOT] … cannot use the 6 GHz headset hotspot … asking the headset to switch its hotspot to 5 GHz` 並暫停；要換成核心允許的網卡再試，或先做到影像只走一條再重量 5 GHz（`kSwitchToHomeChannel`，預設關）。
+
+#### 場次 6：外網、Tailscale 中繼與在外面長場（先準備外網線、Tailscale 中繼一次、12 Mbps 以上影片、開著熱點直接串流）
+- 外網 VR 場次用丟包少但補包頻繁的線路：主機 `[VIPLE-VR-ABR-FAST]` 先有 `ramp reason=hitch-try`，接著 `hitch try passed:`，`[VIPLE-VR-ABR-FAST] 10s` 的 `target` 離開下限往上，不是一直卡在 `block=hitch-try`。
+- 頭盔經外網播 12 Mbps 以上的影片（含 180°／360°）：畫面下緣會出現緩衝說明，`[VIPLE-PLAYER-BUF]` 的 `hold`／`resume` 次數有限、每次 `hold` 最長 30 秒，音軌缺口有 `playing silence`，跳轉一樣快、影音差在容忍內。
+- 外網讓 Tailscale 掉到中繼一次，瀏覽器、Android、Windows client 各看一次：主機 log 有 `[VIPLE-TS-PATH] peer … relay -> direct after …s`；Android log 每 3 秒一次 `[VIPLE-TS-PATH] host punch -> Result=… Path=relay`，直連後停（最多 30 秒）；Windows 有 `host punch requested -> …`；瀏覽器有 `asking the host to keep the Tailscale path direct`；Windows 版也要找得到裝在別處的 Tailscale（`[VIPLE-TS-PATH] watching …`／`status ok`）。
+- 沒有串流、只開主機清單或影片模式時讓 Tailscale 掉到中繼：主機 `[VIPLE-TS-PATH] punch for … (a paired client is active, no session): on relay region=…, restun + ping` 約每 20 秒按節奏出現，接著 `relay -> direct`；打不通的線路本來就只走中繼。
+- 在外面玩 30 分鐘以上：`[VIPLE-VR-SYNTH] slots 5s` 的 `synth gpu` p50 不要一直升（約 4 ms）、半速長場 `[VIPLE-VR-MTP10]` p50 不越拖越長；20 Mbps 以上看 `[VIPLE-VR-ABR-FAST] 10s` 的 `cuts=`、`qp=` 與 `qpGate=` 不持續惡化。
+- 外網打桌球 20 分鐘：`[VIPLE-VR-LINK] hold 10s` 的補包、`[VIPLE-VR-REPAIR]` 與 `[VIPLE-VR-RATE]` 半速升降不來回震盪；`[VIPLE-VR-FECSTAT]` 不一直升高。
+- 開著頭盔熱點直接串流時：`[VIPLE-VR-HOTSPOT] streaming adapter hotspot paused for this session` 出現，結束後 `streaming adapter hotspot restored`（先確認頭盔不是靠熱點上網）。
 
 ### Windows client（開發機）
 
@@ -413,18 +442,7 @@
 
 ### 戴頭盔看
 
-24. **雙顯卡桌球 15 分鐘** — 一次看完：半速補幀的感受（§VR-SYNTH-DUAL）、手把與球拍跟不跟手並試拋球（§DUAL-CTRL-LAG-1214）、開場物件會不會閃（§VR-POSE-FB）、Steam 主畫面上面板的位置與可讀性（§VR-HUD）；
-    中途拿下頭盔 20 秒再戴回。遇到卡死看 `[VIPLE-WD]`，兩眼錯位看 `one_eye_jumps` 與 `[VIPLE-DUAL-TAINT]`。
-25. **單顯卡桌球** — AV1 丟包時的定格（`hold end … after N ms` 最長應小於 80 ms）、算圖不大於串流時不做注視點（`foveation off`）、關鍵幀加大後定格有沒有變多；變差就把 VBV 改回 1.5 幀。
-26. **注視點分塊的接縫與跟隨** — 一卡一眼、單顯卡各看一次。主機算圖比例用預設 100 時，第一次玩約 80 秒量完，**下一次開同一款遊戲**才會啟用（§VR-TILES-LEARN）。
-27. **雙顯卡其他遊戲** — 兩平台白名單各 16 款已跑滿 5 分鐘，多數停在開場或選單；差配戴感受與進到關卡後的幀率。真頭盔每款戴一次。
-28. **第二張卡故障時的提示文字** — NOTICE 6 原因 7～9、「主機改用兩張卡」的協商提示（notice 7）。
-29. **在家裡有轉接器、兩條都送** — 有上行負載時 `[VIPLE-VR-LINK] 10s` 兩條都有流量、cap 高於 75000、沒有頻繁 `shared radio fallback`；看 `[VIPLE-VR-RADIO-BUDGET]` 的 cut／revert／keep 與 `blip tolerated`；
-    有線單連線有負載時逐級放寬、很差的 Wi-Fi 會停送、恢復時乾淨（§VR-LINKCAP）。已知：有線加很差的 Wi-Fi 開場會先衝高約 10 秒。
-30. **Linux 主機用 Intel 網卡加入頭盔熱點** — 6 GHz 連不上是法規功率類型（VLP）不合，跟距離、韌體版本無關；目前改成馬上暫停熱點。差：換成核心允許的網卡再試，或先做到「影像只走一條」再重量 5 GHz（`kSwitchToHomeChannel`）。
-31. **在外面玩** — 一次看：補幀的兩條 swapchain（§VR-SYNTH-RING，順便看 `synthGpu` p50 為何升到約 4 ms、半速長場延遲會不會往上爬）；30 分鐘以上看 20 Mbps 以上的出事次數與 QP；
-    桌球 20 分鐘看補包、FEC、半速升降有沒有來回震盪；開著熱點直接串流時熱點要暫停、結束要恢復（先確認頭盔不是靠熱點上網）。
-32. **拖一次虛擬鍵盤（§VR-KBD-REMEMBER）** — PCVR 串流中開鍵盤、拖到別處、關掉再開，正常結束場次後再開一場。log 依序有 `placed at the remembered spot`、`keyboard position saved`。
+已合併到 C 節「戴上頭盔的場次清單」。
 
 ### 平板、手機、手把
 
