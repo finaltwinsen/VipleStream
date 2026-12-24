@@ -11,8 +11,11 @@
  *   - Linux：先找 freedesktop 縮圖快取（~/.cache/thumbnails，過期的不用），沒有就呼叫 ffmpegthumbnailer 或 ffmpeg。
  * 都拿不到時回 false（端點回 404，client 顯示預設圖示）。工作執行緒自己拿序列鎖，一次只做一張；同時排隊的最多
  * k_max_pending 個（超過直接回失敗）；單張整體期限 k_thumb_timeout（Linux 的幾個工具共用），呼叫端最多等 k_wait_timeout。
+ * 成功縮圖另留一份有上限的行程內快取（media_thumb_cache.h）：key 帶檔案身分、大小與修改時間，同一個檔同時被要
+ * 兩次只轉一次，失敗只記短時間；只省轉檔，分享根、路徑與 handle 檢查每次都照做。
  */
 #include "media_share.h"
+#include "media_thumb_cache.h"
 
 #include <algorithm>
 #include <array>
@@ -74,6 +77,67 @@ namespace media_share {
       std::string content_type;
       std::string error;
     };
+
+    std::int64_t monotonic_ms() {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    std::int64_t wall_seconds() {
+      return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    thumb_cache::cache_t &thumbnail_cache() {
+      // 縮圖 worker 是 detach 的，行程從別的路徑結束時可能還在跑；這份快取故意不解構，避免靜態解構和 worker 搶鎖
+      static auto *instance = new thumb_cache::cache_t();
+      return *instance;
+    }
+
+    // 快取 key 的檔案身分取自已經驗證過的 handle（Linux 經 make_external_source 拿到的 fd 做 fstat；
+    // Windows 用 handle 查出的真實路徑另開唯讀屬性 handle 拿 volume serial＋file index），不是用路徑猜。
+    bool make_cache_key(file_t &file, thumb_cache::key_t *key) {
+      *key = thumb_cache::key_t {};
+      const auto u8 = file.path.u8string();
+      key->path = std::string(u8.begin(), u8.end());
+      key->size = file.size;
+      key->mtime = file.mtime;
+      if (!thumb_cache::usable(*key)) {
+        return false;
+      }
+      external_source_t src;
+      std::string err;
+      if (!make_external_source(file, &src, &err)) {
+        return false;
+      }
+#ifdef _WIN32
+      if (src.native.empty()) {
+        return false;
+      }
+      const HANDLE h = CreateFileW(src.native.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        return false;
+      }
+      BY_HANDLE_FILE_INFORMATION info {};
+      const bool ok = GetFileInformationByHandle(h, &info) != FALSE;
+      CloseHandle(h);
+      if (!ok) {
+        return false;
+      }
+      key->id_a = info.dwVolumeSerialNumber;
+      key->id_b = (static_cast<std::uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
+#elif defined(__linux__)
+      struct stat st {};
+      if (::fstat(src.fd, &st) != 0) {
+        return false;
+      }
+      key->id_a = static_cast<std::uint64_t>(st.st_dev);
+      key->id_b = static_cast<std::uint64_t>(st.st_ino);
+#else
+      (void) src;
+      return false;
+#endif
+      return true;
+    }
 
 #ifdef _WIN32
     // 最小的 COM 指標（不依賴 WRL；MinGW 與 MSVC 都能編）
@@ -595,6 +659,30 @@ namespace media_share {
 
   bool thumbnail(file_t file, std::string *data, std::string *content_type, std::string *error) {
 #if defined(_WIN32) || defined(__linux__)
+    // 快取只省轉檔：這之前 nvhttp 已經做過分享根、路徑與 handle 檢查。key 用檔案身分、大小、修改時間。
+    thumb_cache::key_t cache_key;
+    bool cache_key_ok = false;
+    try {
+      cache_key_ok = make_cache_key(file, &cache_key);
+    } catch (...) {
+      cache_key_ok = false;
+    }
+    if (cache_key_ok) {
+      try {
+        const auto quick = thumbnail_cache().lookup(cache_key, monotonic_ms());
+        if (quick.kind == thumb_cache::kind_e::hit && quick.value) {
+          *data = quick.value->data;
+          *content_type = quick.value->content_type;
+          return true;
+        }
+        if (quick.kind == thumb_cache::kind_e::failed) {
+          *error = quick.error;
+          return false;
+        }
+      } catch (...) {
+        // 快取出錯就當沒有快取，照原本流程做
+      }
+    }
     // 一次只做一張：頭盔一頁可能一口氣要幾十張，不要同時開幾十個解碼。鎖由工作執行緒自己拿，呼叫端逾時離開之後，
     // 那條執行緒還在做的期間下一張照樣排隊（不會疊起好幾個 ffmpeg）；排隊的數量有上限（處理程式卡死時不會一直累積執行緒）
     // §REVIEW-1103：Windows 的 Shell 縮圖 API 可能永遠不返回，卡住的執行緒會一直拿著鎖、
@@ -630,6 +718,44 @@ namespace media_share {
       *error = "too many thumbnail requests in progress";
       return false;
     }
+    std::shared_ptr<thumb_cache::flight_t> flight;
+    if (cache_key_ok) {
+      try {
+        const auto cached = thumbnail_cache().acquire(cache_key, monotonic_ms());
+        if (cached.kind == thumb_cache::kind_e::hit && cached.value) {
+          gen->pending.fetch_sub(1);
+          *data = cached.value->data;
+          *content_type = cached.value->content_type;
+          return true;
+        }
+        if (cached.kind == thumb_cache::kind_e::failed) {
+          gen->pending.fetch_sub(1);
+          *error = cached.error;
+          return false;
+        }
+        if (cached.kind == thumb_cache::kind_e::join && cached.flight) {
+          // 同一個檔已經有人在轉：等同一張 flight，不另外排隊轉一次
+          const auto waited = thumbnail_cache().wait(cached.flight, std::chrono::duration_cast<std::chrono::milliseconds>(k_wait_timeout).count());
+          gen->pending.fetch_sub(1);
+          if (!waited.completed) {
+            *error = "timed out";
+            return false;
+          }
+          if (!waited.result.ok || !waited.result.value) {
+            *error = waited.result.error.empty() ? "thumbnail failed" : waited.result.error;
+            return false;
+          }
+          *data = waited.result.value->data;
+          *content_type = waited.result.value->content_type;
+          return true;
+        }
+        if (cached.kind == thumb_cache::kind_e::leader) {
+          flight = std::move(cached.flight);
+        }
+      } catch (...) {
+        flight.reset();
+      }
+    }
     std::shared_ptr<std::promise<thumb_result_t>> prom;
     std::future<thumb_result_t> fut;
     std::thread worker;
@@ -637,11 +763,14 @@ namespace media_share {
       prom = std::make_shared<std::promise<thumb_result_t>>();
       fut = prom->get_future();
       // 在自己的執行緒做（Windows 要 STA；卡住時這條請求照樣在期限內回應，那條執行緒自己收尾）
-      worker = std::thread([prom, file = std::move(file), gen, now_ms]() mutable {
+      worker = std::thread([prom, file = std::move(file), gen, now_ms, cache_key, flight]() mutable {
         thumb_result_t r;
         {
           std::lock_guard<std::mutex> lk(gen->serial);
           gen->busy_since_ms.store(now_ms());
+          if (flight) {
+            flight->started_ms.store(now_ms());
+          }
           // §REVIEW-1207：這是 detach 的執行緒，例外跑出去會 std::terminate 整個 server
           // （temp_directory_path、Windows 上 path.string() 轉碼、search_path 都會丟）。一張縮圖失敗就只回錯誤。
           try {
@@ -659,6 +788,23 @@ namespace media_share {
           }
           gen->busy_since_ms.store(0);
         }
+        if (flight) {
+          // 快取寫入失敗（例如記憶體不足）不能讓 detach 的 worker 例外逃出去；結果照樣交給呼叫端
+          try {
+            thumb_cache::result_t cr;
+            cr.ok = r.ok;
+            if (r.ok) {
+              auto value = std::make_shared<thumb_cache::value_t>();
+              value->data = r.data;
+              value->content_type = r.content_type;
+              cr.value = std::move(value);
+            } else {
+              cr.error = r.error;
+            }
+            thumbnail_cache().finish(cache_key, flight, std::move(cr), wall_seconds(), monotonic_ms());
+          } catch (...) {
+          }
+        }
         gen->pending.fetch_sub(1);
         prom->set_value(std::move(r));
       });
@@ -666,10 +812,27 @@ namespace media_share {
       // §REVIEW-1215 R004：make_shared／thread 建立失敗（bad_alloc、system_error）原本會逃出 detach 的請求執行緒
       // 讓 server terminate，且 pending 名額沒有歸還。這裡收回名額並回錯誤。
       gen->pending.fetch_sub(1);
-      *error = std::string("thumbnail worker failed: ") + utf_utils::acp_to_utf8(e.what());
+      const std::string msg = std::string("thumbnail worker failed: ") + utf_utils::acp_to_utf8(e.what());
+      if (flight) {
+        try {
+          thumb_cache::result_t cr;
+          cr.error = msg;
+          thumbnail_cache().finish(cache_key, flight, std::move(cr), wall_seconds(), monotonic_ms(), false);
+        } catch (...) {
+        }
+      }
+      *error = msg;
       return false;
     } catch (...) {
       gen->pending.fetch_sub(1);
+      if (flight) {
+        try {
+          thumb_cache::result_t cr;
+          cr.error = "thumbnail worker failed";
+          thumbnail_cache().finish(cache_key, flight, std::move(cr), wall_seconds(), monotonic_ms(), false);
+        } catch (...) {
+        }
+      }
       *error = "thumbnail worker failed";
       return false;
     }
