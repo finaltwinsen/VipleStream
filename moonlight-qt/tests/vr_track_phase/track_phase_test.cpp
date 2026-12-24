@@ -335,19 +335,33 @@ void testStateMachine()
             CHECK(r.event.kind == TrackLockEventKind::None && st.mode == 1, "holds without oscillating");
         }
     }
-    // 4) 大跳動後的下一拍若仍是高水位，也不可以把 prev 汙染成高水位
+    // 4) 影片晚一格：短暫的（1～2 秒）不動基準、不鎖；固定晚一格（連 3 秒）就換基準，繼續找得到樣本邊界
     {
         TrackPhaseLockState st;
         st.warm = 20;
         st.phaseNs = 500000;
         st.lastGoodNs = 250000;
         st.prevMtpUs = 47300;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 2; i++) {
             const auto r = trackPhaseLockStep(st, flatMtp(55700), periodNs, 4, false);
             CHECK(st.mode == 0 && st.phaseNs == 500000 && st.prevMtpUs == 47300 && r.event.kind == TrackLockEventKind::None,
-                  "persistent frame-late high p50 does not poison search baseline");
+                  "short frame-late burst does not move the search baseline");
         }
+        trackPhaseLockStep(st, flatMtp(47100), periodNs, 4, false);  // 回來了：重新計數、照常往後掃
+        CHECK(st.bigRun == 0 && st.phaseNs == 750000 && st.prevMtpUs == 47100, "search resumes after a short burst");
+        for (int i = 0; i < 3; i++) {
+            const auto r = trackPhaseLockStep(st, flatMtp(55700), periodNs, 4, false);
+            CHECK(st.mode == 0 && r.event.kind == TrackLockEventKind::None, "a whole frame late never counts as a sample edge");
+        }
+        CHECK(st.prevMtpUs == 55700, "a lasting frame-late level becomes the new baseline");
+        trackPhaseLockStep(st, flatMtp(55500), periodNs, 4, false);
+        trackPhaseLockStep(st, flatMtp(57100), periodNs, 4, false);  // 高了約一個 T：這才是樣本邊界
+        CHECK(st.mode == 2, "the sample edge is still found at the late level");
     }
+    // 4b) T 放得下 2 ms 的更新率照舊退 2 ms（90 Hz：T＝2.78 ms）；120、144 Hz 退 T/6
+    CHECK(trackCandidateRetreatNs(2777777, 0) == 2000000 && trackCandidateRetreatNs(2083333, 0) == 2083333 / 6 &&
+              trackCandidateRetreatNs(1736111, 0) == 1736111 / 6,
+          "retreat keeps 2 ms where it fits");
     // 5) 維持中高於基準 3 秒才重找（原本行為）
     {
         TrackPhaseLockState st;

@@ -380,6 +380,7 @@ struct TrackPhaseLockState {
     int settle = 0;               // 驗證候選點還要等幾秒
     int warm = 0;                 // 開場先等 20 秒
     int clean = 0;
+    int bigRun = 0;               // 搜尋時連續幾秒停在「高了約一個顯示週期」
     uint32_t locks = 0;
     uint32_t backoffs = 0;
     double lateSum = 0.0;
@@ -400,8 +401,13 @@ inline int64_t trackWrapNs(int64_t p, int64_t T)
 
 // 候選點往邊界前退多少：T/6、T/8、T/12。先試比舊版 2 ms 在 144 Hz 實際等效的 0.264 ms 稍多的 T/6；若因
 // 退太多繞過 host 取樣點另一側而沒通過驗證，再退少一點回到安全區。三個都在一個 T 內，不會跨到另一側。
+// T 放得下 2 ms 的更新率（約 100 Hz 以下）第一個候選點照舊退 2 ms：頭盔實測（2026-10-08）離邊界 1 ms 時有 2～3 成的幀
+// 用到前一筆，退到 2 ms 才降到底噪，那裡不能縮成 T/6。
 inline int64_t trackCandidateRetreatNs(int64_t T, int idx)
 {
+    if (idx == 0 && T >= 2500000) {
+        return 2000000;
+    }
     const int64_t den = idx == 0 ? 6 : (idx == 1 ? 8 : 12);
     return T / den;
 }
@@ -483,9 +489,15 @@ inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std
             st.mixRun = 0;
         }
         else if (jumped) {
-            // 大於樣本邊界的跳動（約一個顯示週期）不是樣本相位造成的：不鎖、相位不動；保留 prevMtpUs 當低水位基準。
+            // 大於樣本邊界的跳動（約一個顯示週期）是影片晚一格，不是樣本相位造成的：不鎖、相位先不動，等它回來。
+            // 連 3 秒都沒回來就是影片固定晚一格了，拿現在的水準當新基準繼續找，不然會一直停在搜尋。
+            if (++st.bigRun >= 3) {
+                st.bigRun = 0;
+                st.prevMtpUs = p50;
+            }
         }
         else {
+            st.bigRun = 0;
             st.lastGoodNs = st.phaseNs;
             st.phaseNs = trackWrapNs(st.phaseNs + kStepNs, T);
             st.prevMtpUs = p50;
