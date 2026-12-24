@@ -778,10 +778,25 @@ VkResult VkFrucRenderer::acquireNextImage(uint64_t timeout, VkSemaphore semaphor
 {
     // §PRESENT-HOLD：量測開著時 waiter 執行緒會用同一個 swapchain 呼叫 vkWaitForPresentKHR；
     // 規格要求 swapchain 外部同步，所以 acquire 也拿同一把鎖。關著時（m_PresentHoldSupported=false）不多鎖。
+    // 不可以拿著鎖等到有空的影像：waiter 會跟著被擋，亮起時刻就晚記，量出來的停留時間會失真。
+    // 所以只問一次（timeout=0）就放鎖，還沒有就稍後再問；沒拿到影像時 semaphore 不會被用掉，可以重用。
     if (m_PresentHoldSupported) {
-        std::lock_guard<std::mutex> lk(m_SwapchainOpLock);
-        return m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, timeout, semaphore,
-                                           VK_NULL_HANDLE, pImageIndex);
+        const uint64_t startUs = LiGetMicroseconds();
+        while (true) {
+            VkResult vr;
+            {
+                std::lock_guard<std::mutex> lk(m_SwapchainOpLock);
+                vr = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, 0, semaphore,
+                                                 VK_NULL_HANDLE, pImageIndex);
+            }
+            if (vr != VK_NOT_READY && vr != VK_TIMEOUT) {
+                return vr;
+            }
+            if (timeout != UINT64_MAX && (LiGetMicroseconds() - startUs) * 1000ull >= timeout) {
+                return vr;
+            }
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
     }
     return m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, timeout, semaphore,
                                        VK_NULL_HANDLE, pImageIndex);
