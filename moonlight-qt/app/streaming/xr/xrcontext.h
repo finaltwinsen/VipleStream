@@ -59,6 +59,7 @@
 #include "xrflight.h"      // §VR-LATCH-FLIGHT：等不等在途的幀（header-only，不依賴 OpenXR）
 #include "xrfoveabounds.h"  // §VR-FOVEA-BOUNDS／FOCUS：注視點 quad 什麼時候不疊（header-only，不依賴 OpenXR）
 #include "xrguard.h"       // §VR-LATCH-FLIGHT：runtime 防護的狀態機（header-only，不依賴 OpenXR）
+#include "xrexit.h"        // §XR-EXIT-PREP：結束前空幀與逾時的判斷（header-only，不依賴 OpenXR）
 #include "xrinput.h"
 #include "streaming/transitiontips.h"  // §TIPS：LoadingGate（載入畫面的提示什麼時候收掉）
 #include "xrintro.h"       // §VR-DUAL-INTRO：一卡一眼的過場畫面（header-only，只用 QImage／QPainter）
@@ -519,6 +520,12 @@ private:
     bool createActions(QString* error);
     bool waitForReadyAndBegin(int timeoutMs, QString* error);
     void destroyAll();
+    // §XR-EXIT-PREP：有上限的 queue idle（空 submit＋fence）。回 0＝沒測（沒有 device／queue、GPU 已標卡住或建 fence 失敗）、
+    // 1＝已閒置（順便把 upload pending 清掉）、2＝等 fence 逾時、3＝送出或等待失敗。不標 GPU wedged，呼叫端決定。
+    int probeQueueIdle(uint64_t timeoutNs, uint64_t* waitedNs);
+    // §XR-EXIT-LOG：frame thread 每送出一格 xrEndFrame 記下 layer 數與時刻（收尾摘要用；只在 frame thread 寫）
+    void noteExitFrame(uint32_t layerCount, bool ok, uint64_t endNs);
+    void logExitSummary();  // 一場一行 [VIPLE-XR-EXIT]，shutdown() 收完後呼叫
 
     // 回傳 false 表示 instance 已失效（LOSS_PENDING／EXITING）
     bool pollEvents();
@@ -919,6 +926,55 @@ private:
     std::atomic<int> m_XrStuckPhase{0};        // §VRDUAL-11A：觸發當下的相位，detach 那一行用（呼叫返回後 m_XrPhase 會清成 0）
     std::atomic<uint32_t> m_FrameEpoch{0};     // §VRDUAL-11A：bringUp 重入時加一。已 detach 的舊 frame thread 返回後不要碰新的 session
     bool m_XrLeakLogged = false;               // §VRDUAL-11A：洩漏 runtime 那一行只印一次（destructor 會再進 shutdown）
+    // §XR-EXIT-PREP／§XR-EXIT-LOG：收尾各步的時刻與最後幾格 xrEndFrame 的 layer 數。frame thread 寫前面那些、
+    // shutdown() 在 join 之後讀；m_ExitLogged 只在 shutdown()（主執行緒）用。detached 時不讀 frame thread 寫的欄位。
+    struct ExitTrace {
+        static constexpr int kRecentFrames = 8;
+        bool hadInstance = false;
+        uint64_t shutdownStartNs = 0;
+        uint64_t requestIssuedNs = 0;       // shutdown() 設 m_ExitRequested 的時刻
+        uint64_t waitThreadDoneNs = 0;      // shutdown() 等 frame thread 結束（join 或 detach）之後
+        // 前置收尾（frame thread）
+        uint64_t prepStartNs = 0;
+        uint64_t prepEndNs = 0;
+        uint32_t prepTarget = 0;
+        uint32_t prepSent = 0;
+        uint8_t prepSkip = 0;               // xrexit::SkipReason
+        bool prepStopped = false;
+        uint64_t prepIdleStartNs = 0;
+        uint64_t prepIdleEndNs = 0;
+        int prepIdleResult = 0;             // probeQueueIdle()：0 沒測、1 閒置、2 逾時、3 失敗
+        uint64_t reqCallNs = 0;
+        uint64_t reqReturnNs = 0;
+        int reqResult = 0;                  // XrResult
+        int stateAtReq = -1;
+        uint64_t stoppingNs = 0;
+        uint64_t endSessionStartNs = 0;
+        uint64_t endSessionReturnNs = 0;
+        bool endSessionForced = false;
+        uint64_t threadExitNs = 0;
+        uint64_t lastFrameEndNs = 0;
+        uint64_t lastLayeredFrameEndNs = 0;
+        uint32_t recentHead = 0;            // 下一個要寫的格
+        uint32_t recentCount = 0;
+        int32_t recentLayers[kRecentFrames] = {};  // -1＝那一格 xrEndFrame 失敗；其餘＝送出的 layerCount
+        // destroyAll()（主執行緒）
+        int stateAtDestroy = -1;
+        uint64_t destroyStartNs = 0;
+        uint64_t destroyEndNs = 0;
+        bool idleWaitRun = false;
+        uint64_t idleWaitStartNs = 0;
+        uint64_t idleWaitEndNs = 0;
+        int idleWaitResult = 0;             // probeQueueIdle(2 s)
+        uint64_t videoDestroyDurNs = 0;
+        uint64_t objectsDestroyDurNs = 0;   // swapchain／action／space
+        uint64_t sessionDestroyDurNs = 0;
+        uint64_t vkDestroyDurNs = 0;        // VkDevice／VkInstance
+        uint64_t xrInstDestroyDurNs = 0;    // xrDestroyInstance
+        uint32_t destroyFlags = 0;          // bit0＝destroyAll 提早返回（frame thread 被放生／API 卡住）
+    };
+    ExitTrace m_ExitTrace;
+    bool m_ExitLogged = false;
     std::atomic<bool> m_ShutdownStarted{false};
     static constexpr int kXrPhaseWait = 1;
     static constexpr int kXrPhaseBegin = 2;

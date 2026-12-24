@@ -1,0 +1,147 @@
+// VipleStream 2.0 §XR-EXIT-PREP：xrexit.h 的判斷純邏輯測試（不連 Qt／SDL／OpenXR）。
+#include "xrexit.h"
+
+#include <cstdio>
+#include <cstring>
+
+static int g_Fail = 0;
+#define CHECK(c)                                                                 \
+    do {                                                                         \
+        if (!(c)) {                                                              \
+            std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c);              \
+            g_Fail++;                                                            \
+        }                                                                        \
+    } while (0)
+
+int main()
+{
+    using namespace xrexit;
+
+    {
+        // 正常由程式要求結束：啟用、最多 3 幀、總預算不超過 150 ms、GPU 閒置等待有上限。
+        Input in;
+        in.sessionBegun = true;
+        in.emptyLayersAllowed = true;
+        const Plan p = decide(in);
+        CHECK(p.enabled);
+        CHECK(p.skip == SkipReason::None);
+        CHECK(p.frames == kMaxEmptyFrames);
+        CHECK(p.frames == 3);
+        CHECK(p.budgetUs == kTotalBudgetUs);
+        CHECK(p.budgetUs <= 150000);
+        CHECK(p.gpuIdleWaitUs == kGpuIdleWaitUs);
+        CHECK(p.gpuIdleWaitUs > 0 && p.gpuIdleWaitUs < p.budgetUs);
+        CHECK(std::strcmp(skipName(p.skip), "none") == 0);
+    }
+
+    {
+        // 各種必須跳過的情況；frames／預算都要是 0，呼叫端才不會多等。
+        const auto skipped = [](Input in, SkipReason want) {
+            const Plan p = decide(in);
+            CHECK(!p.enabled);
+            CHECK(p.skip == want);
+            CHECK(p.frames == 0);
+            CHECK(p.budgetUs == 0);
+            CHECK(p.gpuIdleWaitUs == 0);
+            CHECK(skipName(p.skip) != nullptr);
+        };
+        Input base;
+        base.sessionBegun = true;
+
+        { Input in = base; in.enabled = false; skipped(in, SkipReason::Disabled); }
+        { Input in = base; in.emptyLayersAllowed = false; skipped(in, SkipReason::EmptyLayersDisallowed); }
+        { Input in = base; in.forced = true; skipped(in, SkipReason::Forced); }
+        { Input in = base; in.handingBack = true; skipped(in, SkipReason::HandingBack); }
+        { Input in = base; in.lost = true; skipped(in, SkipReason::Lost); }
+        { Input in = base; in.runtimeStopping = true; skipped(in, SkipReason::RuntimeStopping); }
+        { Input in = base; in.sessionBegun = false; skipped(in, SkipReason::NoSession); }
+        { Input in = base; in.alreadyBlank = true; skipped(in, SkipReason::AlreadyBlank); }
+
+        // 同時多個條件時，強制／遺失／runtime 已停一律優先於「還在做」的判斷。
+        { Input in = base; in.forced = true; in.lost = true; in.runtimeStopping = true; skipped(in, SkipReason::Forced); }
+        { Input in = base; in.lost = true; in.runtimeStopping = true; skipped(in, SkipReason::Lost); }
+        { Input in = base; in.runtimeStopping = true; skipped(in, SkipReason::RuntimeStopping); }
+    }
+
+    {
+        // 幀數與總時間上限：正常 144 Hz（6.9 ms）可送滿 3 幀，並留空間等 GPU 閒置。
+        Plan p = decide(Input{true, true, false, false, false, false, false, true});
+        CHECK(p.enabled);
+        Progress pr;
+        pr.framePeriodUs = 6944;
+        pr.elapsedUs = 0;
+        pr.sent = 0;
+        CHECK(shouldSendAnother(p, pr));
+        pr.elapsedUs = 6944;
+        pr.sent = 1;
+        CHECK(shouldSendAnother(p, pr));
+        pr.elapsedUs = 13888;
+        pr.sent = 2;
+        CHECK(shouldSendAnother(p, pr));
+        pr.elapsedUs = 20832;
+        pr.sent = 3;
+        CHECK(!shouldSendAnother(p, pr));  // 送滿 3 幀就停
+        CHECK(gpuIdleWaitLeftUs(p, 20832) == p.gpuIdleWaitUs);
+    }
+
+    {
+        // 20 Hz（50 ms 一幀）時 3 幀加 GPU 閒置會超過 150 ms：只能再送 2 幀。
+        Plan p = decide(Input{true, true, false, false, false, false, false, true});
+        Progress pr;
+        pr.framePeriodUs = 50000;
+        CHECK(shouldSendAnother(p, pr));       // 0 + 50 + 30 <= 150
+        pr.elapsedUs = 50000;
+        pr.sent = 1;
+        CHECK(shouldSendAnother(p, pr));       // 50 + 50 + 30 <= 150
+        pr.elapsedUs = 100000;
+        pr.sent = 2;
+        CHECK(!shouldSendAnother(p, pr));      // 100 + 50 + 30 > 150
+        CHECK(pr.sent < p.frames);
+    }
+
+    {
+        // 未知週期（0）：送過一幀後用平均間隔估，慢幀不會讓總時間爆掉；第一幀可以送。
+        Plan p = decide(Input{true, true, false, false, false, false, false, true});
+        Progress pr;
+        pr.elapsedUs = 0;
+        pr.sent = 0;
+        CHECK(shouldSendAnother(p, pr));
+        pr.elapsedUs = 80000;
+        pr.sent = 1;  // 平均值 80 ms，80 + 80 + 30 + 2 > 150
+        CHECK(!shouldSendAnother(p, pr));
+    }
+
+    {
+        // 剩餘預算低於 GPU 閒置＋餘裕時不再送；stopped 一律不送。
+        Plan p = decide(Input{true, true, false, false, false, false, false, true});
+        Progress pr;
+        pr.elapsedUs = p.budgetUs - p.gpuIdleWaitUs - kFrameReserveUs;
+        CHECK(!shouldSendAnother(p, pr));
+        pr.elapsedUs = 0;
+        pr.stopped = true;
+        CHECK(!shouldSendAnother(p, pr));
+        pr.stopped = false;
+        p.frames = 0;
+        CHECK(!shouldSendAnother(p, pr));
+    }
+
+    {
+        // GPU 閒置等待：不超過 plan 的上限，也不會超過剩餘總預算。
+        Plan p = decide(Input{true, true, false, false, false, false, false, true});
+        CHECK(gpuIdleWaitLeftUs(p, 0) == p.gpuIdleWaitUs);
+        CHECK(gpuIdleWaitLeftUs(p, p.budgetUs - 1000) == 1000);
+        CHECK(gpuIdleWaitLeftUs(p, p.budgetUs) == 0);
+        CHECK(gpuIdleWaitLeftUs(p, p.budgetUs + 5000) == 0);
+        Plan off;
+        CHECK(gpuIdleWaitLeftUs(off, 0) == 0);
+        CHECK(gpuIdleWaitLeftUs(off, 1) == 0);
+        CHECK(!shouldSendAnother(off, Progress{}));
+    }
+
+    if (g_Fail != 0) {
+        std::printf("FAILED (%d failure(s))\n", g_Fail);
+        return 1;
+    }
+    std::printf("PASSED (xrexit)\n");
+    return 0;
+}

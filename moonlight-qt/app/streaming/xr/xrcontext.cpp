@@ -814,6 +814,9 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         return false;
     }
     shutdown();  // 重入：清掉前一次
+    // §XR-EXIT-LOG：新的一場重新收尾紀錄（上一場 shutdown 已印過它的摘要）
+    m_ExitTrace = ExitTrace();
+    m_ExitLogged = false;
     // §REVIEW-1119：上一場留下的中斷／GPU 卡住旗標要在這裡清（shutdown 已經照舊旗標收完舊資源）。原本等到 READY 之後才清：
     // waitForReadyAndBegin 第一圈的 pollEvents 就會因為 m_Lost 還是 true 而失敗，同一個物件永遠起不來；這一次建立失敗時
     // destroyAll 也會把新的 device 當成卡住的而不釋放。目前三個呼叫端都是新建物件，這是讓標頭寫的「可直接再呼叫」成立。
@@ -2357,8 +2360,13 @@ void XrContext::handleStateChange(XrSessionState state)
         break;
     }
     case XR_SESSION_STATE_STOPPING:
+        // §XR-EXIT-LOG：STOPPING 到 xrEndSession 的時刻（正常結束與 runtime 發起的結束都記）
+        m_ExitTrace.stoppingNs = steadyNowNs();
         if (m_SessionBegun.load()) {
+            m_ExitTrace.endSessionStartNs = steadyNowNs();
             xrEndSession(m_Session);
+            m_ExitTrace.endSessionReturnNs = steadyNowNs();
+            m_ExitTrace.endSessionForced = false;
             m_SessionBegun.store(false);
         }
         break;
@@ -2367,6 +2375,62 @@ void XrContext::handleStateChange(XrSessionState state)
         break;
     default:
         break;
+    }
+}
+
+// §XR-EXIT-PREP：送一個空的 VkQueueSubmit 帶 fence，最多等 timeoutNs，確認之前的 GPU 工作都做完。
+// 用同一個 m_QueueMutex 序列化 submit；WaitForFences 在外面等，不擋住別的執行緒拿鎖。
+// 回傳值見標頭；失敗時 fence 刻意不 destroy（可能仍被 GPU 參照，同 destroyAll 的處理）。
+int XrContext::probeQueueIdle(uint64_t timeoutNs, uint64_t* waitedNs)
+{
+    if (waitedNs != nullptr) {
+        *waitedNs = 0;
+    }
+    if (m_VkDevice == VK_NULL_HANDLE || m_Queue == VK_NULL_HANDLE || !s_Vk.CreateFence || !s_Vk.QueueSubmit ||
+        !s_Vk.WaitForFences || !s_Vk.DestroyFence) {
+        return 0;
+    }
+    const uint64_t t0 = steadyNowNs();
+    VkFenceCreateInfo fci = vkStruct<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+    VkFence idle = VK_NULL_HANDLE;
+    if (s_Vk.CreateFence(m_VkDevice, &fci, nullptr, &idle) != VK_SUCCESS) {
+        if (waitedNs != nullptr) {
+            *waitedNs = steadyNowNs() - t0;
+        }
+        return 0;
+    }
+    VkResult sr;
+    {
+        std::lock_guard<std::mutex> lk(m_QueueMutex);
+        sr = s_Vk.QueueSubmit(m_Queue, 0, nullptr, idle);
+    }
+    const VkResult wr = sr == VK_SUCCESS ? s_Vk.WaitForFences(m_VkDevice, 1, &idle, VK_TRUE, timeoutNs) : sr;
+    if (waitedNs != nullptr) {
+        *waitedNs = steadyNowNs() - t0;
+    }
+    if (wr == VK_SUCCESS) {
+        s_Vk.DestroyFence(m_VkDevice, idle, nullptr);
+        // 佇列已經閒下來，先前逾時沒等到的那一批也做完了；不清掉的話下面會因為 pending 跳過 staging 的釋放
+        for (UploadSlot& u : m_Upload) {
+            u.pending = false;  // §VRDUAL-2B
+        }
+        return 1;
+    }
+    return wr == VK_TIMEOUT ? 2 : 3;
+}
+
+// §XR-EXIT-LOG：frame thread 每格 xrEndFrame 之後呼叫一次，留下最後幾個 layerCount 與最後一次送畫面的時刻
+void XrContext::noteExitFrame(uint32_t layerCount, bool ok, uint64_t endNs)
+{
+    ExitTrace& t = m_ExitTrace;
+    t.lastFrameEndNs = endNs;
+    if (ok && layerCount > 0) {
+        t.lastLayeredFrameEndNs = endNs;
+    }
+    t.recentLayers[t.recentHead] = ok ? static_cast<int32_t>(layerCount) : -1;
+    t.recentHead = (t.recentHead + 1) % static_cast<uint32_t>(ExitTrace::kRecentFrames);
+    if (t.recentCount != 0xffffffffu) {
+        t.recentCount++;
     }
 }
 
@@ -3435,9 +3499,196 @@ void XrContext::frameThreadMain()
             break;
         }
         if (!exitRequested && m_ExitRequested.load()) {
+            // §XR-EXIT-PREP：由程式要求結束時，先送幾個空的 xrEndFrame（layerCount＝0），在 150 ms 總預算內
+            // 確認 GPU 佇列做完，才呼叫 xrRequestExitSession；判斷在 xrexit.h（純函式）。runtime 已經要求停止、
+            // session 遺失、強制關閉、交還頭盔介面、Quest 或已經在送空畫面時一律跳過，照原本流程直接要求結束。
             exitRequested = true;
-            if (m_SessionBegun.load()) {
-                xrRequestExitSession(m_Session);
+            m_ExitTrace.stateAtReq = state;
+            xrexit::Input xin;
+            xin.sessionBegun = m_SessionBegun.load(std::memory_order_acquire);
+            xin.lost = m_Lost.load(std::memory_order_acquire) || m_LostByGpu.load(std::memory_order_acquire) ||
+                       m_GpuWedged.load(std::memory_order_acquire);
+            xin.runtimeStopping = state == XR_SESSION_STATE_STOPPING || state == XR_SESSION_STATE_EXITING ||
+                                  state == XR_SESSION_STATE_LOSS_PENDING || state == XR_SESSION_STATE_IDLE ||
+                                  state == XR_SESSION_STATE_READY || m_SimExit.load(std::memory_order_acquire);
+            xin.forced = m_StopRequested.load(std::memory_order_acquire) || m_XrApiStuck.load(std::memory_order_acquire) ||
+                         m_GpuWedged.load(std::memory_order_acquire) || m_LostByGpu.load(std::memory_order_acquire) ||
+                         m_SimExit.load(std::memory_order_acquire);
+            xin.handingBack = m_HandingBack.load(std::memory_order_acquire);
+            xin.alreadyBlank = m_Blank.load(std::memory_order_acquire);
+#ifdef Q_OS_ANDROID
+            // §VIPLE-QUEST-P3：Quest 的收尾用全視野黑 quad，不是 0 個 layer（空畫面會露出系統環境）
+            xin.emptyLayersAllowed = false;
+#endif
+            const xrexit::Plan plan = xrexit::decide(xin);
+            m_ExitTrace.prepSkip = static_cast<uint8_t>(plan.skip);
+            m_ExitTrace.prepTarget = plan.frames;
+            bool prepEndMain = false;
+            if (plan.enabled) {
+                const uint64_t prepStart = steadyNowNs();
+                m_ExitTrace.prepStartNs = prepStart;
+                uint32_t lastPeriodUs = 0;
+                {
+                    std::lock_guard<std::mutex> lk(m_StatsMutex);
+                    lastPeriodUs = static_cast<uint32_t>((std::min<uint64_t>)(m_LastPeriod / 1000ull, 0xffffffffu));
+                }
+                uint32_t sent = 0;
+                bool stopPrep = false;
+                for (;;) {
+                    if (m_StopRequested.load(std::memory_order_acquire) || m_XrApiStuck.load(std::memory_order_acquire) ||
+                        !epochLive()) {
+                        stopPrep = true;
+                        prepEndMain = m_XrApiStuck.load(std::memory_order_acquire) || !epochLive();
+                        break;
+                    }
+                    if (!pollEvents()) {
+                        stopPrep = true;
+                        prepEndMain = true;
+                        break;
+                    }
+                    const int st = m_State.load();
+                    if (m_Lost.load(std::memory_order_acquire) || m_LostByGpu.load(std::memory_order_acquire) ||
+                        m_GpuWedged.load(std::memory_order_acquire) || !m_SessionBegun.load(std::memory_order_acquire) ||
+                        st == XR_SESSION_STATE_STOPPING || st == XR_SESSION_STATE_EXITING ||
+                        st == XR_SESSION_STATE_LOSS_PENDING || st == XR_SESSION_STATE_IDLE || st == XR_SESSION_STATE_READY) {
+                        stopPrep = true;
+                        break;
+                    }
+                    xrexit::Progress pr;
+                    const uint64_t nowPrepNs = steadyNowNs();
+                    pr.elapsedUs = nowPrepNs > prepStart ? (nowPrepNs - prepStart) / 1000ull : 0;
+                    pr.sent = sent;
+                    pr.framePeriodUs = lastPeriodUs;
+                    pr.stopped = m_StopRequested.load(std::memory_order_acquire) || m_XrApiStuck.load(std::memory_order_acquire);
+                    if (!xrexit::shouldSendAnother(plan, pr)) {
+                        break;
+                    }
+                    XrFrameState pfs = xrStruct<XrFrameState>(XR_TYPE_FRAME_STATE);
+                    XrFrameWaitInfo pwi = xrStruct<XrFrameWaitInfo>(XR_TYPE_FRAME_WAIT_INFO);
+                    XrResult pwr;
+                    {
+                        XrPhaseScope phase(this, kXrPhaseWait);
+                        pwr = epochLive() ? xrWaitFrame(m_Session, &pwi, &pfs) : XR_ERROR_SESSION_LOST;
+                    }
+                    if (m_XrApiStuck.load(std::memory_order_acquire) || !epochLive()) {
+                        stopPrep = true;
+                        prepEndMain = true;
+                        break;
+                    }
+                    if (pwr == XR_ERROR_SESSION_LOST || pwr == XR_ERROR_INSTANCE_LOST) {
+                        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                    "[VIPLE-XR] xrWaitFrame (exit prep): %s - treating as session loss",
+                                    qUtf8Printable(xrResultStr(m_Instance, pwr)));
+                        m_Lost.store(true);
+                        stopPrep = true;
+                        prepEndMain = true;
+                        break;
+                    }
+                    if (XR_FAILED(pwr)) {
+                        stopPrep = true;
+                        break;
+                    }
+                    if (pfs.predictedDisplayPeriod > 0) {
+                        lastPeriodUs = static_cast<uint32_t>((std::min<uint64_t>)(static_cast<uint64_t>(pfs.predictedDisplayPeriod) / 1000ull,
+                                                                                0xffffffffu));
+                    }
+                    XrFrameBeginInfo pbfi = xrStruct<XrFrameBeginInfo>(XR_TYPE_FRAME_BEGIN_INFO);
+                    XrResult pbr;
+                    {
+                        std::lock_guard<std::mutex> lk(m_QueueMutex);
+                        XrPhaseScope phase(this, kXrPhaseBegin);
+                        pbr = epochLive() ? xrBeginFrame(m_Session, &pbfi) : XR_ERROR_SESSION_LOST;
+                    }
+                    if (m_XrApiStuck.load(std::memory_order_acquire) || !epochLive()) {
+                        stopPrep = true;
+                        prepEndMain = true;
+                        break;
+                    }
+                    if (XR_FAILED(pbr)) {
+                        stopPrep = true;
+                        break;
+                    }
+                    XrFrameEndInfo pei = xrStruct<XrFrameEndInfo>(XR_TYPE_FRAME_END_INFO);
+                    pei.displayTime = pfs.predictedDisplayTime;
+                    pei.environmentBlendMode = blend;
+                    pei.layerCount = 0;
+                    pei.layers = nullptr;
+                    XrResult per;
+                    uint64_t pendNs = 0;
+                    {
+                        std::lock_guard<std::mutex> lk(m_QueueMutex);
+                        XrPhaseScope phase(this, kXrPhaseEnd);
+                        per = epochLive() ? xrEndFrame(m_Session, &pei) : XR_ERROR_SESSION_LOST;
+                        pendNs = steadyNowNs();
+                    }
+                    if (epochLive() && !m_XrApiStuck.load(std::memory_order_acquire)) {
+                        noteExitFrame(0, XR_SUCCEEDED(per), pendNs);
+                    }
+                    if (m_XrApiStuck.load(std::memory_order_acquire) || !epochLive()) {
+                        stopPrep = true;
+                        prepEndMain = true;
+                        break;
+                    }
+                    if (XR_SUCCEEDED(per)) {
+                        sent++;
+                    }
+                    else {
+                        stopPrep = true;
+                        break;
+                    }
+                }
+                const int stAfterLoop = m_State.load();
+                const bool stillActive = epochLive() && !m_StopRequested.load(std::memory_order_acquire) &&
+                                         !m_XrApiStuck.load(std::memory_order_acquire) && !m_Lost.load(std::memory_order_acquire) &&
+                                         !m_LostByGpu.load(std::memory_order_acquire) && !m_GpuWedged.load(std::memory_order_acquire) &&
+                                         m_SessionBegun.load(std::memory_order_acquire) && stAfterLoop != XR_SESSION_STATE_STOPPING &&
+                                         stAfterLoop != XR_SESSION_STATE_EXITING && stAfterLoop != XR_SESSION_STATE_LOSS_PENDING &&
+                                         stAfterLoop != XR_SESSION_STATE_IDLE && stAfterLoop != XR_SESSION_STATE_READY;
+                if (!stopPrep && sent > 0 && stillActive) {
+                    const uint64_t nowPrepNs = steadyNowNs();
+                    const uint64_t elapsedUs = nowPrepNs > prepStart ? (nowPrepNs - prepStart) / 1000ull : 0;
+                    const uint64_t waitUs = xrexit::gpuIdleWaitLeftUs(plan, elapsedUs);
+                    if (waitUs > 0) {
+                        uint64_t waitedNs = 0;
+                        m_ExitTrace.prepIdleStartNs = steadyNowNs();
+                        m_ExitTrace.prepIdleResult = probeQueueIdle(waitUs * 1000ull, &waitedNs);
+                        m_ExitTrace.prepIdleEndNs = steadyNowNs();
+                    }
+                }
+                // 等 GPU 的這一下之後可能剛好收到 runtime 的 STOPPING／EXITING：先收事件，已停就不再要求結束
+                if (!prepEndMain && !stopPrep) {
+                    if (!pollEvents()) {
+                        prepEndMain = true;
+                    }
+                    else if (!m_SessionBegun.load(std::memory_order_acquire)) {
+                        stopPrep = true;
+                    }
+                }
+                if (m_XrApiStuck.load(std::memory_order_acquire) || !epochLive()) {
+                    prepEndMain = true;
+                }
+                else {
+                    m_ExitTrace.prepSent = sent;
+                    m_ExitTrace.prepStopped = stopPrep;
+                    m_ExitTrace.prepEndNs = steadyNowNs();
+                }
+            }
+            if (prepEndMain) {
+                break;
+            }
+            // 前置收尾期間 runtime 可能已經要求停止／session 已被 xrEndSession；這時不再重複要求
+            const int stAfter = m_State.load();
+            const bool stoppingNow = stAfter == XR_SESSION_STATE_STOPPING || stAfter == XR_SESSION_STATE_EXITING ||
+                                     stAfter == XR_SESSION_STATE_LOSS_PENDING || stAfter == XR_SESSION_STATE_IDLE ||
+                                     stAfter == XR_SESSION_STATE_READY;
+            if (m_SessionBegun.load(std::memory_order_acquire) && !m_Lost.load(std::memory_order_acquire) &&
+                !m_LostByGpu.load(std::memory_order_acquire) && !m_GpuWedged.load(std::memory_order_acquire) &&
+                !m_StopRequested.load(std::memory_order_acquire) && !stoppingNow &&
+                !m_XrApiStuck.load(std::memory_order_acquire)) {
+                m_ExitTrace.stateAtReq = stAfter;
+                m_ExitTrace.reqCallNs = steadyNowNs();
+                m_ExitTrace.reqResult = static_cast<int>(xrRequestExitSession(m_Session));
+                m_ExitTrace.reqReturnNs = steadyNowNs();
             }
         }
         if (!m_SessionBegun.load()) {
@@ -5445,6 +5696,9 @@ void XrContext::frameThreadMain()
             m_DiagLockNs += tl1 - tl0;
             m_DiagEndNs = te1 - tl1;
         }
+        if (epochLive() && !m_XrApiStuck.load(std::memory_order_acquire)) {
+            noteExitFrame(layerCount, XR_SUCCEEDED(er), te1);  // §XR-EXIT-LOG
+        }
         if (m_XrApiStuck.load(std::memory_order_acquire) || !epochLive()) {
             break;  // §VRDUAL-11A：這一格已經送出，或這條執行緒已經被新的 bringUp 取代
         }
@@ -5590,6 +5844,13 @@ void XrContext::frameThreadMain()
         }
     }
 
+    if (epochLive() && !m_XrApiStuck.load(std::memory_order_acquire) &&
+        !m_FrameThreadDetached.load(std::memory_order_acquire)) {
+        m_ExitTrace.threadExitNs = steadyNowNs();  // §XR-EXIT-LOG
+        if (m_ExitTrace.stateAtReq < 0) {
+            m_ExitTrace.stateAtReq = m_State.load();
+        }
+    }
     const Stats s = stats();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-XR] frame thread exit: frames=%llu missed=%llu (%.2f%%) warmupMissed=%llu highest=%s state=%s lost=%d",
@@ -8438,6 +8699,108 @@ QJsonObject XrContext::describe() const
     return o;
 }
 
+// §XR-EXIT-LOG：一場一行摘要。frame thread 被放生（detached）時它還在跑，frame thread 寫的欄位不讀，
+// 只印主執行緒已知的收尾步驟，後面欄位顯示 -1／detached，方便和正常場次分開看。
+void XrContext::logExitSummary()
+{
+    if (m_ExitLogged || !m_ExitTrace.hadInstance) {
+        return;
+    }
+    m_ExitLogged = true;
+    const bool detached = m_FrameThreadDetached.load(std::memory_order_acquire);
+    ExitTrace tr;  // 預設全 0（detached 時 frame thread 寫的欄位一律當作未知）
+    if (!detached) {
+        tr = m_ExitTrace;
+    }
+    else {
+        tr.hadInstance = m_ExitTrace.hadInstance;
+        tr.shutdownStartNs = m_ExitTrace.shutdownStartNs;
+        tr.requestIssuedNs = m_ExitTrace.requestIssuedNs;
+        tr.waitThreadDoneNs = m_ExitTrace.waitThreadDoneNs;
+        tr.stateAtDestroy = m_ExitTrace.stateAtDestroy;
+        tr.destroyStartNs = m_ExitTrace.destroyStartNs;
+        tr.destroyEndNs = m_ExitTrace.destroyEndNs;
+        tr.idleWaitRun = m_ExitTrace.idleWaitRun;
+        tr.idleWaitStartNs = m_ExitTrace.idleWaitStartNs;
+        tr.idleWaitEndNs = m_ExitTrace.idleWaitEndNs;
+        tr.idleWaitResult = m_ExitTrace.idleWaitResult;
+        tr.destroyFlags = m_ExitTrace.destroyFlags;
+    }
+    const auto deltaMs = [](uint64_t later, uint64_t earlier) -> double {
+        if (later == 0 || earlier == 0 || later < earlier) {
+            return -1.0;
+        }
+        return static_cast<double>(later - earlier) / 1e6;
+    };
+    const auto resultName = [](int r) -> const char* {
+        switch (r) {
+        case 0: return "skip";
+        case 1: return "ok";
+        case 2: return "timeout";
+        case 3: return "failed";
+        default: return "?";
+        }
+    };
+    char layers[160];
+    if (detached) {
+        std::snprintf(layers, sizeof(layers), "detached");
+    }
+    else if (tr.recentCount == 0) {
+        std::snprintf(layers, sizeof(layers), "none");
+    }
+    else {
+        const int n = static_cast<int>((std::min)(tr.recentCount, static_cast<uint32_t>(ExitTrace::kRecentFrames)));
+        int off = 0;
+        for (int i = 0; i < n && off < static_cast<int>(sizeof(layers)) - 8; i++) {
+            const uint32_t idx = (tr.recentHead + static_cast<uint32_t>(ExitTrace::kRecentFrames) -
+                                  static_cast<uint32_t>(n) + static_cast<uint32_t>(i)) %
+                                 static_cast<uint32_t>(ExitTrace::kRecentFrames);
+            const int32_t v = tr.recentLayers[idx];
+            const int w = v < 0 ? std::snprintf(layers + off, sizeof(layers) - static_cast<size_t>(off), "%sERR", i ? "," : "")
+                                : std::snprintf(layers + off, sizeof(layers) - static_cast<size_t>(off), "%s%d", i ? "," : "", v);
+            if (w > 0) {
+                off += w;
+            }
+        }
+        if (n > 0) {
+            std::snprintf(layers + off, sizeof(layers) - static_cast<size_t>(off), "(%d)", n);
+        }
+    }
+    const double totalMs = deltaMs(steadyNowNs(), tr.shutdownStartNs);
+    const int stReq = detached ? -1 : tr.stateAtReq;
+    char reqRc[24];
+    if (tr.reqCallNs != 0) {
+        std::snprintf(reqRc, sizeof(reqRc), "%d", tr.reqResult);
+    }
+    else {
+        std::snprintf(reqRc, sizeof(reqRc), "none");
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-XR-EXIT] had=%d detached=%d wedged=%d state_at_req=%s state_end=%s "
+                "prep_skip=%s prep_frames=%u/%u prep_ms=%.1f prep_stopped=%d prep_idle=%s/%.2fms "
+                "req_rc=%s req_ms=%.2f req_to_stop_ms=%.1f req_to_end_ms=%.1f end_call_ms=%.2f end_forced=%d "
+                "last_pic_to_end_ms=%.1f last_frame_to_end_ms=%.1f last_layers=%s "
+                "end_to_thread_ms=%.1f wait_thread_ms=%.1f "
+                "gpu_idle=%s gpu_idle_ms=%.2f video_ms=%.1f objects_ms=%.1f session_ms=%.1f vk_ms=%.1f xrinst_ms=%.1f "
+                "destroy_ms=%.1f flags=%u total_ms=%.1f",
+                tr.hadInstance ? 1 : 0, detached ? 1 : 0, gpuWedged() ? 1 : 0,
+                sessionStateName(stReq), sessionStateName(tr.stateAtDestroy),
+                detached ? "detached" : xrexit::skipName(static_cast<xrexit::SkipReason>(tr.prepSkip)),
+                tr.prepSent, tr.prepTarget, deltaMs(tr.prepEndNs, tr.prepStartNs), tr.prepStopped ? 1 : 0,
+                resultName(tr.prepIdleResult), deltaMs(tr.prepIdleEndNs, tr.prepIdleStartNs),
+                reqRc, deltaMs(tr.reqReturnNs, tr.reqCallNs),
+                deltaMs(tr.stoppingNs, tr.reqCallNs), deltaMs(tr.endSessionReturnNs, tr.reqCallNs),
+                deltaMs(tr.endSessionReturnNs, tr.endSessionStartNs), tr.endSessionForced ? 1 : 0,
+                deltaMs(tr.endSessionStartNs, tr.lastLayeredFrameEndNs), deltaMs(tr.endSessionStartNs, tr.lastFrameEndNs),
+                layers,
+                deltaMs(tr.threadExitNs, tr.endSessionReturnNs), deltaMs(tr.waitThreadDoneNs, tr.requestIssuedNs),
+                tr.idleWaitRun ? resultName(tr.idleWaitResult) : "skip", deltaMs(tr.idleWaitEndNs, tr.idleWaitStartNs),
+                static_cast<double>(tr.videoDestroyDurNs) / 1e6, static_cast<double>(tr.objectsDestroyDurNs) / 1e6,
+                static_cast<double>(tr.sessionDestroyDurNs) / 1e6, static_cast<double>(tr.vkDestroyDurNs) / 1e6,
+                static_cast<double>(tr.xrInstDestroyDurNs) / 1e6, deltaMs(tr.destroyEndNs, tr.destroyStartNs),
+                tr.destroyFlags, totalMs);
+}
+
 // ── shutdown ──
 
 namespace {
@@ -8451,6 +8814,11 @@ void XrContext::setHandBackOnShutdown(bool on)
 
 void XrContext::shutdown()
 {
+    // §XR-EXIT-LOG：整個收尾的起點（第一次呼叫才算；destructor 再進來時保留原本的紀錄）
+    if (m_ExitTrace.shutdownStartNs == 0) {
+        m_ExitTrace.shutdownStartNs = steadyNowNs();
+        m_ExitTrace.hadInstance = m_Instance != XR_NULL_HANDLE || m_Session != XR_NULL_HANDLE;
+    }
     // §VRDUAL-11A：先設，看門狗若在下面的等待期間才判定卡住，就不會再走一次 onEnded。不在這裡清 m_XrApiStuck。
     m_ShutdownStarted.store(true, std::memory_order_release);
 #ifdef Q_OS_ANDROID
@@ -8518,6 +8886,7 @@ void XrContext::shutdown()
     }
     if (m_FrameThread.joinable()) {
         // frame thread 自己呼叫 xrRequestExitSession 並跑完 STOPPING→xrEndSession→IDLE／EXITING
+        m_ExitTrace.requestIssuedNs = steadyNowNs();
         m_ExitRequested.store(true);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
         while (m_FrameThreadRunning.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline) {
@@ -8564,6 +8933,7 @@ void XrContext::shutdown()
             m_WatchdogThread.join();
         }
     }
+    m_ExitTrace.waitThreadDoneNs = steadyNowNs();
     m_AsyncLog.stop();  // §VR-LOGASYNC：印完 frame thread 留下的 10 s 行
 #ifdef Q_OS_ANDROID
     if (m_ExitBlankRequested.load(std::memory_order_acquire)) {
@@ -8575,6 +8945,7 @@ void XrContext::shutdown()
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VR-HZ] session ended: %s", confirmed.c_str());
     }
     destroyAll();
+    logExitSummary();  // §XR-EXIT-LOG：一場一行
     m_ExitRequested.store(false);
     m_StopRequested.store(false);
     m_HandingBack.store(false);
@@ -8606,6 +8977,8 @@ void XrContext::markGpuWedged(const char* why)
 void XrContext::destroyAll()
 {
     const bool hadAnything = m_Instance != XR_NULL_HANDLE;
+    m_ExitTrace.destroyStartNs = steadyNowNs();  // §XR-EXIT-LOG
+    m_ExitTrace.stateAtDestroy = m_State.load();
     stopIntroThread();  // §VR-DUAL-INTRO：畫圖的執行緒先停（它不碰 OpenXR，但會讀 m_QuadFormat）
     if (m_KbRenderThread.joinable()) {
         {
@@ -8623,6 +8996,7 @@ void XrContext::destroyAll()
     // §VRDUAL-11A：frame thread 還在 xrWaitFrame／xrBeginFrame／xrEndFrame 裡面（xrBeginFrame／xrEndFrame 可能握著
     // m_QueueMutex）。不鎖 queue、不 vkDestroy*、不 xrDestroy*、不刪 m_Video／m_Input／m_VrCtl，也不印 destroyed。
     if (m_XrApiStuck.load(std::memory_order_acquire)) {
+        m_ExitTrace.destroyFlags |= 1u;
         if (!m_XrLeakLogged) {
             m_XrLeakLogged = true;
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -8634,38 +9008,47 @@ void XrContext::destroyAll()
     // 改成送一個空 batch 帶 fence、最多等 2 s；等不到就標 wedged，下面跳過所有無限期等待並洩漏資源。
     if (m_VkDevice != VK_NULL_HANDLE && m_Queue != VK_NULL_HANDLE && !gpuWedged() &&
         s_Vk.CreateFence && s_Vk.QueueSubmit && s_Vk.WaitForFences) {
-        VkFenceCreateInfo fci = {};
-        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        VkFence idle = VK_NULL_HANDLE;
-        if (s_Vk.CreateFence(m_VkDevice, &fci, nullptr, &idle) == VK_SUCCESS) {
-            VkResult sr;
-            {
-                std::lock_guard<std::mutex> lk(m_QueueMutex);
-                sr = s_Vk.QueueSubmit(m_Queue, 0, nullptr, idle);
-            }
-            const VkResult wr = sr == VK_SUCCESS ? s_Vk.WaitForFences(m_VkDevice, 1, &idle, VK_TRUE, 2000000000ull) : sr;
-            if (wr == VK_SUCCESS) {
-                s_Vk.DestroyFence(m_VkDevice, idle, nullptr);
-                // §REVIEW-1111（第二輪）：佇列已經閒下來，先前逾時沒等到的那一批也做完了；
-                // 不清掉的話下面會因為 pending 跳過 staging buffer 的釋放、接著裝置就被銷毀
-                for (UploadSlot& u : m_Upload) {
-                    u.pending = false;  // §VRDUAL-2B
-                }
-            }
-            else {
-                markGpuWedged(wr == VK_TIMEOUT ? "queue did not go idle within 2 s at teardown" : "queue idle wait failed at teardown");
-                // fence 仍可能被 GPU 參照：刻意不 destroy
-            }
+        m_ExitTrace.idleWaitRun = true;
+        m_ExitTrace.idleWaitStartNs = steadyNowNs();
+        uint64_t waitedNs = 0;
+        const int ir = probeQueueIdle(2000000000ull, &waitedNs);
+        m_ExitTrace.idleWaitEndNs = steadyNowNs();
+        m_ExitTrace.idleWaitResult = ir;
+        if (ir == 2) {
+            markGpuWedged("queue did not go idle within 2 s at teardown");
+        }
+        else if (ir == 3) {
+            markGpuWedged("queue idle wait failed at teardown");
         }
     }
+    bool destroyedVideo = false;
 #ifdef HAVE_XR_VIDEO
     // X2：影像 swapchain 與 libplacebo 物件要在 session／VkDevice 之前釋放
     if (m_Video != nullptr) {
+        const uint64_t t0 = steadyNowNs();
         m_Video->destroy(gpuWedged());
         delete m_Video;
         m_Video = nullptr;
+        destroyedVideo = true;
+        m_ExitTrace.videoDestroyDurNs = steadyNowNs() - t0;
     }
 #endif
+    // 影像 render thread 在第一次 idle 探測之後才停；它停掉、pl_gpu_finish 回來之後再確認一次 queue 閒著，
+    // 才拆 XrContext 自己的 swapchain／session／device（XrVideo::destroy 在 GPU 卡住時跳過 pl_gpu_finish，這裡也不等）。
+    if (destroyedVideo && !gpuWedged() && m_VkDevice != VK_NULL_HANDLE && m_Queue != VK_NULL_HANDLE) {
+        m_ExitTrace.idleWaitStartNs = steadyNowNs();
+        uint64_t waitedNs = 0;
+        const int ir = probeQueueIdle(2000000000ull, &waitedNs);
+        m_ExitTrace.idleWaitEndNs = steadyNowNs();
+        m_ExitTrace.idleWaitResult = ir;
+        if (ir == 2) {
+            markGpuWedged("queue did not go idle within 2 s after video destruction");
+        }
+        else if (ir == 3) {
+            markGpuWedged("queue idle wait failed after video destruction");
+        }
+    }
+    const uint64_t objectsStartNs = steadyNowNs();
     if (m_QuadSwapchain != XR_NULL_HANDLE) {
         xrDestroySwapchain(m_QuadSwapchain);
         m_QuadSwapchain = XR_NULL_HANDLE;
@@ -8860,14 +9243,33 @@ void XrContext::destroyAll()
         xrDestroySpace(m_LocalSpace);
         m_LocalSpace = XR_NULL_HANDLE;
     }
+    m_ExitTrace.objectsDestroyDurNs = steadyNowNs() - objectsStartNs;  // §XR-EXIT-LOG：swapchain／action／space
+    const uint64_t sessionStartNs = steadyNowNs();
     if (m_Session != XR_NULL_HANDLE) {
         if (m_SessionBegun.load()) {
-            xrEndSession(m_Session);  // 強制停止時：狀態未必合法，失敗也沒關係，destroy 一律允許
+            // xrEndSession 只在 STOPPING 合法；正常路徑 handleStateChange(STOPPING) 已經呼叫過。這裡只剩強制收尾
+            // （session 已失效／狀態沒走到 STOPPING），不再對不合法的狀態呼叫；xrDestroySession 本身任何狀態都可呼叫。
+            if (m_State.load() == XR_SESSION_STATE_STOPPING) {
+                m_ExitTrace.endSessionStartNs = steadyNowNs();
+                xrEndSession(m_Session);
+                m_ExitTrace.endSessionReturnNs = steadyNowNs();
+                m_ExitTrace.endSessionForced = true;
+            }
             m_SessionBegun.store(false);
         }
         xrDestroySession(m_Session);
         m_Session = XR_NULL_HANDLE;
     }
+    m_ExitTrace.sessionDestroyDurNs = steadyNowNs() - sessionStartNs;
+    // §XR-EXIT-LOG：XrSession 已毀，先 xrDestroyInstance 再毀 Vulkan device／instance；VkInstance／VkDevice 在
+    // runtime 還持有 XrInstance 的期間都活著（OpenXR Vulkan 綁定的生命週期要求，原本是先 vkDestroy* 再 xrDestroyInstance）。
+    if (m_Instance != XR_NULL_HANDLE) {
+        const uint64_t xrInstStartNs = steadyNowNs();
+        xrDestroyInstance(m_Instance);
+        m_Instance = XR_NULL_HANDLE;
+        m_ExitTrace.xrInstDestroyDurNs = steadyNowNs() - xrInstStartNs;
+    }
+    const uint64_t vkStartNs = steadyNowNs();
     if (m_VkDevice != VK_NULL_HANDLE && gpuWedged()) {
         // GPU 工作卡住：vkDestroyDevice 本身也會等 GPU，刻意洩漏 device、command pool 與 fence
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -8901,15 +9303,13 @@ void XrContext::destroyAll()
     }
     m_VkInstance = VK_NULL_HANDLE;
     m_VkPhysicalDevice = VK_NULL_HANDLE;
+    m_ExitTrace.vkDestroyDurNs = steadyNowNs() - vkStartNs;
     // 上一筆上傳的等待狀態跟著 device 一起作廢；留著的話重新 bringUp 之後會去等一個從沒送出過的 fence，
     // 所有貼圖上傳（載入畫面、鍵盤、提示）都被跳過。
     m_CmdTimeoutLogged = false;
-    if (m_Instance != XR_NULL_HANDLE) {
-        xrDestroyInstance(m_Instance);
-        m_Instance = XR_NULL_HANDLE;
-    }
     m_SystemId = XR_NULL_SYSTEM_ID;
     m_State.store(0);
+    m_ExitTrace.destroyEndNs = steadyNowNs();
     if (hadAnything) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] destroyed");
     }
