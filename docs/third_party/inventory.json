@@ -517,7 +517,7 @@
       "upstream": {
         "url": "https://github.com/private-octopus/picoquic",
         "fork_note": "我們的 fork（網址見 repo 根目錄 .gitmodules）",
-        "fork_branch": "viplestream-main"
+        "fork_branch": "viplestream-main-1225"
       },
       "version": "fork 1f2c11e2；與上游的 merge-base 55c3553（2026-12-22）",
       "base_commit": "55c3553324cec2a93c5910957b9fd1bc03e49f60",

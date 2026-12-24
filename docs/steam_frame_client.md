@@ -240,7 +240,7 @@ picoquic submodule 的 commit 必須已經在 GitHub（`finaltwinsen/picoquic`�
 先 `git ls-remote`；不是任何 ref 的 head 時，再抓 GitHub 上所有 ref 的 commit 物件確認它在其中。只能依 SHA 取得的 commit
 （例如已被 force-push 蓋掉的舊 commit、只存在於 fork network 裡別的 fork）不算：flatpak-builder 對只 pin commit 的 git 來源
 只會抓 ref，不會依 SHA 抓，放行的話要到下載階段才以 rc 4 失敗。檢查不過時以 rc 3 結束，先 push picoquic fork 的
-`viplestream-main`。
+`viplestream-main-1225`。
 
 ### 3.6 長建置
 

@@ -542,7 +542,7 @@ check_picoquic_public()
 		return 0
 	fi
 	log "picoquic $sha：$why"
-	log "flatpak-builder 會抓不到：先 push finaltwinsen/picoquic 的 viplestream-main 再建 release（或網路不通）"
+	log "flatpak-builder 會抓不到：先 push finaltwinsen/picoquic 的 viplestream-main-1225 再建 release（或網路不通）"
 	return 1
 }
 
