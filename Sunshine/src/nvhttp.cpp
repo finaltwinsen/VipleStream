@@ -2591,10 +2591,12 @@ namespace nvhttp {
     // §VR-AV1-LOSS：AV1 在 idr_wait 政策下協商成 recovery=idr（client 丟幀後停送到 IDR）
     // 政策只在這裡讀一次，這一場從協商到編碼都用同一個值（場次進行中改設定，下一場才生效）
     neg->av1_recovery = config::vr.av1_recovery;
-    if (use_dual_av1 && neg->av1_recovery == ::vr::av1_recovery_e::wave) {
-      // §VR-DUAL-AV1：雙卡 AV1 必須兩眼同步以 IDR 恢復，不可跑部分刷新波（避免只有一眼恢復）
+    if (use_dual_av1 && (neg->av1_recovery == ::vr::av1_recovery_e::wave || neg->av1_recovery == ::vr::av1_recovery_e::rfi_hold)) {
+      // §VR-DUAL-AV1：雙卡 AV1 必須兩眼同步以 IDR 恢復，不可跑部分刷新波（避免只有一眼恢復）。
+      // rfi_hold（預設）也換掉：NVENC 的 AV1 作廢太多張時各自改送 IDR，兩個編碼器會不會同一張一起改還沒有兩張 AV1 卡能驗
+      BOOST_LOG(info) << "[VIPLE-VR-DUAL] AV1 dual-GPU overrides recovery policy "sv << ::vr::av1_recovery_name(neg->av1_recovery)
+                      << " -> idr_hold (both eyes recover on IDR together)"sv;
       neg->av1_recovery = ::vr::av1_recovery_e::idr_hold;
-      BOOST_LOG(info) << "[VIPLE-VR-DUAL] AV1 dual-GPU overrides recovery policy wave -> idr_hold (both eyes recover on IDR together)"sv;
     }
     neg->recovery_intra = ::vr::recovery_intra_for(neg->codec == ::vr::codec_e::av1, neg->codec == ::vr::codec_e::pyrowave,
                                                    (params.caps & VIPLE_VR_CLIENT_CAP_RECOVERY_INTRA) != 0, server_intra, neg->av1_recovery);

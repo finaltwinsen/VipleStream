@@ -318,7 +318,7 @@ namespace config {
       return ::vr::av1_mode_default;
     }
 
-    /// §VR-AV1-LOSS：vr_av1_recovery＝idr_wait｜idr_feed｜idr_hold｜rfi_hold｜wave（值寫錯警告並用預設的 idr_hold）
+    /// §VR-AV1-LOSS：vr_av1_recovery＝idr_wait｜idr_feed｜idr_hold｜rfi_hold｜wave（值寫錯警告並用預設的 rfi_hold）
     ::vr::av1_recovery_e av1_recovery_from_view(const std::string_view value, const std::string_view key) {
       if (value == "idr_wait"sv) {
         return ::vr::av1_recovery_e::idr_wait;

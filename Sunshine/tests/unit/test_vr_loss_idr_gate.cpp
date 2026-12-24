@@ -50,8 +50,8 @@ TEST(VrLossIdrGateTest, HeadsetCasesFrom1214RecoverMuchFaster) {
   }
 }
 
-TEST(VrLossIdrGateTest, SustainedLossFallsBackToTheOriginalCooldown) {
-  // 每 10 ms 就有一筆新的 LOSS（連線持續壞）：先快送 kBurstMax 張（間隔 50 ms），之後回到 300 ms
+TEST(VrLossIdrGateTest, SustainedLossSlowsToTheBurstGap) {
+  // 每 10 ms 就有一筆新的 LOSS（連線持續壞）：先快送 kBurstMax 張（間隔 50 ms），之後每張隔 100 ms
   li::pacer_t p;
   int64_t last = -100000;
   std::vector<int64_t> sent;
@@ -66,21 +66,21 @@ TEST(VrLossIdrGateTest, SustainedLossFallsBackToTheOriginalCooldown) {
     EXPECT_EQ(sent[i] - sent[i - 1], li::kFastGapMs) << i;
   }
   for (size_t i = li::kBurstMax; i < sent.size(); ++i) {
-    EXPECT_EQ(sent[i] - sent[i - 1], kCooldown) << i;
+    EXPECT_EQ(sent[i] - sent[i - 1], li::kBurstGapMs) << i;
   }
-  // 任何 1 秒視窗內最多 5 張；穩定狀態每秒約 3 張（和改前一樣）
+  // 任何 1 秒視窗內最多 11 張；穩定狀態每秒約 10 張
   for (size_t i = 0; i < sent.size(); ++i) {
     int n = 0;
     for (size_t j = i; j < sent.size() && sent[j] - sent[i] < 1000; ++j) {
       ++n;
     }
-    EXPECT_LE(n, 5) << i;
+    EXPECT_LE(n, 11) << i;
   }
   const auto late = std::count_if(sent.begin(), sent.end(), [](int64_t s) {
     return s >= 3000 && s < 4000;
   });
-  EXPECT_LE(late, 4);
-  EXPECT_GE(late, 3);
+  EXPECT_LE(late, 11);
+  EXPECT_GE(late, 9);
 }
 
 TEST(VrLossIdrGateTest, BurstClearsOnceTheWindowPasses) {
@@ -89,7 +89,9 @@ TEST(VrLossIdrGateTest, BurstClearsOnceTheWindowPasses) {
   p.note(50);
   p.note(100);
   EXPECT_TRUE(p.burst(100));
-  EXPECT_EQ(p.gap_ms(100, kCooldown), kCooldown);
+  EXPECT_EQ(p.gap_ms(100, kCooldown), li::kBurstGapMs);
+  // 冷卻比連發間隔短時不會反而拉長
+  EXPECT_EQ(p.gap_ms(100, 80), 80);
   EXPECT_TRUE(p.burst(999));
   // 最舊的一張（0）滿一秒：最近 3 張不再都在視窗內
   EXPECT_FALSE(p.burst(1000));

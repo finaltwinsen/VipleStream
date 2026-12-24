@@ -39,7 +39,6 @@
 ### 無人就能做
 
 - **2D 自動碼率遇到隨機掉包** — 主機要有動態畫面，掉 1% 跑一分鐘：`random loss trial` 只降一次就還原，不可每隔幾秒重試。
-- **AV1 掉包恢復（§VR-AV1-RFI）** — 預設與 `vr_av1_recovery = rfi_hold` 各一場注入丟包：`hold end` 都小於 80 ms。
 - **雙顯卡核對抓得到畫錯** — 注入 `badeye`：`[VIPLE-DUAL-VERIFY]` 要得到 `second GPU wrong`。
 - **Linux 主機多連線** — `vr_multilink_fault` 輪流斷一條，VR 不中斷。平面那一場要有兩張網卡的 client。
 - **主機設的最大位元率** — Windows 主機設 20000、client 要 80 Mbps，實收不超過 20 Mbps。

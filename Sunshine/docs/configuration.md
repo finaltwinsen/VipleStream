@@ -4129,7 +4129,7 @@ not matter). Any other value is reported in the log as an invalid value and the 
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            idr_hold
+            rfi_hold
             @endcode</td>
     </tr>
     <tr>
@@ -4139,7 +4139,13 @@ not matter). Any other value is reported in the log as an invalid value and the 
             @endcode</td>
     </tr>
     <tr>
-        <td rowspan="4">Choices</td>
+        <td rowspan="5">Choices</td>
+        <td>rfi_hold</td>
+        <td>The client feeds nothing to its decoder until the host's next frame, which no longer refers to the lost
+            ones (the encoder makes it a key frame when too many were lost). A client that does not know this
+            behaves as with idr_hold.</td>
+    </tr>
+    <tr>
         <td>idr_wait</td>
         <td>The host sends a key frame and the client feeds nothing to its decoder until that key frame arrives.
             Loss reports use the plain key frame request, not the VR loss reports.</td>

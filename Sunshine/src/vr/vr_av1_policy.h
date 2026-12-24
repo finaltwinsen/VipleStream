@@ -95,11 +95,13 @@ namespace vr {
     wave,  ///< 協商成 recovery=intra，LOSS 用 intra refresh 波（2.0.414 以前的行為；頭盔 AV1 已知會壞，只當對照）
   };
 
-  /// 設定鍵沒寫或寫錯時用的值。無人場次 7 次丟幀全部恢復、頭盔解碼器 0 張被吞的是 idr_hold（2026-12-04）；
-  /// idr_feed 在等 IDR 的期間照常送幀，缺參考解出來的壞畫面會留在解碼器裡。
-  /// rfi_hold 省下那張 IDR（畫質不掉、不受 IDR 最小間隔限制），但頭盔的 AV1 硬體解碼器跳過幾張、直接解作廢參考的 P 幀還沒有
-  /// 實機驗過；解錯的話畫面會一路花、而且沒有錯誤回報。驗過之後把這一行改成 rfi_hold 就是預設
-  constexpr av1_recovery_e av1_recovery_default = av1_recovery_e::idr_hold;
+  /// 設定鍵沒寫或寫錯時用的值。idr_feed 在等 IDR 的期間照常送幀，缺參考解出來的壞畫面會留在解碼器裡。
+  /// 2026-12-24 從 idr_hold 改成 rfi_hold：真頭盔經外網、每分鐘丟約 100 次的同一條線，兩種各跑兩場，
+  /// idr_hold 每分鐘有 11～17 秒停住（一成的停頓約 285 ms，撞上連發時的 IDR 間隔）、約 106 fps；
+  /// rfi_hold 停 4.2～4.6 秒（一成約 50 ms）、128 fps 以上。
+  /// NVENC 的 AV1 只留得住最近約 4 張參考（實測，跟 maxNumRefFramesInDPB 無關）：作廢 1～3 張時下一張是 P，更多時它自己
+  /// 改成 IDR，client 兩種都認。真的 P 幀恢復點在頭盔的硬體解碼器上跳過 1～4 張後，265 張與軟體解碼完全相同。
+  constexpr av1_recovery_e av1_recovery_default = av1_recovery_e::rfi_hold;
 
   constexpr const char *av1_recovery_name(av1_recovery_e policy) {
     switch (policy) {
@@ -114,7 +116,7 @@ namespace vr {
       case av1_recovery_e::wave:
         return "wave";
     }
-    return "idr_hold";
+    return "rfi_hold";
   }
 
   /**

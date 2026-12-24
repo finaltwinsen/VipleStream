@@ -4632,14 +4632,14 @@ namespace video {
               // IDR（wave 維持 pending，期間的 LOSS 一律吸收）
               vr_idr_retry_pending = true;
               BOOST_LOG(info) << "[VIPLE-VR-ENC] idr reason=refresh-fallback deferred f=" << frame_nr << " (VR cooldown active: gap=" << gap_ms
-                              << "ms since=" << since_ms << "ms" << (gap_ms < (int) idr_cooldown.count() ? ""sv : ", burst"sv) << ')';
+                              << "ms since=" << since_ms << "ms" << (gap_ms <= ::vr::loss_idr::kFastGapMs ? ""sv : ", burst"sv) << ')';
             }
           }
         }
       }
       if (vr_state && vr_idr_retry_pending && !requested_idr_frame) {
         auto now = std::chrono::steady_clock::now();
-        // §VR-AV1-IDR-FAST：補送與立即判斷用同一個間隔（每一輪重算：等待期間變成連發就改等 300 ms）
+        // §VR-AV1-IDR-FAST：補送與立即判斷用同一個間隔（每一輪重算：等待期間變成連發就改等 100 ms）
         const int gap_ms = vr_loss_idr.gap_ms(vr_ms(now), (int) idr_cooldown.count());
         const auto since_ms = (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(now - last_idr_emit).count();
         if (::vr::loss_idr::may_emit(since_ms, gap_ms)) {
