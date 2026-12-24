@@ -2932,6 +2932,41 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 - 只有 HTTPS、配對過的 client。`media_dirs` 沒設時根是預設資料夾（2.0.134 起；Windows「公用影片」、Linux `~/Videos`，`folder`）；
   `media_dirs = *` 時是整台 PC 的磁碟機（`<Kind>drive</Kind>`，編號＝磁碟機代號 A＝0…；Linux 是 `/`）；其他值是那些資料夾（`folder`）；`media_share = disabled` 時 `/viple/media/roots` 回空清單、其他回 404。
 
+### `[VIPLE-HOST-STALL]` —— 主機哪一段停住（server，§HOST-STALL，2.1.205 起）
+
+```
+[VIPLE-HOST-STALL] #<n> stage=<段> gap=…ms limit=…ms period=…ms | prev f=… cap= cv= pre= enc= q= pkt= tx= total= | cur … | events idr= bitrate= rscale= pose=
+[VIPLE-HOST-STALL] session end total=<次數> printed=<行數> frames=<張數>
+```
+- 兩張相鄰的新影格送出間隔超過 max(30 ms, 3 個影格週期) 才印，每場最多 20 行；`session end` 每場一行。靜止畫面不算。
+- `cap`＝畫面產生到主機拿到、`cv`＝轉色、`pre`＝轉色完到開始編碼、`enc`＝編碼、`q`＝排隊等送、`pkt`＝切封包到第一包、`tx`＝第一包到最後一包（ms）。
+
+### `[VIPLE-XR-EXIT]` —— 頭盔場次的收尾（client，§XR-EXIT-LOG，2.1.205 起）
+
+- 每場一行。`prep_frames=送出/預計` 是結束前的空畫面，`prep_skip` 不是 `none` 就是跳過的原因；`last_layers` 是最後 8 張各有幾層，**空畫面之後不可以再出現大於 0 的數字**。
+- `req_to_stop_ms`＝要求結束到 runtime 回 STOPPING，`last_pic_to_end_ms`＝最後一張有內容的畫面到 `xrEndSession`，`gpu_idle` 不是 `ok` 代表顯示卡沒做完。runtime 事後當掉時拿這行跟正常場次比。
+
+### `[VIPLE-VR-RELAUNCH]`／`[VIPLE-VR-LAUNCH-DIAG]` —— 上一場還沒收完就再開（server，2.1.205 起）
+
+- `RELAUNCH`：Steam 的 content_log 還把這款標成執行中，最多等 10 秒；等不到照常送出啟動。
+- `LAUNCH-DIAG … why=`：啟動送出後遊戲沒起來時印一行，寫 Steam 當時的狀態。
+
+### `[VIPLE-PRESENT-HOLD]` —— 桌面補幀每張停多久（client，量測用）
+
+- `VIPLE_VKFRUC_PRESENT_HOLD=1` 才有，每 10 秒一行：真幀與補幀各停多久，`ratio` 接近 1 表示兩種一樣久。
+
+### 開場同時送三條 SETUP（client，2.1.205 起）
+
+- 主機在 DESCRIBE 帶 `x-ss-general.setupWithoutSession:1` 才會用。`RTSP SETUP streamid=… rejected without Session` 代表主機不收、已帶 Session 重送。
+
+### 多連線的主機位址（client，§ML-PAIR，2.1.205 起）
+
+```
+[VIPLE-VR-LINK] link <n>: '<網卡>' paired to a different server address <位址> (old pairing <位址>); falls back if unreachable
+[VIPLE-VR-LINK] link <n>: server <位址> unreachable, falling back to old pairing <位址>
+```
+- 主要那條不動；其他網卡優先用主機還沒用到的同網段位址，1.5 秒連不到就在背景改回去。
+
 ### `[VIPLE-STEAM-QUIT]` —— 「結束 APP」關掉 Steam 遊戲（server，§STEAM-QUIT，2.0.22）
 
 ```
