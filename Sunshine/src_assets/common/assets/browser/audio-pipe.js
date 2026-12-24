@@ -39,6 +39,10 @@ export class AudioPipe {
     this.fed = 0; // 送進解碼器幾包了
     this.meta = new Map(); // 送進解碼器、還沒出來的：第幾個送進去的 → 它是哪一包
     this.via = 0;
+    this.parsed = { type: 0, seq: 0, clock: undefined, old: [], data: null };
+    this.chunkInit = { type: 'key', timestamp: 0, data: null };
+    this.freeWait = []; // 重用每包的排隊物件，不在每包配置一個
+    this.freeMeta = [];
   }
 
   /** §REVIEW-1223 R4 M2：Safari 26 以前沒有 AudioDecoder，也有瀏覽器有它卻不收 Opus。以前是默默丟掉、整場無聲 */
@@ -79,13 +83,16 @@ export class AudioPipe {
     this.hurry = false;
     this.wait.clear();
     this.meta.clear();
+    this.freeWait.length = 0;
+    this.freeMeta.length = 0;
+    this.parsed.old.length = 0;
     this.port?.postMessage({ reset: true });
   }
 
   /** @param {0|1|2} [via] 從哪裡來的：WebSocket、DataChannel、RTP */
   packet(buf, via = 0) {
     if (!this.enabled || !this.port) return;
-    const p = parseAudio(buf);
+    const p = parseAudio(buf, this.parsed);
     if (!p) return;
     if (p.type !== 4 && this.plain) {
       if (++this.unusable === NO_SOUND) this.onSilent(); // 剛換過來時會有幾包舊的，不算
@@ -111,8 +118,12 @@ export class AudioPipe {
     this.seen[n % SEEN] = n;
     this.top = Math.max(this.top, n);
     const via = from === this.via ? from : -1;
-    if (n >= this.next) this.wait.set(n, { type, data, t, via, at: performance.now() });
-    else this.port.postMessage({ n, t, via }); // 已經放棄的才來：不解了，但播放端要知道它晚了多少，下次才留得夠
+    if (n >= this.next) {
+      let item = this.freeWait.pop();
+      if (item) { item.type = type; item.data = data; item.t = t; item.via = via; item.at = performance.now(); }
+      else item = { type, data, t, via, at: performance.now() };
+      this.wait.set(n, item);
+    } else this.port.postMessage({ n, t, via }); // 已經放棄的才來：不解了，但播放端要知道它晚了多少，下次才留得夠
   }
 
   /**
@@ -129,6 +140,7 @@ export class AudioPipe {
       this.wait.delete(this.next);
       this.hurry = false; // 只跳這一個缺口；還是不夠的話播放端會再說一次
       this.#decode(this.next++, f);
+      if (this.freeWait.length < SEEN) { f.data = null; this.freeWait.push(f); }
     }
   }
 
@@ -143,10 +155,16 @@ export class AudioPipe {
     if (!d) return;
     // 時間戳給「第幾個送進去的」，不給它在時間軸上的位置：Chrome 解出來的時間是自己從頭累計的，中間缺一包之後就全部對不上
     const k = this.fed++;
-    this.meta.set(k, { n, t, via, held });
+    let m = this.freeMeta.pop();
+    if (m) { m.n = n; m.t = t; m.via = via; m.held = held; }
+    else m = { n, t, via, held };
+    this.meta.set(k, m);
     if (this.meta.size > SEEN) this.meta.delete(this.meta.keys().next().value); // 解壞掉的不會出來
     try {
-      d.decode(new EncodedAudioChunk({ type: 'key', timestamp: k * 10000, data }));
+      const chunk = this.chunkInit;
+      chunk.timestamp = k * 10000;
+      chunk.data = data;
+      d.decode(new EncodedAudioChunk(chunk));
     } catch {
       this.#failed();
     }
@@ -168,6 +186,7 @@ export class AudioPipe {
         if (d !== this.dec || !meta) return; // 解碼器換過，或中間重新連上了
         this.meta.delete(k);
         this.port.postMessage({ ...meta, l, r }, [l.buffer, r.buffer]);
+        if (this.freeMeta.length < SEEN) this.freeMeta.push(meta);
       },
       error: () => {
         if (d === this.dec) this.#failed();
@@ -196,6 +215,11 @@ export class AudioPipe {
     const d = this.dec;
     this.dec = null;
     if (d && d.state !== 'closed') d.close();
+    this.wait.clear();
+    this.meta.clear();
+    this.freeWait.length = 0;
+    this.freeMeta.length = 0;
+    this.parsed.old.length = 0;
     this.port?.close();
     this.port = null;
   }

@@ -129,27 +129,31 @@ export function parseMotion(buf) {
 }
 
 /** old＝同一個封包裡帶著的前幾包（只有走 RTP 時），由舊到新；ago＝比這一包早幾毫秒從主機出來 */
-export function parseAudio(buf) {
-  if (buf.byteLength <= AUDIO_HEADER) return null;
-  const v = new DataView(buf);
-  const flags = v.getUint8(1);
+export function parseAudio(buf, out) {
+  const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (u.length <= AUDIO_HEADER) return null;
+  const flags = u[1];
   const count = flags >> 4;
   let at = AUDIO_HEADER + count * 4;
-  if (at >= buf.byteLength) return null;
-  const old = [];
+  if (at >= u.length) return null;
+  const res = out || { type: 0, seq: 0, clock: undefined, old: [], data: null };
+  const old = res.old;
   for (let i = 0; i < count; i++) {
-    const size = v.getUint16(AUDIO_HEADER + i * 4, true);
-    if (at + size >= buf.byteLength) return null;
-    old.unshift({ back: v.getUint8(AUDIO_HEADER + i * 4 + 2), ago: v.getUint8(AUDIO_HEADER + i * 4 + 3), data: new Uint8Array(buf, at, size) });
+    const size = u[AUDIO_HEADER + i * 4] | (u[AUDIO_HEADER + i * 4 + 1] << 8);
+    if (at + size >= u.length) return null;
+    const slot = count - 1 - i; // 跟原本 unshift 的順序相同
+    const item = old[slot] || (old[slot] = { back: 0, ago: 0, data: null });
+    item.back = u[AUDIO_HEADER + i * 4 + 2];
+    item.ago = u[AUDIO_HEADER + i * 4 + 3];
+    item.data = u.subarray(at, at + size);
     at += size;
   }
-  return {
-    type: v.getUint8(0), // 2＝Opus，4＝ADPCM
-    seq: v.getUint16(2, true),
-    clock: flags & 1 ? v.getUint32(4, true) : undefined, // 主機送出它的時間；舊的閘道沒有
-    old,
-    data: new Uint8Array(buf, at),
-  };
+  old.length = count;
+  res.type = u[0]; // 2＝Opus，4＝ADPCM
+  res.seq = u[2] | (u[3] << 8);
+  res.clock = flags & 1 ? (u[4] | (u[5] << 8) | (u[6] << 16) | (u[7] << 24)) >>> 0 : undefined; // 主機送出它的時間；舊的閘道沒有
+  res.data = u.subarray(at);
+  return res;
 }
 
 // 用 KeyboardEvent.code（實體位置）而不是 key：主機自己套用鍵盤配置，
