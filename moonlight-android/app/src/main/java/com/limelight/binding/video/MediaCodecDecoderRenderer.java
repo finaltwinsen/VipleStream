@@ -197,7 +197,21 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private static final int OUTPUT_BUFFER_QUEUE_LIMIT = 2;
     private long lastRenderedFrameTimeNanos;
     private HandlerThread choreographerHandlerThread;
-    private Handler choreographerHandler;
+    private volatile Handler choreographerHandler;
+    // §CHOREO-IDLE：平衡節拍在佇列連續空一秒後停掉下一次 vsync 回呼，有新影像才叫回來。
+    // 排程狀態由 choreographerWakeLock 保護，避免影像剛好進來時和停止排程互相漏掉對方。
+    private final Object choreographerWakeLock = new Object();
+    private boolean choreographerCallbackSubmitted;
+    private final ChoreographerIdlePolicy choreographerIdle = new ChoreographerIdlePolicy();
+    private final Runnable ensureChoreographerCallback = new Runnable() {
+        @Override
+        public void run() {
+            if (stopping || !choreographerPacing) {
+                return;
+            }
+            Choreographer.getInstance().postFrameCallback(MediaCodecDecoderRenderer.this);
+        }
+    };
 
     private int numSpsIn;
     private int numPpsIn;
@@ -1780,6 +1794,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             // Common case
             return false;
         }
+        // 平衡節拍的 Choreographer 回呼可能已因閒置停掉；復原需要它也來 quiesce，先把回呼叫回來。
+        if (quiescenceFlag != CR_FLAG_CHOREOGRAPHER && choreographerPacing) {
+            requestChoreographerFrame();
+        }
 
         // We need some sort of recovery, so quiesce all threads before starting that
         synchronized (codecRecoveryMonitor) {
@@ -2182,8 +2200,42 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         // be required even if the codec died before giving any output.
         doCodecRecoveryIfRequired(CR_FLAG_CHOREOGRAPHER);
 
-        // Request another callback for next frame
-        Choreographer.getInstance().postFrameCallback(this);
+        finishChoreographerFrame();
+    }
+
+    /** 平衡節拍每格 vsync 結束時決定要不要排下一次；佇列連續空一秒後就停，等新影像再叫回來。 */
+    private void finishChoreographerFrame() {
+        final boolean stop;
+        synchronized (choreographerWakeLock) {
+            final boolean recoveryPending = codecRecoveryType.get() != CR_RECOVERY_TYPE_NONE;
+            stop = stopping || (!recoveryPending
+                    && choreographerIdle.shouldStop(!outputBufferQueue.isEmpty(), System.nanoTime()));
+            if (stop) {
+                choreographerCallbackSubmitted = false;
+            }
+        }
+        if (!stop) {
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    }
+
+    /** 影像排進平衡佇列後呼叫；回呼已排著時不做任何事，只有停掉後的第一張才叫 Choreographer 執行緒。 */
+    private void requestChoreographerFrame() {
+        if (!choreographerPacing || stopping) {
+            return;
+        }
+        final Handler handler;
+        synchronized (choreographerWakeLock) {
+            if (choreographerCallbackSubmitted) {
+                return;
+            }
+            handler = choreographerHandler;
+            if (handler == null) {
+                return;
+            }
+            choreographerCallbackSubmitted = true;
+        }
+        handler.post(ensureChoreographerCallback);
     }
 
     private void startChoreographerThread() {
@@ -2204,12 +2256,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (vsyncOffsetDisplayManager != null) {
             vsyncOffsetDisplayManager.registerDisplayListener(vsyncOffsetInvalidator, choreographerHandler);
         }
-        choreographerHandler.post(new Runnable() {
-            @Override
-            public void run() {
-                Choreographer.getInstance().postFrameCallback(MediaCodecDecoderRenderer.this);
-            }
-        });
+        choreographerIdle.reset();
+        requestChoreographerFrame();
     }
 
     // §PERF-R3（2026-11-26）：見 doFrame；Long.MIN_VALUE＝尚未讀取或顯示已變更
@@ -2322,6 +2370,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 // Add this buffer. PTS 要先放進 map，繪製端 poll 到時才對得到。
                                 outputBufferPtsUs.put(lastIndex, presentationTimeUs);
                                 outputBufferQueue.add(lastIndex);
+                                requestChoreographerFrame();
                             }
 
                             // Add delta time to the totals (excluding probable outliers).
