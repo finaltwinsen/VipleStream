@@ -817,9 +817,16 @@ function makeCompatEnv(opts = {}) {
   const sourceBuffers = [];
   const rtcPeers = [];
   const rtcCalls = [];
+  let nowMs = 1000;
   const timers = new Map();
   let timerId = 1;
   const env = { alerts, sockets, mediaSources, sourceBuffers, rtcPeers, rtcCalls };
+  const addTimer = (fn, ms, kind) => {
+    const id = timerId++;
+    const delay = Math.max(0, Number(ms) || 0);
+    timers.set(id, { id, fn, ms: delay, kind, at: nowMs + delay });
+    return id;
+  };
   const classListCache = new WeakMap();
   const queryAll = (rootEl, selector) => {
     const matches = (el, sel) => {
@@ -972,7 +979,7 @@ function makeCompatEnv(opts = {}) {
   document.activeElement = document.body;
   const sandbox = {
     console,
-    performance: { now: () => 1000 },
+    performance: { now: () => nowMs },
     navigator: {
       languages: opts.languages || ['en'],
       language: (opts.languages || ['en'])[0],
@@ -990,9 +997,9 @@ function makeCompatEnv(opts = {}) {
     alert(msg) { alerts.push(String(msg)); },
     confirm() { return true; },
     addEventListener() {}, removeEventListener() {},
-    setTimeout(fn, ms) { const id = timerId++; timers.set(id, { fn, ms, kind: 'timeout' }); return id; },
+    setTimeout(fn, ms) { return addTimer(fn, ms, 'timeout'); },
     clearTimeout(id) { timers.delete(id); },
-    setInterval(fn, ms) { const id = timerId++; timers.set(id, { fn, ms, kind: 'interval' }); return id; },
+    setInterval(fn, ms) { return addTimer(fn, ms, 'interval'); },
     clearInterval(id) { timers.delete(id); },
     requestAnimationFrame() { return 0; },
     cancelAnimationFrame() {},
@@ -1099,6 +1106,28 @@ function makeCompatEnv(opts = {}) {
     : enText;
   env.find = (sel) => root.querySelectorAll(sel);
   env.byClass = (name) => root.querySelectorAll('.' + name);
+  env.now = () => nowMs;
+  env.advance = (ms) => {
+    const target = nowMs + ms;
+    let guard = 0;
+    for (;;) {
+      let next = null;
+      for (const t of timers.values()) {
+        if (t.at <= target && (!next || t.at < next.at || (t.at === next.at && t.id < next.id))) next = t;
+      }
+      if (!next) break;
+      if (++guard > 200000) throw new Error('timer loop');
+      nowMs = next.at;
+      if (next.kind === 'interval') {
+        next.at += Math.max(1, next.ms);
+        next.fn();
+      } else {
+        timers.delete(next.id);
+        next.fn();
+      }
+    }
+    nowMs = target;
+  };
   env.load = () => {
     // 模擬 Chrome 60／Safari 11 沒有 Array.prototype.at；其餘移除的 API 是沒有放進 sandbox
     vm.runInNewContext('delete Array.prototype.at;\n' + fs.readFileSync(path.join(browserDir, 'compat.js'), 'utf8'), sandbox, { filename: 'compat.js' });
@@ -1359,6 +1388,198 @@ test('MSE 暫時出錯先照舊重試，連續第四次才改走 WebRTC', () => 
   player.fail('append test');
   assert.equal(env.sandbox.vipleCompat.rtc.ready, true);
   assert.ok(env.document.body.classList.contains('streaming'));
+});
+
+test('直連失敗只有在新增 MSE 型別、還沒試過且未被證實不行時才改試 MSE 一次', () => {
+  assert.equal(rules.directMseFallback('new', false, false, false, 'connect'), true);
+  assert.equal(rules.directMseFallback('new', false, false, false, 'no_video'), true);
+  assert.equal(rules.directMseFallback('new', false, false, false, 'lost'), true);
+  assert.equal(rules.directMseFallback('new', false, false, false, 'codec'), false, '沒有共同編碼不試 MSE');
+  assert.equal(rules.directMseFallback('old', false, false, false, 'connect'), false, '舊型別不變');
+  assert.equal(rules.directMseFallback('', false, false, false, 'connect'), false, '沒有 MSE 不變');
+  assert.equal(rules.directMseFallback('new', true, true, false, 'connect'), false, '已經走 MSE 不重複');
+  assert.equal(rules.directMseFallback('new', false, true, false, 'lost'), false, '這一場只試一次');
+  assert.equal(rules.directMseFallback('new', false, false, true, 'lost'), false, 'mseUnsupported 之後不再退回 MSE');
+});
+
+const testAsync = async (name, f) => {
+  await f();
+  done++;
+  console.log('ok   ' + name);
+};
+const OFFER_H264 = 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n';
+const ONLY_NEW = (t) => /avc1\.42e02a/i.test(t);
+const OLD_ONLY = (t) => /avc1\.4d402a/i.test(t);
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
+function makeDirectEnv(extra) {
+  return makeCompatEnv({
+    mse: true, mseAccept: ONLY_NEW, rtc: true, videoStreamProp: 'srcObject', touch: true,
+    rtcRemote: () => Promise.resolve(),
+    rtcAnswer: () => Promise.resolve({ type: 'answer', sdp: OFFER_H264 }),
+    rtcLocal: (pc) => { pc.localDescription = { type: 'answer', sdp: OFFER_H264 }; return Promise.resolve(); },
+    ...extra,
+  });
+}
+async function directOffer(env, ws) {
+  ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: OFFER_H264 }) });
+  await flush();
+  const pc = env.rtcPeers[env.rtcPeers.length - 1];
+  assert.ok(pc, '要建立 RTCPeerConnection');
+  assert.equal(env.sandbox.vipleCompat.rtc.pc, pc);
+  return pc;
+}
+function attachRtcVideo(env, pc) {
+  pc.ontrack({ track: { kind: 'video' } });
+  assert.equal(env.sandbox.vipleCompat.rtc.attached, true);
+}
+function pumpWithPong(env, ws, totalMs, step = 150) {
+  let sentAt = 0;
+  for (let left = totalMs; left > 0; left -= step) {
+    env.advance(Math.min(step, left));
+    for (; sentAt < ws.sent.length; sentAt++) {
+      let m;
+      try { m = JSON.parse(ws.sent[sentAt]); } catch (e) { continue; }
+      if (m.t === 'ping' && ws.readyState === 1 && ws.onmessage) ws.onmessage({ data: JSON.stringify({ t: 'pong', id: m.id }) });
+    }
+  }
+}
+const idrCount = (ws) => ws.sent.filter((s) => { try { return JSON.parse(s).t === 'idr'; } catch (e) { return false; } }).length;
+
+await testAsync('新增 MSE 型別：直連等不到畫面逾時就改用 MSE，恢復封包、追趕、關鍵幀與 cover', async () => {
+  const env = makeDirectEnv({});
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  const pc = await directOffer(env, ws);
+  attachRtcVideo(env, pc);
+  assert.equal(env.mediaSources.length, 0, '直連階段不走 MSE');
+  assert.equal(idrCount(ws), 0);
+  pumpWithPong(env, ws, 15100);
+  assert.ok(env.document.body.classList.contains('streaming'), '改走 MSE，不可以結束');
+  assert.equal(idrCount(ws), 1, '改走 MSE 要關鍵幀');
+  const compat = env.sandbox.vipleCompat;
+  assert.equal(compat.via, 'ws');
+  assert.ok(compat.player.timer, '追趕計時器要恢復');
+  const cover = env.byClass('cover')[0];
+  assert.notEqual(cover.style.display, 'none', '等 MSE 第一張畫面時要顯示 cover');
+  assert.equal(cover.querySelector('p').textContent, env.text.stConnecting);
+  ws.onmessage({ data: makeKeyPacket([0x67, 0x42, 0xe0, 0x2a, 0xab, 0xcd]) });
+  assert.equal(env.mediaSources.length, 1, 'Player.packet 要恢復並建立 MediaSource');
+  assert.ok(env.sourceBuffers.length >= 1);
+  assert.ok(env.sourceBuffers[0].appended.length >= 1);
+  const video = env.find('video')[0];
+  video.readyState = 2;
+  video.videoWidth = 1280;
+  video.videoHeight = 720;
+  video.buffered = { length: 1, start: () => 0, end: () => 1 };
+  env.advance(200);
+  assert.equal(cover.style.display, 'none', 'MSE 第一張畫面出來就收起 cover');
+});
+
+test('直連失敗退回 MSE 後 MSE 也失敗：照原本直連原因結束，不再換路', () => {
+  const env = makeDirectEnv({ addFail: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: JSON.stringify({ t: 'rtcoff' }) });
+  assert.ok(env.document.body.classList.contains('streaming'));
+  assert.equal(idrCount(ws), 1);
+  assert.equal(env.byClass('cover')[0].style.display, '');
+  ws.onmessage({ data: makeKeyPacket([0x67, 0x42, 0xe0, 0x2a, 0xab, 0xcd]) });
+  assert.equal(env.mediaSources.length, 1);
+  assert.equal(env.sourceBuffers.length, 0);
+  assert.ok(!env.document.body.classList.contains('streaming'), 'MSE 再失敗就結束');
+  assert.ok(env.byClass('banner').some((b) => b.textContent === env.text.err_connection_failed));
+  assert.equal(env.alerts.length, 0);
+});
+
+await testAsync('mseUnsupported 之後直連再失敗：直接結束，不再重試 MSE', async () => {
+  const env = makeDirectEnv({ mseAccept: OLD_ONLY });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.64002a' }) });
+  ws.onmessage({ data: makeKeyPacket([0x67, 0x64, 0x00, 0x2a, 0xab, 0xcd]) });
+  assert.equal(env.mediaSources.length, 0, '實際 SPS 型別不支援就不建 MediaSource');
+  assert.equal(env.sandbox.vipleCompat.rtc.ready, true, '已經改走直連');
+  const pc = await directOffer(env, ws);
+  assert.equal(idrCount(ws), 0);
+  pc.connectionState = 'failed';
+  env.advance(150);
+  assert.equal(env.mediaSources.length, 0, '不可以再退回 MSE');
+  assert.equal(idrCount(ws), 0, '沒有再要 MSE 的關鍵幀');
+  assert.ok(!env.document.body.classList.contains('streaming'));
+  assert.ok(env.byClass('banner').some((b) => b.textContent === env.text.err_connection_failed));
+});
+
+await testAsync('直連播到一半斷線（lost）也改用 MSE，cover 顯示重新連線並沿用 toWs', async () => {
+  const env = makeDirectEnv({});
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  const pc = await directOffer(env, ws);
+  attachRtcVideo(env, pc);
+  const rtcVideo = env.find('video.rtc')[0];
+  rtcVideo.videoWidth = 1280;
+  rtcVideo.videoHeight = 720;
+  rtcVideo.readyState = 2;
+  for (let i = 0; i < 3; i++) {
+    rtcVideo.currentTime += 0.1;
+    pumpWithPong(env, ws, 150);
+  }
+  assert.equal(env.sandbox.vipleCompat.via, 'rtc');
+  assert.equal(env.byClass('cover')[0].style.display, 'none');
+  pc.connectionState = 'failed';
+  pumpWithPong(env, ws, 150);
+  const compat = env.sandbox.vipleCompat;
+  assert.ok(env.document.body.classList.contains('streaming'), '還有 MSE 可以退回');
+  assert.equal(compat.via, 'ws');
+  assert.equal(compat.rtc.pc, null);
+  assert.equal(idrCount(ws), 1, '要關鍵幀');
+  assert.ok(ws.sent.some((s) => { try { const m = JSON.parse(s); return m.t === 'fb' && m.via === 'ws'; } catch (e) { return false; } }), '沿用 toWs 回報閘道');
+  const cover = env.byClass('cover')[0];
+  assert.notEqual(cover.style.display, 'none');
+  assert.equal(cover.querySelector('p').textContent, env.text.reconnecting);
+  ws.onmessage({ data: makeKeyPacket([0x67, 0x42, 0xe0, 0x2a, 0xab, 0xcd]) });
+  assert.equal(env.mediaSources.length, 1, 'Player.packet 已恢復');
+});
+
+test('old 型別照舊先用 MSE，沒有 MSE 時直連失敗照舊結束且不改試 MSE', () => {
+  const oldEnv = makeDirectEnv({ mseAccept: OLD_ONLY });
+  oldEnv.load();
+  oldEnv.find('.poster')[0].click();
+  const oldWs = oldEnv.sockets[0];
+  oldWs.readyState = 1;
+  oldWs.onopen();
+  oldWs.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.64002a' }) });
+  oldWs.onmessage({ data: makeKeyPacket() });
+  assert.equal(oldEnv.mediaSources.length, 1, 'old 型別仍走 MSE');
+  assert.equal(oldEnv.sourceBuffers.length, 1);
+  assert.equal(idrCount(oldWs), 0);
+
+  const env = makeCompatEnv({ rtc: true, videoStreamProp: 'srcObject', touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'rtcoff' }) });
+  assert.ok(!env.document.body.classList.contains('streaming'));
+  assert.ok(env.byClass('banner').some((b) => b.textContent === env.text.err_connection_failed));
+  assert.equal(idrCount(ws), 0, '沒有 MSE 不可以改試 MSE');
 });
 
 console.log(`compat logic: ${done} tests passed`);

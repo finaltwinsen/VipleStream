@@ -390,6 +390,11 @@
   }
   /** 直連出問題：有 MSE 才退回 WebSocket；沒有 MSE 只能結束並說明，不能一直等 */
   function rtcFailureAction(canMse, active) { return canMse ? (active ? 'ws' : 'close') : 'fail'; }
+  /** 只有新增 MSE 型別且直連失敗（connect／no_video／lost），這一場還沒試過或已被證實不行時才改試 MSE 一次 */
+  function directMseFallback(mseKind, canMse, mseTried, mseBroken, kind) {
+    if (mseKind !== 'new' || canMse || mseTried || mseBroken) return false;
+    return kind === 'connect' || kind === 'no_video' || kind === 'lost';
+  }
   /** 沒有 MSE 時直連失敗要顯示的原因（沿用一般頁面的字串） */
   function rtcFailText(kind) {
     if (kind === 'codec') return 'err_no_common_codec';
@@ -1004,6 +1009,7 @@
       self.sb.addEventListener('updateend', function () { if (self.ms === ms) self.pump(); });
       self.pump();
     });
+    if (this.ms !== ms) return; // sourceopen 裡已經失敗、退回或收場：不要再掛上已經丟掉的 MediaSource
     if (this.url) URL.revokeObjectURL(this.url);
     this.url = URL.createObjectURL(ms);
     this.video.src = this.url;
@@ -1829,6 +1835,9 @@
     var playHow = playbackChoice(mseKind, canRtc);
     if (!playHow) { window.alert(t('compatNoDecoder')); return; }
     var canMse = playHow === 'mse';
+    var mseTried = canMse; // 這一場是否已試過 MSE（直連失敗後的退回只試一次）
+    var mseBroken = false; // mseUnsupported 已經證實這個瀏覽器不能用 MSE，之後不可以再退回
+    var directFallback = null; // 直連失敗先保留原因，MSE 也失敗才照原本結束
     var surface = h('div.surface', { tabindex: '0' }, [video, rtcVideo]);
     var stage = h('p', null, t('stLaunching'));
     var cover = h('div.cover', { role: 'status' }, [h('div.spinner'), h('h2', null, app.title), stage, button(t('cancel'), '', function () { finish(); })]);
@@ -1974,11 +1983,42 @@
       if (ws && ws.readyState === 1 && attempt === 0) json({ t: 'log', e: e });
       else if (notes.length < 20) notes.push(e);
     }
+    function endDirectFailure(kind, why) {
+      if (kind === 'lost') { lost(why); return; } // 播到一半才斷：重新連線，連不回來才結束
+      finish(t(rtcFailText(kind)));
+    }
+    /** 直連失敗後的 MSE 也失敗：清掉 MSE、改用原本直連失敗的原因結束，不再來回換路 */
+    function mseFallbackFailed(why) {
+      if (!directFallback) return false;
+      var failed = directFallback;
+      directFallback = null;
+      mseBroken = true;
+      canMse = false;
+      player.packet = function () {};
+      player.unload();
+      note('compat mse fallback failed ' + why);
+      endDirectFailure(failed.kind, failed.why);
+      return true;
+    }
+    /** 改成 WebSocket＋MSE：沿用 toWs 通知主機恢復 WebSocket 影像，並恢復 Player.packet、追趕與關鍵幀 */
+    function tryMseFallback(kind, why) {
+      mseTried = true;
+      canMse = true;
+      player.packet = Player.prototype.packet;
+      note('compat rtc fallback mse ' + kind + (why ? ' ' + why : ''));
+      toWs(kind, true);
+      covered(t(seenPicture ? 'reconnecting' : 'stConnecting'));
+      awaitPicture();
+    }
     function directFailed(kind, why) {
       if (ended) return;
       note('compat rtc fail ' + kind + (why ? ' ' + why : ''));
-      if (kind === 'lost') { lost(why); return; } // 播到一半才斷：重新連線，連不回來才結束
-      finish(t(rtcFailText(kind)));
+      if (directMseFallback(mseKind, canMse, mseTried, mseBroken, kind)) {
+        directFallback = { kind: kind, why: why };
+        tryMseFallback(kind, why);
+        return;
+      }
+      endDirectFailure(kind, why);
     }
     function askKey() {
       if (!ws || ws.readyState !== 1) return;
@@ -2044,7 +2084,10 @@
     }
     function awaitPicture() {
       clearTimeout(pictureTimer);
-      pictureTimer = setTimeout(function () { finish(t('err_no_video')); }, PICTURE_MS);
+      pictureTimer = setTimeout(function () {
+        if (mseFallbackFailed('no picture')) return;
+        finish(t('err_no_video'));
+      }, PICTURE_MS);
     }
     function sincePlay(at) { return at ? Math.round(at - playAt) : -1; }
     /** 開場時間線：按下遊戲到第一張畫面，各步相對按下的毫秒數（只寫固定字與數字） */
@@ -2072,9 +2115,12 @@
         logFirst('mse');
         startRtc();
       },
-      /** MSE 實際型別不支援、addSourceBuffer 全失敗或連續解不動：有 WebRTC 就改走直連，沒有才照舊報錯 */
+      /** MSE 實際型別不支援、addSourceBuffer 全失敗或連續解不動：直連退回的 MSE 再失敗就結束，其他有 WebRTC 改走直連 */
       mseUnsupported: function (why) {
-        if (ended || !canRtc || !canMse) return false;
+        if (ended) return false;
+        mseBroken = true; // 已經證實 MSE 不行，之後不可以再退回 MSE
+        if (mseFallbackFailed('unsupported ' + why)) return true;
+        if (!canRtc || !canMse) return false;
         note('compat mse unsupported ' + why);
         canMse = false;
         player.packet = function () {};
@@ -2082,7 +2128,10 @@
         startRtc();
         return true;
       },
-      broken: function () { finish(t('decodeFail')); },
+      broken: function () {
+        if (mseFallbackFailed('broken')) return;
+        finish(t('decodeFail'));
+      },
       playBlocked: function () { showBlocked(); },
     });
     syncStallBottom(); // 上一場記住的就已經是最低的時候，一開場就不要因為卡住一直要關鍵幀
@@ -2567,7 +2616,7 @@
       setClass(video, 'back', true);
       if (stream) { stream.via = 'rtc'; stream.video = rtcVideo; }
       seenPicture = true;
-      if (!canMse) {
+      if (!canMse || (directFallback && !player.started)) { // 沒有 MSE，或由直連退回的 MSE 還沒出第一張畫面就又被直連接手
         clearTimeout(pictureTimer);
         pictureTimer = 0;
         setCover(false);
@@ -2957,7 +3006,7 @@
     mseSupported: mseSupported, mseProbe: mseProbe, mseSpsSupported: mseSpsSupported,
     firstPicture: firstPicture, stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, rtcVideoCanUse: rtcVideoCanUse, videoStreamMode: videoStreamMode, setVideoStream: setVideoStream,
-    playbackMode: playbackMode, playbackChoice: playbackChoice, rtcFailureAction: rtcFailureAction, rtcFailText: rtcFailText,
+    playbackMode: playbackMode, playbackChoice: playbackChoice, rtcFailureAction: rtcFailureAction, directMseFallback: directMseFallback, rtcFailText: rtcFailText,
     offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
     rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures, rtcAway: rtcAway,
     moveDelay: moveDelay, padPollDelay: padPollDelay, chaseDelay: chaseDelay, rtcCheckDelay: rtcCheckDelay,
