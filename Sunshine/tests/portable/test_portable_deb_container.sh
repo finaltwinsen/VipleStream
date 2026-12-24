@@ -308,18 +308,18 @@ if [ ! -d "$TREE" ]; then
 fi
 VER_LINE=$(sed -n '1p' "$TREE/VERSION" 2>/dev/null || true)
 VER_FIELD=${VER_LINE%% *}
-NEWVER=$(printf '%s\n' "$VER_FIELD" | awk -F. '{
+NEWVER=$(printf '%s\n' "$VER_FIELD" | awk -F. 'BEGIN { OFS = "." }
+{
   n = $NF
   if (n !~ /^[0-9]+$/) exit 1
   $NF = n + 1
-  OFS = "."
   print
 }' 2>/dev/null || true)
 if [ -z "$NEWVER" ]; then
   NEWVER="${VER_FIELD}.1"
 fi
 echo "    second version: $NEWVER"
-if [ -n "$VER_FIELD" ] && [ "$NEWVER" != "$VER_FIELD" ]; then
+if [ -n "$VER_FIELD" ] && [ "$NEWVER" != "$VER_FIELD" ] && ! printf '%s' "$NEWVER" | grep -q '[^0-9.]'; then
   ok "derived a different second version ($NEWVER)"
 else
   bad "derived a different second version"

@@ -411,8 +411,8 @@ if ! viple_version_ok "$VERSION"; then
   die "invalid VERSION in portable tree: ${VERSION:-<empty>}"
 fi
 case "$VERSION" in
-  [0-9]*) ;;
-  *) die "VERSION must start with a digit for a Debian package: $VERSION" ;;
+  [0-9]*.[0-9]*.[0-9]*) ;;
+  *) die "VERSION must look like X.Y.Z for a Debian package: $VERSION" ;;
 esac
 
 OUT_BASENAME="VipleStream-Server-${VERSION}${OUTPUT_SUFFIX}"
