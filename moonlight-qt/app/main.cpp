@@ -68,7 +68,6 @@
 #include "cli/startstream.h"
 #include "cli/pair.h"
 #include "cli/commandlineparser.h"
-#include "cli/frucoffline.h"
 #include "cli/frucofflined3d11.h"  // §FLAT-FRUC-SRV
 #include "cli/decodebench.h"    // §SF-PROBE（M2a）
 #include "cli/probeutil.h"
@@ -2739,18 +2738,15 @@ int main(int argc, char *argv[])
         }
     case GlobalCommandLineParser::FrucOfflineRequested:
         {
-            // VipleStream §FRUC-VALIDATE — 離線 FRUC 品質量測（dev-only）。
+            // VipleStream §FLAT-FRUC-SRV：fruc-offline d3d11 …＝D3D11 後端（含 server 協力）的離線量測（dev-only）。
             // 同步跑完即離，不進 QML / app.exec()。用 std::_Exit 跳過 static
             // destructor（與 commandlineparser.cpp 的 --help fast-path 同理，
             // 避開 main.cpp file-scope 物件銷毀時的 QRegularExpression race）。
-            // §FLAT-FRUC-SRV：fruc-offline d3d11 …＝D3D11 後端（含 server 協力）的離線量測
             if (app.arguments().size() > 2 && app.arguments().at(2) == QLatin1String("d3d11")) {
                 std::_Exit(runFrucOfflineD3D11(app.arguments()));
             }
-            FrucOfflineCommandLineParser frucParser;
-            frucParser.parse(app.arguments());
-            int rc = runFrucOffline(frucParser);
-            std::_Exit(rc);
+            fprintf(stderr, "usage: fruc-offline d3d11 <seq_dir> <out_dir> <backend> <adapter> [shader_dir]\n");
+            std::_Exit(1);
         }
     case GlobalCommandLineParser::XrToastPreviewRequested:
         {

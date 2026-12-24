@@ -1820,11 +1820,6 @@ bool ListCommandLineParser::isVerbose() const
     return m_Verbose;
 }
 
-// VipleStream §FRUC-VALIDATE — 離線 FRUC 品質量測（dev-only）。
-FrucOfflineCommandLineParser::FrucOfflineCommandLineParser()
-{
-}
-
 void PlayCommandLineParser::parse(const QStringList &args)
 {
     CommandLineParser parser;
@@ -1928,62 +1923,6 @@ void PlayCommandLineParser::parse(const QStringList &args)
         xrRuntimeJson = QFileInfo(path).absoluteFilePath();
     }
 }
-
-FrucOfflineCommandLineParser::~FrucOfflineCommandLineParser()
-{
-}
-
-void FrucOfflineCommandLineParser::parse(const QStringList &args)
-{
-    CommandLineParser parser;
-    parser.setupCommonOptions();
-    parser.setApplicationDescription(
-        "\n"
-        "Offline FRUC quality measurement (dev-only).\n"
-        "Feeds a PNG sequence through the real VkFrucRenderer (software upload +\n"
-        "FRUC + frame dump) and writes real/interp BMPs to <dump_dir> for\n"
-        "comparison against ground-truth frames by fruc_metrics.py."
-    );
-    parser.addPositionalArgument("fruc-offline", "offline FRUC measurement");
-    parser.addPositionalArgument("input_dir", "directory of input PNG frames", "<input_dir>");
-    parser.addPositionalArgument("dump_dir", "output directory for real/interp dumps", "<dump_dir>");
-    parser.addPositionalArgument("width", "frame width in pixels", "<width>");
-    parser.addPositionalArgument("height", "frame height in pixels", "<height>");
-
-    if (!parser.parse(args)) {
-        parser.showError(parser.errorText());
-    }
-
-    parser.handleUnknownOptions();
-
-    // This method will not return and terminates the process if --version or
-    // --help is specified
-    parser.handleHelpAndVersionOptions();
-
-    auto posArgs = parser.positionalArguments();
-    if (posArgs.length() < 5) {
-        parser.showError("Usage: fruc-offline <input_dir> <dump_dir> <width> <height>");
-    }
-    rejectExtraPositionals(parser, 5);
-    m_InputDir = posArgs.at(1);
-    m_DumpDir  = posArgs.at(2);
-    // §REVIEW-1119：空目錄會讓 QDir("") 作用在目前工作目錄。寬高沒有上限時，後面的畫面緩衝區大小會溢位。
-    if (m_InputDir.isEmpty() || m_DumpDir.isEmpty()) {
-        parser.showError("Usage: fruc-offline <input_dir> <dump_dir> <width> <height>");
-    }
-    bool okW = false;
-    bool okH = false;
-    m_Width = posArgs.at(3).toInt(&okW);
-    m_Height = posArgs.at(4).toInt(&okH);
-    if (!okW || !okH || !inRange(m_Width, 1, 16384) || !inRange(m_Height, 1, 16384)) {
-        parser.showError("Invalid width/height (must be integers within 1-16384)");
-    }
-}
-
-QString FrucOfflineCommandLineParser::getInputDir() const { return m_InputDir; }
-QString FrucOfflineCommandLineParser::getDumpDir() const { return m_DumpDir; }
-int FrucOfflineCommandLineParser::getWidth() const { return m_Width; }
-int FrucOfflineCommandLineParser::getHeight() const { return m_Height; }
 
 void XrToastPreviewCommandLineParser::parse(const QStringList &args)
 {
