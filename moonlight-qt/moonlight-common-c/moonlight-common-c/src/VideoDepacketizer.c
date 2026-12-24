@@ -1,6 +1,7 @@
 #include "Limelight-internal.h"
 #include "VrMultiLink.h"
 #include "StreamGuards.h"
+#include "OpeningIdrRetry.h"
 
 #ifdef VIPLE_MPQUIC
 #include "QuicTransport.h"
@@ -140,6 +141,13 @@ static uint32_t idrRetryWaitStartMs;  // 這一輪等待第一次檢查的時刻
 static unsigned int idrRetryCount;    // 這一輪等待已經計時重試幾次
 static uint32_t idrRetryLastRttMs;    // §IDR-RETRY-RTT-FB：這一場最後一個有效 rtt（0＝還沒有）；init 歸零
 
+// §IDR-RETRY-OPEN：RtpVideoQueue.c 的接收 heartbeat（逾時／封包到達）會呼叫這裡。不經 Limelight-internal.h
+// 宣告，改由 initializeVideoDepacketizer 註冊；沒連 depacketizer 的佇列測試 hook 是空的。
+void RtpvSetOpeningPollHook(void (*hook)(void));
+static bool openingPollArmed;
+static bool openingPollSeen;
+static uint32_t openingPollLastMs;
+
 static bool idrRetryApplies(void) {
     return !vrSession && !(NegotiatedVideoFormat & VIDEO_FORMAT_MASK_PYROWAVE);
 }
@@ -205,11 +213,10 @@ const char* vipleRecoveryRtt(uint64_t nowMs, uint32_t* rttMs) {
 static void idrRetryPoll(uint64_t nowMs, uint32_t frameIndex) {
     uint32_t now32 = (uint32_t)nowMs;
     uint32_t baseMs;
-    uint32_t lastReqMs;
+    uint32_t lastReqMs = 0;
     uint32_t intervalMs;
     uint32_t rttMs = 0;
     const char* rttSrc;
-    unsigned int i;
 
     if (!idrRetryApplies()) {
         return;
@@ -222,36 +229,18 @@ static void idrRetryPoll(uint64_t nowMs, uint32_t frameIndex) {
     }
 
     // 基準＝這一輪等待開始之後的最近一次請求；這一輪還沒人要過就從等待開始起算
-    baseMs = idrRetryWaitStartMs;
-    if (idrRequestLastTimeMs(&lastReqMs) && (int32_t)(lastReqMs - baseMs) > 0) {
-        baseMs = lastReqMs;
-    }
-
-    intervalMs = IDR_RETRY_FIRST_MS;
-    for (i = 0; i < idrRetryCount && intervalMs < IDR_RETRY_MAX_MS; i++) {
-        intervalMs *= 2;
-    }
-    if (intervalMs > IDR_RETRY_MAX_MS) {
-        intervalMs = IDR_RETRY_MAX_MS;
-    }
+    baseMs = oidrBaseMs(idrRetryWaitStartMs, idrRequestLastTimeMs(&lastReqMs), lastReqMs);
 
     // §IDR-RETRY-RTT：往返時間的下限（ENet 是無鎖快照，這個執行緒可以讀；§FRZ-WD-RTT 也在同一條執行緒讀；
     // 後備來源見 vipleRecoveryRtt）
     rttSrc = vipleRecoveryRtt(nowMs, &rttMs);
-    if (rttSrc != NULL) {
-        uint32_t floorMs;
-
-        if (rttMs > IDR_RETRY_RTT_CAP_MS) {
-            rttMs = IDR_RETRY_RTT_CAP_MS;
-        }
-        floorMs = 2 * rttMs + 100;
-        if (floorMs > intervalMs) {
-            intervalMs = floorMs;
-        }
+    if (rttSrc != NULL && rttMs > IDR_RETRY_RTT_CAP_MS) {
+        rttMs = IDR_RETRY_RTT_CAP_MS;
     }
+    intervalMs = oidrIntervalMs(idrRetryCount, rttSrc != NULL, rttMs);
 
     // 有號比較：別的執行緒剛寫進來的請求時刻可能比 now32 晚 1 ms
-    if ((int32_t)(now32 - baseMs) < (int32_t)intervalMs) {
+    if (!oidrDue(now32, baseMs, idrRetryCount, rttSrc != NULL, rttMs)) {
         return;
     }
 
@@ -260,6 +249,28 @@ static void idrRetryPoll(uint64_t nowMs, uint32_t frameIndex) {
             (unsigned int)(now32 - baseMs), idrRetryCount, (unsigned int)intervalMs, (unsigned int)frameIndex,
             rttSrc != NULL ? (int)rttMs : -1, rttSrc != NULL ? rttSrc : "none");
     LiRequestIdrFrame();
+}
+
+// §IDR-RETRY-OPEN：開場還沒解出任何一張、又正在等 IDR 時，由 RtpVideoQueue.c 的 heartbeat 呼叫。
+// 送出的規則完全沿用 idrRetryPoll（§IDR-RETRY 的 300／600／1200 與 RTT 下限）；正常開場在第一個
+// 間隔內收到 IDR NAL（waitingForIdrFrame 變 false）或解碼成功（idrFrameProcessed 變 true）就不再輪詢。
+// 最多每 10 ms 檢查一次，QUIC 每 1 ms 的輪詢不會常駐讀時鐘。
+static void videoDepacketizerOpeningPoll(void) {
+    uint32_t nowMs;
+
+    if (!openingPollArmed) {
+        return;
+    }
+    if (!oidrShouldPoll(idrRetryApplies(), idrFrameProcessed, waitingForIdrFrame)) {
+        return;
+    }
+    nowMs = (uint32_t)PltGetMillis();
+    if (openingPollSeen && (uint32_t)(nowMs - openingPollLastMs) < 10u) {
+        return;
+    }
+    openingPollSeen = true;
+    openingPollLastMs = nowMs;
+    idrRetryPoll(nowMs, nextFrameNumber);
 }
 
 // 連續丟幀上限（後備）要送之前問：是不是剛剛才要過。是的話這一次不送，免得跟計時重試成對送出。
@@ -367,6 +378,10 @@ void initializeVideoDepacketizer(int pktSize) {
     resyncFrameNumberPending = false;   // §FRZ-WATCHDOG
     idrRetryReset();                    // §IDR-RETRY
     idrRetryLastRttMs = 0;              // §IDR-RETRY-RTT-FB：上一場的 rtt 不沿用
+    openingPollArmed = true;            // §IDR-RETRY-OPEN
+    openingPollSeen = false;
+    openingPollLastMs = 0;
+    RtpvSetOpeningPollHook(videoDepacketizerOpeningPoll);
     Limelog("[VIPLE-DEPACK] init: strictIdrFrameWait=%d (RFI %s%s%s)\n",
             (int)strictIdrFrameWait,
             isReferenceFrameInvalidationEnabled() ? "enabled" : "disabled",
@@ -543,6 +558,8 @@ void destroyVideoDepacketizer(void) {
     }
     freeDecodeUnitList(LbqDestroyLinkedBlockingQueue(&decodeUnitQueue));
     cleanupFrameState();
+    openingPollArmed = false;           // §IDR-RETRY-OPEN：收場後 heartbeat 不再碰 depacketizer
+    RtpvSetOpeningPollHook(NULL);
 }
 
 // NB: This function also ensures an additional byte for the NALU type exists after the start sequence
