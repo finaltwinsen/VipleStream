@@ -19,6 +19,7 @@ case "${1:-}" in
 		show_runtime=0
 		show_location=0
 		show_metadata=0
+		show_extensions=0
 		ref=""
 		for a in "$@"; do
 			case "$a" in
@@ -26,6 +27,7 @@ case "${1:-}" in
 				--show-runtime) show_runtime=1 ;;
 				--show-location) show_location=1 ;;
 				--show-metadata) show_metadata=1 ;;
+				--show-extensions) show_extensions=1 ;;
 				-*) ;;
 				*) ref="$a" ;;
 			esac
@@ -35,9 +37,16 @@ case "${1:-}" in
 		if [ "$show_runtime" -eq 1 ]; then
 			case "$id" in
 				org.freedesktop.Platform) exit 1 ;;
-				org.kde.Platform) printf 'org.freedesktop.Platform/%s/%s\n' "$arch" "$fd_branch"; exit 0 ;;
+				org.kde.Platform) printf 'org.kde.Platform/%s/%s\n' "$arch" "$branch"; exit 0 ;;  # 真的 flatpak 回自己
 				*) printf 'org.kde.Platform/%s/%s\n' "$arch" "$kde_branch"; exit 0 ;;
 			esac
+		fi
+		if [ "$show_extensions" -eq 1 ]; then
+			if [ "$id" = "org.kde.Platform" ] && [ "$branch" = "$kde_branch" ]; then
+				printf '   Extension: runtime/org.freedesktop.Platform.GL.default/%s/%s-extra\n' "$arch" "$fd_branch"
+				printf '   Extension: runtime/org.freedesktop.Platform.GL.default/%s/%s\n' "$arch" "$fd_branch"
+			fi
+			exit 0
 		fi
 		if [ "$show_location" -eq 1 ]; then
 			if [ "$id" = "org.freedesktop.Platform.GL.default" ] && [ "$branch" = "$gl_branch" ] && [ -n "${FAKE_GL_LOCATION:-}" ]; then
@@ -49,7 +58,7 @@ case "${1:-}" in
 		if [ "$show_metadata" -eq 1 ]; then
 			case "$id" in
 				org.kde.Platform)
-					printf '[Runtime]\nruntime=org.freedesktop.Platform/%s/%s\n' "$arch" "$fd_branch"
+					printf '[Runtime]\nname = org.kde.Platform\nruntime = org.kde.Platform/%s/%s\n' "$arch" "$branch"
 					exit 0 ;;
 				*)
 					printf '[Application]\nruntime=org.kde.Platform/%s/%s\n' "$arch" "$kde_branch"

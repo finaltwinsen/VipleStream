@@ -287,7 +287,7 @@ test_renderer_auto_sw_and_branch()
 	assert_contains_file "$CASE/run.log" "renderer：auto -> sw"
 	assert_contains_file "$CASE/run.log" "sw renderer：monado-service 使用 $GL_LOC/files/lib/$TRIPLET/libvulkan_lvp.so"
 	assert_contains_file "$CALLS/flatpak" "--show-runtime $FAKE_APP_ID//dev"
-	assert_contains_file "$CALLS/flatpak" "--show-runtime org.kde.Platform//7.7"
+	assert_contains_file "$CALLS/flatpak" "--show-extensions org.kde.Platform//7.7"
 	assert_contains_file "$CALLS/flatpak" "org.freedesktop.Platform.GL.default//24.08"
 	icd="$OUT/lvp_icd.json"
 	assert_contains_file "$icd" "\"library_path\": \"$GL_LOC/files/lib/$TRIPLET/libvulkan_lvp.so\""
@@ -349,7 +349,7 @@ test_explicit_renderer_gpu_and_sw()
 	assert_eq "$rc" 0 "explicit sw rc"
 	assert_contains_file "$CASE/sw.log" "renderer：sw"
 	assert_line "$envfile" "VK_DRIVER_FILES=$out_sw/lvp_icd.json"
-	assert_contains_file "$CALLS/flatpak" "--show-runtime org.kde.Platform//9.9"
+	assert_contains_file "$CALLS/flatpak" "--show-extensions org.kde.Platform//9.9"
 	assert_contains_file "$CALLS/flatpak" "org.freedesktop.Platform.GL.default//42.7"
 	assert_contains_file "$out_sw/lvp_icd.json" "$GL_LOC/files/lib/$TRIPLET/libvulkan_lvp.so"
 }

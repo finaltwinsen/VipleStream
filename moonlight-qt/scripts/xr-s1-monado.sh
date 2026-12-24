@@ -308,38 +308,27 @@ resolve_renderer()
 
 resolve_gl_branch()
 {
-	local ref rid branch next meta depth=0
+	local ref rid branch
 	GL_BRANCH=""
 	ref=$(flatpak info --arch="$ARCH" --show-runtime "$APP_ID//$BRANCH" 2>/dev/null | tr -d '\r' | head -1)
-	if [ -z "$ref" ]; then
-		ref=$(flatpak info --arch="$ARCH" --show-metadata "$APP_ID//$BRANCH" 2>/dev/null | tr -d '\r' | sed -n 's/^runtime=//p' | head -1)
-	fi
 	if [ -z "$ref" ]; then
 		log "flatpak info 查不到 $APP_ID//$BRANCH 的 runtime（sw renderer 需要）"
 		return 1
 	fi
-	while [ "$depth" -lt 8 ]; do
-		ref=${ref#runtime/}
-		rid=${ref%%/*}
-		branch=${ref##*/}
-		if [ "$rid" = "org.freedesktop.Platform" ]; then
-			GL_BRANCH="$branch"
-			return 0
-		fi
-		next=$(flatpak info --arch="$ARCH" --show-runtime "$rid//$branch" 2>/dev/null | tr -d '\r' | head -1)
-		if [ -z "$next" ] || [ "$next" = "$ref" ] || [ "$next" = "$rid//$branch" ]; then
-			meta=$(flatpak info --arch="$ARCH" --show-metadata "$rid//$branch" 2>/dev/null | tr -d '\r' || true)
-			next=$(printf '%s\n' "$meta" | sed -n 's/^[[:space:]]*runtime=//p' | head -1)
-		fi
-		if [ -z "$next" ]; then
-			log "flatpak info 查不到 $rid//$branch 的基底 runtime（sw renderer 需要）"
-			return 1
-		fi
-		ref="$next"
-		depth=$((depth + 1))
-	done
-	log "flatpak runtime 鏈太深，查不到 org.freedesktop.Platform 的分支（sw renderer 需要）"
-	return 1
+	ref=${ref#runtime/}
+	rid=${ref%%/*}
+	branch=${ref##*/}
+	if [ "$rid" = "org.freedesktop.Platform" ]; then
+		GL_BRANCH="$branch"
+		return 0
+	fi
+	# KDE runtime 的 metadata 不記基底（--show-runtime 回自己），但會列出要用的 GL 擴充與分支；「-extra」是額外解碼器，不算
+	GL_BRANCH=$(flatpak info --arch="$ARCH" --show-extensions "$rid//$branch" 2>/dev/null | tr -d '\r' |
+		sed -n 's#^.*org\.freedesktop\.Platform\.GL\.default/[^/]*/\([0-9.]*\)[[:space:]]*$#\1#p' | head -1)
+	if [ -z "$GL_BRANCH" ]; then
+		log "flatpak info 查不到 $rid//$branch 用的 GL 擴充（sw renderer 需要）"
+		return 1
+	fi
 }
 
 prepare_lvp()
