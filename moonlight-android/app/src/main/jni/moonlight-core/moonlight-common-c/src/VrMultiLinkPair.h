@@ -134,3 +134,11 @@ static inline uint32_t vrmlp_fallback_kept(uint32_t fallback, bool valid_pong, b
     }
     return fallback;
 }
+
+/// §ML-PAIR：退回計時從這條連線第一次 ready 之後送出第一個 PING 起算；已起算或還沒 ready 就不改。
+static inline uint64_t vrmlp_pair_timer_on_ping(uint64_t since_ms, bool ready, bool pong_seen, uint64_t now_ms) {
+    if (since_ms != 0 || !ready || pong_seen) {
+        return since_ms;
+    }
+    return now_ms;
+}

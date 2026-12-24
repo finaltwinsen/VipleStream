@@ -1157,6 +1157,7 @@ static void hotaddCommitPending(VRML_LINK* L, uint64_t nowMs) {
     L->ackWarned = false;
     L->pendPub = 0;
     L->fallbackServerBe = vrmlp_fallback_kept(L->fallbackServerBe, false, false, true);
+    L->pairAtMs = 0;
     L->ready = true;
     L->refused = false;
     L->ifGone = false;
@@ -1182,6 +1183,7 @@ static bool hotaddStartRebind(VRML_LINK* L, const VRML_CAND* cand, uint64_t nowM
         return false;
     }
     L->fallbackServerBe = vrmlp_fallback_kept(L->fallbackServerBe, false, true, false);
+    L->pairAtMs = 0;
     vs = openLinkSocket(cand->localBe, cand->ifName, false,
                         VRML_RECV_PACKETS_BUFFERED * (StreamConfig.packetSize + MAX_RTP_HEADER_SIZE), SOCK_QOS_TYPE_VIDEO);
     as = openLinkSocket(cand->localBe, cand->ifName, false, 0, SOCK_QOS_TYPE_AUDIO);
@@ -1597,6 +1599,8 @@ static void PingThreadProc(void* context) {
             pkt.ping.maxGapMs = LE16((uint16_t)(gapUs / 1000 > 0xFFFF ? 0xFFFF : gapUs / 1000));
             pkt.ping.burstSeq = L->burstSeq;
             pkt.ping.burstMbps = LE16(L->burstMbps);
+            // §ML-PAIR：退回逾時從這條連線第一次 ready 之後送出第一個 PING 起算，不是從開場送 HELLO 算。
+            L->pairAtMs = vrmlp_pair_timer_on_ping(L->pairAtMs, L->ready, L->lastPongMs != 0, nowMs);
             // 送不出去（網卡忙或斷線）就算了，下一輪再送
             PltLockMutex(&sockMutex);  // rebind 收尾會在另一個執行緒關舊 fd
             sendto(L->videoSock, (char*)&pkt, sizeof(pkt), 0, (struct sockaddr*)&L->serverV, sizeof(L->serverV));
@@ -1635,7 +1639,7 @@ void vrmlStart(void) {
         for (i = 0; i < linkCount; i++) {
             links[i].lastHelloMs = nowMs;
             links[i].helloTries = 1;
-            links[i].pairAtMs = nowMs;
+            links[i].pairAtMs = 0;  // §ML-PAIR：等這條連線 first ready 後送出第一個 PING 才開始計時
         }
     }
     if (PltCreateThread("VrLinkPing", PingThreadProc, NULL, &pingThread) != 0) {

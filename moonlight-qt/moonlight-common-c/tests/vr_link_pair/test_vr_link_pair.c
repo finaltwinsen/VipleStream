@@ -184,6 +184,19 @@ static void testFallbackClearing(void) {
     CHECK(vrmlp_fallback_kept(0, false, false, false) == 0);
 }
 
+static void testFallbackTimerStart(void) {
+    // §ML-PAIR：計時從第一次 ready 之後送出第一個 PING 起算；還沒 ready 不起算，起算後不再改。
+    const uint64_t t0 = 5000;
+    CHECK(vrmlp_pair_timer_on_ping(0, false, false, t0) == 0);
+    CHECK(vrmlp_pair_timer_on_ping(0, true, true, t0) == 0);
+    CHECK(vrmlp_pair_timer_on_ping(0, true, false, t0) == t0);
+    CHECK(vrmlp_pair_timer_on_ping(t0, true, false, t0 + 250) == t0);
+    CHECK(vrmlp_pair_timer_on_ping(t0, false, false, t0 + 250) == t0);
+    const uint64_t since = vrmlp_pair_timer_on_ping(0, true, false, t0);
+    CHECK(!vrmlp_should_fallback(true, false, false, true, false, false, true, t0 + 1499, since, 1500));
+    CHECK(vrmlp_should_fallback(true, false, false, true, false, false, true, t0 + 1500, since, 1500));
+}
+
 static void testFallbackDecision(void) {
     const uint64_t t0 = 10000;
     // 沒有 fallback／主連線／重綁中／已收過 PONG／沒協商熱插拔：都不退回
@@ -279,6 +292,7 @@ int main(void) {
     testMoreCardsThanServerAddresses();
     testCandidateOrderAndDuplicates();
     testFallbackClearing();
+    testFallbackTimerStart();
     testFallbackDecision();
     testRandomizedAgainstOldRule();
     if (g_fail != 0) {
