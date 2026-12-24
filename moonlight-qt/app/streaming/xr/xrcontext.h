@@ -274,6 +274,9 @@ public:
     {
         return m_FrameThreadDetached.load(std::memory_order_acquire) || m_VideoThreadDetached.load(std::memory_order_acquire);
     }
+    // §XR-OWNER：本行程已放生過執行緒的 XrContext 數量（只增不減）。>0 時 bringUp() 直接拒絕，
+    // 不再把新場次交給同一個可能已卡住的 runtime；擁有者要靠它決定乾淨結束行程。
+    static uint32_t detachedContextCount();
 
     // X3：任何執行緒呼叫；frame thread 下一幀依當下頭部水平朝向把螢幕重擺到正前方
     void requestRecenter();
@@ -996,6 +999,7 @@ private:
     std::atomic<bool> m_FrameThreadRunning{false};
     std::atomic<bool> m_FrameThreadDetached{false};  // §REVIEW-1207：見 frameThreadDetached()
     std::atomic<bool> m_VideoThreadDetached{false};  // §XR-EXIT-ORDER：影像 render thread 停不下來被放生
+    std::atomic<bool> m_DetachCounted{false};        // §XR-OWNER：已計入 detachedContextCount()（同一物件只算一次）
     std::atomic<bool> m_StopRequested{false};
     std::atomic<bool> m_ExitRequested{false};  // shutdown() 要求 frame thread 走正常退出流程
     std::atomic<bool> m_HandingBack{false};    // §VR-SHELL：shutdown() 正在等 VR 介面接手（runtime 結束 session 不算意外）

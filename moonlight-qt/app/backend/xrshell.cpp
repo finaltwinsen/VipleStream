@@ -692,7 +692,20 @@ bool XrShell::bringUpXr(QString* error)
     m_Xr = new XrContext(xo);
     const uint64_t t0 = steadyNowNs();
     if (!m_Xr->bringUp(15000, error)) {
-        delete m_Xr;
+        // §XR-OWNER：bringUp() 失敗前影像 render thread 可能已起跑並在收尾時被放生；那時不可 delete。
+        xrexit::OwnerInput ownerIn;
+        ownerIn.ownsContext = true;
+        ownerIn.bringUpSucceeded = false;
+        ownerIn.shutdownDone = true;
+        ownerIn.threadDetached = m_Xr->frameThreadDetached();
+        const xrexit::OwnerPlan ownerPlan = xrexit::planOwner(ownerIn);
+        if (ownerPlan.deleteContext) {
+            delete m_Xr;
+        }
+        else if (ownerPlan.keepLeaked) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-XR-WATCHDOG] keeping the failed XR context alive: a thread was detached during bring-up");
+        }
         m_Xr = nullptr;
         return false;
     }
@@ -729,8 +742,18 @@ void XrShell::shutdownXr()
         m_Xr->shutdown();
         // §REVIEW-1215 R049：不成立——detach 前已先設 m_XrApiStuck；frame thread 從 xrWaitFrame／xrBeginFrame／xrEndFrame
         // 返回後第一件事就是檢查它並 break，不會再進 inputSink，迴圈後的 onEnded 也被同一個旗標擋住，所以解構後不會碰 this。
-        if (!m_Xr->frameThreadDetached()) {  // §REVIEW-1207：放生的 frame thread 回來還會碰它，不刪
+        // §REVIEW-1207／§XR-OWNER：放生的 frame thread 或影像 render thread 回來還會碰它，不刪；之後 bringUp() 拒絕新場次。
+        xrexit::OwnerInput ownerIn;
+        ownerIn.ownsContext = true;
+        ownerIn.bringUpSucceeded = true;
+        ownerIn.shutdownDone = true;
+        ownerIn.threadDetached = m_Xr->frameThreadDetached();
+        const xrexit::OwnerPlan ownerPlan = xrexit::planOwner(ownerIn);
+        if (ownerPlan.deleteContext) {
             delete m_Xr;
+        }
+        else if (ownerPlan.keepLeaked) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-WATCHDOG] keeping the XR context alive: a thread was detached");
         }
         m_Xr = nullptr;
     }

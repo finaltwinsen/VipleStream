@@ -2930,17 +2930,31 @@ int main(int argc, char *argv[])
 #else
     const uint32_t abandonedDecoders = 0;
 #endif
+#ifdef HAVE_OPENXR
+    // §XR-OWNER：有 XrContext 放生過 frame／影像 render thread 時，和放生的解碼執行緒一樣不能走正常收尾
+    // （Qt／SDL 解構與驅動 DllMain 可能正好等在那條還卡在 runtime／GPU 的執行緒上）。
+    const uint32_t detachedXrContexts = XrContext::detachedContextCount();
+#else
+    const uint32_t detachedXrContexts = 0;
+#endif
 #ifdef Q_OS_WIN32
     constexpr bool kIsWindows = true;
 #else
     constexpr bool kIsWindows = false;
 #endif
     const DecAbandonPolicy::ProcessExitAction exitAction =
-        DecAbandonPolicy::decideProcessExit(abandonedDecoders, kIsWindows);
+        DecAbandonPolicy::decideProcessExit(abandonedDecoders + detachedXrContexts, kIsWindows);
     if (DecAbandonPolicy::shouldSkipTeardown(exitAction)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-DEC] exiting with an abandoned decoder thread - skipping decoder teardown (count=%u)",
-                    abandonedDecoders);
+        if (abandonedDecoders > 0) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-DEC] exiting with an abandoned decoder thread - skipping decoder teardown (count=%u)",
+                        abandonedDecoders);
+        }
+        if (detachedXrContexts > 0) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-XR-WATCHDOG] exiting with a detached XR thread - skipping teardown (contexts=%u)",
+                        detachedXrContexts);
+        }
     }
 
     // Restore the default logger for all libraries before shutting down ours
@@ -3003,6 +3017,21 @@ int main(int argc, char *argv[])
         // 內建瀏覽器（Qt WebEngine）的子行程沒收、VR 串流子行程沒等（~VrLauncher），Steam 記十幾個 PID 被強制結束。
         // 解構順序：vrShell（拆介面的 QML 樹，含瀏覽器）→ engine（含 VrLauncher 等子行程）→ app（Qt WebEngine 收子行程）
         vrShell->shutdownXrForExit();
+#ifdef HAVE_OPENXR
+        // §XR-OWNER：關 XR session 時才放生 frame／影像 thread 的話，一樣不跑後面的 QML／Qt 收尾與靜態解構。
+        if (const uint32_t detachedNow = XrContext::detachedContextCount(); detachedNow > 0) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-XR-WATCHDOG] exiting with a detached XR thread - skipping teardown (contexts=%u)",
+                        detachedNow);
+            vipleFlushLogFile();
+            fflush(stderr);
+            fflush(stdout);
+#ifdef Q_OS_WIN32
+            TerminateProcess(GetCurrentProcess(), static_cast<UINT>(err));
+#endif
+            std::_Exit(err);
+        }
+#endif
         // 保險：收尾卡住（驅動、子行程不結束）時 20 秒後強制結束，不要讓行程掛在那裡（~VrLauncher 最多等 12 秒）
         // §REVIEW-1111（第二輪）：建不出執行緒（資源用完）時不要讓例外穿出 main；少了保險而已
         try {

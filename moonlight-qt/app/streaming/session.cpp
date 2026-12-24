@@ -6102,7 +6102,21 @@ bool Session::createXrContext(bool isRebuild, QString* error)
     m_XrContext = new XrContext(xo);
     // 首次在 /launch 前（設計 §2.4 ①）逾時 5 s；重建在 main thread，也用 5 s
     if (!m_XrContext->bringUp(5000, error)) {
-        delete m_XrContext;
+        // §XR-OWNER：bringUp() 失敗時 frame thread 還沒起跑，但影像 render thread 可能在前面就已起跑、
+        // 在收尾時停不下來被放生；那時不可 delete（放生 thread 回來還會碰它），留著並讓行程收尾。
+        xrexit::OwnerInput ownerIn;
+        ownerIn.ownsContext = true;
+        ownerIn.bringUpSucceeded = false;
+        ownerIn.shutdownDone = true;
+        ownerIn.threadDetached = m_XrContext->frameThreadDetached();
+        const xrexit::OwnerPlan ownerPlan = xrexit::planOwner(ownerIn);
+        if (ownerPlan.deleteContext) {
+            delete m_XrContext;
+        }
+        else if (ownerPlan.keepLeaked) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-XR-WATCHDOG] keeping the failed XR context alive: a thread was detached during bring-up");
+        }
         m_XrContext = nullptr;
         return false;
     }
@@ -6967,12 +6981,19 @@ void Session::destroyXrContext()
             xrSaveKeyboardPlacement(m_XrContext, m_VrLaunch.devMask != 0 || !m_Preferences->xrTestKeyboard.isEmpty() ||
                                                      m_Preferences->vrTestInput);
         }
-        if (m_XrContext->frameThreadDetached()) {
-            // §REVIEW-1207：frame thread 卡在 runtime 裡被放生，回來時還會碰這個物件——不刪（只在 runtime 卡死時發生）
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-WATCHDOG] keeping the XR context alive: its frame thread was detached");
-        }
-        else {
+        xrexit::OwnerInput ownerIn;
+        ownerIn.ownsContext = true;
+        ownerIn.bringUpSucceeded = true;
+        ownerIn.shutdownDone = true;
+        ownerIn.threadDetached = m_XrContext->frameThreadDetached();
+        const xrexit::OwnerPlan ownerPlan = xrexit::planOwner(ownerIn);
+        if (ownerPlan.deleteContext) {
             delete m_XrContext;
+        }
+        else if (ownerPlan.keepLeaked) {
+            // §REVIEW-1207／§XR-OWNER：frame thread 或影像 render thread 卡在 runtime 裡被放生，回來時還會碰這個
+            // 物件——不刪（只在 runtime 卡死時發生）；之後 bringUp() 會拒絕新場次，不讓下一場再撞上同一個卡住的 runtime。
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-WATCHDOG] keeping the XR context alive: a thread was detached");
         }
     }
 #endif

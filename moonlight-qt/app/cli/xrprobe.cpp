@@ -82,10 +82,23 @@ int runSessionStage(const XrProbeOptions& options, QJsonObject& out)
     xo.applicationName = "VipleStream xr-probe";
     // §REVIEW-1215 R051：probe 只畫 loading quad、不餵串流影像，關掉 XrVideo 影像管線避免不必要的 GPU 配置
     xo.enableVideo = false;
-    XrContext ctx(xo);
+    XrContext* ctx = new XrContext(xo);
     QString err;
     const auto t0 = std::chrono::steady_clock::now();
-    if (!ctx.bringUp(20000, &err)) {
+    if (!ctx->bringUp(20000, &err)) {
+        // §XR-OWNER：bringUp() 失敗前影像 render thread 可能已起跑並在收尾時被放生；那時不可 delete。
+        xrexit::OwnerInput ownerIn;
+        ownerIn.ownsContext = true;
+        ownerIn.bringUpSucceeded = false;
+        ownerIn.shutdownDone = true;
+        ownerIn.threadDetached = ctx->frameThreadDetached();
+        const xrexit::OwnerPlan ownerPlan = xrexit::planOwner(ownerIn);
+        if (ownerPlan.deleteContext) {
+            delete ctx;
+        }
+        else if (ownerPlan.keepLeaked) {
+            ProbeUtil::printLine(kTag, "session: XR thread was detached during bring-up; leaving the XR context alive");
+        }
         out[QStringLiteral("error")] = err;
         ProbeUtil::printLine(kTag, "session: bring-up failed (%s)", qUtf8Printable(err));
         return ProbeUtil::kExitRuntimeError;
@@ -96,13 +109,25 @@ int runSessionStage(const XrProbeOptions& options, QJsonObject& out)
                          static_cast<long long>(bringUpMs), options.durationSec);
 
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(options.durationSec);
-    while (std::chrono::steady_clock::now() < end && ctx.isRunning() && !ctx.isLost()) {
+    while (std::chrono::steady_clock::now() < end && ctx->isRunning() && !ctx->isLost()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    const bool endedEarly = !ctx.isRunning() || ctx.isLost();
-    const QJsonObject d = ctx.describe();
-    const XrContext::Stats s = ctx.stats();
-    ctx.shutdown();
+    const bool endedEarly = !ctx->isRunning() || ctx->isLost();
+    const QJsonObject d = ctx->describe();
+    const XrContext::Stats s = ctx->stats();
+    ctx->shutdown();
+    xrexit::OwnerInput ownerIn;
+    ownerIn.ownsContext = true;
+    ownerIn.bringUpSucceeded = true;
+    ownerIn.shutdownDone = true;
+    ownerIn.threadDetached = ctx->frameThreadDetached();
+    const xrexit::OwnerPlan ownerPlan = xrexit::planOwner(ownerIn);
+    if (ownerPlan.deleteContext) {
+        delete ctx;
+    }
+    else if (ownerPlan.keepLeaked) {
+        ProbeUtil::printLine(kTag, "session: XR thread was detached at shutdown; leaving the XR context alive");
+    }
 
     for (auto it = d.begin(); it != d.end(); ++it) {
         out[it.key()] = it.value();
@@ -129,6 +154,9 @@ int runSessionStage(const XrProbeOptions& options, QJsonObject& out)
     }
     if (d.contains(QStringLiteral("ipdM"))) {
         ProbeUtil::printLine(kTag, "session: ipd=%.1f mm", d.value(QStringLiteral("ipdM")).toDouble() * 1000.0);
+    }
+    if (ownerPlan.keepLeaked) {
+        return ProbeUtil::kExitRuntimeError;
     }
     return s.frames > 0 ? ProbeUtil::kExitOk : ProbeUtil::kExitRuntimeError;
 }

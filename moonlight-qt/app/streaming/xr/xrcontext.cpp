@@ -70,6 +70,10 @@ namespace {
 // XrContext，位置要留著；重置視角才清掉。只有 frame thread 碰，而且同一個時間只有一個 XrContext 在跑
 xrkbdrag::Placement s_FlatKbPlace;
 
+// §XR-OWNER：已放生執行緒的 XrContext 數（整個行程共用，只增不減）。bringUp() 看到它 >0 就拒絕新場次，
+// main() 離開時也靠它跳過一般收尾，避免還有執行緒卡在 runtime／驅動裡時去拆 Qt、SDL 或跑驅動的 DllMain。
+std::atomic<uint32_t> s_XrDetachedContexts{0};
+
 const char* const kExtVulkan2 = "XR_KHR_vulkan_enable2";
 const char* const kExtVulkan1 = "XR_KHR_vulkan_enable";
 const char* const kExtRefresh = "XR_FB_display_refresh_rate";
@@ -721,9 +725,9 @@ QImage::Format XrContext::shellImageFormat() const
 XrContext::~XrContext()
 {
     shutdown();
-    // §REVIEW-1215 R072：frame thread 被放生（§REVIEW-1207）時它回來還可能讀 m_Screen，不刪（洩漏）。
+    // §REVIEW-1215 R072／§XR-OWNER：frame thread 或影像 render thread 被放生時它回來還可能讀這個物件，不刪（洩漏）。
     // 不修——物件本身的成員照樣會解構，這裡擋不住：擁有者要先 shutdown()、frameThreadDetached() 為真就不 delete
-    //（session.cpp、xrshell.cpp 已照做；影片播放器還沒有）。bringUp() 失敗時 frame thread 還沒起來，直接 delete 沒有這個問題。
+    //（Session、XrShell、PlayerSession、xr-probe 都照 xrexit::planOwner 做，含 bringUp() 失敗前影像執行緒就已起跑的路徑）。
     if (m_FrameThreadDetached.load(std::memory_order_acquire) || m_VideoThreadDetached.load(std::memory_order_acquire)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-XR-WATCHDOG] XR context destroyed while a thread is detached - the owner should have kept it alive");
@@ -731,6 +735,11 @@ XrContext::~XrContext()
     }
     delete m_Screen;
     m_Screen = nullptr;
+}
+
+uint32_t XrContext::detachedContextCount()
+{
+    return s_XrDetachedContexts.load(std::memory_order_acquire);
 }
 
 PFN_vkGetInstanceProcAddr XrContext::loadVulkanLoader(QString* error)
@@ -811,6 +820,14 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         // X5（dev）：--xr-test-fail bringup／loss3 的重建嘗試
         const QString err = QStringLiteral("test injection (--xr-test-fail)");
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] bring-up failed: %s", qUtf8Printable(err));
+        if (error) *error = err;
+        return false;
+    }
+    // §XR-OWNER：同一個行程裡已經有執行緒被放生在舊的 runtime／GPU 上，不再開新場次（避免再卡一次、默默黑畫面）。
+    if (s_XrDetachedContexts.load(std::memory_order_acquire) > 0) {
+        const QString err =
+            QStringLiteral("a previous XR session left a thread stuck in the runtime - restart VipleStream to use VR again");
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-WATCHDOG] bring-up refused: %s", qUtf8Printable(err));
         if (error) *error = err;
         return false;
     }
@@ -9020,6 +9037,9 @@ void XrContext::shutdown()
                         vipleXrApiName(phase));
             m_XrApiStuck.store(true, std::memory_order_release);
             m_FrameThreadDetached.store(true, std::memory_order_release);
+            if (!m_DetachCounted.exchange(true, std::memory_order_acq_rel)) {
+                s_XrDetachedContexts.fetch_add(1, std::memory_order_release);
+            }
             m_FrameThread.detach();
         }
         else {
@@ -9152,6 +9172,9 @@ void XrContext::destroyAll()
         // render thread 還在跑：不釋放 m_Video、不碰任何 runtime／Vulkan 物件（同 frame thread 被放生）。
         m_ExitTrace.destroyFlags |= 2u;
         m_VideoThreadDetached.store(true, std::memory_order_release);
+        if (!m_DetachCounted.exchange(true, std::memory_order_acq_rel)) {
+            s_XrDetachedContexts.fetch_add(1, std::memory_order_release);
+        }
         if (!m_XrLeakLogged) {
             m_XrLeakLogged = true;
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,

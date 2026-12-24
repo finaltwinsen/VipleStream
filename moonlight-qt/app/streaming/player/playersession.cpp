@@ -613,8 +613,18 @@ int PlayerSession::run(QString* error)
             if (up) {
                 m_Xr->shutdown();
             }
-            if (!m_Xr->frameThreadDetached()) {  // §REVIEW-1215 R072：放生的 frame thread 回來還會碰它，寧可洩漏不刪（比照 XrShell）
+            // §REVIEW-1215 R072／§XR-OWNER：放生的 frame thread 或影像 render thread 回來還會碰它，寧可洩漏不刪（比照 XrShell）
+            xrexit::OwnerInput ownerIn;
+            ownerIn.ownsContext = true;
+            ownerIn.bringUpSucceeded = up;
+            ownerIn.shutdownDone = true;
+            ownerIn.threadDetached = m_Xr->frameThreadDetached();
+            const xrexit::OwnerPlan ownerPlan = xrexit::planOwner(ownerIn);
+            if (ownerPlan.deleteContext) {
                 delete m_Xr;
+            }
+            else if (ownerPlan.keepLeaked) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-WATCHDOG] keeping the XR context alive: a thread was detached");
             }
             m_Xr = nullptr;
             m_Media->close();
@@ -623,7 +633,20 @@ int PlayerSession::run(QString* error)
         if (!up) {
             *error = QStringLiteral("XR: ") + xerr;
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] XR bring-up failed: %s", qPrintable(xerr));
-            delete m_Xr;
+            // §XR-OWNER：bringUp() 失敗前影像 render thread 可能已起跑並在收尾時被放生；那時不可 delete。
+            xrexit::OwnerInput ownerIn;
+            ownerIn.ownsContext = true;
+            ownerIn.bringUpSucceeded = false;
+            ownerIn.shutdownDone = true;
+            ownerIn.threadDetached = m_Xr->frameThreadDetached();
+            const xrexit::OwnerPlan ownerPlan = xrexit::planOwner(ownerIn);
+            if (ownerPlan.deleteContext) {
+                delete m_Xr;
+            }
+            else if (ownerPlan.keepLeaked) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-XR-WATCHDOG] keeping the failed XR context alive: a thread was detached during bring-up");
+            }
             m_Xr = nullptr;
             m_Media->close();
             return 2;
@@ -631,8 +654,17 @@ int PlayerSession::run(QString* error)
         if (m_Xr->video() == nullptr) {
             *error = QStringLiteral("XR video path unavailable");
             m_Xr->shutdown();
-            if (!m_Xr->frameThreadDetached()) {  // §REVIEW-1215 R072：放生的 frame thread 回來還會碰它，寧可洩漏不刪（比照 XrShell）
+            xrexit::OwnerInput ownerIn;
+            ownerIn.ownsContext = true;
+            ownerIn.bringUpSucceeded = true;
+            ownerIn.shutdownDone = true;
+            ownerIn.threadDetached = m_Xr->frameThreadDetached();
+            const xrexit::OwnerPlan ownerPlan = xrexit::planOwner(ownerIn);
+            if (ownerPlan.deleteContext) {
                 delete m_Xr;
+            }
+            else if (ownerPlan.keepLeaked) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-WATCHDOG] keeping the XR context alive: a thread was detached");
             }
             m_Xr = nullptr;
             m_Media->close();
@@ -948,8 +980,18 @@ int PlayerSession::run(QString* error)
     }
     if (m_Xr != nullptr && m_OwnXr) {
         m_Xr->shutdown();
-        if (!m_Xr->frameThreadDetached()) {  // §REVIEW-1215 R072：放生的 frame thread 回來還會碰它，寧可洩漏不刪（比照 XrShell）
+        xrexit::OwnerInput ownerIn;
+        ownerIn.ownsContext = true;
+        ownerIn.bringUpSucceeded = true;
+        ownerIn.shutdownDone = true;
+        ownerIn.threadDetached = m_Xr->frameThreadDetached();
+        const xrexit::OwnerPlan ownerPlan = xrexit::planOwner(ownerIn);
+        if (ownerPlan.deleteContext) {
             delete m_Xr;
+        }
+        else if (ownerPlan.keepLeaked) {
+            // §REVIEW-1215 R072／§XR-OWNER：放生的 thread 回來還會碰它，不刪；行程離開時由 main() 跳過一般收尾。
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR-WATCHDOG] keeping the XR context alive: a thread was detached");
         }
     }
     else if (m_Xr != nullptr) {
