@@ -509,7 +509,15 @@ inline bool allowAutoInstallForVersion(const QString& unrunnableVersion, const Q
 {
     const QString blocked = versionFromTag(unrunnableVersion.trimmed());
     const QString offered = versionFromTag(offeredVersion.trimmed());
-    return blocked.isEmpty() || offered.isEmpty() || blocked != offered;
+    if (blocked.isEmpty() || offered.isEmpty()) {
+        return true;
+    }
+    QVector<int> blockedParts;
+    QVector<int> offeredParts;
+    if (parseVersion(blocked, &blockedParts) && parseVersion(offered, &offeredParts)) {
+        return compareVersions(blockedParts, offeredParts) != 0;
+    }
+    return blocked != offered;
 }
 
 // §UPDATE-PROBE：下載請求或試跑新檔還在進行時，startUpdate 不可重入（兩者都只有主執行緒讀寫）。

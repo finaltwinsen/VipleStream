@@ -462,6 +462,8 @@ int main()
         CHECK(!allowAutoInstallForVersion(QStringLiteral("2.1.204"), QStringLiteral("V2.1.204")));
         CHECK(allowAutoInstallForVersion(QStringLiteral("2.1.204"), QStringLiteral("2.1.205")));
         CHECK(allowAutoInstallForVersion(QStringLiteral("2.1.204"), QString()));
+        CHECK(!allowAutoInstallForVersion(QStringLiteral("2.1.204"), QStringLiteral("2.1.204.0")));
+        CHECK(allowAutoInstallForVersion(QStringLiteral("2.1.204"), QStringLiteral("2.1.204.1")));
 
         beginCase("probe: another update cannot start while probing");
         CHECK(!updateBusy(false, false));
