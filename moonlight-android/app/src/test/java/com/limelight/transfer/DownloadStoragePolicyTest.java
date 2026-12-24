@@ -56,4 +56,12 @@ public class DownloadStoragePolicyTest {
         assertFalse(DownloadStoragePolicy.rememberDenial(DownloadStoragePolicy.PermissionOutcome.GRANTED));
         assertFalse(DownloadStoragePolicy.rememberDenial(DownloadStoragePolicy.PermissionOutcome.UNAVAILABLE));
     }
+
+    @Test
+    public void numberedNameKeepsTheExtension() {
+        assertEquals("a.zip", DownloadStoragePolicy.numberedName("a.zip", 0));
+        assertEquals("a (2).zip", DownloadStoragePolicy.numberedName("a.zip", 2));
+        assertEquals("README (1)", DownloadStoragePolicy.numberedName("README", 1));
+        assertEquals(".env (1)", DownloadStoragePolicy.numberedName(".env", 1));
+    }
 }

@@ -4426,15 +4426,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         xferStoragePermissionPending = false;
         xferStoragePermissionStopped = false;
         externalDisplayHandler.removeCallbacks(xferStoragePermissionBackgroundLimit);
-        boolean granted = grantResults != null && grantResults.length > 0
-                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-        LimeLog.info("[VIPLE-XFER] WRITE_EXTERNAL_STORAGE granted=" + granted);
+        // 空的結果＝權限框被系統中斷（不是使用者拒絕）：這次存 App 資料夾，下次照樣再問
+        boolean answered = grantResults != null && grantResults.length > 0;
+        boolean granted = answered && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        LimeLog.info("[VIPLE-XFER] WRITE_EXTERNAL_STORAGE granted=" + granted + " answered=" + answered);
         com.limelight.transfer.FileTransferClient client = fileTransferClient;
         if (client != null) {
-            if (wasPending) {
+            if (wasPending && answered) {
                 client.onStoragePermissionResult(granted);
+            } else if (wasPending) {
+                client.onStoragePermissionUnavailable();
             }
-        } else if (!granted && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+        } else if (answered && !granted && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             com.limelight.transfer.FileTransferClient.rememberStoragePermissionDenied(getApplicationContext());
         }
         // §XFER-STORAGE：權限框搶走焦點時系統會釋放指標擷取；回來後重設一次讓 native provider 延遲重抓

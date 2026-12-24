@@ -643,6 +643,7 @@ public class FileTransferClient {
 
         final ContentResolver cr = appContext.getContentResolver();
         final String appFolderPath;
+        String savedName = safeName;
         final DownloadOutput output;
         if (destination == DownloadStoragePolicy.Destination.APP_EXTERNAL_FILES) {
             java.io.File dir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
@@ -657,7 +658,26 @@ public class FileTransferClient {
             }
             //noinspection ResultOfMethodCallIgnored
             dir.mkdirs();
-            final java.io.File outFile = new java.io.File(dir, safeName);
+            // 同名檔已存在就換名字：直接覆寫的話，下載失敗時會把使用者先前收的檔一起刪掉
+            java.io.File reserved = null;
+            for (int i = 0; i < 1000 && reserved == null; i++) {
+                java.io.File candidate = new java.io.File(dir, DownloadStoragePolicy.numberedName(safeName, i));
+                try {
+                    if (candidate.createNewFile()) {
+                        reserved = candidate;
+                    }
+                } catch (IOException e) {
+                    Log.w(TAG, "[VIPLE-XFER] download: cannot create a file in the app folder", e);
+                    break;
+                }
+            }
+            if (reserved == null) {
+                emit(appContext.getString(R.string.xfer_receive_failed, safeName), true);
+                postFailed(token, "io_error");
+                return;
+            }
+            final java.io.File outFile = reserved;
+            savedName = outFile.getName();
             appFolderPath = dir.getAbsolutePath();
             output = new DownloadOutput() {
                 @Override
@@ -814,7 +834,7 @@ public class FileTransferClient {
             // cancelToken 已回報 canceled 並顯示訊息
         } else if (ok) {
             if (appFolderPath != null) {
-                emit(appContext.getString(R.string.xfer_received_app_folder, safeName, appFolderPath), true);
+                emit(appContext.getString(R.string.xfer_received_app_folder, savedName, appFolderPath), true);
             } else {
                 emit(appContext.getString(R.string.xfer_received, safeName), true);
             }

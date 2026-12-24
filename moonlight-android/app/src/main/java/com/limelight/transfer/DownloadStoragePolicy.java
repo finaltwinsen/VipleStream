@@ -44,4 +44,16 @@ final class DownloadStoragePolicy {
     static boolean rememberDenial(PermissionOutcome outcome) {
         return outcome == PermissionOutcome.DENIED;
     }
+
+    /** 同名檔已存在時的第 n 個名字：n=0 是原名，之後是「名稱 (n).副檔名」。 */
+    static String numberedName(String name, int n) {
+        if (n <= 0) {
+            return name;
+        }
+        int dot = name.lastIndexOf('.');
+        if (dot <= 0) {
+            return name + " (" + n + ")";
+        }
+        return name.substring(0, dot) + " (" + n + ")" + name.substring(dot);
+    }
 }
