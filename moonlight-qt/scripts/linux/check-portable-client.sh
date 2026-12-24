@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # VipleStream §LINUX-PORTABLE-CLIENT（2026-12-24）— 可攜 x64 client AppDir 的相依檢查。
 #
-# 可攜 AppImage 以 Ubuntu 22.04（glibc 2.35、libstdc++ GLIBCXX_3.4.29）為基準。
+# 可攜 AppImage 以 Ubuntu 22.04（glibc 2.35、libstdc++ GLIBCXX_3.4.30）為基準。
 # 本腳本對 AppDir 裡每一個 ELF 檢查三件事，任一失敗就 exit 1（用法或工具問題 exit 2）：
 #   1. readelf -V 的 Version needs（不是 version definitions）裡 GLIBC_x.y 最大值
 #      不得超過 --max-glibc（預設 2.35），GLIBCXX_x.y.z 不得超過 --max-glibcxx
-#      （預設 3.4.29）。GLIBC_PRIVATE 一律拒絕；GLIBC_ABI_DT_RELR 是 glibc 2.36
+#      （預設 3.4.30）。GLIBC_PRIVATE 一律拒絕；GLIBC_ABI_DT_RELR 是 glibc 2.36
 #      才有的版本，預設也拒絕。
 #   2. readelf -d 的 NEEDED：每個 soname 要嘛在 AppDir 裡（以檔名或符號連結名比對），
 #      要嘛在下面的「用系統的」允許清單。兩邊都沒有就是缺的函式庫。
@@ -19,12 +19,12 @@
 #
 # 用法：check-portable-client.sh [--max-glibc X.Y] [--max-glibcxx X.Y.Z] <AppDir>
 # 範例：check-portable-client.sh squashfs-root
-#       check-portable-client.sh --max-glibc 2.35 --max-glibcxx 3.4.29 deploy-release
+#       check-portable-client.sh --max-glibc 2.35 --max-glibcxx 3.4.30 deploy-release
 
 set -euo pipefail
 
 MAX_GLIBC="2.35"
-MAX_GLIBCXX="3.4.29"
+MAX_GLIBCXX="3.4.30"
 
 usage()
 {

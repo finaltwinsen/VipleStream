@@ -83,7 +83,7 @@ expect_rc "leading zeros compare numerically" 1 "$rc"
 rc=0; version_gt 2.x 2.35 || rc=$?
 expect_rc "non-numeric version returns 2" 2 "$rc"
 expect_eq "max GLIBC baseline is 2.35" "2.35" "$MAX_GLIBC"
-expect_eq "max GLIBCXX baseline is 3.4.29" "3.4.29" "$MAX_GLIBCXX"
+expect_eq "max GLIBCXX baseline is 3.4.30" "3.4.30" "$MAX_GLIBCXX"
 
 echo "== 2. package family and t64 selection"
 expect_eq "ubuntu family is apt" "apt" "$(pkg_family_for_id ubuntu '')"

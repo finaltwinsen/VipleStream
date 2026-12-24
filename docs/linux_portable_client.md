@@ -8,7 +8,7 @@
 
 目標不是換掉 Qt／FFmpeg 的功能，而是讓同一份 AppImage：
 
-- 所有內附 ELF 的 GLIBC／GLIBCXX 需求不超過 22.04 的 `glibc 2.35`／`GLIBCXX_3.4.29`；
+- 所有內附 ELF 的 GLIBC／GLIBCXX 需求不超過 22.04 的 `glibc 2.35`／`GLIBCXX_3.4.30`；
 - 顯示卡驅動、VAAPI／VDPAU 驅動、Vulkan ICD、X11/Wayland、PulseAudio 等跟主機綁定的函式庫一律用主機的；
 - 其餘 Qt、FFmpeg、libplacebo、dav1d、SDL2、OpenSSL、Opus 等由 22.04 容器自建並包進 AppDir。
 
@@ -34,7 +34,7 @@
 
 ### 1.1 依附帶來的平台注意事項
 
-- 22.04 預設 GCC 是 11.4，libstdc++ 的 GLIBCXX 最高是 3.4.29；建置腳本用系統 `gcc`／`g++`，不裝 gcc-14，避免把 GLIBCXX 拉到 3.4.33。Qt 也用這個編譯器自編。
+- 22.04 預設 GCC 是 11.4，但執行期的 libstdc++ 來自 GCC 12，GLIBCXX 最高是 3.4.30（Debian 12 也是，2026-12-24 在容器查過）；建置腳本用系統 `gcc`／`g++`，不裝 gcc-14，避免把 GLIBCXX 拉到 3.4.33。Qt 也用這個編譯器自編。
 - 目標基準是 x86-64 v1：腳本對自編專案帶 `-march=x86-64`，不帶 `-march=native`／`x86-64-v3`。
 - `docs/building.md:572-585` 說現有 AppImage 固定帶 `disable-wayland`／`disable-libdrm`，沒有 DrmRenderer 與 KMS；本路線維持相同旗標，先確保顯示與硬體解碼在桌面（X11／XWayland）下相容，不擴大功能面。
 - 目前 `build-appimage-native.sh` 會呼叫 PATH 上的 `linuxdeploy`／`linuxdeploy-plugin-qt`；`build-portable-client.sh` 下載固定 release（linuxdeploy `1-alpha-20251107-1`、plugin-qt `1-alpha-20250213-1`）並核對 sha256 後放進 PATH，不依賴原本流程的 `continuous`（`docs/third_party/README.md` 是舊記錄）。
@@ -49,7 +49,7 @@
 | **B. AppImage 自帶 glibc 與 ld-linux** | 多 15–30 MB（glibc、libpthread／libdl 相容層、locale／NSS 檔） | **最差**：主機的 NVIDIA／Mesa／VAAPI／Vulkan 驅動是對主機 glibc 編的，卻要在 bundled loader／glibc 下載入；NSS、dlopen、`/etc/ld.so.cache`、AT_SECURE 與驅動的內部 glibc 假設都容易出問題；glibc CVE 要隨 AppImage 更新，不能靠發行版 | 理論上可，但驅動載入失敗時整個硬體解碼或視窗都起不來，除錯成本高 | **最高**：要維護 glibc／loader 封裝與每個驅動的相容測試；不是 AppImage 慣例 | 不建議；只有在 A 的相依真的湊不齊時才考慮 |
 | **C. 只提供 Flatpak x64** | App 本身約 150–250 MB，另加 runtime／BaseApp 數 GB（已裝其他 KDE Flatpak 可共用） | 好，但依賴 Flathub 的 Mesa／NVIDIA 擴充與驅動分支對應；沙箱要 `--device=all` 才能 VAAPI／Vulkan／VDPAU | 可以（現有 arm64 Flatpak manifest 已開 VAAPI／Vulkan／VDPAU／dav1d；x64 要用 NVIDIA 擴充時需安裝對應分支） | 執行期 Qt 由 runtime 更新，長期較省；但目前 `build-steamframe.sh` 拒絕 `--arch x86_64 --flavor release`（`docs/vr_architecture.md:264`），client 更新器只有 `arm64 Flatpak`／`.run` 資產規則，x64 要另外做發佈與更新，且使用者要先有 Flatpak | 可作為未來 Steam Frame／Flatpak 使用者的選項，但**這次不選**；AppImage 使用者沒有 Flatpak 也能直接跑 |
 
-**建議：路線 A。** 腳本已補到固定來源並能核對 sha256／commit；先在 22.04 容器把 A 實際建置驗通（仍未做，見 §4），並讓檢查腳本守住 glibc 2.35／GLIBCXX 3.4.29、缺函式庫與驅動函式庫；Flatpak x64 等有明確需求再另案處理。
+**建議：路線 A。** 腳本已補到固定來源並能核對 sha256／commit；先在 22.04 容器把 A 實際建置驗通（仍未做，見 §4），並讓檢查腳本守住 glibc 2.35／GLIBCXX 3.4.30、缺函式庫與驅動函式庫；Flatpak x64 等有明確需求再另案處理。
 
 ## 3. 第一版建置腳本與檢查腳本
 
@@ -78,10 +78,10 @@ podman run --rm -it -v "$PWD":/work -w /work ubuntu:22.04 \
 
 ### 3.2 檢查腳本判準
 
-`check-portable-client.sh [--max-glibc 2.35] [--max-glibcxx 3.4.29] <AppDir>`：
+`check-portable-client.sh [--max-glibc 2.35] [--max-glibcxx 3.4.30] <AppDir>`：
 
 1. **ELF 掃描**：用檔頭 magic（`7f 45 4c 46`）找 AppDir 內所有 ELF（含巢狀目錄），沒有 ELF 也算失敗。
-2. **GLIBC／GLIBCXX**：讀 `readelf -V` 的 **Version needs section**（不是 version definitions；版本定義區的 `GLIBC_2.99` 不算需求）。`GLIBC_x.y` 最大值不得超過 2.35，`GLIBCXX_x.y.z` 不得超過 3.4.29；`GLIBC_PRIVATE` 一律拒絕；`GLIBC_ABI_DT_RELR`（glibc 2.36 起）在預設上限下拒絕。每一檔與整體最大值都會印出來。
+2. **GLIBC／GLIBCXX**：讀 `readelf -V` 的 **Version needs section**（不是 version definitions；版本定義區的 `GLIBC_2.99` 不算需求）。`GLIBC_x.y` 最大值不得超過 2.35，`GLIBCXX_x.y.z` 不得超過 3.4.30；`GLIBC_PRIVATE` 一律拒絕；`GLIBC_ABI_DT_RELR`（glibc 2.36 起）在預設上限下拒絕。每一檔與整體最大值都會印出來。
 3. **缺的函式庫**：讀 `readelf -d` 的 NEEDED，若 soname 不在 AppDir（檔案或符號連結名稱皆算），也不在系統允許清單（glibc 家族、libstdc++／libgcc_s、GL/EGL/GLVND、libdrm/libgbm、libva/libvdpau/libvulkan、X11/xcb/xkbcommon、Wayland、PulseAudio/ALSA/PipeWire、udev/dbus/systemd/glib、fontconfig/freetype/harfbuzz/fribidi、SM/ICE、zlib、OpenSSL 3 的 `libssl.so.3`／`libcrypto.so.3`）就失敗並列出檔名。Qt、FFmpeg、libplacebo、dav1d、SDL2、Opus 等不在允許清單，漏包就會被抓到。
 4. **不該帶進去的驅動**：AppDir 內檔名（含符號連結）命中 NVIDIA（`libcuda*`、`libnvidia-*`、`libGLX_nvidia*`、`libEGL_nvidia*`、`libnvrtc*`、`libnvcuvid*`、`libnvoptix*` 等）、VDPAU 驅動（`libvdpau_*.so*`）、VAAPI 驅動（`*_drv_video.so*`）、Vulkan ICD（`libvulkan_*.so*`）、Mesa DRI／EGL／GLX 驅動（`*_dri.so*`、`libEGL_mesa*`、`libGLX_mesa*`、`libGLESv2_mesa*`）就失敗。`libva.so`、`libvdpau.so`、`libvulkan.so` loader 是 API 函式庫，不列在驅動清單；是否包進 AppDir 由建置策略決定。
 
@@ -94,7 +94,7 @@ bash -n moonlight-qt/tests/portable_client/run.sh
 bash moonlight-qt/tests/portable_client/run.sh
 ```
 
-`run.sh` 在暫存目錄產生假的 ELF fixture（檔頭 `\177ELF`）與假的 `readelf`，依 `-V`／`-d` 回傳 `.V`／`.d` 檔，涵蓋：正常 2.35／3.4.29 與版本定義區干擾、GLIBC 太新、GLIBC_ABI_DT_RELR、GLIBCXX 太新、GLIBC_PRIVATE、缺函式庫、八種驅動／DRI／ICD 檔名、API 函式庫正常、沒有 ELF、`--max-glibc` 覆寫；正常結尾印 `portable_client checker tests: 17 passed, 0 failed`。
+`run.sh` 在暫存目錄產生假的 ELF fixture（檔頭 `\177ELF`）與假的 `readelf`，依 `-V`／`-d` 回傳 `.V`／`.d` 檔，涵蓋：正常 2.35／3.4.30 與版本定義區干擾、GLIBC 太新、GLIBC_ABI_DT_RELR、GLIBCXX 太新、GLIBC_PRIVATE、缺函式庫、八種驅動／DRI／ICD 檔名、API 函式庫正常、沒有 ELF、`--max-glibc` 覆寫；正常結尾印 `portable_client checker tests: 17 passed, 0 failed`。
 
 ## 4. 尚未完成與驗證缺口（不可編造的部分）
 

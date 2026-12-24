@@ -12,7 +12,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 
 MAX_GLIBC=2.35
-MAX_GLIBCXX=3.4.29
+MAX_GLIBCXX=3.4.30
 
 # 數字點版號比較；$1 > $2 回 0。非數字回 2。
 version_gt()

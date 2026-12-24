@@ -118,7 +118,7 @@ expect_fail()
 	FAILED=$((FAILED + 1))
 }
 
-# 1. 正常 AppDir：GLIBC 2.35、GLIBCXX 3.4.29，Qt/FFmpeg 等在包內、系統堆疊在允許清單。
+# 1. 正常 AppDir：GLIBC 2.35、GLIBCXX 3.4.30，Qt/FFmpeg 等在包內、系統堆疊在允許清單。
 #    版本定義區故意放 GLIBC_2.99，確認只讀 Version needs。
 reset_case good
 make_elf "$CASE/usr/bin/viplestream"
@@ -131,18 +131,18 @@ Version needs section '.gnu.version_r' contains 2 entries:
   0x0010:   Name: GLIBC_2.34  Flags: none  Version: 12
   0x0020:   Name: GLIBC_2.35  Flags: none  Version: 13
   000030: Version: 1  File: libstdc++.so.6  Cnt: 1
-  0x0040:   Name: GLIBCXX_3.4.29  Flags: none  Version: 14
+  0x0040:   Name: GLIBCXX_3.4.30  Flags: none  Version: 14
 EOF
 write_needed "$CASE/usr/bin/viplestream" libQt6Core.so.6 libc.so.6
 make_elf "$CASE/usr/lib/libQt6Core.so.6"
-write_versions "$CASE/usr/lib/libQt6Core.so.6" GLIBC_2.35 GLIBCXX_3.4.29
+write_versions "$CASE/usr/lib/libQt6Core.so.6" GLIBC_2.35 GLIBCXX_3.4.30
 write_needed "$CASE/usr/lib/libQt6Core.so.6" libc.so.6 libstdc++.so.6
 make_elf "$CASE/usr/lib/libavcodec.so.62"
 write_versions "$CASE/usr/lib/libavcodec.so.62" GLIBC_2.34
 write_needed "$CASE/usr/lib/libavcodec.so.62" libc.so.6 libva.so.2 libvdpau.so.1 libvulkan.so.1
 printf 'not an ELF\n' >"$CASE/usr/share-readme.txt"
 expect_ok good
-if ! grep -q 'GLIBC max 2.35' "$CASE_OUT" || ! grep -q 'GLIBCXX max 3.4.29' "$CASE_OUT"; then
+if ! grep -q 'GLIBC max 2.35' "$CASE_OUT" || ! grep -q 'GLIBCXX max 3.4.30' "$CASE_OUT"; then
 	echo "FAIL good summary values"
 	sed 's/^/  /' "$CASE_OUT"
 	FAILED=$((FAILED + 1))
@@ -164,7 +164,7 @@ expect_fail dt_relr "GLIBC_ABI_DT_RELR requires glibc 2.36"
 reset_case glibcxx_too_new
 make_elf "$CASE/usr/bin/viplestream"
 write_versions "$CASE/usr/bin/viplestream" GLIBCXX_3.4.32
-expect_fail glibcxx_too_new "GLIBCXX_3.4.32 > 3.4.29"
+expect_fail glibcxx_too_new "GLIBCXX_3.4.32 > 3.4.30"
 
 # 5. GLIBC_PRIVATE
 reset_case glibc_private
