@@ -4104,6 +4104,7 @@ namespace nvhttp {
     void log_media_slots_busy(const char *what, const media_work_slots::counts_t &counts) {
       const auto limits = media_work_slot_board().limits();
       BOOST_LOG(info) << "[VIPLE-MEDIA] " << what << " busy range=" << counts.range_streams << '/' << limits.range_streams
+                      << " open=" << counts.ranges_open << '/' << limits.ranges_open
                       << " list=" << counts.short_jobs << '/' << limits.short_jobs << " thumb=" << counts.thumbnails
                       << '/' << limits.thumbnails;
     }
@@ -4112,7 +4113,12 @@ namespace nvhttp {
     bool run_media_worker(resp_https_t response, media_work_slots::kind_e kind, const char *what, Fn &&fn) {
       auto lease = std::make_shared<media_work_slots::lease_t>(media_work_slot_board(), kind);
       media_work_slots::counts_t counts;
-      if (!lease->try_acquire(&counts)) {
+      // Range 等 client 讀走時會讓出 range_stream，所以連線（執行緒）總數另外限制
+      std::shared_ptr<media_work_slots::lease_t> open;
+      if (kind == media_work_slots::kind_e::range_stream) {
+        open = std::make_shared<media_work_slots::lease_t>(media_work_slot_board(), media_work_slots::kind_e::range_open);
+      }
+      if ((open && !open->try_acquire(&counts)) || !lease->try_acquire(&counts)) {
         log_media_slots_busy(what, counts);
         response->write(SimpleWeb::StatusCode::server_error_service_unavailable);
         return false;
@@ -4121,7 +4127,7 @@ namespace nvhttp {
       auto done = std::make_shared<std::atomic<bool>>(false);
       auto held = std::make_shared<resp_https_t>(std::move(response));
       try {
-        std::thread worker([held, fn = std::forward<Fn>(fn), lease, done]() mutable {
+        std::thread worker([held, fn = std::forward<Fn>(fn), lease, open, done]() mutable {
           // §REVIEW-1215 R005：先放掉 response（讓 deleter 在 server 還活著時執行）再標記完成
           const auto mark_done = util::fail_guard([&]() {
             held->reset();

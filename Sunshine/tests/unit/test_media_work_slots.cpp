@@ -19,6 +19,21 @@ TEST(MediaWorkSlotsTest, DefaultLimitsAreSeparate) {
   EXPECT_EQ(limits.thumbnails, 4);
 }
 
+// 等 client 讀走時讓出讀檔名額，但開著的連線總數仍有上限
+TEST(MediaWorkSlotsTest, OpenConnectionsStayCappedWhileReadersYield) {
+  slots_t slots(limits_t {1, 1, 1, 2});
+  lease_t openA(slots, kind_e::range_open), openB(slots, kind_e::range_open), openC(slots, kind_e::range_open);
+  lease_t readA(slots, kind_e::range_stream), readB(slots, kind_e::range_stream);
+  EXPECT_TRUE(openA.try_acquire() && readA.try_acquire());
+  readA.release();
+  EXPECT_TRUE(openB.try_acquire() && readB.try_acquire());
+  readB.release();
+  EXPECT_FALSE(openC.try_acquire());
+  EXPECT_EQ(slots.snapshot().ranges_open, 2);
+  openA.release();
+  EXPECT_TRUE(openC.try_acquire());
+}
+
 TEST(MediaWorkSlotsTest, RangeFullDoesNotBlockShortOrThumb) {
   slots_t slots;
   for (int i = 0; i < 8; i++) {

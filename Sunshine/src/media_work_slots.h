@@ -16,7 +16,8 @@ namespace media_work_slots {
 
   enum class kind_e {
     short_job,    ///< /viple/media/list 等短工作
-    range_stream, ///< /viple/media/file 的邊讀邊送 Range 連線
+    range_stream, ///< /viple/media/file 正在讀檔的 Range 連線
+    range_open,   ///< 開著的 Range 連線（含等 client 讀走、已讓出 range_stream 的），限制執行緒總數
     thumbnail,    ///< /viple/media/thumb 的縮圖產生
   };
 
@@ -24,12 +25,14 @@ namespace media_work_slots {
     int short_jobs = 8;
     int range_streams = 8;
     int thumbnails = 4;
+    int ranges_open = 32;
   };
 
   struct counts_t {
     int short_jobs = 0;
     int range_streams = 0;
     int thumbnails = 0;
+    int ranges_open = 0;
   };
 
   inline int &count_ref(counts_t &counts, kind_e kind) {
@@ -38,6 +41,8 @@ namespace media_work_slots {
         return counts.short_jobs;
       case kind_e::range_stream:
         return counts.range_streams;
+      case kind_e::range_open:
+        return counts.ranges_open;
       case kind_e::thumbnail:
         return counts.thumbnails;
     }
@@ -50,6 +55,8 @@ namespace media_work_slots {
         return counts.short_jobs;
       case kind_e::range_stream:
         return counts.range_streams;
+      case kind_e::range_open:
+        return counts.ranges_open;
       case kind_e::thumbnail:
         return counts.thumbnails;
     }
@@ -62,6 +69,8 @@ namespace media_work_slots {
         return limits.short_jobs;
       case kind_e::range_stream:
         return limits.range_streams;
+      case kind_e::range_open:
+        return limits.ranges_open;
       case kind_e::thumbnail:
         return limits.thumbnails;
     }
