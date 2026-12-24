@@ -1,6 +1,6 @@
 // 一個串流場次：worker、聲音、WebRTC 的接線與狀態。介面在 app.js。
 
-import { AudioOut, prewarmAudio, resumeAudio } from './audio.js';
+import { AudioOut, dropAudio, prewarmAudio, resumeAudio } from './audio.js';
 import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
@@ -77,6 +77,14 @@ export function prewarm() {
       }
     }
   }
+}
+
+/** 離開清單（取消配對）時放掉先準備好的東西 */
+export function dropPrewarm() {
+  warmWorker?.worker.terminate();
+  warmWorker = null;
+  warmPending = false;
+  dropAudio();
 }
 
 /** 使用者按下遊戲時（還在使用者手勢裡）把暖好的 AudioContext 叫起來 */

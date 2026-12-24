@@ -11,7 +11,8 @@ import { buildKeybar, buildTextbar } from './keybar.js';
 import { languageButton } from './lang-picker.js';
 import { LostTime } from './link.js';
 import { lockReason } from './pointer-policy.js';
-import { Session, prewarm, wakeAudio } from './session.js';
+import { Session, dropPrewarm, prewarm, wakeAudio } from './session.js';
+import { suspendAudio } from './audio.js';
 import { openSettings } from './settings-panel.js';
 import { measureHz, save, settings } from './settings.js';
 import { MAX_CHARS, MAX_LINES } from './typing.js';
@@ -272,6 +273,7 @@ async function askLogout() {
       return;
     }
   }
+  dropPrewarm();
   pairView();
 }
 
@@ -297,7 +299,10 @@ async function launch(app) {
   wakeAudio(); // 還在使用者點擊的手勢裡：把清單頁先建好的 AudioContext 叫起來
   const go = await notice() && !outdated(await api.me(2000).catch(() => ({})), app);
   launching = false;
-  if (!go) return;
+  if (!go) {
+    suspendAudio();
+    return;
+  }
   stream = new StreamView(app);
   await stream.start();
 }

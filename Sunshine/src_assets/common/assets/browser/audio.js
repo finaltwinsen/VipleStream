@@ -34,6 +34,16 @@ export function resumeAudio() {
   if (warm?.ctx.state !== 'running') warm?.ctx.resume().catch(() => {});
 }
 
+/** 按了遊戲又取消：放開喇叭，車機的音樂才回得來 */
+export function suspendAudio() {
+  warm?.ctx.suspend().catch(() => {});
+}
+
+export function dropAudio() {
+  warm?.ctx.close().catch(() => {});
+  warm = null;
+}
+
 export class AudioOut {
   /** @param {(running: boolean) => void} onState */
   constructor(onState) {
