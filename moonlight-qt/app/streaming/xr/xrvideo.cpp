@@ -1793,6 +1793,8 @@ bool XrVideo::stopRenderThread(uint64_t timeoutNs)
     {
         std::unique_lock<std::mutex> lk(m_MailboxMutex);
         done = m_MailboxCv.wait_until(lk, deadline, [this] { return m_ThreadDone; });
+        // 期限剛到時 render thread 可能已把 m_ThreadDone 設 true：鎖內再看一次，才不會白白 detach 已結束的執行緒
+        done = done || m_ThreadDone;
     }
     if (!done) {
         // 卡在送出或等 fence：不再等，detach。呼叫端留下物件（thread 回來還會碰成員）。
