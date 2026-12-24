@@ -84,7 +84,7 @@ vec3 catmullRom(vec2 uv, vec2 texel) {
 // §VK2：5 次 catmullRom × 4 次軟體 bilinear = 80 次 fetchRGB（1660 Ti
 // 實測 5.15 ms）。負權重讓 4-tap 塌成單次雙線性，所以這 5 次與
 // sampleBilinear 像素相同。compute fast path 沒建起來時走這裡。
-// 真 4×4 Catmull-Rom + CAS 在 vkfruc_upscale.comp。
+// 真 4×4 Catmull-Rom + CAS 在 upscale_rgba8.comp。
 vec3 cas(vec2 uv, vec2 texel) {
     vec3 e = sampleBilinear(uv);
     vec3 n = sampleBilinear(uv + vec2(0.0, -texel.y));

@@ -59,7 +59,7 @@ vec3 catmullRom(vec2 uv, vec2 texel) {
 // §VK2：5 次完整 catmullRom 是 20 次 texture()。負權重會讓 4-tap 的
 // 取樣分數 > 1，硬體 bilinear 夾回後與單次 sampleBilinear 相同（合成圖
 // 最大差 < 1e-14）。品質檔改發 5 次雙線性，像素與舊公式一致。
-// 補幀 buffer 路徑的真 4×4 Catmull-Rom 在 vkfruc_upscale.comp。
+// 補幀 buffer 路徑的真 4×4 Catmull-Rom 在 app/shaders/vkfruc/upscale_rgba8.comp。
 vec3 cas(vec2 uv, vec2 texel) {
     vec3 e = sampleBilinear(uv);
     vec3 n = sampleBilinear(uv + vec2(0.0, -texel.y));
