@@ -2037,6 +2037,8 @@ PCVR 的 frame thread 挑影像之前，如果有一張串流影像已經送進 
 [VIPLE-XR] runtime ended the XR session (EXITING) - continuing in the flat window
 [VIPLE-XR] xrWaitFrame: <XrResult> - treating as session loss
 [VIPLE-XR] no Wayland/X11 display - using the SDL offscreen video driver   ← Linux 無頭；VAAPI 另印 `VAAPI: offscreen video driver - using a DRM render node display`
+[VIPLE-XR] main loop waits on its own condition variable (SDL video driver offscreen|dummy, cap N ms)
+                                                                                    ← §XR-LOOP-WAIT：SDL offscreen／dummy driver 沒有平台事件等待，原本 SDL_WaitEventTimeout 每 1 ms 醒一次輪詢（待機約 1.4% 單核心）；XR 主迴圈改等自己的條件變數（SDL event watch 叫醒），最久到最近期限或 cap ms。其他 driver 維持 SDL_WaitEventTimeout，不印此行
 [VIPLE-XR] … SDL offscreen video driver (PCVR under gamescope: headless, no flat window)   ← §VR-HEADLESS：Frame 上 PCVR 刻意不開平面視窗（否則 Frame 加回手把模式＋雷射滑鼠）
 [VIPLE-XR] test: simulating LOSS_PENDING|a runtime-initiated exit (--xr-test-fail)   ← dev
 [VIPLE-XR] test: simulating a GPU wait timeout (--xr-test-fail gpuwedge)              ← dev（M4a 收尾）

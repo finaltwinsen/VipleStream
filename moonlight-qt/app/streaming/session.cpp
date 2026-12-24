@@ -64,6 +64,7 @@
 #include "streaming/vr/vrdevsession.h"  // §VR-DEV-NOLEARN：/launch 的 vrDev 遮罩
 #include "streaming/xr/xrendnotice.h"  // §VR-GAME-STUCK-NOTIFY：IDLE 帶的結束原因（23／28）
 #include "streaming/xr/xrstatuspanel.h"  // §VR-HUD：「串流狀態」面板（不依賴 OpenXR）
+#include "streaming/xr/xrloopwait.h"  // §XR-LOOP-WAIT：XR 主迴圈等待（純邏輯，不依賴 SDL／Qt）
 
 #include <map>
 #include <memory>
@@ -161,6 +162,65 @@ constexpr int kMainLoopWaitCapMs = 16;
 #else
 constexpr int kMainLoopWaitCapMs = 1000;
 #endif
+// §XR-LOOP-WAIT（2026-12-24）：SDL 的 offscreen／dummy video driver 沒有平台事件等待，SDL_WaitEventTimeout 會退成
+// 每 1 ms 醒一次輪詢（開發機量到待機約 1.4% 單核心）。這兩個 driver 沒有 OS 事件、所有事件都經 SDL_PushEvent 進來
+// （XR frame thread、控制器讀取執行緒、連線／結束回呼），所以 XR 主迴圈改用自己的條件變數等：SDL event watch 在
+// 事件放進佇列之後叫醒，最久等到最近的期限或 kMainLoopWaitCapMs（一定有上限）。
+std::mutex              s_LoopWakeMutex;
+std::condition_variable s_LoopWakeCv;
+std::atomic<uint32_t>   s_LoopWakeGen {0};
+
+int SDLCALL loopEventWatchWake(void*, SDL_Event* event)
+{
+    if (event == nullptr) {
+        return 0;
+    }
+    {
+        std::lock_guard<std::mutex> lk(s_LoopWakeMutex);
+        s_LoopWakeGen.fetch_add(1, std::memory_order_acq_rel);
+    }
+    s_LoopWakeCv.notify_all();
+    return 0;
+}
+
+// §XR-LOOP-WAIT：等事件（回傳值同 SDL_WaitEventTimeout：1＝拿到事件、0＝逾時）。waitMs 一定有上限。
+static int waitEventOwn(uint32_t waitMs, SDL_Event* event)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(waitMs);
+    uint32_t seen = s_LoopWakeGen.load(std::memory_order_acquire);
+    for (;;) {
+        if (SDL_PollEvent(event) > 0) {
+            return 1;
+        }
+        if (waitMs == 0 || std::chrono::steady_clock::now() >= deadline) {
+            return 0;
+        }
+        bool woke = false;
+        {
+            // 不持 s_LoopWakeMutex 呼叫任何 SDL API：推事件的執行緒可能拿著 SDL 的佇列鎖再進 event watch 等這把鎖
+            std::unique_lock<std::mutex> lk(s_LoopWakeMutex);
+            woke = s_LoopWakeCv.wait_until(lk, deadline, [&] {
+                return s_LoopWakeGen.load(std::memory_order_acquire) != seen;
+            });
+            if (woke) {
+                seen = s_LoopWakeGen.load(std::memory_order_acquire);
+            }
+        }
+        if (woke) {
+            // 通知比入列早的 SDL 實作（sdl-lite 是這樣）：讓出一下再輪詢，讓推事件的執行緒完成入列。
+            // 官方 SDL3 的 event watch 在入列之後才叫，這裡第一次 PollEvent 就拿到了。
+            for (int i = 0; i < 200; ++i) {
+                if (SDL_PollEvent(event) > 0) {
+                    return 1;
+                }
+                if (std::chrono::steady_clock::now() >= deadline) {
+                    return 0;
+                }
+                std::this_thread::yield();
+            }
+        }
+    }
+}
 #ifdef Q_OS_WIN32
 // §LOGFIX-1215 LD-040 late wake：等待逾時回來的那一刻，輸入其實已經在排隊的次數（主執行緒寫、watchdog 讀；只有 Windows 量）。
 //   s_LateWakeSdl：已經在 SDL 佇列裡（別的執行緒推進來、沒叫醒等待）；
@@ -9367,6 +9427,17 @@ void Session::exec()
     BatteryMonitor battery(m_Preferences->vrFakeBatteryPct, m_Preferences->vrLowBatteryAtPct);
     // §REVIEW-1215 R057：計時器初值用現在的 ticks，不用 0；SDL_TICKS_PASSED 在 ticks 過半圈後會把 0 當成很遠的未來。
     Uint32 batteryPollTime = SDL_GetTicks(), batteryLogTime = 0;
+    // §XR-LOOP-WAIT：熱點輪詢的原 static 計時移到迴圈外，等待時才算得出下一個期限
+    static Uint32 lastHotspotPollTime = 0;
+    // §XR-LOOP-WAIT：只有 XR 主迴圈在沒有平台事件等待的 SDL video driver（offscreen／dummy）上改用自己的條件變數；
+    // 其他 driver 照舊 SDL_WaitEventTimeout，桌面視窗的鍵鼠與平台事件路徑完全不變。
+    const bool useOwnLoopWait = m_XrContext != nullptr && xrloopwait::useOwnWait(SDL_GetCurrentVideoDriver());
+    if (useOwnLoopWait) {
+        SDL_AddEventWatch(loopEventWatchWake, nullptr);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-XR] main loop waits on its own condition variable (SDL video driver %s, cap %d ms)",
+                    SDL_GetCurrentVideoDriver(), kMainLoopWaitCapMs);
+    }
     int batteryIconPct = -1;
     const void* batteryIconCtx = nullptr;  // 上一次送圖示的 XrContext
     // §VR-NETSEL：Steam Frame 的網路狀態自動選擇（解構時交還家用 Wi-Fi）
@@ -9461,7 +9532,6 @@ void Session::exec()
         }
 #endif
         if ((m_StreamConfig.vrFlags & VIPLE_VR_SF_ENABLED) || m_HotspotFlat) {
-            static Uint32 lastHotspotPollTime = 0;
             const Uint32 hotspotNow = SDL_GetTicks();
             const Uint32 hotspotInterval = m_FrameHotspot.waitingForHost() ? 1000 : 5000;
             // §HOTSPOT-ADAPT 第 3 步：還在等 host 時每秒一輪（host 的否定回報一秒內生效），其餘照舊每 5 秒
@@ -9709,7 +9779,83 @@ void Session::exec()
         // （ChangeDisplaySettingsExW 與它同步引發的列舉，見本檔 updateOptimalWindowDisplayMode 上方的說明）。
         constexpr int kMainLoopWaitMs = kMainLoopWaitCapMs;
         const Uint32 waitStartMs = SDL_GetTicks();
-        const int gotEvent = SDL_WaitEventTimeout(&event, kMainLoopWaitMs);
+        int gotEvent;
+        if (useOwnLoopWait) {
+            // §XR-LOOP-WAIT：等到最近的下一個期限（或等待上限），或 SDL 事件（XR 輸入、斷線、暫停／恢復、結束）。
+            // 期限都是迴圈上面那些原本每圈檢查的定期工作；等太久會讓它們變慢，所以全部列進來（SDL_TICKS_PASSED
+            // 是嚴格大於，期限多加 1 ms 避免同毫秒醒來又沒到期）。
+            xrloopwait::Deadline due[12];
+            int nDue = 0;
+            const auto addDue = [&](bool set, uint32_t atMs) {
+                if (set && nDue < static_cast<int>(sizeof(due) / sizeof(due[0]))) {
+                    due[nDue++] = xrloopwait::at(atMs);
+                }
+            };
+            const uint32_t nowMs = waitStartMs;
+            if (m_InputHandler != nullptr) {
+                addDue(true, m_ScHidHotplugTick != 0 ? m_ScHidHotplugTick + 1000u : nowMs);
+            }
+            if (s_PendingModeApply && m_Window != nullptr) {
+                addDue(true, s_LastInputEventMs + DisplayModePolicy::kModeSetQuietMs);
+                addDue(true, s_PendingModeSinceMs + DisplayModePolicy::kModeSetMaxWaitMs);
+                if (s_ModeSetGate.hasApplied()) {
+                    addDue(true, s_ModeSetGate.lastApplyMs() + DisplayModePolicy::kModeSetMinIntervalMs);
+                }
+            }
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+            if (netMode != nullptr) {
+                addDue(true, nowMs + 250u);  // VrNetMode 每 250 ms 輪詢一次
+            }
+#endif
+            if (NetBench::config().active()) {
+                addDue(true, nowMs + 250u);
+            }
+            if (m_XrContext != nullptr) {
+                addDue(true, batteryPollTime + 1u);
+            }
+            if ((m_StreamConfig.vrFlags & VIPLE_VR_SF_ENABLED) || m_HotspotFlat) {
+                const uint32_t hotspotInterval = m_FrameHotspot.waitingForHost() ? 1000u : 5000u;
+                addDue(true, lastHotspotPollTime == 0 ? nowMs : lastHotspotPollTime + hotspotInterval + 1u);
+            }
+            if (!audioSilenceChecked) {
+                addDue(true, audioSilenceCheckTime + 1u);
+            }
+            if (dualUnavailableFallbackPending) {
+                addDue(true, dualUnavailableFallbackTime + 1u);
+            }
+            if (m_VipleStreamStarted) {
+                addDue(true, m_VipleStreamNextAliveTicks + 1u);
+            }
+            if (audioOverlayHideTime != 0) {
+                addDue(true, audioOverlayHideTime + 1u);
+            }
+#ifdef HAVE_OPENXR
+            if (s_XrHelp.active && m_XrContext != nullptr) {
+                // untilMs 用完後 xrHelpTick 不會清掉它；已經過去的期限不要再列，否則 waitMs 一直是 0 會空轉
+                if (s_XrHelp.untilMs != 0 && !SDL_TICKS_PASSED(nowMs, s_XrHelp.untilMs)) {
+                    addDue(true, s_XrHelp.untilMs + 1u);
+                }
+                const uint32_t nextKindMs = s_XrHelp.tracker.nextChangeMs();
+                if (nextKindMs != 0) {
+                    addDue(true, nextKindMs);
+                }
+            }
+#endif
+            if (VrHostHold::childMode() && m_Preferences->displayTarget == StreamingPreferences::DT_XR_DESKTOP) {
+                // 查詢還在背景做時不要拿舊的 next 期限來等（會一直在同一個已過期限空轉），交給 1 秒上限醒來收結果
+                if (s_HostHoldNextMs != 0 && !s_HostHoldInFlight.load(std::memory_order_acquire)) {
+                    addDue(true, s_HostHoldNextMs + 1u);
+                }
+                if (s_HostHoldLastState == static_cast<int>(VrHostHold::State::Waiting) && s_HostHoldNextToastMs != 0) {
+                    addDue(true, s_HostHoldNextToastMs + 1u);
+                }
+            }
+            const uint32_t waitMs = xrloopwait::waitMs(nowMs, due, nDue, static_cast<uint32_t>(kMainLoopWaitMs));
+            gotEvent = waitEventOwn(waitMs, &event);
+        }
+        else {
+            gotEvent = SDL_WaitEventTimeout(&event, kMainLoopWaitMs);
+        }
         {
             // §INPUT-STALL-WAKE：記下這次醒來的狀態，給 watchdog 的 recovered 行用（便宜：一次 peek、幾個 atomic）
             const Uint32 wakeMs = SDL_GetTicks();
@@ -10333,6 +10479,9 @@ DispatchDeferredCleanup:
 #ifdef Q_OS_WIN32
     SDL_DelEventWatch(stallDisplayEventWatch, nullptr);
 #endif
+    if (useOwnLoopWait) {
+        SDL_DelEventWatch(loopEventWatchWake, nullptr);
+    }
     // Switch back to synchronous logging mode
     StreamUtils::exitAsyncLoggingMode();
 
