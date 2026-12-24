@@ -41,6 +41,7 @@ extern "C" {
 #include "flat_path_guard.h"
 #include "mv_packet_room.h"  // §MV-PKT-1024
 #include "globals.h"
+#include "host_stall.h"
 #include "input.h"
 #include "logging.h"
 #include "logdrop.h"
@@ -977,6 +978,9 @@ namespace stream {
       int latWireFrames {0};
       int latMatchedFrames {0};
       std::chrono::steady_clock::time_point latLastLog {};
+      // §HOST-STALL（2026-12-24）：逐幀各階段時間點的固定環狀緩衝與停頓判定（規則在 host_stall.h）。
+      // 編碼執行緒寫、廣播執行緒讀；不配置記憶體、不加鎖、熱路徑不格式化字串
+      host_stall::recorder_t hostStall;
     } video;
 
     struct {
@@ -4528,6 +4532,7 @@ namespace stream {
     }
     if (const auto rs = ::vr::rscale::snapshot(); rs.active && rs.seq != ctl.rscaleSeq) {
       ctl.rscaleSeq = rs.seq;
+      session->video.hostStall.note_rscale_seq(rs.seq);  // §HOST-STALL：這一幀到下一幀之間算圖比例有變動
       VIPLE_VR_TLV_RSCALE t {};
       t.appliedPct = rs.applied_pct;
       t.nextPct = rs.next_pct;
@@ -8693,8 +8698,10 @@ namespace stream {
         break;
       }
 
+      std::chrono::steady_clock::time_point bcastPopTp {};
       {
         auto _bcastNow = std::chrono::steady_clock::now();
+        bcastPopTp = _bcastNow;
         if (s_BcastBucketStart.time_since_epoch().count() == 0) {
           s_BcastBucketStart = _bcastNow;
         }
@@ -8722,6 +8729,7 @@ namespace stream {
       if (!bcastHold) {
         continue;
       }
+      auto *const hostStallLog = &session->video.hostStall;  // §HOST-STALL
 
       // §BCAST-GUARD（2026-12-06）：2D 場次。VR 有自己的刷新波與補包，不動
       if (!session->vr) {
@@ -8731,6 +8739,7 @@ namespace stream {
           const auto delta = cleared - bcastQueueClearedSeen;
           bcastQueueClearedSeen = cleared;
           session->bcastKey.mark();
+          hostStallLog->reset_chain();  // §HOST-STALL：佇列清掉過，下一個新影格不跟前面配對
           if (const auto r = session->bcastQueueLog.note((long long) delta, popNow); r.log) {
             BOOST_LOG(info) << "[VIPLE-BCAST-STALL] encoder->broadcast queue overflowed and was flushed " << r.count
                             << " time(s) since the last line; keyframe requested for the next frame sent";
@@ -8745,6 +8754,7 @@ namespace stream {
                             << " ms old, limit " << ::bcast_guard::k_max_frame_age.count() << " ms); keyframe requested";
           }
           session->bcastKey.mark();
+          hostStallLog->reset_chain();  // §HOST-STALL：這一幀被丟掉，不跟下一張新影格配對
           continue;
         }
       }
@@ -9242,6 +9252,7 @@ namespace stream {
             session->bcastKey.mark();
           }
           if (hs.route == ::bcast_guard::route_e::drop) {
+            hostStallLog->reset_chain();  // §HOST-STALL：多連線不可用而丟幀不是主機管線停頓
             continue;  // lowseq 不前進；client 看到幀號跳過，關鍵幀在多連線回來後的第一個送出幀要
           }
         }
@@ -9331,6 +9342,7 @@ namespace stream {
           enc_end_us = std::chrono::duration_cast<std::chrono::microseconds>(packet->encode_end->time_since_epoch()).count();
         }
         int64_t first_send_us = 0;
+        int64_t hostFirstSendNs = 0;  // §HOST-STALL
 
         auto blockIndex = 0;
         std::for_each(fec_blocks_begin, fec_blocks_end, [&](std::string_view &current_payload) {
@@ -9476,7 +9488,9 @@ namespace stream {
               frame_send_batch_latency_logger.first_point_now();
               // §VIPLE-VR-LAT10：在發送該幀第一個 shard 前記錄首包發送時間
               if (first_send_us == 0) {
-                first_send_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                const auto firstSendTp = std::chrono::steady_clock::now();
+                first_send_us = std::chrono::duration_cast<std::chrono::microseconds>(firstSendTp.time_since_epoch()).count();
+                hostFirstSendNs = host_stall::to_ns(firstSendTp);  // §HOST-STALL
               }
               // VipleStream: when the session is carried by the relay
               // tunnel, every shard goes out per-packet with the tunnel
@@ -9656,6 +9670,10 @@ namespace stream {
           lowseq += shards.size();
         });
 
+        // §HOST-STALL：這一幀所有 FEC block 都交出去了（或到期限截斷）；記下時間點給相鄰影格判定
+        const auto hostSendEndTp = std::chrono::steady_clock::now();
+        const auto hostSendEndNs = host_stall::to_ns(hostSendEndTp);
+
         session->video.lowseq = lowseq;
 
         // §PACE-2D：分散的那段時間已經等過了，下一張（可能是別場的）不必再等這一張的節拍
@@ -9790,7 +9808,90 @@ namespace stream {
           }
           vr_links->maybe_log_mv_tx();
         }
+
+        // §HOST-STALL：一張影格送完後記下這張與前一張的間隔；只有超過門檻才格式化一行
+        {
+          host_stall::frame_record_t cur {};
+          cur.frame_index = packet->frame_index();
+          cur.pop_ns = host_stall::to_ns(bcastPopTp);
+          cur.first_send_ns = hostFirstSendNs;
+          cur.send_end_ns = hostSendEndNs;
+          cur.idr = packet->is_idr();
+          cur.bitrate_kbps = session->video.adaptiveBitrateKbps.load(std::memory_order_relaxed);
+          cur.rscale_epoch = hostStallLog->rscale_epoch();
+          host_stall::recorder_t::encode_values_t enc {};
+          if (hostStallLog->load_encode(cur.frame_index, enc)) {
+            cur.present_ns = enc.present_ns;
+            cur.ready_ns = enc.ready_ns;
+            cur.convert_end_ns = enc.convert_end_ns;
+            cur.encode_start_ns = enc.encode_start_ns;
+            cur.encode_end_ns = enc.encode_end_ns;
+            cur.period_ns = enc.period_ns;
+            cur.new_image = (enc.flags & host_stall::k_flag_new_image) != 0;
+            cur.bitrate_changed = (enc.flags & host_stall::k_flag_bitrate_changed) != 0;
+            cur.pose_fallback = (enc.flags & host_stall::k_flag_pose_fallback) != 0;
+            if (cur.bitrate_kbps <= 0 && enc.applied_kbps > 0) {
+              cur.bitrate_kbps = enc.applied_kbps;
+            }
+          } else {
+            // 其他編碼器（pyrowave／Linux CUDA）在 encode() 返回前就 raise 封包時，退回封包自帶的舊時間戳
+            cur.new_image = packet->frame_timestamp.has_value();
+            if (packet->frame_timestamp) {
+              cur.present_ns = host_stall::to_ns(*packet->frame_timestamp);
+            }
+            if (packet->encode_start) {
+              cur.encode_start_ns = host_stall::to_ns(*packet->encode_start);
+            }
+            if (packet->encode_end) {
+              cur.encode_end_ns = host_stall::to_ns(*packet->encode_end);
+            }
+            const int div = session->vr ? std::max(1, session->vr->rate_div()) : 1;
+            cur.period_ns = host_stall::frame_period_ns(session->config.monitor.framerate, session->config.monitor.framerateX100, div);
+            cur.pose_fallback = session->vr && (packet->vr_meta.flags & VIPLE_VR_FF_POSE_FALLBACK) != 0;
+          }
+          const auto obs = hostStallLog->observe(cur);
+          if (obs.stall && obs.print) {
+            const auto ms = [](std::int64_t ns) {
+              return static_cast<double>(ns) / 1e6;
+            };
+            const auto span = [](std::int64_t a, std::int64_t b) -> std::int64_t {
+              return (a > 0 && b > 0 && a >= b) ? a - b : 0;
+            };
+            const auto frame_line = [&](const host_stall::frame_record_t &r) {
+              return std::format("f={} cap={:.1f} cv={:.1f} pre={:.1f} enc={:.1f} q={:.1f} pkt={:.1f} tx={:.1f} total={:.1f}",
+                                 r.frame_index,
+                                 ms(span(r.ready_ns, r.present_ns)),
+                                 ms(span(r.convert_end_ns, r.ready_ns)),
+                                 ms(span(r.encode_start_ns, r.convert_end_ns)),
+                                 ms(span(r.encode_end_ns, r.encode_start_ns)),
+                                 ms(span(r.pop_ns, r.encode_end_ns)),
+                                 ms(span(r.first_send_ns, r.pop_ns)),
+                                 ms(span(r.send_end_ns, r.first_send_ns)),
+                                 ms(span(r.send_end_ns, r.present_ns)));
+            };
+            const auto &p = obs.prev;
+            const auto &c = obs.cur;
+            const bool idr = p.idr || c.idr;
+            const bool bitrate = p.bitrate_changed || c.bitrate_changed || p.bitrate_kbps != c.bitrate_kbps;
+            const bool rscale = p.rscale_epoch != c.rscale_epoch;
+            const char *pose = !session->vr ? "n/a" : (c.pose_fallback ? "fallback" : "ok");
+            BOOST_LOG(warning) << "[VIPLE-HOST-STALL] #" << obs.line_number
+                               << " stage=" << host_stall::stage_name(obs.stage)
+                               << " gap=" << std::format("{:.1f}", ms(obs.gap_ns)) << "ms"
+                               << " limit=" << std::format("{:.1f}", ms(obs.limit_ns)) << "ms"
+                               << " period=" << std::format("{:.1f}", ms(c.period_ns)) << "ms"
+                               << " | prev " << frame_line(p)
+                               << " | cur " << frame_line(c)
+                               << " | events idr=" << (idr ? 1 : 0)
+                               << " bitrate=" << (bitrate ? 1 : 0)
+                               << " rscale=" << (rscale ? 1 : 0)
+                               << " pose=" << pose;
+          }
+        }
       } catch (const std::exception &e) {
+        if (session) {
+          session->video.hostStall.reset_chain();  // §HOST-STALL：例外中斷的廣播不跟前後影格配對
+        }
         BOOST_LOG(error) << "Broadcast video failed "sv << utf_utils::acp_to_utf8(e.what());
         std::this_thread::sleep_for(100ms);
       }
@@ -10816,6 +10917,11 @@ namespace stream {
       BOOST_LOG(debug) << "Resetting Input..."sv;
       input::reset(session.input);
 
+      // §HOST-STALL：場次結束印一行總數（停頓行本身每場最多 20 行，這一行不計）
+      BOOST_LOG(info) << "[VIPLE-HOST-STALL] session end total=" << session.video.hostStall.total_stalls()
+                      << " printed=" << session.video.hostStall.printed_lines()
+                      << " frames=" << session.video.hostStall.frames_observed();
+
       // VipleStream 2.0 §VR：video／audio／control 都已結束，印最終統計並撤下全域 active
       // （只撤自己的：同一 client 重開時新 session 可能已經 set_active）。
       if (session.vr) {
@@ -11788,3 +11894,12 @@ namespace stream {
     }
   }  // namespace session
 }  // namespace stream
+
+namespace host_stall {
+  recorder_t *for_channel(void *channel_data) {
+    if (!channel_data) {
+      return nullptr;
+    }
+    return &static_cast<stream::session_t *>(channel_data)->video.hostStall;
+  }
+}  // namespace host_stall

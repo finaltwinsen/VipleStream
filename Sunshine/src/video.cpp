@@ -39,6 +39,7 @@ extern "C" {
 #include "flat_fruc_gpu_policy.h"
 #include "fruc_srv_auto_off.h"
 #include "globals.h"
+#include "host_stall.h"
 #include "param_set_keep.h"
 #include "session_rules.h"  // §FPS-CHANGE：refresh_x100_after_fps_change
 #include "still_pace.h"
@@ -99,6 +100,9 @@ using namespace std::literals;
 namespace video {
 
   namespace {
+    // §HOST-STALL：編碼執行緒呼叫 encode() 前填入、encode_nvenc／encode_avcodec 在封包進佇列前發布到場次的環狀緩衝
+    thread_local host_stall::encode_pending_t t_encode_stall;
+
     // §LOGDROP-1127：最近一次探測失敗的原因（/launch 的 503 訊息要分辨「沒有顯示器」與「沒有 encoder」）
     std::atomic<probe_failure_e> g_probe_failure {probe_failure_e::none};
 
@@ -2769,6 +2773,8 @@ namespace video {
         }
       }
       packet->channel_data = channel_data;
+      // §HOST-STALL：在封包喚醒廣播執行緒之前把這一張的編碼端時間點發布出去
+      host_stall::publish_encode(t_encode_stall, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
       packets->raise(std::move(packet));
       if (vr_mv_this_pkt) {
         vr_mv_finished = true;
@@ -2837,6 +2843,8 @@ namespace video {
         packet->vr_meta.game_mv_meta.repeat_marker = false;
       }
     }
+    // §HOST-STALL：在封包喚醒廣播執行緒之前把這一張的編碼端時間點發布出去
+    host_stall::publish_encode(t_encode_stall, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
     packets->raise(std::move(packet));
     session.vr_mv_finish_job(vr_mv_job);
 
@@ -3681,6 +3689,12 @@ namespace video {
     if (qsv_rebuild_kbps && *qsv_rebuild_kbps > 0) {
       config.bitrate = *qsv_rebuild_kbps;
     }
+    // §HOST-STALL：這一場的輕量分段落點（每個 encoder 生命期固定；channel_data 為 stream::session_t*）
+    auto *const host_stall_log = host_stall::for_channel(channel_data);
+    t_encode_stall = {};
+    const auto host_stall_guard = util::fail_guard([&]() {
+      t_encode_stall = {};
+    });
     // §FPS-CHANGE：之前套用過 0x5504 的幀率，這個編碼器直接用它建立（level、VBV、time_base 都照新幀率選）。
     // 事件驅動（VR）不會記錄（見下面的 fps_events 處理），這裡也就不會動到 VR 場次。
     const bool fps_rebuilt = fps_state && fps_state->rebuild;
@@ -4417,6 +4431,13 @@ namespace video {
         break;
       }
 
+      // §HOST-STALL：這一輪各段的時間點（重複幀 pull 不到新影像時只有 encode 段）
+      bool frame_new_image = false;
+      bool frame_bitrate_changed = false;
+      std::int64_t frame_present_ns = 0;
+      std::int64_t frame_ready_ns = 0;
+      std::int64_t frame_convert_end_ns = 0;
+
       bool requested_idr_frame = false;
       bool refs_invalidated = false;  // 這一輪作廢過參考，要有下一張 client 才接得回來
       // §P2：這一輪 host 自己排了一張 IDR、而且已經記進 idr_recent（下面的閘門同一輪又放行時不重複記）
@@ -4629,6 +4650,7 @@ namespace video {
           bool isDecrease = *newBitrateKbps < last_applied_bitrate_kbps;
           if (apply_encoder_bitrate(*newBitrateKbps, isDecrease)) {
             last_applied_bitrate_kbps = *newBitrateKbps;
+            frame_bitrate_changed = true;  // §HOST-STALL
             // §ENC-STILL：換碼率會強制 IDR 的編碼器（Linux 的 FFmpeg nvenc），新的關鍵幀比較糊，要照原速補
             if (abr_signals::rate_change_forces_idr.load(std::memory_order_relaxed)) {
               still_activity("key frame");
@@ -4765,7 +4787,13 @@ namespace video {
           pop_anchor = pop_deadline - pop_period;  // 處理完接著等原本那個時刻，要求一直來也不會把重複幀往後推
           continue;
         }
-        pop_anchor = img ? std::chrono::steady_clock::now() : pop_deadline;
+        if (img) {
+          const auto img_ready_tp = std::chrono::steady_clock::now();
+          pop_anchor = img_ready_tp;
+          frame_ready_ns = host_stall::to_ns(img_ready_tp);
+        } else {
+          pop_anchor = pop_deadline;
+        }
         if (pop_cap) {
           // 欠的量最多記兩個週期：真畫面比串流幀率還快時不會一路累積，畫面一停重複幀很快就接上
           pop_budget = std::max(pop_budget, pop_anchor) + pop_period;
@@ -4784,7 +4812,9 @@ namespace video {
             const int64_t vr_cap_period_ns = config.framerate > 0 ? 1'000'000'000ll / vr_live_hz : 0;
             if (const int hz_x10 = vr_state->refresh().changed() ? vr_state->refresh().live_hz_x10() : 0; hz_x10 != vr_enc_hz_x10) {
               vr_enc_hz_x10 = hz_x10;
-              apply_encoder_bitrate(last_applied_bitrate_kbps, false);
+              if (apply_encoder_bitrate(last_applied_bitrate_kbps, false)) {
+                frame_bitrate_changed = true;  // §HOST-STALL
+              }
               BOOST_LOG(info) << "[VIPLE-VR-HZ] encoder bitrate setting rescaled for " << vr_live_hz << " Hz (encoder created at "
                               << config.framerate << " fps; target " << last_applied_bitrate_kbps << " kbps, setting "
                               << ::vr::refresh::enc_setting_kbps(last_applied_bitrate_kbps, config.bitrate, config.framerate * 10, vr_enc_hz_x10, vr_enc_div)
@@ -4804,7 +4834,9 @@ namespace video {
               if (vr_rate_applied != vr_enc_div) {
                 // §VR-RATE-ENC：分頻變了，編碼器的設定值跟著換算（平滑過渡，不重設、不要 IDR）
                 vr_enc_div = vr_rate_applied;
-                apply_encoder_bitrate(last_applied_bitrate_kbps, false);
+                if (apply_encoder_bitrate(last_applied_bitrate_kbps, false)) {
+                  frame_bitrate_changed = true;  // §HOST-STALL
+                }
                 BOOST_LOG(info) << "[VIPLE-VR-RATE] encoder bitrate setting rescaled for 1/" << vr_enc_div << " rate (target "
                                 << last_applied_bitrate_kbps << " kbps)";
                 // 第三輪審查 C11／C13：目標高過半速送得出的量時，分頻變動的這一次印一行（不再每次調碼率都印）。
@@ -4826,6 +4858,10 @@ namespace video {
           }
           still_activity("new image");
           frame_timestamp = img->frame_timestamp;
+          frame_new_image = true;
+          if (frame_timestamp) {
+            frame_present_ns = host_stall::to_ns(*frame_timestamp);
+          }
           vr_repeated = false;
           if (carry_img && config.captureSource == 0) {
             // §ENC-REBUILD-CARRY：編碼器重建時從這一張接著。桌面擷取都帶，含事件驅動的 portal／KWin 虛擬螢幕
@@ -4859,9 +4895,11 @@ namespace video {
             BOOST_LOG(error) << "Could not convert image"sv;
             return;
           }
+          const auto convert_end_tp = std::chrono::steady_clock::now();
+          frame_convert_end_ns = host_stall::to_ns(convert_end_tp);
           input_ready = true;
           if (cap_track) {
-            cap_convert_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - convert_t0).count());
+            cap_convert_ms.push_back(std::chrono::duration<double, std::milli>(convert_end_tp - convert_t0).count());
           }
         } else if (!images->running()) {
           break;
@@ -4964,6 +5002,20 @@ namespace video {
         }
       }
 
+      // §HOST-STALL：這一張的編碼端時間點與事件（encode_nvenc／encode_avcodec 會在封包進佇列前發布）
+      const int frame_fps_div = (vr_state && (config.captureSource == 1 || config.captureSource == 2)) ? std::max(1, vr_enc_div) : 1;
+      const auto frame_period_ns = host_stall::frame_period_ns(config.framerate, config.framerateX100, frame_fps_div);
+      t_encode_stall.log = host_stall_log;
+      t_encode_stall.present_ns = frame_present_ns;
+      t_encode_stall.ready_ns = frame_ready_ns;
+      t_encode_stall.convert_end_ns = frame_convert_end_ns;
+      t_encode_stall.period_ns = frame_period_ns;
+      t_encode_stall.applied_kbps = last_applied_bitrate_kbps;
+      t_encode_stall.flags = (frame_new_image ? host_stall::k_flag_new_image : 0u) |
+                             (frame_bitrate_changed ? host_stall::k_flag_bitrate_changed : 0u) |
+                             ((vr_state && !vr_meta.valid) ? host_stall::k_flag_pose_fallback : 0u);
+      t_encode_stall.published = false;
+
       const auto encode_t0 = std::chrono::steady_clock::now();
       session->last_encode = {};
       bool encoded_ok = encode(frame_nr, *session, packets, channel_data, frame_timestamp, vr_state ? &vr_meta : nullptr) == 0;
@@ -4986,6 +5038,12 @@ namespace video {
         }
         return;
       }
+      // §HOST-STALL：非 avcodec／NVENC 的編碼器在 encode() 返回後才補發布（它們也在返回前 raise 封包時，廣播端
+      // 查不到編碼端紀錄會退回封包自帶的 present／encode 時間戳，仍可判停在哪一段）
+      const auto encode_end_tp = std::chrono::steady_clock::now();
+      if (!t_encode_stall.published) {
+        host_stall::publish_encode(t_encode_stall, frame_nr, host_stall::to_ns(encode_t0), host_stall::to_ns(encode_end_tp));
+      }
       if (in_place) {
         const auto *const avcodec_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
         if (in_place->on_encoded(avcodec_session && avcodec_session->own_key_frame)) {
@@ -5002,7 +5060,7 @@ namespace video {
       opening_img.reset();
       active_img.reset();
       if (cap_track) {
-        cap_encode_ms.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - encode_t0).count());
+        cap_encode_ms.push_back(std::chrono::duration<double, std::milli>(encode_end_tp - encode_t0).count());
         if (session->last_encode.key_frame) {
           cap_key_ms.push_back(cap_encode_ms.back());
         }
