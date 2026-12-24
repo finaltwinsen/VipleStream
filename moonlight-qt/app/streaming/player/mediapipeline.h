@@ -47,12 +47,12 @@ struct Result;
 namespace player {
 
 // §MEDIA-PARALLEL：RangeReader 一次 8 MB 的下一段規劃（不依賴 Qt／SDL／網路，單元測試見 player_buffer）。
-// 目前這段至少讀到一點（剩不到一整段）才預先開下一段：一開始就讀資格的檔案開場第一批 metadata 不會多開連線，
-// 順序播放時則在整段還幾乎沒讀時就把下一段 TLS 交握做完。
+// 目前這段剩不到一半才預先開下一段：交握有足夠時間做完，而只讀一點就跳走的情況（開檔讀標頭、讀索引、拖進度）
+// 不會讓主機白讀一段。
 namespace rangeprefetch {
 
 constexpr std::int64_t kChunk = 8ll * 1024 * 1024;  // 同 server 的 k_max_chunk
-constexpr std::int64_t kAhead = kChunk - 1;         // 剩下不到一整段＝這一段已經開始讀
+constexpr std::int64_t kAhead = kChunk / 2;         // 剩下不到一半才開
 
 struct NextRange {
     std::int64_t offset = 0;
@@ -78,7 +78,7 @@ inline NextRange nextRange(std::int64_t currentEnd, std::int64_t size)
     return r;
 }
 
-// pos 還在目前這一段（已經讀到資料）、而且後面還有下一段才預先開
+// pos 還在目前這一段、剩不到 kAhead、而且後面還有下一段才預先開
 inline bool shouldStart(std::int64_t pos, std::int64_t currentEnd, std::int64_t size)
 {
     if (pos < 0 || pos >= currentEnd || (size > 0 && pos >= size)) {

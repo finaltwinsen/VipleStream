@@ -45,7 +45,7 @@ void testShouldStart()
     const std::int64_t size = 20 * MB;
     const std::int64_t end = 8 * MB;
     CHECK(!shouldStart(0, end, size));           // 還沒讀到這一段的資料
-    CHECK(shouldStart(1, end, size));            // 讀到第一個位元組就可以預開下一段
+    CHECK(!shouldStart(1, end, size));           // 只讀一點（標頭、索引）不預開
     CHECK(!shouldStart(end - kAhead - 1, end, size));
     CHECK(shouldStart(end - kAhead, end, size));
     CHECK(shouldStart(end - 1, end, size));
@@ -58,8 +58,8 @@ void testShouldStart()
     CHECK(shouldStart(16 * MB - 1, 16 * MB, 20 * MB));
 
     // 大小未知也可以先開下一段；但已到目前這一段結尾就不在這一步做
-    CHECK(shouldStart(1, end, -1));
-    CHECK(!shouldStart(1, end, 7 * MB));  // 實際上已經在檔尾之後
+    CHECK(shouldStart(end - 1, end, -1));
+    CHECK(!shouldStart(end - 1, end, 7 * MB));  // 實際上已經在檔尾之後
     CHECK(!shouldStart(end, end, -1));
 }
 
