@@ -2937,11 +2937,13 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 ### `[VIPLE-HOST-STALL]` —— 主機哪一段停住（server，§HOST-STALL，2.1.205 起）
 
 ```
-[VIPLE-HOST-STALL] #<n> stage=<段> gap=…ms limit=…ms period=…ms | prev f=… cap= cv= pre= enc= q= pkt= tx= total= | cur … | events idr= bitrate= rscale= pose=
+[VIPLE-HOST-STALL] #<n> stage=<段|uncertain range=<首段>..<末段>> gap=…ms limit=…ms period=…ms | prev f=… cap= cv= pre= enc= q= pkt= tx= total= | cur … | events idr= bitrate= rscale= pose=
 [VIPLE-HOST-STALL] session end total=<次數> printed=<行數> frames=<張數>
 ```
 - 兩張相鄰的新影格送出間隔超過 max(30 ms, 3 個影格週期) 才印，每場最多 20 行；`session end` 每場一行。靜止畫面不算。
 - `cap`＝畫面產生到主機拿到、`cv`＝轉色、`pre`＝轉色完到開始編碼、`enc`＝編碼、`q`＝排隊等送、`pkt`＝切封包到第一包、`tx`＝第一包到最後一包（ms）。
+- `stage=<段>` 是確定歸屬的階段（`capture`／`convert`／`pre_encode`／`encode`／`queue`／`packetize`／`send`）。
+- `stage=uncertain range=<首段>..<末段>`：第一個超過門檻的邊界之前有時間點缺漏（封包沒帶、或編碼端環狀紀錄已被較新影格覆寫），不能斷定停在哪一段；`range` 是含首尾的可能範圍。例：`stage=uncertain range=capture..encode` 表示停頓可能落在 capture、convert、pre_encode 到 encode 任一段；`capture..queue` 表示連排隊都算在內。讀法先看 `range` 兩端縮小可疑範圍，再比對同一個 `prev`／`cur` 的 `cap/cv/pre/enc/q/pkt/tx` 與 `events`（`idr`／`bitrate`／`rscale`／`pose`）找那一張的事件。各段時間點齊全時一定印確定階段；只有真的沒有任何資料才印 `uncertain`。
 
 ### `[VIPLE-XR-EXIT]` —— 頭盔場次的收尾（client，§XR-EXIT-LOG，2.1.205 起）
 
