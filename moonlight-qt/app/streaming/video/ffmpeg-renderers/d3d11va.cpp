@@ -2635,6 +2635,8 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
         }
 
         // Reset swapchain-dependent resources (RTV, viewport, etc)
+        // §D3D11-HDR-RESIZE：ResizeBuffers 後不假設交換鏈的色彩空間還留著；下一張重新套用一次。
+        m_LastColorTrc = AVCOL_TRC_UNSPECIFIED;
         if (!setupSwapchainDependentResources()) {
             m_DisplayWidth = oldDisplayWidth;
             m_DisplayHeight = oldDisplayHeight;
