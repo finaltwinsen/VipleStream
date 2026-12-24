@@ -406,7 +406,7 @@
   /** 還沒開始處理 offer 前收到的訊息：新的 offer 取代舊 offer，但先到的 ICE 候選要留下
    *  （libjuice 的 host 候選可能比 offer 早送到；丟掉就只剩 srflx） */
   function earlySignal(list, m) {
-    if (m.t !== 'offer') return list.concat([m]);
+    if (m.t !== 'offer') return list.length < 64 ? list.concat([m]) : list;
     var kept = [];
     for (var i = 0; i < list.length; i++) if (list[i].t !== 'offer') kept.push(list[i]);
     kept.push(m);
@@ -1156,7 +1156,7 @@
         var from = b.start(0);
         if (end - from > MAX_BUFFER_S) {
           var cut = end - MAX_BUFFER_S;
-          var to = cut;
+          var to = 0; // 只切在關鍵幀上；沒有夠舊的關鍵幀就先不丟（GOP_MS 會去要新的）
           for (var i = 0; i < this.keys.length; i++) {
             if (this.keys[i] <= cut) to = this.keys[i];
             else break;

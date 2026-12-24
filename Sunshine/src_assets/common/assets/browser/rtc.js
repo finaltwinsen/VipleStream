@@ -12,7 +12,7 @@ const ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.goog
  * @param {object} m 新訊息
  */
 export function bufferEarly(early, m) {
-  if (m.t !== 'offer') return [...early, m];
+  if (m.t !== 'offer') return early.length < 64 ? [...early, m] : early;
   const kept = early.filter((x) => x.t !== 'offer');
   kept.push(m);
   return kept;
