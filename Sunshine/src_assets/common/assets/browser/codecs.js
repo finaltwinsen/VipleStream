@@ -41,6 +41,7 @@ async function supported(codec, w, h, fps, accel) {
         });
         return !!r.supported;
       } catch {
+        cache.delete(key); // 問不到不是不支援，下次再問
         return false;
       }
     })();

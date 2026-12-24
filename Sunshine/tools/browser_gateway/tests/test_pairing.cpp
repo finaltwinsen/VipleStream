@@ -324,12 +324,12 @@ int main(int, char **argv) {
   CHECK(get("Host: " + host_name + "\r\nIf-None-Match: W/\"other\"\r\n").starts_with("HTTP/1.1 200"));
 
   // 靜態檔帶版本路徑長期快取；入口頁每次重新驗證；舊版本網址轉到新版本，不會 404
-  const auto v_at = page.find("/v/");
+  const auto v_at = page.find("\"v/");
   CHECK(v_at != std::string::npos);
   const std::string asset_version = page.substr(v_at + 3, 16);
   CHECK(asset_version.find_first_not_of("0123456789abcdef") == std::string::npos);
-  CHECK(page.find("/v/" + asset_version + "/style.css") != std::string::npos);
-  CHECK(page.find("/v/" + asset_version + "/app.js") != std::string::npos);
+  CHECK(page.find("\"v/" + asset_version + "/style.css") != std::string::npos);
+  CHECK(page.find("\"v/" + asset_version + "/app.js") != std::string::npos);
   CHECK(page.find("no-cache") != std::string::npos);
   CHECK(page.find("Content-Security-Policy: ") != std::string::npos && page.find("base-uri 'none'") != std::string::npos);
   CHECK(page.find("Set-Cookie") == std::string::npos);
@@ -345,8 +345,8 @@ int main(int, char **argv) {
   const auto html_under_v = get("Host: " + host_name + "\r\n", "/v/" + asset_version + "/index.html");
   CHECK(html_under_v.starts_with("HTTP/1.1 307") && html_under_v.find("Location: /index.html\r\n") != std::string::npos);
   const auto compat_js = get("Host: " + host_name + "\r\n", "/v/" + asset_version + "/compat.js");
-  CHECK(compat_js.starts_with("HTTP/1.1 200") && compat_js.find("'/v/" + asset_version + "/i18n.js'") != std::string::npos &&
-        compat_js.find("'/v/" + asset_version + "/lang/'") != std::string::npos);
+  CHECK(compat_js.starts_with("HTTP/1.1 200") && compat_js.find("'v/" + asset_version + "/i18n.js'") != std::string::npos &&
+        compat_js.find("'v/" + asset_version + "/lang/'") != std::string::npos);
   // 換版（版本字串變了）入口頁的 ETag 也會變，不能回舊的 304
   CHECK(page.find("ETag: " + tag) != std::string::npos);
 

@@ -227,5 +227,6 @@ namespace gw {
     uint64_t sent_bytes {};
     uint32_t sent_frames {};
     int last_rtt {};
+    int min_rtt {};  ///< 這一場最小的來回時間（0＝還沒量到），算送出緩衝用
   };
 }  // namespace gw

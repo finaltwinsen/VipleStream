@@ -42,21 +42,21 @@ int main() {
                              R"(<a href="remote.html">r</a><a href="https://x.example/a.js">x</a><a href="/root.js">y</a>)"
                              R"(<svg><use href="icons.svg#logo"></use></svg><img src="data:x.js">)";
     const auto out = versioned_html(html, "0123456789abcdef", has);
-    CHECK(out.find("href=\"/v/0123456789abcdef/favicon.svg\"") != std::string::npos);
-    CHECK(out.find("href=\"/v/0123456789abcdef/style.css\"") != std::string::npos);
-    CHECK(out.find("src=\"/v/0123456789abcdef/boot.js\"") != std::string::npos);
+    CHECK(out.find("href=\"v/0123456789abcdef/favicon.svg\"") != std::string::npos);
+    CHECK(out.find("href=\"v/0123456789abcdef/style.css\"") != std::string::npos);
+    CHECK(out.find("src=\"v/0123456789abcdef/boot.js\"") != std::string::npos);
     CHECK(out.find("href=\"remote.html\"") != std::string::npos);
     CHECK(out.find("href=\"https://x.example/a.js\"") != std::string::npos);
     CHECK(out.find("href=\"/root.js\"") != std::string::npos);
-    CHECK(out.find("href=\"/v/0123456789abcdef/icons.svg#logo\"") != std::string::npos);
+    CHECK(out.find("href=\"v/0123456789abcdef/icons.svg#logo\"") != std::string::npos);
     CHECK(out.find("src=\"data:x.js\"") != std::string::npos);
     CHECK(out.find("src=\"app.js\"") == std::string::npos);
     CHECK(versioned_html("<p>no links</p>", "0123456789abcdef", has) == "<p>no links</p>");
   }
   {
     const auto js = versioned_compat_js("request('GET', 'i18n.js', null, f); request('GET', 'lang/' + id + '.js'); request('GET', 'api/me');", "0123456789abcdef");
-    CHECK(js.find("'/v/0123456789abcdef/i18n.js'") != std::string::npos);
-    CHECK(js.find("'/v/0123456789abcdef/lang/'") != std::string::npos);
+    CHECK(js.find("'v/0123456789abcdef/i18n.js'") != std::string::npos);
+    CHECK(js.find("'v/0123456789abcdef/lang/'") != std::string::npos);
     CHECK(js.find("'api/me'") != std::string::npos);
   }
 

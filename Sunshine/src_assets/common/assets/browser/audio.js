@@ -21,6 +21,8 @@ export function prewarmAudio() {
     const worklet = ctx.audioWorklet.addModule(new URL('audio-worklet.js', import.meta.url));
     worklet.catch(() => {});
     warm = { ctx, worklet };
+    // 使用者剛點過頁面時，新的 AudioContext 會直接開始跑，佔住喇叭（車機可能因此停掉音樂）。真的開始串流才讓它出聲
+    ctx.suspend().catch(() => {});
     return true;
   } catch {
     warm = null;
@@ -55,8 +57,9 @@ export class AudioOut {
     this.ctx.onstatechange = () => this.#check();
     this.ctx.resume().catch(() => {});
     try {
-      const worklet = kept ? kept.worklet : ctx.audioWorklet.addModule(new URL('audio-worklet.js', import.meta.url));
-      await within(worklet, LOAD_MS);
+      const load = () => ctx.audioWorklet.addModule(new URL('audio-worklet.js', import.meta.url));
+      // 清單頁那次載入可能失敗（網路剛好斷、瀏覽器要先有點擊）：再載一次，不要整場沒聲音
+      await within(kept ? kept.worklet.catch(load) : load(), LOAD_MS);
     } catch {
       this.failed = true;
       return null;

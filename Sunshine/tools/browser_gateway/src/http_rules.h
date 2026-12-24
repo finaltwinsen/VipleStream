@@ -34,7 +34,7 @@ namespace gw::rules {
   std::optional<versioned_path_t> split_versioned_path(std::string_view target);
 
   /**
-   * @brief 入口 HTML 裡的靜態檔 `href`／`src` 加上 `/v/<版本>/`：帶版本路徑的檔可長期快取，入口頁每次重新驗證。
+   * @brief 入口 HTML 裡的靜態檔 `href`／`src` 加上 `v/<版本>/`（相對路徑，放在子路徑後面也能用）：帶版本路徑的檔可長期快取，入口頁每次重新驗證。
    *
    * 只改相對路徑、而且 is_asset 認得出來的檔；`http(s)://`、`/` 開頭、`#`、`?` 與 `.html` 入口頁不動。
    * 圖示或字型的片段（`#`）與查詢字串會接在版本路徑後面。純文字掃描，不改 HTML 其他部分。
@@ -44,7 +44,7 @@ namespace gw::rules {
   /**
    * @brief 相容版頁面的 `compat.js` 用相對網址讀 `i18n.js` 與 `lang/<id>.js`（不是模組 import，路徑不會隨文件版本走）。
    *
-   * 只改這兩個字串常數；改成 `/v/<版本>/…` 之後，舊頁面請新檔時也不會 404。
+   * 只改這兩個字串常數；改成 `v/<版本>/…` 之後，舊頁面請新檔時也不會 404。
    */
   std::string versioned_compat_js(std::string_view js, std::string_view version);
 

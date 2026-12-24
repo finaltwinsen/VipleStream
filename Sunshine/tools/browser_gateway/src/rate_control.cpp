@@ -755,12 +755,13 @@ namespace gw {
     return s;
   }
 
-  size_t ws_video_window_bytes(int kbps, int rtt_ms) {
-    if (kbps <= 0 || rtt_ms <= 0) {
-      return ws_video_window_floor;
+  size_t ws_video_window_bytes(int kbps, int min_rtt_ms) {
+    if (kbps <= 0 || min_rtt_ms <= 0) {
+      return ws_video_window_unknown;
     }
-    const uint64_t bdp = static_cast<uint64_t>(kbps) * static_cast<uint64_t>(rtt_ms) / 8;
-    return static_cast<size_t>(std::max<uint64_t>(ws_video_window_floor, bdp));
+    // kbps × ms ÷ 8 ＝ 位元組；兩倍留給關鍵幀與碼率往上爬
+    const uint64_t twice = static_cast<uint64_t>(kbps) * static_cast<uint64_t>(min_rtt_ms) / 4;
+    return static_cast<size_t>(std::clamp<uint64_t>(twice, ws_video_window_floor, ws_video_window_max));
   }
 
   void ws_video_gate_t::require_key() {

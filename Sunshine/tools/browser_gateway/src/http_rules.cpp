@@ -159,7 +159,7 @@ namespace gw::rules {
       if (base.empty() || base.ends_with(".html") || !is_asset(base)) {
         return std::nullopt;
       }
-      return "/v/" + std::string {version} + "/" + std::string {base} + std::string {suffix};
+      return "v/" + std::string {version} + "/" + std::string {base} + std::string {suffix};
     }
   }  // namespace
 
@@ -199,7 +199,7 @@ namespace gw::rules {
 
   std::string versioned_compat_js(std::string_view js, std::string_view version) {
     std::string out {js};
-    const std::string prefix = "'/v/" + std::string {version} + "/";
+    const std::string prefix = "'v/" + std::string {version} + "/";
     for (const std::string_view literal : {"'i18n.js'", "'lang/'"}) {
       const std::string replacement = prefix + std::string {literal.substr(1)};
       size_t at = 0;

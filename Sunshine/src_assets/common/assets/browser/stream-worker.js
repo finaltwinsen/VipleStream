@@ -196,7 +196,7 @@ setInterval(() => {
 }, FB_MS);
 
 setInterval(() => {
-  if (!link?.open || !video.config) return;
+  if (!link) return; // 清單頁先開好的，還沒有場次
   const now = performance.now();
   const c = video.count;
   const s = (now - last.at) / 1000;
