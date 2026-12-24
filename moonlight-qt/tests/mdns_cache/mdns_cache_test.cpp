@@ -15,6 +15,8 @@
 #include <qmdnsengine/resolver.h>
 #include <qmdnsengine/service.h>
 
+#include "resolver_retry.h"
+
 #include <cstdio>
 
 using namespace QMdnsEngine;
@@ -248,6 +250,71 @@ int main(int argc, char** argv)
             server.deliver(packet);
         }
         check(resolved.count() == kMaxRecords, "the number of addresses is limited");
+    }
+
+    {
+        check(ResolverRetry::delayMs(0) == 1000 &&
+              ResolverRetry::delayMs(1) == 2000 &&
+              ResolverRetry::delayMs(2) == 4000 &&
+              ResolverRetry::delayMs(3) == 8000 &&
+              ResolverRetry::delayMs(20) == 8000,
+              "resolver retry delays double and are capped");
+        check(ResolverRetry::maxRetries == 4, "resolver retries are bounded");
+    }
+
+    {
+        // 位址回覆遺失：第一次 A／AAAA 查詢沒人回答時，隔 1 秒、再隔 2 秒重問；拿到位址就停。
+        FakeServer server;
+        Resolver resolver(&server, "retry.local.");
+        QList<QHostAddress> resolved;
+        QObject::connect(&resolver, &Resolver::resolved, &resolver, [&](const QHostAddress& a) {
+            resolved.append(a);
+        });
+        check(server.queriesFor("retry.local.", A) == 1 &&
+              server.queriesFor("retry.local.", AAAA) == 1,
+              "the resolver starts with one A and one AAAA query");
+        spin(300);
+        check(server.queriesFor("retry.local.", A) == 1,
+              "the resolver does not resend immediately");
+        spin(1000);
+        check(server.queriesFor("retry.local.", A) == 2 &&
+              server.queriesFor("retry.local.", AAAA) == 2,
+              "a missing address reply is asked again after about a second");
+        spin(2000);
+        check(server.queriesFor("retry.local.", A) == 3,
+              "the next retry waits about twice as long");
+        server.deliver({addr("retry.local.", 0x0a000020)});
+        check(resolved == QList<QHostAddress>({QHostAddress(0x0a000020)}),
+              "the retry finds the address");
+        spin(4200);
+        check(server.queriesFor("retry.local.", A) == 3,
+              "an answered resolver stops retrying");
+    }
+
+    {
+        // 服務消失時呼叫端刪掉解析器：計時器要跟著停，不再送查詢。
+        FakeServer server;
+        {
+            Resolver resolver(&server, "gone.local.");
+            spin(300);
+            check(server.queriesFor("gone.local.", A) == 1, "the resolver queried once");
+        }
+        spin(1200);
+        check(server.queriesFor("gone.local.", A) == 1,
+              "destroying the resolver stops its retry timer");
+    }
+
+    {
+        // 一直沒有位址時重送有上限：1、2、4、8 秒後停止。
+        FakeServer server;
+        Resolver resolver(&server, "silent.local.");
+        spin(17000);
+        check(server.queriesFor("silent.local.", A) == 1 + ResolverRetry::maxRetries &&
+              server.queriesFor("silent.local.", AAAA) == 1 + ResolverRetry::maxRetries,
+              "retries stop after the configured limit");
+        spin(1500);
+        check(server.queriesFor("silent.local.", A) == 1 + ResolverRetry::maxRetries,
+              "no more queries are sent after the limit");
     }
 
     {

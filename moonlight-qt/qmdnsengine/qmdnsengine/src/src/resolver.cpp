@@ -33,6 +33,7 @@
 #include <qmdnsengine/resolver.h>
 
 #include "resolver_p.h"
+#include "resolver_retry.h"
 
 using namespace QMdnsEngine;
 
@@ -41,10 +42,13 @@ ResolverPrivate::ResolverPrivate(Resolver *resolver, AbstractServer *server, con
       q(resolver),
       server(server),
       name(name),
-      cache(cache ? cache : new Cache(this))
+      cache(cache ? cache : new Cache(this)),
+      retries(0)
 {
     connect(server, &AbstractServer::messageReceived, this, &ResolverPrivate::onMessageReceived);
     connect(&timer, &QTimer::timeout, this, &ResolverPrivate::onTimeout);
+    connect(&retryTimer, &QTimer::timeout, this, &ResolverPrivate::onRetryTimeout);
+    retryTimer.setSingleShot(true);
 
     // Query for new records
     query();
@@ -121,13 +125,45 @@ void ResolverPrivate::onMessageReceived(const Message &message)
             addresses.insert(record.address());
         }
     }
+
+    // 拿到任何位址就不必再重問 A／AAAA。
+    if (!addresses.isEmpty()) {
+        retryTimer.stop();
+    }
 }
 
 void ResolverPrivate::onTimeout()
 {
     foreach (Record record, existing()) {
+        if (addresses.count() >= Cache::MaxRecords || addresses.contains(record.address())) {
+            continue;
+        }
         emit q->resolved(record.address());
+        addresses.insert(record.address());
     }
+
+    // 快取裡沒有位址，第一次沒回答就照退避間隔重問。
+    if (addresses.isEmpty()) {
+        scheduleRetry();
+    }
+}
+
+void ResolverPrivate::scheduleRetry()
+{
+    if (!addresses.isEmpty() || retries >= ResolverRetry::maxRetries) {
+        return;
+    }
+    retryTimer.start(ResolverRetry::delayMs(retries));
+}
+
+void ResolverPrivate::onRetryTimeout()
+{
+    if (!addresses.isEmpty()) {
+        return;
+    }
+    query();
+    ++retries;
+    scheduleRetry();
 }
 
 Resolver::Resolver(AbstractServer *server, const QByteArray &name, Cache *cache, QObject *parent)

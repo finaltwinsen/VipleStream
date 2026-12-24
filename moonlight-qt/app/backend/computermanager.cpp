@@ -1149,13 +1149,26 @@ void ComputerManager::startPolling()
                     this, &ComputerManager::handleMdnsServiceResolved);
             m_PendingResolution.append(pendingComputer);
             // §REVIEW-1119：解析放棄只在標頭裡 cleanup()，沒有信號可把物件移出清單。
-            // 10 次、每次 2 秒，超過 30 秒還在就丟掉，否則 64 個失敗的解析會把之後的 mDNS 探索全部擋掉。
+            // §REVIEW-1224 S3-4：解析器自己從 1 秒開始加倍重問、最多 4 次（約 15 秒），
+            // 超過 30 秒還在就丟掉，否則 64 個失敗的解析會把之後的 mDNS 探索全部擋掉。
             QTimer::singleShot(30000, pendingComputer, [this, pendingComputer]() {
                 if (!m_PendingResolution.removeOne(pendingComputer)) {
                     return;
                 }
                 pendingComputer->deleteLater();
             });
+        });
+        // §REVIEW-1224 S3-4：服務消失時就停掉它的位址解析，不再繼續重問 A／AAAA。
+        connect(m_MdnsBrowser, &QMdnsEngine::Browser::serviceRemoved,
+                this, [this](const QMdnsEngine::Service& service) {
+            for (int i = m_PendingResolution.size() - 1; i >= 0; --i) {
+                MdnsPendingComputer* pendingComputer = m_PendingResolution.at(i);
+                if (pendingComputer->rawHostname() == service.hostname() &&
+                        pendingComputer->port() == service.port()) {
+                    m_PendingResolution.removeAt(i);
+                    pendingComputer->deleteLater();
+                }
+            }
         });
     }
     else {

@@ -50,17 +50,21 @@ public:
     QList<Record> existing() const;
     QList<Record> relevantRecords(const Message &message) const;
     void query() const;
+    void scheduleRetry();
 
     AbstractServer *server;
     QByteArray name;
     Cache *cache;
     QSet<QHostAddress> addresses;
     QTimer timer;
+    QTimer retryTimer;
+    int retries;
 
 private Q_SLOTS:
 
     void onMessageReceived(const Message &message);
     void onTimeout();
+    void onRetryTimeout();
 
 private:
 

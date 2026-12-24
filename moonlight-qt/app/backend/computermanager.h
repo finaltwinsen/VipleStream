@@ -73,35 +73,50 @@ public:
         return m_Port;
     }
 
+    QByteArray rawHostname() const
+    {
+        return m_Hostname;
+    }
+
 private slots:
     void handleResolvedTimeout()
     {
-        if (m_Addresses.isEmpty()) {
-            if (m_Retries-- > 0) {
-                // Try again
-                qInfo() << "Resolving" << hostname() << "timed out. Retrying...";
-                resolve();
-            }
-            else {
-                qWarning() << "Giving up on resolving" << hostname() << "after repeated failures";
-                cleanup();
-            }
+        if (m_Addresses.isEmpty() || m_Emitted) {
+            // 解析器自己會退避重問，這裡只負責收到位址後留一點時間收齊 A／AAAA 再送出。
+            return;
         }
-        else {
-            Q_ASSERT(!m_Addresses.isEmpty());
-            emit resolvedHost(this, m_Addresses);
-        }
+        m_Emitted = true;
+        // 已經有位址就不必再等重問；先放掉解析器與伺服器的強引用。
+        cleanup();
+        emit resolvedHost(this, m_Addresses);
     }
 
     void handleResolvedAddress(const QHostAddress& address)
     {
+        if (m_Emitted) {
+            return;
+        }
         m_Addresses.push_back(address);
+        scheduleSettle();
     }
 
 signals:
     void resolvedHost(MdnsPendingComputer*,QVector<QHostAddress>&);
 
 private:
+    // §REVIEW-1224 S3-4：第一次收到位址後等 2 秒，讓同一個解析器收齊 IPv4 與 IPv6；只排一次。
+    void scheduleSettle()
+    {
+        if (m_SettleScheduled || m_Emitted) {
+            return;
+        }
+        m_SettleScheduled = true;
+        QTimer::singleShot(2000, this, [this]() {
+            m_SettleScheduled = false;
+            handleResolvedTimeout();
+        });
+    }
+
     void cleanup()
     {
         // Delete our resolver, so we're guaranteed that nothing is referencing m_Server.
@@ -127,7 +142,7 @@ private:
         m_Resolver = new QMdnsEngine::Resolver(m_Server.data(), m_Hostname);
         connect(m_Resolver, &QMdnsEngine::Resolver::resolved,
                 this, &MdnsPendingComputer::handleResolvedAddress);
-        QTimer::singleShot(2000, this, &MdnsPendingComputer::handleResolvedTimeout);
+        scheduleSettle();
     }
 
     QByteArray m_Hostname;
@@ -136,7 +151,8 @@ private:
     QSharedPointer<QMdnsEngine::Server> m_Server;
     QMdnsEngine::Resolver* m_Resolver;
     QVector<QHostAddress> m_Addresses;
-    int m_Retries = 10;
+    bool m_SettleScheduled = false;
+    bool m_Emitted = false;
 };
 
 // §PERF-R3（2026-11-26）：叫醒正在等輪詢間隔的 PcMonitorThread（定義在 computermanager.cpp，
