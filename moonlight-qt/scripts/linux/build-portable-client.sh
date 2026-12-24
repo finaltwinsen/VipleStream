@@ -351,8 +351,12 @@ build_qt_module()
 	if [[ $module == qtbase ]]; then
 		# client 只用 X11（xcb）與 offscreen。DBus 執行時才載入：中文輸入法（ibus）與系統檔案對話框要用，
 		# 沒有 libdbus 的系統照樣能開。
+		# 只給 -dbus-runtime 沒有作用（Qt 6.8.3 找得到 libdbus 就直接連結），會把 libsystemd、libgcrypt 一路帶進包裡，
+		# 所以另外把 FEATURE_dbus_linked 關掉，再確認真的關了。
 		( cd "$build" && "$src/configure" -prefix "$DEPS_PREFIX" -release -opensource -confirm-license \
-			-nomake examples -nomake tests -dbus-runtime -xcb -openssl-runtime ) || die "Qt $module configure failed"
+			-nomake examples -nomake tests -dbus-runtime -xcb -openssl-runtime \
+			-- -DFEATURE_dbus_linked=OFF ) || die "Qt $module configure failed"
+		grep -q "QT_FEATURE_dbus_linked -1" "$build/src/corelib/global/qconfig_p.h" || die "Qt still links libdbus directly"
 	else
 		( cd "$build" && "$DEPS_PREFIX/bin/qt-configure-module" "$src" ) || die "Qt $module configure failed"
 	fi
