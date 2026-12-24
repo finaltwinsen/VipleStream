@@ -15,11 +15,13 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <nlohmann/json_fwd.hpp>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace gw {
   class timer_resolution_t;
@@ -35,6 +37,21 @@ namespace gw {
 
     /// address＝瀏覽器自己的位址（direct_address），不確定時是空的；network＝它從哪個網路來（client_source），不知道時是空的
     void add_connection(std::shared_ptr<ws_link_t> link, device_t device, std::string address, std::string network);
+    /// §TS-ALWAYS：連線集合有變動時通知（新增或關掉）；只在主執行緒呼叫
+    void set_connection_listener(std::function<void()> listener) {
+      connection_listener = std::move(listener);
+    }
+    /// 目前所有連線的瀏覽器位址（每條一筆，可能有重複或空字串；呼叫端自己過濾／去重）
+    std::vector<std::string> connection_addresses() const {
+      std::vector<std::string> addresses;
+      addresses.reserve(conns.size());
+      for (const auto &[id, c] : conns) {
+        if (!c.address.empty()) {
+          addresses.push_back(c.address);
+        }
+      }
+      return addresses;
+    }
     /// 正在看的瀏覽器的名稱（別的裝置在看才回傳）
     std::optional<std::string> viewer_name(std::string_view except_device) const;
     /// 撤銷：馬上斷掉這個裝置的所有連線
@@ -179,6 +196,11 @@ namespace gw {
     void check_revoked();
     void send(int id, const nlohmann::json &m, control_e kind = control_e::normal, int latest = 0);
     void end(int id, std::string_view code, std::string_view message = {}, std::string_view owner = {});
+    void notify_connections_changed() {
+      if (connection_listener) {
+        connection_listener();
+      }
+    }
     conn_t *find(int id);
     size_t remote_count() const;
 
@@ -190,6 +212,7 @@ namespace gw {
     input_hub_t inputs;
 
     std::map<int, conn_t> conns;
+    std::function<void()> connection_listener;  ///< §TS-ALWAYS：連線集合變動時通知 http_server（只給 keep_direct 用）
     int next_id {1};
     bool closing {};
     timer_resolution_t *timer_resolution {};

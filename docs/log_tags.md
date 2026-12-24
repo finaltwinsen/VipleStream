@@ -3338,6 +3338,7 @@ host `Sunshine/src/tailscale_path.cpp`；client `backend/tailscalepath.cpp`
 - 驗「誰打通的」要兩端對時：Tailscale 自己每 5 s 打洞、20～26 s re-STUN，`relay -> direct after Ns` 的 N 落在這兩個節奏上不能算是我們的動作打通的。
 - 更正舊說法：rebind 不是「只重建 UDP socket、DERP 不受影響」。tailscaled 會清掉所有 peer 已打通的直連位址，並 ping DERP、3 秒沒回就關掉重連；
   rebind 的時間點與間隔不可為了早點打通而提早或縮短。
+- 瀏覽器串流（`[VIPLE-BROWSER]`）：閘道知道瀏覽器的 Tailscale 位址（清單頁 HTTP 連線或串流／遙控頁 WebSocket 連線，`direct_address()` 在 `100.64.0.0/10`）時，每 3 秒左右呼叫主機的 `/viple/browser/keepdirect?ip=…`，同一個位址去重、最多 8 個、上一次還沒回來就跳過、連線關掉就停。主機端沿用這裡既有的 `keep_direct` 節奏與 `[VIPLE-TS-PATH]` 行，不另外寫位址；只嘗試打洞，不影響閒置睡眠、場次看門狗或擁有者判定。閘道第一次開始叫時印一行固定文字（見 `[VIPLE-BROWSER]`）。
 
 ### `[VIPLE-TS-PATH]`（Android 開場前打洞，§TS-PUNCH，2026-12-24）
 `moonlight-android/app/src/main/java/com/limelight/nvstream/http/HostPunchRunner.java`、`NvConnection.java`
@@ -5269,6 +5270,7 @@ client（Qt `SDL_Log`／Android logcat）：
 [http] connection limits reached; <N> refused so far
 [pair] new browser paired, id=<前 4 碼>...   /   wrong code   /   too many wrong codes from one address; …
 [session] start <寬>x<高>@<fps> limit=<經過入口時的上限> kbps direct=<直連時的上限> kbps start=<起始> kbps auto=<bool> transport=<auto|ws|rtc>
+[session] asking the host to keep the Tailscale path direct   （info；2.1.203 起，第一次有 Tailscale 位址（100.64.0.0/10）的瀏覽器連著而開始請主機打洞時印一次；固定文字、不含位址。之後主機自己的 [VIPLE-TS-PATH] 行照舊，見該節）
 [session] video <h264|hevc|av1> <寬>x<高>@<fps>
 [session] viewer disconnected; keeping the session for 20 s   /   viewer reattached   /   viewer did not come back; stopping
 [session] viewer left, quit_app=<bool>   /   ended, code=<quit|host|busy|error|replaced|revoked>

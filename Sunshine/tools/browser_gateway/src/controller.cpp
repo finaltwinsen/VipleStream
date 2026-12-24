@@ -113,6 +113,7 @@ namespace gw {
       on_closed(id);
     };
     link->start(std::move(ev));
+    notify_connections_changed();
   }
 
   controller_t::conn_t *controller_t::find(int id) {
@@ -157,6 +158,7 @@ namespace gw {
     }
     conns.erase(id);
     link->close();
+    notify_connections_changed();
   }
 
   void controller_t::invalid(int id) {
@@ -182,6 +184,7 @@ namespace gw {
         restart = false;
       }
     }
+    notify_connections_changed();
   }
 
   void controller_t::heard_from(int id, conn_t &c) {

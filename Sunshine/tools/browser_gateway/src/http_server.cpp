@@ -5,6 +5,7 @@
 
 #include "admission.h"
 #include "http_rules.h"
+#include "keep_direct.h"
 #include "log.h"
 
 #include <boost/asio.hpp>
@@ -70,6 +71,7 @@ namespace gw {
         controller {s},
         acceptor {context},
         revoke_timer {context},
+        keep_direct_timer {context},
         workers {2} {
     }
 
@@ -80,11 +82,18 @@ namespace gw {
     controller_t &controller;
     tcp::acceptor acceptor;
     net::steady_timer revoke_timer;
+    net::steady_timer keep_direct_timer;
     net::thread_pool workers;  ///< 對 server 的 HTTP 是同步的，不能卡住主執行緒
     std::shared_ptr<ssl::context> tls;  ///< 換憑證時整個換掉；已經連著的繼續用舊的
     admission_t admission;
     uint64_t refused_at {};
     bool stopped {};
+    uint64_t next_http_connection {1};
+    std::map<uint64_t, std::string> http_connections;  ///< 目前連著的 HTTP 連線（清單頁等）的 Tailscale 位址；key＝連線編號
+    keep_direct::plan_t keep_direct_plan;  ///< §TS-ALWAYS：哪些位址要請主機打洞、下一次何時叫
+    bool keep_direct_unsupported {};
+    bool keep_direct_logged {};
+    std::optional<uint64_t> keep_direct_armed_for;  ///< 已排的計時器是為了哪個時刻；避免重複 cancel／arm
     std::string host_name;
     std::map<int, std::string> art_cache;
     /// 啟動時就全部讀進來並算好 ETag：不用登入就能要這些檔，每次都讀檔算雜湊的話，灌要求就能拖住影音那條執行緒
@@ -220,6 +229,121 @@ namespace gw {
       if (const auto now = now_ms(); refused_at == 0 || now - refused_at >= 60000) {
         refused_at = now;
         log::print(log::warning, "[http] connection limits reached; {} refused so far", admission.refused);
+      }
+    }
+
+    // ── §TS-ALWAYS：請主機對 Tailscale 瀏覽器位址走 keep_direct ────────────────
+
+    uint64_t new_http_connection_id() {
+      return next_http_connection++;
+    }
+
+    /// HTTP 連線（清單頁等）收到要求時記下它的位址；經過代理或不是 100.64/10 的留空／移除
+    void note_http_address(uint64_t id, const std::string &address) {
+      if (stopped || keep_direct_unsupported) {
+        return;
+      }
+      if (!keep_direct::is_tailscale_ipv4(address)) {
+        if (http_connections.erase(id) > 0) {
+          refresh_keep_direct();
+        }
+        return;
+      }
+      const auto it = http_connections.find(id);
+      if (it != http_connections.end() && it->second == address) {
+        return;
+      }
+      http_connections[id] = address;
+      refresh_keep_direct();
+    }
+
+    void drop_http_address(uint64_t id) {
+      if (http_connections.erase(id) > 0) {
+        refresh_keep_direct();
+      }
+    }
+
+    std::vector<std::string> keep_direct_addresses() const {
+      std::vector<std::string> addresses;
+      addresses.reserve(http_connections.size() + 16);
+      for (const auto &[id, address] : http_connections) {
+        addresses.push_back(address);
+      }
+      auto ws = controller.connection_addresses();
+      for (auto &address : ws) {
+        addresses.push_back(std::move(address));
+      }
+      return addresses;
+    }
+
+    /// 重新整理目前要監看的位址；沒有符合的連線時計時器會取消，不再排下一次醒來
+    void refresh_keep_direct() {
+      if (stopped) {
+        return;
+      }
+      if (!keep_direct_unsupported) {
+        keep_direct_plan.update(keep_direct_addresses(), now_ms());
+      }
+      sync_keep_direct_timer();
+    }
+
+    void sync_keep_direct_timer() {
+      const auto due = (stopped || keep_direct_unsupported) ? std::optional<uint64_t> {} : keep_direct_plan.next_ms();
+      if (!due) {
+        if (keep_direct_armed_for) {
+          keep_direct_armed_for.reset();
+          keep_direct_timer.cancel();
+        }
+        return;
+      }
+      if (keep_direct_armed_for && *keep_direct_armed_for == *due) {
+        return;
+      }
+      const auto now = now_ms();
+      keep_direct_armed_for = *due;
+      keep_direct_timer.expires_after(std::chrono::milliseconds {*due > now ? *due - now : 0});
+      keep_direct_timer.async_wait([self = shared_from_this()](boost::system::error_code ec) {
+        if (ec) {
+          return;
+        }
+        self->keep_direct_armed_for.reset();
+        self->keep_direct_tick();
+      });
+    }
+
+    void keep_direct_tick() {
+      if (stopped || keep_direct_unsupported) {
+        return;
+      }
+      const auto now = now_ms();
+      keep_direct_plan.update(keep_direct_addresses(), now);
+      const auto due = keep_direct_plan.due(now);
+      if (!due.empty()) {
+        if (!keep_direct_logged) {
+          keep_direct_logged = true;
+          log::print(log::info, "[session] asking the host to keep the Tailscale path direct");
+        }
+        for (const auto &address : due) {
+          net::post(workers, [self = shared_from_this(), address]() {
+            const int status = self->host.keep_direct(address);
+            net::post(self->io, [self, address, status]() {
+              if (!self->stopped) {
+                self->keep_direct_done(address, status);
+              }
+            });
+          });
+        }
+      }
+      sync_keep_direct_timer();
+    }
+
+    void keep_direct_done(const std::string &address, int status) {
+      keep_direct_plan.finished(address);
+      if (status == 404 || status == 405) {
+        // 舊主機沒有這個端點：這次啟動的 server 不會有，別再每 3 秒問一次
+        keep_direct_unsupported = true;
+        keep_direct_plan.clear();
+        refresh_keep_direct();
       }
     }
 
@@ -551,6 +675,11 @@ namespace gw {
         slot {std::move(connection_slot)},
         peer {std::move(remote)} {
       buffer.max_size(max_buffered);
+      http_connection = srv->new_http_connection_id();
+    }
+
+    ~http_session_t() {
+      srv->drop_http_address(http_connection);
     }
 
     void start() {
@@ -614,6 +743,8 @@ namespace gw {
       }
       req = parser->release();
       device = req.count(http::field::cookie) ? srv->login(req) : std::nullopt;
+      // §TS-ALWAYS：清單頁也走 HTTP keep-alive 連線；已登入的瀏覽器連線記下它的位址，連線收掉就停
+      srv->note_http_address(http_connection, device ? direct_address(peer, req.count("X-Forwarded-For") + req.count("CF-Connecting-IP") + req.count("Forwarded") > 0) : std::string {});
       srv->admission.on_request(*slot, device.has_value(), now_ms());
       beast::get_lowest_layer(stream).expires_after(work_timeout);
 
@@ -705,6 +836,7 @@ namespace gw {
     beast::flat_buffer buffer;
     std::shared_ptr<admission_t::slot_t> slot;
     net::ip::address peer;
+    uint64_t http_connection {};
     std::optional<device_t> device;
     std::optional<http::request_parser<http::string_body>> parser;
     size_t received {};  ///< 這個要求到目前為止解析掉的位元組
@@ -752,6 +884,11 @@ namespace gw {
 
   http_server_t::http_server_t(net::io_context &io, const config_t &config, auth_t &auth, const host_client_t &host, controller_t &controller):
       impl {std::make_shared<impl_t>(io, config, auth, host, controller)} {
+    impl->controller.set_connection_listener([weak = std::weak_ptr<impl_t> {impl}]() {
+      if (const auto self = weak.lock()) {
+        self->refresh_keep_direct();
+      }
+    });
   }
 
   http_server_t::~http_server_t() {
@@ -784,6 +921,9 @@ namespace gw {
     boost::system::error_code ec;
     impl->acceptor.close(ec);
     impl->revoke_timer.cancel();
+    impl->keep_direct_timer.cancel();
+    impl->keep_direct_armed_for.reset();
+    impl->keep_direct_plan.clear();
     impl->workers.stop();
   }
 

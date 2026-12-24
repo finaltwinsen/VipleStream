@@ -60,6 +60,8 @@ server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標
 場次上限＝這一場開始時編碼器的碼率（閘道啟動場次時已經把要扣掉的加回去，所以剛好是使用者要的上限），主機設了 `max_bitrate` 而且比較低時是它。
 可以多帶 `fps=M`（2.1.196 起）：改成每秒送 M 張，只收這一場的張數、它的一半或四分之一（最少 24），其他的忽略；回應的 `"fps"` 是現在的張數，舊的 server 沒有這一欄。
 還有 `GET /viple/browser/otp`，標頭 `X-Viple-Browser-Otp: 123456`：驗證器的 6 位數可不可以配對，一律回 200 `{"ok":true|false}`，不說原因。放標頭不放網址，debug log 才遮得掉。
+還有 `GET /viple/browser/keepdirect?ip=<IPv4>`（2.1.203 起）：只給閘道，收一個 IP，必須是合法的 IPv4 而且在 `100.64.0.0/10`，符合就呼叫主機的 `tailscale_path::keep_direct(ip)` 並回 200 `{"ok":true}`，其他一律回 400、什麼都不做。它只讓主機嘗試把 Tailscale 中繼打回直連，不算「有人在用」：不呼叫 `keep_awake`／`touch_activity`，不影響閒置睡眠、場次看門狗或擁有者判定，也不碰場次狀態。log 不另外寫出位址；主機既有的 `[VIPLE-TS-PATH]` 行照舊。
+閘道端（§TS-ALWAYS）：有瀏覽器連著（清單頁的 HTTP 連線或串流／遙控頁的 WebSocket 連線）而且 `direct_address()` 在 `100.64.0.0/10` 時，每 3 秒左右請主機對每個不同位址走一次 `/viple/browser/keepdirect`；同一個位址只叫一次（多條連線去重），多個位址各叫各的但最多同時 8 個。沒有這種位址時完全不排計時器、不額外醒來；連線都關掉就停。呼叫在既有的工作執行緒上跑，不擋主執行緒或影像；同一個位址上一次還沒回來就跳過那一輪，不排隊累積。第一次開始叫時閘道寫一行固定文字 `[session] asking the host to keep the Tailscale path direct`（不含位址）；舊主機回 404／405 就停止再叫。
 閘道的場次關掉 server 自己的自動碼率（迴路永遠沒有丟包），由閘道決定。
 
 配對碼與裝置（檔案在 `<config>/browser/`）：

@@ -87,6 +87,8 @@ namespace gw {
     bitrate_reply_t set_bitrate(int kbps, int fps) const;  ///< fps 是 0 就不提
     /// 驗證器的 6 位數可不可以配對。密鑰只有 server 有；可以的話這一組就用掉了，不能再問第二次
     bool verify_otp(const std::string &code) const;
+    /// §TS-ALWAYS：請主機對這個 Tailscale IPv4 位址走 keep_direct；回 HTTP 狀態碼，0＝連不上或逾時
+    int keep_direct(const std::string &ip) const;
 
   private:
     http_reply_t get(const std::string &target, int timeout_ms, size_t max_body, const std::string &otp = {}) const;

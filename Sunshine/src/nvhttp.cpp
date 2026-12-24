@@ -6967,6 +6967,62 @@ namespace nvhttp {
       resp->close_connection_after_response = true;
     };
 
+    // §TS-ALWAYS（§BROWSER）：閘道自己看得到瀏覽器的位址（主機看到的都是 127.0.0.1），請主機對它走 keep_direct。
+    // 只收合法的 IPv4 且在 100.64.0.0/10；其他一律 400、什麼都不做。只嘗試打洞，不算「有人在用」：
+    // 不呼叫 keep_awake／touch_activity，也不碰場次狀態或擁有者。
+    http_server.resource["^/viple/browser/keepdirect$"]["GET"] = [](auto resp, auto req) {
+      if (!is_browser_gateway_request(req)) {
+        not_found<SimpleWeb::HTTP>(resp, req);
+        return;
+      }
+      const auto args = req->parse_query_string();
+      const auto raw = get_arg(args, "ip", "");
+      unsigned octets[4] {};
+      std::size_t at = 0;
+      bool valid = true;
+      for (std::size_t i = 0; i < 4 && valid; ++i) {
+        const auto begin = at;
+        unsigned value = 0;
+        while (at < raw.size() && raw[at] >= '0' && raw[at] <= '9') {
+          if (at - begin >= 3) {
+            valid = false;
+            break;
+          }
+          value = value * 10 + static_cast<unsigned>(raw[at] - '0');
+          if (value > 255) {
+            valid = false;
+            break;
+          }
+          ++at;
+        }
+        if (!valid || at == begin || (at - begin > 1 && raw[begin] == '0')) {
+          valid = false;
+          break;
+        }
+        octets[i] = value;
+        if (i < 3) {
+          if (at >= raw.size() || raw[at] != '.') {
+            valid = false;
+            break;
+          }
+          ++at;
+        }
+      }
+      if (valid && (at != raw.size() || octets[0] != 100 || octets[1] < 64 || octets[1] > 127)) {
+        valid = false;
+      }
+      if (!valid) {
+        resp->write(SimpleWeb::StatusCode::client_error_bad_request);
+      } else {
+        const std::string ip = std::format("{}.{}.{}.{}", octets[0], octets[1], octets[2], octets[3]);
+        tailscale_path::keep_direct(ip);
+        SimpleWeb::CaseInsensitiveMultimap headers;
+        headers.emplace("Content-Type", "application/json");
+        resp->write(SimpleWeb::StatusCode::success_ok, "{\"ok\":true}", headers);
+      }
+      resp->close_connection_after_response = true;
+    };
+
     // §REVIEW-1111：這個埠不用配對就連得到，處理的全是 GET；請求本體原本沒有上限（先整段讀進記憶體才進 handler）。
     // §HTTP-LIMIT：最長的合法請求是 /pair 帶 hex 的用戶端憑證（約 3 KB），上限改 64 KB；帶本體的請求一律 400
     // （這個埠沒有收本體的端點）；收本體只給 10 秒（handler 之後仍是 timeout_content，配對等 PIN 不受影響）；連線數上限。

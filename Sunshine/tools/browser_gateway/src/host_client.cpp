@@ -234,4 +234,8 @@ namespace gw {
   bool host_client_t::verify_otp(const std::string &code) const {
     return parse_otp(get("/viple/browser/otp", 3000, 65536, code));
   }
+
+  int host_client_t::keep_direct(const std::string &ip) const {
+    return get("/viple/browser/keepdirect?ip=" + ip, 3000, 65536).status;
+  }
 }  // namespace gw
