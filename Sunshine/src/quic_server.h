@@ -154,6 +154,12 @@ namespace quic_server {
       return _proofVerified.load(std::memory_order_acquire);
     }
 
+    /// §PACE-2D 開場：這條連線已確認過至少一個影像 datagram（picoquic 回報 ACK），
+    /// 代表路徑收得到影像，不必再對開場第一張分散送。IO 執行緒寫，送影像執行緒讀。
+    bool videoPathConfirmed() const {
+      return _videoPathConfirmed.load(std::memory_order_acquire);
+    }
+
     /// §Q-STALL-FALLBACK：最後一次收到 client 任何 QUIC 封包距今多久、ready 了多久（µs；IO 執行緒每次 drain 更新，
     /// 0＝還不知道）。給控制執行緒判斷「QUIC 停了、ENet 還通」
     uint64_t rxAgeUs() const {
@@ -194,6 +200,7 @@ namespace quic_server {
     bool _proofDone = false;
     std::vector<uint8_t> _proofBuf;
     std::atomic<bool> _proofVerified{false};
+    std::atomic<bool> _videoPathConfirmed{false};  // §PACE-2D 開場：影像 datagram 已被 ACK
     int purgeVideoFromPath(picoquic_path_t *p);  // §MP-PURGE／§MP-BACKUP-FLIP 共用（IO 執行緒專用）
     const void *_recvHandlerOwner = nullptr; // §F3：_recvHandler 的 owner 標記（僅比對用）
     mutable std::mutex _recvHandlerMutex; // §Q-RECVHANDLER-FIX：保護 _recvHandler / _recvHandlerOwner 跨執行緒讀寫
@@ -209,6 +216,7 @@ namespace quic_server {
                               //   同送 datagram（XLINK reinjection 模式，用於
                               //   PATH-SWITCH 後送 IDR 提高送達率）
       std::vector<uint8_t> data;
+      unsigned char attempts = 0;  // §Q-DGRAM-RETRY：picoquic 拒收後已重排幾次
     };
     std::mutex _pendingMutex;
     std::vector<PendingDgram> _pendingQueue;
@@ -505,6 +513,8 @@ namespace quic_server {
     // §K.10 diag: per-flow 計數器 (index = flowType: 0=unused, 1=video, 2=audio, 3=control)
     std::atomic<uint64_t> _dgramQueuedByFlow[4]{};
     std::atomic<uint64_t> _dgramFailedByFlow[4]{};
+    std::atomic<uint64_t> _dgramRequeuedByFlow[4]{};  // §Q-DGRAM-RETRY：失敗後放回 pending 佇列
+    std::atomic<uint64_t> _dgramDroppedByFlow[4]{};   // §Q-DGRAM-RETRY：重排上限用完／不可重排的最終丟棄
     std::atomic<uint64_t> _bytesByFlow[4]{};
     // 上次 stats snapshot（用於計算 delta 速率）
     uint64_t _prevBytesByFlow[4] = {};

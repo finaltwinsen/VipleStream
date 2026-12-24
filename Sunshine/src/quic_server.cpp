@@ -8,6 +8,7 @@
 #include "quic_cert_pin.h"  // §REVIEW-1213 H4
 #include "quic_last_resort.h"  // §Q-SEVERE-ESCAPE
 #include "config.h"
+#include "datagram_retry.h"  // §Q-DGRAM-RETRY
 #include "logging.h"
 
 #include <picoquic.h>
@@ -55,7 +56,9 @@
 #endif
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
+#include <iterator>
 #include <unordered_map>
 
 // §K.4: 需要存取全域 dispose 函式指標，在載入 minicrypto 金鑰後
@@ -564,8 +567,19 @@ namespace quic_server {
       _acctSpurious.store(_cnx->nb_spurious, std::memory_order_relaxed);
     }
 
-    if (batch.empty() || !_cnx)
+    if (batch.empty())
       return;
+    if (!_cnx) {
+      // §Q-DGRAM-RETRY：連線已收掉時整批放棄也要計數，不能默默丟掉。
+      for (const auto &dg : batch) {
+        const uint8_t ft = dg.flowType < 4 ? dg.flowType : 0;
+        if (!dg.isStream) {
+          _dgramDroppedByFlow[ft].fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+      _pendingDropped.fetch_add(batch.size(), std::memory_order_relaxed);
+      return;
+    }
 
     // §K.13 UAF guard 2026-05-26 — 對齊 PC 端 moonlight-qt §K.13 fix。
     // drainPendingToQuic 在 server send-side thread 跑，跟 picoquic ioLoop
@@ -580,6 +594,14 @@ namespace quic_server {
       // disconnecting 當下 sender 自然停止；改 atomic 後在此補回同等
       // 語意，避免 close callback 到達前 _pendingQueue 持續堆積。
       _ready.store(false, std::memory_order_release);
+      // §Q-DGRAM-RETRY：連線正在關，這批不可能再送出去，計入最終丟棄。
+      for (const auto &dg : batch) {
+        const uint8_t ft = dg.flowType < 4 ? dg.flowType : 0;
+        if (!dg.isStream) {
+          _dgramDroppedByFlow[ft].fetch_add(1, std::memory_order_relaxed);
+        }
+      }
+      _pendingDropped.fetch_add(batch.size(), std::memory_order_relaxed);
       return;
     }
 
@@ -1683,6 +1705,7 @@ namespace quic_server {
     const int64_t staleStarvedDepth = _videoBacklog.starved();
 
     bool audioQueuedThisBatch = false;
+    std::vector<PendingDgram> retryAfterBatch;  // §Q-DGRAM-RETRY：這一輪失敗、下輪放回最前面
     for (auto &dg : batch) {
       if (dg.isStream) {
         picoquic_add_to_stream(_cnx, 0, dg.data.data(), dg.data.size(), 0);
@@ -1833,16 +1856,33 @@ namespace quic_server {
       }
       if (qret != 0) {
         _dgramFailedByFlow[ft]++;
-        static int errCount = 0;
-        if (errCount++ < 20) {
-          size_t curMtu = (_cnx->nb_paths > 0 && _cnx->path[0])
-                            ? _cnx->path[0]->send_mtu : 0;
-          BOOST_LOG(error) << "[VIPLE-MPQUIC] §K.8 picoquic_queue_datagram_frame FAILED: ret="
-                           << qret << " len=" << dg.data.size()
-                           << " mtu=" << curMtu
-                           << " headroom=" << (int64_t)(curMtu - dg.data.size() - 21 - 8)
-                           << " flow=" << (int)dg.flowType
-                           << " cnxState=" << (int)picoquic_get_cnx_state(_cnx);
+        const bool closing = picoquic_get_cnx_state(_cnx) >= picoquic_state_disconnecting;
+        if (::datagram_retry::should_requeue(dg.isStream, dg.reinject, closing, dg.attempts)) {
+          // §Q-DGRAM-RETRY：放回 pending 佇列最前面（保持這一輪的原始順序），下一個 IO 迴圈再排進 picoquic。
+          dg.attempts++;
+          _dgramRequeuedByFlow[ft].fetch_add(1, std::memory_order_relaxed);
+          static int requeueLogs = 0;
+          if (requeueLogs++ < 20) {
+            BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-DGRAM-RETRY: requeue flow=" << (int)dg.flowType
+                               << " len=" << dg.data.size() << " ret=" << qret
+                               << " attempt=" << (int)dg.attempts;
+          }
+          retryAfterBatch.push_back(std::move(dg));
+        } else {
+          _dgramDroppedByFlow[ft].fetch_add(1, std::memory_order_relaxed);
+          static int errCount = 0;
+          if (errCount++ < 20) {
+            size_t curMtu = (_cnx->nb_paths > 0 && _cnx->path[0])
+                              ? _cnx->path[0]->send_mtu : 0;
+            BOOST_LOG(error) << "[VIPLE-MPQUIC] §K.8 picoquic_queue_datagram_frame FAILED: ret="
+                             << qret << " len=" << dg.data.size()
+                             << " mtu=" << curMtu
+                             << " headroom=" << (int64_t)(curMtu - dg.data.size() - 21 - 8)
+                             << " flow=" << (int)dg.flowType
+                             << " attempts=" << (int)dg.attempts
+                             << " cnxState=" << (int)picoquic_get_cnx_state(_cnx)
+                             << " (dropped)";
+          }
         }
       } else {
         acctMark(dg.data.data(), dg.data.size(), 1);  // §Q-ACCT
@@ -1869,6 +1909,25 @@ namespace quic_server {
                           << " mtu=" << curMtu
                           << " flow=" << (int)dg.flowType;
         }
+      }
+    }
+
+    // §Q-DGRAM-RETRY：這一輪暫時送不進 picoquic 的 datagram 放回 pending 佇列最前面（保留順序）。
+    // 佇列本身有上限；放不下就計入最終丟棄，不會默默消失。
+    if (!retryAfterBatch.empty()) {
+      std::lock_guard<std::mutex> lock(_pendingMutex);
+      constexpr size_t kMaxPendingQueue = 8192;
+      const size_t room = _pendingQueue.size() < kMaxPendingQueue ? kMaxPendingQueue - _pendingQueue.size() : 0;
+      const size_t keep = std::min(room, retryAfterBatch.size());
+      for (size_t i = keep; i < retryAfterBatch.size(); ++i) {
+        const uint8_t ft2 = retryAfterBatch[i].flowType < 4 ? retryAfterBatch[i].flowType : 0;
+        _dgramDroppedByFlow[ft2].fetch_add(1, std::memory_order_relaxed);
+        _pendingDropped.fetch_add(1, std::memory_order_relaxed);
+      }
+      if (keep > 0) {
+        _pendingQueue.insert(_pendingQueue.begin(),
+                             std::make_move_iterator(retryAfterBatch.begin()),
+                             std::make_move_iterator(retryAfterBatch.begin() + (std::ptrdiff_t) keep));
       }
     }
 
@@ -3615,6 +3674,12 @@ namespace quic_server {
         uint8_t st = (fin_or_event == picoquic_callback_datagram_acked) ? 2
                    : (fin_or_event == picoquic_callback_datagram_lost)  ? 3 : 4;
         session->acctMark(bytes, length, st);
+        if (st == 2 && bytes != nullptr && length >= DGRAM_HDR_SIZE) {
+          const auto *hdr = reinterpret_cast<const QuicDgramHeader *>(bytes);
+          if (hdr->flowType == FLOW_VIDEO) {
+            session->_videoPathConfirmed.store(true, std::memory_order_release);  // §PACE-2D 開場
+          }
+        }
       }
       break;
     }
@@ -3745,6 +3810,8 @@ namespace quic_server {
       for (int f = 1; f <= 3; f++) {
         uint64_t queued = session->_dgramQueuedByFlow[f].load();
         uint64_t failed = session->_dgramFailedByFlow[f].load();
+        uint64_t requeued = session->_dgramRequeuedByFlow[f].load();
+        uint64_t dropped = session->_dgramDroppedByFlow[f].load();
         uint64_t bytes  = session->_bytesByFlow[f].load();
         uint64_t prevBytes = session->_prevBytesByFlow[f];
         double rateMbps = (double)(bytes - prevBytes) * 8.0 / dtSec / 1e6;
@@ -3753,6 +3820,8 @@ namespace quic_server {
         flowLine += flowNames[f];
         flowLine += ": q=" + std::to_string(queued);
         if (failed > 0) flowLine += " FAIL=" + std::to_string(failed);
+        if (requeued > 0) flowLine += " REQ=" + std::to_string(requeued);
+        if (dropped > 0) flowLine += " DROP=" + std::to_string(dropped);
         flowLine += " " + std::to_string((int)(rateMbps * 10) / 10.0).substr(0,5) + "Mbps";
 
         session->_prevBytesByFlow[f] = bytes;
