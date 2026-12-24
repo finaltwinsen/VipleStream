@@ -5,7 +5,7 @@ import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
 import { DecodeRecovery, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
-import { Rtc, rtcMode } from './rtc.js';
+import { Rtc, bufferEarly, rtcMode } from './rtc.js';
 import {
   HD_AREA, autoLimit, blendBlocked, blockBlend, directLimit, fitSize, fpsForScreen, lastRate, measuredHz, rememberRate, settings, streamSize, visits,
 } from './settings.js';
@@ -578,8 +578,7 @@ export class Session {
       case 'ice':
         if (this.rtcReady) this.#rtcMessage(m);
         else {
-          if (m.t === 'offer') this.early = [];
-          this.early.push(m);
+          this.early = bufferEarly(this.early, m);
           this.earlyTimer ||= setTimeout(() => this.#startRtc(), RTC_WAIT_MS);
         }
         break;

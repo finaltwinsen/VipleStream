@@ -48,6 +48,18 @@ const test = (name, f) => {
   console.log('ok   ' + name);
 };
 
+test('offer 前先收到的 ICE 候選要留著，舊 offer 由新的取代', () => {
+  const iceA = { t: 'ice', c: 'candidate:1 1 udp 1 192.0.2.1 1000 typ host', mid: '0' };
+  const iceB = { t: 'ice', c: 'candidate:2 1 udp 1 198.51.100.1 1001 typ srflx', mid: '0' };
+  const old = { t: 'offer', sdp: 'old' };
+  const fresh = { t: 'offer', sdp: 'new' };
+  let early = rules.earlySignal([], iceA);
+  early = rules.earlySignal(early, old);
+  early = rules.earlySignal(early, iceB);
+  early = rules.earlySignal(early, fresh);
+  assert.deepEqual(plain(early), [iceA, iceB, fresh]);
+});
+
 test('落後 keep + 0.25 秒才跳', () => {
   assert.equal(rules.shouldJump(0.37, 0.12), false);
   assert.equal(rules.shouldJump(0.371, 0.12), true);

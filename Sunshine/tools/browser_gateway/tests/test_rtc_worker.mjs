@@ -44,7 +44,7 @@ const test = async (name, f) => {
   console.log('ok   ' + name);
 };
 
-const { Rtc, lowLatency, rtcMode, statsDelta } = await import('../../../src_assets/common/assets/browser/rtc.js');
+const { Rtc, bufferEarly, lowLatency, rtcMode, statsDelta } = await import('../../../src_assets/common/assets/browser/rtc.js');
 const { Link, LostTime } = await import('../../../src_assets/common/assets/browser/link.js');
 const { VideoPipe } = await import('../../../src_assets/common/assets/browser/video.js');
 
@@ -91,12 +91,22 @@ await test('statistics with every field, and with fields missing', () => {
   }
 });
 
+await test('early messages keep ICE candidates when an offer arrives', () => {
+  const iceA = { t: 'ice', c: 'candidate:1 1 udp 1 192.0.2.1 1000 typ host', mid: '0' };
+  const iceB = { t: 'ice', c: 'candidate:2 1 udp 1 198.51.100.1 1001 typ srflx', mid: '0' };
+  const old = { t: 'offer', sdp: 'old' };
+  const fresh = { t: 'offer', sdp: 'new' };
+  assert.deepEqual(bufferEarly(bufferEarly(bufferEarly(bufferEarly([], iceA), old), iceB), fresh), [iceA, iceB, fresh]);
+  assert.deepEqual(bufferEarly([iceA], { t: 'pong', id: 1 }), [iceA, { t: 'pong', id: 1 }]);
+});
+
 // ── 把軌交給 worker ──
 let lastPc;
 globalThis.RTCPeerConnection = class {
   constructor() {
     lastPc = this;
     this.connectionState = 'new';
+    this.added = [];
   }
   async setRemoteDescription() {
     this.remoteDescription = {};
@@ -109,7 +119,9 @@ globalThis.RTCPeerConnection = class {
   async setLocalDescription() {
     this.localDescription = { sdp: 'v=0' };
   }
-  async addIceCandidate() {}
+  async addIceCandidate(c) {
+    this.added.push(c);
+  }
   close() {
     this.closed = true;
   }
@@ -138,6 +150,21 @@ await test('the track goes to the worker and is ended with the connection', asyn
   rtc.close();
   rtc.close();
   assert.equal(got.ends, 2);
+});
+
+await test('ICE candidates received before the offer are added to the new connection', async () => {
+  const { rtc, got } = rtcWith('worker');
+  const ice = { c: 'candidate:1 1 udp 2122260223 192.0.2.7 40000 typ host', mid: '0' };
+  rtc.ice(ice);
+  await rtc.offer('v=0');
+  assert.deepEqual(lastPc.added, [{ candidate: ice.c, sdpMid: '0' }]);
+  assert.deepEqual(got.sent, [{ t: 'answer', sdp: 'v=0' }]);
+  // 已經有舊 pc 時的新 offer 不沿用舊的候選
+  rtc.close();
+  const fresh = rtcWith('worker').rtc;
+  await fresh.offer('v=0');
+  fresh.close();
+  assert.deepEqual(lastPc.added, []);
 });
 
 await test('Chrome keeps reading on the page', async () => {

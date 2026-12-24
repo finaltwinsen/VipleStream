@@ -401,6 +401,15 @@
     if (kind === 'no_video') return 'err_no_video';
     return 'err_connection_failed';
   }
+  /** 還沒開始處理 offer 前收到的訊息：新的 offer 取代舊 offer，但先到的 ICE 候選要留下
+   *  （libjuice 的 host 候選可能比 offer 早送到；丟掉就只剩 srflx） */
+  function earlySignal(list, m) {
+    if (m.t !== 'offer') return list.concat([m]);
+    var kept = [];
+    for (var i = 0; i < list.length; i++) if (list[i].t !== 'offer') kept.push(list[i]);
+    kept.push(m);
+    return kept;
+  }
   function offerHasH264(sdp) {
     return typeof sdp === 'string' && /^m=video /m.test(sdp) && /a=rtpmap:\d+ h264\//i.test(sdp);
   }
@@ -2301,6 +2310,8 @@
     }
 
     function handleOffer(sdp) {
+      // 還沒有舊 pc 時，先收到的 ICE 候選是這個 offer 的（rtc.js 的 offer 前候選）
+      var carriedIce = rtc.pc ? [] : rtc.pendingIce;
       if (rtc.active) {
         if (canMse) toWs('new offer', false);
         else closeRtc('new offer');
@@ -2323,7 +2334,7 @@
       rtc.pc = pc;
       syncRtcTimer();
       var gen = ++rtc.gen;
-      rtc.pendingIce = [];
+      rtc.pendingIce = carriedIce;
       rtc.attached = false;
       rtc.attachAt = 0;
       rtc.good = 0;
@@ -2861,7 +2872,7 @@
               handleOffer(m.sdp);
               break;
             }
-            rtc.early = [m];
+            rtc.early = earlySignal(rtc.early, m);
             if (!rtc.earlyTimer) rtc.earlyTimer = setTimeout(function () { rtc.earlyTimer = 0; startRtc(); }, RTC_WAIT_MS);
           } else {
             handleOffer(m.sdp);
@@ -2869,7 +2880,7 @@
           break;
         case 'ice':
           if (!rtc.ready) {
-            if (rtc.early.length) rtc.early.push(m);
+            rtc.early = earlySignal(rtc.early, m);
           } else {
             handleIce(m);
           }
@@ -3016,6 +3027,7 @@
     playbackMode: playbackMode, playbackChoice: playbackChoice, rtcFailureAction: rtcFailureAction, directMseFallback: directMseFallback, rtcFailText: rtcFailText,
     offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
     rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures, rtcAway: rtcAway,
+    earlySignal: earlySignal,
     moveDelay: moveDelay, padPollDelay: padPollDelay, chaseDelay: chaseDelay, rtcCheckDelay: rtcCheckDelay,
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,

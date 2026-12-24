@@ -770,7 +770,7 @@ namespace {
 
   policy_t current_policy() {
     policy_t p;
-    p.keep_early = false;
+    p.keep_early = true;
     p.candidate_grace = false;
     p.gateway_prflx = false;
     return p;
@@ -879,7 +879,7 @@ int main(int argc, char **argv) {
   CHECK(!at(profile_e::home, profile_e::sym_inc).theory);
   CHECK(!at(profile_e::sym_inc, profile_e::sym_rand).theory);
   CHECK(at(profile_e::v6fw, profile_e::v6fw).theory);
-  CHECK(!at(profile_e::v6fw, profile_e::v6fw).ok_direct);  // 修正前：先到的閘道候選被 offer 清掉
+  CHECK(at(profile_e::v6fw, profile_e::v6fw).ok_direct);  // 先到的閘道候選要留著，瀏覽器才送得出 IPv6 探測
   CHECK(!at(profile_e::none, profile_e::sym_inc).ok_direct);  // 閘道沒有 peer-reflexive
   CHECK(!at(profile_e::v6fw, profile_e::home).theory);
   CHECK(!at(profile_e::home, profile_e::v6fw).theory);
@@ -930,10 +930,14 @@ int main(int argc, char **argv) {
     for (const auto h : kProfiles) {
       for (const auto b : kProfiles) {
         const auto &r = results[{h, b}];
-        if (r.theory && (!r.ok_direct || r.over5_direct)) {
-          std::printf("- `%s` × `%s`：direct=%s%s%s，tunnel=%s%s%s，原因 %s\n", profile_name(h), profile_name(b),
+        if (r.theory && (!r.ok_direct || r.over5_direct || !r.ok_tunnel || r.over5_tunnel)) {
+          const std::string why_direct = (!r.ok_direct || r.over5_direct) ? failure_reason(h, b, true, cur) : "";
+          const std::string why_tunnel = (!r.ok_tunnel || r.over5_tunnel) ? failure_reason(h, b, false, cur) : "";
+          std::printf("- `%s` × `%s`：direct=%s%s%s，tunnel=%s%s%s，原因 %s%s%s\n", profile_name(h), profile_name(b),
                       r.ok_direct ? fmt_ms(r.ms_direct).c_str() : "fail", r.over5_direct ? "*" : "", "",
-                      r.ok_tunnel ? fmt_ms(r.ms_tunnel).c_str() : "fail", r.over5_tunnel ? "*" : "", "", r.why.c_str());
+                      r.ok_tunnel ? fmt_ms(r.ms_tunnel).c_str() : "fail", r.over5_tunnel ? "*" : "", "",
+                      why_direct.c_str(), why_direct.empty() || why_tunnel.empty() || why_direct == why_tunnel ? "" : " / ",
+                      why_direct == why_tunnel ? "" : why_tunnel.c_str());
         }
       }
     }

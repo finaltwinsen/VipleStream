@@ -5,6 +5,20 @@ import { TRACK_BUFFER } from './playout.js';
 const ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
 
 /**
+ * 還沒開始處理 offer 前收到的 WebSocket 訊息：新的 offer 取代舊的 offer，但已收到的 ICE 候選要留著。
+ * 閘道的候選可能比 offer 先到（libjuice 同步收 host 候選，onLocalCandidate 比 onLocalDescription 早），
+ * 那正是區網／IPv6 直連需要的路；丟掉就只剩 srflx。
+ * @param {object[]} early 已排著的訊息
+ * @param {object} m 新訊息
+ */
+export function bufferEarly(early, m) {
+  if (m.t !== 'offer') return [...early, m];
+  const kept = early.filter((x) => x.t !== 'offer');
+  kept.push(m);
+  return kept;
+}
+
+/**
  * 從 WebRTC 的影像軌拿到一張張畫面的地方：'1'＝這個執行緒（Chrome）；'worker'＝只有 worker 裡有
  * MediaStreamTrackProcessor，要把整條軌交過去（Safari 18 起，照 W3C 規格）；'0'＝都沒有，只能走 WebSocket。
  * @param {object} env 全域物件
@@ -182,7 +196,10 @@ export class Rtc {
   }
 
   async offer(sdp) {
+    // 這個 offer 之前先到的 ICE 候選是它的（rtc_peer 的 host 候選可能比 offer 早送到）；已經有舊 pc 時才丟掉
+    const carried = this.pc ? [] : this.pending;
     this.close();
+    this.pending = carried;
     if (this.mode === '0' || this.broken || this.refuse) {
       this.#refuse();
       return;
