@@ -3702,7 +3702,7 @@ namespace video {
         if (auto v = early_fps->pop(0ms); v && *v > 0) {
           const int base_fps = fps_state->fps > 0 ? fps_state->fps : config.framerate;
           const int base_x100 = fps_state->fps > 0 ? fps_state->x100 : config.framerateX100;
-          const int new_x100 = session_rules::refresh_x100_after_fps_change(*v, base_x100);
+          const int new_x100 = session_rules::refresh_x100_after_fps_change(*v, base_fps, base_x100);
           if (*v != base_fps || new_x100 != base_x100) {
             fps_state->fps = *v;
             fps_state->x100 = new_x100;
@@ -3920,7 +3920,7 @@ namespace video {
     auto apply_desktop_fps_change = [&](int new_fps) -> bool {
       const int old_fps = config.framerate;
       const int old_x100 = config.framerateX100;
-      const int new_x100 = session_rules::refresh_x100_after_fps_change(new_fps, old_x100);
+      const int new_x100 = session_rules::refresh_x100_after_fps_change(new_fps, old_fps, old_x100);
       if (new_fps == old_fps && new_x100 == old_x100) {
         BOOST_LOG(info) << "[VIPLE-FPS-CHANGE] " << new_fps << " fps requested, already streaming at that rate (x100=" << old_x100 << ')';
         return true;

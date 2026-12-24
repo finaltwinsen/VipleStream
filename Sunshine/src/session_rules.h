@@ -31,12 +31,24 @@ namespace session_rules {
   /**
    * @brief §FPS-CHANGE（2026-12-14）：串流中途收到 0x5504（client 要求改幀率）之後，這一場的 clientRefreshRateX100 還留不留。
    *
-   * 0x5504 只帶整數幀率。原本的 X100 四捨五入後就是新幀率（59.94 配 60、29.97 配 30）才保留，其餘清成 0、改照整數擷取。
+   * 0x5504 只帶整數幀率。原本的 X100 四捨五入後就是新幀率（59.94 配 60、29.97 配 30）就保留；不是的話照新舊幀率的比例換算
+   * （補幀的 59.94 停補後要 120 就是 119.88，照整數 120 會比螢幕快、佇列慢慢填滿）。換算出來是整數幀率、或舊的 X100
+   * 本來就跟舊幀率對不上時回 0，改照整數擷取。
    * 不用 1% 的採用規則：120 配 121 也在 1% 內，留下 12000 會讓擷取照 120、編碼器照 121。
    * 原本不清：Android 一律送 X100（30 fps 就送 3000），改成 60 之後擷取仍照 30/1 的精確節拍，編碼端每兩張就有一張是重複的。
    */
-  constexpr int refresh_x100_after_fps_change(int new_fps, int old_x100) {
-    return (new_fps > 0 && old_x100 > 0 && (old_x100 + 50) / 100 == new_fps) ? old_x100 : 0;
+  constexpr int refresh_x100_after_fps_change(int new_fps, int old_fps, int old_x100) {
+    if (new_fps <= 0 || old_x100 <= 0) {
+      return 0;
+    }
+    if ((old_x100 + 50) / 100 == new_fps) {
+      return old_x100;
+    }
+    if (!refresh_rate_x100_usable(old_fps, old_x100)) {
+      return 0;
+    }
+    const int scaled = (int) (((long long) old_x100 * new_fps + old_fps / 2) / old_fps);
+    return scaled == new_fps * 100 ? 0 : scaled;
   }
 
   /**

@@ -147,22 +147,28 @@ TEST(AbrSignalsRead, RateChangeForcesIdrFlag) {
 // §FPS-CHANGE（2026-12-14）：0x5504 改幀率後 X100 的去留，與 Windows 擷取節拍要不要換
 TEST(SessionRulesFpsChange, IntegerX100IsDroppedWhenRateChanges) {
   // Android 開補幀：30 fps 配 X100=3000，之後要 60 → 清成 0（照整數 60 擷取）
-  EXPECT_EQ(sr::refresh_x100_after_fps_change(60, 3000), 0);
-  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 6000), 0);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(60, 30, 3000), 0);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 60, 6000), 0);
   // 同一個幀率（重送）保留
-  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 3000), 3000);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 30, 3000), 3000);
   // 沒送 X100 的（Qt client）維持 0
-  EXPECT_EQ(sr::refresh_x100_after_fps_change(60, 0), 0);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(60, 30, 0), 0);
 }
 
 TEST(SessionRulesFpsChange, NtscX100IsKeptForTheMatchingIntegerRate) {
-  EXPECT_EQ(sr::refresh_x100_after_fps_change(60, 5994), 5994);
-  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 5994), 0);  // 減半：改照整數 30
-  EXPECT_EQ(sr::refresh_x100_after_fps_change(120, 11988), 11988);
-  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 2997), 2997);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(60, 60, 5994), 5994);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 60, 5994), 2997);  // 減半、加倍都照比例換
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(120, 60, 5994), 11988);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(180, 90, 8989), 17978);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(120, 40, 3996), 11988);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(120, 120, 11988), 11988);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(30, 30, 2997), 2997);
   // 1% 內但四捨五入不是新幀率：不留（否則擷取 120、編碼器 121）
-  EXPECT_EQ(sr::refresh_x100_after_fps_change(121, 12000), 0);
-  EXPECT_EQ(sr::refresh_x100_after_fps_change(0, 6000), 0);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(121, 120, 12000), 0);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(0, 60, 6000), 0);
+  // 舊的 X100 跟舊幀率對不上、或不知道舊幀率：不換算
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(60, 30, 12000), 0);
+  EXPECT_EQ(sr::refresh_x100_after_fps_change(120, 0, 5994), 0);
 }
 
 TEST(SessionRulesFpsChange, CaptureRateUpdateOnlyWhenEffectiveRateDiffers) {

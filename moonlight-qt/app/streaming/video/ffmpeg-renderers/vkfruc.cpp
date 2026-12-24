@@ -506,9 +506,7 @@ bool VkFrucRenderer::canInterpolate() const
     return m_FrucMode && m_FrucReady && m_DualMode && m_SrvAssistActive;
 }
 
-// §FRUC-SESSION：每張真實畫面開頭呼叫一次（三條繪製路徑各自的第一件事，排在節流與任何提早離開之前），
-// 把上一張的結果交給狀態機，換回這一張要不要補。這一張之內一律看 m_Interpolate，不要直接讀 m_FRUCPaused：
-// 快速鍵在別的執行緒，中途變了會有一半照補幀、一半照直接顯示（多 acquire 的那張 swapchain image 就沒有人還）。
+// §FRUC-SESSION：視窗最小化時四條繪製路徑都先經過這裡。回 true＝這一張不必畫，呼叫端直接離開。
 bool VkFrucRenderer::skipHiddenFrame(const AVFrame* frame)
 {
     const bool minimized = m_Window != nullptr && (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MINIMIZED) != 0;
@@ -536,6 +534,9 @@ bool VkFrucRenderer::skipHiddenFrame(const AVFrame* frame)
     return true;
 }
 
+// §FRUC-SESSION：每張真實畫面開頭呼叫一次（三條繪製路徑各自的第一件事，排在節流與任何提早離開之前），
+// 把上一張的結果交給狀態機，換回這一張要不要補。這一張之內一律看 m_Interpolate，不要直接讀 m_FRUCPaused：
+// 快速鍵在別的執行緒，中途變了會有一半照補幀、一半照直接顯示（多 acquire 的那張 swapchain image 就沒有人還）。
 void VkFrucRenderer::beginRealFrame()
 {
     const uint64_t nowUs = LiGetMicroseconds();
