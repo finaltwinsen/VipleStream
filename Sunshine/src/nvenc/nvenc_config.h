@@ -41,7 +41,8 @@ namespace nvenc {
     bool weighted_prediction = false;
 
     // Allocate more bitrate to flat regions since they're visually more perceptible, uses CUDA cores
-    // [Enabled by default: better perceptual quality in smooth gradients/skies/walls at no latency cost]
+    // §REVIEW-1224 P4：預設開，但不是沒有代價——2304x2304 每張多編 0.3～0.4 ms。維持開著是因為錄下來的 VR 畫面 XPSNR
+    // 高 0.9～1.0 dB、SSIM 也較高（VMAF 不變）。CUDA 編碼器沒寫設定時不會自己打開（nvenc_cuda_tune.h）
     bool adaptive_quantization = true;
 
     // Don't use QP below certain value, limits peak image quality to save bitrate
