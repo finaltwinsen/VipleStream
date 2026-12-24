@@ -449,7 +449,7 @@ namespace media_share {
     constexpr std::int64_t k_list_cache_ttl_s = 30;
     constexpr std::int64_t k_list_cache_quiet_s = 120;  // 有檔案剛變動過（下載、錄影中）就不存：大小要是即時的
 
-    list_cache::cache_t<entry_t> &list_cache() {
+    list_cache::cache_t<entry_t> &listings() {
       static list_cache::cache_t<entry_t> cache {k_list_cache_dirs, k_list_cache_entries, k_list_cache_ttl_s};
       return cache;
     }
@@ -482,8 +482,8 @@ namespace media_share {
       cache_key.id_b = stamp.id_b;
       cache_key.time_a = stamp.time_a;
       cache_key.time_b = stamp.time_b;
-      if (auto cached = list_cache().get(cache_key, steady_s)) {
-        *out = **cached;
+      if (auto cached = listings().get(cache_key, steady_s)) {
+        *out = *cached;
         return true;
       }
     }
@@ -558,7 +558,7 @@ namespace media_share {
       return e.mtime > wall_s - k_list_cache_quiet_s;
     });
     if (stamp.ok && quiet && out->size() >= k_list_cache_min) {
-      list_cache().put(cache_key, *out, steady_s);
+      listings().put(cache_key, *out, steady_s);
     }
     return true;
   }
