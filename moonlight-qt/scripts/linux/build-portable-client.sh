@@ -9,8 +9,7 @@
 # 產物：<moonlight-qt>/build/installer-release/VipleStream-Client-<版號>-linux-x64.AppImage
 #       （--out DIR 會另外複製到 DIR 並寫同名 .sha256）
 #
-# 下載來源一律固定版本／commit 並核對 sha256。這個第一版還查不到上游 tar 的雜湊，
-# 全部以 TODO 留在 SRC_SHA256；填好之前腳本會在連網與改系統之前停下來，不抓未驗證的檔。
+# 下載來源一律固定：Qt、linuxdeploy 核對 sha256；其他用 git 的完整 commit 抓（commit 本身就是內容的雜湊）。
 
 set -euo pipefail
 
@@ -35,50 +34,44 @@ cleanup()
 }
 trap cleanup EXIT
 
-# ---- 固定版本與 TODO 的 sha256 ----
-QT_VERSION="6.5.3"
-QT_BASE_URL="https://download.qt.io/official_releases/qt/6.5/6.5.3/submodules"
-
-# 原始碼名稱（也是解壓後的目錄名）。雜湊填好之前不會執行下載。
-SRC_ORDER=(qtbase qtdeclarative qtsvg qtquickcontrols2 dav1d ffmpeg libplacebo sdl2 picotls)
-
-declare -A SRC_URL=(
-	[qtbase]="$QT_BASE_URL/qtbase-everywhere-src-$QT_VERSION.tar.xz"
-	[qtdeclarative]="$QT_BASE_URL/qtdeclarative-everywhere-src-$QT_VERSION.tar.xz"
-	[qtsvg]="$QT_BASE_URL/qtsvg-everywhere-src-$QT_VERSION.tar.xz"
-	[qtquickcontrols2]="$QT_BASE_URL/qtquickcontrols2-everywhere-src-$QT_VERSION.tar.xz"
-	# FFmpeg n8.1.4 = commit b591b1fc0f69af869a2462963b96ef8aeeb456b6（同 Windows client）。
-	[ffmpeg]="https://github.com/FFmpeg/FFmpeg/archive/b591b1fc0f69af869a2462963b96ef8aeeb456b6.tar.gz"
-	# dav1d 1.5.4 = commit 54706fc6bc0cdecab7e9593974a4039cc038fca7（同 Flatpak manifest）。
-	[dav1d]="https://code.videolan.org/videolan/dav1d/-/archive/54706fc6bc0cdecab7e9593974a4039cc038fca7/dav1d-54706fc6bc0cdecab7e9593974a4039cc038fca7.tar.gz"
-	# libplacebo v7.360.1 = commit cee9b076f2c63104ccfd497fa79c39a867293ec4。
-	# TODO: GitHub tag tar 不含 Vulkan-Headers/glad/jinja 等 submodule；要另外釘住每個
-	# submodule 的 tar 與 sha256，或改用含子模組的封裝，否則編不起來。
-	[libplacebo]="https://github.com/haasn/libplacebo/archive/cee9b076f2c63104ccfd497fa79c39a867293ec4.tar.gz"
-	# genuine SDL2 2.32.10（x64 AppImage 連結的不是 SDL3／sdl2-compat）。
-	[sdl2]="https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.10.tar.gz"
-	# picotls pin 同 Flatpak manifest 的 VIPLE_PICOTLS_PIN。
-	[picotls]="https://github.com/h2o/picotls/archive/bfa67875982afc4c24f21e146cef4747fa189c2f.tar.gz"
+# ---- 固定版本 ----
+# Qt 用 6.8 LTS：QML 用到 6.5 才有的型別；22.04 自己的 6.2 太舊。雜湊是 download.qt.io 同目錄 .sha256 的值。
+QT_VERSION="6.8.3"
+QT_BASE_URL="https://download.qt.io/archive/qt/6.8/$QT_VERSION/submodules"
+QT_MODULES=(qtbase qtshadertools qtsvg qtdeclarative)
+declare -A QT_SHA256=(
+	[qtbase]="56001b905601bb9023d399f3ba780d7fa940f3e4861e496a7c490331f49e0b80"
+	[qtshadertools]="f6ec88bf42deba84d8f6b5d0914636ceed4749ccb51d1945b2f79b322b7ecf47"
+	[qtsvg]="35eb516460f00f264eb504baa253432384351cf23fb9980a5857190e8deef438"
+	[qtdeclarative]="1f03a2b8f5588b4face7da87926e9b2c1372b3a32157c52df07a75067a9db1af"
 )
 
-# TODO(sha256): 以下是 2026-12-24 在隔離工作樹裡查不到、不可編造的雜湊。
-# 補值時一併核對版本與上游官網／GitHub release 的摘要，不要只抄鏡像站。
-declare -A SRC_SHA256=(
-	[qtbase]="TODO"
-	[qtdeclarative]="TODO"
-	[qtsvg]="TODO"
-	[qtquickcontrols2]="TODO"
-	[dav1d]="TODO"
-	[ffmpeg]="TODO"
-	[libplacebo]="TODO"
-	[sdl2]="TODO"
-	[picotls]="TODO"
+# git 來源：網址與完整 commit。libplacebo 的子模組由它自己的 commit 釘住。
+GIT_ORDER=(dav1d ffmpeg libplacebo sdl2 picotls)
+declare -A GIT_URL=(
+	[dav1d]="https://code.videolan.org/videolan/dav1d.git"
+	[ffmpeg]="https://github.com/FFmpeg/FFmpeg.git"
+	[libplacebo]="https://github.com/haasn/libplacebo.git"
+	[sdl2]="https://github.com/libsdl-org/SDL.git"
+	[picotls]="https://github.com/h2o/picotls.git"
+)
+declare -A GIT_COMMIT=(
+	[dav1d]="54706fc6bc0cdecab7e9593974a4039cc038fca7"       # 1.5.4（同 Flatpak）
+	[ffmpeg]="b591b1fc0f69af869a2462963b96ef8aeeb456b6"      # n8.1.4（同 Windows client）
+	[libplacebo]="cee9b076f2c63104ccfd497fa79c39a867293ec4"  # v7.360.1（同 Flatpak）
+	[sdl2]="5d249570393f7a37e037abf22cd6012a4cc56a71"        # release-2.32.10
+	[picotls]="bfa67875982afc4c24f21e146cef4747fa189c2f"     # 同 Flatpak 的 VIPLE_PICOTLS_PIN
 )
 
-# TODO(pin): docs/third_party/README.md 記錄 linuxdeploy／plugin-qt 目前用 continuous，
-# 沒有固定 release 與 sha256。第一版只接受 PATH 上已有的版本，不在這裡下載未釘選的工具；
-# 正式可重現建置前要固定版本與雜湊並放進容器。
-LINUXDEPLOY_NOTE="linuxdeploy/plugin-qt pin and sha256 are TODO (currently continuous upstream)"
+# linuxdeploy 用有日期的 release，不用會變動的 continuous
+LINUXDEPLOY_URL="https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage"
+LINUXDEPLOY_SHA256="c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d"
+LINUXDEPLOY_QT_URL="https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-qt-x86_64.AppImage"
+LINUXDEPLOY_QT_SHA256="15106be885c1c48a021198e7e1e9a48ce9d02a86dd0a1848f00bdbf3c1c92724"
+
+# 22.04 的 meson 0.61 編不了 libplacebo
+MESON_VERSION="1.7.2"
+MESON_SHA256="82c6818dc81743c96de3a458f06175776ebfde4081195ea31ea6971838f25e38"
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 CLIENT_SRC=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
@@ -167,21 +160,6 @@ fi
 [[ "$(id -u)" -eq 0 ]] || die "run as root inside an Ubuntu 22.04 container"
 [[ "${ID:-}" == "ubuntu" && "${VERSION_ID:-}" == "22.04" ]] || die "Ubuntu 22.04 required (found ${ID:-unknown} ${VERSION_ID:-unknown})"
 
-# 先檢查版本雜湊，避免還沒填就動 apt 或連網下載未驗證的檔。
-missing_sha=()
-for name in "${SRC_ORDER[@]}"; do
-	sha=${SRC_SHA256[$name]:-}
-	if [[ -z $sha || $sha == TODO* ]]; then
-		missing_sha+=("$name")
-	elif [[ ! $sha =~ ^[0-9a-f]{64}$ ]]; then
-		die "invalid sha256 for $name (must be 64 lowercase hex): $sha"
-	fi
-	[[ -n ${SRC_URL[$name]:-} ]] || die "missing URL for $name"
-done
-if [[ ${#missing_sha[@]} -gt 0 ]]; then
-	die "source sha256 TODO not filled for: ${missing_sha[*]} (edit SRC_SHA256 at the top of this script)"
-fi
-
 # 建置機的 /usr/local 與外來旗標不能混進連結。
 unset LDFLAGS CPPFLAGS LIBRARY_PATH CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH CMAKE_PREFIX_PATH CMAKE_EXE_LINKER_FLAGS PKG_CONFIG_PATH QTDIR QT_DIR QMAKE QMAKEPATH || true
 export DEBIAN_FRONTEND=noninteractive
@@ -215,32 +193,56 @@ sha256_file()
 	fi
 }
 
-fetch_source()
+fetch_file()
 {
-	local name=$1 url=${SRC_URL[$name]} sha=${SRC_SHA256[$name]}
-	local archive="$ARCHIVE_DIR/$name.tar" dest="$SRC_ROOT/$name"
-	if [[ -f "$archive" ]]; then
-		if ! sha256_file "$archive" "$sha"; then
-			rm -f -- "$archive"
-			die "cached archive for $name failed sha256 and was removed"
-		fi
-		info "using cached $name archive"
-	else
-		mkdir -p -- "$ARCHIVE_DIR"
-		info "downloading $name from $url"
-		if ! curl -fL --retry 3 --retry-delay 2 -o "$archive.partial" -- "$url"; then
-			rm -f -- "$archive.partial"
-			die "download failed for $name: $url"
-		fi
-		if ! sha256_file "$archive.partial" "$sha"; then
-			rm -f -- "$archive.partial"
-			die "downloaded $name failed sha256 verification"
-		fi
-		mv -f -- "$archive.partial" "$archive"
+	local out=$1 url=$2 sha=$3
+	if [[ -f $out ]] && sha256_file "$out" "$sha" 2>/dev/null; then
+		info "using cached $(basename -- "$out")"
+		return 0
 	fi
+	info "downloading $url"
+	curl -fL --retry 3 --retry-delay 2 -sS -o "$out.partial" -- "$url" || die "download failed: $url"
+	if ! sha256_file "$out.partial" "$sha"; then
+		rm -f -- "$out.partial"
+		die "sha256 verification failed: $url"
+	fi
+	mv -f -- "$out.partial" "$out"
+}
+
+fetch_qt()
+{
+	local module=$1 archive="$ARCHIVE_DIR/$1-everywhere-src-$QT_VERSION.tar.xz" dest="$SRC_ROOT/$1"
+	fetch_file "$archive" "$QT_BASE_URL/$module-everywhere-src-$QT_VERSION.tar.xz" "${QT_SHA256[$module]}"
 	rm -rf -- "$dest"
 	mkdir -p -- "$dest"
-	tar -xf "$archive" -C "$dest" --strip-components=1 || die "extract failed for $name"
+	tar -xf "$archive" -C "$dest" --strip-components=1 || die "extract failed for $module"
+}
+
+fetch_git()
+{
+	local name=$1 url=${GIT_URL[$1]} commit=${GIT_COMMIT[$1]} dest="$SRC_ROOT/$1"
+	if [[ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" != "$commit" ]]; then
+		info "fetching $name $commit"
+		rm -rf -- "$dest"
+		git init -q "$dest"
+		git -C "$dest" remote add origin "$url"
+		git -C "$dest" fetch -q --depth 1 origin "$commit" || die "git fetch failed for $name"
+		git -C "$dest" checkout -q --detach FETCH_HEAD || die "git checkout failed for $name"
+	fi
+	[[ "$(git -C "$dest" rev-parse HEAD)" == "$commit" ]] || die "$name is not at $commit"
+	git -C "$dest" submodule update -q --init --recursive --depth 1 || die "submodules failed for $name"
+}
+
+fetch_tools()
+{
+	local wheel="$ARCHIVE_DIR/meson-$MESON_VERSION-py3-none-any.whl"
+	mkdir -p -- "$DEPS_PREFIX/bin"
+	printf 'meson==%s --hash=sha256:%s\n' "$MESON_VERSION" "$MESON_SHA256" > "$ARCHIVE_DIR/meson.txt"
+	[[ -f $wheel ]] || python3 -m pip download -q --no-deps --require-hashes -d "$ARCHIVE_DIR" -r "$ARCHIVE_DIR/meson.txt" || die "cannot download meson"
+	python3 -m pip install -q --no-index --require-hashes --find-links "$ARCHIVE_DIR" -r "$ARCHIVE_DIR/meson.txt" || die "cannot install meson"
+	fetch_file "$DEPS_PREFIX/bin/linuxdeploy" "$LINUXDEPLOY_URL" "$LINUXDEPLOY_SHA256"
+	fetch_file "$DEPS_PREFIX/bin/linuxdeploy-plugin-qt" "$LINUXDEPLOY_QT_URL" "$LINUXDEPLOY_QT_SHA256"
+	chmod +x "$DEPS_PREFIX/bin/linuxdeploy" "$DEPS_PREFIX/bin/linuxdeploy-plugin-qt"
 }
 
 ensure_apt_deps()
@@ -249,7 +251,7 @@ ensure_apt_deps()
 	info "installing Ubuntu 22.04 build dependencies"
 	apt-get update
 	apt-get install -y --no-install-recommends \
-		build-essential pkg-config cmake ninja-build meson git curl ca-certificates \
+		build-essential pkg-config cmake ninja-build nasm git curl ca-certificates python3-pip \
 		xz-utils bzip2 file patch python3 \
 		libglib2.0-dev libpcre2-dev zlib1g-dev libfreetype6-dev libfontconfig1-dev \
 		libx11-dev libx11-xcb-dev libxext-dev libxfixes-dev libxi-dev libxrender-dev libxrandr-dev \
@@ -261,8 +263,8 @@ ensure_apt_deps()
 		libgl1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev \
 		libvulkan-dev libdrm-dev libva-dev libvdpau-dev \
 		libssl-dev libasound2-dev libpulse-dev libsdl2-ttf-dev \
-		libopus-dev glslang-dev glslang-tools \
-		librsvg2-bin fontconfig
+		libopus-dev libgnutls28-dev glslang-dev glslang-tools spirv-tools \
+		librsvg2-bin fontconfig fonts-noto-cjk
 }
 
 build_dav1d()
@@ -281,6 +283,7 @@ build_dav1d()
 build_ffmpeg()
 {
 	info "building FFmpeg (LGPL, shared libs)"
+	# 元件清單跟 Flatpak 的 FFmpeg 一致（少了 V4L2）：影片播放器要 avformat／swresample 與這些格式
 	local src="$SRC_ROOT/ffmpeg"
 	(cd "$src" && ./configure \
 		--prefix="$DEPS_PREFIX" --libdir="$DEPS_PREFIX/lib" \
@@ -289,11 +292,15 @@ build_ffmpeg()
 		--enable-shared --disable-static --disable-doc --disable-debug --disable-stripping \
 		--disable-autodetect --disable-gpl --disable-nonfree --disable-version3 \
 		--enable-runtime-cpudetect --enable-pic \
-		--disable-programs --disable-network --disable-avdevice --disable-avfilter --disable-avformat --disable-swresample \
-		--disable-everything --enable-avcodec --enable-avutil --enable-swscale \
-		--enable-libdav1d --enable-decoder=h264,hevc,av1,libdav1d \
-		--enable-parser=h264,hevc,av1 \
-		--enable-bsf=h264_mp4toannexb,hevc_mp4toannexb \
+		--disable-all \
+		--enable-avcodec --enable-avformat --enable-avutil --enable-swscale --enable-swresample \
+		--enable-network --enable-gnutls --enable-libdav1d \
+		--enable-protocol=file,http,https,tls,tcp,hls,crypto,httpproxy,data \
+		--enable-demuxer=mov,matroska,mpegts,hls,avi,flv,mp3,aac,ogg,wav,flac \
+		--enable-decoder=h264,hevc,av1,libdav1d \
+		--enable-decoder=vp9,vp8,mpeg4,mpeg2video,aac,aac_latm,mp3,mp3float,opus,vorbis,ac3,eac3,flac,alac,pcm_s16le,pcm_s24le,pcm_f32le \
+		--enable-parser=h264,hevc,av1,vp9,vp8,aac,aac_latm,mpegaudio,opus,vorbis,ac3,flac,mpeg4video,mpegvideo \
+		--enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split \
 		--enable-vaapi --enable-vdpau --enable-vulkan \
 		--enable-hwaccel=h264_vaapi --enable-hwaccel=hevc_vaapi --enable-hwaccel=av1_vaapi \
 		--enable-hwaccel=h264_vdpau --enable-hwaccel=hevc_vdpau --enable-hwaccel=av1_vdpau \
@@ -309,9 +316,7 @@ build_libplacebo()
 	info "building libplacebo (Vulkan, API 360)"
 	local build="$BUILD_ROOT/libplacebo"
 	rm -rf -- "$build"
-	# TODO(libplacebo submodules): 原始碼封裝必須含 Vulkan-Headers/glad/jinja，
-	# 目前 SRC_URL 只有本體 tar；升級前見檔頭 TODO。
-	CPATH="$VULKAN_HEADERS_INC${CPATH:+:$CPATH}" meson setup "$build" "$SRC_ROOT/libplacebo" \
+	meson setup "$build" "$SRC_ROOT/libplacebo" \
 		--prefix="$DEPS_PREFIX" --libdir="$DEPS_PREFIX/lib" --buildtype=release \
 		-Dc_args="$CFLAGS" -Dcpp_args="$CXXFLAGS" \
 		-Dvulkan=enabled -Dopengl=disabled -Dshaderc=disabled -Dglslang=enabled \
@@ -340,22 +345,23 @@ build_sdl2()
 build_qt_module()
 {
 	local module=$1 src="$SRC_ROOT/$1" build="$BUILD_ROOT/qt-$1"
-	local -a args=(-prefix "$DEPS_PREFIX" -release -opensource -confirm-license -nomake examples -nomake tests)
-	if [[ $module == qtbase ]]; then
-		# client 只用 X11/xcb 與 offscreen；不編 Qt 的 DBus，維持與現有 AppImage 相同平台外掛面。
-		args+=(-no-dbus -xcb)
-	fi
 	info "building Qt module $module ($QT_VERSION)"
 	rm -rf -- "$build"
 	mkdir -p -- "$build"
-	(cd "$build" && "$src/configure" "${args[@]}") || die "Qt $module configure failed"
+	if [[ $module == qtbase ]]; then
+		# client 只用 X11（xcb）與 offscreen
+		( cd "$build" && "$src/configure" -prefix "$DEPS_PREFIX" -release -opensource -confirm-license \
+			-nomake examples -nomake tests -no-dbus -xcb -openssl-runtime ) || die "Qt $module configure failed"
+	else
+		( cd "$build" && "$DEPS_PREFIX/bin/qt-configure-module" "$src" ) || die "Qt $module configure failed"
+	fi
 	run_limited cmake --build "$build" --parallel "$JOBS" || die "Qt $module build failed"
 	cmake --install "$build" || die "Qt $module install failed"
 }
 
 build_qt()
 {
-	for module in qtbase qtsvg qtdeclarative qtquickcontrols2; do
+	for module in "${QT_MODULES[@]}"; do
 		build_qt_module "$module"
 	done
 }
@@ -392,8 +398,8 @@ build_picoquic()
 
 ensure_linuxdeploy()
 {
-	command -v linuxdeploy >/dev/null 2>&1 || die "linuxdeploy not found in PATH; $LINUXDEPLOY_NOTE"
-	command -v linuxdeploy-plugin-qt >/dev/null 2>&1 || die "linuxdeploy-plugin-qt not found in PATH; $LINUXDEPLOY_NOTE"
+	command -v linuxdeploy >/dev/null 2>&1 || die "linuxdeploy not found"
+	command -v linuxdeploy-plugin-qt >/dev/null 2>&1 || die "linuxdeploy-plugin-qt not found"
 	command -v qmake6 >/dev/null 2>&1 || die "qmake6 from $DEPS_PREFIX is missing"
 	command -v rsvg-convert >/dev/null 2>&1 || die "rsvg-convert (librsvg2-bin) is missing"
 }
@@ -439,8 +445,14 @@ main()
 	info "Ubuntu ${VERSION_ID:-?}, jobs=$JOBS, deps=$DEPS_PREFIX"
 	ensure_apt_deps
 	mkdir -p -- "$SRC_ROOT" "$ARCHIVE_DIR" "$BUILD_ROOT"
-	for name in "${SRC_ORDER[@]}"; do
-		fetch_source "$name"
+	# 原始碼樹可能是別的使用者的（容器內是 root）
+	git config --global --add safe.directory '*'
+	fetch_tools
+	for name in "${GIT_ORDER[@]}"; do
+		fetch_git "$name"
+	done
+	for name in "${QT_MODULES[@]}"; do
+		fetch_qt "$name"
 	done
 	export PATH="$DEPS_PREFIX/bin:$PATH"
 	export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig"
@@ -452,7 +464,7 @@ main()
 	build_qt
 	build_picoquic
 	build_client_appimage
-	info "done"
+	info "BUILD_PORTABLE_CLIENT_DONE rc=0"
 }
 
 main
