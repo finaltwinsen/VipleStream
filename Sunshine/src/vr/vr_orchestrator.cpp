@@ -43,6 +43,7 @@
 #include "vr_render_scale.h"
 #include "vr_scan_timing.h"  // §VR-SCAN-TIMING：/launch 的介面掃描與接上 runtime 時間線
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
+#include "vr_steam_update.h"  // §VR-UPDATE-WAIT：Steam 回報啟動失敗時剛好在更新，等更新完再重送一次
 #include "vr_xid_attrib.h"  // §XID-ATTRIB：Xid 是哪一張卡（右眼編碼器那張才算第二張卡）
 
 // §VR-GAME-STUCK-NOTIFY：VipleVr.h 補上正式編號之後，兩邊必須一致（撞號的話舊 client 會顯示錯的原因）
@@ -543,6 +544,9 @@ namespace vr::orchestrator {
       uint64_t app_lines = 0;  ///< 這款遊戲的 GameAction 行累計幾行（§VR-HOLD-EULA：看接受合約之後啟動有沒有往下走）
       host_action::tail_reader_t ui_tail;  ///< §VR-HOLD-EULA：Steam 介面的 log（webhelper_js.txt），只看「合約都接受了」那一行
       bool eula_complete = false;  ///< 讀到那一行了（take_eula_complete() 取走）
+      host_action::tail_reader_t content_tail;  ///< §VR-UPDATE-WAIT：Steam 的更新紀錄 content_log.txt
+      std::optional<steam_update::tracker_t> update_tracker;  ///< 只追這一款遊戲的更新狀態
+      std::optional<steam_update::wait_t> update_wait;  ///< 啟動失敗後正在等更新完成
       uint8_t busy_kind = 0;  ///< §VR-STEAM-BUSY：目前通知頭盔的忙碌種類（1＝更新中，2＝其他準備；0＝無）
       std::string busy_task;
       steady::time_point last_busy_notice {};
@@ -552,6 +556,10 @@ namespace vr::orchestrator {
         tail.open_at_end();
         ui_tail = host_action::tail_reader_t(log.parent_path() / "webhelper_js.txt");
         ui_tail.open_at_end();
+        content_tail = host_action::tail_reader_t(log.parent_path() / "content_log.txt");
+        content_tail.open_at_end();
+        update_tracker.emplace(app);
+        update_wait.reset();
         app_lines = 0;
         eula_complete = false;
         busy_kind = 0;
@@ -569,9 +577,21 @@ namespace vr::orchestrator {
 
       void end() {
         on = false;
+        update_wait.reset();
         busy_kind = 0;
         busy_task.clear();
         last_busy_notice = {};
+      }
+
+      /// §VR-UPDATE-WAIT：把 content_log 目前已寫入的行餵給 tracker（收到 launch_failed 時立刻再讀一次，避免少看同一刻的更新行）
+      void refresh_content() {
+        if (!begun || !update_tracker) {
+          return;
+        }
+        const int64_t t = now_ms();
+        for (const auto &line : content_tail.poll()) {
+          update_tracker->feed(line, t);
+        }
       }
 
       /// §VR-LAUNCH-LEFTOVER：收場決定是否交給殘留監看執行緒前，不經節流先把最後不到 250 ms 的新行餵進 track
@@ -603,6 +623,15 @@ namespace vr::orchestrator {
         }
         last_poll = now;
         const int64_t t = now_ms();
+        const auto crot = content_tail.rotations();
+        for (const auto &line : content_tail.poll()) {
+          if (update_tracker) {
+            update_tracker->feed(line, t);
+          }
+        }
+        if (content_tail.rotations() != crot) {
+          BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam's content log was rotated - reading the new file from the start";
+        }
         const auto rot = tail.rotations();
         for (const auto &line : tail.poll()) {
           if (const auto ga = host_action::parse_line(line); ga && ga->appid == appid) {
@@ -636,7 +665,15 @@ namespace vr::orchestrator {
           }
         }
         if (!pushed_busy) {
-          if (det && det->steam_busy()) {
+          if (update_wait && update_wait->active()) {
+            // §VR-UPDATE-WAIT：等更新完成期間沿用 steam_busy kind=1（頭盔顯示 Steam 正在更新），每 30 秒重推一次
+            if (busy_kind != 1 || now - last_busy_notice >= 30s) {
+              busy_kind = 1;
+              busy_task = "Updating";
+              last_busy_notice = now;
+              push_steam_busy_notice(busy_kind, busy_task);
+            }
+          } else if (det && det->steam_busy()) {
             if (busy_kind != 0 && now - last_busy_notice >= 30s) {
               last_busy_notice = now;
               push_steam_busy_notice(busy_kind, busy_task);
@@ -659,6 +696,43 @@ namespace vr::orchestrator {
         const bool v = eula_complete;
         eula_complete = false;
         return v;
+      }
+
+      /// §VR-UPDATE-WAIT：Steam 回報啟動失敗時，這款遊戲是不是正在更新
+      bool update_in_progress() const {
+        return update_tracker && update_tracker->updating();
+      }
+
+      /// 開始等更新完成（呼叫端已確認 update_in_progress()），並立刻用既有的 steam_busy 通知頭盔
+      void begin_update_wait(int64_t now_ms, int64_t max_wait_ms) {
+        if (!update_tracker) {
+          return;
+        }
+        update_wait.emplace(max_wait_ms, steam_update::k_stall_ms);
+        update_wait->begin(now_ms, *update_tracker);
+        busy_kind = 1;
+        busy_task = "Updating";
+        last_busy_notice = steady::now();
+        push_steam_busy_notice(busy_kind, busy_task);
+      }
+
+      bool update_waiting() const {
+        return update_wait && update_wait->active();
+      }
+
+      steam_update::wait_tick_t tick_update_wait(int64_t now_ms, bool cancelled) {
+        if (!update_wait || !update_tracker) {
+          return {};
+        }
+        const auto r = update_wait->tick(*update_tracker, now_ms, cancelled);
+        if (r.action != steam_update::wait_action_e::wait) {
+          update_wait.reset();
+        }
+        return r;
+      }
+
+      void stop_update_wait() {
+        update_wait.reset();
       }
     };
 
@@ -2667,6 +2741,7 @@ namespace vr::orchestrator {
       bool running_now = false;
       bool started_steamvr = false;
       std::string steam_launch_err;
+      bool update_relaunch_used = false;  // §VR-UPDATE-WAIT：更新完後只重送一次啟動
       std::string seen_dialog;
       uint32_t runtime_pid = 0;
       steady::time_point last_scan {};
@@ -2694,12 +2769,24 @@ namespace vr::orchestrator {
         dxvk_share.wait_poll();
         for (const auto &ev : watch.poll()) {
           if (ev.kind == host_action::event_t::kind_e::launch_failed) {
-            steam_launch_err = ev.task;
-            seen_dialog.clear();
-            g_abandoned_dialog.reset();
-            break;
-          }
-          if (ev.kind == host_action::event_t::kind_e::needs_user) {
+            watch.refresh_content();
+            // 同一次啟動 Steam 會接連寫 `LaunchApp failed ...` 與 `changed task to Failed`：已在等更新就不重複處理
+            if (!watch.update_waiting()) {
+              if (!update_relaunch_used && watch.update_in_progress()) {
+                // §VR-UPDATE-WAIT：同一款遊戲正在更新才等，更新完再重送一次；沒有在更新就照舊直接失敗
+                watch.begin_update_wait(now_ms(), std::chrono::duration_cast<std::chrono::milliseconds>(k_steam_busy_max).count());
+                seen_dialog.clear();
+                g_abandoned_dialog.reset();
+                BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam failed to launch the game while it is updating (" << ev.task << ") appid=" << appid
+                                   << " - waiting for the update to finish before sending the launch again";
+              } else {
+                steam_launch_err = ev.task;
+                seen_dialog.clear();
+                g_abandoned_dialog.reset();
+                break;
+              }
+            }
+          } else if (ev.kind == host_action::event_t::kind_e::needs_user) {
             seen_dialog = ev.task;
             BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam appears to be waiting for user response (" << ev.task << ") appid=" << appid;
           } else if (ev.kind == host_action::event_t::kind_e::user_responded) {
@@ -2711,6 +2798,41 @@ namespace vr::orchestrator {
         }
         if (!steam_launch_err.empty()) {
           break;
+        }
+        if (watch.update_waiting()) {
+          const auto uw = watch.tick_update_wait(now_ms(), stop_requested());
+          if (uw.action == steam_update::wait_action_e::give_up) {
+            if (std::string_view(uw.reason) == "cancelled") {
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] stopped while the game was updating (appid=" << appid << ")";
+              break;
+            }
+            steam_launch_err = std::string("the game update did not finish (") + uw.reason + ")";
+            BOOST_LOG(warning) << "[VIPLE-VR-HOLD] stopped waiting for the game update (" << uw.reason << ") appid=" << appid;
+            break;
+          }
+          if (uw.action == steam_update::wait_action_e::resend) {
+            watch.stop_update_wait();
+            update_relaunch_used = true;
+            const bool relaunched = platform::launch_vr_app(url);
+            launch_sent = relaunched;
+            launches_sent += relaunched ? 1 : 0;
+            BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam finished updating the game - sent " << url << " again (ok=" << relaunched << ")";
+            if (!relaunched) {
+              steam_launch_err = "launch " + url + " failed after the update";
+              break;
+            }
+            if (!steam_console_log.empty()) {
+              watch.begin(steam_console_log, appid);
+            }
+            t0 = steady::now();
+            wait_t0 = t0;
+            last_scan = {};
+            seen_dialog.clear();
+            gone_since.reset();
+            steamvr_since.reset();
+            game_main_t0.reset();
+            continue;
+          }
         }
         if ((watch.app_seen || game_seen) && g_abandoned_dialog) {
           // Steam 對這一次啟動已經有反應（或遊戲已起來），舊對話框已不擋路
@@ -2751,7 +2873,7 @@ namespace vr::orchestrator {
             steamvr_since.reset();
           }
         }
-        if (watch.on && watch.det && watch.det->steam_busy() && now - t0 < k_steam_busy_max) {
+        if (watch.on && ((watch.det && watch.det->steam_busy()) || watch.update_waiting()) && now - t0 < k_steam_busy_max) {
           wait_t0 = now;
         }
         {
@@ -2935,8 +3057,13 @@ namespace vr::orchestrator {
           // §VR-HOLD-STALE：等對話框期間被停止，舊對話框可能仍留在主機桌面
           record_abandoned_dialog(seen_dialog, appid);
         }
-        step("wait-runtime", false, "stop requested while waiting", t0);
-        finish("stopped while waiting");
+        const bool update_stopped = watch.update_waiting();
+        if (update_stopped) {
+          watch.stop_update_wait();
+          BOOST_LOG(info) << "[VIPLE-VR-HOLD] stopped while the game was updating (appid=" << appid << ")";
+        }
+        step("wait-runtime", false, update_stopped ? "stop requested while waiting for the game update" : "stop requested while waiting", t0);
+        finish(update_stopped ? "stopped while waiting for the game update" : "stopped while waiting");
         return {};
       }
       if (!connected && !steam_launch_err.empty()) {
@@ -3572,6 +3699,7 @@ namespace vr::orchestrator {
         std::optional<::vr::compat::shim_verdict_t> shim_fail;  // §VR-COMPAT
         bool encoder_fail_noted = false;
         std::string steam_launch_err;
+        bool update_relaunch_used = false;  // §VR-UPDATE-WAIT：更新完後只重送一次啟動
         for (;;) {
           if ((!connected || (holding && !hold_ready)) && lvr::ipc_runtime_hellos(&runtime_pid) > 0) {
             connected = true;
@@ -3624,10 +3752,20 @@ namespace vr::orchestrator {
           }
           for (const auto &ev : watch.poll()) {
             if (ev.kind == host_action::event_t::kind_e::launch_failed) {
-              steam_launch_err = ev.task;
-              break;
-            }
-            if (ev.kind == host_action::event_t::kind_e::steam_busy) {
+              watch.refresh_content();
+              // 同一次啟動 Steam 會接連寫 `LaunchApp failed ...` 與 `changed task to Failed`：已在等更新就不重複處理
+              if (!watch.update_waiting()) {
+                if (!update_relaunch_used && watch.update_in_progress()) {
+                  // §VR-UPDATE-WAIT：同一款遊戲正在更新才等，更新完再重送一次；沒有在更新就照舊直接失敗
+                  watch.begin_update_wait(now_ms(), std::chrono::duration_cast<std::chrono::milliseconds>(k_steam_busy_max).count());
+                  BOOST_LOG(warning) << "[VIPLE-VR-HOLD] Steam failed to launch the game while it is updating (" << ev.task << ") appid=" << appid
+                                     << " - waiting for the update to finish before sending the launch again";
+                } else {
+                  steam_launch_err = ev.task;
+                  break;
+                }
+              }
+            } else if (ev.kind == host_action::event_t::kind_e::steam_busy) {
               BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam is busy with " << ev.task << " before it starts the game - not a dialog, waiting (up to "
                               << std::chrono::duration_cast<std::chrono::minutes>(k_steam_busy_max).count() << " min)";
             } else if (ev.kind == host_action::event_t::kind_e::needs_user) {
@@ -3644,6 +3782,42 @@ namespace vr::orchestrator {
           }
           if (!steam_launch_err.empty()) {
             break;
+          }
+          if (watch.update_waiting()) {
+            const auto uw = watch.tick_update_wait(now_ms(), stop_requested());
+            if (uw.action == steam_update::wait_action_e::give_up) {
+              if (std::string_view(uw.reason) == "cancelled") {
+                BOOST_LOG(info) << "[VIPLE-VR-HOLD] stopped while the game was updating (appid=" << appid << ")";
+                break;
+              }
+              steam_launch_err = std::string("the game update did not finish (") + uw.reason + ")";
+              BOOST_LOG(warning) << "[VIPLE-VR-HOLD] stopped waiting for the game update (" << uw.reason << ") appid=" << appid;
+              break;
+            }
+            if (uw.action == steam_update::wait_action_e::resend) {
+              watch.stop_update_wait();
+              update_relaunch_used = true;
+              const auto lru = lvr::launch_steam_url(steam_exe, url);
+              launch_sent = lru.ok;
+              launches_sent += lru.ok ? 1 : 0;
+              BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam finished updating the game - sent " << url << " again (" << (lru.ok ? "ok" : lru.detail)
+                              << ")";
+              if (!lru.ok) {
+                steam_launch_err = "launch " + url + " failed after the update";
+                break;
+              }
+              if (const auto root = lvr::find_steam_root_from_env(); !root.empty()) {
+                watch.begin(root / "logs" / "console_log.txt", appid);
+              }
+              t0 = steady::now();
+              wait_t0 = t0;
+              last_scan = {};
+              launch_fallback_pending = false;
+              eula_done_at.reset();
+              gone_since.reset();
+              game_main_t0.reset();
+              continue;
+            }
           }
           const auto now = steady::now();
           if (watch.take_eula_complete()) {
@@ -3717,7 +3891,7 @@ namespace vr::orchestrator {
             }
           }
           // §VR-HOLD-AUTOTASK：Steam 自己在處理（著色器、雲端同步…）的那段不算進等 runtime 的上限，另外有自己的上限
-          if (watch.on && watch.det && watch.det->steam_busy() && now - t0 < k_steam_busy_max) {
+          if (watch.on && ((watch.det && watch.det->steam_busy()) || watch.update_waiting()) && now - t0 < k_steam_busy_max) {
             wait_t0 = now;
           }
           // wait_t0 會被 Steam 自己在忙與 HOLD 接回往後推：兩個上限都從它起算（處理著色器好幾分鐘的場次不會被總上限砍掉）
@@ -3744,8 +3918,13 @@ namespace vr::orchestrator {
           return fail_compat(VIPLE_VR_STATE_CODE_COMPAT_UNSUPPORTED, shim_fail->reason, false, true);
         }
         if (!connected && stop_requested()) {
-          step("wait-runtime", false, "stop requested while waiting", t0);
-          finish("stopped while waiting");
+          const bool update_stopped = watch.update_waiting();
+          if (update_stopped) {
+            watch.stop_update_wait();
+            BOOST_LOG(info) << "[VIPLE-VR-HOLD] stopped while the game was updating (appid=" << appid << ")";
+          }
+          step("wait-runtime", false, update_stopped ? "stop requested while waiting for the game update" : "stop requested while waiting", t0);
+          finish(update_stopped ? "stopped while waiting for the game update" : "stopped while waiting");
           return {};
         }
         if (!connected && !steam_launch_err.empty()) {
