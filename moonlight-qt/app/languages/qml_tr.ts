@@ -2353,6 +2353,51 @@ VipleStream ile bir başlıktan (Steam Frame veya Meta Quest) VR&apos;da başlat
         <source>Waiting for video from the host</source>
         <translation>Ana bilgisayardan görüntü bekleniyor</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4851"/>
+        <source>This host does not support frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Bu ana bilgisayar kare ara değerlemeyi desteklemiyor. Bunun yerine tam kare hızı alınıyor.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4853"/>
+        <source>This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</source>
+        <translation>Bu ana bilgisayar kare ara değerleme için çok eski. Bunun yerine tam kare hızı alınıyor. Kullanmak için ana bilgisayarı güncelleyin.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4855"/>
+        <source>Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.</source>
+        <translation>Kare ara değerleme YUV 4:4:4 ile çalışmaz. Kullanmak için 4:4:4'ü kapatın.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4857"/>
+        <source>Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</source>
+        <translation>Kare ara değerleme PyroWave ile çalışmaz. Bunun yerine tam kare hızı alınıyor.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4861"/>
+        <source>Frame interpolation is not available on this device. Receiving the full frame rate instead.</source>
+        <translation>Kare ara değerleme bu cihazda kullanılamıyor. Bunun yerine tam kare hızı alınıyor.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4864"/>
+        <source>The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</source>
+        <translation>Ana bilgisayar, kare ara değerlemenin ihtiyaç duyduğu verileri göndermiyor. Bunun yerine tam kare hızı alınıyor.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4866"/>
+        <source>The host is too busy for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Ana bilgisayar kare ara değerleme için çok meşgul. Bunun yerine tam kare hızı alınıyor.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4869"/>
+        <source>This device is too slow for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Bu cihaz kare ara değerleme için çok yavaş. Bunun yerine tam kare hızı alınıyor.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4871"/>
+        <source>This device cannot keep up. Frame interpolation is off for this session.</source>
+        <translation>Bu cihaz yetişemiyor. Kare ara değerleme bu oturum için kapalı.</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -2425,40 +2470,6 @@ VipleStream ile bir başlıktan (Steam Frame veya Meta Quest) VR&apos;da başlat
         <location filename="../gui/SettingsView.qml" line="1640"/>
         <source>Auto (this display)</source>
         <translation>Otomatik (bu ekran)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — Vulkan ile kod çözme ve görüntüleme, yerleşik kare enterpolasyonu</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
-
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
-        <translation>Otomatik (önerilen): orijinal Moonlight&apos;ın hwaccel cascade&apos;iyle aynıdır; ffmpeg başlatılabilen ilk donanım kod çözücüyü seçer (Windows&apos;ta genellikle D3D11VA). Özel bir ihtiyacınız yoksa bunu seçin.
-
-Direct3D 11: D3D11VA&apos;ya açıkça sabitler; kare ara değerleme motoru olarak Generic / NV-OF seçilebilir. Şu anda &quot;Otomatik&quot; ile aynı davranır, ancak ileride helper&apos;ın Vulkan&apos;a geçmesini engellemek için kesin sabitleme olarak tutulur.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan: Vulkan ile kod çözer ve görüntüler, yerleşik enterpolasyon motorunu kullanır; ana bilgisayar destekli enterpolasyon da burada çalışır. Bu görüntüleyiciyle yayın başlamazsa Otomatik&apos;e geri dönün.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>Kare ara değerleme (FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>Her gerçek kare arasına ara değerlenmiş bir kare ekleyerek etkin çıkış kare hızını iki katına çıkarır. Sunucunun gerçek kare hızı yarıya iner (örn. 120 FPS ayarı → 60 FPS istenir → 120 FPS çıkış).</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow (donanım flow + warp; NVIDIA RTX 20+)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2204"/>
@@ -2816,8 +2827,8 @@ Direct3D 11: D3D11VA&apos;ya açıkça sabitler; kare ara değerleme motoru olar
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>Sorun giderme ve test seçeneklerini gösterir: işleyici ve video kod çözücü, kare ara değerleme motorları, deneysel video biçimleri ve ağ testi anahtarları. Gizli seçenekler mevcut değerlerini korur.</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>Sorun giderme ve test seçeneklerini gösterir: işleyici ve video kod çözücü, deneysel video biçimleri ve ağ testi anahtarları. Gizli seçenekler mevcut değerlerini korur.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="481"/>
@@ -2866,13 +2877,13 @@ Direct3D 11: D3D11VA&apos;ya açıkça sabitler; kare ara değerleme motoru olar
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>Sentezlenen ara karelerle yarı hız</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>Kare ara değerleme ile yarı hız</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>Otomatik, tam hızda yayın yapar ve ağ kareleri geciktirmeye devam ederken oyunu yeniden başlatmadan yarı hıza geçer; ağ kararlı hale geldiğinde tekrar tam hızı dener. Yarı hız, başlık tam hızda göstermeye devam ederken iki kareden birini yayınlar: ağ trafiği yarıya iner ve kayıp paketleri onarmak için daha fazla zaman kalır. Sentezlenen kareler hareketi daha akıcı gösterir ancak hızlı nesnelerde dalgalanma veya yırtılma yapabilir.</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>Otomatik, tam hızda yayın yapar ve ağ kareleri geciktirmeye devam ederken oyunu yeniden başlatmadan yarı hıza geçer; ağ kararlı hale geldiğinde tekrar tam hızı dener. Yarı hız, başlık tam hızda göstermeye devam ederken iki kareden birini yayınlar: ağ trafiği yarıya iner ve kayıp paketleri onarmak için daha fazla zaman kalır. Kare ara değerleme hareketi daha akıcı gösterir ancak hızlı nesnelerde dalgalanma veya yırtılma yapabilir.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="553"/>
@@ -2981,6 +2992,50 @@ Direct3D 11: D3D11VA&apos;ya açıkça sabitler; kare ara değerleme motoru olar
         <translation>Otomatik: yayın başladığında veya başka bir kumandaya ya da klavyeye geçtiğinizde birkaç saniye gösterilir; bir kısayolun ilk tuşlarını basılı tuttuğunuz sürece de görünür. Listeyi gösterme/gizleme kısayolu her modda çalışır.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1699"/>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — Vulkan ile kod çözme ve görüntüleme</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
+
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+        <translation>Otomatik (önerilen): orijinal Moonlight'ın hwaccel cascade'iyle aynıdır; ffmpeg başlatılabilen ilk donanım kod çözücüyü seçer (Windows'ta genellikle D3D11VA). Özel bir ihtiyacınız yoksa bunu seçin.
+
+Direct3D 11: her zaman D3D11VA kullanır. Şu anda "Otomatik" ile aynı davranır, ancak ileride helper'ın Vulkan'a geçmesini engellemek için kesin sabitleme olarak tutulur.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan: Vulkan ile kod çözer ve görüntüler. Bu görüntüleyiciyle yayın başlamazsa Otomatik'e geri dönün.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>Kare ara değerleme</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>Ana bilgisayar hareketi orijinal karelerden hesaplar ve videoyla birlikte gönderir. Bu cihaz bunu gerçek karelerin arasına kare eklemek için kullanır, böylece daha fazla kare göndermeden hareket daha akıcı görünür. Her grafik kartında çalışır.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>Ana bilgisayar ayarladığınız kare hızının yarısını gönderir: 120 FPS ile 60 gönderir ve siz 120 görürsünüz. Ana bilgisayar bunu yapamazsa bunun yerine tam kare hızı alırsınız.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>Sonraki kareyi beklemek yerine en yeni kareden tahmin eder, böylece gecikme eklenmez. Hızlı hareketler daha az temiz görünebilir.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>Daha düşük gecikme (daha fazla görsel bozulma gösterebilir)</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1679"/>
         <source>Renderer</source>
         <translation>Oluşturucu</translation>
@@ -3028,65 +3083,6 @@ Vulkan: sunum için her zaman Vulkan&apos;ı (libplacebo) tercih eder; başarıs
 EGL: eski sırayı korur, Vulkan&apos;ı özellikle tercih etmez.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>Bu, düşük gecikmeli motor dışında biraz gecikme ekler.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>Vulkan renderer&apos;ı yerleşik enterpolasyon motorunu kullanır (Generic ile aynı). Host destekli enterpolasyon da bu renderer&apos;da çalışır. Farklı bir motor seçmek için Direct3D 11&apos;e geçin.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>Ara değerleme modu:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>Aktif (önerilen)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>Sunucu UI fps / 2 (yüksek yenileme hızlı ekranlarda / 3) gönderir, istemci sürekli dual/triple ara değerleme yapar. Sunucu yükü düşüktür, istemci GPU&apos;sunun güçlü olması gerekir.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>Pasif</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>Sunucu tam UI fps gönderir. İstemci recv%&apos;e göre ratio&apos;yu dinamik olarak artırır: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Sunucunun her zaman tam hızı veremediği durumlar için uygundur.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute (yedek; ana bilgisayar çok yavaş olduğunda otomatik kullanılır)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>Server-assisted (önerilen; hareketi ana bilgisayar hesaplar, her GPU&apos;da hafif)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>Server-assisted (yeni kurulumlar için varsayılan): ana bilgisayar, kodlamadan önce özgün karelerden hareket vektörlerini hesaplar ve bunları videoyla birlikte gönderir (yaklaşık 1–5 Mbps). Bu cihaz yalnızca kaydırır ve karıştırır, bu nedenle entegre GPU&apos;lar dahil her GPU&apos;da çalışır. Ana bilgisayar vektör hesaplamasının kare bütçesine artık sığmadığını ölçerse bunu kapatır ve istemci sorunsuz biçimde Generic&apos;e geçer; daha sonra yeniden dener. Hareketin güvenilmez olduğu sahnelerde (hızlı kaymalar, çok fazla yeni içerik) kareler kaydırılmak yerine tekrarlanır. Düşük gecikmeli varyant, bir sonraki kareyi beklemek yerine en yeni kareden tahmin yürütür.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute: D3D11/GLES hareket tahmini ve kaydırma gölgelendiricisi. Yaklaşık 1–2 ms gecikme, 240 fps&apos;e kadar ölçeklenir, entegre GPU&apos;lar dahil her D3D11 GPU&apos;da çalışır. Server-assisted kullanılamadığında veya ana bilgisayar yavaş olduğunda otomatik kullanılır.
-
-NVIDIA Optical Flow: Turing ve sonrası (RTX 20/30/40 serisi) için ayrılmış NVOFA donanımı. Tüketici kartlarında yaklaşık 5 ms, iş istasyonu Ampere&apos;lerde (A1000 sınıfı) yaklaşık 13 ms. Donanım hızlandırmalı optik akış, görünmeye başlayan kenarlarda (disocclusion) Generic&apos;ten biraz farklı bir yapay öğe profili verir.</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>Enterpolasyon oranı:</translation>
@@ -3108,59 +3104,6 @@ NVIDIA Optical Flow: Turing ve sonrası (RTX 20/30/40 serisi) için ayrılmış 
         <location filename="../gui/SettingsView.qml" line="2000"/>
         <source>3x</source>
         <translation>3x</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY (dahili / eski GPU&apos;lar)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN (algılanmadı; algılamak için istemciyi yeniden başlatın)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>(henüz algılanmadı)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   Algılanan tier: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain (en düşük FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = FRUC duraklatıldı (GPU yetişemiyor, 5 dk sonra yeniden denenir)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>Kenar MV eşiği (Edge MV threshold):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>Warp shader&apos;ın hareket vektörü kenar algılama eşiği (L² diff birimi).
-Varsayılan 8 (= 2.83 px L2 diff).
-Düşük değer (4): daha fazla kenar koruması, blok mozaiği bastırır, ancak sınırlar bulanıklaşabilir.
-Yüksek değer (12-16): kenarlar daha keskin, ancak yüksek kontrastlı hareket sınırlarında mozaik kalabilir.
-Önce varsayılan değeri kullanın; ara değerlenmiş kenarlarda bloklanma görürseniz 4-6&apos;ya düşürün.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2282"/>
@@ -3237,6 +3180,11 @@ Yüksek değer (12-16): kenarlar daha keskin, ancak yüksek kontrastlı hareket 
         <location filename="../gui/SettingsView.qml" line="2265"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>Yayın sırasında bit hızını otomatik ayarla</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1698"/>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — her zaman D3D11VA kullan</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2275"/>
@@ -3421,26 +3369,6 @@ Cesur: dergi kapağı enerjisi, büyük başlıklar.</translation>
         <translation>hayır</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — D3D11VA&apos;ya sabitler, NV-OF kare ara değerleme motorlarıyla kullanılabilir</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>Sunucu destekli, düşük gecikme (dışa değerleme; ek gecikme yok)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>FRUC otomatik kademe (Vulkan):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>Çalışma sırasında 4 kademe (T-1..T2) boyunca otomatik yükselir/düşer:</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave, diğer kodeklerden çok daha yüksek bir bit hızı gerektirir ve kablolu LAN için tasarlanmıştır. Geçerli %1 Mbps hızında görüntü bulanık olur: bit hızını en az %2 Mbps düzeyine yükseltin veya Otomatik seçeneğini kullanın.</translation>
@@ -3612,21 +3540,6 @@ Cesur: dergi kapağı enerjisi, büyük başlıklar.</translation>
         <translation>Engellenen bağlantıları otomatik olarak algıla (Önerilen)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>Kalite — En iyi görüntü kalitesi, yüksek GPU yükü</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>Dengeli — Önerilen (varsayılan)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>Performans — En düşük gecikme, iGPU&apos;ya uygun</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT Geçişi (sinyal rölesi)</translation>
@@ -3645,15 +3558,6 @@ Cesur: dergi kapağı enerjisi, büyük başlıklar.</translation>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Röle üzerinden yayını zorla (UDP tünelini test için)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>Kalite: 8 komşu arama + alt-piksel + uyarlanır karışım (iGPU&apos;da ~12 ms)
-Dengeli: 8 komşu arama + zamansal yumuşatma (iGPU&apos;da ~8 ms)
-Performans: 4 komşu arama + minimum işleme (iGPU&apos;da ~6 ms)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2649"/>

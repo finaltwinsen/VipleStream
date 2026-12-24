@@ -2353,6 +2353,51 @@ Uruchom ją w VR z gogli (Steam Frame lub Meta Quest) w VipleStream. Jeśli masz
         <source>Waiting for video from the host</source>
         <translation>Oczekiwanie na obraz wideo z hosta</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4851"/>
+        <source>This host does not support frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Ten host nie obsługuje interpolacji klatek. Zamiast tego odbierana jest pełna częstotliwość klatek.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4853"/>
+        <source>This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</source>
+        <translation>Ten host jest zbyt stary do interpolacji klatek. Zamiast tego odbierana jest pełna częstotliwość klatek. Zaktualizuj hosta, aby jej używać.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4855"/>
+        <source>Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.</source>
+        <translation>Interpolacja klatek nie działa z YUV 4:4:4. Wyłącz 4:4:4, aby jej używać.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4857"/>
+        <source>Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</source>
+        <translation>Interpolacja klatek nie działa z PyroWave. Zamiast tego odbierana jest pełna częstotliwość klatek.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4861"/>
+        <source>Frame interpolation is not available on this device. Receiving the full frame rate instead.</source>
+        <translation>Interpolacja klatek nie jest dostępna na tym urządzeniu. Zamiast tego odbierana jest pełna częstotliwość klatek.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4864"/>
+        <source>The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</source>
+        <translation>Host nie wysyła danych potrzebnych do interpolacji klatek. Zamiast tego odbierana jest pełna częstotliwość klatek.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4866"/>
+        <source>The host is too busy for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Host jest zbyt zajęty, aby wykonać interpolację klatek. Zamiast tego odbierana jest pełna częstotliwość klatek.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4869"/>
+        <source>This device is too slow for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>To urządzenie jest zbyt wolne do interpolacji klatek. Zamiast tego odbierana jest pełna częstotliwość klatek.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4871"/>
+        <source>This device cannot keep up. Frame interpolation is off for this session.</source>
+        <translation>To urządzenie nie nadąża. Interpolacja klatek jest wyłączona dla tej sesji.</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -2464,8 +2509,8 @@ Uruchom ją w VR z gogli (Steam Frame lub Meta Quest) w VipleStream. Jeśli masz
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>Pokazuje opcje do rozwiązywania problemów i testów: renderer i dekoder wideo, silniki interpolacji klatek, eksperymentalne formaty wideo i przełączniki testów sieci. Ukryte opcje zachowują bieżące wartości.</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>Pokazuje opcje do rozwiązywania problemów i testów: renderer i dekoder wideo, eksperymentalne formaty wideo i przełączniki testów sieci. Ukryte opcje zachowują bieżące wartości.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="481"/>
@@ -2514,13 +2559,13 @@ Uruchom ją w VR z gogli (Steam Frame lub Meta Quest) w VipleStream. Jeśli masz
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>Połowa z generowanymi klatkami pośrednimi</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>Połowa częstotliwości z interpolacją klatek</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>Tryb automatyczny strumieniuje z pełną częstotliwością i przełącza na połowę częstotliwości bez ponownego uruchamiania gry, gdy sieć opóźnia klatki, a po ustabilizowaniu ponownie próbuje pełnej częstotliwości. Połowa częstotliwości przesyła co drugą klatkę, podczas gdy gogle nadal wyświetlają obraz z pełną częstotliwością: o połowę mniejszy ruch sieciowy i więcej czasu na naprawę utraconych pakietów. Generowane klatki pośrednie upłynniają ruch, ale przy szybkich obiektach mogą powodować falowanie lub rwanie obrazu.</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>Tryb automatyczny strumieniuje z pełną częstotliwością i przełącza na połowę częstotliwości bez ponownego uruchamiania gry, gdy sieć opóźnia klatki, a po ustabilizowaniu ponownie próbuje pełnej częstotliwości. Połowa częstotliwości przesyła co drugą klatkę, podczas gdy gogle nadal wyświetlają obraz z pełną częstotliwością: o połowę mniejszy ruch sieciowy i więcej czasu na naprawę utraconych pakietów. Interpolacja klatek upłynnia ruch, ale przy szybkich obiektach może powodować falowanie lub rwanie obrazu.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="553"/>
@@ -2629,6 +2674,50 @@ Uruchom ją w VR z gogli (Steam Frame lub Meta Quest) w VipleStream. Jeśli masz
         <translation>Automatycznie: pokazywana przez kilka sekund po rozpoczęciu strumienia lub przełączeniu na inny kontroler albo klawiaturę, a także gdy przytrzymujesz pierwsze klawisze skrótu. Skrót pokazujący lub ukrywający listę działa w każdym trybie.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1699"/>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — dekodowanie i renderowanie przez Vulkan</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
+
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+        <translation>Automatycznie (zalecane): odpowiada hwaccel cascade z oryginalnego Moonlight — ffmpeg wybiera pierwszy dekoder sprzętowy, który da się zainicjować (w Windows zwykle D3D11VA). Wybierz to, jeśli nie masz szczególnych wymagań.
+
+Direct3D 11: zawsze używa D3D11VA. Obecnie działa tak samo jak „Automatycznie”, ale pozostaje jako twarde przypięcie na przyszłość, gdy helper nie będzie mógł przełączać się na Vulkan.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan: dekoduje i renderuje przez Vulkan. Jeśli strumień nie uruchamia się z tym rendererem, wróć do opcji Auto.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>Interpolacja klatek</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>Host oblicza ruch na podstawie oryginalnych klatek i wysyła go razem z wideo. To urządzenie używa go do dodawania klatek między prawdziwymi, dzięki czemu ruch wygląda płynniej bez wysyłania większej liczby klatek. Działa na każdej karcie graficznej.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>Host wysyła połowę ustawionej częstotliwości klatek: przy 120 FPS wysyła 60, a Ty widzisz 120. Jeśli host nie może tego zrobić, zamiast tego odbierasz pełną częstotliwość klatek.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>Przewiduje następną klatkę z najnowszej, zamiast na nią czekać, dzięki czemu nie dodaje opóźnienia. Szybki ruch może wyglądać mniej czysto.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>Niższe opóźnienie (może pokazywać więcej artefaktów)</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="984"/>
         <source>Native</source>
         <translation>Natywny</translation>
@@ -2686,65 +2775,6 @@ Vulkan: zawsze preferuje prezentację przez Vulkan (libplacebo), a w razie niepo
 EGL: zachowuje dotychczasową kolejność i nie preferuje Vulkan.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>Zwiększa to nieco opóźnienie, z wyjątkiem silnika o niskim opóźnieniu.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>Renderer Vulkan używa wbudowanego silnika interpolacji (tak jak Generic). Interpolacja wspomagana przez hosta również działa na tym rendererze. Przełącz na Direct3D 11, aby wybrać inny silnik.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>Tryb interpolacji:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>Aktywny (zalecany)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>Serwer wysyła FPS z interfejsu / 2 (lub / 3 przy ekranach o wysokim odświeżaniu), klient zawsze interpoluje 2x/3x. Małe obciążenie serwera, wymaga wydajnego GPU klienta.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>Pasywny</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>Serwer wysyła pełne FPS z interfejsu. Klient dynamicznie zwiększa współczynnik według recv%: ≥ 70% bez interpolacji, 40-70% 2x, &lt; 40% 3x. Dla sytuacji, gdy serwer nie zawsze nadąża z pełną liczbą klatek.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute (rezerwowy: używany automatycznie, gdy host jest za wolny)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>Wspomagane przez hosta (zalecane: host oblicza ruch; lekkie na każdym GPU)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>Wspomagane przez hosta (domyślne dla nowych instalacji): host oblicza wektory ruchu z oryginalnych klatek przed kodowaniem i wysyła je razem z wideo (około 1–5 Mbps). To urządzenie tylko przesuwa i miesza klatki, więc działa na dowolnym GPU, także zintegrowanym. Jeśli host stwierdzi, że obliczanie wektorów nie mieści się już w budżecie klatki, wyłącza tę funkcję, a klient płynnie przechodzi na Generic Compute; później ponawia próbę. W scenach, w których ruch jest niewiarygodny (szybkie pany, dużo nowej treści), klatki są powtarzane zamiast deformowane. Wariant o niskim opóźnieniu ekstrapoluje z najnowszej klatki zamiast czekać na następną.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute: szacowanie ruchu D3D11/GLES i shader deformacji. Opóźnienie ~1–2 ms, skaluje się do 240 fps, działa na każdym GPU D3D11, także zintegrowanym. Używany automatycznie, gdy tryb wspomagany przez hosta jest niedostępny lub host jest za wolny.
-
-NVIDIA Optical Flow: dedykowany sprzęt NVOFA w kartach Turing+ (serie RTX 20/30/40). ~5 ms w kartach konsumenckich, ~13 ms w stacjach roboczych Ampere (klasa A1000). Sprzętowo przyspieszony przepływ optyczny daje nieco inny profil artefaktów niż Generic Compute na krawędziach odsłanianych.</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>Współczynnik interpolacji:</translation>
@@ -2766,59 +2796,6 @@ NVIDIA Optical Flow: dedykowany sprzęt NVOFA w kartach Turing+ (serie RTX 20/30
         <location filename="../gui/SettingsView.qml" line="2000"/>
         <source>3x</source>
         <translation>3x</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY (zintegrowane / starsze GPU)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN (nie wykryto; uruchom ponownie klienta, aby wykryć)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>(jeszcze nie wykryto)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   Wykryty poziom: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain (najniższy FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = FRUC wstrzymany (GPU nie nadąża, ponowna próba po 5 min)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>Próg MV krawędzi (Edge MV threshold):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>Próg wykrywania krawędzi wektorów ruchu w warp shaderze (w jednostkach różnicy L²).
-Domyślnie 8 (= różnica L2 2,83 px).
-Niska wartość (4): silniejsza ochrona krawędzi, mniej mozaiki z bloków, ale granice mogą być rozmyte.
-Wysoka wartość (12-16): ostrzejsze krawędzie, ale na kontrastowych granicach ruchu może pozostać mozaika.
-Zacznij od wartości domyślnej; jeśli krawędzie interpolowanych klatek są kanciaste, zmniejsz do 4-6.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
@@ -2907,6 +2884,11 @@ Zacznij od wartości domyślnej; jeśli krawędzie interpolowanych klatek są ka
         <translation>Automatycznie dostosowuj bitrate podczas strumieniowania</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1698"/>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — zawsze używaj D3D11VA</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="2275"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>Obniża bitrate, gdy sieć gubi pakiety, i podnosi go z powrotem, gdy sieć wraca do normy. Bitrate powyżej jest wartością maksymalną.</translation>
@@ -2979,25 +2961,6 @@ Zacznij od wartości domyślnej; jeśli krawędzie interpolowanych klatek są ka
         <location filename="../gui/SettingsView.qml" line="2729"/>
         <source>Automatic</source>
         <translation>Wybierz automatycznie</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — dekodowanie i renderowanie przez Vulkan, wbudowana interpolacja klatek</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
-
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
-        <translation>Automatycznie (zalecane): odpowiada hwaccel cascade z oryginalnego Moonlight — ffmpeg wybiera pierwszy dekoder sprzętowy, który da się zainicjować (w Windows zwykle D3D11VA). Wybierz to, jeśli nie masz szczególnych wymagań.
-
-Direct3D 11: jawnie wymusza D3D11VA; silnik interpolacji klatek do wyboru: Generic / NV-OF. Obecnie działa tak samo jak „Automatycznie”, ale pozostaje jako twarde przypięcie na przyszłość, gdy helper nie będzie mógł przełączać się na Vulkan.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan: dekoduje i renderuje przez Vulkan oraz używa wbudowanego silnika interpolacji; interpolacja wspomagana przez hosta również działa tutaj. Jeśli strumień nie uruchamia się z tym rendererem, wróć do opcji Auto.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2881"/>
@@ -3259,21 +3222,6 @@ Direct3D 11: jawnie wymusza D3D11VA; silnik interpolacji klatek do wyboru: Gener
         <translation>Automatycznie (ten ekran)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>Interpolacja klatek (FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>Wstawia interpolowaną klatkę między każde dwie rzeczywiste klatki, podwajając efektywną liczbę wyświetlanych klatek. Rzeczywista liczba klatek z serwera jest o połowę mniejsza (np. ustawienie 120 FPS → żądanie 60 FPS → wyjście 120 FPS).</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow (sprzętowy przepływ optyczny + warp; NVIDIA RTX 20+)</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2459"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>Synchronizacja klatek ogranicza mikroprzycięcia, opóźniając klatki, które przychodzą za wcześnie. Działa także z wyłączoną synchronizacją pionową (V-Sync), więc zachowujesz niskie opóźnienie, a nierówne docieranie klatek zostaje wygładzone.</translation>
@@ -3451,26 +3399,6 @@ Odważny: styl okładki magazynu, duże tytuły.</translation>
         <translation>nie</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — wymusza D3D11VA, działa z silnikami interpolacji klatek NV-OF</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>Wspomagane przez serwer, niska latencja (ekstrapolacja; bez dodatkowego opóźnienia)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>Automatyczny poziom FRUC (Vulkan):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>W trakcie działania automatyczne przełączanie między 4 poziomami (T-1..T2):</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="3069"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>UWAGA: Niektórych skrótów klawiaturowych, takich jak Ctrl+Alt+Del w Windows, nie może przechwycić żadna aplikacja, w tym VipleStream.</translation>
@@ -3612,21 +3540,6 @@ Odważny: styl okładki magazynu, duże tytuły.</translation>
         <translation>Automatycznie wykrywaj zablokowane połączenia (zalecane)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>Jakość — Najlepsza jakość obrazu, większe obciążenie GPU</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>Zbalansowany — Zalecany (domyślny)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>Wydajność — Najniższe opóźnienie, odpowiednie dla iGPU</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>Przechodzenie NAT (przekaźnik sygnalizacji)</translation>
@@ -3645,15 +3558,6 @@ Odważny: styl okładki magazynu, duże tytuły.</translation>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Wymuś strumień przez przekaźnik (test tunelu UDP)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>Jakość: przeszukiwanie 8 sąsiadów + sub-piksel + mieszanie adaptacyjne (~12 ms na iGPU)
-Zbalansowany: przeszukiwanie 8 sąsiadów + wygładzanie czasowe (~8 ms na iGPU)
-Wydajność: przeszukiwanie 4 sąsiadów + minimalne przetwarzanie (~6 ms na iGPU)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2649"/>

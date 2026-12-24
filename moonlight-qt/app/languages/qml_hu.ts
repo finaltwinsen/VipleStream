@@ -2353,6 +2353,51 @@ Indítsd el VR-ben egy headsetről (Steam Frame vagy Meta Quest) a VipleStreamme
         <source>Waiting for video from the host</source>
         <translation>Várakozás a videóra a gazdagéptől</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4851"/>
+        <source>This host does not support frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Ez a gazdagép nem támogatja a képkocka-interpolációt. Helyette a teljes képkockasebesség érkezik.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4853"/>
+        <source>This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</source>
+        <translation>Ez a gazdagép túl régi a képkocka-interpolációhoz. Helyette a teljes képkockasebesség érkezik. Használatához frissítsd a gazdagépet.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4855"/>
+        <source>Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.</source>
+        <translation>A képkocka-interpoláció nem működik YUV 4:4:4 mellett. Használatához kapcsold ki a 4:4:4-et.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4857"/>
+        <source>Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</source>
+        <translation>A képkocka-interpoláció nem működik PyroWave mellett. Helyette a teljes képkockasebesség érkezik.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4861"/>
+        <source>Frame interpolation is not available on this device. Receiving the full frame rate instead.</source>
+        <translation>A képkocka-interpoláció nem érhető el ezen az eszközön. Helyette a teljes képkockasebesség érkezik.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4864"/>
+        <source>The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</source>
+        <translation>A gazdagép nem küldi a képkocka-interpolációhoz szükséges adatokat. Helyette a teljes képkockasebesség érkezik.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4866"/>
+        <source>The host is too busy for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>A gazdagép túl elfoglalt a képkocka-interpolációhoz. Helyette a teljes képkockasebesség érkezik.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4869"/>
+        <source>This device is too slow for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Ez az eszköz túl lassú a képkocka-interpolációhoz. Helyette a teljes képkockasebesség érkezik.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4871"/>
+        <source>This device cannot keep up. Frame interpolation is off for this session.</source>
+        <translation>Ez az eszköz nem bírja tartani a tempót. A képkocka-interpoláció ki van kapcsolva ehhez a munkamenethez.</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -2425,40 +2470,6 @@ Indítsd el VR-ben egy headsetről (Steam Frame vagy Meta Quest) a VipleStreamme
         <location filename="../gui/SettingsView.qml" line="1640"/>
         <source>Auto (this display)</source>
         <translation>Automatikus (ez a kijelző)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — Vulkan dekódolás és megjelenítés, beépített képkocka-interpoláció</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
-
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
-        <translation>Automatikus (ajánlott): megegyezik az eredeti Moonlight hwaccel cascade működésével; az ffmpeg az első inicializálható hardveres dekódert választja (Windowson általában D3D11VA). Ha nincs különleges igényed, ezt válaszd.
-
-Direct3D 11: kifejezetten D3D11VA-ra rögzít, a képkocka-interpolációs motor lehet Generic / NV-OF. Jelenleg ugyanúgy működik, mint az „Automatikus”, de megmarad hard-pin opcióként arra az esetre, ha később meg kell tiltani, hogy a helper Vulkanra váltson.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan: Vulkannal dekódol és jelenít meg, és a beépített interpolációs motort használja; a gazdagép által segített interpoláció is itt fut. Ha a stream ezzel a megjelenítővel nem indul el, váltson vissza az Automatikus beállításra.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>Képkocka-interpoláció (FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>Minden valódi képkocka közé egy interpolált képkockát szúr be, így megduplázza a tényleges kimeneti képkockasebességet. A szerver valós képkockasebessége a felére csökken (pl. 120 FPS beállítás → 60 FPS kérése → 120 FPS kimenet).</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2204"/>
@@ -2816,8 +2827,8 @@ Direct3D 11: kifejezetten D3D11VA-ra rögzít, a képkocka-interpolációs motor
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>Hibaelhárítási és tesztelési beállításokat jelenít meg: megjelenítő és videódekóder, képkocka-interpolációs motorok, kísérleti videóformátumok és hálózati tesztkapcsolók. A rejtett beállítások megtartják jelenlegi értéküket.</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>Hibaelhárítási és tesztelési beállításokat jelenít meg: megjelenítő és videódekóder, kísérleti videóformátumok és hálózati tesztkapcsolók. A rejtett beállítások megtartják jelenlegi értéküket.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="481"/>
@@ -2866,13 +2877,13 @@ Direct3D 11: kifejezetten D3D11VA-ra rögzít, a képkocka-interpolációs motor
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>Fél, szintetizált köztes képkockákkal</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>Fél sebesség képkocka-interpolációval</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>Az Automatikus teljes sebességgel streamel, és a játék újraindítása nélkül fél sebességre vált, amíg a hálózat késlelteti a képkockákat, majd ha újra stabil, ismét megpróbálja a teljes sebességet. A fél sebesség minden második képkockát továbbítja, miközben a headset továbbra is teljes sebességgel jelenít meg: feleakkora hálózati forgalom és több idő az elveszett csomagok javítására. A szintetizált képkockáktól folyamatosabbnak tűnik a mozgás, de gyors tárgyaknál hullámozhat vagy széteshet a kép.</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>Az Automatikus teljes sebességgel streamel, és a játék újraindítása nélkül fél sebességre vált, amíg a hálózat késlelteti a képkockákat, majd ha újra stabil, ismét megpróbálja a teljes sebességet. A fél sebesség minden második képkockát továbbítja, miközben a headset továbbra is teljes sebességgel jelenít meg: feleakkora hálózati forgalom és több idő az elveszett csomagok javítására. A képkocka-interpolációtól folyamatosabbnak tűnik a mozgás, de gyors tárgyaknál hullámozhat vagy széteshet a kép.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="553"/>
@@ -2981,6 +2992,50 @@ Direct3D 11: kifejezetten D3D11VA-ra rögzít, a képkocka-interpolációs motor
         <translation>Automatikus: néhány másodpercig látható, amikor a stream elindul, vagy amikor másik kontrollerre vagy a billentyűzetre váltasz, valamint amíg egy gyorsbillentyű első gombjait nyomva tartod. A lista megjelenítésére vagy elrejtésére szolgáló gyorsbillentyű minden módban működik.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1699"/>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — Vulkan dekódolás és megjelenítés</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
+
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+        <translation>Automatikus (ajánlott): megegyezik az eredeti Moonlight hwaccel cascade működésével; az ffmpeg az első inicializálható hardveres dekódert választja (Windowson általában D3D11VA). Ha nincs különleges igényed, ezt válaszd.
+
+Direct3D 11: mindig D3D11VA-t használ. Jelenleg ugyanúgy működik, mint az „Automatikus”, de megmarad hard-pin opcióként arra az esetre, ha később meg kell tiltani, hogy a helper Vulkanra váltson.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan: Vulkannal dekódol és jelenít meg. Ha a stream ezzel a megjelenítővel nem indul el, váltson vissza az Automatikus beállításra.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>Képkocka-interpoláció</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>A gazdagép az eredeti képkockákból számítja ki a mozgást, és a videóval együtt küldi. Ez az eszköz ezt arra használja, hogy képkockákat fűzzön a valódiak közé, így a mozgás simábbnak tűnik anélkül, hogy több képkockát kellene küldeni. Bármilyen grafikus kártyával működik.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>A gazdagép a beállított képkockasebesség felét küldi: 120 FPS esetén 60-at küld, és te 120-at látsz. Ha a gazdagép erre nem képes, helyette a teljes képkockasebességet kapod.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>A legújabb képkockából jósolja meg a következőt ahelyett, hogy megvárná, így nem ad hozzá késleltetést. A gyors mozgás kevésbé tisztán jelenhet meg.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>Alacsonyabb késleltetés (több műtermék látható lehet)</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1679"/>
         <source>Renderer</source>
         <translation>Renderelő</translation>
@@ -3028,65 +3083,6 @@ Vulkan: mindig a Vulkan (libplacebo) megjelenítés élvez elsőbbséget, hiba e
 EGL: az eredeti sorrend marad, a Vulkan nem kap elsőbbséget.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>Ez kis késleltetést ad hozzá, kivéve az alacsony késleltetésű motornál.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>A Vulkan renderelő a beépített interpolációs motort használja (ugyanúgy, mint a Generic). A hoszt által támogatott interpoláció is ezen a renderelőn fut. Más motor választásához váltson Direct3D 11-re.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>Interpolációs mód:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>Aktív (ajánlott)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>A szerver a UI fps felét (vagy nagy frissítésű kijelzőn harmadát) küldi, a kliens mindig dual/triple interpolációt végez. Kis szerverterhelés, de erős kliens GPU kell.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>Passzív</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>A szerver teljes UI fps-sel küld. A kliens a recv% alapján dinamikusan emeli az arányt: ≥ 70% áteresztés, 40-70% 2x, &lt; 40% 3x. Akkor hasznos, ha a szerver nem mindig bírja a teljes sebességet.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute (tartalék: automatikusan használt, ha a gazdagép túl lassú)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>Gazdagép-segített (ajánlott: a gazdagép számolja a mozgást; bármelyik GPU-n könnyű)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>Gazdagép-segített (alapértelmezett az új telepítéseknél): a gazdagép kódolás előtt az eredeti képkockákból mozgásvektorokat számol, és ezeket a videóval együtt küldi (kb. 1–5 Mbps). Ez az eszköz csak eltolja és keveri a képkockákat, ezért bármelyik GPU-n fut, az integrált GPU-kat is beleértve. Ha a gazdagép azt méri, hogy a vektorszámítás már nem fér bele a képkocka-keretbe, kikapcsolja ezt, a kliens pedig simán visszavált Generic Compute módra; később újra próbálkozik. Ahol a mozgás megbízhatatlan (gyors pásztázás, sok új tartalom), ott a képkockákat megismétli a torzítás helyett. Az alacsony késleltetésű változat a legfrissebb képkockából extrapolál, nem várja meg a következőt.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute: D3D11/GLES mozgásbecslő és torzító shader. ~1–2 ms késleltetés, 240 fps-ig skálázódik, minden D3D11 GPU-n működik, az iGPU-kat is beleértve. Automatikusan akkor használjuk, ha a gazdagép-segített mód nem érhető el, vagy a gazdagép túl lassú.
-
-NVIDIA Optical Flow: dedikált NVOFA hardver Turing+ generációban (RTX 20/30/40 sorozat). ~5 ms fogyasztói kártyákon, ~13 ms munkaállomási Ampere (A1000-osztály) esetén. A hardveresen gyorsított optikai áramlás a takarásból kibukkanó éleknél kissé más műtermék-képet ad, mint a Generic Compute.</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>Interpolációs arány:</translation>
@@ -3108,59 +3104,6 @@ NVIDIA Optical Flow: dedikált NVOFA hardver Turing+ generációban (RTX 20/30/4
         <location filename="../gui/SettingsView.qml" line="2000"/>
         <source>3x</source>
         <translation>3x</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY (integrált / régebbi GPU-k)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN (nincs észlelve; az észleléshez indítsd újra a klienst)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>(még nincs észlelve)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   Észlelt tier: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain (legalacsonyabb FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = FRUC szüneteltetve (a GPU nem bírja, 5 perc múlva újrapróbálja)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>Él-MV küszöb (Edge MV threshold):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>A warp shader mozgásvektor-élészlelési küszöbe (L² diff egységben).
-Alapértelmezés: 8 (= 2,83 px L2 diff).
-Alacsony érték (4): több élvédelem, elnyomja a kockás mozaikot, de a határok elmosódottabbak lehetnek.
-Magas érték (12-16): élesebb élek, de a nagy kontrasztú mozgáshatárokon mozaik maradhat.
-Először az alapértéket használd; ha az interpolált éleken kockásodást látsz, csökkentsd 4-6-ra.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2282"/>
@@ -3237,6 +3180,11 @@ Először az alapértéket használd; ha az interpolált éleken kockásodást l
         <location filename="../gui/SettingsView.qml" line="2265"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>Bitráta automatikus igazítása streamelés közben</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1698"/>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — mindig D3D11VA használata</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2275"/>
@@ -3421,26 +3369,6 @@ Merész: magazinborító-hangulat, nagyméretű címek.</translation>
         <translation>nem</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — rögzítetten D3D11VA, használható az NV-OF képkocka-interpolációs motorral</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>Szerveres támogatás, alacsony késleltetés (extrapoláció; nincs plusz késleltetés)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>FRUC automatikus szintezés (Vulkan):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>Futás közben 4 szint (T-1..T2) között automatikusan vált:</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>A PyroWave-nak jóval nagyobb bitrátára van szüksége, mint a többi kodeknek, és vezetékes LAN-hoz készült. A jelenlegi %1 Mbps mellett a kép homályos lesz: emelje a bitrátát legalább %2 Mbps értékre, vagy használja az Automatikus beállítást.</translation>
@@ -3612,21 +3540,6 @@ Merész: magazinborító-hangulat, nagyméretű címek.</translation>
         <translation>Automatikusan észleli a blokkolt kapcsolatokat (Ajánlott)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>Minőség — Legjobb képminőség, nagyobb GPU-terhelés</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>Kiegyensúlyozott — Ajánlott (alapértelmezett)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>Teljesítmény — Legalacsonyabb késleltetés, iGPU-hoz ajánlott</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT áthaladás (Jelzésközvetítő)</translation>
@@ -3645,15 +3558,6 @@ Merész: magazinborító-hangulat, nagyméretű címek.</translation>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Stream kényszerítése relén keresztül (UDP-alagút teszteléshez)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>Minőség: 8 szomszédos keresés + szubpixel + adaptív keverés (~12 ms iGPU-n)
-Kiegyensúlyozott: 8 szomszédos keresés + időbeli simítás (~8 ms iGPU-n)
-Teljesítmény: 4 szomszédos keresés + minimális feldolgozás (~6 ms iGPU-n)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2649"/>

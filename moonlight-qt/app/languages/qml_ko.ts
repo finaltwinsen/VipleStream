@@ -2353,6 +2353,51 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <source>Waiting for video from the host</source>
         <translation>호스트에서 영상을 기다리는 중</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4851"/>
+        <source>This host does not support frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>이 호스트는 프레임 보간을 지원하지 않습니다. 대신 전체 프레임 레이트로 수신합니다.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4853"/>
+        <source>This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</source>
+        <translation>이 호스트는 프레임 보간을 사용하기에 너무 오래되었습니다. 대신 전체 프레임 레이트로 수신합니다. 사용하려면 호스트를 업데이트하세요.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4855"/>
+        <source>Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.</source>
+        <translation>프레임 보간은 YUV 4:4:4에서 작동하지 않습니다. 사용하려면 4:4:4를 끄세요.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4857"/>
+        <source>Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</source>
+        <translation>프레임 보간은 PyroWave에서 작동하지 않습니다. 대신 전체 프레임 레이트로 수신합니다.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4861"/>
+        <source>Frame interpolation is not available on this device. Receiving the full frame rate instead.</source>
+        <translation>이 기기에서는 프레임 보간을 사용할 수 없습니다. 대신 전체 프레임 레이트로 수신합니다.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4864"/>
+        <source>The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</source>
+        <translation>호스트가 프레임 보간에 필요한 데이터를 보내지 않고 있습니다. 대신 전체 프레임 레이트로 수신합니다.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4866"/>
+        <source>The host is too busy for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>호스트가 너무 바빠서 프레임 보간을 할 수 없습니다. 대신 전체 프레임 레이트로 수신합니다.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4869"/>
+        <source>This device is too slow for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>이 기기는 프레임 보간을 하기에는 너무 느립니다. 대신 전체 프레임 레이트로 수신합니다.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4871"/>
+        <source>This device cannot keep up. Frame interpolation is off for this session.</source>
+        <translation>이 기기가 따라가지 못합니다. 이 세션에서는 프레임 보간이 꺼집니다.</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -2464,8 +2509,8 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>문제 해결 및 테스트용 옵션을 표시합니다: 렌더러와 비디오 디코더, 프레임 보간 엔진, 실험적 비디오 형식, 네트워크 테스트 스위치. 숨겨진 옵션도 현재 값이 그대로 적용됩니다.</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>문제 해결 및 테스트용 옵션을 표시합니다: 렌더러와 비디오 디코더, 실험적 비디오 형식, 네트워크 테스트 스위치. 숨겨진 옵션도 현재 값이 그대로 적용됩니다.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="481"/>
@@ -2514,13 +2559,13 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>절반 (합성된 중간 프레임 사용)</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>프레임 보간으로 절반 속도</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>자동은 전체 속도로 스트리밍하다가 네트워크에서 프레임 지연이 계속되면 게임을 다시 시작하지 않고 절반 속도로 전환하며, 네트워크가 안정되면 다시 전체 속도를 시도합니다. 절반 속도는 헤드셋은 전체 속도로 표시하면서 한 프레임씩 건너뛰어 전송하므로 네트워크 트래픽이 절반으로 줄고 손실된 패킷을 복구할 시간이 늘어납니다. 합성 프레임은 움직임을 더 매끄럽게 보이게 하지만 빠르게 움직이는 물체에서 흔들림이나 화면 찢김이 생길 수 있습니다.</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>자동은 전체 속도로 스트리밍하다가 네트워크에서 프레임 지연이 계속되면 게임을 다시 시작하지 않고 절반 속도로 전환하며, 네트워크가 안정되면 다시 전체 속도를 시도합니다. 절반 속도는 헤드셋은 전체 속도로 표시하면서 한 프레임씩 건너뛰어 전송하므로 네트워크 트래픽이 절반으로 줄고 손실된 패킷을 복구할 시간이 늘어납니다. 프레임 보간은 움직임을 더 매끄럽게 보이게 하지만 빠르게 움직이는 물체에서 흔들림이나 화면 찢김이 생길 수 있습니다.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="553"/>
@@ -2629,6 +2674,50 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <translation>자동: 스트림이 시작될 때, 또는 다른 컨트롤러나 키보드로 전환할 때 몇 초 동안 표시되며, 단축키의 첫 키를 누르고 있는 동안에도 표시됩니다. 목록 표시/숨기기 단축키는 모든 모드에서 작동합니다.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1699"/>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — Vulkan 디코딩 및 렌더링</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
+
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+        <translation>자동 (권장): 업스트림 Moonlight의 hwaccel cascade와 같으며, ffmpeg가 처음으로 초기화에 성공한 하드웨어 디코더를 선택합니다 (Windows에서는 보통 D3D11VA). 특별한 요구 사항이 없으면 이것을 선택하십시오.
+
+Direct3D 11: 항상 D3D11VA를 사용합니다. 현재 동작은 '자동'과 같지만, 향후 'helper가 Vulkan으로 전환하는 것을 금지'하기 위한 hard-pin으로 남겨 두었습니다.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan: Vulkan으로 디코딩하고 렌더링합니다. 이 렌더러로 스트림이 시작되지 않으면 자동으로 되돌리세요.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>프레임 보간</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>호스트가 원본 프레임에서 움직임을 계산해 영상과 함께 보냅니다. 이 기기는 그것을 이용해 실제 프레임 사이에 프레임을 더하므로, 프레임을 더 보내지 않고도 움직임이 더 매끄러워 보입니다. 모든 그래픽 카드에서 작동합니다.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>호스트는 설정한 프레임 레이트의 절반을 보냅니다. 120 FPS면 60을 보내고 화면에는 120으로 보입니다. 호스트가 이를 할 수 없으면 대신 전체 프레임 레이트로 수신합니다.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>다음 프레임을 기다리지 않고 최신 프레임에서 예측하므로 지연이 늘지 않습니다. 빠른 움직임은 덜 깔끔해 보일 수 있습니다.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>더 낮은 지연 (아티팩트가 더 보일 수 있음)</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="984"/>
         <source>Native</source>
         <translation>기본</translation>
@@ -2686,65 +2775,6 @@ Vulkan: 항상 Vulkan (libplacebo) 출력을 우선하며, 실패하면 자동�
 EGL: 기존 순서를 유지하며 Vulkan을 적극적으로 우선하지 않습니다.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>지연이 약간 늘어납니다(저지연 엔진 제외).</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>Vulkan 렌더러는 기본 제공 보간 엔진을 사용합니다(Generic과 동일). 호스트 지원 보간도 이 렌더러에서 실행됩니다. 다른 엔진을 선택하려면 Direct3D 11로 전환하세요.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>보간 모드:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>능동 (권장)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>서버는 UI fps / 2 (고주사율 디스플레이에서는 / 3)로 전송하고, 클라이언트는 항상 dual/triple 보간을 수행합니다. 서버 부하는 낮지만 클라이언트 GPU 성능이 충분해야 합니다.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>수동</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>서버는 UI fps로 최대한 전송합니다. 클라이언트는 recv%에 따라 배율을 동적으로 올립니다: ≥ 70%는 pass-through, 40-70%는 2x, &lt; 40%는 3x. 서버가 항상 최대로 전송하지 못할 수 있을 때 적합합니다.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute (대체 방식: 호스트가 너무 느리면 자동으로 사용)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>서버 지원 (권장: 호스트가 움직임을 계산, 모든 GPU에서 가벼움)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>서버 지원 (새 설치 기본값): 인코딩 전에 호스트가 원본 프레임에서 움직임 벡터를 계산해 영상과 함께 전송합니다 (약 1~5 Mbps). 이 기기는 이동과 블렌딩만 하므로 내장 GPU를 포함한 모든 GPU에서 실행됩니다. 호스트가 벡터 계산이 프레임 예산에 더 이상 맞지 않는다고 판단하면 이 기능을 끄고, 클라이언트는 부드럽게 Generic Compute로 전환한 뒤 나중에 다시 시도합니다. 움직임을 신뢰할 수 없는 장면(빠른 패닝, 새 콘텐츠가 많은 장면)에서는 왜곡 대신 프레임을 반복합니다. 저지연 변형은 다음 프레임을 기다리지 않고 최신 프레임으로부터 외삽합니다.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute: D3D11/GLES 움직임 추정 및 워프 셰이더. 지연 약 1~2 ms, 최대 240 fps까지 확장되며, iGPU를 포함한 모든 D3D11 GPU에서 동작합니다. 서버 지원을 사용할 수 없거나 호스트가 너무 느리면 자동으로 사용됩니다.
-
-NVIDIA Optical Flow: Turing 이상(RTX 20/30/40 시리즈)의 전용 NVOFA 하드웨어. 일반 그래픽카드에서 약 5 ms, 워크스테이션 Ampere(A1000급)에서 약 13 ms. 하드웨어 가속 옵티컬 플로는 가려짐이 해제되는 가장자리에서 Generic Compute와 약간 다른 아티팩트 특성을 보입니다.</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>보간 배율:</translation>
@@ -2766,59 +2796,6 @@ NVIDIA Optical Flow: Turing 이상(RTX 20/30/40 시리즈)의 전용 NVOFA 하�
         <location filename="../gui/SettingsView.qml" line="2000"/>
         <source>3x</source>
         <translation>3x</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY (내장 GPU / 구형 GPU)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN (감지되지 않음, 감지하려면 클라이언트를 다시 시작하십시오)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>(아직 감지되지 않음)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   감지된 tier: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain (최소 FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = FRUC 일시 중지 (GPU 성능 부족, 5분 hold 후 재시도)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>가장자리 MV 임계값 (Edge MV threshold):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>warp shader의 motion vector 가장자리 감지 임계값 (L² diff 단위).
-기본값 8 (= 2.83px L2 diff).
-낮은 값 (4): 가장자리 보호가 강해져 블록 모자이크를 억제하지만 경계가 흐려질 수 있습니다.
-높은 값 (12-16): 가장자리가 더 선명해지지만 대비가 높은 motion boundary에 모자이크가 남을 수 있습니다.
-먼저 기본값을 사용하고, 보간된 가장자리에 블록감이 있으면 4-6으로 낮추는 것을 권장합니다.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
@@ -2907,6 +2884,11 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
         <translation>스트리밍 중 비트레이트 자동 조정</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1698"/>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — 항상 D3D11VA 사용</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="2275"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>네트워크에서 패킷이 손실되면 비트레이트를 낮추고, 네트워크가 회복되면 다시 높입니다. 위의 비트레이트가 최댓값입니다.</translation>
@@ -2979,25 +2961,6 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
         <location filename="../gui/SettingsView.qml" line="2729"/>
         <source>Automatic</source>
         <translation>자동</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — Vulkan 디코딩 및 렌더링, 프레임 보간 내장</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
-
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
-        <translation>자동 (권장): 업스트림 Moonlight의 hwaccel cascade와 같으며, ffmpeg가 처음으로 초기화에 성공한 하드웨어 디코더를 선택합니다 (Windows에서는 보통 D3D11VA). 특별한 요구 사항이 없으면 이것을 선택하십시오.
-
-Direct3D 11: D3D11VA로 명시적으로 고정하며, 보간 엔진은 Generic / NV-OF 중에서 선택할 수 있습니다. 현재 동작은 &apos;자동&apos;과 같지만, 향후 &apos;helper가 Vulkan으로 전환하는 것을 금지&apos;하기 위한 hard-pin으로 남겨 두었습니다.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan: Vulkan으로 디코딩하고 렌더링하며 내장 보간 엔진을 사용합니다. 호스트 지원 보간도 여기에서 실행됩니다. 이 렌더러로 스트림이 시작되지 않으면 자동으로 되돌리세요.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2881"/>
@@ -3259,21 +3222,6 @@ Direct3D 11: D3D11VA로 명시적으로 고정하며, 보간 엔진은 Generic /
         <translation>자동 (이 디스플레이)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>프레임 보간 (FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>실제 프레임 사이마다 보간 프레임을 하나씩 삽입하여 실효 출력 프레임 레이트를 두 배로 늘립니다. 실제 서버 프레임 레이트는 절반이 됩니다 (예: 120 FPS 설정 → 60 FPS 요청 → 120 FPS 출력).</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow (HW 플로우 + warp, NVIDIA RTX 20 이상)</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2459"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>프레임 페이싱은 너무 일찍 도착한 프레임을 지연시켜 미세한 끊김을 줄입니다. V-Sync를 꺼도 작동하므로 낮은 지연을 유지하면서 고르지 않은 프레임 도착을 매끄럽게 만듭니다.</translation>
@@ -3451,26 +3399,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>아니요</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — D3D11VA로 고정, NV-OF 프레임 보간 엔진과 함께 사용 가능</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>서버 지원, 저지연 (외삽; 추가 지연 없음)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>FRUC 자동 등급 (Vulkan):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>실행 중 4단계(T-1..T2)로 자동 상향/하향:</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="3069"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>참고: Windows의 Ctrl+Alt+Del 같은 일부 키보드 단축키는 VipleStream을 포함한 어떤 애플리케이션도 가로챌 수 없습니다.</translation>
@@ -3612,21 +3540,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>차단된 연결 자동 감지 (권장)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>품질 — 최고의 시각 품질, GPU 부하 높음</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>균형 — 권장 (기본값)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>성능 — 최저 지연, iGPU에 적합</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT 우회 (시그널링 중계)</translation>
@@ -3645,15 +3558,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>중계를 통한 스트리밍 강제 (UDP 터널 테스트용)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>품질: 8-이웃 탐색 + 서브픽셀 + 적응형 블렌드 (iGPU에서 ~12 ms)
-균형: 8-이웃 탐색 + 시간 스무딩 (iGPU에서 ~8 ms)
-성능: 4-이웃 탐색 + 최소 처리 (iGPU에서 ~6 ms)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2649"/>

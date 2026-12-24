@@ -2353,6 +2353,51 @@ Hãy khởi động nó trong VR từ kính (Steam Frame hoặc Meta Quest) bằ
         <source>Waiting for video from the host</source>
         <translation>Đang chờ video từ máy chủ</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4851"/>
+        <source>This host does not support frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Máy chủ này không hỗ trợ nội suy khung hình. Thay vào đó, tốc độ khung hình đầy đủ được nhận.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4853"/>
+        <source>This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</source>
+        <translation>Máy chủ này quá cũ để nội suy khung hình. Thay vào đó, tốc độ khung hình đầy đủ được nhận. Cập nhật máy chủ để sử dụng tính năng này.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4855"/>
+        <source>Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.</source>
+        <translation>Nội suy khung hình không hoạt động với YUV 4:4:4. Tắt 4:4:4 để sử dụng.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4857"/>
+        <source>Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</source>
+        <translation>Nội suy khung hình không hoạt động với PyroWave. Thay vào đó, tốc độ khung hình đầy đủ được nhận.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4861"/>
+        <source>Frame interpolation is not available on this device. Receiving the full frame rate instead.</source>
+        <translation>Nội suy khung hình không khả dụng trên thiết bị này. Thay vào đó, tốc độ khung hình đầy đủ được nhận.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4864"/>
+        <source>The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</source>
+        <translation>Máy chủ không gửi dữ liệu mà nội suy khung hình cần. Thay vào đó, tốc độ khung hình đầy đủ được nhận.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4866"/>
+        <source>The host is too busy for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Máy chủ quá bận để nội suy khung hình. Thay vào đó, tốc độ khung hình đầy đủ được nhận.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4869"/>
+        <source>This device is too slow for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Thiết bị này quá chậm để nội suy khung hình. Thay vào đó, tốc độ khung hình đầy đủ được nhận.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4871"/>
+        <source>This device cannot keep up. Frame interpolation is off for this session.</source>
+        <translation>Thiết bị này không theo kịp. Nội suy khung hình đã tắt cho phiên này.</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -2425,40 +2470,6 @@ Hãy khởi động nó trong VR từ kính (Steam Frame hoặc Meta Quest) bằ
         <location filename="../gui/SettingsView.qml" line="1640"/>
         <source>Auto (this display)</source>
         <translation>Tự động (màn hình này)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — giải mã và kết xuất bằng Vulkan, tích hợp nội suy khung hình</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
-
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
-        <translation>Tự động (khuyến nghị): tương đương hwaccel cascade của Moonlight gốc, ffmpeg chọn bộ giải mã phần cứng đầu tiên khởi tạo được (trên Windows thường là D3D11VA). Nếu không có nhu cầu đặc biệt, hãy chọn mục này.
-
-Direct3D 11: khoá cứng D3D11VA, engine nội suy khung hình có thể chọn Generic / NV-OF. Hiện hoạt động giống «Tự động», nhưng được giữ lại làm hard-pin cho việc «cấm helper chuyển sang Vulkan» sau này.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan: giải mã và kết xuất bằng Vulkan, dùng bộ nội suy tích hợp; nội suy có máy chủ hỗ trợ cũng chạy tại đây. Nếu không bắt đầu được luồng với trình kết xuất này, hãy chuyển về Tự động.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>Nội suy khung hình (FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>Chèn một khung hình nội suy giữa mỗi khung hình thật, nhân đôi tốc độ khung hình đầu ra thực tế. Tốc độ khung hình thực của máy chủ giảm một nửa (ví dụ cài đặt 120 FPS → yêu cầu 60 FPS → xuất 120 FPS).</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow (luồng HW + warp; NVIDIA RTX 20+)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2204"/>
@@ -2821,8 +2832,8 @@ Direct3D 11: khoá cứng D3D11VA, engine nội suy khung hình có thể chọn
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>Hiện các tùy chọn để khắc phục sự cố và thử nghiệm: trình kết xuất và bộ giải mã video, công cụ nội suy khung hình, định dạng video thử nghiệm và công tắc kiểm tra mạng. Tùy chọn bị ẩn vẫn giữ giá trị hiện tại.</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>Hiện các tùy chọn để khắc phục sự cố và thử nghiệm: trình kết xuất và bộ giải mã video, định dạng video thử nghiệm và công tắc kiểm tra mạng. Tùy chọn bị ẩn vẫn giữ giá trị hiện tại.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="481"/>
@@ -2871,13 +2882,13 @@ Direct3D 11: khoá cứng D3D11VA, engine nội suy khung hình có thể chọn
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>Một nửa kèm tổng hợp khung hình ở giữa</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>Nửa tốc độ với nội suy khung hình</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>Chế độ Tự động stream ở tốc độ đầy đủ và chuyển sang nửa tốc độ mà không cần khởi động lại trò chơi khi mạng liên tục làm trễ khung hình, sau đó thử lại tốc độ đầy đủ khi mạng ổn định. Chế độ nửa tốc độ truyền cách quãng từng khung hình trong khi kính VR vẫn hiển thị ở tốc độ đầy đủ: giảm một nửa lưu lượng mạng và có thêm thời gian để khôi phục các gói tin bị mất. Khung hình tổng hợp giúp chuyển động trông mượt hơn nhưng có thể bị rung hoặc xé hình ở các vật thể chuyển động nhanh.</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>Chế độ Tự động stream ở tốc độ đầy đủ và chuyển sang nửa tốc độ mà không cần khởi động lại trò chơi khi mạng liên tục làm trễ khung hình, sau đó thử lại tốc độ đầy đủ khi mạng ổn định. Chế độ nửa tốc độ truyền cách quãng từng khung hình trong khi kính VR vẫn hiển thị ở tốc độ đầy đủ: giảm một nửa lưu lượng mạng và có thêm thời gian để khôi phục các gói tin bị mất. Nội suy khung hình giúp chuyển động trông mượt hơn nhưng có thể bị rung hoặc xé hình ở các vật thể chuyển động nhanh.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="553"/>
@@ -2986,6 +2997,50 @@ Direct3D 11: khoá cứng D3D11VA, engine nội suy khung hình có thể chọn
         <translation>Tự động: hiển thị vài giây khi bắt đầu stream hoặc khi bạn chuyển sang tay cầm khác hay bàn phím, và trong lúc bạn giữ các phím đầu của một lối tắt. Lối tắt hiện/ẩn danh sách hoạt động ở mọi chế độ.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1699"/>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — giải mã và kết xuất bằng Vulkan</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
+
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+        <translation>Tự động (khuyến nghị): tương đương hwaccel cascade của Moonlight gốc, ffmpeg chọn bộ giải mã phần cứng đầu tiên khởi tạo được (trên Windows thường là D3D11VA). Nếu không có nhu cầu đặc biệt, hãy chọn mục này.
+
+Direct3D 11: luôn dùng D3D11VA. Hiện hoạt động giống «Tự động», nhưng được giữ lại làm hard-pin cho việc «cấm helper chuyển sang Vulkan» sau này.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan: giải mã và kết xuất bằng Vulkan. Nếu không bắt đầu được luồng với trình kết xuất này, hãy chuyển về Tự động.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>Nội suy khung hình</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>Máy chủ tính chuyển động từ các khung hình gốc và gửi nó kèm theo video. Thiết bị này dùng nó để thêm khung hình giữa các khung hình thật, nhờ vậy chuyển động mượt hơn mà không phải gửi thêm khung hình. Hoạt động trên mọi card đồ họa.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>Máy chủ gửi một nửa tốc độ khung hình bạn đã đặt: với 120 FPS, máy chủ gửi 60 và bạn thấy 120. Nếu máy chủ không thể làm điều này, bạn sẽ nhận tốc độ khung hình đầy đủ thay thế.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>Dự đoán khung hình tiếp theo từ khung hình mới nhất thay vì chờ nó, nên không tăng thêm độ trễ. Chuyển động nhanh có thể trông kém mượt mà hơn.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>Độ trễ thấp hơn (có thể hiện nhiều lỗi hình ảnh hơn)</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1679"/>
         <source>Renderer</source>
         <translation>Renderer (trình kết xuất)</translation>
@@ -3033,65 +3088,6 @@ Vulkan: luôn ưu tiên hiển thị bằng Vulkan (libplacebo), tự động qu
 EGL: giữ thứ tự ban đầu, không chủ động ưu tiên Vulkan.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>Việc này làm tăng độ trễ một chút, trừ khi dùng engine độ trễ thấp.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>Trình kết xuất Vulkan sử dụng công cụ nội suy tích hợp (giống Generic). Nội suy có hỗ trợ từ máy chủ cũng chạy trên trình kết xuất này. Chuyển sang Direct3D 11 để chọn công cụ khác.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>Chế độ nội suy:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>Chủ động (khuyến nghị)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>Máy chủ đẩy FPS giao diện / 2 (hoặc / 3 với màn hình tần số quét cao), máy khách luôn bật nội suy kép/ba. Tải máy chủ thấp, cần GPU máy khách đủ mạnh.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>Bị động</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>Máy chủ đẩy tối đa FPS giao diện. Máy khách tăng tỉ lệ động theo recv%: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Phù hợp khi máy chủ không chắc đẩy đủ.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute (phương án dự phòng, tự động dùng khi máy chủ quá chậm)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>Server-assisted (khuyến nghị: máy chủ tính chuyển động, nhẹ trên mọi GPU)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>Server-assisted (mặc định cho cài đặt mới): máy chủ tính vector chuyển động từ khung hình gốc trước khi mã hóa và gửi kèm video (khoảng 1–5 Mbps); thiết bị này chỉ dịch chuyển và trộn khung hình nên chạy được trên mọi GPU, kể cả GPU tích hợp. Nếu máy chủ đo thấy việc tính vector không còn vừa ngân sách khung hình, máy chủ sẽ tắt tính năng này và client chuyển mượt sang Generic; sau đó sẽ thử lại. Các cảnh có chuyển động không đáng tin cậy (lia nhanh, nhiều nội dung mới) được lặp lại thay vì dịch chuyển. Biến thể độ trễ thấp ngoại suy từ khung hình mới nhất thay vì chờ khung tiếp theo.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute: shader ước lượng chuyển động và warp trên D3D11/GLES. Độ trễ khoảng 1–2 ms, mở rộng tới 240 fps, chạy trên mọi GPU D3D11 kể cả iGPU. Tự động dùng khi server-assisted không khả dụng hoặc máy chủ quá chậm.
-
-NVIDIA Optical Flow: phần cứng NVOFA chuyên dụng trên Turing trở lên (dòng RTX 20/30/40). Khoảng 5 ms trên card dân dụng, khoảng 13 ms trên Ampere dòng workstation (cấp A1000). Optical flow tăng tốc bằng phần cứng cho kiểu lỗi hình hơi khác Generic ở các cạnh lộ ra (disocclusion).</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>Tỷ lệ nội suy:</translation>
@@ -3113,59 +3109,6 @@ NVIDIA Optical Flow: phần cứng NVOFA chuyên dụng trên Turing trở lên 
         <location filename="../gui/SettingsView.qml" line="2000"/>
         <source>3x</source>
         <translation>3x</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY (GPU tích hợp / đời cũ)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN (chưa phát hiện; khởi động lại ứng dụng để phát hiện)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>(chưa phát hiện)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   Tier phát hiện: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain (FRUC thấp nhất)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = Tạm dừng FRUC (GPU không chạy nổi, chờ 5 phút rồi thử lại)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>Ngưỡng MV cạnh (Edge MV threshold):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>Ngưỡng phát hiện cạnh motion vector của warp shader (đơn vị L² diff).
-Mặc định 8 (= 2.83px L2 diff).
-Giá trị thấp (4): bảo vệ cạnh nhiều hơn, hạn chế mosaic dạng khối, nhưng biên có thể hơi mờ.
-Giá trị cao (12-16): cạnh sắc nét hơn, nhưng biên chuyển động có độ tương phản cao có thể còn sót mosaic.
-Nên dùng giá trị mặc định trước; nếu cạnh khung hình nội suy bị vỡ khối, hãy giảm xuống 4-6.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2282"/>
@@ -3242,6 +3185,11 @@ Nên dùng giá trị mặc định trước; nếu cạnh khung hình nội suy
         <location filename="../gui/SettingsView.qml" line="2265"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>Tự động điều chỉnh tốc độ bit khi stream</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1698"/>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — luôn dùng D3D11VA</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2275"/>
@@ -3426,26 +3374,6 @@ Nổi bật: phong cách bìa tạp chí, tiêu đề cỡ lớn.</translation>
         <translation>không</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — Khoá cứng D3D11VA, dùng được với các engine nội suy khung hình NV-OF</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>Có máy chủ hỗ trợ, độ trễ thấp (ngoại suy; không thêm độ trễ)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>Tự động phân cấp FRUC (Vulkan):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>Runtime tự động tăng/giảm theo 4 bậc (T-1..T2):</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave cần tốc độ bit cao hơn nhiều so với các codec khác và được dành cho LAN có dây. Ở mức %1 Mbps hiện tại, hình ảnh sẽ bị mờ: hãy tăng tốc độ bit lên ít nhất %2 Mbps hoặc sử dụng Tự động.</translation>
@@ -3612,21 +3540,6 @@ Nổi bật: phong cách bìa tạp chí, tiêu đề cỡ lớn.</translation>
         <translation>Tự động phát hiện các kết nối bị chặn (Được khuyến nghị)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>Chất lượng — Chất lượng hình ảnh tốt nhất, tải GPU cao hơn</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>Cân bằng — Khuyến nghị (mặc định)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>Hiệu năng — Độ trễ thấp nhất, phù hợp với iGPU</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>Xuyên NAT (bộ chuyển tín hiệu)</translation>
@@ -3645,15 +3558,6 @@ Nổi bật: phong cách bìa tạp chí, tiêu đề cỡ lớn.</translation>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Ép truyền qua bộ chuyển tiếp (để kiểm tra đường hầm UDP)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>Chất lượng: tìm 8 lân cận + sub-pixel + trộn thích ứng (~12 ms trên iGPU)
-Cân bằng: tìm 8 lân cận + làm mượt theo thời gian (~8 ms trên iGPU)
-Hiệu năng: tìm 4 lân cận + xử lý tối thiểu (~6 ms trên iGPU)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2649"/>

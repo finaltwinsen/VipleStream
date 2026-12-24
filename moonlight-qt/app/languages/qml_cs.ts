@@ -2353,6 +2353,51 @@ Spusťte ji ve VR z headsetu (Steam Frame nebo Meta Quest) pomocí VipleStream. 
         <source>Waiting for video from the host</source>
         <translation>Čekání na video od hostitele</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4851"/>
+        <source>This host does not support frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Tento hostitel nepodporuje interpolaci snímků. Místo toho přijímáte plnou snímkovou frekvenci.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4853"/>
+        <source>This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</source>
+        <translation>Tento hostitel je pro interpolaci snímků příliš starý. Místo toho přijímáte plnou snímkovou frekvenci. Chcete-li ji používat, aktualizujte hostitele.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4855"/>
+        <source>Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.</source>
+        <translation>Interpolace snímků nefunguje s YUV 4:4:4. Chcete-li ji používat, vypněte 4:4:4.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4857"/>
+        <source>Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</source>
+        <translation>Interpolace snímků nefunguje s PyroWave. Místo toho přijímáte plnou snímkovou frekvenci.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4861"/>
+        <source>Frame interpolation is not available on this device. Receiving the full frame rate instead.</source>
+        <translation>Interpolace snímků není na tomto zařízení dostupná. Místo toho přijímáte plnou snímkovou frekvenci.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4864"/>
+        <source>The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</source>
+        <translation>Hostitel neposílá data, která interpolace snímků potřebuje. Místo toho přijímáte plnou snímkovou frekvenci.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4866"/>
+        <source>The host is too busy for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Hostitel je pro interpolaci snímků příliš zaneprázdněný. Místo toho přijímáte plnou snímkovou frekvenci.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4869"/>
+        <source>This device is too slow for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>Toto zařízení je pro interpolaci snímků příliš pomalé. Místo toho přijímáte plnou snímkovou frekvenci.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4871"/>
+        <source>This device cannot keep up. Frame interpolation is off for this session.</source>
+        <translation>Toto zařízení to nestíhá. Interpolace snímků je pro toto spojení vypnutá.</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -2425,40 +2470,6 @@ Spusťte ji ve VR z headsetu (Steam Frame nebo Meta Quest) pomocí VipleStream. 
         <location filename="../gui/SettingsView.qml" line="1640"/>
         <source>Auto (this display)</source>
         <translation>Automaticky (tento displej)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — dekódování a vykreslování přes Vulkan, vestavěná interpolace snímků</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
-
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
-        <translation>Automaticky (doporučeno): odpovídá hwaccel cascade původního Moonlightu, ffmpeg vybere první hardwarový dekodér, který se podaří inicializovat (ve Windows obvykle D3D11VA). Pokud nemáte zvláštní požadavky, zvolte tuto možnost.
-
-Direct3D 11: pevně nastaví D3D11VA, modul interpolace snímků lze zvolit Generic / NV-OF. Nyní se chová stejně jako „Automaticky“, ale je ponechán jako hard-pin pro budoucí „zákaz přepnutí helperu na Vulkan“.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan: dekóduje a vykresluje přes Vulkan a používá vestavěný interpolační modul; interpolace s pomocí hostitele běží také zde. Pokud se stream s tímto rendererem nespustí, přepněte zpět na Auto.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>Interpolace snímků (FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>Vloží interpolovaný snímek mezi každé dva skutečné snímky, čímž zdvojnásobí efektivní výstupní snímkovou frekvenci. Skutečná snímková frekvence serveru se sníží na polovinu (např. nastavení 120 FPS → požadavek 60 FPS → výstup 120 FPS).</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2204"/>
@@ -2816,8 +2827,8 @@ Direct3D 11: pevně nastaví D3D11VA, modul interpolace snímků lze zvolit Gene
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>Zobrazí možnosti pro řešení potíží a testování: renderer a video dekodér, moduly interpolace snímků, experimentální video formáty a přepínače pro testování sítě. Skryté možnosti si ponechají aktuální hodnoty.</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>Zobrazí možnosti pro řešení potíží a testování: renderer a video dekodér, experimentální video formáty a přepínače pro testování sítě. Skryté možnosti si ponechají aktuální hodnoty.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="481"/>
@@ -2866,13 +2877,13 @@ Direct3D 11: pevně nastaví D3D11VA, modul interpolace snímků lze zvolit Gene
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>Poloviční s dopočítávanými mezilehlými snímky</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>Poloviční frekvence s interpolací snímků</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>Automatický režim streamuje plnou frekvencí a při opakovaném zpožďování snímků v síti přepne na poloviční frekvenci bez restartu hry; jakmile je síť opět stabilní, zkusí se vrátit na plnou frekvenci. Poloviční frekvence přenáší každý druhý snímek, zatímco headset stále zobrazuje plnou frekvencí: poloviční síťový provoz a více času na opravu ztracených paketů. Dopočítávané snímky zajišťují plynulejší pohyb, ale u rychlých objektů se mohou vlnit nebo trhat.</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>Automatický režim streamuje plnou frekvencí a při opakovaném zpožďování snímků v síti přepne na poloviční frekvenci bez restartu hry; jakmile je síť opět stabilní, zkusí se vrátit na plnou frekvenci. Poloviční frekvence přenáší každý druhý snímek, zatímco headset stále zobrazuje plnou frekvencí: poloviční síťový provoz a více času na opravu ztracených paketů. Interpolace snímků zajišťuje plynulejší pohyb, ale u rychlých objektů se může vlnit nebo trhat.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="553"/>
@@ -2981,6 +2992,50 @@ Direct3D 11: pevně nastaví D3D11VA, modul interpolace snímků lze zvolit Gene
         <translation>Automaticky: zobrazí se na několik sekund při spuštění streamu nebo při přepnutí na jiný ovladač či klávesnici a také když držíte první klávesy zkratky. Zkratka pro zobrazení nebo skrytí seznamu funguje v každém režimu.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1699"/>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — dekódování a vykreslování přes Vulkan</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
+
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+        <translation>Automaticky (doporučeno): odpovídá hwaccel cascade původního Moonlightu, ffmpeg vybere první hardwarový dekodér, který se podaří inicializovat (ve Windows obvykle D3D11VA). Pokud nemáte zvláštní požadavky, zvolte tuto možnost.
+
+Direct3D 11: vždy použije D3D11VA. Nyní se chová stejně jako „Automaticky“, ale je ponechán jako hard-pin pro budoucí „zákaz přepnutí helperu na Vulkan“.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan: dekóduje a vykresluje přes Vulkan. Pokud se stream s tímto rendererem nespustí, přepněte zpět na Auto.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>Interpolace snímků</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>Hostitel vypočítá pohyb z původních snímků a pošle ho spolu s videem. Toto zařízení ho použije k vložení snímků mezi skutečné, takže pohyb působí plynuleji, aniž by se posílalo více snímků. Funguje na jakékoli grafické kartě.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>Hostitel posílá polovinu vámi nastavené snímkové frekvence: při 120 FPS jich pošle 60 a vy vidíte 120. Pokud to hostitel nedokáže, dostáváte místo toho plnou snímkovou frekvenci.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>Předpovídá další snímek z nejnovějšího, místo aby na něj čekal, takže se nepřidává zpoždění. Rychlý pohyb může vypadat méně čistě.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>Nižší latence (může zobrazovat více artefaktů)</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1679"/>
         <source>Renderer</source>
         <translation>Renderer (vykreslovač)</translation>
@@ -3028,65 +3083,6 @@ Vulkan: vždy přednostně zobrazovat přes Vulkan (libplacebo), při selhání 
 EGL: zachovat původní pořadí, Vulkan se aktivně neupřednostňuje.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>Přidává to malou latenci, s výjimkou enginu s nízkou latencí.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>Renderer Vulkan používá vestavěný mechanismus interpolace (stejně jako Generic). Interpolace s asistencí hostitele funguje také na tomto rendereru. Pro výběr jiného mechanismu přepněte na Direct3D 11.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>Režim interpolace:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>Aktivní (doporučeno)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>Server posílá FPS rozhraní / 2 (nebo / 3 u displejů s vysokou obnovovací frekvencí), klient má interpolaci 2×/3× vždy zapnutou. Nízká zátěž serveru, vyžaduje dostatečně výkonnou GPU klienta.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>Pasivní</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>Server posílá plné FPS rozhraní. Klient dynamicky zvyšuje poměr podle recv%: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Vhodné, když server nemusí vždy stíhat plnou frekvenci.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute (záložní režim – použije se automaticky, když je hostitel příliš pomalý)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>Server-assisted (doporučeno – pohyb počítá hostitel; nenáročné na jakoukoli GPU)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>Server-assisted (výchozí pro nové instalace): hostitel vypočítá vektory pohybu z původních snímků před kódováním a odešle je spolu s videem (přibližně 1–5 Mbps); toto zařízení pouze posouvá a míchá, takže běží na libovolné GPU, včetně integrovaných. Pokud hostitel zjistí, že výpočet vektorů se už nevejde do jeho rozpočtu na snímek, vypne jej a klient plynule přejde na Generic; později to zkusí znovu. Scény, kde je pohyb nespolehlivý (rychlé záběry, hodně nového obsahu), se opakují místo deformace. Varianta s nízkou latencí extrapoluje z nejnovějšího snímku, místo aby čekala na další.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute: shader pro odhad pohybu a deformaci přes D3D11/GLES. Latence přibližně 1–2 ms, škáluje až do 240 fps, běží na každé GPU s D3D11, včetně integrovaných. Použije se automaticky, když server-assisted není k dispozici nebo je hostitel příliš pomalý.
-
-NVIDIA Optical Flow: vyhrazený hardware NVOFA od architektury Turing výše (řada RTX 20/30/40). Přibližně 5 ms na spotřebitelských kartách, přibližně 13 ms na pracovních kartách Ampere (třída A1000). Hardwarově akcelerovaný optický tok dává na hranách odkrytí mírně jiný profil artefaktů než Generic.</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>Poměr interpolace:</translation>
@@ -3108,59 +3104,6 @@ NVIDIA Optical Flow: vyhrazený hardware NVOFA od architektury Turing výše (ř
         <location filename="../gui/SettingsView.qml" line="2000"/>
         <source>3x</source>
         <translation>3x</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY (integrované / starší GPU)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN (nezjištěno; pro zjištění restartujte klienta)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>(zatím nezjištěno)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   Zjištěný tier: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain (nejnižší FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = FRUC pozastaveno (GPU nestíhá, nový pokus za 5 min)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>Práh MV hran (Edge MV threshold):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>Práh detekce hran motion vectorů ve warp shaderu (v jednotkách L² diff).
-Výchozí 8 (= 2.83px L2 diff).
-Nízká hodnota (4): větší ochrana hran, potlačí blokovou mozaiku, ale okraje mohou být rozmazanější.
-Vysoká hodnota (12-16): ostřejší hrany, ale na kontrastních hranicích pohybu může zůstat mozaika.
-Doporučujeme začít výchozí hodnotou; pokud mají interpolované hrany blokový vzhled, snižte na 4-6.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2282"/>
@@ -3237,6 +3180,11 @@ Doporučujeme začít výchozí hodnotou; pokud mají interpolované hrany bloko
         <location filename="../gui/SettingsView.qml" line="2265"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>Automaticky upravovat datový tok během streamování</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1698"/>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — vždy použít D3D11VA</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2275"/>
@@ -3421,26 +3369,6 @@ Výrazný: styl obálky časopisu, nadrozměrné nadpisy.</translation>
         <translation>ne</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — pevně D3D11VA, lze kombinovat s moduly interpolace snímků NV-OF</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>S asistencí serveru, nízká latence (extrapolace; bez přidaného zpoždění)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>Automatické stupně FRUC (Vulkan):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>Za běhu se automaticky posouvá v 4 stupních (T-1..T2):</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave potřebuje mnohem vyšší datový tok než ostatní kodeky a je určen pro kabelovou místní síť. Při aktuálních %1 Mbps bude obraz rozmazaný: zvyšte datový tok alespoň na %2 Mbps, nebo použijte Automaticky.</translation>
@@ -3612,21 +3540,6 @@ Výrazný: styl obálky časopisu, nadrozměrné nadpisy.</translation>
         <translation>Automaticky detekovat zablokovaná připojení (doporučeno)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>Kvalita — Nejlepší obraz, vyšší zátěž GPU</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>Vyvážené — Doporučeno (výchozí)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>Výkon — Nejnižší latence, vhodné pro iGPU</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>Průchod NAT (signální relé)</translation>
@@ -3645,15 +3558,6 @@ Výrazný: styl obálky časopisu, nadrozměrné nadpisy.</translation>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>Vynutit streamování přes relé (pro testování UDP tunelu)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>Kvalita: 8-sousední vyhledávání + sub-pixel + adaptivní směšování (~12 ms na iGPU)
-Vyvážené: 8-sousední vyhledávání + časové vyhlazení (~8 ms na iGPU)
-Výkon: 4-sousední vyhledávání + minimální zpracování (~6 ms na iGPU)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2649"/>

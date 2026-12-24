@@ -2353,6 +2353,51 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <source>Waiting for video from the host</source>
         <translation>ホストからの映像を待っています</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4851"/>
+        <source>This host does not support frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>このホストはフレーム補間に対応していません。代わりにフルフレームレートを受信します。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4853"/>
+        <source>This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</source>
+        <translation>このホストはフレーム補間には古すぎます。代わりにフルフレームレートを受信します。使うにはホストを更新してください。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4855"/>
+        <source>Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.</source>
+        <translation>フレーム補間は YUV 4:4:4 では動作しません。使うには 4:4:4 をオフにしてください。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4857"/>
+        <source>Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</source>
+        <translation>フレーム補間は PyroWave では動作しません。代わりにフルフレームレートを受信します。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4861"/>
+        <source>Frame interpolation is not available on this device. Receiving the full frame rate instead.</source>
+        <translation>このデバイスではフレーム補間を利用できません。代わりにフルフレームレートを受信します。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4864"/>
+        <source>The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</source>
+        <translation>ホストがフレーム補間に必要なデータを送信していません。代わりにフルフレームレートを受信します。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4866"/>
+        <source>The host is too busy for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>ホストが混雑しているためフレーム補間できません。代わりにフルフレームレートを受信します。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4869"/>
+        <source>This device is too slow for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>このデバイスはフレーム補間には遅すぎます。代わりにフルフレームレートを受信します。</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4871"/>
+        <source>This device cannot keep up. Frame interpolation is off for this session.</source>
+        <translation>このデバイスが処理に追いつけません。このセッションではフレーム補間をオフにします。</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -2464,8 +2509,8 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>トラブルシューティングやテスト用のオプションを表示します：レンダラーと動画デコーダー、フレーム補間エンジン、実験的な動画形式、ネットワークテスト用のスイッチ。非表示のオプションも現在の値のまま使われます。</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>トラブルシューティングやテスト用のオプションを表示します：レンダラーと動画デコーダー、実験的な動画形式、ネットワークテスト用のスイッチ。非表示のオプションも現在の値のまま使われます。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="481"/>
@@ -2514,13 +2559,13 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>半分 (中間フレームを合成)</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>フレーム補間で半分のレート</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>自動はフルレートでストリーミングし、ネットワークによるフレーム遅延が続く間はゲームを再起動せずに半分のレートへ切り替え、安定すると再びフルレートを試みます。半分のレートではヘッドセットはフルレートで表示したまま1フレームおきに送信するため、ネットワーク通信量が半分になり、欠落したパケットを修復する余裕が増えます。合成フレームを使うと動きは滑らかに見えますが、速く動く物体で揺れやティアリングが出ることがあります。</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>自動はフルレートでストリーミングし、ネットワークによるフレーム遅延が続く間はゲームを再起動せずに半分のレートへ切り替え、安定すると再びフルレートを試みます。半分のレートではヘッドセットはフルレートで表示したままフレームを交互に送信するため、ネットワーク通信量が半分になり、欠落したパケットを修復する余裕が増えます。フレーム補間を使うと動きは滑らかに見えますが、速く動く物体で揺れやティアリングが出ることがあります。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="553"/>
@@ -2629,6 +2674,50 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <translation>自動: ストリームの開始時、または別のコントローラーやキーボードに切り替えたときに数秒間表示され、ショートカットの最初のキーを押している間も表示されます。リストの表示／非表示のショートカットはすべてのモードで使えます。</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1699"/>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — Vulkan でデコードと描画</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
+
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+        <translation>自動（推奨）: 上流Moonlightのhwaccel cascadeと同じで、ffmpegが最初に初期化できたハードウェアデコーダを選びます（Windowsでは通常D3D11VA）。特に必要がなければこれを選んでください。
+
+Direct3D 11: 常にD3D11VAを使用します。現在の動作は「自動」と同じですが、将来「helperがVulkanに切り替わるのを禁止する」ためのhard-pinとして残しています。</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan: Vulkan でデコードと描画を行います。このレンダラーでストリームが始まらない場合は「自動」に戻してください。</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>フレーム補間</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>ホストが元のフレームから動きを割り出し、映像と一緒に送ります。このデバイスはそれを使って実際のフレームの間にフレームを補うので、より多くのフレームを送ることなく動きがなめらかに見えます。どのグラフィックカードでも動作します。</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>ホストは設定したフレームレートの半分を送ります。120 FPS なら 60 を送り、120 に表示されます。ホストがこれを行えない場合は、代わりにフルフレームレートを受信します。</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>次のフレームを待つのではなく最新のフレームから予測するため、遅延は増えません。速い動きは少し汚れて見えることがあります。</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>低遅延（アーティファクトが増える場合があります）</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="984"/>
         <source>Native</source>
         <translation>ネイティブ</translation>
@@ -2686,65 +2775,6 @@ Vulkan: 常にVulkan（libplacebo）での表示を優先し、失敗した場�
 EGL: 従来の順序を維持し、Vulkanを積極的には優先しません。</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>遅延が少し増えます（低遅延エンジンを除く）。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>Vulkan レンダラーは組み込みの補間エンジンを使用します（Generic と同じ）。ホスト支援による補間もこのレンダラーで動作します。別のエンジンを選択するには Direct3D 11 に切り替えてください。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>補間モード:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>アクティブ（推奨）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>サーバーはUIのfps / 2（高リフレッシュレートのディスプレイでは / 3）で送信し、クライアントは常時dual/triple補間を行います。サーバー負荷は低いですが、クライアントに十分なGPU性能が必要です。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>パッシブ</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>サーバーはUIのfpsで全力送信します。クライアントはrecv%に応じて倍率を動的に上げます: ≥ 70%はパススルー、40-70%は2x、&lt; 40%は3x。サーバーが常にフルで送れるとは限らない場合に適しています。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute（フォールバック: ホストが遅すぎる場合に自動で使用）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>サーバー支援（推奨: ホストが動きを計算。どのGPUでも軽量）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>サーバー支援（新規インストールの既定）: エンコード前に、ホストが元のフレームから動きベクトルを計算し、映像と一緒に送信します（約 1〜5 Mbps）。この端末はずらしと合成のみを行うため、内蔵GPUを含むどのGPUでも動作します。ホストがベクトル計算をフレーム予算内に収められないと判断すると、これをオフにし、クライアントはなめらかに Generic Compute に切り替えます。その後、再試行します。動きが不確かな場面（素早いパン、新しい要素が多い場面）では、歪ませる代わりにフレームを繰り返します。低遅延版は、次のフレームを待たずに最新フレームから外挿します。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute: D3D11/GLES の動き推定とワープシェーダー。遅延は約 1〜2 ms、240 fps までスケールし、iGPU を含むすべての D3D11 GPU で動作します。サーバー支援が使えない場合やホストが遅すぎる場合に自動で使用されます。
-
-NVIDIA Optical Flow: Turing 以降（RTX 20/30/40 シリーズ）の専用 NVOFA ハードウェア。コンシューマー向けカードで約 5 ms、ワークステーション向け Ampere（A1000 クラス）で約 13 ms。ハードウェア加速のオプティカルフローは、オクルージョンの境界で Generic Compute と若干異なるアーティファクトの傾向を示します。</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>補間倍率：</translation>
@@ -2766,59 +2796,6 @@ NVIDIA Optical Flow: Turing 以降（RTX 20/30/40 シリーズ）の専用 NVOFA
         <location filename="../gui/SettingsView.qml" line="2000"/>
         <source>3x</source>
         <translation>3x</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY（内蔵 GPU／旧世代 GPU）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN（未検出。検出するにはクライアントを再起動してください）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>（未検出）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   検出ティア: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain（最低限のFRUC）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = FRUC一時停止（GPUが追いつかない、5分hold後に再試行）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>エッジMVしきい値（Edge MV threshold）:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>warp shaderのmotion vectorエッジ検出しきい値（L² diff単位）。
-デフォルトは8（= 2.83px L2 diff）。
-低い値（4）: エッジ保護が増えブロック状のモザイクを抑えますが、境界がぼやけることがあります。
-高い値（12-16）: エッジがよりシャープになりますが、コントラストの高いmotion boundaryにモザイクが残ることがあります。
-まずはデフォルト値を使い、補間のエッジにブロック感がある場合は4-6に下げることをおすすめします。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
@@ -2907,6 +2884,11 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
         <translation>ストリーミング中にビットレートを自動調整する</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1698"/>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — 常にD3D11VAを使用</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="2275"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>ネットワークでパケットが失われるとビットレートを下げ、回復すると元に戻します。上記のビットレートが最大値です。</translation>
@@ -2979,25 +2961,6 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
         <location filename="../gui/SettingsView.qml" line="2729"/>
         <source>Automatic</source>
         <translation>自動</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — Vulkan でデコードと描画、フレーム補間を内蔵</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
-
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
-        <translation>自動（推奨）: 上流Moonlightのhwaccel cascadeと同じで、ffmpegが最初に初期化できたハードウェアデコーダを選びます（Windowsでは通常D3D11VA）。特に必要がなければこれを選んでください。
-
-Direct3D 11: D3D11VAに明示的に固定し、補間エンジンはGeneric / NV-OFから選べます。現在の動作は「自動」と同じですが、将来「helperがVulkanに切り替わるのを禁止する」ためのhard-pinとして残しています。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan: Vulkan でデコードと描画を行い、内蔵の補間エンジンを使用します。ホスト支援の補間もここで動作します。このレンダラーでストリームが始まらない場合は「自動」に戻してください。</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2881"/>
@@ -3259,21 +3222,6 @@ Direct3D 11: D3D11VAに明示的に固定し、補間エンジンはGeneric / NV
         <translation>自動（このディスプレイ）</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>フレーム補間（FRUC）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>実フレームの間に補間フレームを1枚ずつ挿入し、実質的な出力フレームレートを2倍にします。実際のサーバーのフレームレートは半分になります（例: 120 FPS設定 → 60 FPSを要求 → 120 FPSで出力）。</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow（HWフロー + warp、NVIDIA RTX 20以降）</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2459"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>フレームペーシングは、早く届きすぎたフレームを遅らせることで細かいカクつきを軽減します。V-Syncオフでも動作するため、低遅延を保ちながら不均一なフレーム到着をなめらかにできます。</translation>
@@ -3451,26 +3399,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>いいえ</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — D3D11VAに固定。NV-OFフレーム補間エンジンと併用可</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>サーバー支援・低遅延（外挿；遅延は増えません）</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>FRUC自動ティア（Vulkan）:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>実行時に4段階（T-1..T2）で自動的に上下します:</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="3069"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>注: WindowsのCtrl+Alt+Delなど一部のキーボードショートカットは、VipleStreamを含むどのアプリケーションでもキャプチャできません。</translation>
@@ -3612,21 +3540,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>ブロックされた接続を自動的に検出 (推奨)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>品質 — 最高の画質、GPU 負荷が高い</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>バランス — 推奨 (デフォルト)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>パフォーマンス — 最低遅延、iGPU に適合</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT 越え (シグナリングリレー)</translation>
@@ -3645,15 +3558,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>中継経由の配信を強制 (UDP トンネル検証用)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>品質: 8 近傍探索 + サブピクセル + 適応的ブレンド (iGPU で ~12 ms)
-バランス: 8 近傍探索 + 時間的スムージング (iGPU で ~8 ms)
-パフォーマンス: 4 近傍探索 + 最小限の処理 (iGPU で ~6 ms)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2649"/>

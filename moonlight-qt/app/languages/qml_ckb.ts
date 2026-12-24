@@ -2353,6 +2353,51 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <source>Waiting for video from the host</source>
         <translation>چاوەڕوانیی ڤیدیۆ لە هۆستەوە</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4851"/>
+        <source>This host does not support frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>ئەم خانەخوێ پشتگیری دروستکردنی فرەیمی نێوان ناکات. لە جیاتی ئەوە ڕێژەی تەواوی فرەیم وەردەگریت.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4853"/>
+        <source>This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</source>
+        <translation>ئەم خانەخوێ بۆ دروستکردنی فرەیمی نێوان زۆر کۆنە. لە جیاتی ئەوە ڕێژەی تەواوی فرەیم وەردەگریت. بۆ بەکارهێنانی، خانەخوێ نوێ بکەرەوە.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4855"/>
+        <source>Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.</source>
+        <translation>دروستکردنی فرەیمی نێوان لەگەڵ YUV 4:4:4 کار ناکات. بۆ بەکارهێنانی 4:4:4 بکوژێنەوە.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4857"/>
+        <source>Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</source>
+        <translation>دروستکردنی فرەیمی نێوان لەگەڵ PyroWave کار ناکات. لە جیاتی ئەوە ڕێژەی تەواوی فرەیم وەردەگریت.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4861"/>
+        <source>Frame interpolation is not available on this device. Receiving the full frame rate instead.</source>
+        <translation>دروستکردنی فرەیمی نێوان لەسەر ئەم ئامێرە بەردەست نییە. لە جیاتی ئەوە ڕێژەی تەواوی فرەیم وەردەگریت.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4864"/>
+        <source>The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</source>
+        <translation>خانەخوێ ئەو داتایە نانێرێت کە دروستکردنی فرەیمی نێوان پێویستی پێیەتی. لە جیاتی ئەوە ڕێژەی تەواوی فرەیم وەردەگریت.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4866"/>
+        <source>The host is too busy for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>خانەخوێ زۆر سەرقاڵە بۆ دروستکردنی فرەیمی نێوان. لە جیاتی ئەوە ڕێژەی تەواوی فرەیم وەردەگریت.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4869"/>
+        <source>This device is too slow for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>ئەم ئامێرە بۆ دروستکردنی فرەیمی نێوان زۆر خاوە. لە جیاتی ئەوە ڕێژەی تەواوی فرەیم وەردەگریت.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4871"/>
+        <source>This device cannot keep up. Frame interpolation is off for this session.</source>
+        <translation>ئەم ئامێرە ناتوانێت خۆی بگەیەنێت. دروستکردنی فرەیمی نێوان بۆ ئەم دانیشتنە ناچالاکە.</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -2438,40 +2483,6 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <translation>خۆکار (ئەم شاشەیە)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — کۆدکردنەوە و نیشاندان بە Vulkan، لەگەڵ تێکەڵکردنی فرەیمی ناوخۆیی</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
-
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
-        <translation>خۆکار (پێشنیازکراو): هاوشێوەی hwaccel cascade ی Moonlight ی سەرچاوەیە؛ ffmpeg یەکەم دیکۆدەری ڕەقەکاڵا هەڵدەبژێرێت کە بتوانێت init بکات (لە Windows زۆرجار = D3D11VA). ئەگەر پێداویستیی تایبەتت نییە، ئەمە هەڵبژێرە.
-
-Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری دروستکردنی فرەیم دەتوانرێت لە نێوان Generic / NV-OF هەڵبژێردرێت. ئێستا هەمان ڕەفتاری «خۆکار»ی هەیە، بەڵام وەک جێگیرکردنێکی توند بۆ داهاتوو هێڵراوەتەوە بۆ «ڕێگری لە گۆڕینی helper بۆ Vulkan».</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan: بە Vulkan کۆد دەکاتەوە و نیشان دەدات و بزوێنەری تێکەڵکردنی ناوخۆیی بەکاردەهێنێت؛ تێکەڵکردن بە یارمەتی خانەخوێش لێرە کاردەکات. ئەگەر ستریم بەم نیشاندەرە دەست پێ نەکرد، بگەڕێوە بۆ خۆکار.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>دروستکردنی فرەیمی نێوان (FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>فرەیمێکی دروستکراو لە نێوان هەر دوو فرەیمی ڕاستەقینەدا دادەنێت، بەمەش ڕێژەی فرەیمی دەرچوو دوو هێندە دەبێت. ڕێژەی فرەیمی ڕاستەقینەی سێرڤەر نیوە دەبێت (بۆ نموونە ڕێکخستنی 120 FPS → داواکردنی 60 FPS → دەرچوونی 120 FPS).</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow (HW flow + warp؛ NVIDIA RTX 20+)</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2204"/>
         <source>Video bitrate:</source>
         <translation>بیت‌ڕەیتی ڤیدیۆ:</translation>
@@ -2509,8 +2520,8 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>هەڵبژاردەکانی چارەسەری کێشە و تاقیکردنەوە پیشان دەدات: ڕێندەرەر و دیکۆدەری ڤیدیۆ، بزوێنەرەکانی دروستکردنی وێنەی نێوان، فۆرماتە تاقیکارییەکانی ڤیدیۆ و سویچەکانی تاقیکردنەوەی تۆڕ. هەڵبژاردە شاردراوەکان بەهای ئێستایان دەپارێزن.</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>هەڵبژاردەکانی چارەسەری کێشە و تاقیکردنەوە پیشان دەدات: ڕێندەرەر و دیکۆدەری ڤیدیۆ، فۆرماتە تاقیکارییەکانی ڤیدیۆ و سویچەکانی تاقیکردنەوەی تۆڕ. هەڵبژاردە شاردراوەکان بەهای ئێستایان دەپارێزن.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="628"/>
@@ -2597,6 +2608,11 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
         <translation>ڕێکخستنی خۆکاری بیت‌ڕەیت لە کاتی پەخشکردن</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1698"/>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — هەمیشە D3D11VA بەکاردەهێنێت</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="481"/>
         <source>Sharper where you look (foveated streaming)</source>
         <translation>تیژتر لەو شوێنەی سەیری دەکەیت (پەخشی foveated)</translation>
@@ -2643,13 +2659,13 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>نیوە لەگەڵ فرەیمە دروستکراوەکانی نێوان</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>نیوە ڕێژە لەگەڵ دروستکردنی فرەیمی نێوان</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>دۆخی خۆکار بە ڕێژەی تەواو پەخش دەکات و کاتێک تۆڕەکە بەردەوام فرەیمەکان دوادەخات بەبێ دووبارە دەستپێکردنەوەی یارییەکە دەگۆڕێت بۆ نیوەی ڕێژە، پاشان کە جێگیر بوو دووبارە ڕێژەی تەواو تاقی دەکاتەوە. نیوەی ڕێژە فرەیمێک نا فرەیمێک پەخش دەکات لە کاتێکدا هێدسێتەکە هێشتا بە ڕێژەی تەواو نیشان دەدات: هاتوچۆی تۆڕ نیوە دەبێت و کاتی زیاتر دەبێت بۆ چاککردنەوەی پاکێتە ونبووەکان. فرەیمە دروستکراوەکان جووڵە نەرمتر نیشان دەدەن بەڵام لەسەر شتە خێراکان لەوانەیە بلەرزن یان بدڕێن.</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>دۆخی خۆکار بە ڕێژەی تەواو پەخش دەکات و کاتێک تۆڕەکە بەردەوام فرەیمەکان دوادەخات بەبێ دووبارە دەستپێکردنەوەی یارییەکە دەگۆڕێت بۆ نیوەی ڕێژە، پاشان کە جێگیر بوو دووبارە ڕێژەی تەواو تاقی دەکاتەوە. نیوەی ڕێژە فرەیمێک نا فرەیمێک پەخش دەکات لە کاتێکدا هێدسێتەکە هێشتا بە ڕێژەی تەواو نیشان دەدات: هاتوچۆی تۆڕ نیوە دەبێت و کاتی زیاتر دەبێت بۆ چاککردنەوەی پاکێتە ونبووەکان. دروستکردنی فرەیمی نێوان جووڵە نەرمتر نیشان دەدات بەڵام لەسەر شتە خێراکان لەوانەیە بلەرزن یان بدڕێن.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="553"/>
@@ -2773,14 +2789,48 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
         <translation>خۆکار: کاتێک پەخش دەست پێدەکات یان دەگۆڕێیت بۆ کۆنترۆڵەرێکی تر یان تەختەکلیل، و هەروەها کاتێک یەکەم کلیلەکانی کورتبڕێک دەگریت، بۆ چەند چرکەیەک پیشان دەدرێت. کورتبڕی پیشاندان یان شاردنەوەی لیستەکە لە هەموو دۆخەکاندا کاردەکات.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>ئەمە کەمێک دواکەوتن زیاد دەکات، جگە لە بزوێنەری دواکەوتنی کەم.</translation>
+        <location filename="../gui/SettingsView.qml" line="1699"/>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — کۆدکردنەوە و نیشاندان بە Vulkan</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>یارمەتی سێرڤەر، دواکەوتنی کەم (دەرئەنجامکردن؛ هیچ دواکەوتنی زیادە نییە)</translation>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
+
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+        <translation>خۆکار (پێشنیازکراو): هاوشێوەی hwaccel cascade ی Moonlight ی سەرچاوەیە؛ ffmpeg یەکەم دیکۆدەری ڕەقەکاڵا هەڵدەبژێرێت کە بتوانێت init بکات (لە Windows زۆرجار = D3D11VA). ئەگەر پێداویستیی تایبەتت نییە، ئەمە هەڵبژێرە.
+
+Direct3D 11: هەمیشە D3D11VA بەکاردەهێنێت. ئێستا هەمان ڕەفتاری «خۆکار»ی هەیە، بەڵام وەک جێگیرکردنێکی توند بۆ داهاتوو هێڵراوەتەوە بۆ «ڕێگری لە گۆڕینی helper بۆ Vulkan».</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan: بە Vulkan کۆد دەکاتەوە و نیشان دەدات. ئەگەر ستریم بەم نیشاندەرە دەست پێ نەکرد، بگەڕێوە بۆ خۆکار.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>دروستکردنی فرەیمی نێوان</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>خانەخوێ جووڵە لە فرەیمە ڕەسەنەکانەوە دەریدەهێنێت و لەگەڵ ڤیدیۆکە دەینێرێت. ئەم ئامێرە بەکاردەهێنێت بۆ زیادکردنی فرەیم لە نێوان فرەیمە ڕاستەقینەکان، بۆیە جووڵە نەرمتر دەردەکەوێت بەبێ ناردنی فرەیمی زیاتر. لەسەر هەر کارتی گرافیکێک کاردەکات.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>خانەخوێ نیوەی ڕێژەی ئەو فرەیمە دەنێرێت کە دیاریت کردووە: بە 120 FPS، 60 دەنێرێت و 120 دەبینی. ئەگەر خانەخوێ نەتوانێت ئەمە بکات، لە جیاتی ئەوە ڕێژەی تەواوی فرەیم وەردەگریت.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>فرەیمی داهاتوو لە نوێترین فرەیمەوە پێشبینی دەکات لە جیاتی چاوەڕوانکردنی، بۆیە هیچ دواکەوتنێک زیاد نابێت. جووڵەی خێرا لەوانەیە کەمتر خاوێن دەربکەوێت.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>دواکەوتنی کەمتر (لەوانەیە هەڵەدەرکەوتنی زیاتر نیشان بدات)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
@@ -2875,21 +2925,6 @@ Direct3D 11: بە ڕوونی D3D11VA جێگیر دەکات؛ بزوێنەری د
         <location filename="../gui/SettingsView.qml" line="2729"/>
         <source>Automatic</source>
         <translation>خۆکار</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — D3D11VA جێگیر دەکات، دەتوانرێت لەگەڵ بزوێنەرەکانی دروستکردنی فرەیمی NV-OF بەکاربێت</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>پلەبەندیی خۆکاری FRUC (Vulkan):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>لە کاتی کارکردندا خۆکارانە بە درێژایی 4 پلە (T-1..T2) بەرز و نزم دەبێتەوە:</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2881"/>
@@ -3204,60 +3239,6 @@ Vulkan: هەمیشە یەکەمجار Vulkan (libplacebo) بەکاردەهێنێ
 EGL: ڕیزبەندیی ئەسڵی دەهێڵێتەوە و Vulkan پێش ناخات.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>ڕەندەرکەری Vulkan بزوێنەری ناوخۆیی هاوپێچکردن بەکاردەهێنێت (وەک Generic). هاوپێچکردنی یارمەتیدراو لەلایەن هاستەوە لەسەر ئەم ڕەندەرکەرەش کار دەکات. بڕۆ بۆ سەر Direct3D 11 بۆ هەڵبژاردنی بزوێنەرێکی جیاواز.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>دۆخی دروستکردنی فرەیم:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>چالاک (پێشنیازکراو)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>سێرڤەر UI fps / 2 دەنێرێت (یان / 3 بۆ شاشەی نوێبوونەوەی بەرز)، کڕیار هەمیشە دوو/سێ هێندە فرەیم دروست دەکات. باری سێرڤەر کەمە، بەڵام GPU ی بەهێزی کڕیار پێویستە.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>ناچالاک</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>سێرڤەر UI fps بە تەواوی دەنێرێت. کڕیار بەپێی recv% ڕێژە بە شێوەی گۆڕاو بەرز دەکاتەوە: ≥ 70% تێپەڕاندن، 40-70% 2x، &lt; 40% 3x. گونجاوە کاتێک سێرڤەر هەمیشە ناتوانێت بە تەواوی بنێرێت.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute (جێگرەوە، خۆکارانە بەکاردێت کاتێک هۆست زۆر خاوە)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>Server-assisted (پێشنیارکراو: جوڵە لەلایەن هۆستەوە هەژمار دەکرێت، لەسەر هەموو GPUـیەک سوکە)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>Server-assisted (بنەڕەت بۆ دامەزراندنی نوێ): هۆست ڤێکتەری جوڵە لە فرێمە ڕەسەنەکان دەژمێرێت پێش ئەنکۆدکردن و لەگەڵ ڤیدیۆ دەینێرێت (نزیکەی 1–5 Mbps)؛ ئەم ئامێرە تەنها فرێمەکان دەگوێزێتەوە و تێکەڵ دەکات، بۆیە لەسەر هەموو GPUـیەک کار دەکات، تەنانەت GPUی ناوخۆیی. ئەگەر هۆست پێوانی کرد کە ژمێرینی ڤێکتەرەکان دیتر لە بودجەی فرێمەکەی ناگونجێت، ئەوە کوژاوە دەکات و کلاینت بە نەرمی دەگەڕێتەوە بۆ Generic؛ دواتر دووبارە هەوڵ دەدات. لە دیمەنەکانی جوڵەی نەپاڵێوراودا (وەک لێدانی خێرا، ناوەڕۆکی نوێی زۆر) فرێمەکان دووبارە پیشان دەدرێنەوە لە جیاتی گواستنەوە. وەشانی تاخیری نزم لە نوێترین فرێمەوە پێشبینی دەکات، نەک چاوەڕێی فرێمی داهاتوو بکات.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute: شەیدەری مەودای جوڵە و warp لەسەر D3D11/GLES. تاخیری نزیکەی 1–2 ms، دەگاتە 240 fps، لەسەر هەموو GPUـی D3D11 کار دەکات، تەنانەت iGPU. خۆکارانە بەکاردێت کاتێک server-assisted بەردەست نییە یان هۆست زۆر خاوە.
-
-NVIDIA Optical Flow: هاردوێری NVOFA تایبەت لەسەر Turing و نوێتر (زنجیرەی RTX 20/30/40). نزیکەی 5 ms لەسەر کارتە باوەکان، نزیکەی 13 ms لەسەر Ampereی ستەیشنی کار (ئاستی A1000). optical flowـی خێراکراو بە هاردوێر شێوازێکی جیاوازی کەمێک لە Generic دەدات لە لێوارەکانی دەرکەوتنی پشت (disocclusion).</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>ڕێژەی هاوپێچکردن:</translation>
@@ -3279,59 +3260,6 @@ NVIDIA Optical Flow: هاردوێری NVOFA تایبەت لەسەر Turing و ن
         <location filename="../gui/SettingsView.qml" line="2000"/>
         <source>3x</source>
         <translation>3x</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY (GPUی ناوخۆیی / کۆنتر)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN (نەدۆزرایەوە؛ کلاینتەکە دووبارە دەستپێبکەرەوە بۆ دۆزینەوە)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>(هێشتا نەدۆزراوەتەوە)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   پلەی دۆزراوە: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain (نزمترین FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = FRUC ڕاگیراوە (GPU توانای نییە، 5 خولەک چاوەڕێ دەکات و دووبارە هەوڵ دەداتەوە)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>سنووری MV ی لێوار (Edge MV threshold):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>سنووری دۆزینەوەی لێواری motion vector لە warp shader دا (یەکەی L² diff).
-بنەڕەت 8 (= 2.83px L2 diff).
-بەهای نزم (4): پاراستنی زیاتری لێوار، mosaic ی چوارگۆشەیی کەم دەکاتەوە، بەڵام لێوارەکان لەوانەیە تەڵخ بن.
-بەهای بەرز (12-16): لێوارەکان تیژترن، بەڵام لە سنوورە جووڵاوە دژبەرییە بەرزەکاندا لەوانەیە mosaic بمێنێتەوە.
-سەرەتا بەهای بنەڕەتی بەکاربهێنە؛ ئەگەر لێوارەکانی فرەیمی دروستکراو چوارگۆشەیی دەرکەوتن، دایبەزێنە بۆ 4-6.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2282"/>
@@ -3597,21 +3525,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>دۆزینەوەی خۆکاری پەیوەندییە بلۆککراوەکان (پێشنیازکراو)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>کوالیتی — باشترین کوالیتی بینراو، باری زۆرتر لەسەر GPU</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>ڕێکخراو — پێشنیازکراو (بنەڕەتی)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>کارایی — کەمترین دواکەوتن، گونجاو بۆ iGPU</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>پەڕینەوەی NAT (ڕیلی ئامراز)</translation>
@@ -3630,15 +3543,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>بە زۆرەملێ لە ڕێی ڕیلی (بۆ تاقیکردنەوەی تونێلی UDP)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>کوالیتی: گەڕانی 8-دراوسێ + ژێر-پیکسێڵ + تێکەڵکردنی گونجاو (~12 ms لەسەر iGPU)
-ڕێکخراو: گەڕانی 8-دراوسێ + هێواشکردنەوەی کاتیی (~8 ms لەسەر iGPU)
-کارایی: گەڕانی 4-دراوسێ + پرۆسێسی کەمترین (~6 ms لەسەر iGPU)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2459"/>

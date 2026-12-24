@@ -2353,6 +2353,51 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <source>Waiting for video from the host</source>
         <translation>ממתין לווידאו מהמחשב המארח</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4851"/>
+        <source>This host does not support frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>המארח הזה לא תומך בשילוב פריימים. במקום זאת מתקבל קצב הפריימים המלא.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4853"/>
+        <source>This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</source>
+        <translation>המארח הזה ישן מדי לשילוב פריימים. במקום זאת מתקבל קצב הפריימים המלא. עדכנו את המארח כדי להשתמש בו.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4855"/>
+        <source>Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.</source>
+        <translation>שילוב פריימים לא עובד עם YUV 4:4:4. כבו את 4:4:4 כדי להשתמש בו.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4857"/>
+        <source>Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</source>
+        <translation>שילוב פריימים לא עובד עם PyroWave. במקום זאת מתקבל קצב הפריימים המלא.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4861"/>
+        <source>Frame interpolation is not available on this device. Receiving the full frame rate instead.</source>
+        <translation>שילוב פריימים לא זמין במכשיר הזה. במקום זאת מתקבל קצב הפריימים המלא.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4864"/>
+        <source>The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</source>
+        <translation>המארח לא שולח את הנתונים ששילוב פריימים צריך. במקום זאת מתקבל קצב הפריימים המלא.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4866"/>
+        <source>The host is too busy for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>המארח עמוס מדי לשילוב פריימים. במקום זאת מתקבל קצב הפריימים המלא.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4869"/>
+        <source>This device is too slow for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>המכשיר הזה איטי מדי לשילוב פריימים. במקום זאת מתקבל קצב הפריימים המלא.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4871"/>
+        <source>This device cannot keep up. Frame interpolation is off for this session.</source>
+        <translation>המכשיר הזה לא מצליח לעמוד בקצב. שילוב פריימים כבוי להפעלה הזו.</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -2425,40 +2470,6 @@ Start it in VR from a headset (Steam Frame or Meta Quest) with VipleStream. If y
         <location filename="../gui/SettingsView.qml" line="1640"/>
         <source>Auto (this display)</source>
         <translation>אוטומטי (תצוגה זו)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — פענוח ועיבוד באמצעות Vulkan, אינטרפולציית פריימים מובנית</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
-
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
-        <translation>אוטומטי (מומלץ): זהה ל-hwaccel cascade של Moonlight המקורי; ffmpeg בוחר את מפענח החומרה הראשון שמצליח לאתחל (ב-Windows בדרך כלל D3D11VA). אם אין צורך מיוחד, בחרו באפשרות זו.
-
-Direct3D 11: נועל במפורש את D3D11VA; מנוע שילוב הפריימים יכול להיות Generic / NV-OF. ההתנהגות כרגע זהה ל&quot;אוטומטי&quot;, אבל האפשרות נשמרת כנעילה קשיחה שבעתיד תמנע מעבר ל-Vulkan.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan: מפענח ומעבד באמצעות Vulkan ומשתמש במנוע האינטרפולציה המובנה; גם אינטרפולציה בסיוע המארח פועלת כאן. אם הזרם לא מתחיל עם מעבד זה, חזרו לאוטומטי.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>שילוב פריימים (FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>מוסיף פריים משולב בין כל שני פריימים אמיתיים, ומכפיל את קצב הפריימים האפקטיבי. קצב הפריימים בפועל מהשרת מוקטן בחצי (לדוגמה הגדרה של 120 FPS ← בקשה של 60 FPS ← פלט של 120 FPS).</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow (זרימה בחומרה + warp; NVIDIA RTX 20 ומעלה)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2204"/>
@@ -2816,8 +2827,8 @@ Direct3D 11: נועל במפורש את D3D11VA; מנוע שילוב הפריי�
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>מציג אפשרויות לפתרון בעיות ולבדיקות: מעבד תצוגה ומפענח וידאו, מנועי אינטרפולציית פריימים, פורמטי וידאו ניסיוניים ומתגים לבדיקות רשת. אפשרויות מוסתרות שומרות על הערכים הנוכחיים שלהן.</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>מציג אפשרויות לפתרון בעיות ולבדיקות: מעבד תצוגה ומפענח וידאו, פורמטי וידאו ניסיוניים ומתגים לבדיקות רשת. אפשרויות מוסתרות שומרות על הערכים הנוכחיים שלהן.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="481"/>
@@ -2866,13 +2877,13 @@ Direct3D 11: נועל במפורש את D3D11VA; מנוע שילוב הפריי�
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>חצי עם פריימים מסונתזים ביניהם</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>חצי קצב עם שילוב פריימים</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>מצב אוטומטי מזרים בקצב מלא ועובר לחצי קצב בלי להפעיל מחדש את המשחק כל עוד הרשת מעכבת פריימים, ואז מנסה שוב קצב מלא כשהיא מתייצבת. חצי קצב מזרים כל פריים שני בעוד שהמשקפיים עדיין מציגים בקצב מלא: חצי מתעבורת הרשת ויותר זמן לתקן מנות שאבדו. פריימים מסונתזים גורמים לתנועה להיראות חלקה יותר, אך עלולים להתנודד או להיקרע בעצמים מהירים.</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>מצב אוטומטי מזרים בקצב מלא ועובר לחצי קצב בלי להפעיל מחדש את המשחק כל עוד הרשת מעכבת פריימים, ואז מנסה שוב קצב מלא כשהיא מתייצבת. חצי קצב מזרים כל פריים שני בעוד שהמשקפיים עדיין מציגים בקצב מלא: חצי מתעבורת הרשת ויותר זמן לתקן מנות שאבדו. שילוב פריימים גורם לתנועה להיראות חלקה יותר, אך עלול להתנודד או להיקרע בעצמים מהירים.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="553"/>
@@ -2981,6 +2992,50 @@ Direct3D 11: נועל במפורש את D3D11VA; מנוע שילוב הפריי�
         <translation>אוטומטי: מוצג למספר שניות כשההזרמה מתחילה או כשעוברים לבקר אחר או למקלדת, ובזמן שמחזיקים את המקשים הראשונים של קיצור. הקיצור להצגה או הסתרה של הרשימה פועל בכל מצב.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1699"/>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — פענוח ועיבוד באמצעות Vulkan</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
+
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+        <translation>אוטומטי (מומלץ): זהה ל-hwaccel cascade של Moonlight המקורי; ffmpeg בוחר את מפענח החומרה הראשון שמצליח לאתחל (ב-Windows בדרך כלל D3D11VA). אם אין צורך מיוחד, בחרו באפשרות זו.
+
+Direct3D 11: תמיד משתמש ב-D3D11VA. ההתנהגות כרגע זהה ל"אוטומטי", אבל האפשרות נשמרת כנעילה קשיחה שבעתיד תמנע מעבר ל-Vulkan.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan: מפענח ומעבד באמצעות Vulkan. אם הזרם לא מתחיל עם מעבד זה, חזרו לאוטומטי.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>שילוב פריימים</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>המארח מחשב את התנועה מהפריימים המקוריים ושולח אותה עם הווידאו. המכשיר הזה משתמש בה כדי להוסיף פריימים בין הפריימים האמיתיים, כך שהתנועה נראית חלקה יותר בלי לשלוח יותר פריימים. עובד עם כל כרטיס גרפי.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>המארח שולח חצי מקצב הפריימים שהגדרתם: עם 120 FPS הוא שולח 60 ואתם רואים 120. אם המארח לא יכול לעשות זאת, מתקבל במקום זאת קצב הפריימים המלא.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>חוזה את הפריים הבא מהפריים החדש ביותר במקום להמתין לו, כך שלא מתווספת השהיה. תנועה מהירה עשויה להיראות פחות נקייה.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>השהיה נמוכה יותר (עשוי להציג יותר פגמים)</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="1679"/>
         <source>Renderer</source>
         <translation>מעבד תצוגה (Renderer)</translation>
@@ -3028,65 +3083,6 @@ Vulkan: תמיד מעדיף הצגה דרך Vulkan (libplacebo), ובמקרה כ
 EGL: שומר על הסדר המקורי ואינו מעדיף את Vulkan.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>הדבר מוסיף מעט השהיה, מלבד במנוע בעל ההשהיה הנמוכה.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>הרנדרר של Vulkan משתמש במנוע האינטרפולציה המובנה (כמו Generic). אינטרפולציה בסיוע המארח פועלת גם ברנדרר זה. יש לעבור אל Direct3D 11 כדי לבחור מנוע אחר.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>מצב שילוב פריימים:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>אקטיבי (מומלץ)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>השרת שולח FPS של הממשק / 2 (או / 3 בתצוגות בקצב רענון גבוה), והלקוח משלב תמיד פי 2 / פי 3. עומס נמוך על השרת, אך דורש GPU חזק בצד הלקוח.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>פסיבי</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>השרת שולח את מלוא ה-FPS של הממשק. הלקוח מעלה את היחס באופן דינמי לפי recv%: ‏≥ 70% ללא שילוב, 40-70% פי 2, ‏&lt; 40% פי 3. מתאים כשהשרת לא תמיד מצליח לשלוח בקצב מלא.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute (גיבוי – נבחר אוטומטית כשהמחשב המארח איטי מדי)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>Server-assisted (מומלץ – המחשב המארח מחשב את התנועה; קל על כל כרטיס מסך)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>Server-assisted (ברירת המחדל להתקנות חדשות): המחשב המארח מחשב וקטורי תנועה מהפריימים המקוריים לפני הקידוד ושולח אותם יחד עם הווידאו (כ-1 עד 5 Mbps); מכשיר זה רק מזיז ומערבב, ולכן הוא פועל על כל כרטיס מסך, כולל מעובדים משולבים. אם המחשב המארח מודד שחישוב הווקטורים כבר אינו נכנס בתקציב הפריים שלו, הוא מכבה אותו והלקוח עובר בצורה חלקה ל-Generic Compute; הוא ינסה שוב מאוחר יותר. סצנות שבהן התנועה אינה אמינה (תנועות מהירות, הרבה תוכן חדש) חוזרות במקום להתעוות. הגרסה בעלת ההשהיה הנמוכה מחשבת מהפריים החדש ביותר במקום לחכות לבא אחריו.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute: הערכת תנועה ו-shader עיוות ב-D3D11/GLES. כ-1 עד 2 ms השהיה, מתאים עד 240 fps, פועל על כל כרטיס D3D11 כולל מעובדים משולבים. נבחר אוטומטית כש-Server-assisted אינו זמין או שהמחשב המארח איטי מדי.
-
-NVIDIA Optical Flow: חומרה ייעודית NVOFA ב-Turing ומעלה (סדרות RTX 20/30/40). כ-5 ms בכרטיסים לצרכן, כ-13 ms ב-Ampere של תחנות עבודה (רמת A1000). זרם אופטי מואץ בחומרה נותן פרופיל ארטיפקטים שונה במעט מ-Generic Compute בקצוות של חשיפה.</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>יחס אינטרפולציה:</translation>
@@ -3108,59 +3104,6 @@ NVIDIA Optical Flow: חומרה ייעודית NVOFA ב-Turing ומעלה (סד�
         <location filename="../gui/SettingsView.qml" line="2000"/>
         <source>3x</source>
         <translation>3x</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY (מעבדים גרפיים משולבים / ישנים)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN (לא זוהה; הפעילו מחדש את הלקוח כדי לזהות)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>(טרם זוהה)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   רמה שזוהתה: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain (FRUC מינימלי)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = FRUC מושהה (ה-GPU לא עומד בעומס, ניסיון חוזר אחרי 5 דקות)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>סף MV בקצוות (Edge MV threshold):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>סף זיהוי הקצוות של וקטורי התנועה ב-warp shader (ביחידות הפרש L²).
-ברירת מחדל 8 (= הפרש L2 של 2.83px).
-ערך נמוך (4): יותר הגנה על קצוות, מדכא מוזאיקת ריבועים, אך הגבולות עלולים להיטשטש.
-ערך גבוה (12-16): קצוות חדים יותר, אך בגבולות תנועה בניגודיות גבוהה עלולה להישאר מוזאיקה.
-מומלץ להתחיל בברירת המחדל; אם יש ריבועים בקצוות הפריימים המשולבים, הורידו ל-4-6.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2282"/>
@@ -3237,6 +3180,11 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
         <location filename="../gui/SettingsView.qml" line="2265"/>
         <source>Adjust bitrate automatically while streaming</source>
         <translation>התאמה אוטומטית של קצב הסיביות במהלך ההזרמה</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1698"/>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — תמיד להשתמש ב-D3D11VA</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2275"/>
@@ -3421,26 +3369,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>לא</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — נועל את D3D11VA, ניתן לשלב עם מנועי שילוב הפריימים NV-OF</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>בעזרת השרת, השהיה נמוכה (אקסטרפולציה; בלי השהיה נוספת)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>דירוג אוטומטי של FRUC (Vulkan):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>בזמן ריצה עולה ויורד אוטומטית לאורך 4 רמות (T-1..T2):</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
         <source>PyroWave needs a much higher bitrate than other codecs and is meant for a wired LAN. At the current %1 Mbps the picture will be blurry: raise the bitrate to at least %2 Mbps, or use Automatic.</source>
         <translation>PyroWave זקוק לקצב סיביות גבוה בהרבה משל קודקים אחרים ומיועד לרשת מקומית קווית. בקצב הנוכחי של %1 Mbps התמונה תהיה מטושטשת: העלו את קצב הסיביות ל-%2 Mbps לפחות, או השתמשו באוטומטי.</translation>
@@ -3612,21 +3540,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>זיהוי אוטומטי של חיבורים חסומים (מומלץ)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>איכות — האיכות הויזואלית הטובה ביותר, עומס GPU גבוה</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>מאוזן — מומלץ (ברירת מחדל)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>ביצועים — השהיה הנמוכה ביותר, מתאים ל-iGPU</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>חצית NAT (ממסר איתות)</translation>
@@ -3645,15 +3558,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>כפה הזרמה דרך ממסר (לבדיקת מנהרת UDP)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>איכות: חיפוש 8 שכנים + תת-פיקסל + מיזוג אדפטיבי (~12 מ&quot;ש ב-iGPU)
-מאוזן: חיפוש 8 שכנים + החלקה זמנית (~8 מ&quot;ש ב-iGPU)
-ביצועים: חיפוש 4 שכנים + עיבוד מינימלי (~6 מ&quot;ש ב-iGPU)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2649"/>

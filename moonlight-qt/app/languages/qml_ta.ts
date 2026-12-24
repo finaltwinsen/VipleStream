@@ -2353,6 +2353,51 @@ VipleStream மூலம் ஹெட்செட்டிலிருந்த�
         <source>Waiting for video from the host</source>
         <translation>புரவலனிடமிருந்து வீடியோவுக்காகக் காத்திருக்கிறது</translation>
     </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4851"/>
+        <source>This host does not support frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>இந்த ஹோஸ்ட் பிரேம் இடைச்செருகலை ஆதரிக்கவில்லை. அதற்கு பதிலாக முழு பிரேம் வீதம் பெறப்படுகிறது.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4853"/>
+        <source>This host is too old for frame interpolation. Receiving the full frame rate instead. Update the host to use it.</source>
+        <translation>இந்த ஹோஸ்ட் பிரேம் இடைச்செருகலுக்கு மிகவும் பழையது. அதற்கு பதிலாக முழு பிரேம் வீதம் பெறப்படுகிறது. இதைப் பயன்படுத்த ஹோஸ்டைப் புதுப்பிக்கவும்.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4855"/>
+        <source>Frame interpolation does not work with YUV 4:4:4. Turn off 4:4:4 to use it.</source>
+        <translation>பிரேம் இடைச்செருகல் YUV 4:4:4 உடன் வேலை செய்யாது. இதைப் பயன்படுத்த 4:4:4-ஐ அணைக்கவும்.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4857"/>
+        <source>Frame interpolation does not work with PyroWave. Receiving the full frame rate instead.</source>
+        <translation>பிரேம் இடைச்செருகல் PyroWave உடன் வேலை செய்யாது. அதற்கு பதிலாக முழு பிரேம் வீதம் பெறப்படுகிறது.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4861"/>
+        <source>Frame interpolation is not available on this device. Receiving the full frame rate instead.</source>
+        <translation>இந்த சாதனத்தில் பிரேம் இடைச்செருகல் கிடைக்கவில்லை. அதற்கு பதிலாக முழு பிரேம் வீதம் பெறப்படுகிறது.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4864"/>
+        <source>The host is not sending the data frame interpolation needs. Receiving the full frame rate instead.</source>
+        <translation>பிரேம் இடைச்செருகலுக்குத் தேவையான தரவை ஹோஸ்ட் அனுப்பவில்லை. அதற்கு பதிலாக முழு பிரேம் வீதம் பெறப்படுகிறது.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4866"/>
+        <source>The host is too busy for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>பிரேம் இடைச்செருகலுக்கு ஹோஸ்ட் மிகவும் பிஸியாக உள்ளது. அதற்கு பதிலாக முழு பிரேம் வீதம் பெறப்படுகிறது.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4869"/>
+        <source>This device is too slow for frame interpolation. Receiving the full frame rate instead.</source>
+        <translation>இந்த சாதனம் பிரேம் இடைச்செருகலுக்கு மிகவும் மெதுவாக உள்ளது. அதற்கு பதிலாக முழு பிரேம் வீதம் பெறப்படுகிறது.</translation>
+    </message>
+    <message>
+        <location filename="../streaming/session.cpp" line="4871"/>
+        <source>This device cannot keep up. Frame interpolation is off for this session.</source>
+        <translation>இந்த சாதனத்தால் ஈடு செய்ய முடியவில்லை. இந்த அமர்வுக்கு பிரேம் இடைச்செருகல் அணைக்கப்பட்டுள்ளது.</translation>
+    </message>
 </context>
 <context>
     <name>SettingsView</name>
@@ -2464,8 +2509,8 @@ VipleStream மூலம் ஹெட்செட்டிலிருந்த�
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="352"/>
-        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, frame interpolation engines, experimental video formats and network test switches. Hidden options keep their current values.</source>
-        <translation>சிக்கல் தீர்வு மற்றும் சோதனைக்கான விருப்பங்களைக் காட்டுகிறது: ரெண்டரர் மற்றும் வீடியோ டிகோடர், ஃப்ரேம் இடைக்கணிப்பு இயந்திரங்கள், சோதனை வீடியோ வடிவங்கள் மற்றும் நெட்வொர்க் சோதனை சுவிட்சுகள். மறைக்கப்பட்ட விருப்பங்கள் தற்போதைய மதிப்புகளைத் தக்கவைக்கின்றன.</translation>
+        <source>Shows options meant for troubleshooting and testing: renderer and video decoder, experimental video formats and network test switches. Hidden options keep their current values.</source>
+        <translation>சிக்கல் தீர்வு மற்றும் சோதனைக்கான விருப்பங்களைக் காட்டுகிறது: ரெண்டரர் மற்றும் வீடியோ டிகோடர், சோதனை வீடியோ வடிவங்கள் மற்றும் நெட்வொர்க் சோதனை சுவிட்சுகள். மறைக்கப்பட்ட விருப்பங்கள் தற்போதைய மதிப்புகளைத் தக்கவைக்கின்றன.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="481"/>
@@ -2514,13 +2559,13 @@ VipleStream மூலம் ஹெட்செட்டிலிருந்த�
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="532"/>
-        <source>Half with synthesized in-between frames</source>
-        <translation>உருவாக்கப்பட்ட இடைப்பட்ட பிரேம்களுடன் பாதி</translation>
+        <source>Half rate with frame interpolation</source>
+        <translation>பிரேம் இடைச்செருகலுடன் பாதி வீதம்</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="547"/>
-        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Synthesized frames make motion look smoother but can wobble or tear on fast objects.</source>
-        <translation>தானியங்கி முழு வீதத்தில் ஸ்ட்ரீம் செய்கிறது; நெட்வொர்க் தொடர்ந்து பிரேம்களைத் தாமதப்படுத்தும்போது விளையாட்டை மறுதொடக்கம் செய்யாமலேயே பாதி வீதத்திற்கு மாறி, நெட்வொர்க் சீரானதும் மீண்டும் முழு வீதத்தை முயற்சிக்கிறது. பாதி வீதம் ஒரு பிரேம் விட்டு ஒரு பிரேமை ஸ்ட்ரீம் செய்கிறது, ஆனால் ஹெட்செட் தொடர்ந்து முழு வீதத்திலேயே காட்டுகிறது: நெட்வொர்க் போக்குவரத்து பாதியாகக் குறையும், இழந்த பாக்கெட்டுகளைச் சரிசெய்ய கூடுதல் நேரம் கிடைக்கும். உருவாக்கப்பட்ட பிரேம்கள் இயக்கத்தை மென்மையாகக் காட்டும், ஆனால் வேகமான பொருள்களில் ஆட்டம் அல்லது கிழிவு ஏற்படலாம்.</translation>
+        <source>Automatic streams at full rate and switches to half rate without restarting the game while the network keeps delaying frames, then tries full rate again once it is stable. Half rate streams every other frame while the headset still displays at full rate: half the network traffic and more time to repair lost packets. Frame interpolation makes motion look smoother but can wobble or tear on fast objects.</source>
+        <translation>தானியங்கி முழு வீதத்தில் ஸ்ட்ரீம் செய்கிறது; நெட்வொர்க் தொடர்ந்து பிரேம்களைத் தாமதப்படுத்தும்போது விளையாட்டை மறுதொடக்கம் செய்யாமலேயே பாதி வீதத்திற்கு மாறி, நெட்வொர்க் சீரானதும் மீண்டும் முழு வீதத்தை முயற்சிக்கிறது. பாதி வீதம் ஒரு பிரேம் விட்டு ஒரு பிரேமை ஸ்ட்ரீம் செய்கிறது, ஆனால் ஹெட்செட் தொடர்ந்து முழு வீதத்திலேயே காட்டுகிறது: நெட்வொர்க் போக்குவரத்து பாதியாகக் குறையும், இழந்த பாக்கெட்டுகளைச் சரிசெய்ய கூடுதல் நேரம் கிடைக்கும். பிரேம் இடைச்செருகல் இயக்கத்தை மென்மையாகக் காட்டும், ஆனால் வேகமான பொருள்களில் ஆட்டம் அல்லது கிழிவு ஏற்படலாம்.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="553"/>
@@ -2629,6 +2674,50 @@ VipleStream மூலம் ஹெட்செட்டிலிருந்த�
         <translation>தானியங்கி: ஸ்ட்ரீம் தொடங்கும்போது அல்லது வேறு கட்டுப்படுத்தி அல்லது விசைப்பலகைக்கு மாறும்போது சில விநாடிகள் காட்டப்படும், மேலும் ஒரு குறுக்குவழியின் முதல் விசைகளை அழுத்திப் பிடிக்கும்போதும் காட்டப்படும். பட்டியலைக் காட்டும் அல்லது மறைக்கும் குறுக்குவழி எல்லா பயன்முறைகளிலும் வேலை செய்யும்.</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1699"/>
+        <source>Vulkan — Vulkan decoding and rendering</source>
+        <translation>Vulkan — Vulkan மூலம் டிகோடிங் மற்றும் ரெண்டரிங்</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
+
+Direct3D 11: always use D3D11VA. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
+        <translation>தானியங்கி (பரிந்துரைக்கப்படுகிறது): மூல Moonlight-இன் hwaccel cascade-க்குச் சமம்; தொடங்கக்கூடிய முதல் வன்பொருள் டிகோடரை ffmpeg தேர்ந்தெடுக்கும் (Windows-இல் பொதுவாக D3D11VA). சிறப்புத் தேவை இல்லையென்றால் இதைத் தேர்ந்தெடுக்கவும்.
+
+Direct3D 11: எப்போதும் D3D11VA-வைப் பயன்படுத்துகிறது. தற்போது "தானியங்கி"யைப் போலவே செயல்படுகிறது, ஆனால் எதிர்காலத்தில் helper Vulkan-க்கு மாறுவதைத் தடுக்கும் உறுதியான நிலைநிறுத்தலாக வைக்கப்பட்டுள்ளது.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1716"/>
+        <source>Vulkan: decodes and renders with Vulkan. If the stream does not start with this renderer, switch back to Auto.</source>
+        <translation>Vulkan: Vulkan மூலம் டிகோட் செய்து ரெண்டர் செய்கிறது. இந்த ரெண்டரருடன் ஸ்ட்ரீம் தொடங்கவில்லை என்றால், தானியங்கிக்கு மாறவும்.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1768"/>
+        <source>Frame interpolation</source>
+        <translation>பிரேம் இடைச்செருகல்</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host works out the motion from the original frames and sends it with the video. This device uses it to add frames between the real ones, so motion looks smoother without sending more frames. Works on any graphics card.</source>
+        <translation>ஹோஸ்ட் மூல பிரேம்களிலிருந்து இயக்கத்தைக் கணித்து வீடியோவுடன் அனுப்புகிறது. இந்த சாதனம் அதைப் பயன்படுத்தி உண்மையான பிரேம்களுக்கு இடையே பிரேம்களைச் சேர்க்கிறது, அதனால் அதிக பிரேம்களை அனுப்பாமலேயே இயக்கம் மென்மையாகத் தெரிகிறது. எந்த கிராபிக்ஸ் கார்டிலும் வேலை செய்கிறது.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1797"/>
+        <source>The host sends half of the frame rate you set: with 120 FPS it sends 60 and you see 120. If the host cannot do this, you receive the full frame rate instead.</source>
+        <translation>நீங்கள் அமைத்த பிரேம் வீதத்தின் பாதியை ஹோஸ்ட் அனுப்புகிறது: 120 FPS எனில் 60 அனுப்பி நீங்கள் 120 பார்க்கிறீர்கள். ஹோஸ்ட் இதைச் செய்ய முடியாவிட்டால், அதற்கு பதிலாக முழு பிரேம் வீதம் பெறப்படுகிறது.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1817"/>
+        <source>Predicts the next frame from the newest one instead of waiting for it, so no delay is added. Fast motion can look less clean.</source>
+        <translation>அடுத்த பிரேமுக்காகக் காத்திருக்காமல் சமீபத்திய பிரேமிலிருந்து அதைக் கணிக்கிறது, எனவே தாமதம் சேராது. வேகமான இயக்கம் கொஞ்சம் குறைவாகத் தெளிவாகத் தெரியலாம்.</translation>
+    </message>
+    <message>
+        <location filename="../gui/SettingsView.qml" line="1804"/>
+        <source>Lower latency (may show more artifacts)</source>
+        <translation>குறைந்த தாமதம் (அதிக காட்சிப் பிழைகள் தெரியலாம்)</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="984"/>
         <source>Native</source>
         <translation>பழமை</translation>
@@ -2686,65 +2775,6 @@ Vulkan: எப்போதும் Vulkan (libplacebo) காட்சிப்
 EGL: பழைய வரிசையைத் தக்கவைக்கும், Vulkan-க்குத் தனி முன்னுரிமை இல்லை.</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>This adds a little latency, except with the low-latency engine.</source>
-        <translation>இது சிறிது தாமதத்தைச் சேர்க்கும்; குறைந்த தாமத இயந்திரம் மட்டும் விதிவிலக்கு.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1827"/>
-        <source>The Vulkan renderer uses the built-in interpolation engine (same as Generic). Host-assisted interpolation also runs on this renderer. Switch to Direct3D 11 to choose a different engine.</source>
-        <translation>Vulkan ரெண்டரர் உள்ளமைந்த இடைச்செருகல் இயந்திரத்தைப் பயன்படுத்துகிறது (Generic போலவே). ஹோஸ்ட் உதவியுடன் கூடிய இடைச்செருகலும் இந்த ரெண்டரரில் இயங்குகிறது. வேறு இயந்திரத்தைத் தேர்ந்தெடுக்க Direct3D 11-க்கு மாறவும்.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1845"/>
-        <source>Interpolation mode:</source>
-        <translation>இடைச்செருகல் பயன்முறை:</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1851"/>
-        <source>Active (recommended)</source>
-        <translation>செயலில் (பரிந்துரைக்கப்படுகிறது)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1872"/>
-        <source>The host streams at the UI frame rate / 2 (or / 3 on high-refresh displays) and the client always interpolates 2x/3x. Low host load; needs a strong client GPU.</source>
-        <translation>சேவையகம் UI fps / 2 (உயர் புதுப்பிப்பு வீதத் திரைகளுக்கு / 3) அனுப்பும், கிளையன்ட் எப்போதும் dual/triple இடைச்செருகல் செய்யும். சேவையகச் சுமை குறைவு, கிளையன்ட் GPU வலுவாக இருக்க வேண்டும்.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1876"/>
-        <source>Passive</source>
-        <translation>செயலற்ற</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1897"/>
-        <source>The host streams at the full UI frame rate. The client raises the ratio based on how many frames arrive: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. Good when the host cannot always keep up.</source>
-        <translation>சேவையகம் முழு UI fps-ஐ அனுப்பும். கிளையன்ட் recv%-க்கு ஏற்ப ratio-வை மாறும் வகையில் உயர்த்தும்: ≥ 70% pass-through, 40-70% 2x, &lt; 40% 3x. சேவையகம் எப்போதும் முழு வீதத்தில் அனுப்ப முடியாதபோது பொருத்தமானது.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1923"/>
-        <source>Generic Compute (fallback — used automatically when the host is too slow)</source>
-        <translation>Generic Compute (மாற்று வழி; ஹோஸ்ட் மிகவும் மெதுவாக இருக்கும்போது தானாகப் பயன்படுத்தப்படும்)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1927"/>
-        <source>Server-assisted (recommended — host computes motion; light on any GPU)</source>
-        <translation>Server-assisted (பரிந்துரைக்கப்படுகிறது; இயக்கத்தை ஹோஸ்ட் கணக்கிடும், எந்த GPU-விலும் இலகுவானது)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Server-assisted (default for new installs): the host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends, so it runs on any GPU including integrated ones. If the host measures that the vector computation no longer fits its frame budget, it turns this off and the client smoothly falls back to Generic; it retries later. Scenes where motion is unreliable (fast whips, lots of new content) are repeated instead of warped. The low-latency variant extrapolates from the newest frame instead of waiting for the next one.</source>
-        <translation>Server-assisted (புதிய நிறுவல்களின் இயல்பு): குறியாக்கத்திற்கு முன் அசல் பிரேம்களிலிருந்து ஹோஸ்ட் இயக்க வெக்டர்களைக் கணக்கிட்டு அவற்றை வீடியோவுடன் அனுப்புகிறது (சுமார் 1–5 Mbps); இந்தச் சாதனம் பிரேம்களை நகர்த்திக் கலக்க மட்டுமே செய்வதால் ஒருங்கிணைந்த GPU உட்பட எந்த GPU-விலும் இயங்கும். வெக்டர் கணக்கீடு அதன் பிரேம் பட்ஜெட்டுக்குள் இனி பொருந்தவில்லை என ஹோஸ்ட் அளந்தால், அதை அணைத்துவிடும்; கிளையன்ட் சீராக Generic-க்கு மாறும், பின்னர் மீண்டும் முயலும். இயக்கம் நம்பகமற்ற காட்சிகளில் (வேகமான அசைவுகள், நிறைய புதிய உள்ளடக்கம்) பிரேம்கள் நகர்த்தப்படாமல் மீண்டும் காட்டப்படும். குறைந்த தாமத வகை அடுத்த பிரேமுக்குக் காத்திருக்காமல் சமீபத்திய பிரேமிலிருந்து முன்கணிக்கும்.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1956"/>
-        <source>Generic Compute: D3D11/GLES motion-estimation + warp shader. ~1-2ms latency, scales to 240 fps, works on every D3D11 GPU including iGPU. Used automatically when server-assisted is unavailable or the host is too slow.
-
-NVIDIA Optical Flow: dedicated NVOFA hardware on Turing+ (RTX 20/30/40 series). ~5ms on consumer cards, ~13ms on workstation Ampere (A1000-class). HW-accelerated optical flow gives slightly different artefact profile from Generic on disocclusion edges.</source>
-        <translation>Generic Compute: D3D11/GLES இயக்க மதிப்பீடு + warp shader. சுமார் 1–2 ms தாமதம், 240 fps வரை அளவிடும், iGPU உட்பட ஒவ்வொரு D3D11 GPU-விலும் இயங்கும். server-assisted கிடைக்காதபோது அல்லது ஹோஸ்ட் மிக மெதுவாக இருக்கும்போது தானாகப் பயன்படுத்தப்படும்.
-
-NVIDIA Optical Flow: Turing மற்றும் அதற்குப் பின்னர் (RTX 20/30/40 தொடர்) உள்ள பிரத்யேக NVOFA வன்பொருள். நுகர்வோர் அட்டைகளில் சுமார் 5 ms, பணிநிலைய Ampere-இல் (A1000 வகை) சுமார் 13 ms. வன்பொருள் விரைவுபடுத்திய optical flow, disocclusion விளிம்புகளில் Generic-ஐ விட சற்று வேறுபட்ட artefact பாணியைத் தரும்.</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="1970"/>
         <source>Interpolation ratio:</source>
         <translation>இடைச்செருகல் விகிதம்:</translation>
@@ -2766,59 +2796,6 @@ NVIDIA Optical Flow: Turing மற்றும் அதற்குப் ப�
         <location filename="../gui/SettingsView.qml" line="2000"/>
         <source>3x</source>
         <translation>3x</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2071"/>
-        <source>ENTRY (integrated / older GPUs)</source>
-        <translation>ENTRY (ஒருங்கிணைந்த / பழைய GPU-கள்)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2075"/>
-        <source>UNKNOWN (not detected; restart the client to detect)</source>
-        <translation>UNKNOWN (கண்டறியப்படவில்லை; கண்டறிய கிளையன்டை மீண்டும் தொடங்கவும்)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2077"/>
-        <source>(not detected yet)</source>
-        <translation>(இன்னும் கண்டறியப்படவில்லை)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2080"/>
-        <source>   GPU: </source>
-        <translation>   GPU: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2081"/>
-        <source>   Detected tier: </source>
-        <translation>   கண்டறியப்பட்ட tier: </translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2085"/>
-        <source>  T0 = SYNC chain (minimum FRUC)</source>
-        <translation>  T0 = SYNC chain (மிகக் குறைந்த FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2086"/>
-        <source>  T-1 = FRUC paused (GPU too slow; retry after 5 min)</source>
-        <translation>  T-1 = FRUC இடைநிறுத்தம் (GPU ஈடுகொடுக்கவில்லை, 5 நிமிடத்தில் மீண்டும் முயற்சி)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2097"/>
-        <source>Edge MV threshold:</source>
-        <translation>விளிம்பு MV வரம்பு (Edge MV threshold):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2113"/>
-        <source>Edge-detection threshold for motion vectors in the warp shader (in L² diff units).
-Default 8 (= 2.83 px L2 diff).
-Lower (4): more edge protection and less blocky mosaic, but edges may look softer.
-Higher (12-16): sharper edges, but high-contrast motion boundaries may keep some mosaic.
-Start with the default; if interpolated edges look blocky, lower it to 4-6.</source>
-        <translation>Warp shader-இன் motion vector விளிம்பு கண்டறிதல் வரம்பு (L² diff அலகு).
-இயல்புநிலை 8 (= 2.83 px L2 diff).
-குறைந்த மதிப்பு (4): அதிக விளிம்புப் பாதுகாப்பு, கட்ட mosaic-ஐ அடக்கும், ஆனால் எல்லைகள் மங்கலாகலாம்.
-உயர்ந்த மதிப்பு (12-16): விளிம்புகள் கூர்மையாகும், ஆனால் அதிக மாறுபாடுள்ள இயக்க எல்லைகளில் mosaic மீதமிருக்கலாம்.
-முதலில் இயல்புநிலையைப் பயன்படுத்தவும்; இடைச்செருகப்பட்ட விளிம்புகளில் கட்டங்கள் தெரிந்தால் 4-6 ஆகக் குறைக்கவும்.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2195"/>
@@ -2907,6 +2884,11 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
         <translation>ஸ்ட்ரீம் செய்யும்போது பிட்ரேட்டை தானாக சரிசெய்யவும்</translation>
     </message>
     <message>
+        <location filename="../gui/SettingsView.qml" line="1698"/>
+        <source>Direct3D 11 — always use D3D11VA</source>
+        <translation>Direct3D 11 — எப்போதும் D3D11VA-வைப் பயன்படுத்தவும்</translation>
+    </message>
+    <message>
         <location filename="../gui/SettingsView.qml" line="2275"/>
         <source>Lowers the bitrate when the network drops packets and raises it back when the network recovers. The bitrate above is the maximum.</source>
         <translation>நெட்வொர்க் பாக்கெட்டுகளை இழக்கும்போது பிட்ரேட்டைக் குறைக்கிறது, நெட்வொர்க் மீண்டதும் மீண்டும் உயர்த்துகிறது. மேலே உள்ள பிட்ரேட்டே அதிகபட்சம்.</translation>
@@ -2979,25 +2961,6 @@ Start with the default; if interpolated edges look blocky, lower it to 4-6.</sou
         <location filename="../gui/SettingsView.qml" line="2729"/>
         <source>Automatic</source>
         <translation>தானியங்கி</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1699"/>
-        <source>Vulkan — Vulkan decoding and rendering with built-in frame interpolation</source>
-        <translation>Vulkan — Vulkan மூலம் டிகோடிங் மற்றும் ரெண்டரிங், உள்ளமைந்த ஃப்ரேம் இடைக்கணிப்பு</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Auto (recommended): same as upstream Moonlight&apos;s hwaccel cascade. ffmpeg picks the first hardware decoder that initializes (usually D3D11VA on Windows). Choose this unless you have a specific need.
-
-Direct3D 11: always use D3D11VA; the interpolation engine can be Generic / NV-OF. It currently behaves the same as Auto, but is kept as a hard pin for a future option that stops the helper from switching to Vulkan.</source>
-        <translation>தானியங்கி (பரிந்துரைக்கப்படுகிறது): மூல Moonlight-இன் hwaccel cascade-க்குச் சமம்; தொடங்கக்கூடிய முதல் வன்பொருள் டிகோடரை ffmpeg தேர்ந்தெடுக்கும் (Windows-இல் பொதுவாக D3D11VA). சிறப்புத் தேவை இல்லையென்றால் இதைத் தேர்ந்தெடுக்கவும்.
-
-Direct3D 11: D3D11VA-வில் வெளிப்படையாக நிலைநிறுத்துகிறது; பிரேம் இடைச்செருகல் எஞ்சினாக Generic / NV-OF-ஐத் தேர்ந்தெடுக்கலாம். தற்போது &quot;தானியங்கி&quot;யைப் போலவே செயல்படுகிறது, ஆனால் எதிர்காலத்தில் helper Vulkan-க்கு மாறுவதைத் தடுக்கும் உறுதியான நிலைநிறுத்தலாக வைக்கப்பட்டுள்ளது.</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1726"/>
-        <source>Vulkan: decodes and renders with Vulkan and uses the built-in interpolation engine; host-assisted interpolation also runs here. If the stream does not start with this renderer, switch back to Auto.</source>
-        <translation>Vulkan: Vulkan மூலம் டிகோட் செய்து ரெண்டர் செய்கிறது, உள்ளமைந்த இடைக்கணிப்பு எஞ்சினைப் பயன்படுத்துகிறது; ஹோஸ்ட் உதவி இடைக்கணிப்பும் இங்கேயே இயங்கும். இந்த ரெண்டரருடன் ஸ்ட்ரீம் தொடங்கவில்லை என்றால், தானியங்கிக்கு மாறவும்.</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2881"/>
@@ -3259,21 +3222,6 @@ Direct3D 11: D3D11VA-வில் வெளிப்படையாக நில
         <translation>தானியங்கி (இந்தத் திரை)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1776"/>
-        <source>Frame interpolation (FRUC)</source>
-        <translation>பிரேம் இடைச்செருகல் (FRUC)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1816"/>
-        <source>Inserts an interpolated frame between each real frame, doubling the effective output frame rate. The actual server frame rate is halved (e.g. 120 FPS setting → request 60 FPS → output 120 FPS).</source>
-        <translation>ஒவ்வொரு உண்மையான பிரேமுக்கும் இடையே ஒரு இடைச்செருகப்பட்ட பிரேமைச் சேர்த்து, வெளியீட்டு பிரேம் வீதத்தை இரட்டிப்பாக்குகிறது. சேவையகத்தின் உண்மையான பிரேம் வீதம் பாதியாகிறது (எ.கா. 120 FPS அமைப்பு → 60 FPS கோரப்படும் → 120 FPS வெளியீடு).</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1924"/>
-        <source>NVIDIA Optical Flow (HW flow + warp; NVIDIA RTX 20+)</source>
-        <translation>NVIDIA Optical Flow (வன்பொருள் flow + warp; NVIDIA RTX 20+)</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2459"/>
         <source>Frame pacing reduces micro-stutter by delaying frames that come in too early. It works with V-Sync off too, so you keep low latency while smoothing out uneven frame arrival.</source>
         <translation>மிக முன்னதாக வரும் பிரேம்களைத் தாமதப்படுத்துவதன் மூலம் பிரேம் வேகக்கட்டுப்பாடு சிறு தடுமாற்றங்களைக் குறைக்கிறது. V-Sync முடக்கத்திலும் இது வேலை செய்யும், எனவே குறைந்த தாமதத்தைத் தக்கவைத்தபடியே சீரற்ற பிரேம் வருகையை மென்மையாக்கலாம்.</translation>
@@ -3451,26 +3399,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>இல்லை</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="1698"/>
-        <source>Direct3D 11 — always use D3D11VA; works with the NV-OF interpolation engine</source>
-        <translation>Direct3D 11 — D3D11VA-வில் நிலைநிறுத்துகிறது, NV-OF பிரேம் இடைச்செருகல் எஞ்சின்களுடன் பயன்படுத்தலாம்</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="1928"/>
-        <source>Server-assisted, low latency (extrapolate; no added delay)</source>
-        <translation>சேவையக உதவியுடன், குறைந்த தாமதம் (எக்ஸ்ட்ராபோலேஷன்; கூடுதல் தாமதம் இல்லை)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2079"/>
-        <source>FRUC auto tiering (Vulkan):</source>
-        <translation>FRUC தானியங்கி நிலைப்படுத்தல் (Vulkan):</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2082"/>
-        <source>At runtime it moves up and down 4 tiers (T-1..T2):</source>
-        <translation>இயக்க நேரத்தில் 4 நிலைகளில் (T-1..T2) தானாக ஏறும்/இறங்கும்:</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="3069"/>
         <source>NOTE: Certain keyboard shortcuts like Ctrl+Alt+Del on Windows cannot be intercepted by any application, including VipleStream.</source>
         <translation>குறிப்பு: Windows-இல் Ctrl+Alt+Del போன்ற சில விசைப்பலகைக் குறுக்குவழிகளை VipleStream உட்பட எந்தப் பயன்பாடும் இடைமறிக்க முடியாது.</translation>
@@ -3612,21 +3540,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>தடுக்கப்பட்ட இணைப்புகளை தானாக கண்டறியவும் (பரிந்துரைக்கப்படுகிறது)</translation>
     </message>
     <message>
-        <location filename="../gui/SettingsView.qml" line="2043"/>
-        <source>Quality — Best visual quality, higher GPU load</source>
-        <translation>தரம் — சிறந்த காட்சி தரம், அதிக GPU சுமை</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2044"/>
-        <source>Balanced — Recommended (default)</source>
-        <translation>சமநிலை — பரிந்துரைக்கப்படுகிறது (இயல்புநிலை)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2045"/>
-        <source>Performance — Lowest latency, suitable for iGPU</source>
-        <translation>செயல்திறன் — மிகக் குறைந்த தாமதம், iGPU-க்கு பொருத்தம்</translation>
-    </message>
-    <message>
         <location filename="../gui/SettingsView.qml" line="2598"/>
         <source>NAT Traversal (Signaling Relay)</source>
         <translation>NAT கடப்பு (சிக்னல் ரிலே)</translation>
@@ -3645,15 +3558,6 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <location filename="../gui/SettingsView.qml" line="2639"/>
         <source>Force streaming via relay (for testing UDP tunnel)</source>
         <translation>ரிலே வழியாக ஸ்ட்ரீம் கட்டாயப்படுத்து (UDP சுரங்கம் சோதனைக்கு)</translation>
-    </message>
-    <message>
-        <location filename="../gui/SettingsView.qml" line="2055"/>
-        <source>Quality: 8-neighbor search + sub-pixel + adaptive blend (~12ms on iGPU)
-Balanced: 8-neighbor search + temporal smoothing (~8ms on iGPU)
-Performance: 4-neighbor search + minimal processing (~6ms on iGPU)</source>
-        <translation>தரம்: 8-அண்டை தேடல் + சப்-பிக்சல் + ஏற்புடைய கலவை (iGPU-வில் ~12 ms)
-சமநிலை: 8-அண்டை தேடல் + கால மென்மை (iGPU-வில் ~8 ms)
-செயல்திறன்: 4-அண்டை தேடல் + குறைந்தபட்ச செயலாக்கம் (iGPU-வில் ~6 ms)</translation>
     </message>
     <message>
         <location filename="../gui/SettingsView.qml" line="2649"/>
