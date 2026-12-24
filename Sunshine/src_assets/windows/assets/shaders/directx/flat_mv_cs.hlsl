@@ -7,7 +7,7 @@
 //   cs_down  ：L1 → L2（1/4）→ L3（1/8）→ L4（1/16），2x2 平均
 //   cs_search：L4 窮舉 ±R3（L4 像素，±8＝全解析度 ±128 px），3x3 視窗平均絕對差＋lam×|v|；一格＝16 px
 //   cs_refine：L3（5x5 視窗）、L2（6x6）帶鄰格候選；L1（8x8）只在自己附近 ±1。輸出 1/8 網格
-//   cs_final ：L1 拋物線次像素
+//   cs_final ：L1 拋物線次像素；允許時再加周圍八個半格候選（雙線性取樣、偏好整格的門檻）
 //   cs_pack  ：3x3 中位數、併成 cell 大小的格、鄰格重評分、量化
 // 每個 entry 都是 8x8 執行緒一組。
 //
@@ -20,9 +20,9 @@ cbuffer FlatMvCB : register(b0) {
   int R3;           // L3 搜尋半徑（L3 像素）
   int level;        // cs_refine：2＝L2（scale 4、視窗 6）、1＝L1（scale 2、視窗 8）
   float lam;        // 位移懲罰（每 L3 像素；其他層按比例）
-  float step;       // cs_final 量化步距（全解析度像素）
+  float step;       // 量化步距（估計器像素；1 原始像素或半格）
   uint linearIn;    // 1＝擷取畫面是線性 fp16（HDR／scRGB）：先 gamma 壓回感知空間
-  uint flags;       // cs_refine：b0＝帶 8 個鄰格的候選、b1＝上一層是一半大小的網格（L4→L3）
+  uint flags;       // cs_refine：b0＝帶 8 個鄰格的候選、b1＝上一層是一半大小的網格（L4→L3）；cs_final：b2＝半格候選
 };
 
 // ---------------------------------------------------------------- cs_luma
@@ -88,6 +88,18 @@ float lv(Texture2D<float> t, int2 p, int2 m) {
 // D3D11 GatherRed 分量順序與 GLSL textureGather 相同：w＝(x0,y0)、z＝(x1,y0)、x＝(x0,y1)、y＝(x1,y1)。
 float4 gather2(Texture2D<float> t, int2 p, float2 dimF) {
   return t.GatherRed(clampSamp, float2(p + 1) / dimF);
+}
+
+// §FLAT-MV-HALFPEL：在 L1 texel 索引座標 q（整數＝texel 中心）做雙線性取樣。
+// 用既有的 gather2 一次取 floor(q) 起的 2x2（點取樣＋CLAMP，不依賴線性濾波支援），
+// 再照 w＝(0,0)、z＝(1,0)、x＝(0,1)、y＝(1,1) 混合；邊界與 clamp(q, 0, dim-1) 相同。
+float bilinPrev(float2 q, float2 dimF) {
+  float2 qc = clamp(q, float2(0.0, 0.0), dimF - 1.0);
+  float2 pf = min(floor(qc), dimF - 2.0);
+  int2 p = int2(pf);
+  float2 f = qc - pf;
+  float4 g = gather2(prevL, p, dimF);
+  return lerp(lerp(g.w, g.z, f.x), lerp(g.x, g.y, f.x), f.y);
 }
 
 // 視窗 [lo, lo+k)（該層像素）的平均絕對差，候選位移 d（該層整數像素）
@@ -344,6 +356,58 @@ float para(float cm, float c0, float cp) {
   return den > 1e-6 ? clamp(0.5 * (cm - cp) / den, -0.5, 0.5) : 0.0;
 }
 
+// §FLAT-MV-HALFPEL：一個整數原始像素中心（向量座標是估計器像素，L1 座標＝中心×0.5）的 8x8 視窗代價，
+// 以及周圍八個半格候選（原始像素 ±0.5 px；L1 座標偏移＝step×0.5）。只有比整數中心好過 kHalfMargin 才採用，
+// 平坦／靜止區中心代價已低於門檻時直接跳過其餘八個（數學上不可能贏過門檻）。
+static const float kHalfMargin = 0.0015;
+
+float winCostBilinear(int2 lo, int2 m, float2 d, float2 dimF) {
+  float s = 0.0;
+  [loop] for (int y = 0; y < 8; ++y) {
+    [loop] for (int x = 0; x < 8; ++x) {
+      int2 p = lo + int2(x, y);
+      float c = curL.Load(int3(clamp(p, int2(0, 0), m), 0));
+      s += abs(c - bilinPrev(float2(p) + d, dimF));
+    }
+  }
+  return s / 64.0;
+}
+
+// 八個鄰居共用同一份 cur 窗：(＋off,0)、(-off,0)、(0,＋off)、(0,-off)、四對角。
+// off＝step/2（L1 座標；step 是半個原始像素在估計器像素的長度，原尺寸 0.5、縮一半 0.25）。
+void halfNeighborCosts(int2 lo, int2 m, float2 d, float2 dimF, float off, out float4 ca, out float4 cb) {
+  float4 sa = float4(0.0, 0.0, 0.0, 0.0);
+  float4 sb = float4(0.0, 0.0, 0.0, 0.0);
+  [loop] for (int y = 0; y < 8; ++y) {
+    [loop] for (int x = 0; x < 8; ++x) {
+      int2 p = lo + int2(x, y);
+      float c = curL.Load(int3(clamp(p, int2(0, 0), m), 0));
+      float2 q = float2(p) + d;
+      float4 pa = float4(
+        bilinPrev(q + float2(off, 0.0), dimF),
+        bilinPrev(q + float2(-off, 0.0), dimF),
+        bilinPrev(q + float2(0.0, off), dimF),
+        bilinPrev(q + float2(0.0, -off), dimF));
+      float4 pb = float4(
+        bilinPrev(q + float2(off, off), dimF),
+        bilinPrev(q + float2(-off, off), dimF),
+        bilinPrev(q + float2(off, -off), dimF),
+        bilinPrev(q + float2(-off, -off), dimF));
+      sa += abs(float4(c, c, c, c) - pa);
+      sb += abs(float4(c, c, c, c) - pb);
+    }
+  }
+  ca = sa / 64.0;
+  cb = sb / 64.0;
+}
+
+void tryHalf(float c, float2 off, float2 ci, float baseC, inout float bestC, inout float2 bestV) {
+  if (c + kHalfMargin < baseC && c < bestC) {
+    bestC = c;
+    bestV = ci + off;
+  }
+}
+
 [numthreads(8, 8, 1)]
 void cs_final(uint3 id : SV_DispatchThreadID) {
   if (id.x >= gridSize.x || id.y >= gridSize.y) {
@@ -358,7 +422,33 @@ void cs_final(uint3 id : SV_DispatchThreadID) {
   float c0 = winCost(lo, 8, d, m);
   float fx = v.x + 2 * para(winCost(lo, 8, d + int2(-1, 0), m), c0, winCost(lo, 8, d + int2(1, 0), m));
   float fy = v.y + 2 * para(winCost(lo, 8, d + int2(0, -1), m), c0, winCost(lo, 8, d + int2(0, 1), m));
-  vecOut[id.xy] = float2(fx, fy);
+  if ((flags & 4u) == 0u) {
+    vecOut[id.xy] = float2(fx, fy);
+    return;
+  }
+  // §FLAT-MV-HALFPEL：以目前整數原始像素結果為中心，試周圍八個半格候選。
+  // step＝半個原始像素在估計器像素的長度（全尺寸 0.5、縮一半 0.25）；整數原始像素＝step×2。
+  float qstep = step;
+  float origStep = step * 2.0;
+  float2 ciF = round(float2(fx, fy) / origStep) * origStep;
+  float2 dimF = float2(m + 1);
+  float2 centerL1 = ciF * 0.5;
+  float baseC = winCostBilinear(lo, m, centerL1, dimF);
+  float2 bestV = ciF;
+  if (baseC > kHalfMargin) {
+    float4 ca, cb;
+    halfNeighborCosts(lo, m, centerL1, dimF, qstep * 0.5, ca, cb);
+    float bestC = baseC;
+    tryHalf(ca.x, float2(qstep, 0.0), ciF, baseC, bestC, bestV);
+    tryHalf(ca.y, float2(-qstep, 0.0), ciF, baseC, bestC, bestV);
+    tryHalf(ca.z, float2(0.0, qstep), ciF, baseC, bestC, bestV);
+    tryHalf(ca.w, float2(0.0, -qstep), ciF, baseC, bestC, bestV);
+    tryHalf(cb.x, float2(qstep, qstep), ciF, baseC, bestC, bestV);
+    tryHalf(cb.y, float2(-qstep, qstep), ciF, baseC, bestC, bestV);
+    tryHalf(cb.z, float2(qstep, -qstep), ciF, baseC, bestC, bestV);
+    tryHalf(cb.w, float2(-qstep, -qstep), ciF, baseC, bestC, bestV);
+  }
+  vecOut[id.xy] = bestV;
 }
 
 // ---------------------------------------------------------------- cs_pack（3x3 中位數＋併成 cell 大小的格＋鄰格重評分＋量化）

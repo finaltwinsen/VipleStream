@@ -1,5 +1,6 @@
 #version 450
-// §FLAT-FRUC-SRV：對應 cs_final。L1 拋物線次像素。roundEven＝HLSL round。
+// §FLAT-FRUC-SRV：對應 cs_final。L1 拋物線次像素；允許時再加周圍八個半格候選（雙線性取樣、偏好整格的門檻）。
+// roundEven＝HLSL round。
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -31,6 +32,18 @@ layout(set = 0, binding = 3, rg32f) uniform writeonly image2D vecOut;
 // textureGather 的分量：w＝(x0,y0)、z＝(x1,y0)、x＝(x0,y1)、y＝(x1,y1)。
 vec4 gather2(sampler2D t, ivec2 p, vec2 dimF) {
   return textureGather(t, vec2(p + ivec2(1)) / dimF, 0);
+}
+
+// §FLAT-MV-HALFPEL：在 L1 texel 索引座標 q（整數＝texel 中心）做雙線性取樣。
+// 用既有的 gather2 取 floor(q) 起的 2x2（點取樣＋CLAMP），再照 w＝(0,0)、z＝(1,0)、x＝(0,1)、y＝(1,1) 混合；
+// 邊界與 clamp(q, 0, dim-1) 相同。與 Windows 的 bilinPrev 同順序。
+float bilinPrev(vec2 q, vec2 dimF) {
+  vec2 qc = clamp(q, vec2(0.0), dimF - vec2(1.0));
+  vec2 pf = min(floor(qc), dimF - vec2(2.0));
+  ivec2 p = ivec2(pf);
+  vec2 f = qc - pf;
+  vec4 g = gather2(prevL, p, dimF);
+  return mix(mix(g.w, g.z, f.x), mix(g.x, g.y, f.x), f.y);
 }
 
 float winCost(ivec2 lo, int k, ivec2 d, ivec2 m) {
@@ -84,6 +97,58 @@ float para(float cm, float c0, float cp) {
   return den > 1e-6 ? clamp(0.5 * (cm - cp) / den, -0.5, 0.5) : 0.0;
 }
 
+// §FLAT-MV-HALFPEL：對應 cs_final 的半格候選。一個整數原始像素中心（向量座標是估計器像素，L1 座標＝中心×0.5）的 8x8 代價，
+// 與周圍八個半格候選（原始像素 ±0.5 px；L1 座標偏移＝pc.step×0.5）；只有比整數中心好過 kHalfMargin 才採用。
+// 平坦／靜止區中心代價已低於門檻時直接跳過其餘八個（不可能贏過門檻）。
+const float kHalfMargin = 0.0015;
+
+float winCostBilinear(ivec2 lo, ivec2 m, vec2 d, vec2 dimF) {
+  float s = 0.0;
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      ivec2 p = lo + ivec2(x, y);
+      float c = texelFetch(curL, clamp(p, ivec2(0), m), 0).r;
+      s += abs(c - bilinPrev(vec2(p) + d, dimF));
+    }
+  }
+  return s / 64.0;
+}
+
+// 八個鄰居共用同一份 cur 窗：(＋off,0)、(-off,0)、(0,＋off)、(0,-off)、四對角。
+// off＝pc.step/2（L1 座標；pc.step 是半個原始像素在估計器像素的長度，原尺寸 0.5、縮一半 0.25）。
+void halfNeighborCosts(ivec2 lo, ivec2 m, vec2 d, vec2 dimF, float off, out vec4 ca, out vec4 cb) {
+  vec4 sa = vec4(0.0);
+  vec4 sb = vec4(0.0);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      ivec2 p = lo + ivec2(x, y);
+      float c = texelFetch(curL, clamp(p, ivec2(0), m), 0).r;
+      vec2 q = vec2(p) + d;
+      vec4 pa = vec4(
+        bilinPrev(q + vec2(off, 0.0), dimF),
+        bilinPrev(q + vec2(-off, 0.0), dimF),
+        bilinPrev(q + vec2(0.0, off), dimF),
+        bilinPrev(q + vec2(0.0, -off), dimF));
+      vec4 pb = vec4(
+        bilinPrev(q + vec2(off, off), dimF),
+        bilinPrev(q + vec2(-off, off), dimF),
+        bilinPrev(q + vec2(off, -off), dimF),
+        bilinPrev(q + vec2(-off, -off), dimF));
+      sa += abs(vec4(c) - pa);
+      sb += abs(vec4(c) - pb);
+    }
+  }
+  ca = sa / 64.0;
+  cb = sb / 64.0;
+}
+
+void tryHalf(float c, vec2 off, vec2 ci, float baseC, inout float bestC, inout vec2 bestV) {
+  if (c + kHalfMargin < baseC && c < bestC) {
+    bestC = c;
+    bestV = ci + off;
+  }
+}
+
 void main() {
   ivec2 id = ivec2(gl_GlobalInvocationID.xy);
   if (id.x >= int(pc.gridSize.x) || id.y >= int(pc.gridSize.y)) {
@@ -97,5 +162,31 @@ void main() {
   float c0 = winCost(lo, 8, d, m);
   float fx = v.x + 2.0 * para(winCost(lo, 8, d + ivec2(-1, 0), m), c0, winCost(lo, 8, d + ivec2(1, 0), m));
   float fy = v.y + 2.0 * para(winCost(lo, 8, d + ivec2(0, -1), m), c0, winCost(lo, 8, d + ivec2(0, 1), m));
-  imageStore(vecOut, id, vec4(fx, fy, 0.0, 0.0));
+  if ((pc.flags & 4u) == 0u) {
+    imageStore(vecOut, id, vec4(fx, fy, 0.0, 0.0));
+    return;
+  }
+  // §FLAT-MV-HALFPEL：以目前整數原始像素結果為中心，試周圍八個半格候選。
+  // pc.step＝半個原始像素在估計器像素的長度（全尺寸 0.5、縮一半 0.25）；整數原始像素＝pc.step×2。
+  float qstep = pc.step;
+  float origStep = pc.step * 2.0;
+  vec2 ciF = roundEven(vec2(fx, fy) / origStep) * origStep;
+  vec2 dimF = vec2(m + ivec2(1));
+  vec2 centerL1 = ciF * 0.5;
+  float baseC = winCostBilinear(lo, m, centerL1, dimF);
+  vec2 bestV = ciF;
+  if (baseC > kHalfMargin) {
+    vec4 ca, cb;
+    halfNeighborCosts(lo, m, centerL1, dimF, qstep * 0.5, ca, cb);
+    float bestC = baseC;
+    tryHalf(ca.x, vec2(qstep, 0.0), ciF, baseC, bestC, bestV);
+    tryHalf(ca.y, vec2(-qstep, 0.0), ciF, baseC, bestC, bestV);
+    tryHalf(ca.z, vec2(0.0, qstep), ciF, baseC, bestC, bestV);
+    tryHalf(ca.w, vec2(0.0, -qstep), ciF, baseC, bestC, bestV);
+    tryHalf(cb.x, vec2(qstep, qstep), ciF, baseC, bestC, bestV);
+    tryHalf(cb.y, vec2(-qstep, qstep), ciF, baseC, bestC, bestV);
+    tryHalf(cb.z, vec2(qstep, -qstep), ciF, baseC, bestC, bestV);
+    tryHalf(cb.w, vec2(-qstep, -qstep), ciF, baseC, bestC, bestV);
+  }
+  imageStore(vecOut, id, vec4(bestV, 0.0, 0.0));
 }

@@ -44,6 +44,9 @@ namespace platf::dxgi {
       test_delay_ms_ = test_delay_ms > 0 ? test_delay_ms : 0;
       test_delay_until_ = std::chrono::steady_clock::now() + std::chrono::seconds(test_delay_secs > 0 ? test_delay_secs : 0);
       test_delay_secs_ = test_delay_secs;
+      // 同一個 estimator 重配（同一尺寸沿用資源）時也要保留實際尺寸的縮圖級判斷；還沒量到尺寸就等 ensure_size
+      halfpel_gate_.reset((src_w_ > 0 && src_h_ > 0) ? flat_mv_halfpel::geometry_ok(half_, src_w_, src_h_) : true);
+      halfpel_frame_ = false;
     }
 
     /// §FRUC-SRV-FPS（2026-12-18）：串流中改了主機目標出幀率（client 0x5504，編碼器就地改、沒有重建）。
@@ -204,6 +207,9 @@ namespace platf::dxgi {
     // 上一張的量化向量（算時間差；信心判斷用）
     std::vector<int16_t> prev_qx_, prev_qy_;
     int prev_gw_ = 0, prev_gh_ = 0;
+    // §FLAT-MV-HALFPEL：半格候選的來源尺寸／每秒預算閘門，與這一張是否走半格（決定 step_q3）
+    flat_mv_halfpel::gate_t halfpel_gate_;
+    bool halfpel_frame_ = false;
   };
 
 }  // namespace platf::dxgi

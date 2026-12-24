@@ -208,6 +208,9 @@ namespace platf::dxgi {
     half_ = flat_fruc_gpu::half_input(gpu_integrated_, src_w, src_h);
     cell_log2_ = flat_fruc_gpu::cell_for_input(half_, cell_log2_);
     est_ = flat_fruc_gpu::plan_estimate(half_, src_w, src_h, cell_log2_);
+    // §FLAT-MV-HALFPEL：小尺寸（縮圖級）不跑半格；其餘依每秒成本閘門，預設開
+    halfpel_gate_.reset(flat_mv_halfpel::geometry_ok(half_, src_w, src_h));
+    halfpel_frame_ = false;
     if (half_ && !make_tex(dev_, est_.w, est_.h, DXGI_FORMAT_R16_FLOAT, true, true, &half_tex_, &half_srv_, &half_uav_)) {
       release_sized();
       return false;
@@ -281,6 +284,9 @@ namespace platf::dxgi {
     }
     const int c = cur_;
     const int p = 1 - c;
+    // §FLAT-MV-HALFPEL：每秒成本窗口更新後決定這一張是否跑半格候選；量化步距跟著換
+    halfpel_frame_ = halfpel_gate_.enabled();
+    const float frame_step = flat_mv_halfpel::quant_step(half_, halfpel_frame_);
     auto set_cb = [&](uint32_t dw, uint32_t dh, uint32_t gw, uint32_t gh, int level, uint32_t flags = 0) {
       D3D11_MAPPED_SUBRESOURCE m {};
       if (FAILED(ctx_->Map(cb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -296,7 +302,7 @@ namespace platf::dxgi {
       cb.R3 = 8;
       cb.level = level;
       cb.lam = 0.0015f;
-      cb.step = est_.step;
+      cb.step = frame_step;
       cb.linearIn = linear_in ? 1u : 0u;
       cb.flags = flags;
       std::memcpy(m.pData, &cb, sizeof(cb));
@@ -380,8 +386,9 @@ namespace platf::dxgi {
         ID3D11UnorderedAccessView *u[] = {vec_uav_[3], cost_uav_};
         dispatch(cs_refine_, s, 3, u, 2, groups(g8w_), groups(g8h_));
       }
-      // 次像素
+      // 次像素（§FLAT-MV-HALFPEL：flags b2 時順便試周圍半格候選）
       {
+        set_cb(0, 0, g8w_, g8h_, 1, halfpel_frame_ ? flat_mv_halfpel::k_flag_halfpel : 0u);
         ID3D11ShaderResourceView *s[] = {lv_[0].srv[c], lv_[0].srv[p], vec_srv_[3]};
         ID3D11UnorderedAccessView *u[] = {vec_uav_[4]};
         dispatch(cs_final_, s, 3, u, 1, groups(g8w_), groups(g8h_));
@@ -479,6 +486,9 @@ namespace platf::dxgi {
     prev_gw_ = prev_gh_ = 0;
     prev_qx_.clear();
     prev_qy_.clear();
+    // §FLAT-MV-HALFPEL：停用後重來先不跑半格，等新量到的低負載窗口再開
+    halfpel_gate_.force_time_off();
+    halfpel_frame_ = false;
   }
 
   void flat_mv_estimator_t::set_fps(int fps) {
@@ -536,6 +546,8 @@ namespace platf::dxgi {
     w.budget_ms = budget;
     const double avg_cost = w.avg_cost_ms;
     const double avg_int = w.avg_interval_ms;
+    // §FLAT-MV-HALFPEL：成本靠近自動停用門檻前先跳過半格（門檻較 auto-off 的 40% 低）
+    halfpel_gate_.observe_window(avg_cost, budget);
     std::vector<float> costs = mon_costs_;
     std::nth_element(costs.begin(), costs.begin() + (size_t) (costs.size() * 0.95), costs.end());
     const double p95_cost = costs[(size_t) (costs.size() * 0.95) < costs.size() ? (size_t) (costs.size() * 0.95) : costs.size() - 1];
@@ -648,7 +660,7 @@ namespace platf::dxgi {
     flat_mv_wire::header_t h {};
     h.version = flat_mv_wire::k_version;
     h.cell_log2 = (uint8_t) cell_log2_;
-    h.step_q3 = 8;
+    h.step_q3 = flat_mv_halfpel::step_q3(halfpel_frame_);
     h.grid_w = (uint16_t) (layout_.grid_w > 0 ? layout_.grid_w : gw_);
     h.grid_h = (uint16_t) (layout_.grid_h > 0 ? layout_.grid_h : gh_);
     h.src_w = (uint16_t) (layout_.src_w > 0 ? layout_.src_w : src_w_);
@@ -793,7 +805,8 @@ namespace platf::dxgi {
                     << " resid="sv << (moving ? st_resid_ / moving : 0.0)
                     << " budget_ms="sv << (1000.0 / (double) std::max(1, fps_))
                     << " auto_off="sv << (auto_off_ ? 1 : 0)
-                    << " grid="sv << gw_ << 'x' << gh_;
+                    << " grid="sv << gw_ << 'x' << gh_
+                    << " halfpel="sv << (!halfpel_gate_.geometry ? "skip"sv : (halfpel_gate_.enabled() ? "on"sv : "off"sv));
     reset_stats();
   }
 

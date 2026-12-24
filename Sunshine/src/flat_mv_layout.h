@@ -158,3 +158,98 @@ namespace flat_mv_layout {
   }
 
 }  // namespace flat_mv_layout
+
+// ---------------------------------------------------------------- §FLAT-MV-HALFPEL
+// 半格候選（Windows／Linux 共用規則，只用標準 C++）：
+//   wire 的 step_q3 是 1/8 px 單位；目前的 step_q3=8 是 1 px，改成 4 就是 0.5 px，
+//   舊 client 本來就照標頭的 step_q3 乘，不必改格式。
+//   最後一級（cs_final／flat_mv_final）以雙線性取樣試整數位移周圍的八個半格候選，
+//   只有分數比整數中心好過 k_margin 才換，平坦區與靜止區保持整數。
+//   縮圖級來源（小於 k_min_width×k_min_height）直接跳過；其餘場次照每秒量到的成本與預算，
+//   超標先跳過半格（不要讓它把自動停用提前觸發），連續 calm 秒回到低負載才再開。
+namespace flat_mv_halfpel {
+  constexpr uint32_t k_flag_halfpel = 4u;  ///< cb flags b2：這一趟 cs_final／flat_mv_final 要跑半格候選
+  constexpr uint8_t k_step_q3_half = 4;    ///< wire step_q3：4/8＝0.5 原始像素
+  constexpr uint8_t k_step_q3_full = 8;    ///< wire step_q3：8/8＝1 原始像素
+  constexpr float k_margin = 0.0015f;      ///< 半格候選要比整數中心好超過這個平均絕對差才採用（偏好整格）
+  constexpr int k_min_width = 640;         ///< 縮圖級來源（小於這個尺寸）不跑半格
+  constexpr int k_min_height = 360;
+  constexpr double k_window_high_ratio = 0.30;  ///< 每秒平均成本超過幀預算的這個比例：跳過半格（自動停用門檻是 0.40）
+  constexpr double k_window_low_ratio = 0.20;   ///< 低於這個比例連續 k_calm_windows 秒才恢復半格
+  constexpr int k_calm_windows = 3;
+  constexpr int k_bad_windows_to_stop = 3;  ///< 同一場反覆超過門檻這麼多次（每次都已先跳過）：這一場不再試半格
+
+  /// 這一場的來源夠大、值得跑半格候選。縮圖級（小於 640×360）省下這一步。
+  inline bool geometry_ok(bool half_input, int src_w, int src_h) {
+    (void) half_input;
+    return src_w >= k_min_width && src_h >= k_min_height;
+  }
+
+  /// 每個量化單位是幾個估計器像素：原尺寸時 1 原始像素＝1 估計器像素，縮一半時 1 原始像素＝0.5 估計器像素。
+  /// halfpel 開＝原始畫面半格。
+  inline float quant_step(bool half_input, bool halfpel) {
+    const float original_px = half_input ? 0.5f : 1.0f;
+    return halfpel ? original_px * 0.5f : original_px;
+  }
+
+  /// 寫進 flat_mv_wire::header_t::step_q3 的值（原始像素的 1/8 為單位）。
+  inline uint8_t step_q3(bool halfpel) {
+    return halfpel ? k_step_q3_half : k_step_q3_full;
+  }
+
+  /// 每秒成本窗口決定要不要跑半格；與 fruc_srv_auto 的自動停用分開（只先降半格，不影響停用計數）。
+  struct gate_t {
+    bool geometry = true;
+    bool time_ok = true;
+    bool stopped = false;
+    int calm_windows = 0;
+    int bad_windows = 0;
+
+    void reset(bool geometry_ok_now) {
+      geometry = geometry_ok_now;
+      time_ok = geometry_ok_now;
+      stopped = false;
+      calm_windows = 0;
+      bad_windows = 0;
+    }
+
+    void force_time_off() {
+      time_ok = false;
+      calm_windows = 0;
+    }
+
+    bool enabled() const {
+      return geometry && time_ok && !stopped;
+    }
+
+    void observe_window(double avg_cost_ms, double budget_ms) {
+      if (!geometry) {
+        time_ok = false;
+        calm_windows = 0;
+        return;
+      }
+      if (stopped || budget_ms <= 0.0 || avg_cost_ms < 0.0) {
+        return;
+      }
+      if (avg_cost_ms > budget_ms * k_window_high_ratio) {
+        time_ok = false;
+        calm_windows = 0;
+        if (++bad_windows >= k_bad_windows_to_stop) {
+          stopped = true;
+        }
+      } else if (avg_cost_ms < budget_ms * k_window_low_ratio) {
+        if (!time_ok) {
+          if (++calm_windows >= k_calm_windows) {
+            time_ok = true;
+            calm_windows = 0;
+          }
+        } else {
+          calm_windows = 0;
+        }
+      } else {
+        calm_windows = 0;
+      }
+    }
+  };
+
+}  // namespace flat_mv_halfpel

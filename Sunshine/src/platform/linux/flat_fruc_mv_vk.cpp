@@ -880,7 +880,7 @@ namespace platf::flat_mv_vk {
         flat_mv_wire::header_t h {};
         h.version = flat_mv_wire::k_version;
         h.cell_log2 = static_cast<uint8_t>(cell_log2);
-        h.step_q3 = 8;
+        h.step_q3 = flat_mv_halfpel::step_q3(halfpel_frame);
         h.grid_w = static_cast<uint16_t>(layout.grid_w > 0 ? layout.grid_w : gw);
         h.grid_h = static_cast<uint16_t>(layout.grid_h > 0 ? layout.grid_h : gh);
         h.src_w = static_cast<uint16_t>(layout.src_w > 0 ? layout.src_w : src_w);
@@ -1046,6 +1046,10 @@ namespace platf::flat_mv_vk {
       int src_w = 0, src_h = 0;
       bool half = false;  // §FLAT-MV-HALF：先縮一半再估（內顯，或畫面比 2560×1440 大）
       flat_fruc_gpu::est_plan_t est {};
+      // §FLAT-MV-HALFPEL：來源尺寸／每秒成本閘門，與這一張是否走半格（決定 step_q3 與 cs_final flags）
+      flat_mv_halfpel::gate_t halfpel_gate {};
+      bool halfpel_frame = false;
+      float frame_step = 1.0f;
       int g8w = 0, g8h = 0, g16w = 0, g16h = 0, gw = 0, gh = 0;  // half 時 g8／g16 是縮過那張的 1/8、1/16
       int cur = 0;
       int have_prev = 0;
@@ -1656,6 +1660,7 @@ namespace platf::flat_mv_vk {
         have_prev = 0;
         images_undefined = false;
         layout = {};
+        halfpel_frame = false;
       }
 
       bool ensure_size(int w, int h) {
@@ -1674,6 +1679,10 @@ namespace platf::flat_mv_vk {
         half = flat_fruc_gpu::half_input(gpu.integrated, want_w, want_h);
         cell_log2 = flat_fruc_gpu::cell_for_input(half, cell_log2);
         est = flat_fruc_gpu::plan_estimate(half, want_w, want_h, cell_log2);
+        // §FLAT-MV-HALFPEL：小尺寸（縮圖級）不跑半格；其餘依每秒成本閘門，預設開
+        halfpel_gate.reset(flat_mv_halfpel::geometry_ok(half, want_w, want_h));
+        halfpel_frame = false;
+        frame_step = flat_mv_halfpel::quant_step(half, false);
         if (half && !make_image(gpu, half_luma, est.w, est.h, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &why)) {
           note_fail(fail_kind_e::device, "half-image", why.at, why.rc);
           release_sized();
@@ -1768,7 +1777,7 @@ namespace platf::flat_mv_vk {
         pc.r3 = 8;
         pc.level = level;
         pc.lam = 0.0015f;
-        pc.step = est.step;
+        pc.step = frame_step;
         pc.linear_in = static_cast<uint32_t>(linear_in);
         pc.flags = flags;
         pc.origin_x = origin_x;
@@ -1788,6 +1797,9 @@ namespace platf::flat_mv_vk {
       bool record_and_submit() {
         const int c = cur;
         const int p = 1 - c;
+        // §FLAT-MV-HALFPEL：每秒成本窗口更新後決定這一張是否跑半格候選；量化步距跟著換
+        halfpel_frame = halfpel_gate.enabled();
+        frame_step = flat_mv_halfpel::quant_step(half, halfpel_frame);
         vkResetFences(gpu.dev, 1, &fence);
         vkResetCommandBuffer(cmd, 0);
         VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1916,7 +1928,7 @@ namespace platf::flat_mv_vk {
           write_desc(final_p.set, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, lv[0][p].view, VK_IMAGE_LAYOUT_GENERAL);
           write_desc(final_p.set, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, vec[3].view, VK_IMAGE_LAYOUT_GENERAL);
           write_desc(final_p.set, 3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, vec[4].view, VK_IMAGE_LAYOUT_GENERAL);
-          push(final_p, 0, 0, g8w, g8h, 1, 0);
+          push(final_p, 0, 0, g8w, g8h, 1, halfpel_frame ? flat_mv_halfpel::k_flag_halfpel : 0u);
           bind_dispatch(final_p, final_p.set, groups_of(g8w), groups_of(g8h));
           barrier_images({vec[4].image}, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
@@ -2062,6 +2074,9 @@ namespace platf::flat_mv_vk {
         prev_qx.clear();
         prev_qy.clear();
         pending_prep_ms = 0;
+        // §FLAT-MV-HALFPEL：停用後重來先不跑半格，等新量到的低負載窗口再開
+        halfpel_gate.force_time_off();
+        halfpel_frame = false;
       }
 
       void set_fps(int new_fps) {
@@ -2128,6 +2143,8 @@ namespace platf::flat_mv_vk {
         w.budget_ms = budget;
         const double avg_cost = w.avg_cost_ms;
         const double avg_int = w.avg_interval_ms;
+        // §FLAT-MV-HALFPEL：成本靠近自動停用門檻前先跳過半格（門檻較 auto-off 的 40% 低）
+        halfpel_gate.observe_window(avg_cost, budget);
         std::vector<float> costs = mon_costs;
         std::nth_element(costs.begin(), costs.begin() + static_cast<size_t>(costs.size() * 0.95), costs.end());
         const size_t p95_i = static_cast<size_t>(costs.size() * 0.95) < costs.size() ? static_cast<size_t>(costs.size() * 0.95) : costs.size() - 1;
@@ -2195,7 +2212,8 @@ namespace platf::flat_mv_vk {
                         // lead_ms＝送出到 take() 的間隔（GPU 跟轉換、編碼並行的時間），readback＝讀回緩衝是不是可快取的記憶體
                         << " pack_ms="sv << (st_pack_n ? st_pack_ms / st_pack_n : 0.0)
                         << " lead_ms="sv << (st_lead_n ? st_lead_ms / st_lead_n : 0.0)
-                        << " readback="sv << (q_buf.cached && cost_buf.cached ? "cached"sv : "uncached"sv);
+                        << " readback="sv << (q_buf.cached && cost_buf.cached ? "cached"sv : "uncached"sv)
+                        << " halfpel="sv << (!halfpel_gate.geometry ? "skip"sv : (halfpel_gate.enabled() ? "on"sv : "off"sv));
         reset_stats();
       }
 
