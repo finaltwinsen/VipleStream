@@ -4047,6 +4047,92 @@ namespace nvhttp {
 
   // ── VipleStream 2.0 §VR-PLAYER（V3）：host 的影片分享（media_share.h）。只在 HTTPS（已配對的 client 憑證）──
 
+  namespace {
+    // §REVIEW-1215 R005：縮圖與媒體 worker 都持有 response；response 的 deleter 會用到 HTTPS server，
+    // 若在 server 銷毀後才釋放就成了懸空指標。所有 worker 都登記起來，完成的適時 join，關站前全部 join 收斂。
+    struct worker_entry_t {
+      std::thread thread;
+      std::shared_ptr<std::atomic<bool>> done;
+    };
+
+    struct worker_pool_t {
+      std::mutex mutex;
+      std::vector<worker_entry_t> entries;
+    };
+
+    worker_pool_t &thumb_worker_pool() {
+      static worker_pool_t pool;
+      return pool;
+    }
+
+    void reap_thumb_workers(bool join_all) {
+      auto &pool = thumb_worker_pool();
+      std::vector<std::thread> to_join;
+      {
+        std::lock_guard lk(pool.mutex);
+        for (auto it = pool.entries.begin(); it != pool.entries.end();) {
+          if (join_all || it->done->load()) {
+            if (it->thread.joinable()) {
+              to_join.emplace_back(std::move(it->thread));
+            }
+            it = pool.entries.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
+      for (auto &thread : to_join) {
+        if (thread.joinable()) {
+          thread.join();
+        }
+      }
+    }
+
+    // §MEDIA-PARALLEL：media_file／media_list 的開檔、讀檔、列目錄搬到工作執行緒，HTTPS 執行緒不再等磁碟
+    // （硬碟喚醒時 /serverinfo 等請求照常回應）。與縮圖共用上面的登記表；同時最多 8 條，滿了直接回 503，
+    // 不排隊也不無限開執行緒。工作執行緒先放掉 response 再標記完成，關站前由 reap_thumb_workers(true) join。
+    constexpr int k_max_media_workers = 8;
+    std::atomic<int> media_workers_running {0};
+
+    template <typename Fn>
+    bool run_media_worker(resp_https_t response, Fn &&fn) {
+      if (media_workers_running.fetch_add(1, std::memory_order_acq_rel) >= k_max_media_workers) {
+        media_workers_running.fetch_sub(1, std::memory_order_acq_rel);
+        BOOST_LOG(debug) << "[VIPLE-MEDIA] worker busy"sv;
+        response->write(SimpleWeb::StatusCode::server_error_service_unavailable);
+        return false;
+      }
+      // 名額跟著 worker 走：執行緒結束、或執行緒根本開不起來時都會還回去
+      const std::shared_ptr<void> slot {nullptr, [](void *) {
+                                          media_workers_running.fetch_sub(1, std::memory_order_acq_rel);
+                                        }};
+      reap_thumb_workers(false);
+      auto done = std::make_shared<std::atomic<bool>>(false);
+      auto held = std::make_shared<resp_https_t>(std::move(response));
+      try {
+        std::thread worker([held, fn = std::forward<Fn>(fn), slot, done]() mutable {
+          // §REVIEW-1215 R005：先放掉 response（讓 deleter 在 server 還活著時執行）再標記完成
+          const auto mark_done = util::fail_guard([&]() {
+            held->reset();
+            done->store(true, std::memory_order_release);
+          });
+          fn(*held);
+        });
+        auto &pool = thumb_worker_pool();
+        std::lock_guard lk(pool.mutex);
+        pool.entries.push_back({std::move(worker), std::move(done)});
+      } catch (...) {
+        BOOST_LOG(warning) << "[VIPLE-MEDIA] worker could not start"sv;
+        if (held && *held) {
+          (*held)->write(SimpleWeb::StatusCode::server_error_internal_server_error);
+        }
+        held->reset();
+        return false;
+      }
+      return true;
+    }
+  }  // namespace
+
   void media_xml_reply(resp_https_t &response, pt::ptree &tree) {
     std::ostringstream data;
     pt::write_xml(data, tree);
@@ -4084,7 +4170,6 @@ namespace nvhttp {
   void media_list(resp_https_t response, req_https_t request) {
     media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
     print_req<SunshineHTTPS>(request);
-    pt::ptree tree;
     auto args = request->parse_query_string();
     int root = -1;
     try {
@@ -4093,24 +4178,28 @@ namespace nvhttp {
       root = -1;
     }
     const auto rel = get_arg(args, "path", "");
-    std::vector<media_share::entry_t> entries;
-    std::string err;
-    if (!media_share::list(root, rel, &entries, &err)) {
-      tree.put("root.<xmlattr>.status_code", 404);
-      tree.put("root.<xmlattr>.status_message", err);
+    // §MEDIA-PARALLEL：列目錄（含開目錄、stat 每個項目）在 worker 做
+    run_media_worker(response, [root, rel](resp_https_t &response) {
+      pt::ptree tree;
+      std::vector<media_share::entry_t> entries;
+      std::string err;
+      if (!media_share::list(root, rel, &entries, &err)) {
+        tree.put("root.<xmlattr>.status_code", 404);
+        tree.put("root.<xmlattr>.status_message", err);
+        media_xml_reply(response, tree);
+        return;
+      }
+      tree.put("root.<xmlattr>.status_code", 200);
+      for (const auto &e : entries) {
+        pt::ptree node;
+        node.put("Name", e.name);
+        node.put("Dir", e.is_dir ? 1 : 0);
+        node.put("Size", e.size);
+        node.put("Mtime", e.mtime);
+        tree.add_child("root.Entry", node);
+      }
       media_xml_reply(response, tree);
-      return;
-    }
-    tree.put("root.<xmlattr>.status_code", 200);
-    for (const auto &e : entries) {
-      pt::ptree node;
-      node.put("Name", e.name);
-      node.put("Dir", e.is_dir ? 1 : 0);
-      node.put("Size", e.size);
-      node.put("Mtime", e.mtime);
-      tree.add_child("root.Entry", node);
-    }
-    media_xml_reply(response, tree);
+    });
   }
 
   void media_file(resp_https_t response, req_https_t request) {
@@ -4129,87 +4218,48 @@ namespace nvhttp {
       root = -1;
     }
     const auto rel = get_arg(args, "path", "");
-    // §REVIEW-1213 H6/T60：以持有的目錄 handle 相對開檔一次，之後的 Range 讀取都用同一個 handle，
-    // 不再拿 resolve 的路徑重開（檢查後被換成連結也讀不到分享根以外；改名／刪除也不影響已開的 handle）。
-    media_share::file_t file;
-    std::string err;
-    if (!media_share::open_file(root, rel, &file, &err)) {
-      BOOST_LOG(info) << "[VIPLE-MEDIA] file denied root="sv << root << " ("sv << (err.empty() ? "not a file"s : err) << ')';
-      response->write(SimpleWeb::StatusCode::client_error_not_found);
-      return;
-    }
-    const std::uint64_t size = file.size;
     std::string range;
     if (auto it = request->header.find("Range"); it != request->header.end()) {
       range = it->second;
     }
-    std::uint64_t b = 0, e = 0;
-    if (!media_share::parse_range(range, size, k_max_chunk, &b, &e)) {
+    // §MEDIA-PARALLEL：開檔、Range 讀取都在 worker 做，HTTPS 執行緒不等磁碟；檢查與錯誤碼同原本
+    run_media_worker(response, [root, rel, range = std::move(range)](resp_https_t &response) {
+      // §REVIEW-1213 H6/T60：以持有的目錄 handle 相對開檔一次，之後的 Range 讀取都用同一個 handle，
+      // 不再拿 resolve 的路徑重開（檢查後被換成連結也讀不到分享根以外；改名／刪除也不影響已開的 handle）。
+      media_share::file_t file;
+      std::string err;
+      if (!media_share::open_file(root, rel, &file, &err)) {
+        BOOST_LOG(info) << "[VIPLE-MEDIA] file denied root="sv << root << " ("sv << (err.empty() ? "not a file"s : err) << ')';
+        response->write(SimpleWeb::StatusCode::client_error_not_found);
+        return;
+      }
+      const std::uint64_t size = file.size;
+      std::uint64_t b = 0, e = 0;
+      if (!media_share::parse_range(range, size, k_max_chunk, &b, &e)) {
+        SimpleWeb::CaseInsensitiveMultimap h;
+        h.emplace("Content-Range", "bytes */" + std::to_string(size));
+        response->write(SimpleWeb::StatusCode::client_error_range_not_satisfiable, h);
+        return;
+      }
+      std::string buf(e - b + 1, '\0');
+      std::size_t got = 0;
+      if (!media_share::read_file(file, b, buf.data(), buf.size(), &got) || got != buf.size()) {
+        response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
+        return;
+      }
+      if (b == 0) {
+        BOOST_LOG(info) << "[VIPLE-MEDIA] serving root="sv << root << " size="sv << size;
+      }
       SimpleWeb::CaseInsensitiveMultimap h;
-      h.emplace("Content-Range", "bytes */" + std::to_string(size));
-      response->write(SimpleWeb::StatusCode::client_error_range_not_satisfiable, h);
-      return;
-    }
-    std::string buf(e - b + 1, '\0');
-    std::size_t got = 0;
-    if (!media_share::read_file(file, b, buf.data(), buf.size(), &got) || got != buf.size()) {
-      response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
-      return;
-    }
-    if (b == 0) {
-      BOOST_LOG(info) << "[VIPLE-MEDIA] serving root="sv << root << " size="sv << size;
-    }
-    SimpleWeb::CaseInsensitiveMultimap h;
-    h.emplace("Content-Type", media_share::content_type(file.path));
-    h.emplace("Accept-Ranges", "bytes");
-    h.emplace("Content-Range", "bytes " + std::to_string(b) + "-" + std::to_string(e) + "/" + std::to_string(size));
-    response->write(SimpleWeb::StatusCode::success_partial_content, buf, h);
-    response->close_connection_after_response = true;
+      h.emplace("Content-Type", media_share::content_type(file.path));
+      h.emplace("Accept-Ranges", "bytes");
+      h.emplace("Content-Range", "bytes " + std::to_string(b) + "-" + std::to_string(e) + "/" + std::to_string(size));
+      response->write(SimpleWeb::StatusCode::success_partial_content, buf, h);
+      response->close_connection_after_response = true;
+    });
   }
 
-  namespace {
-    // §REVIEW-1215 R005：縮圖執行緒原本 detached 並持有 response；response 的 deleter 會用到 HTTPS server，
-    // 若在 server 銷毀後才釋放就成了懸空指標。所有 worker 都登記起來，完成的適時 join，關站前全部 join 收斂。
-    struct thumb_worker_entry_t {
-      std::thread thread;
-      std::shared_ptr<std::atomic<bool>> done;
-    };
-
-    struct thumb_worker_pool_t {
-      std::mutex mutex;
-      std::vector<thumb_worker_entry_t> entries;
-    };
-
-    thumb_worker_pool_t &thumb_worker_pool() {
-      static thumb_worker_pool_t pool;
-      return pool;
-    }
-
-    void reap_thumb_workers(bool join_all) {
-      auto &pool = thumb_worker_pool();
-      std::vector<std::thread> to_join;
-      {
-        std::lock_guard lk(pool.mutex);
-        for (auto it = pool.entries.begin(); it != pool.entries.end();) {
-          if (join_all || it->done->load()) {
-            if (it->thread.joinable()) {
-              to_join.emplace_back(std::move(it->thread));
-            }
-            it = pool.entries.erase(it);
-          } else {
-            ++it;
-          }
-        }
-      }
-      for (auto &thread : to_join) {
-        if (thread.joinable()) {
-          thread.join();
-        }
-      }
-    }
-  }  // namespace
-
-  // §VR-PLAYER-THUMB（2026-10-23）：影片檔的縮圖（頭盔影片模式「電腦」分頁的格狀檢視）。路徑檢查同 media_file；
+  void media_xml_reply(resp_https_t &response, pt::ptree &tree) {：影片檔的縮圖（頭盔影片模式「電腦」分頁的格狀檢視）。路徑檢查同 media_file；
   // 拿不到縮圖回 404（client 顯示預設圖示）。舊 server 沒有這個端點也是 404，client 一樣處理
   void media_thumb(resp_https_t response, req_https_t request) {
     media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
