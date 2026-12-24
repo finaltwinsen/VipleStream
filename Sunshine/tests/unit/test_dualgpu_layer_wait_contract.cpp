@@ -77,3 +77,26 @@ TEST(DualGpuLayerWaitContract, SubmitWaitStatsUpdatedOnlyAfterRelock) {
   EXPECT_LT(unlock, relock);
   EXPECT_LT(relock, note);
 }
+
+// bq_stats 印之前要先結算尚未結束的最後一幀等待；兩個診斷模式同時開時，一筆提交只可以結算一幀
+TEST(DualGpuLayerWaitContract, PrintsPendingFrameAndCountsOneFramePerSubmit) {
+  const std::string bq = read_source("tools/linux_vr/dualgpu/viple_layer_bq.inc");
+  ASSERT_FALSE(bq.empty());
+  const std::string stats = between(bq, "std::string bq_stats()", "\n}");
+  ASSERT_FALSE(stats.empty());
+  EXPECT_NE(stats.find("FrameWaits waits = g.bq->wait_waits;"), std::string::npos) << stats;
+  const auto settle = stats.find("waits.end_frame()");
+  const auto format = stats.find("format_tail(tail, sizeof tail, waits)");
+  ASSERT_NE(settle, std::string::npos) << stats;
+  ASSERT_NE(format, std::string::npos) << stats;
+  EXPECT_LT(settle, format);
+  EXPECT_NE(bq.find("g.bq->wait_frame_pending = true;"), std::string::npos);
+  EXPECT_NE(bq.find("g.bq->wait_frame_pending = false;"), std::string::npos);
+
+  const std::string s1b = read_source("tools/linux_vr/dualgpu/viple_layer_s1b.inc");
+  ASSERT_FALSE(s1b.empty());
+  const auto mp = s1b.find("if (g_mp.mode > 0 && (g_mp.pend_mask & 3) == 3) {");
+  ASSERT_NE(mp, std::string::npos);
+  const auto else_np = s1b.find("} else if (g.s1b_nopresent && has_eye_draw) {", mp);
+  ASSERT_NE(else_np, std::string::npos) << "nopresent must not close a second frame after the mp branch";
+}

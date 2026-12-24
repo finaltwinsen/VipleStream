@@ -1445,9 +1445,8 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
     g_eiq.cur = std::exchange(g_eiq.fr, UINT64_MAX), g_eiq.cur_seq = seq;
     ei_cut_poll();  // §EYE-INTER：沒有擷取的幀也要核對
     mp_present(lk, queue, g_mp.pend_sc, eye_sc);
-  }
-  if (g.s1b_nopresent && has_eye_draw) {
-    // 不 present：這一筆當成一幀的結尾
+  } else if (g.s1b_nopresent && has_eye_draw) {
+    // 不 present：這一筆當成一幀的結尾；多 pass 已在同一筆結算過就不再算第二幀
     if (!g.present_src && g.s1b_last_eye) {
       g.present_src = g.s1b_last_eye;
       logfmt("不 present 模式：並排 RT 取最後一張畫過的眼睛 RT img=%llx", (unsigned long long) K(g.s1b_last_eye));
