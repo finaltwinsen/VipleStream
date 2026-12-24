@@ -37,11 +37,11 @@ void testParseOffered()
 
 void testSameEndpoint()
 {
-    CHECK(sameEndpoint("192.168.1.2:47989", "192.168.1.2:47989"));
-    CHECK(!sameEndpoint("192.168.1.2:47989", "192.168.1.3:47989"));  // 換主機
-    CHECK(!sameEndpoint("192.168.1.2:47989", "192.168.1.2:47990"));  // 同主機不同埠
-    CHECK(!sameEndpoint("", "192.168.1.2:47989"));                    // 沒有記錄
-    CHECK(!sameEndpoint("192.168.1.2:47989", ""));
+    CHECK(sameEndpoint("pc-a:47989", "pc-a:47989"));
+    CHECK(!sameEndpoint("pc-a:47989", "pc-b:47989"));  // 換主機
+    CHECK(!sameEndpoint("pc-a:47989", "pc-a:47990"));  // 同主機不同埠
+    CHECK(!sameEndpoint("", "pc-a:47989"));            // 沒有記錄
+    CHECK(!sameEndpoint("pc-a:47989", ""));
 }
 
 }  // namespace
