@@ -3249,7 +3249,7 @@ pwsh scripts\benchmark\analyze_client_log.ps1 -Path C:\Users\me\Downloads -Json 
 - host `[VIPLE-MULTI] /resume takeover by uuid=<uuid> prior_owner=<名稱>`：§RESUME-TAKEOVER（2.1.149），使用者在 client 上確認接手、而且要開的正好是同一個程式（client 這時送 /resume）：斷開原本的連線、換擁有者，程式不關。沒確認的照舊印 `/resume denied` 回 403。
 - host `[VIPLE-MULTI] another /launch or /resume is still being handled - refusing this one`：兩個啟動請求同時到（HTTPS 與 HTTP 各有執行緒），後到的等了 3 秒還輪不到，回 503。
 - host `[VIPLE-MULTI] /resume: orphan app_id=<id> now owned by uuid=<uuid> name=<名稱>`：§RESUME-CLAIM（2.0.451），`/resume reclaiming orphan app` 接回無主場次、回應成功時把呼叫者設成擁有者（同 /launch；之後印 `idle watchdog start`），serverinfo 對它回 `SessionOwnedByCaller=1`，其他非管理者裝置的 /resume、/cancel 照常 403。沒有配對身分的呼叫（relay 代打）不設、維持無主。
-- host `[VIPLE-DEPS] libcurl/<版號> OpenSSL/<版號> …`（2.1.207 起）：啟動時在 version 行後面印一次，實際連結的 libcurl 與 OpenSSL 版本。Windows 是建置腳本自己編的固定版本；Linux 是系統套件。
+- host `[VIPLE-DEPS] libcurl/<版號> OpenSSL/<版號> …`（2.1.208 起）：啟動時在 version 行後面印一次，實際連結的 libcurl 與 OpenSSL 版本。Windows 是建置腳本自己編的固定版本；Linux 是系統套件。
 - host `[VIPLE-UPDATE] the host came into use during the download; install postponed`（2.1.128 前是 `a stream started during the download`）：下載期間開始有人用、這次不裝。自動安裝把串流、看影片、操作主機選單、背景複製搬移都算使用中；手動安裝只看串流。
 - host `[VIPLE-UPDATE] auto install v<版號> was already tried within 24 h and did not complete; waiting`（2.1.128 起）：上次自動安裝停過服務但沒裝成（紀錄在 config 的 `self_update.tried`），24 小時內不再自動試；從圖示選單仍可安裝。`auto install v<版號> skipped: it cannot be installed on this PC (the previous version was kept; the tray menu can still install it)` 與 `v<版號> cannot be installed on this PC; it will not be installed automatically`（2.1.205 起）：Linux helper 在安裝前確認相依不滿足等（結束碼 7），把版號與 `install` 原因寫進 `self_update.bad`，自動更新不再下載／重試同一版；手動從圖示仍可重試，下一版照常，成功後清掉。
 - Android `[VIPLE-REFRESH] the display is back at <Hz> Hz: the next stream uses the full rate again`（2.1.128 起）：螢幕恢復原更新率，清掉上一場記下的上限。
@@ -3653,7 +3653,7 @@ client 早問、重問的補包也會被算進去（`pacing auto: on` 的視窗�
   或 `path upgraded (relay -> direct) at N kbps (LAN bitrate rules: nothing to clear)`（區網規則）。
 - host 啟動時 `config: 'vr_abr_experimental' was removed and is ignored; the VR bitrate rules it enabled no longer exist`（Warning）：
   設定檔還留著這個鍵、而且設成開才印一次；設成關或沒有這個鍵都不印，也不會落到「不認得的選項」。
-- `vr_av1_recovery` 可用的值：`idr_wait`、`idr_feed`、`idr_hold`、`rfi_hold`（§VR-AV1-RFI，2.1.188 起）、`wave`。預設是 `rfi_hold`（2.1.207 起；之前是 `idr_hold`），值寫錯時也退回它：`[VIPLE-VR-SESSION] av1 policy=` 在沒有設定這個鍵時印 `rfi_hold`。
+- `vr_av1_recovery` 可用的值：`idr_wait`、`idr_feed`、`idr_hold`、`rfi_hold`（§VR-AV1-RFI，2.1.188 起）、`wave`。預設是 `rfi_hold`（2.1.208 起；之前是 `idr_hold`），值寫錯時也退回它：`[VIPLE-VR-SESSION] av1 policy=` 在沒有設定這個鍵時印 `rfi_hold`。
 
 ### 2026-12-06 補幀兩條 swapchain（§VR-SYNTH-RING，client）
 半速＋補幀時影像改畫進兩條輪流的 swapchain（每張串流影像一條，真的與補出的兩半在同一條；沿用 §VR-BUFFER 的輪流，但不走緩衝的挑選，
@@ -3945,7 +3945,7 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 ```
 - 第一組三行在 `/launch` 協商時印：這一場給 client 的波長是 1（client 的 `[VIPLE-VR-SESSION] negotiated … irFrames=1`、`[VIPLE-VR-LOSSHOLD] on … waveFrames=1`）。
 - Windows SteamVR 路徑（D3D11 NVENC）只在 `vr_pcvr=enabled`（不含 stub 桌面擷取測試）、`recovery_intra`、HEVC、NVENC 且探測支援 RFI 時開啟；AMD／Intel 編碼器照舊。
-- **AV1（§VR-AV1-RFI，2.1.188 起）**：2.1.207 起是預設。host 的 `vr_av1_recovery` 是 `rfi_hold`、而且 client 宣告 `VIPLE_VR_CLIENT_CAP_HOLD_RFI`（0x1000）時，AV1 的停送場次走同一條路，協商回應多 `holdRfi=1`、`irFrames=1`。
+- **AV1（§VR-AV1-RFI，2.1.188 起）**：2.1.208 起是預設。host 的 `vr_av1_recovery` 是 `rfi_hold`、而且 client 宣告 `VIPLE_VR_CLIENT_CAP_HOLD_RFI`（0x1000）時，AV1 的停送場次走同一條路，協商回應多 `holdRfi=1`、`irFrames=1`。
   政策是 `rfi_hold` 的 AV1 場次協商時多印一行 `[VIPLE-VR-RFI] av1 rfi_hold: holdRfi=1 (…)`｜`not used, the client does not announce it or cannot hold frames - IDR recovery`｜`not used, this path or encoder cannot invalidate references - IDR recovery`。
   client 的解碼器自己回報錯誤（LOSS 的 `reason=DECODE_ERROR`）時不做作廢參考，直接 `idr reason=refresh-fallback`。
   **AV1 印 `references invalidated` 不代表省下了 IDR**：NVENC 的 AV1 只留最近約 4 張參考，`span` ≥ 4 時它自己交出 IDR，client 印 `hold end: IDR`；`span` ≤ 3（區網）才是 `hold end: RFI`。
