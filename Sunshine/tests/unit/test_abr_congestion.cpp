@@ -1175,7 +1175,7 @@ namespace {
 }  // namespace
 
 // 固定 1% 隨機掉包：降一步、觀察 3 秒仍一樣 -> 還原，之後類似的掉包不再砍；掉包明顯變高才再試
-TEST(AbrDeskLossTrial, RandomLossIsRestoredAndThenHeld) {
+TEST(AbrDeskLossTrial, RandomLossIsRestoredAndThenIgnored) {
   ac::desk_loss_trial_t t;
   const auto t0 = ac::steady::time_point {} + 1h;
   auto o = t.step(dl_in(true, true, 45, 4500), t0);
@@ -1198,14 +1198,35 @@ TEST(AbrDeskLossTrial, RandomLossIsRestoredAndThenHeld) {
   EXPECT_TRUE(t.known());
   EXPECT_DOUBLE_EQ(t.known_pct(), 1.0);
 
-  // 一樣 1% 的重度掉包（>30/s 且 ≥1%）不再降，也不回升
+  // 一樣 1% 的重度掉包（>30/s 且 ≥1%）當成沒有掉包：不降，也不擋回升
   o = t.step(dl_in(true, true, 36, 3600, 40000, 40000), t0 + 3500ms);
-  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::hold);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::ignore);
   EXPECT_TRUE(o.known);
   // 1% -> 3% 明顯變多：可能是新的短佇列塞車，再開一次試驗
   o = t.step(dl_in(true, true, 108, 3600, 40000, 40000), t0 + 4000ms);
   EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
   EXPECT_TRUE(o.started);
+}
+
+// 掉包慢慢變多（塞車一點一點變嚴重）：基準不可以一路跟著漂上去，總會再開一次試驗
+TEST(AbrDeskLossTrial, SlowlyRisingLossIsNotLearnedAsNormal) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  t.step(dl_in(true, true, 45, 4500), t0);
+  for (int i = 1; i <= 6; ++i) {
+    t.step(dl_in(true, true, 36, 3600, 34000, 34000), t0 + i * 500ms);
+  }
+  ASSERT_TRUE(t.known());
+  double pct = 1.0;
+  bool started = false;
+  for (int i = 0; i < 4000 && !started; ++i) {
+    pct += 0.002;  // 一分鐘多 0.24 個百分點
+    const auto o = t.step(dl_in(true, true, (int) (pct * 1000), 100000, 40000, 40000), t0 + 4000ms + i * 500ms);
+    started = o.started;
+    EXPECT_LE(t.known_pct(), 2.0 + 1e-9);
+  }
+  EXPECT_TRUE(started);
+  EXPECT_LT(pct, 3.2);
 }
 
 // 短佇列塞車：降完比例顯著下降（例如 50% -> 7.5%）就確認塞車，保留降下來的碼率並交給既有規則

@@ -277,7 +277,9 @@ namespace abr_cong {
    * 做法：第一次重度隨機掉包時先降（與舊規則相同的 15%），接下來三秒照舊規則行動（塞車反應不變慢），
    * 同時累積降後的掉包比例；降後仍持續 ≥15% 當成塞車，或掉包比例顯著低於降前（≤ 0.45 倍且 z ≥ 2.5）就確認是塞車、
    * 記住降前碼率並恢復原來規則。沒有下降就判定是線路自己的隨機掉包：還原降前碼率、記住這個基準；
-   * 之後只要掉包比例沒有比基準高出 max(1 個百分點, 基準兩成)，重度掉包也不再降（這就是「為什麼這次沒降」的 log 來源）。
+   * 之後只要掉包比例沒有比基準高出 max(1 個百分點, 基準的一半)，就跟「很輕微的掉包」一樣處理：不降、也不擋回升——
+   * 擋著的話，之後因為別的原因降過一次就永遠回不去。基準只能往上漂到試驗當時的值再加同樣的餘裕，不然慢慢變嚴重的
+   * 塞車會被一路當成正常。
    * 基準遇到明顯更高的掉包（例如後來真的短佇列塞車）會再開一次試驗。連續 10 輪零丟包後基準自動清掉。
    *
    * 只用在 2D、自動碼率、有新鮮 RTT、沒有 server 丟包／QUIC 壅塞／延遲趨勢過載／延遲降碼的場次
@@ -305,7 +307,7 @@ namespace abr_cong {
     enum class action_e {
       pass,  ///< 照既有規則（含正常降碼／回升）
       cut,  ///< 這一輪照既有隨機掉包規則降（一般是 15%；尾段照 §PACE-2D），同時開始觀察
-      hold,  ///< 已知的線路掉包：這次不降，也不讓回升偷跑
+      ignore,  ///< 已知的線路掉包：當成沒有掉包（不降、不擋回升）
       restore  ///< 不是塞車：還原 trial_pre_kbps
     };
 
@@ -393,7 +395,9 @@ namespace abr_cong {
             return out;
           }
           state_ = state_e::known;
-          known_pct_ = pre_rate * 100.0;
+          // 兩段合起來估比較準：降前只有一窗（500 ms），1% 掉包的估計誤差很大
+          known_pct_ = 100.0 * (double) (pre_lost_ + post_lost_) / (double) std::max(1, pre_expected_ + post_expected_);
+          known_cap_pct_ = known_pct_ + known_margin(known_pct_);
           quiet_rounds_ = 0;
           out.action = action_e::restore;
           out.reverted = true;
@@ -415,18 +419,17 @@ namespace abr_cong {
         return out;
       }
       quiet_rounds_ = 0;
-      const double margin = std::max(k_known_margin_pct, known_pct_ * k_known_margin_ratio);
-      if (in.heavy && pct > known_pct_ + margin) {
-        start_trial(in, now);
-        out.action = action_e::cut;
-        out.started = true;
-        return out;
+      if (pct > known_pct_ + known_margin(known_pct_)) {
+        if (in.heavy) {
+          start_trial(in, now);
+          out.action = action_e::cut;
+          out.started = true;
+        }
+        return out;  // 比平常多、但個數還不到重度：照既有規則（不降，也不回升）
       }
       if (in.expected > 0) {
-        known_pct_ = known_pct_ * 0.95 + pct * 0.05;
-      }
-      if (in.heavy) {
-        out.action = action_e::hold;
+        known_pct_ = std::min(known_cap_pct_, known_pct_ * 0.95 + pct * 0.05);
+        out.action = action_e::ignore;
       }
       return out;
     }
@@ -443,6 +446,10 @@ namespace abr_cong {
 
   private:
     enum class state_e { idle, observing, known };
+
+    static constexpr double known_margin(double pct) {
+      return std::max(k_known_margin_pct, pct * k_known_margin_ratio);
+    }
 
     void start_trial(const in_t &in, steady::time_point now) {
       state_ = state_e::observing;
@@ -463,6 +470,7 @@ namespace abr_cong {
     int post_lost_ = 0;
     int post_expected_ = 0;
     double known_pct_ = 0.0;
+    double known_cap_pct_ = 0.0;  ///< known_pct_ 最多漂到這裡
     int quiet_rounds_ = 0;
     steady::time_point confirm_cooldown_until_ {};
   };

@@ -193,7 +193,7 @@ namespace {
       const auto congAction = co.action;
 
       const int expected = expected_packets(applied, elapsed_ms);
-      const bool deskLightLoss = lost > 0 && rttFresh && !deskTrendOver &&
+      bool deskLightLoss = lost > 0 && rttFresh && !deskTrendOver &&
                                  ac::desk_random_loss_light(lost, expected);
       const bool deskRandomLossClass = rttFresh && !deskTrendOver;
       const bool deskRandomContext = deskRandomLossClass && congAction == ::abr_cong::action_e::none;
@@ -214,6 +214,9 @@ namespace {
         if (dl_out.started) trials++;
         if (dl_out.reverted) reverts++;
         if (dl_out.confirmed) confirms++;
+        if (dl_out.action == ac::desk_loss_trial_t::action_e::ignore) {
+          deskLightLoss = true;
+        }
       }
 
       const int base = std::min(target, applied);
@@ -222,10 +225,6 @@ namespace {
       if (rule_new && dl_out.action == ac::desk_loss_trial_t::action_e::restore) {
         // 試驗判定是線路自己的隨機掉包：還原降前的碼率（就算是 <1% 的輕微窗也要套用）
         new_target = dl_out.target_kbps;
-        zero_loss_streak = 0;
-      } else if (rule_new && dl_out.action == ac::desk_loss_trial_t::action_e::hold) {
-        // 觀察中的輕微／零丟包窗、或已知的線路掉包：碼率先不動，也不讓回升偷跑
-        new_target = holdTarget;
         zero_loss_streak = 0;
       } else if (lost > 0 && !deskLightLoss) {
         if (deskRandomLossClass) {

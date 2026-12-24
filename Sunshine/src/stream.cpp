@@ -6212,7 +6212,7 @@ namespace stream {
 
     // §REVIEW-1224 P5-1：平面場次很輕微的隨機掉包當成沒有丟包——不降，也不擋回升；延遲的規則照常生效
     const int deskExpected = abr_expected_packets(session, elapsedMs);
-    const bool deskLightLoss = !session->vr && effectiveLoss > 0 && rttFresh && staleDrops == 0 && !quicCongested && !deskTrendOver &&
+    bool deskLightLoss = !session->vr && effectiveLoss > 0 && rttFresh && staleDrops == 0 && !quicCongested && !deskTrendOver &&
                                ::abr_cong::desk_random_loss_light(effectiveLoss, deskExpected);
 
     // §DESK-LOSSRATE-TRIAL：2D 延遲沒升的重度掉包先降一步觀察，降後比例沒下來就還原（規則在 abr_congestion.h）。
@@ -6243,6 +6243,18 @@ namespace stream {
                         << std::format("{:.2f}", deskLossOut.post_pct) << "% at " << applied
                         << " kbps, congestion confirmed (keeping the cut; src=" << src << ')';
       }
+      if (deskLossOut.action == ::abr_cong::desk_loss_trial_t::action_e::ignore) {
+        // 這條線自己的隨機掉包（延遲沒升、降了也沒少）：跟很輕微的掉包一樣，不降也不擋回升
+        deskLightLoss = true;
+        using namespace std::chrono_literals;
+        if (dl.heavy && (session->video.abrDeskLossLogAt.time_since_epoch().count() == 0 || abrNow - session->video.abrDeskLossLogAt >= 10s)) {
+          session->video.abrDeskLossLogAt = abrNow;
+          const double pct = 100.0 * (double) effectiveLoss / (double) deskExpected;
+          BOOST_LOG(info) << "[VIPLE-ABR] random loss " << std::format("{:.2f}", pct) << "% (" << effectiveLoss << '/' << deskExpected
+                          << " in " << elapsedMs << " ms) at " << applied << " kbps: not cutting (the line's own loss, around "
+                          << std::format("{:.2f}", session->video.abrDeskLoss.known_pct()) << "%; no latency rise, trial cut did not lower it)";
+        }
+      }
     }
 
     if (fastBitrateChanged) {
@@ -6267,18 +6279,6 @@ namespace stream {
       BOOST_LOG(info) << "[VIPLE-ABR] random loss trial: " << std::format("{:.2f}", deskLossOut.pre_pct) << "% -> "
                       << std::format("{:.2f}", deskLossOut.post_pct) << "% at " << before
                       << " kbps, not bitrate-related; restoring to " << target << " kbps (src=" << src << ')';
-    } else if (!session->vr && deskLossOut.action == ::abr_cong::desk_loss_trial_t::action_e::hold) {
-      // §DESK-LOSSRATE-TRIAL：已經確認是這條線自己的隨機掉包（延遲沒升、降了也沒少）——這次不降也不回升
-      target = ::nvenc_ff_ramp::loss_hold_target(rampMerging, false, applied, target);
-      session->video.bitrateZeroLossStreak = 0;
-      using namespace std::chrono_literals;
-      if (session->video.abrDeskLossLogAt.time_since_epoch().count() == 0 || abrNow - session->video.abrDeskLossLogAt >= 10s) {
-        session->video.abrDeskLossLogAt = abrNow;
-        const double pct = deskExpected > 0 ? 100.0 * (double) effectiveLoss / (double) deskExpected : 0.0;
-        BOOST_LOG(info) << "[VIPLE-ABR] random loss " << std::format("{:.2f}", pct) << "% (" << effectiveLoss << '/' << deskExpected
-                        << " in " << elapsedMs << " ms) at " << applied << " kbps: not cutting (the line's own loss, around "
-                        << std::format("{:.2f}", session->video.abrDeskLoss.known_pct()) << "%; no latency rise, trial cut did not lower it)";
-      }
     } else if (effectiveLoss > 0 && !deskLightLoss) {
       // 丟包：放棄回升累積（target 收斂回 applied），按嚴重度乘法削減
       float lossPerSec = effectiveLoss * 1000.0f / std::max<long long>(elapsedMs, 1);
