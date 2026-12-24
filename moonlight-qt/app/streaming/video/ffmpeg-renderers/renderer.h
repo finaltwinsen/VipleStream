@@ -319,22 +319,8 @@ public:
     // §FRUC-SESSION：這個渲染器會不會照主機的向量補幀。不會的話要請主機送完整幀率，不可以留在半幀
     virtual bool canInterpolate() const { return false; }
 
-    // v1.4.153 §R2-γ — Vulkan 主動 / 被動補幀模式查詢 + ratio 控制.
-    // VkFrucRenderer override 提供真實實作; 其他 renderer 默認 active + 2x.
-    virtual bool isPassiveFrucMode() const { return false; }
+    // §FRUC-SRV-3X：目前有效補幀倍率（2 或 3，浮層與 log 用）；沒有補幀的渲染器預設 2x。
     virtual int  effectiveFrucRatio() const { return 2; }
-    virtual void setEffectiveFrucRatio(int /*ratio*/) {}
-    // v1.4.156 §R2-ζ-3 — autotier 當前 tier 查詢 (給 overlay 顯示用).
-    // -1 = DISABLED, 0..5 = T0..T5, < -1 = not applicable.
-    virtual int  frucCurrentTier() const { return -2; }
-    // v1.4.168 §R2-η-2 — display refresh rate (Hz) for the renderer's
-    // swapchain target.  Used by ffmpeg.cpp's PASSIVE-mode ratio
-    // controller to reject ratio bumps that would alias against the
-    // monitor (e.g. server 180fps × 2 = 360fps on a 180Hz screen, which
-    // is exactly what just trashed perf on this client — see
-    // v1.4.167 log 1052→1072 latency spike T5→T0).  Returns 0 when the
-    // renderer can't determine; gate treats that as "skip check".
-    virtual int  getRendererDisplayHz() const { return 0; }
 
     // §J.3.e.2.i.8 — VipleStream native VK_KHR_video_decode hook.
     // 當 renderer 自己跑 decode (跳過 FFmpeg avcodec_send_packet)，

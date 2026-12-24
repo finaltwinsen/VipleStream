@@ -266,14 +266,7 @@ private:
     void logNetSecondLine(const NetSecondSample& s,
                           const char* prefix, const char* suffix) const;
 
-    // VipleStream v1.4.152 §R2-β-2 + v1.4.153 §R2-γ-5: recv-ratio adaptive controller.
-    // ACTIVE: §LOGHYG-WARN 60 秒滑動視窗警告（見下方 m_LowRecvWindowBits 區塊）。
-    // PASSIVE: above80 / below70 / below40 hysteresis counters drive ratio switch.
-    // v1.4.170 §R2-θ: metric changed from recv/server_fps to recv/display_Hz so
-    // the controller actually targets display refresh alignment (server fps may
-    // not equal display Hz — see plan 167-128-2x-1x-wiggly-lantern).  Counters
-    // reused, semantics now "recv against display × X%".
-    // §LOGHYG-WARN (v1.5.268) — 取代舊的「連續 5 秒 streak + 永久靜音」：
+    // §LOGHYG-WARN — 低收警告用 60 秒滑動視窗（見下方 m_LowRecvWindowBits 區塊）。
     // 近 60 秒內 recv%<80 的秒數 ≥ 42 才警告、冷卻 300 秒可重警，並依視窗
     // 內 networkDropped 分流 SERVER_LIMITED（伺服器產幀不足）vs 網路型；主機有回報判定時再分出 CONTENT_SLOW（§LOWRECV-HOST）。
     uint64_t m_LowRecvWindowBits = 0;  // 每秒 1 bit：該秒 recv% < 80
@@ -294,14 +287,6 @@ private:
     // OverlayStatusUpdate 是多方共用的單一 slot；倒數收掉前先比對文字仍是
     // 自己寫的那份，避免誤關別人的常駐通知（如 gamepad mouse mode）。
     char m_RatioWarnLastMsg[512] = {};
-    int m_RecvAbove80Seconds = 0;  // recv ≥ 95% of display_Hz → step ratio down
-    int m_RecvBelow70Seconds = 0;  // recv < 80% of display_Hz → bump to 2x
-    int m_RecvBelow40Seconds = 0;  // recv < 40% of display_Hz → bump to 3x
-    // v1.4.170 §R2-θ — cooldown after LiRequestFpsChange.  Server encoder
-    // reconfig takes ~100-500ms; during that window received_fps will dip
-    // briefly even though the request landed.  We block further ratio
-    // transitions for 5s to avoid encoder-reconfig oscillation.
-    int m_FpsChangeCooldownSec = 0;
     bool m_NeedsSpsFixup;
     // §PERF-R3（2026-11-26）：H.264 SPS 修正的結果快取。修正是輸入位元組的確定性函式，
     // 同一份 SPS（整段逐位元組相同）就直接貼上次的輸出，省掉每個 IDR 的 h264_new／解析／重寫。只在 writeBuffer（送解碼單元的那條執行緒）存取

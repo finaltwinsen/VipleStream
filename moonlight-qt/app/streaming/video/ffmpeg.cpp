@@ -110,12 +110,10 @@ extern "C" {
 #endif
 #else
 // VipleStream: when the libplacebo/vkfruc renderer isn't compiled in
-// (e.g. Android build), the decoder
-// adaptive-throttle path below still writes to / reads from these
-// atomics. Provide local storage so the values are inert (always 0)
-// but the symbols resolve at link time.
+// (e.g. Android build), the decoder adaptive-throttle path below still
+// writes to this atomic. Provide local storage so the value is inert
+// (always 0) but the symbol resolves at link time.
 std::atomic<double> g_VkFrucDecodeLatencyMs{0.0};
-std::atomic<double> g_VkFrucChainMs{0.0};
 
 #endif
 
@@ -5960,13 +5958,11 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     m_BwTracker.AddBytes(du->fullLength);
 
     // Flip stats windows roughly every second
-    // §PERF-1113：每秒一次的視窗翻頁（排序、[VIPLE-NET10]、被動補幀控制器、overlay 文字）原本排在
+    // §PERF-1113：每秒一次的視窗翻頁（排序、[VIPLE-NET10]、overlay 文字）原本排在
     // avcodec_send_packet 之前，那一張的解碼因此晚開始幾十微秒（開著效能 overlay 時更多）。整段包成 scope guard，
     // 在這個函式返回時才跑——也就是封包已經送進解碼器之後；所有返回路徑（含送封包失敗）都會跑到，不會漏翻頁。
     // 差別只有：觸發翻頁的這一張的 received／host latency 等計數算在舊視窗而不是新視窗。
-    // 被動補幀控制器看的「解碼器裡還有幾張」在這裡先取，維持「不含這一張」的原語意
     const bool statsFlipDue = LiGetMicroseconds() > m_ActiveWndVideoStats.measurementStartUs + 1000000;
-    const int inFlightAtEntry = m_FramesIn - m_FramesOut;
     auto statsFlipGuard = qScopeGuard([&]() {
         if (!statsFlipDue) {
             return;
@@ -6118,42 +6114,31 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                             nDec > 0 ? decVals[nDec - 1] : 0.0,
                             hostBuf, pctBuf, m_VideoFormat, dupBuf, sumUnused);
                 if (m_StreamFps > 0) {
-                    // §LOGHYG-A3 — mode 標籤跟實際 FRUC 狀態走：FRUC 全關時
-                    // isPassiveFrucMode()/effectiveFrucRatio() 是 stub 預設值
-                    // （恆 ACTIVE/2x 假標籤），改印 mode=OFF ratio=1x。
+                    // §LOGHYG-A3 — mode 標籤跟實際 FRUC 狀態走：FRUC 關著時沒有在補幀，印 mode=OFF ratio=1x。
                     // §FRUC-SESSION：停補與暫停時渲染器的補幀資源還在，所以看這一場的狀態
                     const FrucSession::State frucState10 = FlatMv::interpolationState();
                     const bool frucOn10 = m_FrontendRenderer &&
                         (frucState10 == FrucSession::State::Waiting || frucState10 == FrucSession::State::Running);
-                    const bool passive10 =
-                        frucOn10 && m_FrontendRenderer->isPassiveFrucMode();
                     const int ratio10 =
                         frucOn10 ? m_FrontendRenderer->effectiveFrucRatio() : 1;
                     // §LOGHYG-RATIO10：recvPct 與上面的 NET10 同一個數，這一行只剩模式有用——
                     // 模式、倍率或主機幀率變了就印，沒變每 60 秒一次
-                    const int key10 = m_StreamFps * 100 + ratio10 * 10 + (frucOn10 ? (passive10 ? 2 : 1) : 0);
+                    const int key10 = m_StreamFps * 100 + ratio10 * 10 + (frucOn10 ? 1 : 0);
                     if (key10 != m_Ratio10LastKey || ++m_Ratio10Skipped >= 6) {
                         m_Ratio10LastKey = key10;
                         m_Ratio10Skipped = 0;
                         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                     "[VIPLE-RATIO10] mode=%s ratio=%dx server_fps=%d "
                                     "recvPct %s",
-                                    frucOn10 ? (passive10 ? "PASSIVE" : "ACTIVE")
-                                             : "OFF",
+                                    frucOn10 ? "ACTIVE" : "OFF",
                                     ratio10, m_StreamFps, pctBuf);
                     }
                 }
             }
         }
 
-        // VipleStream v1.4.152 §R2-β-2 + v1.4.153 §R2-γ-5: FRUC ratio passive
-        // controller（telemetry 行改 §LOGHYG-NET10 的 10 秒彙總，controller
-        // 邏輯照舊每秒跑）.
         // §FRUC-SESSION：中途請主機改過幀率（停補、三倍改兩倍）之後，收到比例與 Pacer 都要照新的算。
-        // 被動模式是舊的一般補幀自己改幀率的那一套，主機協力的場次不用
-        const bool passiveFruc = m_FrontendRenderer && m_FrontendRenderer->isPassiveFrucMode() &&
-                                 m_FrontendRenderer->isFRUCActive() && !FlatMv::expected();
-        if (const int hostFps = FlatMv::hostFps(); hostFps > 0 && !isVrSession() && !passiveFruc) {
+        if (const int hostFps = FlatMv::hostFps(); hostFps > 0 && !isVrSession()) {
             m_StreamFps = hostFps;
             if (m_Pacer != nullptr) {
                 m_Pacer->setMaxVideoFps(hostFps);
@@ -6167,251 +6152,121 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         }
         if (m_StreamFps > 0) {
             const double recvRatio = (double)m_ActiveWndVideoStats.receivedFrames / (double)m_StreamFps;
-            const double recvPct = recvRatio * 100.0;
 
-            // 取 renderer 端 passive mode + 當前 ratio 給 adaptive 用.
-            const bool passive = passiveFruc;
-            const int  curRatio = m_FrontendRenderer ? m_FrontendRenderer->effectiveFrucRatio() : 2;
+            // §LOGHYG-WARN — 低收警告改 60 秒滑動視窗：recv%<80
+            // 的秒數 ≥ 42/60 (70%) 才觸發。舊制「連續 5 秒 streak」單一
+            // 好秒就歸零，長期 60-70% 低收永遠不觸發；m_RatioWarnedOnce
+            // 永久靜音改 300 秒冷卻。並依視窗內 networkDropped 分流根因
+            // —— 丟包 ≈0 代表 server 根本沒產那麼多幀（遊戲效能不足或
+            // 靜態畫面省流），訊息才不會誤導使用者去改設定。
+            m_WarnWndRecv[m_WarnWndIdx] = m_ActiveWndVideoStats.receivedFrames;
+            m_WarnWndDrop[m_WarnWndIdx] = m_ActiveWndVideoStats.networkDroppedFrames;
+            m_WarnWndDup[m_WarnWndIdx] = m_ActiveWndVideoStats.hostRepeatFrames;
+            // §LOWRECV-HOST：主機這時候怎麼說（舊主機、太舊的判定＝None，行為與以前相同）
+            uint32_t hostVerdictAgeMs = 0;
+            int hostNewFpsX10 = 0, hostSentFpsX10 = 0;
+            const int hostVerdict = LiGetServerCaptureStatus(&hostVerdictAgeMs, &hostNewFpsX10, &hostSentFpsX10);
+            m_WarnWndHost[m_WarnWndIdx] = LowRecv::fromVerdict(hostVerdict, hostVerdictAgeMs);
+            m_WarnWndIdx = (m_WarnWndIdx + 1) % 60;
+            if (m_WarnWndFill < 60) {
+                m_WarnWndFill++;
+            }
+            m_LowRecvWindowBits = ((m_LowRecvWindowBits << 1) |
+                                   (recvRatio < 0.80 ? 1u : 0u)) &
+                                  ((1ULL << 60) - 1);
+            if (m_RatioWarnCooldownSec > 0) {
+                m_RatioWarnCooldownSec--;
+            }
 
-            if (passive) {
-                // v1.4.170 §R2-θ — PASSIVE 重寫. metric 從 recv/server_fps
-                // 改成 recv/display_Hz；升降 ratio 同時呼 LiRequestFpsChange
-                // 讓 server fps == display_Hz / ratio. 配合的話 target_fps =
-                // received × ratio == display_Hz 永遠對齊, GPU autotier 不會
-                // 像 v1.4.167 那樣升 2x 就爆 T0 (target 360fps on 180Hz panel).
-                //
-                // Trigger 表 (新):
-                //   recv ≥ 95% of display, 連 10s, ratio > 1 → 降 ratio + req server_fps↑
-                //   recv < 80% of display, 連 3s,  ratio < 2 → 升 2x   + req server_fps=display/2
-                //   recv < 40% of display, 連 3s,  ratio < 3 → 升 3x   + req server_fps=display/3
-                //   cooldown 5s 內任何切換都跳過 (encoder reconfig 需 100-500ms).
-                const int displayHz = m_FrontendRenderer
-                                      ? m_FrontendRenderer->getRendererDisplayHz()
-                                      : 0;
-                // recv against display.  Fallback to recv/server_fps when
-                // display Hz unknown (renderer doesn't expose it on some
-                // platforms) — preserves v1.4.169 behaviour.
-                const double recvPctOfDisplay = (displayHz > 0)
-                    ? ((double)m_ActiveWndVideoStats.receivedFrames / (double)displayHz * 100.0)
-                    : recvPct;  // legacy fallback
+            int lowSecs = 0;
+            for (uint64_t b = m_LowRecvWindowBits; b != 0; b >>= 1) {
+                lowSecs += (int)(b & 1u);
+            }
 
-                if (recvPctOfDisplay >= 95.0) {
-                    m_RecvAbove80Seconds++;
-                    m_RecvBelow70Seconds = 0;
-                    m_RecvBelow40Seconds = 0;
-                } else {
-                    m_RecvAbove80Seconds = 0;
-                    if (recvPctOfDisplay < 80.0) m_RecvBelow70Seconds++; else m_RecvBelow70Seconds = 0;
-                    if (recvPctOfDisplay < 40.0) m_RecvBelow40Seconds++; else m_RecvBelow40Seconds = 0;
+            if (lowSecs >= 42 && m_RatioWarnCooldownSec == 0) {
+                uint64_t recvSum = 0, dropSum = 0, dupSum = 0;
+                for (int i = 0; i < m_WarnWndFill; i++) {
+                    recvSum += m_WarnWndRecv[i];
+                    dropSum += m_WarnWndDrop[i];
+                    dupSum += m_WarnWndDup[i];
                 }
+                const int avgRecvFps = m_WarnWndFill > 0
+                    ? (int)(recvSum / (uint64_t)m_WarnWndFill) : 0;
+                // 丟包 < 0.5% ⇒ 不是網路；再看主機的判定分「內容本來就更新慢」與 SERVER_LIMITED（§LOWRECV-HOST）
+                const LowRecv::Tally hostTally = LowRecv::tally(m_LowRecvWindowBits, m_WarnWndHost, m_WarnWndIdx);
+                const LowRecv::Cause cause = LowRecv::classify(recvSum, dropSum, hostTally);
+                const bool contentSlow = cause == LowRecv::Cause::ContentSlow;
+                const bool serverLimited = cause == LowRecv::Cause::ServerLimited;
+                // §LOGHYG-NET10：host 重送上一張的幀（header 沒帶延遲＝0）占收到的比例。
+                // -1＝這個 host 不報延遲、無法分辨；≥50% ⇒ 靜態畫面省流，不是主機跟不上。
+                const int dupPct = (serverLimited && m_HostLatReported && recvSum > 0)
+                    ? (int)(dupSum * 100 / recvSum) : -1;
+                const bool mostlyRepeat = dupPct >= 50;
 
-                // Cooldown tick — block all transitions until 0.
-                if (m_FpsChangeCooldownSec > 0) {
-                    m_FpsChangeCooldownSec--;
+                char warnMsg[512];
+                if (contentSlow) {
+                    snprintf(warnMsg, sizeof(warnMsg),
+                             "主機上的畫面本身更新慢：近 60 秒 %d 秒低收但丟包≈0，實收 ~%d fps（設定 %d fps），"
+                             "主機最近回報新畫面 %.1f fps、送出 %.1f fps。不是主機跟不上，也不是網路問題。",
+                             lowSecs, avgRecvFps, m_StreamFps, hostNewFpsX10 / 10.0, hostSentFpsX10 / 10.0);
                 }
-
-                // v1.5.6 §R2-ι — 升 ratio 必須 gate by client struggling 訊號.
-                // 之前 controller 只看 recv/display 比例 → 誤把「host 送來的幀率
-                // 本來就比較低」當成 client 跟不上，亂升 3x.
-                // 更正（2026-11-14）：這裡原本寫 host 有「畫面不動就自動降幀率」的
-                // static-frame mode，實際上預設（minimum_fps_target = 0）沒有——
-                // 一般 2D 擷取在畫面靜止時，host 每等滿一個幀間隔沒有新畫面就把上一張
-                // 再編一次送出（Sunshine video.cpp 的 encode_run），收到的幀率約是
-                // 串流幀率的八成（每張重複幀多花一次編碼時間；60 fps 實測約 49）。
-                // 收到的幀率會明顯偏低的情況只有：host 把 minimum_fps_target 設成
-                // 非 0、事件驅動的擷取（Linux portal，下限 1 fps）、或 host 的擷取／
-                // 編碼跟不上。這些都不是 client 跟不上，所以下面的 gate 照舊成立.
-                // 真正的 struggling signal 必須是 client GPU/CPU 真的跟不上.
-                //
-                // §R2-κ (v1.5.6) — 三訊號 OR, 避免單一訊號在某 decoder path 失準:
-                //   [H] g_VkFrucChainMs > budget*0.70 — VkFruc chain GPU 跑不動
-                //       [VkFruc 自己用 VkQueryPool 量, 在 Vulkan path 最準]
-                //   [F] m_FramesIn - m_FramesOut >= 3 — decoder queue 累積
-                //       [所有 decoder 通用. >=3 in-flight 代表 receive 跟不上 send]
-                //   [legacy] decodeMeanMs > budget*0.60 — 原 d3d11va path 仍適用
-                //       [但 Vulkan path 算出來 <1ms 是 timer 假象, 加 >1ms
-                //        reliability gate 避免誤升]
-                // 降 ratio 不 gate, 因為降 ratio 只在 client 真的跑得起 95%
-                // display 時才觸發, 沒有誤降風險.
-                const double frameBudgetMs = (displayHz > 0)
-                                             ? (1000.0 / (double)displayHz)
-                                             : 8.33;  // assume 120Hz fallback
-                const double chainMsLocal   = g_VkFrucChainMs.load(std::memory_order_relaxed);
-                const int    inFlightFrames = inFlightAtEntry;  // §PERF-1113：這段延到送完封包才跑，用進函式時的值
-                const bool   decodeTimerReliable = decodeMeanMsLocal > 1.0;
-                const bool   strugglingChain  = (chainMsLocal > frameBudgetMs * 0.70);
-                const bool   strugglingQueue  = (inFlightFrames >= 3);
-                const bool   strugglingDecode = (decodeTimerReliable &&
-                                                 decodeMeanMsLocal > frameBudgetMs * 0.60);
-                const bool   clientStruggling = strugglingChain || strugglingQueue || strugglingDecode;
-
-                int newRatio = curRatio;
-                if (m_FpsChangeCooldownSec == 0) {
-                    if (m_RecvBelow40Seconds >= 3 && curRatio < 3 && clientStruggling) {
-                        newRatio = 3;
-                    } else if (m_RecvBelow70Seconds >= 3 && curRatio < 2 && clientStruggling) {
-                        newRatio = 2;
-                    } else if (m_RecvAbove80Seconds >= 10 && curRatio > 1) {
-                        newRatio = curRatio - 1;
-                    }
+                else if (serverLimited && mostlyRepeat) {
+                    snprintf(warnMsg, sizeof(warnMsg),
+                             "主機實際輸出僅 ~%d fps（設定 %d fps）："
+                             "近 60 秒 %d 秒低收但丟包≈0，其中約 %d%% 是主機重送上一張"
+                             "（靜態畫面省流）。這是正常的省流行為，不是網路問題。",
+                             avgRecvFps, m_StreamFps, lowSecs, dupPct);
                 }
-
-                if (newRatio != curRatio && m_FrontendRenderer) {
-                    // §R2-θ — request server to push display_Hz / newRatio so
-                    // target_fps stays aligned with display refresh.
-                    int targetServerFps = (displayHz > 0)
-                        ? (displayHz / newRatio)
-                        : m_StreamFps;
-                    // Clamp to LiRequestFpsChange's 10-360 range.
-                    if (targetServerFps < 10) targetServerFps = 10;
-                    if (targetServerFps > 360) targetServerFps = 360;
-
-                    if (displayHz > 0 && targetServerFps != m_StreamFps) {
-                        LiRequestFpsChange(targetServerFps);
-                        // Sync local m_StreamFps so subsequent overlay /
-                        // legacy recvRatio calculations show the new value.
-                        // Server's actual encoder reconfig is async; cooldown
-                        // covers the ~100-500ms transient.
-                        m_StreamFps = targetServerFps;
-                    }
-                    m_FrontendRenderer->setEffectiveFrucRatio(newRatio);
-                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "[VIPLE-RATIO] PASSIVE switch %dx → %dx "
-                                "(recv_of_display=%.0f%%, below40s=%d below70s=%d "
-                                "above95s=%d, display_Hz=%d, req server_fps=%d, "
-                                "target_fps=%d, budget=%.2fms struggling=%d "
-                                "[chain=%.2f queue=%d decode=%.2f reliable=%d])",
-                                curRatio, newRatio, recvPctOfDisplay,
-                                m_RecvBelow40Seconds, m_RecvBelow70Seconds,
-                                m_RecvAbove80Seconds,
-                                displayHz, targetServerFps,
-                                targetServerFps * newRatio,
-                                frameBudgetMs,
-                                clientStruggling ? 1 : 0,
-                                chainMsLocal, inFlightFrames,
-                                decodeMeanMsLocal,
-                                decodeTimerReliable ? 1 : 0);
-                    // Reset counters + arm cooldown.
-                    m_RecvAbove80Seconds = m_RecvBelow70Seconds = m_RecvBelow40Seconds = 0;
-                    m_FpsChangeCooldownSec = 5;
+                else if (serverLimited) {
+                    // §LOGHYG-NET10：分辨不出重複幀時不下結論（舊 host 不報延遲），
+                    // 文案保持中性——「主機跟不上」只是其中一種可能。
+                    snprintf(warnMsg, sizeof(warnMsg),
+                             "主機實際輸出僅 ~%d fps（設定 %d fps）："
+                             "近 60 秒 %d 秒低收但丟包≈0，%s"
+                             "與網路無關。",
+                             avgRecvFps, m_StreamFps, lowSecs,
+                             dupPct >= 0
+                                 ? "可能是主機擷取／編碼跟不上或遊戲本身更新慢；"
+                                 : "可能是靜態畫面省流、主機擷取／編碼跟不上，或遊戲本身更新慢；");
                 }
-            } else {
-                // §LOGHYG-WARN — ACTIVE 低收警告改 60 秒滑動視窗：recv%<80
-                // 的秒數 ≥ 42/60 (70%) 才觸發。舊制「連續 5 秒 streak」單一
-                // 好秒就歸零，長期 60-70% 低收永遠不觸發；m_RatioWarnedOnce
-                // 永久靜音改 300 秒冷卻。並依視窗內 networkDropped 分流根因
-                // —— 丟包 ≈0 代表 server 根本沒產那麼多幀（遊戲效能不足或
-                // 靜態畫面省流），切被動補幀救不了（clientStruggling gate 會
-                // 擋），訊息不再誤導使用者去改設定。
-                m_WarnWndRecv[m_WarnWndIdx] = m_ActiveWndVideoStats.receivedFrames;
-                m_WarnWndDrop[m_WarnWndIdx] = m_ActiveWndVideoStats.networkDroppedFrames;
-                m_WarnWndDup[m_WarnWndIdx] = m_ActiveWndVideoStats.hostRepeatFrames;
-                // §LOWRECV-HOST：主機這時候怎麼說（舊主機、太舊的判定＝None，行為與以前相同）
-                uint32_t hostVerdictAgeMs = 0;
-                int hostNewFpsX10 = 0, hostSentFpsX10 = 0;
-                const int hostVerdict = LiGetServerCaptureStatus(&hostVerdictAgeMs, &hostNewFpsX10, &hostSentFpsX10);
-                m_WarnWndHost[m_WarnWndIdx] = LowRecv::fromVerdict(hostVerdict, hostVerdictAgeMs);
-                m_WarnWndIdx = (m_WarnWndIdx + 1) % 60;
-                if (m_WarnWndFill < 60) {
-                    m_WarnWndFill++;
+                else {
+                    snprintf(warnMsg, sizeof(warnMsg),
+                             "網路收幀不足：近 60 秒 %d 秒 recv<80%%"
+                             "（server %d fps、實收 ~%d fps、丟包 %llu）。",
+                             lowSecs, m_StreamFps, avgRecvFps,
+                             (unsigned long long)dropSum);
                 }
-                m_LowRecvWindowBits = ((m_LowRecvWindowBits << 1) |
-                                       (recvRatio < 0.80 ? 1u : 0u)) &
-                                      ((1ULL << 60) - 1);
-                if (m_RatioWarnCooldownSec > 0) {
-                    m_RatioWarnCooldownSec--;
+                // host＝低收的那些秒裡，主機說內容慢／主機慢／正常的各幾秒（其餘＝沒有判定或太舊）
+                SDL_LogMessage(SDL_LOG_CATEGORY_APPLICATION,
+                               contentSlow ? SDL_LOG_PRIORITY_INFO : SDL_LOG_PRIORITY_WARN,
+                               "[VIPLE-RATIO-WARN] cause=%s host=content:%d,slow:%d,ok:%d/%d %s",
+                               LowRecv::causeName(cause),
+                               hostTally.contentSlow, hostTally.hostSlow, hostTally.healthy, hostTally.low,
+                               warnMsg);
+                // 畫面通知：借既有 status overlay（session.cpp:1905 同款
+                // 用法），顯示數秒後由下方倒數自動收掉。
+                // gate：尊重使用者的 connectionWarnings 偏好與 mouse
+                // emulation 佔用（同 clConnectionStatusUpdate 的兩道檢
+                // 查）；SERVER_LIMITED 屬環境常態（靜態畫面省流也會低
+                // 收），overlay 每 session 只跳一次，log 照冷卻節奏記。
+                // §LOGHYG-NET10：已判定是多數為 host 重送幀（靜態畫面省流）時只記 log，不提示使用者。
+                const bool overlayAllowed = Session::get() &&
+                    Session::get()->shouldShowStatusOverlayWarning() &&
+                    !mostlyRepeat && !contentSlow &&  // §LOWRECV-HOST：內容本來就更新慢，使用者沒有要處理的事
+                    (!serverLimited || !m_RatioWarnSrvLtdOverlayShown);
+                if (overlayAllowed) {
+                    if (serverLimited) {
+                        m_RatioWarnSrvLtdOverlayShown = true;
+                    }
+                    snprintf(m_RatioWarnLastMsg, sizeof(m_RatioWarnLastMsg),
+                             "%s", warnMsg);
+                    Session::get()->getOverlayManager().updateOverlayText(
+                        Overlay::OverlayStatusUpdate, warnMsg);
+                    Session::get()->getOverlayManager().setOverlayState(
+                        Overlay::OverlayStatusUpdate, true);
+                    m_RatioWarnOverlayHideSec = 8;
                 }
-
-                int lowSecs = 0;
-                for (uint64_t b = m_LowRecvWindowBits; b != 0; b >>= 1) {
-                    lowSecs += (int)(b & 1u);
-                }
-
-                if (lowSecs >= 42 && m_RatioWarnCooldownSec == 0) {
-                    uint64_t recvSum = 0, dropSum = 0, dupSum = 0;
-                    for (int i = 0; i < m_WarnWndFill; i++) {
-                        recvSum += m_WarnWndRecv[i];
-                        dropSum += m_WarnWndDrop[i];
-                        dupSum += m_WarnWndDup[i];
-                    }
-                    const int avgRecvFps = m_WarnWndFill > 0
-                        ? (int)(recvSum / (uint64_t)m_WarnWndFill) : 0;
-                    // 丟包 < 0.5% ⇒ 不是網路；再看主機的判定分「內容本來就更新慢」與 SERVER_LIMITED（§LOWRECV-HOST）
-                    const LowRecv::Tally hostTally = LowRecv::tally(m_LowRecvWindowBits, m_WarnWndHost, m_WarnWndIdx);
-                    const LowRecv::Cause cause = LowRecv::classify(recvSum, dropSum, hostTally);
-                    const bool contentSlow = cause == LowRecv::Cause::ContentSlow;
-                    const bool serverLimited = cause == LowRecv::Cause::ServerLimited;
-                    // §LOGHYG-NET10：host 重送上一張的幀（header 沒帶延遲＝0）占收到的比例。
-                    // -1＝這個 host 不報延遲、無法分辨；≥50% ⇒ 靜態畫面省流，不是主機跟不上。
-                    const int dupPct = (serverLimited && m_HostLatReported && recvSum > 0)
-                        ? (int)(dupSum * 100 / recvSum) : -1;
-                    const bool mostlyRepeat = dupPct >= 50;
-
-                    char warnMsg[512];
-                    if (contentSlow) {
-                        snprintf(warnMsg, sizeof(warnMsg),
-                                 "主機上的畫面本身更新慢：近 60 秒 %d 秒低收但丟包≈0，實收 ~%d fps（設定 %d fps），"
-                                 "主機最近回報新畫面 %.1f fps、送出 %.1f fps。不是主機跟不上，也不是網路問題。",
-                                 lowSecs, avgRecvFps, m_StreamFps, hostNewFpsX10 / 10.0, hostSentFpsX10 / 10.0);
-                    }
-                    else if (serverLimited && mostlyRepeat) {
-                        snprintf(warnMsg, sizeof(warnMsg),
-                                 "主機實際輸出僅 ~%d fps（設定 %d fps）："
-                                 "近 60 秒 %d 秒低收但丟包≈0，其中約 %d%% 是主機重送上一張"
-                                 "（靜態畫面省流）。這是正常的省流行為，不是網路問題。",
-                                 avgRecvFps, m_StreamFps, lowSecs, dupPct);
-                    }
-                    else if (serverLimited) {
-                        // §LOGHYG-NET10：分辨不出重複幀時不下結論（舊 host 不報延遲），
-                        // 文案保持中性——「主機跟不上」只是其中一種可能。
-                        snprintf(warnMsg, sizeof(warnMsg),
-                                 "主機實際輸出僅 ~%d fps（設定 %d fps）："
-                                 "近 60 秒 %d 秒低收但丟包≈0，%s"
-                                 "與網路無關。",
-                                 avgRecvFps, m_StreamFps, lowSecs,
-                                 dupPct >= 0
-                                     ? "可能是主機擷取／編碼跟不上或遊戲本身更新慢；"
-                                     : "可能是靜態畫面省流、主機擷取／編碼跟不上，或遊戲本身更新慢；");
-                    }
-                    else {
-                        snprintf(warnMsg, sizeof(warnMsg),
-                                 "網路收幀不足：近 60 秒 %d 秒 recv<80%%"
-                                 "（server %d fps、實收 ~%d fps、丟包 %llu）。",
-                                 lowSecs, m_StreamFps, avgRecvFps,
-                                 (unsigned long long)dropSum);
-                    }
-                    // host＝低收的那些秒裡，主機說內容慢／主機慢／正常的各幾秒（其餘＝沒有判定或太舊）
-                    SDL_LogMessage(SDL_LOG_CATEGORY_APPLICATION,
-                                   contentSlow ? SDL_LOG_PRIORITY_INFO : SDL_LOG_PRIORITY_WARN,
-                                   "[VIPLE-RATIO-WARN] cause=%s host=content:%d,slow:%d,ok:%d/%d %s",
-                                   LowRecv::causeName(cause),
-                                   hostTally.contentSlow, hostTally.hostSlow, hostTally.healthy, hostTally.low,
-                                   warnMsg);
-                    // 畫面通知：借既有 status overlay（session.cpp:1905 同款
-                    // 用法），顯示數秒後由下方倒數自動收掉。
-                    // gate：尊重使用者的 connectionWarnings 偏好與 mouse
-                    // emulation 佔用（同 clConnectionStatusUpdate 的兩道檢
-                    // 查）；SERVER_LIMITED 屬環境常態（靜態畫面省流也會低
-                    // 收），overlay 每 session 只跳一次，log 照冷卻節奏記。
-                    // §LOGHYG-NET10：已判定是多數為 host 重送幀（靜態畫面省流）時只記 log，不提示使用者。
-                    const bool overlayAllowed = Session::get() &&
-                        Session::get()->shouldShowStatusOverlayWarning() &&
-                        !mostlyRepeat && !contentSlow &&  // §LOWRECV-HOST：內容本來就更新慢，使用者沒有要處理的事
-                        (!serverLimited || !m_RatioWarnSrvLtdOverlayShown);
-                    if (overlayAllowed) {
-                        if (serverLimited) {
-                            m_RatioWarnSrvLtdOverlayShown = true;
-                        }
-                        snprintf(m_RatioWarnLastMsg, sizeof(m_RatioWarnLastMsg),
-                                 "%s", warnMsg);
-                        Session::get()->getOverlayManager().updateOverlayText(
-                            Overlay::OverlayStatusUpdate, warnMsg);
-                        Session::get()->getOverlayManager().setOverlayState(
-                            Overlay::OverlayStatusUpdate, true);
-                        m_RatioWarnOverlayHideSec = 8;
-                    }
-                    m_RatioWarnCooldownSec = 300;
-                }
+                m_RatioWarnCooldownSec = 300;
             }
         }
 
