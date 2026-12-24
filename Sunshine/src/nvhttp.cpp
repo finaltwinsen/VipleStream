@@ -53,6 +53,7 @@
 #include "file_transfer.h"
 #include "media_share.h"  // §VR-PLAYER（V3）
 #include "media_xcode.h"  // §MEDIA-XCODE
+#include "media_range_send.h"  // §MEDIA-RANGE-STREAM
 #include "media_range_stats.h"  // §MEDIA-RANGE-TIMING
 #include "globals.h"
 #include "http_busy.h"  // §SHUTDOWN-BUSY
@@ -4219,6 +4220,17 @@ namespace nvhttp {
         return token;
       }
 
+      /// 邊讀邊送時 read_file 分散在每次送出之間：先記下起始段，結束前補上實際讀檔總時間與送出的位元組。
+      void segment_update(std::uint64_t token, std::int64_t read_ms, std::uint64_t bytes) {
+        std::lock_guard lk(mutex_);
+        auto pit = pending_.find(token);
+        if (pit == pending_.end()) {
+          return;
+        }
+        pit->second.sample.read_ms = std::max<std::int64_t>(0, read_ms);
+        pit->second.sample.bytes = bytes;
+      }
+
       void segment_sent(std::uint64_t token, std::int64_t send_ms, bool ok) {
         std::vector<std::string> lines;
         {
@@ -4319,6 +4331,22 @@ namespace nvhttp {
       static media_range_tracker_t tracker;
       return tracker;
     }
+
+    /// §MEDIA-RANGE-STREAM：worker 每送一塊就等 send() 的完成回呼；關站時 io 先停，回呼不一定會來，
+    /// 關站前先叫醒等著的 worker，reap_thumb_workers(true) 才不會卡到逾時。
+    struct media_send_wait_t {
+      bool done = false;
+      SimpleWeb::error_code ec;
+    };
+    std::mutex media_send_wait_mutex;
+    std::condition_variable media_send_wait_cv;
+    bool media_send_stopping = false;
+
+    void cancel_media_file_sends() {
+      std::lock_guard lk(media_send_wait_mutex);
+      media_send_stopping = true;
+      media_send_wait_cv.notify_all();
+    }
   }  // namespace
 
   void media_xml_reply(resp_https_t &response, pt::ptree &tree) {
@@ -4352,6 +4380,9 @@ namespace nvhttp {
     if (const auto t = media_xcode::capabilities(); !t.empty()) {
       tree.put("root.Transcode", t);
     }
+    // §MEDIA-RANGE-STREAM：主機宣告每一段 Range 最多回多少位元組。舊 client 忽略未知元素、照自己要的 8 MB 送；
+    // 新 client 看到才把每段上限放大（/viple/media/file 仍照要求的範圍與這個上限截短）。
+    tree.put("root.MediaRangeMax", media_range_send::k_max_range_bytes);
     media_xml_reply(response, tree);
   }
 
@@ -4392,12 +4423,13 @@ namespace nvhttp {
 
   void media_file(resp_https_t response, req_https_t request) {
     media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
-    // 一次最多回這麼多（206 的範圍可能比要求的短，Content-Range 照實際的寫；client 一段一段要，見頭盔端的
-    // mediapipeline.cpp 的 RangeReader）。整段先讀進記憶體再交給 SimpleWeb 的一般寫法：
-    //   - SimpleWeb 的回應是先寫進緩衝區、處理完才送，一次送整個檔案會把整支影片放進記憶體；
-    //   - 2026-10-19 試過用 Response::send() 一塊一塊接著送（不設上限），client seek 換連線之後整個 HTTPS 伺服器
-    //     不再回應任何連線（連 /serverinfo 都不回，要重啟服務），原因沒有查清楚——所以不用那種寫法。
-    constexpr std::uint64_t k_max_chunk = 8ull * 1024 * 1024;
+    // §MEDIA-RANGE-STREAM：每段最多回 k_max_range_bytes（206 的範圍可能比要求的短，Content-Range 照實際的寫；
+    // client 一段一段要，見頭盔端的 mediapipeline.cpp 的 RangeReader）。整段讀進記憶體再送在 64 MB 上限時
+    // 同時幾條就佔掉數百 MB，而且第一塊要等整段讀完才出去；改成固定 k_buffer_bytes 邊讀邊送，送完一塊才讀下一塊：
+    //   - 記憶體與段長無關；client 不讀時 worker 就停在等送出，不再往後讀檔。
+    //   - 2026-10-19 用 Response::send() 分段送遇到 seek 後整個 HTTPS 不回，原因是連線解構等對方的 TLS close_notify；
+    //     2026-10-20 已在 nvhttp.h 的 SunshineHTTPS 解構子修掉（只送自己的 close_notify、不等對方），所以可以這樣送。
+    //   - 每送一塊前重設連線計時器（300 秒），只看單塊有沒有進度，不被整段花超過 300 秒切斷。
     const std::int64_t range_req_ms = media_range_now_ms();  // §MEDIA-RANGE-TIMING：段間隔用要求到達時間
     auto args = request->parse_query_string();
     int root = -1;
@@ -4429,39 +4461,72 @@ namespace nvhttp {
       const auto open_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - open_t0).count();
       const std::uint64_t size = file.size;
       std::uint64_t b = 0, e = 0;
-      if (!media_share::parse_range(range, size, k_max_chunk, &b, &e)) {
+      if (!media_share::parse_range(range, size, media_range_send::k_max_range_bytes, &b, &e)) {
         SimpleWeb::CaseInsensitiveMultimap h;
         h.emplace("Content-Range", "bytes */" + std::to_string(size));
         response->write(SimpleWeb::StatusCode::client_error_range_not_satisfiable, h);
         return;
       }
-      std::string buf(e - b + 1, '\0');
-      std::size_t got = 0;
-      const auto read_t0 = std::chrono::steady_clock::now();
-      if (!media_share::read_file(file, b, buf.data(), buf.size(), &got) || got != buf.size()) {
-        response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
-        return;
-      }
-      const auto read_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - read_t0).count();
-      if (b == 0) {
-        BOOST_LOG(info) << "[VIPLE-MEDIA] serving root="sv << root << " size="sv << size;
-      }
-      // §MEDIA-RANGE-TIMING：記錄這一段的讀檔與（送出完成時）送出時間；最後一段送到檔尾就是播放結束。
+      const std::uint64_t total = e - b + 1;
       const bool last_range = (size > 0 && e + 1 == size);
-      const std::uint64_t range_token = media_range_tracker().segment_ready(play_key, range_req_ms, b == 0, last_range, buf.size(), open_ms, read_ms);
-      SimpleWeb::CaseInsensitiveMultimap h;
-      h.emplace("Content-Type", media_share::content_type(file.path));
-      h.emplace("Accept-Ranges", "bytes");
-      h.emplace("Content-Range", "bytes " + std::to_string(b) + "-" + std::to_string(e) + "/" + std::to_string(size));
-      response->write(SimpleWeb::StatusCode::success_partial_content, buf, h);
-      response->close_connection_after_response = true;
-      // §MEDIA-RANGE-TIMING：還是整段寫進緩衝再一次送出（不像 2026-10-19 那樣一塊一塊接著送）。
-      // 用 send() 的完成回呼量「送出花多久」；Buffer 只送一次，Response 仍由 SimpleWeb 的 self 持有到送完。
-      const auto send_t0 = std::chrono::steady_clock::now();
-      response->send([range_token, send_t0](const SimpleWeb::error_code &ec) {
-        const auto send_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - send_t0).count();
-        media_range_tracker().segment_sent(range_token, send_ms, !ec);
-      });
+      std::string buffer(media_range_send::k_buffer_bytes, '\0');
+      std::uint64_t range_token = 0;
+
+      auto start = [&](std::uint64_t length) {
+        if (b == 0) {
+          BOOST_LOG(info) << "[VIPLE-MEDIA] serving root="sv << root << " size="sv << size;
+        }
+        SimpleWeb::CaseInsensitiveMultimap h;
+        h.emplace("Content-Type", media_share::content_type(file.path));
+        h.emplace("Accept-Ranges", "bytes");
+        h.emplace("Content-Range", "bytes " + std::to_string(b) + "-" + std::to_string(e) + "/" + std::to_string(size));
+        h.emplace("Content-Length", std::to_string(length));
+        response->close_connection_after_response = true;
+        response->write(SimpleWeb::StatusCode::success_partial_content, ""sv, h);
+        // §MEDIA-RANGE-TIMING：先登記這一段（req_ms 是要求到達時間、pending 讓長時間串流不被當成停播），
+        // 全部讀完後 segment_update 補實際讀檔時間與送出的位元組。
+        range_token = media_range_tracker().segment_ready(play_key, range_req_ms, b == 0, last_range, length, open_ms, 0);
+        return true;
+      };
+
+      auto read_chunk = [&](std::uint64_t at, char *dst, std::size_t want, std::size_t *got) {
+        return media_share::read_file(file, at, dst, want, got);
+      };
+
+      auto send_chunk = [&](const char *data, std::size_t n) {
+        response->write(data, static_cast<std::streamsize>(n));
+        auto wait = std::make_shared<media_send_wait_t>();
+        constexpr long k_idle_timeout_sec = 300;  // 同 SimpleWeb 的 timeout_content 預設；每塊重設
+        response->set_timeout(k_idle_timeout_sec);
+        response->send([wait](const SimpleWeb::error_code &ec) {
+          std::lock_guard lk(media_send_wait_mutex);
+          wait->ec = ec;
+          wait->done = true;
+          media_send_wait_cv.notify_all();
+        });
+        std::unique_lock lk(media_send_wait_mutex);
+        const bool woken = media_send_wait_cv.wait_for(lk, std::chrono::seconds(k_idle_timeout_sec + 15), [&]() {
+          return wait->done || media_send_stopping;
+        });
+        if (!woken || media_send_stopping) {
+          return false;
+        }
+        return !wait->ec;
+      };
+
+      auto cancelled = []() {
+        std::lock_guard lk(media_send_wait_mutex);
+        return media_send_stopping;
+      };
+
+      const auto res = media_range_send::stream(b, total, buffer.data(), buffer.size(), read_chunk, start, send_chunk, cancelled);
+      if (range_token != 0) {
+        media_range_tracker().segment_update(range_token, res.read_ms, res.bytes_sent);
+        media_range_tracker().segment_sent(range_token, res.send_ms, res.ok());
+      } else if (res.status == media_range_send::status_e::read_error || res.status == media_range_send::status_e::short_read) {
+        // 表頭還沒開始送：跟原本整段讀不滿時一樣回 500（之後才變短就只能斷連線，client 自己重開）
+        response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
+      }
     });
   }
 
@@ -7089,6 +7154,7 @@ namespace nvhttp {
 
     // LD-018：這條執行緒與 confighttp、rtsp 平行收尾，各自記進度才分得出卡在哪一個 join
     BOOST_LOG(info) << "[VIPLE-SHUTDOWN] nvhttp: stopping servers"sv;
+    cancel_media_file_sends();  // §MEDIA-RANGE-STREAM：先叫醒等 send() 的 worker，不讓 join 卡到逾時
     https_server.stop();
     http_server.stop();
 
