@@ -107,7 +107,7 @@ public final class HostPunchPolicy {
         return remaining;
     }
 
-    /** 收到主機 XML 的 Result／Path。回 true＝排下一次（3 秒後）；false＝這個場次不用再叫。 */
+    /** 收到主機 XML 的 Result／Path（字串照主機 tailscale_path.cpp 的 punch_name，用連字號）。回 true＝排下一次（3 秒後）；false＝這個場次不用再叫。 */
     public boolean onResponse(String result, String path, long nowMs) {
         if (!started || done) {
             return false;
@@ -120,13 +120,13 @@ public final class HostPunchPolicy {
             done = true;
             return false;
         }
-        if ("not_tailscale".equals(result) || "watching".equals(result)
+        if ("not-tailscale".equals(result) || "watching".equals(result)
                 || "unavailable".equals(result)) {
             done = true;
             return false;
         }
         boolean pathSaysRetry = "relay".equals(path) || "unknown".equals(path);
-        boolean resultAllowsRetry = "started".equals(result) || "rate_limited".equals(result)
+        boolean resultAllowsRetry = "started".equals(result) || "rate-limited".equals(result)
                 || "busy".equals(result);
         if (!pathSaysRetry || !resultAllowsRetry) {
             done = true;

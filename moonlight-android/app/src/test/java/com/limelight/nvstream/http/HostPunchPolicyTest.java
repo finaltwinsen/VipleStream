@@ -69,7 +69,7 @@ public class HostPunchPolicyTest {
     public void notTailscaleStopsForIpv6Host() {
         HostPunchPolicy policy = new HostPunchPolicy();
         assertTrue(policy.start("fd7a:115c:a1e0::1", 0));
-        assertFalse(policy.onResponse("not_tailscale", "unknown", 10));
+        assertFalse(policy.onResponse("not-tailscale", "unknown", 10));
         assertTrue(policy.isDone());
         assertFalse(policy.shouldCall(10));
         assertFalse(policy.isUnsupported());
@@ -92,7 +92,7 @@ public class HostPunchPolicyTest {
     public void rateLimitedAndBusyStillRetryWhenPathIsRelay() {
         HostPunchPolicy limited = new HostPunchPolicy();
         assertTrue(limited.start("100.64.1.2", 0));
-        assertTrue(limited.onResponse("rate_limited", "relay", 10));
+        assertTrue(limited.onResponse("rate-limited", "relay", 10));
         assertTrue(limited.shouldCall(3010));
 
         HostPunchPolicy busy = new HostPunchPolicy();
