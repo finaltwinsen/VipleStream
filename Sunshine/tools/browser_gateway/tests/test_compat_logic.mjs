@@ -61,8 +61,9 @@ test('十秒內跳三次以上或掉張超過兩成就降一階（60→30→20�
   assert.equal(rules.fpsLowerReason(60, jumps.slice(), 18001, 0, 0), ''); // 最早那次已經超過十秒
   assert.equal(rules.fpsLowerReason(30, jumps, 8000, 0, 0), 'jumps', '30 張還可以再降到 20');
   assert.equal(rules.fpsLowerReason(20, jumps, 8000, 0, 0), '', '已經 20 張就不再降');
-  assert.equal(rules.fpsLowerReason(60, [], 8000, 100, 20), '');
-  assert.equal(rules.fpsLowerReason(60, [], 8000, 100, 21), 'drops');
+  assert.equal(rules.fpsLowerReason(60, [], 8000, 200, 40), '');
+  assert.equal(rules.fpsLowerReason(60, [], 8000, 200, 41), 'drops');
+  assert.equal(rules.fpsLowerReason(60, [], 8000, 10, 8), '', '開場只有幾張時不看比例');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 0, 5), '');
   assert.equal(rules.nextFps(60), 30);
   assert.equal(rules.nextFps(30), 20);
@@ -106,6 +107,10 @@ test('keep 穩定 15 秒沒見底才慢慢降，最低 LAG_MIN', () => {
 test('畫面張數看 mozPaintedFrames，沒有才看 getVideoPlaybackQuality', () => {
   assert.equal(rules.displayedFrames({ mozPaintedFrames: 12, getVideoPlaybackQuality: () => ({ totalVideoFrames: 99 }) }), 12);
   assert.equal(rules.displayedFrames({ getVideoPlaybackQuality: () => ({ totalVideoFrames: 99 }) }), 99);
+  const quality = (total, dropped) => ({ mozPaintedFrames: 0, getVideoPlaybackQuality: () => ({ totalVideoFrames: total, droppedVideoFrames: dropped }) });
+  assert.equal(rules.displayedFrames(quality(20, 0)), 0, '才剛開始，還沒畫出來就是 0');
+  assert.equal(rules.displayedFrames(quality(200, 20)), 180, '一直是 0 代表這個計數沒在算');
+  assert.equal(rules.displayedFrames(quality(200, 200)), 0, '解出來全丟掉還是沒有畫面');
   assert.equal(rules.displayedFrames({ mozDecodedFrames: 7 }), 7);
   assert.equal(rules.displayedFrames({}), null);
 });

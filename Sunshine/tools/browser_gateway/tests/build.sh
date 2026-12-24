@@ -106,5 +106,6 @@ if command -v node > /dev/null; then
   node "$HERE/test_rtc_worker.mjs" || failed=1
   node "$HERE/test_browser_logic.mjs" "$OUTDIR" || failed=1
   node "$HERE/test_audio_playout.mjs" || failed=1
+  node "$HERE/test_compat_logic.mjs" || failed=1
 fi
 exit $failed

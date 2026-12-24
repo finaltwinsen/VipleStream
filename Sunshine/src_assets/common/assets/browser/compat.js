@@ -27,6 +27,8 @@
   var STALL_KEY_LIMIT = 3; // 連續要這麼多次還是卡住就降一階
   var STALL_CLEAR_MS = 5000; // 恢復這麼久才把連續次數清掉
   var DROP_RATIO = 0.2;
+  var PAINT_BROKEN_FRAMES = 60;
+  var DROP_MIN_FRAMES = 120; // 開場那幾張常常來不及，至少收這麼多才看比例
   var RTC_WAIT_MS = 3000; // 等第一張畫面出來再處理 offer，避免第一次建立連線卡住解碼器
   var RTC_CHECK_MS = 150;
   var RTC_STATS_MS = 1000;
@@ -63,7 +65,7 @@
     if (fps <= 20) return '';
     trimJumps(jumps, at);
     if (jumps.length >= JUMP_LIMIT) return 'jumps';
-    if (frames > 0 && dropped > frames * DROP_RATIO) return 'drops';
+    if (frames >= DROP_MIN_FRAMES && dropped > frames * DROP_RATIO) return 'drops';
     return '';
   }
   function nextFps(fps) { return fps > 30 ? 30 : fps > 20 ? 20 : 0; }
@@ -113,16 +115,25 @@
     return 1 + Math.min(1.8, Math.max(0, speed - 3) * 0.09);
   }
   function padWheelStep(v) { return Math.abs(v) >= PAD_WHEEL_MIN ? Math.trunc(v) : 0; }
-  /** 真的畫到螢幕上的張數；mozPaintedFrames 最準，沒有才退回 getVideoPlaybackQuality */
+  /**
+   * 真的畫到螢幕上的張數；mozPaintedFrames 最準，沒有才退回 getVideoPlaybackQuality。
+   * 有的電視把影片放在硬體圖層，mozPaintedFrames 一直是 0：已經解出一秒以上還是 0 就當它沒在算，改看解出來沒丟掉的張數，
+   * 不然好好的畫面會被當成卡住，一路降到最低畫質
+   */
   function displayedFrames(v) {
     if (!v) return null;
-    if (typeof v.mozPaintedFrames === 'number') return v.mozPaintedFrames;
+    var painted = typeof v.mozPaintedFrames === 'number' ? v.mozPaintedFrames : null;
+    if (painted) return painted;
     if (typeof v.getVideoPlaybackQuality === 'function') {
       try {
         var q = v.getVideoPlaybackQuality();
-        if (q && typeof q.totalVideoFrames === 'number') return q.totalVideoFrames;
+        if (q && typeof q.totalVideoFrames === 'number') {
+          var good = q.totalVideoFrames - (q.droppedVideoFrames || 0);
+          if (painted === null || good > PAINT_BROKEN_FRAMES) return good;
+        }
       } catch (e) { /* 舊瀏覽器 */ }
     }
+    if (painted !== null) return painted;
     if (typeof v.mozDecodedFrames === 'number') return v.mozDecodedFrames;
     if (typeof v.webkitDecodedFrameCount === 'number') return v.webkitDecodedFrameCount;
     return null;
