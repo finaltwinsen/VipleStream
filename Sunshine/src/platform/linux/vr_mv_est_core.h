@@ -233,10 +233,15 @@ VIPLE_MV_FN float viple_mv_local_noise(const float *l3, int w, int h, int x, int
   return s * (1.f / 6.f);
 }
 
-/// 只在細線候選格（脊線響應高於固定門檻、也高於局部雜訊的 2 倍）才做 1/4 格細搜
+/// 只在細線候選格（脊線響應高於固定門檻、也高於局部雜訊的 2 倍）才做 1/4 格細搜；
+/// 局部雜訊超過 0.02 的密集紋理格不做，避免文字、草地、柵欄類畫面大量細搜。
 VIPLE_MV_FN bool viple_mv_line_candidate(const float *l3, int w, int h, int x, int y) {
   const float r = viple_mv_line_ridge(l3, w, h, x, y);
-  return r > 0.008f && r >= 2.f * viple_mv_local_noise(l3, w, h, x, y);
+  if (!(r > 0.008f)) {
+    return false;
+  }
+  const float n = viple_mv_local_noise(l3, w, h, x, y);
+  return n <= 0.02f && r >= 2.f * n;
 }
 
 VIPLE_MV_FN void viple_mv_try(const float *prev, int w, int h, const float patch[9], int x, int y, float gx, float gy, float dx, float dy, viple_mv_flow_t &f) {

@@ -45,6 +45,7 @@ struct scene_t {
   double bg_base = 0.45;
   int noise = 1;
   uint64_t seed = 12345;
+  int kind = 0;  // 0=細線，1=文字，2=草地，3=柵欄
 };
 
 static float hash2(int x, int y) {
@@ -70,6 +71,51 @@ static double bg_tex(double u, double v) {
   return (0.38 * n1 + 0.36 * n2 + 0.30 * n3) / 0.30;
 }
 
+// 合成畫面：文字（5x7 筆畫字模，水平與垂直細筆畫密集）
+static double text_tex(double u, double v) {
+  const double cell_w = 26.0, cell_h = 32.0;
+  double colf = std::floor(u / cell_w), rowf = std::floor(v / cell_h);
+  double lx = u - colf * cell_w, ly = v - rowf * cell_h;
+  if (lx < 1.0 || lx > 25.0 || ly < 3.0 || ly > 29.0) return -0.5;
+  int gx = (int)std::floor((lx - 1.0) / 4.8);
+  int gy = (int)std::floor((ly - 3.0) / 3.7142857);
+  if (gx < 0 || gx >= 5 || gy < 0 || gy >= 7) return -0.5;
+  double sx = (lx - 1.0) - gx * 4.8, sy = (ly - 3.0) - gy * 3.7142857;
+  uint32_t h = (uint32_t)(int)rowf * 2654435761u ^ (uint32_t)(int)colf * 2246822519u ^ 0x9e3779b9u;
+  h ^= h >> 15; h *= 0x85ebca6bu; h ^= h >> 13;
+  bool hstroke = sy < 2.2 && (((h >> gy) & 1u) != 0u);
+  bool vstroke = sx < 2.2 && (((h >> (7 + gx)) & 1u) != 0u);
+  return (hstroke || vstroke) ? 1.0 : -0.5;
+}
+
+// 合成畫面：草地（細碎垂直葉片與高低頻紋理）
+static double grass_tex(double u, double v) {
+  double n1 = vnoise(u / 4.5, v / 27.0);
+  double n2 = vnoise(u / 9.0 + 13.7, v / 71.0 - 4.2);
+  double n3 = vnoise(u / 2.8 - 7.1, v / 9.0 + 31.0);
+  double n4 = vnoise(u / 37.0 + 2.3, v / 19.0 - 8.8);
+  double n5 = vnoise(u / 24.0 + 5.1, v / 2.6 - 1.7);
+  return 0.40 * n1 + 0.30 * n2 + 0.20 * n3 + 0.25 * n4 + 0.45 * n5;
+}
+
+// 合成畫面：柵欄（密集水平橫桿與垂直木條）
+static double fence_tex(double u, double v) {
+  double ym = std::fmod(v + 9600.0, 24.0);
+  double xm = std::fmod(u + 9600.0, 28.0);
+  bool rail = ym < 9.0;
+  bool picket = xm < 15.0;
+  if (rail) return 0.9;
+  if (picket) return 0.35;
+  return -0.7;
+}
+
+static double kind_tex(int kind, double u, double v) {
+  if (kind == 1) return text_tex(u, v);
+  if (kind == 2) return grass_tex(u, v);
+  if (kind == 3) return fence_tex(u, v);
+  return bg_tex(u, v);
+}
+
 static void render(const scene_t &sc, double t, std::vector<unsigned char> &out) {
   out.resize((size_t)W * H);
   const double tau = 6.283185307179586;
@@ -90,14 +136,19 @@ static void render(const scene_t &sc, double t, std::vector<unsigned char> &out)
     for (int x = 0; x < W; ++x) {
       double px = x + 0.5;
       double u = px - bdx, v = py - bdy;
-      double val = sc.bg_base + sc.bg_amp * bg_tex(u, v);
-      double lx = px - ldx, ly = py - ldy;
-      double yc = sc.line_y0 + slope * (lx - W * 0.5);
-      double dist = std::fabs(ly - yc) * inv_cos;
-      double cov = sc.line_w * 0.5 + 0.5 - dist;
-      if (cov > 0) {
-        if (cov > 1.0) cov = 1.0;
-        val += sc.line_amp * cov;
+      double val;
+      if (sc.kind == 0) {
+        val = sc.bg_base + sc.bg_amp * bg_tex(u, v);
+        double lx = px - ldx, ly = py - ldy;
+        double yc = sc.line_y0 + slope * (lx - W * 0.5);
+        double dist = std::fabs(ly - yc) * inv_cos;
+        double cov = sc.line_w * 0.5 + 0.5 - dist;
+        if (cov > 0) {
+          if (cov > 1.0) cov = 1.0;
+          val += sc.line_amp * cov;
+        }
+      } else {
+        val = sc.bg_base + sc.bg_amp * kind_tex(sc.kind, u, v);
       }
       if (sp > 0) val += rng.gauss() * sp;
       val += n8[(size_t)(y / 8) * L3W + (x / 8)] + n16[(size_t)(y / 16) * L4W + (x / 16)];
@@ -269,7 +320,9 @@ static float ridge3(const std::vector<float> &l3, int x, int y) {
 static bool is_line_candidate(const std::vector<float> &l3, int x, int y, float *normal_x, float *normal_y, float ridge_th, float noise_k) {
   float r = ridge3(l3, x, y);
   if (!(r > ridge_th)) return false;
-  if (r < noise_k * local_noise_clean(l3, x, y)) return false;
+  float ln = local_noise_clean(l3, x, y);
+  if (ln > 0.02f) return false;  // dense texture noise cap, matches the host estimator
+  if (r < noise_k * ln) return false;
   if (normal_x && normal_y) {
     // 局部梯度結構張量（5x5）的最大梯度方向＝細線法向量
     float sxx = 0.f, syy = 0.f, sxy = 0.f;
@@ -498,11 +551,19 @@ static metrics_t eval(const scene_t &sc, const run_out_t &o) {
   for (int y = 8; y < L3H - 8; ++y) {
     for (int x = 8; x < L3W - 8; ++x) {
       double px = (x + 0.5) * 8.0;
-      double yline = sc.line_y0 + slope * (px - sc.line_dx - W * 0.5) + sc.line_dy;
-      int lrow = (int)std::floor(yline / 8.0);
       const auto &cl = o.cells[(size_t)y * L3W + x];
       double vx = (double)cl.qx * 2.0 * L3W / 4096.0;
       double vy = (double)cl.qy * L3H / 4096.0;
+      if (sc.kind != 0) {
+        ++m.bg_n;
+        double ex = vx - bvx, ey = vy - bvy;
+        if (ex*ex + ey*ey <= 0.75*0.75) ++m.bg_correct;
+        else ++m.bg_bad;
+        if (cl.qx != 0 || cl.qy != 0) ++m.bg_nonzero;
+        continue;
+      }
+      double yline = sc.line_y0 + slope * (px - sc.line_dx - W * 0.5) + sc.line_dy;
+      int lrow = (int)std::floor(yline / 8.0);
       if (y == lrow) {
         ++m.line_n;
         double ex = vx - tvx, ey = vy - tvy;
@@ -539,6 +600,12 @@ int main(int argc, char **argv) {
   float ridge_th = argc > 10 ? (float)std::atof(argv[10]) : 0.008f;
   float noise_ref = argc > 11 ? (float)std::atof(argv[11]) : 0.015f;
   float noise_k = argc > 12 ? (float)std::atof(argv[12]) : 2.0f;
+  if (argc > 13) {
+    std::string kind = argv[13];
+    if (kind == "text") sc.kind = 1;
+    else if (kind == "grass") sc.kind = 2;
+    else if (kind == "fence") sc.kind = 3;
+  }
   std::vector<unsigned char> ip, ic;
   render(sc, 0.0, ip); render(sc, 1.0, ic);
   frame_l3_t prev, cur; build_l3(ip, prev); build_l3(ic, cur);
@@ -557,8 +624,15 @@ int main(int argc, char **argv) {
     if (mismatch) std::fprintf(stderr, "警告：正式核心與工具 B_quarter 有 %d 格不同\n", mismatch);
   }
   const char *names[4] = {"base", "A_noise", "B_quarter", "C_grad"};
-  std::printf("scene slope=%.1f noise=%d line_amp=%.3f bg_amp=%.3f bg=(%.0f,%.0f) line=(%.0f,%.0f)\n",
-    sc.slope_deg, sc.noise, sc.line_amp, sc.bg_amp, sc.bg_dx, sc.bg_dy, sc.line_dx, sc.line_dy);
+  static const char *kind_names[4] = {"line", "text", "grass", "fence"};
+  if (sc.kind == 0) {
+    std::printf("scene slope=%.1f noise=%d line_amp=%.3f bg_amp=%.3f bg=(%.0f,%.0f) line=(%.0f,%.0f)\n",
+      sc.slope_deg, sc.noise, sc.line_amp, sc.bg_amp, sc.bg_dx, sc.bg_dy, sc.line_dx, sc.line_dy);
+  } else {
+    std::printf("scene=%s slope=%.1f noise=%d line_amp=%.3f bg_amp=%.3f bg=(%.0f,%.0f) line=(%.0f,%.0f)\n",
+      kind_names[sc.kind < 0 || sc.kind > 3 ? 0 : sc.kind],
+      sc.slope_deg, sc.noise, sc.line_amp, sc.bg_amp, sc.bg_dx, sc.bg_dy, sc.line_dx, sc.line_dy);
+  }
   std::printf("%-10s %7s %6s %6s %6s %6s %6s %6s %6s %7s %9s\n",
     "variant", "lineOK%", "lineBr%", "lineZ%", "lineBG%", "bgOK%", "bgBad%", "bgNZ%", "msCPU", "costCalls", "cand%");
   for (int md = 0; md < 4; ++md) {

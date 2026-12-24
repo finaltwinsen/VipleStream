@@ -17,8 +17,12 @@
 ```bash
 export PATH=/c/msys64/ucrt64/bin:$PATH
 g++ -O2 -std=c++17 Sunshine/tools/vr_mv_line_bench/bench.cpp -o bench.exe
-./bench.exe <slope_deg> <noise 0..3> <line_amp> <bg_amp> <bg_dx> <bg_dy> <line_dx> <line_dy> [runs] [ridge_th] [noise_ref] [noise_k]
+./bench.exe <slope_deg> <noise 0..3> <line_amp> <bg_amp> <bg_dx> <bg_dy> <line_dx> <line_dy> [runs] [ridge_th] [noise_ref] [noise_k] [scene]
 ```
+
+`scene` 省略或填 `line` 是淡色細線；`text`（密集文字筆畫）、`grass`（細碎草地紋理）、
+`fence`（密集水平橫桿與垂直木條）是候選格壓力場景，整張畫面照 `bg_dx/bg_dy` 移動，
+輸出只看 `bgOK%`、`costCalls` 與 `cand%`。
 
 例如主要情境（斜率 0 度、noise 1、背景 (16,16)、細線 (16,8)）：
 
@@ -30,7 +34,7 @@ g++ -O2 -std=c++17 Sunshine/tools/vr_mv_line_bench/bench.cpp -o bench.exe
 
 - `base`：修改前的整格 L3 細修（指數 ±2/±3 格、步長 1 格、拋物線取樣距 1 格）。
 - `A_noise`：依局部雜訊調整對比門檻（乾淨列估局部粗糙度，低雜訊區同時降低進場與接受門檻）。
-- `B_quarter`：只在細線候選格（5 格亮脊 > 0.008 且 ≥ 2×局部雜訊）改用 1/4 格網格
+- `B_quarter`：只在細線候選格（5 格亮脊 > 0.008 且 ≥ 2×局部雜訊，且局部雜訊 ≤ 0.02）改用 1/4 格網格
   （先 0.5 格掃 ±2 格、再 ±0.25 格微調），其他格維持原路徑；與現行核心逐格核對相同。
 - `C_grad`：細線候選格改沿梯度法向量搜尋，沿線分量取鄰格。
 

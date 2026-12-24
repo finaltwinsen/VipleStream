@@ -232,7 +232,9 @@ float local_noise(int x, int y) {
 
 bool line_candidate(int x, int y) {
     float r = line_ridge(x, y);
-    return r > 0.008f && r >= 2.0f * local_noise(x, y);
+    if (!(r > 0.008f)) return false;
+    float n = local_noise(x, y);
+    return n <= 0.02f && r >= 2.0f * n;
 }
 
 // 以 hstep 為兩側取樣距的拋物線次像素細化

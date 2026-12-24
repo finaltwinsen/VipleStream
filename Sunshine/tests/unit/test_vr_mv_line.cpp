@@ -52,6 +52,21 @@ TEST(VrMvLine, CandidateNeedsCoherentRidgeAndLowLocalNoise) {
   EXPECT_FALSE(viple_mv_line_candidate(noisy.data(), kW, kH, 8, 10));
 }
 
+TEST(VrMvLine, DenseNoisyTextureIsCappedFromFineSearch) {
+  // A strong ridge on a rough background: the 2x local-noise test alone would pass it,
+  // but the local-noise cap keeps dense textured cells from doing the quarter-grid search.
+  auto l3 = flat();
+  for (int x = 0; x < kW; ++x) {
+    l3[(size_t) 10 * kW + x] += 0.12f;
+    const float n = (x & 1) ? 0.025f : -0.025f;
+    l3[(size_t) 8 * kW + x] += n;
+    l3[(size_t) 12 * kW + x] += n;
+  }
+  EXPECT_GT(viple_mv_line_ridge(l3.data(), kW, kH, 8, 10), 0.10f);
+  EXPECT_GT(viple_mv_local_noise(l3.data(), kW, kH, 8, 10), 0.02f);
+  EXPECT_FALSE(viple_mv_line_candidate(l3.data(), kW, kH, 8, 10));
+}
+
 TEST(VrMvLine, CandidateFollowsSlightSlope) {
   // A 10-degree staircase line in the 1/8 luma grid: pick a column where the 5-column window stays on one row.
   auto l3 = flat();
