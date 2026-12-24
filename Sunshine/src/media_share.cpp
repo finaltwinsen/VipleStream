@@ -26,6 +26,7 @@
 #include "logging.h"
 #include "media_move_policy.h"
 #include "media_share_at.h"
+#include "media_share_ext.h"
 #include "src/utf_utils.h"
 
 #ifdef _WIN32
@@ -48,8 +49,6 @@ namespace media_share {
 
   namespace {
 
-    const char *const k_video_exts[] = {".mp4", ".m4v", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m2ts", ".mts", ".flv", ".mpg", ".mpeg"};
-
     std::string lower(std::string s) {
       for (auto &c : s) {
         c = (char) std::tolower((unsigned char) c);
@@ -58,10 +57,7 @@ namespace media_share {
     }
 
     bool is_video(const fs::path &p) {
-      const auto ext = lower(p.extension().string());
-      return std::any_of(std::begin(k_video_exts), std::end(k_video_exts), [&](const char *e) {
-        return ext == e;
-      });
+      return ext::is_video_path(p);
     }
 
     std::string to_utf8(const fs::path &p) {

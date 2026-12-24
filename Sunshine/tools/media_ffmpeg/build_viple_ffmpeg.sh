@@ -142,8 +142,11 @@ hwaccels+=",h264_nvdec,hevc_nvdec,vp9_nvdec,av1_nvdec,mpeg2_nvdec,vc1_nvdec,wmv3
 
 # 只開影片模式會遇到的格式。不開會去開別的檔案或網址的 demuxer（hls、concat、dash、image2…）與網路協定：
 # server 用分享資料夾的路徑檢查擋住了一般路徑，這些 demuxer 會從檔案內容再去開別的路徑，等於繞過檢查。
-demuxers="mov,matroska,avi,mpegts,mpegps,flv,asf,ogg"
-vdecoders="h264,hevc,av1,libdav1d,vp8,vp9,mpeg1video,mpeg2video,mpeg4,h263,flv,msmpeg4v1,msmpeg4v2,msmpeg4v3,wmv1,wmv2,wmv3,vc1,theora"
+# mpegvideo：mpegps／mpegts demuxer、mpeg1video／mpeg2video decoder 與 mpegvideo parser 原本就有；補上 raw
+# MPEG-1／2 video 的 mpegvideo demuxer（.mpg／.vob 等）與合併的 mpegvideo decoder。兩個都是 FFmpeg 內建、
+# LGPL-2.1-or-later，沒有新增外部相依或授權；只多這兩個元件的二進位碼（未建置未量測大小）。
+demuxers="mov,matroska,avi,mpegts,mpegps,mpegvideo,flv,asf,ogg"
+vdecoders="h264,hevc,av1,libdav1d,vp8,vp9,mpegvideo,mpeg1video,mpeg2video,mpeg4,h263,flv,msmpeg4v1,msmpeg4v2,msmpeg4v3,wmv1,wmv2,wmv3,vc1,theora"
 adecoders="aac,aac_latm,ac3,eac3,mp3,mp3float,mp2,mp2float,opus,vorbis,flac,alac,dca,truehd,mlp,wmav1,wmav2,wmapro,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_dvd,pcm_bluray"
 sdecoders="movtext,subrip,srt,ass,ssa,webvtt"
 # lavfi 的輸出是 wrapped_avframe，要有這個「解碼器」才能接到編碼器
