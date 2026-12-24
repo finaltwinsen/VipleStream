@@ -1191,6 +1191,9 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
   - `[VIPLE-VR-CAP] gpu-priority auto: high kept why=confirmed game=<n>% stalls=… send p50/p95=… before=…; later sessions start high`：
     降了約兩分鐘停頓不見了、送出沒有變慢。一場最多一行。
   - 桌面擷取的初始化在 VR 擷取期間只登記它要的值，那一行會是 `Using <high|realtime> GPU priority after the running VR capture ends`。
+  - `[VIPLE-GPU] adapter=<n> name="<顯示卡名稱>" hags=<enabled|disabled|unknown>`（§REVIEW-1224 P4v-2，2.1.197 起，Windows）：每張實體顯示卡一行，
+    一個行程只印一次（虛擬顯示卡不算）。硬體加速 GPU 排程是每張卡各自一個開關；雙顯卡看停頓或 `gpu-priority` 時要看第二張是不是也開著。
+    桌面擷取用的那張另有 `Active GPU has HAGS <enabled|disabled|unknown>`，每次開擷取都印。`unknown`＝驅動或系統不回答，當成關著。
   - `[VIPLE-VR-CAP] capture ctx mixed sources; using newest (source=…)`：前一個桌面擷取執行緒還沒結束就接上 VR ctx，強制重建成 display_vr_t。`sync capture path does not support captureSource=1`＝防呆（Windows 走不到）。
   - `[VIPLE-VR-ENC] desktop probe state saved|restored (source=…)`：VR 探測（`vr_probe_scope`）前後保存／還原桌面探測結果，`/serverinfo` 前後必須逐字相同（selftest T1b）；`probe shape codec=… <W>x<H>@<hz> ir=<n>` 與 `intra refresh: …` 是 VR 形狀的探測結果。
   - `[VIPLE-VR-TX] 10s: frames=… presentToFirstPkt p50/p95 transport=rtp`：VR session 的 Present→首封包（§8.3 量測點）。

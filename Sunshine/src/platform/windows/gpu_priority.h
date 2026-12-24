@@ -44,6 +44,23 @@ namespace platf::gpu_prio {
     uint32_t vendor = 0;
   };
 
+  /// 硬體加速 GPU 排程（HAGS）。Windows 是每張卡各自一個開關
+  enum class hags_e {
+    disabled,
+    enabled,
+    unknown,  ///< 查不到（舊驅動、舊系統）：決定等級時當成關著
+  };
+
+  hags_e query_hags(const adapter_id_t &adapter);
+  const char *hags_name(hags_e hags);
+
+  /**
+   * @brief §REVIEW-1224 P4v-2：這台主機每張實體顯示卡的 HAGS 狀態各印一行，一個行程只印一次。
+   *
+   * 以前只印桌面擷取用的那張。雙顯卡時另一張開著，log 看不出來，但 REALTIME 能不能用、停頓怎麼解讀都跟它有關。
+   */
+  void log_hags_once();
+
   /**
    * @brief VR 擷取期間的 GPU 優先權；建構與解構、tick() 都在擷取執行緒。
    *

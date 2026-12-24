@@ -3,6 +3,7 @@
  * @brief VipleStream 2.0 §VR-GPU-PRIO、§VR-GPU-PRIO-AUTO：行程的 GPU 排程優先權（規則見 gpu_priority.h）。
  */
 // standard includes
+#include <atomic>
 #include <format>
 #include <memory>
 #include <mutex>
@@ -17,7 +18,9 @@
 #include "gpu_priority.h"
 #include "src/config.h"
 #include "src/logging.h"
+#include "src/vr/vr_adapter_rank.h"
 #include "src/vr/vr_session.h"
+#include "utf_utils.h"
 
 namespace platf::gpu_prio {
   using namespace std::literals;
@@ -62,8 +65,8 @@ namespace platf::gpu_prio {
       return set && SUCCEEDED(set(GetCurrentProcess(), level == level_e::high ? kmt::D3DKMT_SCHEDULINGPRIORITYCLASS_HIGH : kmt::D3DKMT_SCHEDULINGPRIORITYCLASS_REALTIME));
     }
 
-    /// HAGS 狀態（與 display_base_t::init() 的判斷相同）
-    bool hags_enabled(const adapter_id_t &adapter) {
+    /// 跟核心問這張卡的一項資訊（KMTQAITYPE_*）；問不到回 false
+    bool query_adapter(const adapter_id_t &adapter, UINT type, void *data, UINT size) {
       HMODULE gdi32 = GetModuleHandleA("GDI32");
       if (!gdi32) {
         return false;
@@ -78,21 +81,25 @@ namespace platf::gpu_prio {
       if (FAILED(open_adapter(&oa))) {
         return false;
       }
-      kmt::D3DKMT_WDDM_2_7_CAPS caps = {};
       kmt::D3DKMT_QUERYADAPTERINFO qi = {};
       qi.hAdapter = oa.hAdapter;
-      qi.Type = 70;  // KMTQAITYPE_WDDM_2_7_CAPS
-      qi.pPrivateDriverData = &caps;
-      qi.PrivateDriverDataSize = sizeof(caps);
-      const bool enabled = SUCCEEDED(query_info(&qi)) && caps.HwSchEnabled;
+      qi.Type = type;
+      qi.pPrivateDriverData = data;
+      qi.PrivateDriverDataSize = size;
+      const bool ok = SUCCEEDED(query_info(&qi));
       kmt::D3DKMT_CLOSEADAPTER ca = {oa.hAdapter};
       close_adapter(&ca);
-      return enabled;
+      return ok;
     }
 
+    struct host_adapter_t {
+      adapter_id_t id;
+      std::string name;
+    };
+
     /// 這台主機的硬體顯示卡（照 DXGI 的順序）
-    std::vector<adapter_id_t> list_adapters() {
-      std::vector<adapter_id_t> out;
+    std::vector<host_adapter_t> list_adapters() {
+      std::vector<host_adapter_t> out;
       dxgi::factory1_t factory;
       if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory1, (void **) &factory))) {
         return out;
@@ -102,7 +109,7 @@ namespace platf::gpu_prio {
         dxgi::adapter_t adapter {p};
         DXGI_ADAPTER_DESC1 desc {};
         if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) && desc.VendorId != 0x1414) {
-          out.push_back({desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart, desc.VendorId});
+          out.push_back({{desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart, desc.VendorId}, utf_utils::to_utf8(desc.Description)});
         }
       }
       return out;
@@ -128,6 +135,45 @@ namespace platf::gpu_prio {
                       << (applied ? ""sv : " set-failed"sv);
     }
   }  // namespace
+
+  hags_e query_hags(const adapter_id_t &adapter) {
+    kmt::D3DKMT_WDDM_2_7_CAPS caps = {};
+    if (!query_adapter(adapter, 70 /* KMTQAITYPE_WDDM_2_7_CAPS */, &caps, sizeof(caps))) {
+      return hags_e::unknown;
+    }
+    return caps.HwSchEnabled ? hags_e::enabled : hags_e::disabled;
+  }
+
+  const char *hags_name(hags_e hags) {
+    switch (hags) {
+      case hags_e::disabled:
+        return "disabled";
+      case hags_e::enabled:
+        return "enabled";
+      case hags_e::unknown:
+        return "unknown";
+    }
+    return "?";
+  }
+
+  void log_hags_once() {
+    static std::atomic_bool done {false};
+    if (done.load(std::memory_order_relaxed)) {
+      return;
+    }
+    const auto adapters = list_adapters();
+    if (adapters.empty() || done.exchange(true)) {
+      return;
+    }
+    int index = 0;
+    for (const auto &a : adapters) {
+      // IddCx 虛擬顯示卡在 DXGI 會用渲染那張卡的名字多出現一次，不是另一張實體卡
+      if (UINT type = 0; query_adapter(a.id, 15 /* KMTQAITYPE_ADAPTERTYPE */, &type, sizeof(type)) && (type & ::vr::adapter_rank::k_kmt_indirect_display)) {
+        continue;
+      }
+      BOOST_LOG(info) << "[VIPLE-GPU] adapter="sv << index++ << " name=\""sv << a.name << "\" hags="sv << hags_name(query_hags(a.id));
+    }
+  }
 
   void enable_privilege() {
     HANDLE token = nullptr;
@@ -160,7 +206,15 @@ namespace platf::gpu_prio {
   }
 
   capture_scope::capture_scope(path_e path, const std::string &shape, std::optional<adapter_id_t> adapter) {
-    const std::vector<adapter_id_t> adapters = adapter ? std::vector<adapter_id_t> {*adapter} : list_adapters();
+    log_hags_once();  // 這個行程可能還沒有初始化過桌面擷取
+    std::vector<adapter_id_t> adapters;
+    if (adapter) {
+      adapters.push_back(*adapter);
+    } else {
+      for (const auto &a : list_adapters()) {
+        adapters.push_back(a.id);
+      }
+    }
     // NVIDIA 驅動在「HAGS 開著＋REALTIME」有沒修好的當機，nvenc_realtime_hags 就是給這件事的開關（同 display_base.cpp）
     bool nvidia = false;
     level_e allowed = level_e::realtime;
@@ -169,7 +223,7 @@ namespace platf::gpu_prio {
       key += std::format(":{:08x}{:08x}", static_cast<uint32_t>(a.luid_high), a.luid_low);
       if (a.vendor == k_nvidia) {
         nvidia = true;
-        if (!config::video.nv_realtime_hags && hags_enabled(a)) {
+        if (!config::video.nv_realtime_hags && query_hags(a) == hags_e::enabled) {
           allowed = level_e::high;
         }
       }
