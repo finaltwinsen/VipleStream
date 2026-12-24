@@ -1477,7 +1477,7 @@
     var tapBtn = button(tapStartText(TEXT, EN), 'primary', function () { startTapped(); });
     var tapCover = h('div.cover', { role: 'dialog' }, [h('h2', null, app.title), tapBtn]);
     tapCover.hidden = true;
-    var tools = h('nav.tools', null, [
+    var tools = h('nav.tools', null, [h('div.tools-inner', null, [
       button(t('tbLeave'), 'danger', function () { finish(); }),
       button(t('leaveQuit'), '', function () { finish('', true); }),
       button(t('tbText'), '', function () {
@@ -1493,7 +1493,7 @@
         } catch (e) { /* 這個瀏覽器不給鎖 */ }
       }) : null,
       canFull ? button(t('tbFull'), '', function () { toggleFull(); surface.focus(); }) : null,
-    ]);
+    ])]);
     show(h('main.stream', null, [surface, textbar, tools, cover, tapCover]));
     document.body.classList.add('streaming');
     surface.focus();
@@ -1510,6 +1510,7 @@
     var last = { dec: 0, drop: 0 };
     var notes = [];
     var toolsTimer = 0;
+    var toolsAway = false;
     var hz = screenHz(frameGaps);
     var streamFps = fpsForScreen(settings.fps, hz); // 這次串流實際要的張數；自動降張數時只改這裡，不寫回設定
     var streamH = settings.h; // 同理，自動降成較小畫面時只改這裡
@@ -1544,6 +1545,17 @@
       good: 0, prevTime: null, progressAt: 0, lastTime: 0,
     };
 
+    function setClass(el, name, on) {
+      if (on) {
+        if (!el.classList.contains(name)) el.classList.add(name);
+      } else if (el.classList.contains(name)) {
+        el.classList.remove(name);
+      }
+    }
+    function setCover(on) {
+      var display = on ? '' : 'none';
+      if (cover.style.display !== display) cover.style.display = display;
+    }
     function json(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
     function note(e) {
       if (ws && ws.readyState === 1 && attempt === 0) json({ t: 'log', e: e });
@@ -1561,10 +1573,16 @@
     }
     function wake() {
       sound.resume();
-      tools.classList.remove('away');
+      if (toolsAway) {
+        toolsAway = false;
+        setClass(tools, 'away', false);
+      }
       clearTimeout(toolsTimer);
       toolsTimer = setTimeout(function () {
-        if (!insideTools(document.activeElement, tools)) tools.classList.add('away');
+        if (!insideTools(document.activeElement, tools)) {
+          toolsAway = true;
+          setClass(tools, 'away', true);
+        }
       }, 3000);
     }
     function showTools() {
@@ -1601,8 +1619,8 @@
       try { surface.focus(); } catch (e3) {}
     }
     function covered(text) {
-      stage.textContent = text;
-      cover.style.display = '';
+      if (stage.textContent !== text) stage.textContent = text;
+      setCover(true);
       input.setLive(false);
     }
     function awaitPicture() {
@@ -1618,7 +1636,7 @@
       first: function () {
         clearTimeout(pictureTimer);
         pictureTimer = 0;
-        cover.style.display = 'none';
+        setCover(false);
         input.setLive(true);
         surface.focus();
         wake();
@@ -1732,6 +1750,8 @@
 
     function attachRtcTrack(track, pc, gen) {
       if (rtc.pc !== pc || gen !== rtc.gen) return;
+      // WebRTC 的畫面要先看得到、讓瀏覽器真的解碼，兩次檢查都前進才交換；不能先 display:none 停掉
+      setClass(rtcVideo, 'live', true);
       var ms;
       try {
         ms = new window.MediaStream();
@@ -1874,7 +1894,9 @@
         rtcVideo.removeAttribute('src');
         rtcVideo.load();
       } catch (e) { /* 還沒開始 */ }
-      rtcVideo.classList.remove('front');
+      setClass(rtcVideo, 'front', false);
+      setClass(rtcVideo, 'live', false);
+      setClass(video, 'back', false);
     }
 
     function sendFeedback() {
@@ -1958,8 +1980,8 @@
       via = 'rtc';
       shown = rtcVideo;
       input.video = rtcVideo;
-      rtcVideo.classList.add('front');
-      video.classList.add('back');
+      setClass(rtcVideo, 'front', true);
+      setClass(video, 'back', true);
       if (stream) { stream.via = 'rtc'; stream.video = rtcVideo; }
       rtc.lastTime = rtcVideo.currentTime || 0;
       rtc.progressAt = now();
@@ -1974,8 +1996,7 @@
       var keepGateway = !!needKey && rtcOnGateway;
       closeRtc();
       rtcOnGateway = keepGateway;
-      rtcVideo.classList.remove('front');
-      video.classList.remove('back');
+      setClass(video, 'back', false);
       via = 'ws';
       shown = video;
       input.video = video;
@@ -2151,7 +2172,10 @@
           if (m.id === ping.id && ping.at) { rtt = now() - ping.at; ping.at = 0; }
           break;
         case 'stage':
-          if (cover.style.display !== 'none') stage.textContent = t({ launching: 'stLaunching', connecting: 'stConnecting', streaming: 'stStreaming' }[m.s] || 'stConnecting');
+          if (cover.style.display !== 'none') {
+            var label = t({ launching: 'stLaunching', connecting: 'stConnecting', streaming: 'stStreaming' }[m.s] || 'stConnecting');
+            if (stage.textContent !== label) stage.textContent = label;
+          }
           awaitPicture();
           if (player.started) clearTimeout(pictureTimer);
           break;

@@ -964,6 +964,15 @@ async function runChecks(args, tempDir, state) {
         `fps=${Number.isFinite(rtcRate.fps) ? rtcRate.fps.toFixed(1) : 'n/a'} speed=${Number.isFinite(rtcRate.speed) ? rtcRate.speed.toFixed(2) : 'n/a'}`,
       );
 
+      // 穩定播放時影片上面不可以疊別的東西：工具列淡出後要真的不見，沒在用的 <video> 不參與合成
+      await sleep(1500);
+      const layers = await evaluate(marionette, `
+        return [].slice.call(document.querySelectorAll('.surface video, .tools, .cover, .textbar, .tap')).filter(function (e) {
+          var s = window.getComputedStyle(e);
+          return s.display !== 'none' && s.visibility !== 'hidden';
+        }).map(function (e) { return e.className || e.tagName; });`);
+      check('only one video is composited while playing', layers.length === 1 && /rtc/.test(layers[0]), JSON.stringify(layers));
+
       // 切到別的分頁再回來：背景那段時間不能當成直連沒有畫面
       const page = await marionette.command('WebDriver:GetWindowHandle', {}, 3000);
       const tab = await marionette.command('WebDriver:NewWindow', { type: 'tab', focus: true }, 5000);
