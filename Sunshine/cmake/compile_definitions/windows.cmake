@@ -236,9 +236,16 @@ set(PLATFORM_TARGET_FILES
         ${NVPREFS_FILES})
 
 if(NOT MSVC)
-    set(OPENSSL_LIBRARIES
-            libssl.a
-            libcrypto.a)
+    # 指定了 OPENSSL_ROOT_DIR（建置腳本自己編的那一份）就用完整路徑，不讓連結器從 MSYS2 的目錄挑到另一個版本
+    if(OPENSSL_ROOT_DIR AND EXISTS "${OPENSSL_ROOT_DIR}/lib/libssl.a")
+        set(OPENSSL_LIBRARIES
+                "${OPENSSL_ROOT_DIR}/lib/libssl.a"
+                "${OPENSSL_ROOT_DIR}/lib/libcrypto.a")
+    else()
+        set(OPENSSL_LIBRARIES
+                libssl.a
+                libcrypto.a)
+    endif()
 endif()
 
 # §STREAM-MENU：gdi32（選單繪製）、oleaut32（UI Automation 回傳的 BSTR）、powrprof（SetSuspendState）

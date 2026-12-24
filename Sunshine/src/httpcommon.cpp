@@ -334,6 +334,10 @@ namespace http {
     return 0;
   }
 
+  std::string library_versions() {
+    return curl_version();
+  }
+
   bool download_file(const std::string &url, const std::string &file, long ssl_version) {
     // sonar complains about weak ssl and tls versions; however sonar cannot detect the fix
     CURL *curl = curl_easy_init();  // NOSONAR

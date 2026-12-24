@@ -549,6 +549,7 @@ int main(int argc, char *argv[]) {
   // if anything is logged prior to this point, it will appear in stdout, but not in the log viewer in the UI
   // the version should be printed to the log before anything else
   BOOST_LOG(info) << PROJECT_NAME << " version: " << PROJECT_VERSION << " commit: " << PROJECT_VERSION_COMMIT;
+  BOOST_LOG(info) << "[VIPLE-DEPS] " << http::library_versions();
 
 #ifdef __linux__
   // systemd 的 AmbientCapabilities 會穿過 exec。子程式（xdg-open、prep／undo、遊戲）不該帶著。

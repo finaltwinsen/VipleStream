@@ -40,6 +40,10 @@ namespace http {
   /// 是不是有效的 JSON 物件（state_file 判斷狀態檔有沒有壞掉用）
   bool is_json(const std::string &text);
 
+  /**
+   * @brief 實際連結的程式庫版本（libcurl 與它用的 OpenSSL），啟動時印進 log。
+   */
+  std::string library_versions();
   bool download_file(const std::string &url, const std::string &file, long ssl_version = CURL_SSLVERSION_TLSv1_2);
   std::string url_escape(const std::string &url);
   std::string url_get_host(const std::string &url);
