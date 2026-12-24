@@ -575,52 +575,63 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     @TargetApi(Build.VERSION_CODES.LOLLIPOP)
     private boolean decoderCanMeetPerformancePoint(MediaCodecInfo.VideoCapabilities caps, PreferenceConfiguration prefs) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaCodecInfo.VideoCapabilities.PerformancePoint targetPerfPoint = new MediaCodecInfo.VideoCapabilities.PerformancePoint(prefs.width, prefs.height, prefs.fps);
-            List<MediaCodecInfo.VideoCapabilities.PerformancePoint> perfPoints = caps.getSupportedPerformancePoints();
-            if (perfPoints != null) {
-                for (MediaCodecInfo.VideoCapabilities.PerformancePoint perfPoint : perfPoints) {
-                    // If we find a performance point that covers our target, we're good to go
-                    if (perfPoint.covers(targetPerfPoint)) {
-                        return true;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                MediaCodecInfo.VideoCapabilities.PerformancePoint targetPerfPoint = new MediaCodecInfo.VideoCapabilities.PerformancePoint(prefs.width, prefs.height, prefs.fps);
+                List<MediaCodecInfo.VideoCapabilities.PerformancePoint> perfPoints = caps.getSupportedPerformancePoints();
+                if (perfPoints != null) {
+                    for (MediaCodecInfo.VideoCapabilities.PerformancePoint perfPoint : perfPoints) {
+                        // If we find a performance point that covers our target, we're good to go
+                        if (perfPoint.covers(targetPerfPoint)) {
+                            return true;
+                        }
                     }
+
+                    // We had performance point data but none met the specified streaming settings
+                    return false;
                 }
 
-                // We had performance point data but none met the specified streaming settings
-                return false;
+                // Fall-through to try the Android M API if there's no performance point data
             }
 
-            // Fall-through to try the Android M API if there's no performance point data
-        }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                try {
+                    // We'll ask the decoder what it can do for us at this resolution and see if our
+                    // requested frame rate falls below or inside the range of achievable frame rates.
+                    Range<Double> fpsRange = caps.getAchievableFrameRatesFor(prefs.width, prefs.height);
+                    if (fpsRange != null) {
+                        return prefs.fps <= fpsRange.getUpper();
+                    }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                // We'll ask the decoder what it can do for us at this resolution and see if our
-                // requested frame rate falls below or inside the range of achievable frame rates.
-                Range<Double> fpsRange = caps.getAchievableFrameRatesFor(prefs.width, prefs.height);
-                if (fpsRange != null) {
-                    return prefs.fps <= fpsRange.getUpper();
+                    // Fall-through to try the Android L API if there's no performance point data
+                } catch (IllegalArgumentException e) {
+                    // Video size not supported at any frame rate
+                    return false;
                 }
-
-                // Fall-through to try the Android L API if there's no performance point data
-            } catch (IllegalArgumentException e) {
-                // Video size not supported at any frame rate
-                return false;
             }
-        }
 
-        // As a last resort, we will use areSizeAndRateSupported() which is explicitly NOT a
-        // performance metric, but it can work at least for the purpose of determining if
-        // the codec is going to die when given a stream with the specified settings.
-        return caps.areSizeAndRateSupported(prefs.width, prefs.height, prefs.fps);
+            // As a last resort, we will use areSizeAndRateSupported() which is explicitly NOT a
+            // performance metric, but it can work at least for the purpose of determining if
+            // the codec is going to die when given a stream with the specified settings.
+            return caps.areSizeAndRateSupported(prefs.width, prefs.height, prefs.fps);
+        } catch (RuntimeException e) {
+            // Vendor decoders can throw runtime exceptions from capability queries.
+            LimeLog.warning("Failed to check decoder performance point: " + e.getMessage());
+            return false;
+        }
     }
 
     private boolean decoderCanMeetPerformancePointWithHevcAndNotAvc(MediaCodecInfo hevcDecoderInfo, MediaCodecInfo avcDecoderInfo, PreferenceConfiguration prefs) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            MediaCodecInfo.VideoCapabilities avcCaps = avcDecoderInfo.getCapabilitiesForType("video/avc").getVideoCapabilities();
-            MediaCodecInfo.VideoCapabilities hevcCaps = hevcDecoderInfo.getCapabilitiesForType("video/hevc").getVideoCapabilities();
+            try {
+                MediaCodecInfo.VideoCapabilities avcCaps = avcDecoderInfo.getCapabilitiesForType("video/avc").getVideoCapabilities();
+                MediaCodecInfo.VideoCapabilities hevcCaps = hevcDecoderInfo.getCapabilitiesForType("video/hevc").getVideoCapabilities();
 
-            return !decoderCanMeetPerformancePoint(avcCaps, prefs) && decoderCanMeetPerformancePoint(hevcCaps, prefs);
+                return !decoderCanMeetPerformancePoint(avcCaps, prefs) && decoderCanMeetPerformancePoint(hevcCaps, prefs);
+            } catch (RuntimeException e) {
+                LimeLog.warning("Failed to compare HEVC and AVC capabilities: " + e.getMessage());
+                return false;
+            }
         }
         else {
             // No performance data
@@ -630,10 +641,15 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     private boolean decoderCanMeetPerformancePointWithAv1AndNotHevc(MediaCodecInfo av1DecoderInfo, MediaCodecInfo hevcDecoderInfo, PreferenceConfiguration prefs) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            MediaCodecInfo.VideoCapabilities av1Caps = av1DecoderInfo.getCapabilitiesForType("video/av01").getVideoCapabilities();
-            MediaCodecInfo.VideoCapabilities hevcCaps = hevcDecoderInfo.getCapabilitiesForType("video/hevc").getVideoCapabilities();
+            try {
+                MediaCodecInfo.VideoCapabilities av1Caps = av1DecoderInfo.getCapabilitiesForType("video/av01").getVideoCapabilities();
+                MediaCodecInfo.VideoCapabilities hevcCaps = hevcDecoderInfo.getCapabilitiesForType("video/hevc").getVideoCapabilities();
 
-            return !decoderCanMeetPerformancePoint(hevcCaps, prefs) && decoderCanMeetPerformancePoint(av1Caps, prefs);
+                return !decoderCanMeetPerformancePoint(hevcCaps, prefs) && decoderCanMeetPerformancePoint(av1Caps, prefs);
+            } catch (RuntimeException e) {
+                LimeLog.warning("Failed to compare AV1 and HEVC capabilities: " + e.getMessage());
+                return false;
+            }
         }
         else {
             // No performance data
@@ -643,14 +659,19 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     private boolean decoderCanMeetPerformancePointWithAv1AndNotAvc(MediaCodecInfo av1DecoderInfo, MediaCodecInfo avcDecoderInfo, PreferenceConfiguration prefs) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            MediaCodecInfo.VideoCapabilities av1Caps = av1DecoderInfo.getCapabilitiesForType("video/av01").getVideoCapabilities();
-            // §REVIEW-1111（第二輪）：裝置沒有 H.264 解碼器時 avcDecoderInfo 是 null——當成「H.264 達不到」
-            if (avcDecoderInfo == null) {
-                return decoderCanMeetPerformancePoint(av1Caps, prefs);
-            }
-            MediaCodecInfo.VideoCapabilities avcCaps = avcDecoderInfo.getCapabilitiesForType("video/avc").getVideoCapabilities();
+            try {
+                MediaCodecInfo.VideoCapabilities av1Caps = av1DecoderInfo.getCapabilitiesForType("video/av01").getVideoCapabilities();
+                // §REVIEW-1111（第二輪）：裝置沒有 H.264 解碼器時 avcDecoderInfo 是 null——當成「H.264 達不到」
+                if (avcDecoderInfo == null) {
+                    return decoderCanMeetPerformancePoint(av1Caps, prefs);
+                }
+                MediaCodecInfo.VideoCapabilities avcCaps = avcDecoderInfo.getCapabilitiesForType("video/avc").getVideoCapabilities();
 
-            return !decoderCanMeetPerformancePoint(avcCaps, prefs) && decoderCanMeetPerformancePoint(av1Caps, prefs);
+                return !decoderCanMeetPerformancePoint(avcCaps, prefs) && decoderCanMeetPerformancePoint(av1Caps, prefs);
+            } catch (RuntimeException e) {
+                LimeLog.warning("Failed to compare AV1 and AVC capabilities: " + e.getMessage());
+                return false;
+            }
         }
         else {
             // No performance data
@@ -1053,16 +1074,29 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         return avcDecoder != null;
     }
 
+    // 為什麼自己查 profile：部分舊解碼器的 getCapabilitiesForType 會丟 IllegalArgumentException，
+    // 探測必須回 false，讓呼叫端乾淨退回 H.264，不能讓 onCreate 或設定頁跟著崩潰。
+    private static boolean decoderSupportsProfile(MediaCodecInfo decoder, String mimeType, int profile) {
+        try {
+            for (MediaCodecInfo.CodecProfileLevel profileLevel : decoder.getCapabilitiesForType(mimeType).profileLevels) {
+                if (profileLevel.profile == profile) {
+                    return true;
+                }
+            }
+        } catch (RuntimeException e) {
+            LimeLog.warning("Failed to query capabilities of " + decoder.getName() + " for " + mimeType + ": " + e.getMessage());
+        }
+        return false;
+    }
+
     public boolean isHevcMain10Hdr10Supported() {
         if (hevcDecoder == null) {
             return false;
         }
 
-        for (MediaCodecInfo.CodecProfileLevel profileLevel : hevcDecoder.getCapabilitiesForType("video/hevc").profileLevels) {
-            if (profileLevel.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10) {
-                LimeLog.info("HEVC decoder "+hevcDecoder.getName()+" supports HEVC Main10 HDR10");
-                return true;
-            }
+        if (decoderSupportsProfile(hevcDecoder, "video/hevc", MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10)) {
+            LimeLog.info("HEVC decoder "+hevcDecoder.getName()+" supports HEVC Main10 HDR10");
+            return true;
         }
 
         return false;
@@ -1077,11 +1111,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             return false;
         }
 
-        for (MediaCodecInfo.CodecProfileLevel profileLevel : av1Decoder.getCapabilitiesForType("video/av01").profileLevels) {
-            if (profileLevel.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10) {
-                LimeLog.info("AV1 decoder "+av1Decoder.getName()+" supports AV1 Main 10 HDR10");
-                return true;
-            }
+        if (decoderSupportsProfile(av1Decoder, "video/av01", MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10)) {
+            LimeLog.info("AV1 decoder "+av1Decoder.getName()+" supports AV1 Main 10 HDR10");
+            return true;
         }
 
         return false;
@@ -1091,12 +1123,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (hevcDecoder == null) {
             return false;
         }
-        for (MediaCodecInfo.CodecProfileLevel profileLevel : hevcDecoder.getCapabilitiesForType("video/hevc").profileLevels) {
-            // HEVCProfileMain444_8 = 2048 (constant defined in API 31+, hardcoded for older API compat)
-            if (profileLevel.profile == 2048) {
-                LimeLog.info("HEVC decoder "+hevcDecoder.getName()+" supports HEVC Main 4:4:4 8-bit");
-                return true;
-            }
+        // HEVCProfileMain444_8 = 2048 (constant defined in API 31+, hardcoded for older API compat)
+        if (decoderSupportsProfile(hevcDecoder, "video/hevc", 2048)) {
+            LimeLog.info("HEVC decoder "+hevcDecoder.getName()+" supports HEVC Main 4:4:4 8-bit");
+            return true;
         }
         return false;
     }
@@ -1105,12 +1135,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (hevcDecoder == null) {
             return false;
         }
-        for (MediaCodecInfo.CodecProfileLevel profileLevel : hevcDecoder.getCapabilitiesForType("video/hevc").profileLevels) {
-            // HEVCProfileMain444_10 = 4096 (constant defined in API 31+, hardcoded for older API compat)
-            if (profileLevel.profile == 4096) {
-                LimeLog.info("HEVC decoder "+hevcDecoder.getName()+" supports HEVC Main 4:4:4 10-bit");
-                return true;
-            }
+        // HEVCProfileMain444_10 = 4096 (constant defined in API 31+, hardcoded for older API compat)
+        if (decoderSupportsProfile(hevcDecoder, "video/hevc", 4096)) {
+            LimeLog.info("HEVC decoder "+hevcDecoder.getName()+" supports HEVC Main 4:4:4 10-bit");
+            return true;
         }
         return false;
     }
@@ -3468,39 +3496,51 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             str += "HEVC Decoder: "+((renderer.hevcDecoder != null) ? renderer.hevcDecoder.getName():"(none)")+DELIMITER;
             str += "AV1 Decoder: "+((renderer.av1Decoder != null) ? renderer.av1Decoder.getName():"(none)")+DELIMITER;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && renderer.avcDecoder != null) {
-                Range<Integer> avcWidthRange = renderer.avcDecoder.getCapabilitiesForType("video/avc").getVideoCapabilities().getSupportedWidths();
-                str += "AVC supported width range: "+avcWidthRange+DELIMITER;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    try {
-                        Range<Double> avcFpsRange = renderer.avcDecoder.getCapabilitiesForType("video/avc").getVideoCapabilities().getAchievableFrameRatesFor(renderer.initialWidth, renderer.initialHeight);
-                        str += "AVC achievable FPS range: "+avcFpsRange+DELIMITER;
-                    } catch (IllegalArgumentException e) {
-                        str += "AVC achievable FPS range: UNSUPPORTED!"+DELIMITER;
+                try {
+                    Range<Integer> avcWidthRange = renderer.avcDecoder.getCapabilitiesForType("video/avc").getVideoCapabilities().getSupportedWidths();
+                    str += "AVC supported width range: "+avcWidthRange+DELIMITER;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        try {
+                            Range<Double> avcFpsRange = renderer.avcDecoder.getCapabilitiesForType("video/avc").getVideoCapabilities().getAchievableFrameRatesFor(renderer.initialWidth, renderer.initialHeight);
+                            str += "AVC achievable FPS range: "+avcFpsRange+DELIMITER;
+                        } catch (IllegalArgumentException e) {
+                            str += "AVC achievable FPS range: UNSUPPORTED!"+DELIMITER;
+                        }
                     }
+                } catch (RuntimeException e) {
+                    str += "AVC capabilities unavailable: "+e.getMessage()+DELIMITER;
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && renderer.hevcDecoder != null) {
-                Range<Integer> hevcWidthRange = renderer.hevcDecoder.getCapabilitiesForType("video/hevc").getVideoCapabilities().getSupportedWidths();
-                str += "HEVC supported width range: "+hevcWidthRange+DELIMITER;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    try {
-                        Range<Double> hevcFpsRange = renderer.hevcDecoder.getCapabilitiesForType("video/hevc").getVideoCapabilities().getAchievableFrameRatesFor(renderer.initialWidth, renderer.initialHeight);
-                        str += "HEVC achievable FPS range: " + hevcFpsRange + DELIMITER;
-                    } catch (IllegalArgumentException e) {
-                        str += "HEVC achievable FPS range: UNSUPPORTED!"+DELIMITER;
+                try {
+                    Range<Integer> hevcWidthRange = renderer.hevcDecoder.getCapabilitiesForType("video/hevc").getVideoCapabilities().getSupportedWidths();
+                    str += "HEVC supported width range: "+hevcWidthRange+DELIMITER;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        try {
+                            Range<Double> hevcFpsRange = renderer.hevcDecoder.getCapabilitiesForType("video/hevc").getVideoCapabilities().getAchievableFrameRatesFor(renderer.initialWidth, renderer.initialHeight);
+                            str += "HEVC achievable FPS range: " + hevcFpsRange + DELIMITER;
+                        } catch (IllegalArgumentException e) {
+                            str += "HEVC achievable FPS range: UNSUPPORTED!"+DELIMITER;
+                        }
                     }
+                } catch (RuntimeException e) {
+                    str += "HEVC capabilities unavailable: "+e.getMessage()+DELIMITER;
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && renderer.av1Decoder != null) {
-                Range<Integer> av1WidthRange = renderer.av1Decoder.getCapabilitiesForType("video/av01").getVideoCapabilities().getSupportedWidths();
-                str += "AV1 supported width range: "+av1WidthRange+DELIMITER;
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    try {
-                        Range<Double> av1FpsRange = renderer.av1Decoder.getCapabilitiesForType("video/av01").getVideoCapabilities().getAchievableFrameRatesFor(renderer.initialWidth, renderer.initialHeight);
-                        str += "AV1 achievable FPS range: " + av1FpsRange + DELIMITER;
-                    } catch (IllegalArgumentException e) {
-                        str += "AV1 achievable FPS range: UNSUPPORTED!"+DELIMITER;
+                try {
+                    Range<Integer> av1WidthRange = renderer.av1Decoder.getCapabilitiesForType("video/av01").getVideoCapabilities().getSupportedWidths();
+                    str += "AV1 supported width range: "+av1WidthRange+DELIMITER;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        try {
+                            Range<Double> av1FpsRange = renderer.av1Decoder.getCapabilitiesForType("video/av01").getVideoCapabilities().getAchievableFrameRatesFor(renderer.initialWidth, renderer.initialHeight);
+                            str += "AV1 achievable FPS range: " + av1FpsRange + DELIMITER;
+                        } catch (IllegalArgumentException e) {
+                            str += "AV1 achievable FPS range: UNSUPPORTED!"+DELIMITER;
+                        }
                     }
+                } catch (RuntimeException e) {
+                    str += "AV1 capabilities unavailable: "+e.getMessage()+DELIMITER;
                 }
             }
             str += "Configured format: "+renderer.configuredFormat+DELIMITER;
