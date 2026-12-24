@@ -447,7 +447,15 @@ class StreamView {
       this.finish(t('endError'));
       return;
     }
-    if (!ok) this.finish(t('noDecoder'));
+    if (!ok) {
+      // 有 WebCodecs 但沒有一種格式能用：還能播一般影片的話，相容版頁面看得到
+      if (globalThis.MediaSource?.isTypeSupported('video/mp4; codecs="avc1.4D402A"')) {
+        this.teardown(false, true); // 不退回上一頁，直接換掉這一頁
+        location.replace('compat.html');
+        return;
+      }
+      this.finish(t('noDecoder'));
+    }
     this.paintSound();
   }
 

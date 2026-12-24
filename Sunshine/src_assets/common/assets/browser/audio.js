@@ -1,6 +1,10 @@
 // AudioContext 的生命週期。瀏覽器只准在使用者點過之後出聲，車機還會在來電、
 // 切換音源時把它暫停而且不自動恢復，所以要一直盯著 state。
 
+import { within } from './within.js';
+
+const LOAD_MS = 5000;
+
 export class AudioOut {
   /** @param {(running: boolean) => void} onState */
   constructor(onState) {
@@ -21,7 +25,7 @@ export class AudioOut {
     this.ctx.onstatechange = () => this.#check();
     this.ctx.resume().catch(() => {});
     try {
-      await this.ctx.audioWorklet.addModule(new URL('audio-worklet.js', import.meta.url));
+      await within(this.ctx.audioWorklet.addModule(new URL('audio-worklet.js', import.meta.url)), LOAD_MS);
     } catch {
       this.failed = true;
       return null;

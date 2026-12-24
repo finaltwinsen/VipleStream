@@ -957,6 +957,35 @@ await test('沒有 AudioDecoder：要求換格式，收到的能直接放', asyn
   delete globalThis.AudioDecoder;
 });
 
+await test('開場的等待都有期限：瀏覽器一直不回答也會往下走', async () => {
+  const { within } = await load('within.js');
+  const { pickCodecs } = await load('codecs.js');
+  const never = () => new Promise(() => {});
+  let got = '';
+  within(never(), 5000).then(() => (got = 'ok'), () => (got = 'late'));
+  await pass(4900);
+  assert.equal(got, '');
+  await pass(200);
+  assert.equal(got, 'late');
+  assert.equal(await within(Promise.resolve(7), 5000), 7);
+  await assert.rejects(within(Promise.reject(new Error('no')), 5000), /no/);
+
+  // 只有 HEVC 一直不回答：其他的照樣能用
+  globalThis.VideoDecoder = class { static isConfigSupported = (c) => (/^h/.test(c.codec) ? never() : Promise.resolve({ supported: true })); };
+  let list = null;
+  pickCodecs({ w: 1280, h: 720, fps: 60 }).then((l) => (list = l));
+  await settle();
+  await pass(5100);
+  assert.deepEqual(list, ['h264', 'av1']);
+  globalThis.VideoDecoder = class { static isConfigSupported = never; };
+  list = null;
+  pickCodecs({ w: 1280, h: 720, fps: 60 }).then((l) => (list = l));
+  await settle();
+  await pass(5100);
+  assert.deepEqual(list, []);
+  delete globalThis.VideoDecoder;
+});
+
 const vectors = process.argv[2];
 if (vectors) {
   await test('ADPCM 解出來跟閘道算的完全一樣', () => {

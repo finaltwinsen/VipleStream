@@ -1,5 +1,10 @@
 // 開始前先問瀏覽器哪些格式解得動。
 
+import { within } from './within.js';
+
+/** 每種格式最多問這麼久，沒回答就當作不行 */
+const ASK_MS = 5000;
+
 // 60 張以上或比 1080p 大時要更高的等級
 const FAST = {
   h264: ['avc1.640034', 'avc1.4D4034', 'avc1.42E034'],
@@ -39,7 +44,7 @@ export async function pickCodecs({ w, h, fps, saver, exclude = [] }) {
     return false;
   };
   const order = saver ? ['av1', 'hevc', 'h264'] : ['h264', 'hevc', 'av1'];
-  const ok = await Promise.all(order.map(test));
+  const ok = await Promise.all(order.map((name) => within(test(name), ASK_MS).catch(() => false)));
   return order.filter((_, i) => ok[i]);
 }
 

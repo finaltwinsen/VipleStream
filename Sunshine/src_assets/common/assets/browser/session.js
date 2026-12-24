@@ -18,6 +18,8 @@ const FENCE_MS = 1500;
 const DIRECT_MS = 100;
 const RTC_WAIT_MS = 3000;
 const CAPS_WAIT_MS = 5000;
+/** worker 載入好一定會先說一聲。這麼久都沒有就是起不來（有的瀏覽器連錯誤都不報） */
+const WORKER_WAIT_MS = 10000;
 /** 主機說開始送了、卻一直沒有畫面：不可以無限等 */
 const PICTURE_WAIT_MS = 30000;
 /** 能換的都換過了：WebRTC 用的是瀏覽器另一套解碼器，等它接通看看 */
@@ -47,6 +49,8 @@ export class Session {
     this.pictureTimer = 0;
     this.caps = null; // worker 有什麼，見 #rtcMode()
     this.gotCaps = null;
+    this.workerUp = false;
+    this.workerTimer = 0;
     this.app = 0;
     this.held = null; // 等前面的東西送達的輸入，見 text() 與 #direct()
     this.fence = 0;
@@ -193,6 +197,11 @@ export class Session {
     this.#note(`chrome=${chrome}${safari ? ` safari=${safari}` : ''} view=${m.iw}x${m.ih} screen=${m.sw}x${m.sh} bar=${barVisible(m) ? 1 : 0} cores=${navigator.hardwareConcurrency || 0} memory=${navigator.deviceMemory || 0} visits=${visits()}`
       + ` codecs=${start.codecs.join('+')} rtc=${this.rtc.mode}`);
     this.trace.begin();
+    this.workerTimer = setTimeout(() => {
+      if (this.workerUp || this.closed) return;
+      log('worker did not start');
+      this.on.end({ code: 'error', msg: '' });
+    }, WORKER_WAIT_MS);
     return true;
   }
 
@@ -391,6 +400,7 @@ export class Session {
         this.restart();
         break;
       case 'caps':
+        this.workerUp = true;
         this.caps = d.caps;
         this.gotCaps?.(d.caps);
         break;
@@ -571,6 +581,7 @@ export class Session {
     if (this.closed) return;
     this.closed = true;
     this.trace.end();
+    clearTimeout(this.workerTimer);
     clearTimeout(this.earlyTimer);
     clearTimeout(this.pictureTimer);
     this.dropTyping();
