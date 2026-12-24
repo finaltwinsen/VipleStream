@@ -110,10 +110,24 @@ bool fetchHostText(const MediaOptions& o, const std::string& url, int pin, size_
     av_dict_set(&opts, "max_redirects", "0", 0);  // §REVIEW-1224 S3-8：主機的分享端點不用轉址（同 hosthttprules.h）
     av_dict_set(&opts, "cert_file", o.tlsCertFile.c_str(), 0);
     av_dict_set(&opts, "key_file", o.tlsKeyFile.c_str(), 0);
-    if (pin >= 0 && static_cast<size_t>(pin) < o.tlsPins.size()) {
+    if (pin >= 0) {
+        if (static_cast<size_t>(pin) >= o.tlsPins.size()) {
+            // 指定了要用哪一組 pin 卻沒有：拒絕，不可以退回不驗
+            av_dict_free(&opts);
+            *avError = AVERROR(EINVAL);
+            return false;
+        }
+        const MediaOptions::TlsPin& p = o.tlsPins[static_cast<size_t>(pin)];
+        if (!playercert::pinFileUsable(p.caFile)) {
+            av_dict_free(&opts);
+            *avError = AVERROR(EINVAL);
+            return false;
+        }
         av_dict_set(&opts, "tls_verify", "1", 0);
-        av_dict_set(&opts, "ca_file", o.tlsPins[static_cast<size_t>(pin)].caFile.c_str(), 0);
-        av_dict_set(&opts, "verifyhost", o.tlsPins[static_cast<size_t>(pin)].verifyHost.c_str(), 0);
+        av_dict_set(&opts, "ca_file", p.caFile.c_str(), 0);
+        const std::string verifyHost =
+            playercert::ffmpegVerifyHost(p.verifyHost, playercert::isGnuTlsBackend(avformat_configuration()));
+        av_dict_set(&opts, "verifyhost", verifyHost.c_str(), 0);
     }
     else {
         av_dict_set(&opts, "tls_verify", "0", 0);
@@ -421,9 +435,16 @@ struct RangeReader {
             return openAt(0);
         }
         av_dict_set(&base, "tls_verify", "1", 0);
+        const bool gnutls = playercert::isGnuTlsBackend(avformat_configuration());
         for (size_t i = 0; i < pins.size() && !interrupted(); i++) {
+            if (!playercert::pinFileUsable(pins[i].caFile)) {
+                // 有 pin 卻沒有憑證檔：這一組不能拿來驗，當成這一組失敗往下一組試
+                openError = AVERROR(EIO);
+                continue;
+            }
             av_dict_set(&base, "ca_file", pins[i].caFile.c_str(), 0);
-            av_dict_set(&base, "verifyhost", pins[i].verifyHost.c_str(), 0);
+            const std::string verifyHost = playercert::ffmpegVerifyHost(pins[i].verifyHost, gnutls);
+            av_dict_set(&base, "verifyhost", verifyHost.c_str(), 0);
             if (openAt(0)) {
                 pinUsed = static_cast<int>(i);
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-PIN] the PC proved it holds its saved certificate (%d of %d)",
@@ -638,9 +659,18 @@ bool MediaPipeline::openInput(Input& in, const std::string& url, std::string* er
                 av_dict_set(&opts, "tls_verify", "0", 0);
             }
             else {
+                const MediaOptions::TlsPin& p = m_Opt.tlsPins[0];
+                if (!playercert::pinFileUsable(p.caFile)) {
+                    av_dict_free(&opts);
+                    m_OpenAvError = AVERROR(EINVAL);
+                    *error = "cannot verify the PC's saved certificate";
+                    return false;
+                }
                 av_dict_set(&opts, "tls_verify", "1", 0);
-                av_dict_set(&opts, "ca_file", m_Opt.tlsPins[0].caFile.c_str(), 0);
-                av_dict_set(&opts, "verifyhost", m_Opt.tlsPins[0].verifyHost.c_str(), 0);
+                av_dict_set(&opts, "ca_file", p.caFile.c_str(), 0);
+                const std::string verifyHost =
+                    playercert::ffmpegVerifyHost(p.verifyHost, playercert::isGnuTlsBackend(avformat_configuration()));
+                av_dict_set(&opts, "verifyhost", verifyHost.c_str(), 0);
             }
         }
         else if (certHere) {

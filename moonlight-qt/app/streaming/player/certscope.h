@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cctype>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -131,9 +132,9 @@ inline bool sameEndpoint(const std::string& a, const std::string& b)
 // ── §VR-PLAYER-PIN：固定驗證主機憑證 ────────────────────────────────────────────
 //
 // 主機的憑證是自己簽的，上面也沒有 IP，照一般 https 的驗法（系統信任的簽發者、名稱要和網址一樣）一定不過。改成：
-//   - 信任的簽發者只有「配對時存下來的那張主機憑證」（FFmpeg 的 ca_file）：對方要有它的私鑰才連得上；
-//   - 名稱拿憑證自己的來比（verifyhost）。FFmpeg 的 GnuTLS（頭盔）與 OpenSSL（Quest）後端都一定會比名稱，這一項只是讓它
-//     過得了，真正擋人的是上面那一條。
+//   - 信任的簽發者只有「配對時存下來的那張主機憑證」（FFmpeg 的 ca_file）：對方要有它的私鑰才連得上，真正擋人的是這一條；
+//   - 名稱比對：GnuTLS 後端會拿 verifyhost（憑證自己的名稱）來比，這一項只是讓它過得了；OpenSSL 後端用空的 verifyhost
+//     清掉名稱比對（見下面 ffmpegVerifyHost），身分只靠釘選的那張憑證。
 // 這裡只看本機存的憑證，不看對方送什麼，所以結果不受網路上的人影響。
 
 // 從憑證讀出來、判斷要用的幾項
@@ -145,7 +146,7 @@ struct HostCert {
     bool selfSigned = false;
 };
 
-// 給 FFmpeg 的一組：ca_file 的內容與 verifyhost
+// 給 FFmpeg 的一組：ca_file 的內容與憑證上的名稱（實際傳給 FFmpeg 的 verifyhost 由 ffmpegVerifyHost 決定）
 struct Pin {
     std::string pem;
     std::string verifyHost;
@@ -156,10 +157,31 @@ struct PinPlan {
     std::string reason;     // 空的時候為什麼（給 log）
 };
 
+// FFmpeg 是不是 GnuTLS 後端（頭盔的 Flatpak 版）；不是就是 OpenSSL（Quest 與其他建置）
+inline bool isGnuTlsBackend(const char* configuration)
+{
+    return configuration != nullptr && std::strstr(configuration, "--enable-gnutls") != nullptr;
+}
+
+// 傳給 FFmpeg 的 verifyhost 選項。GnuTLS 不管有沒有這個選項都會拿網址的主機名稱去比，一定要填憑證自己的名稱才過得了；
+// OpenSSL 後端要填空字串：X509_VERIFY_PARAM_set1_host 在 3.x 與 4 都把空字串當成清除名稱比對，而 Sunshine 自己產生的
+// 主機 CN 有空白（Sunshine Gamestream Host），OpenSSL 4 的 SSL_set1_host 不收這種名稱，填了就連線開不起來。
+// 不能省略這個選項：FFmpeg 沒收到時會拿網址的主機名稱（例如 127.0.0.1）去比，主機憑證上沒有那個名稱。
+// 釘選的那張憑證（ca_file）才是驗對方身分的依據；不填名稱比對不會讓別張憑證過得了。
+inline std::string ffmpegVerifyHost(const std::string& certName, bool gnutlsBackend)
+{
+    return gnutlsBackend ? certName : std::string();
+}
+
+// 有 pin 卻沒有 ca_file 路徑（設定不完整）：呼叫端要拒絕這條連線，不可以當成不驗
+inline bool pinFileUsable(const std::string& caFile)
+{
+    return !caFile.empty();
+}
+
 // 憑證上能拿來比的名稱；沒有就回空字串。兩個後端的規則不完全一樣，只用兩邊都認的：有替代名稱時 CN 不算數；CN 只能有一個；
 // 萬用字元、看起來像 IP 的（會被當成位址去比）、不是可見 ASCII 的都不用。
-// 主機自己產生的 CN 有空白（Sunshine Gamestream Host）：GnuTLS 與 OpenSSL 3 都收；OpenSSL 4 的 SSL_set1_host 不收，
-// Quest 的相依套件升到 4 的時候這裡要重新設計
+// 主機自己產生的 CN 有空白（Sunshine Gamestream Host）：GnuTLS 收；OpenSSL 後端不拿這個名稱去比（見 ffmpegVerifyHost）
 inline std::string verifyNameOf(const HostCert& cert)
 {
     const auto usable = [](const std::string& name) {

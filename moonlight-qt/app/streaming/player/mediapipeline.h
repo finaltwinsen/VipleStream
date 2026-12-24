@@ -142,7 +142,7 @@ struct MediaOptions {
     // 用到底。空＝不驗（主機換過自己的憑證而 FFmpeg 驗不了，見 certscope.h 的 planPins）
     struct TlsPin {
         std::string caFile;
-        std::string verifyHost;
+        std::string verifyHost;  // 憑證上的名稱；傳給 FFmpeg 的 verifyhost 由 certscope.h 的 ffmpegVerifyHost 決定
     };
     std::vector<TlsPin> tlsPins;
     // §HOST-ASLEEP：host 分享的檔案讀到一半連不上（可能睡著了）時呼叫，送喚醒封包。回傳 true＝送了，重試久一點。

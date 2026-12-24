@@ -246,7 +246,7 @@ int PlayerSession::run(QString* error)
             certs.push_back(hostCertOf(cert));
             pinClockOff = pinClockOff || now < cert.effectiveDate() || now > cert.expiryDate();
         }
-        pinPlan = playercert::planPins(certs, std::strstr(avformat_configuration(), "--enable-gnutls") != nullptr);
+        pinPlan = playercert::planPins(certs, playercert::isGnuTlsBackend(avformat_configuration()));
         if (pinPlan.pins.empty()) {
             // 使用者自己換過主機憑證、而且是 FFmpeg 驗不了的那種。照原本的方式播（串流本身不受影響，那邊是自己比對憑證）
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-PIN] the PC is NOT verified for this video: %s", pinPlan.reason.c_str());
