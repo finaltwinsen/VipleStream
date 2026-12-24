@@ -511,4 +511,66 @@ test('追趕與直連檢查只在需要時排計時器', () => {
   assert.equal(rules.rtcCheckDelay(true, true), 0, '收場後不檢查');
 });
 
+test('沒有 VideoDecoder 的 iPhone Safari 會轉到相容版，有的話不轉', () => {
+  const boot = fs.readFileSync(path.join(here, '../../../src_assets/common/assets/browser/boot.js'), 'utf8');
+  const calls = [];
+  const location = { replace: (url) => calls.push(url) };
+  vm.runInNewContext(boot, { location });
+  assert.deepEqual(calls, ['compat.html']);
+  calls.length = 0;
+  vm.runInNewContext(boot, { location, VideoDecoder: function () {} });
+  assert.deepEqual(calls, [], '有 WebCodecs 的頁面留在原本的頁面');
+});
+
+test('Safari 的 SDP：CRLF、多個 H.264 profile 與 packetization-mode=1 都認得', () => {
+  const offer = [
+    'v=0',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+    'a=rtpmap:111 opus/48000/2',
+    'm=video 9 UDP/TLS/RTP/SAVPF 96 97 98',
+    'a=rtpmap:96 H264/90000',
+    'a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f',
+    'a=rtpmap:97 H264/90000',
+    'a=fmtp:97 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f',
+    'a=rtpmap:98 H264/90000',
+    'a=fmtp:98 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f',
+    '',
+  ].join('\r\n');
+  assert.equal(rules.offerHasH264(offer), true);
+  const answer = [
+    'v=0',
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111',
+    'a=rtpmap:111 opus/48000/2',
+    'm=video 9 UDP/TLS/RTP/SAVPF 97',
+    'a=recvonly',
+    'a=mid:video',
+    'a=rtpmap:97 H264/90000',
+    'a=fmtp:97 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f',
+    '',
+  ].join('\r\n');
+  assert.equal(rules.answerHasH264(answer), true);
+  assert.equal(rules.answerHasH264(answer.replace('a=recvonly', 'a=inactive')), false);
+  assert.equal(rules.answerHasH264(answer.replace('H264/', 'VP8/')), false);
+});
+
+test('iOS 的 AudioContext 被鎖螢幕或來電打斷後可以再 resume', () => {
+  assert.equal(rules.audioResumable('suspended'), true);
+  assert.equal(rules.audioResumable('interrupted'), true, 'WebKit 的非標準狀態');
+  assert.equal(rules.audioResumable('running'), false);
+  assert.equal(rules.audioResumable('closed'), false);
+  assert.equal(rules.audioResumable(undefined), false);
+});
+
+test('相容版頁面有瀏海安全區、全螢幕與雙擊縮放的設定', () => {
+  const browserDir = path.join(here, '../../../src_assets/common/assets/browser');
+  const html = fs.readFileSync(path.join(browserDir, 'compat.html'), 'utf8');
+  const css = fs.readFileSync(path.join(browserDir, 'compat.css'), 'utf8');
+  assert.match(html, /viewport-fit=cover/);
+  assert.match(html, /user-scalable=no/);
+  assert.match(css, /constant\(safe-area-inset-top\)/);
+  assert.match(css, /env\(safe-area-inset-top\)/);
+  assert.match(css, /body\.streaming \{[^}]*position: fixed/);
+  assert.match(css, /overscroll-behavior: none/);
+});
+
 console.log(`compat logic: ${done} tests passed`);
