@@ -2058,7 +2058,13 @@ PCVR 的 frame thread 挑影像之前，如果有一張串流影像已經送進 
 [VIPLE-XR-WATCHDOG] xrWaitFrame|xrBeginFrame|xrEndFrame has not returned for <ms> ms - ending the stream (no process restart)
 [VIPLE-XR-WATCHDOG] frame thread still inside xrWaitFrame|xrBeginFrame|xrEndFrame - detaching it so shutdown can finish
 [VIPLE-XR-WATCHDOG] leaking the OpenXR instance and Vulkan device; the frame thread is still inside the runtime
-[VIPLE-XR-WATCHDOG] XR context destroyed while its frame thread is detached - the owner should have kept it alive   ← §REVIEW-1215 R072：擁有者在 frame thread 被放生後仍刪了 XrContext（正常場次不該出現）
+[VIPLE-XR-WATCHDOG] leaking the OpenXR instance, Vulkan device and video; the video render thread is still running
+[VIPLE-XR-WATCHDOG] XR context destroyed while a thread is detached - the owner should have kept it alive   ← §REVIEW-1215 R072／§XR-OWNER：擁有者在 frame 或影像 render thread 被放生後仍刪了 XrContext（正常場次不該出現）
+[VIPLE-XR-WATCHDOG] bring-up refused: a previous XR session left a thread stuck in the runtime - restart VipleStream to use VR again
+[VIPLE-XR-WATCHDOG] keeping the XR context alive: a thread was detached
+[VIPLE-XR-WATCHDOG] keeping the failed XR context alive: a thread was detached during bring-up
+[VIPLE-XR-WATCHDOG] exiting with a detached XR thread - skipping teardown (contexts=<n>)
+[VIPLE-XR-EXIT] video render thread did not stop within <ms> ms - detaching it
 [VIPLE-XR-SHELLUP] uploads=<N> full=<N> partial=<N> skipped=<N> rows=<N>
 ```
 
@@ -2949,6 +2955,10 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 
 - 每場一行。`prep_frames=送出/預計` 是結束前的空畫面，`prep_skip` 不是 `none` 就是跳過的原因；`last_layers` 是最後 8 張各有幾層，**空畫面之後不可以再出現大於 0 的數字**。
 - `req_to_stop_ms`＝要求結束到 runtime 回 STOPPING，`last_pic_to_end_ms`＝最後一張有內容的畫面到 `xrEndSession`，`gpu_idle` 不是 `ok` 代表顯示卡沒做完。runtime 事後當掉時拿這行跟正常場次比。
+- `gpu_idle`／`gpu_idle_ms`：停完影像 render thread、釋放影像前的第一次 queue idle 探測；值是 `skip`（沒跑）、`ok`、`timeout`、`failed`。`gpu_idle2`／`gpu_idle2_ms` 是正常釋放影像後的第二次探測（同一組值；沒釋放影像時是 `skip`，耗時 -1）。逾時或失敗代表顯示卡沒做完。
+- `video_stop_ms`：有期限停止影像 render thread 的耗時（上限 2000 ms；停不下來就放生它，`flags` 加 2，整條 runtime／Vulkan／影像都不再碰）；`video_ms` 是釋放影像資源的耗時。
+- `flags` 是位元欄位：bit 0（值 1）＝frame thread 卡在 runtime 裡被放生，OpenXR instance／Vulkan device／影像都洩漏；bit 1（值 2）＝影像 render thread 停不下來被放生，連影像物件都留著；`3`＝兩者都發生。`detached` 只指 frame thread；只有影像 render thread 被放生時是 `detached=0`、`flags=2`。
+- `detached=1` 時，frame thread 寫的欄位（`state_at_req`、`prep_skip`、`prep_frames`、`prep_ms`、`prep_stopped`、`prep_idle`、`req_rc`、`req_ms`、`req_to_stop_ms`、`req_to_end_ms`、`end_call_ms`、`end_forced`、`last_pic_to_end_ms`、`last_frame_to_end_ms`、`last_layers`、`end_to_thread_ms`）一律印 `unknown`，不印成 `none` 或 0；主執行緒自己記的 `state_end`、`wait_thread_ms`、`gpu_idle`／`gpu_idle_ms`、`gpu_idle2`／`gpu_idle2_ms`、`video_stop_ms`、`video_ms`、`objects_ms`、`session_ms`、`vk_ms`、`xrinst_ms`、`destroy_ms`、`flags`、`total_ms` 照實際值印（沒做的步驟耗時是 -1）。
 
 ### `[VIPLE-VR-RELAUNCH]`／`[VIPLE-VR-LAUNCH-DIAG]` —— 上一場還沒收完就再開（server，2.1.205 起）
 
@@ -2967,9 +2977,18 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 
 ```
 [VIPLE-VR-LINK] link <n>: '<網卡>' paired to a different server address <位址> (old pairing <位址>); falls back if unreachable
-[VIPLE-VR-LINK] link <n>: server <位址> unreachable, falling back to old pairing <位址>
+[VIPLE-VR-LINK] link <n>: server <位址> unreachable; PING paused, fallback to old pairing <位址> after <ms> ms
+[VIPLE-VR-LINK] link <n>: PONG arrived while waiting to fall back; keeping the paired address
+[VIPLE-VR-LINK] link <n>: fallback to old pairing <位址> attempt <n>/4 (epoch=<n>)
+[VIPLE-VR-LINK] link <n>: could not start fallback rebind to old pairing <位址> (attempt <n>/4); will retry
+[VIPLE-VR-LINK] link <n>: could not start fallback rebind to old pairing <位址> (attempt <n>/4); giving up
+[VIPLE-VR-LINK] link <n>: fallback attempt <n>/4 to old pairing <位址> failed; retrying in <ms> ms
+[VIPLE-VR-LINK] link <n>: giving up fallback to old pairing <位址> after <n> attempt(s)
+[VIPLE-VR-LINK] link <n>: fallback to old pairing <位址> succeeded
 ```
-- 主要那條不動；其他網卡優先用主機還沒用到的同網段位址，1.5 秒連不到就在背景改回去。
+- 主要那條不動；其他網卡優先用主機還沒用到的同網段位址。主機沒宣告能中途換位址時直接用舊配法。
+- 新配對位址等 1.5 秒收不到 PONG（或主機直接拒絕）就停送舊位址的 PING，等最後一次 PING 後 2.5 秒（主機要求 2 秒沒有 PING，留 500 ms）才送退回的 HELLO；等待期間收到 PONG 就取消退回、繼續送 PING。
+- 送出退回 HELLO 失敗或被拒絕時，依 2、4、8 秒遞增間隔重試，最多 4 次（第一次＋3 次重試）；用完印 giving up。`<位址>` 在這幾行是 8 碼十六進位（`%08x`，其餘行是 IPv4 文字）。
 
 ### `[VIPLE-STEAM-QUIT]` —— 「結束 APP」關掉 Steam 遊戲（server，§STEAM-QUIT，2.0.22）
 
