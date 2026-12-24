@@ -1,6 +1,6 @@
 // 一個串流場次：worker、聲音、WebRTC 的接線與狀態。介面在 app.js。
 
-import { AudioOut } from './audio.js';
+import { AudioOut, prewarmAudio, resumeAudio } from './audio.js';
 import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
@@ -27,6 +27,62 @@ const LAST_CHANCE_MS = 12000;
 
 /** 主機上網址的 token、配對碼、輸入的文字與程式名稱都不可以進 log */
 const log = (s) => console.info('[VIPLE-BROWSER] ' + s);
+
+// 在清單頁閒置時先做的事：開好 worker（模組載入與解碼器能力回報）、查好這個螢幕大小的解碼器設定，
+// 以及先建好 AudioContext 與 AudioWorklet 模組。不連 WebSocket、不開場次，也不碰主機資源。
+let warmWorker = null; // { worker, caps, dead }
+let warmPending = false;
+
+export function prewarm() {
+  if (warmWorker || warmPending) return;
+  if (typeof Worker !== 'undefined') {
+    try {
+      const item = { worker: new Worker(new URL('stream-worker.js', import.meta.url), { type: 'module' }), caps: null, dead: false };
+      warmWorker = item;
+      warmPending = true;
+      item.worker.onmessage = (e) => {
+        if (e.data?.k === 'caps') {
+          item.caps = e.data.caps;
+          warmPending = false;
+        }
+      };
+      item.worker.onerror = () => {
+        item.dead = true;
+        if (warmWorker === item) {
+          warmWorker = null;
+          warmPending = false;
+        }
+        try {
+          item.worker.terminate();
+        } catch {
+          // 已經沒了
+        }
+      };
+    } catch {
+      warmWorker = null;
+      warmPending = false;
+    }
+  }
+  const { w, h } = streamSize();
+  const half = Math.max(30, settings.fps / 2);
+  const fps = settings.blend && !blendBlocked(w * h, half) ? half : settings.fps;
+  pickCodecs({ w, h, fps, saver: settings.saver }).catch(() => {});
+  // 先建 AudioContext 並註冊好 AudioWorklet；建不起來（瀏覽器不給）才先抓檔進 HTTP 快取
+  if (!prewarmAudio() && typeof fetch === 'function') {
+    for (const name of ['audio-worklet.js', 'audio-delay.js', 'audio-fill.js']) {
+      try {
+        fetch(new URL(name, import.meta.url)).catch(() => {});
+      } catch {
+        // 先拿不到就照原本開始時再載
+      }
+    }
+  }
+}
+
+/** 使用者按下遊戲時（還在使用者手勢裡）把暖好的 AudioContext 叫起來 */
+export function wakeAudio() {
+  resumeAudio();
+}
 
 export class Session {
   /**
@@ -226,6 +282,24 @@ export class Session {
   }
 
   #spawn() {
+    const warm = warmWorker;
+    warmWorker = null;
+    warmPending = false;
+    if (warm && !warm.dead) {
+      const worker = (this.worker = warm.worker);
+      if (warm.caps) {
+        this.caps = warm.caps;
+        this.workerUp = true;
+      }
+      this.mode = this.#rtcMode();
+      worker.onmessage = (e) => this.fromWorker(e.data);
+      worker.onerror = (e) => {
+        log('worker error ' + e.message);
+        this.#note('worker error');
+        this.on.end({ code: 'error', msg: '' });
+      };
+      return worker;
+    }
     const worker = (this.worker = new Worker(new URL('stream-worker.js', import.meta.url), { type: 'module' }));
     this.mode = this.#rtcMode();
     worker.onmessage = (e) => this.fromWorker(e.data);

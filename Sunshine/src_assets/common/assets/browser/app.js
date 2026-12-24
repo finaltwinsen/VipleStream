@@ -11,7 +11,7 @@ import { buildKeybar, buildTextbar } from './keybar.js';
 import { languageButton } from './lang-picker.js';
 import { LostTime } from './link.js';
 import { lockReason } from './pointer-policy.js';
-import { Session } from './session.js';
+import { Session, prewarm, wakeAudio } from './session.js';
 import { openSettings } from './settings-panel.js';
 import { measureHz, save, settings } from './settings.js';
 import { MAX_CHARS, MAX_LINES } from './typing.js';
@@ -237,14 +237,24 @@ async function appsView() {
       list.length ? h('div.grid', null, list.map(poster)) : h('p.lead.empty', null, t('noApps'))));
   };
   paint();
+  let nextApp = null;
   try {
     const next = sessionStorage.getItem(NEXT);
     sessionStorage.removeItem(NEXT);
-    const app = next && list.find((a) => String(a.id) === next);
-    if (app) launch(app);
+    nextApp = next && list.find((a) => String(a.id) === next);
   } catch {
     // 同上
   }
+  if (nextApp) {
+    launch(nextApp);
+    return;
+  }
+  // 使用者在看清楚單時先準備好模組、解碼器查詢與 worker；真的按下去才開場次
+  const ready = () => {
+    if (!stream && !launching) prewarm();
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(ready, { timeout: 500 });
+  else setTimeout(ready, 0);
 }
 
 async function askLogout() {
@@ -284,6 +294,7 @@ let launching = false;
 async function launch(app) {
   if (launching || stream) return;
   launching = true;
+  wakeAudio(); // 還在使用者點擊的手勢裡：把清單頁先建好的 AudioContext 叫起來
   const go = await notice() && !outdated(await api.me(2000).catch(() => ({})), app);
   launching = false;
   if (!go) return;

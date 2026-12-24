@@ -70,7 +70,7 @@ const dir = process.env.BROWSER_DIR || '../../../src_assets/common/assets/browse
 const load = (f) => import(`${dir}/${f}`);
 const { SurfaceInput } = await load('input.js');
 const { Gamepads } = await load('gamepad.js');
-const { Session } = await load('session.js');
+const { Session, prewarm } = await load('session.js');
 const { settings } = await load('settings.js');
 
 let done = 0;
@@ -1664,6 +1664,69 @@ await test('動態向量解析：新舊版逐位元相同（隨機、00 00 03、
   }
   assert.ok(checked > 300);
 });
+
+await test('清單頁先暖機：同一組解碼器查詢只問一次，先開好的 worker 直接接著用', async () => {
+  const { pickCodecs } = await load('codecs.js');
+  let asked = 0;
+  globalThis.VideoDecoder = class {
+    static isConfigSupported = () => {
+      asked++;
+      return Promise.resolve({ supported: true });
+    };
+  };
+  const spawned = [];
+  const oldWorker = globalThis.Worker;
+  const oldFetch = globalThis.fetch;
+  globalThis.Worker = class {
+    constructor(url) {
+      this.url = String(url);
+      this.posted = [];
+      spawned.push(this);
+      setTimeout(() => this.onmessage?.({ data: { k: 'caps', caps: { track: true, rtpTime: true } } }), 0);
+    }
+    postMessage(m) {
+      this.posted.push(m);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  };
+  globalThis.fetch = () => Promise.resolve();
+  const oldListen = globalThis.addEventListener;
+  const oldUnlisten = globalThis.removeEventListener;
+  globalThis.addEventListener = () => {};
+  globalThis.removeEventListener = () => {};
+  const { settings } = await load('settings.js');
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, saver: settings.saver };
+  Object.assign(settings, { res: '900', fps: 60, blend: false, saver: false });
+  try {
+    prewarm();
+    await settle();
+    await pass(1);
+    assert.equal(spawned.length, 1);
+    assert.equal(spawned[0].posted.length, 0, '暖機不可以送任何訊息或開場次');
+    const first = asked;
+    assert.ok(first > 0);
+    await pickCodecs({ w: 1600, h: 900, fps: 60, saver: false });
+    assert.equal(asked, first, '暖機查過的解碼器設定不可以再問一次');
+    const events = [];
+    const s = new Session({ transferControlToOffscreen: () => ({}) }, new Proxy({}, { get: (_, k) => (...a) => events.push([k, ...a]) }));
+    assert.equal(await s.start(1, false), true);
+    assert.equal(spawned.length, 1, '要接著用先開好的 worker');
+    assert.equal(s.worker, spawned[0]);
+    assert.deepEqual(s.caps, { track: true, rtpTime: true });
+    assert.ok(spawned[0].posted.some((m) => m.k === 'init'));
+    s.close(false);
+  } finally {
+    Object.assign(settings, kept);
+    globalThis.Worker = oldWorker;
+    globalThis.fetch = oldFetch;
+    globalThis.addEventListener = oldListen;
+    globalThis.removeEventListener = oldUnlisten;
+    delete globalThis.VideoDecoder;
+  }
+});
+
 const vectors = process.argv[2];
 if (vectors) {
   await test('ADPCM 解出來跟閘道算的完全一樣', () => {

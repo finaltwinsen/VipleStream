@@ -17,15 +17,36 @@ const PROBE = {
   av1: ['av01.0.09M.08'],
 };
 
-async function supported(codec, w, h, fps, accel) {
-  try {
-    const r = await VideoDecoder.isConfigSupported({
-      codec, codedWidth: w, codedHeight: h, framerate: fps, optimizeForLatency: true, hardwareAcceleration: accel,
-    });
-    return !!r.supported;
-  } catch {
-    return false;
+const probeCaches = new WeakMap();
+
+function probeCache() {
+  let cache = probeCaches.get(VideoDecoder);
+  if (!cache) {
+    cache = new Map();
+    probeCaches.set(VideoDecoder, cache);
   }
+  return cache;
+}
+
+async function supported(codec, w, h, fps, accel) {
+  if (typeof VideoDecoder === 'undefined') return false;
+  const cache = probeCache();
+  const key = `${accel}|${codec}|${w}x${h}@${fps}`;
+  let probe = cache.get(key);
+  if (!probe) {
+    probe = (async () => {
+      try {
+        const r = await VideoDecoder.isConfigSupported({
+          codec, codedWidth: w, codedHeight: h, framerate: fps, optimizeForLatency: true, hardwareAcceleration: accel,
+        });
+        return !!r.supported;
+      } catch {
+        return false;
+      }
+    })();
+    cache.set(key, probe);
+  }
+  return probe;
 }
 
 /**

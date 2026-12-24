@@ -265,6 +265,10 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
 純 HTML＋JS 模組，不經打包，放 `Sunshine/src_assets/common/assets/browser/`。
 
 - 收流、解碼、繪圖在 worker：WSS → `VideoDecoder`（`optimizeForLatency`）→ OffscreenCanvas；WebRTC → `MediaStreamTrackProcessor` 的 readable 轉給 worker → 同一個繪圖函式。
+  清單頁畫完、閒置時（`prewarm()`，2.1.198 起）先開好 worker 讓它的模組載完並回報能力、依這個螢幕的設定查一次 `VideoDecoder.isConfigSupported`（同一個瀏覽器與設定只查一次，快取在 `codecs.js`），
+  並先建好 AudioContext、註冊 AudioWorklet 模組（`prewarmAudio()`；真的建不起來才先把模組檔抓進 HTTP 快取）。按下遊戲時直接接手這個 worker、查詢結果與 AudioContext，
+  並在點擊的手勢裡先 `resumeAudio()`，不再等 worker 載入、解碼器查詢與 AudioWorklet 註冊。暖機不送任何訊息、不連 WebSocket、不開場次、也不佔用主機資源；
+  如果使用者先按了遊戲才輪到閒置回呼，就不啟動第二次。使用者的手勢裡沒有建立成功時，照舊在開始串流時建立，不影響原本行為。
   - Safari（18 起）只有 worker 裡有 `MediaStreamTrackProcessor`（W3C 規格就是這樣定）：改把整條影像軌交給 worker 在那裡開（2.1.190 起，`rtc.js` 的 `rtcMode()`）。
     `start` 之前要先等 worker 回報有沒有。交不過去、開不起來就回空的 answer，留在 WebSocket；開了卻沒有畫面時，閘道 2.5 秒後收掉那條，這段時間畫面一直是 WebSocket 的。
     交出去的軌不會跟著連線關閉而結束，要另外叫 worker 停。

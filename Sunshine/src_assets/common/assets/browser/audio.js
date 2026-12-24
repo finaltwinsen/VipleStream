@@ -5,6 +5,33 @@ import { within } from './within.js';
 
 const LOAD_MS = 5000;
 
+// 清單頁閒置時先建好 AudioContext 並把 AudioWorklet 模組載完、註冊好；建立 AudioContext 與 addModule 第一次要幾百毫秒。
+// 使用者按下遊戲時沿用這一個，context 仍在使用者點擊的手勢裡才 resume。
+let warm = null;
+
+export function prewarmAudio() {
+  if (warm) return !!warm.ctx;
+  if (typeof AudioContext === 'undefined' || typeof AudioWorkletNode === 'undefined') return false;
+  try {
+    const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    if (!ctx.audioWorklet?.addModule) {
+      ctx.close().catch(() => {});
+      return false;
+    }
+    const worklet = ctx.audioWorklet.addModule(new URL('audio-worklet.js', import.meta.url));
+    worklet.catch(() => {});
+    warm = { ctx, worklet };
+    return true;
+  } catch {
+    warm = null;
+    return false;
+  }
+}
+
+export function resumeAudio() {
+  if (warm?.ctx.state !== 'running') warm?.ctx.resume().catch(() => {});
+}
+
 export class AudioOut {
   /** @param {(running: boolean) => void} onState */
   constructor(onState) {
@@ -21,11 +48,15 @@ export class AudioOut {
       this.failed = true;
       return null;
     }
-    this.ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    const kept = warm;
+    warm = null;
+    const ctx = kept ? kept.ctx : new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    this.ctx = ctx;
     this.ctx.onstatechange = () => this.#check();
     this.ctx.resume().catch(() => {});
     try {
-      await within(this.ctx.audioWorklet.addModule(new URL('audio-worklet.js', import.meta.url)), LOAD_MS);
+      const worklet = kept ? kept.worklet : ctx.audioWorklet.addModule(new URL('audio-worklet.js', import.meta.url));
+      await within(worklet, LOAD_MS);
     } catch {
       this.failed = true;
       return null;

@@ -196,6 +196,7 @@ setInterval(() => {
 }, FB_MS);
 
 setInterval(() => {
+  if (!link?.open || !video.config) return;
   const now = performance.now();
   const c = video.count;
   const s = (now - last.at) / 1000;
