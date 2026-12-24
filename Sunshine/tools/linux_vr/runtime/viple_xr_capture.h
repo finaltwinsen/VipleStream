@@ -554,16 +554,16 @@ namespace viple_xr {
     }
 
     /// §VR-CAP-WAIT：一卡一眼時，雙卡 layer 在兩張卡各擷取一眼。等第 k−2 幀的兩個 fence 都完成，最多 period_ns。
-    /// frame_k＝xrWaitFrame 序號（1 起）；frame_seq＝呼叫當下 eye_state.frame_tick（上一格 BeginFrame 的 tick）。
-    /// 只有 frame_seq+1==frame_k（WaitFrame 與 layer tick 一一對齊）才對得到 layer 的 tick；對不上、layer 目前沒有
+    /// frame_seq＝呼叫當下 eye_state.frame_tick（上一格 BeginFrame 的 tick），接下來要畫的是下一個。layer 目前沒有
     /// 有效的兩張卡分眼擷取、或這一幀沒有送出兩個 fence（被丟掉、沒有紀錄）都不等。不拿 layer 的鎖；只在 m_ 下
     /// 讀共享狀態的快照，等待時放掉 m_ 睡在 cv_ 上（cancel_wait 立刻叫醒），每 250 µs 再看一次共享狀態。
     /// 回傳實際等了幾 ns（0＝不用等）。期限到、被取消、layer 停分眼或裝置錯誤都不會卡住遊戲。
-    int64_t wait_layer_frame_fence(uint64_t frame_k, uint64_t frame_seq, int64_t period_ns, const viple_vr_capture::Status *status) {
+    int64_t wait_layer_frame_fence(uint64_t frame_seq, int64_t period_ns, const viple_vr_capture::Status *status) {
       uint64_t target = 0;
-      if (!status || !viple_vr_capture::status_header_ok(status) || !layer_capture_wait_target(frame_k, frame_seq, &target)) {
+      if (!status || !viple_vr_capture::status_header_ok(status) || !layer_capture_wait_target(frame_seq, &target)) {
         return 0;
       }
+      const uint64_t frame_k = frame_seq + 1;
       const viple_vr_capture::HeaderView h0 = viple_vr_capture::read_header(status);
       if (!h0.ok || h0.tick_source != viple_vr_capture::kTickSourceFrameTick) {
         return 0;

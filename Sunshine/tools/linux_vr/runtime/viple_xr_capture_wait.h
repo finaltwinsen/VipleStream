@@ -55,16 +55,15 @@ namespace viple_xr {
     bool disabled = false;  // 這一場是否已自動停用
   };
 
-  /// §VR-CAP-WAIT：runtime 的 xrWaitFrame 序號與一卡一眼 layer 的 tick 怎麼對齊。
+  /// §VR-CAP-WAIT：xrWaitFrame 時要等 layer 的哪一個 tick。
   /// layer 的 tick 是 eye_state.frame_tick：xrBeginFrame 沒被丟棄時 +1（見 runtime/viple_openxr.cpp）。
-  /// 正常一幀一次 xrWaitFrame→xrBeginFrame→xrEndFrame，所以在第 k 次 xrWaitFrame 時，上一格 BeginFrame 的
-  /// frame_seq 一定等於 k−1；只有成立時第 k−2 幀的 layer tick 才剛好是 k−2 並回傳。被丟掉的 BeginFrame、
-  /// 跳過的 WaitFrame／BeginFrame 或開場前後對不上（frame_seq + 1 != frame_k）一律不等。
-  inline bool layer_capture_wait_target(uint64_t frame_k, uint64_t frame_seq, uint64_t *tick) {
-    if (frame_k <= static_cast<uint64_t>(kCaptureWaitLookback) || frame_seq == std::numeric_limits<uint64_t>::max() || frame_seq + 1 != frame_k) {
+  /// 接下來要畫的是 frame_seq + 1，等它的前兩格＝frame_seq − 1。只看 tick，不跟 xrWaitFrame 的次數比：
+  /// 程式跳過一次 xrBeginFrame 之後兩個次數就永遠差一，那樣整場都不會再等。
+  inline bool layer_capture_wait_target(uint64_t frame_seq, uint64_t *tick) {
+    if (frame_seq < static_cast<uint64_t>(kCaptureWaitLookback) || frame_seq == std::numeric_limits<uint64_t>::max()) {
       return false;
     }
-    if (tick) *tick = frame_k - static_cast<uint64_t>(kCaptureWaitLookback);
+    if (tick) *tick = frame_seq + 1 - static_cast<uint64_t>(kCaptureWaitLookback);
     return true;
   }
 

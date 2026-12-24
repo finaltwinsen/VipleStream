@@ -229,19 +229,16 @@ TEST(VrXrCaptureWait, AdjustedSubmitAccountsWaitSeparately) {
   EXPECT_EQ(capture_wait_adjusted_submit_ns(0, 250000), 0);
 }
 
-TEST(VrXrCaptureWait, LayerWaitTargetNeedsExactWaitAndBeginAlignment) {
+TEST(VrXrCaptureWait, LayerWaitTargetFollowsTheBeginTick) {
   uint64_t tick = 0;
-  // 正常：第 k 次 xrWaitFrame 時上一格 xrBeginFrame 的 frame_seq＝k−1，目標是第 k−2 幀
-  EXPECT_TRUE(layer_capture_wait_target(3, 2, &tick));
+  // 上一格 xrBeginFrame 的 tick 是 n：接下來畫 n+1，等 n−1。跳過 BeginFrame 時 tick 不動，下一格照樣等得到
+  EXPECT_TRUE(layer_capture_wait_target(2, &tick));
   EXPECT_EQ(tick, 1u);
-  EXPECT_TRUE(layer_capture_wait_target(100, 99, &tick));
+  EXPECT_TRUE(layer_capture_wait_target(99, &tick));
   EXPECT_EQ(tick, 98u);
-  // 前面還沒有兩幀、被丟掉的 BeginFrame、跳過的 WaitFrame／BeginFrame 造成對不上：都不等
-  EXPECT_FALSE(layer_capture_wait_target(2, 1, &tick));
-  EXPECT_FALSE(layer_capture_wait_target(3, 1, &tick));
-  EXPECT_FALSE(layer_capture_wait_target(3, 3, &tick));
-  EXPECT_FALSE(layer_capture_wait_target(4, 2, &tick));
-  EXPECT_FALSE(layer_capture_wait_target(0, UINT64_MAX, &tick));
+  EXPECT_FALSE(layer_capture_wait_target(0, &tick));  // 前面還沒有兩幀
+  EXPECT_FALSE(layer_capture_wait_target(1, &tick));
+  EXPECT_FALSE(layer_capture_wait_target(UINT64_MAX, &tick));
 }
 
 TEST(VrXrCaptureWait, LayerStatusHeaderRejectsOldOrWrongLayout) {

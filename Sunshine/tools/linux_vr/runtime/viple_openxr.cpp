@@ -2353,8 +2353,8 @@ namespace {
       // 不可以拿著 inst->m 等：Capture 自己鎖 m_、等待時放掉；最多一個週期，逾時太多次自己停用這一場。
       waited_ns = s->capture.wait_frame_fence(wait_frame_k, period);
     } else if (wait_layer) {
-      // 一卡一眼：等第 k−2 幀左右兩張卡的擷取 fence（layer 公布的共享狀態）；對不到層的 tick 或沒有紀錄就不等。
-      waited_ns = s->capture.wait_layer_frame_fence(wait_frame_k, wait_frame_seq, period, s->layer_status);
+      // 一卡一眼：等前兩格左右兩張卡的擷取 fence（layer 公布的共享狀態）；沒有紀錄就不等。
+      waited_ns = s->capture.wait_layer_frame_fence(wait_frame_seq, period, s->layer_status);
     }
     {
       std::lock_guard lk(inst->m);
