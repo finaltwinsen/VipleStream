@@ -12,6 +12,8 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <condition_variable>
 #include <filesystem>
 #include <format>
