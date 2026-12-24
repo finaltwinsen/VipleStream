@@ -1186,7 +1186,8 @@ bool D3D11VARenderer::isWindowMinimized() const
 void D3D11VARenderer::waitToRender()
 {
     // §FRUC-SESSION：最小化時不呈現，不該等上一張 Present 才會釋放的等待物件，否則每張都要等逾時
-    if (isWindowMinimized()) {
+    // §D3D11-OCCLUDED：被完全遮住時也一樣，還原後下一張才重新等。
+    if (isWindowMinimized() || m_Occlusion.occluded()) {
         return;
     }
     // Wait for the GPU to be ready to accept a new frame.
@@ -1337,7 +1338,14 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
 
     // §FRUC-SESSION：最小化期間不做補幀與呈現的 GPU 工作（解碼照常）。只更新時間與下一張要接的向量連續性；
     // 不呼叫 FlatMv 狀態機（避免把看不到的畫面算成晚到／沒有向量而停補或改要完整幀率），也不記呈現統計。
-    const PresentSkip::Change visibility = m_PresentSkip.observe(isWindowMinimized());
+    // §D3D11-OCCLUDED：視窗被完全遮住時 Present 回 DXGI_STATUS_OCCLUDED（仍是成功碼）；之後先用
+    // Present(TEST) 問看得到沒，看不到就比照最小化跳過，看得到的那一張直接畫，不會留下黑畫面。
+    const bool minimized = isWindowMinimized();
+    if (m_Occlusion.needsProbe(minimized)) {
+        const HRESULT probeHr = m_SwapChain->Present(0, DXGI_PRESENT_TEST);
+        m_Occlusion.noteProbe(probeHr);
+    }
+    const PresentSkip::Change visibility = m_PresentSkip.observe(m_Occlusion.hidden(minimized));
     if (m_PresentSkip.hidden()) {
         if (visibility == PresentSkip::Change::Hidden) {
             if (m_SrvFruc) {
@@ -1510,6 +1518,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             QueryPerformanceCounter(&pBegin);
             hr = m_SwapChain->Present(0, m_AllowTearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
             QueryPerformanceCounter(&pEnd);
+            m_Occlusion.notePresent(hr);
             recordPresent(m_PresentReal, pBegin, pEnd);
             m_PresentRealTotal++;
         }
@@ -1553,6 +1562,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             QueryPerformanceCounter(&pBegin);
             hr = m_SwapChain->Present(refreshes, 0);
             QueryPerformanceCounter(&realPres1);
+            m_Occlusion.notePresent(hr);
             recordPresent(m_PresentReal, pBegin, realPres1);
             m_PresentRealTotal++;
         };
@@ -1681,6 +1691,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 QueryPerformanceCounter(&pBegin);
                 hr = m_SwapChain->Present(i < pOrd.count - 1 ? hold : 1, 0);
                 QueryPerformanceCounter(&pEnd);
+                m_Occlusion.notePresent(hr);
                 triplePresLast = pEnd;
                 if (slot == FrucSrvTriple::PresentSlot::Real) {
                     recordPresent(m_PresentReal, pBegin, pEnd);
@@ -1734,6 +1745,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
                 QueryPerformanceCounter(&pBegin);
                 hr = m_SwapChain->Present(hold, 0);
                 QueryPerformanceCounter(&pEnd);
+                m_Occlusion.notePresent(hr);
                 interpPres1 = pEnd;
                 recordPresent(m_PresentInterp, pBegin, pEnd);
                 m_PresentInterpTotal++;
@@ -1771,6 +1783,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             QueryPerformanceCounter(&pBegin);
             hr = m_SwapChain->Present(1, 0);
             QueryPerformanceCounter(&pEnd);
+            m_Occlusion.notePresent(hr);
             interpPres1 = pEnd;
             recordPresent(m_PresentInterp, pBegin, pEnd);
             m_PresentInterpTotal++;
@@ -1815,6 +1828,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             QueryPerformanceCounter(&pBegin);
             hr = m_SwapChain->Present(0, flags);
             QueryPerformanceCounter(&pEnd);
+            m_Occlusion.notePresent(hr);
             recordPresent(m_PresentReal, pBegin, pEnd);
             m_PresentRealTotal++;
         }
