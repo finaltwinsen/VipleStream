@@ -630,4 +630,611 @@ test('相容版頁面有瀏海安全區、全螢幕與雙擊縮放的設定', ()
   assert.match(css, /overscroll-behavior: none/);
 });
 
+// 把註解、字串、模板、regex 內容換成空白（保留換行與長度），回傳剩下的程式碼與直接抓到的 regex 問題。
+function blankJs(text) {
+  return text.replace(/[^\r\n]/g, ' ');
+}
+function countLines(src, index) {
+  let line = 1;
+  for (let i = 0; i < index; i++) if (src.charCodeAt(i) === 10) line++;
+  return line;
+}
+function scanPostEs2018(src) {
+  const found = [];
+  let out = '';
+  let i = 0;
+  let prev = '';
+  const n = src.length;
+  const isIdStart = (c) => /[A-Za-z_$]/.test(c);
+  const isId = (c) => /[A-Za-z0-9_$]/.test(c);
+  const regexAfter = (tok) => !tok || /^(?:[(\[{,;:=?!&|+\-*%^~<>\/]|return|typeof|instanceof|in|of|new|delete|void|throw|case|do|else|yield|await|extends)$/.test(tok);
+  const add = (at, rule) => found.push({ line: countLines(src, at), rule });
+  while (i < n) {
+    const c = src[i];
+    if (c === '/' && src[i + 1] === '/') {
+      let j = src.indexOf('\n', i);
+      if (j < 0) j = n;
+      out += blankJs(src.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (c === '/' && src[i + 1] === '*') {
+      let j = src.indexOf('*/', i + 2);
+      j = j < 0 ? n : j + 2;
+      out += blankJs(src.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (c === '/' && regexAfter(prev) && src[i + 1] !== '=' && src[i + 1] !== '/' && src[i + 1] !== '*') {
+      let j = i + 1;
+      let inClass = false;
+      let closed = false;
+      while (j < n) {
+        const d = src[j];
+        if (d === '\\') { j += 2; continue; }
+        if (d === '\n' || d === '\r') break;
+        if (inClass) { if (d === ']') inClass = false; j++; continue; }
+        if (d === '[') { inClass = true; j++; continue; }
+        if (d === '/') { closed = true; break; }
+        j++;
+      }
+      if (closed) {
+        const body = src.slice(i + 1, j);
+        let k = j + 1;
+        while (k < n && /[A-Za-z]/.test(src[k])) k++;
+        const flags = src.slice(j + 1, k);
+        if (body.includes('(?<')) add(i, 'regex lookbehind 或 named capture group（ES2018）');
+        if (/\\[pP]\{/.test(body)) add(i, 'regex Unicode property escape（ES2018）');
+        if (/\\k</.test(body)) add(i, 'regex named backreference（ES2018）');
+        if (/[dsv]/.test(flags)) add(i, 'regex 的 s／d／v flag（ES2018 以後）');
+        out += blankJs(src.slice(i, k));
+        prev = '#lit';
+        i = k;
+        continue;
+      }
+    }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      while (j < n) {
+        const d = src[j];
+        if (d === '\\') { j += 2; continue; }
+        if (d === c) { j++; break; }
+        if (d === '\n' || d === '\r') break;
+        j++;
+      }
+      out += blankJs(src.slice(i, Math.min(j, n)));
+      prev = '#lit';
+      i = Math.min(j, n);
+      continue;
+    }
+    if (c === '`') {
+      let j = i + 1;
+      while (j < n) {
+        const d = src[j];
+        if (d === '\\') { j += 2; continue; }
+        if (d === '`') { j++; break; }
+        if (d === '$' && src[j + 1] === '{') {
+          let k = j + 2;
+          let depth = 1;
+          while (k < n && depth > 0) {
+            const e = src[k];
+            if (e === '\\') { k += 2; continue; }
+            if (e === "'" || e === '"') {
+              const q = e;
+              k++;
+              while (k < n) {
+                if (src[k] === '\\') { k += 2; continue; }
+                if (src[k] === q) { k++; break; }
+                if (src[k] === '\n') break;
+                k++;
+              }
+              continue;
+            }
+            if (e === '`') {
+              k++;
+              while (k < n) {
+                if (src[k] === '\\') { k += 2; continue; }
+                if (src[k] === '`') { k++; break; }
+                k++;
+              }
+              continue;
+            }
+            if (e === '/' && src[k + 1] === '/') { const eol = src.indexOf('\n', k); k = eol < 0 ? n : eol; continue; }
+            if (e === '/' && src[k + 1] === '*') { const end = src.indexOf('*/', k + 2); k = end < 0 ? n : end + 2; continue; }
+            if (e === '{') depth++;
+            else if (e === '}') { depth--; if (depth === 0) break; }
+            k++;
+          }
+          const expr = src.slice(j + 2, k);
+          const base = countLines(src, j + 2);
+          for (const f of scanPostEs2018(expr)) found.push({ line: f.line + base - 1, rule: f.rule });
+          j = k + 1;
+          continue;
+        }
+        j++;
+      }
+      out += blankJs(src.slice(i, Math.min(j, n)));
+      prev = '#lit';
+      i = Math.min(j, n);
+      continue;
+    }
+    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(src[i + 1] || ''))) {
+      let j = i + 1;
+      while (j < n && /[0-9A-Za-z_.]/.test(src[j])) j++;
+      const num = src.slice(i, j);
+      if (/_/.test(num)) add(i, '數字分隔線 _（ES2021）');
+      if (/n$/.test(num)) add(i, 'BigInt 字面值 n（ES2020）');
+      out += blankJs(num);
+      prev = '#num';
+      i = j;
+      continue;
+    }
+    if (/\s/.test(c)) {
+      out += c;
+      i++;
+      continue;
+    }
+    if (isIdStart(c)) {
+      let j = i + 1;
+      while (j < n && isId(src[j])) j++;
+      const word = src.slice(i, j);
+      out += word;
+      prev = word;
+      i = j;
+      continue;
+    }
+    out += c;
+    prev = c;
+    i++;
+  }
+  const report = (re, rule) => {
+    const global = new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g');
+    let m;
+    while ((m = global.exec(out))) found.push({ line: countLines(out, m.index), rule });
+  };
+  report(/\?\?/, '??／??= 空值合併或邏輯指定（ES2020／ES2021）');
+  report(/[|&]{2}=/, '||=／&&= 邏輯指定（ES2021）');
+  report(/\?\.(?!\d)/, '?. 可選串連（ES2020）');
+  report(/\bcatch\s*\{/, 'catch 省略參數（ES2019）');
+  report(/\bfor\s+await\b/, 'for await 非同步迭代（ES2018）');
+  report(/\basync\s*(?:function\s*)?\*/, 'async generator（ES2018）');
+  report(/\bimport\s*\(/, '動態 import()（ES2020）');
+  report(/\bimport\.meta\b/, 'import.meta（ES2020）');
+  report(/\bexport\s*\*\s*as\b/, 'export * as（ES2020）');
+  report(/\.\.\./, '物件展開／其餘屬性 ...（ES2018；相容版以 ES5 為準）');
+  report(/#[A-Za-z_$]/, '私有欄位 #（ES2022）');
+  report(/\bstatic\s*\{/, 'class static block（ES2022）');
+  return found;
+}
+
+function makeCompatEnv(opts = {}) {
+  const browserDir = path.join(here, '../../../src_assets/common/assets/browser');
+  const i18nSource = fs.readFileSync(path.join(browserDir, 'i18n.js'), 'utf8');
+  const enText = rules.parseStrings(i18nSource.slice(i18nSource.indexOf('const EN = {'), i18nSource.indexOf('const NAMES = {')));
+  const alerts = [];
+  const sockets = [];
+  const mediaSources = [];
+  const sourceBuffers = [];
+  const timers = new Map();
+  let timerId = 1;
+  const env = { alerts, sockets, mediaSources, sourceBuffers };
+  const classListCache = new WeakMap();
+  const queryAll = (rootEl, selector) => {
+    const matches = (el, sel) => {
+      const parts = sel.trim().split(/\s+/);
+      const simple = (node, part) => {
+        if (!node || node.nodeType !== 1) return false;
+        let rest = part;
+        const attrs = [];
+        rest = rest.replace(/\[([^\]=]+)(?:="([^"]*)"|='([^']*)'|([^\]]*))?\]/g, (all, name, a, b, c) => {
+          attrs.push([name, a !== undefined ? a : b !== undefined ? b : c]);
+          return '';
+        });
+        const classes = [];
+        rest = rest.replace(/\.([^.#\[]+)/g, (all, cls) => { classes.push(cls); return ''; });
+        let id = '';
+        rest = rest.replace(/#([^\s.#\[]+)/g, (all, v) => { id = v; return ''; });
+        if (rest && node.tagName !== rest.toUpperCase()) return false;
+        if (id && node.id !== id) return false;
+        for (const cls of classes) if (!node.classList.contains(cls)) return false;
+        for (const [name, val] of attrs) {
+          if (!Object.prototype.hasOwnProperty.call(node.attributes, name)) return false;
+          if (val !== undefined && node.attributes[name] !== val) return false;
+        }
+        return true;
+      };
+      if (!simple(el, parts[parts.length - 1])) return false;
+      let cur = el.parentNode;
+      for (let k = parts.length - 2; k >= 0; k--) {
+        while (cur && !simple(cur, parts[k])) cur = cur.parentNode;
+        if (!cur) return false;
+        cur = cur.parentNode;
+      }
+      return true;
+    };
+    const selectors = selector.split(',').map((s) => s.trim()).filter(Boolean);
+    const out = [];
+    const walk = (node) => {
+      for (const child of node.children || []) {
+        if (selectors.some((s) => matches(child, s))) out.push(child);
+        walk(child);
+      }
+    };
+    walk(rootEl);
+    return out;
+  };
+  const classListOf = (el) => {
+    let cl = classListCache.get(el);
+    if (cl) return cl;
+    const list = () => (el.className ? el.className.trim().split(/\s+/).filter(Boolean) : []);
+    cl = {
+      add(...names) { const s = new Set(list()); names.forEach((n) => s.add(n)); el.className = Array.from(s).join(' '); },
+      remove(...names) { const s = new Set(list()); names.forEach((n) => s.delete(n)); el.className = Array.from(s).join(' '); },
+      contains(name) { return list().includes(name); },
+      toggle(name) { if (cl.contains(name)) { cl.remove(name); return false; } cl.add(name); return true; },
+    };
+    classListCache.set(el, cl);
+    return cl;
+  };
+  const makeText = (text) => ({ nodeType: 3, textContent: String(text), parentNode: null });
+  const makeElement = (tag) => {
+    const el = {
+      nodeType: 1, id: '', tagName: String(tag).toUpperCase(), parentNode: null, children: [], childNodes: [],
+      style: {}, attributes: {}, hidden: false, disabled: false, value: '', className: '', _text: null, _listeners: {},
+      appendChild(child) {
+        if (!child) return child;
+        if (child.parentNode && child.parentNode.removeChild) child.parentNode.removeChild(child);
+        child.parentNode = el;
+        el.childNodes.push(child);
+        if (child.nodeType === 1) el.children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const ci = el.childNodes.indexOf(child);
+        if (ci >= 0) el.childNodes.splice(ci, 1);
+        const ei = el.children.indexOf(child);
+        if (ei >= 0) el.children.splice(ei, 1);
+        child.parentNode = null;
+        return child;
+      },
+      setAttribute(name, value) {
+        el.attributes[name] = String(value);
+        if (name === 'class') el.className = String(value);
+        if (name === 'id') el.id = String(value);
+      },
+      getAttribute(name) { return Object.prototype.hasOwnProperty.call(el.attributes, name) ? el.attributes[name] : null; },
+      removeAttribute(name) { delete el.attributes[name]; if (name === 'src') el.src = ''; },
+      addEventListener(type, fn) { (el._listeners[type] = el._listeners[type] || []).push(fn); },
+      removeEventListener(type, fn) {
+        const list = el._listeners[type] || [];
+        const at = list.indexOf(fn);
+        if (at >= 0) list.splice(at, 1);
+      },
+      dispatchEvent(ev) {
+        const event = ev || {};
+        event.target = event.target || el;
+        event.preventDefault = event.preventDefault || function () {};
+        event.stopPropagation = event.stopPropagation || function () {};
+        const fn = el['on' + event.type];
+        if (typeof fn === 'function') fn.call(el, event);
+        for (const f of (el._listeners[event.type] || []).slice()) f.call(el, event);
+        return true;
+      },
+      focus() { env.document.activeElement = el; },
+      click() { if (typeof el.onclick === 'function') el.onclick({ preventDefault() {}, stopPropagation() {}, target: el }); },
+      querySelector(sel) { return queryAll(el, sel)[0] || null; },
+      querySelectorAll(sel) { return queryAll(el, sel); },
+      getBoundingClientRect() { return { left: 0, top: 0, right: 640, bottom: 360, width: 640, height: 360 }; },
+      pause() { el.paused = true; },
+      play() {
+        el.paused = false;
+        const p = { catch() { return p; }, then(resolve) { if (resolve) resolve(); return p; } };
+        return p;
+      },
+      load() {},
+    };
+    Object.defineProperty(el, 'textContent', {
+      get() {
+        if (el._text !== null) return el._text;
+        return el.childNodes.map((c) => c.textContent || '').join('');
+      },
+      set(v) { el._text = String(v); el.childNodes.length = 0; el.children.length = 0; },
+    });
+    Object.defineProperty(el, 'firstChild', { get() { return el.childNodes[0] || null; } });
+    Object.defineProperty(el, 'classList', { get() { return classListOf(el); } });
+    if (el.tagName === 'VIDEO') {
+      el.muted = false; el.paused = true; el.currentTime = 0; el.playbackRate = 1;
+      el.readyState = 0; el.videoWidth = 0; el.videoHeight = 0; el.error = null;
+      el.buffered = { length: 0, start() { return 0; }, end() { return 0; } };
+      el.disableRemotePlayback = false;
+      if (opts.videoStreamProp) el[opts.videoStreamProp] = null;
+    }
+    return el;
+  };
+  const root = makeElement('div');
+  root.id = 'app';
+  env.root = root;
+  const document = {
+    title: '', hidden: false, activeElement: null,
+    documentElement: makeElement('html'),
+    body: makeElement('body'),
+    getElementById(id) { return id === 'app' ? root : null; },
+    createElement(tag) { return makeElement(tag); },
+    createTextNode(text) { return makeText(text); },
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector(sel) { return queryAll(document.documentElement, sel)[0] || queryAll(document.body, sel)[0] || queryAll(root, sel)[0] || null; },
+    querySelectorAll(sel) { return queryAll(document.documentElement, sel).concat(queryAll(document.body, sel), queryAll(root, sel)); },
+  };
+  env.document = document;
+  document.activeElement = document.body;
+  const sandbox = {
+    console,
+    performance: { now: () => 1000 },
+    navigator: {
+      languages: opts.languages || ['en'],
+      language: (opts.languages || ['en'])[0],
+      userAgent: opts.userAgent || 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/60.0 Safari/537.36',
+    },
+    document,
+    localStorage: {
+      _m: new Map(),
+      getItem(k) { return this._m.has(k) ? this._m.get(k) : null; },
+      setItem(k, v) { this._m.set(k, String(v)); },
+      removeItem(k) { this._m.delete(k); },
+    },
+    location: { origin: 'https://example.test', pathname: '/compat.html', replace(url) { env.locationReplaced = url; } },
+    history: { pushState() {} },
+    alert(msg) { alerts.push(String(msg)); },
+    confirm() { return true; },
+    addEventListener() {}, removeEventListener() {},
+    setTimeout(fn, ms) { const id = timerId++; timers.set(id, { fn, ms, kind: 'timeout' }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    setInterval(fn, ms) { const id = timerId++; timers.set(id, { fn, ms, kind: 'interval' }); return id; },
+    clearInterval(id) { timers.delete(id); },
+    requestAnimationFrame() { return 0; },
+    cancelAnimationFrame() {},
+    URL: { createObjectURL() { return 'blob:fake'; }, revokeObjectURL() {} },
+    XMLHttpRequest: function FakeXHR() {
+      this.readyState = 0; this.status = 0; this.responseText = ''; this.timeout = 0;
+    },
+  };
+  sandbox.XMLHttpRequest.prototype.open = function (method, url) { this.method = method; this.url = url; };
+  sandbox.XMLHttpRequest.prototype.setRequestHeader = function (key, value) {
+    this.headers = this.headers || {};
+    this.headers[key] = value;
+  };
+  sandbox.XMLHttpRequest.prototype.send = function () {
+    const custom = opts.xhr && opts.xhr(this.method, this.url);
+    let res;
+    if (custom) res = custom;
+    else if (this.method === 'GET' && this.url === 'i18n.js') res = { status: 200, body: i18nSource };
+    else if (this.method === 'GET' && /^lang\/[a-zA-Z-]+\.js$/.test(this.url)) {
+      try { res = { status: 200, body: fs.readFileSync(path.join(browserDir, this.url), 'utf8') }; }
+      catch (e) { res = { status: 404, body: '' }; }
+    } else if (this.method === 'GET' && this.url === 'api/me') {
+      res = { status: 200, body: JSON.stringify({ host: { name: 'Fake Host' }, busy: null }) };
+    } else if (this.method === 'GET' && this.url === 'api/apps') {
+      res = { status: 200, body: JSON.stringify([{ id: 'app1', title: 'Compat App' }]) };
+    } else if (this.method === 'POST' && (this.url === 'api/pair' || this.url === 'api/logout')) {
+      res = { status: 204, body: '' };
+    } else res = { status: 404, body: '' };
+    this.status = res.status;
+    this.responseText = res.body;
+    this.readyState = 4;
+    if (this.onload) this.onload({});
+  };
+  if (opts.webSocket !== false) {
+    sandbox.WebSocket = function FakeWebSocket(url) {
+      this.url = url; this.readyState = 0; this.binaryType = ''; this.sent = [];
+      sockets.push(this);
+    };
+    sandbox.WebSocket.prototype.send = function (data) { this.sent.push(data); };
+    sandbox.WebSocket.prototype.close = function () { this.readyState = 3; };
+  }
+  if (opts.touch) {
+    sandbox.TouchEvent = function TouchEvent() {};
+  }
+  if (opts.pointer) sandbox.PointerEvent = function PointerEvent() {};
+  if (opts.rtc) {
+    sandbox.RTCPeerConnection = function RTCPeerConnection() {};
+    sandbox.RTCPeerConnection.prototype = {
+      ontrack: null,
+      createAnswer() {},
+      setRemoteDescription() {},
+      setLocalDescription() {},
+    };
+    sandbox.MediaStream = function MediaStream() {};
+  }
+  if (opts.mse) {
+    const FakeMediaSource = function FakeMediaSource() {
+      this.readyState = 'closed';
+      this.listeners = {};
+      mediaSources.push(this);
+    };
+    FakeMediaSource.isTypeSupported = function (type) {
+      if (opts.mseThrow) throw new Error('boom');
+      if (opts.mseAcceptLower) return /avc1\.[0-9a-f]{6}/.test(type) && !/avc1\.[0-9A-F]{6}/.test(type);
+      return /avc1\.(4D402A|64002A|4D401F|42E01F|42E01E)/i.test(type);
+    };
+    FakeMediaSource.prototype.addEventListener = function (type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+      if (type === 'sourceopen') {
+        this.readyState = 'open';
+        fn({ type: 'sourceopen' });
+      }
+    };
+    FakeMediaSource.prototype.addSourceBuffer = function (type) {
+      this.addedTypes = this.addedTypes || [];
+      this.addedTypes.push(type);
+      const lower = /avc1\.[0-9a-f]{6}/.test(type) && !/avc1\.[0-9A-F]{6}/.test(type);
+      if ((opts.addCodecCase === 'upper' && lower) || (opts.addCodecCase !== 'upper' && !lower)) {
+        const err = new Error('NotSupported');
+        err.name = 'NotSupportedError';
+        throw err;
+      }
+      const sb = {
+        mode: opts.initialSbMode || 'segments', updating: false, appended: [], listeners: {},
+        addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); },
+        appendBuffer(data) { this.appended.push(data); },
+        remove(a, b) { this.removed = [a, b]; },
+      };
+      sourceBuffers.push(sb);
+      return sb;
+    };
+    sandbox.MediaSource = FakeMediaSource;
+  }
+  sandbox.window = sandbox;
+  env.sandbox = sandbox;
+  env.text = opts.languages && opts.languages[0] && /^zh/.test(opts.languages[0])
+    ? rules.parseStrings(i18nSource.slice(0, i18nSource.indexOf('const EN = {')))
+    : enText;
+  env.find = (sel) => root.querySelectorAll(sel);
+  env.byClass = (name) => root.querySelectorAll('.' + name);
+  env.load = () => {
+    // 模擬 Chrome 60／Safari 11 沒有 Array.prototype.at；其餘移除的 API 是沒有放進 sandbox
+    vm.runInNewContext('delete Array.prototype.at;\n' + fs.readFileSync(path.join(browserDir, 'compat.js'), 'utf8'), sandbox, { filename: 'compat.js' });
+  };
+  return env;
+}
+
+function makeKeyPacket() {
+  const annex = new Uint8Array([
+    0, 0, 0, 1, 0x67, 0x4d, 0x40, 0x2a, 0xab, 0xcd,
+    0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80,
+    0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0x00, 0x01,
+  ]);
+  const buf = new ArrayBuffer(16 + annex.length);
+  const v = new DataView(buf);
+  v.setUint8(0, 1);
+  v.setUint8(1, 1);
+  v.setUint32(4, 1, true);
+  v.setUint32(8, 0, true);
+  v.setUint32(12, 0, true);
+  new Uint8Array(buf, 16).set(annex);
+  return buf;
+}
+
+test('相容版執行的 script 沒有 ES2018 以後的語法，掃描器自己也抓得到', () => {
+  const browserDir = path.join(here, '../../../src_assets/common/assets/browser');
+  const compat = fs.readFileSync(path.join(browserDir, 'compat.js'), 'utf8');
+  const boot = fs.readFileSync(path.join(browserDir, 'boot.js'), 'utf8');
+  assert.deepEqual(scanPostEs2018(compat), []);
+  assert.deepEqual(scanPostEs2018(boot), []);
+  const html = fs.readFileSync(path.join(browserDir, 'compat.html'), 'utf8');
+  assert.match(html, /<script src="compat\.js"><\/script>/);
+  assert.doesNotMatch(html, /type\s*=\s*["']module["']/);
+  for (const bad of [
+    'a?.b', 'a ?? b', 'a ??= b', 'a ||= b', 'a &&= b', 'var o = {...x};', 'catch {}',
+    'for await (const x of y) {}', 'async function* g() {}', 'import("x")', 'import.meta.url',
+    'export * as ns from "x";', 'var r = /(?<=a)b/;', 'var r = /a/s;', 'var n = 1_000;',
+    'var b = 1n;', 'class A { #x = 1; }', 'class A { static {} }', '`${a?.b}`',
+  ]) {
+    assert.ok(scanPostEs2018(bad).length > 0, bad);
+  }
+});
+
+test('MSE 探測接受大小寫與常見 H.264 profile，isTypeSupported 丟例外也不崩', () => {
+  assert.equal(rules.mseSupported(null), false);
+  const seen = [];
+  assert.equal(rules.mseSupported((t) => { seen.push(t); return false; }), false);
+  assert.ok(seen.includes('video/mp4; codecs="avc1.4D402A"'));
+  assert.ok(seen.includes('video/mp4; codecs="avc1.4d402a"'));
+  assert.equal(rules.mseSupported((t) => t === 'video/mp4; codecs="avc1.4d402a"'), true);
+  assert.equal(rules.mseSupported((t) => t === 'video/mp4; codecs="avc1.42e02a"'), true);
+  assert.equal(rules.mseSupported(() => { throw new Error('old'); }), false);
+});
+
+test('<video> 的 MediaStream 屬性會試 srcObject、webkitSrcObject、mozSrcObject', () => {
+  assert.equal(rules.videoStreamMode({ srcObject: null }), 'srcObject');
+  assert.equal(rules.videoStreamMode({ webkitSrcObject: null }), 'webkitSrcObject');
+  assert.equal(rules.videoStreamMode({ mozSrcObject: null }), 'mozSrcObject');
+  assert.equal(rules.videoStreamMode({}), '');
+  assert.equal(rules.videoStreamMode(null), '');
+  const none = {};
+  assert.equal(rules.setVideoStream(none, 's'), false);
+  const webkit = { webkitSrcObject: null };
+  assert.equal(rules.setVideoStream(webkit, 's'), true);
+  assert.equal(webkit.webkitSrcObject, 's');
+  const env = { RTCPeerConnection: { prototype: { ontrack: null, setRemoteDescription() {}, createAnswer() {}, setLocalDescription() {} } }, MediaStream: function () {} };
+  assert.equal(rules.rtcVideoCanUse(env, { createElement: () => ({ webkitSrcObject: null }) }), true);
+});
+
+test('沒有 MediaSource／WebRTC、沒有 PointerEvent 與其他新 API 時顯示清楚的錯誤訊息', () => {
+  const env = makeCompatEnv({ touch: true });
+  env.load();
+  const banners = env.byClass('banner');
+  assert.equal(banners.length, 1);
+  assert.ok(banners[0].classList.contains('bad'));
+  assert.equal(banners[0].textContent, env.text.compatNoDecoder);
+  assert.equal(env.find('a.btn').length, 0, '沒有 Array.prototype.at 時不顯示遙控器連結');
+  const poster = env.find('.poster')[0];
+  assert.ok(poster);
+  poster.click();
+  assert.deepEqual(env.alerts, [env.text.compatNoDecoder]);
+  assert.equal(env.sandbox.vipleCompat, undefined);
+});
+
+test('只有 WebRTC（webkitSrcObject、無 PointerEvent、無 AudioContext）走直連路徑', () => {
+  const env = makeCompatEnv({ rtc: true, videoStreamProp: 'webkitSrcObject', touch: true });
+  env.load();
+  const banners = env.byClass('banner');
+  assert.equal(banners[0].textContent, env.text.compatNote);
+  assert.ok(!banners[0].classList.contains('bad'));
+  env.find('.poster')[0].click();
+  assert.ok(env.sandbox.vipleCompat);
+  assert.equal(env.sandbox.vipleCompat.via, 'ws');
+  assert.ok(env.document.body.classList.contains('streaming'));
+  assert.equal(env.sockets.length, 1);
+  assert.equal(env.alerts.length, 0);
+  assert.ok(env.sandbox.location.origin);
+  const surface = env.find('.surface')[0];
+  assert.ok(surface._listeners.touchstart && surface._listeners.touchstart.length > 0);
+});
+
+test('MediaSource 只認小寫 codec 時仍走 MSE，來源設定 segments 模式', () => {
+  const env = makeCompatEnv({ mse: true, mseAcceptLower: true, initialSbMode: 'sequence', touch: true });
+  env.load();
+  const banners = env.byClass('banner');
+  assert.equal(banners[0].textContent, env.text.compatNote);
+  assert.ok(!banners[0].classList.contains('bad'));
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  assert.ok(ws && env.sandbox.vipleCompat);
+  ws.readyState = 1;
+  ws.onopen();
+  const start = ws.sent.map((s) => JSON.parse(s)).find((m) => m.t === 'start');
+  assert.ok(start);
+  assert.equal(start.transport, 'ws');
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeKeyPacket() });
+  assert.equal(env.mediaSources.length, 1);
+  assert.equal(env.sourceBuffers.length, 1);
+  assert.ok(env.mediaSources[0].addedTypes.includes('video/mp4; codecs="avc1.4d402a"'));
+  assert.equal(env.sourceBuffers[0].mode, 'segments');
+  assert.ok(env.sourceBuffers[0].appended.length >= 1);
+});
+
+test('addSourceBuffer 只收大寫 codec 時退回大寫字串', () => {
+  const env = makeCompatEnv({ mse: true, addCodecCase: 'upper', touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 30, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeKeyPacket() });
+  assert.equal(env.sourceBuffers.length, 1);
+  assert.deepEqual(env.mediaSources[0].addedTypes, ['video/mp4; codecs="avc1.4d402a"', 'video/mp4; codecs="avc1.4D402A"']);
+  assert.ok(env.sourceBuffers[0].appended.length >= 1);
+});
+
+test('MediaSource.isTypeSupported 丟例外時不吃掉載入流程', () => {
+  const env = makeCompatEnv({ mse: true, mseThrow: true, touch: true });
+  env.load();
+  const banner = env.byClass('banner')[0];
+  assert.equal(banner.textContent, env.text.compatNoDecoder);
+  assert.ok(banner.classList.contains('bad'));
+});
+
 console.log(`compat logic: ${done} tests passed`);
