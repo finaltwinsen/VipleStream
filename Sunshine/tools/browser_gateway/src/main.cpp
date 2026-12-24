@@ -11,6 +11,7 @@
 #include "http_server.h"
 #include "log.h"
 #include "moonlight_session.h"
+#include "timer_resolution.h"
 
 #include <boost/asio.hpp>
 #include <cstdio>
@@ -76,14 +77,22 @@ int main() {
     if (const auto a = boost::asio::ip::make_address(config->bind_address, ec); ec || !a.is_loopback()) {
       rtc.stun = {"stun.cloudflare.com:3478", "stun.l.google.com:19302"};
     }
-    controller_t controller {io, session, auth, rtc};
+    timer_resolution_t timer_resolution {[](bool wanted) {
+#ifdef _WIN32
+      // 佇列與計時都以毫秒算，預設的 15.6 ms 太粗；只在有場次時要求，場次結束就還
+      if (wanted) {
+        timeBeginPeriod(1);
+      } else {
+        timeEndPeriod(1);
+      }
+#else
+      (void)wanted;
+#endif
+    }};
+    controller_t controller {io, session, auth, rtc, &timer_resolution};
     http_server_t server {io, *config, auth, host, controller};
     server.start();
     log::print(log::info, "[http] listening on port {}, version {}", server.port(), config->version);
-
-#ifdef _WIN32
-    timeBeginPeriod(1);  // 佇列與計時都以毫秒算，預設的 15.6 ms 太粗
-#endif
 
     boost::asio::steady_timer leaving {io};
     bool quitting = false;

@@ -5,6 +5,7 @@
 
 #include "admission.h"
 #include "log.h"
+#include "timer_resolution.h"
 
 #include <algorithm>
 #include <boost/asio/post.hpp>
@@ -77,18 +78,21 @@ namespace gw {
     }
   }  // namespace
 
-  controller_t::controller_t(net::io_context &context, stream_backend_t &source, auth_t &devices, rtc_config_t rtc_settings):
+  controller_t::controller_t(net::io_context &context, stream_backend_t &source, auth_t &devices, rtc_config_t rtc_settings, timer_resolution_t *timer):
       io {context},
       backend {source},
       auth {devices},
       rtc_config {std::move(rtc_settings)},
       timer {context},
       inputs {source},
+      timer_resolution {timer},
       idle_since {now_ms()} {
     tick();
   }
 
-  controller_t::~controller_t() = default;
+  controller_t::~controller_t() {
+    release_timer();
+  }
 
   // ── 連線 ─────────────────────────────────────────────────────────────────
 
@@ -463,6 +467,7 @@ namespace gw {
     restart = false;
     cursor = cursor_e::unknown;
     state = state_e::starting;
+    hold_timer();
     running = want;
     const auto now = now_ms();
     rate.start(running.entry_kbps, running.adaptive, now, running.from_kbps);
@@ -566,6 +571,7 @@ namespace gw {
     state = state_e::idle;
     idle_since = now_ms();
     ++session;
+    release_timer();
     inputs.set_active(false);
     grace_until.reset();
     const auto now = now_ms();
@@ -1242,6 +1248,27 @@ namespace gw {
     }
     restart = false;
     stop_session(false);
+    release_timer();
     timer.cancel();
+  }
+
+  void controller_t::hold_timer() {
+    if (timer_held) {
+      return;
+    }
+    timer_held = true;
+    if (timer_resolution) {
+      timer_resolution->acquire();
+    }
+  }
+
+  void controller_t::release_timer() {
+    if (!timer_held) {
+      return;
+    }
+    timer_held = false;
+    if (timer_resolution) {
+      timer_resolution->release();
+    }
   }
 }  // namespace gw

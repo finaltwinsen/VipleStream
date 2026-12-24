@@ -21,13 +21,15 @@
 #include <string>
 
 namespace gw {
+  class timer_resolution_t;
+
   class controller_t {
   public:
     static constexpr uint64_t viewer_grace_ms = 20000;  ///< 換基地台、過隧道：這段時間內回來就接著看，不重開遊戲
     static constexpr uint64_t remote_grace_ms = 10000;  ///< 沒有場次時遙控器先等一下（換設定時場次會短暫消失）
     static constexpr size_t max_remotes = 4;
 
-    controller_t(boost::asio::io_context &io, stream_backend_t &backend, auth_t &auth, rtc_config_t rtc);
+    controller_t(boost::asio::io_context &io, stream_backend_t &backend, auth_t &auth, rtc_config_t rtc, timer_resolution_t *timer_resolution = nullptr);
     ~controller_t();
 
     /// address＝瀏覽器自己的位址（direct_address），不確定時是空的；network＝它從哪個網路來（client_source），不知道時是空的
@@ -165,6 +167,8 @@ namespace gw {
     void rtc_summary(uint64_t now);
     void rtc_tick(uint64_t now);
     bool ws_video_wanted() const;
+    void hold_timer();
+    void release_timer();
 
     void tick();
     void every_second(uint64_t now);
@@ -184,6 +188,8 @@ namespace gw {
     std::map<int, conn_t> conns;
     int next_id {1};
     bool closing {};
+    timer_resolution_t *timer_resolution {};
+    bool timer_held {};
 
     state_e state {state_e::idle};
     uint64_t idle_since {};
