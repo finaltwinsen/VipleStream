@@ -31,6 +31,8 @@ namespace gw {
     static constexpr size_t max_message = 256 * 1024;
     static constexpr size_t max_text = 64 * 1024;
     static constexpr uint64_t audio_limit_ms = 200;
+    /// 一位觀看者還沒送出的影像最多留這麼多：對方不收時不可以一直堆在閘道記憶體
+    static constexpr size_t max_video_bytes = 4 * 1024 * 1024;
 
     virtual ~ws_link_t() = default;
     virtual void start(ws_events_t events) = 0;
@@ -70,6 +72,7 @@ namespace gw {
     control_queue_t control;
     std::deque<item_t> audio;
     std::deque<item_t> video;
+    size_t video_bytes {};
     int video_kbps {-1};  ///< -1＝還沒設定
     size_t video_window {};
   };

@@ -116,6 +116,22 @@ int main() {
     CHECK(old.expired());
     CHECK(link.next_item(now_ms()).has_value() && !link.next_item(now_ms()).has_value());
   }
+  {  // 寫入卡住：影像佇列有位元組上限，留下最新的
+    stuck_link_t link;
+    constexpr size_t each = 256 * 1024;
+    for (int i = 0; i < 64; ++i) {
+      link.send_video(packet(each), false);
+    }
+    size_t total = 0;
+    int count = 0;
+    for (auto item = link.next_item(now_ms()); item; item = link.next_item(now_ms())) {
+      total += item->binary->size();
+      ++count;
+    }
+    CHECK(total <= ws_link_t::max_video_bytes);
+    CHECK(total >= ws_link_t::max_video_bytes - each);
+    CHECK(count > 0);
+  }
   {  // 讀的那邊先結束、還有寫入沒完成：連線與名額照樣要還
     pair_t p;
     p.open();

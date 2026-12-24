@@ -178,8 +178,15 @@ namespace gw {
     }
     if (key) {
       video.clear();
+      video_bytes = 0;
     }
+    video_bytes += packet->size();
     video.push_back({{}, std::move(packet), now_ms()});
+    // 寫入卡住時最舊的畫面已經過期，留著只會讓佇列長到吃光記憶體；丟最舊的，客戶端看到缺口會再要關鍵幀
+    while (video.size() > 1 && video_bytes > max_video_bytes) {
+      video_bytes -= video.front().binary->size();
+      video.pop_front();
+    }
     pump();
   }
 
@@ -235,6 +242,7 @@ namespace gw {
     }
     if (!video.empty()) {
       video_in_flight = video.front().queued;
+      video_bytes -= video.front().binary->size();
       return take(video);
     }
     return std::nullopt;
@@ -247,6 +255,7 @@ namespace gw {
     closing = true;
     audio.clear();
     video.clear();
+    video_bytes = 0;
     begin_close();
   }
 
