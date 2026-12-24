@@ -35,8 +35,9 @@
   12-24 離線重測發現主機狀態影響更大：重開機前（當晚驅動剛記過錯誤），遊戲吃滿時每張要多等 8～37 ms、REALTIME 偶爾停 0.1～0.7 秒；重開機後同樣參數不停頓、只等 0.3～0.6 ms，跑過十多場串流後再量也一樣。
   轉色改走 Vulkan 非同步佇列在 HIGH 下仍只等 0.4～0.7 ms，CUDA 在 HIGH 下 5060 要等 12.7 ms；但 REALTIME 的 CUDA 正常時已經夠快，先不改寫。
   2.1.199 起停頓降級時會自動記下開機多久與開機以來的顯示驅動錯誤（`[VIPLE-VR-GPU-STATE]`），一天內有錯誤就在 log 建議重開機。差：遇到一次後重開機、同一款再跑一場；確定有效再把提示放到主機的常駐圖示通知（`system_tray.cpp` 已有 `show_tray_balloon_owned`）。
-- **顯示卡吃滿時少排一幀** — 吃滿時從畫好到送出要排約 2 幀。在 `rt_xrWaitFrame` 等「兩張卡」第 k−2 幀的擷取 fence（不拿 `inst->m`、有上限）。
-  驗：client `echoAge p50` 34～37 → 約 27 ms 且幀率不降；算圖比例不可以因為顯示卡時間變短就升階。單顯卡同時做：`xrWaitFrame` 等「複製中＋等送出」不超過 1 份（被丟掉的幀沒有 fence，不能等 fence）。
+- **顯示卡吃滿時少排一幀** — 吃滿時從畫好到送出要排約 2 幀。單顯卡（runtime 自己擷取）的程式已在：host 的 `runtime.conf` 設 `wait_capture_fence=1`，`xrWaitFrame` 會等第 k−2 幀的擷取 fence，
+  最多一個週期、連續逾時 3 次就停用，預設關（規則在 `viple_xr_capture_wait.h`）。差：上頭盔開、關各一場，client `echoAge p50` 34～37 → 約 27 ms、幀率不降、算圖比例沒有因此升階，才改成預設開。
+  雙顯卡還沒接：擷取在 layer 裡做，要先讓 layer 匯出左右兩張卡的 fence 完成狀態。
 - **layer 的 CPU 成本（先量再決定）** — 等格子的迴圈在 Windows 會空轉（每幀 0.1 ms 以上才改）；draw 很多的遊戲每次 hook 約 15 ns；計算差異區域 0.16～0.68 ms，可以先用外接矩形。
 
 ### 主機（Sunshine）
