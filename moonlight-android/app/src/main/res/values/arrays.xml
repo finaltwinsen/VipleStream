@@ -136,17 +136,6 @@
         <item>left</item>
     </string-array>
 
-    <string-array name="fruc_quality_names">
-        <item>Quality — widest motion search, requires powerful GPU</item>
-        <item>Balanced — recommended</item>
-        <item>Performance — fastest, weaker motion tracking</item>
-    </string-array>
-    <string-array name="fruc_quality_values" translatable="false">
-        <item>0</item>
-        <item>1</item>
-        <item>2</item>
-    </string-array>
-
     <!-- VipleStream §Q: MP-QUIC scheduler picker -->
     <string-array name="mpquic_scheduler_names">
         <item>Auto (per stream type)</item>

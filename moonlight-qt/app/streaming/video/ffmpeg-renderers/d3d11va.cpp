@@ -3216,11 +3216,6 @@ int D3D11VARenderer::effectiveFrucRatio() const
     return m_EffectiveFrucRatio.load(std::memory_order_relaxed);
 }
 
-void D3D11VARenderer::setEffectiveFrucRatio(int ratio)
-{
-    m_EffectiveFrucRatio.store(ratio >= 3 ? 3 : 2, std::memory_order_relaxed);
-}
-
 const char* D3D11VARenderer::getFRUCBackendName() const
 {
     SDL_AtomicLock(&m_FrucPubLock);

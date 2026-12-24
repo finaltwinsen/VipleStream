@@ -7922,7 +7922,7 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                     const bool inCooldown = sinceDowngradeMs < s_CooldownMs
                                             && m_FramesBelowIdleThreshold < 600;
                     // 門檻一律以三倍時的主機幀率為準：降級後主機改送 1/2，m_StreamFps 會跟著變
-                    const int streamFps = (FlatMv::tripleHostFps() > 0 && m_TripleBaseFps > 0)
+                    const int streamFps = (m_TripleMode && m_TripleBaseFps > 0)
                         ? m_TripleBaseFps : m_StreamFps.load(std::memory_order_relaxed);
                     const FrucSrvTriple::DowngradeAction act = FrucSrvTriple::evaluateDowngrade(
                         meanWarpMs, streamFps, currentlyDowngraded, inCooldown,

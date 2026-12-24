@@ -41,7 +41,6 @@ public:
     virtual bool lastFrameHadFRUCInterp() const override;
     virtual int lastFrameInterpolatedCount() const override;  // §FRUC-SRV-3X：三倍每真幀補 2 張
     virtual int effectiveFrucRatio() const override;          // §FRUC-SRV-3X：2x／3x 給浮層與 log 用
-    virtual void setEffectiveFrucRatio(int ratio) override;
     virtual const char* getFRUCBackendName() const override;
     // §UPSCALE-2D／§UPSCALE-AUTO：效能浮層顯示目前放大方式與量到的成本。
     virtual const char* getUpscalerName() const override;
