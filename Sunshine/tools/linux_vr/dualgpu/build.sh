@@ -17,10 +17,16 @@ mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 # 產生的包裝每次都重產（一定要和產生器、和這台的 Vulkan 標頭一致；曾有一次 ASan 版用到舊的，兩條執行緒同時錄同一條
 # command buffer）。放在輸出目錄，原始碼目錄不放產生的檔（引號 include 會先找原始碼目錄）
+# §LINUX-PORTABLE：系統標頭太舊時（Ubuntu 22.04）用 VIPLE_VULKAN_HEADERS（底下有 include/ 與 registry/）那一份；產生與編譯要同一份
+INC=(-I"$OUT/gen")
+if [[ -n "${VIPLE_VULKAN_HEADERS:-}" ]]; then
+  export VK_XML="$VIPLE_VULKAN_HEADERS/registry/vk.xml" VK_CORE_H="$VIPLE_VULKAN_HEADERS/include/vulkan/vulkan_core.h"
+  INC+=(-I"$VIPLE_VULKAN_HEADERS/include")
+fi
 bash "$HERE/gen/gen_all.sh" "$OUT/gen"
 # -z nodelete：layer 也有背景執行緒（寫 log、第二張卡的錄製），Vulkan loader 卸載 layer 後不可讓它們跑到已卸載的程式碼
 g++ -std=c++20 -O2 -g -fPIC -shared -ftls-model=initial-exec -fvisibility=hidden -pthread -Wall -Wno-missing-field-initializers -Wno-unused-parameter \
-  -I"$OUT/gen" -o "$OUT/libVkLayer_viple_dualgpu.so" "$HERE/viple_layer.cpp" -ldl -pthread -Wl,-z,nodelete
+  "${INC[@]}" -o "$OUT/libVkLayer_viple_dualgpu.so" "$HERE/viple_layer.cpp" -ldl -pthread -Wl,-z,nodelete
 cat > "$OUT/VkLayer_viple_dualgpu.json" <<JSON
 {
   "file_format_version": "1.0.0",

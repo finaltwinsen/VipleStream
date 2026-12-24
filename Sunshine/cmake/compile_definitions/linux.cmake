@@ -221,7 +221,7 @@ if(NOT FREEBSD)
     # VR 場次開始時 server 再部署到使用者家目錄（src/platform/linux/vr_linux_guard.h）。缺建置工具就跳過並警告：
     # 少了這些檔，server 照常運作，只是 Steam 開的遊戲接不上 VR 場次。
     set(VIPLE_VR_PKG_DIR "${CMAKE_BINARY_DIR}/vr")
-    find_program(VIPLE_VR_GLSLC NAMES glslc)
+    find_program(VIPLE_VR_GLSLC NAMES glslc glslangValidator)  # 只有 glslangValidator 時 runtime/build.sh 會改用它
     find_program(VIPLE_VR_PYTHON3 NAMES python3)
     find_program(VIPLE_VR_BASH NAMES bash)
     find_path(VIPLE_VR_OPENXR_INC NAMES openxr/openxr.h)

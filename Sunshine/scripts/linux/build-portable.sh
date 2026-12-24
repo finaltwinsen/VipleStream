@@ -28,6 +28,8 @@ CURL_VERSION="8.11.1"
 CURL_SHA256="c7ca7db48b0909743eaef34250da02c19bc61d4f1dcedd6603f109409536ab56"
 NODE_VERSION="22.14.0"
 NODE_SHA256="69b09dba5c8dcb05c4e4273a4340db1005abeafe3927efda2bc5b249e80437ec"
+LLVM_KEY_FPR="6084F3CF814B57C1CF12EFD515CF4D18AF4F7421"
+OPENXR_COMMIT="858912260ca616f4c23f7fb61c89228c353eb124"  # OpenXR-SDK release-1.1.47（跟 release 容器同版）
 CMAKE_VERSION="3.30.1"
 CMAKE_SHA256="ac31f077ef3378641fa25a3cb980d21b2f083982d3149a8f2eb9154f2b53696b"
 
@@ -201,6 +203,8 @@ ensure_toolchain() {
       libssl-dev \
       libsystemd-dev \
       libtool \
+      meson \
+      nasm \
       libudev-dev \
       libva-dev \
       libvulkan-dev \
@@ -230,6 +234,16 @@ ensure_toolchain() {
       apt-get update
       apt_install gcc-14 g++-14
     fi
+  fi
+  if [[ "$SKIP_DEPS" -eq 0 ]] && ! command -v clang-18 >/dev/null 2>&1; then
+    # VR 的 NVIDIA 轉換程式（PTX 7.8）要 LLVM 16 以上，22.04 自己只到 15。金鑰先核對指紋再用。
+    info "installing clang-18 from apt.llvm.org"
+    curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /tmp/llvm.asc
+    [[ "$(gpg --show-keys --with-colons /tmp/llvm.asc | awk -F: '/^fpr/ {print $10; exit}')" == "$LLVM_KEY_FPR" ]] || die "unexpected apt.llvm.org key"
+    gpg --dearmor < /tmp/llvm.asc > /usr/share/keyrings/llvm.gpg
+    echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" > /etc/apt/sources.list.d/llvm.list
+    apt-get update
+    apt_install clang-18
   fi
   command -v gcc-14 >/dev/null 2>&1 || die "gcc-14 is not installed"
   command -v g++-14 >/dev/null 2>&1 || die "g++-14 is not installed"
@@ -372,6 +386,27 @@ build_static_curl() {
   info "installed static curl: ${libs}"
 }
 
+# 影片轉檔用的 viple-ffmpeg；cmake 從 <build>/media_ffmpeg 裝進包裡
+build_media_ffmpeg() {
+  info "building viple-ffmpeg"
+  run_limited bash "$SOURCE/tools/media_ffmpeg/build_viple_ffmpeg.sh" --out "$BUILD_DIR/media_ffmpeg" --work /root/media_ffmpeg_cache --jobs "$JOBS"
+}
+
+# VR 元件要的新標頭：Vulkan 用 build-deps 子模組那份，OpenXR 照固定的 commit 抓
+prepare_vr_headers() {
+  local xr="${DEPS_PREFIX}/openxr-sdk"
+  export VIPLE_VULKAN_HEADERS="$SOURCE/third-party/build-deps/third-party/FFmpeg/Vulkan-Headers"
+  export VIPLE_OPENXR_HEADERS="$xr/include"
+  [[ -f "$VIPLE_VULKAN_HEADERS/registry/vk.xml" ]] || die "build-deps submodule is missing Vulkan-Headers"
+  if [[ "$(git -C "$xr" rev-parse HEAD 2>/dev/null || true)" != "$OPENXR_COMMIT" ]]; then
+    rm -rf -- "$xr"
+    git init -q "$xr"
+    git -C "$xr" fetch -q --depth 1 https://github.com/KhronosGroup/OpenXR-SDK.git "$OPENXR_COMMIT"
+    git -C "$xr" checkout -q --detach FETCH_HEAD
+  fi
+  [[ -f "$VIPLE_OPENXR_HEADERS/openxr/openxr.h" ]] || die "OpenXR headers are missing"
+}
+
 configure_and_build() {
   local stage="${BUILD_DIR}/stage/viplestream-server"
   mkdir -p -- "$BUILD_DIR"
@@ -397,6 +432,9 @@ configure_and_build() {
     -DCMAKE_CXX_FLAGS=-march=x86-64
     -DSUNSHINE_BUILD_PORTABLE=ON
     -DSUNSHINE_ENABLE_CUDA=OFF
+    -DVIPLE_VR_CLANG=/usr/bin/clang-18
+    -DVIPLE_VR_OPENXR_INC="$VIPLE_OPENXR_HEADERS"
+    -DVIPLE_VR_VKXML="$VIPLE_VULKAN_HEADERS/registry/vk.xml"
     -DBUILD_TESTS=OFF
     -DBUILD_DOCS=OFF
     -DCMAKE_SKIP_RPATH=ON
@@ -422,6 +460,11 @@ configure_and_build() {
   rm -rf -- "$stage"
   cmake --install "$BUILD_DIR"
   [[ -f "$stage/bin/viplestream-server" ]] || die "installed binary is missing"
+  # 少了工具時 cmake 只警告、照樣裝完：這裡擋下來，不要默默出一個沒有 VR 或不能轉檔的包
+  local part
+  for part in libviple_openxr.so libVkLayer_viple_dualgpu.so vr_bgra_to_nv12.ptx viple-ffmpeg; do
+    [[ -n "$(find "$stage" -name "$part" -type f -print -quit)" ]] || die "$part is missing from the package"
+  done
   [[ -f "$stage/install.sh" ]] || die "install.sh was not installed (packaging/linux/portable/install.sh)"
   [[ -f "$stage/layout-common.sh" ]] || die "layout-common.sh was not installed"
   mkdir -p -- "$stage/lib"
@@ -525,5 +568,7 @@ ensure_toolchain
 ensure_cmake
 ensure_node
 build_static_curl
+build_media_ffmpeg
+prepare_vr_headers
 configure_and_build
 info "BUILD_PORTABLE_DONE rc=0"

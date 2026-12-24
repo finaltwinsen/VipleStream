@@ -36,6 +36,28 @@
 #include <cstring>
 #include <string>
 
+// §LINUX-PORTABLE：Ubuntu 22.04 的核心標頭（5.15）沒有這些；執行時由核心決定支不支援（不支援就退回整塊比對），
+// 編譯只需要定義。數值與結構照 Linux 6.7 的 linux/userfaultfd.h、linux/fs.h（使用者空間介面，不會變）。
+#ifndef UFFD_FEATURE_WP_UNPOPULATED
+  #define UFFD_FEATURE_WP_UNPOPULATED (1 << 13)
+#endif
+#ifndef UFFD_FEATURE_WP_ASYNC
+  #define UFFD_FEATURE_WP_ASYNC (1 << 15)
+#endif
+#ifndef PAGEMAP_SCAN
+struct page_region {
+  __u64 start, end, categories;
+};
+struct pm_scan_arg {
+  __u64 size, flags, start, end, walk_end, vec, vec_len, max_pages;
+  __u64 category_inverted, category_mask, category_anyof_mask, return_mask;
+};
+  #define PAGEMAP_SCAN _IOWR('f', 16, struct pm_scan_arg)
+  #define PAGE_IS_WRITTEN (1 << 1)
+  #define PM_SCAN_WP_MATCHING (1 << 0)
+  #define PM_SCAN_CHECK_WPASYNC (1 << 1)
+#endif
+
 #define VIPLE_LAYER_EXPORT __attribute__((visibility("default")))
 
 namespace vos {
