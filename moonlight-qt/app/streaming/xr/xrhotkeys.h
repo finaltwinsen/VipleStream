@@ -273,11 +273,6 @@ public:
         }
         return false;
     }
-    // §XR-LOOP-WAIT：沒有新輸入也要切換的下一個期限（ms；0＝不用等）——主迴圈要睡到這個時刻才會及時換工具
-    uint32_t nextChangeMs() const
-    {
-        return m_Have && m_Candidate != m_Current ? m_CandidateSinceMs + kHoldMs : 0u;
-    }
     bool have() const { return m_Have; }
     Kind current() const { return m_Current; }
     void force(Kind k) { m_Have = true; m_Current = k; m_Candidate = k; }
