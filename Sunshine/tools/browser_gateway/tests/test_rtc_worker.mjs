@@ -366,6 +366,30 @@ await test('a new track replaces the old one', async () => {
   v.dispose();
 });
 
+await test('closing and disposing release stale state and timers', () => {
+  const { rtc } = rtcWith('worker');
+  for (let i = 0; i < 100; i++) rtc.ice({ c: `candidate:${i} 1 udp 1 127.0.0.1 1 typ host`, mid: '0' });
+  assert.equal(rtc.pending.length, 64);
+  const id = setInterval(() => {}, 100);
+  rtc.timer = id;
+  rtc.prev = { id: 'old' };
+  rtc.close();
+  assert.equal(rtc.prev, null);
+  assert.equal(rtc.timer, 0);
+  assert.ok(!timers.some((t) => t.id === id));
+  assert.equal(rtc.pending.length, 0);
+
+  const { v } = pipe();
+  v.source = 'rtc';
+  v.setHidden(true);
+  v.setHidden(false);
+  const wake = v.wakeTimer;
+  assert.ok(wake);
+  v.dispose();
+  assert.equal(v.wakeTimer, 0);
+  assert.ok(!timers.some((t) => t.id === wake));
+});
+
 // ── 切到背景再回來 ──
 await test('decoder errors in the background do not change the decoder, and the picture comes back', async () => {
   const { v, got } = pipe();

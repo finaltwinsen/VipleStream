@@ -210,6 +210,7 @@ export class VideoPipe {
     this.rtcTrack = null;
     this.hidden = false;
     this.asleep = false; // 在背景時解碼器被系統收掉，等回到前景再開
+    this.wakeTimer = 0;
     this.lostTold = false;
     this.size = 0;
     this.arrival = new Map();
@@ -277,6 +278,8 @@ export class VideoPipe {
 
   dispose() {
     clearInterval(this.timer);
+    clearTimeout(this.wakeTimer);
+    this.wakeTimer = 0;
     this.endTrack();
     this.generation++;
     this.reader?.cancel().catch(() => {});
@@ -302,7 +305,9 @@ export class VideoPipe {
     }
     // WebRTC 的解碼器是瀏覽器自己的。多半會自己接著解；沒有的話它要一張關鍵幀
     const seen = this.count.decoded;
-    setTimeout(() => {
+    clearTimeout(this.wakeTimer);
+    this.wakeTimer = setTimeout(() => {
+      this.wakeTimer = 0;
       if (!this.hidden && this.source === 'rtc' && this.count.decoded === seen) this.#wakeKey();
     }, WAKE_KEY_MS);
   }

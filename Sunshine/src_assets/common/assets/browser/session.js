@@ -134,6 +134,7 @@ export class Session {
     this.rtcReady = settings.transport === 'rtc';
     this.early = []; // 第一張畫面出來前收到的 offer 與 ice
     this.earlyTimer = 0;
+    this.capsTimer = 0;
     this.info = { video: null, server: {}, local: {}, rtc: null };
     this.closed = false;
     this.linkState = 'none';
@@ -220,7 +221,11 @@ export class Session {
     if (rtcMode(self, { track: true }) === 'worker' && !this.caps) {
       this.caps = await new Promise((ok) => {
         this.gotCaps = ok;
-        setTimeout(() => ok({ track: false }), CAPS_WAIT_MS);
+        clearTimeout(this.capsTimer);
+        this.capsTimer = setTimeout(() => {
+          this.capsTimer = 0;
+          ok({ track: false });
+        }, CAPS_WAIT_MS);
       });
     }
     return (this.rtc.mode = rtcMode(self, this.caps));
@@ -555,6 +560,8 @@ export class Session {
       case 'caps':
         this.workerUp = true;
         this.caps = d.caps;
+        clearTimeout(this.capsTimer);
+        this.capsTimer = 0;
         this.gotCaps?.(d.caps);
         break;
       case 'trackFail': this.rtc.trackFailed(d.id, d.why); break;
@@ -738,7 +745,10 @@ export class Session {
     this.trace.end();
     clearTimeout(this.workerTimer);
     clearTimeout(this.earlyTimer);
+    clearTimeout(this.capsTimer);
     clearTimeout(this.pictureTimer);
+    this.capsTimer = 0;
+    this.early.length = 0;
     this.dropTyping();
     this.rtc.close();
     this.#release();
@@ -747,6 +757,7 @@ export class Session {
     this.worker = null;
     if (w) {
       w.onmessage = null;
+      w.onerror = null;
       w.postMessage({ k: 'bye', quit });
       setTimeout(() => w.terminate(), 1500);
     }

@@ -303,7 +303,7 @@ export class Rtc {
     this.#kind('host', m.c);
     const c = { candidate: m.c, sdpMid: m.mid ?? '0' };
     if (this.pc && this.pc.remoteDescription) this.pc.addIceCandidate(c).catch(() => {});
-    else this.pending.push(c);
+    else if (this.pending.length < 64) this.pending.push(c);
   }
 
   get connected() {
@@ -357,7 +357,9 @@ export class Rtc {
 
   close() {
     clearInterval(this.timer);
+    this.timer = 0;
     this.frameWatch.reset();
+    this.prev = null; // 上一條連線的 getStats 結果不留著
     const pc = this.pc;
     this.pc = this.input = this.move = null;
     this.videoMotion = false;
