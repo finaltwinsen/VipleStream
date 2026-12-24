@@ -931,7 +931,8 @@ namespace platf::flat_mv_vk {
             mean_resid = static_cast<float>(sum / static_cast<double>(n));
             low_ratio = static_cast<float>(low) / static_cast<float>(n);
           }
-          const float mean_speed = static_cast<float>(speed / static_cast<double>(std::max(1, gw * gh * 2)));
+          // speed 累計的是量化值；半格時一單位是 0.5 像素，門檻（每張幾像素）要換回像素才不會變嚴
+          const float mean_speed = static_cast<float>(speed / static_cast<double>(std::max(1, gw * gh * 2))) * (static_cast<float>(h.step_q3) / 8.0f);
           const float tdelta = flat_mv_wire::temporal_delta(qx.data(), qy.data(), gw, gh, prev_qx.data(), prev_qy.data(), prev_gw, prev_gh);
           if (flat_mv_wire::low_confidence(mean_resid, low_ratio, mean_speed, tdelta)) {
             h.flags |= flat_mv_wire::k_flag_low_confidence;

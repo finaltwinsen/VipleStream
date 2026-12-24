@@ -721,7 +721,8 @@ namespace platf::dxgi {
             }
           }
         }
-        const float mean_speed = (float) (speed / (double) std::max(1, gw_ * gh_ * 2));
+        // speed 累計的是量化值；半格時一單位是 0.5 像素，門檻（每張幾像素）要換回像素才不會變嚴
+        const float mean_speed = (float) (speed / (double) std::max(1, gw_ * gh_ * 2)) * (static_cast<float>(h.step_q3) / 8.0f);
         const float tdelta = flat_mv_wire::temporal_delta(qx_.data(), qy_.data(), gw_, gh_,
                                                           prev_qx_.data(), prev_qy_.data(), prev_gw_, prev_gh_);
         if (flat_mv_wire::low_confidence(mean_resid, low_ratio, mean_speed, tdelta)) {
