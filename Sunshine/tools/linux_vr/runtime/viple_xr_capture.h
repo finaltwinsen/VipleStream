@@ -27,6 +27,7 @@
 #include "../common/viple_xr_quads.h"
 #include "viple_xr_capture_link.h"
 #include "viple_xr_capture_slots.h"
+#include "viple_xr_capture_wait.h"
 #include "viple_xr_log.h"
 #include "viple_xr_platform.h"
 #include "viple_xr_proto.h"
@@ -83,6 +84,7 @@ namespace viple_xr {
   class Capture {
   public:
     void init(VkInstance, VkPhysicalDevice phys, VkDevice dev, uint32_t queue_family, VkQueue queue) {
+      wait_.reset();
       phys_ = phys;
       dev_ = dev;
       queue_ = queue;
@@ -128,6 +130,7 @@ namespace viple_xr {
         {
           std::lock_guard lk(m_);
           stop_ = true;
+          wait_.cancel_all_pending();
         }
         cv_.notify_all();
         worker_.join();
@@ -168,6 +171,7 @@ namespace viple_xr {
 
     // swapchain 影像要被銷毀之前呼叫（丟掉為它建的 view）
     void forget_image(VkImage image) {
+      cancel_wait();  // §VR-CAP-WAIT：swapchain 重建不可以讓 xrWaitFrame 卡在舊的 fence
       auto it = views_.find(image);
       if (it == views_.end()) return;
       wait_idle();
@@ -184,8 +188,14 @@ namespace viple_xr {
     uint64_t last_tick() const { return tick_; }
 
     // 呼叫時 wineopenxr 已鎖住 DXVK 的送出佇列，可以直接用遊戲的 VkQueue
-    void on_end_frame(const EyeSource eyes[2], const std::vector<QuadDraw> &quads_in, int64_t display_time_ns) {
+    // frame_id＝遊戲的 xrEndFrame 序號（§VR-CAP-WAIT 以它對第 k−2 幀）；frame_wait_ns＝這一幀在 xrWaitFrame 等的時間。
+    void on_end_frame(const EyeSource eyes[2], const std::vector<QuadDraw> &quads_in, int64_t display_time_ns, uint64_t frame_id = 0, int64_t frame_wait_ns = 0) {
       tick_++;
+      if (frame_id != 0 && wait_tracking_.load(std::memory_order_relaxed)) {
+        // 先當這一幀被丟掉（沒有 fence）；真的送出複製才在下面改成有待等的 fence。
+        std::lock_guard lk(m_);
+        wait_.note_dropped(frame_id);
+      }
       if (!enabled_ || !eyes[0].image || !eyes[1].image) return;
       // §RECT-FLIP（2026-12-16）：負的寬或高＝這個方向要翻轉（OpenComposite、xrizer 用它表示上下顛倒的貼圖；The Forest、Tilt Brush）。
       // 尺寸取絕對值；翻轉靠 blit 的起訖座標對調，所以這種幀一定走 blit
@@ -256,6 +266,11 @@ namespace viple_xr {
           scale_win_++;
         } else {
           scaling_ = false;
+          if (had_ring && wait_tracking_.load(std::memory_order_relaxed)) {
+            // §VR-CAP-WAIT：舊環的等待一律取消，重建不可以卡住 xrWaitFrame（不是逾時）。
+            wait_.cancel_all_pending();
+            cv_.notify_all();
+          }
           lk.unlock();
           if (had_ring) {
             wait_idle();
@@ -477,9 +492,77 @@ namespace viple_xr {
         note("[VIPLE-XR-CAP] vkQueueSubmit 失敗");
         return;
       }
-      pending_.push_back({tick_, (uint32_t) slot, epoch_, conn_gen_, t_submit, display_time_ns});
+      if (frame_id != 0 && wait_tracking_.load(std::memory_order_relaxed)) wait_.note_submitted(frame_id, 1);
+      // §VR-RSCALE-RT：server 用 t_ready − t_submit 量顯示卡時間；把這一幀的等待時間往前放，避免佇列變淺被當成變閒。
+      const int64_t reported_submit = capture_wait_adjusted_submit_ns(t_submit, frame_wait_ns);
+      pending_.push_back({tick_, (uint32_t) slot, epoch_, conn_gen_, reported_submit, display_time_ns, frame_id});
       lk.unlock();
       cv_.notify_all();
+    }
+
+    /// 開啟／關閉這一場的等待追蹤（runtime.conf 的 wait_capture_fence）。關閉時 on_end_frame／worker 不碰 wait_。
+    void set_wait_enabled(bool on) {
+      const bool was = wait_tracking_.exchange(on, std::memory_order_relaxed);
+      if (on || !was) {
+        return;
+      }
+      std::lock_guard lk(m_);
+      wait_.cancel_all_pending();
+      cv_.notify_all();
+    }
+
+    /// §VR-CAP-WAIT：等 frame_k−2 幀的擷取 fence（單卡一個 fence），最多 period_ns。
+    /// 呼叫端不可持有 inst->m；這裡只在 m_ 下查狀態，等待時放掉 m_ 睡在 cv_ 上。
+    /// 回傳實際等了幾 ns（0＝不用等）。期限到、被取消、場次結束或錯誤都不會卡住遊戲。
+    int64_t wait_frame_fence(uint64_t frame_k, int64_t period_ns) {
+      std::unique_lock lk(m_);
+      const int64_t start = mono();
+      const CaptureWaitDecision d = wait_.decide(frame_k, CaptureWaitMode::Single, start, period_ns);
+      if (!d.wait) {
+        return 0;
+      }
+      const bool was_disabled = wait_.session_disabled();
+      for (;;) {
+        const int64_t now = mono();
+        if (wait_.frame_done(d.frame)) {
+          wait_.note_result(d.frame, CaptureWaitResult::Done, now - start);
+          return now - start;
+        }
+        if (stop_ || !wait_.frame_waitable(d.frame)) {
+          wait_.note_result(d.frame, CaptureWaitResult::Cancelled, now - start);
+          return now - start;  // 取消不是逾時；真的有等到時間照樣算，遊戲沒有被卡住
+        }
+        if (now >= d.deadline_ns) {
+          wait_.note_result(d.frame, CaptureWaitResult::Timeout, now - start);
+          if (!was_disabled && wait_.session_disabled()) {
+            char buf[160];
+            snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 擷取等待連續逾時 %d 次，這一場停用等待", kCaptureWaitMaxTimeouts);
+            note(buf);
+          }
+          return now - start;
+        }
+        cv_.wait_for(lk, std::chrono::nanoseconds(d.deadline_ns - now));
+      }
+    }
+
+    /// 場次結束、離開、swapchain 重建、錯誤：叫醒正在等的 xrWaitFrame（不是逾時，不停用整場）。
+    void cancel_wait() {
+      if (!wait_tracking_.load(std::memory_order_relaxed)) {
+        return;
+      }
+      std::lock_guard lk(m_);
+      wait_.cancel_all_pending();
+      cv_.notify_all();
+    }
+
+    /// 定期統計行的等待欄位（取走本視窗樣本）：等了幾次、p50／p95 毫秒、逾時次數、是否停用。
+    std::string wait_stats() {
+      std::lock_guard lk(m_);
+      const CaptureWaitWindow w = wait_.take_window();
+      char buf[192];
+      snprintf(buf, sizeof(buf), "wait=%llu p50=%.2fms p95=%.2fms timeout=%llu wait_off=%d", (unsigned long long) w.waited,
+        (double) w.p50_ns / 1e6, (double) w.p95_ns / 1e6, (unsigned long long) w.timeouts, w.disabled ? 1 : 0);
+      return buf;
     }
 
     std::string stats() {
@@ -496,6 +579,7 @@ namespace viple_xr {
       uint32_t slot, epoch;
       uint32_t conn;  ///< §REVIEW-1214 U065#2b：提交時的連線世代
       int64_t t_submit, display_time;
+      uint64_t frame_id;
     };
 
     static int64_t mono() {
@@ -986,6 +1070,10 @@ namespace viple_xr {
         const VkResult r = vkWaitForFences(dev_, 1, &fence_[p.slot], VK_TRUE, 2000000000ull);
         const int64_t t_ready = mono();
         lk.lock();
+        if (r == VK_SUCCESS && p.frame_id != 0 && wait_tracking_.load(std::memory_order_relaxed)) {
+          wait_.note_fence_done(p.frame_id, 1);
+          cv_.notify_all();  // 叫醒 xrWaitFrame 的等待（§VR-CAP-WAIT）
+        }
         // §REVIEW-1213 U065#2：逾時不是失敗。複製排在遊戲的佇列上，DXVK／驅動編 pipeline 時可以超過 2 秒；
         // 這時 command buffer 仍是 pending、fence 還沒 signal，若把 slot 改 FREE，下一個 xrEndFrame 會
         // vkResetCommandBuffer／vkResetFences（規範禁止），並和還在跑的複製寫同一張環影像。
@@ -1002,6 +1090,10 @@ namespace viple_xr {
         }
         if (act == CopyDone::Disable) {
           // 裝置遺失等錯誤：不可 reset 這份 command buffer，slot 維持 COPYING 不再使用（之後的幀照 dropped 計）。
+          if (wait_tracking_.load(std::memory_order_relaxed)) {
+            wait_.cancel_all_pending();  // §VR-CAP-WAIT：fence 等出錯不可以讓 xrWaitFrame 卡住
+            cv_.notify_all();
+          }
           char buf[128];
           snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 等複製完成失敗（VkResult=%d），停用 slot %u", (int) r, (unsigned) p.slot);
           note(buf);
@@ -1092,6 +1184,8 @@ namespace viple_xr {
     bool quad_objects_ok_ = false, quad_ok_ = false;
     uint64_t quads_drawn_ = 0, quads_failed_ = 0;
 
+    CaptureWaitPolicy wait_;  ///< §VR-CAP-WAIT：第 k−2 幀的擷取 fence 等待決策與統計（m_ 保護）
+    std::atomic<bool> wait_tracking_ {false};  ///< 關閉時 on_end_frame／worker 不多碰 wait_，行為與原本相同
     std::mutex name_m_;
     std::string abstract_name_;
     bool abstract_logged_ = false;

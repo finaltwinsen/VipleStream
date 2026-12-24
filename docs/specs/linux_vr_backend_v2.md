@@ -715,6 +715,30 @@ struct DisplayTimePoseEntry {
 **單元測試**：`Sunshine/tests/linux_vr/test_ipc.cpp`（編解碼、版本不符兩個方向、uid 核對、fd 數與 mask 不符、Hello 逾時、名稱被佔、
 memfd 封印與跨行程同一塊記憶體、abstract 擷取、擷取轉接、runtime 端全域連線、server 收掉後 runtime 放棄舊連線）。
 
+### 3.7 §VR-CAP-WAIT：顯示卡吃滿時 `xrWaitFrame` 少排一幀（2026-12-24）
+
+**為什麼**：遊戲吃滿顯示卡時，runtime 在 `xrEndFrame` 排的擷取複製會排在遊戲佇列後面，從畫好到送出約多排 2 幀，畫面多晚一格。
+
+- **設定**：`$XDG_RUNTIME_DIR/viple-vr/runtime.conf`（Windows 是 `%LOCALAPPDATA%\VipleStream\viple-vr\runtime.conf`）新增
+  `wait_capture_fence=0|1`，讀法與其他鍵相同（不經環境變數）；預設 0，關閉時 `xrWaitFrame`／`xrEndFrame` 的行為、Vulkan 指令與 socket
+  訊息和原本相同。`FrameMsg`、`Session` 版面都沒有改，新舊 runtime／server 可混搭。
+- **做什麼**：開啟且由 runtime 自己擷取時，`xrWaitFrame` 在原本的節拍睡眠之後、回傳之前，等第 k−2 幀（以 `xrEndFrame` 序號對齊）
+  的擷取 fence 完成；最多等到這一格的週期（不超過一格）。等待不持有 `inst->m`，只在 Capture 自己的 `m_` 下查狀態、睡在條件變數上。
+  被丟掉的幀（沒有送出複製、沒有 fence）與沒有紀錄的幀都不等，也不拿別的幀頂替。
+- **單卡／雙卡**：單卡（runtime 擷取）一個 fence；只有「複製中＋等送出」超過一份時才等，等完最多剩一份。
+  純邏輯 `tools/linux_vr/runtime/viple_xr_capture_wait.h` 也支援兩張卡每幀兩個 fence（左、右各一，兩張都要完成；只有一眼的殘幀當成被丟掉）。
+  但一卡一眼由 `libVkLayer_viple_dualgpu.so` 自己擷取時，它的 fence 在 layer 內、沒有對 runtime 的查詢介面，因此
+  `layer_capture=1` 的場次這一版不啟用等待（log 會寫 `wait inactive this session`）；要等兩張卡需 layer 另外提供每幀完成資訊。
+- **什麼時候不等**：場次結束、`xrRequestExitSession`、swapchain 銷毀／擷取環重建、`vkWaitForFences` 錯誤都會取消正在等的
+  `xrWaitFrame`（不算逾時）；連續逾時 3 次就自動停用這一場的等待，下一場才重新啟用。等待期間仍受一個週期上限保護，不會卡住遊戲。
+- **自動算圖比例**：server 的 §VR-RSCALE-RT 用 `FrameMsg.t_ready_ns − t_submit_ns` 當顯示卡時間；等待讓佇列變淺會使這個差變小、
+  被誤判成顯示卡變閒而升階。runtime 把這一幀的等待時間分開記著，回報時從 `t_submit_ns` 往前扣（不改欄位、仍是實際時刻），
+  server 看到的是「等待＋複製」的完整成本。
+- **統計**：既有的週期統計行（目前每 5 秒一行，server 端另有 10 秒一行）在 `period=…ms` 後加上
+  `wait=<次數> p50=<毫秒>ms p95=<毫秒>ms timeout=<次數> wait_off=<0|1>`；p50／p95 是這個視窗內每次等待實際經過的時間（最近秩）。
+- **單元測試**：`Sunshine/tests/unit/test_vr_xr_capture_wait.cpp`（正常、掉幀、期限與逾時、連續逾時停用與新場次恢復、
+  單卡與雙卡、統計百分位、`t_submit` 調整）。
+
 ---
 
 ## 4. 第四軌：重新編排之「無人優先（Unattended-First）」分期計畫與通過標準

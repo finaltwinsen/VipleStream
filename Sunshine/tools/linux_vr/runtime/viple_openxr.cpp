@@ -25,6 +25,8 @@
 //   蓋章的 tick 改用 eye_state 的 frame_tick，layer 送出的幀也帶同一個值）
 //   stall_log（1＝停頓診斷：遊戲交完一幀後超過 20／60／200／500／900 ms 沒有交下一幀時，印出交幀的那條執行緒停在哪個
 //   系統呼叫、哪個模組，以及行程裡還在跑的執行緒；「hitch」行（兩次 xrEndFrame 相隔超過 1.6 個週期）不必開這個就有）
+//   wait_capture_fence（1＝§VR-CAP-WAIT：xrWaitFrame 等第 k−2 幀的擷取 fence 完成才放行，最多等一個週期，連續逾時 3 次
+//   這一場自動停用；只作用在 runtime 自己擷取的場次，一卡一眼由 layer 擷取時沒有 fence 可等。預設 0＝完全照原本）
 //
 // §VR-XR-PORT（2026-12-08，異色瞳 Windows 化 W2）同一份原始碼也建 Windows 的 viple_openxr.dll（build_win.sh）：
 //   - 平台相依的部分（時鐘、睡眠、路徑式退路的目錄與共享檔、log 輸出、停頓診斷、匯出修飾）在 viple_xr_platform*.h；
@@ -160,6 +162,7 @@ namespace {
     bool input_log = false;
     bool layer_capture = false;
     bool stall_log = false;
+    bool wait_capture_fence = false;  // §VR-CAP-WAIT：xrWaitFrame 等第 k−2 幀的擷取 fence（預設關）
     // §VR-IPC：server 下發的（ipc=false 時都沒有意義）
     bool ipc = false;
     uint32_t ipc_generation = 0;
@@ -193,6 +196,7 @@ namespace {
       else if (k == "input_log") c.input_log = v != 0;
       else if (k == "layer_capture") c.layer_capture = v != 0;
       else if (k == "stall_log") c.stall_log = v != 0;
+      else if (k == "wait_capture_fence") c.wait_capture_fence = v != 0;
     }
     fclose(f);
     return c;
@@ -661,12 +665,19 @@ namespace {
     struct WaitedLate {
       XrTime display = 0;
       uint32_t code = 0;
+      int64_t wait_ns = 0;  // §VR-CAP-WAIT：這一幀在 xrWaitFrame 等擷取 fence 的時間（給 FrameMsg 的 t_submit 補回）
     };
     WaitedLate waited_late[8] = {};  // §VR-LATCH-ONTIME：最近幾次 xrWaitFrame 離格線多遠，用它回報的顯示時間查
     uint32_t waited_late_n = 0;
     uint32_t late_code_for(XrTime display) const {
       for (const WaitedLate &w : waited_late) {
         if (w.display == display && display != 0) return w.code;
+      }
+      return 0;
+    }
+    int64_t wait_ns_for(XrTime display) const {
+      for (const WaitedLate &w : waited_late) {
+        if (w.display == display && display != 0) return w.wait_ns;
       }
       return 0;
     }
@@ -1657,6 +1668,10 @@ namespace {
       publish_layer_info(inst->cfg, g_eye);
     }
     s->capture.init(s->vk_instance, s->phys, s->dev, s->queue_family, s->queue);
+    s->capture.set_wait_enabled(inst->cfg.wait_capture_fence && !inst->cfg.layer_capture);
+    if (inst->cfg.wait_capture_fence) {
+      logf("wait_capture_fence=1 (%s)", inst->cfg.layer_capture ? "layer captures on its own GPUs; wait inactive this session" : "xrWaitFrame waits for capture fence of frame k-2");
+    }
     push_state(inst, s, XR_SESSION_STATE_IDLE);
     push_state(inst, s, XR_SESSION_STATE_READY);
     *out = (XrSession) s;
@@ -1665,6 +1680,7 @@ namespace {
 
   void destroy_swapchain_locked(Swapchain *sc) {
     Session *s = sc->session;
+    s->capture.cancel_wait();  // §VR-CAP-WAIT：swapchain 重建時不等舊的擷取 fence
     session_wait_idle(s);
     for (uint32_t i = 0; i < kSwapchainImages; i++) {
       if (sc->images[i]) s->capture.forget_image(sc->images[i]);
@@ -1727,6 +1743,7 @@ namespace {
     if (!s->running) return XR_ERROR_SESSION_NOT_RUNNING;
     s->running = false;
     g_wd_active.store(false, std::memory_order_relaxed);
+    s->capture.cancel_wait();  // §VR-CAP-WAIT：場次結束，正在等 fence 的 xrWaitFrame 立刻放行
     push_state(inst, s, XR_SESSION_STATE_IDLE);
     push_state(inst, s, XR_SESSION_STATE_EXITING);
     logf("xrEndSession");
@@ -1738,6 +1755,7 @@ namespace {
     CHECK_SESSION(session);
     std::lock_guard lk(inst->m);
     if (!s->running) return XR_ERROR_SESSION_NOT_RUNNING;
+    s->capture.cancel_wait();  // §VR-CAP-WAIT：遊戲要離開，不等了
     push_state(inst, s, XR_SESSION_STATE_VISIBLE);
     push_state(inst, s, XR_SESSION_STATE_SYNCHRONIZED);
     push_state(inst, s, XR_SESSION_STATE_STOPPING);
@@ -2258,20 +2276,26 @@ namespace {
     const viple_xr::PaceCmd *cmd = viple_xr::pace_cmd_valid(trk.s, trk.ok) ? &trk.s.pace : nullptr;
     int64_t target;
     int64_t display;
+    int64_t period = 0;
+    bool wait_capture = false;
+    uint64_t wait_frame_k = 0;
     {
       std::lock_guard lk(inst->m);
       const int64_t now = mono_ns();
       s->ft_wait_in = now;
       g_wd_wait_tid.store(plat::current_tid(), std::memory_order_relaxed);
-      const int64_t period = viple_xr::pace_period_ns(cmd, inst->cfg.hz, now);
+      period = viple_xr::pace_period_ns(cmd, inst->cfg.hz, now);
       const viple_xr::WaitPlan plan = viple_xr::pace_wait(s->next_frame_ns, now, period, cmd != nullptr);
       target = plan.target;
       s->next_frame_ns = plan.next;
       display = viple_xr::pace_display_ns(target, period, s->last_display_ns, cmd != nullptr);
       s->last_display_ns = display;
-      s->waited_late[s->waited_late_n++ % 8] = {display, viple_xr::pace_late_code(plan)};
+      s->waited_late[s->waited_late_n++ % 8] = {display, viple_xr::pace_late_code(plan), 0};
       s->period_ns = period;
       s->frames_waited++;
+      wait_frame_k = s->frames_waited;
+      // §VR-CAP-WAIT：只在 runtime 自己擷取時有用（一卡一眼由 layer 擷取，runtime 沒有它的 fence）。
+      wait_capture = inst->cfg.wait_capture_fence && !inst->cfg.layer_capture;
       const viple_xr::PaceCmd use = cmd ? *cmd : viple_xr::PaceCmd {};
       if ((cmd != nullptr) != s->pace_on || use.epoch != s->pace_cmd.epoch) {
         logf("[VIPLE-VR-RT-PACE] %s (configured %.1f Hz)", cmd ? "following the server: refresh rate and phase" : "no usable server commands: running at the configured rate",
@@ -2290,8 +2314,21 @@ namespace {
       s->pace_cmd = use;
     }
     sleep_until_ns(target);
+    int64_t waited_ns = 0;
+    if (wait_capture) {
+      // 不可以拿著 inst->m 等：Capture 自己鎖 m_、等待時放掉；最多一個週期，逾時太多次自己停用這一場。
+      waited_ns = s->capture.wait_frame_fence(wait_frame_k, period);
+    }
     {
       std::lock_guard lk(inst->m);
+      if (waited_ns != 0) {
+        for (Session::WaitedLate &w : s->waited_late) {
+          if (w.display == display) {
+            w.wait_ns = waited_ns;
+            break;
+          }
+        }
+      }
       s->ft_wait_out = mono_ns();
       fs->predictedDisplayTime = display;
       s->waited_times.push_back(fs->predictedDisplayTime);  // §VR-STAMP-EARLY（與 xrReleaseSwapchainImage 共用 inst->m）
@@ -2388,6 +2425,7 @@ namespace {
     const int64_t end_in = mono_ns();
     s->frame_begun = false;
     s->frames_ended++;
+    const uint64_t frame_id = s->frames_ended;  // §VR-CAP-WAIT：這一幀的序號（xrEndFrame 次數），與 xrWaitFrame 的 k 對齊
     // §VR-STAMP-FRAME：WaitFrame 沒有配到 BeginFrame（程式跳過一幀）時佇列會一直落後一格；已經交出去的顯示時間以前的都不會再用到
     while (!s->waited_times.empty() && s->waited_times.front() <= fe->displayTime) s->waited_times.pop_front();
 
@@ -2548,6 +2586,8 @@ namespace {
         inst->cfg.layer_capture = false;
         if (g_eye) __atomic_fetch_and(&g_eye->flags, ~kVipleEyeFlagLayerCapture, __ATOMIC_RELEASE);
         publish_layer_info(inst->cfg, g_eye);
+        s->capture.set_wait_enabled(inst->cfg.wait_capture_fence);  // §VR-CAP-WAIT：改回自己擷取，之後才等得到 fence
+        if (inst->cfg.wait_capture_fence) logf("wait_capture_fence=1：layer 不分眼，改由 runtime 擷取後開始等第 k−2 幀的 fence");
         logf("layer_capture=0：layer 在 session 開始後回報不分眼（state=%u，frame=%llu），改由 runtime 自己擷取並排", ls,
           (unsigned long long) s->frame_seq);
       }
@@ -2568,7 +2608,10 @@ namespace {
       publish_stamp(stamp_tick, stamped, sample_id, s->late_code_for(s->begun_display_time));
     }
     if (inst->cfg.layer_capture) send_quads_to_layer(s, end_in);  // 要在下面的 FlushRenderingCommands 之前：layer 可能正留著這一幀
-    if (!inst->cfg.layer_capture) s->capture.on_end_frame(eyes, s->quads_scratch, fe->displayTime);
+    if (!inst->cfg.layer_capture) {
+      const XrTime wait_display = s->begun_display_time != 0 ? s->begun_display_time : fe->displayTime;
+      s->capture.on_end_frame(eyes, s->quads_scratch, fe->displayTime, frame_id, s->wait_ns_for(wait_display));
+    }
 #if defined(_WIN32)
     // §VR-DUALGPU-WIN：layer 擷取時 runtime 不自己擷取，也就不會經 d3d_queue_lock 把 DXVK 累積的 D3D11 指令送出。
     // DXVK 沒有 Present 時會把好幾幀的指令累積成一次提交，layer 就看不到「這一幀兩眼都複製進 swapchain」、兩眼也會跨幀配對。
@@ -2635,10 +2678,10 @@ namespace {
       s->last_stat_ns = now;
     } else if (now - s->last_stat_ns >= 5000000000ll) {
       const double fps = (double) (s->frames_ended - s->last_stat_frames) * 1e9 / (double) (now - s->last_stat_ns);
-      logf("frames=%llu fps=%.1f layers=%u %s hitch=%llu/%llu max=%.0fms early_stamps=%llu stamp_mismatch=%llu pace=%s ppm=%d period=%.3fms", (unsigned long long) s->frames_ended, fps, fe->layerCount,
+      logf("frames=%llu fps=%.1f layers=%u %s hitch=%llu/%llu max=%.0fms early_stamps=%llu stamp_mismatch=%llu pace=%s ppm=%d period=%.3fms %s", (unsigned long long) s->frames_ended, fps, fe->layerCount,
         s->capture.stats().c_str(), (unsigned long long) (s->hitches - s->hitches_stat), (unsigned long long) s->hitches, (double) s->hitch_max_ns / 1e6,
         (unsigned long long) s->early_stamps, (unsigned long long) s->stamp_mismatch, s->pace_on ? "server" : "own", s->pace_ppm,
-        (double) s->period_ns / 1e6);
+        (double) s->period_ns / 1e6, s->capture.wait_stats().c_str());
       s->hitches_stat = s->hitches;
       s->last_stat_ns = now;
       s->last_stat_frames = s->frames_ended;
