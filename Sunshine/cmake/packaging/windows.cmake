@@ -6,9 +6,6 @@ if(VIPLE_HAVE_BROWSER_GATEWAY)
     install(TARGETS viplestream-browser RUNTIME DESTINATION "." COMPONENT application)
 endif()
 
-# Hardening: include zlib1.dll (loaded via LoadLibrary() in openssl's libcrypto.a)
-install(FILES "${ZLIB}" DESTINATION "." COMPONENT application)
-
 # §VR-WIN-RUNTIME（異色瞳 Windows M1）：擷取轉 NV12 的 PTX 放執行檔旁（沒建出來就不裝）。
 # 正式 release 的 <install>\vr\ 隨附檔由 build_sunshine.cmd 呼叫 Sunshine/tools/win_vr/Stage-VipleVrRuntime.ps1 收集與檢查。
 if(VIPLE_VR_PTX)

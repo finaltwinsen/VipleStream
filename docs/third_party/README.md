@@ -46,7 +46,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 2. **Windows server 靜態連結的 OpenSSL、curl、miniupnpc**（`win-server-*`，tier 0，SYSTEM）：2026-12-25 起由
    `Sunshine/scripts/windows/build-server-libs.sh` 從固定版本的官方原始碼建置並核對 SHA256（OpenSSL 3.5.10 LTS、curl 8.24.0、
    miniupnpc 2.3.5），不再用 MSYS2 滾動更新的套件；Windows client 的 OpenSSL 也換成同一版（`moonlight-qt/scripts/windows/build-openssl-dlls.cmd`）。
-   server 的 zlib 1.3.2 仍來自 MSYS2。以前的 OpenSSL 3.6.1 有 4 個 CRITICAL、27 個 HIGH，curl 8.19.0 有 10 個 CRITICAL、19 個 HIGH。
+   server 不再連結 zlib。以前的 OpenSSL 3.6.1 有 4 個 CRITICAL、27 個 HIGH，curl 8.19.0 有 10 個 CRITICAL、19 個 HIGH。
 3. **三份 moonlight-common-c 的基底比上游舊 82～85 個 commit，而且本地修改很大**（約 1 萬行修改＋1 萬行新增，tier 0）。之後上游有
    RTSP 回應大小上限（`7b026e7`）、RTSP 解析器重寫、重送偵測、frame reassembly 界限、2026-11 一批競態修正。抽查四個 commit 的特徵行，
    三份副本都沒有（另一個 `dc09c9f` 的修正在 moonlight-qt 副本已經有相同寫法）；其餘沒有逐一核對是否另行移植。
@@ -140,7 +140,6 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | `win-server-openssl`、`win-client-openssl`（3.6.1） | 0 | 4 | 27 | 兩筆各自計算；上游 3.6.5 已修 |
 | `win-server-curl`（8.19.0） | 0 | 10 | 19 | 很多在 SMB、LDAP、SSH、cookie、HTTP/2 server push 等我們沒用到的功能 |
 | `win-server-miniupnpc` | 0 | 0 | 1 | 是 miniupnpd（同一個 repo 的伺服器端）的 CVE，對 miniupnpc 是誤報 |
-| `win-server-zlib`、`win-client-msys2-runtime`（zlib 1.3.2） | 0／1 | 0 | 1 | gzwrite 路徑 |
 | `android-bouncycastle-prov`（1.77） | 1 | 2 | 2 | GHSA |
 | `headset-ffmpeg`（n9.0 fork） | 0 | 0 | 34 | 9.0.2 以後修正；fork 的 24 個 commit 是否已含修正沒有逐一核對 |
 | `win-client-ffmpeg`（n8.1）、`server-ffmpeg-build-deps`（Linux n8.1.2） | 1／2 | 0 | 13 | 8.1.3 修正；Windows server 的版本不明 |
@@ -244,7 +243,6 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `win-server-curl` | fetch | 8.24.0 | S-W | 官方原始碼自建 | 以 SYSTEM 向 GitHub 查更新、下載安裝包，解析外部 HTTP 回應 |
 | 0 | `win-server-miniupnpc` | fetch | 2.3.5 @e1db7c4 | S-W | 官方原始碼自建 | 以 SYSTEM 解析區網上任何裝置回的 SSDP／UPnP XML |
 | 0 | `win-server-openssl` | fetch | 3.5.10 @938b2b4 | S-W | 官方原始碼自建 | 47984／47990 的 TLS 與配對憑證解析，以 SYSTEM 處理未驗證連線 |
-| 0 | `win-server-zlib` | system | 1.3.2-2 @da607da | S-W | MSYS2 套件 | curl 解壓外部 HTTP 回應（SYSTEM） |
 | 0 | `yt-dlp` | runtime | 2026.12.12 @86991df | HS | GitHub release＋SHA256；使用者… | 解析網際網路上任意網站的內容（影片模式） |
 | 1 | `android-bouncycastle-pkix` | maven | 1.87 | And | Gradle 解析 | 產生與解析 X.509 |
 | 1 | `android-bouncycastle-prov` | maven | 1.87 | And | Gradle 解析 | 配對用的金鑰與憑證運算，解析 server 憑證 |

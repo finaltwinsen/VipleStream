@@ -1226,42 +1226,6 @@
       }
     },
     {
-      "id": "win-server-zlib",
-      "name": "zlib（server 靜態連結）",
-      "kind": "system-lib",
-      "paths": [
-        "Sunshine/cmake/packaging/windows.cmake"
-      ],
-      "upstream": {
-        "url": "https://github.com/madler/zlib"
-      },
-      "version": "1.3.2-2（MSYS2 ucrt64，2026-12-09 在開發機觀察；滾動更新、沒有鎖版）",
-      "base_commit": "da607da739fa6047df13e66a2af6b8bec7c2a498",
-      "match": {
-        "status": "system package"
-      },
-      "provenance": "MSYS2 套件",
-      "license": "Zlib",
-      "runs_on": [
-        "server-win"
-      ],
-      "tier": 0,
-      "tier_reason": "curl 解壓外部 HTTP 回應（SYSTEM）",
-      "osv": {
-        "queries": [
-          {
-            "commit": "da607da739fa6047df13e66a2af6b8bec7c2a498"
-          },
-          {
-            "git": {
-              "repo": "https://github.com/madler/zlib",
-              "tag": "v1.3.2"
-            }
-          }
-        ]
-      }
-    },
-    {
       "id": "yt-dlp",
       "name": "yt-dlp",
       "kind": "shipped-runtime-binary",

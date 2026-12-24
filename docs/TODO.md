@@ -24,7 +24,7 @@
 
 - **第二張卡偶爾停 5～17 ms（§VR-GPU-PRIO）** — 懷疑跟開機後出過顯示驅動錯誤有關，log 已會記（`[VIPLE-VR-GPU-STATE]`）。差：遇到一次後重開機再跑同一款；有效就把「建議重開機」放到常駐圖示通知。
 - **顯示卡吃滿時少排一幀（§VR-CAP-WAIT）** — 頭盔開、關各一場比 `echoAge p50`；有效才預設開並接到雙顯卡。
-- **第三方套件升到最新穩定版** — 一次一組，每組實際串流驗過才合併；beta 與剛改版幾天的不用。已換：主機與 Windows client 的 OpenSSL／curl／miniupnpc、Android 的 Bouncy Castle 與 JmDNS（JmDNS 只有舊版 Android 會用，還沒驗探索）、各平台的 picoquic 與 Android 的 OpenSSL（2.1.208，驗測中）、頭盔的 SDL3／dav1d／OpenXR（還沒建）。剩：Windows client 的 Qt、Linux client 的 FFmpeg、主機的 zlib。
+- **第三方套件升到最新穩定版** — 一次一組，每組實際串流驗過才合併；beta 與剛改版幾天的不用。剩：Windows client 的 FFmpeg（8.1.4）與頭盔的（9.0.3 加 24 個補丁）換到 9.1、libplacebo、okhttp 5、JmDNS 在舊版 Android 上的主機探索還沒驗。
 - **主機升到 FFmpeg 9** — 2.1.208 已換，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
 - **整批送出影像封包（`vr_multilink_uso`）** — VR 開關沒差別、都零遺失。差：2D 多連線各一場；一樣就預設開。
 - **瀏覽器相容版：Firefox 57 直連不通時掉一半張數** — 試過三種做法沒用，還沒試關硬體解碼。
