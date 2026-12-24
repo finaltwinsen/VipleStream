@@ -384,6 +384,9 @@ namespace video {
     void *channel_data = nullptr;
     bool after_ref_frame_invalidation = false;
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
+    // §HOST-STALL：擷取端與轉色完成的時間點（封包後備用；主要仍由廣播端查編碼端的環狀紀錄）
+    std::optional<std::chrono::steady_clock::time_point> ready_timestamp;
+    std::optional<std::chrono::steady_clock::time_point> convert_end_timestamp;
     // §VIPLE-VR-LAT10：編碼開始與完成時間戳（PCVR 延遲分析用）
     std::optional<std::chrono::steady_clock::time_point> encode_start;
     std::optional<std::chrono::steady_clock::time_point> encode_end;

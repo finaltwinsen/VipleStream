@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace host_stall {
   using clock = std::chrono::steady_clock;
@@ -77,6 +78,19 @@ namespace host_stall {
   /// steady_clock 時間點換算成單調遞增的奈秒整數
   inline std::int64_t to_ns(clock::time_point tp) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(tp.time_since_epoch()).count();
+  }
+
+  /// >0 的奈秒時間點轉回 time_point；0＝沒有這個時間點（封包用它帶可選的擷取／轉色時間）
+  inline std::optional<clock::time_point> optional_time_point(std::int64_t ns) {
+    if (ns <= 0) {
+      return std::nullopt;
+    }
+    return clock::time_point {std::chrono::nanoseconds {ns}};
+  }
+
+  /// 可選時間點換成奈秒，缺的就是 0（廣播端後備填值用）
+  inline std::int64_t optional_to_ns(const std::optional<clock::time_point> &tp) {
+    return tp ? to_ns(*tp) : 0;
   }
 
   /// 依串流（或半速分頻後）的實際輸出幀率算一格週期；0＝算不出來（此時不判停頓）
@@ -210,6 +224,21 @@ namespace host_stall {
 
   class recorder_t;
 
+  /// 取到新影像時的三個編碼端時間點；沒有新影像（重複幀、重送、補關鍵幀沿用上一張已轉好的圖）
+  /// 時三者都要是 0，不可以沿用上一張。
+  struct capture_stage_t {
+    std::int64_t present_ns = 0;
+    std::int64_t ready_ns = 0;
+    std::int64_t convert_end_ns = 0;
+  };
+
+  inline capture_stage_t capture_stage(bool new_image, std::int64_t present_ns, std::int64_t ready_ns, std::int64_t convert_end_ns) {
+    if (!new_image) {
+      return {};
+    }
+    return {present_ns, ready_ns, convert_end_ns};
+  }
+
   /// encode_run 每次呼叫 encode() 前暫存的本幀資訊（thread_local；不配置記憶體）
   struct encode_pending_t {
     recorder_t *log = nullptr;
@@ -221,6 +250,42 @@ namespace host_stall {
     std::uint32_t flags = 0;
     bool published = false;
   };
+
+  /// 目前編碼執行緒這一張的待發布資料：video.cpp 在呼叫 encode() 前填、各編碼路徑在封包進佇列前發布。
+  /// 放標頭讓 Linux VR／PyroWave 等另一編譯單元也在同一條執行緒讀到，不必逐層傳參數。
+  inline thread_local encode_pending_t current_encode;
+
+  /// 給管線工作執行緒的複本（Linux 一卡一眼）：值要跟呼叫端當下那張一致，之後主執行緒換下一張也不受影響。
+  inline encode_pending_t copy_pending_for_worker(const encode_pending_t &src) {
+    encode_pending_t out = src;
+    out.published = false;
+    return out;
+  }
+
+  /// 各編碼路徑共用：把擷取端時間點與事件組成 pending（沒有新影像時三個時間點一律 0）
+  inline encode_pending_t make_encode_pending(recorder_t *log, bool new_image, std::int64_t present_ns, std::int64_t ready_ns,
+                                              std::int64_t convert_end_ns, std::int64_t period_ns, std::int32_t applied_kbps,
+                                              bool bitrate_changed, bool pose_fallback) {
+    encode_pending_t out;
+    out.log = log;
+    const auto stage = capture_stage(new_image, present_ns, ready_ns, convert_end_ns);
+    out.present_ns = stage.present_ns;
+    out.ready_ns = stage.ready_ns;
+    out.convert_end_ns = stage.convert_end_ns;
+    out.period_ns = period_ns;
+    out.applied_kbps = applied_kbps;
+    out.flags = (new_image ? k_flag_new_image : 0u) |
+                (bitrate_changed ? k_flag_bitrate_changed : 0u) |
+                (pose_fallback ? k_flag_pose_fallback : 0u);
+    return out;
+  }
+
+  /// 把 pending 的 ready／convert 時間點放進封包；沒有新影像時一律清成空（不沿用上一張）
+  template <typename Packet>
+  inline void fill_packet_stage_times(Packet &packet, const encode_pending_t &pending) {
+    packet.ready_timestamp = optional_time_point(pending.ready_ns);
+    packet.convert_end_timestamp = optional_time_point(pending.convert_end_ns);
+  }
 
   /// 每場的記錄器。編碼執行緒只寫 publish_encode（slot 用 release 發布），廣播執行緒只讀 load_encode 並 observe；
   /// 控制執行緒用 note_rscale_seq 推算圖比例事件。廣播端的鏈狀態與 gate 只在廣播執行緒碰。
@@ -386,18 +451,60 @@ namespace host_stall {
     frame_record_t prev_ {};
   };
 
+  /// 廣播端查到編碼端環狀紀錄時，把紀錄的欄位套進本幀
+  inline void apply_encode_values(frame_record_t &cur, const recorder_t::encode_values_t &enc) {
+    cur.present_ns = enc.present_ns;
+    cur.ready_ns = enc.ready_ns;
+    cur.convert_end_ns = enc.convert_end_ns;
+    cur.encode_start_ns = enc.encode_start_ns;
+    cur.encode_end_ns = enc.encode_end_ns;
+    cur.period_ns = enc.period_ns;
+    cur.new_image = (enc.flags & k_flag_new_image) != 0;
+    cur.bitrate_changed = (enc.flags & k_flag_bitrate_changed) != 0;
+    cur.pose_fallback = (enc.flags & k_flag_pose_fallback) != 0;
+    if (cur.bitrate_kbps <= 0 && enc.applied_kbps > 0) {
+      cur.bitrate_kbps = enc.applied_kbps;
+    }
+  }
+
+  /// 廣播端查不到編碼端紀錄時要的封包時間點（缺的欄位是 0）
+  struct packet_stage_t {
+    bool had_timestamp = false;
+    bool pose_fallback = false;
+    std::int64_t present_ns = 0;
+    std::int64_t ready_ns = 0;
+    std::int64_t convert_end_ns = 0;
+    std::int64_t encode_start_ns = 0;
+    std::int64_t encode_end_ns = 0;
+    std::int64_t period_ns = 0;
+  };
+
+  /// 用封包自帶的時間點填本幀：新影像看送出前有沒有時間戳（重複幀送出時才補排程時刻，不算新影像）；
+  /// 封包也帶 ready／convert，真的缺的欄位才是 0，分類時才可能回 uncertain。
+  inline void apply_packet_stage(frame_record_t &cur, const packet_stage_t &p) {
+    cur.new_image = new_image_from_packet_timestamp(p.had_timestamp);
+    cur.bitrate_changed = false;
+    cur.pose_fallback = p.pose_fallback;
+    cur.present_ns = p.present_ns;
+    cur.ready_ns = p.ready_ns;
+    cur.convert_end_ns = p.convert_end_ns;
+    cur.encode_start_ns = p.encode_start_ns;
+    cur.encode_end_ns = p.encode_end_ns;
+    cur.period_ns = p.period_ns;
+  }
+
   /// 取得場次的記錄器（stream.cpp 定義；channel_data 為 stream::session_t*）
   recorder_t *for_channel(void *channel_data);
 
   /// 編碼端在 packet 進佇列之前呼叫；會標記 pending.published 避免 fallback 重複寫
   inline void publish_encode(encode_pending_t &pending, std::int64_t frame_index, std::int64_t encode_start_ns,
                              std::int64_t encode_end_ns) {
+    pending.published = true;
     if (!pending.log) {
       return;
     }
     pending.log->publish(frame_index, pending.present_ns, pending.ready_ns, pending.convert_end_ns, encode_start_ns,
                          encode_end_ns, pending.period_ns, pending.applied_kbps, pending.flags);
-    pending.published = true;
   }
 
 }  // namespace host_stall

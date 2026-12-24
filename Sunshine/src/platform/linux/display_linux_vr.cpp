@@ -17,6 +17,7 @@
 
 #include "src/abr_signals.h"
 #include "src/config.h"
+#include "src/host_stall.h"
 #include "src/logging.h"
 #include "src/nvenc/nvenc_cuda_tune.h"  // §VR-CUDA-TUNE
 #include "src/nvenc/nvenc_dual_frame.h"
@@ -1097,6 +1098,11 @@ namespace platf::linux_vr {
           motion_->attach(mv, packet->vr_meta);
         }
 #endif
+        // §HOST-STALL：在封包喚醒廣播執行緒之前把這一張的擷取／轉色與編碼時間點發布出去並放進封包後備
+        auto &stall = host_stall::current_encode;
+        stall.log = host_stall::for_channel(channel_data);
+        host_stall::fill_packet_stage_times(*packet, stall);
+        host_stall::publish_encode(stall, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
         packets->raise(std::move(packet));
 #if defined(VIPLE_VR_DUAL_MV)
         if (motion_) {
@@ -1831,6 +1837,10 @@ namespace platf::linux_vr {
           job->vr_meta = *vr_meta;
         }
         job->enc_start = enc_start;
+        // §HOST-STALL：主執行緒現在這張的 pending 抄一份給編碼執行緒，避免之後換下一張或讀到別條執行緒的空 pending
+        job->stall = host_stall::copy_pending_for_worker(host_stall::current_encode);
+        job->stall.log = host_stall::for_channel(channel_data);
+        host_stall::current_encode.published = true;  // run_job 會在封包進佇列前用自己的複本發布，encode_run 不必事後補發
         // 每個 session 的第一張同步編：video.cpp 的編碼器探測是「while (!packets->peek()) encode(...)」，第一張非同步的話
         // 迴圈會多送一張，編好的那張留在全域的 video_packets 佇列裡
         job->async = dev.pipelined() && first_done_;
@@ -1879,6 +1889,7 @@ namespace platf::linux_vr {
         void *channel_data = nullptr;
         std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
         std::chrono::steady_clock::time_point enc_start;
+        host_stall::encode_pending_t stall {};  ///< §HOST-STALL：encode_one 在呼叫端執行緒抄過來的這一張資料
         int hz = 0;  ///< §VR-CUDA-TUNE：目前的更新率（一幀的編碼預算）
         bool async = false;
       };
@@ -2030,6 +2041,9 @@ namespace platf::linux_vr {
           motion_->attach(mv, packet->vr_meta);
         }
 #endif
+        // §HOST-STALL：這條路徑可能在編碼執行緒上跑；用 job 帶過來的複本在封包進佇列前發布
+        host_stall::fill_packet_stage_times(*packet, j.stall);
+        host_stall::publish_encode(j.stall, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
         j.packets->raise(std::move(packet));
 #if defined(VIPLE_VR_DUAL_MV)
         motion_->finish(mv, j);  // 影像已經送出，這裡才等 GPU、合併、壓縮

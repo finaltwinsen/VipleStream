@@ -30,6 +30,7 @@ extern "C" {
 #include "pyrowave.h"
 
 #include "config.h"
+#include "host_stall.h"
 #include "logging.h"
 #include "utility.h"
 
@@ -781,7 +782,10 @@ namespace pyrowave {
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp,
     const video::vr_frame_meta_t *vr_meta
   ) {
+    // §HOST-STALL：這條路徑在 encode() 返回前就 raise 封包，自己量編碼起訖並在 raise 前發布時間點
+    const auto enc_start = std::chrono::steady_clock::now();
     auto encoded_frame = session.encode_frame(frame_nr);
+    const auto enc_end = std::chrono::steady_clock::now();
     if (encoded_frame.data.empty()) {
       BOOST_LOG(error) << "[VIPLE-PYROWAVE] Encoder returned empty packet at frame " << frame_nr;
       return -1;
@@ -795,8 +799,17 @@ namespace pyrowave {
     packet->channel_data = channel_data;
     packet->after_ref_frame_invalidation = encoded_frame.after_ref_frame_invalidation;
     packet->frame_timestamp = frame_timestamp;
+    packet->encode_start = enc_start;
+    packet->encode_end = enc_end;
     if (vr_meta) {
       packet->vr_meta = *vr_meta;
+    }
+    auto &stall = host_stall::current_encode;
+    stall.published = true;  // 這條路徑自己處理發布，encode_run 不必事後補蓋
+    if (encoded_frame.frame_index == frame_nr) {
+      stall.log = host_stall::for_channel(channel_data);
+      host_stall::fill_packet_stage_times(*packet, stall);
+      host_stall::publish_encode(stall, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
     }
     packets->raise(std::move(packet));
     return 0;

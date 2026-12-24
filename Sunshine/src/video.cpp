@@ -100,8 +100,8 @@ using namespace std::literals;
 namespace video {
 
   namespace {
-    // §HOST-STALL：編碼執行緒呼叫 encode() 前填入、encode_nvenc／encode_avcodec 在封包進佇列前發布到場次的環狀緩衝
-    thread_local host_stall::encode_pending_t t_encode_stall;
+    // §HOST-STALL：編碼執行緒呼叫 encode() 前填入的 pending 現在放在 host_stall.h 的 current_encode（thread_local），
+    // 讓 Linux VR／PyroWave 等其他編譯單元也能在封包進佇列前讀同一份並發布。
 
     // §LOGDROP-1127：最近一次探測失敗的原因（/launch 的 503 訊息要分辨「沒有顯示器」與「沒有 encoder」）
     std::atomic<probe_failure_e> g_probe_failure {probe_failure_e::none};
@@ -2619,6 +2619,8 @@ namespace video {
   }
 
   int encode_avcodec(int64_t frame_nr, avcodec_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp, const vr_frame_meta_t *vr_meta) {
+    // §HOST-STALL：這條路徑自己負責發布（只有輸出封包對到 frame_nr 才發），不讓 encode_run 事後補蓋
+    host_stall::current_encode.published = true;
     auto &frame = session.device->frame;
     frame->pts = frame_nr;
 
@@ -2665,6 +2667,13 @@ namespace video {
         return ret;
       }
       const auto enc_end = std::chrono::steady_clock::now();
+      // §HOST-STALL：spare_packet 會重複使用；先清掉上一張留下的時間點，對不到 frame_nr 時
+      // 也不可以把前一張的 present／ready／convert／encode 當成這一張的帶到廣播端
+      packet->frame_timestamp.reset();
+      packet->ready_timestamp.reset();
+      packet->convert_end_timestamp.reset();
+      packet->encode_start.reset();
+      packet->encode_end.reset();
 
       if (av_packet->flags & AV_PKT_FLAG_KEY) {
         session.last_encode.key_frame = true;
@@ -2719,11 +2728,13 @@ namespace video {
 
       std::shared_ptr<vr_game_mv_job_t> vr_mv_job;
       bool vr_mv_this_pkt = false;
-      if (av_packet && av_packet->pts == frame_nr) {
+      const bool host_stall_match = av_packet && av_packet->pts == frame_nr;
+      if (host_stall_match) {
         packet->frame_timestamp = frame_timestamp;
         // §VIPLE-VR-LAT10：記錄編碼起訖時間
         packet->encode_start = enc_start;
         packet->encode_end = enc_end;
+        // §HOST-STALL：擷取／轉色時間點也跟著封包走，環狀紀錄被覆寫時後備仍有完整資料
         // §VR：metadata 跟著 frame_timestamp 一樣只掛在這一幀自己的 packet 上
         if (vr_meta) {
           packet->vr_meta = *vr_meta;
@@ -2773,8 +2784,11 @@ namespace video {
         }
       }
       packet->channel_data = channel_data;
-      // §HOST-STALL：在封包喚醒廣播執行緒之前把這一張的編碼端時間點發布出去
-      host_stall::publish_encode(t_encode_stall, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
+      // §HOST-STALL：在封包喚醒廣播執行緒之前把這一張的編碼端時間點發布出去（只發對到 frame_nr 的輸出）
+      if (host_stall_match) {
+        host_stall::fill_packet_stage_times(*packet, host_stall::current_encode);
+        host_stall::publish_encode(host_stall::current_encode, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
+      }
       packets->raise(std::move(packet));
       if (vr_mv_this_pkt) {
         vr_mv_finished = true;
@@ -2786,6 +2800,8 @@ namespace video {
   }
 
   int encode_nvenc(int64_t frame_nr, nvenc_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp, const vr_frame_meta_t *vr_meta) {
+    // §HOST-STALL：這條路徑自己負責發布，不讓 encode_run 事後補蓋
+    host_stall::current_encode.published = true;
     const auto enc_start = std::chrono::steady_clock::now();
     auto encoded_frame = session.encode_frame(frame_nr);
     const auto enc_end = std::chrono::steady_clock::now();
@@ -2799,6 +2815,8 @@ namespace video {
     if (frame_nr != encoded_frame.frame_index) {
       BOOST_LOG(error) << "NvENC frame index mismatch " << frame_nr << " " << encoded_frame.frame_index;
     }
+    // §HOST-STALL：輸出幀號跟這一張對得上才有對應的擷取／轉色時間點
+    const bool host_stall_match = frame_nr == encoded_frame.frame_index;
 
     session.last_encode.key_frame = encoded_frame.idr;
 
@@ -2843,8 +2861,11 @@ namespace video {
         packet->vr_meta.game_mv_meta.repeat_marker = false;
       }
     }
-    // §HOST-STALL：在封包喚醒廣播執行緒之前把這一張的編碼端時間點發布出去
-    host_stall::publish_encode(t_encode_stall, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
+    // §HOST-STALL：在封包喚醒廣播執行緒之前把這一張的編碼端時間點發布出去（輸出幀號對得上才發）
+    if (host_stall_match) {
+      host_stall::fill_packet_stage_times(*packet, host_stall::current_encode);
+      host_stall::publish_encode(host_stall::current_encode, frame_nr, host_stall::to_ns(enc_start), host_stall::to_ns(enc_end));
+    }
     packets->raise(std::move(packet));
     session.vr_mv_finish_job(vr_mv_job);
 
@@ -3691,6 +3712,7 @@ namespace video {
     }
     // §HOST-STALL：這一場的輕量分段落點（每個 encoder 生命期固定；channel_data 為 stream::session_t*）
     auto *const host_stall_log = host_stall::for_channel(channel_data);
+    auto &t_encode_stall = host_stall::current_encode;
     t_encode_stall = {};
     const auto host_stall_guard = util::fail_guard([&]() {
       t_encode_stall = {};
@@ -5002,19 +5024,13 @@ namespace video {
         }
       }
 
-      // §HOST-STALL：這一張的編碼端時間點與事件（encode_nvenc／encode_avcodec 會在封包進佇列前發布）
+      // §HOST-STALL：這一張的編碼端時間點與事件（各編碼路徑會在封包進佇列前發布；
+      // 沒有新影像（重複幀、重送、補關鍵幀）時 present／ready／convert 一律歸零，不沿用上一張）
       const int frame_fps_div = (vr_state && (config.captureSource == 1 || config.captureSource == 2)) ? std::max(1, vr_enc_div) : 1;
       const auto frame_period_ns = host_stall::frame_period_ns(config.framerate, config.framerateX100, frame_fps_div);
-      t_encode_stall.log = host_stall_log;
-      t_encode_stall.present_ns = frame_present_ns;
-      t_encode_stall.ready_ns = frame_ready_ns;
-      t_encode_stall.convert_end_ns = frame_convert_end_ns;
-      t_encode_stall.period_ns = frame_period_ns;
-      t_encode_stall.applied_kbps = last_applied_bitrate_kbps;
-      t_encode_stall.flags = (frame_new_image ? host_stall::k_flag_new_image : 0u) |
-                             (frame_bitrate_changed ? host_stall::k_flag_bitrate_changed : 0u) |
-                             ((vr_state && !vr_meta.valid) ? host_stall::k_flag_pose_fallback : 0u);
-      t_encode_stall.published = false;
+      t_encode_stall = host_stall::make_encode_pending(host_stall_log, frame_new_image, frame_present_ns, frame_ready_ns,
+                                                       frame_convert_end_ns, frame_period_ns, last_applied_bitrate_kbps,
+                                                       frame_bitrate_changed, vr_state && !vr_meta.valid);
 
       const auto encode_t0 = std::chrono::steady_clock::now();
       session->last_encode = {};
@@ -5038,8 +5054,8 @@ namespace video {
         }
         return;
       }
-      // §HOST-STALL：非 avcodec／NVENC 的編碼器在 encode() 返回後才補發布（它們也在返回前 raise 封包時，廣播端
-      // 查不到編碼端紀錄會退回封包自帶的 present／encode 時間戳，仍可判停在哪一段）
+      // §HOST-STALL：各編碼路徑（avcodec／NVENC／Linux VR／PyroWave）都在 encode() 返回前、封包進佇列前
+      // 自己發布並把 published 設成 true；這裡只留給沒有自己發布的路徑當後備，不能蓋掉已發布的那張
       const auto encode_end_tp = std::chrono::steady_clock::now();
       if (!t_encode_stall.published) {
         host_stall::publish_encode(t_encode_stall, frame_nr, host_stall::to_ns(encode_t0), host_stall::to_ns(encode_end_tp));
@@ -5477,6 +5493,9 @@ namespace video {
     auto ec = platf::capture_e::ok;
     while (encode_session_ctx_queue.running()) {
       auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
+        // §HOST-STALL：擷取端交付這張影像的時刻（只有真的新影像才算；重複幀／逾時不算且清空時間點）
+        const auto capture_ready_tp = frame_captured ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
+        const std::int64_t capture_ready_ns = frame_captured ? host_stall::to_ns(capture_ready_tp) : 0;
         while (encode_session_ctx_queue.peek()) {
           auto encode_session_ctx = encode_session_ctx_queue.pop();
           if (!encode_session_ctx) {
@@ -5524,23 +5543,44 @@ namespace video {
             BOOST_LOG(info) << "[VIPLE-IDR] §K.14 startup IDR retry (async) at frame " << ctx->frame_nr;
           }
 
+          std::int64_t convert_end_ns = 0;
+          auto encode_t0 = capture_ready_tp;
           if (frame_captured && pos->session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
             ctx->shutdown_event->raise(true);
 
             continue;
           }
+          if (frame_captured) {
+            const auto convert_end_tp = std::chrono::steady_clock::now();
+            convert_end_ns = host_stall::to_ns(convert_end_tp);
+            encode_t0 = convert_end_tp;
+          } else {
+            // 逾時重編上一張，沒有轉色；編碼起點從這裡算
+            encode_t0 = std::chrono::steady_clock::now();
+          }
 
           std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
-          if (img) {
+          if (frame_captured && img) {
             frame_timestamp = img->frame_timestamp;
           }
 
-          if (encode(ctx->frame_nr++, *pos->session, ctx->packets, ctx->channel_data, frame_timestamp)) {
+          // §HOST-STALL：沒有新影像時 present／ready／convert 一律歸零，不沿用上一張
+          auto &stall = host_stall::current_encode;
+          const auto frame_period_ns = host_stall::frame_period_ns(ctx->config.framerate, ctx->config.framerateX100, 1);
+          stall = host_stall::make_encode_pending(host_stall::for_channel(ctx->channel_data), frame_captured,
+                                                  host_stall::optional_to_ns(frame_timestamp), capture_ready_ns,
+                                                  convert_end_ns, frame_period_ns, ctx->config.bitrate, false, false);
+          const auto encode_frame_nr = ctx->frame_nr++;
+          if (encode(encode_frame_nr, *pos->session, ctx->packets, ctx->channel_data, frame_timestamp)) {
             BOOST_LOG(error) << "Could not encode video packet"sv;
             ctx->shutdown_event->raise(true);
 
             continue;
+          }
+          if (!stall.published) {
+            const auto encode_end_tp = std::chrono::steady_clock::now();
+            host_stall::publish_encode(stall, encode_frame_nr, host_stall::to_ns(encode_t0), host_stall::to_ns(encode_end_tp));
           }
 
           pos->session->request_normal_frame();

@@ -9914,34 +9914,22 @@ namespace stream {
           cur.rscale_epoch = hostStallLog->rscale_epoch();
           host_stall::recorder_t::encode_values_t enc {};
           if (hostStallLog->load_encode(cur.frame_index, enc)) {
-            cur.present_ns = enc.present_ns;
-            cur.ready_ns = enc.ready_ns;
-            cur.convert_end_ns = enc.convert_end_ns;
-            cur.encode_start_ns = enc.encode_start_ns;
-            cur.encode_end_ns = enc.encode_end_ns;
-            cur.period_ns = enc.period_ns;
-            cur.new_image = (enc.flags & host_stall::k_flag_new_image) != 0;
-            cur.bitrate_changed = (enc.flags & host_stall::k_flag_bitrate_changed) != 0;
-            cur.pose_fallback = (enc.flags & host_stall::k_flag_pose_fallback) != 0;
-            if (cur.bitrate_kbps <= 0 && enc.applied_kbps > 0) {
-              cur.bitrate_kbps = enc.applied_kbps;
-            }
+            host_stall::apply_encode_values(cur, enc);
           } else {
-            // 其他編碼器（pyrowave／Linux CUDA）在 encode() 返回前就 raise 封包時，退回封包自帶的舊時間戳
-            // §HOST-STALL：重複幀的時間戳在送出時已補成 ratecontrol_next_frame_start，要用補之前是否帶時間戳判斷新影像
-            cur.new_image = host_stall::new_image_from_packet_timestamp(hostPacketHadTimestamp);
-            if (packet->frame_timestamp) {
-              cur.present_ns = host_stall::to_ns(*packet->frame_timestamp);
-            }
-            if (packet->encode_start) {
-              cur.encode_start_ns = host_stall::to_ns(*packet->encode_start);
-            }
-            if (packet->encode_end) {
-              cur.encode_end_ns = host_stall::to_ns(*packet->encode_end);
-            }
+            // 其他編碼器在 encode() 返回前就 raise 封包、或環狀紀錄已被較新影格覆寫時退回封包自帶時間點。
+            // 封包也帶 ready／convert，真的缺的欄位才留 0（分類時才可能回 uncertain）。
+            // 重複幀的時間戳在送出時已補成 ratecontrol_next_frame_start，要用補之前是否帶時間戳判斷新影像
+            host_stall::packet_stage_t stage {};
+            stage.had_timestamp = hostPacketHadTimestamp;
+            stage.present_ns = host_stall::optional_to_ns(packet->frame_timestamp);
+            stage.ready_ns = host_stall::optional_to_ns(packet->ready_timestamp);
+            stage.convert_end_ns = host_stall::optional_to_ns(packet->convert_end_timestamp);
+            stage.encode_start_ns = host_stall::optional_to_ns(packet->encode_start);
+            stage.encode_end_ns = host_stall::optional_to_ns(packet->encode_end);
             const int div = session->vr ? std::max(1, session->vr->rate_div()) : 1;
-            cur.period_ns = host_stall::frame_period_ns(session->config.monitor.framerate, session->config.monitor.framerateX100, div);
-            cur.pose_fallback = session->vr && (packet->vr_meta.flags & VIPLE_VR_FF_POSE_FALLBACK) != 0;
+            stage.period_ns = host_stall::frame_period_ns(session->config.monitor.framerate, session->config.monitor.framerateX100, div);
+            stage.pose_fallback = session->vr && (packet->vr_meta.flags & VIPLE_VR_FF_POSE_FALLBACK) != 0;
+            host_stall::apply_packet_stage(cur, stage);
           }
           const auto obs = hostStallLog->observe(cur);
           if (obs.stall && obs.print) {
