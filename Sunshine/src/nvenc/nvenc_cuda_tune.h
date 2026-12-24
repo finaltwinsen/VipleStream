@@ -73,8 +73,10 @@ namespace nvenc::cuda_tune {
 
   /**
    * 由慢到快的各級，[0]＝使用者要的。每一級：preset 降 kPresetStep（到 P1 為止），full_res 先降成 quarter_res；
-   * 到了 P1 再把明確打開的 two-pass 與 AQ 拿掉，回到 P1 帶的值（這條路一直以來的設定）。明確關掉的（本來就比較快）不動。
+   * 到了 P1 再把明確打開的 AQ 拿掉，回到 P1 帶的值（這條路一直以來的設定）。明確關掉的（本來就比較快）不動。
    * VBV 跟編碼快慢無關、split encode 只會更快，每一級都留著。
+   * §REVIEW-1224 P4：quarter_res 不單獨算一級。P1＋超低延遲自己就帶 quarter_res（[VIPLE-VR-ENCCFG] 的 driver: multipass=1），
+   * 「拿掉明確寫的」沒有比較快，只多一張 IDR。也不改成明確關掉：真的 VR 畫面低 0.9～2.9 dB，那是使用者自己的取捨。
    * 只有一級＝沒有更快的可以退，不把關。
    */
   inline std::vector<tune_t> ladder(const tune_t &wanted) {
@@ -92,13 +94,13 @@ namespace nvenc::cuda_tune {
       }
       push();
     }
-    if (t.two_pass == nvenc_two_pass::quarter_resolution) {
-      t.two_pass.reset();
-    }
     if (t.spatial_aq == true) {
       t.spatial_aq.reset();
+      if (t.two_pass == nvenc_two_pass::quarter_resolution) {
+        t.two_pass.reset();
+      }
+      push();
     }
-    push();
     return levels;
   }
 

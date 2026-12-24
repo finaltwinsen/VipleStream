@@ -85,8 +85,39 @@ TEST(NvencCudaTune, LadderGoesDownToFastest) {
   EXPECT_EQ(l[3].vbv_increase_pct, 40);  // VBV 跟快慢無關
 }
 
-// 所有組合：每一級 preset 不升、差距不超過 kPresetStep、最後一級一定是 P1 而且沒有明確打開的 two-pass／AQ、明確關掉的留著
+// §REVIEW-1224 P4：P1 自己就帶 quarter_res，單獨把它拿掉不是更快的一級（只多一張 IDR）
+TEST(NvencCudaTune, QuarterResAloneIsNotAStep) {
+  tune_t t;
+  t.two_pass = nvenc_two_pass::quarter_resolution;
+  EXPECT_EQ(ladder(t).size(), 1u);  // 沒有更快的：不把關
+
+  t.preset = 4;
+  auto l = ladder(t);
+  ASSERT_EQ(l.size(), 2u);
+  EXPECT_EQ(l[1].preset, 1);
+
+  t.preset = 1;
+  t.two_pass = nvenc_two_pass::full_resolution;
+  l = ladder(t);
+  ASSERT_EQ(l.size(), 2u);
+  EXPECT_EQ(l[1].two_pass, std::optional(nvenc_two_pass::quarter_resolution));
+
+  t.two_pass = nvenc_two_pass::quarter_resolution;
+  t.spatial_aq = true;  // AQ 拿掉是真的比較快
+  l = ladder(t);
+  ASSERT_EQ(l.size(), 2u);
+  EXPECT_TRUE(l[1].built_in());
+}
+
+// 所有組合：每一級 preset 不升、差距不超過 kPresetStep、每一級都真的比上一級少做事（quarter_res 跟 P1 帶的一樣）、
+// 最後一級一定是 P1 而且沒有 full_res／明確打開的 AQ、明確關掉的留著
 TEST(NvencCudaTune, LadderInvariants) {
+  const auto at_driver = [](tune_t t) {  // P1 時驅動看到的樣子
+    if (t.preset == 1 && t.two_pass == nvenc_two_pass::quarter_resolution) {
+      t.two_pass.reset();
+    }
+    return t;
+  };
   const std::optional<nvenc_two_pass> passes[] = {std::nullopt, nvenc_two_pass::disabled, nvenc_two_pass::quarter_resolution, nvenc_two_pass::full_resolution};
   const std::optional<bool> aqs[] = {std::nullopt, false, true};
   for (int preset = 1; preset <= 7; ++preset) {
@@ -102,10 +133,10 @@ TEST(NvencCudaTune, LadderInvariants) {
         for (size_t i = 1; i < l.size(); ++i) {
           EXPECT_LE(l[i].preset, l[i - 1].preset);
           EXPECT_LE(l[i - 1].preset - l[i].preset, kPresetStep);
-          EXPECT_FALSE(l[i] == l[i - 1]);
+          EXPECT_FALSE(at_driver(l[i]) == at_driver(l[i - 1]));
         }
         EXPECT_EQ(l.back().preset, 1);
-        EXPECT_TRUE(!l.back().two_pass || *l.back().two_pass == nvenc_two_pass::disabled);
+        EXPECT_FALSE(l.back().two_pass == nvenc_two_pass::full_resolution);
         EXPECT_FALSE(l.back().spatial_aq == true);
         EXPECT_EQ(l.back().spatial_aq == false, aq == false);
         EXPECT_EQ(l.back().two_pass == nvenc_two_pass::disabled, pass == nvenc_two_pass::disabled);
