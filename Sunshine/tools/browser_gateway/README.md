@@ -95,3 +95,10 @@ ninja -C temp/browser_gateway viplestream-browser
 - `tests/page_harness.cpp`＋`tests/page_check.mjs`：端到端。harness 用預先編好的 H.264 檔代替主機，聲音是左右不同頻率的純音（每張補到要求的碼率，壓低線路時才量得出反應），其他全是正式的程式；
   page_check 用 headless Chrome 跑真正的前端，涵蓋配對、清單、WebSocket 與 WebRTC 的畫面、退回、輸入。需要一個會回
   `/serverinfo`、`/applist`、`/appasset` 的 HTTP 伺服器。設定裡的 `bindAddress` 填 `127.0.0.1` 就只綁迴路，也不會去問 STUN。
+- `tests/compat_check.mjs`：用真的 Firefox（Marionette 協定，TCP 上的「長度:JSON」訊息，不裝 npm 套件）跑相容版頁面。
+  用法 `node compat_check.mjs <firefox> [<openh264-dir>|-] <page_harness> <h264> <cert> <key> <start-port> <assets-dir>`；
+  OpenH264 外掛資料夾省略或寫 `-` 就跳過直連那段，起始埠會用到連續三個。H.264 檔要 1280x720、60 張，憑證與私鑰是 PEM 檔。
+  涵蓋配對、清單、第一張畫面、5 秒內換到 WebRTC 且張數與播放速度正常、`pc.close()` 後 3 秒內退回 MSE 且在動、沒有
+  `RTCPeerConnection` 時全程 MSE 正常，以及合成的 TouchEvent 直接觸控與觸控板（看 harness 的 `[input]`）。測試會把 assets
+  複製到暫存資料夾，開一個 UDP 轉送（綁第一個非內部的 IPv4，轉到迴路上的 harness）並改寫 `compat.js` 收到的候選位址；
+  找不到要改的字串就失敗。每一步都有期限，整支約一分鐘，結束一定關掉 Firefox、harness、轉送並刪暫存資料夾。
