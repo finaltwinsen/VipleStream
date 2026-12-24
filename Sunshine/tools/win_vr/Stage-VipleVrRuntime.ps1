@@ -548,6 +548,7 @@ if (Test-Path -LiteralPath $layerSrcDll) {
         'VK_LAYER_VIPLE_dualgpuGetDeviceProcAddr',
         'VK_LAYER_VIPLE_dualgpuGetInstanceProcAddr',
         'vkNegotiateLoaderLayerInterfaceVersion',
+        'viple_dualgpu_capture_status',
         'viple_dualgpu_layer_state',
         'viple_dualgpu_xr_quads'
     ) | Sort-Object -CaseSensitive
