@@ -55,7 +55,8 @@ const FRAME_GAP_MS = 2000; // 分頁被暫停或計時器停了太久，中間�
  * 每秒（由 session 的每秒統計呼叫 take）算出 WebRTC 影像「完整收到、卻沒解出來」的張數。
  * 每 250 毫秒的 getStats 只累計差，整秒一起算，停一下再一次補來的批次才不會被當成解碼慢。
  * 需要 framesReceived 與 framesDecoded；有的瀏覽器沒有就回 0，維持原本看不出 behind 的行為。
- * 掉包或 freeze 的那一秒不算，等解碼恢復後再重新算：封包遺失是線路的問題，不是裝置太慢。
+ * 掉包的那一秒不算，等解碼恢復後再重新算：封包遺失是線路的問題，不是裝置太慢。
+ * 不看 freezeCount：沒掉包卻凍住，多半就是解不完；線路停一下只影響一秒，湊不滿 QualityWatch 要的連續秒數。
  */
 export class FrameWatch {
   constructor() {
@@ -63,7 +64,7 @@ export class FrameWatch {
   }
 
   reset() {
-    this.recv = this.dec = this.lost = this.freeze = 0;
+    this.recv = this.dec = this.lost = 0;
     this.samples = 0;
     this.bad = false;
     this.hold = false;
@@ -96,16 +97,10 @@ export class FrameWatch {
     }
     const lost = num(s, 'packetsLost');
     const prevLost = num(p, 'packetsLost');
-    const freeze = num(s, 'freezeCount');
-    const prevFreeze = num(p, 'freezeCount');
-    const dropped = num(s, 'framesDropped');
-    const prevDropped = num(p, 'framesDropped');
     const dRecv = recv - prevRecv;
     const dDec = dec - prevDec;
-    const dLost = lost !== null && prevLost !== null ? lost - prevLost : 0;
-    const dFreeze = freeze !== null && prevFreeze !== null ? freeze - prevFreeze : 0;
-    const dDropped = dropped !== null && prevDropped !== null ? dropped - prevDropped : 0;
-    if (dRecv < 0 || dDec < 0 || dLost < 0 || dFreeze < 0 || dDropped < 0) {
+    const dLost = lost !== null && prevLost !== null ? Math.max(0, lost - prevLost) : 0; // 重傳補到了會變少，不是重新連線
+    if (dRecv < 0 || dDec < 0) {
       // 重新連線或計數器倒退：這一秒不算，下一筆重新當起點
       this.#restart();
       return;
@@ -114,11 +109,10 @@ export class FrameWatch {
     this.recv += dRecv;
     this.dec += dDec;
     this.lost += dLost;
-    this.freeze += dFreeze;
   }
 
   #restart() {
-    this.recv = this.dec = this.lost = this.freeze = 0;
+    this.recv = this.dec = this.lost = 0;
     this.samples = 0;
     this.bad = true;
     this.hold = false;
@@ -126,13 +120,13 @@ export class FrameWatch {
 
   /** 取出這一秒的張數並清空累計；沒有完整收到的欄位或剛重設就回 0 */
   take() {
-    const { recv, dec, lost, freeze, samples, bad } = this;
-    this.recv = this.dec = this.lost = this.freeze = 0;
+    const { recv, dec, lost, samples, bad } = this;
+    this.recv = this.dec = this.lost = 0;
     this.samples = 0;
     this.bad = false;
     if (bad || !samples) return 0;
-    if (lost > 0 || freeze > 0) {
-      this.hold = true; // 掉包後等關鍵幀或畫面凍住：這段不算裝置慢，等解出畫面再說
+    if (lost > 0) {
+      this.hold = true; // 掉包後等關鍵幀：這段不算裝置慢，等解出畫面再說
       return 0;
     }
     if (this.hold) {

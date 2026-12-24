@@ -1237,17 +1237,10 @@ await test('WebRTC 解碼統計：分頁在背景或畫面凍住的那段不算�
   assert.equal(w.take(), 0);
   st = frameSec(w, back, 60, 28); // 回到前景從新的基準算
   assert.equal(w.take(), 32);
-  // freezeCount 增加：凍住的那秒與恢復那秒不算
+  // 沒掉包卻凍住：多半是解不完，要算
   const f = new FrameWatch();
-  let sf = rtcStat();
-  sf = frameSec(f, sf, 60, 10, { freeze: 1 });
-  assert.equal(f.take(), 0);
-  sf = frameSec(f, sf, 60, 0);
-  assert.equal(f.take(), 0);
-  sf = frameSec(f, sf, 60, 60);
-  assert.equal(f.take(), 0);
-  sf = frameSec(f, sf, 60, 28);
-  assert.equal(f.take(), 32);
+  frameSec(f, rtcStat(), 60, 10, { freeze: 1 });
+  assert.equal(f.take(), 50);
 });
 
 await test('WebRTC 解碼統計：重新連線或計數器倒退的那一秒不算，下一筆重新算', () => {
@@ -1268,16 +1261,13 @@ await test('WebRTC 解碼統計：重新連線或計數器倒退的那一秒不�
   assert.equal(w.take(), 0);
   st = frameSec(w, other, 60, 28);
   assert.equal(w.take(), 32);
-  // 各個欄位倒退都一樣
+  // 重傳補到時 packetsLost 會變少；這不是重新連線，照算
   for (const key of ['framesDropped', 'packetsLost', 'freezeCount']) {
     const x = new FrameWatch();
     const a = rtcStat({ id: 'v', timestamp: 1000, framesReceived: 100, framesDecoded: 80, framesDropped: 10, packetsLost: 10, freezeCount: 10 });
-    const b = rtcStat({ ...a, timestamp: 2000, framesReceived: 160, framesDecoded: 108, framesDropped: 10, packetsLost: 10, freezeCount: 10 });
+    const b = rtcStat({ ...a, timestamp: 2000, framesReceived: 160, framesDecoded: 108 });
     b[key] = a[key] - 1;
     x.add(a, b);
-    assert.equal(x.take(), 0, key);
-    const c = rtcStat({ ...b, timestamp: 3000, framesReceived: b.framesReceived + 60, framesDecoded: b.framesDecoded + 28 });
-    x.add(b, c);
     assert.equal(x.take(), 32, key);
   }
   // 時間倒退／停太久（分頁被暫停）也重新當起點
@@ -1342,8 +1332,8 @@ await test('主頁面 RTC：session 把 receiver 算到的解不出張數加進 
   }
 });
 
-/** 用假的解碼器每 decodeMs 解出一張，每 0.7 秒才一次補來四十幾張（超過 HARD_QUEUE） */
-const runBurstDecode = (decodeMs) => {
+/** 用假的解碼器每 decodeMs 解出一張，每 0.7 秒才一次補來四十幾張（超過 HARD_QUEUE）；前 quiet 張是主機送得少的時候，每 50 毫秒一張 */
+const runBurstDecode = (decodeMs, quiet = 0) => {
   const was = [globalThis.VideoDecoder, performance.now, globalThis.EncodedVideoChunk];
   let clock = 1000;
   performance.now = () => clock;
@@ -1364,7 +1354,7 @@ const runBurstDecode = (decodeMs) => {
     const from = clock;
     let k = 0;
     let done = 0;
-    const arrival = (n) => Math.ceil((n * 16.7) / 700) * 700;
+    const arrival = (n) => (n < quiet ? n * 50 : quiet * 50 + Math.ceil(((n - quiet) * 16.7) / 700) * 700);
     for (let t = 0; t < 6000; t++) {
       clock = from + t;
       while (k < 360 && arrival(k) <= t) {
@@ -1396,6 +1386,8 @@ await test('一次到貨超過 HARD_QUEUE：弱的解碼器照樣記成來不及
 await test('一次到貨超過 HARD_QUEUE：解碼快的裝置仍不算 behind', () => {
   const fast = runBurstDecode(5);
   assert.ok(fast.dropped > 0 && fast.behind === 0, `fast ${JSON.stringify(fast)}`);
+  const still = runBurstDecode(5, 40); // 靜止畫面每秒 20 張，之後才一大批：間隔長是送得少，不是解得慢
+  assert.ok(still.dropped > 0 && still.behind === 0, `still ${JSON.stringify(still)}`);
   // 純函式：積壓夠久看實際解出；太短看上一批實際輸出的間隔
   assert.equal(slowBacklog(200, 2, 0, 60), true);
   assert.equal(slowBacklog(200, 20, 0, 60), false);

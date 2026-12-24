@@ -454,7 +454,8 @@ export class VideoPipe {
             if (this.gaps.length > 8) this.gaps.shift();
           }
         }
-        this.decodeAt = now;
+        // 後面還有排著的才量下一張的間隔：沒東西可解時，間隔是主機送得少，不是解得慢
+        this.decodeAt = d.decodeQueueSize > 0 ? now : -1e9;
         const t = this.arrival.get(f.timestamp);
         if (t !== undefined) {
           this.arrival.delete(f.timestamp);
