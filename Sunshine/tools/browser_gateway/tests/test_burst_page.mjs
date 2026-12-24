@@ -76,11 +76,17 @@ const test = async (name, f) => {
 function parseTrace(text) {
   const frames = [];
   const stats = [];
+  const meta = {};
   for (const line of text.split(/\r?\n/)) {
     if (!line) continue;
     if (line.startsWith('# stat\t')) {
       const [, t, lost] = line.split('\t');
       stats.push({ t_us: +t, lost: +lost });
+      continue;
+    }
+    if (line.startsWith('# ')) {
+      const p = line.slice(2).split(/\s+/);
+      if (p.length >= 2 && /^[a-z_]+$/.test(p[0])) meta[p[0]] = +p[1];
       continue;
     }
     if (line.startsWith('#')) continue;
@@ -91,7 +97,7 @@ function parseTrace(text) {
       frameRule: +p[12], rateDowns: +p[13], target: +p[14], hostFps: +p[15],
     });
   }
-  return { frames, stats };
+  return { frames, stats, meta };
 }
 
 function lossAt(stats, ms) {
@@ -416,8 +422,19 @@ async function runScenario(line, rtt, loss, decodeMode, trace) {
   };
 }
 
-async function runWssScenario(line, rtt, loss, decodeMode, trace) {
-  const { frames } = parseTrace(trace);
+async function runWssScenario(line, rtt, loss, decodeMode, trace, info = {}) {
+  const { frames, meta } = parseTrace(trace);
+  let maxFrameOverCap = 0;
+  const enc = info.encoder || 'nvenc';
+  for (const f of frames) {
+    const fps = f.hostFps > 0 ? f.hostFps : 60;
+    const kbps = f.target > 0 ? f.target : 20000;
+    let cap;
+    if (enc === 'nvenc') cap = kbps * 1000 / 8 / fps * 1.2;
+    else if (enc === 'ffmpeg') cap = kbps * 1000 / 8 / fps;
+    else cap = kbps * 1000 / 8 / Math.max(1, Math.floor(fps * 10 / 15));
+    maxFrameOverCap = Math.max(maxFrameOverCap, f.bytes - Math.max(200, cap));
+  }
   rafCallbacks = [];
   nextRafTime = null;
   clock = 0;
@@ -615,6 +632,38 @@ async function runWssScenario(line, rtt, loss, decodeMode, trace) {
     offered: 0, sent: 0, arrived: 0, displayed: 0, dropped: 0,
     gateway: 0, wsClear: 0, waitKey: 0, decBacklog: 0, pageBuffer: 0, pageLate: 0, other: 0,
   }));
+  let maxStallMs = 0;
+  let prevDisplayMs = null;
+  for (const o of outcome.filter((x) => x.displayed).sort((a, b) => a.displayMs - b.displayMs)) {
+    if (prevDisplayMs !== null) maxStallMs = Math.max(maxStallMs, o.displayMs - prevDisplayMs);
+    prevDisplayMs = o.displayMs;
+  }
+  const lastBurstStartMs = burstCount ? 20000 + (burstCount - 1) * 5000 : 0;
+  const lastTarget = frames.length ? frames.at(-1).target : 0;
+  // 碼率收斂：最後一段大變動之前 200 ms 的目標，大變動後掉下去要到什麼時候才回到 98% 以上；
+  // 沒掉下去算 0，到來源結束還沒回來算 9999。另外記最後 2 秒（穩定後）的平均目標。
+  let preTarget = lastTarget;
+  for (const f of frames) {
+    const src = f.source_us / 1000;
+    if (src >= lastBurstStartMs - 200 && src < lastBurstStartMs) preTarget = f.target;
+  }
+  let convergeMs = 0;
+  let dipAt = null;
+  for (const f of frames) {
+    const src = f.source_us / 1000;
+    if (src >= lastBurstStartMs && f.target < preTarget * 0.98) { dipAt = src; break; }
+  }
+  if (dipAt !== null) {
+    convergeMs = 9999;
+    for (const f of frames) {
+      const src = f.source_us / 1000;
+      if (src >= dipAt && f.target >= preTarget * 0.98) { convergeMs = src - lastBurstStartMs; break; }
+    }
+  }
+  const tailTargets = frames.filter((f) => f.source_us >= 58000000).map((f) => f.target);
+  const targetTail = tailTargets.length ? tailTargets.reduce((a, b) => a + b, 0) / tailTargets.length : 0;
+  const targetMin = frames.length ? Math.min(...frames.map((f) => f.target)) : 0;
+  const targetEnd = lastTarget;
   let steadySum = 0, steadyN = 0, steadyLat = [];
   for (const f of frames) {
     const o = outcome[f.idx];
@@ -665,6 +714,8 @@ async function runWssScenario(line, rtt, loss, decodeMode, trace) {
   }
   return {
     line, rtt, loss, decode: 'ws-' + decodeMode, bursts: burstCount,
+    encoder: info.encoder || 'nvenc', weak: !!info.weak, window: info.window || 'prod',
+    audio: info.audio !== false, control: info.control !== false,
     offered: fmt1(avg((b) => b.offered)), sent: fmt1(avg((b) => b.sent)), arrived: fmt1(avg((b) => b.arrived)),
     displayed: fmt1(avg((b) => b.displayed)), dropped: fmt1(avg((b) => b.dropped)),
     gateway: fmt1(avg((b) => b.gateway)), wsClear: fmt1(avg((b) => b.wsClear)),
@@ -675,6 +726,17 @@ async function runWssScenario(line, rtt, loss, decodeMode, trace) {
     keyRequests,
     steadyMs: steadyN ? fmt1(steadySum / steadyN) : 0,
     steadyP95: steadyN ? fmt1(steadyLat[Math.floor(steadyLat.length * 0.95)]) : 0,
+    audioWorstMs: (meta.audio_worst_us || 0) / 1000,
+    inputWorstMs: (meta.input_worst_us || 0) / 1000,
+    audioDelivered: meta.audio_delivered || 0,
+    controlDelivered: meta.control_delivered || 0,
+    tcpLostSegments: meta.tcp_lost_segments || 0,
+    maxStallMs: fmt1(maxStallMs),
+    convergeMs: fmt1(convergeMs),
+    targetMin,
+    targetEnd,
+    targetTail,
+    maxFrameOverCap,
   };
 }
 
@@ -698,36 +760,58 @@ for (const line of [30, 60, 100, 300]) {
     }
   }
 }
-const wsRows = [];
-for (const line of [30, 60, 100, 300]) {
+const wssWindow = process.env.BURST_WINDOW || 'prod';
+const wssCases = [];
+for (const line of [10, 20, 30, 60, 100]) {
   for (const rtt of [5, 30, 80]) {
-    const file = path.join(outDir, `wsburst_${line}_${rtt}_0.tsv`);
-    if (!fs.existsSync(file)) {
-      console.error('missing trace: ' + file + ' (run test_burst_sim first)');
-      process.exit(1);
-    }
-    for (const decode of ['just', 'ample']) {
-      let result = null;
-      let applied = [];
-      if (simBinary && fs.existsSync(simBinary)) {
-        // 頁面要關鍵幀會送回閘道（WSS 文字 idr）：把時間餵回正式的閘道模擬，迭代到收斂
-        const keyFile = path.join(outDir, `keyreq_${line}_${rtt}_0_${decode}.txt`);
-        for (let iter = 0; iter < 12; iter++) {
-          const text = fs.readFileSync(file, 'utf8');
-          result = await runWssScenario(line, rtt, 0, decode, text);
-          const req = [...new Set(result.keyRequests.map((t) => Math.round(t * 100) / 100))].sort((a, b) => a - b);
-          if (req.length === applied.length && req.every((v, i) => v === applied[i])) break;
-          applied = req;
-          fs.writeFileSync(keyFile, applied.map((t) => t.toFixed(2)).join('\n') + (applied.length ? '\n' : ''));
-          const spawned = spawnSync(simBinary, [outDir, '--wss', String(line), String(rtt), '0', keyFile], { encoding: 'utf8' });
-          if (spawned.status !== 0) throw new Error('burst sim failed: ' + (spawned.stderr || spawned.stdout));
-        }
-      } else {
+    wssCases.push({ line, rtt, loss: 0, encoder: 'nvenc', weak: false, window: wssWindow, audio: true, control: true });
+    wssCases.push({ line, rtt, loss: 5, encoder: 'nvenc', weak: false, window: wssWindow, audio: true, control: true });
+    wssCases.push({ line, rtt, loss: 0, encoder: 'nvenc', weak: true, window: wssWindow, audio: true, control: true });
+    wssCases.push({ line, rtt, loss: 0, encoder: 'ffmpeg', weak: false, window: wssWindow, audio: true, control: true });
+    wssCases.push({ line, rtt, loss: 0, encoder: 'ffmpeg_soft', weak: false, window: wssWindow, audio: true, control: true });
+  }
+}
+function wssFile(c) {
+  let s = `wsburst_${c.line}_${c.rtt}_${c.loss}`;
+  if (c.encoder === 'ffmpeg') s += '_ff';
+  else if (c.encoder === 'ffmpeg_soft') s += '_ffs';
+  if (c.weak) s += '_weak';
+  if (!c.audio) s += '_noaudio';
+  if (!c.control) s += '_nocontrol';
+  if (c.window !== 'prod') s += { x2: '_x2', x3: '_x3', x4: '_x4', adaptive: '_adp' }[c.window] || '';
+  return s + '.tsv';
+}
+const wsRows = [];
+for (const c of wssCases) {
+  const file = path.join(outDir, wssFile(c));
+  if (!fs.existsSync(file)) {
+    console.error('missing trace: ' + file + ' (run test_burst_sim first)');
+    process.exit(1);
+  }
+  for (const decode of ['just', 'ample']) {
+    let result = null;
+    let applied = [];
+    if (simBinary && fs.existsSync(simBinary)) {
+      // 頁面要關鍵幀會送回閘道（WSS 文字 idr）：把時間餵回正式的閘道模擬，迭代到收斂
+      const keyFile = path.join(outDir, `keyreq_${path.basename(file, '.tsv')}_${decode}.txt`);
+      for (let iter = 0; iter < 12; iter++) {
         const text = fs.readFileSync(file, 'utf8');
-        result = await runWssScenario(line, rtt, 0, decode, text);
+        result = await runWssScenario(c.line, c.rtt, c.loss, decode, text, c);
+        const req = [...new Set(result.keyRequests.map((t) => Math.round(t * 100) / 100))].sort((a, b) => a - b);
+        if (req.length === applied.length && req.every((v, i) => v === applied[i])) break;
+        applied = req;
+        fs.writeFileSync(keyFile, applied.map((t) => t.toFixed(2)).join('\n') + (applied.length ? '\n' : ''));
+        const spawned = spawnSync(simBinary, [
+          outDir, '--wss', String(c.line), String(c.rtt), String(c.loss), keyFile,
+          c.encoder, c.weak ? '1' : '0', c.window, c.audio ? '1' : '0', c.control ? '1' : '0',
+        ], { encoding: 'utf8' });
+        if (spawned.status !== 0) throw new Error('burst sim failed: ' + (spawned.stderr || spawned.stdout));
       }
-      wsRows.push(result);
+    } else {
+      const text = fs.readFileSync(file, 'utf8');
+      result = await runWssScenario(c.line, c.rtt, c.loss, decode, text, c);
     }
+    wsRows.push(result);
   }
 }
 
@@ -736,22 +820,38 @@ if (!process.env.BURST_SUMMARY) {
   for (const r of rows) {
     console.log(`RTC ${String(r.line).padStart(4)} ${String(r.rtt).padStart(3)} ${r.loss === 0 ? '  0' : '0.5'} ${r.decode.padEnd(4)} | ${r.offered.toFixed(0).padStart(5)} ${r.sent.toFixed(0).padStart(4)} ${r.arrived.toFixed(0).padStart(5)} ${r.displayed.toFixed(1).padStart(5)} ${r.dropped.toFixed(1).padStart(4)} | ${r.gateway.toFixed(1).padStart(4)} ${r.evicted.toFixed(1).padStart(5)} ${r.netLoss.toFixed(1).padStart(5)} ${r.waitKey.toFixed(1).padStart(4)} ${r.pageBuffer.toFixed(1).padStart(4)} ${r.pageLate.toFixed(1).padStart(5)} ${r.other.toFixed(1).padStart(5)} | ${String(r.qualityDowns).padStart(5)} ${String(r.frameRule).padStart(7)} | ${r.steadyMs.toFixed(1).padStart(6)} ${r.steadyP95.toFixed(1).padStart(5)}`);
   }
-  console.log('WSS line rtt loss dec    | offrd sent arrvd shown drop | gate wclr wkey dback pbuf plate other | qdown fpsRule | calmMs p95');
+  console.log('WSS line rtt loss dec  enc weak | offrd sent arrvd shown drop | gate wclr wkey dback pbuf plate other | qdown fpsRule | calmMs p95 | audMs inMs stall conv target');
   for (const r of wsRows) {
-    console.log(`WSS ${String(r.line).padStart(4)} ${String(r.rtt).padStart(3)}   0 ${r.decode.slice(3).padEnd(4)} | ${r.offered.toFixed(0).padStart(5)} ${r.sent.toFixed(0).padStart(4)} ${r.arrived.toFixed(0).padStart(5)} ${r.displayed.toFixed(1).padStart(5)} ${r.dropped.toFixed(1).padStart(4)} | ${r.gateway.toFixed(1).padStart(4)} ${r.wsClear.toFixed(1).padStart(4)} ${r.waitKey.toFixed(1).padStart(4)} ${r.decBacklog.toFixed(1).padStart(5)} ${r.pageBuffer.toFixed(1).padStart(4)} ${r.pageLate.toFixed(1).padStart(5)} ${r.other.toFixed(1).padStart(5)} | ${String(r.qualityDowns).padStart(5)} ${String(r.frameRule).padStart(7)} | ${r.steadyMs.toFixed(1).padStart(6)} ${r.steadyP95.toFixed(1).padStart(5)}`);
+    const encName = r.encoder === 'nvenc' ? 'nv' : r.encoder === 'ffmpeg_soft' ? 'ffs' : 'ffh';
+    console.log(`WSS ${String(r.line).padStart(4)} ${String(r.rtt).padStart(3)} ${r.loss === 0 ? '  0' : '0.5'} ${r.decode.slice(3).padEnd(4)} ${encName.padEnd(3)} ${String(r.weak ? 'w' : '-').padEnd(4)} | ${r.offered.toFixed(0).padStart(5)} ${r.sent.toFixed(0).padStart(4)} ${r.arrived.toFixed(0).padStart(5)} ${r.displayed.toFixed(1).padStart(5)} ${r.dropped.toFixed(1).padStart(4)} | ${r.gateway.toFixed(1).padStart(4)} ${r.wsClear.toFixed(1).padStart(4)} ${r.waitKey.toFixed(1).padStart(4)} ${r.decBacklog.toFixed(1).padStart(5)} ${r.pageBuffer.toFixed(1).padStart(4)} ${r.pageLate.toFixed(1).padStart(5)} ${r.other.toFixed(1).padStart(5)} | ${String(r.qualityDowns).padStart(5)} ${String(r.frameRule).padStart(7)} | ${r.steadyMs.toFixed(1).padStart(6)} ${r.steadyP95.toFixed(1).padStart(5)} | ${r.audioWorstMs.toFixed(1).padStart(6)} ${r.inputWorstMs.toFixed(1).padStart(5)} ${r.maxStallMs.toFixed(1).padStart(5)} ${r.convergeMs.toFixed(0).padStart(4)} ${r.targetTail.toFixed(0).padStart(5)}`);
   }
 }
 
-await test('大變動模擬：正式前端模組跑完 RTC 48 與 WSS 24 種情境', () => {
+await test('大變動模擬：正式前端模組跑完 RTC 48 與 WSS 新矩陣', () => {
   if (rows.length !== 48) throw new Error('rows != 48');
   for (const r of rows) {
     if (r.bursts !== 8) throw new Error(`expected 8 bursts, got ${r.bursts} (${r.line}/${r.rtt}/${r.loss}/${r.decode})`);
     if (Math.abs(r.sent + r.gateway - r.offered) > 0.2) throw new Error(`sent mismatch ${r.line}/${r.rtt}/${r.loss}/${r.decode}`);
   }
-  if (wsRows.length !== 24) throw new Error('wsRows != 24');
+  if (wsRows.length !== wssCases.length * 2) throw new Error(`wsRows ${wsRows.length} != ${wssCases.length * 2}`);
   for (const r of wsRows) {
-    if (r.bursts !== 8) throw new Error(`expected 8 bursts, got ${r.bursts} (ws ${r.line}/${r.rtt}/${r.decode})`);
-    if (Math.abs(r.sent + r.gateway - r.offered) > 0.2) throw new Error(`ws sent mismatch ${r.line}/${r.rtt}/${r.decode}`);
+    if (r.bursts !== 8) throw new Error(`expected 8 bursts, got ${r.bursts} (ws ${r.line}/${r.rtt}/${r.loss}/${r.decode})`);
+    if (Math.abs(r.sent + r.gateway - r.offered) > 0.2) throw new Error(`ws sent mismatch ${r.line}/${r.rtt}/${r.loss}/${r.decode}`);
+    // 第 1 項前提：每張大小都不超過該編碼器當時碼率／張數的 VBV 單張上限（200 bytes 下限例外）
+    if (r.maxFrameOverCap > 0.51) throw new Error(`frame over encoder cap by ${r.maxFrameOverCap.toFixed(1)} at ${r.line}/${r.rtt}/${r.loss}/${r.encoder}/${r.decode}`);
+    // 第 2 項：聲音與控制訊息都要有送到，而且最壞延遲有量到
+    if (!(r.audioDelivered > 0 && r.audioWorstMs > 0)) throw new Error(`audio metrics missing at ${r.line}/${r.rtt}/${r.loss}/${r.decode}`);
+    if (!(r.controlDelivered > 0 && r.inputWorstMs > 0)) throw new Error(`control metrics missing at ${r.line}/${r.rtt}/${r.loss}/${r.decode}`);
+    if (r.loss === 5 && !(r.tcpLostSegments > 0)) throw new Error(`TCP loss not modeled at ${r.line}/${r.rtt}/${r.decode}`);
+    if (!(r.maxStallMs >= 0 && r.convergeMs >= 0 && r.targetMin > 0 && r.targetEnd > 0)) throw new Error(`metrics invalid at ${r.line}/${r.rtt}/${r.loss}/${r.decode}`);
+  }
+  // 弱裝置的主執行緒每張多花 8～12 ms，最壞聲音／控制延遲要比同情境正常裝置晚
+  for (const r of wsRows.filter((x) => !x.weak && x.loss === 0 && x.encoder === 'nvenc')) {
+    const w = wsRows.find((x) => x.weak && x.line === r.line && x.rtt === r.rtt && x.decode === r.decode);
+    if (!w) throw new Error(`weak row missing at ${r.line}/${r.rtt}/${r.decode}`);
+    if (w.audioWorstMs < r.audioWorstMs || w.inputWorstMs < r.inputWorstMs) {
+      throw new Error(`weak device not slower at ${r.line}/${r.rtt}/${r.decode}: aud ${w.audioWorstMs} < ${r.audioWorstMs}, in ${w.inputWorstMs} < ${r.inputWorstMs}`);
+    }
   }
   // 補包緩衝夠大：300 Mbps、0.5% 掉包時大張不能再因為 NACK 晚到被擠掉
   for (const r of rows.filter((x) => x.line === 300 && x.loss === 5)) {
