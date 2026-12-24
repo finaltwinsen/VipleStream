@@ -27,8 +27,8 @@ android {
         minSdk 26  // 2026-12-24：最低支援 Android 8.0（使用者指示）；Application.mk 的 APP_PLATFORM 要一起改
         targetSdk 34
 
-        versionName "2.1.205"
-        versionCode = 21205
+        versionName "2.1.206"
+        versionCode = 21206
 
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes
         ndk.debugSymbolLevel = 'FULL'
