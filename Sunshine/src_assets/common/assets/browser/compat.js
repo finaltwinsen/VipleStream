@@ -1158,8 +1158,14 @@
           var cut = end - MAX_BUFFER_S;
           var to = 0; // 只切在關鍵幀上；沒有夠舊的關鍵幀就先不丟（GOP_MS 會去要新的）
           for (var i = 0; i < this.keys.length; i++) {
-            if (this.keys[i] <= cut) to = this.keys[i];
-            else break;
+            if (this.keys[i] > cut) break;
+            if (this.keys[i] > from + 0.001) to = this.keys[i];
+          }
+          // 關鍵幀表到上限後最舊的已被丟掉：用還留著的最近關鍵幀切，否則緩衝會無上限長大
+          if (!to && this.keys.length >= MAX_KEYS) {
+            for (var j = 0; j < this.keys.length; j++) {
+              if (this.keys[j] >= cut && this.keys[j] <= end) { to = this.keys[j]; break; }
+            }
           }
           while (this.keys.length && this.keys[0] < to) this.keys.shift();
           if (to > from + 0.001) {

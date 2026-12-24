@@ -1654,4 +1654,31 @@ test('播放位置不前進時，關鍵幀位置與 MSE 緩衝都有上限', () 
   assert.ok(player.time / 1e6 - start <= 21, `緩衝要有上限：${(player.time / 1e6 - start).toFixed(1)} s`);
 });
 
+test('播放位置不前進時，密集關鍵幀把位置表擠滿後緩衝仍照樣裁切', () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 60, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeVideoPacket(0, 0, true) });
+  assert.equal(env.sourceBuffers.length, 1);
+  const sb = env.sourceBuffers[0];
+  const video = env.find('video')[0];
+  let start = 0;
+  let removed = 0;
+  sb.remove = (from, to) => {
+    removed++;
+    start = Math.max(start, to);
+  };
+  video.buffered = { length: 1, start: () => start, end: () => env.sandbox.vipleCompat.player.time / 1e6 };
+  video.currentTime = 0;
+  const player = env.sandbox.vipleCompat.player;
+  for (let i = 1; i <= 1800; i++) ws.onmessage({ data: makeVideoPacket(i, i * 16667, true) });
+  assert.ok(removed > 0, '緩衝超過上限還是要移除舊範圍');
+  assert.ok(player.keys.length <= 240, `關鍵幀位置不可以一直長：${player.keys.length}`);
+  assert.ok(player.time / 1e6 - start <= 21, `緩衝要有上限：${(player.time / 1e6 - start).toFixed(1)} s`);
+});
+
 console.log(`compat logic: ${done} tests passed`);
