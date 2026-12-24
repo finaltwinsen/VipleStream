@@ -180,34 +180,52 @@ float cost_3x3(Texture2D<float> prev_tex, float cur_patch[9], float2 uv, float2 
     return c;
 }
 
-// 以 texel 中心直接讀 L3 亮度（細線候選格用）
-float l3_cell(int x, int y) {
-    x = clamp(x, 0, (int)l3_w - 1);
+// 這一格所屬眼睛的 L3 水平邊界，與 pass5 的 eye_l3_min／eye_l3_max 相同；左右眼不可互相取樣
+void l3_eye_bounds(int x, out int xmin, out int xmax) {
+    bool is_right = (x >= (int)(l3_w / 2u));
+    xmin = is_right ? (int)(l3_w / 2u) : 0;
+    xmax = is_right ? (int)(l3_w - 1u) : (int)(l3_w / 2u - 1u);
+}
+
+// 以 texel 中心直接讀 L3 亮度（細線候選格用），水平和垂直都夾在該眼內
+float l3_cell_in_eye(int x, int y, int xmin, int xmax) {
+    x = clamp(x, xmin, xmax);
     y = clamp(y, 0, (int)l3_h - 1);
     return cur_l3.Load(int3(x, y, 0));
 }
 
+float l3_cell(int x, int y) {
+    int xmin, xmax;
+    l3_eye_bounds(x, xmin, xmax);
+    return l3_cell_in_eye(x, y, xmin, xmax);
+}
+
 float l3_hp(int x, int y) {
-    x = clamp(x, 0, (int)l3_w - 1);
-    y = clamp(y, 0, (int)l3_h - 1);
-    return l3_cell(x, y) - 0.25f * (l3_cell(x, y - 1) + l3_cell(x, y + 1) + l3_cell(x - 1, y) + l3_cell(x + 1, y));
+    int xmin, xmax;
+    l3_eye_bounds(x, xmin, xmax);
+    return l3_cell_in_eye(x, y, xmin, xmax) - 0.25f * (l3_cell_in_eye(x, y - 1, xmin, xmax) + l3_cell_in_eye(x, y + 1, xmin, xmax) + l3_cell_in_eye(x - 1, y, xmin, xmax) + l3_cell_in_eye(x + 1, y, xmin, xmax));
 }
 
 // 近乎水平（0～10 度）的亮細線：沿 ±2 格平均垂直方向的亮脊，背景紋理與雜訊被壓低
 float line_ridge(int x, int y) {
+    int xmin, xmax;
+    l3_eye_bounds(x, xmin, xmax);
     float s = 0.0f;
     for (int i = -2; i <= 2; i++) {
-        int xx = clamp(x + i, 0, (int)l3_w - 1);
-        s += l3_cell(xx, y) - 0.5f * (l3_cell(xx, y - 1) + l3_cell(xx, y + 1));
+        int xx = clamp(x + i, xmin, xmax);
+        s += l3_cell_in_eye(xx, y, xmin, xmax) - 0.5f * (l3_cell_in_eye(xx, y - 1, xmin, xmax) + l3_cell_in_eye(xx, y + 1, xmin, xmax));
     }
     return s / 5.0f;
 }
 
 // 上下各 2 格的 |高通|；高通半徑 1 格，碰不到只有 1 格高的細線
 float local_noise(int x, int y) {
+    int xmin, xmax;
+    l3_eye_bounds(x, xmin, xmax);
     float s = 0.0f;
     for (int dx = -2; dx <= 2; dx += 2) {
-        s += abs(l3_hp(x + dx, y - 2)) + abs(l3_hp(x + dx, y + 2));
+        int xx = clamp(x + dx, xmin, xmax);
+        s += abs(l3_hp(xx, y - 2)) + abs(l3_hp(xx, y + 2));
     }
     return s * (1.0f / 6.0f);
 }
