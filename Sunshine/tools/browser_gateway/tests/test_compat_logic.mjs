@@ -54,18 +54,69 @@ test('落後 keep + 0.25 秒才跳', () => {
   assert.equal(rules.shouldJump(0.25, 0.4), false);
 });
 
-test('十秒內跳三次以上或掉張超過兩成就降到 30', () => {
+test('十秒內跳三次以上或掉張超過兩成就降一階（60→30→20）', () => {
   const jumps = [1000, 4000, 8000];
   assert.equal(rules.fpsLowerReason(60, [1000, 4000], 8000, 0, 0), '');
   assert.equal(rules.fpsLowerReason(60, jumps, 8000, 0, 0), 'jumps');
   assert.equal(rules.fpsLowerReason(60, jumps.slice(), 18001, 0, 0), ''); // 最早那次已經超過十秒
-  assert.equal(rules.fpsLowerReason(30, jumps, 8000, 0, 0), '', '已經 30 張就不再降');
+  assert.equal(rules.fpsLowerReason(30, jumps, 8000, 0, 0), 'jumps', '30 張還可以再降到 20');
+  assert.equal(rules.fpsLowerReason(20, jumps, 8000, 0, 0), '', '已經 20 張就不再降');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 100, 20), '');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 100, 21), 'drops');
   assert.equal(rules.fpsLowerReason(60, [], 8000, 0, 5), '');
+  assert.equal(rules.nextFps(60), 30);
+  assert.equal(rules.nextFps(30), 20);
+  assert.equal(rules.nextFps(20), 0);
+  assert.equal(rules.nextHeight(1080), 720);
+  assert.equal(rules.nextHeight(720), 480);
+  assert.equal(rules.nextHeight(480), 0);
   const list = [0, 1000, 10001];
   rules.trimJumps(list, 10002);
   assert.deepEqual(list, [1000, 10001]);
+});
+
+test('畫面卡住：先要關鍵幀、至少隔兩秒、連續三次才降一階，到底不再要', () => {
+  assert.equal(rules.showStalled(0, 5000), false, '沒有新包不算');
+  assert.equal(rules.showStalled(1, 699), false);
+  assert.equal(rules.showStalled(1, 700), true);
+  assert.equal(rules.stallAction(false, 0, 10000, 0, false), '');
+  assert.equal(rules.stallAction(true, 0, 1000, 0, false), '');
+  assert.equal(rules.stallAction(true, 0, 2000, 0, false), 'key');
+  assert.equal(rules.stallAction(true, 2, 6000, 4000, false), 'key');
+  assert.equal(rules.stallAction(true, 3, 6000, 4000, false), 'slow');
+  assert.equal(rules.stallAction(true, 3, 6000, 4000, true), '', '降到底不要再要關鍵幀');
+});
+
+test('跳播放位置只挑附近有關鍵幀的位置，沒有就等', () => {
+  assert.equal(rules.jumpTarget([], 10, 1.5), null);
+  assert.equal(rules.jumpTarget([1], 10, 1.5), null, '十秒前的關鍵幀不近');
+  assert.equal(rules.jumpTarget([9], 10, 1.5), 10, '關鍵幀在目標前面一點：跳到目標');
+  assert.equal(rules.jumpTarget([10.2], 10, 1.5), 10.2, '關鍵幀在目標後面：跳到關鍵幀');
+  assert.equal(rules.jumpTarget([1, 9.5, 20], 10, 1.5), 10);
+  assert.equal(rules.jumpTarget([8.4, 9.1], 10, 1.5), 10, '挑最近的');
+});
+
+test('keep 穩定 15 秒沒見底才慢慢降，最低 LAG_MIN', () => {
+  assert.equal(rules.keepStable(0.3, 14999), 0.3);
+  assert.equal(rules.keepStable(0.3, 15000), 0.25);
+  assert.equal(rules.keepStable(0.17, 15000), 0.12);
+  assert.equal(rules.keepStable(0.12, 30000), 0.12);
+});
+
+test('畫面張數看 mozPaintedFrames，沒有才看 getVideoPlaybackQuality', () => {
+  assert.equal(rules.displayedFrames({ mozPaintedFrames: 12, getVideoPlaybackQuality: () => ({ totalVideoFrames: 99 }) }), 12);
+  assert.equal(rules.displayedFrames({ getVideoPlaybackQuality: () => ({ totalVideoFrames: 99 }) }), 99);
+  assert.equal(rules.displayedFrames({ mozDecodedFrames: 7 }), 7);
+  assert.equal(rules.displayedFrames({}), null);
+});
+
+test('WebRTC 接上三秒沒有畫面就退回', () => {
+  assert.equal(rules.rtcPictureMissing(false, 5000, 0, 0, 3000), false);
+  assert.equal(rules.rtcPictureMissing(true, 2999, 0, 0, 3000), false);
+  assert.equal(rules.rtcPictureMissing(true, 3000, 0, 0, 3000), true);
+  assert.equal(rules.rtcPictureMissing(true, 3000, 1, 0, 3000), false);
+  assert.equal(rules.rtcPictureMissing(true, 3000, null, 0, 3000), true, '量不到時看播放位置有沒有前進');
+  assert.equal(rules.rtcPictureMissing(true, 3000, null, 2, 3000), false);
 });
 
 test('RTCPeerConnection 能力要功能偵測，不收就退回 MSE', () => {

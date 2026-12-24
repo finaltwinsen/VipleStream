@@ -14,16 +14,26 @@
   var BACKOFF = [500, 1000, 2000, 4000];
   var LAG_MIN = 0.12; // 播放位置跟最新的差幾秒：先抓這麼多，放到見底就每次多留一點
   var LAG_MAX = 0.4;
+  var LAG_STEP = 0.05;
+  var LAG_STABLE_MS = 15000; // 穩定這麼久沒見底就慢慢把多留的還回去
   var LAG_FAST = 0.13; // 比上面多出這麼多就放快一點追上
   var JUMP_EXTRA = 0.25; // 最新影像比播放位置多出 keep + 這麼多秒就跳過去
   var JUMP_WINDOW_MS = 10000;
   var JUMP_LIMIT = 3;
+  var JUMP_KEY_MS = 1500; // 跳過去時只接受這麼近的關鍵幀，太遠就等新的
+  var KEY_ASK_MS = 2000; // 連續要關鍵幀至少隔這麼久
+  var STALL_SHOW_MS = 700; // 有包在到、畫面卻這麼久沒換才算卡住
+  var STALL_KEY_MS = 2000;
+  var STALL_KEY_LIMIT = 3; // 連續要這麼多次還是卡住就降一階
+  var STALL_CLEAR_MS = 5000; // 恢復這麼久才把連續次數清掉
   var DROP_RATIO = 0.2;
   var RTC_WAIT_MS = 3000; // 等第一張畫面出來再處理 offer，避免第一次建立連線卡住解碼器
   var RTC_CHECK_MS = 150;
   var RTC_STATS_MS = 1000;
   var RTC_FREEZE_MS = 2000; // 直連畫面停這麼久而閘道還在送就退回 MSE
+  var RTC_NO_PICTURE_MS = 3000; // 接上這麼久還沒有任何一張畫面就退回 MSE
   var RTC_PROMOTE_TICKS = 2;
+  var TICK_MS = 250;
   var ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
   var MAX_DUR_US = 100000;
   var GOP_MS = 20000; // 這麼久、或收了這麼多還沒有新的關鍵幀就要一張：舊的影片只能從關鍵幀切斷
@@ -38,11 +48,58 @@
     return list;
   }
   function fpsLowerReason(fps, jumps, at, frames, dropped) {
-    if (fps <= 30) return '';
+    if (fps <= 20) return '';
     trimJumps(jumps, at);
     if (jumps.length >= JUMP_LIMIT) return 'jumps';
     if (frames > 0 && dropped > frames * DROP_RATIO) return 'drops';
     return '';
+  }
+  function nextFps(fps) { return fps > 30 ? 30 : fps > 20 ? 20 : 0; }
+  function nextHeight(h) { return h > 720 ? 720 : h > 480 ? 480 : 0; }
+  function stallAction(stalled, keys, at, lastAskAt, bottom) {
+    if (!stalled || bottom) return '';
+    if (at - lastAskAt < STALL_KEY_MS) return '';
+    return keys >= STALL_KEY_LIMIT ? 'slow' : 'key';
+  }
+  function showStalled(pending, quietMs) { return pending > 0 && quietMs >= STALL_SHOW_MS; }
+  /** 跳過去的位置：目標附近的關鍵幀；關鍵幀在目標後面就跳到那張，沒有就 null（先要一張） */
+  function jumpTarget(keys, target, windowMs) {
+    var best = null;
+    var bestDist = windowMs + 1;
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var d = target - k;
+      var dist = d >= 0 ? d : -d;
+      if (dist <= windowMs && (best === null || dist < bestDist || (dist === bestDist && k > best))) {
+        best = k;
+        bestDist = dist;
+      }
+    }
+    if (best === null) return null;
+    return best <= target ? target : best;
+  }
+  function keepStable(keep, idleMs) {
+    if (idleMs < LAG_STABLE_MS) return keep;
+    return Math.max(LAG_MIN, Math.round((keep - LAG_STEP) * 1000) / 1000);
+  }
+  function rtcPictureMissing(attached, elapsedMs, painted, good, limitMs) {
+    if (!attached || elapsedMs < limitMs) return false;
+    if (typeof painted === 'number') return painted <= 0;
+    return !(good > 0);
+  }
+  /** 真的畫到螢幕上的張數；mozPaintedFrames 最準，沒有才退回 getVideoPlaybackQuality */
+  function displayedFrames(v) {
+    if (!v) return null;
+    if (typeof v.mozPaintedFrames === 'number') return v.mozPaintedFrames;
+    if (typeof v.getVideoPlaybackQuality === 'function') {
+      try {
+        var q = v.getVideoPlaybackQuality();
+        if (q && typeof q.totalVideoFrames === 'number') return q.totalVideoFrames;
+      } catch (e) { /* 舊瀏覽器 */ }
+    }
+    if (typeof v.mozDecodedFrames === 'number') return v.mozDecodedFrames;
+    if (typeof v.webkitDecodedFrameCount === 'number') return v.webkitDecodedFrameCount;
+    return null;
   }
   function rtcCanUse(env) {
     var P = env && env.RTCPeerConnection;
@@ -390,8 +447,18 @@
     this.config = null;
     this.failures = 0;
     this.keep = LAG_MIN;
+    this.keepAt = now();
     this.dryAt = 0;
     this.dry = false;
+    this.recv = 0; // 累計收到的影像包數，給 30 秒紀錄用
+    this.stallBottom = false;
+    this.lastDisp = null;
+    this.dispAt = 0;
+    this.recvAtDisp = 0;
+    this.stallKeys = 0;
+    this.lastStallAt = -1e9;
+    this.lastStallKeyAt = -1e9;
+    this.keyAskAt = -1e9;
     this.reset();
     var self = this;
     this.timer = setInterval(function () { self.chase(); }, 100);
@@ -410,6 +477,13 @@
     this.jumps = []; // 最近跳過的時間，看是否連續落後
     this.gopAt = now();
     this.gopBytes = 0;
+    this.lastDisp = null;
+    this.dispAt = now();
+    this.recvAtDisp = this.recv;
+    this.stallKeys = 0;
+    this.lastStallAt = -1e9;
+    this.lastStallKeyAt = -1e9;
+    this.keyAskAt = -1e9;
   };
   /** 停掉並清空 MSE，但保留 timer：WebRTC 接上時用，之後退回 MSE 還可以用同一個 Player */
   Player.prototype.unload = function () {
@@ -466,6 +540,7 @@
     this.renew = !c || c.w !== m.w || c.h !== m.h || c.codec !== m.codec;
   };
   Player.prototype.packet = function (buf) {
+    this.recv++;
     if (buf.byteLength <= 16 || !this.config) return;
     var v = new DataView(buf);
     var key = (v.getUint8(1) & 1) !== 0;
@@ -502,7 +577,10 @@
     this.lastPts = pts;
     // 播放停過一次：畫面本來就沒在動（主機那邊隔很久才送一張）不算，內容是連續的才是緩衝不夠，多留一點
     if (gap > MAX_DUR_US) this.dryAt = now() + 500; // 接回來的那一下也不算
-    else if (this.dry) this.keep = Math.min(LAG_MAX, this.keep + 0.05);
+    else if (this.dry) {
+      this.keep = Math.min(LAG_MAX, Math.round((this.keep + LAG_STEP) * 1000) / 1000);
+      this.keepAt = now();
+    }
     this.dry = false;
     var dur = Math.round(clamp(gap, 1000, MAX_DUR_US));
     this.queue.push(fragment(++this.seq, this.time, dur, key, p.data));
@@ -530,28 +608,83 @@
       this.fail('append ' + e.name);
     }
   };
+  Player.prototype.requestKey = function (at) {
+    if (at - this.keyAskAt < KEY_ASK_MS) return false;
+    this.keyAskAt = at;
+    this.cb.key();
+    return true;
+  };
+  /** 有包在到、畫面卻很久沒換：先要關鍵幀；連續幾次還是不行就交給外面降一階 */
+  Player.prototype.checkStall = function (at) {
+    if (!this.started || document.hidden) return false;
+    var d = displayedFrames(this.video);
+    if (d === null) return false;
+    if (this.lastDisp === null) {
+      this.lastDisp = d;
+      this.dispAt = at;
+      this.recvAtDisp = this.recv;
+    } else if (d !== this.lastDisp) {
+      this.lastDisp = d;
+      this.dispAt = at;
+      this.recvAtDisp = this.recv;
+    }
+    var stalled = showStalled(this.recv - this.recvAtDisp, at - this.dispAt);
+    if (stalled) {
+      this.lastStallAt = at;
+      var act = stallAction(true, this.stallKeys, at, this.lastStallKeyAt, this.stallBottom);
+      if (act === 'key') {
+        if (this.requestKey(at)) {
+          this.stallKeys++;
+          this.lastStallKeyAt = at;
+        }
+      } else if (act === 'slow') {
+        this.stallKeys = 0;
+        this.cb.slow();
+        return true;
+      }
+    } else if (this.stallKeys && at - this.lastStallAt >= STALL_CLEAR_MS) {
+      this.stallKeys = 0;
+    }
+    return false;
+  };
   /** 直播：播放位置一直跟在最新的後面一點點 */
   Player.prototype.chase = function () {
     var v = this.video;
     var b = v.buffered;
     if (!this.sb || !b.length) return;
+    var at = now();
+    if (this.started && this.checkStall(at)) return;
+    if (this.started && !this.dry && this.keep > LAG_MIN) {
+      var k = keepStable(this.keep, at - this.keepAt);
+      if (k !== this.keep) {
+        this.keep = k;
+        this.keepAt = at;
+      }
+    }
     var end = b.end(b.length - 1);
     var from = b.start(b.length - 1);
     var lag = end - v.currentTime;
     // 停住了：下一張到的時候再看是不是緩衝不夠（packet）。舊的 Firefox 在見底之前就停、也不發 waiting，所以看播放位置有沒有前進
-    if (this.started && v.currentTime === this.was && now() - this.dryAt > 500) {
-      this.dryAt = now();
+    if (this.started && v.currentTime === this.was && at - this.dryAt > 500) {
+      this.dryAt = at;
+      this.keepAt = at;
       this.dry = true;
     }
     this.was = v.currentTime;
     var far = shouldJump(lag, this.keep);
-    if (far) {
-      this.jumps.push(now());
-      trimJumps(this.jumps, now());
-    }
     if (v.currentTime < from || far) {
-      this.dryAt = now(); // 跳過去本身也會停一下，不算見底
-      v.currentTime = Math.max(from, end - this.keep);
+      var target = Math.max(from, end - this.keep);
+      var seek = jumpTarget(this.keys, target, JUMP_KEY_MS);
+      if (seek === null) {
+        this.requestKey(at); // 附近沒有關鍵幀：先要一張，等它到了再跳
+      } else {
+        if (far) {
+          this.jumps.push(at);
+          trimJumps(this.jumps, at);
+        }
+        this.dryAt = at; // 跳過去本身也會停一下，不算見底
+        v.currentTime = Math.max(from, seek);
+      }
     }
     else {
       var rate = lag > this.keep + LAG_FAST || (lag > this.keep && v.playbackRate > 1) ? 1.1 : 1;
@@ -926,18 +1059,28 @@
     var last = { dec: 0, drop: 0 };
     var notes = [];
     var toolsTimer = 0;
-    var streamFps = settings.fps; // 這次串流實際要的張數；自動降成 30 時只改這裡，不寫回設定
-    var fpsLowered = false;
+    var streamFps = settings.fps; // 這次串流實際要的張數；自動降張數時只改這裡，不寫回設定
+    var streamH = settings.h; // 同理，自動降成較小畫面時只改這裡
+    var streamW = Math.round(streamH * 16 / 9);
     var mseFrames = 0;
     var mseDropped = 0;
+    var keyAsks = 0;
     var via = 'ws';
     var shown = video;
     var fbActive = false;
     var lastStats = null;
     var lastStatsAt = 0;
     var rtcOnGateway = false; // 閘道目前把畫面算在 WebRTC 這條上（收到 rtcoff 才清掉）
+    var reportAt = now();
+    var reportDisp = 0;
+    var reportRecv = 0;
+    var reportKeys = 0;
+    var sampleDisp = null;
+    var sampleShown = null;
+    var sampleRecv = 0;
+    var sampleVia = '';
     var rtc = {
-      pc: null, gen: 0, stream: null, track: null, attached: false,
+      pc: null, gen: 0, stream: null, track: null, attached: false, attachAt: 0,
       refused: !canRtc, ready: false, early: [], earlyTimer: 0, pendingIce: [],
       stats: {}, statsAt: 0, decMode: '',
       good: 0, prevTime: null, progressAt: 0, lastTime: 0,
@@ -947,6 +1090,11 @@
     function note(e) {
       if (ws && ws.readyState === 1 && attempt === 0) json({ t: 'log', e: e });
       else if (notes.length < 20) notes.push(e);
+    }
+    function askKey() {
+      if (!ws || ws.readyState !== 1) return;
+      keyAsks++;
+      json({ t: 'idr' });
     }
     function wake() {
       sound.resume();
@@ -967,7 +1115,8 @@
     var sound = new Sound(); // 要在使用者點下去的當下建立，瀏覽器才准出聲
     var player = new Player(video, {
       note: note,
-      key: function () { json({ t: 'idr' }); },
+      key: askKey,
+      slow: function () { lowerQuality('stall'); },
       first: function () {
         clearTimeout(pictureTimer);
         pictureTimer = 0;
@@ -982,7 +1131,7 @@
     var input = new Input(surface, video, function (b) { if (ws && ws.readyState === 1) ws.send(b); }, function () { finish(); });
     surface.addEventListener('mousemove', wake);
     surface.addEventListener('touchstart', wake);
-    var onVisible = function () { if (!document.hidden) json({ t: 'idr' }); };
+    var onVisible = function () { if (!document.hidden) askKey(); };
     document.addEventListener('visibilitychange', onVisible);
 
     // ---- WebRTC 直連：只把影像軌交給第二個 <video>；輸入留在 WebSocket，聲音走 audio DataChannel ----
@@ -1085,6 +1234,7 @@
         return;
       }
       rtc.attached = true;
+      rtc.attachAt = now();
       rtc.good = 0;
       rtc.prevTime = null;
       rtc.statsAt = 0;
@@ -1113,6 +1263,7 @@
       var gen = ++rtc.gen;
       rtc.pendingIce = [];
       rtc.attached = false;
+      rtc.attachAt = 0;
       rtc.good = 0;
       rtc.prevTime = null;
       rtc.stats = {};
@@ -1190,6 +1341,7 @@
       }
       rtc.active = false;
       rtc.attached = false;
+      rtc.attachAt = 0;
       rtc.track = null;
       rtc.stream = null;
       rtc.pendingIce = [];
@@ -1235,16 +1387,12 @@
     }
 
     function checkFpsLower(at) {
-      if (fpsLowered || via !== 'ws' || rtcOnGateway) return;
+      if (via !== 'ws' || rtcOnGateway) return;
       var why = fpsLowerReason(streamFps, player.jumps, at, mseFrames, mseDropped);
-      if (why) lowerFps(why);
+      if (why) lowerQuality(why);
     }
 
-    function lowerFps(why) {
-      if (fpsLowered || streamFps <= 30) return;
-      fpsLowered = true;
-      streamFps = 30;
-      note('compat fps 30 ' + why);
+    function restartStream() {
       closeRtc();
       rtcOnGateway = false;
       player.waitKey = true;
@@ -1256,8 +1404,33 @@
       last = { dec: 0, drop: 0 };
       mseFrames = 0;
       mseDropped = 0;
-      if (player.config) player.config.fps = 30;
+      if (player.config) player.config.fps = streamFps;
+      syncStallBottom();
       sendStart();
+    }
+
+    function lowerFps(why) {
+      var next = nextFps(streamFps);
+      if (!next) return false;
+      streamFps = next;
+      note('compat fps ' + next + ' ' + why);
+      restartStream();
+      return true;
+    }
+
+    function lowerQuality(why) {
+      if (streamFps > 20) return lowerFps(why);
+      var next = nextHeight(streamH);
+      if (!next) { syncStallBottom(); return false; }
+      streamH = next;
+      streamW = Math.round(streamH * 16 / 9);
+      note('compat size ' + next + 'p ' + why);
+      restartStream();
+      return true;
+    }
+
+    function syncStallBottom() {
+      player.stallBottom = streamFps <= 20 && !nextHeight(streamH);
     }
 
     function promoteRtc() {
@@ -1278,9 +1451,9 @@
       sendFeedback();
     }
 
-    function toWs(why, askKey) {
+    function toWs(why, needKey) {
       var was = rtc.active;
-      var keepGateway = !!askKey && rtcOnGateway;
+      var keepGateway = !!needKey && rtcOnGateway;
       closeRtc();
       rtcOnGateway = keepGateway;
       rtcVideo.classList.remove('front');
@@ -1299,8 +1472,8 @@
       player.frame = undefined;
       player.ack = null;
       last = { dec: 0, drop: 0 };
-      if (askKey && ws && ws.readyState === 1) json({ t: 'idr' });
-      if (was && askKey) sendFeedback();
+      if (needKey) askKey();
+      if (was && needKey) sendFeedback();
     }
 
     function gatewayStillSending(at) {
@@ -1336,9 +1509,20 @@
         var pr = rtcVideo.play();
         if (pr && pr.catch) pr.catch(function () {});
       }
+      if (rtc.attached && !document.hidden) {
+        var painted = displayedFrames(rtcVideo);
+        if (rtcPictureMissing(true, at - rtc.attachAt, painted, rtc.good, RTC_NO_PICTURE_MS)) {
+          if (rtc.active) { toWs('no picture', true); return; }
+          rtc.refused = true;
+          note('compat rtc no picture');
+          closeRtc();
+          return;
+        }
+      }
       if (rtc.attached && !rtc.active) {
         var t = rtcVideo.currentTime;
-        if (!document.hidden && rtcVideo.videoWidth > 0 && rtcVideo.readyState >= 2 && rtcAdvancing(rtc.prevTime, t)) rtc.good++;
+        var shownFrames = displayedFrames(rtcVideo);
+        if (!document.hidden && rtcVideo.videoWidth > 0 && rtcVideo.readyState >= 2 && (shownFrames === null || shownFrames > 0) && rtcAdvancing(rtc.prevTime, t)) rtc.good++;
         else rtc.good = 0;
         rtc.prevTime = t;
         if (rtc.good >= RTC_PROMOTE_TICKS) promoteRtc();
@@ -1366,10 +1550,11 @@
 
     function sendStart() {
       if (!ws || ws.readyState !== 1) return;
-      var w = settings.h * 16 / 9;
+      var w = streamW;
+      var h = streamH;
       var fps = streamFps;
-      var kbps = Math.round(clamp((w * settings.h * Math.min(60, fps * 1.3) * 0.1) / 1000, 6000, 20000)); // 同 settings.js 的 autoLimit
-      ws.send(JSON.stringify({ t: 'start', app: app.id, w: w, h: settings.h, fps: fps, kbps: kbps, direct: kbps, auto: true, from: 0, fromDirect: 0, motion: false,
+      var kbps = Math.round(clamp((w * h * Math.min(60, fps * 1.3) * 0.1) / 1000, 6000, 20000)); // 同 settings.js 的 autoLimit
+      ws.send(JSON.stringify({ t: 'start', app: app.id, w: w, h: h, fps: fps, kbps: kbps, direct: kbps, auto: true, from: 0, fromDirect: 0, motion: false,
         codecs: ['h264'], transport: canRtc ? 'auto' : 'ws', takeover: !!takeover, role: 'view' }));
       takeover = false; // 按一次只算一次，自動重連不可以搶走後來才開始用的人
       ws.send(JSON.stringify({ t: 'audio', f: 'adpcm' }));
@@ -1489,7 +1674,23 @@
       }
     }
 
+    function sampleStats() {
+      var d = displayedFrames(shown);
+      if (d !== null) {
+        if (sampleShown === shown && sampleDisp !== null && d >= sampleDisp) reportDisp += d - sampleDisp;
+        sampleDisp = d;
+        sampleShown = shown;
+      } else {
+        sampleDisp = null;
+        sampleShown = shown;
+      }
+      var r = via === 'rtc' ? (typeof rtc.stats.framesDecoded === 'number' ? rtc.stats.framesDecoded : 0) : player.recv;
+      if (sampleVia === via && r >= sampleRecv) reportRecv += r - sampleRecv;
+      sampleRecv = r;
+      sampleVia = via;
+    }
     var tick = setInterval(function () {
+      sampleStats();
       if (!ws) return;
       var n = now();
       if (ws.readyState !== 1) {
@@ -1503,15 +1704,26 @@
         json({ t: 'ping', id: ping.id });
       }
       sendFeedback();
-    }, 250);
+    }, TICK_MS);
     var rtcTimer = setInterval(rtcCheck, RTC_CHECK_MS);
     var report = setInterval(function () {
-      var line = 'compat shown=' + shown.videoWidth + 'x' + shown.videoHeight + ' frames=' + last.dec + ' dropped=' + last.drop + ' lag=' + Math.round((player.lag || 0) * 1000) + ' keep=' + Math.round(player.keep * 1000) + ' via=' + via;
+      sampleStats();
+      var at = now();
+      var secs = Math.max(0.001, (at - reportAt) / 1000);
+      var line = 'compat shown=' + shown.videoWidth + 'x' + shown.videoHeight + ' frames=' + last.dec + ' dropped=' + last.drop
+        + ' lag=' + Math.round((player.lag || 0) * 1000) + ' keep=' + Math.round(player.keep * 1000)
+        + ' via=' + (via === 'rtc' ? 'rtc' : 'mse')
+        + ' fps=' + Math.round(reportDisp / secs) + ' recv=' + reportRecv + ' keys=' + (keyAsks - reportKeys)
+        + ' q=' + player.queue.length + ' rtt=' + Math.round(rtt);
       if (via === 'rtc') {
         if (typeof rtc.stats.jb === 'number') line += ' jb=' + rtc.stats.jb;
         if (typeof rtc.stats.framesDropped === 'number') line += ' framesDropped=' + rtc.stats.framesDropped;
       }
       note(line);
+      reportAt = at;
+      reportDisp = 0;
+      reportRecv = 0;
+      reportKeys = keyAsks;
     }, 30000);
 
     /** text＝要告訴使用者的原因；quiet＝呼叫的人自己接著換畫面 */
@@ -1551,8 +1763,10 @@
   }
 
   window.vipleCompatRules = {
-    shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason,
+    shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, nextFps: nextFps, nextHeight: nextHeight,
+    stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
+    rtcPictureMissing: rtcPictureMissing,
   };
   loading();
   loadText(boot);
