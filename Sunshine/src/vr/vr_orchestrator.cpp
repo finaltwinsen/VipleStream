@@ -559,6 +559,7 @@ namespace vr::orchestrator {
         content_tail = host_action::tail_reader_t(log.parent_path() / "content_log.txt");
         content_tail.open_at_end();
         update_tracker.emplace(app);
+        update_tracker->seed(log.parent_path() / "content_log.txt");
         update_wait.reset();
         app_lines = 0;
         eula_complete = false;
@@ -588,9 +589,8 @@ namespace vr::orchestrator {
         if (!begun || !update_tracker) {
           return;
         }
-        const int64_t t = now_ms();
         for (const auto &line : content_tail.poll()) {
-          update_tracker->feed(line, t);
+          update_tracker->feed(line);
         }
       }
 
@@ -623,15 +623,7 @@ namespace vr::orchestrator {
         }
         last_poll = now;
         const int64_t t = now_ms();
-        const auto crot = content_tail.rotations();
-        for (const auto &line : content_tail.poll()) {
-          if (update_tracker) {
-            update_tracker->feed(line, t);
-          }
-        }
-        if (content_tail.rotations() != crot) {
-          BOOST_LOG(info) << "[VIPLE-VR-HOLD] Steam's content log was rotated - reading the new file from the start";
-        }
+        refresh_content();
         const auto rot = tail.rotations();
         for (const auto &line : tail.poll()) {
           if (const auto ga = host_action::parse_line(line); ga && ga->appid == appid) {
@@ -665,7 +657,7 @@ namespace vr::orchestrator {
           }
         }
         if (!pushed_busy) {
-          if (update_wait && update_wait->active()) {
+          if (update_wait) {
             // §VR-UPDATE-WAIT：等更新完成期間沿用 steam_busy kind=1（頭盔顯示 Steam 正在更新），每 30 秒重推一次
             if (busy_kind != 1 || now - last_busy_notice >= 30s) {
               busy_kind = 1;
@@ -698,9 +690,9 @@ namespace vr::orchestrator {
         return v;
       }
 
-      /// §VR-UPDATE-WAIT：Steam 回報啟動失敗時，這款遊戲是不是正在更新
+      /// §VR-UPDATE-WAIT：Steam 回報啟動失敗時，這款遊戲有沒有還沒完成的更新
       bool update_in_progress() const {
-        return update_tracker && update_tracker->updating();
+        return update_tracker && update_tracker->pending();
       }
 
       /// 開始等更新完成（呼叫端已確認 update_in_progress()），並立刻用既有的 steam_busy 通知頭盔
@@ -708,8 +700,7 @@ namespace vr::orchestrator {
         if (!update_tracker) {
           return;
         }
-        update_wait.emplace(max_wait_ms, steam_update::k_stall_ms);
-        update_wait->begin(now_ms, *update_tracker);
+        update_wait.emplace(now_ms, max_wait_ms);
         busy_kind = 1;
         busy_task = "Updating";
         last_busy_notice = steady::now();
@@ -717,14 +708,14 @@ namespace vr::orchestrator {
       }
 
       bool update_waiting() const {
-        return update_wait && update_wait->active();
+        return update_wait.has_value();
       }
 
-      steam_update::wait_tick_t tick_update_wait(int64_t now_ms, bool cancelled) {
+      steam_update::wait_tick_t tick_update_wait(int64_t now_ms) {
         if (!update_wait || !update_tracker) {
           return {};
         }
-        const auto r = update_wait->tick(*update_tracker, now_ms, cancelled);
+        const auto r = update_wait->tick(*update_tracker, now_ms);
         if (r.action != steam_update::wait_action_e::wait) {
           update_wait.reset();
         }
@@ -2799,13 +2790,9 @@ namespace vr::orchestrator {
         if (!steam_launch_err.empty()) {
           break;
         }
-        if (watch.update_waiting()) {
-          const auto uw = watch.tick_update_wait(now_ms(), stop_requested());
+        if (watch.update_waiting() && !stop_requested()) {
+          const auto uw = watch.tick_update_wait(now_ms());
           if (uw.action == steam_update::wait_action_e::give_up) {
-            if (std::string_view(uw.reason) == "cancelled") {
-              BOOST_LOG(info) << "[VIPLE-VR-HOLD] stopped while the game was updating (appid=" << appid << ")";
-              break;
-            }
             steam_launch_err = std::string("the game update did not finish (") + uw.reason + ")";
             BOOST_LOG(warning) << "[VIPLE-VR-HOLD] stopped waiting for the game update (" << uw.reason << ") appid=" << appid;
             break;
@@ -3783,13 +3770,9 @@ namespace vr::orchestrator {
           if (!steam_launch_err.empty()) {
             break;
           }
-          if (watch.update_waiting()) {
-            const auto uw = watch.tick_update_wait(now_ms(), stop_requested());
+          if (watch.update_waiting() && !stop_requested()) {
+            const auto uw = watch.tick_update_wait(now_ms());
             if (uw.action == steam_update::wait_action_e::give_up) {
-              if (std::string_view(uw.reason) == "cancelled") {
-                BOOST_LOG(info) << "[VIPLE-VR-HOLD] stopped while the game was updating (appid=" << appid << ")";
-                break;
-              }
               steam_launch_err = std::string("the game update did not finish (") + uw.reason + ")";
               BOOST_LOG(warning) << "[VIPLE-VR-HOLD] stopped waiting for the game update (" << uw.reason << ") appid=" << appid;
               break;
