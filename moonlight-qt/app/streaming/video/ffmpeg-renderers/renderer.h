@@ -302,6 +302,8 @@ public:
         // preparations might include clearing the window.
     }
 
+    // 視窗被完全蓋住時 renderFrame 會直接返回；Pacer 不可以把那些張算成已呈現
+    virtual bool isPresentationHidden() const { return false; }
     // VipleStream: FRUC frame interpolation queries
     virtual bool isFRUCActive() const { return false; }
     virtual bool lastFrameHadFRUCInterp() const { return false; }

@@ -818,7 +818,8 @@ int VkFrucRenderer::lastFrameInterpolatedCount() const
     if (!lastFrameHadFRUCInterp()) return 0;
     const int eff = m_EffectiveRatio.load(std::memory_order_acquire);
     const bool effectiveTriple = (eff == 3 && m_TripleMode && !m_DynamicDualDowngrade.load(std::memory_order_relaxed));
-    return effectiveTriple ? 2 : 1;  // 2x（含動態降級）→ 1 interp, 3x → 2 interp
+    const int planned = effectiveTriple ? 2 : 1;  // 2x（含動態降級）→ 1 interp, 3x → 2 interp
+    return m_SkipInterpThisFrame ? planned - 1 : planned;  // 佇列墊高時這一張少送一張補幀
 }
 
 const char* VkFrucRenderer::getUpscalerName() const

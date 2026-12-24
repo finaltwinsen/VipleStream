@@ -40,6 +40,7 @@ public:
 
     // VipleStream: FRUC stats & control
     virtual bool isFRUCActive() const override;
+    virtual bool isPresentationHidden() const override { return m_PresentSkip.hidden(); }
     virtual bool lastFrameHadFRUCInterp() const override;
     virtual int lastFrameInterpolatedCount() const override;  // §FRUC-SRV-3X：三倍每真幀補 2 張
     virtual int effectiveFrucRatio() const override;          // §FRUC-SRV-3X：2x／3x 給浮層與 log 用

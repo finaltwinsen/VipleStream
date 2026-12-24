@@ -462,7 +462,9 @@ void Pacer::renderFrame(AVFrame* frame)
     const IFFmpegRenderer::RendererType rendererType = m_VsyncRenderer->getRendererType();
     const bool rendererSkipsHidden = rendererType == IFFmpegRenderer::RendererType::D3D11VA ||
                                      rendererType == IFFmpegRenderer::RendererType::Vulkan;
-    const bool presented = PresentSkip::countsAsPresented(minimized, rendererSkipsHidden);
+    // 被別的視窗完全蓋住（D3D11）也一樣。看的是上一張的狀態，進出各差一張
+    const bool hidden = minimized || m_VsyncRenderer->isPresentationHidden();
+    const bool presented = PresentSkip::countsAsPresented(hidden, rendererSkipsHidden);
 
     // Count time spent in Pacer's queues
     uint64_t beforeRender = LiGetMicroseconds();
