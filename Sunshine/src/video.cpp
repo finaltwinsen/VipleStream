@@ -385,6 +385,9 @@ namespace video {
     FIXED_GOP_SIZE = 1 << 12,  ///< Use fixed small GOP size (encoder doesn't support on-demand IDR frames)
   };
 
+  /// §REVIEW-1224 P2-7：在色彩轉換之前送出，讓向量盡早開始。兩者用同一個 GPU 佇列，轉換與編碼會不會因此排在向量後面，
+  /// 要看驅動怎麼排，還沒有數字：[VIPLE-CAP] 的 srvMv 分得出這段有沒有在算向量，比較方法在 docs/specs/flat_fruc_server_assist.md §6.8.2。
+  /// 差距確實接近 gpu_ms 時，改成「GL 轉換 flush 之後、cuGraphicsMapResources 之前」送出；只對調兩行會讓向量等轉換做完才開始。
   inline void flat_mv_observe_linux(platf::encode_device_t *dev, platf::img_t &img) {
 #if defined(__linux__) && defined(SUNSHINE_BUILD_VULKAN)
     if (dev && dev->flat_mv_codec >= 0) {
@@ -2726,6 +2729,7 @@ namespace video {
         // 另外 Windows 的 AMF／QuickSync 可能在別的執行緒用同一個 D3D11 context。仍經過 stash 只為了 10 秒行把它記成 after_encode
         if (session.device && session.device->flat_mv_codec >= 0) {
           if (auto nal = session.flat_mv_stash.take_for(*session.device, frame_nr)) {
+            session.last_encode.flat_mv = true;
             packet->flat_mv = std::move(nal);
           }
         }
@@ -2815,6 +2819,7 @@ namespace video {
     }
     // §FLAT-FRUC-SRV：這一張的向量（§FLAT-MV-OVERLAP：通常在 NVENC 編碼期間就取好了）
     if (auto nal = session.flat_mv_take_for(frame_nr)) {
+      session.last_encode.flat_mv = true;
       packet->flat_mv = std::move(nal);
     }
 #if defined(__linux__) && !defined(__FreeBSD__)
@@ -4351,6 +4356,7 @@ namespace video {
     uint32_t cap_dup = 0;  // 逾時重編上一張的次數
     uint32_t cap_pop_timeout = 0;  // pop(max_frametime) 逾時的次數
     uint32_t cap_encoded = 0;  // 這 10 秒實際編出去的張數（算 fps）
+    uint32_t cap_srv_mv = 0;  // 其中附了主機補幀向量的（§REVIEW-1224 P2-7）
     std::vector<double> cap_convert_ms;
     std::vector<double> cap_encode_ms;
     std::vector<double> cap_key_ms;  // cap_encode_ms 裡的關鍵幀（§REVIEW-1224 P4v-1：停頓不算它）
@@ -4366,7 +4372,7 @@ namespace video {
     struct {
       cap_verdict::verdict_e verdict = cap_verdict::verdict_e::unknown;
       double secs = 0;
-      uint32_t copied = 0, dup = 0, pop_timeout = 0, encoded = 0;
+      uint32_t copied = 0, dup = 0, pop_timeout = 0, encoded = 0, srv_mv = 0;
       int target = 0;
       bool event_driven = false;
       std::vector<double> convert_ms, encode_ms, key_ms;
@@ -4391,7 +4397,8 @@ namespace video {
                       << " target=" << cap_log.target << " eventDriven=" << (cap_log.event_driven ? 1 : 0)
                       << " verdict=" << cap_verdict::name(cap_log.verdict)
                       << " stalls convert=" << convert_stalls.count << '/' << std::format("{:.1f}", convert_stalls.max_ms)
-                      << "ms encode=" << encode_stalls.count << '/' << std::format("{:.1f}", encode_stalls.max_ms) << "ms";
+                      << "ms encode=" << encode_stalls.count << '/' << std::format("{:.1f}", encode_stalls.max_ms) << "ms"
+                      << " srvMv=" << cap_log.srv_mv;
       cap_log_last_printed = cap_log.verdict;
       cap_log = {};
     };
@@ -4999,6 +5006,7 @@ namespace video {
         if (session->last_encode.key_frame) {
           cap_key_ms.push_back(cap_encode_ms.back());
         }
+        cap_srv_mv += session->last_encode.flat_mv ? 1 : 0;
         ++cap_encoded;
       }
 
@@ -5064,6 +5072,7 @@ namespace video {
           cap_log.dup += cap_dup;
           cap_log.pop_timeout += cap_pop_timeout;
           cap_log.encoded += cap_encoded;
+          cap_log.srv_mv += cap_srv_mv;
           cap_log.target = config.framerate;
           cap_log.event_driven = cap_event_driven;
           cap_log.convert_ms.insert(cap_log.convert_ms.end(), cap_convert_ms.begin(), cap_convert_ms.end());
@@ -5072,7 +5081,7 @@ namespace video {
           if (cap_verdict::log_now(cap_log_last_printed, cap_v, cap_log.secs)) {
             cap_log_flush();
           }
-          cap_copied = cap_dup = cap_pop_timeout = cap_encoded = 0;
+          cap_copied = cap_dup = cap_pop_timeout = cap_encoded = cap_srv_mv = 0;
           cap_convert_ms.clear();
           cap_encode_ms.clear();
           cap_key_ms.clear();

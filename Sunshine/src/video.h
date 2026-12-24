@@ -281,6 +281,7 @@ namespace video {
     /// §REVIEW-1224 P4v-1：最近一次 encode() 編出來的那一張，給 [VIPLE-CAP] 分類用（只有編碼執行緒讀寫）
     struct last_encode_t {
       bool key_frame = false;
+      bool flat_mv = false;  ///< 附了主機算的補幀向量
     } last_encode;
 
     /// §VR-FRUC-SRV：更新 VR 半速分頻數（供計算預算）及取回本幀計算之殘差 MV
