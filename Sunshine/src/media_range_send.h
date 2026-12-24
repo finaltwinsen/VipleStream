@@ -12,8 +12,57 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
 
 namespace media_range_send {
+
+  /// §MEDIA-RANGE-STREAM：分享路徑的 UTF-8 位元組檢查（不依賴檔案系統）。Windows 的
+  /// std::filesystem::path 在轉換不合法的 UTF-8 時會丟例外，必須在交給工作執行緒前先拒絕。
+  inline bool valid_utf8_path(std::string_view path) {
+    for (std::size_t i = 0; i < path.size();) {
+      const auto c = static_cast<unsigned char>(path[i]);
+      std::uint32_t cp = 0;
+      std::size_t len = 0;
+      if (c == 0) {
+        return false;
+      }
+      else if (c <= 0x7F) {
+        cp = c;
+        len = 1;
+      }
+      else if ((c & 0xE0) == 0xC0) {
+        cp = c & 0x1F;
+        len = 2;
+      }
+      else if ((c & 0xF0) == 0xE0) {
+        cp = c & 0x0F;
+        len = 3;
+      }
+      else if ((c & 0xF8) == 0xF0) {
+        cp = c & 0x07;
+        len = 4;
+      }
+      else {
+        return false;
+      }
+      if (i + len > path.size()) {
+        return false;
+      }
+      for (std::size_t j = 1; j < len; j++) {
+        const auto cc = static_cast<unsigned char>(path[i + j]);
+        if ((cc & 0xC0) != 0x80) {
+          return false;
+        }
+        cp = (cp << 6) | (cc & 0x3F);
+      }
+      if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000) || cp > 0x10FFFF ||
+          (cp >= 0xD800 && cp <= 0xDFFF)) {
+        return false;
+      }
+      i += len;
+    }
+    return true;
+  }
 
   /// 每段回應最多送這麼多（bytes）。由 /viple/media/roots 的 <MediaRangeMax> 宣告給新 client。
   constexpr std::uint64_t k_max_range_bytes = 64ull * 1024 * 1024;

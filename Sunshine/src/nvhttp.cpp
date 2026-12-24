@@ -4411,6 +4411,13 @@ namespace nvhttp {
       root = -1;
     }
     const auto rel = get_arg(args, "path", "");
+    if (!media_range_send::valid_utf8_path(rel)) {
+      pt::ptree tree;
+      tree.put("root.<xmlattr>.status_code", 404);
+      tree.put("root.<xmlattr>.status_message", "bad path");
+      media_xml_reply(response, tree);
+      return;
+    }
     // §MEDIA-PARALLEL：列目錄（含開目錄、stat 每個項目）在 worker 做
     run_media_worker(response, media_work_slots::kind_e::short_job, "list",
                      [root, rel](resp_https_t &response, media_work_slots::lease_t &) {
@@ -4454,6 +4461,11 @@ namespace nvhttp {
       root = -1;
     }
     const auto rel = get_arg(args, "path", "");
+    if (!media_range_send::valid_utf8_path(rel)) {
+      BOOST_LOG(info) << "[VIPLE-MEDIA] file denied root="sv << root << " (bad path)";
+      response->write(SimpleWeb::StatusCode::client_error_not_found);
+      return;
+    }
     std::string range;
     if (auto it = request->header.find("Range"); it != request->header.end()) {
       range = it->second;
@@ -4571,6 +4583,11 @@ namespace nvhttp {
       root = -1;
     }
     const auto rel = get_arg(args, "path", "");
+    if (!media_range_send::valid_utf8_path(rel)) {
+      BOOST_LOG(info) << "[VIPLE-MEDIA] thumb denied root="sv << root << " (bad path)";
+      response->write(SimpleWeb::StatusCode::client_error_not_found);
+      return;
+    }
     // 以已驗證的 handle 產生縮圖（Windows 用 handle 查出的真實路徑並讓 handle／上層目錄釘住；Linux 用繼承的 fd），
     // 不再只是檢查路徑後再交給外部程式重開。
     media_share::file_t file;
@@ -4749,6 +4766,11 @@ namespace nvhttp {
       root = -1;
     }
     const auto rel = get_arg(args, "path", "");
+    if (!media_range_send::valid_utf8_path(rel)) {
+      BOOST_LOG(info) << "[VIPLE-MEDIA-XCODE] denied root="sv << root << " (bad path)";
+      response->write(SimpleWeb::StatusCode::client_error_not_found);
+      return;
+    }
     // 先以已驗證的 handle 開檔（Windows：含上層目錄都不允許刪除／改名），再交給轉檔執行緒；不再用路徑重開。
     media_share::file_t file;
     std::string err;
@@ -4879,6 +4901,12 @@ namespace nvhttp {
       return;
     }
     const auto path = get_arg(args, "path");
+    if (!media_range_send::valid_utf8_path(path) ||
+        ((is_copy || is_move) && !media_range_send::valid_utf8_path(get_arg(args, "dpath")))) {
+      media_log_reject(op);
+      media_fail(response, 400, "bad request");
+      return;
+    }
     media_share::op_result_t result;
     if (is_mkdir) {
       result = media_share::make_directory(root, path, get_arg(args, "name"));
