@@ -3150,7 +3150,8 @@ SteamVR 的合成器手上有沒有一張「遊戲上一格已經交、還沒送
   路徑正規化後確認還在分享資料夾之內。檔案每次最多回 8 MB 的 206 範圍（SimpleWeb 會把整個回應先放進記憶體），FFmpeg
   讀完一段會在同一條連線要下一段。頭盔端用配對憑證開這個網址（寫在 app 自己的快取資料夾，播完刪掉）。
   反過來也驗主機（§VR-PLAYER-PIN，2.1.28 起；之前完全不驗）：FFmpeg 的 `ca_file` 只放配對時存下來的那張主機憑證、
-  `verifyhost` 填憑證自己的名稱，沒有那把私鑰的機器連不上。憑證來自存檔的主機清單（位址比對）與端點記錄
+  沒有那把私鑰的機器連不上。`verifyhost` 在 GnuTLS 版填憑證自己的名稱；OpenSSL 版（Quest）填空字串，因為主機憑證的名稱
+  有空白、OpenSSL 4 不收，身分只靠那一張憑證（2.1.200 起）。憑證來自存檔的主機清單（位址比對）與端點記錄
   （`player/certpins/`，瀏覽或開播時更新），兩邊都沒有就不連；一次只給 FFmpeg 一張，因為主機憑證的主旨都一樣，OpenSSL 遇到
   兩張只拿第一張去驗。使用者自己換過主機憑證、FFmpeg 又驗不了的（Quest 的 OpenSSL 不收別人簽發的）照舊不驗，
   log 寫 `[VIPLE-PLAYER-PIN] the PC is NOT verified`。測試：`moonlight-qt/tests/player_pin/run.sh`（GnuTLS、OpenSSL 各一次）。

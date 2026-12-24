@@ -4177,7 +4177,7 @@
       ],
       "tier": 1,
       "tier_reason": "影片模式的即時轉檔（§MEDIA-XCODE）：已配對 client 要求時，解析分享資料夾裡任意來源的影片檔；以登入使用者身分（不是 SYSTEM）在獨立子行程執行",
-      "notes": "configure 不加 --enable-gpl／--enable-nonfree／--enable-version3，建置腳本檢查 configure 回報的授權必須是 LGPL 2.1+。只開 mov、matroska、avi、mpegts、mpegps、flv、asf、ogg demuxer 與 file／pipe protocol，不開網路與會再去開其他檔案的 demuxer（hls、concat 等）；執行時另帶 -protocol_whitelist file 與 -format_whitelist。標頭只用於編譯：nv-codec-headers 12.1.14.0（MIT）、AMF headers 1.5.3（MIT），也以 SHA256 鎖定。Linux 沒有隨附檔或它不能用時，server 退用系統的 /usr/bin/ffmpeg（發行版套件，授權由發行版決定）。",
+      "notes": "configure 不加 --enable-gpl／--enable-nonfree／--enable-version3，建置腳本檢查 configure 回報的授權必須是 LGPL 2.1+。只開 mov、matroska、avi、mpegts、mpegps、mpegvideo、flv、asf、ogg demuxer 與 file／pipe protocol，不開網路與會再去開其他檔案的 demuxer（hls、concat 等）；執行時另帶 -protocol_whitelist file 與 -format_whitelist。標頭只用於編譯：nv-codec-headers 12.1.14.0（MIT）、AMF headers 1.5.3（MIT），也以 SHA256 鎖定。Linux 沒有隨附檔或它不能用時，server 退用系統的 /usr/bin/ffmpeg（發行版套件，授權由發行版決定）。",
       "osv": {
         "queries": [
           {
