@@ -111,6 +111,8 @@ typedef struct _VRML_LINK {
     char pendingIfName[LC_NETIF_MAX_NAME]; // §REVIEW-1103：重綁目標網卡名稱，commit 時寫回 ifName
     volatile uint32_t fallbackServerBe;    // §ML-PAIR：新配對失效時要退回的舊配法 server 位址（網路位元組序；0＝沒有）
     uint64_t pairAtMs;            // §ML-PAIR：這一場開始送 HELLO／PING 的時刻（退回逾時從這裡算）
+    VRMLP_FALLBACK pairFallback;  // §ML-PAIR-RETRY：退回舊配法的靜默等待與重試（只在 ping 執行緒）
+    uint64_t lastPingSentMs;      // §ML-PAIR-RETRY：最後一次送出這個位址的 PING（等主機靜默門檻用；ping 執行緒）
     volatile uint32_t pendingGen; // 這次重綁的世代（ping 執行緒寫，control 執行緒讀）
     uint64_t activateAtMs;        // READY OK、activateGen 已設定的時間（ack 的等待從這裡算）
     bool ackWarned;
@@ -1102,6 +1104,8 @@ static void hotaddCommitPending(VRML_LINK* L, uint64_t nowMs) {
     struct sockaddr_in serverA;
     uint16_t vp;
     uint16_t ap;
+    const bool hadPairFallback = vrmlp_fallback_active(&L->pairFallback);
+    const uint32_t pairFallbackTarget = L->pairFallback.target;
 
     // §REVIEW-1118B：先在 pendMutex 裡把 fd 讀出來，先不要清欄位。清太早的話，音訊執行緒
     // 正要換檔會看到 INVALID，poll set 留在舊 fd 上，下面又把舊 fd 關掉。abort 在 activateGen
@@ -1159,6 +1163,8 @@ static void hotaddCommitPending(VRML_LINK* L, uint64_t nowMs) {
     L->ackWarned = false;
     L->pendPub = 0;
     L->fallbackServerBe = vrmlp_fallback_kept(L->fallbackServerBe, false, false, true);
+    vrmlp_fallback_clear(&L->pairFallback);
+    L->lastPingSentMs = 0;
     L->pairAtMs = 0;
     L->ready = true;
     L->refused = false;
@@ -1170,6 +1176,10 @@ static void hotaddCommitPending(VRML_LINK* L, uint64_t nowMs) {
     L->lastHelloMs = nowMs;
     PltUnlockMutex(&pendMutex);
 
+    if (hadPairFallback) {
+        Limelog("[VIPLE-VR-LINK] link %d: fallback to old pairing %08x succeeded\n", (int)L->id,
+                (unsigned)ntohl(pairFallbackTarget));
+    }
     // §REVIEW-1118：接收統計改在影像執行緒換上新 socket 時清（replaceRxSet）。留在這裡會由 ping 執行緒跨執行緒把 runCount 寫成 0，finishRun 可能除到零。
     hotaddRebinds++;
     Limelog("[VIPLE-VR-LINK] hot-add link %d rebound to %s (video:%u audio:%u, epoch=%u)\n", (int)L->id, L->ifName,
@@ -1177,14 +1187,19 @@ static void hotaddCommitPending(VRML_LINK* L, uint64_t nowMs) {
 }
 
 // 在既有的 slot 上重綁：先開好新 socket 放進 pending，HELLO 送出去之後由接收執行緒換 fd。
-static bool hotaddStartRebind(VRML_LINK* L, const VRML_CAND* cand, uint64_t nowMs) {
+// keepPairFallback＝這次是 §ML-PAIR 的退回重綁（由 pairFallbackService 發起）：保留 pairFallback 狀態給失敗重試；
+// 正常熱插拔重綁則清掉舊的退回狀態。
+static bool hotaddStartRebind(VRML_LINK* L, const VRML_CAND* cand, uint64_t nowMs, bool keepPairFallback) {
     SOCKET vs, as;
     uint16_t vp, ap;
 
     if (L->pending) {
         return false;
     }
-    L->fallbackServerBe = vrmlp_fallback_kept(L->fallbackServerBe, false, true, false);
+    if (!keepPairFallback) {
+        L->fallbackServerBe = vrmlp_fallback_kept(L->fallbackServerBe, false, true, false);
+        vrmlp_fallback_clear(&L->pairFallback);
+    }
     L->pairAtMs = 0;
     vs = openLinkSocket(cand->localBe, cand->ifName, false,
                         VRML_RECV_PACKETS_BUFFERED * (StreamConfig.packetSize + MAX_RTP_HEADER_SIZE), SOCK_QOS_TYPE_VIDEO);
@@ -1291,7 +1306,7 @@ static bool hotaddApplyCandidate(const VRML_CAND* cand, uint64_t nowMs) {
         if (L->refusedAtMs != 0 && (nowMs < L->refusedAtMs || nowMs - L->refusedAtMs < VRML_HOTADD_REFUSE_MS)) {
             continue;
         }
-        return hotaddStartRebind(L, cand, nowMs);
+        return hotaddStartRebind(L, cand, nowMs, false);
     }
 
     // 還有死掉的 slot（重試次數用完或還在 10 s 的等待期）就不再新增連線：先讓它回來，避免 id 越長越多
@@ -1361,6 +1376,7 @@ static void hotaddScan(uint64_t nowMs) {
             if (!L->ifGone) {
                 L->ifGone = true;
                 L->ifGoneAtMs = nowMs;
+                vrmlp_fallback_clear(&L->pairFallback);  // 介面不見了，退回同一個介面沒有意義
                 Limelog("[VIPLE-VR-LINK] hot-add link %d: interface '%s' is gone; PING paused\n", (int)L->id, L->ifName);
             }
         }
@@ -1514,34 +1530,74 @@ static void hotaddHelloRetries(uint64_t nowMs) {
 }
 
 // §ML-PAIR：新配對選了和舊規則不同的 server 位址時，先照新位址直接連。等滿 VRML_PAIR_FALLBACK_MS 還沒收到
-// 任何 PONG（或 server 直接拒絕）就在背景把這條重綁回舊配法；主連線不經過這裡，開場不會多等。
+// 任何 PONG（或 server 直接拒絕）就停送這條舊位址的 PING，等主機的靜默門檻過了才經既有熱插拔重綁回舊配法。
+// §ML-PAIR-RETRY：被拒絕或沒成功時依 VrMultiLinkPair.h 的排程加長間隔重試（有次數上限）；主連線不經過這裡。
 static void pairFallbackService(uint64_t nowMs) {
     int i;
 
     for (i = 0; i < linkCount; i++) {
         VRML_LINK* L = &links[i];
-        uint32_t fallbackBe;
-        VRML_CAND cand;
 
-        if (!vrmlp_should_fallback(L->fallbackServerBe != 0, L->primary, L->pending, L->ready,
-                                   L->lastPongMs != 0, L->refused, (hubCaps & VIPLE_VR_LINK_F_HOTADD) != 0,
-                                   nowMs, L->pairAtMs, (uint64_t)VRML_PAIR_FALLBACK_MS)) {
+        // 停送 PING 等待退回期間收到 PONG：原路其實還通，取消退回並恢復送 PING。
+        if (L->pairFallback.phase == VRMLP_FB_SILENCE && L->lastPongMs != 0) {
+            vrmlp_fallback_clear(&L->pairFallback);
+            Limelog("[VIPLE-VR-LINK] link %d: PONG arrived while waiting to fall back; keeping the paired address\n",
+                    (int)L->id);
             continue;
         }
-        fallbackBe = L->fallbackServerBe;
-        L->fallbackServerBe = 0;  // 只試一次舊配法，失敗不反覆送 HELLO
-        memset(&cand, 0, sizeof(cand));
-        cand.valid = true;
-        cand.localBe = L->local.sin_addr.s_addr;
-        cand.serverBe = fallbackBe;
-        snprintf(cand.ifName, sizeof(cand.ifName), "%s", L->ifName);
-        if (hotaddStartRebind(L, &cand, nowMs)) {
-            Limelog("[VIPLE-VR-LINK] link %d: server %08x unreachable, falling back to old pairing %08x\n",
-                    (int)L->id, (unsigned)ntohl(L->serverV.sin_addr.s_addr), (unsigned)ntohl(fallbackBe));
+        if (L->pairFallback.phase == VRMLP_FB_IDLE) {
+            if (L->fallbackServerBe == 0) {
+                continue;
+            }
+            if (!vrmlp_should_fallback(L->fallbackServerBe != 0, L->primary, L->pending, L->ready,
+                                       L->lastPongMs != 0, L->refused, (hubCaps & VIPLE_VR_LINK_F_HOTADD) != 0,
+                                       nowMs, L->pairAtMs, (uint64_t)VRML_PAIR_FALLBACK_MS)) {
+                continue;
+            }
+            {
+                const uint32_t targetBe = L->fallbackServerBe;
+                L->fallbackServerBe = 0;  // 交給 pairFallback 狀態；不再由 should_fallback 重入
+                vrmlp_fallback_begin(&L->pairFallback, targetBe, nowMs, L->lastPingSentMs);
+                Limelog("[VIPLE-VR-LINK] link %d: server %08x unreachable; PING paused, fallback to old pairing %08x after %llu ms\n",
+                        (int)L->id, (unsigned)ntohl(L->serverV.sin_addr.s_addr), (unsigned)ntohl(targetBe),
+                        (unsigned long long)(L->pairFallback.atMs > nowMs ? L->pairFallback.atMs - nowMs : 0));
+            }
         }
-        else {
-            Limelog("[VIPLE-VR-LINK] link %d: could not start fallback to old pairing %08x\n",
-                    (int)L->id, (unsigned)ntohl(fallbackBe));
+        if (L->pairFallback.phase == VRMLP_FB_IDLE) {
+            continue;
+        }
+        {
+            const uint32_t targetBe = L->pairFallback.target;
+            const uint8_t tries = L->pairFallback.tries;
+            const VRMLP_FB_STEP step = vrmlp_fallback_step(&L->pairFallback, nowMs, L->pending, L->ready);
+            if (step == VRMLP_FB_STEP_LAUNCH) {
+                VRML_CAND cand;
+                const unsigned attempt = (unsigned)L->pairFallback.tries;
+                memset(&cand, 0, sizeof(cand));
+                cand.valid = true;
+                cand.localBe = L->local.sin_addr.s_addr;
+                cand.serverBe = targetBe;
+                snprintf(cand.ifName, sizeof(cand.ifName), "%s", L->ifName);
+                if (hotaddStartRebind(L, &cand, nowMs, true)) {
+                    Limelog("[VIPLE-VR-LINK] link %d: fallback to old pairing %08x attempt %u/%u (epoch=%u)\n", (int)L->id,
+                            (unsigned)ntohl(targetBe), attempt, (unsigned)VRMLP_FALLBACK_MAX_TRIES, (unsigned)L->epoch);
+                }
+                else {
+                    const VRMLP_FB_STEP after = vrmlp_fallback_launch_failed(&L->pairFallback, nowMs);
+                    Limelog("[VIPLE-VR-LINK] link %d: could not start fallback rebind to old pairing %08x (attempt %u/%u)%s\n",
+                            (int)L->id, (unsigned)ntohl(targetBe), attempt, (unsigned)VRMLP_FALLBACK_MAX_TRIES,
+                            after == VRMLP_FB_STEP_GIVE_UP ? "; giving up" : "; will retry");
+                }
+            }
+            else if (step == VRMLP_FB_STEP_RETRY) {
+                Limelog("[VIPLE-VR-LINK] link %d: fallback attempt %u/%u to old pairing %08x failed; retrying in %llu ms\n",
+                        (int)L->id, (unsigned)tries, (unsigned)VRMLP_FALLBACK_MAX_TRIES, (unsigned)ntohl(targetBe),
+                        (unsigned long long)(L->pairFallback.atMs > nowMs ? L->pairFallback.atMs - nowMs : 0));
+            }
+            else if (step == VRMLP_FB_STEP_GIVE_UP) {
+                Limelog("[VIPLE-VR-LINK] link %d: giving up fallback to old pairing %08x after %u attempt(s)\n", (int)L->id,
+                        (unsigned)ntohl(targetBe), (unsigned)tries);
+            }
         }
     }
 }
@@ -1572,7 +1628,7 @@ static void PingThreadProc(void* context) {
             } pkt;
             uint32_t gapUs;
 
-            if (!L->ready || L->ifGone || L->pending) {
+            if (!L->ready || L->ifGone || L->pending || vrmlp_fallback_active(&L->pairFallback)) {
                 continue;
             }
             memset(&pkt, 0, sizeof(pkt));
@@ -1603,6 +1659,8 @@ static void PingThreadProc(void* context) {
             pkt.ping.burstMbps = LE16(L->burstMbps);
             // §ML-PAIR：退回逾時從這條連線第一次 ready 之後送出第一個 PING 起算，不是從開場送 HELLO 算。
             L->pairAtMs = vrmlp_pair_timer_on_ping(L->pairAtMs, L->ready, L->lastPongMs != 0, nowMs);
+            // §ML-PAIR-RETRY：記下最後一次送舊位址 PING 的時刻，退回等待要從這裡算主機的靜默門檻。
+            L->lastPingSentMs = nowMs;
             // 送不出去（網卡忙或斷線）就算了，下一輪再送
             PltLockMutex(&sockMutex);  // rebind 收尾會在另一個執行緒關舊 fd
             sendto(L->videoSock, (char*)&pkt, sizeof(pkt), 0, (struct sockaddr*)&L->serverV, sizeof(L->serverV));

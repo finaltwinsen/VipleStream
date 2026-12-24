@@ -17,4 +17,9 @@ esac
 mkdir -p "$OUT"
 gcc -std=gnu11 -O1 -Wall -Wextra -I"$SRC" "$HERE/test_vr_link_pair.c" -o "$OUT/test_vr_link_pair$EXE"
 "$OUT/test_vr_link_pair$EXE"
+# §ML-PAIR-RETRY：離線模擬（真的 VrMultiLinkPair.h ＋ Sunshine vr_multilink_logic.h）
+REPO="$(cd "$HERE/../../../.." && pwd)"
+g++ -std=c++17 -O1 -Wall -Wextra -I"$SRC" -I"$REPO/Sunshine/third-party" -I"$REPO/Sunshine/src/vr" \
+  "$HERE/test_vr_link_pair_sim.cpp" -o "$OUT/test_vr_link_pair_sim$EXE"
+"$OUT/test_vr_link_pair_sim$EXE"
 echo "ALL PASS"

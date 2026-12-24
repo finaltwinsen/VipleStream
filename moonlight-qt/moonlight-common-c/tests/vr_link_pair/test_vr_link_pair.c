@@ -288,6 +288,80 @@ static void testHostWithoutRebind(void) {
     CHECK(vrmlp_server_for_host(false, 2, 0) == 2);
 }
 
+static void testFallbackSilenceWait(void) {
+    // 停送舊位址 PING 後，要等主機的 2 s 靜默門檻（這裡多留 500 ms）才送退回 HELLO；
+    // 從沒送過 PING 或已經等夠久就可以馬上去。
+    CHECK(vrmlp_fallback_first_ms(5000, 0) == 5000);
+    CHECK(vrmlp_fallback_first_ms(1000, 2000) == 2000u + VRMLP_FALLBACK_SILENCE_MS);  // 時鐘倒退也不提前
+    CHECK(vrmlp_fallback_first_ms(2000, 1000) == 1000u + VRMLP_FALLBACK_SILENCE_MS);
+    CHECK(vrmlp_fallback_first_ms(10000, 1000) == 10000);
+    CHECK(VRMLP_FALLBACK_SILENCE_MS >= 2000u);
+}
+
+static void testFallbackRetrySchedule(void) {
+    // 間隔遞增、有上限：2 s、4 s、8 s，第 4 次失敗就放棄並清掉狀態。
+    CHECK(vrmlp_fallback_retry_ms(1) == 2000u);
+    CHECK(vrmlp_fallback_retry_ms(2) == 4000u);
+    CHECK(vrmlp_fallback_retry_ms(3) == 8000u);
+    CHECK(vrmlp_fallback_retry_ms(4) == 8000u);
+    CHECK(vrmlp_fallback_retry_ms(20) == 8000u);
+    CHECK(vrmlp_fallback_retry_ms(1) < vrmlp_fallback_retry_ms(2));
+    CHECK(vrmlp_fallback_retry_ms(2) < vrmlp_fallback_retry_ms(3));
+
+    VRMLP_FALLBACK fb;
+    const uint64_t target = IP(192, 168, 1, 10);
+    memset(&fb, 0, sizeof(fb));
+    CHECK(!vrmlp_fallback_active(&fb));
+    vrmlp_fallback_begin(&fb, target, 2000, 1000);
+    CHECK(vrmlp_fallback_active(&fb));
+    CHECK(fb.target == target);
+    CHECK(fb.phase == VRMLP_FB_SILENCE);
+    CHECK(fb.tries == 0);
+    CHECK(fb.atMs == 1000u + VRMLP_FALLBACK_SILENCE_MS);
+    // 時間還沒到不送；到點第一次嘗試
+    CHECK(vrmlp_fallback_step(&fb, fb.atMs - 1, false, true) == VRMLP_FB_STEP_NONE);
+    CHECK(vrmlp_fallback_step(&fb, fb.atMs, false, true) == VRMLP_FB_STEP_LAUNCH);
+    CHECK(fb.phase == VRMLP_FB_ATTEMPT);
+    CHECK(fb.tries == 1);
+    // pending 中不動作
+    CHECK(vrmlp_fallback_step(&fb, fb.atMs + 100, true, false) == VRMLP_FB_STEP_NONE);
+    // pending 結束卻沒 ready＝失敗，排 2 s 後重試
+    const uint64_t t1 = fb.atMs + 500;
+    CHECK(vrmlp_fallback_step(&fb, t1, false, false) == VRMLP_FB_STEP_RETRY);
+    CHECK(fb.phase == VRMLP_FB_BACKOFF);
+    CHECK(fb.atMs == t1 + 2000u);
+    CHECK(vrmlp_fallback_step(&fb, fb.atMs - 1, false, false) == VRMLP_FB_STEP_NONE);
+    CHECK(vrmlp_fallback_step(&fb, fb.atMs, false, false) == VRMLP_FB_STEP_LAUNCH);
+    CHECK(fb.tries == 2);
+    // 第 2 次失敗：4 s
+    const uint64_t t2 = fb.atMs + 500;
+    CHECK(vrmlp_fallback_step(&fb, t2, false, false) == VRMLP_FB_STEP_RETRY);
+    CHECK(fb.atMs == t2 + 4000u);
+    CHECK(vrmlp_fallback_step(&fb, fb.atMs, false, false) == VRMLP_FB_STEP_LAUNCH);
+    CHECK(fb.tries == 3);
+    // 第 3 次失敗：8 s
+    const uint64_t t3 = fb.atMs + 500;
+    CHECK(vrmlp_fallback_step(&fb, t3, false, false) == VRMLP_FB_STEP_RETRY);
+    CHECK(fb.atMs == t3 + 8000u);
+    CHECK(vrmlp_fallback_step(&fb, fb.atMs, false, false) == VRMLP_FB_STEP_LAUNCH);
+    CHECK(fb.tries == 4);
+    // 第 4 次失敗：次數用完，放棄並清乾淨
+    CHECK(vrmlp_fallback_step(&fb, fb.atMs + 500, false, false) == VRMLP_FB_STEP_GIVE_UP);
+    CHECK(!vrmlp_fallback_active(&fb));
+    CHECK(fb.target == 0 && fb.tries == 0 && fb.atMs == 0 && fb.phase == VRMLP_FB_IDLE);
+
+    // 開 socket 失敗走同一條排程；ready 已成立就收掉狀態
+    vrmlp_fallback_begin(&fb, target, 0, 0);
+    CHECK(vrmlp_fallback_step(&fb, 0, false, false) == VRMLP_FB_STEP_LAUNCH);
+    CHECK(vrmlp_fallback_launch_failed(&fb, 1000) == VRMLP_FB_STEP_RETRY);
+    CHECK(fb.atMs == 1000u + 2000u);
+    vrmlp_fallback_step(&fb, fb.atMs, false, false);
+    CHECK(vrmlp_fallback_step(&fb, fb.atMs + 10, false, true) == VRMLP_FB_STEP_NONE);
+    CHECK(!vrmlp_fallback_active(&fb));
+    // 主連線不進退回流程
+    CHECK(!vrmlp_should_fallback(true, true, false, true, false, false, true, 999999, 1, 1500));
+}
+
 int main(void) {
     testSameSubnetTwoCardsPrefersUnused();
     testPrimaryPairingStays();
@@ -302,6 +376,8 @@ int main(void) {
     testFallbackTimerStart();
     testFallbackDecision();
     testHostWithoutRebind();
+    testFallbackSilenceWait();
+    testFallbackRetrySchedule();
     testRandomizedAgainstOldRule();
     if (g_fail != 0) {
         printf("%d/%d checks failed\n", g_fail, g_checks);

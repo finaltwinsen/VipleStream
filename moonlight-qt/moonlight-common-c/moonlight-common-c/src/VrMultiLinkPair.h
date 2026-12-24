@@ -147,3 +147,125 @@ static inline uint64_t vrmlp_pair_timer_on_ping(uint64_t since_ms, bool ready, b
     }
     return now_ms;
 }
+
+// §ML-PAIR-RETRY（2026-12-24）：新配對位址收不到 PONG 時，先停送舊位址的 PING，等主機的同 id 重綁靜默門檻
+// （2 s，加 500 ms 餘裕，和既有 ifGone 等待一致）過了才送 HELLO 回舊配法；失敗／被拒絕後再加長間隔重試，
+// 次數有上限。狀態全部由 ping 執行緒持有；純邏輯，VrMultiLink.c 與離線測試共用。
+#define VRMLP_FALLBACK_SILENCE_MS   2500u  // 主機 hotadd_rebind_allowed 要 2 s 沒有 PING；多留 500 ms 給抖動
+#define VRMLP_FALLBACK_MAX_TRIES    4u     // 最多送出 4 次退回 HELLO（第一次 + 3 次重試）
+#define VRMLP_FALLBACK_RETRY_BASE_MS 2000u // 第 1 次重試間隔；之後每次加倍
+#define VRMLP_FALLBACK_RETRY_MAX_MS  8000u
+
+typedef enum _VRMLP_FB_PHASE {
+    VRMLP_FB_IDLE = 0,     // 沒有退回流程
+    VRMLP_FB_SILENCE = 1,  // 已停送舊位址 PING，等主機靜默門檻（atMs）
+    VRMLP_FB_ATTEMPT = 2,  // 已送出／正在送一次退回重綁的 HELLO
+    VRMLP_FB_BACKOFF = 3,  // 上一次失敗，等間隔到（atMs）再送
+} VRMLP_FB_PHASE;
+
+typedef enum _VRMLP_FB_STEP {
+    VRMLP_FB_STEP_NONE = 0,
+    VRMLP_FB_STEP_LAUNCH = 1,  // 現在送退回重綁的 HELLO（hotaddStartRebind）
+    VRMLP_FB_STEP_RETRY = 2,   // 這次失敗了，已排下一次（atMs）
+    VRMLP_FB_STEP_GIVE_UP = 3, // 次數用完，放棄（狀態已清）
+} VRMLP_FB_STEP;
+
+typedef struct _VRMLP_FALLBACK {
+    uint32_t target;  // 舊配法 server 位址（呼叫端位址表示法；0＝沒有）
+    uint8_t phase;    // VRMLP_FB_PHASE
+    uint8_t tries;    // 已送出的退回嘗試次數
+    uint64_t atMs;    // SILENCE／BACKOFF 的下一個動作時刻
+} VRMLP_FALLBACK;
+
+static inline bool vrmlp_fallback_active(const VRMLP_FALLBACK* fb) {
+    return fb != NULL && fb->phase != VRMLP_FB_IDLE;
+}
+
+static inline void vrmlp_fallback_clear(VRMLP_FALLBACK* fb) {
+    if (fb == NULL) {
+        return;
+    }
+    fb->target = 0;
+    fb->phase = VRMLP_FB_IDLE;
+    fb->tries = 0;
+    fb->atMs = 0;
+}
+
+/// 停送舊位址 PING 之後，最早什麼時候可以送退回重綁的 HELLO。從最後一次送出舊位址 PING 起算靜默門檻；
+/// 還沒送過 PING 就不用等。
+static inline uint64_t vrmlp_fallback_first_ms(uint64_t now_ms, uint64_t last_ping_ms) {
+    uint64_t not_before;
+    if (last_ping_ms == 0) {
+        return now_ms;
+    }
+    not_before = last_ping_ms + (uint64_t)VRMLP_FALLBACK_SILENCE_MS;
+    return not_before > now_ms ? not_before : now_ms;
+}
+
+/// 第 tries 次嘗試失敗後要等多久（tries 是已送出的次數，1 起算）：2 s、4 s、8 s…上限 8 s。
+static inline uint32_t vrmlp_fallback_retry_ms(uint8_t tries) {
+    uint32_t delay = VRMLP_FALLBACK_RETRY_BASE_MS;
+    uint8_t i;
+    for (i = 1; i < tries && delay < VRMLP_FALLBACK_RETRY_MAX_MS; i++) {
+        delay *= 2;
+    }
+    return delay > VRMLP_FALLBACK_RETRY_MAX_MS ? VRMLP_FALLBACK_RETRY_MAX_MS : delay;
+}
+
+static inline void vrmlp_fallback_begin(VRMLP_FALLBACK* fb, uint32_t target, uint64_t now_ms, uint64_t last_ping_ms) {
+    if (fb == NULL) {
+        return;
+    }
+    fb->target = target;
+    fb->phase = VRMLP_FB_SILENCE;
+    fb->tries = 0;
+    fb->atMs = vrmlp_fallback_first_ms(now_ms, last_ping_ms);
+}
+
+static inline VRMLP_FB_STEP vrmlp_fallback_schedule_retry(VRMLP_FALLBACK* fb, uint64_t now_ms) {
+    if (fb == NULL || fb->phase != VRMLP_FB_ATTEMPT) {
+        return VRMLP_FB_STEP_NONE;
+    }
+    if (fb->tries >= VRMLP_FALLBACK_MAX_TRIES) {
+        vrmlp_fallback_clear(fb);
+        return VRMLP_FB_STEP_GIVE_UP;
+    }
+    fb->phase = VRMLP_FB_BACKOFF;
+    fb->atMs = now_ms + (uint64_t)vrmlp_fallback_retry_ms(fb->tries);
+    return VRMLP_FB_STEP_RETRY;
+}
+
+/// 每次 ping 迴圈呼叫：時間到就回 LAUNCH（呼叫端送 HELLO 並把狀態留在 ATTEMPT）；重綁成功由呼叫端
+/// vrmlp_fallback_clear；pending 中不動作；pending 結束卻沒 ready＝這次失敗，排下一次或放棄。
+static inline VRMLP_FB_STEP vrmlp_fallback_step(VRMLP_FALLBACK* fb, uint64_t now_ms, bool pending, bool ready) {
+    if (fb == NULL || fb->phase == VRMLP_FB_IDLE) {
+        return VRMLP_FB_STEP_NONE;
+    }
+    if (fb->phase == VRMLP_FB_SILENCE || fb->phase == VRMLP_FB_BACKOFF) {
+        if (now_ms < fb->atMs) {
+            return VRMLP_FB_STEP_NONE;
+        }
+        if (fb->tries >= VRMLP_FALLBACK_MAX_TRIES) {
+            vrmlp_fallback_clear(fb);
+            return VRMLP_FB_STEP_GIVE_UP;
+        }
+        fb->tries++;
+        fb->phase = VRMLP_FB_ATTEMPT;
+        fb->atMs = 0;
+        return VRMLP_FB_STEP_LAUNCH;
+    }
+    // ATTEMPT
+    if (pending) {
+        return VRMLP_FB_STEP_NONE;
+    }
+    if (ready) {
+        vrmlp_fallback_clear(fb);  // 已連上（正常 commit 會清；這裡保險）
+        return VRMLP_FB_STEP_NONE;
+    }
+    return vrmlp_fallback_schedule_retry(fb, now_ms);
+}
+
+/// 呼叫端收到 LAUNCH 後開 socket／送 HELLO 失敗（例如暫時開不起 socket）：和一次失敗的嘗試一樣處理。
+static inline VRMLP_FB_STEP vrmlp_fallback_launch_failed(VRMLP_FALLBACK* fb, uint64_t now_ms) {
+    return vrmlp_fallback_schedule_retry(fb, now_ms);
+}
