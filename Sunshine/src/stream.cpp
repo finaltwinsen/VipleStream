@@ -36,6 +36,7 @@ extern "C" {
 #include "desktop_fec.h"
 #include "display_device.h"
 #include "flat_mv_wire.h"
+#include "flat_pace.h"  // §PACE-2D
 #include "flat_path_guard.h"
 #include "mv_packet_room.h"  // §MV-PKT-1024
 #include "globals.h"
@@ -922,6 +923,10 @@ namespace stream {
       // 握 abrMutex：run_abr_aimd（ENet control 執行緒或 picoquic IO 執行緒）每輪更新，
       // abr_on_idr_request（同樣兩條執行緒）在收到 client 的 IDR 請求時讀寫。VR session 不碰。
       ::abr_cong::congestion_t abrCong;
+      // §PACE-2D：尾段遺失的判斷與自動分散送出（平面場次）。flatPace 與記 log 的時刻由 abrMutex 保護，flatPaceTx 給送影像的執行緒
+      ::flat_pace::auto_t flatPace;
+      ::flat_pace::shared_t flatPaceTx;
+      std::chrono::steady_clock::time_point flatPaceLogAt {};
       int abrIdrReq{0};  // 上一輪 ABR 之後收到幾次 client 的 IDR 請求（只給 log 用；握 abrMutex）
 
       // §ABR-LOCAL：2D 多連線送出端自己的降碼訊號（規則在 abr_local.h，逐條連線的基準也在那裡）。
@@ -6632,6 +6637,88 @@ namespace stream {
     return 0;
   }
 
+  /// §PACE-2D：這一場的影像現在適不適合分散送：平面、單一 UDP、對方在區網。QUIC 與中繼通道自己節流，多連線靠補包，
+  /// 外地線路維持原樣。呼叫者持 abrMutex
+  static bool flat_pace_usable_locked(session_t *session) {
+    return !session->vr && !session->vrLinks && session->video.flatPaceTx.single_udp.load(std::memory_order_relaxed) &&
+           !peer_address_is_far(peer_snapshot(session, socket_e::video).address().to_string());
+  }
+
+  /// §PACE-2D：開關有變就通知送影像的執行緒並記一行。呼叫者持 abrMutex
+  static void flat_pace_changed_locked(session_t *session, ::flat_pace::change_e change, std::chrono::steady_clock::time_point now) {
+    using ::flat_pace::change_e;
+    if (change == change_e::none) {
+      return;
+    }
+    const auto &pace = session->video.flatPace;
+    auto &tx = session->video.flatPaceTx;
+    tx.on.store(pace.on(), std::memory_order_relaxed);
+    if (change == change_e::on) {
+      session->video.flatPaceLogAt = now;
+      BOOST_LOG(info) << "[VIPLE-PACE-2D] on: the end of a frame was lost " << ::flat_pace::auto_t::k_on_events << " times within "
+                      << ::flat_pace::auto_t::k_on_window.count() << " s (before: " << std::format("{:.1f}", pace.before_per_min())
+                      << " frames/min, seen for " << pace.before_s() << " s) - spreading frames of more than " << ::flat_pace::k_free_packets
+                      << " packets over up to "
+                      << std::format("{:.1f}", (double) ::flat_pace::spread_us(1000, session->config.monitor.framerate) / 1000.0)
+                      << " ms, for at least " << pace.hold().count() << " s";
+      return;
+    }
+    BOOST_LOG(info) << "[VIPLE-PACE-2D] off: "
+                    << (change == change_e::off_clean ? std::format("at most one such loss in the last {} s", pace.hold().count()) :
+                                                        std::string {"the video no longer goes over a single local UDP path"})
+                    << " | on for " << pace.on_for_s(now) << " s, frames lost per min before=" << std::format("{:.1f}", pace.before_per_min())
+                    << " on=" << std::format("{:.1f}", pace.after_per_min(now));
+  }
+
+  /// §PACE-2D：看一筆 FEC status 是不是尾段遺失。補回來的那些不算（後面的封包可能還在路上）。呼叫者持 abrMutex
+  static void flat_pace_note_locked(session_t *session, const uint8_t *fec, std::chrono::steady_clock::time_point now) {
+    using namespace std::chrono_literals;
+    if (session->vr) {
+      return;
+    }
+    const auto report = ::flat_pace::parse(fec);
+    if (::flat_pace::classify(report) == ::flat_pace::loss_e::recovered) {
+      return;
+    }
+    const bool congested = session->video.abrTrend.state() == ::vr::abr::trend_state_e::overuse || session->video.abrTrend.overuse_recently(now, 1500ms);
+    flat_pace_changed_locked(session, session->video.flatPace.note(report, flat_pace_usable_locked(session), congested, now), now);
+  }
+
+  /// §PACE-2D：ping tick 每次叫（約 100 ms）。沒開就直接返回；開著時檢查要不要關，每 30 秒記一行。呼叫者持 abrMutex
+  static void flat_pace_tick_locked(session_t *session, std::chrono::steady_clock::time_point now) {
+    using namespace std::chrono_literals;
+    auto &v = session->video;
+    if (!v.flatPace.on()) {
+      return;
+    }
+    const auto change = v.flatPace.tick(flat_pace_usable_locked(session), now);
+    if (change != ::flat_pace::change_e::none || now - v.flatPaceLogAt >= 30s) {
+      const auto secs = std::chrono::duration_cast<std::chrono::seconds>(now - v.flatPaceLogAt).count();
+      v.flatPaceLogAt = now;
+      auto &tx = v.flatPaceTx;
+      const auto frames = tx.frames.exchange(0, std::memory_order_relaxed);
+      const auto paced = tx.paced.exchange(0, std::memory_order_relaxed);
+      const auto yielded = tx.yielded.exchange(0, std::memory_order_relaxed);
+      const auto sum_us = tx.sum_us.exchange(0, std::memory_order_relaxed);
+      const auto max_us = tx.max_us.exchange(0, std::memory_order_relaxed);
+      const auto lost = v.flatPace.take_counts();
+      int applied = v.adaptiveBitrateKbps.load();
+      if (applied <= 0) {
+        applied = v.configuredBitrateKbps;
+      }
+      int fec = v.adaptiveFecPercentage.load();
+      if (fec <= 0) {
+        fec = config::stream.fec_percentage;
+      }
+      BOOST_LOG(info) << "[VIPLE-PACE-2D] " << secs << "s: frames=" << frames << " spread=" << paced << " yielded=" << yielded
+                      << std::format(" send ms avg={:.1f} max={:.1f}", paced ? sum_us / 1000.0 / paced : 0.0, max_us / 1000.0)
+                      << " | lost tail=" << lost.tail << " gap=" << lost.gap << " scattered=" << lost.scattered << " whole=" << lost.whole
+                      << std::format(" | per min before={:.1f} on={:.1f}", v.flatPace.before_per_min(), v.flatPace.after_per_min(now))
+                      << " | bitrate=" << applied << " ceiling=" << v.flatPace.ceiling_kbps(v.configuredBitrateKbps, now) << " kbps fec=" << fec << '%';
+    }
+    flat_pace_changed_locked(session, change, now);
+  }
+
   // §A1-QUIC-TICK-FIX (review batch 2)：零丟包 AIMD tick 共用實作。
   // 原 §ABR-RAMP-TICK v1.5.218 只掛在 ENet 的 IDX_PERIODIC_PING——
   // QUIC-only（ENet 斷線）期間 client 的 periodic ping 改走 QUIC
@@ -6645,6 +6732,7 @@ namespace stream {
     using namespace std::chrono_literals;
     std::lock_guard<std::mutex> lk(session->video.abrMutex);
     auto now = std::chrono::steady_clock::now();
+    flat_pace_tick_locked(session, now);  // §PACE-2D
     // 距上次 FEC status > 600ms = 上個窗口零 missing；自身節流 500ms
     // 一輪，與 FEC 路徑步調一致（+5% max / 2.5s）。丟包期間 FEC status
     // 持續刷新 lastFecStatusTime → tick 自動讓位，不與 cut 路徑打架。
@@ -6698,6 +6786,7 @@ namespace stream {
 
     auto now = std::chrono::steady_clock::now();
     session->video.lastFecStatusTime = now;  // §ABR-RAMP-TICK：ping tick 讓位依據
+    flat_pace_note_locked(session, fec, now);  // §PACE-2D
     auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
       now - session->video.fecAccumStart).count();
 
@@ -9145,6 +9234,35 @@ namespace stream {
         // VR 截斷之後的恢復主要靠 client 回報，主機只保底（bcast_guard.h 的 vr_cut_recovery_t）
         ::send_deadline::frame_budget_t sendBudget(::send_deadline::frame_budget(session->config.monitor.framerate));
 
+        // §PACE-2D：這條路徑會掉尾巴時，把這一張分散到幾毫秒送（規則在 flat_pace.h）。沿用上面的節流，只是每 1 ms 少送一些，
+        // 用同一個計時器等。這條執行緒所有場次共用：佇列裡已經有別的畫面在等就不分散，送到一半才來的在下一批之前讓開
+        const std::size_t lineRate = ratecontrol_packets_in_1ms;
+        const std::size_t lineBatch = send_batch_size;
+        bool spreading = false;
+        const auto frameWaiting = [&packets]() {
+          return packets->peek();
+        };
+        if (!session->vr) {
+          auto &pace = session->video.flatPaceTx;
+          const bool singleUdp = !use_quic && !use_tunnel && !use_links;
+          pace.single_udp.store(singleUdp, std::memory_order_relaxed);
+          if (singleUdp && pace.on.load(std::memory_order_relaxed)) {
+            pace.frames.fetch_add(1, std::memory_order_relaxed);
+            const auto dataPackets = blocksize > 0 ? (payload.size() + blocksize - 1) / blocksize : 0;
+            const auto framePackets = (int) (dataPackets + (dataPackets * fecPercentage + 99) / 100);
+            const auto rate = ::flat_pace::packets_per_ms(framePackets, ::flat_pace::spread_us(framePackets, session->config.monitor.framerate), lineRate);
+            if (rate < lineRate) {
+              if (frameWaiting()) {
+                pace.yielded.fetch_add(1, std::memory_order_relaxed);
+              } else {
+                spreading = true;
+                ratecontrol_packets_in_1ms = rate;
+                send_batch_size = std::min(send_batch_size, rate);
+              }
+            }
+          }
+        }
+
         // Pre-resolve tunnel ports (constant for this session)
         const uint16_t tunnel_video_server_port = use_tunnel ? net::map_port(VIDEO_STREAM_PORT) : 0;
         const uint16_t tunnel_video_peer_port   = use_tunnel ? peer_snapshot(session, socket_e::video).port() : 0;
@@ -9273,6 +9391,16 @@ namespace stream {
               if (sendBudget.is_cut()) {
                 next_shard_to_send = x + 1;
                 continue;
+              }
+
+              // §PACE-2D：分散到一半，佇列裡有別的畫面（別場的、或自己的下一張）在等 → 剩下的照原本的速度送完，不讓它多等
+              if (spreading && ratecontrol_frame_packets_sent != 0 && frameWaiting()) {
+                spreading = false;
+                session->video.flatPaceTx.yielded.fetch_add(1, std::memory_order_relaxed);
+                ratecontrol_packets_in_1ms = lineRate;
+                send_batch_size = lineBatch;
+                ratecontrol_frame_start = std::chrono::steady_clock::now();
+                ratecontrol_frame_packets_sent = 0;
               }
 
               // Do pacing within the frame.
@@ -9480,6 +9608,13 @@ namespace stream {
         });
 
         session->video.lowseq = lowseq;
+
+        // §PACE-2D：分散的那段時間已經等過了，下一張（可能是別場的）不必再等這一張的節拍
+        if (spreading) {
+          const auto sentAt = std::chrono::steady_clock::now();
+          session->video.flatPaceTx.note_paced(std::chrono::duration_cast<std::chrono::microseconds>(sentAt - ratecontrol_frame_start).count());
+          ratecontrol_next_frame_start = sentAt;
+        }
 
         // §BCAST-GUARD：這一幀在單一路徑上卡過 → 記 log（限頻）、交給碼率控制、之後要關鍵幀、接下來 1 秒丟掉佇列裡過舊的幀；
         // 平面多連線場次另外重新給一段丟幀寬限期（不要繼續塞那個 socket）。沒卡過的 2D 幀：有待處理的關鍵幀要求就在這裡送出
