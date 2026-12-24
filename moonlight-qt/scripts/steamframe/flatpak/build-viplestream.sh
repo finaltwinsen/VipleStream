@@ -87,22 +87,16 @@ log "app-id=$APP_ID flavor=$FLAVOR jobs=$JOBS arch=$(uname -m) root=$ROOT"
 
 # ---------------------------------------------------------------------------
 # 0b. picotls pin 比對（FETCHCONTENT_SOURCE_DIR 會忽略 GIT_TAG，不比對會靜默漂移）
-#     manifest 的 pin（VIPLE_PICOTLS_PIN）必須等於 picoquic CMakeLists.txt 裡
-#     非 AEGIS 分支的 PICOQUIC_FETCH_PTLS_DEFAULT_TAG。
+#     manifest 的 pin（VIPLE_PICOTLS_PIN）必須等於 picoquic CMakeLists.txt 的
+#     PICOQUIC_FETCH_PTLS_DEFAULT_TAG。
 # ---------------------------------------------------------------------------
 PIN=${VIPLE_PICOTLS_PIN:-}
 [ -n "$PIN" ] || die "VIPLE_PICOTLS_PIN 是空的（manifest 的 viplestream 模組 build-options.env）"
 
-# 解析 `if(WITH_AEGIS) … else() set(PICOQUIC_FETCH_PTLS_DEFAULT_TAG "<sha>") … endif()`
-# 的 else 分支（第一個 if(WITH_AEGIS) 區塊就是設定預設 tag 的那一段）。
-PQ_DEFAULT_TAG=$(awk '
-	/^[[:space:]]*if[[:space:]]*\([[:space:]]*WITH_AEGIS[[:space:]]*\)/ { inblk = 1; branch = "aegis"; next }
-	inblk && /^[[:space:]]*else[[:space:]]*\([[:space:]]*\)/ { branch = "plain"; next }
-	inblk && /^[[:space:]]*endif[[:space:]]*\(/ { inblk = 0; next }
-	inblk && branch == "plain" && /PICOQUIC_FETCH_PTLS_DEFAULT_TAG/ {
-		if (match($0, /"[0-9a-fA-F]+"/)) { print substr($0, RSTART + 1, RLENGTH - 2); exit }
-	}' "$PQ_SRC/CMakeLists.txt")
-[ -n "$PQ_DEFAULT_TAG" ] || die "無法從 $PQ_SRC/CMakeLists.txt 解析非 AEGIS 的 PICOQUIC_FETCH_PTLS_DEFAULT_TAG（格式改了？）"
+# 解析頂層的 `set(PICOQUIC_FETCH_PTLS_DEFAULT_TAG "<sha>")`（剛好一行才算；上游又分成多個分支時要停下來看）
+PQ_DEFAULT_TAG=$(sed -n 's/^set(PICOQUIC_FETCH_PTLS_DEFAULT_TAG "\([0-9a-f]\{40\}\)")[[:space:]]*$/\1/p' "$PQ_SRC/CMakeLists.txt")
+[ "$(printf '%s\n' "$PQ_DEFAULT_TAG" | grep -c .)" -le 1 ] || die "$PQ_SRC/CMakeLists.txt 有多個 PICOQUIC_FETCH_PTLS_DEFAULT_TAG"
+[ -n "$PQ_DEFAULT_TAG" ] || die "無法從 $PQ_SRC/CMakeLists.txt 解析 PICOQUIC_FETCH_PTLS_DEFAULT_TAG（格式改了？）"
 if [ "$PQ_DEFAULT_TAG" != "$PIN" ]; then
 	die "picotls pin 不一致：manifest=$PIN，picoquic 預設=$PQ_DEFAULT_TAG。picoquic 更新了 picotls 版本時，manifest 的 &picotls-pin 要一起改"
 fi

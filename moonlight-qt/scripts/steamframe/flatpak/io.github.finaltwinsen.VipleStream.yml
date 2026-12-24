@@ -314,7 +314,7 @@ modules:
       env:
         # picotls 的 pin 只寫一次（YAML anchor），下面的 git 來源引用同一個值；
         # build-viplestream.sh 會拿它和 picoquic CMakeLists.txt 的
-        # PICOQUIC_FETCH_PTLS_DEFAULT_TAG（非 AEGIS 分支）比對，不一致就失敗
+        # PICOQUIC_FETCH_PTLS_DEFAULT_TAG 比對，不一致就失敗
         # （FETCHCONTENT_SOURCE_DIR 會忽略 GIT_TAG，不比對會靜默漂移）。
         VIPLE_PICOTLS_PIN: &picotls-pin 'e446233b4100ebcdec60901c05bfb7f4cd369c5d'
         # base（io.qt.qtwebengine.BaseApp）的 Qt 模組裝在 /app：qmake 照 QMAKEPATH 找 /app/mkspecs/modules，
