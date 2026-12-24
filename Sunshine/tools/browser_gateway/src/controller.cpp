@@ -738,6 +738,17 @@ namespace gw {
       if (!info_sent) {
         send_video_info();  // 指定 WebRTC 時前面沒送過；前端收到這個才開始回報
       }
+      // 瀏覽器只給解好的畫面，附在位元流裡的向量它看不到：拆下來另外送，用 RTP 時間對回那一張。
+      // 新的瀏覽器在 answer 說轉換器讀得到（motion.in_video），就整段位元流跟著 RTP 走，不再另外送向量。
+      const bool in_video = rtc.motion.in_video(running.req.motion);
+      if (running.req.motion && !in_video) {
+        // 瀏覽器要求補送影像封包就是真的有掉包：向量那條通道不重送，第二份也要開始送
+        const auto nacks = rtc.peer->counts().nacks;
+        if (nacks > rtc.motion_nacks) {
+          rtc.motion_dup.on_loss(now);
+        }
+        rtc.motion_nacks = nacks;
+      }
       bool pass = true;
       if (rtc.state == rtc_state_e::active) {
         const auto verdict = gate.on_frame(now, f.key, rtc_backlog(now));
@@ -746,9 +757,6 @@ namespace gw {
         }
         pass = verdict.send;
       }
-      // 瀏覽器只給解好的畫面，附在位元流裡的向量它看不到：拆下來另外送，用 RTP 時間對回那一張。
-      // 新的瀏覽器在 answer 說轉換器讀得到（motion.in_video），就整段位元流跟著 RTP 走，不再另外送向量。
-      const bool in_video = rtc.motion.in_video(running.req.motion);
       const auto payload = rtp_video_payload(codec, bits, running.req.motion, in_video);
       bytes_t m;
       if (pass && running.req.motion && !in_video && payload.size() < bits.size()) {
@@ -763,8 +771,17 @@ namespace gw {
       // 不可以把向量當成免費的資料，不然實際碼率會超出上限。
       if (const auto seq = pass ? rtc.peer->send_video(payload, f.pts_us) : std::nullopt) {
         if (!m.empty()) {
-          // 這條通道不重送，掉了那一張就補不出來。多送一份，隔著影像送，連續掉幾個封包時才不會兩份一起掉
-          rtc.peer->send_motion(m);
+          // 這條通道不重送，掉了那一張就補不出來；平常只送一份，最近真的有掉包才多送一份，隔著影像送
+          const bool duplicate = rtc.motion_dup.needed();
+          if (!rtc.motion_dup_logged) {
+            rtc.motion_dup_logged = duplicate;
+          } else if (*rtc.motion_dup_logged != duplicate) {
+            rtc.motion_dup_logged = duplicate;
+            log::print(log::info, "[rtc] motion {} ({})", duplicate ? "sent twice" : "sent once", duplicate ? "recent loss" : "no recent loss");
+          }
+          if (duplicate) {
+            rtc.peer->send_motion(m);
+          }
         }
         if (f.key && !rtc.key_seq) {
           rtc.key_seq = seq;
@@ -925,6 +942,7 @@ namespace gw {
     const auto now = now_ms();
     feedback_t fb;
     fb.now = now;
+    rtc.motion_dup.on_report(now, highest_seq, r.cumulative_lost);
     rtc.summary.on_report(highest_seq, r.cumulative_lost, r.jitter, r.rtt_ms);
     fb.loss_permille = rtc.loss.on_report(now, highest_seq, r.cumulative_lost);
     const bool heavy_loss = fb.loss_permille > rate_controller_t::loss_limit_permille;

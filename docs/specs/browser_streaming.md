@@ -159,7 +159,7 @@ HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳�
 
 影像（16 位元組標頭＋Annex-B／OBU 位元流）：`u8 type=1, u8 flags(bit0＝關鍵幀), u16 0, u32 frame, u32 ptsUs, u32 sendMs`
 動態向量（只有走 WebRTC 且 `motion` 為 true 時；走 WebSocket 時留在位元流尾端）：`u8 type=3, u8 0, u16 0, u32 frame, u32 rtpTime`＋主機附在影像尾端的那一段原樣。
-沒有在 `answer` 宣告 `motionRtp` 時走 DataChannel `audio`，用 RTP 時間對回畫面（`VideoFrame.metadata().rtpTimestamp`）；不重送，所以送兩份，隔著影像。聲音也走這條通道時，通道有東西在等就不送向量，SCTP 的送出緩衝也縮到 32 KB（預設 1 MB，掉封包時聲音會排在好幾秒的向量後面）；聲音已改走 RTP 時才容許通道裡排到約一張（`bufferedAmount` < 16 KB）再送，避免短暫排隊就整張丟掉。
+沒有在 `answer` 宣告 `motionRtp` 時走 DataChannel `audio`，用 RTP 時間對回畫面（`VideoFrame.metadata().rtpTimestamp`）；不重送，平常第一份在影像前送、第二份隔著影像在影像後送，第二份只在最近真的有掉包時才送（2.1.200 起）。RTP 接收報告的累計掉包增加、或瀏覽器要求補送（NACK 增加）就記住時間，之後至少 10 秒內照舊送兩份；要收到序號有前進且沒有再掉的報告、而且離上次掉包滿 10 秒，才恢復只送一份。剛開場、剛換路、或還沒有完整的接收報告時都保守送兩份。聲音也走這條通道時，通道有東西在等就不送向量，SCTP 的送出緩衝也縮到 32 KB（預設 1 MB，掉封包時聲音會排在好幾秒的向量後面）；聲音已改走 RTP 時才容許通道裡排到約一張（`bufferedAmount` < 16 KB）再送，避免短暫排隊就整張丟掉。
 在 `answer` 宣告 `motionRtp` 時，閘道 `send_video` 直接送完整的位元流（H.264／HEVC 的 SEI、AV1 的 OBU_PADDING 都留在尾端），不再送 DataChannel 那一份；頁面的 worker 用影像的 `RTCRtpScriptTransform` 先把每一張編碼畫面原封不動往下送，再從尾端取出向量，用那張畫面的 RTP 時間對回解碼畫面（跟 DataChannel 同一個對應）。三種格式的解碼器本來就忽略尾端的向量單位，所以不必先剝掉；碼率、排隊、閘門與送出大小的計算都含向量，不可以讓影像碼率因此超出上限。舊閘道不認得這一欄，仍拆向量走 DataChannel，新頁面照樣聽得到。
 聲音（8 位元組標頭＋一個 Opus 封包，48 kHz 雙聲道、10 ms）：`u8 type=2, u8 flags, u16 seq, u32 timeMs`
 `flags` 的 bit0＝`timeMs` 是這一包從主機送到閘道的時間（2.1.196 起；以前是包數 × 10，頁面不看）。頁面靠它分辨「主機沒有聲音、本來就沒送」與「路上晚到」。
@@ -322,7 +322,7 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
   WebRTC 的音訊軌只拿來送，不讓瀏覽器自己播：經過入口時沒有那條軌，兩條路要用同一套緩衝才接得起來。不在前端放 Opus 解碼器，因為那要 WebAssembly，閘道則本來就能用 server 那份 libopus。
 - 觸控模式：直接觸控、觸控板（相對移動、點一下左鍵、兩指右鍵／捲動）。手把、實體鍵鼠、按鍵列（Esc、Tab、Win、Alt+Tab、方向鍵、Enter…）、文字輸入框。
 - 斷網：2.5 秒沒有任何資料就蓋上提示與「離開」；8 秒算斷線，自動重連；滿 1 分鐘自動離開串流。離開時不等網路，直接顯示離線頁，網路回來自動回到清單。
-- 補幀（`motion.js`、`blend.js`，預設關）：跟主機要所選張數的一半（最少 30 張）；舊閘道或沒有 `RTCRtpScriptTransform` 的瀏覽器在 WebRTC 時每份向量走 DataChannel 送兩次（那條通道不重送，掉了就補不出來）。
+- 補幀（`motion.js`、`blend.js`，預設關）：跟主機要所選張數的一半（最少 30 張）；舊閘道或沒有 `RTCRtpScriptTransform` 的瀏覽器在 WebRTC 時每份向量走 DataChannel，平常送一份，最近有掉包才隔著影像多送一份（那條通道不重送，掉了就補不出來）。
   有 `RTCRtpScriptTransform` 時影像 receiver 掛 transform，worker 先在讀到每張編碼畫面時原封不動 `write` 下去，再解析尾端向量；解析出錯或向量缺、截斷只略過那一張，影像照送。只在 transform 真的掛上才在 `answer` 宣告 `motionRtp`，閘道就把完整位元流跟影像一起送 RTP；transform 掛上卻連續沒有向量時先重新連線退回 DataChannel 再試一次，第二次才停用補幀。
   中間那張用主機算好的向量位移混合（格式見 `Sunshine/src/flat_mv_wire.h`），所以不用在這裡做比對搜尋。每 30 秒的 `[page]` 行尾有 `mv=rtp|dc|ws`，看得出向量走哪條。
   混合的權重看前後兩張差多少，2.1.196 起有下限，差很多的地方（閃光、切換）是兩張的平均，不會變暗；沒有動的格子直接平均。

@@ -89,11 +89,76 @@ namespace {
     CHECK(limit == 16 * 1024 - 1);
     CHECK(!(16 * 1024 <= limit));
   }
+
+  void test_dup() {
+    // 剛開場、還沒有任何報告：保守送兩份
+    motion_dup_t d;
+    CHECK(d.needed());
+    d.on_report(1000, 100, 0);  // 第一份只當基準，還不算完整間隔
+    CHECK(d.needed());
+    d.on_report(1200, 150, 0);  // 序號有前進、沒有掉包：可以只送一份
+    CHECK(!d.needed());
+
+    // 一掉包就恢復送兩份，hold_ms 內就算收到乾淨報告也還不算恢復
+    d.on_report(1400, 200, 2);
+    CHECK(d.needed());
+    d.on_report(1600, 250, 2);
+    CHECK(d.needed());
+    d.on_report(11399, 300, 2);
+    CHECK(d.needed());
+    d.on_report(11400, 350, 2);  // 離上次掉包剛好 hold_ms，而且這一份乾淨
+    CHECK(!d.needed());
+
+    // 沒有新序號的報告不算乾淨報告，不會讓它恢復
+    d.reset();
+    CHECK(d.needed());
+    d.on_report(0, 100, 0);
+    d.on_report(100, 150, 0);
+    CHECK(!d.needed());
+    d.on_loss(200);  // 例如 NACK 增加
+    CHECK(d.needed());
+    d.on_report(200 + motion_dup_t::hold_ms, 150, 0);  // 序號沒動，即使時間到了也還不能恢復
+    CHECK(d.needed());
+    d.on_report(200 + motion_dup_t::hold_ms + 100, 200, 0);
+    CHECK(!d.needed());
+
+    // 第一份報告就說累計掉過包：當成最近有掉包
+    d.reset();
+    d.on_report(0, 10, 5);
+    CHECK(d.needed());
+    d.on_report(motion_dup_t::hold_ms + 1, 60, 5);
+    CHECK(!d.needed());
+
+    // 累計掉包變少（重傳補回來）不是新的掉包
+    d.reset();
+    d.on_report(0, 100, 0);
+    d.on_report(100, 150, 0);
+    CHECK(!d.needed());
+    d.on_report(200, 200, -1);
+    CHECK(!d.needed());
+
+    // 重設＝新連線／換路：回到保守預設
+    d.on_loss(1000);
+    CHECK(d.needed());
+    d.reset();
+    CHECK(d.needed());
+    d.on_report(0, 100, 0);
+    CHECK(d.needed());
+    d.on_report(100, 150, 0);
+    CHECK(!d.needed());
+
+    // 16 位元序號迴繞一樣算有前進
+    d.reset();
+    d.on_report(0, 65530, 0);
+    d.on_report(100, 10, 1);  // 前進 16 個，掉了 1 個
+    CHECK(d.needed());
+  }
 }  // namespace
 
 int main() {
   test_route();
   test_formats();
   test_dc_buffer();
+  test_dup();
   return report("motion");
 }

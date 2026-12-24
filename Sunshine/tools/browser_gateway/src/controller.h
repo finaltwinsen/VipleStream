@@ -116,6 +116,9 @@ namespace gw {
       bool key_received {};
       rtc_health_t health;
       loss_meter_t loss;
+      motion_dup_t motion_dup;  ///< DataChannel 向量的第二份要不要送：最近有掉包才送
+      uint64_t motion_nacks {};  ///< 上次看到的 RTP 補送要求次數；增加也是掉包跡象
+      std::optional<bool> motion_dup_logged;  ///< 上次記下的第二份向量狀態，變了才寫一行
       /// 影像走 RTP 時沒有我們的標頭，改用接收報告裡的最高序號對回送出時間，延遲與送達量的算法就和 WebSocket 那條一樣
       send_clock_t clock;
       std::deque<std::pair<uint16_t, uint32_t>> frames;  ///< 每一幀最後一個封包的序號與送出時間

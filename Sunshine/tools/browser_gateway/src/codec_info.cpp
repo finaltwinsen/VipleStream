@@ -251,4 +251,51 @@ namespace gw {
     }
     return frame.first(motion_offset(codec, frame));
   }
+
+  void motion_dup_t::reset() {
+    state = state_e::unknown;
+    last.reset();
+    loss_at.reset();
+  }
+
+  void motion_dup_t::on_loss(uint64_t now) {
+    state = state_e::lossy;
+    loss_at = now;
+  }
+
+  bool motion_dup_t::needed() const {
+    return state != state_e::clean;
+  }
+
+  void motion_dup_t::on_report(uint64_t now, uint16_t highest_seq, int32_t cumulative_lost) {
+    if (!last) {
+      last = mark_t {highest_seq, cumulative_lost};
+      if (cumulative_lost > 0) {
+        on_loss(now);  // 這個 RTP 串流開頭到現在已經掉過
+      }
+      return;
+    }
+    const int advance = static_cast<int16_t>(highest_seq - last->seq);
+    const int32_t lost = cumulative_lost - last->lost;
+    if (advance > 0) {
+      last = mark_t {highest_seq, cumulative_lost};
+      if (lost > 0) {
+        on_loss(now);
+      } else if (state == state_e::lossy) {
+        if (loss_at && now - *loss_at >= hold_ms) {
+          state = state_e::clean;
+        }
+      } else {
+        state = state_e::clean;
+      }
+      return;
+    }
+    if (lost > 0) {
+      on_loss(now);
+    }
+    if (advance == 0) {
+      // 序號沒有前進：不算一份完整的乾淨報告，只更新累計值，免得下一次把舊的差算進來
+      last->lost = cumulative_lost;
+    }
+  }
 }  // namespace gw
