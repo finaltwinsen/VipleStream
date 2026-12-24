@@ -488,6 +488,7 @@ class StreamView {
     this.sound = h('button.sound', { type: 'button', hidden: true, onclick: () => this.session.audio.resume() },
       icon('volume'), t('tapSound'));
     this.stats = h('dl.stats', { hidden: !settings.stats });
+    this.statRowEls = null;
     this.hint = h('div.hint', { hidden: true });
     this.tools = h('nav.tools', { 'aria-label': t('tbOpen') });
     this.handle = h('button.handle', { type: 'button', onclick: () => this.setTools(true) }, icon('menu'));
@@ -715,7 +716,8 @@ class StreamView {
   paintSound() {
     if (!this.sound) return;
     const a = this.session.audio;
-    this.sound.hidden = !this.live || a.running || a.failed;
+    const hidden = !this.live || a.running || a.failed;
+    if (this.sound.hidden !== hidden) this.sound.hidden = hidden;
   }
 
   /** 左下角的快速鍵提示。剛出現或狀態變了先亮一下，再淡下去 */
@@ -861,16 +863,31 @@ class StreamView {
     const rtt = Math.round((rtc && i.rtc?.rtt) || l.rtt || s.rtt || 0);
     const codec = i.video ? codecName(i.video.codec) : '';
     const dec = rtc && i.rtc ? i.rtc.decodeMs : l.decodeMs;
-    const row = (k, v) => [h('dt', null, k), h('dd', null, v)];
-    this.stats.replaceChildren(...[
-      row(t('stVideo'), `${i.w || '–'}×${i.h || '–'} · ${Math.round(l.fps)} ${t('perSec')} · ${CODEC_LABEL[codec] || '–'}${l.blended ? ` · ${t('sBlend')}` : ''}`),
-      i.blendOff ? row(t('sBlend'), `${t('blendNo')} · ${t(BLEND_WHY[i.blendOff])}`) : [],
-      row(t('stRate'), `${(kbps / 1000).toFixed(1)} Mbps`),
-      row(t('stRtt'), `${rtt} ms`),
-      row(t('stPath'), t(rtc ? 'pathRtc' : 'pathWs')),
-      row(t('stDecode'), `${dec.toFixed(1)} ms · ${t('stDrop')} ${l.dropped}`),
-      row(t('stAudio'), this.session.audio.running ? `${Math.round(l.audio.level)} ms` : '–'),
-    ].flat());
+    const rows = [
+      [t('stVideo'), `${i.w || '–'}×${i.h || '–'} · ${Math.round(l.fps)} ${t('perSec')} · ${CODEC_LABEL[codec] || '–'}${l.blended ? ` · ${t('sBlend')}` : ''}`],
+      ...(i.blendOff ? [[t('sBlend'), `${t('blendNo')} · ${t(BLEND_WHY[i.blendOff])}`]] : []),
+      [t('stRate'), `${(kbps / 1000).toFixed(1)} Mbps`],
+      [t('stRtt'), `${rtt} ms`],
+      [t('stPath'), t(rtc ? 'pathRtc' : 'pathWs')],
+      [t('stDecode'), `${dec.toFixed(1)} ms · ${t('stDrop')} ${l.dropped}`],
+      [t('stAudio'), this.session.audio.running ? `${Math.round(l.audio.level)} ms` : '–'],
+    ];
+    let cells = this.statRowEls;
+    if (!cells || cells.length !== rows.length) {
+      cells = this.statRowEls = rows.map(([k, v]) => {
+        const dt = h('dt', null, k);
+        const dd = h('dd', null, v);
+        return [dt, dd];
+      });
+      this.stats.replaceChildren(...cells.flat());
+      return;
+    }
+    for (let r = 0; r < rows.length; r++) {
+      const [k, v] = rows[r];
+      const [dt, dd] = cells[r];
+      if (dt.textContent !== k) dt.textContent = k;
+      if (dd.textContent !== v) dd.textContent = v;
+    }
   }
 }
 
