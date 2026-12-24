@@ -32,7 +32,7 @@ KRN＝driver/kernel、build＝build-only。
 | 元件數 | 30 | 28 | 60 | 118 |
 
 依種類：vendored 原始碼 37、系統套件（MSYS2／Ubuntu／Qt／vcpkg／Flatpak runtime）28、預建二進位 18、FetchContent 與以 commit 鎖定的下載 13、
-Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone 2、gitlink 1、npm 1（lockfile 內 223 個套件）。
+Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone 2、gitlink 1、npm 1（lockfile 內 165 個套件）。
 
 同一份程式碼出現在多個位置時：moonlight-common-c 與 PyroWave 各列三筆（三份副本），enet、SIMDe、Granite、googletest、doxyconfig
 各列一筆、`paths` 列出全部副本。
@@ -74,8 +74,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 
 其他值得記下的：
 
-- **web UI 的 npm**：vue-i18n 11.3.0 有 3 個 XSS 與 1 個 prototype pollution 的 HIGH，`@vue/server-renderer` 有 1 個 XSS；nanoid、postcss、
-  source-map-js 的 HIGH 掛在 vue 的編譯器相依下（lockfile 不標 dev，但多半不會進打包結果）。開發相依另有 1 個 CRITICAL、25 個 HIGH。
+- **web UI 的 npm**：2026-12-25 全部升版，`npm audit` 0 筆（以前 37 筆）。沒用到的 `date-fns` 與上傳統計用的 `@codecov/vite-plugin` 已拿掉。
 - **h264bitstream** 上游 2018 年後實質無人維護，我們修了三處越界寫入（§REVIEW-1119），沒有回饋上游。
 - **discord-rpc** 上游已封存。**ncnn 20250503**（Linux、頭盔）有 1 個 HIGH（`ParamDict::load_param` 越界寫入）；2026-12-21 已隨 RIFE／NCNN 補幀移除（§NO-RIFE）。
 - 本地修過的上游 bug（沒有回饋上游）：tray 的 use-after-free、Simple-Web-Server handler 例外讓 server 結束、libdisplaydevice 還原時卡死、
@@ -129,7 +128,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 ## OSV 查詢結果（2026-12-09 第一次執行）
 
 > 下表是當時的版本。2026-12-25 已換掉 `win-server-openssl`、`win-client-openssl`、`win-server-curl`、`win-server-miniupnpc`、
-> `android-bouncycastle-*`，現在的版本看 `inventory.json`。
+> `android-bouncycastle-*`、`sunshine-web-ui-npm`，現在的版本看 `inventory.json`。
 
 指令：`python3 tools/third_party/osv_check.py`。送出的只有公開的套件名稱與版本、上游 repo 網址、commit SHA、弱點 ID。
 
@@ -268,7 +267,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 1 | `qt-pyrowave` | vendored | 819ba83 | C-W C-L HS | blob-match | 解碼 server 送來的 PyroWave 影像 |
 | 1 | `sunshine-libdisplaydevice` | vendored | v2026.322.2407 @fe7e6a8 | S-W | blob-match | 依已配對 client 要求的解析度／更新率改 Windows 顯示設定（SYSTEM） |
 | 1 | `sunshine-vigemclient` | vendored | v1.21.222.0-40-g8d71f67 | S-W | blob-match | 把已配對 client 的手把輸入轉成對 ViGEmBus 核心驅動的 IOCTL |
-| 1 | `sunshine-web-ui-npm` | npm | 直接相依：vue 3.5.31、bootstrap 5.3.8、marked 17.0… | S-W S-L | package-lock.json v3 | 打包成 web UI，在管理者瀏覽器執行（需登入）；開發相依只在建置時 |
+| 1 | `sunshine-web-ui-npm` | npm | 直接相依：vue 3.5.48、bootstrap 5.3.9、marked 18.4… | S-W S-L | package-lock.json v3 | 打包成 web UI，在管理者瀏覽器執行（需登入）；開發相依只在建置時 |
 | 1 | `ubuntu-dav1d` | system | 1.5.3-1 | C-L | Ubuntu 26.04 官方套件 | 解碼 server 的 AV1 影像 |
 | 1 | `ubuntu-ffmpeg` | system | 7:8.0.1-3ubuntu2 | C-L | Ubuntu 26.04 官方套件 | 解碼 server 影像 |
 | 1 | `ubuntu-libplacebo` | system | 7.360.0-3 | C-L | Ubuntu 26.04 官方套件 | 處理解碼後的 server 影像 |

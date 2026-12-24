@@ -3,7 +3,6 @@ import fs from 'fs';
 import { resolve } from 'path'
 import { defineConfig } from 'vite'
 import { ViteEjsPlugin } from "vite-plugin-ejs";
-import { codecovVitePlugin } from "@codecov/vite-plugin";
 import vue from '@vitejs/plugin-vue'
 import process from 'process'
 
@@ -53,16 +52,11 @@ export default defineConfig({
     plugins: [
         vue(),
         ViteEjsPlugin({ header }),
-        // The Codecov vite plugin should be after all other plugins
-        codecovVitePlugin({
-            enableBundleAnalysis: true,
-            bundleName: "sunshine",
-            uploadToken: process.env.CODECOV_TOKEN,
-            gitService: "github",
-        }),
     ],
     root: resolve(assetsSrcPath),
     build: {
+        // Vite 7 的預設提高到 Chrome 107／Safari 16；維持 Vite 6 的範圍，舊瀏覽器仍能開管理網頁
+        target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
         outDir: resolve(assetsDstPath),
         // §SLIM-2 S3：outDir 在 root 之外，Vite 預設不清，舊 hash 的 bundle 會一直累積進 server zip 與 .deb
         // （2.0.259 的 221 個檔裡只有 24 個還被 html 引用）。這個目錄只放 Vite 的輸出與 public/，清空是安全的。

@@ -1826,7 +1826,7 @@
       "upstream": {
         "url": "https://www.npmjs.com/"
       },
-      "version": "直接相依：vue 3.5.31、bootstrap 5.3.8、marked 17.0.5、vue-i18n 11.3.0、date-fns 4.1.0、lucide-vue-next 1.0.0、vue3-simple-icons 16.10.0；建置：vite 6.4.1 等（lockfile 共 223 個套件）",
+      "version": "直接相依：vue 3.5.48、bootstrap 5.3.9、marked 18.4.2、vue-i18n 11.5.2、lucide-vue-next 1.0.0、vue3-simple-icons 16.10.0；建置用 vite 7.3.8、@vitejs/plugin-vue 6.1.2、vite-plugin-ejs 2.0.0、serve 14.2.8",
       "match": {
         "status": "lockfile（含 sha512 integrity）"
       },
