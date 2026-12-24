@@ -1290,7 +1290,7 @@ TEST(AbrDeskLossTrial, NoContextCancelsObservationWithoutAction) {
   EXPECT_TRUE(o.started);
 }
 
-// 連續 10 輪零丟包後忘掉線路自己的基準（之後再遇到重度掉包會重新試驗）
+// 連續 60 秒沒再看到掉包後忘掉線路自己的基準（不是連續 10 次回報）
 TEST(AbrDeskLossTrial, KnownBaselineClearsAfterQuietRounds) {
   ac::desk_loss_trial_t t;
   const auto t0 = ac::steady::time_point {} + 1h;
@@ -1299,15 +1299,188 @@ TEST(AbrDeskLossTrial, KnownBaselineClearsAfterQuietRounds) {
     t.step(dl_in(true, true, 36, 3600, 34000, 34000), t0 + i * 500ms);
   }
   ASSERT_TRUE(t.known());
-  for (int i = 1; i <= 9; ++i) {
+  // 舊規則的 10 輪（5 秒）早就不夠：59 秒內都還在生效
+  for (int i = 1; i <= 12; ++i) {
     auto o = t.step(dl_in(true, false, 0, 3600, 40000, 40000), t0 + 3000ms + i * 500ms);
     EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
     EXPECT_TRUE(t.known());
   }
-  auto o = t.step(dl_in(true, false, 0, 3600, 40000, 40000), t0 + 3000ms + 10 * 500ms);
+  auto o = t.step(dl_in(true, false, 0, 3600, 40000, 40000), t0 + 3000ms + 59000ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  EXPECT_TRUE(t.known());
+  o = t.step(dl_in(true, false, 0, 3600, 40000, 40000), t0 + 3000ms + 60000ms);
   EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
   EXPECT_FALSE(t.known());
-  o = t.step(dl_in(true, true, 45, 3600, 40000, 40000), t0 + 8200ms);
+  o = t.step(dl_in(true, true, 45, 3600, 40000, 40000), t0 + 3000ms + 60500ms);
   EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
   EXPECT_TRUE(o.started);
+}
+
+// 期間有零星掉包（還沒到重度）就從那一刻重新計時 60 秒
+TEST(AbrDeskLossTrial, KnownBaselineLossRestartsTheQuietTimer) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  t.step(dl_in(true, true, 45, 4500), t0);
+  for (int i = 1; i <= 6; ++i) {
+    t.step(dl_in(true, true, 36, 3600, 34000, 34000), t0 + i * 500ms);
+  }
+  ASSERT_TRUE(t.known());
+  const auto baseline_at = t0 + 3000ms;
+  auto o = t.step(dl_in(true, false, 1, 3600, 40000, 40000), baseline_at + 50000ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::ignore);
+  EXPECT_TRUE(t.known());
+  o = t.step(dl_in(true, false, 0, 3600, 40000, 40000), baseline_at + 105000ms);
+  EXPECT_TRUE(t.known());  // 距上一次掉包 55 秒
+  o = t.step(dl_in(true, false, 0, 3600, 40000, 40000), baseline_at + 110000ms);
+  EXPECT_FALSE(t.known());  // 距上一次掉包 60 秒
+}
+
+// D1-1：換路徑世代就丟掉試驗、清基準、不還原；下一個新路徑的重度掉包重新開始
+TEST(AbrDeskLossTrial, PathGenerationChangeDropsTrialAndBaselineWithoutRestore) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  auto in = dl_in(true, true, 45, 4500, 40000, 40000);
+  in.path_gen = 1;
+  auto o = t.step(in, t0);
+  ASSERT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  ASSERT_TRUE(t.observing());
+  in.path_gen = 2;
+  o = t.step(in, t0 + 500ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  EXPECT_FALSE(o.reverted);
+  EXPECT_FALSE(o.started);
+  EXPECT_FALSE(t.observing());
+  EXPECT_FALSE(t.known());
+  // 新世代自己重新開一次試驗
+  o = t.step(in, t0 + 1000ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  EXPECT_TRUE(o.started);
+  for (int i = 1; i <= 6; ++i) {
+    o = t.step(in, t0 + 1000ms + i * 500ms);
+  }
+  ASSERT_EQ(o.action, ac::desk_loss_trial_t::action_e::restore);
+  ASSERT_TRUE(t.known());
+  // 換網路（另一個世代）：基準清掉，不拿舊路徑的基準用
+  in.path_gen = 3;
+  o = t.step(in, t0 + 5000ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  EXPECT_FALSE(o.reverted);
+  EXPECT_FALSE(t.known());
+  o = t.step(in, t0 + 5500ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  EXPECT_TRUE(o.started);
+}
+
+TEST(AbrDeskLossPathGen, AnyComponentChangeChangesTheToken) {
+  const auto base = ac::desk_loss_path_gen(7, 2, 3, 0, false, true);
+  EXPECT_EQ(base, ac::desk_loss_path_gen(7, 2, 3, 0, false, true));
+  EXPECT_NE(base, ac::desk_loss_path_gen(8, 2, 3, 0, false, true));
+  EXPECT_NE(base, ac::desk_loss_path_gen(7, 3, 3, 0, false, true));
+  EXPECT_NE(base, ac::desk_loss_path_gen(7, 2, 4, 0, false, true));
+  EXPECT_NE(base, ac::desk_loss_path_gen(7, 2, 3, 1, false, true));
+  EXPECT_NE(base, ac::desk_loss_path_gen(7, 2, 3, 0, true, false));
+}
+
+TEST(AbrDeskLossTrialContext, TailscaleRelayIsRejected) {
+  ac::desk_loss_context_t c;
+  c.auto_adjust = true;
+  c.rtt_fresh = true;
+  c.no_server_drops = true;
+  EXPECT_TRUE(ac::desk_loss_context(c));
+  c.ts_relay = true;
+  EXPECT_FALSE(ac::desk_loss_context(c));
+}
+
+// D1-1：還原值不超過目前允許的上限（也不低於下限）
+TEST(AbrDeskLossTrial, RestoreTargetIsClampedToTheCurrentCap) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  auto in = dl_in(true, true, 45, 4500, 50000, 50000);
+  in.floor_kbps = 1500;
+  in.cap_kbps = 30000;
+  auto o = t.step(in, t0);
+  ASSERT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  for (int i = 1; i <= 6; ++i) {
+    in = dl_in(true, true, 36, 3600, 34000, 34000);
+    in.floor_kbps = 1500;
+    in.cap_kbps = 30000;
+    o = t.step(in, t0 + i * 500ms);
+  }
+  ASSERT_EQ(o.action, ac::desk_loss_trial_t::action_e::restore);
+  EXPECT_EQ(o.target_kbps, 30000);
+  EXPECT_EQ(ac::desk_loss_restore_target(50000, 1500, 30000), 30000);
+  EXPECT_EQ(ac::desk_loss_restore_target(1200, 1500, 30000), 1500);
+  EXPECT_EQ(ac::desk_loss_restore_target(40000, 1500, 0), 40000);
+}
+
+// D1-2：顯著而且絕對下降至少 0.5 個百分點就算塞車（舊的 0.45 倍規則抓不到）
+TEST(AbrDeskLossConfirmation, SignificantHalfPointDropConfirmsCongestion) {
+  EXPECT_TRUE(ac::desk_loss_confirms_congestion(200, 10000, 120, 8400));  // 2% -> 1.43%，z≈2.94
+  EXPECT_TRUE(ac::desk_loss_confirms_congestion(5000, 10000, 750, 8400));  // 舊規則也成立
+  // 顯著（z≈3.17）但只掉 0.4 個百分點：不算塞車
+  EXPECT_FALSE(ac::desk_loss_confirms_congestion(100, 10000, 60, 10000));
+  // 1.2% -> 0.60%（掉 0.6 個百分點也顯著）但降後已不到 1% 的輕微門檻：不靠絕對門檻確認
+  EXPECT_FALSE(ac::desk_loss_confirms_congestion(120, 10000, 50, 8400));
+  // 掉很多但樣本太少不顯著：不算塞車
+  EXPECT_FALSE(ac::desk_loss_confirms_congestion(20, 10000, 10, 10000));
+  // 正常兩比例沒有顯著下降
+  EXPECT_FALSE(ac::desk_loss_confirms_congestion(100, 10000, 102, 10000));
+}
+
+TEST(AbrDeskLossTrial, SignificantHalfPointDropConfirmsThroughStep) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  auto o = t.step(dl_in(true, true, 200, 10000), t0);
+  ASSERT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  for (int i = 1; i <= 6; ++i) {
+    o = t.step(dl_in(true, false, 20, 1400, 34000, 34000), t0 + i * 500ms);
+  }
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  EXPECT_TRUE(o.confirmed);
+  EXPECT_FALSE(o.reverted);
+  EXPECT_FALSE(t.known());
+}
+
+// D1-2：判定不是塞車時，基準記的是降碼後那一窗（0.6%），不是降前的 1% 也不是兩段合併
+TEST(AbrDeskLossTrial, BaselineRecordsThePostCutWindowNotPre) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  auto o = t.step(dl_in(true, true, 10, 1000), t0);
+  ASSERT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  for (int i = 1; i <= 6; ++i) {
+    o = t.step(dl_in(true, false, 6, 1000, 34000, 34000), t0 + i * 500ms);
+  }
+  ASSERT_EQ(o.action, ac::desk_loss_trial_t::action_e::restore);
+  EXPECT_DOUBLE_EQ(o.pre_pct, 1.0);
+  EXPECT_DOUBLE_EQ(o.post_pct, 0.6);
+  EXPECT_DOUBLE_EQ(t.known_pct(), 0.6);
+}
+
+// D1-3：觀察期間（含零掉包輪）一直回報 observing，試驗結束才恢復一般規則
+TEST(AbrDeskLossTrial, ObservingIsReportedUntilTrialEnds) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  auto o = t.step(dl_in(true, true, 45, 4500), t0);
+  ASSERT_TRUE(t.observing());
+  o = t.step(dl_in(true, false, 0, 4500, 40000, 40000), t0 + 500ms);
+  EXPECT_TRUE(t.observing());
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  o = t.step(dl_in(true, false, 0, 4500, 40000, 40000), t0 + 1000ms);
+  EXPECT_TRUE(t.observing());
+  o = t.step(dl_in(true, false, 0, 4500, 40000, 40000), t0 + 1500ms);
+  EXPECT_TRUE(t.observing());
+  o = t.step(dl_in(true, false, 0, 4500, 40000, 40000), t0 + 2000ms);
+  EXPECT_TRUE(t.observing());
+  o = t.step(dl_in(true, false, 0, 4500, 40000, 40000), t0 + 2500ms);
+  EXPECT_TRUE(t.observing());
+  o = t.step(dl_in(true, false, 0, 4500, 40000, 40000), t0 + 3000ms);
+  EXPECT_TRUE(o.confirmed);  // 降完零掉包＝比例顯著下降，確認是塞車
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  EXPECT_FALSE(t.observing());
+}
+
+// D1-4：試驗自己造成的降碼先不記 flatPace 天花板（由 stream 的旗標記住，確認才補記）
+TEST(AbrDeskLossPaceDecision, TrialCutsDeferFlatPaceCeiling) {
+  EXPECT_TRUE(ac::desk_loss_trial_cut_defers_pace(true));
+  EXPECT_FALSE(ac::desk_loss_trial_cut_defers_pace(false));
 }

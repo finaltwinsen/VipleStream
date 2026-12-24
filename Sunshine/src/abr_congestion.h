@@ -274,16 +274,19 @@ namespace abr_cong {
    * 會把 40 Mbps 砍到約 16 Mbps，畫面變糊但掉包率完全沒少（VR 有 §ABR-LOSSRATE-VERIFY 做一樣的驗證，且 1～3% 只降 10%）。
    * 短佇列的瓶頸只靠丟包、RTT 幾乎不變：降碼真的會讓丟包比例下降；隨機掉包不會。
    *
-   * 做法：第一次重度隨機掉包時先降（與舊規則相同的 15%），接下來三秒照舊規則行動（塞車反應不變慢），
-   * 同時累積降後的掉包比例；降後仍持續 ≥15% 當成塞車，或掉包比例顯著低於降前（≤ 0.45 倍且 z ≥ 2.5）就確認是塞車、
-   * 記住降前碼率並恢復原來規則。沒有下降就判定是線路自己的隨機掉包：還原降前碼率、記住這個基準；
+   * 做法：第一次重度隨機掉包時先降（與舊規則相同的 15%），接下來三秒照舊處理塞車降碼（塞車反應不變慢，
+   * 但觀察期間暫停一般回升）；
+   * 同時累積降後的掉包比例（觀察期間不做一般回升，前後比較才有意義）；降後仍持續 ≥15% 當成塞車，或掉包比例
+   * 顯著低於降前（z ≥ 2.5，而且 ≤ 0.45 倍，或降後仍在 1% 以上且至少低 0.5 個百分點）就確認是塞車、記住降前碼率並恢復原來規則。
+   * 沒有下降就判定是線路自己的隨機掉包：還原降前碼率（不超過目前允許的上限）、記住降後那一窗的基準；
    * 之後只要掉包比例沒有比基準高出 max(1 個百分點, 基準的一半)，就跟「很輕微的掉包」一樣處理：不降、也不擋回升——
    * 擋著的話，之後因為別的原因降過一次就永遠回不去。基準只能往上漂到試驗當時的值再加同樣的餘裕，不然慢慢變嚴重的
    * 塞車會被一路當成正常。
-   * 基準遇到明顯更高的掉包（例如後來真的短佇列塞車）會再開一次試驗。連續 10 輪零丟包後基準自動清掉。
+   * 基準遇到明顯更高的掉包（例如後來真的短佇列塞車）會再開一次試驗。60 秒沒再看到掉包後基準自動清掉。
+   * 試驗與基準都綁定路徑世代：換路或換網路就丟掉、不還原；Tailscale 中繼期間不跑試驗。
    *
    * 只用在 2D、自動碼率、有新鮮 RTT、沒有 server 丟包／QUIC 壅塞／延遲趨勢過載／延遲降碼的場次
-   * （desk_loss_context）；舊 client 沒有 RTT、瀏覽器（auto_adjust=false）、中繼（relay=true）與 VR 完全不進來。
+   * （desk_loss_context）；舊 client 沒有 RTT、瀏覽器（auto_adjust=false）、中繼（relay=true 或 Tailscale 中繼）與 VR 完全不進來。
    * 模擬：moonlight-qt/tests/desk_lossrate_sim/test_desk_lossrate_sim.cpp。
    */
   struct desk_loss_context_t {
@@ -295,11 +298,74 @@ namespace abr_cong {
     bool quic_congested = false;
     bool trend_over = false;
     bool delay_cut = false;
+    bool ts_relay = false;  ///< Tailscale 中繼（DERP）：期間不跑試驗
   };
 
   constexpr bool desk_loss_context(const desk_loss_context_t &c) {
-    return !c.is_vr && c.auto_adjust && !c.relay && c.rtt_fresh && c.no_server_drops &&
+    return !c.is_vr && c.auto_adjust && !c.relay && !c.ts_relay && c.rtt_fresh && c.no_server_drops &&
            !c.quic_congested && !c.trend_over && !c.delay_cut;
+  }
+
+  /**
+   * @brief 路徑世代：tsPathGen、直連↔中繼計數、換網路事件與目前路徑狀態混合成一個代號。
+   * 任何一項變了代號就不同；只依賴整數，測試不必連網。
+   */
+  constexpr std::uint64_t desk_loss_path_gen(std::uint64_t ts_path_gen, std::uint64_t relay_entries, std::uint64_t direct_upgrades,
+                                             std::uint64_t network_changes, bool on_relay, bool on_direct) {
+    const auto mix = [](std::uint64_t x) constexpr {
+      x += 0x9e3779b97f4a7c15ull;
+      x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+      x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+      return x ^ (x >> 31);
+    };
+    const std::uint64_t path = (on_relay ? 1ull : 0ull) | (on_direct ? 2ull : 0ull);
+    return mix(ts_path_gen) ^ mix(relay_entries + 0x100000001ull) ^ mix(direct_upgrades + 0x200000003ull) ^
+           mix(network_changes + 0x300000007ull) ^ mix(path + 0x40000000bull);
+  }
+
+  /**
+   * @brief 降後掉包比例是否確認是塞車：降後仍 ≥15%，或兩段比例差距顯著（z ≥ 2.5）且
+   * 降後 ≤ 降前的 0.45 倍；或降後仍在 1% 以上且至少比降前低 0.5 個百分點。
+   */
+  inline bool desk_loss_confirms_congestion(int pre_lost, int pre_expected, int post_lost, int post_expected) {
+    const double pre_rate = pre_expected > 0 ? (double) pre_lost / (double) pre_expected : 0.0;
+    const double post_rate = post_expected > 0 ? (double) post_lost / (double) post_expected : 0.0;
+    if (post_rate * 100.0 >= 15.0) {
+      return true;
+    }
+    if (!(pre_rate > 0.0 && pre_expected > 0 && post_expected > 0)) {
+      return false;
+    }
+    const double pooled = (double) (pre_lost + post_lost) / (double) (pre_expected + post_expected);
+    const double se = std::sqrt(std::max(1e-12, pooled * (1.0 - pooled) *
+                                                   (1.0 / (double) pre_expected + 1.0 / (double) post_expected)));
+    if (!(se > 0.0)) {
+      return false;
+    }
+    const double z = (pre_rate - post_rate) / se;
+    if (z < 2.5) {
+      return false;
+    }
+    if (post_rate <= pre_rate * 0.45) {
+      return true;
+    }
+    // 絕對下降門檻只用在降後仍是重度掉包（≥1%）：低於 1% 是輕微掉包，而且 40 Mbps 下一窗只有約
+    // 2500 個封包，0.5% 的線路偶爾衝到 1% 觸發試驗後回歸均值就會被誤認成塞車
+    return post_rate * 100.0 >= 1.0 && (pre_rate - post_rate) * 100.0 >= 0.5;
+  }
+
+  /// 還原目標：不低於下限，也不高於目前允許的上限（cap_kbps<=0＝不知道上限）
+  constexpr int desk_loss_restore_target(int pre_kbps, int floor_kbps, int cap_kbps) {
+    int restored = pre_kbps > floor_kbps ? pre_kbps : floor_kbps;
+    if (cap_kbps > 0 && restored > cap_kbps) {
+      restored = cap_kbps;
+    }
+    return restored;
+  }
+
+  /// 這一輪的降碼是試驗自己造成的：尾段天花板先不記，確認塞車才補記一次
+  constexpr bool desk_loss_trial_cut_defers_pace(bool cut) {
+    return cut;
   }
 
   class desk_loss_trial_t {
@@ -319,6 +385,8 @@ namespace abr_cong {
       int applied_kbps = 0;
       int target_kbps = 0;
       int floor_kbps = 0;
+      int cap_kbps = 0;  ///< 目前允許的上限；0＝不知道（不夾）
+      std::uint64_t path_gen = 0;  ///< 路徑世代（tsPathGen 與換路／換網路事件混合）
     };
 
     struct out_t {
@@ -337,24 +405,48 @@ namespace abr_cong {
     static constexpr double k_effective_ratio = 0.45;  ///< 降後比例要低於降前這個倍數且有統計顯著才確認塞車
     static constexpr double k_z = 2.5;  ///< 兩比例差距的 z 門檻（避免把隨機波動當成塞車）
     static constexpr double k_persistent_high_pct = 15.0;  ///< 降後還是一直掉這麼多：當塞車（不還原）
+    static constexpr double k_min_drop_pct = 0.5;  ///< 或顯著下降至少這麼多個百分點
     static constexpr double k_known_margin_pct = 1.0;  ///< 重新試驗要高出基準至少這麼多個百分點
     static constexpr double k_known_margin_ratio = 0.5;  ///< 或基準的一半（取大者）
-    static constexpr int k_known_clear_rounds = 10;  ///< 連續這麼多輪零丟包就忘掉基準
+    static constexpr std::chrono::milliseconds k_known_ttl {60000};  ///< 預設 60 秒沒再看到掉包就忘掉基準
     static constexpr int k_confirm_cooldown_ms = 10000;  ///< 確認塞車後這段時間交給既有規則，不重複開試驗
+
+    desk_loss_trial_t() = default;
+    explicit desk_loss_trial_t(std::chrono::milliseconds known_ttl) : known_ttl_(known_ttl) {}
 
     out_t step(const in_t &in, steady::time_point now) {
       out_t out;
       out.target_kbps = in.target_kbps;
+      if (!have_path_) {
+        have_path_ = true;
+        path_gen_ = in.path_gen;
+      } else if (in.path_gen != path_gen_) {
+        // 換路或換網路：舊路徑的試驗與基準都不算數，丟掉也不還原
+        path_gen_ = in.path_gen;
+        reset_path_state();
+        return out;
+      }
       if (!in.context) {
+        prev_round_had_loss_ = false;
         if (state_ == state_e::observing) {
           state_ = state_e::idle;
-          quiet_rounds_ = 0;
         }
         return out;
       }
+      const bool burst_start = in.lost > 0 && !prev_round_had_loss_;
+      prev_round_had_loss_ = in.lost > 0;
       const double pct = in.expected > 0 ? 100.0 * (double) in.lost / (double) in.expected : 0.0;
+      if (state_ == state_e::known && now >= last_loss_at_ && now - last_loss_at_ >= known_ttl_) {
+        state_ = state_e::idle;
+        known_pct_ = 0.0;
+        known_cap_pct_ = 0.0;
+      }
       if (state_ == state_e::idle) {
         if (now < confirm_cooldown_until_) {
+          if (burst_start && in.heavy) {
+            // 冷卻期間又開始下一波重度掉包：當成同一次塞車還沒結束，冷卻重新起算，避免週期 burst 每 8 秒重開一次試驗
+            confirm_cooldown_until_ = now + std::chrono::milliseconds(k_confirm_cooldown_ms);
+          }
           return out;
         }
         if (in.lost > 0 && in.heavy) {
@@ -370,6 +462,9 @@ namespace abr_cong {
         } else {
           out.action = action_e::pass;
         }
+        if (in.lost > 0 && now > last_loss_at_) {
+          last_loss_at_ = now;
+        }
         if (now >= start_ && now - start_ >= std::chrono::milliseconds(k_settle_ms)) {
           post_lost_ += in.lost;
           post_expected_ += in.expected;
@@ -377,14 +472,7 @@ namespace abr_cong {
         if (now >= start_ && now - start_ >= std::chrono::milliseconds(k_trial_ms)) {
           const double pre_rate = pre_expected_ > 0 ? (double) pre_lost_ / (double) pre_expected_ : 0.0;
           const double post_rate = post_expected_ > 0 ? (double) post_lost_ / (double) post_expected_ : 0.0;
-          bool congestion = post_rate * 100.0 >= k_persistent_high_pct;
-          if (!congestion && pre_rate > 0.0 && pre_expected_ > 0 && post_expected_ > 0) {
-            const double pooled = (double) (pre_lost_ + post_lost_) / (double) (pre_expected_ + post_expected_);
-            const double se = std::sqrt(std::max(1e-12, pooled * (1.0 - pooled) *
-                                                           (1.0 / (double) pre_expected_ + 1.0 / (double) post_expected_)));
-            const double z = se > 0.0 ? (pre_rate - post_rate) / se : 0.0;
-            congestion = post_rate <= pre_rate * k_effective_ratio && z >= k_z;
-          }
+          const bool congestion = desk_loss_confirms_congestion(pre_lost_, pre_expected_, post_lost_, post_expected_);
           state_ = state_e::idle;
           out.pre_pct = pre_rate * 100.0;
           out.post_pct = post_rate * 100.0;
@@ -395,13 +483,12 @@ namespace abr_cong {
             return out;
           }
           state_ = state_e::known;
-          // 兩段合起來估比較準：降前只有一窗（500 ms），1% 掉包的估計誤差很大
-          known_pct_ = 100.0 * (double) (pre_lost_ + post_lost_) / (double) std::max(1, pre_expected_ + post_expected_);
+          // 記降後那一窗的比例：降前的掉包可能被塞車灌高，不能拿來當這條線自己的基準
+          known_pct_ = (post_expected_ > 0 ? post_rate : pre_rate) * 100.0;
           known_cap_pct_ = known_pct_ + known_margin(known_pct_);
-          quiet_rounds_ = 0;
           out.action = action_e::restore;
           out.reverted = true;
-          out.target_kbps = std::max(in.floor_kbps, pre_kbps_);
+          out.target_kbps = desk_loss_restore_target(pre_kbps_, in.floor_kbps, in.cap_kbps);
           return out;
         }
         return out;
@@ -409,16 +496,11 @@ namespace abr_cong {
       // 已知是線路自己的隨機掉包
       out.known = true;
       if (in.lost == 0) {
-        ++quiet_rounds_;
-        if (quiet_rounds_ >= k_known_clear_rounds) {
-          state_ = state_e::idle;
-          known_pct_ = 0.0;
-          quiet_rounds_ = 0;
-          out.known = false;
-        }
         return out;
       }
-      quiet_rounds_ = 0;
+      if (now > last_loss_at_) {
+        last_loss_at_ = now;
+      }
       if (pct > known_pct_ + known_margin(known_pct_)) {
         if (in.heavy) {
           start_trial(in, now);
@@ -459,10 +541,28 @@ namespace abr_cong {
       pre_expected_ = in.expected;
       post_lost_ = 0;
       post_expected_ = 0;
-      quiet_rounds_ = 0;
+      last_loss_at_ = now;
+    }
+
+    void reset_path_state() {
+      state_ = state_e::idle;
+      start_ = {};
+      pre_kbps_ = 0;
+      pre_lost_ = 0;
+      pre_expected_ = 0;
+      post_lost_ = 0;
+      post_expected_ = 0;
+      known_pct_ = 0.0;
+      known_cap_pct_ = 0.0;
+      last_loss_at_ = {};
+      confirm_cooldown_until_ = {};
+      prev_round_had_loss_ = false;
     }
 
     state_e state_ = state_e::idle;
+    bool have_path_ = false;
+    std::uint64_t path_gen_ = 0;
+    bool prev_round_had_loss_ = false;  ///< 上一輪有沒有掉包（看下一波 burst 的開始）
     steady::time_point start_ {};
     int pre_kbps_ = 0;
     int pre_lost_ = 0;
@@ -471,7 +571,8 @@ namespace abr_cong {
     int post_expected_ = 0;
     double known_pct_ = 0.0;
     double known_cap_pct_ = 0.0;  ///< known_pct_ 最多漂到這裡
-    int quiet_rounds_ = 0;
+    steady::time_point last_loss_at_ {};  ///< 最近一次看到掉包（基礎到期用）
+    std::chrono::milliseconds known_ttl_ {k_known_ttl};  ///< 多久沒再看到掉包就忘掉基準
     steady::time_point confirm_cooldown_until_ {};
   };
 

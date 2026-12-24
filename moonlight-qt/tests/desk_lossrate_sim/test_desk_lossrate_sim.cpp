@@ -61,6 +61,7 @@ namespace {
     double avg_kbps = 0.0;
     double lost_frame_pct = 0.0;
     double react_s = -1.0;
+    double settle_s = -1.0;
     int frames_lost_after_change = 0;
     int cuts = 0;
     int trials = 0;
@@ -210,6 +211,8 @@ namespace {
         dl_in.applied_kbps = applied;
         dl_in.target_kbps = target;
         dl_in.floor_kbps = floor_kbps;
+        dl_in.cap_kbps = maxBr;
+        dl_in.path_gen = 1;
         dl_out = desk_loss.step(dl_in, now);
         if (dl_out.started) trials++;
         if (dl_out.reverted) reverts++;
@@ -263,6 +266,9 @@ namespace {
       } else if (rttCongested) {
         zero_loss_streak = 0;
         new_target = holdTarget;
+      } else if (rule_new && desk_loss.observing()) {
+        // 觀察期間不做一般回升（零掉包累積也不算），與 stream.cpp 相同
+        zero_loss_streak = 0;
       } else {
         ++zero_loss_streak;
         const bool deskClean = rttFresh && rtt_last <= base_ms + 20;
@@ -339,6 +345,7 @@ namespace {
     double applied_integral = 0.0;  // kbps * ms
     double rtt_smooth = sc.base_rtt_ms;
     double first_cut_after_change = -1.0;
+    double settled_after_change = -1.0;
     bool saw_cut_after_change = false;
     std::vector<int> frame_packets((size_t) total_frames + 2, 0);
     std::vector<int> frame_lost_pkts((size_t) total_frames + 2, 0);
@@ -417,6 +424,10 @@ namespace {
             saw_cut_after_change = true;
             first_cut_after_change = t - (double) sc.change_at_ms;
           }
+          if (settled_after_change < 0.0 && sc.capacity_after_kbps > 0 &&
+              abr.applied <= sc.capacity_after_kbps * 11 / 10) {
+            settled_after_change = t - (double) sc.change_at_ms;
+          }
         }
         if (verbose) {
           std::printf("  t=%6.1f cap=%d applied=%d target=%d rtt=%u base=%u lost=%d/%d trend=%.1f state=%s\n",
@@ -445,6 +456,7 @@ namespace {
     res.avg_kbps = applied_integral / (double) sc.duration_ms;
     res.lost_frame_pct = total_frames > 0 ? 100.0 * (double) unfixable_frames / (double) total_frames : 0.0;
     res.react_s = first_cut_after_change >= 0.0 ? first_cut_after_change / 1000.0 : -1.0;
+    res.settle_s = settled_after_change >= 0.0 ? settled_after_change / 1000.0 : -1.0;
     res.frames_lost_after_change = unfixable_after_change;
     res.cuts = abr.cuts;
     res.trials = abr.trials;
@@ -469,6 +481,35 @@ namespace {
     add_loss("random-3%", 3.0);
     add_loss("random-5%", 5.0);
 
+    {
+      Scenario s;
+      s.name = "periodic-burst-8s";
+      s.wifi_period_ms = 8000;
+      s.wifi_burst_ms = 2000;
+      s.wifi_loss_pct = 4.0;
+      s.duration_ms = 300000;
+      v.push_back(s);
+    }
+    {
+      Scenario s;
+      s.name = "capacity-60-shortq";
+      s.capacity_kbps = 40000;
+      s.capacity_after_kbps = 24000;
+      s.change_at_ms = 30000;
+      s.queue_packets = 4;
+      s.duration_ms = 90000;
+      v.push_back(s);
+    }
+    {
+      Scenario s;
+      s.name = "capacity-30-shortq";
+      s.capacity_kbps = 40000;
+      s.capacity_after_kbps = 12000;
+      s.change_at_ms = 30000;
+      s.queue_packets = 4;
+      s.duration_ms = 90000;
+      v.push_back(s);
+    }
     {
       Scenario s;
       s.name = "capacity-half-longq";
@@ -559,6 +600,109 @@ namespace {
     std::printf("%-34s %s\n", name, ok ? "PASS" : "FAIL");
     return ok;
   }
+
+  bool old_confirms_congestion(int pre_lost, int pre_expected, int post_lost, int post_expected) {
+    const double pre_rate = pre_expected > 0 ? (double) pre_lost / (double) pre_expected : 0.0;
+    const double post_rate = post_expected > 0 ? (double) post_lost / (double) post_expected : 0.0;
+    if (post_rate * 100.0 >= 15.0) return true;
+    if (!(pre_rate > 0.0 && pre_expected > 0 && post_expected > 0)) return false;
+    const double pooled = (double) (pre_lost + post_lost) / (double) (pre_expected + post_expected);
+    const double se = std::sqrt(std::max(1e-12, pooled * (1.0 - pooled) *
+                                                   (1.0 / (double) pre_expected + 1.0 / (double) post_expected)));
+    if (!(se > 0.0)) return false;
+    const double z = (pre_rate - post_rate) / se;
+    return post_rate <= pre_rate * 0.45 && z >= 2.5;
+  }
+
+  // 純隨機掉包各 2000 次試驗：舊 0.45 倍規則與新規則（加絕對下降）的塞車誤判率對照
+  bool run_false_confirmation_rates() {
+    bool ok = true;
+    const double rates[] = {0.5, 1.0, 2.0, 3.0};
+    for (double pct : rates) {
+      int old_conf = 0, new_conf = 0, trials = 0;
+      std::mt19937_64 rng(0x5eed1224ull + (std::uint64_t) (pct * 1000.0));
+      while (trials < 2000) {
+        auto now = ac::steady::time_point {} + std::chrono::hours(1);
+        int applied = 40000, target = 40000, floor = 1500, maxBr = 40000;
+        ac::desk_loss_trial_t t;
+        bool started = false, decided = false;
+        int pre_lost = 0, pre_exp = 0, post_lost = 0, post_exp = 0;
+        auto start_at = now;
+        for (int r = 0; r < 60 && !decided; ++r, now += std::chrono::milliseconds(500)) {
+          const int expected = (int) ((double) applied * 125.0 / 1024.0 * 0.5);
+          std::binomial_distribution<int> bin(expected, pct / 100.0);
+          const int lost = bin(rng);
+          const bool heavy = ac::desk_random_loss_heavy(lost, 500, expected);
+          ac::desk_loss_trial_t::in_t in;
+          in.context = true;
+          in.heavy = heavy;
+          in.lost = lost;
+          in.expected = expected;
+          in.applied_kbps = applied;
+          in.target_kbps = target;
+          in.floor_kbps = floor;
+          in.cap_kbps = maxBr;
+          in.path_gen = 1;
+          const auto out = t.step(in, now);
+          if (out.started) {
+            started = true;
+            start_at = now;
+            pre_lost = lost;
+            pre_exp = expected;
+          } else if (started && now - start_at >= std::chrono::milliseconds(500)) {
+            post_lost += lost;
+            post_exp += expected;
+          }
+          if (started && (out.confirmed || out.reverted)) {
+            decided = true;
+            ++trials;
+            if (out.confirmed) ++new_conf;
+            if (old_confirms_congestion(pre_lost, pre_exp, post_lost, post_exp)) ++old_conf;
+          }
+          int new_target = target;
+          const int base = std::min(target, applied);
+          if (out.action == ac::desk_loss_trial_t::action_e::restore) {
+            new_target = std::max(floor, std::min(out.target_kbps, maxBr));
+          } else if (out.action == ac::desk_loss_trial_t::action_e::cut) {
+            new_target = base * 85 / 100;
+          } else if (out.action == ac::desk_loss_trial_t::action_e::ignore) {
+            new_target = base;
+          } else if (lost > 0 && !ac::desk_random_loss_light(lost, expected)) {
+            new_target = heavy ? base * 85 / 100 : base;
+          }
+          new_target = std::max(floor, std::min(new_target, maxBr));
+          if (std::abs(new_target - applied) > applied / 10 || (new_target > applied && new_target >= maxBr)) {
+            applied = new_target;
+          }
+          target = new_target;
+        }
+      }
+      const double old_pct = 100.0 * (double) old_conf / 2000.0;
+      const double new_pct = 100.0 * (double) new_conf / 2000.0;
+      std::printf("false confirm p=%.1f%%: old=%.2f%% (%d/2000) new=%.2f%% (%d/2000)\n", pct, old_pct, old_conf, new_pct,
+                  new_conf);
+      ok &= new_pct <= old_pct + 1.5;
+    }
+    return ok;
+  }
+
+  // D1-3：試驗觀察期間收到零掉包也不能累積回升
+  bool trial_observing_holds_ramp() {
+    Scenario sc;
+    DeskAbr abr;
+    abr.init(sc);
+    auto now = ac::steady::time_point {} + std::chrono::hours(1);
+    abr.sample_rtt(30, now);
+    abr.round(45, 4500, 500, now, true);
+    bool ok = abr.desk_loss.observing() && abr.applied == 34000 && abr.target == 34000;
+    for (int i = 1; i <= 5; ++i) {
+      now += std::chrono::milliseconds(500);
+      abr.sample_rtt(30, now);
+      abr.round(0, 4500, 500, now, true);
+      ok = ok && abr.desk_loss.observing() && abr.applied == 34000 && abr.zero_loss_streak == 0;
+    }
+    return ok;
+  }
   bool run_legacy_and_context_tests() {
     bool ok = true;
     {
@@ -627,6 +771,7 @@ namespace {
       const auto new_r = run(s, true);
       ok &= expect_condition("random 1%: old collapses", old_r.avg_kbps < 20000.0);
       ok &= expect_condition("random 1%: new keeps bitrate", new_r.avg_kbps > 38000.0 && new_r.reverts >= 1 && new_r.confirms == 0);
+      ok &= expect_condition("random 1%: new average >= 39.7 Mbps", new_r.avg_kbps >= 39700.0);
       s.name = "capacity-half-shortq";
       s.random_loss_pct = 0.0;
       s.capacity_after_kbps = 20000;
@@ -639,6 +784,46 @@ namespace {
       ok &= expect_condition("short queue: new frame loss not worse", new_s.frames_lost_after_change <= old_s.frames_lost_after_change);
       ok &= expect_condition("short queue: confirmed as congestion", new_s.confirms >= 1 && new_s.avg_kbps >= old_s.avg_kbps - 1e-6);
     }
+    // 真的塞車（瓶頸降到 60%、30%）：第一次降碼與降到位時間都不能變慢
+    {
+      const struct { const char *name; int after; } caps[] = {{"60%", 24000}, {"30%", 12000}};
+      for (const auto &c : caps) {
+        Scenario s;
+        s.name = c.name;
+        s.capacity_kbps = 40000;
+        s.capacity_after_kbps = c.after;
+        s.change_at_ms = 30000;
+        s.queue_packets = 4;
+        s.duration_ms = 90000;
+        const auto old_s = run(s, false);
+        const auto new_s = run(s, true);
+        const bool slower = new_s.react_s < 0.0 || new_s.settle_s < 0.0 ||
+                            new_s.react_s > old_s.react_s + 1e-9 || new_s.settle_s > old_s.settle_s + 1e-9;
+        ok &= expect_condition(c.after == 24000 ? "capacity 60%: cut/settle not slower" : "capacity 30%: cut/settle not slower",
+                               !slower);
+        if (!slower) {
+          std::printf("  %s: old react=%.2fs settle=%.2fs, new react=%.2fs settle=%.2fs\n", c.name, old_s.react_s,
+                      old_s.settle_s, new_s.react_s, new_s.settle_s);
+        }
+      }
+    }
+    // D1-3：觀察期間零掉包不累積回升
+    ok &= expect_condition("D1-3 trial observing holds ramp", trial_observing_holds_ramp());
+    // D1-5：週期 burst（每 8 秒 2 秒 4%）5 分鐘內試驗不超過 2 次
+    {
+      Scenario s;
+      s.name = "periodic-burst-8s";
+      s.wifi_period_ms = 8000;
+      s.wifi_burst_ms = 2000;
+      s.wifi_loss_pct = 4.0;
+      s.duration_ms = 300000;
+      const auto new_r = run(s, true);
+      ok &= expect_condition("D1-5 periodic burst trials <= 2", new_r.trials <= 2);
+      std::printf("  periodic burst: trials=%d reverts=%d confirms=%d avg=%.2f Mbps\n", new_r.trials, new_r.reverts,
+                  new_r.confirms, new_r.avg_kbps / 1000.0);
+    }
+    // D1-2：純隨機 0.5／1／2／3% 各 2000 場的塞車誤判率前後對照
+    ok &= run_false_confirmation_rates();
     return ok;
   }
 }  // namespace

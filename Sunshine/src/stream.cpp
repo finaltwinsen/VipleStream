@@ -929,6 +929,10 @@ namespace stream {
       // 握 abrMutex：run_abr_aimd 每輪更新。VR 完全不碰。
       ::abr_cong::desk_loss_trial_t abrDeskLoss;
       std::chrono::steady_clock::time_point abrDeskLossLogAt{};  // 「已知線路掉包、這次不降」log 限頻（握 abrMutex）
+      // §DESK-LOSSRATE-TRIAL：換路結算：試驗自己造成的尾段降碼先不記 flatPace 天花板，確認塞車才補記一次
+      int abrDeskTailCutKbps = 0;  // 0＝這次試驗沒有尾段降碼（握 abrMutex）
+      // §DESK-LOSSRATE-TRIAL D1-1：換網路的世代（ctl 的位址確認／接手時加一；握 abrMutex 讀）
+      std::atomic<std::uint64_t> abrDeskPathEvents {0};
       // §PACE-2D：尾段遺失的判斷與自動分散送出（平面場次）。flatPace 與記 log 的時刻由 abrMutex 保護，flatPaceTx 給送影像的執行緒
       ::flat_pace::auto_t flatPace;
       ::flat_pace::shared_t flatPaceTx;
@@ -1452,6 +1456,7 @@ namespace stream {
       return;
     }
     enet_peer_confirm_address(session->control.peer);
+    session->video.abrDeskPathEvents.fetch_add(1, std::memory_order_relaxed);
     TUPLE_2D(port, addr, platf::from_sockaddr_ex((sockaddr *) &session->control.peer->address.address));
     BOOST_LOG(info) << "[VIPLE-CTRL-ADDR] control connection moved to "sv << addr << ':' << port
                     << " (verified; changes="sv << session->control.peer->addressChanges
@@ -1590,6 +1595,7 @@ namespace stream {
           BOOST_LOG(info) << "[VIPLE-CTRL-GRACE] single-path control connection taken over by a new connection from the same client ("sv
                           << peer_addr << ':' << peer_port << ") - the old one is dropped"sv;
         }
+        session_p->video.abrDeskPathEvents.fetch_add(1, std::memory_order_relaxed);
         {
           auto ptslg = _peer_to_session.lock();
           _peer_to_session->erase(session_p->control.peer);
@@ -6215,15 +6221,25 @@ namespace stream {
     bool deskLightLoss = !session->vr && effectiveLoss > 0 && rttFresh && staleDrops == 0 && !quicCongested && !deskTrendOver &&
                                ::abr_cong::desk_random_loss_light(effectiveLoss, deskExpected);
 
+    // §PACE-2D：尾段遺失之後的碼率天花板。0＝沒有（分散送出沒開時一定是 0）
+    int capBr = maxBr;
+    if (const int ceiling = session->vr ? 0 : session->video.flatPace.ceiling_kbps(maxBr, abrNow); ceiling > 0) {
+      capBr = std::max(minBr, ceiling);
+    }
+
     // §DESK-LOSSRATE-TRIAL：2D 延遲沒升的重度掉包先降一步觀察，降後比例沒下來就還原（規則在 abr_congestion.h）。
     // 只有 2D、自動碼率、新鮮 RTT、沒有 server 丟包／QUIC 壅塞／趨勢過載／延遲降碼的輪次才進入；
-    // 舊 client（沒有 RTT）、瀏覽器（auto_adjust=false）、中繼（run_abr_aimd 已在上面返回）、VR 都不受影響。
+    // 舊 client（沒有 RTT）、瀏覽器（auto_adjust=false）、中繼（run_abr_aimd 已在上面返回）、Tailscale 中繼、VR 都不受影響。
     ::abr_cong::desk_loss_trial_t::out_t deskLossOut;
     if (!session->vr) {
+      const bool tsRelay = session->tsPathGen != 0 &&
+                           (tailscale_path::on_relay(session->tsPathGen) ||
+                            tailscale_path::recently_on_relay(session->control.expected_peer_address));
       ::abr_cong::desk_loss_context_t ctx;
       ctx.is_vr = (bool) session->vr;
       ctx.auto_adjust = session->video.autoAdjustBitrate;
       ctx.relay = session->video.relayRate.active();
+      ctx.ts_relay = tsRelay;
       ctx.rtt_fresh = rttFresh;
       ctx.no_server_drops = staleDrops == 0;
       ctx.quic_congested = quicCongested;
@@ -6237,8 +6253,20 @@ namespace stream {
       dl.applied_kbps = applied;
       dl.target_kbps = target;
       dl.floor_kbps = minBr;
+      dl.cap_kbps = capBr;
+      dl.path_gen = ::abr_cong::desk_loss_path_gen(
+        session->tsPathGen,
+        session->tsPathGen != 0 ? tailscale_path::relay_entry_count() : 0,
+        session->tsPathGen != 0 ? tailscale_path::direct_upgrade_count() : 0,
+        session->video.abrDeskPathEvents.load(std::memory_order_relaxed),
+        session->tsPathGen != 0 && tailscale_path::on_relay(session->tsPathGen),
+        session->tsPathGen != 0 && tailscale_path::on_direct(session->tsPathGen));
       deskLossOut = session->video.abrDeskLoss.step(dl, abrNow);
       if (deskLossOut.confirmed) {
+        if (session->video.abrDeskTailCutKbps > 0) {
+          // 試驗自己造成的尾段降碼當時沒有記天花板；確認是塞車才補記一次（用降前碼率）
+          session->video.flatPace.note_cut(session->video.abrDeskTailCutKbps, abrNow);
+        }
         BOOST_LOG(info) << "[VIPLE-ABR] random loss trial: " << std::format("{:.2f}", deskLossOut.pre_pct) << "% -> "
                         << std::format("{:.2f}", deskLossOut.post_pct) << "% at " << applied
                         << " kbps, congestion confirmed (keeping the cut; src=" << src << ')';
@@ -6254,6 +6282,9 @@ namespace stream {
                           << " in " << elapsedMs << " ms) at " << applied << " kbps: not cutting (the line's own loss, around "
                           << std::format("{:.2f}", session->video.abrDeskLoss.known_pct()) << "%; no latency rise, trial cut did not lower it)";
         }
+      }
+      if (!session->video.abrDeskLoss.observing()) {
+        session->video.abrDeskTailCutKbps = 0;
       }
     }
 
@@ -6274,7 +6305,7 @@ namespace stream {
     } else if (!session->vr && deskLossOut.action == ::abr_cong::desk_loss_trial_t::action_e::restore) {
       // §DESK-LOSSRATE-TRIAL：試驗期滿、掉包比例沒有顯著下降＝不是塞車，還原降前碼率（不再繼續砍）
       const int before = applied;
-      target = deskLossOut.target_kbps;
+      target = std::max(minBr, std::min(deskLossOut.target_kbps, capBr));
       session->video.bitrateZeroLossStreak = 0;
       BOOST_LOG(info) << "[VIPLE-ABR] random loss trial: " << std::format("{:.2f}", deskLossOut.pre_pct) << "% -> "
                       << std::format("{:.2f}", deskLossOut.post_pct) << "% at " << before
@@ -6301,10 +6332,17 @@ namespace stream {
         const bool tailLoss = heavy && session->video.flatPace.window_burst();
         target = !heavy ? holdTarget : base * (tailLoss ? ::flat_pace::auto_t::k_cut_pct : 85) / 100;
         if (tailLoss) {
-          const int ceiling = session->video.flatPace.note_cut(applied, abrNow);
-          BOOST_LOG(info) << "[VIPLE-PACE-2D] tail lost at " << applied << " kbps (" << effectiveLoss << " packets in " << elapsedMs
-                          << " ms): bitrate ceiling " << ceiling << " kbps, raised " << ::flat_pace::auto_t::k_climb_pct - 100 << "% every "
-                          << ::flat_pace::auto_t::k_climb_every.count() << " s";
+          if (::abr_cong::desk_loss_trial_cut_defers_pace(deskLossOut.action == ::abr_cong::desk_loss_trial_t::action_e::cut)) {
+            // 試驗自己的降碼先不記天花板；確認是塞車後才用降前碼率補記一次
+            if (session->video.abrDeskTailCutKbps == 0) {
+              session->video.abrDeskTailCutKbps = applied;
+            }
+          } else if (!deskLossOut.confirmed) {
+            const int ceiling = session->video.flatPace.note_cut(applied, abrNow);
+            BOOST_LOG(info) << "[VIPLE-PACE-2D] tail lost at " << applied << " kbps (" << effectiveLoss << " packets in " << elapsedMs
+                            << " ms): bitrate ceiling " << ceiling << " kbps, raised " << ::flat_pace::auto_t::k_climb_pct - 100 << "% every "
+                            << ::flat_pace::auto_t::k_climb_every.count() << " s";
+          }
         }
       } else if (lossPct >= 0.0f) {
         // §VR-ABR-RATIO：VR 依丟包比例（到這裡一定 ≥ 1%）
@@ -6420,7 +6458,10 @@ namespace stream {
       // 持續 +5% 回升，等於在管線積壓 4 秒時繼續加碼。光是「壅塞時不
       // 回升」就消除了這個主動加害，而且不會誤降畫質（只是暫停爬升）。
     } else {
-      if (session->vr && session->video.vrAbrFast) {
+      if (!session->vr && session->video.abrDeskLoss.observing()) {
+        // §DESK-LOSSRATE-TRIAL：觀察期間不做一般回升（零丟包累積也不算），前後比較才有意義；塞車降碼照常
+        session->video.bitrateZeroLossStreak = 0;
+      } else if (session->vr && session->video.vrAbrFast) {
         if (session->video.vrAbrFast->state() == vr::abr::fast_state_e::hold) {
           // 分步拉回會在這裡停約 1.5 秒。只是不要走舊 AIMD 的零丟包回升；下面的 on_clean 仍要累積，下一階才拉得到。
           session->video.bitrateZeroLossStreak = 0;
@@ -6465,11 +6506,6 @@ namespace stream {
       }
     }
 
-    // §PACE-2D：尾段遺失之後的碼率天花板。0＝沒有（分散送出沒開時一定是 0）
-    int capBr = maxBr;
-    if (const int ceiling = session->vr ? 0 : session->video.flatPace.ceiling_kbps(maxBr, abrNow); ceiling > 0) {
-      capBr = std::max(minBr, ceiling);
-    }
     target = std::max(minBr, std::min(target, capBr));
     session->video.targetBitrateKbps.store(target);
     // §VR-ABR-OUTAGE：記下降碼前的值——被稀釋的視窗（< 30%）先砍、斷訊訊號 1 s 內才到時，事件用它當參考
