@@ -362,8 +362,27 @@ build_qt_module()
 build_qt()
 {
 	for module in "${QT_MODULES[@]}"; do
-		build_qt_module "$module"
+		build_once "qt-$module" build_qt_module "$module"
 	done
+}
+
+# 版本、旗標與建法都沒變、上次也裝完的相依不重做（Qt 要編很久，client 自己編失敗時不必從頭來）。
+# 前面的相依重做時，後面的也一起重做。
+REBUILD_REST=0
+build_once()
+{
+	local name=$1 stamp="$DEPS_PREFIX/.stamps/$1" key
+	shift
+	key=$({ declare -f "$1"; declare -p GIT_COMMIT QT_SHA256 CFLAGS CXXFLAGS; printf '%s\n' "$@"; } | sha256sum | cut -d' ' -f1)
+	if [[ $REBUILD_REST -eq 0 && -f $stamp && $(< "$stamp") == "$key" ]]; then
+		info "$name is already built"
+		return 0
+	fi
+	REBUILD_REST=1
+	rm -f -- "$stamp"
+	"$@"
+	mkdir -p -- "$DEPS_PREFIX/.stamps"
+	printf '%s\n' "$key" > "$stamp"
 }
 
 build_picoquic()
@@ -412,6 +431,8 @@ build_client_appimage()
 	export LD_LIBRARY_PATH="$DEPS_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 	export APPIMAGE_EXTRACT_AND_RUN=1
 	ensure_linuxdeploy
+	# 22.04 的 Vulkan 標頭太舊（H.264 解碼的名稱還是試行版），優先用 repo 內附的
+	export CPATH="$VULKAN_HEADERS_INC"
 	( cd "$CLIENT_SRC" && bash ./scripts/build-appimage-native.sh ) || die "build-appimage-native.sh failed"
 
 	local version image
@@ -457,10 +478,10 @@ main()
 	export PATH="$DEPS_PREFIX/bin:$PATH"
 	export PKG_CONFIG_PATH="$DEPS_PREFIX/lib/pkgconfig:/usr/lib/x86_64-linux-gnu/pkgconfig"
 	[[ -d "$VULKAN_HEADERS_INC" ]] || die "vendored Vulkan headers not found: $VULKAN_HEADERS_INC"
-	build_dav1d
-	build_ffmpeg
-	build_libplacebo
-	build_sdl2
+	build_once dav1d build_dav1d
+	build_once ffmpeg build_ffmpeg
+	build_once libplacebo build_libplacebo
+	build_once sdl2 build_sdl2
 	build_qt
 	build_picoquic
 	build_client_appimage
