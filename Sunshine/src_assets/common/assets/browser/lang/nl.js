@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Een ander apparaat gebruikt de host. Als je overneemt, stopt die stream.',
   takeover: 'Overnemen',
   noDecoder: 'Deze browser kan geen video decoderen (WebCodecs ontbreekt) en dus niet streamen. Gebruik een recente versie van Chrome of Edge.',
+  compatNote: 'Deze browser is ouder en draait daarom in compatibiliteitsmodus: beeld, geluid en bediening werken, maar de vertraging is hoger en er zijn geen tussenbeelden.',
   noAudio: 'Deze browser kan het geluid van de stream niet afspelen.',
   codecFail: 'Decoderen van {codec} is mislukt. Opnieuw verbinden met een ander formaat.',
   codecSmall: 'Decoderen mislukt. Opnieuw verbinden op 720p.',

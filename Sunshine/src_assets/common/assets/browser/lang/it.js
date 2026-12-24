@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Un altro dispositivo lo sta usando. Se prendi il controllo, il suo streaming verrà interrotto.',
   takeover: 'Prendi il controllo',
   noDecoder: 'Questo browser non può decodificare il video (manca WebCodecs), quindi lo streaming non è possibile. Usa una versione recente di Chrome o Edge.',
+  compatNote: 'Questo browser è più vecchio, quindi è in modalità di compatibilità: immagine, audio e controlli funzionano, ma il ritardo è maggiore e non c’è la generazione dei fotogrammi.',
   noAudio: 'Questo browser non può riprodurre l’audio dello streaming.',
   codecFail: 'Decodifica {codec} non riuscita. Riconnessione con un altro formato.',
   codecSmall: 'Decodifica non riuscita. Riconnessione a 720p.',

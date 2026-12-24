@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Teraz używa go inne urządzenie. Przejęcie zakończy tamten strumień.',
   takeover: 'Przejmij',
   noDecoder: 'Ta przeglądarka nie potrafi dekodować wideo (brak WebCodecs), więc przesyłanie strumieniowe nie zadziała. Użyj aktualnej wersji Chrome lub Edge.',
+  compatNote: 'Ta przeglądarka jest starsza, więc działa w trybie zgodności: obraz, dźwięk i sterowanie działają, ale opóźnienie jest większe i nie ma generowania klatek.',
   noAudio: 'Ta przeglądarka nie może odtworzyć dźwięku strumienia.',
   codecFail: 'Dekodowanie {codec} nie powiodło się. Ponowne łączenie w innym formacie.',
   codecSmall: 'Dekodowanie nie powiodło się. Ponowne łączenie w 720p.',

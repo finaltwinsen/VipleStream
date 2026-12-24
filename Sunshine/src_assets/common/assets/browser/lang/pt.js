@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Outro dispositivo está a utilizá-lo. Se assumir o controlo, a transmissão em curso termina.',
   takeover: 'Assumir o controlo',
   noDecoder: 'Este navegador não consegue descodificar vídeo (falta o WebCodecs), por isso a transmissão não é possível. Utilize uma versão atual do Chrome ou do Edge.',
+  compatNote: 'Este navegador é mais antigo, por isso está em modo de compatibilidade: a imagem, o som e os controlos funcionam, mas o atraso é maior e não há geração de fotogramas.',
   noAudio: 'Este navegador não consegue reproduzir o som da transmissão.',
   codecFail: 'Falha ao descodificar {codec}. A ligar novamente com outro formato.',
   codecSmall: 'A descodificação falhou. A religar em 720p.',

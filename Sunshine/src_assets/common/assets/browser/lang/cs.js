@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Právě ho používá jiné zařízení. Převzetím jeho stream ukončíte.',
   takeover: 'Převzít',
   noDecoder: 'Tento prohlížeč neumí dekódovat video (chybí WebCodecs), takže nemůže streamovat. Použijte aktuální Chrome nebo Edge.',
+  compatNote: 'Tento prohlížeč je starší, proto běží v režimu kompatibility: obraz, zvuk a ovládání fungují, ale zpoždění je vyšší a není k dispozici dopočítávání snímků.',
   noAudio: 'Tento prohlížeč nedokáže přehrát zvuk streamu.',
   codecFail: 'Dekódování {codec} selhalo. Připojuje se znovu v jiném formátu.',
   codecSmall: 'Dekódování selhalo. Znovu se připojuje v 720p.',

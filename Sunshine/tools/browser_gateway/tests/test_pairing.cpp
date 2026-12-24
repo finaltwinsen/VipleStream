@@ -277,6 +277,13 @@ int main(int, char **argv) {
     return "POST /api/pair HTTP/1.1\r\nHost: " + host_name + "\r\nOrigin: https://" + host_name + "\r\nConnection: close\r\n" + more;
   };
   const std::string body = R"({"code":"1","name":"Car"})";  // 格式不對（400），不扣次數
+  // 舊的瀏覽器不帶 Origin：相容版頁面的標頭才收；Origin 不對時有標頭也不收
+  const auto from_page = [&](const std::string &more) {
+    return raw(port, true, "POST /api/pair HTTP/1.1\r\nHost: " + host_name + "\r\nConnection: close\r\n" + more + "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body).reply;
+  };
+  CHECK(from_page("").starts_with("HTTP/1.1 403"));
+  CHECK(from_page("X-Viple-Page: compat\r\n").starts_with("HTTP/1.1 400"));
+  CHECK(from_page("X-Viple-Page: compat\r\nOrigin: https://evil.example\r\n").starts_with("HTTP/1.1 403"));
   for (const bool secure : {false, true}) {
     const auto chunked = post("X-Forwarded-Proto: https\r\nTransfer-Encoding: chunked\r\n\r\n");
     // 緩衝的上限

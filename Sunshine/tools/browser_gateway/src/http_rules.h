@@ -28,6 +28,15 @@ namespace gw::rules {
    */
   bool origin_matches(std::string_view origin, std::string_view host, std::string_view forwarded_host, bool allow_http);
 
+  /**
+   * @brief §BROWSER-COMPAT：沒帶 `Origin` 的 POST 是不是自己的相容版頁面送的。
+   *
+   * 舊的瀏覽器（Firefox 69 以前）同站的 POST 不帶 `Origin`。相容版頁面會加 `X-Viple-Page: compat`：別的網站的表單加不了
+   * 自訂標頭，用程式加的話瀏覽器要先問過（CORS 預檢），這裡不回。有帶 `Origin` 的一律照 origin_matches 判斷。只用在 POST，
+   * WebSocket 不行（舊的瀏覽器在那裡都有帶）。
+   */
+  bool own_page_without_origin(bool has_origin, std::string_view page);
+
   enum class plain_e {
     accept,
     redirect,  ///< 轉址到 https

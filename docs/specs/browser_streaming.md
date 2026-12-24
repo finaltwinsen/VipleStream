@@ -90,6 +90,7 @@ server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標
 | `POST /api/logout` | 撤銷自己，cookie 立刻失效 → 204；裝置檔這次刪不掉 → 500 `{"error":"storage"}`（cookie 一樣立刻失效，閘道每 5 秒再刪一次） |
 | `GET /api/apps` | `[{"id":123,"title":"..."}]` |
 | `GET /api/apps/<id>/art` | 封面（PNG 或 JPEG，依檔頭判斷） |
+| `GET /compat.html` | 相容版頁面（§7.1） |
 | `GET /api/ws` | WebSocket（要 cookie，且 `Origin` 要是 https、主機等於 `Host`；http 只在主機本機開 `http://localhost:48019`、`127.0.0.1` 或 `[::1]` 時收） |
 
 配對碼 8 位數、10 分鐘、用過即失效。猜錯依來源計（IPv4 一個位址、IPv6 一個 /64）：同一組碼錯 5 次就不再受理那個來源、每分鐘最多 10 次；全體每分鐘 120 次。
@@ -97,7 +98,7 @@ server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標
 不是「錯 5 次整組作廢」，否則任何人都能讓使用者配不了對。
 6 位數由閘道轉給 server 判斷：每個來源與範圍的次數跟配對碼合算，全體另外算每分鐘 120 次，亂試 6 位數的人才不會害配對碼也用不了。
 沒設定、停用、錯的、用過的、server 沒回應都是同樣的 403，而且滿 0.5 秒才回：有沒有啟用時 server 花的時間不同，不能讓人從快慢看出來。
-所有 POST 要 `Origin` 相符。回應帶 CSP、`X-Content-Type-Options`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`。
+所有 POST 要 `Origin` 相符；完全沒帶 `Origin` 時（Firefox 69 以前的同站 POST）要有 `X-Viple-Page: compat`，別的網站加不了自訂標頭。回應帶 CSP、`X-Content-Type-Options`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`。
 錯誤：格式不對 400、配對失敗 403 `{"error":"invalid"}`、限速 429 `{"error":"rate"}`、清單拿不到 502；server 暫時不回應時 `/api/me` 仍回 200，主機名稱可能是空字串。
 `Origin` 也接受等於 `X-Forwarded-Host`（反向代理常改掉 `Host`）；明文帶 `X-Forwarded-Proto: http` 時轉址到 https，因為 cookie 有 Secure。轉址與 CSP 的主機名稱也是先用 `X-Forwarded-Host`。
 靜態檔的 `If-None-Match` 用弱比較：會壓縮的代理會把 ETag 改成 `W/"…"`。
@@ -344,6 +345,15 @@ WebRTC 接通的前後，同一個鍵的按下與放開可能走不同的路而�
 - 版面（2.1.193 起）：頁面鋪滿整個螢幕（`viewport-fit=cover`），畫面不讓開瀏海，按鈕與文字用 `env(safe-area-inset-*)` 讓開。
   按鍵列放不下就換行，最多佔六成高、再多才能捲動；能捲動時手指按下 0.12 秒內沒有滑開才算按。
 - 全螢幕；狀態面板（解析度、fps、碼率、來回、走哪一條）。語言：23 種（繁中與英文在 `i18n.js`，其他在 `lang/<id>.js`、用到才載入；照瀏覽器的語言選，可在語言選單改）。
+
+### 7.1 相容版頁面（§BROWSER-COMPAT，2.1.198 起）
+
+`boot.js` 看到沒有 `VideoDecoder` 就轉到 `compat.html`＋`compat.js`＋`compat.css`。協定不變，只走 WebSocket、只要 H.264、聲音一律要 ADPCM。
+
+- 語法限 2017 年的瀏覽器：沒有模組、`?.`、`??`、`||=`、async。線路格式在 `compat.js` 自己寫一份，改 `protocol.js` 時要一起改。文字直接用 XHR 讀 `i18n.js` 與 `lang/*.js`，所以那些檔要維持一行一個 `key: '…',`。
+- 影像：Annex-B 包成一張一段的 MP4 交給 MSE。每張的長度用「跟上一張差多久」，時間軸首尾相接，不必多等一張。
+- 播放位置跟在最新的後面 0.12 秒，停住一次就多留 0.05 秒、最多 0.4；落後太多時放快到 1.1 倍，再多就直接跳。
+- 實測（Windows、測試閘道）：Firefox 98 播 720p 與 NVENC 的 1080p60 都是每秒 60 張、沒有掉張，緩衝約 0.12～0.14 秒；Firefox 128 相同。Firefox 57 能看能操作，但掉張很多，還沒調好。
 
 ## 8. 使用者要做的事
 

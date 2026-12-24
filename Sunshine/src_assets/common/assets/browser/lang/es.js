@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Otro dispositivo lo está usando. Si tomas el control, se cortará su transmisión.',
   takeover: 'Tomar el control',
   noDecoder: 'Este navegador no puede decodificar vídeo (falta WebCodecs), así que la transmisión no es posible. Usa una versión reciente de Chrome o Edge.',
+  compatNote: 'Este navegador es más antiguo, así que está en modo de compatibilidad: la imagen, el sonido y los controles funcionan, pero el retraso es mayor y no hay generación de fotogramas.',
   noAudio: 'Este navegador no puede reproducir el sonido de la transmisión.',
   codecFail: 'Error al decodificar {codec}. Reconectando con otro formato.',
   codecSmall: 'Error al decodificar. Reconectando a 720p.',

@@ -257,7 +257,7 @@ namespace gw {
         return read ? reply(static_file(req, path)) : not_allowed();
       }
       if (method == http::verb::post) {
-        if (!same_origin(req, peer)) {
+        if (!same_origin(req, peer) && !rules::own_page_without_origin(req.count(http::field::origin) > 0, sv(req["X-Viple-Page"]))) {
           return reply(make(http::status::forbidden));
         }
         if (path == "/api/pair") {

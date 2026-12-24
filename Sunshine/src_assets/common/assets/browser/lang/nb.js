@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Den brukes av en annen enhet. Hvis du tar over, avsluttes den strømmingen.',
   takeover: 'Ta over',
   noDecoder: 'Nettleseren kan ikke dekode video (WebCodecs mangler) og kan derfor ikke strømme. Bruk en oppdatert versjon av Chrome eller Edge.',
+  compatNote: 'Denne nettleseren er eldre, så den kjører i kompatibilitetsmodus: bilde, lyd og styring fungerer, men forsinkelsen er høyere og det er ingen bildeinterpolering.',
   noAudio: 'Nettleseren kan ikke spille av lyden fra strømmingen.',
   codecFail: 'Kunne ikke dekode {codec}. Kobler til på nytt med et annet format.',
   codecSmall: 'Dekodingen mislyktes. Kobler til på nytt i 720p.',

@@ -22,6 +22,11 @@ int main() {
   CHECK(!static_path("/" + std::string(300, 'a') + ".js"));
   CHECK(mime_type("x.HTML") == "text/html; charset=utf-8");
 
+  // 相容版頁面：只有完全沒帶 Origin 時才看自訂標頭
+  CHECK(own_page_without_origin(false, "compat"));
+  CHECK(!own_page_without_origin(true, "compat"));
+  CHECK(!own_page_without_origin(false, ""));
+  CHECK(!own_page_without_origin(false, "x"));
   CHECK(origin_matches("https://a.example", "a.example", "", false));
   CHECK(origin_matches("https://A.example:443", "a.example", "", false));
   CHECK(origin_matches("https://a.example:8443", "a.example:8443", "", false));

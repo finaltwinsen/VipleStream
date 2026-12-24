@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Den används av en annan enhet. Om du tar över avslutas den strömningen.',
   takeover: 'Ta över',
   noDecoder: 'Webbläsaren kan inte avkoda video (WebCodecs saknas) och kan därför inte strömma. Använd en aktuell version av Chrome eller Edge.',
+  compatNote: 'Den här webbläsaren är äldre, så den körs i kompatibilitetsläge: bild, ljud och styrning fungerar, men fördröjningen är högre och det finns ingen bildinterpolering.',
   noAudio: 'Webbläsaren kan inte spela upp ljudet från strömningen.',
   codecFail: 'Det gick inte att avkoda {codec}. Återansluter med ett annat format.',
   codecSmall: 'Avkodningen misslyckades. Återansluter i 720p.',

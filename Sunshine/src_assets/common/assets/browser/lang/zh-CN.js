@@ -108,6 +108,7 @@ export default {
   endBusyAnon: '另一台设备正在使用主机。接管会结束该设备的串流。',
   takeover: '接管',
   noDecoder: '此浏览器不支持视频解码（WebCodecs），无法串流。请使用新版 Chrome 或 Edge。',
+  compatNote: '这个浏览器比较旧，目前处于兼容模式：可以看画面、听声音和操作，但延迟较高，也没有补帧。',
   noAudio: '此浏览器无法播放串流的声音。',
   codecFail: '{codec} 解码失败，正在改用其他格式重新连接。',
   codecSmall: '解码失败，改用 720p 重新连接。',

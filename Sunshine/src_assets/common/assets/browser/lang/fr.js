@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Un autre appareil l’utilise en ce moment. Si vous prenez le relais, son streaming s’arrêtera.',
   takeover: 'Prendre le relais',
   noDecoder: 'Ce navigateur ne peut pas décoder la vidéo (WebCodecs est absent), le streaming est donc impossible. Utilisez une version récente de Chrome ou d’Edge.',
+  compatNote: 'Ce navigateur est plus ancien et utilise donc le mode de compatibilité : l’image, le son et les commandes fonctionnent, mais le délai est plus élevé et il n’y a pas d’images intermédiaires.',
   noAudio: 'Ce navigateur ne peut pas lire le son du flux.',
   codecFail: 'Échec du décodage {codec}. Reconnexion avec un autre format.',
   codecSmall: 'Échec du décodage. Reconnexion en 720p.',

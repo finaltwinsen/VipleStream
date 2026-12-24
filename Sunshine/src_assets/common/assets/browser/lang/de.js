@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Ein anderes Gerät verwendet ihn gerade. Wenn Sie übernehmen, wird dessen Stream beendet.',
   takeover: 'Übernehmen',
   noDecoder: 'Dieser Browser kann keine Videos dekodieren (WebCodecs fehlt) und daher nicht streamen. Verwenden Sie eine aktuelle Version von Chrome oder Edge.',
+  compatNote: 'Dieser Browser ist älter und läuft daher im Kompatibilitätsmodus: Bild, Ton und Bedienung funktionieren, aber die Verzögerung ist höher und es gibt keine Zwischenbilder.',
   noAudio: 'Dieser Browser kann den Ton des Streams nicht wiedergeben.',
   codecFail: '{codec} konnte nicht dekodiert werden. Neue Verbindung mit einem anderen Format.',
   codecSmall: 'Dekodierung fehlgeschlagen. Neue Verbindung mit 720p.',

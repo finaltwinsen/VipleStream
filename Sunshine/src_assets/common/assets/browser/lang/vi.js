@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Một thiết bị khác đang sử dụng máy chủ. Nếu bạn tiếp quản, phiên phát của thiết bị đó sẽ kết thúc.',
   takeover: 'Tiếp quản',
   noDecoder: 'Trình duyệt này không giải mã được video (thiếu WebCodecs) nên không thể phát trực tuyến. Hãy dùng Chrome hoặc Edge phiên bản mới.',
+  compatNote: 'Trình duyệt này cũ hơn nên đang ở chế độ tương thích: hình ảnh, âm thanh và điều khiển vẫn hoạt động, nhưng độ trễ cao hơn và không có chức năng tạo khung hình.',
   noAudio: 'Trình duyệt này không phát được âm thanh của luồng phát.',
   codecFail: 'Giải mã {codec} không thành công. Đang kết nối lại bằng định dạng khác.',
   codecSmall: 'Giải mã thất bại. Đang kết nối lại ở 720p.',

@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Şu anda başka bir cihaz kullanıyor. Devralırsanız onun akışı sonlanır.',
   takeover: 'Devral',
   noDecoder: 'Bu tarayıcı video kodunu çözemiyor (WebCodecs yok), bu yüzden akış yapılamaz. Güncel bir Chrome veya Edge kullanın.',
+  compatNote: 'Bu tarayıcı daha eski olduğundan uyumluluk modunda çalışıyor: görüntü, ses ve kontroller çalışır, ancak gecikme daha yüksek ve ara kare üretme yok.',
   noAudio: 'Bu tarayıcı akışın sesini çalamıyor.',
   codecFail: '{codec} kodu çözülemedi. Başka bir biçimle yeniden bağlanılıyor.',
   codecSmall: 'Kod çözme başarısız oldu. 720p ile yeniden bağlanılıyor.',

@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'En anden enhed bruger den. Hvis du overtager, afbrydes dens stream.',
   takeover: 'Overtag',
   noDecoder: 'Denne browser kan ikke afkode video (WebCodecs mangler) og kan derfor ikke streame. Brug en nyere version af Chrome eller Edge.',
+  compatNote: 'Denne browser er ældre, så den kører i kompatibilitetstilstand: billede, lyd og betjening virker, men forsinkelsen er højere, og der er ingen billedinterpolation.',
   noAudio: 'Denne browser kan ikke afspille lyden fra streamen.',
   codecFail: '{codec} kunne ikke afkodes. Opretter forbindelse igen med et andet format.',
   codecSmall: 'Afkodningen mislykkedes. Opretter forbindelse igen i 720p.',

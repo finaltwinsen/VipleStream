@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Outro dispositivo está usando o host. Se você assumir, o streaming em andamento será encerrado.',
   takeover: 'Assumir',
   noDecoder: 'Este navegador não consegue decodificar vídeo (falta o WebCodecs), por isso não pode fazer streaming. Use uma versão atual do Chrome ou do Edge.',
+  compatNote: 'Este navegador é mais antigo, então está em modo de compatibilidade: imagem, som e controles funcionam, mas o atraso é maior e não há geração de quadros.',
   noAudio: 'Este navegador não consegue reproduzir o som do streaming.',
   codecFail: 'Falha ao decodificar {codec}. Reconectando com outro formato.',
   codecSmall: 'Falha na decodificação. Reconectando em 720p.',

@@ -108,6 +108,7 @@ export default {
   endBusyAnon: 'Jelenleg egy másik eszköz használja. Ha átveszed, leáll a streamje.',
   takeover: 'Átvétel',
   noDecoder: 'Ez a böngésző nem tud videót dekódolni (hiányzik a WebCodecs), ezért nem használható streamelésre. Használd a Chrome vagy az Edge friss verzióját.',
+  compatNote: 'Ez a böngésző régebbi, ezért kompatibilitási módban fut: a kép, a hang és a vezérlés működik, de a késleltetés nagyobb, és nincsenek köztes képkockák.',
   noAudio: 'Ez a böngésző nem tudja lejátszani a stream hangját.',
   codecFail: 'A dekódolás nem sikerült ({codec}). Újracsatlakozás másik formátummal.',
   codecSmall: 'A dekódolás nem sikerült. Újracsatlakozás 720p-ben.',

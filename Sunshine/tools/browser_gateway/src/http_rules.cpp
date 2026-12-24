@@ -147,6 +147,10 @@ namespace gw::rules {
     return same(host) || same(first_item(forwarded_host));
   }
 
+  bool own_page_without_origin(bool has_origin, std::string_view page) {
+    return !has_origin && page == "compat";
+  }
+
   bool valid_host(std::string_view host) {
     if (host.empty() || host.size() > 255) {
       return false;
