@@ -306,6 +306,9 @@ namespace host_stall {
       bool stall = false;
       bool print = false;
       stage_e stage = stage_e::none;
+      bool uncertain = false;  ///< 有階段缺時間點：只知道落在 stage_first..stage_last
+      stage_e stage_first = stage_e::none;
+      stage_e stage_last = stage_e::none;
       std::int64_t gap_ns = 0;
       std::int64_t limit_ns = 0;
       std::uint32_t line_number = 0;
@@ -390,6 +393,9 @@ namespace host_stall {
         if (verdict.stall) {
           out.stall = true;
           out.stage = verdict.stage;
+          out.uncertain = verdict.uncertain;
+          out.stage_first = verdict.stage_first;
+          out.stage_last = verdict.stage_last;
           out.gap_ns = verdict.gap_ns;
           out.limit_ns = verdict.limit_ns;
           out.prev = prev_;

@@ -266,6 +266,15 @@ TEST(HostStallPaths, PacketFallbackOnlyUncertainWhenStageDataMissing) {
   EXPECT_EQ(v.stage_first, hs::stage_e::capture);
   EXPECT_EQ(v.stage_last, hs::stage_e::encode);
 
+  // stream.cpp 印的是 observe() 的結果：不確定與範圍要一起帶出來
+  hs::recorder_t log;
+  EXPECT_FALSE(log.observe(rec_prev).stall);
+  const auto obs = log.observe(rec_cur);
+  ASSERT_TRUE(obs.stall);
+  EXPECT_TRUE(obs.uncertain);
+  EXPECT_EQ(obs.stage_first, hs::stage_e::capture);
+  EXPECT_EQ(obs.stage_last, hs::stage_e::encode);
+
   // 真的沒有 encode 時間點，範圍延伸到 queue
   auto no_encode = stage_from_frame(cur);
   no_encode.encode_start_ns = 0;
