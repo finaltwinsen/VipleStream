@@ -21,18 +21,18 @@ using PresentSkip::Gate;
 int main()
 {
     Gate g;
-    CHECK(g.observe(false) == Change::None);
+    CHECK(g.observe(false) == Change::Unchanged);
     CHECK(!g.hidden());
-    CHECK(g.observe(false) == Change::None);
+    CHECK(g.observe(false) == Change::Unchanged);
     // 第一次最小化：通知渲染器重設補幀狀態，之後每一張都維持跳過
     CHECK(g.observe(true) == Change::Hidden);
     CHECK(g.hidden());
-    CHECK(g.observe(true) == Change::None);
-    CHECK(g.observe(true) == Change::None);
+    CHECK(g.observe(true) == Change::Unchanged);
+    CHECK(g.observe(true) == Change::Unchanged);
     // 還原：只通知一次，下一張恢復正常呈現
     CHECK(g.observe(false) == Change::Visible);
     CHECK(!g.hidden());
-    CHECK(g.observe(false) == Change::None);
+    CHECK(g.observe(false) == Change::Unchanged);
     // 再縮小一次仍會重新通知
     CHECK(g.observe(true) == Change::Hidden);
     g.reset();

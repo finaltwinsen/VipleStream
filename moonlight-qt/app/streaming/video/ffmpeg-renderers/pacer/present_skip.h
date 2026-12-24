@@ -5,7 +5,7 @@
 namespace PresentSkip {
 
 enum class Change {
-    None,
+    Unchanged,  // 不可以叫 None：X11 的標頭把它定義成巨集
     Hidden,    // 進入最小化：丟掉舊的補幀上一張與送出佇列統計
     Visible,   // 還原：下一張可以重新呈現
 };
@@ -15,7 +15,7 @@ public:
     Change observe(bool hidden)
     {
         if (hidden == m_Hidden) {
-            return Change::None;
+            return Change::Unchanged;
         }
         m_Hidden = hidden;
         return hidden ? Change::Hidden : Change::Visible;
