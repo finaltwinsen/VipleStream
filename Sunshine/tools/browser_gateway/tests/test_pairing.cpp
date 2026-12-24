@@ -208,8 +208,15 @@ int main(int, char **argv) {
   log::set_level(9);
   const fs::path dir = fs::path {argv[1]} / "pairing";
   fs::remove_all(dir);
-  fs::create_directories(dir / "assets");
-  std::ofstream {dir / "assets" / "index.html"} << "x";
+  fs::create_directories(dir / "assets" / "lang");
+  std::ofstream {dir / "assets" / "index.html"}
+    << R"(<link rel="stylesheet" href="style.css"><script type="module" src="app.js"></script><p>x</p>)";
+  std::ofstream {dir / "assets" / "style.css"} << "p{}";
+  std::ofstream {dir / "assets" / "app.js"} << "export const x = 1;";
+  std::ofstream {dir / "assets" / "compat.js"}
+    << "request('GET', 'i18n.js', null, f); request('GET', 'lang/' + id + '.js', null, g);";
+  std::ofstream {dir / "assets" / "i18n.js"} << "export default {};";
+  std::ofstream {dir / "assets" / "lang" / "fr.js"} << "export default {};" << std::flush;
 
   fake_host_t upstream;
   config_t config;
@@ -315,6 +322,33 @@ int main(int, char **argv) {
   CHECK(page.starts_with("HTTP/1.1 200") && tag.size() == 26);
   CHECK(get("Host: " + host_name + "\r\nIf-None-Match: W/" + tag + "\r\n").starts_with("HTTP/1.1 304"));
   CHECK(get("Host: " + host_name + "\r\nIf-None-Match: W/\"other\"\r\n").starts_with("HTTP/1.1 200"));
+
+  // 靜態檔帶版本路徑長期快取；入口頁每次重新驗證；舊版本網址轉到新版本，不會 404
+  const auto v_at = page.find("/v/");
+  CHECK(v_at != std::string::npos);
+  const std::string asset_version = page.substr(v_at + 3, 16);
+  CHECK(asset_version.find_first_not_of("0123456789abcdef") == std::string::npos);
+  CHECK(page.find("/v/" + asset_version + "/style.css") != std::string::npos);
+  CHECK(page.find("/v/" + asset_version + "/app.js") != std::string::npos);
+  CHECK(page.find("no-cache") != std::string::npos);
+  CHECK(page.find("Content-Security-Policy: ") != std::string::npos && page.find("base-uri 'none'") != std::string::npos);
+  CHECK(page.find("Set-Cookie") == std::string::npos);
+  const auto immutable = get("Host: " + host_name + "\r\n", "/v/" + asset_version + "/app.js");
+  CHECK(immutable.starts_with("HTTP/1.1 200") && immutable.find("max-age=31536000") != std::string::npos && immutable.find("immutable") != std::string::npos);
+  CHECK(immutable.find("export const x = 1;") != std::string::npos);
+  // 靜態檔不因登入與否而不同，也不含任何 cookie
+  CHECK(immutable.find("Set-Cookie") == std::string::npos);
+  const auto legacy = get("Host: " + host_name + "\r\n", "/app.js");
+  CHECK(legacy.starts_with("HTTP/1.1 307") && legacy.find("Location: /v/" + asset_version + "/app.js\r\n") != std::string::npos);
+  const auto stale = get("Host: " + host_name + "\r\n", "/v/0000000000000000/app.js");
+  CHECK(stale.starts_with("HTTP/1.1 307") && stale.find("Location: /v/" + asset_version + "/app.js\r\n") != std::string::npos);
+  const auto html_under_v = get("Host: " + host_name + "\r\n", "/v/" + asset_version + "/index.html");
+  CHECK(html_under_v.starts_with("HTTP/1.1 307") && html_under_v.find("Location: /index.html\r\n") != std::string::npos);
+  const auto compat_js = get("Host: " + host_name + "\r\n", "/v/" + asset_version + "/compat.js");
+  CHECK(compat_js.starts_with("HTTP/1.1 200") && compat_js.find("'/v/" + asset_version + "/i18n.js'") != std::string::npos &&
+        compat_js.find("'/v/" + asset_version + "/lang/'") != std::string::npos);
+  // 換版（版本字串變了）入口頁的 ETag 也會變，不能回舊的 304
+  CHECK(page.find("ETag: " + tag) != std::string::npos);
 
   // 代理改掉 Host：轉址要去瀏覽器看到的網域，也不可以露出內部位址
   auto moved = get("Host: 192.0.2.7:48019\r\nX-Forwarded-Proto: http\r\nX-Forwarded-Host: a.example\r\n");

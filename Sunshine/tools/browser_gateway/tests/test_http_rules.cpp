@@ -22,6 +22,44 @@ int main() {
   CHECK(!static_path("/" + std::string(300, 'a') + ".js"));
   CHECK(mime_type("x.HTML") == "text/html; charset=utf-8");
 
+  // 帶內容版本的靜態檔網址：版本是十六進位，後面的路徑照同一份白名單
+  {
+    const auto v = split_versioned_path("/v/0123456789abcdef/app.js?x=1");
+    CHECK(v && v->version == "0123456789abcdef" && v->relative == "app.js");
+    const auto nested = split_versioned_path("/v/0123456789abcdef/lang/fr.js");
+    CHECK(nested && nested->relative == "lang/fr.js");
+    for (const char *bad : {"/v/0123456789abcdef", "/v//app.js", "/v/ABC/app.js", "/v/0123456789abcdef/../x.js", "/v/0123456789abcdef/x.exe",
+                             "/v/0123456789abcdef/a//b.js", "/app.js", "/v/0123456789abcdef/.hidden.js"}) {
+      CHECK(!split_versioned_path(bad));
+    }
+  }
+  // 入口 HTML：靜態檔的 href/src 帶上版本路徑，入口頁與外部網址不動
+  {
+    const auto has = [](std::string_view s) {
+      return s == "style.css" || s == "boot.js" || s == "app.js" || s == "favicon.svg" || s == "icons.svg";
+    };
+    const std::string html = R"(<link rel="icon" href="favicon.svg"><link rel="stylesheet" href="style.css"><script src="./boot.js"></script>)"
+                             R"(<a href="remote.html">r</a><a href="https://x.example/a.js">x</a><a href="/root.js">y</a>)"
+                             R"(<svg><use href="icons.svg#logo"></use></svg><img src="data:x.js">)";
+    const auto out = versioned_html(html, "0123456789abcdef", has);
+    CHECK(out.find("href=\"/v/0123456789abcdef/favicon.svg\"") != std::string::npos);
+    CHECK(out.find("href=\"/v/0123456789abcdef/style.css\"") != std::string::npos);
+    CHECK(out.find("src=\"/v/0123456789abcdef/boot.js\"") != std::string::npos);
+    CHECK(out.find("href=\"remote.html\"") != std::string::npos);
+    CHECK(out.find("href=\"https://x.example/a.js\"") != std::string::npos);
+    CHECK(out.find("href=\"/root.js\"") != std::string::npos);
+    CHECK(out.find("href=\"/v/0123456789abcdef/icons.svg#logo\"") != std::string::npos);
+    CHECK(out.find("src=\"data:x.js\"") != std::string::npos);
+    CHECK(out.find("src=\"app.js\"") == std::string::npos);
+    CHECK(versioned_html("<p>no links</p>", "0123456789abcdef", has) == "<p>no links</p>");
+  }
+  {
+    const auto js = versioned_compat_js("request('GET', 'i18n.js', null, f); request('GET', 'lang/' + id + '.js'); request('GET', 'api/me');", "0123456789abcdef");
+    CHECK(js.find("'/v/0123456789abcdef/i18n.js'") != std::string::npos);
+    CHECK(js.find("'/v/0123456789abcdef/lang/'") != std::string::npos);
+    CHECK(js.find("'api/me'") != std::string::npos);
+  }
+
   // 相容版頁面：只有完全沒帶 Origin 時才看自訂標頭
   CHECK(own_page_without_origin(false, "compat"));
   CHECK(!own_page_without_origin(true, "compat"));

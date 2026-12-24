@@ -89,8 +89,15 @@ namespace gw {
     std::map<int, std::string> art_cache;
     /// 啟動時就全部讀進來並算好 ETag：不用登入就能要這些檔，每次都讀檔算雜湊的話，灌要求就能拖住影音那條執行緒
     std::map<std::string, asset_t, std::less<>> assets;
+    /// 這一份靜態檔的內容版本（含主機版本與每一檔的內容）；帶在 /v/<版本>/... 的長期快取網址裡
+    std::string assets_version;
 
     void load_assets() {
+      struct raw_t {
+        std::string content;
+        std::string type;
+      };
+      std::map<std::string, raw_t, std::less<>> raw;
       std::error_code ec;
       const auto &root = config.assets_dir;
       for (std::filesystem::recursive_directory_iterator it {root, ec}, end; !ec && it != end; it.increment(ec)) {
@@ -100,12 +107,34 @@ namespace gw {
           continue;
         }
         if (auto content = read_file(it->path(), max_asset)) {
-          auto tag = "\"" + sha256_hex(*content).substr(0, 24) + "\"";
-          assets[relative] = {std::move(*content), std::string {rules::mime_type(relative)}, std::move(tag)};
+          raw[relative] = {std::move(*content), std::string {rules::mime_type(relative)}};
         }
       }
-      if (!assets.contains("index.html")) {
+      if (!raw.contains("index.html")) {
         throw config_error_t {"assetsDir has no index.html"};
+      }
+      std::string material = config.version;
+      material.push_back('\0');
+      for (const auto &[relative, a] : raw) {
+        material += relative;
+        material.push_back('\0');
+        material += sha256_hex(a.content);
+        material.push_back('\n');
+      }
+      assets_version = sha256_hex(material).substr(0, 16);
+      const auto is_asset = [&raw](std::string_view name) {
+        return raw.contains(std::string {name});
+      };
+      for (auto &[relative, a] : raw) {
+        std::string content = std::move(a.content);
+        // 模組的相對 import 跟著模組自己的 /v/<版本>/ 網址走；只有入口 HTML 的連結與相容版頁面直接寫死字串的靜態檔要改
+        if (relative.ends_with(".html")) {
+          content = rules::versioned_html(content, assets_version, is_asset);
+        } else if (relative == "compat.js") {
+          content = rules::versioned_compat_js(content, assets_version);
+        }
+        auto tag = "\"" + sha256_hex(content).substr(0, 24) + "\"";
+        assets[relative] = {std::move(content), std::move(a.type), std::move(tag)};
       }
     }
 
@@ -435,7 +464,36 @@ namespace gw {
       );
     }
 
+    static response_t asset_response(const request_t &req, const asset_t &asset, std::string_view cache_control) {
+      const bool fresh = rules::etag_matches(sv(req[http::field::if_none_match]), asset.tag);
+      auto r = make(fresh ? http::status::not_modified : http::status::ok, fresh ? std::string {} : asset.content, asset.type);
+      r.set(http::field::etag, asset.tag);
+      r.set(http::field::cache_control, cache_control);
+      return r;
+    }
+
+    static response_t redirect_to(std::string location) {
+      auto r = make(http::status::temporary_redirect);
+      r.set(http::field::location, std::move(location));
+      return r;
+    }
+
     response_t static_file(const request_t &req, const std::string &path) {
+      if (const auto v = rules::split_versioned_path(path)) {
+        const auto it = assets.find(v->relative);
+        if (it == assets.end()) {
+          return make(http::status::not_found);
+        }
+        // 入口頁一定要從根目錄重新驗證；擺在 /v/… 底下會讓頁面自己的相對 api/… 網址解析錯
+        if (v->relative.ends_with(".html")) {
+          return redirect_to("/" + v->relative);
+        }
+        if (v->version != assets_version) {
+          // 升級後舊頁面來要舊版本的檔案：轉到現在這一版，不讓它卡在 404
+          return redirect_to("/v/" + assets_version + "/" + v->relative);
+        }
+        return asset_response(req, it->second, "public, max-age=31536000, immutable");
+      }
       const auto relative = rules::static_path(path);
       if (!relative) {
         return make(http::status::not_found);
@@ -444,13 +502,12 @@ namespace gw {
       if (it == assets.end()) {
         return make(http::status::not_found);
       }
-      const auto &asset = it->second;
-      // 每次都要問有沒有變（no-cache）：升級之後新舊檔混著用，協定會對不上
-      const bool fresh = rules::etag_matches(sv(req[http::field::if_none_match]), asset.tag);
-      auto r = make(fresh ? http::status::not_modified : http::status::ok, fresh ? std::string {} : asset.content, asset.type);
-      r.set(http::field::etag, asset.tag);
-      r.set(http::field::cache_control, "no-cache");
-      return r;
+      if (!relative->ends_with(".html")) {
+        // 沒帶版本的舊網址（升級前就開著的分頁、或直接打的檔名）也轉到現在這一版
+        return redirect_to("/v/" + assets_version + "/" + *relative);
+      }
+      // 入口頁每次都要重新驗證；內容沒變回 304，換版時 ETag 跟著版本變
+      return asset_response(req, it->second, "no-cache");
     }
 
     static std::string_view public_host(const request_t &req) {

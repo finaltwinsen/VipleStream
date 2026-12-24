@@ -4,9 +4,11 @@
  */
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace gw::rules {
   /**
@@ -18,6 +20,33 @@ namespace gw::rules {
   std::optional<std::string> static_path(std::string_view target);
   /// 副檔名對應的 Content-Type；不在白名單回空字串
   std::string_view mime_type(std::string_view path);
+
+  struct versioned_path_t {
+    std::string version;
+    std::string relative;
+  };
+
+  /**
+   * @brief `/v/<版本>/<靜態檔>` → 版本與相對路徑；不是這種網址回 nullopt。
+   *
+   * 版本只收小寫十六進位，長度有限；後面的路徑照 static_path 的白名單驗過，不會繞出 assetsDir。
+   */
+  std::optional<versioned_path_t> split_versioned_path(std::string_view target);
+
+  /**
+   * @brief 入口 HTML 裡的靜態檔 `href`／`src` 加上 `/v/<版本>/`：帶版本路徑的檔可長期快取，入口頁每次重新驗證。
+   *
+   * 只改相對路徑、而且 is_asset 認得出來的檔；`http(s)://`、`/` 開頭、`#`、`?` 與 `.html` 入口頁不動。
+   * 圖示或字型的片段（`#`）與查詢字串會接在版本路徑後面。純文字掃描，不改 HTML 其他部分。
+   */
+  std::string versioned_html(std::string_view html, std::string_view version, const std::function<bool(std::string_view)> &is_asset);
+
+  /**
+   * @brief 相容版頁面的 `compat.js` 用相對網址讀 `i18n.js` 與 `lang/<id>.js`（不是模組 import，路徑不會隨文件版本走）。
+   *
+   * 只改這兩個字串常數；改成 `/v/<版本>/…` 之後，舊頁面請新檔時也不會 404。
+   */
+  std::string versioned_compat_js(std::string_view js, std::string_view version);
 
   /**
    * @brief `Origin` 的主機（含埠）是否就是這個站。

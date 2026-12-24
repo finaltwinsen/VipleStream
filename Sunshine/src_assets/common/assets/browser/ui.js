@@ -23,7 +23,7 @@ export function icon(name) {
   s.setAttribute('class', 'icon');
   s.setAttribute('aria-hidden', 'true');
   const u = document.createElementNS(SVG, 'use');
-  u.setAttribute('href', `icons.svg#${name}`);
+  u.setAttribute('href', new URL(`icons.svg#${name}`, import.meta.url).href);
   s.append(u);
   return s;
 }

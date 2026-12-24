@@ -121,6 +121,96 @@ namespace gw::rules {
     return out;
   }
 
+  std::optional<versioned_path_t> split_versioned_path(std::string_view target) {
+    target = target.substr(0, target.find_first_of("?#"));
+    if (!target.starts_with("/v/") || target.size() > 300) {
+      return std::nullopt;
+    }
+    target.remove_prefix(3);
+    const auto slash = target.find('/');
+    if (slash == std::string_view::npos || slash == 0 || slash > 32) {
+      return std::nullopt;
+    }
+    const auto version = target.substr(0, slash);
+    for (const char c : version) {
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+        return std::nullopt;
+      }
+    }
+    const auto relative = target.substr(slash + 1);
+    const auto path = static_path("/" + std::string {relative});
+    if (!path || *path != relative) {
+      return std::nullopt;
+    }
+    return versioned_path_t {std::string {version}, std::string {relative}};
+  }
+
+  namespace {
+    std::optional<std::string> versioned_ref(std::string_view value, std::string_view version, const std::function<bool(std::string_view)> &is_asset) {
+      if (value.empty() || value.front() == '/' || value.front() == '#' || value.front() == '?' || value.starts_with("data:") || value.find("://") != std::string_view::npos) {
+        return std::nullopt;
+      }
+      const auto suffix_at = value.find_first_of("?#");
+      auto base = value.substr(0, suffix_at);
+      const auto suffix = suffix_at == std::string_view::npos ? std::string_view {} : value.substr(suffix_at);
+      while (base.starts_with("./")) {
+        base.remove_prefix(2);
+      }
+      if (base.empty() || base.ends_with(".html") || !is_asset(base)) {
+        return std::nullopt;
+      }
+      return "/v/" + std::string {version} + "/" + std::string {base} + std::string {suffix};
+    }
+  }  // namespace
+
+  std::string versioned_html(std::string_view html, std::string_view version, const std::function<bool(std::string_view)> &is_asset) {
+    std::string out;
+    out.reserve(html.size() + 128);
+    size_t copied = 0;
+    for (size_t i = 0; i < html.size();) {
+      const bool boundary = i == 0 || html[i - 1] == ' ' || html[i - 1] == '\t' || html[i - 1] == '\r' || html[i - 1] == '\n' || html[i - 1] == '<';
+      size_t name_len = 0;
+      if (boundary && html.substr(i, 5) == "href=") {
+        name_len = 5;
+      } else if (boundary && html.substr(i, 4) == "src=") {
+        name_len = 4;
+      }
+      if (!name_len || i + name_len >= html.size() || (html[i + name_len] != '"' && html[i + name_len] != '\'')) {
+        ++i;
+        continue;
+      }
+      const char quote = html[i + name_len];
+      const auto value_at = i + name_len + 1;
+      const auto end = html.find(quote, value_at);
+      if (end == std::string_view::npos) {
+        ++i;
+        continue;
+      }
+      if (const auto replacement = versioned_ref(html.substr(value_at, end - value_at), version, is_asset)) {
+        out.append(html.substr(copied, value_at - copied));
+        out.append(*replacement);
+        copied = end;
+      }
+      i = end + 1;
+    }
+    out.append(html.substr(copied));
+    return out;
+  }
+
+  std::string versioned_compat_js(std::string_view js, std::string_view version) {
+    std::string out {js};
+    const std::string prefix = "'/v/" + std::string {version} + "/";
+    for (const std::string_view literal : {"'i18n.js'", "'lang/'"}) {
+      const std::string replacement = prefix + std::string {literal.substr(1)};
+      size_t at = 0;
+      while ((at = out.find(literal, at)) != std::string::npos) {
+        out.replace(at, literal.size(), replacement);
+        at += replacement.size();
+      }
+    }
+    return out;
+  }
+
   bool origin_matches(std::string_view origin, std::string_view host, std::string_view forwarded_host, bool allow_http) {
     std::string_view port;
     if (origin.starts_with("https://")) {

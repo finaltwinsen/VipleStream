@@ -102,6 +102,12 @@ server 的 HTTP 埠新增只給閘道用的身分：來源是 loopback 且帶標
 錯誤：格式不對 400、配對失敗 403 `{"error":"invalid"}`、限速 429 `{"error":"rate"}`、清單拿不到 502；server 暫時不回應時 `/api/me` 仍回 200，主機名稱可能是空字串。
 `Origin` 也接受等於 `X-Forwarded-Host`（反向代理常改掉 `Host`）；明文帶 `X-Forwarded-Proto: http` 時轉址到 https，因為 cookie 有 Secure。轉址與 CSP 的主機名稱也是先用 `X-Forwarded-Host`。
 靜態檔的 `If-None-Match` 用弱比較：會壓縮的代理會把 ETag 改成 `W/"…"`。
+
+靜態檔快取（2.1.198 起）：
+- 啟動時把 `assetsDir` 的檔案讀進來，版本＝主機版本加所有檔內容的雜湊（16 個十六進位）。入口 HTML（`/`、`index.html`、`compat.html`、`remote.html`）每次都重新驗證（`no-cache`＋ETag），回應裡的靜態檔 `href`／`src` 帶 `/v/<版本>/…`；相容版頁面的 `compat.js` 讀 `i18n.js`、`lang/*.js` 也改帶版本。
+- 模組的相對 import、worker、AudioWorklet、圖示跟著模組自己的版本路徑走；`/v/<版本>/…` 的靜態檔回 `Cache-Control: public, max-age=31536000, immutable`。`/api/...` 與配對、帳號有關的回應照舊 `no-store`（封面圖照舊 `private`），快取裡沒有 cookie、帳號或配對資料。
+- `/v/<舊版本>/…`（升級前就開著的分頁要的檔）與沒帶版本的靜態檔網址轉到目前這一份（307、`no-store`）；不存在的檔才 404。入口 HTML 放在 `/v/…` 底下時轉回根目錄，頁面自己的相對 `api/...` 才不會解析錯。
+- CSP 與其他安全標頭照舊，沒有放寬；沒有使用 `<base>`（CSP `base-uri 'none'` 不變）。
 HTTP 標頭上限 16 KB、本體 4 KB、一個要求總共 64 KB（含分塊傳輸的框架）、握手逾時 10 秒。
 連線：HTTP 48 條、WebSocket 16 條；從公網直接連來的每個來源最多 16 條、每秒約 5 條新連線，IPv6 的 /48 每秒 10 條，IPv6 的 /32 與 IPv4 的 /24 每秒 20 條，全體每秒 40 條；內網與本機來的可能是反向代理（後面是很多人），只算總量與每秒 100 條。滿了就請占最多的來源裡閒置的那條離開。沒登入的連線最多留 30 秒或 20 個要求。
 
