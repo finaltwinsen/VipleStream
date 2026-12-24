@@ -6751,7 +6751,6 @@ void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
 {
     auto& t = m_PcvrTiming;
     t.lastAgePushed = false;
-    t.lastSegPushed = false;
     t.windowRolled = false;
     if (seq == 0) {
         return;
@@ -6849,7 +6848,6 @@ void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
                         t.segR2gUs.push_back(st.r2gUs);
                         t.segG2lUs.push_back(st.g2lUs);
                         t.segL2pUs.push_back(st.l2pUs);
-                        t.lastSegPushed = true;
                     }
                 }
             }
@@ -6901,14 +6899,7 @@ void XrContext::pcvrTimingRelatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
     if (t.lastAgePushed && !m_LatchDiag.age10s.empty()) {
         m_LatchDiag.age10s.pop_back();  // §VR-LDIAG：這一格的內容年齡改記新的那一張
     }
-    if (t.lastSegPushed) {
-        // §VR-MTP-SPLIT：原本那張的五段樣本一起拿掉，改記下面新的一張
-        for (std::vector<uint32_t>* v : {&t.segS2dUs, &t.segD2rUs, &t.segR2gUs, &t.segG2lUs, &t.segL2pUs}) {
-            if (!v->empty()) {
-                v->pop_back();
-            }
-        }
-    }
+    // §VR-MTP-SPLIT：五段樣本和 mtp10sUs 一樣不拿掉原本那張（見函式開頭），兩邊才是同一批樣本
     // 序號剛好是上一張 +1：算成新影像，不會再加 skip
     // §REVIEW-1119：fbSeq／fbDrawnUs 也要帶新的那一張的；少了它們，開緩衝時 lastFbSeq 會被改回顯示的那一張，下一格的 LATCH slack 就量錯
     pcvrTimingOnLatch(seq, lastDrawnUs, renderUs, hasMeta, echoSampleId, nowNs, periodUs, fbSeq, fbDrawnUs, feedRate, hostGapCum,

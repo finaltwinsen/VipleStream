@@ -13,6 +13,8 @@
 //    有些場次從頭到尾多排一張（MTP 55 而不是 48 ms；12-24 四場：解碼完成以前兩群一樣，差的一格全在解碼之後）。
 //    改成看比例：kShedUs 內至少八成落後 2 張以上，而且從來沒有用到最新那張、沒有重複、沒有跳張——
 //    表示多排的那一張整段時間都沒派上用場，跳掉之後最差也還有最新那張可以顯示，不會重複。
+//    抖動大又常晚到的線路跳掉之後很快又會多排一張（離線模擬最多每分鐘 2 次）：上次跳完 kShedAgainUs 內又要跳，
+//    等待時間加倍（最長 kShedMaxUs）；隔得夠久就回到 kShedUs。
 //  - §REVIEW-1224 P7-4：不修——不加「深度 0」（穩定時少等一格 6.94 ms）。
 //    ．夠穩才降的門檻（30 秒內 99.9% 以上少一格也趕得上）幾乎不會成立：實測 280 個視窗只有 17 個合格。
 //    ．主機把相位再提前也補不回來：55% → 上限 65% 只有 0.69 ms，每 10 秒仍約 5 格晚到。
@@ -33,6 +35,8 @@ namespace xrbuf {
         static constexpr uint64_t kMinDwellUs = 60000000ull;
         static constexpr uint64_t kShedUs = 3000000ull;
         static constexpr uint32_t kShedPct = 80;
+        static constexpr uint64_t kShedAgainUs = 120000000ull;
+        static constexpr uint64_t kShedMaxUs = 48000000ull;
 
         int maxDepth = 2;
         int depth = 1;
@@ -44,6 +48,8 @@ namespace xrbuf {
         uint64_t shedWinUs = 0;    // §VR-BUFFER-SHED：這段「緩衝都沒用到底」的起點（0＝沒有在數）
         uint32_t shedN = 0, shedLag2 = 0;  // 這段的格數、其中落後最新 2 張以上的
         uint32_t sheds = 0;
+        uint64_t shedWaitUs = kShedUs;  // 這一次要連續幾秒才跳（重複跳時加倍）
+        uint64_t lastShedUs = 0;
 
         void reset(int maxD)
         {
@@ -52,6 +58,8 @@ namespace xrbuf {
             winUs = sinceUs = 0;
             starve = 0;
             sameRun = 0;
+            shedWaitUs = kShedUs;
+            lastShedUs = 0;
             resetShed();
         }
 
@@ -64,11 +72,17 @@ namespace xrbuf {
         // §VR-BUFFER-SHED：挑選之前問一次；true＝這一格改挑「最新的前一張」（跳過一張）。要真的跳得過去（落後 ≥2）才算
         bool wantShed(uint64_t lastShown, uint64_t newest, uint64_t now, int div = 1)
         {
-            if (depth < 2 || div > 1 || shedWinUs == 0 || now - shedWinUs < kShedUs || shedLag2 * 100ull < shedN * static_cast<uint64_t>(kShedPct) ||
+            if (lastShedUs != 0 && now - lastShedUs >= kShedAgainUs) {
+                shedWaitUs = kShedUs;
+            }
+            if (depth < 2 || div > 1 || shedWinUs == 0 || now - shedWinUs < shedWaitUs || shedLag2 * 100ull < shedN * static_cast<uint64_t>(kShedPct) ||
                 newest < lastShown + 3) {
                 return false;
             }
             resetShed();
+            // 第一次也先加倍：kShedAgainUs 內再來一次才用得到，過了就由上面還原
+            shedWaitUs = std::min(shedWaitUs * 2, kShedMaxUs);
+            lastShedUs = now;
             sheds++;
             return true;
         }
@@ -85,7 +99,7 @@ namespace xrbuf {
             sameRun = shown == lastShown ? sameRun + 1 : 0;
             if (depth >= 2 && div <= 1 && lastShown != 0 && shown == lastShown + 1 && newest > shown) {
                 // 滿一段還不到八成就從這一格重新數；夠了但這一格剛好跳不過去（這張晚到）就等下一格
-                if (shedWinUs == 0 || (now - shedWinUs >= kShedUs && shedLag2 * 100ull < shedN * static_cast<uint64_t>(kShedPct))) {
+                if (shedWinUs == 0 || (now - shedWinUs >= shedWaitUs && shedLag2 * 100ull < shedN * static_cast<uint64_t>(kShedPct))) {
                     shedWinUs = now;
                     shedN = shedLag2 = 0;
                 }

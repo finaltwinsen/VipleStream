@@ -1205,7 +1205,6 @@ private:
         uint32_t lastMtpUs = 0;
         uint32_t repRun = 0;
         bool lastAgePushed = false;      // 上一次 pcvrTimingOnLatch 有沒有記一筆年齡
-        bool lastSegPushed = false;      // 上一次 pcvrTimingOnLatch 有沒有記一筆五段拆解（§VR-MTP-SPLIT）
         // §VR-REPAIR-RTT 的量測：目前這張影像已經連續重複了幾格（不看 lastMtpUs，沒量到 MTP 的影像也算）；10 s 視窗裡
         // 已經結束的那幾段的最大值、長度達到 3 格與 5 格的段數。一段在下一張新影像出現時才結算
         uint32_t repStreak = 0;

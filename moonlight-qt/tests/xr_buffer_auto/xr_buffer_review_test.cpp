@@ -102,7 +102,7 @@ void testHalfRateAndSynthClear()
     check(a.sheds == 0, "reset() keeps the lifetime shed count (not part of the rule)");
 }
 
-void testIdleAndGenerationGap()
+void testIdleGap()
 {
     // 閒置時 frame thread 不呼叫 current()（shouldRender=false），所以 step() 不會被呼叫；
     // 回到顯示後同一個 wantShed 會把休息時間算進 now - shedWinUs。
@@ -121,141 +121,42 @@ void testIdleAndGenerationGap()
     }
     const uint64_t idleEnd = t + 5000000ull;
     const uint64_t newestAfterIdle = lastShown + 20;
-    check(a.wantShed(lastShown, newestAfterIdle, idleEnd, 1),
-          "stale pre-idle shed window fires on resume after a gap");
-
-    // generation 換掉時 seq 一樣連續增加；新的 current() 也可能拿舊的 shed 視窗判斷。
-    xrbuf::AutoDepth g;
-    g.reset(2);
-    g.depth = 2;
-    t = 60000000ull;
-    lastShown = 600;
-    for (int i = 0; i < 440; ++i) {
-        const uint64_t shown = lastShown + 1;
-        g.winUs = t - 1000;
-        g.sinceUs = t - 1000;
-        g.step(shown, lastShown, shown + 2, t, 1);
-        lastShown = shown;
-        t += kP;
-    }
-    check(g.wantShed(lastShown, lastShown + 3, t + kP, 1),
-          "shed rule has no generation input and fires on the first new-generation frame");
-
-    // 對照 xrvideo.cpp:4380-4384 的候選掃描：只檢查 c.generation != 0，沒比對最新世代。
-    struct Pub {
-        uint64_t seq;
-        uint64_t generation;
-        float aspect;
-    };
-    const std::vector<Pub> ring = {{13, 2, 1.0f}, {12, 1, 1.0f}, {11, 1, 1.0f}, {10, 1, 1.0f}};
-    auto findInRing = [](const std::vector<Pub>& r, uint64_t want, bool checkGen, uint64_t newestGen) -> int {
-        for (const Pub& c : r) {
-            if (c.seq == want && c.aspect > 0.0f && c.generation != 0 && (!checkGen || c.generation == newestGen)) {
-                return static_cast<int>(c.generation);
-            }
-        }
-        return 0;
-    };
-    const uint64_t newestSeq = 13;  // 新世代剛發布第一張，上一格顯示 10，深度 2 想挑 11
-    const uint64_t want = xrbuf::pick(10, newestSeq, 2);
-    check(want == 11, "model: depth 2 wants seq 11 after new generation publish");
-    check(findInRing(ring, want, false, 2) == 1, "model: current() scan returns an old-generation frame");
-    check(findInRing(ring, want, true, 2) == 0, "model: adding c.generation == m_Published.generation rejects it");
+    xrbuf::AutoDepth stale = a;
+    check(stale.wantShed(lastShown, newestAfterIdle, idleEnd, 1), "without a reset the pre-idle window would fire on resume");
+    a.resetShed();  // XrVideo::setDisplayIdle(false) 恢復顯示時呼叫
+    check(!a.wantShed(lastShown, newestAfterIdle, idleEnd, 1), "resume starts counting from zero");
 }
 
-void testRelatchPairingModel()
+// 跳完很快又要跳：等待時間加倍；隔夠久就還原
+void testRepeatBackoff()
 {
-    // 照 xrcontext.cpp:6826-6845 的 push 與 6896-6906 的 pop 寫成的離線模型。
-    struct Model {
-        std::vector<uint32_t> mtp10s, age10s, s2d, d2r, r2g, g2l, l2p;
-        bool lastWasRepeat = false;
-        bool lastAgePushed = false;
-        bool lastSegPushed = false;
-        bool windowRolled = false;
-        uint64_t lastSeq = 0;
-
-        void onLatch(uint64_t seq, bool mtpOk, bool segOk)
-        {
-            lastAgePushed = false;
-            lastSegPushed = false;
-            windowRolled = false;
-            if (seq == lastSeq) {
-                lastWasRepeat = true;
-                return;
+    using A = xrbuf::AutoDepth;
+    A a;
+    a.reset(2);
+    a.depth = 2;
+    uint64_t t = 10000000ull, seq = 300;
+    auto waitForShed = [&]() {
+        const uint64_t from = t;
+        for (int i = 0; i < 20000; ++i) {
+            a.winUs = a.sinceUs = t - 1000;  // 只測 shed，不讓 30 秒的深度判斷介入
+            if (a.wantShed(seq, seq + 3, t, 1)) {
+                a.resetShed();
+                return t - from;
             }
-            lastWasRepeat = false;
-            lastSeq = seq;
-            if (mtpOk) {
-                mtp10s.push_back(10000);
-                age10s.push_back(10000);
-                lastAgePushed = true;
-                if (segOk) {
-                    s2d.push_back(100);
-                    d2r.push_back(200);
-                    r2g.push_back(300);
-                    g2l.push_back(400);
-                    l2p.push_back(500);
-                    lastSegPushed = true;
-                }
-            }
+            a.step(seq + 1, seq, seq + 3, t, 1);
+            seq++;
+            t += kP;
         }
-
-        void roll10s()
-        {
-            mtp10s.clear();
-            age10s.clear();
-            s2d.clear();
-            d2r.clear();
-            r2g.clear();
-            g2l.clear();
-            l2p.clear();
-            windowRolled = true;
-        }
-
-        void relatch(uint64_t seq, bool mtpOk, bool segOk, bool alsoPopMtp)
-        {
-            const bool rolled = windowRolled;
-            if (lastAgePushed && !age10s.empty()) {
-                age10s.pop_back();
-            }
-            if (lastSegPushed) {
-                for (std::vector<uint32_t>* v : {&s2d, &d2r, &r2g, &g2l, &l2p}) {
-                    if (!v->empty()) {
-                        v->pop_back();
-                    }
-                }
-            }
-            if (alsoPopMtp && lastAgePushed && !rolled && !mtp10s.empty()) {
-                mtp10s.pop_back();  // 建議修法：原本那張的 MTP 也要一起拿掉
-            }
-            onLatch(seq, mtpOk, segOk);
-        }
+        return uint64_t(0);
     };
-
-    Model m;
-    m.onLatch(10, true, true);
-    check(m.mtp10s.size() == 1 && m.s2d.size() == 1 && m.l2p.size() == 1, "model: first latch records MTP + 5 stages");
-    m.relatch(11, true, true, false);
-    check(m.mtp10s.size() == 2 && m.s2d.size() == 1 && m.d2r.size() == 1 && m.r2g.size() == 1 && m.g2l.size() == 1 &&
-              m.l2p.size() == 1,
-          "model: current relatch leaves the old frame in mtp10sUs (2 vs 1 segments)");
-    check(m.age10s.size() == 1, "model: age10s is popped like the five stages");
-
-    Model fixed;
-    fixed.onLatch(10, true, true);
-    fixed.relatch(11, true, true, true);
-    check(fixed.mtp10s.size() == 1 && fixed.s2d.size() == 1, "model: popping mtp10sUs keeps samples paired");
-
-    Model segMissing;
-    segMissing.onLatch(10, false, false);
-    segMissing.relatch(11, true, true, false);
-    check(segMissing.mtp10s.size() == 1 && segMissing.s2d.size() == 1, "model: old no-MTP frame does not pollute the window");
-
-    Model rolled;
-    rolled.onLatch(10, true, true);
-    rolled.roll10s();
-    rolled.relatch(11, true, true, false);
-    check(rolled.mtp10s.size() == 1 && rolled.s2d.size() == 1, "model: after a 10 s roll only the new frame is present");
+    auto near = [](uint64_t v, uint64_t want) { return v >= want && v < want + 100000ull; };
+    check(near(waitForShed(), A::kShedUs), "first drop after 3 s");
+    check(near(waitForShed(), A::kShedUs * 2), "a drop soon after needs 6 s");
+    check(near(waitForShed(), A::kShedUs * 4), "then 12 s");
+    waitForShed();
+    check(near(waitForShed(), A::kShedMaxUs) && near(waitForShed(), A::kShedMaxUs), "capped at 48 s");
+    t += A::kShedAgainUs;
+    check(near(waitForShed(), A::kShedUs), "back to 3 s after two quiet minutes");
 }
 
 void testOverflowAndWrap()
@@ -278,8 +179,8 @@ int main()
 {
     testDepthRoundTrip();
     testHalfRateAndSynthClear();
-    testIdleAndGenerationGap();
-    testRelatchPairingModel();
+    testIdleGap();
+    testRepeatBackoff();
     testOverflowAndWrap();
     printf(g_fail ? "RESULT FAIL (%d)\n" : "RESULT PASS\n", g_fail);
     return g_fail ? 1 : 0;

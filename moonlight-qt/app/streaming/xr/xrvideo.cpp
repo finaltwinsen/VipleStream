@@ -1955,6 +1955,11 @@ void XrVideo::setDisplayIdle(bool idle)
         const uint64_t now = nowUs();
         m_IdleEndUs.store(now, std::memory_order_relaxed);
         {
+            // 閒置期間 current() 沒有跑：閒置前數到一半的「多排一張」不可以接著算，否則恢復後第一格就會跳張
+            std::lock_guard<std::mutex> lk(m_SwMutex);
+            m_BufAuto.resetShed();
+        }
+        {
             std::lock_guard<std::mutex> lk(m_MailboxMutex);
             // 有在等的（mailbox 裡，或剛被取走正在畫）都從現在算，不然 §VR-RATE-CAUSE 會多記一次「頭盔端跟不上」
             // §REVIEW-1119：只改 m_WaitSinceUs 不夠。這一張畫完時 WaitReset 會把它寫回閒置期間的
