@@ -388,6 +388,7 @@ namespace config {
     /// §ABR-ADAPT（2026-11-03）：vr_abr_ceiling_kbps（150000 預設；0＝關，10000–400000）。VR 開了快速碼率控制時，編碼器以
     /// max(client 設定碼率, 這個值) 初始化（決定 level／tier 與碼率上限），client 設定的碼率只當起始值；實際碼率由控制器依鏈路容量、
     /// 畫質飽和（QP）與 client 解碼負載決定。level 在 session 開始時就鎖住（§SF-PARAMSETS），所以上限只能在這裡先給夠。
+    /// Intel、AMD 與 Media Foundation 除外：改碼率要重建編碼器，照 qsv_rebuild_policy.h 的 vr_open_kbps() 建立。
     int abr_ceiling_kbps = 150000;
 
     /// §VR-HOTSPOT-AUTO（2026-10-30）：vr_hotspot_autoconnect。enabled（預設）＝收到頭盔熱點 TLV 時
