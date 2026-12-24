@@ -506,21 +506,166 @@ static SOCKET takePreconnect(void) {
     return INVALID_SOCKET;
 }
 
+// Return a preconnected socket that was taken but not used.
+static void returnPreconnect(SOCKET s) {
+    if (s == INVALID_SOCKET) {
+        return;
+    }
+
+    if (preconnect.pendingCount < RTSP_PRECONNECT_COUNT) {
+        preconnect.pending[preconnect.pendingCount++] = s;
+        if (preconnect.used > 0) {
+            preconnect.used--;
+        }
+    }
+    else {
+        closeSocket(s);
+    }
+}
+
+// Take two ready preconnected sockets for the overlapping video/control SETUPs.
+// If only one is available, put it back for the sequential path.
+static bool takePreconnectPair(SOCKET* first, SOCKET* second) {
+    *first = takePreconnect();
+    if (*first == INVALID_SOCKET) {
+        return false;
+    }
+
+    *second = takePreconnect();
+    if (*second == INVALID_SOCKET) {
+        returnPreconnect(*first);
+        *first = INVALID_SOCKET;
+        return false;
+    }
+
+    return true;
+}
+
+// Seal and send one RTSP request on an already connected TCP socket.
+// Returns 1 when sent, 0 when sending failed with *error set, and -1 when
+// the request could not be sealed.
+static int sendRtspRequestTcp(SOCKET s, PRTSP_MESSAGE request, int* error) {
+    char* serializedMessage;
+    int messageLen;
+    SOCK_RET err;
+
+    serializedMessage = sealRtspMessage(request, &messageLen);
+    if (serializedMessage == NULL) {
+        return -1;
+    }
+
+    // Send our message split into smaller chunks to avoid MTU issues.
+    // enableNoDelay() must have been called for sendMtuSafe() to work.
+    enableNoDelay(s);
+    err = sendMtuSafe(s, serializedMessage, messageLen);
+    free(serializedMessage);
+    if (err == SOCKET_ERROR) {
+        *error = LastSocketError();
+        return 0;
+    }
+
+    return 1;
+}
+
+// Read one RTSP response until the server closes the connection.
+// The caller owns the socket and closes it after this returns.
+static bool receiveRtspResponseTcp(SOCKET s, PRTSP_MESSAGE response, int* error) {
+    SOCK_RET err;
+    bool ret = false;
+    int offset = 0;
+    int responseBufferSize = 0;
+    char* responseBuffer = NULL;
+    uint64_t rtspReadStartMs = PltGetMillis();
+
+    // §REVIEW-1127 commonc #1：持續滴流或灌資料的回應不能把連線建立卡住任意久、讓記憶體
+    // 一直長。總時限與大小上限都取正常值的數倍以上（單次等待仍是 15 秒），正常回應不受影響。
+    for (;;) {
+        struct pollfd pfd;
+        uint64_t rtspElapsedMs;
+        int rtspWaitMs;
+
+        if (ConnectionInterrupted) {
+            // §REVIEW-1127 commonc #1：使用者取消時不必等滿逾時
+            *error = -1;
+            Limelog("[VIPLE-RTSP] RTSP read interrupted\n");
+            goto Exit;
+        }
+
+        rtspElapsedMs = PltGetMillis() - rtspReadStartMs;
+        if (rtspElapsedMs >= RTSP_TOTAL_RECEIVE_TIMEOUT_MS) {
+            *error = ETIMEDOUT;
+            Limelog("[VIPLE-RTSP] RTSP response exceeded total time limit (%d bytes so far)\n", offset);
+            goto Exit;
+        }
+        rtspWaitMs = RTSP_RECEIVE_TIMEOUT_SEC * 1000;
+        if ((uint64_t)rtspWaitMs > RTSP_TOTAL_RECEIVE_TIMEOUT_MS - rtspElapsedMs) {
+            rtspWaitMs = (int)(RTSP_TOTAL_RECEIVE_TIMEOUT_MS - rtspElapsedMs);
+        }
+
+        if (offset >= responseBufferSize) {
+            responseBufferSize = offset + 16384;
+            responseBuffer = extendBuffer(responseBuffer, responseBufferSize);
+            if (responseBuffer == NULL) {
+                Limelog("Failed to allocate RTSP response buffer\n");
+                goto Exit;
+            }
+        }
+
+        pfd.fd = s;
+        pfd.events = POLLIN;
+        err = pollSockets(&pfd, 1, rtspWaitMs);
+        if (err == 0) {
+            *error = ETIMEDOUT;
+            Limelog("RTSP request timed out\n");
+            goto Exit;
+        }
+        else if (err < 0) {
+            *error = LastSocketError();
+            Limelog("Failed to wait for RTSP response: %d\n", *error);
+            goto Exit;
+        }
+
+        err = recv(s, &responseBuffer[offset], responseBufferSize - offset, 0);
+        if (err < 0) {
+            // Error reading
+            *error = LastSocketError();
+            Limelog("Failed to read RTSP response: %d\n", *error);
+            goto Exit;
+        }
+        else if (err == 0) {
+            // Done reading
+            break;
+        }
+        else {
+            offset += err;
+            if (offset > RTSP_MAX_RESPONSE_BYTES) {
+                // §REVIEW-1127 commonc #1：正常回應（含 DESCRIBE 的 SDP）只有數 KB
+                *error = -1;
+                Limelog("[VIPLE-RTSP] RTSP response too large (%d bytes)\n", offset);
+                goto Exit;
+            }
+        }
+    }
+
+    // Decrypt (if necessary) and deserialize the RTSP response
+    ret = unsealRtspMessage(responseBuffer, offset, response);
+
+Exit:
+    if (responseBuffer != NULL) {
+        free(responseBuffer);
+    }
+
+    return ret;
+}
+
 // Send RTSP message and get response over TCP
 static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response, int* error) {
-    SOCK_RET err;
     bool ret;
-    int offset;
-    char* serializedMessage = NULL;
-    int messageLen;
-    char* responseBuffer;
-    int responseBufferSize;
+    int sendResult;
     int connectRetries;
-    uint64_t rtspReadStartMs;
 
     *error = -1;
     ret = false;
-    responseBuffer = NULL;
     connectRetries = 0;
 
     // VipleStream: If RTSP host override exists (tunnel), resolve it instead of RemoteAddr
@@ -565,108 +710,17 @@ static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response
         return ret;
     }
 
-    serializedMessage = sealRtspMessage(request, &messageLen);
-    if (serializedMessage == NULL) {
+    sendResult = sendRtspRequestTcp(sock, request, error);
+    if (sendResult == 0) {
+        Limelog("Failed to send RTSP message: %d\n", *error);
+    }
+    if (sendResult <= 0) {
         closeSocket(sock);
         sock = INVALID_SOCKET;
         return ret;
     }
 
-    // Send our message split into smaller chunks to avoid MTU issues.
-    // enableNoDelay() must have been called for sendMtuSafe() to work.
-    enableNoDelay(sock);
-    err = sendMtuSafe(sock, serializedMessage, messageLen);
-    if (err == SOCKET_ERROR) {
-        *error = LastSocketError();
-        Limelog("Failed to send RTSP message: %d\n", *error);
-        goto Exit;
-    }
-
-    // Read the response until the server closes the connection
-    offset = 0;
-    responseBufferSize = 0;
-    // §REVIEW-1127 commonc #1：持續滴流或灌資料的回應不能把連線建立卡住任意久、讓記憶體
-    // 一直長。總時限與大小上限都取正常值的數倍以上（單次等待仍是 15 秒），正常回應不受影響。
-    rtspReadStartMs = PltGetMillis();
-    for (;;) {
-        struct pollfd pfd;
-        uint64_t rtspElapsedMs;
-        int rtspWaitMs;
-
-        if (ConnectionInterrupted) {
-            // §REVIEW-1127 commonc #1：使用者取消時不必等滿逾時
-            *error = -1;
-            Limelog("[VIPLE-RTSP] RTSP read interrupted\n");
-            goto Exit;
-        }
-
-        rtspElapsedMs = PltGetMillis() - rtspReadStartMs;
-        if (rtspElapsedMs >= RTSP_TOTAL_RECEIVE_TIMEOUT_MS) {
-            *error = ETIMEDOUT;
-            Limelog("[VIPLE-RTSP] RTSP response exceeded total time limit (%d bytes so far)\n", offset);
-            goto Exit;
-        }
-        rtspWaitMs = RTSP_RECEIVE_TIMEOUT_SEC * 1000;
-        if ((uint64_t)rtspWaitMs > RTSP_TOTAL_RECEIVE_TIMEOUT_MS - rtspElapsedMs) {
-            rtspWaitMs = (int)(RTSP_TOTAL_RECEIVE_TIMEOUT_MS - rtspElapsedMs);
-        }
-
-        if (offset >= responseBufferSize) {
-            responseBufferSize = offset + 16384;
-            responseBuffer = extendBuffer(responseBuffer, responseBufferSize);
-            if (responseBuffer == NULL) {
-                Limelog("Failed to allocate RTSP response buffer\n");
-                goto Exit;
-            }
-        }
-
-        pfd.fd = sock;
-        pfd.events = POLLIN;
-        err = pollSockets(&pfd, 1, rtspWaitMs);
-        if (err == 0) {
-            *error = ETIMEDOUT;
-            Limelog("RTSP request timed out\n");
-            goto Exit;
-        }
-        else if (err < 0) {
-            *error = LastSocketError();
-            Limelog("Failed to wait for RTSP response: %d\n", *error);
-            goto Exit;
-        }
-
-        err = recv(sock, &responseBuffer[offset], responseBufferSize - offset, 0);
-        if (err < 0) {
-            // Error reading
-            *error = LastSocketError();
-            Limelog("Failed to read RTSP response: %d\n", *error);
-            goto Exit;
-        }
-        else if (err == 0) {
-            // Done reading
-            break;
-        }
-        else {
-            offset += err;
-            if (offset > RTSP_MAX_RESPONSE_BYTES) {
-                // §REVIEW-1127 commonc #1：正常回應（含 DESCRIBE 的 SDP）只有數 KB
-                *error = -1;
-                Limelog("[VIPLE-RTSP] RTSP response too large (%d bytes)\n", offset);
-                goto Exit;
-            }
-        }
-    }
-
-    // Decrypt (if necessary) and deserialize the RTSP response
-    ret = unsealRtspMessage(responseBuffer, offset, response);
-
-Exit:
-    if (serializedMessage != NULL) {
-        free(serializedMessage);
-    }
-
-    if (responseBuffer != NULL) {
-        free(responseBuffer);
-    }
+    ret = receiveRtspResponseTcp(sock, response, error);
 
     closeSocket(sock);
     sock = INVALID_SOCKET;
@@ -730,44 +784,56 @@ static bool requestDescribe(PRTSP_MESSAGE response, int* error) {
     return ret;
 }
 
+// Build a SETUP request. The caller owns request and must freeMessage() it.
+static bool createSetupRequest(PRTSP_MESSAGE request, char* target) {
+    bool ret;
+    char* transportValue;
+
+    ret = initializeRtspRequest(request, "SETUP", target);
+    if (!ret) {
+        return false;
+    }
+
+    if (hasSessionId) {
+        if (!addOption(request, "Session", sessionIdString)) {
+            freeMessage(request);
+            return false;
+        }
+    }
+
+    if (AppVersionQuad[0] >= 6) {
+        // It looks like GFE doesn't care what we say our port is but
+        // we need to give it some port to successfully complete the
+        // handshake process.
+        transportValue = "unicast;X-GS-ClientPort=50000-50001";
+    }
+    else {
+        transportValue = " ";
+    }
+
+    if (!addOption(request, "Transport", transportValue) ||
+        !addOption(request, "If-Modified-Since",
+            "Thu, 01 Jan 1970 00:00:00 GMT")) {
+        freeMessage(request);
+        return false;
+    }
+
+    return true;
+}
+
 // Send RTSP SETUP request
 static bool setupStream(PRTSP_MESSAGE response, char* target, int* error) {
     RTSP_MESSAGE request;
     bool ret;
-    char* transportValue;
 
     *error = -1;
 
-    ret = initializeRtspRequest(&request, "SETUP", target);
-    if (ret) {
-        if (hasSessionId) {
-            if (!addOption(&request, "Session", sessionIdString)) {
-                ret = false;
-                goto FreeMessage;
-            }
-        }
-
-        if (AppVersionQuad[0] >= 6) {
-            // It looks like GFE doesn't care what we say our port is but
-            // we need to give it some port to successfully complete the
-            // handshake process.
-            transportValue = "unicast;X-GS-ClientPort=50000-50001";
-        }
-        else {
-            transportValue = " ";
-        }
-
-        if (addOption(&request, "Transport", transportValue) &&
-            addOption(&request, "If-Modified-Since",
-                "Thu, 01 Jan 1970 00:00:00 GMT")) {
-            ret = transactRtspMessage(&request, response, false, error);
-        }
-        else {
-            ret = false;
-        }
-
-    FreeMessage:
+    if (createSetupRequest(&request, target)) {
+        ret = transactRtspMessage(&request, response, false, error);
         freeMessage(&request);
+    }
+    else {
+        ret = false;
     }
 
     return ret;
@@ -1116,6 +1182,215 @@ bool parseSdpAttributeToInt(const char* payload, const char* name, int* val) {
 
     *val = (int)parsedVal;
     return true;
+}
+
+static int processVideoSetupResponse(PRTSP_MESSAGE response) {
+    char* pingPayload;
+
+    if (response->message.response.statusCode != 200) {
+        Limelog("RTSP SETUP streamid=video request failed: %d\n",
+            response->message.response.statusCode);
+        return response->message.response.statusCode;
+    }
+
+    // Parse the Sunshine ping payload protocol extension if present
+    memset(&VideoPingPayload, 0, sizeof(VideoPingPayload));
+    pingPayload = getOptionContent(response->options, "X-SS-Ping-Payload");
+    if (pingPayload != NULL && strlen(pingPayload) == sizeof(VideoPingPayload.payload)) {
+        memcpy(VideoPingPayload.payload, pingPayload, sizeof(VideoPingPayload.payload));
+    }
+
+    // Parse the video port out of the RTSP SETUP response
+    LC_ASSERT(VideoPortNumber == 0);
+    if (!parseServerPortFromTransport(response, &VideoPortNumber)) {
+        // Use the well known port if parsing fails
+        VideoPortNumber = 47998;
+
+        Limelog("Video port: %u (RTSP parsing failed)\n", VideoPortNumber);
+    }
+    else {
+        Limelog("Video port: %u\n", VideoPortNumber);
+    }
+    // VipleStream: caller-supplied override for local UDP proxies.
+    if (OverrideVideoPort != 0) {
+        Limelog("Video port override: %u -> %u\n", VideoPortNumber, OverrideVideoPort);
+        VideoPortNumber = OverrideVideoPort;
+    }
+
+    return 0;
+}
+
+static int processControlSetupResponse(PRTSP_MESSAGE response) {
+    char* connectData;
+
+    if (response->message.response.statusCode != 200) {
+        Limelog("RTSP SETUP streamid=control request failed: %d\n",
+            response->message.response.statusCode);
+        return response->message.response.statusCode;
+    }
+
+    // Parse the Sunshine control connect data extension if present
+    connectData = getOptionContent(response->options, "X-SS-Connect-Data");
+    if (connectData != NULL) {
+        ControlConnectData = (uint32_t)strtoul(connectData, NULL, 0);
+    }
+    else {
+        ControlConnectData = 0;
+    }
+
+    // Parse the control port out of the RTSP SETUP response
+    LC_ASSERT(ControlPortNumber == 0);
+    if (!parseServerPortFromTransport(response, &ControlPortNumber)) {
+        // Use the well known port if parsing fails
+        ControlPortNumber = 47999;
+
+        Limelog("Control port: %u (RTSP parsing failed)\n", ControlPortNumber);
+    }
+    else {
+        Limelog("Control port: %u\n", ControlPortNumber);
+    }
+    // VipleStream: caller-supplied override for local UDP proxies.
+    if (OverrideControlPort != 0) {
+        Limelog("Control port override: %u -> %u\n", ControlPortNumber, OverrideControlPort);
+        ControlPortNumber = OverrideControlPort;
+    }
+
+    return 0;
+}
+
+// SETUP video and, for AppVersion >= 5, control. When two preconnected
+// sockets are ready, send both requests before reading either response;
+// the host handles them serially, so reversed processing order is fine.
+// Otherwise fall back to the original one-request-at-a-time path.
+static int performVideoAndControlSetups(void) {
+    const bool hasControl = AppVersionQuad[0] >= 5;
+    char* videoTarget = hasControl ? "streamid=video/0/0" : "streamid=video";
+
+    if (hasControl) {
+        SOCKET videoSock = INVALID_SOCKET;
+        SOCKET controlSock = INVALID_SOCKET;
+
+        if (takePreconnectPair(&videoSock, &controlSock)) {
+            RTSP_MESSAGE videoRequest;
+            RTSP_MESSAGE controlRequest;
+            RTSP_MESSAGE videoResponse;
+            RTSP_MESSAGE controlResponse;
+            int error = -1;
+            int controlError = -1;
+            int videoSend;
+            int controlSend = -1;
+            int status;
+
+            if (!createSetupRequest(&videoRequest, videoTarget)) {
+                closeSocket(videoSock);
+                closeSocket(controlSock);
+                Limelog("RTSP SETUP streamid=video request failed: -1\n");
+                return -1;
+            }
+            if (!createSetupRequest(&controlRequest, controlStreamId)) {
+                freeMessage(&videoRequest);
+                closeSocket(videoSock);
+                closeSocket(controlSock);
+                Limelog("RTSP SETUP streamid=control request failed: -1\n");
+                return -1;
+            }
+
+            videoSend = sendRtspRequestTcp(videoSock, &videoRequest, &error);
+            if (videoSend > 0) {
+                controlSend = sendRtspRequestTcp(controlSock, &controlRequest, &controlError);
+            }
+
+            if (videoSend == 0) {
+                Limelog("Failed to send RTSP message: %d\n", error);
+            }
+            if (videoSend <= 0) {
+                Limelog("RTSP SETUP streamid=video request failed: %d\n", error);
+                status = error;
+                goto PairCleanup;
+            }
+
+            if (!receiveRtspResponseTcp(videoSock, &videoResponse, &error)) {
+                Limelog("RTSP SETUP streamid=video request failed: %d\n", error);
+                status = error;
+                goto PairCleanup;
+            }
+            closeSocket(videoSock);
+            videoSock = INVALID_SOCKET;
+
+            status = processVideoSetupResponse(&videoResponse);
+            freeMessage(&videoResponse);
+            if (status != 0) {
+                goto PairCleanup;
+            }
+
+            if (controlSend == 0) {
+                Limelog("Failed to send RTSP message: %d\n", controlError);
+            }
+            if (controlSend <= 0) {
+                Limelog("RTSP SETUP streamid=control request failed: %d\n", controlError);
+                status = controlError;
+                goto PairCleanup;
+            }
+
+            if (!receiveRtspResponseTcp(controlSock, &controlResponse, &controlError)) {
+                Limelog("RTSP SETUP streamid=control request failed: %d\n", controlError);
+                status = controlError;
+                goto PairCleanup;
+            }
+            closeSocket(controlSock);
+            controlSock = INVALID_SOCKET;
+
+            status = processControlSetupResponse(&controlResponse);
+            freeMessage(&controlResponse);
+
+        PairCleanup:
+            if (videoSock != INVALID_SOCKET) {
+                closeSocket(videoSock);
+            }
+            if (controlSock != INVALID_SOCKET) {
+                closeSocket(controlSock);
+            }
+            freeMessage(&videoRequest);
+            freeMessage(&controlRequest);
+            return status;
+        }
+    }
+
+    {
+        RTSP_MESSAGE response;
+        int error = -1;
+        int status;
+
+        if (!setupStream(&response, videoTarget, &error)) {
+            Limelog("RTSP SETUP streamid=video request failed: %d\n", error);
+            return error;
+        }
+
+        status = processVideoSetupResponse(&response);
+        freeMessage(&response);
+        if (status != 0) {
+            return status;
+        }
+    }
+
+    if (hasControl) {
+        RTSP_MESSAGE response;
+        int error = -1;
+        int status;
+
+        if (!setupStream(&response, controlStreamId, &error)) {
+            Limelog("RTSP SETUP streamid=control request failed: %d\n", error);
+            return error;
+        }
+
+        status = processControlSetupResponse(&response);
+        freeMessage(&response);
+        if (status != 0) {
+            return status;
+        }
+    }
+
+    return 0;
 }
 
 // Perform RTSP Handshake with the streaming server machine as part of the connection process
@@ -1469,102 +1744,9 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
         freeMessage(&response);
     }
 
-    {
-        RTSP_MESSAGE response;
-        int error = -1;
-        char* pingPayload;
-
-        if (!setupStream(&response,
-                         AppVersionQuad[0] >= 5 ? "streamid=video/0/0" : "streamid=video",
-                         &error)) {
-            Limelog("RTSP SETUP streamid=video request failed: %d\n", error);
-            ret = error;
-            goto Exit;
-        }
-
-        if (response.message.response.statusCode != 200) {
-            Limelog("RTSP SETUP streamid=video request failed: %d\n",
-                response.message.response.statusCode);
-            ret = response.message.response.statusCode;
-            freeMessage(&response); // §REVIEW-1103：已解析的回應在錯誤路徑也要釋放
-            goto Exit;
-        }
-
-        // Parse the Sunshine ping payload protocol extension if present
-        memset(&VideoPingPayload, 0, sizeof(VideoPingPayload));
-        pingPayload = getOptionContent(response.options, "X-SS-Ping-Payload");
-        if (pingPayload != NULL && strlen(pingPayload) == sizeof(VideoPingPayload.payload)) {
-            memcpy(VideoPingPayload.payload, pingPayload, sizeof(VideoPingPayload.payload));
-        }
-
-        // Parse the video port out of the RTSP SETUP response
-        LC_ASSERT(VideoPortNumber == 0);
-        if (!parseServerPortFromTransport(&response, &VideoPortNumber)) {
-            // Use the well known port if parsing fails
-            VideoPortNumber = 47998;
-
-            Limelog("Video port: %u (RTSP parsing failed)\n", VideoPortNumber);
-        }
-        else {
-            Limelog("Video port: %u\n", VideoPortNumber);
-        }
-        // VipleStream: caller-supplied override for local UDP proxies.
-        if (OverrideVideoPort != 0) {
-            Limelog("Video port override: %u -> %u\n", VideoPortNumber, OverrideVideoPort);
-            VideoPortNumber = OverrideVideoPort;
-        }
-
-        freeMessage(&response);
-    }
-
-    if (AppVersionQuad[0] >= 5) {
-        RTSP_MESSAGE response;
-        int error = -1;
-        char* connectData;
-
-        if (!setupStream(&response,
-                         controlStreamId,
-                         &error)) {
-            Limelog("RTSP SETUP streamid=control request failed: %d\n", error);
-            ret = error;
-            goto Exit;
-        }
-
-        if (response.message.response.statusCode != 200) {
-            Limelog("RTSP SETUP streamid=control request failed: %d\n",
-                response.message.response.statusCode);
-            ret = response.message.response.statusCode;
-            freeMessage(&response); // §REVIEW-1103：已解析的回應在錯誤路徑也要釋放
-            goto Exit;
-        }
-
-        // Parse the Sunshine control connect data extension if present
-        connectData = getOptionContent(response.options, "X-SS-Connect-Data");
-        if (connectData != NULL) {
-            ControlConnectData = (uint32_t)strtoul(connectData, NULL, 0);
-        }
-        else {
-            ControlConnectData = 0;
-        }
-
-        // Parse the control port out of the RTSP SETUP response
-        LC_ASSERT(ControlPortNumber == 0);
-        if (!parseServerPortFromTransport(&response, &ControlPortNumber)) {
-            // Use the well known port if parsing fails
-            ControlPortNumber = 47999;
-
-            Limelog("Control port: %u (RTSP parsing failed)\n", ControlPortNumber);
-        }
-        else {
-            Limelog("Control port: %u\n", ControlPortNumber);
-        }
-        // VipleStream: caller-supplied override for local UDP proxies.
-        if (OverrideControlPort != 0) {
-            Limelog("Control port override: %u -> %u\n", ControlPortNumber, OverrideControlPort);
-            ControlPortNumber = OverrideControlPort;
-        }
-
-        freeMessage(&response);
+    ret = performVideoAndControlSetups();
+    if (ret != 0) {
+        goto Exit;
     }
 
     {

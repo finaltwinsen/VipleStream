@@ -18,6 +18,14 @@
 // RTP packets use a 90 KHz presentation timestamp clock
 #define PTS_DIVISOR 90
 
+// §IDR-RETRY-OPEN：VideoDepacketizer.c 註冊的開場關鍵幀計時檢查（收包逾時與封包到達時各叫一次）。
+// 用函式指標而不是直接呼叫，讓只連 RtpVideoQueue.c 的模擬器／測試不用另外提供替身。
+// gotPacket＝這次是因為收到影像封包才叫的（false＝逾時）。
+static void (*g_openingPollHook)(bool gotPacket);
+void RtpvSetOpeningPollHook(void (*hook)(bool gotPacket)) {
+    g_openingPollHook = hook;
+}
+
 // §ABR-ADAPT ────────────────────────────────────────────────────────────────
 // 收齊的幀記在 queue->fb，VrSend 用 rtpvTakeFrameFeedback 取走。RTP 接收執行緒寫、VrSend 讀。
 // 進行中的累計（first／last／bytes／seen）只有接收執行緒碰，不加鎖；ring 與 dropped 才用 fbLock。
@@ -3011,6 +3019,9 @@ static void graceFlush(PRTP_VIDEO_QUEUE queue, bool recovered, const char* why) 
 }
 
 void RtpvPollGrace(PRTP_VIDEO_QUEUE queue) {
+    if (g_openingPollHook != NULL) {
+        g_openingPollHook(false);  // §IDR-RETRY-OPEN：沒有封包進來的逾時也要檢查開場的關鍵幀計時
+    }
     if (queue->deferredCount > 0 &&
             PltGetMicroseconds() - queue->deferredSinceUs >= RTPV_GRACE_MAX_US) {
         graceFlush(queue, false, "timeout");
@@ -3018,6 +3029,9 @@ void RtpvPollGrace(PRTP_VIDEO_QUEUE queue) {
 }
 
 int RtpvAddPacket(PRTP_VIDEO_QUEUE queue, PRTP_PACKET packet, int length, PRTPV_QUEUE_ENTRY packetEntry) {
+    if (g_openingPollHook != NULL) {
+        g_openingPollHook(true);  // §IDR-RETRY-OPEN：封包一直進來、還沒湊成完整幀時也要檢查
+    }
     // §VR-MULTILINK-HOLD：多連線走自己的等待邏輯（§K.17 還有延後中的封包時先讓它收尾）
     if (queue->deferredCount == 0) {
         if (queue->multiLink && queue->mlHoldMaxUs != 0) {
