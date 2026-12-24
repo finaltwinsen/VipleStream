@@ -4374,7 +4374,7 @@ client：
 - `stopped (no KMS capture source)`：偵測完擷取來源、確定不會用 KMS 時就結束，通常緊接在 `started` 後面。KMS 擷取的主機在執行期間不會有這行。
 - `stopped (server restart)` 與同一刻的 `is busy; not stopped`：log 檔那時已經關掉，只會出現在標準輸出（systemd 下看 `journalctl`），`sunshine.log` 沒有。
 - `getfb`：每張畫面問一次小行程的往返時間（含讀 framebuffer 與匯出）。KMS 擷取中每 60 秒一次；第一次與 p99 到 1000 微秒時是 info，其餘是 debug。
-- `lost`：`closed`＝小行程結束了，`timeout`＝顯示驅動 5 秒（開裝置 10 秒）沒有回應。不會自動重開，因為 server 已經沒有權限可以給它；要重新啟動 server。
+- `lost`：`closed`＝小行程結束了，`timeout`＝顯示驅動 5 秒（開裝置 10 秒）沒有回應。小行程不會自動重開，因為 server 已經沒有權限可以給它。正在進行的場次多半不受影響；下一次 `/launch` 時 server 會回 503（訊息說擷取正在重啟）、印一行 `[VIPLE-CAP] screen capture helper is gone and nothing is streaming; restarting the server`，約 1 秒後自己重啟。`/resume`（還有遊戲在跑）不會自己重啟。
   正在進行的場次接著會有 `screencasting with … instead` 或 `ending the stream` 其中一行。portal 只在以前同意過、授權有存下來時才會試，免得等人在主機前面回答。
 
 ## 2.1.28 第一批（2026-12-17）

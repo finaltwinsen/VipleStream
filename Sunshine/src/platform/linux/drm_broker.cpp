@@ -277,6 +277,7 @@ namespace platf::drm_broker {
     };
 
     std::atomic<state_e> g_state {state_e::direct};
+    std::atomic<bool> g_lost_after_start {false};
 
     /// 不解構：行程結束時別的執行緒可能還在擷取。socket 由核心關掉，小行程一樣看得到
     broker_t &broker() {
@@ -314,6 +315,7 @@ namespace platf::drm_broker {
 
     /// 呼叫端已經上鎖，通道剛失效
     void note_lost(broker_t &l) {
+      g_lost_after_start.store(true);
       g_state.store(state_e::lost);
       // 指定 capture = kms 時沒有別的來源可以換，用 fatal 讓網頁首頁也看得到
       BOOST_LOG((config::video.capture == "kms") ? fatal : error)
@@ -447,6 +449,10 @@ namespace platf::drm_broker {
     const bool gone = reap(l, 500ms);
     BOOST_LOG(info) << "[VIPLE-CAP] drm broker stopped ("sv << why << ')' << (gone ? ""sv : ", still exiting"sv);
   #endif
+  }
+
+  bool lost_after_start() {
+    return g_lost_after_start.load();
   }
 
   bool available() {

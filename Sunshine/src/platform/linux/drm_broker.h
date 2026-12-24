@@ -36,6 +36,9 @@ namespace platf::drm_broker {
   /// KMS 擷取還能不能用。小行程啟動失敗或遺失之後是 false；沒有 fork 過（沒有權限、FreeBSD）時是 true
   bool available();
 
+  /// 小行程啟動成功過、後來中途不見了（被殺、當掉、逾時）：重啟 server 就會好。一開始就啟動失敗不算
+  bool lost_after_start();
+
   /// 小行程在跑，需要權限的操作要交給它
   bool running();
 

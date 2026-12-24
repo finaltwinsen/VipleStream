@@ -71,6 +71,7 @@
 #include "nvhttp.h"
 #include "platform/common.h"
 #if defined(__linux__)
+  #include "platform/linux/drm_broker.h"  // §DRM-BROKER-RECOVER
   #include "platform/linux/vr_linux_hotspot.h"
 #endif
 #include "app_release_policy.h"
@@ -1554,7 +1555,24 @@ namespace nvhttp {
    *        client 會直接顯示這一句；錯誤碼維持 503（舊 client 相容）。
    *        判斷依據是 video::probe_encoders() 留下的失敗原因。
    */
-  static std::string probe_failure_status_message() {
+  static std::string probe_failure_status_message(bool launching = false) {
+#if defined(__linux__) && defined(SUNSHINE_BUILD_DRM)
+    // §DRM-BROKER-RECOVER：擷取小行程中途不見了，權限已經放掉、這個行程補不回來，只有重啟才會好。
+    // /launch 走到這裡時沒有場次也沒有遊戲在跑，回覆送出後自己重啟；/resume 有遊戲在跑，不可以重啟。
+    if (platf::drm_broker::lost_after_start()) {
+      if (!launching) {
+        return "Screen capture on the host stopped working. Restart VipleStream Server on the host, then try again.";
+      }
+      static std::atomic<bool> scheduled {false};
+      if (!scheduled.exchange(true)) {
+        BOOST_LOG(warning) << "[VIPLE-CAP] screen capture helper is gone and nothing is streaming; restarting the server"sv;
+        task_pool.pushDelayed([]() {
+          platf::restart();
+        }, 1s);
+      }
+      return "Screen capture on the host stopped working and is restarting. Try again in a few seconds.";
+    }
+#endif
     switch (video::last_probe_failure()) {
       case video::probe_failure_e::display:
         return "Host has no active display. Connect or power on a monitor (or a virtual display) on the host, then try again.";
@@ -3446,12 +3464,12 @@ namespace nvhttp {
         vr_scope.emplace();
         const auto shape = vr_shape_of(*vr_params, vr_render_pct);
         if (video::probe_encoders(1, &shape)) {
-          put_vr_error(tree, false, 503, VIPLE_VR_ERR_BUSY, probe_failure_status_message());
+          put_vr_error(tree, false, 503, VIPLE_VR_ERR_BUSY, probe_failure_status_message(true));
           return;
         }
       } else if (video::probe_encoders()) {
         tree.put("root.<xmlattr>.status_code", 503);
-        tree.put("root.<xmlattr>.status_message", probe_failure_status_message());
+        tree.put("root.<xmlattr>.status_message", probe_failure_status_message(true));
         tree.put("root.gamesession", 0);
 
         return;
