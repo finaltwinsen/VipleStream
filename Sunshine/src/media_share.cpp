@@ -445,9 +445,12 @@ namespace media_share {
 
     constexpr std::size_t k_list_cache_dirs = 16;
     constexpr std::size_t k_list_cache_entries = 65536;
+    constexpr std::size_t k_list_cache_min = 200;  // 小資料夾重列只要幾毫秒，不值得冒舊資料的險
+    constexpr std::int64_t k_list_cache_ttl_s = 30;
+    constexpr std::int64_t k_list_cache_quiet_s = 120;  // 有檔案剛變動過（下載、錄影中）就不存：大小要是即時的
 
     list_cache::cache_t<entry_t> &list_cache() {
-      static list_cache::cache_t<entry_t> cache {k_list_cache_dirs, k_list_cache_entries};
+      static list_cache::cache_t<entry_t> cache {k_list_cache_dirs, k_list_cache_entries, k_list_cache_ttl_s};
       return cache;
     }
   }  // namespace
@@ -472,13 +475,14 @@ namespace media_share {
     // key 帶目錄身分與修改時間，目錄被改動或換掉就失效；數量與項目數有上限。
     list_cache::key_t cache_key;
     const auto stamp = dir_stamp(*dh);
+    const auto steady_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (stamp.ok) {
       cache_key.path = to_utf8(dir);
       cache_key.id_a = stamp.id_a;
       cache_key.id_b = stamp.id_b;
       cache_key.time_a = stamp.time_a;
       cache_key.time_b = stamp.time_b;
-      if (auto cached = list_cache().get(cache_key)) {
+      if (auto cached = list_cache().get(cache_key, steady_s)) {
         *out = **cached;
         return true;
       }
@@ -549,8 +553,12 @@ namespace media_share {
     out->clear();
     out->insert(out->end(), dirs.begin(), dirs.end());
     out->insert(out->end(), files.begin(), files.end());
-    if (stamp.ok) {
-      list_cache().put(cache_key, *out);
+    const auto wall_s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    const bool quiet = std::none_of(files.begin(), files.end(), [&](const entry_t &e) {
+      return e.mtime > wall_s - k_list_cache_quiet_s;
+    });
+    if (stamp.ok && quiet && out->size() >= k_list_cache_min) {
+      list_cache().put(cache_key, *out, steady_s);
     }
     return true;
   }

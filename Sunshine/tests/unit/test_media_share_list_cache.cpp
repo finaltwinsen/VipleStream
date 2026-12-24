@@ -118,3 +118,14 @@ TEST(MediaShareListCacheTest, ReturnedEntriesAreImmutableAndClearResets) {
   EXPECT_EQ(cache.directories(), 0u);
   EXPECT_EQ(cache.entries(), 0u);
 }
+
+TEST(MediaShareListCacheTest, ExpiresAfterTtl) {
+  cache_t<std::string> cache(4, 100, 30);
+  const auto key = make_key("dir/a", 10, 1000);
+  cache.put(key, {"one"}, 100);
+  EXPECT_TRUE(cache.get(key, 100));
+  EXPECT_TRUE(cache.get(key, 129));
+  EXPECT_FALSE(cache.get(key, 130));
+  EXPECT_EQ(cache.entries(), 0u);
+  EXPECT_FALSE(cache.get(key, 101));
+}

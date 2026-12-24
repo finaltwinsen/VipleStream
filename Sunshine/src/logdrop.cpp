@@ -1880,8 +1880,9 @@ namespace logdrop {
     constexpr std::chrono::minutes kTriggerGap {10};
 
     std::atomic<bool> g_shutdown {false};
-    std::mutex g_shutdown_mu;
-    std::condition_variable g_shutdown_cv;
+    // 故意不解構：重試執行緒是 detach 的，行程從別的路徑結束時可能還在等，解構有人在等的條件變數會卡住
+    std::mutex &g_shutdown_mu = *new std::mutex;
+    std::condition_variable &g_shutdown_cv = *new std::condition_variable;
     std::atomic<bool> g_unclean {false};
 
     std::mutex g_id_mu;
