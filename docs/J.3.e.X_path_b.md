@@ -162,8 +162,7 @@ JSON 自身只給 shader hash 不夠.
 
 Path β 跟 m_TripleMode 共存時 ctor force m_RifeNativeMode = false. TRIPLE
 需要 2 次 RIFE inference (t=1/3 + t=2/3) 在 16.7ms server budget 內 = 每次
-需 < 8ms — 256×128 fits 但 stability 沒解前不 enable.  詳見 docs/TODO.md
-§J.3.e.X β.9.
+需 < 8ms — 256×128 fits 但 stability 沒解前不 enable.
 
 ### 平台限制
 

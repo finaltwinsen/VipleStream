@@ -7,7 +7,7 @@
 **目的：** 把 `moonlight-android/app/src/main/assets/shaders/` 下的 GLES 3.1
 FRUC pipeline 完整 port 到 Vulkan compute pipeline，跑進 §I.B 已建好的
 `VkBackend`（`moonlight-android/app/src/main/jni/moonlight-core/vk_backend.c`）。
-實作分 §I.C.2 → §I.C.7（見 `docs/TODO.md` 子計畫表）。
+實作分 §I.C.2 → §I.C.7。
 
 ---
 

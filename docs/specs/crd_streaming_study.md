@@ -251,7 +251,7 @@ flowchart LR
 #### INP-2　server 狀態低頻送到 client 統計浮層與 log
 - **做法**：server 每 250 ms～1 秒彙總一次：ABR 目標與套用碼率、壅塞等級、QP 平均與最大、FEC 比例、擷取等待／擷取／編碼 p50/p95、重複幀比例；擷取器與編碼器名稱只在變更時送。用新的 S2C 控制封包（比照 0x5510 §AUD-MON）或 0x5508 平面路徑的 TLV。client 統計浮層與 `[VIPLE-2D-PERF]` 各加一段。只顯示與記錄，不回授。
 - **適用**：三種情境都有用，用途是除錯與驗測。
-- **收益與量法**：驗測迴圈第 5 步不必再跨機 grep 對時；ABR 反應慢、收包報告送不過來的情況（`docs/TODO.md` L643，VR 的例子）client 端也看得到 server 的狀態；外部使用者的 logdrop 也帶 server 端資訊。量法：同一場比對浮層數值與 `sunshine.log` 同一個 10 秒窗；量上行成本（約 2 kbps）；舊 client 連新 server、新 client 連舊 server 與上游都不出錯。
+- **收益與量法**：驗測迴圈第 5 步不必再跨機 grep 對時；ABR 反應慢、收包報告送不過來的情況（VR 有這樣的例子）client 端也看得到 server 的狀態；外部使用者的 logdrop 也帶 server 端資訊。量法：同一場比對浮層數值與 `sunshine.log` 同一個 10 秒窗；量上行成本（約 2 kbps）；舊 client 連新 server、新 client 連舊 server 與上游都不出錯。
 - **成本**：中。
 - **風險**：不可塞進 short header（會破壞上游 wire 相容）；欄位要有長度或版本以便擴充；小螢幕與頭盔上浮層要能收合。
 - **關係**：不照抄 CRD 的「每幀、可靠通道、兩條佇列對齊」，240 fps 下沒必要，而且 CRD 一對不齊就整場停用。
@@ -263,7 +263,7 @@ flowchart LR
 #### ENC-1＋ENC-2　桌面靜止時降頻出幀，降之前先補畫質到收斂
 - **做法**：連續 0.5～1 秒沒有新影像（DDA 沒返回新畫面）時，把 `max_frametime` 從 `config.framerate` 降到低頻保活（≤1 秒一張）；一有新影像立刻回到原幀率。進入低頻前，繼續以滿幀率送重複幀直到 NVENC 回報的 `frameAvgQP` 不再下降（或到最大張數），拿不到 QP 的編碼器退回固定 N 張。
 - **適用**：桌面工作，特別是 120～244 Hz 桌面、筆電／手機／頭盔 client、弱線路。遊戲用訊號觸發等同不生效；VR 不適用（已有 10 fps REPEATED）。
-- **收益與量法**：每張重複幀至少一個補滿的資料封包加 `minRequiredFecPackets`（client 送 2，`SdpGenerator.c` L210）個 parity 封包，144 fps 推估約 5 Mbps【推，依封包大小估算，2D 沒實測過】；可對照的實測只有 VR：`docs/TODO.md` L700 記錄 144 fps、目標在 2 Mbps 下限時線上仍約 5.5 Mbps（VR 每張至少兩個資料封包）；降到 1 fps 約幾十 kbps，client 解碼與顯示次數少約百倍，靜止時也不再有 `enc_dup_late`（真畫面等重複幀編完）。**第一步零程式成本**：在實驗用 `sunshine.conf` 設 `minimum_fps_target=1`（注意它是全域設定，也會蓋掉 VR 的 10 fps 重編與 event-driven 來源的預設，`video.cpp` L2873–2875；實驗期間只跑 2D、測完還原），A/B 量線上碼率、`[VIPLE-ENC-DUP]`、client 功耗、靜止到第一次輸入的回應延遲；開關 30 次看有沒有 QUIC INACTIVE、IDR 風暴、ABR 或 FEC 誤調。另用 `frameAvgQP` log 量現行滿幀率下停下後多久收斂，決定 ENC-2 要不要另外處理。
+- **收益與量法**：每張重複幀至少一個補滿的資料封包加 `minRequiredFecPackets`（client 送 2，`SdpGenerator.c` L210）個 parity 封包，144 fps 推估約 5 Mbps【推，依封包大小估算，2D 沒實測過】；可對照的實測只有 VR：144 fps、目標在 2 Mbps 下限時線上仍約 5.5 Mbps（VR 每張至少兩個資料封包）；降到 1 fps 約幾十 kbps，client 解碼與顯示次數少約百倍，靜止時也不再有 `enc_dup_late`（真畫面等重複幀編完）。**第一步零程式成本**：在實驗用 `sunshine.conf` 設 `minimum_fps_target=1`（注意它是全域設定，也會蓋掉 VR 的 10 fps 重編與 event-driven 來源的預設，`video.cpp` L2873–2875；實驗期間只跑 2D、測完還原），A/B 量線上碼率、`[VIPLE-ENC-DUP]`、client 功耗、靜止到第一次輸入的回應延遲；開關 30 次看有沒有 QUIC INACTIVE、IDR 風暴、ABR 或 FEC 誤調。另用 `frameAvgQP` log 量現行滿幀率下停下後多久收斂，決定 ENC-2 要不要另外處理。
 - **成本**：小到中，只改 server `video.cpp`（client 中途改幀率（補幀開關）時已會重算 `max_frametime`，是中途改等待間隔的先例，L3359–3369），不改 wire。
 - **風險**：保活間隔不得碰到 QUIC 3 秒 stall 判斷；ABR／FEC 在沒流量時要凍結估計；client 補幀不能在相隔 1 秒的兩張之間內插；統計浮層的 fps 要標示 idle。兩項必須一起上，否則靜止後畫質會停在最後一張大變動幀的高 QP。
 - **關係**：CRD 的 top-off 在它自己的 GPU 編碼路徑上根本不生效（quantizer 寫死 0），所以不照抄它的單幀重編計時器，只取「收斂才停」的條件。我們要 IDR 時本來就不等影像（`video.cpp` L3412），所以不需要 CRD Linux 那種「從擷取端推 idle frame 讓關鍵幀請求被處理」的配套。
@@ -312,7 +312,7 @@ flowchart LR
 #### NET-4　開場碼率依同路徑上一場的收斂值起跳
 - **做法**：第一步不做探測封包，而是記住「同一 client、同一路徑型別」上一場收斂的碼率當起點，配合現有的快速下降。量完再決定要不要做真正的探測（填充 FEC 封包＋client 回報到達速率；VR 可用 FRAME_FEEDBACK 的收送比，2D 要先完成 NET-3）。
 - **適用**：外網、VPN、熱點開場；區網開場幾乎無收益。
-- **收益與量法**：`docs/TODO.md` L704 記錄 VR 經 VPN 時也從 75 Mbps 起步，頭 10 秒丟包 13～41%、20 秒內被砍到約 4 Mbps；2D 有沒有同樣的現象還沒量過。重複開場 10 次以上，比頭 10 秒丟包率、RFI／IDR 次數、收斂時間、主觀破圖；區網開場的起始碼率不可因此變低。
+- **收益與量法**：VR 經 VPN 時也從 75 Mbps 起步，頭 10 秒丟包 13～41%、20 秒內被砍到約 4 Mbps；2D 有沒有同樣的現象還沒量過。重複開場 10 次以上，比頭 10 秒丟包率、RFI／IDR 次數、收斂時間、主觀破圖；區網開場的起始碼率不可因此變低。
 - **成本**：低到中；需要路徑識別（與 NET-5 共用）。
 - **風險**：換了網路但路徑型別相同時，記住的值過時；多路徑要分路徑。
 - **關係**：週期 ALR 探測在我們固定幀率下沒有作用，**暫緩**到 ENC-1 落地後再談。
@@ -381,7 +381,7 @@ flowchart LR
 | CAP-4 本機隱私遮罩（WDA_EXCLUDEFROMCAPTURE） | 隱私功能，不在延遲主軸；「DXGI 看得穿」只有 CRD 註解，NVFBC 更不確定；topmost 視窗可能讓本機 DWM 改走合成、全螢幕遊戲退出獨佔；我們主要情境是 VDD 或實體螢幕關閉 | 有使用者明確需要「實體螢幕開著當遠端工作機」；先做 DDA／NVFBC 看不看得穿的小實驗 |
 | CAP-5 GNOME Mutter RecordVirtual＋libei＋GDM 遠端登入 | 能力補強、只限 GNOME；私有 D-Bus 介面會變；「任意 Hz」原始碼證實不了，「虛擬螢幕跨 session 保留」與原始碼相反（CRD 的是暫時的）；使用者層級服務與登入前串流互相矛盾 | Linux 無人值守需求變大，或 KMS 路徑的 DP 斷開成為主要抱怨；先用獨立小程式量 PipeWire 虛擬螢幕的節拍與 DMA-BUF 零複製 |
 | ENC-3 DDA dirty rect 轉成硬體編碼器 QP map | 這不是 CRD 的做法（CRD 是軟體編碼器的 active map，自己的 GPU 路徑不用）；NVENC CBR 下未變區塊本來就 skip；正 QP delta 會妨礙靜止區補畫質；會和 VR 注視點的 QP map 搶同一欄位 | ENC-1／ENC-2 做完後仍量到局部變動時文字明顯糊 |
-| NET-2 移植 LossBasedBweV2 的固有丟包估計 | 「隨機丟包不降碼」已由延遲啟發式＋§ABR-LOSSRATE-VERIFY 試驗撤銷涵蓋；我們回饋粒度不足以完整移植；碼率長期固定時會把擁塞丟包學成固有 | 先查 `docs/TODO.md` L373 外部報告的「遠端 VR 少量隨機丟包就把碼率砍到四分之一」的 log，確認是基線問題再升為實驗；2D 有沒有同樣現象另外確認 |
+| NET-2 移植 LossBasedBweV2 的固有丟包估計 | 「隨機丟包不降碼」已由延遲啟發式＋§ABR-LOSSRATE-VERIFY 試驗撤銷涵蓋；我們回饋粒度不足以完整移植；碼率長期固定時會把擁塞丟包學成固有 | 先查外部報告的「遠端 VR 少量隨機丟包就把碼率砍到四分之一」的 log，確認是基線問題再升為實驗；2D 有沒有同樣現象另外確認 |
 | ARC-1 擷取與注入拆到 session 綁定的子行程 | 要跨行程共享 D3D 貼圖（NT handle＋keyed mutex）才保得住零複製，成本高；Session 0 拿不到 user32 顯示 API；受益情境（桌面模式換 session）頻率很低 | ARC-3 自動 `/resume` 做完後，換 session 的斷線仍常被抱怨 |
 | ARC-4 平行嘗試路徑、先通先用、背景升級 | 這多半是 WebRTC ICE 的一般行為；非 QUIC 路徑沒有中途換對端的能力；收益只在外網打洞失敗的開場省幾秒，不影響延遲 | logdrop 顯示外網打洞失敗比例高時，先做低成本版本（打洞與中繼隧道同時開始、先好先用、不中途升級），升級交給 MP-QUIC |
 | INP-3 的本機輸入優先 | host 多半無人，收益小；CRD 自己的辨識也只是權宜：把所有 `hDevice == null` 的軟體注入都當成遠端（留了 TODO），等於本機的軟體輸入工具不會觸發。我們若照做，要另外確認 ViGEm、Steam Input、輸入法的注入不會被當成本機輸入而擋掉遠端 2 秒 | 有人在 host 前操作的使用情境成為需求 |

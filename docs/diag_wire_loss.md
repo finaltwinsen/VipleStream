@@ -5,8 +5,8 @@ host and client, **capture both endpoints with pktmon first** before
 tuning FEC %, SO_RCVBUF, NIC offload, or any other knob. If neither
 endpoint reports missing packets, the loss is downstream of the NIC
 (client OS UDP buffer / FEC reassembly / decoder back-pressure) and
-those knobs do nothing. (See [`TODO.md`](./TODO.md) §J HEVC 1440p120
-decoder-throughput cap for the worked example.)
+those knobs do nothing. (See the "Client decoder throughput" note below
+for the worked example.)
 
 `[VIPLE-NET] networkDropped` on the client is **not** packet loss — it's
 a frame-number gap counter that fires whether the cause is wire loss,
@@ -118,8 +118,7 @@ If both endpoints report 0 missing, the loss is at one of:
   RTP draining, partially-formed frames age out and you see frame gaps
   even with 0 packet loss. Look for `decodeMeanMs >> per-frame budget`
   (e.g. `> 8.3ms` for a 120 fps target).
-- **Client decoder throughput**: see [`TODO.md`](./TODO.md) §J HEVC
-  1440p120 decoder-throughput cap. SW HEVC 1440p caps ~50fps on most
+- **Client decoder throughput**: SW HEVC 1440p caps ~50fps on most
   mobile CPUs. The `[VIPLE-NET-WARN]` log line fires automatically when
   the verified cap combo is detected (SW HEVC + ≥1440p + ≥90fps).
 
