@@ -12,7 +12,9 @@
 #include <QTemporaryFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QEventLoop>
 #include <QProcess>
+#include <QTimer>
 #include <QSysInfo>
 #include <QSettings>
 #include <QDebug>
@@ -52,7 +54,8 @@ static const char* kUnrunnableVersionKey = "autoupdate/unrunnableVersion";
 # VipleStream Linux AppImage update probe.
 # Usage: probe.sh <new-appimage> <expected-version> [timeout-seconds]
 # Exit: 0 version matches; 20 libraries too old; 21 version mismatch;
-#       22 timeout; 23 cannot execute; 24 other failure; 64 bad arguments.
+#       22 timeout; 23 cannot execute; 24 other failure; 64 bad arguments;
+#       25 programs cannot run from this directory (noexec), so nothing was tested.
 set -u
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
@@ -74,6 +77,15 @@ esac
 if [ -L "$NEW" ] || [ ! -f "$NEW" ]; then
     echo "viplestream-update-probe: not a regular file: $NEW" >&2
     exit 24
+fi
+CANARY="$(dirname -- "$NEW")/viplestream_canary.$$"
+printf '#!/bin/sh\nexit 0\n' >"$CANARY" && chmod 700 "$CANARY"
+"$CANARY" >/dev/null 2>&1
+canary=$?
+rm -f -- "$CANARY"
+if [ "$canary" -ne 0 ]; then
+    echo "viplestream-update-probe: programs cannot run from the download directory" >&2
+    exit 25
 fi
 if [ ! -x "$NEW" ]; then
     echo "viplestream-update-probe: not executable: $NEW" >&2
@@ -1005,11 +1017,11 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
         QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
 
     // 下載檔由 QFile 建立，沒有執行位元；和後面換檔 helper 一樣先加執行權限。
+    // 不看 isExecutable()：暫存目錄掛成 noexec 時它也回 false，那種情況由腳本回 25。
     if (!QFile::setPermissions(m_DownloadPath,
             QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
             QFileDevice::ReadGroup | QFileDevice::ExeGroup |
-            QFileDevice::ReadOther | QFileDevice::ExeOther)
-            || !QFileInfo(m_DownloadPath).isExecutable()) {
+            QFileDevice::ReadOther | QFileDevice::ExeOther)) {
         QFile::remove(probePath);
         qWarning() << "[VIPLE-UPDATE] cannot make the new AppImage executable";
         *errorMessage = tr("The new version could not be executed on this system, so the update was not installed.");
@@ -1025,7 +1037,18 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
     bool processTimedOut = false;
     if (started) {
         // 腳本自己有 20 秒逾時（另加 2 秒 kill-after）；外層多等一點防 helper 本身卡住。
-        finished = proc.waitForFinished(30000);
+        // 沒有 FUSE 的系統要先解開整包，等待時照常更新畫面，但不收使用者輸入（避免重入）。
+        QEventLoop loop;
+        QTimer guard;
+        guard.setSingleShot(true);
+        connect(&proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &loop, &QEventLoop::quit);
+        connect(&guard, &QTimer::timeout, &loop, &QEventLoop::quit);
+        // 沒有 FUSE 時會跑兩次，各自最多 22 秒
+        guard.start(50000);
+        if (proc.state() != QProcess::NotRunning) {
+            loop.exec(QEventLoop::ExcludeUserInputEvents);
+        }
+        finished = proc.state() == QProcess::NotRunning;
         if (!finished) {
             processTimedOut = true;
             proc.kill();
@@ -1040,6 +1063,11 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
                         : proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : 24;
     const QString output = QString::fromLocal8Bit(proc.readAll());
     QFile::remove(probePath);
+    if (exitCode == 25) {
+        // 暫存目錄不准執行程式：測不了，不代表新版跑不起來，照原本的流程更新。
+        qInfo() << "[VIPLE-UPDATE] AppImage probe skipped: programs cannot run from the download directory";
+        return true;
+    }
 
     const UpdateAssetRules::AppImageProbeVerdict verdict =
         UpdateAssetRules::classifyAppImageProbe(exitCode, processTimedOut, output, m_Version);
