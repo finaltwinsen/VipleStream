@@ -1186,7 +1186,7 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
     但 `slower` 而且 `game` 超過 80% 的只算這一場，下一場重新觀察。
   - `[VIPLE-VR-CAP] gpu-priority auto: high kept why=confirmed game=<n>% stalls=… send p50/p95=… before=…; later sessions start high`：
     降了約兩分鐘停頓不見了、送出沒有變慢。一場最多一行。
-  - `[VIPLE-VR-GPU-STATE] uptime=<小時> nvlddmkm=<筆> last=<分鐘前|none> ids=<前三種 EventID|none>[ query-failed]`（§VR-GPU-STATE，Windows，2.1.198）：
+  - `[VIPLE-VR-GPU-STATE] uptime=<小時> nvlddmkm=<筆> last=<分鐘前|none> ids=<前三種 EventID|none>[ query-failed]`（§VR-GPU-STATE，Windows，2.1.199 起）：
     判定反覆停頓、要把 GPU 優先權從 realtime 降成 high 的那一刻，在背景查一次、每場最多一次，不卡擷取或編碼執行緒。`uptime`＝開機幾小時（一位小數）；
     `nvlddmkm`＝開機以來系統事件記錄裡 `nvlddmkm` 提供者或 `Display` 4101 的筆數（最多看 200 筆、2 秒，超過只算看到的）；
     `last`＝其中最後一筆距今幾分鐘（沒有＝`none`）；`ids`＝出現次數最多的前三種 EventID（由多到少，沒有＝`none`）。不印任何事件內文；

@@ -28,6 +28,7 @@ namespace platf::gpu_state {
   namespace {
     using evt_query_fn = EVT_HANDLE(WINAPI *)(EVT_HANDLE, LPCWSTR, LPCWSTR, DWORD);
     using evt_next_fn = BOOL(WINAPI *)(EVT_HANDLE, DWORD, EVT_HANDLE *, DWORD, DWORD, PDWORD);
+    using evt_context_fn = EVT_HANDLE(WINAPI *)(DWORD, LPCWSTR *, DWORD);
     using evt_render_fn = BOOL(WINAPI *)(EVT_HANDLE, EVT_HANDLE, DWORD, DWORD, PVOID, PDWORD, PDWORD);
     using evt_close_fn = BOOL(WINAPI *)(EVT_HANDLE);
 
@@ -52,16 +53,18 @@ namespace platf::gpu_state {
       }
       evt_query_fn query = nullptr;
       evt_next_fn next = nullptr;
+      evt_context_fn create_context = nullptr;
       evt_render_fn render = nullptr;
       evt_close_fn close_evt = nullptr;
       load_sym(lib, "EvtQuery", query);
       load_sym(lib, "EvtNext", next);
+      load_sym(lib, "EvtCreateRenderContext", create_context);
       load_sym(lib, "EvtRender", render);
       load_sym(lib, "EvtClose", close_evt);
       const auto free_lib = [&] {
         FreeLibrary(lib);
       };
-      if (!query || !next || !render || !close_evt) {
+      if (!query || !next || !create_context || !render || !close_evt) {
         free_lib();
         return out;
       }
@@ -88,6 +91,13 @@ namespace platf::gpu_state {
 
       EVT_HANDLE hq = query(nullptr, L"System", xpath.c_str(), EvtQueryChannelPath | EvtQueryReverseDirection);
       if (!hq) {
+        free_lib();
+        return out;
+      }
+      // EvtRenderEventValues 一定要有 context（只有 XML 與書籤可以傳空的），不然每一筆都讀不到
+      const EVT_HANDLE context = create_context(0, nullptr, EvtRenderContextSystem);
+      if (!context) {
+        close_evt(hq);
         free_lib();
         return out;
       }
@@ -132,7 +142,7 @@ namespace platf::gpu_state {
           }
           DWORD used = 0;
           DWORD prop_count = 0;
-          render(nullptr, ev, EvtRenderEventValues, 0, nullptr, &used, &prop_count);
+          render(context, ev, EvtRenderEventValues, 0, nullptr, &used, &prop_count);
           if (used == 0) {
             if (ev) {
               close_evt(ev);
@@ -146,7 +156,7 @@ namespace platf::gpu_state {
           DWORD used2 = 0;
           DWORD prop_count2 = 0;
           const DWORD cap_bytes = static_cast<DWORD>(buf.size() * sizeof(EVT_VARIANT));
-          if (!render(nullptr, ev, EvtRenderEventValues, cap_bytes, buf.data(), &used2, &prop_count2) ||
+          if (!render(context, ev, EvtRenderEventValues, cap_bytes, buf.data(), &used2, &prop_count2) ||
               prop_count2 <= static_cast<DWORD>(EvtSystemTimeCreated)) {
             if (ev) {
               close_evt(ev);
@@ -191,6 +201,7 @@ namespace platf::gpu_state {
           }
         }
       }
+      close_evt(context);
       close_evt(hq);
       free_lib();
 
