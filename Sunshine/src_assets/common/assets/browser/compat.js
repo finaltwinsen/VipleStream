@@ -39,6 +39,7 @@
   var RTC_AWAY_MS = 1500; // 檢查隔了這麼久才跑一次＝剛才被瀏覽器暫停（切走分頁、關螢幕）
   var TICK_MS = 250;
   var TOUCH_DOT_MS = 200;
+  var PLAY_WAIT_MS = 1500; // 呼叫 play() 後還是暫停就當自動播放被擋
   var MOUSE_AFTER_TOUCH_MS = 800; // 觸控後瀏覽器補送的模擬滑鼠事件忽略這麼久
   var PAD_TAP_MS = 280;
   var PAD_TAP_DIST = 60;
@@ -138,6 +139,46 @@
     return 1 + Math.min(1.8, Math.max(0, speed - 3) * 0.09);
   }
   function padWheelStep(v) { return Math.abs(v) >= PAD_WHEEL_MIN ? Math.trunc(v) : 0; }
+  /** 電視／Android 遙控器的返回鍵：LG webOS 461、Samsung Tizen 10009、Android 4，以及舊瀏覽器的鍵名 */
+  function isBackKey(code, key) {
+    return code === 461 || code === 10009 || code === 4 || key === 'BrowserBack' || key === 'GoBack';
+  }
+  /** play() 被自動播放政策拒絕才顯示「點一下開始」；切換來源的 AbortError 不算 */
+  function playRefused(err) {
+    var name = err && err.name;
+    return name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError';
+  }
+  function tapStartText(lang) {
+    if (lang === 'zh-TW') return '點一下開始';
+    if (lang === 'zh-CN') return '点一下开始';
+    return 'Tap to start';
+  }
+  function fullscreenElement(doc) {
+    return (doc && (doc.fullscreenElement || doc.mozFullScreenElement || doc.webkitFullscreenElement || doc.webkitCurrentFullScreenElement || doc.msFullscreenElement)) || null;
+  }
+  function fullscreenRequest(el) {
+    if (!el) return null;
+    var fn = el.requestFullscreen || el.mozRequestFullScreen || el.webkitRequestFullscreen || el.webkitRequestFullScreen || el.msRequestFullscreen;
+    return fn ? fn.call(el) : null;
+  }
+  function fullscreenExit(doc) {
+    if (!doc) return null;
+    var fn = doc.exitFullscreen || doc.mozCancelFullScreen || doc.webkitExitFullscreen || doc.webkitCancelFullScreen || doc.msExitFullscreen;
+    return fn ? fn.call(doc) : null;
+  }
+  function pointerLockElement(doc) {
+    return (doc && (doc.pointerLockElement || doc.mozPointerLockElement || doc.webkitPointerLockElement)) || null;
+  }
+  function pointerLockRequest(el) {
+    if (!el) return null;
+    var fn = el.requestPointerLock || el.mozRequestPointerLock || el.webkitRequestPointerLock;
+    return fn ? fn.call(el) : null;
+  }
+  function pointerLockExit(doc) {
+    if (!doc) return null;
+    var fn = doc.exitPointerLock || doc.mozExitPointerLock || doc.webkitExitPointerLock;
+    return fn ? fn.call(doc) : null;
+  }
   /**
    * 真的畫到螢幕上的張數；mozPaintedFrames 最準，沒有才退回 getVideoPlaybackQuality。
    * 有的電視把影片放在硬體圖層，mozPaintedFrames 一直是 0：解得出來就改看沒丟掉的張數，
@@ -416,18 +457,67 @@
     appsView();
   }
 
-  // 選單上用方向鍵移動（電視遙控器）
+  // 選單與串流工具列上用方向鍵、Enter、返回鍵切換焦點（電視遙控器）
+  function insideTools(el, box) {
+    while (el) {
+      if (el === box) return true;
+      el = el.parentNode;
+    }
+    return false;
+  }
   document.addEventListener('keydown', function (e) {
-    if (stream || !/^(37|38|39|40)$/.test(String(e.keyCode)) || (document.activeElement && document.activeElement.tagName === 'INPUT')) return;
+    var code = e.keyCode;
+    var active = document.activeElement;
+    if (active && active.tagName === 'INPUT') return;
+    if (stream && stream.tools && insideTools(active, stream.tools)) {
+      var buttons = [].slice.call(stream.tools.querySelectorAll('button'));
+      var at = buttons.indexOf(active);
+      if (isBackKey(code, e.key)) {
+        if (stream.finish) stream.finish();
+        e.preventDefault();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        return;
+      }
+      if (code === 27) {
+        if (stream.leaveTools) stream.leaveTools();
+        e.preventDefault();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        return;
+      }
+      if (code === 13 && active.click) {
+        e.preventDefault();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        active.click();
+        return;
+      }
+      if (!/^(37|38|39|40)$/.test(String(code)) || at < 0) return;
+      if (code === 40) {
+        if (stream.leaveTools) stream.leaveTools();
+      } else if (code === 37 || code === 38) {
+        buttons[(at + buttons.length - 1) % buttons.length].focus();
+      } else {
+        buttons[(at + 1) % buttons.length].focus();
+      }
+      e.preventDefault();
+      if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+      return;
+    }
+    if (stream) return;
+    if (code === 13 && active && (active.tagName === 'BUTTON' || active.tagName === 'A')) {
+      e.preventDefault();
+      if (active.click) active.click();
+      return;
+    }
+    if (!/^(37|38|39|40)$/.test(String(code))) return;
     var list = [].slice.call(root.querySelectorAll('button, a'));
-    var from = document.activeElement && document.activeElement !== document.body ? document.activeElement.getBoundingClientRect() : null;
+    var from = active && active !== document.body ? active.getBoundingClientRect() : null;
     if (!from) { if (list[0]) list[0].focus(); return; }
     var best = null;
     var score = Infinity;
-    var horizontal = e.keyCode === 37 || e.keyCode === 39;
-    var sign = e.keyCode === 37 || e.keyCode === 38 ? -1 : 1;
+    var horizontal = code === 37 || code === 39;
+    var sign = code === 37 || code === 38 ? -1 : 1;
     list.forEach(function (el) {
-      if (el === document.activeElement) return;
+      if (el === active) return;
       var r = el.getBoundingClientRect();
       var dx = (r.left + r.right - from.left - from.right) / 2;
       var dy = (r.top + r.bottom - from.top - from.bottom) / 2;
@@ -559,6 +649,7 @@
     this.lastStallAt = -1e9;
     this.lastStallKeyAt = -1e9;
     this.keyAskAt = -1e9;
+    this.playAt = 0;
   };
   /** 停掉並清空 MSE，但保留 timer：WebRTC 接上時用，之後退回 MSE 還可以用同一個 Player */
   Player.prototype.unload = function () {
@@ -725,6 +816,7 @@
   };
   /** 直播：播放位置一直跟在最新的後面一點點 */
   Player.prototype.chase = function () {
+    var self = this;
     var v = this.video;
     var b = v.buffered;
     if (!this.sb || !b.length) return;
@@ -768,8 +860,19 @@
     }
     this.lag = lag;
     if (v.paused) {
-      var p = v.play();
-      if (p && p.catch) p.catch(function () {});
+      try {
+        var p = v.play();
+        if (p && p.catch) p.catch(function (e) {
+          if (playRefused(e) && self.cb.playBlocked) self.cb.playBlocked();
+        });
+      } catch (e) {
+        if (playRefused(e) && self.cb.playBlocked) self.cb.playBlocked();
+      }
+      if (document.hidden) this.playAt = 0; // 背景分頁本來就會被暫停，回來再重新算
+      else if (!this.playAt) this.playAt = now();
+      else if (v.paused && now() - this.playAt >= PLAY_WAIT_MS && self.cb.playBlocked) self.cb.playBlocked();
+    } else {
+      this.playAt = 0;
     }
     // 斷線後舊的那一段還在畫面上，等到新的關鍵幀才算有畫面
     if (!this.started && !this.waitKey && v.readyState >= 2 && v.videoWidth) {
@@ -818,13 +921,15 @@
     this.resume();
   }
   Sound.prototype.resume = function () {
-    if (this.ctx && this.ctx.state === 'suspended') {
-      var p = this.ctx.resume();
-      if (p && p.catch) p.catch(function () {});
+    if (this.ctx && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+      try {
+        var p = this.ctx.resume();
+        if (p && p.catch) p.catch(function () {});
+      } catch (e) { /* 舊的 AudioContext 沒有 resume */ }
     }
   };
   Sound.prototype.packet = function (buf) {
-    if (!this.ctx || this.ctx.state !== 'running' || buf.byteLength <= 16) return;
+    if (!this.ctx || (this.ctx.state && this.ctx.state !== 'running') || buf.byteLength <= 16) return;
     this.wait.push(new Uint8Array(buf, 8));
     if (this.wait.length < 4) return;
     var list = this.wait;
@@ -846,7 +951,8 @@
     var s = this.ctx.createBufferSource();
     s.buffer = b;
     s.connect(this.ctx.destination);
-    s.start(this.at);
+    if (s.start) s.start(this.at);
+    else if (s.noteOn) s.noteOn(this.at);
     this.at += n / 48000;
   };
   Sound.prototype.close = function () {
@@ -922,7 +1028,7 @@
       if (self.mouseIgnored(e)) return;
       self.seen('mouse');
       if (!self.live) return;
-      if (document.pointerLockElement === surface) { rel.x += e.movementX; rel.y += e.movementY; return; }
+      if (pointerLockElement(document) === surface) { rel.x += e.movementX; rel.y += e.movementY; return; }
       move = self.point(0x11, e.clientX, e.clientY);
     });
     var press = function (e, down) {
@@ -930,7 +1036,7 @@
       e.preventDefault();
       surface.focus();
       flushMove();
-      if (document.pointerLockElement !== surface) send(self.point(0x11, e.clientX, e.clientY));
+      if (pointerLockElement(document) !== surface) send(self.point(0x11, e.clientX, e.clientY));
       var v = msg(3, 0x12);
       v.setUint8(1, e.button + 1);
       v.setUint8(2, down ? 1 : 0);
@@ -942,7 +1048,7 @@
       press(e, true);
     });
     on(window, 'mouseup', function (e) {
-      if (e.target !== surface && e.target !== self.video && document.pointerLockElement !== surface) return;
+      if (e.target !== surface && e.target !== self.video && pointerLockElement(document) !== surface) return;
       if (self.mouseIgnored(e)) return;
       self.seen('mouse');
       press(e, false);
@@ -963,7 +1069,11 @@
       if (typing(e)) return;
       self.seen('key');
       if (down && e.ctrlKey && e.altKey && e.shiftKey && (e.code === 'KeyQ' || e.keyCode === 81)) { e.preventDefault(); leave(); return; }
-      if (e.keyCode === 461 || e.keyCode === 10009) { if (down) leave(); return; } // 電視遙控器的「返回」
+      if (isBackKey(e.keyCode, e.key)) { // 電視／Android 遙控器的「返回」
+        e.preventDefault(); // 不讓瀏覽器自己再退一頁，那會直接離開串流
+        if (down && !e.repeat && (!self.hooks.back || !self.hooks.back())) leave();
+        return;
+      }
       var vk = keyVk(e);
       if (!self.live || !vk) return;
       if (e.target && e.target.tagName === 'BUTTON' && (vk === 13 || vk === 32)) return;
@@ -1310,13 +1420,12 @@
 
   var stream = null;
 
-  function full() { return document.fullscreenElement || document.mozFullScreenElement || document.webkitFullscreenElement; }
+  function full() { return fullscreenElement(document); }
   function toggleFull() {
-    var d = document;
-    var e = d.documentElement;
-    var p = full() ? (d.exitFullscreen || d.mozCancelFullScreen || d.webkitExitFullscreen).call(d)
-      : (e.requestFullscreen || e.mozRequestFullScreen || e.webkitRequestFullscreen).call(e);
-    if (p && p.catch) p.catch(function () {});
+    try {
+      var p = full() ? fullscreenExit(document) : fullscreenRequest(document.documentElement);
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) { /* 這個瀏覽器不讓全螢幕 */ }
   }
 
   function play(app, takeover) {
@@ -1355,6 +1464,14 @@
       touchBtn.setAttribute('aria-pressed', String(pad));
     };
     paintTouch();
+    var canFull = !!(document.documentElement.requestFullscreen || document.documentElement.mozRequestFullScreen
+      || document.documentElement.webkitRequestFullscreen || document.documentElement.webkitRequestFullScreen
+      || document.documentElement.msRequestFullscreen);
+    var canLock = !!(surface.requestPointerLock || surface.mozRequestPointerLock || surface.webkitRequestPointerLock);
+    var tapAccepted = false;
+    var tapBtn = button(tapStartText(LANG), 'primary', function () { startTapped(); });
+    var tapCover = h('div.cover', { role: 'dialog' }, [h('h2', null, app.title), tapBtn]);
+    tapCover.hidden = true;
     var tools = h('nav.tools', null, [
       button(t('tbLeave'), 'danger', function () { finish(); }),
       button(t('leaveQuit'), '', function () { finish('', true); }),
@@ -1363,10 +1480,16 @@
         if (textbar.hidden) surface.focus(); else field.focus();
       }),
       touchBtn,
-      surface.requestPointerLock ? button(t('tbMouse'), '', function () { surface.focus(); surface.requestPointerLock(); }) : null,
-      button(t('tbFull'), '', function () { toggleFull(); surface.focus(); }),
+      canLock ? button(t('tbMouse'), '', function () {
+        surface.focus();
+        try {
+          var p = pointerLockRequest(surface);
+          if (p && p.catch) p.catch(function () {});
+        } catch (e) { /* 這個瀏覽器不給鎖 */ }
+      }) : null,
+      canFull ? button(t('tbFull'), '', function () { toggleFull(); surface.focus(); }) : null,
     ]);
-    show(h('main.stream', null, [surface, textbar, tools, cover]));
+    show(h('main.stream', null, [surface, textbar, tools, cover, tapCover]));
     document.body.classList.add('streaming');
     surface.focus();
 
@@ -1435,7 +1558,42 @@
       sound.resume();
       tools.classList.remove('away');
       clearTimeout(toolsTimer);
-      toolsTimer = setTimeout(function () { tools.classList.add('away'); }, 3000);
+      toolsTimer = setTimeout(function () {
+        if (!insideTools(document.activeElement, tools)) tools.classList.add('away');
+      }, 3000);
+    }
+    function showTools() {
+      if (ended || !input || !input.live || !tapCover.hidden) return false; // 還沒出畫面或等使用者點一下：返回直接離開
+      wake();
+      var first = tools.querySelector('button');
+      if (!first) return false;
+      try { first.focus(); } catch (e) {}
+      return true;
+    }
+    function leaveTools() {
+      wake();
+      try { surface.focus(); } catch (e) {}
+    }
+    function showBlocked() {
+      if (ended || tapAccepted || !tapCover.hidden) return;
+      tapCover.hidden = false;
+      wake();
+      try { tapBtn.focus(); } catch (e) {}
+    }
+    function startTapped() {
+      if (ended) return;
+      tapAccepted = true;
+      tapCover.hidden = true;
+      sound.resume();
+      try {
+        var p = video.play();
+        if (p && p.catch) p.catch(function () {});
+      } catch (e) {}
+      try {
+        var q = rtcVideo.play();
+        if (q && q.catch) q.catch(function () {});
+      } catch (e2) {}
+      try { surface.focus(); } catch (e3) {}
     }
     function covered(text) {
       stage.textContent = text;
@@ -1462,10 +1620,12 @@
         startRtc();
       },
       broken: function () { finish(t('decodeFail')); },
+      playBlocked: function () { showBlocked(); },
     });
     var input = new Input(surface, video, function (b) { if (ws && ws.readyState === 1) ws.send(b); }, function () { finish(); }, {
       mode: function () { return settings.touch; },
       onInput: sawInput,
+      back: showTools,
     });
     surface.addEventListener('mousemove', wake);
     surface.addEventListener('mousedown', wake);
@@ -1515,19 +1675,19 @@
         });
         if (inb) rtc.stats = rtcStatFields(inb);
       };
+      var legacy = function () {
+        try {
+          pc.getStats(null, function (r) { handle(r); }, function () {});
+          return;
+        } catch (e1) { /* 換另一個簽名 */ }
+        try { pc.getStats(function (r) { handle(r); }); } catch (e2) { /* 不支援 */ }
+      };
       try {
         var p = pc.getStats();
-        if (p && typeof p.then === 'function') p.then(handle, function () {});
-        else if (p && typeof p === 'object') handle(p);
-        else if (p === undefined) {
-          try { pc.getStats(function (r) { handle(r); }); } catch (e2) { /* 不支援 */ }
-        }
-      } catch (e) {
-        try {
-          var q = pc.getStats(function (r) { handle(r); });
-          if (q && typeof q.then === 'function') q.then(handle, function () {});
-        } catch (e2) { /* 不支援 */ }
-      }
+        if (p && typeof p.then === 'function') { p.then(handle, function () {}); return; }
+        if (p && typeof p === 'object') { handle(p); return; }
+      } catch (e) { /* 需要回呼版 */ }
+      legacy();
     }
 
     function sendEmptyAnswer(why) {
@@ -1538,14 +1698,23 @@
 
     function addCandidate(pc, gen, c) {
       if (rtc.pc !== pc || gen !== rtc.gen) return;
+      var init = c;
+      if (window.RTCIceCandidate) {
+        try { init = new window.RTCIceCandidate(c); } catch (x) { init = c; }
+      }
       try {
-        var init = c;
-        if (window.RTCIceCandidate) {
-          try { init = new window.RTCIceCandidate(c); } catch (x) { init = c; }
-        }
         var p = pc.addIceCandidate(init);
         if (p && p.catch) p.catch(function () {});
-      } catch (e) { /* 候選不合就略過，再等其他候選 */ }
+        else if (p === undefined && pc.addIceCandidate.length >= 2) {
+          try { pc.addIceCandidate(init, function () {}, function () {}); } catch (x2) { /* 舊瀏覽器 */ }
+        }
+      } catch (e) {
+        // 舊的實作只收 (candidate, success, failure)：改用回呼版再送一次
+        try {
+          var q = pc.addIceCandidate(init, function () {}, function () {});
+          if (q && q.catch) q.catch(function () {});
+        } catch (e2) { /* 候選不合就略過，再等其他候選 */ }
+      }
     }
 
     function handleIce(m) {
@@ -1582,8 +1751,10 @@
       rtc.statsAt = 0;
       rtc.lastTime = rtcVideo.currentTime || 0;
       rtc.progressAt = now();
-      var p = rtcVideo.play();
-      if (p && p.catch) p.catch(function () {});
+      try {
+        var playRtc = rtcVideo.play();
+        if (playRtc && playRtc.catch) playRtc.catch(function (err) { if (playRefused(err) && rtc.active) showBlocked(); });
+      } catch (e3) { /* 還沒開始 */ }
       track.onended = function () { if (rtc.track === track) onRtcDead('track ended'); };
     }
 
@@ -1855,8 +2026,12 @@
         pollRtcStats(pc);
       }
       if (rtc.attached && rtcVideo.paused) {
-        var pr = rtcVideo.play();
-        if (pr && pr.catch) pr.catch(function () {});
+        try {
+          var pr = rtcVideo.play();
+          if (pr && pr.catch) pr.catch(function (err) { if (rtc.active && playRefused(err)) showBlocked(); });
+        } catch (e) {
+          if (rtc.active && playRefused(e)) showBlocked();
+        }
       }
       if (rtc.attached && !document.hidden) {
         if (rtcPictureMissing(true, at - rtc.attachAt, rtcPictures(rtcVideo, rtc.stats), rtc.good, RTC_NO_PICTURE_MS)) {
@@ -2105,7 +2280,7 @@
       closeRtc();
       player.close();
       sound.close();
-      if (document.exitPointerLock) document.exitPointerLock();
+      try { pointerLockExit(document); } catch (e) { /* 沒有鎖 */ }
       if (full()) toggleFull();
       document.body.classList.remove('streaming');
       if (!quiet) appsView(text);
@@ -2114,7 +2289,7 @@
     history.pushState({ stream: true }, '');
     window.addEventListener('popstate', onBack);
 
-    stream = { finish: finish, player: player, sound: sound, via: via, video: shown, rtc: rtc };
+    stream = { finish: finish, player: player, sound: sound, via: via, video: shown, rtc: rtc, tools: tools, leaveTools: leaveTools };
     window.vipleCompat = stream; // 只給測試看狀態
     var major = /(Firefox|Chrome|Version)\/(\d+)/.exec(navigator.userAgent) || ['', 'other', '0'];
     note('compat ' + major[1] + ' ' + major[2] + ' view=' + window.innerWidth + 'x' + window.innerHeight + ' ' + settings.h + 'p' + settings.fps + ' hz=' + hz + ' ask=' + streamFps);
@@ -2128,6 +2303,9 @@
     rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures, rtcAway: rtcAway,
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,
+    isBackKey: isBackKey, playRefused: playRefused, tapStartText: tapStartText,
+    fullscreenElement: fullscreenElement, fullscreenRequest: fullscreenRequest, fullscreenExit: fullscreenExit,
+    pointerLockElement: pointerLockElement, pointerLockRequest: pointerLockRequest, pointerLockExit: pointerLockExit,
   };
   loading();
   loadText(boot);

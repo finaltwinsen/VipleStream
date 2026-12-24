@@ -210,4 +210,57 @@ test('播放位置真的前進才算有畫面', () => {
   assert.equal(rules.rtcAdvancing(1, 1.01), true);
 });
 
+test('電視與 Android 遙控器的返回鍵，Escape 與其他按鍵不算', () => {
+  assert.equal(rules.isBackKey(461, ''), true, 'LG webOS');
+  assert.equal(rules.isBackKey(10009, ''), true, 'Samsung Tizen');
+  assert.equal(rules.isBackKey(4, ''), true, 'Android');
+  assert.equal(rules.isBackKey(0, 'BrowserBack'), true);
+  assert.equal(rules.isBackKey(0, 'GoBack'), true);
+  assert.equal(rules.isBackKey(27, 'Escape'), false);
+  assert.equal(rules.isBackKey(13, 'Enter'), false);
+  assert.equal(rules.isBackKey(37, 'ArrowLeft'), false);
+});
+
+test('自動播放被擋才顯示點一下開始，AbortError 不算', () => {
+  assert.equal(rules.playRefused({ name: 'NotAllowedError' }), true);
+  assert.equal(rules.playRefused({ name: 'PermissionDeniedError' }), true);
+  assert.equal(rules.playRefused({ name: 'SecurityError' }), true);
+  assert.equal(rules.playRefused({ name: 'AbortError' }), false);
+  assert.equal(rules.playRefused(null), false);
+  assert.equal(rules.playRefused({}), false);
+  assert.equal(rules.tapStartText('zh-TW'), '點一下開始');
+  assert.equal(rules.tapStartText('zh-CN'), '点一下开始');
+  assert.equal(rules.tapStartText('en'), 'Tap to start');
+  assert.equal(rules.tapStartText('ja'), 'Tap to start');
+});
+
+test('全螢幕與 Pointer Lock 有前綴退路，沒有 API 也不丟例外', () => {
+  const calls = [];
+  const doc = {
+    webkitFullscreenElement: {},
+    webkitExitFullscreen() { calls.push('exit'); },
+  };
+  assert.equal(rules.fullscreenElement(doc), doc.webkitFullscreenElement);
+  assert.equal(rules.fullscreenElement({}), null);
+  rules.fullscreenExit(doc);
+  assert.deepEqual(calls, ['exit']);
+  const oldEl = { webkitRequestFullScreen() { calls.push('request'); } };
+  rules.fullscreenRequest(oldEl);
+  assert.deepEqual(calls, ['exit', 'request']);
+  assert.equal(rules.fullscreenRequest({}), null);
+  assert.equal(rules.fullscreenExit({}), null);
+  assert.equal(rules.fullscreenElement(null), null);
+  assert.equal(rules.fullscreenRequest(null), null);
+  assert.equal(rules.fullscreenExit(null), null);
+  const lockDoc = { webkitPointerLockElement: 'surface' };
+  assert.equal(rules.pointerLockElement(lockDoc), 'surface');
+  assert.equal(rules.pointerLockElement({}), null);
+  const lockEl = { webkitRequestPointerLock() { calls.push('lock'); } };
+  rules.pointerLockRequest(lockEl);
+  rules.pointerLockExit({ webkitExitPointerLock() { calls.push('unlock'); } });
+  assert.deepEqual(calls.slice(-2), ['lock', 'unlock']);
+  assert.equal(rules.pointerLockRequest({}), null);
+  assert.equal(rules.pointerLockExit({}), null);
+});
+
 console.log(`compat logic: ${done} tests passed`);
