@@ -925,6 +925,10 @@ namespace stream {
       // 握 abrMutex：run_abr_aimd（ENet control 執行緒或 picoquic IO 執行緒）每輪更新，
       // abr_on_idr_request（同樣兩條執行緒）在收到 client 的 IDR 請求時讀寫。VR session 不碰。
       ::abr_cong::congestion_t abrCong;
+      // §DESK-LOSSRATE-TRIAL（2026-12-24）：2D 延遲沒升的重度掉包先分塞車或線路自己的隨機掉包（規則在 abr_congestion.h）。
+      // 握 abrMutex：run_abr_aimd 每輪更新。VR 完全不碰。
+      ::abr_cong::desk_loss_trial_t abrDeskLoss;
+      std::chrono::steady_clock::time_point abrDeskLossLogAt{};  // 「已知線路掉包、這次不降」log 限頻（握 abrMutex）
       // §PACE-2D：尾段遺失的判斷與自動分散送出（平面場次）。flatPace 與記 log 的時刻由 abrMutex 保護，flatPaceTx 給送影像的執行緒
       ::flat_pace::auto_t flatPace;
       ::flat_pace::shared_t flatPaceTx;
@@ -6207,8 +6211,39 @@ namespace stream {
     const bool rampMerging = !session->vr && abr_signals::read(abr_running_sessions()).rate_change_forces_idr;
 
     // §REVIEW-1224 P5-1：平面場次很輕微的隨機掉包當成沒有丟包——不降，也不擋回升；延遲的規則照常生效
+    const int deskExpected = abr_expected_packets(session, elapsedMs);
     const bool deskLightLoss = !session->vr && effectiveLoss > 0 && rttFresh && staleDrops == 0 && !quicCongested && !deskTrendOver &&
-                               ::abr_cong::desk_random_loss_light(effectiveLoss, abr_expected_packets(session, elapsedMs));
+                               ::abr_cong::desk_random_loss_light(effectiveLoss, deskExpected);
+
+    // §DESK-LOSSRATE-TRIAL：2D 延遲沒升的重度掉包先降一步觀察，降後比例沒下來就還原（規則在 abr_congestion.h）。
+    // 只有 2D、自動碼率、新鮮 RTT、沒有 server 丟包／QUIC 壅塞／趨勢過載／延遲降碼的輪次才進入；
+    // 舊 client（沒有 RTT）、瀏覽器（auto_adjust=false）、中繼（run_abr_aimd 已在上面返回）、VR 都不受影響。
+    ::abr_cong::desk_loss_trial_t::out_t deskLossOut;
+    if (!session->vr) {
+      ::abr_cong::desk_loss_context_t ctx;
+      ctx.is_vr = (bool) session->vr;
+      ctx.auto_adjust = session->video.autoAdjustBitrate;
+      ctx.relay = session->video.relayRate.active();
+      ctx.rtt_fresh = rttFresh;
+      ctx.no_server_drops = staleDrops == 0;
+      ctx.quic_congested = quicCongested;
+      ctx.trend_over = deskTrendOver;
+      ctx.delay_cut = congAction != ::abr_cong::action_e::none;
+      ::abr_cong::desk_loss_trial_t::in_t dl;
+      dl.context = ::abr_cong::desk_loss_context(ctx) && !localSatSrc && !localSatHold && elapsedMs > 0;
+      dl.heavy = ::abr_cong::desk_random_loss_heavy(effectiveLoss, elapsedMs, deskExpected);
+      dl.lost = effectiveLoss;
+      dl.expected = deskExpected;
+      dl.applied_kbps = applied;
+      dl.target_kbps = target;
+      dl.floor_kbps = minBr;
+      deskLossOut = session->video.abrDeskLoss.step(dl, abrNow);
+      if (deskLossOut.confirmed) {
+        BOOST_LOG(info) << "[VIPLE-ABR] random loss trial: " << std::format("{:.2f}", deskLossOut.pre_pct) << "% -> "
+                        << std::format("{:.2f}", deskLossOut.post_pct) << "% at " << applied
+                        << " kbps, congestion confirmed (keeping the cut; src=" << src << ')';
+      }
+    }
 
     if (fastBitrateChanged) {
       // §VR-ABR-FAST：本輪由反應式快速降碼率控制器主導 target
@@ -6224,6 +6259,26 @@ namespace stream {
       // 不降、也不累積零丟包回升（VR 的回升由控制器的 RAMP 決定）。fast-loss（LOSS 回報觸發、lossCount 傳 0）也不能當成
       // 乾淨視窗：否則斷訊尾聲連著幾則「剛好 2 幀」的 LOSS 會被 on_clean 數成乾淨，提前拉回斷訊前的碼率（審查）
       session->video.bitrateZeroLossStreak = 0;
+    } else if (!session->vr && deskLossOut.action == ::abr_cong::desk_loss_trial_t::action_e::restore) {
+      // §DESK-LOSSRATE-TRIAL：試驗期滿、掉包比例沒有顯著下降＝不是塞車，還原降前碼率（不再繼續砍）
+      const int before = applied;
+      target = deskLossOut.target_kbps;
+      session->video.bitrateZeroLossStreak = 0;
+      BOOST_LOG(info) << "[VIPLE-ABR] random loss trial: " << std::format("{:.2f}", deskLossOut.pre_pct) << "% -> "
+                      << std::format("{:.2f}", deskLossOut.post_pct) << "% at " << before
+                      << " kbps, not bitrate-related; restoring to " << target << " kbps (src=" << src << ')';
+    } else if (!session->vr && deskLossOut.action == ::abr_cong::desk_loss_trial_t::action_e::hold) {
+      // §DESK-LOSSRATE-TRIAL：已經確認是這條線自己的隨機掉包（延遲沒升、降了也沒少）——這次不降也不回升
+      target = ::nvenc_ff_ramp::loss_hold_target(rampMerging, false, applied, target);
+      session->video.bitrateZeroLossStreak = 0;
+      using namespace std::chrono_literals;
+      if (session->video.abrDeskLossLogAt.time_since_epoch().count() == 0 || abrNow - session->video.abrDeskLossLogAt >= 10s) {
+        session->video.abrDeskLossLogAt = abrNow;
+        const double pct = deskExpected > 0 ? 100.0 * (double) effectiveLoss / (double) deskExpected : 0.0;
+        BOOST_LOG(info) << "[VIPLE-ABR] random loss " << std::format("{:.2f}", pct) << "% (" << effectiveLoss << '/' << deskExpected
+                        << " in " << elapsedMs << " ms) at " << applied << " kbps: not cutting (the line's own loss, around "
+                        << std::format("{:.2f}", session->video.abrDeskLoss.known_pct()) << "%; no latency rise, trial cut did not lower it)";
+      }
     } else if (effectiveLoss > 0 && !deskLightLoss) {
       // 丟包：放棄回升累積（target 收斂回 applied），按嚴重度乘法削減
       float lossPerSec = effectiveLoss * 1000.0f / std::max<long long>(elapsedMs, 1);
@@ -6240,7 +6295,7 @@ namespace stream {
       // 沒有 RTT 樣本（QUIC-only）時照舊
       const bool deskRandomLoss = !session->vr && rttFresh && staleDrops == 0 && !quicCongested && !deskTrendOver;
       if (deskRandomLoss) {
-        const bool heavy = ::abr_cong::desk_random_loss_heavy(effectiveLoss, elapsedMs, abr_expected_packets(session, elapsedMs));
+        const bool heavy = ::abr_cong::desk_random_loss_heavy(effectiveLoss, elapsedMs, deskExpected);
         // §PACE-2D：分散送出開著、這個視窗掉的主要是尾段時，一張小一點就放得下：只降一小階，並記住掉的時候的碼率，
         // 之後慢慢放寬。照平常降 15%、1.5 秒後又爬 15% 的話，幾秒就回到剛才掉的地方，一直循環
         const bool tailLoss = heavy && session->video.flatPace.window_burst();

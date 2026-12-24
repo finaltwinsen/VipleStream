@@ -1127,3 +1127,166 @@ TEST(AbrCongestion, DeskLightRandomLossDoesNotBlockTheRampUp) {
   EXPECT_FALSE(ac::desk_random_loss_light(1, 0));
   EXPECT_FALSE(ac::desk_random_loss_light(1, ac::k_desk_random_min_expected - 1));
 }
+
+// §DESK-LOSSRATE-TRIAL（2026-12-24）：舊 client 沒有 RTT、瀏覽器、中繼、VR 都不進入這個判斷
+TEST(AbrDeskLossTrialContext, LegacyAndOtherPathsNeverEnter) {
+  ac::desk_loss_context_t c;
+  c.auto_adjust = true;
+  c.rtt_fresh = true;
+  c.no_server_drops = true;
+  EXPECT_TRUE(ac::desk_loss_context(c));
+  c.is_vr = true;
+  EXPECT_FALSE(ac::desk_loss_context(c));  // VR 有自己的控制器
+  c.is_vr = false;
+  c.auto_adjust = false;
+  EXPECT_FALSE(ac::desk_loss_context(c));  // 瀏覽器（set_browser_bitrate 決定碼率）
+  c.auto_adjust = true;
+  c.relay = true;
+  EXPECT_FALSE(ac::desk_loss_context(c));  // 中繼：relay_rate_feedback_locked 已返回
+  c.relay = false;
+  c.rtt_fresh = false;
+  EXPECT_FALSE(ac::desk_loss_context(c));  // 舊 client 沒有延遲資訊
+  c.rtt_fresh = true;
+  c.no_server_drops = false;
+  EXPECT_FALSE(ac::desk_loss_context(c));
+  c.no_server_drops = true;
+  c.quic_congested = true;
+  EXPECT_FALSE(ac::desk_loss_context(c));
+  c.quic_congested = false;
+  c.trend_over = true;
+  EXPECT_FALSE(ac::desk_loss_context(c));  // 延遲升高交給既有延遲規則
+  c.trend_over = false;
+  c.delay_cut = true;
+  EXPECT_FALSE(ac::desk_loss_context(c));
+}
+
+namespace {
+  ac::desk_loss_trial_t::in_t dl_in(bool context, bool heavy, int lost, int expected, int applied = 40000, int target = 40000) {
+    ac::desk_loss_trial_t::in_t i;
+    i.context = context;
+    i.heavy = heavy;
+    i.lost = lost;
+    i.expected = expected;
+    i.applied_kbps = applied;
+    i.target_kbps = target;
+    i.floor_kbps = 1500;
+    return i;
+  }
+}  // namespace
+
+// 固定 1% 隨機掉包：降一步、觀察 3 秒仍一樣 -> 還原，之後類似的掉包不再砍；掉包明顯變高才再試
+TEST(AbrDeskLossTrial, RandomLossIsRestoredAndThenHeld) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  auto o = t.step(dl_in(true, true, 45, 4500), t0);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  EXPECT_TRUE(o.started);
+  EXPECT_TRUE(t.observing());
+
+  // 每 500 ms 一樣約 1% 掉包：觀察期間照舊降（這一輪的 cut 由呼叫端套用），比例沒有跟著下來
+  for (int i = 1; i <= 5; ++i) {
+    o = t.step(dl_in(true, true, 36, 3600, 34000, 34000), t0 + i * 500ms);
+    EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  }
+  o = t.step(dl_in(true, true, 36, 3600, 28900, 28900), t0 + 3000ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::restore);
+  EXPECT_TRUE(o.reverted);
+  EXPECT_FALSE(o.confirmed);
+  EXPECT_EQ(o.target_kbps, 40000);
+  EXPECT_DOUBLE_EQ(o.pre_pct, 1.0);
+  EXPECT_DOUBLE_EQ(o.post_pct, 1.0);
+  EXPECT_TRUE(t.known());
+  EXPECT_DOUBLE_EQ(t.known_pct(), 1.0);
+
+  // 一樣 1% 的重度掉包（>30/s 且 ≥1%）不再降，也不回升
+  o = t.step(dl_in(true, true, 36, 3600, 40000, 40000), t0 + 3500ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::hold);
+  EXPECT_TRUE(o.known);
+  // 1% -> 3% 明顯變多：可能是新的短佇列塞車，再開一次試驗
+  o = t.step(dl_in(true, true, 108, 3600, 40000, 40000), t0 + 4000ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  EXPECT_TRUE(o.started);
+}
+
+// 短佇列塞車：降完比例顯著下降（例如 50% -> 7.5%）就確認塞車，保留降下來的碼率並交給既有規則
+TEST(AbrDeskLossTrial, LowerLossAfterCutConfirmsCongestion) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  auto o = t.step(dl_in(true, true, 2000, 4000), t0);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  for (int i = 1; i <= 5; ++i) {
+    o = t.step(dl_in(true, true, 300, 4000, 34000, 34000), t0 + i * 500ms);
+    EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  }
+  o = t.step(dl_in(true, true, 300, 4000, 28900, 28900), t0 + 3000ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  EXPECT_TRUE(o.confirmed);
+  EXPECT_FALSE(o.reverted);
+  EXPECT_GT(o.pre_pct, o.post_pct);
+  EXPECT_FALSE(t.observing());
+  EXPECT_FALSE(t.known());
+
+  // 確認後 10 秒內不重新開試驗（同一次塞車交給既有規則）
+  o = t.step(dl_in(true, true, 1000, 4000, 28900, 28900), t0 + 3500ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  EXPECT_FALSE(o.started);
+  // 超過冷卻才重新開始
+  o = t.step(dl_in(true, true, 1000, 4000, 28900, 28900), t0 + 13001ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  EXPECT_TRUE(o.started);
+}
+
+// 降後還是一直掉 ≥15%：當成很深的塞車（不還原），避免把塞車誤判成隨機掉包
+TEST(AbrDeskLossTrial, PersistentHeavyLossStaysAsCongestion) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  auto o = t.step(dl_in(true, true, 3000, 4000), t0);
+  ASSERT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  for (int i = 1; i <= 6; ++i) {
+    o = t.step(dl_in(true, true, 1600, 4000, 34000, 34000), t0 + i * 500ms);
+  }
+  ASSERT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  EXPECT_TRUE(o.confirmed);
+  EXPECT_FALSE(o.reverted);
+}
+
+// 沒有 context（延遲趨勢過載／樣本消失／舊 client／中繼／VR）時觀察中止，不還原也不動作；恢復後重新來
+TEST(AbrDeskLossTrial, NoContextCancelsObservationWithoutAction) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  auto o = t.step(dl_in(true, true, 45, 4500), t0);
+  ASSERT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  EXPECT_TRUE(t.observing());
+  o = t.step(dl_in(false, true, 45, 4500, 34000, 34000), t0 + 500ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  EXPECT_FALSE(o.started);
+  EXPECT_FALSE(o.reverted);
+  EXPECT_FALSE(o.confirmed);
+  EXPECT_FALSE(t.observing());
+  // 恢復 context 的重度掉包：重新開一次試驗
+  o = t.step(dl_in(true, true, 45, 4500, 34000, 34000), t0 + 1000ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  EXPECT_TRUE(o.started);
+}
+
+// 連續 10 輪零丟包後忘掉線路自己的基準（之後再遇到重度掉包會重新試驗）
+TEST(AbrDeskLossTrial, KnownBaselineClearsAfterQuietRounds) {
+  ac::desk_loss_trial_t t;
+  const auto t0 = ac::steady::time_point {} + 1h;
+  t.step(dl_in(true, true, 45, 4500), t0);
+  for (int i = 1; i <= 6; ++i) {
+    t.step(dl_in(true, true, 36, 3600, 34000, 34000), t0 + i * 500ms);
+  }
+  ASSERT_TRUE(t.known());
+  for (int i = 1; i <= 9; ++i) {
+    auto o = t.step(dl_in(true, false, 0, 3600, 40000, 40000), t0 + 3000ms + i * 500ms);
+    EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+    EXPECT_TRUE(t.known());
+  }
+  auto o = t.step(dl_in(true, false, 0, 3600, 40000, 40000), t0 + 3000ms + 10 * 500ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::pass);
+  EXPECT_FALSE(t.known());
+  o = t.step(dl_in(true, true, 45, 3600, 40000, 40000), t0 + 8200ms);
+  EXPECT_EQ(o.action, ac::desk_loss_trial_t::action_e::cut);
+  EXPECT_TRUE(o.started);
+}
