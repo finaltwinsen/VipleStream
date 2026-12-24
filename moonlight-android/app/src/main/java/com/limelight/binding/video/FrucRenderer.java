@@ -90,6 +90,9 @@ public class FrucRenderer {
     private int srvTimerZeros = 0;
     private boolean srvTimerBeginChecked = false;
     private boolean srvTimerRawLogged = false;
+    // 每幀查詢 timer query 狀態用；重用同一組陣列，不在繪製執行緒每幀配置。
+    private final int[] srvTimerAvail = new int[1];
+    private final int[] srvTimerResult = new int[1];
     private static final int GL_TIME_ELAPSED_EXT = 0x88BF;
     private static final int GL_QUERY_RESULT_AVAILABLE = 0x8867;
     private static final int GL_QUERY_RESULT = 0x8866;
@@ -121,7 +124,8 @@ public class FrucRenderer {
     private final FrucSrvTriple.ReturnSettle srvReturnSettle = new FrucSrvTriple.ReturnSettle();
     private int paceSourceFps = 0;                // ＞0＝主機還沒換到新幀率，節拍照這個舊幀率走
     private int srvHostRatio = 3;                  // 主機目前送目標幀率的幾分之一（3、2，或停補後的 1）
-    private FrucSrvTriple.WarpPlan srvPlan = new FrucSrvTriple.WarpPlan();
+    private final FrucSrvTriple.WarpPlan srvPlan = new FrucSrvTriple.WarpPlan();
+    private final FrucSrvTriple.PresentOrder presentOrder = new FrucSrvTriple.PresentOrder();
     private int srvTimerPasses = 1;                // timer query 那一筆對應的補幀張數
     private static final long UNMEASURED_READY_NS = 7_000_000L;  // 還沒量到補一張要多久之前的估計值
     private int presentStarved = 0;
@@ -834,8 +838,7 @@ public class FrucRenderer {
 
         // §FRUC-SRV-3X：呈現順序由 FrucSrvTriple.buildPresentOrder 決定（Android 只有內插模式：
         // 2x = Interp1 → Real；3x = Interp1 → Interp2 → Real）。每張間隔 vsyncPeriodNs（主機幀間隔 ÷ 倍率）。
-        final FrucSrvTriple.PresentOrder presentOrder =
-                FrucSrvTriple.buildPresentOrder(true, srvTripleThisFrame, false);
+        FrucSrvTriple.buildPresentOrder(true, srvTripleThisFrame, false, presentOrder);
         for (int i = firstSlot; i < presentOrder.count; i++) {
             final int tex;
             switch (presentOrder.order[i]) {
@@ -1207,7 +1210,7 @@ public class FrucRenderer {
     private void planSrvWarp(boolean effectiveTriple) {
         // Android 目前是內插模式（extrapolate=false、首幀在 frameCount<=1 已直接顯示）。
         final int repeatMode = srvLowConf ? FrucSrvTriple.MODE_REPEAT_PREVIOUS : 0;
-        srvPlan = FrucSrvTriple.buildWarpPlan(effectiveTriple, false, false, repeatMode);
+        FrucSrvTriple.buildWarpPlan(effectiveTriple, false, false, repeatMode, srvPlan);
         srvWarpMode = srvPlan.pass[0].mode;
     }
 
@@ -1439,7 +1442,7 @@ public class FrucRenderer {
         if (!srvTimerPending || srvTimerQuery == 0) {
             return;
         }
-        int[] avail = new int[1];
+        final int[] avail = srvTimerAvail;
         GLES30.glGetQueryObjectuiv(srvTimerQuery, GL_QUERY_RESULT_AVAILABLE, avail, 0);
         if (avail[0] == 0) {
             if (++srvTimerMisses > 90) {
@@ -1450,7 +1453,7 @@ public class FrucRenderer {
             return;
         }
         srvTimerMisses = 0;
-        int[] result = new int[1];
+        final int[] result = srvTimerResult;
         GLES30.glGetQueryObjectuiv(srvTimerQuery, GL_QUERY_RESULT, result, 0);
         srvTimerPending = false;
         final long rawTicks = result[0] & 0xFFFFFFFFL;

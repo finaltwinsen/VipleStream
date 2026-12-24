@@ -110,7 +110,15 @@ public final class FrucSrvTriple {
      */
     public static WarpPlan buildWarpPlan(boolean effectiveTriple, boolean extrapolate,
                                          boolean firstFrame, int repeatMode) {
-        WarpPlan plan = new WarpPlan();
+        return buildWarpPlan(effectiveTriple, extrapolate, firstFrame, repeatMode, new WarpPlan());
+    }
+
+    /**
+     * 同上前一組參數，但把結果填進呼叫端重複使用的 plan（每張真實畫面都呼叫，
+     * 避免在繪製執行緒上每幀配置 WarpPlan 與它的 WarpPass）。
+     */
+    public static WarpPlan buildWarpPlan(boolean effectiveTriple, boolean extrapolate,
+                                         boolean firstFrame, int repeatMode, WarpPlan plan) {
         final boolean firstInterpDirect = firstFrame && !extrapolate;
         final int mode = (repeatMode != 0)
                 ? repeatMode
@@ -126,6 +134,9 @@ public final class FrucSrvTriple {
             plan.count = 1;
             plan.pass[0].t = firstInterpDirect ? 0.0f : 0.5f;
             plan.pass[0].mode = mode;
+            // 清掉上一張三倍計畫留在第二格的數值，保持重用前後內容一致。
+            plan.pass[1].t = 0.5f;
+            plan.pass[1].mode = MODE_INTERP;
         }
         return plan;
     }
@@ -150,10 +161,19 @@ public final class FrucSrvTriple {
      */
     public static PresentOrder buildPresentOrder(boolean dualPresent, boolean triplePresent,
                                                  boolean extrapolate) {
-        PresentOrder ord = new PresentOrder();
+        return buildPresentOrder(dualPresent, triplePresent, extrapolate, new PresentOrder());
+    }
+
+    /**
+     * 同上，把結果填進呼叫端重複使用的 ord（每張真實畫面都呼叫，不每幀配置 PresentOrder）。
+     */
+    public static PresentOrder buildPresentOrder(boolean dualPresent, boolean triplePresent,
+                                                 boolean extrapolate, PresentOrder ord) {
         if (!dualPresent) {
             ord.count = 1;
             ord.order[0] = PresentSlot.Real;
+            ord.order[1] = PresentSlot.Real;
+            ord.order[2] = PresentSlot.Real;
             return ord;
         }
         if (triplePresent) {
@@ -177,6 +197,7 @@ public final class FrucSrvTriple {
             ord.order[0] = PresentSlot.Interp1;
             ord.order[1] = PresentSlot.Real;
         }
+        ord.order[2] = PresentSlot.Real;
         return ord;
     }
 

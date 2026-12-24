@@ -77,12 +77,17 @@ public final class FlatMvWire {
         }
     }
 
-    /** findAndExtract 的輸出：cut＝AU 要截斷到的長度（起始碼位置），body 是已去防偽的 SEI 酬載（UUID 之後）。 */
+    /**
+     * findAndExtract 的輸出：cut＝AU 要截斷到的長度（起始碼位置），body 是已去防偽的 SEI 酬載（UUID 之後）。
+     * bodyBuf／leb 重複使用：每張畫面都新配置酬載與 LEB 暫存會在送幀路徑製造垃圾。
+     */
     public static final class Extract {
         public int cut = -1;
         public byte[] body;
         public int bodyOff;
         public int bodyLen;
+        private byte[] bodyBuf;
+        private final long[] leb = new long[2];
     }
 
     private FlatMvWire() {
@@ -163,9 +168,9 @@ public final class FlatMvWire {
             p += 1;
         }
 
-        // 去防偽 0x03：p..len 就是最後一個 NAL（我們的 SEI），不大，配置一份剛好夠用的緩衝。
+        // 去防偽 0x03：p..len 就是最後一個 NAL（我們的 SEI）。緩衝沿用 Extract 裡的，夠大就不再配置。
         final int tail = len - p;
-        final byte[] rbsp = new byte[tail];
+        final byte[] rbsp = ensureBodyBuffer(out, tail);
         int n = 0;
         int zeros = 0;
         for (int i = p; i < len; i++) {
@@ -237,16 +242,15 @@ public final class FlatMvWire {
             if (!hasSize) {
                 return;
             }
-            final long[] leb = new long[2];
-            if (!readLeb128(au, len, pos, leb) || leb[1] > (long) len - leb[0]) {
+            if (!readLeb128(au, len, pos, out.leb) || out.leb[1] > (long) len - out.leb[0]) {
                 return;
             }
-            pos = (int) leb[0];
+            pos = (int) out.leb[0];
             lastStart = start;
             lastHdr = hdr;
             lastPayload = pos;
-            lastSize = leb[1];
-            pos += (int) leb[1];
+            lastSize = out.leb[1];
+            pos += (int) out.leb[1];
         }
         if (pos != len || lastHdr != AV1_OBU_PADDING_HDR || lastSize < UUID.length + HEADER_SIZE) {
             return;
@@ -257,12 +261,19 @@ public final class FlatMvWire {
             }
         }
         final int bodyLen = (int) lastSize - UUID.length;
-        final byte[] body = new byte[bodyLen];
+        final byte[] body = ensureBodyBuffer(out, bodyLen);
         System.arraycopy(au, lastPayload + UUID.length, body, 0, bodyLen);
         out.cut = lastStart;
         out.body = body;
         out.bodyOff = 0;
         out.bodyLen = bodyLen;
+    }
+
+    private static byte[] ensureBodyBuffer(Extract out, int size) {
+        if (out.bodyBuf == null || out.bodyBuf.length < size) {
+            out.bodyBuf = new byte[size];
+        }
+        return out.bodyBuf;
     }
 
     /** leb[0]＝讀完之後的位置，leb[1]＝數值。AV1 的 leb128 最多 32-bit。 */

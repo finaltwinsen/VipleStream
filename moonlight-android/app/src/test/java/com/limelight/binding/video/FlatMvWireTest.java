@@ -260,6 +260,34 @@ public class FlatMvWireTest {
         return o.toByteArray();
     }
 
+    /** 同一個 Extract 重複使用酬載緩衝，不在每張畫面上配置新的 byte[]。 */
+    @Test
+    public void extractReusesItsBodyBuffer() {
+        byte[] body = new byte[FlatMvWire.HEADER_SIZE];
+        byte[] au = hevcSeiAu(FlatMvWire.UUID, body);
+        FlatMvWire.Extract ex = new FlatMvWire.Extract();
+        FlatMvWire.findAndExtract(au, au.length, 1, ex);
+        Assert.assertEquals(FlatMvWire.HEADER_SIZE, ex.bodyLen);
+        Assert.assertNotNull(ex.body);
+        final byte[] first = ex.body;
+
+        FlatMvWire.findAndExtract(au, au.length, 1, ex);
+        Assert.assertSame(first, ex.body);
+        Assert.assertEquals(FlatMvWire.HEADER_SIZE, ex.bodyLen);
+
+        byte[] largeBody = new byte[FlatMvWire.HEADER_SIZE + 300];
+        byte[] largeAu = hevcSeiAu(FlatMvWire.UUID, largeBody);
+        FlatMvWire.findAndExtract(largeAu, largeAu.length, 1, ex);
+        Assert.assertEquals(largeBody.length, ex.bodyLen);
+        Assert.assertNotNull(ex.body);
+        final byte[] grown = ex.body;
+        Assert.assertNotSame(first, grown);
+
+        FlatMvWire.findAndExtract(au, au.length, 1, ex);
+        Assert.assertSame(grown, ex.body);
+        Assert.assertEquals(FlatMvWire.HEADER_SIZE, ex.bodyLen);
+    }
+
     private static byte[] readAll(InputStream in) throws IOException {
         try {
             ByteArrayOutputStream out = new ByteArrayOutputStream();

@@ -13,8 +13,8 @@ import android.util.Log;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.util.ArrayDeque;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -35,12 +35,12 @@ final class FrucPresenter {
     private static final int EGL_CONTEXT_PRIORITY_HIGH_IMG = 0x3101;
 
     private static final class Item {
-        final int tex;
-        final long fence;
-        final long presentNs;
-        final boolean scheduled;
+        int tex;
+        long fence;
+        long presentNs;
+        boolean scheduled;
 
-        Item(int tex, long fence, long presentNs, boolean scheduled) {
+        void set(int tex, long fence, long presentNs, boolean scheduled) {
             this.tex = tex;
             this.fence = fence;
             this.presentNs = presentNs;
@@ -48,7 +48,7 @@ final class FrucPresenter {
         }
     }
 
-    private static final Item STOP = new Item(0, 0L, 0L, false);
+    private static final Item STOP = new Item();
     private static final float[] IDENTITY = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
     private final EGLDisplay display;
@@ -62,7 +62,11 @@ final class FrucPresenter {
     private final int fallbackW;
     private final int fallbackH;
 
-    private final LinkedBlockingQueue<Item> queue = new LinkedBlockingQueue<>();
+    // 用可重用的 Item 佇列：LinkedBlockingQueue 每送一張會配置 Item 與 linked node，補幀期間每幀送兩三張，
+    // 這裡改成 ArrayDeque＋wait/notify，處理完的 Item 放回 recycled，穩態不再配置。
+    private final Object queueLock = new Object();
+    private final ArrayDeque<Item> queue = new ArrayDeque<>();
+    private final ArrayDeque<Item> recycled = new ArrayDeque<>();
     private final CountDownLatch ready = new CountDownLatch(1);
     private final boolean highPriority;
     private final FrucLeadTuner leadTuner = new FrucLeadTuner();
@@ -149,14 +153,31 @@ final class FrucPresenter {
         pool.retain(tex);
         final long fence = GLES30.glFenceSync(GLES30.GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         GLES30.glFlush();
-        queue.add(new Item(tex, fence, presentNs, scheduled));
+        synchronized (queueLock) {
+            if (stopping) {
+                // stop() 已送出 STOP，消費者不會再取這一張；不要留下沒人刪的 fence。
+                GLES30.glDeleteSync(fence);
+                pool.release(tex);
+                return;
+            }
+            Item it = recycled.pollFirst();
+            if (it == null) {
+                it = new Item();
+            }
+            it.set(tex, fence, presentNs, scheduled);
+            queue.addLast(it);
+            queueLock.notifyAll();
+        }
     }
 
     /** @return false＝執行緒沒有在時限內結束 */
     boolean stop() {
         stopping = true;
         pool.close();
-        queue.add(STOP);
+        synchronized (queueLock) {
+            queue.addLast(STOP);
+            queueLock.notifyAll();
+        }
         boolean ended = true;
         if (thread != null) {
             try {
@@ -191,18 +212,28 @@ final class FrucPresenter {
         int behind = 0;
         long swapNs = 0;
         long swapMaxNs = 0;
+        boolean interrupted = false;
         while (true) {
             final Item it;
-            try {
-                it = queue.take();
-            } catch (InterruptedException e) {
-                break;
+            synchronized (queueLock) {
+                while (queue.isEmpty() && !interrupted) {
+                    try {
+                        queueLock.wait();
+                    } catch (InterruptedException e) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) {
+                    break;
+                }
+                it = queue.removeFirst();
             }
             if (it == STOP) {
                 break;
             }
             if (stopping) {
                 GLES30.glDeleteSync(it.fence);
+                recycleItem(it);
                 continue;
             }
             // 等 GPU 真的畫完才送出：系統不必再等，也才知道有沒有趕上排定的時間
@@ -230,6 +261,7 @@ final class FrucPresenter {
                 Log.w(TAG, "[VIPLE-FRUC-PRESENT] eglSwapBuffers failed (0x" + Integer.toHexString(EGL14.eglGetError()) + ")");
             }
             pool.release(it.tex);
+            recycleItem(it);
             final long now = System.nanoTime();
             presented++;
             swapNs += now - readyNs;
@@ -237,7 +269,7 @@ final class FrucPresenter {
             if (now - windowStart >= REPORT_NS) {
                 Log.i(TAG, String.format(java.util.Locale.US,
                         "[VIPLE-FRUC-PRESENT] 10s: presented=%d behind=%d swap_ms avg=%.2f max=%.2f queued=%d extra_lead_ms=%.1f",
-                        presented, behind, swapNs / 1_000_000.0 / presented, swapMaxNs / 1_000_000.0, queue.size(),
+                        presented, behind, swapNs / 1_000_000.0 / presented, swapMaxNs / 1_000_000.0, queueSize(),
                         leadTuner.extraNs() / 1_000_000.0));
                 windowStart = now;
                 presented = 0;
@@ -248,6 +280,18 @@ final class FrucPresenter {
         }
         EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
         EGL14.eglReleaseThread();
+    }
+
+    private void recycleItem(Item it) {
+        synchronized (queueLock) {
+            recycled.addLast(it);
+        }
+    }
+
+    private int queueSize() {
+        synchronized (queueLock) {
+            return queue.size();
+        }
     }
 
     private void draw(int tex) {

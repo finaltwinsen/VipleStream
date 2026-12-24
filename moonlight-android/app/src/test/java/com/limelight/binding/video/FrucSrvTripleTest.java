@@ -238,6 +238,43 @@ public class FrucSrvTripleTest {
         Assert.assertEquals(0, st.belowCount);
     }
 
+    /** 重用呼叫端物件時，每一種組合的內容都要跟原本 new 一份相同。 */
+    @Test
+    public void buildWarpPlanAndPresentOrderFillCallerObjects() {
+        final FrucSrvTriple.WarpPlan reuse = new FrucSrvTriple.WarpPlan();
+        final FrucSrvTriple.PresentOrder reuseOrder = new FrucSrvTriple.PresentOrder();
+        for (boolean triple : new boolean[] {false, true}) {
+            for (boolean extrap : new boolean[] {false, true}) {
+                for (boolean first : new boolean[] {false, true}) {
+                    for (int repeat : new int[] {0, FrucSrvTriple.MODE_REPEAT_PREVIOUS}) {
+                        FrucSrvTriple.WarpPlan fresh =
+                                FrucSrvTriple.buildWarpPlan(triple, extrap, first, repeat);
+                        Assert.assertSame(reuse, FrucSrvTriple.buildWarpPlan(triple, extrap, first, repeat, reuse));
+                        Assert.assertEquals(fresh.count, reuse.count);
+                        for (int i = 0; i < 2; i++) {
+                            Assert.assertEquals(fresh.pass[i].t, reuse.pass[i].t, EPS);
+                            Assert.assertEquals(fresh.pass[i].mode, reuse.pass[i].mode);
+                        }
+                    }
+                }
+            }
+        }
+        for (boolean dual : new boolean[] {false, true}) {
+            for (boolean triple : new boolean[] {false, true}) {
+                for (boolean extrap : new boolean[] {false, true}) {
+                    FrucSrvTriple.PresentOrder fresh =
+                            FrucSrvTriple.buildPresentOrder(dual, triple, extrap);
+                    Assert.assertSame(reuseOrder,
+                            FrucSrvTriple.buildPresentOrder(dual, triple, extrap, reuseOrder));
+                    Assert.assertEquals(fresh.count, reuseOrder.count);
+                    for (int i = 0; i < 3; i++) {
+                        Assert.assertEquals(fresh.order[i], reuseOrder.order[i]);
+                    }
+                }
+            }
+        }
+    }
+
     /** 升回三倍：主機還在送 60 fps 時照舊節拍，變成 40 fps 之後兩張就換；一直沒變也只等一秒。 */
     @Test
     public void returnSettleWaitsForHostRate() {
