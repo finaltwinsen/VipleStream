@@ -31,7 +31,9 @@
   #include <winsock2.h>  // 要在 Windows.h 之前：這個標頭也會被用到 asio 的檔案引入
   #include <Windows.h>
 #else
+  #include <fcntl.h>
   #include <sys/stat.h>
+  #include <unistd.h>
 #endif
 
 namespace vr::host_action {
@@ -940,21 +942,9 @@ namespace vr::host_action {
 
   // ── log 讀取 ──────────────────────────────────────────────────────────────────
 
-  /// 檔案的身分（換了一個檔案＝輪替）。POSIX 用 st_dev／st_ino；Windows 用 volume serial＋file index，
-  /// 拿不到時回 0（只靠「檔案變小」判斷輪替）
-  inline uint64_t file_identity(const std::filesystem::path &p) {
 #ifdef _WIN32
-    // 不跟著連結走：只拿來比「是不是同一個檔案」
-    HANDLE h = CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-      return 0;
-    }
-    BY_HANDLE_FILE_INFORMATION info {};
-    const BOOL ok = GetFileInformationByHandle(h, &info);
-    CloseHandle(h);
-    if (!ok) {
-      return 0;
-    }
+  /// 從已開啟檔案的中繼資料算出檔案身分；拿不到檔案索引時回 0
+  inline uint64_t file_identity_from_info(const BY_HANDLE_FILE_INFORMATION &info) {
     const uint64_t index = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | static_cast<uint64_t>(info.nFileIndexLow);
     if (index == 0) {
       return 0;  // 這個檔案系統不提供檔案索引：照舊只靠大小判斷
@@ -970,18 +960,42 @@ namespace vr::host_action {
     mix(info.dwVolumeSerialNumber);
     mix(index);
     return id == 0 ? 1 : id;
+  }
+#else
+  inline uint64_t file_identity_from_stat(const struct stat &st) {
+    return (static_cast<uint64_t>(st.st_dev) << 40) ^ static_cast<uint64_t>(st.st_ino);
+  }
+#endif
+
+  /// 檔案的身分（換了一個檔案＝輪替）。POSIX 用 st_dev／st_ino；Windows 用 volume serial＋file index，
+  /// 拿不到時回 0（只靠「檔案變小」判斷輪替）
+  inline uint64_t file_identity(const std::filesystem::path &p) {
+#ifdef _WIN32
+    // 不跟著連結走：只拿來比「是不是同一個檔案」
+    HANDLE h = CreateFileW(p.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+      return 0;
+    }
+    BY_HANDLE_FILE_INFORMATION info {};
+    const BOOL ok = GetFileInformationByHandle(h, &info);
+    CloseHandle(h);
+    if (!ok) {
+      return 0;
+    }
+    return file_identity_from_info(info);
 #else
     struct stat st {};
     if (::stat(p.c_str(), &st) != 0) {
       return 0;
     }
-    return (static_cast<uint64_t>(st.st_dev) << 40) ^ static_cast<uint64_t>(st.st_ino);
+    return file_identity_from_stat(st);
 #endif
   }
 
   /**
    * @brief 從 open_at_end() 那一刻的結尾開始，每次 poll() 回新寫入的完整行（沒有換行的尾巴留到下一次）。
-   *        檔案變小、或身分變了（Steam 啟動時把舊檔改名、開新檔）→ 從新檔開頭讀。檔案不存在時什麼都不回，出現後從頭讀。
+   *        檔案變小、或身分變了（Steam 啟動時把舊檔改名、開新檔）→ 從新檔開頭讀。檔案不存在時什麼都不回，
+   *        先前看過的檔短暫不見再出現算一次輪替，從頭讀。
    */
   class tail_reader_t {
   public:
@@ -995,14 +1009,51 @@ namespace vr::host_action {
       return path_;
     }
 
-    /// 記下目前的結尾（舊內容一律不讀）
+    /// 先開檔尾再讀目前狀態（同一個已開啟檔案）：中間才不會因為剛換檔而漏掉新檔開頭的行
     void open_at_end() {
-      std::error_code ec;
-      const auto sz = std::filesystem::file_size(path_, ec);
-      offset_ = ec ? 0 : static_cast<uint64_t>(sz);
-      ident_ = ec ? 0 : file_identity(path_);
+      offset_ = 0;
+      ident_ = 0;
       partial_.clear();
       opened_ = true;
+      seen_ = false;
+      missing_ = false;
+#ifdef _WIN32
+      HANDLE h = CreateFileW(path_.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      if (h == INVALID_HANDLE_VALUE) {
+        missing_ = true;
+        return;
+      }
+      LARGE_INTEGER zero {};
+      LARGE_INTEGER end {};
+      BY_HANDLE_FILE_INFORMATION info {};
+      const BOOL seek_ok = SetFilePointerEx(h, zero, &end, FILE_END);
+      const BOOL info_ok = seek_ok ? GetFileInformationByHandle(h, &info) : FALSE;
+      CloseHandle(h);
+      if (!info_ok || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        missing_ = true;
+        return;
+      }
+      offset_ = static_cast<uint64_t>(end.QuadPart);
+      ident_ = file_identity_from_info(info);
+      seen_ = true;
+#else
+      const int fd = ::open(path_.c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+      if (fd < 0) {
+        missing_ = true;
+        return;
+      }
+      struct stat st {};
+      const off_t end = ::lseek(fd, 0, SEEK_END);
+      const bool ok = end >= 0 && ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
+      ::close(fd);
+      if (!ok) {
+        missing_ = true;
+        return;
+      }
+      offset_ = static_cast<uint64_t>(end);
+      ident_ = file_identity_from_stat(st);
+      seen_ = true;
+#endif
     }
 
     /// 新寫入的完整行（去掉行尾的 \r）；cap＝這一次最多讀多少位元組（其餘留到下一次）
@@ -1015,6 +1066,7 @@ namespace vr::host_action {
       const auto sz_raw = std::filesystem::file_size(path_, ec);
       if (ec) {
         // 不見了（輪替的瞬間）：等它再出現，從頭讀
+        missing_ = true;
         offset_ = 0;
         ident_ = 0;
         partial_.clear();
@@ -1022,7 +1074,10 @@ namespace vr::host_action {
       }
       const uint64_t sz = static_cast<uint64_t>(sz_raw);
       const uint64_t id = file_identity(path_);
-      if (sz < offset_ || (ident_ != 0 && id != 0 && id != ident_)) {
+      const bool reappeared = missing_ && seen_;
+      missing_ = false;
+      seen_ = true;
+      if (reappeared || sz < offset_ || (ident_ != 0 && id != 0 && id != ident_)) {
         ++rotations_;
         offset_ = 0;
         partial_.clear();
@@ -1074,5 +1129,7 @@ namespace vr::host_action {
     uint64_t rotations_ = 0;
     std::string partial_;
     bool opened_ = false;
+    bool seen_ = false;  ///< 看過檔案存在（用來分辨初次出現與短暫不見後再出現）
+    bool missing_ = false;  ///< 上一次 poll／open 時檔案不存在
   };
 }  // namespace vr::host_action

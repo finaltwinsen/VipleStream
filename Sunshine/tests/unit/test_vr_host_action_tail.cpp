@@ -111,3 +111,27 @@ TEST(HostActionTail, ReplaceWithLargerFileRotates) {
   EXPECT_EQ(lines[1], k_lines[1]);
   EXPECT_EQ(t.rotations(), 1u);
 }
+
+TEST(HostActionTail, MissingThenReappearsCountsOneRotation) {
+  tmp_file_t f;
+  f.write(std::string(k_lines[0]) + "\n");
+  tail_reader_t t(f.p);
+  t.open_at_end();
+  // 檔案短暫不見：下一次 poll 沒東西，仍要記得已經看過這個檔
+  fs::remove(f.p);
+  EXPECT_TRUE(t.poll().empty());
+  EXPECT_TRUE(t.poll().empty());
+  // 再出現（新檔）：算一次輪替，且從新檔開頭讀
+  f.write(std::string(k_lines[1]) + "\n" + k_lines[2] + "\n");
+  auto lines = t.poll();
+  ASSERT_EQ(lines.size(), 2u);
+  EXPECT_EQ(lines[0], k_lines[1]);
+  EXPECT_EQ(lines[1], k_lines[2]);
+  EXPECT_EQ(t.rotations(), 1u);
+  // 後續正常追加不算又一次輪替
+  f.append(std::string(k_lines[3]) + "\n");
+  lines = t.poll();
+  ASSERT_EQ(lines.size(), 1u);
+  EXPECT_EQ(lines[0], k_lines[3]);
+  EXPECT_EQ(t.rotations(), 1u);
+}
