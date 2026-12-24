@@ -1681,7 +1681,7 @@ namespace platf::flat_mv_vk {
         cell_log2 = flat_fruc_gpu::cell_for_input(half, cell_log2);
         est = flat_fruc_gpu::plan_estimate(half, want_w, want_h, cell_log2);
         // §FLAT-MV-HALFPEL：小尺寸（縮圖級）不跑半格；其餘依每秒成本閘門，預設開
-        halfpel_gate.reset(flat_mv_halfpel::geometry_ok(half, want_w, want_h));
+        halfpel_gate.resize(flat_mv_halfpel::geometry_ok(half, want_w, want_h));
         halfpel_frame = false;
         frame_step = flat_mv_halfpel::quant_step(half, false);
         if (half && !make_image(gpu, half_luma, est.w, est.h, VK_FORMAT_R32_SFLOAT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_TILING_OPTIMAL, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &why)) {
