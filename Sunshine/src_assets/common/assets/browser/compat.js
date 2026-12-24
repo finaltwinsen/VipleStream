@@ -96,6 +96,14 @@
     if (idleMs < LAG_STABLE_MS) return keep;
     return Math.max(LAG_MIN, Math.round((keep - LAG_STEP) * 1000) / 1000);
   }
+  /**
+   * 直連解出了幾張；不知道就 null（改看播放位置）。換過去之前那個 <video> 蓋在 MSE 底下，瀏覽器不會去畫它，
+   * 「畫到螢幕的張數」是 0 不代表沒有畫面
+   */
+  function rtcPictures(v, stats) {
+    if (stats && typeof stats.framesDecoded === 'number') return stats.framesDecoded;
+    return displayedFrames(v) || null;
+  }
   function rtcPictureMissing(attached, elapsedMs, painted, good, limitMs) {
     if (!attached || elapsedMs < limitMs) return false;
     if (typeof painted === 'number') return painted <= 0;
@@ -1814,8 +1822,7 @@
         if (pr && pr.catch) pr.catch(function () {});
       }
       if (rtc.attached && !document.hidden) {
-        var painted = displayedFrames(rtcVideo);
-        if (rtcPictureMissing(true, at - rtc.attachAt, painted, rtc.good, RTC_NO_PICTURE_MS)) {
+        if (rtcPictureMissing(true, at - rtc.attachAt, rtcPictures(rtcVideo, rtc.stats), rtc.good, RTC_NO_PICTURE_MS)) {
           if (rtc.active) { toWs('no picture', true); return; }
           rtc.refused = true;
           note('compat rtc no picture');
@@ -1825,8 +1832,7 @@
       }
       if (rtc.attached && !rtc.active) {
         var t = rtcVideo.currentTime;
-        var shownFrames = displayedFrames(rtcVideo);
-        if (!document.hidden && rtcVideo.videoWidth > 0 && rtcVideo.readyState >= 2 && (shownFrames === null || shownFrames > 0) && rtcAdvancing(rtc.prevTime, t)) rtc.good++;
+        if (!document.hidden && rtcVideo.videoWidth > 0 && rtcVideo.readyState >= 2 && rtcPictures(rtcVideo, rtc.stats) !== 0 && rtcAdvancing(rtc.prevTime, t)) rtc.good++;
         else rtc.good = 0;
         rtc.prevTime = t;
         if (rtc.good >= RTC_PROMOTE_TICKS) promoteRtc();
@@ -1979,7 +1985,7 @@
     }
 
     function sampleStats() {
-      var d = displayedFrames(shown);
+      var d = via === 'rtc' ? rtcPictures(shown, rtc.stats) : displayedFrames(shown);
       if (d !== null) {
         if (sampleShown === shown && sampleDisp !== null && d >= sampleDisp) reportDisp += d - sampleDisp;
         sampleDisp = d;
@@ -2082,7 +2088,7 @@
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, nextFps: nextFps, nextHeight: nextHeight,
     stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
-    rtcPictureMissing: rtcPictureMissing,
+    rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures,
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,
   };

@@ -61,7 +61,7 @@ add test_admission admission
 add test_rate_sim rate_control
 add test_host_client host_client codec_info util log
 add test_motion codec_info
-add test_ws ws_transport util
+add test_ws ws_transport rate_control util
 add test_pairing http_server http_rules admission auth host_client ws_transport input rate_control codec_info util log audio_convert
 add test_audio_convert audio_convert
 

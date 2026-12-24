@@ -122,6 +122,10 @@ test('WebRTC 接上三秒沒有畫面就退回', () => {
   assert.equal(rules.rtcPictureMissing(true, 3000, 1, 0, 3000), false);
   assert.equal(rules.rtcPictureMissing(true, 3000, null, 0, 3000), true, '量不到時看播放位置有沒有前進');
   assert.equal(rules.rtcPictureMissing(true, 3000, null, 2, 3000), false);
+  // 換過去之前被 MSE 的畫面蓋住，瀏覽器不畫它：張數 0 不能當成沒有畫面
+  assert.equal(rules.rtcPictures({ mozPaintedFrames: 0 }, {}), null);
+  assert.equal(rules.rtcPictures({ mozPaintedFrames: 0 }, { framesDecoded: 90 }), 90);
+  assert.equal(rules.rtcPictures({ mozPaintedFrames: 0 }, { framesDecoded: 0 }), 0, '真的一張都沒解出來');
 });
 
 test('觸控板：一指移動、輕點左鍵、兩指輕點右鍵、拖曳與門檻', () => {
