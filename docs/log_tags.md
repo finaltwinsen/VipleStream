@@ -5319,3 +5319,14 @@ client（Qt `SDL_Log`／Android logcat）：
   戴上頭盔或狀態回來才取消。既有 `[VIPLE-QUEST-P3] headset …` 只記事件、`[VIPLE-XR-IDLE]` 只記降速切換，
   兩行相距只有秒級且沒有毫秒差，這一行才是實際延遲。
 - 正常結束串流（STOPPING／使用者在 PC 上按離開）不當成頭盔離開；整場沒有拿下頭盔就沒有這一行。
+#### 音訊輸出開啟耗時（client，2.1.201 起；§AUDIO-OPEN-TIME）
+
+```
+[VIPLE-AUDIO-OPEN] audio output open ok=<0|1> context=<desktop|headset> tookMs=<N> (startMs=<A> endMs=<B> probeMs=<P>)
+```
+
+- 每場初始開啟音訊輸出（`arInit` 建 renderer／開裝置）印一次；`context=desktop` 是桌面視窗，
+  `headset` 是頭盔（PCVR／XR 桌面，看 `displayTarget`）。`ok=0` 是初始開不起來，之後照舊由
+  `[VIPLE-AUDIO-RETRY]` 與既有的 `Audio reinitialization took N ms` 記重試，不重複這一行。
+- `tookMs` 是 `createAudioRenderer` 內實際開裝置的時間，`startMs`／`endMs` 是 `SDL_GetTicks64()` 的前後時刻，
+  `probeMs` 是開場 `testAudio` 探測（可能試了兩次，相加）所花的毫秒。只記數字，不印音訊裝置或驅動名稱。

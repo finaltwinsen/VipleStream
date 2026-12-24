@@ -251,7 +251,7 @@ private:
 
     IAudioRenderer* createAudioRenderer(const POPUS_MULTISTREAM_CONFIGURATION opusConfig);
 
-    bool initializeAudioRenderer();
+    bool initializeAudioRenderer(bool logInitialOpen = false);
 
     bool testAudio(int audioConfiguration);
 
@@ -543,6 +543,9 @@ private:
     // §LOGFIX-1212：音訊裝置開啟失敗的退避狀態（1→5→30 秒，原因只印一次）
     AudioRetryPolicy::Backoff m_AudioRetryBackoff;
     Uint32 m_AudioRetryAt = 0;  // 0＝尚未排定下一次重試
+    // §AUDIO-OPEN-TIME：初始開啟只記一行；testAudio 的探測耗時累計在同一行
+    std::atomic<bool> m_AudioOpenLogged{false};
+    std::atomic<uint64_t> m_AudioProbeMs{0};
 
     Overlay::OverlayManager m_OverlayManager;
 

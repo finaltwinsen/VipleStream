@@ -7,6 +7,8 @@
 
 #include "renderers/sdl.h"
 
+#include "audioopen.h"  // §AUDIO-OPEN-TIME
+
 #include <Limelight.h>
 
 #include <cmath>
@@ -53,7 +55,7 @@ IAudioRenderer* Session::createAudioRenderer(const POPUS_MULTISTREAM_CONFIGURATI
     return nullptr;
 }
 
-bool Session::initializeAudioRenderer()
+bool Session::initializeAudioRenderer(bool logInitialOpen)
 {
     int error;
 
@@ -61,7 +63,21 @@ bool Session::initializeAudioRenderer()
     SDL_assert(m_AudioRenderer == nullptr);
     SDL_assert(m_OpusDecoder == nullptr);
 
+    const uint64_t openStartTicks = SDL_GetTicks64();
+    const uint64_t openStartUs = LiGetMicroseconds();
     m_AudioRenderer = createAudioRenderer(&m_OriginalAudioConfig);
+    const uint64_t openEndUs = LiGetMicroseconds();
+    // §AUDIO-OPEN-TIME：初始開啟一行（桌面／頭盔用 context 分辨，不含裝置名稱）；
+    // 失敗也記，重試的既有「Audio reinitialization took」行維持不動
+    if (logInitialOpen && !m_AudioOpenLogged.exchange(true, std::memory_order_acq_rel)) {
+        const bool headset = m_Preferences &&
+            (m_Preferences->displayTarget != StreamingPreferences::DT_WINDOW || m_Preferences->vrEmulate);
+        char line[256];
+        audioopen::formatLine(line, sizeof(line), headset, m_AudioRenderer != nullptr,
+                              (openEndUs >= openStartUs ? openEndUs - openStartUs : 0) / 1000ull,
+                              openStartTicks, SDL_GetTicks64(), m_AudioProbeMs.load(std::memory_order_relaxed));
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", line);
+    }
 
     // We may be unable to create an audio renderer right now
     if (m_AudioRenderer == nullptr) {
@@ -121,7 +137,12 @@ bool Session::testAudio(int audioConfiguration)
     opusConfig.samplesPerFrame = 240;
     opusConfig.channelCount = CHANNEL_COUNT_FROM_AUDIO_CONFIGURATION(audioConfiguration);
 
+    const uint64_t probeStartUs = LiGetMicroseconds();
     IAudioRenderer* audioRenderer = createAudioRenderer(&opusConfig);
+    const uint64_t probeEndUs = LiGetMicroseconds();
+    // §AUDIO-OPEN-TIME：探測開啟耗時併進初始開啟那一行（多次探測相加）
+    m_AudioProbeMs.fetch_add((probeEndUs >= probeStartUs ? probeEndUs - probeStartUs : 0) / 1000ull,
+                             std::memory_order_relaxed);
     if (audioRenderer == nullptr) {
         // §AUD-TEST-DIAG（12-03）：匿名 log 裡音訊裝置打不開時看不出是哪個裝置、錯在哪。印出 SDL 的錯誤字串
         // （WASAPI 失敗時含 HRESULT）、輸出裝置數與預設輸出裝置資訊。
@@ -178,7 +199,7 @@ int Session::arInit(int /* audioConfiguration */,
     SDL_memcpy(&s_ActiveSession->m_OriginalAudioConfig, opusConfig, sizeof(*opusConfig));
     // §REVIEW-1224 P5-5：不修——這裡同步開音訊裝置要 50～120 ms，看起來擋住開場，但麥克風移走之後解碼器已經比第一個影像
     // 封包早好，再提前沒有好處；而 m_AudioRenderer 是空的現在代表「開失敗、要重試」，改成背景開要多一種狀態
-    s_ActiveSession->initializeAudioRenderer();
+    s_ActiveSession->initializeAudioRenderer(true);
     return 0;
 }
 
