@@ -40,7 +40,7 @@
 extern "C" {
 #endif
 
-#define PICOQUIC_VERSION "1.1.49.0"
+#define PICOQUIC_VERSION "1.1.54.0"
 #define PICOQUIC_ERROR_CLASS 0x400
 #define PICOQUIC_ERROR_DUPLICATE (PICOQUIC_ERROR_CLASS + 1)
 #define PICOQUIC_ERROR_AEAD_CHECK (PICOQUIC_ERROR_CLASS + 3)
@@ -112,10 +112,15 @@ extern "C" {
 #define PICOQUIC_ERROR_PATH_LIMIT_EXCEEDED (PICOQUIC_ERROR_CLASS + 68)
 #define PICOQUIC_ERROR_REDIRECTED (PICOQUIC_ERROR_CLASS + 69) /* Not an error: the packet was captured by a proxy, no further processing needed */
 #define PICOQUIC_ERROR_PADDING_PACKET (PICOQUIC_ERROR_CLASS + 70)
-
+#define PICOQUIC_ERROR_PACKET_TOO_BIG (PICOQUIC_ERROR_CLASS + 71)
+#define PICOQUIC_ERROR_OFFSET_TOO_BIG (PICOQUIC_ERROR_CLASS + 72)
+#define PICOQUIC_NO_ERROR_SCONE_ADVICE (PICOQUIC_ERROR_CLASS + 73)
+#define PICOQUIC_ERROR_PATH_LAST_REMAINING (PICOQUIC_ERROR_CLASS + 74)
+#define PICOQUIC_ERROR_WRONG_SOURCE_ADDRESS (PICOQUIC_ERROR_CLASS + 75)
 /*
  * Protocol errors defined in the QUIC spec
  */
+#define PICOQUIC_TRANSPORT_NO_ERROR (0x0)
 #define PICOQUIC_TRANSPORT_INTERNAL_ERROR (0x1)
 #define PICOQUIC_TRANSPORT_SERVER_BUSY (0x2)
 #define PICOQUIC_TRANSPORT_FLOW_CONTROL_ERROR (0x3)
@@ -130,7 +135,8 @@ extern "C" {
 #define PICOQUIC_TRANSPORT_APPLICATION_ERROR (0xC)
 #define PICOQUIC_TRANSPORT_CRYPTO_BUFFER_EXCEEDED (0xD)
 #define PICOQUIC_TRANSPORT_KEY_UPDATE_ERROR (0xE)
-#define PICOQUIC_TRANSPORT_AEAD_LIMIT_REACHED (0xF) 
+#define PICOQUIC_TRANSPORT_AEAD_LIMIT_REACHED (0xF)
+#define PICOQUIC_TRANSPORT_NO_VIABLE_PATH (0x10)
 
 #define PICOQUIC_TRANSPORT_CRYPTO_ERROR(Alert) (((uint16_t)0x100) | ((uint16_t)((Alert)&0xFF)))
 #define PICOQUIC_TLS_ALERT_WRONG_ALPN (0x178)
@@ -204,6 +210,21 @@ typedef enum {
     picoquic_state_disconnected
 } picoquic_state_enum;
 
+/*
+* Nominal packet types. These are the packet types used internally by the
+* implementation. The wire encoding depends on the version.
+*/
+typedef enum {
+    picoquic_packet_error = 0,
+    picoquic_packet_version_negotiation,
+    picoquic_packet_initial,
+    picoquic_packet_retry,
+    picoquic_packet_handshake,
+    picoquic_packet_0rtt_protected,
+    picoquic_packet_1rtt_protected,
+    picoquic_packet_scone,
+    picoquic_packet_type_max
+} picoquic_packet_type_enum;
 
 /*
  * Transport parameters, as defined by the QUIC transport specification.
@@ -241,8 +262,10 @@ typedef uint64_t picoquic_tp_enum;
 #define picoquic_tp_enable_bdp_frame 0xebd9 /* per draft-kuhn-quic-0rtt-bdp-09 */
 #define picoquic_tp_initial_max_path_id 0x3e /* per draft quic multipath 20 */ 
 #define picoquic_tp_address_discovery 0x9f81a176 /* per draft-seemann-quic-address-discovery */
-#define picoquic_tp_reset_stream_at 0x17f7586d2cb571ull /* per draft-ietf-quic-reliable-stream-reset-07 */
+#define picoquic_tp_reset_stream_at_old 0x17f7586d2cb571ull /* per draft-ietf-quic-reliable-stream-reset-07 */
+#define picoquic_tp_reset_stream_at 0x1d /* per draft-ietf-quic-reliable-stream-reset-11 (and -10) */
 #define picoquic_tp_qmux_max_record_size 0x0571c59429cd0845ull /* per draft-ietf-quic-qmux-01 */
+#define picoquic_tp_is_scone_supported 0x219e
 
 /* Packet contexts */
 typedef enum {
@@ -251,7 +274,6 @@ typedef enum {
     picoquic_packet_context_initial = 2,
     picoquic_nb_packet_context = 3
 } picoquic_packet_context_enum;
-
 
 /* PMTUD 
  */
@@ -303,6 +325,54 @@ typedef struct st_picoquic_connection_id_t {
     uint8_t id_len;
 } picoquic_connection_id_t;
 
+/* Quic defines 4 epochs, which are used for managing the
+ * crypto contexts
+ */
+#define PICOQUIC_NUMBER_OF_EPOCHS 4
+#define PICOQUIC_NUMBER_OF_EPOCH_OFFSETS (PICOQUIC_NUMBER_OF_EPOCHS+1)
+
+typedef enum {
+    picoquic_epoch_initial = 0,
+    picoquic_epoch_0rtt = 1,
+    picoquic_epoch_handshake = 2,
+    picoquic_epoch_1rtt = 3
+} picoquic_epoch_enum;
+
+/* Packet header structure.
+ * This structure is used internally when parsing or
+ * formatting the header of a Quic packet.
+ * It is also used in some APIs, including logging APIs.
+ */
+
+typedef struct st_picoquic_packet_header_t {
+    picoquic_connection_id_t dest_cnx_id;
+    picoquic_connection_id_t srce_cnx_id;
+    uint32_t pn;
+    uint32_t vn;
+    size_t offset; /* offset to the first byte of the payload.*/
+    size_t pn_offset; /* offset to the first byte of the packet number */
+    picoquic_packet_type_enum ptype;
+    uint64_t pnmask;
+    uint64_t pn64;
+    size_t payload_length;
+    int version_index;
+    picoquic_epoch_enum epoch;
+    picoquic_packet_context_enum pc;
+
+    unsigned int key_phase : 1;
+    unsigned int spin : 1;
+    unsigned int has_spin_bit : 1;
+    unsigned int has_reserved_bit_set : 1;
+    unsigned int has_loss_bits : 1;
+    unsigned int loss_bit_Q : 1;
+    unsigned int loss_bit_L : 1;
+    unsigned int quic_bit_is_zero : 1;
+
+    size_t token_length;
+    const uint8_t* token_bytes;
+    size_t pl_val;
+    struct st_picoquic_local_cnxid_t* l_cid;
+} picoquic_packet_header;
 
 /* forward definition to avoid full dependency on picotls.h */
 typedef struct st_ptls_iovec_t ptls_iovec_t;
@@ -336,7 +406,7 @@ typedef enum {
     picoquic_callback_stateless_reset, /* Stateless reset received from peer. Stream=0, bytes=NULL, len=0 */
     picoquic_callback_close, /* Connection close. Stream=0, bytes=NULL, len=0 */
     picoquic_callback_application_close, /* Application closed by peer. Stream=0, bytes=NULL, len=0 */
-    picoquic_callback_stream_gap,  /* bytes=NULL, len = length-of-gap or 0 (if unknown) */
+    picoquic_callback_stream_gap,  /* Deprecated: picoquic never emits this callback, kept only so old code that switches on it still compiles */
     picoquic_callback_prepare_to_send, /* Ask application to send data in frame, see picoquic_provide_stream_data_buffer for details */
     picoquic_callback_almost_ready, /* Data can be sent, but the connection is not fully established */
     picoquic_callback_ready, /* Data can be sent and received, connection migration can be initiated */
@@ -355,7 +425,11 @@ typedef enum {
     picoquic_callback_path_quality_changed, /* Some path quality parameters have changed */
     picoquic_callback_path_address_observed, /* The peer has reported an address for the path */
     picoquic_callback_app_wakeup, /* wakeup timer set by application has expired */
-    picoquic_callback_next_path_allowed /* There are enough path_id and connection ID available for the next path */
+    picoquic_callback_next_path_allowed, /* There are enough path_id and connection ID available for the next path */
+    picoquic_callback_stream_released, /* Stream fully retired: bytes=NULL, len=0,
+                                       * stream_ctx = the app_stream_ctx the app set;
+                                       * picoquic will not call back with this stream_ctx again. */
+    picoquic_callback_scone_indication /* Received a scone indication of the long term incoming rate */
 } picoquic_call_back_event_t;
 
 typedef struct st_picoquic_tp_preferred_address_t {
@@ -382,8 +456,8 @@ typedef struct st_picoquic_tp_t {
     uint64_t initial_max_stream_data_bidi_remote;
     uint64_t initial_max_stream_data_uni;
     uint64_t initial_max_data;
-    uint64_t initial_max_stream_id_bidir;
-    uint64_t initial_max_stream_id_unidir;
+    uint64_t initial_max_streams_bidi;
+    uint64_t initial_max_streams_uni;
     uint64_t max_idle_timeout;
     uint32_t max_packet_size;
     uint32_t max_ack_delay; /* stored in in microseconds for convenience */
@@ -401,6 +475,7 @@ typedef struct st_picoquic_tp_t {
     uint64_t initial_max_path_id;
     int address_discovery_mode; /* 0=none, 1=provide only, 2=receive only, 3=both */
     int is_reset_stream_at_enabled; /* 1: enabled. 0: not there. (default) */
+    int is_scone_supported; /* 1: want to receive scone, default : 0 */
 } picoquic_tp_t;
 
 /*
@@ -661,11 +736,11 @@ picoquic_quic_t* picoquic_create(uint32_t max_nb_connections,
 
 void picoquic_free(picoquic_quic_t* quic);
 
-/* Preference for low memory options.
- * setting this flag instructs picoquic to chose implementations of algorithms 
- * that use less memory while maintaining reasonable performance. For example,
- * choose the openssl implementation of AES instead of the fusion implementation,
- * which is a bit faster but requires an additional 7KB of data per connection */
+/* Ticket keys protect TLS tickets and tokens. key[0] selects slot 0/1; last set is active. */
+int picoquic_set_ticket_key(picoquic_quic_t* quic,
+    const uint8_t* ticket_key, size_t ticket_key_length);
+
+/* Deprecated: picoquic no longer has low memory variants of its algorithms, so this call has no effect. */
 int picoquic_set_low_memory_mode(picoquic_quic_t* quic, int low_memory_mode);
 
 /* management of retry policy.
@@ -714,14 +789,28 @@ picoquic_tp_t const* picoquic_get_transport_parameters(picoquic_cnx_t* cnx, int 
 /* Set the TLS certificate chain(DER format) for the QUIC context. The context will take ownership over the certs pointer. */
 void picoquic_set_tls_certificate_chain(picoquic_quic_t* quic, ptls_iovec_t* certs, size_t count);
 
+/* Refresh the TLS certificate used by new server connections. */
+int picoquic_refresh_tls_certificate(picoquic_quic_t* quic,
+    char const* cert_file_name, char const* key_file_name);
+
 /* Set the TLS root certificates (DER format) for the QUIC context. The context will take ownership over the certs pointer.
  * The root certificates will be used to verify the certificate chain of the server and client (with client authentication activated).
  * Returns `0` on success, `-1` on error while loading X509 certificate or `-2` on error while adding a cert to the certificate store.
  */
 int picoquic_set_tls_root_certificates(picoquic_quic_t* quic, ptls_iovec_t* certs, size_t count);
 
-/* Tell the TLS stack to not attempt verifying certificates */
+/* Tell the TLS stack to not attempt verifying certificates.
+ * This is also the explicit opt-in to connect when a given root file failed to load. */
 void picoquic_set_null_verifier(picoquic_quic_t* quic);
+
+/* Set the policy applied when a client connection has no root certificate store to verify
+ * against. If a cert_root_file_name was given to picoquic_create but did not load,
+ * picoquic_start_client_cnx always refuses the connection, unless picoquic_set_null_verifier
+ * was called. If no root file was given, by default (is_strict = 0) verification is
+ * silently disabled (fail open), preserved for applications -- e.g. test setups -- that
+ * rely on it. With is_strict != 0, picoquic_start_client_cnx refuses the connection
+ * instead of proceeding unverified. */
+void picoquic_set_client_cert_verification_policy(picoquic_quic_t* quic, int is_strict);
 
 /* Set the TLS private key(DER format) for the QUIC context. The caller is responsible for cleaning up the pointer. */
 int picoquic_set_tls_key(picoquic_quic_t* quic, const uint8_t* data, size_t len);
@@ -738,6 +827,12 @@ void picoquic_set_use_exporter(picoquic_quic_t* quic, int use_exporter);
 
 /* Export keying material from the TLS connection using the given exporter label */
 int picoquic_export_secret(picoquic_cnx_t *cnx, const char *label, uint8_t *out, size_t outlen);
+
+/* By default, picoquic servers configured to support session resume in TLS 
+* also support 0RTT. This API allows application to disallow 0RTT by setting
+* accept_0rtt = 0. Applications may want to do that if they want isolation
+* from replay attacks possible with 0RTT. */
+void picoquic_set_accept_0rtt(picoquic_quic_t* quic, int accept_0rtt);
 
 /* By default, a quic context authorizes incoming connections if the certificate and
  * private key are provided, but if client authentication is required the client context
@@ -976,10 +1071,18 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  * the new path will come in addition to the set of existing paths; if not,
  * the new path when validated will replace the default path.
  * The "abandon path" should only be used if multipath is enabled, and if more than
- * one path is available -- otherwise, just close the connection. If the command
- * is accepted, the peer will be informed of the need to close the path, and the
- * path will be demoted after a short delay. 
- * 
+ * one path is still available for use -- otherwise, just close the connection, or
+ * probe a new path before abandoning this one. If the command is accepted, the
+ * peer will be informed of the need to close the path, and the path will be
+ * demoted after a short delay. Calling picoquic_abandon_path() on the last path
+ * that is not already marked for demotion returns PICOQUIC_ERROR_PATH_LAST_REMAINING
+ * instead of demoting it, since that would eventually leave the connection with no
+ * path to send on. A path that still waits for a connection ID from the peer cannot
+ * send, so it is not a remaining path for this test, and it can always be abandoned.
+ * It does count against the limit on the number of paths. The peer abandoning its
+ * last path is not affected by this check; it simply results in the connection
+ * being closed.
+ *
  * Like all user-level networking API, the "probe new path" API assumes that the
  * port numbers in the socket addresses structures are expressed in network order.
  * 
@@ -1014,7 +1117,13 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  *   PICOQUIC_ERROR_PATH_LIMIT_EXCEEDED: The application is trying to create more
  *   simultaneous paths than allowed. It will need to close one of the existing paths
  *   before creating a new one.
- * 
+ *
+ *   PICOQUIC_ERROR_PATH_LAST_REMAINING: returned by picoquic_abandon_path(). The
+ *   target path is the last one that can send, i.e., that is not already marked for
+ *   demotion and is not waiting for a connection ID from the peer. Abandoning it
+ *   would leave the connection with no path to send on. The application should
+ *   close the connection instead, or probe a new path before abandoning this one.
+ *
  * The errors PICOQUIC_ERROR_PATH_ID_BLOCKED, PICOQUIC_ERROR_PATH_CID_BLOCKED.
  * PICOQUIC_ERROR_PATH_NOT_READY and PICOQUIC_ERROR_PATH_LIMIT_EXCEEDED are transient.
  * The application can use the `picoquic_check_new_path_allowed` API to check whether
@@ -1044,8 +1153,8 @@ void picoquic_set_rejected_version(picoquic_cnx_t* cnx, uint32_t rejected_versio
  *        An existing path has been deleted. The application should delete
  *        all references to that path.
  *  - picoquic_callback_path_quality_changed:
- *        Path parameters like RTT, data rate or packet loss rate have
- *        changed.
+ *        Path parameters like RTT or data rate have changed, or the
+ *        path is timing out, or works again after timing out.
  * 
  * The "path" callback events use the same calling signature as the other 
  * callback events, but the definition of some fields changes:
@@ -1117,6 +1226,17 @@ int picoquic_get_path_addr(picoquic_cnx_t* cnx, uint64_t unique_path_id, int loc
 * for the connection, or "picoquic_subscribe_to_quality_update_per_path" API
 * for a specific path, setting the "change" thresholds
 * for the datarate and the rtt. 
+*
+* If either threshold is set, the callback is also issued each time `nb_timeouts`
+* changes: when the path times out, at each successive timeout, and when the
+* path works again. The application can then for example move streams away
+* from that path. A single timeout is often a false alarm, so applications
+* may want to wait for 2 or 3. Setting both thresholds to UINT64_MAX requests
+* updates for the timeouts only.
+*
+* The callback is never issued while a packet is being prepared or parsed. Several
+* changes occurring in the same packet are reported by a single callback.
+*
 * The function call "picoquic_default_quality_update"
 * can be used to set the default values of these parameters in
 * the quic context.
@@ -1141,6 +1261,7 @@ typedef struct st_picoquic_path_quality_t {
     uint64_t bytes_in_transit; /* number of bytes currently in transit */
     uint64_t bytes_sent; /* Total amount of bytes sent on the path */
     uint64_t bytes_received; /* Total amount of bytes received from the path */
+    uint64_t nb_timeouts; /* number of successive timeouts since the last ACK, 0 if the path is working */
 
 } picoquic_path_quality_t;
 
@@ -1231,6 +1352,7 @@ unsigned long picoquic_get_local_if_index(picoquic_cnx_t* cnx);
 int picoquic_set_local_addr(picoquic_cnx_t* cnx, struct sockaddr* addr);
 
 /* Manage connection IDs*/
+/* The local CID of path 0 is the null CID after the peer retires it, until the peer uses another one. */
 picoquic_connection_id_t picoquic_get_local_cnxid(picoquic_cnx_t* cnx);
 picoquic_connection_id_t picoquic_get_remote_cnxid(picoquic_cnx_t* cnx);
 picoquic_connection_id_t picoquic_get_initial_cnxid(picoquic_cnx_t* cnx);
@@ -1255,6 +1377,10 @@ picoquic_stream_data_cb_fn picoquic_get_callback_function(picoquic_cnx_t * cnx);
 
 void * picoquic_get_callback_context(picoquic_cnx_t* cnx);
 
+/* Called by picoquic_delete_cnx before freeing cnx; getters still work, but do not use or delete cnx */
+typedef void (*picoquic_cnx_deleted_fn)(picoquic_cnx_t* cnx, void* cnx_deleted_ctx);
+void picoquic_set_cnx_deleted_callback(picoquic_quic_t* quic, picoquic_cnx_deleted_fn cnx_deleted_fn, void* cnx_deleted_ctx);
+
 /* Send extra frames */
 int picoquic_queue_misc_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, size_t length,
     int is_pure_ack, picoquic_packet_context_enum pc);
@@ -1278,7 +1404,7 @@ int picoquic_queue_datagram_frame(picoquic_cnx_t* cnx, size_t length, const uint
 int picoquic_queue_datagram_frame_on_path(picoquic_cnx_t* cnx, int path_index,
     size_t length, const uint8_t* bytes);
 
-/* The incoming packet API is used to pass incoming packets to a
+/* The incoming packet API is used to pass incoming packets to a 
  * Quic context. The API handles the decryption of the packets
  * and their processing in the context of connections.
  * 
@@ -1411,6 +1537,16 @@ void picoquic_unlink_app_stream_ctx(picoquic_cnx_t* cnx, uint64_t stream_id);
  */
 int picoquic_mark_active_stream(picoquic_cnx_t* cnx,
     uint64_t stream_id, int is_active, void* v_stream_ctx);
+
+/* Mark stream as active without touching app_stream_ctx. Use when the
+ * caller has no opinion on the ctx (e.g. a layered stack where a lower
+ * layer like h3zero already set app_stream_ctx, and a higher layer
+ * uses prepare_to_send for byte transfer and only needs to wake the
+ * worker). picoquic_set_app_stream_ctx / picoquic_unlink_app_stream_ctx
+ * remain the explicit set / clear APIs.
+ */
+int picoquic_mark_active_stream_v2(picoquic_cnx_t* cnx,
+    uint64_t stream_id, int is_active);
 
 /* Handling of stream packetisation and head-of-line blocking:
 * 
@@ -1546,7 +1682,12 @@ void picoquic_reset_stream_ctx(picoquic_cnx_t* cnx, uint64_t stream_id);
 int picoquic_add_to_stream_with_ctx(picoquic_cnx_t * cnx, uint64_t stream_id, const uint8_t * data, size_t length, int set_fin, void * app_stream_ctx);
 
 /* Reset a stream, indicating that no more data will be sent on 
- * that stream and that any data currently queued can be abandoned. */
+ * that stream and that any data currently queued can be abandoned.
+ * The "reset" API will return an error "PICOQUIC_ERROR_STREAM_ALREADY_CLOSED"
+ * if the stream was already deleted, and "PICOQUIC_ERROR_INVALID_STREAM" if
+ * the stream is invalid, e.g., if attempting to reset a stream that was not
+ * yet created.
+ */
 int picoquic_reset_stream(picoquic_cnx_t* cnx,
     uint64_t stream_id, uint64_t local_stream_error);
 int picoquic_reset_stream_at(picoquic_cnx_t* cnx,
@@ -1694,13 +1835,21 @@ uint64_t picoquic_get_remote_error(picoquic_cnx_t* cnx);
 /* Returns the application error after application close */
 uint64_t picoquic_get_application_error(picoquic_cnx_t* cnx);
 
+/* Returns the reason phrase of the peer's close, or NULL. The text is chosen by
+ * the peer application and not checked by the stack: it may have any encoding
+ * or content. It is meant for debugging. */
+char const* picoquic_get_remote_error_reason(picoquic_cnx_t* cnx);
+
 /* Returns the remote error for the given stream. */
 uint64_t picoquic_get_remote_stream_error(picoquic_cnx_t* cnx, uint64_t stream_id);
-
 
 uint64_t picoquic_get_data_sent(picoquic_cnx_t * cnx);
 
 uint64_t picoquic_get_data_received(picoquic_cnx_t * cnx);
+
+/* Memory used by out of order stream fragments waiting for in order delivery.
+ * With picoquic_set_max_data_control(max_data), it stays below about 6 * max_data. */
+size_t picoquic_get_reorder_queue_memory(picoquic_cnx_t* cnx);
 
 int picoquic_cnx_is_still_logging(picoquic_cnx_t* cnx);
 
@@ -1710,12 +1859,14 @@ typedef enum {
     picoquic_congestion_notification_acknowledgement,
     picoquic_congestion_notification_repeat,
     picoquic_congestion_notification_timeout,
+    picoquic_congestion_notification_persistent_congestion,
     picoquic_congestion_notification_spurious_repeat,
     picoquic_congestion_notification_rtt_measurement,
     picoquic_congestion_notification_ecn_ec,
     picoquic_congestion_notification_cwin_blocked,
     picoquic_congestion_notification_seed_cwin,
     picoquic_congestion_notification_reset,
+    picoquic_congestion_notification_spurious_reset,
     picoquic_congestion_notification_lost_feedback, /* notification of lost feedback */
     picoquic_congestion_notification_restart_from_idle /* notification before ack-eliciting restart from idle */
 } picoquic_congestion_notification_t;
@@ -1774,7 +1925,10 @@ picoquic_congestion_algorithm_t const* picoquic_get_congestion_algorithm(char co
 void picoquic_set_default_congestion_algorithm(picoquic_quic_t* quic, picoquic_congestion_algorithm_t const* algo);
 void picoquic_set_default_congestion_algorithm_ex(picoquic_quic_t* quic, picoquic_congestion_algorithm_t const* alg, char const* alg_option_string);
 
-void picoquic_set_default_congestion_algorithm_by_name(picoquic_quic_t* quic, char const* alg_name);
+/* CC algorithm names are resolved in the registered list (see picoquic_register_congestion_control_algorithms
+ * and picoquic_register_congestion_control_algorithms.
+ * Retruns 0 iif success, -1 if the name is unknown, in which case the default algorithm unchanged. */
+int picoquic_set_default_congestion_algorithm_by_name(picoquic_quic_t* quic, char const* alg_name);
 
 void picoquic_set_congestion_algorithm(picoquic_cnx_t* cnx, picoquic_congestion_algorithm_t const* algo);
 void picoquic_set_congestion_algorithm_ex(picoquic_cnx_t* cnx, picoquic_congestion_algorithm_t const* alg, char const* alg_option_string);
@@ -1845,7 +1999,8 @@ void picoquic_request_forced_probe_up(picoquic_cnx_t* cnx, unsigned int request_
  * - increase threshold, in bytes per second
  * An event will be generated each time the bandwidth increases or decreases by a value
  * larger than the specified threshold. The "stream_id" parameter of the callback will 
- * indicate the new pacing rate, in bytes per second.
+ * indicate the new pacing rate, in bytes per second. The event is generated after the
+ * packet being sent or received is processed, with the pacing rate at that time.
  *
  * By default, the threshold values are set to UINT64_MAX, and no event is generated.
  * 

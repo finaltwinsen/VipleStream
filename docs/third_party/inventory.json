@@ -203,42 +203,41 @@
     },
     {
       "id": "android-openssl",
-      "name": "OpenSSL 1.1.1q（Android 預建 .a）",
+      "name": "OpenSSL 3（Android 預建 .a）",
       "kind": "prebuilt-binary",
       "paths": [
         "moonlight-android/app/src/main/jni/moonlight-core/openssl"
       ],
       "upstream": {
-        "url": "https://github.com/openssl/openssl",
-        "binary_from": "https://github.com/cgutman/moonlight-mobile-deps"
+        "url": "https://github.com/openssl/openssl"
       },
-      "version": "1.1.1q（2022-07-05）",
-      "base_commit": "29708a562a1887a91de0fa6ca668c71871accde9",
+      "version": "3.5.10（LTS，支援到 2030-04-08）",
+      "base_commit": "938b2b47eb2a7c2d12fd0f23aa14b560249883ca",
       "match": {
-        "status": "exact：與上游 moonlight-android 同路徑的檔案完全相同（2022-08 起沒換過）"
+        "status": "官方 release 原始碼，核對 SHA256，未修改"
       },
-      "provenance": "blob-match 上游 moonlight-android（由 moonlight-mobile-deps 的 AppVeyor 建置）",
-      "license": "OpenSSL／SSLeay",
+      "provenance": "moonlight-core/build-openssl.sh 從官方原始碼用 NDK r30 建置（2026-12-25 起；以前是上游 moonlight-android 附的 1.1.1q）",
+      "license": "Apache-2.0",
       "runs_on": [
         "android"
       ],
       "tier": 0,
       "tier_reason": "配對與 HTTPS／TLS，解析對方憑證",
-      "notes": "OpenSSL 1.1.1 系列 2023-09 已 EOL；1.1.1q 之後還有 1.1.1r～1.1.1w 的安全修正。",
+      "notes": "只建 arm64-v8a 與 armeabi-v7a。換版後要接著重建 picoquic/（picotls 用同一份標頭）。",
       "osv": {
         "queries": [
           {
-            "commit": "29708a562a1887a91de0fa6ca668c71871accde9"
+            "commit": "938b2b47eb2a7c2d12fd0f23aa14b560249883ca"
           },
           {
             "git": {
               "repo": "https://github.com/openssl/openssl",
-              "tag": "OpenSSL_1_1_1q"
+              "tag": "openssl-3.5.10"
             }
           }
         ]
       },
-      "purl": "pkg:github/openssl/openssl@OpenSSL_1_1_1q"
+      "purl": "pkg:github/openssl/openssl@openssl-3.5.10"
     },
     {
       "id": "boost",

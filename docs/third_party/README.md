@@ -41,8 +41,8 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 
 依「暴露程度 × 落後程度」排序。
 
-1. **Android 的 OpenSSL 是 1.1.1q（2022-07）**（`android-openssl`，tier 0）。1.1.1 系列 2023-09 已停止公開維護，之後的安全修正
-   （1.1.1r～1.1.1w 與 EOL 後的問題）都沒有。檔案與上游 moonlight-android 完全相同，上游也還沒換。
+1. **Android 靜態連結的 OpenSSL**（`android-openssl`，tier 0）：2026-12-25 起由 `moonlight-core/build-openssl.sh` 從官方 3.5.10 LTS
+   原始碼建置並核對 SHA256（以前是 2022 年的 1.1.1q）。風險變成「記得換版」：預建檔要自己重建，下面的 picoquic 預建庫也要跟著重建。
 2. **Windows server 靜態連結的 OpenSSL、curl、miniupnpc**（`win-server-*`，tier 0，SYSTEM）：2026-12-25 起由
    `Sunshine/scripts/windows/build-server-libs.sh` 從固定版本的官方原始碼建置並核對 SHA256（OpenSSL 3.5.10 LTS、curl 8.24.0、
    miniupnpc 2.3.5），不再用 MSYS2 滾動更新的套件；Windows client 的 OpenSSL 也換成同一版（`moonlight-qt/scripts/windows/build-openssl-dlls.cmd`）。
@@ -119,8 +119,6 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
   要看建置選項，目前不知道）、h264bitstream（LGPL-2.1，靜態連結進 GPL 程式沒有問題）、libiconv。
 - **與 GPL 程式一起散布的專有元件**：Nsight Aftermath、NvFBC／NVAPI 標頭（MIT 風格，沒問題）。
   GPL 程式在執行期載入非系統的專有函式庫，是否相容需要另外確認，也要核對各 SDK 的再散布條款。
-- **OpenSSL 1.1.1（OpenSSL／SSLeay 授權）靜態連結進 GPL-3.0 的 Android app**：這兩個授權一般認為不相容，`moonlight-android/LICENSE.txt`
-  沒有 OpenSSL 例外。上游 moonlight-android 情況相同。換成 OpenSSL 3（Apache-2.0）可以同時解決風險 1。
 - 打包流程裡沒找到彙整第三方授權聲明的步驟（例如 `THIRD_PARTY_NOTICES`）；OpenVR 目錄的說明檔要求 driver 套件附
   `LICENSE-OpenVR.txt` 與 `THIRD_PARTY_NOTICES.md`，要再核對 release 裡是否真的有。
 
@@ -141,7 +139,6 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 |---|---:|---:|---:|---|
 | `win-server-openssl`、`win-client-openssl`（3.6.1） | 0 | 4 | 27 | 兩筆各自計算；上游 3.6.5 已修 |
 | `win-server-curl`（8.19.0） | 0 | 10 | 19 | 很多在 SMB、LDAP、SSH、cookie、HTTP/2 server push 等我們沒用到的功能 |
-| `android-openssl`（1.1.1q） | 0 | 0 | 5 | GIT tag 範圍對維護分支不準：CVE-2019-1543、CVE-2020-1967 在 1.1.1q 之前就修了，CVE-2021-4044 只影響 3.0，都是誤報；EOL 之後的問題 OSV 反而收得不全 |
 | `win-server-miniupnpc` | 0 | 0 | 1 | 是 miniupnpd（同一個 repo 的伺服器端）的 CVE，對 miniupnpc 是誤報 |
 | `win-server-zlib`、`win-client-msys2-runtime`（zlib 1.3.2） | 0／1 | 0 | 1 | gzwrite 路徑 |
 | `android-bouncycastle-prov`（1.77） | 1 | 2 | 2 | GHSA |
@@ -222,7 +219,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `android-jmdns` | maven | 3.6.5 | And | Gradle 解析 | 解析區網 mDNS 封包 |
 | 0 | `android-moonlight-common-c` | vendored | src／enet 與 moonlight-qt 副本相同 @b187204 | And | blob-match | 同 qt-moonlight-common-c |
 | 0 | `android-okhttp` | maven | 4.12.0 | And | Gradle 解析 | 解析主機未驗證的 HTTP 回應（/serverinfo） |
-| 0 | `android-openssl` | prebuilt | 1.1.1q（2022-07-05） @29708a5 | And | blob-match 上游 moonlight-a… | 配對與 HTTPS／TLS，解析對方憑證 |
+| 0 | `android-openssl` | prebuilt | 3.5.10（LTS，支援到 2030-04-08） @938b2b4 | And | 官方原始碼＋SHA256 | 配對與 HTTPS／TLS，解析對方憑證 |
 | 0 | `boost` | system | Windows：MSYS2 1.90.0-3 | S-W S-L | MSYS2／Ubuntu 套件 | Boost.Asio 承載 Simple-Web-Server 與 RTSP 的網路 I/O，… |
 | 0 | `enet` | vendored | Sunshine：c7353c0 @78cc9b4 | S-W S-L C-W C-L And HS | blob-match | 控制連線的 ENet 協定解析，收未驗證的 UDP 封包 |
 | 0 | `headset-dav1d` | fetch | 1.5.5 @6c7bee6 | HS | Flatpak manifest 以完整 comm… | 解碼 server 影像；影片模式也解碼網際網路上任意來源的 AV1 |

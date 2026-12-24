@@ -22,11 +22,8 @@
 #ifndef PICOQUIC_INTERNAL_H
 #define PICOQUIC_INTERNAL_H
 
-#ifdef _MSC_VER
-#pragma warning(disable: 4100) // unreferenced formal parameter
-#endif
-
 #include "picohash.h"
+#include "picorbtree.h"
 #include "picosplay.h"
 #include "picoquic.h"
 #include "picoquic_utils.h"
@@ -40,17 +37,21 @@ extern "C" {
 #endif
 #define PICOQUIC_MIN_SEGMENT_SIZE 256
 #define PICOQUIC_ENFORCED_INITIAL_MTU 1200
+#define PICOQUIC_CHALLENGE_RESERVE 64 /* amplification budget kept for each challenge repeat */
 #define PICOQUIC_ENFORCED_INITIAL_CID_LENGTH 8
 #define PICOQUIC_PRACTICAL_MAX_MTU 1440
 #define PICOQUIC_MIN_STREAM_DATA_FRAGMENT 512
 #define PICOQUIC_RETRY_SECRET_SIZE 64
 #define PICOQUIC_RETRY_TOKEN_PAD_SIZE 26
+#define PICOQUIC_NEW_TOKEN_MAX_LENGTH 512
 #define PICOQUIC_DEFAULT_0RTT_WINDOW (10*PICOQUIC_ENFORCED_INITIAL_MTU)
 #define PICOQUIC_NB_PATH_TARGET 8
+#define PICOQUIC_NB_TUPLE_TARGET 8
 #define PICOQUIC_NB_PATH_DEFAULT 2
 #define PICOQUIC_MAX_PACKETS_IN_POOL 0x2000
 #define PICOQUIC_STORED_IP_MAX 16
 #define PICOQUIC_INITIAL_FLOW_CONTROL_MAX 0x100000
+#define PICOQUIC_MAX_DATA_GAP_MAX (1ull << 40) /* Bound on the autotuned window, only to avoid overflows */
 
 #define PICOQUIC_INITIAL_RTT 250000ull /* 250 ms */
 #define PICOQUIC_TARGET_RENO_RTT 100000ull /* 100 ms */
@@ -62,6 +63,8 @@ extern "C" {
 #define PICOQUIC_ACK_DELAY_MAX 10000ull /* 10 ms */
 #define PICOQUIC_ACK_DELAY_MAX_DEFAULT 25000ull /* 25 ms, per protocol spec */
 #define PICOQUIC_ACK_DELAY_MIN 1000ull /* 1 ms */
+#define PICOQUIC_TIMER_GRANULARITY 1000ull /* 1 ms, kGranularity in RFC 9002 */
+#define PICOQUIC_PERSISTENT_CONGESTION_THRESHOLD 3 /* kPersistentCongestionThreshold in RFC 9002 */
 #define PICOQUIC_ACK_DELAY_MIN_MAX_VALUE 0xFFFFFFull /* max value that can be negotiated by peers */
 #define PICOQUIC_RACK_DELAY 10000 /* 10 ms */
 #define PICOQUIC_MAX_ACK_DELAY_MAX_MS 0x4000ull /* 2<14 ms */
@@ -90,10 +93,14 @@ extern "C" {
 #define PICOQUIC_CWIN_INITIAL (10 * PICOQUIC_MAX_PACKET_SIZE)
 #define PICOQUIC_CWIN_MINIMUM (2 * PICOQUIC_MAX_PACKET_SIZE)
 
+#define PICOQUIC_INCOMING_NOT_DECRYPTED_MAX (PICOQUIC_CWIN_INITIAL / PICOQUIC_MAX_PACKET_SIZE) /* peer cannot send more than the initial window before an ACK */
+
 #define PICOQUIC_DEFAULT_CRYPTO_EPOCH_LENGTH (1<<22)
 
 #define PICOQUIC_DEFAULT_SIMULTANEOUS_LOGS 32
 #define PICOQUIC_DEFAULT_HALF_OPEN_RETRY_THRESHOLD 64
+
+#define PICOQUIC_MAX_PENDING_STATELESS_PACKETS 32 /* stateless packets drain one per send cycle, so a flood of triggers must not queue unbounded */
 
 #define PICOQUIC_PN_RANDOM_MIN 0xffff
 #define PICOQUIC_PN_RANDOM_RANGE 0x10000
@@ -101,6 +108,8 @@ extern "C" {
 #define PICOQUIC_SPIN_RESERVE_MOD_256 17
 
 #define PICOQUIC_CHALLENGE_REPEAT_MAX 3
+#define PICOQUIC_MAX_RETIRED_LOCAL_CNXID 8 /* No new local CID while a path has this many retired; it keeps at most this + PICOQUIC_NB_TUPLE_TARGET (plus TTL-expired) */
+#define PICOQUIC_MAX_SHARED_CID_TUPLES 16 /* Max tuples on a path for sharing the peer CID as a last resort */
 
 #define PICOQUIC_ALPN_NUMBER_MAX 32
 
@@ -111,11 +120,16 @@ extern "C" {
 #define PICOQUIC_CC_ALGO_NUMBER_BBR 5
 #define PICOQUIC_CC_ALGO_NUMBER_PRAGUE 6
 #define PICOQUIC_CC_ALGO_NUMBER_BBR1 7
+#define PICOQUIC_CC_ALGO_NUMBER_BBR1L 9 /* 8 is C4, defined in c4.c */
 
 #define PICOQUIC_MAX_ACK_RANGE_REPEAT 4
 #define PICOQUIC_MIN_ACK_RANGE_REPEAT 2
 
+#define PICOQUIC_SACK_LIST_PN_MAX_RANGES 128 /* a few ACK frames' worth: each frame reports at most 32 ranges */
+
 #define PICOQUIC_DEFAULT_HOLE_PERIOD 256
+
+#define PICOQUIC_MAX_LOG_FUNCTIONS 3
 
 /*
  * Types of frames.
@@ -249,69 +263,6 @@ extern const size_t picoquic_nb_supported_versions;
 
 int picoquic_get_version_index(uint32_t proposed_version);
 
-/* Quic defines 4 epochs, which are used for managing the
- * crypto contexts
- */
-#define PICOQUIC_NUMBER_OF_EPOCHS 4
-#define PICOQUIC_NUMBER_OF_EPOCH_OFFSETS (PICOQUIC_NUMBER_OF_EPOCHS+1)
-
-typedef enum {
-    picoquic_epoch_initial = 0,
-    picoquic_epoch_0rtt = 1,
-    picoquic_epoch_handshake = 2,
-    picoquic_epoch_1rtt = 3
-} picoquic_epoch_enum;
-
-/*
-* Nominal packet types. These are the packet types used internally by the
-* implementation. The wire encoding depends on the version.
-*/
-typedef enum {
-    picoquic_packet_error = 0,
-    picoquic_packet_version_negotiation,
-    picoquic_packet_initial,
-    picoquic_packet_retry,
-    picoquic_packet_handshake,
-    picoquic_packet_0rtt_protected,
-    picoquic_packet_1rtt_protected,
-    picoquic_packet_type_max
-} picoquic_packet_type_enum;
-
-/* Packet header structure.
- * This structure is used internally when parsing or
- * formatting the header of a Quic packet.
- */
-
-typedef struct st_picoquic_packet_header_t {
-    picoquic_connection_id_t dest_cnx_id;
-    picoquic_connection_id_t srce_cnx_id;
-    uint32_t pn;
-    uint32_t vn;
-    size_t offset; /* offset to the first byte of the payload.*/
-    size_t pn_offset; /* offset to the first byte of the packet number */
-    picoquic_packet_type_enum ptype;
-    uint64_t pnmask; 
-    uint64_t pn64;
-    size_t payload_length;
-    int version_index;
-    picoquic_epoch_enum epoch;
-    picoquic_packet_context_enum pc;
-
-    unsigned int key_phase : 1;
-    unsigned int spin : 1;
-    unsigned int has_spin_bit : 1;
-    unsigned int has_reserved_bit_set : 1;
-    unsigned int has_loss_bits : 1;
-    unsigned int loss_bit_Q : 1;
-    unsigned int loss_bit_L : 1;
-    unsigned int quic_bit_is_zero : 1;
-
-    size_t token_length;
-    const uint8_t* token_bytes;
-    size_t pl_val;
-    struct st_picoquic_local_cnxid_t* l_cid;
-} picoquic_packet_header;
-
 /* There are two loss bits in the packet header. On is used
  * to report errors, the other to build an observable square
  * wave, of half period Q defined below.
@@ -421,13 +372,14 @@ typedef struct st_picoquic_packet_t {
     unsigned int is_multipath_probe : 1;
     unsigned int is_ack_trap : 1;
     unsigned int delivered_app_limited : 1;
-    unsigned int sent_cwin_limited : 1;
     unsigned int is_preemptive_repeat : 1;
     unsigned int was_preemptively_repeated : 1;
     unsigned int is_queued_to_path : 1;
     unsigned int is_queued_for_retransmit : 1;
     unsigned int is_queued_for_spurious_detection : 1;
     unsigned int is_queued_for_data_repeat : 1;
+    unsigned int is_loss_notified : 1; /* Loss counted on the path, undone if spurious */
+    unsigned int is_loss_bytes_counted : 1; /* Length added to total_bytes_lost, removed if spurious */
 
     uint8_t bytes[PICOQUIC_MAX_PACKET_SIZE];
 } picoquic_packet_t;
@@ -573,13 +525,20 @@ typedef int (*picoquic_performance_log_fn)(picoquic_quic_t* quic, picoquic_cnx_t
 /* QUIC context, defining the tables of connections,
  * open sockets, etc.
  */
+typedef struct st_picoquic_ticket_key_state_t {
+    void* aead_encrypt_ctx;
+    void* aead_decrypt_ctx;
+} picoquic_ticket_key_state_t;
+
 typedef struct st_picoquic_quic_t {
     void* tls_master_ctx;
+    const struct st_ptls_key_exchange_algorithm_t* key_exchange_selected[2]; /* for picoquic_set_key_exchange */
     picoquic_stream_data_cb_fn default_callback_fn;
     void* default_callback_ctx;
     struct st_picomask_ctx_t* picomask_ctx;
     struct st_picomask_fns_t* picomask_fns;
     char const* default_alpn;
+    char* tls_cert_root_file_name;
     picoquic_alpn_select_fn alpn_select_fn;
     picoquic_alpn_select_fn_v2 alpn_select_fn_v2;
     uint8_t reset_seed[PICOQUIC_RESET_SECRET_SIZE];
@@ -623,6 +582,8 @@ typedef struct st_picoquic_quic_t {
     unsigned int client_zero_share : 1;
     unsigned int server_busy : 1;
     unsigned int is_cert_store_not_empty : 1;
+    unsigned int is_cert_verification_strict : 1; /* refuse client cnx instead of fail-open if no root cert store is configured */
+    unsigned int is_cert_root_file_failed : 1; /* a root cert file was given but did not load */
     unsigned int use_long_log : 1;
     unsigned int should_close_log : 1;
     unsigned int enable_sslkeylog : 1; /* Enable the SSLKEYLOG feature */
@@ -632,7 +593,6 @@ typedef struct st_picoquic_quic_t {
     unsigned int random_initial : 2; /* Randomize the initial PN number */
     unsigned int packet_train_mode : 1; /* Tune pacing for sending packet trains */
     unsigned int use_constant_challenges : 1; /* Use predictable challenges when producing constant logs. */
-    unsigned int use_low_memory : 1; /* if possible, use low memory alternatives, e.g. for AES */
     unsigned int is_preemptive_repeat_enabled : 1; /* enable premptive repeat on new connections */
     unsigned int default_send_receive_bdp_frame : 1; /* enable sending and receiving BDP frame */
     unsigned int enforce_client_only : 1; /* Do not authorize incoming connections */
@@ -640,6 +600,18 @@ typedef struct st_picoquic_quic_t {
     unsigned int is_port_blocking_disabled : 1; /* Do not check client port on incoming connections */
     unsigned int are_path_callbacks_enabled : 1; /* Enable path specific callbacks by default */
     unsigned int use_predictable_random : 1; /* For logging tests */
+    /* Set by add_chunk_node() when it splices a "received_data" node directly into a
+     * stream reassembly tree (zero-copy path) instead of copying its content into a
+     * fresh node. Ownership then belongs to the tree, which may consume and
+     * recycle/free the node before picoquic_incoming_segment() regains control -- that
+     * function must consult this flag, never decrypted_data->bytes (which may by then
+     * point to freed memory), to decide whether it still owns the node.
+     * picoquic_incoming_segment() can be called reentrantly (e.g. picomask decapsulating
+     * a DATAGRAM frame and re-injecting it via a nested picoquic_incoming_packet_ex()
+     * call on the same quic context), so every entry to that function must save this
+     * flag and restore it on exit, the same way a callee saves a register it clobbers --
+     * never just reset it to 0 and drop the previous value on the floor. */
+    unsigned int input_segment_node_taken : 1;
     picoquic_stateless_packet_t* pending_stateless_packet;
 
     picoquic_congestion_algorithm_t const* default_congestion_alg;
@@ -649,7 +621,7 @@ typedef struct st_picoquic_quic_t {
     struct st_picoquic_cnx_t* cnx_last;
     struct st_picoquic_cnx_t* cnx_wake_ready_first;
     struct st_picoquic_cnx_t* cnx_wake_ready_last;
-    picosplay_tree_t cnx_wake_tree;
+    picorbtree_tree_t cnx_wake_tree;
 
     struct st_picoquic_cnx_t* cnx_in_progress;
 
@@ -677,13 +649,13 @@ typedef struct st_picoquic_quic_t {
     picoquic_connection_id_cb_fn cnx_id_callback_fn;
     void* cnx_id_callback_ctx;
 
-    void* aead_encrypt_ticket_ctx;
-    void* aead_decrypt_ticket_ctx;
+    picoquic_ticket_key_state_t ticket_key_state[2];
+    unsigned int ticket_key_state_active_slot : 1;
     void ** retry_integrity_sign_ctx;
     void ** retry_integrity_verify_ctx;
 
     struct st_ptls_verify_certificate_t * verify_certificate_callback;
-    picoquic_free_verify_certificate_ctx free_verify_certificate_callback_fn;
+    struct st_picoquic_verifier_ref_t* verifier_ref; /* verifier owner, if the master context has no reference */
 
     picoquic_tp_t default_tp;
 
@@ -709,16 +681,17 @@ typedef struct st_picoquic_quic_t {
     picoquic_cnx_t* qmux_pending_last;
     picohash_table* qmux_socket_id_table;
 
+    /* Support for scone */
+    uint64_t scone_indication; /* indicated rate in bits/second */
+
     /* Logging APIS */
-    void* F_log;
-    char* binlog_dir;
-    char* qlog_dir;
-    picoquic_autoqlog_fn autoqlog_fn;
-    struct st_picoquic_unified_logging_t* text_log_fns;
-    struct st_picoquic_unified_logging_t* bin_log_fns;
-    struct st_picoquic_unified_logging_t* qlog_fns;
+    struct st_picoquic_unified_logging_t* log_fns[PICOQUIC_MAX_LOG_FUNCTIONS];
+    void* log_params[PICOQUIC_MAX_LOG_FUNCTIONS];
     picoquic_performance_log_fn perflog_fn;
     void* v_perflog_ctx;
+    /* Called by picoquic_delete_cnx just before the connection is freed */
+    picoquic_cnx_deleted_fn cnx_deleted_fn;
+    void* cnx_deleted_ctx;
 #ifdef BBRExperiment
     bbr_exp bbr_exp_flags;
 #endif
@@ -754,11 +727,18 @@ typedef struct st_picoquic_sack_range_count_t {
     int range_counts[PICOQUIC_MAX_ACK_RANGE_REPEAT];
 } picoquic_sack_range_count_t;
 
+/* Tells picoquic_update_sack_list whether it may cap and evict ranges (packet numbers) or must not (stream bytes, see PICOQUIC_SACK_LIST_PN_MAX_RANGES). */
+typedef enum {
+    picoquic_sack_list_packet_numbers = 0,
+    picoquic_sack_list_stream_bytes = 1
+} picoquic_sack_list_kind_enum;
+
 typedef struct st_picoquic_sack_list_t {
     picosplay_tree_t ack_tree;
     uint64_t ack_horizon;
     int64_t horizon_delay;
     picoquic_sack_range_count_t rc[2];
+    picoquic_sack_list_kind_enum kind;
 } picoquic_sack_list_t;
 
 /*
@@ -788,10 +768,11 @@ typedef struct st_picoquic_stream_head_t {
     picosplay_node_t stream_node; /* splay of streams in connection context */
     struct st_picoquic_stream_head_t * next_output_stream; /* link in the list of output streams */
     struct st_picoquic_stream_head_t * previous_output_stream;
-    picoquic_cnx_t * cnx;
+    picoquic_stream_data_node_t* first_stream_data; /* Lowest-offset buffered application data, or NULL. Unused for TLS. */
     uint64_t stream_id;
     struct st_picoquic_path_t * affinity_path; /* Path for which affinity is set, or NULL if none */
     uint64_t consumed_offset; /* amount of data consumed by the application */
+    uint64_t data_node_bytes; /* Bytes held in stream_data_tree */
     uint64_t fin_offset; /* If the fin mark is received, index of the byte after last */
     uint64_t reset_offset; /* Size guaranteed by relaible reset */
     uint64_t maxdata_local; /* flow control limit of how much the peer is authorized to send */
@@ -810,7 +791,10 @@ typedef struct st_picoquic_stream_head_t {
     picoquic_stream_direct_receive_fn direct_receive_fn; /* direct receive function, if not NULL */
     void* direct_receive_ctx; /* direct receive context */
     picoquic_sack_list_t sack_list; /* Track which parts of the stream were acknowledged by the peer */
-    /* Stream priority -- lowest is most urgent */
+    /* Stream priority -- lowest is most urgent.
+    * The stream priority should only be modified through the `picoquic_set_stream_priority` API.
+    * Uncontrolled manipulation will lead to errors.
+    */
     uint8_t stream_priority;
     /* Flags describing the state of the stream */
     unsigned int is_active : 1; /* The application is actively managing data sending through callbacks */
@@ -839,7 +823,7 @@ typedef struct st_picoquic_stream_head_t {
 #define IS_CLIENT_STREAM_ID(id) (unsigned int)(((id) & 1) == 0)
 #define IS_BIDIR_STREAM_ID(id)  (unsigned int)(((id) & 2) == 0)
 #define IS_LOCAL_STREAM_ID(id, client_mode)  (unsigned int)(((id)^(client_mode)) & 1)
-#define STREAM_ID_FROM_RANK(rank, client_mode, is_unidir) ((((uint64_t)(rank)-(uint64_t)1)<<2)|(((uint64_t)is_unidir)<<1)|((uint64_t)(client_mode^1)))
+#define STREAM_ID_FROM_RANK(rank, is_client_stream, is_unidir) ((((uint64_t)(rank)-(uint64_t)1)<<2)|(((uint64_t)is_unidir)<<1)|((uint64_t)(is_client_stream^1)))
 #define STREAM_RANK_FROM_ID(id) ((id + 4)>>2)
 #define STREAM_TYPE_FROM_ID(id) ((id)&3)
 #define NEXT_STREAM_ID_FOR_TYPE(id) ((id)+4)
@@ -887,12 +871,11 @@ typedef struct st_picoquic_packet_context_t {
     picoquic_packet_t* preemptive_repeat_ptr;
     /* monitor size of queues */
     uint64_t retransmitted_queue_size;
-    /* ECN Counters */
-    uint64_t ecn_ect0_total_remote;
-    uint64_t ecn_ect1_total_remote;
-    uint64_t ecn_ce_total_remote;
+    /* Last ECN counts in ACK frames for this number space, only used to compute increases. Totals are in the path. */
+    uint64_t ecn_ect0_last_reported;
+    uint64_t ecn_ect1_last_reported;
+    uint64_t ecn_ce_last_reported;
     /* Flags */
-    unsigned int ack_of_ack_requested : 1; /* TODO: Initialized, unused */
 } picoquic_packet_context_t;
 
 /* Per epoch ack context.
@@ -943,8 +926,10 @@ typedef struct st_picoquic_local_cnxid_t {
     uint64_t path_id;
     uint64_t sequence;
     uint64_t create_time;
+    uint64_t retired_until; /* If retired by the peer, still accepted on incoming packets until that time */
     picoquic_connection_id_t cnx_id;
     unsigned int is_acked;
+    unsigned int is_retired; /* Retired by the peer, never used again, deleted by the sender after retired_until */
 } picoquic_local_cnxid_t;
 
 typedef struct st_picoquic_local_cnxid_list_t {
@@ -955,6 +940,7 @@ typedef struct st_picoquic_local_cnxid_list_t {
     uint64_t local_cnxid_oldest_created;
     int nb_local_cnxid;
     int nb_local_cnxid_expired;
+    int nb_local_cnxid_retired; /* Not counted in nb_local_cnxid */
     unsigned int is_demoted : 1;
     uint64_t demotion_time;
     picoquic_local_cnxid_t* local_cnxid_first;
@@ -1035,19 +1021,24 @@ typedef struct st_picoquic_tuple_t {
     /* Manage the publishing of observed addresses */
     int nb_observed_repeat;
     uint64_t observed_time;
+    /* Manage amplification limit */
+    uint64_t bytes_sent;
+    uint64_t bytes_received;
     /* Challenge used for this path */
     uint64_t challenge_response;
     uint64_t challenge[PICOQUIC_CHALLENGE_REPEAT_MAX];
     uint64_t challenge_time;
     uint64_t demotion_time;
     uint64_t challenge_time_first;
-    uint64_t is_nat_rebinding;
     uint8_t challenge_repeat_count;
     /* Flags */
     unsigned int is_backup;
     unsigned int challenge_required : 1;
     unsigned int challenge_verified : 1;
+    unsigned int is_address_validated : 1; /* stays set after a later re-challenge */
+    unsigned int is_nat_rebinding : 1; /* promoted before validation, may send data within the amplification limit */
     unsigned int challenge_failed : 1;
+    unsigned int is_server_rearmed : 1; /* the server challenged again after failure, with longer intervals */
     unsigned int response_required : 1;
     unsigned int to_preferred_address : 1;
 } picoquic_tuple_t;
@@ -1058,7 +1049,7 @@ typedef struct st_picoquic_tuple_t {
 * - At the beginning of the connection for path[0]
 * - When sending or receiving packets to a or from new addresses and ports.
 * 
-* When a path is created, it is assigned a local connection idand a remote connection ID.
+* When a path is created, it is assigned a local connection id and a remote connection ID.
 * After that, the path has to be validated by a successful challenge/response.
 *
 * If multipath is supported, paths remain in the list until they are abandoned.
@@ -1072,6 +1063,25 @@ typedef struct st_picoquic_tuple_t {
 * Congestion control and spin bit management are path specific.
 * Packet numbering is global, see packet context.
 */
+/* RTT and MTU before the last CC reset, restored if that reset is found spurious */
+typedef struct st_picoquic_path_pre_reset_t {
+    uint64_t smoothed_rtt;
+    uint64_t rtt_variant;
+    uint64_t retransmit_timer;
+    uint64_t rtt_min;
+    uint64_t rtt_max;
+    uint64_t max_spurious_rtt;
+    uint64_t max_reorder_delay;
+    uint64_t max_reorder_gap;
+    uint64_t rtt_init_time;
+    size_t send_mtu;
+    size_t send_mtu_max_tried;
+    uint64_t cwin;
+    struct sockaddr_storage peer_addr; /* tuple to which the snapshot belongs */
+    struct sockaddr_storage local_addr;
+    int is_valid;
+} picoquic_path_pre_reset_t;
+
 typedef struct st_picoquic_path_t {
     struct sockaddr_storage registered_peer_addr;
     picohash_item net_id_hash_item;
@@ -1097,6 +1107,8 @@ typedef struct st_picoquic_path_t {
     uint64_t demotion_time;
     /* Last time a packet was sent on this path. */
     uint64_t last_sent_time;
+    uint64_t last_ack_eliciting_time; /* Last time an ack-eliciting packet was sent on this path */
+    uint64_t nb_ack_only_since_eliciting; /* ACK only packets sent on this path since then */
     uint64_t status_sequence_to_receive_next;
     uint64_t status_sequence_sent_last;
     /* Last 1-RTT "non path validating" packet received on this path */
@@ -1108,6 +1120,7 @@ typedef struct st_picoquic_path_t {
     unsigned int path_is_demoted : 1;
     unsigned int path_abandon_received : 1;
     unsigned int path_abandon_sent : 1;
+    unsigned int path_abandon_acked : 1;
     unsigned int current_spin : 1;
     unsigned int last_bw_estimate_path_limited : 1;
     unsigned int path_cid_rotated : 1;
@@ -1119,14 +1132,11 @@ typedef struct st_picoquic_path_t {
     unsigned int is_ticket_seeded : 1; /* Whether the current ticket has been updated with RTT and CWIN */
     unsigned int is_bdp_sent : 1;
     unsigned int is_nominal_ack_path : 1;
-    unsigned int is_ack_lost : 1;
-    unsigned int is_ack_expected : 1;
     unsigned int is_datagram_ready : 1;
     unsigned int is_pto_required : 1; /* Should send PTO probe */
     unsigned int is_probing_nat : 1; /* When path transmission is scheduled only for NAT probing */
     unsigned int is_lost_feedback_notified : 1; /* Lost feedback has been notified */
     unsigned int is_cca_probing_up : 1; /* congestion control algorithm is seeking more bandwidth */
-    unsigned int rtt_is_initialized : 1; /* RTT was measured at least once. */
     unsigned int sending_path_cid_blocked_frame : 1; /* Sending a path CID blocked, not acked yet. */
     
     /* Management of retransmissions in a path.
@@ -1138,19 +1148,23 @@ typedef struct st_picoquic_path_t {
     uint64_t last_packet_received_at;
     uint64_t last_loss_event_detected;
     uint64_t nb_retransmit; /* Number of timeout retransmissions since last ACK */
+    uint64_t nb_retransmit_signalled; /* Last value of nb_retransmit signalled to the application */
+    int is_quality_changed; /* RTT or data rate crossed a threshold, not signalled yet */
     uint64_t total_bytes_lost; /* Sum of length of packet lost on this path */
     uint64_t nb_losses_found;
     uint64_t nb_loss_ranges_found;
     uint64_t latest_repeat_loss_packet_number;
     uint64_t nb_timer_losses;
     uint64_t nb_spurious; /* Number of spurious retransmissions for the path */
-                                         
+    uint64_t nb_persistent_congestion; /* Number of persistent congestion events detected on the path */
+
     /* Loss bit data */
     uint64_t nb_losses_reported;
     uint64_t q_square;
     /* Time measurement */
     uint64_t max_ack_delay;
     uint64_t rtt_sample;
+    uint64_t rtt_init_time; /* Time smoothed_rtt was first measured, 0 if not yet */
     uint64_t one_way_delay_sample;
     uint64_t smoothed_rtt;
     uint64_t rtt_variant;
@@ -1202,14 +1216,22 @@ typedef struct st_picoquic_path_t {
     uint64_t last_time_acked_data_frame_sent;
     void* congestion_alg_state;
     picoquic_pacing_t pacing;
+    uint64_t cc_reset_pn; /* Application packets numbered below this were sent before the last CC reset */
+    picoquic_path_pre_reset_t pre_reset;
+    int is_cc_reset_unverified; /* CC was reset for an address that is not yet validated */
 
     /* MTU safety tracking */
     uint64_t nb_mtu_losses;
-    /* VipleStream §K.9-PAROLE: largest (length + checksum_overhead) ever ACKed
-     * on this path. MTU boost 的正向確認訊號：boost 後一段時間內沒有任何
-     * 大包被 ACK，代表大包在路上被黑洞（Tailscale/DERP MTU 1280），撤銷
-     * boost 交還 PMTUD。path 建立時 memset 歸零。 */
+    /* §K.9-PAROLE VipleStream: largest (length + checksum_overhead) ever ACKed
+     * on this path. Positive confirmation signal for MTU boost: if no large
+     * packet is ACKed for a while after a boost, the boosted size is likely
+     * black-holed and the application can withdraw the boost. Zeroed when
+     * the path is allocated. */
     size_t max_acked_packet_size;
+
+    /* Support for scone */
+    uint64_t scone_next_send_time;
+    uint64_t scone_advice_last; /* last indicated rate in bits/second */
 
     /* Debug MP */
     int lost_after_delivered;
@@ -1240,20 +1262,21 @@ typedef struct st_picoquic_path_t {
     uint8_t ip_client_remote_length;
 
     /* §5d VipleStream: per-path datagram queue.
-     * Datagrams queued here only leave on this path. When this queue and
-     * the cnx-level queue both hold datagrams they take turns (§DG-FAIR). */
+     * When non-NULL the sender drains this queue before the cnx-level
+     * queue, keeping datagrams pinned to their intended path. */
     picoquic_misc_frame_header_t* first_datagram;
     picoquic_misc_frame_header_t* last_datagram;
 
-    /* VipleStream §Q-MTU-PIN: the application boosted send_mtu to 1500 and vouches for it.
-     * Loss-triggered MTU resets are skipped (nb_mtu_losses still counts, so the app can
-     * detect a real black hole and clear this flag). Without it a spurious PTO drops
-     * send_mtu to 1232 until the app re-boosts, and datagrams larger than that at the
-     * head of the queue are deleted in picoquic_format_first_datagram_frame.
-     * Kept last so every earlier member keeps its offset. */
+    /* §Q-MTU-PIN VipleStream: application boosted send_mtu and vouches for it.
+     * Skip loss-triggered MTU resets while set (nb_mtu_losses still counts so
+     * the application can detect a real black hole and clear this flag).
+     * Without it a spurious PTO drops send_mtu to 1232 and datagrams larger
+     * than that at the head of the queue are deleted. Kept last so earlier
+     * members keep their offset. */
     uint8_t viple_mtu_pinned;
-    /* VipleStream §DG-FAIR: 1 = the cnx-level datagram queue goes first the next time both
-     * it and this path's queue hold datagrams (viple_dg_sched.h). Kept last as above. */
+    /* §DG-FAIR VipleStream: 1 = the cnx-level datagram queue goes first the
+     * next time both it and this path's queue hold datagrams
+     * (viple_dg_sched.h). Kept last as above. */
     uint8_t viple_dg_cnx_turn;
 
 } picoquic_path_t;
@@ -1270,6 +1293,22 @@ typedef struct st_picoquic_crypto_context_t {
     void* pn_enc; /* Used for PN encryption */
     void* pn_dec; /* Used for PN decryption */
 } picoquic_crypto_context_t;
+
+/* Stream scheduling context
+ */
+typedef struct st_picoquic_output_stream_t {
+    picoquic_stream_head_t* first_output_stream;
+    picoquic_stream_head_t* last_output_stream;
+} picoquic_output_stream_t;
+
+/* A connection is either in the future wake tree or the due-now FIFO. */
+typedef union st_picoquic_wake_links_t {
+    picorbtree_node_t tree_node;
+    struct {
+        struct st_picoquic_cnx_t* next;
+        struct st_picoquic_cnx_t* previous;
+    } ready;
+} picoquic_wake_links_t;
 
 /*
 * Per connection context.
@@ -1327,6 +1366,8 @@ typedef struct st_picoquic_cnx_t {
     unsigned int is_time_stamp_sent : 1; /* Send time stamp with ACKS */
     unsigned int is_pacing_update_requested : 1; /* Whether the application subscribed to pacing updates */
     unsigned int is_path_quality_update_requested : 1; /* Whether the application subscribed to path quality updates */
+    unsigned int is_quality_signal_needed : 1; /* Pacing rate, path quality or timeouts changed, see picoquic_signal_quality_changes */
+    unsigned int is_pacing_signal_needed : 1; /* The pacing rate change must be signalled to the application */
     unsigned int is_hcid_verified : 1; /* Whether the HCID was received from the peer */
     unsigned int do_grease_quic_bit : 1; /* Negotiated grease of QUIC bit */
     unsigned int quic_bit_greased : 1; /* Indicate whether the quic bit was greased at least once */
@@ -1354,6 +1395,7 @@ typedef struct st_picoquic_cnx_t {
     unsigned int is_qmux : 1; /* This connection is handled by QMux, not QUIC */
     unsigned int is_qmux_cleartext : 1; /* This QMux connection is not encrypted */
     unsigned int is_qmux_tls_ready : 1; /* TLS handshake of QMux connection not complete */
+    unsigned int is_scone_indicator_sent : 1; /* Keep track, give up on Scone indicator after 1 trial */
 
     /* PMTUD policy */
     picoquic_pmtud_policy_enum pmtud_policy;
@@ -1414,9 +1456,7 @@ typedef struct st_picoquic_cnx_t {
 
     /* Next time sending data is expected */
     uint64_t next_wake_time;
-    picosplay_node_t cnx_wake_node;
-    struct st_picoquic_cnx_t* cnx_wake_next;
-    struct st_picoquic_cnx_t* cnx_wake_previous;
+    picoquic_wake_links_t cnx_wake_links;
     /* Wakeup time requested by the application */
     uint64_t app_wake_time;
     /* TLS context, TLS Send Buffer, streams, epochs */
@@ -1509,20 +1549,25 @@ typedef struct st_picoquic_cnx_t {
     /* Flow control information */
     uint64_t data_sent;
     uint64_t data_received;
+    uint64_t data_reset; /* Part of data_received credited by stream resets, not consumed */
     uint64_t offset_received;
+    uint64_t max_data_gap; /* Autotuned flow control window, used if max_data_limit is 0 */
+    uint64_t max_data_gap_min; /* Floor of the gap, 0 until the application opens the window */
+    uint64_t max_data_gap_epoch_end; /* End of the current autotuning epoch, 0 if not started */
+    uint64_t max_data_gap_epoch_consumed; /* Data consumed at the start of the epoch */
     uint64_t maxdata_local; /* Highest value sent to the peer */
     uint64_t maxdata_local_acked; /* Highest value acked by the peer */
     uint64_t maxdata_remote; /* Highest value received from the peer */
     uint64_t max_stream_data_local;
     uint64_t max_stream_data_remote;
-    uint64_t max_stream_id_bidir_local; /* Highest value sent to the peer */
-    uint64_t max_stream_id_bidir_rank_acked; /* Highest rank value acked by the peer */
-    uint64_t max_stream_id_bidir_local_computed; /* Value computed from stream FIN but not yet sent */
-    uint64_t max_stream_id_bidir_remote; /* Highest value received from the peer */
-    uint64_t max_stream_id_unidir_local; /* Highest value sent to the peer */
-    uint64_t max_stream_id_unidir_rank_acked; /* Highest rank value acked by the peer */
-    uint64_t max_stream_id_unidir_local_computed;  /* Value computed from stream FIN but not yet sent */
-    uint64_t max_stream_id_unidir_remote; /* Highest value received from the peer */
+    uint64_t max_streams_bidir_local; /* Highest value sent to the peer */
+    uint64_t max_streams_bidir_acked; /* Highest rank value acked by the peer */
+    uint64_t max_streams_bidir_local_computed; /* Value computed from stream FIN but not yet sent */
+    uint64_t max_streams_bidir_remote; /* Highest value received from the peer */
+    uint64_t max_streams_unidir_local; /* Highest value sent to the peer */
+    uint64_t max_streams_unidir_acked; /* Highest rank value acked by the peer */
+    uint64_t max_streams_unidir_local_computed;  /* Value computed from stream FIN but not yet sent */
+    uint64_t max_streams_unidir_remote; /* Highest value received from the peer */
 
     /* Queue for frames waiting to be sent */
     picoquic_misc_frame_header_t* first_misc_frame;
@@ -1530,8 +1575,9 @@ typedef struct st_picoquic_cnx_t {
 
     /* Management of streams */
     picosplay_tree_t stream_tree;
-    picoquic_stream_head_t * first_output_stream;
-    picoquic_stream_head_t * last_output_stream;
+    uint64_t nb_stream_data_nodes; /* Sum of stream_data_tree.size over all data streams */
+    uint64_t stream_data_node_bytes; /* Sum of data_node_bytes over all data streams */
+    picoquic_output_stream_t output_streams;
     uint64_t high_priority_stream_id;
     uint64_t next_stream_id[4];
     uint64_t priority_limit_for_bypass; /* Bypass CC if datagram or stream priority lower than this, 0 means never */
@@ -1560,9 +1606,10 @@ typedef struct st_picoquic_cnx_t {
     picoquic_path_t ** path;
     int nb_paths;
     int nb_path_alloc;
-    int last_path_polled;
+    int last_path_polled; /* Index of the last path selected, for round robin */
     uint64_t unique_path_id_next;
-    picoquic_path_t* nominal_path_for_ack;
+    uint64_t nominal_ack_path_id; /* Unique path id of the sticky nominal ack path */
+    int nominal_nb_candidates; /* Number of candidate paths when the nominal ack path was chosen */
     uint64_t status_sequence_to_send_next;
     uint64_t max_path_id_local;
     uint64_t max_path_id_acknowledged;
@@ -1578,6 +1625,7 @@ typedef struct st_picoquic_cnx_t {
     uint64_t next_path_id_in_lists;
     uint64_t max_path_id_in_cnxid_lists;
     picoquic_local_cnxid_list_t * first_local_cnxid_list;
+    uint64_t retired_local_cnxid_check_time; /* Next time the sender deletes retired local CID, UINT64_MAX if none */
 
     /* Management of ACK frequency */
     uint64_t ack_frequency_sequence_local;
@@ -1594,31 +1642,51 @@ typedef struct st_picoquic_cnx_t {
 
     /* Log handling */
     uint16_t log_unique;
-    FILE* f_binlog;
-    char* binlog_file_name;
     void (*memlog_call_back)(picoquic_cnx_t* cnx, picoquic_path_t* path, void* v_memlog, int op_code, uint64_t current_time);
     void *memlog_ctx;
-    void* qlog_ctx;
+    void* log_ctx[PICOQUIC_MAX_LOG_FUNCTIONS];
 } picoquic_cnx_t;
 
+/* Data collected while decoding a packet, used by the frames that follow. */
 typedef struct st_picoquic_packet_data_t {
     uint64_t last_time_stamp_received;
-    uint64_t last_ack_delay; /* ACK Delay in ACK frame */
-    int nb_path_ack;
-    struct {
-        picoquic_path_t* acked_path; /* path for which ACK was received */
-        uint64_t largest_sent_time; /* Send time of ACKed packet (largest number acked) */
-        uint64_t delivered_prior; /* Amount delivered prior to that packet */
-        uint64_t delivered_time_prior; /* Time last delivery before acked packet sent */
-        uint64_t delivered_sent_prior; /* Time this last delivery packet was sent */
-        uint64_t lost_prior; /* Value of nb_bytes_lost when packet was sent */
-        uint64_t inflight_prior; /* Value of bytes_in_flight when packet was sent */
-        unsigned int rs_is_path_limited; /* Whether the path was app limited when packet was sent */
-        unsigned int rs_is_cwnd_limited;
-        unsigned int is_set;
-        uint64_t data_acked;
-    } path_ack[PICOQUIC_NB_PATH_TARGET];
 } picoquic_packet_data_t;
+
+#define PICOQUIC_ACK_GAPS_MAX 4 /* Most recent gaps of an ACK frame checked for persistent congestion */
+/* Known limit: an outage gap below PICOQUIC_ACK_GAPS_MAX newer gaps is missed; revisit with the timeout notification work. */
+
+/* Gap between two acked packet numbers, above the previous highest ack, and the packets declared lost in it. */
+typedef struct st_picoquic_ack_gap_t {
+    uint64_t below; /* Acked number below the gap, or the previous highest ack */
+    uint64_t above; /* Acked number above the gap */
+    uint64_t nb_lost; /* Ack eliciting packets in the gap declared lost */
+    uint64_t lost_first_sent_time; /* Earliest send time of those lost packets */
+    uint64_t lost_last_sent_time; /* Latest send time of those lost packets */
+    uint64_t lost_highest; /* Highest number of those lost packets */
+} picoquic_ack_gap_t;
+
+/* Data collected while decoding one ACK frame, applied when the frame is fully decoded.
+ * An ACK frame acknowledges packets of a single path. */
+typedef struct st_picoquic_ack_frame_data_t {
+    picoquic_path_t* acked_path; /* Path whose packets the frame acknowledges */
+    uint64_t ack_delay; /* ACK Delay of the frame, 0 if its largest was already acked */
+    uint64_t largest_sent_time; /* Send time of the first packet acked, the largest number */
+    uint64_t delivered_prior; /* Amount delivered prior to that packet */
+    uint64_t delivered_time_prior; /* Time last delivery before acked packet sent */
+    uint64_t delivered_sent_prior; /* Time this last delivery packet was sent */
+    uint64_t lost_prior; /* Value of nb_bytes_lost when packet was sent */
+    uint64_t inflight_prior; /* Value of bytes_in_flight when packet was sent */
+    unsigned int rs_is_path_limited; /* Whether the path was app limited when packet was sent */
+    unsigned int is_set; /* At least one packet sent after the last CC reset was acked */
+    unsigned int is_new_ack; /* The largest packet acked by the frame was not acked before */
+    uint64_t data_acked;
+    uint64_t nb_acked_after_reset; /* Packets of the acked path sent after the last CC reset, newly acked */
+    uint64_t nb_acked_before_reset; /* Packets of the acked path sent before the last CC reset, newly acked */
+    uint64_t previous_highest_acked; /* Highest number acked before this frame */
+    unsigned int is_previous_set; /* The frame advanced a known highest ack */
+    int nb_gaps; /* Gaps recorded, most recent first */
+    picoquic_ack_gap_t gaps[PICOQUIC_ACK_GAPS_MAX];
+} picoquic_ack_frame_data_t;
 
 /* Create a connection context without recomputing initial_aead_dec and
 * initial_pn_dec if they were already computed.
@@ -1649,31 +1717,50 @@ void picoquic_create_local_cnx_id(picoquic_quic_t* quic, picoquic_connection_id_
 /* Management of address tuples */
 picoquic_tuple_t * picoquic_create_tuple(picoquic_path_t* path_x, const struct sockaddr* local_addr, const struct sockaddr* peer_addr, int if_index);
 void picoquic_delete_demoted_tuples(picoquic_cnx_t* cnx, uint64_t current_time, uint64_t* next_wake_time);
+void picoquic_set_tuple_challenge_failed(picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time);
 void picoquic_delete_tuple(picoquic_path_t* path_x, picoquic_tuple_t* tuple, int is_deleting_path);
 void picoquic_set_first_tuple(picoquic_path_t* path_x, picoquic_tuple_t* tuple);
 /* Management of path */
 int picoquic_create_path(picoquic_cnx_t* cnx, uint64_t start_time,
     const struct sockaddr* local_addr, const struct sockaddr* peer_addr, int if_index,
     uint64_t unique_path_id);
+uint64_t picoquic_find_avalaible_unique_path_id(picoquic_cnx_t* cnx, uint64_t requested_id);
 void picoquic_register_path(picoquic_cnx_t* cnx, picoquic_path_t * path_x);
 int picoquic_find_incoming_path(picoquic_cnx_t* cnx, picoquic_packet_header* ph,
     struct sockaddr* addr_from, struct sockaddr* addr_to, int if_index_to,
-    uint64_t current_time, int* p_path_id);
+    uint64_t current_time, int* p_path_id, picoquic_tuple_t** tuple);
+void picoquic_promote_tuple_to_default(
+    picoquic_path_t* path_x, picoquic_tuple_t* tuple, picoquic_tuple_t* previous_tuple, uint64_t current_time);
+void picoquic_promote_tuple_after_nat(picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time);
+void picoquic_rearm_failed_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time);
+void picoquic_server_rearm_failed_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple, uint64_t current_time);
 /* Prepare packet containing only path control frames. */
 int picoquic_prepare_path_control_packet(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple,
     picoquic_packet_t* packet, uint64_t current_time, uint8_t* send_buffer, size_t send_buffer_max, size_t* send_length,
     uint64_t* next_wake_time);
+uint64_t picoquic_tuple_amplification_budget(picoquic_cnx_t* cnx, picoquic_tuple_t* tuple);
+uint64_t picoquic_tuple_data_budget(picoquic_cnx_t* cnx, picoquic_tuple_t* tuple);
+size_t picoquic_clamp_to_amplification_budget(picoquic_cnx_t* cnx, picoquic_tuple_t* tuple,
+    size_t send_buffer_max, size_t checksum_overhead, int is_data);
 uint8_t* picoquic_prepare_path_challenge_frames(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
     uint8_t* bytes_next, uint8_t* bytes_max,
     int* more_data, int* is_pure_ack, int* is_challenge_padding_needed,
     uint64_t current_time, uint64_t* next_wake_time); 
 void picoquic_select_next_path_tuple(picoquic_cnx_t* cnx, uint64_t current_time, uint64_t* next_wake_time,
     picoquic_path_t** next_path, picoquic_tuple_t** next_tuple);
+int picoquic_is_ack_path_stalled(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time, int ignore_pure_ack);
 int picoquic_renew_connection_id(picoquic_cnx_t* cnx, int path_id);
 void picoquic_delete_path(picoquic_cnx_t* cnx, int path_index);
 void picoquic_demote_path(picoquic_cnx_t* cnx, int path_index, uint64_t current_time, uint64_t reason);
+int picoquic_nb_paths_not_demoted(picoquic_cnx_t* cnx);
+#if 0
+/* Not called anywhere: its logic (requeue a demoted path's pending packets for retransmission
+ * elsewhere) is already inlined directly in the path-demotion code, not shared through this
+ * function. Kept as documentation, not wired in, to avoid refactoring the demote code now. */
 void picoquic_retransmit_demoted_path(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time);
-void picoquic_queue_retransmit_on_ack(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time);
+#endif
+void picoquic_queue_retransmit_on_ack(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
+    picoquic_ack_frame_data_t* ack_data, uint64_t current_time);
 void picoquic_delete_abandoned_paths(picoquic_cnx_t* cnx, uint64_t current_time, uint64_t * next_wake_time);
 void picoquic_set_tuple_challenge(picoquic_tuple_t* tuple, uint64_t current_time, int use_constant_challenges);
 void picoquic_set_path_challenge(picoquic_cnx_t* cnx, int path_id, uint64_t current_time);
@@ -1681,8 +1768,14 @@ int picoquic_find_path_by_address(picoquic_cnx_t* cnx, const struct sockaddr* ad
 int picoquic_find_path_by_unique_id(picoquic_cnx_t* cnx, uint64_t unique_path_id);
 int picoquic_check_cid_for_new_tuple(picoquic_cnx_t* cnx, uint64_t unique_path_id);
 int picoquic_assign_peer_cnxid_to_tuple(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_tuple_t* tuple);
+int picoquic_share_peer_cnxid_with_tuple(picoquic_path_t* path_x, picoquic_tuple_t* tuple);
 //int picoquic_assign_peer_cnxid_to_path(picoquic_cnx_t* cnx, int path_id);
 void picoquic_reset_path_mtu(picoquic_path_t* path_x);
+void picoquic_init_path_rtt(picoquic_path_t* path_x);
+void picoquic_reset_path_congestion(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time);
+void picoquic_spurious_path_congestion(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time);
+void picoquic_restart_path_after_rebinding(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time);
+int picoquic_is_packet_after_cc_reset(picoquic_packet_t* packet);
 int picoquic_get_path_id_from_unique(picoquic_cnx_t* cnx, uint64_t unique_path_id);
 
 picoquic_remote_cnxid_stash_t* picoquic_find_or_create_remote_cnxid_stash(picoquic_cnx_t* cnx, uint64_t unique_path_id, int do_create);
@@ -1714,6 +1807,11 @@ int picoquic_renew_path_connection_id(picoquic_cnx_t* cnx, picoquic_path_t* path
 /* handling of retransmission queue */
 void picoquic_queue_for_retransmit(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_packet_t* packet,
     size_t length, uint64_t current_time);
+int picoquic_is_packet_ack_eliciting(picoquic_packet_t* packet);
+int picoquic_is_packet_loss_counted(picoquic_packet_t* packet);
+#define PICOQUIC_ACK_ELICITING_SCAN_MAX 16 /* Max pending packets examined to find the oldest ACK eliciting one */
+picoquic_packet_t* picoquic_first_ack_eliciting_packet(picoquic_packet_context_t* pkt_ctx);
+int picoquic_check_cc_feedback_timer(picoquic_cnx_t* cnx, uint64_t* next_wake_time, uint64_t current_time);
 picoquic_packet_t* picoquic_dequeue_retransmit_packet(picoquic_cnx_t* cnx, picoquic_packet_context_t* pkt_ctx,
     picoquic_packet_t* p, int should_free,
     int add_to_data_repeat_queue);
@@ -1754,9 +1852,13 @@ void picoquic_update_pacing_after_send(picoquic_path_t* path_x, size_t length, u
 int picoquic_is_sending_authorized_by_pacing(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time, uint64_t* next_time);
 /* Reset pacing data if congestion algorithm computes it directly */
 void picoquic_update_pacing_rate(picoquic_path_t* path_x, double pacing_rate, uint64_t quantum);
+void picoquic_mark_path_app_limited(picoquic_path_t* path_x);
 /* Manage path quality updates */
 void picoquic_refresh_path_quality_thresholds(picoquic_path_t* path_x);
-int picoquic_issue_path_quality_update(picoquic_cnx_t* cnx, picoquic_path_t* path_x);
+void picoquic_check_path_quality(picoquic_cnx_t* cnx, picoquic_path_t* path_x);
+int picoquic_is_pacing_change_significant(picoquic_cnx_t* cnx, uint64_t rate);
+void picoquic_set_path_nb_retransmit(picoquic_path_t* path_x, uint64_t nb_retransmit);
+int picoquic_signal_quality_changes(picoquic_cnx_t* cnx);
 
 /* Next time is used to order the list of available connections,
         * so ready connections are polled first */
@@ -1787,6 +1889,8 @@ size_t picoquic_decode_varint_length(uint8_t byte);
 /* Packet parsing */
 
 picoquic_packet_type_enum picoquic_parse_long_packet_type(uint8_t flags, int version_index);
+
+const char* picoquic_packet_type_name(uint64_t ptype);
 
 int picoquic_parse_packet_header(
     picoquic_quic_t* quic,
@@ -1848,6 +1952,9 @@ void picoquic_implicit_handshake_ack(picoquic_cnx_t* cnx, picoquic_packet_contex
 void picoquic_false_start_transition(picoquic_cnx_t* cnx, uint64_t current_time);
 void picoquic_client_almost_ready_transition(picoquic_cnx_t* cnx);
 void picoquic_ready_state_transition(picoquic_cnx_t* cnx, uint64_t current_time);
+int picoquic_prepare_segment(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_packet_t* packet,
+    uint64_t current_time, uint8_t* send_buffer, size_t send_buffer_max, size_t* send_length,
+    uint64_t* next_wake_time, int* is_initial_sent, int is_first_in_batch);
 
 int picoquic_parse_header_and_decrypt(
     picoquic_quic_t* quic,
@@ -1913,7 +2020,7 @@ uint64_t picoquic_sack_list_last(picoquic_sack_list_t* first_sack);
 
 picoquic_sack_item_t* picoquic_sack_list_first_range(picoquic_sack_list_t* first_sack);
 
-void picoquic_sack_list_init(picoquic_sack_list_t* first_sack);
+void picoquic_sack_list_init(picoquic_sack_list_t* first_sack, picoquic_sack_list_kind_enum kind);
 
 int picoquic_sack_list_reset(picoquic_sack_list_t* first_sack, 
     uint64_t range_min, uint64_t range_max, uint64_t current_time);
@@ -1931,7 +2038,16 @@ void picoquic_sack_item_record_reset(picoquic_sack_list_t* sack_list, picoquic_s
 
 size_t picoquic_sack_list_size(picoquic_sack_list_t* first_sack);
 
-void picoquic_record_ack_packet_data(picoquic_packet_data_t* packet_data, picoquic_packet_t* acked_packet);
+void picoquic_record_ack_packet_data(picoquic_ack_frame_data_t* ack_data, picoquic_packet_t* acked_packet);
+void picoquic_record_ack_gap(picoquic_ack_frame_data_t* ack_data, uint64_t below, uint64_t above);
+void picoquic_record_lost_in_ack_gaps(picoquic_ack_frame_data_t* ack_data, picoquic_packet_t* lost_packet);
+picoquic_packet_t* picoquic_check_spurious_retransmission(picoquic_cnx_t* cnx,
+    picoquic_packet_context_enum pc, picoquic_packet_context_t* pkt_ctx,
+    uint64_t start_of_range, uint64_t end_of_range, uint64_t current_time,
+    picoquic_packet_t* p, picoquic_ack_frame_data_t* ack_data);
+int picoquic_is_persistent_congestion(picoquic_cnx_t* cnx, picoquic_ack_frame_data_t* ack_data, uint64_t* lost_packet_number);
+void picoquic_process_ack_frame_data(picoquic_cnx_t* cnx, int epoch, int pc, uint64_t current_time,
+    uint64_t time_stamp, picoquic_ack_frame_data_t* ack_data);
 
 void picoquic_init_packet_ctx(picoquic_cnx_t* cnx, picoquic_packet_context_t* pkt_ctx, picoquic_packet_context_enum pc);
 
@@ -1959,6 +2075,8 @@ void picoquic_update_path_rtt(picoquic_cnx_t* cnx, picoquic_path_t * old_path, i
     uint64_t send_time, uint64_t current_time, uint64_t ack_delay, uint64_t time_stamp);
 
 /* stream management */
+void picoquic_init_tls_tree(picoquic_cnx_t* cnx, int epoch);
+void picoquic_init_stream_tree(picoquic_cnx_t* cnx);
 picoquic_stream_head_t* picoquic_create_stream(picoquic_cnx_t* cnx, uint64_t stream_id);
 picoquic_stream_head_t* picoquic_create_missing_streams(picoquic_cnx_t* cnx, uint64_t stream_id, int is_remote);
 int picoquic_is_stream_closed(picoquic_stream_head_t* stream, int client_mode);
@@ -1966,10 +2084,14 @@ int picoquic_delete_stream_if_closed(picoquic_cnx_t* cnx, picoquic_stream_head_t
 
 void picoquic_update_stream_initial_remote(picoquic_cnx_t* cnx);
 
+int picoquic_reliable_prefix_is_acked(picoquic_stream_head_t* stream);
+
 picoquic_stream_head_t * picoquic_stream_from_node(picosplay_node_t * node);
 void picoquic_insert_output_stream(picoquic_cnx_t* cnx, picoquic_stream_head_t * stream);
 void picoquic_remove_output_stream(picoquic_cnx_t* cnx, picoquic_stream_head_t * stream);
 void picoquic_reorder_output_stream(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream);
+void picoquic_update_output_stream(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream);
+int picoquic_find_ready_stream_has_data(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream);
 picoquic_stream_head_t * picoquic_first_stream(picoquic_cnx_t * cnx);
 picoquic_stream_head_t * picoquic_last_stream(picoquic_cnx_t * cnx);
 picoquic_stream_head_t * picoquic_next_stream(picoquic_stream_head_t * stream);
@@ -1977,13 +2099,20 @@ picoquic_stream_head_t* picoquic_find_stream(picoquic_cnx_t* cnx, uint64_t strea
 void picoquic_add_output_streams(picoquic_cnx_t * cnx, uint64_t old_limit, uint64_t new_limit, unsigned int is_bidir);
 picoquic_stream_head_t* picoquic_find_ready_stream_path(picoquic_cnx_t* cnx, picoquic_path_t* path_x, int is_coalesced);
 picoquic_stream_head_t* picoquic_find_ready_stream(picoquic_cnx_t* cnx);
+void picoquic_reorder_output_stream_after_send(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream, uint64_t old_time_sent);
 int picoquic_is_tls_stream_ready(picoquic_cnx_t* cnx);
 const uint8_t* picoquic_decode_stream_frame(picoquic_cnx_t* cnx, const uint8_t* bytes,
     const uint8_t* bytes_max, picoquic_stream_data_node_t* received_data, uint64_t current_time);
 
 uint8_t* picoquic_format_stream_frame(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream, 
-    uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack, int* is_still_active, int* ret);
-
+    uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack, int* is_still_active,
+    int* is_closed, int* ret);
+uint8_t* picoquic_format_stop_sending_frame(picoquic_stream_head_t* stream,
+    uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack);
+uint8_t* picoquic_format_reset_stream_frame(picoquic_stream_head_t* stream,
+    uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack);
+uint8_t* picoquic_format_reset_stream_at_frame(picoquic_stream_head_t* stream,
+    uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack);
 void picoquic_update_max_stream_ID_local(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream);
 
 /* Handling of retransmission of frames.
@@ -2000,6 +2129,9 @@ int picoquic_check_frame_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* bytes,
 uint8_t* picoquic_format_available_stream_frames(picoquic_cnx_t* cnx, picoquic_path_t * path_x,
     uint8_t* bytes_next, uint8_t* bytes_max, uint64_t current_priority,
     int* more_data, int* is_pure_ack, int* stream_tried_and_failed, int* ret);
+uint8_t* picoquic_prepare_stream_and_datagrams(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint8_t* bytes_next, uint8_t* bytes_max,
+    int is_first_in_packet, uint64_t max_priority_allowed,
+    int* more_data, int* is_pure_ack, int* no_data_to_send, int* ret);
 
 /* Handling of stream_data_frames that need repeating.
  */
@@ -2008,12 +2140,13 @@ void picoquic_queue_data_repeat_packet(
     picoquic_cnx_t* cnx, picoquic_packet_t* packet);
 void picoquic_dequeue_data_repeat_packet(
     picoquic_cnx_t* cnx, picoquic_packet_t* packet);
-picoquic_packet_t* picoquic_first_data_repeat_packet(picoquic_cnx_t* cnx);
+picoquic_packet_t* picoquic_first_data_repeat_packet(picoquic_cnx_t* cnx, picoquic_path_t* path_x);
 uint8_t* picoquic_copy_stream_frame_for_retransmit(
     picoquic_cnx_t* cnx, picoquic_packet_t* packet,
     uint8_t* bytes_next, uint8_t* bytes_max);
-uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx,
-    uint8_t* bytes_next, uint8_t* bytes_max, uint64_t current_priority, int* more_data, int* is_pure_ack);
+uint8_t* picoquic_copy_stream_frames_for_retransmit(picoquic_cnx_t* cnx, picoquic_path_t* path_x,
+    uint8_t* bytes_next, uint8_t* bytes_max, uint64_t current_priority, int* more_data, int* is_pure_ack,
+    int* try_again);
 /* Processing of packets considered lost: queueing frames
  * that need to be repeated as "misc" frames, setting the
  * flag `add_to_data_repeat_queue` if the packet contains stream
@@ -2029,6 +2162,8 @@ int picoquic_copy_before_retransmit(picoquic_packet_t * old_p,
     size_t * length,
     int * add_to_data_repeat_queue);
 
+void picoquic_update_ack_probe_state(picoquic_path_t* path_x, int is_ack_eliciting, uint64_t current_time);
+int picoquic_is_ack_probe_needed(picoquic_path_t* path_x, uint64_t current_time);
 int picoquic_retransmit_needed(picoquic_cnx_t* cnx, picoquic_packet_context_enum pc, picoquic_path_t* path_x, uint64_t current_time, uint64_t* next_wake_time, picoquic_packet_t* packet, size_t send_buffer_max, size_t* header_length);
 
 void picoquic_set_ack_needed(picoquic_cnx_t* cnx, uint64_t current_time, picoquic_packet_context_enum pc,
@@ -2074,15 +2209,20 @@ uint8_t* picoquic_format_connection_close_frame(picoquic_cnx_t* cnx, uint8_t* by
 uint8_t* picoquic_format_application_close_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack);
 uint8_t* picoquic_format_required_max_stream_data_frames(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack);
 uint8_t* picoquic_format_max_data_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack, uint64_t maxdata_increase);
+void picoquic_update_max_data_gap(picoquic_cnx_t* cnx, uint64_t current_time);
+uint64_t picoquic_max_data_increase(picoquic_cnx_t* cnx, uint64_t current_time);
+int picoquic_is_stream_data_excessive(picoquic_cnx_t* cnx);
 uint8_t* picoquic_format_max_stream_data_frame(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack, uint64_t new_max_data);
 const uint8_t* picoquic_skip_0len_frame(const uint8_t* bytes, const uint8_t* bytes_max);
 const uint8_t* picoquic_decode_time_stamp_frame(const uint8_t* bytes, const uint8_t* bytes_max, picoquic_cnx_t* cnx,
     picoquic_packet_data_t* packet_data);
+const uint8_t* picoquic_decode_ack_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max,
+    uint64_t current_time, int epoch, int is_ecn, int has_path_id, picoquic_packet_data_t* packet_data);
 const uint8_t* picoquic_decode_stream_blocked_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max);
 const uint8_t* picoquic_decode_streams_blocked_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max, uint8_t frame_id);
 const uint8_t* picoquic_decode_stop_sending_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max);
 const uint8_t* picoquic_decode_retire_connection_id_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max,
-    picoquic_path_t* path_x, int is_mp);
+    picoquic_path_t* path_x, picoquic_local_cnxid_t* l_cid, int is_mp, uint64_t current_time);
 const uint8_t* picoquic_decode_reset_stream_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max);
 const uint8_t* picoquic_decode_reset_stream_at_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max);
 const uint8_t* picoquic_decode_observed_address_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max,
@@ -2120,13 +2260,14 @@ int picoquic_path_cid_blocked_frame_needs_repeat(picoquic_cnx_t* cnx, const uint
 int picoquic_process_ack_of_path_cid_blocked_frame(picoquic_cnx_t* cnx, const uint8_t* bytes,
     size_t bytes_max, size_t* consumed);
 int picoquic_process_ack_of_observed_address_frame(picoquic_path_t* path_x, const uint8_t* bytes,
-    size_t bytes_max, uint64_t ftype, size_t* consumed);
+    size_t bytes_max, uint64_t ftype, size_t l_ftype, size_t* consumed);
 int picoquic_process_ack_of_reset_stream_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, size_t bytes_size, size_t* consumed);
 
 uint64_t picoquic_cc_increased_window(picoquic_cnx_t* cnx, uint64_t previous_window); /* Trigger sending more data if window increases */
 uint8_t* picoquic_format_max_streams_frame_if_needed(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack);
 void picoquic_stream_data_node_recycle(picoquic_stream_data_node_t* stream_data);
 picoquic_stream_data_node_t* picoquic_stream_data_node_alloc(picoquic_quic_t* quic);
+void picoquic_remove_stream_data_node(picoquic_cnx_t* cnx, picoquic_stream_head_t* stream, picoquic_stream_data_node_t* data);
 void picoquic_clear_stream(picoquic_stream_head_t* stream);
 void picoquic_delete_stream(picoquic_cnx_t * cnx, picoquic_stream_head_t * stream);
 picoquic_local_cnxid_list_t* picoquic_find_or_create_local_cnxid_list(picoquic_cnx_t* cnx, uint64_t unique_path_id, int do_create);
@@ -2136,7 +2277,10 @@ int picoquic_demote_local_cnxid_list(picoquic_cnx_t* cnx, uint64_t unique_path_i
 void picoquic_delete_local_cnxid(picoquic_cnx_t* cnx, picoquic_local_cnxid_t* l_cid);
 void picoquic_delete_local_cnxid_list(picoquic_cnx_t* cnx, picoquic_local_cnxid_list_t* local_cnxid_list);
 void picoquic_delete_local_cnxid_lists(picoquic_cnx_t* cnx);
-void picoquic_retire_local_cnxid(picoquic_cnx_t* cnx, uint64_t unique_path_id, uint64_t sequence);
+void picoquic_retire_local_cnxid(picoquic_cnx_t* cnx, uint64_t unique_path_id, uint64_t sequence, uint64_t current_time);
+void picoquic_delete_retired_local_cnxid(picoquic_cnx_t* cnx, uint64_t current_time, uint64_t* next_wake_time);
+uint8_t* picoquic_format_new_local_id_as_needed(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max,
+    uint64_t current_time, uint64_t* next_wake_time, int* more_data, int* is_pure_ack);
 void picoquic_check_local_cnxid_ttl(picoquic_cnx_t* cnx, picoquic_local_cnxid_list_t* local_cnxid_list, uint64_t current_time, uint64_t* next_wake_time);
 picoquic_local_cnxid_t* picoquic_find_local_cnxid(picoquic_cnx_t* cnx, uint64_t unique_path_id, picoquic_connection_id_t* cnxid);
 uint8_t* picoquic_format_path_challenge_frame(uint8_t* bytes, uint8_t* bytes_max, int* more_data, int* is_pure_ack, uint64_t challenge);
@@ -2156,13 +2300,12 @@ uint8_t* picoquic_format_misc_frames_in_context(picoquic_cnx_t* cnx, uint8_t* by
 int picoquic_queue_misc_or_dg_frame(picoquic_cnx_t* cnx, picoquic_misc_frame_header_t** first, picoquic_misc_frame_header_t** last, const uint8_t* bytes, size_t length, int is_pure_ack, picoquic_packet_context_enum pc);
 void picoquic_purge_misc_frames_after_ready(picoquic_cnx_t* cnx);
 void picoquic_delete_misc_or_dg(picoquic_misc_frame_header_t** first, picoquic_misc_frame_header_t** last, picoquic_misc_frame_header_t* frame);
-/* VipleStream §AUD-Q-TRIM: 解出佇列中 datagram frame 的 payload 首位元組
- * （VipleStream flow id），非 datagram frame（如被塞進同一佇列的
- * handshake done）回傳 -1。 */
+/* §AUD-Q-TRIM VipleStream: return the first payload byte (flow id) of a
+ * queued datagram frame, or -1 for a non-datagram frame such as handshake done. */
 int picoquic_queued_datagram_flow(const picoquic_misc_frame_header_t* frame);
-/* VipleStream §AUD-Q-TRIM: 把 cnx-level datagram 佇列中指定 flow 的
- * frame 數修剪到 max_keep（從最舊端淘汰），回傳淘汰數。
- * 只能在擁有 quic ctx 的執行緒呼叫。 */
+/* §AUD-Q-TRIM VipleStream: trim the cnx-level datagram queue to at most
+ * max_keep frames of flow_id, evicting the oldest ones. Returns the number
+ * evicted. Must be called from the thread owning the QUIC context. */
 int picoquic_trim_datagram_flow(picoquic_cnx_t* cnx, uint8_t flow_id, size_t max_keep);
 void picoquic_clear_ack_ctx(picoquic_ack_context_t* ack_ctx);
 void picoquic_reset_ack_context(picoquic_ack_context_t* ack_ctx);
@@ -2178,15 +2321,24 @@ const uint8_t* picoquic_parse_ack_frequency_frame(const uint8_t* bytes, const ui
 uint8_t* picoquic_format_ack_frequency_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data);
 uint8_t* picoquic_format_immediate_ack_frame(uint8_t* bytes, uint8_t* bytes_max, int* more_data);
 uint8_t* picoquic_format_time_stamp_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, int* more_data, uint64_t current_time);
-size_t picoquic_encode_time_stamp_length(picoquic_cnx_t* cnx, uint64_t current_time);
 uint8_t* picoquic_format_bdp_frame(picoquic_cnx_t* cnx, uint8_t* bytes, uint8_t* bytes_max, picoquic_path_t* path_x, int* more_data, int * is_pure_ack);
+const uint8_t* picoquic_decode_bdp_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max,
+    uint64_t current_time, struct sockaddr* addr_from, picoquic_path_t* path_x);
 uint8_t* picoquic_format_path_abandon_frame(uint8_t* bytes, uint8_t* bytes_max, int* more_data,
     uint64_t path_id, uint64_t reason);
 int picoquic_queue_path_abandon_frame(picoquic_cnx_t* cnx,
     uint64_t unique_path_id, uint64_t reason);
+int picoquic_path_abandon_frame_needs_repeat(picoquic_cnx_t* cnx, const uint8_t* bytes,
+    const uint8_t* bytes_max, int* no_need_to_repeat);
+int picoquic_process_ack_of_path_abandon_frame(picoquic_cnx_t* cnx, const uint8_t* bytes,
+    size_t bytes_max, size_t* consumed);
+const uint8_t* picoquic_decode_new_connection_id_frame(picoquic_cnx_t* cnx, const uint8_t* bytes, const uint8_t* bytes_max, uint64_t current_time, int is_mp);
+const uint8_t* picoquic_decode_path_abandon_frame(const uint8_t* bytes, const uint8_t* bytes_max,
+    picoquic_cnx_t* cnx, uint64_t current_time);
 int picoquic_decode_frames(picoquic_cnx_t* cnx, picoquic_path_t * path_x, const uint8_t* bytes, size_t bytes_max,
     picoquic_stream_data_node_t* received_data,
-    int epoch, struct sockaddr* addr_from, struct sockaddr* addr_to, uint64_t pn64, int path_is_not_allocated, uint64_t current_time);
+    int epoch, struct sockaddr* addr_from, struct sockaddr* addr_to, uint64_t pn64, int path_is_not_allocated,
+    picoquic_local_cnxid_t* l_cid, uint64_t current_time);
 const uint8_t* picoquic_parse_observed_address_frame(const uint8_t* bytes, const uint8_t* bytes_max,
     uint64_t ftype, uint64_t* sequence, const uint8_t** addr, uint16_t* port);
 uint8_t* picoquic_format_observed_address_frame(
@@ -2200,9 +2352,11 @@ void picoquic_update_peer_addr(picoquic_path_t* path_x, const struct sockaddr* p
 int picoquic_skip_frame(const uint8_t* bytes, size_t bytes_max, size_t* consumed, int* pure_ack);
 const uint8_t* picoquic_skip_path_abandon_frame(const uint8_t* bytes, const uint8_t* bytes_max);
 const uint8_t* picoquic_skip_path_available_or_backup_frame(const uint8_t* bytes, const uint8_t* bytes_max);
-int picoquic_is_path_challenging_packet(const uint8_t* bytes, size_t bytes_maxsize);
 int picoquic_queue_path_available_or_backup_frame(
     picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_path_status_enum status);
+int picoquic_queue_paths_blocked_frame(picoquic_cnx_t* cnx);
+int picoquic_queue_max_path_id_frame(picoquic_cnx_t* cnx);
+int picoquic_queue_path_cid_blocked_frame(picoquic_path_t* path_x);
 /* Internal only API, notify that next path is now allowed. */
 void picoquic_test_and_signal_new_path_allowed(picoquic_cnx_t* cnx);
 
@@ -2257,6 +2411,23 @@ typedef struct st_picomask_fns_t {
 
 } picomask_fns_t;
 
+/*
+* Support for Scone, see https://datatracker.ietf.org/doc/draft-ietf-scone-protocol/
+* We pick as base delay the smallest prime number of microseconds larger than 19 seconds.
+* We will add a random delay between 0 and 3 seconds, resulting in at least 3 SCONE
+* packets sent in a 67 seconds interval.
+*/
+#define SCONE_DELAY 19000013
+#define SCONE_DELAY_RANDOM 3000000
+#define SCONE_INDICATOR 0xc813
+#define SCONE_VERSION_BASE 0x6f7dc0fd
+
+void picoquic_scone_padding(picoquic_cnx_t * cnx, uint8_t * bytes, size_t length);
+int picoquic_scone_incoming(picoquic_quic_t* quic,  picoquic_packet_header* ph, const uint8_t* bytes_start, const uint8_t* bytes_max);
+void picoquic_scone_report(picoquic_cnx_t* cnx, int path_index);
+int picoquic_scone_ready_to_send(picoquic_cnx_t* cnx, picoquic_path_t* path_x, uint64_t current_time);
+int picoquic_scone_prepare(picoquic_cnx_t* cnx, picoquic_path_t* path_x, picoquic_packet_t* packet,
+    uint64_t current_time, uint8_t* packet_buffer, size_t available, size_t* segment_length, uint64_t* next_wake_time, int* is_initial_sent);
 /*
 * Multi-threading debugging support.
 * By compiling with the macro PICOQUIC_WITH_THREAD_CHECK, the code will check that

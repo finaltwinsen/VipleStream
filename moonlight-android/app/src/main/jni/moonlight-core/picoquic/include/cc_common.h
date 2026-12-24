@@ -96,8 +96,6 @@ uint64_t picoquic_cc_slow_start_increase(picoquic_path_t* path_x, uint64_t nb_de
 
 uint64_t picoquic_cc_slow_start_increase_ex(picoquic_path_t* path_x, uint64_t nb_delivered, int in_css);
 
-uint64_t picoquic_cc_slow_start_increase_ex2(picoquic_path_t* path_x, uint64_t nb_delivered, int in_css, uint64_t prague_alpha);
-
 /*
  * Returns CWIN based on bandwidth estimation if larger than current CWIN. Otherwise, returns current CWIN.
  */
@@ -127,6 +125,9 @@ typedef struct st_picoquic_newreno_sim_state_t {
     uint64_t ssthresh;
     uint64_t recovery_start;
     uint64_t recovery_sequence;
+    uint64_t last_reset_alg_state;
+    uint64_t last_reset_cwin;
+    uint64_t last_reset_ssthresh;
 } picoquic_newreno_sim_state_t;
 
 void picoquic_newreno_sim_reset(picoquic_newreno_sim_state_t* nrss);

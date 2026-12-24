@@ -23,6 +23,7 @@
 #define PICOQUIC_UTILS_H
 
 #include <stdio.h>
+#include <string.h>
 #include <inttypes.h>
 #include "picoquic.h"
 
@@ -169,8 +170,29 @@ FILE * picoquic_file_close(FILE * F);
 
 int picoquic_file_delete(char const* file_name, int* last_err);
 
+/* Sanity check of a path or file name to prevent directory traversal. See util.c for details. */
+int picoquic_is_path_sane(const uint8_t* path, size_t path_length);
+
 /* Skip and decoding functions */
-const uint8_t* picoquic_frames_fixed_skip(const uint8_t * bytes, const uint8_t * bytes_max, uint64_t size);
+/* static inline: called on the packet-parse hot path, and must fold away to nothing when only its NULL-ness is checked */
+static inline const uint8_t* picoquic_frames_fixed_skip(const uint8_t* bytes, const uint8_t* bytes_max, uint64_t size)
+{
+    /* Write this test so as to avoid integer overflows, especially on 32 bit arch. */
+    return size <= (uint64_t)(bytes_max - bytes) ? (bytes + size) : NULL;
+}
+/* Same bound check as picoquic_frames_fixed_skip, but for the encode side: copies size bytes from src if they fit */
+static inline uint8_t* picoquic_frames_fixed_copy(uint8_t* bytes, const uint8_t* bytes_max, const uint8_t* src, size_t size)
+{
+    uint8_t* next_bytes;
+    if (bytes == NULL || size > (size_t)(bytes_max - bytes)) {
+        next_bytes = NULL;
+    }
+    else {
+        memcpy(bytes, src, size);
+        next_bytes = bytes + size;
+    }
+    return next_bytes;
+}
 const uint8_t* picoquic_frames_varint_skip(const uint8_t * bytes, const uint8_t * bytes_max);
 const uint8_t* picoquic_frames_varint_decode(const uint8_t * bytes, const uint8_t * bytes_max, uint64_t * n64);
 const uint8_t* picoquic_frames_varlen_decode(const uint8_t * bytes, const uint8_t * bytes_max, size_t * n);
@@ -278,6 +300,7 @@ typedef struct st_picoquictest_sim_packet_t {
     struct sockaddr_storage addr_from;
     struct sockaddr_storage addr_to;
     uint8_t ecn_mark;
+    uint8_t is_queue_backlogged; /* Set by the AQM at enqueue: another packet was ahead in its queue */
     uint8_t bytes[PICOQUIC_MAX_PACKET_SIZE];
 } picoquictest_sim_packet_t;
 
@@ -387,6 +410,7 @@ void picoquic_test_simlink_suspend(picoquictest_sim_link_t* link, uint64_t time_
 #define PICOQUIC_TEST_FILE_CERT_STORE "certs\\test-ca.crt"
 #define PICOQUIC_TEST_FILE_SERVER_CERT_ECDSA "certs\\ecdsa\\cert.pem"
 #define PICOQUIC_TEST_FILE_SERVER_KEY_ECDSA "certs\\ecdsa\\key.pem"
+#define PICOQUIC_TEST_FILE_SERVER_KEY_UNSUPPORTED "certs\\secp256k1\\key.pem"
 #define PICOQUIC_TEST_ECH_PUB_KEY "certs\\ech\\public.pem"
 #define PICOQUIC_TEST_ECH_PRIVATE_KEY "certs\\ech\\private.pem"
 #define PICOQUIC_TEST_ECH_CONFIG "certs\\ech\\ech_config.txt"
@@ -407,6 +431,7 @@ void picoquic_test_simlink_suspend(picoquictest_sim_link_t* link, uint64_t time_
 #define PICOQUIC_TEST_FILE_CERT_STORE "certs/test-ca.crt"
 #define PICOQUIC_TEST_FILE_SERVER_CERT_ECDSA "certs/ecdsa/cert.pem"
 #define PICOQUIC_TEST_FILE_SERVER_KEY_ECDSA "certs/ecdsa/key.pem"
+#define PICOQUIC_TEST_FILE_SERVER_KEY_UNSUPPORTED "certs/secp256k1/key.pem"
 #define PICOQUIC_TEST_ECH_PUB_KEY "certs/ech/public.pem"
 #define PICOQUIC_TEST_ECH_PRIVATE_KEY "certs/ech/private.pem"
 #define PICOQUIC_TEST_ECH_CONFIG "certs/ech/ech_config.txt"

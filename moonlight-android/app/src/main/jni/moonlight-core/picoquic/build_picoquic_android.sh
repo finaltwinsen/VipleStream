@@ -6,7 +6,9 @@
 #
 # Prerequisites:
 #   - Android NDK r30 installed (ANDROID_NDK_HOME set or detected)
-#   - CMake 3.20+ on PATH
+#   - CMake 3.20+ on PATH, plus Ninja or make (set CMAKE_GENERATOR=Ninja on Windows)
+#   - pkg-config (picotls looks for it; set PKG_CONFIG to its path if it is not on PATH)
+#   - The matching ../openssl prebuilt (../build-openssl.sh)
 #   - Git (to clone picotls)
 #   - Internet access (first run clones picotls)
 #
@@ -64,7 +66,7 @@ if [ "$(git -C "$PICOTLS_SRC" rev-parse HEAD 2>/dev/null || true)" != "$PICOTLS_
     git init -q "$PICOTLS_SRC"
     git -C "$PICOTLS_SRC" fetch -q --depth 1 https://github.com/h2o/picotls.git "$PICOTLS_PIN"
     git -C "$PICOTLS_SRC" -c core.autocrlf=false checkout -q FETCH_HEAD
-    git -C "$PICOTLS_SRC" submodule update -q --init --depth 1 deps/micro-ecc deps/cifra
+    git -C "$PICOTLS_SRC" submodule update -q --init --depth 1 deps/micro-ecc deps/cifra deps/picotest
 fi
 
 # ── Verify picoquic source ───────────────────────────────────
@@ -182,6 +184,14 @@ for h in "${OUTPUT_DIR}/include/"*.h; do
         echo "    → include/$n"
     fi
 done
+# picotls 的標頭也一樣要跟上
+while IFS= read -r h; do
+    n=${h#"${OUTPUT_DIR}/include/"}
+    if [ -f "$PICOTLS_SRC/include/$n" ]; then
+        cp "$PICOTLS_SRC/include/$n" "$h"
+        echo "    → include/$n"
+    fi
+done < <(find "${OUTPUT_DIR}/include" -name '*.h' \( -path '*/picotls/*' -o -name 'picotls.h' \))
 
 # ── Verify ───────────────────────────────────────────────────
 echo ""

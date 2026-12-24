@@ -112,7 +112,7 @@ int picoquic_setup_initial_secrets(
 
 int picoquic_setup_initial_traffic_keys(picoquic_cnx_t* cnx);
 
-int picoquic_get_initial_aead_context(picoquic_quic_t* quic, int version_index, picoquic_connection_id_t* initial_cnxid,
+int picoquic_get_initial_aead_context(int version_index, picoquic_connection_id_t* initial_cnxid,
     int is_client, int is_enc, void** aead_ctx, void** pn_enc_ctx);
 
 uint8_t * picoquic_get_app_secret(picoquic_cnx_t* cnx, int is_enc);
@@ -134,6 +134,8 @@ void picoquic_tls_set_verify_certificate_callback(picoquic_quic_t* quic,
     struct st_ptls_verify_certificate_t* cb, picoquic_free_verify_certificate_ctx free_fn);
 
 void picoquic_dispose_verify_certificate_callback(picoquic_quic_t* quic);
+
+void picoquic_dispose_ticket_key_state(picoquic_ticket_key_state_t* key);
 
 void picoquic_tls_set_client_authentication(picoquic_quic_t* quic, int client_authentication);
 
@@ -184,12 +186,12 @@ size_t picoquic_encode_retry_protection(void * integrity_aead, uint8_t * bytes, 
 int picoquic_verify_retry_protection(void * integrity_aead, uint8_t * bytes, size_t * length, size_t byte_index, const picoquic_connection_id_t * odcid);
 
 /* Exportable definition of ciphersuites */
-void* picoquic_get_cipher_suite_by_id_v(int cipher_suite_id, int use_low_memory);
+void* picoquic_get_cipher_suite_by_id_v(int cipher_suite_id);
 
 /* Exportable version of ciphersuite definition for AES128GCM SHA256 ciphersuite */
-void* picoquic_get_aes128gcm_sha256_v(int use_low_memory);
+void* picoquic_get_aes128gcm_sha256_v(void);
 
-void* picoquic_get_aes128gcm_v(int use_low_memory);
+void* picoquic_get_aes128gcm_v(void);
 
 /* AES ECB function used for CID encryption */
 void* picoquic_ecb_create_by_name(int is_enc, const void* ecb_key, char const * alg_name);
@@ -202,6 +204,34 @@ void picoquic_aes128_ecb_encrypt(void* v_aesecb, uint8_t* output, const uint8_t*
 void picoquic_tls_api_init(void);
 void picoquic_tls_api_unload(void);
 void picoquic_tls_api_reset(uint64_t init_flags);
+
+/* picoquic_sort_key_exchange_algorithms:
+* Set the order of key exchange algorithms to the value prefered for the
+* application. The order determines which algorithm is used for the initial
+* client message (the first in list), and then which among many is
+* negotiated by the peer.
+* The argument is a list of 16 bit "Group Identifiers", from the table of
+* TLS Group mainitained by IANA, see
+* https://www.iana.org/assignments/tls-parameters#tls-parameters-8.
+* The default order is:
+*    PTLS_GROUP_X25519MLKEM768, Preferred hybrid PQC + classic group.
+*    PTLS_GROUP_X25519, Preferred classic group
+*    PTLS_GROUP_MLKEM1024, for CNSA 2.0 compliance
+*    PTLS_GROUP_SECP256R1MLKEM768, legacy hybrid PQC + classic group.
+*    PTLS_GROUP_SECP256R1, default classic group.
+* 
+* The list of available key exchanges is determined by what is
+* available in the selected back-ends (e.g., minicrypto, openssl
+* or mbedtls.) 
+* 
+* After the sort, the list will start with those algorithms
+* that are present in both the discovered list and the ordered list,
+* in the order specified in the order list. The algorithms
+* present in the discovered list but not in the ordered least
+* will follow.
+*/
+
+void picoquic_sort_key_exchange_algorithms(uint16_t* ordered_key_exchange, size_t nb_ordered_key_exchange);
 
 void picoquic_tls_api_log_versions(picoquic_cnx_t* cnx);
 

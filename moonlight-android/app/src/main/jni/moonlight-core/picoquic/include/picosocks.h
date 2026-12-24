@@ -154,6 +154,9 @@ typedef struct st_picoquic_recvmsg_async_ctx_t {
 #ifndef UDP_COALESCED_INFO
 #define UDP_COALESCED_INFO          3
 #endif
+#ifndef WSA_FLAG_NO_HANDLE_INHERIT
+#define WSA_FLAG_NO_HANDLE_INHERIT  0x80
+#endif
 
 picoquic_recvmsg_async_ctx_t * picoquic_create_async_socket(int af, int recv_coalesced, int send_coalesced);
 void picoquic_delete_async_socket(picoquic_recvmsg_async_ctx_t * ctx);
@@ -169,8 +172,15 @@ typedef struct st_picoquic_server_sockets_t {
 } picoquic_server_sockets_t;
 
 int picoquic_bind_to_port(SOCKET_TYPE fd, int af, int port);
+/* Bind to a specific local address and port. If local_addr is NULL or its family
+ * is unspecified, this is equivalent to picoquic_bind_to_port. The port inside
+ * local_addr is ignored; the port argument is used. */
+int picoquic_bind_to_address(SOCKET_TYPE fd, int af, int port, const struct sockaddr* local_addr);
 
 int picoquic_get_local_address(SOCKET_TYPE sd, struct sockaddr_storage * addr);
+
+/* Open a socket that child processes do not inherit (close on exec) */
+SOCKET_TYPE picoquic_socket_open(int af, int type, int protocol);
 
 SOCKET_TYPE picoquic_open_client_socket(int af);
 
@@ -210,12 +220,32 @@ int picoquic_recvmsg(SOCKET_TYPE fd,
     unsigned char* received_ecn,
     uint8_t* buffer, int buffer_max);
 
+/* POSIX: flags is passed to recvmsg(), for example MSG_DONTWAIT.
+ * Windows: flags is ignored. WSARecvMsg has no don't-wait flag, and the
+ * packet loop waits on overlapped completion instead of this function. */
+int picoquic_recvmsg_ex(SOCKET_TYPE fd,
+    struct sockaddr_storage* addr_from,
+    struct sockaddr_storage* addr_dest,
+    int* dest_if,
+    unsigned char* received_ecn,
+    uint8_t* buffer, int buffer_max,
+    int flags);
+
 int picoquic_sendmsg(SOCKET_TYPE fd,
     struct sockaddr* addr_dest,
     struct sockaddr* addr_from,
     int dest_if,
     const char* bytes, int length,
     int send_msg_size, int * sock_err);
+
+/* Same as picoquic_sendmsg, with the ECN codepoint to set on Windows; other systems set it per socket */
+int picoquic_sendmsg_ex(SOCKET_TYPE fd,
+    struct sockaddr* addr_dest,
+    struct sockaddr* addr_from,
+    int dest_if,
+    const char* bytes, int length,
+    int send_msg_size, int * sock_err,
+    uint8_t ecn_value);
 
 int picoquic_send_through_socket(
     SOCKET_TYPE fd,
@@ -261,6 +291,14 @@ void picoquic_socks_cmsg_format(
     size_t send_msg_size,
     struct sockaddr* addr_from,
     int dest_if);
+
+void picoquic_socks_cmsg_format_ex(
+    void* vmsg,
+    size_t message_length,
+    size_t send_msg_size,
+    struct sockaddr* addr_from,
+    int dest_if,
+    uint8_t ecn_value);
 
 #ifdef __cplusplus
 }
