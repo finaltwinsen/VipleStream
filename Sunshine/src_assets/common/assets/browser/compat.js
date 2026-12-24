@@ -97,8 +97,8 @@
     return Math.max(LAG_MIN, Math.round((keep - LAG_STEP) * 1000) / 1000);
   }
   /**
-   * 直連解出了幾張；不知道就 null（改看播放位置）。換過去之前那個 <video> 蓋在 MSE 底下，瀏覽器不會去畫它，
-   * 「畫到螢幕的張數」是 0 不代表沒有畫面
+   * 直連解出了幾張；不知道就 null（改看播放位置）。換過去之前那個 <video> 蓋在 MSE 底下：桌面的 Firefox 照樣算
+   * 「畫到螢幕的張數」，但用硬體圖層的電視不一定，所以它是 0 時不當成沒有畫面
    */
   function rtcPictures(v, stats) {
     if (stats && typeof stats.framesDecoded === 'number') return stats.framesDecoded;
