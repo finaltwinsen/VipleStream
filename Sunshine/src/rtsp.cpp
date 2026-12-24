@@ -1161,6 +1161,12 @@ namespace rtsp_stream {
     // cmd_setup 不看 Session 標頭，音訊、影像與控制的 SETUP 可以同時送；舊 client 忽略這一行，照原本順序送。
     ss << "a=x-ss-general.setupWithoutSession:1" << std::endl;
 
+    // §ML-PAIR：多連線可以中途換位址（vr_multilink_hotadd）。client 看到才會把第二條配到主機的另一個位址，
+    // 連不到時退得回來；沒有這一行就照原本的配法。
+    if (config::vr.multilink_hotadd) {
+      ss << "a=x-viple-multilink-rebind:1" << std::endl;
+    }
+
     // Always request new control stream encryption if the client supports it
     uint32_t encryption_flags_supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
     uint32_t encryption_flags_requested = SS_ENC_CONTROL_V2;

@@ -520,6 +520,8 @@ int main(void) {
     CHECK(!hostAdvertisesSetupsWithoutSession("a=x-ss-general.featureFlags:3\r\n"));
     CHECK(!hostAdvertisesSetupsWithoutSession("a=x-ss-general.setupWithoutSession:0\r\n"));
     CHECK(!hostAdvertisesSetupsWithoutSession("v=0\r\n"));
+    CHECK(hostAdvertisesMultilinkRebind("a=x-viple-multilink-rebind:1\r\n"));
+    CHECK(!hostAdvertisesMultilinkRebind("a=x-ss-general.setupWithoutSession:1\r\n"));
 
     // 主機宣告可省 Session：音訊、影像、控制三則 SETUP 同時送出，再少一個往返
     netReset(40); g_advSetupWithoutSession = true;

@@ -21,6 +21,7 @@ static char rtspTargetUrl[256];
 static char* sessionIdString;
 static bool hasSessionId;
 static bool setupsWithoutSessionSupported;
+bool HostMultilinkRebind;
 static int rtspClientVersion;
 static char urlAddr[URLSAFESTRING_LEN];
 static bool useEnet;
@@ -1212,6 +1213,11 @@ bool parseSdpAttributeToInt(const char* payload, const char* name, int* val) {
     return true;
 }
 
+static bool hostAdvertisesMultilinkRebind(const char* sdp) {
+    uint32_t value = 0;
+    return parseSdpAttributeToUInt(sdp, "x-viple-multilink-rebind", &value) && value != 0;
+}
+
 static bool hostAdvertisesSetupsWithoutSession(const char* sdp) {
     unsigned int value = 0;
     return parseSdpAttributeToUInt(sdp, "x-ss-general.setupWithoutSession", &value) && value != 0;
@@ -1680,6 +1686,7 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
     currentSeqNumber = 1;
     hasSessionId = false;
     setupsWithoutSessionSupported = false;
+    HostMultilinkRebind = false;
     controlStreamId = APP_VERSION_AT_LEAST(7, 1, 431) ? "streamid=control/13/0" : "streamid=control/1/0";
     AudioEncryptionEnabled = false;
     encryptedRtspEnabled = serverInfo->rtspSessionUrl && strstr(serverInfo->rtspSessionUrl, "rtspenc://");
@@ -1906,6 +1913,7 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
         // Sunshine hosts that accept SETUP before the Session header is known
         // advertise it in DESCRIBE; old hosts keep the original SETUP order.
         setupsWithoutSessionSupported = hostAdvertisesSetupsWithoutSession(response.payload);
+        HostMultilinkRebind = hostAdvertisesMultilinkRebind(response.payload);
 
         // Look for the Sunshine encryption flags in the SDP attributes
         if (!parseSdpAttributeToUInt(response.payload, "x-ss-general.encryptionSupported", &EncryptionFeaturesSupported)) {

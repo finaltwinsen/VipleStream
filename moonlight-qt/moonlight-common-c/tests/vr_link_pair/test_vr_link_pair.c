@@ -281,6 +281,13 @@ static void testRandomizedAgainstOldRule(void) {
     }
 }
 
+// 主機不能中途換位址時用原本的配法；能的話才分散
+static void testHostWithoutRebind(void) {
+    CHECK(vrmlp_server_for_host(false, 2, 1) == 1);
+    CHECK(vrmlp_server_for_host(true, 2, 1) == 2);
+    CHECK(vrmlp_server_for_host(false, 2, 0) == 2);
+}
+
 int main(void) {
     testSameSubnetTwoCardsPrefersUnused();
     testPrimaryPairingStays();
@@ -294,6 +301,7 @@ int main(void) {
     testFallbackClearing();
     testFallbackTimerStart();
     testFallbackDecision();
+    testHostWithoutRebind();
     testRandomizedAgainstOldRule();
     if (g_fail != 0) {
         printf("%d/%d checks failed\n", g_fail, g_checks);

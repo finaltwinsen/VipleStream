@@ -698,6 +698,8 @@ int vrmlPrepare(void) {
             if (pairs[p].iface < 0) {
                 continue;
             }
+            // 主機沒宣告能中途換位址：新配法連不到時退不回來，這條就整場廢掉，所以直接用原本的配法
+            pairs[p].server = vrmlp_server_for_host(HostMultilinkRebind, pairs[p].server, pairs[p].fallback);
             i = pairIfaceIdx[p];
             ifBe = ((struct sockaddr_in*)&ifs[i].addr)->sin_addr.s_addr;
             chosenBe = htonl(pairs[p].server);
