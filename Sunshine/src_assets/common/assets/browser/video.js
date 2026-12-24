@@ -31,6 +31,7 @@ const RAW = 4;
 const COPY_BYTES = 64 << 20; // 複製出來的最多佔這麼多記憶體：1080p 是 7 張
 // 補幀：前幾張先量這張顯示卡要多久，太慢就不補。兩張影像之間有 33 ms，做一次；量的時候每一步都等它畫完，比平常慢
 const TRIALS = 15;
+const EARLY_TRIALS = 5; // 前 5 次的中位數就超標：弱 GPU 不必等滿 15 次才停用
 const RTP_TIME_TRIES = 3; // 連續幾張 WebRTC 的畫面沒有 RTP 時間才算這個瀏覽器不給
 const BLEND_MAX_MS = 15; // 30 張補成 60 時；張數更多時照比例收緊
 
@@ -119,6 +120,27 @@ export function encodedRtpTime(frame) {
   return Number.isFinite(t) ? t >>> 0 : undefined;
 }
 
+/**
+ * 補幀的量測結果：前 EARLY_TRIALS 次的中位數就太慢就提早判，否則等 TRIALS 次。不夠回 null
+ * @param {Array<[number, number]>} trials [整張畫完毫秒, 上傳毫秒]
+ * @param {number} fps 主機送出的張數（補幀時是顯示張數的一半）
+ * @returns {{slow: boolean, ms: number, upload: number} | null}
+ */
+export function blendVerdict(trials, fps) {
+  const limit = Math.min(BLEND_MAX_MS, 600 / fps);
+  const median = (list) => {
+    const pair = list.slice().sort((a, b) => a[0] - b[0])[list.length >> 1];
+    return { ms: pair[0], upload: pair[1] };
+  };
+  if (trials.length === EARLY_TRIALS) {
+    const m = median(trials);
+    if (m.ms > limit) return { slow: true, ...m };
+  }
+  if (trials.length < TRIALS) return null;
+  const m = median(trials);
+  return { slow: m.ms > limit, ...m };
+}
+
 export class VideoPipe {
   /** @param {{requestKey: () => void, onFirst: (via: string) => void, onSize: (w: number, h: number) => void, onCanvasLost: () => void,
    *           onBlendOff: (why: 'gl' | 'slow' | 'data') => void, onNoRtpTime: () => void, onFatal: (codec: string) => void, onEvent: (e: string) => void}} cb */
@@ -175,7 +197,7 @@ export class VideoPipe {
     this.arrival = new Map();
     this.ack = null;
     // 累計值，由 stats() 換成每秒
-    this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
+    this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, behind: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
     this.decodeMs = 0;
     this.timer = setInterval(() => this.#watch(), 250);
   }
@@ -366,6 +388,7 @@ export class VideoPipe {
     const stuck = this.warm && queued > MAX_QUEUE && now - this.backlogSince > BACKLOG_MS;
     if ((stuck || queued > HARD_QUEUE) && !p.key) {
       this.count.dropped++;
+      this.count.behind++;
       this.needKey = true;
       this.backlogSince = 0;
       this.cb.onEvent('video-backlog');
@@ -669,6 +692,7 @@ export class VideoPipe {
     if (e.mid) return;
     e.f.close();
     this.count.dropped++;
+    this.count.behind++; // 到了卻來不及畫；網路掉包後等關鍵幀丟掉的不算在這裡
   }
 
   #schedule() {
@@ -836,16 +860,15 @@ export class VideoPipe {
     f.close();
   }
 
-  /** 前幾次等顯示卡真的畫完，看趕不趕得上 */
+  /** 前幾次等顯示卡真的畫完，看趕不趕得上；前 5 次就明顯太慢可以提早停 */
   #judge(b, began, upload) {
     b.finish();
     this.trials.push([performance.now() - began, upload]);
-    if (this.trials.length < TRIALS) return;
-    const [ms, up] = this.trials.sort((x, y) => x[0] - y[0])[TRIALS >> 1];
+    const v = blendVerdict(this.trials, this.fps);
+    if (!v) return;
     this.trials = null;
-    const slow = ms > Math.min(BLEND_MAX_MS, 600 / this.fps);
-    if (slow) b.between = () => false;
-    this.cb.onEvent(`blend ${slow ? 'off too-slow' : 'ok'} ${ms.toFixed(1)} ms upload ${up.toFixed(1)} ms ${b.w}x${b.h}`);
-    if (slow) this.cb.onBlendOff('slow'); // §REVIEW-1223 R4 M5：不說的話整場停在一半的張數
+    if (v.slow) b.between = () => false;
+    this.cb.onEvent(`blend ${v.slow ? 'off too-slow' : 'ok'} ${v.ms.toFixed(1)} ms upload ${v.upload.toFixed(1)} ms ${b.w}x${b.h}`);
+    if (v.slow) this.cb.onBlendOff('slow'); // §REVIEW-1223 R4 M5：不說的話整場停在一半的張數
   }
 }

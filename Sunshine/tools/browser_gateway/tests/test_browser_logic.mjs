@@ -128,7 +128,7 @@ await test('輸入改走直連時，要等前面走 WebSocket 的都處理完', 
 });
 
 // ── 畫面的節拍（§REVIEW-1224 P10-1、P10-2、P10-5） ──
-const { VideoPipe, passVideoWithMotion, encodedRtpTime } = await load('video.js');
+const { VideoPipe, passVideoWithMotion, encodedRtpTime, blendVerdict } = await load('video.js');
 
 /** WebRTC 時另外送來的向量，只有一格、沒有位移（AV1 的格式最短） */
 function vectorPacket(n, rtp) {
@@ -528,13 +528,13 @@ await test('真的一直晚到時，照樣算得出來、多等一點', async ()
 if (process.env.BROWSER_DIR) process.exit(0);
 
 const { InputGate } = await load('gate.js');
-const { DecodeRecovery, SMALL_AREA, VectorWatch } = await load('recovery.js');
+const { DecodeRecovery, QualityWatch, SMALL_AREA, VectorWatch, nextArea, nextFps, qualityStep } = await load('recovery.js');
 const { MAX_CHARS, MAX_LINES, splitText } = await load('typing.js');
 const { decodeAdpcm } = await load('adpcm.js');
 const { AudioPipe } = await load('audio-pipe.js');
 const { PAD, packReleaseAll } = await load('protocol.js');
 const { Unread } = await load('playout.js');
-const { allowBlend, blendBlocked, blockBlend, lastRate } = await load('settings.js');
+const { allowBlend, blendBlocked, blockBlend, fpsForScreen, lastRate, screenHz } = await load('settings.js');
 const RELEASE = kinds([packReleaseAll()])[0];
 
 // ── 影像 ──
@@ -611,6 +611,20 @@ await test('RTCRtpScriptTransform：先送影像再解析，解析出錯也一�
   assert.equal(written.at(-1).id, 9);
 });
 
+await test('補幀量測：前 5 次就明顯太慢提早停用；差的樣本不影響快裝置', () => {
+  const list = (...x) => x.map((v) => [v, 1]);
+  assert.equal(blendVerdict(list(1, 2, 3, 4), 30), null); // 不夠
+  assert.equal(blendVerdict(list(20, 20, 20, 20, 20), 30).slow, true); // 5 次就停
+  assert.equal(blendVerdict(list(20, 2, 2, 2, 2), 30), null); // 一次冷啟動慢不算
+  assert.equal(blendVerdict(list(20, 20, 2, 2, 2), 30), null);
+  assert.equal(blendVerdict(list(...Array(8).fill(20), ...Array(7).fill(1)), 30).slow, true); // 15 次中位數
+  assert.equal(blendVerdict(list(...Array(7).fill(20), ...Array(8).fill(1)), 30).slow, false);
+  assert.equal(blendVerdict(list(20, 20, 20, 20, 20), 60).slow, true); // 60 張時上限是 10 ms
+  const v = blendVerdict(list(20, 20, 20, 20, 25), 30);
+  assert.equal(v.ms, 20);
+  assert.equal(v.upload, 1);
+});
+
 await test('影像 transform 的解析：向量缺、截斷、沒有 RTP 時間都不套，完整的才存', () => {
   const v = new VideoPipe({ requestKey() {}, onFirst() {}, onSize() {}, onCanvasLost() {}, onBlendOff() {}, onNoRtpTime() {}, onFatal() {}, onEvent() {} });
   v.attach({ addEventListener() {}, getContext: () => ({ drawImage() {} }) }, false);
@@ -651,6 +665,21 @@ await test('入口與直連的碼率分開記；剛換過去的前半分鐘不�
   assert.deepEqual([lastRate(), lastRate(true)], [4000, 14000]);
   stats(10, { rate: 4500, via: 'ws' }); // 舊的閘道
   assert.equal(lastRate(), 4500);
+});
+
+await test('量到的螢幕更新率太低就少要張數；50 Hz 以上照原設定', () => {
+  assert.equal(screenHz([]), 0);
+  assert.equal(screenHz(Array.from({ length: 19 }, () => 16.7)), 0);
+  assert.equal(screenHz(Array.from({ length: 40 }, () => 33.3)), 30);
+  const oneMissed = Array.from({ length: 40 }, (_, i) => (i === 5 || i === 9 ? 33.4 : 16.7));
+  assert.equal(screenHz(oneMissed), 60); // 偶爾慢一格不算更新率低
+  assert.equal(fpsForScreen(60, 30), 30);
+  assert.equal(fpsForScreen(90, 27), 30);
+  assert.equal(fpsForScreen(60, 26), 24);
+  assert.equal(fpsForScreen(60, 24), 24);
+  assert.equal(fpsForScreen(60, 50), 60);
+  assert.equal(fpsForScreen(60, 60), 60);
+  assert.equal(fpsForScreen(120, 0), 120);
 });
 
 // ── 輸入的開關（M1） ──
@@ -904,6 +933,85 @@ await test('說開始送了卻沒有畫面：等夠久就停，在背景不算',
   b.s.fromWorker({ k: 'first' });
   await pass(70000);
   assert.equal(b.events.some((e) => e[0] === 'giveUp'), false);
+});
+
+await test('太慢時降一階：先降張數，最低或補幀降不了才降大小', () => {
+  const area1080 = 1920 * 1080;
+  const area720 = 1280 * 720;
+  assert.deepEqual(qualityStep(false, 60, area1080), { fps: 30 });
+  assert.deepEqual(qualityStep(false, 30, area1080), { fps: 20 });
+  assert.deepEqual(qualityStep(false, 20, area1080), { area: area720 });
+  assert.deepEqual(qualityStep(false, 20, area720), { area: 854 * 480 });
+  assert.equal(qualityStep(false, 20, 856 * 480), null);
+  assert.deepEqual(qualityStep(true, 120, area1080), { fps: 60 });
+  assert.deepEqual(qualityStep(true, 60, area1080), { area: area720 }); // 主機至少送 30，降張數沒用
+  assert.equal(nextFps(120), 60);
+  assert.equal(nextFps(60), 30);
+  assert.equal(nextFps(30), 20);
+  assert.equal(nextFps(20), 0);
+  assert.equal(nextArea(2560 * 1440), area1080);
+  assert.equal(nextArea(area1080), area720);
+  assert.equal(nextArea(area720), 854 * 480);
+  assert.equal(nextArea(856 * 480), 0);
+});
+
+await test('品質看門狗：開場、網路掉包、解碼延遲長都不算，連續來不及畫才算', () => {
+  const stat = (o = {}) => ({ source: 'ws', fps: 60, dropped: 0, behind: 0, decodeMs: 5, target: 60, ...o });
+  const slow = { fps: 40, behind: 20 };
+  const warmed = () => {
+    const w = new QualityWatch();
+    for (let i = 0; i < 8; i++) assert.equal(w.feed(stat({ fps: 0, behind: 60 })), false); // 開場 8 秒
+    return w;
+  };
+  const a = warmed();
+  for (let i = 0; i < 5; i++) assert.equal(a.feed(stat(slow)), false);
+  assert.equal(a.feed(stat(slow)), true); // 連續 6 秒
+  const b = warmed();
+  for (let i = 0; i < 30; i++) assert.equal(b.feed(stat(i % 5 === 4 ? {} : slow)), false); // 一陣一陣的不算
+  for (let i = 0; i < 30; i++) assert.equal(b.feed(stat({ fps: 20, dropped: 40 })), false); // 等關鍵幀丟掉的是線路問題
+  for (let i = 0; i < 30; i++) assert.equal(b.feed(stat({ decodeMs: 60 })), false); // 延遲長但每張都畫得出來
+  for (let i = 0; i < 30; i++) assert.equal(b.feed(stat({ fps: 3, behind: 2 })), false); // 畫面本來就少
+  for (let i = 0; i < 5; i++) b.feed(stat(slow));
+  for (let i = 0; i < 9; i++) assert.equal(b.feed(stat({ ...slow, source: 'rtc' })), false); // 換路重新算
+});
+
+await test('主機太慢時自動降張數，重試才回原本設定；在背景不降', async () => {
+  const kept = { res: settings.res, fps: settings.fps, blend: settings.blend, saver: settings.saver, auto: settings.auto };
+  const oldVD = globalThis.VideoDecoder;
+  Object.assign(settings, { res: '1080', fps: 60, blend: false, saver: false, auto: false });
+  globalThis.VideoDecoder = { isConfigSupported: async (c) => ({ supported: /^avc/.test(c.codec) }) };
+  const { s, sent } = session();
+  try {
+    s.mode = Promise.resolve('0');
+    s.linkState = 'open';
+    await s.restart();
+    assert.deepEqual([s.want.w, s.want.h, s.want.fps], [1920, 1080, 60]);
+    sent.length = 0;
+    const stat = (o = {}) => ({ k: 'stats', source: 'ws', fps: 60, decoded: 60, dropped: 0, decodeMs: 5, target: 60, ...o });
+    for (let i = 0; i < 13; i++) s.fromWorker(stat({ fps: 30, behind: 30 })); // 8 秒暖機＋5 秒
+    assert.equal(sent.filter((x) => x[0] === 'restart').length, 0);
+    s.fromWorker(stat({ fps: 30, behind: 30 }));
+    await settle();
+    await settle();
+    assert.equal(s.auto.fps, 30);
+    const first = sent.filter((x) => x[0] === 'restart').at(-1)[1];
+    assert.deepEqual([first.w, first.h, first.fps], [1920, 1080, 30]);
+    // 在背景時再慢也不降
+    s.setHidden(true);
+    sent.length = 0;
+    for (let i = 0; i < 20; i++) s.fromWorker(stat({ fps: 15, behind: 45 }));
+    await settle();
+    assert.equal(sent.filter((x) => x[0] === 'restart').length, 0);
+    s.setHidden(false);
+    sent.length = 0;
+    await s.again();
+    const back = sent.filter((x) => x[0] === 'restart').at(-1)[1];
+    assert.deepEqual([back.w, back.h, back.fps], [1920, 1080, 60]);
+    assert.deepEqual(s.auto, { fps: 0, area: 0 });
+  } finally {
+    Object.assign(settings, kept);
+    if (oldVD === undefined) delete globalThis.VideoDecoder; else globalThis.VideoDecoder = oldVD;
+  }
 });
 
 // ── 補幀停用（M5、L1） ──

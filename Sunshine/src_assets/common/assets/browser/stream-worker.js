@@ -15,7 +15,7 @@ let hidden = false; // 分頁在背景
 let wake = { until: 0, decoded: 0 }; // 剛回到前景：解碼器還沒重新開始
 let lastDropped = 0;
 let lastDecoded = 0;
-const last = { at: 0, drawn: 0, blended: 0, decoded: 0, dropped: 0, bytes: 0 };
+const last = { at: 0, drawn: 0, blended: 0, decoded: 0, dropped: 0, behind: 0, bytes: 0 };
 const REPORT_MS = 30000;
 const past = { at: performance.now(), drawn: 0, decoded: 0, dropped: 0, empty: 0, blended: 0, still: 0, unsure: 0, lost: 0, gap: 0 };
 let net = { got: 0, lost: 0, waited: 0, emitted: 0 }; // 這 30 秒 WebRTC 收到與掉的封包、在瀏覽器裡等了多久
@@ -207,6 +207,8 @@ setInterval(() => {
     decoded: (c.decoded - last.decoded) / s,
     blended: c.blended > last.blended,
     dropped: c.dropped - last.dropped,
+    behind: c.behind - last.behind,
+    target: video.fps,
     wsKbps: Math.max(0, bytes - last.bytes) * 8 / 1000 / s,
     decodeMs: video.source === 'ws' ? video.decodeMs : 0,
     accel: video.accel,
@@ -227,7 +229,7 @@ setInterval(() => {
     net = { got: 0, lost: 0, waited: 0, emitted: 0 };
     Object.assign(past, { at: now, drawn: c.drawn, decoded: c.decoded, dropped: c.dropped, empty: c.empty, blended: c.blended, still: c.still, unsure: c.unsure, lost: c.lost, gap: c.gap });
   }
-  Object.assign(last, { at: now, drawn: c.drawn, blended: c.blended, decoded: c.decoded, dropped: c.dropped, bytes });
+  Object.assign(last, { at: now, drawn: c.drawn, blended: c.blended, decoded: c.decoded, dropped: c.dropped, behind: c.behind, bytes });
 }, 1000);
 
 self.onmessage = (ev) => {

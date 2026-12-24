@@ -95,20 +95,36 @@ export function blendBlocked(area, fps) {
 }
 
 let hz = 60;
+const HZ_MIN_SAMPLES = 20;
+const HZ_SAMPLES = 40;
+
+/** 螢幕一秒更新幾次；樣本不夠回 0。取較快的那一群：慢的電視偶爾畫不及，間隔會變成兩三倍，不可以當成更新率低 */
+export function screenHz(gaps) {
+  if (gaps.length < HZ_MIN_SAMPLES) return 0;
+  const d = gaps.slice().sort((a, b) => a - b);
+  return Math.round(1000 / Math.max(1, d[Math.floor(d.length / 5)]));
+}
+
 /** 量這個螢幕每秒更新幾次。背景分頁量不到，就當作 60 */
 export function measureHz() {
   const at = [];
   const step = (t) => {
     at.push(t);
-    if (at.length < 40) {
+    if (at.length < HZ_SAMPLES) {
       requestAnimationFrame(step);
       return;
     }
-    const d = at.slice(1).map((v, i) => v - at[i]).sort((a, b) => a - b);
-    hz = 1000 / Math.max(1, d[d.length >> 1]);
+    const h = screenHz(at.slice(1).map((v, i) => v - at[i]));
+    if (h) hz = h;
   };
   requestAnimationFrame(step);
 }
+
+/** 這次量到的螢幕更新率；還沒量到是 60 */
+export const measuredHz = () => hz;
+
+/** 螢幕顯示不出來的張數不要跟主機要：只會白費解碼。50 Hz 的電視照舊 */
+export const fpsForScreen = (want, h) => (!h || h >= 45 ? want : Math.min(want, h >= 27 ? 30 : 24));
 
 /** 螢幕顯示得出來的張數才列 */
 export const fpsChoices = () => [30, 60, 90, 120].filter((f) => f <= 60 || f <= hz * 1.04 || f === settings.fps);

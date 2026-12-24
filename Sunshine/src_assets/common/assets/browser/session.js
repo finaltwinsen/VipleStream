@@ -4,10 +4,10 @@ import { AudioOut, dropAudio, prewarmAudio, resumeAudio } from './audio.js';
 import { barVisible, metrics } from './car.js';
 import { codecName, pickCodecs } from './codecs.js';
 import { wsUrl } from './link.js';
-import { DecodeRecovery, SMALL_AREA } from './recovery.js';
+import { DecodeRecovery, QualityWatch, SMALL_AREA, qualityStep } from './recovery.js';
 import { Rtc, rtcMode } from './rtc.js';
 import {
-  HD_AREA, autoLimit, blendBlocked, blockBlend, directLimit, fitSize, lastRate, rememberRate, settings, streamSize, visits,
+  HD_AREA, autoLimit, blendBlocked, blockBlend, directLimit, fitSize, fpsForScreen, lastRate, measuredHz, rememberRate, settings, streamSize, visits,
 } from './settings.js';
 import { Trace } from './trace.js';
 import { splitText } from './typing.js';
@@ -110,6 +110,11 @@ export class Session {
     this.blendOff = ''; // 補幀為什麼停用：gl、slow、data；空的＝沒有停用
     this.recovery = new DecodeRecovery();
     this.recovering = false;
+    this.quality = new QualityWatch(); // 每秒的統計，連續太慢就降一階
+    this.auto = { fps: 0, area: 0 }; // 這次場次自動降的顯示張數與畫面大小；不寫回設定
+    this.want = null; // #params 算出來這次要的 { w, h, fps, shownFps, motion }
+    this.downgrading = false;
+    this.hidden = false;
     this.pictureTimer = 0;
     this.caps = null; // worker 有什麼，見 #rtcMode()
     this.gotCaps = null;
@@ -222,11 +227,14 @@ export class Session {
   }
 
   async #params(takeover) {
+    this.want = null;
     let { w, h } = (this.size = streamSize());
+    if (this.auto.area) ({ w, h } = fitSize(w, h, this.auto.area));
     if (this.recovery.small) ({ w, h } = fitSize(w, h, SMALL_AREA));
     this.info.blendOff = settings.blend ? this.blendOff || blendBlocked(w * h, Math.max(30, settings.fps / 2)) : '';
     const motion = settings.blend && !this.info.blendOff;
-    const fps = motion ? Math.max(30, settings.fps / 2) : settings.fps;
+    const shownFps = Math.min(fpsForScreen(settings.fps, measuredHz()), this.auto.fps || Infinity);
+    const fps = motion ? Math.max(30, shownFps / 2) : shownFps;
     const pick = () => pickCodecs({ w, h, fps, saver: settings.saver, exclude: this.exclude });
     let codecs = await pick();
     if (!codecs.length && w * h > HD_AREA) { // 這麼大的硬體解不動：退到 1080p
@@ -237,6 +245,7 @@ export class Session {
     const mode = await this.mode;
     // 補幀要用 RTP 時間把向量對回畫面。瀏覽器不給的話，走 WebRTC 就只剩一半的張數又補不出來
     const rtc = (mode === '1' || (mode === 'worker' && (!motion || this.caps.rtpTime))) && !(motion && this.noRtpTime);
+    this.want = { w, h, fps, shownFps, motion };
     return {
       t: 'start', app: this.app, w, h, fps, kbps: settings.auto ? autoLimit(w, h, fps) : settings.kbps, direct: settings.auto ? directLimit(w, h, fps) : settings.kbps, auto: settings.auto, from: settings.auto ? lastRate() : 0, fromDirect: settings.auto ? lastRate(true) : 0, motion, codecs,
       transport: rtc ? settings.transport : 'ws', takeover: !!takeover, role: 'view',
@@ -250,6 +259,26 @@ export class Session {
     if (!kbps) return;
     if (!direct && this.told >= 30 && this.told % 10 === 0) rememberRate(Math.min(kbps, this.entry)); // 直連的數字不寫進入口那一份
     if (this.toldDirect >= 30 && this.toldDirect % 10 === 0) rememberRate(kbps, true);
+  }
+
+  /** 這一秒一直解不動或畫不完：降一階再連；強裝置不會觸發 */
+  #quality(s) {
+    if (this.closed || this.hidden || this.downgrading || this.recovering || this.linkState !== 'open' || !this.want) return;
+    if (!this.quality.feed(s)) return;
+    const cur = this.want;
+    const step = qualityStep(cur.motion, cur.shownFps, cur.w * cur.h);
+    if (!step) return;
+    this.downgrading = true;
+    if (step.fps) {
+      this.auto.fps = step.fps;
+      this.note(`quality down fps=${step.fps} was=${cur.shownFps}`);
+    } else {
+      this.auto.area = step.area;
+      this.note(`quality down size=${step.area} was=${cur.w}x${cur.h}`);
+    }
+    this.restart().catch(() => {
+      this.downgrading = false;
+    });
   }
 
   /** 要在使用者手勢裡呼叫（聲音）。傳回 false＝這個瀏覽器不能解碼 */
@@ -325,6 +354,7 @@ export class Session {
     if (this.closed) return;
     this.recovering = false;
     if (!start) {
+      this.downgrading = false;
       this.#giveUp(true);
       return;
     }
@@ -346,6 +376,8 @@ export class Session {
     this.motion = start.motion;
     this.entry = start.kbps;
     this.worker.postMessage({ k: 'restart', start, canvas }, canvas ? [canvas] : []);
+    this.quality.reset();
+    this.downgrading = false;
     log(`restart ${start.w}x${start.h}@${start.fps} kbps=${start.kbps} codecs=${start.codecs}`);
   }
 
@@ -367,6 +399,9 @@ export class Session {
     this.blendOff = '';
     this.canvasLost = false;
     this.noMotionRtp = false;
+    this.auto = { fps: 0, area: 0 };
+    this.downgrading = false;
+    this.quality.reset();
     return this.restart();
   }
 
@@ -429,6 +464,8 @@ export class Session {
     this.dropTyping();
     this.linkState = 'stopped';
     this.exclude = [];
+    this.downgrading = false;
+    this.quality.reset();
     // 解碼器沒有出過錯就是一直沒有收到畫面。裡面會先送全部放開
     this.on.giveUp(failed || this.recovery.tried ? 'decodeFail' : 'err_no_video');
     this.#release();
@@ -458,6 +495,7 @@ export class Session {
       case 'link':
         // WebSocket 斷了，閘道那邊的 WebRTC 也跟著結束；留著只會讓畫面停在最後一張
         this.linkState = d.state;
+        this.quality.reset();
         if (d.state === 'waiting') {
           this.#gotPicture(); // 斷線有自己的提示與期限
           this.viaDirect = false;
@@ -483,6 +521,7 @@ export class Session {
         this.info.local = d;
         this.heardAt = performance.now();
         this.on.stats(this.info);
+        this.#quality(d);
         break;
       case 'fatal':
         if (this.info.video) this.#failed(codecName(d.codec)); // 沒有的話是重新連線之前的那一個說的
@@ -680,6 +719,8 @@ export class Session {
   }
 
   setHidden(on) {
+    this.hidden = on;
+    this.quality.reset();
     this.worker?.postMessage({ k: 'hidden', on });
   }
 

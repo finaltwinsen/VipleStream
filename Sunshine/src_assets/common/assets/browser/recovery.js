@@ -56,3 +56,73 @@ export class VectorWatch {
     return this.none === NO_VECTORS;
   }
 }
+
+// ---- 主頁面串流中途太慢：裝置解不動或畫不完就降一階 ----
+const Q_WARMUP = 8; // 剛接上或換路的秒數不算：第一次建立 WebRTC 時強的裝置解碼器也會停兩三秒
+const Q_STREAK = 6; // 連續這麼多秒、每一秒都太慢才算；網路一陣一陣到的時候不會每秒都這樣
+const Q_BEHIND = 0.2;
+const Q_HD = 1920 * 1080;
+const Q_720 = 1280 * 720;
+const Q_480 = 854 * 480;
+
+/** 下一個較小的畫面大小上限（總像素）；已經小的就回 0。留一點餘裕給對齊後的寬高 */
+export function nextArea(area) {
+  for (const a of [Q_HD, Q_720, Q_480]) if (area > a * 1.02) return a;
+  return 0;
+}
+
+/** 降一階想要的顯示張數；已經低的就回 0 */
+export function nextFps(fps) {
+  return fps > 60 ? 60 : fps > 30 ? 30 : fps > 20 ? 20 : 0;
+}
+
+/**
+ * 太慢時下一步：先降張數，張數已經最低（或補幀要一半、降了主機仍至少送 30 張）才降大小
+ * @returns {{fps: number} | {area: number} | null}
+ */
+export function qualityStep(motion, fps, area) {
+  const f = nextFps(fps);
+  if (f && (!motion || f >= 60)) return { fps: f };
+  const a = nextArea(area);
+  return a ? { area: a } : null;
+}
+
+/**
+ * 每秒的 worker 統計：連續太慢就回 true，通知主執行緒降一階。
+ * 只看 behind（到了卻來不及解或來不及畫的張數）。網路掉包後等關鍵幀丟掉的不算，那是線路的問題；
+ * 也不看單張解碼花多久：那是延遲，很多硬體解碼器一張要 30 ms 照樣每秒 60 張。
+ */
+export class QualityWatch {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.warm = 0;
+    this.source = '';
+    this.slow = 0;
+  }
+
+  /**
+   * @param {{source: string, fps: number, behind: number, target: number} | null} s
+   * @returns {boolean}
+   */
+  feed(s) {
+    if (!s || !(s.target > 0)) return false;
+    if (s.source !== this.source) {
+      this.source = s.source;
+      this.warm = 0;
+      this.slow = 0;
+    }
+    if (this.warm < Q_WARMUP) {
+      this.warm++;
+      return false;
+    }
+    const behind = s.behind > 0 ? s.behind : 0;
+    const frames = (s.fps > 0 ? s.fps : 0) + behind;
+    this.slow = frames >= Math.max(10, s.target * 0.5) && behind > frames * Q_BEHIND ? this.slow + 1 : 0;
+    if (this.slow < Q_STREAK) return false;
+    this.reset();
+    return true;
+  }
+}
