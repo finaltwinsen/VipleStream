@@ -26,6 +26,9 @@ public:
 
     bool initialize(ID3D11Device* device, uint32_t width, uint32_t height) override;
     void destroy() override;
+    // §REVIEW-1224 P6-8：換成另一個大小的貼圖。先全部建好才換，任何一張建不起來就維持原樣（舊的繼續用）並回 false。
+    // 成功時等同 restart()：上一張畫面不在新貼圖裡，下一張當成第一張。
+    bool resize(uint32_t width, uint32_t height);
 
     // 下一次 submitFrame 用的向量（全解析度像素，srcW×srcH 座標；呼叫端換算到 FRUC 貼圖尺寸）。
     // xy＝nullptr 表示這一張沒有可用的向量（用零向量）。
@@ -91,7 +94,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_CB;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_Linear;
 
-    // 跟補幀貼圖大小有關的東西都在這裡
+    // 跟補幀貼圖大小有關的東西都在這裡，換大小時整組換（resize）
     struct Frame {
         Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
         Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;

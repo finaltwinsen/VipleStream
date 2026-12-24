@@ -20,6 +20,7 @@ extern "C" {
 #include <wrl/wrappers/corewrappers.h>
 
 #include "srvwarp_layout.h"  // §FRUC-VIDEO-RECT：影片在補幀貼圖上的範圍
+#include "../../frucresize.h"  // §REVIEW-1224 P6-8：補幀貼圖的大小
 #include "../../frucpresentpace.h"  // §REVIEW-1224 P6-1／P6-2：補幀的送出節拍
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 
@@ -135,6 +136,11 @@ private:
     // the visible "zoomed upper-left corner" aspect bug.
     int m_FrucTextureWidth = 0;
     int m_FrucTextureHeight = 0;
+    // §REVIEW-1224 P6-8：視窗放大後補幀貼圖跟著放大。只在繪製執行緒用
+    bool m_FrucIntegratedGpu = false;
+    FrucResize::Grower m_FrucGrower;
+    FrucResize::Size frucTextureSize() const;
+    void growFrucTextures();
     AVColorTransferCharacteristic m_LastColorTrc;
     // §REVIEW-1215 R059：CSC 常數緩衝建立失敗時保留 true，下一幀重試，成功才清除
     bool m_CscConstBufDirty = true;
@@ -226,6 +232,7 @@ private:
     int  srvDesiredRatio();
     void requestSrvFpsForRatio(bool tripleActive, const char* why);
     void resetSrvTripleState();
+    void restartSrvTripleStats();
     void dropSrvTriple(const char* when);
     void updateSrvTripleDowngrade();
 

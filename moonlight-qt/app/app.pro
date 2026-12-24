@@ -459,6 +459,7 @@ HEADERS += \
     streaming/bandwidth.h \
     streaming/streamutils.h \
     streaming/frucpresentpace.h \
+    streaming/frucresize.h \
     backend/autoupdatechecker.h \
     backend/updater.h \
     backend/updateassetrules.h \

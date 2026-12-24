@@ -11,6 +11,7 @@
 //   6. §FRUC-SESSION：停補一段時間後 restart()，補出來的畫面不會混到停補之前的那一張。
 //   7. §REVIEW-1224 P10-4：前後兩張在同一點差很多時（暗處出現白色的東西），補出來的是兩張的平均，不是黑點。
 //   8. §REVIEW-1224 P6-9：第二張輸出只有三倍時才有，兩倍、三倍來回切換後補出來的跟全新的後端一樣。
+//   9. §REVIEW-1224 P6-8：resize() 之後跟全新的後端一樣；建不起來時舊的那組一張都不換、補幀不中斷。
 #include "SDL_log.h"
 #include "path.h"
 
@@ -590,6 +591,48 @@ void testSecondOutputOnlyForTriple()
     CHECK(fruc.getOutputSRV2() == nullptr && !fruc.effectiveTriple());
 }
 
+// §REVIEW-1224 P6-8
+void testResize()
+{
+    const Motion m = {"pan", 0.0f, 0.0f, 22.0f, -30.0f};
+    auto scene = [&](float t, int w, int h) {
+        const SrvWarp::Rect r = {0, 0, (float)w, (float)h};
+        return drawScene(m, t, r, SrvWarp::sampleBounds(r, w, h), w, h);
+    };
+    const Image small0 = scene(5.0f, 640, 360), small1 = scene(6.0f, 640, 360);
+    const Image prev = scene(0.0f, 1280, 720), cur = scene(1.0f, 1280, 720);
+    for (const auto mode : {SrvAssistFRUC::Mode::Interp, SrvAssistFRUC::Mode::Extrap}) {
+        for (const bool triple : {false, true}) {
+            SrvAssistFRUC fruc(mode), fresh(mode);
+            CHECK(fruc.initialize(g_dev.Get(), 640, 360) && fruc.setEffectiveTriple(triple));
+            CHECK(fresh.initialize(g_dev.Get(), 1280, 720) && fresh.setEffectiveTriple(triple));
+            submitStill(fruc, small0);
+            CHECK(submitStill(fruc, small1));
+
+            // 建不起來：什麼都不變，下一張照補。用不合法的尺寸來失敗：WARP 真的配不到記憶體時，下一次派送整個裝置就移除了
+            ID3D11Texture2D* const out = fruc.getOutputTexture();
+            ID3D11Texture2D* const render = fruc.getRenderTexture();
+            ID3D11ShaderResourceView* const out2 = fruc.getOutputSRV2();
+            CHECK(!fruc.resize(0, 720));
+            CHECK(fruc.getOutputTexture() == out && fruc.getRenderTexture() == render && fruc.getOutputSRV2() == out2);
+            CHECK(fruc.effectiveTriple() == triple);
+            CHECK(submitStill(fruc, small0));
+            CHECK(readSrv(fruc.getLastRenderSRV()).px == small0.px);
+
+            CHECK(fruc.resize(1280, 720));
+            CHECK(fruc.effectiveTriple() == triple && (fruc.getOutputSRV2() != nullptr) == triple);
+            CHECK(fruc.lastInterpCount() == 0 && fruc.getLastWarpTimeMs() == 0.0);
+            // 換完的第一張：新貼圖裡沒有上一張，兩倍內插不補，其他的補出來就是這一張
+            const bool has = submitStill(fruc, prev);
+            CHECK(has == (mode == SrvAssistFRUC::Mode::Extrap || triple));
+            CHECK(readSrv(fruc.getLastRenderSRV()).px == prev.px);
+            CHECK(!has || readSrv(fruc.getOutputSRV()).px == prev.px);
+            CHECK(!has || !triple || readSrv(fruc.getOutputSRV2()).px == prev.px);
+            checkSameOutput(fruc, fresh, prev, cur, triple);
+        }
+    }
+}
+
 void testTenBit()
 {
     const int i8 = gradientLevels(SrvAssistFRUC::Mode::Interp, false);
@@ -670,6 +713,7 @@ int main(int argc, char** argv)
     testFieldKeptAcrossStillFrames();
     testRestartAfterPause();
     testSecondOutputOnlyForTriple();
+    testResize();
     testTenBit();
     testHighContrast();
 

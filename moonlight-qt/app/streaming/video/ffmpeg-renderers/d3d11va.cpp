@@ -191,10 +191,7 @@ void D3D11VARenderer::setInterpolating(bool on)
                 on ? "on" : "off", latency, FAILED(hr) ? " (failed)" : "");
     if (on) {
         m_SrvFruc->restart();
-        // 三倍降級的量測從頭來（停補前的時間不能用）；降級的時間要留著，升回的冷卻才會照算
-        const uint64_t lastDowngradeMs = m_SrvLastDowngradeMs;
-        resetSrvTripleState();
-        m_SrvLastDowngradeMs = lastDowngradeMs;
+        restartSrvTripleStats();  // 停補前的時間不能用
         std::fill(std::begin(m_RecentGapsMs), std::end(m_RecentGapsMs), 0.0);
         m_FrucPaceDirty = true;  // §REVIEW-1224 P6-1／P6-2：送出佇列平常的高度與每張亮幾格重新學
     }
@@ -1547,6 +1544,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
     if (!m_SrvFruc && !m_FRUCInitFailed && FlatMv::expected()) {
         m_FRUCInitFailed = !initFRUC();
     }
+    growFrucTextures();
     // §REVIEW-1104（診斷）：每次建好渲染器印一次補幀起不起得來的條件
     {
         if (!m_FrucGateLogged) {
@@ -3322,6 +3320,57 @@ IFFmpegRenderer::InitFailureReason D3D11VARenderer::getInitFailureReason()
     }
 }
 
+// VipleStream: Cap FRUC texture resolution to the video stream resolution,
+// not the display window. This avoids GPU TDR watchdog timeouts on
+// integrated GPUs when Moonlight runs on a 4K monitor but streams 1080p.
+// A user's Intel UHD 630 iGPU with a 4K window was crashing with an
+// unhandled exception at FRUC Present time; dispatch of the motionest/
+// warp compute shaders at 3840x2160 exceeded the 2s GPU watchdog.
+//
+// The final upscale from FRUC output (stream resolution) to swap chain
+// (display resolution) is done by blitFRUCTexture using bilinear
+// sampling, so there's no visible artifact from operating at stream res.
+FrucResize::Size D3D11VARenderer::frucTextureSize() const
+{
+    return FrucResize::wanted({m_DecoderParams.width, m_DecoderParams.height},
+                              {m_DisplayWidth, m_DisplayHeight}, m_FrucIntegratedGpu);
+}
+
+// §REVIEW-1224 P6-8：補幀貼圖在第一張畫面時照視窗大小建。開場後才放大視窗的話，原本整場都用開場的小貼圖放大顯示，
+// 畫面一直糊著。視窗放大而且 250 ms 沒有再變就重建一次（見 frucresize.h）。繪製執行緒，在這一張開始畫之前呼叫。
+// 重建時少補一張（新貼圖裡沒有上一張），真實畫面照常顯示；建不起來就繼續用舊的。
+// Vulkan 版的補幀緩衝照串流的大小配，不受視窗影響。
+void D3D11VARenderer::growFrucTextures()
+{
+    if (!m_SrvFruc) {
+        return;
+    }
+    FrucResize::Size next;
+    if (!m_FrucGrower.observe({m_FrucTextureWidth, m_FrucTextureHeight}, frucTextureSize(),
+                              static_cast<double>(SDL_GetTicks64()), next)) {
+        return;
+    }
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    const bool ok = m_SrvFruc->resize((uint32_t)next.w, (uint32_t)next.h);
+    QueryPerformanceCounter(&t1);
+    const double ms = m_PresentQpcFreq.QuadPart != 0
+        ? 1000.0 * (double)(t1.QuadPart - t0.QuadPart) / (double)m_PresentQpcFreq.QuadPart : 0.0;
+    if (!ok) {
+        m_FrucGrower.failed(next);
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-FRUC-SRV] interpolation texture resize %dx%d -> %dx%d failed (%.1f ms) - keeping the old one",
+                    m_FrucTextureWidth, m_FrucTextureHeight, next.w, next.h, ms);
+        return;
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-FRUC-SRV] interpolation texture resized %dx%d -> %dx%d (window %dx%d) in %.1f ms",
+                m_FrucTextureWidth, m_FrucTextureHeight, next.w, next.h, m_DisplayWidth, m_DisplayHeight, ms);
+    m_FrucTextureWidth = next.w;
+    m_FrucTextureHeight = next.h;
+    restartSrvTripleStats();  // 補一張要花的時間跟著貼圖大小變，換大小之前量的不能拿來判斷要不要降級
+}
+
 // VipleStream: FRUC init with NvOFFRUC → GenericFRUC fallback chain
 bool D3D11VARenderer::initFRUC()
 {
@@ -3365,25 +3414,9 @@ bool D3D11VARenderer::initFRUC()
     auto prefs = StreamingPreferences::get(nullptr);
     bool preferNvidia   = (prefs->frucBackend == StreamingPreferences::FB_NVIDIA_OF);
 
-    // VipleStream: Cap FRUC texture resolution to the video stream resolution,
-    // not the display window. This avoids GPU TDR watchdog timeouts on
-    // integrated GPUs when Moonlight runs on a 4K monitor but streams 1080p.
-    // A user's Intel UHD 630 iGPU with a 4K window was crashing with an
-    // unhandled exception at FRUC Present time; dispatch of the motionest/
-    // warp compute shaders at 3840x2160 exceeded the 2s GPU watchdog.
-    //
-    // The final upscale from FRUC output (stream resolution) to swap chain
-    // (display resolution) is done by blitFRUCTexture using bilinear
-    // sampling, so there's no visible artifact from operating at stream res.
-    uint32_t fruW = m_DecoderParams.width  ? m_DecoderParams.width  : m_DisplayWidth;
-    uint32_t fruH = m_DecoderParams.height ? m_DecoderParams.height : m_DisplayHeight;
-    if (fruW > (uint32_t)m_DisplayWidth)  fruW = (uint32_t)m_DisplayWidth;
-    if (fruH > (uint32_t)m_DisplayHeight) fruH = (uint32_t)m_DisplayHeight;
-
-    // Additional safety cap for iGPUs: never exceed 1920x1080 for FRUC compute.
-    // Known to TDR-crash at 4K on Intel UHD 630 and similar integrated GPUs.
+    // Known to TDR-crash at 4K on Intel UHD 630 and similar integrated GPUs: frucTextureSize() caps them at 1080p.
     DXGI_ADAPTER_DESC adapterDesc = {};
-    bool isIntegratedGPU = false;
+    m_FrucIntegratedGpu = false;
     if (m_RenderDevice) {
         ComPtr<IDXGIDevice> dxgiDev;
         if (SUCCEEDED(m_RenderDevice.As(&dxgiDev))) {
@@ -3391,17 +3424,18 @@ bool D3D11VARenderer::initFRUC()
             if (SUCCEEDED(dxgiDev->GetAdapter(&adapter)) && adapter) {
                 adapter->GetDesc(&adapterDesc);
                 // Intel = 0x8086, Microsoft Basic Render = 0x1414, older AMD APU also
-                isIntegratedGPU = (adapterDesc.VendorId == 0x8086) ||
-                                  (adapterDesc.VendorId == 0x1414);
+                m_FrucIntegratedGpu = (adapterDesc.VendorId == 0x8086) ||
+                                      (adapterDesc.VendorId == 0x1414);
             }
         }
     }
-    if (isIntegratedGPU && (fruW > 1920 || fruH > 1080)) {
+    const FrucResize::Size fruSize = frucTextureSize();
+    const uint32_t fruW = (uint32_t)fruSize.w;
+    const uint32_t fruH = (uint32_t)fruSize.h;
+    if (m_FrucIntegratedGpu && fruW == 1920 && fruH == 1080) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-FRUC] Integrated GPU detected (vendor 0x%04x) - capping FRUC at 1080p",
+                    "[VIPLE-FRUC] Integrated GPU detected (vendor 0x%04x) - FRUC runs at 1080p or below",
                     adapterDesc.VendorId);
-        fruW = 1920;
-        fruH = 1080;
     }
 
     // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀。server 接受了（/launch 回 <VipleStreamFlatFrucSrv>1）才用。
@@ -3636,6 +3670,14 @@ void D3D11VARenderer::dropSrvTriple(const char* when)
     m_SrvTripleDowngraded = false;
     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-FRUC-SRV] could not create the second interpolation texture %s - staying at two times", when);
+}
+
+// 三倍降級的量測從頭來；降級的時間要留著，升回的冷卻才會照算
+void D3D11VARenderer::restartSrvTripleStats()
+{
+    const uint64_t lastDowngradeMs = m_SrvLastDowngradeMs;
+    resetSrvTripleState();
+    m_SrvLastDowngradeMs = lastDowngradeMs;
 }
 
 // §FRUC-SRV-3X：用兩次 srv_warp 的 GPU 時間（SrvAssistFRUC 的 timestamp query 包住兩次 dispatch）做遲滯降級／升級。

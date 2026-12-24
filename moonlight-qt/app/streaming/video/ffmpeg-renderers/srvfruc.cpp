@@ -158,6 +158,21 @@ void SrvAssistFRUC::destroy()
     }
 }
 
+bool SrvAssistFRUC::resize(uint32_t width, uint32_t height)
+{
+    // 舊的那組還綁在 context 上、或顯示卡還在讀都沒關係：D3D11 會等用完才真的放掉
+    if (!createImages(width, height, m_EffectiveTriple, m_Img)) {
+        return false;
+    }
+    m_Width = width;
+    m_Height = height;
+    m_VideoRect = {0.0f, 0.0f, (float)width, (float)height};
+    m_RenderIdx = 0;
+    m_LastIdx = 0;
+    restart();
+    return true;
+}
+
 bool SrvAssistFRUC::setEffectiveTriple(bool triple)
 {
     if (triple && !m_Img.out[1].tex && !createOutput(m_Width, m_Height, m_Img.out[1])) {
