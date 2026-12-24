@@ -184,6 +184,18 @@ for h in "${OUTPUT_DIR}/include/"*.h; do
         echo "    → include/$n"
     fi
 done
+# 上游新增、被這些標頭引用的檔也要帶進來，不然 ndk-build 找不到
+while :; do
+    added=0
+    for n in $(sed -n 's/^[[:space:]]*#[[:space:]]*include[[:space:]]*"\([A-Za-z0-9_]*\.h\)".*/\1/p' "${OUTPUT_DIR}/include/"*.h | sort -u); do
+        if [ ! -f "${OUTPUT_DIR}/include/$n" ] && [ -f "$PICOQUIC_SRC/picoquic/$n" ]; then
+            cp "$PICOQUIC_SRC/picoquic/$n" "${OUTPUT_DIR}/include/$n"
+            echo "    → include/$n (new)"
+            added=1
+        fi
+    done
+    [ "$added" = 1 ] || break
+done
 # picotls 的標頭也一樣要跟上
 while IFS= read -r h; do
     n=${h#"${OUTPUT_DIR}/include/"}
