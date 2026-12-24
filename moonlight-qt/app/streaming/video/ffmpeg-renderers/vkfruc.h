@@ -33,6 +33,7 @@
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 #include "pacer/present_skip.h"  // §FRUC-SESSION：最小化時跳過補幀與呈現
 #include "pacer/queue_pace.h"  // §FRUC-VK-QUEUE：FIFO 佇列墊高時少送一張補幀
+#include "fruc_rgb_swap.h"  // §FRUC-RGB-SWAP：兩張 RGB 暫存輪替的角色與 stale 規則
 
 // §B Phase B 重啟 — composite D3D11VA-decode + Vulkan-render bridge.
 // Forward-declared so vkfruc.h doesn't pull in d3d11_4.h / dxgi for
@@ -804,8 +805,8 @@ private:
     //   submit 2 (m_SlotCmdBuf, unchanged): nv12rgb compute + ME +
     //     median + RIFE + warp + 2-3 render passes + presents.  Waits
     //     m_CopyDoneSem and the swapchain acquire sems.  No vkf->img[0]
-    //     access (DUAL+FRUC default uses m_FrucCurrRgbBuf via
-    //     m_RealCurrRgbDescSet for real-frame display per
+    //     access (DUAL+FRUC default uses m_FrucRgbBuf[curr] via
+    //     m_RealRgbDescSet[curr] for real-frame display per
     //     VIPLE_VKFRUC_REAL_USE_CRGB code path).
     // Used only when (useCrgbForReal && dualPresentThisFrame) — single-
     // present mode keeps original ycbcr-sampler path that needs vkf
@@ -899,7 +900,7 @@ private:
     // active.  We avoid teaching the FRUC NV12→RGB compute shader to read
     // sampled images by copying the decoded NV12 bytes via vkCmdCopyImageToBuffer
     // at the start of renderFrameSw's cmd buffer; FRUC binding 0 then points
-    // to this buffer (via m_FrucNv12RgbDescSetNative[slot]) instead of
+    // to this buffer (via m_FrucNv12RgbDescSet[1][curr]) instead of
     // m_SwStagingBuffer.  Removes the source asymmetry that caused 3-4 Hz
     // blur/sharp flicker in v1.3.275.
     //
@@ -972,13 +973,14 @@ private:
     VkPipeline       m_InterpPipeline       = VK_NULL_HANDLE;
     VkDescriptorPool m_InterpDescPool       = VK_NULL_HANDLE;
     VkDescriptorSet  m_InterpDescSet        = VK_NULL_HANDLE;
-    // §B-quality (d) 2026-05-06 — second desc set sharing m_InterpDescSetLayout
-    // but binding 0 → m_FrucCurrRgbBuf.  Used when VIPLE_VKFRUC_REAL_USE_CRGB=1
-    // so dual-present's real frame goes through the same compute-NV12→RGB
-    // path as interp instead of the ycbcr sampler — eliminates the 30Hz
-    // "Y-axis jitter" caused by the two NV12→RGB conversions producing
-    // subtly different RGB on the same input NV12.
-    VkDescriptorSet  m_RealCurrRgbDescSet   = VK_NULL_HANDLE;
+    // §B-quality (d) 2026-05-06 — descriptor sets sharing m_InterpDescSetLayout
+    // with binding 0 pointing at this frame's m_FrucRgbBuf[curr].  Used when
+    // VIPLE_VKFRUC_REAL_USE_CRGB=1 so dual-present's real frame goes through the
+    // same compute-NV12→RGB path as interp instead of the ycbcr sampler —
+    // eliminates the 30Hz "Y-axis jitter" caused by the two NV12→RGB conversions
+    // producing subtly different RGB on the same input NV12.
+    // §FRUC-RGB-SWAP：每個輪替方向各一份，GPU 還在用時不改寫 descriptor。
+    VkDescriptorSet  m_RealRgbDescSet[FrucRgbSwap::kBufferCount] = {};
     // §B2 2026-05-06 — TRIPLE 第二張 interp 顯示用，binding 0 → m_FrucInterpRgbBuf2.
     VkDescriptorSet  m_InterpDescSet2       = VK_NULL_HANDLE;
     bool createInterpGraphicsPipeline();
@@ -1001,23 +1003,25 @@ private:
     VkPipeline       m_FastBlitPipeline     = VK_NULL_HANDLE;
     VkDescriptorPool m_FastDescPool         = VK_NULL_HANDLE;
     VkSampler        m_FastBlitSampler      = VK_NULL_HANDLE;
-    VkDescriptorSet  m_FastCompDs[3][kFrucFramesInFlight] = {};
+    // §FRUC-RGB-SWAP：0=interp1、1=interp2、2=m_FrucRgbBuf[0]、3=m_FrucRgbBuf[1]；
+    // 每個 frame slot 一份，輪替方向跟著送出那一張的 Roles 走。
+    VkDescriptorSet  m_FastCompDs[4][kFrucFramesInFlight] = {};
     VkDescriptorSet  m_FastBlitDs[kFrucFramesInFlight] = {};
     VkImage          m_FastImage[kFrucFramesInFlight] = {};
     VkDeviceMemory   m_FastImageMem[kFrucFramesInFlight] = {};
     VkImageView      m_FastImageView[kFrucFramesInFlight] = {};
     bool createFastUpscale();
     void destroyFastUpscale();
-    // which: 0=m_FrucInterpRgbBuf, 1=Buf2, 2=m_FrucCurrRgbBuf.
+    // which: 0=m_FrucInterpRgbBuf, 1=Buf2, 2=m_FrucRgbBuf[currIdx]（§FRUC-RGB-SWAP）。
     // 必須在 render pass 外面呼叫。true 表示這張 pass 要改 blit。
-    bool dispatchFastUpscale(VkCommandBuffer cmd, int which, int srcW, int srcH);
+    bool dispatchFastUpscale(VkCommandBuffer cmd, int which, int srcW, int srcH, int currIdx = 0);
     void drawFastUpscaleBlit(VkCommandBuffer cmd);
     // §VKFIX：週期開頭判斷一次，補幀幀與真實幀共用（見 vkfruc.cpp）。
     bool fastUpscaleUsable(int srcW, int srcH) const;
-    // §VKFIX：SW 路徑補幀暫停時只跑 NV12→RGB（Stage 0）寫 m_FrucCurrRgbBuf，
+    // §VKFIX：SW 路徑補幀暫停時只跑 NV12→RGB（Stage 0）寫 m_FrucRgbBuf[currIdx]，
     // 讓真實幀仍能走同一套 compute 放大。
     bool recordNv12ToCurrRgbOnly(VkCommandBuffer cmd, uint32_t width, uint32_t height,
-                                 bool useNativeSrc = false);
+                                 bool useNativeSrc = false, int currIdx = 0);
     // §VKFIX：[VIPLE-UPSCALE-PATH] 每 5 秒的路徑統計。
     void noteUpscalePaths(int interpCompute, int interpFragment, bool realCompute);
     uint32_t         m_PathStatRealCompute    = 0;
@@ -1037,11 +1041,12 @@ private:
     void destroyFrucComputeResources();
     // 這一幀呈現排程決定的倍率（1＝三張、0＝兩張、-1＝沒有指定，照降級旗標）；只在同步呼叫前後設
     int m_ChainTripleHint = -1;
-    // §REVIEW-1224 P6-5：外推只看這一張，補幀鏈不把這一張複製成「上一張」；直接顯示時也沒有人更新它。
-    // 之後第一張要用到上一張的（改回內插、停補後恢復）先用這一張補上，等於那一次重複真幀。
-    bool m_FrucPrevStale = false;
+    // §FRUC-RGB-SWAP：兩張 RGB 暫存輪替的索引與「上一張」是否失效，規則在 fruc_rgb_swap.h。
+    // 每張真實畫面開頭取一次 Roles 給這一張的錄製用；不可以錄完就改讀全域的下一張。
+    FrucRgbSwap::State m_FrucRgbSwap;
     bool runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, uint32_t height,
-                             bool useNativeSrc, uint32_t slotIdx = 0);
+                             bool useNativeSrc, const FrucRgbSwap::Roles& rgb,
+                             uint32_t slotIdx = 0);
 
     bool     m_FrucMode      = false;
     bool     m_FrucReady     = false;
@@ -1054,24 +1059,20 @@ private:
 
     // §J.3.e.2.i.4.1 NV12 → packed RGBA8 RGB compute.  Reads raw NV12
     // bytes from m_SwStagingBuffer (Y at offset 0, UV at offset W*H),
-    // writes one uint per pixel to m_FrucCurrRgbBuf (R | G<<8 | B<<16 |
+    // writes one uint per pixel to m_FrucRgbBuf[curr] (R | G<<8 | B<<16 |
     // A<<24), 4 bytes/pixel.
     VkShaderModule        m_FrucNv12RgbShaderMod = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_FrucNv12RgbDsl       = VK_NULL_HANDLE;
     VkPipelineLayout      m_FrucNv12RgbPipeLay   = VK_NULL_HANDLE;
     VkPipeline            m_FrucNv12RgbPipeline  = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucNv12RgbDescSet   = VK_NULL_HANDLE;
-    // §J.3.e.2.i.8 Phase 2.5 — alternate descriptor set whose binding 0 points
-    // at m_SwFrucNv12Buf (native-decoded NV12) instead of m_SwStagingBuffer
-    // (FFmpeg memcpy NV12).  Bound by runFrucComputeChain when useNative=true.
-    // (Reverted from per-slot in v1.3.278 — see m_SwFrucNv12Buf comment.)
-    VkDescriptorSet       m_FrucNv12RgbDescSetNative = VK_NULL_HANDLE;
+    // §FRUC-RGB-SWAP：[來源][curr]；來源 0=m_SwStagingBuffer（FFmpeg memcpy NV12）、
+    // 1=m_SwFrucNv12Buf（native-decoded NV12）。每個方向各一份，不在 GPU 使用時改寫。
+    VkDescriptorSet       m_FrucNv12RgbDescSet[2][FrucRgbSwap::kBufferCount] = {};
 
     // Storage buffers (DEVICE_LOCAL).  All packed RGBA8 (uint per pixel).
-    VkBuffer       m_FrucPrevRgbBuf    = VK_NULL_HANDLE;
-    VkDeviceMemory m_FrucPrevRgbBufMem = VK_NULL_HANDLE;
-    VkBuffer       m_FrucCurrRgbBuf    = VK_NULL_HANDLE;
-    VkDeviceMemory m_FrucCurrRgbBufMem = VK_NULL_HANDLE;
+    // §FRUC-RGB-SWAP：兩張輪替取代原本固定 prev/curr 加每張整張複製；角色見 m_FrucRgbSwap。
+    VkBuffer       m_FrucRgbBuf[FrucRgbSwap::kBufferCount]    = {};
+    VkDeviceMemory m_FrucRgbBufMem[FrucRgbSwap::kBufferCount] = {};
     VkBuffer       m_FrucInterpRgbBuf  = VK_NULL_HANDLE;
     VkDeviceMemory m_FrucInterpRgbMem  = VK_NULL_HANDLE;
     // §B2 2026-05-06 — TRIPLE 60→180 路徑用第二個 interp buffer (1/3, 2/3 點).
@@ -1214,8 +1215,9 @@ private:
     VkDescriptorSetLayout m_SrvWarpDsl         = VK_NULL_HANDLE;
     VkPipelineLayout      m_SrvWarpPipeLay     = VK_NULL_HANDLE;
     VkPipeline            m_SrvWarpPipeline    = VK_NULL_HANDLE;
-    VkDescriptorSet       m_SrvWarpDescSet[kFrucFramesInFlight]  = {};
-    VkDescriptorSet       m_SrvWarpDescSet2[kFrucFramesInFlight] = {};  // §FRUC-SRV-3X：第二張補幀輸出到 m_FrucInterpRgbBuf2
+    // §FRUC-RGB-SWAP：[slot][pass 0/1][prevIdx*2+currIdx]，四種方向都預先綁好；
+    // prevIdx==currIdx 是 stale 時重複這一張。GPU 還在用時不改寫 descriptor。
+    VkDescriptorSet       m_SrvWarpDescSet[kFrucFramesInFlight][2][4] = {};
     VkBuffer              m_SrvFieldBuf[kFrucFramesInFlight]    = {};
     VkDeviceMemory        m_SrvFieldMem[kFrucFramesInFlight]    = {};
     float*                m_SrvFieldMapped[kFrucFramesInFlight] = {};
