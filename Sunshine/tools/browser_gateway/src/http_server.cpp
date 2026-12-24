@@ -486,11 +486,11 @@ namespace gw {
         }
         // 入口頁一定要從根目錄重新驗證；擺在 /v/… 底下會讓頁面自己的相對 api/… 網址解析錯
         if (v->relative.ends_with(".html")) {
-          return redirect_to("/" + v->relative);
+          return redirect_to(rules::climb(v->relative, 2) + v->relative);
         }
         if (v->version != assets_version) {
           // 升級後舊頁面來要舊版本的檔案：轉到現在這一版，不讓它卡在 404
-          return redirect_to("/v/" + assets_version + "/" + v->relative);
+          return redirect_to(rules::climb(v->relative, 1) + assets_version + "/" + v->relative);
         }
         return asset_response(req, it->second, "public, max-age=31536000, immutable");
       }
@@ -504,7 +504,7 @@ namespace gw {
       }
       if (!relative->ends_with(".html")) {
         // 沒帶版本的舊網址（升級前就開著的分頁、或直接打的檔名）也轉到現在這一版
-        return redirect_to("/v/" + assets_version + "/" + *relative);
+        return redirect_to(rules::climb(*relative, 0) + "v/" + assets_version + "/" + *relative);
       }
       // 入口頁每次都要重新驗證；內容沒變回 304，換版時 ETag 跟著版本變
       return asset_response(req, it->second, "no-cache");

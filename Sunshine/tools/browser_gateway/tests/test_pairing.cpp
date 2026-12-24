@@ -340,11 +340,11 @@ int main(int, char **argv) {
   // 靜態檔不因登入與否而不同，也不含任何 cookie
   CHECK(immutable.find("Set-Cookie") == std::string::npos);
   const auto legacy = get("Host: " + host_name + "\r\n", "/app.js");
-  CHECK(legacy.starts_with("HTTP/1.1 307") && legacy.find("Location: /v/" + asset_version + "/app.js\r\n") != std::string::npos);
+  CHECK(legacy.starts_with("HTTP/1.1 307") && legacy.find("Location: v/" + asset_version + "/app.js\r\n") != std::string::npos);
   const auto stale = get("Host: " + host_name + "\r\n", "/v/0000000000000000/app.js");
-  CHECK(stale.starts_with("HTTP/1.1 307") && stale.find("Location: /v/" + asset_version + "/app.js\r\n") != std::string::npos);
+  CHECK(stale.starts_with("HTTP/1.1 307") && stale.find("Location: ../" + asset_version + "/app.js\r\n") != std::string::npos);
   const auto html_under_v = get("Host: " + host_name + "\r\n", "/v/" + asset_version + "/index.html");
-  CHECK(html_under_v.starts_with("HTTP/1.1 307") && html_under_v.find("Location: /index.html\r\n") != std::string::npos);
+  CHECK(html_under_v.starts_with("HTTP/1.1 307") && html_under_v.find("Location: ../../index.html\r\n") != std::string::npos);
   const auto compat_js = get("Host: " + host_name + "\r\n", "/v/" + asset_version + "/compat.js");
   CHECK(compat_js.starts_with("HTTP/1.1 200") && compat_js.find("'v/" + asset_version + "/i18n.js'") != std::string::npos &&
         compat_js.find("'v/" + asset_version + "/lang/'") != std::string::npos);

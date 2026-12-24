@@ -34,6 +34,13 @@ namespace gw::rules {
   std::optional<versioned_path_t> split_versioned_path(std::string_view target);
 
   /**
+   * @brief 從 relative 這個檔所在的資料夾往上走到根，再多走 extra 層的 `../`。
+   *
+   * 轉址用相對路徑：放在反向代理的子路徑後面時，閘道看不到前綴，寫成 `/v/…` 會跑出去變成 404。
+   */
+  std::string climb(std::string_view relative, int extra);
+
+  /**
    * @brief 入口 HTML 裡的靜態檔 `href`／`src` 加上 `v/<版本>/`（相對路徑，放在子路徑後面也能用）：帶版本路徑的檔可長期快取，入口頁每次重新驗證。
    *
    * 只改相對路徑、而且 is_asset 認得出來的檔；`http(s)://`、`/` 開頭、`#`、`?` 與 `.html` 入口頁不動。

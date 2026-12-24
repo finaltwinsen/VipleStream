@@ -3,6 +3,7 @@
  */
 #include "http_rules.h"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <utility>
@@ -119,6 +120,14 @@ namespace gw::rules {
       return std::nullopt;
     }
     return out;
+  }
+
+  std::string climb(std::string_view relative, int extra) {
+    std::string up;
+    for (auto n = std::count(relative.begin(), relative.end(), '/') + extra; n > 0; --n) {
+      up += "../";
+    }
+    return up;
   }
 
   std::optional<versioned_path_t> split_versioned_path(std::string_view target) {

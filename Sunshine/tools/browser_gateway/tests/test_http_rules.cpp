@@ -33,6 +33,12 @@ int main() {
       CHECK(!split_versioned_path(bad));
     }
   }
+  // 轉址往上走幾層：根目錄的檔、語言檔、版本路徑底下的檔
+  CHECK(climb("app.js", 0).empty());
+  CHECK(climb("lang/fr.js", 0) == "../");
+  CHECK(climb("app.js", 1) == "../");
+  CHECK(climb("lang/fr.js", 1) == "../../");
+  CHECK(climb("index.html", 2) == "../../");
   // 入口 HTML：靜態檔的 href/src 帶上版本路徑，入口頁與外部網址不動
   {
     const auto has = [](std::string_view s) {
