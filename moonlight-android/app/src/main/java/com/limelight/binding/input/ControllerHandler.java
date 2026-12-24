@@ -3006,7 +3006,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public short leftStickY = 0x0000;
 
         public boolean mouseEmulationActive;
+        // USB 手把的回報在驅動自己的執行緒上，排程回呼在主執行緒：這個旗標與排程動作都在 mouseEmulationLock 裡改
         public boolean mouseEmulationScheduled;
+        private final Object mouseEmulationLock = new Object();
         public int mouseEmulationLastInputMap;
         // §REVIEW-1224 P8-6：不修——每 50 ms 才動一次會一格一格跳，但不能只把週期縮短、每次的位移照比例變小：Windows 主機
         // 預設開著「提高指標精確度」，放大倍率看的是每一筆的位移大小，總位移一樣，游標在全推時仍會慢一半以上。
@@ -3019,20 +3021,24 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         private boolean emulatedStickMovesMouse(short x, short y) {
-            return convertRawStickAxisToPixelMovement(x, y).getMagnitude() >= 1;
+            // convertRawStickAxisToPixelMovement 的長度是（推的比例 × 4）的三次方，滿 1 等於比例滿 1/4。
+            // 這裡會在 USB 執行緒上跑，不可以碰主執行緒重用的 emulatedMouseVector。
+            return Math.hypot(x, y) * 4 >= 32766.0;
         }
 
         public void updateMouseEmulationSchedule() {
-            if (stopped || !mouseEmulationActive || !emulatedSticksActive()) {
-                if (mouseEmulationScheduled) {
-                    mouseEmulationScheduled = false;
-                    mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
+            synchronized (mouseEmulationLock) {
+                if (stopped || !mouseEmulationActive || !emulatedSticksActive()) {
+                    if (mouseEmulationScheduled) {
+                        mouseEmulationScheduled = false;
+                        mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
+                    }
+                    return;
                 }
-                return;
-            }
-            if (!mouseEmulationScheduled) {
-                mouseEmulationScheduled = true;
-                mainThreadHandler.post(mouseEmulationRunnable);
+                if (!mouseEmulationScheduled) {
+                    mouseEmulationScheduled = true;
+                    mainThreadHandler.post(mouseEmulationRunnable);
+                }
             }
         }
 
@@ -3040,9 +3046,11 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             @Override
             public void run() {
                 // §REVIEW-1215 R036：stop() 之後不允許已排程的執行回呼再把自己排回佇列
-                if (stopped || !mouseEmulationActive || !emulatedSticksActive()) {
-                    mouseEmulationScheduled = false;
-                    return;
+                synchronized (mouseEmulationLock) {
+                    if (stopped || !mouseEmulationActive || !emulatedSticksActive()) {
+                        mouseEmulationScheduled = false;
+                        return;
+                    }
                 }
 
                 // Send mouse events from analog sticks
@@ -3060,19 +3068,23 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 }
 
                 // Requeue the callback only while a stick is still commanding movement
-                if (!stopped && mouseEmulationActive && emulatedSticksActive()) {
-                    mainThreadHandler.postDelayed(this, mouseEmulationReportPeriod);
-                }
-                else {
-                    mouseEmulationScheduled = false;
+                synchronized (mouseEmulationLock) {
+                    // 送出途中另一條執行緒可能已經取消又重排過：先清掉，確保只有一個回呼在排
+                    mainThreadHandler.removeCallbacks(this);
+                    mouseEmulationScheduled = !stopped && mouseEmulationActive && emulatedSticksActive();
+                    if (mouseEmulationScheduled) {
+                        mainThreadHandler.postDelayed(this, mouseEmulationReportPeriod);
+                    }
                 }
             }
         };
 
         public void toggleMouseEmulation() {
-            mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
-            mouseEmulationScheduled = false;
-            mouseEmulationActive = !mouseEmulationActive;
+            synchronized (mouseEmulationLock) {
+                mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
+                mouseEmulationScheduled = false;
+                mouseEmulationActive = !mouseEmulationActive;
+            }
             Toast.makeText(activityContext,
                     activityContext.getString(mouseEmulationActive
                             ? R.string.toast_mouse_emulation_on
@@ -3085,9 +3097,11 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         public void destroy() {
-            mouseEmulationActive = false;
-            mouseEmulationScheduled = false;
-            mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
+            synchronized (mouseEmulationLock) {
+                mouseEmulationActive = false;
+                mouseEmulationScheduled = false;
+                mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
+            }
         }
 
         public void sendControllerArrival() {}

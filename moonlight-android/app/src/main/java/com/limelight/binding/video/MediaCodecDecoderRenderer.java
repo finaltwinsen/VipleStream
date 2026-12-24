@@ -2226,6 +2226,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
         final Handler handler;
         synchronized (choreographerWakeLock) {
+            // 閒置從最後一張影像進來起算：回呼收尾時佇列多半剛被取空，只看佇列的話正常串流一秒後也會被當成閒置
+            choreographerIdle.reset();
             if (choreographerCallbackSubmitted) {
                 return;
             }
@@ -2256,7 +2258,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (vsyncOffsetDisplayManager != null) {
             vsyncOffsetDisplayManager.registerDisplayListener(vsyncOffsetInvalidator, choreographerHandler);
         }
-        choreographerIdle.reset();
         requestChoreographerFrame();
     }
 
