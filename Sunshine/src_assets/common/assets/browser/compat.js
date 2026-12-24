@@ -17,6 +17,8 @@
   var LAG_FAST = 0.13; // 比上面多出這麼多就放快一點追上
   var LAG_JUMP = 0.5; // 多出這麼多就直接跳過去（會掉幾張，所以門檻要高）
   var MAX_DUR_US = 100000;
+  var GOP_MS = 20000; // 這麼久、或收了這麼多還沒有新的關鍵幀就要一張：舊的影片只能從關鍵幀切斷
+  var GOP_BYTES = 12e6;
   var now = function () { return performance.now(); };
   var clamp = function (v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; };
 
@@ -332,6 +334,7 @@
     this.failures = 0;
     this.keep = LAG_MIN;
     this.dryAt = 0;
+    this.dry = false;
     this.reset();
     var self = this;
     this.timer = setInterval(function () { self.chase(); }, 100);
@@ -346,7 +349,9 @@
     this.time = 0;
     this.lastPts = null;
     this.seq = 0;
-    this.trimAt = 0;
+    this.keys = []; // 關鍵幀在時間軸上的位置（秒）
+    this.gopAt = now();
+    this.gopBytes = 0;
   };
   Player.prototype.close = function () {
     clearInterval(this.timer);
@@ -413,10 +418,25 @@
     }
     if (!this.ms || !p.data.length) return;
     this.waitKey = false;
+    if (key) {
+      this.keys.push(this.time / 1e6);
+      this.gopAt = now();
+      this.gopBytes = 0;
+    }
+    this.gopBytes += p.data.length;
+    if (now() - this.gopAt > GOP_MS || this.gopBytes > GOP_BYTES) {
+      this.gopAt = now() - GOP_MS + 3000; // 沒來就 3 秒後再要
+      this.gopBytes = 0;
+      this.cb.key();
+    }
     // 一張要放多久，得等下一張到了才知道。這裡用「跟上一張差多久」當這一張的長度：時間軸首尾相接，不必多等一張，
     // 也不會越差越多。畫面很久沒動時只算一小段，不然播放位置會落在後面
     var gap = this.lastPts === null ? 1e6 / (this.config.fps || 60) : (pts - this.lastPts) >>> 0;
     this.lastPts = pts;
+    // 播放停過一次：畫面本來就沒在動（主機那邊隔很久才送一張）不算，內容是連續的才是緩衝不夠，多留一點
+    if (gap > MAX_DUR_US) this.dryAt = now() + 500; // 接回來的那一下也不算
+    else if (this.dry) this.keep = Math.min(LAG_MAX, this.keep + 0.05);
+    this.dry = false;
     var dur = Math.round(clamp(gap, 1000, MAX_DUR_US));
     this.queue.push(fragment(++this.seq, this.time, dur, key, p.data));
     this.time += dur;
@@ -429,8 +449,10 @@
     if (!sb || sb.updating || !this.ms || this.ms.readyState !== 'open') return;
     try {
       var b = this.video.buffered;
-      if (b.length && this.video.currentTime - b.start(0) > 12) {
-        sb.remove(0, this.video.currentTime - 4);
+      // 主機平常整場只有開頭一張關鍵幀。切在別的地方，瀏覽器會把後面到下一張關鍵幀為止的全部清掉，畫面就停住了
+      if (b.length && this.keys.length > 1 && this.video.currentTime > this.keys[1] + 1) {
+        this.keys.shift();
+        sb.remove(0, this.keys[0] - 0.001);
         return;
       }
       if (!this.queue.length) return;
@@ -449,10 +471,10 @@
     var end = b.end(b.length - 1);
     var from = b.start(b.length - 1);
     var lag = end - v.currentTime;
-    // 停住了就多留一點。舊的 Firefox 在見底之前就停、也不發 waiting，所以看播放位置有沒有前進
+    // 停住了：下一張到的時候再看是不是緩衝不夠（packet）。舊的 Firefox 在見底之前就停、也不發 waiting，所以看播放位置有沒有前進
     if (this.started && v.currentTime === this.was && now() - this.dryAt > 500) {
       this.dryAt = now();
-      this.keep = Math.min(LAG_MAX, this.keep + 0.05);
+      this.dry = true;
     }
     this.was = v.currentTime;
     if (v.currentTime < from || lag > this.keep + LAG_JUMP) {
