@@ -143,9 +143,10 @@ static uint32_t idrRetryLastRttMs;    // §IDR-RETRY-RTT-FB：這一場最後一
 
 // §IDR-RETRY-OPEN：RtpVideoQueue.c 的接收 heartbeat（逾時／封包到達）會呼叫這裡。不經 Limelight-internal.h
 // 宣告，改由 initializeVideoDepacketizer 註冊；沒連 depacketizer 的佇列測試 hook 是空的。
-void RtpvSetOpeningPollHook(void (*hook)(void));
+void RtpvSetOpeningPollHook(void (*hook)(bool gotPacket));
 static bool openingPollArmed;
 static bool openingPollSeen;
+static bool openingPacketSeen;  // 這一場已經收到過影像封包
 static uint32_t openingPollLastMs;
 
 static bool idrRetryApplies(void) {
@@ -255,10 +256,14 @@ static void idrRetryPoll(uint64_t nowMs, uint32_t frameIndex) {
 // 送出的規則完全沿用 idrRetryPoll（§IDR-RETRY 的 300／600／1200 與 RTT 下限）；正常開場在第一個
 // 間隔內收到 IDR NAL（waitingForIdrFrame 變 false）或解碼成功（idrFrameProcessed 變 true）就不再輪詢。
 // 最多每 10 ms 檢查一次，QUIC 每 1 ms 的輪詢不會常駐讀時鐘。
-static void videoDepacketizerOpeningPoll(void) {
+// 收到第一個影像封包才開始計時：主機開擷取與編碼常常超過 300 ms，還沒開始送就要關鍵幀，只會讓慢線路的開場多一張大圖。
+static void videoDepacketizerOpeningPoll(bool gotPacket) {
     uint32_t nowMs;
 
-    if (!openingPollArmed) {
+    if (gotPacket) {
+        openingPacketSeen = true;
+    }
+    if (!openingPollArmed || !openingPacketSeen) {
         return;
     }
     if (!oidrShouldPoll(idrRetryApplies(), idrFrameProcessed, waitingForIdrFrame)) {
@@ -380,6 +385,7 @@ void initializeVideoDepacketizer(int pktSize) {
     idrRetryLastRttMs = 0;              // §IDR-RETRY-RTT-FB：上一場的 rtt 不沿用
     openingPollArmed = true;            // §IDR-RETRY-OPEN
     openingPollSeen = false;
+    openingPacketSeen = false;
     openingPollLastMs = 0;
     RtpvSetOpeningPollHook(videoDepacketizerOpeningPoll);
     Limelog("[VIPLE-DEPACK] init: strictIdrFrameWait=%d (RFI %s%s%s)\n",
