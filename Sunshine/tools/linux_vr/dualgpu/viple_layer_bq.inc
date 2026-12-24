@@ -32,7 +32,7 @@ struct Bq {
   alignas(64) std::atomic<uint64_t> w {0};  // 已寫入（只在持有 mu 時改）
   uint64_t pub = 0, seen = 0;
   uint64_t n_cmd = 0, n_full = 0, n_drain = 0, drain_ns = 0, sub_n = 0, sub_ns = 0;
-  viple_dual_wait::FrameWaits wait_waits;  // 每幀等待統計（drain 與 submit 等待都在這裡加總；跟既有統計用同一個呼叫執行緒，不另加鎖）
+  viple_dual_wait::FrameWaits wait_waits;  // 每幀等待統計（drain 與 submit 等待都在這裡加總；g.mu 保護）
   alignas(64) std::atomic<uint64_t> head {0};  // 已公布給 worker
   alignas(64) std::atomic<uint64_t> tail {0};  // worker 做完的
   alignas(64) std::atomic<int> sleeping {0};
@@ -167,6 +167,10 @@ void bq_wait(uint64_t pos) {
 }
 uint64_t bq_pos() { return g.bq_on ? g.bq->w.load(std::memory_order_relaxed) : 0; }
 bool bq_passed(uint64_t pos) { return !g.bq_on || g.bq->tail.load(std::memory_order_acquire) >= pos; }
+// 把等待時間加進每幀統計；呼叫端要持有 g.mu（和 drain_ns／sub_ns 同一個鎖）
+void bq_add_wait(uint64_t dt) {
+  if (g.bq) g.bq->wait_waits.add(dt);
+}
 // 幀界（呼叫端在 g.present_calls++ 旁呼叫）：結算上一幀的等待統計，只做加法與比較，不加鎖、不配置記憶體。
 void bq_note_frame() {
   if (g.bq) g.bq->wait_waits.end_frame();
@@ -182,18 +186,24 @@ __attribute__((noinline)) void bq_drain() {
   g.bq->n_drain++;
   g.bq->note(__builtin_return_address(0));
   g.bq->drain_ns += dt;
-  g.bq->wait_waits.add(dt);
+  bq_add_wait(dt);
 }
-void bq_before_submit() {
-  if (!g.bq_on) return;
+// 送出前在放掉 g.mu 的區間等第二張卡的錄製做完；只回傳實際等待時間，統計等重新拿鎖後再加。
+bool bq_before_submit(uint64_t &dt) {
+  dt = 0;
+  if (!g.bq_on) return false;
   const uint64_t p = g.bq_end.load(std::memory_order_acquire);
-  if (g.bq->tail.load(std::memory_order_acquire) >= p) return;
-  uint64_t t0 = now_ns();
+  if (g.bq->tail.load(std::memory_order_acquire) >= p) return false;
+  const uint64_t t0 = now_ns();
   g.bq->wait(p);
-  const uint64_t dt = now_ns() - t0;
+  dt = now_ns() - t0;
+  return true;
+}
+void bq_note_submit_wait(uint64_t dt) {
+  if (!g.bq) return;
   g.bq->sub_n++;
   g.bq->sub_ns += dt;
-  g.bq->wait_waits.add(dt);
+  bq_add_wait(dt);
 }
 
 template <class L>

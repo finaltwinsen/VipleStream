@@ -1198,8 +1198,10 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
   s1b_env();
   if (g.bq_on && g.mu.depth == 1) {  // 等第二張卡的錄製做完再拿鎖
     lk.unlock();
-    bq_before_submit();
+    uint64_t dt = 0;
+    const bool waited = bq_before_submit(dt);
     lk.lock();
+    if (waited) bq_note_submit_wait(dt);
   } else bq_drain();
   g.mu.drop_inner();  // 以下不碰錄製熱路徑的表：另一條執行緒可以繼續錄下一幀
   bool bsync = s1b_bsync();
