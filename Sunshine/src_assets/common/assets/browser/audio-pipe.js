@@ -38,7 +38,7 @@ export class AudioPipe {
     this.hurry = false; // 播放端快沒東西放了：缺口不等了
     this.fed = 0; // 送進解碼器幾包了
     this.meta = new Map(); // 送進解碼器、還沒出來的：第幾個送進去的 → 它是哪一包
-    this.direct = false;
+    this.via = 0;
   }
 
   /** §REVIEW-1223 R4 M2：Safari 26 以前沒有 AudioDecoder，也有瀏覽器有它卻不收 Opus。以前是默默丟掉、整場無聲 */
@@ -82,8 +82,8 @@ export class AudioPipe {
     this.port?.postMessage({ reset: true });
   }
 
-  /** @param {boolean} [direct] 從 WebRTC 來的 */
-  packet(buf, direct = false) {
+  /** @param {0|1|2} [via] 從哪裡來的：WebSocket、DataChannel、RTP */
+  packet(buf, via = 0) {
     if (!this.enabled || !this.port) return;
     const p = parseAudio(buf);
     if (!p) return;
@@ -98,21 +98,21 @@ export class AudioPipe {
       this.first = this.next = this.top--;
     }
     const n = this.top + (((p.seq - this.top) << 16) >> 16);
-    if (n > this.top && direct !== this.direct) {
-      this.direct = direct;
-      this.port.postMessage({ path: true });
-    }
-    for (const o of p.old) this.#frame(n - o.back, p.type, o.data, p.clock - o.ago);
-    this.#frame(n, p.type, p.data, p.clock);
+    // DataChannel 那一份只是 RTP 確定收得到之前的備份，常常晚很多，不算換路
+    if (n > this.top && !(via === 1 && this.via === 2)) this.via = via;
+    for (const o of p.old) this.#frame(n - o.back, p.type, o.data, p.clock - o.ago, via);
+    this.#frame(n, p.type, p.data, p.clock, via);
     this.#drain();
   }
 
-  #frame(n, type, data, t) {
+  /** 換路之後才從舊的那條來的：照放，但不算進該留多少（via＝-1） */
+  #frame(n, type, data, t, from) {
     if (n < this.first || n <= this.top - SEEN || this.seen[n % SEEN] === n) return;
     this.seen[n % SEEN] = n;
     this.top = Math.max(this.top, n);
-    if (n >= this.next) this.wait.set(n, { type, data, t, at: performance.now() });
-    else this.port.postMessage({ n, t }); // 已經放棄的才來：不解了，但播放端要知道它晚了多少，下次才留得夠
+    const via = from === this.via ? from : -1;
+    if (n >= this.next) this.wait.set(n, { type, data, t, via, at: performance.now() });
+    else this.port.postMessage({ n, t, via }); // 已經放棄的才來：不解了，但播放端要知道它晚了多少，下次才留得夠
   }
 
   /**
@@ -132,18 +132,18 @@ export class AudioPipe {
     }
   }
 
-  #decode(n, { type, data, t, at }) {
+  #decode(n, { type, data, t, via, at }) {
     const held = performance.now() - at;
     if (type === 4) {
       const a = decodeAdpcm(data);
-      if (a) this.port.postMessage({ n, t, held, ...a }, [a.l.buffer, a.r.buffer]);
+      if (a) this.port.postMessage({ n, t, via, held, ...a }, [a.l.buffer, a.r.buffer]);
       return;
     }
     const d = this.#decoder();
     if (!d) return;
     // 時間戳給「第幾個送進去的」，不給它在時間軸上的位置：Chrome 解出來的時間是自己從頭累計的，中間缺一包之後就全部對不上
     const k = this.fed++;
-    this.meta.set(k, { n, t, held });
+    this.meta.set(k, { n, t, via, held });
     if (this.meta.size > SEEN) this.meta.delete(this.meta.keys().next().value); // 解壞掉的不會出來
     try {
       d.decode(new EncodedAudioChunk({ type: 'key', timestamp: k * 10000, data }));

@@ -111,6 +111,7 @@ function openLink(url) {
 self.onrtctransform = async (e) => {
   const reader = e.transformer.readable.getReader();
   let told = false;
+  let bad = false;
   try {
     for (;;) {
       const { value, done } = await reader.read();
@@ -119,7 +120,13 @@ self.onrtctransform = async (e) => {
         told = true;
         link?.json({ t: 'audio', f: 'rtp' }); // 收得到：閘道可以停掉 DataChannel 那一份了
       }
-      audio.packet(value.data, true);
+      try {
+        audio.packet(value.data, 2);
+      } catch (err) {
+        // 只略過這一包：閘道已經不送另一份了，這裡停掉就整場沒有聲音
+        if (!bad) note(`audio packet dropped: ${err.message}`);
+        bad = true;
+      }
     }
   } catch {
     // 連線關掉了
@@ -245,7 +252,7 @@ self.onmessage = (ev) => {
     case 'audio':
       // WebRTC 的這條通道也帶補幀用的向量
       if (new Uint8Array(d.b, 0, 1)[0] === 3) video.motion(d.b);
-      else audio.packet(d.b, true);
+      else audio.packet(d.b, 1);
       break;
     case 'audioOn':
       audio.setEnabled(d.on);
