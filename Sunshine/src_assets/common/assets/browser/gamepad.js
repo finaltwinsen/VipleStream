@@ -95,6 +95,8 @@ export class Gamepads {
     const on = (n, f) => window.addEventListener(n, f, { signal: this.abort.signal });
     on('gamepadconnected', () => this.#wake());
     on('gamepaddisconnected', () => this.#wake());
+    // 在背景時輪詢直接跳過：回到前景馬上看一次，不等慢速輪詢（背景的計時器還會被瀏覽器拉長）
+    document.addEventListener('visibilitychange', () => document.hidden || this.#wake(), { signal: this.abort.signal });
     this.#wake();
   }
 
