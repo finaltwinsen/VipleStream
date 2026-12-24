@@ -54,6 +54,14 @@ test('落後 keep + 0.25 秒才跳', () => {
   assert.equal(rules.shouldJump(0.25, 0.4), false);
 });
 
+test('第一張畫面就緒（readyState 至少 2、有影片大小）才顯示，不等 100 ms 計時器', () => {
+  assert.equal(rules.firstPicture(0, 0), false);
+  assert.equal(rules.firstPicture(1, 1280), false);
+  assert.equal(rules.firstPicture(2, 0), false);
+  assert.equal(rules.firstPicture(2, 1280), true);
+  assert.equal(rules.firstPicture(4, 720), true);
+});
+
 test('十秒內跳三次以上或掉張超過兩成就降一階（60→30→20）', () => {
   const jumps = [1000, 4000, 8000];
   assert.equal(rules.fpsLowerReason(60, [1000, 4000], 8000, 0, 0), '');

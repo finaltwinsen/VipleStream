@@ -73,6 +73,8 @@
 
   // 不依賴瀏覽器的小判斷，給單元測試直接呼叫（window.vipleCompatRules）
   function shouldJump(lag, keep) { return lag > keep + JUMP_EXTRA; }
+  /** 播放器的第一張畫面可以顯示了：readyState 至少 2 且知道影片大小；不必等 100 ms 的 chase 計時器 */
+  function firstPicture(readyState, width) { return readyState >= 2 && width > 0; }
   function trimJumps(list, at) {
     while (list.length && at - list[0] > JUMP_WINDOW_MS) list.shift();
     return list;
@@ -816,6 +818,12 @@
     this.timer = 0;
     this.setChase(true);
     video.onerror = function () { self.fail('video ' + (video.error ? video.error.code : 0)); };
+    // 第一張畫面就緒或開始播放時馬上檢查，不必等下一次 100 ms 的 chase；否則封面與輸入會多停最多 100 ms
+    this.wake = function () { self.chase(); };
+    if (video.addEventListener) {
+      video.addEventListener('loadeddata', this.wake);
+      video.addEventListener('playing', this.wake);
+    }
   }
   /** 只有走 MSE 才需要追趕；切到 WebRTC 或關掉時不排計時器，退回 WebSocket 再恢復 */
   Player.prototype.setChase = function (on) {
@@ -833,6 +841,8 @@
     this.ms = null;
     this.sb = null;
     this.queue = [];
+    this.mseAt = 0; // sourceopen 的時間（給開場時間線的 log）
+    this.appendAt = 0; // 第一次 appendBuffer 的時間
     this.waitKey = true;
     this.started = false;
     this.time = 0;
@@ -866,6 +876,10 @@
   };
   Player.prototype.close = function () {
     this.setChase(false);
+    if (this.video.removeEventListener && this.wake) {
+      this.video.removeEventListener('loadeddata', this.wake);
+      this.video.removeEventListener('playing', this.wake);
+    }
     this.video.onerror = null;
     this.unload();
   };
@@ -888,6 +902,7 @@
     this.queue.push(initSegment(sps, pps, this.config.w, this.config.h));
     ms.addEventListener('sourceopen', function () {
       if (self.ms !== ms || self.sb) return;
+      self.mseAt = now();
       try {
         self.sb = ms.addSourceBuffer(type);
       } catch (e) {
@@ -971,6 +986,7 @@
       if (!this.queue.length) return;
       var list = this.queue;
       this.queue = [];
+      if (!this.appendAt) this.appendAt = now();
       sb.appendBuffer(list.length === 1 ? list[0] : concat(list));
     } catch (e) {
       this.fail('append ' + e.name);
@@ -1087,7 +1103,7 @@
       this.playAt = 0;
     }
     // 斷線後舊的那一段還在畫面上，等到新的關鍵幀才算有畫面
-    if (!this.started && !this.waitKey && v.readyState >= 2 && v.videoWidth) {
+    if (!this.started && !this.waitKey && firstPicture(v.readyState, v.videoWidth)) {
       this.started = true;
       this.failures = 0;
       this.cb.first();
@@ -1705,6 +1721,11 @@
 
   function play(app, takeover) {
     if (stream) return;
+    var playAt = now();
+    var startAt = 0;
+    var videoAt = 0;
+    var keyAt = 0;
+    var firstLogged = false;
     var canMse = mseType();
     var video = h('video', { muted: '', playsinline: '', autoplay: '' });
     video.muted = true;
@@ -1931,6 +1952,15 @@
       clearTimeout(pictureTimer);
       pictureTimer = setTimeout(function () { finish(t('err_no_video')); }, PICTURE_MS);
     }
+    function sincePlay(at) { return at ? Math.round(at - playAt) : -1; }
+    /** 開場時間線：按下遊戲到第一張畫面，各步相對按下的毫秒數（只寫固定字與數字） */
+    function logFirst(how) {
+      if (firstLogged) return;
+      firstLogged = true;
+      var at = now();
+      note('compat first ms=' + Math.round(at - playAt) + ' start=' + sincePlay(startAt) + ' video=' + sincePlay(videoAt) + ' key=' + sincePlay(keyAt)
+        + ' mse=' + sincePlay(player.mseAt) + ' append=' + sincePlay(player.appendAt) + ' via=' + how);
+    }
 
     var sound = new Sound(); // 要在使用者點下去的當下建立，瀏覽器才准出聲
     var player = new Player(video, {
@@ -1945,6 +1975,7 @@
         input.setLive(true);
         surface.focus();
         wake();
+        logFirst('mse');
         startRtc();
       },
       broken: function () { finish(t('decodeFail')); },
@@ -2444,6 +2475,7 @@
       stableAt = 0;
       climbSaved = false;
       note('compat via rtc');
+      logFirst('rtc');
       sendFeedback();
     }
 
@@ -2572,6 +2604,7 @@
       var kbps = Math.round(clamp((w * h * Math.min(60, fps * 1.3) * 0.1) / 1000, 6000, 20000)); // 同 settings.js 的 autoLimit
       ws.send(JSON.stringify({ t: 'start', app: app.id, w: w, h: h, fps: fps, kbps: kbps, direct: kbps, auto: true, from: 0, fromDirect: 0, motion: false,
         codecs: ['h264'], transport: canRtc ? 'auto' : 'ws', takeover: !!takeover, role: 'view' }));
+      if (!startAt) startAt = now();
       takeover = false; // 按一次只算一次，自動重連不可以搶走後來才開始用的人
       ws.send(JSON.stringify({ t: 'audio', f: 'adpcm' }));
     }
@@ -2603,7 +2636,10 @@
         lastRx = now();
         if (typeof e.data === 'string') { message(JSON.parse(e.data)); return; }
         var type = e.data.byteLength ? new Uint8Array(e.data, 0, 1)[0] : 0;
-        if (type === 1) { if (via === 'ws') player.packet(e.data); }
+        if (type === 1) {
+          if (canMse && !keyAt) keyAt = now();
+          if (via === 'ws') player.packet(e.data);
+        }
         else if (type === 4) sound.packet(e.data);
       };
       s.onclose = function (e) { if (s === ws) lost('closed ' + e.code); };
@@ -2647,7 +2683,10 @@
           awaitPicture();
           if (player.started || rtc.active) clearTimeout(pictureTimer);
           break;
-        case 'video': player.setConfig(m); break;
+        case 'video':
+          if (!videoAt) videoAt = now();
+          player.setConfig(m);
+          break;
         case 'fps': if (player.config) player.config.fps = m.v; break;
         case 'offer':
           if (!rtc.ready) {
@@ -2794,10 +2833,10 @@
     window.addEventListener('popstate', onBack);
 
     stream = { finish: finish, player: player, sound: sound, via: via, video: shown, rtc: rtc, tools: tools, leaveTools: leaveTools };
-    window.vipleCompat = stream; // 只給測試看狀態
     var major = /(Firefox|Chrome|Version)\/(\d+)/.exec(navigator.userAgent) || ['', 'other', '0'];
     note('compat ' + major[1] + ' ' + major[2] + ' view=' + window.innerWidth + 'x' + window.innerHeight + ' ' + settings.h + 'p' + settings.fps + ' hz=' + hz + ' ask=' + streamFps + ' start=' + streamH + 'p' + streamFps);
     connect();
+    window.vipleCompat = stream; // 只給測試看狀態
   }
 
   window.vipleCompatRules = {
@@ -2805,7 +2844,7 @@
     fitReset: fitReset, nextFps: nextFps, nextFpsUp: nextFpsUp, nextHeightUp: nextHeightUp, climbLevel: climbLevel,
     fitKey: fitKey, fitValid: fitValid, parseFit: parseFit, pickFit: pickFit, makeFit: makeFit, fitFailed: fitFailed, planStart: planStart,
     screenHz: screenHz, fpsForScreen: fpsForScreen, nextHeight: nextHeight,
-    stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
+    firstPicture: firstPicture, stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, rtcVideoCanUse: rtcVideoCanUse, playbackMode: playbackMode, rtcFailureAction: rtcFailureAction, rtcFailText: rtcFailText,
     offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
     rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures, rtcAway: rtcAway,
