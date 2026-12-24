@@ -490,6 +490,19 @@ namespace gw {
     uint64_t unsettled_at {};  ///< 最後一次降碼或接上直連
   };
 
+  /// 系統送出緩衝裡最多先排多少影像位元組的下限。低延遲、低碼率時仍要留得下至少一兩張畫面，不讓影格一進來就卡住
+  inline constexpr size_t ws_video_window_floor = 32 * 1024;
+
+  /**
+   * @brief WebSocket（同一條 TCP）上系統送出緩衝可以放多少影像位元組。
+   *
+   * 聲音與輸入回應是同一條 TCP 上後寫進去的，前面塞滿影像就得等它們送完（Windows 的送出緩衝 256 KB，5 Mbps 時聲音要排過 0.4 秒）。
+   * 佇列至少要有線路的一個來回量（碼率 × 往返時間）才不會讓高延遲的線路送不滿；再小就用 ws_video_window_floor。
+   * @param kbps 現在的影像碼率（不含聲音與修復資料），<=0 時回下限
+   * @param rtt_ms 量到的來回時間；0＝還不知道，回下限
+   */
+  size_t ws_video_window_bytes(int kbps, int rtt_ms);
+
   /**
    * @brief WSS 的丟幀閘門：在途超過 400 ms 就丟後面的影像，直到下一個關鍵幀。
    *

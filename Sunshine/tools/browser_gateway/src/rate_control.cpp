@@ -755,6 +755,14 @@ namespace gw {
     return s;
   }
 
+  size_t ws_video_window_bytes(int kbps, int rtt_ms) {
+    if (kbps <= 0 || rtt_ms <= 0) {
+      return ws_video_window_floor;
+    }
+    const uint64_t bdp = static_cast<uint64_t>(kbps) * static_cast<uint64_t>(rtt_ms) / 8;
+    return static_cast<size_t>(std::max<uint64_t>(ws_video_window_floor, bdp));
+  }
+
   void ws_video_gate_t::require_key() {
     waiting_key = true;
     last_idr.reset();

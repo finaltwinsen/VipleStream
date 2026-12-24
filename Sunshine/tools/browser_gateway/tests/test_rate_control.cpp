@@ -715,5 +715,14 @@ int main() {
     g.open();  // 換到已經在送的那條路
     CHECK(g.on_frame(2330, false, 0).send);
   }
+  {  // 系統送出緩衝大小：低延遲有下限，高延遲照碼率×往返時間放大
+    CHECK(ws_video_window_bytes(5000, 20) == ws_video_window_floor);  // 12.5 KB < 下限
+    CHECK(ws_video_window_bytes(5000, 0) == ws_video_window_floor);  // 還不知道往返時間
+    CHECK(ws_video_window_bytes(0, 100) == ws_video_window_floor);
+    CHECK(ws_video_window_bytes(5000, 100) == 62500);  // 5 Mbps × 100 ms / 8
+    CHECK(ws_video_window_bytes(10000, 200) == 250000);
+    CHECK(ws_video_window_bytes(5000, 60) > ws_video_window_bytes(5000, 30));  // 高延遲不可以被下限卡住而變慢
+    CHECK(ws_video_window_bytes(10000, 100) > ws_video_window_bytes(5000, 100));
+  }
   return report("rate_control");
 }

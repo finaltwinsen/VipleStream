@@ -42,6 +42,8 @@ namespace gw {
     void send_audio(shared_bytes_t packet);
     /// 還沒交給系統的影像裡最舊的一筆有多老
     int64_t video_backlog_ms(uint64_t now) const;
+    /// 設定目前的影像碼率與往返時間，據此調整系統送出緩衝大小，讓聲音與輸入回應不必排在大量影像後面
+    void set_video_window(int kbps, int rtt_ms);
     /// 送完控制訊息就關；對方不收也不會卡住（3 秒後硬關）
     void close();
 
@@ -56,6 +58,8 @@ namespace gw {
     virtual void pump() = 0;
     virtual void begin_close() = 0;
     virtual void abort() = 0;
+    /// 把系統 TCP 送出緩衝調成這個大小（位元組）
+    virtual void set_send_buffer(size_t) {}
 
     bool closing {};
     std::optional<uint64_t> video_in_flight;  ///< 正在寫的那一筆影像是什麼時候排進來的
@@ -66,6 +70,8 @@ namespace gw {
     control_queue_t control;
     std::deque<item_t> audio;
     std::deque<item_t> video;
+    int video_kbps {-1};  ///< -1＝還沒設定
+    size_t video_window {};
   };
 
   using plain_stream_t = boost::beast::tcp_stream;

@@ -614,6 +614,9 @@ namespace gw {
     info_sent = false;
     ws_fallback = false;
     last_rtt = 0;
+    if (auto *c = find(viewer)) {
+      c->link->set_video_window(rate.current_kbps(), last_rtt);
+    }
     sent_bytes = 0;
     sent_frames = 0;
     rtc_reset();
@@ -846,6 +849,9 @@ namespace gw {
       if (rtc.peer) {
         rtc.peer->set_rate(*kbps);
       }
+      if (auto *c = find(viewer)) {
+        c->link->set_video_window(*kbps, last_rtt);
+      }
       log::print(log::debug, "[rate] {} kbps", *kbps);
     }
   }
@@ -856,6 +862,9 @@ namespace gw {
     }
     const auto now = now_ms();
     last_rtt = number(m, "rtt", 0, 60000).value_or(last_rtt);
+    if (auto *c = find(viewer)) {
+      c->link->set_video_window(rate.current_kbps(), last_rtt);
+    }
     const int decoded = number(m, "dec", 0, INT32_MAX).value_or(0);
     const auto source = text(m, "via");
 
@@ -1084,6 +1093,9 @@ namespace gw {
       rate.set_limit(running.entry_kbps);
       if (was_active) {
         rate.recall(0);  // 還沒爬到的那個目標是直連的
+      }
+      if (auto *c = find(viewer)) {
+        c->link->set_video_window(rate.current_kbps(), last_rtt);
       }
       clock.reset();
       gate.require_key();

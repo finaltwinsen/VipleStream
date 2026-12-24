@@ -3,9 +3,12 @@
  */
 #include "ws_transport.h"
 
+#include "rate_control.h"
+
 #include <boost/asio.hpp>
 #include <boost/beast/websocket.hpp>
 #include <boost/beast/websocket/ssl.hpp>
+#include <algorithm>
 
 #ifndef _WIN32
   #include <netinet/tcp.h>
@@ -35,7 +38,7 @@ namespace gw {
         tcp.expires_never();  // 之後改由 WebSocket 自己的逾時管
         beast::error_code ec;
         tcp.socket().set_option(net::ip::tcp::no_delay {true}, ec);
-        // 系統的送出緩衝太大時，塞住的資料藏在裡面看不到；太小又會限制來回時間長的線路
+        // 先給夠用的初始值；知道目前碼率與來回時間後 set_video_window 會照 BDP 調整（太大時聲音排在影像後面，太小會限制長往返線路）
         tcp.socket().set_option(net::socket_base::send_buffer_size {256 * 1024}, ec);
 #if defined(TCP_NOTSENT_LOWAT) && !defined(_WIN32)
         const int low = 32 * 1024;
@@ -121,6 +124,15 @@ namespace gw {
         pump();
       }
 
+      /// 叫作業系統不要先把太多影像收進送出緩衝；太大時聲音與輸入回應只能等前面的影像送完
+      void set_send_buffer(size_t bytes) override {
+        constexpr size_t low = 8 * 1024;
+        constexpr size_t high = 4 * 1024 * 1024;
+        const auto size = static_cast<int>(std::clamp<size_t>(bytes, low, high));
+        boost::system::error_code ec;
+        beast::get_lowest_layer(ws).socket().set_option(net::socket_base::send_buffer_size {size}, ec);
+      }
+
       void abort() override {
         beast::get_lowest_layer(ws).close();
       }
@@ -193,6 +205,16 @@ namespace gw {
       return static_cast<int64_t>(now - *video_in_flight);
     }
     return video.empty() ? 0 : static_cast<int64_t>(now - video.front().queued);
+  }
+
+  void ws_link_t::set_video_window(int kbps, int rtt_ms) {
+    const auto window = ws_video_window_bytes(kbps, rtt_ms);
+    if (video_kbps == kbps && video_window == window) {
+      return;
+    }
+    video_kbps = kbps;
+    video_window = window;
+    set_send_buffer(window);
   }
 
   std::optional<ws_link_t::item_t> ws_link_t::next_item(uint64_t now) {
