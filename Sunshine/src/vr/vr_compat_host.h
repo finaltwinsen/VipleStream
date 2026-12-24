@@ -8,7 +8,8 @@
  *   - lookup()、cached_buildid() 給協商（HTTP 執行緒）：只讀 server 自己設定目錄裡的紀錄檔與記憶體，不讀使用者可寫的檔案
  *   - linux_auto_dual_allowed() 給協商（HTTP 執行緒）：會列遊戲資料夾的檔名（不讀內容），每個 build 一次
  *   - note_buildid() 由 Steam 清單的背景重建（編排器的維護）與編排器呼叫
- *   - record_*()、shim_watch_t、scan_game()、read_app_buildid() 在編排執行緒上（後兩者讀使用者可寫的 Steam／遊戲檔案）
+ *   - record_*()、shim_watch_t、scan_game()、read_app_buildid() 在編排執行緒上（後兩者讀使用者可寫的 Steam／遊戲檔案）；
+ *     §VR-SCAN-BACKGROUND 起 scan_game() 與 record_scan() 也會由背景掃描執行緒呼叫（紀錄檔本身有 store_mutex）
  *   - note_frame_luma() 任何執行緒（擷取或編碼端；目前還沒有呼叫端，見設計文件「亮度取樣的掛點」）
  */
 #pragma once
@@ -23,6 +24,7 @@
 #include "vr_compat.h"
 #include "vr_compat_health.h"
 #include "vr_dual_consist.h"
+#include "vr_scan_files.h"
 
 namespace vr::compat {
 
@@ -172,8 +174,10 @@ namespace vr::compat {
   // ── 開場前的介面掃描（編排執行緒；讀使用者可寫的遊戲檔案）───────────────
 
   /// 遊戲安裝目錄裡會有 OpenVR 介面字串的檔案（vr_compat_health.h 的 scan_candidate）＋轉換層本體，比對一次。
-  /// 上限：深度 6、讀 32 個檔、每檔 128 MiB、合計 512 MiB。*files 放讀了哪些（log 用）
-  iface_verdict_t scan_game(const std::filesystem::path &install_dir, const std::filesystem::path &shim_binary, std::string *files);
+  /// 上限：深度 6、讀 32 個檔、每檔 128 MiB、合計 512 MiB。*files 放讀了哪些（log 用）；stats 放讀了多少；
+  /// cancel 非空時在各檔／各區塊間檢查並可中途結束（服務停止用）。
+  iface_verdict_t scan_game(const std::filesystem::path &install_dir, const std::filesystem::path &shim_binary, std::string *files,
+                            scan_stats_t *stats = nullptr, const std::atomic<bool> *cancel = nullptr);
 
   struct app_info_t {
     std::filesystem::path install_dir;

@@ -16,8 +16,8 @@ namespace vr::scan_timing {
 
   enum class when_e : std::uint8_t {
     none = 0,
-    before,      ///< 在編排執行緒上先掃完才繼續（現在的行為）
-    background,  ///< 背景掃描（預留給未來的背景掃描，時間線可以掃完晚於接上 runtime）
+    before,      ///< 在編排執行緒上先掃完才繼續（從沒掃過、或上次是 unsupported 的遊戲；沿用的結果也算這裡）
+    background,  ///< 背景掃描（以前掃過且不是 unsupported，只是換了 build／server 版號；掃完可能晚於接上 runtime）
   };
 
   struct record_t {

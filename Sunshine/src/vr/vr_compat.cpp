@@ -885,72 +885,71 @@ namespace vr::compat {
 
   // ── 介面掃描 ───────────────────────────────────────────────────────────
 
-  iface_verdict_t scan_game(const fs::path &install_dir, const fs::path &shim_binary, std::string *files) {
-    constexpr int kMaxDepth = 6;
-    constexpr int kMaxFiles = 32;
-    constexpr size_t kFileCap = 128u << 20;
-    constexpr uint64_t kTotalCap = 512ull << 20;
-    constexpr int kMaxEntries = 50000;
-    iface_map_t shim;
-    {
-      // 轉換層在 server 自己的安裝目錄（protected）：直接讀
+  namespace {
+    /// 轉換層本體（server 自己安裝目錄裡的檔）整份讀入後抽介面；用大小預留空間，避免 stringstream 逐段複製
+    void scan_shim_ifaces(const fs::path &shim_binary, iface_map_t &shim) {
       std::ifstream f(shim_binary, std::ios::binary);
-      if (f) {
-        std::stringstream ss;
-        ss << f.rdbuf();
-        extract_ifaces(ss.str(), shim);
+      if (!f) {
+        return;
       }
+      f.seekg(0, std::ios::end);
+      const std::streamoff size = f.tellg();
+      if (size > 0) {
+        f.seekg(0, std::ios::beg);
+        std::string bytes(static_cast<size_t>(size), '\0');
+        f.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        bytes.resize(static_cast<size_t>(std::max<std::streamsize>(f.gcount(), 0)));
+        extract_ifaces(bytes, shim);
+        return;
+      }
+      if (size == 0) {
+        return;
+      }
+      // 不是可 seek 的檔（例：特殊裝置檔）：照舊整份讀
+      f.clear();
+      f.seekg(0, std::ios::beg);
+      std::stringstream ss;
+      ss << f.rdbuf();
+      const std::string bytes = ss.str();
+      extract_ifaces(bytes, shim);
     }
-    iface_map_t game;
-    if (install_dir.empty()) {
-      return {"unknown", "game install folder unknown"};
-    }
-    std::error_code ec;
-    int entries = 0;
-    int read = 0;
-    uint64_t total = 0;
-    std::string list;
-    // 不跟目錄符號連結（directory_options::none）；Windows 的讀檔另外拒絕 reparse point
-    for (fs::recursive_directory_iterator it(install_dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-      if (++entries > kMaxEntries || read >= kMaxFiles || total >= kTotalCap) {
-        break;
-      }
-      if (it.depth() > kMaxDepth) {
-        it.disable_recursion_pending();
-        continue;
-      }
-      std::error_code sec;
-      if (!it->is_regular_file(sec) || sec || it->is_symlink(sec)) {
-        continue;
-      }
-      std::string rel = path_str(it->path().lexically_relative(install_dir));  // 不碰檔案系統
-      if (rel.empty()) {
-        continue;
-      }
-      for (auto &c : rel) {
-        c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-      }
-      if (!scan_candidate(rel, it.depth())) {
-        continue;
-      }
-      const uint64_t size = it->file_size(sec);
-      if (sec || size > kFileCap || total + size > kTotalCap) {
-        continue;
+
+    /// 遊戲檔的讀取（§VR-SCAN-BACKGROUND）：Windows 走主控台使用者身分＋reparse 檢查，再一次餵一大塊給串流掃描；
+    /// 其餘平台用 std::ifstream 分塊讀（同樣先檢查不是符號連結）。cancel 在區塊之間檢查。
+    bool read_scan_file(const fs::path &p, uint64_t cap, const scan_feed_fn &feed, const std::atomic<bool> *cancel) {
+#if defined(_WIN32)
+      if (cancel && cancel->load(std::memory_order_relaxed)) {
+        return false;
       }
       std::string bytes;
-      if (!read_user_bytes(it->path(), kFileCap, false, bytes)) {
-        continue;
+      if (!read_user_bytes(p, static_cast<size_t>(cap), false, bytes)) {
+        return false;
       }
-      ++read;
-      total += bytes.size();
-      extract_ifaces(bytes, game);
-      list += list.empty() ? "" : ", ";
-      list += rel;
+      for (size_t off = 0; off < bytes.size(); off += kScanStreamChunk) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+          return false;
+        }
+        const std::string_view view(bytes.data() + off, std::min(kScanStreamChunk, bytes.size() - off));
+        if (!feed(view)) {
+          break;
+        }
+      }
+      return true;
+#else
+      return default_scan_read_file(p, cap, feed, cancel);
+#endif
     }
-    if (files) {
-      *files = list.empty() ? std::string("none") : list;
+  }  // namespace
+
+  iface_verdict_t scan_game(const fs::path &install_dir, const fs::path &shim_binary, std::string *files, scan_stats_t *stats, const std::atomic<bool> *cancel) {
+    if (stats) {
+      *stats = scan_stats_t {};
     }
-    return compare_ifaces(game, shim);
+    iface_map_t shim;
+    if (!(cancel && cancel->load(std::memory_order_relaxed))) {
+      scan_shim_ifaces(shim_binary, shim);
+    }
+    return scan_game_with_reader(install_dir, shim, read_scan_file, files, stats, cancel);
   }
 
 }  // namespace vr::compat

@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <format>
 #include <mutex>
+#include <memory>
 #include <optional>
 #include <thread>
 #include <unordered_map>
@@ -41,6 +42,7 @@
 #include "vr_predict.h"
 #include "vr_runtime_lead.h"  // §DUAL-CTRL-LAG-1214
 #include "vr_render_scale.h"
+#include "vr_scan_plan.h"  // §VR-SCAN-BACKGROUND：先掃／背景掃／沿用
 #include "vr_scan_timing.h"  // §VR-SCAN-TIMING：/launch 的介面掃描與接上 runtime 時間線
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
 #include "vr_steam_update.h"  // §VR-UPDATE-WAIT：Steam 回報啟動失敗時剛好在更新，等更新完再重送一次
@@ -315,47 +317,244 @@ namespace vr::orchestrator {
       return std::chrono::duration_cast<std::chrono::milliseconds>(steady::now().time_since_epoch()).count();
     }
 
-    // §VR-SCAN-TIMING：只在編排執行緒讀寫；一場一行，場次起點是編排器開始處理這一次 /launch。
-    scan_timing::record_t g_scan_timing;
-
-    void emit_scan_timing_if_ready() {
-      if (auto line = scan_timing::take_line(g_scan_timing, false)) {
-        BOOST_LOG(info) << *line;
-      }
-    }
+    // §VR-SCAN-TIMING：一場一份掃描時間線（場次起點是編排器開始處理這一次 /launch）。
+    // §VR-SCAN-BACKGROUND 起背景掃描執行緒會在自己的完成時刻補上 note_scan_end，所以用 g_scan_mtx 保護；
+    // 每場的紀錄放在 shared_ptr 裡，舊場次的背景執行緒結束時不會碰到下一場的紀錄或已釋放的物件。
+    struct scan_session_timing_t {
+      scan_timing::record_t rec;
+      bool ended = false;
+      // §VR-SCAN-BACKGROUND：這一場用背景掃描掃的是哪個 (appid, buildid, server 版號)
+      bool bg_started = false;
+      uint32_t bg_appid = 0;
+      std::string bg_buildid;
+      std::string bg_server_version;
+    };
+    std::mutex g_scan_mtx;
+    std::shared_ptr<scan_session_timing_t> g_scan_session;
 
     void begin_scan_timing(uint32_t appid) {
-      scan_timing::begin(g_scan_timing, appid, now_ms());
+      auto s = std::make_shared<scan_session_timing_t>();
+      scan_timing::begin(s->rec, appid, now_ms());
+      std::lock_guard lk(g_scan_mtx);
+      g_scan_session = std::move(s);
     }
 
     void note_scan_timing_start(int64_t started_ms, scan_timing::when_e when) {
-      if (!g_scan_timing.active) {
-        return;
+      std::lock_guard lk(g_scan_mtx);
+      if (g_scan_session) {
+        scan_timing::note_scan_start(g_scan_session->rec, started_ms, when);
       }
-      scan_timing::note_scan_start(g_scan_timing, started_ms, when);
     }
 
     void note_scan_timing_end(bool cache_hit) {
-      if (!g_scan_timing.active) {
-        return;
+      std::optional<std::string> line;
+      {
+        std::lock_guard lk(g_scan_mtx);
+        if (!g_scan_session) {
+          return;
+        }
+        scan_timing::note_scan_end(g_scan_session->rec, now_ms(), cache_hit);
+        line = scan_timing::take_line(g_scan_session->rec, false);
       }
-      scan_timing::note_scan_end(g_scan_timing, now_ms(), cache_hit);
-      emit_scan_timing_if_ready();
-    }
-
-    void note_scan_timing_attached() {
-      if (!g_scan_timing.active) {
-        return;
-      }
-      scan_timing::note_attached(g_scan_timing, now_ms());
-      emit_scan_timing_if_ready();
-    }
-
-    void finish_scan_timing() {
-      if (auto line = scan_timing::take_line(g_scan_timing, true)) {
+      if (line) {
         BOOST_LOG(info) << *line;
       }
     }
+
+    void note_scan_timing_attached() {
+      std::optional<std::string> line;
+      {
+        std::lock_guard lk(g_scan_mtx);
+        if (!g_scan_session) {
+          return;
+        }
+        scan_timing::note_attached(g_scan_session->rec, now_ms());
+        line = scan_timing::take_line(g_scan_session->rec, false);
+      }
+      if (line) {
+        BOOST_LOG(info) << *line;
+      }
+    }
+
+    void finish_scan_timing() {
+      std::optional<std::string> line;
+      {
+        std::lock_guard lk(g_scan_mtx);
+        if (!g_scan_session) {
+          return;
+        }
+        auto &s = *g_scan_session;
+        s.ended = true;
+        // 背景掃描還在跑：等 worker 真正掃完（有結果、寫回紀錄）再補印那一行；它持有這份 shared_ptr。
+        if (s.rec.open_scans > 0 && s.rec.when == scan_timing::when_e::background) {
+          return;
+        }
+        line = scan_timing::take_line(s.rec, true);
+      }
+      if (line) {
+        BOOST_LOG(info) << *line;
+      }
+    }
+
+#if defined(_WIN32) || defined(__linux__)
+    // §VR-SCAN-BACKGROUND：背景介面掃描。任務只帶值（路徑、appid、buildid）與當場時間線的 shared_ptr，
+    // 不碰 compat_track_t／場次的堆疊物件；掃描結果由 record_scan 自己鎖 store 寫回。
+    struct bg_scan_task_t {
+      std::shared_ptr<scan_session_timing_t> session;
+      uint32_t appid = 0;
+      std::string buildid;
+      std::filesystem::path install_dir;
+      std::filesystem::path shim_binary;
+      std::atomic<bool> cancel {false};
+      std::atomic<bool> done {false};
+    };
+
+    struct bg_scan_worker_entry_t {
+      std::shared_ptr<bg_scan_task_t> task;
+      std::thread thread;
+    };
+
+    std::mutex g_bg_scan_mtx;
+    std::vector<bg_scan_worker_entry_t> g_bg_workers;
+
+    void note_scan_timing_bg_end(const std::shared_ptr<scan_session_timing_t> &session, int64_t end_ms) {
+      std::optional<std::string> line;
+      {
+        std::lock_guard lk(g_scan_mtx);
+        if (!session) {
+          return;
+        }
+        scan_timing::note_scan_end(session->rec, end_ms, false);
+        line = session->ended ? scan_timing::take_line(session->rec, true) : scan_timing::take_line(session->rec, false);
+      }
+      if (line) {
+        BOOST_LOG(info) << *line;
+      }
+    }
+
+    void bg_scan_worker(std::shared_ptr<bg_scan_task_t> task) {
+      platf::set_thread_name("vr_iface_scan");
+      platf::adjust_thread_priority(platf::thread_priority_e::low);
+      const auto t0 = steady::now();
+      std::string files;
+      ::vr::compat::scan_stats_t stats;
+      ::vr::compat::iface_verdict_t v;
+      bool scan_threw = false;
+      try {
+        if (!task->cancel.load(std::memory_order_relaxed)) {
+          v = ::vr::compat::scan_game(task->install_dir, task->shim_binary, &files, &stats, &task->cancel);
+        } else {
+          stats.cancelled = true;
+        }
+      } catch (...) {
+        scan_threw = true;
+        stats.cancelled = true;
+      }
+      const int64_t end_ms = now_ms();
+      const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
+      if (scan_threw) {
+        BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] interface scan appid=" << task->appid << " threw an exception after " << ms << " ms (background)";
+      } else if (!stats.cancelled && !task->cancel.load(std::memory_order_relaxed)) {
+        try {
+          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] interface scan appid=" << task->appid << " verdict=" << v.verdict
+                          << (v.detail.empty() ? "" : " (" + v.detail + ")") << " files=[" << files << "] bytes=" << stats.bytes
+                          << (stats.per_file.empty() ? "" : " read=[" + stats.per_file + "]") << " ms=" << ms << " mode=background";
+          ::vr::compat::record_scan(task->appid, task->buildid, v);
+        } catch (...) {
+          BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] interface scan appid=" << task->appid << " could not save the result (background)";
+        }
+      } else {
+        BOOST_LOG(info) << "[VIPLE-VR-COMPAT] interface scan appid=" << task->appid << " cancelled after " << ms << " ms (background)";
+      }
+      note_scan_timing_bg_end(task->session, end_ms);
+      task->done.store(true, std::memory_order_release);
+    }
+
+    void reap_done_bg_workers() {
+      std::vector<std::thread> join;
+      {
+        std::lock_guard lk(g_bg_scan_mtx);
+        for (auto it = g_bg_workers.begin(); it != g_bg_workers.end();) {
+          if (it->task->done.load(std::memory_order_acquire)) {
+            join.push_back(std::move(it->thread));
+            it = g_bg_workers.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
+      for (auto &t : join) {
+        if (t.joinable()) {
+          t.join();
+        }
+      }
+    }
+
+    bool session_bg_scan_started(uint32_t appid, const std::string &buildid, const std::string &server_version) {
+      std::lock_guard lk(g_scan_mtx);
+      const auto &s = g_scan_session;
+      return s && s->bg_started && s->bg_appid == appid && s->bg_buildid == buildid && s->bg_server_version == server_version;
+    }
+
+    bool start_background_scan(uint32_t appid, const std::string &buildid, const std::filesystem::path &install_dir,
+                               const std::filesystem::path &shim_binary) {
+      reap_done_bg_workers();
+      auto task = std::make_shared<bg_scan_task_t>();
+      {
+        std::lock_guard lk(g_scan_mtx);
+        if (!g_scan_session) {
+          return false;
+        }
+        task->session = g_scan_session;
+        g_scan_session->bg_started = true;
+        g_scan_session->bg_appid = appid;
+        g_scan_session->bg_buildid = buildid;
+        g_scan_session->bg_server_version = ::vr::compat::server_version();
+      }
+      task->appid = appid;
+      task->buildid = buildid;
+      task->install_dir = install_dir;
+      task->shim_binary = shim_binary;
+      try {
+        std::lock_guard lk(g_bg_scan_mtx);
+        g_bg_workers.push_back({task, std::thread()});
+        g_bg_workers.back().thread = std::thread([task]() {
+          bg_scan_worker(task);
+        });
+        return true;
+      } catch (...) {
+        {
+          std::lock_guard lk(g_bg_scan_mtx);
+          if (!g_bg_workers.empty() && g_bg_workers.back().task == task && !g_bg_workers.back().thread.joinable()) {
+            g_bg_workers.pop_back();
+          }
+        }
+        std::lock_guard lk(g_scan_mtx);
+        if (g_scan_session) {
+          g_scan_session->bg_started = false;
+        }
+        return false;
+      }
+    }
+
+    /// 服務停止：取消所有背景掃描並 join。掃描在檔案／區塊之間看 cancel，不會卡住或碰到已釋放的狀態。
+    void stop_background_scans() {
+      std::vector<std::thread> join;
+      {
+        std::lock_guard lk(g_bg_scan_mtx);
+        for (auto &w : g_bg_workers) {
+          w.task->cancel.store(true, std::memory_order_release);
+          join.push_back(std::move(w.thread));
+        }
+        g_bg_workers.clear();
+      }
+      for (auto &t : join) {
+        if (t.joinable()) {
+          t.join();
+        }
+      }
+    }
+#endif
 
 #ifdef _WIN32
     /// §VR-HOLD-STALE：記下放棄的對話框與當時的 Steam 行程識別；查不到 Steam 行程時不留無效記憶
@@ -1740,30 +1939,9 @@ namespace vr::orchestrator {
         return ::vr::compat::is_floor(effective(), linux_host);
       }
 
-      /// 開場前的介面掃描（同一個 build、同一個 server 版號掃過就沿用）。轉換層缺遊戲要的核心介面而且這一步不是最底 → true
-      /// （*why 放原因，已經記進紀錄）；最底的那一步只記 log、照樣開
-      bool scan_blocks(const std::filesystem::path &install_dir, const std::filesystem::path &shim_binary, std::string *why) {
-        if (appid == 0 || install_dir.empty() || shim_binary.empty()) {
-          return false;
-        }
-        const int64_t scan_started_ms = now_ms();
-        note_scan_timing_start(scan_started_ms, scan_timing::when_e::before);
-        const ::vr::compat::lookup_t l = ::vr::compat::lookup(appid);
-        ::vr::compat::iface_verdict_t v;
-        const std::string ver = ::vr::compat::server_version();
-        if (l.has_record && !l.record.scan.verdict.empty() && l.record.scan.server_version == ver && !buildid.empty() && l.record.scan.buildid == buildid) {
-          v.verdict = l.record.scan.verdict;
-          v.detail = l.record.scan.detail;
-          note_scan_timing_end(true);
-        } else {
-          const auto t0 = steady::now();
-          std::string files;
-          v = ::vr::compat::scan_game(install_dir, shim_binary, &files);
-          BOOST_LOG(info) << "[VIPLE-VR-COMPAT] interface scan appid=" << appid << " verdict=" << v.verdict << (v.detail.empty() ? "" : " (" + v.detail + ")")
-                          << " files=[" << files << "] ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
-          ::vr::compat::record_scan(appid, buildid, v);
-          note_scan_timing_end(false);
-        }
+      /// 掃描結果 unsupported 時依既有規則決定要不要擋（最底一步只記 log、照樣開）。
+      /// 這個結果是這一場背景掃描剛寫回的不會走到這裡（下一場才照既有規則）。
+      bool scan_blocks_from_verdict(const ::vr::compat::iface_verdict_t &v, std::string *why) {
         if (v.verdict != "unsupported") {
           return false;
         }
@@ -1777,6 +1955,51 @@ namespace vr::orchestrator {
           *why = reason;
         }
         return true;
+      }
+
+      /// 開場前的介面掃描（同一個 build、同一個 server 版號掃過就沿用）。轉換層缺遊戲要的核心介面而且這一步不是最底 → true
+      /// （*why 放原因，已經記進紀錄）；最底的那一步只記 log、照樣開。
+      /// §VR-SCAN-BACKGROUND：以前掃過、結果不是 unsupported，只是換了 build 或 server 版號時，先照樣開遊戲，
+      /// 掃描放背景執行緒（低優先權）；掃出 unsupported 只寫回紀錄，不砍這一場，下一場照既有規則擋。
+      bool scan_blocks(const std::filesystem::path &install_dir, const std::filesystem::path &shim_binary, std::string *why) {
+        if (appid == 0 || install_dir.empty() || shim_binary.empty()) {
+          return false;
+        }
+        const int64_t scan_started_ms = now_ms();
+        const ::vr::compat::lookup_t l = ::vr::compat::lookup(appid);
+        const std::string ver = ::vr::compat::server_version();
+        const auto plan = ::vr::scan_plan::choose({l.has_record, l.record.scan.verdict, l.record.scan.buildid, l.record.scan.server_version}, buildid, ver);
+        if (plan != ::vr::scan_plan::action_e::before && session_bg_scan_started(appid, buildid, ver)) {
+          // 同一場（同一次啟動的多次嘗試）已經排過背景掃描：不重複排，也不拿它剛寫回的結果擋這一場。
+          return false;
+        }
+        if (plan == ::vr::scan_plan::action_e::reuse) {
+          note_scan_timing_start(scan_started_ms, scan_timing::when_e::before);
+          ::vr::compat::iface_verdict_t v;
+          v.verdict = l.record.scan.verdict;
+          v.detail = l.record.scan.detail;
+          note_scan_timing_end(true);
+          return scan_blocks_from_verdict(v, why);
+        }
+        if (plan == ::vr::scan_plan::action_e::background) {
+          note_scan_timing_start(scan_started_ms, scan_timing::when_e::background);
+          if (!start_background_scan(appid, buildid, install_dir, shim_binary)) {
+            BOOST_LOG(warning) << "[VIPLE-VR-COMPAT] interface scan appid=" << appid << ": could not start the background scan thread - skipping it";
+            note_scan_timing_end(false);
+          }
+          return false;
+        }
+        note_scan_timing_start(scan_started_ms, scan_timing::when_e::before);
+        const auto t0 = steady::now();
+        std::string files;
+        ::vr::compat::scan_stats_t stats;
+        const ::vr::compat::iface_verdict_t v = ::vr::compat::scan_game(install_dir, shim_binary, &files, &stats);
+        BOOST_LOG(info) << "[VIPLE-VR-COMPAT] interface scan appid=" << appid << " verdict=" << v.verdict << (v.detail.empty() ? "" : " (" + v.detail + ")")
+                        << " files=[" << files << "] bytes=" << stats.bytes << (stats.per_file.empty() ? "" : " read=[" + stats.per_file + "]")
+                        << " ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
+        ::vr::compat::record_scan(appid, buildid, v);
+        note_scan_timing_end(false);
+        return scan_blocks_from_verdict(v, why);
       }
 
       /// 進 ACTIVE（runtime 接上）時呼叫
@@ -5768,6 +5991,9 @@ namespace vr::orchestrator {
     if (g_thread.joinable()) {
       g_thread.join();
     }
+#if defined(_WIN32) || defined(__linux__)
+    stop_background_scans();  // §VR-SCAN-BACKGROUND：取消並等背景介面掃描結束（掃到一半也會很快看到取消）
+#endif
 #if defined(__linux__) || defined(_WIN32)
     {
       std::thread to_join;
