@@ -18,11 +18,14 @@ const COPY = HEAD + `void main() { color = vec4(texelFetch(currFrame, ivec2(here
 
 // §REVIEW-1224 P10-4：前後兩張差很多的地方，每一種取法的權重都接近 0，除下來會變成一塊黑。所以權重有下限；
 // 附近都沒有動的格子只有一種取法，直接平均，也少讀幾次貼圖
+// one() 每次從 prev、curr 各取樣一點，共 2 次。同一組向量只算一次：向量位元完全相同時取樣位置與權重也相同，
+// 但加總的順序不變，所以輸出跟每個都重算完全一樣。原本 12 次的 branch 最多可減到 4 次（少 8 次）、4 次的 branch 在 vb=0 時少 2 次
 const WARP = HEAD + `
 uniform vec2 cell, scale;
 const float T = 0.5, SIGMA = 0.05;
 float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 vec2 at(ivec2 c) { return texelFetch(motion, clamp(c, ivec2(0), textureSize(motion, 0) - 1), 0).rg * scale; }
+bool same(vec2 a, vec2 b) { return all(equal(floatBitsToUint(a), floatBitsToUint(b))); }
 vec4 one(vec2 p, vec2 v) {
   vec3 a = textureLod(prevFrame, (p + T * v) / size, 0.0).rgb;
   vec3 b = textureLod(currFrame, (p - (1.0 - T) * v) / size, 0.0).rgb;
@@ -42,8 +45,37 @@ void main() {
     return;
   }
   vec4 s = one(p, vec2(0.0));
-  if (apart < 0.25) s += 5.0 * one(p, vb);
-  else s += one(p, vb) + one(p, v00) + one(p, v10) + one(p, v01) + one(p, v11);
+  if (apart < 0.25) {
+    vec4 avb = s;
+    if (!same(vb, vec2(0.0))) avb = one(p, vb);
+    s += 5.0 * avb;
+  } else {
+    vec4 avb = s;
+    if (!same(vb, vec2(0.0))) avb = one(p, vb);
+    vec4 a00;
+    if (same(v00, vec2(0.0))) a00 = s;
+    else if (same(v00, vb)) a00 = avb;
+    else a00 = one(p, v00);
+    vec4 a10;
+    if (same(v10, vec2(0.0))) a10 = s;
+    else if (same(v10, vb)) a10 = avb;
+    else if (same(v10, v00)) a10 = a00;
+    else a10 = one(p, v10);
+    vec4 a01;
+    if (same(v01, vec2(0.0))) a01 = s;
+    else if (same(v01, vb)) a01 = avb;
+    else if (same(v01, v00)) a01 = a00;
+    else if (same(v01, v10)) a01 = a10;
+    else a01 = one(p, v01);
+    vec4 a11;
+    if (same(v11, vec2(0.0))) a11 = s;
+    else if (same(v11, vb)) a11 = avb;
+    else if (same(v11, v00)) a11 = a00;
+    else if (same(v11, v10)) a11 = a10;
+    else if (same(v11, v01)) a11 = a01;
+    else a11 = one(p, v11);
+    s += avb + a00 + a10 + a01 + a11;
+  }
   color = vec4(s.rgb / max(s.a, 1e-6), 1.0);
 }`;
 
