@@ -793,7 +793,7 @@ void testRunningImage()
 }
 
 // 正式路徑等舊程式的上限是 90 秒（runFromCommandLine 傳 kWaitForAppMs；測試為了不等那麼久，另外傳短的 waitMs）。
-// 改這個數字要連同 updater.cpp 的說明、Linux 的 helper（同樣 90 秒）、docs/TODO.md 一起看。
+// 改這個數字要連同 updater.cpp 的說明、Linux 的 helper（同樣 90 秒）一起看。
 static_assert(kWaitForAppMs == 90u * 1000u, "the apply process waits up to 90 seconds for the old app");
 
 void testWait()

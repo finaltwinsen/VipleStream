@@ -4489,7 +4489,7 @@ private:
         // Pre-fix code coupled these two concerns under one boolean, so
         // when a user pressed the quit key combo with quitAppAfter=false
         // (the default), /cancel was never sent and ownership stayed stuck
-        // on the host.  See TODO.md §M.1.f.
+        // on the host.
         bool shouldNotifyServerCancel = m_ForceServerCancel || !m_Session->m_UnexpectedTermination;
         bool shouldQuitClientApp =
                 !m_Session->m_UnexpectedTermination &&

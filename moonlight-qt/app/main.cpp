@@ -1448,7 +1448,7 @@ int main(int argc, char *argv[])
     // These also ensure that our cache directory is named correctly. As such,
     // it is critical that these be called before Path::initialize().
     //
-    // VipleStream rebrand history (TODO §A.1 + §A.11):
+    // VipleStream rebrand history:
     //   v1.2.42 and earlier : org="Moonlight Game Streaming Project", app="Moonlight"
     //   v1.2.43..v1.2.128   : org="Moonlight Game Streaming Project", app="VipleStream"
     //                         (app rebranded but org kept to avoid breaking

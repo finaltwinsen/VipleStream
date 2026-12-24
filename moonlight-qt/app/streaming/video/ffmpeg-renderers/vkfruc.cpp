@@ -2580,8 +2580,8 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
         // cap combo: SW HEVC + 1440p+ + 90+fps caps at ~50fps real on this class
         // of mobile CPU.  The runtime [VIPLE-NET-WARN] in ffmpeg.cpp also catches
         // this after 5s, but firing at startup gives the user the actionable hint
-        // before they wait for frame drops.  See project_hevc_1440p_decode_cap
-        // memory + docs/TODO.md §J HEVC 1440p120 decoder-throughput cap.
+        // before they wait for frame drops.  This is the verified HEVC 1440p120
+        // decoder-throughput cap.
         const bool isHevc = (m_VideoFormat & VIDEO_FORMAT_MASK_H265) != 0;
         const bool highRes = params->height >= 1440;
         const bool highFps = params->frameRate >= 90;
@@ -9288,7 +9288,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
 
     // §VKFIX：這個週期的補幀幀與真實幀共用一個放大決定。真實幀只有 useCrgbForReal
     // （讀 m_FrucRgbBuf[curr]）時能走 compute；否則補幀幀也走 fragment。
-    // 補幀暫停／單張 present 的真實幀走 ycbcr fragment（見 docs/TODO.md §VKFIX）。
+    // 補幀暫停／單張 present 的真實幀走 ycbcr fragment。
     const bool fastCycleHw = useCrgbForReal
         && fastUpscaleUsable(frame ? frame->width : 0, frame ? frame->height : 0);
     int pathInterpFastHw = 0, pathInterpFragHw = 0;
