@@ -103,6 +103,27 @@ int main()
         CHECK(gate.evaluate(want, want, 10000, 0) == ModeSetGate::Decision::SkipSameMode);
     }
 
+    // 10b. §REVIEW-1224：補幀的場次用補完之後的張數挑更新率
+    {
+        CHECK(shownFps(120, 120, false) == 120);  // 沒補幀、主機拒絕、VR
+        CHECK(shownFps(120, 60, true) == 120);    // 兩倍
+        CHECK(shownFps(180, 60, true) == 180);    // 三倍
+        CHECK(shownFps(75, 37, true) == 75);      // 除不盡：不能用 37×2
+        CHECK(shownFps(30, 30, true) == 60);      // 主機照送完整幀率、補成兩倍
+        CHECK(shownFps(120, 120, true) == 240);
+        CHECK(shownFps(0, 60, true) == 60);
+
+        const Mode desktop { 2560, 1440, 165 };
+        const Mode modes[] = { { 2560, 1440, 60 }, { 2560, 1440, 144 }, { 2560, 1440, 165 } };
+        // 原本拿主機送的 60 去挑，會換成 60 Hz，120 張亮不完
+        CHECK(pickBestMode(desktop, modes, 3, 2560, 1440, 60, false).mode.refreshHz == 60);
+        CHECK(pickBestMode(desktop, modes, 3, 2560, 1440, shownFps(120, 60, true), false).mode.refreshHz == 165);
+        // 補幀中、渲染器補不了、中途停補（主機改送 120）、主機拒絕：都是同一個更新率
+        const Mode multi[] = { { 2560, 1440, 60 }, { 2560, 1440, 120 }, { 2560, 1440, 180 } };
+        CHECK(pickBestMode(desktop, multi, 3, 2560, 1440, shownFps(120, 60, true), false).mode.refreshHz == 120);
+        CHECK(pickBestMode(desktop, multi, 3, 2560, 1440, shownFps(120, 120, false), false).mode.refreshHz == 120);
+    }
+
     // 11. 剛有輸入 → 等使用者手停下來
     {
         ModeSetGate gate;

@@ -8,7 +8,7 @@
  * 我們的視窗事件處理就會再算一次「最佳模式」，很容易在事件串裡反覆換模式。
  *
  * 這個檔只放可以用單元測試驗的判斷：
- *   1. pickBestMode()：從一份模式清單挑目標模式（原本寫在 session.cpp 的迴圈）。
+ *   1. shownFps()、pickBestMode()：從一份模式清單挑目標模式（原本寫在 session.cpp 的迴圈）。
  *   2. ModeSetGate：同一個目標不重複換（去重）、換過之後一段時間不再換、
  *      使用者最後一筆輸入之後要安靜一段時間才換（避免換模式時把鍵鼠壓住）。
  * 真正呼叫 SDL_SetWindowDisplayMode 的地方在 session.cpp，仍然只能在主執行緒。
@@ -39,6 +39,24 @@ inline bool sameMode(const Mode& a, const Mode& b)
 inline long long area(const Mode& m)
 {
     return (long long)m.width * (long long)m.height;
+}
+
+/**
+ * 挑模式時要用的幀率：螢幕上每秒真的要亮幾張。
+ *
+ * §REVIEW-1224（補幀時的更新率）：補幀的場次主機只送一半（三倍時三分之一），原本拿那個數字去挑，120 張的場次在
+ * {60, 144, 165} 的螢幕會被換到 60 Hz，補出來的張數根本亮不完；而且渲染器補不了、或中途停補改收完整幀率時，
+ * 更新率不會重新挑，就一直停在那裡。改用補完之後的張數，三種情況要的都是同一個更新率。
+ *
+ *   pictureFps：畫面幀率（使用者設定的）；hostFps：主機送的；interpolating：這一場談好要補幀。
+ * 主機照送完整幀率、補成兩倍的場次（畫面幀率太低不能再除 2，見 frucfpspolicy.h）是 pictureFps 的兩倍。
+ */
+inline int shownFps(int pictureFps, int hostFps, bool interpolating)
+{
+    if (!interpolating || pictureFps <= 0 || hostFps <= 0) {
+        return hostFps;
+    }
+    return hostFps < pictureFps ? pictureFps : pictureFps * 2;
 }
 
 /// pickBestMode() 是照哪一條規則挑的（給 log 用；None＝沒有可用資訊）。

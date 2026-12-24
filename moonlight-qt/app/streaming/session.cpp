@@ -5529,8 +5529,10 @@ void Session::updateOptimalWindowDisplayMode()
 {
     DisplayModePolicy::Mode want;
     DisplayModePolicy::Reason reason = DisplayModePolicy::Reason::None;
+    // 視窗在 /launch 之後才建，主機拒絕補幀時 m_StreamConfig.fps 這時已經是完整幀率、planned() 是 false
+    const int fps = DisplayModePolicy::shownFps(m_OriginalFps, m_StreamConfig.fps, FlatMv::planned());
     if (!resolveDesiredWindowDisplayMode(m_Window, m_ActiveVideoWidth, m_ActiveVideoHeight,
-                                         m_StreamConfig.fps, &want, &reason)) {
+                                         fps, &want, &reason)) {
         return;
     }
 
@@ -5540,8 +5542,8 @@ void Session::updateOptimalWindowDisplayMode()
     s_PendingModeApply = true;
     s_PendingModeSinceMs = SDL_GetTicks();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-MODESET] queued %dx%d@%d (%s) - the mode set waits for a quiet input period",
-                want.width, want.height, want.refreshHz, modeSetReasonName(reason));
+                "[VIPLE-MODESET] queued %dx%d@%d for %d fps (%s) - the mode set waits for a quiet input period",
+                want.width, want.height, want.refreshHz, fps, modeSetReasonName(reason));
 
     tickPendingWindowDisplayMode(m_Window, false);
 }
