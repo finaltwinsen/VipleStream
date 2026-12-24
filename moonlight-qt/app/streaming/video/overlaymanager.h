@@ -3,6 +3,12 @@
 #include <QByteArray>
 #include <QString>
 
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+
 #include "SDL_compat.h"
 #include <SDL_ttf.h>
 
@@ -82,6 +88,17 @@ private:
     bool setOverlayStateLocked(OverlayType type, bool enabled);
     void notifyRenderer(OverlayType type);
 
+    // §OVERLAY-ASYNC：統計文字搬到空檔排字：TTF 排版（buildPerfHudSurface / TTF_RenderUTF8_Blended_Wrapped）
+    // 從解碼執行緒移到這裡自己的背景執行緒。呼叫端（解碼執行緒）只複製文字、遞增 buildSeq、喚醒 worker 就返回；
+    // renderer 在背景執行緒排版完成後才收到通知，呈現執行緒照舊只拿現成的 SDL_Surface 上傳。
+    // 所有 TTF_Font 的開與用都只在 worker（fallback 同步路徑除外），關閉時先停 worker 再關字型。
+    bool ensureOverlayFontLocked(OverlayType type, TTF_Font** outFont);
+    SDL_Surface* composeOverlaySurface(OverlayType type, TTF_Font* font,
+                                       const char* text, SDL_Color color);
+    void scheduleOverlayBuildLocked(OverlayType type);
+    void buildThreadProc();
+    void stopBuildThread();
+
     struct {
         // §REVIEW-1215 R070：isOverlayEnabled() 不拿 slot 鎖（繪製執行緒每幀在問，不能等鎖），改成原子讀寫；
         // SDL_atomic_t 是單純的 int 結構，建構子的 memset 照樣可用。寫入仍只在 slot 鎖裡。
@@ -92,6 +109,10 @@ private:
 
         TTF_Font* font;
         SDL_Surface* surface;
+        // §OVERLAY-ASYNC：這兩個欄位受 m_SlotLock[type] 保護；buildSeq 在每次要重排時加一，
+        // worker 排完回來發現序號變了就丟掉舊的結果重排。
+        uint64_t buildSeq;
+        bool buildPending;
     } m_Overlays[OverlayMax];
     // §REVIEW-1127 qt_stream #3：每個 slot 一把鎖（SDL_mutex 可重入），涵蓋寫文字、切換狀態與重畫 surface。
     // 同一個 slot 會被主、解碼、呈現執行緒同時寫；同一個 TTF_Font 不能兩條執行緒同時用。
@@ -102,6 +123,20 @@ private:
     IOverlayRenderer* m_Renderer;
     MappedFile m_MappedFont;        // primary: mmap'd system CJK font.
     QByteArray m_FallbackFont;      // fallback: embedded ModeSeven.ttf.
+
+    // §OVERLAY-ASYNC：背景排版執行緒。m_BuildMutex/m_BuildCv 只保護停止與喚醒旗標；
+    // 每個 slot 的文字、序號、字型指標仍由各自的 m_SlotLock 保護。
+    std::mutex m_BuildMutex;
+    std::condition_variable m_BuildCv;
+    std::thread m_BuildThread;
+    std::atomic<bool> m_BuildStop { false };
+    bool m_BuildWake = false;
+
+    // §OVERLAY-ASYNC：renderer 指標的擁有權。通知前在鎖內複製指標並計數，setOverlayRenderer
+    // 換指標（尤其設 nullptr 準備關閉 renderer）時先擋住新通知並等已進行的通知返回。
+    std::mutex m_RendererMutex;
+    std::condition_variable m_RendererCv;
+    int m_NotifyInFlight = 0;
 };
 
 }

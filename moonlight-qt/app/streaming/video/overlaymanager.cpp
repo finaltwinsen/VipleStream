@@ -7,6 +7,7 @@
 #include <QFileInfo>
 #include <QStringList>
 
+#include <exception>
 #include <utility>
 
 #ifdef _WIN32
@@ -412,10 +413,22 @@ OverlayManager::OverlayManager() :
                     TTF_GetError());
         return;
     }
+
+    // §OVERLAY-ASYNC：TTF 排版改到這條背景執行緒，讓解碼執行緒每秒更新統計文字時不用等字型描繪。
+    try {
+        m_BuildThread = std::thread(&OverlayManager::buildThreadProc, this);
+    } catch (const std::exception& e) {
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-OVERLAY] background text worker unavailable (%s); laying out on caller thread", e.what());
+    }
 }
 
 OverlayManager::~OverlayManager()
 {
+    // §OVERLAY-ASYNC：關閉順序——先停背景排版執行緒（join 確保它不再碰字型、slot 或通知 renderer），
+    // 再釋放各 slot 的 surface／font 與鎖，最後才 TTF_Quit()。setOverlayRenderer(nullptr)
+    // 在此之前已擋掉新通知並等進行中的通知返回。
+    stopBuildThread();
     for (int i = 0; i < OverlayType::OverlayMax; i++) {
         if (m_Overlays[i].surface != nullptr) {
             SDL_FreeSurface(m_Overlays[i].surface);
@@ -467,7 +480,7 @@ struct SlotLockGuard {
 
 void OverlayManager::updateOverlayText(OverlayType type, const char* text)
 {
-    bool notify;
+    bool notify = false;
     {
         SlotLockGuard lg(m_SlotLock[type]);  // §REVIEW-1127 qt_stream #3
         strncpy(m_Overlays[type].text, text, sizeof(m_Overlays[0].text));
@@ -475,7 +488,13 @@ void OverlayManager::updateOverlayText(OverlayType type, const char* text)
 
         // Only update the overlay state if it's enabled. If it's not enabled,
         // the renderer has already been notified by setOverlayState().
-        notify = SDL_AtomicGet(&m_Overlays[type].enabled) != 0 && buildOverlaySurfaceLocked(type);
+        if (SDL_AtomicGet(&m_Overlays[type].enabled) != 0) {
+            if (m_BuildThread.joinable()) {
+                scheduleOverlayBuildLocked(type);
+            } else {
+                notify = buildOverlaySurfaceLocked(type);
+            }
+        }
     }
     if (notify) {
         notifyRenderer(type);
@@ -501,12 +520,18 @@ SDL_Surface* OverlayManager::getUpdatedOverlaySurface(OverlayType type)
 
 void OverlayManager::setOverlayTextUpdated(OverlayType type)
 {
-    bool notify;
+    bool notify = false;
     {
         SlotLockGuard lg(m_SlotLock[type]);  // §REVIEW-1127 qt_stream #3
         // Only update the overlay state if it's enabled. If it's not enabled,
         // the renderer has already been notified by setOverlayState().
-        notify = SDL_AtomicGet(&m_Overlays[type].enabled) != 0 && buildOverlaySurfaceLocked(type);
+        if (SDL_AtomicGet(&m_Overlays[type].enabled) != 0) {
+            if (m_BuildThread.joinable()) {
+                scheduleOverlayBuildLocked(type);
+            } else {
+                notify = buildOverlaySurfaceLocked(type);
+            }
+        }
     }
     if (notify) {
         notifyRenderer(type);
@@ -537,6 +562,10 @@ bool OverlayManager::setOverlayStateLocked(OverlayType type, bool enabled)
             m_Overlays[type].text[0] = 0;
         }
 
+        if (m_BuildThread.joinable()) {
+            scheduleOverlayBuildLocked(type);
+            return false;  // worker 排完後會通知 renderer
+        }
         return buildOverlaySurfaceLocked(type);
     }
     return false;
@@ -567,10 +596,15 @@ SDL_Color OverlayManager::getOverlayColor(OverlayType type)
 
 void OverlayManager::setOverlayRenderer(IOverlayRenderer* renderer)
 {
-    // §REVIEW-1215 R070：不修——m_Renderer 沒有同步，setOverlayRenderer(nullptr) 也不等已經進到 notifyRenderer() 的呼叫。
-    // 要等就得在通知時握鎖，而通知刻意放在鎖外（見 notifyRenderer 的註解：鎖裡通知會和 d3d11va 的 render 鎖互相卡死）。
-    // 解碼器是主執行緒在串流結束或重建時拆的，要撞上得有另一條執行緒正好在同一刻切換浮層。
-    m_Renderer = renderer;
+    // §OVERLAY-ASYNC：通知改由背景排版執行緒呼叫，所以換 renderer 指標時要先擋住新通知，
+    // 等已經複製走指標、正在跑 notifyOverlayUpdated() 的呼叫返回（可能正在背景執行緒）。
+    // 呼叫端（ffmpeg.cpp reset）設 nullptr 之後就 delete renderer，這裡等完才保證不再有人碰舊指標。
+    std::unique_lock<std::mutex> lk(m_RendererMutex);
+    if (m_Renderer != renderer) {
+        m_Renderer = nullptr;
+        m_RendererCv.wait(lk, [this]() { return m_NotifyInFlight == 0; });
+        m_Renderer = renderer;
+    }
 }
 
 void OverlayManager::notifyRenderer(OverlayType type)
@@ -578,73 +612,213 @@ void OverlayManager::notifyRenderer(OverlayType type)
     // §REVIEW-1127 qt_stream #3：在 slot 鎖外面通知 renderer。d3d11va 的 renderFrame 是先拿 m_RenderLock 再寫 overlay，
     // 它的 notifyOverlayUpdated 又會拿 m_RenderLock；鎖裡通知的話，主執行緒（slot 鎖→render 鎖）和繪製執行緒
     // （render 鎖→slot 鎖）會互相卡死。renderer 只用 getUpdatedOverlaySurface 的原子交換拿 surface，不需要 slot 鎖。
-    IOverlayRenderer* renderer = m_Renderer;
+    IOverlayRenderer* renderer = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(m_RendererMutex);
+        renderer = m_Renderer;
+        if (renderer != nullptr) {
+            ++m_NotifyInFlight;
+        }
+    }
     if (renderer != nullptr) {
         renderer->notifyOverlayUpdated(type);
+        std::lock_guard<std::mutex> lk(m_RendererMutex);
+        --m_NotifyInFlight;
+        m_RendererCv.notify_all();
+    }
+}
+
+bool OverlayManager::ensureOverlayFontLocked(OverlayType type, TTF_Font** outFont)
+{
+    if (outFont != nullptr) {
+        *outFont = nullptr;
+    }
+    if (m_Overlays[type].font == nullptr) {
+        // §REVIEW-1127 qt_stream #3：開字型會動到共用的 FreeType library（順序固定：slot 鎖→字型鎖）
+        SlotLockGuard fontLg(m_FontOpenLock);
+        if (m_Overlays[type].font == nullptr) {
+            // Prefer the mmap'd system CJK font; fall back to the embedded
+            // ModeSeven.ttf QByteArray when no system font was found.
+            const char* fontPtr = nullptr;
+            qint64 fontSize = 0;
+            if (m_MappedFont.isValid()) {
+                fontPtr = m_MappedFont.data();
+                fontSize = m_MappedFont.size();
+            } else if (!m_FallbackFont.isEmpty()) {
+                fontPtr = m_FallbackFont.constData();
+                fontSize = m_FallbackFont.size();
+            }
+            if (fontPtr == nullptr || fontSize <= 0) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "SDL overlay font failed to load");
+                return false;
+            }
+
+            // Backing storage (mmap region or QByteArray) outlives OverlayManager,
+            // so SDL_ttf can safely hold a pointer into it for the font's lifetime.
+            m_Overlays[type].font = TTF_OpenFontRW(SDL_RWFromConstMem(fontPtr, (int)fontSize),
+                                                   1,
+                                                   m_Overlays[type].fontSize);
+            if (m_Overlays[type].font == nullptr) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "TTF_OpenFont() failed: %s",
+                            TTF_GetError());
+
+                // Can't proceed without a font
+                return false;
+            }
+        }
+    }
+    if (m_Overlays[type].font == nullptr) {
+        return false;
+    }
+    if (outFont != nullptr) {
+        *outFont = m_Overlays[type].font;
+    }
+    return true;
+}
+
+SDL_Surface* OverlayManager::composeOverlaySurface(OverlayType type, TTF_Font* font,
+                                                   const char* text, SDL_Color color)
+{
+    // Build the new surface. Perf-stats overlay gets the editorial
+    // §05 HUD composite (translucent ink2 panel with label/value
+    // rows); status-update + anything else falls back to the single
+    // Blended_Wrapped text blit.
+    SDL_Surface* newSurface = nullptr;
+    if (type == OverlayType::OverlayDebug) {
+        newSurface = buildPerfHudSurface(font, text);
+    }
+    if (newSurface == nullptr) {
+        // Fallback: plain text blit. VipleStream CJK support keeps
+        // the UTF-8 variant over the ASCII TTF_RenderText_Blended.
+        newSurface = TTF_RenderUTF8_Blended_Wrapped(font, text, color, 1024);
+    }
+    return newSurface;
+}
+
+void OverlayManager::scheduleOverlayBuildLocked(OverlayType type)
+{
+    m_Overlays[type].buildSeq++;
+    m_Overlays[type].buildPending = true;
+    {
+        std::lock_guard<std::mutex> lk(m_BuildMutex);
+        m_BuildWake = true;
+    }
+    m_BuildCv.notify_one();
+}
+
+void OverlayManager::stopBuildThread()
+{
+    if (m_BuildThread.joinable()) {
+        {
+            std::lock_guard<std::mutex> lk(m_BuildMutex);
+            m_BuildStop = true;
+        }
+        m_BuildCv.notify_all();
+        m_BuildThread.join();
+    }
+}
+
+void OverlayManager::buildThreadProc()
+{
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lk(m_BuildMutex);
+            m_BuildCv.wait(lk, [this]() { return m_BuildStop || m_BuildWake; });
+            if (m_BuildStop) {
+                break;
+            }
+            m_BuildWake = false;
+        }
+
+        for (int i = 0; i < OverlayType::OverlayMax; i++) {
+            const OverlayType type = static_cast<OverlayType>(i);
+            for (;;) {
+                bool enabled = false;
+                uint64_t seq = 0;
+                char text[sizeof(m_Overlays[0].text)] = {};
+                SDL_Color color = {};
+                TTF_Font* font = nullptr;
+                {
+                    SlotLockGuard lg(m_SlotLock[type]);
+                    if (!m_Overlays[type].buildPending) {
+                        break;
+                    }
+                    {
+                        std::lock_guard<std::mutex> rlk(m_RendererMutex);
+                        if (m_Renderer == nullptr) {
+                            // 沒有 renderer 時和原本同步路徑一樣不排字、不換圖；等有 renderer 再更新。
+                            m_Overlays[type].buildPending = false;
+                            break;
+                        }
+                    }
+                    if (m_BuildStop.load()) {
+                        break;
+                    }
+                    seq = m_Overlays[type].buildSeq;
+                    enabled = SDL_AtomicGet(&m_Overlays[type].enabled) != 0;
+                    memcpy(text, m_Overlays[type].text, sizeof(text));
+                    text[sizeof(text) - 1] = '\0';
+                    color = m_Overlays[type].color;
+                    if (enabled && !ensureOverlayFontLocked(type, &font)) {
+                        m_Overlays[type].buildPending = false;
+                        break;
+                    }
+                }
+
+                SDL_Surface* newSurface = enabled
+                    ? composeOverlaySurface(type, font, text, color) : nullptr;
+
+                bool notify = false;
+                {
+                    SlotLockGuard lg(m_SlotLock[type]);
+                    if (m_Overlays[type].buildSeq != seq) {
+                        // 排版期間文字又變了（或狀態切換）：丟掉這次結果，還有待辦就重排。
+                        if (newSurface != nullptr) {
+                            SDL_FreeSurface(newSurface);
+                        }
+                        if (m_Overlays[type].buildPending && !m_BuildStop.load()) {
+                            continue;
+                        }
+                        break;
+                    }
+                    SDL_Surface* oldSurface = (SDL_Surface*)SDL_AtomicSetPtr(
+                        (void**)&m_Overlays[type].surface, newSurface);
+                    if (oldSurface != nullptr) {
+                        SDL_FreeSurface(oldSurface);
+                    }
+                    m_Overlays[type].buildPending = false;
+                    notify = true;
+                }
+                if (notify) {
+                    notifyRenderer(type);
+                }
+                break;
+            }
+        }
     }
 }
 
 bool OverlayManager::buildOverlaySurfaceLocked(OverlayType type)
 {
     // §REVIEW-1127 qt_stream #3：呼叫端持有這個 slot 的鎖。回傳 true＝已換上新的 surface，呼叫端要在鎖外通知 renderer。
-    if (m_Renderer == nullptr) {
+    {
+        std::lock_guard<std::mutex> lk(m_RendererMutex);
+        if (m_Renderer == nullptr) {
+            return false;
+        }
+    }
+
+    TTF_Font* font = nullptr;
+    if (!ensureOverlayFontLocked(type, &font)) {
         return false;
     }
 
-    // Construct the required font to render the overlay
-    if (m_Overlays[type].font == nullptr) {
-        // §REVIEW-1127 qt_stream #3：開字型會動到共用的 FreeType library（順序固定：slot 鎖→字型鎖）
-        SlotLockGuard fontLg(m_FontOpenLock);
-        // Prefer the mmap'd system CJK font; fall back to the embedded
-        // ModeSeven.ttf QByteArray when no system font was found.
-        const char* fontPtr = nullptr;
-        qint64 fontSize = 0;
-        if (m_MappedFont.isValid()) {
-            fontPtr = m_MappedFont.data();
-            fontSize = m_MappedFont.size();
-        } else if (!m_FallbackFont.isEmpty()) {
-            fontPtr = m_FallbackFont.constData();
-            fontSize = m_FallbackFont.size();
-        }
-        if (fontPtr == nullptr || fontSize <= 0) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "SDL overlay font failed to load");
-            return false;
-        }
-
-        // Backing storage (mmap region or QByteArray) outlives OverlayManager,
-        // so SDL_ttf can safely hold a pointer into it for the font's lifetime.
-        m_Overlays[type].font = TTF_OpenFontRW(SDL_RWFromConstMem(fontPtr, (int)fontSize),
-                                               1,
-                                               m_Overlays[type].fontSize);
-        if (m_Overlays[type].font == nullptr) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "TTF_OpenFont() failed: %s",
-                        TTF_GetError());
-
-            // Can't proceed without a font
-            return false;
-        }
-    }
-
-    // Build the new surface. Perf-stats overlay gets the editorial
-    // §05 HUD composite (translucent ink2 panel with label/value
-    // rows); status-update + anything else falls back to the single
-    // Blended_Wrapped text blit.
     SDL_Surface* newSurface = nullptr;
     if (SDL_AtomicGet(&m_Overlays[type].enabled) != 0) {
-        if (type == OverlayType::OverlayDebug) {
-            newSurface = buildPerfHudSurface(m_Overlays[type].font,
-                                             m_Overlays[type].text);
-        }
-        if (newSurface == nullptr) {
-            // Fallback: plain text blit. VipleStream CJK support keeps
-            // the UTF-8 variant over the ASCII TTF_RenderText_Blended.
-            newSurface = TTF_RenderUTF8_Blended_Wrapped(m_Overlays[type].font,
-                                                        m_Overlays[type].text,
-                                                        m_Overlays[type].color,
-                                                        1024);
-        }
+        newSurface = composeOverlaySurface(type, font, m_Overlays[type].text,
+                                           m_Overlays[type].color);
     }
     SDL_Surface* oldSurface = (SDL_Surface*)SDL_AtomicSetPtr(
         (void**)&m_Overlays[type].surface, newSurface);

@@ -494,7 +494,7 @@ Control message took over 10 ms to send (net latency: %u ms | packet loss: %f%%)
 |---|---|---|
 | `[VIPLE-DIAG]` | `session.cpp` / `d3d11va.cpp` | 解碼器探測與 init 里程碑；`handleKeyEvent` 那組是 IME 調查遺留，量很大 |
 | `[VIPLE-XFER]` | `filetransferclient.cpp` | 檔案傳輸（poll / download / upload）。`FileTransferClient start — host <位址> port <埠> interval=<N>ms` 帶輪詢間隔（2026-11-14）；`poll firing url=…` 是 debug，`viple.xfer` 分類的預設等級是 Info，所以預設不寫進 log。`download finished … ok=<0/1> webmark=<0/1>` 的 webmark＝收到的檔已標記成來自網路（只有 Windows；存不了標記的磁碟是 0）（2.1.197 起）。host 端同名 tag 的取樣規則見文末「2026-11-13～14 新增」 |
-| `[VIPLE-OVERLAY]` | `overlaymanager.cpp:344` | CJK 字型載入 |
+| `[VIPLE-OVERLAY]` | `overlaymanager.cpp` | CJK 字型載入；§OVERLAY-ASYNC 起效能統計的文字排版在 `OverlayManager` 自己的背景執行緒（`background text worker unavailable …` 只在執行緒建不起來、退回呼叫端同步排版時印一次） |
 | `[VIPLE-INPUT]` | `input.cpp:421` / `mouse.cpp:311` | 滑鼠擷取狀態、指標區域鎖定 |
 | `[VIPLE-CACHE]` | `session.cpp:1733` | 同一場內的解碼器探測快取命中（`format=0x… WxH@Nfps vds=…`；§REVIEW-1204 起不跨場、鍵含寬高與幀率） |
 | `[VIPLE-DEC-PROBE]` | `session.cpp`（`decprobestore.h`） | §DEC-PROBE-STORE（2026-12-23，只有頭盔）：解碼器探測結果跨場保存。`HARDWARE, saved (N entries)`＝這一場探測成功、存下來；`HARDWARE from a previous session, not probed`＝沿用，不再建測試解碼器（每次省約 190 ms，那一次就沒有 `chooseDecoder testOnly=1`）；`saved probe results dropped (<原因>) - probing again next time`＝解碼器建不起來或自己要求重建，整份丟掉。鍵含 client 版本、系統映像與核心版本、格式、寬高、幀率與會改變解碼器選擇的設定；失敗與軟體解碼不存 |
