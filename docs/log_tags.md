@@ -1133,8 +1133,9 @@ server 的 STATS 計數欄位是累計值，這一行印的是兩筆之間的差
                                                                                  單一無線電上雙送量到的數字不能預測待命後的結果，最後仍要用 `vr_multilink = primary` 同場 A/B
 [VIPLE-VR-CLK] 10s: offset=±N rttMin=N src=<enet|quic|none> jitter95=N skew=±P steps=N transport=<enet|quic> ready=<0|1> switches=N outliers=N levelResets=N clockResets=N clamped=N
                                                                               ← server：頭盔時鐘 → host 時鐘的對映（µs）。offset＝2 s 內最小的「到達 − 取樣時刻」再扣 rttMin 的一半；
-                                                                                 rttMin＝往返時間來源 10 s 內的最小值。src=enet 時來源是 ENet 的毫秒值：8 ms 以下當 0、16 ms 以上照實、
-                                                                                 中間線性接上（§VR-CLK-RTT-CONT，2026-11-13；原本 16 以下一律當 0，基線在 16 上下時 offset 一次跳 8～10 ms）；
+                                                                                 rttMin＝往返時間來源 10 s 內的最小值。src=enet 時來源是 ENet 的毫秒值：4 ms 以下當 0、8 ms 以上照實、
+                                                                                 中間線性接上（§VR-CLK-RTT-CONT；2.1.197 以前的門檻是 8 與 16，因為 Windows 的 ENet 時鐘那時 15.6 ms 才跳一格；
+                                                                                 更早是 16 以下一律當 0，基線在 16 上下時 offset 一次跳 8～10 ms）；
                                                                                  steps＝暖機後 offset 一次改超過 5 ms 的次數（每跳一次，頭和手的姿態時刻一起移）；jitter95＝上行抖動的 p95
 [VIPLE-VR-CLK] step=±Nus offset=…us suppressed=N session=…                 ← 發生一次跳的當下（每秒最多一行，其餘計入 suppressed）
 [VIPLE-VR-LOSS] rx first=… last=… reason=… -> new_wave|absorbed|duplicate|idr (+N suppressed, total=…)   ← duplicate 只在 50 ms 內、RESEND 不算

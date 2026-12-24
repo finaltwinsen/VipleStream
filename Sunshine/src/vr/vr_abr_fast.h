@@ -423,7 +423,7 @@ namespace vr::abr {
   constexpr int k_wan_enter_rtt_ms = 12;             ///< 往返時間下限到這裡才算外地
   constexpr int k_wan_leave_rtt_ms = 8;              ///< 降到這以下就恢復區網規則（遲滯）
   constexpr int k_wan_enter_rtt_far_ms = 7;          ///< 對方是公網或 Tailscale 位址時的門檻：同城光纖只有 8～11 ms，一樣會塞
-  constexpr int k_wan_leave_rtt_far_ms = 4;          ///< 在家用 Tailscale 位址連、實際走區網是 1～2 ms，不會誤認
+  constexpr int k_wan_leave_rtt_far_ms = 6;          ///< 在家用 Tailscale 位址連、實際走區網通常在 5 ms 以下（2.1.197 以前 Windows 的時鐘會讀成 1～2 ms，門檻是 4）
   constexpr auto k_wan_confirm = std::chrono::seconds(3);  ///< 對方不是外地位址時要觀察這麼久（區網第一筆 RTT 可能剛好碰上一次抖動；2.1.197 以前 Windows 還會因時鐘粒度讀成 16 ms）
   constexpr auto k_wan_undo = std::chrono::seconds(5);     ///< 開場這段時間內發現其實是區網，起始碼率直接還原；之後才換回區網就照常回升
   constexpr int k_wan_start_kbps = 20000;            ///< 外地路徑的起始碼率：容量未知，從這裡探上去

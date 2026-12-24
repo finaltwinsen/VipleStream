@@ -2733,6 +2733,20 @@ TEST_F(VrAbrFastTest, WanRulesCoverShortRoundTripsToAFarPeer) {
   EXPECT_FALSE(far_c.remote());
 }
 
+// 在家用 Tailscale 位址連：第一筆剛好碰上抖動，之後是區網的 5 ms，幾秒內要換回區網規則；真的 8 ms 就維持
+TEST_F(VrAbrFastTest, AHomeLinkOverAFarAddressLeavesTheWanRules) {
+  for (const int rtt : {5, 8}) {
+    fast::fast_controller_t c(150000);
+    c.set_far_peer(true);
+    c.update_remote(9, t0);
+    ASSERT_TRUE(c.remote());
+    for (int i = 1; i <= 20; ++i) {
+      c.update_remote(rtt, t0 + i * 200ms);
+    }
+    EXPECT_EQ(c.remote(), rtt == 8) << rtt;
+  }
+}
+
 // ==============================================================================
 // §VR-ABR-WAN-DROP（2026-12-05）：容量突然掉一大半
 // ==============================================================================
