@@ -228,10 +228,48 @@ test('自動播放被擋才顯示點一下開始，AbortError 不算', () => {
   assert.equal(rules.playRefused({ name: 'AbortError' }), false);
   assert.equal(rules.playRefused(null), false);
   assert.equal(rules.playRefused({}), false);
-  assert.equal(rules.tapStartText('zh-TW'), '點一下開始');
-  assert.equal(rules.tapStartText('zh-CN'), '点一下开始');
-  assert.equal(rules.tapStartText('en'), 'Tap to start');
-  assert.equal(rules.tapStartText('ja'), 'Tap to start');
+  assert.equal(rules.tapStartText({ tapStart: 'タップして開始' }, { tapStart: 'Tap to start' }), 'タップして開始');
+  assert.equal(rules.tapStartText({}, { tapStart: 'Tap to start' }), 'Tap to start', '目前語言沒有就用英文');
+  assert.equal(rules.tapStartText({}, {}), 'tapStart', '兩邊都沒有時退回 key，不是 undefined');
+});
+
+test('字串讀不到就退回英文，英文也沒有就退回 key', () => {
+  const en = { a: 'A' };
+  assert.equal(rules.pickText({ a: '甲' }, en, 'a'), '甲');
+  assert.equal(rules.pickText({}, en, 'a'), 'A');
+  assert.equal(rules.pickText({ a: '' }, en, 'a'), 'A');
+  assert.equal(rules.pickText(null, en, 'a'), 'A');
+  assert.equal(rules.pickText({}, {}, 'a'), 'a');
+  assert.equal(rules.pickText(null, null, 'a'), 'a');
+  assert.notEqual(rules.pickText({}, {}, 'missing'), undefined);
+});
+
+test('所有語言的 key 一致，tapStart 與 compatNoDecoder 每種語言都有', () => {
+  const browserDir = path.join(here, '../../../src_assets/common/assets/browser');
+  const i18n = fs.readFileSync(path.join(browserDir, 'i18n.js'), 'utf8');
+  const cut = i18n.indexOf('const EN = {');
+  const end = i18n.indexOf('const NAMES = {');
+  const zh = rules.parseStrings(i18n.slice(0, cut));
+  const en = rules.parseStrings(i18n.slice(cut, end));
+  assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), '繁中與英文 key 要一致');
+  assert.equal(zh.tapStart, '點一下開始');
+  assert.ok(zh.compatNoDecoder.length > 0);
+  assert.ok(en.tapStart && en.compatNoDecoder);
+  const langDir = path.join(browserDir, 'lang');
+  const ids = fs
+    .readdirSync(langDir)
+    .filter((f) => f.endsWith('.js'))
+    .map((f) => f.slice(0, -3))
+    .sort();
+  assert.equal(ids.length, 21);
+  for (const id of ids) {
+    const text = rules.parseStrings(fs.readFileSync(path.join(langDir, id + '.js'), 'utf8'));
+    assert.deepEqual(Object.keys(text).sort(), Object.keys(en).sort(), `${id} 的 key 要跟英文一致`);
+    for (const key of ['tapStart', 'compatNoDecoder']) {
+      assert.ok(typeof text[key] === 'string' && text[key].length > 0, `${id} 缺 ${key}`);
+    }
+    assert.equal(rules.tapStartText(text, en), text.tapStart, `${id} 的點一下開始要讀得到`);
+  }
 });
 
 test('全螢幕與 Pointer Lock 有前綴退路，沒有 API 也不丟例外', () => {

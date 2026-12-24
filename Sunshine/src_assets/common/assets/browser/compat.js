@@ -148,10 +148,15 @@
     var name = err && err.name;
     return name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError';
   }
-  function tapStartText(lang) {
-    if (lang === 'zh-TW') return '點一下開始';
-    if (lang === 'zh-CN') return '点一下开始';
-    return 'Tap to start';
+  /** 文字取自目前語言；沒有就用英文，英文也沒有就用 key，不回 undefined */
+  function pickText(text, en, key) {
+    var s = text && text[key];
+    if (!s && en) s = en[key];
+    return s || key;
+  }
+  /** 自動播放被擋時顯示「點一下開始」，文字取自 i18n 的 tapStart */
+  function tapStartText(text, en) {
+    return pickText(text, en, 'tapStart');
   }
   function fullscreenElement(doc) {
     return (doc && (doc.fullscreenElement || doc.mozFullScreenElement || doc.webkitFullscreenElement || doc.webkitCurrentFullScreenElement || doc.msFullscreenElement)) || null;
@@ -265,7 +270,7 @@
   }
 
   function t(key, vars) {
-    var s = TEXT[key] || EN[key] || key;
+    var s = pickText(TEXT, EN, key);
     if (vars) for (var k in vars) s = s.split('{' + k + '}').join(String(vars[k]));
     return s;
   }
@@ -439,7 +444,7 @@
           ])]),
           message ? h('p.banner.bad', { role: 'alert' }, message) : null,
           me.busy ? h('p.banner', null, me.busy.owner ? t('busyBanner', { owner: me.busy.owner }) : t('busyBannerAnon')) : null,
-          mseType() ? h('p.banner', null, t('compatNote')) : h('p.banner.bad', { role: 'alert' }, t('noDecoder')),
+          mseType() ? h('p.banner', null, t('compatNote')) : h('p.banner.bad', { role: 'alert' }, t('compatNoDecoder')),
           h('div.sets', null, [
             choice(t('sRes'), 'h', [[720, '720p'], [1080, '1080p']]),
             choice(t('sFps'), 'fps', [[30, '30'], [60, '60']]),
@@ -1430,7 +1435,7 @@
 
   function play(app, takeover) {
     if (stream) return;
-    if (!mseType()) { window.alert(t('noDecoder')); return; }
+    if (!mseType()) { window.alert(t('compatNoDecoder')); return; }
     var video = h('video', { muted: '', playsinline: '', autoplay: '' });
     video.muted = true;
     video.disableRemotePlayback = true;
@@ -1469,7 +1474,7 @@
       || document.documentElement.msRequestFullscreen);
     var canLock = !!(surface.requestPointerLock || surface.mozRequestPointerLock || surface.webkitRequestPointerLock);
     var tapAccepted = false;
-    var tapBtn = button(tapStartText(LANG), 'primary', function () { startTapped(); });
+    var tapBtn = button(tapStartText(TEXT, EN), 'primary', function () { startTapped(); });
     var tapCover = h('div.cover', { role: 'dialog' }, [h('h2', null, app.title), tapBtn]);
     tapCover.hidden = true;
     var tools = h('nav.tools', null, [
@@ -2303,7 +2308,7 @@
     rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures, rtcAway: rtcAway,
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,
-    isBackKey: isBackKey, playRefused: playRefused, tapStartText: tapStartText,
+    isBackKey: isBackKey, playRefused: playRefused, pickText: pickText, tapStartText: tapStartText, parseStrings: parseStrings,
     fullscreenElement: fullscreenElement, fullscreenRequest: fullscreenRequest, fullscreenExit: fullscreenExit,
     pointerLockElement: pointerLockElement, pointerLockRequest: pointerLockRequest, pointerLockExit: pointerLockExit,
   };
