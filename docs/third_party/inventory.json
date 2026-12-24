@@ -61,7 +61,7 @@
       "upstream": {
         "url": "https://central.sonatype.com/artifact/org.jmdns/jmdns"
       },
-      "version": "3.5.9",
+      "version": "3.6.5",
       "match": {
         "status": "maven dependency"
       },
@@ -75,11 +75,11 @@
       "osv": {
         "queries": [
           {
-            "purl": "pkg:maven/org.jmdns/jmdns@3.5.9"
+            "purl": "pkg:maven/org.jmdns/jmdns@3.6.5"
           }
         ]
       },
-      "purl": "pkg:maven/org.jmdns/jmdns@3.5.9"
+      "purl": "pkg:maven/org.jmdns/jmdns@3.6.5"
     },
     {
       "id": "android-moonlight-common-c",
@@ -1310,7 +1310,7 @@
       "upstream": {
         "url": "https://central.sonatype.com/artifact/org.bouncycastle/bcpkix-jdk18on"
       },
-      "version": "1.77",
+      "version": "1.87",
       "match": {
         "status": "maven dependency"
       },
@@ -1324,11 +1324,11 @@
       "osv": {
         "queries": [
           {
-            "purl": "pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.77"
+            "purl": "pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.87"
           }
         ]
       },
-      "purl": "pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.77"
+      "purl": "pkg:maven/org.bouncycastle/bcpkix-jdk18on@1.87"
     },
     {
       "id": "android-bouncycastle-prov",
@@ -1340,7 +1340,7 @@
       "upstream": {
         "url": "https://central.sonatype.com/artifact/org.bouncycastle/bcprov-jdk18on"
       },
-      "version": "1.77",
+      "version": "1.87",
       "match": {
         "status": "maven dependency"
       },
@@ -1354,11 +1354,11 @@
       "osv": {
         "queries": [
           {
-            "purl": "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.77"
+            "purl": "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.87"
           }
         ]
       },
-      "purl": "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.77"
+      "purl": "pkg:maven/org.bouncycastle/bcprov-jdk18on@1.87"
     },
     {
       "id": "android-jcodec",

@@ -152,11 +152,11 @@ dependencies {
     // 1.1.65（2026-12-18 從 1.1.36 升上來）：1.1.36 的 arm64 libopenxr_loader.so 是 4 KB 對齊，
     // Android 15 以上啟動會警告、上架要求 16 KB；1.1.65 的 LOAD 段是 0x4000。跟 server 的 OpenXR SDK 同版。
     implementation 'org.khronos.openxr:openxr_loader_for_android:1.1.65'
-    implementation 'org.bouncycastle:bcprov-jdk18on:1.77'
-    implementation 'org.bouncycastle:bcpkix-jdk18on:1.77'
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.87'
+    implementation 'org.bouncycastle:bcpkix-jdk18on:1.87'
     implementation 'org.jcodec:jcodec:0.2.5'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
-    implementation 'org.jmdns:jmdns:3.5.9'
+    implementation 'org.jmdns:jmdns:3.6.5'
     implementation 'com.github.cgutman:ShieldControllerExtensions:1.0.1'
 
     // §VR-LAUNCH：JVM 單元測試（VrLaunchPolicy 等純 Java 決策）。
