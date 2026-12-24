@@ -12,6 +12,8 @@
 //   - 全部動作在 kTotalBudgetUs（150 ms）內；判斷只用 elapsedUs，不讀時鐘。
 //   - runtime 已經要求停止、session 已經結束／遺失、強制關閉（看門狗、停止逾時、GPU 卡住、測試注入）、
 //     交還頭盔介面（handback）、Quest／Android（收尾走的是全視野黑 quad，不是 0 個 layer）都跳過。
+//   - session 在 SYNCHRONIZED（頭盔拿下、runtime 暫停合成）時 xrWaitFrame 可以合法等很久，也不送空幀，
+//     直接走原本的 xrRequestExitSession。
 //   - 已經在送空畫面（setBlank，介面結束前先清空）也不重送。
 //   - GPU 閒置等待另有較短的 kGpuIdleWaitUs 上限，實際等待取「剩餘總預算」與它的較小值；逾時就繼續原本
 //     的結束流程，不再等，不能讓離開變卡或卡死。
@@ -38,6 +40,7 @@ enum class SkipReason : uint8_t {
     RuntimeStopping,      // runtime 已經在 STOPPING／EXITING／IDLE／LOSS_PENDING
     NoSession,            // session 還沒 begin 或已經 xrEndSession
     AlreadyBlank,         // 這一場已經在送 layerCount＝0（setBlank）
+    Paused,               // session 在 SYNCHRONIZED（頭盔拿下／待機），xrWaitFrame 可能合法等很久
 };
 
 inline const char* skipName(SkipReason r)
@@ -52,6 +55,7 @@ inline const char* skipName(SkipReason r)
     case SkipReason::RuntimeStopping: return "runtimeStopping";
     case SkipReason::NoSession: return "noSession";
     case SkipReason::AlreadyBlank: return "alreadyBlank";
+    case SkipReason::Paused: return "paused";
     }
     return "?";
 }
@@ -65,6 +69,7 @@ struct Input {
     bool handingBack = false;       // 正在把頭盔交給 VR 介面
     bool alreadyBlank = false;      // 這一場已經在送 layerCount＝0（setBlank）
     bool emptyLayersAllowed = true; // false＝平台用黑 quad 收尾（Android／Quest）
+    bool sessionPaused = false;     // 狀態是 SYNCHRONIZED（頭盔拿下／待機），xrWaitFrame 可能合法等很久
 };
 
 struct Plan {
@@ -100,6 +105,10 @@ inline Plan decide(const Input& in)
     }
     if (in.runtimeStopping) {
         p.skip = SkipReason::RuntimeStopping;
+        return p;
+    }
+    if (in.sessionPaused) {
+        p.skip = SkipReason::Paused;
         return p;
     }
     if (!in.sessionBegun) {

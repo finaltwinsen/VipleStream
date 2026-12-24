@@ -56,6 +56,7 @@ int main()
         { Input in = base; in.runtimeStopping = true; skipped(in, SkipReason::RuntimeStopping); }
         { Input in = base; in.sessionBegun = false; skipped(in, SkipReason::NoSession); }
         { Input in = base; in.alreadyBlank = true; skipped(in, SkipReason::AlreadyBlank); }
+        { Input in = base; in.sessionPaused = true; skipped(in, SkipReason::Paused); }
 
         // 同時多個條件時，強制／遺失／runtime 已停一律優先於「還在做」的判斷。
         { Input in = base; in.forced = true; in.lost = true; in.runtimeStopping = true; skipped(in, SkipReason::Forced); }

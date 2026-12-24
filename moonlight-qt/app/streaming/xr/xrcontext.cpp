@@ -3564,6 +3564,8 @@ void XrContext::frameThreadMain()
                          m_SimExit.load(std::memory_order_acquire);
             xin.handingBack = m_HandingBack.load(std::memory_order_acquire);
             xin.alreadyBlank = m_Blank.load(std::memory_order_acquire);
+            // 頭盔拿下／待機時 runtime 可以合法讓 xrWaitFrame 等很久（見看門狗的註解），不要在前置收尾多叫一次
+            xin.sessionPaused = state == XR_SESSION_STATE_SYNCHRONIZED;
 #ifdef Q_OS_ANDROID
             // §VIPLE-QUEST-P3：Quest 的收尾用全視野黑 quad，不是 0 個 layer（空畫面會露出系統環境）
             xin.emptyLayersAllowed = false;
@@ -3598,7 +3600,8 @@ void XrContext::frameThreadMain()
                     if (m_Lost.load(std::memory_order_acquire) || m_LostByGpu.load(std::memory_order_acquire) ||
                         m_GpuWedged.load(std::memory_order_acquire) || !m_SessionBegun.load(std::memory_order_acquire) ||
                         st == XR_SESSION_STATE_STOPPING || st == XR_SESSION_STATE_EXITING ||
-                        st == XR_SESSION_STATE_LOSS_PENDING || st == XR_SESSION_STATE_IDLE || st == XR_SESSION_STATE_READY) {
+                        st == XR_SESSION_STATE_LOSS_PENDING || st == XR_SESSION_STATE_IDLE || st == XR_SESSION_STATE_READY ||
+                        st == XR_SESSION_STATE_SYNCHRONIZED) {
                         stopPrep = true;
                         break;
                     }
@@ -3691,7 +3694,8 @@ void XrContext::frameThreadMain()
                                          !m_LostByGpu.load(std::memory_order_acquire) && !m_GpuWedged.load(std::memory_order_acquire) &&
                                          m_SessionBegun.load(std::memory_order_acquire) && stAfterLoop != XR_SESSION_STATE_STOPPING &&
                                          stAfterLoop != XR_SESSION_STATE_EXITING && stAfterLoop != XR_SESSION_STATE_LOSS_PENDING &&
-                                         stAfterLoop != XR_SESSION_STATE_IDLE && stAfterLoop != XR_SESSION_STATE_READY;
+                                         stAfterLoop != XR_SESSION_STATE_IDLE && stAfterLoop != XR_SESSION_STATE_READY &&
+                                         stAfterLoop != XR_SESSION_STATE_SYNCHRONIZED;
                 exitBlank = sent > 0;
                 if (!stopPrep && sent > 0 && stillActive) {
                     const uint64_t nowPrepNs = steadyNowNs();
