@@ -1,8 +1,31 @@
 <resources>
+    <!--
+        API 29+ 的 AppBaseTheme。v29 這個版本會整個蓋掉 values-v21 的同名 style，
+        所以 v21 的 editorial 項目要各自補回來；透明系統列與 forceDarkAllowed=false
+        是 v29 自己原有的設定，維持不變（新裝置現在看到的就是透明系統列）。
+        不含 v21 的 statusBarColor／navigationBarColor（那是 vs_ink，補了會變樣）。
+    -->
     <style name="AppBaseTheme" parent="android:Theme.Material">
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <!-- Avoid some systems like MIUI which break the visibility of games title -->
         <item name="android:forceDarkAllowed">false</item>
+
+        <!-- Window background -->
+        <item name="android:windowBackground">@color/vs_ink</item>
+
+        <!-- Material colour slots -->
+        <item name="android:colorPrimary">@color/vs_ink2</item>
+        <item name="android:colorPrimaryDark">@color/vs_ink</item>
+        <item name="android:colorAccent">@color/vs_lime</item>
+        <item name="android:colorControlActivated">@color/vs_lime</item>
+        <item name="android:colorControlHighlight">#33D4FF3A</item>
+
+        <!-- Text -->
+        <item name="android:textColorPrimary">@color/vs_paper</item>
+        <item name="android:textColorSecondary">@color/vs_mute</item>
+
+        <!-- PreferenceCategory headers: same "§ NN · Section" lime rows as API 21+ -->
+        <item name="android:preferenceCategoryStyle">@style/VSPreferenceCategory</item>
     </style>
 </resources>
