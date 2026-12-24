@@ -4034,7 +4034,7 @@ namespace vr::orchestrator {
         if (const auto root = lvr::find_steam_root_from_env(); !root.empty()) {
           const auto logs_dir = root / "logs";
           // §VR-RELAUNCH-DIAG：上一場若還被 content_log 標成 App Running，先等它真正結束再送，避免 Steam 略過新的啟動
-          const auto prev = wait_for_previous_steam_run(logs_dir / "content_log.txt", appid, pre_running);
+          const auto prev = wait_for_previous_steam_run(logs_dir / "content_log.txt", appid, !lvr::find_game_processes(appid).empty());
           prev_running_at_launch = prev.was_running;
           if (prev.outcome == previous_run_outcome_e::stopped) {
             finish("stopped while waiting for the previous run");
