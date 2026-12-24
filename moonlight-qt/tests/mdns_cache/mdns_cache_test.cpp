@@ -253,6 +253,89 @@ int main(int argc, char** argv)
     }
 
     {
+        // 格式錯誤的封包：壓縮指標成環、長度超出封包、名稱過長都要拒絕，不能越界讀或卡住。
+        {
+            const QByteArray loop("\xc0\x00", 2);
+            QByteArray name;
+            quint16 offset = 0;
+            check(!parseName(loop, offset, name), "a self-referencing compression pointer is rejected");
+        }
+        {
+            const QByteArray backPointer("\x01" "a\xc0\x00", 4);
+            QByteArray name;
+            quint16 offset = 0;
+            check(!parseName(backPointer, offset, name), "a pointer back to the start of the name is rejected");
+        }
+        {
+            const QByteArray truncated("\x05" "abc", 4);
+            QByteArray name;
+            quint16 offset = 0;
+            check(!parseName(truncated, offset, name), "a label longer than the packet is rejected");
+        }
+        {
+            QByteArray overlong;
+            for (int i = 0; i < 5; ++i) {
+                overlong.append(char(63));
+                overlong.append(QByteArray(63, 'a'));
+            }
+            overlong.append('\0');
+            QByteArray name;
+            quint16 offset = 0;
+            check(!parseName(overlong, offset, name), "a name over 255 wire bytes is rejected");
+        }
+
+        auto append16 = [](QByteArray& p, quint16 v) {
+            p.append(char((v >> 8) & 0xff));
+            p.append(char(v & 0xff));
+        };
+        auto append32 = [](QByteArray& p, quint32 v) {
+            p.append(char((v >> 24) & 0xff));
+            p.append(char((v >> 16) & 0xff));
+            p.append(char((v >> 8) & 0xff));
+            p.append(char(v & 0xff));
+        };
+        auto header = [&](QByteArray& p, quint16 answers) {
+            append16(p, 0);
+            append16(p, 0x8400);
+            append16(p, 0);
+            append16(p, answers);
+            append16(p, 0);
+            append16(p, 0);
+        };
+        {
+            QByteArray packet;
+            header(packet, 1);
+            packet.append("\x01h\x00", 3);
+            append16(packet, A);
+            append16(packet, 1);
+            append32(packet, 60);
+            append16(packet, 8);
+            append32(packet, 0x0a000001);
+            Message message;
+            check(!fromPacket(packet, message), "record data longer than the packet is rejected");
+        }
+        {
+            QByteArray packet;
+            header(packet, 1);
+            packet.append("\x01t\x00", 3);
+            append16(packet, TXT);
+            append16(packet, 1);
+            append32(packet, 60);
+            append16(packet, 2);
+            packet.append("\x05" "ab", 3);
+            Message message;
+            check(!fromPacket(packet, message), "a TXT string longer than its rdata is rejected");
+        }
+        {
+            QByteArray packet;
+            header(packet, 65535);
+            packet.append("\x01h\x00", 3);
+            Message message;
+            check(!fromPacket(packet, message), "a truncated packet with a huge answer count is rejected");
+        }
+    }
+
+    {
         check(ResolverRetry::delayMs(0) == 1000 &&
               ResolverRetry::delayMs(1) == 2000 &&
               ResolverRetry::delayMs(2) == 4000 &&
