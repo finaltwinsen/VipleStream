@@ -223,7 +223,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `android-openssl` | prebuilt | 1.1.1q（2022-07-05） @29708a5 | And | blob-match 上游 moonlight-a… | 配對與 HTTPS／TLS，解析對方憑證 |
 | 0 | `boost` | system | Windows：MSYS2 1.90.0-3 | S-W S-L | MSYS2／Ubuntu 套件 | Boost.Asio 承載 Simple-Web-Server 與 RTSP 的網路 I/O，… |
 | 0 | `enet` | vendored | Sunshine：c7353c0 @78cc9b4 | S-W S-L C-W C-L And HS | blob-match | 控制連線的 ENet 協定解析，收未驗證的 UDP 封包 |
-| 0 | `headset-dav1d` | fetch | 1.5.4 @54706fc | HS | Flatpak manifest 以完整 comm… | 解碼 server 影像；影片模式也解碼網際網路上任意來源的 AV1 |
+| 0 | `headset-dav1d` | fetch | 1.5.5 @6c7bee6 | HS | Flatpak manifest 以完整 comm… | 解碼 server 影像；影片模式也解碼網際網路上任意來源的 AV1 |
 | 0 | `headset-ffmpeg` | fetch | n9.0.3＋fork 補丁 @76c070a | HS | Flatpak manifest 以完整 comm… | 影片模式（§VR-PLAYER）用 libavformat 直接開 yt-dlp 解出的網際網… |
 | 0 | `headset-kde-runtime` | system | runtime-version 6.11 | HS | Flathub runtime | QtWebEngine（Chromium）載入任意網站，且 manifest 設了 QTWEB… |
 | 0 | `headset-libplacebo` | fetch | v7.360.1＋libplacebo-no-map-imported-dmabuf-… | HS | Flatpak manifest 以完整 comm… | 處理解碼後的影像，影片模式的來源是網際網路上的任意影片 |
@@ -246,7 +246,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `win-server-miniupnpc` | system | 2.3.3-4 @bf4215a | S-W | MSYS2 套件 | 以 SYSTEM 解析區網上任何裝置回的 SSDP／UPnP XML |
 | 0 | `win-server-openssl` | system | 3.6.1-3 @c9a9e5b | S-W | MSYS2 套件 | 47984／47990 的 TLS 與配對憑證解析，以 SYSTEM 處理未驗證連線 |
 | 0 | `win-server-zlib` | system | 1.3.2-2 @da607da | S-W | MSYS2 套件 | curl 解壓外部 HTTP 回應（SYSTEM） |
-| 0 | `yt-dlp` | runtime | 2026.08.19 @3a08bea | HS | GitHub release＋SHA256；使用者… | 解析網際網路上任意網站的內容（影片模式） |
+| 0 | `yt-dlp` | runtime | 2026.12.12 @86991df | HS | GitHub release＋SHA256；使用者… | 解析網際網路上任意網站的內容（影片模式） |
 | 1 | `android-bouncycastle-pkix` | maven | 1.77 | And | Gradle 解析 | 產生與解析 X.509 |
 | 1 | `android-bouncycastle-prov` | maven | 1.77 | And | Gradle 解析 | 配對用的金鑰與憑證運算，解析 server 憑證 |
 | 1 | `android-jcodec` | maven | 0.2.5 | And | Gradle 解析 | 解析與改寫 server 影像的 SPS |
@@ -280,10 +280,10 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 2 | `android-shield-ext` | maven | 1.0.1 | And | Gradle 解析 | NVIDIA Shield 手把擴充（本機） |
 | 2 | `cuda-linux` | tool | 12.9.1（部分發行版 13.1.1） | build S-L | NVIDIA 官網 .run 下載，沒有 hash… | 編譯 NV12 轉換的 CUDA kernel；執行期靠系統驅動 |
 | 2 | `dxvk` | runtime | 3.1.1（實驗用） | S-W | 未定 | 放在遊戲 exe 旁，處理本機 D3D11 呼叫 |
-| 2 | `headset-openxr-loader` | fetch | release-1.1.63 @f2448a8 | HS | Flatpak manifest 以完整 comm… | 載入本機 OpenXR runtime |
-| 2 | `headset-sdl2-compat` | fetch | release-2.32.70 @a53b6ad | HS | Flatpak manifest 以完整 comm… | SDL2 API 轉 SDL3 |
+| 2 | `headset-openxr-loader` | fetch | release-1.1.65 @24a1f2b | HS | Flatpak manifest 以完整 comm… | 載入本機 OpenXR runtime |
+| 2 | `headset-sdl2-compat` | fetch | release-2.32.76 @64c6be8 | HS | Flatpak manifest 以完整 comm… | SDL2 API 轉 SDL3 |
 | 2 | `headset-sdl2-ttf` | fetch | SDL2 分支 a883e49 | HS | Flatpak manifest 以完整 comm… | 渲染本地字串 |
-| 2 | `headset-sdl3` | fetch | release-3.4.14 @147a8ee | HS | Flatpak manifest 以完整 comm… | 視窗與本機輸入 |
+| 2 | `headset-sdl3` | fetch | release-3.4.22 @4efb4a0 | HS | Flatpak manifest 以完整 comm… | 視窗與本機輸入 |
 | 2 | `linuxdeploy` | tool | continuous（沒有鎖版） | build C-L | 每次從 continuous release 下載… | 建置工具；但它的 AppImage runtime 會包進出貨的 AppImage |
 | 2 | `minhook` | system | 1.3.4 | S-W | MSYS2 套件 | 在 server 程序內掛 hook，不處理外部輸入 |
 | 2 | `ncnn-source` | fetch | 20250503 @305837f | C-L HS | release 原始碼 zip＋SHA256 | **2026-12-21 已移除**（§NO-RIFE） |

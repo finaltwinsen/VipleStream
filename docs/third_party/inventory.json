@@ -353,8 +353,8 @@
       "upstream": {
         "url": "https://code.videolan.org/videolan/dav1d"
       },
-      "version": "1.5.4",
-      "base_commit": "54706fc6bc0cdecab7e9593974a4039cc038fca7",
+      "version": "1.5.5",
+      "base_commit": "6c7bee685677fd997a431302be4fea8ea4017606",
       "match": {
         "status": "flatpak git source（完整 commit）"
       },
@@ -368,7 +368,7 @@
       "osv": {
         "queries": [
           {
-            "commit": "54706fc6bc0cdecab7e9593974a4039cc038fca7"
+            "commit": "6c7bee685677fd997a431302be4fea8ea4017606"
           }
         ]
       }
@@ -1276,8 +1276,8 @@
       "upstream": {
         "url": "https://github.com/yt-dlp/yt-dlp"
       },
-      "version": "2026.08.19",
-      "base_commit": "3a08beaf031ab68f966401ead017ac81fe8486cf",
+      "version": "2026.12.12",
+      "base_commit": "86991dfea6bcfd83eb25c29579026f60460aed13",
       "match": {
         "status": "release asset"
       },
@@ -2366,8 +2366,8 @@
       "upstream": {
         "url": "https://github.com/KhronosGroup/OpenXR-SDK"
       },
-      "version": "release-1.1.63",
-      "base_commit": "f2448a8797c85814aa892efc1ab8707900fbcc78",
+      "version": "release-1.1.65",
+      "base_commit": "24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8",
       "match": {
         "status": "flatpak git source（完整 commit）"
       },
@@ -2381,7 +2381,7 @@
       "osv": {
         "queries": [
           {
-            "commit": "f2448a8797c85814aa892efc1ab8707900fbcc78"
+            "commit": "24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8"
           }
         ]
       }
@@ -2396,8 +2396,8 @@
       "upstream": {
         "url": "https://github.com/libsdl-org/sdl2-compat"
       },
-      "version": "release-2.32.70",
-      "base_commit": "a53b6ad90ecd2d0ccfe01d5cfd2059793acf8c12",
+      "version": "release-2.32.76",
+      "base_commit": "64c6be886c50a7ff5ba309464902ba1f8b6ac8e8",
       "match": {
         "status": "flatpak git source（完整 commit）"
       },
@@ -2411,7 +2411,7 @@
       "osv": {
         "queries": [
           {
-            "commit": "a53b6ad90ecd2d0ccfe01d5cfd2059793acf8c12"
+            "commit": "64c6be886c50a7ff5ba309464902ba1f8b6ac8e8"
           }
         ]
       }
@@ -2456,8 +2456,8 @@
       "upstream": {
         "url": "https://github.com/libsdl-org/SDL"
       },
-      "version": "release-3.4.14",
-      "base_commit": "147a8ee32dbf9ac02f3794964490687b6bbda1bc",
+      "version": "release-3.4.22",
+      "base_commit": "4efb4a0d95e8187a77f2574d197e6843e483c5bf",
       "match": {
         "status": "flatpak git source（完整 commit）"
       },
@@ -2471,7 +2471,7 @@
       "osv": {
         "queries": [
           {
-            "commit": "147a8ee32dbf9ac02f3794964490687b6bbda1bc"
+            "commit": "4efb4a0d95e8187a77f2574d197e6843e483c5bf"
           }
         ]
       }

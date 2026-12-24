@@ -283,11 +283,11 @@ manifest：`moonlight-qt/scripts/steamframe/flatpak/io.github.finaltwinsen.Viple
 | 順序 | 模組 | pin | 備註 |
 |---|---|---|---|
 | 1 | （已移除） | §NO-RIFE（2026-12-21）：ncnn 模組已移除 |
-| 2 | SDL3 | `release-3.4.14`（`147a8ee3`） | 不開 IPO（qemu 省時） |
-| 3 | sdl2-compat | `release-2.32.70`（`a53b6ad9`） | app 只用 SDL2 API，和 Windows 同一套 |
+| 2 | SDL3 | `release-3.4.22`（`4efb4a0d`） | 不開 IPO（qemu 省時） |
+| 3 | sdl2-compat | `release-2.32.76`（`64c6be88`） | app 只用 SDL2 API，和 Windows 同一套 |
 | 4 | SDL2_ttf | SDL2 分支（`a883e490`） | runtime 只有 sdl3-ttf |
-| 5 | dav1d | `1.5.4`（`54706fc6`） | |
-| 6 | openxr-loader | OpenXR-SDK `release-1.1.63`（`f2448a87`） | 產 `openxr.pc`，只有 `CONFIG+=openxr` 的建置會用 |
+| 5 | dav1d | `1.5.5`（`6c7bee68`） | |
+| 6 | openxr-loader | OpenXR-SDK `release-1.1.65`（`24a1f2b9`） | 產 `openxr.pc`，只有 `CONFIG+=openxr` 的建置會用 |
 | 7 | ffmpeg | 官方 `n9.0.3`（`76c070aa`）＋cgutman fork 補丁 | Flathub 旗標去掉 `--enable-lto`，**另開 h264／hevc／av1 parser**（decode-bench 用 `av_parser_parse2`；`--disable-all` 會把 parser 全關）。v4l2m2m 靠 autodetect＋`--fatal-warnings` 保證編進去；v4l2-request 一併開；本地補丁另含 `ffmpeg-http-chunked-eof.patch`（修正 chunked 串流片尾誤回 EIO，§MEDIA-CHUNK-EOF） |
 | 8 | libplacebo | `v7.360.1`（`cee9b076`） | 選 B：API 360，和 Windows prebuilt 相同，不需要 Flathub 的 gamescope 補丁。和 FFmpeg 9 編不過就退回 A（`4d82c689`＋補丁） |
 | 9 | gamescope-wsi-x86_64／-aarch64 | 本地 JSON（`only-arches`） | implicit layer，`library_path` 指向 host 的 `.so`；aarch64 版 UNVERIFIED |

@@ -105,8 +105,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/libsdl-org/SDL.git
-        # tag: release-3.4.14
-        commit: '147a8ee32dbf9ac02f3794964490687b6bbda1bc'
+        # tag: release-3.4.22
+        commit: '4efb4a0d95e8187a77f2574d197e6843e483c5bf'
 
   - name: sdl2-compat
     buildsystem: cmake-ninja
@@ -116,8 +116,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/libsdl-org/sdl2-compat.git
-        # tag: release-2.32.70
-        commit: 'a53b6ad90ecd2d0ccfe01d5cfd2059793acf8c12'
+        # tag: release-2.32.76
+        commit: '64c6be886c50a7ff5ba309464902ba1f8b6ac8e8'
 
   # runtime 只有 sdl3-ttf，app.pro 要的是 SDL2_ttf。
   - name: SDL2_ttf
@@ -140,8 +140,8 @@ modules:
     sources:
       - type: git
         url: https://code.videolan.org/videolan/dav1d.git
-        # tag: 1.5.4
-        commit: '54706fc6bc0cdecab7e9593974a4039cc038fca7'
+        # tag: 1.5.5
+        commit: '6c7bee685677fd997a431302be4fea8ea4017606'
 
   # OpenXR loader：freedesktop 25.08 沒有。產出 openxr.pc，只有 CONFIG+=openxr 的建置會用。
   # BUILD_TESTS／BUILD_API_LAYERS 在 OpenXR-SDK（非 SDK-Source）裡不存在，只會有無害的
@@ -156,8 +156,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/KhronosGroup/OpenXR-SDK.git
-        # tag: release-1.1.63（annotated tag 97dcbd94 → commit f2448a87）
-        commit: 'f2448a8797c85814aa892efc1ab8707900fbcc78'
+        # tag: release-1.1.65
+        commit: '24a1f2b92d212501a2b1b8d30ffd53abf55fcfa8'
 
   # FFmpeg n9.0.3 加上 cgutman fork 的 V4L2 Request API（stateless）與 v4l2m2m DRM_PRIME 補丁。
   # 旗標＝Flathub 清單去掉 --enable-lto，再加三個 parser（理由見檔頭）。
@@ -288,8 +288,8 @@ modules:
       - install -Dm755 yt-dlp /app/share/viplestream/yt-dlp
     sources:
       - type: file
-        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp
-        sha256: 1fa6733c37ea6fb51c99ad8fe785e7b7e5f3246c9b980230329d4fb72ed8d4d6
+        url: https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp
+        sha256: 64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf
 
   # 舊版 flatpak-builder（Ubuntu 24.04 的 1.4.2）會把上面的 cmake 模組裝到 /app/lib64，SDK 的 pkg-config 與動態連結器
   # 只找 /app/lib，viplestream 的 qmake 就找不到 SDL2_ttf 等套件。這裡把 /app/lib64 的函式庫、.pc、cmake 設定連到
