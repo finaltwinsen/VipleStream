@@ -87,8 +87,9 @@ function openLink(url) {
     },
     onBinary: (b) => {
       if (b.byteLength < 1) return;
-      const type = new Uint8Array(b, 0, 1)[0];
-      if (type === 1) video.packet(b);
+      const u = new Uint8Array(b);
+      const type = u[0];
+      if (type === 1) video.packet(u);
       else if (type === 2 || type === 4) audio.packet(b);
     },
     onState: (s) => {

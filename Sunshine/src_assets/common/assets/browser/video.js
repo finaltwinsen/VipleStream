@@ -214,6 +214,9 @@ export class VideoPipe {
     this.size = 0;
     this.arrival = new Map();
     this.ack = null;
+    this.pkt = { key: false, frame: 0, ptsUs: 0, sendMs: 0, data: null };
+    this.chunkInit = { type: 'delta', timestamp: 0, data: null };
+    this.onTick = (t) => this.#tick(t);
     // 累計值，由 stats() 換成每秒
     this.count = { drawn: 0, decoded: 0, read: 0, dropped: 0, received: 0, behind: 0, empty: 0, blended: 0, lost: 0, gap: 0, unsure: 0, still: 0 };
     this.decodeMs = 0;
@@ -345,7 +348,9 @@ export class VideoPipe {
       if (n !== undefined) m.n = n;
       else delete m.n;
       this.vectors.feed(m);
-      this.ready.splice(i, 1, ...this.#entries(e.f, m, e.key, e.c, e.from, e.p !== undefined));
+      const add = [];
+      this.#entries(e.f, m, e.key, e.c, e.from, e.p !== undefined, add);
+      this.ready.splice(i, 1, ...add);
     } else if (this.used === null || ((key - this.used) | 0) > 0) this.#keep(key, m, n);
   }
 
@@ -359,10 +364,12 @@ export class VideoPipe {
   // ---- WSS ----
 
   packet(buf) {
-    const p = parseVideo(buf);
+    const p = parseVideo(buf, this.pkt);
     if (!p || !this.config) return;
     const now = performance.now();
-    this.ack = { frame: p.frame, at: p.sendMs };
+    if (!this.ack) this.ack = { frame: 0, at: 0 };
+    this.ack.frame = p.frame;
+    this.ack.at = p.sendMs;
     this.count.received++;
 
     // 切換期間兩條路會同時有影像；WebRTC 還在出畫面就以它為準，免得兩邊的畫面交錯跳動
@@ -430,8 +437,12 @@ export class VideoPipe {
     if (++this.sinceOut === STUCK_CHUNKS) this.stuckSince = now;
     if (this.arrival.size > 120) this.arrival.clear();
     this.arrival.set(p.ptsUs, now);
+    const chunk = this.chunkInit;
+    chunk.type = p.key ? 'key' : 'delta';
+    chunk.timestamp = p.ptsUs;
+    chunk.data = p.data;
     try {
-      dec.decode(new EncodedVideoChunk({ type: p.key ? 'key' : 'delta', timestamp: p.ptsUs, data: p.data }));
+      dec.decode(new EncodedVideoChunk(chunk));
     } catch (e) {
       this.#failed(dec, e);
     }
@@ -657,8 +668,10 @@ export class VideoPipe {
       else this.play.reset();
     }
     if (via !== p.via) this.play.reset();
-    this.content = { via, t, ms: p.ms + d };
-    return this.content.ms;
+    p.via = via;
+    p.t = t;
+    p.ms += d;
+    return p.ms;
   }
 
   /** 每張佔的記憶體不可以沒有上限，所以大的畫面能留的張數比較少 */
@@ -680,9 +693,17 @@ export class VideoPipe {
     // 沒有時間可看的（Safari 的 WebRTC）量不出晚到多少，只能照張數
     // 補幀時一張真的畫面會因為中間那張有沒有補，早或晚半張
     const keep = 1 + Math.max((SPARE - 1) * full, timed ? this.play.target + this.refresh + (this.blender ? full / 2 : 0) : LIMIT_MS);
-    const real = () => this.ready.filter((e) => !e.mid);
-    while (this.ready.length && ((timed ? c - this.ready[0].p : real().length * full) > keep || real().length >= room)) this.#skip();
-    if (real().filter((e) => !e.f.copy).length >= RAW) frame = this.#copy(frame);
+    // 每張都掃一次手上的清單：filter／closure 會在每張配置新的陣列
+    let reals = 0;
+    for (let i = 0; i < this.ready.length; i++) if (!this.ready[i].mid) reals++;
+    while (this.ready.length && ((timed ? c - this.ready[0].p : reals * full) > keep || reals >= room)) {
+      if (this.#skip()) reals--;
+    }
+    if (reals >= RAW) {
+      let uncopied = 0;
+      for (let i = 0; i < this.ready.length; i++) if (!this.ready[i].mid && !this.ready[i].f.copy) uncopied++;
+      if (uncopied >= RAW) frame = this.#copy(frame);
+    }
     let m = null;
     if (this.blender) {
       m = this.motions.get(key) || null;
@@ -694,7 +715,7 @@ export class VideoPipe {
         this.cb.onBlendOff('data');
       }
     }
-    this.ready.push(...this.#entries(frame, m, key, c, now, timed));
+    this.#entries(frame, m, key, c, now, timed, this.ready);
     if (!this.first) {
       this.first = true;
       this.cb.onFirst(via);
@@ -702,20 +723,24 @@ export class VideoPipe {
     this.#schedule();
   }
 
-  /** 這一張要排進去的：能補的話前面多一張中間的。p＝照內容該在什麼時候顯示，真的那張排在中間那張後面半張 */
-  #entries(f, m, key, c, from, timed) {
+  /**
+   * 這一張要排進去的：能補的話前面多一張中間的。p＝照內容該在什麼時候顯示，真的那張排在中間那張後面半張。
+   * out＝要放進去的地方（平常直接放進 this.ready，不另外配一個陣列）
+   */
+  #entries(f, m, key, c, from, timed, out) {
     const half = this.full / 2;
-    const at = (d) => (timed ? c + d : undefined);
+    const at = timed ? c : undefined;
     // 沒補的原因分開記：主機沒把握、畫面沒動；向量沒到的畫的時候才知道
     if (m && (m.reset || m.unsure || m.off)) this.count.unsure++;
     else if (m && !m.field) this.count.still++;
     else if (m) {
-      return [
-        { f, m, key, mid: true, c: c - half, from, p: at(0) },
-        { f, m, key, mid: false, c, from: from + half, p: at(half) },
-      ];
+      out.push(
+        { f, m, key, mid: true, c: c - half, from, p: at },
+        { f, m, key, mid: false, c, from: from + half, p: timed ? c + half : undefined },
+      );
+      return;
     }
-    return [{ f, m, key, mid: false, c, from, p: at(0) }];
+    out.push({ f, m, key, mid: false, c, from, p: at });
   }
 
   /** 複製到自己的畫布，原本的馬上還給解碼器。做不到就照舊拿著 */
@@ -742,19 +767,20 @@ export class VideoPipe {
 
   #skip() {
     const e = this.ready.shift();
-    if (e.mid) return;
+    if (e.mid) return false;
     e.f.close();
     this.count.dropped++;
     // 到了卻來不及畫。螢幕更新得夠快時，擠在一起是因為線路一次送來一批，不算裝置太慢
     if (this.refresh > 1.1 * this.full) this.count.behind++;
+    return true;
   }
 
   #schedule() {
     if (this.drawPending) return;
     this.drawPending = true;
     // 對齊螢幕更新才畫：照到達時間畫會讓間隔在一格與兩格之間跳，看起來就是頓
-    if (self.requestAnimationFrame) self.requestAnimationFrame((t) => this.#tick(t));
-    else setTimeout(() => this.#tick(), 0);
+    if (self.requestAnimationFrame) self.requestAnimationFrame(this.onTick);
+    else setTimeout(this.onTick, 0);
   }
 
   /** 影像每張隔多久 */

@@ -108,16 +108,17 @@ export const VIDEO_HEADER = 16;
 export const AUDIO_HEADER = 8;
 export const MOTION_HEADER = 12;
 
-export function parseVideo(buf) {
-  if (buf.byteLength <= VIDEO_HEADER) return null;
-  const v = new DataView(buf);
-  return {
-    key: (v.getUint8(1) & 1) !== 0,
-    frame: v.getUint32(4, true),
-    ptsUs: v.getUint32(8, true),
-    sendMs: v.getUint32(12, true),
-    data: new Uint8Array(buf, VIDEO_HEADER),
-  };
+export function parseVideo(buf, out) {
+  // 可以傳 ArrayBuffer 或已經建好的 Uint8Array。重用呼叫端的物件，不在每張配置新的結果物件與 DataView
+  const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (u.length <= VIDEO_HEADER) return null;
+  const p = out || {};
+  p.key = (u[1] & 1) !== 0;
+  p.frame = (u[4] | (u[5] << 8) | (u[6] << 16) | (u[7] << 24)) >>> 0;
+  p.ptsUs = (u[8] | (u[9] << 8) | (u[10] << 16) | (u[11] << 24)) >>> 0;
+  p.sendMs = (u[12] | (u[13] << 8) | (u[14] << 16) | (u[15] << 24)) >>> 0;
+  p.data = u.subarray(VIDEO_HEADER);
+  return p;
 }
 
 /** WebRTC 時另外送來的動態向量；data 是主機附在影像尾端的那一段，原樣 */

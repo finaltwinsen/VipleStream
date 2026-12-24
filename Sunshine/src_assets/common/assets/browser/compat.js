@@ -1086,10 +1086,10 @@
     if (c && (c.w !== m.w || c.h !== m.h || c.codec !== m.codec)) this.waitKey = true;
     this.renew = !c || c.w !== m.w || c.h !== m.h || c.codec !== m.codec;
   };
-  Player.prototype.packet = function (buf) {
+  Player.prototype.packet = function (buf, view) {
     this.recv++;
-    if (buf.byteLength <= 16 || !this.config) return;
-    var u = new Uint8Array(buf);
+    var u = view || new Uint8Array(buf);
+    if (u.length <= 16 || !this.config) return;
     var key = (u[1] & 1) !== 0;
     var frame = (u[4] | (u[5] << 8) | (u[6] << 16) | (u[7] << 24)) >>> 0;
     var pts = (u[8] | (u[9] << 8) | (u[10] << 16) | (u[11] << 24)) >>> 0;
@@ -2895,10 +2895,11 @@
         if (s !== ws) return;
         lastRx = now();
         if (typeof e.data === 'string') { message(JSON.parse(e.data)); return; }
-        var type = e.data.byteLength ? new Uint8Array(e.data, 0, 1)[0] : 0;
+        var u = new Uint8Array(e.data);
+        var type = u.length ? u[0] : 0;
         if (type === 1) {
           if (canMse && !keyAt) keyAt = now();
-          if (via === 'ws') player.packet(e.data);
+          if (via === 'ws') player.packet(e.data, u);
         }
         else if (type === 4) sound.packet(e.data);
       };
