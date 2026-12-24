@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# §NO-RIFE（2026-12-21）：把 VkFrucRenderer 的 11 支 GLSL compute shader
+# §NO-RIFE（2026-12-21）：把 VkFrucRenderer 的 GLSL compute shader
 # 預先編譯並驗證為 SPIR-V，匯整寫入 ffmpeg-renderers/vkfruc_shaders_spv.h。
 # 修改本目錄任一 .comp 後執行此腳本重產 header。
 set -euo pipefail
@@ -26,7 +26,6 @@ ITEMS=(
     "mv_uncertainty_flag.comp:kVkFrucMvUncertaintyFlagSpv"
     "motion_est_fine4x4.comp:kVkFrucMotionEstFine4x4Spv"
     "warp.comp:kVkFrucWarpSpv"
-    "nvof_convert.comp:kVkFrucNvOfConvertSpv"
     "srv_warp.comp:kVkFrucSrvWarpSpv"
 )
 

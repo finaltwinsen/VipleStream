@@ -76,7 +76,7 @@ win32 {
         INCLUDEPATH += $$PWD/../libs/windows/include/arm64 $$PWD/../libs/windows/include/arm64/SDL2
     }
 
-    INCLUDEPATH += $$PWD/../libs/windows/include $$PWD/../libs/windows/nvofa/include
+    INCLUDEPATH += $$PWD/../libs/windows/include
     # §HID-PROBE：backend/hidprobe.cpp 用 HidD_*（hid.lib）與 CM_Get_Device_Interface_ListW（cfgmgr32.lib）；
     # 兩者都是 Windows SDK 內建 import lib，runtime 的 hid.dll / cfgmgr32.dll 是系統元件，打包清單不用動。
     LIBS += ws2_32.lib winmm.lib dxva2.lib ole32.lib gdi32.lib user32.lib d3d9.lib dwmapi.lib dbghelp.lib hid.lib cfgmgr32.lib shell32.lib
@@ -653,17 +653,6 @@ libplacebo {
             streaming/video/ffmpeg-renderers/stb_image_write.h
     }
 
-    # VipleStream §K.X — vkfruc.cpp #include "nvOpticalFlowVulkan.h" needs
-    # the NVIDIA Optical Flow SDK header on the include path.  win32 block
-    # already adds it (line 66), but the libplacebo path also gets compiled
-    # on Linux (WSL/native) so add it here for unix builds too.  Header is
-    # portable typedef-only (no Win32-specific definitions inside; the
-    # only #ifdef _WIN32 in nvOpticalFlowCommon.h is calling-convention
-    # NVOFAPI = __stdcall vs empty).  Runtime LoadLibraryA is already
-    # gated by Q_OS_WIN32 in vkfruc.cpp::loadNvOfApi (line 1081); Linux
-    # path returns false with "not yet wired" warning, env var defaults
-    # off so users won't notice.  See memory `reference_linux_build_pipeline.md`.
-    unix:!macx:!android: INCLUDEPATH += $$PWD/../libs/windows/nvofa/include
 }
 config_EGL {
     message(EGL renderer selected)

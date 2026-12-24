@@ -54,11 +54,6 @@ std::atomic<double> g_VkFrucChainMs{0.0};
 #include <mutex>
 #include <vector>
 
-// §B-NVOF Phase 3 — NVIDIA Optical Flow SDK 5.0.7 Vulkan interface.
-// Header lives in libs/windows/nvofa/include/. Loaded from system
-// nvofapi64.dll at runtime via LoadLibrary; no static link required.
-#include "nvOpticalFlowVulkan.h"
-
 // §B-DUMP 2026-05-07 — stb_image_write (v1.15, public domain) for BMP
 // diagnostic frame dump output.
 // IMPLEMENTATION defined here to inline the impl into vkfruc.cpp's TU.
@@ -134,23 +129,6 @@ extern "C" {
 // our path goes through the wrapped function pointer.
 static std::recursive_mutex s_VkFrucQueueLock;
 
-// §B-NVOF / §B2 UI 整合 2026-05-07 — env var 跟 settings 的 OR 合併查詢.
-// env var 優先 (dev escape hatch / regression bisect)，沒設 env var 才看
-// StreamingPreferences (使用者在 Settings UI 勾的). RS_D3D11 path 完全
-// ignore — 兩個 helper 只在 VkFrucRenderer 內部呼叫.
-static bool vkfrucWantNvOfFromUserOrEnv()
-{
-    // §J.3.e.2.i.44 (v1.4.108) — 顯式設 env var 一律 override prefs (dev
-    // escape hatch). 未設才看 prefs (使用者 Settings checkbox).
-    // Mirror v1.4.84 VIPLE_VKFRUC_DYNAMIC_TIER 用 qEnvironmentVariableIsSet
-    // 的 pattern. 之前用 IntValue() != 0 沒辦法區分「未設」跟「設為 0」,
-    // =0 silently no-op (對 prefs ON 的使用者沒生效).
-    if (qEnvironmentVariableIsSet("VIPLE_VKFRUC_NV_OF")) {
-        return qEnvironmentVariableIntValue("VIPLE_VKFRUC_NV_OF") != 0;
-    }
-    auto* prefs = StreamingPreferences::get();
-    return prefs && prefs->vkfrucEnableNvOf;
-}
 // §NO-RIFE（2026-12-21）：已移除 RIFE／NCNN 相關設定查詢與 ncnn ref count。
 
 VkFrucRenderer::VkFrucRenderer(int pass, CompositeMode compositeMode, bool swUpload)
@@ -368,7 +346,7 @@ VkFrucRenderer::~VkFrucRenderer()
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC] §J.3.e.2.i.2 dtor");
     // §REVIEW-1215 R067：不修——teardownCompositeVAAPI() 在 wait idle 之前就銷毀匯入的影像（最後一幀的 GPU 工作可能還在讀）。
-    // 在這裡先停 NVOF worker 再等 GPU 閒置會改變結束時的順序，這條路徑有退出卡住的前科（v1.4.112），沒有在 Linux 實機驗過不動。
+    // 先等 GPU 閒置會改變結束時的順序，這條路徑有退出卡住的前科（v1.4.112），沒有在 Linux 實機驗過不動。
     // §B Phase B 重啟 — tear down composite resources BEFORE the main
     // teardown() so the bridge can drop its imported VkImages while the
     // VkDevice is still alive (teardown destroys the VkDevice).
@@ -659,13 +637,6 @@ const char* VkFrucRenderer::getFRUCBackendName() const
     if (m_SrvAssistActive) {
         return m_SrvExtrap ? "Server-assisted (extrapolate)" : "Server-assisted (interpolate)";
     }
-    // §FRUC-XPLAT 2026-06-17 — report the ACTUAL interpolation method, not the
-    // generic renderer name. Derive from the current tier (T2 = NVOF, T1/T0 = block-match)
-    // + the runtime ready flags.
-    const auto cfg = tierConfig((VkFrucTier)m_CurrentTier.load(std::memory_order_relaxed));
-    if (cfg.useNvOf && m_NvOfReady.load(std::memory_order_relaxed)) {
-        return "VkFruc-NVOF(HW flow)";
-    }
     return "VkFruc-block-match";
 }
 
@@ -716,8 +687,7 @@ void VkFrucRenderer::teardown()
     // §J.3.e.2.i.3.e — drain GPU first.  Pending submits may still hold
     // image views / descriptor sets / cmd buffers; if we destroy them
     // mid-flight the driver will explode (or silently corrupt).
-    // §REVIEW-1215 R067：不修——NVOF worker 要到 destroyOpticalFlowSession() 才停，wait idle 之後它還可能再送一筆工作。
-    // 提前停會改變結束時的順序（見解構子的說明），沒有實機驗過不動。
+    // §REVIEW-1215 R067：不修——wait idle 之前會先銷毀其他物件，結束順序沒有在 Linux 實機驗過不動。
     if (m_Device != VK_NULL_HANDLE && m_pfnGetInstanceProcAddr) {
         auto pfnGetDevPa = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
             m_Instance, "vkGetDeviceProcAddr");
@@ -746,12 +716,10 @@ void VkFrucRenderer::teardown()
     destroyOverlayResources();      // §J.3.e.2.i overlay
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroyInterpGraphicsPipeline (t+%lldms)", (long long)tdMs());
     destroyInterpGraphicsPipeline(); // §J.3.e.2.i.4.2
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroyFrucComputeResources (含 destroyOpticalFlowSession) (t+%lldms)", (long long)tdMs());
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroyFrucComputeResources (t+%lldms)", (long long)tdMs());
     destroyFrucComputeResources(); // §J.3.e.2.i.4
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroySwUploadResources (t+%lldms)", (long long)tdMs());
     destroySwUploadResources();   // §J.3.e.2.i.3.e-SW
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] unloadNvOfApi (t+%lldms)", (long long)tdMs());
-    unloadNvOfApi();              // §B-NVOF Phase 3 — release nvofapi64.dll handle
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroyDescriptorPool (t+%lldms)", (long long)tdMs());
     destroyDescriptorPool();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-VKFRUC-TEARDOWN] destroyInFlightRing (t+%lldms)", (long long)tdMs());
@@ -1137,42 +1105,6 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
             break;
         }
     }
-    // §STARTUP-PERF: OF + async-compute probes only needed when FRUC is active.
-    // When frucMode=false these queues are never used — skip the probe to save
-    // ~100ms per VkFrucRenderer init (OF DLL load + compute queue alloc).
-    constexpr VkQueueFlagBits OPTICAL_FLOW_BIT = (VkQueueFlagBits)0x00000100;
-    uint32_t opticalFlowQF = UINT32_MAX;
-    uint32_t opticalFlowQueueCount = 0;
-    m_ComputeQueueFamily = UINT32_MAX;
-
-    if ((m_FrucMode || m_DualMode) && !m_SrvAssistRequested) {
-        for (uint32_t qf = 0; qf < qfCount; qf++) {
-            if (qfs[qf].queueFlags & OPTICAL_FLOW_BIT) {
-                opticalFlowQF = qf;
-                opticalFlowQueueCount = qfs[qf].queueCount;
-                break;
-            }
-        }
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] §B2-followup queue probe: optical flow QF=%s%u count=%u",
-                    opticalFlowQF == UINT32_MAX ? "(none) " : "",
-                    opticalFlowQF == UINT32_MAX ? 0 : opticalFlowQF,
-                    opticalFlowQueueCount);
-
-        for (uint32_t qf = 0; qf < qfCount; qf++) {
-            const auto flags = qfs[qf].queueFlags;
-            if ((flags & VK_QUEUE_COMPUTE_BIT) && !(flags & VK_QUEUE_GRAPHICS_BIT)) {
-                m_ComputeQueueFamily = qf;
-                break;
-            }
-        }
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2A async-compute QF probe: %s%u%s",
-                    m_ComputeQueueFamily == UINT32_MAX ? "(none — fallback to graphics QF=" : "QF=",
-                    m_ComputeQueueFamily == UINT32_MAX ? m_QueueFamily : m_ComputeQueueFamily,
-                    m_ComputeQueueFamily == UINT32_MAX ? ")" : " (dedicated COMPUTE_BIT, no GRAPHICS_BIT)");
-    }
-
     // §J.3.e.2.i.11 (v1.4.66) — cross-hardware FRUC auto-tier 偵測 (heuristic).
     // 啟動時根據 GPU 強度自動選 path + inferDim，避免使用者手動 tune setting。
     // v1.4.66 只做 deviceName / deviceType / limits 的 heuristic 粗判，存到
@@ -1268,10 +1200,6 @@ bool VkFrucRenderer::pickPhysicalDeviceAndQueue()
                 VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME,
                 VK_KHR_VIDEO_DECODE_H265_EXTENSION_NAME,
                 VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME,
-                // §B2 follow-up 2026-05-06 — NVIDIA hardware optical flow
-                // (Ampere+).  Used to replace block-matching ME (Stage 1 in
-                // FRUC compute chain) with HW OF for higher-quality MV.
-                "VK_NV_optical_flow",
             };
             for (const char* e : probeExts) {
                 bool found = false;
@@ -1408,61 +1336,6 @@ bool VkFrucRenderer::createLogicalDevice()
         qci.pQueuePriorities = &queuePriority;
         qcis.push_back(qci);
     }
-    // §J.3.e.2.i.10 Phase 2A — request dedicated compute queue when probe at
-    // pickPhysicalDeviceAndQueue() found one.  Skip when missing (fallback to
-    // graphics queue) or coincidentally same as graphics/decode QF.
-    if (m_ComputeQueueFamily != UINT32_MAX
-        && m_ComputeQueueFamily != m_QueueFamily
-        && m_ComputeQueueFamily != m_DecodeQueueFamily) {
-        VkDeviceQueueCreateInfo qci = {};
-        qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-        qci.queueFamilyIndex = m_ComputeQueueFamily;
-        qci.queueCount = 1;
-        qci.pQueuePriorities = &queuePriority;
-        qcis.push_back(qci);
-    }
-    // §B2 follow-up 2026-05-06 — Optical Flow queue create info (only when
-    // VIPLE_VKFRUC_NV_OF=1 + driver advertises the queue family).  Saved at
-    // m_OpticalFlowQueueFamily so subsequent OF session creation + cmd buf
-    // submission knows which queue to use.  Stored in member here, fetched
-    // queue handle below after vkCreateDevice.
-    // §STARTUP-PERF: OF extension only useful when FRUC is active
-    bool wantNvOfQ = (m_FrucMode || m_DualMode) && vkfrucWantNvOfFromUserOrEnv();
-    m_OpticalFlowQueueFamily = UINT32_MAX;
-    if (wantNvOfQ) {
-        // Re-query queue family properties locally (qfs vector lives in
-        // pickPhysicalDevice's scope, not visible here).
-        auto pfnGetQFP_OF = (PFN_vkGetPhysicalDeviceQueueFamilyProperties)m_pfnGetInstanceProcAddr(
-            m_Instance, "vkGetPhysicalDeviceQueueFamilyProperties");
-        if (pfnGetQFP_OF) {
-            uint32_t qfCountOf = 0;
-            pfnGetQFP_OF(m_PhysicalDevice, &qfCountOf, nullptr);
-            std::vector<VkQueueFamilyProperties> qfsOf(qfCountOf);
-            pfnGetQFP_OF(m_PhysicalDevice, &qfCountOf, qfsOf.data());
-            constexpr VkQueueFlagBits kOFBit = (VkQueueFlagBits)0x00000100;
-            for (uint32_t qf = 0; qf < qfCountOf; qf++) {
-                if (qfsOf[qf].queueFlags & kOFBit) {
-                    m_OpticalFlowQueueFamily = qf;
-                    break;
-                }
-            }
-        }
-        // §REVIEW-1215 R067：不修——下面沒有排除「OF family 剛好就是上面選到的 compute family」，那種組合會對同一個 family
-        // 放兩筆 VkDeviceQueueCreateInfo（vkCreateDevice 不允許）。NVOF 只有 NVIDIA 有，它的 optical flow family 沒有
-        // COMPUTE 位元，不會被 compute 探測選中，所以目前不會發生；要確認看啟動 log 列出的各 queue family 旗標。
-        // 加排除條件會讓那種組合改成兩條執行緒共用一個 queue，屬於 queue family 選法的改動，沒有那種硬體可驗。
-        if (m_OpticalFlowQueueFamily != UINT32_MAX
-            && m_OpticalFlowQueueFamily != m_QueueFamily
-            && m_OpticalFlowQueueFamily != m_DecodeQueueFamily) {
-            VkDeviceQueueCreateInfo qci = {};
-            qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
-            qci.queueFamilyIndex = m_OpticalFlowQueueFamily;
-            qci.queueCount = 1;
-            qci.pQueuePriorities = &queuePriority;
-            qcis.push_back(qci);
-        }
-    }
-
     // §J.3.e.2.i.7 HW path：mirror libplacebo's k_OptionalDeviceExtensions
     // (plvk.cpp:38-69) — FFmpeg hwcontext_vulkan 期待這些 ext 已 enable
     // 才能正確 build PFN dispatch table; v1.3.123-136 crash 的最可能 root
@@ -1511,15 +1384,6 @@ bool VkFrucRenderer::createLogicalDevice()
         wantedDevExts.push_back(VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME);
         wantedDevExts.push_back(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
     }
-    // §B2 follow-up 2026-05-06 — VK_NV_optical_flow opt-in via env var.
-    // Used to replace block-matching ME with HW optical flow on NV Ampere+.
-    // Probe loop above already logged whether it's available — only enable
-    // when env var set so default builds stay extension-minimal.
-    bool wantNvOf = vkfrucWantNvOfFromUserOrEnv();
-    if (wantNvOf) {
-        wantedDevExts.push_back(VK_NV_OPTICAL_FLOW_EXTENSION_NAME);
-    }
-
     // Query device extensions supported on this physical device, filter
     // wantedDevExts ∩ available.
     auto pfnEnumDevExts2 = (PFN_vkEnumerateDeviceExtensionProperties)m_pfnGetInstanceProcAddr(
@@ -1559,21 +1423,9 @@ bool VkFrucRenderer::createLogicalDevice()
     m_Sync2Feat = {};
     m_Sync2Feat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
 
-    // §B-NVOF Phase 3c — VkPhysicalDeviceOpticalFlowFeaturesNV chain entry.
-    // Linked into pNext only if user opted into VIPLE_VKFRUC_NV_OF=1 AND
-    // device has OF queue family.  Otherwise skipped (extension not even
-    // enabled, struct sType would be invalid).
-    void* nextChain = (void*)&m_Sync2Feat;
-    if (m_OpticalFlowQueueFamily != UINT32_MAX) {
-        m_OfFeat = {};
-        m_OfFeat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPTICAL_FLOW_FEATURES_NV;
-        m_OfFeat.pNext = nextChain;
-        nextChain = (void*)&m_OfFeat;
-    }
-
     m_TimelineFeat = {};
     m_TimelineFeat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
-    m_TimelineFeat.pNext = nextChain;
+    m_TimelineFeat.pNext = &m_Sync2Feat;
 
     m_YcbcrFeat = {};
     m_YcbcrFeat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES;
@@ -1657,680 +1509,11 @@ bool VkFrucRenderer::createLogicalDevice()
     m_FrameFns.CmdCopyBufferToImage  = (PFN_vkCmdCopyBufferToImage)pfnGetDeviceProcAddr(m_Device, "vkCmdCopyBufferToImage");
     m_FrameFns.CmdCopyImageToBuffer  = (PFN_vkCmdCopyImageToBuffer)pfnGetDeviceProcAddr(m_Device, "vkCmdCopyImageToBuffer");
     pfnGetDeviceQueue(m_Device, m_QueueFamily, 0, &m_GraphicsQueue);
-    // §B2 follow-up 2026-05-06 — fetch OF queue handle if extension enabled.
-    if (m_OpticalFlowQueueFamily != UINT32_MAX) {
-        pfnGetDeviceQueue(m_Device, m_OpticalFlowQueueFamily, 0, &m_OpticalFlowQueue);
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] OF queue fetched (QF=%u handle=%p)",
-                    m_OpticalFlowQueueFamily, (void*)m_OpticalFlowQueue);
-        // §B-NVOF Phase 3 — load nvofapi64.dll + entry function list.
-        // Failure non-fatal: vkfruc falls back to block-matching ME path.
-        loadNvOfApi();
-    }
-    // §J.3.e.2.i.10 Phase 2A — fetch dedicated compute queue handle when
-    // available + distinct from graphics/decode QFs.  m_ComputeQueue stays
-    // VK_NULL_HANDLE otherwise; Phase 2B+ check that handle for fallback.
-    if (m_ComputeQueueFamily != UINT32_MAX
-        && m_ComputeQueueFamily != m_QueueFamily
-        && m_ComputeQueueFamily != m_DecodeQueueFamily) {
-        pfnGetDeviceQueue(m_Device, m_ComputeQueueFamily, 0, &m_ComputeQueue);
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC] §J.3.e.2.i.10 Phase 2A async-compute queue fetched (QF=%u handle=%p)",
-                    m_ComputeQueueFamily, (void*)m_ComputeQueue);
-    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC] §J.3.e.2.i.2 VkDevice created (%s, QF=%u, queue=%p)",
                 "KHR_swapchain + KHR_sampler_ycbcr_conversion",
                 m_QueueFamily, (void*)m_GraphicsQueue);
     return true;
-}
-
-// §B-NVOF Phase 3b 2026-05-06 — load nvofapi64.dll + populate funcList.
-// nvofapi64.dll is shipped by NVIDIA driver in C:\Windows\System32 (Linux:
-// libnvidia-opticalflow.so.1). Returns true if all PFN slots populated.
-// Non-fatal failure: caller falls back to block-matching ME path.
-bool VkFrucRenderer::loadNvOfApi()
-{
-#ifdef Q_OS_WIN32
-    // §REVIEW-1215 R067：不修——沒帶路徑的 LoadLibraryA 會先找程式目錄。這個 DLL 隨 NVIDIA 驅動裝在系統目錄、不隨程式出貨；
-    // 能寫程式目錄的人本來就能換掉 exe 與其他 DLL，限定只搜系統目錄沒有多擋到什麼，卻可能讓驅動把它（或它的相依 DLL）
-    // 放在別處的機器載不到、NVOF 無聲失效。要改得在幾版 NVIDIA 驅動上確認 NVOF 仍啟用。
-    HMODULE hMod = LoadLibraryA("nvofapi64.dll");
-    if (!hMod) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] LoadLibraryA(nvofapi64.dll) failed err=%lu — "
-                    "falling back to block-matching ME",
-                    GetLastError());
-        return false;
-    }
-    typedef NV_OF_STATUS (NVOFAPI* PFNCreateInstanceVk)(uint32_t, NV_OF_VK_API_FUNCTION_LIST*);
-    auto pfnCreate = (PFNCreateInstanceVk)GetProcAddress(hMod, "NvOFAPICreateInstanceVk");
-    if (!pfnCreate) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] GetProcAddress(NvOFAPICreateInstanceVk) returned NULL");
-        FreeLibrary(hMod);
-        return false;
-    }
-    auto* funcList = new NV_OF_VK_API_FUNCTION_LIST{};
-    NV_OF_STATUS st = pfnCreate(NV_OF_API_VERSION, funcList);
-    if (st != NV_OF_SUCCESS) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] NvOFAPICreateInstanceVk(apiVer=0x%x) failed status=%d",
-                    (unsigned)NV_OF_API_VERSION, (int)st);
-        delete funcList;
-        FreeLibrary(hMod);
-        return false;
-    }
-    m_NvOfApiModule = (void*)hMod;
-    m_NvOfFuncList  = (void*)funcList;
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-NVOF] loaded nvofapi64.dll OK — funcList populated "
-                "(create=%p init=%p register=%p execute=%p destroy=%p)",
-                (void*)funcList->nvCreateOpticalFlowVk,
-                (void*)funcList->nvOFInit,
-                (void*)funcList->nvOFRegisterResourceVk,
-                (void*)funcList->nvOFExecuteVk,
-                (void*)funcList->nvOFDestroy);
-    return true;
-#else
-    // Linux: dlopen("libnvidia-opticalflow.so.1") path; deferred until §B-NVOF
-    // ships on Linux (nvofapi.so distribution differs across NV driver flavours).
-    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-NVOF] Linux nvofapi loading not yet wired");
-    return false;
-#endif
-}
-
-void VkFrucRenderer::unloadNvOfApi()
-{
-    if (m_NvOfFuncList) {
-        delete (NV_OF_VK_API_FUNCTION_LIST*)m_NvOfFuncList;
-        m_NvOfFuncList = nullptr;
-    }
-#ifdef Q_OS_WIN32
-    if (m_NvOfApiModule) {
-        FreeLibrary((HMODULE)m_NvOfApiModule);
-        m_NvOfApiModule = nullptr;
-    }
-#endif
-}
-
-// §B-NVOF Phase 3c 2026-05-06 — create OF session: nvCreateOpticalFlowVk +
-// nvOFInit + alloc NV12 prev/curr input images + R16G16_S10_5_NV flow output
-// image + nvOFRegisterResourceVk × 3.  Failure non-fatal: caller falls back.
-//
-// Image format choices follow SDK NvOFUtilsVulkan::NvOFBufferFormatToVkFormat:
-//   NV_OF_BUFFER_FORMAT_NV12     → VK_FORMAT_G8_B8R8_2PLANE_420_UNORM
-//   NV_OF_BUFFER_FORMAT_SHORT2   → VK_FORMAT_R16G16_S10_5_NV (Q10.5 fixed)
-//
-// Output grid 4 chosen per NV_OF_OUTPUT_VECTOR_GRID_SIZE_4 (4×4 px per MV).
-// At 1080p → flow image 480×270 = 129 600 vectors × 4 B = 518 KB.
-bool VkFrucRenderer::createOpticalFlowSession(uint32_t width, uint32_t height)
-{
-    if (!m_NvOfFuncList) return false;
-    if (m_NvOfReady) return true;
-
-    auto* funcList = (NV_OF_VK_API_FUNCTION_LIST*)m_NvOfFuncList;
-    NvOFHandle hOf = nullptr;
-    NV_OF_STATUS st = funcList->nvCreateOpticalFlowVk(m_Instance, m_PhysicalDevice, m_Device, &hOf);
-    if (st != NV_OF_SUCCESS || !hOf) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] nvCreateOpticalFlowVk failed status=%d", (int)st);
-        return false;
-    }
-    m_NvOfHandle = (void*)hOf;
-    m_NvOfWidth  = width;
-    m_NvOfHeight = height;
-
-    // §B-NVOF Phase 7C 2026-05-06 — VIPLE_VKFRUC_NV_OF_PERF env var
-    // (slow|medium|fast) maps to NV_OF_PERF_LEVEL.  SLOW=5 = best quality,
-    // MEDIUM=10 = default balance, FAST=20 = lowest GPU cost.
-    QByteArray perfEnv = qgetenv("VIPLE_VKFRUC_NV_OF_PERF");
-    NV_OF_PERF_LEVEL perfLevel = NV_OF_PERF_LEVEL_MEDIUM;
-    const char* perfLabel = "MEDIUM";
-    if (perfEnv == "slow" || perfEnv == "SLOW") {
-        perfLevel = NV_OF_PERF_LEVEL_SLOW;
-        perfLabel = "SLOW";
-    } else if (perfEnv == "fast" || perfEnv == "FAST") {
-        perfLevel = NV_OF_PERF_LEVEL_FAST;
-        perfLabel = "FAST";
-    }
-    // §B-NVOF Phase 7D 2026-05-06 — VIPLE_VKFRUC_NV_OF_GRID env var (1|2|4).
-    // Smaller grid = more flow vectors per frame = higher precision but
-    // more compute/bandwidth.  grid=4 default; grid=1 max precision (8x
-    // staging buffer at 1080p, 8x8 average per mv cell in converter).
-    QByteArray gridEnv = qgetenv("VIPLE_VKFRUC_NV_OF_GRID");
-    // Default grid=2 from §B-NVOF Phase 7CD benchmark (best precision /
-    // smoothing trade-off; beats both grid=1 and grid=4 on testufo).
-    NV_OF_OUTPUT_VECTOR_GRID_SIZE outGridSize = NV_OF_OUTPUT_VECTOR_GRID_SIZE_2;
-    m_NvOfGridSize = 2;
-    if (gridEnv == "1") {
-        outGridSize = NV_OF_OUTPUT_VECTOR_GRID_SIZE_1;
-        m_NvOfGridSize = 1;
-    } else if (gridEnv == "4") {
-        outGridSize = NV_OF_OUTPUT_VECTOR_GRID_SIZE_4;
-        m_NvOfGridSize = 4;
-    }
-
-    NV_OF_INIT_PARAMS initParams = {};
-    initParams.width             = width;
-    initParams.height            = height;
-    initParams.outGridSize       = outGridSize;
-    initParams.hintGridSize      = NV_OF_HINT_VECTOR_GRID_SIZE_8;  // unused unless enableExternalHints
-    initParams.mode              = NV_OF_MODE_OPTICALFLOW;
-    initParams.perfLevel         = perfLevel;
-    initParams.predDirection     = NV_OF_PRED_DIRECTION_FORWARD;
-    initParams.inputBufferFormat = NV_OF_BUFFER_FORMAT_NV12;
-
-    st = funcList->nvOFInit(hOf, &initParams);
-    if (st != NV_OF_SUCCESS) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] nvOFInit (W=%u H=%u grid=%u perf=%s NV12) failed status=%d",
-                    width, height, m_NvOfGridSize, perfLabel, (int)st);
-        funcList->nvOFDestroy(hOf);
-        m_NvOfHandle = nullptr;
-        return false;
-    }
-
-    // §B-NVOF Phase 7F 2026-05-06 — query device caps post-init for log /
-    // validation.  nvOFGetCaps requires nvOFInit to have completed first.
-    // If caps mismatch (e.g. driver bumped after we cached unsupported grid),
-    // log warn — session is already initialised so we don't reconfigure here,
-    // just provide diagnostic for future driver / GPU compat issues.
-    auto queryCaps = [&](NV_OF_CAPS capParam, std::vector<uint32_t>& out) -> bool {
-        uint32_t sz = 0;
-        if (funcList->nvOFGetCaps(hOf, capParam, nullptr, &sz) != NV_OF_SUCCESS || sz == 0) {
-            return false;
-        }
-        out.resize(sz);
-        return funcList->nvOFGetCaps(hOf, capParam, out.data(), &sz) == NV_OF_SUCCESS;
-    };
-    std::vector<uint32_t> supportedGrids;
-    std::vector<uint32_t> capsWidth, capsHeight, capsRoiSupported, capsRoiMaxNum;
-    if (queryCaps(NV_OF_CAPS_SUPPORTED_OUTPUT_GRID_SIZES, supportedGrids)
-        && !supportedGrids.empty()) {
-        std::string gridListStr;
-        for (uint32_t g : supportedGrids) {
-            if (!gridListStr.empty()) gridListStr += ",";
-            gridListStr += std::to_string(g);
-        }
-        bool found = false;
-        for (uint32_t g : supportedGrids) {
-            if (g == m_NvOfGridSize) { found = true; break; }
-        }
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF-CAPS] supported output grids [%s], using %u %s",
-                    gridListStr.c_str(), m_NvOfGridSize, found ? "(in-list)" : "(MISMATCH!)");
-    }
-    if (queryCaps(NV_OF_CAPS_WIDTH_MAX, capsWidth) && !capsWidth.empty() &&
-        queryCaps(NV_OF_CAPS_HEIGHT_MAX, capsHeight) && !capsHeight.empty()) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF-CAPS] device max input %ux%u; "
-                    "stream %ux%u %s",
-                    capsWidth[0], capsHeight[0], width, height,
-                    (width <= capsWidth[0] && height <= capsHeight[0]) ? "OK" : "EXCEEDS!");
-    }
-    if (queryCaps(NV_OF_CAPS_SUPPORT_ROI, capsRoiSupported) && !capsRoiSupported.empty()) {
-        if (queryCaps(NV_OF_CAPS_SUPPORT_ROI_MAX_NUM, capsRoiMaxNum) && !capsRoiMaxNum.empty()) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF-CAPS] ROI support=%u maxNum=%u",
-                        capsRoiSupported[0], capsRoiMaxNum[0]);
-        }
-    }
-
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-NVOF] OF session init OK (W=%u H=%u grid=%u perf=%s "
-                "predFwd flowDims=%ux%u) — allocating image resources",
-                width, height, m_NvOfGridSize, perfLabel,
-                width / m_NvOfGridSize, height / m_NvOfGridSize);
-
-    // §B-NVOF Phase 3d 2026-05-06 — allocate 3 VkImages and register them
-    // with the OF session as NvOFGPUBufferHandle.
-    //   m_NvOfInputCurr / m_NvOfInputPrev: NV12 (G8_B8R8_2PLANE_420_UNORM)
-    //     full source size, TRANSFER_DST (we copy vkf->img[0] into them
-    //     each frame). prev/curr swapped at end of chain.
-    //   m_NvOfFlowImage: R16G16_SFIXED5_NV (Q10.5 fixed-point), flow grid
-    //     dimensions, TRANSFER_SRC (we copy result to a staging buffer for
-    //     the format converter compute shader to consume in Q1 form).
-    auto getDevPaOf = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
-        m_Instance, "vkGetDeviceProcAddr");
-    auto pfnCreateImage  = (PFN_vkCreateImage)getDevPaOf(m_Device, "vkCreateImage");
-    auto pfnGetImgMemReq = (PFN_vkGetImageMemoryRequirements)getDevPaOf(m_Device, "vkGetImageMemoryRequirements");
-    auto pfnAllocMem     = (PFN_vkAllocateMemory)getDevPaOf(m_Device, "vkAllocateMemory");
-    auto pfnBindImgMem   = (PFN_vkBindImageMemory)getDevPaOf(m_Device, "vkBindImageMemory");
-    auto pfnGetPdMemProps = (PFN_vkGetPhysicalDeviceMemoryProperties)m_pfnGetInstanceProcAddr(
-        m_Instance, "vkGetPhysicalDeviceMemoryProperties");
-    if (!pfnCreateImage || !pfnGetImgMemReq || !pfnAllocMem || !pfnBindImgMem || !pfnGetPdMemProps) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] PFN load failed for image alloc");
-        funcList->nvOFDestroy(hOf);
-        m_NvOfHandle = nullptr;
-        return false;
-    }
-    VkPhysicalDeviceMemoryProperties memProps = {};
-    pfnGetPdMemProps(m_PhysicalDevice, &memProps);
-    auto findMemTypeOf = [&](uint32_t typeBits, VkMemoryPropertyFlags wantFlags) -> int {
-        for (uint32_t i = 0; i < memProps.memoryTypeCount; i++) {
-            if ((typeBits & (1u << i)) &&
-                (memProps.memoryTypes[i].propertyFlags & wantFlags) == wantFlags) {
-                return (int)i;
-            }
-        }
-        return -1;
-    };
-    auto allocImage = [&](VkFormat fmt, uint32_t w, uint32_t h, VkImageUsageFlags usage,
-                          VkImage& outImage, VkDeviceMemory& outMem,
-                          const uint32_t* concurrentQfs = nullptr,
-                          uint32_t concurrentQfCount = 0) -> bool {
-        VkImageCreateInfo ici = {};
-        ici.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        ici.imageType     = VK_IMAGE_TYPE_2D;
-        ici.format        = fmt;
-        ici.extent        = { w, h, 1 };
-        ici.mipLevels     = 1;
-        ici.arrayLayers   = 1;
-        ici.samples       = VK_SAMPLE_COUNT_1_BIT;
-        ici.tiling        = VK_IMAGE_TILING_OPTIMAL;
-        ici.usage         = usage;
-        // §J.3.e.2.i.52 (v1.4.117) — CONCURRENT sharing mode for flow images
-        // 讓 driver 知道 image 允許多 QF 並發 access (OF QF 寫 + compute/
-        // graphics QF 讀), 不再插入 implicit cross-QF ownership wait.
-        // v1.4.115/116 bimodal handoff (134us 或 15ms) 推測是 driver
-        // EXCLUSIVE mode 下保守的 cross-QF layout wait, CONCURRENT mode
-        // 應消除. 代價: ~1-2% generic-path perf vs EXCLUSIVE-optimized,
-        // 但 textbook 多 QF 並發 use case 用 CONCURRENT 正確.
-        if (concurrentQfs && concurrentQfCount >= 2) {
-            ici.sharingMode           = VK_SHARING_MODE_CONCURRENT;
-            ici.queueFamilyIndexCount = concurrentQfCount;
-            ici.pQueueFamilyIndices   = concurrentQfs;
-        } else {
-            ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        }
-        ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        if (pfnCreateImage(m_Device, &ici, nullptr, &outImage) != VK_SUCCESS) {
-            return false;
-        }
-        VkMemoryRequirements mr;
-        pfnGetImgMemReq(m_Device, outImage, &mr);
-        int idx = findMemTypeOf(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (idx < 0) return false;
-        VkMemoryAllocateInfo mai = {};
-        mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        mai.allocationSize  = mr.size;
-        mai.memoryTypeIndex = (uint32_t)idx;
-        if (pfnAllocMem(m_Device, &mai, nullptr, &outMem) != VK_SUCCESS) return false;
-        if (pfnBindImgMem(m_Device, outImage, outMem, 0) != VK_SUCCESS) return false;
-        return true;
-    };
-
-    // §J.3.e.2.i.52 (v1.4.117) — collect distinct QFs for flow image CONCURRENT
-    // sharing. Always include graphics QF (chain read) + OF QF (NVOF write).
-    // compute QF only if dedicated (跨 QF 才需要). Vulkan spec 要 distinct
-    // values + count >= 2 才合法 CONCURRENT.
-    uint32_t flowQfs[3];
-    uint32_t flowQfCount = 0;
-    flowQfs[flowQfCount++] = m_QueueFamily;
-    if (m_OpticalFlowQueueFamily != UINT32_MAX
-        && m_OpticalFlowQueueFamily != m_QueueFamily) {
-        flowQfs[flowQfCount++] = m_OpticalFlowQueueFamily;
-    }
-    if (m_ComputeQueueFamily != UINT32_MAX
-        && m_ComputeQueueFamily != m_QueueFamily
-        && m_ComputeQueueFamily != m_OpticalFlowQueueFamily) {
-        flowQfs[flowQfCount++] = m_ComputeQueueFamily;
-    }
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-NVOF] §J.3.e.2.i.52 flow image CONCURRENT sharing: "
-        "qfCount=%u qfs=[%u, %u, %u] (graphics=%u OF=%u compute=%u)",
-        flowQfCount,
-        flowQfCount > 0 ? flowQfs[0] : 0u,
-        flowQfCount > 1 ? flowQfs[1] : 0u,
-        flowQfCount > 2 ? flowQfs[2] : 0u,
-        m_QueueFamily,
-        m_OpticalFlowQueueFamily,
-        m_ComputeQueueFamily);
-
-    // §REVIEW-1215 R067：不修——兩張輸入影像是 EXCLUSIVE，卻由 graphics queue 寫、OF queue 讀，沒有所有權轉移（規格違規，
-    // validation layer 會報）。NVOF 只在 NVIDIA 驅動上存在，長期這樣跑沒出過錯；改成 CONCURRENT 要重量 NVOF 的效能
-    // （§J.3.e.2.i.52 當初就是為了效能只改 flow 影像），沒有量測不改。
-    const VkFormat NV12_FMT = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
-    const VkFormat FLOW_FMT = VK_FORMAT_R16G16_S10_5_NV;
-    if (!allocImage(NV12_FMT, width, height, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    m_NvOfInputCurr, m_NvOfInputCurrMem) ||
-        !allocImage(NV12_FMT, width, height, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                    m_NvOfInputPrev, m_NvOfInputPrevMem) ||
-        // §J.3.e.2.i.52 (v1.4.117) — flow images use CONCURRENT sharing mode
-        !allocImage(FLOW_FMT, width / m_NvOfGridSize, height / m_NvOfGridSize,
-                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                    m_NvOfFlowImage, m_NvOfFlowImageMem,
-                    flowQfs, flowQfCount) ||
-        // §J.3.e.2.i.48 (v1.4.112) — second flow image for ping-pong
-        !allocImage(FLOW_FMT, width / m_NvOfGridSize, height / m_NvOfGridSize,
-                    VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                    m_NvOfFlowImagePrev, m_NvOfFlowImagePrevMem,
-                    flowQfs, flowQfCount)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] VkImage alloc failed");
-        destroyOpticalFlowSession();
-        return false;
-    }
-
-    auto registerImage = [&](VkImage img, VkFormat fmt, void*& outHandle) -> bool {
-        NV_OF_REGISTER_RESOURCE_PARAMS_VK params = {};
-        params.image       = img;
-        params.format      = fmt;
-        params.hOFGpuBuffer = (NvOFGPUBufferHandle*)&outHandle;
-        NV_OF_STATUS s = funcList->nvOFRegisterResourceVk(hOf, &params);
-        if (s != NV_OF_SUCCESS) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] nvOFRegisterResourceVk(format=%d) failed status=%d",
-                        (int)fmt, (int)s);
-            return false;
-        }
-        return true;
-    };
-    if (!registerImage(m_NvOfInputCurr, NV12_FMT, m_NvOfHandleCurr) ||
-        !registerImage(m_NvOfInputPrev, NV12_FMT, m_NvOfHandlePrev) ||
-        !registerImage(m_NvOfFlowImage, FLOW_FMT, m_NvOfHandleFlow) ||
-        // §J.3.e.2.i.48 (v1.4.112) — ping-pong second flow handle
-        !registerImage(m_NvOfFlowImagePrev, FLOW_FMT, m_NvOfHandleFlowPrev)) {
-        destroyOpticalFlowSession();
-        return false;
-    }
-
-    // §B-NVOF Phase 4a — OF queue command pool + cmd buffer + timeline sem +
-    // flow staging buffer.  Per-frame chain (Phase 4b) records the OF cmd
-    // buffer once per server frame, submitted to m_OpticalFlowQueue.
-    auto pfnCreateCmdPool   = (PFN_vkCreateCommandPool)getDevPaOf(m_Device, "vkCreateCommandPool");
-    auto pfnAllocCmdBufs    = (PFN_vkAllocateCommandBuffers)getDevPaOf(m_Device, "vkAllocateCommandBuffers");
-    auto pfnCreateSem       = (PFN_vkCreateSemaphore)getDevPaOf(m_Device, "vkCreateSemaphore");
-    auto pfnCreateBuffer    = (PFN_vkCreateBuffer)getDevPaOf(m_Device, "vkCreateBuffer");
-    auto pfnGetBufMemReq    = (PFN_vkGetBufferMemoryRequirements)getDevPaOf(m_Device, "vkGetBufferMemoryRequirements");
-    auto pfnBindBufMem      = (PFN_vkBindBufferMemory)getDevPaOf(m_Device, "vkBindBufferMemory");
-    if (!pfnCreateCmdPool || !pfnAllocCmdBufs || !pfnCreateSem
-        || !pfnCreateBuffer || !pfnGetBufMemReq || !pfnBindBufMem) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] Phase 4a PFN load failed");
-        destroyOpticalFlowSession();
-        return false;
-    }
-    {
-        VkCommandPoolCreateInfo cpi = {};
-        cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-        cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        cpi.queueFamilyIndex = m_OpticalFlowQueueFamily;
-        if (pfnCreateCmdPool(m_Device, &cpi, nullptr, &m_NvOfCmdPool) != VK_SUCCESS) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] vkCreateCommandPool(OF queue) failed");
-            destroyOpticalFlowSession();
-            return false;
-        }
-        VkCommandBufferAllocateInfo cbai = {};
-        cbai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-        cbai.commandPool        = m_NvOfCmdPool;
-        cbai.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        cbai.commandBufferCount = 1;
-        if (pfnAllocCmdBufs(m_Device, &cbai, &m_NvOfCmdBuf) != VK_SUCCESS) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] vkAllocateCommandBuffers(OF) failed");
-            destroyOpticalFlowSession();
-            return false;
-        }
-    }
-    {
-        VkSemaphoreTypeCreateInfo stci = {};
-        stci.sType         = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
-        stci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-        stci.initialValue  = 0;
-        VkSemaphoreCreateInfo sci = {};
-        sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        sci.pNext = &stci;
-        if (pfnCreateSem(m_Device, &sci, nullptr, &m_NvOfTimelineSem) != VK_SUCCESS) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] vkCreateSemaphore(timeline) failed");
-            destroyOpticalFlowSession();
-            return false;
-        }
-        m_NvOfTimeline.reset();
-        // §NVOF-TIMELINE：光流執行失敗時由 worker 補 signal。補不了的話失敗一次就會永久卡住，所以沒有這兩個函式就不用 NVOF
-        m_NvOfWaitSemaphores = (PFN_vkWaitSemaphores)getDevPaOf(m_Device, "vkWaitSemaphores");
-        if (!m_NvOfWaitSemaphores) {
-            m_NvOfWaitSemaphores = (PFN_vkWaitSemaphores)getDevPaOf(m_Device, "vkWaitSemaphoresKHR");
-        }
-        m_NvOfSignalSemaphore = (PFN_vkSignalSemaphore)getDevPaOf(m_Device, "vkSignalSemaphore");
-        if (!m_NvOfSignalSemaphore) {
-            m_NvOfSignalSemaphore = (PFN_vkSignalSemaphore)getDevPaOf(m_Device, "vkSignalSemaphoreKHR");
-        }
-        if (!m_NvOfWaitSemaphores || !m_NvOfSignalSemaphore) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] timeline semaphore host functions missing - NVOF disabled");
-            destroyOpticalFlowSession();
-            return false;
-        }
-    }
-    // Flow staging buffer: receives vkCmdCopyImageToBuffer of m_NvOfFlowImage.
-    // Size = flowW × flowH × 4 bytes (R16G16 = 2 × int16 = 4 B).
-    {
-        const uint32_t flowW = width / m_NvOfGridSize;
-        const uint32_t flowH = height / m_NvOfGridSize;
-        VkBufferCreateInfo bci = {};
-        bci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        bci.size        = (VkDeviceSize)flowW * flowH * 4;
-        bci.usage       = VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-        bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        if (pfnCreateBuffer(m_Device, &bci, nullptr, &m_NvOfFlowStaging) != VK_SUCCESS) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] vkCreateBuffer(flow staging) failed");
-            destroyOpticalFlowSession();
-            return false;
-        }
-        VkMemoryRequirements mr;
-        pfnGetBufMemReq(m_Device, m_NvOfFlowStaging, &mr);
-        int idx = findMemTypeOf(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (idx < 0) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] findMemType(flow staging) failed");
-            destroyOpticalFlowSession();
-            return false;
-        }
-        VkMemoryAllocateInfo mai = {};
-        mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        mai.allocationSize  = mr.size;
-        mai.memoryTypeIndex = (uint32_t)idx;
-        if (pfnAllocMem(m_Device, &mai, nullptr, &m_NvOfFlowStagingMem) != VK_SUCCESS ||
-            pfnBindBufMem(m_Device, m_NvOfFlowStaging, m_NvOfFlowStagingMem, 0) != VK_SUCCESS) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] flow staging memory alloc/bind failed");
-            destroyOpticalFlowSession();
-            return false;
-        }
-    }
-
-    // §B-NVOF Phase 5 — allocate + update converter desc set now that
-    // m_NvOfFlowStaging exists.  Pool is m_FrucDescPool sized for 7 sets,
-    // converter is the 7th (after NV12RGB normal + native + ME + Median +
-    // Warp + Warp2).
-    if (m_FrucNvOfConvertDsl != VK_NULL_HANDLE && m_FrucNvOfConvertPipeline != VK_NULL_HANDLE) {
-        auto pfnAllocDescSets = (PFN_vkAllocateDescriptorSets)getDevPaOf(
-            m_Device, "vkAllocateDescriptorSets");
-        auto pfnUpdateDescSets = (PFN_vkUpdateDescriptorSets)getDevPaOf(
-            m_Device, "vkUpdateDescriptorSets");
-        if (pfnAllocDescSets && pfnUpdateDescSets) {
-            VkDescriptorSetAllocateInfo asi = {};
-            asi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-            asi.descriptorPool     = m_FrucDescPool;
-            asi.descriptorSetCount = 1;
-            asi.pSetLayouts        = &m_FrucNvOfConvertDsl;
-            if (pfnAllocDescSets(m_Device, &asi, &m_FrucNvOfConvertDescSet) == VK_SUCCESS) {
-                VkDescriptorBufferInfo bi[2] = {};
-                bi[0].buffer = m_NvOfFlowStaging;
-                bi[0].offset = 0;
-                bi[0].range  = VK_WHOLE_SIZE;
-                bi[1].buffer = m_FrucMvFilteredBuf;
-                bi[1].offset = 0;
-                bi[1].range  = VK_WHOLE_SIZE;
-                VkWriteDescriptorSet wds[2] = {};
-                for (int b = 0; b < 2; b++) {
-                    wds[b].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                    wds[b].dstSet          = m_FrucNvOfConvertDescSet;
-                    wds[b].dstBinding      = (uint32_t)b;
-                    wds[b].descriptorCount = 1;
-                    wds[b].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-                    wds[b].pBufferInfo     = &bi[b];
-                }
-                pfnUpdateDescSets(m_Device, 2, wds, 0, nullptr);
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC-NVOF] NvOFConvert desc set alloc/update OK "
-                            "(staging→mv_filtered)");
-            } else {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC-NVOF] vkAllocateDescriptorSets(NvOFConvert) failed — "
-                            "OF result not consumed by chain");
-            }
-        }
-    }
-
-    m_NvOfReady.store(true);
-    nvOfWorkerStart();  // §J.3.e.2.i.53 (v1.4.118) — start dispatch worker thread
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-VKFRUC-NVOF] OF session READY — 3 images registered "
-                "(curr=%p prev=%p flow=%p) + cmdPool/cmdBuf/timelineSem/flowStaging",
-                m_NvOfHandleCurr, m_NvOfHandlePrev, m_NvOfHandleFlow);
-    return true;
-}
-
-void VkFrucRenderer::destroyOpticalFlowSession()
-{
-    if (!m_NvOfFuncList) return;
-    auto* funcList = (NV_OF_VK_API_FUNCTION_LIST*)m_NvOfFuncList;
-
-    // §J.3.e.2.i.50 (v1.4.114) — NVOF teardown 細部 timing log,
-    // 為 v1.4.112 quit-hang regression 找確切位置 (SDK call vs 純 Vulkan).
-    using NofClock = std::chrono::steady_clock;
-    auto nofStart = NofClock::now();
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-TEARDOWN-NVOF] enter (m_NvOfHandle=%p Curr=%p Prev=%p Flow=%p)",
-        m_NvOfHandle, m_NvOfHandleCurr, m_NvOfHandlePrev, m_NvOfHandleFlow);
-    auto nofMs = [&]() {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(
-            NofClock::now() - nofStart).count();
-    };
-
-    // §J.3.e.2.i.53 (v1.4.118) — stop NVOF dispatch worker FIRST. Drain queue
-    // (worker finishes pending SDK calls), join worker thread. Must complete
-    // BEFORE unregister + destroy resources to avoid worker accessing freed
-    // SDK state.
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-TEARDOWN-NVOF] nvOfWorkerStop start (t+%lldms)",
-        (long long)nofMs());
-    nvOfWorkerStop();
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-TEARDOWN-NVOF] nvOfWorkerStop done (t+%lldms)",
-        (long long)nofMs());
-
-    // §B-NVOF Phase 3d — unregister resources before destroying handles.
-    // Order: handles → images/memory → session.
-    auto unregisterIfAny = [&](void*& h, const char* name) {
-        if (!h || !m_NvOfHandle) return;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TEARDOWN-NVOF] nvOFUnregisterResourceVk(%s) start (t+%lldms)",
-            name, (long long)nofMs());
-        NV_OF_UNREGISTER_RESOURCE_PARAMS_VK params = {};
-        params.hOFGpuBuffer = (NvOFGPUBufferHandle)h;
-        funcList->nvOFUnregisterResourceVk(&params);
-        h = nullptr;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TEARDOWN-NVOF] nvOFUnregisterResourceVk(%s) done (t+%lldms)",
-            name, (long long)nofMs());
-    };
-    unregisterIfAny(m_NvOfHandleCurr, "Curr");
-    unregisterIfAny(m_NvOfHandlePrev, "Prev");
-    unregisterIfAny(m_NvOfHandleFlow, "Flow");
-    unregisterIfAny(m_NvOfHandleFlowPrev, "FlowPrev");   // §J.3.e.2.i.48 v1.4.112
-
-    if (m_Device != VK_NULL_HANDLE) {
-        auto getDevPa = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
-            m_Instance, "vkGetDeviceProcAddr");
-        if (getDevPa) {
-            auto pfnDestroyImg     = (PFN_vkDestroyImage)getDevPa(m_Device, "vkDestroyImage");
-            auto pfnDestroyView    = (PFN_vkDestroyImageView)getDevPa(m_Device, "vkDestroyImageView");
-            auto pfnFreeMem        = (PFN_vkFreeMemory)getDevPa(m_Device, "vkFreeMemory");
-            auto pfnDestroyBuf     = (PFN_vkDestroyBuffer)getDevPa(m_Device, "vkDestroyBuffer");
-            auto pfnDestroySem     = (PFN_vkDestroySemaphore)getDevPa(m_Device, "vkDestroySemaphore");
-            auto pfnDestroyCmdPool = (PFN_vkDestroyCommandPool)getDevPa(m_Device, "vkDestroyCommandPool");
-            // §B-NVOF Phase 4a — release cross-queue execution resources.
-            if (m_NvOfFlowStaging && pfnDestroyBuf) {
-                pfnDestroyBuf(m_Device, m_NvOfFlowStaging, nullptr);
-                m_NvOfFlowStaging = VK_NULL_HANDLE;
-            }
-            if (m_NvOfFlowStagingMem && pfnFreeMem) {
-                pfnFreeMem(m_Device, m_NvOfFlowStagingMem, nullptr);
-                m_NvOfFlowStagingMem = VK_NULL_HANDLE;
-            }
-            if (m_NvOfTimelineSem && pfnDestroySem) {
-                pfnDestroySem(m_Device, m_NvOfTimelineSem, nullptr);
-                m_NvOfTimelineSem = VK_NULL_HANDLE;
-            }
-            // m_NvOfCmdBuf freed implicitly when pool is destroyed.
-            if (m_NvOfCmdPool && pfnDestroyCmdPool) {
-                pfnDestroyCmdPool(m_Device, m_NvOfCmdPool, nullptr);
-                m_NvOfCmdPool = VK_NULL_HANDLE;
-                m_NvOfCmdBuf  = VK_NULL_HANDLE;
-            }
-            if (m_NvOfFlowImageView && pfnDestroyView) {
-                pfnDestroyView(m_Device, m_NvOfFlowImageView, nullptr);
-                m_NvOfFlowImageView = VK_NULL_HANDLE;
-            }
-#define DESTROY_IMG_MEM(img, mem)                                            \
-            if (img && pfnDestroyImg) { pfnDestroyImg(m_Device, img, nullptr); img = VK_NULL_HANDLE; } \
-            if (mem && pfnFreeMem)    { pfnFreeMem(m_Device, mem, nullptr);    mem = VK_NULL_HANDLE; }
-            DESTROY_IMG_MEM(m_NvOfInputCurr,  m_NvOfInputCurrMem)
-            DESTROY_IMG_MEM(m_NvOfInputPrev,  m_NvOfInputPrevMem)
-            DESTROY_IMG_MEM(m_NvOfFlowImage,  m_NvOfFlowImageMem)
-            DESTROY_IMG_MEM(m_NvOfFlowImagePrev, m_NvOfFlowImagePrevMem)  // §J.3.e.2.i.48 v1.4.112
-#undef DESTROY_IMG_MEM
-        }
-    }
-
-    if (m_NvOfHandle) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TEARDOWN-NVOF] nvOFDestroy start (t+%lldms)", (long long)nofMs());
-        funcList->nvOFDestroy((NvOFHandle)m_NvOfHandle);
-        m_NvOfHandle = nullptr;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TEARDOWN-NVOF] nvOFDestroy done (t+%lldms)", (long long)nofMs());
-    }
-    m_NvOfReady.store(false);
-    m_NvOfWidth  = 0;
-    m_NvOfHeight = 0;
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-TEARDOWN-NVOF] exit (total t+%lldms)", (long long)nofMs());
-}
-
-// §J.3.e.2.i.53 (v1.4.118) — NVOF dispatch worker thread (Option B).
-// Render thread push request 後立刻 return; worker pop + 呼叫 SDK +
-// 更新 prof counters + 30-consec fail demote m_NvOfReady. 樂觀 swap
-// 邏輯在 render thread 端 (Block B push 前 swap), 失敗時下幀 chain
-// 讀 stale flow (1 frame artifact).
-void VkFrucRenderer::nvOfWorkerStart()
-{
-    m_NvOfWorkerStop.store(false);
-    m_NvOfWorker = std::thread(&VkFrucRenderer::nvOfWorkerLoop, this);
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-NVOF] §J.3.e.2.i.53 worker thread started");
-}
-
-void VkFrucRenderer::nvOfWorkerStop()
-{
-    if (!m_NvOfWorker.joinable()) return;
-    {
-        std::lock_guard<std::mutex> lk(m_NvOfWorkerMutex);
-        m_NvOfWorkerStop.store(true);
-    }
-    m_NvOfWorkerCv.notify_all();
-    m_NvOfWorker.join();
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-        "[VIPLE-VKFRUC-NVOF] §J.3.e.2.i.53 worker thread joined");
 }
 
 // §J.3.e.2.i.60 (v1.4.127) — unified Vulkan FRUC autotier.
@@ -2364,13 +1547,6 @@ VkFrucRenderer::VkFrucTierConfig VkFrucRenderer::tierConfig(VkFrucTier t)
 //
 // Env var override: VIPLE_VKFRUC_TIER_CAP=N (force cap, 0..5; -1=disable).
 // Dev override 用, 不暴露 UI.
-bool VkFrucRenderer::noOpticalFlow() const
-{
-    return (m_OpticalFlowQueueFamily == UINT32_MAX)
-        || (qEnvironmentVariableIsSet("VIPLE_VKFRUC_NV_OF")
-            && qEnvironmentVariableIntValue("VIPLE_VKFRUC_NV_OF") == 0);
-}
-
 void VkFrucRenderer::recordChainSampleMs(double chainMs, bool reportToOverlay)
 {
     if (reportToOverlay) {
@@ -2403,22 +1579,11 @@ int VkFrucRenderer::detectInitialTierCap()
         return v;
     }
 
-    // 沒 dedicated compute QF → cap = T0 (SYNC only).
-    if (m_ComputeQueueFamily == UINT32_MAX) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TIER] §J.3.e.2.i.60 no dedicated compute QF, "
-            "cap=T0 (single-cmd SYNC only)");
-        return (int)VkFrucTier::T0;
-    }
-
-    // §NO-RIFE（2026-12-21）：最高非 RIFE 檔位為 T2（無 NVOF 時自動走 block-match），
-    // runtime autotier 依實測 latency / NVOF fails 在 T-1..T2 之間動態升降。
-    const bool hasOF = (m_OpticalFlowQueueFamily != UINT32_MAX);
+    // §NO-RIFE（2026-12-21）：最高非 RIFE 檔位為 T2，runtime autotier 依實測 latency 在 T-1..T2 之間動態升降。
     const int cap = (int)VkFrucTier::T2;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
         "[VIPLE-VKFRUC-TIER] §J.3.e.2.i.60 initial cap=T%d (latency-driven autotier, "
-        "no hardware heuristic; hasOF=%d)",
-        cap, (int)hasOF);
+        "no hardware heuristic)", cap);
     return cap;
 }
 
@@ -2487,7 +1652,6 @@ void VkFrucRenderer::runAutotierTransition()
         for (int i = 0; i < kChainRingSize; ++i) sum += m_HandoffMsRing[i];
         chainBusy = sum / kChainRingSize;
     }
-    const uint64_t nvOfFails = m_NvOfProfConsecFails.load(std::memory_order_relaxed);
     const double frameBudgetMs = 1000.0 / (double)m_StreamFps.load(std::memory_order_relaxed);
 
     // v1.4.155 §R2-ε-1: latency-driven autotier.
@@ -2527,14 +1691,6 @@ void VkFrucRenderer::runAutotierTransition()
     //   m_FramesAboveThreshold: latency > demote thresh
     //   m_FramesBelowThreshold: latency < promote thresh
     bool downgraded = false;
-    // NVOF SDK fail 路徑 (T2 需要 NVOF, fail 30 連 → T0)
-    if (cur == 2 && nvOfFails >= 30) {
-        target = 0;
-        downgraded = true;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-TIER] T%d → T0 (NVOF SDK 30 連 fail; nvofFails=%llu)",
-            cur, (unsigned long long)nvOfFails);
-    }
     // env-gated T0 → T-1 (急救)
     static const int s_AllowT1Demote = qEnvironmentVariableIntValue("VIPLE_VKFRUC_ALLOW_T1_DEMOTE");
     if (!downgraded && cur == 0 && s_AllowT1Demote != 0) {
@@ -2847,175 +2003,6 @@ bool VkFrucRenderer::computeLatencyThrottleDrop()
         s_ThrottleLogLastMs = nowMs;
     }
     return drop;
-}
-
-// §J.3.e.2.i.55 (v1.4.120) — Option E: NVOF skip throttling.
-// 每 N 幀只 1 幀跑 NVOF (default N=2, env VIPLE_VKFRUC_NVOF_EVERY_N_FRAMES).
-// 整合 4 個 gate: m_NvOfReady, worker in-flight (race guard v1.4.119), throttle
-// counter (Option E), first-frame init exception (還沒交出去過工作時必須跑 partA
-// copy init barrier UNDEFINED→GENERAL).
-// 3 個 partA NvOf copy site (path D / HW chain / single-cmd, 互斥) 都呼叫此
-// helper, counter 每 frame 在 1 個 site 加 1, throttle 行為一致.
-bool VkFrucRenderer::computeNvOfActiveThisFrame()
-{
-    static const uint32_t s_NvOfEveryN = []() {
-        int v = qEnvironmentVariableIntValue("VIPLE_VKFRUC_NVOF_EVERY_N_FRAMES");
-        return v > 0 ? (uint32_t)v : 2u;  // default 2
-    }();
-    static std::atomic<bool> s_logged{false};
-    bool exp = false;
-    if (s_logged.compare_exchange_strong(exp, true)) {
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-NVOF] §J.3.e.2.i.55 (v1.4.120) Option E NVOF throttle: "
-            "every-N=%u frames (env VIPLE_VKFRUC_NVOF_EVERY_N_FRAMES, default 2). "
-            "Goal: GPU 低 clock 時 chain_mean 穩定 <1ms (不依賴 GPU clock).",
-            s_NvOfEveryN);
-    }
-    const uint32_t cnt = m_NvOfThrottleCounter++;
-    const bool tickThisFrame = (cnt % s_NvOfEveryN == 0u);
-    // §J.3.e.2.i.60 (v1.4.130) — tier gate: T0-T2 不用 NVOF, T-1 完全停用 FRUC.
-    // 只有 T3-T5 走 NVOF path. tier=DISABLED 不會到這 (renderFrame top 已 early
-    // return), 但保險也檢查一次. cfg.useNvOf 是 pure lookup, no atomic 開銷.
-    const auto cfg = tierConfig((VkFrucTier)m_CurrentTier.load(std::memory_order_relaxed));
-    if (!cfg.useNvOf) {
-        return false;
-    }
-    return m_NvOfReady.load() &&
-           (m_NvOfWorkerInFlight.load(std::memory_order_acquire) == 0
-            || !m_NvOfTimeline.everHandedOff()) &&
-           (tickThisFrame || !m_NvOfTimeline.everHandedOff());
-}
-
-// §J.3.e.2.i.54 (v1.4.119) — Bounded queue (drop-when-busy). 上一筆還在 in-flight
-// (queue 內 OR worker SDK 正在跑) 就 drop 這筆 push. 避免無限堆積 + 避免 partA
-// NvOf copy 跟 worker SDK call 跨 QF race (worker 還在讀 image, partA 又寫).
-// Caller (render thread) 應該在 push 前先檢查 m_NvOfWorkerInFlight.load()==0,
-// 並依結果 skip 整個 NVOF flow (含 partA 的 NvOf copy); 這裡也保留雙重 guard.
-bool VkFrucRenderer::nvOfWorkerSubmit(const NvOfTimeline::Ticket& ticket,
-                                       void* curr, void* prev, void* flow)
-{
-    {
-        std::lock_guard<std::mutex> lk(m_NvOfWorkerMutex);
-        if (m_NvOfWorkerInFlight.load(std::memory_order_acquire) != 0) {
-            m_NvOfProfDroppedCount.fetch_add(1, std::memory_order_relaxed);
-            return false;
-        }
-        m_NvOfWorkerQueue.push({ticket, curr, prev, flow});
-        m_NvOfWorkerInFlight.store(1, std::memory_order_release);
-    }
-    m_NvOfWorkerCv.notify_one();
-    return true;
-}
-
-namespace {
-// §NVOF-TIMELINE：releaseAfterFailure() 要的三個動作，接到真的 timeline semaphore
-struct NvOfTimelineHost {
-    VkDevice                 device;
-    VkSemaphore              semaphore;
-    PFN_vkWaitSemaphores     pfnWait;
-    PFN_vkSignalSemaphore    pfnSignal;
-    const std::atomic<bool>& stop;
-
-    NvOfTimeline::Wait waitValue(uint64_t value, uint64_t timeoutNs)
-    {
-        VkSemaphoreWaitInfo wi = {};
-        wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-        wi.semaphoreCount = 1;
-        wi.pSemaphores = &semaphore;
-        wi.pValues = &value;
-        const VkResult vr = pfnWait(device, &wi, timeoutNs);
-        return vr == VK_SUCCESS ? NvOfTimeline::Wait::Reached
-             : vr == VK_TIMEOUT ? NvOfTimeline::Wait::TimedOut
-                                : NvOfTimeline::Wait::Error;
-    }
-    bool signalValue(uint64_t value)
-    {
-        VkSemaphoreSignalInfo si = {};
-        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO;
-        si.semaphore = semaphore;
-        si.value = value;
-        return pfnSignal(device, &si) == VK_SUCCESS;
-    }
-    bool stopRequested() const { return stop.load(); }
-};
-} // namespace
-
-void VkFrucRenderer::nvOfWorkerLoop()
-{
-    auto* funcList = (NV_OF_VK_API_FUNCTION_LIST*)m_NvOfFuncList;
-    if (!funcList) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-NVOF] §J.3.e.2.i.53 worker exit: null funcList");
-        return;
-    }
-    while (true) {
-        NvOfRequest req;
-        {
-            std::unique_lock<std::mutex> lk(m_NvOfWorkerMutex);
-            m_NvOfWorkerCv.wait(lk, [this]() {
-                return m_NvOfWorkerStop.load() || !m_NvOfWorkerQueue.empty();
-            });
-            if (m_NvOfWorkerStop.load() && m_NvOfWorkerQueue.empty()) {
-                break;  // shutdown + drained
-            }
-            req = m_NvOfWorkerQueue.front();
-            m_NvOfWorkerQueue.pop();
-        }
-        // Outside lock — actual SDK call.
-        NV_OF_SYNC_VK waitSync = {};
-        waitSync.semaphore = m_NvOfTimelineSem;
-        waitSync.value     = req.ticket.in;
-        NV_OF_SYNC_VK signalSync = {};
-        signalSync.semaphore = m_NvOfTimelineSem;
-        signalSync.value     = req.ticket.out;
-        NV_OF_EXECUTE_INPUT_PARAMS_VK ofIn = {};
-        ofIn.inputFrame      = (NvOFGPUBufferHandle)req.capturedCurr;
-        ofIn.referenceFrame  = (NvOFGPUBufferHandle)req.capturedPrev;
-        ofIn.disableTemporalHints = NV_OF_FALSE;
-        ofIn.numWaitSyncs    = 1;
-        ofIn.pWaitSyncs      = &waitSync;
-        NV_OF_EXECUTE_OUTPUT_PARAMS_VK ofOut = {};
-        ofOut.outputBuffer = (NvOFGPUBufferHandle)req.capturedFlow;
-        ofOut.pSignalSync  = &signalSync;
-        NV_OF_STATUS s = funcList->nvOFExecuteVk(
-            (NvOFHandle)m_NvOfHandle, &ofIn, &ofOut);
-        if (s == NV_OF_SUCCESS) {
-            m_NvOfProfDispatchCount.fetch_add(1, std::memory_order_relaxed);
-            m_NvOfProfConsecFails.store(0, std::memory_order_relaxed);
-        } else {
-            // §NVOF-TIMELINE（§REVIEW-1215 R067）：繪製執行緒送單後，下一幀的 submit 就在 GPU 上等 ticket.out。執行失敗時
-            // 沒有人 signal，那個 submit 永遠不會跑，輪回同一個 slot 的 vkWaitForFences 也不會返回。這裡補上 signal
-            // （順序與理由見 nvof_timeline.h）；那一幀用的是上一次的光流。成功的路徑沒有改。
-            NvOfTimelineHost host{m_Device, m_NvOfTimelineSem, m_NvOfWaitSemaphores,
-                                  m_NvOfSignalSemaphore, m_NvOfWorkerStop};
-            const NvOfTimeline::Release rel = NvOfTimeline::releaseAfterFailure(host, req.ticket);
-            if (rel == NvOfTimeline::Release::Failed || rel == NvOfTimeline::Release::Stopped) {
-                // 補不上（裝置遺失）或正在結束：之後的 submit 不要再等這個 timeline
-                m_NvOfReady.store(false);
-            }
-            m_NvOfProfFailCount.fetch_add(1, std::memory_order_relaxed);
-            uint64_t newConsec = m_NvOfProfConsecFails.fetch_add(1, std::memory_order_relaxed) + 1;
-            if (newConsec <= 3) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF] nvOFExecuteVk failed (status=%d, V_in=%llu V_out=%llu): timeline %s, "
-                    "using the previous flow", (int)s,
-                    (unsigned long long)req.ticket.in, (unsigned long long)req.ticket.out,
-                    NvOfTimeline::releaseName(rel));
-            }
-            if (newConsec >= 30 && m_NvOfReady.load()) {
-                m_NvOfReady.store(false);
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF-PROF] §J.3.e.2.i.53 worker thread: 30 consecutive "
-                    "nvOFExecuteVk fails (last status=%d), demoting m_NvOfReady=false, "
-                    "本 session 改走 block-match", (int)s);
-            }
-        }
-        // §J.3.e.2.i.54 (v1.4.119) — clear in-flight only AFTER SDK call returns.
-        // 這是 render thread 用來判斷可不可以 push 下一筆 + 可不可以 partA 寫
-        // NvOfInputCurr 的依據; 必須等 SDK call 真的回來才能 release.
-        // §NVOF-TIMELINE：失敗時也要等補完 signal 才放行, 否則下一個 marker 可能先到.
-        m_NvOfWorkerInFlight.store(0, std::memory_order_release);
-    }
 }
 
 // §B-DUMP 2026-05-07 — fp32 planar RGB → uint8 packed RGBA.  Source layout:
@@ -6628,8 +5615,8 @@ bool VkFrucRenderer::populateAvHwDeviceCtx(int videoFormat)
     // §V1 2026-12-02 — FFmpeg 9.x 的 ff_vk_exec_pool_init() 會用
     // hwctx->qf[i].num 當成「這個 family 有幾條可用的 queue」，並用
     // vkGetDeviceQueue2(index = (i + phase) % num) 取得 queue.  我們在
-    // createLogicalDevice() 每個 family 只建 1 條（graphics / decode /
-    // compute / optical-flow），舊寫法卻把「實體 queueCount」整份填進去
+    // createLogicalDevice() 每個 family 只建 1 條（graphics / decode），
+    // 舊寫法卻把「實體 queueCount」整份填進去
     // （NVIDIA graphics=16、compute=8、transfer=2）。於是 FFmpeg 取
     // index 1.. 時拿到 VK_NULL_HANDLE，下一個 vkQueueSubmit2(NULL,…)
     // 就在驅動裡 mov 0x100(%rdi) → SIGSEGV（2026-12-02 coredump 1123294）.
@@ -6637,9 +5624,7 @@ bool VkFrucRenderer::populateAvHwDeviceCtx(int videoFormat)
     vkCtx->nb_qf = 0;
     for (uint32_t i = 0; i < qfCount && i < (uint32_t)(sizeof(vkCtx->qf) / sizeof(vkCtx->qf[0])); i++) {
         const bool created = (i == m_QueueFamily)
-            || (m_DecodeQueueFamily      != UINT32_MAX && i == m_DecodeQueueFamily)
-            || (m_ComputeQueueFamily     != UINT32_MAX && i == m_ComputeQueueFamily)
-            || (m_OpticalFlowQueueFamily != UINT32_MAX && i == m_OpticalFlowQueueFamily);
+            || (m_DecodeQueueFamily != UINT32_MAX && i == m_DecodeQueueFamily);
         if (!created) {
             continue;
         }
@@ -9340,22 +8325,6 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
                         m_FrucWarpShaderMod, m_FrucWarpDsl, m_FrucWarpPipeLay, m_FrucWarpPipeline)) {
         m_FrucDisabled = true; return false;
     }
-    // §B-NVOF Phase 5 — converter pipeline (only if NV OF wanted; cheap to
-    // always build when env var enabled even if OF session creation fails
-    // later).  4 push consts (uint flowW/H + uint mvW/H = 16 B), 2 storage
-    // buffer bindings (flow staging input + mv filtered output).
-    if (vkfrucWantNvOfFromUserOrEnv() && !m_SrvAssistRequested) {
-        if (!buildPipeline("NvOFConvert", kVkFrucNvOfConvertSpv, sizeof(kVkFrucNvOfConvertSpv), 2, 16,
-                           m_FrucNvOfConvertShaderMod, m_FrucNvOfConvertDsl,
-                           m_FrucNvOfConvertPipeLay, m_FrucNvOfConvertPipeline)) {
-            // Non-fatal: just disable OF chain consumption.  Caller falls back
-            // to block-matching ME (m_FrucMePipeline already built above).
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] NvOFConvert pipeline build failed — "
-                        "OF will still execute but result not consumed");
-        }
-    }
-
     // === Allocate buffers (DEVICE_LOCAL) ===
     VkPhysicalDeviceMemoryProperties memProps = {};
     pfnGetPdMemProps(m_PhysicalDevice, &memProps);
@@ -9378,24 +8347,13 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
     // so they need CONCURRENT just like the RIFE down/flow/mask
     // buffers.  m_FrucPrevRgbBuf / m_FrucCurrRgbBuf / m_FrucMvBuf* stay
     // single-queue (graphics-only nv12rgb + ME + median chain).
-    const bool sharingAcrossQfs2 = m_QueueFamily != UINT32_MAX
-                                && m_ComputeQueueFamily != UINT32_MAX
-                                && m_QueueFamily != m_ComputeQueueFamily;
-    const uint32_t crossQfs2[2] = { m_QueueFamily, m_ComputeQueueFamily };
     auto allocBuf = [&](VkDeviceSize size, VkBufferUsageFlags usage,
-                         VkBuffer& outBuf, VkDeviceMemory& outMem,
-                         bool crossQueue = false) -> bool {
+                         VkBuffer& outBuf, VkDeviceMemory& outMem) -> bool {
         VkBufferCreateInfo bci = {};
         bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bci.size = size;
         bci.usage = usage;
-        if (crossQueue && sharingAcrossQfs2) {
-            bci.sharingMode           = VK_SHARING_MODE_CONCURRENT;
-            bci.queueFamilyIndexCount = 2;
-            bci.pQueueFamilyIndices   = crossQfs2;
-        } else {
-            bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        }
+        bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         if (pfnCreateBuffer(m_Device, &bci, nullptr, &outBuf) != VK_SUCCESS) return false;
         VkMemoryRequirements memReq = {};
         pfnGetBufMemReq(m_Device, outBuf, &memReq);
@@ -9488,7 +8446,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         || !allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                             | VK_BUFFER_USAGE_TRANSFER_DST_BIT
                             | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     m_FrucInterpRgbBuf, m_FrucInterpRgbMem, /*crossQueue=*/true)
+                     m_FrucInterpRgbBuf, m_FrucInterpRgbMem)
         // §B2 2026-05-06 — TRIPLE 第二份 interp output buffer.
         // (TRANSFER_SRC/DST 同上 reasons — §B-DUMP 會 copy 它）.
         // §REVIEW-1224 P6-9：只有三倍的場次才配（4K 約 99.5 MB）。這一場是不是三倍在建構時就定了，中途不會從兩倍變三倍；
@@ -9496,7 +8454,7 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         || (m_TripleMode && !allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                                              | VK_BUFFER_USAGE_TRANSFER_DST_BIT
                                              | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                                      m_FrucInterpRgbBuf2, m_FrucInterpRgbBuf2Mem, /*crossQueue=*/true))
+                                      m_FrucInterpRgbBuf2, m_FrucInterpRgbBuf2Mem))
         // §B1a — NV12 mirror, TRANSFER_DST so HW path's cmdCopyImageToBuffer
         // can write into it; STORAGE_BUFFER so NV12→RGB compute reads as
         // raw bytes via Y@offset 0 / UV@offset W*H.  No TRANSFER_SRC since
@@ -9793,12 +8751,6 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         }
     }
 
-    // §B-NVOF Phase 3c — best-effort OF session create.  Failure non-fatal
-    // (m_NvOfReady stays false → chain falls back to block-matching ME).
-    if (!m_SrvAssistRequested && m_NvOfFuncList) {
-        createOpticalFlowSession((uint32_t)width, (uint32_t)height);
-    }
-
     // §B-DUMP 2026-05-07 — best-effort diagnostic frame dump init
     // (no-op if VIPLE_VKFRUC_DUMP_DIR unset).  Must be called AFTER
     // m_FrucSrcWidth/Height stamped above and m_FrucCurrRgbBuf alloc'd
@@ -9821,10 +8773,6 @@ void VkFrucRenderer::destroyFrucComputeResources()
 
     // §B-DUMP — tear down dump first (joins writer thread, frees staging).
     teardownFrameDump();
-
-    // §B-NVOF Phase 3c — destroy OF session before tearing down compute
-    // chain (so registered resources unwind in the correct order).
-    destroyOpticalFlowSession();
 
     auto getDevPa = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
         m_Instance, "vkGetDeviceProcAddr");
@@ -9861,11 +8809,6 @@ void VkFrucRenderer::destroyFrucComputeResources()
                  m_FrucMeHalfDsl,             m_FrucMeHalfShaderMod)
     DESTROY_PIPE(m_SrvWarpPipeline,          m_SrvWarpPipeLay,
                  m_SrvWarpDsl,               m_SrvWarpShaderMod)
-    // §REVIEW-1215 R067：NVOF converter 的 pipeline 在 createFrucComputeResources 建，原本沒有任何地方銷毀
-    // （descriptor set 出自 m_FrucDescPool，下面 pool 銷毀時一併釋放，這裡只清 handle）
-    DESTROY_PIPE(m_FrucNvOfConvertPipeline,  m_FrucNvOfConvertPipeLay,
-                 m_FrucNvOfConvertDsl,       m_FrucNvOfConvertShaderMod)
-    m_FrucNvOfConvertDescSet = VK_NULL_HANDLE;
 #undef DESTROY_PIPE
 
     for (uint32_t s = 0; s < kFrucFramesInFlight; ++s) {
@@ -10070,23 +9013,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
 {
     if (!m_FrucReady) return false;
 
-    // §J.3.e.2.i.44 (v1.4.108) — 一次性 NVOF startup state log (Phase A).
-    // 讓「default flip 後 NVOF 有沒有實際啟動」一目了然.
-    static std::atomic<bool> s_nvOfInitLogged{false};
-    bool nvOfLogExp = false;
-    if (s_nvOfInitLogged.compare_exchange_strong(nvOfLogExp, true)) {
-        const bool wantedByUser = vkfrucWantNvOfFromUserOrEnv();
-        const char* reason = m_NvOfReady ? "ACTIVE"
-            : (!wantedByUser ? "disabled by user/env"
-            : (m_OpticalFlowQueueFamily == UINT32_MAX ? "no NV optical flow queue family"
-            : (!m_NvOfApiModule ? "nvofapi64.dll load failed"
-            : "session init failed")));
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-            "[VIPLE-VKFRUC-NVOF-PROF] startup: %s (m_NvOfReady=%d wantedByUser=%d)",
-            reason, (int)m_NvOfReady.load(), (int)wantedByUser);
-        m_NvOfProfLastLog = std::chrono::steady_clock::now();
-    }
-
     // §PERF-R3（2026-11-26）：每幀呼叫，改用 createLogicalDevice 查好的指標，不再每幀十次字串查表
     auto pfnCmdBindPipeline    = m_FrameFns.CmdBindPipeline;
     auto pfnCmdBindDescSets    = m_FrameFns.CmdBindDescriptorSets;
@@ -10172,15 +9098,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
             //   1 = 自動 (預設)
             //   2 = 強制 DUAL (m_DynamicDualDowngrade 鎖在 true, debug)
             recordChainSampleMs(thisFrameChainMs, !m_SrvAssistActive);
-
-            // §J.3.e.2.i.44 (v1.4.108) — NVOF chain mean tracking (Phase A).
-            // 用 m_NvOfReady 近似這幀是否走 NVOF (useNvOf 是 local bool 在
-            // line ~8745 才 compute, 但 m_NvOfReady 是 useNvOf 的 dominant
-            // condition; session 初期 1-2 幀差異可接受).
-            if (m_NvOfReady) {
-                m_NvOfProfChainMsAccum += thisFrameChainMs;
-                m_NvOfProfChainSamples++;
-            }
 
             // §J.3.e.2.i.60 (v1.4.127) — unified Vulkan FRUC autotier transition.
             // 讀 chain_mean / chainBusy / NVOF fails, decide tier transition.
@@ -10319,46 +9236,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                 m_DynamicDualDowngrade.store(false);
             }
 
-            // §J.3.e.2.i.44 (v1.4.108) — NVOF 穩定度 60s window flush log.
-            // 條件: 有 NVOF activity (dispatches 或 fails > 0) 才印, 避免
-            // block-match-only session log spam.  reset 累加器後重新計時.
-            const auto nowProf = std::chrono::steady_clock::now();
-            const auto elapsedSec = std::chrono::duration_cast<std::chrono::seconds>(
-                nowProf - m_NvOfProfLastLog).count();
-            // §J.3.e.2.i.53 (v1.4.118) — atomic exchange(0) reads + resets
-            // 同時 (worker thread 可能正在 increment). Captures snapshot.
-            const uint64_t snapDispatch = m_NvOfProfDispatchCount.load(std::memory_order_relaxed);
-            const uint64_t snapFail     = m_NvOfProfFailCount.load(std::memory_order_relaxed);
-            // §J.3.e.2.i.54 (v1.4.119) — drop counter snapshot.
-            const uint64_t snapDrop     = m_NvOfProfDroppedCount.load(std::memory_order_relaxed);
-            if (elapsedSec >= 60 && (snapDispatch + snapFail + snapDrop) > 0) {
-                // Reset (worker may increment between load and store; minor undercount OK)
-                m_NvOfProfDispatchCount.fetch_sub(snapDispatch, std::memory_order_relaxed);
-                m_NvOfProfFailCount.fetch_sub(snapFail, std::memory_order_relaxed);
-                m_NvOfProfDroppedCount.fetch_sub(snapDrop, std::memory_order_relaxed);
-                const uint64_t total = snapDispatch + snapFail;
-                const double failPct = total > 0
-                    ? 100.0 * (double)snapFail / (double)total : 0.0;
-                // §J.3.e.2.i.54 (v1.4.119) — drop ratio = dropped / (dispatches + drops).
-                // 高 drop% → SDK CPU 跟不上 render rate, NVOF 實效率 = 1 - drop%.
-                const uint64_t attempts = snapDispatch + snapFail + snapDrop;
-                const double dropPct = attempts > 0
-                    ? 100.0 * (double)snapDrop / (double)attempts : 0.0;
-                const double meanChainMs = m_NvOfProfChainSamples
-                    ? m_NvOfProfChainMsAccum / (double)m_NvOfProfChainSamples : 0.0;
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "[VIPLE-VKFRUC-NVOF-PROF] period=%llds dispatches=%llu fails=%llu (%.2f%%) "
-                    "dropped=%llu (%.2f%% busy-skip, v1.4.119 bounded-queue) "
-                    "chain_mean=%.2fms samples=%llu ready=%d grid=%u",
-                    (long long)elapsedSec, (unsigned long long)snapDispatch,
-                    (unsigned long long)snapFail, failPct,
-                    (unsigned long long)snapDrop, dropPct,
-                    meanChainMs, (unsigned long long)m_NvOfProfChainSamples,
-                    (int)m_NvOfReady.load(), m_NvOfGridSize);
-                m_NvOfProfChainMsAccum = 0.0;
-                m_NvOfProfChainSamples = 0;
-                m_NvOfProfLastLog = nowProf;
-            }
         }
     }
     // Reset 6 queries for this slot before re-using.
@@ -10489,7 +9366,7 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
         m_FrucPrevStale = false;
     }
 
-    // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀——跳過 ME / Median / RIFE / NVOF，
+    // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀——跳過本機運動估計，
     // 直接以 server 送來的動態向量做位移＋混合。
     // §FRUC-SRV-3X：三倍且未動態降級時跑兩次 srv_warp（1/3 → InterpRgbBuf, 2/3 → InterpRgbBuf2）；
     // 兩倍或降級成兩倍時跑一次（1/2 → InterpRgbBuf）。信心不足時 m_SrvRepeat 套用到兩張。
@@ -10545,119 +9422,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
     }
 
     if (!srvHandled) {
-    // §B-NVOF Phase 4d 2026-05-06 — when NV optical flow chain is ready and
-    // we have at least 1 prior OF execute (m_NvOfTimeline.everHandedOff()), replace
-    // block-matching Stage 1+2 with HW OF result consumption:
-    //   1) vkCmdCopyImageToBuffer m_NvOfFlowImage → m_NvOfFlowStaging
-    //   2) format converter compute (SFIXED5 → Q1 + 2×2 average) writes
-    //      Q1 int2 to m_FrucMvFilteredBuf — same buffer Stage 2 (median)
-    //      writes, so Stage 3 warp consumes unchanged.
-    // Note: the flow data is from the PREVIOUS frame's OF execute (1-frame
-    // async lag, kicked off after main submit).  CPU vkWaitSemaphores at
-    // end of last frame ensures m_NvOfFlowImage is stable before this read.
-    const bool useNvOf = m_NvOfReady
-        && m_FrucNvOfConvertPipeline != VK_NULL_HANDLE
-        && m_FrucNvOfConvertDescSet  != VK_NULL_HANDLE
-        && m_NvOfTimeline.everHandedOff();
-
-    if (useNvOf) {
-        const uint32_t flowW = width  / m_NvOfGridSize;
-        const uint32_t flowH = height / m_NvOfGridSize;
-
-        // §J.3.e.2.i.48 (v1.4.112) — ping-pong: chain 讀 m_NvOfFlowImagePrev
-        // (上一幀 NVOF 寫的, 已 done), 本幀 NVOF 寫 m_NvOfFlowImage (不同 image,
-        // v1.4.113 early-kickoff 啟用後 不會跟 chain READ 競爭).
-        // Image layout: SDK leaves m_NvOfFlowImagePrev in GENERAL after exec
-        // (most NV drivers); transition GENERAL → TRANSFER_SRC for the copy.
-        VkImageMemoryBarrier flowToSrc = {};
-        flowToSrc.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        flowToSrc.srcAccessMask       = VK_ACCESS_SHADER_WRITE_BIT;  // OF write
-        flowToSrc.dstAccessMask       = VK_ACCESS_TRANSFER_READ_BIT;
-        flowToSrc.oldLayout           = VK_IMAGE_LAYOUT_GENERAL;
-        flowToSrc.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        flowToSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        flowToSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        flowToSrc.image               = m_NvOfFlowImagePrev;
-        flowToSrc.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        flowToSrc.subresourceRange.levelCount = 1;
-        flowToSrc.subresourceRange.layerCount = 1;
-        pfnCmdPipelineBarrier(cmd,
-            VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            0, 0, nullptr, 0, nullptr, 1, &flowToSrc);
-
-        // Copy flow image → staging buffer (4 bytes per pixel = R16G16).
-        // §PERF-R3（2026-11-26）：NVOF 開著時每幀走這裡，改用 createLogicalDevice 查好的指標
-        auto pfnCmdCopyImageToBuffer = m_FrameFns.CmdCopyImageToBuffer;
-        if (pfnCmdCopyImageToBuffer) {
-            VkBufferImageCopy reg = {};
-            reg.bufferOffset      = 0;
-            reg.bufferRowLength   = flowW;
-            reg.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            reg.imageSubresource.layerCount = 1;
-            reg.imageExtent       = { flowW, flowH, 1 };
-            pfnCmdCopyImageToBuffer(cmd, m_NvOfFlowImagePrev,
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                m_NvOfFlowStaging, 1, &reg);
-        }
-
-        // Image back to GENERAL for next OF execute write.
-        VkImageMemoryBarrier flowToGeneral = flowToSrc;
-        flowToGeneral.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-        flowToGeneral.dstAccessMask = 0;
-        flowToGeneral.oldLayout     = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        flowToGeneral.newLayout     = VK_IMAGE_LAYOUT_GENERAL;
-        pfnCmdPipelineBarrier(cmd,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-            0, 0, nullptr, 0, nullptr, 1, &flowToGeneral);
-
-        // Staging buffer TRANSFER_WRITE → SHADER_READ for converter.
-        VkBufferMemoryBarrier stagingBar = {};
-        stagingBar.sType         = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        stagingBar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-        stagingBar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        stagingBar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        stagingBar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        stagingBar.buffer = m_NvOfFlowStaging;
-        stagingBar.size   = VK_WHOLE_SIZE;
-        pfnCmdPipelineBarrier(cmd,
-            VK_PIPELINE_STAGE_TRANSFER_BIT,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            0, 0, nullptr, 1, &stagingBar, 0, nullptr);
-
-        // Dispatch converter compute: read staging, write Q1 to mv_filtered.
-        pfnCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucNvOfConvertPipeline);
-        pfnCmdBindDescSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_FrucNvOfConvertPipeLay,
-                           0, 1, &m_FrucNvOfConvertDescSet, 0, nullptr);
-        {
-            struct { uint32_t flowW, flowH, mvW, mvH; } pcConv = {
-                flowW, flowH, mvW, mvH
-            };
-            pfnCmdPushConst(cmd, m_FrucNvOfConvertPipeLay, VK_SHADER_STAGE_COMPUTE_BIT,
-                            0, sizeof(pcConv), &pcConv);
-        }
-        pfnCmdDispatch(cmd, (mvW + 7) / 8, (mvH + 7) / 8, 1);
-        computeBufBarrier(m_FrucMvFilteredBuf);
-
-        // Both ts[2] and ts[3] still need to be written so per-stage timing
-        // in [VIPLE-VKFRUC-GPU-PROF] remains valid (stage 1 & 2 deltas will
-        // be 0 / converter time, but at least timestamps stay coherent).
-        if (m_FrucTimerPool && pfnCmdWriteTimestamp) {
-            pfnCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                                 m_FrucTimerPool, timerBase + 2);
-            pfnCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-                                 m_FrucTimerPool, timerBase + 3);
-        }
-        static std::atomic<bool> s_nvofChainLogged{false};
-        bool exp = false;
-        if (s_nvofChainLogged.compare_exchange_strong(exp, true)) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] chain consumes HW OF flow this frame "
-                        "(flowDims=%ux%u → mv=%ux%u via %ux%u avg + SFIXED5→Q1)",
-                        flowW, flowH, mvW, mvH, flowW / mvW, flowH / mvH);
-        }
-    } else {
     // ---- Stage 0b: Pyramid ½ downscale + ½ res ME (§J.3.e.2.i.23, v1.4.85) ----
     // §J.3.e.2.i.43 (v1.4.107) — Pyramid 改 gate 在「有 ME 工作」(level>=1),
     // 不再只綁 levelHasFine4x4. 原 v1.4.83 假設「低 level chain 也輕」在
@@ -10881,7 +9645,6 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
         pfnCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                              m_FrucTimerPool, timerBase + 3);
     }
-    }  // end if (useNvOf) ... else block-match path
 
     // ---- Stage 3: warp ----
     // Push constant layout MUST match shader's struct order exactly:
@@ -11636,63 +10399,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             VK_IMAGE_LAYOUT_GENERAL,
             m_SwFrucNv12Buf, 2, regsC);
 
-        // (d) optional NvOf cmdCopyImage (mirror of original lines ~8004-8086).
-        // §J.3.e.2.i.54 (v1.4.119) — 設定本幀 m_NvOfActiveThisFrame (path D path).
-        // §J.3.e.2.i.55 (v1.4.120) — helper 整合 Option E throttle (default N=2).
-        // 後續 Phase 2B 或 HW chain dispatch site 用此 flag 判斷要不要 marker+push.
-        m_NvOfActiveThisFrame = computeNvOfActiveThisFrame();
-        if (m_NvOfActiveThisFrame) {
-            VkImageMemoryBarrier ofImgBars[2] = {};
-            int ofBarCount = 0;
-            for (VkImage img : {m_NvOfInputCurr, m_NvOfInputPrev}) {
-                if (!m_NvOfTimeline.everHandedOff()) {
-                    auto& b = ofImgBars[ofBarCount++];
-                    b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-                    b.srcAccessMask       = 0;
-                    b.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT
-                                          | VK_ACCESS_TRANSFER_READ_BIT
-                                          | VK_ACCESS_SHADER_READ_BIT;
-                    b.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
-                    b.newLayout           = VK_IMAGE_LAYOUT_GENERAL;
-                    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                    b.image               = img;
-                    b.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-                    b.subresourceRange.baseMipLevel   = 0;
-                    b.subresourceRange.levelCount     = 1;
-                    b.subresourceRange.baseArrayLayer = 0;
-                    b.subresourceRange.layerCount     = 1;
-                }
-            }
-            if (ofBarCount > 0) {
-                m_RtPfn.CmdPipelineBarrier(copyCmd,
-                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT
-                        | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    0, 0, nullptr, 0, nullptr,
-                    (uint32_t)ofBarCount, ofImgBars);
-            }
-            VkImageCopy ofRegs[2] = {};
-            ofRegs[0].srcSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
-            ofRegs[0].srcSubresource.layerCount = 1;
-            ofRegs[0].dstSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
-            ofRegs[0].dstSubresource.layerCount = 1;
-            ofRegs[0].extent = { hwWc, hwHc, 1 };
-            ofRegs[1].srcSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
-            ofRegs[1].srcSubresource.layerCount = 1;
-            ofRegs[1].dstSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
-            ofRegs[1].dstSubresource.layerCount = 1;
-            ofRegs[1].extent = { hwWc / 2, hwHc / 2, 1 };
-            auto pfnCmdCopyImage_pd = (PFN_vkCmdCopyImage)((PFN_vkGetDeviceProcAddr)
-                m_pfnGetInstanceProcAddr(m_Instance, "vkGetDeviceProcAddr"))(
-                m_Device, "vkCmdCopyImage");
-            if (pfnCmdCopyImage_pd) {
-                pfnCmdCopyImage_pd(copyCmd, vkf->img[0], VK_IMAGE_LAYOUT_GENERAL,
-                                   m_NvOfInputCurr, VK_IMAGE_LAYOUT_GENERAL,
-                                   2, ofRegs);
-            }
-        }
-
         // (e) m_SwFrucNv12Buf TRANSFER_WRITE → SHADER_READ for next submit's
         // nv12rgb compute.  Cross-submit timeline sem provides ordering, but
         // explicit barrier inside copy cmd buffer makes cache flush deterministic.
@@ -11955,8 +10661,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         }
 
         // §J.3.e.2.i.10f Path D — when active, the entire image-copy
-        // sequence below (preCopyBar + cmdCopyImageToBuffer + NvOf
-        // copy + bufBar) was already done in the copy cmd buffer that
+        // sequence below (preCopyBar + cmdCopyImageToBuffer + bufBar)
+        // was already done in the copy cmd buffer that
         // ran in submit 1.  m_SwFrucNv12Buf is filled and visible to
         // this submit via m_CopyDoneSem timeline-sem wait.  Skip down
         // straight to runFrucComputeChain.
@@ -11997,75 +10703,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         m_RtPfn.CmdCopyImageToBuffer(cmd, vkf->img[0],
             VK_IMAGE_LAYOUT_GENERAL,
             m_SwFrucNv12Buf, 2, regs);
-
-        // §B-NVOF Phase 4b 2026-05-06 — also copy vkf->img[0] image-to-image
-        // into m_NvOfInputCurr (NV12 multi-plane).  This is independent of
-        // the buffer copy above; both source-read in parallel.  After GPU
-        // signals m_NvOfTimelineSem (Phase 4c submit signal list), we kick
-        // off nvOFExecuteVk on the OF queue (kick-off-and-forget for now;
-        // chain integration in Phase 4d).
-        // §J.3.e.2.i.54 (v1.4.119) — single-cmd path: 設定本幀 m_NvOfActiveThisFrame.
-        // §J.3.e.2.i.55 (v1.4.120) — helper 整合 race guard + Option E throttle.
-        m_NvOfActiveThisFrame = computeNvOfActiveThisFrame();
-        if (m_NvOfActiveThisFrame) {
-            // §B-NVOF Phase 4b 2026-05-06 — image transitions UNDEFINED→GENERAL
-            // on first use, then stays GENERAL forever.  GENERAL accepts both
-            // TRANSFER_WRITE (vkCmdCopyImage dst) and shader / OF SDK reads
-            // without further transitions.  Avoids TRANSFER_DST_OPTIMAL→
-            // expected-OF-layout transition (NV SDK didn't document expected
-            // layout; first attempt with TRANSFER_DST landed on DEVICE_LOST
-            // immediately after first nvOFExecuteVk).
-            VkImageMemoryBarrier ofImgBars[2] = {};
-            int ofBarCount = 0;
-            for (VkImage img : {m_NvOfInputCurr, m_NvOfInputPrev}) {
-                if (!m_NvOfTimeline.everHandedOff()) {
-                    auto& b = ofImgBars[ofBarCount++];
-                    b.sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-                    b.srcAccessMask       = 0;
-                    b.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT
-                                          | VK_ACCESS_TRANSFER_READ_BIT
-                                          | VK_ACCESS_SHADER_READ_BIT;
-                    b.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
-                    b.newLayout           = VK_IMAGE_LAYOUT_GENERAL;
-                    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                    b.image               = img;
-                    b.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-                    b.subresourceRange.baseMipLevel   = 0;
-                    b.subresourceRange.levelCount     = 1;
-                    b.subresourceRange.baseArrayLayer = 0;
-                    b.subresourceRange.layerCount     = 1;
-                }
-            }
-            if (ofBarCount > 0) {
-                m_RtPfn.CmdPipelineBarrier(cmd,
-                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT
-                        | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    0, 0, nullptr, 0, nullptr,
-                    (uint32_t)ofBarCount, ofImgBars);
-            }
-            // PLANE_0 (Y) + PLANE_1 (UV) image→image copy. dst layout GENERAL.
-            VkImageCopy ofRegs[2] = {};
-            ofRegs[0].srcSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
-            ofRegs[0].srcSubresource.layerCount = 1;
-            ofRegs[0].dstSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_0_BIT;
-            ofRegs[0].dstSubresource.layerCount = 1;
-            ofRegs[0].extent = { hwW, hwH, 1 };
-            ofRegs[1].srcSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
-            ofRegs[1].srcSubresource.layerCount = 1;
-            ofRegs[1].dstSubresource.aspectMask = VK_IMAGE_ASPECT_PLANE_1_BIT;
-            ofRegs[1].dstSubresource.layerCount = 1;
-            ofRegs[1].extent = { hwW / 2, hwH / 2, 1 };
-            auto pfnCmdCopyImage = (PFN_vkCmdCopyImage)((PFN_vkGetDeviceProcAddr)
-                m_pfnGetInstanceProcAddr(m_Instance, "vkGetDeviceProcAddr"))(
-                m_Device, "vkCmdCopyImage");
-            if (pfnCmdCopyImage) {
-                pfnCmdCopyImage(cmd, vkf->img[0], VK_IMAGE_LAYOUT_GENERAL,
-                                m_NvOfInputCurr, VK_IMAGE_LAYOUT_GENERAL,
-                                2, ofRegs);
-            }
-        }
 
         // Buffer TRANSFER_WRITE → COMPUTE_SHADER_READ for FRUC's NV12→RGB.
         // No image transition back — vkf->img[0] stays in GENERAL; sampler
@@ -12401,15 +11038,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     if (dualPresentThisFrame) {
         // §B2 2026-05-06 — TRIPLE adds 4th wait sem (interp_2 acquire) +
         // 4th signal sem (interp_2 swapchain renderDone).  DUAL stays at 3.
-        // §B-NVOF Phase 7B 2026-05-06 — when m_NvOfTimeline.waitValue() > 0 (= last
-        // frame's OF V_out), add wait sem on m_NvOfTimelineSem so
-        // this frame's vkCmdCopyImage to (now-swapped) input image waits for
-        // last frame's OF to finish reading it.  Replaces CPU vkWaitSemaphores
-        // in nvOF kick-off block (saves ~3-5 ms/frame block-on-CPU).
-        // §REVIEW-1215 R067：不修——NVOF 的 timeline 等待全檔只有這一處；單張 present 與 async partC 的 submit 沒有等，
-        // 鏈可能讀到上一幀還沒寫完的 flow。補等待會讓那兩條路徑每幀多等 OF queue（延遲與節拍都會變），要量測後才能決定。
-        // §NVOF-TIMELINE：這裡等的值一定會到——成功由 SDK signal，失敗由 worker 補。
-        bool waitNvOf = m_NvOfReady && m_NvOfTimeline.everHandedOff();
         VkSemaphore          waitSems[5]   = {};
         VkPipelineStageFlags waitMasks[5]  = {};
         uint64_t             waitVals[5]   = {};
@@ -12439,11 +11067,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             waitMasks[wIdx] = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
                             | VK_PIPELINE_STAGE_TRANSFER_BIT;
             waitVals[wIdx]  = vkf->sem_value[0]; wIdx++;
-        }
-        if (waitNvOf) {
-            waitSems[wIdx]  = m_NvOfTimelineSem;
-            waitMasks[wIdx] = VK_PIPELINE_STAGE_TRANSFER_BIT;
-            waitVals[wIdx]  = m_NvOfTimeline.waitValue(); wIdx++;
         }
         const int kWaitCount = wIdx;
         // §J.3.e.2.i.10f Path D — drop vkf->sem[0] signal from signalSems
@@ -12491,9 +11114,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-VKFRUC] %s: vkQueueSubmit failed (%d)",
                          triplePresentThisFrame ? "triple" : "dual", (int)vr);
-            // §REVIEW-1215 R067：async 與軟體路徑的送出點失敗時會記 device lost（teardown 靠它跳過 wait idle），這裡、下面單張
-            // 那一處、Path D 的 copy 與 Phase 2B 的三個 submit 原本都漏了，一併補上。NVOF marker 的 submit 失敗只記 log、
-            // 不返回，緊接著的主 submit 會遇到同一個錯誤並記下，沒有另外補。
+            // §REVIEW-1215 R067：軟體路徑的送出點失敗時會記 device lost（teardown 靠它跳過 wait idle），這裡、
+            // 下面單張那一處與 Path D 的 copy 原本都漏了，一併補上。
             // §REVIEW-1215 R067：不修——device lost 以外的失敗（實務上只有記憶體不足）仍不處理：fence 已 reset，之後輪到同一個
             // slot 的 WaitForFences 會等不到；要補就得在這裡重建 fence 或推裝置重設，屬於每幀路徑的行為改動，沒辦法實機重現來驗。
             if (vr == VK_ERROR_DEVICE_LOST) m_DeviceLost.store(true, std::memory_order_release);
@@ -12548,89 +11170,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     if (firstFrame) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VKFRUC] frame#0 vkQueueSubmit OK — first GPU work in flight");
-    }
-
-    // §B-NVOF Phase 4b/4c 2026-05-06 — kick off nvOFExecuteVk for this
-    // frame's NV12 input (vkCmdCopyImage above already populated
-    // m_NvOfInputCurr inside main cmd buf).  Pattern: small "marker" submit
-    // signals m_NvOfTimelineSem at V_in (queue order ensures it fires after
-    // main work completes).  nvOFExecuteVk waits V_in, signals V_out.
-    // CPU does NOT wait for V_out — fire-and-forget for now (Phase 4d/5
-    // will integrate the result into the chain).  Swap curr↔prev handles
-    // for next frame.
-    // §J.3.e.2.i.54 (v1.4.119) — m_NvOfActiveThisFrame 在 partA NvOf copy 處設定,
-    // 跟 partA copy 一致 skip / 一致 fire. Worker busy 時 skip 整個 NVOF flow.
-    if (m_NvOfActiveThisFrame && m_NvOfFuncList) {
-        // §B-NVOF Phase 4b — skip the very first frame: m_NvOfInputPrev is
-        // still UNDEFINED (never written) so OF on (curr, prev) would read
-        // garbage from prev → undefined HW behaviour.  Use the first frame
-        // just to populate curr; on swap, that becomes prev for frame 1+.
-        // §REVIEW-1215 R067：不修——(1) 這個計數器（與 P2B、async 路徑各自的那一個）是 thread_local、不隨 renderer 重建歸零，
-        // 重建後的第一幀不會走「只交換」的保護；(2) 第一幀只交換、不動 m_NvOfTimeline，所以第二幀的初始化 barrier 仍以
-        // oldLayout=UNDEFINED 轉換已寫過的 Prev（規格允許丟內容）。兩者都只影響 NVOF 啟動後頭一兩幀的光流品質，
-        // 要改得動三條路徑每幀的 NVOF 交換與 barrier 條件，需要 NVIDIA 實機比對光流輸出才驗得了。
-        static thread_local uint32_t s_NvOfFrameCount = 0;
-        const uint32_t frameNum = s_NvOfFrameCount++;
-        if (frameNum == 0) {
-            // first frame — only swap so frame 1 sees a valid prev.
-            std::swap(m_NvOfInputCurr,    m_NvOfInputPrev);
-            std::swap(m_NvOfInputCurrMem, m_NvOfInputPrevMem);
-            std::swap(m_NvOfHandleCurr,   m_NvOfHandlePrev);
-        }
-        if (frameNum > 0) {
-        const NvOfTimeline::Ticket ticket = m_NvOfTimeline.next();
-        // 1) graphics-queue marker submit signaling V_in.
-        VkTimelineSemaphoreSubmitInfo tsMark = {};
-        tsMark.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
-        tsMark.signalSemaphoreValueCount = 1;
-        tsMark.pSignalSemaphoreValues    = &ticket.in;
-        VkSubmitInfo siMark = {};
-        siMark.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        siMark.pNext                = &tsMark;
-        siMark.commandBufferCount   = 0;
-        siMark.signalSemaphoreCount = 1;
-        siMark.pSignalSemaphores    = &m_NvOfTimelineSem;
-        VkResult vrMark;
-        {
-            std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-            vrMark = m_RtPfn.QueueSubmit(m_GraphicsQueue, 1, &siMark, VK_NULL_HANDLE);
-        }
-        if (vrMark == VK_SUCCESS) {
-            m_NvOfTimeline.markerSubmitted(ticket);
-            // §J.3.e.2.i.53 (v1.4.118) — Single-cmd (sync chain) path: dispatch
-            // SDK call to worker thread (off render thread). Render thread does
-            // optimistic swap below.
-            if (nvOfWorkerSubmit(ticket,
-                                 m_NvOfHandleCurr, m_NvOfHandlePrev, m_NvOfHandleFlow)) {
-            // Periodic log: don't spam every frame; first frame + every ~5s.
-            static std::atomic<int> s_ofExecLogCount{0};
-            int n = s_ofExecLogCount.fetch_add(1, std::memory_order_relaxed);
-            if (n == 0 || (n % 300 == 0)) {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VKFRUC-NVOF] nvOFExecuteVk dispatched #%d "
-                            "(V_in=%llu V_out=%llu, single-cmd path, async to worker)",
-                            n,
-                            (unsigned long long)ticket.in,
-                            (unsigned long long)ticket.out);
-            }
-            m_NvOfTimeline.handedOff(ticket);
-            // §B-NVOF Phase 7B 2026-05-06 — async cross-queue. Sync via timeline
-            // sem in NEXT frame's main submit wait list (= m_NvOfTimeline.waitValue()).
-            // §J.3.e.2.i.53 (v1.4.118) — 樂觀 swap, SDK 失敗 worker thread 自行補 signal 並
-            // demote m_NvOfReady, chain 下幀讀 stale flow (1-frame artifact).
-            std::swap(m_NvOfInputCurr,    m_NvOfInputPrev);
-            std::swap(m_NvOfInputCurrMem, m_NvOfInputPrevMem);
-            std::swap(m_NvOfHandleCurr,   m_NvOfHandlePrev);
-            // §J.3.e.2.i.48 (v1.4.112) — flow ping-pong swap
-            std::swap(m_NvOfFlowImage,    m_NvOfFlowImagePrev);
-            std::swap(m_NvOfFlowImageMem, m_NvOfFlowImagePrevMem);
-            std::swap(m_NvOfHandleFlow,   m_NvOfHandleFlowPrev);
-            }  // end if (nvOfWorkerSubmit)
-        } else {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VKFRUC-NVOF] marker QueueSubmit failed vr=%d", (int)vrMark);
-        }
-        }  // end if (frameNum > 0)
     }
 
     // ---- 8. Update AVVkFrame state ----

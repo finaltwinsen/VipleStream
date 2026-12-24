@@ -31,7 +31,6 @@
 #include <unordered_map>
 #include <vector>
 
-#include "nvof_timeline.h"    // §NVOF-TIMELINE：光流 timeline 值在兩條執行緒之間的交接
 #include "swapchain_watch.h"  // §SWAPCHAIN-WATCH：swapchain 失效時何時請 session 重建
 // §NO-RIFE（2026-12-21）：已移除 rifetierpolicy.h 與 rife_native_vk.h。
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
@@ -237,189 +236,15 @@ private:
     uint32_t m_DecodeQueueFamily = UINT32_MAX;  // VK_QUEUE_VIDEO_DECODE_BIT_KHR (separate on NV)
     uint32_t m_DecodeQueueCount  = 0;
     VkQueue  m_GraphicsQueue     = VK_NULL_HANDLE;
-    // §J.3.e.2.i.10 (2026-05-09) Phase 2A — async-compute queue infrastructure.
-    // RTX 3060 / Ampere-class NV GPUs expose a dedicated COMPUTE_BIT-only
-    // queue family (typically QF=2) that can run compute work in parallel
-    // with the universal graphics queue's render+present work.  Migrating
-    // FRUC compute (nv12rgb / ME / median / warp) onto this queue
-    // lets the graphics queue dedicate itself to the final interp draw +
-    // 2× present so the two GPU lanes overlap.
-    //
-    // UINT32_MAX = no dedicated compute QF found (Intel iGPU, some AMD);
-    // fallback caller path keeps using m_GraphicsQueue for compute.  Phase
-    // 2A only stands up the resources; Phase 2B+ wire FRUC dispatches
-    // through this queue.  Per-slot cmd buffer + timeline sem live with
-    // the rest of the slot ring resources further down.
-    //
     // §K.linux K.3 build fix: hoisted kFrucFramesInFlight here so that the
-    // m_VAAPISlotImport[kFrucFramesInFlight] declaration at ~L441 (gated by
-    // HAVE_LIBVA && !Q_OS_WIN32) sees the constant. Non-function class
-    // members can't forward-reference later static constexpr members.
-    // Original declaration further down is removed; constant lives only
-    // here now.
+    // m_VAAPISlotImport[kFrucFramesInFlight] declaration further down (gated
+    // by HAVE_LIBVA && !Q_OS_WIN32) sees the constant.
     static constexpr uint32_t kFrucFramesInFlight = 2;
 
-    uint32_t   m_ComputeQueueFamily = UINT32_MAX;
-    VkQueue    m_ComputeQueue       = VK_NULL_HANDLE;
     // §J.3.e.2.i.11 (v1.4.66) — cross-hardware FRUC auto-tier 偵測結果。
     // 在 pickPhysicalDeviceAndQueue 之後由 deviceName + limits heuristic 寫入；
     // 0 = unknown (尚未偵測).
     int        m_DetectedGpuTier    = 0;  // matches StreamingPreferences::VkfrucGpuTier
-    // §B2 follow-up 2026-05-06 — VK_QUEUE_OPTICAL_FLOW_BIT_NV (NV Ampere+).
-    // UINT32_MAX 表示沒啟用 / 不支援；handle = VK_NULL_HANDLE 在 OF 路徑
-    // 走 fallback (block-matching ME).  Gated by VIPLE_VKFRUC_NV_OF=1.
-    uint32_t m_OpticalFlowQueueFamily = UINT32_MAX;
-    VkQueue  m_OpticalFlowQueue       = VK_NULL_HANDLE;
-    // §B-NVOF Phase 3 — NVIDIA Optical Flow SDK 5.0.7 Vulkan API.
-    // Loaded from system nvofapi64.dll (NV driver provides). funcList holds
-    // 9 PFNs: nvCreateOpticalFlowVk / nvOFInit / nvOFRegisterResourceVk /
-    // nvOFExecuteVk / etc.  Owned by VkFrucRenderer; NULL when extension not
-    // enabled or DLL load fails.  Forward-declared — actual struct size pulled
-    // in by vkfruc.cpp via nvOpticalFlowVulkan.h.
-    void* m_NvOfApiModule  = nullptr;   // HMODULE (Win) / dlopen handle (Linux)
-    void* m_NvOfFuncList   = nullptr;   // NV_OF_VK_API_FUNCTION_LIST*
-    bool loadNvOfApi();
-    void unloadNvOfApi();
-    // §B-NVOF Phase 3c — OF session: owned NvOFHandle + per-frame image
-    // resources (curr/prev NV12 input, flow vector output).  Created lazily
-    // from createFrucComputeResources when m_NvOfFuncList non-null.
-    void* m_NvOfHandle              = nullptr;  // NvOFHandle
-    VkImage        m_NvOfInputCurr       = VK_NULL_HANDLE;
-    VkDeviceMemory m_NvOfInputCurrMem    = VK_NULL_HANDLE;
-    VkImage        m_NvOfInputPrev       = VK_NULL_HANDLE;
-    VkDeviceMemory m_NvOfInputPrevMem    = VK_NULL_HANDLE;
-    VkImage        m_NvOfFlowImage       = VK_NULL_HANDLE;
-    VkDeviceMemory m_NvOfFlowImageMem    = VK_NULL_HANDLE;
-    VkImageView    m_NvOfFlowImageView   = VK_NULL_HANDLE;
-    // §J.3.e.2.i.48 (v1.4.112) — second flow image for ping-pong
-    // (mirror m_NvOfInputCurr/Prev pattern). 語意:
-    //   m_NvOfFlowImage     = THIS frame's NVOF write target
-    //   m_NvOfFlowImagePrev = LAST frame's NVOF output (chain useNvOf 讀)
-    // 每次 nvOFExecuteVk 成功後 swap. v1.4.112 是純 plumbing, 跟
-    // v1.4.111 行為一致 (chain 仍讀 prev frame's flow, NVOF execute
-    // 位置不動). v1.4.113 會 reapply early-kickoff (NVOF 寫 m_NvOfFlowImage
-    // 跟 chain 讀 m_NvOfFlowImagePrev 平行跑, 不同 image 無 race).
-    VkImage        m_NvOfFlowImagePrev    = VK_NULL_HANDLE;
-    VkDeviceMemory m_NvOfFlowImagePrevMem = VK_NULL_HANDLE;
-    void*          m_NvOfHandleCurr      = nullptr;  // NvOFGPUBufferHandle
-    void*          m_NvOfHandlePrev      = nullptr;
-    void*          m_NvOfHandleFlow      = nullptr;
-    void*          m_NvOfHandleFlowPrev  = nullptr;   // §J.3.e.2.i.48 v1.4.112 ping-pong
-    uint32_t       m_NvOfWidth           = 0;
-    uint32_t       m_NvOfHeight          = 0;
-    uint32_t       m_NvOfGridSize        = 2;       // 1 / 2 / 4 (output grid)
-                                                    // Default 2 chosen by §B-NVOF Phase 7CD benchmark: beats grid=4
-                                                    // (less precision loss SFIXED5→Q1) and beats grid=1 (less
-                                                    // over-smoothing of motion magnitude variation in converter).
-                                                    // Override via VIPLE_VKFRUC_NV_OF_GRID=1|2|4.
-    // §J.3.e.2.i.53 (v1.4.118) — atomic for cross-thread access.
-    // Render thread reads (many places), worker thread writes on 30-consec
-    // demote. v1.4.118 起 NVOF dispatch SDK 呼叫從 render thread 移到
-    // worker thread → 必須 atomic 避免 race.
-    std::atomic<bool> m_NvOfReady       {false};
-    // §B-NVOF Phase 4a — cross-queue execution resources.
-    //   m_NvOfCmdPool / m_NvOfCmdBuf: independent command pool + buffer
-    //     for the optical-flow queue (queueFamilyIndex = m_OpticalFlowQueueFamily).
-    //     Used to record vkCmdCopyImage prev/curr-input copies + nvOFExecuteVk +
-    //     vkCmdCopyImageToBuffer flow→staging in one OF-queue submit per frame.
-    //   m_NvOfTimelineSem / m_NvOfTimeline: timeline semaphore that
-    //     paces graphics→OF→graphics handoff.  Per-frame value increments by 2
-    //     (one for "graphics finished writing inputs", one for "OF finished
-    //     writing flow"). Replaces ad-hoc binary semaphores so we don't have
-    //     to track sem reuse.  §NVOF-TIMELINE：值由 Ledger 管（只在繪製執行緒用），
-    //     worker 失敗時用 m_NvOfWaitSemaphores／m_NvOfSignalSemaphore 補 signal.
-    //   m_NvOfFlowStaging / Mem: storage buffer that receives flow image via
-    //     vkCmdCopyImageToBuffer; format converter compute shader (Phase 5)
-    //     reads it as raw int16x2 (Q10.5) and writes Q1 to m_FrucMvFilteredBuf.
-    VkCommandPool   m_NvOfCmdPool        = VK_NULL_HANDLE;
-    VkCommandBuffer m_NvOfCmdBuf         = VK_NULL_HANDLE;
-    VkSemaphore     m_NvOfTimelineSem    = VK_NULL_HANDLE;
-    NvOfTimeline::Ledger    m_NvOfTimeline;
-    PFN_vkWaitSemaphores    m_NvOfWaitSemaphores   = nullptr;
-    PFN_vkSignalSemaphore   m_NvOfSignalSemaphore  = nullptr;
-    VkBuffer        m_NvOfFlowStaging    = VK_NULL_HANDLE;
-    VkDeviceMemory  m_NvOfFlowStagingMem = VK_NULL_HANDLE;
-    // §J.3.e.2.i.51 (v1.4.116) — NVOF frame counter for split early-kickoff
-    // (Phase B). v1.4.115 用 static thread_local 在單一 post-partC NVOF
-    // block; split 成 Block A (post-partA marker) + Block B (post-partC
-    // SDK call) 需跨兩 block 共用, promote 成 instance member.
-    // Render thread 單一執行緒 access pattern 不變.
-    uint32_t        m_NvOfFrameCountFCAH = 0;
-    bool createOpticalFlowSession(uint32_t width, uint32_t height);
-    void destroyOpticalFlowSession();
-
-    // §J.3.e.2.i.44 (v1.4.108) — NVOF 穩定度 60s window log 累加器.
-    // dispatchCount / failCount 偵測 driver glitch / consecutive fail;
-    // chainMsAccum/Samples 量 useNvOf=true 時的 chain mean (跟 block-match
-    // 對比 quality). consecFails >= 30 → m_NvOfReady=false 自我 demote,
-    // 整 session 切回 block-match (production-grade self-healing).
-    // §J.3.e.2.i.53 (v1.4.118) — atomic for cross-thread access. Worker
-    // thread writes dispatchCount/failCount/consecFails; render thread
-    // reads them in PROF flush log + resets via .exchange(0).
-    std::atomic<uint64_t> m_NvOfProfDispatchCount {0};
-    std::atomic<uint64_t> m_NvOfProfFailCount     {0};
-    std::atomic<uint64_t> m_NvOfProfConsecFails   {0};
-    // §J.3.e.2.i.54 (v1.4.119) — drop counter for bounded worker queue.
-    // 每當 render thread 想 push 但 queue 已滿 (worker 還在跑上一筆) 就 inc.
-    // 高 drop rate = NVOF SDK throughput 跟不上 render 60fps → NVOF 實際 rate
-    // 是 1000ms / SDK_mean_ms, 視覺上 motion vector 更新頻率降低但不卡頓.
-    std::atomic<uint64_t> m_NvOfProfDroppedCount  {0};
-    double          m_NvOfProfChainMsAccum  = 0.0;
-    uint64_t        m_NvOfProfChainSamples  = 0;
-    std::chrono::steady_clock::time_point m_NvOfProfLastLog{};
-
-    // §J.3.e.2.i.53 (v1.4.118) — NVOF dispatch worker thread (Option B).
-    // Goal: render thread 不再被 nvOFExecuteVk SDK CPU call (1-15ms 變動)
-    // 阻塞. Render thread push request 後立刻 return; worker pop + 呼叫
-    // SDK + 更新 prof counters + 30-consec fail demote m_NvOfReady.
-    // Render thread 在 push 後做 "樂觀 swap" (假設 SDK 會成功): swap
-    // handles + 進 m_NvOfTimeline. SDK 失敗時下幀 chain 讀 stale
-    // flow (1 frame visual artifact), timeline 值由 worker 補 signal
-    // (§NVOF-TIMELINE), 下一幀的 submit 才等得到.
-    // Worker drains queue + joins 必須在 NVOF resources destroy 之前.
-    struct NvOfRequest {
-        NvOfTimeline::Ticket ticket;
-        void*    capturedCurr;       // NvOFGPUBufferHandle (opaque)
-        void*    capturedPrev;
-        void*    capturedFlow;
-    };
-    std::thread             m_NvOfWorker;
-    std::mutex              m_NvOfWorkerMutex;
-    std::condition_variable m_NvOfWorkerCv;
-    std::queue<NvOfRequest> m_NvOfWorkerQueue;
-    std::atomic<bool>       m_NvOfWorkerStop {false};
-    // §J.3.e.2.i.54 (v1.4.119) — in-flight counter (含 queue 跟 SDK 正在跑的).
-    // Render thread 每 frame 在 partA NvOf copy 時 load == 0 判斷一次, 結果存
-    // m_NvOfActiveThisFrame 給後續 dispatch sites 用; 確保同一幀內 partA copy /
-    // marker submit / push 三 site 決策一致, 避免 worker 在 site 之間結束導致
-    // partA skip 但 dispatch 進行, worker 拿到 stale data 的 race.
-    // Increment 在 push (Submit 函式內, 在 lock 內); decrement 在 worker SDK
-    // call return 之後 (loop 內). 這樣 "in-flight = queued + executing".
-    std::atomic<int>        m_NvOfWorkerInFlight {0};
-    // Frame-level captured bool. Single render thread access, 不用 atomic.
-    // 在每 frame 第一個 NvOf copy site 設定 (path D copy OR HW chain partA OR
-    // single-cmd partA — 三 path 互斥), 之後 dispatch sites 讀此值. true 表示
-    // 本幀可安全 partA write + dispatch worker; false 表示 worker busy 或 NVOF
-    // 沒 ready, 本幀全 skip NVOF (chain 仍跑, 讀上次 flow ping-pong 結果).
-    bool                    m_NvOfActiveThisFrame {false};
-    // §J.3.e.2.i.55 (v1.4.120) — Option E: NVOF skip throttling. 計每 frame +
-    // 每 N 幀只 1 幀跑 NVOF (env VIPLE_VKFRUC_NVOF_EVERY_N_FRAMES, default 2).
-    // 動機: GPU 低 clock 時, NVOF + chain cmpCmd 並行搶 SM/power → chain_mean
-    // 1-7ms 不穩 (v1.4.119 觀察到啟動 4 分鐘後才 GPU 升 clock 拉穩, 不能依靠).
-    // 降頻 NVOF (N=2) 讓一半幀 chain 不跟 NVOF GPU 並行 → chain 預期穩定 <1ms.
-    // 代價: motion vector 更新從 60Hz 降 30Hz (FRUC 內插品質微降, 主觀影響極小).
-    uint32_t                m_NvOfThrottleCounter {0};
-    // Helper: compute m_NvOfActiveThisFrame for current frame.
-    // 整合 (a) m_NvOfReady (b) worker in-flight gate (race guard) (c) Option E
-    // throttle (d) first-frame init exception. 3 個 partA NvOf copy site 都呼叫
-    // 此 helper, 確保 counter 一致 + throttle 行為一致.
-    bool computeNvOfActiveThisFrame();
-    void nvOfWorkerLoop();
-    void nvOfWorkerStart();
-    void nvOfWorkerStop();
-    // 回傳 worker 有沒有接單；沒接單時 ticket.out 沒有人會 signal，呼叫端不可以拿去等
-    bool nvOfWorkerSubmit(const NvOfTimeline::Ticket& ticket,
-                          void* curr, void* prev, void* flow);
 
     // §B-DUMP — definitions live below kFrucFramesInFlight (line ~600).
     // §J.3.e.2.i.3.a — ffmpeg AVHWDeviceContext bridges our VkDevice
@@ -746,12 +571,6 @@ private:
     VkPhysicalDeviceTimelineSemaphoreFeatures         m_TimelineFeat = {};
     VkPhysicalDeviceSamplerYcbcrConversionFeatures    m_YcbcrFeat   = {};
     VkPhysicalDeviceFeatures2                         m_DevFeat2    = {};
-    // §B-NVOF Phase 3c — VkPhysicalDeviceOpticalFlowFeaturesNV (extension
-    // VK_NV_optical_flow). Linked into m_DevFeat2.pNext chain when
-    // m_OpticalFlowQueueFamily != UINT32_MAX. Required by NV driver: nvOFInit
-    // returns DEVICE_DOES_NOT_EXIST (status 3) if VkDevice was created
-    // without opticalFlow=VK_TRUE in pNext chain.
-    VkPhysicalDeviceOpticalFlowFeaturesNV             m_OfFeat      = {};
     static void  lockQueueStub(struct AVHWDeviceContext* ctx, uint32_t qf, uint32_t idx);
     static void  unlockQueueStub(struct AVHWDeviceContext* ctx, uint32_t qf, uint32_t idx);
     // §J.3.e.2.i.16 (v1.4.81) — Wrapping get_proc_addr for FFmpeg's hwcontext_vulkan.
@@ -983,8 +802,6 @@ private:
     // Decide initial tier cap from GPU caps + detected tier + queue family.
     // Called once at session init, sets m_TierCap. Runtime autotier 從 cap 開始.
     int  detectInitialTierCap();
-    // 無光流佇列或環境變數關掉光流
-    bool noOpticalFlow() const;
     // 寫入 chain ring 與效能資訊
     void recordChainSampleMs(double chainMs, bool reportToOverlay);
     // Autotier transition decision: 每 frame 末叫 (在 chain measurement block).
@@ -1127,7 +944,7 @@ private:
     // §J.3.e.2.i.10f (2026-05-09) Path D — early AVFrame release.
     // Splits renderFrame into two submits on the graphics queue:
     //   submit 1 (m_SlotCopyCmdBuf): cmdCopyImageToBuffer (vkf->img[0] →
-    //     m_SwFrucNv12Buf) + optional NvOf cmdCopyImage + acquire/release
+    //     m_SwFrucNv12Buf) + acquire/release
     //     barriers.  Signals vkf->sem[0] @ V+1 here (instead of at end of
     //     full chain) so FFmpeg's hwcontext_vulkan pool can reuse the
     //     image after just the ~100us copy completes, not after the full
@@ -1467,18 +1284,6 @@ private:
     VkPipelineLayout      m_FrucFine4x4PipeLay   = VK_NULL_HANDLE;
     VkPipeline            m_FrucFine4x4Pipeline  = VK_NULL_HANDLE;
     VkDescriptorSet       m_FrucFine4x4DescSet   = VK_NULL_HANDLE;
-
-    // §B-NVOF Phase 5 — SFIXED5→Q1 format converter compute pipeline.
-    // Reads m_NvOfFlowStaging (storage buffer copy of m_NvOfFlowImage),
-    // 2x2 average + sign-extend + divide-by-16, writes Q1 int2 to
-    // m_FrucMvFilteredBuf (existing buffer warp shader consumes).  Built
-    // alongside the rest of the FRUC compute pipelines when
-    // m_NvOfFuncList non-null AND m_OpticalFlowQueueFamily set.
-    VkShaderModule        m_FrucNvOfConvertShaderMod = VK_NULL_HANDLE;
-    VkDescriptorSetLayout m_FrucNvOfConvertDsl       = VK_NULL_HANDLE;
-    VkPipelineLayout      m_FrucNvOfConvertPipeLay   = VK_NULL_HANDLE;
-    VkPipeline            m_FrucNvOfConvertPipeline  = VK_NULL_HANDLE;
-    VkDescriptorSet       m_FrucNvOfConvertDescSet   = VK_NULL_HANDLE;
 
     // Storage buffers (DEVICE_LOCAL).  All planar fp32 R/G/B.
     VkBuffer       m_FrucPrevRgbBuf    = VK_NULL_HANDLE;
