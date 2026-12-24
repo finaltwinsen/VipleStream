@@ -73,12 +73,70 @@ BrowserPrivate::BrowserPrivate(Browser *browser, AbstractServer *server, const Q
 
 // TODO: multiple SRV records not supported
 
+// VIPLE §REVIEW-1224 S3-4：文字表示裡的 \.、\\、\DDD、\X 還原成原始位元組。
+static QByteArray unescapeDnsNameText(const QByteArray &text)
+{
+    QByteArray out;
+    for (int i = 0; i < text.length();) {
+        const char c = text.at(i++);
+        if (c != '\\' || i >= text.length()) {
+            out.append(c);
+            continue;
+        }
+        if (i + 2 < text.length() &&
+                text.at(i) >= '0' && text.at(i) <= '9' &&
+                text.at(i + 1) >= '0' && text.at(i + 1) <= '9' &&
+                text.at(i + 2) >= '0' && text.at(i + 2) <= '9') {
+            const int value = (text.at(i) - '0') * 100 +
+                    (text.at(i + 1) - '0') * 10 +
+                    (text.at(i + 2) - '0');
+            if (value <= 255) {
+                out.append(static_cast<char>(value));
+                i += 3;
+                continue;
+            }
+        }
+        out.append(text.at(i++));
+    }
+    return out;
+}
+
+// 第一個未跳脫的點；label 內的點前面有反斜線。
+static int firstUnescapedDotIndex(const QByteArray &text)
+{
+    for (int i = 0; i < text.length(); ++i) {
+        if (text.at(i) == '\\') {
+            ++i;
+        } else if (text.at(i) == '.') {
+            return i;
+        }
+    }
+    return -1;
+}
+
 bool BrowserPrivate::updateService(const QByteArray &fqName)
 {
-    // Split the FQDN into service name and type
-    int index = fqName.indexOf('_') - 1;
-    QByteArray serviceName = fqName.left(index);
-    QByteArray serviceType = fqName.mid(index + 1);
+    // Split the FQDN into service name and type. The instance name is a
+    // single DNS label and may contain '_' or escaped dots, so it must not
+    // be split at the first underscore. For a specific browser the type is
+    // known; browsing all types uses the first unescaped label boundary.
+    QByteArray serviceNameText;
+    QByteArray serviceType;
+    if (type == MdnsBrowseType) {
+        const int dot = firstUnescapedDotIndex(fqName);
+        if (dot <= 0 || dot + 1 >= fqName.length()) {
+            return false;
+        }
+        serviceNameText = fqName.left(dot);
+        serviceType = fqName.mid(dot + 1);
+    } else {
+        const QByteArray suffix = "." + type;
+        if (!fqName.endsWith(suffix) || fqName.length() <= suffix.length()) {
+            return false;
+        }
+        serviceNameText = fqName.left(fqName.length() - suffix.length());
+        serviceType = type;
+    }
 
     // Immediately return if a PTR record does not exist
     Record ptrRecord;
@@ -93,8 +151,8 @@ bool BrowserPrivate::updateService(const QByteArray &fqName)
     }
 
     Service service;
-    service.setName(serviceName);
-    service.setType(serviceType);
+    service.setName(unescapeDnsNameText(serviceNameText));
+    service.setType(unescapeDnsNameText(serviceType));
     service.setHostname(srvRecord.target());
     service.setPort(srvRecord.port());
 

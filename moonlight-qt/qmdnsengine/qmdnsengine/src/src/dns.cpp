@@ -35,12 +35,70 @@ namespace QMdnsEngine
 {
 
 // 名稱的 wire 長度上限（RFC 1035 §2.3.4）：各 label 的長度位元組與內容，加上結尾的
-// root 位元組，總共不得超過 255。換成本檔的文字表示（每個 label 後接一個 '.'）是 254 字元。
+// root 位元組，總共不得超過 255。文字表示是每個 label 後接一個 '.'，需要跳脫的位元組會再多一個 '\'。
 static const int MaxNameWireLength = 255;
 
 // 單一名稱可跟隨的壓縮指標數上限。255 位元組的名稱最多 127 個 label，
 // 正常的壓縮不會超過這個數量。
 static const int MaxNamePointers = 128;
+
+// VIPLE §REVIEW-1224 S3-4：名稱的文字表示以未跳脫的 '.' 分隔 label；label 內的 '.' 與 '\' 前面加 '\'，
+// 否則含點的 label 會和分隔點分不開。空白與非 ASCII 位元組原樣保留。
+static void appendEscapedLabel(QByteArray &name, const char *data, int length)
+{
+    for (int i = 0; i < length; ++i) {
+        const char c = data[i];
+        if (c == '.' || c == '\\') {
+            name.append('\\');
+        }
+        name.append(c);
+    }
+    name.append('.');
+}
+
+// 解析文字表示裡的一個 label，回傳實際位元組；支援 \.、\\、\DDD 與 \X。
+static QByteArray readEscapedLabel(const QByteArray &text, int &index)
+{
+    QByteArray label;
+    while (index < text.length()) {
+        const char c = text.at(index++);
+        if (c == '.') {
+            break;
+        }
+        if (c != '\\' || index >= text.length()) {
+            label.append(c);
+            continue;
+        }
+        if (index + 2 < text.length() &&
+                text.at(index) >= '0' && text.at(index) <= '9' &&
+                text.at(index + 1) >= '0' && text.at(index + 1) <= '9' &&
+                text.at(index + 2) >= '0' && text.at(index + 2) <= '9') {
+            const int value = (text.at(index) - '0') * 100 +
+                    (text.at(index + 1) - '0') * 10 +
+                    (text.at(index + 2) - '0');
+            if (value <= 255) {
+                label.append(static_cast<char>(value));
+                index += 3;
+                continue;
+            }
+        }
+        label.append(text.at(index++));
+    }
+    return label;
+}
+
+// 名稱結尾的點是否為分隔用的點（前面有奇數個反斜線時是 label 內的點）。
+static bool endsWithUnescapedDot(const QByteArray &name)
+{
+    if (name.isEmpty() || !name.endsWith('.')) {
+        return false;
+    }
+    int backslashes = 0;
+    for (int i = name.length() - 2; i >= 0 && name.at(i) == '\\'; --i) {
+        ++backslashes;
+    }
+    return (backslashes % 2) == 0;
+}
 
 // 解析時可讀到的最遠位置。offset 是 quint16，所有讀取的結尾都不超過這個值，
 // offset 的加法就不會繞回。
@@ -91,8 +149,7 @@ bool parseName(const QByteArray &packet, quint16 &offset, QByteArray &name)
             if (wireLength > MaxNameWireLength) {
                 return false;  // 名稱超過 DNS 的長度上限
             }
-            name.append(packet.mid(offset, nBytes));
-            name.append('.');
+            appendEscapedLabel(name, packet.constData() + offset, nBytes);
             offset += nBytes;
             break;
         case 0xc0:
@@ -129,23 +186,21 @@ bool parseName(const QByteArray &packet, quint16 &offset, QByteArray &name)
 void writeName(QByteArray &packet, quint16 &offset, const QByteArray &name, QMap<QByteArray, quint16> &nameMap)
 {
     QByteArray fragment = name;
-    if (fragment.endsWith('.')) {
+    if (endsWithUnescapedDot(fragment)) {
         fragment.chop(1);
     }
-    while (fragment.length()) {
-        if (nameMap.contains(fragment)) {
-            writeInteger<quint16>(packet, offset, nameMap.value(fragment) | 0xc000);
+    int index = 0;
+    while (index < fragment.length()) {
+        const QByteArray remaining = fragment.mid(index);
+        if (nameMap.contains(remaining)) {
+            writeInteger<quint16>(packet, offset, nameMap.value(remaining) | 0xc000);
             return;
         }
-        nameMap.insert(fragment, offset);
-        int index = fragment.indexOf('.');
-        if (index == -1) {
-            index = fragment.length();
-        }
-        writeInteger<quint8>(packet, offset, index);
-        packet.append(fragment.left(index));
-        offset += index;
-        fragment.remove(0, index + 1);
+        nameMap.insert(remaining, offset);
+        const QByteArray label = readEscapedLabel(fragment, index);
+        writeInteger<quint8>(packet, offset, label.length());
+        packet.append(label);
+        offset += label.length();
     }
     writeInteger<quint8>(packet, offset, 0);
 }

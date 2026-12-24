@@ -50,6 +50,10 @@ public:
         }
         emit messageReceived(m);
     }
+    void deliverMessage(const Message& m)
+    {
+        emit messageReceived(m);
+    }
     int queriesFor(const QByteArray& name, quint16 type) const
     {
         int n = 0;
@@ -108,6 +112,19 @@ static int cached(const Cache& cache)
     QList<Record> all;
     cache.lookupRecords(QByteArray(), ANY, all);
     return static_cast<int>(all.count());
+}
+
+// 測試用的 DNS 文字表示：label 裡的點與反斜線要跳脫。
+static QByteArray escapeLabel(const QByteArray& label)
+{
+    QByteArray escaped;
+    for (char c : label) {
+        if (c == '.' || c == '\\') {
+            escaped.append('\\');
+        }
+        escaped.append(c);
+    }
+    return escaped;
 }
 
 int main(int argc, char** argv)
@@ -231,6 +248,95 @@ int main(int argc, char** argv)
             server.deliver(packet);
         }
         check(resolved.count() == kMaxRecords, "the number of addresses is limited");
+    }
+
+    {
+        // 服務名稱含底線、點、空白與非 ASCII：PTR 的 target 整段名稱要能拆回服務名稱與型別。
+        FakeServer server;
+        Cache cache;
+        Browser browser(&server, kType, &cache);
+        QList<Service> added;
+        QObject::connect(&browser, &Browser::serviceAdded, &browser, [&](const Service& s) {
+            added.append(s);
+        });
+
+        const QByteArray nonAscii("\xe4\xb8\xbb\xe6\xa9\x9f");
+        const QList<QByteArray> names = {
+            QByteArray("my_host"),
+            QByteArray("dot.host"),
+            QByteArray("with space"),
+            nonAscii,
+            QByteArray(63, 'a')
+        };
+        for (const QByteArray& name : names) {
+            const QByteArray fq = name + "." + kType;
+            server.deliver({ptr(fq)});
+            check(server.queriesFor(fq, SRV) == 1 && server.queriesFor(fq, TXT) == 1,
+                  "a service name with special bytes is queried");
+            server.deliver({srv(fq, "name.local."), txt(fq)});
+            bool found = false;
+            for (const Service& s : added) {
+                if (s.name() == name && s.type() == kType && s.hostname() == "name.local.") {
+                    found = true;
+                }
+            }
+            check(found, "the service keeps its full name");
+        }
+
+        // 真正的 DNS label 可以含點、反斜線、空白與非 ASCII；文字表示要用反斜線跳脫點與反斜線。
+        const QByteArray specialLabel = QByteArray("a.b\\c ") + nonAscii;
+        const QByteArray escapedLabel = escapeLabel(specialLabel);
+        const QByteArray specialFq = escapedLabel + "." + kType;
+        {
+            QByteArray packet;
+            quint16 offset = 0;
+            QMap<QByteArray, quint16> nameMap;
+            writeName(packet, offset, specialFq, nameMap);
+            // 第一個 label 的長度位元組在封包開頭，內容是未跳脫的原始位元組。
+            check(static_cast<unsigned char>(packet.at(0)) == specialLabel.size() &&
+                  packet.mid(1, specialLabel.size()) == specialLabel,
+                  "a label with dots and backslashes is written as one length-prefixed label");
+            QByteArray parsed;
+            quint16 readOffset = 0;
+            check(parseName(packet, readOffset, parsed) && parsed == specialFq && readOffset == offset,
+                  "an escaped label round-trips through the wire format");
+        }
+        {
+            const QByteArray longLabel(63, 'z');
+            const QByteArray longFq = longLabel + "." + kType;
+            QByteArray packet;
+            quint16 offset = 0;
+            QMap<QByteArray, quint16> nameMap;
+            writeName(packet, offset, longFq, nameMap);
+            QByteArray parsed;
+            quint16 readOffset = 0;
+            check(parseName(packet, readOffset, parsed) && parsed == longFq,
+                  "a 63-byte label round-trips");
+            const QByteArray tooLong = QByteArray(1, char(64)) + QByteArray(64, 'z') + QByteArray(1, '\0');
+            QByteArray ignored;
+            quint16 badOffset = 0;
+            check(!parseName(tooLong, badOffset, ignored), "a 64-byte label is rejected");
+        }
+
+        // 從原始封包進來也要拆得對；toPacket/fromPacket 會經過跳脫。
+        added.clear();
+        Message response;
+        response.setResponse(true);
+        response.addRecord(ptr(specialFq));
+        QByteArray responsePacket;
+        toPacket(response, responsePacket);
+        Message parsedResponse;
+        check(fromPacket(responsePacket, parsedResponse), "the escaped response parses");
+        server.deliverMessage(parsedResponse);
+        check(server.queriesFor(specialFq, SRV) >= 1, "the escaped service is queried by its full name");
+        server.deliver({srv(specialFq, "wire.local."), txt(specialFq)});
+        bool wireFound = false;
+        for (const Service& s : added) {
+            if (s.name() == specialLabel && s.type() == kType && s.hostname() == "wire.local.") {
+                wireFound = true;
+            }
+        }
+        check(wireFound, "the service name from the wire is unescaped");
     }
 
     std::printf("%s\n", g_Fails == 0 ? "mdns_cache: PASS" : "mdns_cache: FAIL");
