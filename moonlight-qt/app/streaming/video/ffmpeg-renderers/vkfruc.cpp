@@ -2414,9 +2414,7 @@ bool VkFrucRenderer::initialize(PDECODER_PARAMETERS params)
 // avoids vendoring glslang into the renderer.
 #include "vkfruc-shaders/vkfruc.vert.spv.h"
 #include "vkfruc-shaders/vkfruc.frag.spv.h"
-#include "vkfruc-shaders/vkfruc_interp.frag.spv.h"
 #include "vkfruc-shaders/vkfruc_overlay.frag.spv.h"
-#include "vkfruc-shaders/vkfruc_upscale.comp.spv.h"
 #include "vkfruc-shaders/vkfruc_blit.frag.spv.h"
 
 bool VkFrucRenderer::createRenderPassAndFramebuffers()
@@ -2685,7 +2683,7 @@ void VkFrucRenderer::destroyGraphicsPipeline()
 }
 
 // §J.3.e.2.i.4.2 / §J.3.e.2.i.5 — second graphics pipeline that displays
-// m_FrucInterpRgbBuf (planar fp32 RGB storage buffer) via a fragment
+// m_FrucInterpRgbBuf (packed RGBA8 storage buffer) via a fragment
 // shader that reads the buffer directly.  Reuses the same vert shader as
 // the real-frame pipeline.
 //
@@ -2693,7 +2691,7 @@ void VkFrucRenderer::destroyGraphicsPipeline()
 //   • Different DSL: storage buffer (binding 0) instead of combined image
 //     sampler with immutable ycbcr conversion
 //   • Different push constant range (16 bytes: srcW + srcH)
-//   • Different fragment shader (vkfruc_interp.frag)
+//   • Different fragment shader (app/shaders/vkfruc/interp_rgba8.frag)
 bool VkFrucRenderer::createInterpGraphicsPipeline()
 {
     auto pfnGetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)m_pfnGetInstanceProcAddr(
@@ -2721,8 +2719,8 @@ bool VkFrucRenderer::createInterpGraphicsPipeline()
     {
         VkShaderModuleCreateInfo smCi = {};
         smCi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        smCi.codeSize = vkfruc_interp_frag_spv_len;
-        smCi.pCode = reinterpret_cast<const uint32_t*>(vkfruc_interp_frag_spv);
+        smCi.codeSize = sizeof(kVkFrucInterpRgba8Spv);
+        smCi.pCode = kVkFrucInterpRgba8Spv;
         if (pfnCreateShaderModule(m_Device, &smCi, nullptr, &m_InterpFragShaderMod) != VK_SUCCESS) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "[VIPLE-VKFRUC] §J.3.e.2.i.4.2 vkCreateShaderModule(interp frag) failed");
@@ -2876,7 +2874,7 @@ bool VkFrucRenderer::createInterpGraphicsPipeline()
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC] §J.3.e.2.i.4.2 interp pipeline ready (frag=%u B SPIR-V)",
-                (unsigned)vkfruc_interp_frag_spv_len);
+                (unsigned)sizeof(kVkFrucInterpRgba8Spv));
     // §VK2：失敗不影響舊的 interp pipeline，present 會退回 fragment shader。
     if (!createFastUpscale()) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -3075,8 +3073,8 @@ bool VkFrucRenderer::createFastUpscale()
     {
         VkShaderModuleCreateInfo sm = {};
         sm.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        sm.codeSize = vkfruc_upscale_comp_spv_len;
-        sm.pCode = reinterpret_cast<const uint32_t*>(vkfruc_upscale_comp_spv);
+        sm.codeSize = sizeof(kVkFrucUpscaleRgba8Spv);
+        sm.pCode = kVkFrucUpscaleRgba8Spv;
         if (pfnCreateShader(m_Device, &sm, nullptr, &m_FastCompShader) != VK_SUCCESS) {
             return fail("compute shader module");
         }
@@ -3425,7 +3423,7 @@ bool VkFrucRenderer::createFastUpscale()
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-UPSCALE] VkFruc fast present ready: compute Catmull-Rom+CAS "
                 "%dx%d rgba16f (comp=%u B)",
-                dstW, dstH, (unsigned)vkfruc_upscale_comp_spv_len);
+                dstW, dstH, (unsigned)sizeof(kVkFrucUpscaleRgba8Spv));
     return true;
 }
 
@@ -7284,7 +7282,7 @@ void VkFrucRenderer::destroySwUploadResources()
 //
 // Port of PlVkRenderer::initFrucGenericResources / runFrucGenericComputePass
 // (plvk.cpp:3604-4180).  Builds 3 compute pipelines (motionest / mv_median /
-// warp), allocates planar fp32 RGB buffers + MV buffers, runs the chain
+// warp), allocates packed RGBA8 RGB buffers, runs the chain
 // every frame after our SW upload.
 //
 // i.4 first ship — placeholder bufRGB pair (zeros), no NV12→RGB feed yet,
@@ -7427,7 +7425,8 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
         if (pfnAllocMem(m_Device, &mai, nullptr, &outMem) != VK_SUCCESS) return false;
         return pfnBindBufMem(m_Device, outBuf, outMem, 0) == VK_SUCCESS;
     };
-    const VkDeviceSize sizeRGB  = (VkDeviceSize)width * height * 3 * sizeof(float);
+    // §RGB8-PACK：每個像素一個 packed RGBA8 uint（R | G<<8 | B<<16 | A<<24），4 bytes/pixel。
+    const VkDeviceSize sizeRGB  = (VkDeviceSize)width * height * sizeof(uint32_t);
     // §B1a 2026-05-06 — NV12 mirror buffer (was created in
     // createSwUploadResources / m_SwStagingSize).  Same size formula —
     // width*height*1.5 (Y plane W*H + UV plane W*H/2) × kFrucFramesInFlight
@@ -8013,7 +8012,7 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
                              m_FrucTimerPool, timerBase + 0);
     }
 
-    // ---- Stage 0 (i.4.1): NV12 → planar fp32 RGB ----
+    // ---- Stage 0 (i.4.1): NV12 → packed RGBA8 RGB ----
     // Reads NV12 source → writes m_FrucCurrRgbBuf.
     //
     // §J.3.e.2.i.8 Phase 2.5 (FIXES the v1.3.275 KNOWN LIMITATION):
@@ -8078,8 +8077,8 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
         VkBufferCopy cpyRegion = {};
         cpyRegion.srcOffset = 0;
         cpyRegion.dstOffset = 0;
-        cpyRegion.size      = (VkDeviceSize)width * height * 3 * sizeof(float);
-        // §REVIEW-1215 R067：不修——（效能）每幀整張 fp32 RGB（與下面的 MV）實體複製，1080p 約 25 MB、4K 約 100 MB。
+        cpyRegion.size      = (VkDeviceSize)width * height * sizeof(uint32_t);
+        // §RGB8-PACK：整張 RGBA8 複製，1080p 約 8.3 MB（舊 fp32 三平面約 25 MB）。
         // 改成兩個 buffer 輪替要重綁補幀鏈所有 descriptor 並改每幀的讀寫順序，屬於補幀推論路徑的結構改動，要整輪量測與畫面驗證。
         pfnCmdCopyBuffer(cmd, m_FrucCurrRgbBuf, m_FrucPrevRgbBuf, 1, &cpyRegion);
         // Make prev visible to next frame's compute reads.

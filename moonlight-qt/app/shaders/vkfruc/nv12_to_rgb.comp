@@ -3,9 +3,15 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 // Single buffer holding NV12: Y plane (W*H bytes) + UV plane (W*H/2 bytes,
 // interleaved at half-resolution).  Read as uint32 array (4 bytes/elem).
+// RGB output is one packed RGBA8 uint per pixel (R | G<<8 | B<<16 | A<<24),
+// 4 bytes/pixel instead of three fp32 planes.
 layout(binding = 0) readonly  buffer NV12_in { uint  data[]; } nv12;
-layout(binding = 1) writeonly buffer RGB_out { float data[]; } rgbOut;
+layout(binding = 1) writeonly buffer RGB_out { uint  data[]; } rgbOut;
 layout(push_constant) uniform Params { int w; int h; int uvByteOffset; int _pad; } p;
+
+uint toByte(float v) {
+    return uint(clamp(v, 0.0, 1.0) * 255.0 + 0.5);
+}
 
 void main() {
     int x = int(gl_GlobalInvocationID.x);
@@ -37,9 +43,6 @@ void main() {
     float g = clamp(Y_n - 0.1873 * Cb_n - 0.4681 * Cr_n,       0.0, 1.0);
     float b = clamp(Y_n + 1.8556 * Cb_n,                       0.0, 1.0);
 
-    int outIdx    = y * p.w + x;
-    int planeSize = p.w * p.h;
-    rgbOut.data[outIdx + 0 * planeSize] = r;
-    rgbOut.data[outIdx + 1 * planeSize] = g;
-    rgbOut.data[outIdx + 2 * planeSize] = b;
+    int outIdx = y * p.w + x;
+    rgbOut.data[outIdx] = toByte(r) | (toByte(g) << 8) | (toByte(b) << 16) | (0xFFu << 24);
 }

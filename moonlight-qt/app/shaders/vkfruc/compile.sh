@@ -19,6 +19,8 @@ trap 'rm -rf "$TMPDIR"' EXIT
 ITEMS=(
     "nv12_to_rgb.comp:kVkFrucNv12RgbSpv"
     "srv_warp.comp:kVkFrucSrvWarpSpv"
+    "interp_rgba8.frag:kVkFrucInterpRgba8Spv"
+    "upscale_rgba8.comp:kVkFrucUpscaleRgba8Spv"
 )
 
 python3 - "$HERE" "$TMPDIR" "$OUT" "$GLSLANG" "$SPIRV_VAL" "${ITEMS[@]}" <<'PY'
@@ -40,7 +42,8 @@ for entry in items:
     fname, spv_name = entry.split(":", 1)
     comp = os.path.join(here, fname)
     spv = os.path.join(tmpdir, fname + ".spv")
-    subprocess.run([glslang, "-V", "--target-env", "vulkan1.1", "-S", "comp", comp, "-o", spv], check=True)
+    stage = "frag" if fname.endswith(".frag") else "comp"
+    subprocess.run([glslang, "-V", "--target-env", "vulkan1.1", "-S", stage, comp, "-o", spv], check=True)
     subprocess.run([spirv_val, "--target-env", "vulkan1.1", spv], check=True)
     with open(spv, "rb") as f:
         data = f.read()

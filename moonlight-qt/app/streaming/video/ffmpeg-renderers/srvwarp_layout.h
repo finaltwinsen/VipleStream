@@ -104,3 +104,33 @@ inline Scale fieldScale(const Rect& r, int srcW, int srcH)
 }
 
 } // namespace SrvWarp
+// §RGB8-PACK：補幀鏈 RGB 暫存緩衝的 8-bit SDR 整數打包。每個像素一個 uint32：
+// R | G<<8 | B<<16 | A<<24（alpha 固定 1），和 app/shaders/vkfruc 的 shader 一致。
+namespace FrucRgb8 {
+constexpr uint32_t kAlphaBits = 0xFF000000u;
+
+// 和 shader 的 clamp(v, 0, 1)*255 + 0.5 取整相同；負值與 NaN 當 0。
+inline uint32_t quantize(float v)
+{
+    if (!(v > 0.0f)) {
+        return 0u;
+    }
+    if (v >= 1.0f) {
+        return 255u;
+    }
+    return (uint32_t)(v * 255.0f + 0.5f);
+}
+
+inline uint32_t pack(float r, float g, float b)
+{
+    return quantize(r) | (quantize(g) << 8) | (quantize(b) << 16) | kAlphaBits;
+}
+
+inline void unpack(uint32_t packed, float& r, float& g, float& b)
+{
+    r = (float)(packed & 0xFFu) * (1.0f / 255.0f);
+    g = (float)((packed >> 8) & 0xFFu) * (1.0f / 255.0f);
+    b = (float)((packed >> 16) & 0xFFu) * (1.0f / 255.0f);
+}
+
+}  // namespace FrucRgb8

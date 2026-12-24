@@ -888,7 +888,7 @@ private:
 
     // §J.3.e.2.i.4.2 / §J.3.e.2.i.5 — interp graphics pipeline + dual-present.
     // Second graphics pipeline displays m_FrucInterpRgbBuf via fragment
-    // shader that reads planar fp32 RGB storage buffer.  Used as the
+    // shader that reads the packed RGBA8 storage buffer.  Used as the
     // FIRST of two render passes per frame when VIPLE_VKFRUC_DUAL=1.
     //
     // Per renderFrameSw call (when dual mode):
@@ -951,7 +951,7 @@ private:
     // §VK2：buffer present 的放大改走 compute。真 4×4 Catmull-Rom 從
     // shared tile 取樣，CAS 沿用原本的中心＋上下左右公式，結果寫進
     // 每 slot 一張 swapchain 尺寸的 RGBA16F，render pass 裡只做 nearest blit。
-    // 建不起來或這幀對不上尺寸就回 false，呼叫端維持 vkfruc_interp.frag。
+    // 建不起來或這幀對不上尺寸就回 false，呼叫端維持 interp_rgba8.frag。
     bool             m_FastUpscaleReady     = false;
     int              m_FastExtentW          = 0;
     int              m_FastExtentH          = 0;
@@ -1016,10 +1016,10 @@ private:
     uint32_t m_FrucSrcHeight = 0;
     uint64_t m_FrucFrameCount = 0;
 
-    // §J.3.e.2.i.4.1 NV12 → planar fp32 RGB compute.  Reads raw NV12
+    // §J.3.e.2.i.4.1 NV12 → packed RGBA8 RGB compute.  Reads raw NV12
     // bytes from m_SwStagingBuffer (Y at offset 0, UV at offset W*H),
-    // writes to m_FrucCurrRgbBuf in [R-plane, G-plane, B-plane] layout
-    // matching ME shader's expectation.
+    // writes one uint per pixel to m_FrucCurrRgbBuf (R | G<<8 | B<<16 |
+    // A<<24), 4 bytes/pixel.
     VkShaderModule        m_FrucNv12RgbShaderMod = VK_NULL_HANDLE;
     VkDescriptorSetLayout m_FrucNv12RgbDsl       = VK_NULL_HANDLE;
     VkPipelineLayout      m_FrucNv12RgbPipeLay   = VK_NULL_HANDLE;
@@ -1031,7 +1031,7 @@ private:
     // (Reverted from per-slot in v1.3.278 — see m_SwFrucNv12Buf comment.)
     VkDescriptorSet       m_FrucNv12RgbDescSetNative = VK_NULL_HANDLE;
 
-    // Storage buffers (DEVICE_LOCAL).  All planar fp32 R/G/B.
+    // Storage buffers (DEVICE_LOCAL).  All packed RGBA8 (uint per pixel).
     VkBuffer       m_FrucPrevRgbBuf    = VK_NULL_HANDLE;
     VkDeviceMemory m_FrucPrevRgbBufMem = VK_NULL_HANDLE;
     VkBuffer       m_FrucCurrRgbBuf    = VK_NULL_HANDLE;

@@ -1,10 +1,24 @@
 #version 450
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(binding = 0, std430) readonly  buffer PrevRGB   { float data[]; } prevFrame;
-layout(binding = 1, std430) readonly  buffer CurrRGB   { float data[]; } currFrame;
+// RGB buffers are packed RGBA8: one uint per pixel (R | G<<8 | B<<16 | A<<24).
+layout(binding = 0, std430) readonly  buffer PrevRGB   { uint  data[]; } prevFrame;
+layout(binding = 1, std430) readonly  buffer CurrRGB   { uint  data[]; } currFrame;
 layout(binding = 2, std430) readonly  buffer SrvField  { float data[]; } srvField;
-layout(binding = 3, std430) writeonly buffer InterpRGB { float data[]; } interpFrame;
+layout(binding = 3, std430) writeonly buffer InterpRGB { uint  data[]; } interpFrame;
+
+vec3 unpackRGB(uint packed) {
+    return vec3(float(packed & 0xFFu),
+                float((packed >> 8) & 0xFFu),
+                float((packed >> 16) & 0xFFu)) * (1.0 / 255.0);
+}
+
+uint packRGB(vec3 c) {
+    uint r = uint(clamp(c.r, 0.0, 1.0) * 255.0 + 0.5);
+    uint g = uint(clamp(c.g, 0.0, 1.0) * 255.0 + 0.5);
+    uint b = uint(clamp(c.b, 0.0, 1.0) * 255.0 + 0.5);
+    return r | (g << 8) | (b << 16) | (0xFFu << 24);
+}
 
 layout(push_constant) uniform Params {
     uint  width;
@@ -36,21 +50,13 @@ vec2 cellVec(ivec2 c) {
 vec3 fetchPrev(int x, int y) {
     int xx = clamp(x, 0, int(pc.width) - 1);
     int yy = clamp(y, 0, int(pc.height) - 1);
-    int planeSize = int(pc.width) * int(pc.height);
-    int idx = yy * int(pc.width) + xx;
-    return vec3(prevFrame.data[idx],
-                prevFrame.data[idx + planeSize],
-                prevFrame.data[idx + 2 * planeSize]);
+    return unpackRGB(prevFrame.data[yy * int(pc.width) + xx]);
 }
 
 vec3 fetchCurr(int x, int y) {
     int xx = clamp(x, 0, int(pc.width) - 1);
     int yy = clamp(y, 0, int(pc.height) - 1);
-    int planeSize = int(pc.width) * int(pc.height);
-    int idx = yy * int(pc.width) + xx;
-    return vec3(currFrame.data[idx],
-                currFrame.data[idx + planeSize],
-                currFrame.data[idx + 2 * planeSize]);
+    return unpackRGB(currFrame.data[yy * int(pc.width) + xx]);
 }
 
 vec3 samplePrev(vec2 pos) {
@@ -78,11 +84,8 @@ vec3 sampleCurr(vec2 pos) {
 }
 
 void writeOut(uint x, uint y, vec3 col) {
-    int planeSize = int(pc.width) * int(pc.height);
     int idx = int(y) * int(pc.width) + int(x);
-    interpFrame.data[idx]                 = col.r;
-    interpFrame.data[idx + planeSize]     = col.g;
-    interpFrame.data[idx + 2 * planeSize] = col.b;
+    interpFrame.data[idx] = packRGB(col);
 }
 
 void evalCand(vec2 p, vec2 m, inout vec3 acc, inout float wsum) {
