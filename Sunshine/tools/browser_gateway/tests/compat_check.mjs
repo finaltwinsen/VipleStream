@@ -688,6 +688,19 @@ try {
 }
 `;
 
+const WEAK_JS = `// 測試用：讓畫到螢幕的張數只剩一成多，模擬合成不動 4K 畫面的電視（收到與解碼照常）。
+(function () {
+  var P = window.HTMLVideoElement.prototype;
+  var painted = Object.getOwnPropertyDescriptor(P, 'mozPaintedFrames');
+  if (painted) Object.defineProperty(P, 'mozPaintedFrames', { configurable: true, get: function () { return Math.floor(painted.get.call(this) * 0.15); } });
+  var quality = P.getVideoPlaybackQuality;
+  P.getVideoPlaybackQuality = function () {
+    var q = quality.call(this);
+    return { totalVideoFrames: Math.floor(q.totalVideoFrames * 0.15), droppedVideoFrames: 0 };
+  };
+})();
+`;
+
 const LIST_BODY = `
   var posters = document.querySelectorAll('button.poster');
   var titles = [];
@@ -855,6 +868,12 @@ async function runChecks(args, tempDir, state) {
     fs.writeFileSync(
       path.join(assetsDir, 'compat-nomse.html'),
       compatHtml.replace(scriptTag, '<script src="no-mse.js"></script>\n  ' + scriptTag),
+    );
+
+    fs.writeFileSync(path.join(assetsDir, 'weak.js'), WEAK_JS);
+    fs.writeFileSync(
+      path.join(assetsDir, 'compat-weak.html'),
+      compatHtml.replace(scriptTag, '<script src="weak.js"></script>\n  ' + scriptTag),
     );
 
     const salt = randomBytes(16);
@@ -1093,7 +1112,31 @@ async function runChecks(args, tempDir, state) {
     await evaluate(marionette, 'window.vipleCompat.rtc.pc.close(); return true;');
     await sleep(400);
     const again = await waitForValue(marionette, 10000, STREAM_STATE, direct);
+    const fitText = `return String(localStorage.getItem('viple.compat.fit.rtc'));`;
+    const kept = await evaluate(marionette, fitText);
+    check('a device that keeps up is not stepped down', !/"fps":(20|30)/.test(kept), kept);
     check('reconnects without MediaSource', again.ok, `elapsed=${Date.now() - cutAt}ms ${streamDetail(again.value)}`);
+
+    // 畫得出來的張數遠少於收到的：要一次降到 20 張，下一場直接從 20 張開始
+    await navigate(marionette, `${baseUrl}/compat-weak.html`);
+    await waitForValue(marionette, 8000, LIST_BODY, listOk);
+    const weakMark = harness.lines.length;
+    await clickSelector(marionette, 'button.poster');
+    const weakLines = (re) => harness.lines.slice(weakMark).filter((line) => re.test(line));
+    const weakBy = Date.now() + 20000;
+    while (Date.now() < weakBy && !weakLines(/compat fps /).length) await sleep(250);
+    const lowered = weakLines(/compat fps /);
+    check('steps straight down to 20 fps', lowered.length === 1 && /compat fps 20 slow/.test(lowered[0]), lowered.join(' | '));
+    await sleep(500);
+    const saved = await evaluate(marionette, fitText);
+    check('remembers the level that fits', /"fps":20/.test(saved) && /"fails":1/.test(saved), saved);
+    await navigate(marionette, `${baseUrl}/compat-weak.html`);
+    await waitForValue(marionette, 8000, LIST_BODY, listOk);
+    await clickSelector(marionette, 'button.poster');
+    const startBy = Date.now() + 5000;
+    while (Date.now() < startBy && weakLines(/ start=\d+p/).length < 2) await sleep(250);
+    const starts = weakLines(/ start=\d+p/).map((line) => (/ start=(\S+)/.exec(line) || [])[1]);
+    check('next session starts at the remembered level', starts.length === 2 && /p60$/.test(starts[0]) && /p20$/.test(starts[1]), starts.join(' '));
 
         console.log(`compat check finished in ${Math.round((Date.now() - started) / 1000)} s`);
       })(),

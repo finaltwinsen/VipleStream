@@ -27,6 +27,13 @@
   var STALL_KEY_LIMIT = 3; // 連續要這麼多次還是卡住就降一階
   var STALL_CLEAR_MS = 5000; // 恢復這麼久才把連續次數清掉
   var DROP_RATIO = 0.2;
+  var FPS_BEHIND_MS = 4000; // 真的顯示的張數少於收到的八成累積這麼久才降，短暫抖動不算
+  var FIT_WARM_MS = 8000; // 開場、重開或換路之後先不看：瀏覽器第一次建立 WebRTC 時解碼器會停兩三秒，強的裝置也一樣
+  var FPS_BEHIND_MIN_RECV = 60; // 收到的張數太少不看（例如主機畫面靜止、送得很慢）
+  var FIT_DAYS = 7; // 記住的穩定設定最多留這麼多天
+  var FIT_DAY_MS = 86400000;
+  var FIT_CLIMB_MS = 60000; // 這一場穩定這麼久，下一場開始才往上試一階
+  var FIT_RETRY_DAYS = [0, 1, 7]; // 第幾次降階之後隔幾天才再往上試：第一次可能只是網路頓一下，下一場就試；再失敗才隔久
   var HZ_MIN_SAMPLES = 20;
   var HZ_SAMPLES = 90;
   var DROP_MIN_FRAMES = 120; // 開場那幾張常常來不及，至少收這麼多才看比例
@@ -66,12 +73,128 @@
     while (list.length && at - list[0] > JUMP_WINDOW_MS) list.shift();
     return list;
   }
-  function fpsLowerReason(fps, jumps, at, frames, dropped) {
+  /** 量到的區間（毫秒、收到幾張、顯示幾張）是不是明顯跟不上：分母一定是收到的張數，主機畫面靜止時送得慢就不算 */
+  function fpsBehind(sample) {
+    if (!sample || typeof sample.ms !== 'number' || typeof sample.recv !== 'number' || typeof sample.shown !== 'number') return false;
+    return sample.ms >= FPS_BEHIND_MS && sample.recv >= FPS_BEHIND_MIN_RECV
+      && sample.shown < sample.recv * (1 - DROP_RATIO);
+  }
+  function fpsLowerReason(fps, jumps, at, frames, dropped, sample) {
     if (fps <= 20) return '';
     trimJumps(jumps, at);
     if (jumps.length >= JUMP_LIMIT) return 'jumps';
     if (frames >= DROP_MIN_FRAMES && dropped > frames * DROP_RATIO) return 'drops';
+    if (fpsBehind(sample)) return 'slow';
     return '';
+  }
+  /**
+   * 連續取樣真的顯示幾張，累積到明顯跟不上才回報一次；沒新畫面（靜止）或短暫抖動不算，
+   * 分頁切走／回來外面會傳 null 或重新開始計時。不碰瀏覽器狀態，純函式。
+   */
+  function fitStep(state, at, recv, shown) {
+    if (typeof at !== 'number' || !isFinite(at) || typeof recv !== 'number' || !isFinite(recv)
+      || typeof shown !== 'number' || !isFinite(shown) || recv < 0 || shown < 0) {
+      return { state: null, lower: null, rate: null };
+    }
+    if (!state) {
+      return { state: { at: at, recv: recv, shown: shown, ms: 0, wRecv: 0, wShown: 0 }, lower: null, rate: null };
+    }
+    var dt = at - state.at;
+    var dr = recv - state.recv;
+    var ds = shown - state.shown;
+    if (!(dt > 0) || dr < 0 || ds < 0) {
+      return { state: { at: at, recv: recv, shown: shown, ms: 0, wRecv: 0, wShown: 0 }, lower: null, rate: null };
+    }
+    if (dr === 0) {
+      if (ds > 0) return { state: { at: at, recv: recv, shown: shown, ms: 0, wRecv: 0, wShown: 0 }, lower: null, rate: null };
+      return { state: state, lower: null, rate: null };
+    }
+    var next = { at: at, recv: recv, shown: shown, ms: state.ms, wRecv: state.wRecv, wShown: state.wShown };
+    var rate = Math.round(ds * 1000 / dt);
+    if (ds < dr * (1 - DROP_RATIO)) {
+      next.ms += dt;
+      next.wRecv += dr;
+      next.wShown += ds;
+    } else {
+      next.ms = 0;
+      next.wRecv = 0;
+      next.wShown = 0;
+    }
+    var lower = null;
+    if (next.ms >= FPS_BEHIND_MS && next.wRecv >= FPS_BEHIND_MIN_RECV && next.wShown < next.wRecv * (1 - DROP_RATIO)) {
+      lower = { recv: next.wRecv, shown: next.wShown, drop: next.wRecv - next.wShown, ms: next.ms, fps: Math.round(next.wShown * 1000 / next.ms) };
+      next.ms = 0;
+      next.wRecv = 0;
+      next.wShown = 0;
+    }
+    return { state: next, lower: lower, rate: rate };
+  }
+  /** 直連的 getStats：收到＝解出＋掉在解碼前，顯示優先用真的畫到螢幕的張數，量不到才看解出幾張 */
+  function rtcFitCounts(stats, painted) {
+    if (!stats || typeof stats.framesDecoded !== 'number' || !isFinite(stats.framesDecoded) || stats.framesDecoded < 0) return null;
+    var dec = stats.framesDecoded;
+    var dropped = typeof stats.framesDropped === 'number' && isFinite(stats.framesDropped) && stats.framesDropped > 0 ? stats.framesDropped : 0;
+    var recv = dec + dropped;
+    var shown = dec;
+    if (recv > 0 && typeof painted === 'number' && isFinite(painted) && painted > 0) shown = Math.min(painted, recv);
+    return { recv: recv, shown: shown, drop: recv - shown };
+  }
+  function fitReset(hidden, gapMs) { return !!hidden || (typeof gapMs === 'number' && gapMs > RTC_AWAY_MS); }
+  function nextFpsUp(fps, maxFps) {
+    if (fps >= maxFps) return maxFps;
+    if (fps < 30) return Math.min(maxFps, 30);
+    if (fps < 60) return Math.min(maxFps, 60);
+    return maxFps;
+  }
+  function nextHeightUp(h, maxH) {
+    if (h >= maxH) return maxH;
+    if (h < 720) return Math.min(maxH, 720);
+    if (h < 1080) return Math.min(maxH, 1080);
+    return maxH;
+  }
+  // 回復時先還原畫面大小（降的時候是先降張數），再升張數
+  function climbLevel(h, fps, maxH, maxFps) {
+    if (h < maxH) return { h: nextHeightUp(h, maxH), fps: Math.min(fps, maxFps) };
+    return { h: h, fps: nextFpsUp(fps, maxFps) };
+  }
+  function fitKey(via) { return via === 'rtc' ? 'viple.compat.fit.rtc' : 'viple.compat.fit.ws'; }
+  function fitValid(rec, now) {
+    if (!rec || typeof rec !== 'object') return null;
+    if (typeof now !== 'number' || !isFinite(now) || typeof rec.at !== 'number' || !isFinite(rec.at)) return null;
+    if (now - rec.at < 0 || now - rec.at >= FIT_DAYS * FIT_DAY_MS) return null;
+    if (rec.h !== 480 && rec.h !== 720 && rec.h !== 1080) return null;
+    if (rec.fps !== 20 && rec.fps !== 24 && rec.fps !== 30 && rec.fps !== 60) return null;
+    return { h: rec.h, fps: rec.fps, at: rec.at, climb: rec.climb === true,
+      fails: rec.fails > 0 ? Math.min(FIT_RETRY_DAYS.length, Math.floor(rec.fails)) : 0,
+      retryAt: typeof rec.retryAt === 'number' && isFinite(rec.retryAt) ? rec.retryAt : 0 };
+  }
+  function parseFit(raw, now) {
+    if (typeof raw !== 'string' || !raw) return null;
+    try { return fitValid(JSON.parse(raw), now); } catch (e) { return null; }
+  }
+  /** ws 與 rtc 分開記；兩份都有效時用最近一場實際走的那條路 */
+  function pickFit(wsRaw, rtcRaw, canRtc, now) {
+    var a = parseFit(wsRaw, now);
+    var b = canRtc ? parseFit(rtcRaw, now) : null;
+    if (!a) return b;
+    if (!b) return a;
+    return b.at > a.at ? b : a;
+  }
+  function makeFit(h, fps, at, stableMs, tries) {
+    return { h: h, fps: fps, at: at, climb: stableMs >= FIT_CLIMB_MS, fails: tries ? tries.fails : 0, retryAt: tries ? tries.retryAt : 0 };
+  }
+  /** 又降了一次：之後要隔多久才再往上試 */
+  function fitFailed(tries, now) {
+    var fails = Math.min(FIT_RETRY_DAYS.length, (tries ? tries.fails : 0) + 1);
+    return { fails: fails, retryAt: now + FIT_RETRY_DAYS[fails - 1] * FIT_DAY_MS };
+  }
+  function planStart(h, fps, hz, rec, now) {
+    var maxH = h;
+    var maxFps = fpsForScreen(fps, hz);
+    var r = fitValid(rec, now);
+    if (!r || r.h > maxH || r.fps > maxFps) return { h: maxH, fps: maxFps };
+    if (r.climb && now >= r.retryAt) return climbLevel(r.h, r.fps, maxH, maxFps);
+    return { h: r.h, fps: r.fps };
   }
   /** 螢幕一秒更新幾次；樣本不夠回 0。取較快的那一群：慢的電視偶爾畫不及，間隔會變成兩三倍，不可以當成更新率低 */
   function screenHz(gaps) {
@@ -84,7 +207,13 @@
     if (!hz || hz >= 45) return want;
     return Math.min(want, hz >= 27 ? 30 : 24);
   }
-  function nextFps(fps) { return fps > 30 ? 30 : fps > 20 ? 20 : 0; }
+  /** 有量到每秒真的顯示幾張時，直接挑它吃得下的階（60 只顯示 8 就直接 20），沒量到才照舊降一階 */
+  function nextFps(fps, shownFps) {
+    if (fps <= 20) return 0;
+    if (typeof shownFps !== 'number' || !isFinite(shownFps) || shownFps < 0) return fps > 30 ? 30 : 20;
+    if (fps > 30) return shownFps >= 30 ? 30 : 20;
+    return 20;
+  }
   function nextHeight(h) { return h > 720 ? 720 : h > 480 ? 480 : 0; }
   function stallAction(stalled, keys, at, lastAskAt, bottom) {
     if (!stalled || bottom) return '';
@@ -424,9 +553,17 @@
     var box = h('div.seg', { role: 'radiogroup', 'aria-label': label });
     options.forEach(function (o) {
       var b = h('button', { type: 'button', role: 'radio', 'aria-checked': String(settings[key] === o[0]), onclick: function () {
+        var changed = settings[key] !== o[0];
         settings[key] = o[0];
         [].forEach.call(box.children, function (x) { x.setAttribute('aria-checked', String(x === b)); });
         try { localStorage.setItem('viple.compat', JSON.stringify(settings)); } catch (e) { /* 只在這次有效 */ }
+        // 使用者自己改畫質或張數：之前自動記住的降階不算了，下次照新的設定重來
+        if (changed && (key === 'h' || key === 'fps')) {
+          try {
+            localStorage.removeItem(fitKey('ws'));
+            localStorage.removeItem(fitKey('rtc'));
+          } catch (e2) { /* 存不了就沒有記錄 */ }
+        }
       } }, o[1]);
       box.appendChild(b);
     });
@@ -806,10 +943,19 @@
     this.cb.key();
     return true;
   };
-  /** 有包在到、畫面卻很久沒換：先要關鍵幀；連續幾次還是不行就交給外面降一階 */
+  /** 有包在到、畫面卻很久沒換：先要關鍵幀；連續幾次還是不行就交給外面降一階（附上收到／顯示張數） */
   Player.prototype.checkStall = function (at) {
     if (!this.started) return false;
-    if (document.hidden) { this.lastDisp = null; return false; } // 回來後重新開始算，背景那段不是卡住
+    var gap = this.stallCheckAt ? at - this.stallCheckAt : 0;
+    // 背景分頁或計時器被暫停：回來後重新開始算，那段時間不是卡住，之前累積的次數也不算
+    if (document.hidden || gap > RTC_AWAY_MS) {
+      this.lastDisp = null;
+      this.stallKeys = 0;
+      this.lastStallAt = -1e9;
+      this.stallCheckAt = at;
+      return false;
+    }
+    this.stallCheckAt = at;
     var d = displayedFrames(this.video);
     if (d === null) return false;
     if (this.lastDisp === null) {
@@ -832,7 +978,8 @@
         }
       } else if (act === 'slow') {
         this.stallKeys = 0;
-        this.cb.slow();
+        var pending = this.recv - this.recvAtDisp;
+        this.cb.slow({ recv: pending, shown: 0, drop: pending, ms: at - this.dispAt, fps: 0 });
         return true;
       }
     } else if (this.stallKeys && at - this.lastStallAt >= STALL_CLEAR_MS) {
@@ -1534,11 +1681,27 @@
     var toolsTimer = 0;
     var toolsAway = false;
     var hz = screenHz(frameGaps);
-    var streamFps = fpsForScreen(settings.fps, hz); // 這次串流實際要的張數；自動降張數時只改這裡，不寫回設定
-    var streamH = settings.h; // 同理，自動降成較小畫面時只改這裡
+    var readFitAt = Date.now();
+    var fitPick = pickFit((function () { try { return localStorage.getItem(fitKey('ws')); } catch (e) { return null; } })(),
+      (function () { try { return localStorage.getItem(fitKey('rtc')); } catch (e) { return null; } })(), canRtc, readFitAt);
+    var fitStart = planStart(settings.h, settings.fps, hz, fitPick, readFitAt);
+    var streamFps = fitStart.fps; // 這次串流實際要的張數；自動降張數時只改這裡，不寫回設定
+    var streamH = fitStart.h; // 同理，自動降成較小畫面時只改這裡
     var streamW = Math.round(streamH * 16 / 9);
     var mseFrames = 0;
     var mseDropped = 0;
+    var fitTries = fitPick ? { fails: fitPick.fails, retryAt: fitPick.retryAt } : { fails: 0, retryAt: 0 };
+    var fitLowered = false; // 一場裡連降幾階只算失敗一次
+    var fitTopFps = fpsForScreen(settings.fps, hz);
+    var fitWarmUntil = 0;
+    var fitState = null;
+    var fitSeenAt = 0;
+    var fitRate = null;
+    var fitHealthy = false;
+    var stableMs = 0;
+    var stableAt = 0;
+    var climbSaved = false;
+    var seenPicture = false;
     var keyAsks = 0;
     var firstInput = '';
     var via = 'ws';
@@ -1660,8 +1823,9 @@
     var player = new Player(video, {
       note: note,
       key: askKey,
-      slow: function () { lowerQuality('stall'); },
+      slow: function (sample) { lowerQuality('stall', sample); },
       first: function () {
+        seenPicture = true;
         clearTimeout(pictureTimer);
         pictureTimer = 0;
         setCover(false);
@@ -1685,7 +1849,13 @@
     if (window.PointerEvent) {
       surface.addEventListener('pointerdown', function (e) { if (e.pointerType !== 'mouse') wake(); });
     }
-    var onVisible = function () { if (!document.hidden) askKey(); };
+    var onVisible = function () {
+      resetFitWindow();
+      stableMs = 0;
+      stableAt = 0;
+      climbSaved = false;
+      if (!document.hidden) askKey();
+    };
     document.addEventListener('visibilitychange', onVisible);
 
     // ---- WebRTC 直連：只把影像軌交給第二個 <video>；輸入留在 WebSocket，聲音走 audio DataChannel ----
@@ -1725,7 +1895,10 @@
           var kind = s.kind || s.mediaType;
           if (kind === 'video' && !s.isRemote) inb = s;
         });
-        if (inb) rtc.stats = rtcStatFields(inb);
+        if (inb) {
+          rtc.stats = rtcStatFields(inb);
+          rtc.painted = displayedFrames(rtcVideo); // 跟統計同一刻量，收到與顯示才對得起來（統計一秒才一次）
+        }
       };
       var legacy = function () {
         try {
@@ -1964,16 +2137,111 @@
       if (document.hidden) msg.hid = true;
       json(msg);
       last = c;
-      if (via === 'ws' && !rtcOnGateway) checkFpsLower(now());
+      checkFpsLower(now());
+    }
+
+    function resetFitWindow() {
+      fitWarmUntil = 0;
+      fitState = null;
+      fitSeenAt = 0;
+      fitRate = null;
+      fitHealthy = false;
+    }
+    function noteLowered() {
+      if (!fitLowered) fitTries = fitFailed(fitTries, Date.now());
+      fitLowered = true;
+      storeFit(via, false);
+    }
+    function streamBottom() { return streamFps <= 20 && !nextHeight(streamH); }
+    function storeFit(viaName, climb) {
+      var rec = makeFit(streamH, streamFps, Date.now(), climb ? FIT_CLIMB_MS : 0, fitTries);
+      try { localStorage.setItem(fitKey(viaName), JSON.stringify(rec)); } catch (e) { /* 不能存就每次重來 */ }
+    }
+    function lowerSampleText(sample, from, kind) {
+      var s = sample || {};
+      var recv = typeof s.recv === 'number' && isFinite(s.recv) ? Math.round(s.recv) : 0;
+      var painted = typeof s.shown === 'number' && isFinite(s.shown) ? Math.round(s.shown) : 0;
+      var drop = typeof s.drop === 'number' && isFinite(s.drop) ? Math.round(s.drop) : Math.max(0, recv - painted);
+      var text = ' recv=' + recv + ' shown=' + painted + ' drop=' + drop;
+      if (typeof s.fps === 'number' && isFinite(s.fps)) text += ' shownFps=' + Math.round(s.fps);
+      return text + (kind === 'size' ? ' from=' + from + 'p' : ' from=' + from);
+    }
+    function fitWindowSample() {
+      if (fitState && fitState.ms > 0) {
+        return { recv: fitState.wRecv, shown: fitState.wShown, drop: fitState.wRecv - fitState.wShown,
+          ms: fitState.ms, fps: Math.round(fitState.wShown * 1000 / fitState.ms) };
+      }
+      if (via === 'ws') {
+        var painted = Math.max(0, mseFrames - mseDropped);
+        return { recv: mseFrames, shown: painted, drop: mseDropped, ms: 0, fps: null };
+      }
+      return { recv: 0, shown: 0, drop: 0, ms: 0, fps: null };
     }
 
     function checkFpsLower(at) {
-      if (via !== 'ws' || rtcOnGateway) return;
-      var why = fpsLowerReason(streamFps, player.jumps, at, mseFrames, mseDropped);
-      if (why) lowerQuality(why);
+      var gap = fitSeenAt ? at - fitSeenAt : 0;
+      if (fitReset(document.hidden, gap)) {
+        resetFitWindow();
+        stableMs = 0;
+        stableAt = 0;
+        climbSaved = false;
+        if (document.hidden) return;
+      }
+      fitSeenAt = at;
+      var pathOk = via === 'rtc' || (via === 'ws' && !rtcOnGateway);
+      if (!pathOk) {
+        fitState = null;
+        fitHealthy = false;
+        return;
+      }
+      var recv = null;
+      var shownN = null;
+      if (via === 'rtc') {
+        var rc = rtcFitCounts(rtc.stats, rtc.painted);
+        if (rc) { recv = rc.recv; shownN = rc.shown; }
+      } else if (player.started && !player.waitKey) {
+        var d = displayedFrames(shown);
+        if (typeof d === 'number') { recv = player.recv; shownN = d; }
+      }
+      if (recv !== null && !fitWarmUntil) fitWarmUntil = at + FIT_WARM_MS;
+      if (at < fitWarmUntil) { recv = null; fitState = null; fitRate = null; }
+      var step = fitStep(fitState, at, recv, shownN);
+      fitState = step.state;
+      if (step.rate !== null) fitRate = step.rate;
+      fitHealthy = !!(recv !== null && step.state && step.state.ms === 0);
+      if (step.lower) {
+        stableMs = 0;
+        stableAt = 0;
+        climbSaved = false;
+        if (!streamBottom()) lowerQuality('slow', step.lower);
+        return;
+      }
+      if (via === 'ws' && !rtcOnGateway) {
+        var why = fpsLowerReason(streamFps, player.jumps, at, mseFrames, mseDropped);
+        if (why) {
+          if (!streamBottom()) {
+            var sample = fitWindowSample();
+            stableMs = 0;
+            stableAt = 0;
+            climbSaved = false;
+            lowerQuality(why, sample);
+          }
+          return;
+        }
+      }
+      var dt = stableAt ? at - stableAt : 0;
+      stableAt = at;
+      // 真的以接近要求的張數在播才算穩定；畫面靜止或偶爾一次抖動不加時間，也不歸零
+      if (fitHealthy && fitRate >= streamFps * 0.5 && dt > 0 && dt <= RTC_AWAY_MS) stableMs += dt;
+      if (stableMs >= FIT_CLIMB_MS && !climbSaved) {
+        climbSaved = true;
+        if (streamH === settings.h && streamFps === fitTopFps) fitTries = { fails: 0, retryAt: 0 };
+        storeFit(via, true);
+      }
     }
 
     function restartStream() {
+      if (via === 'rtc') toWs('lower', false);
       closeRtc();
       rtcOnGateway = false;
       player.waitKey = true;
@@ -1985,33 +2253,48 @@
       last = { dec: 0, drop: 0 };
       mseFrames = 0;
       mseDropped = 0;
+      resetFitWindow();
+      stableMs = 0;
+      stableAt = 0;
+      climbSaved = false;
       if (player.config) player.config.fps = streamFps;
       syncStallBottom();
       sendStart();
     }
 
-    function lowerFps(why) {
-      var next = nextFps(streamFps);
+    function lowerFps(why, sample) {
+      var old = streamFps;
+      var shownFps = sample && typeof sample.fps === 'number' ? sample.fps : null;
+      var next = nextFps(old, shownFps);
       if (!next) return false;
       streamFps = next;
-      note('compat fps ' + next + ' ' + why);
+      note('compat fps ' + next + ' ' + why + lowerSampleText(sample, old, 'fps'));
+      stableMs = 0;
+      stableAt = 0;
+      climbSaved = false;
+      noteLowered();
       restartStream();
       return true;
     }
 
-    function lowerQuality(why) {
-      if (streamFps > 20) return lowerFps(why);
+    function lowerQuality(why, sample) {
+      if (streamFps > 20) return lowerFps(why, sample);
       var next = nextHeight(streamH);
       if (!next) { syncStallBottom(); return false; }
+      var old = streamH;
       streamH = next;
       streamW = Math.round(streamH * 16 / 9);
-      note('compat size ' + next + 'p ' + why);
+      note('compat size ' + next + 'p ' + why + lowerSampleText(sample, old, 'size'));
+      stableMs = 0;
+      stableAt = 0;
+      climbSaved = false;
+      noteLowered();
       restartStream();
       return true;
     }
 
     function syncStallBottom() {
-      player.stallBottom = streamFps <= 20 && !nextHeight(streamH);
+      player.stallBottom = streamBottom();
     }
 
     function promoteRtc() {
@@ -2024,6 +2307,7 @@
       setClass(rtcVideo, 'front', true);
       setClass(video, 'back', true);
       if (stream) { stream.via = 'rtc'; stream.video = rtcVideo; }
+      seenPicture = true;
       if (!canMse) {
         clearTimeout(pictureTimer);
         pictureTimer = 0;
@@ -2036,6 +2320,10 @@
       rtc.progressAt = now();
       player.unload();
       last = rtcCounts();
+      resetFitWindow();
+      stableMs = 0;
+      stableAt = 0;
+      climbSaved = false;
       note('compat via rtc');
       sendFeedback();
     }
@@ -2060,6 +2348,10 @@
       player.frame = undefined;
       player.ack = null;
       last = { dec: 0, drop: 0 };
+      resetFitWindow();
+      stableMs = 0;
+      stableAt = 0;
+      climbSaved = false;
       if (needKey) askKey();
       if (was && needKey) sendFeedback();
     }
@@ -2357,6 +2649,7 @@
       if (!stream) return;
       stream = null;
       ended = true;
+      if (seenPicture) storeFit(via, stableMs >= FIT_CLIMB_MS);
       clearInterval(tick);
       clearInterval(rtcTimer);
       clearInterval(report);
@@ -2384,12 +2677,15 @@
     stream = { finish: finish, player: player, sound: sound, via: via, video: shown, rtc: rtc, tools: tools, leaveTools: leaveTools };
     window.vipleCompat = stream; // 只給測試看狀態
     var major = /(Firefox|Chrome|Version)\/(\d+)/.exec(navigator.userAgent) || ['', 'other', '0'];
-    note('compat ' + major[1] + ' ' + major[2] + ' view=' + window.innerWidth + 'x' + window.innerHeight + ' ' + settings.h + 'p' + settings.fps + ' hz=' + hz + ' ask=' + streamFps);
+    note('compat ' + major[1] + ' ' + major[2] + ' view=' + window.innerWidth + 'x' + window.innerHeight + ' ' + settings.h + 'p' + settings.fps + ' hz=' + hz + ' ask=' + streamFps + ' start=' + streamH + 'p' + streamFps);
     connect();
   }
 
   window.vipleCompatRules = {
-    shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, nextFps: nextFps, screenHz: screenHz, fpsForScreen: fpsForScreen, nextHeight: nextHeight,
+    shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, fpsBehind: fpsBehind, fitStep: fitStep, rtcFitCounts: rtcFitCounts,
+    fitReset: fitReset, nextFps: nextFps, nextFpsUp: nextFpsUp, nextHeightUp: nextHeightUp, climbLevel: climbLevel,
+    fitKey: fitKey, fitValid: fitValid, parseFit: parseFit, pickFit: pickFit, makeFit: makeFit, fitFailed: fitFailed, planStart: planStart,
+    screenHz: screenHz, fpsForScreen: fpsForScreen, nextHeight: nextHeight,
     stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
     rtcCanUse: rtcCanUse, rtcVideoCanUse: rtcVideoCanUse, playbackMode: playbackMode, rtcFailureAction: rtcFailureAction, rtcFailText: rtcFailText,
     offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,

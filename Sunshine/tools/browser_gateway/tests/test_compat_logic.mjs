@@ -85,6 +85,166 @@ test('十秒內跳三次以上或掉張超過兩成就降一階（60→30→20�
   assert.deepEqual(list, [1000, 10001]);
 });
 
+test('量到的顯示張數直接選下一階：60 只顯示 8 張就直接 20 張', () => {
+  assert.equal(rules.nextFps(60, 45), 30);
+  assert.equal(rules.nextFps(60, 30), 30);
+  assert.equal(rules.nextFps(60, 25), 20);
+  assert.equal(rules.nextFps(60, 8), 20);
+  assert.equal(rules.nextFps(30, 25), 20);
+  assert.equal(rules.nextFps(30, 8), 20);
+  assert.equal(rules.nextFps(24, 8), 20);
+  assert.equal(rules.nextFps(20, 8), 0);
+  assert.equal(rules.fpsBehind({ ms: 4000, recv: 240, shown: 192 }), false, '剛好八成不算');
+  assert.equal(rules.fpsBehind({ ms: 4000, recv: 240, shown: 191 }), true);
+  assert.equal(rules.fpsBehind({ ms: 3999, recv: 240, shown: 1 }), false, '時間不夠');
+  assert.equal(rules.fpsBehind({ ms: 4000, recv: 59, shown: 1 }), false, '收到的張數太少');
+});
+
+test('畫面靜止、主機送得很慢：收到幾張才算分母，不會一直降', () => {
+  let state = null;
+  let lowers = 0;
+  let recv = 0;
+  let shown = 0;
+  for (let i = 0; i < 80; i++) {
+    if (i % 4 === 3) { recv++; shown++; } // 每秒只送一張重複幀
+    const r = rules.fitStep(state, i * 250, recv, shown);
+    state = r.state;
+    if (r.lower) lowers++;
+  }
+  assert.equal(lowers, 0);
+  assert.ok(state, '仍有在量');
+});
+
+test('解碼器停 3 秒不算（第一次建立 WebRTC 就會這樣）：恢復後重新開始量', () => {
+  let state = null;
+  let lowers = 0;
+  let recv = 0;
+  let shown = 0;
+  for (let i = 0; i < 40; i++) {
+    recv += 15;
+    if (i < 4 || i >= 16) shown += 15; // 第 4～15 個 250 ms 完全沒畫出來（3 秒）
+    const r = rules.fitStep(state, i * 250, recv, shown);
+    state = r.state;
+    if (r.lower) lowers++;
+  }
+  assert.equal(lowers, 0);
+});
+
+test('一開場就跟不上：持續 4 秒只顯示 8 張，直接回報降到 20 張', () => {
+  let state = null;
+  let lower = null;
+  let recv = 0;
+  let shown = 0;
+  for (let i = 0; i <= 20 && !lower; i++) {
+    if (i > 0) { recv += 15; shown += 2; }
+    const r = rules.fitStep(state, i * 250, recv, shown);
+    state = r.state;
+    if (r.lower) lower = r.lower;
+  }
+  assert.ok(lower, '要觸發降階');
+  assert.equal(lower.recv, 240);
+  assert.equal(lower.shown, 32);
+  assert.equal(lower.drop, 208);
+  assert.equal(lower.ms, 4000);
+  assert.equal(lower.fps, 8);
+  assert.equal(rules.nextFps(60, lower.fps), 20);
+  assert.equal(rules.fpsLowerReason(60, [], 6000, 0, 0, lower), 'slow');
+});
+
+test('分頁切走再回來：計時重新算，不把背景時間當成落後', () => {
+  assert.equal(rules.fitReset(true, 100), true);
+  assert.equal(rules.fitReset(false, 1500), false);
+  assert.equal(rules.fitReset(false, 1501), true);
+  let r = rules.fitStep(null, 0, 100, 100);
+  r = rules.fitStep(r.state, 250, 115, 115);
+  assert.equal(r.rate, 60);
+  const hidden = rules.fitStep(r.state, 500, null, null);
+  assert.equal(hidden.state, null, '看不到畫面就清掉');
+  assert.equal(hidden.rate, null);
+  // 回來第一次只建立基準，即使絕對張數隔了很久跳一大段也不能當成掉張
+  r = rules.fitStep(null, 60000, 5215, 5200);
+  assert.equal(r.lower, null);
+  // 接著正常顯示，只算回來後的增量
+  r = rules.fitStep(r.state, 60250, 5230, 5215);
+  assert.equal(r.lower, null);
+  assert.equal(r.rate, 60);
+});
+
+test('直連用 getStats 的 framesDecoded／framesDropped 判斷，低張數也直接降到 20', () => {
+  assert.equal(rules.rtcFitCounts(null, 0), null);
+  assert.deepEqual(plain(rules.rtcFitCounts({ framesDecoded: 120, framesDropped: 3 }, 0)), { recv: 123, shown: 120, drop: 3 });
+  assert.deepEqual(plain(rules.rtcFitCounts({ framesDecoded: 120, framesDropped: 3 }, 100)), { recv: 123, shown: 100, drop: 23 });
+  assert.deepEqual(plain(rules.rtcFitCounts({ framesDecoded: 120 }, 0)), { recv: 120, shown: 120, drop: 0 });
+  assert.deepEqual(plain(rules.rtcFitCounts({ framesDecoded: 8, framesDropped: 52 }, 0)), { recv: 60, shown: 8, drop: 52 });
+  assert.deepEqual(plain(rules.rtcFitCounts({ framesDecoded: 0, framesDropped: 0 }, 0)), { recv: 0, shown: 0, drop: 0 });
+
+  let state = null;
+  let lower = null;
+  for (let i = 0; i <= 6 && !lower; i++) {
+    const c = rules.rtcFitCounts({ framesDecoded: (i + 1) * 8, framesDropped: (i + 1) * 52 }, 0);
+    const r = rules.fitStep(state, i * 1000, c.recv, c.shown);
+    state = r.state;
+    if (r.lower) lower = r.lower;
+  }
+  assert.ok(lower, '直連也要降');
+  assert.equal(lower.fps, 8);
+  assert.equal(rules.nextFps(60, lower.fps), 20);
+});
+
+test('往上試失敗就隔久一點再試，不要每一場開頭都卡一次', () => {
+  const day = 86400000;
+  const now = 1700000000000;
+  let tries = rules.fitFailed(null, now);
+  assert.deepEqual(plain(tries), { fails: 1, retryAt: now }, '第一次可能只是網路頓一下，下一場就能試');
+  const start = (at) => plain(rules.planStart(720, 60, 60, rules.makeFit(720, 20, now, 60000, tries), at));
+  assert.deepEqual(start(now), { h: 720, fps: 30 });
+  tries = rules.fitFailed(tries, now);
+  assert.deepEqual(plain(tries), { fails: 2, retryAt: now + day });
+  assert.deepEqual(start(now + day - 1), { h: 720, fps: 20 }, '還沒到時間就維持');
+  assert.deepEqual(start(now + day), { h: 720, fps: 30 });
+  tries = rules.fitFailed(rules.fitFailed(tries, now), now);
+  assert.deepEqual(plain(tries), { fails: 3, retryAt: now + 7 * day }, '最久 7 天');
+  assert.deepEqual(plain(rules.parseFit('{"h":720,"fps":20,"at":1700000000000,"climb":true}', now)),
+    { h: 720, fps: 20, at: now, climb: true, fails: 0, retryAt: 0 }, '沒有這兩欄也讀得懂');
+});
+
+test('穩定記錄分開 via、7 天過期、穩定夠久下一場才往上一階', () => {
+  const day = 86400000;
+  const now = 1700000000000;
+  assert.equal(rules.fitKey('ws'), 'viple.compat.fit.ws');
+  assert.equal(rules.fitKey('rtc'), 'viple.compat.fit.rtc');
+  assert.notEqual(rules.fitKey('ws'), rules.fitKey('rtc'));
+
+  assert.equal(rules.makeFit(480, 20, now, 59999).climb, false, '還沒穩定夠久不往上試');
+  assert.equal(rules.makeFit(480, 20, now, 60000).climb, true);
+  const rec = rules.makeFit(480, 20, now, 60000);
+  const raw = JSON.stringify(rec);
+  assert.equal(rules.parseFit(raw, now + 7 * day - 1).fps, 20);
+  assert.equal(rules.parseFit(raw, now + 7 * day), null, '滿 7 天就過期');
+  assert.equal(rules.parseFit(raw, now - 1), null, '時間在未來不算');
+  assert.equal(rules.parseFit('{壞掉', now), null);
+  assert.equal(rules.parseFit(JSON.stringify({ h: 720, fps: 60, at: now, climb: false }), now + 8 * day), null);
+
+  const same = rules.makeFit(480, 20, now, 0);
+  assert.deepEqual(plain(rules.planStart(720, 60, 60, same, now)), { h: 480, fps: 20 }, '不穩定就從同一個等級開始');
+  assert.deepEqual(plain(rules.planStart(720, 60, 60, rec, now)), { h: 720, fps: 20 }, '下一場先往上一階：還原畫面大小');
+  const bigger = rules.makeFit(720, 20, now, 60000);
+  assert.deepEqual(plain(rules.planStart(720, 60, 60, bigger, now)), { h: 720, fps: 30 }, '再下一場才升張數');
+  const maxed = rules.makeFit(720, 60, now, 60000);
+  assert.deepEqual(plain(rules.planStart(720, 60, 60, maxed, now)), { h: 720, fps: 60 }, '不會超過設定');
+  assert.deepEqual(plain(rules.planStart(720, 60, 60, { h: 1080, fps: 60, at: now, climb: true }, now)), { h: 720, fps: 60 }, '超過目前設定的記錄不用');
+  assert.deepEqual(plain(rules.planStart(720, 60, 60, rec, now + 7 * day)), { h: 720, fps: 60 }, '過期就照設定');
+  assert.deepEqual(plain(rules.planStart(1080, 60, 60, rules.makeFit(720, 20, now, 60000), now)), { h: 1080, fps: 20 });
+
+  const wsOld = JSON.stringify({ h: 720, fps: 30, at: now - 1000, climb: false });
+  const rtcNew = JSON.stringify({ h: 480, fps: 20, at: now, climb: false });
+  assert.equal(rules.pickFit(wsOld, rtcNew, true, now).fps, 20, '兩條路分開記，用最近一場實際走的');
+  assert.equal(rules.pickFit(JSON.stringify({ h: 720, fps: 30, at: now, climb: false }), JSON.stringify({ h: 480, fps: 20, at: now - 1000, climb: false }), true, now).fps, 30);
+  assert.equal(rules.pickFit(wsOld, rtcNew, false, now).fps, 30, '沒有 WebRTC 不看 rtc 的記錄');
+  const rtcExpired = JSON.stringify({ h: 480, fps: 20, at: now - 7 * day, climb: false });
+  assert.equal(rules.pickFit(wsOld, rtcExpired, true, now).fps, 30, '過期的 rtc 記錄不算');
+});
+
 test('畫面卡住：先要關鍵幀、至少隔兩秒、連續三次才降一階，到底不再要', () => {
   assert.equal(rules.showStalled(0, 5000), false, '沒有新包不算');
   assert.equal(rules.showStalled(1, 699), false);
