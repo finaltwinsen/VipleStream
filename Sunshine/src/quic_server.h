@@ -17,6 +17,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -684,6 +685,8 @@ namespace quic_server {
     // Periodic stats logging
     std::thread _statsThread;
     std::atomic<bool> _statsRunning{false};
+    std::mutex _statsMutex;
+    std::condition_variable _statsCv;
     void statsLoop();
   };
 

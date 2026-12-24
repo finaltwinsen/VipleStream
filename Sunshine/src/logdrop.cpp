@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -1879,6 +1880,8 @@ namespace logdrop {
     constexpr std::chrono::minutes kTriggerGap {10};
 
     std::atomic<bool> g_shutdown {false};
+    std::mutex g_shutdown_mu;
+    std::condition_variable g_shutdown_cv;
     std::atomic<bool> g_unclean {false};
 
     std::mutex g_id_mu;
@@ -2992,12 +2995,13 @@ namespace logdrop {
     }
 
     bool wait_or_shutdown(int seconds) {
-      for (int i = 0; i < seconds; ++i) {
-        if (g_shutdown.load()) {
-          return false;
-        }
-        std::this_thread::sleep_for(std::chrono::seconds {1});
+      if (seconds <= 0) {
+        return !g_shutdown.load();
       }
+      std::unique_lock lk(g_shutdown_mu);
+      g_shutdown_cv.wait_for(lk, std::chrono::seconds(seconds), [] {
+        return g_shutdown.load();
+      });
       return !g_shutdown.load();
     }
 
@@ -3490,7 +3494,11 @@ namespace logdrop {
 
   void mark_clean_exit() {
     // 先讓還在等的自動上傳停下來，再拿掉標記。順序反了的話，關機途中的串流結束仍會送出。
-    g_shutdown.store(true);
+    {
+      std::lock_guard lk(g_shutdown_mu);
+      g_shutdown.store(true);
+    }
+    g_shutdown_cv.notify_all();
     std::lock_guard lock {g_marker_mu};
     const bool wrote = g_own_marker_written;
     g_own_marker_written = false;

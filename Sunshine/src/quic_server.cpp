@@ -2455,7 +2455,11 @@ namespace quic_server {
       return;
 
     _running.store(false);
-    _statsRunning.store(false);
+    {
+      std::lock_guard<std::mutex> lock(_statsMutex);
+      _statsRunning.store(false);
+    }
+    _statsCv.notify_all();
     // §PERF-R3（2026-11-26）：IO 執行緒在沒有 session 時一次最多睡 50 ms，叫醒它馬上看到 _running＝false（關閉時間與原本相同）
     wake();
 
@@ -3876,15 +3880,18 @@ namespace quic_server {
   }
 
   void QuicListener::statsLoop() {
+    // §LOGDROP-1127：§K.10 輸出是 30 秒一次；這裡維持每 5 秒看一次（§K.16 的 cwnd 矯正要看即時值）。
+    // 直接在條件變數上等 5 秒，停止時由 stop() 叫醒；原本每 100 ms 醒一次只為了輪詢停止旗標。
+    std::unique_lock<std::mutex> lk(_statsMutex);
     while (_statsRunning.load()) {
-      // §K.10: 迴圈仍 5 秒一次（§K.16 的 cwnd 矯正要看即時值）；§K.10 的輸出本身在 logStats 裡
-      // 降成 30 秒一次（§LOGDROP-1127）。
-      for (int i = 0; i < 50 && _statsRunning.load(); i++) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      if (_statsCv.wait_for(lk, std::chrono::seconds(5), [this] {
+            return !_statsRunning.load();
+          })) {
+        return;
       }
-      if (_statsRunning.load()) {
-        logStats();
-      }
+      lk.unlock();
+      logStats();
+      lk.lock();
     }
   }
 
