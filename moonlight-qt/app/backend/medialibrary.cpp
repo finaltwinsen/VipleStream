@@ -410,7 +410,7 @@ void MediaLibrary::hostBrowse(ComputerManager* cm, const QString& host, int root
                     else if (r.isStartElement() && r.name() == QLatin1String("Writable")) {
                         cur[QStringLiteral("writable")] = r.readElementText().trimmed() == QLatin1String("1");
                     }
-                    // §MEDIA-QUALITY：舊 server 沒有 <Transcode>；照常記成空（不能轉檔），播放器就不用再同步問一次
+                    // §MEDIA-QUALITY：舊 server 沒有 <Transcode>；照常記成空，播放器看到空的會再問一次
                     else if (r.isStartElement() && r.name() == QLatin1String("Transcode")) {
                         transcode = r.readElementText();
                     }
@@ -549,8 +549,9 @@ bool MediaLibrary::cachedHostTranscode(const QUrl& url, QString* offered)
     if (!settings.contains(codecsKey)) {
         return false;
     }
+    // 空的不能當答案：主機剛啟動、還在試編碼器時也不會帶 <Transcode>，沿用的話整場只剩原始畫質
     *offered = settings.value(codecsKey).toString();
-    return true;
+    return !offered->trimmed().isEmpty();
 }
 
 void MediaLibrary::rememberCertEndpoint(const QUrl& httpsBase, const QSslCertificate& serverCert)
