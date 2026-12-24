@@ -7,6 +7,7 @@
 #include "audio_convert.h"
 #include "auth.h"
 #include "backend.h"
+#include "early_frames.h"
 #include "rate_control.h"
 #include "rtc_peer.h"
 #include "ws_transport.h"
@@ -230,6 +231,7 @@ namespace gw {
     ws_video_gate_t gate;
     rtc_link_t rtc;
     bool ws_fallback {};  ///< transport=rtc 但一直接不通：改走 WebSocket
+    early_frames_t early_frames;  ///< stage streaming 之前先到的影像，等 attach_viewer() 後再送
 
     uint64_t second_at {};
     uint64_t revoke_at {};

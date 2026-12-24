@@ -467,6 +467,7 @@ namespace gw {
     restart = false;
     cursor = cursor_e::unknown;
     state = state_e::starting;
+    early_frames.clear();  // 上一場或上一輪留下的影像不可以帶進這一場
     hold_timer();
     running = want;
     const auto now = now_ms();
@@ -529,6 +530,7 @@ namespace gw {
       return;
     }
     state = state_e::stopping;
+    early_frames.clear();
     inputs.set_active(false);
     backend.stop(quit);
   }
@@ -551,6 +553,13 @@ namespace gw {
     inputs.set_active(true);
     if (viewer != 0) {
       attach_viewer();
+      // 串流開始前就已經到主機介面的關鍵幀：attach_viewer() 設好碼率與閘門後照原順序送出，不必再等下一張
+      auto frames = early_frames.take();
+      for (auto &f : frames) {
+        on_video(std::move(f));
+      }
+    } else {
+      early_frames.clear();
     }
   }
 
@@ -632,7 +641,9 @@ namespace gw {
     }
     send_cursor();  // 重新連上的頁面不知道斷線期間變成怎樣
     key_since.reset();  // 上一場或上一個人沒等到的不算
-    ask_key(now);
+    if (early_frames.empty()) {
+      ask_key(now);  // 已經留住 stage streaming 前到的關鍵幀時不用再要一張
+    }
   }
 
   void controller_t::detach_viewer() {
@@ -640,6 +651,7 @@ namespace gw {
       leave_direct(now_ms());
     }
     viewer = 0;
+    early_frames.clear();
     rtc_reset();
     info_sent = false;
     key_wanted = false;
@@ -679,6 +691,13 @@ namespace gw {
   }
 
   void controller_t::on_video(video_frame_t f) {
+    // stage streaming 之前到的關鍵幀：先留住，等 on_stage() 接上 viewer；否則第一張 IDR 會被丟掉、要再等一張
+    if (state == state_e::starting) {
+      if (viewer != 0) {
+        early_frames.offer(std::move(f));
+      }
+      return;
+    }
     const std::span<const uint8_t> bits {f.packet->data() + video_header_size, f.packet->size() - video_header_size};
     if (f.key) {
       key_wanted = false;

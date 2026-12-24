@@ -53,6 +53,7 @@ add() {  # 測試名 來源…
 add test_rate_control rate_control
 add test_input input
 add test_input_queue input_queue
+add test_early_frames
 add test_timer_resolution
 add test_control_queue
 add test_audio_pack
