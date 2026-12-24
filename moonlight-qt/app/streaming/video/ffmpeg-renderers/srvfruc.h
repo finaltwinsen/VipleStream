@@ -44,7 +44,9 @@ public:
     bool tenBit() const { return m_TenBit; }
     int repeatMode() const { return m_RepeatMode; }
     // §FRUC-SRV-3X：這一幀是否跑兩次 warp（t 由 FrucSrvTriple::buildWarpPlan 決定）；false 維持原本 2x 單次 t=0.5。
-    void setEffectiveTriple(bool triple) { m_EffectiveTriple = triple; }
+    // §REVIEW-1224 P6-9：第二張輸出（4K 約 33 MB）只有三倍才配，改回兩倍就放掉；所以要在 initialize() 之後呼叫。
+    // 回 false＝第二張建不起來，維持兩倍。
+    bool setEffectiveTriple(bool triple);
     bool effectiveTriple() const { return m_EffectiveTriple; }
 
     bool submitFrame(ID3D11DeviceContext* ctx, double timestamp) override;
@@ -53,17 +55,17 @@ public:
     // 舊畫面；所以下一張當成第一張（內插那一張不補，外推本來就不看上一張）。GPU 計時也不留停補前的值。
     void restart();
 
-    ID3D11RenderTargetView*   getRenderRTV()     const override { return m_FrameRTV[m_RenderIdx].Get(); }
-    ID3D11ShaderResourceView* getLastRenderSRV() const override { return m_FrameSRV[m_LastIdx].Get(); }
+    ID3D11RenderTargetView*   getRenderRTV()     const override { return m_Img.frame[m_RenderIdx].rtv.Get(); }
+    ID3D11ShaderResourceView* getLastRenderSRV() const override { return m_Img.frame[m_LastIdx].srv.Get(); }
     // §REVIEW-1224 P6-5：getRenderRTV() 剛畫好的這一張。只在 submitFrame()／skipFrame() 之前有效（之後要用 getLastRenderSRV()）
-    ID3D11ShaderResourceView* getRenderSRV() const { return m_FrameSRV[m_RenderIdx].Get(); }
-    ID3D11ShaderResourceView* getOutputSRV()     const override { return m_OutSRV.Get(); }
-    // §FRUC-SRV-3X：三倍第二張補幀輸出（Interp2）
-    ID3D11ShaderResourceView* getOutputSRV2()    const { return m_OutSRV2.Get(); }
-    ID3D11Texture2D*          getOutputTexture() const override { return m_OutTex.Get(); }
+    ID3D11ShaderResourceView* getRenderSRV() const { return m_Img.frame[m_RenderIdx].srv.Get(); }
+    ID3D11ShaderResourceView* getOutputSRV()     const override { return m_Img.out[0].srv.Get(); }
+    // §FRUC-SRV-3X：三倍第二張補幀輸出（Interp2）。兩倍時是 nullptr
+    ID3D11ShaderResourceView* getOutputSRV2()    const { return m_Img.out[1].srv.Get(); }
+    ID3D11Texture2D*          getOutputTexture() const override { return m_Img.out[0].tex.Get(); }
     int  lastInterpCount() const { return m_LastInterpCount; }
     // harness 用：直接拿到這一張要畫進去的貼圖
-    ID3D11Texture2D*          getRenderTexture() const { return m_FrameTex[m_RenderIdx].Get(); }
+    ID3D11Texture2D*          getRenderTexture() const { return m_Img.frame[m_RenderIdx].tex.Get(); }
     // 測試用：向量貼圖（一張有向量之後才建立）
     ID3D11Texture2D*          fieldTexture() const { return m_FieldTex.Get(); }
 
@@ -89,20 +91,25 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_CB;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> m_Linear;
 
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_FrameTex[2];
-    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_FrameRTV[2];
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_FrameSRV[2];
+    // 跟補幀貼圖大小有關的東西都在這裡
+    struct Frame {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+    };
+    struct Output {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> tex;
+        Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+    };
+    struct Images {
+        Frame frame[2];  // 這一張／上一張，輪替
+        Output out[2];   // §FRUC-SRV-3X：[1]＝三倍的第二張（t=2/3），只有三倍時才有
+    };
+    Images m_Img;
     int m_RenderIdx = 0;
     int m_LastIdx = 0;
     int m_FrameCount = 0;
-
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_OutTex;
-    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_OutUAV;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_OutSRV;
-    // §FRUC-SRV-3X：三倍的第二張輸出（與 m_Out* 成對建立／釋放）
-    Microsoft::WRL::ComPtr<ID3D11Texture2D> m_OutTex2;
-    Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> m_OutUAV2;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_OutSRV2;
 
     Microsoft::WRL::ComPtr<ID3D11Texture2D> m_FieldTex;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_FieldSRV;
@@ -144,6 +151,9 @@ private:
     static_assert(offsetof(CB, gridOrigin) == 36 && offsetof(CB, videoBounds) == 48,
                   "SrvFrucCB layout must match d3d11_srvfruc_warp.hlsl");
 
+    D3D11_TEXTURE2D_DESC imageDesc(uint32_t width, uint32_t height) const;
+    bool createOutput(uint32_t width, uint32_t height, Output& out) const;
+    bool createImages(uint32_t width, uint32_t height, bool secondOutput, Images& img) const;
     bool ensureField(int gw, int gh);
     static bool supportsTenBit(ID3D11Device* device);
 };

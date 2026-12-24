@@ -10,6 +10,7 @@
 //   5. §REVIEW-1224 P6-7：10-bit 串流時補幀貼圖是 10-bit，細緻的漸層不會掉到 256 階（8-bit 當對照）。
 //   6. §FRUC-SESSION：停補一段時間後 restart()，補出來的畫面不會混到停補之前的那一張。
 //   7. §REVIEW-1224 P10-4：前後兩張在同一點差很多時（暗處出現白色的東西），補出來的是兩張的平均，不是黑點。
+//   8. §REVIEW-1224 P6-9：第二張輸出只有三倍時才有，兩倍、三倍來回切換後補出來的跟全新的後端一樣。
 #include "SDL_log.h"
 #include "path.h"
 
@@ -535,6 +536,60 @@ void testRestartAfterPause()
     std::printf("restart after a pause: %s\n", g_failures == failuresBefore ? "no trace of the picture from before it" : "FAILED");
 }
 
+bool submitStill(SrvAssistFRUC& fruc, const Image& frame)
+{
+    g_ctx->UpdateSubresource(fruc.getRenderTexture(), 0, nullptr, frame.px.data(), (UINT)frame.w * 4, 0);
+    fruc.setField(nullptr, 0, 0, 0);
+    return fruc.submitFrame(g_ctx.Get(), 0);
+}
+
+Image readSrv(ID3D11ShaderResourceView* srv)
+{
+    if (srv == nullptr) {
+        CHECK(false);
+        return Image();
+    }
+    ComPtr<ID3D11Resource> res;
+    ComPtr<ID3D11Texture2D> tex;
+    srv->GetResource(&res);
+    res.As(&tex);
+    return readback(tex.Get());
+}
+
+// 兩個後端送一樣的兩張，補出來的要一樣
+void checkSameOutput(SrvAssistFRUC& a, SrvAssistFRUC& b, const Image& prev, const Image& cur, bool triple)
+{
+    submitStill(a, prev);
+    submitStill(b, prev);
+    CHECK(submitStill(a, cur) && submitStill(b, cur));
+    CHECK(a.lastInterpCount() == (triple ? 2 : 1) && b.lastInterpCount() == a.lastInterpCount());
+    CHECK(readSrv(a.getOutputSRV()).px == readSrv(b.getOutputSRV()).px);
+    CHECK(!triple || readSrv(a.getOutputSRV2()).px == readSrv(b.getOutputSRV2()).px);
+    CHECK(readSrv(a.getLastRenderSRV()).px == cur.px);
+}
+
+// §REVIEW-1224 P6-9
+void testSecondOutputOnlyForTriple()
+{
+    const Motion m = {"pan", 0.0f, 0.0f, 22.0f, -30.0f};
+    const SrvWarp::Rect r = {0, 0, 1280, 720};
+    const SrvWarp::Bounds b = SrvWarp::sampleBounds(r, 1280, 720);
+    const Image prev = drawScene(m, 0.0f, r, b, 1280, 720);
+    const Image cur = drawScene(m, 1.0f, r, b, 1280, 720);
+    SrvAssistFRUC fruc(SrvAssistFRUC::Mode::Interp);
+    CHECK(fruc.initialize(g_dev.Get(), 1280, 720));
+    CHECK(fruc.getOutputSRV2() == nullptr && !fruc.effectiveTriple());
+    for (const bool triple : {false, true, true, false, true}) {
+        CHECK(fruc.setEffectiveTriple(triple));
+        CHECK((fruc.getOutputSRV2() != nullptr) == triple && fruc.effectiveTriple() == triple);
+        SrvAssistFRUC fresh(SrvAssistFRUC::Mode::Interp);
+        CHECK(fresh.initialize(g_dev.Get(), 1280, 720) && fresh.setEffectiveTriple(triple));
+        checkSameOutput(fruc, fresh, prev, cur, triple);
+    }
+    fruc.destroy();
+    CHECK(fruc.getOutputSRV2() == nullptr && !fruc.effectiveTriple());
+}
+
 void testTenBit()
 {
     const int i8 = gradientLevels(SrvAssistFRUC::Mode::Interp, false);
@@ -614,6 +669,7 @@ int main(int argc, char** argv)
     testLowConfidence();
     testFieldKeptAcrossStillFrames();
     testRestartAfterPause();
+    testSecondOutputOnlyForTriple();
     testTenBit();
     testHighContrast();
 

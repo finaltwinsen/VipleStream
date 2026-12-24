@@ -1584,7 +1584,7 @@ private:
     VkBuffer       m_FrucInterpRgbBuf  = VK_NULL_HANDLE;
     VkDeviceMemory m_FrucInterpRgbMem  = VK_NULL_HANDLE;
     // §B2 2026-05-06 — TRIPLE 60→180 路徑用第二個 interp buffer (1/3, 2/3 點).
-    // alloc 條件：m_TripleMode 開啟. dual mode 時保持 NULL.
+    // alloc 條件：m_TripleMode 開啟. dual mode 時是 m_FrucInterpRgbBuf 的別名、Mem 是 NULL（§REVIEW-1224 P6-9）.
     VkBuffer       m_FrucInterpRgbBuf2 = VK_NULL_HANDLE;
     VkDeviceMemory m_FrucInterpRgbBuf2Mem = VK_NULL_HANDLE;
     // 第二份 warp desc set，binding 3 (output) → m_FrucInterpRgbBuf2.

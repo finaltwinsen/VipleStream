@@ -226,6 +226,7 @@ private:
     int  srvDesiredRatio();
     void requestSrvFpsForRatio(bool tripleActive, const char* why);
     void resetSrvTripleState();
+    void dropSrvTriple(const char* when);
     void updateSrvTripleDowngrade();
 
     // VipleStream: in-process Present timing, independent of ETW/

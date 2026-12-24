@@ -6,6 +6,7 @@
 #include "path.h"
 #include <SDL_log.h>
 #include <cstring>
+#include <utility>
 
 using Microsoft::WRL::ComPtr;
 
@@ -20,6 +21,53 @@ bool SrvAssistFRUC::supportsTenBit(ID3D11Device* device)
     D3D11_FEATURE_DATA_FORMAT_SUPPORT2 s2 = {DXGI_FORMAT_R10G10B10A2_UNORM, 0};
     return SUCCEEDED(device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &s2, sizeof(s2))) &&
            (s2.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) != 0;
+}
+
+D3D11_TEXTURE2D_DESC SrvAssistFRUC::imageDesc(uint32_t width, uint32_t height) const
+{
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = width;
+    d.Height = height;
+    d.MipLevels = 1;
+    d.ArraySize = 1;
+    d.Format = m_TenBit ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.Usage = D3D11_USAGE_DEFAULT;
+    return d;
+}
+
+bool SrvAssistFRUC::createOutput(uint32_t width, uint32_t height, Output& out) const
+{
+    D3D11_TEXTURE2D_DESC d = imageDesc(width, height);
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+    Output o;
+    if (FAILED(m_Device->CreateTexture2D(&d, nullptr, &o.tex)) ||
+        FAILED(m_Device->CreateUnorderedAccessView(o.tex.Get(), nullptr, &o.uav)) ||
+        FAILED(m_Device->CreateShaderResourceView(o.tex.Get(), nullptr, &o.srv))) {
+        return false;
+    }
+    out = std::move(o);
+    return true;
+}
+
+// 全部建好才寫進 img；失敗時 img 不變
+bool SrvAssistFRUC::createImages(uint32_t width, uint32_t height, bool secondOutput, Images& img) const
+{
+    Images next;
+    D3D11_TEXTURE2D_DESC d = imageDesc(width, height);
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    for (Frame& f : next.frame) {
+        if (FAILED(m_Device->CreateTexture2D(&d, nullptr, &f.tex)) ||
+            FAILED(m_Device->CreateRenderTargetView(f.tex.Get(), nullptr, &f.rtv)) ||
+            FAILED(m_Device->CreateShaderResourceView(f.tex.Get(), nullptr, &f.srv))) {
+            return false;
+        }
+    }
+    if (!createOutput(width, height, next.out[0]) || (secondOutput && !createOutput(width, height, next.out[1]))) {
+        return false;
+    }
+    img = std::move(next);
+    return true;
 }
 
 bool SrvAssistFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t height)
@@ -44,38 +92,8 @@ bool SrvAssistFRUC::initialize(ID3D11Device* device, uint32_t width, uint32_t he
                     "[VIPLE-FRUC-SRV] this GPU cannot use R10G10B10A2 for interpolation, falling back to 8-bit textures");
     }
 
-    // 兩張畫面貼圖輪替（這一張／上一張）
-    D3D11_TEXTURE2D_DESC fd = {};
-    fd.Width = width;
-    fd.Height = height;
-    fd.MipLevels = 1;
-    fd.ArraySize = 1;
-    fd.Format = m_TenBit ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
-    fd.SampleDesc.Count = 1;
-    fd.Usage = D3D11_USAGE_DEFAULT;
-    fd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-    fd.MiscFlags = 0;
-    for (int i = 0; i < 2; i++) {
-        if (FAILED(m_Device->CreateTexture2D(&fd, nullptr, &m_FrameTex[i]))) return false;
-        D3D11_RENDER_TARGET_VIEW_DESC rd = {};
-        rd.Format = fd.Format;
-        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-        rd.Texture2D.MipSlice = 0;
-        if (FAILED(m_Device->CreateRenderTargetView(m_FrameTex[i].Get(), &rd, &m_FrameRTV[i]))) return false;
-        if (FAILED(m_Device->CreateShaderResourceView(m_FrameTex[i].Get(), nullptr, &m_FrameSRV[i]))) return false;
-    }
-
-    D3D11_TEXTURE2D_DESC od = fd;
-    od.MipLevels = 1;
-    od.MiscFlags = 0;
-    od.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    if (FAILED(m_Device->CreateTexture2D(&od, nullptr, &m_OutTex))) return false;
-    if (FAILED(m_Device->CreateUnorderedAccessView(m_OutTex.Get(), nullptr, &m_OutUAV))) return false;
-    if (FAILED(m_Device->CreateShaderResourceView(m_OutTex.Get(), nullptr, &m_OutSRV))) return false;
-    // §FRUC-SRV-3X：第二張補幀輸出（三倍時 t=2/3 的那張），與第一張用同一份描述成對建立
-    if (FAILED(m_Device->CreateTexture2D(&od, nullptr, &m_OutTex2))) return false;
-    if (FAILED(m_Device->CreateUnorderedAccessView(m_OutTex2.Get(), nullptr, &m_OutUAV2))) return false;
-    if (FAILED(m_Device->CreateShaderResourceView(m_OutTex2.Get(), nullptr, &m_OutSRV2))) return false;
+    // §REVIEW-1224 P6-9：第二張輸出等真的要補三倍時才配（setEffectiveTriple）
+    if (!createImages(width, height, false, m_Img)) return false;
 
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = sizeof(CB);
@@ -124,17 +142,8 @@ void SrvAssistFRUC::destroy()
     m_CS.Reset();
     m_CB.Reset();
     m_Linear.Reset();
-    for (int i = 0; i < 2; i++) {
-        m_FrameTex[i].Reset();
-        m_FrameRTV[i].Reset();
-        m_FrameSRV[i].Reset();
-    }
-    m_OutTex.Reset();
-    m_OutUAV.Reset();
-    m_OutSRV.Reset();
-    m_OutTex2.Reset();
-    m_OutUAV2.Reset();
-    m_OutSRV2.Reset();
+    m_Img = Images();
+    m_EffectiveTriple = false;  // §REVIEW-1224 P6-9：第二張輸出跟著放掉了
     m_LastInterpCount = 0;
     m_FieldTex.Reset();
     m_FieldSRV.Reset();
@@ -147,6 +156,19 @@ void SrvAssistFRUC::destroy()
         m_TsEnd[i].Reset();
         m_TsPending[i] = false;
     }
+}
+
+bool SrvAssistFRUC::setEffectiveTriple(bool triple)
+{
+    if (triple && !m_Img.out[1].tex && !createOutput(m_Width, m_Height, m_Img.out[1])) {
+        m_EffectiveTriple = false;
+        return false;
+    }
+    if (!triple) {
+        m_Img.out[1] = Output();
+    }
+    m_EffectiveTriple = triple;
+    return true;
 }
 
 bool SrvAssistFRUC::ensureField(int gw, int gh)
@@ -275,14 +297,12 @@ bool SrvAssistFRUC::submitFrame(ID3D11DeviceContext* ctx, double /*timestamp*/)
 
         ctx->CSSetShader(m_CS.Get(), nullptr, 0);
         ID3D11ShaderResourceView* srvs[3] = {
-            m_FrameSRV[needPrev ? prevIdx : curIdx].Get(),
-            m_FrameSRV[curIdx].Get(),
+            m_Img.frame[needPrev ? prevIdx : curIdx].srv.Get(),
+            m_Img.frame[curIdx].srv.Get(),
             haveVec ? m_FieldSRV.Get() : m_ZeroFieldSRV.Get()
         };
         ctx->CSSetShaderResources(0, 3, srvs);
-        ID3D11UnorderedAccessView* uavs[1] = {
-            pass == 0 ? m_OutUAV.Get() : m_OutUAV2.Get()
-        };
+        ID3D11UnorderedAccessView* uavs[1] = { m_Img.out[pass].uav.Get() };
         ctx->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
         ctx->CSSetConstantBuffers(0, 1, m_CB.GetAddressOf());
         ctx->CSSetSamplers(0, 1, m_Linear.GetAddressOf());

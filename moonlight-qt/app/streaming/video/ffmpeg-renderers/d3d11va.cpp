@@ -3429,6 +3429,9 @@ bool D3D11VARenderer::initFRUC()
         m_SrvTripleRequested = srvDesiredRatio() == 3;
         // 這一場已經因為 GPU 太慢降過級：從兩倍接著跑，之後照原本的條件升回
         m_SrvTripleDowngraded = m_SrvTripleRequested && FlatMv::gpuLimited();
+        if (m_SrvTripleRequested && !m_SrvTripleDowngraded && !srv->setEffectiveTriple(true)) {
+            dropSrvTriple("at start");
+        }
         const int srvRatio = m_SrvTripleRequested && !m_SrvTripleDowngraded ? 3 : 2;
         resetSrvTripleState();
         if (m_SrvTripleDowngraded) {
@@ -3436,7 +3439,6 @@ bool D3D11VARenderer::initFRUC()
         }
         m_EffectiveFrucRatio.store(srvRatio);
         FlatMv::setEffectiveRatio(srvRatio);
-        srv->setEffectiveTriple(srvRatio == 3);
         SDL_AtomicLock(&m_FrucPubLock);
         m_GenericFRUCPub.store(srv);
         SDL_AtomicUnlock(&m_FrucPubLock);
@@ -3626,6 +3628,16 @@ void D3D11VARenderer::resetSrvTripleState()
     memset(m_SrvWarpMsRing, 0, sizeof(m_SrvWarpMsRing));
 }
 
+// §REVIEW-1224 P6-9：第二張補幀輸出建不起來（顯示記憶體不夠）：這一場改補兩倍。playRatio 跟著變成 2，
+// 下一張的 evaluateFrame() 會請主機改送 1/2 幀率。
+void D3D11VARenderer::dropSrvTriple(const char* when)
+{
+    m_SrvTripleRequested = false;
+    m_SrvTripleDowngraded = false;
+    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-FRUC-SRV] could not create the second interpolation texture %s - staying at two times", when);
+}
+
 // §FRUC-SRV-3X：用兩次 srv_warp 的 GPU 時間（SrvAssistFRUC 的 timestamp query 包住兩次 dispatch）做遲滯降級／升級。
 // 門檻一律以三倍時的主機幀率為準（降級後主機改送 1/2，不能跟著變）。這裡只改要補幾張；請主機改幀率由下一張的
 // evaluateFrame() 做，10 秒窗才會跟著重算。
@@ -3679,6 +3691,11 @@ void D3D11VARenderer::updateSrvTripleDowngrade()
         FlatMv::setGpuLimited(true);
     }
     else if (act == FrucSrvTriple::DowngradeAction::UpgradeToTriple && FlatMv::mayReturnToTriple()) {
+        // §REVIEW-1224 P6-9：先確定第二張配得到才升回；配不到就整場維持兩倍，不要每張都再試
+        if (!m_SrvFruc->setEffectiveTriple(true)) {
+            dropSrvTriple("when returning to three times");
+            return;
+        }
         m_SrvTripleDowngraded = false;
         resetSrvTripleState();
         m_EffectiveFrucRatio.store(3);

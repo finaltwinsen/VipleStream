@@ -9666,15 +9666,13 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
                             | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                      m_FrucInterpRgbBuf, m_FrucInterpRgbMem, /*crossQueue=*/true)
         // §B2 2026-05-06 — TRIPLE 第二份 interp output buffer.
-        // 在 createFrucComputeResources 永遠 alloc 一份（即使 dual mode 也
-        // 浪費一塊 buffer），保持 VkDescriptorSet update 邏輯簡單；single-
-        // present 模式已 short-circuit 不會 alloc 整個 FRUC chain.
-        // (TRANSFER_SRC/DST 同上 reasons — 即使 β.1/β.2 不用 TRIPLE，
-        // §B-DUMP 還是會 copy 它）.
-        || !allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-                            | VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                            | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                     m_FrucInterpRgbBuf2, m_FrucInterpRgbBuf2Mem, /*crossQueue=*/true)
+        // (TRANSFER_SRC/DST 同上 reasons — §B-DUMP 會 copy 它）.
+        // §REVIEW-1224 P6-9：只有三倍的場次才配（4K 約 99.5 MB）。這一場是不是三倍在建構時就定了，中途不會從兩倍變三倍；
+        // 三倍中途降成兩倍時留著，因為負載一低就要升回，而且釋放前要先等還在畫的那幾張做完。
+        || (m_TripleMode && !allocBuf(sizeRGB, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                                             | VK_BUFFER_USAGE_TRANSFER_DST_BIT
+                                             | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                      m_FrucInterpRgbBuf2, m_FrucInterpRgbBuf2Mem, /*crossQueue=*/true))
         // §B1a — NV12 mirror, TRANSFER_DST so HW path's cmdCopyImageToBuffer
         // can write into it; STORAGE_BUFFER so NV12→RGB compute reads as
         // raw bytes via Y@offset 0 / UV@offset W*H.  No TRANSFER_SRC since
@@ -9685,6 +9683,11 @@ bool VkFrucRenderer::createFrucComputeResources(int width, int height)
                     "[VIPLE-VKFRUC] §J.3.e.2.i.4 init: buffer alloc failed");
         m_FrucDisabled = true;
         return false;
+    }
+    // §REVIEW-1224 P6-9：兩倍時第二塊就是第一塊（別名，沒有自己的記憶體）。綁它的 descriptor set 照建但不會用到，
+    // 後面的程式不必到處分兩種情況。銷毀時見 destroyFrucComputeResources()。
+    if (!m_TripleMode) {
+        m_FrucInterpRgbBuf2 = m_FrucInterpRgbBuf;
     }
 
     // === Descriptor pool: 7 sets × (2+2+4+2+4+4+2) = 20 storage-buffer descriptors ===
@@ -10099,8 +10102,11 @@ void VkFrucRenderer::destroyFrucComputeResources()
     DESTROY_BUF(m_FrucPrevRgbQuarterBuf, m_FrucPrevRgbQuarterBufMem)
     DESTROY_BUF(m_FrucCurrRgbQuarterBuf, m_FrucCurrRgbQuarterBufMem)
     DESTROY_BUF(m_FrucMvQuarterBuf,      m_FrucMvQuarterBufMem)
-    DESTROY_BUF(m_FrucInterpRgbBuf,  m_FrucInterpRgbMem)
     // §B2 2026-05-06 — TRIPLE 第二份 interp output buffer.
+    if (m_FrucInterpRgbBuf2 == m_FrucInterpRgbBuf) {
+        m_FrucInterpRgbBuf2 = VK_NULL_HANDLE;  // §REVIEW-1224 P6-9：兩倍時是第一塊的別名，不可以銷毀兩次
+    }
+    DESTROY_BUF(m_FrucInterpRgbBuf,  m_FrucInterpRgbMem)
     DESTROY_BUF(m_FrucInterpRgbBuf2, m_FrucInterpRgbBuf2Mem)
     // §B1a 2026-05-06 — m_SwFrucNv12Buf moved here from
     // destroySwUploadResources (FRUC-owned, used by both SW + HW path).
@@ -10424,11 +10430,13 @@ bool VkFrucRenderer::recordFrucChainOnCompute(VkCommandBuffer cmpCmd,
         VK_ACCESS_SHADER_WRITE_BIT,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    releaseBufferOwnership(cmpCmd, m_FrucInterpRgbBuf2,
-        m_ComputeQueueFamily, m_QueueFamily,
-        VK_ACCESS_SHADER_WRITE_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    if (m_FrucInterpRgbBuf2 != m_FrucInterpRgbBuf) {  // §REVIEW-1224 P6-9：兩倍時是同一塊，上面已經轉過
+        releaseBufferOwnership(cmpCmd, m_FrucInterpRgbBuf2,
+            m_ComputeQueueFamily, m_QueueFamily,
+            VK_ACCESS_SHADER_WRITE_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
     releaseBufferOwnership(cmpCmd, m_FrucCurrRgbBuf,
         m_ComputeQueueFamily, m_QueueFamily,
         VK_ACCESS_SHADER_WRITE_BIT,
@@ -10466,11 +10474,13 @@ void VkFrucRenderer::recordFrucPartC_AcquireOutputs(VkCommandBuffer postCmd)
         VK_ACCESS_SHADER_READ_BIT,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    acquireBufferOwnership(postCmd, m_FrucInterpRgbBuf2,
-        m_ComputeQueueFamily, m_QueueFamily,
-        VK_ACCESS_SHADER_READ_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    if (m_FrucInterpRgbBuf2 != m_FrucInterpRgbBuf) {  // §REVIEW-1224 P6-9：跟 releaseBufferOwnership 那邊對稱
+        acquireBufferOwnership(postCmd, m_FrucInterpRgbBuf2,
+            m_ComputeQueueFamily, m_QueueFamily,
+            VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
     acquireBufferOwnership(postCmd, m_FrucCurrRgbBuf,
         m_ComputeQueueFamily, m_QueueFamily,
         VK_ACCESS_SHADER_READ_BIT,
