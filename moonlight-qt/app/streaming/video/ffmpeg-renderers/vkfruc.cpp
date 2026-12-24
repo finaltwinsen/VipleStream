@@ -13,6 +13,7 @@
 #include "srvwarp_layout.h"  // §FLAT-FRUC-SRV — warp shader 的 mode 與信心不足時重複哪一張
 #include "streaming/frucsrvtriple.h"  // §FRUC-SRV-3X — 主機協力三倍純邏輯
 #include "streaming/session.h"        // §FRUC-SRV-3X — 建構子讀取原始畫面目標 FPS
+#include "streaming/streamutils.h"      // §FRUC-VK-QUEUE：目前螢幕的更新率
 #include "vkfruc_shaders_spv.h"  // §NO-RIFE（2026-12-21）：預編 SPIR-V compute shaders
 #include "settings/streamingpreferences.h"
 #include "../flatmvstore.h"         // §FLAT-FRUC-SRV — server 協力補幀向量 store
@@ -48,6 +49,7 @@ std::atomic<double> g_VkFrucChainMs{0.0};
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <mutex>
@@ -514,12 +516,14 @@ bool VkFrucRenderer::skipHiddenFrame(const AVFrame* frame)
     if (!m_PresentSkip.hidden()) {
         if (visibility == PresentSkip::Change::Visible) {
             m_PassSkip = 0;
+            resetQueuePace();  // §FRUC-VK-QUEUE：還原後重新學平常的佇列高度
         }
         return false;
     }
 
     if (visibility == PresentSkip::Change::Hidden) {
         m_PassSkip = 0;
+        resetQueuePace();
         m_FrucPrevStale = true;  // 還原後第一張不拿最小化前的舊畫面當補幀來源
         m_SrvLastWarpMs = 0.0;
     }
@@ -605,6 +609,201 @@ void VkFrucRenderer::notePassThroughAcquire(uint64_t waitedUs)
         m_PassSkipped = 0;
         m_PassSkipLogUs = nowUs;
     }
+}
+
+// §FRUC-VK-QUEUE：Vulkan 補幀 FIFO 場次的送出佇列墊高時，少送一張補幀。
+// 呈現執行緒專用；判斷與學習都在 PresentQueuePace::Guard，這裡只餵入目前的條件與佇列深度。
+double VkFrucRenderer::queuePaceDisplayHz()
+{
+    const uint64_t nowUs = LiGetMicroseconds();
+    if (m_QueuePaceDisplayHzUs == 0 || nowUs - m_QueuePaceDisplayHzUs > 5000000ULL) {
+        const int hz = m_Window ? StreamUtils::getDisplayRefreshRate(m_Window) : 0;
+        const double newHz = hz > 0 ? (double)hz : 0.0;
+        if (m_QueuePaceDisplayHzUs != 0 &&
+                std::fabs(newHz - m_QueuePaceDisplayHz) > 0.5) {
+            // 更新率換了（換螢幕、改模式）：平常的佇列高度跟著變，重新學。
+            m_QueuePace.reset();
+            m_LastAcquireQueued = -1;
+            m_QueuePaceLastQueued = -1;
+            m_SkipInterpThisFrame = false;
+        }
+        m_QueuePaceDisplayHzUs = nowUs;
+        m_QueuePaceDisplayHz = newHz;
+    }
+    return m_QueuePaceDisplayHz;
+}
+
+void VkFrucRenderer::resetQueuePace()
+{
+    m_QueuePace.reset();
+    m_LastAcquireQueued = -1;
+    m_QueuePaceLastQueued = -1;
+    m_QueuePaceDisplayHzUs = 0;
+    m_QueuePaceDisplayHz = 0.0;
+    m_SkipInterpThisFrame = false;
+}
+
+void VkFrucRenderer::clearQueuePaceWindow()
+{
+    m_QueuePace.clearWindow();
+    m_LastAcquireQueued = -1;
+    m_QueuePaceLastQueued = -1;
+    m_SkipInterpThisFrame = false;
+}
+
+bool VkFrucRenderer::decideSkipInterpForFrame(bool dualPresent, bool triplePlanned)
+{
+    m_SkipInterpThisFrame = false;
+    if (!dualPresent) {
+        m_QueuePace.clearWindow();
+        m_QueuePaceLastQueued = -1;
+        return false;
+    }
+
+    PresentQueuePace::Conditions c;
+    c.interpolating = true;
+    switch (m_SwapchainPresentMode) {
+    case VK_PRESENT_MODE_FIFO_KHR:         c.presentMode = PresentQueuePace::PresentMode::Fifo; break;
+    case VK_PRESENT_MODE_FIFO_RELAXED_KHR: c.presentMode = PresentQueuePace::PresentMode::FifoRelaxed; break;
+    case VK_PRESENT_MODE_MAILBOX_KHR:      c.presentMode = PresentQueuePace::PresentMode::Mailbox; break;
+    case VK_PRESENT_MODE_IMMEDIATE_KHR:    c.presentMode = PresentQueuePace::PresentMode::Immediate; break;
+    default:                               c.presentMode = PresentQueuePace::PresentMode::Other; break;
+    }
+    // 沒有可靠且跨平台的 VRR 查詢；VRR 螢幕自己會跟著送出節奏走，佇列不會墊高，這裡照一般 FIFO 觀察。
+    c.vrr = false;
+    c.displayHz = queuePaceDisplayHz();
+    const double hostFps = (double)FlatMv::hostFps();
+    const double sourceFps = hostFps > 0.0 ? hostFps : (double)m_StreamFps.load(std::memory_order_relaxed);
+    c.sourceFps = sourceFps;
+    c.presentsPerSourceFrame = triplePlanned ? 3 : 2;
+
+    const int queued = queuedPresentCount();
+    m_QueuePaceFrames++;
+    if (PresentQueuePace::applies(c)) {
+        m_QueuePaceEligibleFrames++;
+    }
+    m_QueuePaceLastQueued = queued;
+    m_QueuePaceLastSourceFps = sourceFps;
+    m_QueuePaceLastPresents = c.presentsPerSourceFrame;
+
+    const double nowMs = (double)LiGetMicroseconds() / 1000.0;
+    const bool skip = m_QueuePace.observe(c, queued, nowMs);
+    if (skip) {
+        m_SkipInterpThisFrame = true;
+        m_QueuePaceSkipped++;
+        m_QueuePaceSkippedTotal++;
+    }
+    return skip;
+}
+
+void VkFrucRenderer::noteQueuePaceAcquire(uint64_t waitedUs, bool frucFrame, int presents)
+{
+    (void)presents;
+    if (m_PresentWaitUsable) {
+        return;  // 有 present_wait 就直接看還有幾個 present id 沒完成
+    }
+    if (!frucFrame) {
+        m_LastAcquireQueued = -1;
+        return;
+    }
+    const double hz = queuePaceDisplayHz();
+    const int maxQueued = m_SwapchainImages.empty()
+        ? PresentQueuePace::Guard::kMaxQueued
+        : (int)m_SwapchainImages.size();
+    m_LastAcquireQueued = PresentQueuePace::estimateQueuedFromAcquire(waitedUs, hz, maxQueued);
+}
+
+int VkFrucRenderer::queuedPresentCount() const
+{
+    if (m_PresentWaitUsable) {
+        int n = (int)m_PendingPresentIds.size();
+        if (n > PresentQueuePace::Guard::kMaxQueued) {
+            n = PresentQueuePace::Guard::kMaxQueued;
+        }
+        return n;
+    }
+    return m_LastAcquireQueued;
+}
+
+void VkFrucRenderer::reapPresentedIds()
+{
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    if (!m_PresentWaitUsable || !m_pfnWaitForPresent ||
+            m_Device == VK_NULL_HANDLE || m_Swapchain == VK_NULL_HANDLE) {
+        return;
+    }
+    while (!m_PendingPresentIds.empty()) {
+        const uint64_t id = m_PendingPresentIds.front();
+        const VkResult vr = m_pfnWaitForPresent(m_Device, m_Swapchain, id, 0);
+        if (vr == VK_SUCCESS) {
+            m_PendingPresentIds.erase(m_PendingPresentIds.begin());
+            continue;
+        }
+        if (vr == VK_TIMEOUT) {
+            break;
+        }
+        if (vr == VK_ERROR_DEVICE_LOST) {
+            m_DeviceLost.store(true, std::memory_order_release);
+        }
+        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC-PACE] vkWaitForPresentKHR(%llu) returned %d — falling back to acquire wait",
+                    (unsigned long long)id, (int)vr);
+        m_PresentWaitUsable = false;
+        m_PendingPresentIds.clear();
+        m_LastAcquireQueued = -1;
+        break;
+    }
+#endif
+}
+
+VkResult VkFrucRenderer::queuePresentTracked(VkPresentInfoKHR* pi)
+{
+    std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
+    uint64_t id = 0;
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    VkPresentIdKHR presentIdInfo = {};
+    if (m_PresentWaitUsable) {
+        id = m_NextPresentId++;
+        presentIdInfo.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
+        presentIdInfo.pNext = pi->pNext;
+        presentIdInfo.swapchainCount = pi->swapchainCount;
+        presentIdInfo.pPresentIds = &id;
+        pi->pNext = &presentIdInfo;
+    }
+#endif
+    const VkResult vr = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, pi);
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    if (id != 0 && (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR)) {
+        m_PendingPresentIds.push_back(id);
+    }
+#endif
+    return vr;
+}
+
+void VkFrucRenderer::logQueuePaceIfDue()
+{
+    const uint64_t nowUs = LiGetMicroseconds();
+    if (m_QueuePaceWindowStartUs == 0) {
+        m_QueuePaceWindowStartUs = nowUs;
+        return;
+    }
+    if (nowUs - m_QueuePaceWindowStartUs < 10000000ULL) {
+        return;
+    }
+    if (m_QueuePaceFrames > 0) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VKFRUC-QUEUE] skipped interp=%u in 10s (total=%llu), queued last=%d min=%d threshold=%d, "
+                    "estimate=%s, display=%.2fHz source=%.2fHz presents=%d, observed=%u frames (eligible=%u)",
+                    m_QueuePaceSkipped, (unsigned long long)m_QueuePaceSkippedTotal,
+                    m_QueuePaceLastQueued, m_QueuePace.lastMin(), m_QueuePace.threshold(),
+                    m_PresentWaitUsable ? "present_wait" : "acquire_wait",
+                    m_QueuePaceDisplayHz, m_QueuePaceLastSourceFps, m_QueuePaceLastPresents,
+                    m_QueuePaceFrames, m_QueuePaceEligibleFrames);
+    }
+    m_QueuePaceSkipped = 0;
+    m_QueuePaceFrames = 0;
+    m_QueuePaceEligibleFrames = 0;
+    m_QueuePaceWindowStartUs = nowUs;
 }
 
 bool VkFrucRenderer::lastFrameHadFRUCInterp() const
@@ -1295,6 +1494,11 @@ bool VkFrucRenderer::createLogicalDevice()
         // 沒 enable 的話對應 PFN 是 NULL → NV driver dereference NULL.
         VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
         VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME,
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+        // §FRUC-VK-QUEUE：可選，有支援才拿來知道每張實際亮了沒有（沒有就用 acquire 被擋的時間推估）。
+        VK_KHR_PRESENT_ID_EXTENSION_NAME,
+        VK_KHR_PRESENT_WAIT_EXTENSION_NAME,
+#endif
 #ifdef Q_OS_WIN32
         VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME,
         VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME,
@@ -1361,6 +1565,30 @@ bool VkFrucRenderer::createLogicalDevice()
     m_DevFeat2 = {};
     m_DevFeat2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     m_DevFeat2.pNext = &m_YcbcrFeat;
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    // 只有驅動有這兩個擴充才把 feature struct 接進查詢／建立鏈；否則不碰。
+    bool hasPresentIdExt = false;
+    bool hasPresentWaitExt = false;
+    for (const char* e : devExts) {
+        if (strcmp(e, VK_KHR_PRESENT_ID_EXTENSION_NAME) == 0) hasPresentIdExt = true;
+        if (strcmp(e, VK_KHR_PRESENT_WAIT_EXTENSION_NAME) == 0) hasPresentWaitExt = true;
+    }
+    m_PresentIdFeat = {};
+    m_PresentWaitFeat = {};
+    m_PresentWaitUsable = false;
+    if (hasPresentIdExt) {
+        m_PresentIdFeat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+        m_Sync2Feat.pNext = &m_PresentIdFeat;
+    }
+    if (hasPresentWaitExt) {
+        m_PresentWaitFeat.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
+        if (hasPresentIdExt) {
+            m_PresentIdFeat.pNext = &m_PresentWaitFeat;
+        } else {
+            m_Sync2Feat.pNext = &m_PresentWaitFeat;
+        }
+    }
+#endif
 
     // Query the physical device for all supported features — populate
     // m_DevFeat2 + chain in-place.  Then we enable everything the device
@@ -1375,6 +1603,11 @@ bool VkFrucRenderer::createLogicalDevice()
         m_TimelineFeat.timelineSemaphore     = VK_TRUE;
         m_YcbcrFeat.samplerYcbcrConversion   = VK_TRUE;
     }
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    m_PresentWaitUsable = hasPresentIdExt && hasPresentWaitExt &&
+                          m_PresentIdFeat.presentId == VK_TRUE &&
+                          m_PresentWaitFeat.presentWait == VK_TRUE;
+#endif
 
     // §J.3.e.2.i.8 Phase 1.6 — Aftermath device diagnostics config.  When
     // the matching extension is enabled, this struct tells the NV driver to
@@ -1436,6 +1669,20 @@ bool VkFrucRenderer::createLogicalDevice()
     m_FrameFns.CmdCopyBufferToImage  = (PFN_vkCmdCopyBufferToImage)pfnGetDeviceProcAddr(m_Device, "vkCmdCopyBufferToImage");
     m_FrameFns.CmdCopyImageToBuffer  = (PFN_vkCmdCopyImageToBuffer)pfnGetDeviceProcAddr(m_Device, "vkCmdCopyImageToBuffer");
     pfnGetDeviceQueue(m_Device, m_QueueFamily, 0, &m_GraphicsQueue);
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    if (m_PresentWaitUsable) {
+        m_pfnWaitForPresent = (PFN_vkWaitForPresentKHR)pfnGetDeviceProcAddr(
+            m_Device, "vkWaitForPresentKHR");
+        if (!m_pfnWaitForPresent) {
+            m_PresentWaitUsable = false;
+        }
+    }
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "[VIPLE-VKFRUC-PACE] present_wait %s (present_id=%d present_wait=%d features=%d/%d)",
+                m_PresentWaitUsable ? "enabled" : "unavailable, using acquire wait estimate",
+                hasPresentIdExt ? 1 : 0, hasPresentWaitExt ? 1 : 0,
+                m_PresentIdFeat.presentId ? 1 : 0, m_PresentWaitFeat.presentWait ? 1 : 0);
+#endif
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "[VIPLE-VKFRUC] §J.3.e.2.i.2 VkDevice created (%s, QF=%u, queue=%p)",
                 "KHR_swapchain + KHR_sampler_ycbcr_conversion",
@@ -2012,6 +2259,8 @@ void VkFrucRenderer::destroySwapchain()
     }
     m_SwapchainViews.clear();
     m_SwapchainImages.clear();
+    m_PendingPresentIds.clear();
+    m_NextPresentId = 1;
     if (m_Swapchain != VK_NULL_HANDLE && pfnDestroySwapchain) {
         pfnDestroySwapchain(m_Device, m_Swapchain, nullptr);
         m_Swapchain = VK_NULL_HANDLE;
@@ -6177,6 +6426,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         if (m_SrvAssistActive) {
             prepareSrvAssistField(frame, 0, 0, 0, false);
         }
+        clearQueuePaceWindow();  // 這張沒照正常流程送，不算進佇列觀察
         return;
     }
     if (skipForFullQueue(frame)) {
@@ -6517,16 +6767,23 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     }
 
     // §K.3 — 取得 swapchain image（triple: 三張；dual: 兩張；single: 一張）。
-    const bool triplePresentThisFrame =
+    const bool plannedTripleThisFrame =
         (effRatio == 3 && dualPresentThisFrame && m_TripleMode
          && !m_DynamicDualDowngrade.load());
+    // §FRUC-VK-QUEUE：送出佇列長期墊高時這張少送一張補幀（三倍時只送一張補幀，兩倍時只送真幀）。
+    const bool skipInterpThisFrame =
+        decideSkipInterpForFrame(dualPresentThisFrame, plannedTripleThisFrame);
+    const bool triplePresentThisFrame = plannedTripleThisFrame && !skipInterpThisFrame;
+    const bool interpPresentThisFrame = dualPresentThisFrame &&
+        (!skipInterpThisFrame || plannedTripleThisFrame);
     uint32_t imgIdxA = 0, imgIdxB = 0, imgIdxC = 0, imgIdx = 0;
     // §REVIEW-1213 H20：前一幀部分 acquire 失敗、已推 SDL_RENDER_DEVICE_RESET，重建前不再 acquire。
     if (swapchainUnusable()) {
         m_RtPfn.EndCommandBuffer(cmd);
         return;
     }
-    if (dualPresentThisFrame) {
+    const uint64_t acquireUs = LiGetMicroseconds();
+    if (interpPresentThisFrame) {
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdxA);
@@ -6559,7 +6816,6 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         }
         imgIdx = imgIdxB;
     } else {
-        const uint64_t acquireUs = LiGetMicroseconds();
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdx);
@@ -6571,6 +6827,8 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         notePassThroughAcquire(LiGetMicroseconds() - acquireUs);
         imgIdxA = imgIdx;
     }
+    noteQueuePaceAcquire(LiGetMicroseconds() - acquireUs, dualPresentThisFrame,
+                         plannedTripleThisFrame ? 3 : (dualPresentThisFrame ? 2 : 1));
 
     // §K.3 — overlay + render pass(es)。
     drainOverlayStash();
@@ -6590,10 +6848,29 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
     const bool fastCycleV = frucActive && m_InterpPipeline != VK_NULL_HANDLE
         && m_RealCurrRgbDescSet != VK_NULL_HANDLE && fastUpscaleUsable((int)W, (int)H);
     int pathInterpFastV = 0, pathInterpFragV = 0;
+    // §FRUC-VK-QUEUE：兩倍時少送的那一張把補幀 render pass 整段跳過，真實幀仍讀 compute 寫的
+    // m_FrucCurrRgbBuf；補上原本由補幀 pass 前那段 barrier 負責的 compute→fragment／compute 同步。
+    if (dualPresentThisFrame && !interpPresentThisFrame) {
+        VkBufferMemoryBarrier skipBarsV[2] = {};
+        for (int bi = 0; bi < 2; ++bi) {
+            skipBarsV[bi].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            skipBarsV[bi].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            skipBarsV[bi].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            skipBarsV[bi].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            skipBarsV[bi].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            skipBarsV[bi].buffer = bi == 0 ? m_FrucCurrRgbBuf : m_FrucInterpRgbBuf;
+            skipBarsV[bi].offset = 0;
+            skipBarsV[bi].size   = VK_WHOLE_SIZE;
+        }
+        m_RtPfn.CmdPipelineBarrier(cmd,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0, 0, nullptr, 2, skipBarsV, 0, nullptr);
+    }
     // Interp 幀（imgIdxA）— dual + frucActive + pipeline 存在才 render。
     // §VK2：compute 在 render pass 外。
     // §REVIEW-1203 #40：這張也量，和真實幀加總成一個來源幀的放大成本（與 SW／partC 同一個定義）。
-    if (dualPresentThisFrame && frucActive
+    if (interpPresentThisFrame && frucActive
         && m_InterpPipeline != VK_NULL_HANDLE && m_InterpDescSet != VK_NULL_HANDLE) {
         writeUpscaleTimestamp(cmd, true);
         const bool fastInterp = fastCycleV && dispatchFastUpscale(cmd, 0, (int)W, (int)H);
@@ -6718,7 +6995,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
 
     // §K.3 — QueueSubmit + QueuePresentKHR。
     // VAAPI path 無 FFmpeg Vulkan timeline，不需等 m_TimelineSem。
-    if (dualPresentThisFrame) {
+    if (interpPresentThisFrame) {
         VkSemaphore waitSems[3]   = { m_SlotAcquireSem[slot][0], m_SlotAcquireSem[slot][1], m_SlotAcquireSem[slot][2] };
         VkSemaphore signalSems[3] = { m_SwapchainRenderDoneSem[imgIdxA],
                                       m_SwapchainRenderDoneSem[imgIdxB],
@@ -6779,10 +7056,7 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         for (int i = 0; i < pOrd.count; ++i) {
             VkPresentInfoKHR* pi = (pOrd.order[i] == FrucSrvTriple::PresentSlot::Real) ? &piB
                                  : (pOrd.order[i] == FrucSrvTriple::PresentSlot::Interp1) ? &piA : &piC;
-            {
-                std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-                vrLast = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, pi);
-            }
+            vrLast = queuePresentTracked(pi);
             if (vrLast != VK_SUCCESS && vrLast != VK_SUBOPTIMAL_KHR) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VAAPI-VK] K.3 %s present(step %d) returned %d",
@@ -6824,15 +7098,12 @@ void VkFrucRenderer::renderFrameVAAPIImport(AVFrame* frame)
         pi.swapchainCount     = 1;
         pi.pSwapchains        = &m_Swapchain;
         pi.pImageIndices      = &imgIdx;
-        {
-            std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-            VkResult vrP = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, &pi);
-            if (vrP != VK_SUCCESS && vrP != VK_SUBOPTIMAL_KHR) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-VAAPI-VK] K.3 single present returned %d", (int)vrP);
-            }
-            notePresentResult("VAAPI single present", vrP);
+        const VkResult vrP = queuePresentTracked(&pi);
+        if (vrP != VK_SUCCESS && vrP != VK_SUBOPTIMAL_KHR) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "[VIPLE-VAAPI-VK] K.3 single present returned %d", (int)vrP);
         }
+        notePresentResult("VAAPI single present", vrP);
     }
 
     if (log) {
@@ -8212,6 +8483,9 @@ bool VkFrucRenderer::runFrucComputeChain(VkCommandBuffer cmd, uint32_t width, ui
 //  10. vkQueuePresentKHR waiting on renderDoneSem[0]
 void VkFrucRenderer::renderFrame(AVFrame* frame)
 {
+    reapPresentedIds();     // §FRUC-VK-QUEUE：先收掉已經亮完的 present id
+    logQueuePaceIfDue();    // 每 10 秒一行：少送幾張與估計的佇列深度
+
     // §B Phase B 重啟 — composite path dispatch.  B7 stage runs export
     // + import + fence sync only (no blit / present) so we can verify
     // AMD driver doesn't device-lost on imported VkImage operations
@@ -8263,6 +8537,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         if (m_SrvAssistActive) {
             prepareSrvAssistField(frame, 0, 0, 0, false);
         }
+        clearQueuePaceWindow();  // 這張沒照正常流程送，不算進佇列觀察
         return;
     }
     if (skipForFullQueue(frame)) {
@@ -8372,10 +8647,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         pi.swapchainCount     = 1;
         pi.pSwapchains        = &m_Swapchain;
         pi.pImageIndices      = &imgIdx;
-        {
-            std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-            m_RtPfn.QueuePresentKHR(m_GraphicsQueue, &pi);
-        }
+        queuePresentTracked(&pi);
         if (firstFrame) SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                      "[VIPLE-VKFRUC] frame#%llu DIAG_NOAVVKFRAME OK",
                                      (unsigned long long)fnum);
@@ -8475,9 +8747,15 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     const bool dualPresentThisFrame =
         (effRatioThisFrame >= 2 && m_DualMode && m_FrucMode && m_FrucReady
          && !passThrough());
-    const bool triplePresentThisFrame =
+    const bool plannedTripleThisFrame =
         (effRatioThisFrame == 3 && dualPresentThisFrame && m_TripleMode
          && !m_DynamicDualDowngrade.load());
+    // §FRUC-VK-QUEUE：送出佇列長期墊高時這張少送一張補幀（三倍時只送一張補幀，兩倍時只送真幀）。
+    const bool skipInterpThisFrame =
+        decideSkipInterpForFrame(dualPresentThisFrame, plannedTripleThisFrame);
+    const bool triplePresentThisFrame = plannedTripleThisFrame && !skipInterpThisFrame;
+    const bool interpPresentThisFrame = dualPresentThisFrame &&
+        (!skipInterpThisFrame || plannedTripleThisFrame);
     // §J.3.e.2.i.10f Path D — early AVFrame release.  Decide if we'll split
     // renderFrame into two graphics-queue submits (1: image→buffer copy +
     // signal vkf->sem early so FFmpeg pool can reuse pool image after just
@@ -8492,7 +8770,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     }();
     const bool rcrgbOn = s_RcrgbOn;
     const bool useCrgbForReal = dualPresentThisFrame && m_FrucReady && rcrgbOn;
-    const bool pathDActive = useCrgbForReal
+    const bool pathDActive = useCrgbForReal && interpPresentThisFrame
                           && m_FrucMode && frame && frame->width > 0 && frame->height > 0
                           && m_SlotCopyCmdBuf[slot] != VK_NULL_HANDLE
                           && m_CopyDoneSem != VK_NULL_HANDLE;
@@ -8507,7 +8785,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         m_RtPfn.ResetCommandBuffer(m_SlotCmdBuf[slot], 0);
         return;
     }
-    if (dualPresentThisFrame) {
+    const uint64_t acquireUs = LiGetMicroseconds();
+    if (interpPresentThisFrame) {
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdxA);
@@ -8539,7 +8818,6 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
             }
         }
     } else {
-        const uint64_t acquireUs = LiGetMicroseconds();
         vr = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                           m_SlotAcquireSem[slot][0],
                                           VK_NULL_HANDLE, &imgIdxB);
@@ -8550,6 +8828,8 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         }
         notePassThroughAcquire(LiGetMicroseconds() - acquireUs);
     }
+    noteQueuePaceAcquire(LiGetMicroseconds() - acquireUs, dualPresentThisFrame,
+                         plannedTripleThisFrame ? 3 : (dualPresentThisFrame ? 2 : 1));
     uint32_t imgIdx = imgIdxB;  // legacy alias for the real-frame render pass
 
     // ---- 4. Lock AVVkFrame, build image view ----
@@ -8989,6 +9269,26 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         && fastUpscaleUsable(frame ? frame->width : 0, frame ? frame->height : 0);
     int pathInterpFastHw = 0, pathInterpFragHw = 0;
 
+    // §FRUC-VK-QUEUE：兩倍時少送的那一張跳過補幀 render pass，真實幀仍讀 compute 寫的 m_FrucCurrRgbBuf；
+    // 補上原本在補幀 pass 前的 compute→fragment／compute barrier。
+    if (dualPresentThisFrame && !interpPresentThisFrame) {
+        VkBufferMemoryBarrier skipBarsH[2] = {};
+        for (int bi = 0; bi < 2; ++bi) {
+            skipBarsH[bi].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            skipBarsH[bi].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            skipBarsH[bi].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            skipBarsH[bi].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            skipBarsH[bi].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            skipBarsH[bi].buffer = bi == 0 ? m_FrucCurrRgbBuf : m_FrucInterpRgbBuf;
+            skipBarsH[bi].offset = 0;
+            skipBarsH[bi].size   = VK_WHOLE_SIZE;
+        }
+        m_RtPfn.CmdPipelineBarrier(cmd,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0, 0, nullptr, 2, skipBarsH, 0, nullptr);
+    }
+
     // §B1b 2026-05-06 — interp render pass (only in dual mode).
     //
     // FRUC compute chain above wrote m_FrucInterpRgbBuf via storage-buffer
@@ -8998,7 +9298,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     // doesn't issue this barrier explicitly because subpass external
     // dependency in the render pass + lenient NV driver let it work, but
     // we add it here for spec correctness on HW path.
-    if (dualPresentThisFrame) {
+    if (interpPresentThisFrame) {
         // §B-quality (d) 2026-05-06 — barrier 保護所有 fragment-read storage
         // buffers from compute write: m_FrucInterpRgbBuf (interp #1),
         // m_FrucCurrRgbBuf (real path 走 §B-quality (d) 走 compute-NV12→RGB),
@@ -9256,7 +9556,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     // signal on second renderDone sem (per-image, not per-slot, to avoid
     // sem-reuse race when imgIdxA != imgIdxB and they get re-acquired in
     // a different order).  Single mode keeps original 2-sem submit.
-    if (dualPresentThisFrame) {
+    if (interpPresentThisFrame) {
         // §B2 2026-05-06 — TRIPLE adds 4th wait sem (interp_2 acquire) +
         // 4th signal sem (interp_2 swapchain renderDone).  DUAL stays at 3.
         VkSemaphore          waitSems[5]   = {};
@@ -9352,7 +9652,11 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
                 | VK_PIPELINE_STAGE_TRANSFER_BIT,
         };
         uint64_t        waitVals[2]   = { 0, vkf->sem_value[0] };
-        VkSemaphore     signalSems[2] = { m_SlotRenderDoneSem[slot][0], vkf->sem[0] };
+        // §FRUC-VK-QUEUE：補幀幀少送補幀的那張（dualPresentThisFrame）仍用 per-image renderDone sem，
+        // 跟前後正常的雙張呈現同一套，不切回 per-slot sem 以免和正在等的 present 撞號。
+        VkSemaphore singleDoneSem = dualPresentThisFrame
+            ? m_SwapchainRenderDoneSem[imgIdxB] : m_SlotRenderDoneSem[slot][0];
+        VkSemaphore     signalSems[2] = { singleDoneSem, vkf->sem[0] };
         uint64_t        signalVals[2] = { 0, vkf->sem_value[0] + 1 };
         VkTimelineSemaphoreSubmitInfo tssi = {};
         tssi.sType                     = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
@@ -9414,7 +9718,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
     //   DUAL:   piA (interp midpoint) → piB (real)
     //   EXTRAP: piB (real) → piA (extrapolation, §FLAT-FRUC-SRV 低延遲)
     //   TRIPLE: piA (interp 1/3) → piC (interp 2/3) → piB (real)
-    if (dualPresentThisFrame) {
+    if (interpPresentThisFrame) {
         VkPresentInfoKHR piA = {};
         piA.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         piA.waitSemaphoreCount = 1;
@@ -9442,10 +9746,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         for (int i = 0; i < pOrd.count; ++i) {
             VkPresentInfoKHR* pi = (pOrd.order[i] == FrucSrvTriple::PresentSlot::Real) ? &piB
                                  : (pOrd.order[i] == FrucSrvTriple::PresentSlot::Interp1) ? &piA : &piC;
-            {
-                std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-                vr = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, pi);
-            }
+            vr = queuePresentTracked(pi);
             if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VKFRUC] %s: present(step %d) returned %d",
@@ -9470,14 +9771,12 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         VkPresentInfoKHR pi = {};
         pi.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         pi.waitSemaphoreCount = 1;
-        pi.pWaitSemaphores    = &m_SlotRenderDoneSem[slot][0];
+        pi.pWaitSemaphores    = dualPresentThisFrame
+            ? &m_SwapchainRenderDoneSem[imgIdxB] : &m_SlotRenderDoneSem[slot][0];
         pi.swapchainCount     = 1;
         pi.pSwapchains        = &m_Swapchain;
         pi.pImageIndices      = &imgIdx;
-        {
-            std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-            vr = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, &pi);
-        }
+        vr = queuePresentTracked(&pi);
         if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-VKFRUC] vkQueuePresentKHR returned %d", (int)vr);
@@ -9511,7 +9810,7 @@ void VkFrucRenderer::renderFrame(AVFrame* frame)
         s_HwCumulReal++;
         if (triplePresentThisFrame) {
             s_HwCumulInterp += 2;  // §B2: TRIPLE 每 server frame 推 2 張 interp
-        } else if (dualPresentThisFrame) {
+        } else if (interpPresentThisFrame) {
             s_HwCumulInterp++;
         }
 
@@ -9606,6 +9905,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         if (m_SrvAssistActive) {
             prepareSrvAssistField(frame, 0, 0, 0, false);
         }
+        clearQueuePaceWindow();  // 這張沒照正常流程送，不算進佇列觀察
         return;
     }
     if (skipForFullQueue(frame)) {
@@ -9641,9 +9941,15 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     const bool dualPresentThisFrame =
         (effRatioThisFrameSw >= 2 && m_DualMode && m_FrucMode && m_FrucReady
          && !passThrough());
-    const bool triplePresentThisFrame =
+    const bool plannedTripleThisFrame =
         (effRatioThisFrameSw == 3 && dualPresentThisFrame && m_TripleMode
          && !m_DynamicDualDowngrade.load());
+    // §FRUC-VK-QUEUE：送出佇列長期墊高時這張少送一張補幀（三倍時只送一張補幀，兩倍時只送真幀）。
+    const bool skipInterpThisFrame =
+        decideSkipInterpForFrame(dualPresentThisFrame, plannedTripleThisFrame);
+    const bool triplePresentThisFrame = plannedTripleThisFrame && !skipInterpThisFrame;
+    const bool interpPresentThisFrame = dualPresentThisFrame &&
+        (!skipInterpThisFrame || plannedTripleThisFrame);
     // §J.3.e.2.i.8 Phase 1.5 — gate logic:
     //   isSynthFrame   = data[0] is null (Phase 1.5 ffmpeg.cpp path)
     //   useNativeDecode = native chain has produced a sample-able m_SwUploadImage
@@ -9844,7 +10150,8 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     if (swapchainUnusable()) {
         return;
     }
-    if (dualPresentThisFrame) {
+    const uint64_t acquireUs = LiGetMicroseconds();
+    if (interpPresentThisFrame) {
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdxA);
@@ -9873,7 +10180,6 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
             }
         }
     } else {
-        const uint64_t acquireUs = LiGetMicroseconds();
         VkResult vrA = m_RtPfn.AcquireNextImageKHR(m_Device, m_Swapchain, UINT64_MAX,
                                                     m_SlotAcquireSem[slot][0],
                                                     VK_NULL_HANDLE, &imgIdxB);
@@ -9883,6 +10189,8 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         }
         notePassThroughAcquire(LiGetMicroseconds() - acquireUs);
     }
+    noteQueuePaceAcquire(LiGetMicroseconds() - acquireUs, dualPresentThisFrame,
+                         plannedTripleThisFrame ? 3 : (dualPresentThisFrame ? 2 : 1));
     uint32_t imgIdx = imgIdxB;  // legacy alias for the existing single-render code below
 
     // ---- 4. Record cmd buffer ----
@@ -10139,9 +10447,29 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     }
     int pathInterpFastSw = 0, pathInterpFragSw = 0;
 
+    // §FRUC-VK-QUEUE：兩倍時少送的那一張跳過補幀 render pass，真實幀仍讀 compute 寫的 m_FrucCurrRgbBuf；
+    // 補上原本在補幀 pass 前的 compute→fragment／compute barrier。
+    if (dualPresentThisFrame && !interpPresentThisFrame) {
+        VkBufferMemoryBarrier skipBarsS[2] = {};
+        for (int bi = 0; bi < 2; ++bi) {
+            skipBarsS[bi].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            skipBarsS[bi].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            skipBarsS[bi].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            skipBarsS[bi].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            skipBarsS[bi].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            skipBarsS[bi].buffer = bi == 0 ? m_FrucCurrRgbBuf : m_FrucInterpRgbBuf;
+            skipBarsS[bi].offset = 0;
+            skipBarsS[bi].size   = VK_WHOLE_SIZE;
+        }
+        m_RtPfn.CmdPipelineBarrier(cmd,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0, 0, nullptr, 2, skipBarsS, 0, nullptr);
+    }
+
     // §J.3.e.2.i.4.2 dual-present: first render pass writes interp via
     // m_InterpPipeline (samples bufInterpRGB) into framebuffer[imgIdxA].
-    if (dualPresentThisFrame) {
+    if (interpPresentThisFrame) {
         // §FRUC-SRV-3X：與 HW 路徑一致，明確做 COMPUTE→FRAGMENT barrier 保護補幀輸出緩衝。
         const int kRgbBarsSw = triplePresentThisFrame ? 3 : 2;
         VkBufferMemoryBarrier rgbBufBarsSw[3] = {};
@@ -10316,7 +10644,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
     // §J.3.e.2.i.8 Phase 1.5c — always allocate gfx timeline signal value (so
     // decode side can always vkWaitSemaphores on the latest published value).
     uint64_t gfxSignalVal = m_GfxTimelineNext.fetch_add(1, std::memory_order_acq_rel);
-    if (dualPresentThisFrame) {
+    if (interpPresentThisFrame) {
         // Dual: wait both acquire sems (pass 0 = interp, pass 1 = real),
         // signal both per-IMAGE renderDone sems + m_GfxTimelineSem (gfx→decode sync).
         // §J.3.e.2.i.8 Phase 1.5c-final — renderDone sems indexed by swapchain
@@ -10415,10 +10743,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         for (int i = 0; i < pOrd.count; ++i) {
             VkPresentInfoKHR* pi = (pOrd.order[i] == FrucSrvTriple::PresentSlot::Real) ? &piB
                                  : (pOrd.order[i] == FrucSrvTriple::PresentSlot::Interp1) ? &piA : &piC;
-            {
-                std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-                vr = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, pi);
-            }
+            vr = queuePresentTracked(pi);
             if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-VKFRUC-SW] %s: present(step %d) returned %d",
@@ -10490,10 +10815,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         pi.swapchainCount     = 1;
         pi.pSwapchains        = &m_Swapchain;
         pi.pImageIndices      = &imgIdx;
-        {
-            std::lock_guard<std::recursive_mutex> lk(s_VkFrucQueueLock);
-            vr = m_RtPfn.QueuePresentKHR(m_GraphicsQueue, &pi);
-        }
+        vr = queuePresentTracked(&pi);
         _profT4 = std::chrono::steady_clock::now();
         if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -10552,7 +10874,7 @@ void VkFrucRenderer::renderFrameSw(AVFrame* frame)
         s_CumulReal++;
         if (triplePresentThisFrame) {
             s_CumulInterp += 2;
-        } else if (dualPresentThisFrame) {
+        } else if (interpPresentThisFrame) {
             s_CumulInterp++;
         }
 

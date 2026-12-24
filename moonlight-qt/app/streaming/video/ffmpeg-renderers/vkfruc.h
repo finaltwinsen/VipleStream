@@ -32,6 +32,7 @@
 // §NO-RIFE（2026-12-21）：已移除 rifetierpolicy.h 與 rife_native_vk.h。
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 #include "pacer/present_skip.h"  // §FRUC-SESSION：最小化時跳過補幀與呈現
+#include "pacer/queue_pace.h"  // §FRUC-VK-QUEUE：FIFO 佇列墊高時少送一張補幀
 
 // §B Phase B 重啟 — composite D3D11VA-decode + Vulkan-render bridge.
 // Forward-declared so vkfruc.h doesn't pull in d3d11_4.h / dxgi for
@@ -575,6 +576,12 @@ private:
     // m_SwapchainImages.size() (typically 6 in ONLY mode, 4 in dual-FRUC,
     // 3 in vanilla single).
     std::vector<VkSemaphore>   m_SwapchainRenderDoneSem;
+#if defined(VK_KHR_present_wait) && defined(VK_KHR_present_id)
+    // §FRUC-VK-QUEUE：可選的 present id / present wait；驅動有支援且功能開啟才用。
+    VkPhysicalDevicePresentIdFeaturesKHR    m_PresentIdFeat    = {};
+    VkPhysicalDevicePresentWaitFeaturesKHR  m_PresentWaitFeat  = {};
+    PFN_vkWaitForPresentKHR                 m_pfnWaitForPresent = nullptr;
+#endif
 
     // §J.3.e.2.i.3.b — VkSamplerYcbcrConversion + sampler + layouts.
     // The sampler must be IMMUTABLE on the descriptor binding so that
@@ -719,6 +726,35 @@ private:
     // 幾張讓它退下去；總共丟的張數跟 Pacer 自己丟的一樣多。只給繪製執行緒用。
     bool skipForFullQueue(const AVFrame* frame);
     void notePassThroughAcquire(uint64_t waitedUs);
+    // §FRUC-VK-QUEUE：每張補幀開始送之前判斷要不要少送一張補幀；只跳補幀，真幀照送。
+    // 判斷規則在 pacer/queue_pace.h；這裡只負責把目前的呈現模式、更新率、佇列深度餵進去。
+    PresentQueuePace::Guard m_QueuePace;
+    bool     m_PresentWaitUsable = false;
+    bool     m_SkipInterpThisFrame = false;
+    int      m_LastAcquireQueued = -1;
+    int      m_QueuePaceLastQueued = -1;
+    uint32_t m_QueuePaceFrames = 0;
+    uint32_t m_QueuePaceEligibleFrames = 0;
+    uint32_t m_QueuePaceSkipped = 0;
+    uint64_t m_QueuePaceSkippedTotal = 0;
+    double   m_QueuePaceLastSourceFps = 0.0;
+    int      m_QueuePaceLastPresents = 0;
+    uint64_t m_QueuePaceWindowStartUs = 0;
+    uint64_t m_QueuePaceDisplayHzUs = 0;
+    double   m_QueuePaceDisplayHz = 0.0;
+    bool     decideSkipInterpForFrame(bool dualPresent, bool triplePlanned);
+    void     noteQueuePaceAcquire(uint64_t waitedUs, bool frucFrame, int presents);
+    void     clearQueuePaceWindow();
+    void     resetQueuePace();
+    double   queuePaceDisplayHz();
+    void     logQueuePaceIfDue();
+    // §FRUC-VK-QUEUE：有 VK_KHR_present_wait 時記錄每張送出畫面的 present id，未亮的張數就是佇列深度。
+    // 沒有時用 acquire 被擋的時間推估（見 estimateQueuedFromAcquire）。
+    VkResult queuePresentTracked(VkPresentInfoKHR* pi);
+    void     reapPresentedIds();
+    int      queuedPresentCount() const;
+    uint64_t m_NextPresentId = 1;
+    std::vector<uint64_t> m_PendingPresentIds;
     uint32_t m_PassSkip         = 0;
     uint32_t m_PassSkipped      = 0;      // 這一分鐘少畫幾張
     uint64_t m_PassSkipLogUs    = 0;
