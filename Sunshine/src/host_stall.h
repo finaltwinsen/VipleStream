@@ -230,10 +230,14 @@ namespace host_stall {
     };
 
     /// 編碼執行緒：記下一張已編完（含重複幀）的時間點；重複幀也寫，讓廣播端知道相鄰新影格鏈斷了
+    /// 版本號奇數＝寫入中，偶數＝穩定；欄位維持 relaxed，靠前後 fence／release 排序
     void publish(std::int64_t frame_index, std::int64_t present_ns, std::int64_t ready_ns, std::int64_t convert_end_ns,
                  std::int64_t encode_start_ns, std::int64_t encode_end_ns, std::int64_t period_ns, std::int32_t applied_kbps,
                  std::uint32_t flags) {
       auto &s = slots_[static_cast<std::size_t>(frame_index) & (k_ring_slots - 1)];
+      const std::uint32_t version = s.seq.load(std::memory_order_relaxed);
+      s.seq.store(version + 1, std::memory_order_relaxed);  // 奇數：開始覆寫，讀的人看到就放棄
+      std::atomic_thread_fence(std::memory_order_release);
       s.present_ns.store(present_ns, std::memory_order_relaxed);
       s.ready_ns.store(ready_ns, std::memory_order_relaxed);
       s.convert_end_ns.store(convert_end_ns, std::memory_order_relaxed);
@@ -242,13 +246,16 @@ namespace host_stall {
       s.period_ns.store(period_ns, std::memory_order_relaxed);
       s.applied_kbps.store(applied_kbps, std::memory_order_relaxed);
       s.flags.store(flags, std::memory_order_relaxed);
-      s.frame.store(frame_index, std::memory_order_release);
+      s.frame.store(frame_index, std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_release);
+      s.seq.store(version + 2, std::memory_order_release);  // 偶數：寫完才發布
     }
 
-    /// 廣播執行緒：用幀號找出編碼端的紀錄；被覆寫或還沒發布回 false（呼叫端可退回封包裡的舊時間戳）
+    /// 廣播執行緒：用幀號找出編碼端的紀錄；被覆寫、寫入中或還沒發布回 false（呼叫端可退回封包裡的舊時間戳）
     bool load_encode(std::int64_t frame_index, encode_values_t &out) const {
       const auto &s = slots_[static_cast<std::size_t>(frame_index) & (k_ring_slots - 1)];
-      if (s.frame.load(std::memory_order_acquire) != frame_index) {
+      const std::uint32_t version = s.seq.load(std::memory_order_acquire);
+      if ((version & 1u) != 0 || s.frame.load(std::memory_order_relaxed) != frame_index) {
         return false;
       }
       out.present_ns = s.present_ns.load(std::memory_order_relaxed);
@@ -259,8 +266,9 @@ namespace host_stall {
       out.period_ns = s.period_ns.load(std::memory_order_relaxed);
       out.applied_kbps = s.applied_kbps.load(std::memory_order_relaxed);
       out.flags = s.flags.load(std::memory_order_relaxed);
+      std::atomic_thread_fence(std::memory_order_acquire);
       // 讀的期間被同一槽的新影格覆寫（廣播落後超過一圈）就當作沒有
-      return s.frame.load(std::memory_order_acquire) == frame_index;
+      return s.seq.load(std::memory_order_relaxed) == version;
     }
 
     /// 控制執行緒：rscale 快照序號變了才呼叫；第一次只建立基準，不記成一次變動
@@ -324,6 +332,7 @@ namespace host_stall {
 
   private:
     struct enc_slot_t {
+      std::atomic<std::uint32_t> seq {0};
       std::atomic<std::int64_t> frame {-1};
       std::atomic<std::int64_t> present_ns {0};
       std::atomic<std::int64_t> ready_ns {0};
