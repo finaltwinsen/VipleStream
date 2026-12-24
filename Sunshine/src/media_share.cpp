@@ -16,6 +16,7 @@
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -150,25 +151,60 @@ namespace media_share {
 #ifdef _WIN32
       const at::handle_t h {CreateFileW(p.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr)};
       const bool ok = !h.valid() || at::opened_in_place(h.h, p);  // 打不開的照舊列出來，開檔時會有自己的錯誤
-      static std::mutex mu;
-      static std::vector<int> reported;
-      std::lock_guard lk(mu);
-      const auto it = std::find(reported.begin(), reported.end(), index);
-      if (!ok && it == reported.end()) {
-        reported.push_back(index);
+      struct reported_state_t {
+        std::mutex mu;
+        std::vector<int> reported;
+      };
+      // 探測在 worker（含逾時後仍在跑的 detach）執行緒跑，狀態不能是解構順序不定的區域 static
+      static auto &state = *new reported_state_t;
+      std::lock_guard lk(state.mu);
+      const auto it = std::find(state.reported.begin(), state.reported.end(), index);
+      if (!ok && it == state.reported.end()) {
+        state.reported.push_back(index);
         BOOST_LOG(warning) << "[VIPLE-MEDIA] shared folder root="sv << index << " is not used: it is (or is inside) a link to another folder. Set media_dirs to the actual folder"sv;
-      } else if (ok && it != reported.end()) {
-        reported.erase(it);
+      } else if (ok && it != state.reported.end()) {
+        state.reported.erase(it);
       }
       return ok;
 #else
       return true;
 #endif
     }
+
+    struct root_probe_payload_t {
+      std::string name;
+      fs::path path;
+    };
+
+    using root_probe_runner_t = probe::deadline_runner_t<root_probe_payload_t>;
+
+    root_probe_runner_t &root_probes() {
+      // 卡住的探測執行緒可能活到行程結束，runner 與其結果不跟著區域 static 解構
+      static auto *runner = new root_probe_runner_t;
+      return *runner;
+    }
+
+    root_probe_payload_t root_payload(const fs::path &p) {
+      auto name = to_utf8(p.filename());
+      if (name.empty()) {
+        name = to_utf8(p);
+      }
+      return {std::move(name), p};
+    }
+
+    /// 在探測執行緒裡跑；每個檔案系統呼叫都用 error_code 版本，不讓例外跨執行緒。
+    std::optional<root_probe_payload_t> probe_root_path(const fs::path &configured, int index) {
+      std::error_code ec;
+      const auto p = fs::canonical(configured, ec);
+      if (ec || !fs::is_directory(p, ec) || !root_in_place(index, p)) {
+        return std::nullopt;
+      }
+      return root_payload(p);
+    }
   }  // namespace
 
-  std::vector<root_t> roots() {
-    std::vector<root_t> out;
+  std::vector<root_listing_t> roots_with_status() {
+    std::vector<root_listing_t> out;
     if (!config::nvhttp.media_share) {
       return out;
     }
@@ -176,16 +212,6 @@ namespace media_share {
     // 配對過的 client 原本能讀到服務帳號讀得到的任何檔案。要開放別的資料夾或整台 PC，必須在 server 這邊設定：
     // media_dirs = <資料夾>,<資料夾>；整台 PC 是 media_dirs = *（單獨一個星號）。
     const bool whole_pc = config::nvhttp.media_dirs.size() == 1 && config::nvhttp.media_dirs[0] == "*";
-    if (config::nvhttp.media_dirs.empty()) {
-      std::error_code ec;
-      const auto def = default_dir();
-      const auto p = def.empty() ? fs::path {} : fs::canonical(def, ec);
-      if (!def.empty() && !ec && fs::is_directory(p, ec) && root_in_place(0, p)) {
-        auto name = to_utf8(p.filename());
-        out.push_back({0, name.empty() ? to_utf8(p) : name, p, false});
-      }
-      return out;
-    }
     if (whole_pc) {
       // 整台 PC。編號用磁碟機代號（A＝0…Z＝25），隨身碟插拔不會讓其他磁碟機的編號錯位
 #ifdef _WIN32
@@ -208,36 +234,95 @@ namespace media_share {
         if (!lab.empty()) {
           name += " " + lab;
         }
-        out.push_back({d, name, fs::path(rootw), true});
+        out.push_back({d, name, fs::path(rootw), true, false});
       }
 #else
-      out.push_back({0, "/", fs::path("/"), true});
+      out.push_back({0, "/", fs::path("/"), true, false});
 #endif
       return out;
     }
-    int i = 0;
-    for (const auto &dir : config::nvhttp.media_dirs) {
-      fs::path configured;
-      if (!try_from_utf8(dir, &configured)) {
-        i++;  // 不合法的 UTF-8 設定項目略過，編號照樣佔位
-        continue;
-      }
-      std::error_code ec;
-      const auto p = fs::canonical(configured, ec);
-      if (!ec && fs::is_directory(p, ec) && root_in_place(i, p)) {
-        auto name = to_utf8(p.filename());
-        if (name.empty()) {
-          name = to_utf8(p);
+    // §MEDIA-ROOTS：每個根目錄各自在探測執行緒查（可能卡在沒回應的網路磁碟），全部共用總時限；
+    // 時限到還沒完成的根目錄標成暫時無法使用，其他已完成/失敗的照原本規則列出。
+    std::vector<root_probe_runner_t::request_t> requests;
+    struct pending_t {
+      int index = 0;
+      std::string raw;  // 空＝預設資料夾
+    };
+    std::vector<pending_t> pending;
+    if (config::nvhttp.media_dirs.empty()) {
+      requests.push_back({"default", []() -> std::optional<root_probe_payload_t> {
+        const auto def = default_dir();
+        if (def.empty()) {
+          return std::nullopt;
         }
-        out.push_back({i, name, p, false});
+        return probe_root_path(def, 0);
+      }});
+      pending.push_back({0, {}});
+    }
+    else {
+      int i = 0;
+      for (const auto &dir : config::nvhttp.media_dirs) {
+        const int index = i++;
+        // 編號照設定裡的順序（不存在的也佔一個號，client 記住的編號才不會因為某個資料夾暫時不在而錯位）
+        fs::path configured;
+        if (!try_from_utf8(dir, &configured)) {
+          continue;  // 不合法的 UTF-8 設定項目略過
+        }
+        std::string key = "c" + std::to_string(index);
+        key.push_back('\x1f');
+        key += dir;
+        requests.push_back({std::move(key), [configured, index]() -> std::optional<root_probe_payload_t> {
+          return probe_root_path(configured, index);
+        }});
+        pending.push_back({index, dir});
       }
-      i++;  // 編號照設定裡的順序（不存在的也佔一個號，client 記住的編號才不會因為某個資料夾暫時不在而錯位）
+    }
+    const auto outcomes = root_probes().run(requests, k_roots_probe_timeout);
+    out.reserve(outcomes.size());
+    for (std::size_t i = 0; i < outcomes.size() && i < pending.size(); i++) {
+      const auto &o = outcomes[i];
+      const auto &p = pending[i];
+      if (o.state == probe::state_e::ok && o.payload) {
+        root_listing_t e;
+        e.index = p.index;
+        e.name = o.payload->name;
+        e.path = o.payload->path;
+        e.drive = false;
+        e.unavailable = false;
+        out.push_back(std::move(e));
+      }
+      else if (o.state == probe::state_e::timed_out) {
+        root_listing_t e;
+        e.index = p.index;
+        if (p.raw.empty()) {
+          e.name = "Videos";  // 預設資料夾逾時：Windows 公用影片／Linux ~/Videos
+        }
+        else {
+          e.name = configured_root_name(p.raw);
+          if (e.name.empty()) {
+            e.name = p.raw;
+          }
+        }
+        e.drive = false;
+        e.unavailable = true;
+        out.push_back(std::move(e));
+      }
+    }
+    return out;
+  }
+
+  std::vector<root_t> roots() {
+    std::vector<root_t> out;
+    for (const auto &e : roots_with_status()) {
+      if (!e.unavailable) {
+        out.push_back({e.index, e.name, e.path, e.drive});
+      }
     }
     return out;
   }
 
   bool enabled() {
-    return !roots().empty();
+    return !roots_with_status().empty();
   }
 
   namespace {

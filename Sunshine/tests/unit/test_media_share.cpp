@@ -427,6 +427,17 @@ TEST_F(MediaShareReadTest, OnlyVideoFilesAreServed) {
   }
 }
 
+TEST_F(MediaShareReadTest, RootsWithStatusListsAvailableRoot) {
+  put(share / "video.mp4", "VIDEO");
+  const auto roots = media_share::roots_with_status();
+  ASSERT_EQ(roots.size(), 1u);
+  EXPECT_EQ(roots[0].index, 0);
+  EXPECT_EQ(roots[0].name, "share");
+  EXPECT_FALSE(roots[0].unavailable);
+  EXPECT_FALSE(roots[0].drive);
+  EXPECT_FALSE(roots[0].path.empty());
+}
+
 TEST_F(MediaShareReadTest, InvalidUtf8PathsFailWithoutThrowing) {
   // 設定檔或內部呼叫也可能帶進不合法的 UTF-8；Windows 的 fs::path 轉換會丟例外，所有入口都要先檢查並回失敗。
   put(share / "video.mp4", "VIDEO");

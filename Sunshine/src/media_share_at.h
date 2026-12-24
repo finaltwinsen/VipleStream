@@ -31,13 +31,21 @@
  */
 #pragma once
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1412,3 +1420,176 @@ namespace media_share::at {
   }
 
 }  // namespace media_share::at
+
+namespace media_share {
+
+  /// §MEDIA-ROOTS：/viple/media/roots 的一個分享根。unavailable=true＝探測超過總時限，
+  /// 仍照設定的編號順序列出並標示暫時無法使用；其他根照常列出。
+  struct root_listing_t {
+    int index = -1;
+    std::string name;
+    std::filesystem::path path;
+    bool drive = false;
+    bool unavailable = false;
+  };
+
+  /// /viple/media/roots 查詢所有分享根的總時限（小於 client 的 4 秒請求逾時）。
+  inline constexpr std::chrono::milliseconds k_roots_probe_timeout {2500};
+
+  /// 定義在 media_share.cpp；roots() 只把 available 的項目轉成 root_t。
+  std::vector<root_listing_t> roots_with_status();
+
+  /// 設定的分享路徑（UTF-8）拿來當逾時項目的顯示名稱：最後一段；只有分隔符時回空字串。
+  inline std::string configured_root_name(std::string_view configured) {
+    while (!configured.empty() && (configured.back() == '/' || configured.back() == '\\')) {
+      configured.remove_suffix(1);
+    }
+    if (configured.empty()) {
+      return {};
+    }
+    const std::size_t sep = configured.find_last_of("/\\");
+    const std::string_view leaf = sep == std::string_view::npos ? configured : configured.substr(sep + 1);
+    return std::string(leaf);
+  }
+
+}  // namespace media_share
+
+namespace media_share::probe {
+
+  enum class state_e {
+    ok,        ///< 在時限內完成並回傳結果
+    skipped,   ///< 在時限內完成、判定不列出
+    timed_out, ///< 超過時限還沒完成
+  };
+
+  template <typename Payload>
+  struct outcome_t {
+    state_e state = state_e::skipped;
+    std::optional<Payload> payload;
+  };
+
+  /**
+   * @brief 同時執行多個探測工作，全部共用一個總時限；同一個 key 在上一條還沒結束前不重跑。
+   *
+   * 每個工作在自己的 detach 執行緒跑（探測可能是卡住的網路磁碟 I/O，無法取消）；
+   * 未完成的工作留在 slots_ 裡，下次同 key 呼叫沿用，且等它自己的 started+timeout 到期，
+   * 不會因為重複請求而再開一條卡住的執行緒或重新等滿總時限。工作結束時只寫自己的 shared state。
+   */
+  template <typename Payload>
+  class deadline_runner_t {
+  public:
+    using work_t = std::function<std::optional<Payload>()>;
+
+    struct request_t {
+      std::string key;
+      work_t work;
+    };
+
+    template <typename Rep, typename Period>
+    std::vector<outcome_t<Payload>> run(const std::vector<request_t> &requests, std::chrono::duration<Rep, Period> timeout) {
+      using clock = std::chrono::steady_clock;
+      const auto timeout_d = std::chrono::duration_cast<clock::duration>(timeout);
+      const auto deadline = clock::now() + timeout_d;
+      std::vector<std::shared_ptr<state_t>> states;
+      states.reserve(requests.size());
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (auto it = slots_.begin(); it != slots_.end();) {
+          if (it->state->done.load(std::memory_order_acquire)) {
+            it = slots_.erase(it);
+          }
+          else {
+            ++it;
+          }
+        }
+        for (const auto &req : requests) {
+          std::shared_ptr<state_t> existing;
+          for (const auto &slot : slots_) {
+            if (slot.key == req.key && !slot.state->done.load(std::memory_order_acquire)) {
+              existing = slot.state;
+              break;
+            }
+          }
+          if (existing) {
+            states.push_back(std::move(existing));
+            continue;
+          }
+          auto st = std::make_shared<state_t>();
+          st->started = clock::now();
+          try {
+            std::thread([st, work = req.work]() mutable {
+              std::optional<Payload> result;
+              try {
+                if (work) {
+                  result = work();
+                }
+              }
+              catch (...) {
+                result.reset();
+              }
+              {
+                std::lock_guard<std::mutex> glk(st->mu);
+                st->result = std::move(result);
+                st->done.store(true, std::memory_order_release);
+              }
+              st->cv.notify_all();
+            }).detach();
+          }
+          catch (...) {
+            st->done.store(true, std::memory_order_release);
+          }
+          slots_.push_back({req.key, st});
+          states.push_back(std::move(st));
+        }
+      }
+      std::vector<outcome_t<Payload>> out;
+      out.reserve(states.size());
+      for (const auto &st : states) {
+        std::unique_lock<std::mutex> lk(st->mu);
+        const auto wait_until_tp = std::min(deadline, st->started + timeout_d);
+        const bool done = st->cv.wait_until(lk, wait_until_tp, [&]() {
+          return st->done.load(std::memory_order_acquire);
+        });
+        if (!done) {
+          out.push_back({state_e::timed_out, std::nullopt});
+        }
+        else if (st->result) {
+          out.push_back({state_e::ok, st->result});
+        }
+        else {
+          out.push_back({state_e::skipped, std::nullopt});
+        }
+      }
+      {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (auto it = slots_.begin(); it != slots_.end();) {
+          if (it->state->done.load(std::memory_order_acquire)) {
+            it = slots_.erase(it);
+          }
+          else {
+            ++it;
+          }
+        }
+      }
+      return out;
+    }
+
+  private:
+    struct state_t {
+      std::mutex mu;
+      std::condition_variable cv;
+      std::atomic<bool> done {false};
+      std::optional<Payload> result;
+      std::chrono::steady_clock::time_point started {};
+    };
+
+    struct slot_t {
+      std::string key;
+      std::shared_ptr<state_t> state;
+    };
+
+    std::mutex mu_;
+    std::vector<slot_t> slots_;
+  };
+
+}  // namespace media_share::probe

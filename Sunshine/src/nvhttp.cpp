@@ -54,6 +54,7 @@
 #include "file_handler.h"
 #include "file_transfer.h"
 #include "media_share.h"  // §VR-PLAYER（V3）
+#include "media_share_at.h"  // §MEDIA-ROOTS：roots_with_status／逾時探測
 #include "media_xcode.h"  // §MEDIA-XCODE
 #include "media_range_send.h"  // §MEDIA-RANGE-STREAM
 #include "media_range_stats.h"  // §MEDIA-RANGE-TIMING
@@ -4381,25 +4382,33 @@ namespace nvhttp {
   void media_roots(resp_https_t response, req_https_t request) {
     media_activity(request);  // §MEDIA-AWAKE、§TS-ALWAYS
     print_req<SunshineHTTPS>(request);
-    pt::ptree tree;
-    tree.put("root.<xmlattr>.status_code", 200);
-    for (const auto &r : media_share::roots()) {
-      pt::ptree node;
-      node.put("Index", r.index);
-      node.put("Name", r.name);
-      node.put("Kind", r.drive ? "drive" : "folder");  // §VR-PLAYER：舊 client 不認得這個欄位，會忽略
-      // §MEDIA-FILEOPS：舊 client 忽略。新 client 連舊 server、讀不到這個欄位時要當成 0。
-      node.put("Writable", media_share::root_writable(r) ? 1 : 0);
-      tree.add_child("root.Folder", node);
-    }
-    // §MEDIA-XCODE：這台主機能即時轉檔成哪些格式（探測結果；不能轉檔時沒有這個元素，舊 client 忽略）
-    if (const auto t = media_xcode::capabilities(); !t.empty()) {
-      tree.put("root.Transcode", t);
-    }
-    // §MEDIA-RANGE-STREAM：主機宣告每一段 Range 最多回多少位元組。舊 client 忽略未知元素、照自己要的 8 MB 送；
-    // 新 client 看到才把每段上限放大（/viple/media/file 仍照要求的範圍與這個上限截短）。
-    tree.put("root.MediaRangeMax", media_range_send::k_max_range_bytes);
-    media_xml_reply(response, tree);
+    // §MEDIA-ROOTS：分享根可能在沒回應的網路磁碟上，探測改在 media worker 做（media_share 內另有總時限），
+    // 不再占住唯一的 HTTPS 執行緒。
+    run_media_worker(response, media_work_slots::kind_e::short_job, "roots",
+                     [](resp_https_t &response, media_work_slots::lease_t &) {
+      pt::ptree tree;
+      tree.put("root.<xmlattr>.status_code", 200);
+      for (const auto &r : media_share::roots_with_status()) {
+        pt::ptree node;
+        node.put("Index", r.index);
+        node.put("Name", r.name);
+        node.put("Kind", r.drive ? "drive" : "folder");  // §VR-PLAYER：舊 client 不認得這個欄位，會忽略
+        const media_share::root_t view {r.index, r.name, r.path, r.drive};
+        // §MEDIA-FILEOPS：舊 client 忽略。新 client 連舊 server、讀不到這個欄位時要當成 0。
+        node.put("Writable", (!r.unavailable && media_share::root_writable(view)) ? 1 : 0);
+        // §MEDIA-ROOTS：逾時暫時無法使用的根目錄。舊 client 忽略未知欄位；新 client 讀不到時當成 0（可用）。
+        node.put("Unavailable", r.unavailable ? 1 : 0);
+        tree.add_child("root.Folder", node);
+      }
+      // §MEDIA-XCODE：這台主機能即時轉檔成哪些格式（探測結果；不能轉檔時沒有這個元素，舊 client 忽略）
+      if (const auto t = media_xcode::capabilities(); !t.empty()) {
+        tree.put("root.Transcode", t);
+      }
+      // §MEDIA-RANGE-STREAM：主機宣告每一段 Range 最多回多少位元組。舊 client 忽略未知元素、照自己要的 8 MB 送；
+      // 新 client 看到才把每段上限放大（/viple/media/file 仍照要求的範圍與這個上限截短）。
+      tree.put("root.MediaRangeMax", media_range_send::k_max_range_bytes);
+      media_xml_reply(response, tree);
+    });
   }
 
   void media_list(resp_https_t response, req_https_t request) {
