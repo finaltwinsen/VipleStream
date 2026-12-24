@@ -5302,7 +5302,7 @@ client（Qt `SDL_Log`／Android logcat）：
 - `ceiling`＝碼率天花板，0＝沒有。`bitrate` 貼著它慢慢往上是正常的；每次 `tail lost at` 會把它往下拉。
   開著時 `[VIPLE-ABR] Bitrate:` 應該變少；仍然每幾秒一降一升＝掉的不是尾段，或沒有 RTT 樣本（那時照舊的規則降碼）。
 - `off` 之後五分鐘內又 `on`，那一次至少撐兩倍久（最多 960 秒）。
-#### 頭盔離開到停止全速送畫面（client，2.1.201 起；§XR-OFF-TIME）
+#### 頭盔離開到停止全速送畫面（client，2.1.202 起；§XR-OFF-TIME）
 
 ```
 [VIPLE-XR-OFF] headset off to slowdown in <N> ms (from <state|presence|shouldRender>, state=<XR 狀態>)
@@ -5319,7 +5319,7 @@ client（Qt `SDL_Log`／Android logcat）：
   戴上頭盔或狀態回來才取消。既有 `[VIPLE-QUEST-P3] headset …` 只記事件、`[VIPLE-XR-IDLE]` 只記降速切換，
   兩行相距只有秒級且沒有毫秒差，這一行才是實際延遲。
 - 正常結束串流（STOPPING／使用者在 PC 上按離開）不當成頭盔離開；整場沒有拿下頭盔就沒有這一行。
-#### 音訊輸出開啟耗時（client，2.1.201 起；§AUDIO-OPEN-TIME）
+#### 音訊輸出開啟耗時（client，2.1.202 起；§AUDIO-OPEN-TIME）
 
 ```
 [VIPLE-AUDIO-OPEN] audio output open ok=<0|1> context=<desktop|headset> tookMs=<N> (startMs=<A> endMs=<B> probeMs=<P>)
@@ -5330,7 +5330,7 @@ client（Qt `SDL_Log`／Android logcat）：
   `[VIPLE-AUDIO-RETRY]` 與既有的 `Audio reinitialization took N ms` 記重試，不重複這一行。
 - `tookMs` 是 `createAudioRenderer` 內實際開裝置的時間，`startMs`／`endMs` 是 `SDL_GetTicks64()` 的前後時刻，
   `probeMs` 是開場 `testAudio` 探測（可能試了兩次，相加）所花的毫秒。只記數字，不印音訊裝置或驅動名稱。
-#### 串流中傳檔的影響（client，2.1.201 起；§XFER-IMPACT）
+#### 串流中傳檔的影響（client，2.1.202 起；§XFER-IMPACT）
 
 ```
 [VIPLE-XFER-IMPACT] before[n=<筆> rttMs=<均值> mbps=<均值>] during[n=<筆> rttMs=<均值> mbps=<均值> ms=<傳檔毫秒>] after[n=<筆> rttMs=<均值> mbps=<均值>]
@@ -5347,7 +5347,7 @@ client（Qt `SDL_Log`／Android logcat）：
   `n` 明顯小於 30（短傳輸、開場不滿 30 秒或提前結束）時平均值參考就好。
 
 
-### `[VIPLE-VR-SCAN]`：VR 遊戲 `/launch` 的介面掃描與接上 runtime 時間線（host `Sunshine/src/vr/vr_orchestrator.cpp`、`vr_scan_timing.h`，§VR-SCAN-TIMING，2.1.201 起）
+### `[VIPLE-VR-SCAN]`：VR 遊戲 `/launch` 的介面掃描與接上 runtime 時間線（host `Sunshine/src/vr/vr_orchestrator.cpp`、`vr_scan_timing.h`，§VR-SCAN-TIMING，2.1.202 起）
 
 ```
 [VIPLE-VR-SCAN] appid=<id> when=before|background|none cache=hit|miss|none scans=<N> hits=<N> misses=<N> startMs=<N|n/a> endMs=<N|n/a> scanMs=<N> attachMs=<N|n/a> scanToAttachMs=<N|n/a>
@@ -5358,7 +5358,7 @@ client（Qt `SDL_Log`／Android logcat）：
 - 正常在接上 runtime（第一次 `ACTIVE`）時印出；接上之前就失敗的場次在收場時補印（`attachMs=n/a`、`scanToAttachMs=n/a`）。同一場的多次嘗試（退階重開）會累計在同一個 `scans`／`hits`／`misses`，`startMs` 是第一次掃描開始、`endMs` 是最近一次掃描結束。
 - 既有的逐次明細 `[VIPLE-VR-COMPAT] interface scan appid=… verdict=… files=[…] ms=…` 只在實際掃描（cache miss）時印，不帶場次開始與接上 runtime 的時間；這一行用來比「先掃」與「背景掃」到接上 runtime 的總時間。
 
-### `[VIPLE-MEDIA-RANGE]`：主機分享影片的 Range 讀檔、送出與段間隔（host `Sunshine/src/nvhttp.cpp`、`media_range_stats.h`，§MEDIA-RANGE-TIMING，2.1.201 起）
+### `[VIPLE-MEDIA-RANGE]`：主機分享影片的 Range 讀檔、送出與段間隔（host `Sunshine/src/nvhttp.cpp`、`media_range_stats.h`，§MEDIA-RANGE-TIMING，2.1.202 起）
 
 ```
 [VIPLE-MEDIA-RANGE] play=#<流水號> end=eof|idle|60s|restart|server-stop segs=<N> bytes=<N> spanMs=<N> openMs avg=<ms> max=<ms> readMs avg=<ms> max=<ms> sendMs avg=<ms> max=<ms> gapMs avg=<ms> max=<ms> gaps=<N> overlap=<N> errors=<N>
