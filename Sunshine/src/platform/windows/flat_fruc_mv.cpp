@@ -209,7 +209,7 @@ namespace platf::dxgi {
     cell_log2_ = flat_fruc_gpu::cell_for_input(half_, cell_log2_);
     est_ = flat_fruc_gpu::plan_estimate(half_, src_w, src_h, cell_log2_);
     // §FLAT-MV-HALFPEL：小尺寸（縮圖級）不跑半格；其餘依每秒成本閘門，預設開
-    halfpel_gate_.reset(flat_mv_halfpel::geometry_ok(half_, src_w, src_h));
+    halfpel_gate_.resize(flat_mv_halfpel::geometry_ok(half_, src_w, src_h));
     halfpel_frame_ = false;
     if (half_ && !make_tex(dev_, est_.w, est_.h, DXGI_FORMAT_R16_FLOAT, true, true, &half_tex_, &half_srv_, &half_uav_)) {
       release_sized();

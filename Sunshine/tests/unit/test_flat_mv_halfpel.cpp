@@ -163,3 +163,17 @@ TEST(FlatMvHalfPel, WireStepQ3FourRoundTripsAndOldDecodeAcceptsIt) {
   EXPECT_EQ(dx, qx);
   EXPECT_EQ(dy, qy);
 }
+
+// 內顯加粗格子會重建資源：同一場已經停掉的半格不可以又打開
+TEST(FlatMvHalfPel, ResizeKeepsTheVerdictWithinASession) {
+  gate_t g;
+  g.reset(true);
+  g.force_time_off();
+  g.stopped = true;
+  g.resize(true);
+  EXPECT_FALSE(g.enabled());
+  g.resize(false);  // 變成縮圖級
+  EXPECT_FALSE(g.enabled());
+  g.resize(true);  // 換回夠大的來源：重新量
+  EXPECT_TRUE(g.enabled());
+}

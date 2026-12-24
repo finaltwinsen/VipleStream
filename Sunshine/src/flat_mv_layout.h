@@ -213,6 +213,13 @@ namespace flat_mv_halfpel {
       bad_windows = 0;
     }
 
+    /// 同一場重建資源（內顯加粗格子、來源換尺寸）：夠不夠大沒變就保留先前量到的結果，已經停掉的不會又打開
+    void resize(bool geometry_ok_now) {
+      if (geometry_ok_now != geometry) {
+        reset(geometry_ok_now);
+      }
+    }
+
     void force_time_off() {
       time_ok = false;
       calm_windows = 0;
