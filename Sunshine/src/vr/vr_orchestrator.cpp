@@ -41,6 +41,7 @@
 #include "vr_predict.h"
 #include "vr_runtime_lead.h"  // §DUAL-CTRL-LAG-1214
 #include "vr_render_scale.h"
+#include "vr_scan_timing.h"  // §VR-SCAN-TIMING：/launch 的介面掃描與接上 runtime 時間線
 #include "vr_shortcuts.h"  // §VR-LAUNCH-HOOK
 #include "vr_xid_attrib.h"  // §XID-ATTRIB：Xid 是哪一張卡（右眼編碼器那張才算第二張卡）
 
@@ -313,6 +314,48 @@ namespace vr::orchestrator {
       return std::chrono::duration_cast<std::chrono::milliseconds>(steady::now().time_since_epoch()).count();
     }
 
+    // §VR-SCAN-TIMING：只在編排執行緒讀寫；一場一行，場次起點是編排器開始處理這一次 /launch。
+    scan_timing::record_t g_scan_timing;
+
+    void emit_scan_timing_if_ready() {
+      if (auto line = scan_timing::take_line(g_scan_timing, false)) {
+        BOOST_LOG(info) << *line;
+      }
+    }
+
+    void begin_scan_timing(uint32_t appid) {
+      scan_timing::begin(g_scan_timing, appid, now_ms());
+    }
+
+    void note_scan_timing_start(int64_t started_ms, scan_timing::when_e when) {
+      if (!g_scan_timing.active) {
+        return;
+      }
+      scan_timing::note_scan_start(g_scan_timing, started_ms, when);
+    }
+
+    void note_scan_timing_end(bool cache_hit) {
+      if (!g_scan_timing.active) {
+        return;
+      }
+      scan_timing::note_scan_end(g_scan_timing, now_ms(), cache_hit);
+      emit_scan_timing_if_ready();
+    }
+
+    void note_scan_timing_attached() {
+      if (!g_scan_timing.active) {
+        return;
+      }
+      scan_timing::note_attached(g_scan_timing, now_ms());
+      emit_scan_timing_if_ready();
+    }
+
+    void finish_scan_timing() {
+      if (auto line = scan_timing::take_line(g_scan_timing, true)) {
+        BOOST_LOG(info) << *line;
+      }
+    }
+
 #ifdef _WIN32
     /// §VR-HOLD-STALE：記下放棄的對話框與當時的 Steam 行程識別；查不到 Steam 行程時不留無效記憶
     void record_abandoned_dialog(const std::string &task, uint32_t appid) {
@@ -392,6 +435,9 @@ namespace vr::orchestrator {
       } else {
         // §VR-GAME-CRASH：遊戲當掉的那一場，STOPPING／RESTORE_PENDING／IDLE 都帶著原因（內容沒變就不會重送）
         publish(VIPLE_VR_STATE_IDLE, 0, g_end_code.load());
+      }
+      if (to == state_e::active) {
+        note_scan_timing_attached();
       }
     }
 
@@ -1635,12 +1681,15 @@ namespace vr::orchestrator {
         if (appid == 0 || install_dir.empty() || shim_binary.empty()) {
           return false;
         }
+        const int64_t scan_started_ms = now_ms();
+        note_scan_timing_start(scan_started_ms, scan_timing::when_e::before);
         const ::vr::compat::lookup_t l = ::vr::compat::lookup(appid);
         ::vr::compat::iface_verdict_t v;
         const std::string ver = ::vr::compat::server_version();
         if (l.has_record && !l.record.scan.verdict.empty() && l.record.scan.server_version == ver && !buildid.empty() && l.record.scan.buildid == buildid) {
           v.verdict = l.record.scan.verdict;
           v.detail = l.record.scan.detail;
+          note_scan_timing_end(true);
         } else {
           const auto t0 = steady::now();
           std::string files;
@@ -1648,6 +1697,7 @@ namespace vr::orchestrator {
           BOOST_LOG(info) << "[VIPLE-VR-COMPAT] interface scan appid=" << appid << " verdict=" << v.verdict << (v.detail.empty() ? "" : " (" + v.detail + ")")
                           << " files=[" << files << "] ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(steady::now() - t0).count();
           ::vr::compat::record_scan(appid, buildid, v);
+          note_scan_timing_end(false);
         }
         if (v.verdict != "unsupported") {
           return false;
@@ -3910,6 +3960,12 @@ namespace vr::orchestrator {
       fail(VIPLE_VR_STATE_CODE_IPC_UNAVAILABLE, "no IPC ABI on this architecture");
       return;
 #else
+      begin_scan_timing((uint32_t) std::strtoul(job.app.steam_app_id.c_str(), nullptr, 10));
+      struct scan_timing_guard_t {
+        ~scan_timing_guard_t() {
+          finish_scan_timing();
+        }
+      } scan_timing_guard;
       outcome_tracker_t outcome;
       outcome.init(job);
       // §DUAL-CTRL-LAG-1214：先當成 SteamVR／其他路徑；走 runtime 的分支各自再 begin_runtime_lead

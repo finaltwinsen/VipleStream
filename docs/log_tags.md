@@ -5345,3 +5345,15 @@ client（Qt `SDL_Log`／Android logcat）：
 - 既有 `[VIPLE-2D-PERF] 10s` 只有平面場次且是 10 秒窗、只有 RTT 分位數；這一行是為了量
   「傳 500 MB 前、中、後各 30 秒」的平均延遲與碼率。只記數字，不含檔名、方向、位址或主機名稱。
   `n` 明顯小於 30（短傳輸、開場不滿 30 秒或提前結束）時平均值參考就好。
+
+
+### `[VIPLE-VR-SCAN]`：VR 遊戲 `/launch` 的介面掃描與接上 runtime 時間線（host `Sunshine/src/vr/vr_orchestrator.cpp`、`vr_scan_timing.h`，§VR-SCAN-TIMING，2.1.201 起）
+
+```
+[VIPLE-VR-SCAN] appid=<id> when=before|background|none cache=hit|miss|none scans=<N> hits=<N> misses=<N> startMs=<N|n/a> endMs=<N|n/a> scanMs=<N> attachMs=<N|n/a> scanToAttachMs=<N|n/a>
+```
+
+- 每個編排器處理的 VR 場次一行（含沒走到介面掃描的場次，`when=none cache=none`）。全部時間都是相對於這一場開始編排（`/launch` 把場次交給編排器）的毫秒差；`scanToAttachMs`＝`attachMs − endMs`，可以是負的（背景掃描在接上 runtime 之後才結束）。
+- `when=before`＝開場前在編排執行緒同步掃完才繼續（目前唯一會出現的值）；`background` 是預留給未來背景掃描。`cache=hit`＝沿用同 build、同 server 版號的介面掃描結果（`scans` 有值但沒有讀遊戲檔案，`scanMs` 接近 0）；`cache=miss`＝至少一次真的讀了遊戲檔案；`none`＝這場沒有呼叫介面掃描（例：原生 OpenXR、SteamVR 路徑）。
+- 正常在接上 runtime（第一次 `ACTIVE`）時印出；接上之前就失敗的場次在收場時補印（`attachMs=n/a`、`scanToAttachMs=n/a`）。同一場的多次嘗試（退階重開）會累計在同一個 `scans`／`hits`／`misses`，`startMs` 是第一次掃描開始、`endMs` 是最近一次掃描結束。
+- 既有的逐次明細 `[VIPLE-VR-COMPAT] interface scan appid=… verdict=… files=[…] ms=…` 只在實際掃描（cache miss）時印，不帶場次開始與接上 runtime 的時間；這一行用來比「先掃」與「背景掃」到接上 runtime 的總時間。
