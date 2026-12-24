@@ -4072,9 +4072,9 @@
       ],
       "upstream": {
         "url": "https://github.com/FFmpeg/FFmpeg",
-        "source": "https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz"
+        "source": "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"
       },
-      "version": "n9.0.3",
+      "version": "n9.1",
       "match": {
         "status": "release tarball（未修改），自己建置"
       },
@@ -4092,7 +4092,7 @@
           {
             "git": {
               "repo": "https://github.com/FFmpeg/FFmpeg",
-              "tag": "n9.0.3"
+              "tag": "n9.1"
             }
           }
         ]
@@ -4109,7 +4109,7 @@
       "upstream": {
         "url": "https://gitlab.com/AOMediaCodec/SVT-AV1"
       },
-      "version": "v3.1.2",
+      "version": "v4.3.0",
       "match": {
         "status": "release archive（未修改）"
       },
@@ -4126,7 +4126,7 @@
           {
             "git": {
               "repo": "https://gitlab.com/AOMediaCodec/SVT-AV1",
-              "tag": "v3.1.2"
+              "tag": "v4.3.0"
             }
           }
         ]
@@ -4143,7 +4143,7 @@
       "upstream": {
         "url": "https://code.videolan.org/videolan/dav1d"
       },
-      "version": "1.5.3",
+      "version": "1.5.5",
       "match": {
         "status": "release archive（未修改）"
       },
@@ -4160,7 +4160,7 @@
           {
             "git": {
               "repo": "https://code.videolan.org/videolan/dav1d",
-              "tag": "1.5.3"
+              "tag": "1.5.5"
             }
           }
         ]
@@ -4177,7 +4177,7 @@
       "upstream": {
         "url": "https://github.com/intel/libvpl"
       },
-      "version": "v2.16.0",
+      "version": "v2.17.0",
       "match": {
         "status": "release archive（未修改）"
       },
@@ -4193,7 +4193,7 @@
           {
             "git": {
               "repo": "https://github.com/intel/libvpl",
-              "tag": "v2.16.0"
+              "tag": "v2.17.0"
             }
           }
         ]

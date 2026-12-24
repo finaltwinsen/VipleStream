@@ -24,8 +24,8 @@
 
 - **第二張卡偶爾停 5～17 ms（§VR-GPU-PRIO）** — 懷疑跟開機後出過顯示驅動錯誤有關，log 已會記（`[VIPLE-VR-GPU-STATE]`）。差：遇到一次後重開機再跑同一款；有效就把「建議重開機」放到常駐圖示通知。
 - **顯示卡吃滿時少排一幀（§VR-CAP-WAIT）** — 頭盔開、關各一場比 `echoAge p50`；有效才預設開並接到雙顯卡。
-- **第三方套件升到最新穩定版** — 一次一組，每組實際串流驗過才合併；beta 與剛改版幾天的不用。剩：Windows client 的 FFmpeg（8.1.4）與頭盔的（9.0.3 加 24 個補丁）換到 9.1、libplacebo、okhttp 5、JmDNS 在舊版 Android 上的主機探索還沒驗。
-- **主機升到 FFmpeg 9** — 2.1.208 已換，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
+- **第三方套件升到最新穩定版** — 一次一組，每組實際串流驗過才合併；beta 與剛改版幾天的不用。剩：libplacebo、okhttp 5、libvpl 2.18（12-24 才出，過一陣子再換）、JmDNS 在舊版 Android 上的主機探索還沒驗。
+- **主機升到 FFmpeg 9** — 已換 9.1，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
 - **整批送出影像封包（`vr_multilink_uso`）** — VR 開關沒差別、都零遺失。差：2D 多連線各一場；一樣就預設開。
 - **瀏覽器相容版：Firefox 57 直連不通時掉一半張數** — 試過三種做法沒用，還沒試關硬體解碼。
 - **Linux 桌面 client 每幾秒慢一張（40～60 ms）** — 等合成器還緩衝；在 KWin 虛擬桌面加 NVIDIA 量到，`vkcube` 也會。先在真的螢幕上看 `[VIPLE-VKFRUC-Stats]` 的 `p99.9`，會才處理。
@@ -40,7 +40,7 @@
 
 ### 無人就能做
 
-- **Linux 主機多連線** — `vr_multilink_fault` 輪流斷一條，VR 不中斷。平面那一場要有兩張網卡的 client。
+- **Linux 主機多連線** — 平面那一場要有兩張網卡的 client（VR 輪流斷一條已過）。
 - **主機設的最大位元率** — Windows 主機設 20000、client 要 80 Mbps，實收不超過 20 Mbps。
 - **Linux 擷取** — KMS 120 fps 三分鐘 `drm broker getfb` p99 小於 1 ms；串流中 `kill -9` 小行程不可停在最後一張；portal 改解析度 10 次都恢復。
 - **桌面視窗** — 最小化或蓋住 30 秒：不補幀、顯示卡使用率下降、聲音不停；還原馬上有畫面。

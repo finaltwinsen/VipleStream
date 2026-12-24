@@ -110,7 +110,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
   的 `vr\opencomposite\` 出貨，附有 GPL 全文與元件授權（`LICENSE.txt` 等）、`SOURCE.txt`（指向永久 release tag `assets-opencomposite-cff07db75c48`），
   建置腳本（`Sunshine/tools/win_vr/opencomposite/Build-OpenComposite.ps1`、`Export-OpenCompositeSource.ps1`）、`atlbase_shim/atlbase.h` 與 patch 皆已入 git；
   DXVK 3.1.1（zlib/libpng）亦隨 `vr\dxvk\` 出貨並附 `LICENSE` 與 `SOURCE.txt`，`vr\THIRD_PARTY_NOTICES.md` 彙整其子元件授權。
-- **viple-ffmpeg（§MEDIA-XCODE，2026-12-18 起）**：server 隨附的影片轉檔程式，FFmpeg 9.0.3 以 LGPL-2.1-or-later 設定自己建置
+- **viple-ffmpeg（§MEDIA-XCODE，2026-12-18 起）**：server 隨附的影片轉檔程式，FFmpeg 9.1 以 LGPL-2.1-or-later 設定自己建置
   （不開 GPL／nonfree／version3，建置腳本會檢查），獨立子行程、不連結進 server；靜態連結 SVT-AV1（BSD-3-Clause-Clear＋AOM 專利授權）、
   dav1d（BSD-2）、Windows 另有 libvpl（MIT）。安裝資料夾附 `LICENSE.txt`（LGPL 全文與各相依授權）與 `SOURCE.txt`（未修改的上游
   release 網址、SHA256、configure 參數），建置腳本 `Sunshine/tools/media_ffmpeg/` 入 git，使用者可以換成自己建的 FFmpeg。
@@ -251,10 +251,10 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 1 | `granite` | vendored | 5309042 | S-W S-L C-W C-L And HS | blob-match | Vulkan 包裝與 video scaler，在 client 端處理 server 影像 |
 | 1 | `inputtino` | clone | f4ce2b0 | S-L | git commit pin | 把已配對 client 的輸入轉成 uinput 裝置 |
 | 1 | `libevdev` | system | Ubuntu 26.04 1.13.6+dfsg-1 | S-L | Ubuntu 套件 | 建立虛擬輸入裝置，資料來自已配對 client |
-| 1 | `media-dav1d` | fetch | 1.5.3 | S-W S-L | archive＋SHA256 | 解析分享資料夾裡任意來源的影片（§MEDIA-XCODE，使用者身分子行程） |
-| 1 | `media-libvpl` | fetch | v2.16.0 | S-W | archive＋SHA256 | 載入 Intel QSV runtime，與 viple-ffmpeg 同一個子行程 |
-| 1 | `media-svt-av1` | fetch | v3.1.2 | S-W S-L | archive＋SHA256 | 只編碼 viple-ffmpeg 解出的畫面 |
-| 1 | `media-viple-ffmpeg` | runtime | n9.0.3 | S-W S-L | release tarball＋SHA256，自建 | 解析分享資料夾裡任意來源的影片（§MEDIA-XCODE，使用者身分子行程） |
+| 1 | `media-dav1d` | fetch | 1.5.5 | S-W S-L | archive＋SHA256 | 解析分享資料夾裡任意來源的影片（§MEDIA-XCODE，使用者身分子行程） |
+| 1 | `media-libvpl` | fetch | v2.17.0 | S-W | archive＋SHA256 | 載入 Intel QSV runtime，與 viple-ffmpeg 同一個子行程 |
+| 1 | `media-svt-av1` | fetch | v4.3.0 | S-W S-L | archive＋SHA256 | 只編碼 viple-ffmpeg 解出的畫面 |
+| 1 | `media-viple-ffmpeg` | runtime | n9.1 | S-W S-L | release tarball＋SHA256，自建 | 解析分享資料夾裡任意來源的影片（§MEDIA-XCODE，使用者身分子行程） |
 | 1 | `qt-h264bitstream` | vendored | 0.2.0-26-g34f3c58（2018-03-29） | C-W C-L HS | blob-match | 解析 server 影像串流的 H.264 SPS |
 | 1 | `qt-nvvideoparser` | vendored | 71bcdee（2026-04-15） | C-W C-L | blob-match | 解析 server 送來的 H.264／H.265／AV1 位元流（Vulkan Video … |
 | 1 | `qt-pyrowave` | vendored | 819ba83 | C-W C-L HS | blob-match | 解碼 server 送來的 PyroWave 影像 |

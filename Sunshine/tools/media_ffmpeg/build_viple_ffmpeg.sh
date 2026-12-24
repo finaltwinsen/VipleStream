@@ -182,7 +182,8 @@ configure_args=(
   cd "$SRC/ffmpeg"
   ./configure "${configure_args[@]}" > "$WORK/configure.log" 2>&1 || { tail -40 "$WORK/configure.log"; tail -60 ffbuild/config.log; exit 1; }
   grep -q '^License: LGPL version 2.1 or later' "$WORK/configure.log" || { echo "license is not LGPL 2.1+:"; grep '^License' "$WORK/configure.log"; exit 1; }
-  make -j "$JOBS" "ffmpeg$([ "$TARGET" = windows ] && echo .exe)" > "$WORK/make.log" 2>&1 || { tail -60 "$WORK/make.log"; exit 1; }
+  # windres 在沒有主控台的背景執行時開不了管線，改走暫存檔（Linux 用不到這個變數）
+  make -j "$JOBS" WINDRES="windres --use-temp-file" "ffmpeg$([ "$TARGET" = windows ] && echo .exe)" > "$WORK/make.log" 2>&1 || { tail -60 "$WORK/make.log"; exit 1; }
 )
 src_exe="$SRC/ffmpeg/ffmpeg"
 [ "$TARGET" = windows ] && src_exe="$src_exe.exe"
