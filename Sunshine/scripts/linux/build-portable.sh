@@ -202,6 +202,7 @@ ensure_toolchain() {
       libsystemd-dev \
       libtool \
       libudev-dev \
+      libva-dev \
       libvulkan-dev \
       libwayland-dev \
       libx11-dev \
@@ -222,7 +223,8 @@ ensure_toolchain() {
       zstd
     if ! command -v gcc-14 >/dev/null 2>&1 || ! command -v g++-14 >/dev/null 2>&1; then
       info "installing gcc-14 from ubuntu-toolchain-r/test"
-      apt_install software-properties-common
+      # 乾淨的 22.04 映像沒有 gpg-agent，add-apt-repository 會在匯入 PPA 金鑰時失敗
+      apt_install gpg-agent software-properties-common
       add-apt-repository -y ppa:ubuntu-toolchain-r/test
       write_apt_sources
       apt-get update
