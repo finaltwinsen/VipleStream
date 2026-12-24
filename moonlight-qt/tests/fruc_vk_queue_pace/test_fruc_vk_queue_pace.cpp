@@ -59,25 +59,25 @@ static void testApplies()
     c.vrr = true;
     CHECK(!applies(c));
 
-    // 螢幕更新率等於或低於串流送出張數：不套用
+    // 相等（含整數更新率的誤差）要套用；螢幕明顯跟不上才不套用
     c = ok;
     c.displayHz = 120.0;
     c.sourceFps = 60.0;
     c.presentsPerSourceFrame = 2;
-    CHECK(!applies(c));
-    c.displayHz = 119.88;
-    CHECK(!applies(c));
-    c.displayHz = 120.0 - 0.01;
-    CHECK(!applies(c));
-    c.displayHz = 119.0;
-    CHECK(!applies(c));
-    c.displayHz = 120.01;
     CHECK(applies(c));
+    c.displayHz = 119.88;
+    CHECK(applies(c));
+    c.displayHz = 119.0;
+    CHECK(applies(c));
+    c.displayHz = 117.0;
+    CHECK(!applies(c));
+    c.displayHz = 60.0;
+    CHECK(!applies(c));
     // 三倍：180 Hz 螢幕、60 fps 來源
     c = fifo(180.0, 60.0, 3);
-    CHECK(!applies(c));
-    c.displayHz = 180.01;
     CHECK(applies(c));
+    c.displayHz = 144.0;
+    CHECK(!applies(c));
 
     c = ok;
     c.displayHz = 0.0;
@@ -178,9 +178,9 @@ static void testDisabledConditions()
     immediate.presentMode = PresentMode::Immediate;
     Conditions vrr = fifo();
     vrr.vrr = true;
-    Conditions equalHz = fifo(120.0, 60.0, 2);
-    Conditions lowerHz = fifo(119.88, 60.0, 2);
-    const Conditions cases[] = { mailbox, immediate, vrr, equalHz, lowerHz };
+    Conditions slowHz = fifo(100.0, 60.0, 2);
+    Conditions lowerHz = fifo(60.0, 60.0, 2);
+    const Conditions cases[] = { mailbox, immediate, vrr, slowHz, lowerHz };
     for (const Conditions& c : cases) {
         Guard g;
         CHECK(feed(g, c, 4, now, 100) == 0);

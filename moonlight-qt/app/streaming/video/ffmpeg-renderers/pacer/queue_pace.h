@@ -26,8 +26,9 @@ struct Conditions {
     int presentsPerSourceFrame = 2;  // 正常節奏下每張來源畫面送出幾張（2 或 3）
 };
 
-// 只有 FIFO 類（含 FIFO_RELAXED）且螢幕確實還有空閒更新可讓佇列退回來時才套用。
-// 螢幕更新率等於或低於送出張數時，佇列本來就會滿；少送一張也退不回來，只是白白少一張畫面。
+// 只有 FIFO 類（含 FIFO_RELAXED）且螢幕跟得上送出張數時才套用。兩邊相等（120 Hz 配 60 張補成 120）最需要：墊高後進出一樣快，
+// 自己退不回來，少送一張就永久少一格。螢幕跟不上時佇列本來就會滿，少送一張馬上又滿，只是白白少一張畫面。
+// 留 1%：查到的更新率常是整數（119.88 回 119 或 120）。
 inline bool applies(const Conditions& c)
 {
     if (!c.interpolating || c.vrr) {
@@ -46,7 +47,7 @@ inline bool applies(const Conditions& c)
         return false;
     }
     const double out = c.sourceFps * static_cast<double>(c.presentsPerSourceFrame);
-    return c.displayHz > out;
+    return c.displayHz >= out * 0.99;
 }
 
 // 沒有 VK_KHR_present_wait 時，用這張所有 acquire 被擋的總時間推估送出佇列深度：
