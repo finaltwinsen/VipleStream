@@ -2125,6 +2125,13 @@
         canMse = false;
         player.packet = function () {};
         player.unload();
+        if (rtc.ready && !rtc.pc) {
+          // 直連在背景已經試過而且不通，閘道不會再送 offer：重新連線要一次，還是不行才結束，不可以停在沒有畫面
+          rtc.refused = false;
+          lost('mse unsupported');
+          return true;
+        }
+        if (!rtc.active) { covered(t(seenPicture ? 'reconnecting' : 'stConnecting')); awaitPicture(); }
         startRtc();
         return true;
       },

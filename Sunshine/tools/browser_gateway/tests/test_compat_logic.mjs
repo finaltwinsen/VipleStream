@@ -1353,6 +1353,23 @@ test('addSourceBuffer 都失敗且有 WebRTC 時立刻改走 WebRTC，不進解�
   assert.ok(env.document.body.classList.contains('streaming'));
 });
 
+test('直連先前已被拒絕、之後 MSE 才確定不能用：重新連線再要一次直連', () => {
+  const env = makeCompatEnv({ mse: true, rtc: true, videoStreamProp: 'srcObject', touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  const { rtc, player } = env.sandbox.vipleCompat;
+  rtc.ready = true; // MSE 已經有畫面
+  ws.onmessage({ data: JSON.stringify({ t: 'offer', sdp: 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 VP8/90000\r\n' }) });
+  assert.equal(rtc.refused, true, '沒有 H.264 的 offer 被拒絕');
+  assert.equal(player.cb.mseUnsupported('test'), true);
+  assert.equal(rtc.refused, false, '新的 offer 要收得下');
+  assert.equal(ws.onmessage, null, '舊的連線已經放掉，會重新連線');
+  assert.equal(env.alerts.length, 0);
+});
+
 test('addSourceBuffer 都失敗且沒有 WebRTC 時照舊報解碼失敗', () => {
   const env = makeCompatEnv({ mse: true, addFail: true, touch: true });
   env.load();
