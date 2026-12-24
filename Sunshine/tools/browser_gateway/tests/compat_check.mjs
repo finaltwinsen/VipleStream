@@ -680,6 +680,14 @@ try {
 }
 `;
 
+const NO_MSE_JS = `// 測試用：在 compat.js 執行之前拿掉 MediaSource，跟舊 iPhone 一樣只剩 WebRTC 能播。
+try {
+  Object.defineProperty(window, 'MediaSource', { value: undefined, configurable: true, writable: true });
+} catch (e) {
+  window.MediaSource = undefined;
+}
+`;
+
 const LIST_BODY = `
   var posters = document.querySelectorAll('button.poster');
   var titles = [];
@@ -842,6 +850,11 @@ async function runChecks(args, tempDir, state) {
     fs.writeFileSync(
       path.join(assetsDir, 'compat-nortc.html'),
       compatHtml.replace(scriptTag, '<script src="no-rtc.js"></script>\n  ' + scriptTag),
+    );
+    fs.writeFileSync(path.join(assetsDir, 'no-mse.js'), NO_MSE_JS);
+    fs.writeFileSync(
+      path.join(assetsDir, 'compat-nomse.html'),
+      compatHtml.replace(scriptTag, '<script src="no-mse.js"></script>\n  ' + scriptTag),
     );
 
     const salt = randomBytes(16);
@@ -1063,6 +1076,24 @@ async function runChecks(args, tempDir, state) {
     check('no WebRTC attempt without RTCPeerConnection', rtcLines.length === 0, rtcLines[0] || '');
 
     await runTouchChecks(marionette, harness);
+
+    // 沒有 MediaSource（舊 iPhone）：只走 WebRTC，中途斷線要自己接回來
+    await navigate(marionette, `${baseUrl}/compat-nomse.html`);
+    const list3 = await waitForValue(marionette, 8000, LIST_BODY, listOk);
+    check('application list shown without MediaSource', list3.ok && !list3.value.bad, JSON.stringify(list3.value));
+    await clickSelector(marionette, 'button.poster');
+    const direct = (s) => !!s && s.width > 0 && !s.paused && s.via === 'rtc' && s.rtcActive;
+    const firstDirect = await waitForValue(marionette, 12000, STREAM_STATE, direct);
+    check('picture over WebRTC without MediaSource', firstDirect.ok, streamDetail(firstDirect.value));
+    const directBefore = await evaluate(marionette, STREAM_STATE);
+    await sleep(2000);
+    const directRate = rateSample(directBefore, await evaluate(marionette, STREAM_STATE));
+    check('frames normal without MediaSource', directRate.fps >= MIN_FPS, `fps=${Number(directRate.fps).toFixed(1)}`);
+    const cutAt = Date.now();
+    await evaluate(marionette, 'window.vipleCompat.rtc.pc.close(); return true;');
+    await sleep(400);
+    const again = await waitForValue(marionette, 10000, STREAM_STATE, direct);
+    check('reconnects without MediaSource', again.ok, `elapsed=${Date.now() - cutAt}ms ${streamDetail(again.value)}`);
 
         console.log(`compat check finished in ${Math.round((Date.now() - started) / 1000)} s`);
       })(),

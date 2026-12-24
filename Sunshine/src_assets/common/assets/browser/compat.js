@@ -35,6 +35,8 @@
   var RTC_STATS_MS = 1000;
   var RTC_FREEZE_MS = 2000; // 直連畫面停這麼久而閘道還在送就退回 MSE
   var RTC_NO_PICTURE_MS = 3000; // 接上這麼久還沒有任何一張畫面就退回 MSE
+  var RTC_ONLY_PICTURE_MS = 15000; // 沒有 MSE 可退時等久一點：從接上影像軌起算，外網的連線可能還沒通
+  var RTC_ONLY_FREEZE_MS = 5000; // 沒有 MSE 時停住這麼久就重新連線
   var RTC_PROMOTE_TICKS = 2;
   var RTC_AWAY_MS = 1500; // 檢查隔了這麼久才跑一次＝剛才被瀏覽器暫停（切走分頁、關螢幕）
   var TICK_MS = 250;
@@ -213,6 +215,23 @@
     var proto = P.prototype;
     return !!(proto && 'ontrack' in proto && typeof proto.createAnswer === 'function'
       && typeof proto.setRemoteDescription === 'function' && typeof proto.setLocalDescription === 'function');
+  }
+  function rtcVideoCanUse(env, doc) {
+    if (!rtcCanUse(env)) return false;
+    try {
+      var v = doc.createElement('video');
+      return !!v && ('srcObject' in v || 'mozSrcObject' in v);
+    } catch (e) { return false; }
+  }
+  /** 有 MSE 照舊先用 WebSocket＋MSE；沒有 MSE 才只能直接走 WebRTC，兩者都沒有不能播 */
+  function playbackMode(mse, rtc) { return mse ? 'mse' : rtc ? 'rtc' : ''; }
+  /** 直連出問題：有 MSE 才退回 WebSocket；沒有 MSE 只能結束並說明，不能一直等 */
+  function rtcFailureAction(canMse, active) { return canMse ? (active ? 'ws' : 'close') : 'fail'; }
+  /** 沒有 MSE 時直連失敗要顯示的原因（沿用一般頁面的字串） */
+  function rtcFailText(kind) {
+    if (kind === 'codec') return 'err_no_common_codec';
+    if (kind === 'no_video') return 'err_no_video';
+    return 'err_connection_failed';
   }
   function offerHasH264(sdp) {
     return typeof sdp === 'string' && /^m=video /m.test(sdp) && /a=rtpmap:\d+ h264\//i.test(sdp);
@@ -422,6 +441,8 @@
       var me = JSON.parse(body);
       request('GET', 'api/apps', null, function (st, list) {
         if (st !== 200) { errorView(t('netError')); return; }
+        // 沒有 MediaSource 但有可用的 WebRTC 也能播；兩者都沒有才顯示不支援
+        var playable = playbackMode(mseType(), rtcVideoCanUse(window, document)) !== '';
         var name = (me.host && me.host.name) || t('appTitle');
         document.title = name + ' · ' + t('appTitle');
         var apps = JSON.parse(list).map(function (a) {
@@ -444,7 +465,7 @@
           ])]),
           message ? h('p.banner.bad', { role: 'alert' }, message) : null,
           me.busy ? h('p.banner', null, me.busy.owner ? t('busyBanner', { owner: me.busy.owner }) : t('busyBannerAnon')) : null,
-          mseType() ? h('p.banner', null, t('compatNote')) : h('p.banner.bad', { role: 'alert' }, t('compatNoDecoder')),
+          playable ? h('p.banner', null, t('compatNote')) : h('p.banner.bad', { role: 'alert' }, t('compatNoDecoder')),
           h('div.sets', null, [
             choice(t('sRes'), 'h', [[720, '720p'], [1080, '1080p']]),
             choice(t('sFps'), 'fps', [[30, '30'], [60, '60']]),
@@ -1435,7 +1456,7 @@
 
   function play(app, takeover) {
     if (stream) return;
-    if (!mseType()) { window.alert(t('compatNoDecoder')); return; }
+    var canMse = mseType();
     var video = h('video', { muted: '', playsinline: '', autoplay: '' });
     video.muted = true;
     video.disableRemotePlayback = true;
@@ -1443,6 +1464,7 @@
     rtcVideo.muted = true;
     rtcVideo.disableRemotePlayback = true;
     var canRtc = rtcCanUse(window) && ('srcObject' in rtcVideo || 'mozSrcObject' in rtcVideo);
+    if (!playbackMode(canMse, canRtc)) { window.alert(t('compatNoDecoder')); return; }
     var surface = h('div.surface', { tabindex: '0' }, [video, rtcVideo]);
     var stage = h('p', null, t('stLaunching'));
     var cover = h('div.cover', { role: 'status' }, [h('div.spinner'), h('h2', null, app.title), stage, button(t('cancel'), '', function () { finish(); })]);
@@ -1540,7 +1562,7 @@
     var sampleVia = '';
     var rtc = {
       pc: null, gen: 0, stream: null, track: null, attached: false, attachAt: 0,
-      refused: !canRtc, ready: false, early: [], earlyTimer: 0, pendingIce: [],
+      refused: !canRtc, ready: !canMse, early: [], earlyTimer: 0, pendingIce: [],
       stats: {}, statsAt: 0, decMode: '', checkAt: 0,
       good: 0, prevTime: null, progressAt: 0, lastTime: 0,
     };
@@ -1560,6 +1582,12 @@
     function note(e) {
       if (ws && ws.readyState === 1 && attempt === 0) json({ t: 'log', e: e });
       else if (notes.length < 20) notes.push(e);
+    }
+    function directFailed(kind, why) {
+      if (ended) return;
+      note('compat rtc fail ' + kind + (why ? ' ' + why : ''));
+      if (kind === 'lost') { lost(why); return; } // 播到一半才斷：重新連線，連不回來才結束
+      finish(t(rtcFailText(kind)));
     }
     function askKey() {
       if (!ws || ws.readyState !== 1) return;
@@ -1645,6 +1673,7 @@
       broken: function () { finish(t('decodeFail')); },
       playBlocked: function () { showBlocked(); },
     });
+    if (!canMse) player.packet = function () {}; // 沒有 MSE：WebSocket 影像不進 Player，不建 MediaSource
     var input = new Input(surface, video, function (b) { if (ws && ws.readyState === 1) ws.send(b); }, function () { finish(); }, {
       mode: function () { return settings.touch; },
       onInput: sawInput,
@@ -1717,6 +1746,7 @@
       rtc.refused = true;
       json({ t: 'answer', sdp: '' });
       if (why) note('compat rtc refuse ' + why);
+      if (!canMse) directFailed(why === 'no h264' ? 'codec' : 'connect', why);
     }
 
     function addCandidate(pc, gen, c) {
@@ -1776,18 +1806,28 @@
       rtc.statsAt = 0;
       rtc.lastTime = rtcVideo.currentTime || 0;
       rtc.progressAt = now();
+      if (!canMse) { // 沒有 MSE 的那一層是空的，直連畫面要先露出來
+        setClass(rtcVideo, 'front', true);
+        setClass(video, 'back', true);
+      }
       try {
         var playRtc = rtcVideo.play();
-        if (playRtc && playRtc.catch) playRtc.catch(function (err) { if (playRefused(err) && rtc.active) showBlocked(); });
+        if (playRtc && playRtc.catch) playRtc.catch(function (err) { if (playRefused(err) && (rtc.active || !canMse)) showBlocked(); });
       } catch (e3) { /* 還沒開始 */ }
       track.onended = function () { if (rtc.track === track) onRtcDead('track ended'); };
     }
 
     function handleOffer(sdp) {
-      if (rtc.active) toWs('new offer', false);
-      else closeRtc('new offer');
+      if (rtc.active) {
+        if (canMse) toWs('new offer', false);
+        else closeRtc('new offer');
+      } else closeRtc('new offer');
       rtcOnGateway = false;
-      if (rtc.refused) { json({ t: 'answer', sdp: '' }); return; }
+      if (rtc.refused) {
+        json({ t: 'answer', sdp: '' });
+        if (!canMse) directFailed('connect', 'refused');
+        return;
+      }
       if (!canRtc) { sendEmptyAnswer('no rtc'); return; }
       if (!offerHasH264(sdp)) { sendEmptyAnswer('no h264'); return; }
       var pc;
@@ -1838,6 +1878,7 @@
         closeRtc('answer failed');
         rtc.refused = true;
         json({ t: 'answer', sdp: '' });
+        if (!canMse) directFailed(why === 'no h264 answer' ? 'codec' : 'connect', why);
       };
       var makeDesc = function (type, s) {
         if (window.RTCSessionDescription) return new window.RTCSessionDescription({ type: type, sdp: s });
@@ -1983,6 +2024,14 @@
       setClass(rtcVideo, 'front', true);
       setClass(video, 'back', true);
       if (stream) { stream.via = 'rtc'; stream.video = rtcVideo; }
+      if (!canMse) {
+        clearTimeout(pictureTimer);
+        pictureTimer = 0;
+        setCover(false);
+        input.setLive(true);
+        surface.focus();
+        wake();
+      }
       rtc.lastTime = rtcVideo.currentTime || 0;
       rtc.progressAt = now();
       player.unload();
@@ -2029,8 +2078,10 @@
 
     function onRtcDead(why) {
       if (!rtc.pc) return;
-      if (rtc.active) toWs(why, true);
-      else closeRtc();
+      var act = rtcFailureAction(canMse, rtc.active);
+      if (act === 'ws') toWs(why, true);
+      else if (act === 'close') closeRtc();
+      else directFailed(rtc.active ? 'lost' : 'connect', why);
     }
 
     function rtcCheck() {
@@ -2054,13 +2105,15 @@
       if (rtc.attached && rtcVideo.paused) {
         try {
           var pr = rtcVideo.play();
-          if (pr && pr.catch) pr.catch(function (err) { if (rtc.active && playRefused(err)) showBlocked(); });
+          if (pr && pr.catch) pr.catch(function (err) { if ((rtc.active || !canMse) && playRefused(err)) showBlocked(); });
         } catch (e) {
-          if (rtc.active && playRefused(e)) showBlocked();
+          if ((rtc.active || !canMse) && playRefused(e)) showBlocked();
         }
       }
+      if (!canMse && !tapCover.hidden) rtc.attachAt = at; // 在等使用者點「開始」，不算沒有畫面
       if (rtc.attached && !document.hidden) {
-        if (rtcPictureMissing(true, at - rtc.attachAt, rtcPictures(rtcVideo, rtc.stats), rtc.good, RTC_NO_PICTURE_MS)) {
+        if (rtcPictureMissing(true, at - rtc.attachAt, rtcPictures(rtcVideo, rtc.stats), rtc.good, canMse ? RTC_NO_PICTURE_MS : RTC_ONLY_PICTURE_MS)) {
+          if (!canMse) { directFailed('no_video', 'no picture'); return; }
           if (rtc.active) { toWs('no picture', true); return; }
           rtc.refused = true;
           note('compat rtc no picture');
@@ -2080,7 +2133,10 @@
           rtc.lastTime = nt;
           rtc.progressAt = at;
         }
-        if (!document.hidden && at - rtc.progressAt >= RTC_FREEZE_MS && gatewayStillSending(at)) toWs('stalled', true);
+        if (!document.hidden && at - rtc.progressAt >= (canMse ? RTC_FREEZE_MS : RTC_ONLY_FREEZE_MS) && gatewayStillSending(at)) {
+          if (!canMse) { directFailed('lost', 'stalled'); return; }
+          toWs('stalled', true);
+        }
       }
     }
 
@@ -2149,7 +2205,7 @@
       if (now() - lostAt > LOST_MS) { finish(t('netError')); return; }
       clearTimeout(pictureTimer);
       toWs('link lost', false);
-      rtc.ready = false;
+      rtc.ready = !canMse; // 沒有 MSE 就沒有第一張畫面可等，重連後收到 offer 直接建立
       rtc.early = [];
       clearTimeout(rtc.earlyTimer);
       rtc.earlyTimer = 0;
@@ -2177,12 +2233,17 @@
             if (stage.textContent !== label) stage.textContent = label;
           }
           awaitPicture();
-          if (player.started) clearTimeout(pictureTimer);
+          if (player.started || rtc.active) clearTimeout(pictureTimer);
           break;
         case 'video': player.setConfig(m); break;
         case 'fps': if (player.config) player.config.fps = m.v; break;
         case 'offer':
           if (!rtc.ready) {
+            if (!canMse) {
+              rtc.ready = true;
+              handleOffer(m.sdp);
+              break;
+            }
             rtc.early = [m];
             if (!rtc.earlyTimer) rtc.earlyTimer = setTimeout(function () { rtc.earlyTimer = 0; startRtc(); }, RTC_WAIT_MS);
           } else {
@@ -2201,7 +2262,9 @@
           rtc.early = [];
           clearTimeout(rtc.earlyTimer);
           rtc.earlyTimer = 0;
-          if (rtc.active) toWs('rtcoff', true);
+          if (!canMse) {
+            directFailed(rtc.active ? 'lost' : 'connect', 'rtcoff');
+          } else if (rtc.active) toWs('rtcoff', true);
           else closeRtc();
           break;
         case 'stats':
@@ -2328,7 +2391,8 @@
   window.vipleCompatRules = {
     shouldJump: shouldJump, trimJumps: trimJumps, fpsLowerReason: fpsLowerReason, nextFps: nextFps, screenHz: screenHz, fpsForScreen: fpsForScreen, nextHeight: nextHeight,
     stallAction: stallAction, showStalled: showStalled, jumpTarget: jumpTarget, keepStable: keepStable, displayedFrames: displayedFrames,
-    rtcCanUse: rtcCanUse, offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
+    rtcCanUse: rtcCanUse, rtcVideoCanUse: rtcVideoCanUse, playbackMode: playbackMode, rtcFailureAction: rtcFailureAction, rtcFailText: rtcFailText,
+    offerHasH264: offerHasH264, answerHasH264: answerHasH264, rtcStatFields: rtcStatFields, rtcAdvancing: rtcAdvancing,
     rtcPictureMissing: rtcPictureMissing, rtcPictures: rtcPictures, rtcAway: rtcAway,
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,

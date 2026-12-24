@@ -176,6 +176,29 @@ test('RTCPeerConnection 能力要功能偵測，不收就退回 MSE', () => {
   assert.equal(rules.rtcCanUse(null), false);
 });
 
+test('沒有 MediaSource 但有可用的 WebRTC 就直接播，失敗要說明不能一直等', () => {
+  const env = { RTCPeerConnection: { prototype: { ontrack: null, setRemoteDescription() {}, createAnswer() {}, setLocalDescription() {} } }, MediaStream: function () {} };
+  const docSrc = { createElement: () => ({ srcObject: null }) };
+  const docMoz = { createElement: () => ({ mozSrcObject: null }) };
+  const docOld = { createElement: () => ({}) };
+  assert.equal(rules.rtcVideoCanUse(env, docSrc), true);
+  assert.equal(rules.rtcVideoCanUse(env, docMoz), true);
+  assert.equal(rules.rtcVideoCanUse(env, docOld), false);
+  assert.equal(rules.rtcVideoCanUse(null, docSrc), false);
+  assert.equal(rules.rtcVideoCanUse(env, { createElement() { throw new Error('old'); } }), false);
+  assert.equal(rules.playbackMode(true, false), 'mse');
+  assert.equal(rules.playbackMode(true, true), 'mse', '有 MSE 維持原來先 WS 再換直連');
+  assert.equal(rules.playbackMode(false, true), 'rtc', '沒有 MSE 但有 WebRTC 直接播');
+  assert.equal(rules.playbackMode(false, false), '', '兩者都沒有不能播');
+  assert.equal(rules.rtcFailureAction(true, true), 'ws');
+  assert.equal(rules.rtcFailureAction(true, false), 'close');
+  assert.equal(rules.rtcFailureAction(false, true), 'fail');
+  assert.equal(rules.rtcFailureAction(false, false), 'fail', '沒有 MSE 不能退回 WebSocket 一直轉圈');
+  assert.equal(rules.rtcFailText('codec'), 'err_no_common_codec');
+  assert.equal(rules.rtcFailText('no_video'), 'err_no_video');
+  assert.equal(rules.rtcFailText('connect'), 'err_connection_failed');
+});
+
 test('offer 要有 H.264 的影像軌才收', () => {
   const ok = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n';
   assert.equal(rules.offerHasH264(ok), true);
