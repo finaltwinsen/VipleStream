@@ -40,6 +40,8 @@ const DROP_MS = 2;
 
 export class Playout {
   constructor() {
+    this.lateBuf = new Float64Array(STEPS + 1);
+    this.rankBuf = new Float64Array(STEPS + 1);
     this.reset();
   }
 
@@ -73,15 +75,33 @@ export class Playout {
     s.off.push(off);
     s.min = Math.min(s.min, off);
     s.max = Math.max(s.max, off);
-    this.base = Math.min(...this.steps.slice(-RECENT).map((x) => x.min));
+    const steps = this.steps;
+    const count = steps.length;
+    let base = Infinity;
+    for (let i = Math.max(0, count - RECENT); i < count; i++) {
+      if (steps[i].min < base) base = steps[i].min;
+    }
+    this.base = base;
     if (this.warmUntil > 0) {
       this.play = this.base;
       return;
     }
     // 零星頓一下（每秒不到一次）不算抖：為了它讓每一張都多等，操作的延遲划不來。最近 2 秒有一半都晚到才是真的開始抖了。
     // 晚到不滿一格的也照算：試過不算，省不到 2 毫秒，間隔卻比沒有緩衝時還不平均
-    const late = this.steps.map((x, i) => x.max - this.#floor(i));
-    const need = Math.max(rank(late, Math.floor(late.length / 5)), late.length > RECENT ? rank(late.slice(-RECENT), RECENT / 2 - 1) : 0);
+    const late = this.lateBuf;
+    for (let i = 0; i < count; i++) {
+      let floor = Infinity;
+      const lo = Math.max(0, i - NEAR);
+      const hi = Math.min(count - 1, i + NEAR);
+      for (let j = lo; j <= hi; j++) {
+        if (steps[j].min < floor) floor = steps[j].min;
+      }
+      late[i] = steps[i].max - floor;
+    }
+    const need = Math.max(
+      kthLargest(late, 0, count, Math.floor(count / 5), this.rankBuf),
+      count > RECENT ? kthLargest(late, count - RECENT, RECENT, RECENT / 2 - 1, this.rankBuf) : 0,
+    );
     // 快升慢降：線路變抖的下一刻就要夠；變好了要確定一陣子，不然每次來回都會頓一下
     if (need >= this.want - DROP_MS) {
       this.want = Math.max(need, this.want);
@@ -116,5 +136,10 @@ export class Playout {
   }
 }
 
-/** 第 n 大的（從 0 起算）：零星的一次停頓不必讓每一張都多等 */
-const rank = (late, n) => [...late].sort((a, b) => b - a)[n];
+/** 第 n 大的（從 0 起算）：零星的一次停頓不必讓每一張都多等。重用 rankBuf，不在每張配一個排序陣列 */
+function kthLargest(values, from, length, n, rankBuf) {
+  rankBuf.fill(-Infinity);
+  for (let i = 0; i < length; i++) rankBuf[i] = values[from + i];
+  rankBuf.sort();
+  return rankBuf[rankBuf.length - 1 - n];
+}
