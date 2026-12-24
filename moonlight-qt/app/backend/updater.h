@@ -10,6 +10,9 @@
 
 #include "updateassetrules.h"
 
+class QEventLoop;
+class QProcess;
+
 // VipleStream 自動更新器 — 從 GitHub Releases 抓 asset、下載，再交給另一個
 // 行程換檔並重開。流程：
 //   1. queryAssetList()  → GitHub /releases/latest，挑符合平台的 asset
@@ -125,6 +128,11 @@ private:
     qint64                 m_BytesTotal;
     QString                m_Status;
     bool                   m_Cancelled;
+    // §UPDATE-PROBE：試跑新檔時用的是區域事件迴圈（不收輸入）；這段期間拒絕另一個
+    // startUpdate，離開或物件被收掉時也要叫得醒迴圈、殺得掉探測行程。
+    bool                   m_ProbeActive = false;
+    QEventLoop*            m_ActiveProbeLoop = nullptr;
+    QProcess*              m_ActiveProbeProcess = nullptr;
     // §REVIEW-1104：下載寫入失敗（磁碟滿、位元組數不符）時不要發 readyToRestart
     bool                   m_DownloadWriteFailed;
     UpdateAssetRules::Platform m_Platform;  // §F9：建構時偵測一次

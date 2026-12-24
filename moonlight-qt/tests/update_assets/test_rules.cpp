@@ -462,6 +462,12 @@ int main()
         CHECK(!allowAutoInstallForVersion(QStringLiteral("2.1.204"), QStringLiteral("V2.1.204")));
         CHECK(allowAutoInstallForVersion(QStringLiteral("2.1.204"), QStringLiteral("2.1.205")));
         CHECK(allowAutoInstallForVersion(QStringLiteral("2.1.204"), QString()));
+
+        beginCase("probe: another update cannot start while probing");
+        CHECK(!updateBusy(false, false));
+        CHECK(updateBusy(true, false));
+        CHECK(updateBusy(false, true));
+        CHECK(updateBusy(true, true));
     }
 
     std::printf("update asset rules: %d checks, %d failure(s)\n", g_Checks, g_Failures);

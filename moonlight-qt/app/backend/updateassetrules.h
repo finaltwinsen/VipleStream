@@ -512,6 +512,12 @@ inline bool allowAutoInstallForVersion(const QString& unrunnableVersion, const Q
     return blocked.isEmpty() || offered.isEmpty() || blocked != offered;
 }
 
+// §UPDATE-PROBE：下載請求或試跑新檔還在進行時，startUpdate 不可重入（兩者都只有主執行緒讀寫）。
+inline bool updateBusy(bool requestInFlight, bool probeInFlight)
+{
+    return requestInFlight || probeInFlight;
+}
+
 // ── Quest 更新下載檔的啟動清理（只是純函式，Updater::cleanupStaleDownloads 呼叫）。
 //    下載檔約 85 MB，留在 app 的 files 目錄；啟動時刪掉：
 //    ① 超過 maxAgeSecs（預設 1 天）；② 檔名帶的版號不高於目前版號（已裝過或更舊）。

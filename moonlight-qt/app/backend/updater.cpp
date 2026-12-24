@@ -17,6 +17,7 @@
 #include <QTimer>
 #include <QSysInfo>
 #include <QSettings>
+#include <QPointer>
 #include <QDebug>
 
 #ifdef Q_OS_WIN
@@ -325,6 +326,14 @@ QString Updater::manualUpdateHint() const
 
 Updater::~Updater()
 {
+    // §UPDATE-PROBE：解構可能發生在試跑的區域事件迴圈裡（引擎／對話框收掉）。
+    // 先叫醒迴圈並殺掉探測行程；checkAppImageCanRun 醒來後看 QPointer 就知道不能再碰 this。
+    if (m_ActiveProbeProcess && m_ActiveProbeProcess->state() != QProcess::NotRunning) {
+        m_ActiveProbeProcess->kill();
+    }
+    if (m_ActiveProbeLoop) {
+        m_ActiveProbeLoop->quit();
+    }
     if (m_CurrentReply) {
         // §REVIEW-1119：abort() 會同步發出 finished，槽函式把 m_CurrentReply 清成空之後再 deleteLater 就會崩。
         // 和下面的 m_NotesReply 一樣，先斷開這個物件的連線。
@@ -396,7 +405,7 @@ void Updater::fail(const QString& errorMessage)
 
 void Updater::startUpdate(const QString& version)
 {
-    if (m_CurrentReply) {
+    if (UpdateAssetRules::updateBusy(m_CurrentReply != nullptr, m_ProbeActive)) {
         qDebug() << "[VIPLE-UPDATE] startUpdate ignored — already in progress";
         return;
     }
@@ -548,6 +557,16 @@ void Updater::handleNotesFinished()
 void Updater::cancel()
 {
     if (!m_CurrentReply) {
+        // §UPDATE-PROBE：試跑時沒有網路 reply，取消要殺掉探測行程並叫醒區域事件迴圈。
+        if (m_ProbeActive) {
+            m_Cancelled = true;
+            if (m_ActiveProbeProcess && m_ActiveProbeProcess->state() != QProcess::NotRunning) {
+                m_ActiveProbeProcess->kill();
+            }
+            if (m_ActiveProbeLoop) {
+                m_ActiveProbeLoop->quit();
+            }
+        }
         return;
     }
     m_Cancelled = true;
@@ -935,9 +954,16 @@ void Updater::handleDownloadFinished()
     // §UPDATE-PROBE：AppImage 覆蓋前先在暫存位置試跑新檔；失敗保留舊檔（還沒動過），
     // fail() 清掉整個 staging 並把訊息交給更新對話框。
     if (m_Platform.packaging == UpdateAssetRules::Packaging::AppImage) {
+        QPointer<Updater> self(this);
         QString probeError;
         if (!checkAppImageCanRun(&probeError)) {
-            fail(probeError);
+            if (!self) {
+                return;  // 試跑期間物件已被收掉（程式結束／引擎解構），不要再碰 this
+            }
+            fail(m_Cancelled ? tr("Update cancelled.") : probeError);
+            return;
+        }
+        if (!self) {
             return;
         }
     }
@@ -998,7 +1024,10 @@ static bool shellExecuteRunas(const QString& exe, const QString& args, bool elev
 #if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
 bool Updater::checkAppImageCanRun(QString* errorMessage)
 {
+    const QPointer<Updater> self(this);
     const QString probePath = QDir(m_StageDir).filePath(QStringLiteral("viplestream_probe.sh"));
+    const QString downloadPath = m_DownloadPath;
+    const QString version = m_Version;
     QFile sf(probePath);
     if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         *errorMessage = tr("Cannot write helper script: %1").arg(sf.errorString());
@@ -1018,7 +1047,7 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
 
     // 下載檔由 QFile 建立，沒有執行位元；和後面換檔 helper 一樣先加執行權限。
     // 不看 isExecutable()：暫存目錄掛成 noexec 時它也回 false，那種情況由腳本回 25。
-    if (!QFile::setPermissions(m_DownloadPath,
+    if (!QFile::setPermissions(downloadPath,
             QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner |
             QFileDevice::ReadGroup | QFileDevice::ExeGroup |
             QFileDevice::ReadOther | QFileDevice::ExeOther)) {
@@ -1031,7 +1060,7 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
     QProcess proc;
     proc.setProcessChannelMode(QProcess::MergedChannels);
     proc.start(QStringLiteral("/bin/bash"),
-               QStringList{ probePath, m_DownloadPath, m_Version, QStringLiteral("20") });
+               QStringList{ probePath, downloadPath, version, QStringLiteral("20") });
     bool started = proc.waitForStarted(5000);
     bool finished = false;
     bool processTimedOut = false;
@@ -1046,7 +1075,24 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
         // 沒有 FUSE 時會跑兩次，各自最多 22 秒
         guard.start(50000);
         if (proc.state() != QProcess::NotRunning) {
+            m_ProbeActive = true;
+            m_ActiveProbeLoop = &loop;
+            m_ActiveProbeProcess = &proc;
             loop.exec(QEventLoop::ExcludeUserInputEvents);
+            if (self) {
+                self->m_ActiveProbeProcess = nullptr;
+                self->m_ActiveProbeLoop = nullptr;
+                self->m_ProbeActive = false;
+            }
+            else {
+                // 試跑期間物件被收掉（程式結束／引擎解構）：收掉行程與腳本就走，不再碰 this。
+                if (proc.state() != QProcess::NotRunning) {
+                    proc.kill();
+                    proc.waitForFinished(2000);
+                }
+                QFile::remove(probePath);
+                return false;
+            }
         }
         finished = proc.state() == QProcess::NotRunning;
         if (!finished) {
@@ -1063,6 +1109,10 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
                         : proc.exitStatus() == QProcess::NormalExit ? proc.exitCode() : 24;
     const QString output = QString::fromLocal8Bit(proc.readAll());
     QFile::remove(probePath);
+    if (m_Cancelled) {
+        *errorMessage = tr("Update cancelled.");
+        return false;
+    }
     if (exitCode == 25) {
         // 暫存目錄不准執行程式：測不了，不代表新版跑不起來，照原本的流程更新。
         qInfo() << "[VIPLE-UPDATE] AppImage probe skipped: programs cannot run from the download directory";
@@ -1070,7 +1120,7 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
     }
 
     const UpdateAssetRules::AppImageProbeVerdict verdict =
-        UpdateAssetRules::classifyAppImageProbe(exitCode, processTimedOut, output, m_Version);
+        UpdateAssetRules::classifyAppImageProbe(exitCode, processTimedOut, output, version);
     qDebug() << "[VIPLE-UPDATE] AppImage probe" << UpdateAssetRules::toString(verdict.outcome)
              << "exit" << exitCode << "reported" << verdict.reportedVersion;
 
@@ -1084,7 +1134,7 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
     }
 
     const QString detail = verdict.detail.isEmpty() ? QStringLiteral("(no output)") : verdict.detail;
-    qWarning() << "[VIPLE-UPDATE] new AppImage" << m_Version << "failed the trial run:"
+    qWarning() << "[VIPLE-UPDATE] new AppImage" << version << "failed the trial run:"
                << UpdateAssetRules::toString(verdict.outcome) << "—" << redactHomePath(detail);
     if (!output.trimmed().isEmpty()) {
         // 除了重點行，留一小段完整輸出方便判斷（路徑可能落在家目錄就遮掉）。
@@ -1093,9 +1143,9 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
     }
     if (verdict.rememberAsUnrunnable) {
         QSettings settings;
-        settings.setValue(QLatin1String(kUnrunnableVersionKey), m_Version);
+        settings.setValue(QLatin1String(kUnrunnableVersionKey), version);
         settings.sync();
-        qInfo() << "[VIPLE-UPDATE] remembered version" << m_Version
+        qInfo() << "[VIPLE-UPDATE] remembered version" << version
                 << "as unable to run on this system; automatic updates will skip it";
     }
 
@@ -1104,7 +1154,7 @@ bool Updater::checkAppImageCanRun(QString* errorMessage)
         *errorMessage = tr("This system's libraries are too old to run the new version, so the update was not installed. The current version is still in use.");
         break;
     case UpdateAssetRules::AppImageProbeOutcome::VersionMismatch:
-        *errorMessage = tr("The downloaded update did not report version %1, so it was not installed.").arg(m_Version);
+        *errorMessage = tr("The downloaded update did not report version %1, so it was not installed.").arg(version);
         break;
     case UpdateAssetRules::AppImageProbeOutcome::Timeout:
         *errorMessage = tr("The new version did not start in time, so the update was not installed.");
