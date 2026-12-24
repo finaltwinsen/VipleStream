@@ -423,6 +423,17 @@ TEST(SelfUpdatePolicyLinuxHelperExit, ClassifiesEveryDocumentedCode) {
   }
 }
 
+TEST(SelfUpdatePolicyLinuxHelperExit, ManagedHelperFailureLeavesPreRestartErrorsToServer) {
+  // helper 自己寫結果的：0（成功）、-2（交接）、6（重啟失敗且舊版本來不穩）
+  EXPECT_FALSE(p::managed_helper_failure_needs_result(0));
+  EXPECT_FALSE(p::managed_helper_failure_needs_result(p::managed_helper_handed_off));
+  EXPECT_FALSE(p::managed_helper_failure_needs_result(6));
+  // 重啟前就失敗：helper 不寫 self_update.result，server 要補寫
+  for (const int code : {1, 2, 3, 4, 5, 7, 8, 126, 127, -1}) {
+    EXPECT_TRUE(p::managed_helper_failure_needs_result(code)) << code;
+  }
+}
+
 TEST(SelfUpdatePolicyBadVersion, ParsesOldAndNewRecords) {
   // 舊格式兩欄：沒有原因，當成 start（裝了起不來）
   {

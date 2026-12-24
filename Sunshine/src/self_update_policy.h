@@ -212,6 +212,21 @@ namespace self_update_policy {
     }
   }
 
+  /// 可攜版 `--portable-managed` 子行程在 server 關機時留著自己做完的特殊結束碼。
+  constexpr int managed_helper_handed_off = -2;
+
+  /**
+   * @brief 可攜版 `--portable-managed` 子行程非 0 結束時，server 要不要補寫 self_update.result。
+   *
+   * helper 只在走到重啟服務（viple_maybe_restart／viple_restart_previous）時自己寫結果：
+   * 0＝成功已寫版號；-2＝交接給腳本；6＝重啟失敗但舊版本來不穩，已寫 FAILED。
+   * 其他非 0 都是重啟前就失敗（驗證、解壓、試跑、切換、中斷、fork 失敗等），helper 不寫，
+   * 還活著的 server 要補寫 FAILED（與一般 Linux 路徑的 failed 分類一致）。
+   */
+  constexpr bool managed_helper_failure_needs_result(int rc) {
+    return rc != 0 && rc != managed_helper_handed_off && rc != 6;
+  }
+
   /// 從 helper 的 log 尾巴挑最後一個非空行（helper 把失敗原因寫在最後一行），去掉 CR 與前後空白，
   /// 太長就截斷（max_len 含 "..."）。給失敗通知、主機 log 與 self_update.result 的第一行用。
   inline std::string last_nonempty_line(std::string_view text, std::size_t max_len = 300) {

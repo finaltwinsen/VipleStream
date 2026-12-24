@@ -2926,7 +2926,7 @@ finally {
       return false;
     }
 
-    constexpr int kHandedOff = -2;  ///< run_argv：server 要關了，子行程留著自己做完
+    constexpr int kHandedOff = self_update_policy::managed_helper_handed_off;  ///< run_argv：server 要關了，子行程留著自己做完
     std::atomic<bool> g_handed_off {false};  ///< 重啟與結果檔交給單元外的更新腳本
 
     // fork/execvp（不經 shell、不需引號逃逸），stdout/stderr 導向 log 檔
@@ -3157,6 +3157,11 @@ finally {
             BOOST_LOG(info) << "[VIPLE-UPDATE] supervised portable update rc=" << rc;
             if (rc == 2) write_bad_version(rel.version);
             if (rc != 0) {
+              // helper 在重啟前失敗（驗證、解壓、試跑、切換等）不會自己寫 self_update.result，由還活著的 server 補寫；
+              // 重啟失敗且舊版本來不穩的 6 已由 helper 寫過 FAILED，不再重複。
+              if (self_update_policy::managed_helper_failure_needs_result(rc)) {
+                installer_failed = true;
+              }
               if (error) *error = "package install failed (rc " + std::to_string(rc) + ")\n" + log_tail(log, 4);
               return false;
             }
