@@ -38,6 +38,7 @@ namespace platf::linux_vr {
     uint32_t hz_milli = 0;
     viple_vr_ipc::LayerMode layer_mode = viple_vr_ipc::LayerMode::Off;
     bool layer_capture = false;  ///< layer 分眼成立時由 layer 擷取
+    bool wait_capture = false;  ///< §VR-CAP-WAIT：xrWaitFrame 等第 k−2 幀的擷取 fence
     /// 這一場的遊戲（0＝不限定）。不是 0 時，Hello 的 SteamAppId 對不上的 layer 一律拿到 Off（場次期間 implicit layer
     /// 也會載進使用者別的 Vulkan 程式）
     uint32_t steam_appid = 0;

@@ -25,8 +25,8 @@
 //   蓋章的 tick 改用 eye_state 的 frame_tick，layer 送出的幀也帶同一個值）
 //   stall_log（1＝停頓診斷：遊戲交完一幀後超過 20／60／200／500／900 ms 沒有交下一幀時，印出交幀的那條執行緒停在哪個
 //   系統呼叫、哪個模組，以及行程裡還在跑的執行緒；「hitch」行（兩次 xrEndFrame 相隔超過 1.6 個週期）不必開這個就有）
-//   wait_capture_fence（1＝§VR-CAP-WAIT：xrWaitFrame 等第 k−2 幀的擷取 fence 完成才放行，最多等一個週期，連續逾時 3 次
-//   這一場自動停用；只作用在 runtime 自己擷取的場次，一卡一眼由 layer 擷取時沒有 fence 可等。預設 0＝完全照原本）
+//   wait_capture_fence（1＝§VR-CAP-WAIT：xrWaitFrame 等第 k−2 幀的擷取 fence 完成才放行，最多等三個週期，連續逾時 3 次
+//   先停一段時間再試；只作用在 runtime 自己擷取的場次，一卡一眼由 layer 擷取時沒有 fence 可等。預設 0＝完全照原本）
 //
 // §VR-XR-PORT（2026-12-08，異色瞳 Windows 化 W2）同一份原始碼也建 Windows 的 viple_openxr.dll（build_win.sh）：
 //   - 平台相依的部分（時鐘、睡眠、路徑式退路的目錄與共享檔、log 輸出、停頓診斷、匯出修飾）在 viple_xr_platform*.h；
@@ -218,6 +218,7 @@ namespace {
     c.layer_mode = s.layer_mode;
     c.layer_capture_wanted = s.layer_mode == (uint32_t) viple_vr_ipc::LayerMode::Dual && (s.flags & viple_vr_ipc::kSessionLayerCapture);
     c.layer_capture = false;  // xrCreateSession 再定
+    if (s.flags & viple_vr_ipc::kSessionWaitCapture) c.wait_capture_fence = true;  // §VR-CAP-WAIT
     c.capture_name = viple_vr_ipc::field_str(s.capture_name, sizeof(s.capture_name));
   }
 
@@ -2350,7 +2351,7 @@ namespace {
     sleep_until_ns(target);
     int64_t waited_ns = 0;
     if (wait_capture) {
-      // 不可以拿著 inst->m 等：Capture 自己鎖 m_、等待時放掉；最多一個週期，逾時太多次自己停用這一場。
+      // 不可以拿著 inst->m 等：Capture 自己鎖 m_、等待時放掉；最多 kCaptureWaitMaxPeriods 格，連續逾時先停一段時間再試。
       waited_ns = s->capture.wait_frame_fence(wait_frame_k, period);
     } else if (wait_layer) {
       // 一卡一眼：等前兩格左右兩張卡的擷取 fence（layer 公布的共享狀態）；沒有紀錄就不等。
@@ -2362,8 +2363,17 @@ namespace {
         for (Session::WaitedLate &w : s->waited_late) {
           if (w.display == display) {
             w.wait_ns = waited_ns;
+            w.display += viple_xr::capture_wait_display_shift_ns(waited_ns, period);
             break;
           }
+        }
+        // 等超過一格：這一幀與下一次的節拍一起往後挪整數格，相位不變
+        if (const int64_t shift = viple_xr::capture_wait_display_shift_ns(waited_ns, period); shift > 0) {
+          if (s->last_display_ns == display) {
+            s->last_display_ns += shift;
+            s->next_frame_ns += shift;
+          }
+          display += shift;
         }
       }
       s->pending_layer_wait_ns = (wait_layer && waited_ns > 0) ? waited_ns : 0;  // xrBeginFrame 寫給 layer 調整 FrameMsg 的 t_submit

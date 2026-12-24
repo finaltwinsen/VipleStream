@@ -513,6 +513,9 @@ namespace config {
     /// balloc:<秒>｜stopcmd:<秒>｜gpu:<秒>（預設空＝不注入）。
     /// 驗一卡一眼的退路（vr/vr_dualgpu_state.h 的 parse_dev_fault）；正式使用不要設
     std::string dual_gpu_dev_fault;
+    /// §VR-CAP-WAIT：vr_wait_capture_fence（enabled 預設，只有 Linux 主機）。遊戲的 xrWaitFrame 等第 k−2 幀的擷取 fence，
+    /// 顯示卡吃滿時少排一幀。實測約少 9 ms、張數不變；沒吃滿時一次都不會等
+    bool wait_capture_fence = true;
     /// §VR-DUAL-CONSIST（2026-12-12）：兩眼一致性檢查的門檻（見 vr/vr_dual_consist.h；預設值由 CachyOS 白名單遊戲的
     /// 一卡一眼正常場次分布訂）。min_ratio＝右／左平均亮度比下限（上限是倒數）；min_corr＝容許水平位移後的相關係數下限；
     /// warn_after＝連續幾次不一致才印警告（約 2 秒一次）。

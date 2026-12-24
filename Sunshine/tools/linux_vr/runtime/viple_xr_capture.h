@@ -544,7 +544,7 @@ namespace viple_xr {
           wait_.note_result(d.frame, CaptureWaitResult::Timeout, now - start);
           if (!was_disabled && wait_.session_disabled()) {
             char buf[160];
-            snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 擷取等待連續逾時 %d 次，這一場停用等待", kCaptureWaitMaxTimeouts);
+            snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 擷取等待連續逾時 %d 次，先停用一段時間再試", kCaptureWaitMaxTimeouts);
             note(buf);
           }
           return now - start;
@@ -615,7 +615,7 @@ namespace viple_xr {
           wait_.note_result(d.frame, CaptureWaitResult::Timeout, now - start);
           if (!was_disabled && wait_.session_disabled()) {
             char buf[160];
-            snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 擷取等待連續逾時 %d 次，這一場停用等待", kCaptureWaitMaxTimeouts);
+            snprintf(buf, sizeof(buf), "[VIPLE-XR-CAP] 擷取等待連續逾時 %d 次，先停用一段時間再試", kCaptureWaitMaxTimeouts);
             note(buf);
           }
           return now - start;

@@ -137,6 +137,7 @@ namespace viple_vr_ipc {
 
   /// Session.flags
   inline constexpr uint32_t kSessionLayerCapture = 1u;  ///< layer 分眼成立時由 layer 擷取（runtime 不自己擷取）
+  inline constexpr uint32_t kSessionWaitCapture = 4u;  ///< §VR-CAP-WAIT：xrWaitFrame 等第 k−2 幀的擷取 fence（舊 runtime 不認得就忽略）
   inline constexpr uint32_t kSessionLayerProfile = 2u;  ///< Session 之後緊接著一則 LayerProfile（只給 layer／工具）
 
   struct Header {

@@ -177,7 +177,7 @@ namespace platf::linux_vr {
     s.eye_height = session.eye_height;
     s.hz_milli = session.hz_milli;
     s.layer_mode = (uint32_t) session.layer_mode;
-    s.flags = session.layer_capture ? ipc::kSessionLayerCapture : 0u;
+    s.flags = (session.layer_capture ? ipc::kSessionLayerCapture : 0u) | (session.wait_capture ? ipc::kSessionWaitCapture : 0u);
     s.region_bytes = ipc::kRegionBytes;
     s.server_pid = (uint32_t) ::getpid();
     s.steam_appid = session.steam_appid;
@@ -674,7 +674,7 @@ namespace platf::linux_vr {
     }
     g_server = server;
     BOOST_LOG(info) << "[VIPLE-VR-IPC] armed @" << opt.name << " gen=" << g_generation << " eye=" << session.eye_width << "x" << session.eye_height
-                    << " hz=" << session.hz_milli / 1000.0 << " layer=" << mode_name((uint32_t) session.layer_mode) << " layer_capture=" << (session.layer_capture ? 1 : 0)
+                    << " hz=" << session.hz_milli / 1000.0 << " layer=" << mode_name((uint32_t) session.layer_mode) << " layer_capture=" << (session.layer_capture ? 1 : 0) << " wait_capture=" << (session.wait_capture ? 1 : 0)
                     << " appid=" << session.steam_appid << " layer_profile=" << session.layer_profile.size() << "B"
                     << " capture=@" << opt.capture_name << " regions=" << (opt.region_fd[0] >= 0) << (opt.region_fd[1] >= 0) << (opt.region_fd[2] >= 0);
   }

@@ -26,6 +26,12 @@ namespace viple_xr {
 
   inline constexpr int kCaptureWaitLookback = 2;
   inline constexpr int kCaptureWaitMaxTimeouts = 3;
+  // 連續逾時後先停這麼多幀再試一次（144 Hz 約 5 秒）；再逾時就加倍，最多約 1 分鐘。載入畫面、編著色器時一定會連續逾時，
+  // 以前整場就此停用，吃滿顯示卡的遊戲反而永遠用不到。
+  inline constexpr uint64_t kCaptureWaitPauseFrames = 720;
+  inline constexpr uint64_t kCaptureWaitPauseMaxFrames = 11520;
+  // 最多等幾格。只等一格的話，顯示卡真的吃滿（一張要一格以上）時每次都逾時，等於沒有作用。
+  inline constexpr int64_t kCaptureWaitMaxPeriods = 3;
   inline constexpr size_t kCaptureWaitRecords = 8;
 
   enum class CaptureWaitMode : uint8_t {
@@ -52,7 +58,7 @@ namespace viple_xr {
     uint64_t timeouts = 0;  // 其中逾時幾次
     uint64_t p50_ns = 0;
     uint64_t p95_ns = 0;
-    bool disabled = false;  // 這一場是否已自動停用
+    bool disabled = false;  // 現在是否自動停用中
   };
 
   /// §VR-CAP-WAIT：xrWaitFrame 時要等 layer 的哪一個 tick。
@@ -78,6 +84,11 @@ namespace viple_xr {
     return std::max<int64_t>(1, submit_ns - wait_ns);
   }
 
+  /// 等超過一格時，這一幀的顯示時間要往後挪幾格（遊戲拿它算頭部姿態，不可以給已經過去的時間點）。
+  inline int64_t capture_wait_display_shift_ns(int64_t wait_ns, int64_t period_ns) {
+    return wait_ns > 0 && period_ns > 0 ? wait_ns / period_ns * period_ns : 0;
+  }
+
   class CaptureWaitPolicy {
   public:
     void reset() {
@@ -87,12 +98,11 @@ namespace viple_xr {
       timeouts_ = 0;
       consecutive_timeouts_ = 0;
       disabled_ = false;
+      resume_frame_ = 0;
+      pause_frames_ = kCaptureWaitPauseFrames;
     }
 
-    void disable_session() {
-      disabled_ = true;
-    }
-
+    /// 自動停用中：連續逾時之後，到下一次成功等完為止
     bool session_disabled() const {
       return disabled_;
     }
@@ -150,7 +160,7 @@ namespace viple_xr {
     /// frame_k＝這一次 xrWaitFrame 的幀序號（1 起）；period_ns＝這一格的週期。
     CaptureWaitDecision decide(uint64_t frame_k, CaptureWaitMode mode, int64_t now_ns, int64_t period_ns) const {
       CaptureWaitDecision d;
-      if (mode == CaptureWaitMode::Off || disabled_ || period_ns <= 0 || frame_k <= static_cast<uint64_t>(kCaptureWaitLookback)) {
+      if (mode == CaptureWaitMode::Off || (disabled_ && frame_k < resume_frame_) || period_ns <= 0 || frame_k <= static_cast<uint64_t>(kCaptureWaitLookback)) {
         return d;
       }
       const uint64_t target = frame_k - static_cast<uint64_t>(kCaptureWaitLookback);
@@ -181,7 +191,8 @@ namespace viple_xr {
       d.wait = true;
       d.frame = target;
       d.fences = r->fences;
-      d.deadline_ns = period_ns > std::numeric_limits<int64_t>::max() - now_ns ? std::numeric_limits<int64_t>::max() : now_ns + period_ns;
+      const int64_t room = std::numeric_limits<int64_t>::max() - now_ns;
+      d.deadline_ns = period_ns > room / kCaptureWaitMaxPeriods ? std::numeric_limits<int64_t>::max() : now_ns + period_ns * kCaptureWaitMaxPeriods;
       return d;
     }
 
@@ -196,6 +207,8 @@ namespace viple_xr {
       waited_++;
       if (result == CaptureWaitResult::Done) {
         consecutive_timeouts_ = 0;
+        disabled_ = false;
+        pause_frames_ = kCaptureWaitPauseFrames;
         if (Rec *r = find(frame); r && r->fences != 0) {
           r->done = need_mask(*r);
         }
@@ -204,6 +217,8 @@ namespace viple_xr {
       timeouts_++;
       if (++consecutive_timeouts_ >= kCaptureWaitMaxTimeouts) {
         disabled_ = true;
+        resume_frame_ = frame + static_cast<uint64_t>(kCaptureWaitLookback) + pause_frames_;
+        pause_frames_ = std::min(pause_frames_ * 2, kCaptureWaitPauseMaxFrames);
       }
     }
 
@@ -274,6 +289,8 @@ namespace viple_xr {
     uint64_t timeouts_ = 0;
     int consecutive_timeouts_ = 0;
     bool disabled_ = false;
+    uint64_t resume_frame_ = 0;  // 停用中：到這一幀再試一次
+    uint64_t pause_frames_ = kCaptureWaitPauseFrames;
   };
 
 }  // namespace viple_xr

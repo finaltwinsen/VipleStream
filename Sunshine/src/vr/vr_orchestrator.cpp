@@ -3884,6 +3884,7 @@ namespace vr::orchestrator {
       // 一卡一眼：協商成兩眼各一段位元流時，layer（載入了的話）分眼並各自擷取
       ipc.layer_mode = job.neg.dual_eye ? viple_vr_ipc::LayerMode::Dual : viple_vr_ipc::LayerMode::Off;
       ipc.layer_capture = job.neg.dual_eye;
+      ipc.wait_capture = config::vr.wait_capture_fence;  // §VR-CAP-WAIT
       // §VR-DUALGPU：layer 只認這一場的遊戲；設定照 vr_dualgpu_profiles.h（沒有已知設定的遊戲用試用設定）
       // §VR-COMPAT：同一次啟動裡退單卡（opts.no_layer）＝沒有設定、不部署 layer，runtime 自己擷取並排
       ipc.steam_appid = appid;

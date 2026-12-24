@@ -475,6 +475,7 @@ protected:
     // §VR-DUALGPU：vr_dual_gpu_dev_fault 是驗退路用的故障注入；vr_dual_consist_* 是兩眼一致性檢查的門檻，
     // 預設值由實測分布訂，調錯只會多印或少印警告（開關 vr_dual_gpu 在設定頁的 VR 分頁）
     "vr_dual_gpu_dev_fault",
+    "vr_wait_capture_fence",  // §VR-CAP-WAIT：預設開，只有出問題時才需要關
     "vr_dual_consist_min_ratio",
     "vr_dual_consist_min_corr",
     "vr_dual_consist_warn_after",

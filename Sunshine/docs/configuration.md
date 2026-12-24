@@ -4205,6 +4205,32 @@ not matter). Any other value is reported in the log as an invalid value and the 
     </tr>
 </table>
 
+### vr_wait_capture_fence
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Linux hosts. The game's next VR frame waits (at most three refresh periods) until the capture copy of
+            the frame before the previous one has finished, so a fully loaded graphics card queues fewer frames and
+            the picture arrives sooner. It never waits while the graphics card has time to spare. Turn it off only
+            to compare.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            vr_wait_capture_fence = disabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### vr_dual_gpu_dev_fault
 
 <table>

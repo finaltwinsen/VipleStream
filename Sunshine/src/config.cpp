@@ -1874,6 +1874,7 @@ namespace config {
     generic_f(vars, "vr_av1_recovery", vr.av1_recovery, vr_opt::av1_recovery_from_view);
     vr_opt::bool_strict_f(vars, "vr_dual_eye", vr.dual_eye);  // §VR-DUAL-EYE：開發用，預設關
     generic_f(vars, "vr_dual_gpu", vr.dual_gpu_auto, vr_opt::dual_gpu_from_view);  // §VR-DUALGPU：預設 auto
+    vr_opt::bool_strict_f(vars, "vr_wait_capture_fence", vr.wait_capture_fence);  // §VR-CAP-WAIT：預設開
     string_f(vars, "vr_dual_gpu_dev_fault", vr.dual_gpu_dev_fault);  // §VR-DUALGPU B5：開發用，預設空
     // §VR-DUAL-CONSIST：兩眼一致性檢查的門檻（預設值見 vr/vr_dual_consist.h）
     double_f(vars, "vr_dual_consist_min_ratio", vr.dual_consist_min_ratio);

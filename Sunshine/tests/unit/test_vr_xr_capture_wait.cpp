@@ -41,13 +41,13 @@ TEST(VrXrCaptureWait, DisabledAndZeroPeriodNeverWait) {
   EXPECT_FALSE(p.decide(0, CaptureWaitMode::Single, 1000, kPeriod).wait);
 }
 
-TEST(VrXrCaptureWait, SingleWaitsForFrameTwoBackWithOneFrameCap) {
+TEST(VrXrCaptureWait, SingleWaitsForFrameTwoBackWithACap) {
   CaptureWaitPolicy p = single_two_pending();
   const CaptureWaitDecision d = p.decide(3, CaptureWaitMode::Single, 5000, kPeriod);
   ASSERT_TRUE(d.wait);
   EXPECT_EQ(d.frame, 1u);
   EXPECT_EQ(d.fences, 1u);
-  EXPECT_EQ(d.deadline_ns, 5000 + kPeriod);  // 不超過一格
+  EXPECT_EQ(d.deadline_ns, 5000 + kCaptureWaitMaxPeriods * kPeriod);
 
   // 等完（worker 標記完成）：下一次不再等
   p.note_fence_done(1, 1);
@@ -96,7 +96,7 @@ TEST(VrXrCaptureWait, SingleCancelUnblocksWithoutCountingAsTimeout) {
   EXPECT_FALSE(w.disabled);
 }
 
-TEST(VrXrCaptureWait, ThreeConsecutiveTimeoutsDisableForTheSession) {
+TEST(VrXrCaptureWait, ThreeConsecutiveTimeoutsPauseTheWait) {
   CaptureWaitPolicy p;
   for (uint64_t f = 1; f <= 4; f++) {
     p.note_submitted(f, 1);
@@ -113,7 +113,7 @@ TEST(VrXrCaptureWait, ThreeConsecutiveTimeoutsDisableForTheSession) {
 
   p.note_submitted(5, 1);
   p.note_submitted(6, 1);
-  EXPECT_FALSE(p.decide(7, CaptureWaitMode::Single, 10 * kPeriod, kPeriod).wait);  // 這一場不再等
+  EXPECT_FALSE(p.decide(7, CaptureWaitMode::Single, 10 * kPeriod, kPeriod).wait);  // 暫停中，不等
 
   CaptureWaitWindow w = p.take_window();
   EXPECT_EQ(w.waited, 3u);
@@ -121,7 +121,7 @@ TEST(VrXrCaptureWait, ThreeConsecutiveTimeoutsDisableForTheSession) {
   EXPECT_TRUE(w.disabled);
   EXPECT_EQ(w.p50_ns, static_cast<uint64_t>(kPeriod));
 
-  // 統計視窗取走後歸零，但停用狀態留到這一場結束
+  // 統計視窗取走後歸零，但停用狀態留著
   w = p.take_window();
   EXPECT_EQ(w.waited, 0u);
   EXPECT_EQ(w.timeouts, 0u);
@@ -136,6 +136,44 @@ TEST(VrXrCaptureWait, ThreeConsecutiveTimeoutsDisableForTheSession) {
   p.note_result(d.frame, CaptureWaitResult::Done, 2 * kMs);
   EXPECT_FALSE(p.session_disabled());
   EXPECT_EQ(p.consecutive_timeouts(), 0);
+}
+
+TEST(VrXrCaptureWait, PausedWaitIsTriedAgainWithBackoff) {
+  CaptureWaitPolicy p;
+  const auto try_at = [&p](uint64_t k) {
+    p.note_submitted(k - 2, 1);
+    p.note_submitted(k - 1, 1);
+    return p.decide(k, CaptureWaitMode::Single, 1000, kPeriod);
+  };
+  uint64_t k = 3;
+  for (int i = 0; i < 3; i++, k++) {
+    ASSERT_TRUE(try_at(k).wait);
+    p.note_result(k - 2, CaptureWaitResult::Timeout, kPeriod);
+  }
+  k--;  // 最後一次逾時的那一次 xrWaitFrame
+  EXPECT_FALSE(try_at(k + kCaptureWaitPauseFrames - 1).wait);
+  k += kCaptureWaitPauseFrames;
+  ASSERT_TRUE(try_at(k).wait);
+
+  // 再逾時一次就停兩倍久，不必再等滿三次
+  p.note_result(k - 2, CaptureWaitResult::Timeout, kPeriod);
+  EXPECT_FALSE(try_at(k + kCaptureWaitPauseFrames).wait);
+  k += 2 * kCaptureWaitPauseFrames;
+  ASSERT_TRUE(try_at(k).wait);
+  EXPECT_TRUE(p.session_disabled());
+
+  // 等完一次就恢復正常
+  p.note_result(k - 2, CaptureWaitResult::Done, kMs);
+  EXPECT_FALSE(p.session_disabled());
+  EXPECT_TRUE(try_at(k + 1).wait);
+
+  // 停的時間有上限
+  k++;
+  for (int i = 0; i < 12; i++) {
+    ASSERT_TRUE(try_at(k).wait) << i;
+    p.note_result(k - 2, CaptureWaitResult::Timeout, kPeriod);
+    k += i < 2 ? 1 : kCaptureWaitPauseMaxFrames;
+  }
 }
 
 TEST(VrXrCaptureWait, DoneOrCancelResetsConsecutiveTimeouts) {
@@ -166,7 +204,7 @@ TEST(VrXrCaptureWait, DualWaitsForBothCards) {
   ASSERT_TRUE(d.wait);
   EXPECT_EQ(d.frame, 1u);
   EXPECT_EQ(d.fences, 2u);
-  EXPECT_EQ(d.deadline_ns, 1000 + kPeriod);
+  EXPECT_EQ(d.deadline_ns, 1000 + kCaptureWaitMaxPeriods * kPeriod);
 
   // 只完成左眼（GPU A）：還要等右眼（GPU B）
   p.note_fence_done(1, 1);
@@ -227,6 +265,14 @@ TEST(VrXrCaptureWait, AdjustedSubmitAccountsWaitSeparately) {
   EXPECT_EQ(capture_wait_adjusted_submit_ns(1000000, 250000), 750000);
   EXPECT_EQ(capture_wait_adjusted_submit_ns(1000000, 5000000), 1);  // 不會變成非正數
   EXPECT_EQ(capture_wait_adjusted_submit_ns(0, 250000), 0);
+}
+
+TEST(VrXrCaptureWait, DisplayTimeMovesByWholePeriods) {
+  EXPECT_EQ(capture_wait_display_shift_ns(0, kPeriod), 0);
+  EXPECT_EQ(capture_wait_display_shift_ns(kPeriod - 1, kPeriod), 0);  // 一格以內照舊
+  EXPECT_EQ(capture_wait_display_shift_ns(kPeriod + kMs, kPeriod), kPeriod);
+  EXPECT_EQ(capture_wait_display_shift_ns(3 * kPeriod, kPeriod), 3 * kPeriod);
+  EXPECT_EQ(capture_wait_display_shift_ns(kPeriod, 0), 0);
 }
 
 TEST(VrXrCaptureWait, LayerWaitTargetFollowsTheBeginTick) {

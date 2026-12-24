@@ -722,8 +722,12 @@ memfd 封印與跨行程同一塊記憶體、abstract 擷取、擷取轉接、ru
 - **設定**：`$XDG_RUNTIME_DIR/viple-vr/runtime.conf`（Windows 是 `%LOCALAPPDATA%\VipleStream\viple-vr\runtime.conf`）新增
   `wait_capture_fence=0|1`，讀法與其他鍵相同（不經環境變數）；預設 0，關閉時 `xrWaitFrame`／`xrEndFrame` 的行為、Vulkan 指令與 socket
   訊息和原本相同。`FrameMsg`、`Session` 版面都沒有改，新舊 runtime／server 可混搭。
+- **實測**（2026-12-25，兩張 GTX 1660 Ti、Hellsweeper VR、模擬頭盔 144 Hz）：單卡每眼 1536² 吃滿時 `echoAge` p50 41.8 → 32.6 ms，
+  雙卡每眼 1920² 37.0 → 28.4 ms，張數不變；沒吃滿的 Eleven Table Tennis 一次都沒等、延遲相同。
+- **主機設定**：Steam 容器裡的遊戲看不到 `runtime.conf`，所以主機另有 `vr_wait_capture_fence`（預設 enabled），經控制 socket 的
+  `Session.flags`（`kSessionWaitCapture`＝4）送給 runtime；舊 runtime 不認得這個位元就忽略。
 - **做什麼**：開啟且由 runtime 自己擷取時，`xrWaitFrame` 在原本的節拍睡眠之後、回傳之前，等第 k−2 幀（以 `xrEndFrame` 序號對齊）
-  的擷取 fence 完成；最多等到這一格的週期（不超過一格）。等待不持有 `inst->m`，只在 Capture 自己的 `m_` 下查狀態、睡在條件變數上。
+  的擷取 fence 完成；最多等三格（一張要一格以上時，只等一格會每次都逾時）；等超過一格就把這一幀的顯示時間往後挪整數格。等待不持有 `inst->m`，只在 Capture 自己的 `m_` 下查狀態、睡在條件變數上。
   被丟掉的幀（沒有送出複製、沒有 fence）與沒有紀錄的幀都不等，也不拿別的幀頂替。
 - **單卡／雙卡**：單卡（runtime 擷取）一個 fence；只有「複製中＋等送出」超過一份時才等，等完最多剩一份。
   純邏輯 `tools/linux_vr/runtime/viple_xr_capture_wait.h` 也支援兩張卡每幀兩個 fence（左、右各一，兩張都要完成；只有一眼的殘幀當成被丟掉）。
@@ -740,7 +744,8 @@ memfd 封印與跨行程同一塊記憶體、abstract 擷取、擷取轉接、ru
   舊的 viewport 擷取路徑 tick 用 present 次數而不是 `frame_tick`，不公布 active，因此也不等。
 - **什麼時候不等／取消**：場次結束、`xrRequestExitSession`、swapchain 銷毀／重建、layer 停分眼（`split_off`）、第二張卡故障
   （含裝置遺失）、擷取環重建／斷線、等 fence 出錯、這一幀被丟掉，都會立刻讓正在等的 `xrWaitFrame` 放行（不算逾時）；
-  連續逾時 3 次就自動停用這一場的等待，下一場才重新啟用。等待期間仍受一個週期上限保護，不會卡住遊戲。
+  連續逾時 3 次就先停約 5 秒（720 幀）再試一次，又逾時就加倍、最多約 1 分鐘，等完一次就恢復（以前是整場停用：遊戲載入時一定會連續
+  逾時，吃滿顯示卡的遊戲反而永遠用不到）。等待期間仍受三個週期的上限保護，不會卡住遊戲。
   runtime 不拿 layer 的鎖（layer 狀態以原子欄位讀取，輪詢間隔 0.25 ms）；等自己的條件變數時也放掉 Capture 的 `m_`，
   取消時立刻叫醒。關閉時 runtime 不找、不讀寫共享狀態，layer 的擷取路徑只多讀一次 enabled（0），不加鎖、不改 Vulkan 指令或 FrameMsg。
 - **自動算圖比例**：server 的 §VR-RSCALE-RT 用 `FrameMsg.t_ready_ns − t_submit_ns` 當顯示卡時間；等待讓佇列變淺會使這個差變小、
