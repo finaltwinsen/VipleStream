@@ -4,6 +4,7 @@
 #include <QQuickWindow>
 
 #include <atomic>
+#include <mutex>
 #include <thread>
 #include <functional>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "wifiscanblock.h"  // §WIFI-SCANBLOCK
 #include "framehotspot.h"   // §FRAME-HOTSPOT-PAUSE
 #include "frucsession.h"    // §FRUC-SESSION
+#include "transfer/xfer_impact.h"  // §XFER-IMPACT：傳檔前／中／後 30 秒的 RTT 與碼率
 #include "video/decoder.h"
 #include "audio/renderers/renderer.h"
 #include "audio/audioretrypolicy.h"  // §LOGFIX-1212
@@ -205,6 +207,14 @@ public:
         return m_StreamConfig.tunnelMaxBitrateKbps > 0 ? m_StreamConfig.tunnelMaxBitrateKbps : m_StreamConfig.bitrate;
     }
     bool getAutoAdjustBitrate() const { return m_StreamConfig.autoAdjustBitrate != 0; }
+
+    // §XFER-IMPACT：FFmpeg 每秒統計 tick 呼叫。沒有檔案傳輸 client 的場次直接跳過。
+    bool fileTransferImpactEnabled() const { return m_XferImpactEnabled.load(std::memory_order_relaxed); }
+    void sampleFileTransferImpact(uint64_t nowUs, double rttMs, double bitrateMbps);
+    // 檔案傳輸 worker 執行緒在實際開始／結束傳輸時呼叫（true＝開始）
+    void noteFileTransferActivity(bool active);
+    // 收尾時把還沒滿 30 秒的視窗收成一行（每場最多一行）
+    void flushFileTransferImpact();
 
     void flushWindowEvents();
 
@@ -634,6 +644,11 @@ public:
     static bool readVrHotspotCreds(std::string* ssid, std::string* key);  // §FRAME-HOTSPOT-AUTO；§FRAME-HOTSPOT-EARLY 從 VrLauncher 也會用
 private:
     QByteArray m_LastVrHotspotPayload;
+
+    // §XFER-IMPACT：檔案傳輸對串流 RTT／碼率的影響（§XFER-IMPACT，每場最多一行）
+    std::atomic<bool> m_XferImpactEnabled{false};
+    std::mutex m_XferImpactMutex;
+    xferimpact::Tracker m_XferImpact;
 
     // §STREAM-ID：這一次連線的編號。startConnectionAsync 產生，不落地、不含身分。
     // 心跳用 SDL_GetTicks；主執行緒在連線執行緒結束後才進 SDL 迴圈。

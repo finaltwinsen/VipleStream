@@ -5330,3 +5330,18 @@ client（Qt `SDL_Log`／Android logcat）：
   `[VIPLE-AUDIO-RETRY]` 與既有的 `Audio reinitialization took N ms` 記重試，不重複這一行。
 - `tookMs` 是 `createAudioRenderer` 內實際開裝置的時間，`startMs`／`endMs` 是 `SDL_GetTicks64()` 的前後時刻，
   `probeMs` 是開場 `testAudio` 探測（可能試了兩次，相加）所花的毫秒。只記數字，不印音訊裝置或驅動名稱。
+#### 串流中傳檔的影響（client，2.1.201 起；§XFER-IMPACT）
+
+```
+[VIPLE-XFER-IMPACT] before[n=<筆> rttMs=<均值> mbps=<均值>] during[n=<筆> rttMs=<均值> mbps=<均值> ms=<傳檔毫秒>] after[n=<筆> rttMs=<均值> mbps=<均值>]
+```
+
+- 這一場第一次實際檔案傳輸（`FileTransferClient` 送出或接收 blob，開始／結束由 worker 直接通知）
+  前後各留 30 秒的每秒樣本：`before` 是開始前 30 秒、`during` 是傳輸中、`after` 是結束後 30 秒；
+  `after` 滿 30 秒時（或串流在滿之前就收掉時，收尾補印）一行。每場最多一行，第二次以後的傳輸不另印。
+- 每秒樣本取自影像統計 tick：RTT 是 `LiGetEstimatedRttInfo()`（桌面與頭盔場次都收，沒有有效值的那秒不進
+  RTT 平均），碼率是 `BandwidthTracker::GetAverageMbps()`（實收影像 Mbps）。`n` 是該時間窗的樣本筆數，
+  `rttMs`／`mbps` 沒有有效樣本時印 `n/a`。`during` 的 `ms` 是開始到結束的毫秒數。
+- 既有 `[VIPLE-2D-PERF] 10s` 只有平面場次且是 10 秒窗、只有 RTT 分位數；這一行是為了量
+  「傳 500 MB 前、中、後各 30 秒」的平均延遲與碼率。只記數字，不含檔名、方向、位址或主機名稱。
+  `n` 明顯小於 30（短傳輸、開場不滿 30 秒或提前結束）時平均值參考就好。

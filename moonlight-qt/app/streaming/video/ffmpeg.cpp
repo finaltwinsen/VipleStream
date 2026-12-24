@@ -6340,13 +6340,20 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         addVideoStats(m_ActiveWndVideoStats, m_GlobalVideoStats);
 
         // §VIPLE-2D-PERF：在 ActiveWnd 清空前累計幀數與丟幀數，採樣 RTT 並在滿 10 秒時印出摘要
+        // §XFER-IMPACT：同一秒 tick 也餵傳檔影響追蹤；沒有傳檔功能的場次只讀一個 atomic 就跳過
+        Session* xferSess = Session::get();
+        const bool xferOn = xferSess != nullptr && xferSess->fileTransferImpactEnabled();
+        uint32_t rtt = 0, variance = 0;
+        bool haveRtt = false;
+        if (!isVrSession() || xferOn) {
+            haveRtt = LiGetEstimatedRttInfo(&rtt, &variance) && rtt > 0;
+        }
         if (!isVrSession()) {
             m_2DPerfFrames += m_ActiveWndVideoStats.receivedFrames;
             m_2DPerfNetDrop += m_ActiveWndVideoStats.networkDroppedFrames;
             m_2DPerfPacerDrop += m_ActiveWndVideoStats.pacerDroppedFrames;
 
-            uint32_t rtt = 0, variance = 0;
-            if (LiGetEstimatedRttInfo(&rtt, &variance) && rtt > 0) {
+            if (haveRtt) {
                 recordRttSample((double)rtt);
             }
 
@@ -6357,6 +6364,12 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             else if (nowUs - m_2DPerfWindowStartUs >= 10000000ull) {
                 log2DPerfSummary(nowUs);
             }
+            if (xferOn) {
+                xferSess->sampleFileTransferImpact(nowUs, haveRtt ? (double)rtt : -1.0, m_BwTracker.GetAverageMbps());
+            }
+        }
+        else if (xferOn) {
+            xferSess->sampleFileTransferImpact(LiGetMicroseconds(), haveRtt ? (double)rtt : -1.0, m_BwTracker.GetAverageMbps());
         }
 
         // Move this window into the last window slot and clear it for next window

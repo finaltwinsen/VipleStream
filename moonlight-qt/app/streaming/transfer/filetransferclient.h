@@ -82,6 +82,11 @@ public:
      */
     void setPickerUiHook(PickerUiHook hook) { m_PickerUiHook = std::move(hook); }
 
+    /// §XFER-IMPACT：實際傳輸開始／結束時從 worker 執行緒通知（true＝開始，false＝結束）。
+    /// 主執行緒在串流中不跑 Qt 事件迴圈，所以由 Session 直接更新 tracker，不經過 signal。
+    using TransferStateHook = std::function<void(bool active)>;
+    void setTransferStateHook(TransferStateHook hook) { m_TransferStateHook = std::move(hook); }
+
     /**
      * 主執行緒（或任何執行緒）呼叫，轉到 worker 執行。
      * @param ownerWindow Windows：串流視窗的 HWND（選檔視窗浮在它上面）；0＝沒有
@@ -149,6 +154,8 @@ private:
     void finishPickUi();
     /// §XFER-PICK：worker 改 m_PickState 一律走這裡（abortPickerBlocking 從主執行緒讀）
     void setPickState(std::shared_ptr<PickState> state);
+    /// §XFER-IMPACT：m_ActiveTransfer 狀態改變時呼叫 hook（只在 worker 執行緒）
+    void setActiveTransfer(bool active);
 #ifdef Q_OS_WIN
     /// §XFER-PICK：在自己的 STA 執行緒跑 IFileOpenDialog
     static void runWindowsPicker(std::shared_ptr<PickState> state, QString token, quintptr ownerWindow, QString title);
@@ -232,6 +239,7 @@ private:
 
     // §XFER-PICK（2026-12-07）：資料夾上傳（先壓 zip）跟著 upload_from_client 一起拿掉；選檔只支援單一檔案
     PickerUiHook m_PickerUiHook;
+    TransferStateHook m_TransferStateHook;  ///< §XFER-IMPACT：Session 的傳檔時間窗追蹤
     QString m_PickToken;             ///< 正在等使用者選檔的 token（空＝沒有）
     quint64 m_PickChunkSize = 0;     ///< §XFER-CHUNK：這筆 pick_upload 的段大小（0＝整檔上傳）
 

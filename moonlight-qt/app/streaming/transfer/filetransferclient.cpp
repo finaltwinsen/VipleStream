@@ -164,7 +164,7 @@ void FileTransferClient::onWorkerStopping()
         }
     }
     m_ActiveToken.clear();
-    m_ActiveTransfer = false;
+    setActiveTransfer(false);
     m_ChunkMode = false;  // §XFER-CHUNK：server 端由串流結束的 abort_all 刪暫存檔
     m_Chunk.reset();
     if (m_Nam) {
@@ -253,6 +253,17 @@ void FileTransferClient::stop()
     qCInfo(lcXfer) << "[VIPLE-XFER] FileTransferClient stop";
 }
 
+void FileTransferClient::setActiveTransfer(bool active)
+{
+    if (m_ActiveTransfer == active) {
+        return;
+    }
+    m_ActiveTransfer = active;
+    if (m_TransferStateHook) {
+        m_TransferStateHook(active);
+    }
+}
+
 void FileTransferClient::cancelCurrent()
 {
     // 熱鍵在主執行緒呼叫，但 reply／QFile 屬於 worker 執行緒：轉到 worker 上執行（opt B049）
@@ -296,7 +307,7 @@ void FileTransferClient::cancelCurrent()
     postResult(QJsonDocument(obj).toJson(QJsonDocument::Compact));
     emit statusChanged(tr("File transfer cancelled"));
     m_ActiveToken.clear();
-    m_ActiveTransfer = false;
+    setActiveTransfer(false);
     if (m_ActiveFile) {
         QString tmpPath = m_ActiveFile->fileName();
         m_ActiveFile->close();
@@ -568,7 +579,7 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
     }
     m_ActiveFile = file;
     m_ActiveToken = cmd.token;
-    m_ActiveTransfer = true;
+    setActiveTransfer(true);
     m_ActiveDirection = QStringLiteral("in");
     m_DownloadFailure.clear();
     m_ActiveTotalBytes = cmd.size;
@@ -679,7 +690,7 @@ void FileTransferClient::handleDownloadToClient(const PendingCommand &cmd)
         qCInfo(lcXfer) << "[VIPLE-XFER] download finished token=" << redactToken(self->m_ActiveToken)
                        << "ok=" << ok << "webmark=" << webMarked;
         self->m_ActiveToken.clear();
-        self->m_ActiveTransfer = false;
+        self->setActiveTransfer(false);
         self->m_ActiveTotalBytes = 0;
         self->m_ActiveBytesDone = 0;
         self->m_LastProgressBucket = -1;
@@ -733,7 +744,7 @@ void FileTransferClient::startUpload(const QString &token, const QString &upload
         return;
     }
     m_ActiveToken = token;
-    m_ActiveTransfer = true;
+    setActiveTransfer(true);
     m_ActiveDirection = QStringLiteral("out");
     m_ActiveTotalBytes = static_cast<quint64>(uploadInfo.size());
     m_ActiveBytesDone = 0;
@@ -802,7 +813,7 @@ void FileTransferClient::startUpload(const QString &token, const QString &upload
         qCInfo(lcXfer) << "[VIPLE-XFER] upload finished token=" << redactToken(self->m_ActiveToken)
                        << "ok=" << ok;
         self->m_ActiveToken.clear();
-        self->m_ActiveTransfer = false;
+        self->setActiveTransfer(false);
         self->m_ActiveTotalBytes = 0;
         self->m_ActiveBytesDone = 0;
         self->m_LastProgressBucket = -1;
@@ -835,7 +846,7 @@ void FileTransferClient::startChunkedUpload(const QString &token, const QString 
     }
     const quint64 total = static_cast<quint64>(m_ActiveFile->size());
     m_ActiveToken = token;
-    m_ActiveTransfer = true;
+    setActiveTransfer(true);
     m_ActiveDirection = QStringLiteral("out");
     m_ActiveTotalBytes = total;
     m_ActiveBytesDone = 0;
@@ -1086,7 +1097,7 @@ void FileTransferClient::endChunkedUpload(bool ok, const QString &reason, bool n
     m_ChunkMode = false;
     m_Chunk.reset();
     m_ActiveToken.clear();
-    m_ActiveTransfer = false;
+    setActiveTransfer(false);
     m_ActiveTotalBytes = 0;
     m_ActiveBytesDone = 0;
     m_LastProgressBucket = -1;

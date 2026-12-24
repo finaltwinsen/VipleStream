@@ -4517,6 +4517,8 @@ private:
             m_Session->m_FileTransferClient->deleteLater();
             m_Session->m_FileTransferClient = nullptr;
         }
+        // §XFER-IMPACT：傳檔在結束後 30 秒前就收場時也留一行（用已有樣本，after 可能不滿 30 筆）
+        m_Session->flushFileTransferImpact();
 
         // §SC-HID: Stop Steam Controller passthrough before LiStopConnection
         m_Session->m_ScHid.stop();
@@ -5649,6 +5651,46 @@ void Session::handleXferPickerUi(bool open)
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XFER] file picker requested: supported=%d releasedCapture=%d owner=%s",
                 supported ? 1 : 0, m_XferPickReleasedCapture ? 1 : 0, owner != 0 ? "stream window" : "none");
     m_FileTransferClient->beginPick(owner, supported);
+}
+
+void Session::noteFileTransferActivity(bool active)
+{
+    const uint64_t nowMs = LiGetMicroseconds() / 1000ull;
+    std::lock_guard<std::mutex> lk(m_XferImpactMutex);
+    if (active) {
+        m_XferImpact.onTransferStart(nowMs);
+    }
+    else {
+        m_XferImpact.onTransferFinish(nowMs);
+    }
+}
+
+void Session::sampleFileTransferImpact(uint64_t nowUs, double rttMs, double bitrateMbps)
+{
+    xferimpact::Result result;
+    bool ready = false;
+    {
+        std::lock_guard<std::mutex> lk(m_XferImpactMutex);
+        ready = m_XferImpact.onSample(nowUs / 1000ull, rttMs, bitrateMbps, &result);
+    }
+    if (ready) {
+        const std::string line = xferimpact::formatLine(result);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", line.c_str());
+    }
+}
+
+void Session::flushFileTransferImpact()
+{
+    xferimpact::Result result;
+    bool ready = false;
+    {
+        std::lock_guard<std::mutex> lk(m_XferImpactMutex);
+        ready = m_XferImpact.flush(LiGetMicroseconds() / 1000ull, &result);
+    }
+    if (ready) {
+        const std::string line = xferimpact::formatLine(result);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", line.c_str());
+    }
 }
 
 void Session::cancelFileTransfer()
@@ -8553,6 +8595,11 @@ bool Session::startConnectionAsync()
             ev.user.code = SDL_CODE_XFER_PICKER;
             ev.user.data1 = reinterpret_cast<void*>(static_cast<uintptr_t>(e == FileTransferClient::PickerUiEvent::Open ? 1 : 0));
             SDL_PushEvent(&ev);
+        });
+        // §XFER-IMPACT：傳輸實際開始／結束時直接更新主執行緒的追蹤器（worker 執行緒呼叫，不排 SDL 事件）
+        m_XferImpactEnabled.store(true, std::memory_order_release);
+        m_FileTransferClient->setTransferStateHook([this](bool active) {
+            noteFileTransferActivity(active);
         });
         // §PERF-1113：頭盔 VR 串流時每 10 秒才問一次（原本 2 秒）。功能保留，只是 host 送檔最多晚 10 秒才開始；
         // 每次輪詢都是一次 HTTPS 往返，戴著的時候不值得每 2 秒把 Wi-Fi 叫醒一次
