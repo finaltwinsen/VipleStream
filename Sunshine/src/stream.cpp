@@ -37,6 +37,7 @@ extern "C" {
 #include "display_device.h"
 #include "flat_mv_wire.h"
 #include "flat_pace.h"  // §PACE-2D
+#include "opening_pace.h"  // §PACE-2D 開場
 #include "flat_path_guard.h"
 #include "mv_packet_room.h"  // §MV-PKT-1024
 #include "globals.h"
@@ -927,6 +928,8 @@ namespace stream {
       ::flat_pace::auto_t flatPace;
       ::flat_pace::shared_t flatPaceTx;
       std::chrono::steady_clock::time_point flatPaceLogAt {};
+      // §PACE-2D 開場：這一場還沒送出第一張影像（只在送影像執行緒讀寫）；用過一次就 false
+      bool openingFirstFrame {true};
       int abrIdrReq{0};  // 上一輪 ABR 之後收到幾次 client 的 IDR 請求（只給 log 用；握 abrMutex）
 
       // §ABR-LOCAL：2D 多連線送出端自己的降碼訊號（規則在 abr_local.h，逐條連線的基準也在那裡）。
@@ -9257,6 +9260,7 @@ namespace stream {
         const std::size_t lineRate = ratecontrol_packets_in_1ms;
         const std::size_t lineBatch = send_batch_size;
         bool spreading = false;
+        bool spreadingForFlat = false;
         const auto frameWaiting = [&packets]() {
           return packets->peek();
         };
@@ -9264,20 +9268,45 @@ namespace stream {
           auto &pace = session->video.flatPaceTx;
           const bool singleUdp = !use_quic && !use_tunnel && !use_links;
           pace.single_udp.store(singleUdp, std::memory_order_relaxed);
-          if (singleUdp && pace.on.load(std::memory_order_relaxed)) {
+          const auto dataPackets = blocksize > 0 ? (payload.size() + blocksize - 1) / blocksize : 0;
+          const auto framePackets = (int) (dataPackets + (dataPackets * fecPercentage + 99) / 100);
+          const bool flatPaceOn = singleUdp && pace.on.load(std::memory_order_relaxed);
+          std::size_t paceRate = lineRate;
+          if (flatPaceOn) {
             pace.frames.fetch_add(1, std::memory_order_relaxed);
-            const auto dataPackets = blocksize > 0 ? (payload.size() + blocksize - 1) / blocksize : 0;
-            const auto framePackets = (int) (dataPackets + (dataPackets * fecPercentage + 99) / 100);
             const auto rate = ::flat_pace::packets_per_ms(framePackets, ::flat_pace::spread_us(framePackets, pace.fps_or(session->config.monitor.framerate)), lineRate);
             if (rate < lineRate) {
               if (frameWaiting()) {
                 pace.yielded.fetch_add(1, std::memory_order_relaxed);
               } else {
-                spreading = true;
-                ratecontrol_packets_in_1ms = rate;
-                send_batch_size = std::min(send_batch_size, rate);
+                paceRate = rate;
+                spreadingForFlat = true;
               }
             }
+          }
+          // §PACE-2D 開場：第一張在全新的遠端路徑（VPN／WAN）上分散到最多 60 ms 送完；區網與已有影像 ACK 的路徑不減速。
+          // 與上面的 flat_pace 共用同一個節流與計時器，不另造一套送出迴圈。
+          if (!flatPaceOn && session->video.openingFirstFrame && (use_quic || singleUdp)) {
+#ifdef VIPLE_MPQUIC
+            const bool pathKnown = use_quic && quicVideoSession && quicVideoSession->videoPathConfirmed();
+#else
+            const bool pathKnown = false;
+#endif
+            const bool remotePeer = peer_address_is_far(peer_snapshot(session, socket_e::video).address().to_string());
+            if (::opening_pace::should_spread(session->video.openingFirstFrame, remotePeer, pathKnown, framePackets)) {
+              const auto rate = ::opening_pace::packets_per_ms(framePackets, ::opening_pace::spread_us(framePackets), lineRate);
+              if (rate < lineRate && !frameWaiting()) {
+                paceRate = rate;
+                BOOST_LOG(info) << "[VIPLE-PACE-2D] opening: first frame " << framePackets << " packets spread over up to "
+                                << ::opening_pace::duration_ms(framePackets, rate) << " ms ("
+                                << (use_quic ? "QUIC" : "UDP") << ", remote path, no video ACK yet)";
+              }
+            }
+          }
+          if (paceRate < lineRate) {
+            spreading = true;
+            ratecontrol_packets_in_1ms = paceRate;
+            send_batch_size = std::min(send_batch_size, paceRate);
           }
         }
 
@@ -9414,7 +9443,10 @@ namespace stream {
               // §PACE-2D：分散到一半，佇列裡有別的畫面（別場的、或自己的下一張）在等 → 剩下的照原本的速度送完，不讓它多等
               if (spreading && ratecontrol_frame_packets_sent != 0 && frameWaiting()) {
                 spreading = false;
-                session->video.flatPaceTx.yielded.fetch_add(1, std::memory_order_relaxed);
+                if (spreadingForFlat) {
+                  session->video.flatPaceTx.yielded.fetch_add(1, std::memory_order_relaxed);
+                }
+                spreadingForFlat = false;
                 ratecontrol_packets_in_1ms = lineRate;
                 send_batch_size = lineBatch;
                 ratecontrol_frame_start = std::chrono::steady_clock::now();
@@ -9630,8 +9662,13 @@ namespace stream {
         // §PACE-2D：分散的那段時間已經等過了，下一張（可能是別場的）不必再等這一張的節拍
         if (spreading) {
           const auto sentAt = std::chrono::steady_clock::now();
-          session->video.flatPaceTx.note_paced(std::chrono::duration_cast<std::chrono::microseconds>(sentAt - ratecontrol_frame_start).count());
+          if (spreadingForFlat) {
+            session->video.flatPaceTx.note_paced(std::chrono::duration_cast<std::chrono::microseconds>(sentAt - ratecontrol_frame_start).count());
+          }
           ratecontrol_next_frame_start = sentAt;
+        }
+        if (session->video.openingFirstFrame) {
+          session->video.openingFirstFrame = false;  // §PACE-2D 開場：只分散第一張
         }
 
         // §BCAST-GUARD：這一幀在單一路徑上卡過 → 記 log（限頻）、交給碼率控制、之後要關鍵幀、接下來 1 秒丟掉佇列裡過舊的幀；
