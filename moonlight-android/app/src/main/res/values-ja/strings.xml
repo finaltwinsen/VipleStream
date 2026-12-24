@@ -548,6 +548,7 @@
     <string name="xfer_receiving">ファイルを受信中: %1$s（%2$d%%）</string>
     <string name="xfer_receive_failed">受信に失敗しました: %1$s</string>
     <string name="xfer_received">受信完了: %1$s → Downloads</string>
+    <string name="xfer_received_app_folder">受信完了: %1$s → アプリのフォルダー（%2$s）</string>
     <string name="xfer_sending">ファイルを送信中: %1$s（%2$d%%）</string>
     <string name="xfer_sent">送信完了: %1$s</string>
     <string name="xfer_send_failed">送信に失敗しました: %1$s</string>

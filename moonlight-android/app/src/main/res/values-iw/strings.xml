@@ -538,6 +538,7 @@
     <string name="xfer_receiving">מקבל קובץ: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">הקבלה נכשלה: %1$s</string>
     <string name="xfer_received">התקבל: %1$s → Downloads</string>
+    <string name="xfer_received_app_folder">התקבל: %1$s → תיקיית האפליקציה (%2$s)</string>
     <string name="xfer_sending">שולח קובץ: %1$s (%2$d%%)</string>
     <string name="xfer_sent">נשלח: %1$s</string>
     <string name="xfer_send_failed">השליחה נכשלה: %1$s</string>

@@ -553,6 +553,7 @@
     <string name="xfer_receiving">Получение файла: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">Ошибка получения: %1$s</string>
     <string name="xfer_received">Получено: %1$s → Downloads</string>
+    <string name="xfer_received_app_folder">Получено: %1$s → папка приложения (%2$s)</string>
     <string name="xfer_sending">Отправка файла: %1$s (%2$d%%)</string>
     <string name="xfer_sent">Отправлено: %1$s</string>
     <string name="xfer_send_failed">Ошибка отправки: %1$s</string>

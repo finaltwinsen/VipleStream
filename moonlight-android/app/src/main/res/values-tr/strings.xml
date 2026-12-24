@@ -538,6 +538,7 @@
     <string name="xfer_receiving">Dosya alınıyor: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">Alma başarısız: %1$s</string>
     <string name="xfer_received">Alındı: %1$s → İndirilenler</string>
+    <string name="xfer_received_app_folder">Alındı: %1$s → uygulama klasörü (%2$s)</string>
     <string name="xfer_sending">Dosya gönderiliyor: %1$s (%2$d%%)</string>
     <string name="xfer_sent">Gönderildi: %1$s</string>
     <string name="xfer_send_failed">Gönderme başarısız: %1$s</string>

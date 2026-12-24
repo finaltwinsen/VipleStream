@@ -540,6 +540,7 @@
     <string name="xfer_receiving">A receber ficheiro: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">Falha ao receber: %1$s</string>
     <string name="xfer_received">Recebido: %1$s → Transferências</string>
+    <string name="xfer_received_app_folder">Recebido: %1$s → pasta da aplicação (%2$s)</string>
     <string name="xfer_sending">A enviar ficheiro: %1$s (%2$d%%)</string>
     <string name="xfer_sent">Enviado: %1$s</string>
     <string name="xfer_send_failed">Falha ao enviar: %1$s</string>

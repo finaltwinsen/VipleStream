@@ -537,6 +537,7 @@
     <string name="xfer_receiving">Получаване на файл: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">Неуспешно получаване: %1$s</string>
     <string name="xfer_received">Получено: %1$s → Изтегляния</string>
+    <string name="xfer_received_app_folder">Получено: %1$s → папка на приложението (%2$s)</string>
     <string name="xfer_sending">Изпращане на файл: %1$s (%2$d%%)</string>
     <string name="xfer_sent">Изпратено: %1$s</string>
     <string name="xfer_send_failed">Неуспешно изпращане: %1$s</string>

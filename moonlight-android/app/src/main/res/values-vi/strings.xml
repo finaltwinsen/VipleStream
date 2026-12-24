@@ -540,6 +540,7 @@
     <string name="xfer_receiving">Đang nhận tệp: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">Nhận thất bại: %1$s</string>
     <string name="xfer_received">Đã nhận: %1$s → Downloads</string>
+    <string name="xfer_received_app_folder">Đã nhận: %1$s → thư mục ứng dụng (%2$s)</string>
     <string name="xfer_sending">Đang gửi tệp: %1$s (%2$d%%)</string>
     <string name="xfer_sent">Đã gửi: %1$s</string>
     <string name="xfer_send_failed">Gửi thất bại: %1$s</string>

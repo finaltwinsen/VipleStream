@@ -536,6 +536,7 @@
     <string name="xfer_receiving">وەرگرتنی فایل: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">وەرگرتن سەرکەوتوو نەبوو: %1$s</string>
     <string name="xfer_received">وەرگیرا: %1$s → Downloads</string>
+    <string name="xfer_received_app_folder">وەرگیرا: %1$s → فۆلدەری ئەپ (%2$s)</string>
     <string name="xfer_sending">ناردنی فایل: %1$s (%2$d%%)</string>
     <string name="xfer_sent">نێردرا: %1$s</string>
     <string name="xfer_send_failed">ناردن سەرکەوتوو نەبوو: %1$s</string>

@@ -18,9 +18,11 @@
  */
 package com.limelight.transfer;
 
+import android.Manifest;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -72,6 +74,9 @@ public class FileTransferClient {
     private static final String TAG = "VipleXfer";
     private static final long POLL_INTERVAL_MS = 2000;
     private static final long CHUNK_BYTES = 64 * 1024;
+    /** §XFER-STORAGE：記住使用者拒絕過 WRITE_EXTERNAL_STORAGE，之後改存 App 外部資料夾不再彈框。 */
+    private static final String STORAGE_PREFS = "FileTransferStorage";
+    private static final String PREF_STORAGE_DENIED = "write_external_storage_denied";
     /**
      * §REVIEW-1118B：閒置連線留多久。必須大於 POLL_INTERVAL_MS，否則 204 回來的
      * 連線會在下一輪 poll 之前被清掉，keep-alive 等於沒做。5 分鐘是 OkHttp 預設。
@@ -95,6 +100,15 @@ public class FileTransferClient {
         void requestPick(String token);
         /** server 或使用者取消了：選檔畫面還開著就關掉（結果會被忽略）。 */
         void cancelPick(String token);
+    }
+
+    /**
+     * §XFER-STORAGE：由串流的 Activity 實作。API 28 以下第一次要寫公共 Downloads 前，
+     * 請它在 UI 執行緒開系統權限框；結果用 {@link #onStoragePermissionResult} 或
+     * {@link #onStoragePermissionUnavailable} 回來。
+     */
+    public interface StoragePermissionRequester {
+        void requestStoragePermission();
     }
 
     private final Context appContext;
@@ -166,6 +180,23 @@ public class FileTransferClient {
     /** §XFER-CHUNK：等使用者選檔的那一筆的段大小（0＝server 不支援分段，整檔上傳）。同時只會有一筆在選檔。 */
     private volatile long pendingPickChunkSize = 0;
     private volatile PickRequester pickRequester;
+    /** §XFER-STORAGE：等系統權限框結果時，transfer 執行緒在這裡等；stop/cancel 會叫醒它。 */
+    private volatile StoragePermissionRequester storagePermissionRequester;
+    private final Object storagePermissionLock = new Object();
+    private boolean storagePermissionWaitActive;
+    private StoragePermissionWait storagePermissionResult;
+
+    private enum StoragePermissionWait {
+        GRANTED,
+        DENIED,
+        UNAVAILABLE,
+        CANCELED
+    }
+
+    private interface DownloadOutput {
+        OutputStream open() throws IOException;
+        void finish(boolean ok);
+    }
 
     public FileTransferClient(Context appContext, java.util.function.Supplier<OkHttpClient> clientSupplier,
                               HttpUrl httpsBase, Listener listener) {
@@ -178,6 +209,11 @@ public class FileTransferClient {
     /** §XFER-PICK：要在 start() 之前設。沒設的話 pick_upload 一律回報 unsupported。 */
     public void setPickRequester(PickRequester requester) {
         this.pickRequester = requester;
+    }
+
+    /** §XFER-STORAGE：要在 start() 之前設。沒設或 Activity 開不了權限框時改存 App 外部資料夾。 */
+    public void setStoragePermissionRequester(StoragePermissionRequester requester) {
+        this.storagePermissionRequester = requester;
     }
 
     /** 啟動 polling，可重入。 */
@@ -204,6 +240,8 @@ public class FileTransferClient {
         if (call != null) {
             call.cancel();
         }
+        // §XFER-STORAGE：正在等系統權限框的傳輸執行緒要立刻醒來，不能卡住 shutdownNow 之後的收尾
+        wakeStoragePermissionWait();
         transferExecutor.shutdownNow();
         // §XFER-PICK：選檔畫面還開著的話，結果回來時不再處理（server 那筆由串流結束的 abort_all 收掉）
         String pick = pendingPickToken.getAndSet(null);
@@ -247,6 +285,8 @@ public class FileTransferClient {
         if (call != null) {
             call.cancel();
         }
+        // §XFER-STORAGE：等系統權限框時也支援取消
+        wakeStoragePermissionWait();
         try {
             JSONObject obj = new JSONObject();
             obj.put("kind", "canceled");
@@ -594,31 +634,78 @@ public class FileTransferClient {
             return;
         }
 
-        ContentValues values = new ContentValues();
-        values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
-        values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-            values.put(MediaStore.Downloads.IS_PENDING, 1);
-            // §REVIEW-1219：不修——app 被強制結束時沒有任何路徑刪這筆 IS_PENDING 項目（之後怎麼處理由系統決定，repo 內驗不到）；
-            // API 28 以下直接寫最終檔名，和使用者自己的檔分不出來，不可自動清。兩種都不會被續寫（每次下載都 insert 新項目）。
-        } else {
-            // §REVIEW-1103：API 29 以前沒有 RELATIVE_PATH，用 DATA 指定 Download 資料夾裡的實際路徑
-            @SuppressWarnings("deprecation")
-            java.io.File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-            //noinspection ResultOfMethodCallIgnored
-            dir.mkdirs();
-            // §REVIEW-1215 R041：不修——API 28 以下用 DATA 欄位指定路徑，同名檔已存在時的結果依裝置而定，要實機確認。
-            values.put(MediaStore.MediaColumns.DATA, new java.io.File(dir, safeName).getAbsolutePath());
+        // §XFER-STORAGE：API 28 以下第一次要寫公共 Downloads 前先要求權限；
+        // 使用者拒絕過就存 App 自己的外部資料夾，不再問。
+        DownloadStoragePolicy.Destination destination = resolveDownloadDestination(token);
+        if (destination == null) {
+            return;  // 等權限時被取消：cancelToken 已經回報 canceled 並顯示訊息
         }
 
-        ContentResolver cr = appContext.getContentResolver();
-        Uri uri = null;
-        boolean ok = false;
-        boolean canceled = false;
-        OkHttpClient usedClient = null;
-        try {
-            uri = cr.insert(downloadsCollection(), values);
+        final ContentResolver cr = appContext.getContentResolver();
+        final String appFolderPath;
+        final DownloadOutput output;
+        if (destination == DownloadStoragePolicy.Destination.APP_EXTERNAL_FILES) {
+            java.io.File dir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+            if (dir == null) {
+                dir = appContext.getExternalFilesDir(null);
+            }
+            if (dir == null) {
+                Log.w(TAG, "[VIPLE-XFER] download: getExternalFilesDir returned null");
+                emit(appContext.getString(R.string.xfer_receive_failed, safeName + " (no_storage)"), true);
+                postFailed(token, "no_storage");
+                return;
+            }
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+            final java.io.File outFile = new java.io.File(dir, safeName);
+            appFolderPath = dir.getAbsolutePath();
+            output = new DownloadOutput() {
+                @Override
+                public OutputStream open() throws IOException {
+                    return new java.io.FileOutputStream(outFile);
+                }
+
+                @Override
+                public void finish(boolean ok) {
+                    if (!ok) {
+                        //noinspection ResultOfMethodCallIgnored
+                        outFile.delete();
+                    }
+                }
+            };
+            Log.i(TAG, "[VIPLE-XFER] download: using app external folder");
+        } else {
+            appFolderPath = null;
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
+            values.put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+                values.put(MediaStore.Downloads.IS_PENDING, 1);
+                // §REVIEW-1219：不修——app 被強制結束時沒有任何路徑刪這筆 IS_PENDING 項目（之後怎麼處理由系統決定，repo 內驗不到）；
+                // API 28 以下直接寫最終檔名，和使用者自己的檔分不出來，不可自動清。兩種都不會被續寫（每次下載都 insert 新項目）。
+            } else {
+                // §REVIEW-1103：API 29 以前沒有 RELATIVE_PATH，用 DATA 指定 Download 資料夾裡的實際路徑
+                @SuppressWarnings("deprecation")
+                java.io.File dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                //noinspection ResultOfMethodCallIgnored
+                dir.mkdirs();
+                // §REVIEW-1215 R041：不修——API 28 以下用 DATA 欄位指定路徑，同名檔已存在時的結果依裝置而定，要實機確認。
+                values.put(MediaStore.MediaColumns.DATA, new java.io.File(dir, safeName).getAbsolutePath());
+            }
+
+            final Uri uri;
+            try {
+                uri = cr.insert(downloadsCollection(), values);
+            } catch (Exception e) {
+                if (isCanceled(token)) {
+                    return;
+                }
+                Log.w(TAG, "[VIPLE-XFER] download failed", e);
+                emit(appContext.getString(R.string.xfer_receive_failed, safeName), true);
+                postFailed(token, "io_error");
+                return;
+            }
             if (uri == null) {
                 Log.w(TAG, "[VIPLE-XFER] download: failed to allocate MediaStore entry");
                 // §REVIEW-1104：前面已顯示 0% 進度，配置失敗提早返回也要通知失敗，否則畫面停在 0%
@@ -626,7 +713,35 @@ public class FileTransferClient {
                 postFailed(token, "mediastore_insert_failed");
                 return;
             }
+            output = new DownloadOutput() {
+                @Override
+                public OutputStream open() throws IOException {
+                    return cr.openOutputStream(uri);
+                }
 
+                @Override
+                public void finish(boolean ok) {
+                    try {
+                        if (ok) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                ContentValues done = new ContentValues();
+                                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                                cr.update(uri, done, null, null);
+                            }
+                        } else {
+                            cr.delete(uri, null, null);
+                        }
+                    } catch (Exception e) {
+                        Log.w(TAG, "[VIPLE-XFER] download: MediaStore finalize failed: " + e.getMessage());
+                    }
+                }
+            };
+        }
+
+        boolean ok = false;
+        boolean canceled = false;
+        OkHttpClient usedClient = null;
+        try {
             Request req = new Request.Builder()
                     .url(baseHttpsUrl.newBuilder().addPathSegments("transfer/blob")
                             .addQueryParameter("token", token).build())
@@ -642,7 +757,7 @@ public class FileTransferClient {
             int lastBucket = -1;
             boolean completed = false;
             try (Response resp = call.execute();
-                 OutputStream out = cr.openOutputStream(uri)) {
+                 OutputStream out = output.open()) {
                 if (resp.code() != 200 || resp.body() == null || out == null) {
                     throw new IOException("HTTP " + resp.code());
                 }
@@ -688,27 +803,21 @@ public class FileTransferClient {
                 Log.w(TAG, "[VIPLE-XFER] download failed", e);
             }
         } finally {
-            if (uri != null) {
-                try {
-                    if (ok) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            ContentValues done = new ContentValues();
-                            done.put(MediaStore.Downloads.IS_PENDING, 0);
-                            cr.update(uri, done, null, null);
-                        }
-                    } else {
-                        cr.delete(uri, null, null);
-                    }
-                } catch (Exception e) {
-                    Log.w(TAG, "[VIPLE-XFER] download: MediaStore finalize failed: " + e.getMessage());
-                }
+            try {
+                output.finish(ok);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "[VIPLE-XFER] download: finalize failed: " + e.getMessage());
             }
         }
 
         if (canceled) {
             // cancelToken 已回報 canceled 並顯示訊息
         } else if (ok) {
-            emit(appContext.getString(R.string.xfer_received, safeName), true);
+            if (appFolderPath != null) {
+                emit(appContext.getString(R.string.xfer_received_app_folder, safeName, appFolderPath), true);
+            } else {
+                emit(appContext.getString(R.string.xfer_received, safeName), true);
+            }
             postDone(token);
         } else {
             // §REVIEW-1104：下載失敗也要通知 UI 進入終態，3 秒後才會收起進度浮層
@@ -717,6 +826,134 @@ public class FileTransferClient {
         }
         Log.i(TAG, "[VIPLE-XFER] download finished token=" + shortToken(token) + " ok=" + ok
                 + " canceled=" + canceled + " bytes=" + limits.done());
+    }
+
+    /** §XFER-STORAGE：決定這次存公共 Downloads、先問權限，還是直接存 App 外部資料夾；被取消回 null。 */
+    private DownloadStoragePolicy.Destination resolveDownloadDestination(String token) {
+        boolean granted = hasWriteStoragePermission();
+        boolean deniedBefore = appContext.getSharedPreferences(STORAGE_PREFS, Context.MODE_PRIVATE)
+                .getBoolean(PREF_STORAGE_DENIED, false);
+        DownloadStoragePolicy.Destination destination =
+                DownloadStoragePolicy.beforeSave(Build.VERSION.SDK_INT, granted, deniedBefore);
+        if (destination != DownloadStoragePolicy.Destination.REQUEST_PERMISSION) {
+            return destination;
+        }
+
+        StoragePermissionWait waitResult = requestStoragePermissionAndWait(token);
+        if (waitResult == StoragePermissionWait.CANCELED) {
+            return null;
+        }
+        DownloadStoragePolicy.PermissionOutcome outcome;
+        switch (waitResult) {
+            case GRANTED:
+                outcome = DownloadStoragePolicy.PermissionOutcome.GRANTED;
+                break;
+            case DENIED:
+                outcome = DownloadStoragePolicy.PermissionOutcome.DENIED;
+                break;
+            default:
+                outcome = DownloadStoragePolicy.PermissionOutcome.UNAVAILABLE;
+                break;
+        }
+        // 拒絕已經在 onStoragePermissionResult 立即記下（包含等待被取消才回來的結果）
+        return DownloadStoragePolicy.afterPermissionRequest(outcome);
+    }
+
+    private boolean hasWriteStoragePermission() {
+        if (Build.VERSION.SDK_INT >= DownloadStoragePolicy.PUBLIC_DOWNLOADS_FROM_API) {
+            return true;
+        }
+        return appContext.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** §XFER-STORAGE：請 UI 開系統權限框，等在 transfer 執行緒；stop/cancel 會叫醒。 */
+    private StoragePermissionWait requestStoragePermissionAndWait(String token) {
+        StoragePermissionRequester requester = storagePermissionRequester;
+        if (requester == null) {
+            return StoragePermissionWait.UNAVAILABLE;
+        }
+        synchronized (storagePermissionLock) {
+            storagePermissionWaitActive = true;
+            storagePermissionResult = null;
+        }
+        try {
+            requester.requestStoragePermission();
+        } catch (RuntimeException e) {
+            synchronized (storagePermissionLock) {
+                storagePermissionWaitActive = false;
+                storagePermissionResult = null;
+            }
+            Log.w(TAG, "[VIPLE-XFER] storage permission request failed: " + e.getMessage());
+            return StoragePermissionWait.UNAVAILABLE;
+        }
+        synchronized (storagePermissionLock) {
+            while (storagePermissionResult == null) {
+                if (isCanceled(token) || !started) {
+                    storagePermissionWaitActive = false;
+                    storagePermissionResult = null;
+                    return StoragePermissionWait.CANCELED;
+                }
+                try {
+                    storagePermissionLock.wait(200);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    storagePermissionWaitActive = false;
+                    storagePermissionResult = null;
+                    return isCanceled(token) || !started
+                            ? StoragePermissionWait.CANCELED : StoragePermissionWait.UNAVAILABLE;
+                }
+            }
+            storagePermissionWaitActive = false;
+            StoragePermissionWait result = storagePermissionResult;
+            storagePermissionResult = null;
+            if (isCanceled(token) || !started) {
+                return StoragePermissionWait.CANCELED;
+            }
+            return result;
+        }
+    }
+
+    private void wakeStoragePermissionWait() {
+        synchronized (storagePermissionLock) {
+            storagePermissionLock.notifyAll();
+        }
+    }
+
+    /** §XFER-STORAGE：Game 的 onRequestPermissionsResult 在 UI 執行緒呼叫。 */
+    public void onStoragePermissionResult(boolean granted) {
+        DownloadStoragePolicy.PermissionOutcome outcome = granted
+                ? DownloadStoragePolicy.PermissionOutcome.GRANTED
+                : DownloadStoragePolicy.PermissionOutcome.DENIED;
+        if (DownloadStoragePolicy.rememberDenial(outcome)
+                && Build.VERSION.SDK_INT < DownloadStoragePolicy.PUBLIC_DOWNLOADS_FROM_API) {
+            rememberStoragePermissionDenied(appContext);
+        }
+        synchronized (storagePermissionLock) {
+            if (storagePermissionWaitActive) {
+                storagePermissionResult = granted
+                        ? StoragePermissionWait.GRANTED : StoragePermissionWait.DENIED;
+                storagePermissionLock.notifyAll();
+            }
+        }
+        Log.i(TAG, "[VIPLE-XFER] storage permission granted=" + granted);
+    }
+
+    /** §XFER-STORAGE：Activity 不在前景／開不了權限框、或已有另一個權限框：這次直接存 App 資料夾，不算拒絕。 */
+    public void onStoragePermissionUnavailable() {
+        synchronized (storagePermissionLock) {
+            if (storagePermissionWaitActive) {
+                storagePermissionResult = StoragePermissionWait.UNAVAILABLE;
+                storagePermissionLock.notifyAll();
+            }
+        }
+        Log.i(TAG, "[VIPLE-XFER] storage permission unavailable; using app folder");
+    }
+
+    /** §XFER-STORAGE：記住拒絕過，之後不再要求；Game 在 client 已結束時也可以呼叫。 */
+    public static void rememberStoragePermissionDenied(Context context) {
+        context.getApplicationContext().getSharedPreferences(STORAGE_PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(PREF_STORAGE_DENIED, true).apply();
     }
 
     /** 下載資料夾所在的儲存空間還能寫多少；-1＝查不到 */

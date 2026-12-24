@@ -538,6 +538,7 @@
     <string name="xfer_receiving">Fájl fogadása: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">Fogadás sikertelen: %1$s</string>
     <string name="xfer_received">Fogadva: %1$s → Letöltések</string>
+    <string name="xfer_received_app_folder">Fogadva: %1$s → alkalmazás mappája (%2$s)</string>
     <string name="xfer_sending">Fájl küldése: %1$s (%2$d%%)</string>
     <string name="xfer_sent">Elküldve: %1$s</string>
     <string name="xfer_send_failed">Küldés sikertelen: %1$s</string>

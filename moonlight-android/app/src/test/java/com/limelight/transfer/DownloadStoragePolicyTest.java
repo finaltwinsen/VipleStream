@@ -1,0 +1,59 @@
+// §XFER-STORAGE：DownloadStoragePolicy 的單元測試（純邏輯，在開發機跑）。
+package com.limelight.transfer;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class DownloadStoragePolicyTest {
+    @Test
+    public void api29AndAboveAlwaysUsePublicDownloads() {
+        for (int sdk = 29; sdk <= 34; sdk++) {
+            assertEquals(DownloadStoragePolicy.Destination.PUBLIC_DOWNLOADS,
+                    DownloadStoragePolicy.beforeSave(sdk, false, false));
+            assertEquals(DownloadStoragePolicy.Destination.PUBLIC_DOWNLOADS,
+                    DownloadStoragePolicy.beforeSave(sdk, false, true));
+            assertEquals(DownloadStoragePolicy.Destination.PUBLIC_DOWNLOADS,
+                    DownloadStoragePolicy.beforeSave(sdk, true, true));
+        }
+    }
+
+    @Test
+    public void api28AndBelowWithoutPermissionAsksOnlyUntilDenied() {
+        for (int sdk = 26; sdk <= 28; sdk++) {
+            assertEquals(DownloadStoragePolicy.Destination.REQUEST_PERMISSION,
+                    DownloadStoragePolicy.beforeSave(sdk, false, false));
+            assertEquals(DownloadStoragePolicy.Destination.APP_EXTERNAL_FILES,
+                    DownloadStoragePolicy.beforeSave(sdk, false, true));
+        }
+    }
+
+    @Test
+    public void grantedPermissionKeepsPublicDownloadsEvenAfterEarlierDenial() {
+        for (int sdk = 26; sdk <= 28; sdk++) {
+            assertEquals(DownloadStoragePolicy.Destination.PUBLIC_DOWNLOADS,
+                    DownloadStoragePolicy.beforeSave(sdk, true, false));
+            assertEquals(DownloadStoragePolicy.Destination.PUBLIC_DOWNLOADS,
+                    DownloadStoragePolicy.beforeSave(sdk, true, true));
+        }
+    }
+
+    @Test
+    public void permissionDialogOutcomeChoosesStorage() {
+        assertEquals(DownloadStoragePolicy.Destination.PUBLIC_DOWNLOADS,
+                DownloadStoragePolicy.afterPermissionRequest(DownloadStoragePolicy.PermissionOutcome.GRANTED));
+        assertEquals(DownloadStoragePolicy.Destination.APP_EXTERNAL_FILES,
+                DownloadStoragePolicy.afterPermissionRequest(DownloadStoragePolicy.PermissionOutcome.DENIED));
+        assertEquals(DownloadStoragePolicy.Destination.APP_EXTERNAL_FILES,
+                DownloadStoragePolicy.afterPermissionRequest(DownloadStoragePolicy.PermissionOutcome.UNAVAILABLE));
+    }
+
+    @Test
+    public void onlyRealDenialIsRemembered() {
+        assertTrue(DownloadStoragePolicy.rememberDenial(DownloadStoragePolicy.PermissionOutcome.DENIED));
+        assertFalse(DownloadStoragePolicy.rememberDenial(DownloadStoragePolicy.PermissionOutcome.GRANTED));
+        assertFalse(DownloadStoragePolicy.rememberDenial(DownloadStoragePolicy.PermissionOutcome.UNAVAILABLE));
+    }
+}

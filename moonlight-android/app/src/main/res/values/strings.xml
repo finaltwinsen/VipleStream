@@ -642,6 +642,7 @@
     <string name="xfer_receiving">Receiving file: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">Receive failed: %1$s</string>
     <string name="xfer_received">Received: %1$s → Downloads</string>
+    <string name="xfer_received_app_folder">Received: %1$s → app folder (%2$s)</string>
     <string name="xfer_sending">Sending file: %1$s (%2$d%%)</string>
     <string name="xfer_sent">Sent: %1$s</string>
     <string name="xfer_send_failed">Send failed: %1$s</string>

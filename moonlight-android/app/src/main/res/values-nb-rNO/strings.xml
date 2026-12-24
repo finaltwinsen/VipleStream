@@ -537,6 +537,7 @@
     <string name="xfer_receiving">Mottar fil: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">Mottak mislyktes: %1$s</string>
     <string name="xfer_received">Mottatt: %1$s → Nedlastinger</string>
+    <string name="xfer_received_app_folder">Mottatt: %1$s → appmappe (%2$s)</string>
     <string name="xfer_sending">Sender fil: %1$s (%2$d%%)</string>
     <string name="xfer_sent">Sendt: %1$s</string>
     <string name="xfer_send_failed">Sending mislyktes: %1$s</string>

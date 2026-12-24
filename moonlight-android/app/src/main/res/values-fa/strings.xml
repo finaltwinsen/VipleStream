@@ -538,6 +538,7 @@
     <string name="xfer_receiving">در حال دریافت فایل: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">دریافت ناموفق: %1$s</string>
     <string name="xfer_received">دریافت شد: %1$s → Downloads</string>
+    <string name="xfer_received_app_folder">دریافت شد: %1$s → پوشهٔ برنامه (%2$s)</string>
     <string name="xfer_sending">در حال ارسال فایل: %1$s (%2$d%%)</string>
     <string name="xfer_sent">ارسال شد: %1$s</string>
     <string name="xfer_send_failed">ارسال ناموفق: %1$s</string>

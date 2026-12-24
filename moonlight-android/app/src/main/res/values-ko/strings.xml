@@ -556,6 +556,7 @@
     <string name="xfer_receiving">파일 수신 중: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">수신 실패: %1$s</string>
     <string name="xfer_received">수신됨: %1$s → Downloads</string>
+    <string name="xfer_received_app_folder">수신됨: %1$s → 앱 저장소 (%2$s)</string>
     <string name="xfer_sending">파일 전송 중: %1$s (%2$d%%)</string>
     <string name="xfer_sent">전송됨: %1$s</string>
     <string name="xfer_send_failed">전송 실패: %1$s</string>

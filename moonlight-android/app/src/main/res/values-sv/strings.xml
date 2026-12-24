@@ -549,6 +549,7 @@
     <string name="xfer_receiving">Tar emot fil: %1$s (%2$d%%)</string>
     <string name="xfer_receive_failed">Mottagning misslyckades: %1$s</string>
     <string name="xfer_received">Mottagen: %1$s → Hämtningar</string>
+    <string name="xfer_received_app_folder">Mottagen: %1$s → appmapp (%2$s)</string>
     <string name="xfer_sending">Skickar fil: %1$s (%2$d%%)</string>
     <string name="xfer_sent">Skickad: %1$s</string>
     <string name="xfer_send_failed">Sändning misslyckades: %1$s</string>

@@ -209,6 +209,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // §XFER-PICK：host 要這台裝置送檔時開系統選檔畫面（SAF）。選檔畫面蓋住串流時 Game 會 onStop、Surface 會被拆：
     // 解碼器先停到不顯示的暫存 Surface、onStop 不結束串流，回來時再換回畫面
     private static final int REQ_XFER_PICK = 0x5846;   // 'XF'
+    private static final int REQ_XFER_STORAGE_PERMISSION = 0x5853;   // 'XS'
     private static final long XFER_PICK_BACKGROUND_LIMIT_MS = 5 * 60 * 1000L;
     private String xferPickToken;           // 選檔畫面開著時的 token（UI 執行緒）
     private boolean xferPickParked;         // 解碼器停在暫存 Surface、等選檔畫面關掉
@@ -216,6 +217,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private Surface xferHoldSurface;
     private SurfaceTexture xferHoldTexture;
     private final Runnable xferPickBackgroundLimit = this::onXferPickBackgroundLimit;
+    // §XFER-STORAGE：API 28 以下第一次下載前要求 WRITE_EXTERNAL_STORAGE；權限框期間 onStop 不結束串流
+    private boolean xferStoragePermissionPending;
+    private boolean xferStoragePermissionStopped;
+    private final Runnable xferStoragePermissionBackgroundLimit = this::onXferStoragePermissionBackgroundLimit;
     private boolean fileTransferOverlayTerminal = true;
     private boolean displayedFailureDialog = false;
     // §REVIEW-1223 R8 M1：連線階段失敗過（連線執行緒寫）。之後按對話框的「確定」離開時，不可以把接續中的遊戲關掉
@@ -2807,8 +2812,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // §REVIEW-1207：選檔期間 onStop 刻意不結束串流。系統在這時直接銷毀 Activity（記憶體不足等）就不會再有
         // onStop，連線與檔案傳輸會留在已銷毀的 Activity 上；這裡補做 onStop 原本該做的收尾。
-        if (xferPickStopped || (xferPickParked && conn != null)) {
-            LimeLog.info("[VIPLE-XFER] destroyed while the document picker was open; ending the stream");
+        if (xferPickStopped || xferStoragePermissionStopped
+                || ((xferPickParked || xferStoragePermissionPending) && conn != null)) {
+            LimeLog.info("[VIPLE-XFER] destroyed while a system dialog was open; ending the stream");
             xferPickParked = false;
             stopStreamAndFinish();
         }
@@ -2888,6 +2894,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             externalDisplayHandler.removeCallbacks(xferPickBackgroundLimit);
             LimeLog.info("[VIPLE-XFER] back in the foreground after the document picker");
         }
+        if (xferStoragePermissionStopped) {
+            xferStoragePermissionStopped = false;
+            externalDisplayHandler.removeCallbacks(xferStoragePermissionBackgroundLimit);
+            LimeLog.info("[VIPLE-XFER] back in the foreground after the storage permission dialog");
+        }
     }
 
     @Override
@@ -2934,6 +2945,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             LimeLog.info("[VIPLE-XFER] onStop while the document picker is open; keeping the stream");
             return;
         }
+        // §XFER-STORAGE：系統權限框一般只讓 Activity onPause（串流不停）；部分廠商走 onStop 時比照選檔畫面不結束
+        if (xferStoragePermissionPending && !isFinishing()) {
+            xferStoragePermissionStopped = true;
+            externalDisplayHandler.removeCallbacks(xferStoragePermissionBackgroundLimit);
+            externalDisplayHandler.postDelayed(xferStoragePermissionBackgroundLimit, XFER_PICK_BACKGROUND_LIMIT_MS);
+            LimeLog.info("[VIPLE-XFER] onStop while the storage permission dialog is open; keeping the stream");
+            return;
+        }
 
         stopStreamAndFinish();
     }
@@ -2942,6 +2961,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void stopStreamAndFinish() {
         externalDisplayHandler.removeCallbacks(xferPickBackgroundLimit);
         xferPickStopped = false;
+        externalDisplayHandler.removeCallbacks(xferStoragePermissionBackgroundLimit);
+        xferStoragePermissionStopped = false;
+        xferStoragePermissionPending = false;
 
         SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
@@ -4341,6 +4363,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     runOnUiThread(() -> cancelXferPick(token));
                 }
             });
+            // §XFER-STORAGE：API 28 以下第一次要存公共 Downloads 前，在 UI 執行緒要求儲存權限
+            fileTransferClient.setStoragePermissionRequester(this::requestXferStoragePermission);
             fileTransferClient.start();
         } catch (Exception e) {
             android.util.Log.w("VipleXfer", "[VIPLE-XFER] startFileTransferClient failed", e);
@@ -4352,6 +4376,82 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             fileTransferClient.stop();
             fileTransferClient = null;
         }
+    }
+
+    // ── §XFER-STORAGE：API 28 以下下載前的儲存權限（UI 執行緒）────────────────
+    private void requestXferStoragePermission() {
+        runOnUiThread(() -> {
+            com.limelight.transfer.FileTransferClient client = fileTransferClient;
+            if (client == null) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                client.onStoragePermissionResult(true);
+                return;
+            }
+            if (isFinishing() || isDestroyed()) {
+                client.onStoragePermissionUnavailable();
+                return;
+            }
+            if (checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED) {
+                client.onStoragePermissionResult(true);
+                return;
+            }
+            if (xferStoragePermissionPending) {
+                // 系統一次只開一個權限框；舊的還沒回來，這次先用 App 資料夾，不算拒絕
+                client.onStoragePermissionUnavailable();
+                return;
+            }
+            xferStoragePermissionPending = true;
+            try {
+                LimeLog.info("[VIPLE-XFER] requesting WRITE_EXTERNAL_STORAGE for public Downloads");
+                requestPermissions(new String[] {android.Manifest.permission.WRITE_EXTERNAL_STORAGE},
+                        REQ_XFER_STORAGE_PERMISSION);
+            } catch (RuntimeException e) {
+                xferStoragePermissionPending = false;
+                LimeLog.warning("[VIPLE-XFER] storage permission request failed: " + e);
+                client.onStoragePermissionUnavailable();
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_XFER_STORAGE_PERMISSION) {
+            return;
+        }
+        boolean wasPending = xferStoragePermissionPending;
+        xferStoragePermissionPending = false;
+        xferStoragePermissionStopped = false;
+        externalDisplayHandler.removeCallbacks(xferStoragePermissionBackgroundLimit);
+        boolean granted = grantResults != null && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        LimeLog.info("[VIPLE-XFER] WRITE_EXTERNAL_STORAGE granted=" + granted);
+        com.limelight.transfer.FileTransferClient client = fileTransferClient;
+        if (client != null) {
+            if (wasPending) {
+                client.onStoragePermissionResult(granted);
+            }
+        } else if (!granted && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            com.limelight.transfer.FileTransferClient.rememberStoragePermissionDenied(getApplicationContext());
+        }
+        // §XFER-STORAGE：權限框搶走焦點時系統會釋放指標擷取；回來後重設一次讓 native provider 延遲重抓
+        if (inputCaptureProvider != null && hasWindowFocus()) {
+            inputCaptureProvider.onWindowFocusChanged(true);
+            LimeLog.info("[VIPLE-XFER] re-arming pointer capture after the storage permission dialog");
+        }
+    }
+
+    // 權限框期間真的被切到背景（部分廠商會走 onStop）：沿用選檔畫面的 5 分鐘上限，不讓串流留在背景跑
+    private void onXferStoragePermissionBackgroundLimit() {
+        if (!xferStoragePermissionStopped || isFinishing()) {
+            return;
+        }
+        LimeLog.warning("[VIPLE-XFER] still in the background " + (XFER_PICK_BACKGROUND_LIMIT_MS / 1000)
+                + " s after opening the storage permission dialog; ending stream");
+        stopStreamAndFinish();
     }
 
     // ── §XFER-PICK：host 要這台裝置送檔 → 系統選檔畫面（UI 執行緒）──────────────
