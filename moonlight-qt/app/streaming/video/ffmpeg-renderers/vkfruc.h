@@ -657,27 +657,7 @@ private:
     std::chrono::steady_clock::time_point m_LastDowngradeTime{};
     int                m_FramesBelowIdleThreshold       = 0;
 
-    // §J.3.e.2.i.45 (v1.4.109) — handoff-aware sync fallback.
-    // §J.3.e.2.i.56 (v1.4.121) — REDESIGNED: 原 handoff metric (cmpWait - cmpDur)
-    // 把 swapchain acquire wait + vsync wait 算進去, 在 fast-chain GPU + 60Hz
-    // display 條件下 handoff 自然=14-15ms (vsync wait dominate), autotier 誤判
-    // 為 cross-QF 慢, 不停 ASYNC↔SYNC 抖. 改用 chainBusy = partA + cmpDur +
-    // partC (pure GPU active 不含任何 wait/cross-QF/vsync), 跟 server frame
-    // budget (1000/m_StreamFps) 比, 超過 72% 才視為 chain 太重 → SYNC fallback.
-    // 通用條件:
-    //   - chainBusy 是「實際 GPU 用了多少時間做 chain」, 跟 GPU 廠商 / 模型無關
-    //   - TRIPLE 自然有更高 partC (3 render passes), 同 threshold 帶 head-room
-    //   - server fps 動態套用: 60fps→12ms, 30fps→24ms, 90fps→8ms, 120fps→6ms
-    //   - SW path / HW chain async / single-cmd 都 sum ts[1]-ts[0]+ts[3]-ts[2]+
-    //     ts[5]-ts[4] 同公式, 三 path 通用
-    // 共用 m_LastDowngradeTime cool-down (v1.4.106): demote 後等 30s 才試
-    // re-enable. Member 名稱 m_HandoffMsRing 保留以減少 churn, 但語意是 chainBusy.
-    double             m_HandoffMsRing[kChainRingSize] = {};  // v1.4.121: stores chainBusy ms
-    int                m_HandoffMsRingIdx              = 0;
-    int                m_HandoffMsRingFilled           = 0;
-    // §J.3.e.2.i.56 (v1.4.121) — server stream fps for chainBusy threshold.
-    // populated at init() from params->frameRate. Default 60 (safe for first
-    // frames before init runs, just slightly conservative threshold).
+    // 三倍降級門檻用的主機幀率；init() 由 params->frameRate 填入，之前先當 60。
     // VipleStream: §S.8 std::atomic to fix race between decoder-thread init()
     // write and renderer-thread reads in runAutotierTransition() / frame
     // budget calculations. Plain int was UB on dual-core reads, and a torn

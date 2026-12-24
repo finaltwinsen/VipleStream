@@ -1418,9 +1418,7 @@ bool VkFrucRenderer::createLogicalDevice()
 // §J.3.e.2.i.57 (v1.4.122) — adaptive latency-aware frame drop throttle.
 // 偵測 latency 過某 threshold → 每 N frame 主動 skip chain (return true =
 // renderFrame 立刻 early-return, decoder pull + display 不變).
-// Latency = max(decodeMeanMs, chain_mean_ms): decodeMeanMs 來自 ffmpeg.cpp 每秒
-// 更新的 atomic (反映 decoder + Pacer queue 累積延遲), chain_mean 來自 m_HandoffMsRing
-// (本檔 chainBusy = partA + cmpDur + partC, 反映本 frame chain GPU 重不重).
+// Latency = decodeMeanMs：ffmpeg.cpp 每秒更新的 atomic（解碼＋Pacer 排隊的累積延遲）。
 // 5 階梯 + recovery hysteresis (5 秒內不降回較輕 step).
 // User feedback: 「達到某個閥值時，每60幀丟1幀，達到下一個閥值變45幀丟1幀」.
 // 實作 6 step (含 step 0 不 drop):
@@ -1468,19 +1466,8 @@ bool VkFrucRenderer::computeLatencyThrottleDrop()
         return false;  // grace 期間不丟幀
     }
 
-    // --- 1) 算 latency = max(decodeMeanMs, chain_mean_ms) ---
-    const double decodeMs = g_VkFrucDecodeLatencyMs.load(std::memory_order_relaxed);
-    // chain_mean: m_HandoffMsRing 目前存 chainBusy ms (v1.4.121). 取已填的 ring
-    // 算平均, 不夠就用 0 (warmup 不 throttle).
-    double chainMs = 0.0;
-    if (m_HandoffMsRingFilled >= kChainRingSize) {
-        double sum = 0.0;
-        for (int i = 0; i < kChainRingSize; ++i) sum += m_HandoffMsRing[i];
-        chainMs = sum / kChainRingSize;
-    }
-    // Use parens around (std::max) to defeat Windows.h max macro contamination.
-    const double latencyMs = (decodeMs > chainMs) ? decodeMs : chainMs;
-
+    // --- 1) latency = decodeMeanMs（ffmpeg.cpp 每秒更新，含解碼與 Pacer 排隊）---
+    const double latencyMs = g_VkFrucDecodeLatencyMs.load(std::memory_order_relaxed);
     // §J.3.e.2.i.59 (v1.4.126) — slope-based step boost predictive throttle.
     // 把當前 latency 推進 8-entry ring, slope = (current - 8 frame 前) / 8.
     // ring 必須先填滿才算 slope, 避免 warmup 期間 (entries 預設 0) 誤判 spike.
@@ -1541,9 +1528,9 @@ bool VkFrucRenderer::computeLatencyThrottleDrop()
         m_LatencyThrottleStepEnteredMs = nowMs;
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
             "[VIPLE-VKFRUC-THROTTLE] §J.3.e.2.i.57 step %d → %d "
-            "(latency=%.1fms decodeRingMax=%.1f chain=%.1f slope=%+.2fms/frame "
+            "(latency=%.1fms slope=%+.2fms/frame "
             "boost=%d, drop every N=%d frame)",
-            m_LatencyThrottleStep, newStep, latencyMs, decodeMs, chainMs,
+            m_LatencyThrottleStep, newStep, latencyMs,
             slopeMsPerFrame, stepBoost, dropEveryN);
     } else if (targetStep < m_LatencyThrottleStep) {
         const int64_t sinceEntered = nowMs - m_LatencyThrottleStepEnteredMs;
@@ -1589,12 +1576,12 @@ bool VkFrucRenderer::computeLatencyThrottleDrop()
             std::memory_order_relaxed);
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
             "[VIPLE-VKFRUC-THROTTLE-PROF] period=60s step=%d drops=%llu "
-            "latency=%.1fms (decodeRingMax=%.1f chain=%.1f) "
+            "latency=%.1fms "
             "slope=%+.2fms/frame (v1.4.126 boost: >5→+1, >10→+2) "
             "ladder: <40/40-60/60-100/100-140/140-180/>180ms → "
             "N=0/120/60/30/20/10",
             m_LatencyThrottleStep, (unsigned long long)snapDrop,
-            latencyMs, decodeMs, chainMs, slopeMsPerFrame);
+            latencyMs, slopeMsPerFrame);
         s_ThrottleLogLastMs = nowMs;
     }
     return drop;
