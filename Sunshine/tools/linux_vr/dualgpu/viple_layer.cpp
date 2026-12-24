@@ -67,6 +67,7 @@
 #include "viple_layer_inter_spv.h"
 #include "viple_layer_stats.h"  // 每幀統計只留最近一段
 #include "viple_layer_timing.h"  // §VR-ARRIVAL-JITTER：分段計時累積器與相位集中度
+#include "viple_layer_wait_stats.h"  // 每一幀第二張卡錄製佇列的等待統計
 #include "viple_layer_quad_spv.h"  // §DUAL-QUAD
 #include "../common/viple_xr_quads.h"
 #include "../common/viple_vr_capture_status.h"  // §VR-CAP-WAIT：一卡一眼完成狀態（和 runtime 共用）
@@ -7223,6 +7224,7 @@ namespace {
     std::unique_lock lk(g.mu);
     hit("vkQueuePresentKHR");
     g.present_calls++;
+    bq_note_frame();
     note_present_interval();
     init_split();
     // 分眼時 app 拿到的是代理影像。先 blit 回真的 swapchain，再 present。

@@ -4059,6 +4059,7 @@ MP-STAT <秒>s frames=<n> fps=<f> draws/frame 左眼=<n> 右眼=<n> 其他=<n> �
 - `taint_drop`＝因為「第二張卡這一幀用到沒同步的內容」而整對不送的幀數（累計）。穩定增加時送出的幀率會比遊戲低；`(off)`＝連續兩段各 120 張裡都
   超過 12 張，這一場改成照送、只記 log，同時會有一行
   `[VIPLE-DUAL-TAINT] 連續兩段各 120 張擷取幀裡不送都超過 12 張：這款遊戲穩定地踩到，之後整場改成照送、只記 log`。
+- 場次結束的 layer log（`viple_layer.log`）有一行 `brec cmds=… MB=… full_waits=… drains=… drain_ms=… submit_waits=… submit_wait_ms=… errors=… set_fresh=… desc_dead=… dpool_direct=… drain_by: <位址:次數>… avg_frame_wait_ms=… over_100us_pct=…`（2.1.204 起行尾新增最後兩個欄位，既有欄位順序不變）：`drain_ms`／`submit_wait_ms` 是等第二張卡錄製佇列做完的總毫秒（`drains`／`submit_waits` 是次數）；`avg_frame_wait_ms` 是平均每幀等待毫秒，`over_100us_pct` 是等待超過 0.1 ms 的幀比例（0～100，剛好 0.1 ms 不算超過）。每幀以 present（含多 pass／不 present 模式的等價幀界）結算，把該幀第二張卡錄製佇列的 `drains` 與 `submit_waits` 等待時間加總；只做加法，不加鎖、不配置記憶體、不改等待行為。`full_waits` 是佇列滿時 `usleep(20)` 迴圈的次數，沒有計時，也不在 `drain_ms`／`submit_wait_ms`／`avg_frame_wait_ms` 裡。舊版沒有這兩個欄位，只能拿 `(drain_ms + submit_wait_ms)` 除以同場幀數粗算。
 - 原生 Vulkan 的遊戲不分眼（§DUAL-ABANDON，2026-12-16）：layer 宣告過能分眼、之後發現沒有任何裝置會用第二張卡，就把擷取交回 runtime：
   `[VIPLE-VR-DUAL] 放棄分眼：XR swapchain 已建立、行程裡沒有任何裝置建第二張卡（<原因>），交回 runtime 擷取`、
   `[VIPLE-VR-DUAL] reported dual-declined to the server (<原因>)[ - send failed]`；host 端對應

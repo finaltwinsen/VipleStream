@@ -1436,6 +1436,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
   if (g_mp.mode > 0 && (g_mp.pend_mask & 3) == 3) {
     g_mp.pend_mask = 0;
     g.present_calls++;
+    bq_note_frame();
     g.mu.take_inner();
     const uint64_t eye_sc[2] = {g_mp.pend_eye_sc[0], g_mp.pend_eye_sc[1]};  // mp_present 中途會放鎖：先取下來再清
     g_mp.pend_eye_sc[0] = g_mp.pend_eye_sc[1] = 0;
@@ -1450,6 +1451,7 @@ VkResult s1b_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, con
       logfmt("不 present 模式：並排 RT 取最後一張畫過的眼睛 RT img=%llx", (unsigned long long) K(g.s1b_last_eye));
     }
     g.present_calls++;
+    bq_note_frame();
     g.mu.take_inner();
     s1b_present(lk, queue);
   }

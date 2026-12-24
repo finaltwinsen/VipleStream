@@ -32,6 +32,7 @@ struct Bq {
   alignas(64) std::atomic<uint64_t> w {0};  // 已寫入（只在持有 mu 時改）
   uint64_t pub = 0, seen = 0;
   uint64_t n_cmd = 0, n_full = 0, n_drain = 0, drain_ns = 0, sub_n = 0, sub_ns = 0;
+  viple_dual_wait::FrameWaits wait_waits;  // 每幀等待統計（drain 與 submit 等待都在這裡加總；跟既有統計用同一個呼叫執行緒，不另加鎖）
   alignas(64) std::atomic<uint64_t> head {0};  // 已公布給 worker
   alignas(64) std::atomic<uint64_t> tail {0};  // worker 做完的
   alignas(64) std::atomic<int> sleeping {0};
@@ -166,6 +167,10 @@ void bq_wait(uint64_t pos) {
 }
 uint64_t bq_pos() { return g.bq_on ? g.bq->w.load(std::memory_order_relaxed) : 0; }
 bool bq_passed(uint64_t pos) { return !g.bq_on || g.bq->tail.load(std::memory_order_acquire) >= pos; }
+// 幀界（呼叫端在 g.present_calls++ 旁呼叫）：結算上一幀的等待統計，只做加法與比較，不加鎖、不配置記憶體。
+void bq_note_frame() {
+  if (g.bq) g.bq->wait_waits.end_frame();
+}
 // 等目前佇列裡的全部做完（沒有特別編碼的命令、會動到 pool 的操作之前）
 __attribute__((noinline)) void bq_drain() {
   if (!g.bq_on) return;
@@ -173,9 +178,11 @@ __attribute__((noinline)) void bq_drain() {
   if (g.bq->tail.load(std::memory_order_acquire) >= p) return;
   uint64_t t0 = now_ns();
   g.bq->wait(p);
+  const uint64_t dt = now_ns() - t0;
   g.bq->n_drain++;
   g.bq->note(__builtin_return_address(0));
-  g.bq->drain_ns += now_ns() - t0;
+  g.bq->drain_ns += dt;
+  g.bq->wait_waits.add(dt);
 }
 void bq_before_submit() {
   if (!g.bq_on) return;
@@ -183,8 +190,10 @@ void bq_before_submit() {
   if (g.bq->tail.load(std::memory_order_acquire) >= p) return;
   uint64_t t0 = now_ns();
   g.bq->wait(p);
+  const uint64_t dt = now_ns() - t0;
   g.bq->sub_n++;
-  g.bq->sub_ns += now_ns() - t0;
+  g.bq->sub_ns += dt;
+  g.bq->wait_waits.add(dt);
 }
 
 template <class L>
@@ -707,5 +716,8 @@ std::string bq_stats() {
     vos::ModInfo di {};
     if (x.first && vos::module_of(x.first, &di)) snprintf(b, sizeof b, " 0x%llx:%llu", (unsigned long long) ((char *) x.first - (char *) di.base), (unsigned long long) x.second), o += b;
   }
+  char tail[96];
+  viple_dual_wait::format_tail(tail, sizeof tail, g.bq->wait_waits);
+  o += tail;
   return o;
 }
