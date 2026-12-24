@@ -5357,7 +5357,7 @@ Bold: magazine-cover energy, oversized display titles.</source>
     </message>
     <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="204"/>
-        <source>%1 (half rate, frames filled in)</source>
+        <source>%1 (half rate, frame interpolation)</source>
         <translation>%1 (절반 속도, 프레임 보간)</translation>
     </message>
     <message>
@@ -5373,14 +5373,14 @@ Bold: magazine-cover energy, oversized display titles.</source>
     </message>
     <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="209"/>
-        <source>headset busy, fill-in paused</source>
-        <comment>the headset&apos;s graphics chip is overloaded, so filling in frames is paused for a while</comment>
+        <source>headset busy, frame interpolation paused</source>
+        <comment>the headset&apos;s graphics chip is overloaded, so frame interpolation is paused for a while</comment>
         <translation>헤드셋 과부하, 보간 일시 중지</translation>
     </message>
     <message>
         <location filename="../streaming/xr/xrstatuspanel.cpp" line="211"/>
-        <source>fill-in paused</source>
-        <comment>short for: headset busy, fill-in paused</comment>
+        <source>frame interpolation paused</source>
+        <comment>short for: headset busy, frame interpolation paused</comment>
         <translation>보간 일시 중지</translation>
     </message>
     <message>
