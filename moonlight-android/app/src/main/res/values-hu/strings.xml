@@ -247,15 +247,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Képkocka-interpoláció (FRUC)</string>
     <string name="summary_enable_fruc">Megduplázza a megjelenített képkockasebességet a kiszolgáló képkockái közötti interpolációval az eszközön. Ugyanaz a simaság fele sávszélességgel. Kissé növeli a késleltetést.\n\nJavasolt: állítsa a host FPS-ét a kijelző frissítési gyakoriságának felére (pl. 45 a 90 Hz-hez, 60 a 120 Hz-hez).</string>
-    <string name="title_fruc_quality">FRUC minőségi előbeállítás</string>
-    <string name="summary_fruc_quality">Kompromisszum a mozgáskövetés pontossága és a GPU terhelés között. Alapértelmezett: Kiegyensúlyozott.</string>
-    <string name="title_fruc_backend_vulkan">Vulkan FRUC backend használata (kísérleti)</string>
-    <string name="summary_fruc_backend_vulkan">Ki (alapértelmezett): OpenGL ES használata — jól tesztelt. Be: Vulkan compute pipeline használata — kísérleti, egyes eszközökön thermal throttle előfordulhat.</string>
-    <string-array name="fruc_quality_names">
-        <item>Minőség — legszélesebb mozgáskeresés, erős GPU-t igényel</item>
-        <item>Kiegyensúlyozott — javasolt</item>
-        <item>Teljesítmény — leggyorsabb, gyengébb mozgáskövetés</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -269,7 +260,6 @@
     <string name="error_code_prefix">Hibakód:</string>
     <string name="perf_overlay_fruc_separator">--- Képkocka-interpoláció (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Állapot: Aktív (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Állapot: Szüneteltetve</string>
     <string name="perf_overlay_fruc_pending">Állapot: Várakozás…</string>
     <string name="perf_overlay_fruc_off">Állapot: Kikapcsolva</string>
     <string name="perf_overlay_fruc_count">Interpolált: %1$d / %2$d (arány: %3$.0f%%)</string>
@@ -351,8 +341,6 @@
     <string name="pc_needs_login_msg">Először a bejelentkezőképernyőre streamelj? Miután bejelentkeztél, állítsd le a streamet, és indítsd újra.</string>
     <string name="pc_needs_login_yes">Bejelentkezés streammel</string>
     <string name="pc_needs_login_no">Mégse</string>
-    <string name="title_fruc_server_assist">Szerver-asszisztált interpoláció</string>
-    <string name="summary_fruc_server_assist">A gazdagép kódolás előtt kiszámítja a mozgásvektorokat az eredeti képkockákból, és a videóval együtt elküldi őket (kb. 1-5 Mbps); ez az eszköz csak eltolja és összemossa a képkockákat. Olyan VipleStream-gazdagép szükséges, amely támogatja ezt; ellenkező esetben a beépített interpolációt használja.</string>
     <string name="applist_menu_vr_pcvr">Streamelés VR módban (PCVR)</string>
     <string name="applist_menu_vr_screen">Streamelés nagy képernyőn a headsetben</string>
     <string name="applist_menu_glasses_vr">Streamelés szemüveg VR módban (3DoF)</string>
@@ -572,8 +560,6 @@
     <string name="vr_openxr_session_failed_detail">Az OpenXR munkamenet indítása nem sikerült: %1$s</string>
     <string name="title_checkbox_design_bold">Nagy címsorok</string>
     <string name="summary_checkbox_design_bold">Nagyobb címsorokat használ a kezdőképernyőn és nagyobb sorszámokat az egyes csempéken. Kikapcsolva egyszerűbb a megjelenés. A képernyő legközelebbi megnyitásakor lép életbe.</string>
-    <string name="perf_overlay_fruc_mode_server">Szerver-asszisztált %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Beépített %1$s</string>
     <string name="title_fruc_server_triple">Háromszoros képkocka-interpoláció</string>
     <string name="summary_fruc_server_triple">A gazdagép a képkockasebesség harmadát küldi, és minden valódi képkockához két újabb készül. 90 FPS alatt automatikusan kétszeresre vált.</string>
     <string name="vr_notice_pad_on_auto">Ez a játék nem használ VR-kontrollereket – átváltottunk Xbox-kontroller módra</string>

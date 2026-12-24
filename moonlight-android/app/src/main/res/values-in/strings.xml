@@ -199,15 +199,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolasi bingkai (FRUC)</string>
     <string name="summary_enable_fruc">Menggandakan laju bingkai yang ditampilkan dengan menginterpolasi antara bingkai server di perangkat. Kelancaran yang sama dengan setengah bandwidth. Menambah sedikit latensi.\n\nDirekomendasikan: setel FPS host menjadi setengah dari laju penyegaran layar Anda (mis. 45 untuk 90 Hz, 60 untuk 120 Hz).</string>
-    <string name="title_fruc_quality">Praatur kualitas FRUC</string>
-    <string name="summary_fruc_quality">Kompromi antara akurasi pelacakan gerakan dan beban GPU. Default: Seimbang.</string>
-    <string name="title_fruc_backend_vulkan">Gunakan backend FRUC Vulkan (eksperimental)</string>
-    <string name="summary_fruc_backend_vulkan">Mati (default): menggunakan OpenGL ES — teruji baik. Aktif: menggunakan Vulkan compute pipeline — eksperimental, mungkin thermal throttle di beberapa perangkat.</string>
-    <string-array name="fruc_quality_names">
-        <item>Kualitas — pencarian gerakan terluas, memerlukan GPU yang kuat</item>
-        <item>Seimbang — direkomendasikan</item>
-        <item>Performa — tercepat, pelacakan gerakan lebih lemah</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -222,7 +213,6 @@
     <string name="perf_overlay_hostprocessinglatency">Latensi pemrosesan host min/maks/rata-rata: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_fruc_separator">--- Interpolasi Frame (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Status: Aktif (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Status: Dijeda</string>
     <string name="perf_overlay_fruc_pending">Status: Menunggu…</string>
     <string name="perf_overlay_fruc_off">Status: Mati</string>
     <string name="perf_overlay_fruc_count">Diinterpolasi: %1$d / %2$d (rasio: %3$.0f%%)</string>
@@ -353,8 +343,6 @@
     <string name="pc_needs_login_msg">Streaming ke layar masuk terlebih dahulu? Setelah Anda masuk, hentikan streaming lalu mulai lagi.</string>
     <string name="pc_needs_login_yes">Masuk dengan streaming</string>
     <string name="pc_needs_login_no">Batal</string>
-    <string name="title_fruc_server_assist">Interpolasi berbantuan host</string>
-    <string name="summary_fruc_server_assist">Host menghitung vektor gerak dari frame asli sebelum pengodean dan mengirimkannya bersama video (sekitar 1-5 Mbps); perangkat ini hanya menggeser dan memadukan. Membutuhkan host VipleStream yang mendukungnya; jika tidak, interpolasi bawaan yang digunakan.</string>
     <string name="applist_menu_vr_pcvr">Streaming dalam Mode VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Streaming di Layar Besar dalam Headset</string>
     <string name="applist_menu_glasses_vr">Streaming dalam Glasses VR (3DoF)</string>
@@ -574,8 +562,6 @@
     <string name="vr_openxr_session_failed_detail">Gagal memulai sesi OpenXR: %1$s</string>
     <string name="title_checkbox_design_bold">Judul besar</string>
     <string name="summary_checkbox_design_bold">Gunakan judul lebih besar di layar beranda dan nomor item lebih besar pada setiap ubin. Jika nonaktif, tampilan lebih sederhana. Berlaku saat layar dibuka berikutnya.</string>
-    <string name="perf_overlay_fruc_mode_server">Berbantuan host %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
     <string name="title_fruc_server_triple">Interpolasi bingkai tiga kali lipat</string>
     <string name="summary_fruc_server_triple">Host mengirim sepertiga laju bingkai dan dua bingkai dibuat untuk setiap bingkai asli. Otomatis memakai dua kali lipat di bawah 90 FPS.</string>
     <string name="vr_notice_pad_on_auto">Game ini tidak menggunakan pengontrol VR - dialihkan ke mode pengontrol Xbox</string>

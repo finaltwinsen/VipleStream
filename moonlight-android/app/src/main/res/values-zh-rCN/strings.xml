@@ -81,7 +81,6 @@
     <string name="perf_overlay_dectime">平均解码时间： %1$.2f ms</string>
     <string name="perf_overlay_fruc_separator">--- 补帧 (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">状态：已启用 (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">状态：已暂停</string>
     <string name="perf_overlay_fruc_pending">状态：等待中…</string>
     <string name="perf_overlay_fruc_off">状态：未启用</string>
     <string name="perf_overlay_fruc_count">补帧数：%1$d / %2$d (比例：%3$.0f%%)</string>
@@ -282,17 +281,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">补帧（FRUC）</string>
     <string name="summary_enable_fruc">在设备端补出中间帧，把显示帧率翻倍。同样的流畅度只需一半的网络带宽。会增加一点延迟。\n\n建议：把 host 的 FPS 设为屏幕刷新率的一半（例如 90 Hz 屏幕设 45 FPS、120 Hz 屏幕设 60 FPS）。</string>
-    <string name="title_fruc_quality">补帧质量</string>
-    <string name="summary_fruc_quality">在 motion 追踪准确度与 GPU 负担之间取得平衡。默认：标准。</string>
-    <string name="title_fruc_backend_vulkan">使用 Vulkan 补帧后端（实验性）</string>
-    <string name="summary_fruc_backend_vulkan">关闭（默认）：使用 OpenGL ES，已广泛验证。开启：改用 Vulkan compute pipeline — 实验性，部分设备可能 thermal throttle。</string>
-    <string name="title_fruc_server_assist">主机协力补帧</string>
-    <string name="summary_fruc_server_assist">主机在编码前用原始画面算出动态向量，随影像一起送来（约 1-5 Mbps）；这台设备只做位移与混合。需要支持此功能的 VipleStream 主机，否则改用内置补帧。</string>
-    <string-array name="fruc_quality_names">
-        <item>高质量 — 最大 motion 搜索范围，需要强力 GPU</item>
-        <item>标准 — 建议</item>
-        <item>性能 — 最快，motion 追踪较弱</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -626,8 +614,6 @@
     <string name="vr_openxr_session_failed_detail">OpenXR 会话启动失败：%1$s</string>
     <string name="title_checkbox_design_bold">大号标题</string>
     <string name="summary_checkbox_design_bold">放大首页标题和每个项目的编号。关闭时采用更简洁的外观。下次打开画面时生效。</string>
-    <string name="perf_overlay_fruc_mode_server">主机协力 %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">通用 %1$s</string>
     <string name="title_fruc_server_triple">三倍补帧</string>
     <string name="summary_fruc_server_triple">主机只发送三分之一的帧率，每个真实帧补两帧。设置的帧率低于 90 时自动改用两倍。</string>
     <string name="stream_tip_format">提示: %1$s</string>

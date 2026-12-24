@@ -161,15 +161,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Kare ara değerleme (FRUC)</string>
     <string name="summary_enable_fruc">Sunucu kareleri arasında cihaz üzerinde ara değerleme yaparak görüntülenen kare hızını iki katına çıkarır. Yarısı bant genişliğinde aynı pürüzsüzlük. Gecikmeyi biraz artırır.\n\nÖnerilen: ana bilgisayar FPS\'sini ekran yenileme hızınızın yarısına ayarlayın (örn. 90 Hz için 45, 120 Hz için 60).</string>
-    <string name="title_fruc_quality">FRUC kalite ön ayarı</string>
-    <string name="summary_fruc_quality">Hareket izleme doğruluğu ile GPU yükü arasındaki denge. Varsayılan: Dengeli.</string>
-    <string name="title_fruc_backend_vulkan">Vulkan FRUC arka ucunu kullan (deneysel)</string>
-    <string name="summary_fruc_backend_vulkan">Kapalı (varsayılan): OpenGL ES kullanır — iyi test edilmiş. Açık: Vulkan compute pipeline kullanır — deneysel, bazı cihazlarda thermal throttle olabilir.</string>
-    <string-array name="fruc_quality_names">
-        <item>Kalite — en geniş hareket arama, güçlü GPU gerektirir</item>
-        <item>Dengeli — önerilen</item>
-        <item>Performans — en hızlı, daha zayıf hareket izleme</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -187,7 +178,6 @@
     <string name="perf_overlay_hostprocessinglatency">Ana bilgisayar işleme gecikmesi min/maks/ortalama: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_fruc_separator">--- Kare Enterpolasyonu (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Durum: Etkin (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Durum: Duraklatıldı</string>
     <string name="perf_overlay_fruc_pending">Durum: Bekleniyor…</string>
     <string name="perf_overlay_fruc_off">Durum: Kapalı</string>
     <string name="perf_overlay_fruc_count">Ara kare: %1$d / %2$d (oran: %%%3$.0f)</string>
@@ -351,8 +341,6 @@
     <string name="pc_needs_login_msg">Önce oturum açma ekranına mı akış yapılsın? Oturum açtıktan sonra akışı durdurup yeniden başlatın.</string>
     <string name="pc_needs_login_yes">Akışla oturum aç</string>
     <string name="pc_needs_login_no">İptal</string>
-    <string name="title_fruc_server_assist">Sunucu destekli ara değerleme</string>
-    <string name="summary_fruc_server_assist">Ana bilgisayar, kodlamadan önce özgün karelerden hareket vektörlerini hesaplar ve video ile birlikte gönderir (yaklaşık 1-5 Mbps); bu cihaz yalnızca kaydırma ve harmanlama yapar. Bunu destekleyen bir VipleStream ana bilgisayarı gerekir; aksi halde yerleşik ara değerleme kullanılır.</string>
     <string name="applist_menu_vr_pcvr">VR Modunda akış yap (PCVR)</string>
     <string name="applist_menu_vr_screen">Kulaklıkta Büyük Ekranda akış yap</string>
     <string name="applist_menu_glasses_vr">Gözlük VR\'da akış yap (3DoF)</string>
@@ -572,8 +560,6 @@
     <string name="vr_openxr_session_failed_detail">OpenXR oturumu başlatılamadı: %1$s</string>
     <string name="title_checkbox_design_bold">Büyük başlıklar</string>
     <string name="summary_checkbox_design_bold">Ana ekranda daha büyük başlıklar ve her kutucukta daha büyük öğe numaraları kullanır. Kapalıyken daha sade bir görünüm kullanılır. Ekran bir sonraki açıldığında geçerli olur.</string>
-    <string name="perf_overlay_fruc_mode_server">Sunucu destekli %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Genel %1$s</string>
     <string name="title_fruc_server_triple">Üç kat kare ara değerleme</string>
     <string name="summary_fruc_server_triple">Ana bilgisayar kare hızının üçte birini gönderir ve her gerçek kare için iki kare üretilir. 90 FPS\'nin altında otomatik olarak iki kat kullanılır.</string>
     <string name="vr_notice_pad_on_auto">Bu oyun VR kumandalarını kullanmıyor - Xbox kumanda moduna geçildi</string>

@@ -126,9 +126,6 @@
     <string name="perf_overlay_dectime">Average decoding time: %1$.2f ms</string>
     <string name="perf_overlay_fruc_separator">--- Frame Interpolation ---</string>
     <string name="perf_overlay_fruc_active">Status: Active (%1$s)</string>
-    <string name="perf_overlay_fruc_mode_server">Host-assisted %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
-    <string name="perf_overlay_fruc_paused">Status: Paused</string>
     <string name="perf_overlay_fruc_pending">Status: Waiting…</string>
     <string name="perf_overlay_fruc_off">Status: Off</string>
     <string name="perf_overlay_fruc_count">Interpolated: %1$d / %2$d (ratio: %3$.0f%%)</string>
@@ -147,12 +144,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Frame interpolation</string>
     <string name="summary_enable_fruc">The host works out the motion and sends it with the video; this device adds frames between the real ones. The host sends half of the frame rate you set, so set FPS to your screen refresh rate (for example 120 on a 120 Hz screen). If the host cannot do this, you receive the full frame rate instead.</string>
-    <string name="title_fruc_quality">FRUC quality preset</string>
-    <string name="summary_fruc_quality">Tradeoff between motion-tracking accuracy and GPU load. Default: Balanced. When host-assisted interpolation is enabled, this setting is only used when falling back to generic interpolation.</string>
-    <string name="title_fruc_backend_vulkan">Use Vulkan FRUC backend (experimental)</string>
-    <string name="summary_fruc_backend_vulkan">Off (default): use OpenGL ES — well-tested across devices. On: use Vulkan compute pipeline — experimental, may thermal-throttle on some devices.</string>
-    <string name="title_fruc_server_assist">Server-assisted interpolation</string>
-    <string name="summary_fruc_server_assist">The host computes motion vectors from the original frames before encoding and sends them with the video (about 1-5 Mbps); this device only shifts and blends. Needs a VipleStream host that supports it; otherwise the built-in interpolation is used.</string>
     <string name="title_fruc_server_triple">Triple frame interpolation</string>
     <string name="summary_fruc_server_triple">The host sends one third of the frame rate and two frames are generated per real frame. Automatically uses double below 90 FPS.</string>
 

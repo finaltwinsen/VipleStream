@@ -275,15 +275,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Інтерполяція кадрів (FRUC)</string>
     <string name="summary_enable_fruc">Подвоює відображувану частоту кадрів шляхом інтерполяції між кадрами сервера на пристрої. Така ж плавність за половини пропускної здатності. Трохи збільшує затримку.\n\nРекомендовано: встановіть FPS хоста на половину частоти оновлення вашого дисплея (напр. 45 для 90 Hz, 60 для 120 Hz).</string>
-    <string name="title_fruc_quality">Передустановка якості FRUC</string>
-    <string name="summary_fruc_quality">Компроміс між точністю відстеження руху та навантаженням GPU. За замовчуванням: Збалансовано.</string>
-    <string name="title_fruc_backend_vulkan">Використовувати бекенд FRUC Vulkan (експериментальний)</string>
-    <string name="summary_fruc_backend_vulkan">Вимкнено (за замовчуванням): використовує OpenGL ES — добре протестований. Увімкнено: використовує Vulkan compute pipeline — експериментальний, на деяких пристроях може thermal throttle.</string>
-    <string-array name="fruc_quality_names">
-        <item>Якість — найширший діапазон пошуку руху, потрібен потужний GPU</item>
-        <item>Збалансовано — рекомендовано</item>
-        <item>Продуктивність — найшвидше, слабше відстеження руху</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -296,7 +287,6 @@
     <string name="sc_hid_bt_unsupported">Steam Controller через Bluetooth не можна передавати на Android (Bluetooth HID контролює система). Підключіть його кабелем USB-C або під\'єднайте приймач Puck через OTG.</string>
     <string name="perf_overlay_fruc_separator">--- Інтерполяція кадрів (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Стан: активна (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Стан: призупинена</string>
     <string name="perf_overlay_fruc_pending">Стан: очікування…</string>
     <string name="perf_overlay_fruc_off">Стан: вимкнена</string>
     <string name="perf_overlay_fruc_count">Інтерпольовано: %1$d / %2$d (частка: %3$.0f%%)</string>
@@ -367,8 +357,6 @@
     <string name="pc_needs_login_msg">Спершу транслювати екран входу? Після входу зупиніть трансляцію й запустіть її знову.</string>
     <string name="pc_needs_login_yes">Увійти через трансляцію</string>
     <string name="pc_needs_login_no">Скасувати</string>
-    <string name="title_fruc_server_assist">Інтерполяція за допомогою сервера</string>
-    <string name="summary_fruc_server_assist">Хост обчислює вектори руху з оригінальних кадрів перед кодуванням і надсилає їх разом із відео (приблизно 1-5 Mbps); цей пристрій лише зсуває та змішує кадри. Потрібен хост VipleStream із підтримкою цієї функції; інакше використовується вбудована інтерполяція.</string>
     <string name="applist_menu_vr_pcvr">Транслювати в режимі VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Транслювати на великий екран у гарнітурі</string>
     <string name="applist_menu_glasses_vr">Транслювати в режимі окулярів VR (3DoF)</string>
@@ -588,8 +576,6 @@
     <string name="vr_openxr_session_failed_detail">Не вдалося запустити сесію OpenXR: %1$s</string>
     <string name="title_checkbox_design_bold">Великі заголовки</string>
     <string name="summary_checkbox_design_bold">Використовує більші заголовки на головному екрані та більші номери на кожній плитці. Якщо вимкнено, вигляд простіший. Набуде чинності під час наступного відкриття екрана.</string>
-    <string name="perf_overlay_fruc_mode_server">За допомогою сервера %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Вбудована %1$s</string>
     <string name="title_fruc_server_triple">Потрійна інтерполяція кадрів</string>
     <string name="summary_fruc_server_triple">Хост передає третину частоти кадрів, а на кожен реальний кадр створюються ще два. Нижче 90 FPS автоматично використовується подвоєння.</string>
     <string name="vr_notice_pad_on_auto">Ця гра не використовує VR-контролери — перемкнено на режим контролера Xbox</string>

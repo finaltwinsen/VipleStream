@@ -220,9 +220,6 @@ public class PreferenceConfiguration {
     public boolean showGuideButton;
     public boolean enableHdr;
     public boolean enableFruc;
-    // 這兩項已經沒有設定可以改，固定用預設值；讀它們的補幀後端刪掉時一起刪
-    public int frucQuality = 1;
-    public boolean frucBackendVulkan;
     public boolean frucServerTriple;  // §FRUC-SRV-3X：三倍（只有 enableFruc 時才有意義）
     public boolean enableMpQuic;
     public int mpQuicScheduler;  // 0=Auto, 1=MinRTT, 2=Aggregate, 3=Redundant, 4=ECF  // §I.C.7 — false = GLES (default), true = Vulkan (experimental)

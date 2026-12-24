@@ -18,25 +18,27 @@ import java.nio.FloatBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * VipleStream: FRUC Frame Interpolation via OpenGL ES 3.1 compute shaders.
- * Intercepts MediaCodec output via SurfaceTexture, runs motion estimation + warping,
- * and renders interpolated + real frames to the display surface.
+ * VipleStream: Frame interpolation via OpenGL ES 3.1 compute shaders.
+ * Intercepts MediaCodec output via SurfaceTexture, warps with the host's
+ * motion vectors, and renders interpolated + real frames to the display surface.
  */
-public class FrucRenderer implements IFrucBackend {
+public class FrucRenderer {
     private static final String TAG = "FRUC";
     private static final String BACKEND = "gles";
-    private static final int BLOCK_SIZE = 64; // Full-res block size
 
-    @Override public String backendName() { return BACKEND; }
-    @Override public boolean isServerAssistedActive() { return serverAssistedActive; }
-    @Override public boolean isShowingStill() { return stillGate.recentlySkipped(System.nanoTime()); }
-    private static final int DOWNSCALE = 8;
+    /** 補幀後端自己請主機改了幀率（三倍降成兩倍、升回、停補改全幀；ratio 1＝不補幀）。 */
+    public interface HostFpsListener {
+        void onHostFpsRequested(int hostFps, int ratio);
+    }
 
-    // Quality presets: 0=Quality, 1=Balanced, 2=Performance
-    public static final int QUALITY_QUALITY = 0;
-    public static final int QUALITY_BALANCED = 1;
-    public static final int QUALITY_PERFORMANCE = 2;
-    private int qualityLevel = QUALITY_BALANCED;
+    /** 補幀中途停了，要告訴使用者。 */
+    public interface StopListener {
+        void onInterpolationStopped(FrucSession.Reason reason);
+    }
+
+    public String backendName() { return BACKEND; }
+    public boolean isServerAssistedActive() { return serverAssistedActive; }
+    public boolean isShowingStill() { return stillGate.recentlySkipped(System.nanoTime()); }
 
     private final Context context;
     private int width, height;
@@ -65,28 +67,15 @@ public class FrucRenderer implements IFrucBackend {
 
     // GL textures
     private int prevFrameTex, currFrameTex;
-    private int motionFieldTex;
-    private int prevMotionFieldTex;  // VipleStream v17: temporal smoothing
-    // VipleStream v1.1.136: median-filtered MV field. Warp reads
-    // this one, not the raw motionFieldTex. Median CS runs between
-    // motion estimation and warp to kill 1-block outliers that
-    // would otherwise bleed into static neighbours via warp's
-    // bilinear MV sampling.
-    private int filteredMotionFieldTex;
     private int interpFrameTex;
     // §FRUC-SRV-3X：三倍時第二張補幀輸出（t=2/3）；與 interpFrameTex 成對建立／釋放。
     private int interpFrameTex2;
 
     // Shaders
     private int oesToRgbaProgram;
-    private int[] motionEstPrograms = new int[3];  // [0]=quality [1]=balanced [2]=performance
-    private int[] warpPrograms = new int[3];
-    private int motionEstProgram;  // alias for active quality
-    private int warpProgram;       // alias for active quality
-    private int mvMedianProgram;   // v1.1.136: 3x3 median on the MV field
     private int blitProgram;
 
-    // §FLAT-FRUC-SRV（2026-12-01）：server 協力補幀——不跑 ME/median，只照 server 送來的向量位移＋混合。
+    // §FLAT-FRUC-SRV（2026-12-01）：主機算好動態向量、隨影像送來；這台只照向量位移＋混合。
     private int srvWarpProgram;
     private int srvU_FrameW, srvU_FrameH, srvU_GridW, srvU_GridH, srvU_GridCell, srvU_T, srvU_Sigma, srvU_Mode;
     private int srvWarpMode = 0;            // 0＝照向量內插、2＝低信心，重複上一張
@@ -165,14 +154,6 @@ public class FrucRenderer implements IFrucBackend {
     // ~45fps. Cache once after each program is linked, then reuse the int.
     private int oesU_TexMatrix, oesA_Position, oesA_TexCoord;
     private int blitU_TexMatrix, blitA_Position, blitA_TexCoord;
-    private int mvmU_FrameW, mvmU_FrameH;
-    private int[] meU_FrameW = new int[3];
-    private int[] meU_FrameH = new int[3];
-    private int[] meU_BlockSize = new int[3];
-    private int[] warpU_FrameW = new int[3];
-    private int[] warpU_FrameH = new int[3];
-    private int[] warpU_MvBlockSize = new int[3];
-    private int[] warpU_BlendFactor = new int[3];
 
     // FBO for OES→RGBA conversion
     private int conversionFbo;
@@ -192,12 +173,6 @@ public class FrucRenderer implements IFrucBackend {
     private final AtomicBoolean frameAvailable = new AtomicBoolean(false);
     private final Object frameSyncLock = new Object();
     private java.io.PrintWriter logWriter;
-
-    // §B-DUMP-ANDROID: optional cross-platform frame dump for cross-
-    // checking interp quality with the PC engines via the same Python
-    // analysis scripts. Null unless `debug.viplestream.frucdump.dir`
-    // is set; see FrucDumpWriter for activation + output schema.
-    private FrucDumpWriter frucDump;
 
     // FPS tracking
     private long fpsWindowStart = 0;
@@ -248,10 +223,9 @@ public class FrucRenderer implements IFrucBackend {
         }
     }
 
-    @Override public int getInterpolatedCount() { return interpolatedCount; }
-    @Override public float getOutputFps() { return currentOutputFps; }
-    @Override public void setConnectionPoor(boolean poor) { this.connectionPoor = poor; }
-    @Override public void setQualityLevel(int level) { this.qualityLevel = Math.max(0, Math.min(2, level)); }
+    public int getInterpolatedCount() { return interpolatedCount; }
+    public float getOutputFps() { return currentOutputFps; }
+    public void setConnectionPoor(boolean poor) { this.connectionPoor = poor; }
 
     /** §FRUC-RATE：主機的出幀率，要在 initialize() 之前設。 */
     public void setSourceFrameRate(int fps) { this.sourceFps = Math.max(0, fps); }
@@ -302,7 +276,6 @@ public class FrucRenderer implements IFrucBackend {
     }
 
     /** §DISP-RATE-WATCH：串流中主機幀率改了，補幀輸出的節拍跟著改（輸出＝主機幀率×實際倍率）。 */
-    @Override
     public void onSourceFrameRateChanged(int fps) {
         if (fps <= 0) {
             return;
@@ -397,7 +370,6 @@ public class FrucRenderer implements IFrucBackend {
      * @return The Surface that MediaCodec should output to
      */
     // §REVIEW-1215 R037：不修——initialize() 結束時 EGL context 仍綁在呼叫執行緒；現有裝置上每幀路徑重新綁定可用，放掉的時機要實機驗。
-    @Override
     public Surface initialize(Surface displaySurface, int w, int h) {
         this.width = w;
         this.height = h;
@@ -421,17 +393,6 @@ public class FrucRenderer implements IFrucBackend {
             logToFile(msg);
             logToFile("GL_RENDERER: " + GLES31.glGetString(GLES31.GL_RENDERER));
             logToFile("GL_VERSION: " + GLES31.glGetString(GLES31.GL_VERSION));
-
-            // §B-DUMP-ANDROID: stand up the dump writer if the property
-            // is set. Returns null when disabled — zero overhead path.
-            int mvW = w / BLOCK_SIZE;
-            int mvH = h / BLOCK_SIZE;
-            frucDump = FrucDumpWriter.tryCreate(context, w, h, mvW, mvH,
-                                                qualityLevel, vsyncPeriodNs);
-            if (frucDump != null) {
-                frucDump.initGlResources();
-                logToFile("§B-DUMP active: " + frucDump.describe());
-            }
         } catch (Exception e) {
             String msg = "FRUC init failed: " + e.getMessage();
             Log.e(TAG, msg, e);
@@ -591,40 +552,6 @@ public class FrucRenderer implements IFrucBackend {
         prevFrameTex = createRgbaTexture(width, height);
         currFrameTex = createRgbaTexture(width, height);
 
-        // Motion field (RG16I)
-        int mvW = width / BLOCK_SIZE;
-        int mvH = height / BLOCK_SIZE;
-        int[] tex = new int[1];
-        GLES31.glGenTextures(1, tex, 0);
-        motionFieldTex = tex[0];
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, motionFieldTex);
-        GLES31.glTexStorage2D(GLES31.GL_TEXTURE_2D, 1, GLES31.GL_R32I, mvW, mvH);
-        GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MIN_FILTER, GLES31.GL_NEAREST);
-        GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_NEAREST);
-
-        // VipleStream v17: Previous MV field for temporal smoothing
-        {
-            int[] tex2 = new int[1];
-            GLES31.glGenTextures(1, tex2, 0);
-            // §REVIEW-1215 R037：不修——第一張補幀的時間預測會讀到沒初始化的 prevMotionFieldTex；補零上傳在各家驅動的行為要實機驗。
-            prevMotionFieldTex = tex2[0];
-            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, prevMotionFieldTex);
-            GLES31.glTexStorage2D(GLES31.GL_TEXTURE_2D, 1, GLES31.GL_R32I, mvW, mvH);
-            GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MIN_FILTER, GLES31.GL_NEAREST);
-            GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_NEAREST);
-        }
-
-        // VipleStream v1.1.136: median-filtered MV field (warp reads this).
-        {
-            int[] tex3 = new int[1];
-            GLES31.glGenTextures(1, tex3, 0);
-            filteredMotionFieldTex = tex3[0];
-            GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, filteredMotionFieldTex);
-            GLES31.glTexStorage2D(GLES31.GL_TEXTURE_2D, 1, GLES31.GL_R32I, mvW, mvH);
-            GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MIN_FILTER, GLES31.GL_NEAREST);
-            GLES31.glTexParameteri(GLES31.GL_TEXTURE_2D, GLES31.GL_TEXTURE_MAG_FILTER, GLES31.GL_NEAREST);
-        }
-
         // Interpolated output
         interpFrameTex = createRgbaTexture(width, height);
         // §FRUC-SRV-3X：三倍第二張補幀輸出（t=2/3），跟第一張一起建立。
@@ -639,7 +566,7 @@ public class FrucRenderer implements IFrucBackend {
         GLES31.glGenFramebuffers(1, fbos, 0);
         conversionFbo = fbos[0];
 
-        Log.i(TAG, "Textures: " + width + "x" + height + ", MV " + mvW + "x" + mvH);
+        Log.i(TAG, "Textures: " + width + "x" + height);
     }
 
     private int createRgbaTexture(int w, int h) {
@@ -657,23 +584,6 @@ public class FrucRenderer implements IFrucBackend {
     private void initShaders() {
         oesToRgbaProgram = loadProgram("shaders/fullscreen.vert", "shaders/oes_to_rgba.frag");
         blitProgram = loadProgram("shaders/fullscreen.vert", "shaders/blit.frag");
-
-        // Compile 3 quality variants of each compute shader
-        String[] qualityNames = {"Quality", "Balanced", "Performance"};
-        for (int q = 0; q < 3; q++) {
-            motionEstPrograms[q] = loadComputeProgramWithQuality("shaders/motionest_compute.glsl", q);
-            warpPrograms[q] = loadComputeProgramWithQuality("shaders/warp_compute.glsl", q);
-            Log.i(TAG, "Shader variant " + qualityNames[q] + " compiled OK");
-        }
-        // Set active shader pair
-        motionEstProgram = motionEstPrograms[qualityLevel];
-        warpProgram = warpPrograms[qualityLevel];
-        Log.i(TAG, "Active quality: " + qualityNames[qualityLevel]);
-
-        // VipleStream v1.1.136: single-variant MV-field median filter
-        // (deterministic, no quality tiers).
-        mvMedianProgram = loadComputeProgram("shaders/mv_median.glsl");
-        Log.i(TAG, "Shader mv_median compiled OK");
 
         // §FLAT-FRUC-SRV：server 協力補幀的 warp。沒有它就補不了：失敗時 initialize() 回 null，解碼器請主機改送全幀。
         srvWarpProgram = loadComputeProgram("shaders/fruc_srv_warp.comp");
@@ -701,35 +611,6 @@ public class FrucRenderer implements IFrucBackend {
         blitU_TexMatrix = GLES31.glGetUniformLocation(blitProgram, "uTexMatrix");
         blitA_Position  = GLES31.glGetAttribLocation(blitProgram, "aPosition");
         blitA_TexCoord  = GLES31.glGetAttribLocation(blitProgram, "aTexCoord");
-
-        // MV-field median filter compute program — sampler "mvIn" → unit 0
-        GLES31.glUseProgram(mvMedianProgram);
-        GLES31.glUniform1i(GLES31.glGetUniformLocation(mvMedianProgram, "mvIn"), 0);
-        mvmU_FrameW = GLES31.glGetUniformLocation(mvMedianProgram, "mvWidth");
-        mvmU_FrameH = GLES31.glGetUniformLocation(mvMedianProgram, "mvHeight");
-
-        // Per-quality compute programs.  Sampler-to-unit bindings are
-        // persistent on a program once linked, so set them once here.
-        for (int q = 0; q < 3; q++) {
-            int me = motionEstPrograms[q];
-            GLES31.glUseProgram(me);
-            GLES31.glUniform1i(GLES31.glGetUniformLocation(me, "prevFrame"), 0);
-            GLES31.glUniform1i(GLES31.glGetUniformLocation(me, "currFrame"), 1);
-            GLES31.glUniform1i(GLES31.glGetUniformLocation(me, "prevMotionField"), 2);
-            meU_FrameW[q]    = GLES31.glGetUniformLocation(me, "frameWidth");
-            meU_FrameH[q]    = GLES31.glGetUniformLocation(me, "frameHeight");
-            meU_BlockSize[q] = GLES31.glGetUniformLocation(me, "blockSize");
-
-            int wp = warpPrograms[q];
-            GLES31.glUseProgram(wp);
-            GLES31.glUniform1i(GLES31.glGetUniformLocation(wp, "prevFrame"), 0);
-            GLES31.glUniform1i(GLES31.glGetUniformLocation(wp, "currFrame"), 1);
-            GLES31.glUniform1i(GLES31.glGetUniformLocation(wp, "motionField"), 2);
-            warpU_FrameW[q]      = GLES31.glGetUniformLocation(wp, "frameWidth");
-            warpU_FrameH[q]      = GLES31.glGetUniformLocation(wp, "frameHeight");
-            warpU_MvBlockSize[q] = GLES31.glGetUniformLocation(wp, "mvBlockSize");
-            warpU_BlendFactor[q] = GLES31.glGetUniformLocation(wp, "blendFactor");
-        }
 
         // §FLAT-FRUC-SRV：server 協力補幀的 warp program（sampler 單位同既有 warp）
         GLES31.glUseProgram(srvWarpProgram);
@@ -773,7 +654,6 @@ public class FrucRenderer implements IFrucBackend {
      * Process a new frame from MediaCodec. Call this after releaseOutputBuffer.
      * @return true if an interpolated frame was produced and presented
      */
-    @Override
     public boolean onFrameAvailable() {
         if (!initialized) {
             if (frameCount == 0) logToFile("onFrameAvailable: not initialized");
@@ -843,13 +723,6 @@ public class FrucRenderer implements IFrucBackend {
             return false;
         }
 
-        // §B-DUMP-ANDROID: latch dump-active state once per cycle so all
-        // hooks below see a consistent answer. Caller must always pair
-        // a kick with the matching commit (or skip both); flipping mid-
-        // cycle would desync the slot ring.
-        final boolean shouldDump = (frucDump != null) && frucDump.shouldCapture();
-        if (shouldDump) frucDump.kickReadbackReal(currFrameTex);
-
         if (frameCount <= 1) {
             consumePaceReset();
             final long presentNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, true);
@@ -858,8 +731,6 @@ public class FrucRenderer implements IFrucBackend {
             lastRenderTimeMs = android.os.SystemClock.elapsedRealtime();
             logToFile("frame=1: first frame stored, no interp");
             logPaceReport();
-            // §B-DUMP-ANDROID: commit cycle 0 (real_0 only, no warp ran)
-            if (shouldDump) frucDump.commitFirstCycleReal();
             return false;
         }
 
@@ -872,12 +743,12 @@ public class FrucRenderer implements IFrucBackend {
         lastRenderTimeMs = now;
         renderFrameCount++;
 
-        // VipleStream v17: Skip FRUC on late frame or poor connection
+        // VipleStream v17: Skip interpolation on late frame or poor connection
         if (frameLate || connectionPoor) {
             // §REVIEW-1224 P8-2：這一張收到就顯示，但節拍照走、不重設。停一下之後後面幾張會整批補到，
             // 重設的話，那段時間會變成之後每一張都多等的延遲
             presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs, presentRatio, consumePaceReset(), lostFrames);
-            // Skip ME/warp, just present real frame immediately and update state
+            // 這一張不補，直接顯示真實畫面並更新狀態
             present(currFrameTex, frameArrivalNs, false);
             // §PERF-1113：這條分支原本也只更新「上一張」影像、不動 MV 場，交換版照舊
             swapFrameTextures();
@@ -885,9 +756,6 @@ public class FrucRenderer implements IFrucBackend {
                 logToFile("frame=" + frameCount + " SKIPPED (late=" + gap + "ms, poor=" + connectionPoor + ")");
             }
             logPaceReport();
-            // §B-DUMP-ANDROID: drop the in-flight real readback — the
-            // PBO will be overwritten on the next normal cycle. No commit
-            // means counter doesn't advance, preserving 2N/2N+1 indexing.
             return false;
         }
 
@@ -902,8 +770,7 @@ public class FrucRenderer implements IFrucBackend {
 
         // §PERF-1113：glGetError 的結果只在開頭幾幀才印，之後不再每幀呼叫四次
         // （多執行緒 GL 驅動上每次都要跟驅動執行緒同步）。
-        // 複核（11-13）：傾印那一幀也要查——FrucDumpWriter 之後用 glGetError 判斷讀回有沒有成功，旗標要先清乾淨
-        final boolean checkGlErrors = frameCount <= 10 || shouldDump;
+        final boolean checkGlErrors = frameCount <= 10;
 
         // Check GL errors before compute
         if (checkGlErrors) {
@@ -917,7 +784,7 @@ public class FrucRenderer implements IFrucBackend {
         final long paceBaseNs = presentPacer.onFrame(frameArrivalNs, vsyncPeriodNs,
                 srvTripleThisFrame ? 3 : 2, consumePaceReset(), lostFrames);
         final boolean paceHeld = presentPacer.held();
-        final boolean still = srvStill && !shouldDump && gpuTimeKnown();
+        final boolean still = srvStill && gpuTimeKnown();
         final int firstSlot;
         if (still) {
             // §REVIEW-1224 P8-1：螢幕上已經是這一張了；只送真實畫面，照原本那一格
@@ -926,7 +793,7 @@ public class FrucRenderer implements IFrucBackend {
             FlatMvStore.noteStill();
         } else {
             // §REVIEW-1224 P8-2：這一組前面已經過期的格子不算也不送，真實畫面才追得上原來的時刻
-            firstSlot = shouldDump ? 0 : presentPacer.skipSlots();
+            firstSlot = presentPacer.skipSlots();
         }
         logPaceReport();
 
@@ -938,7 +805,7 @@ public class FrucRenderer implements IFrucBackend {
                 return false;
             }
         }
-        // §FLAT-FRUC-SRV：不跑 ME/median，只照 server 向量位移＋混合（向量已在 srvPrepare 上傳好）
+        // §FLAT-FRUC-SRV：只照 server 向量位移＋混合（向量已在 srvPrepare 上傳好）
         // §FRUC-SRV-3X：三倍時依 WarpPlan 跑兩次 warp（t=1/3、2/3），降級成兩倍跑一次（t=1/2）。
         planSrvWarp(srvTripleThisFrame);
         if (firstSlot == 0) {
@@ -956,9 +823,6 @@ public class FrucRenderer implements IFrucBackend {
         } else {
             FlatMvStore.noteInterp(srvUseVector);
         }
-
-        // §B-DUMP-ANDROID: snapshot the warp output before it's blitted.
-        if (shouldDump) frucDump.kickReadbackInterp(interpFrameTex);
 
         // §I.A1: tell the compositor explicitly when each buffer is meant to
         // hit the screen. The dual-present pattern previously relied solely on
@@ -1018,9 +882,6 @@ public class FrucRenderer implements IFrucBackend {
         if (frameCount % 300 == 0) {
             logDisplayRate();
         }
-
-        // §B-DUMP-ANDROID: cycle complete — fence + drain ready slots.
-        if (shouldDump) frucDump.commitCycleAndDrainReady();
 
         return true;
     }
@@ -1146,77 +1007,6 @@ public class FrucRenderer implements IFrucBackend {
         drawQuad(oesA_Position, oesA_TexCoord);
 
         GLES31.glBindFramebuffer(GLES31.GL_FRAMEBUFFER, 0);
-    }
-
-    private void runMotionEstimation() {
-        GLES31.glUseProgram(motionEstProgram);
-
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE0);
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, prevFrameTex);
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE1);
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, currFrameTex);
-        // VipleStream v17: previous MV field for temporal predictor
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE2);
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, prevMotionFieldTex);
-
-        GLES31.glBindImageTexture(0, motionFieldTex, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_R32I);
-
-        GLES31.glUniform1ui(meU_FrameW[qualityLevel], width);
-        GLES31.glUniform1ui(meU_FrameH[qualityLevel], height);
-        GLES31.glUniform1ui(meU_BlockSize[qualityLevel], BLOCK_SIZE);
-
-        int mvW = width / BLOCK_SIZE;
-        int mvH = height / BLOCK_SIZE;
-        GLES31.glDispatchCompute((mvW + 7) / 8, (mvH + 7) / 8, 1);
-        // §REVIEW-1104：後續階段使用 sampler 讀取紋理，需加入 GL_TEXTURE_FETCH_BARRIER_BIT 同步
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GLES31.GL_TEXTURE_FETCH_BARRIER_BIT);
-    }
-
-    // VipleStream v1.1.136: 3x3 median filter on the MV field.
-    // Reads motionFieldTex (raw ME output), writes
-    // filteredMotionFieldTex which warp then consumes. Edge-
-    // preserving, kills 1-block outliers that would otherwise
-    // bleed through warp's bilinear MV sampling into static
-    // neighbours and cause shimmer.
-    private void runMvMedian() {
-        GLES31.glUseProgram(mvMedianProgram);
-
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE0);
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, motionFieldTex);
-
-        GLES31.glBindImageTexture(0, filteredMotionFieldTex, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_R32I);
-
-        int mvW = width / BLOCK_SIZE;
-        int mvH = height / BLOCK_SIZE;
-        GLES31.glUniform1ui(mvmU_FrameW, mvW);
-        GLES31.glUniform1ui(mvmU_FrameH, mvH);
-
-        GLES31.glDispatchCompute((mvW + 7) / 8, (mvH + 7) / 8, 1);
-        // §REVIEW-1104：後續階段使用 sampler 讀取紋理，需加入 GL_TEXTURE_FETCH_BARRIER_BIT 同步
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GLES31.GL_TEXTURE_FETCH_BARRIER_BIT);
-    }
-
-    private void runWarp() {
-        GLES31.glUseProgram(warpProgram);
-
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE0);
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, prevFrameTex);
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE1);
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, currFrameTex);
-        // Warp reads the *filtered* MV field — v1.1.136 port.
-        GLES31.glActiveTexture(GLES31.GL_TEXTURE2);
-        GLES31.glBindTexture(GLES31.GL_TEXTURE_2D, filteredMotionFieldTex);
-
-        GLES31.glBindImageTexture(0, interpFrameTex, 0, false, 0, GLES31.GL_WRITE_ONLY, GLES31.GL_RGBA8);
-
-        GLES31.glUniform1ui(warpU_FrameW[qualityLevel], width);
-        GLES31.glUniform1ui(warpU_FrameH[qualityLevel], height);
-        GLES31.glUniform1ui(warpU_MvBlockSize[qualityLevel], BLOCK_SIZE);
-        GLES31.glUniform1f(warpU_BlendFactor[qualityLevel], 0.5f);
-
-        GLES31.glDispatchCompute((width + 7) / 8, (height + 7) / 8, 1);
-        // §REVIEW-1104：後續階段使用 sampler 讀取紋理，需加入 GL_TEXTURE_FETCH_BARRIER_BIT 同步
-        GLES31.glMemoryBarrier(GLES31.GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GLES31.GL_TEXTURE_FETCH_BARRIER_BIT);
     }
 
     // ---------------------------------------------------------------- §FLAT-FRUC-SRV
@@ -1686,7 +1476,6 @@ public class FrucRenderer implements IFrucBackend {
         GLES31.glBindFramebuffer(GLES31.GL_FRAMEBUFFER, 0);
         // §ASPECT-1610：輸出 viewport 要用顯示 Surface 的實際尺寸，不是影片尺寸。延展時 Surface 固定成串流尺寸，
         // 兩者相同；沒勾延展時 Surface 跟 view 一樣大（例：3200x2000），用影片尺寸只會畫在左下角一塊，其餘是舊內容。
-        // Vulkan 後端本來就用 swapchainExtent（vk_backend.c），這裡跟它對齊。
         int outW = width;
         int outH = height;
         if (eglDisplay != null && eglSurface != null) {
@@ -1743,16 +1532,7 @@ public class FrucRenderer implements IFrucBackend {
         currFrameTex = t;
     }
 
-    // §PERF-1113：MV 場同理（v17 的時間預測只讀 prevMotionFieldTex）。下一幀 ME 會整張覆寫
-    // motionFieldTex，讀寫之間有 runMotionEstimation 結尾的 barrier。
-    private void swapMotionFieldTextures() {
-        int t = prevMotionFieldTex;
-        prevMotionFieldTex = motionFieldTex;
-        motionFieldTex = t;
-    }
-
     // §REVIEW-1215 R037：不修——destroy() 重複呼叫不是 idempotent；既有 GL 物件照舊不刪（§FRUC-SRV-3X 新增的第二張貼圖自行成對釋放）。
-    @Override
     public void destroy() {
         logToFile("destroy: frames=" + frameCount + " interpolated=" + interpolatedCount);
         if (presenter != null) {
@@ -1765,14 +1545,6 @@ public class FrucRenderer implements IFrucBackend {
             eglContext != null && eglContext != EGL14.EGL_NO_CONTEXT &&
             eglSurface != null && eglSurface != EGL14.EGL_NO_SURFACE) {
             EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext);
-        }
-        // §B-DUMP-ANDROID: flush + tear down dump GL resources before we
-        // tear down the EGL context they were allocated against.
-        if (frucDump != null) {
-            try { frucDump.shutdown(); } catch (Throwable t) {
-                Log.w(TAG, "frucDump.shutdown failed: " + t);
-            }
-            frucDump = null;
         }
         // §FRUC-SRV-3X：第二張補幀貼圖與 initTextures 的建立成對釋放（仍在同一個 EGL context 內）。
         if (interpFrameTex2 != 0) {
@@ -1827,12 +1599,11 @@ public class FrucRenderer implements IFrucBackend {
         }
     }
 
-    @Override
     public boolean isInitialized() { return initialized; }
 
     // --- Shader loading helpers ---
 
-    // §REVIEW-1215 R037：不修——program 沒檢查 GL_LINK_STATUS；加檢查後任一品質等級 link 失敗就整個停用補幀，要實機確認各裝置都 link 得過。
+    // §REVIEW-1215 R037：不修——program 沒檢查 GL_LINK_STATUS；加檢查後任一 shader link 失敗就整個停用補幀，要實機確認各裝置都 link 得過。
     private int loadProgram(String vertAsset, String fragAsset) {
         String vertSrc = loadAsset(vertAsset);
         String fragSrc = loadAsset(fragAsset);
@@ -1846,20 +1617,7 @@ public class FrucRenderer implements IFrucBackend {
     }
 
     private int loadComputeProgram(String asset) {
-        return loadComputeProgramWithQuality(asset, -1);
-    }
-
-    private int loadComputeProgramWithQuality(String asset, int quality) {
         String src = loadAsset(asset);
-        if (quality >= 0) {
-            // Inject #define QUALITY_LEVEL after #version line
-            int versionEnd = src.indexOf('\n');
-            if (versionEnd > 0) {
-                src = src.substring(0, versionEnd + 1)
-                    + "#define QUALITY_LEVEL " + quality + "\n"
-                    + src.substring(versionEnd + 1);
-            }
-        }
         int shader = compileShader(GLES31.GL_COMPUTE_SHADER, src);
         int prog = GLES31.glCreateProgram();
         GLES31.glAttachShader(prog, shader);

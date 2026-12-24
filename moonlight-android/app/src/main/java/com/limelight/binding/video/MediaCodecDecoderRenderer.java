@@ -94,11 +94,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // 熱切換成功後，重設解碼器要沿用這張，不能回到已經拆掉的 holder。null 代表還沒熱切換過。
     private Surface swappedOutputSurface;
     private static final int OUTPUT_SURFACE_SWAP_TIMEOUT_MS = 500;
-    // VipleStream §I.B.0: holds the abstract backend so we can plug
-    // in a Vulkan implementation without touching the Game/MediaCodec
-    // wiring. Concrete type chosen at init based on prefs / fallback.
+    // VipleStream §FLAT-FRUC-SRV：主機算向量、這台貼圖位移與混合的補幀後端。
     // §REVIEW-1223 R8 L4：主執行緒也會讀（setConnectionPoor），所以用 volatile
-    private volatile IFrucBackend frucRenderer;
+    private volatile FrucRenderer frucRenderer;
     // §REVIEW-1104：保存 FRUC backend 回傳的 input Surface 供解碼器重啟時沿用
     private Surface frucInputSurface;
     private boolean frucEnabled = false;
@@ -107,7 +105,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // 否則主機已經改送全幀又被補成兩倍。pending 等串流起來（control stream 已連上）才送。
     private int frucFullFps;
     private volatile boolean frucInitFailed;
-    private volatile IFrucBackend.StopListener frucStopListener;
+    private volatile FrucRenderer.StopListener frucStopListener;
     private boolean frucConnectionLive;
     private int frucPendingFullFps;
     // 這一場補幀曾經建立成功過（之後解碼器重設才失敗的不記到 FrucFailureMemo）
@@ -121,7 +119,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // VipleStream v17: pass connection quality to FRUC renderer
     public void setConnectionPoor(boolean poor) {
         // §REVIEW-1223 R8 L4：停止執行緒可能在判空與呼叫之間把欄位清成 null，先抄一份
-        final IFrucBackend fruc = frucRenderer;
+        final FrucRenderer fruc = frucRenderer;
         if (fruc != null) {
             fruc.setConnectionPoor(poor);
         }
@@ -756,7 +754,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
         // 解碼器實際畫到補幀的輸入 Surface，再由補幀畫到顯示 Surface。這階段不改那條鏈。
         if (frucRenderer != null || frucInputSurface != null) {
-            LimeLog.warning("[VIPLE-EXTDISP] setOutputSurface unsupported while FRUC or Vulkan owns the decoder output");
+            LimeLog.warning("[VIPLE-EXTDISP] setOutputSurface unsupported while FRUC owns the decoder output");
             return false;
         }
         // PyroWave 不走 MediaCodec 的輸出 Surface。directOutputSurface 重設時仍優先於 holder，換過去也會被改回來。
@@ -1229,13 +1227,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
         LimeLog.info("Configuring with format: "+format);
 
-        // VipleStream §I.B.1 / §I.C.7: try FRUC backends in priority order.
-        //   1. Vulkan if either:
-        //        a) settings UI 「FRUC 後端：Vulkan (實驗)」勾選 (§I.C.7)
-        //        b) `adb shell setprop debug.viplestream.vkprobe 1` (dev override)
-        //      Default users have neither → Vulkan path skipped entirely.
-        //   2. GLES (existing FrucRenderer) as fallback. Init failure here
-        //      drops to direct rendering (FRUC OFF) the same way as before.
+        // VipleStream §FLAT-FRUC-SRV：補幀走 GLES 的 FrucRenderer（主機提供向量）。
         // directOutputSurface 為 null 時，下面這行與補幀條件和改之前相同（Game 沒設這張 Surface）。
         Surface decoderOutputSurface = directOutputSurface != null
                 ? directOutputSurface
@@ -1258,81 +1250,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     releaseFrucBackend();
                 }
 
-            boolean vkSetting = prefs.frucBackendVulkan;
-            boolean vkOverride = VkBackend.isOptedIn();
-            boolean vkOptIn = vkSetting || vkOverride;
-            // §FLAT-FRUC-SRV：協商成立時這一場一律走 GLES（Vulkan 後端沒有 server 協力補幀的實作）
-            if (vkOptIn && FlatMvStore.negotiated) {
-                vkOptIn = false;
-                LimeLog.info("[VIPLE-FRUC-SRV] server-assisted interpolation negotiated: using the GLES FRUC backend (Vulkan not supported for this)");
-            }
-            // 三倍只有 GLES 後端會做；主機沒答應協力時 GLES 也會改要 1/2 幀率。Vulkan 只補成兩倍，整場會少三分之一的幀
-            if (vkOptIn && frucActiveRatio == 3) {
-                vkOptIn = false;
-                LimeLog.info("[VIPLE-FRUC-SRV] 3x interpolation was requested: using the GLES FRUC backend (Vulkan only does 2x)");
-            }
-            LimeLog.info("FRUC backend selection: prefs.frucBackendVulkan="
-                    + vkSetting + " vkprobe-override=" + vkOverride
-                    + " → Vulkan=" + vkOptIn);
-
-            // v1.2.185: SIGSEGV canary — if the previous Vulkan FRUC init
-            // crashed the process (driver bug in vkCreate*; e.g. Pixel 9
-            // pre-1.2.183 chain), force GLES fallback this run. Java
-            // try/catch cannot recover from a kernel-issued SIGSEGV, so
-            // without this the user gets stuck in a crash loop with no
-            // way to launch the app. App-upgrade auto-clears the canary.
-            if (vkOptIn && VkBackend.isCanaryActive(context)) {
-                LimeLog.warning("Vulkan FRUC: skipping due to previous-launch SIGSEGV canary; "
-                                + "falling back to GLES this run. Update the app to retry Vulkan.");
-                vkOptIn = false;
-            }
-
-            if (vkOptIn && frucRenderer == null) {
-                // Arm canary BEFORE any JNI call into Vulkan. If native
-                // crashes, the flag persists across process death and the
-                // next launch sees it. commit() not apply() — has to be
-                // on disk before the call.
-                VkBackend.armCanary(context);
-                try {
-                    IFrucBackend vk = new VkBackend(context);
-                    vk.setQualityLevel(prefs.frucQuality);
-                    // §I.E.b (v1.2.186) — must thread prefs.enableHdr down
-                    // BEFORE initialize() so nativeInit can decide instance/
-                    // device ext enable. Vulkan ext lists are immutable
-                    // post-vkCreateInstance/Device, so a post-init setter
-                    // wouldn't be able to flip VK_EXT_swapchain_colorspace
-                    // or VK_EXT_hdr_metadata anymore.
-                    if (vk instanceof VkBackend) {
-                        ((VkBackend) vk).setHdrEnabled(prefs.enableHdr);
-                    }
-                    Surface vkInput = vk.initialize(renderTarget.getSurface(), w, h);
-                    // Returned (any value) ⇒ no SIGSEGV happened; safe to
-                    // disarm. Whether init succeeded or returned null is
-                    // independent of the canary purpose.
-                    VkBackend.disarmCanary(context);
-                    if (vkInput != null) {
-                        frucRenderer = vk;
-                        frucInputSurface = vkInput;
-                        decoderOutputSurface = vkInput;
-                        frucEnabled = true;
-                        frucEverStarted = true;
-                        LimeLog.info("FRUC enabled (Vulkan, opt-in)");
-                    }
-                    else {
-                        LimeLog.info("Vulkan FRUC backend declined; falling back to GLES");
-                    }
-                } catch (Throwable t) {
-                    // Java exception ⇒ also no SIGSEGV ⇒ disarm canary,
-                    // then continue to GLES fallback below.
-                    VkBackend.disarmCanary(context);
-                    LimeLog.warning("Vulkan FRUC threw: " + t + " — falling back to GLES");
-                }
-            }
-
             if (frucRenderer == null) {
                 try {
                     FrucRenderer gles = new FrucRenderer(context);
-                    gles.setQualityLevel(prefs.frucQuality);
                     // §FRUC-RATE：refreshRate 是主機目前的幀率（setup 先設好才會走到這裡；三倍場次中途可能已改成 1/2）
                     gles.setSourceFrameRate(refreshRate);
                     // §FRUC-SRV-3X：主機協力三倍時輸出是主機幀率的 3 倍；畫面目標幀率就是 frucFullFps
@@ -1670,7 +1590,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         if (watch == null || display == null) {
             return;
         }
-        final IFrucBackend backend = frucRenderer;
+        final FrucRenderer backend = frucRenderer;
         if (backend != null && backend.isShowingStill()) {
             return;  // §REVIEW-1224 P8-1：送出的張數本來就少，這時的更新率不算
         }
@@ -1690,7 +1610,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 return;
             }
             refreshRate = newFps;
-            final IFrucBackend fruc = frucRenderer;
+            final FrucRenderer fruc = frucRenderer;
             if (fruc != null && frucEnabled) {
                 fruc.onSourceFrameRateChanged(newFps);
                 // 之後停補、或補幀後端重建時，全幀也以螢幕跑得到的為準
@@ -1732,12 +1652,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     /** 補幀中途停了（或起不來）時通知，用來提示使用者。要在 setup() 之前設。 */
-    public void setFrucStopListener(IFrucBackend.StopListener listener) {
+    public void setFrucStopListener(FrucRenderer.StopListener listener) {
         frucStopListener = listener;
     }
 
     private void notifyFrucStopped(FrucSession.Reason reason) {
-        final IFrucBackend.StopListener listener = frucStopListener;
+        final FrucRenderer.StopListener listener = frucStopListener;
         if (listener != null) {
             listener.onInterpolationStopped(reason);
         }
@@ -1768,7 +1688,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     // deviceFailure：補幀後端真的建立失敗（記到 FrucFailureMemo）；false＝這一場的路徑本來就不補幀
     // §REVIEW-1215 R038：收掉 FRUC 後端時三個欄位要一起清，否則殘留的 frucInputSurface 會讓 setOutputSurface 永久拒絕切換。
     private void releaseFrucBackend() {
-        IFrucBackend renderer = frucRenderer;
+        FrucRenderer renderer = frucRenderer;
         // 先清三個欄位再 destroy，destroy 若拋例外也不會留下半清的狀態。
         frucRenderer = null;
         frucInputSurface = null;
@@ -2854,10 +2774,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 // Always emits the separator + a status line so the section is
                 // visually consistent regardless of FRUC state. When active,
                 // adds count (with PC-style ratio = interp / session-rendered)
-                // and effective output FPS (= actual swapchain present rate
-                // since v1.2.184 — pre-184 the Vulkan path falsely reported
-                // input rate).
-                final IFrucBackend overlayFruc = frucRenderer;
+                // and effective output FPS (the actual present rate).
+                final FrucRenderer overlayFruc = frucRenderer;
                 // §D3：還在等主機的第一張向量＝Waiting，停補或起不來＝Off
                 final boolean frucActive = frucEnabled && overlayFruc != null && overlayFruc.isServerAssistedActive();
                 final boolean frucWaiting = !frucActive && prefs.enableFruc && !frucInitFailed && !FlatMvStore.isStopped();

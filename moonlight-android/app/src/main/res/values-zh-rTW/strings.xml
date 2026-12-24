@@ -91,9 +91,6 @@
     <string name="perf_overlay_dectime">平均解碼時間：%1$.2f ms</string>
     <string name="perf_overlay_fruc_separator">--- 補幀 ---</string>
     <string name="perf_overlay_fruc_active">狀態：已啟用 (%1$s)</string>
-    <string name="perf_overlay_fruc_mode_server">主機協力 %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">一般 %1$s</string>
-    <string name="perf_overlay_fruc_paused">狀態：已暫停</string>
     <string name="perf_overlay_fruc_pending">狀態：等待中…</string>
     <string name="perf_overlay_fruc_off">狀態：未啟用</string>
     <string name="perf_overlay_fruc_count">補幀數：%1$d / %2$d (比例：%3$.0f%%)</string>
@@ -491,19 +488,8 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">補幀</string>
     <string name="summary_enable_fruc">主機算出動態、隨影像送來，這台裝置在真實畫面之間補上畫面。主機只送設定幀率的一半，所以 FPS 請直接設成螢幕的更新率（例如 120 Hz 的螢幕設 120）。主機做不到時，改收完整的幀率。</string>
-    <string name="title_fruc_quality">補幀品質</string>
-    <string name="summary_fruc_quality">在動態追蹤準確度與 GPU 負擔之間取得平衡。預設：標準。主機協力補幀啟用時，只在退回一般補幀時才用到這個設定。</string>
-    <string name="title_fruc_backend_vulkan">使用 Vulkan 補幀後端（實驗性）</string>
-    <string name="summary_fruc_backend_vulkan">關閉（預設）：使用 OpenGL ES，已在各種裝置上廣泛驗證。開啟：改用 Vulkan compute pipeline — 實驗性，部分裝置可能因過熱而降頻。</string>
-    <string name="title_fruc_server_assist">主機協力補幀</string>
-    <string name="summary_fruc_server_assist">主機在編碼前用原始畫面算出動態向量，隨影像一起送來（約 1-5 Mbps）；這台裝置只做位移與混合。需要支援此功能的 VipleStream 主機，否則改用內建補幀。</string>
     <string name="title_fruc_server_triple">三倍補幀</string>
     <string name="summary_fruc_server_triple">主機只送三分之一的幀率，每張畫面補兩張。設定幀率低於 90 時自動用兩倍。</string>
-    <string-array name="fruc_quality_names">
-        <item>高品質 — 最大 motion 搜尋範圍，需要強力 GPU</item>
-        <item>標準 — 建議</item>
-        <item>效能 — 最快，motion 追蹤較弱</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">

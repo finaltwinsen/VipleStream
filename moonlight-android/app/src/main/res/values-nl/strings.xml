@@ -207,15 +207,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Frame-interpolatie (FRUC)</string>
     <string name="summary_enable_fruc">Verdubbelt de weergegeven framerate door tussen serverframes op het apparaat te interpoleren. Zelfde vloeiendheid met de helft van de bandbreedte. Voegt een beetje vertraging toe.\n\nAanbevolen: stel de host-FPS in op de helft van uw schermverversingsfrequentie (bijv. 45 voor 90 Hz, 60 voor 120 Hz).</string>
-    <string name="title_fruc_quality">FRUC-kwaliteitsvoorinstelling</string>
-    <string name="summary_fruc_quality">Compromis tussen nauwkeurigheid van bewegingsdetectie en GPU-belasting. Standaard: Gebalanceerd.</string>
-    <string name="title_fruc_backend_vulkan">Vulkan FRUC-backend gebruiken (experimenteel)</string>
-    <string name="summary_fruc_backend_vulkan">Uit (standaard): gebruikt OpenGL ES — goed getest. Aan: gebruikt Vulkan compute pipeline — experimenteel, kan thermal throttle op sommige apparaten.</string>
-    <string-array name="fruc_quality_names">
-        <item>Kwaliteit — breedste bewegingszoekbereik, krachtige GPU vereist</item>
-        <item>Gebalanceerd — aanbevolen</item>
-        <item>Prestaties — snelst, zwakkere bewegingsdetectie</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -233,7 +224,6 @@
     <string name="perf_overlay_hostprocessinglatency">Verwerkingslatentie host min/max/gem.: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_fruc_separator">--- Frame-interpolatie (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Status: Actief (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Status: Gepauzeerd</string>
     <string name="perf_overlay_fruc_pending">Status: Wachten…</string>
     <string name="perf_overlay_fruc_off">Status: Uit</string>
     <string name="perf_overlay_fruc_count">Geïnterpoleerd: %1$d / %2$d (verhouding: %3$.0f%%)</string>
@@ -362,8 +352,6 @@
     <string name="pc_needs_login_msg">Eerst naar het aanmeldscherm streamen? Stop de stream nadat je bent aangemeld en start opnieuw.</string>
     <string name="pc_needs_login_yes">Aanmelden via stream</string>
     <string name="pc_needs_login_no">Annuleren</string>
-    <string name="title_fruc_server_assist">Interpolatie met hosthulp</string>
-    <string name="summary_fruc_server_assist">De host berekent bewegingsvectoren uit de originele frames vóór het coderen en stuurt ze samen met de video mee (ongeveer 1-5 Mbps); dit apparaat verschuift en mengt alleen. Vereist een VipleStream-host die dit ondersteunt; anders wordt de ingebouwde interpolatie gebruikt.</string>
     <string name="applist_menu_vr_pcvr">Streamen in VR-modus (PCVR)</string>
     <string name="applist_menu_vr_screen">Streamen op een groot scherm in de headset</string>
     <string name="applist_menu_glasses_vr">Streamen in bril-VR (3DoF)</string>
@@ -583,8 +571,6 @@
     <string name="vr_openxr_session_failed_detail">Starten van OpenXR-sessie mislukt: %1$s</string>
     <string name="title_checkbox_design_bold">Grote koppen</string>
     <string name="summary_checkbox_design_bold">Gebruikt grotere koppen op het startscherm en grotere nummers op elke tegel. Uit geeft een eenvoudiger uiterlijk. Wordt van kracht zodra een scherm opnieuw wordt geopend.</string>
-    <string name="perf_overlay_fruc_mode_server">Met hosthulp %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
     <string name="title_fruc_server_triple">Drievoudige frame-interpolatie</string>
     <string name="summary_fruc_server_triple">De host verstuurt een derde van de framerate en per echt frame worden twee frames gegenereerd. Onder 90 FPS wordt automatisch dubbele interpolatie gebruikt.</string>
     <string name="vr_notice_pad_on_auto">Deze game gebruikt geen VR-controllers: overgeschakeld naar Xbox-controllermodus</string>

@@ -221,15 +221,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Nội suy khung hình (FRUC)</string>
     <string name="summary_enable_fruc">Nhân đôi tốc độ khung hình hiển thị bằng cách nội suy giữa các khung hình của máy chủ trên thiết bị. Cùng độ mượt với một nửa băng thông. Tăng độ trễ một chút.\n\nKhuyến nghị: đặt FPS của máy chủ bằng một nửa tần số làm mới màn hình của bạn (ví dụ: 45 cho màn 90 Hz, 60 cho 120 Hz).</string>
-    <string name="title_fruc_quality">Thiết lập sẵn chất lượng FRUC</string>
-    <string name="summary_fruc_quality">Đánh đổi giữa độ chính xác theo dõi chuyển động và tải GPU. Mặc định: Cân bằng.</string>
-    <string name="title_fruc_backend_vulkan">Sử dụng backend FRUC Vulkan (thử nghiệm)</string>
-    <string name="summary_fruc_backend_vulkan">Tắt (mặc định): sử dụng OpenGL ES — đã được kiểm tra kỹ. Bật: sử dụng Vulkan compute pipeline — thử nghiệm, có thể thermal throttle trên một số thiết bị.</string>
-    <string-array name="fruc_quality_names">
-        <item>Chất lượng — phạm vi tìm chuyển động rộng nhất, cần GPU mạnh</item>
-        <item>Cân bằng — khuyến nghị</item>
-        <item>Hiệu suất — nhanh nhất, theo dõi chuyển động yếu hơn</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -246,7 +237,6 @@
     <string name="perf_overlay_hostprocessinglatency">Độ trễ xử lý của máy chủ tối thiểu/tối đa/trung bình: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_fruc_separator">--- Nội suy khung hình (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Trạng thái: Đang hoạt động (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Trạng thái: Tạm dừng</string>
     <string name="perf_overlay_fruc_pending">Trạng thái: Đang chờ…</string>
     <string name="perf_overlay_fruc_off">Trạng thái: Tắt</string>
     <string name="perf_overlay_fruc_count">Đã nội suy: %1$d / %2$d (tỷ lệ: %3$.0f%%)</string>
@@ -353,8 +343,6 @@
     <string name="pc_needs_login_msg">Stream đến màn hình đăng nhập trước? Sau khi đăng nhập, hãy dừng stream rồi bắt đầu lại.</string>
     <string name="pc_needs_login_yes">Đăng nhập bằng stream</string>
     <string name="pc_needs_login_no">Hủy</string>
-    <string name="title_fruc_server_assist">Nội suy khung hình có máy chủ hỗ trợ</string>
-    <string name="summary_fruc_server_assist">Máy chủ tính vector chuyển động từ các khung hình gốc trước khi mã hóa và gửi kèm video (khoảng 1-5 Mbps); thiết bị này chỉ dịch chuyển và trộn. Cần máy chủ VipleStream hỗ trợ tính năng này; nếu không, tính năng nội suy tích hợp sẽ được dùng.</string>
     <string name="applist_menu_vr_pcvr">Stream ở chế độ VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Stream trên màn hình lớn trong kính VR</string>
     <string name="applist_menu_glasses_vr">Stream ở chế độ kính VR (3DoF)</string>
@@ -574,8 +562,6 @@
     <string name="vr_openxr_session_failed_detail">Khởi động phiên OpenXR thất bại: %1$s</string>
     <string name="title_checkbox_design_bold">Tiêu đề lớn</string>
     <string name="summary_checkbox_design_bold">Hiển thị tiêu đề lớn hơn trên màn hình chính và số thứ tự lớn hơn trên mỗi ô. Tắt để dùng giao diện đơn giản hơn. Có hiệu lực vào lần mở màn hình tiếp theo.</string>
-    <string name="perf_overlay_fruc_mode_server">Máy chủ hỗ trợ %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
     <string name="title_fruc_server_triple">Nội suy khung hình gấp ba</string>
     <string name="summary_fruc_server_triple">Máy chủ chỉ gửi một phần ba tốc độ khung hình và mỗi khung hình thật được bổ sung hai khung hình nội suy. Tự động dùng gấp đôi khi dưới 90 FPS.</string>
     <string name="vr_notice_pad_on_auto">Trò chơi này không dùng tay cầm VR - đã chuyển sang chế độ tay cầm Xbox</string>

@@ -307,10 +307,6 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
             LogDrop.autoUploadAsync(getApplicationContext(), LogDrop.sourceFor(this), "crash", crashReport);
         }
 
-        // 這裡原本每次啟動都跑一次只寫 log 的 Vulkan 探測（[VIPLE-VK-PROBE]）。
-        // VkBackend 初始化時會自己呼叫 VkProbe.run()，啟動時那一次的結果沒人用，
-        // 還讓所有使用者多跑一次 vkCreateInstance，所以拿掉。
-
         // Assume we're in the foreground when created to avoid a race
         // between binding to CMS and onResume()
         inForeground = true;

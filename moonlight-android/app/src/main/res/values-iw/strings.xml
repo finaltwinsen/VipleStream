@@ -140,15 +140,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">אינטרפולציה של פריימים (FRUC)</string>
     <string name="summary_enable_fruc">מכפיל את קצב הפריימים המוצג על ידי אינטרפולציה בין פריימי השרת במכשיר. אותה חלקות עם חצי מרוחב הפס. מוסיף מעט השהיה.\n\nמומלץ: הגדר את ה-FPS של המארח לחצי מקצב הרענון של המסך שלך (למשל 45 ל-90 Hz, 60 ל-120 Hz).</string>
-    <string name="title_fruc_quality">הגדרה מראש לאיכות FRUC</string>
-    <string name="summary_fruc_quality">פשרה בין דיוק מעקב תנועה לעומס GPU. ברירת מחדל: מאוזן.</string>
-    <string name="title_fruc_backend_vulkan">השתמש ב-backend FRUC Vulkan (ניסיוני)</string>
-    <string name="summary_fruc_backend_vulkan">כבוי (ברירת מחדל): משתמש ב-OpenGL ES — נבדק היטב. דלוק: משתמש ב-Vulkan compute pipeline — ניסיוני, עשוי לבצע thermal throttle בחלק מהמכשירים.</string>
-    <string-array name="fruc_quality_names">
-        <item>איכות — חיפוש תנועה הרחב ביותר, דורש GPU חזק</item>
-        <item>מאוזן — מומלץ</item>
-        <item>ביצועים — המהיר ביותר, מעקב תנועה חלש יותר</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -163,7 +154,6 @@
     <string name="perf_overlay_hostprocessinglatency">השהיית עיבוד במארח מינימום/מקסימום/ממוצע: %1$.1f/%2$.1f/%3$.1f אלפיות שנייה</string>
     <string name="perf_overlay_fruc_separator">--- השלמת פריימים (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">מצב: פעיל (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">מצב: מושהה</string>
     <string name="perf_overlay_fruc_pending">מצב: ממתין…</string>
     <string name="perf_overlay_fruc_off">מצב: כבוי</string>
     <string name="perf_overlay_fruc_count">הושלמו: %1$d / %2$d (יחס: %3$.0f%%)</string>
@@ -351,8 +341,6 @@
     <string name="pc_needs_login_msg">לשדר תחילה למסך הכניסה? אחרי הכניסה, הפסק את השידור והתחל שוב.</string>
     <string name="pc_needs_login_yes">כניסה באמצעות שידור</string>
     <string name="pc_needs_login_no">ביטול</string>
-    <string name="title_fruc_server_assist">אינטרפולציה בעזרת המארח</string>
-    <string name="summary_fruc_server_assist">המארח מחשב וקטורי תנועה מהפריימים המקוריים לפני הקידוד ושולח אותם יחד עם הווידאו (כ-1-5 Mbps); המכשיר הזה רק מזיז וממזג. נדרש מארח VipleStream שתומך בכך; אחרת משתמשים באינטרפולציה המובנית.</string>
     <string name="applist_menu_vr_pcvr">שידור במצב VR (PCVR)</string>
     <string name="applist_menu_vr_screen">שידור על מסך גדול בקסדה</string>
     <string name="applist_menu_glasses_vr">שידור ב-VR עם משקפיים (3DoF)</string>
@@ -572,8 +560,6 @@
     <string name="vr_openxr_session_failed_detail">הפעלת סשן OpenXR נכשלה: %1$s</string>
     <string name="title_checkbox_design_bold">כותרות גדולות</string>
     <string name="summary_checkbox_design_bold">משתמש בכותרות גדולות יותר במסך הבית ובמספרי פריט גדולים יותר בכל אריח. כשהאפשרות כבויה המראה פשוט יותר. נכנס לתוקף בפתיחה הבאה של המסך.</string>
-    <string name="perf_overlay_fruc_mode_server">בעזרת המארח %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">רגילה %1$s</string>
     <string name="title_fruc_server_triple">אינטרפולציה של פריימים פי 3</string>
     <string name="summary_fruc_server_triple">המארח שולח שליש מקצב הפריימים, ולכל פריים אמיתי נוצרים שני פריימים נוספים. מתחת ל-90 FPS נעשה שימוש אוטומטי בפי 2.</string>
     <string name="vr_notice_pad_on_auto">המשחק הזה לא משתמש בבקרי VR - עברנו למצב בקר Xbox</string>

@@ -248,15 +248,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Интерполяция кадров (FRUC)</string>
     <string name="summary_enable_fruc">Удваивает отображаемую частоту кадров путём интерполяции между кадрами сервера на устройстве. Та же плавность при половинной пропускной способности. Немного увеличивает задержку.\n\nРекомендуется: установите FPS хоста на половину частоты обновления вашего дисплея (например, 45 для 90 Hz, 60 для 120 Hz).</string>
-    <string name="title_fruc_quality">Предустановка качества FRUC</string>
-    <string name="summary_fruc_quality">Компромисс между точностью отслеживания движения и нагрузкой на GPU. По умолчанию: Сбалансированно.</string>
-    <string name="title_fruc_backend_vulkan">Использовать бэкенд FRUC Vulkan (экспериментальный)</string>
-    <string name="summary_fruc_backend_vulkan">Выключено (по умолчанию): использует OpenGL ES — хорошо протестирован. Включено: использует Vulkan compute pipeline — экспериментальный, на некоторых устройствах возможен thermal throttle.</string>
-    <string-array name="fruc_quality_names">
-        <item>Качество — самый широкий диапазон поиска движения, требуется мощный GPU</item>
-        <item>Сбалансированно — рекомендуется</item>
-        <item>Производительность — самое быстрое, более слабое отслеживание движения</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -273,7 +264,6 @@
     <string name="perf_overlay_hostprocessinglatency">Задержка обработки на хосте мин./макс./сред.: %1$.1f/%2$.1f/%3$.1f мс</string>
     <string name="perf_overlay_fruc_separator">--- Интерполяция кадров (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Состояние: активна (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Состояние: приостановлена</string>
     <string name="perf_overlay_fruc_pending">Состояние: ожидание…</string>
     <string name="perf_overlay_fruc_off">Состояние: выключена</string>
     <string name="perf_overlay_fruc_count">Интерполировано: %1$d / %2$d (доля: %3$.0f%%)</string>
@@ -366,8 +356,6 @@
     <string name="pc_needs_login_msg">Сначала выполнить трансляцию на экран входа? После входа остановите трансляцию и запустите её снова.</string>
     <string name="pc_needs_login_yes">Войти через трансляцию</string>
     <string name="pc_needs_login_no">Отмена</string>
-    <string name="title_fruc_server_assist">Интерполяция с поддержкой сервера</string>
-    <string name="summary_fruc_server_assist">Хост вычисляет векторы движения по исходным кадрам до кодирования и отправляет их вместе с видео (около 1-5 Mbps); это устройство только выполняет сдвиг и смешивание. Требуется хост VipleStream с поддержкой этой функции; иначе используется встроенная интерполяция.</string>
     <string name="applist_menu_vr_pcvr">Трансляция в режиме VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Трансляция на большом экране в шлеме</string>
     <string name="applist_menu_glasses_vr">Трансляция в режиме VR-очков (3DoF)</string>
@@ -587,8 +575,6 @@
     <string name="vr_openxr_session_failed_detail">Не удалось запустить сеанс OpenXR: %1$s</string>
     <string name="title_checkbox_design_bold">Крупные заголовки</string>
     <string name="summary_checkbox_design_bold">Использует более крупные заголовки на главном экране и более крупные номера на каждой плитке. Если выключено, оформление проще. Вступает в силу при следующем открытии экрана.</string>
-    <string name="perf_overlay_fruc_mode_server">С поддержкой сервера %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Встроенная %1$s</string>
     <string name="title_fruc_server_triple">Тройная интерполяция кадров</string>
     <string name="summary_fruc_server_triple">Хост передаёт треть частоты кадров, а на каждый реальный кадр создаются ещё два. Ниже 90 FPS автоматически используется удвоение.</string>
     <string name="vr_notice_pad_on_auto">Эта игра не использует VR-контроллеры — включён режим контроллера Xbox</string>

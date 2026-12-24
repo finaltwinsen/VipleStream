@@ -194,15 +194,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Bildeinterpolering (FRUC)</string>
     <string name="summary_enable_fruc">Dobler vist bildefrekvens ved å interpolere mellom serverbilder på enheten. Samme jevnhet med halv båndbredde. Gir litt ekstra forsinkelse.\n\nAnbefalt: sett vert-FPS til halvparten av skjermens oppdateringsfrekvens (f.eks. 45 for 90 Hz, 60 for 120 Hz).</string>
-    <string name="title_fruc_quality">FRUC-kvalitetsforhåndsinnstilling</string>
-    <string name="summary_fruc_quality">Avveining mellom bevegelsessporingspresisjon og GPU-belastning. Standard: Balansert.</string>
-    <string name="title_fruc_backend_vulkan">Bruk Vulkan FRUC-backend (eksperimentell)</string>
-    <string name="summary_fruc_backend_vulkan">Av (standard): bruker OpenGL ES — godt testet. På: bruker Vulkan compute pipeline — eksperimentell, kan thermal throttle på noen enheter.</string>
-    <string-array name="fruc_quality_names">
-        <item>Kvalitet — bredeste bevegelsessøk, krever kraftig GPU</item>
-        <item>Balansert — anbefalt</item>
-        <item>Ytelse — raskest, svakere bevegelsessporing</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -220,7 +211,6 @@
     <string name="perf_overlay_hostprocessinglatency">Behandlingsforsinkelse på vert min/maks/snitt: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_fruc_separator">--- Bildeinterpolering (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Status: Aktiv (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Status: Satt på pause</string>
     <string name="perf_overlay_fruc_pending">Status: Venter…</string>
     <string name="perf_overlay_fruc_off">Status: Av</string>
     <string name="perf_overlay_fruc_count">Interpolert: %1$d / %2$d (andel: %3$.0f%%)</string>
@@ -350,8 +340,6 @@
     <string name="pc_needs_login_msg">Vil du strømme til påloggingsskjermen først? Når du har logget på, avslutter du strømmen og starter på nytt.</string>
     <string name="pc_needs_login_yes">Logg på med strøm</string>
     <string name="pc_needs_login_no">Avbryt</string>
-    <string name="title_fruc_server_assist">Serverassistert interpolering</string>
-    <string name="summary_fruc_server_assist">Verten beregner bevegelsesvektorer fra de originale bildene før koding og sender dem sammen med videoen (ca. 1–5 Mbps); denne enheten gjør bare forskyvning og blanding. Krever en VipleStream-vert som støtter dette; ellers brukes den innebygde interpoleringen.</string>
     <string name="applist_menu_vr_pcvr">Strøm i VR-modus (PCVR)</string>
     <string name="applist_menu_vr_screen">Strøm på storskjerm i headsettet</string>
     <string name="applist_menu_glasses_vr">Strøm i brille-VR (3DoF)</string>
@@ -571,8 +559,6 @@
     <string name="vr_openxr_session_failed_detail">Kunne ikke starte OpenXR-økt: %1$s</string>
     <string name="title_checkbox_design_bold">Store overskrifter</string>
     <string name="summary_checkbox_design_bold">Bruker større overskrifter på startskjermen og større nummer på hver flis. Av gir et enklere utseende. Trer i kraft neste gang en skjerm åpnes.</string>
-    <string name="perf_overlay_fruc_mode_server">Serverassistert %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
     <string name="title_fruc_server_triple">Tredobbel bildeinterpolering</string>
     <string name="summary_fruc_server_triple">Verten sender en tredjedel av bildefrekvensen, og to bilder genereres per ekte bilde. Under 90 FPS brukes automatisk dobbel interpolering.</string>
     <string name="vr_notice_pad_on_auto">Dette spillet bruker ikke VR-kontrollere – byttet til Xbox-kontrollermodus</string>

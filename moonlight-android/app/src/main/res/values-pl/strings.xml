@@ -268,15 +268,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolacja klatek (FRUC)</string>
     <string name="summary_enable_fruc">Podwaja wyświetlaną liczbę klatek na sekundę poprzez interpolację między klatkami serwera na urządzeniu. Ta sama płynność przy połowie przepustowości. Nieco zwiększa opóźnienie.\n\nZalecane: ustaw FPS hosta na połowę częstotliwości odświeżania ekranu (np. 45 dla 90 Hz, 60 dla 120 Hz).</string>
-    <string name="title_fruc_quality">Ustawienie jakości FRUC</string>
-    <string name="summary_fruc_quality">Kompromis między dokładnością śledzenia ruchu a obciążeniem GPU. Domyślnie: Zrównoważona.</string>
-    <string name="title_fruc_backend_vulkan">Użyj backendu FRUC Vulkan (eksperymentalny)</string>
-    <string name="summary_fruc_backend_vulkan">Wyłączone (domyślnie): używa OpenGL ES — dobrze przetestowane. Włączone: używa Vulkan compute pipeline — eksperymentalne, może thermal throttle na niektórych urządzeniach.</string>
-    <string-array name="fruc_quality_names">
-        <item>Jakość — najszerszy zakres wyszukiwania ruchu, wymaga mocnego GPU</item>
-        <item>Zrównoważona — zalecana</item>
-        <item>Wydajność — najszybsza, słabsze śledzenie ruchu</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -289,7 +280,6 @@
     <string name="sc_hid_bt_unsupported">Steam Controller połączonego przez Bluetooth nie można przekazać na Androidzie (system przejmuje Bluetooth HID). Podłącz go kablem USB-C lub podłącz odbiornik Puck przez OTG.</string>
     <string name="perf_overlay_fruc_separator">--- Interpolacja klatek (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Stan: aktywna (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Stan: wstrzymana</string>
     <string name="perf_overlay_fruc_pending">Stan: oczekiwanie…</string>
     <string name="perf_overlay_fruc_off">Stan: wyłączona</string>
     <string name="perf_overlay_fruc_count">Interpolowane: %1$d / %2$d (udział: %3$.0f%%)</string>
@@ -360,8 +350,6 @@
     <string name="pc_needs_login_msg">Najpierw przesłać strumień do ekranu logowania? Po zalogowaniu się zatrzymaj strumień i uruchom go ponownie.</string>
     <string name="pc_needs_login_yes">Zaloguj się przez strumień</string>
     <string name="pc_needs_login_no">Anuluj</string>
-    <string name="title_fruc_server_assist">Interpolacja klatek wspomagana przez serwer</string>
-    <string name="summary_fruc_server_assist">Host oblicza wektory ruchu z oryginalnych klatek przed kodowaniem i wysyła je razem z wideo (około 1-5 Mbps); to urządzenie tylko przesuwa i miesza. Wymaga hosta VipleStream, który to obsługuje; w przeciwnym razie używana jest wbudowana interpolacja.</string>
     <string name="applist_menu_vr_pcvr">Strumieniuj w trybie VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Strumieniuj na dużym ekranie w zestawie VR</string>
     <string name="applist_menu_glasses_vr">Strumieniuj w trybie okularów VR (3DoF)</string>
@@ -581,8 +569,6 @@
     <string name="vr_openxr_session_failed_detail">Nie udało się uruchomić sesji OpenXR: %1$s</string>
     <string name="title_checkbox_design_bold">Duże nagłówki</string>
     <string name="summary_checkbox_design_bold">Używa większych nagłówków na ekranie głównym oraz większych numerów na każdym kafelku. Po wyłączeniu wygląd jest prostszy. Zostanie zastosowane przy następnym otwarciu ekranu.</string>
-    <string name="perf_overlay_fruc_mode_server">Wspomagana przez serwer %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Wbudowana %1$s</string>
     <string name="title_fruc_server_triple">Potrójna interpolacja klatek</string>
     <string name="summary_fruc_server_triple">Host wysyła jedną trzecią liczby klatek, a na każdą rzeczywistą klatkę tworzone są dwie dodatkowe. Poniżej 90 FPS automatycznie używane jest podwojenie.</string>
     <string name="vr_notice_pad_on_auto">Ta gra nie używa kontrolerów VR – przełączono na tryb kontrolera Xbox</string>

@@ -2,15 +2,6 @@
 <resources>    <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">درون‌یابی فریم (FRUC)</string>
     <string name="summary_enable_fruc">نرخ فریم نمایش داده شده را با درون‌یابی بین فریم‌های سرور در دستگاه دو برابر می‌کند. نرمی یکسان با نصف پهنای باند. کمی تأخیر اضافه می‌کند.\n\nتوصیه شده: FPS هاست را روی نصف نرخ نوسازی صفحه نمایش خود تنظیم کنید (مثلاً 45 برای 90 هرتز، 60 برای 120 هرتز).</string>
-    <string name="title_fruc_quality">پیش‌تنظیم کیفیت FRUC</string>
-    <string name="summary_fruc_quality">مصالحه بین دقت ردیابی حرکت و بار GPU. پیش‌فرض: متعادل.</string>
-    <string name="title_fruc_backend_vulkan">استفاده از بک‌اند FRUC Vulkan (آزمایشی)</string>
-    <string name="summary_fruc_backend_vulkan">خاموش (پیش‌فرض): از OpenGL ES استفاده می‌کند — به خوبی آزمایش شده. روشن: از Vulkan compute pipeline استفاده می‌کند — آزمایشی، ممکن است در برخی دستگاه‌ها thermal throttle رخ دهد.</string>
-    <string-array name="fruc_quality_names">
-        <item>کیفیت — وسیع‌ترین جستجوی حرکت، نیازمند GPU قدرتمند</item>
-        <item>متعادل — توصیه شده</item>
-        <item>عملکرد — سریع‌ترین، ردیابی حرکت ضعیف‌تر</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -118,7 +109,6 @@
     <string name="perf_overlay_dectime">میانگین زمان رمزگشایی: %1$.2f میلی‌ثانیه</string>
     <string name="perf_overlay_fruc_separator">--- درون‌یابی فریم (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">وضعیت: فعال (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">وضعیت: متوقف</string>
     <string name="perf_overlay_fruc_pending">وضعیت: در انتظار…</string>
     <string name="perf_overlay_fruc_off">وضعیت: خاموش</string>
     <string name="perf_overlay_fruc_count">درون‌یابی‌شده: %1$d / %2$d (نسبت: %3$.0f%%)</string>
@@ -351,8 +341,6 @@
     <string name="pc_needs_login_msg">ابتدا به صفحه ورود پخش شود؟ پس از ورود، پخش را متوقف کنید و دوباره شروع کنید.</string>
     <string name="pc_needs_login_yes">ورود با پخش</string>
     <string name="pc_needs_login_no">لغو</string>
-    <string name="title_fruc_server_assist">درون‌یابی با کمک میزبان</string>
-    <string name="summary_fruc_server_assist">میزبان پیش از رمزگذاری، بردارهای حرکت را از فریم‌های اصلی محاسبه می‌کند و همراه ویدئو می‌فرستد (حدود 1-5 Mbps)؛ این دستگاه فقط جابه‌جایی و ترکیب می‌کند. این قابلیت به میزبان VipleStream با پشتیبانی از آن نیاز دارد؛ در غیر این صورت از درون‌یابی داخلی استفاده می‌شود.</string>
     <string name="applist_menu_vr_pcvr">پخش در حالت VR (PCVR)</string>
     <string name="applist_menu_vr_screen">پخش روی صفحه بزرگ در هدست</string>
     <string name="applist_menu_glasses_vr">پخش در VR عینک (3DoF)</string>
@@ -572,8 +560,6 @@
     <string name="vr_openxr_session_failed_detail">شروع نشست OpenXR ناموفق بود: %1$s</string>
     <string name="title_checkbox_design_bold">عنوان‌های بزرگ</string>
     <string name="summary_checkbox_design_bold">از عنوان‌های بزرگ‌تر در صفحه اصلی و شماره‌های بزرگ‌تر روی هر کاشی استفاده می‌کند. در حالت خاموش ظاهر ساده‌تری دارد. هنگام باز شدن بعدی صفحه اعمال می‌شود.</string>
-    <string name="perf_overlay_fruc_mode_server">با کمک میزبان %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">عمومی %1$s</string>
     <string name="title_fruc_server_triple">درون‌یابی سه‌برابری فریم</string>
     <string name="summary_fruc_server_triple">میزبان یک‌سوم نرخ فریم را می‌فرستد و برای هر فریم واقعی دو فریم ساخته می‌شود. زیر 90 FPS به‌طور خودکار از حالت دوبرابری استفاده می‌شود.</string>
     <string name="vr_notice_pad_on_auto">این بازی از کنترلرهای VR استفاده نمی‌کند - به حالت دسته Xbox تغییر کرد</string>

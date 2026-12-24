@@ -140,15 +140,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">フレーム補間（FRUC）</string>
     <string name="summary_enable_fruc">サーバーフレーム間を端末側で補間し、表示フレームレートを2倍にします。同じ滑らかさで帯域は半分。遅延がわずかに増えます。\n\n推奨：ホストの FPS をディスプレイ更新レートの半分に設定（例：90 Hz は 45 FPS、120 Hz は 60 FPS）。</string>
-    <string name="title_fruc_quality">FRUC 品質プリセット</string>
-    <string name="summary_fruc_quality">モーション追跡精度と GPU 負荷のトレードオフ。デフォルト：バランス。</string>
-    <string name="title_fruc_backend_vulkan">Vulkan FRUC バックエンドを使用（実験的）</string>
-    <string name="summary_fruc_backend_vulkan">オフ（デフォルト）：OpenGL ES を使用、広くテスト済み。オン：Vulkan compute pipeline を使用 — 実験的、一部の機種で thermal throttle の可能性あり。</string>
-    <string-array name="fruc_quality_names">
-        <item>高品質 — 最大モーション検索範囲、強力な GPU が必要</item>
-        <item>バランス — 推奨</item>
-        <item>パフォーマンス — 最速、モーション追跡は弱め</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -191,7 +182,6 @@
     <string name="perf_overlay_dectime">平均デコード時間: %1$.2f ms</string>
     <string name="perf_overlay_fruc_separator">--- フレーム補間 (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">状態: 有効 (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">状態: 一時停止中</string>
     <string name="perf_overlay_fruc_pending">状態: 待機中…</string>
     <string name="perf_overlay_fruc_off">状態: オフ</string>
     <string name="perf_overlay_fruc_count">補間フレーム: %1$d / %2$d（比率: %3$.0f%%）</string>
@@ -361,8 +351,6 @@
     <string name="pc_needs_login_msg">先にサインイン画面へストリーミングしますか？サインインしたら、ストリーミングを停止してからもう一度開始してください。</string>
     <string name="pc_needs_login_yes">ストリーミングでサインイン</string>
     <string name="pc_needs_login_no">キャンセル</string>
-    <string name="title_fruc_server_assist">サーバー支援補間</string>
-    <string name="summary_fruc_server_assist">ホストはエンコード前に元のフレームから動きベクトルを計算し、映像と一緒に送信します（約1〜5 Mbps）。このデバイスはそれをずらして合成するだけです。対応するVipleStreamホストが必要で、対応していない場合は内蔵の補間が使用されます。</string>
     <string name="applist_menu_vr_pcvr">VRモードでストリーミング（PCVR）</string>
     <string name="applist_menu_vr_screen">ヘッドセットの大画面でストリーミング</string>
     <string name="applist_menu_glasses_vr">メガネVRでストリーミング（3DoF）</string>
@@ -582,8 +570,6 @@
     <string name="vr_openxr_session_failed_detail">OpenXR セッションの開始に失敗しました: %1$s</string>
     <string name="title_checkbox_design_bold">大きい見出し</string>
     <string name="summary_checkbox_design_bold">ホーム画面の見出しと各項目の番号を大きく表示します。オフにするとシンプルな外観になります。次に画面を開いたときに反映されます。</string>
-    <string name="perf_overlay_fruc_mode_server">サーバー支援 %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
     <string name="title_fruc_server_triple">3倍フレーム補間</string>
     <string name="summary_fruc_server_triple">ホストは3分の1のフレームレートで送信し、実フレーム1枚ごとに補間フレームを2枚生成します。90 FPS未満では自動的に2倍になります。</string>
     <string name="vr_notice_pad_on_auto">このゲームはVRコントローラーを使用しないため、Xboxコントローラーモードに切り替えました</string>

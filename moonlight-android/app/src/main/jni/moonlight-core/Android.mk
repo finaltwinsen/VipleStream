@@ -163,8 +163,6 @@ LOCAL_SRC_FILES := moonlight-common-c/src/AudioStream.c \
                    callbacks.c \
                    viple_vr_bridge.c \
                    minisdl.c \
-                   vk_probe.c \
-                   vk_backend.c \
                    pyrowave_android_bridge.cpp \
 
 

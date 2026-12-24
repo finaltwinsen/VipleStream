@@ -2,15 +2,6 @@
 <resources>    <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">تێکچنینی فرەیم (FRUC)</string>
     <string name="summary_enable_fruc">ڕێژەی فرەیمی پیشاندراو دووبەر دەکات بە تێکچوون لە نێوان فرەیمەکانی سێرڤەر لەسەر ئامێرەکە. هەمان نەرمی بە نیوەی پانی باند. کەمێک دواکەوتن زیاد دەکات.\n\nپێشنیار دەکرێت: FPSی هۆست لە نیوەی ڕێژەی نوێکردنەوەی پەردەکەت دابنێ (نموونە 45 بۆ 90 Hz، 60 بۆ 120 Hz).</string>
-    <string name="title_fruc_quality">پێش‌ڕێکخستنی کوالێتی FRUC</string>
-    <string name="summary_fruc_quality">هاوسەنگی لە نێوان وردی شوێنکەوتنی جوڵە و باری GPU. بنەڕەت: هاوسەنگ.</string>
-    <string name="title_fruc_backend_vulkan">بەکارهێنانی Vulkan FRUC backend (تاقیکاری)</string>
-    <string name="summary_fruc_backend_vulkan">کوژاوە (بنەڕەت): OpenGL ES بەکار دەهێنێت — باش تاقیکراوە. هەڵکراو: Vulkan compute pipeline بەکار دەهێنێت — تاقیکاری، لەوانەیە لەسەر هەندێ ئامێر thermal throttle ڕووبدات.</string>
-    <string-array name="fruc_quality_names">
-        <item>کوالێتی — فراوانترین گەڕانی جوڵە، GPUی بەهێز پێویستە</item>
-        <item>هاوسەنگ — پێشنیارکراو</item>
-        <item>کارایی — خێراترین، شوێنکەوتنی جوڵەی لاوازتر</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -116,7 +107,6 @@
     <string name="perf_overlay_dectime">تێکڕای کاتی دیکۆدکردن: %1$.2f ms</string>
     <string name="perf_overlay_fruc_separator">--- تێکچنینی فرەیم (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">دۆخ: چالاک (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">دۆخ: وەستێنراو</string>
     <string name="perf_overlay_fruc_pending">دۆخ: چاوەڕوانی…</string>
     <string name="perf_overlay_fruc_off">دۆخ: کوژاوە</string>
     <string name="perf_overlay_fruc_count">تێکچنراو: %1$d / %2$d (ڕێژە: %3$.0f%%)</string>
@@ -349,8 +339,6 @@
     <string name="pc_needs_login_msg">سەرەتا بۆ شاشەی چوونەژوورەوە پەخش بکەیت؟ دوای چوونەژوورەوە پەخشەکە بوەستێنە و دووبارە دەستپێی بکەرەوە.</string>
     <string name="pc_needs_login_yes">چوونەژوورەوە بە پەخش</string>
     <string name="pc_needs_login_no">هەڵوەشاندن</string>
-    <string name="title_fruc_server_assist">تێکچنینی فرەیم بە یارمەتیی هۆست</string>
-    <string name="summary_fruc_server_assist">هۆست پێش کۆدکردن ڤێکتەرەکانی جووڵە لە فرەیمە ڕەسەنەکانەوە دەژمێرێت و لەگەڵ ڤیدیۆکەدا دەیاننێرێت (نزیکەی 1-5 Mbps)؛ ئەم ئامێرە تەنها جێگۆڕین و تێکەڵکردن دەکات. پێویستی بە هۆستێکی VipleStream هەیە کە پشتگیری بکات؛ ئەگەرنا تێکچنینی ناوخۆیی بەکاردێت.</string>
     <string name="applist_menu_vr_pcvr">پەخش لە دۆخی VR (PCVR)</string>
     <string name="applist_menu_vr_screen">پەخش لەسەر شاشەیەکی گەورە لە ناو هێدسێتەکەدا</string>
     <string name="applist_menu_glasses_vr">پەخش لە دۆخی VR ی عەینەک (3DoF)</string>
@@ -570,8 +558,6 @@
     <string name="vr_openxr_session_failed_detail">دەستپێکردنی دانیشتنی OpenXR سەرکەوتوو نەبوو: %1$s</string>
     <string name="title_checkbox_design_bold">سەردێڕی گەورە</string>
     <string name="summary_checkbox_design_bold">سەردێڕی گەورەتر لە پەڕەی سەرەکی و ژمارەی گەورەتر بۆ هەر بڕگەیەک بەکاردەهێنێت. لە کاتی کوژانەوەدا شێوازێکی سادەتر دەبێت. لە کردنەوەی داهاتووی پەڕەکەدا کاریگەر دەبێت.</string>
-    <string name="perf_overlay_fruc_mode_server">بە یارمەتیی هۆست %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">گشتی %1$s</string>
     <string name="title_fruc_server_triple">تێکچنینی فرەیمی سێ هێندە</string>
     <string name="summary_fruc_server_triple">هۆست سێیەکی ڕێژەی فرەیم دەنێرێت و بۆ هەر فرەیمێکی ڕاستەقینە دوو فرەیم دروست دەکرێن. لە خوار 90 FPS خۆکارانە دوو هێندە بەکاردێت.</string>
     <string name="vr_notice_pad_on_auto">ئەم یارییە کۆنترۆڵەری VR بەکارنایەنێت - گۆڕدرا بۆ دۆخی دەستەی Xbox</string>

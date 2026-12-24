@@ -6,7 +6,7 @@
 // 對應 HLSL 的 SampleLevel(..., 0)。畫面貼圖只有一層，沒有 HLSL 的 mip 1。
 //
 // 鄰格重評分在主機的 pack shader，線上格式沒改；這裡只吃解出來的向量。
-// 座標跟既有 warp_compute.glsl 相同：像素中心 (px+0.5, py+0.5)。垂直方向反了就改 FrucRenderer 的 SRV_FIELD_FLIP_Y。
+// 座標：像素中心 (px+0.5, py+0.5)。垂直方向反了就改 FrucRenderer 的 SRV_FIELD_FLIP_Y。
 
 precision highp float;
 precision highp int;

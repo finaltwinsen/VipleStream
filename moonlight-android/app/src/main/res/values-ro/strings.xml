@@ -182,15 +182,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolare cadre (FRUC)</string>
     <string name="summary_enable_fruc">Dublează rata cadrelor afișate prin interpolarea între cadrele serverului pe dispozitiv. Aceeași fluiditate cu jumătate din lățimea de bandă. Adaugă puțină latență.\n\nRecomandat: setați FPS-ul gazdei la jumătatea ratei de reîmprospătare a ecranului (ex. 45 pentru 90 Hz, 60 pentru 120 Hz).</string>
-    <string name="title_fruc_quality">Presetare calitate FRUC</string>
-    <string name="summary_fruc_quality">Compromis între precizia urmăririi mișcării și sarcina GPU. Implicit: Echilibrat.</string>
-    <string name="title_fruc_backend_vulkan">Utilizare backend FRUC Vulkan (experimental)</string>
-    <string name="summary_fruc_backend_vulkan">Dezactivat (implicit): utilizează OpenGL ES — bine testat. Activat: utilizează Vulkan compute pipeline — experimental, poate thermal throttle pe unele dispozitive.</string>
-    <string-array name="fruc_quality_names">
-        <item>Calitate — cea mai largă căutare a mișcării, necesită GPU puternic</item>
-        <item>Echilibrat — recomandat</item>
-        <item>Performanță — cel mai rapid, urmărire a mișcării mai slabă</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -225,7 +216,6 @@
     <string name="perf_overlay_netlatency">Latența medie a rețelei: %1$d ms (variație: %2$d ms)</string>
     <string name="perf_overlay_fruc_separator">--- Interpolare de cadre (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Stare: Activă (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Stare: În pauză</string>
     <string name="perf_overlay_fruc_pending">Stare: În așteptare…</string>
     <string name="perf_overlay_fruc_off">Stare: Oprită</string>
     <string name="perf_overlay_fruc_count">Cadre interpolate: %1$d / %2$d (raport: %3$.0f%%)</string>
@@ -363,8 +353,6 @@
     <string name="pc_needs_login_msg">Transmiți mai întâi către ecranul de autentificare? După ce te autentifici, oprește fluxul și pornește din nou.</string>
     <string name="pc_needs_login_yes">Autentifică-te prin flux</string>
     <string name="pc_needs_login_no">Anulează</string>
-    <string name="title_fruc_server_assist">Interpolare asistată de server</string>
-    <string name="summary_fruc_server_assist">Gazda calculează vectorii de mișcare din cadrele originale înainte de codare și îi trimite împreună cu imaginea video (aproximativ 1-5 Mbps); acest dispozitiv doar deplasează și combină. Necesită o gazdă VipleStream care acceptă această funcție; altfel se folosește interpolarea integrată.</string>
     <string name="applist_menu_vr_pcvr">Transmite în modul VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Transmite pe un ecran mare în cască</string>
     <string name="applist_menu_glasses_vr">Transmite în modul ochelari VR (3DoF)</string>
@@ -584,8 +572,6 @@
     <string name="vr_openxr_session_failed_detail">Pornirea sesiunii OpenXR a eșuat: %1$s</string>
     <string name="title_checkbox_design_bold">Titluri mari</string>
     <string name="summary_checkbox_design_bold">Folosește titluri mai mari pe ecranul principal și numere mai mari pe fiecare dală. Dezactivat oferă un aspect mai simplu. Are efect la următoarea deschidere a ecranului.</string>
-    <string name="perf_overlay_fruc_mode_server">Asistată de server · %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Generică · %1$s</string>
     <string name="title_fruc_server_triple">Interpolare triplă de cadre</string>
     <string name="summary_fruc_server_triple">Gazda trimite doar o treime din rata cadrelor și se generează două cadre pentru fiecare cadru real. Sub 90 FPS se folosește automat modul dublu.</string>
     <string name="vr_notice_pad_on_auto">Acest joc nu folosește controllere VR - s-a trecut la modul controller Xbox</string>

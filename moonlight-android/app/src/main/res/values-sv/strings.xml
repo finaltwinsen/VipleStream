@@ -270,15 +270,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Bildinterpolering (FRUC)</string>
     <string name="summary_enable_fruc">Dubblerar visad bildfrekvens genom att interpolera mellan serverbilder på enheten. Samma jämnhet med halva bandbredden. Ger lite extra fördröjning.\n\nRekommenderat: ställ in värd-FPS till hälften av din skärmuppdateringsfrekvens (t.ex. 45 för 90 Hz, 60 för 120 Hz).</string>
-    <string name="title_fruc_quality">FRUC-kvalitetsförval</string>
-    <string name="summary_fruc_quality">Avvägning mellan rörelsespårningsprecision och GPU-belastning. Standard: Balanserad.</string>
-    <string name="title_fruc_backend_vulkan">Använd Vulkan FRUC-backend (experimentell)</string>
-    <string name="summary_fruc_backend_vulkan">Av (standard): använder OpenGL ES — väl testad. På: använder Vulkan compute pipeline — experimentell, kan thermal throttle på vissa enheter.</string>
-    <string-array name="fruc_quality_names">
-        <item>Kvalitet — bredaste rörelsesökning, kräver kraftfull GPU</item>
-        <item>Balanserad — rekommenderad</item>
-        <item>Prestanda — snabbast, svagare rörelsespårning</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -291,7 +282,6 @@
     <string name="sc_hid_bt_unsupported">Steam Controller via Bluetooth kan inte vidarebefordras på Android (systemet äger Bluetooth HID). Anslut den med en USB-C-kabel eller koppla in Puck-mottagaren via OTG.</string>
     <string name="perf_overlay_fruc_separator">--- Bildinterpolering (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Status: Aktiv (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Status: Pausad</string>
     <string name="perf_overlay_fruc_pending">Status: Väntar…</string>
     <string name="perf_overlay_fruc_off">Status: Av</string>
     <string name="perf_overlay_fruc_count">Interpolerade: %1$d / %2$d (andel: %3$.0f%%)</string>
@@ -362,8 +352,6 @@
     <string name="pc_needs_login_msg">Strömma till inloggningsskärmen först? När du har loggat in avslutar du strömmen och börjar om.</string>
     <string name="pc_needs_login_yes">Logga in via ström</string>
     <string name="pc_needs_login_no">Avbryt</string>
-    <string name="title_fruc_server_assist">Serverassisterad interpolering</string>
-    <string name="summary_fruc_server_assist">Värden beräknar rörelsevektorer från originalbildrutorna före kodning och skickar dem tillsammans med videon (cirka 1-5 Mbps); den här enheten flyttar och blandar bara. Kräver en VipleStream-värd som stöder det; annars används den inbyggda interpoleringen.</string>
     <string name="applist_menu_vr_pcvr">Strömma i VR-läge (PCVR)</string>
     <string name="applist_menu_vr_screen">Strömma på en stor skärm i headsetet</string>
     <string name="applist_menu_glasses_vr">Strömma i glasögon-VR (3DoF)</string>
@@ -583,8 +571,6 @@
     <string name="vr_openxr_session_failed_detail">OpenXR-sessionen kunde inte startas: %1$s</string>
     <string name="title_checkbox_design_bold">Stora rubriker</string>
     <string name="summary_checkbox_design_bold">Använder större rubriker på startskärmen och större nummer på varje ruta. Av ger ett enklare utseende. Börjar gälla nästa gång en skärm öppnas.</string>
-    <string name="perf_overlay_fruc_mode_server">Serverassisterad %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Generic %1$s</string>
     <string name="title_fruc_server_triple">Tredubbel bildinterpolering</string>
     <string name="summary_fruc_server_triple">Värden skickar en tredjedel av bildfrekvensen och två bildrutor genereras per riktig bildruta. Under 90 FPS används automatiskt dubbel interpolering.</string>
     <string name="vr_notice_pad_on_auto">Spelet använder inte VR-handkontroller – bytte till Xbox-handkontrollläge</string>

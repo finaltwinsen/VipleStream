@@ -275,15 +275,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolación de fotogramas (FRUC)</string>
     <string name="summary_enable_fruc">Duplica la tasa de fotogramas mostrada interpolando entre fotogramas del servidor en el dispositivo. Misma suavidad con la mitad del ancho de banda. Añade un poco de latencia.\n\nRecomendado: ajusta el FPS del host a la mitad de la frecuencia de actualización de tu pantalla (p. ej. 45 para 90 Hz, 60 para 120 Hz).</string>
-    <string name="title_fruc_quality">Preajuste de calidad FRUC</string>
-    <string name="summary_fruc_quality">Compromiso entre precisión de seguimiento de movimiento y carga GPU. Predeterminado: Equilibrado.</string>
-    <string name="title_fruc_backend_vulkan">Usar backend FRUC Vulkan (experimental)</string>
-    <string name="summary_fruc_backend_vulkan">Desactivado (predeterminado): usa OpenGL ES — bien probado. Activado: usa Vulkan compute pipeline — experimental, puede thermal throttle en algunos dispositivos.</string>
-    <string-array name="fruc_quality_names">
-        <item>Calidad — búsqueda de movimiento más amplia, GPU potente requerida</item>
-        <item>Equilibrado — recomendado</item>
-        <item>Rendimiento — más rápido, seguimiento de movimiento más débil</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -296,7 +287,6 @@
     <string name="sc_hid_bt_unsupported">El Steam Controller por Bluetooth no se puede transferir en Android (el sistema controla el HID Bluetooth). Conéctalo con un cable USB-C o conecta el receptor Puck mediante OTG.</string>
     <string name="perf_overlay_fruc_separator">--- Interpolación de frames (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Estado: activa (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Estado: en pausa</string>
     <string name="perf_overlay_fruc_pending">Estado: esperando…</string>
     <string name="perf_overlay_fruc_off">Estado: desactivada</string>
     <string name="perf_overlay_fruc_count">Interpolados: %1$d / %2$d (proporción: %3$.0f%%)</string>
@@ -367,8 +357,6 @@
     <string name="pc_needs_login_msg">¿Transmitir primero a la pantalla de inicio de sesión? Después de iniciar sesión, detén la transmisión y vuelve a empezar.</string>
     <string name="pc_needs_login_yes">Iniciar sesión por transmisión</string>
     <string name="pc_needs_login_no">Cancelar</string>
-    <string name="title_fruc_server_assist">Interpolación asistida por el servidor</string>
-    <string name="summary_fruc_server_assist">El host calcula los vectores de movimiento a partir de los fotogramas originales antes de codificar y los envía junto con el vídeo (unos 1-5 Mbps); este dispositivo solo desplaza y combina. Requiere un host de VipleStream que lo admita; de lo contrario, se usa la interpolación integrada.</string>
     <string name="applist_menu_vr_pcvr">Transmitir en modo VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Transmitir en una pantalla grande en el visor</string>
     <string name="applist_menu_glasses_vr">Transmitir en VR de gafas (3DoF)</string>
@@ -588,8 +576,6 @@
     <string name="vr_openxr_session_failed_detail">Error al iniciar la sesión OpenXR: %1$s</string>
     <string name="title_checkbox_design_bold">Títulos grandes</string>
     <string name="summary_checkbox_design_bold">Usa títulos más grandes en la pantalla de inicio y números más grandes en cada recuadro. Desactivado usa un aspecto más sencillo. Se aplica la próxima vez que se abra una pantalla.</string>
-    <string name="perf_overlay_fruc_mode_server">Asistida por el servidor · %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Genérica · %1$s</string>
     <string name="title_fruc_server_triple">Interpolación triple de fotogramas</string>
     <string name="summary_fruc_server_triple">El host envía solo un tercio de los fotogramas por segundo y se generan dos fotogramas por cada fotograma real. Por debajo de 90 FPS usa automáticamente el modo doble.</string>
     <string name="vr_notice_pad_on_auto">Este juego no usa mandos VR: se cambió al modo mando Xbox</string>

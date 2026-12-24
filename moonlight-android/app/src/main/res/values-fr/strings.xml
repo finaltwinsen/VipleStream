@@ -282,15 +282,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolation d\'images (FRUC)</string>
     <string name="summary_enable_fruc">Double la fréquence d\'images affichée en interpolant entre les images du serveur sur l\'appareil. Même fluidité avec moitié moins de bande passante. Ajoute un peu de latence.\n\nRecommandé : réglez le FPS de l\'hôte à la moitié du taux de rafraîchissement de votre écran (par ex. 45 pour 90 Hz, 60 pour 120 Hz).</string>
-    <string name="title_fruc_quality">Préréglage de qualité FRUC</string>
-    <string name="summary_fruc_quality">Compromis entre la précision du suivi de mouvement et la charge GPU. Par défaut : Équilibré.</string>
-    <string name="title_fruc_backend_vulkan">Utiliser le backend FRUC Vulkan (expérimental)</string>
-    <string name="summary_fruc_backend_vulkan">Désactivé (par défaut) : utilise OpenGL ES — bien testé. Activé : utilise Vulkan compute pipeline — expérimental, peut thermal throttle sur certains appareils.</string>
-    <string-array name="fruc_quality_names">
-        <item>Qualité — recherche de mouvement la plus large, GPU puissant requis</item>
-        <item>Équilibré — recommandé</item>
-        <item>Performance — plus rapide, suivi de mouvement plus faible</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -303,7 +294,6 @@
     <string name="sc_hid_bt_unsupported">Le Steam Controller en Bluetooth ne peut pas être relayé sur Android (le HID Bluetooth est géré par le système). Connectez-le avec un câble USB-C ou branchez le récepteur Puck via OTG.</string>
     <string name="perf_overlay_fruc_separator">--- Interpolation d\'images (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">État : actif (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">État : en pause</string>
     <string name="perf_overlay_fruc_pending">État : en attente…</string>
     <string name="perf_overlay_fruc_off">État : désactivé</string>
     <string name="perf_overlay_fruc_count">Images interpolées : %1$d / %2$d (ratio : %3$.0f %%)</string>
@@ -374,8 +364,6 @@
     <string name="pc_needs_login_msg">D\'abord streamer vers l\'écran de connexion ? Une fois connecté, arrêtez le stream et relancez-le.</string>
     <string name="pc_needs_login_yes">Se connecter via le stream</string>
     <string name="pc_needs_login_no">Annuler</string>
-    <string name="title_fruc_server_assist">Interpolation assistée par l\'hôte</string>
-    <string name="summary_fruc_server_assist">L\'hôte calcule les vecteurs de mouvement à partir des images d\'origine avant l\'encodage et les envoie avec la vidéo (environ 1-5 Mbps) ; cet appareil se contente de décaler et de fusionner les images. Nécessite un hôte VipleStream compatible ; sinon, l\'interpolation intégrée est utilisée.</string>
     <string name="applist_menu_vr_pcvr">Streamer en mode VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Streamer sur un grand écran dans le casque</string>
     <string name="applist_menu_glasses_vr">Streamer en mode VR lunettes (3DoF)</string>
@@ -595,8 +583,6 @@
     <string name="vr_openxr_session_failed_detail">Échec du démarrage de la session OpenXR : %1$s</string>
     <string name="title_checkbox_design_bold">Grands titres</string>
     <string name="summary_checkbox_design_bold">Utilise des titres plus grands sur l\'écran d\'accueil et des numéros plus grands sur chaque vignette. Désactivé offre une présentation plus simple. Prend effet à la prochaine ouverture d\'un écran.</string>
-    <string name="perf_overlay_fruc_mode_server">Assistée par l\'hôte · %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Générique · %1$s</string>
     <string name="title_fruc_server_triple">Interpolation d\'images triple</string>
     <string name="summary_fruc_server_triple">L\'hôte n\'envoie qu\'un tiers de la fréquence d\'images et deux images sont générées pour chaque image réelle. Passe automatiquement en double en dessous de 90 FPS.</string>
     <string name="vr_notice_pad_on_auto">Ce jeu n\'utilise pas de manettes VR - passage au mode manette Xbox</string>

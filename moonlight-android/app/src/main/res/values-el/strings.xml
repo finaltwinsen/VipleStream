@@ -197,15 +197,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Παρεμβολή καρέ (FRUC)</string>
     <string name="summary_enable_fruc">Διπλασιάζει τον ρυθμό καρέ που εμφανίζεται με παρεμβολή μεταξύ των καρέ του διακομιστή στη συσκευή. Ίδια ομαλότητα με το μισό εύρος ζώνης. Προσθέτει λίγη καθυστέρηση.\n\nΣυνιστάται: ορίστε το FPS του host στο μισό της συχνότητας ανανέωσης της οθόνης σας (π.χ. 45 για 90 Hz, 60 για 120 Hz).</string>
-    <string name="title_fruc_quality">Προεπιλογή ποιότητας FRUC</string>
-    <string name="summary_fruc_quality">Αντιστάθμιση μεταξύ ακρίβειας παρακολούθησης κίνησης και φορτίου GPU. Προεπιλογή: Ισορροπημένο.</string>
-    <string name="title_fruc_backend_vulkan">Χρήση backend FRUC Vulkan (πειραματικό)</string>
-    <string name="summary_fruc_backend_vulkan">Απενεργοποιημένο (προεπιλογή): χρησιμοποιεί OpenGL ES — καλά δοκιμασμένο. Ενεργοποιημένο: χρησιμοποιεί Vulkan compute pipeline — πειραματικό, μπορεί να thermal throttle σε ορισμένες συσκευές.</string>
-    <string-array name="fruc_quality_names">
-        <item>Ποιότητα — ευρύτερη αναζήτηση κίνησης, απαιτεί ισχυρή GPU</item>
-        <item>Ισορροπημένο — συνιστάται</item>
-        <item>Απόδοση — ταχύτερο, ασθενέστερη παρακολούθηση κίνησης</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -220,7 +211,6 @@
     <string name="perf_overlay_hostprocessinglatency">Καθυστέρηση επεξεργασίας κεντρικού υπολογιστή ελάχ./μέγ./μέση: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_fruc_separator">--- Παρεμβολή καρέ (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Κατάσταση: Ενεργή (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Κατάσταση: Σε παύση</string>
     <string name="perf_overlay_fruc_pending">Κατάσταση: Αναμονή…</string>
     <string name="perf_overlay_fruc_off">Κατάσταση: Ανενεργή</string>
     <string name="perf_overlay_fruc_count">Παρεμβαλλόμενα: %1$d / %2$d (αναλογία: %3$.0f%%)</string>
@@ -351,8 +341,6 @@
     <string name="pc_needs_login_msg">Να γίνει πρώτα ροή στην οθόνη σύνδεσης; Αφού συνδεθείτε, σταματήστε τη ροή και ξεκινήστε ξανά.</string>
     <string name="pc_needs_login_yes">Σύνδεση με ροή</string>
     <string name="pc_needs_login_no">Άκυρο</string>
-    <string name="title_fruc_server_assist">Παρεμβολή με υποστήριξη κεντρικού υπολογιστή</string>
-    <string name="summary_fruc_server_assist">Ο κεντρικός υπολογιστής υπολογίζει τα διανύσματα κίνησης από τα αρχικά καρέ πριν από την κωδικοποίηση και τα στέλνει μαζί με το βίντεο (περίπου 1-5 Mbps)· αυτή η συσκευή κάνει μόνο μετατόπιση και ανάμειξη. Απαιτείται κεντρικός υπολογιστής VipleStream που το υποστηρίζει· διαφορετικά χρησιμοποιείται η ενσωματωμένη παρεμβολή.</string>
     <string name="applist_menu_vr_pcvr">Ροή σε λειτουργία VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Ροή σε μεγάλη οθόνη στο σετ VR</string>
     <string name="applist_menu_glasses_vr">Ροή σε λειτουργία VR γυαλιών (3DoF)</string>
@@ -572,8 +560,6 @@
     <string name="vr_openxr_session_failed_detail">Απέτυχε η εκκίνηση της περιόδου λειτουργίας OpenXR: %1$s</string>
     <string name="title_checkbox_design_bold">Μεγάλοι τίτλοι</string>
     <string name="summary_checkbox_design_bold">Χρησιμοποιεί μεγαλύτερους τίτλους στην αρχική οθόνη και μεγαλύτερους αριθμούς σε κάθε πλακίδιο. Όταν είναι ανενεργό, η εμφάνιση είναι πιο απλή. Ισχύει την επόμενη φορά που θα ανοίξει μια οθόνη.</string>
-    <string name="perf_overlay_fruc_mode_server">Με υποστήριξη κεντρικού υπολογιστή %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Ενσωματωμένη %1$s</string>
     <string name="title_fruc_server_triple">Τριπλή παρεμβολή καρέ</string>
     <string name="summary_fruc_server_triple">Ο κεντρικός υπολογιστής στέλνει το ένα τρίτο του ρυθμού καρέ και για κάθε πραγματικό καρέ δημιουργούνται άλλα δύο. Κάτω από 90 FPS χρησιμοποιείται αυτόματα διπλασιασμός.</string>
     <string name="vr_notice_pad_on_auto">Αυτό το παιχνίδι δεν χρησιμοποιεί χειριστήρια VR - έγινε εναλλαγή σε λειτουργία χειριστηρίου Xbox</string>

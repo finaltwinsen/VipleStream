@@ -242,15 +242,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolação de fotogramas (FRUC)</string>
     <string name="summary_enable_fruc">Duplica a taxa de fotogramas exibida interpolando entre fotogramas do servidor no dispositivo. Mesma suavidade com metade da largura de banda. Acrescenta um pouco de latência.\n\nRecomendado: defina o FPS do anfitrião para metade da taxa de atualização do seu ecrã (ex. 45 para 90 Hz, 60 para 120 Hz).</string>
-    <string name="title_fruc_quality">Predefinição de qualidade FRUC</string>
-    <string name="summary_fruc_quality">Compromisso entre precisão do rastreio de movimento e carga GPU. Predefinição: Equilibrado.</string>
-    <string name="title_fruc_backend_vulkan">Usar backend FRUC Vulkan (experimental)</string>
-    <string name="summary_fruc_backend_vulkan">Desligado (predefinição): usa OpenGL ES — bem testado. Ligado: usa Vulkan compute pipeline — experimental, pode thermal throttle em alguns dispositivos.</string>
-    <string-array name="fruc_quality_names">
-        <item>Qualidade — pesquisa de movimento mais ampla, GPU potente necessária</item>
-        <item>Equilibrado — recomendado</item>
-        <item>Desempenho — mais rápido, rastreio de movimento mais fraco</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -267,7 +258,6 @@
     <string name="perf_overlay_hostprocessinglatency">Latência de processamento do anfitrião mín./máx./média: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_fruc_separator">--- Interpolação de fotogramas (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Estado: Ativo (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Estado: Em pausa</string>
     <string name="perf_overlay_fruc_pending">Estado: A aguardar…</string>
     <string name="perf_overlay_fruc_off">Estado: Desligado</string>
     <string name="perf_overlay_fruc_count">Interpolados: %1$d / %2$d (proporção: %3$.0f%%)</string>
@@ -353,8 +343,6 @@
     <string name="pc_needs_login_msg">Transmitir primeiro para o ecrã de início de sessão? Depois de iniciar sessão, pare a transmissão e comece de novo.</string>
     <string name="pc_needs_login_yes">Iniciar sessão por transmissão</string>
     <string name="pc_needs_login_no">Cancelar</string>
-    <string name="title_fruc_server_assist">Interpolação assistida pelo servidor</string>
-    <string name="summary_fruc_server_assist">O anfitrião calcula os vetores de movimento a partir dos fotogramas originais antes da codificação e envia-os com o vídeo (cerca de 1-5 Mbps); este dispositivo apenas desloca e mistura. Requer um anfitrião VipleStream que o suporte; caso contrário, é utilizada a interpolação integrada.</string>
     <string name="applist_menu_vr_pcvr">Transmitir em modo VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Transmitir num ecrã grande dentro do headset</string>
     <string name="applist_menu_glasses_vr">Transmitir em VR de óculos (3DoF)</string>
@@ -574,8 +562,6 @@
     <string name="vr_openxr_session_failed_detail">Falha ao iniciar a sessão OpenXR: %1$s</string>
     <string name="title_checkbox_design_bold">Títulos grandes</string>
     <string name="summary_checkbox_design_bold">Usa títulos maiores no ecrã inicial e números maiores em cada bloco. Desativado usa um aspeto mais simples. Entra em vigor da próxima vez que um ecrã for aberto.</string>
-    <string name="perf_overlay_fruc_mode_server">Assistida pelo servidor · %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Genérica · %1$s</string>
     <string name="title_fruc_server_triple">Interpolação tripla de fotogramas</string>
     <string name="summary_fruc_server_triple">O anfitrião envia apenas um terço dos fotogramas por segundo e são gerados dois fotogramas por cada fotograma real. Abaixo de 90 FPS, usa automaticamente o modo duplo.</string>
     <string name="vr_notice_pad_on_auto">Este jogo não usa comandos VR - mudado para o modo de comando Xbox</string>

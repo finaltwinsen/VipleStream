@@ -235,15 +235,6 @@
     <!-- FRUC Settings (preferences.xml) -->
     <string name="title_enable_fruc">Interpolace snímků (FRUC)</string>
     <string name="summary_enable_fruc">Zdvojnásobí zobrazenou snímkovou frekvenci interpolací mezi snímky serveru v zařízení. Stejná plynulost při polovičním datovém toku. Mírně zvyšuje latenci.\n\nDoporučeno: nastavte FPS hostitele na polovinu obnovovací frekvence vašeho displeje (např. 45 pro 90 Hz, 60 pro 120 Hz).</string>
-    <string name="title_fruc_quality">Předvolba kvality FRUC</string>
-    <string name="summary_fruc_quality">Kompromis mezi přesností sledování pohybu a zatížením GPU. Výchozí: Vyvážené.</string>
-    <string name="title_fruc_backend_vulkan">Použít backend FRUC Vulkan (experimentální)</string>
-    <string name="summary_fruc_backend_vulkan">Vypnuto (výchozí): používá OpenGL ES — dobře otestováno. Zapnuto: používá Vulkan compute pipeline — experimentální, na některých zařízeních může thermal throttle.</string>
-    <string-array name="fruc_quality_names">
-        <item>Kvalita — nejširší vyhledávání pohybu, vyžaduje výkonné GPU</item>
-        <item>Vyvážené — doporučeno</item>
-        <item>Výkon — nejrychlejší, slabší sledování pohybu</item>
-    </string-array>
 
     <!-- 2026-10-23：補齊缺漏的翻譯 -->
     <string-array name="mpquic_scheduler_names">
@@ -260,7 +251,6 @@
     <string name="perf_overlay_hostprocessinglatency">Zpoždění zpracování na hostiteli min/max/průměr: %1$.1f/%2$.1f/%3$.1f ms</string>
     <string name="perf_overlay_fruc_separator">--- Interpolace snímků (FRUC) ---</string>
     <string name="perf_overlay_fruc_active">Stav: aktivní (%1$s)</string>
-    <string name="perf_overlay_fruc_paused">Stav: pozastaveno</string>
     <string name="perf_overlay_fruc_pending">Stav: čekání…</string>
     <string name="perf_overlay_fruc_off">Stav: vypnuto</string>
     <string name="perf_overlay_fruc_count">Interpolováno: %1$d / %2$d (poměr: %3$.0f%%)</string>
@@ -353,8 +343,6 @@
     <string name="pc_needs_login_msg">Nejprve streamovat na přihlašovací obrazovku? Po přihlášení stream ukončete a spusťte znovu.</string>
     <string name="pc_needs_login_yes">Přihlásit se přes stream</string>
     <string name="pc_needs_login_no">Zrušit</string>
-    <string name="title_fruc_server_assist">Interpolace snímků s pomocí hostitele</string>
-    <string name="summary_fruc_server_assist">Hostitel před kódováním vypočítá vektory pohybu z původních snímků a odešle je spolu s videem (přibližně 1-5 Mbps); toto zařízení je jen posouvá a prolíná. Vyžaduje hostitele VipleStream, který to podporuje; jinak se použije vestavěná interpolace.</string>
     <string name="applist_menu_vr_pcvr">Streamovat v režimu VR (PCVR)</string>
     <string name="applist_menu_vr_screen">Streamovat na velké obrazovce v headsetu</string>
     <string name="applist_menu_glasses_vr">Streamovat v režimu Glasses VR (3DoF)</string>
@@ -574,8 +562,6 @@
     <string name="vr_openxr_session_failed_detail">Spuštění relace OpenXR selhalo: %1$s</string>
     <string name="title_checkbox_design_bold">Velké nadpisy</string>
     <string name="summary_checkbox_design_bold">Použije větší nadpisy na domovské obrazovce a větší čísla položek na každé dlaždici. Při vypnutí má jednodušší vzhled. Projeví se při příštím otevření obrazovky.</string>
-    <string name="perf_overlay_fruc_mode_server">S pomocí hostitele %1$s</string>
-    <string name="perf_overlay_fruc_mode_generic">Vestavěná %1$s</string>
     <string name="title_fruc_server_triple">Trojnásobná interpolace snímků</string>
     <string name="summary_fruc_server_triple">Hostitel posílá třetinu snímkové frekvence a ke každému skutečnému snímku se vytvoří dva další. Pod 90 FPS se automaticky použije dvojnásobná.</string>
     <string name="vr_notice_pad_on_auto">Hra nepoužívá ovladače VR – přepnuto na režim ovladače Xbox</string>

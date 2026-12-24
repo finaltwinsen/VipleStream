@@ -1083,8 +1083,6 @@ public final class LogDrop {
                 || tag.startsWith("viple")
                 || tag.startsWith("com.limelight")
                 || "FRUC".equals(tag)
-                || "VKBE".equals(tag)
-                || "FrucDump".equals(tag)
                 || "RelayClient".equals(tag)
                 || "RelayTunnel".equals(tag)
                 || "RelayTls".equals(tag)
