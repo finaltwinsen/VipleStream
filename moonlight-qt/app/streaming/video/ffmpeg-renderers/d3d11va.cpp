@@ -130,6 +130,14 @@ void D3D11VARenderer::recordPresent(PresentBucket& b,
     b.lastPresent = callEnd;
 }
 
+// §D3D11-PRESENT-RESET：視窗被遮住、最小化、換螢幕或改大小時，中斷期間不能算成一次更新間隔，
+// 前後不同狀態的樣本也不該混在同一個 5 秒窗。只清這一輪的樣本與間隔起點；cumul 累計張數保留。
+void D3D11VARenderer::resetPresentStats()
+{
+    m_PresentReal = PresentBucket{};
+    m_PresentInterp = PresentBucket{};
+}
+
 // §REVIEW-1224 P6-1：已經送出、還沒亮的張數；-1＝不知道（量到的成本 0.001 ms）。
 // 視窗被蓋住、最小化、剛建立或剛換尺寸時 DXGI 不更新統計，拿舊的值會以為佇列很長，所以太久沒更新就不採用。
 int D3D11VARenderer::queuedPresents()
@@ -1229,6 +1237,9 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         }
         return;
     }
+    if (m_PresentStatsDirty.exchange(false)) {
+        resetPresentStats();
+    }
 
     const uint64_t now = SDL_GetTicks();
     LARGE_INTEGER nowQpc;
@@ -1355,6 +1366,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             m_FrucQueueGuard.clearWindow();
             m_FrucHoldTrips = 0;
             m_FrucDisplayHzMs = 0;
+            resetPresentStats();  // §D3D11-PRESENT-RESET：遮住前後的間隔不算在一起
         }
         m_FrucGotVector = false;
         m_FrucUsedVectors = false;
@@ -1370,6 +1382,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         m_FrucPaceDirty = true;
         m_FrucHoldTrips = 0;
         m_FrucDisplayHzMs = 0;
+        resetPresentStats();  // §D3D11-PRESENT-RESET
     }
 
     const float clearColor[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -1404,6 +1417,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             }
         }
         m_LastColorTrc = frame->color_trc;
+        resetPresentStats();  // §D3D11-PRESENT-RESET：HDR／SDR 切換前後不混算
     }
 
     // §FRUC-SESSION：主機答應送向量才建補幀資源，在第一張畫面建。建不起來時下面的 resourcesOk 是 false，
@@ -2564,6 +2578,7 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
         }
 
         m_FrucPaceDirty = true;  // §REVIEW-1224 P6-1／P6-2：同一張顯示卡的另一台螢幕
+        m_PresentStatsDirty = true;  // §D3D11-PRESENT-RESET
 
         // We've handled this state change
         stateInfo->stateChangeFlags &= ~WINDOW_STATE_CHANGE_DISPLAY;
@@ -2646,6 +2661,7 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
         }
         SDL_AtomicUnlock(&m_OverlayLock);
         m_FrucPaceDirty = true;  // §REVIEW-1224 P6-1／P6-2
+        m_PresentStatsDirty = true;  // §D3D11-PRESENT-RESET
 
         unlockContext(this); SDL_UnlockMutex(m_RenderLock);
 

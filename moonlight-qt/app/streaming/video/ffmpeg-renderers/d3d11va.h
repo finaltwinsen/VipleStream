@@ -243,6 +243,8 @@ private:
     uint32_t      m_PresentInterpTotal = 0;  // cumulative, never cleared
     uint64_t      m_PresentLastLogMs = 0;    // SDL_GetTicks() of last flush
     uint32_t      m_PresentStatFlushes = 0;  // §LOGHYG-PRESENT-CUMUL
+    std::atomic<bool> m_PresentStatsDirty { false };  // §D3D11-PRESENT-RESET：視窗事件要下一張清掉呈現統計
+    void resetPresentStats();
     void recordPresent(PresentBucket& b,
                        LARGE_INTEGER callBegin,
                        LARGE_INTEGER callEnd);
