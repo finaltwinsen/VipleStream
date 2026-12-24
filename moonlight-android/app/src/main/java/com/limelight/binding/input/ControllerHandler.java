@@ -52,6 +52,8 @@ import org.cgutman.shieldcontrollerextensions.SceConnectionType;
 import org.cgutman.shieldcontrollerextensions.SceManager;
 
 import java.lang.reflect.InvocationTargetException;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 
 public class ControllerHandler implements InputManager.InputDeviceListener, UsbDriverListener {
@@ -70,40 +72,46 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
     private static final int BATTERY_RECHECK_INTERVAL_MS = 120 * 1000;
 
-    private static final Map<Integer, Integer> ANDROID_TO_LI_BUTTON_MAP = Map.ofEntries(
-            Map.entry(KeyEvent.KEYCODE_BUTTON_A, ControllerPacket.A_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BUTTON_B, ControllerPacket.B_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BUTTON_X, ControllerPacket.X_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BUTTON_Y, ControllerPacket.Y_FLAG),
-            Map.entry(KeyEvent.KEYCODE_DPAD_UP, ControllerPacket.UP_FLAG),
-            Map.entry(KeyEvent.KEYCODE_DPAD_DOWN, ControllerPacket.DOWN_FLAG),
-            Map.entry(KeyEvent.KEYCODE_DPAD_LEFT, ControllerPacket.LEFT_FLAG),
-            Map.entry(KeyEvent.KEYCODE_DPAD_RIGHT, ControllerPacket.RIGHT_FLAG),
-            Map.entry(KeyEvent.KEYCODE_DPAD_UP_LEFT, ControllerPacket.UP_FLAG | ControllerPacket.LEFT_FLAG),
-            Map.entry(KeyEvent.KEYCODE_DPAD_UP_RIGHT, ControllerPacket.UP_FLAG | ControllerPacket.RIGHT_FLAG),
-            Map.entry(KeyEvent.KEYCODE_DPAD_DOWN_LEFT, ControllerPacket.DOWN_FLAG | ControllerPacket.LEFT_FLAG),
-            Map.entry(KeyEvent.KEYCODE_DPAD_DOWN_RIGHT, ControllerPacket.DOWN_FLAG | ControllerPacket.RIGHT_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BUTTON_L1, ControllerPacket.LB_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BUTTON_R1, ControllerPacket.RB_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BUTTON_THUMBL, ControllerPacket.LS_CLK_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BUTTON_THUMBR, ControllerPacket.RS_CLK_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BUTTON_START, ControllerPacket.PLAY_FLAG),
-            Map.entry(KeyEvent.KEYCODE_MENU, ControllerPacket.PLAY_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BUTTON_SELECT, ControllerPacket.BACK_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BACK, ControllerPacket.BACK_FLAG),
-            Map.entry(KeyEvent.KEYCODE_BUTTON_MODE, ControllerPacket.SPECIAL_BUTTON_FLAG),
+    // 為什麼不用 Map.ofEntries：那是 API 30 才有的 Java 9 方法，Android 8～10 會在類別初始化時
+    // 丟 NoSuchMethodError，整個串流頁面開不起來。用一般 HashMap 建好後包成不可變。
+    private static final Map<Integer, Integer> ANDROID_TO_LI_BUTTON_MAP = buildAndroidToLiButtonMap();
 
-            // This is the Xbox Series X Share button
-            Map.entry(KeyEvent.KEYCODE_MEDIA_RECORD, ControllerPacket.MISC_FLAG),
+    private static Map<Integer, Integer> buildAndroidToLiButtonMap() {
+        Map<Integer, Integer> map = new HashMap<>();
+        map.put(KeyEvent.KEYCODE_BUTTON_A, ControllerPacket.A_FLAG);
+        map.put(KeyEvent.KEYCODE_BUTTON_B, ControllerPacket.B_FLAG);
+        map.put(KeyEvent.KEYCODE_BUTTON_X, ControllerPacket.X_FLAG);
+        map.put(KeyEvent.KEYCODE_BUTTON_Y, ControllerPacket.Y_FLAG);
+        map.put(KeyEvent.KEYCODE_DPAD_UP, ControllerPacket.UP_FLAG);
+        map.put(KeyEvent.KEYCODE_DPAD_DOWN, ControllerPacket.DOWN_FLAG);
+        map.put(KeyEvent.KEYCODE_DPAD_LEFT, ControllerPacket.LEFT_FLAG);
+        map.put(KeyEvent.KEYCODE_DPAD_RIGHT, ControllerPacket.RIGHT_FLAG);
+        map.put(KeyEvent.KEYCODE_DPAD_UP_LEFT, ControllerPacket.UP_FLAG | ControllerPacket.LEFT_FLAG);
+        map.put(KeyEvent.KEYCODE_DPAD_UP_RIGHT, ControllerPacket.UP_FLAG | ControllerPacket.RIGHT_FLAG);
+        map.put(KeyEvent.KEYCODE_DPAD_DOWN_LEFT, ControllerPacket.DOWN_FLAG | ControllerPacket.LEFT_FLAG);
+        map.put(KeyEvent.KEYCODE_DPAD_DOWN_RIGHT, ControllerPacket.DOWN_FLAG | ControllerPacket.RIGHT_FLAG);
+        map.put(KeyEvent.KEYCODE_BUTTON_L1, ControllerPacket.LB_FLAG);
+        map.put(KeyEvent.KEYCODE_BUTTON_R1, ControllerPacket.RB_FLAG);
+        map.put(KeyEvent.KEYCODE_BUTTON_THUMBL, ControllerPacket.LS_CLK_FLAG);
+        map.put(KeyEvent.KEYCODE_BUTTON_THUMBR, ControllerPacket.RS_CLK_FLAG);
+        map.put(KeyEvent.KEYCODE_BUTTON_START, ControllerPacket.PLAY_FLAG);
+        map.put(KeyEvent.KEYCODE_MENU, ControllerPacket.PLAY_FLAG);
+        map.put(KeyEvent.KEYCODE_BUTTON_SELECT, ControllerPacket.BACK_FLAG);
+        map.put(KeyEvent.KEYCODE_BACK, ControllerPacket.BACK_FLAG);
+        map.put(KeyEvent.KEYCODE_BUTTON_MODE, ControllerPacket.SPECIAL_BUTTON_FLAG);
 
-            // This is a weird one, but it's what Android does prior to 4.10 kernels
-            // where DualShock/DualSense touchpads weren't mapped as separate devices.
-            // https://android.googlesource.com/platform/frameworks/base/+/master/data/keyboards/Vendor_054c_Product_0ce6_fallback.kl
-            // https://android.googlesource.com/platform/frameworks/base/+/master/data/keyboards/Vendor_054c_Product_09cc.kl
-            Map.entry(KeyEvent.KEYCODE_BUTTON_1, ControllerPacket.TOUCHPAD_FLAG)
+        // This is the Xbox Series X Share button
+        map.put(KeyEvent.KEYCODE_MEDIA_RECORD, ControllerPacket.MISC_FLAG);
 
-            // FIXME: Paddles?
-    );
+        // This is a weird one, but it's what Android does prior to 4.10 kernels
+        // where DualShock/DualSense touchpads weren't mapped as separate devices.
+        // https://android.googlesource.com/platform/frameworks/base/+/master/data/keyboards/Vendor_054c_Product_0ce6_fallback.kl
+        // https://android.googlesource.com/platform/frameworks/base/+/master/data/keyboards/Vendor_054c_Product_09cc.kl
+        map.put(KeyEvent.KEYCODE_BUTTON_1, ControllerPacket.TOUCHPAD_FLAG);
+
+        // FIXME: Paddles?
+        return Collections.unmodifiableMap(map);
+    }
 
     private final SparseArray<InputDeviceContext> inputDeviceContexts = new SparseArray<>();
     private final SparseArray<UsbDeviceContext> usbDeviceContexts = new SparseArray<>();
