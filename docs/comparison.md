@@ -10,7 +10,7 @@ How VipleStream compares with Steam's built-in streaming (Steam Link / Remote Pl
 |---|---|---|---|
 | **Source / license** | Open source, GPL-3.0, self-hosted | Proprietary, needs a Steam account | Open source, GPL-3.0 |
 | **Host OS** | Windows (2D + VR), Linux (2D; VR from 2.1.1) | 2D: Windows, macOS, Linux<br>VR to Steam Frame: Windows (desktop Linux "not fully supported" yet) | Windows, Linux, macOS 15+ |
-| **Clients** | Windows, Linux x64, Android 9+, Steam Frame | Steam Link app: Windows, macOS, Linux, Android (incl. TV), iOS / Apple TV / Vision Pro, Raspberry Pi, Meta Quest; Steam Frame | Many platforms (incl. iOS, Apple TV, Chromebook, Raspberry Pi) |
+| **Clients** | Windows, Linux x64, Android 8+, Steam Frame | Steam Link app: Windows, macOS, Linux, Android (incl. TV), iOS / Apple TV / Vision Pro, Raspberry Pi, Meta Quest; Steam Frame | Many platforms (incl. iOS, Apple TV, Chromebook, Raspberry Pi) |
 | **PC VR to Steam Frame** | ✓ Windows hosts: own SteamVR driver; Linux hosts (2.1.1+): own OpenXR runtime | ✓ | — |
 | **Eye-tracked foveated encoding** | ✓ | ✓ | — |
 | **Dual-GPU VR acceleration** | ✓ Windows and Linux hosts with two NVIDIA cards: each eye is rendered and encoded on its own card. "Automatic" uses it when the cards are the same model or close in speed, with [any game that can run on two cards](dual_gpu.md); "On" uses two cards of any speed; both go back to one card only when a real problem is detected. 2.1.1+ | — | — |

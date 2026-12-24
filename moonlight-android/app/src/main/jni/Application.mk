@@ -1,7 +1,7 @@
 # Application.mk for Moonlight
 
-# Our minimum version is Android 9 (API 28, since 2026-11-04)
-APP_PLATFORM := android-28
+# Our minimum version is Android 8.0 (API 26, since 2026-12-24); keep in step with minSdk in build.gradle
+APP_PLATFORM := android-26
 
 # We support 16KB pages
 APP_SUPPORT_FLEXIBLE_PAGE_SIZES := true

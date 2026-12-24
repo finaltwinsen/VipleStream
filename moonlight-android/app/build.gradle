@@ -24,7 +24,7 @@ android {
 
     defaultConfig {
         applicationId "com.piinsta"
-        minSdk 28  // 2026-11-04：最低支援 Android 9（使用者指示）
+        minSdk 26  // 2026-12-24：最低支援 Android 8.0（使用者指示）；Application.mk 的 APP_PLATFORM 要一起改
         targetSdk 34
 
         versionName "2.1.198"

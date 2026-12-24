@@ -12,7 +12,7 @@ If something doesn't work, see [`troubleshooting.md`](./troubleshooting.md).
 | Side | Hardware / OS | Software |
 |---|---|---|
 | **Streaming host** (the gaming PC) | Windows 11 + NVIDIA GTX 10-series or newer (RTX recommended), AMD RX 5000 or newer, or Intel Arc (NVENC / AMF / QuickSync video encoder must be present) | VipleStream-Server (`viplestream-server.exe`) |
-| **Client** (the device you watch on) | Windows / Linux / macOS desktop, or Android 9+ phone / tablet | VipleStream Client (Windows: `VipleStream.exe`; Android: VipleStream APK) |
+| **Client** (the device you watch on) | Windows / Linux / macOS desktop, or Android 8+ phone / tablet | VipleStream Client (Windows: `VipleStream.exe`; Android: VipleStream APK) |
 | **Network** | Both endpoints reachable to each other on LAN, or via Tailscale / VPN. WAN streaming via `relay_url` is supported but adds 30-60ms latency. | — |
 
 The server runs on Windows, or on Linux x64 (Ubuntu 26.04 package). There is no
@@ -328,7 +328,7 @@ client 本機的 Steam 再試。
   monochrome silhouette when "Themed icons" is enabled in Pixel
   Launcher / system Settings. Default style (off) shows the full-color
   adaptive icon.
-- Minimum supported: Android 9.
+- Minimum supported: Android 8.0. VR on glasses needs Vulkan 1.1, which Android 8 does not have.
 
 ### Desktop client (Windows / Linux / macOS)
 

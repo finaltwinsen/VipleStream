@@ -419,7 +419,7 @@ public final class LogRedactor {
         return "<ip>";
     }
 
-    // §LOGDROP：minSdk 28 的 Matcher.appendReplacement 只吃 StringBuffer，StringBuilder 要 API 34。
+    // §LOGDROP：minSdk 26 的 Matcher.appendReplacement 只吃 StringBuffer，StringBuilder 要 API 34。
     private static String redactEmails(String text) {
         Matcher matcher = EMAIL.matcher(text);
         StringBuffer buffer = new StringBuffer(text.length());

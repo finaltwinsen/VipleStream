@@ -1137,10 +1137,14 @@ public class AppUpdater {
         try {
             PackageManager pm = context.getPackageManager();
 
-            // 取得已下載 APK 封裝資訊（minSdk 28 使用 GET_SIGNING_CERTIFICATES）
+            // Android 8（API 26／27）沒有 SigningInfo，只能用舊的 signatures 欄位
+            final int signatureFlag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ?
+                    PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+
+            // 取得已下載 APK 封裝資訊
             PackageInfo archiveInfo = pm.getPackageArchiveInfo(
                     apkFile.getAbsolutePath(),
-                    PackageManager.GET_SIGNING_CERTIFICATES
+                    signatureFlag
             );
 
             if (archiveInfo == null) {
@@ -1158,7 +1162,7 @@ public class AppUpdater {
             // 2. 取得目前已安裝應用的封裝資訊
             PackageInfo installedInfo = pm.getPackageInfo(
                     expectedPackage,
-                    PackageManager.GET_SIGNING_CERTIFICATES
+                    signatureFlag
             );
 
             // 3. 驗證 versionCode：新版本必須嚴格大於目前安裝版本
@@ -1174,6 +1178,18 @@ public class AppUpdater {
             }
 
             // 4. 驗證簽章憑證
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                // 這些版本的系統不認憑證輪替，簽章者必須完全相同才裝得上去
+                Set<String> installedSigners = getCertFingerprints(installedInfo.signatures);
+                Set<String> archiveSigners = getCertFingerprints(archiveInfo.signatures);
+                if (installedSigners.isEmpty() || !installedSigners.equals(archiveSigners)) {
+                    Log.e(TAG, LOG_PREFIX + "Downloaded APK signing certificate does not match installed app.");
+                    return false;
+                }
+                Log.i(TAG, LOG_PREFIX + "APK package name, versionCode (" + archiveVersionCode + "), and signing certificate verified.");
+                return true;
+            }
+
             SigningInfo installedSigning = installedInfo.signingInfo;
             SigningInfo archiveSigning = archiveInfo.signingInfo;
 

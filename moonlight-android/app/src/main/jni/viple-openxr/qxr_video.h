@@ -9,7 +9,7 @@
 #include <memory>
 #include <mutex>
 
-// AHardwareBuffer_getId 是 API 31 才有。平台設在 28，不先把較新的符號標成 weak，
+// AHardwareBuffer_getId 是 API 31 才有。平台設在 26，不先把較新的符號標成 weak，
 // 連結會去找 stub 裡不存在的強符號，arm64 以外的載入路徑也會被這個 .so 拖垮。
 #ifndef __ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__
 #define __ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__ 1

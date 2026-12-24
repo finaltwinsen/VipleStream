@@ -24,7 +24,7 @@ LOCAL_C_INCLUDES := \
 
 LOCAL_CPPFLAGS := -DXR_USE_PLATFORM_ANDROID -DXR_USE_GRAPHICS_API_VULKAN -DVK_USE_PLATFORM_ANDROID_KHR
 
-# APP_PLATFORM 是 28，但有用到 API 31 的 AHardwareBuffer_getId（以 __builtin_available 保護）。
+# APP_PLATFORM 是 26，但有用到 API 31 的 AHardwareBuffer_getId（以 __builtin_available 保護）。
 # 這個巨集要在任何 NDK 標頭之前定義才有效，所以放在編譯旗標，不放在原始碼裡。
 LOCAL_CFLAGS := -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__
 

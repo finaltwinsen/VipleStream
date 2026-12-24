@@ -5480,7 +5480,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 })
                 .setNegativeButton(R.string.pc_needs_login_no, (dialog, which) -> finish())
                 .create();
-        // Builder.setOnDismissListener 是 API 33 才有。minSdk 28 要設在 Dialog 上。
+        // Builder.setOnDismissListener 是 API 33 才有。minSdk 26 要設在 Dialog 上。
         consoleLoginDialog.setOnDismissListener(dialog -> {
             consoleLoginDialog = null;
             if (!consoleLoginStarting && !isFinishing()) {

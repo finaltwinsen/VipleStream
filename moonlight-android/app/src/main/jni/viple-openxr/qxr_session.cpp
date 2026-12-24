@@ -15,6 +15,7 @@
 #include "qxr_log.h"
 #include "qxr_tracking.h"
 #include "qxr_video.h"
+#include "qxr_vk_compat.h"
 #include "qxr_vrmsg.h"
 #include "qxr_xr_input.h"
 #include "qxr_xr_pose.h"
@@ -772,10 +773,7 @@ bool QxrSession::Impl::createVulkan(std::string* error) {
     if (maxApi != 0 && api > maxApi) {
         api = maxApi;
     }
-    uint32_t loaderApi = 0;
-    if (vkEnumerateInstanceVersion(&loaderApi) != VK_SUCCESS || loaderApi == 0) {
-        loaderApi = VK_API_VERSION_1_0;
-    }
+    const uint32_t loaderApi = qxr::loaderVulkanApi();
     if (api > loaderApi) {
         api = loaderApi;
     }
@@ -904,7 +902,7 @@ bool QxrSession::Impl::createVulkan(std::string* error) {
     VkPhysicalDeviceFeatures2 queryFeatures{};
     queryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     queryFeatures.pNext = &supportedYcbcr;
-    vkGetPhysicalDeviceFeatures2(physicalDevice, &queryFeatures);
+    qxr::getPhysicalDeviceFeatures2(vkInstance, physicalDevice, &queryFeatures);
     if (supportedYcbcr.samplerYcbcrConversion != VK_TRUE) {
         return fail(error, "samplerYcbcrConversion is not supported");
     }

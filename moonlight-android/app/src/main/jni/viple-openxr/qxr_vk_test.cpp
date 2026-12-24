@@ -2,6 +2,7 @@
 
 #include "qxr_log.h"
 #include "qxr_video.h"
+#include "qxr_vk_compat.h"
 
 #include <android/native_window.h>
 #include <pthread.h>
@@ -286,14 +287,7 @@ bool QxrVideoTest::Impl::create(int inStreamW, int inStreamH, const char* dir, b
 }
 
 bool QxrVideoTest::Impl::createDevice() {
-    uint32_t loaderApi = 0;
-    VkResult result = vkEnumerateInstanceVersion(&loaderApi);
-    if (result != VK_SUCCESS || loaderApi == 0) {
-        if (result != VK_SUCCESS) {
-            QXR_LOGE("VTEST", "vkEnumerateInstanceVersion failed: VkResult=%d", static_cast<int>(result));
-        }
-        loaderApi = VK_API_VERSION_1_0;
-    }
+    const uint32_t loaderApi = qxr::loaderVulkanApi();
     if (loaderApi < VK_API_VERSION_1_1) {
         QXR_LOGE("VTEST", "Vulkan loader API is below 1.1: 0x%x", loaderApi);
         return false;
@@ -307,7 +301,7 @@ bool QxrVideoTest::Impl::createDevice() {
     VkInstanceCreateInfo ici{};
     ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ici.pApplicationInfo = &app;
-    result = vkCreateInstance(&ici, nullptr, &instance);
+    VkResult result = vkCreateInstance(&ici, nullptr, &instance);
     if (!vkOk(result, "vkCreateInstance") || instance == VK_NULL_HANDLE) {
         instance = VK_NULL_HANDLE;
         return false;
@@ -429,7 +423,7 @@ bool QxrVideoTest::Impl::createDevice() {
     VkPhysicalDeviceFeatures2 queryFeatures{};
     queryFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     queryFeatures.pNext = &supportedYcbcr;
-    vkGetPhysicalDeviceFeatures2(physical, &queryFeatures);
+    qxr::getPhysicalDeviceFeatures2(instance, physical, &queryFeatures);
     if (supportedYcbcr.samplerYcbcrConversion != VK_TRUE) {
         QXR_LOGE("VTEST", "samplerYcbcrConversion is not supported");
         return false;
