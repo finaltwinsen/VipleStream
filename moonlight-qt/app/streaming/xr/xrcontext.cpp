@@ -813,6 +813,7 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         if (error) *error = err;
         return false;
     }
+    m_OffTracker = xroff::Tracker();  // §XR-OFF-TIME：這一場重新算
     shutdown();  // 重入：清掉前一次
     // §REVIEW-1119：上一場留下的中斷／GPU 卡住旗標要在這裡清（shutdown 已經照舊旗標收完舊資源）。原本等到 READY 之後才清：
     // waitForReadyAndBegin 第一圈的 pollEvents 就會因為 m_Lost 還是 true 而失敗，同一個物件永遠起不來；這一次建立失敗時
@@ -2278,6 +2279,13 @@ bool XrContext::pollEvents()
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "[VIPLE-QUEST-P3] headset %s: user presence %d -> %d (XR_EXT_user_presence)",
                         now ? "worn" : "taken off", prev, now);
+            // §XR-OFF-TIME：拿下是離開事件；戴上代表恢復，取消還沒走到降速的那一次
+            if (now == 0 && prev != 0) {
+                m_OffTracker.noteLeave(steadyNowNs(), xroff::Source::Presence);
+            }
+            else if (now == 1) {
+                m_OffTracker.noteResumed(steadyNowNs());
+            }
             break;
         }
 #endif
@@ -2291,6 +2299,18 @@ bool XrContext::pollEvents()
 
 void XrContext::handleStateChange(XrSessionState state)
 {
+    const int oldState = m_State.load();
+    const uint64_t nowNs = steadyNowNs();
+    // §XR-OFF-TIME：session 離開可見／聚焦進入 IDLE 或 SYNCHRONIZED 是頭盔離開的訊號；
+    // 回到可見／聚焦同樣算恢復。STOPPING 不算（那是使用者自己結束或 runtime 收回）。
+    if ((state == XR_SESSION_STATE_VISIBLE || state == XR_SESSION_STATE_FOCUSED) &&
+        oldState != XR_SESSION_STATE_VISIBLE && oldState != XR_SESSION_STATE_FOCUSED) {
+        m_OffTracker.noteResumed(nowNs);
+    }
+    else if ((state == XR_SESSION_STATE_IDLE || state == XR_SESSION_STATE_SYNCHRONIZED) &&
+             (oldState == XR_SESSION_STATE_VISIBLE || oldState == XR_SESSION_STATE_FOCUSED)) {
+        m_OffTracker.noteLeave(nowNs, xroff::Source::State);
+    }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] session state %s -> %s",
                 sessionStateName(m_State.load()), sessionStateName(state));
 #ifdef Q_OS_ANDROID
@@ -3421,6 +3441,13 @@ void XrContext::frameThreadMain()
             }
         }
         if (!m_SessionBegun.load()) {
+            // §XR-OFF-TIME：頭盔離開後 runtime 直接停掉 session（不是走顯示閒置）也算停止全速送畫面
+            xroff::Result offResult;
+            if (m_OffTracker.noteStopped(steadyNowNs(), &offResult)) {
+                char line[160];
+                xroff::formatLine(offResult, sessionStateName(m_State.load()), line, sizeof(line));
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", line);
+            }
             // §VR-SHELL-VIS：session 停了（IDLE／STOPPING 之後，例如頭盔待機）時這條迴圈不會走到下面送圖層的地方，
             // 在這裡一樣餵「看不到」，介面才會在 1 秒後停止重畫（session 回來、第一格看得到時立刻恢復）
             if (m_Options.onShellVisibility && m_ShellSwapchain != XR_NULL_HANDLE && m_ShellActive.load(std::memory_order_acquire)) {
@@ -3469,9 +3496,7 @@ void XrContext::frameThreadMain()
         if (m_XrApiStuck.load(std::memory_order_acquire) || !epochLive()) {
             break;  // §VRDUAL-11A：看門狗已結束串流，或這條執行緒已經被新的 bringUp 取代
         }
-#ifdef HAVE_XR_VIDEO
         const uint64_t wakeNs = tw0 + m_DiagWaitNs;  // §VR-LDIAG：xrWaitFrame 返回的時刻
-#endif
         if (wr == XR_ERROR_SESSION_LOST || wr == XR_ERROR_INSTANCE_LOST) {
             // X5：runtime 已失效（例如 SteamVR 崩潰）——與 LOSS_PENDING 同樣處理
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-XR] xrWaitFrame: %s - treating as session loss",
@@ -3487,6 +3512,14 @@ void XrContext::frameThreadMain()
             // M4a 收尾：影像 render thread 的 GPU 等待逾時——runtime 多半已死或卡住，同 session loss 處理
             m_Lost.store(true);
             break;
+        }
+        // §XR-OFF-TIME：這一格畫不畫（shouldRender）是降速前的最後訊號；true 只恢復 active，
+        // 保留 presence／state 已記下的較早離開時刻
+        if (fs.shouldRender) {
+            m_OffTracker.noteRendering(wakeNs);
+        }
+        else {
+            m_OffTracker.noteShouldRenderFalse(wakeNs);
         }
 #ifdef HAVE_XR_VIDEO
         if (m_Video != nullptr) {
@@ -3510,6 +3543,13 @@ void XrContext::frameThreadMain()
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "[VIPLE-XR-IDLE] shouldRender=false for 1 s (state=%d) - video path drawing one frame per 200 ms",
                             m_State.load());
+                // §XR-OFF-TIME：從使用者離開／session 狀態離開（或第一個 shouldRender=false）到真正降速的毫秒數，每場一行
+                xroff::Result offResult;
+                if (m_OffTracker.noteSlowdown(wakeNs, &offResult)) {
+                    char line[160];
+                    xroff::formatLine(offResult, sessionStateName(m_State.load()), line, sizeof(line));
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", line);
+                }
             }
         }
 #endif

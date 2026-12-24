@@ -70,6 +70,7 @@
 #include "xrmodes.h"       // §VR-MODES：自動場次在模式表上移動（header-only，不依賴 OpenXR）
 #include "xrsynthguard.h"  // §VR-MODES：沒有補幀可顯示的格分原因（BareBy；header-only，只用標準函式庫）
 #include "xrratehz.h"      // §VR-RATE-HZ：自動降頭盔面板的更新率（header-only，不依賴 OpenXR）
+#include "xroff.h"        // §XR-OFF-TIME：拿下頭盔到停止全速送畫面的毫秒追蹤（header-only，不依賴 OpenXR）
 #include "xrstatuslogic.h"  // §VR-HUD：「串流狀態」面板的版面與每秒快照（header-only，不依賴 OpenXR）
 #include "xrvrcontrollers.h"
 
@@ -1180,6 +1181,8 @@ private:
     // §VR-LATCH A/B：把 pcvrAbActive() 推給別的執行緒的唯一出口（見 .cpp）
     void pcvrApplyAb();
 
+    // §XR-OFF-TIME：拿下頭盔（presence／state）到影像路徑降速或停止送畫面的毫秒數；每場只記第一次。frame thread 存取
+    xroff::Tracker m_OffTracker;
     // §VR-LDIAG（2026-10-08）：逐張的發布／latch 量測，只附加、不影響呈現。全部只在 frame thread 存取。
     struct LatchDiag {
         uint64_t drainedSeq = 0;           // 已經從 XrVideo 抄過的最後一筆發布紀錄

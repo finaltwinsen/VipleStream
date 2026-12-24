@@ -5302,3 +5302,20 @@ client（Qt `SDL_Log`／Android logcat）：
 - `ceiling`＝碼率天花板，0＝沒有。`bitrate` 貼著它慢慢往上是正常的；每次 `tail lost at` 會把它往下拉。
   開著時 `[VIPLE-ABR] Bitrate:` 應該變少；仍然每幾秒一降一升＝掉的不是尾段，或沒有 RTT 樣本（那時照舊的規則降碼）。
 - `off` 之後五分鐘內又 `on`，那一次至少撐兩倍久（最多 960 秒）。
+#### 頭盔離開到停止全速送畫面（client，2.1.201 起；§XR-OFF-TIME）
+
+```
+[VIPLE-XR-OFF] headset off to slowdown in <N> ms (from <state|presence|shouldRender>, state=<XR 狀態>)
+[VIPLE-XR-OFF] headset off to stopped in <N> ms (from <state|presence|shouldRender>, state=<XR 狀態>)
+```
+
+- 只在頭盔（OpenXR；Quest 與 Steam Frame／PCVR）量，每場最多一行：第一次從有在畫（session 在
+  VISIBLE／FOCUSED 或 `shouldRender=true`）走到頭盔離開，再到 `[VIPLE-XR-IDLE]` 的降速
+  （`slowdown`，影像路徑改成每 200 ms 一張）或 session 直接停止送畫面（`stopped`，
+  `m_SessionBegun=false` 的 10 ms 迴圈）。`N` 是事件到降速／停止的毫秒數，就是「拿下頭盔後還全速多久」。
+- `from presence` 來自 `[VIPLE-QUEST-P3] headset taken off`（XR_EXT_user_presence）；
+  `from state` 是 session 狀態從 VISIBLE／FOCUSED 轉到 IDLE／SYNCHRONIZED；兩者都沒有時用第一個
+  `shouldRender=false`（`from shouldRender`）。`shouldRender` 短暫閃一下 true 不會蓋掉較早的 presence／state 起點，
+  戴上頭盔或狀態回來才取消。既有 `[VIPLE-QUEST-P3] headset …` 只記事件、`[VIPLE-XR-IDLE]` 只記降速切換，
+  兩行相距只有秒級且沒有毫秒差，這一行才是實際延遲。
+- 正常結束串流（STOPPING／使用者在 PC 上按離開）不當成頭盔離開；整場沒有拿下頭盔就沒有這一行。
