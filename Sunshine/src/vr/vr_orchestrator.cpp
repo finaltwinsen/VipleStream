@@ -1384,8 +1384,25 @@ namespace vr::orchestrator {
       previous_run_outcome_e outcome = previous_run_outcome_e::ready;
     };
 
+    enum class steam_client_state_e : uint8_t {
+      running,
+      not_running,
+      unknown,
+    };
+
+    /// §VR-RELAUNCH-DIAG：Steam 用戶端在不在跑。Windows 用現有的 platform::steam_running()；
+    /// 其他平台的 vr_stub 恆回 false，分不出「沒在跑」與「查不到」，不在每次開場新增行程列舉，照舊等待。
+    steam_client_state_e steam_client_state() {
+#ifdef _WIN32
+      return platform::steam_running() ? steam_client_state_e::running : steam_client_state_e::not_running;
+#else
+      return steam_client_state_e::unknown;
+#endif
+    }
+
     /// §VR-RELAUNCH-DIAG：送出啟動之前看 content_log 是否還標著這款上一場 App Running。
     /// 只有看得到這個旗標、而且現在沒有遊戲行程時才等（最多 k_previous_exit_wait_ms；使用者停止立刻回報）。
+    /// Steam 根本沒在執行時這個旗標一定是舊的，不要等；查不到答案時照舊等。
     /// 沒看到旗標或已有行程時立刻回 ready，行為跟以前一樣直接送出。
     previous_run_gate_t wait_for_previous_steam_run(const std::filesystem::path &content_log, uint32_t appid, bool game_process_running) {
       previous_run_gate_t r;
@@ -1396,6 +1413,11 @@ namespace vr::orchestrator {
       tracker.seed(content_log);
       r.was_running = tracker.app_running();
       if (!r.was_running) {
+        return r;
+      }
+      if (steam_client_state() == steam_client_state_e::not_running) {
+        BOOST_LOG(info) << "[VIPLE-VR-RELAUNCH] appid=" << appid
+                        << ": Steam is not running - ignoring stale App Running in Steam content_log";
         return r;
       }
       if (game_process_running) {
