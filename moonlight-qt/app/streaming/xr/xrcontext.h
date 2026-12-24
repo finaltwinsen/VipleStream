@@ -1205,6 +1205,7 @@ private:
         uint32_t lastMtpUs = 0;
         uint32_t repRun = 0;
         bool lastAgePushed = false;      // 上一次 pcvrTimingOnLatch 有沒有記一筆年齡
+        bool lastSegPushed = false;      // 上一次 pcvrTimingOnLatch 有沒有記一筆五段拆解（§VR-MTP-SPLIT）
         // §VR-REPAIR-RTT 的量測：目前這張影像已經連續重複了幾格（不看 lastMtpUs，沒量到 MTP 的影像也算）；10 s 視窗裡
         // 已經結束的那幾段的最大值、長度達到 3 格與 5 格的段數。一段在下一張新影像出現時才結算
         uint32_t repStreak = 0;
@@ -1219,17 +1220,22 @@ private:
         std::vector<uint32_t> render1s;
         std::vector<uint32_t> mtp1sUs;
         std::vector<uint32_t> mtp10sUs;
+        // §VR-MTP-SPLIT（量測；[VIPLE-VR-MTP10] 行尾）：同一張新影像的五段延遲（µs），視窗和 mtp10sUs 相同
+        std::vector<uint32_t> segS2dUs, segD2rUs, segR2gUs, segG2lUs, segL2pUs;
+        // §VR-MTP-SPLIT：同一個視窗裡 XrVideo::current() 挑到最新（lag0）或較舊（lag1，含緩衝更深）的張數差
+        uint32_t bufLag1Seen = 0, bufLag0Seen = 0;
     } m_PcvrTiming;
     // fbSeq／fbDrawnUs（§VR-BUFFER）：LATCH slack 照這一張算（開緩衝時＝最新發布的，不是顯示的那張）；0＝同 seq／lastDrawnUs
     // fbHostFrame（§VR-LATCH-ONTIME）：那一張的 host 幀號，0＝拿不到
     void pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta,
                            uint32_t echoSampleId, uint64_t latchNs, uint32_t periodUs,
                            uint64_t fbSeq = 0, uint64_t fbDrawnUs = 0, bool feedRate = true, uint32_t hostGapCum = 0,
-                           uint32_t fbHostFrame = 0);
+                           uint32_t fbHostFrame = 0, uint64_t decodedUs = 0);
     // §VR-LATCH-RELATCH：這一格改送另一張影像（參數是新的那一張）——把 pcvrTimingOnLatch 對原本那張記的帳改過來
     void pcvrTimingRelatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta, uint32_t echoSampleId,
                            const float renderRot[4], const float renderPos[3], uint64_t nowNs, uint32_t periodUs,
-                           uint64_t fbSeq = 0, uint64_t fbDrawnUs = 0, uint32_t hostGapCum = 0, uint32_t fbHostFrame = 0);
+                           uint64_t fbSeq = 0, uint64_t fbDrawnUs = 0, uint32_t hostGapCum = 0, uint32_t fbHostFrame = 0,
+                           uint64_t decodedUs = 0);
     void pcvrTimingTick(uint64_t nowNs, uint64_t periodNs);
     // §VR-LATCH A/B：同場切換只有一個主人——換邊只發生在 pcvrTimingTick 的 10 s 區塊。受它控制的開關這一刻開不開：
     // 沒開切換（pcvrLatchAbSec＝0）恆為開，否則看現在是哪一邊。只在 frame thread 呼叫

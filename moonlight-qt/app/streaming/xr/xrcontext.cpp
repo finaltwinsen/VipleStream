@@ -7,6 +7,7 @@
 #include "backend/sfenv.h"  // §XR-HMD-WAIT：isSteamFrame()
 #include "xrdesktopscreen.h"
 #include "xrphase.h"  // §VR-XRLOOP：相位換算、延遲鏈（header-only）
+#include "xrmtpsplit.h"  // §VR-MTP-SPLIT：MTP 的五段拆解（header-only）
 #include "xrposeguard.h"  // §REVIEW-1213 H26：頭部姿態有效性（header-only）
 #include "xrkbdrag.h"  // §XR-KBD-DRAG：VR 介面與桌面串流的鍵盤用白條拖動（header-only）
 #include "xrdevknobs.h"  // §VR-FOVEA-REPROJ：圖層的做法（header-only，不依賴 OpenXR）
@@ -1010,6 +1011,10 @@ bool XrContext::bringUp(int timeoutMs, QString* error)
         m_PcvrTiming.render1s.reserve(256);
         m_PcvrTiming.mtp1sUs.reserve(256);
         m_PcvrTiming.mtp10sUs.reserve(2048);
+        for (std::vector<uint32_t>* v : {&m_PcvrTiming.segS2dUs, &m_PcvrTiming.segD2rUs, &m_PcvrTiming.segR2gUs,
+                                         &m_PcvrTiming.segG2lUs, &m_PcvrTiming.segL2pUs}) {
+            v->reserve(2048);
+        }
         m_LatchDiag.render1s.reserve(256);
         m_LatchDiag.pubLag.reserve(2048);
         m_LatchDiag.wake2latch.reserve(2048);
@@ -4214,7 +4219,8 @@ void XrContext::frameThreadMain()
                     m_RateSynthShown = vcur.synthShown;  // §VR-MODES：pcvrRateSlot 要知道這一格有沒有補幀可顯示
                     m_RateNoSynthWhy = vcur.noSynthWhy;
                     pcvrTimingOnLatch(vcur.seq, vcur.lastDrawnUs, vcur.renderUs, vcur.hasMeta,
-                                      vcur.meta.echoSampleId, cpuT0, periodUs, vcur.fbSeq, vcur.fbDrawnUs, true, vcur.hostGapCum, vcur.fbHostFrame);
+                                      vcur.meta.echoSampleId, cpuT0, periodUs, vcur.fbSeq, vcur.fbDrawnUs, true, vcur.hostGapCum,
+                                      vcur.fbHostFrame, vcur.decodedUs);
                     pcvrPoseErr(vcur.meta.renderRot, vcur.meta.renderPos, vcur.seq != m_PoseErrLastSeq);
                     m_PoseErrLastSeq = vcur.seq;
 #ifdef Q_OS_ANDROID
@@ -5629,7 +5635,7 @@ void XrContext::frameThreadMain()
                             v2.fbDrawnUs = v2.lastDrawnUs;
                             pcvrTimingRelatch(v2.seq, v2.lastDrawnUs, v2.renderUs, v2.hasMeta, v2.meta.echoSampleId,
                                               v2.meta.renderRot, v2.meta.renderPos, steadyNowNs(), periodUs, v2.fbSeq, v2.fbDrawnUs,
-                                              v2.hostGapCum, v2.hostFrame);
+                                              v2.hostGapCum, v2.hostFrame, v2.decodedUs);
                             vcur = v2;
                             videoGen = v2.generation;
                             fixed = true;
@@ -5664,7 +5670,7 @@ void XrContext::frameThreadMain()
                         }
                         pcvrTimingRelatch(v2.seq, v2.lastDrawnUs, v2.renderUs, v2.hasMeta, v2.meta.echoSampleId,
                                           v2.meta.renderRot, v2.meta.renderPos, steadyNowNs(), periodUs, v2.fbSeq, v2.fbDrawnUs,
-                                          v2.hostGapCum, v2.hostFrame);
+                                          v2.hostGapCum, v2.hostFrame, v2.decodedUs);
                         vcur = v2;
                         videoGen = v2.generation;
                         fixed = true;
@@ -6732,10 +6738,12 @@ void XrContext::pcvrRateHzSlot(uint64_t nowUs, uint32_t periodUs)
 // 真的那一張＋一個週期（它的內容來自那一張，外插補回來的部分不算）。所以拿 age 比補幀開／關會低估補幀。
 void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta,
                                   uint32_t echoSampleId, uint64_t latchNs, uint32_t periodUs,
-                                  uint64_t fbSeq, uint64_t fbDrawnUs, bool feedRate, uint32_t hostGapCum, uint32_t fbHostFrame)
+                                  uint64_t fbSeq, uint64_t fbDrawnUs, bool feedRate, uint32_t hostGapCum,
+                                  uint32_t fbHostFrame, uint64_t decodedUs)
 {
     auto& t = m_PcvrTiming;
     t.lastAgePushed = false;
+    t.lastSegPushed = false;
     t.windowRolled = false;
     if (seq == 0) {
         return;
@@ -6821,6 +6829,21 @@ void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
                 t.lastMtpUs = static_cast<uint32_t>(mtpUs);
                 m_LatchDiag.age10s.push_back(t.lastMtpUs);
                 t.lastAgePushed = true;
+                // §VR-MTP-SPLIT：同一張影像的 MTP 拆成五段（和 mtp10sUs 同一個樣本集合）。decodedUs 是解碼完成時刻；
+                // render thread 開始時刻＝GPU 做完 − renderUs。只記錄，不影響呈現
+                if (decodedUs != 0 && renderUs <= lastDrawnUs) {
+                    const xrmtpsplit::Stages st = xrmtpsplit::decompose(
+                        sampleNs, decodedUs * 1000ull, (lastDrawnUs - renderUs) * 1000ull, lastDrawnUs * 1000ull, latchNs,
+                        t.predictedDisplayClientNs);
+                    if (st.valid) {
+                        t.segS2dUs.push_back(st.s2dUs);
+                        t.segD2rUs.push_back(st.d2rUs);
+                        t.segR2gUs.push_back(st.r2gUs);
+                        t.segG2lUs.push_back(st.g2lUs);
+                        t.segL2pUs.push_back(st.l2pUs);
+                        t.lastSegPushed = true;
+                    }
+                }
             }
         }
         else {
@@ -6835,7 +6858,7 @@ void XrContext::pcvrTimingOnLatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
 // 統計與 pcvrPoseErr 的樣本不拿掉，10 Hz 的 LATCH 在這之前若剛好輪到送出，帶的也是原本那一張（每 10 s 不到兩次）。
 void XrContext::pcvrTimingRelatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t renderUs, bool hasMeta, uint32_t echoSampleId,
                                   const float renderRot[4], const float renderPos[3], uint64_t nowNs, uint32_t periodUs,
-                                  uint64_t fbSeq, uint64_t fbDrawnUs, uint32_t hostGapCum, uint32_t fbHostFrame)
+                                  uint64_t fbSeq, uint64_t fbDrawnUs, uint32_t hostGapCum, uint32_t fbHostFrame, uint64_t decodedUs)
 {
     auto& t = m_PcvrTiming;
     // pcvrTimingTick 排在 pcvrTimingOnLatch 與這裡之間：10 s 視窗若剛好在這一格印出並歸零，原本那一筆已經印在上一個
@@ -6870,9 +6893,18 @@ void XrContext::pcvrTimingRelatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
     if (t.lastAgePushed && !m_LatchDiag.age10s.empty()) {
         m_LatchDiag.age10s.pop_back();  // §VR-LDIAG：這一格的內容年齡改記新的那一張
     }
+    if (t.lastSegPushed) {
+        // §VR-MTP-SPLIT：原本那張的五段樣本一起拿掉，改記下面新的一張
+        for (std::vector<uint32_t>* v : {&t.segS2dUs, &t.segD2rUs, &t.segR2gUs, &t.segG2lUs, &t.segL2pUs}) {
+            if (!v->empty()) {
+                v->pop_back();
+            }
+        }
+    }
     // 序號剛好是上一張 +1：算成新影像，不會再加 skip
     // §REVIEW-1119：fbSeq／fbDrawnUs 也要帶新的那一張的；少了它們，開緩衝時 lastFbSeq 會被改回顯示的那一張，下一格的 LATCH slack 就量錯
-    pcvrTimingOnLatch(seq, lastDrawnUs, renderUs, hasMeta, echoSampleId, nowNs, periodUs, fbSeq, fbDrawnUs, feedRate, hostGapCum, fbHostFrame);
+    pcvrTimingOnLatch(seq, lastDrawnUs, renderUs, hasMeta, echoSampleId, nowNs, periodUs, fbSeq, fbDrawnUs, feedRate, hostGapCum,
+                      fbHostFrame, decodedUs);
     if (rolled && t.new10s > 0) {
         t.new10s--;
     }
@@ -7135,11 +7167,47 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
         if (m_Video != nullptr) {
             m_Video->hostFrameNoStats(&rateFnPairs, &rateFnBreaks);
         }
+        // §VR-MTP-SPLIT：這一格的緩衝挑選（lag1＝顯示的不是最新那一張）與五段 MTP 中位數，和上面的 MTP10 同一個
+        // 樣本視窗。緩衝的累計值由 XrVideo 保存（含補幀暫停時不動），這裡取兩次差；buffer 關著時兩欄都是 0
+        uint32_t bufLag1Win = 0, bufLag0Win = 0;
+        if (m_Video != nullptr) {
+            uint32_t lag1Tot = 0, lag0Tot = 0;
+            if (m_Video->bufferTotals(&lag1Tot, &lag0Tot)) {
+                bufLag1Win = lag1Tot >= t.bufLag1Seen ? lag1Tot - t.bufLag1Seen : 0u;
+                bufLag0Win = lag0Tot >= t.bufLag0Seen ? lag0Tot - t.bufLag0Seen : 0u;
+                t.bufLag1Seen = lag1Tot;
+                t.bufLag0Seen = lag0Tot;
+            }
+        }
+        uint32_t segS2d = 0, segD2r = 0, segR2g = 0, segG2l = 0, segL2p = 0;
+        {
+            xrphase::RankScan rank;
+            auto med = [&rank](const std::vector<uint32_t>& v) {
+                if (v.empty()) {
+                    return 0u;
+                }
+                rank.scan(v);
+                return static_cast<uint32_t>(rank.at(0.50));
+            };
+            segS2d = med(t.segS2dUs);
+            segD2r = med(t.segD2rUs);
+            segR2g = med(t.segR2gUs);
+            segG2l = med(t.segG2lUs);
+            segL2p = med(t.segL2pUs);
+        }
+        const QString segTail = QStringLiteral(" | seg p50 s2d/d2r/r2g/g2l/l2p=%1/%2/%3/%4/%5 ms | buf lag1=%6 lag0=%7")
+                                    .arg(segS2d / 1000.0, 0, 'f', 2)
+                                    .arg(segD2r / 1000.0, 0, 'f', 2)
+                                    .arg(segR2g / 1000.0, 0, 'f', 2)
+                                    .arg(segG2l / 1000.0, 0, 'f', 2)
+                                    .arg(segL2p / 1000.0, 0, 'f', 2)
+                                    .arg(bufLag1Win)
+                                    .arg(bufLag0Win);
         // 2026-10-05：尾端加 frames new／repeat／skip（前段欄位順序不變）
         m_AsyncLog.postf(
                          "[VIPLE-VR-MTP10] n=%zu p50=%.1f p95=%.1f p99=%.1f ms noSample=%u | latch sent=%u (%.1f/s) lastSlack=%d us | timing sent=%u%s"
                          " | frames new=%u repeat=%u skip=%u mismatch=%u%s%s%s%s"
-                         " | repRun max=%u ge3=%u ge5=%u latchSkip=%u rr=%s%s",
+                         " | repRun max=%u ge3=%u ge5=%u latchSkip=%u rr=%s%s%s",
                          n, pctOf(t.mtp10sUs, 0.50) / 1000.0, pctOf(t.mtp10sUs, 0.95) / 1000.0,
                          pctOf(t.mtp10sUs, 0.99) / 1000.0, t.mtpNoSample, t.latchSent,
                          secs > 0 ? t.latchSent / secs : 0.0, t.lastSlackUs, t.timingSent,
@@ -7213,7 +7281,8 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
                                                   // §RATE-UP-WHY-1214（行尾新增）：半速時最近一個視窗為什麼還沒試升（全速是 -）
                                                   + QString(" upBlock=%1").arg(QLatin1String(xrrate::AutoRate::upBlockName(m_RateAuto.lastUpBlock())))
                                                   + QString(" upDwell=%1").arg(static_cast<quint64>(m_RateAuto.upDwellUs() / 1000000ull)))
-                             : "");
+                             : "",
+                         qUtf8Printable(segTail));
         t.repRunMax10s = t.repRunGe3 = t.repRunGe5 = 0;
         t.latchSkip10s = 0;
         t.rrSeen10s = 0;
@@ -7221,6 +7290,11 @@ void XrContext::pcvrTimingTick(uint64_t nowNs, uint64_t periodNs)
         t.trkPrevSum = 0.0;
         t.trkLateN = 0;
         t.mtp10sUs.clear();
+        t.segS2dUs.clear();
+        t.segD2rUs.clear();
+        t.segR2gUs.clear();
+        t.segG2lUs.clear();
+        t.segL2pUs.clear();
         t.mtpNoSample = 0;
         t.latchSent = 0;
         t.timingSent = 0;

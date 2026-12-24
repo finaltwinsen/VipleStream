@@ -210,9 +210,11 @@ void VrRenderMetaRing::publish(int64_t pts, const VIPLE_VR_FRAME_META& meta)
     e.pts = pts;
     e.used = true;
     e.meta = meta;
+    // §VR-MTP-SPLIT：解碼執行緒在這一幀解完、交出 meta 的那一刻登記（同時鐘同 XrVideo::nowUs 的 steady_clock）
+    e.decodeNs = VrTrackingSender::nowNs();
 }
 
-bool VrRenderMetaRing::lookup(int64_t pts, VIPLE_VR_FRAME_META* meta)
+bool VrRenderMetaRing::lookup(int64_t pts, VIPLE_VR_FRAME_META* meta, uint64_t* decodeNs)
 {
     std::lock_guard<std::mutex> lock(s_Lock);
     // §REVIEW-1119：從最新一格往回找。同一個 pts 被登記兩次時拿到的是比較新的那一筆。
@@ -220,6 +222,9 @@ bool VrRenderMetaRing::lookup(int64_t pts, VIPLE_VR_FRAME_META* meta)
         const Entry& e = s_Entries[(s_Write - i) % kSize];
         if (e.used && e.pts == pts) {
             *meta = e.meta;
+            if (decodeNs != nullptr) {
+                *decodeNs = e.decodeNs;
+            }
             return true;
         }
     }

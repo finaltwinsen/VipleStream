@@ -2858,7 +2858,8 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
     // 無 meta → XR thread 當成 no-video 閃一幀 loading（R4 實測每 10 s 約 2 次）。
     bool hasMeta = false;
     VIPLE_VR_FRAME_META meta = {};
-    if (frame->pts != AV_NOPTS_VALUE && VrRenderMetaRing::lookup(frame->pts, &meta)) {
+    uint64_t decodeNs = 0;  // §VR-MTP-SPLIT：解碼完成時刻（ns steady；只用來拆 MTP）
+    if (frame->pts != AV_NOPTS_VALUE && VrRenderMetaRing::lookup(frame->pts, &meta, &decodeNs)) {
         hasMeta = meta.present != 0;
     }
     // §VR-POSE-FB（2026-12-15）：server 對不到算圖姿態的那一張（POSE_FALLBACK，姿態是原點）不要放到原點去投影——
@@ -3317,6 +3318,7 @@ bool XrVideo::renderNewFrame(AVFrame* frame, uint32_t mboxUs, bool immersive)
         m_Published.meta = meta;
         m_HavePublished = true;
         m_Published.publishedUs = tPub;
+        m_Published.decodedUs = decodeNs / 1000ull;  // §VR-MTP-SPLIT
         m_Published.hostFrame = haveMvFrameIndex ? mvFrameIndex : 0u;  // §VR-LATCH-ONTIME
         m_Published.hostGapCum = m_HostCadence.cumulative();  // §VR-RATE-CAUSE-HOST
         m_Published.slot = m_CurSlot;  // §VR-BUFFER

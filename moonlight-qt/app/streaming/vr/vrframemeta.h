@@ -27,8 +27,9 @@ class VrRenderMetaRing {
 public:
     static void reset();
     static void publish(int64_t pts, const VIPLE_VR_FRAME_META& meta);
-    // 查不到（太舊被覆蓋，或從沒登記）回 false
-    static bool lookup(int64_t pts, VIPLE_VR_FRAME_META* meta);
+    // 查不到（太舊被覆蓋，或從沒登記）回 false。decodeNs 選填：publish 當下的 steady 時鐘（§VR-MTP-SPLIT 的
+    // 解碼完成時刻；只拿來拆 MTP，不影響呈現）
+    static bool lookup(int64_t pts, VIPLE_VR_FRAME_META* meta, uint64_t* decodeNs = nullptr);
 
 private:
     // §REVIEW-1119：原本用 pts 雜湊直接定址（512 格、沒有碰撞處理），解碼超前繪製一兩張時，後面的影格有約
@@ -39,6 +40,7 @@ private:
         int64_t pts;
         bool used;
         VIPLE_VR_FRAME_META meta;
+        uint64_t decodeNs;
     };
     static std::mutex s_Lock;
     static Entry s_Entries[kSize];

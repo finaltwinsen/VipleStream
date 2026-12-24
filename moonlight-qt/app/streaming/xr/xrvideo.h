@@ -159,6 +159,8 @@ public:
         uint64_t releaseNo = 0;
         // §VR-LATCH-WAIT：這張影像發布的時刻（steady 時鐘，µs；和 PubRec::pubUs 是同一個值）
         uint64_t publishedUs = 0;
+        // §VR-MTP-SPLIT：這張影像解碼完成的時刻（steady µs；0＝沒有登記）。只用來拆 MTP，不影響呈現
+        uint64_t decodedUs = 0;
         // §VR-RATE-CAUSE-HOST：到這張影像為止，host 累計少出了幾個顯示格（xrrate::HostCadence；32 bit 會繞回，只拿來相減）。
         // frame thread 用「這一張 − 上一張顯示的」當這一段重複裡 host 的份量
         uint32_t hostGapCum = 0;
