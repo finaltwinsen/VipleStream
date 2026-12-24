@@ -273,7 +273,14 @@ namespace gw {
       if (type == "answer") {
         if (rtc.state == rtc_state_e::connecting) {
           if (rtc.peer->answer(text(m, "sdp"))) {
-            rtc.answered_at = rtc.answered_at.value_or(now_ms());
+            if (!rtc.answered_at) {
+              // 舊頁面的 answer 沒有這個欄位，照舊走 DataChannel；新的頁面只在真的掛上影像 transform 才說
+              rtc.motion.on_answer(running.req.motion, flag(m, "motionRtp"));
+              if (rtc.motion.in_video(running.req.motion)) {
+                log::print(log::info, "[rtc] motion travels with the video");
+              }
+              rtc.answered_at = now_ms();
+            }
           } else {
             rtc.gave_up = true;  // 瀏覽器不收這個編碼：再試一次也一樣
             rtc_drop(now_ms(), "answer rejected", false);
@@ -729,18 +736,22 @@ namespace gw {
         }
         pass = verdict.send;
       }
-      // 瀏覽器只給解好的畫面，附在位元流裡的向量它看不到：拆下來另外送，用 RTP 時間對回那一張
-      const auto tail = running.req.motion ? motion_offset(codec, bits) : bits.size();
+      // 瀏覽器只給解好的畫面，附在位元流裡的向量它看不到：拆下來另外送，用 RTP 時間對回那一張。
+      // 新的瀏覽器在 answer 說轉換器讀得到（motion.in_video），就整段位元流跟著 RTP 走，不再另外送向量。
+      const bool in_video = rtc.motion.in_video(running.req.motion);
+      const auto payload = rtp_video_payload(codec, bits, running.req.motion, in_video);
       bytes_t m;
-      if (pass && tail < bits.size()) {
+      if (pass && running.req.motion && !in_video && payload.size() < bits.size()) {
         m.resize(motion_header_size);
         m[0] = 3;
         put_u32(m.data() + 4, f.number);
         put_u32(m.data() + 8, rtc_peer_t::rtp_time(f.pts_us));
-        m.insert(m.end(), bits.begin() + static_cast<std::ptrdiff_t>(tail), bits.end());
+        m.insert(m.end(), bits.begin() + static_cast<std::ptrdiff_t>(payload.size()), bits.end());
         rtc.peer->send_motion(m);
       }
-      if (const auto seq = pass ? rtc.peer->send_video(bits.first(tail), f.pts_us) : std::nullopt) {
+      // payload 是實際送上 RTP 的位元流（含向量時就是完整大小）；pacer、clock、gate 與 sent_bytes 都算進向量，
+      // 不可以把向量當成免費的資料，不然實際碼率會超出上限。
+      if (const auto seq = pass ? rtc.peer->send_video(payload, f.pts_us) : std::nullopt) {
         if (!m.empty()) {
           // 這條通道不重送，掉了那一張就補不出來。多送一份，隔著影像送，連續掉幾個封包時才不會兩份一起掉
           rtc.peer->send_motion(m);
@@ -1056,6 +1067,7 @@ namespace gw {
     rtc.peer.reset();
     ++rtc.generation;
     rtc.state = rtc_state_e::off;
+    rtc.motion.reset();
     rtc.key_seq.reset();
     rtc.key_received = false;
     rtc.clock.reset();

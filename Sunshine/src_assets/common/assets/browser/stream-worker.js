@@ -1,7 +1,7 @@
 // 串流用的 worker：WebSocket、影像、聲音都在這裡，主執行緒只管介面與輸入。
 
 import { Link } from './link.js';
-import { VideoPipe } from './video.js';
+import { VideoPipe, passVideoWithMotion, encodedRtpTime } from './video.js';
 import { AudioPipe } from './audio-pipe.js';
 import { Unread } from './playout.js';
 
@@ -107,8 +107,28 @@ function openLink(url) {
   link.start();
 }
 
-// WebRTC 的聲音走 RTP 時，封包從這裡進來。讀走就好，不寫回去：不需要瀏覽器自己解碼與播放
+// RTCRtpScriptTransform：聲音走 RTP 時把封包拿走；影像走 RTP 時先原樣往下送，再讀尾端的動態向量。
+// 兩種用 options.k 分辨；沒有 options 的舊頁面只有聲音會用到。
+let motionBad = false;
 self.onrtctransform = async (e) => {
+  if (e.transformer.options?.k === 'motion') {
+    const prepare = (frame) => {
+      if (!video.blender || !video.config) return null;
+      const rtp = encodedRtpTime(frame);
+      if (rtp === undefined) return null;
+      // writer.write 之後 frame.data 會被轉走，先留一份原樣的位元流，畫面送出去後再解析尾端的向量
+      return { rtp, data: frame.data.slice(0) };
+    };
+    await passVideoWithMotion(e.transformer, prepare, (_frame, ready) => {
+      if (!ready) return;
+      video.rtpMotion(new Uint8Array(ready.data), ready.rtp);
+    }, (err) => {
+      if (!motionBad) note(`motion transform skipped a frame: ${(err && (err.message || err.name)) || ''}`);
+      motionBad = true;
+    });
+    return;
+  }
+  // WebRTC 的聲音走 RTP 時，封包從這裡進來。讀走就好，不寫回去：不需要瀏覽器自己解碼與播放
   const reader = e.transformer.readable.getReader();
   let told = false;
   let bad = false;
@@ -198,7 +218,7 @@ setInterval(() => {
     const secs = (now - past.at) / 1000;
     if (link?.open && video.config && !hidden) {
       // 閘道只留前 400 個字（util.cpp 的 clean_note）
-      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps decoded=${((c.decoded - past.decoded + unread.count) / secs).toFixed(1)} missed=${unread.count}${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} target=${Math.round(video.play.target)} late=${Math.round(video.play.late)} hz=${Math.round(1000 / video.refresh)} via=${video.source}`
+      note(`shown=${((c.drawn - past.drawn) / secs).toFixed(1)}fps decoded=${((c.decoded - past.decoded + unread.count) / secs).toFixed(1)} missed=${unread.count}${video.blender ? ` blended=${c.blended - past.blended} still=${c.still - past.still} unsure=${c.unsure - past.unsure} lost=${c.lost - past.lost} gap=${c.gap - past.gap}` : ''} empty=${c.empty - past.empty} dropped=${c.dropped - past.dropped} target=${Math.round(video.play.target)} late=${Math.round(video.play.late)} hz=${Math.round(1000 / video.refresh)} via=${video.source} mv=${video.motionVia}`
         + ` loss=${net.lost > 0 ? Math.round((net.lost * 1000) / (net.got + net.lost)) : 0} jb=${net.emitted ? Math.round(net.waited / net.emitted) : 0} rtt=${Math.round((video.source === 'rtc' && rtc?.rtt) || link.rtt)} decode=${(video.source === 'ws' ? video.decodeMs : rtc?.decodeMs || 0).toFixed(1)} size=${Math.floor(video.size / 65536)}x${video.size % 65536}`
         + ` audio=${Math.round(audio.info.level)} atarget=${Math.round(audio.info.target)} underruns=${audio.info.underruns} alost=${audio.info.lost}`);
     }

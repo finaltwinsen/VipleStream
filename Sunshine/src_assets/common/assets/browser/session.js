@@ -59,6 +59,8 @@ export class Session {
     this.viaDirect = false; // 可靠的輸入目前走 DataChannel
     this.directAt = -1e9;
     this.noRtpTime = false; // 這個瀏覽器的 WebRTC 畫面不帶 RTP 時間
+    this.noMotionRtp = false; // 上次影像 transform 沒帶出向量：這次讓閘道退回 DataChannel
+    this.rtpMotion = false; // 這次的 WebRTC 影像 receiver 有掛向量 transform
     this.worker = null;
     this.rtcReady = settings.transport === 'rtc';
     this.early = []; // 第一張畫面出來前收到的 offer 與 ice
@@ -90,6 +92,7 @@ export class Session {
       onInput: () => this.#direct(),
       onAudio: (b) => this.worker?.postMessage({ k: 'audio', b }, [b]),
       onSound: (receiver) => this.#sound(receiver),
+      onMotion: (receiver) => this.#motion(receiver),
       onStats: (s) => {
         this.info.rtc = s;
         this.worker?.postMessage({ k: 'rtc', s });
@@ -112,6 +115,23 @@ export class Session {
       receiver.transform = new RTCRtpScriptTransform(this.worker, { k: 'sound' });
     } catch (e) {
       this.#note('sound transform failed ' + (e && e.name));
+    }
+  }
+
+  /**
+   * 影像的 receiver 掛上向量 transform；掛得上才在 answer 說自己讀得到，閘道就把向量留在位元流尾端跟 RTP 一起送。
+   * 沒有 RTCRtpScriptTransform、沒要補幀或掛不上時回 false：answer 不帶欄位，閘道照舊走 DataChannel。
+   */
+  #motion(receiver) {
+    this.rtpMotion = false;
+    if (!this.motion || this.noMotionRtp || typeof RTCRtpScriptTransform === 'undefined' || !this.worker) return false;
+    try {
+      receiver.transform = new RTCRtpScriptTransform(this.worker, { k: 'motion' });
+      this.rtpMotion = true;
+      return true;
+    } catch (e) {
+      this.#note('motion transform failed ' + (e && e.name));
+      return false;
     }
   }
 
@@ -264,6 +284,7 @@ export class Session {
     this.recovery = new DecodeRecovery();
     this.blendOff = '';
     this.canvasLost = false;
+    this.noMotionRtp = false;
     return this.restart();
   }
 
@@ -335,6 +356,13 @@ export class Session {
   /** 補幀補不出來：主機改送完整的張數。張數在開始串流時就決定，所以要重新連線 */
   #stopBlend(why) {
     if (!this.motion || this.blendOff) return;
+    if (why === 'data' && this.rtpMotion && !this.noMotionRtp) {
+      // 影像 transform 掛上了卻一直沒讀到向量：下一次不宣告，讓閘道退回 DataChannel 再試一次（還是要補幀）
+      this.noMotionRtp = true;
+      this.note('retry blend over DataChannel');
+      this.restart();
+      return;
+    }
     this.note('blend stopped ' + why);
     this.blendOff = why;
     this.on.blendOff(why);

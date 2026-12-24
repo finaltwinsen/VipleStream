@@ -37,6 +37,88 @@ const BLEND_MAX_MS = 15; // 30 張補成 60 時；張數更多時照比例收緊
 // 解碼器出錯時依序換：硬體 → 瀏覽器自選 → 軟體
 const ACCEL = ['prefer-hardware', 'no-preference', 'prefer-software'];
 
+/**
+ * 影像的 RTCRtpScriptTransform：每一張編碼好的畫面先原封不動往下送，再從尾端取出向量。
+ * Chrome 把畫面寫進 writable 之後會把 frame.data 轉走（detach），所以 prepare 在寫入前只留一份位元流，
+ * 真正的向量解析放在 onFrame，在影像已經 enqueue 之後才做。解析或回呼出錯只略過那一張的向量，畫面照送。
+ * @param {{readable: ReadableStream, writable: WritableStream}} transformer
+ * @param {((frame: object) => unknown) | null} prepare
+ * @param {(frame: object, ready: unknown) => void} onFrame
+ * @param {(e: unknown) => void} onError
+ */
+export async function passVideoWithMotion(transformer, prepare, onFrame, onError) {
+  let reader;
+  let writer;
+  try {
+    reader = transformer.readable.getReader();
+    writer = transformer.writable.getWriter();
+  } catch {
+    return; // 連線已經收掉
+  }
+  const fail = (e) => {
+    try {
+      onError?.(e);
+    } catch {
+      // 已經在關
+    }
+  };
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      let prepared = null;
+      if (prepare) {
+        try {
+          prepared = prepare(value);
+        } catch (e) {
+          fail(e);
+        }
+      }
+      let writing;
+      try {
+        writing = writer.write(value);
+      } catch {
+        break;
+      }
+      try {
+        onFrame(value, prepared);
+      } catch (e) {
+        fail(e);
+      }
+      try {
+        await writing;
+      } catch {
+        break;
+      }
+    }
+  } catch {
+    // 連線關掉了
+  } finally {
+    try {
+      await writer.close?.();
+    } catch {
+      // 已經結束
+    }
+    try {
+      await reader.cancel?.();
+    } catch {
+      // 已經結束
+    }
+  }
+}
+
+/** RTCRtpScriptTransform 收到的編碼畫面帶的 RTP 時間（90 kHz） */
+export function encodedRtpTime(frame) {
+  let meta = null;
+  try {
+    meta = frame?.getMetadata?.();
+  } catch {
+    // 瀏覽器不給就看 timestamp
+  }
+  const t = meta?.rtpTimestamp ?? meta?.timestamp ?? frame?.timestamp;
+  return Number.isFinite(t) ? t >>> 0 : undefined;
+}
+
 export class VideoPipe {
   /** @param {{requestKey: () => void, onFirst: (via: string) => void, onSize: (w: number, h: number) => void, onCanvasLost: () => void,
    *           onBlendOff: (why: 'gl' | 'slow' | 'data') => void, onNoRtpTime: () => void, onFatal: (codec: string) => void, onEvent: (e: string) => void}} cb */
@@ -75,6 +157,7 @@ export class VideoPipe {
     this.keyAskedAt = -1e9;
     this.lastFrameNo = -1;
     this.source = 'ws';
+    this.motionVia = 'ws'; // 向量現在走哪條：ws、rtp（影像 transform）或 dc（DataChannel）
     this.lastRtcAt = -1e9;
     this.sinceOut = 0;
     this.stuckSince = 0;
@@ -105,6 +188,7 @@ export class VideoPipe {
     this.lostTold = false;
     this.vectors = new VectorWatch();
     this.motions.clear();
+    this.motionVia = 'ws';
     this.used = null;
     this.trials = [];
     this.size = 0;
@@ -143,6 +227,7 @@ export class VideoPipe {
     this.lastFrameNo = -1;
     this.ack = null;
     this.source = 'ws';
+    this.motionVia = 'ws';
     this.needKey = true;
     this.first = false; // 要再通知一次「有畫面了」，介面才會收起重新連線的提示
   }
@@ -197,19 +282,37 @@ export class VideoPipe {
     if (!p || !this.config) return;
     const m = takeMotion(p.data, this.config.codec);
     if (!m) return;
+    this.motionVia = 'dc';
+    this.#apply(p.rtp, m, p.frame);
+  }
+
+  /** 影像的 RTCRtpScriptTransform 讀到的向量：data 是整張編碼畫面，畫面本身已經先原樣送過去了 */
+  rtpMotion(data, rtp) {
+    if (!this.blender || !this.config || !Number.isFinite(rtp)) return false;
+    const m = takeMotion(data, this.config.codec);
+    if (!m) return false;
+    this.motionVia = 'rtp';
+    this.#apply(rtp >>> 0, m, undefined);
+    return true;
+  }
+
+  /** 向量可能比畫面早到，也可能晚到；用 RTP 時間對回那一張。n 沒有時由前後 RTP 時間差判斷是否相鄰 */
+  #apply(key, m, n) {
     // 線路一抖向量就可能比畫面晚到，那一張還在等著顯示的話照樣補得出來
-    const i = this.ready.findIndex((e) => !e.mid && !e.m && e.key === p.rtp);
+    const i = this.ready.findIndex((e) => !e.mid && !e.m && e.key === key);
     if (i >= 0) {
       const e = this.ready[i];
-      m.n = p.frame;
+      if (n !== undefined) m.n = n;
+      else delete m.n;
       this.vectors.feed(m);
       this.ready.splice(i, 1, ...this.#entries(e.f, m, e.key, e.c, e.from, e.p !== undefined));
-    } else if (this.used === null || ((p.rtp - this.used) | 0) > 0) this.#keep(p.rtp, m, p.frame);
+    } else if (this.used === null || ((key - this.used) | 0) > 0) this.#keep(key, m, n);
   }
 
   #keep(key, m, n) {
     if (this.motions.size > 60) this.motions.clear();
-    m.n = n;
+    if (n !== undefined) m.n = n;
+    else delete m.n;
     this.motions.set(key, m);
   }
 
@@ -250,6 +353,7 @@ export class VideoPipe {
     if (this.blender) {
       const m = takeMotion(p.data, this.config.codec);
       if (m) {
+        this.motionVia = 'ws';
         this.#keep(p.ptsUs, m, p.frame);
         p.data = p.data.subarray(0, m.end);
       }
@@ -488,7 +592,8 @@ export class VideoPipe {
 
   #show(frame, via) {
     const now = performance.now();
-    const key = via === 'rtc' ? frame.metadata?.().rtpTimestamp : frame.timestamp;
+    const rt = via === 'rtc' ? frame.metadata?.()?.rtpTimestamp : undefined;
+    const key = via === 'rtc' ? (rt === undefined ? undefined : rt >>> 0) : frame.timestamp;
     const c = this.#time(via, key, now - this.shownAt);
     const { full } = this;
     this.shownAt = now;

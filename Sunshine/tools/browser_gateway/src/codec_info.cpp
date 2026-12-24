@@ -244,4 +244,11 @@ namespace gw {
     }
     return d.size();
   }
+
+  std::span<const uint8_t> rtp_video_payload(codec_e codec, std::span<const uint8_t> frame, bool requested, bool in_video) {
+    if (!requested || in_video) {
+      return frame;
+    }
+    return frame.first(motion_offset(codec, frame));
+  }
 }  // namespace gw

@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
 const [chrome, dir, port, code, transport, shot] = process.argv.slice(2);
-const debugPort = 48930;
+const debugPort = Number(process.env.PAGE_DEBUG_PORT || 48790);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const proc = spawn(chrome, [
   '--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${dir}`, '--ignore-certificate-errors',
@@ -41,6 +41,9 @@ try {
       logs.push('EXCEPTION ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
     } else if (m.method === 'Log.entryAdded') {
       logs.push(`${m.params.entry.level} ${m.params.entry.text}`);
+    } else if (m.method === 'Page.javascriptDialogOpening') {
+      // 串流中離開頁面會有 beforeunload 確認；headless 沒有人按，直接接受才不會卡在最後一步
+      ws.send(JSON.stringify({ id: 0, method: 'Page.handleJavaScriptDialog', params: { accept: true } }));
     }
   };
   const cdp = (method, params = {}) => new Promise((r) => {
@@ -104,9 +107,13 @@ try {
   // 按住一個鍵就離開：閘道要自己放開
   await cdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'b', code: 'KeyB', windowsVirtualKeyCode: 66 });
   await sleep(300);
-  await cdp('Page.navigate', { url: 'about:blank' });
+  await Promise.race([cdp('Page.navigate', { url: 'about:blank' }), sleep(3000)]);
   await sleep(1000);
-  await cdp('Browser.close');
+  await Promise.race([cdp('Browser.close'), sleep(1500)]);
+  ws.close();
+} catch (e) {
+  console.error(e);
+  failed++;
 } finally {
   proc.kill();
 }

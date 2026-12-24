@@ -128,7 +128,7 @@ await test('輸入改走直連時，要等前面走 WebSocket 的都處理完', 
 });
 
 // ── 畫面的節拍（§REVIEW-1224 P10-1、P10-2、P10-5） ──
-const { VideoPipe } = await load('video.js');
+const { VideoPipe, passVideoWithMotion, encodedRtpTime } = await load('video.js');
 
 /** WebRTC 時另外送來的向量，只有一格、沒有位移（AV1 的格式最短） */
 function vectorPacket(n, rtp) {
@@ -151,7 +151,7 @@ function vectorPacket(n, rtp) {
  *          field：這張有沒有向量（可以補）；late：這張晚到多久；line：t 時到這裡的封包什麼時候放行（一批一批到的線路）；
  *          rtp：畫面帶不帶 RTP 時間（Safari 不帶）；vectorLate：WebRTC 的向量比畫面晚到多久；at：每次螢幕更新之前叫一次
  */
-async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () => true, late = () => 0, line = (t) => t, rtp = true, via = 'rtc', vectorLate = null, w = 1920, h = 1080, at = () => {} }) {
+async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () => true, late = () => 0, line = (t) => t, rtp = true, via = 'rtc', vectorLate = null, rtpMotion = false, rtpShift = 0, w = 1920, h = 1080, at = () => {} }) {
   times ??= Array.from({ length: secs * fps }, (_, i) => (i * 1000) / fps);
   const start = now;
   let calls = [];
@@ -185,7 +185,7 @@ async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () 
     decode(c) { this.cb.output(picture(c.data[0] + c.data[1] * 256, { timestamp: c.timestamp })); }
     close() { this.state = 'closed'; }
   };
-  v.configure({ via, fps, codec: vectorLate ? 'av01' : 'avc1', w, h });
+  v.configure({ via, fps, codec: vectorLate || rtpMotion ? 'av01' : 'avc1', w, h });
   if (via === 'rtc') v.readable({ getReader: () => ({ read: () => (queue.length ? Promise.resolve({ value: queue.shift() }) : new Promise((r) => (give = r))), cancel: async () => {} }) });
   const settled = async () => {
     for (let i = 0; i < 6; i++) await null;
@@ -210,6 +210,7 @@ async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () 
       const rtpTimestamp = (4294000000 + Math.round(times[k] * 90)) % 2 ** 32; // 十秒左右會繞回 0
       const micros = Math.round(4290000000 + times[k] * 1000) % 2 ** 32;
       if (vectorLate) vectors.push([Math.max(vectors.at(-1)?.[0] ?? 0, arrive[k] + vectorLate(k)), k, rtpTimestamp]);
+      else if (rtpMotion) v.rtpMotion(new Uint8Array(vectorPacket(k, (rtpTimestamp + rtpShift) >>> 0).slice(12)), (rtpTimestamp + rtpShift) >>> 0);
       else if (blend) v.motions.set(via === 'rtc' ? rtpTimestamp : micros, { n: k, w: 1, h: 1, cell: 32, sw: 1920, sh: 1080, field: field(k) ? [] : null });
       if (via === 'rtc') {
         const value = picture(k, { metadata: () => (rtp ? { rtpTimestamp } : {}) });
@@ -254,6 +255,7 @@ async function pace({ fps, hz = 60, secs = 20, times, blend = false, field = () 
     longest: waits.at(-1),
     uneven: steps.filter((d) => Math.abs(d) > 6).length / steps.length, // 上螢幕的間隔跟內容的間隔差多少
     dropped: v.count.dropped, empty: v.count.empty, ticks: ticks / (times.at(-1) / 1000), deep: deep / (next / (1000 / hz)), hz: 1000 / v.refresh,
+    blended: v.count.blended, lost: v.count.lost,
   };
   Object.defineProperty(r, 'shown', { value: shown }); // 不印出來
   return r;
@@ -557,6 +559,79 @@ await test('向量比畫面晚到，但那一張還沒顯示：照樣補', async
   assert.ok(mids > 0.9 && r.fps > 57 && r.dropped < 3, `${mids} ${JSON.stringify(r)}`);
 });
 
+await test('RTCRtpScriptTransform 的向量走 RTP：RTP 時間對得上才補', async () => {
+  const good = await pace({ fps: 30, secs: 6, blend: true, rtpMotion: true });
+  assert.ok(good.blended > 150 && good.fps > 58 && good.lost === 0, JSON.stringify(good));
+  const bad = await pace({ fps: 30, secs: 2, blend: true, rtpMotion: true, rtpShift: 1500 });
+  assert.equal(bad.blended, 0); // 對不上任何一張的 RTP 時間：不可以亂套
+  assert.ok(bad.lost >= 30, JSON.stringify(bad));
+});
+
+await test('RTCRtpScriptTransform：先送影像再解析，解析出錯也一定把影像送下去', async () => {
+  const frames = [{ id: 1 }, { id: 2 }];
+  const order = [];
+  const written = [];
+  const reader = {
+    async read() {
+      return frames.length ? { value: frames.shift(), done: false } : { done: true };
+    },
+    async cancel() {},
+  };
+  const writer = {
+    write(f) {
+      order.push(`write${f.id}`);
+      written.push(f);
+      return Promise.resolve();
+    },
+    async close() {
+      order.push('close');
+    },
+  };
+  const transformer = { readable: { getReader: () => reader }, writable: { getWriter: () => writer } };
+  let errors = 0;
+  await passVideoWithMotion(transformer, (f) => ({ id: f.id }), (f) => {
+    order.push(`parse${f.id}`);
+    if (f.id === 1) throw new TypeError('bad vector');
+  }, (e) => {
+    errors++;
+    assert.equal(e.name, 'TypeError');
+  });
+  assert.deepEqual(order, ['write1', 'parse1', 'write2', 'parse2', 'close']);
+  assert.deepEqual(written.map((f) => f.id), [1, 2]);
+  assert.equal(errors, 1);
+
+  // prepare 丟例外也不能擋住影像
+  const again = [{ id: 9 }];
+  const r2 = { async read() { return again.length ? { value: again.shift(), done: false } : { done: true }; }, async cancel() {} };
+  const w2 = { write(f) { written.push(f); return Promise.resolve(); }, async close() {} };
+  let errors2 = 0;
+  await passVideoWithMotion({ readable: { getReader: () => r2 }, writable: { getWriter: () => w2 } },
+    () => { throw new RangeError('bad'); }, () => {}, () => { errors2++; });
+  assert.equal(errors2, 1);
+  assert.equal(written.at(-1).id, 9);
+});
+
+await test('影像 transform 的解析：向量缺、截斷、沒有 RTP 時間都不套，完整的才存', () => {
+  const v = new VideoPipe({ requestKey() {}, onFirst() {}, onSize() {}, onCanvasLost() {}, onBlendOff() {}, onNoRtpTime() {}, onFatal() {}, onEvent() {} });
+  v.attach({ addEventListener() {}, getContext: () => ({ drawImage() {} }) }, false);
+  v.blender = { dispose() {} };
+  v.configure({ via: 'rtc', fps: 30, codec: 'av01', w: 1920, h: 1080 });
+  const full = new Uint8Array(vectorPacket(0, 123).slice(12));
+  assert.equal(v.rtpMotion(full, 123), true);
+  assert.equal(v.motionVia, 'rtp');
+  assert.ok(v.motions.has(123));
+  assert.equal(v.motions.size, 1);
+  assert.equal(v.rtpMotion(new Uint8Array([0x12, 0, 0, 1, 0x26]), 124), false); // 沒有向量
+  assert.equal(v.rtpMotion(full.slice(0, full.length - 1), 124), false); // 截斷
+  assert.equal(v.rtpMotion(full, undefined), false); // 沒有 RTP 時間
+  assert.equal(v.motions.size, 1);
+  assert.equal(encodedRtpTime({ getMetadata: () => ({ rtpTimestamp: 1234 }) }), 1234);
+  assert.equal(encodedRtpTime({ timestamp: 42 }), 42);
+  assert.equal(encodedRtpTime({ getMetadata: () => { throw new Error('x'); }, timestamp: 7 }), 7);
+  assert.equal(encodedRtpTime({}), undefined);
+  v.dispose();
+});
+
 // ── 記住線路撐得住的碼率（P10-6） ──
 await test('入口與直連的碼率分開記；剛換過去的前半分鐘不算、還不知道的不記', () => {
   const { s } = session();
@@ -854,6 +929,58 @@ await test('補不出來就要求完整的張數，並記住這台裝置', async
   assert.equal(blendBlocked(1280 * 720, 30), 'gl');
   allowBlend();
   settings.blend = false;
+});
+
+await test('影像 transform 沒帶出向量：先退回 DataChannel 再試，第二次才停用補幀', async () => {
+  settings.blend = true;
+  const { s, sent, events } = session();
+  s.mode = Promise.resolve('0');
+  s.motion = true;
+  s.rtpMotion = true;
+  s.info.video = { w: 1920, h: 1080, fps: 30 };
+  s.fromWorker({ k: 'blendOff', why: 'data' });
+  await settle();
+  assert.equal(events.filter((e) => e[0] === 'blendOff').length, 0);
+  const first = sent.filter((x) => x[0] === 'restart');
+  assert.equal(first.length, 1);
+  assert.equal(first[0][1].motion, true); // 還是補幀，下一次不宣告 transform
+  assert.equal(s.noMotionRtp, true);
+  s.fromWorker({ k: 'blendOff', why: 'data' });
+  await settle();
+  assert.deepEqual(events.filter((e) => e[0] === 'blendOff'), [['blendOff', 'data']]);
+  assert.equal(s.blendOff, 'data');
+  assert.equal(sent.filter((x) => x[0] === 'restart').at(-1)[1].motion, false);
+  settings.blend = false;
+});
+
+await test('RTCRtpScriptTransform 影像：掛得上才說讀得到，掛不上就照舊走 DataChannel', () => {
+  const { s } = session();
+  s.motion = true;
+  s.worker = { postMessage() {} };
+  const make = class {
+    constructor(worker, options) {
+      this.worker = worker;
+      this.options = options;
+    }
+  };
+  globalThis.RTCRtpScriptTransform = make;
+  const receiver = {};
+  assert.equal(s.rtc.cb.onMotion(receiver), true);
+  assert.equal(receiver.transform.options.k, 'motion');
+  assert.equal(s.rtpMotion, true);
+  s.noMotionRtp = true;
+  assert.equal(s.rtc.cb.onMotion({}), false);
+  assert.equal(s.rtpMotion, false);
+  s.noMotionRtp = false;
+  globalThis.RTCRtpScriptTransform = class {
+    constructor() {
+      throw new TypeError('blocked');
+    }
+  };
+  assert.equal(s.rtc.cb.onMotion({}), false);
+  assert.equal(s.rtpMotion, false);
+  delete globalThis.RTCRtpScriptTransform;
+  assert.equal(s.rtc.cb.onMotion({}), false);
 });
 
 await test('主機一直沒有給向量才算，斷斷續續的不算', () => {

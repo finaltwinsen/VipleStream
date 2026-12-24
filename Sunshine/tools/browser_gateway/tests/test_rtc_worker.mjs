@@ -158,6 +158,25 @@ await test('Chrome keeps reading on the page', async () => {
   delete globalThis.MediaStreamTrackProcessor;
 });
 
+await test('the answer declares motion only when the video transform is installed', async () => {
+  let receiver = null;
+  const on = rtcWith('worker', { onMotion: (r) => { receiver = r; r.transform = {}; return true; } });
+  await on.rtc.offer('v=0');
+  assert.ok(receiver && receiver.transform);
+  assert.deepEqual(on.got.sent.at(-1), { t: 'answer', sdp: 'v=0', motionRtp: true });
+  on.rtc.close();
+  assert.equal(on.rtc.videoMotion, false);
+  const no = rtcWith('worker', { onMotion: () => false });
+  await no.rtc.offer('v=0');
+  assert.deepEqual(no.got.sent.at(-1), { t: 'answer', sdp: 'v=0' });
+  const failed = rtcWith('worker', { onMotion: () => { throw new TypeError('no'); } });
+  await failed.rtc.offer('v=0');
+  assert.deepEqual(failed.got.sent.at(-1), { t: 'answer', sdp: 'v=0' });
+  assert.equal(failed.rtc.videoMotion, false);
+  failed.rtc.close();
+  no.rtc.close();
+});
+
 await test('a track that cannot be transferred is refused once and for all', async () => {
   const { rtc, got } = rtcWith('worker', {
     onTrack() {

@@ -52,13 +52,15 @@ export function statsDelta(p, s, rtt) {
 export class Rtc {
   /** @param {{send: (m: object) => void, onReadable: (s: ReadableStream) => void,
    *           onTrack: (t: MediaStreamTrack, id: number) => void, onTrackEnd: () => void, onInput: () => void, onAudio: (b: ArrayBuffer) => void,
-   *           onSound: (r: RTCRtpReceiver) => void,
+   *           onSound: (r: RTCRtpReceiver) => void, onMotion?: (r: RTCRtpReceiver) => boolean,
    *           onStats: (s: object) => void, onEvent: (e: string) => void, onStep: (s: string) => void}} cb */
   constructor(cb) {
     this.cb = cb;
     this.mode = '0'; // 見 rtcMode()，由 session.js 問過 worker 之後填
     this.track = 0; // 交給 worker 的那條軌的編號，0＝沒有
     this.tracks = 0;
+    this.videoMotion = false; // 這條連線的影像 receiver 掛上向量 transform 了
+    this.motionReceiver = null;
     this.broken = false; // 軌交不過去：再試也一樣
     this.refuse = false; // 這次的設定用不到 WebRTC，由 session.js 決定
     this.pc = null;
@@ -103,6 +105,9 @@ export class Rtc {
       if (e.track.kind !== 'video') return;
       lowLatency(e.receiver);
       this.cb.onStep('rtc-track');
+      // 在產 answer 之前先掛好影像的向量 transform；掛得上才在 answer 說讀得到，
+      // 掛不上就不要說，閘道照舊把向量走 DataChannel。
+      this.#attachMotion(e.receiver);
       if (this.mode === 'worker') {
         this.track = ++this.tracks;
         try {
@@ -137,11 +142,13 @@ export class Rtc {
     try {
       this.cb.onStep('rtc-offer');
       await pc.setRemoteDescription({ type: 'offer', sdp });
+      // ontrack 可能是下一個事件才到：這裡先從 receiver 清單掛好，answer 才不會漏了宣告
+      this.#attachMotion(pc.getReceivers?.().find((r) => r.track?.kind === 'video'));
       for (const c of this.pending.splice(0)) await pc.addIceCandidate(c).catch(() => {});
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
       if (pc !== this.pc) return;
-      this.cb.send({ t: 'answer', sdp: pc.localDescription.sdp });
+      this.cb.send({ t: 'answer', sdp: pc.localDescription.sdp, ...(this.videoMotion ? { motionRtp: true } : {}) });
       this.cb.onStep('rtc-answered');
     } catch (e) {
       if (pc === this.pc) {
@@ -149,6 +156,18 @@ export class Rtc {
         this.close();
       }
     }
+  }
+
+  /** 同一個 receiver 只掛一次 transform；掛得上才回 true */
+  #attachMotion(receiver) {
+    if (!receiver || receiver === this.motionReceiver) return this.videoMotion;
+    this.motionReceiver = receiver;
+    try {
+      this.videoMotion = this.cb.onMotion?.(receiver) === true;
+    } catch {
+      this.videoMotion = false;
+    }
+    return this.videoMotion;
   }
 
   /** 空的 answer＝這個瀏覽器不收，閘道這一場就不再試，不會每隔一陣子又連一次 */
@@ -210,6 +229,8 @@ export class Rtc {
     clearInterval(this.timer);
     const pc = this.pc;
     this.pc = this.input = this.move = null;
+    this.videoMotion = false;
+    this.motionReceiver = null;
     this.pending = [];
     if (this.track) {
       // 交出去的軌不會跟著 pc.close() 結束（WebKit 會為了 worker 那一份留著來源），要另外叫它停

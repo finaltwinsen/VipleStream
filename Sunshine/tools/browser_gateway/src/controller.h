@@ -120,6 +120,7 @@ namespace gw {
       uint64_t sent_frames {};  ///< 真的交給 WebRTC 的；自己停送的那些不能算成「送了卻沒解出來」
       int64_t queue {};
       uint64_t queue_at {};
+      motion_route_t motion;  ///< 向量跟影像走 RTP 還是走 DataChannel；每條連線等 answer 宣告
     };
 
     void on_text(int id, std::string_view text);

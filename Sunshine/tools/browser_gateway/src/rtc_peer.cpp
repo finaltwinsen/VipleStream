@@ -657,7 +657,9 @@ namespace gw {
   }
 
   void rtc_peer_t::send_motion(std::span<const uint8_t> packet) {
-    send_data(packet, 0);  // 少一份只是那一張補不出來，聲音要先過
+    // 聲音還走同一條 DataChannel（sound_proven 為 false）時，有任何東西在等就丟，聲音才不會排在向量後面；
+    // 聲音已經改走 RTP 才放寬到約一張向量（<16 KB），短暫的排隊不必每一張都丟。
+    send_data(packet, motion_dc_buffer_limit(impl->sound_proven));
   }
 
   void rtc_peer_t::send_data(std::span<const uint8_t> packet, size_t limit) {
