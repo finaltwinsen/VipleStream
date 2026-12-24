@@ -1203,6 +1203,340 @@ await test('串流頁的觸控板模式共用同一條路：移動不等 rAF，�
   }
 });
 
+// ── 動態向量解析：新舊版逐位元相同 ──
+const { takeMotion } = await load('motion.js');
+
+const OLD_UUID = [0x7a, 0x1c, 0x56, 0x69, 0x70, 0x6c, 0x65, 0x46, 0x4d, 0x56, 0x9e, 0x31, 0x42, 0xd8, 0x0b, 0x6e];
+const oldIsUuid = (d, at) => OLD_UUID.every((b, i) => d[at + i] === b);
+function oldLeb128(d, at) {
+  let v = 0;
+  for (let i = 0; i < 5; i++) {
+    const b = d[at + i];
+    if (b === undefined) return null;
+    v += (b & 0x7f) * 2 ** (7 * i);
+    if (!(b & 0x80)) return { v, next: at + i + 1 };
+  }
+  return null;
+}
+function oldAv1Body(d) {
+  let at = 0;
+  let last = null;
+  while (at < d.length) {
+    const start = at;
+    const hdr = d[at++];
+    if (hdr & 0x80 || !(hdr & 2)) return null;
+    if (hdr & 4) at++;
+    const n = oldLeb128(d, at);
+    if (!n || n.next + n.v > d.length) return null;
+    last = { start, hdr, at: n.next, size: n.v };
+    at = n.next + n.v;
+  }
+  if (!last || last.hdr !== 0x7a || last.size < OLD_UUID.length + 16 || !oldIsUuid(d, last.at)) return null;
+  return { end: last.start, body: d.subarray(last.at + OLD_UUID.length, last.at + last.size) };
+}
+function oldSeiBody(d, hevc) {
+  const stop = Math.max(0, d.length - 262144);
+  let sc = d.length - 3;
+  while (sc >= stop && !(d[sc] === 0 && d[sc + 1] === 0 && d[sc + 2] === 1)) sc--;
+  if (sc < stop) return null;
+  let p = sc + 3;
+  if (hevc) {
+    if (d[p] !== 80 || d[p + 1] !== 1) return null;
+    p += 2;
+  } else if (d[p++] !== 6) return null;
+  const r = new Uint8Array(d.length - p);
+  let n = 0;
+  let zeros = 0;
+  for (; p < d.length; p++) {
+    const b = d[p];
+    if (zeros >= 2 && b === 3) {
+      zeros = 0;
+      continue;
+    }
+    r[n++] = b;
+    zeros = b ? 0 : zeros + 1;
+  }
+  let q = 1;
+  let size = 0;
+  if (r[0] !== 5) return null;
+  while (r[q] === 0xff && q < n) {
+    size += 255;
+    q++;
+  }
+  size += r[q++];
+  if (!(size >= OLD_UUID.length + 16) || q + size > n || !oldIsUuid(r, q)) return null;
+  return { end: sc, body: r.subarray(q + OLD_UUID.length, q + size) };
+}
+const oldMedian = (a, b, c) => {
+  const mx = a > b ? a : b;
+  const mn = a > b ? b : a;
+  return c >= mx ? mn : c <= mn ? mx : a + b - c;
+};
+function takeMotionOld(d, codec) {
+  const f = codec.startsWith('av01') ? oldAv1Body(d) : oldSeiBody(d, /^h(ev|vc)1/.test(codec));
+  if (!f) return null;
+  const v = new DataView(f.body.buffer, f.body.byteOffset, f.body.byteLength);
+  const flags = v.getUint8(1);
+  const step = v.getUint8(3) / 8;
+  const w = v.getUint16(4, true);
+  const h = v.getUint16(6, true);
+  const out = {
+    end: f.end, reset: !!(flags & 2), unsure: !!(flags & 4), off: !!(flags & 8),
+    w, h, cell: 1 << v.getUint8(2), sw: v.getUint16(8, true), sh: v.getUint16(10, true), field: null,
+  };
+  if (v.getUint8(0) !== 1 || !step || !w || !h || w > 1024 || h > 1024 || !out.sw || !out.sh) return { ...out, reset: true };
+  if (flags & (1 | 2 | 8)) return out;
+  const bits = f.body.subarray(16);
+  const limit = Math.min(bits.length * 8, v.getUint32(12, true));
+  let pos = 0;
+  const q = new Int32Array(w * h);
+  const field = new Float32Array(w * h * 2);
+  for (let plane = 0; plane < 2; plane++) {
+    for (let y = 0, i = 0; y < h; y++) {
+      for (let x = 0; x < w; x++, i++) {
+        let len = 0;
+        while (pos < limit && !((bits[pos >> 3] >> (7 - (pos & 7))) & 1)) {
+          pos++;
+          len++;
+        }
+        if (len > 17 || pos + len + 1 > limit) return { ...out, reset: true };
+        let z = 0;
+        for (let k = 0; k <= len; k++, pos++) z = (z << 1) | ((bits[pos >> 3] >> (7 - (pos & 7))) & 1);
+        z--;
+        const a = x ? q[i - 1] : 0;
+        const b = y ? q[i - w] : 0;
+        const c = x && y ? q[i - w - 1] : 0;
+        q[i] = (z & 1 ? (z + 1) >> 1 : -(z >> 1)) + oldMedian(a, b, c);
+        field[i * 2 + plane] = q[i] * step;
+      }
+    }
+  }
+  out.field = field;
+  return out;
+}
+function sameMotion(a, b, what) {
+  if (a === null || b === null) {
+    assert.equal(a, b, what);
+    return;
+  }
+  for (const k of ['end', 'reset', 'unsure', 'off', 'w', 'h', 'cell', 'sw', 'sh']) assert.equal(a[k], b[k], `${what} ${k}`);
+  if (a.field === null || b.field === null) {
+    assert.equal(a.field, b.field, `${what} field`);
+    return;
+  }
+  assert.equal(a.field.length, b.field.length, `${what} field length`);
+  const ab = Buffer.from(a.field.buffer, a.field.byteOffset, a.field.byteLength);
+  const bb = Buffer.from(b.field.buffer, b.field.byteOffset, b.field.byteLength);
+  assert.ok(ab.equals(bb), `${what} field bytes`);
+}
+
+function motionBits(gw, gh, qx, qy) {
+  const bits = [];
+  const put = (v, n) => {
+    for (let i = n - 1; i >= 0; i--) bits.push((v >> i) & 1);
+  };
+  for (let plane = 0; plane < 2; plane++) {
+    const p = plane ? qy : qx;
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        const i = y * gw + x;
+        const a = x ? p[i - 1] : 0;
+        const b = y ? p[i - gw] : 0;
+        const c = x && y ? p[i - gw - 1] : 0;
+        const med = oldMedian(a, b, c);
+        const r = p[i] - med;
+        const z = r > 0 ? 2 * r - 1 : -2 * r;
+        const v = z + 1;
+        let len = 0;
+        while ((v >> len) > 1) len++;
+        for (let k = 0; k < len; k++) bits.push(0);
+        put(v, len + 1);
+      }
+    }
+  }
+  return bits;
+}
+function lebBytes(v) {
+  const out = [];
+  do {
+    let b = v & 0x7f;
+    v >>= 7;
+    if (v) b |= 0x80;
+    out.push(b);
+  } while (v);
+  return out;
+}
+function escapeRbsp(bytes) {
+  const out = [];
+  let zeros = 0;
+  for (const b of bytes) {
+    if (zeros >= 2 && b <= 3) {
+      out.push(3);
+      zeros = 0;
+    }
+    out.push(b);
+    zeros = b === 0 ? zeros + 1 : 0;
+  }
+  return out;
+}
+function buildMotionFrame(o) {
+  const { gw, gh, cellLog2 = 2, stepQ3 = 8, flags = 0, srcW = 1920, srcH = 1080, bits = [], codec = 'avc1', prefix = codec.startsWith('av01') ? 0 : 20, payloadBits } = o;
+  const stream = new Uint8Array(Math.ceil(bits.length / 8));
+  for (let i = 0; i < bits.length; i++) if (bits[i]) stream[i >> 3] |= 0x80 >> (i & 7);
+  const body = new Uint8Array(16 + stream.length);
+  const v = new DataView(body.buffer);
+  v.setUint8(0, 1);
+  v.setUint8(1, flags);
+  v.setUint8(2, cellLog2);
+  v.setUint8(3, stepQ3);
+  v.setUint16(4, gw, true);
+  v.setUint16(6, gh, true);
+  v.setUint16(8, srcW, true);
+  v.setUint16(10, srcH, true);
+  v.setUint32(12, payloadBits ?? bits.length, true);
+  body.set(stream, 16);
+  let tail;
+  if (codec.startsWith('av01')) {
+    tail = [0x7a, ...lebBytes(OLD_UUID.length + body.length), ...OLD_UUID, ...body];
+  } else {
+    const payloadSize = OLD_UUID.length + body.length;
+    const rbsp = [5];
+    let s = payloadSize;
+    while (s >= 255) {
+      rbsp.push(255);
+      s -= 255;
+    }
+    rbsp.push(s);
+    rbsp.push(...OLD_UUID, ...body);
+    const esc = escapeRbsp(rbsp);
+    tail = codec.startsWith('hev') || codec.startsWith('hvc') ? [0, 0, 1, 80, 1, ...esc] : [0, 0, 1, 6, ...esc];
+  }
+  const out = new Uint8Array(prefix + tail.length);
+  for (let i = 0; i < prefix; i++) out[i] = (i * 53 + 7) & 0xff;
+  // 不要在前段意外出現起始碼
+  for (let i = 0; i + 2 < prefix; i++) if (out[i] === 0 && out[i + 1] === 0 && out[i + 2] === 1) out[i + 2] = 2;
+  out.set(tail, prefix);
+  return out;
+}
+
+await test('動態向量解析：新舊版逐位元相同（隨機、00 00 03、截斷、長度 0）', () => {
+  const rnd = dice();
+  const codes = ['avc1.64002A', 'hev1.1.6.L123.B0', 'av01.0.08M.08'];
+  let checked = 0;
+  const check = (frame, codec, what) => {
+    const a = takeMotionOld(frame, codec);
+    const b = takeMotion(frame, codec);
+    sameMotion(a, b, what);
+    return a;
+  };
+
+  // 邊界：空資料、太短、只有起始碼、隨機位元組
+  for (const d of [new Uint8Array(0), new Uint8Array(1), new Uint8Array(3), new Uint8Array([0, 0, 1]), new Uint8Array([0, 0, 1, 6])]) {
+    for (const c of codes) {
+      assert.equal(check(d, c, `tiny ${d.length} ${c}`), null);
+      checked++;
+    }
+  }
+  for (let n = 0; n < 120; n++) {
+    const d = new Uint8Array(n < 40 ? n : 40 + Math.floor(rnd() * 220));
+    for (let i = 0; i < d.length; i++) d[i] = Math.floor(rnd() * 256);
+    if (d.length > 5 && rnd() < 0.5) d.set([0, 0, 1, 6], Math.floor(rnd() * (d.length - 4)));
+    if (d.length > 5 && rnd() < 0.3) d.set([0, 0, 1, 80, 1], Math.floor(rnd() * (d.length - 5)));
+    check(d, codes[n % 3], `fuzz ${n}`);
+    checked++;
+  }
+
+  // 有效畫面：小網格、大跳動（含 len 16／17 與一串 0，會產生 00 00 03）、全零
+  const grids = [
+    [13, 7, -3, 3],
+    [16, 8, 0, 0],
+    [7, 5, -8000, 8000],
+    [4, 3, -65536, 65536],
+    [19, 5, -40, 40],
+  ];
+  for (const [gw, gh, lo, hi] of grids) {
+    const qx = new Int32Array(gw * gh);
+    const qy = new Int32Array(gw * gh);
+    for (let i = 0; i < qx.length; i++) {
+      if (lo === hi) continue;
+      qx[i] = Math.round(lo + rnd() * (hi - lo));
+      qy[i] = Math.round(lo + rnd() * (hi - lo));
+    }
+    const special = [[0, 0], [1, 0], [0, 1], [1, 1], [2, 0], [0, 2]];
+    for (const [sx, sy] of special) {
+      if (sx < gw && sy < gh) {
+        qx[sy * gw + sx] = 65536;
+        qy[sy * gw + sx] = -65535;
+      }
+    }
+    const bits = motionBits(gw, gh, qx, qy);
+    for (const codec of codes) {
+      const f = buildMotionFrame({ gw, gh, bits, codec });
+      const out = check(f, codec, `valid ${gw}x${gh} ${codec}`);
+      assert.ok(out && out.field, '測試畫面應該解得出向量');
+    }
+    checked++;
+  }
+  // 明確的 00 00 03：16 個前導 0 的碼字，包裝時一定會插入防競爭位元組
+  {
+    const qx = new Int16Array([0, 0, 0, 0]);
+    const qy = new Int16Array([0, 0, 0, 0]);
+    const bits = motionBits(4, 2, qx, qy);
+    const f = buildMotionFrame({ gw: 4, gh: 2, bits, codec: 'avc1' });
+    assert.ok(f.includes(0) && f.some((b, i) => b === 3 && f[i - 1] === 0 && f[i - 2] === 0), '包裝要含 00 00 03');
+    check(f, 'avc1', 'emulation');
+    checked++;
+  }
+  // payload_bits 邊界：0、比位元流少幾個、比位元流多
+  {
+    const gw = 5, gh = 3;
+    const qx = Int32Array.from({ length: gw * gh }, (_, i) => (i % 4) - 1);
+    const qy = Int32Array.from({ length: gw * gh }, (_, i) => (i % 3) - 1);
+    const bits = motionBits(gw, gh, qx, qy);
+    const counts = [0, 1, 7, 8, 15, 16, bits.length - 17, bits.length - 1, bits.length, bits.length + 1, bits.length + 37, 0xffffffff];
+    for (const n of counts) {
+      const f = buildMotionFrame({ gw, gh, bits, payloadBits: n });
+      check(f, 'avc1', `payload_bits ${n}`);
+      checked++;
+    }
+  }
+  // 截斷：每一個長度都比一次（含 NAL 頭、UUID、header、位元流尾）
+  {
+    const gw = 6, gh = 4;
+    const qx = Int32Array.from({ length: gw * gh }, (_, i) => (i % 5 === 0 ? 3 : i % 5 === 1 ? -2 : 0));
+    const qy = Int32Array.from({ length: gw * gh }, (_, i) => (i % 7 === 0 ? 5 : 0));
+    const bits = motionBits(gw, gh, qx, qy);
+    const f = buildMotionFrame({ gw, gh, bits, codec: 'avc1' });
+    for (let n = 0; n <= f.length; n++) {
+      check(f.subarray(0, n), 'avc1', `truncate ${n}/${f.length}`);
+      checked++;
+    }
+    const fh = buildMotionFrame({ gw, gh, bits, codec: 'hev1' });
+    for (let n = 0; n <= fh.length; n += 3) {
+      check(fh.subarray(0, n), 'hev1', `truncate hevc ${n}`);
+      checked++;
+    }
+    const fa = buildMotionFrame({ gw, gh, bits, codec: 'av01' });
+    for (let n = 0; n <= fa.length; n += 3) {
+      check(fa.subarray(0, n), 'av01', `truncate av1 ${n}`);
+      checked++;
+    }
+  }
+  // 隨機翻改位元組
+  {
+    const gw = 8, gh = 5;
+    const qx = Int32Array.from({ length: gw * gh }, () => Math.floor(rnd() * 41) - 20);
+    const qy = Int32Array.from({ length: gw * gh }, () => Math.floor(rnd() * 41) - 20);
+    const f = buildMotionFrame({ gw, gh, bits: motionBits(gw, gh, qx, qy), codec: 'avc1' });
+    for (let n = 0; n < 150; n++) {
+      const m = f.slice();
+      for (let k = 0; k < 1 + Math.floor(rnd() * 3); k++) m[Math.floor(rnd() * m.length)] = Math.floor(rnd() * 256);
+      check(m, 'avc1', `mutate ${n}`);
+      checked++;
+    }
+  }
+  assert.ok(checked > 300);
+});
 const vectors = process.argv[2];
 if (vectors) {
   await test('ADPCM 解出來跟閘道算的完全一樣', () => {

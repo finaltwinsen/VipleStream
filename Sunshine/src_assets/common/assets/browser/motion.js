@@ -100,6 +100,7 @@ export function takeMotion(d, codec) {
 
   const bits = f.body.subarray(HEADER);
   const limit = Math.min(bits.length * 8, v.getUint32(12, true));
+  const nbytes = bits.length;
   let pos = 0;
   const q = new Int32Array(w * h);
   const field = new Float32Array(w * h * 2);
@@ -107,14 +108,55 @@ export function takeMotion(d, codec) {
     for (let y = 0, i = 0; y < h; y++) {
       for (let x = 0; x < w; x++, i++) {
         let len = 0;
-        while (pos < limit && !((bits[pos >> 3] >> (7 - (pos & 7))) & 1)) {
-          pos++;
-          len++;
-        }
-        if (len > 17 || pos + len + 1 > limit) return { ...out, reset: true };
         let z = 0;
-        for (let k = 0; k <= len; k++, pos++) z = (z << 1) | ((bits[pos >> 3] >> (7 - (pos & 7))) & 1);
-        z--;
+        let done = false;
+        // 一次看 32 位元：前面的 0 用 clz32 一指令算完。離 limit 還夠遠（至少 24 位元）
+        // 而且來源還有 4 個位元組才走這條，尾端與截斷的資料照舊逐位元，邊界行為完全相同
+        const bp = pos >> 3;
+        if (pos + 24 <= limit && bp + 4 <= nbytes) {
+          const w32 = ((bits[bp] << 24) | (bits[bp + 1] << 16) | (bits[bp + 2] << 8) | bits[bp + 3]) << (pos & 7);
+          // 連續 8 格殘差都是 0（8 個 1 位元），而且預測值就是上一列：整段搬過去，
+          // 跟逐格算 median 的結果相同（見 flat_mv_wire.h 的 take_ones8）
+          if (x + 8 <= w && (w32 >> 24) === -1 && (y === 0 || (x ? q[i - 1] : 0) === (x ? q[i - w - 1] : 0))) {
+            pos += 8;
+            if (y === 0) {
+              const left = x ? q[i - 1] : 0;
+              const val = left * step;
+              for (let k = 0; k < 8; k++) {
+                q[i + k] = left;
+                field[(i + k) * 2 + plane] = val;
+              }
+            } else {
+              const up = i - w;
+              for (let k = 0; k < 8; k++) {
+                const v = q[up + k];
+                q[i + k] = v;
+                field[(i + k) * 2 + plane] = v * step;
+              }
+            }
+            x += 7;
+            i += 7;
+            continue;
+          }
+          len = Math.clz32(w32);
+          if (len > 17) return { ...out, reset: true };
+          // 32 位元視窗扣掉位元組內的位移後至少還有 25 位元；整段 2*len+1 位元要放得進去才走快速路
+          if (len <= 11) {
+            z = ((w32 << len) >>> (31 - len)) - 1;
+            pos += (len << 1) + 1;
+            done = true;
+          }
+        }
+        if (!done) {
+          len = 0;
+          while (pos < limit && !((bits[pos >> 3] >> (7 - (pos & 7))) & 1)) {
+            pos++;
+            len++;
+          }
+          if (len > 17 || pos + len + 1 > limit) return { ...out, reset: true };
+          for (let k = 0; k <= len; k++, pos++) z = (z << 1) | ((bits[pos >> 3] >> (7 - (pos & 7))) & 1);
+          z--;
+        }
         const a = x ? q[i - 1] : 0;
         const b = y ? q[i - w] : 0;
         const c = x && y ? q[i - w - 1] : 0;
