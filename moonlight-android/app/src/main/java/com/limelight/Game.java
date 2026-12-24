@@ -990,8 +990,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // is asked for 1/2 (or 1/3 with §FRUC-SRV-3X) of the FPS, this implicitly raises the
         // per-frame bitrate budget, which is exactly what FRUC wants — better source frame
         // quality means better motion vectors and warps. Do NOT scale prefConfig.bitrate here
-        // without re-deriving strategy (a/b/c) from docs/TODO.md §F? — see logged effective
-        // per-frame bitrate.
+        // without re-deriving strategy (a/b/c); see the logged effective per-frame bitrate.
         // §FRUC-RATE：螢幕把目標壓到 50 以下時改成不補幀。/launch 的幀率要跟著實際要的幀率（見 setLaunchRefreshRate）。
         boolean frucDirectFallback = false;
         int frucRatio = 2;
