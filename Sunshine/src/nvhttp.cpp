@@ -55,6 +55,7 @@
 #include "media_xcode.h"  // §MEDIA-XCODE
 #include "media_range_send.h"  // §MEDIA-RANGE-STREAM
 #include "media_range_stats.h"  // §MEDIA-RANGE-TIMING
+#include "media_work_slots.h"  // §MEDIA-WORK-SLOTS
 #include "globals.h"
 #include "http_busy.h"  // §SHUTDOWN-BUSY
 #include "http_gate.h"
@@ -4091,35 +4092,42 @@ namespace nvhttp {
       }
     }
 
-    // §MEDIA-PARALLEL：media_file／media_list 的開檔、讀檔、列目錄搬到工作執行緒，HTTPS 執行緒不再等磁碟
-    // （硬碟喚醒時 /serverinfo 等請求照常回應）。與縮圖共用上面的登記表；同時最多 8 條，滿了直接回 503，
-    // 不排隊也不無限開執行緒。工作執行緒先放掉 response 再標記完成，關站前由 reap_thumb_workers(true) join。
-    constexpr int k_max_media_workers = 8;
-    std::atomic<int> media_workers_running {0};
+    // §MEDIA-WORK-SLOTS：目錄、縮圖與邊讀邊送的 Range 分別計數（各自上限）：長時間的 Range 連線
+    // （含預先開好、還沒被讀的下一段）只佔 range_stream 名額，不會把目錄／縮圖的短工作名額用完；
+    // 滿了直接回 503 並印各類佔用數，不排隊也不無限開執行緒。工作執行緒先放掉 response 再標記完成，
+    // 關站前由 reap_thumb_workers(true) join。
+    media_work_slots::slots_t &media_work_slot_board() {
+      static media_work_slots::slots_t slots;
+      return slots;
+    }
+
+    void log_media_slots_busy(const char *what, const media_work_slots::counts_t &counts) {
+      const auto limits = media_work_slot_board().limits();
+      BOOST_LOG(info) << "[VIPLE-MEDIA] " << what << " busy range=" << counts.range_streams << '/' << limits.range_streams
+                      << " list=" << counts.short_jobs << '/' << limits.short_jobs << " thumb=" << counts.thumbnails
+                      << '/' << limits.thumbnails;
+    }
 
     template <typename Fn>
-    bool run_media_worker(resp_https_t response, Fn &&fn) {
-      if (media_workers_running.fetch_add(1, std::memory_order_acq_rel) >= k_max_media_workers) {
-        media_workers_running.fetch_sub(1, std::memory_order_acq_rel);
-        BOOST_LOG(debug) << "[VIPLE-MEDIA] worker busy"sv;
+    bool run_media_worker(resp_https_t response, media_work_slots::kind_e kind, const char *what, Fn &&fn) {
+      auto lease = std::make_shared<media_work_slots::lease_t>(media_work_slot_board(), kind);
+      media_work_slots::counts_t counts;
+      if (!lease->try_acquire(&counts)) {
+        log_media_slots_busy(what, counts);
         response->write(SimpleWeb::StatusCode::server_error_service_unavailable);
         return false;
       }
-      // 名額跟著 worker 走：執行緒結束、或執行緒根本開不起來時都會還回去
-      const std::shared_ptr<void> slot {nullptr, [](void *) {
-                                          media_workers_running.fetch_sub(1, std::memory_order_acq_rel);
-                                        }};
       reap_thumb_workers(false);
       auto done = std::make_shared<std::atomic<bool>>(false);
       auto held = std::make_shared<resp_https_t>(std::move(response));
       try {
-        std::thread worker([held, fn = std::forward<Fn>(fn), slot, done]() mutable {
+        std::thread worker([held, fn = std::forward<Fn>(fn), lease, done]() mutable {
           // §REVIEW-1215 R005：先放掉 response（讓 deleter 在 server 還活著時執行）再標記完成
           const auto mark_done = util::fail_guard([&]() {
             held->reset();
             done->store(true, std::memory_order_release);
           });
-          fn(*held);
+          fn(*held, *lease);
         });
         auto &pool = thumb_worker_pool();
         std::lock_guard lk(pool.mutex);
@@ -4398,7 +4406,8 @@ namespace nvhttp {
     }
     const auto rel = get_arg(args, "path", "");
     // §MEDIA-PARALLEL：列目錄（含開目錄、stat 每個項目）在 worker 做
-    run_media_worker(response, [root, rel](resp_https_t &response) {
+    run_media_worker(response, media_work_slots::kind_e::short_job, "list",
+                     [root, rel](resp_https_t &response, media_work_slots::lease_t &) {
       pt::ptree tree;
       std::vector<media_share::entry_t> entries;
       std::string err;
@@ -4447,7 +4456,9 @@ namespace nvhttp {
     std::string range_play_key = std::to_string(root) + '\x1f' + rel + '\x1f' + caller_uuid_for(request);
     media_range_tracker().note_request(range_play_key, range_req_ms);
     // §MEDIA-PARALLEL：開檔、Range 讀取都在 worker 做，HTTPS 執行緒不等磁碟；檢查與錯誤碼同原本
-    run_media_worker(response, [root, rel, range = std::move(range), play_key = std::move(range_play_key), range_req_ms](resp_https_t &response) {
+    run_media_worker(response, media_work_slots::kind_e::range_stream, "range",
+                     [root, rel, range = std::move(range), play_key = std::move(range_play_key), range_req_ms](
+                         resp_https_t &response, media_work_slots::lease_t &lease) {
       // §REVIEW-1213 H6/T60：以持有的目錄 handle 相對開檔一次，之後的 Range 讀取都用同一個 handle，
       // 不再拿 resolve 的路徑重開（檢查後被換成連結也讀不到分享根以外；改名／刪除也不影響已開的 handle）。
       media_share::file_t file;
@@ -4496,7 +4507,9 @@ namespace nvhttp {
       auto send_chunk = [&](const char *data, std::size_t n) {
         response->write(data, static_cast<std::streamsize>(n));
         auto wait = std::make_shared<media_send_wait_t>();
-        constexpr long k_idle_timeout_sec = 300;  // 同 SimpleWeb 的 timeout_content 預設；每塊重設
+        // §MEDIA-WORK-SLOTS：單塊送出最多等 45 秒；client 暫停太久被關線時，下一次讀會從正確位移
+        // 重開一段（見頭盔端 RangeReader 的 read／openAt），不會壞片。
+        constexpr long k_idle_timeout_sec = 45;
         response->set_timeout(k_idle_timeout_sec);
         response->send([wait](const SimpleWeb::error_code &ec) {
           std::lock_guard lk(media_send_wait_mutex);
@@ -4504,14 +4517,24 @@ namespace nvhttp {
           wait->done = true;
           media_send_wait_cv.notify_all();
         });
-        std::unique_lock lk(media_send_wait_mutex);
-        const bool woken = media_send_wait_cv.wait_for(lk, std::chrono::seconds(k_idle_timeout_sec + 15), [&]() {
-          return wait->done || media_send_stopping;
-        });
-        if (!woken || media_send_stopping) {
-          return false;
+        // §MEDIA-WORK-SLOTS：client 還沒讀走這一塊（例如預先開好的下一段）時 worker 會卡在這裡等送出；
+        // 等的期間先把 Range 名額還回去，才不會佔著名額擋住其他 Range 或短工作。寫完再拿回來讀下一塊。
+        lease.release();
+        bool ok;
+        {
+          std::unique_lock lk(media_send_wait_mutex);
+          const bool woken = media_send_wait_cv.wait_for(lk, std::chrono::seconds(k_idle_timeout_sec + 15), [&]() {
+            return wait->done || media_send_stopping;
+          });
+          if (!woken || media_send_stopping) {
+            return false;
+          }
+          ok = !wait->ec;
         }
-        return !wait->ec;
+        if (ok) {
+          lease.acquire();
+        }
+        return ok;
       };
 
       auto cancelled = []() {
@@ -4555,22 +4578,21 @@ namespace nvhttp {
     // 影片的範圍請求）。改在自己的執行緒產生，做完再寫回應——Simple-Web-Server 的回應在最後一個 shared_ptr 釋放時才送出，
     // 支援從別的執行緒寫（官方範例的做法）；不是 Response::send() 的邊讀邊送（那個 10-19 曾讓整個 HTTPS 卡死）。
     // §REVIEW-1205 U004#6：每個請求開一條執行緒、原本沒有上限：對大資料夾連發（或刻意連發）會同時跑幾十條解碼。
-    // 同時最多 4 條，超過回 503（我們的 client 一次最多要 2 張，非 404 的失敗會晚點再試）。
-    static std::atomic<int> thumbs_running {0};
-    constexpr int k_max_thumbs = 4;
-    if (thumbs_running.fetch_add(1) >= k_max_thumbs) {
-      thumbs_running.fetch_sub(1);
-      BOOST_LOG(debug) << "[VIPLE-MEDIA] thumb busy root="sv << root;
+    // §MEDIA-WORK-SLOTS：縮圖用獨立的 thumbnail 名額（最多 4 條），和 Range 串流分開；滿了回 503 並印佔用數。
+    // （我們的 client 一次最多要 2 張，非 404 的失敗會晚點再試）
+    auto lease = std::make_shared<media_work_slots::lease_t>(media_work_slot_board(), media_work_slots::kind_e::thumbnail);
+    media_work_slots::counts_t counts;
+    if (!lease->try_acquire(&counts)) {
+      char what[48];
+      snprintf(what, sizeof(what), "thumb root=%d", root);
+      log_media_slots_busy(what, counts);
       response->write(SimpleWeb::StatusCode::server_error_service_unavailable);
       return;
     }
-    // 名額跟著 lambda 走：執行緒結束、或執行緒根本開不起來（std::thread 丟例外）時都會還回去
-    const std::shared_ptr<void> slot {nullptr, [](void *) {
-                                        thumbs_running.fetch_sub(1);
-                                      }};
+    // 名額跟著 lease 走：執行緒結束、或執行緒根本開不起來（std::thread 丟例外）時都會還回去
     reap_thumb_workers(false);  // §REVIEW-1215 R005：順手收掉已結束的 worker，避免執行緒控制代碼一直累積
     auto done = std::make_shared<std::atomic<bool>>(false);
-    std::thread worker([response, file = std::move(file), root, slot, done]() mutable {
+    std::thread worker([response, file = std::move(file), root, lease, done]() mutable {
       // §REVIEW-1215 R005：先放掉 response（讓 deleter 在 server 還活著時執行）再標記完成
       const auto mark_done = util::fail_guard([&]() {
         response.reset();
