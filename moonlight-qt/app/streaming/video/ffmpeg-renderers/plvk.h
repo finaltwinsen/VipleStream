@@ -18,6 +18,8 @@
 #include <atomic>
 #include <vector>
 
+#include "pacer/present_skip.h"  // §FRUC-SESSION：最小化時跳過畫圖與呈現
+
 #include "upscale_auto.h"  // §UPSCALE-AUTO：依實測成本選放大檔位
 
 class PlVkRenderer : public IFFmpegRenderer {
@@ -168,6 +170,13 @@ private:
     // Pending swapchain state shared between waitToRender(), renderFrame(), and cleanupRenderContext()
     pl_swapchain_frame m_SwapchainFrame = {};
     bool m_HasPendingSwapchainFrame = false;
+    // §FRUC-SESSION：最小化期間跳過畫圖與呈現。submit_frame 成功後、尚未 swap_buffers 收起的標記；
+    // 最小化時先收起它，還原時才不會多等舊畫面。
+    bool m_SwapchainFrameQueued = false;
+    // §FRUC-SESSION：最小化與還原的狀態轉換（和 VkFruc／D3D11VA 同一個 PresentSkip::Gate）。
+    PresentSkip::Gate m_PresentSkip;
+    bool isWindowMinimized() const;
+    void enterHiddenSwapchain();
 
     // Overlay state
     SDL_SpinLock m_OverlayLock = 0;

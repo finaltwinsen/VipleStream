@@ -1317,6 +1317,32 @@ bool PlVkRenderer::isSurfacePresentationSupportedByPhysicalDevice(VkPhysicalDevi
     return false;
 }
 
+bool PlVkRenderer::isWindowMinimized() const
+{
+    return m_Window != nullptr && (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MINIMIZED) != 0;
+}
+
+// §FRUC-SESSION：最小化時收掉 swapchain 的殘留：已經 start 的 frame 交出但不畫，已 submit
+// 還沒 swap_buffers 的 frame 收完。還原後 waitToRender 才能 resize 再 start 一張新的畫面。
+// 呈現統計的時間基準一併清掉，不把最小化那段算進還原後第一張。
+void PlVkRenderer::enterHiddenSwapchain()
+{
+    if (m_HasPendingSwapchainFrame) {
+        if (pl_swapchain_submit_frame(m_Swapchain)) {
+            m_SwapchainFrameQueued = true;
+        }
+        m_HasPendingSwapchainFrame = false;
+    }
+    if (m_SwapchainFrameQueued) {
+        pl_swapchain_swap_buffers(m_Swapchain);
+        m_SwapchainFrameQueued = false;
+    }
+    m_PresentIntervalsMs.clear();
+    m_PresentSubmitMs.clear();
+    m_LastSubmitNs = 0;
+    m_PresentLastLogNs = 0;
+}
+
 void PlVkRenderer::waitToRender()
 {
     // Check if the GPU has failed before doing anything else
@@ -1326,6 +1352,16 @@ void PlVkRenderer::waitToRender()
         SDL_Event event;
         event.type = SDL_RENDER_DEVICE_RESET;
         SDL_PushEvent(&event);
+        return;
+    }
+
+    // §FRUC-SESSION：最小化期間不做 swap_buffers／resize／start_frame，
+    // 還原時先照新的尺寸重新取一張。
+    const PresentSkip::Change visibility = m_PresentSkip.observe(isWindowMinimized());
+    if (m_PresentSkip.hidden()) {
+        if (visibility == PresentSkip::Change::Hidden) {
+            enterHiddenSwapchain();
+        }
         return;
     }
 
@@ -1351,6 +1387,7 @@ void PlVkRenderer::waitToRender()
     // (particularly on Nvidia) so we will only do this for non-Windows platforms.
     pl_swapchain_swap_buffers(m_Swapchain);
 #endif
+    m_SwapchainFrameQueued = false;
 
     // Handle the swapchain being resized
     int vkDrawableW, vkDrawableH;
@@ -1457,6 +1494,15 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
 {
     pl_frame mappedFrame, targetFrame;
 
+    // §FRUC-SESSION：視窗最小化時不畫也不呈現；已 start 的 swapchain frame 在進入
+    // 最小化那一次收掉，還原後第一張從 waitToRender 重新取得，不沿用最小化前的畫面。
+    const PresentSkip::Change visibility = m_PresentSkip.observe(isWindowMinimized());
+    if (m_PresentSkip.hidden()) {
+        if (visibility == PresentSkip::Change::Hidden) {
+            enterHiddenSwapchain();
+        }
+        return;
+    }
 
     // If waitToRender() failed to get the next swapchain frame, skip
     // rendering this frame. It probably means the window is occluded.
@@ -1627,6 +1673,7 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
             SDL_PushEvent(&event);
             goto UnmapExit;
         }
+        m_SwapchainFrameQueued = true;
         recordPresentStats(submitBeginNs, presentStatsNowNs());
     }
 
@@ -1634,6 +1681,7 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     // On Windows, we swap buffers here instead of waitToRender()
     // to avoid some performance problems on Nvidia GPUs.
     pl_swapchain_swap_buffers(m_Swapchain);
+    m_SwapchainFrameQueued = false;
 #endif
 
 UnmapExit:
