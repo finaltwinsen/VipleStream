@@ -25,9 +25,10 @@
 - **第二張卡偶爾停 5～17 ms（§VR-GPU-PRIO）** — 懷疑跟開機後出過顯示驅動錯誤有關，log 已會記（`[VIPLE-VR-GPU-STATE]`）。差：遇到一次後重開機再跑同一款；有效就把「建議重開機」放到常駐圖示通知。
 - **顯示卡吃滿時少排一幀（§VR-CAP-WAIT）** — 頭盔開、關各一場比 `echoAge p50`；有效才預設開並接到雙顯卡。
 - **第三方套件升到最新穩定版** — 一次一組，每組實際串流驗過才合併；beta 與剛改版幾天的不用。已換：主機與 Windows client 的 OpenSSL／curl／miniupnpc、Android 的 Bouncy Castle 與 JmDNS（JmDNS 只有舊版 Android 會用，還沒驗探索）、各平台的 picoquic 與 Android 的 OpenSSL（2.1.208，驗測中）、頭盔的 SDL3／dav1d／OpenXR（還沒建）。剩：Windows client 的 Qt、Linux client 的 FFmpeg、主機的 zlib。
-- **主機升到 FFmpeg 9** — 程式已相容。差：合併切換預編套件的 commit（`2e949f1b`）、兩個平台重建、驗各家編碼器與 570～609 舊驅動，再改 `CLAUDE.md` 的固定版本。
+- **主機升到 FFmpeg 9** — 2.1.208 已換，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
 - **整批送出影像封包（`vr_multilink_uso`）** — VR 開關沒差別、都零遺失。差：2D 多連線各一場；一樣就預設開。
 - **瀏覽器相容版：Firefox 57 直連不通時掉一半張數** — 試過三種做法沒用，還沒試關硬體解碼。
+- **Linux 桌面 client 每幾秒慢一張（40～60 ms）** — 等合成器還緩衝；在 KWin 虛擬桌面加 NVIDIA 量到，`vkcube` 也會。先在真的螢幕上看 `[VIPLE-VKFRUC-Stats]` 的 `p99.9`，會才處理。
 - **聲音的同位包延後送** — 先看外地單一連線場次的 `[VIPLE-AUDIO-GAP]`：多數只掉一包才值得做。
 - **桌面 Vulkan 補幀：真幀與補幀各停多久** — 120 Hz 螢幕開 `VIPLE_VKFRUC_PRESENT_HOLD=1` 跑一場，`[VIPLE-PRESENT-HOLD]` 的 `ratio` 不接近 1 才調。
 - **串流中傳檔要不要限速** — 大檔兩個方向各一次看 `[VIPLE-XFER-IMPACT]`；延遲增加不到 5 ms 就不做。
