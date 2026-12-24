@@ -940,6 +940,20 @@ public class FileTransferClient {
         }
     }
 
+    /** §XFER-STORAGE：還有沒被取消的下載在等權限結果嗎？已被取消／停止或已處理完的舊請求不要再開權限框。 */
+    public boolean isAwaitingStoragePermission() {
+        if (!started) {
+            return false;
+        }
+        synchronized (storagePermissionLock) {
+            if (!storagePermissionWaitActive) {
+                return false;
+            }
+        }
+        String token = activeToken.get();
+        return token != null && !token.equals(canceledToken);
+    }
+
     /** §XFER-STORAGE：Game 的 onRequestPermissionsResult 在 UI 執行緒呼叫。 */
     public void onStoragePermissionResult(boolean granted) {
         DownloadStoragePolicy.PermissionOutcome outcome = granted

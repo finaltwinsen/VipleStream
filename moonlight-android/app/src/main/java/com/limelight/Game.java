@@ -4386,6 +4386,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (client == null) {
                 return;
             }
+            if (!client.isAwaitingStoragePermission()) {
+                // 已經取消或由前一次權限結果處理完的舊請求：不要再開一個沒有人等的權限框
+                return;
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 client.onStoragePermissionResult(true);
                 return;
@@ -4399,8 +4403,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 client.onStoragePermissionResult(true);
                 return;
             }
-            if (xferStoragePermissionPending) {
-                // 系統一次只開一個權限框；舊的還沒回來，這次先用 App 資料夾，不算拒絕
+            if (xferStoragePermissionPending || xferPickToken != null || xferPickParked) {
+                // 系統一次只開一個系統畫面：舊權限框或選檔畫面還開著時這次先用 App 資料夾，不算拒絕
                 client.onStoragePermissionUnavailable();
                 return;
             }
