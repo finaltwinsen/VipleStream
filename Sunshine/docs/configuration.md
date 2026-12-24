@@ -4379,8 +4379,8 @@ not matter). Any other value is reported in the log as an invalid value and the 
             VipleStream 2.0 (Windows only): hand each video batch of a link to the system in one call (UDP send
             offload) instead of one call per packet. The packets on the wire are the same. A link where the batched
             call fails while single packets work falls back to one call per packet for the rest of the session.
-            Batches are sent one packet at a time anyway while fault injection is active, while
-            [vr_pace_spread_pct](#vr_pace_spread_pct) spreads the frame, and when a batch is larger than 64 KB.
+            A batch larger than 64 KB is split into several calls. Packets are sent one at a time anyway while fault
+            injection is active and while [vr_pace_spread_pct](#vr_pace_spread_pct) spreads the frame.
             @note{Not tested on a headset yet, which is why it is off by default.}
         </td>
     </tr>
