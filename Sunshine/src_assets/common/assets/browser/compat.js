@@ -289,6 +289,8 @@
     if (!s && en) s = en[key];
     return s || key;
   }
+  /** 被鎖螢幕、切走或別的聲音打斷後要再 resume；iOS 的 WebKit 會回報非標準的 interrupted */
+  function audioResumable(state) { return state === 'suspended' || state === 'interrupted'; }
   /** 自動播放被擋時顯示「點一下開始」，文字取自 i18n 的 tapStart */
   function tapStartText(text, en) {
     return pickText(text, en, 'tapStart');
@@ -1131,7 +1133,7 @@
     this.resume();
   }
   Sound.prototype.resume = function () {
-    if (this.ctx && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+    if (this.ctx && audioResumable(this.ctx.state) && typeof this.ctx.resume === 'function') {
       try {
         var p = this.ctx.resume();
         if (p && p.catch) p.catch(function () {});
@@ -1957,6 +1959,7 @@
     surface.addEventListener('mousemove', wake);
     surface.addEventListener('mousedown', wake);
     surface.addEventListener('touchstart', wake);
+    surface.addEventListener('touchend', wake); // iOS 在 touchstart 被 preventDefault 時沒有 click，touchend 也要能 resume
     if (window.PointerEvent) {
       surface.addEventListener('pointerdown', function (e) { if (e.pointerType !== 'mouse') wake(); });
     }
@@ -1965,7 +1968,10 @@
       stableMs = 0;
       stableAt = 0;
       climbSaved = false;
-      if (!document.hidden) askKey();
+      if (!document.hidden) {
+        sound.resume(); // 鎖螢幕時 WebKit 會暫停 AudioContext，解鎖回來先試著恢復
+        askKey();
+      }
     };
     document.addEventListener('visibilitychange', onVisible);
 
@@ -2806,6 +2812,7 @@
     moveDelay: moveDelay, padPollDelay: padPollDelay, chaseDelay: chaseDelay, rtcCheckDelay: rtcCheckDelay,
     padDragStart: padDragStart, padClickButton: padClickButton, padClickOk: padClickOk, padSlopSkip: padSlopSkip,
     padGain: padGain, padWheelStep: padWheelStep,
+    audioResumable: audioResumable,
     isBackKey: isBackKey, playRefused: playRefused, pickText: pickText, tapStartText: tapStartText, parseStrings: parseStrings,
     fullscreenElement: fullscreenElement, fullscreenRequest: fullscreenRequest, fullscreenExit: fullscreenExit,
     pointerLockElement: pointerLockElement, pointerLockRequest: pointerLockRequest, pointerLockExit: pointerLockExit,
