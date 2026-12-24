@@ -1,4 +1,5 @@
 #include "Limelight-internal.h"
+#include "AudioGapLog.h"
 
 #ifdef VIPLE_MPQUIC
 #include "QuicTransport.h"
@@ -6,6 +7,10 @@
 
 #include "VrMultiLink.h"
 #include "StreamGuards.h"
+
+// §AUDIO-GAP：RtpAudioQueue.c 的統計入口。宣告不進 RtpAudioQueue.h，那份標頭要和 Sunshine 的副本保持一致。
+void RtpaSetAudioGapMultiLink(bool multiLink);
+int RtpaFlushAudioGaps(char* line, size_t size, bool final);
 
 static SOCKET rtpSocket = INVALID_SOCKET;
 
@@ -39,6 +44,32 @@ static volatile uint32_t audioPacketsReceived;
 static uint64_t audioOvflWindowStartMs;
 static uint32_t audioOvflWindowCount;
 static uint64_t audioOvflTotal;
+
+// §AUDIO-GAP：每 60 秒與場次結束把這一窗的序號缺口印一行；沒有掉包不印。
+static bool audioGapWindowStarted;
+static uint64_t audioGapWindowStartMs;
+
+static void logAudioGaps(bool final) {
+    char line[256];
+
+    if (RtpaFlushAudioGaps(line, sizeof(line), final) > 0) {
+        Limelog("%s\n", line);
+    }
+}
+
+static void noteAudioGapTick(void) {
+    uint64_t nowMs = PltGetMillis();
+
+    if (!audioGapWindowStarted) {
+        audioGapWindowStarted = true;
+        audioGapWindowStartMs = nowMs;
+        return;
+    }
+    if (audioGapDue(nowMs, audioGapWindowStartMs)) {
+        audioGapWindowStartMs = nowMs;
+        logAudioGaps(false);
+    }
+}
 
 static void noteAudioQueueOverflow(void) {
     uint64_t nowMs = PltGetMillis();
@@ -181,6 +212,8 @@ int initializeAudioStream(void) {
     audioOvflWindowStartMs = 0;
     audioOvflWindowCount = 0;
     audioOvflTotal = 0;
+    audioGapWindowStarted = false;
+    audioGapWindowStartMs = 0;
 
 #ifdef VIPLE_MPQUIC
     // §Q-AUDIO-RING: 防禦性清空 — 排除 process 存活跨 session 時
@@ -268,6 +301,7 @@ void destroyAudioStream(void) {
 
     PltDestroyCryptoContext(audioDecryptionCtx);
     freePacketList(LbqDestroyLinkedBlockingQueue(&packetQueue));
+    logAudioGaps(true);
     RtpaCleanupQueue(&rtpAudioQueue);
 }
 
@@ -423,6 +457,8 @@ static void AudioReceiveThreadProc(void* context) {
 
     // §VR-MULTILINK：0＝單一路徑，以下行為不變
     const int mlLinks = vrmlLinkCount();
+    // §AUDIO-GAP：走多連線收包時重複包由佇列去重，log 另外標示
+    RtpaSetAudioGapMultiLink(mlLinks > 0);
     // §RTP-PEER-GATE（§REVIEW-1224 S3-2）：聲音就算有加密也沒有完整性檢查，所以都看來源。多連線的在 vrmlRecvAudio 比對
     const bool checkPeer = isLanOrLoopbackAddress(&RemoteAddr);
     struct sockaddr_storage rxFrom;
@@ -605,6 +641,7 @@ static void AudioReceiveThreadProc(void* context) {
                 }
             }
         }
+        noteAudioGapTick(); // §AUDIO-GAP
     }
 
     if (packet != NULL) {

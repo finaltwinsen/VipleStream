@@ -1,4 +1,5 @@
 #include "Limelight-internal.h"
+#include "AudioGapLog.h"
 
 #if defined(LC_DEBUG) && !defined(LC_FUZZING)
 // This enables FEC validation mode with a synthetic drop
@@ -27,6 +28,29 @@
 #define RTPA_MAX_PLC_PLACEHOLDERS 5
 static uint32_t pendingPlcPlaceholders;
 
+// §AUDIO-GAP：FEC 還原之前的音訊資料包序號缺口統計。只在音訊接收執行緒與收尾時碰，
+// 佇列只有單一靜態實例，故用檔案層級狀態；計數邏輯在 AudioGapLog.h。
+static AUDIO_GAP_STATE audioGapState;
+
+static unsigned audioGapPacketMs(void) {
+    return AudioPacketDuration > 0 ? (unsigned)AudioPacketDuration : 5u;
+}
+
+// §AUDIO-GAP：給 AudioStream.c 標示這場是否走多連線去重；宣告不進會和 Sunshine 同步的 RtpAudioQueue.h。
+void RtpaSetAudioGapMultiLink(bool multiLink) {
+    audioGapSetMultiLink(&audioGapState, multiLink);
+}
+
+// §AUDIO-GAP：收尾或滿 60 秒時整理這一窗的缺口成一行（沒有掉包回 0），然後清空這窗統計。
+int RtpaFlushAudioGaps(char* line, size_t size, bool final) {
+    int n;
+
+    audioGapFlush(&audioGapState, audioGapPacketMs());
+    n = audioGapFormatLine(&audioGapState, line, size, final);
+    audioGapResetWindow(&audioGapState);
+    return n;
+}
+
 // §M01-A：上游在這個檔案用 LC_ASSERT_VT 檢查 host 送來的資料（shard 長度、
 // FEC header、timestamp、FEC 重建結果）。LC_ASSERT_VT 在 debug 建置等於
 // assert，封包毀損或長度錯誤就 abort（2026-09-23 20:06:43 Pixel 5 AudioRecv
@@ -48,6 +72,7 @@ void RtpaInitializeQueue(PRTP_AUDIO_QUEUE queue) {
     memset(queue, 0, sizeof(*queue));
 
     pendingPlcPlaceholders = 0; // §AUD-PLC-GAP
+    audioGapInit(&audioGapState); // §AUDIO-GAP
 
     // We will start in the synchronizing state, where we wait for the first
     // full FEC block before reporting losses, out of order packets, etc.
@@ -221,6 +246,7 @@ static void freeFecBlockHead(PRTP_AUDIO_QUEUE queue) {
 
 void RtpaCleanupQueue(PRTP_AUDIO_QUEUE queue) {
     pendingPlcPlaceholders = 0; // §AUD-PLC-GAP
+    audioGapInit(&audioGapState); // §AUDIO-GAP
 
     while (queue->blockHead != NULL) {
         PRTPA_FEC_BLOCK block = queue->blockHead;
@@ -354,6 +380,12 @@ static PRTPA_FEC_BLOCK getFecBlockForRtpPacket(PRTP_AUDIO_QUEUE queue, PRTP_PACK
                     packet->sequenceNumber, packet->packetType, length);
         }
         return NULL;
+    }
+
+    // §AUDIO-GAP：FEC 還原之前的序號檢查點。音訊資料包先記原始序號（重複包由 AudioGapLog 的
+    // 重排窗去重，晚到的亂序包可以補回缺口）；同位包與已停用 FEC 的舊 host 不記。
+    if (packet->packetType == RTP_PAYLOAD_TYPE_AUDIO) {
+        audioGapOnPacket(&audioGapState, packet->sequenceNumber, audioGapPacketMs());
     }
 
     // Synchronize the nextRtpSequenceNumber and oldestRtpBaseSequenceNumber values
@@ -563,7 +595,10 @@ static bool completeFecBlock(PRTP_AUDIO_QUEUE queue, PRTPA_FEC_BLOCK block) {
 
 
     if (block->dataShardsReceived != RTPA_DATA_SHARDS) {
-        queue->stats.packetCountFecRecovered += RTPA_DATA_SHARDS - block->dataShardsReceived;
+        const uint32_t recovered = RTPA_DATA_SHARDS - block->dataShardsReceived;
+
+        queue->stats.packetCountFecRecovered += recovered;
+        audioGapOnRecovered(&audioGapState, recovered); // §AUDIO-GAP
 #ifdef FEC_VERBOSE
         Limelog("Recovered %d audio data shards from block %d\n",
                 RTPA_DATA_SHARDS - block->dataShardsReceived,
