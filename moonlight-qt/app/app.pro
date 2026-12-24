@@ -31,6 +31,9 @@ include(../globaldefs.pri)
 
 # Maximize optimization for Release builds to improve render path performance
 CONFIG(release, debug|release) {
+    # 注意：globaldefs.pri 開了 force_debug_info，qmake 用的是 *_RELEASE_WITH_DEBUGINFO，下面這些 *_RELEASE 旗標
+    # 三個平台都沒有套上（實際是 -O2 加除錯資訊）。2026-12-24 量過：全部套上每張影像最多省 1.7% CPU（約 2 µs），
+    # 在量測誤差內，所以維持現狀，不為它改變已出貨的程式碼產生。
     # MSVC: Whole Program Optimization (LTO) + intrinsics + fast FP + AVX2
     *-msvc {
         QMAKE_CXXFLAGS_RELEASE += /GL /Oi /fp:fast /arch:AVX2

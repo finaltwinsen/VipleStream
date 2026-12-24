@@ -135,7 +135,7 @@ repo 內的 `.sh` 是 100644，一律用 `bash …` 呼叫。
 | viplestream 來源 | 工作樹快照：`git ls-files -co --exclude-standard` 列出的 `moonlight-qt/`、根目錄 `LICENSE`、picoquic submodule，每次重建（含未 commit 的改動與新檔；builder 上舊的建置產物不會帶進沙箱） | 主 repo 公開 URL 的 HEAD commit（`disable-submodules`）＋ picoquic 的 GitHub git 來源，pin 在 gitlink SHA。為什麼不用 `file://` 與還沒 push 時怎麼辦，見表下「release 產物不帶本機路徑」 |
 | 前提 | 無（`version.txt` ≠ `version.json` 只警告） | `moonlight-qt/` 與 picoquic 沒有未 commit 的改動或未追蹤檔；`version.txt` = `version.json`；picoquic submodule 的 HEAD 等於 gitlink，而且該 commit 能從 GitHub 上的 ref 到達（§3.5） |
 | flatpak branch | `dev` | `stable` |
-| app 的 LTO | 關（`CONFIG+=disable-lto`，`-O3` 保留） | 開（`-O3 -flto`） |
+| app 的 LTO | 關（`CONFIG+=disable-lto`） | 旗標寫了但沒套上，兩者實際都是 `-O2`（見 §4「LTO 其實沒有生效」） |
 | 可用 arch | x86_64、aarch64 | **只有 aarch64**；`--arch x86_64 --flavor release` 以 rc 1 拒絕（x86_64 Flatpak 開 libdrm，只給開發用，見 finish-args.md §3） |
 | bundle | 加 `--bundle` 才產 | 一律產 |
 | 用途 | 日常開發、S1、PoC-F-pre、G-BUILD 參考數字 | 2.0.0 起 release 的第六件、G-BUILD 判定 |
@@ -352,7 +352,7 @@ ccache 已暖的情況下完整重建一次。release 的 LTO 連結不吃 ccach
 - **LTO 其實沒有生效**：Flatpak（KDE SDK 的 qmake）與 Ubuntu 的 qmake 都開 `force_debug_info`，release 建置用的是
   `QMAKE_CXXFLAGS_RELEASE_WITH_DEBUGINFO`，app 實際編譯旗標是 `-O2 -g`，`app.pro` 的 `-O3 -flto` 從來沒套上（x64
   AppImage 也一樣，是既有問題）。所以 release flavor 與 dev flavor 的增量時間預期相同，`CONFIG+=disable-lto` 在 Linux
-  目前等於沒作用。要不要讓 Linux 真的吃到 `-O3 -flto` 會改變已出貨 AppImage 的程式碼產生，列在 `docs/TODO.md` 的「值得做、還沒排」另案處理。
+  目前等於沒作用。2026-12-24 量過收包、解密、修復封包、聲音解碼與姿態的熱點：全部套上每張影像最多省 1.7% CPU（約 2 µs，在量測誤差內），不改。Windows 的 `/GL /LTCG /arch:AVX2` 同樣沒套上。
 
 ---
 

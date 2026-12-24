@@ -480,7 +480,6 @@
 - **可攜目錄的薄殼 .deb** — 打包腳本已在（`build-portable-deb.sh`，2.1.205），Ubuntu 22.04／24.04／26.04、Debian 12 的容器實際安裝、升級、移除各 90 項全過。差：在真的舊系統上裝一次並串流（容器沒有 systemd 與顯示卡）；改用它當正式 `.deb` 要你決定。舊系統用的 AppImage（`build-portable-client.sh`）建得出來，七個發行版的容器都啟動得起來（`docs/linux_portable_client.md` §4），差真機串流。設計在 `docs/linux_portable_server.md`。
 - **Linux 主機的多連線** — server 端已做（§ML-LINUX）：CachyOS 常駐 server 宣告 2 個位址、單網卡 client 回歸通過。剩：兩條連線的場次（平面與 VR 各一場，`vr_multilink_fault` 斷一條不中斷），
   要有兩張網卡的 client（頭盔，或接上 Wi-Fi 的筆電）；client（Qt、頭盔、Android）的「多連線」開關。2.1.205 起同網段的雙網卡 client 會把第二條配到主機的另一個位址（連不到就退回）。
-- **Linux client 的 `-O3 -flto` 從未生效** — qmake 的 `force_debug_info` 讓 release 實際是 `-O2 -g`；改了會動到已出貨 AppImage 的程式碼產生，要先量效益。背景在 `docs/steam_frame_client.md` §4。
 - **跟不上的遊戲要不要壓到整數分頻（§VR-RT-PACE）** — GRIP 每 23 ms 交一張（CPU 的上限），88% 不在格線上。壓到 48 或 36 fps 每張都落在格線上，是少幾張換延遲固定；要配戴比較才決定。
 - **弱卡只編一隻眼（§VR-ENC-OFFLOAD）** — 量過不划算：host 的 1660 Ti 單眼 HEVC p95 約 9 ms，強卡自己編兩眼只要 3.1 ms。弱卡解除降頻或換卡後再重測（`Sunshine/tools/enc_offload_probe/`）。
 - **雙顯卡研究借鑒剩下的** — 1660 Ti 的 NVOF 光流、Quest 照 WiVRn 的行為（無 layer 送黑、姿態全零不送、cylinder 退 quad）、無頭 Monado 進到 FOCUSED；
