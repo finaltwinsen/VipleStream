@@ -155,12 +155,13 @@ bool fetchHostText(const MediaOptions& o, const std::string& url, int pin, size_
     return true;
 }
 
-// §VR-PLAYER（V3）：host 分享的檔案。不交給 FFmpeg 的 http 自己處理續傳：server 每次最多回 8 MB，FFmpeg 把比要求短
+// §VR-PLAYER（V3）：host 分享的檔案。不交給 FFmpeg 的 http 自己處理續傳：server 每次最多回 8 MB（舊主機），FFmpeg 把比要求短
 // 的 206 當成連線中斷、用遞增的延遲重連，seek 時又會卡在沒讀完的舊連線上（2026-10-19 builder 實測 seek 要 5～10 秒或卡死）。
-// 這裡自己當 AVIOContext：每一段明確要求「offset 到 offset＋8 MB」（http 的 offset／end_offset 選項，一段一條連線），
+// 這裡自己當 AVIOContext：每一段明確要求「offset 到 offset＋目前段長」（http 的 offset／end_offset 選項，一段一條連線），
 // 讀完這一段才開下一段；seek 只改位置，下一次讀的時候從新的位置開一段。
+// §MEDIA-RANGE-STREAM：段長預設 8 MB；開場成功後問 /viple/media/roots，主機有宣告 <MediaRangeMax> 才放大（最多 64 MB）。
 struct RangeReader {
-    static constexpr int64_t kChunk = 8ll * 1024 * 1024;  // 同 server 的 k_max_chunk
+    static constexpr int64_t kChunk = rangeprefetch::kChunk;  // 沒看到主機宣告時的每段大小
     static constexpr std::chrono::seconds kRetryFor {30};
     // §HOST-ASLEEP：送了喚醒封包之後從那一刻起改撐這麼久（主機從睡眠醒來到連得上約 35～40 秒）
     static constexpr std::chrono::seconds kRetryAfterWake {60};
@@ -173,6 +174,8 @@ struct RangeReader {
     AVIOContext* sub = nullptr;     // 目前這一段
     int64_t pos = 0;                // 下一個要讀的位置
     int64_t subEnd = 0;             // 這一段的結尾（不含）
+    int64_t subStart = 0;           // 這一段的開頭（算這一塊真正多長，預開門檻用）
+    int64_t chunk = kChunk;         // 目前每段最多要多少；看到主機宣告才放大（§MEDIA-RANGE-STREAM）
     int64_t size = -1;
     std::function<bool()> wakeHost; // §HOST-ASLEEP：見 MediaOptions::wakeHost
     bool wakeAsked = false;         // 這一次中斷已經叫過了；再讀到資料才重設（一次中斷只叫一次）
@@ -318,10 +321,10 @@ struct RangeReader {
 
     void maybeStartPrefetch()
     {
-        if (sub == nullptr || !rangeprefetch::shouldStart(pos, subEnd, size)) {
+        if (sub == nullptr || !rangeprefetch::shouldStart(pos, subEnd, size, chunk, subStart)) {
             return;
         }
-        const auto next = rangeprefetch::nextRange(subEnd, size);
+        const auto next = rangeprefetch::nextRange(subEnd, size, chunk);
         if (next.valid) {
             startPrefetch(next.offset, next.end);
         }
@@ -367,6 +370,7 @@ struct RangeReader {
                 size = sz;
             }
         }
+        subStart = at;
         subEnd = size > 0 ? std::min(size, end) : end;
         return PrefetchOutcome::Opened;
     }
@@ -401,13 +405,56 @@ struct RangeReader {
         av_dict_free(&base);
     }
 
+    // §MEDIA-RANGE-STREAM：開場的檔案連線驗過之後，用同一組憑證問 /viple/media/roots 有沒有 <MediaRangeMax>。
+    // 舊主機沒有這個元素（或問不到）就維持 8 MB；任何失敗都不影響播放。逾時壓在 5 秒內，不讓主機其餘部分卡住開場。
+    void refreshChunk()
+    {
+        if (interrupted()) {
+            return;
+        }
+        const std::string roots = rangecaps::rootsUrl(url);
+        if (roots.empty()) {
+            return;
+        }
+        AVDictionary* o = nullptr;
+        av_dict_copy(&o, base, 0);
+        av_dict_set(&o, "rw_timeout", "5000000", 0);
+        AVIOContext* io = nullptr;
+        const int e = avio_open2(&io, roots.c_str(), AVIO_FLAG_READ, &interrupt, &o);
+        av_dict_free(&o);
+        if (e < 0 || io == nullptr) {
+            if (io != nullptr) {
+                avio_closep(&io);
+            }
+            return;
+        }
+        std::string body;
+        char buf[4096];
+        while (body.size() <= 256 * 1024 && !interrupted()) {
+            const int n = avio_read(io, reinterpret_cast<unsigned char*>(buf), sizeof(buf));
+            if (n <= 0) {
+                break;
+            }
+            body.append(buf, static_cast<size_t>(n));
+        }
+        avio_closep(&io);
+        const auto declared = rangecaps::parseMaxChunk(body, 0);
+        if (declared > 0) {
+            chunk = declared;
+            if (chunk != kChunk) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER] shared video ranges up to %lld MB (declared by the PC)",
+                            static_cast<long long>(chunk / (1024 * 1024)));
+            }
+        }
+    }
+
     bool openAt(int64_t at)
     {
         cancelPrefetch();
         avio_closep(&sub);
         AVDictionary* o = nullptr;
         av_dict_copy(&o, base, 0);
-        const int64_t end = size > 0 ? std::min(size, at + kChunk) : at + kChunk;
+        const int64_t end = size > 0 ? std::min(size, at + chunk) : at + chunk;
         av_dict_set_int(&o, "offset", at, 0);
         av_dict_set_int(&o, "end_offset", end, 0);
         const int e = avio_open2(&sub, url.c_str(), AVIO_FLAG_READ, &interrupt, &o);
@@ -423,6 +470,7 @@ struct RangeReader {
                 size = sz;
             }
         }
+        subStart = at;
         subEnd = size > 0 ? std::min(size, end) : end;
         return true;
     }
@@ -430,9 +478,16 @@ struct RangeReader {
     // §VR-PLAYER-PIN：第一次連線，順便決定用哪一張主機憑證驗；之後每一段都沿用同一張（寫進 base）
     bool openFirst(const std::vector<MediaOptions::TlsPin>& pins)
     {
+        const auto open_and_cap = [&]() {
+            if (!openAt(0)) {
+                return false;
+            }
+            refreshChunk();
+            return true;
+        };
         if (pins.empty()) {
             av_dict_set(&base, "tls_verify", "0", 0);
-            return openAt(0);
+            return open_and_cap();
         }
         av_dict_set(&base, "tls_verify", "1", 0);
         const bool gnutls = playercert::isGnuTlsBackend(avformat_configuration());
@@ -445,7 +500,7 @@ struct RangeReader {
             av_dict_set(&base, "ca_file", pins[i].caFile.c_str(), 0);
             const std::string verifyHost = playercert::ffmpegVerifyHost(pins[i].verifyHost, gnutls);
             av_dict_set(&base, "verifyhost", verifyHost.c_str(), 0);
-            if (openAt(0)) {
+            if (open_and_cap()) {
                 pinUsed = static_cast<int>(i);
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-PLAYER-PIN] the PC proved it holds its saved certificate (%d of %d)",
                             static_cast<int>(i) + 1, static_cast<int>(pins.size()));

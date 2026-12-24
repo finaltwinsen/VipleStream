@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -46,13 +47,16 @@ struct Result;
 
 namespace player {
 
-// §MEDIA-PARALLEL：RangeReader 一次 8 MB 的下一段規劃（不依賴 Qt／SDL／網路，單元測試見 player_buffer）。
+// §MEDIA-PARALLEL：RangeReader 每一段的下一段規劃（不依賴 Qt／SDL／網路，單元測試見 player_buffer）。
 // 目前這段剩不到一半才預先開下一段：交握有足夠時間做完，而只讀一點就跳走的情況（開檔讀標頭、讀索引、拖進度）
 // 不會讓主機白讀一段。
+// §MEDIA-RANGE-STREAM：每段大小預設 8 MB（舊主機）；主機在 /viple/media/roots 宣告 <MediaRangeMax> 後才放大，
+// 最多 kMaxChunk（同 server 的 media_range_send::k_max_range_bytes）。舊 client 連新主機仍要 8 MB，主機會照要求截短。
 namespace rangeprefetch {
 
-constexpr std::int64_t kChunk = 8ll * 1024 * 1024;  // 同 server 的 k_max_chunk
-constexpr std::int64_t kAhead = kChunk / 2;         // 剩下不到一半才開
+constexpr std::int64_t kChunk = 8ll * 1024 * 1024;      // 舊主機的每段上限；沒看到宣告時沿用
+constexpr std::int64_t kMaxChunk = 64ll * 1024 * 1024;  // 新主機宣告的上限（同 server）
+constexpr std::int64_t kAhead = kChunk / 2;             // 預設剩下不到一半才開
 
 struct NextRange {
     std::int64_t offset = 0;
@@ -60,14 +64,23 @@ struct NextRange {
     bool valid = false;
 };
 
-// size <= 0 表示還不知道檔案大小；下一段從 currentEnd 開始，最多 kChunk
-inline NextRange nextRange(std::int64_t currentEnd, std::int64_t size)
+// 沒宣告（<=0）或未來主機宣告得比 client 認得的大時，都截在 client 支援的範圍內。
+inline std::int64_t usableChunk(std::int64_t maxChunk)
+{
+    if (maxChunk <= 0) {
+        return kChunk;
+    }
+    return std::min(maxChunk, kMaxChunk);
+}
+
+// size <= 0 表示還不知道檔案大小；下一段從 currentEnd 開始，最多 maxChunk（預設 8 MB）
+inline NextRange nextRange(std::int64_t currentEnd, std::int64_t size, std::int64_t maxChunk = kChunk)
 {
     NextRange r;
     if (currentEnd < 0 || (size > 0 && currentEnd >= size)) {
         return r;
     }
-    const std::int64_t limit = currentEnd + kChunk;
+    const std::int64_t limit = currentEnd + usableChunk(maxChunk);
     const std::int64_t end = size > 0 && size < limit ? size : limit;
     if (end <= currentEnd) {
         return r;
@@ -78,16 +91,21 @@ inline NextRange nextRange(std::int64_t currentEnd, std::int64_t size)
     return r;
 }
 
-// pos 還在目前這一段、剩不到 kAhead、而且後面還有下一段才預先開
-inline bool shouldStart(std::int64_t pos, std::int64_t currentEnd, std::int64_t size)
+// pos 還在目前這一段（segmentStart 起算，長度 currentEnd−segmentStart）、剩不到這一段的一半、
+// 而且後面還有下一段才預先開。用目前段長的一半而不是固定值：64 MB 的段在 500 Mbps 下只剩 4 MB
+// 才開時，120 ms 往返會來不及；第一段仍只有 8 MB 時後半段也只要 4 MB 不用提前整段都預開。
+inline bool shouldStart(std::int64_t pos, std::int64_t currentEnd, std::int64_t size, std::int64_t maxChunk = kChunk,
+                        std::int64_t segmentStart = 0)
 {
     if (pos < 0 || pos >= currentEnd || (size > 0 && pos >= size)) {
         return false;
     }
-    if (currentEnd - pos > kAhead) {
+    const std::int64_t segBytes = currentEnd > segmentStart ? currentEnd - segmentStart : 0;
+    const std::int64_t ahead = std::min(usableChunk(maxChunk), segBytes) / 2;
+    if (ahead <= 0 || currentEnd - pos > ahead) {
         return false;
     }
-    return nextRange(currentEnd, size).valid;
+    return nextRange(currentEnd, size, maxChunk).valid;
 }
 
 // 預先開好的那一段只在位址完全相等時沿用（seek 或換段後不可以用到舊的）
@@ -97,6 +115,63 @@ inline bool matches(std::int64_t prefetchedOffset, std::int64_t wantedOffset)
 }
 
 }  // namespace rangeprefetch
+
+// §MEDIA-RANGE-STREAM：主機在 /viple/media/roots 的 XML 宣告 <MediaRangeMax>（位元組）；沒有這個元素是舊主機。
+namespace rangecaps {
+
+// 解析 <MediaRangeMax>；沒有、格式不對或 0 回 fallback，超過 client 上限截成 kMaxChunk。
+inline std::int64_t parseMaxChunk(const std::string& body, std::int64_t fallback = rangeprefetch::kChunk)
+{
+    static const std::string open = "<MediaRangeMax>";
+    static const std::string close = "</MediaRangeMax>";
+    const size_t a = body.find(open);
+    if (a == std::string::npos) {
+        return fallback;
+    }
+    const size_t begin = a + open.size();
+    const size_t b = body.find(close, begin);
+    if (b == std::string::npos || b == begin) {
+        return fallback;
+    }
+    std::uint64_t value = 0;
+    for (size_t i = begin; i < b; i++) {
+        const char c = body[i];
+        if (c < '0' || c > '9') {
+            return fallback;
+        }
+        const auto digit = static_cast<std::uint64_t>(c - '0');
+        if (value > (UINT64_MAX - digit) / 10) {
+            return rangeprefetch::kMaxChunk;
+        }
+        value = value * 10 + digit;
+    }
+    if (value == 0) {
+        return fallback;
+    }
+    if (value > static_cast<std::uint64_t>(rangeprefetch::kMaxChunk)) {
+        return rangeprefetch::kMaxChunk;
+    }
+    return static_cast<std::int64_t>(value);
+}
+
+// /viple/media/file?root=…&path=… 換成同一個主機的 /viple/media/roots（不帶 query）；不是分享端點就回空字串。
+inline std::string rootsUrl(const std::string& fileUrl)
+{
+    const size_t scheme = fileUrl.find("://");
+    if (scheme == std::string::npos) {
+        return {};
+    }
+    const size_t q = fileUrl.find('?', scheme + 3);
+    std::string base = fileUrl.substr(0, q);
+    static const std::string filePath = "/viple/media/file";
+    if (base.size() < filePath.size() || base.compare(base.size() - filePath.size(), filePath.size(), filePath) != 0) {
+        return {};
+    }
+    base.replace(base.size() - filePath.size(), filePath.size(), "/viple/media/roots");
+    return base;
+}
+
+}  // namespace rangecaps
 
 // §MEDIA-QUALITY：/viple/media/roots 的 XML 裡 <Transcode> 的內容；沒有這個元素、或空元素都回空字串
 namespace transcodecaps {
