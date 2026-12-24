@@ -994,7 +994,7 @@ namespace vr::host_action {
   }
 
   namespace detail {
-    /// 这一次查不到身分（0）時保留已知值；否則一次暫時失敗會把身分洗掉、之後就偵測不到換檔
+    /// 這次查不到身分（0）時保留已知值；否則一次暫時失敗會把身分洗掉、之後就偵測不到換檔
     inline uint64_t keep_known_identity(uint64_t known, uint64_t observed) {
       return observed != 0 ? observed : known;
     }
