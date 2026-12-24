@@ -21,6 +21,7 @@
 #include <memory>
 #include "ffmpeg-renderers/renderer.h"
 #include "ffmpeg-renderers/pacer/pacer.h"
+#include "ffmpeg-renderers/pacer/frame_recv_table.h"  // §VIPLE-2D-PERF
 #include "pyrowave_decoder_bridge.h"
 
 extern "C" {
@@ -399,6 +400,8 @@ private:
     uint32_t m_2DPerfNetDrop = 0;
     uint32_t m_2DPerfPacerDrop = 0;
     uint64_t m_2DPerfWindowStartUs = 0;
+    // 每張真實畫面的收到時間（pts→時間表）；只有解碼執行緒寫、Pacer 呈現執行緒讀取後消耗
+    FrameRecvTable::Table m_FrameRecvTable;
 
     static const uint8_t k_H264TestFrame[];
     static const uint8_t k_HEVCMainTestFrame[];

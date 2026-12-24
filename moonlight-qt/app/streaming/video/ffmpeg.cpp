@@ -995,12 +995,17 @@ void FFmpegVideoDecoder::recordPacerRenderSamples(double queueMs, double renderM
 void FFmpegVideoDecoder::onPacerRendered(uint64_t beforeRender, uint64_t afterRender, const AVFrame* frame)
 {
     // §VIPLE-2D-PERF：pkt_dts＝進 Pacer 佇列的時間（與 Pacer 既有統計同一個欄位）。
-    // 「收到→顯示」需要每幀的收到時間，AVFrame 的 reordered_opaque 在 FFmpeg 7 已移除，之後另找欄位再補（目前印 n/a）
+    // 「收到→顯示」的收到時間在解碼時記進小表，token 掛在 frame->opaque；補幀產生的畫面沒有 token、
+    // pts 對不上或表項已被覆寫時取不到，total 維持 -1（統計印 n/a），不拿別張的時間充數。
     const uint64_t pktDts = (uint64_t)frame->pkt_dts;
-    const uint64_t enqUs = 0;
+    uint64_t enqUs = 0;
+    if (frame->opaque != nullptr) {
+        const uint32_t token = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(frame->opaque));
+        enqUs = m_FrameRecvTable.take(token, (uint64_t)frame->pts);
+    }
     const double queueMs = (pktDts > 0 && beforeRender >= pktDts) ? (double)(beforeRender - pktDts) / 1000.0 : -1.0;
     const double renderMs = (afterRender >= beforeRender) ? (double)(afterRender - beforeRender) / 1000.0 : -1.0;
-    const double totalMs = (enqUs > 0 && afterRender >= enqUs) ? (double)(afterRender - enqUs) / 1000.0 : -1.0;
+    const double totalMs = FrameRecvTable::totalMs(enqUs, afterRender);
     recordPacerRenderSamples(queueMs, renderMs, totalMs);
 }
 
@@ -1392,6 +1397,7 @@ bool FFmpegVideoDecoder::reset()
         m_2DPerfPacerDrop = 0;
         m_2DPerfWindowStartUs = 0;
     }
+    m_FrameRecvTable.clear();
 
     // This must be called after deleting Pacer because it
     // may be holding AVFrames to free in its destructor.
@@ -5179,6 +5185,9 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     int stallFrame = 0;
                     int stallPending = 0;
 
+                    // §VIPLE-2D-PERF：每張解出的畫面先清掉上一張可能留下的標記，只有下面配到 DU 的才記收到時間
+                    frame->opaque = nullptr;
+
                     if (!m_FrameInfoQueue.isEmpty()) {
                         // Data buffers in the DU are not valid here!
                         DECODE_UNIT du = m_FrameInfoQueue.dequeue();
@@ -5226,6 +5235,15 @@ void FFmpegVideoDecoder::decoderThreadProc()
 
                         // Store the presentation time (90 kHz timebase)
                         frame->pts = (int64_t)du.rtpTimestamp;
+                        // §VIPLE-2D-PERF：把這張真實畫面的收到時間（第一包到達時間）配給 frame->pts（rtpTimestamp），
+                        // token 放 AVFrame::opaque（全專案沒有別的地方用 AVFrame 的 opaque）；等 Pacer 呈現後取回。
+                        // 佇列裡沒有對應 DU（解碼器多吐或合成幀）就不記，呈現時自然查不到、印 n/a。
+                        if (du.receiveTimeUs != 0) {
+                            const uint32_t recvToken = m_FrameRecvTable.put((uint64_t)du.rtpTimestamp, du.receiveTimeUs);
+                            if (recvToken != 0) {
+                                frame->opaque = reinterpret_cast<void*>(static_cast<uintptr_t>(recvToken));
+                            }
+                        }
                         // M4a R1：renderer 端看到的是這個 pts，render pose 以它為 key 交給 XrVideo
                         if (m_VrPendingMetaValid) {
                             // 只給配對的那一幀（中途被丟的幀不可把 meta 留給下一幀）
