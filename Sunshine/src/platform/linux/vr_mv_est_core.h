@@ -171,8 +171,8 @@ VIPLE_MV_FN void viple_mv_patch(const float *cur, int w, int h, int x, int y, fl
   }
 }
 
-/// 通過信心門檻就做次像素，否則歸零
-VIPLE_MV_FN void viple_mv_accept(const float *prev, int w, int h, const float patch[9], int x, int y, float gx, float gy, viple_mv_flow_t &f) {
+/// 通過信心門檻就做次像素（hstep 是兩側取樣的格距），否則歸零
+VIPLE_MV_FN void viple_mv_accept_step(const float *prev, int w, int h, const float patch[9], int x, int y, float gx, float gy, viple_mv_flow_t &f, float hstep) {
   if (!(f.c_zero - f.best > viple_mv_max(0.40f * f.c_zero + 0.08f, 0.08f))) {
     f.x = f.y = 0.f;
     f.best = f.c_zero;
@@ -180,19 +180,63 @@ VIPLE_MV_FN void viple_mv_accept(const float *prev, int w, int h, const float pa
   }
   const float bx = gx + f.x;
   const float by = gy + f.y;
-  const float cxm = viple_mv_cost(prev, w, h, patch, x, y, bx - 1.f, by);
-  const float cxp = viple_mv_cost(prev, w, h, patch, x, y, bx + 1.f, by);
-  const float cym = viple_mv_cost(prev, w, h, patch, x, y, bx, by - 1.f);
-  const float cyp = viple_mv_cost(prev, w, h, patch, x, y, bx, by + 1.f);
+  const float cxm = viple_mv_cost(prev, w, h, patch, x, y, bx - hstep, by);
+  const float cxp = viple_mv_cost(prev, w, h, patch, x, y, bx + hstep, by);
+  const float cym = viple_mv_cost(prev, w, h, patch, x, y, bx, by - hstep);
+  const float cyp = viple_mv_cost(prev, w, h, patch, x, y, bx, by + hstep);
   const float bc = viple_mv_cost(prev, w, h, patch, x, y, bx, by);
   const float denx = cxm - 2.f * bc + cxp;
   const float deny = cym - 2.f * bc + cyp;
   if (denx > 1e-5f) {
-    f.x += viple_mv_clamp(0.5f * (cxm - cxp) / denx, -0.5f, 0.5f);
+    f.x += viple_mv_clamp(0.5f * (cxm - cxp) / denx, -0.5f, 0.5f) * hstep;
   }
   if (deny > 1e-5f) {
-    f.y += viple_mv_clamp(0.5f * (cym - cyp) / deny, -0.5f, 0.5f);
+    f.y += viple_mv_clamp(0.5f * (cym - cyp) / deny, -0.5f, 0.5f) * hstep;
   }
+}
+
+VIPLE_MV_FN void viple_mv_accept(const float *prev, int w, int h, const float patch[9], int x, int y, float gx, float gy, viple_mv_flow_t &f) {
+  viple_mv_accept_step(prev, w, h, patch, x, y, gx, gy, f, 1.f);
+}
+
+VIPLE_MV_FN float viple_mv_l3_at(const float *l3, int w, int h, int x, int y) {
+  return l3[viple_mv_clampi(y, 0, h - 1) * w + viple_mv_clampi(x, 0, w - 1)];
+}
+
+VIPLE_MV_FN float viple_mv_hp_at(const float *l3, int w, int h, int x, int y) {
+  x = viple_mv_clampi(x, 0, w - 1);
+  y = viple_mv_clampi(y, 0, h - 1);
+  return viple_mv_l3_at(l3, w, h, x, y) -
+         0.25f * (viple_mv_l3_at(l3, w, h, x, y - 1) + viple_mv_l3_at(l3, w, h, x, y + 1) +
+                  viple_mv_l3_at(l3, w, h, x - 1, y) + viple_mv_l3_at(l3, w, h, x + 1, y));
+}
+
+/// 細線候選格的脊線響應：沿著近乎水平的方向（±2 格）平均垂直方向的亮脊。
+/// 單一格的對比在 1/8 亮度裡很淡，橫向平均 5 格壓低背景紋理與雜訊，斜率 0～10 度仍留在同一列。
+VIPLE_MV_FN float viple_mv_line_ridge(const float *l3, int w, int h, int x, int y) {
+  float s = 0.f;
+  for (int i = -2; i <= 2; ++i) {
+    const int xx = viple_mv_clampi(x + i, 0, w - 1);
+    s += viple_mv_l3_at(l3, w, h, xx, y) -
+         0.5f * (viple_mv_l3_at(l3, w, h, xx, y - 1) + viple_mv_l3_at(l3, w, h, xx, y + 1));
+  }
+  return s / 5.f;
+}
+
+/// 局部背景粗糙度：取上下各 2 格的 |高通|（高通半徑 1 格，碰不到只有 1 格的細線）
+VIPLE_MV_FN float viple_mv_local_noise(const float *l3, int w, int h, int x, int y) {
+  float s = 0.f;
+  for (int dx = -2; dx <= 2; dx += 2) {
+    s += viple_mv_abs(viple_mv_hp_at(l3, w, h, x + dx, y - 2));
+    s += viple_mv_abs(viple_mv_hp_at(l3, w, h, x + dx, y + 2));
+  }
+  return s * (1.f / 6.f);
+}
+
+/// 只在細線候選格（脊線響應高於固定門檻、也高於局部雜訊的 2 倍）才做 1/4 格細搜
+VIPLE_MV_FN bool viple_mv_line_candidate(const float *l3, int w, int h, int x, int y) {
+  const float r = viple_mv_line_ridge(l3, w, h, x, y);
+  return r > 0.008f && r >= 2.f * viple_mv_local_noise(l3, w, h, x, y);
 }
 
 VIPLE_MV_FN void viple_mv_try(const float *prev, int w, int h, const float patch[9], int x, int y, float gx, float gy, float dx, float dy, viple_mv_flow_t &f) {
@@ -251,7 +295,8 @@ VIPLE_MV_FN viple_mv_flow_t viple_mv_search4(const viple_mv_params_t &p, const f
   return f;
 }
 
-/// 1/8 層的細修：用 1/16 的位移當起點
+/// 1/8 層的細修：用 1/16 的位移當起點。細線候選格除了原本的整格搜尋，
+/// 再用 1/4 格網格（先 0.5 格掃 ±2 格、再 ±0.25 格微調）重算一次，兩者取成本較低者。
 VIPLE_MV_FN viple_mv_flow_t viple_mv_refine3(const viple_mv_params_t &p, const float *cur, const float *prev, const viple_mv_flow_t *flow4, int x, int y) {
   viple_mv_flow_t f = {0.f, 0.f, 0.f, 0.f};
   if (!p.have_prev) {
@@ -291,13 +336,42 @@ VIPLE_MV_FN viple_mv_flow_t viple_mv_refine3(const viple_mv_params_t &p, const f
   const float ix = 2.f * (r0[x0].x * w00 + r0[x1].x * w10 + r1[x0].x * w01 + r1[x1].x * w11);
   const float iy = 2.f * (r0[x0].y * w00 + r0[x1].y * w10 + r1[x0].y * w01 + r1[x1].y * w11);
   const int rad = ix * ix + iy * iy > 0.01f ? 2 : 3;
+  if (!viple_mv_line_candidate(cur, w, h, x, y)) {
+    for (int dy = -rad; dy <= rad; ++dy) {
+      for (int dx = -rad; dx <= rad; ++dx) {
+        viple_mv_try(prev, w, h, patch, x, y, gx, gy, ix + (float) dx, iy + (float) dy, f);
+      }
+    }
+    viple_mv_accept(prev, w, h, patch, x, y, gx, gy, f);
+    return f;
+  }
+  viple_mv_flow_t base = {0.f, 0.f, f.c_zero, f.c_zero};
   for (int dy = -rad; dy <= rad; ++dy) {
     for (int dx = -rad; dx <= rad; ++dx) {
-      viple_mv_try(prev, w, h, patch, x, y, gx, gy, ix + (float) dx, iy + (float) dy, f);
+      viple_mv_try(prev, w, h, patch, x, y, gx, gy, ix + (float) dx, iy + (float) dy, base);
     }
   }
-  viple_mv_accept(prev, w, h, patch, x, y, gx, gy, f);
-  return f;
+  viple_mv_accept(prev, w, h, patch, x, y, gx, gy, base);
+
+  viple_mv_flow_t fine = {0.f, 0.f, f.c_zero, f.c_zero};
+  for (int j = -4; j <= 4; ++j) {
+    for (int i = -4; i <= 4; ++i) {
+      viple_mv_try(prev, w, h, patch, x, y, gx, gy, ix + 0.5f * (float) i, iy + 0.5f * (float) j, fine);
+    }
+  }
+  if (fine.best < fine.c_zero) {
+    const float bx = fine.x;
+    const float by = fine.y;
+    for (int j = -1; j <= 1; ++j) {
+      for (int i = -1; i <= 1; ++i) {
+        if (i != 0 || j != 0) {
+          viple_mv_try(prev, w, h, patch, x, y, gx, gy, bx + 0.25f * (float) i, by + 0.25f * (float) j, fine);
+        }
+      }
+    }
+  }
+  viple_mv_accept_step(prev, w, h, patch, x, y, gx, gy, fine, 0.25f);
+  return base.best <= fine.best + 1e-6f ? base : fine;
 }
 
 /// v 是 1/8 層的像素；resid 是 9 點絕對差總和

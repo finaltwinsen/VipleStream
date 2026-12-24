@@ -180,6 +180,57 @@ float cost_3x3(Texture2D<float> prev_tex, float cur_patch[9], float2 uv, float2 
     return c;
 }
 
+// 以 texel 中心直接讀 L3 亮度（細線候選格用）
+float l3_cell(int x, int y) {
+    x = clamp(x, 0, (int)l3_w - 1);
+    y = clamp(y, 0, (int)l3_h - 1);
+    return cur_l3.Load(int3(x, y, 0));
+}
+
+float l3_hp(int x, int y) {
+    x = clamp(x, 0, (int)l3_w - 1);
+    y = clamp(y, 0, (int)l3_h - 1);
+    return l3_cell(x, y) - 0.25f * (l3_cell(x, y - 1) + l3_cell(x, y + 1) + l3_cell(x - 1, y) + l3_cell(x + 1, y));
+}
+
+// 近乎水平（0～10 度）的亮細線：沿 ±2 格平均垂直方向的亮脊，背景紋理與雜訊被壓低
+float line_ridge(int x, int y) {
+    float s = 0.0f;
+    for (int i = -2; i <= 2; i++) {
+        int xx = clamp(x + i, 0, (int)l3_w - 1);
+        s += l3_cell(xx, y) - 0.5f * (l3_cell(xx, y - 1) + l3_cell(xx, y + 1));
+    }
+    return s / 5.0f;
+}
+
+// 上下各 2 格的 |高通|；高通半徑 1 格，碰不到只有 1 格高的細線
+float local_noise(int x, int y) {
+    float s = 0.0f;
+    for (int dx = -2; dx <= 2; dx += 2) {
+        s += abs(l3_hp(x + dx, y - 2)) + abs(l3_hp(x + dx, y + 2));
+    }
+    return s * (1.0f / 6.0f);
+}
+
+bool line_candidate(int x, int y) {
+    float r = line_ridge(x, y);
+    return r > 0.008f && r >= 2.0f * local_noise(x, y);
+}
+
+// 以 hstep 為兩側取樣距的拋物線次像素細化
+void parabola_refine(Texture2D<float> prev_tex, float cur_patch[9], float2 uv, float2 g, float2 px, float xmin, float xmax, float ymin, float ymax, inout float2 bd, float hstep) {
+    float2 d = g + bd;
+    float cxm = cost_3x3(prev_tex, cur_patch, uv, d + float2(-hstep, 0.0f), px, xmin, xmax, ymin, ymax);
+    float cxp = cost_3x3(prev_tex, cur_patch, uv, d + float2( hstep, 0.0f), px, xmin, xmax, ymin, ymax);
+    float cym = cost_3x3(prev_tex, cur_patch, uv, d + float2(0.0f, -hstep), px, xmin, xmax, ymin, ymax);
+    float cyp = cost_3x3(prev_tex, cur_patch, uv, d + float2(0.0f,  hstep), px, xmin, xmax, ymin, ymax);
+    float bc  = cost_3x3(prev_tex, cur_patch, uv, d, px, xmin, xmax, ymin, ymax);
+    float denx = cxm - 2.0f * bc + cxp;
+    float deny = cym - 2.0f * bc + cyp;
+    if (denx > 1e-5f) bd.x += clamp(0.5f * (cxm - cxp) / denx, -0.5f, 0.5f) * hstep;
+    if (deny > 1e-5f) bd.y += clamp(0.5f * (cym - cyp) / deny, -0.5f, 0.5f) * hstep;
+}
+
 [numthreads(16, 16, 1)]
 void cs_luma_down4(uint3 tid : SV_DispatchThreadID) {
     if (tid.x >= l2_w || tid.y >= l2_h) return;
@@ -395,32 +446,84 @@ void cs_refine_l3(uint3 tid : SV_DispatchThreadID) {
         }
         if (!is_hud) {
             int rad = (dot(init, init) > 0.01f) ? 2 : 3;
-            for (int dy = -rad; dy <= rad; dy++) {
-                for (int dx = -rad; dx <= rad; dx++) {
-                    float2 d = init + float2((float)dx, (float)dy);
-                    float c = cost_3x3(prev_l3, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038f * length(d);
-                    if (c < best) {
-                        best = c;
-                        bd = d;
+            if (!line_candidate((int)tid.x, (int)tid.y)) {
+                for (int dy = -rad; dy <= rad; dy++) {
+                    for (int dx = -rad; dx <= rad; dx++) {
+                        float2 d = init + float2((float)dx, (float)dy);
+                        float c = cost_3x3(prev_l3, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038f * length(d);
+                        if (c < best) {
+                            best = c;
+                            bd = d;
+                        }
                     }
                 }
-            }
-            // 若粗層誤零但細層在 ±3 找不到，檢查是否 L3 上其實跟零不同
-            if (c_zero - best > max(0.40f * c_zero + 0.08f, 0.08f)) {
-                float cxm = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2(-1.0f, 0.0f), px, xmin, xmax, ymin, ymax);
-                float cxp = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2( 1.0f, 0.0f), px, xmin, xmax, ymin, ymax);
-                float cym = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2( 0.0f,-1.0f), px, xmin, xmax, ymin, ymax);
-                float cyp = cost_3x3(prev_l3, cur_patch, uv, g + bd + float2( 0.0f, 1.0f), px, xmin, xmax, ymin, ymax);
-                float bc  = cost_3x3(prev_l3, cur_patch, uv, g + bd, px, xmin, xmax, ymin, ymax);
-                float denx = cxm - 2.0f * bc + cxp;
-                float deny = cym - 2.0f * bc + cyp;
-                float2 sub = float2(0.0f, 0.0f);
-                if (denx > 1e-5f) sub.x = clamp(0.5f * (cxm - cxp) / denx, -0.5f, 0.5f);
-                if (deny > 1e-5f) sub.y = clamp(0.5f * (cym - cyp) / deny, -0.5f, 0.5f);
-                bd += sub;
+                // 若粗層誤零但細層在 ±3 找不到，檢查是否 L3 上其實跟零不同
+                if (c_zero - best > max(0.40f * c_zero + 0.08f, 0.08f)) {
+                    parabola_refine(prev_l3, cur_patch, uv, g, px, xmin, xmax, ymin, ymax, bd, 1.0f);
+                } else {
+                    bd = float2(0.0f, 0.0f);
+                    best = c_zero;
+                }
             } else {
-                bd = float2(0.0f, 0.0f);
-                best = c_zero;
+                // 細線候選格：原本的整格搜尋
+                float2 bbase = float2(0.0f, 0.0f);
+                float best_base = c_zero;
+                for (int dy = -rad; dy <= rad; dy++) {
+                    for (int dx = -rad; dx <= rad; dx++) {
+                        float2 d = init + float2((float)dx, (float)dy);
+                        float c = cost_3x3(prev_l3, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038f * length(d);
+                        if (c < best_base) {
+                            best_base = c;
+                            bbase = d;
+                        }
+                    }
+                }
+                if (c_zero - best_base > max(0.40f * c_zero + 0.08f, 0.08f)) {
+                    parabola_refine(prev_l3, cur_patch, uv, g, px, xmin, xmax, ymin, ymax, bbase, 1.0f);
+                } else {
+                    bbase = float2(0.0f, 0.0f);
+                    best_base = c_zero;
+                }
+                // 1/4 格網格：先 0.5 格掃 ±2 格，再在最佳點附近 ±0.25 格微調
+                float2 bfine = float2(0.0f, 0.0f);
+                float best_fine = c_zero;
+                for (int j = -4; j <= 4; j++) {
+                    for (int i = -4; i <= 4; i++) {
+                        float2 d = init + float2(0.5f * (float)i, 0.5f * (float)j);
+                        float c = cost_3x3(prev_l3, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038f * length(d);
+                        if (c < best_fine) {
+                            best_fine = c;
+                            bfine = d;
+                        }
+                    }
+                }
+                if (best_fine < c_zero) {
+                    float2 bs = bfine;
+                    for (int j = -1; j <= 1; j++) {
+                        for (int i = -1; i <= 1; i++) {
+                            if (i == 0 && j == 0) continue;
+                            float2 d = bs + float2(0.25f * (float)i, 0.25f * (float)j);
+                            float c = cost_3x3(prev_l3, cur_patch, uv, g + d, px, xmin, xmax, ymin, ymax) + 0.0038f * length(d);
+                            if (c < best_fine) {
+                                best_fine = c;
+                                bfine = d;
+                            }
+                        }
+                    }
+                }
+                if (c_zero - best_fine > max(0.40f * c_zero + 0.08f, 0.08f)) {
+                    parabola_refine(prev_l3, cur_patch, uv, g, px, xmin, xmax, ymin, ymax, bfine, 0.25f);
+                } else {
+                    bfine = float2(0.0f, 0.0f);
+                    best_fine = c_zero;
+                }
+                if (best_base <= best_fine + 1e-6f) {
+                    bd = bbase;
+                    best = best_base;
+                } else {
+                    bd = bfine;
+                    best = best_fine;
+                }
             }
         }
     }
