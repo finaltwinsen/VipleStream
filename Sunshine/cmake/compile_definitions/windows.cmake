@@ -160,6 +160,9 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/vr_fruc_mv.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/gpu_priority.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/gpu_priority.cpp"
+        # §VR-GPU-STATE：停頓降級時查開機多久與開機以來 nvlddmkm／Display 4101 的系統事件
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/gpu_state.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/gpu_state.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_ram.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_wgc.cpp"
         # §VR M1b V3（S1-08）：display_vr_t（VR bridge frame ring 擷取）

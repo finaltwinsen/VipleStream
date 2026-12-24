@@ -16,6 +16,7 @@
 // local includes
 #include "display.h"
 #include "gpu_priority.h"
+#include "gpu_state.h"
 #include "src/config.h"
 #include "src/logging.h"
 #include "src/vr/vr_adapter_rank.h"
@@ -43,6 +44,8 @@ namespace platf::gpu_prio {
       // 以下只給 owner 用
       ::vr::gpu_prio::monitor_t monitor;
       std::weak_ptr<::vr::session_state_t> session;  ///< monitor 目前這一場
+      std::weak_ptr<::vr::session_state_t> state_session;  ///< 這一場已經查過主機狀態（§VR-GPU-STATE，每場最多一次）
+      uint64_t state_owner = 0;  ///< 沒有 VR session 時改以擷取 scope 擋重複查詢
       std::vector<::vr::gpu_prio::sample_t> batch;
     };
 
@@ -276,7 +279,7 @@ namespace platf::gpu_prio {
 
   void capture_scope::evaluate(std::chrono::steady_clock::time_point now) {
     auto &s = state();
-    std::lock_guard lock(s.mtx);
+    std::unique_lock lock(s.mtx);
     if (s.owner != id_ || !s.monitor.watching()) {
       return;
     }
@@ -298,6 +301,30 @@ namespace platf::gpu_prio {
     log_step(step, applied);
     if (!s.monitor.watching()) {
       inbox().enable(false);
+    }
+    if (step.why == why_e::stalls) {
+      // §VR-GPU-STATE：判定反覆停頓、要降級的那一刻，在背景查一次主機狀態；每場最多一次，不卡擷取或編碼執行緒
+      bool probe = false;
+      if (const auto session = s.session.lock()) {
+        if (s.state_session.lock() != session) {
+          s.state_session = session;
+          probe = true;
+        }
+      } else if (s.state_owner != id_) {
+        s.state_owner = id_;
+        probe = true;
+      }
+      if (probe) {
+        const bool downgraded = applied;
+        lock.unlock();
+        gpu_state::query_async([downgraded](gpu_state::host_state_t state) {
+          BOOST_LOG(info) << gpu_state::format_line(state);
+          if (downgraded && gpu_state::suggest_reboot(state)) {
+            BOOST_LOG(warning) << "[VIPLE-VR-GPU-STATE] hint: recurring stalls lowered the GPU priority to high after graphics driver errors since boot; "
+                                  "restarting the host usually fixes this state"sv;
+          }
+        });
+      }
     }
   }
 
