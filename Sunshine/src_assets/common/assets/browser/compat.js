@@ -844,42 +844,96 @@
 
   function fragment(seq, time, dur, key, data) {
     var flags = key ? 0x02000000 : 0x01010000;
-    var moof = function (offset) {
-      return box('moof', box('mfhd', zeros(4), u32(seq)), box('traf', box('tfhd', [0, 2, 0, 0], u32(1)),
-        box('tfdt', [1, 0, 0, 0], u32(Math.floor(time / 4294967296)), u32(time >>> 0)),
-        box('trun', [0, 0, 7, 1], u32(1), u32(offset), u32(dur), u32(data.length), u32(flags))));
-    };
-    var size = moof(0).length;
-    return concat([moof(size + 8), u32(data.length + 8), [0x6d, 0x64, 0x61, 0x74], data]);
+    var len = data.length;
+    var out = new Uint8Array(108 + len);
+    // moof（100 位元組）＋ mdat 標頭（8）＋ 資料；直接寫進最後那一個緩衝，不再經過 box／concat 的中間陣列
+    put32(out, 0, 100); putTag(out, 4, 0x6d, 0x6f, 0x6f, 0x66);
+    put32(out, 8, 16); putTag(out, 12, 0x6d, 0x66, 0x68, 0x64);
+    put32(out, 16, 0);
+    put32(out, 20, seq);
+    put32(out, 24, 76); putTag(out, 28, 0x74, 0x72, 0x61, 0x66);
+    put32(out, 32, 16); putTag(out, 36, 0x74, 0x66, 0x68, 0x64);
+    put32(out, 40, 0x00020000);
+    put32(out, 44, 1);
+    put32(out, 48, 20); putTag(out, 52, 0x74, 0x66, 0x64, 0x74);
+    put32(out, 56, 0x01000000);
+    put32(out, 60, Math.floor(time / 4294967296));
+    put32(out, 64, time >>> 0);
+    put32(out, 68, 32); putTag(out, 72, 0x74, 0x72, 0x75, 0x6e);
+    put32(out, 76, 0x00000701);
+    put32(out, 80, 1);
+    put32(out, 84, 108);
+    put32(out, 88, dur);
+    put32(out, 92, len);
+    put32(out, 96, flags);
+    put32(out, 100, len + 8); putTag(out, 104, 0x6d, 0x64, 0x61, 0x74);
+    out.set(data, 108);
+    return out;
   }
 
-  /** Annex-B → {sps, pps, data}；data 是前面帶長度的 NAL，參數集與 AUD 拿掉 */
-  function split(d) {
-    var out = { sps: null, pps: null, data: null };
-    var nals = [];
-    var start = -1;
+  /** Annex-B → {sps, pps, data}；data 是前面帶長度的 NAL，參數集與 AUD 拿掉。from＝Annex-B 從哪個位元組開始 */
+  function scanNals(d, from, out, data) {
     var n = d.length;
-    var i = 0;
-    var push = function (end) {
-      while (end > start && d[end - 1] === 0) end--;
-      if (end <= start) return;
-      var nal = d.subarray(start, end);
-      var type = nal[0] & 31;
-      if (type === 7) out.sps = nal;
-      else if (type === 8) out.pps = out.pps || nal;
-      else if (type !== 9 && type !== 12) nals.push(u32(nal.length), nal);
-    };
-    while (i + 2 < n) {
-      if (d[i + 2] > 1) i += 3;
-      else if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1) {
-        if (start >= 0) push(i);
-        start = i + 3;
-        i += 3;
-      } else i++;
+    var start = -1;
+    var i = from || 0;
+    var total = 0;
+    var at = 0;
+    for (;;) {
+      var end = -1;
+      if (i + 2 < n) {
+        if (d[i + 2] > 1) { i += 3; continue; }
+        if (d[i] === 0 && d[i + 1] === 0 && d[i + 2] === 1) {
+          if (start >= 0) end = i;
+          i += 3;
+          if (end < 0) { start = i; continue; }
+        } else { i++; continue; }
+      } else if (start >= 0) {
+        end = n;
+        i = n + 1;
+      } else break;
+      var s = start;
+      var e = end;
+      while (e > s && d[e - 1] === 0) e--;
+      if (e > s) {
+        var type = d[s] & 31;
+        if (!data) {
+          if (type === 7) out.sps = d.subarray(s, e);
+          else if (type === 8) { if (!out.pps) out.pps = d.subarray(s, e); }
+          else if (type !== 9 && type !== 12) total += 4 + e - s;
+        } else if (type !== 7 && type !== 8 && type !== 9 && type !== 12) {
+          var len = e - s;
+          data[at++] = (len >>> 24) & 255;
+          data[at++] = (len >>> 16) & 255;
+          data[at++] = (len >>> 8) & 255;
+          data[at++] = len & 255;
+          data.set(d.subarray(s, e), at);
+          at += len;
+        }
+      }
+      if (end === n) break;
+      start = i;
     }
-    if (start >= 0) push(n);
-    out.data = concat(nals);
+    return total;
+  }
+  function split(d, from) {
+    var out = { sps: null, pps: null, data: null };
+    var total = scanNals(d, from, out, null);
+    out.data = new Uint8Array(total);
+    scanNals(d, from, out, out.data);
     return out;
+  }
+
+  function put32(out, at, v) {
+    out[at] = (v >>> 24) & 255;
+    out[at + 1] = (v >>> 16) & 255;
+    out[at + 2] = (v >>> 8) & 255;
+    out[at + 3] = v & 255;
+  }
+  function putTag(out, at, a, b, c, d) {
+    out[at] = a;
+    out[at + 1] = b;
+    out[at + 2] = c;
+    out[at + 3] = d;
   }
 
   function Player(video, cb) {
@@ -928,6 +982,7 @@
     this.ms = null;
     this.sb = null;
     this.queue = [];
+    this.queue2 = null;
     this.mseAt = 0; // sourceopen 的時間（給開場時間線的 log）
     this.appendAt = 0; // 第一次 appendBuffer 的時間
     this.waitKey = true;
@@ -1034,18 +1089,20 @@
   Player.prototype.packet = function (buf) {
     this.recv++;
     if (buf.byteLength <= 16 || !this.config) return;
-    var v = new DataView(buf);
-    var key = (v.getUint8(1) & 1) !== 0;
-    var frame = v.getUint32(4, true);
-    var pts = v.getUint32(8, true);
-    this.ack = { frame: frame, at: v.getUint32(12, true) };
+    var u = new Uint8Array(buf);
+    var key = (u[1] & 1) !== 0;
+    var frame = (u[4] | (u[5] << 8) | (u[6] << 16) | (u[7] << 24)) >>> 0;
+    var pts = (u[8] | (u[9] << 8) | (u[10] << 16) | (u[11] << 24)) >>> 0;
+    if (!this.ack) this.ack = { frame: 0, at: 0 };
+    this.ack.frame = frame;
+    this.ack.at = (u[12] | (u[13] << 8) | (u[14] << 16) | (u[15] << 24)) >>> 0;
     if (this.frame !== undefined && ((this.frame + 1) >>> 0) !== frame && !key && !this.waitKey) {
       this.waitKey = true;
       this.cb.key();
     }
     this.frame = frame;
     if (this.waitKey && !key) return;
-    var p = split(new Uint8Array(buf, 16));
+    var p = split(u, 16);
     if (key && p.sps && p.pps && (!this.ms || this.renew)) {
       this.open(p.sps, p.pps);
       this.renew = false;
@@ -1113,9 +1170,12 @@
       }
       if (!this.queue.length) return;
       var list = this.queue;
-      this.queue = [];
+      this.queue = this.queue2 || [];
+      this.queue2 = null;
       if (!this.appendAt) this.appendAt = now();
       sb.appendBuffer(list.length === 1 ? list[0] : concat(list));
+      list.length = 0;
+      this.queue2 = list;
     } catch (e) {
       this.fail('append ' + e.name);
     }
@@ -1291,7 +1351,8 @@
     var list = this.wait;
     this.wait = [];
     var n = 0;
-    list.forEach(function (d) { n += d.length - 8; });
+    var i;
+    for (i = 0; i < list.length; i++) n += list[i].length - 8;
     var t0 = this.ctx.currentTime;
     if (this.at < t0 + 0.02) this.at = t0 + 0.12; // 放完了：重新留一點緩衝
     else if (this.at > t0 + 0.4) return; // 積太多：丟掉這一段，不要越來越慢
@@ -1299,11 +1360,12 @@
     var l = b.getChannelData(0);
     var r = b.getChannelData(1);
     var at = 0;
-    list.forEach(function (d) {
+    for (i = 0; i < list.length; i++) {
+      var d = list[i];
       adpcm(d, 0, 0, l, at);
       adpcm(d, 4, 4, r, at);
       at += d.length - 8;
-    });
+    }
     var s = this.ctx.createBufferSource();
     s.buffer = b;
     s.connect(this.ctx.destination);
