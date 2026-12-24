@@ -162,7 +162,8 @@ int main(int argc, char** argv) {
         netReset(rtts[i]);
         CHECK(shake(true, &ms) == 0);
         printf("rtt %3d ms: handshake %4d ms, %d connections, order %s\n", rtts[i], ms, g_connects, g_order);
-        CHECK(ms == 6 * g_rtt + 5 * g_hostMs);
+        // 影像與控制 SETUP 同時送，四段等待取代原本五段
+        CHECK(ms == 5 * g_rtt + 4 * g_hostMs);
         CHECK(g_connects == 5 && g_requests == 5 && strcmp(g_order, "DavcA") == 0);
         CHECK(g_openNow == 0);
         CHECK(strstr(g_log, "5 request(s) on connections opened in advance") != NULL);
