@@ -6880,116 +6880,92 @@ void XrContext::pcvrTimingRelatch(uint64_t seq, uint64_t lastDrawnUs, uint32_t r
     m_PoseErrLastSeq = seq;
 }
 
-// §VR-TRACK-LOCK：每秒一次，依這一秒的 MTP 調整追蹤樣本的相位。
+// §VR-TRACK-LOCK：每秒一次，依這一秒的 MTP 調整追蹤樣本的相位（判斷邏輯在 xrphase.h，這一段只接狀態與印 log）。
 // 樣本往後送（phase 加大）→ host 那一幀用到的樣本比較新 → MTP 等量變小；晚到趕不上 host 讀姿態的時刻，host 就改用
 // 前一筆，MTP 一次跳高一個樣本間隔 T。所以 MTP 對相位是鋸齒。
-//  - 搜尋：每秒往後移 0.25 ms，看到中位數跳高就退回「跳之前那一步再往前 2 ms」，進入維持。
+//  - 搜尋：每秒往後移 0.25 ms。只有 p50 跳動接近一個 T 才當成樣本邊界；約一個顯示週期 P（4T）的跳動是影片晚一格，
+//    不是樣本邊界，不拿來鎖（原本只看「變高」會把影片晚一格誤判成邊界，鎖到任意相位）。
+//  - 鎖定：從邊界前那一步往後退 T/6，等一秒確認 p50 仍在低水位（基準＋退後量＋T/2 內）；不是就依序退 T/8、T/12
+//    共 3 個候選點，都超過時停在實測最低的那一點，不立刻重找（有次數上限、不震盪）。為什麼不固定退 2 ms：144 Hz 的
+//    T 只有 1.736 ms，2 ms 繞過 T 只剩 0.264 ms 的退後量；太大的退後量也會跨過 host 取樣點另一側，所以驗證失敗時
+//    往退少的方向重試。
 //  - 維持：host 的虛擬 vsync 本來就鎖在顯示的節拍上，樣本也鎖上去之後兩者的相位差固定，不必一直找。連 3 秒的
-//    中位數都比鎖定時高過半個 T（例如換了網路路徑）才重新搜尋。
-// 為什麼退 2 ms 這麼多（頭盔實測，2026-10-08）：樣本的到達時刻有 ±1.5 ms 左右的抖動，「晚到的比例」對相位不是一刀切，
-// 而是一段約 3 ms 寬的斜坡——離邊界 1 ms 時有 2～3 成的幀用到前一筆，退到 2 ms 才降到 2% 上下的底噪。
-// 試過依晚到比例自動調整距離：底噪本身就有 1～2%，控制器會一直往前退、繞一圈再撞上邊界，反而變成反向的鋸齒。
+//    中位數都比基準高過半個 T（例如換了網路路徑）才重新搜尋。
 void XrContext::pcvrTrackPhaseStep(std::vector<uint32_t>& mtpUs, uint64_t periodNs)
 {
     if (!m_Options.pcvrTrackLock || m_TimeConv == nullptr || periodNs < 2000000ull || mtpUs.size() < 30) {
         return;
     }
     auto& t = m_PcvrTiming;
-    const int64_t T = static_cast<int64_t>(periodNs) / VIPLE_VR_TRACKING_RATE_MUL;
-    const uint32_t jumpUs = static_cast<uint32_t>(T / 2000);  // 半個樣本間隔
-    const int64_t kStepNs = 250000, kMarginNs = 2000000;
-    auto wrap = [T](int64_t p) {
-        p %= T;
-        return p < 0 ? p + T : p;
+    struct Inner {
+        const void* owner = nullptr;
+        xrphase::TrackPhaseLockState st;
     };
-    const uint32_t p50 = pctOf(mtpUs, 0.50);
-    const uint32_t lo = pctOf(mtpUs, 0.10);
-    size_t lateN = 0;
-    for (uint32_t v : mtpUs) {
-        lateN += v > lo + jumpUs ? 1 : 0;
+    static thread_local Inner s_Lock;
+    if (s_Lock.owner != this || (t.trkWarm == 0 && t.trkLocks == 0 && s_Lock.st.warm != 0)) {
+        s_Lock.owner = this;
+        s_Lock.st = xrphase::TrackPhaseLockState{};
     }
-    t.trkLateSum += static_cast<double>(lateN) / static_cast<double>(mtpUs.size());
-    t.trkLateN++;
-    // §VR-TRACK-RELOCK：比低分位高半個到一個半樣本間隔的幀＝用到前一筆樣本。晚一整格顯示的幀高兩個樣本間隔
-    // （一個顯示週期），那是影像晚到、不是樣本晚到，不算在內（上面的 lateN 把兩種都算了）。
-    double prevFrac = 0.0;
-    if (m_Options.pcvrTrackRelock) {
-        size_t prevN = 0;
-        for (uint32_t v : mtpUs) {
-            prevN += (v > lo + jumpUs && v <= lo + 3 * jumpUs) ? 1 : 0;
-        }
-        prevFrac = static_cast<double>(prevN) / static_cast<double>(mtpUs.size());
-        t.trkPrevSum += prevFrac;
+    auto& st = s_Lock.st;
+    // 10 s 區塊會把累計的比例清掉（MTP10 行印完歸零），這裡承接 frame thread 的欄位。
+    st.lateSum = t.trkLateSum;
+    st.lateN = t.trkLateN;
+    st.prevSum = t.trkPrevSum;
+    const xrphase::TrackLockStepResult res =
+        xrphase::trackPhaseLockStep(st, mtpUs, periodNs, VIPLE_VR_TRACKING_RATE_MUL, m_Options.pcvrTrackRelock);
+    t.trkMode = st.mode == 0 ? 0 : 1;  // MTP10 的 trk 欄位只有 search／hold 兩種
+    t.trkPhaseNs = st.phaseNs;
+    t.trkLastGoodNs = st.lastGoodNs;
+    t.trkPrevMtpUs = st.prevMtpUs;
+    t.trkSettle = st.settle;
+    t.trkClean = st.clean;
+    t.trkWarm = st.warm;
+    t.trkLocks = st.locks;
+    t.trkBackoffs = st.backoffs;
+    t.trkLateSum = st.lateSum;
+    t.trkLateN = st.lateN;
+    t.trkPrevSum = st.prevSum;
+    t.trkMixRun = st.mixRun;
+    if (res.applyPhase) {
+        VrTrackingSender::setPhaseNs(t.trkPhaseNs);
     }
-    // 維持模式假設 host 的相位不動；host 的相位一移（負載變重後控制器把節拍往前拉、或 v3 的步進），樣本離邊界可能
-    // 只剩不到 1 ms：2～3 成的幀用到前一筆、MTP 在差一個樣本間隔的兩個值之間跳，中位數卻不跳，就會停在這個狀態。
-    // 連 5 秒有 15% 以上就重新搜尋（鎖定後的底噪是 0.1～7%，而且那還含晚一格顯示的幀）。不重跑 20 s 的暖機，
-    // 從目前的相位照原本的搜尋走。
-    auto mixedTooLong = [&]() {
-        if (!m_Options.pcvrTrackRelock) {
-            return false;
-        }
-        t.trkMixRun = prevFrac >= 0.15 ? t.trkMixRun + 1 : 0;
-        if (t.trkMixRun < 5) {
-            return false;
-        }
+    const auto& ev = res.event;
+    const int64_t sampleNs = static_cast<int64_t>(periodNs) / VIPLE_VR_TRACKING_RATE_MUL;
+    auto mtpMs = [](uint32_t us) { return us == 0xffffffffu ? -1.0 : static_cast<double>(us) / 1000.0; };
+    switch (ev.kind) {
+    case xrphase::TrackLockEventKind::MixedRelock:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "[VIPLE-VR-POSE] tracking phase: %.0f%% of frames use the previous sample at the locked phase - searching again",
-                    prevFrac * 100.0);
-        t.trkMode = 0;
-        t.trkPrevMtpUs = 0;
-        t.trkClean = 0;
-        t.trkMixRun = 0;
-        t.trkBackoffs++;
-        return true;
-    };
-    if (t.trkWarm < 20) {
-        // 串流剛開始時 host 的虛擬 vsync 還在往顯示的節拍收斂，這時看到的跳動不是樣本相位造成的（頭盔實測：
-        // 開場 10 s 內就「找到邊界」，鎖在錯的位置）。先等 20 秒有量測的時間再開始找。
-        t.trkWarm++;
-        return;
+                    ev.frac * 100.0);
+        break;
+    case xrphase::TrackLockEventKind::AboveRelock:
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-POSE] tracking phase: MTP %.1f ms is above the locked level %.1f ms - searching again",
+                    ev.measuredMtpUs / 1000.0, ev.baseMtpUs / 1000.0);
+        break;
+    case xrphase::TrackLockEventKind::CandidateFailed:
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-POSE] tracking phase candidate: phase=%.2f ms MTP %.1f ms is above the low level %.1f ms "
+                    "(base %.1f ms) - trying next point",
+                    ev.phaseNs / 1e6, ev.measuredMtpUs / 1000.0, ev.limitMtpUs / 1000.0, ev.baseMtpUs / 1000.0);
+        break;
+    case xrphase::TrackLockEventKind::Locked:
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-POSE] tracking phase locked: phase=%.2f ms (sample interval %.2f ms, MTP %.1f -> %.1f ms at "
+                    "the edge, locked MTP %.1f ms, candidates %.2f/%.2f/%.2f ms -> %.1f/%.1f/%.1f ms, tried=%d) #%u",
+                    ev.phaseNs / 1e6, sampleNs / 1e6, ev.baseMtpUs / 1000.0, ev.edgeMtpUs / 1000.0,
+                    ev.lockedMtpUs / 1000.0, ev.candPhaseNs[0] / 1e6, ev.candPhaseNs[1] / 1e6, ev.candPhaseNs[2] / 1e6,
+                    mtpMs(ev.candMtpUs[0]), mtpMs(ev.candMtpUs[1]), mtpMs(ev.candMtpUs[2]), ev.candTried, t.trkLocks);
+        break;
+    case xrphase::TrackLockEventKind::LockFailed:
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "[VIPLE-VR-POSE] tracking phase: all 3 candidates are above the low level (lowest MTP %.1f ms at "
+                    "phase=%.2f ms, base %.1f ms) - holding the lowest",
+                    ev.lockedMtpUs / 1000.0, ev.phaseNs / 1e6, ev.baseMtpUs / 1000.0);
+        break;
+    default:
+        break;
     }
-    if (t.trkMode == 0) {
-        if (t.trkPrevMtpUs != 0 && p50 > t.trkPrevMtpUs + jumpUs) {
-            t.trkPhaseNs = wrap(t.trkLastGoodNs - kMarginNs);
-            t.trkMode = 1;
-            t.trkSettle = 3;
-            t.trkClean = 0;
-            t.trkMixRun = 0;
-            t.trkLocks++;
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-POSE] tracking phase locked: phase=%.2f ms (sample interval %.2f ms, MTP %.1f -> %.1f ms at the edge) #%u",
-                        t.trkPhaseNs / 1e6, T / 1e6, t.trkPrevMtpUs / 1000.0, p50 / 1000.0, t.trkLocks);
-        }
-        else {
-            t.trkLastGoodNs = t.trkPhaseNs;
-            t.trkPhaseNs = wrap(t.trkPhaseNs + kStepNs);  // 繞過 T 等於同一組格點，不會跳
-        }
-        t.trkPrevMtpUs = p50;
-    }
-    else if (t.trkSettle > 0) {
-        t.trkSettle--;  // 相位剛改，樣本新舊混在一起；最後一秒的中位數當基準
-        t.trkPrevMtpUs = p50;
-    }
-    else if (mixedTooLong()) {
-        // §VR-TRACK-RELOCK：已經改回搜尋，下一秒從目前的相位開始
-    }
-    else if (p50 > t.trkPrevMtpUs + jumpUs) {
-        if (++t.trkClean >= 3) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "[VIPLE-VR-POSE] tracking phase: MTP %.1f ms is above the locked level %.1f ms - searching again",
-                        p50 / 1000.0, t.trkPrevMtpUs / 1000.0);
-            t.trkMode = 0;
-            t.trkPrevMtpUs = 0;
-            t.trkClean = 0;
-            t.trkBackoffs++;
-        }
-    }
-    else {
-        t.trkClean = 0;
-        t.trkPrevMtpUs = (t.trkPrevMtpUs * 7 + p50) / 8;
-    }
-    VrTrackingSender::setPhaseNs(t.trkPhaseNs);
 }
 
 // §VIPLE-VR-LAT10：收包報告的時刻由 PltGetMicroseconds 換成 steady_clock，開場設過一次（session.cpp）。Linux 上前者是

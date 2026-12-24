@@ -337,6 +337,268 @@ inline uint32_t phaseMedianUs(RankScan& rank, const std::vector<uint32_t>& phase
     return static_cast<uint32_t>(periodUs == 0 ? v : v % static_cast<int64_t>(periodUs));
 }
 
+// ── §VR-TRACK-LOCK：追蹤樣本相位鎖定的判斷（純邏輯，不依賴 Qt／SDL／網路）────────────────────
+// frame thread 每秒把這 1 s 的 MTP 樣本交給 trackPhaseLockStep。狀態機分成：
+//   mode 0 搜尋：每秒把相位往後推 0.25 ms；p50 的跳動是「撞到樣本邊界」（一個樣本間隔 T 左右）才開始試點，
+//          大跳動（約一個顯示週期 P＝4T，例如影片晚一格顯示）不是樣本邊界，不拿來鎖，相位也不動。
+//   mode 2 驗證候選點：先退到 lastGood 之前 T/6，等 1 秒後看這一秒 p50 是否仍在低的水準
+//          （基準 p50＋退後的量＋T/2 以內）。不是就依序退到 T/8、T/12 重試，最多 3 個候選點；
+//          都超過時選實測最低的那一點停住，不再立刻重找（避免震盪）。
+//   mode 1 維持：跟原本一樣，連續 3 秒高過基準 T/2 才重新搜尋；relock 選項的混合比例規則不變。
+// 為什麼不能只比 p50 是否變高：一個顯示週期（例如 144 Hz 的 6.94 ms）的跳動也有可能是鎖定前後的影片晚一格，
+// 那不是樣本相位造成的，拿它當邊界會鎖到任意相位。候選點退 T/6 而不是固定 2 ms，是因為樣本間隔 T 在
+// 144 Hz（4× 取樣）只有 1.736 ms，固定 2 ms 會繞過 T 回到邊界另一側（等效只退 0.264 ms）；T/6、T/8、T/12
+// 都在一個週期內，退後的量也比舊版略大，晚到比例不會變差；太大的退後量會跨過 host 取樣點另一側，
+// 所以第一次驗證不過就往回退少一點。
+enum class TrackLockEventKind { None, MixedRelock, AboveRelock, CandidateFailed, Locked, LockFailed };
+
+struct TrackLockEvent {
+    TrackLockEventKind kind = TrackLockEventKind::None;
+    double frac = 0.0;              // MixedRelock：最近一秒用到前一筆樣本的比例
+    int64_t phaseNs = 0;            // 鎖定／失敗時最後的相位；CandidateFailed 是目前試的相位
+    uint32_t baseMtpUs = 0;         // 邊界前（lastGood）的低水位 p50
+    uint32_t edgeMtpUs = 0;         // 偵測到樣本邊界那一秒的 p50
+    uint32_t measuredMtpUs = 0;     // 候選點量到的 p50
+    uint32_t limitMtpUs = 0;        // 低水準門檻
+    uint32_t lockedMtpUs = 0;       // Locked／LockFailed 採用的 p50
+    int candIdx = 0;                // 最後／下一個候選點編號（0～2）
+    int candTried = 0;              // 已經量過幾個候選點
+    int64_t candPhaseNs[3] = {0, 0, 0};
+    uint32_t candMtpUs[3] = {0xffffffffu, 0xffffffffu, 0xffffffffu};  // 0xffffffff＝還沒量
+};
+
+struct TrackLockStepResult {
+    bool applyPhase = false;      // false＝這一秒不呼叫 setPhaseNs（暖機期，和原本一樣）
+    TrackLockEvent event;         // 一次最多一個事件
+};
+
+struct TrackPhaseLockState {
+    int mode = 0;                 // 0 搜尋、1 維持、2 驗證候選點
+    int64_t phaseNs = 0;
+    int64_t lastGoodNs = 0;       // 搜尋時上一個低水位相位；試點時是邊界前那一步
+    uint32_t prevMtpUs = 0;       // 搜尋時上一秒 p50；維持時目前基準；驗證時是 baseMtpUs
+    int settle = 0;               // 驗證候選點還要等幾秒
+    int warm = 0;                 // 開場先等 20 秒
+    int clean = 0;
+    uint32_t locks = 0;
+    uint32_t backoffs = 0;
+    double lateSum = 0.0;
+    uint32_t lateN = 0;
+    int mixRun = 0;
+    double prevSum = 0.0;
+    uint32_t baseMtpUs = 0;
+    uint32_t edgeMtpUs = 0;
+    int candIdx = 0;
+    uint32_t candMtpUs[3] = {0xffffffffu, 0xffffffffu, 0xffffffffu};
+};
+
+inline int64_t trackWrapNs(int64_t p, int64_t T)
+{
+    p %= T;
+    return p < 0 ? p + T : p;
+}
+
+// 候選點往邊界前退多少：T/6、T/8、T/12。先試比舊版 2 ms 在 144 Hz 實際等效的 0.264 ms 稍多的 T/6；若因
+// 退太多繞過 host 取樣點另一側而沒通過驗證，再退少一點回到安全區。三個都在一個 T 內，不會跨到另一側。
+inline int64_t trackCandidateRetreatNs(int64_t T, int idx)
+{
+    const int64_t den = idx == 0 ? 6 : (idx == 1 ? 8 : 12);
+    return T / den;
+}
+
+inline uint32_t trackLowLimitUs(uint32_t baseUs, int64_t retreatNs, int64_t T)
+{
+    const uint64_t limit = static_cast<uint64_t>(baseUs) + static_cast<uint64_t>((retreatNs + 999) / 1000) +
+                           static_cast<uint64_t>(T / 2000);  // T/2 換成 µs
+    return static_cast<uint32_t>((std::min<uint64_t>)(limit, 0xffffffffull));
+}
+
+// 樣本邊界的 p50 跳動是一個 T；大於 3T/2 的跳動（例如 P＝4T 的影片晚一格）不算樣本邊界。
+inline bool trackIsSampleEdgeJump(uint32_t prevUs, uint32_t p50Us, int64_t T)
+{
+    if (p50Us <= prevUs) {
+        return false;
+    }
+    const uint64_t diff = static_cast<uint64_t>(p50Us - prevUs);
+    const uint64_t lo = static_cast<uint64_t>(T / 2000);            // T/2（µs）
+    const uint64_t hi = static_cast<uint64_t>((T * 3) / 2000);      // 3T/2（µs）
+    return diff > lo && diff <= hi;
+}
+
+// 依原本 pctOf 的位置規則取分位數（複製一份排序，1 Hz 才用一次）。
+inline uint32_t trackPctUs(std::vector<uint32_t> v, double p)
+{
+    if (v.empty()) {
+        return 0;
+    }
+    const size_t idx = (std::min)(v.size() - 1, static_cast<size_t>(p * static_cast<double>(v.size() - 1) + 0.5));
+    std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(idx), v.end());
+    return v[idx];
+}
+
+// 每秒一次。回傳的事件給呼叫端印 log；狀態全部在 st 裡，測試可以拿同一支函式跑模擬。
+inline TrackLockStepResult trackPhaseLockStep(TrackPhaseLockState& st, const std::vector<uint32_t>& mtpUs, uint64_t periodNs,
+                                              int trackMul, bool relock)
+{
+    TrackLockStepResult out;
+    const int64_t T = static_cast<int64_t>(periodNs) / trackMul;
+    const uint32_t jumpUs = static_cast<uint32_t>(T / 2000);  // 半個樣本間隔（µs）
+    const int64_t kStepNs = 250000;
+    const uint32_t p50 = trackPctUs(mtpUs, 0.50);
+    const uint32_t lo = trackPctUs(mtpUs, 0.10);
+    size_t lateN = 0;
+    for (const uint32_t v : mtpUs) {
+        lateN += v > lo + jumpUs ? 1 : 0;
+    }
+    st.lateSum += static_cast<double>(lateN) / static_cast<double>(mtpUs.size());
+    st.lateN++;
+    double prevFrac = 0.0;
+    if (relock) {
+        size_t prevN = 0;
+        for (const uint32_t v : mtpUs) {
+            prevN += (v > lo + jumpUs && v <= lo + 3 * jumpUs) ? 1 : 0;
+        }
+        prevFrac = static_cast<double>(prevN) / static_cast<double>(mtpUs.size());
+        st.prevSum += prevFrac;
+    }
+    if (st.warm < 20) {
+        // 串流剛開始時 host 的虛擬 vsync 還在往顯示的節拍收斂，這時看到的跳動不是樣本相位造成的。
+        st.warm++;
+        return out;
+    }
+    out.applyPhase = true;
+    if (st.mode == 0) {
+        const bool jumped = st.prevMtpUs != 0 && p50 > st.prevMtpUs + jumpUs;
+        if (jumped && trackIsSampleEdgeJump(st.prevMtpUs, p50, T)) {
+            st.baseMtpUs = st.prevMtpUs;
+            st.edgeMtpUs = p50;
+            st.candIdx = 0;
+            for (int i = 0; i < 3; i++) {
+                st.candMtpUs[i] = 0xffffffffu;
+            }
+            st.phaseNs = trackWrapNs(st.lastGoodNs - trackCandidateRetreatNs(T, 0), T);
+            st.mode = 2;
+            st.settle = 1;
+            st.clean = 0;
+            st.mixRun = 0;
+        }
+        else if (jumped) {
+            // 大於樣本邊界的跳動（約一個顯示週期）不是樣本相位造成的：不鎖、相位不動；保留 prevMtpUs 當低水位基準。
+        }
+        else {
+            st.lastGoodNs = st.phaseNs;
+            st.phaseNs = trackWrapNs(st.phaseNs + kStepNs, T);
+            st.prevMtpUs = p50;
+        }
+        return out;
+    }
+    if (st.mode == 2) {
+        if (st.settle > 0) {
+            st.settle--;
+            return out;
+        }
+        const int idx = st.candIdx;
+        const int64_t retreat = trackCandidateRetreatNs(T, idx);
+        const uint32_t limit = trackLowLimitUs(st.baseMtpUs, retreat, T);
+        st.candMtpUs[idx] = p50;
+        if (p50 <= limit) {
+            st.phaseNs = trackWrapNs(st.lastGoodNs - retreat, T);
+            st.prevMtpUs = p50;
+            st.mode = 1;
+            st.clean = 0;
+            st.settle = 0;
+            st.mixRun = 0;
+            st.locks++;
+            out.event.kind = TrackLockEventKind::Locked;
+            out.event.phaseNs = st.phaseNs;
+            out.event.baseMtpUs = st.baseMtpUs;
+            out.event.edgeMtpUs = st.edgeMtpUs;
+            out.event.measuredMtpUs = p50;
+            out.event.lockedMtpUs = p50;
+            out.event.limitMtpUs = limit;
+            out.event.candIdx = idx;
+            out.event.candTried = idx + 1;
+            for (int i = 0; i < 3; i++) {
+                out.event.candPhaseNs[i] = trackWrapNs(st.lastGoodNs - trackCandidateRetreatNs(T, i), T);
+                out.event.candMtpUs[i] = st.candMtpUs[i];
+            }
+            return out;
+        }
+        if (idx + 1 < 3) {
+            out.event.kind = TrackLockEventKind::CandidateFailed;
+            out.event.phaseNs = st.phaseNs;
+            out.event.baseMtpUs = st.baseMtpUs;
+            out.event.measuredMtpUs = p50;
+            out.event.limitMtpUs = limit;
+            out.event.candIdx = idx + 1;
+            out.event.candTried = idx + 1;
+            st.candIdx = idx + 1;
+            st.phaseNs = trackWrapNs(st.lastGoodNs - trackCandidateRetreatNs(T, st.candIdx), T);
+            st.settle = 1;
+            return out;
+        }
+        // 三個候選點都高於低水位：停在實測最低的那一點，不再立刻重找（有上限、不震盪）。
+        int best = 0;
+        for (int i = 1; i < 3; i++) {
+            if (st.candMtpUs[i] < st.candMtpUs[best]) {
+                best = i;
+            }
+        }
+        st.candIdx = best;
+        st.phaseNs = trackWrapNs(st.lastGoodNs - trackCandidateRetreatNs(T, best), T);
+        st.prevMtpUs = st.candMtpUs[best];
+        st.mode = 1;
+        st.clean = 0;
+        st.settle = 0;
+        st.mixRun = 0;
+        st.locks++;
+        out.event.kind = TrackLockEventKind::LockFailed;
+        out.event.phaseNs = st.phaseNs;
+        out.event.baseMtpUs = st.baseMtpUs;
+        out.event.edgeMtpUs = st.edgeMtpUs;
+        out.event.measuredMtpUs = p50;
+        out.event.lockedMtpUs = st.prevMtpUs;
+        out.event.candIdx = best;
+        out.event.candTried = 3;
+        for (int i = 0; i < 3; i++) {
+            out.event.candPhaseNs[i] = trackWrapNs(st.lastGoodNs - trackCandidateRetreatNs(T, i), T);
+            out.event.candMtpUs[i] = st.candMtpUs[i];
+        }
+        return out;
+    }
+    // mode 1：維持
+    if (relock) {
+        st.mixRun = prevFrac >= 0.15 ? st.mixRun + 1 : 0;
+        if (st.mixRun >= 5) {
+            out.event.kind = TrackLockEventKind::MixedRelock;
+            out.event.frac = prevFrac;
+            st.mode = 0;
+            st.prevMtpUs = 0;
+            st.clean = 0;
+            st.mixRun = 0;
+            st.backoffs++;
+            return out;
+        }
+    }
+    if (p50 > st.prevMtpUs + jumpUs) {
+        if (++st.clean >= 3) {
+            out.event.kind = TrackLockEventKind::AboveRelock;
+            out.event.phaseNs = st.phaseNs;
+            out.event.baseMtpUs = st.prevMtpUs;
+            out.event.measuredMtpUs = p50;
+            st.mode = 0;
+            st.prevMtpUs = 0;
+            st.clean = 0;
+            st.backoffs++;
+        }
+    }
+    else {
+        st.clean = 0;
+        st.prevMtpUs = (st.prevMtpUs * 7 + p50) / 8;
+    }
+    return out;
+}
+
 // 自測；回傳失敗數。每個案例呼叫 report(名稱, 是否通過, 細節)（簽名同 xrlatch::selfTest）
 inline int selfTest(const std::function<void(const char* name, bool ok, const std::string& detail)>& report)
 {
