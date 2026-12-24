@@ -190,8 +190,8 @@ TEST(HostStallClassify, MissingOrBackwardTimesDoNotStall) {
   EXPECT_FALSE(hs::classify(cur, prev).stall);
 }
 
-// 缺少 ready／convert 邊界（廣播端退回封包自帶時間戳）時，仍可由後面有值的邊界歸段
-TEST(HostStallClassify, MissingEarlyBoundariesStillAttributesEncode) {
+// 缺少 ready／convert 邊界（廣播端退回封包自帶時間戳）時，不能確定是不是停在那兩段：回報不確定與可能範圍
+TEST(HostStallClassify, MissingEarlyBoundariesMakesStageUncertain) {
   const auto prev = make_frame(80, 8'000 * k_ms);
   auto cur = make_frame(81, prev.present_ns + k_144p_period);
   delay_from(cur, hs::stage_e::encode, 50 * k_ms);
@@ -201,7 +201,61 @@ TEST(HostStallClassify, MissingEarlyBoundariesStillAttributesEncode) {
   stripped_cur.convert_end_ns = stripped_cur.ready_ns = 0;
   const auto v = hs::classify(stripped_prev, stripped_cur);
   ASSERT_TRUE(v.stall);
-  EXPECT_EQ(v.stage, hs::stage_e::encode);
+  EXPECT_TRUE(v.uncertain);
+  EXPECT_EQ(v.stage, hs::stage_e::none);
+  EXPECT_EQ(v.stage_first, hs::stage_e::capture);
+  EXPECT_EQ(v.stage_last, hs::stage_e::encode);
+}
+
+// 只有 ready 與 convert 缺、但 encode_start 邊界先超標：可能範圍到 pre_encode
+TEST(HostStallClassify, MissingCaptureAndConvertRangeEndsAtFirstDelayedBoundary) {
+  const auto prev = make_frame(90, 9'000 * k_ms);
+  auto cur = make_frame(91, prev.present_ns + k_144p_period);
+  delay_from(cur, hs::stage_e::convert, 50 * k_ms);
+  auto p2 = prev;
+  auto c2 = cur;
+  // 這裡保留 encode_start 等後面時間點會一起被 delay_from 推晚；只去掉 ready／convert
+  p2.ready_ns = p2.convert_end_ns = 0;
+  c2.ready_ns = c2.convert_end_ns = 0;
+  const auto v = hs::classify(p2, c2);
+  ASSERT_TRUE(v.stall);
+  ASSERT_TRUE(v.uncertain);
+  EXPECT_EQ(v.stage, hs::stage_e::none);
+  EXPECT_EQ(v.stage_first, hs::stage_e::capture);
+  EXPECT_EQ(v.stage_last, hs::stage_e::pre_encode);
+}
+
+// 廣播端退回封包時間戳（PyroWave 等只有 present／pop／送完）：缺到 queue 之前的全部邊界，範圍要涵蓋整段
+TEST(HostStallClassify, FallbackPacketWithoutEncodeTimesReportsWideRange) {
+  const auto prev = make_frame(100, 10'000 * k_ms);
+  auto cur = make_frame(101, prev.present_ns + k_144p_period);
+  delay_from(cur, hs::stage_e::encode, 50 * k_ms);
+  auto p2 = prev;
+  auto c2 = cur;
+  p2.ready_ns = p2.convert_end_ns = p2.encode_start_ns = p2.encode_end_ns = 0;
+  c2.ready_ns = c2.convert_end_ns = c2.encode_start_ns = c2.encode_end_ns = 0;
+  const auto v = hs::classify(p2, c2);
+  ASSERT_TRUE(v.stall);
+  ASSERT_TRUE(v.uncertain);
+  EXPECT_EQ(v.stage_first, hs::stage_e::capture);
+  EXPECT_EQ(v.stage_last, hs::stage_e::queue);
+}
+
+// 前面時間點齊全、第一個超標的邊界已確定，之後缺資料不影響歸屬
+TEST(HostStallClassify, MissingLaterBoundaryDoesNotMakeEarlierStageUncertain) {
+  const auto prev = make_frame(110, 11'000 * k_ms);
+  auto cur = make_frame(111, prev.present_ns + k_144p_period);
+  delay_from(cur, hs::stage_e::capture, 50 * k_ms);
+  auto p2 = prev;
+  auto c2 = cur;
+  p2.convert_end_ns = p2.encode_start_ns = 0;
+  c2.convert_end_ns = c2.encode_start_ns = 0;
+  const auto v = hs::classify(p2, c2);
+  ASSERT_TRUE(v.stall);
+  EXPECT_FALSE(v.uncertain);
+  EXPECT_EQ(v.stage, hs::stage_e::capture);
+  EXPECT_EQ(v.stage_first, hs::stage_e::capture);
+  EXPECT_EQ(v.stage_last, hs::stage_e::capture);
 }
 
 // 每場最多印 20 行，總數仍累計；第 21 次以後不再印

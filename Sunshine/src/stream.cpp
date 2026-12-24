@@ -9948,6 +9948,12 @@ namespace stream {
             const auto ms = [](std::int64_t ns) {
               return static_cast<double>(ns) / 1e6;
             };
+            const auto stage_text = [&]() -> std::string {
+              if (!obs.uncertain) {
+                return host_stall::stage_name(obs.stage);
+              }
+              return std::string("uncertain range=") + host_stall::stage_name(obs.stage_first) + ".." + host_stall::stage_name(obs.stage_last);
+            };
             const auto span = [](std::int64_t a, std::int64_t b) -> std::int64_t {
               return (a > 0 && b > 0 && a >= b) ? a - b : 0;
             };
@@ -9970,7 +9976,7 @@ namespace stream {
             const bool rscale = p.rscale_epoch != c.rscale_epoch;
             const char *pose = !session->vr ? "n/a" : (c.pose_fallback ? "fallback" : "ok");
             BOOST_LOG(warning) << "[VIPLE-HOST-STALL] #" << obs.line_number
-                               << " stage=" << host_stall::stage_name(obs.stage)
+                               << " stage=" << stage_text()
                                << " gap=" << std::format("{:.1f}", ms(obs.gap_ns)) << "ms"
                                << " limit=" << std::format("{:.1f}", ms(obs.limit_ns)) << "ms"
                                << " period=" << std::format("{:.1f}", ms(c.period_ns)) << "ms"

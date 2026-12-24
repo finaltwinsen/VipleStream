@@ -110,7 +110,10 @@ namespace host_stall {
 
   struct verdict_t {
     bool stall = false;
-    stage_e stage = stage_e::none;
+    stage_e stage = stage_e::none;  ///< 確定歸屬的階段；uncertain 時為 none
+    bool uncertain = false;         ///< 有階段時間點缺失，只能說可能落在 stage_first..stage_last
+    stage_e stage_first = stage_e::none;  ///< 可能的階段範圍（含首尾）；確定時等於 stage
+    stage_e stage_last = stage_e::none;
     std::int64_t gap_ns = 0;
     std::int64_t limit_ns = 0;
   };
@@ -125,6 +128,8 @@ namespace host_stall {
    *      後仍超過 (門檻 − 一個影格週期)；畫面本身停超過門檻時，要多延遲完整一個門檻才報。
    *      因此靜止桌面、遊戲載入、內容停頓（present 自己晚到）不會誤報。
    *   4. 由前到後找第一個符合的階段邊界，回報該階段（例如 encode_end 突然變晚＝encode 段停住）。
+   *      若在它之前有任何階段的時間點缺漏（像是廣播端退回封包時間戳、沒有 ready／convert），
+   *      就不能確定停在那一段：回報 uncertain，並列出 stage_first..stage_last 的可能範圍。
    */
   inline verdict_t classify(const frame_record_t &prev, const frame_record_t &cur) {
     verdict_t out;
@@ -173,16 +178,30 @@ namespace host_stall {
       {prev.first_send_ns, cur.first_send_ns, stage_e::packetize},
       {prev.send_end_ns, cur.send_end_ns, stage_e::send},
     };
+    stage_e first_missing = stage_e::none;
     for (const auto &b : boundaries) {
-      if (b.prev > 0 && b.cur > 0) {
-        const std::int64_t delta = b.cur - b.prev;
-        if (delta > limit && delta - present_gap > extra_limit) {
-          out.stall = true;
-          out.stage = b.stage;
-          out.gap_ns = gap;
-          out.limit_ns = limit;
-          return out;
+      if (b.prev <= 0 || b.cur <= 0) {
+        if (first_missing == stage_e::none) {
+          first_missing = b.stage;
         }
+        continue;
+      }
+      const std::int64_t delta = b.cur - b.prev;
+      if (delta > limit && delta - present_gap > extra_limit) {
+        out.stall = true;
+        out.gap_ns = gap;
+        out.limit_ns = limit;
+        if (first_missing != stage_e::none) {
+          out.uncertain = true;
+          out.stage = stage_e::none;
+          out.stage_first = first_missing;
+          out.stage_last = b.stage;
+        } else {
+          out.stage = b.stage;
+          out.stage_first = b.stage;
+          out.stage_last = b.stage;
+        }
+        return out;
       }
     }
     // send_end 邊界一定有值；走到這裡只可能是時間倒退等異常值，不報
