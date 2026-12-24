@@ -52,6 +52,15 @@ The package enables a systemd user service for the installing user, and enables 
 
 From 2.1.1 the server keeps the extra permission that screen capture needs only on its capture thread; the package sets this up when it installs, so there is nothing to do. During a PC VR session the server turns Steam's overlay off for the game (it can freeze some games right after they start, and it cannot be seen in the headset) and turns it back on afterwards.
 
+### Forgot the Web UI user name or password
+
+Set a new login on the host itself; the old password is not needed, and paired devices and settings are kept. Restarting the server ends any stream in progress.
+
+- **Windows**: in an Administrator PowerShell, run `.\viplestream-server.exe --creds <user> <password>` from the install folder, then `Restart-Service VipleStreamServer`.
+- **Linux**: as the user that runs the server (without `sudo`), run `viplestream-server --creds <user> <password>`, then `systemctl --user restart app-app.viplestream.server.service`.
+
+It worked when you see `New credentials have been created`. The password stays in the shell history; if that matters, change it again on the Web UI's password page after logging in.
+
 ### Clients
 
 | Device | Install |

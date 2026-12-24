@@ -68,6 +68,21 @@ constexpr const wchar_t* kIncompleteName = L".viple_incomplete";
 // 安裝程式裝了哪些檔案（§REVIEW-1223 R9-M2）。UTF-16LE、沒有 BOM，一行一個相對路徑；
 // 格式與解除安裝的那一方在 Sunshine/src_assets/windows/installer/own-files.nsh。
 constexpr const wchar_t* kFileListName = L"viple_files.txt";
+// 以前的版本附過、現在不附也不會載入的檔案。更新只覆蓋與新增，不刪這些會一直留著（十幾 MB）。
+// 只列我們自己附過的完整檔名；哪天又要附其中一個，要先從這裡拿掉。安裝程式那一份在 viplestream-client-setup.nsi。
+constexpr const wchar_t* kRetiredFiles[] = {
+    L"NvOFFRUC.dll",
+    L"cudart64_110.dll",
+    L"d3d11_motionest_balanced.fxc",
+    L"d3d11_motionest_compute.fxc",
+    L"d3d11_motionest_performance.fxc",
+    L"d3d11_motionest_quality.fxc",
+    L"d3d11_mv_median.fxc",
+    L"d3d11_warp_balanced.fxc",
+    L"d3d11_warp_compute.fxc",
+    L"d3d11_warp_performance.fxc",
+    L"d3d11_warp_quality.fxc",
+};
 constexpr const wchar_t* kUninstallerName = L"uninstall.exe";
 constexpr const wchar_t* kApplyFlag = L"--apply-update";
 constexpr const wchar_t* kCleanupFlag = L"--apply-update-cleanup";
@@ -892,6 +907,19 @@ inline int cleanupLeftovers(const std::wstring& installDir, Log* log, bool keepI
     return remaining;
 }
 
+// 刪掉 kRetiredFiles。只在更新成功之後由新版的清理行程呼叫：更早刪的話，還原成舊版時會少檔案。回傳還刪不掉的數量。
+inline int removeRetiredFiles(const std::wstring& installDir, Log* log)
+{
+    int remaining = 0;
+    for (const wchar_t* name : kRetiredFiles) {
+        const std::wstring path = joinPath(installDir, name);
+        if (!fileExists(path) || DeleteFileW(path.c_str())) continue;
+        remaining++;
+        if (log) log->line("retired file not removed yet: " + narrow(name));
+    }
+    return remaining;
+}
+
 // §REVIEW-1223 R9-M2：把這一版的檔案補進安裝程式的清單，解除安裝才認得更新後新增的檔案。只增不減：舊版才有的檔案更新時不會刪。
 // 不是安裝程式裝的（沒有 uninstall.exe，例如自己解壓的 zip）不需要清單。寫不了只記錄，不影響更新。
 inline bool mergeFileList(const std::wstring& installDir, const std::vector<ZipEntry>& entries)
@@ -1417,7 +1445,8 @@ inline int runCleanup(const std::vector<std::wstring>& argv, const std::wstring&
     Log log(installDir);
     int remaining = 0;
     for (int attempt = 0; attempt < 10; attempt++) {
-        remaining = cleanupLeftovers(installDir, attempt == 9 ? &log : nullptr);
+        Log* const report = attempt == 9 ? &log : nullptr;
+        remaining = cleanupLeftovers(installDir, report) + removeRetiredFiles(installDir, report);
         if (remaining == 0) break;
         Sleep(500);
     }

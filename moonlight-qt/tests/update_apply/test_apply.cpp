@@ -704,6 +704,27 @@ void testInterruptedBackup()
     CHECK(!hasLeftovers(dir));
 }
 
+// 以前附過的檔案：換檔時不動（還可能要還原），成功後的清理行程才刪；使用者自己的檔案留著
+void testRetiredFiles()
+{
+    beginCase("cleanup: files that are no longer shipped are removed");
+    const std::wstring dir = freshDir(L"retired");
+    makeOldInstall(dir);
+    for (const wchar_t* name : kRetiredFiles) writeFile(joinPath(dir, name), bytesOf("old"));
+    writeFile(joinPath(dir, L"qml\\NvOFFRUC.dll"), bytesOf("not ours"));
+    const std::wstring zip = joinPath(g_Work, L"retired.zip");
+    writeFile(zip, makeZip(newPackage()));
+    std::string detail;
+    CHECK(applyUpdate(dir, zip, shaOf(zip), 604, nullptr, &detail) == ApplyResult::Ok);
+    for (const wchar_t* name : kRetiredFiles) CHECK(fileExists(joinPath(dir, name)));
+    // PID 不存在＝套用行程已經結束
+    CHECK(runCleanup({L"x", kCleanupFlag, L"4000000001"}, joinPath(dir, L"VipleStream.exe"), 1000) == 0);
+    for (const wchar_t* name : kRetiredFiles) CHECK(!fileExists(joinPath(dir, name)));
+    CHECK(fileExists(joinPath(dir, L"keep.cfg")));
+    CHECK(fileExists(joinPath(dir, L"a.dll")));
+    CHECK(fileExists(joinPath(dir, L"qml\\NvOFFRUC.dll")));
+}
+
 // §REVIEW-1223 R9-M2：更新後的檔案清單
 void testFileList()
 {
@@ -1060,6 +1081,7 @@ int runTests(const std::vector<std::wstring>& argv)
     testRollback();
     testInterruptedBackup();
     testFileList();
+    testRetiredFiles();
     testRunningImage();
     testWait();
     testWholeFlow(true);

@@ -52,6 +52,15 @@ sudo apt install ./VipleStream-Server-X.Y.Z-linux-x64.deb
 
 2.1.1 起，server 只在擷取畫面的執行緒保留擷取需要的額外權限；安裝包安裝時會自動設定，不必另外處理。PC VR 場次期間，server 會關掉這款遊戲的 Steam overlay（它可能讓部分遊戲一開始就凍住，戴頭盔也看不到），結束後再打開。
 
+### 忘記 Web UI 的帳號或密碼
+
+在主機上設一組新的就好，不需要舊密碼；已配對的裝置與設定都會保留。重新啟動 server 會中斷進行中的串流。
+
+- **Windows**：用系統管理員 PowerShell 在安裝資料夾執行 `.\viplestream-server.exe --creds <帳號> <密碼>`，再執行 `Restart-Service VipleStreamServer`。
+- **Linux**：用執行 server 的使用者（不要加 `sudo`）執行 `viplestream-server --creds <帳號> <密碼>`，再執行 `systemctl --user restart app-app.viplestream.server.service`。
+
+看到 `New credentials have been created` 才算成功。密碼會留在命令列的歷史紀錄裡，介意的話登入後到 Web UI 的密碼頁再改一次。
+
 ### 用戶端
 
 | 裝置 | 安裝 |

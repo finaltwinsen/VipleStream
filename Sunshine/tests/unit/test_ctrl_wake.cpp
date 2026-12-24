@@ -172,7 +172,7 @@ TEST(CtrlWake, LatencySummary) {
 
 // 佇列的通知：放得進去才通知；預設沒有；停掉之後不再通知
 TEST(CtrlWake, QueueNotifiesAfterRaise) {
-  safe::queue_t<int> q {2, safe::queue_t<int>::overflow_policy_e::reject};
+  safe::queue_t<int> q {2};
   notified = 0;
   q.raise(1);
   EXPECT_EQ(notified, 0);
@@ -181,9 +181,7 @@ TEST(CtrlWake, QueueNotifiesAfterRaise) {
   });
   q.raise(2);
   EXPECT_EQ(notified, 1);
-  EXPECT_FALSE(q.raise(3));  // 滿了
-  EXPECT_EQ(notified, 1);
   q.stop();
-  EXPECT_FALSE(q.raise(4));
+  EXPECT_FALSE(q.raise(3));
   EXPECT_EQ(notified, 1);
 }

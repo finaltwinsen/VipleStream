@@ -11,7 +11,6 @@
   // standard includes
   #include <array>
   #include <cstdlib>
-  #include <functional>
   #include <optional>
   #include <string>
 
@@ -134,30 +133,8 @@ TEST(ProcessEnvironmentSecurity, SucceedsWhenNothingIsSet) {
   EXPECT_TRUE(platf::sanitize_process_environment());
 }
 
-// reject：滿了拒收、已排隊的保留；停止後拒收
-TEST(QueueOverflowPolicy, RejectKeepsQueuedItems) {
-  using queue_t = safe::queue_t<int>;
-  queue_t q {2, queue_t::overflow_policy_e::reject};
-  EXPECT_TRUE(q.raise(1));
-  EXPECT_TRUE(q.raise(2));
-  EXPECT_FALSE(q.raise(3));
-  EXPECT_EQ(q.cleared_count(), 0u);
-  auto a = q.pop();
-  ASSERT_TRUE(a);
-  EXPECT_EQ(*a, 1);
-  EXPECT_TRUE(q.raise(4));
-  auto b = q.pop();
-  auto c = q.pop();
-  ASSERT_TRUE(b);
-  ASSERT_TRUE(c);
-  EXPECT_EQ(*b, 2);
-  EXPECT_EQ(*c, 4);
-  q.stop();
-  EXPECT_FALSE(q.raise(5));
-}
-
-// 預設（drop_oldest）維持原本的行為：滿了整批清掉、計一次 cleared_count，新項目照收
-TEST(QueueOverflowPolicy, DefaultDropOldestUnchanged) {
+// 滿了整批清掉、計一次 cleared_count，新項目照收
+TEST(QueueOverflow, DropsAllAndKeepsTheNewItem) {
   safe::queue_t<int> q {2};
   EXPECT_TRUE(q.raise(1));
   EXPECT_TRUE(q.raise(2));
@@ -167,23 +144,6 @@ TEST(QueueOverflowPolicy, DefaultDropOldestUnchanged) {
   ASSERT_TRUE(a);
   EXPECT_EQ(*a, 3);
   EXPECT_FALSE(q.peek());
-}
-
-// 元素是 std::function 時也一樣
-TEST(QueueOverflowPolicy, RejectWithFunctionTasks) {
-  using queue_t = safe::queue_t<std::function<void()>>;
-  queue_t q {1, queue_t::overflow_policy_e::reject};
-  int ran = 0;
-  EXPECT_TRUE(q.raise([&ran]() {
-    ++ran;
-  }));
-  EXPECT_FALSE(q.raise([&ran]() {
-    ran += 100;
-  }));
-  auto task = q.pop();
-  ASSERT_TRUE(task);
-  (*task)();
-  EXPECT_EQ(ran, 1);
 }
 
 #endif  // __linux__

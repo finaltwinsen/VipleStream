@@ -210,6 +210,18 @@ Section "!$(DESC_CORE)" SecCore
   SetOutPath "$INSTDIR"
   SetOverwrite on
   File /r "${STAGE}\*.*"
+  ; 覆蓋安裝時刪掉以前附過、現在不附的檔案（和 app/backend/updateapply_win.h 的 kRetiredFiles 同一份）
+  Delete "$INSTDIR\NvOFFRUC.dll"
+  Delete "$INSTDIR\cudart64_110.dll"
+  Delete "$INSTDIR\d3d11_motionest_balanced.fxc"
+  Delete "$INSTDIR\d3d11_motionest_compute.fxc"
+  Delete "$INSTDIR\d3d11_motionest_performance.fxc"
+  Delete "$INSTDIR\d3d11_motionest_quality.fxc"
+  Delete "$INSTDIR\d3d11_mv_median.fxc"
+  Delete "$INSTDIR\d3d11_warp_balanced.fxc"
+  Delete "$INSTDIR\d3d11_warp_compute.fxc"
+  Delete "$INSTDIR\d3d11_warp_performance.fxc"
+  Delete "$INSTDIR\d3d11_warp_quality.fxc"
   !insertmacro VIPLE_LIST_INSTALL
 
   CreateDirectory "$SMPROGRAMS\${PRODUCT}"
