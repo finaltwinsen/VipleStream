@@ -4453,7 +4453,7 @@ namespace nvhttp {
     //   - 記憶體與段長無關；client 不讀時 worker 就停在等送出，不再往後讀檔。
     //   - 2026-10-19 用 Response::send() 分段送遇到 seek 後整個 HTTPS 不回，原因是連線解構等對方的 TLS close_notify；
     //     2026-10-20 已在 nvhttp.h 的 SunshineHTTPS 解構子修掉（只送自己的 close_notify、不等對方），所以可以這樣送。
-    //   - 每送一塊前重設連線計時器（300 秒），只看單塊有沒有進度，不被整段花超過 300 秒切斷。
+    //   - 每送一塊前重設連線計時器（45 秒），只看單塊有沒有進度，不被整段花超過 45 秒切斷。
     const std::int64_t range_req_ms = media_range_now_ms();  // §MEDIA-RANGE-TIMING：段間隔用要求到達時間
     auto args = request->parse_query_string();
     int root = -1;
