@@ -1611,4 +1611,47 @@ test('old 型別照舊先用 MSE，沒有 MSE 時直連失敗照舊結束且不�
   assert.equal(idrCount(ws), 0, '沒有 MSE 不可以改試 MSE');
 });
 
+function makeVideoPacket(frame, pts, key, sps) {
+  const s = sps || [0x67, 0x4d, 0x40, 0x2a, 0xab, 0xcd];
+  const body = key
+    ? [0, 0, 0, 1, ...s, 0, 0, 0, 1, 0x68, 0xee, 0x3c, 0x80, 0, 0, 0, 1, 0x65, 0x88, 0x84, 0x21, 0x00, 0x01]
+    : [0, 0, 0, 1, 0x41, 0x88, 0x84, 0x21, 0x00, 0x01];
+  const buf = new ArrayBuffer(16 + body.length);
+  const v = new DataView(buf);
+  v.setUint8(0, 1);
+  v.setUint8(1, key ? 1 : 0);
+  v.setUint32(4, frame, true);
+  v.setUint32(8, pts, true);
+  v.setUint32(12, 0, true);
+  new Uint8Array(buf, 16).set(body);
+  return buf;
+}
+
+test('播放位置不前進時，關鍵幀位置與 MSE 緩衝都有上限', () => {
+  const env = makeCompatEnv({ mse: true, touch: true });
+  env.load();
+  env.find('.poster')[0].click();
+  const ws = env.sockets[0];
+  ws.readyState = 1;
+  ws.onopen();
+  ws.onmessage({ data: JSON.stringify({ t: 'video', w: 1280, h: 720, fps: 60, codec: 'avc1.4d402a' }) });
+  ws.onmessage({ data: makeVideoPacket(0, 0, true) });
+  assert.equal(env.sourceBuffers.length, 1);
+  const sb = env.sourceBuffers[0];
+  const video = env.find('video')[0];
+  let start = 0;
+  let removed = 0;
+  sb.remove = (from, to) => {
+    removed++;
+    start = Math.max(start, to);
+  };
+  video.buffered = { length: 1, start: () => start, end: () => (env.sandbox.vipleCompat.player.time) / 1e6 };
+  video.currentTime = 0; // 自動播放被擋或分頁在背景：播放位置不動
+  const player = env.sandbox.vipleCompat.player;
+  for (let i = 1; i <= 1800; i++) ws.onmessage({ data: makeVideoPacket(i, i * 16667, i % 120 === 0) });
+  assert.ok(removed > 0, '緩衝超過上限要移除舊範圍');
+  assert.ok(player.keys.length <= 240, `關鍵幀位置不可以一直長：${player.keys.length}`);
+  assert.ok(player.time / 1e6 - start <= 21, `緩衝要有上限：${(player.time / 1e6 - start).toFixed(1)} s`);
+});
+
 console.log(`compat logic: ${done} tests passed`);

@@ -66,6 +66,8 @@
   var MOVE_MERGE_MS = 8; // 滑鼠移動最快這麼久送一次；第一筆馬上送
   var ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
   var MAX_DUR_US = 100000;
+  var MAX_KEYS = 240; // 關鍵幀位置只留最近的：播放位置沒在前進（自動播放被擋、分頁在背景）時每張關鍵幀都會進來，舊的跳到現場時用不到
+  var MAX_BUFFER_S = 20; // 緩衝最多留這麼久：播放停住時不可以一直收下去，超過就從舊的開始丟
   var GOP_MS = 20000; // 這麼久、或收了這麼多還沒有新的關鍵幀就要一張：舊的影片只能從關鍵幀切斷
   var GOP_BYTES = 12e6;
   var now = function () { return performance.now(); };
@@ -1052,6 +1054,7 @@
     this.waitKey = false;
     if (key) {
       this.keys.push(this.time / 1e6);
+      if (this.keys.length > MAX_KEYS) this.keys.shift();
       this.gopAt = now();
       this.gopBytes = 0;
     }
@@ -1089,6 +1092,24 @@
         this.keys.shift();
         sb.remove(0, this.keys[0] - 0.001);
         return;
+      }
+      // 自動播放被擋、分頁在背景或播放停住時 currentTime 不會前進，上面的條件一直不成立：留太多就把舊的丟到播放位置附近
+      if (b.length) {
+        var end = b.end(b.length - 1);
+        var from = b.start(0);
+        if (end - from > MAX_BUFFER_S) {
+          var cut = end - MAX_BUFFER_S;
+          var to = cut;
+          for (var i = 0; i < this.keys.length; i++) {
+            if (this.keys[i] <= cut) to = this.keys[i];
+            else break;
+          }
+          while (this.keys.length && this.keys[0] < to) this.keys.shift();
+          if (to > from + 0.001) {
+            sb.remove(from, to - 0.001);
+            return;
+          }
+        }
       }
       if (!this.queue.length) return;
       var list = this.queue;
