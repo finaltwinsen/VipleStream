@@ -6231,9 +6231,17 @@ namespace stream {
       // 沒有 RTT 樣本（QUIC-only）時照舊
       const bool deskRandomLoss = !session->vr && rttFresh && staleDrops == 0 && !quicCongested && !deskTrendOver;
       if (deskRandomLoss) {
-        target = ::abr_cong::desk_random_loss_heavy(effectiveLoss, elapsedMs, abr_expected_packets(session, elapsedMs)) ?
-                   base * 85 / 100 :
-                   holdTarget;
+        const bool heavy = ::abr_cong::desk_random_loss_heavy(effectiveLoss, elapsedMs, abr_expected_packets(session, elapsedMs));
+        // §PACE-2D：分散送出開著、這個視窗掉的主要是尾段時，一張小一點就放得下：只降一小階，並記住掉的時候的碼率，
+        // 之後慢慢放寬。照平常降 15%、1.5 秒後又爬 15% 的話，幾秒就回到剛才掉的地方，一直循環
+        const bool tailLoss = heavy && session->video.flatPace.window_burst();
+        target = !heavy ? holdTarget : base * (tailLoss ? ::flat_pace::auto_t::k_cut_pct : 85) / 100;
+        if (tailLoss) {
+          const int ceiling = session->video.flatPace.note_cut(applied, abrNow);
+          BOOST_LOG(info) << "[VIPLE-PACE-2D] tail lost at " << applied << " kbps (" << effectiveLoss << " packets in " << elapsedMs
+                          << " ms): bitrate ceiling " << ceiling << " kbps, raised " << ::flat_pace::auto_t::k_climb_pct - 100 << "% every "
+                          << ::flat_pace::auto_t::k_climb_every.count() << " s";
+        }
       } else if (lossPct >= 0.0f) {
         // §VR-ABR-RATIO：VR 依丟包比例（到這裡一定 ≥ 1%）
         if (lossPct > 8.0f) {
@@ -6393,7 +6401,12 @@ namespace stream {
       }
     }
 
-    target = std::max(minBr, std::min(target, maxBr));
+    // §PACE-2D：尾段遺失之後的碼率天花板。0＝沒有（分散送出沒開時一定是 0）
+    int capBr = maxBr;
+    if (const int ceiling = session->vr ? 0 : session->video.flatPace.ceiling_kbps(maxBr, abrNow); ceiling > 0) {
+      capBr = std::max(minBr, ceiling);
+    }
+    target = std::max(minBr, std::min(target, capBr));
     session->video.targetBitrateKbps.store(target);
     // §VR-ABR-OUTAGE：記下降碼前的值——被稀釋的視窗（< 30%）先砍、斷訊訊號 1 s 內才到時，事件用它當參考
     if (session->vr && target < applied) {
@@ -6761,8 +6774,9 @@ namespace stream {
       }
       if (session->vr) {
         vr_fec_decay_locked(session, now);  // §VR-FEC-LOSS
-      } else if (residual > 0) {
-        // 2D：丟包尾巴只延後回降；升不升由 FEC status 那條路徑的完整視窗決定
+      } else if (session->video.flatPace.settle(residual) > 0) {
+        // 2D：丟包尾巴只延後回降；升不升由 FEC status 那條路徑的完整視窗決定。
+        // §PACE-2D：分散送出開著時不算純尾段的缺包（FEC 補不回來）；沒開時 settle 原樣傳回 residual
         session->video.lastLossTime = now;
         session->video.zeroLossStreak = 0;
       } else {
@@ -6819,12 +6833,14 @@ namespace stream {
       // §VR-ABR-RATIO：VR session 丟包比例 < 1% 時不加 FEC（當成零丟包，讓 FEC 能降回基準）
       const float vrLossPct = vr_abr_loss_pct(session, count, elapsed);
       const bool lossSignificant = count > 0 && !(vrLossPct >= 0.0f && vrLossPct < kVrAbrIgnorePct);
+      // §PACE-2D：分散送出開著時扣掉純尾段的缺包——保護封包排在最後、一起掉，加 FEC 只會讓這一張更長。沒開（與 VR）時就是 count
+      const int fecLost = session->vr ? count : session->video.flatPace.settle(count);
       if (lossSignificant && session->vr) {
         vr_fec_hold_locked(session, now);  // §VR-FEC-LOSS：VR 的 FEC 只跟著 LOSS 升，這裡只延後回降
         if (vr_fec_wan_locked(session)) {
           vr_fec_decay_locked(session, now);  // §VR-FEC-WAN：外地線路不看缺包比例
         }
-      } else if (lossSignificant) {
+      } else if (lossSignificant && fecLost > 0) {
         int newFec = desktop_fec::raised(currentFec, config::stream.fec_percentage);
         if (newFec != currentFec) {
           session->video.adaptiveFecPercentage.store(newFec);
