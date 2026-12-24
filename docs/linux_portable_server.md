@@ -1,6 +1,6 @@
 # §LINUX-PORTABLE 通用 Linux server 安裝包（設計）
 
-2026-11-27 起草。狀態（2026-12-24）：P0～P2 已實作（Ubuntu 22.04 可攜建置、`install.sh`、一部分容器矩陣）。可攜版托盤改為執行期 dlopen，不再把 `SUNSHINE_TRAY` 設成 0。P3 自我更新的程式與這次指定的容器測試已做（`ubuntu:22.04` 系統模式與使用者模式、`fedora:latest`、`archlinux:latest`，以及 `ubuntu:26.04` 的舊 `.deb` → 新 `.deb`）。P4 的薄殼 `.deb` 建置腳本 `Sunshine/scripts/linux/build-portable-deb.sh` 與非 root 測試已做（見 §6；**還沒在真的舊發行版上裝過**），P4 其餘發佈整合、P5 還沒做。設計 §9 的完成條件（§8.1 全矩陣，以及 CachyOS、linux-builder 實機各升一版）還沒達到。其餘設計條文維持原樣。待辦在 `docs/TODO.md` 的「Linux 可攜安裝」。容器結果。
+2026-11-27 起草。狀態（2026-12-24）：P0～P2 已實作（Ubuntu 22.04 可攜建置、`install.sh`、一部分容器矩陣）。可攜版托盤改為執行期 dlopen，不再把 `SUNSHINE_TRAY` 設成 0。P3 自我更新的程式與這次指定的容器測試已做（`ubuntu:22.04` 系統模式與使用者模式、`fedora:latest`、`archlinux:latest`，以及 `ubuntu:26.04` 的舊 `.deb` → 新 `.deb`）。P4 的薄殼 `.deb` 建置腳本 `Sunshine/scripts/linux/build-portable-deb.sh`、非 root 測試，以及在各舊發行版容器實際安裝的測試腳本已做（見 §6、§8.1；**實際容器矩陣結果還沒有記錄**），P4 其餘發佈整合、P5 還沒做。可攜版尚未發佈、不可下載。設計 §9 的完成條件（§8.1 全矩陣，以及 CachyOS、linux-builder 實機各升一版）還沒達到。其餘設計條文維持原樣。待辦在 `docs/TODO.md` 的「Linux 可攜安裝」。容器結果待補。
 
 ## 1. 為什麼要做
 
@@ -31,7 +31,7 @@
 
 ## 3. 產物與目錄結構
 
-新增一個 asset：`VipleStream-Server-X.Y.Z-linux-x64.tar.zst`（另附同名 `.sha256`；GitHub asset digest 照常驗）。
+規劃的 asset（**尚未發佈，不可下載**）：`VipleStream-Server-X.Y.Z-linux-x64.tar.zst`（另附同名 `.sha256`；GitHub asset digest 照常驗）。
 
 ```
 viplestream-server/
@@ -59,6 +59,8 @@ viplestream-server/
 - 新版編譯器裝 `ubuntu-toolchain-r/test` 的 gcc-14，libstdc++、libgcc **靜態連結**（`-static-libstdc++ -static-libgcc`）。
 - 備案：22.04 湊不齊相依的話改用 AlmaLinux 9 + gcc-toolset-14（glibc 2.34，manylinux_2_34 同一套做法），在 P0 決定。
 - **x86-64 基準指令集維持 v1**（不要 `-march=x86-64-v3`），老 CPU 才跑得動。
+- **乾淨容器**：Ubuntu 22.04 映像沒有 `gpg-agent`，加入 `ubuntu-toolchain-r/test` PPA 前要先裝；apt 清單要有 `libva-dev`（雲端用 `scripts/linux/build-portable.sh` 自己拉的套件，見 `48282d0f`）。
+- **VR 與影片轉檔元件**（`f3d6e64f`；2.1.205）：`build-portable.sh` 另外建 `viple-ffmpeg`（`tools/media_ffmpeg`），VR runtime／雙顯卡 layer／PTX 轉換用 `clang-18`（從 apt.llvm.org 安裝，先核對金鑰指紋）、OpenXR headers（固定 commit `858912260ca616f4c23f7fb61c89228c353eb124`，OpenXR-SDK release-1.1.47）與 `third-party/build-deps` 的 Vulkan headers。`libviple_openxr.so`、`libVkLayer_viple_dualgpu.so`、`vr_bgra_to_nv12.ptx`、`viple-ffmpeg` 少任何一個就讓建置失敗，不再默默產出缺功能的包。
 
 ### 4.2 哪些靜態連結、哪些用系統的
 
@@ -109,9 +111,9 @@ viplestream-server/
 - 正式 `.deb`（`VipleStream-Server-X.Y.Z-linux-x64.deb`，套件名 `viplestream-server`）保留：舊版 server 的自我更新只認 `-linux-x64.deb`，拿掉會讓已安裝的人斷在舊版。
 - 真的舊發行版要用的薄殼 `.deb` 由 `Sunshine/scripts/linux/build-portable-deb.sh` 從同一份可攜目錄（或它的壓縮檔）產生，內容裝到 `/opt/viplestream-server/<版號>`，做法跟 client 的 `.deb` 包 AppImage 一樣。**套件名與檔名刻意跟正式 `.deb` 不同**：套件名 `viplestream-server-portable`，檔名 `VipleStream-Server-<版號>-linux-x64-portable.deb`，控制檔寫 `Conflicts: viplestream-server`，與正式 `.deb` 互斥。正式自我更新靠固定檔名選資產（`docs/building.md` §3.1、`self_update.h` 的 `choose_linux_server_asset_name`／`parse_server_package_version`；`is_stale_server_package` 也只認三種正規後綴），這個 `-portable.deb` 不會被選成正式資產或解析成正式版號。
 - 安裝、升級、移除都沿用同一份 `install.sh`，不複製第二份：`postinst` 呼叫 `install.sh --system --from-package`（只做 setcap、udev、modules-load、systemd 使用者 unit、linger 與 `current` 切換）；`prerm remove` 呼叫 `install.sh --system --uninstall`，不帶清除設定的選項，升級（`upgrade`／`deconfigure`）不呼叫，交給新版 `postinst` 切 `current`。套件不含也不覆寫使用者的設定與配對資料（`~/.config/sunshine`）；setcap、udev、服務檔的處理跟可攜版一致。從這個薄殼版執行時，執行檔位於 `/opt/viplestream-server/<版號>/`，自我更新依 §7 走可攜 `.tar.zst` 路徑，不再抓正式 `.deb`。
-- Depends 只留 `libc6 (>= 2.35)` 與系統圖形、音訊函式庫（t64 過渡期用 `libasound2t64 | libasound2`、`libglib2.0-0t64 | libglib2.0-0`），不列已靜態連結的 boost、curl、openssl、miniupnpc、opus、libevdev、numa、libcap 或托盤／通知套件。
+- Depends 只留 `libc6 (>= 2.35)` 與系統圖形、音訊函式庫（t64 過渡期用 `libasound2t64 | libasound2`、`libglib2.0-0t64 | libglib2.0-0`），已補上 `libva-x11-2`（FFmpeg 的 VAAPI X11 需要）與 `libxcb-shm0`（x11grab 執行期 `dlopen`，`2beb7400`），不列已靜態連結的 boost、curl、openssl、miniupnpc、opus、libevdev、numa、libcap 或托盤／通知套件。
 - 建置腳本輸入接受可攜目錄或 `.tar.zst`（另接受 `.tar.gz`／`.tar.xz`／`.tar` 方便測試），先核對 `MANIFEST.sha256`。有 `dpkg-deb` 時用 `dpkg-deb --root-owner-group -Zgzip` 建包，沒有時用 tar＋gzip 與 ar 格式自己組；不需要 root、不連網。
-- **尚未驗證**：還沒在真的舊發行版（Ubuntu 22.04／24.04、Debian 12／13 等）上用 `dpkg -i`／`apt install` 安裝過這個薄殼 `.deb`。目前只在 Windows Git Bash 用假的可攜目錄跑非 root 測試（沒有 `dpkg-deb`、`zstd`，因此 dpkg-deb 建包與 `.tar.zst` 輸入分支標成略過；ar＋tar 輸出已拆包檢查控制檔、維護腳本語法與 payload）。實際安裝、升級、移除與 `install.sh --from-package` 的容器驗證待補。
+- **驗證狀態**：非 root 的建包測試（`Sunshine/tests/portable/test_portable_deb.sh`）用假的可攜目錄測過建包、相依清單與維護腳本；`run_deb_containers.sh`／`test_portable_deb_container.sh`（`5c1e7a0a`）會在 Ubuntu 22.04／24.04／26.04、Debian 12 的乾淨容器以 `apt-get` 實際安裝、升級、降版、重裝、移除與清除薄殼 `.deb`，流程本身也有假 podman 測試（`test_run_deb_containers.sh`）。**但這份文件沒有記錄這組容器矩陣的實際執行結果，也還沒在真機舊發行版安裝過**；需要實際跑過才能說已支援。詳見 §8.1。
 - Arch／Fedora 不另出原生套件（會多兩套建置與相依名稱）。需要時再用 nfpm 從同一個目錄產 `.rpm`、`.pkg.tar.zst`，不重新編譯。
 - 上游留下的 `packaging/linux/Arch/PKGBUILD`、`copr/`、`flatpak/`、`AppImage/` 不再維護，P4 時標註或移除。
 
@@ -155,6 +157,7 @@ viplestream-server/
 ## 8. 驗證
 
 ### 8.1 容器矩陣（CachyOS 上的 podman，可以全自動）
+薄殼 `.deb` 的實際容器安裝用 `Sunshine/tests/portable/run_deb_containers.sh <deb 或目錄>`：預設 Ubuntu 22.04／24.04／26.04、Debian 12，一個映像一個容器並行，各自 log／逾時；容器內由 `test_portable_deb_container.sh` 跑相依、目錄與 `current`、擁有者與權限、setcap、`--version`、ldd、升級／降版／重裝、與正式套件的 `Conflicts`、`remove`／`purge` 保留設定且清掉 udev 與 unit、缺少相依時的錯誤。腳本流程用假 podman 測（`test_run_deb_containers.sh`），**實際矩陣結果未記錄**。設計上的完整矩陣：
 每個映像都跑：
 1. `install.sh --check`；
 2. `install.sh --system`，容器裡沒有 systemd，unit 只驗檔案；
