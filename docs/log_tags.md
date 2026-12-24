@@ -5271,3 +5271,22 @@ client（Qt `SDL_Log`／Android logcat）：
 - 每場在頭盔上建立 XR 場次時一行（重建與網路測試不印）。索引是 `streaming/transitiontips.h` 的 `kTips` 第幾條（0 起算）。
 - `same as the VR interface`＝和 VR 介面「啟動中」遮罩上的是同一條；從 VR 介面啟動卻是 `picked here`，表示索引沒有帶到串流行程。
 - 雙顯卡的場次有過場動畫時，改畫在過場面板的右下角，不是下方的提示框。
+
+#### 平面場次的尾段遺失與自動分散送出（host，2.1.197 起；§PACE-2D）
+
+```
+[VIPLE-PACE-2D] on: the end of a frame was lost 3 times within 10 s (before: <每分鐘掉幾張> frames/min, seen for <看了幾秒> s) - spreading frames of more than 48 packets over up to <ms> ms, for at least <秒> s
+[VIPLE-PACE-2D] 30s: frames=<張數> spread=<分散送完的> yielded=<讓開的> send ms avg=<ms> max=<ms> | lost tail=<n> gap=<n> scattered=<n> whole=<n> | per min before=<n> on=<n> | bitrate=<kbps> ceiling=<kbps> kbps fec=<百分比>%
+[VIPLE-PACE-2D] tail lost at <kbps> kbps (<缺包> packets in <ms> ms): bitrate ceiling <kbps> kbps, raised 5% every 8 s
+[VIPLE-PACE-2D] off: <at most one such loss in the last <秒> s|the video no longer goes over a single local UDP path> | on for <秒> s, frames lost per min before=<n> on=<n>
+```
+- 只有平面場次、單一 UDP、對方在區網時才會開（規則在 `Sunshine/src/flat_pace.h`）。整場沒有這個 tag＝沒有尾段遺失，照原本的速度送。
+  QUIC、中繼、多連線、外地線路與 VR 不會有；VR 的分散送出看 `[VIPLE-VR-LINK] pacing auto`。
+- 尾段遺失＝一張畫面前面都收到、尾巴整段沒到：接收端短暫離開頻道，路由器暫存不下。保護封包排在最後，一起掉，所以加 FEC 沒有用。
+- `tail`＝尾段；`gap`＝中間連續缺一段、後面又收到（FEC 可能補得回來）；`scattered`＝零散遺失，或小到不會分散的畫面；`whole`＝整張沒到。單位是張，不是封包。
+- 有沒有用看 `per min before=` 與 `on=`（尾段＋連續的洞，每分鐘幾張）。`before` 最多看開之前 60 秒；`seen for` 只有幾秒時不準，改跟以前的場次比。
+- `spread` 應該接近 `frames`；差很多而且 `yielded` 大＝別的畫面一直在等（同時好幾場，或張數太高），都不是＝畫面多半不到 48 個封包。
+  `avg` 是一張從第一包到最後一包，照設計是「封包數 × 80 µs、最多 8 ms、最多一張間隔的 1/3」；明顯更大＝計時器或送出被卡住。
+- `ceiling`＝碼率天花板，0＝沒有。`bitrate` 貼著它慢慢往上是正常的；每次 `tail lost at` 會把它往下拉。
+  開著時 `[VIPLE-ABR] Bitrate:` 應該變少；仍然每幾秒一降一升＝掉的不是尾段，或沒有 RTT 樣本（那時照舊的規則降碼）。
+- `off` 之後五分鐘內又 `on`，那一次至少撐兩倍久（最多 960 秒）。
