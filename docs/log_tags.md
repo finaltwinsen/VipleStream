@@ -235,6 +235,8 @@ Client log 位置：`%TEMP%\VipleStream-*.log`（檔名的數字是啟動時的 
 
 `cumul` 第一次印、之後每 60 秒一次（§LOGHYG-PRESENT-CUMUL，2.1.187 起；之前每 5 秒）。同一版起 D3D11 的 `[VIPLE-FRUC-Stats]` 開場
 一分鐘每 5 秒、之後沒有新的 skip 就 30 秒一行（§LOGHYG-FRUC-STATS）；單幀快照 `[VIPLE-FRUC-Pace]` 是第 120 幀與每 1800 幀。
+D3D11 在視窗最小化或被完全遮住（§FRUC-SESSION／§D3D11-OCCLUDED）期間跳過 Present；進出隱藏、換螢幕、改大小與 HDR／SDR 切換時
+清掉這一輪樣本與間隔起點（§D3D11-PRESENT-RESET，累計 `cumul` 保留），中斷時間不會被算成一次幀間隔。
 
 `[VIPLE-FRUC-QUEUE] skipped interp=N, queued min=M threshold=T, stats known K/F frames, display X Hz, H refresh(es) per frame`（2.1.196 起，只有 D3D11、有補幀的場次；和 `cumul` 一起印）：
 送出佇列墊高時少送補幀的累計張數、最近 30 張來源畫面裡「已送出、還沒亮」的最小值、現在的門檻，以及交換鏈統計可用的比例。正常：`N` 每分鐘不到 10；
