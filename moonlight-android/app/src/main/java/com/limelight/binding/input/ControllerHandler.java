@@ -144,6 +144,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     };
 
     private final PreferenceConfiguration prefConfig;
+    // 手把模擬滑鼠每 50 ms 重新換算一次；重用同一個向量，避免固定產生垃圾。
+    private final Vector2d emulatedMouseVector = new Vector2d();
     private short currentControllers, initialControllers;
 
     public ControllerHandler(Activity activityContext, NvConnection conn, GameGestures gestures, PreferenceConfiguration prefConfig) {
@@ -1899,7 +1901,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     }
 
     private Vector2d convertRawStickAxisToPixelMovement(short stickX, short stickY) {
-        Vector2d vector = new Vector2d();
+        Vector2d vector = emulatedMouseVector;
         vector.initialize(stickX, stickY);
         vector.scalarMultiply(1 / 32766.0f);
         vector.scalarMultiply(4);

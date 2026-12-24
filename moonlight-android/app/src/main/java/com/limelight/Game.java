@@ -173,6 +173,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     // Only 2 touches are supported
     private final TouchContext[] touchContextMap = new TouchContext[2];
+    // 指標事件（筆／觸控）每筆都會算座標與接觸半徑；重用暫存陣列，避免高回報率輸入持續產生垃圾。
+    private final float[] pointerNormalizedCoordinates = new float[2];
+    private final float[] pointerNormalizedContactArea = new float[2];
+    private final int[] streamViewLocationInWindow = new int[2];
+    private final float[] glassesStatusSample = new float[4];
     private long threeFingerDownTime = 0;
 
     private static final int REFERENCE_HORIZ_RES = 1280;
@@ -3497,7 +3502,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
-    private float[] getStreamViewRelativeNormalizedXY(View view, MotionEvent event, int pointerIndex) {
+    private void getStreamViewRelativeNormalizedXY(View view, MotionEvent event, int pointerIndex, float[] out) {
         float normalizedX = event.getX(pointerIndex);
         float normalizedY = event.getY(pointerIndex);
 
@@ -3517,7 +3522,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         normalizedX /= streamView.getWidth();
         normalizedY /= streamView.getHeight();
 
-        return new float[] { normalizedX, normalizedY };
+        out[0] = normalizedX;
+        out[1] = normalizedY;
     }
 
     private static float normalizeValueInRange(float value, InputDevice.MotionRange range) {
@@ -3559,15 +3565,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return MoonBridge.LI_ROT_UNKNOWN;
     }
 
-    private static float[] polarToCartesian(float r, float theta) {
-        return new float[] { (float)(r * Math.cos(theta)), (float)(r * Math.sin(theta)) };
+    private float normalizedContactRadius(float r, float theta) {
+        final float cartesianX = (float)(r * Math.cos(theta));
+        final float cartesianY = (float)(r * Math.sin(theta));
+        // Normalize the contact area to the stream view size
+        final float normalizedX = Math.min(Math.abs(cartesianX), streamView.getWidth()) / streamView.getWidth();
+        final float normalizedY = Math.min(Math.abs(cartesianY), streamView.getHeight()) / streamView.getHeight();
+        // Convert the normalized values back into polar coordinates
+        return (float)Math.sqrt(Math.pow(normalizedX, 2) + Math.pow(normalizedY, 2));
     }
 
-    private static float cartesianToR(float[] point) {
-        return (float)Math.sqrt(Math.pow(point[0], 2) + Math.pow(point[1], 2));
-    }
-
-    private float[] getStreamViewNormalizedContactArea(MotionEvent event, int pointerIndex) {
+    private void getStreamViewNormalizedContactArea(MotionEvent event, int pointerIndex, float[] out) {
         float orientation;
 
         // If the orientation is unknown, we'll just assume it's at a 45 degree angle and scale it by
@@ -3597,21 +3605,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         // The contact area major axis is parallel to the orientation, so we simply convert
-        // polar to cartesian coordinates using the orientation as theta.
-        float[] contactAreaMajorCartesian = polarToCartesian(contactAreaMajor, orientation);
-
-        // The contact area minor axis is perpendicular to the contact area major axis (and thus
-        // the orientation), so rotate the orientation angle by 90 degrees.
-        float[] contactAreaMinorCartesian = polarToCartesian(contactAreaMinor, (float)(orientation + (Math.PI / 2)));
-
-        // Normalize the contact area to the stream view size
-        contactAreaMajorCartesian[0] = Math.min(Math.abs(contactAreaMajorCartesian[0]), streamView.getWidth()) / streamView.getWidth();
-        contactAreaMinorCartesian[0] = Math.min(Math.abs(contactAreaMinorCartesian[0]), streamView.getWidth()) / streamView.getWidth();
-        contactAreaMajorCartesian[1] = Math.min(Math.abs(contactAreaMajorCartesian[1]), streamView.getHeight()) / streamView.getHeight();
-        contactAreaMinorCartesian[1] = Math.min(Math.abs(contactAreaMinorCartesian[1]), streamView.getHeight()) / streamView.getHeight();
-
-        // Convert the normalized values back into polar coordinates
-        return new float[] { cartesianToR(contactAreaMajorCartesian), cartesianToR(contactAreaMinorCartesian) };
+        // polar to cartesian coordinates using the orientation as theta. The minor axis is
+        // perpendicular to it, so rotate the orientation angle by 90 degrees.
+        out[0] = normalizedContactRadius(contactAreaMajor, orientation);
+        out[1] = normalizedContactRadius(contactAreaMinor, (float)(orientation + (Math.PI / 2)));
     }
 
     private boolean sendPenEventForPointer(View view, MotionEvent event, byte eventType, byte toolType, int pointerIndex) {
@@ -3631,12 +3628,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
-        float[] normalizedCoords = getStreamViewRelativeNormalizedXY(view, event, pointerIndex);
-        float[] normalizedContactArea = getStreamViewNormalizedContactArea(event, pointerIndex);
+        getStreamViewRelativeNormalizedXY(view, event, pointerIndex, pointerNormalizedCoordinates);
+        getStreamViewNormalizedContactArea(event, pointerIndex, pointerNormalizedContactArea);
         return conn.sendPenEvent(eventType, toolType, penButtons,
-                normalizedCoords[0], normalizedCoords[1],
+                pointerNormalizedCoordinates[0], pointerNormalizedCoordinates[1],
                 getPressureOrDistance(event, pointerIndex),
-                normalizedContactArea[0], normalizedContactArea[1],
+                pointerNormalizedContactArea[0], pointerNormalizedContactArea[1],
                 getRotationDegrees(event, pointerIndex), tiltDegrees) != MoonBridge.LI_ERR_UNSUPPORTED;
     }
 
@@ -3696,12 +3693,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private boolean sendTouchEventForPointer(View view, MotionEvent event, byte eventType, int pointerIndex) {
-        float[] normalizedCoords = getStreamViewRelativeNormalizedXY(view, event, pointerIndex);
-        float[] normalizedContactArea = getStreamViewNormalizedContactArea(event, pointerIndex);
+        getStreamViewRelativeNormalizedXY(view, event, pointerIndex, pointerNormalizedCoordinates);
+        getStreamViewNormalizedContactArea(event, pointerIndex, pointerNormalizedContactArea);
         return conn.sendTouchEvent(eventType, event.getPointerId(pointerIndex),
-                normalizedCoords[0], normalizedCoords[1],
+                pointerNormalizedCoordinates[0], pointerNormalizedCoordinates[1],
                 getPressureOrDistance(event, pointerIndex),
-                normalizedContactArea[0], normalizedContactArea[1],
+                pointerNormalizedContactArea[0], pointerNormalizedContactArea[1],
                 getRotationDegrees(event, pointerIndex)) != MoonBridge.LI_ERR_UNSUPPORTED;
     }
 
@@ -4162,10 +4159,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             // 是視窗座標（子 view 沒吃掉事件時，分發過程的位移已還原，原點是視窗而不是 streamView）。
             // streamView.getX() 只相對父層，面板有黑邊時會偏，所以改扣 getLocationInWindow。
             // 未在實機確認。若游標整體平移，比對 [VIPLE-QUEST-2D] pointer 的 x,y、raw、streamWin。
-            int[] locationInWindow = new int[2];
-            streamView.getLocationInWindow(locationInWindow);
-            eventX = event.getX(0) - locationInWindow[0];
-            eventY = event.getY(0) - locationInWindow[1];
+            streamView.getLocationInWindow(streamViewLocationInWindow);
+            eventX = event.getX(0) - streamViewLocationInWindow[0];
+            eventY = event.getY(0) - streamViewLocationInWindow[1];
         }
         else {
             // For the containing background view, we must subtract the origin
@@ -4250,8 +4246,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
             questPointerLogsLeft--;
         }
-        int[] locationInWindow = new int[2];
-        streamView.getLocationInWindow(locationInWindow);
+        streamView.getLocationInWindow(streamViewLocationInWindow);
         String viewName = touchedView == null ? "null" : (touchedView == streamView ? "stream" : "other");
         LimeLog.info("[VIPLE-QUEST-2D] pointer source=0x" + Integer.toHexString(event.getSource())
                 + " action=" + action
@@ -4261,7 +4256,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 + " view=" + viewName
                 + " xy=" + event.getX() + "," + event.getY()
                 + " raw=" + event.getRawX() + "," + event.getRawY()
-                + " streamWin=" + locationInWindow[0] + "," + locationInWindow[1]
+                + " streamWin=" + streamViewLocationInWindow[0] + "," + streamViewLocationInWindow[1]
                 + " sent=" + sentX + "," + sentY
                 + " size=" + streamView.getWidth() + "x" + streamView.getHeight()
                 + (questPointerLogsLeft == 0 && !always ? " (further moves suppressed)" : ""));
@@ -6914,12 +6909,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             TextView status = glassesStatusView;
             GlassesVrSession session = glassesSession;
             if (status != null) {
-                float[] sample = new float[4];
                 if (session != null && session.imuSilent()) {
                     status.setText(R.string.glasses_vr_imu_silent);
                 }
-                else if (session != null && session.copyStatus(sample)) {
-                    status.setText(getString(R.string.glasses_vr_status, sample[0], sample[1], sample[2], sample[3]));
+                else if (session != null && session.copyStatus(glassesStatusSample)) {
+                    status.setText(getString(R.string.glasses_vr_status, glassesStatusSample[0], glassesStatusSample[1],
+                            glassesStatusSample[2], glassesStatusSample[3]));
                 }
                 else {
                     status.setText(R.string.glasses_vr_status_waiting);
