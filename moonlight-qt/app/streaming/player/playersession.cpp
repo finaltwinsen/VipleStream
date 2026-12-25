@@ -1790,11 +1790,14 @@ constexpr int kAdviceToastMs = 10000;
 
 const char* sourceName(int kbps)
 {
-    static thread_local char buf[32];
+    // 兩格輪流用：同一行 log 可以印兩個來源
+    static thread_local char bufs[2][32];
+    static thread_local int turn = 0;
     if (kbps <= 0) {
         return "original";
     }
-    std::snprintf(buf, sizeof(buf), "%d kbps", kbps);
+    char* buf = bufs[turn ^= 1];
+    std::snprintf(buf, sizeof(bufs[0]), "%d kbps", kbps);
     return buf;
 }
 
@@ -1911,6 +1914,7 @@ void PlayerSession::cancelSwitch(const char* why)
     m_Standby = nullptr;
     m_StandbyState.store(0, std::memory_order_release);
     m_Media->setReadUntil(playerbuffer::kUnknown);
+    m_OldReplaced = m_OldReplaced || (m_SwitchIsUp && m_Next.kbps > 0);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] switch to %s cancelled (%s)", sourceName(m_Next.kbps), why);
 }
 
@@ -1928,6 +1932,7 @@ void PlayerSession::finishStandby(bool ok)
         m_Standby = nullptr;
         m_StandbyState.store(0, std::memory_order_release);
         m_Media->setReadUntil(playerbuffer::kUnknown);
+        m_OldReplaced = m_OldReplaced || (m_SwitchIsUp && m_Next.kbps > 0);
         if (m_Next.kbps > 0 && transcodeGone(e)) {
             m_Quality.setTranscodeOk(false);
         }
@@ -1952,12 +1957,13 @@ void PlayerSession::finishStandby(bool ok)
     m_StandbyState.store(0, std::memory_order_release);
     m_Media->setVolume(vol);
     m_Media->setPaused(paused);
-    const bool changed = m_Next.kbps != m_Active.kbps;
+    const int beforeKbps = m_Active.kbps;
+    const bool changed = m_Next.kbps != beforeKbps;
     m_Active = m_Next;
     if (m_SwitchForBreak) {
         // 同 reopenAt：不是畫質的決定，不算升回原檔。真的壞掉（不是長時間暫停）才退避一陣子
         m_Quality.forced(nowSec, m_Active.kbps);
-        if (!m_IdlePause.longPaused()) {
+        if (!m_IdlePause.longPaused() && !m_OldReplaced) {
             m_Quality.switchFailed(nowSec);
         }
     }
@@ -1965,6 +1971,7 @@ void PlayerSession::finishStandby(bool ok)
         m_Quality.switched(nowSec, m_Active.kbps);
     }
     m_SwitchForBreak = false;
+    m_OldReplaced = false;
     m_BreakSeen = false;
     m_BreakTryNs = 0;
     m_IdlePause.reset(nowSec);
@@ -1972,7 +1979,7 @@ void PlayerSession::finishStandby(bool ok)
                 sourceName(m_Active.kbps), m_Active.kbps > 0 ? (" " + m_Active.codec + " h=" + std::to_string(m_Active.height)).c_str() : "",
                 pos, m_SwitchAtSec, static_cast<unsigned long long>((nowNs - m_SwitchStartNs) / 1000000ull), m_Media->describe().c_str());
     if (changed) {
-        showQualityToast(m_Active);
+        showQualityToast(m_Active, beforeKbps);
     }
 }
 
@@ -2022,14 +2029,16 @@ bool PlayerSession::reopenAt(const SourceChoice& c, double atSec, QString* error
     m_Quality.forced(nowSec, got.kbps);
     m_IdlePause.reset(nowSec);
     m_SwitchForBreak = false;
+    m_OldReplaced = false;
     m_BreakSeen = false;
     m_BreakTryNs = 0;
-    const bool changed = got.kbps != m_Active.kbps;
+    const int beforeKbps = m_Active.kbps;
+    const bool changed = got.kbps != beforeKbps;
     m_Active = got;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] reopened %s at %.1f s in %llu ms: %s", sourceName(got.kbps), atSec,
                 static_cast<unsigned long long>((steadyNowNs() - t0) / 1000000ull), m_Media->describe().c_str());
     if (changed) {
-        showQualityToast(got);
+        showQualityToast(got, beforeKbps);
     }
     return true;
 }
@@ -2058,7 +2067,7 @@ bool PlayerSession::pumpQuality()
         const bool broken = !m_Media->fatalError().empty();
         const bool early = m_Media->finished() && m_DurationSec > 0.0 && pos < m_DurationSec - 2.0;
         if (broken || early) {
-            const bool idle = m_IdlePause.longPaused();
+            const bool idle = m_IdlePause.longPaused() || m_OldReplaced;  // 不是線路或轉檔壞掉：用原來的畫質接回
             // §MEDIA-BREAK-SEAMLESS：存好的還能播就先播，快播完才在背景接一條新的
             const double ahead = m_Media->qualityInputs().storedSec;
             const double sinceTry = m_BreakTryNs == 0 ? -1.0 : static_cast<double>(nowNs - m_BreakTryNs) / 1e9;
@@ -2069,7 +2078,8 @@ bool PlayerSession::pumpQuality()
                     m_BreakSeen = true;
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-MEDIA-QUALITY] the transcoded stream broke at %.1f s (%s%s): playing the %.1f s already here first", pos,
-                                m_Media->fatalError().c_str(), idle ? ", closed during a long pause" : "", ahead);
+                                m_Media->fatalError().c_str(),
+                                m_OldReplaced ? ", replaced while trying a higher quality" : idle ? ", closed during a long pause" : "", ahead);
                 }
                 if (step == playerquality::BreakStep::Switch) {
                     double at = pos + ahead - 1.0;
@@ -2115,11 +2125,11 @@ bool PlayerSession::pumpQuality()
             const double need = sq.needMbps > 0.0 ? sq.needMbps : m_OrigNeedMbps;
             if (oldAtPoint && m_SwitchIsUp && !m_Media->finished() && m_Media->fatalError().empty() && oq.storedSec > playerquality::kLowBufferSec &&
                 playerquality::upTooSlow(sq.freshMbps, sq.freshSec, sq.freshBytes, sq.queueFull, need)) {
-                m_Quality.upRejected();
+                m_Quality.upRejected(sq.freshMbps);
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "[VIPLE-MEDIA-QUALITY] up rejected at %.1f s: the original loaded at %.1f Mbps over %.1f s, needs %.1f; keeping %s with %.1f s "
+                            "[VIPLE-MEDIA-QUALITY] up rejected at %.1f s: %s loaded at %.1f Mbps over %.1f s, needs %.1f; keeping %s with %.1f s "
                             "stored, next try after %.0f s",
-                            m_Media->position(), sq.freshMbps, sq.freshSec, need, sourceName(m_Active.kbps), oq.storedSec, m_Quality.upHoldSec());
+                            m_Media->position(), sourceName(m_Next.kbps), sq.freshMbps, sq.freshSec, need, sourceName(m_Active.kbps), oq.storedSec, m_Quality.upHoldSec());
                 cancelSwitch("the connection is still too slow");
                 return false;
             }
@@ -2195,6 +2205,11 @@ bool PlayerSession::pumpQuality()
         at = pos + std::max(q.aheadSec - 1.0, 0.0);  // 舊的已經存好的播完再接（不丟內容）
     }
     else {
+        if (dd.kbps > 0) {
+            to.kbps = dd.kbps;
+            to.codec = m_TranscodeCodec;
+            to.height = playerquality::heightFor(dd.kbps, m_OrigWidth, m_OrigHeight, m_OrigFps, m_TranscodeCodec);
+        }
         at = pos + std::min(kUpLeadSec, std::max(q.aheadSec - 2.0, 0.0));
     }
     if (m_DurationSec > 0.0) {
@@ -2300,13 +2315,15 @@ bool PlayerSession::showWaitNotice()
     return true;
 }
 
-void PlayerSession::showQualityToast(const SourceChoice& c)
+void PlayerSession::showQualityToast(const SourceChoice& c, int beforeKbps)
 {
     if (m_Xr == nullptr) {
         return;
     }
-    m_Xr->showToast(c.kbps > 0 ? tr("Lowered to %1 Mbps to suit the connection").arg(c.kbps / 1000.0, 0, 'f', 1)
-                               : tr("Back to the original quality"),
+    m_Xr->showToast(c.kbps <= 0 ? tr("Back to the original quality")
+                    : beforeKbps > 0 && c.kbps > beforeKbps
+                        ? tr("Raised to %1 Mbps, the connection is faster now").arg(c.kbps / 1000.0, 0, 'f', 1)
+                        : tr("Lowered to %1 Mbps to suit the connection").arg(c.kbps / 1000.0, 0, 'f', 1),
                     kQualityToastMs);
 }
 

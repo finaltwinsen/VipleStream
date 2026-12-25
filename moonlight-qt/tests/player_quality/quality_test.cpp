@@ -105,7 +105,7 @@ struct Sim {
             const Decision d = c.step(s);
             if (d.action != Action::Stay) {
                 switches.push_back({t, d.action, d.kbps, d.reason});
-                kbps = d.action == Action::Down ? d.kbps : 0;
+                kbps = d.kbps;  // Up 時 0＝原檔
                 buffer = 0.0;  // 新來源從空的開始
                 freshBytes = freshSec = 0.0;
                 holding = false;
@@ -359,7 +359,7 @@ void testUpProof()
         }
         CHECK(d.action == Action::Up);
         CHECK(near(t - last, expect + 0.25, 0.26));
-        c.upRejected();
+        c.upRejected(8.0);  // 8 × 0.7 不到 6 的 1.5 倍：不會改走規則 5
         CHECK(c.activeKbps() == 6000);
         last = t;
         expect = std::min(expect * 2.0, kUpHoldMaxSec);
@@ -375,6 +375,64 @@ void testUpProof()
         d = c.step(s);
     }
     CHECK(d.action == Action::Down);
+}
+
+// §MEDIA-STEP-UP：開頭很慢降到最低，之後線路好一點但不夠播原檔 → 往上到實測的七成，之後不再換也不卡
+void testStepUp()
+{
+    Sim s;
+    s.originalMbps = 44.9;
+    s.run([](double t) { return t < 8.0 ? 0.6 : 5.4; }, 900.0);
+    CHECK(s.count(Action::Up) >= 1 && s.count(Action::Up) <= 2);
+    CHECK(s.kbps > 2500 && s.kbps <= 3780);
+    for (const Switch& w : s.switches) {
+        CHECK(w.action == Action::Down || w.reason == Reason::StepUp);
+    }
+    CHECK(s.count(Action::Down) <= 2);
+    CHECK(s.buffer > 100.0);
+    CHECK(s.pos > 860.0);
+    const size_t n = s.switches.size();
+    s.run([](double) { return 5.4; }, 1200.0);
+    CHECK(s.switches.size() == n);  // 穩定之後不再換
+
+    // 試原檔被擋下時量到 22 Mbps：下一次往上到 15.4，不是再試原檔
+    Controller c;
+    c.reset(Mode::Auto, true);
+    c.switched(0.0, 8000);
+    Sample q;
+    q.originalMbps = 41.0;
+    q.remainSec = 5000.0;
+    q.bufferSec = 118.0;
+    q.queueFull = true;
+    q.rxMbps = 107.0;
+    q.freshMbps = 90.0;
+    q.freshSec = 14.0;
+    double t = 0.0;
+    auto next = [&]() {
+        Decision d;
+        for (int i = 0; i < 8000 && d.action == Action::Stay; i++) {
+            t += 0.25;
+            q.nowSec = t;
+            d = c.step(q);
+        }
+        return d;
+    };
+    Decision d = next();
+    CHECK(d.action == Action::Up && d.kbps == 0 && d.reason == Reason::FastAgain);
+    c.upRejected(22.0);
+    d = next();
+    CHECK(d.action == Action::Up && d.reason == Reason::StepUp);
+    CHECK(near(d.kbps, 15400.0, 1.0));
+    c.switched(t, d.kbps);
+    // 換上去之後撐不住：降下來，而且下次等更久
+    const double hold = c.upHoldSec();
+    q.queueFull = false;
+    q.freshMbps = q.rxMbps = 6.0;
+    q.freshSec = 5.0;
+    q.bufferSec = 2.0;
+    d = next();
+    CHECK(d.action == Action::Down);
+    CHECK(near(c.upHoldSec(), std::min(hold * 2.0, kUpHoldMaxSec), 1e-9));
 }
 
 // 再降一級：已經在轉檔，還是不到 10 秒而且在掉
@@ -624,6 +682,7 @@ int main()
     testJitter();
     testUpBackoff();
     testUpProof();
+    testStepUp();
     testStepDown();
     testSwitchFailed();
     testPaused();

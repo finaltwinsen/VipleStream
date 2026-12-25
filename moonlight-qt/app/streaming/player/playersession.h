@@ -257,6 +257,7 @@ private:
     int m_StandbyAvErr = 0;
     SourceChoice m_Next;
     double m_SwitchAtSec = 0.0;          // 交接點（影片時間）
+    bool m_OldReplaced = false;          // §MEDIA-STEP-UP：往上一級沒換成，但主機已經把舊的那條停掉（一個裝置一次只轉一條）：斷了用同一個畫質接回
     bool m_SwitchIsUp = false;           // §MEDIA-UP-PROOF：這一次換是自動升回原檔，交接前要先看新的載入得夠不夠快
     bool m_SwitchForBreak = false;       // §MEDIA-BREAK-SEAMLESS：這一次換是因為轉檔串流斷了，不是畫質的決定
     bool m_BreakSeen = false;            // 目前這條已經斷了（只記一次 log）
@@ -278,7 +279,7 @@ private:
     void finishStandby(bool ok);
     bool reopenAt(const SourceChoice& c, double atSec, QString* error);
     void pumpAdvice(double nowSec, const MediaPipeline::QualityInputs& q, double posSec);
-    void showQualityToast(const SourceChoice& c);
+    void showQualityToast(const SourceChoice& c, int beforeKbps);
     bool showWaitNotice();
 };
 

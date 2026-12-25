@@ -168,6 +168,8 @@ constexpr double kDownFactor = 0.8;           // 降到實測速度的八成
 constexpr double kStepFactor = 0.75;          // 再降一級：目前碼率的這麼多
 constexpr double kUpBufferSec = 60.0;         // 規則 4
 constexpr double kUpSpeedRatio = 1.3;
+constexpr double kStepUpFactor = 0.7;         // 規則 5：升到實測速度的這麼多（比降的時候保守，換過去要有餘裕把緩衝存回來）
+constexpr double kStepUpMinRatio = 1.5;       // 至少是目前碼率的這麼多倍才值得換一次
 constexpr double kUpHoldSec = 30.0;           // 條件要連續成立這麼久；升回失敗加倍
 constexpr double kUpHoldMaxSec = 600.0;
 constexpr double kUpTrialSec = 600.0;         // 升回之後這麼久內又要降＝升回失敗；撐過了等待時間恢復成 kUpHoldSec
@@ -211,6 +213,7 @@ enum class Reason {
     LowAndFalling,   // 主規則＋規則 2
     Stalled,         // 已經停下來存，而且速度不夠（規則 2 的極端情形：緩衝在存、不是自己回升）
     FastAgain,       // 規則 4
+    StepUp,          // 規則 5：回不了原檔，但線路撐得住更高的轉檔碼率
 };
 
 inline const char* reasonName(Reason r)
@@ -221,13 +224,14 @@ inline const char* reasonName(Reason r)
     case Reason::LowAndFalling: return "low-and-falling";
     case Reason::Stalled: return "stalled-too-slow";
     case Reason::FastAgain: return "fast-again";
+    case Reason::StepUp: return "step-up";
     }
     return "?";
 }
 
 struct Decision {
     Action action = Action::Stay;
-    int kbps = 0;            // Down：轉檔的碼率；Up：0（原檔）
+    int kbps = 0;            // Down：轉檔的碼率；Up：0（原檔）或更高的轉檔碼率（規則 5）
     Reason reason = Reason::None;
     double needMbps = 0.0;   // 目前來源需要的速率（log 用）
 };
@@ -253,16 +257,19 @@ public:
         m_Fresh = true;
         m_History.clear();
         m_UpOkSince = -1.0;
+        m_StepOkSince = -1.0;
+        m_FillMbps = -1.0;
+        m_SeenFull = false;
         m_RestartSec = nowSec;
     }
 
     // 呼叫端照決定換好來源（或換不成）之後告訴我。kbps＝0 是原檔
     void switched(double nowSec, int kbps)
     {
-        const bool wasOriginal = m_ActiveKbps == 0;
+        const int before = m_ActiveKbps;
         m_ActiveKbps = kbps;
-        if (kbps == 0 && !wasOriginal) {
-            m_UpAtSec = nowSec;  // 升回原檔：開始試用期
+        if (before > 0 && (kbps == 0 || kbps > before)) {
+            m_UpAtSec = nowSec;  // 升回原檔或往上一級：開始試用期
         }
         restart(nowSec);
     }
@@ -273,10 +280,14 @@ public:
         restart(nowSec);
     }
     // §MEDIA-UP-PROOF：升回原檔到交接點時發現線路其實不夠，沒換過去。同升回失敗：下次要等更久；降畫質不受影響
-    void upRejected()
+    // measuredMbps＝這次實際量到的速度，規則 5 接著用
+    void upRejected(double measuredMbps)
     {
         m_UpHoldSec = std::min(m_UpHoldSec * 2.0, kUpHoldMaxSec);
         m_UpOkSince = -1.0;
+        m_StepOkSince = -1.0;
+        m_FillMbps = measuredMbps;
+        m_SeenFull = true;
         m_History.clear();
     }
     // 轉檔開不起來（主機忙、逾時）：一段時間內不再試，每次加倍
@@ -299,8 +310,11 @@ public:
             // 暫停中緩衝只會長，看不出連線夠不夠；回來之後重新看趨勢
             m_History.clear();
             m_UpOkSince = -1.0;
+            m_StepOkSince = -1.0;
+            noteFill(s);
             return d;
         }
+        noteFill(s);
         // 撐過試用期：升回算成功，下次的等待時間恢復
         if (m_UpAtSec >= 0.0 && s.nowSec - m_UpAtSec >= kUpTrialSec) {
             m_UpAtSec = -1.0;
@@ -354,7 +368,7 @@ public:
                 }
                 kbps = std::max(kbps, kMinKbps);
                 if (m_ActiveKbps == 0 || kbps < m_ActiveKbps) {
-                    if (m_UpAtSec >= 0.0 && m_ActiveKbps == 0) {
+                    if (m_UpAtSec >= 0.0) {
                         // 規則 4 的後半：升回之後又要降＝升回失敗，下次等更久
                         m_UpHoldSec = std::min(m_UpHoldSec * 2.0, kUpHoldMaxSec);
                         m_UpAtSec = -1.0;
@@ -367,6 +381,26 @@ public:
             }
         }
 
+        // ── 往上（規則 5）──
+        // §MEDIA-STEP-UP：開頭線路很差時會降到 360p；之後線路好一點、但還不夠播原檔時，以前會整場停在 360p。
+        // 只看緩衝還沒滿時量到的速度（m_FillMbps）。先於規則 4：滿了之後規則 4 看到的 rxMbps 不可信，會白試一次原檔
+        if (m_ActiveKbps > 0 && s.originalMbps > 0.0 && m_FillMbps >= 0.0 && m_FillMbps < s.originalMbps) {
+            const int kbps = static_cast<int>(std::min(m_FillMbps * kStepUpFactor, s.originalMbps * kDownFactor) * 1000.0);
+            if (allBuffered || nearEnd || s.bufferSec <= kUpBufferSec || kbps < m_ActiveKbps * kStepUpMinRatio) {
+                m_StepOkSince = -1.0;
+            }
+            else {
+                if (m_StepOkSince < 0.0) {
+                    m_StepOkSince = s.nowSec;
+                }
+                else if (s.nowSec - m_StepOkSince >= m_UpHoldSec) {
+                    d.action = Action::Up;
+                    d.kbps = kbps;
+                    d.reason = Reason::StepUp;
+                }
+                return d;  // 等著往上一級的期間不試原檔
+            }
+        }
         // ── 往上（規則 4）──
         // §MEDIA-CHUNK-EOF：剩餘片長都已在緩衝裡（allBuffered）代表已經收完、沒在量新網速，不升回原檔
         if (m_ActiveKbps > 0 && s.originalMbps > 0.0) {
@@ -391,6 +425,19 @@ private:
         double t;
         double buffer;
     };
+    // 從空的存到第一次滿為止，讀取沒有被緩衝上限拖住，這段的平均才是線路真的速度
+    void noteFill(const Sample& s)
+    {
+        if (m_SeenFull) {
+            return;
+        }
+        if (s.queueFull) {
+            m_SeenFull = true;
+        }
+        else if (s.freshMbps >= 0.0 && (s.freshSec >= kFreshMinSec || s.freshBytes >= kFreshMinBytes)) {
+            m_FillMbps = s.freshMbps;
+        }
+    }
     bool falling() const
     {
         if (m_History.size() < 2 || m_History.back().t - m_History.front().t < kTrendSec * 0.75) {
@@ -408,6 +455,9 @@ private:
     double m_UpOkSince = -1.0;
     double m_UpHoldSec = kUpHoldSec;
     double m_UpAtSec = -1.0;
+    double m_StepOkSince = -1.0;
+    double m_FillMbps = -1.0;  // 緩衝沒滿時量到的平均速度；負的＝還不知道
+    bool m_SeenFull = false;
     double m_RetryAtSec = -1.0;
     double m_FailBackoffSec = 0.0;
 };

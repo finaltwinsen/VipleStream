@@ -5703,6 +5703,11 @@ Bold: magazine-cover energy, oversized display titles.</source>
         <translation>已配合連線速度降到 %1 Mbps</translation>
     </message>
     <message>
+        <location filename="../streaming/player/playersession.cpp" line="2180"/>
+        <source>Raised to %1 Mbps, the connection is faster now</source>
+        <translation>連線變快了，已升到 %1 Mbps</translation>
+    </message>
+    <message>
         <location filename="../streaming/player/playersession.cpp" line="2178"/>
         <source>Back to the original quality</source>
         <translation>已換回原始畫質</translation>
