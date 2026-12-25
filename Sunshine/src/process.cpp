@@ -922,12 +922,17 @@ namespace proc {
       if (_app.source == "steam") {
         ::vr::platform::close_steam_husk({});  // §STEAM-HUSK：平常只讀一次登錄；真的是空殼才在這裡停幾秒
       }
+      // §STEAM-OWN-GROUP：Steam 沒開時，這個指令開起來的就是 Steam 本身。放進這一場的群組，結束遊戲時會在 5 秒後把 Steam
+      // 強制結束，存檔可能還沒同步完（2026-12-26 主機實測）。Steam 遊戲的結束由看門狗負責，用不到群組。
+      const bool via_steam = _app.source == "steam" && _app.cmd.starts_with("steam://");
+#else
+      constexpr bool via_steam = false;
 #endif
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(_app.cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);
       log_command("Executing: "sv, _app.cmd, working_dir);
-      _process = platf::run_command(_app.elevated, true, _app.cmd, working_dir, _env, _pipe.get(), ec, &_process_group);
+      _process = platf::run_command(_app.elevated, true, _app.cmd, working_dir, _env, _pipe.get(), ec, via_steam ? nullptr : &_process_group);
       if (ec) {
         BOOST_LOG(warning) << "Couldn't run ["sv << loggable::command(_app.cmd) << "]: System: "sv << utf_utils::errmsg(ec);
 #ifdef _WIN32
@@ -942,6 +947,12 @@ namespace proc {
         steam_launches().issued(parse_steam_app_id(_app.steam_app_id), std::chrono::steady_clock::now());  // §STEAM-QUIT-EARLY
       }
 #endif
+      if (via_steam) {
+        // Steam 已經開著時這個行程馬上就離開，沒開時它就是 Steam：兩種都不能拿它的死活當成遊戲的
+        _process.detach();
+        _process = boost::process::v1::child();
+        placebo = true;
+      }
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
