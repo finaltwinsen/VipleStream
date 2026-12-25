@@ -2406,6 +2406,7 @@ MediaPipeline::QualityInputs MediaPipeline::qualityInputs() const
     q.storedSec = std::isfinite(storedEnd) ? std::max(storedEnd - pos, 0.0) : 0.0;
     q.queueFull = m_DemuxFull || m_DemuxEof || (m_VideoDone && (!m_Info.hasAudio || m_AudioDone));
     q.rxMbps = m_Rate.rxMbps(now);
+    q.recentMbps = m_Rate.rxMbps(now, playerbuffer::kRxShortSec);
     q.needMbps = m_Rate.needMbps();
     q.freshMbps = m_Rate.freshMbps(now);
     q.freshSec = m_Rate.freshSec(now);

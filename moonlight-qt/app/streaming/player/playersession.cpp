@@ -2188,6 +2188,7 @@ bool PlayerSession::pumpQuality()
     s.bufferSec = q.aheadSec;
     s.queueFull = q.queueFull;
     s.rxMbps = q.rxMbps;
+    s.recentMbps = q.recentMbps;
     s.freshMbps = q.freshMbps;
     s.freshSec = q.freshSec;
     s.freshBytes = q.freshBytes;
@@ -2217,9 +2218,9 @@ bool PlayerSession::pumpQuality()
         at = std::max(pos, std::min(at, m_DurationSec - 1.0));
     }
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "[VIPLE-MEDIA-QUALITY] %s: buffer=%.1f s rx=%.1f Mbps avg=%.1f Mbps (%.1f s) need=%.1f Mbps original=%.1f Mbps -> %s "
+                "[VIPLE-MEDIA-QUALITY] %s: buffer=%.1f s rx=%.1f Mbps (last 3 s: %.1f) avg=%.1f Mbps (%.1f s) need=%.1f Mbps original=%.1f Mbps -> %s "
                 "h=%d at %.1f s (%s)",
-                dd.action == playerquality::Action::Down ? "down" : "up", q.aheadSec, q.rxMbps, q.freshMbps, q.freshSec, dd.needMbps,
+                dd.action == playerquality::Action::Down ? "down" : "up", q.aheadSec, q.rxMbps, q.recentMbps, q.freshMbps, q.freshSec, dd.needMbps,
                 m_OrigNeedMbps, sourceName(to.kbps), to.height, at, playerquality::reasonName(dd.reason));
     startSwitch(to, at);
     m_SwitchIsUp = dd.action == playerquality::Action::Up;

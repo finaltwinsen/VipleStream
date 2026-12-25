@@ -673,6 +673,44 @@ void testIdlePause()
 
 }  // namespace
 
+// §MEDIA-DOWN-RECENT：降到多少用哪個速度算（數字取自 2026-12-25 的實測紀錄）
+void testDownSpeed()
+{
+    // 線路剛從很快掉到 6 Mbps：6 秒平均 30，最近 3 秒才是真的
+    CHECK(near(downSpeed(30.0, 5.8, 6.6), 6.0, 0.01));   // 兩成的下限比 5.8 高一點
+    CHECK(near(downSpeed(16.2, 11.1, 11.1), 11.1, 0.01));
+    // 最近 3 秒比較快（正在恢復）或還量不出來：照舊
+    CHECK(near(downSpeed(5.0, 9.0, 10.0), 5.0, 0.01));
+    CHECK(near(downSpeed(5.0, -1.0, 10.0), 5.0, 0.01));
+    // 斷線兩三秒：不會一路掉到最低
+    CHECK(near(downSpeed(20.0, 0.0, 10.0), 4.0, 0.01));
+    // 剛開始量不到 3 秒：打五折；滿 3 秒就不打
+    CHECK(near(downSpeed(13.1, 13.1, 1.4), 6.55, 0.01));
+    CHECK(near(downSpeed(13.1, 13.1, 3.0), 13.1, 0.01));
+
+    // 整條走一次：原檔 41.7，緩衝剩 5.8 秒而且在掉
+    Controller c;
+    c.reset(Mode::Auto, true);
+    c.restart(0.0);
+    Decision d;
+    for (int i = 0; i <= 20 && d.action == Action::Stay; i++) {
+        Sample s;
+        s.nowSec = 2.0 + i * 0.25;
+        s.bufferSec = i < 4 ? 11.0 : 9.8 - (i - 4) * 0.25;
+        s.originalMbps = 41.7;
+        s.rxMbps = 30.0;
+        s.recentMbps = 5.8;
+        s.freshMbps = 82.9;
+        s.freshSec = 6.6;
+        s.freshBytes = 68e6;
+        s.remainSec = 200.0;
+        d = c.step(s);
+    }
+    CHECK(d.action == Action::Down);
+    CHECK(d.reason == Reason::LowAndFalling);
+    CHECK(near(d.kbps, 4800.0, 1.0));  // 以前是 24000，換過去馬上又要再降一次
+}
+
 int main()
 {
     testFixedSlow();
@@ -684,6 +722,7 @@ int main()
     testUpProof();
     testStepUp();
     testStepDown();
+    testDownSpeed();
     testSwitchFailed();
     testPaused();
     testBudget();

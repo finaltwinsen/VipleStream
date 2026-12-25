@@ -68,6 +68,7 @@ void testRates()
 
     // 連線整個停住：數字跟著時間降到 0，不是停在最後一次量到的
     CHECK(near(m.rxMbps(ns(f.t + 3.0)), 2.55, 0.2));
+    CHECK(near(m.rxMbps(ns(f.t + 3.0), kRxShortSec), 0.0, 0.05));  // §MEDIA-DOWN-RECENT：短的窗已經看不到停之前的
     CHECK(near(m.rxMbps(ns(f.t + 7.0)), 0.0, 0.01));
     CHECK(near(m.needMbps(), 12.7, 0.2));
 

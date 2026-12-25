@@ -39,6 +39,7 @@ constexpr double kUnknown = std::numeric_limits<double>::quiet_NaN();
 // ── 速率 ──
 
 constexpr double kRxWindowSec = 6.0;     // 「收到多快」看最近這麼久
+constexpr double kRxShortSec = 3.0;      // §MEDIA-DOWN-RECENT：線路剛變慢時，6 秒的平均還混著之前的快速度；選降到多少看這麼久
 constexpr double kRxMinSec = 1.0;        // 讀不到這麼久，還不算數
 constexpr double kRxBinSec = 0.05;
 constexpr double kNeedWindowSec = 30.0;  // 「需要多快」看最近讀到的這麼多秒影片（片子的碼率一直在變）
@@ -138,10 +139,10 @@ public:
     }
 
     // 目前收到的速率（Mbps）；負的＝量得還不夠久
-    double rxMbps(uint64_t nowNs) const
+    double rxMbps(uint64_t nowNs, double windowSec = kRxWindowSec) const
     {
         const double t = busySec(nowNs);
-        const double w = std::min(t - m_RxFromSec, kRxWindowSec);
+        const double w = std::min(t - m_RxFromSec, windowSec);
         if (w < kRxMinSec) {
             return -1.0;
         }

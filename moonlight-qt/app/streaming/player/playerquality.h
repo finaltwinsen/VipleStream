@@ -11,7 +11,7 @@
 //       3. 剩下的片長在目前的緩衝＋下載速度下看得完就不降。
 //       4. 升回原檔：緩衝 > 60 秒，而且速度 ≥ 原檔需要的 × 1.3 持續 30 秒以上；升回之後又掉到要降（升回失敗），
 //          下次要等的時間加倍，上限 10 分鐘。
-//   - 降下去的碼率＝實測速度 × 0.8；之後還是不到 10 秒（而且在掉）就再降一級。
+//   - 降下去的碼率＝實測速度 × 0.8（實測速度怎麼取見 downSpeed）；之後還是不到 10 秒（而且在掉）就再降一級。
 //
 // header-only，只用標準函式庫（不依賴 Qt／FFmpeg／SDL）。測試在 moonlight-qt/tests/player_quality/。
 
@@ -184,6 +184,7 @@ struct Sample {
     double bufferSec = 0.0;        // 目前來源領先播放位置幾秒
     bool queueFull = false;        // 緩衝已經到上限（再多也存不下）或讀到片尾
     double rxMbps = -1.0;          // 最近的下載速度；負的＝還量不出來
+    double recentMbps = -1.0;      // 同上，只看最近 3 秒（playerbuffer::kRxShortSec）；負的＝還量不出來
     double freshMbps = -1.0;       // 從開始（跳轉、換來源）到現在的平均下載速度；負的＝還量不出來
     double freshSec = 0.0;         // 平均速度量了多久（真的在讀的時間）
     double freshBytes = 0.0;
@@ -203,6 +204,22 @@ inline bool upTooSlow(double freshMbps, double freshSec, double freshBytes, bool
         return false;
     }
     return freshMbps < needMbps * kFreshSpeedRatio;
+}
+
+// §MEDIA-DOWN-RECENT：要降的時候，用哪個速度算降到多少。選太高的代價是多停好幾秒、再降一次；選太低會由規則 5 升回來，所以往低的取。
+//   - 線路剛變慢：speed（6 秒或更久的平均）還混著之前的快速度（實測估 30、實際 5.8）→ 最近 3 秒比較低就用它；
+//     但不低於 speed 的兩成，免得斷線兩三秒就掉到最低畫質。
+//   - 剛開始量不到 3 秒：大半是開檔時系統已經收好的資料，實測每次都高估 1.5～2.5 倍 → 打五折。
+constexpr double kRecentFloor = 0.2;
+constexpr double kShortMeasureFactor = 0.5;
+
+inline double downSpeed(double speedMbps, double recentMbps, double freshSec)
+{
+    double v = speedMbps;
+    if (recentMbps >= 0.0) {
+        v = std::min(v, std::max(recentMbps, speedMbps * kRecentFloor));
+    }
+    return freshSec < kFreshMinSec ? v * kShortMeasureFactor : v;
 }
 
 enum class Action { Stay, Down, Up };
@@ -359,7 +376,7 @@ public:
                 speed = s.rxMbps >= 0.0 ? s.rxMbps : s.freshMbps;
             }
             if (why != Reason::None && speed >= 0.0) {
-                int kbps = static_cast<int>(speed * kDownFactor * 1000.0);
+                int kbps = static_cast<int>(downSpeed(speed, s.recentMbps, s.freshSec) * kDownFactor * 1000.0);
                 if (m_ActiveKbps > 0) {
                     kbps = std::min(kbps, static_cast<int>(m_ActiveKbps * kStepFactor));  // 再降一級
                 }

@@ -278,6 +278,7 @@ public:
         bool holding = false;
         bool queueFull = false;      // 佇列到上限、讀到片尾、或 setReadUntil() 叫停了
         double rxMbps = -1.0;
+        double recentMbps = -1.0;    // 只看最近 3 秒
         double needMbps = 0.0;
         double freshMbps = -1.0;     // 從開檔／跳轉到現在的平均下載速度
         double freshSec = 0.0;
