@@ -28,6 +28,7 @@
 - **Linux 桌面 client 每幾秒慢一張（40～60 ms）** — 等合成器還緩衝；在 KWin 虛擬桌面加 NVIDIA 量到，`vkcube` 也會。先在真的螢幕上看 `[VIPLE-VKFRUC-Stats]` 的 `p99.9`，會才處理。
 - **桌面 Vulkan 補幀：真幀與補幀各停多久** — 120 Hz 螢幕開 `VIPLE_VKFRUC_PRESENT_HOLD=1` 跑一場，`[VIPLE-PRESENT-HOLD]` 的 `ratio` 不接近 1 才調。
 - **舊版淘汰後** — 關掉中繼的寬鬆規則與共用 token；picoquic fork 直接提供純 ACK 逾時的計數。
+- **分享影片線路突然變慢時還會停 7～10 秒** — 剛變慢那一刻的平均速度混著前面的快速度，第一次選的畫質太高，要再降一次才跟得上；改成估速只看最近幾秒。
 
 ## C. 還要驗
 

@@ -1888,7 +1888,8 @@ void PlayerSession::startSwitch(const SourceChoice& to, double atSec)
     m_SwitchIsUp = false;
     m_SwitchStartNs = steadyNowNs();
     // 舊的讀到交接點之後一點就停，線路讓給新的（它在交接點之前的都已經讀好了）
-    m_Media->setReadUntil(atSec + 1.0);
+    // 轉檔換轉檔時主機會停掉舊的，舊的連線留著只會佔線路
+    m_Media->setReadUntil(atSec + 1.0, to.kbps > 0 && m_Active.kbps > 0);
     m_StandbyState.store(1, std::memory_order_release);
     const MediaOptions o = optionsFor(to, atSec, true);
     MediaPipeline* sb = m_Standby;
@@ -1914,7 +1915,7 @@ void PlayerSession::cancelSwitch(const char* why)
     m_Standby = nullptr;
     m_StandbyState.store(0, std::memory_order_release);
     m_Media->setReadUntil(playerbuffer::kUnknown);
-    m_OldReplaced = m_OldReplaced || (m_SwitchIsUp && m_Next.kbps > 0);
+    m_OldReplaced = m_OldReplaced || (!m_SwitchForBreak && m_Next.kbps > 0 && m_Active.kbps > 0);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] switch to %s cancelled (%s)", sourceName(m_Next.kbps), why);
 }
 
@@ -1932,7 +1933,7 @@ void PlayerSession::finishStandby(bool ok)
         m_Standby = nullptr;
         m_StandbyState.store(0, std::memory_order_release);
         m_Media->setReadUntil(playerbuffer::kUnknown);
-        m_OldReplaced = m_OldReplaced || (m_SwitchIsUp && m_Next.kbps > 0);
+        m_OldReplaced = m_OldReplaced || (!m_SwitchForBreak && m_Next.kbps > 0 && m_Active.kbps > 0);
         if (m_Next.kbps > 0 && transcodeGone(e)) {
             m_Quality.setTranscodeOk(false);
         }
@@ -2079,7 +2080,7 @@ bool PlayerSession::pumpQuality()
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "[VIPLE-MEDIA-QUALITY] the transcoded stream broke at %.1f s (%s%s): playing the %.1f s already here first", pos,
                                 m_Media->fatalError().c_str(),
-                                m_OldReplaced ? ", replaced while trying a higher quality" : idle ? ", closed during a long pause" : "", ahead);
+                                m_OldReplaced ? ", given up while trying another quality" : idle ? ", closed during a long pause" : "", ahead);
                 }
                 if (step == playerquality::BreakStep::Switch) {
                     double at = pos + ahead - 1.0;

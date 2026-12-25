@@ -328,7 +328,8 @@ public:
     // §MEDIA-QUALITY：讀取最多領先幾秒、佔多少記憶體（實際的上限依量到的碼率換算，playerquality::queueBudget）。呈現端
     void setQueueGoal(double sec, double maxBytes);
     // §MEDIA-QUALITY：讀到影片的第 sec 秒就不再讀（換來源時把線路讓給新來源）；NaN＝取消。任何執行緒
-    void setReadUntil(double sec);
+    // releaseLive＝這條轉檔串流之後用不到了（主機一個裝置一次只轉一條，新的一開舊的就停）：讀到之後連線直接關掉
+    void setReadUntil(double sec, bool releaseLive = false);
     QualityInputs qualityInputs() const;
     // §MEDIA-QUALITY：這個序號的第一張影像已經解出來了（預先緩衝的來源可以接上了）
     bool firstFrameReady() const;
@@ -432,6 +433,7 @@ private:
     size_t m_MaxVideoPackets = 2000;
     size_t m_MaxAudioPackets = 4000;
     double m_ReadUntilSec = playerbuffer::kUnknown;
+    bool m_ReleaseLive = false;
     double m_TsOffsetSec = playerbuffer::kUnknown;  // 轉檔串流：時間戳要加幾秒（NaN＝還沒看到第一包）
     playerbuffer::RateMeter m_Rate;
     double m_VideoFirstSec = playerbuffer::kUnknown;  // 第一包影像

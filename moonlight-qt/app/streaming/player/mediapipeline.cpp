@@ -601,6 +601,14 @@ struct RangeReader {
         return AVERROR(EIO);
     }
 
+    // §MEDIA-SWITCH-FREE-LINK：先不讀了，把線路讓出來。只停讀不關連線的話，主機會繼續把這一段塞進系統的接收緩衝（好幾 MB），
+    // 慢線路上新來源幾乎分不到頻寬。只能在讀取執行緒呼叫；之後再讀就從 pos 重開一段
+    void release()
+    {
+        cancelPrefetch();
+        avio_closep(&sub);
+    }
+
     static int64_t seek(void* opaque, int64_t offset, int whence)
     {
         RangeReader* r = static_cast<RangeReader*>(opaque);
@@ -629,6 +637,7 @@ struct MediaPipeline::Input {
     uint64_t lastOkNs = 0;       // 最近一次讀到封包（或跳轉、佇列滿了停完）的時刻
     RangeReader* reader = nullptr;  // §VR-PLAYER（V3）：自己的分段讀取（host 分享的檔案）
     AVIOContext* pb = nullptr;
+    bool released = false;       // §MEDIA-SWITCH-FREE-LINK：轉檔串流的連線已經主動關掉；再要讀就當成斷線（不能從中間重開）
 };
 
 void MediaPipeline::PacketQueue::clear()
@@ -1173,6 +1182,7 @@ void MediaPipeline::close()
         m_MaxVideoPackets = kMinVideoPackets;
         m_MaxAudioPackets = kMinAudioPackets;
         m_ReadUntilSec = playerbuffer::kUnknown;
+        m_ReleaseLive = false;
         m_TsOffsetSec = playerbuffer::kUnknown;
         m_Rate = playerbuffer::RateMeter();
     }
@@ -1328,6 +1338,11 @@ void MediaPipeline::demuxThread()
         // 佇列滿了就等（或等 seek）
         {
             std::unique_lock<std::mutex> lk(m_PktMutex);
+            // §MEDIA-QUALITY：換來源時舊的讀到交接點就停，線路讓給新來源
+            const auto untilReached = [&] {
+                return std::isfinite(m_ReadUntilSec) && m_VideoEndSec >= m_ReadUntilSec &&
+                       (!m_Info.hasAudio || m_AudioEndSec >= m_ReadUntilSec || m_AudioDone);
+            };
             const auto ready = [&] {
                 if (m_Abort.load() || m_SeekReq) {
                     return true;
@@ -1335,17 +1350,33 @@ void MediaPipeline::demuxThread()
                 const int64_t bytes = m_VideoQ.bytes + m_AudioQ.bytes;
                 const bool videoFull = m_VideoQ.durationSec > m_QueueLimitSec || m_VideoQ.q.size() > m_MaxVideoPackets;
                 const bool audioFull = !m_Info.hasAudio || m_AudioQ.durationSec > m_QueueLimitSec || m_AudioQ.q.size() > m_MaxAudioPackets;
-                // §MEDIA-QUALITY：換來源時舊的讀到交接點就停，線路讓給新來源
-                const bool until = std::isfinite(m_ReadUntilSec) && m_VideoEndSec >= m_ReadUntilSec &&
-                                   (!m_Info.hasAudio || m_AudioEndSec >= m_ReadUntilSec || m_AudioDone);
                 // 兩條都滿、或位元組超過上限才等；只有一條滿時繼續讀（另一條可能很稀疏）
-                return !(until || bytes > m_QueueLimitBytes || (videoFull && audioFull));
+                return !(untilReached() || bytes > m_QueueLimitBytes || (videoFull && audioFull));
             };
             if (!ready()) {
                 // §VR-PLAYER-BUF：停下來不讀的時間不算進「收到多快」；閘門看到滿了就不再等
                 m_DemuxFull = true;
                 m_Rate.idle(steadyNowNs());
-                m_DemuxCv.wait(lk, ready);
+                bool released = false;
+                while (!ready()) {
+                    if (!released && untilReached()) {
+                        released = true;
+                        const bool live = m_Opt.liveStream && m_ReleaseLive;
+                        lk.unlock();
+                        for (Input* in : m_Inputs) {
+                            if (in->reader != nullptr) {
+                                in->reader->release();
+                            }
+                            else if (live && !in->released) {
+                                in->released = true;
+                                avio_closep(&in->fmt->pb);
+                            }
+                        }
+                        lk.lock();
+                        continue;
+                    }
+                    m_DemuxCv.wait(lk, [&] { return ready() || (!released && untilReached()); });
+                }
                 m_Rate.busy(steadyNowNs());
                 m_DemuxFull = false;
                 // 停著不讀（例如暫停好幾分鐘）不是斷線：斷線重試的 60 秒從現在起算
@@ -1380,7 +1411,7 @@ void MediaPipeline::demuxThread()
             continue;
         }
         Input& in = *m_Inputs[static_cast<size_t>(pick)];
-        const int r = av_read_frame(in.fmt, pkt);
+        const int r = in.released ? AVERROR(EIO) : av_read_frame(in.fmt, pkt);
         AVIOContext* pb = in.fmt->pb;
         if (r < 0) {
             if (m_Abort.load()) {
@@ -1392,9 +1423,9 @@ void MediaPipeline::demuxThread()
             const bool eof = !ioFailed() && (r == AVERROR_EOF || (pb != nullptr && avio_feof(pb))) && !ioFailed();
             if (!eof) {
                 in.readErrors++;
-                const bool lost = m_Network && ioFailed();
+                const bool lost = in.released || (m_Network && ioFailed());
                 const uint64_t retryNs = m_Opt.liveStream ? kLiveRetryNs : kNetRetryNs;
-                if (lost ? steadyNowNs() - in.lastOkNs < retryNs : in.readErrors < kMaxReadErrors) {
+                if (!in.released && (lost ? steadyNowNs() - in.lastOkNs < retryNs : in.readErrors < kMaxReadErrors)) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(lost ? 250 : 50));
                     if (lost) {
                         avio_feof(pb);  // 出過錯之後 FFmpeg 不會自己再讀，這裡才會真的重試
@@ -1404,6 +1435,7 @@ void MediaPipeline::demuxThread()
                 m_ConnectionLost.store(lost, std::memory_order_release);
                 std::lock_guard<std::mutex> lk(m_StatsMutex);
                 m_Fatal = !lost                  ? "reading the video failed (" + avErr(r) + ")"
+                          : in.released          ? std::string("the connection was given up for another quality")
                           : in.reader != nullptr ? std::string("the connection to the PC was lost")
                                                  : "the connection to the video was lost (" + avErr(pb->error) + ")";
             }
@@ -2348,11 +2380,12 @@ void MediaPipeline::setQueueGoal(double sec, double maxBytes)
     m_QueueMaxBytes = maxBytes;
 }
 
-void MediaPipeline::setReadUntil(double sec)
+void MediaPipeline::setReadUntil(double sec, bool releaseLive)
 {
     {
         std::lock_guard<std::mutex> lk(m_PktMutex);
         m_ReadUntilSec = sec;
+        m_ReleaseLive = releaseLive;
     }
     m_DemuxCv.notify_all();
 }
