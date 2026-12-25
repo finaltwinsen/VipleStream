@@ -351,6 +351,29 @@ int main(int argc, char **) {
     CHECK(p.p95 < 140 && p.over < 6.5);
     CHECK(p.start < 900);
     CHECK(p.rate > 7500);
+  }
+  if (argc < 2) {
+    link_t l;
+    l.limit = 32947;
+    l.one_way = 22;
+    l.frame_ms = 33;
+    l.buffer_ms = 1500;
+    l.capacity = [](uint64_t) {
+      return 30000.0;
+    };
+    // 線路很好：從桌面進遊戲不可以糊太久；玩過之後回桌面再玩，一開始就是清楚的
+    l.demand = [](uint64_t t) {
+      return t < 120000 ? 3000.0 : 1e9;
+    };
+    const auto first = run(l, true, 180);
+    l.demand = [](uint64_t t) {
+      return t > 60000 && t < 120000 ? 3000.0 : 1e9;
+    };
+    const auto again = run(l, true, 180);
+    std::printf("  30 Mbps, a game after the desktop: 20 / 25 Mbps after %.1f / %.1f s, queue %lld ms; the second time after %.1f / %.1f s\n", first.first_reach(120000, 20000), first.first_reach(120000, 25000), static_cast<long long>(first.queue_in(120000, 160000)), again.first_reach(120000, 20000), again.first_reach(120000, 25000));
+    CHECK(first.first_reach(120000, 20000) < 15 && first.first_reach(120000, 25000) < 20);
+    CHECK(first.queue_in(120000, 160000) < 200);
+    CHECK(again.first_reach(120000, 20000) < 3 && again.first_reach(120000, 25000) < 6);
     if (argc > 1) {  // 調參數時只看這一項
       return 0;
     }

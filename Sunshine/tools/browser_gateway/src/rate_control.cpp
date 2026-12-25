@@ -227,10 +227,10 @@ namespace gw {
     proven_at = now;
     before.reset();
     moved_at.reset();
-    used = used_next = 0;
-    used_at = now;
+    used = used_next = carried = 0;
+    used_at = carried_at = now;
     spare_since.reset();
-    idle = false;
+    ramp = false;
     jams.clear();
   }
 
@@ -256,6 +256,12 @@ namespace gw {
     burst = {};
     before.reset();
     moved_at.reset();
+    // 走舊的那條路學到的都不算；最近用了多少是畫面的事，照留
+    probe_to = 0;
+    carried = 0;
+    carried_at = now;
+    spare_since.reset();
+    ramp = false;
     jams.clear();
     // §REVIEW-1223 R2 M4：上次塞住的位置是另一條路的寬度，跟著帶過來的話，在新的路上會白白停在那裡好幾分鐘
     ceiling = 0;
@@ -409,6 +415,9 @@ namespace gw {
 
   void rate_controller_t::note_used(const feedback_t &fb) {
     if (fb.offered_kbps <= 0) {
+      if (fb.now - used_at >= 2 * used_ms) {
+        used = used_next = 0;  // 很久沒有數字：當作不知道，不要一直用舊的
+      }
       return;
     }
     // 兩段輪流：看得到的一定是最近 used_ms 到兩倍之間最多的那個，動起來馬上算進來
@@ -421,8 +430,17 @@ namespace gw {
     used = std::max<double>(used, fb.offered_kbps);
   }
 
-  double rate_controller_t::used_cap() const {
-    return used > 0 ? std::max(used * used_room, free_kbps) : limit;
+  double rate_controller_t::used_cap(uint64_t now) const {
+    if (used <= 0) {
+      return limit;
+    }
+    // 真的順順送到過、之後也沒塞過的量不用退：家裡的網路從桌面回到遊戲時一開始就是清楚的
+    const double safe = !ever_down || now - last_down > carried_calm_ms ? carried : 0;
+    return std::max({used * used_room, free_kbps, safe});
+  }
+
+  bool rate_controller_t::climbing() const {
+    return adaptive && ((!ever_down && current < limit * 0.95) || (used > 0 && current < limit * 0.95 && current >= std::max(used * used_room, free_kbps) * 0.999));
   }
 
   void rate_controller_t::note_jam(const feedback_t &fb) {
@@ -548,23 +566,31 @@ namespace gw {
     if (standing_known(fb.now)) {
       before.reset();
     }
-    if (fb.now - evidence_at > evidence_ms) {
-      return;
+    if (fb.delivered_kbps && queue_delay <= standing_hold_ms && lasting <= standing_hold_ms) {
+      if (const double got = std::min<double>(*fb.delivered_kbps, current); got >= carried || fb.now - carried_at > proven_ms) {
+        carried = got;
+        carried_at = fb.now;
+      }
     }
-    const double cap = used_cap();
+    const double cap = used_cap(fb.now);
     if (current <= cap) {
       spare_since.reset();
     } else if (!spare_since) {
       spare_since = fb.now;
     } else if (fb.now - *spare_since >= idle_ms) {
-      // 用不到的那一截沒有驗過：退回來，等畫面真的動起來再一秒一步走回去
-      probe_to = std::max(probe_to, std::min(current * 0.85, jam_cap()));
-      remembered = std::max(remembered, current);
+      // 用不到的那一截沒有驗過：退回來，畫面真的動起來再走回去。只記真的送到過的量。畫面完全不動時也要退
+      probe_to = std::max(probe_to, std::min(carried * 0.85, jam_cap()));
+      remembered = std::max(remembered, carried);
       current = cap;
       good_since = fb.now;
       spare_since.reset();
     }
-    idle = current >= cap * 0.999 && cap < limit;
+    if (current >= cap && cap < limit && carried < cap) {
+      ramp = !ever_down || fb.now - last_down > carried_calm_ms;
+    }
+    if (fb.now - evidence_at > evidence_ms) {
+      return;
+    }
     if (current >= cap) {
       return;
     }
@@ -579,9 +605,10 @@ namespace gw {
       }
       return;
     }
-    if (fb.now - good_since >= raise_wait) {
+    if (fb.now - good_since >= (ramp && standing_known(fb.now) ? probe_every_ms : raise_wait)) {
       // 一直很順就越調越快（5、8、11、14%），不然從谷底爬回來要好幾分鐘；快到上次塞住的地方時改成小步試探
-      double step = std::min(0.05 + 0.03 * raises, 0.14);
+      // 停在用量決定的地方、這條路最近也沒塞過：畫面動起來時走快一點，不然開始玩之後要糊將近一分鐘
+      double step = ramp ? 0.14 : std::min(0.05 + 0.03 * raises, 0.14);
       if (current >= proven || fb.now - proven_at > proven_ms) {
         proven = current;
         proven_at = fb.now;
@@ -600,6 +627,11 @@ namespace gw {
         }
       } else {
         ++raises;
+      }
+      if (std::all_of(jams.begin(), jams.end(), [this](const jam_t &j) {
+            return current > j.kbps * jam_passed;
+          })) {
+        jams.clear();
       }
       if (current * (1 + step) > jam_cap()) {
         step = std::min(step, jam_step);
@@ -633,7 +665,9 @@ namespace gw {
     }
     probe_to = 0;
     burst.innocent = false;
-    idle = false;  // 塞住了：現在的碼率就是線路給的，該減張數就要減
+    ramp = false;
+    carried = 0;
+    carried_at = now;
     remembered = 0;
     learned = true;
     // 又在差不多的地方塞住：線路就是這麼寬，記久一點。抖動大時不算：可能只是看錯，記久了會越記越低

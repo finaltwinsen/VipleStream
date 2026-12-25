@@ -954,7 +954,9 @@ namespace gw {
     const int before = rate.current_kbps();
     rate.on_feedback(fb);
     if (const int after = rate.current_kbps(); after < before) {
-      direct_memory.on_lowered(fb.now);
+      if (rate.backed_off_at(fb.now)) {
+        direct_memory.on_lowered(fb.now);
+      }
       log::print(log::info, "[rate] {} -> {} kbps (queue {} ms, loss {} per mille, delivered {} kbps)", before, after, rate.queue_delay_ms(), fb.loss_permille, fb.delivered_kbps.value_or(-1));
     }
     apply_rate();

@@ -343,10 +343,12 @@ namespace gw {
     static constexpr double used_room = 2.0;
     static constexpr uint64_t used_ms = 5000;  ///< 用量看最近這麼久裡最多的
     static constexpr uint64_t idle_ms = 8000;  ///< 用不到這麼久，已經爬上去的也退回來
+    static constexpr uint64_t carried_calm_ms = 60000;  ///< 這麼久沒塞過，才相信真的送到過的量現在還送得到
     /// 行動網路的寬度一直在變：最近塞住時實際送到多少記這麼久，到了那附近只小步往上試，不要十幾秒就衝過頭一次
     static constexpr uint64_t jam_ms = 60000;
     static constexpr double jam_near = 0.9;
-    static constexpr double jam_step = 0.03;
+    static constexpr double jam_step = 0.05;
+    static constexpr double jam_passed = 1.05;  ///< 比最近塞住時送到的都高出這麼多還順：線路變寬了，忘掉
 
     /// limit_kbps＝使用者要的上限；adaptive 為 false 時固定在上限
     /// from_kbps＝上次這條線路撐得住的碼率，0＝不知道
@@ -374,8 +376,11 @@ namespace gw {
     }
 
     /// 從起點往上走，還沒塞過也還沒到頂，或是畫面用不到所以沒有往上走：現在的碼率不是線路撐得住多少
-    bool climbing() const {
-      return adaptive && ((!ever_down && current < limit * 0.95) || idle);
+    bool climbing() const;
+
+    /// 剛剛那一次回報是不是因為塞住（或掉封包）降的；畫面用不到而退回來的不算
+    bool backed_off_at(uint64_t now) const {
+      return ever_down && last_down == now;
     }
 
     int current_kbps() const {
@@ -464,7 +469,9 @@ namespace gw {
     uint64_t used_at {0};
     double used_next {0};  ///< 下一段的
     std::optional<uint64_t> spare_since;  ///< 從什麼時候起碼率比用量高出太多
-    bool idle {false};  ///< 碼率停在用量決定的地方
+    double carried {0};  ///< 上次塞住之後，這條路順順送到過的最大量
+    uint64_t carried_at {0};
+    bool ramp {false};  ///< 停在用量決定的地方、最近也沒塞過：動起來時走快一點
 
     struct jam_t {
       uint64_t now;
@@ -472,7 +479,7 @@ namespace gw {
     };
     std::deque<jam_t> jams;  ///< 最近塞住時實際送到多少
     void note_used(const feedback_t &fb);
-    double used_cap() const;  ///< 照現在的用量，碼率最多到多少
+    double used_cap(uint64_t now) const;  ///< 照現在的用量，碼率最多到多少
     void note_jam(const feedback_t &fb);
     double jam_cap() const;  ///< 到這裡以上只小步往上；沒有塞過就是上限
     void note_sample(const feedback_t &fb);

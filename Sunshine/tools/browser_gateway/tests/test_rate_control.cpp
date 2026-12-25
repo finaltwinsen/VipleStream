@@ -238,26 +238,40 @@ int main() {
       r.on_feedback({.now = t, .delay_ms = 20, .delivered_kbps = r.current_kbps(), .offered_kbps = r.current_kbps()});
     }
     CHECK(r.current_kbps() > resting * 2);
-    // 又回到桌面：爬上去的退回來，但記得這條線路撐過多少
+    // 又回到桌面：真的順順送到過的量留著，再開始玩時不用重爬
     const int reached = r.current_kbps();
     for (const auto end = t + 30000; t < end; t += 250) {
       r.on_feedback({.now = t, .delay_ms = 20, .delivered_kbps = 3000, .offered_kbps = 3000});
     }
-    CHECK(r.current_kbps() <= 8000);
+    CHECK(r.current_kbps() == reached);
     CHECK(r.worth_keeping() >= reached);
-    // 再動起來：十秒內走回撐過的八成
     for (const auto end = t + 10000; t < end; t += 250) {
       r.on_feedback({.now = t, .delay_ms = 20, .delivered_kbps = r.current_kbps(), .offered_kbps = r.current_kbps()});
     }
-    CHECK(r.current_kbps() > reached * 0.8);
+    CHECK(r.current_kbps() >= reached);
     for (const auto end = t + 20000; t < end; t += 250) {
       r.on_feedback({.now = t, .delay_ms = 20, .delivered_kbps = 3000, .offered_kbps = 3000});
     }
-    CHECK(r.climbing());
+    // 塞住之後那個量就不算數，也不再當成「只是用不到」
     for (const auto end = t + 1500; t < end; t += 250) {
-      r.on_feedback({.now = t, .delay_ms = 500, .delivered_kbps = 2000, .offered_kbps = 7000});
+      r.on_feedback({.now = t, .delay_ms = 500, .delivered_kbps = 2000, .offered_kbps = 20000});
     }
     CHECK(!r.climbing());
+    CHECK(r.current_kbps() < reached / 2);
+  }
+  {  // 沒驗過的起點因為用不到而退回來：不是塞車，也不可以記成「這條線路撐得住」
+    rate_controller_t r;
+    r.start(32947, true, 0);
+    const int start = r.current_kbps();
+    bool blamed = false;
+    for (uint64_t t = 250; t < 20000; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20, .delivered_kbps = 3000, .offered_kbps = 3000});
+      blamed |= r.backed_off_at(t);
+    }
+    CHECK(start > 8000);
+    CHECK(r.current_kbps() == 8000);
+    CHECK(r.worth_keeping() <= 8000);
+    CHECK(!blamed);
   }
   {  // 頻寬恢復：40 秒內從谷底回到原本的四倍；快到上次塞住的碼率時放慢
     rate_controller_t r;
