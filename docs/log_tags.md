@@ -5481,4 +5481,4 @@ client（Qt `SDL_Log`／Android logcat）：
 - **為什麼**：聲音 4 個資料包＋2 個同位包一組，原本兩個同位包緊跟在第 4 包後面。外地頭盔的斷音約六成是連掉 2 包以上，掃到組尾時同位包一起掉，那一組就補不回來。現在第 1 個跟在下一組第 1 包後面、第 2 個跟在下一組第 2 包後面。不兩個都晚 10 ms，是因為只掉 1 包時要靠第 1 個同位包補，越晚到、播放端要留的緩衝越深。
 - **協商**：client 在 ANNOUNCE 的 SDP 帶 `x-viple-audio-fec-delay:1`，主機照做時在回應標頭帶 `X-Viple-Audio-Fec-Delay: 1`，client 收到才改等待規則。任何一邊是舊版都維持原樣：舊 client 看到下一組的封包就放棄缺包的那一組，主機不可以自行延後。
 - **client 等多久**：等到該來的同位包都過了（下一組第 3 包已到，或再下一組出現）就放棄；上限是整組時間＋10 ms＋`RTPQ_OOS_WAIT_TIME_MS`（5 ms 封包共 40 ms）。看過亂序的場次（多連線）只看時間上限，同位包可能被後面的封包超前。
-- 效果看 client 的 `[VIPLE-AUDIO-GAP]`：同樣的掉包下，`gaps` 減少、`recovered` 增加。
+- 效果看 client 的 `[VIPLE-AUDIO-GAP]`：`gaps` 是補回之前量的，不會變；同樣的掉包下 `recovered` 會增加，`Unable to recover audio data block` 的行數會減少。實測（每分鐘約 100 次 5～20 ms 的短斷，兩組各 60 秒）：放棄的組 47、53 降到 19、17。
