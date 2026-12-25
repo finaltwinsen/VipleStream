@@ -1419,6 +1419,8 @@ namespace rtsp_stream {
     args.try_emplace("x-ss-video[0].chromaSamplingType"sv, "0"sv);
     args.try_emplace("x-ss-video[0].intraRefresh"sv, "0"sv);
     args.try_emplace("x-nv-video[0].clientRefreshRateX100"sv, "0"sv);
+    // §AUDIO-FEC-DELAY：client 宣告會等延後送的同位包；沒帶＝0（照舊立刻送）
+    args.try_emplace("x-viple-audio-fec-delay"sv, "0"sv);
 
     stream::config_t config;
 
@@ -1459,6 +1461,9 @@ namespace rtsp_stream {
       config.monitor.chromaSamplingType = (int) util::from_view(args.at("x-ss-video[0].chromaSamplingType"sv));
       config.monitor.enableIntraRefresh = (int) util::from_view(args.at("x-ss-video[0].intraRefresh"sv));
       config.monitor.packetSize = config.packetsize;
+
+      // §AUDIO-FEC-DELAY：舊 client 沒有這一行，維持 0＝同位包立刻送
+      config.audioFecDelay = util::from_view(args.at("x-viple-audio-fec-delay"sv)) != 0;
 
       configuredBitrateKbps = util::from_view(args.at("x-ml-video.configuredBitrateKbps"sv));
       config.autoAdjustBitrate = util::from_view(args.at("x-ml-video.autoAdjustBitrate"sv)) != 0;
@@ -1875,6 +1880,15 @@ namespace rtsp_stream {
       server->remove(stream_session);
       respond(sock, session, &option, 500, "Internal Server Error", req->sequenceNumber, {});
       return;
+    }
+
+    // §AUDIO-FEC-DELAY：只有這場真的會延後（client 在 ANNOUNCE 宣告了、我們也照做）才在回應標頭告知；
+    // 沿用 SETUP 的 X- 回應標頭做法，client 收到值 1 才把音訊 FEC 的等法改成延後版。舊 client 不讀，不受影響。
+    OPTION_ITEM delay_option {};
+    delay_option.option = const_cast<char *>("X-Viple-Audio-Fec-Delay");
+    delay_option.content = const_cast<char *>("1");
+    if (config.audioFecDelay) {
+      option.next = &delay_option;
     }
 
     respond(sock, session, &option, 200, "OK", req->sequenceNumber, {});

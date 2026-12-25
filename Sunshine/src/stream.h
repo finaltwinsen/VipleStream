@@ -38,6 +38,8 @@ namespace stream {
     uint32_t encryptionFlagsEnabled;
 
     bool autoAdjustBitrate = true;
+    // §AUDIO-FEC-DELAY：client 在 SDP 宣告 x-viple-audio-fec-delay:1，本場真的延後送同位包
+    bool audioFecDelay = false;
 
     // §RELAY-WS-RATE：client 說它到 relay 的那一段走 WebSocket。這時 monitor.bitrate 是使用者真正要的碼率（上限），
     // relayStartKbps 是起跑值（都已經扣掉 FEC、聲音與其他流量）

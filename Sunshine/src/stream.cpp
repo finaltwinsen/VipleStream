@@ -54,6 +54,7 @@ extern "C" {
 #include "abr_local.h"
 #include "abr_signals.h"
 #include "nvenc_ff_ramp_policy.h"
+#include "audio_fec_delay.h"
 #include "audio_heartbeat.h"
 #include "bcast_guard.h"
 #include "ctrl_app_exit.h"
@@ -1005,6 +1006,18 @@ namespace stream {
       util::buffer_t<uint8_t *> shards_p;
 
       audio_fec_packet_t fec_packet;
+      // §AUDIO-FEC-DELAY：協商成功時，這一組的兩個同位包先複製到這裡，等下一組第
+      // audio_fec_delay_follow_index() 個資料包送出之後再送（shards_p 會被下一組覆寫，
+      // 所以內容與 fec 標頭都要自己存）。只在 audioBroadcastThread 讀寫；固定大小，
+      // 熱路徑不配置記憶體，場次結束還沒送也不影響（緩衝大小同 alloc 的 max_block_size）。
+      struct {
+        bool pending {false};
+        std::uint16_t baseSequenceNumber {0};
+        std::size_t bytes {0};
+        audio_fec_packet_t packet[RTPA_FEC_SHARDS];
+        std::array<std::uint8_t, crypto::cipher::round_to_pkcs7_padded(2048)> data[RTPA_FEC_SHARDS];
+      } fecDelay;
+      bool fecDelayLogged {false};  // §AUDIO-FEC-DELAY：每場音訊只印一次開始行
       std::unique_ptr<platf::deinit_t> qos;
 
       // §AUDIO-PORT-LEARN (ultrareview #7)：§Q-REMOTE Fix R.1 略過 recv_ping 時 peer.port()
@@ -10051,6 +10064,14 @@ namespace stream {
         continue;
       }
 
+      // §AUDIO-FEC-DELAY：每場音訊只在第一個封包時印一次；沒協商成功不印
+      if (session->config.audioFecDelay && !session->audio.fecDelayLogged) {
+        session->audio.fecDelayLogged = true;
+        const int duration = session->config.audio.packetDuration;
+        BOOST_LOG(info) << "[VIPLE-AUDIO-FEC] parity delayed by "sv << audio_fec_delay_packets(duration)
+                        << " packets ("sv << audio_fec_delay_ms(duration) << " ms)"sv;
+      }
+
       auto sequenceNumber = session->audio.sequenceNumber;
       auto timestamp = session->audio.timestamp;
 
@@ -10190,38 +10211,42 @@ namespace stream {
           hold_links = hs.route == ::bcast_guard::route_e::drop;
         }
 
+        // §AUDIO-FEC-DELAY：把「送一個音訊 datagram」抽成一個 lambda，資料包、立刻送的同位包、
+        // 延後送的同位包都共用同一組路徑與計數（QUIC、通道、多連線、單一 UDP；note_quic／note_udp 不變）。
+        const auto send_audio_datagram = [&](const void *header, std::size_t header_size,
+                                             const std::uint8_t *payload, std::size_t payload_size) {
 #ifdef VIPLE_MPQUIC
-        if (use_quic_audio) {
-          audioScratch.resize(sizeof(audio_packet) + bytes);
-          std::memcpy(audioScratch.data(), &audio_packet, sizeof(audio_packet));
-          std::memcpy(audioScratch.data() + sizeof(audio_packet),
-                      shards_p[sequenceNumber % RTPA_DATA_SHARDS], bytes);
-
-          note_quic(quicAudioSession && quicAudioSession->sendDatagramScheduled(
-                                              0x02, audioScratch.data(), audioScratch.size(),
-                                              config::stream.mpquic_scheduler));
-        } else
-#endif
-        if (use_tunnel) {
-          audioScratch.resize(sizeof(audio_packet) + bytes);
-          std::memcpy(audioScratch.data(), &audio_packet, sizeof(audio_packet));
-          std::memcpy(audioScratch.data() + sizeof(audio_packet),
-                      shards_p[sequenceNumber % RTPA_DATA_SHARDS], bytes);
-          if (audio_port != 0) {
-            tunnel_keep->send(server_audio_port, audio_port,
-                              audioScratch.data(), audioScratch.size());
+          if (use_quic_audio) {
+            audioScratch.resize(header_size + payload_size);
+            std::memcpy(audioScratch.data(), header, header_size);
+            std::memcpy(audioScratch.data() + header_size, payload, payload_size);
+            note_quic(quicAudioSession && quicAudioSession->sendDatagramScheduled(
+                                                0x02, audioScratch.data(), audioScratch.size(),
+                                                config::stream.mpquic_scheduler));
+            return;
           }
-          note_udp(audio_port != 0);
-        } else if (use_links || hold_links) {
-          vr_links->send_audio((const uint8_t *) &audio_packet, sizeof(audio_packet),
-                               (const uint8_t *) shards_p[sequenceNumber % RTPA_DATA_SHARDS], (size_t) bytes, hold_links);
-          note_udp(true);
-        } else {
+#endif
+          if (use_tunnel) {
+            audioScratch.resize(header_size + payload_size);
+            std::memcpy(audioScratch.data(), header, header_size);
+            std::memcpy(audioScratch.data() + header_size, payload, payload_size);
+            if (audio_port != 0) {
+              tunnel_keep->send(server_audio_port, audio_port,
+                                audioScratch.data(), audioScratch.size());
+            }
+            note_udp(audio_port != 0);
+            return;
+          }
+          if (use_links || hold_links) {
+            vr_links->send_audio((const uint8_t *) header, header_size, payload, payload_size, hold_links);
+            note_udp(true);
+            return;
+          }
           auto send_info = platf::send_info_t {
-            (const char *) &audio_packet,
-            sizeof(audio_packet),
-            (const char *) shards_p[sequenceNumber % RTPA_DATA_SHARDS],
-            (size_t) bytes,
+            (const char *) header,
+            header_size,
+            (const char *) payload,
+            payload_size,
             (uintptr_t) sock.native_handle(),
             peer_address,
             audio_port,
@@ -10232,6 +10257,24 @@ namespace stream {
             platf::send_nowait(send_info);
           }
           note_udp(audio_port != 0);
+        };
+
+        send_audio_datagram(&audio_packet, sizeof(audio_packet),
+                            shards_p[sequenceNumber % RTPA_DATA_SHARDS], (std::size_t) bytes);
+
+        // §AUDIO-FEC-DELAY：上一組的同位包跟著這一組第 N 個資料包之後送（資料包已先送出）
+        {
+          auto &fecDelay = session->audio.fecDelay;
+          if (session->config.audioFecDelay && fecDelay.pending &&
+              sequenceNumber % RTPA_DATA_SHARDS ==
+                audio_fec_delay_follow_index(session->config.audio.packetDuration)) {
+            for (auto x = 0; x < RTPA_FEC_SHARDS; ++x) {
+              send_audio_datagram(&fecDelay.packet[x], sizeof(fecDelay.packet[x]),
+                                  fecDelay.data[x].data(), fecDelay.bytes);
+              BOOST_LOG(verbose) << "Audio FEC ["sv << fecDelay.baseSequenceNumber << ' ' << x << "] ::  send..."sv;
+            }
+            fecDelay.pending = false;
+          }
         }
 
         auto &fec_packet = session->audio.fec_packet;
@@ -10249,47 +10292,23 @@ namespace stream {
             fec_packet.rtp.sequenceNumber = util::endian::big<std::uint16_t>(sequenceNumber + x + 1);
             fec_packet.fecHeader.fecShardIndex = x;
 
-#ifdef VIPLE_MPQUIC
-            if (use_quic_audio) {
-              audioScratch.resize(sizeof(fec_packet) + bytes);
-              std::memcpy(audioScratch.data(), &fec_packet, sizeof(fec_packet));
-              std::memcpy(audioScratch.data() + sizeof(fec_packet),
-                          shards_p[RTPA_DATA_SHARDS + x], bytes);
-              note_quic(quicAudioSession && quicAudioSession->sendDatagramScheduled(
-                                                  0x02, audioScratch.data(), audioScratch.size(),
-                                                  config::stream.mpquic_scheduler));
-            } else
-#endif
-            if (use_tunnel) {
-              audioScratch.resize(sizeof(fec_packet) + bytes);
-              std::memcpy(audioScratch.data(), &fec_packet, sizeof(fec_packet));
-              std::memcpy(audioScratch.data() + sizeof(fec_packet),
-                          shards_p[RTPA_DATA_SHARDS + x], bytes);
-              if (audio_port != 0) {
-                tunnel_keep->send(server_audio_port, audio_port,
-                                  audioScratch.data(), audioScratch.size());
+            // §AUDIO-FEC-DELAY：協商成功時先複製起來（shards_p／fec_packet 下一組就會被覆寫），
+            // 等下一組的指定資料包送出之後再送；緩衝固定在 session 裡，不配置記憶體。
+            if (session->config.audioFecDelay) {
+              auto &fecDelay = session->audio.fecDelay;
+              const auto shardBytes = (std::size_t) bytes;
+              if (shardBytes <= fecDelay.data[x].size()) {
+                fecDelay.packet[x] = fec_packet;
+                std::memcpy(fecDelay.data[x].data(), shards_p[RTPA_DATA_SHARDS + x], shardBytes);
+                fecDelay.baseSequenceNumber = (std::uint16_t) (sequenceNumber & ~(RTPA_DATA_SHARDS - 1));
+                fecDelay.bytes = shardBytes;
+                fecDelay.pending = true;
+                continue;
               }
-              note_udp(audio_port != 0);
-            } else if (use_links || hold_links) {
-              vr_links->send_audio((const uint8_t *) &fec_packet, sizeof(fec_packet),
-                                   (const uint8_t *) shards_p[RTPA_DATA_SHARDS + x], (size_t) bytes, hold_links);
-              note_udp(true);
-            } else {
-              auto send_info = platf::send_info_t {
-                (const char *) &fec_packet,
-                sizeof(fec_packet),
-                (const char *) shards_p[RTPA_DATA_SHARDS + x],
-                (size_t) bytes,
-                (uintptr_t) sock.native_handle(),
-                peer_address,
-                audio_port,
-                session->localAddress,
-              };
-              if (audio_port != 0) {
-                platf::send_nowait(send_info);  // §AUDIO-NOWAIT
-              }
-              note_udp(audio_port != 0);
             }
+
+            send_audio_datagram(&fec_packet, sizeof(fec_packet),
+                                shards_p[RTPA_DATA_SHARDS + x], (std::size_t) bytes);
             BOOST_LOG(verbose) << "Audio FEC ["sv << (sequenceNumber & ~(RTPA_DATA_SHARDS - 1)) << ' ' << x << "] ::  send..."sv;
           }
         }

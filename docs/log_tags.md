@@ -5470,3 +5470,15 @@ client（Qt `SDL_Log`／Android logcat）：
 - 每 60 秒（由收包執行緒在第一個通過佇列的封包起算）印這一窗，場次收尾時把還沒印的這一窗印一行並加 ` (final)`。沒有缺口（`gaps=0`）的窗不印，所以整場沒有掉包時完全沒有這一行。每印一次就清空該窗的 `gaps`／桶／`packets`／`recovered`；前後窗分開算，不是整場累計。串流停在沒有封包到達時不會自己印，等下次有封包或收尾的 `(final)` 才補。
 - 亂序晚到不算掉包：序號先放在 256 包的重排窗裡，晚到的封包若在窗內把缺口補回就不記缺口（即使 FEC 已經先還原過，也比照；`packets` 仍算唯一收到的包）；重複的同序號包不重複計入。真的要等超過 256 包（5 ms 封包約 1.28 秒）才到的舊包已經超出重排窗，和缺包一樣記進缺口；超過重排窗的大跳號（例如斷流後恢復）記成一次連續缺口。
 - 只記帳、不改播放、不改 FEC 或佇列回傳值；收包執行緒每個資料包只做固定的視窗索引與計數，格式化只在每 60 秒與場次收尾各一次。只在 host 協商 FEC、音訊走正常佇列時記；舊 host 停用 FEC（`incompatibleServer`）或音訊走直接通過路徑時沒有這一行的數字。開場為了追上積壓而被丟掉的前 500 ms 不計入（還沒進佇列）。
+
+### `[VIPLE-AUDIO-FEC]`：聲音同位包延後送（host，§AUDIO-FEC-DELAY，2.1.209 起）
+
+```
+[VIPLE-AUDIO-FEC] parity delayed by <N> packets (<ms> ms)
+```
+
+- 主機 `Sunshine/src/stream.cpp` 的 `audioBroadcastThread` 在每場音訊的第一個封包印一行，一場只印一次；沒協商成功不印。`<N>` 是上一組同位包要跟著下一組第幾個資料包之後送出（5 ms 封包 `N=2`、`ms=10`；10 ms 封包 `N=1`、`ms=10`）；規則在 `Sunshine/src/audio_fec_delay.h`，單元測試 `moonlight-qt/tests/audio_fec_delay/`。
+- **為什麼**：聲音 4 個資料包＋2 個同位包一組，舊主機在第 4 包之後立刻送同位包。外地頭盔實測斷音約六成是連掉 2 包以上，掃到組尾時同位包一起掉就補不回來；同位包晚約 10 ms 跟著下一組送，模擬可少六成補不回來的組。
+- **協商**：client 在 `SdpGenerator.c` 只對 Sunshine 主機（`IS_SUNSHINE()`）的 ANNOUNCE SDP 加 `a=x-viple-audio-fec-delay:1`。主機在 `Sunshine/src/rtsp.cpp` 解析（缺值＝0）存進 `stream::config_t::audioFecDelay`；只有這場真的會延後時，才在 ANNOUNCE 的 200 OK 回應標頭回 `X-Viple-Audio-Fec-Delay: 1`。client `RtspConnection.c` 收到值 `1` 才呼叫 `RtpaSetAudioFecDelayNegotiated(true)`。
+- **四種組合**：新 client＋新主機才延後——主機把上一組的兩個同位包（含 `AUDIO_FEC_HEADER`）複製到 session 的固定緩衝，等下一組第 `N` 個資料包送出後再送，client 也把等待上限放寬；新 client＋舊主機（沒有回應標頭）與舊 client＋新主機（client 沒宣告）都維持同位包立刻送、client 原本的等待規則；舊 client＋舊主機不變。舊 client 的 `RtpAudioQueue.c` 沒看過亂序時下一組一到就放棄缺包的那一組，所以主機不能對沒宣告的 client 自行延後。
+- **client 等待**：協商成功時，`RtpAudioQueue.c` 的 `handleMissingPackets()` 即使沒看過亂序（`receivedOosData` 為 false）也等，上限是「這一組的整組時間（`AudioPacketDuration × 4`）＋延後量 10 ms＋原本的 `RTPQ_OOS_WAIT_TIME_MS` 10 ms」；逾時才放棄並補空包（5 ms 封包最久 40 ms、10 ms 封包 60 ms）。協商旗標是 `.c` 內 static，初始化時重設，不放進要和 Sunshine 同步的 `RtpAudioQueue.h`。同位包比下一組的資料包晚到是正常順序，不設 `receivedOosData`、不記成亂序；整組已收齊並釋放的組，晚到的同位包照舊安静丟掉，不記錯誤也不重建。主機端緩衝在 session 裡、固定大小，熱路徑不配置記憶體；場次結束時還沒送的那一組不送也不影響。

@@ -1799,6 +1799,7 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
     hasSessionId = false;
     setupsWithoutSessionSupported = false;
     HostMultilinkRebind = false;
+    RtpaSetAudioFecDelayNegotiated(false);  // §AUDIO-FEC-DELAY：還沒收到主機確認
     controlStreamId = APP_VERSION_AT_LEAST(7, 1, 431) ? "streamid=control/13/0" : "streamid=control/1/0";
     AudioEncryptionEnabled = false;
     encryptedRtspEnabled = serverInfo->rtspSessionUrl && strstr(serverInfo->rtspSessionUrl, "rtspenc://");
@@ -2109,6 +2110,13 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
             ret = response.message.response.statusCode;
             freeMessage(&response); // §REVIEW-1103：已解析的回應在錯誤路徑也要釋放
             goto Exit;
+        }
+
+        // §AUDIO-FEC-DELAY：只有主機在 ANNOUNCE 200 OK 明確回 X-Viple-Audio-Fec-Delay: 1
+        // 才代表這場真的會延後送同位包；舊 host 沒有這個標頭，維持原本的等待規則（不多等）。
+        {
+            char* fecDelayHeader = getOptionContent(response.options, "X-Viple-Audio-Fec-Delay");
+            RtpaSetAudioFecDelayNegotiated(fecDelayHeader != NULL && strcmp(fecDelayHeader, "1") == 0);
         }
 
         freeMessage(&response);

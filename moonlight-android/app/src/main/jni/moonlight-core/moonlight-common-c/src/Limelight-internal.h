@@ -232,6 +232,10 @@ void notifyKeyFrameReceived(void);
 int startVideoStream(void* rendererContext, int drFlags);
 void stopVideoStream(void);
 
+// §AUDIO-FEC-DELAY：host 在 ANNOUNCE 200 OK 帶 X-Viple-Audio-Fec-Delay: 1 才代表這場真的延後送同位包
+// （RtpAudioQueue.c 實作；狀態放檔內 static，初始化時重設）。沒宣告時 client 照舊不等。
+void RtpaSetAudioFecDelayNegotiated(bool negotiated);
+
 int initializeAudioStream(void);
 uint32_t getAudioPacketsReceived(void);  // §AUDIO-HB-UDP：這一場收到的音訊封包數（含 FEC）
 int notifyAudioPortNegotiationComplete(void);

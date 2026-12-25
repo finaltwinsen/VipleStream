@@ -32,6 +32,23 @@ static uint32_t pendingPlcPlaceholders;
 // 佇列只有單一靜態實例，故用檔案層級狀態；計數邏輯在 AudioGapLog.h。
 static AUDIO_GAP_STATE audioGapState;
 
+// §AUDIO-FEC-DELAY：host 協商成功後把同位包延到下一組的資料包之後才送；等待規則需要這面旗標，
+// 但 RtpAudioQueue.h 的結構要與 Sunshine 副本一致，所以放檔內 static。初始化時重設，
+// RtspConnection.c 收到 ANNOUNCE 回應標頭才設 true（只有收到主機確認才改等待規則）。
+static bool audioFecDelayNegotiated;
+
+void RtpaSetAudioFecDelayNegotiated(bool negotiated) {
+    audioFecDelayNegotiated = negotiated;
+}
+
+// 主機延後的量（微秒）：5 ms 封包等下一組第 2 包＝10 ms；10 ms 封包等下一組第 1 包＝10 ms。
+// 與 Sunshine/src/audio_fec_delay.h 同一條規則（client 端只有 common-c，不 include 那份）。
+static uint64_t audioFecDelayUs(void) {
+    const unsigned packetMs = AudioPacketDuration > 0 ? (unsigned)AudioPacketDuration : 5u;
+    const unsigned packets = packetMs < 10u ? 2u : 1u;
+    return (uint64_t)packetMs * packets * 1000u;
+}
+
 static unsigned audioGapPacketMs(void) {
     return AudioPacketDuration > 0 ? (unsigned)AudioPacketDuration : 5u;
 }
@@ -73,6 +90,7 @@ void RtpaInitializeQueue(PRTP_AUDIO_QUEUE queue) {
 
     pendingPlcPlaceholders = 0; // §AUD-PLC-GAP
     audioGapInit(&audioGapState); // §AUDIO-GAP
+    audioFecDelayNegotiated = false; // §AUDIO-FEC-DELAY：新的一場還沒協商
 
     // We will start in the synchronizing state, where we wait for the first
     // full FEC block before reporting losses, out of order packets, etc.
@@ -247,6 +265,7 @@ static void freeFecBlockHead(PRTP_AUDIO_QUEUE queue) {
 void RtpaCleanupQueue(PRTP_AUDIO_QUEUE queue) {
     pendingPlcPlaceholders = 0; // §AUD-PLC-GAP
     audioGapInit(&audioGapState); // §AUDIO-GAP
+    audioFecDelayNegotiated = false; // §AUDIO-FEC-DELAY
 
     while (queue->blockHead != NULL) {
         PRTPA_FEC_BLOCK block = queue->blockHead;
@@ -738,7 +757,9 @@ static void handleMissingPackets(PRTP_AUDIO_QUEUE queue) {
     // At this point, we know we've got a second FEC block queued up waiting on the first one to complete.
     // If we've never seen OOS data from this host, we'll assume the first one is lost and skip forward.
     // If we have seen OOS data, we'll wait for a little while longer to see if OOS packets arrive before giving up.
-    bool overLimit = queue->receivedOosData && rtpaLiveBlocksOverLimit(queue);  // §REVIEW-1214 U094#5
+    // §AUDIO-FEC-DELAY：協商成功時，即使沒看過亂序也一樣等（主機把同位包延到下一組的資料包之後）。
+    const bool canWait = queue->receivedOosData || audioFecDelayNegotiated;
+    bool overLimit = canWait && rtpaLiveBlocksOverLimit(queue);  // §REVIEW-1214 U094#5
     if (overLimit) {
         static uint64_t lastOverLimitLogMs;
         if (rtpaViolationLogAllowed(&lastOverLimitLogMs)) {
@@ -748,8 +769,13 @@ static void handleMissingPackets(PRTP_AUDIO_QUEUE queue) {
     }
     // §REVIEW-1224 P5-3：整組的播放時間也要換成微秒。原本兩項的單位不同，實際只等 10 ms 多一點，下一組的第一包通常在 20 ms 之後才到，
     // 等於沒有等過；另一條連線慢 10 ms 以上送來的那一份就救不到。
-    if (!queue->receivedOosData || overLimit ||
-            PltGetMicroseconds() - queue->blockHead->queueTimeUs > (uint64_t)(AudioPacketDuration * RTPA_DATA_SHARDS + RTPQ_OOS_WAIT_TIME_MS) * 1000) {
+    // §AUDIO-FEC-DELAY：協商成功的場次等待上限再加主機的延後量，等於「整組時間＋延後量＋10 ms」；
+    // 沒協商時延後量是 0，與原本完全相同。
+    const uint64_t waitLimitUs =
+        ((uint64_t)AudioPacketDuration * RTPA_DATA_SHARDS + RTPQ_OOS_WAIT_TIME_MS) * 1000u +
+        (audioFecDelayNegotiated ? audioFecDelayUs() : 0u);
+    if (!canWait || overLimit ||
+            PltGetMicroseconds() - queue->blockHead->queueTimeUs > waitLimitUs) {
         LC_ASSERT(!isBefore16(queue->nextRtpSequenceNumber, queue->blockHead->fecHeader.baseSequenceNumber));
 
         queue->stats.packetCountFecFailed++;

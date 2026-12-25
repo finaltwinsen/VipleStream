@@ -561,6 +561,12 @@ static PSDP_OPTION getAttributesList(char*urlSafeAddr) {
         err |= addAttributeString(&optionHead, "x-nv-video[0].encoderCscMode", payloadStr);
     }
 
+    // §AUDIO-FEC-DELAY：只對 Sunshine 主機宣告（GFE 不認得）；主機在 ANNOUNCE 回應帶
+    // X-Viple-Audio-Fec-Delay: 1 才代表這一場真的延後送同位包，client 收到才改等待規則。
+    if (IS_SUNSHINE()) {
+        err |= addAttributeString(&optionHead, "x-viple-audio-fec-delay", "1");
+    }
+
     // VipleStream: advertise MP-QUIC capability in SDP if enabled
 #ifdef VIPLE_MPQUIC
     if (IS_SUNSHINE() && StreamConfig.useQuicTransport) {
