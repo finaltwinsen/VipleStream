@@ -1986,10 +1986,11 @@ namespace platf::linux_vr {
 #else
         const int64_t done_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(enc_end.time_since_epoch()).count();
 #endif
-        if (!pattern && j.frame_submit_ns > 0) {
+        // 只算新的一張：遊戲停住時重編上一張，拿舊的時間去減會變成 100、200…600 ms，看起來像主機卡住
+        if (j.fresh && j.frame_submit_ns > 0) {
           t.submit_to_done_ms = static_cast<double>(done_ns - j.frame_submit_ns) / 1e6;
         }
-        if (!pattern && j.frame_ready_ns > 0) {
+        if (j.fresh && j.frame_ready_ns > 0) {
           t.ready_to_done_ms = static_cast<double>(done_ns - j.frame_ready_ns) / 1e6;
         }
         if (idr) {

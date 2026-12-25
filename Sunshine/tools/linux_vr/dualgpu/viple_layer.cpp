@@ -105,6 +105,12 @@ namespace {
     logf(buf);
   }
 
+  // 只印前幾次的說明行。以前用 g.split_mid 當次數，但沒有在一幀中間切過的遊戲它一直是 0，於是每次都印：
+  // 桌球 13 分鐘印了 9.6 萬行，而且是在遊戲錄繪圖命令的執行緒上。每個呼叫點自己放一個 static 計數
+  bool log_first(std::atomic<uint32_t> &printed, uint32_t limit) {
+    return printed.load(std::memory_order_relaxed) < limit && printed.fetch_add(1, std::memory_order_relaxed) < limit;
+  }
+
 #include "viple_layer_cfg.inc"
 
   // ---- B8e：卡住時看誰停在哪個 Vulkan 呼叫 ----
@@ -5635,7 +5641,7 @@ namespace {
       for (uint32_t i = 0; i < ni; i++) {
         if (pi[i].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED || pi[i].oldLayout == VK_IMAGE_LAYOUT_PREINITIALIZED) continue;
         if (!image_is_dirty(pi[i].image)) continue;
-        if (g.split_mid < 3) logfmt("髒影像 barrier old=%d new=%d", (int) pi[i].oldLayout, (int) pi[i].newLayout);
+        if (static std::atomic<uint32_t> n {0}; log_first(n, 4)) logfmt("髒影像 barrier old=%d new=%d", (int) pi[i].oldLayout, (int) pi[i].newLayout);
         split_prepare_read(lk, cbar, cb, pi[i].image);
       }
     }
@@ -5817,7 +5823,8 @@ namespace {
     hit("vkCmdCopyImageToBuffer");
     Cb *c = cb_of(cb);
     mvs_dep_img_use(src, "深度陣列被拷貝到 buffer");
-    if (g.split_viewport && !g.out_local && g.split_mid < 4) logfmt("拷貝到 buffer layout=%d", (int) sl);
+    static std::atomic<uint32_t> n_i2b {0};
+    if (g.split_viewport && !g.out_local && log_first(n_i2b, 4)) logfmt("拷貝到 buffer layout=%d", (int) sl);
     split_prepare_read(lk, c, cb, src);
     VkImageLayout sl_a = sl;
     prepare_transfer_read(cb, src, &sl_a);

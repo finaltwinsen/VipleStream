@@ -792,8 +792,9 @@ VkResult split_submit2(std::unique_lock<DevMu> &lk, VkQueue queue, uint32_t n, c
     }
   }
   if (!qb) logfmt("GPU B 沒有 family %u 的 queue，這筆 %zu 條影子只送 A", qfam_app, binfs.size());
+  static std::atomic<uint32_t> n_fam {0};
   for (auto &r : refs)
-    if (r.c && r.c->pool_fam != qfam_app && g.split_mid < 6)
+    if (r.c && r.c->pool_fam != qfam_app && log_first(n_fam, 6))
       logfmt("警告：這筆提交在 family %u，影子 CB 卻來自 family %u", qfam_app, r.c->pool_fam);
   if (!binfs.empty() && qb && !g.b_failed && (g.B.queue_submit2 || g.B.queue_submit)) {
     if (!split_ensure_pool(true)) {
@@ -921,7 +922,7 @@ VKAPI_ATTR void VKAPI_CALL CmdBarrier2(VkCommandBuffer cb, const VkDependencyInf
       const VkImageMemoryBarrier2 &b = dep->pImageMemoryBarriers[i];
       if (b.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED || b.oldLayout == VK_IMAGE_LAYOUT_PREINITIALIZED) continue;
       if (!image_is_dirty(b.image)) continue;
-      if (g.split_mid < 3) logfmt("髒影像 barrier2 old=%d new=%d", (int) b.oldLayout, (int) b.newLayout);
+      if (static std::atomic<uint32_t> n {0}; log_first(n, 4)) logfmt("髒影像 barrier2 old=%d new=%d", (int) b.oldLayout, (int) b.newLayout);
       split_prepare_read(lk, c, cb, b.image);
     }
   }
@@ -1330,7 +1331,7 @@ void align_read_layout(VkCommandBuffer cb, VkImage img, VkImageLayout want) {
     cmd_barrier_one(true, c->b, it->second.b, cur, want, src_a, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, true);
   note_img_layout(img, want);
-  if (g.split_mid <= 4) logfmt("讀取前補 layout %d→%d", (int) cur, (int) want);
+  if (static std::atomic<uint32_t> n {0}; log_first(n, 8)) logfmt("讀取前補 layout %d→%d", (int) cur, (int) want);
 }
 
 // 應用程式那條 command buffer 裡把色附件轉去 TRANSFER_SRC 再拷，右半會變黑。
@@ -1435,7 +1436,8 @@ VKAPI_ATTR void VKAPI_CALL CmdI2B2(VkCommandBuffer cb, const VkCopyImageToBuffer
   hit("vkCmdCopyImageToBuffer2");
   Cb *c = cb_of(cb);
   if (info) mvs_dep_img_use(info->srcImage, "深度陣列被拷貝到 buffer");
-  if (info && g.split_viewport && !g.out_local && g.split_mid < 4) logfmt("拷貝到 buffer2 cb=%llx layout=%d img=%llx", (unsigned long long) K(cb), (int) info->srcImageLayout, (unsigned long long) K(info->srcImage));
+  static std::atomic<uint32_t> n_i2b2 {0};
+  if (info && g.split_viewport && !g.out_local && log_first(n_i2b2, 4)) logfmt("拷貝到 buffer2 cb=%llx layout=%d img=%llx", (unsigned long long) K(cb), (int) info->srcImageLayout, (unsigned long long) K(info->srcImage));
   // 左右眼在另一條 command buffer。這條只是讀回。先放開鎖，等 DXVK 把畫圖那條送出並貼回，
   // 否則會在常數緩衝還沒更新時就把上一幀拷走。
   if (info && g.split_viewport && image_is_dirty(info->srcImage)) {
