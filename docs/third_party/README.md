@@ -68,7 +68,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
    verification 檔、MSYS2 與 vcpkg 沒有鎖版。另外容器腳本只在第一次建容器時 `apt-get install`，之後不會升級，AppImage 內附的 Ubuntu
    函式庫可能比下表列的 Security 版本舊。
 9. **ViGEmBus 1.21.442 核心驅動**（tier 0，核心模式）：上游已宣布停止維護，最新 tag 是 v1.22.0。
-10. **Android 的 Maven 相依**：BouncyCastle 1.87、okhttp 4.12.0、jmdns 3.6.5（2026-12-25 查 OSV 都沒有已知弱點）；後兩個是 tier 0
+10. **Android 的 Maven 相依**：BouncyCastle 1.87、okhttp 5.5.1、jmdns 3.6.5（2026-12-25 查 OSV 都沒有已知弱點）；後兩個是 tier 0
     （未驗證 HTTP 與 mDNS）；jcodec 0.2.5 解析 server 的 SPS，上游很久沒有更新。
 
 其他值得記下的：
@@ -216,7 +216,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 |---|---|---|---|---|---|---|
 | 0 | `android-jmdns` | maven | 3.6.5 | And | Gradle 解析 | 解析區網 mDNS 封包 |
 | 0 | `android-moonlight-common-c` | vendored | src／enet 與 moonlight-qt 副本相同 @b187204 | And | blob-match | 同 qt-moonlight-common-c |
-| 0 | `android-okhttp` | maven | 4.12.0 | And | Gradle 解析 | 解析主機未驗證的 HTTP 回應（/serverinfo） |
+| 0 | `android-okhttp` | maven | 5.5.1 | And | Gradle 解析 | 解析主機未驗證的 HTTP 回應（/serverinfo） |
 | 0 | `android-openssl` | prebuilt | 3.5.10（LTS，支援到 2030-04-08） @938b2b4 | And | 官方原始碼＋SHA256 | 配對與 HTTPS／TLS，解析對方憑證 |
 | 0 | `boost` | system | Windows：MSYS2 1.90.0-3 | S-W S-L | MSYS2／Ubuntu 套件 | Boost.Asio 承載 Simple-Web-Server 與 RTSP 的網路 I/O，… |
 | 0 | `enet` | vendored | Sunshine：c7353c0 @78cc9b4 | S-W S-L C-W C-L And HS | blob-match | 控制連線的 ENet 協定解析，收未驗證的 UDP 封包 |
@@ -270,7 +270,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 1 | `win-client-ffmpeg` | prebuilt | n9.1 @74e4393 | C-W | 自建腳本 | 解碼 server 送來的影像（含 Vulkan hwaccel） |
 | 1 | `win-client-libplacebo` | prebuilt | v7.387.0 @275f7de | C-W | 上游 moonlight-deps v27 release | 處理解碼後的 server 影像（渲染、色彩、shader） |
 | 1 | `win-client-opus` | prebuilt | 不明（DLL 內版本字串是「libopus unknown」） | C-W | blob-match 上游 prebuilts | 解碼 server 送來的音訊 |
-| 2 | `android-gradle-wrapper` | tool | Gradle 8.7；Android Gradle Plugin 8.5.1 | build | gradle-wrapper.properties… | 建置工具 |
+| 2 | `android-gradle-wrapper` | tool | Gradle 9.9.4；Android Gradle Plugin 9.5.2 | build | gradle-wrapper.properties… | 建置工具 |
 | 2 | `android-openxr-loader` | maven | 1.1.36 | And | Gradle 解析 | 載入頭顯的 OpenXR runtime |
 | 2 | `android-shield-ext` | maven | 1.0.1 | And | Gradle 解析 | NVIDIA Shield 手把擴充（本機） |
 | 2 | `cuda-linux` | tool | 12.9.1（部分發行版 13.1.1） | build S-L | NVIDIA 官網 .run 下載，沒有 hash… | 編譯 NV12 轉換的 CUDA kernel；執行期靠系統驅動 |

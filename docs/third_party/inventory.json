@@ -181,7 +181,7 @@
       "upstream": {
         "url": "https://central.sonatype.com/artifact/com.squareup.okhttp3/okhttp"
       },
-      "version": "4.12.0",
+      "version": "5.5.1",
       "match": {
         "status": "maven dependency"
       },
@@ -195,11 +195,11 @@
       "osv": {
         "queries": [
           {
-            "purl": "pkg:maven/com.squareup.okhttp3/okhttp@4.12.0"
+            "purl": "pkg:maven/com.squareup.okhttp3/okhttp@5.5.1"
           }
         ]
       },
-      "purl": "pkg:maven/com.squareup.okhttp3/okhttp@4.12.0"
+      "purl": "pkg:maven/com.squareup.okhttp3/okhttp@5.5.1"
     },
     {
       "id": "android-openssl",
@@ -2107,7 +2107,7 @@
     },
     {
       "id": "android-gradle-wrapper",
-      "name": "Gradle wrapper（gradle-wrapper.jar、Gradle 8.7、AGP 8.5.1）",
+      "name": "Gradle wrapper（gradle-wrapper.jar、Gradle 9.9.4、AGP 9.5.2）",
       "kind": "build-tool",
       "paths": [
         "moonlight-android/gradle/wrapper",
@@ -2116,7 +2116,7 @@
       "upstream": {
         "url": "https://gradle.org/"
       },
-      "version": "Gradle 8.7；Android Gradle Plugin 8.5.1",
+      "version": "Gradle 9.9.4；Android Gradle Plugin 9.5.2",
       "match": {
         "status": "build tool"
       },
@@ -2130,7 +2130,7 @@
       "osv": {
         "queries": [
           {
-            "purl": "pkg:maven/com.android.tools.build/gradle@8.5.1"
+            "purl": "pkg:maven/com.android.tools.build/gradle@9.5.2"
           }
         ]
       }

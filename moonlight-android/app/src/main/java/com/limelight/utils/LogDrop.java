@@ -1216,6 +1216,7 @@ public final class LogDrop {
                 // §LOGDROP：預設寫入逾時 10 秒，logcat 壓完仍可能超過，慢速網路會被切掉。
                 // §LOGDROP：收件端一收到就計次。連線失敗又自動重送，同一份報告會變成兩筆。
                 client = new OkHttpClient.Builder()
+                        .fastFallback(false)  // §OKHTTP5：同 NvHTTP
                         .connectTimeout(20, TimeUnit.SECONDS)
                         .readTimeout(120, TimeUnit.SECONDS)
                         .writeTimeout(120, TimeUnit.SECONDS)

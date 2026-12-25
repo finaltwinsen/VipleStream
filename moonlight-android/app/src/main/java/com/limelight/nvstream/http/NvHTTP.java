@@ -185,6 +185,9 @@ public class NvHTTP {
                 // 下面衍生的 client 與 FileTransferClient 借用的那顆都由這顆 newBuilder()，一起生效；桌面是 hosthttprules.h
                 .followRedirects(false)
                 .followSslRedirects(false)
+                // §OKHTTP5：okhttp 5 預設同時試多個位址，等待時執行緒被中斷會丟出沒有宣告的 InterruptedException——
+                // ComputerManagerService 平行探測到主機後會中斷其餘幾條，app 就當掉。我們自己已經平行探測，照 4.x 一次試一個
+                .fastFallback(false)
                 .build();
 
         httpClientShortConnectTimeout = httpClientLongConnectTimeout.newBuilder()

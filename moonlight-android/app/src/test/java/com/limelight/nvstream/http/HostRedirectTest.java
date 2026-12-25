@@ -68,6 +68,21 @@ public class HostRedirectTest {
         return new NvHTTP(new AddressTuple("127.0.0.1", port), 0, "", null, NO_IDENTITY);
     }
 
+    /** §OKHTTP5：開著的話，平行探測中斷還在連線的執行緒會讓 app 當掉（InterruptedException 不是 IOException）。 */
+    @Test
+    public void everyClientTriesOneAddressAtATime() throws Exception {
+        NvHTTP http = http(1);
+        int seen = 0;
+        for (java.lang.reflect.Field f : NvHTTP.class.getDeclaredFields()) {
+            if (f.getType() == OkHttpClient.class) {
+                f.setAccessible(true);
+                assertFalse(f.getName(), ((OkHttpClient) f.get(http)).fastFallback());
+                seen++;
+            }
+        }
+        assertEquals(5, seen);
+    }
+
     @Test
     public void redirectIsAnErrorAndNotFollowed() throws Exception {
         try (FixedServer target = new FixedServer("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\n<root/>")) {

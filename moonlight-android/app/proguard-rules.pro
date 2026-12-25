@@ -1,6 +1,9 @@
 # Don't obfuscate code
 -dontobfuscate
 
+# AGP 9 不再提供 proguard-android.txt（它就是多這一行）：照舊不做最佳化，只去掉沒用到的
+-dontoptimize
+
 # Our code
 -keep class com.limelight.binding.input.evdev.* {*;}
 
