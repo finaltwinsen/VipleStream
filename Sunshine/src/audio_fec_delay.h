@@ -2,12 +2,14 @@
  * @file src/audio_fec_delay.h
  * @brief §AUDIO-FEC-DELAY：聲音同位包延後送的純規則。
  *
- * 為什麼要延後：聲音一組 4 個資料包＋2 個同位包，舊主機在第 4 個資料包
- * 之後立刻送同位包；實測外地頭盔多數是連掉 2 包，掃到組尾時同位包一起掉
- * 就補不回來。把同位包延後約 10 ms（跟著下一組的資料包送），短暫 burst
- * 過去後還收得到同位包。5 ms 封包的下一組第 2 個資料包在 10 ms 後送出，
- * 10 ms 封包的下一組第 1 個資料包就在 10 ms 後送出；更長的舊式封包跟第 1
- * 個資料包（至少 10 ms，不硬等 10 ms 而錯過下一個可送的時點）。
+ * 聲音一組 4 個資料包＋2 個同位包，原本兩個同位包緊跟在第 4 包之後送出；線路多半一次連掉 2 包，掃到組尾時
+ * 同位包一起掉，那一組就補不回來。改成各自晚一點送：5 ms 封包時，第 1 個跟在下一組第 1 包後面（晚 5 ms）、
+ * 第 2 個跟在下一組第 2 包後面（晚 10 ms）。
+ *
+ * 為什麼不兩個都晚 10 ms：只掉 1 包時，第 1 個同位包到了就能補，越晚到、播放端要留的緩衝越深。模擬（連掉為主、
+ * 緩衝 25 ms）每分鐘聽得到的斷音：都立刻送 89、分開送 58、都晚 10 ms 79；緩衝 30 ms 以上分別是 89、41、37。
+ *
+ * 封包本身就 10 ms 以上時，兩個都跟在下一組第 1 包後面。client 的等待規則（RtpAudioQueue.c）要跟這裡一致。
  */
 #pragma once
 
@@ -15,24 +17,15 @@
 extern "C" {
 #endif
 
-/// 5 ms 封包才需要等 2 個資料包；其餘（含缺值）當成 10 ms 以上的封包長度。
-static inline int audio_fec_delay_packet_ms(int packet_duration_ms) {
-  return packet_duration_ms > 0 ? packet_duration_ms : 5;
+/// 第 parity 個同位包要跟在下一組第幾個資料包後面送（0 起算）
+static inline int audio_fec_delay_follow_index(int parity, int packet_duration_ms) {
+  return packet_duration_ms >= 10 ? 0 : parity;
 }
 
-/// 回傳下一組要等第幾個資料包送出之後才送上一組的同位包（0 起算）。
-static inline int audio_fec_delay_follow_index(int packet_duration_ms) {
-  return audio_fec_delay_packet_ms(packet_duration_ms) < 10 ? 1 : 0;
-}
-
-/// 延後期間要等的資料包數（也就是 log 的 <N>）。
-static inline int audio_fec_delay_packets(int packet_duration_ms) {
-  return audio_fec_delay_follow_index(packet_duration_ms) + 1;
-}
-
-/// 實際延後的毫秒數（5 ms × 2＝10 ms；10 ms × 1＝10 ms），也就是 log 的 <ms>。
-static inline int audio_fec_delay_ms(int packet_duration_ms) {
-  return audio_fec_delay_packets(packet_duration_ms) * audio_fec_delay_packet_ms(packet_duration_ms);
+/// 第 parity 個同位包比原本晚幾毫秒送
+static inline int audio_fec_delay_ms(int parity, int packet_duration_ms) {
+  const int packet_ms = packet_duration_ms > 0 ? packet_duration_ms : 5;
+  return (audio_fec_delay_follow_index(parity, packet_duration_ms) + 1) * packet_ms;
 }
 
 #ifdef __cplusplus

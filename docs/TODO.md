@@ -26,7 +26,6 @@
 - **第三方套件升到最新穩定版** — 一次一組，每組實際串流驗過才合併；beta 與剛改版幾天的不用。剩：Linux 可攜版的 libplacebo 7.387（頭盔與 Windows 已換）；okhttp 5（要先把 compileSdk 升到 37、Android 建置工具跟著大升級；4.12.0 沒有已知弱點，不急）；JmDNS 在舊版 Android 上的主機探索還沒驗。
 - **主機升到 FFmpeg 9** — 已換 9.1，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
 - **Linux 桌面 client 每幾秒慢一張（40～60 ms）** — 等合成器還緩衝；在 KWin 虛擬桌面加 NVIDIA 量到，`vkcube` 也會。先在真的螢幕上看 `[VIPLE-VKFRUC-Stats]` 的 `p99.9`，會才處理。
-- **聲音的同位包延後送** — 先看外地單一連線場次的 `[VIPLE-AUDIO-GAP]`：多數只掉一包才值得做。
 - **桌面 Vulkan 補幀：真幀與補幀各停多久** — 120 Hz 螢幕開 `VIPLE_VKFRUC_PRESENT_HOLD=1` 跑一場，`[VIPLE-PRESENT-HOLD]` 的 `ratio` 不接近 1 才調。
 - **舊版淘汰後** — 關掉中繼的寬鬆規則與共用 token；picoquic fork 直接提供純 ACK 逾時的計數。
 

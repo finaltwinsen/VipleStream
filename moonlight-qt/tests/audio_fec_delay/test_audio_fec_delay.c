@@ -198,19 +198,60 @@ static void finish(void) {
 }
 
 static void testHostPureFunction(void) {
-    CHECK(audio_fec_delay_packet_ms(5) == 5);
-    CHECK(audio_fec_delay_packet_ms(10) == 10);
-    CHECK(audio_fec_delay_packet_ms(0) == 5);
+    // 5 ms：第 1 個跟著下一組第 1 包（晚 5 ms）、第 2 個跟著第 2 包（晚 10 ms）
+    CHECK(audio_fec_delay_follow_index(0, 5) == 0 && audio_fec_delay_follow_index(1, 5) == 1);
+    CHECK(audio_fec_delay_ms(0, 5) == 5 && audio_fec_delay_ms(1, 5) == 10);
+    // 10 ms 以上：兩個都跟著下一組第 1 包
+    CHECK(audio_fec_delay_follow_index(0, 10) == 0 && audio_fec_delay_follow_index(1, 10) == 0);
+    CHECK(audio_fec_delay_ms(0, 10) == 10 && audio_fec_delay_ms(1, 10) == 10);
+    CHECK(audio_fec_delay_ms(1, 20) == 20);
+    // 缺值當 5 ms
+    CHECK(audio_fec_delay_ms(0, 0) == 5 && audio_fec_delay_ms(1, 0) == 10);
+}
 
-    // 5 ms：跟著下一組第 2 個資料包（10 ms）；10 ms：跟著下一組第 1 個資料包（同為 10 ms）
-    CHECK(audio_fec_delay_follow_index(5) == 1);
-    CHECK(audio_fec_delay_follow_index(10) == 0);
-    CHECK(audio_fec_delay_follow_index(20) == 0);
-    CHECK(audio_fec_delay_packets(5) == 2);
-    CHECK(audio_fec_delay_packets(10) == 1);
-    CHECK(audio_fec_delay_ms(5) == 10);
-    CHECK(audio_fec_delay_ms(10) == 10);
-    CHECK(audio_fec_delay_ms(20) == 20);
+// 依主機實際的送出順序（用 audio_fec_delay.h 的規則排）走完整的一段，回傳補不回來的包數
+static int runHostOrder(int packetMs, const char* lost, int groups) {
+    const uint16_t B = 12;
+    int slot = 0;
+    AudioPacketDuration = packetMs;
+    begin(true, 2);
+    g_nowUs = 2000000;
+    // lost 是送出順序上每個時刻（一個資料包＋跟著它的同位包）掉不掉
+    for (int g = 0; g < groups; g++) {
+        for (int d = 0; d < RTPA_DATA_SHARDS; d++, slot++) {
+            const bool drop = slot < (int)strlen(lost) && lost[slot] == 'x';
+            const uint16_t base = (uint16_t)(B + g * RTPA_DATA_SHARDS);
+            if (!drop) {
+                feedData((uint16_t)(base + d));
+            }
+            for (int x = 0; g > 0 && x < RTPA_FEC_SHARDS; x++) {
+                if (audio_fec_delay_follow_index(x, packetMs) == d && !drop) {
+                    feedParity((uint16_t)(base - RTPA_DATA_SHARDS), x);
+                }
+            }
+            g_nowUs += (uint64_t)packetMs * 1000;
+        }
+    }
+    CHECK(g_badOrder == 0 && g_badData == 0);
+    CHECK(g_queue.receivedOosData == false && g_queue.stats.packetCountOOS == 0);
+    CHECK(g_played + g_blank == groups * RTPA_DATA_SHARDS);  // 沒有卡住、沒有少交
+    const int blank = g_blank;
+    finish();
+    return blank;
+}
+
+static void testHostOrderBursts(void) {
+    for (int ms = 5; ms <= 10; ms += 5) {
+        CHECK(runHostOrder(ms, "", 4) == 0);
+        CHECK(runHostOrder(ms, "....x", 4) == 0);    // 只掉第 1 包
+        CHECK(runHostOrder(ms, "......xx", 4) == 0);  // 組尾 2 包：舊的送法補不回來
+        CHECK(runHostOrder(ms, "....xx", 5) == 0);
+        CHECK(runHostOrder(ms, ".....xx", 5) == 0);
+    }
+    // 跨組（d4＋下一組 d1）：5 ms 時第 1 個同位包也掉，靠第 2 個補；下一組靠自己的同位包補
+    CHECK(runHostOrder(5, ".......xx", 5) == 0);
+    // 掉 3 包本來就超過補得回來的量：要放棄、不可以卡住（runHostOrder 內檢查）
+    CHECK(runHostOrder(5, "....xxx", 5) == 3);
 }
 
 static void testNoLossLateParity(void) {
@@ -237,7 +278,7 @@ static void testNoLossLateParity(void) {
     CHECK(feedData((uint16_t)(B + 5)) == RTPQ_RET_HANDLE_NOW);
     CHECK(g_played == 6);
 
-    // 這一組已完整收齊並釋放：晚到的同位包安静丟掉，不記錯誤、不重建、不影響下一組
+    // 這一組已完整收齊並釋放：晚到的同位包安靜丟掉，不記錯誤、不重建、不影響下一組
     CHECK(feedParity(B, 0) == 0);
     CHECK(feedParity(B, 1) == 0);
     CHECK(g_played == 6 && g_blank == 0 && g_gaveUp == 0);
@@ -321,7 +362,7 @@ static void testTailLostPlusNextSecondLost(void) {
     // B 的 d3 還原出來了，接著 C 的 d0 也交出
     CHECK(g_played == 5);
     CHECK(g_blank == 0 && g_gaveUp == 0);
-    CHECK(feedParity(B, 1) == 0);  // B 已釋放，第二個同位包安静丟掉
+    CHECK(feedParity(B, 1) == 0);  // B 已釋放，第二個同位包安靜丟掉
     CHECK(g_played == 5);
 
     g_nowUs += 5000;
@@ -339,7 +380,7 @@ static void testTailLostPlusNextSecondLost(void) {
     // 補回 C 的 d1，接著 C 的 d2、d3、D 的 d0、d1 依序交出
     CHECK(g_played == 10);
     CHECK(g_blank == 0 && g_gaveUp == 0);
-    CHECK(feedParity(C, 1) == 0);  // C 已釋放，晚到的第二個同位包安静丟掉
+    CHECK(feedParity(C, 1) == 0);  // C 已釋放，晚到的第二個同位包安靜丟掉
     CHECK(g_played == 10);
     CHECK(g_queue.stats.packetCountFecRecovered == 2);
     CHECK(g_queue.stats.packetCountFecFailed == 0);
@@ -401,21 +442,20 @@ static void testWaitLimitAndTimeout(void) {
     CHECK(feedData(C) == 0);
     CHECK(g_played == 2 && g_gaveUp == 0);
 
-    // 上限＝整組 20 ms＋延後量 10 ms＋寬限 10 ms＝40 ms；剛好 40 ms 還不放棄
+    // 晚到但還沒輪到同位包（C 的 d1 是最後一個同位包跟著的那一包）：上限 20＋10＋10＝40 ms，剛好 40 ms 還不放棄
     g_nowUs = blockStartUs + 40000;
     CHECK(feedData((uint16_t)(C + 1)) == 0);
     CHECK(g_played == 2 && g_gaveUp == 0);
     CHECK(g_queue.stats.packetCountFecFailed == 0);
 
-    // 超過 40 ms 才放棄；缺的兩包補空包，下一組照常交出（不會卡住）
-    g_nowUs = blockStartUs + 40001;
+    // C 的 d2 到了＝同位包該到的時間已過：不管時間都放棄；缺的兩包補空包，下一組照常交出（不會卡住）
     CHECK(feedData((uint16_t)(C + 2)) == RTPQ_RET_PACKET_READY);
     CHECK(g_gaveUp == 1);
     CHECK(g_queue.stats.packetCountFecFailed == 1);
     CHECK(g_blank == 2);
     CHECK(g_played == 5);
 
-    // 已放棄並釋放的組，之後才到的同位包安静丟掉，不影響後續
+    // 已放棄並釋放的組，之後才到的同位包安靜丟掉，不影響後續
     CHECK(feedParity(B, 0) == 0);
     CHECK(feedParity(B, 1) == 0);
     CHECK(g_played == 5 && g_gaveUp == 1);
@@ -491,10 +531,53 @@ static void testSequenceWrap(void) {
     finish();
 }
 
+// 時間上限本身：C 的 d1 太晚到（超過 40 ms）就直接放棄
+static void testTimeLimit(void) {
+    const uint16_t B = 12;
+    const uint16_t C = B + RTPA_DATA_SHARDS;
+
+    AudioPacketDuration = 5;
+    begin(true, 2);
+    g_nowUs = 2000000;
+    CHECK(feedData(B) == RTPQ_RET_HANDLE_NOW);
+    CHECK(feedData((uint16_t)(B + 1)) == RTPQ_RET_HANDLE_NOW);
+    g_nowUs += 20000;
+    CHECK(feedData(C) == 0);
+    g_nowUs += 20001;
+    CHECK(feedData((uint16_t)(C + 1)) == RTPQ_RET_PACKET_READY);
+    CHECK(g_gaveUp == 1 && g_blank == 2 && g_played == 4);
+    finish();
+}
+
+// 看過亂序的場次（多連線）：同位包可能被後面的資料包超前，不套「該過了」的規則，照舊等到時間上限
+static void testOosWaitsForTime(void) {
+    const uint16_t B = 12;
+    const uint16_t C = B + RTPA_DATA_SHARDS;
+
+    AudioPacketDuration = 5;
+    begin(true, 2);
+    g_queue.receivedOosData = true;
+    g_nowUs = 2000000;
+    CHECK(feedData(B) == RTPQ_RET_HANDLE_NOW);
+    CHECK(feedData((uint16_t)(B + 1)) == RTPQ_RET_HANDLE_NOW);
+    g_nowUs += 20000;
+    CHECK(feedData(C) == 0);
+    CHECK(feedData((uint16_t)(C + 1)) == 0);
+    CHECK(feedData((uint16_t)(C + 2)) == 0);
+    CHECK(g_gaveUp == 0);
+    CHECK(feedParity(B, 0) == 0);
+    CHECK(feedParity(B, 1) == RTPQ_RET_PACKET_READY);
+    CHECK(g_blank == 0 && g_played == 7);
+    finish();
+}
+
 int main(void) {
     ListenerCallbacks.logMessage = testLog;
 
     testHostPureFunction();
+    testHostOrderBursts();
+    testTimeLimit();
+    testOosWaitsForTime();
     testNoLossLateParity();
     testTailTwoLostRecovered();
     testTailLostPlusNextSecondLost();

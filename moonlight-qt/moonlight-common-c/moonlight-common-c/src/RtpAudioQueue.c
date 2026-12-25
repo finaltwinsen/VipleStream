@@ -41,12 +41,33 @@ void RtpaSetAudioFecDelayNegotiated(bool negotiated) {
     audioFecDelayNegotiated = negotiated;
 }
 
-// 主機延後的量（微秒）：5 ms 封包等下一組第 2 包＝10 ms；10 ms 封包等下一組第 1 包＝10 ms。
+// 最後一個同位包延後的量（微秒）：5 ms 封包跟在下一組第 2 包後面＝10 ms；10 ms 封包跟在下一組第 1 包後面＝10 ms。
 // 與 Sunshine/src/audio_fec_delay.h 同一條規則（client 端只有 common-c，不 include 那份）。
 static uint64_t audioFecDelayUs(void) {
     const unsigned packetMs = AudioPacketDuration > 0 ? (unsigned)AudioPacketDuration : 5u;
     const unsigned packets = packetMs < 10u ? 2u : 1u;
     return (uint64_t)packetMs * packets * 1000u;
+}
+
+// 上一組的同位包應該都已經過了：下一組裡，比「最後一個同位包跟著的那一包」更後面的資料包已經到（或再下一組都來了）。
+// 沒看過亂序時封包照順序到，這時還缺就是真的掉了，不必等滿時間上限——多等只會讓後面已經收到的聲音更晚交出去。
+static bool audioFecDelayParityPassed(PRTP_AUDIO_QUEUE queue) {
+    const int lastFollowed = AudioPacketDuration >= 10 ? 0 : RTPA_FEC_SHARDS - 1;
+    const RTPA_FEC_BLOCK* nextBlock = queue->blockHead->next;
+
+    if (nextBlock == NULL) {
+        return false;
+    }
+    if (nextBlock->next != NULL ||
+            nextBlock->fecHeader.baseSequenceNumber != (uint16_t)(queue->blockHead->fecHeader.baseSequenceNumber + RTPA_DATA_SHARDS)) {
+        return true;
+    }
+    for (int i = lastFollowed + 1; i < RTPA_DATA_SHARDS; i++) {
+        if (nextBlock->marks[i] == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static unsigned audioGapPacketMs(void) {
@@ -757,8 +778,8 @@ static void handleMissingPackets(PRTP_AUDIO_QUEUE queue) {
     // At this point, we know we've got a second FEC block queued up waiting on the first one to complete.
     // If we've never seen OOS data from this host, we'll assume the first one is lost and skip forward.
     // If we have seen OOS data, we'll wait for a little while longer to see if OOS packets arrive before giving up.
-    // §AUDIO-FEC-DELAY：協商成功時，即使沒看過亂序也一樣等（主機把同位包延到下一組的資料包之後）。
-    const bool canWait = queue->receivedOosData || audioFecDelayNegotiated;
+    // §AUDIO-FEC-DELAY：協商成功時，即使沒看過亂序也要等同位包（主機把它延到下一組的資料包之後），等到它該過了為止。
+    const bool canWait = queue->receivedOosData || (audioFecDelayNegotiated && !audioFecDelayParityPassed(queue));
     bool overLimit = canWait && rtpaLiveBlocksOverLimit(queue);  // §REVIEW-1214 U094#5
     if (overLimit) {
         static uint64_t lastOverLimitLogMs;

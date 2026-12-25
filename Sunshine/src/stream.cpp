@@ -1006,12 +1006,12 @@ namespace stream {
       util::buffer_t<uint8_t *> shards_p;
 
       audio_fec_packet_t fec_packet;
-      // §AUDIO-FEC-DELAY：協商成功時，這一組的兩個同位包先複製到這裡，等下一組第
+      // §AUDIO-FEC-DELAY：協商成功時，這一組的兩個同位包先複製到這裡，各自等下一組第
       // audio_fec_delay_follow_index() 個資料包送出之後再送（shards_p 會被下一組覆寫，
       // 所以內容與 fec 標頭都要自己存）。只在 audioBroadcastThread 讀寫；固定大小，
       // 熱路徑不配置記憶體，場次結束還沒送也不影響（緩衝大小同 alloc 的 max_block_size）。
       struct {
-        bool pending {false};
+        bool pending[RTPA_FEC_SHARDS] {};
         std::uint16_t baseSequenceNumber {0};
         std::size_t bytes {0};
         audio_fec_packet_t packet[RTPA_FEC_SHARDS];
@@ -10068,8 +10068,8 @@ namespace stream {
       if (session->config.audioFecDelay && !session->audio.fecDelayLogged) {
         session->audio.fecDelayLogged = true;
         const int duration = session->config.audio.packetDuration;
-        BOOST_LOG(info) << "[VIPLE-AUDIO-FEC] parity delayed by "sv << audio_fec_delay_packets(duration)
-                        << " packets ("sv << audio_fec_delay_ms(duration) << " ms)"sv;
+        BOOST_LOG(info) << "[VIPLE-AUDIO-FEC] parity delayed by "sv << audio_fec_delay_ms(0, duration)
+                        << '/' << audio_fec_delay_ms(RTPA_FEC_SHARDS - 1, duration) << " ms"sv;
       }
 
       auto sequenceNumber = session->audio.sequenceNumber;
@@ -10262,18 +10262,16 @@ namespace stream {
         send_audio_datagram(&audio_packet, sizeof(audio_packet),
                             shards_p[sequenceNumber % RTPA_DATA_SHARDS], (std::size_t) bytes);
 
-        // §AUDIO-FEC-DELAY：上一組的同位包跟著這一組第 N 個資料包之後送（資料包已先送出）
-        {
+        // §AUDIO-FEC-DELAY：上一組的同位包跟在這一組指定的資料包後面送（資料包已先送出）
+        if (session->config.audioFecDelay) {
           auto &fecDelay = session->audio.fecDelay;
-          if (session->config.audioFecDelay && fecDelay.pending &&
-              sequenceNumber % RTPA_DATA_SHARDS ==
-                audio_fec_delay_follow_index(session->config.audio.packetDuration)) {
-            for (auto x = 0; x < RTPA_FEC_SHARDS; ++x) {
-              send_audio_datagram(&fecDelay.packet[x], sizeof(fecDelay.packet[x]),
-                                  fecDelay.data[x].data(), fecDelay.bytes);
+          for (auto x = 0; x < RTPA_FEC_SHARDS; ++x) {
+            if (fecDelay.pending[x] &&
+                sequenceNumber % RTPA_DATA_SHARDS == audio_fec_delay_follow_index(x, session->config.audio.packetDuration)) {
+              fecDelay.pending[x] = false;
+              send_audio_datagram(&fecDelay.packet[x], sizeof(fecDelay.packet[x]), fecDelay.data[x].data(), fecDelay.bytes);
               BOOST_LOG(verbose) << "Audio FEC ["sv << fecDelay.baseSequenceNumber << ' ' << x << "] ::  send..."sv;
             }
-            fecDelay.pending = false;
           }
         }
 
@@ -10302,7 +10300,7 @@ namespace stream {
                 std::memcpy(fecDelay.data[x].data(), shards_p[RTPA_DATA_SHARDS + x], shardBytes);
                 fecDelay.baseSequenceNumber = (std::uint16_t) (sequenceNumber & ~(RTPA_DATA_SHARDS - 1));
                 fecDelay.bytes = shardBytes;
-                fecDelay.pending = true;
+                fecDelay.pending[x] = true;
                 continue;
               }
             }

@@ -5474,11 +5474,11 @@ client（Qt `SDL_Log`／Android logcat）：
 ### `[VIPLE-AUDIO-FEC]`：聲音同位包延後送（host，§AUDIO-FEC-DELAY，2.1.209 起）
 
 ```
-[VIPLE-AUDIO-FEC] parity delayed by <N> packets (<ms> ms)
+[VIPLE-AUDIO-FEC] parity delayed by 5/10 ms
 ```
 
-- 主機 `Sunshine/src/stream.cpp` 的 `audioBroadcastThread` 在每場音訊的第一個封包印一行，一場只印一次；沒協商成功不印。`<N>` 是上一組同位包要跟著下一組第幾個資料包之後送出（5 ms 封包 `N=2`、`ms=10`；10 ms 封包 `N=1`、`ms=10`）；規則在 `Sunshine/src/audio_fec_delay.h`，單元測試 `moonlight-qt/tests/audio_fec_delay/`。
-- **為什麼**：聲音 4 個資料包＋2 個同位包一組，舊主機在第 4 包之後立刻送同位包。外地頭盔實測斷音約六成是連掉 2 包以上，掃到組尾時同位包一起掉就補不回來；同位包晚約 10 ms 跟著下一組送，模擬可少六成補不回來的組。
-- **協商**：client 在 `SdpGenerator.c` 只對 Sunshine 主機（`IS_SUNSHINE()`）的 ANNOUNCE SDP 加 `a=x-viple-audio-fec-delay:1`。主機在 `Sunshine/src/rtsp.cpp` 解析（缺值＝0）存進 `stream::config_t::audioFecDelay`；只有這場真的會延後時，才在 ANNOUNCE 的 200 OK 回應標頭回 `X-Viple-Audio-Fec-Delay: 1`。client `RtspConnection.c` 收到值 `1` 才呼叫 `RtpaSetAudioFecDelayNegotiated(true)`。
-- **四種組合**：新 client＋新主機才延後——主機把上一組的兩個同位包（含 `AUDIO_FEC_HEADER`）複製到 session 的固定緩衝，等下一組第 `N` 個資料包送出後再送，client 也把等待上限放寬；新 client＋舊主機（沒有回應標頭）與舊 client＋新主機（client 沒宣告）都維持同位包立刻送、client 原本的等待規則；舊 client＋舊主機不變。舊 client 的 `RtpAudioQueue.c` 沒看過亂序時下一組一到就放棄缺包的那一組，所以主機不能對沒宣告的 client 自行延後。
-- **client 等待**：協商成功時，`RtpAudioQueue.c` 的 `handleMissingPackets()` 即使沒看過亂序（`receivedOosData` 為 false）也等，上限是「這一組的整組時間（`AudioPacketDuration × 4`）＋延後量 10 ms＋原本的 `RTPQ_OOS_WAIT_TIME_MS` 10 ms」；逾時才放棄並補空包（5 ms 封包最久 40 ms、10 ms 封包 60 ms）。協商旗標是 `.c` 內 static，初始化時重設，不放進要和 Sunshine 同步的 `RtpAudioQueue.h`。同位包比下一組的資料包晚到是正常順序，不設 `receivedOosData`、不記成亂序；整組已收齊並釋放的組，晚到的同位包照舊安静丟掉，不記錯誤也不重建。主機端緩衝在 session 裡、固定大小，熱路徑不配置記憶體；場次結束時還沒送的那一組不送也不影響。
+- 每場聲音開始時印一行，兩個數字是第 1、第 2 個同位包各晚幾毫秒（10 ms 封包的場次是 `10/10`）；client 沒宣告支援就不印。規則在 `Sunshine/src/audio_fec_delay.h`，單元測試 `moonlight-qt/tests/audio_fec_delay/`。
+- **為什麼**：聲音 4 個資料包＋2 個同位包一組，原本兩個同位包緊跟在第 4 包後面。外地頭盔的斷音約六成是連掉 2 包以上，掃到組尾時同位包一起掉，那一組就補不回來。現在第 1 個跟在下一組第 1 包後面、第 2 個跟在下一組第 2 包後面。不兩個都晚 10 ms，是因為只掉 1 包時要靠第 1 個同位包補，越晚到、播放端要留的緩衝越深。
+- **協商**：client 在 ANNOUNCE 的 SDP 帶 `x-viple-audio-fec-delay:1`，主機照做時在回應標頭帶 `X-Viple-Audio-Fec-Delay: 1`，client 收到才改等待規則。任何一邊是舊版都維持原樣：舊 client 看到下一組的封包就放棄缺包的那一組，主機不可以自行延後。
+- **client 等多久**：等到該來的同位包都過了（下一組第 3 包已到，或再下一組出現）就放棄；上限是整組時間＋10 ms＋`RTPQ_OOS_WAIT_TIME_MS`（5 ms 封包共 40 ms）。看過亂序的場次（多連線）只看時間上限，同位包可能被後面的封包超前。
+- 效果看 client 的 `[VIPLE-AUDIO-GAP]`：同樣的掉包下，`gaps` 減少、`recovered` 增加。
