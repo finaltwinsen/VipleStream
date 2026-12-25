@@ -477,9 +477,10 @@ namespace config {
     /// 破圖）；補一輪是 30～45 ms 的定格、畫面乾淨。區網（原本規則會補的）完全不變。vr_multilink_repair_rtt = enabled 時
     /// RTT 規則到處都用，這個選項沒有作用。只有認得這個限制的 client（2.0.202 起）才會啟用
     bool multilink_repair_far = true;
-    /// §PERF-1113：vr_multilink_uso（disabled 預設）。enabled＝多連線的影像整批一次系統呼叫送出（Windows USO），
-    /// 不支援或送失敗的連線自動退回逐包。線上封包不變；還沒在實機 A/B 過，所以預設關
-    bool multilink_uso = false;
+    /// §PERF-1113：vr_multilink_uso（enabled 預設）。enabled＝多連線的影像整批一次系統呼叫送出（Windows USO），
+    /// 不支援或送失敗的連線自動退回逐包。線上封包不變。2026-12-25 A/B（平面 4K60、兩條連線）：主機行程的 CPU
+    /// 53～56% → 15～24%，都沒有掉幀；VR 開關也沒有差別 → 預設開
+    bool multilink_uso = true;
     /// §VR-PACE（2026-11-13）：vr_pace_spread_pct（0～95，預設 0）。多連線送影像時，把每一幀的封包平均攤開在
     /// 「串流幀週期 × 這個百分比」內送；0＝一次送完。線路有每秒數次、每次幾毫秒的全斷時（外出經 VPN 實測），攤開後
     /// 每次中斷只損失一小部分、FEC 補得回來；代價是幀尾晚這麼久到齊（72 fps、85% ≈ 11.8 ms）。區網不需要

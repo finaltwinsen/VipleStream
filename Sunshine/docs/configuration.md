@@ -4413,19 +4413,19 @@ not matter). Any other value is reported in the log as an invalid value and the 
             call fails while single packets work falls back to one call per packet for the rest of the session.
             A batch larger than 64 KB is split into several calls. Packets are sent one at a time anyway while fault
             injection is active and while [vr_pace_spread_pct](#vr_pace_spread_pct) spreads the frame.
-            @note{Not tested on a headset yet, which is why it is off by default.}
+            This lowers the CPU time the host spends on a high-bitrate stream.
         </td>
     </tr>
     <tr>
         <td>Default</td>
         <td colspan="2">@code{}
-            disabled
+            enabled
             @endcode</td>
     </tr>
     <tr>
         <td>Example</td>
         <td colspan="2">@code{}
-            vr_multilink_uso = enabled
+            vr_multilink_uso = disabled
             @endcode</td>
     </tr>
 </table>

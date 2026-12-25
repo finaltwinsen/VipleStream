@@ -100,7 +100,7 @@ namespace vr::multilink {
     bool game_mv = false;
     /// §PERF-1113（審查 05 第 1 項）：影像批次改成一次 WSASendMsg＋UDP_SEND_MSG_SIZE（USO）交給系統，不再逐包 send_to。
     /// 預設 false＝行為和之前完全一樣（逐包）；線上的封包位元組不變。只有 Windows 有這條路，其他平台忽略這個旗標。
-    /// 設定項是 vr_multilink_uso（預設 disabled）：還沒在實機上對照過（飽和偵測、dropBlock、頭盔端幀到齊跨度）。
+    /// 設定項是 vr_multilink_uso（主機預設 enabled；這裡的 false 只是沒帶設定時的值，例如單元測試）。
     bool video_uso = false;
     /// §VR-PACE（vr_pace_spread_pct，2026-11-13）：把每一幀的封包平均攤開在「串流幀週期 × 這個百分比」的時間內送，
     /// 不再一次送完。0＝不攤開（預設，行為和之前相同）。外出逐封包量測（經 VPN，線路每秒數次、每次幾毫秒的全斷）：

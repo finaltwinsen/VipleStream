@@ -11880,7 +11880,7 @@ namespace stream {
                               << std::format("{:x}", (unsigned) VIPLE_VR_CLIENT_CAP_MV_DGRAM_RX) << "): sending them this session"sv;
             }
           }
-          opt.video_uso = config::vr.multilink_uso;  // §PERF-1113：預設關
+          opt.video_uso = config::vr.multilink_uso;  // §PERF-1113
           opt.pace_spread_pct = std::max(config::vr.pace_spread_pct, 0);  // §VR-PACE：auto（−1）從「一次送完」開始，之後由 10 秒統計決定
           if (config::vr.pace_spread_pct < 0) {
             BOOST_LOG(info) << "[VIPLE-VR-LINK] pacing: auto (vr_pace_spread_pct) - spreads each frame over about 6.5 ms while a single link keeps "
