@@ -176,3 +176,13 @@ TEST(VrHoldStale, OtherGameRunningPreventsRestart) {
 TEST(VrHoldStale, GracefulShutdownConstantIs15Seconds) {
   EXPECT_EQ(k_graceful_shutdown_ms, 15000);
 }
+
+TEST(VrHoldStale, SteamGoneBeforeSignIn) {  // §STEAM-HUSK
+  vr::hold_stale::login_gone_t g;
+  EXPECT_FALSE(g.update(1000, true));
+  EXPECT_FALSE(g.update(2000, false));
+  EXPECT_FALSE(g.update(2000 + vr::hold_stale::k_login_gone_ms - 1, false));
+  EXPECT_FALSE(g.update(7000, true));  // 自我更新的重新啟動：回來就重新算
+  EXPECT_FALSE(g.update(8000, false));
+  EXPECT_TRUE(g.update(8000 + vr::hold_stale::k_login_gone_ms, false));
+}

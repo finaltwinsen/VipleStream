@@ -86,6 +86,25 @@ namespace vr::hold_stale {
   /// §STEAM-HUSK：我們啟動的 Steam 過了這麼久還沒登入就重開一次（正常 3～5 秒；偶爾會停在開始登入之前不動）
   inline constexpr int64_t k_login_retry_ms = 25000;
 
+  /// §STEAM-HUSK：我們啟動的 Steam 連行程都不見、而且持續這麼久＝啟動途中自己當掉了（自我更新時的重新啟動只空一瞬間）
+  inline constexpr int64_t k_login_gone_ms = 4000;
+
+  /// §STEAM-HUSK：等登入期間每次輪詢餵一次「Steam 還在不在」；連續不在滿 k_login_gone_ms 回 true，不必等滿 k_login_retry_ms
+  struct login_gone_t {
+    int64_t since_ms = -1;  ///< 這一段「不在」從何時開始；-1＝還在
+
+    constexpr bool update(int64_t now_ms, bool steam_running) {
+      if (steam_running) {
+        since_ms = -1;
+        return false;
+      }
+      if (since_ms < 0) {
+        since_ms = now_ms;
+      }
+      return now_ms - since_ms >= k_login_gone_ms;
+    }
+  };
+
   /// §STEAM-HUSK：條件要持續這麼久才算。正常關閉時介面行程先走，steam.exe 隨後一兩秒就結束
   inline constexpr int64_t k_husk_confirm_ms = 4000;
 

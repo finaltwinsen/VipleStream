@@ -191,6 +191,17 @@ TEST(VrWinRuntime, ImageUnder) {
   EXPECT_FALSE(wr::image_under(dir + L"\\a.exe", L""));
 }
 
+TEST(VrWinRuntime, SteamClientIsNotTheGame) {  // §VR-STEAM-NOT-GAME
+  EXPECT_TRUE(wr::steam_client_image(L"C:\\Program Files (x86)\\Steam\\steam.exe"));
+  EXPECT_TRUE(wr::steam_client_image(L"D:/Steam/bin/cef/cef.win7x64/SteamWebHelper.EXE"));
+  EXPECT_TRUE(wr::steam_client_image(L"gameoverlayui64.exe"));
+  EXPECT_FALSE(wr::steam_client_image(L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Eleven Table Tennis VR\\pong_waves_vr.exe"));
+  EXPECT_FALSE(wr::steam_client_image(L"C:\\Steam\\steamapps\\common\\X\\steam.exe\\game.exe"));  // 只看檔名，不看資料夾
+  EXPECT_FALSE(wr::steam_client_image(L"C:\\x\\steamtours.exe"));
+  EXPECT_FALSE(wr::steam_client_image(L"C:\\x\\notsteam.exe"));
+  EXPECT_FALSE(wr::steam_client_image(L""));  // 查不到映像：照舊當成可能是遊戲
+}
+
 TEST(VrWinRuntime, ClassifyWaitFailure) {
   EXPECT_EQ(wr::classify_wait_failure(false, false), wr::wait_fail_e::host_action_required);
   EXPECT_EQ(wr::classify_wait_failure(false, true), wr::wait_fail_e::host_action_required);  // 只在最後一次掃描才出現：算 Steam 還在處理

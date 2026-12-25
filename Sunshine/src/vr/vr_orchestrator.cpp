@@ -5098,16 +5098,25 @@ namespace vr::orchestrator {
               return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "open_url");
             }
             // §STEAM-HUSK：剛啟動的 Steam 偶爾停在開始登入之前（2026-12-26 主機實測啟動 4 次遇到 1 次，等 60 秒也不會好），
-            // 重開一次就正常。只動這裡自己啟動、而且已經過了自我更新階段的；使用者原本開著的不碰
-            if (steam_started_here && !wait_for(std::chrono::milliseconds(::vr::hold_stale::k_login_retry_ms), []() {
-                  return platform::steam_logged_in();
-                }) && !stop_requested() && platform::steam_ui_loaded()) {
+            // 重開一次就正常。只動這裡自己啟動、而且已經過了自我更新階段的；使用者原本開著的不碰。
+            // 也可能在開始登入之前自己當掉、連行程都沒了（同一天遇到 1 次）：不見滿幾秒就直接再開一次
+            bool steam_gone = false;
+            ::vr::hold_stale::login_gone_t gone;
+            if (steam_started_here) {
+              wait_for(std::chrono::milliseconds(::vr::hold_stale::k_login_retry_ms), [&]() {
+                const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+                steam_gone = gone.update(now_ms, platform::steam_running());
+                return steam_gone || platform::steam_logged_in();
+              });
+            }
+            if (steam_started_here && !stop_requested() && !platform::steam_logged_in() && (steam_gone || platform::steam_ui_loaded())) {
               const int killed = platform::kill_steam_processes();
               wait_for(5s, []() {
                 return !platform::steam_running();
               });
               const bool started = !stop_requested() && platform::start_steam_silent();
-              BOOST_LOG(warning) << "[VIPLE-STEAM-HUSK] Steam did not start signing in - restarted it once (ended " << killed << ", started=" << started << ")";
+              BOOST_LOG(warning) << "[VIPLE-STEAM-HUSK] Steam " << (steam_gone ? "closed by itself before signing in" : "did not start signing in")
+                                 << " - restarted it once (ended " << killed << ", started=" << started << ")";
             }
             // Steam 沒登入時同一個 URL 會啟動 Steam；等 60 s 的 ActiveUser
             if (!platform::steam_logged_in() && !wait_for(60s, []() {

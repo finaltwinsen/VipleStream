@@ -25,6 +25,7 @@
 #include "src/platform/linux/vr_linux_ipc.h"
 #include "src/platform/linux/vr_linux_log.h"
 #include "src/platform/windows/vr_win_user.h"
+#include "src/vr/vr_win_runtime_policy.h"
 
 namespace platf::linux_vr {
   namespace ipc = viple_vr_ipc;
@@ -62,6 +63,20 @@ namespace platf::linux_vr {
         default:
           return "?";
       }
+    }
+
+    // 行程映像的完整路徑；開不了或已經結束回空字串
+    std::wstring process_image(DWORD pid) {
+      const HANDLE h = pid != 0 ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr;
+      if (!h) {
+        return {};
+      }
+      std::wstring buf(1024, L'\0');
+      DWORD n = static_cast<DWORD>(buf.size());
+      const bool ok = QueryFullProcessImageNameW(h, 0, buf.data(), &n) != 0;
+      CloseHandle(h);
+      buf.resize(ok ? n : 0);
+      return buf;
     }
 
     std::string narrow(const std::wstring &w) {
@@ -429,7 +444,10 @@ namespace platf::linux_vr {
       c.helper = (hello.flags & ipc::kHelloHelperProcess) != 0;
       // §REVIEW-1215 R019：不修——遊戲行程不一定帶 SteamAppId（經啟動器或子行程起來的會回報 0），把 0 排除會讓真正的遊戲
       // 不算這一場的 runtime，場次被誤判成遊戲已結束；無關的 OpenXR 程式撐住場次只在使用者另外開一個時才發生。
-      c.this_game = session.steam_appid == 0 || hello.steam_appid == 0 || hello.steam_appid == session.steam_appid;
+      // §VR-STEAM-NOT-GAME：例外是 Steam 用戶端自己（SteamVR 的場次剛結束就接著走這條路時，Steam 會來查 VR，比遊戲還早接上）。
+      // 看 pipe 對方的 pid（傳輸層核對過身分），查不到映像就照舊當成可能是遊戲
+      const bool steam_client = hello.steam_appid == 0 && ::vr::win_runtime::steam_client_image(process_image(c.conn.peer_pid));
+      c.this_game = !steam_client && (session.steam_appid == 0 || hello.steam_appid == 0 || hello.steam_appid == session.steam_appid);
       c.dual_layer = hello.role == (uint32_t) ipc::Role::Layer && c.this_game && s.layer_mode != (uint32_t) ipc::LayerMode::Off;
       {
         std::lock_guard lk(mu);
@@ -450,6 +468,7 @@ namespace platf::linux_vr {
                       << s.eye_width << "x" << s.eye_height << " hz=" << s.hz_milli / 1000.0 << " layer=" << mode_name(s.layer_mode)
                       << " layer_capture=" << ((s.flags & ipc::kSessionLayerCapture) ? 1 : 0) << " profile=" << profile.size() << "B"
                       << ((session.steam_appid != 0 && hello.steam_appid != session.steam_appid && hello.role != (uint32_t) ipc::Role::Runtime) ? " (not this session's game)" : "")
+                      << (steam_client ? " (Steam client, not the game)" : "")
                       << " regions=0x" << std::hex << s.region_mask << std::dec;
       return true;
     }

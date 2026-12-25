@@ -620,6 +620,22 @@ namespace vr::win_runtime {
     return sep == L'\\' || sep == L'/';
   }
 
+  /// §VR-STEAM-NOT-GAME：image 是 Steam 用戶端自己的行程（只看檔名、不分大小寫）。場次期間 openvrpaths／ActiveRuntime 是全機的，
+  /// Steam 也會載入我們的 runtime、送出 SteamAppId＝0 的 Hello；當成遊戲的話，遊戲結束後場次會一直不收（頭盔停在備用畫面）
+  inline bool steam_client_image(const std::wstring &image) {
+    const size_t sep = image.find_last_of(L"\\/");
+    std::wstring name = sep == std::wstring::npos ? image : image.substr(sep + 1);
+    for (auto &c : name) {
+      c = static_cast<wchar_t>(std::towlower(c));
+    }
+    for (const wchar_t *s : {L"steam.exe", L"steamwebhelper.exe", L"steamservice.exe", L"steamerrorreporter.exe", L"steamerrorreporter64.exe", L"gameoverlayui.exe", L"gameoverlayui64.exe"}) {
+      if (name == s) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // ── 等 runtime 逾時的原因（對照 Linux 的 vr_linux_game.h；守護切換失敗在 Windows 直接收場，不會走到這裡）──
 
   enum class wait_fail_e {

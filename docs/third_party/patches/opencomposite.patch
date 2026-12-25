@@ -29,6 +29,11 @@ GPL-3.0。用 git apply 套用；開頭這段說明會被 git apply 略過。
         - 同一眼交兩次貼圖：跟 SteamVR 一樣回 VRCompositorError_AlreadySubmitted
         - 鏡像視窗、動態平滑、累計統計、效能測試、擷取輸入焦點、目前的場景程式：回「沒有」、0 或遊戲自己
         - IVRInput 開啟綁定介面：回 VRInputError_NoSteam（這裡沒有綁定介面）
+  0010  Steam 用戶端與其他不是遊戲的程式不再被中止（openvrpaths.vrpath 指到這裡時，Steam 也會載入它）
+        - Steam 自己的背景監看（VRApplication_SteamWatchdog＝6）原本跳出「unsupported apptype 6」並中止：Steam 跟著卡住、當掉，
+          正在啟動的遊戲連不上 Steam。改成回 VRInitError_Init_LowPowerWatchdogNotSupported
+        - Steam 用戶端問有沒有頭盔（VR_IsHmdPresent）回「沒有」，不為它載入 OpenXR runtime
+        - 其他不是場景的程式（overlay、監看、儀表板）回 VRInitError_Init_InvalidApplicationType
 
 建置（Windows x64）：子模組 libs/openxr-sdk＝KhronosGroup/OpenXR-SDK 91a8a8d9、libs/glm＝g-truc/glm bf71a834；
 libs/vulkan 用 Vulkan SDK 的 Include 與 vulkan-1.lib。cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo，target OCOVR，
@@ -159,10 +164,40 @@ index 775c088..c8c33b5 100644
  	// The views for the two main eye layers
  	XrCompositionLayerProjectionView projectionViews[XruEyeCount];
 diff --git a/OCOVR/openvr_api.cpp b/OCOVR/openvr_api.cpp
-index a49444a..8931cba 100644
+index a49444a..f9ffd66 100644
 --- a/OCOVR/openvr_api.cpp
 +++ b/OCOVR/openvr_api.cpp
-@@ -222,6 +222,20 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal(EVRInitError* peError, EVRAppl
+@@ -214,6 +214,29 @@ VR_INTERFACE const char* VR_CALLTYPE VR_GetVRInitErrorAsSymbol(EVRInitError erro
+ 	OOVR_ABORT("Stub");
+ }
+ 
++#ifdef _WIN32
++// The Steam client looks up the runtime in openvrpaths.vrpath too: it asks whether a headset is present and starts a
++// background watchdog (VRApplication_SteamWatchdog). It is not a game and must never be aborted - that takes Steam
++// down with it, and the game that is starting then fails to connect to Steam.
++static bool IsSteamClientProcess()
++{
++	static const bool result = [] {
++		char path[MAX_PATH] = {};
++		const DWORD len = GetModuleFileNameA(nullptr, path, MAX_PATH);
++		if (len == 0 || len >= MAX_PATH)
++			return false;
++		const char* slash = strrchr(path, '\\');
++		const char* name = slash ? slash + 1 : path;
++		for (const char* steam : { "steam.exe", "steamwebhelper.exe", "steamservice.exe", "gameoverlayui.exe", "gameoverlayui64.exe" }) {
++			if (_stricmp(name, steam) == 0)
++				return true;
++		}
++		return false;
++	}();
++	return result;
++}
++#endif
++
+ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal(EVRInitError* peError, EVRApplicationType eApplicationType)
+ {
+ 	return VR_InitInternal2(peError, eApplicationType, NULL);
+@@ -222,6 +245,34 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal(EVRInitError* peError, EVRAppl
  VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal2(EVRInitError* peError, EVRApplicationType eApplicationType, const char* pStartupInfo)
  {
  	OOVR_LOG_ONCEF("Initializing OpenComposite - revision %s", OC_VERSION);
@@ -178,11 +213,38 @@ index a49444a..8931cba 100644
 +			*peError = VRInitError_Init_InvalidApplicationType;
 +		return 0;
 +	}
++
++	// Everything else that is not a scene application (the Steam client, overlays, monitors, dashboards) used to be
++	// aborted with a message box. SteamVR never ends the calling process here either: return an error.
++	const bool handledBelow = eApplicationType == VRApplication_Scene || eApplicationType == VRApplication_Bootstrapper
++	    || eApplicationType == VRApplication_Utility;
++	if (IsSteamClientProcess() || !handledBelow) {
++		OOVR_LOGF("Application type %d is not served here (Steam client: %d), returning an error", (int)eApplicationType, (int)IsSteamClientProcess());
++		if (peError) {
++			*peError = eApplicationType == VRApplication_SteamWatchdog ? VRInitError_Init_LowPowerWatchdogNotSupported
++			    : IsSteamClientProcess()                               ? VRInitError_Init_HmdNotFound
++			                                                           : VRInitError_Init_InvalidApplicationType;
++		}
++		return 0;
++	}
 +#endif
 +
  	BaseClientCore::appType = eApplicationType;
  	if (peError) {
  		*peError = VRInitError_None;
+@@ -281,6 +332,12 @@ VR_INTERFACE uint32_t VR_CALLTYPE VR_InitInternal2(EVRInitError* peError, EVRApp
+ 
+ VR_INTERFACE bool VR_CALLTYPE VR_IsHmdPresent()
+ {
++#ifdef _WIN32
++	// Probing would load the OpenXR runtime into the Steam client, which then looks like the game to the runtime's host.
++	if (IsSteamClientProcess())
++		return false;
++#endif
++
+ 	// If we're already running, then Oculus's implementation fails with XR_ERROR_RUNTIME_FAILURE
+ 	if (running)
+ 		return true;
 diff --git a/OpenOVR/Compositor/dx11compositor.cpp b/OpenOVR/Compositor/dx11compositor.cpp
 index 2ed44d2..4097295 100644
 --- a/OpenOVR/Compositor/dx11compositor.cpp

@@ -3021,6 +3021,7 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
 ```
 [VIPLE-STEAM-HUSK] Steam had signed out and closed its windows but never exited - ended <n> leftover process(es) so that a new one can start
 [VIPLE-STEAM-HUSK] Steam did not start signing in - restarted it once (ended <n>, started=<0|1>)   ← VR：我們啟動的 Steam 25 秒還沒登入
+[VIPLE-STEAM-HUSK] Steam closed by itself before signing in - restarted it once (ended 0, started=<0|1>)   ← VR：我們啟動的 Steam 在登入前自己當掉，行程不見滿 4 秒
 ```
 - 2026-12-24 起的 Steam 關閉時偶爾不會結束（Windows 重新啟動、`-shutdown` 各遇過一次；後者看到主執行緒卡在 `steamclient64.dll` 等一把鎖）：已經登出、關掉介面，`steam.exe` 卻留著。之後再開 Steam 只會把命令交給它就離開：
   桌面串流的 Steam 遊戲不會開，VR 等 60 秒後回「Steam 尚未登入」。
@@ -4069,6 +4070,8 @@ NvEnc: created encoder HEVC <preset> ... refs=<5..7> rfi ...
 [VIPLE-VR-COMPAT] not launching appid=<id>: <name> cannot start in VR on this host: … (on the cannot-start-in-VR list for this platform)   (warning)
 [VIPLE-VR-DUAL] decision single appid=<id> reason=this game is not suited to one GPU per eye (<name>: …)
 ```
+- `refused a non-game process`：2.1.209 起 Windows 版 OpenComposite 不再中止這類程式（patch 0010），改成回錯誤碼，這一行只剩舊紀錄與 Linux 的 xrizer 會出現。
+  `[VIPLE-VR-IPC] <role> pid=… (Steam client, not the game)`（§VR-STEAM-NOT-GAME）：Steam 用戶端自己載入了我們的 runtime，不算遊戲——遊戲結束後場次照常收場。
 - `game main process appeared`：等 runtime 的 90 秒改從遊戲本體出現起算（Linux＝第一個不是 Steam 啟動外殼、也不是 Proton／wine 輔助行程的；
   Windows 照安裝目錄找到的就是本體，不印這一行）。更早那行 `game processes appeared` 掃到的通常只是 `reaper`、`pressure-vessel` 這些外殼。
 - `wait-runtime limit reached`：`after-game`＝本體出現後滿 90 秒（本體一直沒出現時＝送出啟動後 90 秒）；`total`＝送出啟動後滿 180 秒。
