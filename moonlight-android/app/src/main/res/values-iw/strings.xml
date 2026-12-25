@@ -519,6 +519,7 @@
     <string name="conn_resume_failed">חידוש ההפעלה הקיימת נכשל</string>
     <string name="conn_vr_host_connect_failed">ההתחברות למארח נכשלה. הזרמת ה-VR לא הופעלה.</string>
     <string name="conn_resume_other_device">הפעלה זו לא החלה ממכשיר זה ולכן לא ניתן לחדש אותה. סיים את ההזרמה במכשיר המקורי או במחשב ונסה שוב. (קוד שגיאה: %1$d)</string>
+    <string name="takeover_confirmation">%1$s משתמש כעת במחשב מארח זה. האם להשתלט על ההפעלה? ההפעלה שלו תנותק.</string>
     <string name="conn_app_minimized">האפליקציה ממוזערת. שחזר אותה ידנית במחשב או סיים את ההפעלה והתחל להזרים מחדש.</string>
     <string name="conn_quit_previous_failed">סגירת ההפעלה הקודמת נכשלה! עליך לסגור אותה ידנית</string>
     <string name="conn_quit_other_device">הפעלה זו לא החלה ממכשיר זה ולכן לא ניתן לסגור אותה. סיים את ההזרמה במכשיר המקורי או במחשב. (קוד שגיאה: %1$d)</string>

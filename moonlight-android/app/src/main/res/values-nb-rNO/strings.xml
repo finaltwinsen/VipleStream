@@ -518,6 +518,7 @@
     <string name="conn_resume_failed">Kunne ikke gjenoppta eksisterende økt</string>
     <string name="conn_vr_host_connect_failed">Tilkoblingen til verten mislyktes. VR-strømming ble ikke startet.</string>
     <string name="conn_resume_other_device">Denne økten ble ikke startet av denne enheten og kan ikke gjenopptas. Avslutt strømmingen på den opprinnelige enheten eller på PC-en og prøv igjen. (Feilkode: %1$d)</string>
+    <string name="takeover_confirmation">%1$s bruker denne verten nå. Vil du overta økten? Den andre økten blir koblet fra.</string>
     <string name="conn_app_minimized">Appen er minimert. Gjenopprett den manuelt på PC-en, eller avslutt økten og start strømmingen på nytt.</string>
     <string name="conn_quit_previous_failed">Kunne ikke avslutte forrige økt! Du må avslutte den manuelt</string>
     <string name="conn_quit_other_device">Denne økten ble ikke startet av denne enheten og kan ikke avsluttes. Avslutt strømmingen på den opprinnelige enheten eller på PC-en. (Feilkode: %1$d)</string>

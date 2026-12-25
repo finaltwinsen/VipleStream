@@ -35,6 +35,9 @@ public class ConnectionContext {
     public int negotiatedWidth, negotiatedHeight;
     public boolean negotiatedHdr;
 
+    // §TAKEOVER-ASK：使用者確認過要接手別台裝置開的場次，之後的 /launch、/resume 帶 takeover=1
+    public boolean takeover;
+
     public int negotiatedRemoteStreaming;
     public int negotiatedPacketSize;
 

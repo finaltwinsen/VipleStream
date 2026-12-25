@@ -529,6 +529,7 @@
     <string name="conn_resume_failed">既存のセッションを再開できませんでした</string>
     <string name="conn_vr_host_connect_failed">ホストへの接続に失敗しました。VR ストリーミングは開始されませんでした。</string>
     <string name="conn_resume_other_device">このセッションはこのデバイスから開始されていないため、再開できません。元のデバイスまたは PC でストリーミングを終了してから再試行してください。（エラーコード: %1$d）</string>
+    <string name="takeover_confirmation">%1$sが現在このホストを使用しています。セッションを引き継ぎますか？相手のセッションは切断されます。</string>
     <string name="conn_app_minimized">アプリケーションが最小化されています。PC で手動で復元するか、セッションを終了してストリーミングをやり直してください。</string>
     <string name="conn_quit_previous_failed">前のセッションを終了できませんでした。手動で終了してください</string>
     <string name="conn_quit_other_device">このセッションはこのデバイスから開始されていないため、終了できません。元のデバイスまたは PC でストリーミングを終了してください。（エラーコード: %1$d）</string>

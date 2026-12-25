@@ -4989,6 +4989,46 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return out.length() == 0 ? "unknown" : out.toString();
     }
 
+    // §TAKEOVER-ASK：連線執行緒在這裡等答案；畫面不在了（離開、轉到背景）就當成不接手，不可以一直佔著連線
+    @Override
+    public boolean confirmTakeover(final String ownerName) {
+        final CountDownLatch answered = new CountDownLatch(1);
+        final AtomicBoolean confirmed = new AtomicBoolean();
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (isFinishing() || isDestroyed()) {
+                    answered.countDown();
+                    return;
+                }
+                revealPhoneForFailureDialog();
+                new AlertDialog.Builder(Game.this)
+                        .setMessage(getString(R.string.takeover_confirmation, ownerName))
+                        .setPositiveButton(R.string.yes, (dialog, which) -> confirmed.set(true))
+                        .setNegativeButton(R.string.no, null)
+                        .setOnDismissListener(dialog -> {
+                            if (!confirmed.get()) {
+                                displayedFailureDialog = true;  // 自己選擇不接手，不用再跳一次失敗
+                                finish();
+                            }
+                            answered.countDown();
+                        })
+                        .show();
+            }
+        });
+        try {
+            while (!answered.await(500, TimeUnit.MILLISECONDS)) {
+                if (isFinishing() || isDestroyed()) {
+                    return false;
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+        return confirmed.get();
+    }
+
     // §LOGFIX-1215 LD-010：見 NvConnectionListener.launchRejected。這裡只記下來，對話框在 stageFailed 畫。
     @Override
     public void launchRejected(int httpCode, String hostReason) {

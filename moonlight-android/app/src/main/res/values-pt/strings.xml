@@ -521,6 +521,7 @@
     <string name="conn_resume_failed">Falha ao retomar a sessão existente</string>
     <string name="conn_vr_host_connect_failed">A ligação ao anfitrião falhou. A transmissão VR não foi iniciada.</string>
     <string name="conn_resume_other_device">Esta sessão não foi iniciada por este dispositivo, pelo que não pode ser retomada. Termine a transmissão no dispositivo original ou no PC e tente novamente. (Código de erro: %1$d)</string>
+    <string name="takeover_confirmation">%1$s está a utilizar este host neste momento. Pretende assumir a sessão? A sessão dessa pessoa será desligada.</string>
     <string name="conn_app_minimized">A aplicação está minimizada. Restaure-a manualmente no PC ou termine a sessão e reinicie a transmissão.</string>
     <string name="conn_quit_previous_failed">Falha ao terminar a sessão anterior! Tem de a terminar manualmente</string>
     <string name="conn_quit_other_device">Esta sessão não foi iniciada por este dispositivo, pelo que não pode ser terminada. Termine a transmissão no dispositivo original ou no PC. (Código de erro: %1$d)</string>

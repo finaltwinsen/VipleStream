@@ -172,6 +172,30 @@ public final class LaunchFailure {
     }
 
     /**
+     * §TAKEOVER-ASK：host 拒絕的原因是「場次是別台裝置開的」時，回那台裝置的名稱；不是這個原因回 null。
+     * 三句都是 Sunshine nvhttp.cpp 的固定寫法（/resume、/cancel 是 403，/launch 是 503）。
+     */
+    public static String otherOwner(int httpCode, String hostMessage) {
+        String s = cleanReason(hostMessage);
+        String name = null;
+        if (httpCode == 403) {
+            for (String marker : new String[] {"Cannot resume session owned by ", "Cannot cancel session owned by "}) {
+                if (s.startsWith(marker)) {
+                    name = s.substring(marker.length());
+                }
+            }
+        }
+        else if (httpCode == 503) {
+            String marker = "Server in use by ";
+            int end = s.lastIndexOf(". Confirm takeover");
+            if (s.startsWith(marker) && end >= marker.length()) {
+                name = s.substring(marker.length(), end);
+            }
+        }
+        return name == null || name.isEmpty() ? null : name;
+    }
+
+    /**
      * 產生單行 log 用字串；原因先清理、限制在 log 上限並遮掉裝置名稱與 uuid。
      */
     public static String logLine(int httpCode, String hostMessage) {

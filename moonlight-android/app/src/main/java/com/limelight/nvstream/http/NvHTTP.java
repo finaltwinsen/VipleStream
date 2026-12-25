@@ -1383,6 +1383,7 @@ public class NvHTTP {
             "&remoteControllersBitmap=" + context.streamConfig.getAttachedGamepadMask() +
             "&gcmap=" + context.streamConfig.getAttachedGamepadMask() +
             "&gcpersist="+(context.streamConfig.getPersistGamepadsAfterDisconnect() ? 1 : 0) +
+            (context.takeover ? "&takeover=1" : "") +
             MoonBridge.getLaunchUrlQueryParameters() +
             vrQuery +
             vipleStreamQuery(context) +  // §STREAM-ID：字元集不含保留字，不必再編碼

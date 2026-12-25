@@ -530,6 +530,7 @@
     <string name="conn_resume_failed">Kan bestaande sessie niet hervatten</string>
     <string name="conn_vr_host_connect_failed">Verbinding met de host mislukt. VR-streaming is niet gestart.</string>
     <string name="conn_resume_other_device">Deze sessie is niet door dit apparaat gestart en kan niet worden hervat. Beëindig de stream op het oorspronkelijke apparaat of op de pc en probeer het opnieuw. (Foutcode: %1$d)</string>
+    <string name="takeover_confirmation">%1$s gebruikt deze host momenteel. Wilt u de sessie overnemen? De andere sessie wordt verbroken.</string>
     <string name="conn_app_minimized">De app is geminimaliseerd. Herstel deze handmatig op de pc of beëindig de sessie en start de stream opnieuw.</string>
     <string name="conn_quit_previous_failed">Kan vorige sessie niet afsluiten! Je moet deze handmatig afsluiten</string>
     <string name="conn_quit_other_device">Deze sessie is niet door dit apparaat gestart en kan niet worden afgesloten. Beëindig de stream op het oorspronkelijke apparaat of op de pc. (Foutcode: %1$d)</string>

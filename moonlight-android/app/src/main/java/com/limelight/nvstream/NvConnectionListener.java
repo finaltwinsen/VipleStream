@@ -13,6 +13,12 @@ public interface NvConnectionListener {
     default void launchRejected(int httpCode, String hostReason) {
     }
 
+    // §TAKEOVER-ASK：主機上的場次是別台裝置（ownerName）開的，要不要接手。在連線執行緒呼叫，等使用者回答才返回。
+    // 不接手時由實作的那一方自己離開畫面；不問的實作回 false，照舊顯示主機給的拒絕原因。
+    default boolean confirmTakeover(String ownerName) {
+        return false;
+    }
+
     // 這一場不補幀，主機會送完整的 fullFps（主機不支援、太舊或拒絕）。在 stageComplete 之前、解碼器 setup 之前呼叫。
     default void interpolationDropped(FrucSession.Reason reason, int fullFps) {
     }

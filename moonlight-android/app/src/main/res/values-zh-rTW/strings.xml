@@ -594,6 +594,7 @@
     <string name="conn_resume_failed">無法繼續現有的工作階段</string>
     <string name="conn_vr_host_connect_failed">連線至主機失敗，未啟動 VR 串流。</string>
     <string name="conn_resume_other_device">這個工作階段不是由這台裝置啟動的，因此無法繼續。請在原本的裝置或主機電腦上結束串流後再試一次。（錯誤代碼：%1$d）</string>
+    <string name="takeover_confirmation">%1$s 正在使用這台主機。要接管這個工作階段嗎？對方的工作階段會中斷。</string>
     <string name="conn_app_minimized">應用程式已最小化。請在主機電腦上手動還原，或結束工作階段後重新開始串流。</string>
     <string name="conn_quit_previous_failed">無法結束先前的連線！你必須手動結束它</string>
     <string name="conn_quit_other_device">這個工作階段不是由這台裝置啟動的，因此無法結束。請在原本的裝置或主機電腦上結束串流。（錯誤代碼：%1$d）</string>

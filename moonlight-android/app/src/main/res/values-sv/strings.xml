@@ -530,6 +530,7 @@
     <string name="conn_resume_failed">Det gick inte att återuppta befintlig session</string>
     <string name="conn_vr_host_connect_failed">Anslutningen till värden misslyckades. VR-strömningen startades inte.</string>
     <string name="conn_resume_other_device">Den här sessionen startades inte av den här enheten och kan inte återupptas. Avsluta strömningen på den ursprungliga enheten eller på datorn och försök igen. (Felkod: %1$d)</string>
+    <string name="takeover_confirmation">%1$s använder den här värden just nu. Vill du ta över sessionen? Den andra sessionen kopplas från.</string>
     <string name="conn_app_minimized">Appen är minimerad. Återställ den manuellt på datorn eller avsluta sessionen och starta om strömningen.</string>
     <string name="conn_quit_previous_failed">Det gick inte att avsluta föregående session! Du måste avsluta den manuellt</string>
     <string name="conn_quit_other_device">Den här sessionen startades inte av den här enheten och kan inte avslutas. Avsluta strömningen på den ursprungliga enheten eller på datorn. (Felkod: %1$d)</string>

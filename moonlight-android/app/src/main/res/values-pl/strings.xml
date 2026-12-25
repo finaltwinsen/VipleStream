@@ -528,6 +528,7 @@
     <string name="conn_resume_failed">Nie udało się wznowić istniejącej sesji</string>
     <string name="conn_vr_host_connect_failed">Połączenie z hostem nie powiodło się. Strumieniowanie VR nie zostało uruchomione.</string>
     <string name="conn_resume_other_device">Ta sesja nie została uruchomiona przez to urządzenie i nie można jej wznowić. Zakończ strumieniowanie na oryginalnym urządzeniu lub na komputerze i spróbuj ponownie. (Kod błędu: %1$d)</string>
+    <string name="takeover_confirmation">%1$s używa obecnie tego hosta. Czy chcesz przejąć sesję? Jego sesja zostanie rozłączona.</string>
     <string name="conn_app_minimized">Aplikacja jest zminimalizowana. Przywróć ją ręcznie na komputerze lub zakończ sesję i uruchom strumieniowanie ponownie.</string>
     <string name="conn_quit_previous_failed">Nie udało się zakończyć poprzedniej sesji! Musisz zamknąć ją ręcznie</string>
     <string name="conn_quit_other_device">Ta sesja nie została uruchomiona przez to urządzenie i nie można jej zakończyć. Zakończ strumieniowanie na oryginalnym urządzeniu lub na komputerze. (Kod błędu: %1$d)</string>

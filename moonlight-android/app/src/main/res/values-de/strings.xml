@@ -533,6 +533,7 @@
     <string name="conn_resume_failed">Bestehende Sitzung konnte nicht fortgesetzt werden</string>
     <string name="conn_vr_host_connect_failed">Verbindung zum Host fehlgeschlagen. VR-Streaming wurde nicht gestartet.</string>
     <string name="conn_resume_other_device">Diese Sitzung wurde nicht von diesem Gerät gestartet und kann daher nicht fortgesetzt werden. Beende das Streaming auf dem ursprünglichen Gerät oder auf dem PC und versuche es erneut. (Fehlercode: %1$d)</string>
+    <string name="takeover_confirmation">%1$s verwendet diesen Host gerade. Möchten Sie die Sitzung übernehmen? Die andere Sitzung wird getrennt.</string>
     <string name="conn_app_minimized">Die Anwendung ist minimiert. Stelle sie manuell auf dem PC wieder her oder beende die Sitzung und starte das Streaming neu.</string>
     <string name="conn_quit_previous_failed">Vorherige Sitzung konnte nicht beendet werden! Du musst sie manuell beenden</string>
     <string name="conn_quit_other_device">Diese Sitzung wurde nicht von diesem Gerät gestartet und kann daher nicht beendet werden. Beende das Streaming auf dem ursprünglichen Gerät oder auf dem PC. (Fehlercode: %1$d)</string>

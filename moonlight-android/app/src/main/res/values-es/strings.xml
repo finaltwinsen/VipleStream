@@ -535,6 +535,7 @@
     <string name="conn_resume_failed">No se pudo reanudar la sesión existente</string>
     <string name="conn_vr_host_connect_failed">Error al conectar con el host. No se inició la transmisión VR.</string>
     <string name="conn_resume_other_device">Esta sesión no fue iniciada por este dispositivo, por lo que no se puede reanudar. Finaliza la transmisión en el dispositivo original o en el PC e inténtalo de nuevo. (Código de error: %1$d)</string>
+    <string name="takeover_confirmation">%1$s está usando este host en este momento. ¿Desea tomar el control de la sesión? Su sesión se desconectará.</string>
     <string name="conn_app_minimized">La aplicación está minimizada. Restáurala manualmente en el PC o sal de la sesión y vuelve a iniciar la transmisión.</string>
     <string name="conn_quit_previous_failed">¡No se pudo salir de la sesión anterior! Debes cerrarla manualmente</string>
     <string name="conn_quit_other_device">Esta sesión no fue iniciada por este dispositivo, por lo que no se puede cerrar. Finaliza la transmisión en el dispositivo original o en el PC. (Código de error: %1$d)</string>

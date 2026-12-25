@@ -519,6 +519,7 @@
     <string name="conn_resume_failed">A meglévő munkamenet folytatása nem sikerült</string>
     <string name="conn_vr_host_connect_failed">A gazdagéphez való csatlakozás nem sikerült. A VR-streamelés nem indult el.</string>
     <string name="conn_resume_other_device">Ezt a munkamenetet nem ez az eszköz indította, ezért nem folytatható. Fejezd be a streamelést az eredeti eszközön vagy a PC-n, majd próbáld újra. (Hibakód: %1$d)</string>
+    <string name="takeover_confirmation">A(z) %1$s jelenleg használja ezt a gazdagépet. Át szeretnéd venni a munkamenetet? Az ő munkamenete megszakad.</string>
     <string name="conn_app_minimized">Az alkalmazás kis méretre van állítva. Állítsd vissza kézzel a PC-n, vagy lépj ki a munkamenetből és indítsd újra a streamelést.</string>
     <string name="conn_quit_previous_failed">Az előző munkamenet bezárása nem sikerült! Kézzel kell bezárnod</string>
     <string name="conn_quit_other_device">Ezt a munkamenetet nem ez az eszköz indította, ezért nem zárható be. Fejezd be a streamelést az eredeti eszközön vagy a PC-n. (Hibakód: %1$d)</string>

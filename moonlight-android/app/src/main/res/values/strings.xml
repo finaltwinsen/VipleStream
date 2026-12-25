@@ -623,6 +623,7 @@
     <string name="conn_resume_failed">Failed to resume existing session</string>
     <string name="conn_vr_host_connect_failed">Connection to the host failed. VR streaming was not started.</string>
     <string name="conn_resume_other_device">This session wasn\'t started by this device, so it cannot be resumed. End streaming on the original device or the PC itself and try again. (Error code: %1$d)</string>
+    <string name="takeover_confirmation">%1$s is currently using this host. Do you want to take over the session? Their session will be disconnected.</string>
     <string name="conn_app_minimized">The application is minimized. Resume it on the PC manually or quit the session and start streaming again.</string>
     <string name="conn_quit_previous_failed">Failed to quit previous session! You must quit it manually</string>
     <string name="conn_quit_other_device">This session wasn\'t started by this device, so it cannot be quit. End streaming on the original device or the PC itself. (Error code: %1$d)</string>

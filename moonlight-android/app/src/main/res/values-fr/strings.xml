@@ -542,6 +542,7 @@
     <string name="conn_resume_failed">Échec de la reprise de la session existante</string>
     <string name="conn_vr_host_connect_failed">La connexion à l\'hôte a échoué. Le streaming VR n\'a pas démarré.</string>
     <string name="conn_resume_other_device">Cette session n\'a pas été démarrée par cet appareil et ne peut pas être reprise. Terminez le streaming sur l\'appareil d\'origine ou sur le PC, puis réessayez. (Code d\'erreur : %1$d)</string>
+    <string name="takeover_confirmation">%1$s utilise actuellement cet hôte. Voulez-vous prendre le contrôle de la session ? Sa session sera déconnectée.</string>
     <string name="conn_app_minimized">L\'application est réduite. Restaurez-la manuellement sur le PC ou quittez la session et relancez le streaming.</string>
     <string name="conn_quit_previous_failed">Échec de la fermeture de la session précédente ! Vous devez la quitter manuellement</string>
     <string name="conn_quit_other_device">Cette session n\'a pas été démarrée par cet appareil et ne peut pas être quittée. Terminez le streaming sur l\'appareil d\'origine ou sur le PC. (Code d\'erreur : %1$d)</string>

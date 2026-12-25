@@ -716,6 +716,9 @@ public class NvConnection {
                         }
                     }
 
+                } else if (context.takeover) {
+                    // 別台裝置的場次 /cancel 不掉；帶 takeover=1 的 /launch 會由主機先收掉它
+                    return launchNotRunningApp(h, context);
                 } else {
                     return quitAndLaunch(h, context);
                 }
@@ -740,6 +743,25 @@ public class NvConnection {
         }
         else {
             return launchNotRunningApp(h, context);
+        }
+    }
+
+    // §TAKEOVER-ASK：場次是別台裝置開的（例如剛用瀏覽器看過、沒有結束），問過使用者就接手；以前只能回原本那台去關。
+    private boolean startAppOrTakeOver() throws XmlPullParserException, IOException {
+        try {
+            return startApp();
+        } catch (HostHttpResponseException e) {
+            String owner = LaunchFailure.otherOwner(e.getErrorCode(), e.getErrorMessage());
+            if (owner == null || context.takeover || stopRequested) {
+                throw e;
+            }
+            boolean confirmed = context.connListener.confirmTakeover(owner);
+            LimeLog.info("[VIPLE-TAKEOVER] session belongs to another device, confirmed=" + confirmed);
+            if (!confirmed || stopRequested) {
+                throw e;
+            }
+            context.takeover = true;
+            return startApp();
         }
     }
 
@@ -1185,7 +1207,7 @@ public class NvConnection {
                 hostPunch.start();
 
                 try {
-                    if (!startApp()) {
+                    if (!startAppOrTakeOver()) {
                         context.connListener.stageFailed(appName, 0, 0);
                         return;
                     }

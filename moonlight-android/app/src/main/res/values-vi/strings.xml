@@ -521,6 +521,7 @@
     <string name="conn_resume_failed">Không thể tiếp tục phiên hiện tại</string>
     <string name="conn_vr_host_connect_failed">Kết nối đến máy chủ thất bại. Stream VR chưa được bắt đầu.</string>
     <string name="conn_resume_other_device">Phiên này không được bắt đầu từ thiết bị này nên không thể tiếp tục. Hãy kết thúc stream trên thiết bị gốc hoặc trên PC rồi thử lại. (Mã lỗi: %1$d)</string>
+    <string name="takeover_confirmation">%1$s đang sử dụng máy chủ này. Bạn có muốn tiếp quản phiên không? Phiên của họ sẽ bị ngắt kết nối.</string>
     <string name="conn_app_minimized">Ứng dụng đang bị thu nhỏ. Hãy khôi phục thủ công trên PC hoặc thoát phiên và bắt đầu stream lại.</string>
     <string name="conn_quit_previous_failed">Không thể thoát phiên trước đó! Bạn phải tự thoát thủ công</string>
     <string name="conn_quit_other_device">Phiên này không được bắt đầu từ thiết bị này nên không thể thoát. Hãy kết thúc stream trên thiết bị gốc hoặc trên PC. (Mã lỗi: %1$d)</string>

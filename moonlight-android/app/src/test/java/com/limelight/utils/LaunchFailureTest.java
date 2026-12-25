@@ -223,6 +223,24 @@ public class LaunchFailureTest {
         return sb.toString();
     }
 
+    @Test
+    public void otherOwnerIsReadFromTheHostRefusal() {
+        Assert.assertEquals("Browser", LaunchFailure.otherOwner(403, "Cannot resume session owned by Browser"));
+        Assert.assertEquals("Pixel 9", LaunchFailure.otherOwner(403, "Cannot cancel session owned by Pixel 9"));
+        Assert.assertEquals("A. Confirm B", LaunchFailure.otherOwner(503,
+                "Server in use by A. Confirm B. Confirm takeover and retry."));
+    }
+
+    @Test
+    public void otherRefusalsDoNotOfferTakeover() {
+        Assert.assertNull(LaunchFailure.otherOwner(503, "No running app to resume"));
+        Assert.assertNull(LaunchFailure.otherOwner(503, "VR_BUSY: another headset"));
+        Assert.assertNull(LaunchFailure.otherOwner(403, "Permission denied"));
+        Assert.assertNull(LaunchFailure.otherOwner(403, "Cannot resume session owned by "));
+        Assert.assertNull(LaunchFailure.otherOwner(403, null));
+        Assert.assertNull(LaunchFailure.otherOwner(200, "Cannot resume session owned by Browser"));
+    }
+
     private static void assertNoLoneSurrogate(String s) {
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);

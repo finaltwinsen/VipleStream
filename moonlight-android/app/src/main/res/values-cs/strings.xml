@@ -521,6 +521,7 @@
     <string name="conn_resume_failed">Nepodařilo se obnovit existující relaci</string>
     <string name="conn_vr_host_connect_failed">Připojení k hostiteli selhalo. Streamování VR nebylo spuštěno.</string>
     <string name="conn_resume_other_device">Tuto relaci nespustilo toto zařízení, proto ji nelze obnovit. Ukončete stream na původním zařízení nebo na PC a zkuste to znovu. (Kód chyby: %1$d)</string>
+    <string name="takeover_confirmation">%1$s právě používá tohoto hostitele. Chcete převzít relaci? Jeho relace bude odpojena.</string>
     <string name="conn_app_minimized">Aplikace je minimalizována. Obnovte ji ručně na PC nebo ukončete relaci a spusťte stream znovu.</string>
     <string name="conn_quit_previous_failed">Nepodařilo se ukončit předchozí relaci! Musíte ji ukončit ručně</string>
     <string name="conn_quit_other_device">Tuto relaci nespustilo toto zařízení, proto ji nelze ukončit. Ukončete stream na původním zařízení nebo na PC. (Kód chyby: %1$d)</string>

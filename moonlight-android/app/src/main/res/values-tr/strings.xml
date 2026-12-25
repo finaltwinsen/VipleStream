@@ -519,6 +519,7 @@
     <string name="conn_resume_failed">Mevcut oturum sürdürülemedi</string>
     <string name="conn_vr_host_connect_failed">Ana bilgisayara bağlantı başarısız oldu. VR akışı başlatılmadı.</string>
     <string name="conn_resume_other_device">Bu oturum bu cihaz tarafından başlatılmadığı için sürdürülemiyor. Akışı orijinal cihazda veya bilgisayarda sonlandırıp tekrar deneyin. (Hata kodu: %1$d)</string>
+    <string name="takeover_confirmation">%1$s şu anda bu ana bilgisayarı kullanıyor. Oturumu devralmak istiyor musunuz? Onun oturumunun bağlantısı kesilecek.</string>
     <string name="conn_app_minimized">Uygulama simge durumuna küçültülmüş. Bilgisayarda manuel olarak geri yükleyin veya oturumu sonlandırıp akışı yeniden başlatın.</string>
     <string name="conn_quit_previous_failed">Önceki oturum sonlandırılamadı! Manuel olarak sonlandırmalısınız</string>
     <string name="conn_quit_other_device">Bu oturum bu cihaz tarafından başlatılmadığı için sonlandırılamıyor. Akışı orijinal cihazda veya bilgisayarda sonlandırın. (Hata kodu: %1$d)</string>

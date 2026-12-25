@@ -573,6 +573,7 @@
     <string name="conn_resume_failed">恢复现有会话失败</string>
     <string name="conn_vr_host_connect_failed">连接主机失败，未启动 VR 串流。</string>
     <string name="conn_resume_other_device">此会话不是由本设备启动的，因此无法恢复。请在原设备或电脑上结束串流后再试。（错误代码：%1$d）</string>
+    <string name="takeover_confirmation">%1$s 当前正在使用此主机。要接管该会话吗？对方的会话将被断开。</string>
     <string name="conn_app_minimized">应用已最小化。请在电脑上手动恢复，或退出会话后重新开始串流。</string>
     <string name="conn_quit_previous_failed">退出上一个会话失败！您必须手动退出</string>
     <string name="conn_quit_other_device">此会话不是由本设备启动的，因此无法退出。请在原设备或电脑上结束串流。（错误代码：%1$d）</string>
