@@ -561,6 +561,8 @@
     "new_pre_release": "Yeni Bir Yayın Öncesi Sürüm Mevcut!",
     "new_stable": "Yeni bir Kararlı Sürüm Mevcut!",
     "startup_errors": "<b>Dikkat!</b> VipleStream-Server başlatma sırasında bu hataları tespit etti. Yayınlamadan önce bunları düzeltmenizi <b>ŞİDDETLE TAVSİYE</b> EDERİZ.",
+    "tailscale_attended_desc": "Bundan sonra ev ağınızın dışındaki cihazlar bu bilgisayara erişemez. Bağlı kalması için sistem tepsisindeki Tailscale simgesine tıklayın ve Preferences > Run unattended seçeneğini açın.",
+    "tailscale_attended_title": "Bu bilgisayar kilitlendiğinde veya oturum kapatıldığında Tailscale bağlantısı kesilir",
     "version_dirty": "VipleStream-Server'ı daha iyi bir yazılım haline getirmeye yardımcı olduğunuz için teşekkür ederiz!",
     "version_latest": "VipleStream-Server'ın en son sürümünü çalıştırıyorsunuz",
     "vigembus_not_installed_desc": "Sanal gamepad desteği ViGEmBus sürücüsü olmadan çalışmayacaktır. Yüklemek için aşağıdaki düğmeye tıklayın.",

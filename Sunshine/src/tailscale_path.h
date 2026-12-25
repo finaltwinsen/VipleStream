@@ -53,4 +53,8 @@ namespace tailscale_path {
   /// 有場次在監看這個對象、不是 Tailscale 位址就什麼都不做。立刻返回，可以從任何執行緒呼叫。
   void keep_direct(const std::string &client_ip);
 
+  /// §TS-UNATTENDED：Windows 的 Tailscale 正在用、但沒開 Run unattended（鎖定、登出、常駐程式被關掉就斷線，外面的裝置
+  /// 連不回來）。會執行一次 tailscale 指令，最多等 10 秒，不要在串流執行緒呼叫。沒裝、讀不到、不是 Windows 都回 false
+  bool stops_when_locked();
+
 }  // namespace tailscale_path

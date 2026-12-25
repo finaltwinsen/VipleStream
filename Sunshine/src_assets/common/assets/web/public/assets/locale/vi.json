@@ -561,6 +561,8 @@
     "new_pre_release": "Phiên bản thử nghiệm mới đã có sẵn!",
     "new_stable": "Phiên bản ổn định mới đã có sẵn!",
     "startup_errors": "<b>Lưu ý!</b> VipleStream-Server đã phát hiện các lỗi sau đây trong quá trình khởi động. Chúng tôi <b>KHUYẾN NGHỊ MẠNH MẼ bạn</b> khắc phục các lỗi này trước khi bắt đầu phát trực tuyến.",
+    "tailscale_attended_desc": "Sau đó, các thiết bị ngoài mạng gia đình không thể truy cập máy tính này nữa. Để giữ kết nối, hãy nhấp vào biểu tượng Tailscale trong khay hệ thống và bật Preferences > Run unattended.",
+    "tailscale_attended_title": "Tailscale ngắt kết nối khi máy tính này bị khóa hoặc đăng xuất",
     "version_dirty": "Cảm ơn bạn đã giúp VipleStream-Server trở thành phần mềm tốt hơn!",
     "version_latest": "Bạn đang sử dụng phiên bản mới nhất của VipleStream-Server.",
     "vigembus_not_installed_desc": "Hỗ trợ gamepad ảo sẽ không hoạt động nếu không có trình điều khiển ViGEmBus. Nhấp vào nút bên dưới để cài đặt nó.",

@@ -1480,4 +1480,18 @@ namespace tailscale_path {
   std::uint64_t direct_upgrade_count() {
     return g_direct_upgrades.load(std::memory_order_relaxed);
   }
+  bool stops_when_locked() {
+#ifdef _WIN32
+    const auto eng = instance().punch;  // 代號固定是 0，只有關機會中斷
+    const auto cli = find_cli();
+    if (!eng || cli.empty()) {
+      return false;
+    }
+    const auto r = run_cmd(*eng, 0, cli, {"debug", "prefs"});
+    return r.launched && r.exit_code == 0 && tailscale_cli::stops_when_locked(r.stdout_text);
+#else
+    return false;  // tailscaled 是系統服務，跟登入狀態無關
+#endif
+  }
+
 }  // namespace tailscale_path

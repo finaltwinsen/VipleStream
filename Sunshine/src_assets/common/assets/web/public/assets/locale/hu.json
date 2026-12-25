@@ -561,6 +561,8 @@
     "new_pre_release": "Elérhető egy új előzetes verzió!",
     "new_stable": "Elérhető egy új stabil verzió!",
     "startup_errors": "<b>Figyelem!</b> A VipleStream-Server ezeket a hibákat észlelte az indítás során. <b>KIFEJEZETTEN AJÁNLJUK</b> ezek kijavítását a streamelés előtt.",
+    "tailscale_attended_desc": "Ezután az otthoni hálózaton kívüli eszközök nem érik el ezt a számítógépet. A kapcsolat megtartásához kattintson a Tailscale ikonra a tálcán, és kapcsolja be a Preferences > Run unattended beállítást.",
+    "tailscale_attended_title": "A Tailscale megszakad, ha a számítógépet zárolják vagy kijelentkeznek",
     "version_dirty": "Köszönjük, hogy segítesz a VipleStream-Server jobb szoftverré tételében!",
     "version_latest": "A VipleStream-Server legújabb verzióját futtatod",
     "vigembus_not_installed_desc": "A virtuális gamepad támogatás nem működik a ViGEmBus illesztőprogram nélkül. Kattintson az alábbi gombra a telepítéshez.",

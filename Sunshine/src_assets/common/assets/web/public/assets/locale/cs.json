@@ -561,6 +561,8 @@
     "new_pre_release": "K dispozici je nová verze před vydáním!",
     "new_stable": "K dispozici je nová stabilní verze!",
     "startup_errors": "<b>Pozor!</b> VipleStream-Server zjistil tyto chyby při spuštění. <b>DŮRAZNĚ DOPORUČUJEME</b> je před streamováním opravit.",
+    "tailscale_attended_desc": "Zařízení mimo domácí síť se pak k tomuto počítači nepřipojí. Chcete-li zůstat připojeni, klikněte na ikonu Tailscale v oznamovací oblasti a zapněte Preferences > Run unattended.",
+    "tailscale_attended_title": "Tailscale se odpojí, když je tento počítač uzamčen nebo odhlášen",
     "version_dirty": "Děkujeme, že pomáháte vylepšovat software VipleStream-Server!",
     "version_latest": "Používáte nejnovější verzi VipleStream-Server",
     "vigembus_not_installed_desc": "Podpora virtuálního gamepadu nebude fungovat bez ovladače ViGEmBus. Pro jeho instalaci klikněte na tlačítko níže.",

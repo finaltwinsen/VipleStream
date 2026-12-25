@@ -37,3 +37,13 @@ TEST(TailscaleCli, RejectsAnythingThatIsNotAFullPath) {
     EXPECT_TRUE(tailscale_cli::beside_service(in).empty());
   }
 }
+
+TEST(TailscaleCli, WarnsOnlyWhenRunningAttended) {
+  using tailscale_cli::stops_when_locked;
+  EXPECT_TRUE(stops_when_locked("{\n\t\"WantRunning\": true,\n\t\"Hostname\": \"\"\n}"));
+  EXPECT_TRUE(stops_when_locked("{\"WantRunning\":true,\"ForceDaemon\":false}"));
+  EXPECT_FALSE(stops_when_locked("{\n\t\"WantRunning\": true,\n\t\"ForceDaemon\": true\n}"));
+  EXPECT_FALSE(stops_when_locked("{\n\t\"WantRunning\": false\n}"));
+  EXPECT_FALSE(stops_when_locked(""));
+  EXPECT_FALSE(stops_when_locked("{\"WantRunning\""));
+}

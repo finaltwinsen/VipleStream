@@ -65,6 +65,7 @@
 #include "rtsp.h"
 #include "src/utf_utils.h"
 #include "state_file.h"
+#include "tailscale_path.h"  // §TS-UNATTENDED
 #include "utility.h"
 #include "uuid.h"
 #include "vr/vr_link_bind.h"  // §ML-LINUX：設定頁的網卡清單
@@ -2771,6 +2772,26 @@ namespace confighttp {
   }
 
   /**
+   * @brief §TS-UNATTENDED：首頁提醒用：Tailscale 在主機鎖定或登出時會不會斷線。唯讀。
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/tailscale/status| GET| null}
+   */
+  void getTailscaleStatus(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    output_tree["stops_when_locked"] = tailscale_path::stops_when_locked();
+    send_response(response, output_tree);
+  }
+
+  /**
    * @brief Install ViGEmBus driver with elevated permissions.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -3136,6 +3157,7 @@ namespace confighttp {
     server.resource["^/api/vr-dualgpu/clear$"]["POST"] = clearVrDualGpuFailures;  // §VR-DUALGPU B5
     server.resource["^/api/vr-compat$"]["GET"] = getVrDualGpu;  // §VR-COMPAT：同一份（compat 欄位）
     server.resource["^/api/vr-compat/clear$"]["POST"] = clearVrDualGpuFailures;  // §VR-COMPAT：清相容性紀錄
+    server.resource["^/api/tailscale/status$"]["GET"] = getTailscaleStatus;  // §TS-UNATTENDED
     server.resource["^/api/vigembus/status$"]["GET"] = getViGEmBusStatus;
     server.resource["^/api/vigembus/install$"]["POST"] = installViGEmBus;
 

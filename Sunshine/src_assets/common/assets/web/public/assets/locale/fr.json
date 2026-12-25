@@ -561,6 +561,8 @@
     "new_pre_release": "Une nouvelle préversion est disponible !",
     "new_stable": "Une nouvelle version stable est disponible !",
     "startup_errors": "<b>Attention !</b> VipleStream-Server a détecté ces erreurs lors du démarrage. Nous <b>recommandons vivement de</b> les corriger avant de commencer à streamer.",
+    "tailscale_attended_desc": "Les appareils hors de votre réseau domestique ne peuvent alors plus joindre ce PC. Pour rester connecté, cliquez sur l'icône Tailscale dans la zone de notification et activez Preferences > Run unattended.",
+    "tailscale_attended_title": "Tailscale se déconnecte lorsque ce PC est verrouillé ou que la session est fermée",
     "version_dirty": "Merci de contribuer à faire de VipleStream-Server un meilleur logiciel !",
     "version_latest": "Vous utilisez la dernière version de VipleStream-Server",
     "vigembus_not_installed_desc": "Le support de la manette virtuelle ne fonctionnera pas sans le pilote ViGEmbus. Cliquez sur le bouton ci-dessous pour l'installer.",

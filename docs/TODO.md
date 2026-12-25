@@ -40,7 +40,7 @@
 ### Android（實機）
 
 - **Android 8 真機串流一次** — 影像、聲音、觸控、手把。
-- **行動網路** — 只能走中繼的主機開得起來；Tailscale 掉到中繼時 `host punch` 每 3 秒一次、直連後停。
+- **行動網路** — 只能走中繼的主機開得起來。
 - **手把** — 藍牙與 USB 手把閒置 1 分鐘後第一下就有反應。
 - **檔案傳輸、全新配對。**
 
@@ -68,7 +68,7 @@
 
 ### 要你動手一次
 
-- **網路** — 兩層路由器都把 UDP 48019（瀏覽器直連）與 41641（Tailscale）轉給主機，或最外層改橋接；頭盔終端機執行 `sudo tailscale set --operator=$USER`。
+- **網路** — 兩層路由器都把 UDP 48019（瀏覽器直連）與 41641（Tailscale）轉給主機，或最外層改橋接；頭盔終端機執行 `sudo tailscale set --operator=$USER`；Windows 主機的 Tailscale 開啟 Preferences > Run unattended（12-25 晚重新啟動失敗、停在鎖定畫面後斷線兩小時）。
 - **帳號** — CachyOS 的 Steam 按 Real VR Fishing 與 All-In-One Sports VR 的授權；HITMAN 的隱私權政策；登入主機網頁看一次 VR 分頁並存設定。
 - **送出** — 向 Microsoft 送 Windows client 的誤判檔案（材料已備好）；log 收件端重新部署 `tools/logdrop/Code.gs`；GitHub 建 `bug` 與 `from-app` 標籤。
 - **主機托盤** — 傳小檔與 3 GB 檔給 client、中途斷網要續傳；串流開始與結束的瞬間點圖示不可卡死。 傳 3 GB 時順便看 client log 的 `[VIPLE-XFER-IMPACT]`：延遲增加不到 5 ms 就不用做傳檔限速。

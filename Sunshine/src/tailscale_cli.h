@@ -60,4 +60,22 @@ namespace tailscale_cli {
     }
     return std::wstring {image.substr(0, slash + 1)} + L"tailscale.exe";
   }
+
+  /**
+   * @brief §TS-UNATTENDED：`tailscale debug prefs` 的輸出是不是「使用中，但鎖定或登出 Windows 就會斷線」。
+   *
+   * 沒開 Run unattended 時 Tailscale 不輸出 ForceDaemon 這個欄位。目前沒在連線（WantRunning 不是 true）的不提醒：
+   * 可能是使用者自己關的。
+   */
+  inline bool stops_when_locked(std::string_view prefs) {
+    const auto is_true = [prefs](std::string_view key) {
+      auto pos = prefs.find(key);
+      if (pos == std::string_view::npos) {
+        return false;
+      }
+      pos = prefs.find_first_not_of(" \t:", pos + key.size());
+      return pos != std::string_view::npos && prefs.substr(pos).starts_with("true");
+    };
+    return is_true("\"WantRunning\"") && !is_true("\"ForceDaemon\"");
+  }
 }  // namespace tailscale_cli

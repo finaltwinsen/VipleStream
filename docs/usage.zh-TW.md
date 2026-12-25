@@ -86,7 +86,7 @@ Windows 或 Linux 主機有兩張 NVIDIA 顯示卡時，可以讓每隻眼睛各
 
 ## 從外面連回家
 
-- **Tailscale（建議）：** 主機和用戶端都裝 Tailscale。主機會公告自己的 Tailscale 位址，用戶端記下來當備用，在家和出門用同一組配對。連線退到 Tailscale 中繼（DERP）時，串流不中斷，有直連路徑時會自動換回直連；2.1.27 起，你在看主機清單或看影片時主機也會試。
+- **Tailscale（建議）：** 主機和用戶端都裝 Tailscale。主機會公告自己的 Tailscale 位址，用戶端記下來當備用，在家和出門用同一組配對。Windows 主機請在 Tailscale 系統匣選單開啟 **Preferences > Run unattended**，不然電腦鎖定或登出後 Tailscale 就會斷線。連線退到 Tailscale 中繼（DERP）時，串流不中斷，有直連路徑時會自動換回直連；2.1.27 起，你在看主機清單或看影片時主機也會試。
 - **中繼伺服器（不用 VPN）：** 在一台有公網位址、常開的機器跑 `tools/viplestream-relay/relay_server.py`（TLS 可交給 Cloudflare Tunnel 或 nginx）。把它的位址填到主機（`relay_url`，網頁設定 Network 頁的「Signaling Relay URL」）和用戶端的設定（電腦版：「NAT 穿透（訊令中繼）」；Android：「中繼伺服器 URL」）。位址請用 `wss://`：2.1.27 起，用戶端只在中繼在同一台電腦，或填的是家用網路、Tailscale 的 IP 位址時才接受 `ws://`。之後用戶端經中繼找到主機，RTSP 握手走一條 WebSocket，影音與輸入再用 UDP 打洞直連。自己架中繼：
   - 2.1.27 起，中繼一定要有預先共享的金鑰（`--psk`）和 TLS 才會啟動。TLS 可以直接給憑證（`--tls 憑證 私鑰`），或讓中繼只聽本機（`--host 127.0.0.1`），由同一台機器上的 TLS 代理（Cloudflare Tunnel、nginx）接外面的連線。主機（`relay_psk`）和用戶端（「中繼 PSK」）都填同一把金鑰。指令範例在 `tools/viplestream-relay/README.md`。
   - `--allow-open` 讓中繼不帶金鑰啟動；`--allow-plaintext` 讓中繼在本機以外的位址接受未加密的 `ws://`（只給 TLS 代理在另一台機器的情況）。`--allow-open` 只能拿來測試：沒有金鑰時，知道主機 UUID 的人都能連上它，主機也不會經這種中繼啟動 App。

@@ -60,6 +60,17 @@
       </div>
     </div>
 
+    <!-- §TS-UNATTENDED -->
+    <div class="alert alert-warning my-4" v-if="tailscaleStopsWhenLocked">
+      <div class="d-flex align-items-center">
+        <alert-triangle :size="32" class="icon-lg me-3"></alert-triangle>
+        <div>
+          <p class="mb-1"><strong>{{ $t('index.tailscale_attended_title') }}</strong></p>
+          <p class="mb-0">{{ $t('index.tailscale_attended_desc') }}</p>
+        </div>
+      </div>
+    </div>
+
     <!-- Version -->
     <div class="card my-4">
       <div class="card-body" v-if="version">
@@ -134,31 +145,31 @@
          ownership check on /cancel — admin-authenticated via the Web UI. -->
     <div class="card my-4">
       <div class="card-body">
-        <h2>Current Session</h2>
+        <h2>{{ $t('index.session_title') }}</h2>
         <div v-if="currentSession && currentSession.active">
           <div class="row">
             <div class="col-md-6">
-              <p class="mb-1"><strong>Owner:</strong> {{ currentSession.owner_name || '(unnamed device)' }}</p>
-              <p class="mb-1"><strong>App:</strong> {{ currentSession.app_name }}</p>
+              <p class="mb-1"><strong>{{ $t('index.session_owner') }}</strong> {{ currentSession.owner_name || $t('index.session_unnamed') }}</p>
+              <p class="mb-1"><strong>{{ $t('index.session_app') }}</strong> {{ currentSession.app_name }}</p>
             </div>
             <div class="col-md-6">
-              <p class="mb-1"><strong>Source:</strong> {{ currentSession.app_source === 'steam' ? 'Steam' : 'Manual' }}</p>
-              <p class="mb-1"><strong>Started:</strong> {{ formatStartedAt(currentSession.started_at_s) }} ({{ formatDuration(currentSession.started_at_s) }})</p>
+              <p class="mb-1"><strong>{{ $t('index.session_source') }}</strong> {{ currentSession.app_source === 'steam' ? 'Steam' : $t('index.session_source_manual') }}</p>
+              <p class="mb-1"><strong>{{ $t('index.session_started') }}</strong> {{ formatStartedAt(currentSession.started_at_s) }} ({{ formatDuration(currentSession.started_at_s) }})</p>
             </div>
           </div>
           <div class="alert alert-success my-3" v-if="forceCancelStatus === true">
-            Session disconnected.
+            {{ $t('index.session_disconnected') }}
           </div>
           <div class="alert alert-danger my-3" v-if="forceCancelStatus === false">
-            Failed to disconnect — see logs.
+            {{ $t('index.session_disconnect_failed') }}
           </div>
           <button class="btn btn-danger" :disabled="forceCancelPressed" @click="forceCancel">
             <alert-triangle :size="18" class="icon"></alert-triangle>
-            Force Disconnect
+            {{ $t('index.session_force_disconnect') }}
           </button>
         </div>
         <div v-else>
-          <p class="text-muted mb-0"><em>No active streaming session.</em></p>
+          <p class="text-muted mb-0"><em>{{ $t('index.session_none') }}</em></p>
         </div>
       </div>
     </div>
@@ -223,6 +234,7 @@
         platform: "",
         controllerEnabled: false,
         vigembus: null,
+        tailscaleStopsWhenLocked: false,
         // VipleStream §M.1 — Current Session dashboard state
         currentSession: null,
         currentSessionInterval: null,
@@ -250,6 +262,13 @@
         // VipleStream: update checks disabled — do not connect to original project
         this.githubVersion = null;
         this.preReleaseVersion = null;
+
+        // §TS-UNATTENDED：不等它（要執行一次 tailscale 指令），查到再顯示
+        if (this.platform === 'windows') {
+          fetch("./api/tailscale/status").then((r) => r.json())
+            .then((r) => { this.tailscaleStopsWhenLocked = r.stops_when_locked === true; })
+            .catch((e) => console.error("Failed to fetch Tailscale status:", e));
+        }
 
         // Fetch ViGEmBus status only on Windows when controller is enabled
         if (this.platform === 'windows' && this.controllerEnabled) {

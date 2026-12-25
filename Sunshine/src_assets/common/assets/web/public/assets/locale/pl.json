@@ -561,6 +561,8 @@
     "new_pre_release": "Dostępna jest nowa wersja przedpremierowa!",
     "new_stable": "Nowa stabilna wersja jest już dostępna!",
     "startup_errors": "<b>Uwaga!</b> VipleStream-Server wykrył te błędy podczas uruchamiania. <b>ZDECYDOWANIE ZALECAMY</b> ich naprawienie przed rozpoczęciem streamowania.",
+    "tailscale_attended_desc": "Urządzenia spoza sieci domowej nie mogą wtedy połączyć się z tym komputerem. Aby utrzymać połączenie, kliknij ikonę Tailscale w zasobniku systemowym i włącz Preferences > Run unattended.",
+    "tailscale_attended_title": "Tailscale rozłącza się po zablokowaniu komputera lub wylogowaniu",
     "version_dirty": "Dziękujemy za pomoc w ulepszaniu oprogramowania VipleStream-Server!",
     "version_latest": "Korzystasz z najnowszej wersji VipleStream-Server",
     "vigembus_not_installed_desc": "Obsługa wirtualnego gamepad nie będzie działać bez sterownika ViGEmBus. Kliknij poniższy przycisk, aby go zainstalować.",
