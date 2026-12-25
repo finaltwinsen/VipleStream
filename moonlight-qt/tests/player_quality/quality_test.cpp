@@ -328,6 +328,55 @@ void testUpBackoff()
     CHECK(near(c.upHoldSec(), kUpHoldMaxSec, 1e-9));
 }
 
+// §MEDIA-UP-PROOF：交接點的實測速度；被擋下來時等待加倍，之後夠快還是升得回去
+void testUpProof()
+{
+    CHECK(upTooSlow(24.9, 9.1, 28e6, false, 41.0));    // 2026-12-25 頭盔上那一次
+    CHECK(!upTooSlow(41.0, 9.1, 46e6, false, 41.0));
+    CHECK(!upTooSlow(24.9, 9.1, 28e6, true, 41.0));    // 已經存滿
+    CHECK(!upTooSlow(5.0, 1.5, 1e6, false, 41.0));     // 還沒量夠
+    CHECK(upTooSlow(5.0, 1.5, 3e6, false, 41.0));      // 時間不夠但量夠多
+    CHECK(!upTooSlow(-1.0, 9.0, 28e6, false, 41.0));
+    CHECK(!upTooSlow(24.9, 9.1, 28e6, false, 0.0));
+
+    Controller c;
+    c.reset(Mode::Auto, true);
+    c.switched(0.0, 6000);
+    Sample s;
+    s.originalMbps = 41.0;
+    s.remainSec = 5000.0;
+    s.bufferSec = 118.0;
+    s.rxMbps = 89.0;
+    s.freshMbps = 13.8;
+    s.freshSec = 87.0;
+    double t = 0.0, last = 0.0, expect = kUpHoldSec;
+    for (int round = 0; round < 6; round++) {
+        Decision d;
+        while (d.action == Action::Stay && t < last + 2000.0) {
+            t += 0.25;
+            s.nowSec = t;
+            d = c.step(s);
+        }
+        CHECK(d.action == Action::Up);
+        CHECK(near(t - last, expect + 0.25, 0.26));
+        c.upRejected();
+        CHECK(c.activeKbps() == 6000);
+        last = t;
+        expect = std::min(expect * 2.0, kUpHoldMaxSec);
+        CHECK(near(c.upHoldSec(), expect, 1e-9));
+    }
+    // 被擋下來之後緩衝真的在掉：照樣能再降
+    Decision d;
+    s.rxMbps = 3.0;
+    for (int i = 0; i < 60 && d.action == Action::Stay; i++) {
+        t += 0.25;
+        s.nowSec = t;
+        s.bufferSec = 9.5 - i * 0.1;
+        d = c.step(s);
+    }
+    CHECK(d.action == Action::Down);
+}
+
 // 再降一級：已經在轉檔，還是不到 10 秒而且在掉
 void testStepDown()
 {
@@ -574,6 +623,7 @@ int main()
     testNearEnd();
     testJitter();
     testUpBackoff();
+    testUpProof();
     testStepDown();
     testSwitchFailed();
     testPaused();

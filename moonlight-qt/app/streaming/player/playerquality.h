@@ -189,6 +189,20 @@ struct Sample {
     double remainSec = 0.0;        // 到片尾還有幾秒（0＝不知道）
 };
 
+// §MEDIA-UP-PROOF：升回原檔到了交接點，新的一條在背景實際載入的速度夠不夠。緩衝滿了之後播放器只偶爾讀一小口，
+// 讀到的是系統早就收好的資料，規則 4 看到的 rxMbps 會高得離譜（實測 89，線路其實約 25）；這裡量的才是真的。
+// 門檻跟規則 1 一樣：不夠的話換過去也會馬上又降，還丟掉手上一大段緩衝。沒量夠久、或新的已經存滿就不擋
+inline bool upTooSlow(double freshMbps, double freshSec, double freshBytes, bool queueFull, double needMbps)
+{
+    if (queueFull || !(needMbps > 0.0) || !(freshMbps >= 0.0)) {
+        return false;
+    }
+    if (freshSec < kFreshMinSec && freshBytes < kFreshMinBytes) {
+        return false;
+    }
+    return freshMbps < needMbps * kFreshSpeedRatio;
+}
+
 enum class Action { Stay, Down, Up };
 
 enum class Reason {
@@ -257,6 +271,13 @@ public:
     {
         m_ActiveKbps = kbps;
         restart(nowSec);
+    }
+    // §MEDIA-UP-PROOF：升回原檔到交接點時發現線路其實不夠，沒換過去。同升回失敗：下次要等更久；降畫質不受影響
+    void upRejected()
+    {
+        m_UpHoldSec = std::min(m_UpHoldSec * 2.0, kUpHoldMaxSec);
+        m_UpOkSince = -1.0;
+        m_History.clear();
     }
     // 轉檔開不起來（主機忙、逾時）：一段時間內不再試，每次加倍
     void switchFailed(double nowSec)

@@ -1882,6 +1882,7 @@ void PlayerSession::startSwitch(const SourceChoice& to, double atSec)
     m_Next = to;
     m_SwitchAtSec = atSec;
     m_SwitchForBreak = false;
+    m_SwitchIsUp = false;
     m_SwitchStartNs = steadyNowNs();
     // 舊的讀到交接點之後一點就停，線路讓給新的（它在交接點之前的都已經讀好了）
     m_Media->setReadUntil(atSec + 1.0);
@@ -2110,6 +2111,18 @@ bool PlayerSession::pumpQuality()
             const bool oldAtPoint = m_Media->position() >= m_SwitchAtSec - 0.03 || m_Media->finished() ||
                                     (!m_Media->fatalError().empty() && !m_Media->connectionLost()) ||  // 只是斷線的話，存好的播完再接
                                     (oq.storedSec < 0.1 && oq.queueFull);
+            // §MEDIA-UP-PROOF：升回原檔，但新的載入得比影片需要的慢 → 不換，手上存的照播（舊的還播得下去才這麼做）
+            const double need = sq.needMbps > 0.0 ? sq.needMbps : m_OrigNeedMbps;
+            if (oldAtPoint && m_SwitchIsUp && !m_Media->finished() && m_Media->fatalError().empty() && oq.storedSec > playerquality::kLowBufferSec &&
+                playerquality::upTooSlow(sq.freshMbps, sq.freshSec, sq.freshBytes, sq.queueFull, need)) {
+                m_Quality.upRejected();
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "[VIPLE-MEDIA-QUALITY] up rejected at %.1f s: the original loaded at %.1f Mbps over %.1f s, needs %.1f; keeping %s with %.1f s "
+                            "stored, next try after %.0f s",
+                            m_Media->position(), sq.freshMbps, sq.freshSec, need, sourceName(m_Active.kbps), oq.storedSec, m_Quality.upHoldSec());
+                cancelSwitch("the connection is still too slow");
+                return false;
+            }
             if (ready && oldAtPoint) {
                 finishStandby(true);
                 return true;
@@ -2193,6 +2206,7 @@ bool PlayerSession::pumpQuality()
                 dd.action == playerquality::Action::Down ? "down" : "up", q.aheadSec, q.rxMbps, q.freshMbps, q.freshSec, dd.needMbps,
                 m_OrigNeedMbps, sourceName(to.kbps), to.height, at, playerquality::reasonName(dd.reason));
     startSwitch(to, at);
+    m_SwitchIsUp = dd.action == playerquality::Action::Up;
     return false;
 }
 

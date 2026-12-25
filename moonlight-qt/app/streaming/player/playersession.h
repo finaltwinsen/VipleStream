@@ -257,6 +257,7 @@ private:
     int m_StandbyAvErr = 0;
     SourceChoice m_Next;
     double m_SwitchAtSec = 0.0;          // 交接點（影片時間）
+    bool m_SwitchIsUp = false;           // §MEDIA-UP-PROOF：這一次換是自動升回原檔，交接前要先看新的載入得夠不夠快
     bool m_SwitchForBreak = false;       // §MEDIA-BREAK-SEAMLESS：這一次換是因為轉檔串流斷了，不是畫質的決定
     bool m_BreakSeen = false;            // 目前這條已經斷了（只記一次 log）
     uint64_t m_BreakTryNs = 0;           // 上一次在背景重接的時間（0＝還沒試）
