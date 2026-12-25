@@ -19,6 +19,17 @@ export APPIMAGE_EXTRACT_AND_RUN=1
 
 BUILD_CONFIG="release"
 
+# --openxr（dev-only）：把 VR 介面與影片播放器也編進來，頭盔不在手邊時用 `play … --no-xr --test-script …` 驗影片播放。
+# 輸出放在自己的資料夾（build/installer-release-openxr），不碰正式產物；正式的 AppImage 不帶這個選項。
+VARIANT=""
+EXTRA_CONFIG=""
+for arg in "$@"; do
+	case "$arg" in
+		--openxr) VARIANT="-openxr"; EXTRA_CONFIG="CONFIG+=openxr" ;;
+		*) echo "unknown option: $arg" 1>&2; exit 2 ;;
+	esac
+done
+
 fail()
 {
 	echo "$1" 1>&2
@@ -61,9 +72,9 @@ size_report()
 
 BUILD_ROOT=$PWD/build
 SOURCE_ROOT=$PWD
-BUILD_FOLDER=$BUILD_ROOT/build-$BUILD_CONFIG
-DEPLOY_FOLDER=$BUILD_ROOT/deploy-$BUILD_CONFIG
-INSTALLER_FOLDER=$BUILD_ROOT/installer-$BUILD_CONFIG
+BUILD_FOLDER=$BUILD_ROOT/build-$BUILD_CONFIG$VARIANT
+DEPLOY_FOLDER=$BUILD_ROOT/deploy-$BUILD_CONFIG$VARIANT
+INSTALLER_FOLDER=$BUILD_ROOT/installer-$BUILD_CONFIG$VARIANT
 
 if [ -n "${CI_VERSION:-}" ]; then
   VERSION=$CI_VERSION
@@ -92,7 +103,7 @@ mkdir -p $INSTALLER_FOLDER
 
 echo Configuring the project
 pushd $BUILD_FOLDER
-qmake6 $SOURCE_ROOT/moonlight-qt.pro CONFIG+=disable-wayland CONFIG+=disable-libdrm PREFIX=$DEPLOY_FOLDER/usr DEFINES+=APP_IMAGE DEFINES+=VIPLE_MPQUIC || fail "Qmake failed!"
+qmake6 $SOURCE_ROOT/moonlight-qt.pro CONFIG+=disable-wayland CONFIG+=disable-libdrm PREFIX=$DEPLOY_FOLDER/usr DEFINES+=APP_IMAGE DEFINES+=VIPLE_MPQUIC $EXTRA_CONFIG || fail "Qmake failed!"
 popd
 
 echo Compiling Moonlight in $BUILD_CONFIG configuration
@@ -118,7 +129,7 @@ popd
 echo Stripping debug info from the main binary
 APP_BIN="$DEPLOY_FOLDER/usr/bin/viplestream"
 [ -f "$APP_BIN" ] || fail "make install did not produce $APP_BIN"
-DEBUG_DIR="$BUILD_ROOT/debug"
+DEBUG_DIR="$BUILD_ROOT/debug$VARIANT"
 mkdir -p "$DEBUG_DIR" || fail "Unable to create $DEBUG_DIR"
 DEBUG_FILE="$DEBUG_DIR/VipleStream-Client-${VERSION}-linux-x64.unstripped"
 BIN_SIZE_BEFORE=$(stat -c %s "$APP_BIN")
@@ -212,6 +223,6 @@ else
 fi
 popd
 
-size_report "$INSTALLER_FOLDER/VipleStream-Client-${VERSION}-linux-x64.AppImage"
+[ -n "$VARIANT" ] || size_report "$INSTALLER_FOLDER/VipleStream-Client-${VERSION}-linux-x64.AppImage"
 
 echo "Build successful:$INSTALLER_FOLDER/VipleStream-Client-${VERSION}-linux-x64.AppImage"

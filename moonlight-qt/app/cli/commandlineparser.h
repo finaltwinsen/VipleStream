@@ -149,6 +149,7 @@ public:
     bool hwDecode = true;
     int durationSec = 0;
     bool noXr = false;
+    bool savedPc = false;  // （開發用）來源是清單裡已配對電腦分享的影片
     QString testScript;
     QString dumpPanelPath;
     QString dumpFramePath;

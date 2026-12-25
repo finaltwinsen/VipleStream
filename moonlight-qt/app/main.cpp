@@ -116,6 +116,7 @@ extern "C" {
 #include "backend/hostactionflow.h"
 #include "backend/vrnetbenchrunner.h"  // §VR-NETBENCH
 #include "backend/medialibrary.h"  // §VR-PLAYER
+#include "backend/hostwake.h"
 #include "backend/videothumbs.h"  // §VR-PLAYER-THUMB
 #include "backend/xrshell.h"  // §VR-SHELL
 #include "backend/logdrop.h"  // §LOGDROP
@@ -2778,6 +2779,18 @@ int main(int argc, char *argv[])
             PlayCommandLineParser playParser;
             playParser.parse(app.arguments());
 #ifdef HAVE_VR_PLAYER
+            if (playParser.savedPc) {
+                // （開發用）平常是在媒體庫瀏覽過那台電腦才會登記端點，之後播放器才肯對它出示配對憑證。這裡只替清單裡對得上、
+                // 而且只對到一台的已配對電腦補上同一個登記；憑證用配對時存下的那張，播放時照樣驗
+                const QUrl shared(playParser.source);
+                const QList<QSslCertificate> certs = HostWake::certificatesFor(shared);
+                if (certs.size() == 1) {
+                    MediaLibrary::rememberCertEndpoint(shared, certs.first());
+                }
+                else {
+                    fprintf(stderr, "saved-pc: %d saved PCs match this URL\n", static_cast<int>(certs.size()));
+                }
+            }
             player::PlayerSession::Config pc;
             pc.source = playParser.source;
             pc.audioSource = playParser.audioSource;

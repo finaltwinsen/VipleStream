@@ -1844,6 +1844,7 @@ void PlayCommandLineParser::parse(const QStringList &args)
     parser.addValueOption("http-headers", "extra HTTP headers (\"Key: value\\r\\n...\")");
     parser.addValueOption("duration", "(dev) stop after N seconds");
     parser.addFlagOption("no-xr", "(dev) run the whole pipeline without XR on a simulated 120 Hz display");
+    parser.addFlagOption("saved-pc", "(dev) the URL is a video shared by a paired PC in the saved list: use that pairing, as if it was opened from the library");
     parser.addValueOption("test-script", "(dev) scripted controls: \"<sec>:<cmd>[=<value>],...\"");
     parser.addValueOption("dump-panel", "(dev) save the first control-bar image as PNG");
     parser.addValueOption("xr-dump-frame", "(dev) save the 300th video frame as PNG");
@@ -1896,6 +1897,7 @@ void PlayCommandLineParser::parse(const QStringList &args)
         durationSec = getBoundedIntOption(parser, "duration", 0, 864000);
     }
     noXr = parser.isSet("no-xr");
+    savedPc = parser.isSet("saved-pc");
     testScript = parser.value("test-script");
     if (parser.isSet("dump-panel")) {
         const QString path = parser.value("dump-panel");
