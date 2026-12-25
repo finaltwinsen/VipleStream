@@ -396,6 +396,31 @@ private:
 // 只在暫停過這麼久之後的第一次斷線算數；重開或換過來源就重新計算（reset）。
 constexpr double kIdlePauseSec = 60.0;
 
+// §MEDIA-BREAK-SEAMLESS（2026-12-25）：轉檔串流斷了，已經存好的那一段還能播。原本一發現就整份丟掉重開，暫停 5 分鐘後續播時
+// 手上有 100 秒也會停約 1.2 秒；現在先播存好的，剩 kBreakSwitchSec 秒時在背景開新的，播到存好的尾端再接過去。
+constexpr double kBreakSwitchSec = 15.0;  // 太早接＝丟掉已經傳過來的；太晚接＝線路慢時來不及準備
+constexpr double kBreakMinSec = 4.0;      // 剩不到這麼多就來不及在背景準備，直接重開
+constexpr double kBreakRetrySec = 5.0;    // 背景開失敗，隔這麼久再試（主機沒回應時不要一直連）
+
+enum class BreakStep
+{
+    PlayBuffer,  // 先播存好的，還不用動
+    Switch,      // 在背景開新的，播到存好的尾端再接
+    Reopen,      // 沒有東西可播，或不是連線的問題（解碼器停了）：關掉重開
+};
+
+inline BreakStep onBreak(bool connectionLost, bool paused, double aheadSec, double sinceTrySec)
+{
+    if (!connectionLost || aheadSec < kBreakMinSec) {
+        return BreakStep::Reopen;
+    }
+    // 暫停中不接：交接點永遠播不到，新的那條放著又會被主機收掉
+    if (paused || aheadSec > kBreakSwitchSec || (sinceTrySec >= 0.0 && sinceTrySec < kBreakRetrySec)) {
+        return BreakStep::PlayBuffer;
+    }
+    return BreakStep::Switch;
+}
+
 class IdlePause
 {
 public:

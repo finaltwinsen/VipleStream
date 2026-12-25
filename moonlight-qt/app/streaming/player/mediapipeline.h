@@ -282,6 +282,7 @@ public:
         double freshMbps = -1.0;     // 從開檔／跳轉到現在的平均下載速度
         double freshSec = 0.0;
         double freshBytes = 0.0;
+        double storedSec = 0.0;  // 已經讀進來、還沒播的秒數。讀取結束之後 aheadSec 沒有意義（0），斷線時要看這個
     };
 
     MediaPipeline();

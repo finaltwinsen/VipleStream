@@ -257,6 +257,9 @@ private:
     int m_StandbyAvErr = 0;
     SourceChoice m_Next;
     double m_SwitchAtSec = 0.0;          // 交接點（影片時間）
+    bool m_SwitchForBreak = false;       // §MEDIA-BREAK-SEAMLESS：這一次換是因為轉檔串流斷了，不是畫質的決定
+    bool m_BreakSeen = false;            // 目前這條已經斷了（只記一次 log）
+    uint64_t m_BreakTryNs = 0;           // 上一次在背景重接的時間（0＝還沒試）
     uint64_t m_SwitchStartNs = 0;
     double m_SeekReopenTo = -1.0;        // 轉檔中跳轉：串流不能跳，從新位置重開一條（呈現迴圈做）
     QString m_QualityFatal;              // 換來源失敗、原檔也開不回來（呈現迴圈結束這一場）

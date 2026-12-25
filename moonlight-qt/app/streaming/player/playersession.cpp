@@ -1881,6 +1881,7 @@ void PlayerSession::startSwitch(const SourceChoice& to, double atSec)
     m_Standby = m_Media == &m_MediaSlots[0] ? &m_MediaSlots[1] : &m_MediaSlots[0];
     m_Next = to;
     m_SwitchAtSec = atSec;
+    m_SwitchForBreak = false;
     m_SwitchStartNs = steadyNowNs();
     // 舊的讀到交接點之後一點就停，線路讓給新的（它在交接點之前的都已經讀好了）
     m_Media->setReadUntil(atSec + 1.0);
@@ -1950,13 +1951,28 @@ void PlayerSession::finishStandby(bool ok)
     m_StandbyState.store(0, std::memory_order_release);
     m_Media->setVolume(vol);
     m_Media->setPaused(paused);
+    const bool changed = m_Next.kbps != m_Active.kbps;
     m_Active = m_Next;
-    m_Quality.switched(nowSec, m_Active.kbps);
+    if (m_SwitchForBreak) {
+        // 同 reopenAt：不是畫質的決定，不算升回原檔。真的壞掉（不是長時間暫停）才退避一陣子
+        m_Quality.forced(nowSec, m_Active.kbps);
+        if (!m_IdlePause.longPaused()) {
+            m_Quality.switchFailed(nowSec);
+        }
+    }
+    else {
+        m_Quality.switched(nowSec, m_Active.kbps);
+    }
+    m_SwitchForBreak = false;
+    m_BreakSeen = false;
+    m_BreakTryNs = 0;
     m_IdlePause.reset(nowSec);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] switched to %s%s at %.2f s (handover point %.2f s, ready in %llu ms): %s",
                 sourceName(m_Active.kbps), m_Active.kbps > 0 ? (" " + m_Active.codec + " h=" + std::to_string(m_Active.height)).c_str() : "",
                 pos, m_SwitchAtSec, static_cast<unsigned long long>((nowNs - m_SwitchStartNs) / 1000000ull), m_Media->describe().c_str());
-    showQualityToast(m_Active);
+    if (changed) {
+        showQualityToast(m_Active);
+    }
 }
 
 bool PlayerSession::reopenAt(const SourceChoice& c, double atSec, QString* error)
@@ -2004,6 +2020,9 @@ bool PlayerSession::reopenAt(const SourceChoice& c, double atSec, QString* error
     const double nowSec = static_cast<double>(steadyNowNs() - m_StartNs) / 1e9;
     m_Quality.forced(nowSec, got.kbps);
     m_IdlePause.reset(nowSec);
+    m_SwitchForBreak = false;
+    m_BreakSeen = false;
+    m_BreakTryNs = 0;
     const bool changed = got.kbps != m_Active.kbps;
     m_Active = got;
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] reopened %s at %.1f s in %llu ms: %s", sourceName(got.kbps), atSec,
@@ -2032,12 +2051,36 @@ bool PlayerSession::pumpQuality()
     }
     // 2. 正在播的轉檔串流斷了、或還沒到片尾就結束了（主機把它關掉）：從目前位置換回原檔，之後退避；
     //    長時間暫停後才斷的（§MEDIA-PAUSE-REOPEN）用原來的畫質接回，不算轉檔失敗
+    //    連線斷了但存好的還能播時不馬上重開，先播完再接（§MEDIA-BREAK-SEAMLESS）
     if (m_Active.kbps > 0 && m_Standby == nullptr) {
         const double pos = m_Media->position();
         const bool broken = !m_Media->fatalError().empty();
         const bool early = m_Media->finished() && m_DurationSec > 0.0 && pos < m_DurationSec - 2.0;
         if (broken || early) {
             const bool idle = m_IdlePause.longPaused();
+            // §MEDIA-BREAK-SEAMLESS：存好的還能播就先播，快播完才在背景接一條新的
+            const double ahead = m_Media->qualityInputs().storedSec;
+            const double sinceTry = m_BreakTryNs == 0 ? -1.0 : static_cast<double>(nowNs - m_BreakTryNs) / 1e9;
+            const playerquality::BreakStep step = broken ? playerquality::onBreak(m_Media->connectionLost(), m_Media->paused(), ahead, sinceTry)
+                                                         : playerquality::BreakStep::Reopen;
+            if (step != playerquality::BreakStep::Reopen) {
+                if (!m_BreakSeen) {
+                    m_BreakSeen = true;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "[VIPLE-MEDIA-QUALITY] the transcoded stream broke at %.1f s (%s%s): playing the %.1f s already here first", pos,
+                                m_Media->fatalError().c_str(), idle ? ", closed during a long pause" : "", ahead);
+                }
+                if (step == playerquality::BreakStep::Switch) {
+                    double at = pos + ahead - 1.0;
+                    if (m_DurationSec > 0.0) {
+                        at = std::max(pos, std::min(at, m_DurationSec - 1.0));
+                    }
+                    m_BreakTryNs = nowNs;
+                    startSwitch(idle && m_Quality.transcodeOk() ? m_Active : SourceChoice(), at);
+                    m_SwitchForBreak = true;
+                }
+                return false;
+            }
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "[VIPLE-MEDIA-QUALITY] the transcoded stream %s at %.1f s (%s): %s",
                         broken ? "broke" : "ended early", pos, broken ? m_Media->fatalError().c_str() : "eof",
                         idle ? "closed during a long pause, opening the same quality again" : "back to the original");
@@ -2064,8 +2107,9 @@ bool PlayerSession::pumpQuality()
             const MediaPipeline::QualityInputs sq = m_Standby->qualityInputs();
             const bool ready = m_Standby->firstFrameReady() && (sq.aheadSec >= kStandbyReadySec || sq.queueFull);
             const MediaPipeline::QualityInputs oq = m_Media->qualityInputs();
-            const bool oldAtPoint = m_Media->position() >= m_SwitchAtSec - 0.03 || m_Media->finished() || !m_Media->fatalError().empty() ||
-                                    (oq.aheadSec < 0.1 && oq.queueFull);
+            const bool oldAtPoint = m_Media->position() >= m_SwitchAtSec - 0.03 || m_Media->finished() ||
+                                    (!m_Media->fatalError().empty() && !m_Media->connectionLost()) ||  // 只是斷線的話，存好的播完再接
+                                    (oq.storedSec < 0.1 && oq.queueFull);
             if (ready && oldAtPoint) {
                 finishStandby(true);
                 return true;

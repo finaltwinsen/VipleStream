@@ -519,6 +519,26 @@ void testAfterEof()
 }
 
 // §MEDIA-PAUSE-REOPEN：只有暫停夠久之後的第一次斷線算數
+void testOnBreak()
+{
+    // 暫停 5 分鐘後續播才發現斷了：手上 100 秒，先播
+    CHECK(onBreak(true, false, 103.0, -1.0) == BreakStep::PlayBuffer);
+    CHECK(onBreak(true, false, kBreakSwitchSec + 0.1, -1.0) == BreakStep::PlayBuffer);
+    // 快播完了：背景接新的
+    CHECK(onBreak(true, false, kBreakSwitchSec, -1.0) == BreakStep::Switch);
+    CHECK(onBreak(true, false, kBreakMinSec, -1.0) == BreakStep::Switch);
+    // 上一次沒接成：隔一下再試
+    CHECK(onBreak(true, false, 10.0, 1.0) == BreakStep::PlayBuffer);
+    CHECK(onBreak(true, false, 10.0, kBreakRetrySec) == BreakStep::Switch);
+    // 來不及在背景準備：照舊重開
+    CHECK(onBreak(true, false, kBreakMinSec - 0.1, -1.0) == BreakStep::Reopen);
+    CHECK(onBreak(true, false, 1.0, 1.0) == BreakStep::Reopen);
+    // 暫停中不接，續播再說
+    CHECK(onBreak(true, true, 10.0, -1.0) == BreakStep::PlayBuffer);
+    // 不是連線的問題（解碼器停了）：存再多也播不出來
+    CHECK(onBreak(false, false, 100.0, -1.0) == BreakStep::Reopen);
+}
+
 void testIdlePause()
 {
     IdlePause p;
@@ -562,6 +582,7 @@ int main()
     testHeightAndCodec();
     testAfterEof();
     testIdlePause();
+    testOnBreak();
     std::printf("player_quality: %d checks, %d failed\n", g_Checks, g_Failed);
     return g_Failed;
 }

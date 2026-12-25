@@ -2364,7 +2364,13 @@ MediaPipeline::QualityInputs MediaPipeline::qualityInputs() const
     q.aheadSec = s.aheadSec;
     q.holding = s.holding;
     const uint64_t now = steadyNowNs();
+    const double pos = position();
     std::lock_guard<std::mutex> lk(m_PktMutex);
+    double storedEnd = m_VideoEndSec;
+    if (m_Info.hasAudio && m_AudioInput == m_VideoInput && std::isfinite(m_AudioEndSec)) {
+        storedEnd = std::min(storedEnd, m_AudioEndSec);  // 聲音先播完也算播完
+    }
+    q.storedSec = std::isfinite(storedEnd) ? std::max(storedEnd - pos, 0.0) : 0.0;
     q.queueFull = m_DemuxFull || m_DemuxEof || (m_VideoDone && (!m_Info.hasAudio || m_AudioDone));
     q.rxMbps = m_Rate.rxMbps(now);
     q.needMbps = m_Rate.needMbps();
