@@ -3016,6 +3016,17 @@ action 的數字：1 結束串流、2 重新置中、3 放大、4 縮小、5 開
   所以快速重開時 `[steam-watchdog <appid>] game running` 會比啟動晚幾秒才出現。
 - 只有 /cancel（或串流控制選單的「結束 App」）關過的 Steam 遊戲會這樣；斷線重連、接手還開著的遊戲、Desktop、非 Steam 的 app 都不受影響。
 
+### `[VIPLE-STEAM-HUSK]` —— Steam 只剩空殼，結束它再開新的（server Windows，§STEAM-HUSK，2026-12-26）
+
+```
+[VIPLE-STEAM-HUSK] Steam had signed out and closed its windows but never exited - ended <n> leftover process(es) so that a new one can start
+[VIPLE-STEAM-HUSK] Steam did not start signing in - restarted it once (ended <n>, started=<0|1>)   ← VR：我們啟動的 Steam 25 秒還沒登入
+```
+- 2026-12-24 起的 Steam 關閉時偶爾不會結束（Windows 重新啟動、`-shutdown` 各遇過一次；後者看到主執行緒卡在 `steamclient64.dll` 等一把鎖）：已經登出、關掉介面，`steam.exe` 卻留著。之後再開 Steam 只會把命令交給它就離開：
+  桌面串流的 Steam 遊戲不會開，VR 等 60 秒後回「Steam 尚未登入」。
+- 從 Steam 啟動遊戲之前檢查：`steam.exe` 活了 15 秒以上、載入過 `steamui.dll`（還在自我更新的沒有）、沒有 `steamwebhelper.exe`、登錄 `ActiveProcess` 的 `pid` 與 `ActiveUser` 都是 0，
+  而且持續 4 秒，才結束它；接下來的啟動會開一個新的（有記住帳號就自己登入）。正常執行的 Steam 只多讀一次登錄。
+
 ### `[VIPLE-VR-SHORTCUT]` —— 不在 Steam VR 清單的遊戲當成 VR，並帶啟動參數（server，§VR-SHORTCUT，2026-11-23）
 
 `src/vr/vr_shortcuts.h` 解析 `vr_shortcuts`；`process.cpp` 的 Steam 自動匯入套到遊戲清單；`vr_platform_win.cpp` 的 `launch_vr_app` 負責啟動。

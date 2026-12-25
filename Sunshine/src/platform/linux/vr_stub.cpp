@@ -164,6 +164,14 @@ namespace vr::platform {
     return 0;
   }
 
+  bool close_steam_husk(const std::function<bool()> &) {
+    return false;
+  }
+
+  bool steam_ui_loaded() {
+    return false;
+  }
+
   bool steam_active_ready() {
     return false;
   }

@@ -80,4 +80,30 @@ namespace vr::hold_stale {
     return in.elapsed_ms >= threshold_ms;
   }
 
+  /// §STEAM-HUSK：行程至少活了這麼久才可能是空殼（剛啟動的 Steam 有一小段時間也還沒開介面、沒寫登錄）
+  inline constexpr int64_t k_husk_min_age_ms = 15000;
+
+  /// §STEAM-HUSK：我們啟動的 Steam 過了這麼久還沒登入就重開一次（正常 3～5 秒；偶爾會停在開始登入之前不動）
+  inline constexpr int64_t k_login_retry_ms = 25000;
+
+  /// §STEAM-HUSK：條件要持續這麼久才算。正常關閉時介面行程先走，steam.exe 隨後一兩秒就結束
+  inline constexpr int64_t k_husk_confirm_ms = 4000;
+
+  /// §STEAM-HUSK：主控台工作階段裡 Steam 的現況
+  struct husk_check_t {
+    int steam_procs = 0;  ///< steam.exe 個數
+    int helper_procs = 0;  ///< steamwebhelper.exe 個數（介面與登入都靠它）
+    bool ui_loaded = false;  ///< 每個 steam.exe 都載入過主介面（steamui.dll）；還在自我更新的沒有，不能動它
+    int64_t youngest_age_ms = 0;  ///< 最晚啟動的 steam.exe 活了多久；查不到給 0
+    uint32_t active_pid = 0;  ///< 登錄 ActiveProcess\pid；Steam 開始關閉時會清成 0
+    uint32_t active_user = 0;  ///< 登錄 ActiveProcess\ActiveUser；登出後是 0
+  };
+
+  /// Steam 是不是只剩空殼：已登出、介面沒了，行程卻沒結束。這時新的 steam.exe 只會把命令交給它然後離開，
+  /// 遊戲永遠不會開、也永遠等不到登入。2026-12-24 起的 Steam 關閉時偶爾不會結束（Windows 重新啟動、`-shutdown` 各遇過一次）。
+  constexpr bool is_steam_husk(const husk_check_t &in) {
+    return in.steam_procs > 0 && in.helper_procs == 0 && in.active_pid == 0 && in.active_user == 0 &&
+           in.ui_loaded && in.youngest_age_ms >= k_husk_min_age_ms;
+  }
+
 }  // namespace vr::hold_stale

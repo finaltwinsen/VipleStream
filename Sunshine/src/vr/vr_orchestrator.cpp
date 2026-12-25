@@ -33,6 +33,7 @@
 #include "vr_compat_outcome.h"  // §VR-COMPAT-LOGDROP：單次啟動結果行
 #include "vr_dev_session.h"  // §VR-DEV-NOLEARN：開發用無人場次不寫回學到的姿態預測時間
 #include "vr_game_exit.h"  // §VR-GAME-STUCK-NOTIFY：k_state_code_stuck
+#include "vr_hold_stale.h"  // §VR-HOLD-STALE、§STEAM-HUSK：Steam 無反應或沒開始登入時重啟一次
 #include "vr_hud.h"  // §VR-HUD：狀態面板的現況值（分工比例、右眼提示）
 #include "vr_list_fresh.h"  // §VR-LIST-FRESH：proc::refresh_steam_if_changed()
 #include "vr_orch_gate.h"  // §VR-RELAUNCH
@@ -100,7 +101,6 @@ static_assert(::vr::game_exit::k_state_code_stuck > VIPLE_VR_STATE_CODE_COMPAT_U
   #include "src/platform/linux/vr_gpu_probe.h"
   #include "vr_dualgpu_profiles.h"
   #include "vr_dualgpu_state.h"
-  #include "vr_hold_stale.h"  // §VR-HOLD-STALE：上一次對話框未回應後，Steam 無反應時重啟一次
 #endif
 
 using namespace std::literals;
@@ -3082,6 +3082,11 @@ namespace vr::orchestrator {
         BOOST_LOG(info) << "[VIPLE-VR-ORCH] quit SteamVR started by the game: " << quit_result_name(q);
       };
       leftover_seq = cancel_leftover_launch(job.app.steam_app_id);
+      platform::close_steam_husk(stop_requested);
+      if (stop_requested()) {
+        finish("stopped before launch");
+        return {};
+      }
       const bool launched = platform::launch_vr_app(url);
       launch_sent = launched;
       launches_sent += launched ? 1 : 0;
@@ -5074,14 +5079,16 @@ namespace vr::orchestrator {
             // §STEAM-LOGIN（2026-10-04）：§VR-NODASH 改用 vrstartup.exe 之後，Steam 沒在跑時不會被帶起來；Steam 沒記住帳號時
             // 更會停在登入畫面（實測：使用者為了換帳號登出後沒登回來）——以前一律等 60 s 才回 STEAM_NOT_LOGGED_IN。
             // 沒登入又沒記住帳號就立刻失敗（頭盔裡的人也沒辦法登入）；有記住帳號但 Steam 沒在跑就先以使用者身分啟動。
+            bool steam_started_here = false;
             if (!platform::steam_logged_in()) {
               if (!platform::steam_auto_login_configured()) {
                 step("launch-steamvr", false, "steam not signed in (no saved login)", t0);
                 return fail(VIPLE_VR_STATE_CODE_STEAM_NOT_LOGGED_IN, "steam not signed in and no saved login");
               }
+              platform::close_steam_husk(stop_requested);  // 空殼佔著時，下面不會啟動新的、登入也永遠等不到
               if (!platform::steam_running()) {
-                const bool started = platform::start_steam_silent();
-                BOOST_LOG(info) << "[VIPLE-VR-ORCH] steam not running (saved login) - started=" << started;
+                steam_started_here = platform::start_steam_silent();
+                BOOST_LOG(info) << "[VIPLE-VR-ORCH] steam not running (saved login) - started=" << steam_started_here;
               }
             }
             if (stop_requested()) {
@@ -5089,6 +5096,18 @@ namespace vr::orchestrator {
             }
             if (!platform::launch_steamvr()) {
               return fail(VIPLE_VR_STATE_CODE_STEAMVR_LAUNCH_FAILED, "open_url");
+            }
+            // §STEAM-HUSK：剛啟動的 Steam 偶爾停在開始登入之前（2026-12-26 主機實測啟動 4 次遇到 1 次，等 60 秒也不會好），
+            // 重開一次就正常。只動這裡自己啟動、而且已經過了自我更新階段的；使用者原本開著的不碰
+            if (steam_started_here && !wait_for(std::chrono::milliseconds(::vr::hold_stale::k_login_retry_ms), []() {
+                  return platform::steam_logged_in();
+                }) && !stop_requested() && platform::steam_ui_loaded()) {
+              const int killed = platform::kill_steam_processes();
+              wait_for(5s, []() {
+                return !platform::steam_running();
+              });
+              const bool started = !stop_requested() && platform::start_steam_silent();
+              BOOST_LOG(warning) << "[VIPLE-STEAM-HUSK] Steam did not start signing in - restarted it once (ended " << killed << ", started=" << started << ")";
             }
             // Steam 沒登入時同一個 URL 會啟動 Steam；等 60 s 的 ActiveUser
             if (!platform::steam_logged_in() && !wait_for(60s, []() {

@@ -34,6 +34,7 @@
 #include <aclapi.h>
 #include <sddl.h>
 #include <ShlObj.h>
+#include <psapi.h>
 #include <tlhelp32.h>
 #include <WtsApi32.h>
 
@@ -46,6 +47,7 @@
 #include "src/self_update.h"
 #include "src/utf_utils.h"
 #include "src/vr/vr_bridge.h"
+#include "src/vr/vr_hold_stale.h"
 #include "src/vr/vr_ipc_abi.h"
 #include "src/vr/vr_platform.h"
 #include "src/vr/vr_scan_files.h"
@@ -1499,6 +1501,93 @@ namespace vr {
     int kill_steam_processes() {
       // 只結束主控台工作階段內的 Steam 行程，避免影響其他工作階段
       return terminate_all(L"steam.exe") + terminate_all(L"steamwebhelper.exe");
+    }
+
+    namespace {
+      /// 行程載入了指定的模組；打不開或列不出來回 false
+      bool process_has_module(DWORD pid, std::wstring_view module) {
+        handle_t h {OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid)};
+        if (!h) {
+          return false;
+        }
+        std::vector<HMODULE> mods(1024);
+        DWORD need = 0;
+        if (!K32EnumProcessModulesEx(h.h, mods.data(), static_cast<DWORD>(mods.size() * sizeof(HMODULE)), &need, LIST_MODULES_ALL)) {
+          return false;
+        }
+        mods.resize(std::min<std::size_t>(mods.size(), need / sizeof(HMODULE)));
+        for (const HMODULE m : mods) {
+          wchar_t name[MAX_PATH] {};
+          const DWORD n = K32GetModuleBaseNameW(h.h, m, name, MAX_PATH);
+          if (n != 0 && same_exe(std::wstring_view {name, n}, module)) {
+            return true;
+          }
+        }
+        return false;
+      }
+    }  // namespace
+
+    bool steam_ui_loaded() {
+      const auto steam = console_procs(L"steam.exe");
+      return !steam.empty() && std::all_of(steam.begin(), steam.end(), [](const proc_t &p) {
+        return process_has_module(p.pid, L"steamui.dll");
+      });
+    }
+
+    bool close_steam_husk(const std::function<bool()> &stop) {
+      const auto looks_like_husk = []() {
+        const auto u = console_user();
+        if (!u) {
+          return false;
+        }
+        const std::wstring key = u->sid + L"\\Software\\Valve\\Steam\\ActiveProcess";
+        ::vr::hold_stale::husk_check_t in;
+        // 登錄先看：正常執行的 Steam 在這裡就結束，不用列舉行程。讀不到（沒裝過 Steam、登錄打不開）不算
+        const auto pid = reg_dword(HKEY_USERS, key, L"pid");
+        const auto user = reg_dword(HKEY_USERS, key, L"ActiveUser");
+        if (!pid || !user || *pid != 0 || *user != 0) {
+          return false;
+        }
+        std::vector<proc_t> steam;
+        std::vector<proc_t> helper;
+        if (!console_procs_checked(L"steam.exe", steam) || steam.empty() || !console_procs_checked(L"steamwebhelper.exe", helper)) {
+          return false;
+        }
+        in.steam_procs = static_cast<int>(steam.size());
+        in.helper_procs = static_cast<int>(helper.size());
+        FILETIME now_ft {};
+        GetSystemTimeAsFileTime(&now_ft);
+        const uint64_t now = (uint64_t(now_ft.dwHighDateTime) << 32) | now_ft.dwLowDateTime;
+        uint64_t youngest = 0;
+        for (const auto &p : steam) {
+          const uint64_t created = process_start_id(p.pid);  // 就是建立時刻（100 ns）
+          if (created == 0 || created > now) {
+            return false;
+          }
+          youngest = std::max(youngest, created);
+        }
+        in.youngest_age_ms = static_cast<int64_t>((now - youngest) / 10000);
+        in.ui_loaded = steam_ui_loaded();
+        return ::vr::hold_stale::is_steam_husk(in);
+      };
+
+      if (!looks_like_husk()) {
+        return false;
+      }
+      const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(::vr::hold_stale::k_husk_confirm_ms);
+      while (std::chrono::steady_clock::now() < until) {
+        if (stop && stop()) {
+          return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        if (!looks_like_husk()) {
+          return false;
+        }
+      }
+      const int killed = terminate_all(L"steam.exe");
+      BOOST_LOG(warning) << "[VIPLE-STEAM-HUSK] Steam had signed out and closed its windows but never exited - ended "
+                         << killed << " leftover process(es) so that a new one can start";
+      return killed > 0;
     }
 
     bool steam_active_ready() {

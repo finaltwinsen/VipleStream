@@ -36,6 +36,33 @@ TEST(VrHoldStale, NoMemoryNeverRestarts) {
   EXPECT_FALSE(should_restart_steam(in));
 }
 
+TEST(VrHoldStale, SteamHuskNeedsEveryCondition) {
+  using vr::hold_stale::husk_check_t;
+  using vr::hold_stale::is_steam_husk;
+  // 主機 2026-12-26 的實際狀況：重新啟動被擋下後，steam.exe 還在，其他都沒了
+  const husk_check_t husk {1, 0, true, 42LL * 3600 * 1000, 0, 0};
+  EXPECT_TRUE(is_steam_husk(husk));
+
+  auto in = husk;
+  in.steam_procs = 0;  // 沒在跑：照一般流程啟動
+  EXPECT_FALSE(is_steam_husk(in));
+  in = husk;
+  in.helper_procs = 1;  // 停在登入畫面的 Steam 還有介面行程
+  EXPECT_FALSE(is_steam_husk(in));
+  in = husk;
+  in.active_pid = 1234;  // 還沒登入的正常 Steam 也會寫自己的 pid
+  EXPECT_FALSE(is_steam_husk(in));
+  in = husk;
+  in.active_user = 1;
+  EXPECT_FALSE(is_steam_husk(in));
+  in = husk;
+  in.ui_loaded = false;  // 還在自我更新：可以下載好幾分鐘，不能打斷
+  EXPECT_FALSE(is_steam_husk(in));
+  in = husk;
+  in.youngest_age_ms = 14999;  // 剛啟動
+  EXPECT_FALSE(is_steam_husk(in));
+}
+
 TEST(VrHoldStale, SteamEventPreventsRestart) {
   restart_check_t in = make_ready_check();
   in.steam_event_seen = true;

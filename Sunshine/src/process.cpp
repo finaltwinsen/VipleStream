@@ -918,6 +918,11 @@ namespace proc {
       BOOST_LOG(info) << "[VIPLE-STEAM-RELAUNCH] "sv << _app.name << ": the previous run is still closing - the game starts once it is gone"sv;
       placebo = true;
     } else {
+#ifdef _WIN32
+      if (_app.source == "steam") {
+        ::vr::platform::close_steam_husk({});  // §STEAM-HUSK：平常只讀一次登錄；真的是空殼才在這裡停幾秒
+      }
+#endif
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
                                               find_working_directory(_app.cmd, _env) :
                                               boost::filesystem::path(_app.working_dir);

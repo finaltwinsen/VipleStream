@@ -17,6 +17,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <map>
 #include <set>
@@ -153,6 +154,13 @@ namespace vr {
 
     /// §VR-HOLD-STALE：強制結束主控台工作階段內的 `steam.exe` 與 `steamwebhelper.exe`，回傳結束的行程數
     int kill_steam_processes();
+
+    /// §STEAM-HUSK：Steam 已登出、介面也關了，行程卻沒結束（主機重新啟動被擋下時會這樣）就把它結束，讓接下來的啟動開一個新的。
+    /// 平常只讀一次登錄；像空殼時才等幾秒確認。stop 回 true 就提早放棄（可給空的）。回傳有沒有結束掉一個空殼
+    bool close_steam_husk(const std::function<bool()> &stop);
+
+    /// §STEAM-HUSK：主控台工作階段的 Steam 已經載入主介面（開機檢查與自我更新都做完了）
+    bool steam_ui_loaded();
 
     /// §VR-HOLD-STALE：確認主控台工作階段內的 Steam 正在執行，且登錄的 ActiveUser≠0、pid 與執行中行程相符
     bool steam_active_ready();
