@@ -1782,6 +1782,9 @@ void PlayerSession::runTestScript(double elapsedSec)
 namespace {
 
 constexpr double kStandbyReadySec = 2.0;               // 新來源存到這麼多秒才接（或它已經讀完、佇列滿了）
+// 換來源時舊的多讀過交接點這麼多才放掉線路。原本 1 秒：開場線路慢時，45 Mbps 的原檔在 8 Mbps 的線路上光這 1 秒就要 5～6 秒，
+// 新的一條分不到頻寬、量到的速度也偏低，還沒開播就又降一次
+constexpr double kReadPastSec = 0.2;
 constexpr uint64_t kStandbyTimeoutNs = 25000000000ull;  // 這麼久還沒準備好就放棄這一次（主機轉不動）
 constexpr double kUpLeadSec = 10.0;                    // 升回原檔：交接點在目前位置之後這麼多秒（轉檔的緩衝有 60 秒以上）
 constexpr uint64_t kQualityTickNs = 250000000ull;
@@ -1889,7 +1892,7 @@ void PlayerSession::startSwitch(const SourceChoice& to, double atSec)
     m_SwitchStartNs = steadyNowNs();
     // 舊的讀到交接點之後一點就停，線路讓給新的（它在交接點之前的都已經讀好了）
     // 轉檔換轉檔時主機會停掉舊的，舊的連線留著只會佔線路
-    m_Media->setReadUntil(atSec + 1.0, to.kbps > 0 && m_Active.kbps > 0);
+    m_Media->setReadUntil(atSec + kReadPastSec, to.kbps > 0 && m_Active.kbps > 0);
     m_StandbyState.store(1, std::memory_order_release);
     const MediaOptions o = optionsFor(to, atSec, true);
     MediaPipeline* sb = m_Standby;
