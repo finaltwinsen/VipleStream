@@ -335,6 +335,18 @@ namespace gw {
     /// §REVIEW-1224 P10-2：這麼久沒有「線路載得動」的證據就不往上調。畫面不動時一秒只送幾張，什麼線路都載得動，
     /// 照時間往上爬的話，一有動作就是用一個沒驗過的碼率送出去
     static constexpr uint64_t evidence_ms = 1500;
+    /**
+     * 畫面有在動、但用不到目標碼率時（桌面、選單），沒有排隊只說明線路載得動「現在送的量」。所以碼率最多到實際用量的
+     * used_room 倍；不到 free_kbps 時照舊，那點份量不會塞很久。實際紀錄：桌面只送 3 Mbps 卻爬到上限 33，一開始玩就排隊 0.4 秒
+     */
+    static constexpr double free_kbps = 8000;
+    static constexpr double used_room = 2.0;
+    static constexpr uint64_t used_ms = 5000;  ///< 用量看最近這麼久裡最多的
+    static constexpr uint64_t idle_ms = 8000;  ///< 用不到這麼久，已經爬上去的也退回來
+    /// 行動網路的寬度一直在變：最近塞住時實際送到多少記這麼久，到了那附近只小步往上試，不要十幾秒就衝過頭一次
+    static constexpr uint64_t jam_ms = 60000;
+    static constexpr double jam_near = 0.9;
+    static constexpr double jam_step = 0.03;
 
     /// limit_kbps＝使用者要的上限；adaptive 為 false 時固定在上限
     /// from_kbps＝上次這條線路撐得住的碼率，0＝不知道
@@ -361,9 +373,9 @@ namespace gw {
       return limit;
     }
 
-    /// 從起點往上走，還沒塞過也還沒到頂：現在的碼率是走到哪裡，不是線路撐得住多少
+    /// 從起點往上走，還沒塞過也還沒到頂，或是畫面用不到所以沒有往上走：現在的碼率不是線路撐得住多少
     bool climbing() const {
-      return adaptive && !ever_down && current < limit * 0.95;
+      return adaptive && ((!ever_down && current < limit * 0.95) || idle);
     }
 
     int current_kbps() const {
@@ -448,6 +460,21 @@ namespace gw {
     double remembered {0};  ///< 帶進來的線路能力；降過碼就作廢
     bool learned {false};  ///< 這條路上調升或降過
     uint64_t evidence_at {0};  ///< 上一次有證據說線路載得動
+    double used {0};  ///< 最近實際送出的量，看 used_ms 裡最多的；0＝還不知道
+    uint64_t used_at {0};
+    double used_next {0};  ///< 下一段的
+    std::optional<uint64_t> spare_since;  ///< 從什麼時候起碼率比用量高出太多
+    bool idle {false};  ///< 碼率停在用量決定的地方
+
+    struct jam_t {
+      uint64_t now;
+      double kbps;
+    };
+    std::deque<jam_t> jams;  ///< 最近塞住時實際送到多少
+    void note_used(const feedback_t &fb);
+    double used_cap() const;  ///< 照現在的用量，碼率最多到多少
+    void note_jam(const feedback_t &fb);
+    double jam_cap() const;  ///< 到這裡以上只小步往上；沒有塞過就是上限
     void note_sample(const feedback_t &fb);
     double noise() const;  ///< 抖動超過平常畫面大小不一造成的部分
     int64_t slack() const;  ///< 抖動大時各個門檻放寬多少

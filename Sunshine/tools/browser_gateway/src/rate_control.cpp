@@ -227,6 +227,11 @@ namespace gw {
     proven_at = now;
     before.reset();
     moved_at.reset();
+    used = used_next = 0;
+    used_at = now;
+    spare_since.reset();
+    idle = false;
+    jams.clear();
   }
 
   void rate_controller_t::recall(int from_kbps) {
@@ -251,6 +256,7 @@ namespace gw {
     burst = {};
     before.reset();
     moved_at.reset();
+    jams.clear();
     // §REVIEW-1223 R2 M4：上次塞住的位置是另一條路的寬度，跟著帶過來的話，在新的路上會白白停在那裡好幾分鐘
     ceiling = 0;
     ceiling_ms = ceiling_memory_ms;
@@ -401,7 +407,48 @@ namespace gw {
     return true;
   }
 
+  void rate_controller_t::note_used(const feedback_t &fb) {
+    if (fb.offered_kbps <= 0) {
+      return;
+    }
+    // 兩段輪流：看得到的一定是最近 used_ms 到兩倍之間最多的那個，動起來馬上算進來
+    used_next = std::max<double>(used_next, fb.offered_kbps);
+    if (fb.now - used_at >= used_ms) {
+      used = used_next;
+      used_next = fb.offered_kbps;
+      used_at = fb.now;
+    }
+    used = std::max<double>(used, fb.offered_kbps);
+  }
+
+  double rate_controller_t::used_cap() const {
+    return used > 0 ? std::max(used * used_room, free_kbps) : limit;
+  }
+
+  void rate_controller_t::note_jam(const feedback_t &fb) {
+    if (fb.delivered_kbps) {
+      jams.push_back({fb.now, std::min<double>(*fb.delivered_kbps, current)});
+    }
+  }
+
+  double rate_controller_t::jam_cap() const {
+    if (jams.size() < 2) {
+      return limit;  // 只塞過一次可能是一時的，照原本的步伐
+    }
+    double sum = 0;
+    for (const auto &j : jams) {
+      sum += j.kbps;
+    }
+    const double typical = sum / static_cast<double>(jams.size());
+    // 比這條路順順送過的一半還低：弱訊號那一段塞的，出來之後要很快回去
+    return typical < proven / 2 ? limit : typical * jam_near;
+  }
+
   void rate_controller_t::on_feedback(const feedback_t &fb) {
+    note_used(fb);
+    while (!jams.empty() && fb.now - jams.front().now > jam_ms) {
+      jams.pop_front();
+    }
     const bool lossy = fb.loss_permille > loss_limit_permille;
     if (lossy) {
       if (!lossy_at || fb.now - lossy_at > loss_gap_ms) {
@@ -467,6 +514,9 @@ namespace gw {
           factor = std::clamp(*fb.delivered_kbps * 0.8 / current, 0.4, 0.8);
         }
         const bool only_loss = lossy && !congested && lasting <= standing_limit_ms && burst.innocent;
+        if (congested) {
+          note_jam(fb);
+        }
         back_off(fb.now, factor);
         if (lossy) {
           before.reset();  // 掉封包是真的，這一步不能當成誤會還原
@@ -484,6 +534,7 @@ namespace gw {
     if (lasting > standing_limit_ms && !shrinking && fb.advanced) {
       good_since = fb.now;
       if (!ever_down || fb.now - last_down >= standing_window_ms) {
+        note_jam(fb);
         back_off(fb.now, 0.88);
       }
       return;
@@ -491,17 +542,37 @@ namespace gw {
     if (over || lasting > standing_hold_ms || (applied > 0 && applied < current * 0.94)) {
       return;  // 還不確定，或 host 還沒跟上（它會合併太密的調升）：先不動
     }
+    if (!standing_known(fb.now) && queue_delay - slack() > standing_limit_ms) {
+      return;  // 回報太疏，湊不到一秒兩筆：看不出是不是一直排著，但也不能當成沒有排隊往上調
+    }
     if (standing_known(fb.now)) {
       before.reset();
     }
     if (fb.now - evidence_at > evidence_ms) {
       return;
     }
+    const double cap = used_cap();
+    if (current <= cap) {
+      spare_since.reset();
+    } else if (!spare_since) {
+      spare_since = fb.now;
+    } else if (fb.now - *spare_since >= idle_ms) {
+      // 用不到的那一截沒有驗過：退回來，等畫面真的動起來再一秒一步走回去
+      probe_to = std::max(probe_to, std::min(current * 0.85, jam_cap()));
+      remembered = std::max(remembered, current);
+      current = cap;
+      good_since = fb.now;
+      spare_since.reset();
+    }
+    idle = current >= cap * 0.999 && cap < limit;
+    if (current >= cap) {
+      return;
+    }
     probe_to = std::min(probe_to, limit);  // 主機的上限可能之後才知道
     if (probe_to > current && standing_known(fb.now)) {
       // 開場走回上次的能力：每一步都要看到新的樣本沒有排隊。沒有樣本時照下面一般的步伐
       if (fb.now - good_since >= probe_every_ms) {
-        current = std::min(current * probe_step, probe_to);
+        current = std::min({current * probe_step, probe_to, cap});
         learned = true;
         good_since = probed_at = fb.now;
         raise_wait = current >= probe_to ? recover_wait_ms : raise_wait;
@@ -530,7 +601,10 @@ namespace gw {
       } else {
         ++raises;
       }
-      current = std::min(current * (1 + step), limit);
+      if (current * (1 + step) > jam_cap()) {
+        step = std::min(step, jam_step);
+      }
+      current = std::min({current * (1 + step), limit, cap});
       learned = true;
       good_since = last_raise = fb.now;
       raise_wait = raise_every_ms;
@@ -559,6 +633,7 @@ namespace gw {
     }
     probe_to = 0;
     burst.innocent = false;
+    idle = false;  // 塞住了：現在的碼率就是線路給的，該減張數就要減
     remembered = 0;
     learned = true;
     // 又在差不多的地方塞住：線路就是這麼寬，記久一點。抖動大時不算：可能只是看錯，記久了會越記越低

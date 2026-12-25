@@ -224,6 +224,41 @@ int main() {
     CHECK(fall(900, {}, 0) == 4800);
     CHECK(fall(900, 1000, 1100) == 4800);  // 畫面靜止，本來就只送這麼多
   }
+  {  // 畫面有在動但用不到（桌面約 3 Mbps）：不往上爬；真的動起來才走上去，塞住之後不再當成「只是用不到」
+    rate_controller_t r;
+    r.start(30000, true, 0);
+    uint64_t t = 250;
+    for (; t < 60000; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20, .delivered_kbps = 3000, .offered_kbps = 3000});
+    }
+    CHECK(r.current_kbps() <= 8000);
+    CHECK(r.climbing());
+    const int resting = r.current_kbps();
+    for (; t < 100000; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20, .delivered_kbps = r.current_kbps(), .offered_kbps = r.current_kbps()});
+    }
+    CHECK(r.current_kbps() > resting * 2);
+    // 又回到桌面：爬上去的退回來，但記得這條線路撐過多少
+    const int reached = r.current_kbps();
+    for (const auto end = t + 30000; t < end; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20, .delivered_kbps = 3000, .offered_kbps = 3000});
+    }
+    CHECK(r.current_kbps() <= 8000);
+    CHECK(r.worth_keeping() >= reached);
+    // 再動起來：十秒內走回撐過的八成
+    for (const auto end = t + 10000; t < end; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20, .delivered_kbps = r.current_kbps(), .offered_kbps = r.current_kbps()});
+    }
+    CHECK(r.current_kbps() > reached * 0.8);
+    for (const auto end = t + 20000; t < end; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 20, .delivered_kbps = 3000, .offered_kbps = 3000});
+    }
+    CHECK(r.climbing());
+    for (const auto end = t + 1500; t < end; t += 250) {
+      r.on_feedback({.now = t, .delay_ms = 500, .delivered_kbps = 2000, .offered_kbps = 7000});
+    }
+    CHECK(!r.climbing());
+  }
   {  // 頻寬恢復：40 秒內從谷底回到原本的四倍；快到上次塞住的碼率時放慢
     rate_controller_t r;
     r.start(5000, true, 0);

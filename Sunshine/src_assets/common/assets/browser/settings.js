@@ -60,8 +60,8 @@ const RATE_DAYS = 7;
 /** 自動碼率的上限：再高也看不出差別的量，一個像素約 0.1 位元；張數少一半時每張可以多用一點 */
 export const autoLimit = (w, h, fps) => Math.round(Math.min(20000, Math.max(6000, (w * h * Math.min(60, fps * 1.3) * 0.1) / 1000)));
 
-/** 直連時的上限。家裡的網路撐得住，快速轉鏡頭時看得出差別；撐不住時閘道會自己降 */
-export const directLimit = (w, h, fps) => Math.round(Math.min(KBPS_MAX, Math.max(15000, (w * h * Math.max(60, fps) * 0.25) / 1000)));
+/** 直連時的上限。家裡的網路撐得住，快速轉鏡頭時看得出差別；撐不住時閘道會自己降。張數少一半（補幀）時跟上面一樣，每張多給三成 */
+export const directLimit = (w, h, fps) => Math.round(Math.min(KBPS_MAX, Math.max(15000, (w * h * Math.max(fps, Math.min(60, fps * 1.3)) * 0.25) / 1000)));
 
 const BLEND = 'viple.blend';
 

@@ -3,6 +3,7 @@
 #include "rate_control.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <deque>
 #include <functional>
@@ -50,6 +51,10 @@ namespace {
     int height = 1080;
     int full = 60;  ///< 選的張數
     double scale = 1;  ///< H.264 是 1.5
+    /// 畫面內容最多用得到多少 kbps（桌面在動但很單純時，編碼器遠用不到目標碼率）
+    std::function<double(uint64_t)> demand = [](uint64_t) {
+      return 1e9;
+    };
     /// 畫面在動嗎；不動時主機每 200 毫秒送一張
     std::function<bool(uint64_t)> moving = [](uint64_t) {
       return true;
@@ -186,7 +191,7 @@ namespace {
         const auto v = gate.on_frame(t, key, backlog);
         if (v.send) {
           ++passed;
-          const double bytes = applied / 8.0 * static_cast<double>(frame_ms) * link.content * (0.7 + 0.6 * u(rng)) * (key ? 4 : 1);
+          const double bytes = std::min<double>(applied, link.demand(t)) / 8.0 * static_cast<double>(frame_ms) * link.content * (0.7 + 0.6 * u(rng)) * (key ? 4 : 1);
           key = false;
           const double start = link.resume(std::max(busy_until, static_cast<double>(t)));
           const auto packets = static_cast<int>(bytes / packet_bytes) + 1;
@@ -279,9 +284,77 @@ namespace {
     std::printf("  %-44s avg %5.0f low %5d end %5d queue avg %3.0f p95 %4lld max %4lld ms, frames %.1f%%\n", name, r.average, r.lowest, r.last, r.queue_average, static_cast<long long>(r.queue_p95), static_cast<long long>(r.worst_queue), r.sent_part * 100);
     return r;
   }
+
+  /// 2026-12-25 實際紀錄的樣子：行動網路直連，頻寬 10～28 Mbps 之間飄、偶爾幾秒只剩 5，抖動 20 毫秒上下；
+  /// 前 45 秒是桌面（用不到 3 Mbps），之後才開始玩，第 150～170 秒又停在選單。編碼器會多送一成
+  link_t phone_link(unsigned seed) {
+    std::mt19937 g {seed};
+    std::vector<double> wide;
+    double x = 0;
+    int dip = 0;
+    for (int i = 0; i < 400; ++i) {  // 每秒一個值
+      x = 0.93 * x + std::normal_distribution<double> {0, 0.13}(g);
+      if (dip == 0 && std::uniform_real_distribution<double> {0, 1}(g) < 0.02) {
+        dip = 3;
+      }
+      wide.push_back(dip > 0 ? (--dip, 5000.0) : std::clamp(18000 * std::exp(x), 9000.0, 30000.0));
+    }
+    link_t l;
+    l.limit = 32947;
+    l.one_way = 22;
+    l.frame_ms = 33;
+    l.content = 1.1;
+    l.buffer_ms = 1500;
+    l.capacity = [wide](uint64_t t) {
+      return wide[std::min<size_t>(t / 1000, wide.size() - 1)];
+    };
+    l.jitter = [](std::mt19937 &r) {
+      return std::exponential_distribution<double> {1 / 20.0}(r);
+    };
+    l.demand = [](uint64_t t) {
+      return t < 45000 || (t >= 150000 && t < 170000) ? 3000.0 : 1e9;
+    };
+    return l;
+  }
+
+  struct phone_t {
+    double rate {};  ///< 開始玩之後的平均碼率
+    double queue {};
+    double p95 {};
+    double over {};  ///< 排隊超過 100 毫秒的時間（%）
+    double start {};  ///< 從不太動變成大量變動的那幾秒，最久的排隊
+  };
+
+  phone_t phone_runs() {
+    constexpr int runs = 12;
+    phone_t sum;
+    for (unsigned seed = 1; seed <= runs; ++seed) {
+      const auto r = run(phone_link(seed), true, 330);
+      const auto n = static_cast<double>(r.queues.size() - 500) * runs;
+      for (size_t i = 500; i < r.queues.size(); ++i) {
+        sum.over += (r.queues[i] > 100 ? 100 : 0) / n;
+        sum.rate += r.rates[i] / n;
+      }
+      sum.queue += r.queue_average / runs;
+      sum.p95 += static_cast<double>(r.queue_p95) / runs;
+      sum.start += static_cast<double>(std::max(r.queue_in(45000, 52000), r.queue_in(170000, 177000))) / runs;
+    }
+    return sum;
+  }
 }  // namespace
 
-int main() {
+int main(int argc, char **) {
+  {
+    const auto p = phone_runs();
+    std::printf("  phone, 10-28 Mbps: avg %.0f queue avg %.0f p95 %.0f ms, over 100 ms %.1f%% of the time, %.0f ms when the picture starts to move\n", p.rate, p.queue, p.p95, p.over, p.start);
+    // 改之前：p95 192 ms、7.6%、一動起來 1429 ms
+    CHECK(p.p95 < 140 && p.over < 6.5);
+    CHECK(p.start < 900);
+    CHECK(p.rate > 7500);
+    if (argc > 1) {  // 調參數時只看這一項
+      return 0;
+    }
+  }
   // 頻寬 20 Mbps、上限 5 Mbps：零星丟包與停頓不該變糊
   CHECK(show("udp clean", run({}, true, 300)).average > 4900);
   CHECK(show("udp 1% loss", run({.loss = 0.01}, true, 900)).average > 4700);
