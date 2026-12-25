@@ -926,6 +926,8 @@ namespace stream {
       // 握 abrMutex：run_abr_aimd（ENet control 執行緒或 picoquic IO 執行緒）每輪更新，
       // abr_on_idr_request（同樣兩條執行緒）在收到 client 的 IDR 請求時讀寫。VR session 不碰。
       ::abr_cong::congestion_t abrCong;
+      ::abr_cong::stale_loss_dedup_t abrStaleDedup;  // §ABR-STALE-ONCE；握 abrMutex
+      ::abr_cong::delivered_cut_t abrDeliveredCut;  // §ABR-DELIVERED；握 abrMutex
       // §DESK-LOSSRATE-TRIAL（2026-12-24）：2D 延遲沒升的重度掉包先分塞車或線路自己的隨機掉包（規則在 abr_congestion.h）。
       // 握 abrMutex：run_abr_aimd 每輪更新。VR 完全不碰。
       ::abr_cong::desk_loss_trial_t abrDeskLoss;
@@ -5848,6 +5850,7 @@ namespace stream {
     // 丟棄的幀 client 也會以 FEC status 回報，sum 會雙倍計算 lossPerSec。
     uint64_t staleDrops = 0;
     bool quicCongested = false;
+    int quicDeliveredKbps = 0;  // §ABR-DELIVERED：QUIC 最近半秒實際送到的量；沒走 QUIC 或量不到是 0
     // §ABR-LOCAL：local-sat 的視窗長度是 0。取走 stale drop 會讓下一輪真的 client 回報少算，
     // 而且 effectiveLoss ÷ max(elapsed,1) 會變成「一整段丟棄 ÷ 1 ms」。isRecentlyCongested 的結果只餵給
     // cong.update 的 hold，這一輪不呼叫 update，所以連 getSession 都不做（不拿 _sessionMutex）。
@@ -5859,12 +5862,16 @@ namespace stream {
         if (quicSession) {
           staleDrops = quicSession->consumeStaleDropsForAbr();
           quicCongested = quicSession->isRecentlyCongested();
+          quicDeliveredKbps = quicSession->deliveredKbps();
         }
       }
 #endif
     }
+    // §ABR-STALE-ONCE：上一輪已經因為主機自己丟的封包降過碼，client 晚到的同一批回報不再算一次（VR 有自己的控制器，不動）
+    const int clientLoss = session->vr || localSatSrc ? std::max(lossCount, 0) :
+                                                        session->video.abrStaleDedup.client_loss(lossCount, staleDrops, std::chrono::steady_clock::now());
     int effectiveLoss = (int) std::min<uint64_t>(
-        std::max<uint64_t>((uint64_t) std::max(lossCount, 0), staleDrops),
+        std::max<uint64_t>((uint64_t) clientLoss, staleDrops),
         (uint64_t) std::numeric_limits<int>::max());
     if (localSatSrc) {
       // lossCount 與 elapsedMs 都是 0。丟包分支的 lossPerSec 用 max(elapsed,1) 不會除以零，
@@ -6366,6 +6373,10 @@ namespace stream {
         } else {
           target = base * 90 / 100;
         }
+      } else if (!session->vr && lossPerSec > 3 &&
+                 (staleDrops > 0 || (quicDeliveredKbps > 0 && session->video.abrDeliveredCut.settling(abrNow)))) {
+        // §ABR-DELIVERED：佇列塞住（或剛因此降過）時照線路實際送到的量降，不一路砍半
+        target = session->video.abrDeliveredCut.target(base, staleDrops, deskExpected, quicDeliveredKbps, abrNow);
       } else if (lossPerSec > 30) {
         target = base * 50 / 100;  // heavy loss → halve
       } else if (lossPerSec > 10) {
@@ -6656,6 +6667,18 @@ namespace stream {
     if (session->vr) {
       return;
     }
+#ifdef VIPLE_MPQUIC
+    // §Q-SELF-IDR：QUIC 佇列塞住、主機自己開始丟影像 → 馬上補一張完整畫面（排進去時會清掉前面的舊影像）並重算碼率。
+    // 以前等 client 收完佇列裡剩下的才發現斷了、再來要，線路突然變窄時要多停一兩秒（2026-12-25 限速實測）
+    if (config::stream.mpquic_enabled && quic_server::g_listener) {
+      const auto quicSession = quic_session_for(session, peer_snapshot(session, socket_e::video).address());
+      if (quicSession && quicSession->takeVideoBroken()) {
+        session->video.idr_events->raise(true);
+        std::lock_guard<std::mutex> lk(session->video.abrMutex);
+        run_abr_aimd(session, 0, 500, "queue-full");
+      }
+    }
+#endif
     if (!session->video.autoAdjustBitrate || session->video.configuredBitrateKbps <= 0) {
       return;
     }
@@ -9641,7 +9664,7 @@ namespace stream {
                     } else {
                       quicVideoSession->sendDatagramScheduled(
                           0x01, scratch.data(), scratch.size(),
-                          config::stream.mpquic_scheduler);
+                          config::stream.mpquic_scheduler, packet->is_idr());
                     }
                   }
                 }

@@ -90,8 +90,9 @@ namespace quic_server {
     }
 
     // Scheduler-aware datagram send (picks best path based on strategy)
+    // keyFrame：這一個屬於完整畫面（IDR），佇列塞住時不丟（§Q-KEYFRAME-FIRST）
     bool sendDatagramScheduled(uint8_t flowType, const uint8_t *data,
-                               size_t len, int scheduler);
+                               size_t len, int scheduler, bool keyFrame = false);
 
     // §Q-REINJECT v1.5.172: 對所有 active path 同送同一個 datagram
     // （XLINK SIGCOMM 2021 reinjection 模式）。用於 PATH-SWITCH 後
@@ -203,6 +204,11 @@ namespace quic_server {
     std::atomic<bool> _proofVerified{false};
     std::atomic<bool> _videoPathConfirmed{false};  // §PACE-2D 開場：影像 datagram 已被 ACK
     int purgeVideoFromPath(picoquic_path_t *p);  // §MP-PURGE／§MP-BACKUP-FLIP 共用（IO 執行緒專用）
+    int64_t countQueuedVideo() const;  // §Q-GRACE-BOUND（IO 執行緒專用）
+    int64_t trimQueuedVideo(int64_t keep);  // §Q-GRACE-BOUND（IO 執行緒專用）
+    uint64_t _graceCapLogUs = 0;
+    uint64_t _keyFrameLogUs = 0;
+    bool _producerInKeyFrame = false;  // 只有影像送出執行緒會碰：上一個送出的影像屬於完整畫面
     const void *_recvHandlerOwner = nullptr; // §F3：_recvHandler 的 owner 標記（僅比對用）
     mutable std::mutex _recvHandlerMutex; // §Q-RECVHANDLER-FIX：保護 _recvHandler / _recvHandlerOwner 跨執行緒讀寫
 
@@ -218,9 +224,12 @@ namespace quic_server {
                               //   PATH-SWITCH 後送 IDR 提高送達率）
       std::vector<uint8_t> data;
       unsigned char attempts = 0;  // §Q-DGRAM-RETRY：picoquic 拒收後已重排幾次
+      bool keyFrame = false;  // §Q-KEYFRAME-FIRST：屬於完整畫面
+      bool keyFrameStart = false;  // §Q-KEYFRAME-FIRST：完整畫面的第一個，前面排著的影像都用不到了
     };
     std::mutex _pendingMutex;
     std::vector<PendingDgram> _pendingQueue;
+    void markKeyFrame(PendingDgram &dg, bool keyFrame);  // §Q-KEYFRAME-FIRST（影像送出執行緒專用）
     // §REVIEW-1215 R020：_pendingQueue 有上限，滿了優先丟最舊的 video datagram，避免 producer 無界堆積
     void enqueuePendingLocked(PendingDgram &&item);
     std::atomic<uint64_t> _pendingDropped{0};
@@ -367,6 +376,16 @@ namespace quic_server {
       return _staleDropsForAbr.exchange(0, std::memory_order_acq_rel);
     }
 
+    // §ABR-DELIVERED：對方最近約半秒實際收到多少（kbps，含補償、標頭與音訊）；還沒量到是 0
+    int deliveredKbps() const {
+      return _deliveredKbps.load(std::memory_order_relaxed);
+    }
+
+    // §Q-SELF-IDR：佇列塞住、開始丟影像了，還沒排進新的完整畫面。取走後回 false，直到下一次斷掉（最多每秒一次）
+    bool takeVideoBroken() {
+      return _videoBrokenFlag.exchange(false, std::memory_order_acq_rel);
+    }
+
     // §ABR-RAMP-GATE 2026-07-16：近 windowUs 內是否觀測過 QUIC 壅塞
     // （cwin 滿的 backpressure 或 §Q-STALE 丟棄）。ABR 用來凍結零丟包
     // 回升——§Q-STALE-SAFETY-VALVE 的 3s grace 期間丟棄暫停，但
@@ -424,6 +443,10 @@ namespace quic_server {
     uint64_t _lastStaleVerifyUs = 0;   // 上次實際數佇列（飢餓分支丟棄前的查核）的時間
     // §Q-STALE-RATE：實際的丟棄門檻照產出速率換算（quic_video_backlog.h）；這個固定值只剩 §K.16-BBR-REVIVE 在用
     static constexpr int64_t MAX_VIDEO_QUEUE_DEPTH = quic_video_backlog::BLOCKED_FLOOR;
+    quic_video_backlog::delivery_rate_t _deliveryRate;  // 只有 IO 執行緒會碰
+    std::atomic<int> _deliveredKbps{0};
+    std::atomic<bool> _videoBrokenFlag{false};  // §Q-SELF-IDR
+    quic_video_backlog::broken_t _videoBroken;  // §Q-SELF-IDR（只有 IO 執行緒會碰）
     quic_video_backlog::limits_t _videoBacklog;  // 只有 IO 執行緒會碰
 
     // §Q-STALE-STARVE 2026-07-17：pacing 飢餓型無條件淘汰門檻。

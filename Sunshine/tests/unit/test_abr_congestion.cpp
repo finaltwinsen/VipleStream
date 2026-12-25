@@ -1484,3 +1484,54 @@ TEST(AbrDeskLossPaceDecision, TrialCutsDeferFlatPaceCeiling) {
   EXPECT_TRUE(ac::desk_loss_trial_cut_defers_pace(true));
   EXPECT_FALSE(ac::desk_loss_trial_cut_defers_pace(false));
 }
+
+// §ABR-STALE-ONCE：主機自己丟的封包，client 晚一輪回報時不可再算一次
+TEST(AbrStaleLossDedupTest, LateReportOfTheSameDropsIsNotLoss) {
+  abr_cong::stale_loss_dedup_t d;
+  const auto t0 = abr_cong::steady::time_point {} + std::chrono::seconds(100);
+  EXPECT_EQ(d.client_loss(5, 0, t0), 5);  // 主機沒丟過：照實算
+  EXPECT_EQ(d.client_loss(11, 141, t0 + std::chrono::milliseconds(500)), 0);
+  EXPECT_EQ(d.client_loss(112, 0, t0 + std::chrono::milliseconds(1200)), 0);
+  EXPECT_EQ(d.client_loss(40, 0, t0 + std::chrono::milliseconds(1700)), 22);  // 只剩 18 個可以扣
+  EXPECT_EQ(d.client_loss(40, 0, t0 + std::chrono::milliseconds(2200)), 40);
+}
+
+TEST(AbrStaleLossDedupTest, CreditExpires) {
+  abr_cong::stale_loss_dedup_t d;
+  const auto t0 = abr_cong::steady::time_point {} + std::chrono::seconds(100);
+  EXPECT_EQ(d.client_loss(0, 500, t0), 0);
+  EXPECT_EQ(d.client_loss(60, 0, t0 + std::chrono::milliseconds(3001)), 60);
+  EXPECT_EQ(d.client_loss(-1, 10, t0 + std::chrono::milliseconds(4000)), 0);
+  EXPECT_EQ(d.client_loss(30, 0, t0 + std::chrono::milliseconds(4500)), 20);  // 過期的 500 沒有加回來
+}
+
+TEST(AbrStaleCutTest, FollowsTheShareDropped) {
+  EXPECT_EQ(abr_cong::stale_cut_pct(20, 330), 84);  // 6%
+  EXPECT_EQ(abr_cong::stale_cut_pct(1, 330), 85);  // 至少降 15%
+  EXPECT_EQ(abr_cong::stale_cut_pct(100, 400), 67);
+  EXPECT_EQ(abr_cong::stale_cut_pct(300, 400), 50);  // 最多砍半
+  EXPECT_EQ(abr_cong::stale_cut_pct(5000, 400), 50);
+  EXPECT_EQ(abr_cong::stale_cut_pct(20, 0), 50);  // 估不出來照舊
+}
+
+// 26 Mbps 遇到只剩 6 Mbps 的線路：量到之後一次降到放得下，之後還在排的舊封包不再多砍
+TEST(AbrDeliveredCutTest, LandsOnWhatTheLinkDelivers) {
+  using namespace std::chrono_literals;
+  abr_cong::delivered_cut_t c;
+  const auto t0 = abr_cong::steady::time_point {} + 100s;
+  EXPECT_EQ(c.target(26000, 300, 1100, 25000, t0), 18375);  // 量到的還是變窄前的
+  EXPECT_EQ(c.target(18375, 700, 800, 6000, t0 + 500ms), 4593);  // 一次最多降到四分之一
+  EXPECT_EQ(c.target(4593, 400, 200, 6000, t0 + 1s), 4593);
+  EXPECT_EQ(c.target(4593, 40, 200, 6000, t0 + 1900ms), 4593);
+  EXPECT_EQ(c.target(4593, 40, 200, 6000, t0 + 2500ms), 3904);  // 過了還在丟才再降
+  EXPECT_EQ(c.target(3904, 40, 200, 6000, t0 + 3s), 3904);
+}
+
+TEST(AbrDeliveredCutTest, FallsBackToTheShareWhenNotMeasured) {
+  abr_cong::delivered_cut_t c;
+  const auto t0 = abr_cong::steady::time_point {} + std::chrono::seconds(100);
+  EXPECT_FALSE(c.settling(t0));
+  EXPECT_EQ(c.target(10000, 1000, 1000, 0, t0), 5000);
+  EXPECT_TRUE(c.settling(t0));
+  EXPECT_EQ(abr_cong::delivered_cut_t::fit_kbps(300), 0);
+}

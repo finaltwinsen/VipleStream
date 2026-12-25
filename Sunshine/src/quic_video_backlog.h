@@ -15,6 +15,9 @@ namespace quic_video_backlog {
   /// 上面兩個換成時間：佇列裡超過這麼久份量的影像才丟
   constexpr std::int64_t BLOCKED_MS = 100;
   constexpr std::int64_t STARVED_MS = 200;
+  /// 換路寬限期間（含開場選定路徑）不照上面的門檻丟新的影像，讓完整畫面過得去；但佇列還是要有上限
+  constexpr std::int64_t GRACE_FLOOR = 360;
+  constexpr std::int64_t GRACE_MS = 300;
   constexpr std::uint64_t WINDOW_US = 200000;
 
   /**
@@ -53,9 +56,127 @@ namespace quic_video_backlog {
       return std::max(STARVED_FLOOR, _per_second * STARVED_MS / 1000);
     }
 
+    /**
+     * §Q-GRACE-BOUND：寬限期間佇列最多堆這麼多，超過就不再收新的（完整畫面除外，見 §Q-KEYFRAME-FIRST）。
+     *
+     * 開場選定路徑也會開寬限（約 9 秒），以前這段時間完全不限：手機走行動網路、碼率高過線路時堆到 2.2 萬個，
+     * 使用者看到的是十幾秒前的畫面；延遲量的是線路，看不到主機自己的佇列，自動碼率因此 9 秒沒有降（2026-12-25 實測）。
+     */
+    [[nodiscard]] std::int64_t grace_cap() const {
+      return std::max(GRACE_FLOOR, _per_second * GRACE_MS / 1000);
+    }
+
   private:
     std::uint64_t _window_start_us = 0;
     std::int64_t _count = 0;
     std::int64_t _per_second = 0;
   };
+
+  /**
+   * §ABR-DELIVERED：對方實際收到的速率。輸入是各路徑累計送達的位元組數（picoquic 的 delivered）。
+   * 每 WINDOW_US 算一次，取最近兩段的大者——ACK 會成批到，單看一段會偏低。
+   */
+  class delivery_rate_t {
+  public:
+    static constexpr std::uint64_t WINDOW_US = 300'000;
+
+    /// @return 有新的一段算出來
+    bool on_total(std::uint64_t total_bytes, std::uint64_t now_us) {
+      if (_start_us == 0 || now_us < _start_us || total_bytes < _start_bytes) {
+        // 第一次，或路徑被刪掉讓總和變小：重新開始，這一段不算
+        _start_us = now_us;
+        _start_bytes = total_bytes;
+        return false;
+      }
+      const std::uint64_t elapsed = now_us - _start_us;
+      if (elapsed < WINDOW_US) {
+        return false;
+      }
+      _previous = _latest;
+      _latest = static_cast<int>((total_bytes - _start_bytes) * 8'000 / elapsed);
+      _start_us = now_us;
+      _start_bytes = total_bytes;
+      return true;
+    }
+
+    [[nodiscard]] int kbps() const {
+      return std::max(_latest, _previous);
+    }
+
+  private:
+    std::uint64_t _start_us = 0;
+    std::uint64_t _start_bytes = 0;
+    int _latest = 0;
+    int _previous = 0;
+  };
+
+  /**
+   * §Q-SELF-IDR：佇列塞住丟影像時，什麼時候由主機自己補一張完整畫面。
+   *
+   * 丟幾個封包 FEC 可能補得回來；這時補完整畫面反而把剛好夠用的線路塞滿，再丟、再補（2026-12-25 限速實測：
+   * 碼率爬到上限只丟 4 個，補完之後 10 秒掉到 44 fps）。要丟得夠多、確定補不回來才算斷掉。
+   */
+  class broken_t {
+  public:
+    static constexpr int DROPS = 48;
+    static constexpr std::uint64_t RETRY_US = 1'500'000;  ///< 補過還在丟，隔這麼久才再補（跟 client 的重要間隔一樣）
+    static constexpr std::uint64_t EPISODE_US = 500'000;  ///< 隔這麼久沒丟就重新數
+
+    /// 丟了一個影像。回 true＝現在要補完整畫面
+    bool on_drop(std::uint64_t now_us) {
+      if (_count > 0 && now_us - _last_drop_us > EPISODE_US) {
+        _count = 0;
+      }
+      _last_drop_us = now_us;
+      if (++_count < DROPS || (_raised_us != 0 && now_us - _raised_us < RETRY_US)) {
+        return false;
+      }
+      _raised_us = now_us;
+      _count = 0;
+      return true;
+    }
+
+    /// 新的完整畫面排進來了
+    void on_key_frame() {
+      _count = 0;
+    }
+
+  private:
+    int _count = 0;
+    std::uint64_t _last_drop_us = 0;
+    std::uint64_t _raised_us = 0;
+  };
+
+  /**
+   * §Q-AUDIO-FIRST：剛排到佇列最後面的那一個（音訊）移到第一個影像之前。
+   *
+   * 音訊跟影像共用一條先進先出的佇列，線路塞住時音訊排在幾百到幾萬個影像後面，還沒輪到就被當成過期修掉
+   * （2026-12-25：行動網路上 23 秒沒有聲音）。音訊每秒不到 0.5 Mbps，先送不影響影像。每個音訊都這樣移，
+   * 所以它們連續排在最前面、彼此順序不變；走訪的長度就是前面那幾個音訊。
+   *
+   * @tparam Node 雙向串列節點（next_misc_frame、previous_misc_frame）
+   * @return 有移動
+   */
+  template<class Node, class IsVideo>
+  bool move_last_before_first_video(Node *&first, Node *&last, IsVideo is_video) {
+    Node *node = last;
+    Node *pos = first;
+    while (pos != nullptr && pos != node && !is_video(pos)) {
+      pos = pos->next_misc_frame;
+    }
+    if (node == nullptr || pos == nullptr || pos == node) {
+      return false;
+    }
+    last = node->previous_misc_frame;
+    last->next_misc_frame = nullptr;
+    node->previous_misc_frame = pos->previous_misc_frame;
+    node->next_misc_frame = pos;
+    if (pos->previous_misc_frame != nullptr) {
+      pos->previous_misc_frame->next_misc_frame = node;
+    } else {
+      first = node;
+    }
+    pos->previous_misc_frame = node;
+    return true;
+  }
 }  // namespace quic_video_backlog

@@ -202,9 +202,16 @@ namespace quic_server {
     return true;
   }
 
+  // §Q-KEYFRAME-FIRST：影像由同一條送出執行緒依序送，前一個不是完整畫面、這一個是，就是它的開頭
+  void QuicSession::markKeyFrame(PendingDgram &dg, bool keyFrame) {
+    dg.keyFrame = keyFrame;
+    dg.keyFrameStart = keyFrame && !_producerInKeyFrame;
+    _producerInKeyFrame = keyFrame;
+  }
+
   bool QuicSession::sendDatagramScheduled(uint8_t flowType,
                                            const uint8_t *data, size_t len,
-                                           int scheduler) {
+                                           int scheduler, bool keyFrame) {
     if (!isReady()) {
       // §REVIEW-1215 R020：video／audio 等多執行緒會同時呼叫，原本 static int 遞增是資料競爭，改成 atomic
       static std::atomic<int> notReadyCount{0};
@@ -247,8 +254,10 @@ namespace quic_server {
       std::memcpy(frame.data() + DGRAM_HDR_SIZE, data, len);
 
       {
+        PendingDgram item {flowType, scheduler, false, false, std::move(frame)};
+        markKeyFrame(item, keyFrame);
         std::lock_guard<std::mutex> lock(_pendingMutex);
-        enqueuePendingLocked({flowType, scheduler, false, false, std::move(frame)});  // §REVIEW-1215 R020
+        enqueuePendingLocked(std::move(item));  // §REVIEW-1215 R020
       }
 
       if (++g.count == FEC_DATA_SHARDS) {
@@ -278,8 +287,12 @@ namespace quic_server {
     std::memcpy(frame.data() + DGRAM_HDR_SIZE, data, len);
 
     {
+      PendingDgram item {flowType, scheduler, false, false, std::move(frame)};
+      if (flowType == FLOW_VIDEO) {
+        markKeyFrame(item, keyFrame);
+      }
       std::lock_guard<std::mutex> lock(_pendingMutex);
-      enqueuePendingLocked({flowType, scheduler, false, false, std::move(frame)});  // §REVIEW-1215 R020
+      enqueuePendingLocked(std::move(item));  // §REVIEW-1215 R020
     }
     _dgramPushed++;
     return true;
@@ -329,6 +342,54 @@ namespace quic_server {
     }
     _approxVideoQueueDepth = std::max<int64_t>(0, (int64_t) _approxVideoQueueDepth - purged);
     return purged;
+  }
+
+  // §Q-GRACE-BOUND：連線層與各路徑佇列裡的影像實際有幾個（IO 執行緒專用；走訪整條佇列，不可每批都呼叫）
+  int64_t QuicSession::countQueuedVideo() const {
+    int64_t n = 0;
+    const auto count = [&n](const picoquic_misc_frame_header_t *f) {
+      for (; f != nullptr; f = f->next_misc_frame) {
+        n += picoquic_queued_datagram_flow(f) == FLOW_VIDEO ? 1 : 0;
+      }
+    };
+    count(_cnx->first_datagram);
+    for (int i = 0; i < _cnx->nb_paths; i++) {
+      if (_cnx->path[i] != nullptr) {
+        count(_cnx->path[i]->first_datagram);
+      }
+    }
+    return n;
+  }
+
+  // §Q-KEYFRAME-FIRST：從最舊的丟起，佇列裡的影像只留 keep 個；丟掉的算進 stale，自動碼率馬上看得到（IO 執行緒專用）
+  int64_t QuicSession::trimQueuedVideo(int64_t keep) {
+    int64_t excess = countQueuedVideo() - keep;
+    int64_t evicted = 0;
+    const auto trim = [&](picoquic_misc_frame_header_t **first, picoquic_misc_frame_header_t **last) {
+      picoquic_misc_frame_header_t *f = *first;
+      while (f != nullptr && excess > 0) {
+        picoquic_misc_frame_header_t *next = f->next_misc_frame;
+        if (picoquic_queued_datagram_flow(f) == FLOW_VIDEO) {
+          picoquic_delete_misc_or_dg(first, last, f);
+          excess--;
+          evicted++;
+        }
+        f = next;
+      }
+    };
+    trim(&_cnx->first_datagram, &_cnx->last_datagram);
+    for (int i = 0; i < _cnx->nb_paths; i++) {
+      if (_cnx->path[i] != nullptr) {
+        trim(&_cnx->path[i]->first_datagram, &_cnx->path[i]->last_datagram);
+      }
+    }
+    if (evicted > 0) {
+      _dgramDroppedStale += evicted;
+      _staleDropsForAbr += evicted;
+      _lastStaleDropUs.store(picoquic_current_time(), std::memory_order_release);
+    }
+    _approxVideoQueueDepth = excess + keep;
+    return evicted;
   }
 
   void QuicSession::feedControlStream(const uint8_t *data, size_t len) {
@@ -411,9 +472,13 @@ namespace quic_server {
     std::memcpy(frame.data() + DGRAM_HDR_SIZE, data, len);
 
     {
-      std::lock_guard<std::mutex> lock(_pendingMutex);
       // reinject=true → drain loop 看到此 flag 會 fan-out 到所有 active path
-      enqueuePendingLocked({flowType, SCHED_AUTO, false, true, std::move(frame)});  // §REVIEW-1215 R020
+      PendingDgram item {flowType, SCHED_AUTO, false, true, std::move(frame)};
+      if (flowType == FLOW_VIDEO) {
+        markKeyFrame(item, true);  // 只有完整畫面會走這裡
+      }
+      std::lock_guard<std::mutex> lock(_pendingMutex);
+      enqueuePendingLocked(std::move(item));  // §REVIEW-1215 R020
     }
     _dgramPushed++;
     _dgramQueuedByFlow[flowType < 4 ? flowType : 0]++;
@@ -611,8 +676,15 @@ namespace quic_server {
     // 滑鼠延遲。這裡減去已送出量，batch loop 裡會加回新入隊量。
     {
       uint64_t currentBytesSent = 0;
+      uint64_t delivered = 0;
       for (int i = 0; i < _cnx->nb_paths; i++) {
-        if (_cnx->path[i]) currentBytesSent += _cnx->path[i]->bytes_sent;
+        if (_cnx->path[i]) {
+          currentBytesSent += _cnx->path[i]->bytes_sent;
+          delivered += _cnx->path[i]->delivered;
+        }
+      }
+      if (_deliveryRate.on_total(delivered, picoquic_current_time())) {
+        _deliveredKbps.store(_deliveryRate.kbps(), std::memory_order_relaxed);
       }
       int64_t delta = (int64_t)(currentBytesSent - _lastTotalBytesSent);
       _lastTotalBytesSent = currentBytesSent;
@@ -1704,6 +1776,8 @@ namespace quic_server {
     const int64_t staleBlockedDepth = _videoBacklog.blocked();
     const int64_t staleStarvedDepth = _videoBacklog.starved();
 
+    const int64_t graceCap = _videoBacklog.grace_cap();  // §Q-GRACE-BOUND
+
     bool audioQueuedThisBatch = false;
     std::vector<PendingDgram> retryAfterBatch;  // §Q-DGRAM-RETRY：這一輪失敗、下輪放回最前面
     for (auto &dg : batch) {
@@ -1735,23 +1809,35 @@ namespace quic_server {
       // §ABR-QSTALE-FEEDBACK 2026-07-16：server 自己丟掉的 video datagram
       // ＝下行壅塞最直接的證據，回饋 run_abr_aimd。
       // §Q-STALE-ONCE (ultrareview #6)：條件與丟棄帳本以前寫了兩份，合成一份。
-      bool staleDrop = ft == FLOW_VIDEO && _pathSwitchGraceCycles == 0 &&
-          ((quicBackpressured && _approxVideoQueueDepth > staleBlockedDepth) ||
-           _approxVideoQueueDepth > staleStarvedDepth);
+      // §Q-KEYFRAME-FIRST：塞住的時候，完整畫面前面排著的影像都用不到了（後面的畫面只參考它），清掉讓它馬上送。
+      // 以前塞滿時丟的是最新排進來的，完整畫面自己也被丟，client 一直重要、畫面停好幾秒（2026-12-25 限速實測）。
+      if (dg.keyFrameStart) {
+        _videoBroken.on_key_frame();
+        const uint64_t nowKey = picoquic_current_time();
+        if (_approxVideoQueueDepth > staleBlockedDepth || nowKey - _lastStaleDropUs.load(std::memory_order_relaxed) < 1000000) {
+          const int64_t evicted = trimQueuedVideo(0);
+          if (evicted > 0 && nowKey - _keyFrameLogUs > 2000000) {
+            _keyFrameLogUs = nowKey;
+            BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-KEYFRAME-FIRST: key frame while the queue is backed up - dropped " << evicted
+                            << " older video datagrams";
+          }
+        }
+      }
+      // §Q-GRACE-BOUND：換路寬限期間（含開場）門檻放寬到 0.3 秒，但還是有上限；以前完全不限，窄線路上堆到十幾秒
+      const bool inGrace = _pathSwitchGraceCycles > 0;
+      bool staleDrop = ft == FLOW_VIDEO && !dg.keyFrame &&
+          (inGrace ? _approxVideoQueueDepth > graceCap :
+                     (quicBackpressured && _approxVideoQueueDepth > staleBlockedDepth) ||
+                       _approxVideoQueueDepth > staleStarvedDepth);
       // §Q-STALE-DGLEN：飢餓分支（沒有 backpressure、只憑估計值）在丟之前先實際數一次佇列。估計值是用位元組
       // 換算的，偏掉時會把空佇列當成塞滿。只在單一路徑（影像走連線層佇列，和 §K.11 的實數同一條）時查核，
       // 每 100 ms 最多一次；佇列真的很深時走訪成本才高，而那時本來就該丟。
-      if (staleDrop && !quicBackpressured && bestVideoPath < 0) {
+      if (staleDrop && (inGrace || (!quicBackpressured && bestVideoPath < 0))) {
         const uint64_t nowVerify = picoquic_current_time();
         if (nowVerify - _lastStaleVerifyUs > 100000) {
           _lastStaleVerifyUs = nowVerify;
-          int64_t real = 0;
-          for (picoquic_misc_frame_header_t *q = _cnx->first_datagram; q != NULL; q = q->next_misc_frame) {
-            if (picoquic_queued_datagram_flow(q) == FLOW_VIDEO) {
-              real++;
-            }
-          }
-          if (real <= staleStarvedDepth) {
+          const int64_t real = countQueuedVideo();
+          if (real <= (inGrace ? graceCap : staleStarvedDepth)) {
             static int corrected = 0;
             if (corrected++ < 20) {
               BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-STALE-DGLEN: estimate " << _approxVideoQueueDepth << " but the queue really holds "
@@ -1764,13 +1850,19 @@ namespace quic_server {
       }
       if (staleDrop) {
         uint64_t nowStale = picoquic_current_time();
+        if (inGrace && nowStale - _graceCapLogUs > 2000000) {
+          _graceCapLogUs = nowStale;
+          BOOST_LOG(info) << "[VIPLE-MPQUIC] §Q-GRACE-BOUND: " << _approxVideoQueueDepth << " video datagrams queued during path-switch grace (cap "
+                          << graceCap << ") - dropping new ones";
+        }
         if (_staleStallStart != 0 && nowStale - _staleStallStart > 3000000) {  // 3 秒
-          _approxVideoQueueDepth = 0;
+          // §Q-GRACE-BOUND：佇列真的塞滿就清掉舊的；以前直接歸零再放行 500 輪，塞住的線路上會越堆越深
+          const int64_t valveEvicted = trimQueuedVideo(0);
           _pathSwitchGraceCycles = 500;  // ~3 秒 grace
           _staleStallStart = 0;
           BOOST_LOG(warning) << "[VIPLE-MPQUIC] §Q-STALE-SAFETY-VALVE: "
-                             << "video stalled 3s — resetting approxVQ + grace "
-                             << "(dgramDroppedStale=" << _dgramDroppedStale << ")";
+                             << "video stalled 3s — dropped " << valveEvicted << " old datagrams, " << _approxVideoQueueDepth
+                             << " left (dgramDroppedStale=" << _dgramDroppedStale << ")";
           // 不 continue — 讓這個 datagram 通過（grace 剛恢復）
         } else {
           if (_staleStallStart == 0) {
@@ -1779,6 +1871,10 @@ namespace quic_server {
           _dgramDroppedStale++;
           _staleDropsForAbr++;
           _lastStaleDropUs.store(nowStale, std::memory_order_release);
+          // §Q-SELF-IDR：這一刻起後面的畫面 client 都解不出來。它要等佇列裡剩下的收完才會發現，主機先自己補
+          if (_videoBroken.on_drop(nowStale)) {
+            _videoBrokenFlag.store(true, std::memory_order_release);
+          }
           continue;
         }
       } else if (ft == FLOW_VIDEO) {
@@ -1853,6 +1949,12 @@ namespace quic_server {
             _cnx, bestVideoPath, dg.data.size(), dg.data.data());
       } else {
         qret = picoquic_queue_datagram_frame(_cnx, dg.data.size(), dg.data.data());
+        if (qret == 0 && ft == FLOW_AUDIO) {
+          // §Q-AUDIO-FIRST：不要排在還沒送出去的影像後面
+          quic_video_backlog::move_last_before_first_video(_cnx->first_datagram, _cnx->last_datagram, [](const auto *f) {
+            return picoquic_queued_datagram_flow(f) == FLOW_VIDEO;
+          });
+        }
       }
       if (qret != 0) {
         _dgramFailedByFlow[ft]++;

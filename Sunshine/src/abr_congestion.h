@@ -268,6 +268,89 @@ namespace abr_cong {
   }
 
   /**
+   * §ABR-STALE-ONCE：主機自己從佇列丟掉的影像封包，約一個來回之後 client 會當成掉包再回報一次。同一輪取大者只擋得住
+   * 剛好同時到的；晚一輪到的會讓同一批再砍一半（2026-12-25 行動網路實測：13139 → 6569 → 3284，0.7 秒內兩刀）。
+   * 這裡記住主機丟了幾個，之後 k_keep 內回報的掉包先從裡面扣；扣完還有剩的才是線路上另外掉的。
+   */
+  class stale_loss_dedup_t {
+  public:
+    static constexpr std::chrono::milliseconds k_keep {3000};
+
+    /// @return 這一輪扣掉「主機自己丟過的」之後的掉包數（不含這一輪的 stale）
+    int client_loss(int lost, std::uint64_t stale, steady::time_point now) {
+      if (stale > 0) {
+        credit_ = (now - last_stale_ > k_keep ? 0 : credit_) + stale;
+        last_stale_ = now;
+      } else if (now - last_stale_ > k_keep) {
+        credit_ = 0;
+      }
+      const auto dup = std::min<std::uint64_t>(credit_, (std::uint64_t) std::max(lost, 0));
+      credit_ -= dup;
+      return std::max(lost, 0) - (int) dup;
+    }
+
+  private:
+    std::uint64_t credit_ = 0;
+    steady::time_point last_stale_ {};
+  };
+
+  /**
+   * §ABR-STALE-ONCE：主機自己丟封包時要降到原本的百分之幾。丟掉的比例就是碼率超出線路的比例，直接照它降、再多降一成讓
+   * 佇列排空；以前不看比例，500 ms 內丟 16 個就砍半，6 Mbps 的線路會一直在 2.7～6 Mbps 之間來回。
+   * 最多降到一半、最少降 15%。封包數估不出來或太少時照舊砍半。
+   */
+  constexpr int stale_cut_pct(std::uint64_t dropped, int expected) {
+    if (expected < 100) {
+      return 50;
+    }
+    const auto lost_pct = std::min<std::uint64_t>(dropped * 100 / (std::uint64_t) expected, 100);
+    return std::clamp((100 - (int) lost_pct) * 90 / 100, 50, 85);
+  }
+
+  /**
+   * §ABR-DELIVERED：主機的 QUIC 佇列塞到要丟影像時，直接降到「線路這半秒實際送到的量」放得下的碼率。
+   *
+   * 塞住的時候送到多少就是線路有多寬，不必一刀一刀猜；以前每半秒砍半，前一刀還沒生效就再砍，6 Mbps 的線路兩秒內從
+   * 26 Mbps 砍到 2 Mbps（2026-12-25 限速實測）。已經降到放得下之後 k_settle 內還在丟的，是降之前堆的，不再降；
+   * 過了還在丟才再降 15%。量不到送達量時照丟掉的比例降（stale_cut_pct）。
+   */
+  class delivered_cut_t {
+  public:
+    static constexpr std::chrono::milliseconds k_settle {1500};
+
+    /// 線路送得到 delivered_kbps 時影像碼率放多少：扣掉音訊與控制，再扣補償、標頭與一點餘裕讓佇列排空
+    static constexpr int fit_kbps(int delivered_kbps) {
+      return std::max(delivered_kbps - 500, 0) * 3 / 4;
+    }
+
+    int target(int base, std::uint64_t dropped, int expected, int delivered_kbps, steady::time_point now) {
+      if (delivered_kbps <= 0) {
+        last_cut_ = now;
+        return base * stale_cut_pct(dropped, expected) / 100;
+      }
+      const int step = base * 85 / 100;
+      const int fit = fit_kbps(delivered_kbps);
+      if (fit >= step) {
+        if (settling(now)) {
+          return base;
+        }
+        last_cut_ = now;
+        return step;
+      }
+      last_cut_ = now;
+      return std::max(fit, base / 4);
+    }
+
+    /// 剛因為佇列塞住降過碼
+    bool settling(steady::time_point now) const {
+      return last_cut_ != steady::time_point {} && now - last_cut_ < k_settle;
+    }
+
+  private:
+    steady::time_point last_cut_ {};
+  };
+
+  /**
    * §DESK-LOSSRATE-TRIAL（2026-12-24）：2D 的「延遲沒升的掉包」先分是塞車還是線路自己的隨機掉包。
    *
    * 現況：延遲正常時只要 > 30 個／秒且 ≥ 1% 就每 500 ms 降 15%，一路降到每秒低於 30 個——固定 1% 的隨機掉包

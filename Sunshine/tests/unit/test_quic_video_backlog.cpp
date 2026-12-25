@@ -53,3 +53,100 @@ TEST(QuicVideoBacklogTest, ClockGoingBackDoesNotBlowUp) {
   l.on_batch(10, 1300000);
   EXPECT_EQ(l.blocked(), 60);
 }
+
+TEST(QuicVideoBacklogTest, GraceIsBounded) {
+  quic_video_backlog::limits_t l;
+  EXPECT_EQ(l.grace_cap(), 360);
+  feed(l, 88, 2, 1000000);  // 5280/s
+  EXPECT_NEAR(static_cast<double>(l.grace_cap()), 1584.0, 180.0);
+  EXPECT_GT(l.grace_cap(), l.starved());
+}
+
+namespace {
+  struct node_t {
+    node_t *next_misc_frame = nullptr;
+    node_t *previous_misc_frame = nullptr;
+    char kind = 0;
+  };
+
+  /// 照字串逐一排進佇列（小寫 v＝影像，其餘不是影像），音訊（數字）排完就往前移；回傳最後的順序
+  std::string queue_order(const std::string &arrivals) {
+    std::vector<node_t> nodes(arrivals.size());
+    node_t *first = nullptr;
+    node_t *last = nullptr;
+    for (size_t i = 0; i < arrivals.size(); ++i) {
+      node_t *n = &nodes[i];
+      n->kind = arrivals[i];
+      n->previous_misc_frame = last;
+      (last != nullptr ? last->next_misc_frame : first) = n;
+      last = n;
+      if (n->kind >= '0' && n->kind <= '9') {
+        quic_video_backlog::move_last_before_first_video(first, last, [](const node_t *f) {
+          return f->kind == 'v';
+        });
+      }
+    }
+    std::string forward;
+    for (node_t *f = first; f != nullptr; f = f->next_misc_frame) {
+      forward += f->kind;
+    }
+    std::string backward;
+    for (node_t *f = last; f != nullptr; f = f->previous_misc_frame) {
+      backward.insert(backward.begin(), f->kind);
+    }
+    EXPECT_EQ(forward, backward);
+    return forward;
+  }
+}  // namespace
+
+TEST(QuicVideoBacklogTest, AudioGoesAheadOfQueuedVideoInOrder) {
+  EXPECT_EQ(queue_order(""), "");
+  EXPECT_EQ(queue_order("1"), "1");
+  EXPECT_EQ(queue_order("12"), "12");
+  EXPECT_EQ(queue_order("v1"), "1v");
+  EXPECT_EQ(queue_order("vvv1v2vv3"), "123vvvvvv");
+  EXPECT_EQ(queue_order("hv1v2"), "h12vv");  // 交握完成之類的框留在原位
+}
+
+TEST(QuicVideoBacklogTest, DeliveryRateFollowsWhatArrived) {
+  quic_video_backlog::delivery_rate_t r;
+  std::uint64_t now = 1000000;
+  std::uint64_t total = 0;
+  const auto run = [&](std::uint64_t kbps, int ms) {
+    for (int i = 0; i < ms / 10; ++i) {
+      now += 10000;
+      total += kbps * 10 / 8;
+      r.on_total(total, now);
+    }
+  };
+  r.on_total(total, now);
+  EXPECT_EQ(r.kbps(), 0);
+  run(24000, 600);
+  EXPECT_NEAR(r.kbps(), 24000, 200);
+  run(6000, 600);
+  EXPECT_NEAR(r.kbps(), 6000, 200);
+  total = 0;  // 路徑被刪掉，總和變小
+  EXPECT_FALSE(r.on_total(total, now + 400000));
+  EXPECT_NEAR(r.kbps(), 6000, 200);
+}
+
+TEST(QuicVideoBacklogTest, OnlyALargeDropAsksForAKeyFrame) {
+  using quic_video_backlog::broken_t;
+  broken_t b;
+  std::uint64_t now = 5000000;
+  const auto drop = [&](int n) {
+    int raised = 0;
+    for (int i = 0; i < n; ++i) {
+      raised += b.on_drop(now += 1000) ? 1 : 0;
+    }
+    return raised;
+  };
+  EXPECT_EQ(drop(4), 0);  // 幾個封包交給 FEC
+  now += broken_t::EPISODE_US + 1;
+  EXPECT_EQ(drop(broken_t::DROPS - 1), 0);  // 隔很久的不累加
+  EXPECT_EQ(drop(1), 1);
+  EXPECT_EQ(drop(300), 0);  // 剛補過
+  b.on_key_frame();
+  now += broken_t::RETRY_US;
+  EXPECT_EQ(drop(broken_t::DROPS), 1);
+}
