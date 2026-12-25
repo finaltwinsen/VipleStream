@@ -28,7 +28,6 @@
 - **Linux 桌面 client 每幾秒慢一張（40～60 ms）** — 等合成器還緩衝；在 KWin 虛擬桌面加 NVIDIA 量到，`vkcube` 也會。先在真的螢幕上看 `[VIPLE-VKFRUC-Stats]` 的 `p99.9`，會才處理。
 - **聲音的同位包延後送** — 先看外地單一連線場次的 `[VIPLE-AUDIO-GAP]`：多數只掉一包才值得做。
 - **桌面 Vulkan 補幀：真幀與補幀各停多久** — 120 Hz 螢幕開 `VIPLE_VKFRUC_PRESENT_HOLD=1` 跑一場，`[VIPLE-PRESENT-HOLD]` 的 `ratio` 不接近 1 才調。
-- **串流中傳檔要不要限速** — 大檔兩個方向各一次看 `[VIPLE-XFER-IMPACT]`；延遲增加不到 5 ms 就不做。
 - **舊版淘汰後** — 關掉中繼的寬鬆規則與共用 token；picoquic fork 直接提供純 ACK 逾時的計數。
 
 ## C. 還要驗
@@ -37,7 +36,6 @@
 
 ### 無人就能做
 
-- **Linux 主機多連線** — 平面那一場要有兩張網卡的 client（VR 輪流斷一條已過）。
 - **Linux 擷取** — 桌面入口（portal）擷取時改解析度 10 次都恢復（會動到使用者的螢幕，要在別的機器做）。
 - **主機分享的影片（頭盔）** — 外網播高碼率影片、跳轉、暫停 5 分鐘再播。
 
@@ -80,7 +78,7 @@
 - **網路** — 兩層路由器都把 UDP 48019（瀏覽器直連）與 41641（Tailscale）轉給主機，或最外層改橋接；頭盔終端機執行 `sudo tailscale set --operator=$USER`。
 - **帳號** — CachyOS 的 Steam 按 Real VR Fishing 與 All-In-One Sports VR 的授權；HITMAN 的隱私權政策；登入主機網頁看一次 VR 分頁並存設定。
 - **送出** — 向 Microsoft 送 Windows client 的誤判檔案（材料已備好）；log 收件端重新部署 `tools/logdrop/Code.gs`；GitHub 建 `bug` 與 `from-app` 標籤。
-- **主機托盤** — 傳小檔與 3 GB 檔給 client、中途斷網要續傳；串流開始與結束的瞬間點圖示不可卡死。
+- **主機托盤** — 傳小檔與 3 GB 檔給 client、中途斷網要續傳；串流開始與結束的瞬間點圖示不可卡死。 傳 3 GB 時順便看 client log 的 `[VIPLE-XFER-IMPACT]`：延遲增加不到 5 ms 就不用做傳檔限速。
 - **小米平板** — 裝最新版串兩場：勾「延展」看留白；補幀第二場直接 60 fps；接實體鍵盤按組合鍵切統計。
 - **實體 Steam Controller** — 短按、震動、睡著時叫醒、不經接收器直連、接在 Android 上。
 - **匿名 log 整場錄製** — 同意後開「自動傳送匿名 log」串一場（會真的上傳一份）。
@@ -91,6 +89,7 @@
 - **Linux 主機的反作弊遊戲自動只用一張卡** — 那台沒有裝帶反作弊的 VR 遊戲；判斷規則有單元測試。
 - **AMD 或 Intel 顯示卡** — client：硬解加補幀、VAAPI、補幀畫質；主機：AMF、QuickSync、中途改碼率與幀率、內顯的補幀向量耗時；混合顯示卡接外接螢幕。
 - **Ubuntu 真機用 sudo 自我更新、可攜安裝** — 要那台 Ubuntu 筆電開機；容器裡的 .deb 更新已過。
+- **Linux 主機多連線** — 平面那一場要有兩張網卡的 client（VR 輪流斷一條已過）。
 - **Linux 其他組合** — wlroots、X11、GNOME（螢幕休眠先叫醒）、三張以上的卡。
 - **雙顯卡的特殊卡** — GTX 10 系列以前、第二張卡沒開 ReBAR、兩張都能編 AV1、兩顆以上 NVENC。
 - **Meta Quest 與 VITURE 眼鏡** — 見 A 節的 Quest 移植；VITURE 看姿態預測與「多轉再彈回」，`SET_DISPLAY_MODE 0x32` 會黑屏、不可送。
