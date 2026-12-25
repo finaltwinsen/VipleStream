@@ -24,6 +24,11 @@ GPL-3.0。用 git apply 套用；開頭這段說明會被 git apply 略過。
   0008  遊戲交出第一張貼圖時要把 OpenXR 場次換成用遊戲的顯示裝置重建：原本先把「已經換好」的旗標設起來才開始換，遊戲在另一條執行緒
         呼叫 SetOverlayTexture、GetPose 等就會讀到還沒建好（空）的場次資料而當掉（GRIP 主執行緒送 overlay、繪圖執行緒送畫面時
         重現）。改成整段上鎖、換好才設旗標；換的那一下其他執行緒等新的場次資料發布，舊的資料不釋放（可能還有人在讀）
+  0009  遊戲問一下就中止的方法改成回答，不再把遊戲關掉（SteamVR 上同樣的呼叫都不會讓遊戲結束）
+        - IVRCompositor::GetPosesForFrame：回目前這一格的姿態（沒有保存歷史；HITMAN 會用到）
+        - 同一眼交兩次貼圖：跟 SteamVR 一樣回 VRCompositorError_AlreadySubmitted
+        - 鏡像視窗、動態平滑、累計統計、效能測試、擷取輸入焦點、目前的場景程式：回「沒有」、0 或遊戲自己
+        - IVRInput 開啟綁定介面：回 VRInputError_NoSteam（這裡沒有綁定介面）
 
 建置（Windows x64）：子模組 libs/openxr-sdk＝KhronosGroup/OpenXR-SDK 91a8a8d9、libs/glm＝g-truc/glm bf71a834；
 libs/vulkan 用 Vulkan SDK 的 Include 與 vulkan-1.lib。cmake -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo，target OCOVR，
@@ -624,11 +629,43 @@ index 199570c..0d8d4bd 100644
  
  class XrExt;
  extern XrExt* xr_ext;
+diff --git a/OpenOVR/Reimpl/BaseApplications.cpp b/OpenOVR/Reimpl/BaseApplications.cpp
+index 614daca..ce35f91 100644
+--- a/OpenOVR/Reimpl/BaseApplications.cpp
++++ b/OpenOVR/Reimpl/BaseApplications.cpp
+@@ -122,7 +122,8 @@ BaseApplications::EVRApplicationTransitionState BaseApplications::GetTransitionS
+ }
+ BaseApplications::EVRSceneApplicationState BaseApplications::GetSceneApplicationState()
+ {
+-	STUBBED();
++	// The game asking is the scene application
++	return EVRSceneApplicationState_Running;
+ }
+ EVRApplicationError BaseApplications::PerformApplicationPrelaunchCheck(const char* pchAppKey)
+ {
+@@ -175,5 +176,5 @@ EVRApplicationError BaseApplications::LaunchInternalProcess(const char* pchBinar
+ }
+ uint32_t BaseApplications::GetCurrentSceneProcessId()
+ {
+-	STUBBED();
++	return GetCurrentProcessId();
+ }
 diff --git a/OpenOVR/Reimpl/BaseCompositor.cpp b/OpenOVR/Reimpl/BaseCompositor.cpp
-index da173a8..e44ba9d 100644
+index da173a8..9508df9 100644
 --- a/OpenOVR/Reimpl/BaseCompositor.cpp
 +++ b/OpenOVR/Reimpl/BaseCompositor.cpp
-@@ -292,7 +292,25 @@ ovr_enum_t BaseCompositor::Submit(EVREye eye, const Texture_t* texture, const VR
+@@ -252,7 +252,9 @@ ovr_enum_t BaseCompositor::Submit(EVREye eye, const Texture_t* texture, const VR
+ 		eyeState = rightEyeSubmitted;
+ 
+ 	if (eyeState) {
+-		OOVR_ABORT("Eye already submitted!");
++		// SteamVR refuses the second texture and lets the game go on
++		OOVR_LOG_ONCEF("Eye %d was already submitted for this frame", (int)eye);
++		return VRCompositorError_AlreadySubmitted;
+ 	}
+ 
+ 	if (eye == Eye_Left)
+@@ -292,7 +294,25 @@ ovr_enum_t BaseCompositor::Submit(EVREye eye, const Texture_t* texture, const VR
  
  ovr_enum_t BaseCompositor::SubmitWithArrayIndex(vr::EVREye eye, const vr::Texture_t* texture, uint32_t idx, const vr::VRTextureBounds_t* bounds, vr::EVRSubmitFlags submitFlags)
  {
@@ -655,7 +692,25 @@ index da173a8..e44ba9d 100644
  }
  
  void BaseCompositor::ClearLastSubmittedFrame()
-@@ -390,6 +408,8 @@ float BaseCompositor::GetCurrentGridAlpha()
+@@ -348,12 +368,15 @@ uint32_t BaseCompositor::GetFrameTimings(vr::Compositor_FrameTiming* pTiming, ui
+ 
+ float BaseCompositor::GetFrameTimeRemaining()
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("Not implemented, returning 0");
++	return 0.0f;
+ }
+ 
+ void BaseCompositor::GetCumulativeStats(OOVR_Compositor_CumulativeStats* pStats, uint32_t nStatsSizeInBytes)
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("Not implemented, returning empty stats");
++	if (pStats)
++		memset(pStats, 0, nStatsSizeInBytes);
+ }
+ 
+ void BaseCompositor::FadeToColor(float fSeconds, float fRed, float fGreen, float fBlue, float fAlpha, bool bBackground)
+@@ -390,6 +413,8 @@ float BaseCompositor::GetCurrentGridAlpha()
  
  ovr_enum_t BaseCompositor::SetSkyboxOverride(const Texture_t* pTextures, uint32_t unTextureCount)
  {
@@ -664,6 +719,93 @@ index da173a8..e44ba9d 100644
  	return BackendManager::Instance().SetSkyboxOverride(pTextures, unTextureCount);
  }
  
+@@ -405,27 +430,28 @@ void BaseCompositor::CompositorBringToFront()
+ 
+ void BaseCompositor::CompositorGoToBack()
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("Not implemented, ignored");
+ }
+ 
+ void BaseCompositor::CompositorQuit()
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("Not implemented, ignored");
+ }
+ 
+ bool BaseCompositor::IsFullscreen()
+ {
+-	STUBBED();
++	return true;
+ }
+ 
+ uint32_t BaseCompositor::GetCurrentSceneFocusProcess()
+ {
+-	STUBBED();
++	// The game is the only application there is
++	return GetCurrentProcessId();
+ }
+ 
+ uint32_t BaseCompositor::GetLastFrameRenderer()
+ {
+-	STUBBED();
++	return GetCurrentProcessId();
+ }
+ 
+ bool BaseCompositor::CanRenderScene()
+@@ -435,22 +461,22 @@ bool BaseCompositor::CanRenderScene()
+ 
+ void BaseCompositor::ShowMirrorWindow()
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("There is no mirror window, ignored");
+ }
+ 
+ void BaseCompositor::HideMirrorWindow()
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("There is no mirror window, ignored");
+ }
+ 
+ bool BaseCompositor::IsMirrorWindowVisible()
+ {
+-	STUBBED();
++	return false;
+ }
+ 
+ void BaseCompositor::CompositorDumpImages()
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("Not implemented, ignored");
+ }
+ 
+ bool BaseCompositor::ShouldAppRenderWithLowResources()
+@@ -555,12 +581,12 @@ ovr_enum_t BaseCompositor::SubmitExplicitTimingData()
+ 
+ bool BaseCompositor::IsMotionSmoothingSupported()
+ {
+-	STUBBED();
++	return false;
+ }
+ 
+ bool BaseCompositor::IsMotionSmoothingEnabled()
+ {
+-	STUBBED();
++	return false;
+ }
+ 
+ bool BaseCompositor::IsCurrentSceneFocusAppLoading()
+@@ -598,5 +624,9 @@ ovr_enum_t BaseCompositor::GetLastPosePredictionIDs(uint32_t* pRenderPosePredict
+ 
+ ovr_enum_t BaseCompositor::GetPosesForFrame(uint32_t unPosePredictionID, TrackedDevicePose_t* pPoseArray, uint32_t unPoseArrayCount)
+ {
+-	STUBBED();
++	// No pose history is kept (GetLastPosePredictionIDs always hands out 0), so answer with the poses of the current frame:
++	// that is what a game wants when it asks with the most recent ID.
++	if (!pPoseArray || unPoseArrayCount == 0)
++		return VRCompositorError_RequestFailed;
++	return GetLastPoses(pPoseArray, unPoseArrayCount, nullptr, 0);
+ }
 diff --git a/OpenOVR/Reimpl/BaseCompositor.h b/OpenOVR/Reimpl/BaseCompositor.h
 index 458cc6a..b699b4d 100644
 --- a/OpenOVR/Reimpl/BaseCompositor.h
@@ -693,6 +835,38 @@ index 458cc6a..b699b4d 100644
  	/** Clears the frame that was sent with the last call to Submit. This will cause the
  	 * compositor to show the grid until Submit is called again. */
  	void ClearLastSubmittedFrame();
+diff --git a/OpenOVR/Reimpl/BaseInput.cpp b/OpenOVR/Reimpl/BaseInput.cpp
+index 1091a21..4b67d6c 100644
+--- a/OpenOVR/Reimpl/BaseInput.cpp
++++ b/OpenOVR/Reimpl/BaseInput.cpp
+@@ -2502,13 +2502,14 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
+ 
+ EVRInputError BaseInput::ShowActionOrigins(VRActionSetHandle_t actionSetHandle, VRActionHandle_t ulActionHandle)
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("There is no binding UI");
++	return VRInputError_NoSteam;
+ }
+ EVRInputError BaseInput::ShowBindingsForActionSet(VR_ARRAY_COUNT(unSetCount) VRActiveActionSet_t* pSets, uint32_t unSizeOfVRSelectedActionSet_t,
+     uint32_t unSetCount, VRInputValueHandle_t originToHighlight)
+ {
+-
+-	STUBBED();
++	OOVR_LOG_ONCE("There is no binding UI");
++	return VRInputError_NoSteam;
+ }
+ 
+ EVRInputError BaseInput::GetComponentStateForBinding(const char* pchRenderModelName, const char* pchComponentName,
+@@ -2528,7 +2529,8 @@ bool BaseInput::IsUsingLegacyInput()
+ EVRInputError BaseInput::OpenBindingUI(const char* pchAppKey, VRActionSetHandle_t ulActionSetHandle,
+     VRInputValueHandle_t ulDeviceHandle, bool bShowOnDesktop)
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("There is no binding UI");
++	return VRInputError_NoSteam;
+ }
+ 
+ EVRInputError BaseInput::GetBindingVariant(vr::VRInputValueHandle_t ulDevicePath, char* pchVariantArray, uint32_t unVariantArraySize)
 diff --git a/OpenOVR/Reimpl/BaseOverlay.cpp b/OpenOVR/Reimpl/BaseOverlay.cpp
 index f095f4e..1f1b473 100644
 --- a/OpenOVR/Reimpl/BaseOverlay.cpp
@@ -852,7 +1026,7 @@ index f19f598..1b32ed4 100644
  
  		// TODO should we allow too small buffers?
 diff --git a/OpenOVR/Reimpl/BaseSystem.cpp b/OpenOVR/Reimpl/BaseSystem.cpp
-index 60b5264..74b4920 100644
+index 60b5264..893ea99 100644
 --- a/OpenOVR/Reimpl/BaseSystem.cpp
 +++ b/OpenOVR/Reimpl/BaseSystem.cpp
 @@ -635,6 +635,25 @@ bool BaseSystem::PollNextEvent(VREvent_t* pEvent, uint32_t uncbVREvent)
@@ -881,6 +1055,36 @@ index 60b5264..74b4920 100644
  bool BaseSystem::PollNextEventWithPose(ETrackingUniverseOrigin eOrigin, VREvent_t* pEvent, uint32_t uncbVREvent, vr::TrackedDevicePose_t* pTrackedDevicePose)
  {
  	memset(pEvent, 0, uncbVREvent);
+@@ -782,12 +801,12 @@ const char* BaseSystem::GetControllerAxisTypeNameFromEnum(EVRControllerAxisType
+ 
+ bool BaseSystem::CaptureInputFocus()
+ {
+-	STUBBED();
++	// Nothing else competes for the input
++	return true;
+ }
+ 
+ void BaseSystem::ReleaseInputFocus()
+ {
+-	STUBBED();
+ }
+ 
+ bool BaseSystem::IsInputFocusCapturedByAnotherProcess()
+@@ -839,12 +858,12 @@ HmdMatrix44_t BaseSystem::GetProjectionMatrix(EVREye eye, float znear, float zfa
+ 
+ void BaseSystem::PerformanceTestEnableCapture(bool bEnable)
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("Not implemented, ignored");
+ }
+ 
+ void BaseSystem::PerformanceTestReportFidelityLevelChange(int nFidelityLevel)
+ {
+-	STUBBED();
++	OOVR_LOG_ONCE("Not implemented, ignored");
+ }
+ 
+ // Tracking origin stuff
 diff --git a/OpenOVR/Reimpl/BaseSystem.h b/OpenOVR/Reimpl/BaseSystem.h
 index 53ec201..952ed3c 100644
 --- a/OpenOVR/Reimpl/BaseSystem.h

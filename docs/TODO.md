@@ -26,7 +26,6 @@
 - **主機升到 FFmpeg 9** — 已換 9.1，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
 - **Linux 桌面 client 每幾秒慢一張（40～60 ms）** — 等合成器還緩衝；在 KWin 虛擬桌面加 NVIDIA 量到，`vkcube` 也會。先在真的螢幕上看 `[VIPLE-VKFRUC-Stats]` 的 `p99.9`，會才處理。
 - **桌面 Vulkan 補幀：真幀與補幀各停多久** — 120 Hz 螢幕開 `VIPLE_VKFRUC_PRESENT_HOLD=1` 跑一場，`[VIPLE-PRESENT-HOLD]` 的 `ratio` 不接近 1 才調。
-- **Windows 的 OpenComposite 補 `GetPosesForFrame`** — 現在一呼叫就中止（HITMAN 會用到；失敗後會自動改走 SteamVR）。照 Linux 的 `tools/xrizer` 回目前的姿態，下次重編時一起做。
 - **舊版淘汰後** — 關掉中繼的寬鬆規則與共用 token；picoquic fork 直接提供純 ACK 逾時的計數。
 
 ## C. 還要驗
