@@ -95,7 +95,7 @@ Maven 7、隨產品出貨的外部執行檔 6、建置工具 5、建置前 clone
 | `server-ffmpeg-build-deps` | server 靜態連結的 FFmpeg | 上游 release 固定 tag 並核對 SHA256；兩個平台都是 n9.1（只有編碼器的套件） |
 | `win-server-*`（OpenSSL、curl、miniupnpc 以外） | MSYS2 靜態庫 | 有版本（2026-12-09 在開發機觀察），沒有每個 release 的紀錄 |
 
-有來源紀錄的預建檔：`libplacebo-360.dll`、`SDL2.dll`（sdl2-compat 2.32.62）、`SDL3.dll`、`SDL2_ttf.dll`、`opus.dll`、
+有來源紀錄的預建檔：`libplacebo-387.dll`、`SDL2.dll`（sdl2-compat 2.32.62）、`SDL3.dll`、`SDL2_ttf.dll`、`opus.dll`、
 `discord-rpc.dll`、`detours.lib` 都與上游 moonlight-qt-prebuilts 某個版本的 blob 相同；Android 的 OpenSSL、libopus `.a` 與上游
 moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀錄；ViGEmBus、xrizer、ncnn 原始碼、yt-dlp 有 SHA256。
 
@@ -223,7 +223,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 0 | `headset-dav1d` | fetch | 1.5.5 @6c7bee6 | HS | Flatpak manifest 以完整 comm… | 解碼 server 影像；影片模式也解碼網際網路上任意來源的 AV1 |
 | 0 | `headset-ffmpeg` | fetch | n9.1＋三個補丁 @74e4393 | HS | Flatpak manifest 以完整 comm… | 影片模式（§VR-PLAYER）用 libavformat 直接開 yt-dlp 解出的網際網… |
 | 0 | `headset-kde-runtime` | system | runtime-version 6.11 | HS | Flathub runtime | QtWebEngine（Chromium）載入任意網站，且 manifest 設了 QTWEB… |
-| 0 | `headset-libplacebo` | fetch | v7.360.1＋libplacebo-no-map-imported-dmabuf-… | HS | Flatpak manifest 以完整 comm… | 處理解碼後的影像，影片模式的來源是網際網路上的任意影片 |
+| 0 | `headset-libplacebo` | fetch | v7.387.0＋libplacebo-no-map-imported-dmabuf-… | HS | Flatpak manifest 以完整 comm… | 處理解碼後的影像，影片模式的來源是網際網路上的任意影片 |
 | 0 | `nlohmann-json` | fetch | v3.11.3 @9cca280 | S-W S-L | URL＋MD5 | self_update.cpp 以 SYSTEM 解析 GitHub API 的回應；也解析 … |
 | 0 | `picoquic` | gitlink | fork 1f2c11e2；與上游的 merge-base 55c3553 | S-W S-L C-W C-L And HS | gitlink | QUIC 封包在交握完成前就要解析（MP-QUIC 傳輸） |
 | 0 | `picotls` | fetch | e446233 | S-W S-L C-W C-L And HS | git commit pin | TLS 1.3 交握訊息解析（QUIC 的加密層），交握完成前處理對方輸入 |
@@ -268,7 +268,7 @@ moonlight-android 相同；`openvr_api.dll` 有逐檔 sha256 與 Valve 簽章紀
 | 1 | `ubuntu-opus` | system | 1.6.1-1 | C-L S-L | Ubuntu 26.04 官方套件 | client 解碼 server 音訊（server 只編碼） |
 | 1 | `win-client-dav1d` | prebuilt | 1.5.5（靜態編進 avcodec-63.dll） @6c7bee6 | C-W | 自建腳本 | 解碼 server 送來的 AV1 影像 |
 | 1 | `win-client-ffmpeg` | prebuilt | n9.1 @74e4393 | C-W | 自建腳本 | 解碼 server 送來的影像（含 Vulkan hwaccel） |
-| 1 | `win-client-libplacebo` | prebuilt | v7.360.0 @b2ea27d | C-W | blob-match 上游 prebuilts | 處理解碼後的 server 影像（渲染、色彩、shader） |
+| 1 | `win-client-libplacebo` | prebuilt | v7.387.0 @275f7de | C-W | 上游 moonlight-deps v27 release | 處理解碼後的 server 影像（渲染、色彩、shader） |
 | 1 | `win-client-opus` | prebuilt | 不明（DLL 內版本字串是「libopus unknown」） | C-W | blob-match 上游 prebuilts | 解碼 server 送來的音訊 |
 | 2 | `android-gradle-wrapper` | tool | Gradle 8.7；Android Gradle Plugin 8.5.1 | build | gradle-wrapper.properties… | 建置工具 |
 | 2 | `android-openxr-loader` | maven | 1.1.36 | And | Gradle 解析 | 載入頭顯的 OpenXR runtime |

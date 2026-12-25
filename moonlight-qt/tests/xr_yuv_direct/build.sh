@@ -12,7 +12,7 @@ if [ -x /c/msys64/ucrt64/bin/g++.exe ]; then
   export PATH=/c/msys64/ucrt64/bin:$PATH
   LIBS=${PLLIBS:-$QT/libs/windows}
   export PATH="$LIBS/lib/x64:$PATH"
-  FLAGS=(-I"$LIBS/include/x64" "$LIBS/lib/x64/libplacebo-360.dll" "$(cygpath "$SYSTEMROOT")/System32/vulkan-1.dll")
+  FLAGS=(-I"$LIBS/include/x64" "$LIBS/lib/x64/libplacebo-387.dll" "$(cygpath "$SYSTEMROOT")/System32/vulkan-1.dll")
 else
   # shellcheck disable=SC2207
   FLAGS=($(pkg-config --cflags --libs libplacebo vulkan))

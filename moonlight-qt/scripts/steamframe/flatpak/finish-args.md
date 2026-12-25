@@ -69,7 +69,7 @@
 2. **`~/.steam:ro` 暴露 `registry.vdf`**（第 13 條）。Frame 上用不到（§6），M3a 拿掉。
 3. ~~gamescope WSI aarch64 layer UNVERIFIED~~（2026-09-28：Frame host 有這個 layer，app 的 WSI 生效）：SteamOS ARM 是否提供 `libVkLayer_FROG_gamescope_wsi_aarch64.so`、放在 `/usr/lib` 還是別處，都沒有證據。沒有時 Vulkan loader 只會略過（無害），但第 9 條 `host-os:ro` 就沒有存在理由，要拿掉。`frame-poc-collect.sh` 會列出 host 上的 layer 檔案。
 4. **OpenXR runtime 在 KDE runtime 沙箱內能不能載入**（R2）：**2026-09-28 Frame 實測：函式庫相容沒問題，卡在 IPC**（§6）。原本的說明：SteamVR 的 runtime `.so` 依賴 Steam Runtime 的函式庫，和 KDE 6.11 runtime 的 glibc／libstdc++ 是否相容 **UNVERIFIED**。先用 PoC-F-pre（S3，`moonlight-qt/scripts/steamframe/s3/`）在 builder 上驗證機制，Frame 上由 `xr-probe` 回答（失敗時 JSON 內有 `dlopen` 的 `dlerror()`）。
-5. **libplacebo 選 B（v7.360.1）**：沒有 `VK_KHR_internally_synchronized_queues`，所以不需要 Flathub 的 gamescope 補丁；但和 FFmpeg 9.0 的 libav helper 能不能編過 **UNVERIFIED**（S1 第一次建置時確認）。編不過就退回 A（Flathub 的 `4d82c689`＋補丁，補丁一定要帶，否則 gamescope 下 SIGABRT，見 moonlight-qt#1925／#1930）。
+5. **libplacebo v7.387.0**（2026-12-25 起，原本是 v7.360.1）：`VK_KHR_internally_synchronized_queues` 要明確要求才會啟用，我們沒有要求，所以不需要 Flathub 的 gamescope 補丁（沒有這個保護的版本在 gamescope 下會 SIGABRT，見 moonlight-qt#1925／#1930）。
 6. **hardening 旗標**：`buildsystem: simple` 不會自動注入 SDK 的 CFLAGS／LDFLAGS；`build-viplestream.sh` 明確傳 `QMAKE_CFLAGS+=`／`QMAKE_CXXFLAGS+=`／`QMAKE_LFLAGS+=`。picoquic／picotls 的 CMake 會自己讀環境變數 `CFLAGS`。
 7. **appstream-compose: false**：省掉 appdata 的嚴格驗證（`<id>` 非 reverse-DNS 等）。上架 Flathub 時要打開並修 appdata。
 8. ~~`--device=all` 在 Frame 上的 uaccess~~（2026-09-28：SSH 下 `v4l2-probe`、decode-bench 都能開 `/dev/video-dec0`，帳號在 `video` 群組）：SSH（Developer Mode）執行 `flatpak run` 時，`/dev/video*` 的權限是否因沒有 active seat 而不同 **UNVERIFIED**；`v4l2-probe` 開檔失敗時會記 errno、mode／gid 與 `getgroups()`。

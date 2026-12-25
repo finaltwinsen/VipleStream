@@ -289,7 +289,7 @@ manifest：`moonlight-qt/scripts/steamframe/flatpak/io.github.finaltwinsen.Viple
 | 5 | dav1d | `1.5.5`（`6c7bee68`） | |
 | 6 | openxr-loader | OpenXR-SDK `release-1.1.65`（`24a1f2b9`） | 產 `openxr.pc`，只有 `CONFIG+=openxr` 的建置會用 |
 | 7 | ffmpeg | 官方 `n9.1`（`74e43935`）＋三個 v4l2m2m 補丁 | Flathub 旗標去掉 `--enable-lto`，**另開 h264／hevc／av1 parser**（decode-bench 用 `av_parser_parse2`；`--disable-all` 會把 parser 全關）。v4l2m2m 靠 autodetect＋`--fatal-warnings` 保證編進去；補丁是零複製輸出、LAST 緩衝區處理與 AV1 註冊 |
-| 8 | libplacebo | `v7.360.1`（`cee9b076`） | 選 B：API 360，和 Windows prebuilt 相同，不需要 Flathub 的 gamescope 補丁。和 FFmpeg 9 編不過就退回 A（`4d82c689`＋補丁） |
+| 8 | libplacebo | `v7.387.0`（`275f7dea`） | API 387，和 Windows 預建檔同一個 commit；不需要 Flathub 的 gamescope 補丁，但帶 `libplacebo-no-map-imported-dmabuf-tex.patch` |
 | 9 | gamescope-wsi-x86_64／-aarch64 | 本地 JSON（`only-arches`） | implicit layer，`library_path` 指向 host 的 `.so`；aarch64 版 UNVERIFIED |
 | 10 | viplestream | `viplestream-source.json`（腳本產生）＋ picotls（`e446233b`，`dest: picotls-src`） | `buildsystem: simple`，執行 `steamframe/flatpak/build-viplestream.sh` |
 
@@ -919,7 +919,7 @@ PoC-F 用同一個 `xr-probe` 回答後半。）做法是 `<builder>` 上隔離�
 4. **沙箱內的 OpenXR（R2）**：2026-09-28 Frame 實測，函式庫相容，但 Flatpak 的 PID namespace 讓 SteamVR IPC 出錯（§7.4、finish-args.md §6），β／rc 的包裝形態在 M3a 開頭決定。原本的說明——沙箱內的 OpenXR loader 看不到 host 的 `~/.config/openxr`：由 `XrRuntimeJson` 解析 host 路徑，在行程內設
    `XR_RUNTIME_JSON`（§6.3）。SteamVR runtime 的 `.so` 依賴 Steam Runtime 的函式庫，和 KDE runtime 的 glibc／libstdc++
    是否相容 **UNVERIFIED**（PoC-F-pre、PoC-F）。
-5. **libplacebo 選 B（v7.360.1）** 和 FFmpeg 9 的 libav helper 能不能編過 UNVERIFIED；不行就退回 A（補丁一定要帶，否則
+5. **libplacebo v7.387.0**：內部同步佇列要明確要求才啟用，不需要 gamescope 補丁。
    gamescope 下 SIGABRT）。
 6. **qemu 建置時間**（G-BUILD，§4）：超標時 U7 提前。
 7. ~~`--device=all` 在 SSH 下的 uaccess~~（2026-09-28：SSH 下可開 `/dev/video-dec0`）：Developer Mode 經 SSH 跑 `flatpak run` 時，`/dev/video*` 權限是否因為沒有

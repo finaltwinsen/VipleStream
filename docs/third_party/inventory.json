@@ -448,8 +448,8 @@
       "upstream": {
         "url": "https://github.com/haasn/libplacebo"
       },
-      "version": "v7.360.1＋libplacebo-no-map-imported-dmabuf-tex.patch",
-      "base_commit": "cee9b076f2c63104ccfd497fa79c39a867293ec4",
+      "version": "v7.387.0＋libplacebo-no-map-imported-dmabuf-tex.patch",
+      "base_commit": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
       "match": {
         "status": "flatpak git source（完整 commit）"
       },
@@ -463,7 +463,7 @@
       "osv": {
         "queries": [
           {
-            "commit": "cee9b076f2c63104ccfd497fa79c39a867293ec4"
+            "commit": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65"
           }
         ]
       }
@@ -2049,17 +2049,17 @@
       "name": "libplacebo",
       "kind": "prebuilt-binary",
       "paths": [
-        "moonlight-qt/libs/windows/lib/x64/libplacebo-360.dll"
+        "moonlight-qt/libs/windows/lib/x64/libplacebo-387.dll"
       ],
       "upstream": {
         "url": "https://github.com/haasn/libplacebo"
       },
-      "version": "v7.360.0",
-      "base_commit": "b2ea27dceb6418aabfe9121174c6dbb232942998",
+      "version": "v7.387.0",
+      "base_commit": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65",
       "match": {
-        "status": "blob-match 上游 prebuilts（e770a9e）"
+        "status": "取自上游 cgutman/moonlight-deps release v27 的 Windows-x64.zip（sha256 7ddf7857…2ef59）"
       },
-      "provenance": "blob-match 上游 prebuilts（cgutman/moonlight-deps CI 建置）",
+      "provenance": "cgutman/moonlight-deps release v27 的 CI 建置",
       "license": "LGPL-2.1-or-later",
       "runs_on": [
         "client-win"
@@ -2069,12 +2069,12 @@
       "osv": {
         "queries": [
           {
-            "commit": "b2ea27dceb6418aabfe9121174c6dbb232942998"
+            "commit": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65"
           },
           {
             "git": {
               "repo": "https://github.com/haasn/libplacebo",
-              "tag": "v7.360.0"
+              "tag": "v7.387.0"
             }
           }
         ]
