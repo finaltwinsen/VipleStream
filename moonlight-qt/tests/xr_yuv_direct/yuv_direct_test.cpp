@@ -317,13 +317,14 @@ static bool oldFlowU(pl_tex flow, pl_tex flowU)
     return runOld("viple vr synth flow to uniform", glsl("kFlowUniformHeader"), glsl("kFlowToUniformBody"), {{"vs_flow", flow}},
                   {{pl_var_vec4("vs_fv"), kFv}, {pl_var_float("vs_cyr"), &kHalf}, {pl_var_float("vs_fu"), &kZero}}, flowU);
 }
-static bool oldCombine(pl_tex full, pl_tex flowU, bool fast, float k, float k0, float zedge, pl_tex target)
+// side：0＝真的那張、1＝補出來那張（§VR-SYNTH-SHARED：產品一次只寫一種）
+static bool oldCombine(pl_tex full, pl_tex flowU, bool fast, float k, float k0, float zedge, float side, pl_tex target)
 {
     const float osz[2] = {static_cast<float>(full->params.w), static_cast<float>(full->params.h)};
     const std::string body = fast ? glsl("kCombineFastBody") : glsl("kCombineBody", 0) + glsl("kSynthMvSelect") + glsl("kCombineBody", 1);
     return runOld("viple vr synth combine", glsl("kFovHeader") + glsl("kFovSlopeHeader"), body, {{"vs_full", full}, {"vs_flow", flowU}},
                   {{pl_var_float("vs_k"), &k}, {pl_var_vec2("vs_osz"), osz}, {pl_var_vec4("vs_fv"), kFv}, {pl_var_float("vs_cyr"), &kHalf},
-                   {pl_var_float("vs_fu"), &kZero}, {pl_var_float("vs_zedge"), &zedge}, {pl_var_float("vs_k0"), &k0}}, target);
+                   {pl_var_float("vs_fu"), &kZero}, {pl_var_float("vs_zedge"), &zedge}, {pl_var_float("vs_k0"), &k0}, {pl_var_float("vs_side"), &side}}, target);
 }
 
 // ── 測試 ──
@@ -411,7 +412,7 @@ static void testSynth(const Case& c, int w, int h, bool quad)
     std::vector<Frame*> own;
     const std::vector<Frame*> eyes = makeEyes(c, w, h, 2002, &own);
     const int n = static_cast<int>(eyes.size()), W = w * n, sw = W / 8, sh = h / 8;
-    pl_tex full = makeTarget(W, h), s0 = makeTarget(sw, sh), s1 = makeTarget(sw, sh), oldT = makeTarget(W, 2 * h), newT = makeTarget(W, 2 * h);
+    pl_tex full = makeTarget(W, h), s0 = makeTarget(sw, sh), s1 = makeTarget(sw, sh), oldA = makeTarget(W, h), oldB = makeTarget(W, h), newT = makeTarget(W, 2 * h);
     pl_tex real = makeTarget(W, h);
     bool ok = oldReal(eyes, full) && newReal(eyes, real, w, h, 0, quad) == nullptr;
     // 縮圖
@@ -458,7 +459,8 @@ static void testSynth(const Case& c, int w, int h, bool quad)
         const std::string sel = glsl("kSynthMvSelect");
         static const std::string s_Sel = sel;
         y.mvSelect = s_Sel.c_str();
-        ok = flow && oldFlowU(flow, fu) && xryuv::drawFlowFlags(pf, flow) == nullptr && oldCombine(full, fu, fast, k, k0, 1.0f, oldT) &&
+        ok = flow && oldFlowU(flow, fu) && xryuv::drawFlowFlags(pf, flow) == nullptr && oldCombine(full, fu, fast, k, k0, 1.0f, 0.0f, oldA) &&
+             oldCombine(full, fu, fast, k, k0, 1.0f, 1.0f, oldB) &&
              (hold || newReal(eyes, newT, w, h, 0, quad) == nullptr);
         for (int e = 0; e < n && ok; e++) {
             ok = xryuv::drawSynth(pt, src[e], e, n, h, y) == nullptr;
@@ -472,7 +474,9 @@ static void testSynth(const Case& c, int w, int h, bool quad)
         const std::string tag = std::string(quad ? "synth/quad " : "synth/taps ") + kMode[mode] + " " + c.name;
         check(ok, tag + ": passes ran");
         if (ok) {
-            const std::vector<uint8_t> o = read(oldT), p = read(newT);
+            std::vector<uint8_t> o = read(oldA);  // 上半＝真的、下半＝補出來的，排成和 newT 一樣
+            const std::vector<uint8_t> oB = read(oldB), p = read(newT);
+            o.insert(o.end(), oB.begin(), oB.end());
             const size_t half = static_cast<size_t>(W) * h;
             // 沒有位移的像素：這一格周圍 ±3 個位移格都是 0（選格與取樣都摸不到別人）
             auto still = [&](size_t px) {
@@ -523,7 +527,7 @@ static void testSynth(const Case& c, int w, int h, bool quad)
         pl_tex_destroy(g_Gpu, &fu);
         pl_tex_destroy(g_Gpu, &fg);
     }
-    for (pl_tex* t : {&full, &s0, &s1, &oldT, &newT, &real}) {
+    for (pl_tex* t : {&full, &s0, &s1, &oldA, &oldB, &newT, &real}) {
         pl_tex_destroy(g_Gpu, t);
     }
     for (Frame* f : own) {
@@ -637,7 +641,7 @@ static void bench(int w, int h)
         oldReal(eyes, full);
         runOld("viple vr synth downscale", "", glsl("kDownBody"), {{"vs_full", full}, {"vs_ref", ref}}, {}, small);
         oldFlowU(flow, fu);
-        oldCombine(full, fu, false, 0.5f, 0.0f, 1.0f, out);
+        oldCombine(full, fu, false, 0.5f, 0.0f, 1.0f, 1.0f, out);
     });
     measure("synth batch new (no flow search)", [&] { newSynth(true); });
     measure("synth batch new, 9 taps", [&] { newSynth(false); });
