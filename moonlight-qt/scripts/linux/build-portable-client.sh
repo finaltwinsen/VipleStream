@@ -57,8 +57,8 @@ declare -A GIT_URL=(
 )
 declare -A GIT_COMMIT=(
 	[dav1d]="6c7bee685677fd997a431302be4fea8ea4017606"       # 1.5.5（同 Flatpak）
-	[ffmpeg]="b591b1fc0f69af869a2462963b96ef8aeeb456b6"      # n8.1.4（同 Windows client）
-	[libplacebo]="cee9b076f2c63104ccfd497fa79c39a867293ec4"  # v7.360.1（同 Flatpak）
+	[ffmpeg]="74e4393595cf2b5857f0da925c4e0dd74ea306e5"      # n9.1（同 Flatpak）
+	[libplacebo]="275f7dea27924cdd34ab2e6c20e448b6bc4fab65"  # v7.387.0（同 Flatpak）
 	[sdl2]="5d249570393f7a37e037abf22cd6012a4cc56a71"        # release-2.32.10
 	[picotls]="e446233b4100ebcdec60901c05bfb7f4cd369c5d"     # 同 Flatpak 的 VIPLE_PICOTLS_PIN
 )
@@ -313,7 +313,7 @@ build_ffmpeg()
 
 build_libplacebo()
 {
-	info "building libplacebo (Vulkan, API 360)"
+	info "building libplacebo (Vulkan, API 387)"
 	local build="$BUILD_ROOT/libplacebo"
 	rm -rf -- "$build"
 	meson setup "$build" "$SRC_ROOT/libplacebo" \
