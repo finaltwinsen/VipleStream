@@ -10292,7 +10292,7 @@ namespace stream {
 
             // §AUDIO-FEC-DELAY：協商成功時先複製起來（shards_p／fec_packet 下一組就會被覆寫），
             // 等下一組的指定資料包送出之後再送；緩衝固定在 session 裡，不配置記憶體。
-            if (session->config.audioFecDelay) {
+            if (session->config.audioFecDelay && audio_fec_delay_follow_index(x, session->config.audio.packetDuration) >= 0) {
               auto &fecDelay = session->audio.fecDelay;
               const auto shardBytes = (std::size_t) bytes;
               if (shardBytes <= fecDelay.data[x].size()) {

@@ -201,9 +201,9 @@ static void testHostPureFunction(void) {
     // 5 ms：第 1 個跟著下一組第 1 包（晚 5 ms）、第 2 個跟著第 2 包（晚 10 ms）
     CHECK(audio_fec_delay_follow_index(0, 5) == 0 && audio_fec_delay_follow_index(1, 5) == 1);
     CHECK(audio_fec_delay_ms(0, 5) == 5 && audio_fec_delay_ms(1, 5) == 10);
-    // 10 ms 以上：兩個都跟著下一組第 1 包
-    CHECK(audio_fec_delay_follow_index(0, 10) == 0 && audio_fec_delay_follow_index(1, 10) == 0);
-    CHECK(audio_fec_delay_ms(0, 10) == 10 && audio_fec_delay_ms(1, 10) == 10);
+    // 10 ms 以上：第 1 個立刻送、第 2 個跟著下一組第 1 包
+    CHECK(audio_fec_delay_follow_index(0, 10) == -1 && audio_fec_delay_follow_index(1, 10) == 0);
+    CHECK(audio_fec_delay_ms(0, 10) == 0 && audio_fec_delay_ms(1, 10) == 10);
     CHECK(audio_fec_delay_ms(1, 20) == 20);
     // 缺值當 5 ms
     CHECK(audio_fec_delay_ms(0, 0) == 5 && audio_fec_delay_ms(1, 0) == 10);
@@ -229,6 +229,12 @@ static int runHostOrder(int packetMs, const char* lost, int groups) {
                     feedParity((uint16_t)(base - RTPA_DATA_SHARDS), x);
                 }
             }
+            // 不延後的同位包緊跟在組尾，跟第 4 包同時掉
+            for (int x = 0; d == RTPA_DATA_SHARDS - 1 && x < RTPA_FEC_SHARDS; x++) {
+                if (audio_fec_delay_follow_index(x, packetMs) < 0 && !drop) {
+                    feedParity(base, x);
+                }
+            }
             g_nowUs += (uint64_t)packetMs * 1000;
         }
     }
@@ -244,10 +250,13 @@ static void testHostOrderBursts(void) {
     for (int ms = 5; ms <= 10; ms += 5) {
         CHECK(runHostOrder(ms, "", 4) == 0);
         CHECK(runHostOrder(ms, "....x", 4) == 0);    // 只掉第 1 包
-        CHECK(runHostOrder(ms, "......xx", 4) == 0);  // 組尾 2 包：舊的送法補不回來
+        CHECK(runHostOrder(ms, ".......x", 4) == 0);  // 只掉組尾那一刻：舊的送法連兩個同位包一起掉
         CHECK(runHostOrder(ms, "....xx", 5) == 0);
         CHECK(runHostOrder(ms, ".....xx", 5) == 0);
     }
+    CHECK(runHostOrder(5, "......xx", 4) == 0);   // 組尾 2 包：舊的送法補不回來
+    // 10 ms 封包掉組尾 2 包（20 ms）：第 1 個同位包一起掉，只剩 3 個，補不回來
+    CHECK(runHostOrder(10, "......xx", 4) == 2);
     // 跨組（d4＋下一組 d1）：5 ms 時第 1 個同位包也掉，靠第 2 個補；下一組靠自己的同位包補
     CHECK(runHostOrder(5, ".......xx", 5) == 0);
     // 掉 3 包本來就超過補得回來的量：要放棄、不可以卡住（runHostOrder 內檢查）
