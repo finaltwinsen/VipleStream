@@ -55,37 +55,41 @@ if(NOT DEFINED FFMPEG_PREPARED_BINARIES)
         set(VIPLE_FFMPEG_SHA256_Windows-ARM64 "4888641aee8388730a7b4affd0eb3984ac1e6a0e98b7cc84314dafd74b533811")
     endif()
 
-    # Fetch tags for the build-deps submodule so tag lookups work in CI shallow clones
-    execute_process(
-        COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" fetch --tags --depth=1
-        OUTPUT_QUIET
-        ERROR_QUIET
-    )
-
-    # Get the current commit/tag from the build-deps submodule
-    execute_process(
-        COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" describe --tags --exact-match
-        OUTPUT_VARIABLE FFMPEG_RELEASE_TAG
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        ERROR_QUIET
-    )
-
-    # If no exact tag match, try to get the commit hash and look for a tag
-    if(NOT FFMPEG_RELEASE_TAG)
+    # 已經固定 tag 就不必查；build-deps 不是獨立的 repo 時更不能查：git 會往上找到 VipleStream 自己的 repo，
+    # fetch --depth=1 會把整個主 repo 變成淺層（本機看不到舊歷史，2026-12-26 才發現）。
+    if(NOT VIPLE_FFMPEG_BUILD_DEPS_TAG AND EXISTS "${CMAKE_SOURCE_DIR}/third-party/build-deps/.git")
+        # Fetch tags for the build-deps submodule so tag lookups work in CI shallow clones
         execute_process(
-            COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" rev-parse HEAD
-            OUTPUT_VARIABLE BUILD_DEPS_COMMIT
-            OUTPUT_STRIP_TRAILING_WHITESPACE
+            COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" fetch --tags --depth=1
+            OUTPUT_QUIET
             ERROR_QUIET
         )
 
-        # Try to find a tag that points to this commit
+        # Get the current commit/tag from the build-deps submodule
         execute_process(
-            COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" tag --points-at ${BUILD_DEPS_COMMIT}
+            COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" describe --tags --exact-match
             OUTPUT_VARIABLE FFMPEG_RELEASE_TAG
             OUTPUT_STRIP_TRAILING_WHITESPACE
             ERROR_QUIET
         )
+
+        # If no exact tag match, try to get the commit hash and look for a tag
+        if(NOT FFMPEG_RELEASE_TAG)
+            execute_process(
+                COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" rev-parse HEAD
+                OUTPUT_VARIABLE BUILD_DEPS_COMMIT
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET
+            )
+
+            # Try to find a tag that points to this commit
+            execute_process(
+                COMMAND git -C "${CMAKE_SOURCE_DIR}/third-party/build-deps" tag --points-at ${BUILD_DEPS_COMMIT}
+                OUTPUT_VARIABLE FFMPEG_RELEASE_TAG
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET
+            )
+        endif()
     endif()
 
     if(VIPLE_FFMPEG_BUILD_DEPS_TAG)
