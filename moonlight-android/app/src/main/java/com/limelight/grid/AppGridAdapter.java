@@ -333,6 +333,9 @@ public class AppGridAdapter extends GenericGridAdapter<AppView.AppObject> {
             overlayView.setVisibility(View.GONE);
         }
 
+        // 有封面時文字是藏起來的，朗讀工具（TalkBack）就沒有名稱可念
+        parentView.setContentDescription(obj.app.getAppName());
+
         if (obj.isHidden) {
             parentView.setAlpha(0.40f);
         }
