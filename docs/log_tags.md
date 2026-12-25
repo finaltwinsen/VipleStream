@@ -4692,6 +4692,7 @@ client：
 - client `[VIPLE-HTTP] <主機名稱> answered with a different certificate than the paired one - treated as unreachable …`（2.1.193 起；Android 是 `[VIPLE-HTTP] host answered with a different certificate than the paired one`）：這個位址的主機憑證和配對時記下的不同，當成連不到（每台每次啟動只記一次）。2.1.194 起，那個位址自稱是同一台（明文的 `uniqueid` 相同）才記，畫面也才說「身分不同」；自稱是別台時只當成離線、不記。主機重設過就在 client 選「重新配對」；沒有的話就是別台機器在用同一個身分。
 - client `[VIPLE-HTTP] <主機名稱> - stored certificate removed at the user's request, pairing starts over`（2.1.194 起；Android 沒有主機名稱）：使用者在「身分不同」的對話框選了重新配對，記下的憑證已清掉，接著走第一次配對的流程。
 - client `[VIPLE-HTTP] host certificate was reissued with the same key - updating the pinned copy`（2.1.193 起）：主機用同一把金鑰換了自簽憑證，client 更新記下的那一份，不必重新配對。
+- Android `[VIPLE-HTTP] poll of the active address failed: <例外>`（2.1.209 起）：剛才還連得到的主機位址這一輪查詢失敗的原因；一直連不到的位址不記。Android 9 模擬器會一直出現 `unexpected end of stream`，那是模擬器的網路漏掉回應的最後一個位元組，不是主機。
 - client `[VIPLE-HTTP] <指令> response larger than N bytes - aborted`：回應超過上限就中止。明文 HTTP（沒有驗證過身分的 `/serverinfo`、`/pair`）是 128 KiB（2.1.193 起，以前 16 MiB），配對過的 HTTPS 是 16 MiB。
 - client `[VIPLE-HTTP] <指令> unexpected redirect, httpStatus: N`（§REVIEW-1224，2.1.196 起，只有桌面與頭盔 client）：主機回了轉址。主機與中繼的端點都不用轉址，client 不跟隨、當成請求失敗；正常情況不會出現。Android 不記這一行，照一般的 HTTP 錯誤狀態處理。
 - client `[VIPLE-HTTP] "launch"|"resume" failed before the connection was up (error N after N ms) - retry N of 2 in N ms`（§LAUNCH-CONNECT-RETRY，LD-020，2.1.187 起；`nvhttp.cpp`、`launchconnectretry.h`）：TLS 交握完成之前、3 秒內就失敗的 `/launch`、`/resume` 自動再送，最多兩次（隔 400、1200 毫秒）。請求還沒送出去，不會重複開 app；交握完成後才失敗的不重送。都失敗才走 relay 或顯示錯誤。

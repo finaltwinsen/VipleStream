@@ -962,6 +962,10 @@ public class ComputerManagerService extends Service {
             e.printStackTrace();
             return null;
         } catch (IOException e) {
+            // 剛才還連得到的位址突然失敗才記；平常連不到的位址每輪都會走到這裡
+            if (details.state == ComputerDetails.State.ONLINE && address.equals(details.activeAddress)) {
+                LimeLog.info("[VIPLE-HTTP] poll of the active address failed: " + e);
+            }
             return null;
         } catch (RuntimeException e) {
             // §REVIEW-1213 M1：/serverinfo 是 LAN 上任何裝置都能回的資料。解析時的

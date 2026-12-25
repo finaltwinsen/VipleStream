@@ -14,7 +14,7 @@
 ## A. 進行中
 
 - **雙顯卡：第二張卡畫一張的時間接近一格就不穩（§VR-ARRIVAL-JITTER）** — 超過 72% 已會自動降算圖比例。差：偶發主機整段停 40～60 ms，看 `[VIPLE-HOST-STALL]` 停在哪一步；12 分鐘長場出現過一次 670 ms 停在遊戲拿到畫布到交回之間，修掉 layer 洗版後五場各 100 秒沒再出現，原因未定，再看到先查 `[VIPLE-XR-RT] hitch`。
-- **頭盔的 AV1 解碼器偶爾卡約 205 ms（§VR-AV1）** — 差：用 `--dump-bitstream` 錄到一次，再用 `decode-bench --fps 144` 重播；會卡就縮小到哪種畫面結構，不會卡就回報 Valve。12-25 錄到一段沒卡過的 7,012 張，重播 4 次也沒卡（最久 20 ms）；要錄到真的卡住那一次才有用。
+- **頭盔的 AV1 解碼器偶爾卡約 205 ms（§VR-AV1）** — 差：用 `--dump-bitstream` 錄到一次，再用 `decode-bench --fps 144` 重播；會卡就縮小到哪種畫面結構，不會卡就回報 Valve。12-25 經外地線路（3～9 Mbps）錄了三場共約 11 萬張都沒卡過，沒卡過的重播也不會卡；要錄到真的卡住那一次才有用，等回到家裡的高碼率再錄。
 - **頭盔 SteamVR 合成器偶爾被看門狗中止** — 已回報 https://github.com/ValveSoftware/SteamVR-for-Linux/issues/1141，等回覆。2.1.205 改了收尾順序；再發生時拿 `[VIPLE-XR-EXIT]` 跟正常場次比。
 - **Quest 版改成移植 Frame 版** — 差：配戴看注視點位置與接縫、影片庫雷射操作；區網影片庫；影像零複製。
 - **Windows 更新被 Defender 誤判** — 差：下一次正式更新之後用 av_probe 看會不會再被判。
@@ -23,7 +23,7 @@
 ## B. 要寫程式
 
 - **第二張卡偶爾停 5～17 ms（§VR-GPU-PRIO）** — 懷疑跟開機後出過顯示驅動錯誤有關，log 已會記（`[VIPLE-VR-GPU-STATE]`）。差：遇到一次後重開機再跑同一款；有效就把「建議重開機」放到常駐圖示通知。
-- **第三方套件升到最新穩定版** — 一次一組，每組實際串流驗過才合併；beta 與剛改版幾天的不用。剩：Linux 可攜版的 libplacebo 7.387（頭盔與 Windows 已換）；JmDNS 在舊版 Android 上的主機探索還沒驗。
+- **第三方套件升到最新穩定版** — 一次一組，每組實際串流驗過才合併；beta 與剛改版幾天的不用。剩：Linux 可攜版的 libplacebo 7.387（頭盔與 Windows 已換）。
 - **主機升到 FFmpeg 9** — 已換 9.1，NVENC 的 H.264／HEVC 在兩個平台都串過。差：NVIDIA 570～609 舊驅動、AMF、QuickSync、VAAPI（要別的機器）。
 - **Linux 桌面 client 每幾秒慢一張（40～60 ms）** — 等合成器還緩衝；在 KWin 虛擬桌面加 NVIDIA 量到，`vkcube` 也會。先在真的螢幕上看 `[VIPLE-VKFRUC-Stats]` 的 `p99.9`，會才處理。
 - **桌面 Vulkan 補幀：真幀與補幀各停多久** — 120 Hz 螢幕開 `VIPLE_VKFRUC_PRESENT_HOLD=1` 跑一場，`[VIPLE-PRESENT-HOLD]` 的 `ratio` 不接近 1 才調。
